@@ -1,41 +1,53 @@
 name: Build and Deploy Go App
 on:
   push:
-    branches: [ main ]
+    branches: [main]
 
 jobs:
   build-deploy:
     runs-on: ubuntu-vm
-    
     steps:
-      - name: 编译打包
+      - name: 构建并发布前后端
+        shell: bash
         run: |
-          echo "开始从内网 Gitea 拉取代码..."
-          # 清理当前目录，防止旧文件残留
-          rm -rf ./* .git
-          git clone http://192.168.3.22:3000/admin/grade-business.git .
-          
-          echo "开始编译..."
-          # 强制使用国内代理，加速工具链和依赖下载
+          set -euo pipefail
+          work=$(mktemp -d)
+          trap 'rm -rf -- "$work"' EXIT
+          repository="${GITHUB_SERVER_URL%/}/$GITHUB_REPOSITORY.git"
+          git init -q "$work/source"
+          git -C "$work/source" fetch -q --depth=1 "$repository" "$GITHUB_SHA"
+          git -C "$work/source" checkout -q --detach FETCH_HEAD
+          cd "$work/source"
+          mkdir "$work/artifacts"
+
           export GOPROXY=https://goproxy.cn,direct
           export GOTOOLCHAIN=auto
-          
-          # 编译主程序（如果你有其他 main 包，请修改 ./cmd/manager）
-          go build -o grade-business ./cmd/manager
-          
-          echo "编译产物生成:"
-          ls -lh grade-business
+          go build -trimpath -o "$work/artifacts/grade-business" ./cmd/manager
 
-      - name: 部署到本机 (Ubuntu)
-        run: |
-          echo "开始部署..."
-          mkdir -p /opt/grade-business
-          
-          # 复制可执行文件
-          cp grade-business /opt/grade-business/
-          chmod +x /opt/grade-business/grade-business
-          
-          # 重启服务，让新代码生效（前提是你已经在 Ubuntu 上配置了 systemd 服务）
-          systemctl restart grade-business
-          
-          echo "🎉 部署成功！服务已自动重启，新版本已上线！"
+          export COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+          if command -v node >/dev/null && command -v corepack >/dev/null &&
+            [[ "$(node --version)" == v24.* ]]; then
+            (
+              cd web
+              corepack pnpm install --frozen-lockfile
+              corepack pnpm build --outDir "$work/artifacts/web"
+            )
+          else
+            docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
+              -e COREPACK_ENABLE_DOWNLOAD_PROMPT \
+              --mount "type=bind,src=$work/source,dst=/workspace" \
+              --mount "type=bind,src=$work/artifacts,dst=/artifacts" \
+              -w /workspace/web node:24.18.0-alpine sh -ec '
+                corepack pnpm install --frozen-lockfile
+                corepack pnpm build --outDir /artifacts/web
+              '
+          fi
+
+          gitea_host=${GITHUB_SERVER_URL#*://}
+          gitea_host=${gitea_host%%[:/]*}
+          release=(bash deploy/ubuntu.sh "$work/artifacts" "$GITHUB_SHA" "$gitea_host" "$repository")
+          if (( EUID == 0 )); then
+            "${release[@]}"
+          else
+            sudo -n "${release[@]}"
+          fi

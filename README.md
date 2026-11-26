@@ -6,6 +6,16 @@
 
 [业务接口契约](api/openapi.yaml) · [管理端原型 V2](../原型/管理端/index.html) · [页面对照与核验](FRONTEND_V2_ALIGNMENT.md) · [业务流核对](BUSINESS_GAPS.md) · [测评意见回传](BUSINESS_FEEDBACK.md) · [功能清单](../软件开发功能清单（原型基线版）.md) · [整改闭环目标](BUSINESS_PHASE_3.md) · [运营者备案和换机构复测](BUSINESS_OPERATOR_FILING.md) · [运营者整改单和预警处置](BUSINESS_OPERATOR_RECTIFICATION.md) · [机构复测及初终审](BUSINESS_INSTITUTION_REVIEW.md) · [三端工作台与驾驶舱](BUSINESS_WORKBENCH.md) · [测评比对、运营者资料及资产指标](BUSINESS_REPORT_RESOURCES_ASSETS.md) · [本地验收记录](TASK_STATE.md)
 
+## Gitea 发布到 Ubuntu
+
+推送到 `main` 后，`ubuntu-vm` Runner 构建触发该次发布的提交。前端使用 `web/package.json` 声明的 pnpm 版本和锁文件，和 Go 二进制一起发布。Runner 需要 Git、Go、curl、iproute2、flock、systemd 操作权限，以及 Node.js 24 和 Corepack 或 Docker。首次部署使用 Docker Compose v2 和 OpenSSL 初始化数据库。
+
+首次部署自动创建独立 PostgreSQL 的 `grade_business` 数据库和 `grade-business-release_business-data` 数据卷，默认数据库端口为本机 `15445`。应用凭据写入 `/opt/grade-business/bootstrap.env`，权限为 `0600`，重试沿用原文件及数据卷。已有 systemd 服务继续使用其数据库、附件目录和端口。应用启动时执行数据库迁移。
+
+流水线优先使用 Ubuntu 到 Gitea 路由选择的私有 IPv4 和网段，首次默认应用端口为 `18444`。客户端从同一网段用发布日志中的地址访问。当前版本无登录校验，内网入口沿用同源限制，允许服务器所在网段的客户端访问。单独执行本机开发命令时仍使用回环地址。
+
+发布日志在新进程、`/readyz`、前端首页和入口脚本均通过检查后打印访问地址。检查失败时恢复原应用二进制和前端配置。数据库卷和附件目录在重试及应用回退期间持续保留。
+
 ## 本机运行
 
 在 `grade-business/` 中执行。需要 Go 1.26、Node.js 24、pnpm 和 Docker Compose。数据库配置仅用于独立的业务测试库。
@@ -74,7 +84,7 @@ PDF 文字提取需要应用进程的 `PATH` 包含 Poppler 的 `pdfinfo`、`pdf
 - 知识库支持五类条目的录入、编辑、查看和标签维护，可以录入正文或导入 UTF-8 TXT、Markdown 文本。关键词匹配标题、来源、正文和标签，可与分类、来源组合查询。编辑和标签维护共享条目版本。
 - 预审按上传时的材料版本检查必要材料是否齐全，返回具体规则和附件证据。材料变化后旧结果标记过时。模型及 DeepSeek Harness 是后续可对接的能力。
 - 整改方案、责任分工表和实施计划表可从当前范围的规划下载本地参考模板。实施报备可预检字段、日期、备案材料、名录和变更额度。监管在知识条目中维护法规和标准条款。测评合规根据明确题名和条款号列候选，也可人工选条款。登记保留证据、知识及条款版本。[办理规则及验收](BUSINESS_DAILY_OPERATIONS.md)
-- 本地无身份鉴别，服务只监听回环地址并限制业务请求的 Host 和来源。业务接口采用专用 DTO，附件返回业务地址和文件字段，未知写入字段被拒绝。这个运行方式适用于隔离的本机测试。
+- 业务版无身份鉴别，本机模式限制回环地址。部署启用内网模式时，服务使用配置地址和网段检查连接。两种模式都限制 Host 和请求来源。业务接口采用专用 DTO，附件返回业务地址和文件字段，未知写入字段被拒绝。
 
 ## 执行验收
 
