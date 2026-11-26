@@ -3,6 +3,7 @@ package app
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"testing"
 	"testing/fstest"
 )
@@ -11,7 +12,8 @@ import (
 // 参数 t 为测试上下文。
 // 返回值 无。
 func TestBoundaries(t *testing.T) {
-	handler := LocalBoundary("127.0.0.1:18444", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) }))
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
+	handler := LocalBoundary("127.0.0.1:18444", netip.Prefix{}, next)
 	for _, row := range []struct {
 		host, origin, site string
 		status             int
@@ -32,6 +34,35 @@ func TestBoundaries(t *testing.T) {
 		handler.ServeHTTP(out, req)
 		if out.Code != row.status {
 			t.Errorf("%s %s: %d", row.host, row.origin, out.Code)
+		}
+	}
+}
+
+// TestLANBoundaries 验证内网入口只接受配置地址、同网段客户端和同源 API 请求。
+// 参数 t 为测试上下文。
+// 返回值 无。
+func TestLANBoundaries(t *testing.T) {
+	const host = "192.168.3.22:18444"
+	subnet := netip.MustParsePrefix("192.168.3.0/24")
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(204) })
+	handler := LocalBoundary(host, subnet, next)
+	for _, row := range []struct {
+		name, remote, host, origin string
+		status                     int
+	}{
+		{"同网段", "192.168.3.41:31234", host, "http://" + host, 204},
+		{"外部网段", "192.168.4.41:31234", host, "", 403},
+		{"错误主机", "192.168.3.41:31234", "localhost:18444", "", 400},
+		{"外站来源", "192.168.3.41:31234", host, "http://192.168.3.41", 403},
+	} {
+		req := httptest.NewRequest(http.MethodPost, "http://"+row.host+"/api/v1/filings", nil)
+		req.RemoteAddr = row.remote
+		req.Header.Set("Origin", row.origin)
+		req.Header.Set("X-Forwarded-For", "192.168.3.41")
+		out := httptest.NewRecorder()
+		handler.ServeHTTP(out, req)
+		if out.Code != row.status {
+			t.Errorf("%s 状态码为 %d，应为 %d", row.name, out.Code, row.status)
 		}
 	}
 }

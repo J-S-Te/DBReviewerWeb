@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/signal"
 	"strconv"
@@ -43,9 +44,10 @@ import (
 type settings struct {
 	address, dsn, assets, attachments, operator string
 	reviewWindows                               app.ReviewWindows
+	lan                                         netip.Prefix
 }
 
-// main 启动可在本机回环地址使用的管理端业务服务。
+// main 启动管理端业务服务，可使用本机回环或经配置的服务器内网地址。
 // 参数 无，配置通过业务版环境变量传入。
 // 返回值 无，启动或运行失败时退出非零状态。
 func main() {
@@ -61,7 +63,7 @@ func main() {
 	}
 }
 
-// loadSettings 读取本地部署所需的应用、数据库和材料配置。
+// loadSettings 读取部署所需的应用、数据库、材料和内网配置。
 // 参数 无。
 // 返回值 已校验的配置或缺少必要地址的提示。
 func loadSettings() (settings, error) {
@@ -70,14 +72,36 @@ func loadSettings() (settings, error) {
 		operator: env("GRADE_BUSINESS_OPERATOR", "本地业务测试")}
 	host, port, err := net.SplitHostPort(cfg.address)
 	number, portErr := strconv.Atoi(port)
-	if err != nil || portErr != nil || number < 1 || number > 65535 || net.ParseIP(host) == nil || !net.ParseIP(host).IsLoopback() {
-		return settings{}, errors.New("无登录业务版仅允许配置回环地址与明确端口")
+	if err != nil || portErr != nil || number < 1 || number > 65535 ||
+		!net.ParseIP(host).IsLoopback() {
+		return settings{}, errors.New("请为 GRADE_BUSINESS_ADDR 配置回环地址与有效端口")
+	}
+	if cidr := strings.TrimSpace(os.Getenv("GRADE_BUSINESS_LAN_CIDR")); cidr != "" {
+		prefix, parseErr := netip.ParsePrefix(cidr)
+		if parseErr != nil || !privateIPv4Subnet(prefix) {
+			return settings{}, errors.New("内网访问需要服务器私有 IPv4 地址及其网段前缀")
+		}
+		cfg.address = net.JoinHostPort(prefix.Addr().String(), port)
+		cfg.lan = prefix.Masked()
 	}
 	if strings.TrimSpace(cfg.dsn) == "" {
 		return settings{}, errors.New("请配置 GRADE_BUSINESS_DSN")
 	}
 	cfg.reviewWindows, err = loadReviewWindows()
 	return cfg, err
+}
+
+// privateIPv4Subnet 校验部署网段完全包含在 IPv4 私网地址段中。
+// 参数 network 为含服务器地址及子网长度的前缀。
+// 返回值 前缀完全位于 RFC 1918 私网时为真。
+func privateIPv4Subnet(network netip.Prefix) bool {
+	for _, cidr := range []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"} {
+		private := netip.MustParsePrefix(cidr)
+		if network.Bits() >= private.Bits() && private.Contains(network.Addr()) {
+			return true
+		}
+	}
+	return false
 }
 
 // loadReviewWindows 读取各阶段可配置的工作日数及本地测试缺省值。
@@ -264,7 +288,7 @@ func routes(cfg settings, pool *pgxpool.Pool, records *cases.Service,
 	app.RegisterWorkdayCalendar(mux, pool, cfg.operator)
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) { ready(w, r, pool) })
 	mux.Handle("/", pages)
-	return app.LocalBoundary(cfg.address, mux)
+	return app.LocalBoundary(cfg.address, cfg.lan, mux)
 }
 
 // ready 提供仅含业务服务就绪状态的探针。

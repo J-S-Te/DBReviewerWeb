@@ -4,32 +4,47 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 
 	"grade-business/internal/httpx"
 )
 
-// LocalBoundary 为无登录的本地业务版限制主机和浏览器请求来源。
-// 参数 address 为本机监听地址，next 为业务及静态页面处理器。
-// 返回值 已应用本地范围及浏览器安全响应头的处理器。
-func LocalBoundary(address string, next http.Handler) http.Handler {
+// LocalBoundary 约束业务版的服务器地址、内网客户端和浏览器请求来源。
+// 参数 address 为监听地址，lan 为可选内网网段，next 为业务及静态页面处理器。
+// 返回值 已应用访问范围及浏览器安全响应头的处理器。
+func LocalBoundary(address string, lan netip.Prefix, next http.Handler) http.Handler {
 	_, port, _ := net.SplitHostPort(address)
-	allowed := map[string]bool{net.JoinHostPort("127.0.0.1", port): true, net.JoinHostPort("localhost", port): true, net.JoinHostPort("::1", port): true}
+	allowed := map[string]bool{
+		net.JoinHostPort("127.0.0.1", port): true,
+		net.JoinHostPort("localhost", port): true,
+		net.JoinHostPort("::1", port):       true,
+	}
+	if lan.IsValid() {
+		allowed = map[string]bool{address: true}
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
 		if !allowed[r.Host] {
-			httpx.Error(w, 400, "invalid_host", "请从本机业务测试入口访问")
+			httpx.Error(w, 400, "invalid_host", "请使用服务配置的地址访问业务页面")
 			return
 		}
+		if lan.IsValid() {
+			remote, err := netip.ParseAddrPort(r.RemoteAddr)
+			if err != nil || !lan.Contains(remote.Addr().Unmap()) {
+				httpx.Error(w, 403, "outside_lan", "当前设备不在业务服务的内网网段")
+				return
+			}
+		}
 		if origin := r.Header.Get("Origin"); origin != "" && origin != "http://"+r.Host {
-			httpx.Error(w, 403, "invalid_origin", "请求来源与本地业务页面不一致")
+			httpx.Error(w, 403, "invalid_origin", "请求来源与业务页面不一致")
 			return
 		}
 		if r.Header.Get("Sec-Fetch-Site") == "cross-site" &&
 			(r.Method != http.MethodGet && r.Method != http.MethodHead || strings.HasPrefix(r.URL.Path, "/api/")) {
-			httpx.Error(w, 403, "invalid_origin", "请直接访问本地业务页面")
+			httpx.Error(w, 403, "invalid_origin", "请直接访问业务页面")
 			return
 		}
 		next.ServeHTTP(w, r)
