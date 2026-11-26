@@ -1,31 +1,39 @@
 name: Build and Deploy Go App
 on:
   push:
-    branches: [ main ] # 如果是 master 分支，请改成 master
+    branches: [ main ]
 
 jobs:
   build-deploy:
-    runs-on: ubuntu-vm # 必须与 Ubuntu 上注册 Runner 时的标签一致
+    # 【关键修改 1】加上 :host 后缀，强制在宿主机运行，不用 Docker
+    runs-on: ubuntu-vm:host 
+    
     steps:
       - name: 检出代码
         uses: actions/checkout@v4
 
+      # 【注意】如果你在 Ubuntu 上已经通过 apt 安装了 Go 环境，
+      # 这一步可能会因为下载不到官方源而卡住。
+      # 如果宿主机已有 Go，建议暂时注释掉这一段。
       - name: 设置 Go 环境
         uses: actions/setup-go@v5
         with:
-          go-version: '1.21' # 请根据你项目 go.mod 里的版本修改
+          go-version: '1.21' # 请确保与你本地 go.mod 里的版本一致
 
       - name: 编译打包
         run: |
-          # 将你的应用编译为 Linux 可执行文件
+          # 打印一下当前环境，确认 go 命令是否可用
+          go version
+          
+          # 编译项目（默认会编译当前目录下的 main 包或所有包）
+          # 注意：如果你的主程序入口不在根目录，请调整 ./... 为具体路径
           go build -o grade-business ./...
 
       - name: 部署到本机 (Ubuntu)
         run: |
-          # 因为 Runner 就在 Ubuntu 里，这里全是本机操作
+          echo "开始部署..."
+          # Runner 是以 root 运行的，直接创建目录没问题
           mkdir -p /opt/grade-business
           cp grade-business /opt/grade-business/
-          # 如果你在 Ubuntu 用 systemd 管理服务，可以取消下面这行的注释：
-          # sudo systemctl restart grade-business
           
           echo "🎉 部署成功！文件已推送至 /opt/grade-business/"
