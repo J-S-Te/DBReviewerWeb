@@ -8,17 +8,15 @@ jobs:
     runs-on: ubuntu-vm
     
     steps:
-      - name: 拉取代码
-        uses: actions/checkout@v4
-
       - name: 编译打包
         run: |
-          echo "当前目录: $(pwd)"
-          echo "查看文件列表:"
-          ls -la
+          echo "开始从内网 Gitea 拉取代码..."
+          # 直接清空当前目录并从内网拉取（内网传代码秒级）
+          rm -rf ./* .git
+          git clone http://192.168.3.22:3000/admin/grade-business.git .
           
-          echo "检查 Go 环境:"
-          go version
+          echo "当前目录文件:"
+          ls -la
           
           echo "开始编译..."
           go build -o grade-business ./...
