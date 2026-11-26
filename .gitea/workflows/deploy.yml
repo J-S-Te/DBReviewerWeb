@@ -8,6 +8,9 @@ jobs:
     runs-on: ubuntu-vm
     
     steps:
+      - name: 拉取代码
+        uses: actions/checkout@v4
+
       - name: 编译打包
         run: |
           echo "当前目录: $(pwd)"
