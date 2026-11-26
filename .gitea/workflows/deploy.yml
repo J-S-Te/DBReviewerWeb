@@ -5,34 +5,24 @@ on:
 
 jobs:
   build-deploy:
-    # 【关键修改 1】加上 :host 后缀，强制在宿主机运行，不用 Docker
     runs-on: ubuntu-vm
     
     steps:
-      - name: 检出代码
-        uses: actions/checkout@v4
-
-      # 【注意】如果你在 Ubuntu 上已经通过 apt 安装了 Go 环境，
-      # 这一步可能会因为下载不到官方源而卡住。
-      # 如果宿主机已有 Go，建议暂时注释掉这一段。
-      - name: 设置 Go 环境
-        uses: actions/setup-go@v5
-        with:
-          go-version: '1.21' # 请确保与你本地 go.mod 里的版本一致
-
       - name: 编译打包
         run: |
-          # 打印一下当前环境，确认 go 命令是否可用
+          echo "当前目录: $(pwd)"
+          echo "查看文件列表:"
+          ls -la
+          
+          echo "检查 Go 环境:"
           go version
           
-          # 编译项目（默认会编译当前目录下的 main 包或所有包）
-          # 注意：如果你的主程序入口不在根目录，请调整 ./... 为具体路径
+          echo "开始编译..."
           go build -o grade-business ./...
 
       - name: 部署到本机 (Ubuntu)
         run: |
           echo "开始部署..."
-          # Runner 是以 root 运行的，直接创建目录没问题
           mkdir -p /opt/grade-business
           cp grade-business /opt/grade-business/
           
