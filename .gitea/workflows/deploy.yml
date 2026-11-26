@@ -1,0 +1,31 @@
+name: Build and Deploy Go App
+on:
+  push:
+    branches: [ main ] # 如果是 master 分支，请改成 master
+
+jobs:
+  build-deploy:
+    runs-on: ubuntu-vm # 必须与 Ubuntu 上注册 Runner 时的标签一致
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 设置 Go 环境
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.21' # 请根据你项目 go.mod 里的版本修改
+
+      - name: 编译打包
+        run: |
+          # 将你的应用编译为 Linux 可执行文件
+          go build -o grade-business ./...
+
+      - name: 部署到本机 (Ubuntu)
+        run: |
+          # 因为 Runner 就在 Ubuntu 里，这里全是本机操作
+          mkdir -p /opt/grade-business
+          cp grade-business /opt/grade-business/
+          # 如果你在 Ubuntu 用 systemd 管理服务，可以取消下面这行的注释：
+          # sudo systemctl restart grade-business
+          
+          echo "🎉 部署成功！文件已推送至 /opt/grade-business/"
