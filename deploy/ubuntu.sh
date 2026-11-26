@@ -31,13 +31,15 @@ detect_lan() {
     route_destination=$gitea_host
   fi
   local sources
-  sources=$(ip -4 -o route get "$route_destination" 2>/dev/null || true
-    ip -4 -o route get 1.1.1.1 2>/dev/null || true)
+  sources=$({
+    ip -4 -o route get "$route_destination" 2>/dev/null || true
+    ip -4 -o route get 1.1.1.1 2>/dev/null || true
+  } | awk '{for (i = 1; i < NF; i++) if ($i == "src") print $(i+1)}')
   ip -4 -o addr show up scope global | awk -v routes="$sources" '
     BEGIN {
       fields = split(routes, route, /[[:space:]]+/)
-      for (i = 1; i < fields; i++) {
-        if (route[i] == "src" && !(route[i+1] in priority)) priority[route[i+1]] = i
+      for (i = 1; i <= fields; i++) {
+        if (route[i] != "" && !(route[i] in priority)) priority[route[i]] = i
       }
     }
     {
@@ -55,6 +57,21 @@ detect_lan() {
       else if (count == 1) print fallback
       else exit 1
     }'
+}
+
+# 用途 判定已有但未完成初始化的旧 systemd 单元能否使用托管数据库。
+# 参数 无，通过 systemd 查询目标单元当前的启动方式及数据库配置来源。
+# 返回值 确认为无配置且未运行的直接启动单元时返回 0。
+unit_missing_database() {
+  (( previously_active == 0 )) || return 1
+  local launch inline env_files pass_env
+  launch=$(systemctl show "$service" -p ExecStart --value) || return 1
+  [[ "$launch" == *"path=$binary ;"* ]] || return 1
+  inline=$(systemctl show "$service" -p Environment --value) || return 1
+  env_files=$(systemctl show "$service" -p EnvironmentFiles --value) || return 1
+  pass_env=$(systemctl show "$service" -p PassEnvironment --value) || return 1
+  [[ "$inline" != *GRADE_BUSINESS_DSN=* && -z "$env_files" &&
+    "$pass_env" != *GRADE_BUSINESS_DSN* ]]
 }
 
 # 用途 首次创建业务库及凭据，重试时沿用原凭据和数据卷。
@@ -78,8 +95,10 @@ start_database() {
 GRADE_RELEASE_DB_PASSWORD=$password
 GRADE_RELEASE_DB_PORT=$db_port
 GRADE_BUSINESS_DSN=postgres://grade_business:$password@127.0.0.1:$db_port/grade_business?sslmode=disable
-GRADE_BUSINESS_ADDR=127.0.0.1:$app_port
 EOF
+      if [[ "$unit_state" == not-found ]]; then
+        printf 'GRADE_BUSINESS_ADDR=127.0.0.1:%s\n' "$app_port" >> "$transaction/bootstrap.env"
+      fi
     )
     mv -T -- "$transaction/bootstrap.env" "$bootstrap"
   fi
@@ -96,12 +115,9 @@ install_unit() {
   cat > "$transaction/service" <<EOF
 [Unit]
 Description=Grade Business
-After=docker.service
-Wants=docker.service
 
 [Service]
 WorkingDirectory=$root
-EnvironmentFile=$bootstrap
 Environment=GRADE_BUSINESS_ATTACHMENT_DIR=/var/lib/grade-business/attachments
 ExecStart=$binary
 DynamicUser=yes
@@ -206,8 +222,10 @@ esac
 if systemctl is-active --quiet "$service"; then
   previously_active=1
 fi
-if [[ "$unit_state" == not-found || -f "$bootstrap" ]]; then
+managed_database=0
+if [[ "$unit_state" == not-found || -f "$bootstrap" ]] || unit_missing_database; then
   start_database
+  managed_database=1
 fi
 if [[ "$unit_state" == not-found ]]; then
   install_unit
@@ -224,14 +242,16 @@ fi
 if [[ -f "$override" ]]; then
   cp -a -- "$override" "$transaction/previous-override"
 fi
-cat > "$transaction/next-override" <<EOF
-[Unit]
-Wants=network-online.target
-After=network-online.target
-
-[Service]
-EnvironmentFile=$web/frontend.env
-EOF
+{
+  printf '[Unit]\nWants=network-online.target\nAfter=network-online.target\n'
+  if (( managed_database == 1 )); then
+    printf 'Wants=docker.service\nAfter=docker.service\n'
+  fi
+  printf '\n[Service]\nEnvironmentFile=%s/frontend.env\n' "$web"
+  if (( managed_database == 1 )); then
+    printf 'EnvironmentFile=%s\n' "$bootstrap"
+  fi
+} > "$transaction/next-override"
 printf 'GRADE_BUSINESS_WEB_DIR=%s\nGRADE_BUSINESS_LAN_CIDR=%s\n' "$web" "$lan" > "$web/frontend.env"
 
 switched=1
@@ -242,7 +262,7 @@ systemctl restart "$service"
 
 for attempt in {1..30}; do
   if check_release; then
-    if [[ -f "$bootstrap" ]]; then
+    if (( managed_database == 1 )); then
       systemctl enable "$service"
     fi
     printf '部署成功 %s，内网入口 %s，数据库与前端已通过验证\n' "$revision" "$endpoint"
@@ -250,4 +270,5 @@ for attempt in {1..30}; do
   fi
   sleep 2
 done
+systemctl show "$service" -p ActiveState -p SubState -p Result || true
 fail '部署后健康检查超时，正在恢复原有服务'
