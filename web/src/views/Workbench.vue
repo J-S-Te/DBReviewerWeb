@@ -191,11 +191,11 @@ const queueCount = computed(() => data.value?.workflow?.pending ?? tasks.value.l
   margin-bottom: 20px;
   color: #f0f8ff;
   background:
-    radial-gradient(ellipse at 76% 48%, #20628c88, transparent 58%),
-    linear-gradient(110deg, #0c213a 20%, #133652 100%);
-  border: 1px solid #335b76;
+    radial-gradient(ellipse at 73% 40%, #5286ab8c, transparent 58%),
+    linear-gradient(109deg, #0c213aef 20%, #123e60de 100%);
+  border: 1px solid #6a9cbb;
   border-radius: var(--radius);
-  box-shadow: 0 10px 25px #132f4722;
+  box-shadow: inset 0 1px 0 #aadbf15c, 0 12px 28px #132f473a;
 }
 
 .workbench-hero::before {
@@ -288,8 +288,9 @@ const queueCount = computed(() => data.value?.workflow?.pending ?? tasks.value.l
 
 .v2-stat-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin-bottom: 18px; }
 .v2-stat-card {
-  position: relative; overflow: hidden; background: var(--paper); border: 1px solid var(--line);
-  border-radius: var(--radius); padding: 14px 16px 15px; box-shadow: var(--shadow-1);
+  position: relative; overflow: hidden; background: var(--regulator-glass);
+  border: 1px solid var(--regulator-glass-edge);
+  border-radius: var(--radius); padding: 14px 16px 15px; box-shadow: var(--regulator-glass-shadow);
 }
 .v2-stat-card::before {
   content: ''; position: absolute; inset: 0 0 auto; height: 2px;
