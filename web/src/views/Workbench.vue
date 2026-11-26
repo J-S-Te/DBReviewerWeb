@@ -1,5 +1,9 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import {
+  Activity, ArrowUpRight, BellRing, BookOpen, ChartNoAxesCombined, ClipboardList, Database,
+  FileCheck, Files, Settings, ShieldAlert, ShieldCheck,
+} from '@lucide/vue'
 import AsyncState from '../components/AsyncState.vue'
 import { dashboardTabLocation } from '../lib/dashboard'
 import { hazardStatuses } from '../lib/hazards'
@@ -8,12 +12,12 @@ import { refreshWorkbench, workbench } from '../lib/workbench'
 import { describeDeadline, workbenchTaskLink, type WorkbenchTask } from '../lib/workbenchItems'
 
 const shortcuts = [
-  { to: '/filings', name: '等级保护审核', icon: '▤' },
-  { to: '/archives/units', name: '全息档案', icon: '◫' },
-  { to: '/alerts', name: '监测预警', icon: '⚠' },
-  { to: '/knowledge', name: '智能体', icon: '✦' },
-  { to: dashboardTabLocation, name: '驾驶舱', icon: '◉' },
-  { to: '/audit', name: '系统管理', icon: '⚙' },
+  { to: '/filings', name: '等级保护审核', icon: FileCheck },
+  { to: '/archives/units', name: '全息档案', icon: Database },
+  { to: '/alerts', name: '监测预警', icon: ShieldAlert },
+  { to: '/knowledge', name: '智能体', icon: BookOpen },
+  { to: dashboardTabLocation, name: '驾驶舱', icon: ChartNoAxesCombined },
+  { to: '/audit', name: '系统管理', icon: Settings },
 ]
 const formatNumber = new Intl.NumberFormat('zh-CN')
 const { overview: data, loading, failure } = workbench
@@ -21,13 +25,15 @@ const remediation = computed(() => data.value?.remediation)
 const figures = computed(() => {
   const current = data.value
   return [
-    { number: current?.filingTotal, label: '备案总数',
+    { number: current?.filingTotal, label: '备案总数', icon: Files, to: '/filings',
       help: current && `本年新增 ${current.filingsThisYear}`, color: 'blue' },
-    { number: current?.implementationOpen, label: '实施报备中',
+    { number: current?.implementationOpen, label: '实施报备中', icon: ClipboardList, to: '/implementations',
       help: current && `待监管复核 ${current.implementationInReview}`, color: 'teal' },
     { number: current && current.reportInitial + current.reportFinal, label: '测评待审核',
+      icon: FileCheck, to: '/reports',
       help: current && `初审 ${current.reportInitial} / 终审 ${current.reportFinal}`, color: 'warn' },
-    { number: current?.activeAlerts, label: '活跃预警', help: '站内待处理及处理中预警', color: 'purple' },
+    { number: current?.activeAlerts, label: '活跃预警', icon: BellRing, to: '/alerts',
+      help: '待处理及处理中预警', color: current?.activeAlerts ? 'danger' : 'blue' },
   ]
 })
 const completionRate = computed(() => data.value?.hazardTotal
@@ -54,51 +60,78 @@ const queueCount = computed(() => data.value?.workflow?.pending ?? tasks.value.l
 </script>
 
 <template>
-  <section>
-    <header class="v2-page-head">
-      <div><h1>工作台</h1><p>态势总览 · 待我审核 · 临期提醒 · 快捷入口</p></div>
-      <RouterLink class="button primary" :to="dashboardTabLocation" target="_blank" rel="noopener">
-        ＋ 打开指挥驾驶舱
-      </RouterLink>
+  <section class="regulatory-workbench">
+    <header class="workbench-hero">
+      <div class="workbench-radar" aria-hidden="true">
+        <span class="workbench-radar-sweep"></span>
+        <ShieldCheck :size="52" :stroke-width="1.25" />
+      </div>
+      <div class="workbench-hero-copy">
+        <h1>网络安全监管工作台</h1>
+        <p class="workbench-status" :data-state="failure ? 'error' : data ? 'ready' : 'loading'" role="status">
+          <span aria-hidden="true"></span>{{ failure ? (data ? '刷新失败，显示上次数据' : '监管数据加载失败')
+            : data ? '监管数据已同步' : '正在加载监管数据' }}
+        </p>
+        <RouterLink class="button workbench-launch" :to="dashboardTabLocation" target="_blank" rel="noopener">
+          <Activity :size="16" aria-hidden="true" />打开指挥驾驶舱<ArrowUpRight :size="15" aria-hidden="true" />
+        </RouterLink>
+      </div>
     </header>
 
     <div class="v2-stat-grid" aria-label="态势总览">
-      <article v-for="figure in figures" :key="figure.label" class="v2-stat-card" :data-color="figure.color">
+      <RouterLink v-for="figure in figures" :key="figure.label" class="v2-stat-card" :data-color="figure.color"
+        :to="figure.to">
+        <span class="workbench-metric-title">
+          <span class="workbench-metric-icon" aria-hidden="true"><component :is="figure.icon" :size="18" /></span>
+          {{ figure.label }}<ArrowUpRight :size="15" class="workbench-metric-arrow" aria-hidden="true" />
+        </span>
         <strong>{{ figure.number === undefined ? '—' : formatNumber.format(figure.number) }}</strong>
-        <span>{{ figure.label }}</span>
         <small>{{ figure.help || '—' }}</small>
-      </article>
+      </RouterLink>
     </div>
 
     <div class="v2-kpi-grid">
-      <section class="panel v2-card-pad" aria-labelledby="workbench-queue">
-        <header class="v2-section-header">
-          <h2 id="workbench-queue">待我审核<span v-if="data">（{{ formatNumber.format(queueCount) }} 项）</span></h2>
-          <button class="button neutral small" type="button" :disabled="loading" @click="refreshWorkbench">刷新待办</button>
-        </header>
-        <AsyncState :loading="loading && !data" :error="failure && !tasks.length ? failure : ''"
-          :empty="!tasks.length" empty-text="当前没有待办理事项。" @retry="refreshWorkbench">
-          <div class="table-wrap v2-workbench-table">
-            <table class="data-table">
-              <thead><tr><th>待办事项</th><th>上下文说明</th><th>剩余时限</th><th>操作</th></tr></thead>
-              <tbody>
-                <tr v-for="item in tasks" :key="item.resource + ':' + item.id">
-                  <td><span class="status-badge" :class="item.badge"><span aria-hidden="true"></span>{{ item.label }}</span></td>
-                  <td>{{ item.systemName }}<template v-if="item.number"> · {{ item.number }}</template></td>
-                  <td class="deadline-cell" :data-urgency="item.urgency ?? item.deadlineInfo.urgency">
-                    <time v-if="item.deadline" :datetime="item.deadline">{{ item.deadlineInfo.text }}</time>
-                    <small v-if="item.deadline" class="muted">{{ item.deadline }}</small>
-                    <span v-else class="muted">{{ item.deadlineInfo.text }}</span>
-                  </td>
-                  <td><RouterLink class="text-action" :to="item.to">直达处理</RouterLink></td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        </AsyncState>
-        <p v-if="queueCount > tasks.length" class="muted queue-note">当前显示前 {{ tasks.length }} 项，完整清单可在各业务模块查看。</p>
-        <p v-if="failure && tasks.length" class="form-message error-message" role="status">{{ failure }}</p>
-      </section>
+      <div class="workbench-primary">
+        <section class="panel v2-card-pad" aria-labelledby="workbench-queue">
+          <header class="v2-section-header">
+            <h2 id="workbench-queue">待我审核<span v-if="data">（{{ formatNumber.format(queueCount) }} 项）</span></h2>
+            <button class="button neutral small" type="button" :disabled="loading" @click="refreshWorkbench">刷新待办</button>
+          </header>
+          <AsyncState :loading="loading && !data" :error="failure && !tasks.length ? failure : ''"
+            :empty="!tasks.length" empty-text="当前没有待办理事项。" @retry="refreshWorkbench">
+            <div class="table-wrap v2-workbench-table">
+              <table class="data-table">
+                <thead><tr><th>待办事项</th><th>上下文说明</th><th>剩余时限</th><th>操作</th></tr></thead>
+                <tbody>
+                  <tr v-for="item in tasks" :key="item.resource + ':' + item.id">
+                    <td><span class="status-badge" :class="item.badge"><span aria-hidden="true"></span>{{ item.label }}</span></td>
+                    <td>{{ item.systemName }}<template v-if="item.number"> · {{ item.number }}</template></td>
+                    <td class="deadline-cell" :data-urgency="item.urgency ?? item.deadlineInfo.urgency">
+                      <time v-if="item.deadline" :datetime="item.deadline">{{ item.deadlineInfo.text }}</time>
+                      <small v-if="item.deadline" class="muted">{{ item.deadline }}</small>
+                      <span v-else class="muted">{{ item.deadlineInfo.text }}</span>
+                    </td>
+                    <td><RouterLink class="text-action" :to="item.to">直达处理</RouterLink></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </AsyncState>
+          <p v-if="queueCount > tasks.length" class="muted queue-note">当前显示前 {{ tasks.length }} 项，完整清单可在各业务模块查看。</p>
+          <p v-if="failure && tasks.length" class="form-message error-message" role="status">{{ failure }}</p>
+        </section>
+
+        <section class="panel v2-card-pad" aria-labelledby="quick-title">
+          <header class="v2-section-header"><h2 id="quick-title">快捷入口</h2></header>
+          <nav class="v2-quick-grid" aria-label="快捷入口">
+            <RouterLink v-for="item in shortcuts" :key="item.name" class="v2-quick" :to="item.to"
+              :target="item.to === dashboardTabLocation ? '_blank' : undefined"
+              :rel="item.to === dashboardTabLocation ? 'noopener' : undefined">
+              <span class="v2-quick-icon" aria-hidden="true"><component :is="item.icon" :size="19" /></span>{{ item.name }}
+            </RouterLink>
+          </nav>
+        </section>
+      </div>
 
       <aside class="panel v2-card-pad" aria-label="关键指标和临期提醒">
         <header class="v2-section-header"><h2>关键指标</h2></header>
@@ -143,43 +176,145 @@ const queueCount = computed(() => data.value?.workflow?.pending ?? tasks.value.l
         </nav>
       </aside>
     </div>
-
-    <section class="panel v2-card-pad v2-quick-panel" aria-labelledby="quick-title">
-      <header class="v2-section-header"><h2 id="quick-title">快捷入口</h2></header>
-      <nav class="v2-quick-grid" aria-label="快捷入口">
-        <template v-for="item in shortcuts" :key="item.name">
-          <RouterLink v-if="item.to" class="v2-quick" :to="item.to"
-            :target="item.to === dashboardTabLocation ? '_blank' : undefined"
-            :rel="item.to === dashboardTabLocation ? 'noopener' : undefined">
-            <span class="v2-quick-icon" aria-hidden="true">{{ item.icon }}</span>{{ item.name }}
-          </RouterLink>
-          <span v-else class="v2-quick v2-unavailable" aria-disabled="true" title="本地版本尚未接入">
-            <span class="v2-quick-icon" aria-hidden="true">{{ item.icon }}</span>{{ item.name }}
-          </span>
-        </template>
-      </nav>
-    </section>
   </section>
 </template>
 
 <style scoped>
-.v2-stat-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin-bottom: 16px; }
+.workbench-hero {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+  min-height: 228px;
+  padding: clamp(20px, 3.2vw, 48px);
+  margin-bottom: 20px;
+  color: #f0f8ff;
+  background:
+    radial-gradient(ellipse at 76% 48%, #20628c88, transparent 58%),
+    linear-gradient(110deg, #0c213a 20%, #133652 100%);
+  border: 1px solid #335b76;
+  border-radius: var(--radius);
+  box-shadow: 0 10px 25px #132f4722;
+}
+
+.workbench-hero::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: 0 0 0 24%;
+  background:
+    repeating-linear-gradient(90deg, #7fbad92b 0 1px, transparent 1px 32px),
+    repeating-linear-gradient(0deg, #7fbad92b 0 1px, transparent 1px 32px);
+  mask-image: linear-gradient(90deg, transparent 5%, #000 75%);
+  pointer-events: none;
+}
+
+.workbench-hero-copy { min-width: 0; }
+.workbench-hero h1 { font-size: clamp(1.55rem, 3vw, 2.65rem); letter-spacing: .035em; }
+.workbench-status {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 20px;
+  margin: 10px 0 20px;
+  color: #bad3e8;
+  font-size: 13px;
+}
+
+.workbench-status span {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 100%;
+  background: #96b1c7;
+}
+.workbench-status[data-state='ready'] span { background: #76dcbd; box-shadow: 0 0 8px #64d4b06b; }
+.workbench-status[data-state='error'] span { background: #ffbe89; }
+
+.workbench-launch {
+  min-height: 39px;
+  padding-inline: 13px;
+  background: #b0e5fc;
+  color: #102c43;
+  border: 1px solid #c8eeff;
+  font-weight: 650;
+}
+.workbench-launch:hover { background: #dcf5ff; }
+.workbench-launch:focus-visible { outline-color: #b0e5fc; }
+
+.workbench-radar {
+  display: grid;
+  place-items: center;
+  position: absolute;
+  z-index: -1;
+  right: clamp(32px, 10vw, 180px);
+  top: 50%;
+  width: clamp(192px, 24vw, 340px);
+  aspect-ratio: 1;
+  overflow: hidden;
+  transform: translateY(-50%);
+  border-radius: 50%;
+  background:
+    radial-gradient(circle, transparent 0 20%, #70bed654 20.3% 20.7%,
+      transparent 21% 35%, #70bed65c 35.3% 35.7%,
+      transparent 36% 47%, #8ccfe37f 47.3% 47.7%, transparent 48%),
+    linear-gradient(90deg, transparent 49.8%, #83cbe34d 50%, transparent 50.3%),
+    linear-gradient(0deg, transparent 49.8%, #83cbe34d 50%, transparent 50.3%);
+  pointer-events: none;
+}
+.workbench-radar::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(circle at 70% 21%, #9eeaff 0 2px, #67bbec44 3px, transparent 6px),
+    radial-gradient(circle at 72% 62%, #85dffa 0 2px, #6aaee654 3px, transparent 6px),
+    radial-gradient(circle at 23% 66%, #9ae8ff 0 2px, #67bbec44 3px, transparent 6px);
+}
+.workbench-radar-sweep {
+  position: absolute;
+  inset: 0;
+  background: conic-gradient(from 238deg, transparent 0deg 282deg, #6fd9ff20 323deg,
+    #6fd9ff61 359deg, transparent 360deg);
+  mask-image: radial-gradient(circle, #000 0 64%, transparent 66%);
+}
+.workbench-radar svg {
+  position: relative;
+  z-index: 1;
+  color: #ace8ff;
+  filter: drop-shadow(0 0 9px #8edaff8a);
+}
+
+.v2-stat-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin-bottom: 18px; }
 .v2-stat-card {
   position: relative; overflow: hidden; background: var(--paper); border: 1px solid var(--line);
-  border-radius: var(--radius); padding: 16px; box-shadow: var(--shadow-1);
+  border-radius: var(--radius); padding: 14px 16px 15px; box-shadow: var(--shadow-1);
 }
 .v2-stat-card::before {
-  content: ""; position: absolute; inset: 0 auto 0 0; width: 4px; background: var(--marker, var(--c-info-bg));
+  content: ''; position: absolute; inset: 0 0 auto; height: 2px;
+  background: linear-gradient(90deg, var(--marker, var(--c-primary)), transparent 70%);
 }
 [data-color="teal"] { --marker: var(--c-teal); }
 [data-color="warn"] { --marker: var(--c-warn); }
 [data-color="danger"] { --marker: var(--c-danger); }
-[data-color="purple"] { --marker: var(--c-purple-bg); }
-.v2-stat-card strong, .v2-stat-card span, .v2-stat-card small { display: block; }
-.v2-stat-card strong { color: var(--c-primary-700); font-size: 26px; line-height: 1.1; }
-.v2-stat-card span { margin-top: 4px; font-size: 13px; color: var(--muted); }
-.v2-stat-card small { margin-top: 8px; font-size: 12px; color: var(--c-text-3); }
-.v2-kpi-grid { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 16px; }
+.v2-stat-card:hover, .v2-stat-card:focus-visible { border-color: #729eba; }
+.workbench-metric-title { display: flex; align-items: center; gap: 8px; color: var(--muted); }
+.workbench-metric-icon {
+  display: grid; place-items: center; flex: none; width: 33px; height: 33px; border-radius: 7px;
+  color: var(--marker, var(--c-primary));
+  background: color-mix(in srgb, var(--marker, var(--c-primary)) 9%, white);
+}
+.workbench-metric-arrow { margin-left: auto; color: #4e718d; }
+.v2-stat-card strong, .v2-stat-card small { display: block; }
+.v2-stat-card strong {
+  margin-top: 9px; color: var(--c-primary-700); font-size: 30px; line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+}
+.v2-stat-card[data-color='danger'] strong { color: var(--c-danger); }
+.v2-stat-card small { margin-top: 6px; font-size: 12px; color: var(--c-text-3); }
+.v2-kpi-grid { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); align-items: start; gap: 16px; }
+.workbench-primary { min-width: 0; display: grid; gap: 16px; }
 .v2-card-pad { padding: 16px; }
 .v2-section-header {
   display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px;
@@ -212,8 +347,7 @@ const queueCount = computed(() => data.value?.workflow?.pending ?? tasks.value.l
 .v2-task-card strong { display: block; color: var(--text); font-weight: 500; }
 .v2-task-card small { color: var(--muted); font-size: 12px; }
 .v2-metric-links { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 10px; font-size: 12px; }
-.v2-quick-panel { margin-top: 16px; }
-.v2-quick-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; }
+.v2-quick-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100px, 100%), 1fr)); gap: 12px; }
 .v2-quick {
   display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 16px 8px;
   border: 1px solid var(--line); border-radius: var(--radius); color: var(--muted); font-size: 13px;
@@ -223,11 +357,29 @@ a.v2-quick:hover { border-color: var(--primary); }
   display: grid; place-items: center; width: 38px; height: 38px; border-radius: 10px;
   background: var(--c-info-bg); color: var(--primary); font-size: 18px;
 }
+
+@media (prefers-reduced-motion: no-preference) {
+  .workbench-radar-sweep { animation: workbench-scan 27s linear infinite; }
+  .v2-stat-card { transition: border-color .16s ease, box-shadow .16s ease, transform .16s ease; }
+  .v2-stat-card:hover { transform: translateY(-2px); box-shadow: 0 7px 18px #24507818; }
+}
+@keyframes workbench-scan { to { transform: rotate(1turn); } }
+
 @media (max-width: 1080px) {
   .v2-kpi-grid { grid-template-columns: 1fr; }
 }
 @media (max-width: 760px) {
   .v2-stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .v2-quick-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .workbench-hero { min-height: 180px; }
+  .workbench-radar { right: -20px; opacity: .37; }
+}
+@media (max-width: 460px) {
+  .v2-stat-grid { gap: 8px; }
+  .v2-stat-card { padding: 10px; }
+  .workbench-metric-title { gap: 5px; font-size: 12px; }
+  .workbench-metric-icon { width: 25px; height: 25px; }
+  .workbench-metric-icon svg { width: 15px; }
+  .workbench-metric-arrow { display: none; }
 }
 </style>

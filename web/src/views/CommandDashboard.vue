@@ -317,7 +317,7 @@ onScopeDispose(() => {
     <main class="command-stage">
       <header class="screen-header">
         <div class="screen-title">
-          <Shield class="title-icon" aria-hidden="true" />
+          <span class="screen-title-mark" aria-hidden="true"><ShieldCheck class="title-icon" /></span>
           <div>
             <h1>指挥驾驶舱</h1>
             <p>网络安全等级保护 · {{ displayedDistrictName || '全域' }}</p>
