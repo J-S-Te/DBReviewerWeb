@@ -108,19 +108,6 @@ a.v2-nav-item:hover { background: rgba(255,255,255,.06); color: #fff; }
 .v2-operator strong { color: var(--text); }
 .v2-menu-toggle, .v2-scrim { display: none; }
 .v2-content { padding: 20px; max-width: none; }
-.regulator-shell { --rail: #102438; }
-.regulator-shell .v2-sidebar { border-right: 1px solid #203b51; }
-.regulator-shell .v2-brand { background: #122b43; }
-.regulator-shell .v2-brand small { color: #a1b9cb; }
-.regulator-shell .v2-logo { background: #193951; color: #a8d6ee; border: 1px solid #456783; }
-.regulator-shell .v2-nav-item { border-radius: 4px; }
-.regulator-shell .v2-nav-item.active { background: #1c3d58; box-shadow: inset 3px 0 #75b6dc; }
-.regulator-shell .v2-nav-item.active .v2-nav-icon { color: #bce5fc; background: #294d67; }
-.regulator-shell .v2-nav-item:focus-visible { outline-color: #92c8e9; }
-.regulator-shell .v2-topbar { background: #fff; border-bottom-color: #d8e1ea; }
-.regulator-shell .v2-topbar .v2-crumb { color: #193952; font-weight: 650; }
-.regulator-shell .v2-bell { display: grid; place-items: center; min-width: 34px; min-height: 34px; }
-.regulator-shell .v2-bell:hover { border-radius: 4px; background: #edf4f8; }
 .role-shell {
   --rail: #f8fafc;
   --c-primary: #275a84;

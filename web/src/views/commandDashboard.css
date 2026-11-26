@@ -17,6 +17,11 @@
 @media (prefers-reduced-motion: no-preference) {
   .command-screen :deep(.dashboard-loop-list) { scrollbar-width: none; }
   .command-screen :deep(.dashboard-loop-list::-webkit-scrollbar) { display: none; }
+  .screen-title-mark { animation: screen-title-entrance .36s ease-out both; }
+}
+@keyframes screen-title-entrance {
+  from { opacity: .45; transform: translateX(-.22em); }
+  to { opacity: 1; transform: none; }
 }
 .command-stage {
   --screen-gap: .72em;
@@ -34,7 +39,12 @@
   align-items: center; gap: .7em; padding: .1em .2em .65em; border-bottom: 1px solid #2a415d;
 }
 .screen-title { display: flex; align-items: center; gap: .65em; min-width: 0; }
-.title-icon { width: 2em; height: 2em; color: #73caff; flex: none; filter: drop-shadow(0 0 5px #1684ce6e); }
+.screen-title-mark {
+  display: grid; place-items: center; flex: none; width: 2.75em; height: 2.75em;
+  color: #90dafb; background: #102a42; border: 1px solid #416d8b; border-radius: .43em;
+  box-shadow: inset 0 0 12px #54a5e322;
+}
+.title-icon { width: 1.8em; height: 1.8em; }
 .screen-title h1 { margin: 0; color: #f0f7ff; font-size: 1.93em; letter-spacing: .07em; line-height: 1.14; }
 .screen-title p { margin: .21em 0 0; color: #9ab7cd; font-size: .75em; letter-spacing: .13em; }
 .screen-meta, .screen-actions { display: flex; align-items: center; gap: .45em; }
@@ -258,7 +268,7 @@ a.duty-item { grid-template-columns: 1em minmax(0, 1fr) auto .9em; }
   .screen-header { gap: .45em; }
   .screen-title h1 { font-size: 1.35em; }
   .screen-title p { font-size: .67em; }
-  .title-icon { display: none; }
+  .screen-title-mark { display: none; }
   .screen-meta { flex-wrap: wrap; justify-content: flex-end; gap: .25em .45em; }
   .screen-actions { gap: .27em; }
   .screen-tabs { gap: .1em; }

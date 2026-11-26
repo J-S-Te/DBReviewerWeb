@@ -2,7 +2,7 @@
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   Bell, BookOpen, ChartNoAxesCombined, ClipboardList, FileCheck, Files, FileText,
-  LayoutDashboard, ListChecks, Mail, Settings, Shield, ShieldAlert, Users, Wrench,
+  LayoutDashboard, ListChecks, Mail, Settings, ShieldAlert, ShieldCheck, Users, Workflow, Wrench,
 } from '@lucide/vue'
 import { useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
 import V2RouteDialog from './components/V2RouteDialog.vue'
@@ -177,6 +177,8 @@ const activeScopedGroup = computed(() => {
 const currentScopeQuery = computed(() => ({ [noticeScopeKey.value]: noticeScope.value || undefined }))
 const module = computed(() => modules.find(item => item.selected.includes(section.value)))
 const activeGroup = computed(() => module.value?.key ?? section.value)
+const moduleIcon = computed(() => navigation.flatMap(group => group.items)
+  .find(item => item.key === module.value?.key)?.icon)
 const CaseList = defineAsyncComponent(() => import('./views/CaseList.vue'))
 const lists = {
   filings: { component: CaseList, props: { kind: 'filings' } },
@@ -361,7 +363,7 @@ onBeforeUnmount(() => {
     <a class="skip-link" href="#workspace-content">跳至主要内容</a>
     <aside id="v2-sidebar" class="v2-sidebar" :class="{ 'v2-sidebar-open': sidebarOpen }">
       <RouterLink class="v2-brand" to="/" aria-label="等级保护智能体工作台">
-        <span class="v2-logo" aria-hidden="true"><Shield :size="17" /></span>
+        <span class="v2-logo" aria-hidden="true"><ShieldCheck :size="21" /></span>
         <span>等级保护智能体<small>网络安全监管</small></span>
       </RouterLink>
       <nav aria-label="业务导航" class="v2-navigation">
@@ -391,7 +393,7 @@ onBeforeUnmount(() => {
           aria-label="打开业务导航" @click="sidebarOpen = !sidebarOpen">☰</button>
         <nav aria-label="当前位置" class="v2-crumb">{{ module?.title ?? route.meta.title }}</nav>
         <span class="v2-topbar-spacer"></span>
-        <RouterLink class="v2-flow-link" to="/flow">⤢ 流程示意</RouterLink>
+        <RouterLink class="v2-flow-link" to="/flow"><Workflow :size="15" aria-hidden="true" />流程示意</RouterLink>
         <RouterLink class="button neutral small" :to="scopedHome('institution')">机构端</RouterLink>
         <RouterLink class="button neutral small" :to="scopedHome('operator')">运营端</RouterLink>
         <details ref="reminderPanel" class="v2-reminder" @keydown.escape="closeReminders">
@@ -422,8 +424,10 @@ onBeforeUnmount(() => {
         <span class="v2-operator"><strong>监管工作台</strong><small>本地业务测试</small></span>
       </header>
       <main id="workspace-content" ref="backdropRef" class="content v2-content" tabindex="-1">
+        <div :key="'scan-' + activeGroup" class="regulator-navigation-scan" aria-hidden="true"></div>
         <template v-if="module">
-          <header class="v2-page-head">
+          <header :key="module.key" class="v2-page-head regulator-module-head">
+            <span class="regulator-module-icon" aria-hidden="true"><component :is="moduleIcon" :size="24" /></span>
             <div><h1>{{ module.title }}</h1><p>{{ module.subtitle }}</p></div>
           </header>
           <nav class="v2-tabs" :aria-label="module.title + '页签'">
