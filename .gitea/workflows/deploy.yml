@@ -15,13 +15,9 @@ jobs:
           git clone http://192.168.3.22:3000/admin/grade-business.git .
           
           echo "开始编译..."
-          # 强制使用 Ubuntu 本地的 Go 1.21.13
-          export GOTOOLCHAIN=local
+          # 删掉了 GOTOOLCHAIN=local 和 go mod edit
+          # Go 会自动检测依赖，并通过 goproxy.cn 瞬间下载所需的 1.25/1.26 版本
           
-          # 【关键修改】动态修改 go.mod，把要求的版本降级为 1.21，以适配服务器
-          go mod edit -go=1.21
-          
-          # 编译主程序
           go build -o grade-business ./cmd/manager
           
           echo "编译产物生成:"
