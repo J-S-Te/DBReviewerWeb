@@ -5,26 +5,23 @@ on:
 
 jobs:
   build-deploy:
-    # 必须与 Ubuntu 上注册 Runner 时的标签一致
     runs-on: ubuntu-vm
     
     steps:
       - name: 编译打包
         run: |
           echo "开始从内网 Gitea 拉取代码..."
-          # 清理可能残留的旧文件，然后从内网直接克隆代码
           rm -rf ./* .git
           git clone http://192.168.3.22:3000/admin/grade-business.git .
           
-          echo "当前目录文件:"
-          ls -la
-          
           echo "开始编译..."
-          # 强制使用 Ubuntu 本地已安装的 Go 1.21.13，防止去外网下载 1.26
+          # 强制使用 Ubuntu 本地的 Go 1.21.13
           export GOTOOLCHAIN=local
           
-          # 注意：根据你之前的目录结构，主程序入口应该在 cmd/manager
-          # 如果你的 main.go 在其他地方，请修改下面的 ./cmd/manager
+          # 【关键修改】动态修改 go.mod，把要求的版本降级为 1.21，以适配服务器
+          go mod edit -go=1.21
+          
+          # 编译主程序
           go build -o grade-business ./cmd/manager
           
           echo "编译产物生成:"
@@ -33,16 +30,8 @@ jobs:
       - name: 部署到本机 (Ubuntu)
         run: |
           echo "开始部署..."
-          # 创建目标目录
           mkdir -p /opt/grade-business
-          
-          # 复制可执行文件到目标目录
           cp grade-business /opt/grade-business/
-          
-          # 赋予执行权限
           chmod +x /opt/grade-business/grade-business
-          
-          # 如果你配置了 systemd 服务，可以取消下面这行的注释来重启服务
-          # sudo systemctl restart grade-business
           
           echo "🎉 部署成功！文件已推送至 /opt/grade-business/"
