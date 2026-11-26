@@ -6,7 +6,7 @@ on:
 jobs:
   build-deploy:
     # 【关键修改 1】加上 :host 后缀，强制在宿主机运行，不用 Docker
-    runs-on: ubuntu-vm:host 
+    runs-on: ubuntu-vm
     
     steps:
       - name: 检出代码
