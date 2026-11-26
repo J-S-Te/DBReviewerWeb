@@ -10,6 +10,8 @@
 
 推送到 `main` 后，`ubuntu-vm` Runner 构建触发该次发布的提交。前端使用 `web/package.json` 声明的 pnpm 版本和锁文件，和 Go 二进制一起发布。Runner 需要 Git、Go、curl、iproute2、flock 和 systemd 操作权限。缺少 Node.js 24 或 Corepack 时，流水线下载并校验固定版本的 Node.js 构建包，解压到临时工作目录。首次部署使用 Docker Compose v2 和 OpenSSL 初始化数据库。
 
+下载不稳定的 Runner 可将对应架构的 Node.js 官方归档放在 `/opt/grade-business/.ci-cache/node`。流水线使用与在线下载相同的 SHA-256 校验，校验通过后才复用缓存。
+
 首次部署自动创建独立 PostgreSQL 的 `grade_business` 数据库和 `grade-business-release_business-data` 数据卷，默认数据库端口为本机 `15445`。应用凭据写入 `/opt/grade-business/bootstrap.env`，权限为 `0600`，重试沿用原文件及数据卷。已有 systemd 服务继续使用其数据库、附件目录和端口。应用启动时执行数据库迁移。
 
 流水线优先使用 Ubuntu 到 Gitea 路由选择的私有 IPv4 和网段，首次默认应用端口为 `18444`。客户端从同一网段用发布日志中的地址访问。当前版本无登录校验，内网入口沿用同源限制，允许服务器所在网段的客户端访问。单独执行本机开发命令时仍使用回环地址。
