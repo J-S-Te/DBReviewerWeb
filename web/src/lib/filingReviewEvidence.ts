@@ -81,6 +81,15 @@ export function wordEvidenceTarget(evidence: FilingRuleEvidence, attachments: At
 }
 
 /**
+ * 用途 为证据和原文生成一致的段落标识，区分归档中同名文件。
+ * 参数 member 是可选归档成员的完整路径，paragraph 是原件段号。
+ * 返回值 可匹配的段落标识，缺少段号时为空。
+ */
+export function wordParagraphKey(member?: string, paragraph?: number) {
+  return paragraph === undefined ? undefined : JSON.stringify([member ?? '', paragraph])
+}
+
+/**
  * 用途 判断指定原始段号是否存在于本次实际返回的文字预览。
  * 参数 document 为已加载的 Word，number 为原件的解析段号。
  * 返回值 标题或段落文字，缺失或超出预览范围时为空。

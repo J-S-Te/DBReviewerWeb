@@ -5,7 +5,8 @@ import { api, ApiError, errorText, isAbort } from '../lib/api'
 import { formatTime } from '../lib/domain'
 import type { Attachment, FilingMaterialReview, FilingReviewItem, FilingReviewStatus,
   FilingRuleCheck, FilingRuleEvidence, FilingRuleReview } from '../lib/domain'
-import { canPreviewWord, reviewRows, wordEvidenceTarget, type WordEvidenceTarget } from '../lib/filingReviewEvidence'
+import { canPreviewWord, reviewRows, wordEvidenceTarget, wordParagraphKey,
+  type WordEvidenceTarget } from '../lib/filingReviewEvidence'
 import FilingReviewDocument from './FilingReviewDocument.vue'
 
 const props = defineProps<{
@@ -33,10 +34,19 @@ const reviewedCount = computed(() => form.value?.items.filter(item => item.revie
 const selection = shallowRef<{ rule: string; index: number; evidence: FilingRuleEvidence }>()
 const workspace = ref<HTMLElement>()
 const commentPane = ref<HTMLElement>()
-const connector = shallowRef<{ path: string; x: number; y: number; endX: number; endY: number }>()
+const commentList = ref<HTMLOListElement>()
+type VisibleCitation = { id: string; anchor: string; source: DOMRect; x: number; y: number; active: boolean }
+type Connector = { id: string; anchor: string; path: string; x: number; y: number; endX: number; endY: number
+  active: boolean; outside?: 'above' | 'below' }
+const connectors = shallowRef<Connector[]>([])
+const linkedAnchors = computed<ReadonlySet<string>>(previous => {
+  const current = new Set(connectors.value.filter(link => !link.outside).map(link => link.anchor))
+  return previous?.size === current.size && [...current].every(anchor => previous.has(anchor)) ? previous : current
+})
 const connectorGradient = useId()
 let frame = 0
 let resize: ResizeObserver | undefined
+let followPending = false
 
 /**
  * 用途 激活某条审核依据，并将相应附件交给原文预览。
@@ -62,7 +72,19 @@ async function selectEvidence(rule: string, index: number, evidence: FilingRuleE
  */
 function clearCitation() {
   selection.value = target.value = undefined
-  connector.value = undefined
+  connectors.value = []
+}
+
+/**
+ * 用途 为当前附件中可定位的审核依据生成段落标识。
+ * 参数 evidence 为审核依据，包含附件标识和原始出处。
+ * 返回值 当前预览可匹配的段落标识，其他附件或无段号时为空。
+ */
+function citationParagraph(evidence: FilingRuleEvidence) {
+  const attachment = activeAttachment.value
+  if (!attachment || attachment.id !== evidence.attachmentId) return
+  const source = wordEvidenceTarget(evidence, [attachment])
+  return wordParagraphKey(source?.member, source?.paragraph)
 }
 
 /**
@@ -85,7 +107,7 @@ function chooseAttachment(id: string) {
 function toggleScope() {
   showAll.value = !showAll.value
   if (commentPane.value) commentPane.value.scrollTop = 0
-  queueLink()
+  followLinks()
 }
 
 /**
@@ -105,43 +127,103 @@ function returnToCitation() {
  * 返回值 无。
  */
 function queueLink() {
-  cancelAnimationFrame(frame)
-  frame = requestAnimationFrame(drawLink)
+  if (!frame) frame = requestAnimationFrame(drawLinks)
 }
 
 /**
- * 用途 根据当前可见的文字与批注位置绘制连线。
+ * 用途 在批注位置或内容变化时允许原文跟随新的可见出处。
  * 参数 无。
- * 返回值 无，任一端滚出面板时清除连线。
+ * 返回值 无。
  */
-function drawLink() {
-  connector.value = undefined
-  const root = workspace.value
-  const origin = root?.querySelector('[data-review-anchor]')
-  const destination = root?.querySelector('[data-current-citation]')
-  if (!root || !origin || !destination) return
-  const a = origin.getBoundingClientRect()
-  const b = destination.getBoundingClientRect()
-  if (!visibleInPane(origin, a) || !visibleInPane(destination, b) || a.right >= b.left) return
-  const area = root.getBoundingClientRect()
-  const x = a.right - area.left
-  const y = a.top + a.height / 2 - area.top
-  const endX = b.left - area.left
-  const endY = b.top + b.height / 2 - area.top
+function followLinks() {
+  followPending = true
+  queueLink()
+}
+
+/**
+ * 用途 计算段落或出处在可滚动面板内的可见位置。
+ * 参数 bounds、pane 分别为内容和面板的边界。
+ * 返回值 可见部分的垂直中心，完全不可见时为空。
+ */
+function visibleMidpoint(bounds: DOMRect, pane: DOMRect) {
+  const top = Math.max(bounds.top, pane.top)
+  const bottom = Math.min(bounds.bottom, pane.bottom)
+  return bottom > top ? (top + bottom) / 2 : undefined
+}
+
+/**
+ * 用途 为视口内每条有明确段号的批注查找对应原文位置。
+ * 参数 preview、comments 为原文与批注的滚动区，commentBounds 为批注可见范围。
+ * 返回值 各条批注及其可定位的原文坐标。
+ */
+function visibleCitations(preview: HTMLElement, comments: HTMLElement, commentBounds: DOMRect) {
+  const origins = new Map(Array.from(preview.querySelectorAll<HTMLElement>('[data-review-paragraph]'),
+    paragraph => [paragraph.dataset.reviewParagraph, paragraph]))
+  const visible: VisibleCitation[] = []
+  for (const button of comments.querySelectorAll<HTMLElement>('[data-review-citation]')) {
+    const anchor = button.dataset.reviewCitation
+    const id = button.dataset.reviewCitationId
+    const origin = origins.get(anchor)
+    if (!id || !anchor || !origin) continue
+    const bounds = button.getBoundingClientRect()
+    const y = visibleMidpoint(bounds, commentBounds)
+    if (y === undefined) continue
+    visible.push({ id, anchor, source: origin.getBoundingClientRect(), x: bounds.left, y,
+      active: button.hasAttribute('data-current-citation') })
+  }
+  return visible
+}
+
+/**
+ * 用途 生成单条证据连线，原文滚出视口时将端点落在对应方向的边缘。
+ * 参数 citation 为批注与原文坐标，pane、area 为预览面板与画布边界。
+ * 返回值 曲线、端点及原文是否在可见范围。
+ */
+function makeConnector(citation: VisibleCitation, pane: DOMRect, area: DOMRect): Connector {
+  const midpoint = visibleMidpoint(citation.source, pane)
+  const outside = midpoint === undefined ? (citation.source.bottom <= pane.top ? 'above' : 'below') : undefined
+  const x = citation.source.right - area.left
+  const y = (midpoint ?? (outside === 'above' ? pane.top + 9 : pane.bottom - 9)) - area.top
+  const endX = citation.x - area.left
+  const endY = citation.y - area.top
   const bend = (endX - x) * 0.46
   const path = `M ${x} ${y} C ${x + bend} ${y}, ${endX - bend} ${endY}, ${endX} ${endY}`
-  connector.value = { path, x, y, endX, endY }
+  return { id: citation.id, anchor: citation.anchor, active: citation.active, path, x, y, endX, endY, outside }
 }
 
 /**
- * 用途 核对连线端点是否仍在各自可滚动面板内。
- * 参数 node 是端点元素，bounds 是端点矩形。
- * 返回值 端点的垂直中心可见时为真。
+ * 用途 同时绘制可见批注的连线，必要时将原文滚动到首条对应出处。
+ * 参数 无。
+ * 返回值 无，窄屏或不存在有效出处时清空画布。
  */
-function visibleInPane(node: Element, bounds: DOMRect) {
-  const pane = node.closest('[data-review-scroll]')?.getBoundingClientRect()
-  const midpoint = bounds.top + bounds.height / 2
-  return pane && midpoint >= pane.top && midpoint <= pane.bottom
+function drawLinks() {
+  frame = 0
+  const follow = followPending
+  followPending = false
+  const root = workspace.value
+  const preview = root?.querySelector<HTMLElement>('[data-review-preview]')
+  const comments = commentPane.value
+  if (!root || !preview || !comments) return
+  const pane = preview.getBoundingClientRect()
+  const right = comments.getBoundingClientRect()
+  if (pane.right > right.left) {
+    connectors.value = []
+    return
+  }
+  const area = root.getBoundingClientRect()
+  const citations = visibleCitations(preview, comments, right).filter(citation => citation.source.right < citation.x)
+  const links = citations.map(citation => makeConnector(citation, pane, area))
+  const first = citations[0]
+  if (follow && first && links.every(link => link.outside)) {
+    const previous = preview.scrollTop
+    preview.scrollTop += first.source.top - pane.top - pane.height / 3
+    if (preview.scrollTop !== previous) {
+      connectors.value = []
+      queueLink()
+      return
+    }
+  }
+  connectors.value = links
 }
 
 /**
@@ -238,6 +320,11 @@ watch(() => [props.path, props.revision], () => {
   void load(false)
 }, { immediate: true })
 watch(() => props.path, () => chooseAttachment(''))
+watch(rows, followLinks, { flush: 'post' })
+watch(commentList, (list, previous) => {
+  if (previous) resize?.unobserve(previous)
+  if (list) resize?.observe(list)
+})
 watch(() => props.checks, () => {
   const chosen = selection.value
   if (!chosen) return
@@ -249,6 +336,7 @@ watch(() => props.checks, () => {
 onMounted(() => {
   resize = new ResizeObserver(queueLink)
   if (workspace.value) resize.observe(workspace.value)
+  if (commentList.value) resize.observe(commentList.value)
 })
 onBeforeUnmount(() => {
   requests.abort()
@@ -269,8 +357,8 @@ onBeforeUnmount(() => {
     <p v-if="loading && !form" class="hint-row" role="status">正在读取逐项审核…</p>
     <div ref="workspace" class="review-workspace" @scroll.capture="queueLink">
       <FilingReviewDocument :key="revision" :path="path" :attachments="attachments"
-        :attachment="activeAttachment" :target="target" @select-attachment="chooseAttachment"
-        @return-to-citation="returnToCitation" @geometry="queueLink" />
+        :attachment="activeAttachment" :target="target" :linked-anchors="linkedAnchors"
+        @select-attachment="chooseAttachment" @return-to-citation="returnToCitation" @geometry="followLinks" />
       <section class="review-comments" aria-labelledby="review-comments-title">
         <header class="review-toolbar">
           <div class="review-toolbar-title">
@@ -285,9 +373,10 @@ onBeforeUnmount(() => {
           <button v-if="form && activeAttachment" type="button" class="button neutral small scope-button"
             @click="toggleScope">{{ showAll ? '返回当前附件' : '查看全部批注' }}</button>
         </header>
-        <div ref="commentPane" class="review-scroll" data-review-scroll tabindex="0" aria-label="逐项审核批注">
+        <div ref="commentPane" class="review-scroll" data-review-scroll tabindex="0" aria-label="逐项审核批注"
+          @scroll.passive="followLinks">
           <p v-if="form && !rows.length" class="review-empty muted" role="status">当前附件暂无关联的审核批注。</p>
-          <ol v-if="rows.length" class="review-items">
+          <ol v-if="rows.length" ref="commentList" class="review-items">
             <li v-for="{ item, check, citations } in rows" :key="item.ruleId" class="review-item">
               <div class="review-row">
                 <div class="review-main">
@@ -304,6 +393,8 @@ onBeforeUnmount(() => {
                       <ul v-if="citations.length" class="review-evidence" aria-label="审核依据">
                         <li v-for="{ evidence, index } in citations" :key="index">
                           <button type="button" class="evidence-button"
+                            :data-review-citation="citationParagraph(evidence)"
+                            :data-review-citation-id="item.ruleId + ':' + index"
                             :aria-pressed="selection?.rule === item.ruleId && selection?.index === index"
                             :data-current-citation="selection?.rule === item.ruleId && selection?.index === index
                               ? '' : undefined"
@@ -347,18 +438,22 @@ onBeforeUnmount(() => {
           </ol>
         </div>
       </section>
-      <svg v-if="connector" class="review-connector" aria-hidden="true" focusable="false">
+      <svg v-if="connectors.length" class="review-connector" aria-hidden="true" focusable="false">
         <defs>
-          <linearGradient :id="connectorGradient" gradientUnits="userSpaceOnUse"
-            :x1="connector.x" :x2="connector.endX">
+          <linearGradient :id="connectorGradient" gradientUnits="userSpaceOnUse" x1="48%" x2="64%">
             <stop stop-color="#087e9c" />
             <stop offset="100%" stop-color="#315cc6" />
           </linearGradient>
         </defs>
-        <path :d="connector.path" class="connector-track" />
-        <path :d="connector.path" class="connector-line" :stroke="'url(#' + connectorGradient + ')'" />
-        <circle :cx="connector.x" :cy="connector.y" r="4" fill="#087e9c" />
-        <circle :cx="connector.endX" :cy="connector.endY" r="4" fill="#315cc6" />
+        <g v-for="link in connectors" :key="link.id" :data-review-connection="link.id"
+          :class="{ 'connector-active': link.active, 'connector-outside': link.outside }">
+          <path :d="link.path" class="connector-track" />
+          <path :d="link.path" class="connector-line" :stroke="'url(#' + connectorGradient + ')'" />
+          <path v-if="link.outside" class="connector-direction" d="M -4 2 L 0 -2 L 4 2"
+            :transform="`translate(${link.x} ${link.y}) scale(1 ${link.outside === 'above' ? 1 : -1})`" />
+          <circle v-else :cx="link.x" :cy="link.y" r="4" fill="#087e9c" class="connector-endpoint" />
+          <circle :cx="link.endX" :cy="link.endY" r="4" fill="#315cc6" class="connector-endpoint" />
+        </g>
       </svg>
     </div>
   </div>
@@ -414,8 +509,12 @@ onBeforeUnmount(() => {
 .evidence-button:hover, .evidence-button[aria-pressed="true"] { background: #eaf2ff; border-color: #7fa9e8; }
 .review-connector { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 1; }
 .review-connector path { fill: none; stroke-linecap: round; }
-.connector-track { stroke: #f7fbff; stroke-width: 7; }
-.connector-line { stroke-width: 2.4; }
+.connector-track { stroke: #f7fbff; stroke-width: 5; }
+.connector-line { stroke-width: 2; }
+.connector-active .connector-line { stroke-width: 3; }
+.connector-outside { opacity: .72; }
+.connector-outside .connector-line { stroke-dasharray: 4 4; }
+.connector-direction { stroke: #087e9c; stroke-width: 2; stroke-linejoin: round; }
 .review-connector circle { stroke: white; stroke-width: 1.7; }
 @media (min-width: 861px) {
   .review-workspace { grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr); }
