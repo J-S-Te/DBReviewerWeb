@@ -17468,6 +17468,10 @@ components:
       - level
       - status
       properties:
+        precheckStatus:
+          type: string
+          enum: [queued, running, succeeded, failed]
+          description: 监管端备案列表中当前材料和规则版本的预审任务状态，未发起时省略
         version:
           type: integer
           minimum: 1
