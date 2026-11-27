@@ -61,7 +61,7 @@ function isAnchor(document: FilingTextDocument, paragraph?: number) {
 /**
  * 用途 标记当前可见批注所引用的原文段落。
  * 参数 document、paragraph 为预览文档和原始段号。
- * 返回值 段落存在于当前连线集合时为真。
+ * 返回值 段落被可见批注引用时为真。
  */
 function isLinked(document: FilingTextDocument, paragraph?: number) {
   const key = wordParagraphKey(document.member, paragraph)
@@ -164,7 +164,7 @@ onBeforeUnmount(() => request?.abort())
 .original-download { color: var(--review-accent); white-space: nowrap; }
 .member-path { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .45rem;
   margin: 0 auto .65rem; max-width: 64rem; font-size: .86rem; overflow-wrap: anywhere; }
-.word-review-scroll { height: var(--review-pane-height); overflow: auto; scrollbar-gutter: stable;
+.word-review-scroll { max-height: var(--review-pane-height); overflow: auto; scrollbar-gutter: stable;
   padding: clamp(.8rem, 1.75vw, 1.65rem); background: #e9f0f8; }
 .word-review-paper { width: min(100%, 64rem); margin: 0 auto 1rem; overflow-wrap: anywhere;
   padding: clamp(1rem, 2.75vw, 2.6rem); border: 1px solid #dbe5ef; border-radius: 11px;
