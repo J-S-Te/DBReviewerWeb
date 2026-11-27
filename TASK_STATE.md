@@ -1,4 +1,12 @@
 # 等保管理端业务版验收记录
+## 驾驶舱综合风险指数、真实同比环比与三维沙盘改版
+
+- `internal/dashboard` 新增三个接口字段。`/dashboard/risk-by-district` 的每个区县返回 `riskIndex`（0-100 封顶）、`riskLevel` 与 `pendingRetest`；`/dashboard/district-response` 返回当前范围的 `risk`（综合风险指数，含未封顶加权分 `score` 与口径 `weights`）、`duty`（当前范围待办汇总，含 `total`、四类待办计数、最重区县与中文结论 `conclusion`）和 `comparison`（同比环比）。综合风险指数口径为逾期 40%、高风险 40%、待机构复测 20%，全部为查询层聚合，**不涉及数据库迁移**。区县排行由「高风险优先」改为按综合风险指数降序。
+- 同比环比全部基于真实窗口计算，不使用模拟箭头。流量型指标（新增备案、新增测评报告、触发预警、隐患销项）按事件发生时间落入窗口计数；存量型指标（未销项隐患、活跃预警、综合风险指数、整改完成率）按窗口末时点重放，即"该时点已创建且尚未销项"的隐患与"该时点已触发且尚未关闭"的预警。三个窗口按自然日对齐到同一时刻口径，`window` 查询参数可指定窗口天数（1–365，缺省 30），且不破坏 `district` 与 `scope` 互斥的范围校验。变化率在上期为 0 时改按数量比较，去年同期窗口没有数据时返回 `hasYearAgo=false`，界面显示"同比 —"而不编造数字；业务量型指标不按方向着色，整改完成率用百分点。
+- 驾驶舱前端改为结论条 + 核心指标 + 三维沙盘 + 待办分组 + 占比条 + 底栏指标流的布局。区县处置态势改用真三维投影的沙盘：区县按综合风险指数浮起，侧壁为朝向相机的真实垂直立面，地面网格与地图同投影；选中区县的顶面与底面轮廓同时发光，整屏数据同步切换。背景层复用登录页的太空素材与透视网格，3D 只作用于背景，内容文字不进入任何 3D 上下文。
+- 新增 `web/src/lib/dashboardGeo3d.ts` 三维投影模块、`web/src/lib/dashboardComparison.ts` 变化标记格式化模块、`web/src/components/DashboardScene.vue` 场景层，并在 `dashboardGeo.ts` 增补 `projectDistrictOutlines` 输出环坐标。`web/mock-dashboard-api.mjs` 与 `web/vite.preview.config.ts` 为本地视觉核对用的模拟接口与预览配置，不参与生产构建。
+- Go 全包测试在隔离 PostgreSQL（`grade_business_test`）上通过，新增 `TestDashboardRiskIndexAndDutySummary`、`TestDashboardComparisonUsesRealWindows` 与 `TestDashboardComparisonWindowParameter` 覆盖三个窗口的真实计数与参数校验；`go vet` 与 `gofmt` 无告警；Vue 类型检查、39 项前端测试与生产构建通过。用模拟接口在 1920×1080 与 1440×900 下核对整屏布局、区县浮起高度、色阶分级与选中发光。设计稿见 `../原型/驾驶舱改版/`。
+
 
 ## 登录页三维舱室盾牌缩放
 
