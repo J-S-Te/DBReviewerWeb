@@ -2,9 +2,10 @@
 import { computed, ref, watch } from 'vue'
 import { Download, FileText, Upload } from '@lucide/vue'
 import AsyncState from './AsyncState.vue'
+import FilingWordPreview from './FilingWordPreview.vue'
 import { api, ApiError, attachmentURL, errorText } from '../lib/api'
 import { formatSize, formatTime, materials, reportSubmissionMaterials, type Attachment, type CaseKind } from '../lib/domain'
-import { filingPackageKind, materialRecoveryErrors, missingCaseMaterials } from '../lib/materialIssues'
+import { canPreviewFilingWord, filingPackageKind, isFilingWordKind, materialRecoveryErrors, missingCaseMaterials } from '../lib/materialIssues'
 
 const props = defineProps<{
   path: string
@@ -18,6 +19,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ uploaded: []; retry: []; busy: [value: boolean] }>()
 const category = ref('')
+const legacyWord = computed(() => props.kind === 'filings' && isFilingWordKind(category.value))
 const picked = ref<File>()
 const input = ref<HTMLInputElement>()
 const saving = ref(false)
@@ -70,8 +72,10 @@ async function upload() {
     failure.value = '请选择材料类别和文件。'
     return
   }
-  if (!institutionUpload && (!file.size || !/\.(pdf|docx|xlsx|zip)$/i.test(file.name))) {
-    failure.value = '请选择非空的 PDF、DOCX、XLSX 或 ZIP 文件。'
+  const accepted = /\.(pdf|docx|xlsx|zip)$/i.test(file.name) || legacyWord.value && /\.doc$/i.test(file.name)
+  if (!institutionUpload && (!file.size || !accepted)) {
+    failure.value = legacyWord.value ? '请选择非空的 PDF、DOC 或 DOCX 备案材料。'
+      : '请选择非空的 PDF、DOCX、XLSX 或 ZIP 文件。'
     return
   }
   const body = new FormData()
@@ -128,7 +132,8 @@ watch(() => [props.path, props.query], () => {
         </label>
         <label class="field attachment-chooser">
           <span>选择文件</span>
-          <input ref="input" type="file" accept=".pdf,.docx,.xlsx,.zip" required :disabled="saving" @change="pick">
+          <input ref="input" type="file" :accept="legacyWord ? '.pdf,.doc,.docx,.xlsx,.zip' : '.pdf,.docx,.xlsx,.zip'"
+            required :disabled="saving" @change="pick">
         </label>
         <button class="button primary" type="submit" :disabled="saving">
           <Upload :size="16" aria-hidden="true" />{{ saving ? '上传中…' : '上传材料' }}
@@ -153,6 +158,8 @@ watch(() => [props.path, props.query], () => {
               <span class="file-info"><strong>{{ file.fileName }}</strong>
                 <small>{{ formatSize(file.size) }} · {{ formatTime(file.uploadedAt) }}</small>
               </span>
+              <FilingWordPreview v-if="kind === 'filings' && canPreviewFilingWord(file)"
+                :file="file" :path="path" :query="query" />
               <a class="text-action" :href="attachmentURL(path, file.id) + (query ?? '')" :aria-label="'下载 ' + file.fileName">
                 <Download :size="15" aria-hidden="true" />下载
               </a>

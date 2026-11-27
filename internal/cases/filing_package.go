@@ -10,10 +10,13 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"grade-business/internal/wordtext"
 )
 
 // ErrFilingPackage 表示备案 ZIP 不符合业务材料要求。
@@ -23,6 +26,9 @@ const (
 	filingPackageForm   = "备案表"
 	filingPackageReport = "定级报告"
 )
+
+var filingTemplatePrefix = regexp.MustCompile(`^附件[0-9]+[._、 \x{3000}-]+`)
+var filingTemplateEdition = regexp.MustCompile(`[（(][0-9]{4}版[）)]$`)
 
 // validateFilingPackage 核验备案包的目录、两项必传材料和归档完整性。
 // 参数 file 为暂存 ZIP，size 为其压缩后大小。
@@ -158,6 +164,9 @@ func filingPackageCategory(name string) string {
 	}
 	base := path.Base(name)
 	stem := strings.TrimSpace(strings.TrimSuffix(base, path.Ext(base)))
+	stem = filingTemplatePrefix.ReplaceAllString(stem, "")
+	stem = strings.TrimSpace(filingTemplateEdition.ReplaceAllString(stem, ""))
+	stem = strings.TrimSuffix(strings.TrimSuffix(stem, "模板"), "模版")
 	digits := strings.TrimLeft(stem, "0123456789")
 	withoutNumber := strings.TrimLeft(digits, "._-、 　")
 	if len(withoutNumber) < len(digits) && len(digits) < len(stem) {
@@ -202,13 +211,18 @@ func verifyFilingPackageMember(member *zip.File, category string) error {
 			return nil
 		}
 		return filingPackageError(category + "的 PDF 内容损坏或不完整")
+	case ".doc":
+		if _, err := wordtext.DOC(bytes.NewReader(content.Bytes()), int64(content.Len())); err == nil {
+			return nil
+		}
+		return filingPackageError(category + "的 Word（DOC）内容损坏、已加密或版本不受支持")
 	case ".docx":
 		if validFilingPackageDOCX(content.Bytes()) {
 			return nil
 		}
 		return filingPackageError(category + "的 DOCX 内容损坏或结构错误")
 	}
-	return filingPackageError(category + "格式仅支持 PDF 或 DOCX")
+	return filingPackageError(category + "格式仅支持 PDF、DOC 或 DOCX")
 }
 
 // validFilingPackagePDF 检查 PDF 头部版本与末尾结束标记，识别常见截断。

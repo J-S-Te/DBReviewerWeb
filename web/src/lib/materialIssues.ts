@@ -49,6 +49,26 @@ export const materialIssueResolutions = {
 }
 
 /**
+ * 用途 判断当前类别是否允许上传旧版 Word 备案材料。
+ * 参数 kind 为表单材料类别。
+ * 返回值 备案表和定级报告类别为真。
+ */
+export function isFilingWordKind(kind: string) {
+  return kind === 'filing_form' || kind === 'classification_report'
+}
+
+/**
+ * 用途 判断已登记附件是否有备案文字预览入口。
+ * 参数 file 为附件的业务类别和文件名。
+ * 返回值 已登记的备案 Word 或备案 ZIP 为真。
+ */
+export function canPreviewFilingWord(file: { kind: string; fileName: string }) {
+  return file.kind === filingPackageKind
+    ? /\.zip$/i.test(file.fileName)
+    : isFilingWordKind(file.kind) && /\.docx?$/i.test(file.fileName)
+}
+
+/**
  * 用途 生成材料异常的同源查询并保留收件范围，按异常标识查询时兼容已关闭记录。
  * 参数 audience 为收件端，scope 为机构或运营单位，filters 为筛选、游标或选中异常。
  * 返回值 仅包含服务端识别参数的接口地址。

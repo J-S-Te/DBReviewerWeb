@@ -4,7 +4,7 @@ import AsyncState from './AsyncState.vue'
 import { api, ApiError, errorText, isAbort, params } from '../lib/api'
 import { formatTime, materials, reportSubmissionMaterials, type Page } from '../lib/domain'
 import {
-  filingPackageKind, materialIssueLabels, materialIssuePath, materialIssueResolutions, retryMaterialForm,
+  filingPackageKind, isFilingWordKind, materialIssueLabels, materialIssuePath, materialIssueResolutions, retryMaterialForm,
   type MaterialCaseKind, type MaterialIssue, type MaterialIssueAudience, type MaterialIssueStatus,
 } from '../lib/materialIssues'
 import { refreshBusinessOnFocus } from '../lib/scopedBusiness'
@@ -306,7 +306,9 @@ onScopeDispose(() => {
         <p v-else>确认删除 {{ action.item.reference }}？报告将退出办理列表，监管可查看异常关闭结果。</p>
         <label v-if="action.type === 'retry'" class="field"><span>重新选择材料</span>
           <input ref="fileInput" type="file" :disabled="changing" required
-            :accept="action.item.materialKind === filingPackageKind ? '.zip' : '.pdf,.docx,.xlsx,.zip'">
+            :accept="action.item.materialKind === filingPackageKind ? '.zip'
+              : action.item.caseKind === 'filing' && isFilingWordKind(action.item.materialKind)
+                ? '.pdf,.doc,.docx,.xlsx,.zip' : '.pdf,.docx,.xlsx,.zip'">
         </label>
         <p v-if="actionFailure" class="form-message error-message" role="alert">{{ actionFailure }}</p>
         <div class="form-actions">

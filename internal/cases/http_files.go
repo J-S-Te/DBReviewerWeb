@@ -11,6 +11,8 @@ import (
 	"mime"
 	"net/http"
 	"os"
+	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -139,14 +141,21 @@ func validUploadMetadata(values map[string][]string, retry []string, scoped bool
 // 参数 upload 为材料元数据，source 为文件流，scoped 标记机构入口。
 // 返回值 已验证的材料及其内部摘要，或格式、大小和存储错误。
 func (h endpoint) stageCaseMaterial(upload attachmentRow, source io.Reader, scoped bool) (attachmentRow, error) {
+	validator := checkFileContent
+	if scoped {
+		validator = h.caseMaterialValidator(upload.Kind)
+	}
+	if h.kind == filing && isFilingWordKind(upload.Kind) && strings.EqualFold(filepath.Ext(upload.FileName), ".doc") {
+		validator = validateLegacyFilingWord
+	}
 	if !scoped {
-		result, err := stageFile(h.service.attachmentDir, upload.FileName, source)
+		result, err := stageFileWithValidation(h.service.attachmentDir, upload.FileName, source, validator)
 		result.Kind = upload.Kind
 		return result, err
 	}
 	digest := sha256.New()
 	result, err := stageFileWithValidation(h.service.attachmentDir, upload.FileName,
-		io.TeeReader(source, digest), h.caseMaterialValidator(upload.Kind))
+		io.TeeReader(source, digest), validator)
 	result.Kind, result.issueID = upload.Kind, upload.issueID
 	result.digest = hex.EncodeToString(digest.Sum(nil))
 	return result, err

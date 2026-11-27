@@ -1,19 +1,15 @@
 package reportextract
 
 import (
-	"archive/zip"
-	"bytes"
-	"encoding/xml"
 	"errors"
 	"io"
 	"strings"
 	"unicode/utf8"
+
+	"grade-business/internal/wordtext"
 )
 
 const (
-	mainPart      = "word/document.xml"
-	wordNamespace = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
-	maxXML        = 2 << 20
 	maxParagraphs = 10000
 	maxValue      = 4000
 	maxFields     = 4
@@ -47,142 +43,11 @@ var labels = map[string]string{
 // 参数 source 为归档内容，size 为归档的文件大小。
 // 返回值 识别到的报告字段，或格式、正文大小及缺少字段的错误。
 func extractDOCX(source io.ReaderAt, size int64) ([]field, error) {
-	archive, err := zip.NewReader(source, size)
-	if err != nil || len(archive.File) > 2000 {
+	paragraphs, err := wordtext.DOCX(source, size)
+	if err != nil {
 		return nil, errDocument
-	}
-	part, err := readMain(archive.File)
-	if err != nil {
-		return nil, err
-	}
-	paragraphs, err := readParagraphs(part)
-	if err != nil {
-		return nil, err
 	}
 	return collectFields(paragraphs, false)
-}
-
-// readMain 限量读取 DOCX 的唯一正文 XML，不解析外部关系。
-// 参数 entries 为归档中的成员目录。
-// 返回值 正文 XML 内容，或缺失、重复及超限错误。
-func readMain(entries []*zip.File) ([]byte, error) {
-	var result []byte
-	for _, entry := range entries {
-		if entry.Name != mainPart {
-			continue
-		}
-		if result != nil || entry.UncompressedSize64 > maxXML {
-			return nil, errDocument
-		}
-		reader, err := entry.Open()
-		if err != nil {
-			return nil, errDocument
-		}
-		result, err = io.ReadAll(io.LimitReader(reader, maxXML+1))
-		reader.Close()
-		if err != nil || len(result) == 0 || len(result) > maxXML {
-			return nil, errDocument
-		}
-	}
-	if len(result) == 0 {
-		return nil, errDocument
-	}
-	return result, nil
-}
-
-type paragraphReader struct {
-	stack      []xml.Name
-	body       int
-	paragraph  int
-	text       int
-	buffer     strings.Builder
-	paragraphs []string
-	gotBody    bool
-}
-
-// readParagraphs 按正文顺序读取 Word 段落，包括表格单元格内的段落。
-// 参数 source 为经限长的 DOCX 正文。
-// 返回值 含空段落的有序段落文本，或无法解析的错误。
-func readParagraphs(source []byte) ([]string, error) {
-	decoder := xml.NewDecoder(bytes.NewReader(source))
-	var state paragraphReader
-	for {
-		token, err := decoder.Token()
-		if err == io.EOF && len(state.stack) == 0 && state.gotBody {
-			return state.paragraphs, nil
-		}
-		if err != nil {
-			return nil, errDocument
-		}
-		switch node := token.(type) {
-		case xml.StartElement:
-			if !state.start(node.Name) {
-				return nil, errDocument
-			}
-		case xml.EndElement:
-			if !state.end() {
-				return nil, errDocument
-			}
-		case xml.CharData:
-			if state.text > 0 {
-				state.buffer.Write(node)
-			}
-		case xml.Directive:
-			return nil, errDocument
-		}
-	}
-}
-
-// start 跟踪正文内的段落与文本元素并限制 XML 嵌套。
-// 参数 name 为开始读取的元素名称。
-// 返回值 元素结构可接受时为真。
-func (p *paragraphReader) start(name xml.Name) bool {
-	depth := len(p.stack) + 1
-	if depth > 128 || depth == 1 && (p.gotBody || name.Space != wordNamespace || name.Local != "document") {
-		return false
-	}
-	p.stack = append(p.stack, name)
-	if name.Space != wordNamespace {
-		return true
-	}
-	switch name.Local {
-	case "body":
-		if depth == 2 && !p.gotBody {
-			p.body, p.gotBody = depth, true
-		}
-	case "p":
-		if p.body > 0 && p.paragraph == 0 {
-			p.paragraph = depth
-		}
-	case "t":
-		if p.paragraph > 0 && p.text == 0 {
-			p.text = depth
-		}
-	case "tab", "br":
-		if p.paragraph > 0 {
-			p.buffer.WriteByte(' ')
-		}
-	}
-	return true
-}
-
-// end 结束元素读取并保留已读取的段落及位置。
-// 参数 无。
-// 返回值 段落数仍在限制内时为真。
-func (p *paragraphReader) end() bool {
-	depth := len(p.stack)
-	p.stack = p.stack[:depth-1]
-	switch depth {
-	case p.text:
-		p.text = 0
-	case p.paragraph:
-		p.paragraphs = append(p.paragraphs, strings.TrimSpace(p.buffer.String()))
-		p.buffer.Reset()
-		p.paragraph = 0
-	case p.body:
-		p.body = 0
-	}
-	return len(p.paragraphs) <= maxParagraphs
 }
 
 // collectFields 根据报告栏目名收集同一栏目中的非空段落。
