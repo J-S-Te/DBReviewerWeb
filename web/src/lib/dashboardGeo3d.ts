@@ -21,7 +21,7 @@ export type District3DItem = {
   beam?: boolean
 }
 
-export type Map3DPath = { d: string; level: RiskLevel }
+export type Map3DPath = { d: string; level: RiskLevel; district: string }
 export type Map3DLabel = {
   district: string
   value: number
@@ -145,7 +145,7 @@ export function buildMap3D(
         return fmt(point)
       }).join('L') + 'Z'
     }))
-    ground.push({ d: path, level: item.level })
+    ground.push({ d: path, level: item.level, district: item.district })
   })
 
   // 第二层：抬起的立体板块，侧壁只画朝向相机的边。
@@ -168,7 +168,7 @@ export function buildMap3D(
           wall += `M${fmt(topA)}L${fmt(topB)}L${fmt(bottomB)}L${fmt(bottomA)}Z`
         }
       })
-      if (wall && height > 0) walls.push({ d: wall, level: item.level })
+      if (wall && height > 0) walls.push({ d: wall, level: item.level, district: item.district })
 
       let top = ''
       polygon.forEach(ring => {
@@ -178,7 +178,7 @@ export function buildMap3D(
           return fmt(point)
         }).join('L') + 'Z'
       })
-      if (height > 0) faces.push({ d: top, level: item.level })
+      if (height > 0) faces.push({ d: top, level: item.level, district: item.district })
       if (isSelected) {
         edges.push({ d: 'M' + outer.map(([x, y]) => fmt(project(x, y, 0))).join('L') + 'Z' })
         edges.push({ d: 'M' + outer.map(([x, y]) => fmt(project(x, y, height))).join('L') + 'Z' })
