@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"grade-business/internal/access"
+	"grade-business/internal/filingpolicy"
 )
 
 const applicationColumns = `id::text,filing_id::text,filing_number,
@@ -169,6 +170,11 @@ func (s *Service) applicationInScope(ctx context.Context, id, institution string
 	detail.Changes = applicationDiffs(before, after)
 	if operatorOrigin || (organization != "" && editable(detail.Status)) {
 		detail.RequiredMaterials = []string{requiredApplicationMaterial(detail.Type)}
+		policy, policyErr := filingpolicy.Load(ctx, s.db, false)
+		if policyErr != nil {
+			return applicationDetail{}, policyErr
+		}
+		detail.PolicyMaterials = policy.For(detail.Type)
 	}
 	if organization != "" {
 		detail.ReceiptAvailable = &hasReceipt

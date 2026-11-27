@@ -11,8 +11,8 @@ import { refreshBusinessOnFocus } from '../lib/scopedBusiness'
 import { formatTime } from '../lib/domain'
 import { directorySnapshotLabel } from '../lib/directory'
 import {
-  implementationActionLabel, implementationPath, implementationRecord, implementationStatusClass,
-  implementationStatuses, implementationTypes,
+  formatImplementationRuleTime, implementationActionLabel, implementationPath, implementationRecord,
+  implementationStatusClass, implementationStatuses, implementationTypes, watchImplementationRuleTimes,
   type ImplementationAction, type ImplementationDetail, type ImplementationEvent,
   type ImplementationHistory, type ImplementationMutation,
 } from '../lib/implementations'
@@ -180,6 +180,9 @@ watch(path, () => {
 refreshBusinessOnFocus(() => {
   if (record.value && !changing.value && !loading.value && !dialog.value?.open) void refresh()
 }, 10_000)
+watchImplementationRuleTimes(() => record.value, () => {
+  if (!changing.value && !dialog.value?.open) void loadRecord()
+})
 onBeforeUnmount(() => {
   recordRequest?.abort()
   historyRequest?.abort()
@@ -205,7 +208,7 @@ onBeforeUnmount(() => {
           <div class="page-actions">
             <BusinessReceiptDialog resource="implementations" :record-id="record.id" />
             <RouterLink v-if="record.allowedActions.includes('edit')" class="button neutral" :to="path + '/edit'">
-              <Pencil :size="16" aria-hidden="true" />{{ stage === 'returned' ? '编辑补正' : '编辑草稿' }}
+              <Pencil :size="16" aria-hidden="true" />{{ stage === 'submitted' ? '修改实施计划' : stage === 'returned' ? '编辑补正' : '编辑草稿' }}
             </RouterLink>
             <button v-if="record.allowedActions.includes('withdraw')" type="button" class="button neutral" @click="confirm('withdraw')">撤销报备</button>
             <button v-if="record.allowedActions.includes('return_for_correction')" type="button" class="button neutral"
@@ -224,6 +227,12 @@ onBeforeUnmount(() => {
         </header>
 
         <p v-if="actionNotice" class="form-message success-message detail-notice" role="status">{{ actionNotice }}</p>
+        <p v-if="record.resubmitAvailableAt" class="detail-notice muted" role="status">
+          本备案的撤销冷却期截至 {{ formatImplementationRuleTime(record.resubmitAvailableAt) }}。
+        </p>
+        <p v-if="record.planEditDeadline && (stage === 'submitted' || stage === 'returned')" class="detail-notice muted">
+          计划修改截止于 {{ formatImplementationRuleTime(record.planEditDeadline) }}。
+        </p>
         <div class="detail-grid">
           <div class="detail-main">
             <section class="panel detail-panel" aria-labelledby="implementation-overview">
@@ -286,7 +295,7 @@ onBeforeUnmount(() => {
         <h2 id="implementation-decision">{{ label }}</h2>
         <p v-if="command === 'submit'">提交后进入待受理状态。</p>
         <p v-else-if="command === 'accept'">受理后进入实施报备初审。</p>
-        <p v-else-if="command === 'withdraw'">确认撤销本次报备？撤销后释放本次占用的变更额度。</p>
+        <p v-else-if="command === 'withdraw'">撤销后释放已占用的变更额度，同一备案接下来 15 天内不能重新提交报备。</p>
         <p v-else-if="command === 'archive'">归档后可在「已归档」视图查询本次实施报备及其审核记录。</p>
         <label v-if="opinionLabel" class="field">
           <span>{{ opinionLabel }}</span>

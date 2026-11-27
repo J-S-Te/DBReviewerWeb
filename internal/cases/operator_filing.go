@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"grade-business/internal/classification"
 	"grade-business/internal/httpx"
 	"grade-business/internal/reviewinbox"
 )
@@ -17,10 +18,11 @@ import (
 type operatorFilingScopeKey struct{}
 
 type operatorFilingInput struct {
-	Number        string `json:"number"`
-	SystemName    string `json:"systemName"`
-	AssessmentOrg string `json:"assessmentOrg"`
-	Level         string `json:"level"`
+	Number         string                `json:"number"`
+	SystemName     string                `json:"systemName"`
+	AssessmentOrg  string                `json:"assessmentOrg"`
+	Level          string                `json:"level"`
+	Classification *classification.Input `json:"classificationAssessment,omitempty"`
 }
 
 const filingReceiptEvent = "(e.action='submit' OR e.to_status='approved')"
@@ -148,7 +150,7 @@ func (h endpoint) updateOperatorFiling(w http.ResponseWriter, r *http.Request) {
 func (input operatorFilingInput) asFields(organization string) (saveFields, error) {
 	return filingFields(filingInput{
 		Number: input.Number, SystemName: input.SystemName, OrganizationName: organization,
-		AssessmentOrg: input.AssessmentOrg, Level: input.Level,
+		AssessmentOrg: input.AssessmentOrg, Level: input.Level, Classification: input.Classification,
 	})
 }
 

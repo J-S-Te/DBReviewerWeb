@@ -43,6 +43,11 @@ const editor = ref<HTMLDialogElement>()
 const editorVisible = ref(false)
 const historyDialog = ref<HTMLDialogElement>()
 const selected = ref<DirectoryEntry>()
+const assessorQualifications = ['初级', '中级', '高级'].map(level => '网络安全等级保护测评师（' + level + '）')
+const legacyAssessorQualification = computed(() => {
+  const qualification = selected.value?.qualification
+  return qualification && !assessorQualifications.includes(qualification) ? qualification : undefined
+})
 const mode = ref<'edit' | 'status' | 'link'>('edit')
 const saving = ref(false)
 const saveError = ref('')
@@ -415,7 +420,16 @@ onScopeDispose(() => {
           </template>
           <template v-else>
             <label class="field"><span>{{ collection === 'institutions' ? '资质等级' : '测评资质' }}</span>
-              <input v-model="fields.qualification" maxlength="100" :required="collection === 'institutions'">
+              <input v-if="collection === 'institutions'" v-model="fields.qualification" maxlength="100" required>
+              <select v-else v-model="fields.qualification">
+                <option value="">请选择测评资质</option>
+                <option v-if="legacyAssessorQualification" :value="legacyAssessorQualification">
+                  {{ legacyAssessorQualification }}（历史值）
+                </option>
+                <option v-for="qualification in assessorQualifications" :key="qualification" :value="qualification">
+                  {{ qualification }}
+                </option>
+              </select>
             </label>
             <label class="field"><span>资质有效期</span>
               <input v-model="fields.validUntil" type="date" min="0001-01-01" max="9999-12-31" :required="collection === 'institutions'">

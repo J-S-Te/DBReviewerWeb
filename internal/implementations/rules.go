@@ -24,12 +24,47 @@ func shanghaiLocation() *time.Location {
 // 返回值 中国上海自然年。
 func quotaYear(now time.Time) int { return now.In(shanghai).Year() }
 
-// canWithdraw 检查创建人是否可以撤销从未受理且尚未过期的报备。
+// planEditDeadline 获取原计划测评开始日期的上海零点。
+// 参数 record 为已保存的报备。
+// 返回值 计划修订的截止时刻，存量日期无法解析时为空。
+func planEditDeadline(record storedRecord) *time.Time {
+	start, err := time.ParseInLocation(time.DateOnly, record.PlannedStart, shanghai)
+	if err != nil {
+		return nil
+	}
+	return &start
+}
+
+// planStarted 判断当前时刻是否达到已保存计划的测评开始日零点。
+// 参数 record 为已保存报备，now 为当前业务时刻。
+// 返回值 已到开始日时为真。
+func planStarted(record storedRecord, now time.Time) bool {
+	deadline := planEditDeadline(record)
+	return deadline != nil && !now.Before(*deadline)
+}
+
+// canAmendSubmittedPlan 检查发起人是否可以修订从未受理的已提交计划。
+// 参数 record 为当前记录，operator 为经校验的经办人。
+// 返回值 当前状态和发起人满足修订前置条件时为真。
+func canAmendSubmittedPlan(record storedRecord, operator string) bool {
+	return record.Status == submitted && record.AcceptedAt == nil && record.CreatedBy == operator
+}
+
+// canWithdraw 核对发起人、报备状态和测评开始前后的撤销时限。
 // 参数 record 为数据库当前记录，operator 为当前操作者，now 为操作时刻。
 // 返回值 符合撤销条件时为真。
 func canWithdraw(record storedRecord, operator string, now time.Time) bool {
-	return record.Status == submitted && record.AcceptedAt == nil && record.SubmittedAt != nil &&
-		operator == record.CreatedBy && !now.Before(*record.SubmittedAt) && now.Before(record.SubmittedAt.Add(withdrawWindow))
+	if operator != record.CreatedBy || record.SubmittedAt == nil || now.Before(*record.SubmittedAt) {
+		return false
+	}
+	if planStarted(record, now) {
+		switch record.Status {
+		case submitted, initial, final, supervision, returned:
+			return true
+		}
+		return false
+	}
+	return record.Status == submitted && record.AcceptedAt == nil && now.Before(record.SubmittedAt.Add(withdrawWindow))
 }
 
 // canInstitutionEdit 判断当前机构可否编辑自建草稿或已退回报备。
@@ -44,13 +79,25 @@ func canInstitutionEdit(record storedRecord, operator string) bool {
 // 参数 record 为已通过归属校验的报备，operator 为机构经办人标记，now 为当前业务时刻。
 // 返回值 可在该报备上执行的操作代码。
 func institutionActions(record storedRecord, operator string, now time.Time) []string {
-	if canInstitutionEdit(record, operator) {
-		return []string{"edit", "submit"}
+	return applicantActions(record, operator, now, canInstitutionEdit(record, operator))
+}
+
+// applicantActions 汇总报备发起及补正阶段的编辑、提交和撤销动作。
+// 参数 record、operator、now 为报备和经办时刻，editable 表示允许编辑草稿或补正。
+// 返回值 与当前状态、时限和身份一致的可执行操作。
+func applicantActions(record storedRecord, operator string, now time.Time, editable bool) []string {
+	actions := []string{}
+	if record.Status == draft || !planStarted(record, now) {
+		if editable {
+			actions = append(actions, "edit", "submit")
+		} else if canAmendSubmittedPlan(record, operator) {
+			actions = append(actions, "edit")
+		}
 	}
 	if canWithdraw(record, operator, now) {
-		return []string{"withdraw"}
+		actions = append(actions, "withdraw")
 	}
-	return []string{}
+	return actions
 }
 
 // canArchive 判断实施报备是否已完成监管复核且尚未归档。
@@ -66,6 +113,9 @@ func canArchive(record storedRecord) bool {
 func nextStatus(record storedRecord, action, comment, operator string, now time.Time) (string, error) {
 	switch action {
 	case "submit":
+		if record.Status == returned && planStarted(record, now) {
+			return "", errPlanClosed
+		}
 		if record.Status == draft || record.Status == returned {
 			return submitted, nil
 		}
@@ -110,14 +160,11 @@ func nextStatus(record storedRecord, action, comment, operator string, now time.
 func allowedActions(record storedRecord, operator string, now time.Time) []string {
 	switch record.Status {
 	case draft, returned:
-		return []string{"edit", "submit"}
+		return applicantActions(record, operator, now, true)
 	case submitted:
-		if canWithdraw(record, operator, now) {
-			return []string{"accept", "withdraw"}
-		}
-		return []string{"accept"}
+		return append([]string{"accept"}, applicantActions(record, operator, now, false)...)
 	case initial, final, supervision:
-		return []string{"approve", "return_for_correction"}
+		return append([]string{"approve", "return_for_correction"}, applicantActions(record, operator, now, false)...)
 	case approved:
 		if canArchive(record) {
 			return []string{"archive"}

@@ -56,14 +56,15 @@ func mergeDirectorySnapshots(ctx context.Context, tx pgx.Tx, plan mergePlan) ([]
 	return items, nil
 }
 
-// migrateMergeFilings 只改当前有效备案的归属指针，留下原附件、状态与审核证据。
+// migrateMergeFilings 移交有效备案及复杂模式核准的在审首报，保留原附件、状态与审核证据。
 // 参数 ctx、tx 为确认事务，plan 包含准确的备案范围与主单位。
 // 返回值 实际影响等于预览时为空，或业务范围变化及数据库错误。
 func migrateMergeFilings(ctx context.Context, tx pgx.Tx, plan mergePlan) error {
-	tag, err := tx.Exec(ctx, `UPDATE business_cases SET organization_name=$1,
+	tag, err := tx.Exec(ctx, `UPDATE business_cases f SET organization_name=$1,
 		directory_unit_id=$2,version=version+1
-		WHERE id::text=ANY($3::text[]) AND kind='filing' AND status='approved' AND cancelled_at IS NULL`,
-		plan.Target.ScopeName, plan.Target.ID, moveIDs(plan.Moves))
+		WHERE f.id=ANY($3::uuid[]) AND f.kind='filing' AND f.cancelled_at IS NULL AND f.discarded_at IS NULL
+		AND (f.status='approved' OR ($4 AND `+mergeOperatorFilingReview+`))`,
+		plan.Target.ScopeName, plan.Target.ID, moveIDs(plan.Moves), plan.Mode == complexMerge)
 	if err != nil {
 		return err
 	}

@@ -16,6 +16,8 @@ type filingMaterialRule struct {
 	label string
 }
 
+const filingPackageKind = "filing_package"
+
 // filingMaterialRules 列出备案既有最低材料分类，供关联备案核对使用。
 var filingMaterialRules = []filingMaterialRule{
 	{kind: "filing_form", label: "备案表"},
@@ -99,7 +101,7 @@ func (s *Service) filingPrecheck(ctx context.Context, tx pgx.Tx, record storedRe
 		}
 		findings = append(findings, quotaFinding)
 	}
-	materials, err := readPrecheckMaterials(ctx, tx, filing.ID)
+	materials, err := readPrecheckMaterials(ctx, tx, filing)
 	return append(findings, materials...), err
 }
 
@@ -125,17 +127,19 @@ func (s *Service) quotaPrecheck(ctx context.Context, reader rowReader, record st
 	return checkResult("change_quota", available, message, message), nil
 }
 
-// readPrecheckMaterials 每类仅取当前备案最新的一个材料证据。
-// 参数 ctx、tx 为已完成备案归属校验的读取快照，filingID 为唯一关联备案。
+// readPrecheckMaterials 从可下载的备案附件选取单件，缺项时使用已校验的备案包。
+// 参数 ctx、tx 为已完成备案归属校验的读取快照，filing 为关联备案及当前归属。
 // 返回值 备案两类最低材料的齐备情况，或数据库错误。
-func readPrecheckMaterials(ctx context.Context, tx pgx.Tx, filingID string) ([]precheckFinding, error) {
-	kinds := make([]string, 0, len(filingMaterialRules))
+func readPrecheckMaterials(ctx context.Context, tx pgx.Tx, filing precheckFiling) ([]precheckFinding, error) {
+	kinds := []string{filingPackageKind}
 	for _, rule := range filingMaterialRules {
 		kinds = append(kinds, rule.kind)
 	}
 	rows, err := tx.Query(ctx, `SELECT DISTINCT ON (kind) kind,id::text,file_name
 	  FROM case_attachments WHERE case_id=$1 AND kind=ANY($2::text[])
-	  ORDER BY kind,uploaded_at DESC,id DESC`, filingID, kinds)
+	  AND ($3::text='' OR COALESCE(merge_history_scope,$4::text)=$3)
+	  ORDER BY kind,uploaded_at DESC,id DESC`, filing.ID, kinds,
+		operatorOrganization(ctx), filing.OrganizationName)
 	if err != nil {
 		return nil, err
 	}
@@ -152,7 +156,12 @@ func readPrecheckMaterials(ctx context.Context, tx pgx.Tx, filingID string) ([]p
 	findings := make([]precheckFinding, 0, len(filingMaterialRules))
 	for _, rule := range filingMaterialRules {
 		material, exists := materials[rule.kind]
-		finding := checkResult(rule.kind, exists, "关联备案已登记"+rule.label+"。", "关联备案未登记"+rule.label+"。")
+		message := "关联备案已登记" + rule.label + "。"
+		if !exists {
+			material, exists = materials[filingPackageKind]
+			message = "关联备案已登记包含" + rule.label + "的已校验备案包。"
+		}
+		finding := checkResult(rule.kind, exists, message, "当前范围未找到关联备案的"+rule.label+"。")
 		if exists {
 			finding.Evidence = &material
 		}

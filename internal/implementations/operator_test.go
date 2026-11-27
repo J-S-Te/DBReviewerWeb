@@ -129,13 +129,14 @@ func TestOperatorChangeImplementationQuotaAndWithdrawal(t *testing.T) {
 	admin = performAction(t, mux, admin, "submit", "")
 	assertOperatorImplementationError(t, mux, admin, "withdraw", 409, "withdraw_unavailable")
 	first := performOperatorImplementationAction(t, mux, createOperatorImplementation(t, mux, item), "submit")
-	second := createOperatorImplementation(t, mux, item)
-	assertOperatorImplementationError(t, mux, second, "submit", 409, "change_quota")
+	second := performOperatorImplementationAction(t, mux, createOperatorImplementation(t, mux, item), "submit")
+	third := createOperatorImplementation(t, mux, item)
+	assertOperatorImplementationError(t, mux, third, "submit", 409, "change_quota")
 	first = performOperatorImplementationAction(t, mux, first, "withdraw")
 	if first.Status != withdrawn {
 		t.Fatalf("撤销状态 = %+v", first)
 	}
-	second = performOperatorImplementationAction(t, mux, second, "submit")
+	assertOperatorImplementationError(t, mux, third, "submit", 409, "resubmission_cooldown")
 	setOperatorFilingField(t, pool, `UPDATE implementation_reports SET submitted_at='2026-12-29 00:00:00+08' WHERE id=$1`, second.ID)
 	assertOperatorImplementationError(t, mux, second, "withdraw", 409, "withdraw_unavailable")
 	second = performAction(t, mux, second, "accept", "")

@@ -7,6 +7,8 @@ import InstitutionFilingReview from '../components/InstitutionFilingReview.vue'
 import FilingWithdrawalPanel from '../components/FilingWithdrawalPanel.vue'
 import ImplementationPrecheck from '../components/ImplementationPrecheck.vue'
 import FilingWordPreview from '../components/FilingWordPreview.vue'
+import ClassificationSummary from '../components/ClassificationSummary.vue'
+import FilingPolicyMaterials from '../components/FilingPolicyMaterials.vue'
 import RemediationMaterialTemplates from '../components/RemediationMaterialTemplates.vue'
 import ScopedReviewDeadline from '../components/ScopedReviewDeadline.vue'
 import AsyncState from '../components/AsyncState.vue'
@@ -16,7 +18,8 @@ import { filingReviewLabel, formatSize, formatTime, knownActions, levels, materi
 import { canPreviewFilingWord, filingPackageKind, isFilingWordKind, materialRecoveryErrors, missingCaseMaterials } from '../lib/materialIssues'
 import { applicationMaterials, applicationTypes, displayFilingValue, filingFields, type FilingApplicationReview } from '../lib/filingApplications'
 import { hazardEventLabel, hazardSources, type HazardEvent } from '../lib/hazards'
-import { implementationActionLabel, implementationStatuses, implementationTypes, type ImplementationEvent } from '../lib/implementations'
+import { formatImplementationRuleTime, implementationActionLabel, implementationStatuses, implementationTypes,
+  watchImplementationRuleTimes, type ImplementationEvent } from '../lib/implementations'
 import { queryValue } from '../lib/paging'
 import { remediationMaterials, remediationRequiredMaterials, type RemediationReview } from '../lib/remediations'
 import {
@@ -148,7 +151,9 @@ const missingMaterials = computed(() => {
 const confirmLabel = computed(() => confirmedAction.value === 'withdraw' ? '撤回申请'
   : confirmedAction.value === 'remind' ? '确认复测催办' : submitLabel.value)
 const confirmHelp = computed(() => confirmedAction.value === 'withdraw'
-  ? '确认撤回后停止办理，已提交材料和办理历史仍可查询。'
+  ? resource.value === 'implementations'
+    ? '撤销后该报备停止办理，已提交的材料与历史仍可查询。同一备案在 15 天内不能重新提交报备。'
+    : '确认撤回后停止办理，已提交材料和办理历史仍可查询。'
   : confirmedAction.value === 'remind' ? '向负责本轮复测的测评机构发送站内催办。'
     : '确认提交后，业务将进入下一审核阶段。')
 let readRequest: AbortController | undefined
@@ -495,6 +500,8 @@ function facts(item: BusinessRecord): Array<[string, string | undefined]> {
 }
 
 watch([path, query], openRecord, { immediate: true })
+watchImplementationRuleTimes(() => record.value?.resource === 'implementations' ? record.value.detail : undefined,
+  refreshVisible)
 onMounted(() => {
   interval = setInterval(refreshVisible, 10_000)
   document.addEventListener('visibilitychange', refreshVisible)
@@ -572,6 +579,14 @@ onScopeDispose(() => {
         </p>
         <ScopedReviewDeadline v-if="resource" :audience="audience" :scope="scope" :resource="resource" :id="id"
           :version="record.detail.version" />
+        <template v-if="record.resource === 'implementations'">
+          <p v-if="record.detail.resubmitAvailableAt" class="form-message warning-message" role="status">
+            本备案的撤销冷却期截至 {{ formatImplementationRuleTime(record.detail.resubmitAvailableAt) }}。
+          </p>
+          <p v-if="canEdit && record.detail.planEditDeadline" class="muted">
+            计划修改截止于 {{ formatImplementationRuleTime(record.detail.planEditDeadline) }}。
+          </p>
+        </template>
         <FilingWithdrawalPanel v-if="!editing && (record.resource === 'filings' || record.resource === 'filing-applications')
           && record.detail.initialReviewAudience" :path="path" :suffix="query" :version="record.detail.version"
           :disabled="locked" @changed="reload" />
@@ -592,6 +607,10 @@ onScopeDispose(() => {
             </dl>
           </section>
 
+          <ClassificationSummary v-if="!editing && record.resource === 'filings' && record.detail.classificationAssessment"
+            :assessment="record.detail.classificationAssessment" :declared="record.detail.level" />
+          <FilingPolicyMaterials v-if="!editing && (record.resource === 'filings' || record.resource === 'filing-applications')
+            && record.detail.policyMaterials?.length" :rules="record.detail.policyMaterials" :files="files" />
           <ImplementationPrecheck v-if="!editing && record.resource === 'implementations' && record.detail.canPrecheck"
             :path="path" :filing-id="record.detail.filingId" :version="record.detail.version"
             :audience="audience" :scope="scope" :disabled="locked" @refresh="reload" />

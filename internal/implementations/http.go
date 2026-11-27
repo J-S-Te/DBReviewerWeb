@@ -1,9 +1,11 @@
 package implementations
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -165,18 +167,41 @@ func (s *Service) detailHTTP(w http.ResponseWriter, r *http.Request, institution
 	}
 	result, err := getRecord(r.Context(), s.pool, id, institution, false)
 	if err == nil {
+		now := s.now()
 		result.CanPrecheck = s.canPrecheck(r.Context(), institution, result)
 		switch {
 		case operatorOrganization(r.Context()) != "":
-			result.AllowedActions = operatorActions(result, s.reportOperator(r.Context(), ""), s.now())
+			result.AllowedActions = operatorActions(result, s.reportOperator(r.Context(), ""), now)
 			result.ReporterID, result.DirectorySnapshot = nil, nil
 		case institution != "":
-			result.AllowedActions = institutionActions(result, s.reportOperator(r.Context(), institution), s.now())
+			result.AllowedActions = institutionActions(result, s.reportOperator(r.Context(), institution), now)
 		default:
-			result.AllowedActions = allowedActions(result, s.operator, s.now())
+			result.AllowedActions = allowedActions(result, s.operator, now)
 		}
+		err = s.detailRuleTimes(r.Context(), &result, now)
 	}
 	respond(w, http.StatusOK, result.detail, err)
+}
+
+// detailRuleTimes 返回计划修订时间及已获提交权限的冷却提示。
+// 参数 ctx 为查询上下文，record 为已确认动作范围的详情，now 为一致的规则时刻。
+// 返回值 所需冷却查询失败时的数据库错误。
+func (s *Service) detailRuleTimes(ctx context.Context, record *storedRecord, now time.Time) error {
+	switch record.Status {
+	case submitted, initial, final, supervision, returned:
+		record.PlanEditDeadline = planEditDeadline(*record)
+	}
+	if !slices.Contains(record.AllowedActions, "submit") {
+		return nil
+	}
+	available, err := readResubmitAvailableAt(ctx, s.pool, record.FilingID, now)
+	if available != nil {
+		record.ResubmitAt = available
+		record.AllowedActions = slices.DeleteFunc(record.AllowedActions, func(action string) bool {
+			return action == "submit"
+		})
+	}
+	return err
 }
 
 // editHTTP 保存草稿或补正报备的已校验字段。
@@ -308,6 +333,10 @@ func writeError(w http.ResponseWriter, err error) {
 		httpx.Error(w, http.StatusConflict, "change_quota", errQuota.Error())
 	case errors.Is(err, errWithdrawal):
 		httpx.Error(w, http.StatusConflict, "withdraw_unavailable", errWithdrawal.Error())
+	case errors.Is(err, errPlanClosed):
+		httpx.Error(w, http.StatusConflict, "plan_edit_deadline", errPlanClosed.Error())
+	case errors.Is(err, errCooldown):
+		httpx.Error(w, http.StatusConflict, "resubmission_cooldown", errCooldown.Error())
 	case errors.Is(err, errInvalid), errors.Is(err, errComment):
 		httpx.Error(w, http.StatusBadRequest, "validation_error", err.Error())
 	default:

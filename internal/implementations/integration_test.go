@@ -26,7 +26,7 @@ func TestConcurrentSubmissionsRespectChangeQuota(t *testing.T) {
 	mux := implementationTestMux(pool)
 	filing := implementationTestFiling(t, pool, "测试备案-限额", approved)
 	item := testInput(filing, change)
-	drafts := make([]mutation, 3)
+	drafts := make([]mutation, 4)
 	for i := range drafts {
 		drafts[i] = decodeResponse[mutation](t, callImplementation(mux, http.MethodPost, path, item), 201)
 	}
@@ -54,18 +54,20 @@ func TestConcurrentSubmissionsRespectChangeQuota(t *testing.T) {
 		}
 		accepted = append(accepted, decodeResponse[mutation](t, response, 200))
 	}
-	if len(accepted) != 2 || rejected != 1 {
+	if len(accepted) != 3 || rejected != 1 {
 		t.Fatalf("submitted: %v, rejected: %d", accepted, rejected)
 	}
-	assertQuota(t, mux, filing, 2)
+	assertQuota(t, mux, filing, 3)
 	withdrawnRecord := performAction(t, mux, accepted[0], "withdraw", "")
 	if withdrawnRecord.Status != withdrawn {
 		t.Fatalf("withdrawal = %+v", withdrawnRecord)
 	}
-	assertQuota(t, mux, filing, 1)
+	assertQuota(t, mux, filing, 2)
 	for _, item := range drafts {
-		if item.ID != accepted[0].ID && item.ID != accepted[1].ID {
-			performAction(t, mux, item, "submit", "")
+		if item.ID != accepted[0].ID && item.ID != accepted[1].ID && item.ID != accepted[2].ID {
+			response := callImplementation(mux, http.MethodPost, path+"/"+item.ID+"/actions",
+				command{Action: "submit", ExpectedVersion: item.Version})
+			assertImplementationRuleFailure(t, response, "resubmission_cooldown")
 		}
 	}
 	assertQuota(t, mux, filing, 2)
@@ -260,7 +262,7 @@ func performAction(t *testing.T, mux *http.ServeMux, record mutation, action, no
 func assertQuota(t *testing.T, mux *http.ServeMux, filing string, used int) {
 	t.Helper()
 	actual := decodeResponse[quota](t, callImplementation(mux, http.MethodGet, path+"/quota?filingId="+filing, nil), 200)
-	if actual != (quota{Year: 2027, Used: used, Limit: 2}) {
+	if actual.Year != 2027 || actual.Used != used || actual.Limit != 3 {
 		t.Fatalf("额度 = %+v, 已用预期 %d", actual, used)
 	}
 }

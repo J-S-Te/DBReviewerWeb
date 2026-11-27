@@ -1454,6 +1454,7 @@ paths:
         - alerts
         - material-issues
         - material-expiries
+        - assessment-dues
         - supervisions
         - supervision-site
     - "$ref": "#/components/parameters/FeedbackReportId"
@@ -2451,6 +2452,129 @@ paths:
           "$ref": "#/components/responses/MaterialSubmissionConflict"
         default:
           "$ref": "#/components/responses/Error"
+  "/filings/classification-preview":
+    post:
+      operationId: previewFilingClassification
+      summary: 按 GB/T 22240-2020 核算建议等级
+      requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/ClassificationInput"}}}}
+      responses:
+        '200':
+          description: 初步定级结果
+          content: {application/json: {schema: {$ref: "#/components/schemas/ClassificationAssessment"}}}
+        default: {$ref: "#/components/responses/Error"}
+  "/filing-material-policy":
+    get:
+      operationId: getFilingMaterialPolicy
+      responses:
+        '200':
+          description: 当前材料规则版本
+          content: {application/json: {schema: {$ref: "#/components/schemas/FilingMaterialPolicy"}}}
+        default: {$ref: "#/components/responses/Error"}
+    put:
+      operationId: replaceFilingMaterialPolicy
+      summary: 按当前版本保存材料规则
+      requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/FilingMaterialPolicyEdit"}}}}
+      responses:
+        '200':
+          description: 保存后的材料规则
+          content: {application/json: {schema: {$ref: "#/components/schemas/FilingMaterialPolicy"}}}
+        default: {$ref: "#/components/responses/Error"}
+  "/assessment-dues":
+    get:
+      operationId: listRegulatorAssessmentDues
+      parameters:
+      - {name: filingId, in: query, schema: {type: string, format: uuid}}
+      - {name: status, in: query, schema: {$ref: "#/components/schemas/AssessmentDueStatus"}}
+      - {name: before, in: query, schema: {type: string}}
+      responses:
+        '200':
+          description: 测评到期台账
+          content: {application/json: {schema: {$ref: "#/components/schemas/AssessmentDuePage"}}}
+        default: {$ref: "#/components/responses/Error"}
+    post:
+      operationId: createAssessmentDue
+      requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/AssessmentDueRegistration"}}}}
+      responses:
+        '201':
+          description: 已登记测评日期
+          content: {application/json: {schema: {$ref: "#/components/schemas/AssessmentDueSummary"}}}
+        default: {$ref: "#/components/responses/Error"}
+  "/assessment-dues/{id}":
+    parameters:
+    - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: getRegulatorAssessmentDue
+      responses:
+        '200':
+          description: 当前办理范围的到期信息，依据与历史仅监管可见
+          content: {application/json: {schema: {$ref: "#/components/schemas/AssessmentDueDetail"}}}
+        default: {$ref: "#/components/responses/Error"}
+    patch:
+      operationId: changeAssessmentDue
+      requestBody: {required: true, content: {application/json: {schema: {$ref: "#/components/schemas/AssessmentDueChange"}}}}
+      responses:
+        '200':
+          description: 已修订或办结的台账
+          content: {application/json: {schema: {$ref: "#/components/schemas/AssessmentDueSummary"}}}
+        default: {$ref: "#/components/responses/Error"}
+  "/assessment-dues/sweep":
+    post:
+      operationId: sendAssessmentDueNotices
+      responses:
+        '200':
+          description: 本轮新增站内通知数量
+          content: {application/json: {schema: {type: object, required: [notices], properties: {notices: {type: integer}}}}}
+        default: {$ref: "#/components/responses/Error"}
+  "/operator/assessment-dues":
+    get:
+      operationId: listOperatorAssessmentDues
+      parameters:
+      - {name: filingId, in: query, schema: {type: string, format: uuid}}
+      - {name: status, in: query, schema: {$ref: "#/components/schemas/AssessmentDueStatus"}}
+      - {name: before, in: query, schema: {type: string}}
+      - {name: organization, in: query, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: 测评到期台账
+          content: {application/json: {schema: {$ref: "#/components/schemas/AssessmentDuePage"}}}
+        default: {$ref: "#/components/responses/Error"}
+  "/operator/assessment-dues/{id}":
+    parameters:
+    - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: getOperatorAssessmentDue
+      parameters:
+      - {name: organization, in: query, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: 当前办理范围的到期信息，依据与历史仅监管可见
+          content: {application/json: {schema: {$ref: "#/components/schemas/AssessmentDueDetail"}}}
+        default: {$ref: "#/components/responses/Error"}
+  "/institution/assessment-dues":
+    get:
+      operationId: listInstitutionAssessmentDues
+      parameters:
+      - {name: filingId, in: query, schema: {type: string, format: uuid}}
+      - {name: status, in: query, schema: {$ref: "#/components/schemas/AssessmentDueStatus"}}
+      - {name: before, in: query, schema: {type: string}}
+      - {name: institution, in: query, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: 测评到期台账
+          content: {application/json: {schema: {$ref: "#/components/schemas/AssessmentDuePage"}}}
+        default: {$ref: "#/components/responses/Error"}
+  "/institution/assessment-dues/{id}":
+    parameters:
+    - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: getInstitutionAssessmentDue
+      parameters:
+      - {name: institution, in: query, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: 当前办理范围的到期信息，依据与历史仅监管可见
+          content: {application/json: {schema: {$ref: "#/components/schemas/AssessmentDueDetail"}}}
+        default: {$ref: "#/components/responses/Error"}
   "/filings/{id}/prechecks":
     parameters:
     - name: id
@@ -2822,6 +2946,7 @@ paths:
                 type: object
                 additionalProperties: false
                 properties:
+                  resubmitAvailableAt: {type: string, format: date-time}
                   year:
                     type: integer
                     format: int64
@@ -6213,6 +6338,7 @@ paths:
                 type: object
                 additionalProperties: false
                 properties:
+                  resubmitAvailableAt: {type: string, format: date-time}
                   year:
                     type: integer
                     format: int64
@@ -7192,6 +7318,7 @@ paths:
                 type: object
                 additionalProperties: false
                 properties:
+                  resubmitAvailableAt: {type: string, format: date-time}
                   year:
                     type: integer
                     format: int64
@@ -10462,6 +10589,7 @@ paths:
         default:
           "$ref": "#/components/responses/Error"
       parameters:
+      - {name: reportId, in: query, schema: {type: string, format: uuid}}
       - name: q
         in: query
         description: 匹配备案或报告编号、系统名、单位名及原件文件名。
@@ -10502,6 +10630,7 @@ paths:
         default:
           "$ref": "#/components/responses/Error"
       parameters:
+      - {name: reportId, in: query, schema: {type: string, format: uuid}}
       - name: before
         in: query
         required: false
@@ -10631,6 +10760,7 @@ paths:
         default:
           "$ref": "#/components/responses/Error"
       parameters:
+      - {name: reportId, in: query, schema: {type: string, format: uuid}}
       - name: institution
         in: query
         required: true
@@ -10784,6 +10914,7 @@ paths:
         default:
           "$ref": "#/components/responses/Error"
       parameters:
+      - {name: reportId, in: query, schema: {type: string, format: uuid}}
       - name: organization
         in: query
         required: true
@@ -13701,6 +13832,115 @@ components:
         resolution: {type: string, enum: [corrected, discarded]}
         openedAt: {type: string, format: date-time}
         closedAt: {type: string, format: date-time}
+    ClassificationImpact:
+      type: object
+      required: [subject, damage]
+      properties:
+        subject: {type: string, enum: [rights, public, national]}
+        damage: {type: string, enum: [general, serious, severe]}
+    ClassificationInput:
+      type: object
+      required: [information, service, basis]
+      properties:
+        information: {type: array, minItems: 1, maxItems: 3, items: {$ref: "#/components/schemas/ClassificationImpact"}}
+        service: {type: array, minItems: 1, maxItems: 3, items: {$ref: "#/components/schemas/ClassificationImpact"}}
+        basis: {type: string, maxLength: 2000}
+        competentAuthority: {type: string, maxLength: 200}
+        filingAuthority: {type: string, maxLength: 200}
+    ClassificationAssessment:
+      allOf:
+      - {$ref: "#/components/schemas/ClassificationInput"}
+      - type: object
+        required: [informationLevel, serviceLevel, suggestedLevel, expertReview, standard]
+        properties:
+          informationLevel: {type: integer, minimum: 1, maximum: 5}
+          serviceLevel: {type: integer, minimum: 1, maximum: 5}
+          suggestedLevel: {type: integer, minimum: 1, maximum: 5}
+          expertReview: {type: boolean}
+          standard: {type: string, enum: [GB/T 22240-2020]}
+    FilingMaterialRule:
+      type: object
+      required: [stage, kind, label]
+      properties:
+        stage: {type: string, enum: [initial, change, cancel]}
+        kind: {type: string}
+        label: {type: string}
+        filenameContains: {type: string}
+    FilingMaterialPolicy:
+      type: object
+      required: [version, rules]
+      properties:
+        version: {type: integer, format: int64}
+        rules: {type: array, items: {$ref: "#/components/schemas/FilingMaterialRule"}}
+    FilingMaterialPolicyEdit:
+      type: object
+      required: [expectedVersion, rules]
+      properties:
+        expectedVersion: {type: integer, format: int64, minimum: 1}
+        rules: {type: array, items: {$ref: "#/components/schemas/FilingMaterialRule"}}
+    AssessmentDueStatus:
+      type: string
+      enum: [upcoming, due_soon, due, expired, closed, suspended]
+    AssessmentDueSummary:
+      type: object
+      required: [id, filingId, filingNumber, systemName, organizationName, dueOn, warningDays, status, version]
+      properties:
+        id: {type: string, format: uuid}
+        filingId: {type: string, format: uuid}
+        filingNumber: {type: string}
+        systemName: {type: string}
+        organizationName: {type: string}
+        institutionName: {type: string}
+        dueOn: {type: string, format: date}
+        warningDays: {type: integer, minimum: 0, maximum: 90}
+        status: {$ref: "#/components/schemas/AssessmentDueStatus"}
+        version: {type: integer, format: int64}
+    AssessmentDuePage:
+      type: object
+      required: [items]
+      properties:
+        items: {type: array, items: {$ref: "#/components/schemas/AssessmentDueSummary"}}
+        nextBefore: {type: string}
+    AssessmentDueDetail:
+      allOf:
+      - {$ref: "#/components/schemas/AssessmentDueSummary"}
+      - type: object
+        required: [createdAt, updatedAt]
+        properties:
+          createdAt: {type: string, format: date-time}
+          updatedAt: {type: string, format: date-time}
+          evidence: {type: string}
+          history: {type: array, items: {$ref: "#/components/schemas/AssessmentDueEvent"}}
+    AssessmentDueEvent:
+      type: object
+      required: [version, cycle, action, dueOn, warningDays, evidence, actor, createdAt]
+      properties:
+        version: {type: integer, format: int64}
+        cycle: {type: integer, format: int64}
+        action: {type: string, enum: [register, revise, close]}
+        dueOn: {type: string, format: date}
+        warningDays: {type: integer}
+        evidence: {type: string}
+        actor: {type: string}
+        createdAt: {type: string, format: date-time}
+    AssessmentDueRegistration:
+      type: object
+      required: [requestId, filingId, dueOn, evidence]
+      properties:
+        requestId: {type: string, format: uuid}
+        filingId: {type: string, format: uuid}
+        dueOn: {type: string, format: date}
+        evidence: {type: string, maxLength: 1000}
+        warningDays: {type: integer, minimum: 0, maximum: 90, default: 7}
+    AssessmentDueChange:
+      type: object
+      required: [action, expectedVersion, evidence]
+      properties:
+        action: {type: string, enum: [revise, close]}
+        expectedVersion: {type: integer, format: int64, minimum: 1}
+        dueOn: {type: string, format: date, description: 修订时必填}
+        evidence: {type: string, maxLength: 1000}
+        warningDays: {type: integer, minimum: 0, maximum: 90, description: 修订时必填}
     InstitutionFilingInput:
       type: object
       additionalProperties: false
@@ -13710,6 +13950,7 @@ components:
       - organizationName
       - level
       properties:
+        classificationAssessment: {$ref: "#/components/schemas/ClassificationInput"}
         number:
           type: string
         systemName:
@@ -13734,6 +13975,7 @@ components:
       - level
       - expectedVersion
       properties:
+        classificationAssessment: {$ref: "#/components/schemas/ClassificationInput"}
         number:
           type: string
         systemName:
@@ -15328,7 +15570,7 @@ components:
                 format: uuid
               resource:
                 type: string
-                enum: [filings, filing-applications, implementations, remediations, hazards, alerts, material-issues, material-expiries, supervisions, supervision-site]
+                enum: [filings, filing-applications, implementations, remediations, hazards, alerts, material-issues, material-expiries, supervisions, supervision-site, assessment-dues]
               resourceId:
                 type: string
                 format: uuid
@@ -16147,6 +16389,8 @@ components:
       type: object
       additionalProperties: false
       properties:
+        planEditDeadline: {type: string, format: date-time}
+        resubmitAvailableAt: {type: string, format: date-time}
         canPrecheck:
           type: boolean
         reporterId: {type: string, format: uuid}
@@ -16415,6 +16659,7 @@ components:
       type: object
       additionalProperties: false
       properties:
+        policyMaterials: {type: array, items: {$ref: "#/components/schemas/FilingMaterialRule"}}
         implementationId:
           type: string
           format: uuid
@@ -17047,6 +17292,7 @@ components:
       - assessmentOrg
       - level
       properties:
+        classificationAssessment: {$ref: "#/components/schemas/ClassificationInput"}
         number:
           type: string
         systemName:
@@ -17071,6 +17317,7 @@ components:
       - level
       - expectedVersion
       properties:
+        classificationAssessment: {$ref: "#/components/schemas/ClassificationInput"}
         number:
           type: string
         systemName:
@@ -17103,6 +17350,8 @@ components:
       - version
       - allowedActions
       properties:
+        classificationAssessment: {$ref: "#/components/schemas/ClassificationAssessment"}
+        policyMaterials: {type: array, items: {$ref: "#/components/schemas/FilingMaterialRule"}}
         cancelledAt:
           type: string
           format: date-time
@@ -17163,6 +17412,7 @@ components:
       - assessmentOrg
       - level
       properties:
+        classificationAssessment: {$ref: "#/components/schemas/ClassificationInput"}
         number:
           type: string
         systemName:
@@ -17190,6 +17440,7 @@ components:
       - level
       - expectedVersion
       properties:
+        classificationAssessment: {$ref: "#/components/schemas/ClassificationInput"}
         number:
           type: string
         systemName:
@@ -17267,6 +17518,8 @@ components:
       - version
       - allowedActions
       properties:
+        classificationAssessment: {$ref: "#/components/schemas/ClassificationAssessment"}
+        policyMaterials: {type: array, items: {$ref: "#/components/schemas/FilingMaterialRule"}}
         cancelledAt:
           type: string
           format: date-time

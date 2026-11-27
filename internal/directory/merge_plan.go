@@ -14,11 +14,14 @@ type mergeUnitStatus struct {
 
 type filingMergeCandidate struct {
 	mergeMove
-	Status      string
-	Approved    bool
-	ExactScope  bool
-	HasConflict bool
+	Status         string
+	Approved       bool
+	OperatorReview bool
+	ExactScope     bool
+	HasConflict    bool
 }
+
+const mergeOperatorFilingReview = `f.operator_origin AND f.status IN ('pending_initial','pending_final','returned')`
 
 const mergeSourceFilings = `
 	FROM business_cases f
@@ -34,6 +37,12 @@ func readMergePlan(ctx context.Context, db reader, input mergeInput) (mergePlan,
 	plan, err := mergeParties(ctx, db, input)
 	if err != nil {
 		return mergePlan{}, err
+	}
+	if input.Mode == complexMerge {
+		plan.Aliases, err = mergeSourceAliases(ctx, db, input.SourceIDs)
+		if err != nil {
+			return mergePlan{}, err
+		}
 	}
 	if err := addFilingPlan(ctx, db, input, &plan); err != nil {
 		return mergePlan{}, err
@@ -75,7 +84,7 @@ func mergeParties(ctx context.Context, db reader, input mergeInput) (mergePlan, 
 			plan.Target = item.mergeUnit
 		} else {
 			plan.Sources = append(plan.Sources, item.mergeUnit)
-			if item.HasAliases {
+			if item.HasAliases && input.Mode != complexMerge {
 				plan.block("merge_source_has_aliases", "已有归并来源的主单位需要先核对完整归属链。", 1)
 			}
 		}
@@ -87,6 +96,28 @@ func mergeParties(ctx context.Context, db reader, input mergeInput) (mergePlan, 
 		return mergePlan{}, pgx.ErrNoRows
 	}
 	return plan, nil
+}
+
+// mergeSourceAliases 读取各来源下面已经归并的历史目录及其原直接目标。
+// 参数 ctx、db 控制一致查询，sourceIDs 为本次办理归属将迁移的来源单位。
+// 返回值 按标识稳定排序的历史归属快照或查询错误。
+func mergeSourceAliases(ctx context.Context, db reader, sourceIDs []string) ([]mergeAlias, error) {
+	rows, err := db.Query(ctx, `WITH RECURSIVE aliases AS (
+		SELECT id,name,scope_name,version,merged_into_id FROM directory_parties
+		WHERE kind='unit' AND merged_into_id=ANY($1::uuid[])
+		UNION
+		SELECT p.id,p.name,p.scope_name,p.version,p.merged_into_id FROM directory_parties p
+		JOIN aliases a ON p.merged_into_id=a.id WHERE p.kind='unit'
+	)
+	SELECT id::text,name,scope_name,version,merged_into_id::text FROM aliases ORDER BY id`, sourceIDs)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (mergeAlias, error) {
+		var alias mergeAlias
+		err := row.Scan(&alias.ID, &alias.Name, &alias.ScopeName, &alias.Version, &alias.MergedIntoID)
+		return alias, err
+	})
 }
 
 // addFilingPlan 界定可迁移备案并核对活跃事项及同名系统。
@@ -104,13 +135,16 @@ func addFilingPlan(ctx context.Context, db reader, input mergeInput, plan *merge
 	for _, item := range items {
 		switch {
 		case !item.ExactScope:
-			addFilingBlocker(plan, item, "legacy_scope_conflict")
-		case !item.Approved:
-			addFilingBlocker(plan, item, "filing_open")
+			addFilingRule(plan, item, "legacy_scope_conflict")
+		case !item.Approved && (input.Mode != complexMerge || !item.OperatorReview):
+			addFilingRule(plan, item, "filing_open")
 		default:
 			plan.Moves = append(plan.Moves, item.mergeMove)
+			if !item.Approved {
+				addFilingRule(plan, item, "filing_review_transfer")
+			}
 			if item.HasConflict {
-				addFilingBlocker(plan, item, "system_name_conflict")
+				addFilingRule(plan, item, "system_name_conflict")
 			}
 		}
 	}
@@ -133,6 +167,7 @@ func filingMergeCandidates(ctx context.Context, db reader, input mergeInput,
 	rows, err := db.Query(ctx, `WITH candidates AS (
         SELECT f.id::text,f.number,f.system_name,u.id::text AS source_id,u.name AS source_name,
             f.version,f.status,f.status='approved' AS approved,
+            (`+mergeOperatorFilingReview+`) AS operator_review,
             (f.organization_name COLLATE "C"=u.scope_name AND
               (f.directory_unit_id IS NULL OR f.directory_unit_id=u.id)) AS exact_scope
         `+mergeSourceFilings+` AND f.cancelled_at IS NULL
@@ -152,7 +187,7 @@ func filingMergeCandidates(ctx context.Context, db reader, input mergeInput,
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (filingMergeCandidate, error) {
 		var item filingMergeCandidate
 		err := row.Scan(&item.ID, &item.Number, &item.SystemName, &item.SourceID, &item.SourceName,
-			&item.Version, &item.Status, &item.Approved, &item.ExactScope, &item.HasConflict)
+			&item.Version, &item.Status, &item.Approved, &item.OperatorReview, &item.ExactScope, &item.HasConflict)
 		return item, err
 	})
 }

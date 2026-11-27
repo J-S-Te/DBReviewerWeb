@@ -11,6 +11,9 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+const hazardAttachmentScope = hazardInstitutionScope + ` AND ($2='' OR (h.status<>'pending_dispatch'
+	AND COALESCE(a.merge_history_scope,c.organization_name) COLLATE "C"=$2))`
+
 // validHazardMaterial 核对办理端上传的文件属于其职责范围。
 // 参数 ctx 含当前办理端，kind 为多段表单的材料类别。
 // 返回值 类别为运营者整改证据或机构复测报告且匹配办理端时为真。
@@ -25,12 +28,12 @@ func validHazardMaterial(ctx context.Context, kind string) bool {
 // 参数 ctx 含可选运营单位或机构，id 为台账条目公开标识。
 // 返回值 该台账的证据列表，或不存在和读取错误。
 func (s *Service) attachments(ctx context.Context, id string) ([]cases.Attachment, error) {
-	if err := s.ensureHazard(ctx, id); err != nil {
+	if err := s.ensureHazardAttachmentScope(ctx, id); err != nil {
 		return nil, err
 	}
 	rows, err := s.db.Query(ctx, `SELECT a.id::text,a.kind,a.file_name,a.size_bytes,a.uploaded_at`+hazardJoin+`
 		JOIN hazard_attachments a ON a.hazard_id=h.id
-		WHERE h.id=$1 AND `+hazardScope+` ORDER BY a.item_version DESC`,
+		WHERE h.id=$1 AND `+hazardAttachmentScope+` ORDER BY a.item_version DESC`,
 		id, operatorOrganization(ctx), hazardInstitution(ctx))
 	if err != nil {
 		return nil, err
@@ -124,7 +127,7 @@ func (s *Service) downloadEvidence(w http.ResponseWriter, r *http.Request, id, a
 	var key string
 	err := s.db.QueryRow(r.Context(), `SELECT a.id::text,a.kind,a.file_name,a.size_bytes,a.uploaded_at,a.file_key`+
 		hazardJoin+` JOIN hazard_attachments a ON a.hazard_id=h.id
-		WHERE h.id=$1 AND `+hazardScope+` AND a.id=$4`, id, operatorOrganization(r.Context()),
+		WHERE h.id=$1 AND `+hazardAttachmentScope+` AND a.id=$4`, id, operatorOrganization(r.Context()),
 		hazardInstitution(r.Context()), attachmentID).
 		Scan(&item.ID, &item.Kind, &item.FileName, &item.Size, &item.UploadedAt, &key)
 	if errors.Is(err, pgx.ErrNoRows) {

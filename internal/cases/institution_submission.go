@@ -5,14 +5,16 @@ import (
 	"net/url"
 	"strings"
 
+	"grade-business/internal/classification"
 	"grade-business/internal/httpx"
 )
 
 type institutionFilingInput struct {
-	Number           string `json:"number"`
-	SystemName       string `json:"systemName"`
-	OrganizationName string `json:"organizationName"`
-	Level            string `json:"level"`
+	Number           string                `json:"number"`
+	SystemName       string                `json:"systemName"`
+	OrganizationName string                `json:"organizationName"`
+	Level            string                `json:"level"`
+	Classification   *classification.Input `json:"classificationAssessment,omitempty"`
 }
 
 type institutionReportInput struct {
@@ -89,7 +91,7 @@ func (h endpoint) institutionCreate(w http.ResponseWriter, r *http.Request, inst
 		}
 		fields, err = filingFields(filingInput{
 			Number: input.Number, SystemName: input.SystemName, OrganizationName: input.OrganizationName,
-			AssessmentOrg: institution, Level: input.Level,
+			AssessmentOrg: institution, Level: input.Level, Classification: input.Classification,
 		})
 	} else {
 		var input institutionReportInput

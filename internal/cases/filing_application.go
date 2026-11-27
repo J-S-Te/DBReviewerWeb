@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"grade-business/internal/access"
+	"grade-business/internal/filingpolicy"
 	"grade-business/internal/reviewinbox"
 )
 
@@ -59,15 +60,16 @@ type applicationRow struct {
 
 type applicationDetail struct {
 	applicationRow
-	Reason               string             `json:"reason"`
-	Changes              []applicationDiff  `json:"changes,omitempty"`
-	Version              int64              `json:"version"`
-	AllowedActions       []string           `json:"allowedActions"`
-	AppliedAt            *time.Time         `json:"appliedAt,omitempty"`
-	ImplementationID     *string            `json:"implementationId,omitempty"`
-	RequiredMaterials    []string           `json:"requiredMaterials,omitempty"`
-	ReceiptAvailable     *bool              `json:"receiptAvailable,omitempty"`
-	RetestImplementation *applicationRetest `json:"retestImplementation,omitempty"`
+	Reason               string              `json:"reason"`
+	Changes              []applicationDiff   `json:"changes,omitempty"`
+	Version              int64               `json:"version"`
+	AllowedActions       []string            `json:"allowedActions"`
+	AppliedAt            *time.Time          `json:"appliedAt,omitempty"`
+	ImplementationID     *string             `json:"implementationId,omitempty"`
+	RequiredMaterials    []string            `json:"requiredMaterials,omitempty"`
+	PolicyMaterials      []filingpolicy.Rule `json:"policyMaterials,omitempty"`
+	ReceiptAvailable     *bool               `json:"receiptAvailable,omitempty"`
+	RetestImplementation *applicationRetest  `json:"retestImplementation,omitempty"`
 }
 
 type applicationDiff struct {

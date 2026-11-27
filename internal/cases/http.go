@@ -6,7 +6,9 @@ import (
 	"log/slog"
 	"net/http"
 
+	"grade-business/internal/classification"
 	"grade-business/internal/directoryref"
+	"grade-business/internal/filingpolicy"
 	"grade-business/internal/httpx"
 )
 
@@ -46,7 +48,22 @@ func (s *Service) Register(mux *http.ServeMux) {
 	s.registerMaterialIssues(mux)
 	s.registerFilingHistoryImport(mux)
 	s.registerWithdrawals(mux)
+	s.registerFilingMaterialPolicy(mux)
 	mux.HandleFunc("GET /api/v1/reports/export", s.downloadReports)
+	mux.HandleFunc("POST /api/v1/filings/classification-preview", previewClassification)
+}
+
+// previewClassification 生成和备案草稿存储一致的初步定级建议。
+// 参数 w 为响应，r 为携带申报事实的预览请求。
+// 返回值 无，响应建议及依据，预览不写入备案。
+func previewClassification(w http.ResponseWriter, r *http.Request) {
+	var input classification.Input
+	if httpx.Decode(w, r, &input) != nil {
+		respondError(w, ErrInvalid)
+		return
+	}
+	result, err := classification.Evaluate(input)
+	respond(w, http.StatusOK, result, err)
 }
 
 // list 处理指定业务类型的筛选分页。
@@ -222,6 +239,7 @@ func respond(w http.ResponseWriter, status int, result any, err error) {
 // 参数 w 为响应对象，err 为业务操作或数据库错误。
 // 返回值 无。
 func respondError(w http.ResponseWriter, err error) {
+	var missing policyMaterialMissing
 	switch {
 	case errors.Is(err, ErrNotFound):
 		httpx.Error(w, http.StatusNotFound, "not_found", "未找到对应的业务记录或材料。")
@@ -261,6 +279,12 @@ func respondError(w http.ResponseWriter, err error) {
 		httpx.Error(w, http.StatusBadRequest, "attachment_type", "无法读取该 Word（DOC）材料，请检查文件是否损坏或加密。")
 	case errors.Is(err, ErrFileType):
 		httpx.Error(w, http.StatusBadRequest, "attachment_type", "请上传内容有效的 PDF、DOCX、XLSX 或 ZIP 材料。")
+	case errors.Is(err, classification.ErrInvalid):
+		httpx.Error(w, http.StatusBadRequest, "invalid_classification_assessment", err.Error())
+	case errors.Is(err, filingpolicy.ErrInvalid):
+		httpx.Error(w, http.StatusBadRequest, "invalid_material_policy", err.Error())
+	case errors.As(err, &missing):
+		httpx.Error(w, http.StatusBadRequest, "configured_material_required", missing.Error())
 	case errors.Is(err, ErrInvalid):
 		httpx.Error(w, http.StatusBadRequest, "invalid_input", "请检查业务字段、审核意见或操作参数。")
 	default:

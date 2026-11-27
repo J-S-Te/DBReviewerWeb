@@ -34,7 +34,7 @@ func TestInstitutionFirstImplementationOptions(t *testing.T) {
 	}
 	current := decodeResponse[quota](t, callImplementation(mux, http.MethodGet,
 		firstImplementationPath+"/quota"+scope+"&filingId="+own, nil), 200)
-	if current != (quota{Year: 2027, Used: 0, Limit: 2}) {
+	if current != (quota{Year: 2027, Used: 0, Limit: 3}) {
 		t.Fatalf("机构额度 = %+v", current)
 	}
 	for _, filing := range []string{foreign, pending, cancelled} {
@@ -151,15 +151,17 @@ func TestInstitutionFirstImplementationSharesAnnualQuota(t *testing.T) {
 	first := createInstitutionImplementation(t, mux, item)
 	institutionImplementationAction(t, mux, first, "submit", 200)
 	second := createInstitutionImplementation(t, mux, item)
-	endpoint := firstImplementationPath + "/" + second.ID + "/actions" + firstImplementationScope()
+	institutionImplementationAction(t, mux, second, "submit", 200)
+	third := createInstitutionImplementation(t, mux, item)
+	endpoint := firstImplementationPath + "/" + third.ID + "/actions" + firstImplementationScope()
 	failed := decodeResponse[map[string]string](t, callImplementation(mux, http.MethodPost, endpoint,
-		command{Action: "submit", ExpectedVersion: second.Version}), 409)
+		command{Action: "submit", ExpectedVersion: third.Version}), 409)
 	if failed["code"] != "change_quota" {
-		t.Fatalf("第三份变更报备响应 = %+v", failed)
+		t.Fatalf("第四份变更报备响应 = %+v", failed)
 	}
 	readQuota := firstImplementationPath + "/quota" + firstImplementationScope() + "&filingId=" + filing
 	actual := decodeResponse[quota](t, callImplementation(mux, http.MethodGet, readQuota, nil), 200)
-	if actual != (quota{Year: 2027, Used: 2, Limit: 2}) {
+	if actual != (quota{Year: 2027, Used: 3, Limit: 3}) {
 		t.Fatalf("两个入口的共享额度 = %+v", actual)
 	}
 }
@@ -179,7 +181,7 @@ func assertInstitutionFilingRejected(t *testing.T, mux *http.ServeMux, filing st
 	}
 }
 
-// assertInstitutionFirstWithdrawal 验证机构只能撤销未受理的自建报备，以及撤销后释放配额。
+// assertInstitutionFirstWithdrawal 验证测评开始前的机构撤销授权、额度释放和重报冷却。
 // 参数 t 为测试上下文，mux 为业务路由，filing 为用于校验额度的备案，current 为已提交的报备。
 // 返回值 无。
 func assertInstitutionFirstWithdrawal(t *testing.T, mux *http.ServeMux, filing string, current mutation) {
@@ -187,7 +189,7 @@ func assertInstitutionFirstWithdrawal(t *testing.T, mux *http.ServeMux, filing s
 	scope := firstImplementationScope()
 	resource := firstImplementationPath + "/" + current.ID
 	detail := decodeResponse[detail](t, callImplementation(mux, http.MethodGet, resource+scope, nil), 200)
-	if !slices.Equal(detail.AllowedActions, []string{"withdraw"}) {
+	if !slices.Equal(detail.AllowedActions, []string{"edit", "withdraw"}) {
 		t.Fatalf("首次提交后可办理动作 = %+v", detail.AllowedActions)
 	}
 	wrong := "?institution=" + url.QueryEscape("另一家机构")
@@ -197,10 +199,10 @@ func assertInstitutionFirstWithdrawal(t *testing.T, mux *http.ServeMux, filing s
 		t.Fatalf("机构撤销后的状态 = %+v", value)
 	}
 	assertQuota(t, mux, filing, 0)
-	second := institutionImplementationAction(t, mux, createInstitutionImplementation(t, mux, testInput(filing, change)), "submit", 200)
-	accepted := performAction(t, mux, second, "accept", "")
-	decodeResponse[map[string]string](t, callImplementation(mux, http.MethodPost,
-		firstImplementationPath+"/"+accepted.ID+"/actions"+scope, command{Action: "withdraw", ExpectedVersion: accepted.Version}), 409)
+	second := createInstitutionImplementation(t, mux, testInput(filing, change))
+	response := callImplementation(mux, http.MethodPost, firstImplementationPath+"/"+second.ID+"/actions"+scope,
+		command{Action: "submit", ExpectedVersion: second.Version})
+	assertImplementationRuleFailure(t, response, "resubmission_cooldown")
 }
 
 // assertInstitutionFirstAudit 查看监管侧同一报备的资料和服务端机构留痕。

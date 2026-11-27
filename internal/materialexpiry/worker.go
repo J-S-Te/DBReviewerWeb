@@ -95,12 +95,17 @@ func (s *Service) notifyDate(ctx context.Context, id string) (int64, error) {
 // 参数 ctx、tx、item 为现有事务及锁内计算的记录快照。
 // 返回值 成功写入的提醒数量，或者持久化错误。
 func writeDateNotice(ctx context.Context, tx pgx.Tx, item expiryRecord) (int64, error) {
+	label := "材料有效期"
+	if item.CaseKind == "report" &&
+		(item.AttachmentKind == "assessment_conclusion" || item.AttachmentKind == "report_file") {
+		label = "测评材料有效期"
+	}
 	var comment string
 	switch item.DateStatus {
 	case "due":
-		comment = "材料有效期即将结束，截止日期 " + item.ValidUntil + "。"
+		comment = label + "即将结束，截止日期 " + item.ValidUntil + "。"
 	case "expired":
-		comment = "材料有效期已届满，截止日期 " + item.ValidUntil + "。请续传有效材料。"
+		comment = label + "已届满，截止日期 " + item.ValidUntil + "。请续传有效材料。"
 	default:
 		return 0, nil
 	}

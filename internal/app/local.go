@@ -88,14 +88,15 @@ func Frontend(assets fs.FS) (http.Handler, error) {
 func appRoute(path string) bool {
 	switch path {
 	case "/", "/login", "/account/password", "/alerts", "/monitor/publications", "/dashboard", "/audit", "/flow", "/tag-catalog",
-		"/archives/directory", "/institution/directory", "/operator/assessment-history", "/workday-calendar":
+		"/archives/directory", "/institution/directory", "/operator/assessment-history", "/workday-calendar",
+		"/filing-material-policy":
 		return true
 	}
 	module, _, _ := strings.Cut(strings.TrimPrefix(path, "/"), "/")
 	switch module {
 	case "filings", "filing-applications", "implementations", "reports", "remediations", "hazards", "knowledge":
 		return true
-	case "supervisions", "material-expiries":
+	case "supervisions", "material-expiries", "assessment-dues":
 		detail := strings.TrimPrefix(path, "/"+module+"/")
 		return path == "/"+module || (detail != "" && !strings.Contains(detail, "/"))
 	case "institution", "operator":
@@ -118,7 +119,7 @@ func scopedAppRoute(path, module string) bool {
 		return true
 	}
 	resource, detail, found := strings.Cut(item, "/")
-	if resource == "material-expiries" {
+	if resource == "material-expiries" || resource == "assessment-dues" {
 		return !found || (detail != "new" && scopedRecordRoute(detail, false))
 	}
 	if module == "operator" {

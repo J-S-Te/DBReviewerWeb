@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"grade-business/internal/filingpolicy"
 	"grade-business/migrations"
 )
 
@@ -42,8 +43,29 @@ func TestStoredJobRevision(t *testing.T) {
 	if err != nil || complete.Status != "succeeded" || len(complete.Findings) != 2 || complete.Stale {
 		t.Fatalf("run result %+v %v", complete, err)
 	}
+	_, err = filingpolicy.Replace(t.Context(), pool, 1, []filingpolicy.Rule{{
+		Stage: filingpolicy.Initial, Kind: "supporting", Label: "单位说明", FilenameContains: "单位说明",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous, err := service.Get(t.Context(), filing, first.ID)
+	if err != nil || !previous.Stale {
+		t.Fatalf("policy update did not expire the old job: %+v %v", previous, err)
+	}
+	updated, err := service.Start(t.Context(), filing)
+	if err != nil || updated.ID == first.ID || updated.Stale {
+		t.Fatalf("policy update did not create a new job: %+v %v", updated, err)
+	}
+	if err := service.runOne(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	current, err := service.Get(t.Context(), filing, updated.ID)
+	if err != nil || current.Stale || len(current.Findings) != 3 {
+		t.Fatalf("current job missing configured rule: %+v %v", current, err)
+	}
 	revision++
-	outdated, err := service.Get(t.Context(), filing, first.ID)
+	outdated, err := service.Get(t.Context(), filing, updated.ID)
 	if err != nil || !outdated.Stale {
 		t.Fatalf("stale result %+v %v", outdated, err)
 	}

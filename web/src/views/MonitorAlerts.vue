@@ -34,6 +34,7 @@ const showSupervision = computed(() => !props.audience && queryValue(route.query
 const showRules = computed(() => !props.audience && queryValue(route.query.view) === 'rules')
 const showAlerts = computed(() => !showMaterials.value && !showDeadlines.value && !showSupervision.value && !showRules.value)
 const validityPath = computed(() => (props.audience ? '/' + props.audience : '') + '/material-expiries')
+const assessmentDuePath = computed(() => (props.audience ? '/' + props.audience : '') + '/assessment-dues')
 const selectedIssue = computed(() => queryValue(route.query.issue))
 const materialStatus = computed(() => route.query.materialStatus === 'closed' ? 'closed' : 'open')
 const scopeQuery = computed(() => settings.value ? { [settings.value.key]: scope.value } : {})
@@ -250,6 +251,7 @@ onScopeDispose(() => {
       <RouterLink class="v2-tab" :class="{ active: showMaterials }" :aria-current="showMaterials ? 'page' : undefined"
         :to="{ path, query: { ...scopeQuery, view: 'materials' } }">材料异常</RouterLink>
       <RouterLink class="v2-tab" :to="{ path: validityPath, query: scopeQuery }">材料有效期</RouterLink>
+      <RouterLink class="v2-tab" :to="{ path: assessmentDuePath, query: scopeQuery }">测评到期</RouterLink>
       <RouterLink class="v2-tab" :class="{ active: showDeadlines }" :aria-current="showDeadlines ? 'page' : undefined"
         :to="{ path, query: { ...scopeQuery, view: 'deadlines' } }">业务时限</RouterLink>
       <RouterLink v-if="!audience" class="v2-tab" :class="{ active: showSupervision }"

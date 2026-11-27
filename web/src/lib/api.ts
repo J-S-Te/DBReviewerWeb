@@ -1,7 +1,7 @@
 const basePath = '/api/v1'
 
 export interface RequestOptions {
-  method?: 'GET' | 'POST' | 'PATCH' | 'DELETE'
+  method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
   body?: object | FormData
   signal?: AbortSignal
   expectedVersion?: number

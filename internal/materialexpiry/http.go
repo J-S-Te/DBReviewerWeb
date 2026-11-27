@@ -76,16 +76,18 @@ func withRecord(audience string, next func(http.ResponseWriter, *http.Request, s
 // 参数 w、r 为响应输出和来源材料查询。
 // 返回值 无。
 func (s *Service) sourceHTTP(w http.ResponseWriter, r *http.Request) {
-	_, query, err := splitQuery(r.URL.RawQuery, "", "q", "caseKind", "before")
+	_, query, err := splitQuery(r.URL.RawQuery, "", "q", "caseKind", "before", "reportId")
 	keyword := strings.TrimSpace(query.Get("q"))
 	kind := query.Get("caseKind")
 	cursor, cursorErr := parseSourceCursor(query)
-	if err != nil || cursorErr != nil || !validText(keyword, 0, 120) ||
-		(query.Has("caseKind") && kind != "filing" && kind != "report") {
+	reportID, reportErr := parseReportFilter(query)
+	if err != nil || cursorErr != nil || reportErr != nil || !validText(keyword, 0, 120) ||
+		(query.Has("caseKind") && kind != "filing" && kind != "report") ||
+		(reportID != "" && kind == "filing") {
 		respond(w, 200, nil, errInvalid)
 		return
 	}
-	result, err := s.sourceOptions(r.Context(), keyword, kind, cursor)
+	result, err := s.sourceOptions(r.Context(), keyword, kind, reportID, cursor)
 	respond(w, 200, result, err)
 }
 
@@ -120,14 +122,15 @@ func sanitizeRegistration(input *registerInput) bool {
 // 返回值 只读清单端点。
 func (s *Service) listHTTP(audience string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		seat, query, err := splitQuery(r.URL.RawQuery, audience, "before", "status")
+		seat, query, err := splitQuery(r.URL.RawQuery, audience, "before", "status", "reportId")
 		cursor, cursorErr := pageCursor(query)
+		reportID, reportErr := parseReportFilter(query)
 		status := query.Get("status")
-		if err != nil || cursorErr != nil || !validStatus(status) {
+		if err != nil || cursorErr != nil || reportErr != nil || !validStatus(status) {
 			respond(w, 200, nil, errInvalid)
 			return
 		}
-		out, err := s.listRecords(r.Context(), seat, status, cursor)
+		out, err := s.listRecords(r.Context(), seat, status, reportID, cursor)
 		respond(w, 200, out, err)
 	}
 }

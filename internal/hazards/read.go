@@ -34,8 +34,8 @@ const lockedRetestAllowed = `(h.retest_institution IS NOT NULL OR
 const lockedHazardScope = `($2='' OR (h.status<>'pending_dispatch' AND COALESCE(h.frozen_organization_name,filing.organization_name)=$2))
 	AND ($3='' OR (h.status<>'pending_dispatch' AND ` + lockedRetestAllowed + ` AND ` + lockedRetestInstitution + `=$3))`
 
-const hazardScope = `($2='' OR (h.status<>'pending_dispatch' AND c.organization_name=$2))
-	AND ($3='' OR (h.status<>'pending_dispatch' AND c.can_retest AND c.assessment_org=$3))`
+const hazardInstitutionScope = `($3='' OR (h.status<>'pending_dispatch' AND c.can_retest AND c.assessment_org=$3))`
+const hazardScope = `($2='' OR (h.status<>'pending_dispatch' AND c.organization_name=$2)) AND ` + hazardInstitutionScope
 
 // scanSummary 返回公开台账字段与查询列一一对应的接收位置。
 // 参数 item 为待填充的台账摘要。
@@ -168,16 +168,18 @@ func (s *Service) detail(ctx context.Context, id string) (hazardDetail, error) {
 	return item, err
 }
 
-// ensureHazard 验证目标台账确实存在，从而区别不存在与没有证据或轨迹。
+// ensureHazardAttachmentScope 核对当前台账或已经冻结的原证据访问范围。
 // 参数 ctx 含可选运营单位或机构，id 为台账公开标识。
-// 返回值 有效台账返回 nil，否则为不存在或读取错误。
-func (s *Service) ensureHazard(ctx context.Context, id string) error {
+// 返回值 有证据访问范围时返回 nil，否则为不存在或读取错误。
+func (s *Service) ensureHazardAttachmentScope(ctx context.Context, id string) error {
 	if !validID(id) {
 		return errNotFound
 	}
 	var exists bool
 	err := s.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1`+hazardJoin+`
-		WHERE h.id=$1 AND `+hazardScope+`)`, id, operatorOrganization(ctx), hazardInstitution(ctx)).Scan(&exists)
+		WHERE h.id=$1 AND ((`+hazardScope+`) OR ($2<>'' AND h.status<>'pending_dispatch' AND EXISTS (
+			SELECT 1 FROM hazard_attachments a WHERE a.hazard_id=h.id AND a.merge_history_scope COLLATE "C"=$2
+		))))`, id, operatorOrganization(ctx), hazardInstitution(ctx)).Scan(&exists)
 	if err == nil && !exists {
 		return errNotFound
 	}

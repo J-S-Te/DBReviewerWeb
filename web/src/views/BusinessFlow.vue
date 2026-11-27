@@ -1,6 +1,6 @@
 <script setup lang="ts">
 const steps = [
-  { label: '系统定级', to: '/filings/new' },
+  { label: '系统定级', to: { path: '/filings/new', query: { classification: '1' } } },
   { label: '备案（预审 → 初审 → 终审）', to: '/filings' },
   { label: '实施报备', to: '/implementations' },
   { label: '测评（机构测 → 监管审）', to: '/reports' },
