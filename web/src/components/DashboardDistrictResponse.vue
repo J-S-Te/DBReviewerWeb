@@ -184,12 +184,12 @@ onMounted(() => { if (districtAsset) void showMap() })
 
 <style scoped>
 .response-layout {
-  display: grid; grid-template-columns: minmax(0, .92fr) minmax(0, 1.08fr);
+  display: grid; grid-template-columns: minmax(0, 1.14fr) minmax(0, 1fr);
   flex: 1; gap: .85em; min-height: 0; padding: .15em;
   font-variant-numeric: tabular-nums;
 }
 .district-board, .district-detail { min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: .48em; }
-.district-detail { border-inline-start: 1px solid #294661; padding-inline-start: .88em; }
+.district-detail { border-inline-start: 1px solid #37678a; padding-inline-start: .88em; }
 .response-heading, .task-status {
   display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: .38em .5em;
 }
@@ -213,11 +213,12 @@ h4 span { font-weight: 400; }
   background: radial-gradient(ellipse at 50% 45%, #152f4c, #09192b);
 }
 .response-map.geo-map-relief {
+  border-color: #4f81a7;
   background:
-    radial-gradient(ellipse at 50% 39%, #1a36524f, transparent 72%),
-    repeating-linear-gradient(0deg, #52728f15 0 1px, transparent 1px 27px),
-    repeating-linear-gradient(90deg, #52728f15 0 1px, transparent 1px 27px),
-    #0c1e31;
+    repeating-linear-gradient(0deg, #639bc323 0 1px, transparent 1px 18px),
+    repeating-linear-gradient(90deg, #639bc323 0 1px, transparent 1px 18px),
+    radial-gradient(ellipse at 50% 49%, #224d71, #0a1e33 87%);
+  box-shadow: inset 0 0 20px #030f2059;
 }
 .map-empty { display: grid; justify-items: center; align-content: center; gap: .45em; text-align: center; }
 .map-empty > svg { color: var(--screen-blue); width: 1.35em; height: 1.35em; }
@@ -237,7 +238,7 @@ th:first-child { width: 64%; text-align: left; }
 .response-metrics div {
   display: flex; align-items: center; justify-content: space-between; gap: .26em;
   min-width: 0; padding: .26em .42em; border: 1px solid #2a4b67; border-radius: 4px;
-  background: #10263d; color: #bdd4e8;
+  background: linear-gradient(150deg, #204665b8, #102941); color: #bdd4e8;
 }
 .response-metrics dd { margin: 0; color: #edf7ff; font-size: 1.2em; font-weight: 680; }
 .response-metrics [data-tone='high'] .has-count { color: #ffa99d; }
@@ -259,6 +260,6 @@ th:first-child { width: 64%; text-align: left; }
   .district-detail { border-inline-start: 0; border-top: 1px solid #294661; padding: .7em 0 0; }
   .district-scroll { max-height: 13em; }
   .district-task-list { max-height: 16em; }
-  .response-map { max-height: 15em; }
+  .response-map { max-height: 17em; }
 }
 </style>

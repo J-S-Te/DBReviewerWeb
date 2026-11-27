@@ -104,10 +104,10 @@ const figures = computed(() => [
   { label: '活跃预警', value: dashboardNumber(activeAlerts.value), tone: dashboardColors.red,
     path: districtScoped.value ? scopedAlertsLocation.value : alertPath, icon: BellRing,
     note: alertCounts.value && `待处理 ${dashboardNumber(alertCounts.value.pending)} · 处理中 ${dashboardNumber(alertCounts.value.processing)}` },
-  { label: '未销项隐患', value: dashboardNumber(openRiskTotal.value), tone: dashboardColors.amber,
+  { label: '未销项隐患', value: dashboardNumber(openRiskTotal.value), tone: dashboardColors.red,
     path: scopedRankingLocation.value, icon: ShieldAlert,
     note: statistics.value && `高风险 ${dashboardNumber(statistics.value.openHazards.high)} 项` },
-  { label: '整改完成率', value: completion.value, tone: dashboardColors.purple, path: '/hazards', icon: CircleCheck,
+  { label: '整改完成率', value: completion.value, tone: dashboardColors.teal, path: '/hazards', icon: CircleCheck,
     note: overview.value && `已销项 ${dashboardNumber(overview.value.hazardClosed)} / ${dashboardNumber(overview.value.hazardTotal)} 项` },
 ])
 
@@ -320,8 +320,8 @@ onScopeDispose(() => {
         <div class="screen-title">
           <span class="screen-title-mark" aria-hidden="true"><ShieldCheck class="title-icon" /></span>
           <div>
-            <h1>指挥驾驶舱</h1>
-            <p>网络安全等级保护 · {{ displayedDistrictName || '全域' }}</p>
+            <h1>网络安全等级保护<span>指挥驾驶舱</span></h1>
+            <p>浙江省台州市 · {{ displayedDistrictName || '全域' }}</p>
           </div>
         </div>
         <nav class="screen-tabs" aria-label="驾驶舱分区">
