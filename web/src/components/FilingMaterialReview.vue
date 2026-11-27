@@ -35,10 +35,26 @@ const selection = shallowRef<{ rule: string; index: number; evidence: FilingRule
 const workspace = ref<HTMLElement>()
 const commentPane = ref<HTMLElement>()
 const commentList = ref<HTMLOListElement>()
-type VisibleCitation = { id: string; anchor: string; source: DOMRect; x: number; y: number; active: boolean }
-type Connector = { id: string; anchor: string; path: string; x: number; y: number; endX: number; endY: number
-  active: boolean; outside?: 'above' | 'below' }
+type VisibleCitation = {
+  id: string; ruleId: string; anchor: string; source: DOMRect; x: number; y: number; active: boolean
+}
+type Connector = {
+  id: string; ruleId: string; anchor: string; path: string; x: number; y: number; endX: number; endY: number
+  active: boolean; outside?: 'above' | 'below'
+}
 const connectors = shallowRef<Connector[]>([])
+const connectorColors = {
+  pending: { start: '#087e9c', end: '#315cc6' },
+  pass: { start: '#13814a', end: '#22853d' },
+  fail: { start: '#c32f47', end: '#b52239' },
+} satisfies Record<FilingReviewStatus, { start: string; end: string }>
+const reviewStatuses = computed(() => new Map(
+  form.value?.items.map(item => [item.ruleId, item.draft.status]),
+))
+const coloredConnectors = computed(() => connectors.value.map(link => {
+  const status = reviewStatuses.value.get(link.ruleId) ?? 'pending'
+  return { ...link, status, color: connectorColors[status] }
+}))
 const linkedAnchors = computed<ReadonlySet<string>>(previous => {
   const current = new Set(connectors.value.filter(link => !link.outside).map(link => link.anchor))
   return previous?.size === current.size && [...current].every(anchor => previous.has(anchor)) ? previous : current
@@ -163,12 +179,13 @@ function visibleCitations(preview: HTMLElement, comments: HTMLElement, commentBo
   for (const button of comments.querySelectorAll<HTMLElement>('[data-review-citation]')) {
     const anchor = button.dataset.reviewCitation
     const id = button.dataset.reviewCitationId
+    const ruleId = button.dataset.reviewRule
     const origin = origins.get(anchor)
-    if (!id || !anchor || !origin) continue
+    if (!id || !ruleId || !anchor || !origin) continue
     const bounds = button.getBoundingClientRect()
     const y = visibleMidpoint(bounds, commentBounds)
     if (y === undefined) continue
-    visible.push({ id, anchor, source: origin.getBoundingClientRect(), x: bounds.left, y,
+    visible.push({ id, ruleId, anchor, source: origin.getBoundingClientRect(), x: bounds.left, y,
       active: button.hasAttribute('data-current-citation') })
   }
   return visible
@@ -188,7 +205,8 @@ function makeConnector(citation: VisibleCitation, pane: DOMRect, area: DOMRect):
   const endY = citation.y - area.top
   const bend = (endX - x) * 0.46
   const path = `M ${x} ${y} C ${x + bend} ${y}, ${endX - bend} ${endY}, ${endX} ${endY}`
-  return { id: citation.id, anchor: citation.anchor, active: citation.active, path, x, y, endX, endY, outside }
+  return { id: citation.id, ruleId: citation.ruleId, anchor: citation.anchor, active: citation.active,
+    path, x, y, endX, endY, outside }
 }
 
 /**
@@ -395,6 +413,7 @@ onBeforeUnmount(() => {
                           <button type="button" class="evidence-button"
                             :data-review-citation="citationParagraph(evidence)"
                             :data-review-citation-id="item.ruleId + ':' + index"
+                            :data-review-rule="item.ruleId"
                             :aria-pressed="selection?.rule === item.ruleId && selection?.index === index"
                             :data-current-citation="selection?.rule === item.ruleId && selection?.index === index
                               ? '' : undefined"
@@ -440,19 +459,22 @@ onBeforeUnmount(() => {
       </section>
       <svg v-if="connectors.length" class="review-connector" aria-hidden="true" focusable="false">
         <defs>
-          <linearGradient :id="connectorGradient" gradientUnits="userSpaceOnUse" x1="48%" x2="64%">
-            <stop stop-color="#087e9c" />
-            <stop offset="100%" stop-color="#315cc6" />
+          <linearGradient v-for="(color, status) in connectorColors" :key="status"
+            :id="connectorGradient + '-' + status" gradientUnits="userSpaceOnUse" x1="48%" x2="64%">
+            <stop :stop-color="color.start" />
+            <stop offset="100%" :stop-color="color.end" />
           </linearGradient>
         </defs>
-        <g v-for="link in connectors" :key="link.id" :data-review-connection="link.id"
+        <g v-for="link in coloredConnectors" :key="link.id" :data-review-connection="link.id"
           :class="{ 'connector-active': link.active, 'connector-outside': link.outside }">
           <path :d="link.path" class="connector-track" />
-          <path :d="link.path" class="connector-line" :stroke="'url(#' + connectorGradient + ')'" />
+          <path :d="link.path" class="connector-line"
+            :stroke="'url(#' + connectorGradient + '-' + link.status + ')'" />
           <path v-if="link.outside" class="connector-direction" d="M -4 2 L 0 -2 L 4 2"
+            :stroke="link.color.start"
             :transform="`translate(${link.x} ${link.y}) scale(1 ${link.outside === 'above' ? 1 : -1})`" />
-          <circle v-else :cx="link.x" :cy="link.y" r="4" fill="#087e9c" class="connector-endpoint" />
-          <circle :cx="link.endX" :cy="link.endY" r="4" fill="#315cc6" class="connector-endpoint" />
+          <circle v-else :cx="link.x" :cy="link.y" r="4" :fill="link.color.start" class="connector-endpoint" />
+          <circle :cx="link.endX" :cy="link.endY" r="4" :fill="link.color.end" class="connector-endpoint" />
         </g>
       </svg>
     </div>
@@ -514,7 +536,7 @@ onBeforeUnmount(() => {
 .connector-active .connector-line { stroke-width: 3; }
 .connector-outside { opacity: .72; }
 .connector-outside .connector-line { stroke-dasharray: 4 4; }
-.connector-direction { stroke: #087e9c; stroke-width: 2; stroke-linejoin: round; }
+.connector-direction { stroke-width: 2; stroke-linejoin: round; }
 .review-connector circle { stroke: white; stroke-width: 1.7; }
 @media (min-width: 861px) {
   .review-workspace { grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr); }
