@@ -3,11 +3,12 @@ import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue
 import { Download, FileText } from '@lucide/vue'
 import { api, attachmentURL, errorText, isAbort, params } from '../lib/api'
 import type { Attachment } from '../lib/domain'
-import { canPreviewWord, wordPreviewParagraph,
+import { canPreviewWord, wordParagraphKey, wordPreviewParagraph,
   type FilingTextDocument, type WordEvidenceTarget } from '../lib/filingReviewEvidence'
 
 const props = defineProps<{
   path: string; attachments: Attachment[]; attachment?: Attachment; target?: WordEvidenceTarget
+  linkedAnchors: ReadonlySet<string>
 }>()
 const emit = defineEmits<{ selectAttachment: [id: string]; returnToCitation: []; geometry: [] }>()
 const attachmentId = computed(() => props.attachment?.id ?? '')
@@ -58,6 +59,16 @@ function isAnchor(document: FilingTextDocument, paragraph?: number) {
 }
 
 /**
+ * 用途 标记当前可见批注所引用的原文段落。
+ * 参数 document、paragraph 为预览文档和原始段号。
+ * 返回值 段落存在于当前连线集合时为真。
+ */
+function isLinked(document: FilingTextDocument, paragraph?: number) {
+  const key = wordParagraphKey(document.member, paragraph)
+  return key !== undefined && props.linkedAnchors.has(key)
+}
+
+/**
  * 用途 将匹配到的正文段落滚动到预览中部，窄屏时同步带入窗口视野。
  * 参数 无，滚动目标由当前证据决定。
  * 返回值 页面完成渲染后的滚动任务。
@@ -98,7 +109,7 @@ onBeforeUnmount(() => request?.abort())
         返回批注
       </button>
     </header>
-    <div ref="paper" class="word-review-scroll" data-review-scroll tabindex="0" aria-label="材料文字预览">
+    <div ref="paper" class="word-review-scroll" data-review-scroll data-review-preview tabindex="0" aria-label="材料文字预览">
       <div v-if="member" class="member-path muted">
         <span>归档成员 · {{ member }}</span>
         <button type="button" class="text-action" @click="emit('selectAttachment', attachmentId)">查看整个材料包</button>
@@ -121,10 +132,14 @@ onBeforeUnmount(() => request?.abort())
           <p v-if="document.message" class="muted">{{ document.message }}</p>
           <p v-if="document.truncated" class="muted">当前展示部分文字，完整内容请查看原件。</p>
           <section v-for="(section, index) in document.sections" :key="index" class="word-section">
-            <h5 :data-review-anchor="isAnchor(document, section.titleParagraph) ? '' : undefined">
+            <h5 :data-review-paragraph="wordParagraphKey(document.member, section.titleParagraph)"
+              :class="{ 'citation-linked': isLinked(document, section.titleParagraph) }"
+              :data-review-anchor="isAnchor(document, section.titleParagraph) ? '' : undefined">
               {{ section.title }}
             </h5>
             <p v-for="(paragraph, number) in section.paragraphs" :key="number"
+              :data-review-paragraph="wordParagraphKey(document.member, section.paragraphNumbers?.[number])"
+              :class="{ 'citation-linked': isLinked(document, section.paragraphNumbers?.[number]) }"
               :data-review-anchor="isAnchor(document, section.paragraphNumbers?.[number]) ? '' : undefined">
               {{ paragraph }}
             </p>
@@ -161,7 +176,8 @@ onBeforeUnmount(() => request?.abort())
 .word-review-paper h5, .word-review-paper p { margin: 0 0 .35rem; padding: .28rem .6rem;
   white-space: pre-wrap; line-height: 1.65; }
 .word-review-paper h5 { font-size: 1rem; color: #244668; }
-[data-review-anchor] { background: #e8f3ff; border-radius: 6px; box-shadow: inset 3px 0 #2387ac; }
+.citation-linked, [data-review-anchor] { background: #e8f3ff; border-radius: 6px; box-shadow: inset 3px 0 #2387ac; }
+[data-review-anchor] { background: #dcecff; box-shadow: inset 3px 0 #285bb5; }
 .return-to-citation { display: none; }
 @media (max-width: 860px) { .return-to-citation { display: inline-flex; } }
 </style>
