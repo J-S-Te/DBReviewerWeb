@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import {
-  Activity, ArrowUpRight, BellRing, BookOpen, ChartNoAxesCombined, ClipboardList, Database,
-  FileCheck, Files, Settings, ShieldAlert, ShieldCheck,
+  ArrowUpRight, BellRing, BookOpenText, ClipboardCheck, ClipboardPenLine, FileSearch, Files,
+  FolderArchive, Radar, Settings, ShieldCheck,
 } from '@lucide/vue'
 import AsyncState from '../components/AsyncState.vue'
 import { dashboardTabLocation } from '../lib/dashboard'
@@ -12,11 +12,11 @@ import { refreshWorkbench, workbench } from '../lib/workbench'
 import { describeDeadline, workbenchTaskLink, type WorkbenchTask } from '../lib/workbenchItems'
 
 const shortcuts = [
-  { to: '/filings', name: '等级保护审核', icon: FileCheck },
-  { to: '/archives/units', name: '全息档案', icon: Database },
-  { to: '/alerts', name: '监测预警', icon: ShieldAlert },
-  { to: '/knowledge', name: '智能体', icon: BookOpen },
-  { to: dashboardTabLocation, name: '驾驶舱', icon: ChartNoAxesCombined },
+  { to: '/filings', name: '等级保护审核', icon: ClipboardCheck },
+  { to: '/archives/units', name: '全息档案', icon: FolderArchive },
+  { to: '/alerts', name: '监测预警', icon: BellRing },
+  { to: '/knowledge', name: '知识库', icon: BookOpenText },
+  { to: dashboardTabLocation, name: '驾驶舱', icon: Radar },
   { to: '/audit', name: '系统管理', icon: Settings },
 ]
 const formatNumber = new Intl.NumberFormat('zh-CN')
@@ -27,10 +27,10 @@ const figures = computed(() => {
   return [
     { number: current?.filingTotal, label: '备案总数', icon: Files, to: '/filings',
       help: current && `本年新增 ${current.filingsThisYear}`, color: 'blue' },
-    { number: current?.implementationOpen, label: '实施报备中', icon: ClipboardList, to: '/implementations',
+    { number: current?.implementationOpen, label: '实施报备中', icon: ClipboardPenLine, to: '/implementations',
       help: current && `待监管复核 ${current.implementationInReview}`, color: 'teal' },
     { number: current && current.reportInitial + current.reportFinal, label: '测评待审核',
-      icon: FileCheck, to: '/reports',
+      icon: FileSearch, to: '/reports',
       help: current && `初审 ${current.reportInitial} / 终审 ${current.reportFinal}`, color: 'warn' },
     { number: current?.activeAlerts, label: '活跃预警', icon: BellRing, to: '/alerts',
       help: '待处理及处理中预警', color: current?.activeAlerts ? 'danger' : 'blue' },
@@ -73,7 +73,7 @@ const queueCount = computed(() => data.value?.workflow?.pending ?? tasks.value.l
             : data ? '监管数据已同步' : '正在加载监管数据' }}
         </p>
         <RouterLink class="button workbench-launch" :to="dashboardTabLocation" target="_blank" rel="noopener">
-          <Activity :size="16" aria-hidden="true" />打开指挥驾驶舱<ArrowUpRight :size="15" aria-hidden="true" />
+          <Radar :size="16" aria-hidden="true" />打开指挥驾驶舱<ArrowUpRight :size="15" aria-hidden="true" />
         </RouterLink>
       </div>
     </header>

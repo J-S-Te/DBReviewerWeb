@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
-  Bell, BookOpen, ChartNoAxesCombined, ClipboardList, FileCheck, Files, FileText,
-  LayoutDashboard, ListChecks, Mail, Settings, ShieldAlert, ShieldCheck, Users, Workflow, Wrench,
+  Bell, BellRing, BookOpenText, Building2, ClipboardCheck, ClipboardList, ClipboardPenLine,
+  FileChartColumn, FileSearch, FileUp, Files, FolderArchive, History, LayoutDashboard, ListChecks,
+  Megaphone, MessageSquareText, Radar, ScanSearch, Settings, ShieldCheck, Users, Workflow, Wrench,
 } from '@lucide/vue'
 import { useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
 import V2RouteDialog from './components/V2RouteDialog.vue'
@@ -41,13 +42,13 @@ const reminders = computed(() => {
 })
 const regulatory = [
   { key: 'home', name: 'M1 工作台', icon: LayoutDashboard, path: '/' },
-  { key: 'grade', name: 'M2 等级保护', icon: ClipboardList, path: '/filings' },
-  { key: 'archive', name: 'M3 全息档案', icon: Files, path: '/archives/directory' },
-  { key: 'monitor', name: 'M4 监测预警', icon: ShieldAlert, path: '/alerts' },
+  { key: 'grade', name: 'M2 等级保护', icon: ClipboardCheck, path: '/filings' },
+  { key: 'archive', name: 'M3 全息档案', icon: FolderArchive, path: '/archives/directory' },
+  { key: 'monitor', name: 'M4 监测预警', icon: BellRing, path: '/alerts' },
 ]
 const governance = [
-  { key: 'agent', name: 'M5 智能体', icon: BookOpen, path: '/knowledge' },
-  { key: 'screen', name: 'M6 指挥驾驶舱', icon: ChartNoAxesCombined, path: dashboardPath },
+  { key: 'agent', name: 'M5 智能体', icon: BookOpenText, path: '/knowledge' },
+  { key: 'screen', name: 'M6 指挥驾驶舱', icon: Radar, path: dashboardPath },
   { key: 'system', name: 'M7 系统管理', icon: Settings, path: '/audit' },
 ]
 const navigation = [
@@ -131,17 +132,17 @@ const scopedNavigation = {
     name: '测评机构端', role: '测评机构', avatar: '测', groups: [
       { label: '业务办理', items: [
         { key: 'workbench', label: 'I1 工作台', icon: LayoutDashboard, path: 'workbench' },
-        { key: 'filings', label: 'I2 备案材料', icon: Files, path: 'filings' },
-        { key: 'implementations', label: 'I3 实施管理', icon: ClipboardList, path: 'implementations' },
-        { key: 'reports', label: 'I4 测评报告', icon: FileText, path: 'reports' },
-        { key: 'review', label: '机构初审', icon: ListChecks, path: 'filings', filters: { review: 'assigned' } },
-        { key: 'hazards', label: '隐患复测', icon: Wrench, path: 'hazards', filters: { status: 'pending_retest' } },
+        { key: 'filings', label: 'I2 备案材料', icon: FileUp, path: 'filings' },
+        { key: 'implementations', label: 'I3 实施管理', icon: ClipboardPenLine, path: 'implementations' },
+        { key: 'reports', label: 'I4 测评报告', icon: FileChartColumn, path: 'reports' },
+        { key: 'review', label: '机构初审', icon: FileSearch, path: 'filings', filters: { review: 'assigned' } },
+        { key: 'hazards', label: '隐患复测', icon: ScanSearch, path: 'hazards', filters: { status: 'pending_retest' } },
         { key: 'directory', label: 'I6 基础数据', icon: Users, path: 'directory' },
       ] },
       { label: '站内消息', items: [
-        { key: 'publications', label: 'I7 消息公告', icon: Mail, path: 'publications' },
-        { key: 'alerts', label: '预警消息', icon: ShieldAlert, path: 'alerts' },
-        { key: 'feedback', label: '消息通知', icon: Bell, path: 'feedback' },
+        { key: 'publications', label: 'I7 消息公告', icon: Megaphone, path: 'publications' },
+        { key: 'alerts', label: '预警消息', icon: BellRing, path: 'alerts' },
+        { key: 'feedback', label: '消息通知', icon: MessageSquareText, path: 'feedback' },
       ] },
     ],
   },
@@ -150,15 +151,16 @@ const scopedNavigation = {
       { label: '常用办理', items: [
         { key: 'workbench', label: '我的工作台', icon: LayoutDashboard, path: 'workbench' },
         { key: 'filings', label: '备案办理', icon: Files, path: 'filings' },
+        { key: 'implementations', label: '实施报备', icon: ClipboardPenLine, path: 'implementations' },
         { key: 'hazards', label: '隐患整改', icon: Wrench, path: 'hazards' },
         { key: 'remediations', label: '整改规划', icon: ClipboardList, path: 'remediations' },
-        { key: 'assessment-history', label: '测评历史对比', icon: FileText, path: 'assessment-history' },
+        { key: 'assessment-history', label: '测评历史对比', icon: History, path: 'assessment-history' },
         { key: 'supervisions', label: '监督检查自查', icon: ListChecks, path: 'supervisions' },
       ] },
       { label: '消息与提醒', items: [
-        { key: 'feedback', label: '审核意见', icon: Mail, path: 'feedback' },
-        { key: 'alerts', label: '预警处置', icon: ShieldAlert, path: 'alerts' },
-        { key: 'publications', label: '通知公告', icon: Bell, path: 'publications' },
+        { key: 'feedback', label: '审核意见', icon: MessageSquareText, path: 'feedback' },
+        { key: 'alerts', label: '预警处置', icon: BellRing, path: 'alerts' },
+        { key: 'publications', label: '通知公告', icon: Megaphone, path: 'publications' },
       ] },
     ],
   },
@@ -171,7 +173,6 @@ const activeScopedGroup = computed(() => {
   if (resource === 'filings' || resource === 'filing-applications') {
     return scopedAudience.value === 'institution' && route.query.review === 'assigned' ? 'review' : 'filings'
   }
-  if (resource === 'implementations' && scopedAudience.value === 'operator') return 'filings'
   return resource
 })
 const currentScopeQuery = computed(() => ({ [noticeScopeKey.value]: noticeScope.value || undefined }))
@@ -314,7 +315,7 @@ onBeforeUnmount(() => {
     <aside id="scoped-sidebar" class="v2-sidebar" :class="{ 'v2-sidebar-open': sidebarOpen }">
       <RouterLink class="v2-brand" :to="scopedHome(scopedAudience)" :aria-label="activeScopedNavigation.name + '工作台'">
         <span class="v2-logo" aria-hidden="true">
-          <component :is="scopedAudience === 'institution' ? FileCheck : Files" :size="17" />
+          <component :is="scopedAudience === 'institution' ? FileChartColumn : Building2" :size="17" />
         </span>
         <span>{{ scopedAudience === 'institution' ? '等级保护测评' : '等级保护办理' }}<small>{{ activeScopedNavigation.name }}</small></span>
       </RouterLink>

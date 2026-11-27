@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue'
-import { Bell, ClipboardList, FileCheck, Files, RefreshCw, ShieldAlert, Wrench } from '@lucide/vue'
-import { useRoute, useRouter } from 'vue-router'
+import {
+  ArrowUpRight, BellRing, Building2, CalendarClock, ClipboardList, ClipboardPenLine, Clock3, FileChartColumn,
+  FileClock, FilePlus2, FileSearch, FileUp, ListTodo, MessageSquareText, RefreshCw, ScanSearch, Wrench,
+} from '@lucide/vue'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 import AsyncState from '../components/AsyncState.vue'
 import V2RouteDialog from '../components/V2RouteDialog.vue'
 import { api, ApiError, errorText, isAbort, params } from '../lib/api'
@@ -40,10 +43,10 @@ let reminderRequest: AbortController | undefined
 
 const formatNumber = new Intl.NumberFormat('zh-CN')
 const figures = computed(() => [
-  { label: operator.value ? '待我处理' : '待处理任务', count: data.value?.counts.pending, tone: 'blue' },
-  { label: '即将到期', count: data.value?.counts.near, tone: 'warn' },
-  { label: '已逾期', count: data.value?.counts.overdue, tone: 'red' },
-  { label: '待签收消息', count: data.value?.counts.unread, tone: 'teal', path: '/feedback' },
+  { label: operator.value ? '待我处理' : '待处理任务', count: data.value?.counts.pending, tone: 'blue', icon: ListTodo },
+  { label: '即将到期', count: data.value?.counts.near, tone: 'warn', icon: Clock3 },
+  { label: '已逾期', count: data.value?.counts.overdue, tone: 'red', icon: CalendarClock },
+  { label: '待签收消息', count: data.value?.counts.unread, tone: 'teal', icon: MessageSquareText, path: '/feedback' },
 ])
 const cards = computed(() => (data.value?.tasks ?? []).map(task => {
   const deadline = describeDeadline(task.deadline)
@@ -65,20 +68,26 @@ const rectification = computed(() => {
   ]
 })
 const deadlines = computed(() => cards.value.filter(task => task.tone === 'overdue' || task.tone === 'near').slice(0, 4))
-const shortcuts = computed(() => operator.value ? [
-  { label: '新报备案', path: '/filings/new', icon: FileCheck },
-  { label: '处理隐患', path: '/hazards', icon: Wrench },
-  { label: '查看审核意见', path: '/feedback', icon: Bell },
-  { label: '查备案进度', path: '/filings', icon: Files },
-  { label: '整改规划', path: '/remediations', icon: ClipboardList },
-  { label: '预警处置', path: '/alerts', icon: ShieldAlert },
+const mainActions = computed(() => operator.value ? [
+  { label: '新报备案', path: '/filings/new', icon: FilePlus2, detail: '为新的系统提交备案' },
+  { label: '实施报备', path: '/implementations', icon: ClipboardPenLine, detail: '发起报备或查询进度' },
+  { label: '隐患整改', path: '/hazards', icon: Wrench, detail: '处理整改单和提交整改证据' },
 ] : [
-  { label: '备案列表', path: '/filings', icon: Files },
-  { label: '报送备案材料', path: '/filings/new', icon: FileCheck },
-  { label: '实施管理', path: '/implementations', icon: ClipboardList },
-  { label: '测评报告', path: '/reports', icon: ShieldAlert },
-  { label: '隐患复测', path: '/hazards', icon: Wrench },
-  { label: '审核意见', path: '/feedback', icon: Bell },
+  { label: '报送备案材料', path: '/filings/new', icon: FileUp, detail: '登记系统并提交备案材料' },
+  { label: '新建测评报告', path: '/reports/new', icon: FileChartColumn, detail: '关联备案并提交测评报告' },
+  { label: '隐患复测', path: '/hazards', icon: ScanSearch, detail: '办理复测并提交复测报告',
+    filters: { status: 'pending_retest' } },
+])
+const shortcuts = computed(() => operator.value ? [
+  { label: '备案进度', path: '/filings', icon: FileClock },
+  { label: '整改规划', path: '/remediations', icon: ClipboardList },
+  { label: '审核意见', path: '/feedback', icon: MessageSquareText },
+  { label: '预警处置', path: '/alerts', icon: BellRing },
+] : [
+  { label: '机构初审', path: '/filings', icon: FileSearch, filters: { review: 'assigned' } },
+  { label: '实施管理', path: '/implementations', icon: ClipboardPenLine },
+  { label: '测评报告台账', path: '/reports', icon: FileChartColumn },
+  { label: '审核意见', path: '/feedback', icon: MessageSquareText },
 ])
 
 /**
@@ -190,9 +199,12 @@ onScopeDispose(() => {
   <section class="scoped-workbench" :class="operator ? 'operator-workbench' : 'assessment-workbench'"
     aria-labelledby="scoped-workbench-title">
     <header class="v2-page-head workbench-header">
-      <div>
+      <span class="workbench-heading-icon" aria-hidden="true">
+        <component :is="operator ? Building2 : FileChartColumn" :size="26" />
+      </span>
+      <div class="workbench-heading-copy">
         <h1 id="scoped-workbench-title">{{ operator ? '我的工作台' : '测评工作台' }}</h1>
-        <p>{{ operator ? '备案系统、待办事项与整改提醒' : '材料报送、机构初审与隐患复测' }}</p>
+        <p>{{ operator ? '查备案进度、看待办、办整改' : '材料报送、报告交付与隐患复测' }}</p>
       </div>
       <button v-if="scope" class="button neutral" type="button" :disabled="loading" @click="load">
         <RefreshCw :size="15" aria-hidden="true" /> 刷新工作台
@@ -202,25 +214,37 @@ onScopeDispose(() => {
     <form class="panel scope-form" @submit.prevent="chooseScope">
       <label class="field scope-input">
         <span>{{ scopeSettings.label }}</span>
-        <input v-model="scopeDraft" maxlength="200" required pattern=".*\S.*"
+        <input id="workbench-scope" v-model="scopeDraft" maxlength="200" required pattern=".*\S.*"
           :placeholder="'输入登记的' + scopeSettings.label">
       </label>
       <button class="button primary" type="submit">查看工作台</button>
     </form>
 
-    <section v-if="operator && scope" class="panel workbench-panel operator-actions" aria-labelledby="operator-action-title">
-      <header class="section-heading"><h2 id="operator-action-title">常用办理</h2></header>
-      <nav class="operator-action-grid" aria-label="常用办理">
-        <RouterLink v-for="item in shortcuts" :key="item.path" class="operator-action"
-          :to="{ path: basePath + item.path, query }">
-          <component :is="item.icon" :size="18" aria-hidden="true" />
-          <span>{{ item.label }}</span>
-        </RouterLink>
+    <section class="panel workbench-panel business-actions" aria-labelledby="business-action-title">
+      <header class="section-heading">
+        <h2 id="business-action-title">{{ operator ? '常用办理' : '测评交付' }}</h2>
+        <span v-if="!scope" class="muted">先填写{{ scopeSettings.label }}再办理</span>
+      </header>
+      <nav class="business-action-grid" aria-labelledby="business-action-title">
+        <component :is="scope ? RouterLink : 'a'" v-for="(item, index) in mainActions" :key="item.path"
+          class="business-action" :class="{ 'business-action-primary': operator && index === 0 }"
+          v-bind="scope ? { to: { path: basePath + item.path, query: { ...query, ...('filters' in item ? item.filters : {}) } } }
+            : { href: '#workbench-scope' }">
+          <span class="business-action-icon"><component :is="item.icon" :size="21" aria-hidden="true" /></span>
+          <span><strong>{{ item.label }}</strong><small>{{ item.detail }}</small></span>
+          <ArrowUpRight class="business-action-arrow" :size="16" aria-hidden="true" />
+        </component>
+      </nav>
+      <nav class="business-shortcuts" aria-label="更多业务入口">
+        <component :is="scope ? RouterLink : 'a'" v-for="item in shortcuts" :key="item.path" class="business-shortcut"
+          v-bind="scope ? { to: { path: basePath + item.path, query: { ...query, ...('filters' in item ? item.filters : {}) } } }
+            : { href: '#workbench-scope' }">
+          <component :is="item.icon" :size="16" aria-hidden="true" />{{ item.label }}
+        </component>
       </nav>
     </section>
 
-    <p v-if="!scope" class="scope-empty muted">请先输入{{ scopeSettings.label }}，查看对应的工作台。</p>
-    <AsyncState v-else :loading="loading && !data" :error="data ? '' : failure" @retry="load">
+    <AsyncState v-if="scope" :loading="loading && !data" :error="data ? '' : failure" @retry="load">
       <template v-if="data">
         <p v-if="failure" class="form-message warning-message" role="status">刷新失败，显示上次读取的数据。{{ failure }}</p>
         <p v-if="notice" class="form-message" :class="notice.error ? 'error-message' : 'success-message'"
@@ -231,38 +255,15 @@ onScopeDispose(() => {
             :data-tone="figure.tone" class="panel summary-card">
             <RouterLink v-if="figure.path" class="summary-link"
               :to="{ path: basePath + figure.path, query }">
-              <span>{{ figure.label }}</span>
+              <span class="summary-label"><component :is="figure.icon" :size="16" aria-hidden="true" />{{ figure.label }}</span>
               <strong>{{ figure.count === undefined ? '—' : formatNumber.format(figure.count) }}</strong>
             </RouterLink>
             <template v-else>
-              <span>{{ figure.label }}</span>
+              <span class="summary-label"><component :is="figure.icon" :size="16" aria-hidden="true" />{{ figure.label }}</span>
               <strong>{{ figure.count === undefined ? '—' : formatNumber.format(figure.count) }}</strong>
             </template>
           </article>
         </div>
-
-        <section v-if="operator" class="panel workbench-panel systems-panel" aria-labelledby="systems-title">
-          <header class="section-heading">
-            <h2 id="systems-title">我的备案系统</h2>
-            <RouterLink class="text-action" :to="{ path: basePath + '/filings', query }">查看全部备案</RouterLink>
-          </header>
-          <AsyncState :empty="!recentSystems.length" empty-text="该运营单位暂无备案系统。">
-            <div class="table-wrap">
-              <table class="data-table systems-table">
-                <thead><tr><th scope="col">系统名称</th><th scope="col">备案编号</th><th scope="col">备案状态</th><th scope="col">操作</th></tr></thead>
-                <tbody>
-                  <tr v-for="system in recentSystems" :key="system.id">
-                    <td>{{ system.systemName }}</td><td class="muted">{{ system.number || '—' }}</td>
-                    <td><span class="status-badge" :class="businessBadge(system.status)">
-                      <span aria-hidden="true"></span>{{ system.label }}
-                    </span></td>
-                    <td><RouterLink class="text-action" :to="system.link">查进度</RouterLink></td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-          </AsyncState>
-        </section>
 
         <div class="workbench-columns">
           <section class="panel workbench-panel" aria-labelledby="tasks-title">
@@ -324,15 +325,27 @@ onScopeDispose(() => {
           </aside>
         </div>
 
-        <section v-if="!operator" class="panel workbench-panel shortcut-panel" aria-labelledby="scoped-shortcuts">
-          <header class="section-heading"><h2 id="scoped-shortcuts">快捷入口</h2></header>
-          <nav class="shortcut-grid" aria-label="工作台快捷入口">
-            <RouterLink v-for="item in shortcuts" :key="item.path" class="shortcut"
-              :to="{ path: basePath + item.path, query }">
-              <span class="shortcut-icon"><component :is="item.icon" :size="18" aria-hidden="true" /></span>
-              {{ item.label }}
-            </RouterLink>
-          </nav>
+        <section v-if="operator" class="panel workbench-panel systems-panel" aria-labelledby="systems-title">
+          <header class="section-heading">
+            <h2 id="systems-title">我的备案系统</h2>
+            <RouterLink class="text-action" :to="{ path: basePath + '/filings', query }">查看全部备案</RouterLink>
+          </header>
+          <AsyncState :empty="!recentSystems.length" empty-text="该运营单位暂无备案系统。">
+            <div class="table-wrap">
+              <table class="data-table systems-table">
+                <thead><tr><th scope="col">系统名称</th><th scope="col">备案编号</th><th scope="col">备案状态</th><th scope="col">操作</th></tr></thead>
+                <tbody>
+                  <tr v-for="system in recentSystems" :key="system.id">
+                    <td>{{ system.systemName }}</td><td class="muted">{{ system.number || '—' }}</td>
+                    <td><span class="status-badge" :class="businessBadge(system.status)">
+                      <span aria-hidden="true"></span>{{ system.label }}
+                    </span></td>
+                    <td><RouterLink class="text-action" :to="system.link">查进度</RouterLink></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </AsyncState>
         </section>
       </template>
     </AsyncState>
@@ -354,32 +367,94 @@ onScopeDispose(() => {
 </template>
 
 <style scoped>
+.workbench-header {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 14px;
+  padding: 20px 22px;
+  color: var(--c-primary-700);
+  background: linear-gradient(105deg, var(--role-hero-start), var(--role-hero-end));
+  border: 1px solid var(--role-edge);
+  border-radius: var(--radius);
+  box-shadow: var(--role-elevation);
+}
+.workbench-header::after {
+  content: '';
+  position: absolute;
+  inset: 0 0 0 50%;
+  z-index: -1;
+  background:
+    repeating-linear-gradient(0deg, var(--role-grid) 0 1px, transparent 1px 22px),
+    repeating-linear-gradient(90deg, var(--role-grid) 0 1px, transparent 1px 22px);
+  mask-image: linear-gradient(90deg, transparent, #000);
+  pointer-events: none;
+}
+.workbench-heading-icon {
+  display: grid; place-items: center; flex: none; width: 49px; height: 49px;
+  color: var(--primary); background: #ffffffa1; border: 1px solid var(--role-edge); border-radius: 10px;
+}
+.workbench-heading-copy { flex: 1; min-width: 0; }
+.workbench-header h1 { font-size: clamp(1.35rem, 2.4vw, 1.9rem); font-weight: 690; }
+.workbench-header p { color: var(--role-text); }
 .scope-form {
   display: flex; align-items: flex-end; flex-wrap: wrap; gap: 10px; margin-bottom: 16px; padding: 12px 16px;
 }
 .scope-input { flex: 0 1 340px; font-size: 13px; }
-.scope-empty { padding: 8px 0; }
-.assessment-workbench .scope-form { border-block-start: 2px solid #799db9; }
-.assessment-workbench .summary-card { border-left-width: 2px; }
+#workbench-scope { scroll-margin-top: calc(var(--topbar-h) + 28px); }
 .assessment-workbench .section-heading { padding-bottom: 8px; border-bottom: 1px solid var(--line); }
-.assessment-workbench .shortcut { align-items: center; flex-direction: row; justify-content: flex-start; padding-inline: 8px; text-align: left; }
-.assessment-workbench .shortcut-icon { width: 28px; height: 28px; flex: none; border-radius: 5px; }
-.operator-workbench .scope-form { border-block-start: 2px solid #699f93; }
-.operator-actions { margin-block-end: 16px; }
-.operator-action-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
-.operator-action {
-  min-width: 0; display: flex; align-items: center; gap: 9px; padding: 9px 12px;
-  border: 1px solid var(--line); border-radius: var(--radius-sm); color: var(--c-primary-700); font-size: 14px;
+.business-actions { margin-block-end: 16px; }
+.business-action-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr)); gap: 10px; }
+.business-action {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 13px 12px;
+  color: var(--c-primary-700);
+  background: linear-gradient(145deg, #ffffffc7, var(--role-highlight));
+  border: 1px solid var(--role-line);
+  border-radius: 9px;
+  box-shadow: inset 0 1px 0 #fff, 0 3px 8px #233f5410;
 }
-.operator-action:nth-child(-n+3) { background: var(--c-primary-50); border-color: #b9d8cd; font-weight: 650; }
-.operator-action:hover { border-color: var(--primary); text-decoration: underline; }
-.operator-action svg { flex: none; }
-@media (max-width: 620px) {
-  .operator-action-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.business-action-icon {
+  display: grid; place-items: center; width: 38px; height: 38px; border-radius: 8px;
+  background: #ffffffac; color: var(--primary); border: 1px solid var(--role-line);
+}
+.business-action strong, .business-action small { display: block; }
+.business-action strong { font-size: 15px; font-weight: 690; }
+.business-action small { margin-top: 2px; color: var(--role-muted); font-size: 12px; }
+.business-action-arrow { color: var(--primary); }
+.business-action-primary {
+  color: #fff;
+  background: linear-gradient(118deg, #175b50, #237266);
+  border-color: #2b8272;
+  box-shadow: inset 0 1px 0 #aee0d941, 0 5px 14px #245e5735;
+}
+.business-action-primary small { color: #e5f7f1; }
+.business-action-primary :is(.business-action-icon, .business-action-arrow) { color: #e5fbf4; }
+.business-action-primary .business-action-icon { background: #ffffff26; border-color: #ccfff35c; }
+.business-action:hover { border-color: var(--primary); }
+.business-action:hover strong, .business-shortcut:hover { text-decoration: underline; }
+.business-shortcuts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 11px; }
+.business-shortcut {
+  display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px;
+  color: var(--c-primary-700); background: #ffffff81; border: 1px solid var(--role-line); border-radius: 7px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .business-action { transition: transform .16s ease, border-color .16s ease; }
+  .business-action:hover { transform: translateY(-2px); }
 }
 .summary-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; margin: 0 0 16px; }
-.summary-card { border-left: 4px solid var(--tone, var(--primary)); padding: 14px 16px; overflow: hidden; }
-.summary-card span { color: var(--muted); font-size: 13px; }
+.summary-card {
+  --role-panel-edge: var(--role-edge) var(--role-edge) var(--role-edge) var(--tone, var(--primary));
+  border-left-width: 3px; padding: 14px 16px; overflow: hidden;
+}
+.summary-label { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 13px; }
+.summary-label svg { color: var(--tone, var(--primary)); }
 .summary-card strong { display: block; color: var(--tone, var(--c-primary-700)); font-size: 26px; line-height: 1.25; }
 .summary-link { display: block; }
 .summary-link:hover span { color: var(--primary); text-decoration: underline; }
@@ -388,7 +463,7 @@ onScopeDispose(() => {
 [data-tone="red"], [data-tone="overdue"] { --tone: var(--c-danger); }
 [data-tone="upcoming"] { --tone: var(--c-teal); }
 .workbench-panel { min-width: 0; padding: 16px; }
-.systems-panel { margin-bottom: 16px; }
+.systems-panel { margin-top: 16px; }
 .systems-table { min-width: 480px; }
 .systems-table :is(td, th) { padding: 8px 10px; }
 .workbench-columns { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); align-items: start; gap: 16px; }
@@ -418,17 +493,6 @@ a.rectification-stat:hover { color: var(--primary); text-decoration: underline; 
 .deadline-card { align-items: center; }
 .deadline-card:hover { border-color: var(--tone, var(--primary)); }
 .deadline-card small { display: block; color: var(--muted); overflow-wrap: anywhere; }
-.shortcut-panel { margin-top: 16px; }
-.shortcut-grid { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; }
-.shortcut {
-  display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 10px 4px;
-  border: 1px solid var(--line); border-radius: var(--radius-sm); color: var(--muted); font-size: 13px;
-}
-.shortcut:hover { border-color: var(--primary); color: var(--primary); }
-.shortcut-icon {
-  display: grid; place-items: center; width: 34px; height: 34px; border-radius: 8px;
-  background: var(--c-primary-50); color: var(--primary);
-}
 .reminder-form { display: grid; gap: 12px; }
 .reminder-form h2 { font-size: 16px; }
 .reminder-form p { overflow-wrap: anywhere; }
@@ -436,7 +500,7 @@ a.rectification-stat:hover { color: var(--primary); text-decoration: underline; 
 @media (max-width: 620px) {
   .scope-input { flex-basis: 100%; }
   .summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .shortcut-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .workbench-header { padding: 13px; flex-wrap: wrap; }
 }
 @media (max-width: 400px) {
   .workbench-header { align-items: start; flex-wrap: wrap; }
