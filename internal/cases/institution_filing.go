@@ -23,6 +23,7 @@ func (s *Service) registerInstitutionFilings(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+filingPath+"/attachments", withInstitution(h.institutionMaterials))
 	mux.HandleFunc("POST "+filingPath+"/attachments", withInstitution(h.uploadToScope))
 	mux.HandleFunc("GET "+filingPath+"/attachments/{attachmentId}", withInstitution(h.downloadFromScope))
+	mux.HandleFunc("GET "+filingPath+"/attachments/{attachmentId}/text", withInstitution(h.filingMaterialTextFromScope))
 	mux.HandleFunc("GET "+applicationPath, withInstitution(s.institutionApplicationDetail))
 	mux.HandleFunc("PATCH "+applicationPath, withInstitution(s.institutionApplicationUpdate))
 	mux.HandleFunc("POST "+applicationPath+"/submit", withInstitution(s.institutionApplicationSubmit))

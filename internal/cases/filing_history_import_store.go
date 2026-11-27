@@ -227,7 +227,11 @@ func (s *Service) saveHistoryImportMaterial(ctx context.Context, tx pgx.Tx, id, 
 		return err
 	}
 	defer reader.Close()
-	material, err := stageFileWithValidation(s.attachmentDir, path.Base(file.Name), reader, validatePublicationAttachment)
+	validator := validatePublicationAttachment
+	if strings.EqualFold(path.Ext(file.Name), ".doc") {
+		validator = validateLegacyFilingWord
+	}
+	material, err := stageFileWithValidation(s.attachmentDir, path.Base(file.Name), reader, validator)
 	if err != nil {
 		return err
 	}

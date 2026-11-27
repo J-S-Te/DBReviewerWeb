@@ -5,13 +5,14 @@ import { useRoute } from 'vue-router'
 import InstitutionFilingReview from '../components/InstitutionFilingReview.vue'
 import FilingWithdrawalPanel from '../components/FilingWithdrawalPanel.vue'
 import ImplementationPrecheck from '../components/ImplementationPrecheck.vue'
+import FilingWordPreview from '../components/FilingWordPreview.vue'
 import RemediationMaterialTemplates from '../components/RemediationMaterialTemplates.vue'
 import ScopedReviewDeadline from '../components/ScopedReviewDeadline.vue'
 import AsyncState from '../components/AsyncState.vue'
 import ScopedBusinessCorrection from '../components/ScopedBusinessCorrection.vue'
 import { api, ApiError, attachmentURL, errorText, isAbort, params } from '../lib/api'
 import { filingReviewLabel, formatSize, formatTime, knownActions, levels, materials, risks, type Attachment, type Page, type Review } from '../lib/domain'
-import { filingPackageKind, materialRecoveryErrors, missingCaseMaterials } from '../lib/materialIssues'
+import { canPreviewFilingWord, filingPackageKind, isFilingWordKind, materialRecoveryErrors, missingCaseMaterials } from '../lib/materialIssues'
 import { applicationMaterials, applicationTypes, displayFilingValue, filingFields, type FilingApplicationReview } from '../lib/filingApplications'
 import { hazardEventLabel, hazardSources, type HazardEvent } from '../lib/hazards'
 import { implementationActionLabel, implementationStatuses, implementationTypes, type ImplementationEvent } from '../lib/implementations'
@@ -362,8 +363,11 @@ function upload() {
     return
   }
   const institutionFiling = !operator.value && record.value.resource === 'filings'
-  if (!institutionFiling && (!file.size || !/\.(pdf|docx|xlsx|zip)$/i.test(file.name))) {
-    actionError.value = '请选择非空的 PDF、DOCX、XLSX 或 ZIP 文件。'
+  const legacyWord = record.value.resource === 'filings' && isFilingWordKind(kind.value)
+  const accepted = /\.(pdf|docx|xlsx|zip)$/i.test(file.name) || legacyWord && /\.doc$/i.test(file.name)
+  if (!institutionFiling && (!file.size || !accepted)) {
+    actionError.value = legacyWord ? '请选择非空的 PDF、DOC 或 DOCX 备案材料。'
+      : '请选择非空的 PDF、DOCX、XLSX 或 ZIP 文件。'
     return
   }
   const body = new FormData()
@@ -673,6 +677,8 @@ onScopeDispose(() => {
                     <small class="muted">{{ fileOptions[file.kind] ?? file.kind }} · {{ formatSize(file.size) }}
                       · {{ formatTime(file.uploadedAt) }}</small>
                   </div>
+                  <FilingWordPreview v-if="resource === 'filings' && canPreviewFilingWord(file)"
+                    :file="file" :path="path" :query="query" />
                   <a class="text-action" :href="attachmentURL(path, file.id) + query">
                     <Download :size="16" aria-hidden="true" />下载</a>
                 </li>
@@ -681,7 +687,7 @@ onScopeDispose(() => {
             <form v-if="canUpload" class="scoped-upload" @submit.prevent="upload">
               <p v-if="resource === 'hazards'" class="muted">请上传本轮整改证据后申请机构复测。</p>
               <p v-if="kind === filingPackageKind" class="muted">
-                ZIP 包须包含以「备案表」和「定级报告」命名的 PDF 或 DOCX 文件，通过校验后可一并满足两项必传材料。
+                ZIP 包须包含备案表和定级报告，支持 PDF、DOC 和 DOCX，通过校验后可一并满足两项必传材料。
               </p>
               <fieldset class="form-grid" :disabled="locked">
                 <label v-if="resource !== 'hazards'" class="field"><span>材料类别</span>
@@ -691,7 +697,9 @@ onScopeDispose(() => {
                 </label>
                 <label class="field"><span>选择文件</span>
                   <input ref="fileInput" @change="uploadVersion = record.detail.version" type="file"
-                    :accept="kind === filingPackageKind ? '.zip' : '.pdf,.docx,.xlsx,.zip'" required>
+                    :accept="kind === filingPackageKind ? '.zip'
+                      : resource === 'filings' && isFilingWordKind(kind) ? '.pdf,.doc,.docx,.xlsx,.zip'
+                      : '.pdf,.docx,.xlsx,.zip'" required>
                 </label>
               </fieldset>
               <div class="form-actions">

@@ -2,7 +2,7 @@
 openapi: 3.0.3
 info:
   title: 等保管理端业务接口
-  version: 1.31.0
+  version: 1.32.0
 servers:
 - url: "/api/v1"
 paths:
@@ -1035,6 +1035,43 @@ paths:
           "$ref": "#/components/responses/Error"
         '206':
           description: 指定字节范围的材料
+  "/filings/{id}/attachments/{attachmentId}/text":
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    - name: attachmentId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    get:
+      operationId: getFilingMaterialText
+      summary: 读取备案 Word 原件或已登记备案材料包的正文及表格文字
+      responses:
+        '200':
+          description: 按材料与章节组织的原件文字
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      "$ref": "#/components/schemas/FilingTextDocument"
+        '415':
+          "$ref": "#/components/responses/Error"
+        '422':
+          "$ref": "#/components/responses/Error"
+        default:
+          "$ref": "#/components/responses/Error"
   "/reports":
     get:
       operationId: listReports
@@ -1598,6 +1635,44 @@ paths:
           "$ref": "#/components/responses/Error"
         '206':
           description: 指定字节范围的材料
+  "/institution/filings/{id}/attachments/{attachmentId}/text":
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    - name: attachmentId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    - "$ref": "#/components/parameters/FeedbackInstitution"
+    get:
+      operationId: institutionGetFilingMaterialText
+      summary: 读取备案 Word 原件或已登记备案材料包的正文及表格文字
+      responses:
+        '200':
+          description: 按材料与章节组织的原件文字
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      "$ref": "#/components/schemas/FilingTextDocument"
+        '415':
+          "$ref": "#/components/responses/Error"
+        '422':
+          "$ref": "#/components/responses/Error"
+        default:
+          "$ref": "#/components/responses/Error"
   "/institution/filing-applications/{id}":
     parameters:
     - name: id
@@ -6511,6 +6586,44 @@ paths:
           "$ref": "#/components/responses/Error"
         '206':
           description: 指定字节范围的材料
+  "/operator/filings/{id}/attachments/{attachmentId}/text":
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    - name: attachmentId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    - "$ref": "#/components/parameters/ReviewOrganization"
+    get:
+      operationId: operatorGetFilingMaterialText
+      summary: 读取备案 Word 原件或已登记备案材料包的正文及表格文字
+      responses:
+        '200':
+          description: 按材料与章节组织的原件文字
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      "$ref": "#/components/schemas/FilingTextDocument"
+        '415':
+          "$ref": "#/components/responses/Error"
+        '422':
+          "$ref": "#/components/responses/Error"
+        default:
+          "$ref": "#/components/responses/Error"
   "/operator/filing-applications/{id}":
     parameters:
     - name: id
@@ -16862,6 +16975,33 @@ components:
         occurredAt:
           type: string
           format: date-time
+    FilingTextDocument:
+      type: object
+      additionalProperties: false
+      required: [fileName, category, sections]
+      properties:
+        fileName:
+          type: string
+        category:
+          type: string
+          enum: [备案表, 定级报告]
+        sections:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [title, paragraphs]
+            properties:
+              title:
+                type: string
+              paragraphs:
+                type: array
+                items:
+                  type: string
+        truncated:
+          type: boolean
+        message:
+          type: string
     Attachment:
       type: object
       additionalProperties: false

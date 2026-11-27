@@ -161,9 +161,9 @@ func historyImportCandidateFrom(line int, record []string, archive historyImport
 	case item.form == item.classification:
 		item.Reason = "备案表和定级报告需分别选择文件。"
 	case !archive.validDocument(item.form, filingPackageForm):
-		item.Reason = "备案表必须是可读的 PDF 或 DOCX 文件。"
+		item.Reason = "备案表必须是可读的 PDF、DOC 或 DOCX 文件。"
 	case !archive.validDocument(item.classification, filingPackageReport):
-		item.Reason = "定级报告必须是可读的 PDF 或 DOCX 文件。"
+		item.Reason = "定级报告必须是可读的 PDF、DOC 或 DOCX 文件。"
 	default:
 		item.Status = historyImportReady
 	}

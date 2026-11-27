@@ -35,7 +35,7 @@ func attachmentExtension(name string) (string, error) {
 		return "", ErrFileType
 	}
 	switch extension := strings.ToLower(filepath.Ext(name)); extension {
-	case ".pdf", ".docx", ".xlsx", ".zip":
+	case ".pdf", ".doc", ".docx", ".xlsx", ".zip":
 		return extension, nil
 	default:
 		return "", ErrFileType
@@ -112,6 +112,9 @@ func writeValidatedFileWithPolicy(file *os.File, source io.Reader, extension str
 // 参数 file 为已写入附件，extension 为扩展名，size 为实际文件大小。
 // 返回值 文件不符合允许的格式时返回类型错误。
 func checkFileContent(file *os.File, extension string, size int64) error {
+	if extension == ".doc" {
+		return ErrFileType
+	}
 	if extension == ".pdf" {
 		var signature [5]byte
 		if _, err := file.ReadAt(signature[:], 0); err != nil || string(signature[:]) != "%PDF-" {

@@ -31,6 +31,9 @@ func (s *Service) Register(mux *http.ServeMux) {
 		mux.HandleFunc("GET "+path+"/{id}/attachments", h.listAttachments)
 		mux.HandleFunc("POST "+path+"/{id}/attachments", h.upload)
 		mux.HandleFunc("GET "+path+"/{id}/attachments/{attachmentId}", h.download)
+		if resource.kind == filing {
+			mux.HandleFunc("GET "+path+"/{id}/attachments/{attachmentId}/text", h.filingMaterialText)
+		}
 		mux.HandleFunc("POST "+path+"/{id}/submit", h.submit)
 		mux.HandleFunc("POST "+path+"/{id}/review-actions", h.review)
 		mux.HandleFunc("GET "+path+"/{id}/review-history", h.history)
@@ -252,6 +255,8 @@ func respondError(w http.ResponseWriter, err error) {
 		httpx.Error(w, http.StatusBadRequest, "attachment_interrupted", "材料上传中断，请从本地重新选取文件。")
 	case errors.Is(err, ErrFileSize):
 		httpx.Error(w, http.StatusRequestEntityTooLarge, "attachment_size", "材料为空或超过允许大小。")
+	case errors.Is(err, errLegacyFilingWord):
+		httpx.Error(w, http.StatusBadRequest, "attachment_type", "无法读取该 Word（DOC）材料，请检查文件是否损坏或加密。")
 	case errors.Is(err, ErrFileType):
 		httpx.Error(w, http.StatusBadRequest, "attachment_type", "请上传内容有效的 PDF、DOCX、XLSX 或 ZIP 材料。")
 	case errors.Is(err, ErrInvalid):
