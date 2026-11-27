@@ -109,36 +109,95 @@ a.v2-nav-item:hover { background: rgba(255,255,255,.06); color: #fff; }
 .v2-menu-toggle, .v2-scrim { display: none; }
 .v2-content { padding: 20px; max-width: none; }
 .role-shell {
-  --rail: #f8fafc;
   --c-primary: #275a84;
   --c-primary-700: #20486a;
   --c-primary-50: #eaf2f8;
+  --primary: var(--c-primary);
+  --primary-hover: var(--c-primary-700);
+  --focus: var(--c-primary);
   --c-teal: #27756c;
-  --role-active: #e4eef7;
   --role-indicator: #477da6;
+  --role-text: #324b62;
+  --role-muted: #50667a;
+  --role-wash: #d3e2ef;
+  --role-wash-end: #e9f0f6;
+  --role-line: #c6d9e7;
+  --role-highlight: #e8f4fd;
+  --role-grid: rgb(42 85 118 / 6%);
+  --role-hero-start: #f9fcff;
+  --role-hero-end: #d0e3f1;
+  --role-glass: rgb(250 253 255 / 94%);
+  --role-edge: rgb(255 255 255 / 92%);
+  --role-elevation: inset 0 1px 0 #ffffffce, 0 9px 24px #24465c16, 0 2px 4px #263f5010;
+  background:
+    radial-gradient(ellipse at 94% 5%, var(--role-wash), transparent 48%),
+    linear-gradient(145deg, var(--role-wash), #f0f5f9 55%, var(--role-wash-end));
 }
 .operator-shell {
-  --rail: #f7faf9;
-  --c-primary: #23675f;
+  --c-primary: #185e54;
   --c-primary-700: #1f514b;
   --c-primary-50: #eaf5f2;
-  --role-active: #e1f0ea;
   --role-indicator: #398579;
+  --role-text: #2d4c49;
+  --role-muted: #456864;
+  --role-wash: #cfe6dd;
+  --role-wash-end: #e2efe9;
+  --role-line: #bcd9cf;
+  --role-highlight: #effbf5;
+  --role-grid: rgb(44 99 83 / 6%);
+  --role-hero-start: #f3fcf7;
+  --role-hero-end: #c4e6da;
 }
-.role-shell .v2-sidebar { border-right: 1px solid #dce5ee; color: #354e65; }
-.role-shell .v2-brand { color: #213f59; border-bottom-color: #dce5ee; background: #fff; }
-.role-shell .v2-brand small, .role-shell .v2-nav-group { color: #526a7d; }
-.role-shell .v2-logo { background: var(--c-primary-50); color: var(--c-primary); border: 1px solid #d3e2ef; }
-.role-shell .v2-nav-item { color: #354e65; border-radius: 5px; }
+.role-shell .v2-sidebar {
+  inset: 10px auto 10px 10px;
+  width: calc(var(--sidebar-w) - 10px);
+  border: 1px solid var(--role-edge);
+  border-radius: 13px;
+  color: var(--role-text);
+  background: linear-gradient(154deg, var(--role-glass), var(--role-highlight));
+  box-shadow: var(--role-elevation);
+}
+.role-shell .v2-brand {
+  color: var(--c-primary-700); border-bottom-color: var(--role-line); background: #ffffff91;
+  border-radius: 12px 12px 0 0;
+}
+.role-shell .v2-brand small, .role-shell .v2-nav-group { color: var(--role-muted); }
+.role-shell .v2-logo { background: var(--c-primary-50); color: var(--c-primary); border: 1px solid var(--role-line); }
+.role-shell .v2-nav-item { color: var(--role-text); border-radius: 7px; border: 1px solid transparent; }
 .role-shell .v2-nav-item:hover { color: var(--c-primary-700); background: var(--c-primary-50); }
 .role-shell .v2-nav-item.active {
-  color: var(--c-primary-700); background: var(--role-active); box-shadow: inset 3px 0 var(--role-indicator);
+  color: var(--c-primary-700); background: var(--role-highlight); border-color: var(--role-line);
+  box-shadow: inset 3px 0 var(--role-indicator);
 }
 .role-shell .v2-nav-icon, .role-shell .v2-nav-item.active .v2-nav-icon {
-  background: transparent; color: #456782;
+  background: transparent; color: var(--c-primary);
 }
-.role-shell .v2-sidebar-foot { color: #586e80; border-top-color: #dce5ee; }
-.role-shell .v2-topbar { background: #fff; border-bottom-color: #dce5ee; }
+.role-shell .v2-sidebar-foot { color: var(--role-muted); border-top-color: var(--role-line); }
+.role-shell .v2-topbar {
+  top: 10px; margin: 10px clamp(14px, 2.4vw, 36px) 0;
+  background: var(--role-glass); border: 1px solid var(--role-edge); border-radius: 11px;
+  box-shadow: var(--role-elevation);
+}
+.role-shell .v2-content {
+  min-height: calc(100dvh - var(--topbar-h) - 10px);
+  padding: clamp(14px, 2.4vw, 36px);
+  background:
+    repeating-linear-gradient(0deg, var(--role-grid) 0 1px, transparent 1px 48px),
+    repeating-linear-gradient(90deg, var(--role-grid) 0 1px, transparent 1px 48px);
+}
+.role-shell .v2-content :is(.panel, .v2-list-table) {
+  background: var(--role-glass); border-color: var(--role-panel-edge, var(--role-edge));
+  box-shadow: var(--role-elevation);
+}
+.role-shell .data-table th { background: var(--role-highlight); color: var(--role-text); }
+.role-shell .data-table tbody tr:hover { background: var(--role-highlight); }
+@supports (backdrop-filter: blur(12px)) {
+  .role-shell { --role-glass: rgb(250 253 255 / 77%); }
+  .role-shell :is(.v2-topbar, .v2-sidebar) { backdrop-filter: blur(14px) saturate(117%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .role-shell .v2-sidebar { transition: none; }
+}
 .institution-topbar {
   display: flex; align-items: center; background: var(--paper); border-bottom: 1px solid var(--line);
 }

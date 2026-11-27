@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, onScopeDispose, ref } from 'vue'
 import {
-  Activity, ArrowLeft, ArrowRight, BellRing, CalendarClock, ChartNoAxesCombined, ClipboardList,
-  Database, FileCheck, Files, Maximize, Minimize, RefreshCw, Shield, ShieldAlert, ShieldCheck,
+  Activity, ArrowLeft, ArrowRight, BellRing, Boxes, CalendarClock, ChartNoAxesCombined, CircleCheck,
+  ClipboardList, ClipboardPenLine, FileChartColumn, FileSearch, Files, MapPinned, Maximize, Minimize, RefreshCw,
+  Server, ShieldAlert, ShieldCheck,
 } from '@lucide/vue'
 import { RouterLink, useRoute, useRouter, type RouteLocationRaw } from 'vue-router'
 import DashboardAlerts from '../components/DashboardAlerts.vue'
@@ -95,10 +96,10 @@ const figures = computed(() => [
   { label: '备案总数', value: dashboardNumber(overview.value?.filingTotal), tone: dashboardColors.blue,
     path: '/filings', icon: Files, note: overview.value && `本年新增 ${dashboardNumber(overview.value.filingsThisYear)}` },
   { label: '有效备案系统', value: dashboardNumber(statistics.value?.filings.active), tone: dashboardColors.teal,
-    path: { path: archivePaths.systems, query: { status: 'active' } }, icon: Database,
+    path: { path: archivePaths.systems, query: { status: 'active' } }, icon: Server,
     note: statistics.value && `涉及 ${dashboardNumber(statistics.value.filings.activeOrganizations)} 个备案单位` },
   { label: '测评待审', value: dashboardNumber(reportPending.value), tone: dashboardColors.amber,
-    path: '/reports', icon: ClipboardList,
+    path: '/reports', icon: FileSearch,
     note: overview.value && `初审 ${dashboardNumber(overview.value.reportInitial)} · 终审 ${dashboardNumber(overview.value.reportFinal)}` },
   { label: '活跃预警', value: dashboardNumber(activeAlerts.value), tone: dashboardColors.red,
     path: districtScoped.value ? scopedAlertsLocation.value : alertPath, icon: BellRing,
@@ -106,7 +107,7 @@ const figures = computed(() => [
   { label: '未销项隐患', value: dashboardNumber(openRiskTotal.value), tone: dashboardColors.amber,
     path: scopedRankingLocation.value, icon: ShieldAlert,
     note: statistics.value && `高风险 ${dashboardNumber(statistics.value.openHazards.high)} 项` },
-  { label: '整改完成率', value: completion.value, tone: dashboardColors.purple, path: '/hazards', icon: FileCheck,
+  { label: '整改完成率', value: completion.value, tone: dashboardColors.purple, path: '/hazards', icon: CircleCheck,
     note: overview.value && `已销项 ${dashboardNumber(overview.value.hazardClosed)} / ${dashboardNumber(overview.value.hazardTotal)} 项` },
 ])
 
@@ -165,18 +166,18 @@ const reportReview = computed(() => statistics.value?.reportFirstReview)
 const statisticsLocation = computed(() => tabLocation('statistics'))
 const footerFigures = computed(() => [
   { label: '在办实施报备', value: dashboardNumber(overview.value?.implementationOpen),
-    path: '/implementations', icon: ClipboardList },
+    path: '/implementations', icon: ClipboardPenLine },
   { label: '测评首轮通过率', value: dashboardPercent(reportReview.value?.approved, reportReview.value?.decided),
-    path: statisticsLocation.value, icon: FileCheck },
+    path: statisticsLocation.value, icon: FileChartColumn },
   { label: '预警关闭率', value: dashboardPercent(alertCounts.value?.closed, alertCounts.value?.total),
     path: { path: alertPath, query: { status: 'closed' } }, icon: BellRing },
   { label: '审核已逾期', value: dashboardNumber(overview.value?.reviewDeadlines?.overdue),
     path: statisticsLocation.value, icon: CalendarClock },
   { label: '已销项隐患', value: dashboardNumber(overview.value?.hazardClosed),
-    path: { path: '/hazards', query: { status: 'closed' } }, icon: Shield },
+    path: { path: '/hazards', query: { status: 'closed' } }, icon: CircleCheck },
   { label: '资产登记总量', value: dashboardNumber(statistics.value
     ? assetCategories.value.reduce((sum, item) => sum + (item.value ?? 0), 0) : undefined),
-    path: archivePaths.systems, icon: Database },
+    path: archivePaths.systems, icon: Boxes },
 ])
 const dutyCounts = computed(() => districtScoped.value ? snapshot.value?.counts : {
   overdue: globalOverview.value?.remediation.overdue,
@@ -405,7 +406,7 @@ onScopeDispose(() => {
           <div class="screen-column layout-center">
             <section class="screen-card district-feature" aria-labelledby="dashboard-risk">
               <header class="card-heading">
-                <h2 id="dashboard-risk"><ShieldAlert aria-hidden="true" />区县处置态势</h2>
+                <h2 id="dashboard-risk"><MapPinned aria-hidden="true" />区县处置态势</h2>
                 <span class="screen-caption">有效备案系统</span>
               </header>
               <DashboardDistrictResponse :summary="districts.summary.value" :selected="selectedDistrict"
