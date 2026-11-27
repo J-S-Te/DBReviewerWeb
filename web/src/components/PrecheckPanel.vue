@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { CheckCircle2, Clock3, FileSearch, LoaderCircle } from '@lucide/vue'
 import { api, ApiError, attachmentURL, errorText, isAbort } from '../lib/api'
 import type { Precheck } from '../lib/domain'
@@ -12,6 +12,21 @@ const starting = ref(false)
 const failure = ref('')
 let timer: ReturnType<typeof setTimeout> | undefined
 let request: AbortController | undefined
+const steps = ['排队', '读取材料', '检查', '完成']
+const checkingMessages = {
+  materials: '正在读取材料',
+  deepseek: '正在等待 DeepSeek 返回检查结果',
+  local_rules: '正在执行本地规则检查',
+  fallback: 'DeepSeek 未完成，正在执行本地规则检查',
+}
+const progress = computed(() => {
+  const job = latest.value
+  if (job?.status === 'queued') return { step: 0, message: '已提交，等待后台检查' }
+  if (job?.status !== 'running') return undefined
+  if (!job.progressStage) return { step: -1, message: '正在检查' }
+  return { step: job.progressStage === 'materials' ? 1 : 2, message: checkingMessages[job.progressStage] }
+})
+const adviceTitles = { correct: '建议补正', manual_review: '建议人工复核', pass: '建议通过材料审核' }
 
 /**
  * 用途 停止前一项预审的查询和计时。
@@ -106,22 +121,34 @@ onBeforeUnmount(() => {
         <button class="text-action" type="button" @click="read(latest?.id ?? 'latest')">重新查询</button>
       </p>
       <p v-else-if="loading" class="hint-row" role="status">正在读取预审状态…</p>
+      <p v-else-if="starting" class="hint-row" role="status">正在提交预审…</p>
       <p v-else-if="!latest" class="hint-row">发起预审后可查看 11 项检查的结论和原件依据。</p>
       <template v-else>
         <p v-if="latest.stale" class="form-message warning-message" role="status">材料或规则已更新，请重新预审。</p>
         <p v-if="!latest.stale && latest.fallbackReason" class="form-message warning-message" role="status">
           {{ latest.fallbackReason }}
         </p>
-        <p v-if="latest.status === 'queued' || latest.status === 'running'" class="hint-row" role="status">
-          <Clock3 :size="16" aria-hidden="true" />{{ latest.status === 'queued' ? '等待检查' : '正在检查' }}
-        </p>
+        <div v-if="progress" class="precheck-progress">
+          <p class="hint-row" role="status">
+            <Clock3 :size="16" aria-hidden="true" />{{ progress.message }}
+          </p>
+          <ol v-if="progress.step >= 0" class="precheck-steps" aria-label="预审进度">
+            <li v-for="(label, index) in steps" :key="label" :aria-current="index === progress.step ? 'step' : undefined"
+              :data-state="index < progress.step ? 'done' : undefined">
+              <CheckCircle2 v-if="index < progress.step" :size="14" aria-label="已完成" />
+              {{ label }}
+            </li>
+          </ol>
+        </div>
         <p v-if="latest.status === 'failed'" class="form-message error-message" role="alert">
           {{ latest.failure || '本次预审失败，请重新发起。' }}
         </p>
-        <template v-if="!latest.stale && (latest.status === 'succeeded' || latest.checkSource === 'local_rules')">
+        <template v-if="!latest.stale &&
+          (latest.status === 'succeeded' || latest.status === 'failed' && latest.checkSource === 'local_rules')">
           <p v-if="latest.status === 'succeeded'" class="hint-row" role="status">
             <CheckCircle2 :size="17" aria-hidden="true" />
             {{ latest.checkSource === 'deepseek' ? 'DeepSeek 预审已完成' : '规则检查已完成' }}
+            <span v-if="latest.checks?.length">· 已检查 {{ latest.checks.length }} / 11 项</span>
           </p>
           <details v-if="latest.findings?.length" class="material-checklist">
             <summary>必传材料检查</summary>
@@ -132,6 +159,24 @@ onBeforeUnmount(() => {
               </li>
             </ul>
           </details>
+          <section v-if="latest.recommendation" class="precheck-advice" aria-labelledby="precheck-advice-title">
+            <h3 id="precheck-advice-title">审核建议</h3>
+            <strong>{{ adviceTitles[latest.recommendation.action] }}</strong>
+            <ul v-if="latest.recommendation.action !== 'pass'">
+              <li v-if="latest.recommendation.missingMaterials?.length">
+                补传 {{ latest.recommendation.missingMaterials.join('、') }}
+              </li>
+              <li v-if="latest.recommendation.failedChecks?.length">
+                核对并修正 {{ latest.recommendation.failedChecks.join('、') }}
+              </li>
+              <li v-if="latest.recommendation.manualChecks?.length">
+                人工复核 {{ latest.recommendation.manualChecks.join('、') }}
+              </li>
+              <li v-if="latest.recommendation.incomplete">检查结果未覆盖全部 11 项，请重新发起预审。</li>
+            </ul>
+            <p v-else>必传材料齐全，11 项检查均通过或不适用。</p>
+            <small>供监管员复核参考。</small>
+          </section>
           <p v-if="!latest.checks?.length" class="hint-row">请重新发起预审以获取 11 项内容规则结论。</p>
         </template>
       </template>
@@ -142,3 +187,20 @@ onBeforeUnmount(() => {
     </div>
   </section>
 </template>
+
+<style scoped>
+.precheck-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem 1rem;
+  list-style: none;
+  margin: .5rem 0 1rem;
+  padding: 0;
+}
+.precheck-steps li { display: inline-flex; align-items: center; gap: .25rem; color: var(--muted, #526476); }
+.precheck-steps li[aria-current="step"] { color: var(--primary, #155f9e); font-weight: 700; }
+.precheck-advice { border-block-start: 1px solid var(--line, #d8e3ed); margin-block: .75rem; padding-block: .75rem; }
+.precheck-advice h3 { margin: 0 0 .35rem; font-size: 1rem; }
+.precheck-advice p, .precheck-advice ul { margin-block: .35rem; }
+.precheck-advice small { color: var(--muted, #526476); }
+</style>

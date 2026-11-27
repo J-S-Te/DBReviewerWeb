@@ -75,6 +75,14 @@ export interface Precheck {
   checkSource?: 'deepseek' | 'local_rules'
   fallbackReason?: string
   failure?: string
+  progressStage?: 'materials' | 'deepseek' | 'local_rules' | 'fallback'
+  recommendation?: {
+    action: 'correct' | 'manual_review' | 'pass'
+    missingMaterials?: string[]
+    failedChecks?: string[]
+    manualChecks?: string[]
+    incomplete?: boolean
+  }
 }
 
 export interface FilingRuleEvidence {

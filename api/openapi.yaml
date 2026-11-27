@@ -17637,6 +17637,20 @@ components:
         fallbackReason:
           type: string
           description: DeepSeek 未能使用时，本次已完成本地规则审核的原因
+        progressStage:
+          type: string
+          description: 预审执行中的当前阶段
+          enum: [materials, deepseek, local_rules, fallback]
+        recommendation:
+          type: object
+          description: 当前材料版本的预审审核建议
+          required: [action]
+          properties:
+            action: {type: string, enum: [correct, manual_review, pass]}
+            missingMaterials: {type: array, items: {type: string}}
+            failedChecks: {type: array, items: {type: string}}
+            manualChecks: {type: array, items: {type: string}}
+            incomplete: {type: boolean}
         failure:
           type: string
     FilingMaterialCheck:
