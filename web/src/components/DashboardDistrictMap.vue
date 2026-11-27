@@ -37,7 +37,8 @@ const emit = defineEmits<{ select: [district: string] }>()
 
 <style scoped>
 .geo-map-relief .map-districts {
-  filter: drop-shadow(0 1px 0 #44627a) drop-shadow(0 2px 0 #0c2034) drop-shadow(0 5px 4px #040e1bbd);
+  filter: drop-shadow(0 1px 0 #5894be) drop-shadow(0 2px 0 #2d5d85)
+    drop-shadow(0 3px 0 #183a5c) drop-shadow(0 5px 4px #030d1cbf);
 }
 .geo-map path {
   fill: var(--geo-fill); stroke: #6a91b3; stroke-width: 1;
@@ -46,6 +47,12 @@ const emit = defineEmits<{ select: [district: string] }>()
 /* 区县边界的描边提供键盘焦点反馈，避免用外接矩形覆盖相邻区县。 */
 .geo-map path:focus { outline: none; }
 .geo-map path:is(.selected, :hover, :focus-visible) { stroke: #e9f8ff; stroke-width: 2.3; }
+.geo-map-relief path { stroke: #83b6d8; }
+.geo-map-relief .unmatched { --geo-fill: #294a69; }
+.geo-map-relief .zero { --geo-fill: #2b5a76; }
+.geo-map-relief .light { --geo-fill: #397ea9; }
+.geo-map-relief .medium { --geo-fill: #a46b41; }
+.geo-map-relief .strong { --geo-fill: #d47467; }
 .map-labels { pointer-events: none; }
 .map-labels text {
   text-anchor: middle; dominant-baseline: central; font-size: 16px; font-weight: 650;
