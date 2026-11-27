@@ -29,6 +29,8 @@ const outlines = shallowRef<DistrictOutline[]>([])
 const mapFailed = ref(false)
 const showMap = ref(true)
 const heightScale = 34
+/** 基础厚度：没有风险数据时也让区县保持可见的立体台面，避免退化成平面图。 */
+const baseHeight = 15
 
 const riskRows = computed(() => {
   const rows = new globalThis.Map<string, ResponseSummary['items'][number]>(
@@ -42,7 +44,7 @@ const riskRows = computed(() => {
       label: outline.label,
       value: index,
       level: row?.riskLevel ?? riskLevelOf(index),
-      height: riskHeightOf(index, heightScale),
+      height: Math.max(baseHeight, riskHeightOf(index, heightScale)),
       beam: index >= 66,
     } satisfies District3DItem
   })
@@ -65,7 +67,7 @@ const legendRows = computed(() => {
     { key: 'high', label: '高', range: '66-100', color: '#e0685a' },
     { key: 'mid', label: '中', range: '34-65', color: '#d99b3a' },
     { key: 'low', label: '低', range: '1-33', color: '#3b8fc0' },
-    { key: 'none', label: '无', range: '0', color: '#22455f' },
+    { key: 'none', label: '无', range: '0', color: '#3d7ba6' },
   ]
   return levels
 })
@@ -154,8 +156,8 @@ onMounted(() => { if (districtAsset) void showMapData() })
               <stop offset="1" stop-color="#1b4c6d" />
             </linearGradient>
             <linearGradient id="dashboard-top-none" x1="0.08" y1="0" x2="0.72" y2="1">
-              <stop offset="0" stop-color="#6d8da8" /><stop offset="0.46" stop-color="#22455f" />
-              <stop offset="1" stop-color="#132838" />
+              <stop offset="0" stop-color="#8ec6e8" /><stop offset="0.46" stop-color="#3d7ba6" />
+              <stop offset="1" stop-color="#1b3f5c" />
             </linearGradient>
             <linearGradient id="dashboard-wall-high" x1="0" y1="0" x2="0" y2="1">
               <stop offset="0" stop-color="#8d3b33" /><stop offset="1" stop-color="#2c1310" />
@@ -167,7 +169,7 @@ onMounted(() => { if (districtAsset) void showMapData() })
               <stop offset="0" stop-color="#255b7c" /><stop offset="1" stop-color="#0f2432" />
             </linearGradient>
             <linearGradient id="dashboard-wall-none" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0" stop-color="#1a3448" /><stop offset="1" stop-color="#0b1a26" />
+              <stop offset="0" stop-color="#4b8fbb" /><stop offset="0.45" stop-color="#25597c" /><stop offset="1" stop-color="#0c2032" />
             </linearGradient>
             <linearGradient id="dashboard-beam" x1="0" y1="1" x2="0" y2="0">
               <stop offset="0" stop-color="#ff7a4d" stop-opacity=".45" />
@@ -176,6 +178,13 @@ onMounted(() => { if (districtAsset) void showMapData() })
             </linearGradient>
           </defs>
 
+          <g class="map-floor">
+            <path v-for="(item, index) in model.floor" :key="`fl-${index}`" :d="item.d" />
+          </g>
+          <g class="map-radar">
+            <path v-for="(item, index) in model.radar" :key="`rd-${index}`" :d="item.d"
+              :style="{ animationDelay: `${-index * 6}s` }" />
+          </g>
           <g class="map-ground">
             <path v-for="(item, index) in groundPaths" :key="`g-${index}`" :d="item.d"
               :fill="`url(#dashboard-top-${item.level})`" fill-rule="evenodd"
@@ -319,6 +328,12 @@ onMounted(() => { if (districtAsset) void showMapData() })
   border:1px solid rgba(111,198,255,.26);background:radial-gradient(70% 85% at 50% 58%,rgba(14,48,82,.5),rgba(4,13,24,.86) 74%);
   box-shadow:inset 0 0 46px rgba(0,0,0,.7)}
 .map-canvas{position:absolute;inset:0;width:100%;height:100%}
+.map-floor path{fill:none;stroke:rgba(95,216,255,.16);stroke-width:.9}
+.map-radar path{fill:none;stroke:rgba(95,216,255,.22);stroke-width:1;stroke-dasharray:6 9;
+  transform-box:fill-box;transform-origin:center;animation:map-radar-spin 26s linear infinite}
+.map-radar path:nth-child(2){stroke:rgba(95,216,255,.16);animation-duration:38s;animation-direction:reverse}
+.map-radar path:nth-child(3){stroke:rgba(95,216,255,.11);stroke-dasharray:none;animation-duration:50s}
+@keyframes map-radar-spin{to{transform:rotate(360deg)}}
 .map-empty{display:grid;justify-items:center;align-content:center;gap:8px;height:100%;text-align:center;color:var(--dashboard-muted)}
 .map-empty svg{width:22px;height:22px}
 .map-overlay{position:absolute;z-index:2;background:rgba(7,22,38,.74);border:1px solid rgba(111,198,255,.3);
