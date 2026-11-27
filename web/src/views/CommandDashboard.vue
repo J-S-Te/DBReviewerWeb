@@ -6,6 +6,7 @@ import {
   Server, ShieldAlert, ShieldCheck,
 } from '@lucide/vue'
 import { RouterLink, useRoute, useRouter, type RouteLocationRaw } from 'vue-router'
+import CopyrightFooter from '../components/CopyrightFooter.vue'
 import DashboardAlerts from '../components/DashboardAlerts.vue'
 import DashboardAnalytics from '../components/DashboardAnalytics.vue'
 import DashboardClassificationEditor from '../components/DashboardClassificationEditor.vue'
@@ -627,6 +628,7 @@ onScopeDispose(() => {
           </ol>
         </section>
       </div>
+      <CopyrightFooter class="dashboard-copyright" />
       <DashboardClassificationEditor v-if="classificationEditor" :key="classificationEditor" :kind="classificationEditor"
         @close="classificationEditor = undefined" @updated="refresh" />
     </main>

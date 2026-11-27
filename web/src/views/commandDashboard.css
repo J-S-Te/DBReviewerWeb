@@ -27,7 +27,7 @@
 }
 .command-stage {
   --screen-gap: .62em;
-  display: grid; grid-template-rows: auto minmax(0, 1fr); gap: var(--screen-gap);
+  display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: var(--screen-gap);
   min-height: 100dvh; min-width: 0; padding: .6em 1em .8em;
   background:
     radial-gradient(ellipse at 50% 0%, #143154 0%, transparent 55%),
@@ -36,6 +36,7 @@
     repeating-linear-gradient(0deg, #4d83a912 0 1px, transparent 1px 36px),
     #071321;
 }
+.command-stage > .dashboard-copyright { padding: .15em .5em 0; font-size: .7em; }
 .screen-header {
   position: relative; isolation: isolate;
   display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);

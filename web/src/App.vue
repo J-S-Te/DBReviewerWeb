@@ -6,6 +6,7 @@ import {
   Megaphone, MessageSquareText, Radar, ScanSearch, Settings, ShieldCheck, Users, Workflow, Wrench,
 } from '@lucide/vue'
 import { useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
+import CopyrightFooter from './components/CopyrightFooter.vue'
 import V2RouteDialog from './components/V2RouteDialog.vue'
 import { api, params } from './lib/api'
 import { dashboardPath, dashboardTabLocation } from './lib/dashboard'
@@ -358,6 +359,7 @@ onBeforeUnmount(() => {
       <main id="scoped-content" class="content v2-content" tabindex="-1">
         <RouterView />
       </main>
+      <CopyrightFooter />
     </div>
   </div>
   <div v-else class="workspace v2-shell regulator-shell">
@@ -449,6 +451,7 @@ onBeforeUnmount(() => {
         </template>
         <RouterView v-else />
       </main>
+      <CopyrightFooter />
     </div>
   </div>
 </template>
