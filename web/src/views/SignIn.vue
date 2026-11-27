@@ -257,11 +257,10 @@ onUnmounted(() => window.clearInterval(clockTimer))
   --focus: #8edcff;
   position: relative;
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr) auto;
-  height: 100dvh;
-  min-height: 640px;
+  grid-template-rows: auto 1fr auto;
+  min-height: 100dvh;
   padding: 0 clamp(20px, 2.4vw, 46px) 10px;
-  overflow-x: clip;
+  overflow: clip;
   color: #e9f4ff;
   color-scheme: dark;
   background-color: #070e1b;
@@ -367,9 +366,10 @@ onUnmounted(() => window.clearInterval(clockTimer))
   min-height: 0;
   /* 只做水平居中，垂直方向保持拉伸，场景才能占满可用高度。 */
   margin-inline: auto;
+  padding-block: 12px;
   display: grid;
   grid-template-columns: minmax(0, 1fr) 424px;
-  grid-template-rows: minmax(0, 1fr);
+  grid-template-rows: auto;
   align-items: stretch;
   gap: 40px;
 }

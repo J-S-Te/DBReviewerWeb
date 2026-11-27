@@ -477,6 +477,8 @@ onUnmounted(() => {
   position: absolute;
   inset: 0;
   z-index: 0;
+  /* 限制透视网格的滚动溢出，避免装饰层撑高登录页。 */
+  overflow: clip;
   pointer-events: none;
 }
 
