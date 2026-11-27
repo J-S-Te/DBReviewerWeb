@@ -34,17 +34,16 @@ func LoadDeepSeek(path, key string) (*DeepSeek, error) {
 	if strings.TrimSpace(path) == "" {
 		path = LocalDeepSeekConfig
 	}
+	config := deepSeekFile{DeepSeekConfig: defaultDeepSeekConfig()}
 	file, err := os.Open(path)
-	if errors.Is(err, os.ErrNotExist) && path == LocalDeepSeekConfig {
-		return nil, nil
-	}
-	if err != nil {
+	if err == nil {
+		defer file.Close()
+		config, err = readDeepSeekConfig(file)
+		if err != nil {
+			return nil, err
+		}
+	} else if !errors.Is(err, os.ErrNotExist) || path != LocalDeepSeekConfig {
 		return nil, errors.New("无法读取 DeepSeek 预审配置文件")
-	}
-	defer file.Close()
-	config, err := readDeepSeekConfig(file)
-	if err != nil {
-		return nil, err
 	}
 	key = strings.TrimSpace(key)
 	if key == "" {
@@ -59,13 +58,20 @@ func LoadDeepSeek(path, key string) (*DeepSeek, error) {
 	return newDeepSeek(config.DeepSeekConfig, key), nil
 }
 
+// defaultDeepSeekConfig 提供仅设置运行时密钥时使用的预审参数。
+// 参数 无。
+// 返回值 DeepSeek 模型、思考档位、超时和输出长度的默认值。
+func defaultDeepSeekConfig() DeepSeekConfig {
+	return DeepSeekConfig{
+		Model: "deepseek-flash", ReasoningEffort: "high", TimeoutSeconds: 180, MaxTokens: 16384,
+	}
+}
+
 // readDeepSeekConfig 校验可在官方请求中生效的模型和思考档位。
 // 参数 source 为 JSON 配置文件内容。
 // 返回值 补齐默认值的配置，或静态配置错误。
 func readDeepSeekConfig(source io.Reader) (deepSeekFile, error) {
-	config := deepSeekFile{DeepSeekConfig: DeepSeekConfig{
-		Model: "deepseek-flash", ReasoningEffort: "high", TimeoutSeconds: 180, MaxTokens: 16384,
-	}}
+	config := deepSeekFile{DeepSeekConfig: defaultDeepSeekConfig()}
 	decoder := json.NewDecoder(io.LimitReader(source, 4097))
 	decoder.DisallowUnknownFields()
 	var extra json.RawMessage

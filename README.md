@@ -124,12 +124,12 @@ PDF 文字提取需要应用进程的 `PATH` 包含 Poppler 的 `pdfinfo`、`pdf
 
 ## 备案详情的 DeepSeek 预审
 
-从业务仓库目录启动时，服务读取 `config/filing-audit.deepseek.local.json`。其他工作目录可用 `GRADE_BUSINESS_FILING_AI_CONFIG` 指定配置文件的绝对路径。新环境可从 `config/filing-audit.deepseek.example.json` 复制，填入 `api_key`。同时存在 `DEEPSEEK_API_KEY` 环境变量时优先读取环境变量。
+服务从运行环境的 `DEEPSEEK_API_KEY` 读取密钥，默认使用内置模型参数。如需调整参数，可复制 `config/filing-audit.deepseek.example.json` 为 `config/filing-audit.deepseek.local.json`，或用 `GRADE_BUSINESS_FILING_AI_CONFIG` 指定自定义参数文件的绝对路径。GitHub 测试部署通过同名仓库 Actions Secret 注入密钥。
 
 - `model` 使用 `deepseek-flash`，对应 DeepSeek-V4.1-Flash。
 - `reasoning_effort` 默认 `high`，支持 `none`、`low`、`high` 和 `max`。
 - `include_images` 默认关闭。开启后，发起预审时会随摘录发送选定的 PDF 页图和 DOCX 内嵌图片。无法从送检材料确定的签章、签名或拓扑由监管员核实。
-- 进程启动时读取参数。修改后重启，再从备案详情发起预审。填入密钥后优先调用 DeepSeek，模型不可用时自动完成本地规则审核，并在结果中显示来源和原因。
+- 进程启动时读取参数。修改后重启，再从备案详情发起预审。运行环境提供密钥后优先调用 DeepSeek，模型不可用时自动完成本地规则审核，并在结果中显示来源和原因。
 
 ## 执行验收
 

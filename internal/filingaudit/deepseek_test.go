@@ -80,3 +80,18 @@ func TestDeepSeekConfigEffort(t *testing.T) {
 		t.Fatalf("未兼容配置文件中的 Max 写法: %v", err)
 	}
 }
+
+// TestLoadDeepSeekFromEnvironment 验证没有本地配置文件时可使用部署提供的密钥。
+// 参数 t 为隔离工作目录和预审客户端断言的测试上下文。
+// 返回值 无。
+func TestLoadDeepSeekFromEnvironment(t *testing.T) {
+	t.Chdir(t.TempDir())
+	client, err := LoadDeepSeek("", "synthetic-deployment-test-key")
+	if err != nil || client == nil || client.config != defaultDeepSeekConfig() {
+		t.Fatal("仅提供部署密钥时应使用默认参数")
+	}
+	client, err = LoadDeepSeek("", "")
+	if err != nil || client != nil {
+		t.Fatal("未配置部署密钥时应使用本地规则")
+	}
+}
