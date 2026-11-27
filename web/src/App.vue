@@ -157,7 +157,6 @@ const scopedNavigation = {
       { label: '常用办理', items: [
         { key: 'workbench', label: '我的工作台', icon: LayoutDashboard, path: 'workbench' },
         { key: 'filings', label: '备案办理', icon: Files, path: 'filings' },
-        { key: 'implementations', label: '实施报备', icon: ClipboardPenLine, path: 'implementations' },
         { key: 'hazards', label: '隐患整改', icon: Wrench, path: 'hazards' },
         { key: 'remediations', label: '整改规划', icon: ClipboardList, path: 'remediations' },
         { key: 'assessment-history', label: '测评历史对比', icon: History, path: 'assessment-history' },
