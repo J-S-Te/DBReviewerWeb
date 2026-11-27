@@ -45,7 +45,10 @@
 
 ::selection { background: var(--c-primary-50); color: var(--c-primary-700); }
 .v2-shell { display: flex; min-height: 100vh; }
-.v2-shell .workspace-main { flex: 1; margin-left: var(--sidebar-w); min-width: 0; }
+.v2-shell .workspace-main {
+  display: flex; flex-direction: column; flex: 1; margin-left: var(--sidebar-w); min-width: 0;
+}
+.v2-shell .workspace-main > .v2-content { flex: 1; width: 100%; }
 .v2-sidebar {
   width: var(--sidebar-w); background: var(--rail); color: #c7d4e2; position: fixed; inset: 0 auto 0 0;
   display: flex; flex-direction: column; z-index: 40; transition: transform .25s ease;
@@ -179,7 +182,6 @@ a.v2-nav-item:hover { background: rgba(255,255,255,.06); color: #fff; }
   box-shadow: var(--role-elevation);
 }
 .role-shell .v2-content {
-  min-height: calc(100dvh - var(--topbar-h) - 10px);
   padding: clamp(14px, 2.4vw, 36px);
   background:
     repeating-linear-gradient(0deg, var(--role-grid) 0 1px, transparent 1px 48px),
