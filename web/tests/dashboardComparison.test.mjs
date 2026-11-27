@@ -49,7 +49,7 @@ test('整改完成率按百分点比较', () => {
   const falling = completionChip({ current: 60, previous: 72, yearAgo: 64, change: -12, hasCurrent: true })
   assert.equal(falling.text, '较上期 ↓12pp')
   assert.equal(falling.tone, 'bad')
-  assert.equal(completionYearChip({ current: 77, previous: 72, yearAgo: 64, change: 5, hasCurrent: true }).text,
+  assert.equal(completionYearChip({ current: 77, previous: 72, yearAgo: 64, change: 5, hasCurrent: true }, true).text,
     '同比 ↑13pp')
 })
 

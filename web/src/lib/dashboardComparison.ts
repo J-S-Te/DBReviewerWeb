@@ -65,13 +65,14 @@ export function completionChip(delta: DashboardComparison['completionRate'] | un
 
 /**
  * 用途 把完成率相对去年同期的变化格式化为可展示的标记。
- * 参数 delta 为后端按真实窗口计算的变化量。
+ * 参数 delta 为后端按真实窗口计算的变化量，available 表示去年同期是否有数据。
  * 返回值 展示文字、色彩倾向与悬停说明。
  */
 export function completionYearChip(
   delta: DashboardComparison['completionRate'] | undefined,
+  available: boolean,
 ): DeltaChip {
-  if (!delta || !delta.hasCurrent) {
+  if (!delta || !available || !delta.hasCurrent) {
     return { text: '同比 —', tone: 'flat', title: '去年同期窗口没有可用数据' }
   }
   if (delta.current === delta.yearAgo) return { text: '同比持平', tone: 'flat', title: '与去年同期持平' }

@@ -51,44 +51,43 @@ const comparisonScopeNote = "按当前有效备案范围统计；上期为紧邻
 
 // comparisonSQL 在同一语句快照内统计三个窗口的流量与存量。
 //
+// 窗口包含起点并排除终点，历史窗口的终点是末日之后的北京时间零点。
 // 流量型指标按事件发生时间落在窗口内计数；存量型指标按窗口末时点重放，
 // 即"在该时点已创建且尚未销项"的隐患与"在该时点已触发且尚未关闭"的预警。
 // 范围口径与驾驶舱其余面板一致，均为当前有效备案。
 const comparisonSQL = dashboardScopeSQL + `, business_clock AS (
     SELECT statement_timestamp() AS as_of,
-           (statement_timestamp() AT TIME ZONE 'Asia/Shanghai')::date AS today
+           (statement_timestamp() AT TIME ZONE 'Asia/Shanghai')::date AS today,
+           ((statement_timestamp() AT TIME ZONE 'Asia/Shanghai')::date - interval '1 year')::date AS year_ago
 ), compare_windows AS (
-    -- 三个窗口都按自然日对齐：起点为当日零点，终点为当日最后一刻，
-    -- 保证当前窗口、上期窗口与去年同期的存量测量时点处于同一时刻口径。
     SELECT 'current'::text AS tag,
-           (b.today + 1)::timestamp AT TIME ZONE 'Asia/Shanghai' - interval '1 microsecond' AS end_at,
-           b.today AS end_day,
+           b.as_of AS end_at, b.today AS end_day,
            (b.today - ($3::int - 1))::timestamp AT TIME ZONE 'Asia/Shanghai' AS start_at
     FROM business_clock b
     UNION ALL
-    SELECT 'previous', ((b.today - $3::int + 1)::timestamp AT TIME ZONE 'Asia/Shanghai' - interval '1 microsecond'),
-           (b.today - $3::int),
+    SELECT 'previous', (b.today - ($3::int - 1))::timestamp AT TIME ZONE 'Asia/Shanghai',
+           b.today - $3::int,
            (b.today - ($3::int * 2 - 1))::timestamp AT TIME ZONE 'Asia/Shanghai'
     FROM business_clock b
     UNION ALL
-    SELECT 'yearAgo', ((b.today - 364)::timestamp AT TIME ZONE 'Asia/Shanghai' - interval '1 microsecond'),
-           (b.today - 365),
-           (b.today - $3::int - 364)::timestamp AT TIME ZONE 'Asia/Shanghai'
+    SELECT 'yearAgo', (b.year_ago + 1)::timestamp AT TIME ZONE 'Asia/Shanghai',
+           b.year_ago,
+           (b.year_ago - ($3::int - 1))::timestamp AT TIME ZONE 'Asia/Shanghai'
     FROM business_clock b
 ), compare_cases AS (
     SELECT
       count(*) FILTER (WHERE w.tag='current' AND c.kind='filing'
-        AND c.created_at BETWEEN w.start_at AND w.end_at) AS cur_filings,
+        AND c.created_at >= w.start_at AND c.created_at < w.end_at) AS cur_filings,
       count(*) FILTER (WHERE w.tag='previous' AND c.kind='filing'
-        AND c.created_at BETWEEN w.start_at AND w.end_at) AS prev_filings,
+        AND c.created_at >= w.start_at AND c.created_at < w.end_at) AS prev_filings,
       count(*) FILTER (WHERE w.tag='yearAgo' AND c.kind='filing'
-        AND c.created_at BETWEEN w.start_at AND w.end_at) AS year_filings,
+        AND c.created_at >= w.start_at AND c.created_at < w.end_at) AS year_filings,
       count(*) FILTER (WHERE w.tag='current' AND c.kind='report'
-        AND c.created_at BETWEEN w.start_at AND w.end_at) AS cur_reports,
+        AND c.created_at >= w.start_at AND c.created_at < w.end_at) AS cur_reports,
       count(*) FILTER (WHERE w.tag='previous' AND c.kind='report'
-        AND c.created_at BETWEEN w.start_at AND w.end_at) AS prev_reports,
+        AND c.created_at >= w.start_at AND c.created_at < w.end_at) AS prev_reports,
       count(*) FILTER (WHERE w.tag='yearAgo' AND c.kind='report'
-        AND c.created_at BETWEEN w.start_at AND w.end_at) AS year_reports
+        AND c.created_at >= w.start_at AND c.created_at < w.end_at) AS year_reports
     FROM (SELECT kind,created_at,discarded_at FROM scope_filings
           UNION ALL SELECT kind,created_at,discarded_at FROM scope_reports) c
     CROSS JOIN compare_windows w
@@ -96,65 +95,65 @@ const comparisonSQL = dashboardScopeSQL + `, business_clock AS (
 ), compare_alerts AS (
     SELECT
       count(*) FILTER (WHERE w.tag='current'
-        AND a.triggered_at BETWEEN w.start_at AND w.end_at) AS cur_triggered,
+        AND a.triggered_at >= w.start_at AND a.triggered_at < w.end_at) AS cur_triggered,
       count(*) FILTER (WHERE w.tag='previous'
-        AND a.triggered_at BETWEEN w.start_at AND w.end_at) AS prev_triggered,
+        AND a.triggered_at >= w.start_at AND a.triggered_at < w.end_at) AS prev_triggered,
       count(*) FILTER (WHERE w.tag='yearAgo'
-        AND a.triggered_at BETWEEN w.start_at AND w.end_at) AS year_triggered,
-      count(*) FILTER (WHERE w.tag='current' AND a.triggered_at <= w.end_at
-        AND (a.closed_at IS NULL OR a.closed_at > w.end_at)) AS cur_active,
-      count(*) FILTER (WHERE w.tag='previous' AND a.triggered_at <= w.end_at
-        AND (a.closed_at IS NULL OR a.closed_at > w.end_at)) AS prev_active,
-      count(*) FILTER (WHERE w.tag='yearAgo' AND a.triggered_at <= w.end_at
-        AND (a.closed_at IS NULL OR a.closed_at > w.end_at)) AS year_active
+        AND a.triggered_at >= w.start_at AND a.triggered_at < w.end_at) AS year_triggered,
+      count(*) FILTER (WHERE w.tag='current' AND a.triggered_at < w.end_at
+        AND (a.closed_at IS NULL OR a.closed_at >= w.end_at)) AS cur_active,
+      count(*) FILTER (WHERE w.tag='previous' AND a.triggered_at < w.end_at
+        AND (a.closed_at IS NULL OR a.closed_at >= w.end_at)) AS prev_active,
+      count(*) FILTER (WHERE w.tag='yearAgo' AND a.triggered_at < w.end_at
+        AND (a.closed_at IS NULL OR a.closed_at >= w.end_at)) AS year_active
     FROM scope_alerts a CROSS JOIN compare_windows w
 ), compare_hazards AS (
     SELECT
       count(*) FILTER (WHERE w.tag='current' AND h.closed_at IS NOT NULL
-        AND h.closed_at BETWEEN w.start_at AND w.end_at) AS cur_closed,
+        AND h.closed_at >= w.start_at AND h.closed_at < w.end_at) AS cur_closed,
       count(*) FILTER (WHERE w.tag='previous' AND h.closed_at IS NOT NULL
-        AND h.closed_at BETWEEN w.start_at AND w.end_at) AS prev_closed,
+        AND h.closed_at >= w.start_at AND h.closed_at < w.end_at) AS prev_closed,
       count(*) FILTER (WHERE w.tag='yearAgo' AND h.closed_at IS NOT NULL
-        AND h.closed_at BETWEEN w.start_at AND w.end_at) AS year_closed,
-      count(*) FILTER (WHERE w.tag='current' AND h.created_at <= w.end_at
-        AND (h.closed_at IS NULL OR h.closed_at > w.end_at)) AS cur_open,
-      count(*) FILTER (WHERE w.tag='previous' AND h.created_at <= w.end_at
-        AND (h.closed_at IS NULL OR h.closed_at > w.end_at)) AS prev_open,
-      count(*) FILTER (WHERE w.tag='yearAgo' AND h.created_at <= w.end_at
-        AND (h.closed_at IS NULL OR h.closed_at > w.end_at)) AS year_open,
-      count(*) FILTER (WHERE w.tag='current' AND h.created_at <= w.end_at
-        AND (h.closed_at IS NULL OR h.closed_at > w.end_at)
+        AND h.closed_at >= w.start_at AND h.closed_at < w.end_at) AS year_closed,
+      count(*) FILTER (WHERE w.tag='current' AND h.created_at < w.end_at
+        AND (h.closed_at IS NULL OR h.closed_at >= w.end_at)) AS cur_open,
+      count(*) FILTER (WHERE w.tag='previous' AND h.created_at < w.end_at
+        AND (h.closed_at IS NULL OR h.closed_at >= w.end_at)) AS prev_open,
+      count(*) FILTER (WHERE w.tag='yearAgo' AND h.created_at < w.end_at
+        AND (h.closed_at IS NULL OR h.closed_at >= w.end_at)) AS year_open,
+      count(*) FILTER (WHERE w.tag='current' AND h.created_at < w.end_at
+        AND (h.closed_at IS NULL OR h.closed_at >= w.end_at)
         AND h.severity='high') AS cur_high,
-      count(*) FILTER (WHERE w.tag='previous' AND h.created_at <= w.end_at
-        AND (h.closed_at IS NULL OR h.closed_at > w.end_at)
+      count(*) FILTER (WHERE w.tag='previous' AND h.created_at < w.end_at
+        AND (h.closed_at IS NULL OR h.closed_at >= w.end_at)
         AND h.severity='high') AS prev_high,
-      count(*) FILTER (WHERE w.tag='yearAgo' AND h.created_at <= w.end_at
-        AND (h.closed_at IS NULL OR h.closed_at > w.end_at)
+      count(*) FILTER (WHERE w.tag='yearAgo' AND h.created_at < w.end_at
+        AND (h.closed_at IS NULL OR h.closed_at >= w.end_at)
         AND h.severity='high') AS year_high,
-      count(*) FILTER (WHERE w.tag='current' AND h.created_at <= w.end_at
-        AND (h.closed_at IS NULL OR h.closed_at > w.end_at)
+      count(*) FILTER (WHERE w.tag='current' AND h.created_at < w.end_at
+        AND (h.closed_at IS NULL OR h.closed_at >= w.end_at)
         AND h.status='pending_retest') AS cur_retest,
-      count(*) FILTER (WHERE w.tag='previous' AND h.created_at <= w.end_at
-        AND (h.closed_at IS NULL OR h.closed_at > w.end_at)
+      count(*) FILTER (WHERE w.tag='previous' AND h.created_at < w.end_at
+        AND (h.closed_at IS NULL OR h.closed_at >= w.end_at)
         AND h.status='pending_retest') AS prev_retest,
-      count(*) FILTER (WHERE w.tag='yearAgo' AND h.created_at <= w.end_at
-        AND (h.closed_at IS NULL OR h.closed_at > w.end_at)
+      count(*) FILTER (WHERE w.tag='yearAgo' AND h.created_at < w.end_at
+        AND (h.closed_at IS NULL OR h.closed_at >= w.end_at)
         AND h.status='pending_retest') AS year_retest,
-      count(*) FILTER (WHERE w.tag='current' AND h.created_at <= w.end_at
-        AND (h.closed_at IS NULL OR h.closed_at > w.end_at)
+      count(*) FILTER (WHERE w.tag='current' AND h.created_at < w.end_at
+        AND (h.closed_at IS NULL OR h.closed_at >= w.end_at)
         AND h.deadline < w.end_day) AS cur_overdue,
-      count(*) FILTER (WHERE w.tag='previous' AND h.created_at <= w.end_at
-        AND (h.closed_at IS NULL OR h.closed_at > w.end_at)
+      count(*) FILTER (WHERE w.tag='previous' AND h.created_at < w.end_at
+        AND (h.closed_at IS NULL OR h.closed_at >= w.end_at)
         AND h.deadline < w.end_day) AS prev_overdue,
-      count(*) FILTER (WHERE w.tag='yearAgo' AND h.created_at <= w.end_at
-        AND (h.closed_at IS NULL OR h.closed_at > w.end_at)
+      count(*) FILTER (WHERE w.tag='yearAgo' AND h.created_at < w.end_at
+        AND (h.closed_at IS NULL OR h.closed_at >= w.end_at)
         AND h.deadline < w.end_day) AS year_overdue,
-      count(*) FILTER (WHERE w.tag='current' AND h.created_at <= w.end_at
-        AND h.closed_at IS NOT NULL AND h.closed_at <= w.end_at) AS cur_closed_total,
-      count(*) FILTER (WHERE w.tag='previous' AND h.created_at <= w.end_at
-        AND h.closed_at IS NOT NULL AND h.closed_at <= w.end_at) AS prev_closed_total,
-      count(*) FILTER (WHERE w.tag='yearAgo' AND h.created_at <= w.end_at
-        AND h.closed_at IS NOT NULL AND h.closed_at <= w.end_at) AS year_closed_total
+      count(*) FILTER (WHERE w.tag='current' AND h.created_at < w.end_at
+        AND h.closed_at IS NOT NULL AND h.closed_at < w.end_at) AS cur_closed_total,
+      count(*) FILTER (WHERE w.tag='previous' AND h.created_at < w.end_at
+        AND h.closed_at IS NOT NULL AND h.closed_at < w.end_at) AS prev_closed_total,
+      count(*) FILTER (WHERE w.tag='yearAgo' AND h.created_at < w.end_at
+        AND h.closed_at IS NOT NULL AND h.closed_at < w.end_at) AS year_closed_total
     FROM scope_hazards h CROSS JOIN compare_windows w
     WHERE h.status <> 'pending_dispatch'
 )

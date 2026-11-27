@@ -139,7 +139,7 @@ const metrics = computed<readonly {
       label: '整改完成率', value: completion.value, tone: 'teal',
       note: overview.value ? `已销项 ${dashboardNumber(overview.value.hazardClosed)} / ${dashboardNumber(overview.value.hazardTotal)}` : '',
       period: withWindowRange(completionChip(comparison.value?.completionRate), windowDays),
-      year: completionYearChip(comparison.value?.completionRate),
+      year: completionYearChip(comparison.value?.completionRate, hasYearAgo),
     },
     {
       label: '活跃预警', value: dashboardNumber(activeAlerts.value), tone: 'amber',
