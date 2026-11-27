@@ -44,26 +44,26 @@ const workspace = ref<HTMLElement>()
 const commentPane = ref<HTMLElement>()
 const commentList = ref<HTMLOListElement>()
 type VisibleCitation = {
-  id: string; ruleId: string; source: DOMRect; x: number; y: number
+  id: string; ruleId: string; source: DOMRect; x: number; y: number; active: boolean
 }
 type Connector = {
   id: string; ruleId: string; path: string; x: number; y: number; endX: number; endY: number
-  outside?: 'above' | 'below'
+  active: boolean; outside?: 'above' | 'below'
 }
-const connector = shallowRef<Connector>()
+const connectors = shallowRef<Connector[]>([])
 const linkedAnchors = shallowRef<ReadonlySet<string>>(new Set())
 const connectorColors = {
   pending: { start: '#087e9c', end: '#315cc6' },
   pass: { start: '#13814a', end: '#22853d' },
   fail: { start: '#c32f47', end: '#b52239' },
 } satisfies Record<FilingReviewStatus, { start: string; end: string }>
-const coloredConnector = computed(() => {
-  const link = connector.value
-  if (!link) return
-  const item = form.value?.items.find(row => row.ruleId === link.ruleId)
-  const status = item?.draft.status ?? 'pending'
+const reviewStatuses = computed(() => new Map(
+  form.value?.items.map(item => [item.ruleId, item.draft.status]),
+))
+const coloredConnectors = computed(() => connectors.value.map(link => {
+  const status = reviewStatuses.value.get(link.ruleId) ?? 'pending'
   return { ...link, status, color: connectorColors[status] }
-})
+}))
 const activeIndex = computed(() => form.value?.items.findIndex(item => item.ruleId === selection.value?.rule) ?? -1)
 const connectorGradient = useId()
 let frame = 0
@@ -90,7 +90,7 @@ async function selectEvidence(rule: string, index: number, evidence: FilingRuleE
  */
 function clearCitation() {
   selection.value = target.value = undefined
-  connector.value = undefined
+  connectors.value = []
   linkedAnchors.value = new Set()
 }
 
@@ -194,7 +194,7 @@ function returnToCitation() {
  * 返回值 无。
  */
 function queueLink() {
-  if (!frame) frame = requestAnimationFrame(drawCitation)
+  if (!frame) frame = requestAnimationFrame(drawCitations)
 }
 
 /**
@@ -209,15 +209,15 @@ function visibleMidpoint(bounds: DOMRect, pane: DOMRect) {
 }
 
 /**
- * 用途 标记可见批注所引用的段落，并定位当前选中的依据。
+ * 用途 收集可见依据的位置以及它们在原文预览中的段落标记。
  * 参数 preview、comments 为原文与批注的滚动区，pane、column 为各自边界。
- * 返回值 对应段落标记以及选中依据的坐标。
+ * 返回值 对应段落标记和可定位的依据坐标。
  */
 function visibleCitations(preview: HTMLElement, comments: HTMLElement, pane: DOMRect, column: DOMRect) {
   const origins = new Map(Array.from(preview.querySelectorAll<HTMLElement>('[data-review-paragraph]'),
     paragraph => [paragraph.dataset.reviewParagraph, paragraph]))
   const anchors = new Set<string>()
-  let active: VisibleCitation | undefined
+  const citations: VisibleCitation[] = []
   for (const button of comments.querySelectorAll<HTMLElement>('[data-review-citation]')) {
     const anchor = button.dataset.reviewCitation
     const id = button.dataset.reviewCitationId
@@ -229,9 +229,9 @@ function visibleCitations(preview: HTMLElement, comments: HTMLElement, pane: DOM
     if (y === undefined) continue
     const source = origin.getBoundingClientRect()
     if (visibleMidpoint(source, pane) !== undefined) anchors.add(anchor)
-    if (button.hasAttribute('data-current-citation')) active = { id, ruleId, source, x: bounds.left, y }
+    citations.push({ id, ruleId, source, x: bounds.left, y, active: button.hasAttribute('data-current-citation') })
   }
-  return { anchors, active }
+  return { anchors, citations }
 }
 
 /**
@@ -248,15 +248,15 @@ function makeConnector(citation: VisibleCitation, pane: DOMRect, area: DOMRect):
   const endY = citation.y - area.top
   const bend = (endX - x) * 0.46
   const path = `M ${x} ${y} C ${x + bend} ${y}, ${endX - bend} ${endY}, ${endX} ${endY}`
-  return { id: citation.id, ruleId: citation.ruleId, path, x, y, endX, endY, outside }
+  return { id: citation.id, ruleId: citation.ruleId, active: citation.active, path, x, y, endX, endY, outside }
 }
 
 /**
- * 用途 更新原文引用标记，并为当前激活的依据绘制一条连线。
+ * 用途 更新段落标记，为右侧可见依据自动绘制连线，选中连线置于顶层。
  * 参数 无。
  * 返回值 无，窄屏或不存在有效出处时清空画布。
  */
-function drawCitation() {
+function drawCitations() {
   frame = 0
   const root = workspace.value
   const preview = root?.querySelector<HTMLElement>('[data-review-preview]')
@@ -264,13 +264,19 @@ function drawCitation() {
   if (!root || !preview || !comments) return
   const pane = preview.getBoundingClientRect()
   const right = comments.getBoundingClientRect()
-  const { anchors, active } = visibleCitations(preview, comments, pane, right)
+  const { anchors, citations } = visibleCitations(preview, comments, pane, right)
   if (linkedAnchors.value.size !== anchors.size || [...anchors].some(key => !linkedAnchors.value.has(key))) {
     linkedAnchors.value = anchors
   }
-  connector.value = active && pane.right <= right.left && active.source.right < active.x
-    ? makeConnector(active, pane, root.getBoundingClientRect())
-    : undefined
+  if (pane.right > right.left) {
+    connectors.value = []
+    return
+  }
+  const area = root.getBoundingClientRect()
+  connectors.value = citations
+    .filter(citation => citation.source.right < citation.x)
+    .sort((first, second) => Number(first.active) - Number(second.active))
+    .map(citation => makeConnector(citation, pane, area))
 }
 
 /**
@@ -621,7 +627,7 @@ onBeforeUnmount(() => {
           </ol>
         </div>
       </section>
-      <svg v-if="coloredConnector" class="review-connector" aria-hidden="true" focusable="false">
+      <svg v-if="connectors.length" class="review-connector" aria-hidden="true" focusable="false">
         <defs>
           <linearGradient v-for="(color, status) in connectorColors" :key="status"
             :id="connectorGradient + '-' + status" gradientUnits="userSpaceOnUse" x1="48%" x2="64%">
@@ -629,16 +635,15 @@ onBeforeUnmount(() => {
             <stop offset="100%" :stop-color="color.end" />
           </linearGradient>
         </defs>
-        <g :data-review-connection="coloredConnector.id"
-          :class="{ 'connector-outside': coloredConnector.outside }">
-          <path :d="coloredConnector.path" class="connector-track" />
-          <path :d="coloredConnector.path" class="connector-line"
-            :stroke="'url(#' + connectorGradient + '-' + coloredConnector.status + ')'" />
-          <path v-if="coloredConnector.outside" class="connector-direction" d="M -4 2 L 0 -2 L 4 2"
-            :stroke="coloredConnector.color.start"
-            :transform="`translate(${coloredConnector.x} ${coloredConnector.y}) scale(1 ${coloredConnector.outside === 'above' ? 1 : -1})`" />
-          <circle v-else :cx="coloredConnector.x" :cy="coloredConnector.y" r="4" :fill="coloredConnector.color.start" />
-          <circle :cx="coloredConnector.endX" :cy="coloredConnector.endY" r="4" :fill="coloredConnector.color.end" />
+        <g v-for="link in coloredConnectors" :key="link.id" :data-review-connection="link.id"
+          :class="{ 'connector-active': link.active, 'connector-outside': link.outside }">
+          <path :d="link.path" class="connector-track" />
+          <path :d="link.path" class="connector-line" :stroke="'url(#' + connectorGradient + '-' + link.status + ')'" />
+          <path v-if="link.outside" class="connector-direction" d="M -4 2 L 0 -2 L 4 2"
+            :stroke="link.color.start"
+            :transform="`translate(${link.x} ${link.y}) scale(1 ${link.outside === 'above' ? 1 : -1})`" />
+          <circle v-else :cx="link.x" :cy="link.y" :r="link.active ? 4 : 3" :fill="link.color.start" />
+          <circle :cx="link.endX" :cy="link.endY" :r="link.active ? 4 : 3" :fill="link.color.end" />
         </g>
       </svg>
     </div>
@@ -717,8 +722,10 @@ onBeforeUnmount(() => {
 .evidence-button:hover, .evidence-button[aria-pressed="true"] { background: #eaf2ff; border-color: #7fa9e8; }
 .review-connector { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 1; }
 .review-connector path { fill: none; stroke-linecap: round; }
-.connector-track { stroke: #f7fbff; stroke-width: 4; }
-.connector-line { stroke-width: 2; }
+.connector-track { stroke: #f7fbff; stroke-width: 3.5; }
+.connector-line { stroke-width: 1.75; }
+.connector-active .connector-track { stroke-width: 5; }
+.connector-active .connector-line { stroke-width: 3; }
 .connector-outside { opacity: .72; }
 .connector-outside .connector-line { stroke-dasharray: 4 4; }
 .connector-direction { stroke-width: 2; stroke-linejoin: round; }
