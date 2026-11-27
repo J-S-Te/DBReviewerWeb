@@ -2,6 +2,7 @@ package precheck
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ type assessmentStub struct {
 	profile string
 	fail    bool
 	count   int
+	observe func()
 }
 
 // Profile 返回隔离测试使用的模型配置版本。
@@ -32,10 +34,65 @@ func (stub *assessmentStub) Assess(_ context.Context, docs []filingaudit.Documen
 	unit filingaudit.Unit,
 ) ([]filingaudit.Result, error) {
 	stub.count++
+	if stub.observe != nil {
+		stub.observe()
+	}
 	if stub.fail {
 		return nil, errors.New("fixture network failure")
 	}
 	return filingaudit.Evaluate(docs, unit, time.Now()), nil
+}
+
+// TestPrecheckReportsRunningProgress 验证轮询可读到后端正在执行的真实阶段。
+// 参数 t 提供隔离 PostgreSQL 及可观测的材料读取和模型替身。
+// 返回值 无。
+func TestPrecheckReportsRunningProgress(t *testing.T) {
+	pool := isolatedPool(t)
+	const id = "00000000-0000-4000-8000-000000000021"
+	source := func(context.Context, string) (Snapshot, error) { return Snapshot{Revision: 1}, nil }
+	var service *Service
+	content := func(context.Context, string, []Material) ([]filingaudit.Document, filingaudit.Unit, error) {
+		assertProgressStage(t, service, id, "running", "materials")
+		return nil, filingaudit.Unit{}, nil
+	}
+	service = New(pool, source, content)
+	service.WithAssessor(&assessmentStub{
+		profile: "deepseek-high",
+		observe: func() { assertProgressStage(t, service, id, "running", "deepseek") },
+	})
+	if _, err := service.Start(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	assertProgressStage(t, service, id, "queued", "")
+	if err := service.runOne(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	assertProgressStage(t, service, id, "succeeded", "")
+}
+
+// assertProgressStage 通过轮询接口的数据格式核对队列和阶段。
+// 参数 t、service、id、status、stage 分别为测试、服务、备案和两个期望状态值。
+// 返回值 无。
+func assertProgressStage(t *testing.T, service *Service, id, status, stage string) {
+	t.Helper()
+	job, err := service.Get(t.Context(), id, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(job)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result struct {
+		Status string `json:"status"`
+		Stage  string `json:"progressStage"`
+	}
+	if err := json.Unmarshal(raw, &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Status != status || result.Stage != stage {
+		t.Fatalf("预期 %s/%s，实际 %s/%s", status, stage, result.Status, result.Stage)
+	}
 }
 
 // TestDeepSeekJobProfileAndRetry 核对优先 AI、网络失败自动回退和结果复用。
