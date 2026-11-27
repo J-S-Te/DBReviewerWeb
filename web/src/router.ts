@@ -1,5 +1,5 @@
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
-import { canVisit, refreshSession, session } from './lib/session'
+import { canVisit, deniedRoute, refreshSession, session } from './lib/session'
 import { caseLabels, type CaseKind } from './lib/domain'
 
 /**
@@ -149,15 +149,9 @@ export const router = createRouter({
       props: { resource: 'filings', audience: 'operator' }, meta: operatorFilingMeta },
     { path: '/operator/filing-applications', component: institutionList,
       props: { resource: 'filing-applications', audience: 'operator' }, meta: operatorFilingMeta },
-    { path: '/operator/implementations', component: institutionList,
-      props: { resource: 'implementations', audience: 'operator' }, meta: operatorFilingMeta },
     { path: '/operator/filings/new', component: institutionCaseForm,
       props: { kind: 'filings', operator: true }, meta: operatorFilingMeta },
     { path: '/operator/filing-applications/new', component: filingApplicationForm,
-      props: { operator: true }, meta: operatorFilingMeta },
-    { path: '/operator/implementations/new', component: implementationForm,
-      props: { operator: true }, meta: operatorFilingMeta },
-    { path: '/operator/implementations/:id/edit', component: implementationForm,
       props: { operator: true }, meta: operatorFilingMeta },
     { path: '/operator/feedback', component: () => import('./views/BusinessFeedback.vue'),
       props: { audience: 'operator' }, meta: { section: 'operator', title: '运营者审核意见' } },
@@ -184,7 +178,7 @@ export const router = createRouter({
     { path: '/institution/:resource(filings|filing-applications|implementations)/:id',
       component: () => import('./views/ScopedBusinessDetail.vue'), props: { audience: 'institution' },
       meta: { section: 'institution', title: '机构业务办理' } },
-    { path: '/operator/:resource(filings|filing-applications|implementations|remediations|hazards)/:id',
+    { path: '/operator/:resource(filings|filing-applications|remediations|hazards)/:id',
       component: () => import('./views/ScopedBusinessDetail.vue'), props: { audience: 'operator' },
       meta: { section: 'operator', title: '运营者业务办理' } },
     { path: '/:pathMatch(.*)*', component: () => import('./views/NotFound.vue'), meta: { title: '页面不存在' } },
@@ -206,7 +200,10 @@ router.beforeEach(async to => {
   }
   if (actor.mustChangePassword) return to.path === '/account/password' ? true : '/account/password'
   if (to.path === '/account/password') return true
-  if (!canVisit(actor, to.path)) return actor.home
+  if (!canVisit(actor, to.path)) {
+    if (!publicPage) deniedRoute.value = to.path
+    return actor.home
+  }
   if (actor.subjectName) {
     const key = actor.portal === 'institution' ? 'institution' : 'organization'
     const other = actor.portal === 'institution' ? 'organization' : 'institution'
@@ -219,6 +216,10 @@ router.beforeEach(async to => {
     }
   }
   return true
+})
+
+router.afterEach((to, _from, failure) => {
+  if (!failure && to.redirectedFrom?.path !== deniedRoute.value) deniedRoute.value = undefined
 })
 
 window.addEventListener('grade-business-session-expired', () => {

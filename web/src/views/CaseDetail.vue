@@ -2,7 +2,7 @@
 import { hasPermission } from '../lib/session'
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useRoute } from 'vue-router'
-import { ArrowLeft, Check, ChevronRight, History, Pencil, Send } from '@lucide/vue'
+import { ArrowLeft, Check, ChevronRight, FileSearch, History, Pencil, Send } from '@lucide/vue'
 import AsyncState from '../components/AsyncState.vue'
 import BusinessReceiptDialog from '../components/BusinessReceiptDialog.vue'
 import FilingWithdrawalPanel from '../components/FilingWithdrawalPanel.vue'
@@ -34,6 +34,12 @@ const canEditCase = computed(() => hasPermission('admin.grade.case.edit'))
 const canReviewCase = computed(() => hasPermission(
   props.kind === 'filings' ? 'admin.grade.filing.audit' : 'admin.grade.report.audit',
 ))
+const filingSections = [
+  { id: 'filing-overview', title: '基本信息' },
+  { id: 'filing-materials', title: '业务材料' },
+  { id: 'filing-precheck', title: '材料规则预审' },
+  { id: 'filing-history', title: '审核记录' },
+]
 const reportTab = ref<'overview' | 'extraction' | 'compliance' | 'comparison' | 'result' | 'history' | 'attachments'>('overview')
 const attachments = shallowRef<Attachment[]>([])
 const history = shallowRef<Review[]>([])
@@ -46,6 +52,7 @@ const historyError = ref('')
 const dialog = ref<HTMLDialogElement>()
 const command = ref<ReviewAction | 'submit'>('submit')
 const comment = ref('')
+const assignedFilingNumber = ref('')
 const changing = ref(false)
 const actionError = ref('')
 const actionNotice = ref('')
@@ -55,6 +62,8 @@ let attachmentRequest: AbortController | undefined
 let historyRequest: AbortController | undefined
 let reportRefresh: ReturnType<typeof setInterval> | undefined
 const decisionText = computed(() => record.value?.status === 'pending_final' ? '终审通过' : '初审通过')
+const assignsFilingNumber = computed(() => props.kind === 'filings' && command.value === 'approve'
+  && record.value?.status === 'pending_final' && !record.value.number)
 const returnedCase = computed(() => record.value?.status === 'returned')
 const submitText = computed(() => returnedCase.value ? '重新提交' : '提交审核')
 const returnReason = computed(() => returnedCase.value
@@ -149,6 +158,17 @@ function refresh() {
 }
 
 /**
+ * 用途 在备案详情窗口内滚动到指定分区，并将键盘焦点移入该分区。
+ * 参数 id 为分区的元素标识。
+ * 返回值 无。
+ */
+function jumpToFilingSection(id: string) {
+  const section = document.getElementById(id)
+  section?.scrollIntoView({ block: 'start' })
+  section?.focus({ preventScroll: true })
+}
+
+/**
  * 用途 打开业务提交与意见确认窗口。
  * 参数 value 为当前记录支持的流转动作。
  * 返回值 无。
@@ -157,6 +177,7 @@ function confirm(value: ReviewAction | 'submit') {
   if (changing.value || loading.value || !record.value?.allowedActions.includes(value)) return
   command.value = value
   comment.value = ''
+  assignedFilingNumber.value = ''
   actionError.value = ''
   stale.value = false
   dialog.value?.showModal()
@@ -184,6 +205,11 @@ async function act() {
   const selected = command.value
   if (!snapshot || changing.value || stale.value || !snapshot.allowedActions.includes(selected)) return
   const note = comment.value.trim()
+  const filingNumber = assignedFilingNumber.value.trim()
+  if (assignsFilingNumber.value && !filingNumber) {
+    actionError.value = '请填写正式备案编号。'
+    return
+  }
   if (selected === 'return_for_correction' && !note) {
     actionError.value = '请填写退回原因。'
     return
@@ -194,7 +220,8 @@ async function act() {
   try {
     const endpoint = selected === 'submit' ? '/submit' : '/review-actions'
     const body = selected === 'submit' ? { expectedVersion: snapshot.version }
-      : { decision: selected, expectedVersion: snapshot.version, ...(note ? { comment: note } : {}) }
+      : { decision: selected, expectedVersion: snapshot.version, ...(note ? { comment: note } : {}),
+        ...(assignsFilingNumber.value ? { filingNumber } : {}) }
     await api<CaseMutation>(pathAtStart + endpoint, { method: 'POST', body })
     void refreshWorkbench()
     if (path.value !== pathAtStart) return
@@ -204,7 +231,9 @@ async function act() {
   } catch (error) {
     if (path.value !== pathAtStart) return
     actionError.value = errorText(error)
-    if (error instanceof ApiError && error.status === 409) stale.value = true
+    if (error instanceof ApiError && error.status === 409 && error.code !== 'duplicate_number') {
+      stale.value = true
+    }
   } finally {
     changing.value = false
   }
@@ -263,7 +292,7 @@ onBeforeUnmount(() => {
               <span v-if="record.cancelledAt" class="level-tag">已注销</span>
               <StatusBadge v-else :status="record.status" :label="filingReviewLabel(record.status, record.initialReviewAudience)" />
             </div>
-            <p>{{ label.number }} <span class="code">{{ record.number }}</span></p>
+            <p>{{ label.number }} <span class="code">{{ record.number || "待分配" }}</span></p>
           </div>
           <div v-if="canEditCase || canReviewCase" class="page-actions">
             <template v-if="canEditCase">
@@ -291,6 +320,10 @@ onBeforeUnmount(() => {
             </button>
           </div>
         </header>
+        <nav v-if="kind === 'filings'" class="v2-tabs filing-section-nav" aria-label="备案详情分区">
+          <a v-for="section in filingSections" :key="section.id" class="v2-tab"
+            :href="'#' + section.id" @click.prevent="jumpToFilingSection(section.id)">{{ section.title }}</a>
+        </nav>
         <p v-if="actionNotice" class="form-message success-message detail-notice" role="status">{{ actionNotice }}</p>
         <FilingWithdrawalPanel v-if="hasPermission('admin.grade.case.edit') && kind === 'filings' && record.initialReviewAudience"
           :path="path" :version="record.version" :disabled="changing" @changed="refresh" />
@@ -321,10 +354,12 @@ onBeforeUnmount(() => {
         <div class="detail-grid">
           <div v-show="kind === 'filings' || reportTab !== 'history'" class="detail-main">
             <section v-show="kind === 'filings' || reportTab === 'overview'" class="panel detail-panel"
+              :id="kind === 'filings' ? 'filing-overview' : undefined"
+              :tabindex="kind === 'filings' ? -1 : undefined"
               aria-labelledby="overview-title">
               <header class="panel-heading panel-compact"><h2 id="overview-title">基本信息</h2></header>
               <dl class="facts">
-                <div><dt>{{ label.number }}</dt><dd class="code">{{ record.number }}</dd></div>
+                <div><dt>{{ label.number }}</dt><dd class="code">{{ record.number || "待分配" }}</dd></div>
                 <div><dt>所属单位</dt><dd>{{ record.directorySnapshot?.unit?.name || record.organizationName }}</dd></div>
                 <div><dt>测评机构</dt><dd>{{ record.directorySnapshot?.institution?.name || record.assessmentOrg }}</dd></div>
                 <template v-if="kind === 'filings'">
@@ -356,6 +391,8 @@ onBeforeUnmount(() => {
               </div>
             </section>
             <AttachmentPanel v-show="kind === 'filings' || reportTab === 'attachments'" :key="path"
+              :id="kind === 'filings' ? 'filing-materials' : undefined"
+              :tabindex="kind === 'filings' ? -1 : undefined"
               :path="path" :kind="kind" :attachments="attachments"
               :required="record.requiredMaterials"
               :editable="canEditCase && record.allowedActions.includes('edit')" :loading="attachmentsLoading" :error="attachmentError"
@@ -364,7 +401,21 @@ onBeforeUnmount(() => {
               :assessment="record.classificationAssessment" :declared="record.level" />
             <FilingPolicyMaterials v-if="kind === 'filings' && record.policyMaterials?.length"
               :rules="record.policyMaterials" :files="attachments" />
-            <PrecheckPanel v-if="hasPermission('admin.grade.case.edit') && kind === 'filings'" :path="path" :revision="revision" />
+            <template v-if="kind === 'filings'">
+              <PrecheckPanel v-if="canEditCase" id="filing-precheck" tabindex="-1"
+                :path="path" :revision="revision" />
+              <section v-else id="filing-precheck" tabindex="-1" class="panel detail-panel"
+                aria-labelledby="precheck-title">
+                <header class="panel-heading panel-compact">
+                  <div class="heading-icon">
+                    <FileSearch :size="20" aria-hidden="true" /><h2 id="precheck-title">材料规则预审</h2>
+                  </div>
+                </header>
+                <div class="precheck-body">
+                  <p class="hint-row">当前账号无权查看或发起材料规则预审。</p>
+                </div>
+              </section>
+            </template>
             <div v-if="canEditCase && reportTab === 'extraction'">
               <ReportExtractionPanel :key="path" :path="path" :attachments="attachments" />
             </div>
@@ -377,6 +428,8 @@ onBeforeUnmount(() => {
           </div>
 
           <section v-show="kind === 'filings' || reportTab === 'history'" class="panel detail-panel timeline-panel"
+            :id="kind === 'filings' ? 'filing-history' : undefined"
+            :tabindex="kind === 'filings' ? -1 : undefined"
             aria-labelledby="history-title">
             <header class="panel-heading panel-compact">
               <div class="heading-icon"><History :size="20" aria-hidden="true" /><h2 id="history-title">审核记录</h2></div>
@@ -410,6 +463,10 @@ onBeforeUnmount(() => {
           <textarea v-model="comment" rows="4" maxlength="1000" :required="command === 'return_for_correction'"
             :disabled="changing" placeholder="填写本次审核意见" />
         </label>
+        <label v-if="assignsFilingNumber" class="field">
+          <span>正式备案编号</span>
+          <input v-model="assignedFilingNumber" maxlength="80" required :disabled="changing">
+        </label>
         <p v-if="actionError" class="form-message error-message" role="alert">{{ actionError }}</p>
         <div class="form-actions">
           <button type="button" class="button neutral" :disabled="changing" @click="dialog?.close()">取消</button>
@@ -423,4 +480,5 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .return-reason { white-space: pre-wrap; overflow-wrap: anywhere; }
+.filing-section-nav { flex-wrap: wrap; }
 </style>

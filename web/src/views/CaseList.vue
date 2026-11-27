@@ -93,7 +93,8 @@ refreshBusinessOnFocus(() => { if (route.path === '/' + props.kind) void refresh
       </form>
 
       <AsyncState :loading="loading" :error="failure" :empty="!page.items.length"
-        empty-text="未找到符合条件的记录。" @retry="load">
+        :empty-text="kind === 'filings' ? '暂无符合条件的备案记录。' : '暂无符合条件的测评报告。'"
+        @retry="load">
         <div class="table-wrap v2-list-table">
           <table class="data-table">
             <thead>
@@ -113,7 +114,7 @@ refreshBusinessOnFocus(() => { if (route.path === '/' + props.kind) void refresh
                   <td v-show="visibleColumns.includes('systemName')">{{ item.systemName }}</td>
                   <td v-show="visibleColumns.includes('organizationName')">{{ item.organizationName }}</td>
                   <td v-show="visibleColumns.includes('assessmentOrg')">{{ item.assessmentOrg }}</td>
-                  <td v-show="visibleColumns.includes('number')" class="code">{{ item.number }}</td>
+                  <td v-show="visibleColumns.includes('number')" class="code">{{ item.number || "待分配" }}</td>
                   <td v-show="visibleColumns.includes('level')">
                     <span class="level-tag">{{ levels[item.level ?? ''] ?? '—' }}</span>
                   </td>
@@ -129,7 +130,7 @@ refreshBusinessOnFocus(() => { if (route.path === '/' + props.kind) void refresh
                 </td>
                 <td><RouterLink class="text-action"
                   :to="{ path: '/' + kind + '/' + encodeURIComponent(item.id), query: route.query }"
-                  :aria-label="'查看 ' + item.number">详情</RouterLink></td>
+                  :aria-label="'查看 ' + (item.number || item.systemName)">详情</RouterLink></td>
               </tr>
             </tbody>
           </table>
