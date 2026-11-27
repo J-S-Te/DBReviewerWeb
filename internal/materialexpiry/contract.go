@@ -182,6 +182,21 @@ func splitQuery(raw, audience string, filters ...string) (scope, url.Values, err
 	return scope{audience: audience, name: name}, values, nil
 }
 
+// parseReportFilter 读取可选的精确报告范围。
+// 参数 values 为已确认未重复的查询字段。
+// 返回值 指定的有效报告 UUID、空筛选或输入错误。
+func parseReportFilter(values url.Values) (string, error) {
+	if !values.Has("reportId") {
+		return "", nil
+	}
+	raw := values.Get("reportId")
+	var id pgtype.UUID
+	if id.Scan(raw) != nil || !strings.EqualFold(id.String(), raw) {
+		return "", errInvalid
+	}
+	return id.String(), nil
+}
+
 // pageCursor 解析台账前翻的正向序列标识。
 // 参数 values 为已拒绝多值的筛选字段。
 // 返回值 首屏标识、合法游标或输入错误。

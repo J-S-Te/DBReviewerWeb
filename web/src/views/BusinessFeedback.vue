@@ -194,7 +194,8 @@ onScopeDispose(() => {
                     {{ item.resource === 'material-issues' ? '材料异常' : item.resource === 'alerts' ? '预警处置'
                       : item.resource === 'reports' ? '测评报告' : item.resource === 'supervision-site'
                         ? '现场检查' : item.resource === 'supervisions' ? '监督检查'
-                          : item.resource === 'material-expiries' ? '材料有效期' : businessResources[item.resource]?.label }}
+                          : item.resource === 'material-expiries' ? '材料有效期' : item.resource === 'assessment-dues'
+                            ? '测评到期' : businessResources[item.resource]?.label }}
                     {{ item.reference }}
                   </small>
                 </td>
@@ -241,6 +242,10 @@ onScopeDispose(() => {
                   <RouterLink v-else-if="item.status && item.resource === 'material-expiries'"
                     class="text-action" :to="{ path: '/' + audience + '/material-expiries/' + item.resourceId, query: criteria }">
                     查看材料有效期
+                  </RouterLink>
+                  <RouterLink v-else-if="item.status && item.resource === 'assessment-dues'"
+                    class="text-action" :to="{ path: '/' + audience + '/assessment-dues/' + item.resourceId, query: criteria }">
+                    查看测评到期
                   </RouterLink>
                   <RouterLink v-else-if="item.status && acceptsResource(item.resource, audience)" class="text-action"
                     :to="{ path: scopedBusinessPath(audience, item.resource, item.resourceId), query: {

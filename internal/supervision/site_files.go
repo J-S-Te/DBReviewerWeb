@@ -90,8 +90,12 @@ func (s *Service) uploadSiteMaterial(r *http.Request, id, owner string) (attachm
 	if err != nil || version < 1 || version == math.MaxInt64 || !knownSiteKind(owner, kind) {
 		return attachmentMutation{}, errInput
 	}
-	if _, err := loadTask(r.Context(), s.db, id, owner, false); err != nil {
+	task, err := loadTask(r.Context(), s.db, id, owner, false)
+	if err != nil {
 		return attachmentMutation{}, err
+	}
+	if task.Historical {
+		return attachmentMutation{}, pgx.ErrNoRows
 	}
 	header := form.File["file"][0]
 	file, err := header.Open()
@@ -120,7 +124,7 @@ func (s *Service) persistSiteMaterial(ctx context.Context, id, owner string, ver
 		if err != nil {
 			return err
 		}
-		record, err := loadSite(ctx, tx, id)
+		record, err := loadSite(ctx, tx, id, false)
 		if err != nil {
 			return err
 		}
@@ -145,7 +149,8 @@ func saveSiteFile(ctx context.Context, tx pgx.Tx, id string, record siteRecord, 
 	var old cases.Attachment
 	var oldDigest string
 	err := tx.QueryRow(ctx, `SELECT `+materialColumns+`,a.digest FROM supervision_site_attachments a
-		WHERE a.task_id=$1 AND a.kind=$2 ORDER BY version DESC LIMIT 1`, id, file.Kind).
+		WHERE a.task_id=$1 AND a.kind=$2 AND a.version>$3 ORDER BY version DESC LIMIT 1`,
+		id, file.Kind, record.historyVersion).
 		Scan(append(materialTargets(&old), &oldDigest)...)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return attachmentMutation{}, err
@@ -174,11 +179,14 @@ const visibleSiteFile = `
 	 ))`
 
 // latestSiteAttachments 展示本端草稿与另一端正式登记的可下载材料。
-// 参数 ctx、db 控制查询，id 和 owner 是已核验任务及席位。
+// 参数 ctx、db 控制查询，id、owner、versions 为已核验任务、席位和历史范围。
 // 返回值 可见的最新材料或数据库错误。
-func latestSiteAttachments(ctx context.Context, db reader, id, owner string) ([]cases.Attachment, error) {
+func latestSiteAttachments(ctx context.Context, db reader, id, owner string,
+	versions inspectionVersionRange,
+) ([]cases.Attachment, error) {
 	rows, err := db.Query(ctx, `SELECT DISTINCT ON (a.kind) `+materialColumns+` FROM supervision_site_attachments a
-		WHERE a.task_id=$1 AND `+visibleSiteFile+` ORDER BY a.kind,a.version DESC`, id, owner)
+		WHERE a.task_id=$1 AND `+visibleSiteFile+` AND a.version>$3 AND ($4::bigint=0 OR a.version<=$4)
+		ORDER BY a.kind,a.version DESC`, id, owner, versions.after, versions.through)
 	if err != nil {
 		return nil, err
 	}
@@ -198,7 +206,11 @@ func (s *Service) siteDownloadHTTP(w http.ResponseWriter, r *http.Request, id, o
 	var key string
 	err := s.db.QueryRow(r.Context(), `SELECT `+materialColumns+`,a.file_key FROM supervision_site_attachments a
 		JOIN supervision_tasks t ON t.id=a.task_id
-		WHERE t.id=$1 AND `+matchingScope+` AND a.id=$3 AND `+visibleSiteFile, id, owner, attachment).
+		JOIN supervision_site_inspections s ON s.task_id=t.id
+		WHERE t.id=$1 AND `+readableScope+` AND a.id=$3 AND `+visibleSiteFile+`
+		AND CASE WHEN `+originalTaskOwner+` THEN a.version<=s.merge_history_version
+		         WHEN $2<>'' THEN a.version>COALESCE(s.merge_history_version,0) ELSE true END`,
+		id, owner, attachment).
 		Scan(append(materialTargets(&item), &key)...)
 	if err == nil {
 		err = s.files.ServeBusinessAttachment(w, r, item, key)

@@ -1,12 +1,17 @@
 package implementations
 
 import (
+	"archive/zip"
+	"bytes"
 	"fmt"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"grade-business/internal/cases"
 )
 
 type checkedImplementation struct {
@@ -59,6 +64,141 @@ func TestImplementationMaterialPrecheck(t *testing.T) {
 	decodeResponse[mutation](t, callImplementation(mux, "PATCH", path+"/"+record.ID,
 		patchInput{input: form, ExpectedVersion: record.Version}), 200)
 	assertImplementationPrecheckError(t, mux, target, nil, 409, "stale_version")
+}
+
+const implementationPrecheckPDF = "%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n"
+
+// TestImplementationPrecheckAcceptsValidatedFilingPackage 验证正式上传的备案包可作为两类必传材料的证据。
+// 参数 t 为隔离 PostgreSQL 测试上下文。
+// 返回值 无。
+func TestImplementationPrecheckAcceptsValidatedFilingPackage(t *testing.T) {
+	pool := isolatedImplementationPool(t)
+	mux := implementationPrecheckMaterialMux(t, pool)
+	filing := implementationTestFiling(t, pool, "PRECHECK-PACKAGE", draft)
+	filingPath := "/api/v1/institution/filings/" + filing + "/attachments"
+	archive := uploadImplementationPrecheckMaterial(t, mux, filingPath+firstImplementationScope(),
+		"filing_package", "备案材料包.zip", implementationFilingPackage(t))
+	form := uploadImplementationPrecheckMaterial(t, mux, filingPath+firstImplementationScope(),
+		"filing_form", "独立备案表.pdf", []byte(implementationPrecheckPDF))
+	setOperatorFilingField(t, pool, `UPDATE business_cases SET status='approved' WHERE id=$1`, filing)
+	record := createInstitutionImplementation(t, mux, testInput(filing, routine))
+	target := institutionalPath + "/" + record.ID + "/precheck" + firstImplementationScope() + "&expectedVersion=1"
+	result := decodeResponse[checkedImplementation](t, callImplementationPrecheck(mux, target, nil), 200)
+	assertImplementationFinding(t, result, "filing_form", "pass", form.ID)
+	assertImplementationFinding(t, result, "classification_report", "pass", archive.ID)
+	response := callImplementationPrecheck(mux, filingPath+"/"+archive.ID+firstImplementationScope(), nil)
+	if response.Code != http.StatusOK || response.Body.Len() != int(archive.Size) {
+		t.Fatalf("引用备案包无法下载：%d", response.Code)
+	}
+}
+
+// TestImplementationPrecheckRespectsAttachmentHistoryScope 验证归并历史材料证据遵循原件下载归属。
+// 参数 t 为隔离 PostgreSQL 测试上下文。
+// 返回值 无。
+func TestImplementationPrecheckRespectsAttachmentHistoryScope(t *testing.T) {
+	pool := isolatedImplementationPool(t)
+	mux := implementationPrecheckMaterialMux(t, pool)
+	filing := implementationTestFiling(t, pool, "PRECHECK-MERGED-MATERIAL", draft)
+	filingPath := "/api/v1/filings/" + filing + "/attachments"
+	sourceReport, sourceForm, currentForm := implementationPrecheckSourceMaterials(t, mux, filingPath)
+	setOperatorFilingField(t, pool, `UPDATE business_cases SET status='approved' WHERE id=$1`, filing)
+	if _, err := pool.Exec(t.Context(), `UPDATE case_attachments SET merge_history_scope='原单位'
+		WHERE id IN ($1,$2)`, sourceReport, sourceForm); err != nil {
+		t.Fatal(err)
+	}
+	form := testInput(filing, change)
+	form.AssessmentOrg = replacementInstitution
+	record := createOperatorImplementation(t, mux, form)
+	scope := operatorImplementationScope(operatorTestOrganization)
+	target := operatorPath + "/" + record.ID + "/precheck" + scope + "&expectedVersion=1"
+	result := decodeResponse[checkedImplementation](t, callImplementationPrecheck(mux, target, nil), 200)
+	assertImplementationFinding(t, result, "classification_report", "warning", "")
+	operatorMaterial := "/api/v1/operator/filings/" + filing + "/attachments/" + sourceReport
+	if response := callImplementationPrecheck(mux, operatorMaterial+scope, nil); response.Code != http.StatusNotFound {
+		t.Fatalf("归并目标单位访问历史原件的返回状态 = %d", response.Code)
+	}
+	if response := callImplementationPrecheck(mux, operatorMaterial+operatorImplementationScope("原单位"), nil); response.Code != http.StatusOK {
+		t.Fatalf("归并来源单位访问历史原件的返回状态 = %d", response.Code)
+	}
+	assertImplementationFinding(t, result, "filing_form", "pass", currentForm)
+}
+
+// implementationPrecheckSourceMaterials 上传当前归属和来源历史的合成原件。
+// 参数 t、mux 为测试上下文和真实路由，filingPath 为备案材料地址。
+// 返回值 按历史定级报告、历史备案表、当前备案表排序的附件标识。
+func implementationPrecheckSourceMaterials(t *testing.T, mux *http.ServeMux, filingPath string) (string, string, string) {
+	t.Helper()
+	pdf := []byte(implementationPrecheckPDF)
+	current := uploadImplementationPrecheckMaterial(t, mux, filingPath, "filing_form", "当前备案表.pdf", pdf)
+	sourceForm := uploadImplementationPrecheckMaterial(t, mux, filingPath, "filing_form", "原单位备案表.pdf", pdf)
+	sourceReport := uploadImplementationPrecheckMaterial(t, mux, filingPath, "classification_report", "原单位定级报告.pdf", pdf)
+	return sourceReport.ID, sourceForm.ID, current.ID
+}
+
+// implementationPrecheckMaterialMux 注册实施预检和正式附件的隔离测试路由。
+// 参数 t 为测试生命周期，pool 为隔离的数据库连接池。
+// 返回值 共用同一测试库的实施报备、备案上传和下载路由。
+func implementationPrecheckMaterialMux(t *testing.T, pool *pgxpool.Pool) *http.ServeMux {
+	t.Helper()
+	mux := operatorImplementationTestMux(pool)
+	filings, err := cases.New(pool, t.TempDir(), "测试办理人")
+	if err != nil {
+		t.Fatal(err)
+	}
+	filings.Register(mux)
+	filings.RegisterOperatorFilingRoutes(mux)
+	return mux
+}
+
+// implementationFilingPackage 构造可由实际上传路由校验的最小备案 ZIP。
+// 参数 t 为测试上下文。
+// 返回值 包含备案表与定级报告的 ZIP 内容。
+func implementationFilingPackage(t *testing.T) []byte {
+	t.Helper()
+	var content bytes.Buffer
+	archive := zip.NewWriter(&content)
+	for _, name := range []string{"备案表.pdf", "定级报告.pdf"} {
+		file, err := archive.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := file.Write([]byte(implementationPrecheckPDF)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := archive.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return content.Bytes()
+}
+
+// uploadImplementationPrecheckMaterial 通过正式备案材料接口上传证据。
+// 参数 t、mux 为测试上下文和路由，target、kind、name、payload 指定上传对象及内容。
+// 返回值 接口确认登记后的备案附件。
+func uploadImplementationPrecheckMaterial(t *testing.T, mux *http.ServeMux, target, kind, name string,
+	payload []byte,
+) cases.Attachment {
+	t.Helper()
+	var content bytes.Buffer
+	form := multipart.NewWriter(&content)
+	if err := form.WriteField("kind", kind); err != nil {
+		t.Fatal(err)
+	}
+	part, err := form.CreateFormFile("file", name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := part.Write(payload); err != nil {
+		t.Fatal(err)
+	}
+	if err := form.Close(); err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, target, &content)
+	request.Header.Set("Content-Type", form.FormDataContentType())
+	response := httptest.NewRecorder()
+	mux.ServeHTTP(response, request)
+	return decodeResponse[cases.Attachment](t, response, http.StatusCreated)
 }
 
 // TestImplementationPrecheckScopes 验证预检只向发起方和监管开放，并校验备案材料的独立归属。
@@ -147,6 +287,7 @@ func TestImplementationPrecheckQuota(t *testing.T) {
 	form := testInput(filing, change)
 	first := decodeResponse[mutation](t, callImplementation(mux, "POST", path, form), 201)
 	second := decodeResponse[mutation](t, callImplementation(mux, "POST", path, form), 201)
+	third := decodeResponse[mutation](t, callImplementation(mux, "POST", path, form), 201)
 	inspection := decodeResponse[mutation](t, callImplementation(mux, "POST", path, form), 201)
 	first = performAction(t, mux, first, "submit", "")
 	target := path + "/" + inspection.ID + "/precheck?expectedVersion=1"
@@ -154,6 +295,7 @@ func TestImplementationPrecheckQuota(t *testing.T) {
 	assertImplementationFinding(t, result, "change_quota", "pass", "")
 	assertQuota(t, mux, filing, 1)
 	performAction(t, mux, second, "submit", "")
+	performAction(t, mux, third, "submit", "")
 	result = decodeResponse[checkedImplementation](t, callImplementationPrecheck(mux, target, nil), 200)
 	assertImplementationFinding(t, result, "change_quota", "warning", "")
 	first = performAction(t, mux, first, "accept", "")
@@ -161,7 +303,7 @@ func TestImplementationPrecheckQuota(t *testing.T) {
 	target = fmt.Sprintf("%s/%s/precheck?expectedVersion=%d", path, first.ID, first.Version)
 	result = decodeResponse[checkedImplementation](t, callImplementationPrecheck(mux, target, nil), 200)
 	assertImplementationFinding(t, result, "change_quota", "pass", "")
-	assertQuota(t, mux, filing, 2)
+	assertQuota(t, mux, filing, 3)
 }
 
 // addImplementationPrecheckMaterial 在隔离库保存真实附件元数据及相应材料版本。

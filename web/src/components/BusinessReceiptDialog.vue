@@ -5,7 +5,7 @@ import { api, errorText, isAbort } from '../lib/api'
 import { formatTime } from '../lib/domain'
 import { businessStatus, type BusinessResource } from '../lib/scopedBusiness'
 
-const props = defineProps<{ resource: BusinessResource; recordId: string }>()
+const props = defineProps<{ resource: BusinessResource | 'assessment-dues'; recordId: string }>()
 const dialog = ref<HTMLDialogElement>()
 interface Receipt {
   id: string

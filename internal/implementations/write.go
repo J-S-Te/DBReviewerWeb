@@ -53,7 +53,7 @@ func (s *Service) createReport(ctx context.Context, institution string, item inp
 	return finish(ctx, tx, result, storedRecord{}, command{Action: "create"}, operator, s.now())
 }
 
-// editReport 校验版本及补正边界，再更新草稿或补正材料。
+// editReport 校验版本、经办权限及时间边界，再更新报备。
 // 参数 ctx 控制写入，id 为记录标识，institution 为可选机构范围，patch 为新字段和已见版本。
 // 返回值 新版本及数据库或领域错误。
 func (s *Service) editReport(ctx context.Context, id, institution string, patch patchInput) (mutation, error) {
@@ -70,9 +70,19 @@ func (s *Service) editReport(ctx context.Context, id, institution string, patch 
 		return mutation{}, errStale
 	}
 	operator := s.reportOperator(ctx, institution)
+	now := s.now()
+	if record.Status == submitted {
+		return editSubmittedPlan(ctx, tx, record, institution, operator, patch.input, now)
+	}
 	reassigning := patch.AssessmentOrg != "" && patch.AssessmentOrg != record.AssessmentOrg
 	if institution != "" && (!canInstitutionEdit(record, operator) || reassigning) {
 		return mutation{}, errConflict
+	}
+	if operatorOrganization(ctx) != "" && !canOperatorEdit(record, operator) {
+		return mutation{}, errConflict
+	}
+	if record.Status == returned && planStarted(record, now) {
+		return mutation{}, errPlanClosed
 	}
 	filing, err := editableFiling(ctx, tx, record, institution, operator, &patch.input)
 	if err != nil {
@@ -93,7 +103,47 @@ func (s *Service) editReport(ctx context.Context, id, institution string, patch 
 			return mutation{}, err
 		}
 	}
-	return finish(ctx, tx, result, record, command{Action: "edit"}, operator, s.now())
+	return finish(ctx, tx, result, record, command{Action: "edit"}, operator, now)
+}
+
+// editSubmittedPlan 更新从未受理的报备计划，并保留提交及快照信息。
+// 参数 ctx、tx 控制持锁事务，record 为报备，institution、operator 为经办范围，item 和 now 为拟改内容及时间。
+// 返回值 已更新记录的版本，或规则与持久化错误。
+func editSubmittedPlan(ctx context.Context, tx pgx.Tx, record storedRecord,
+	institution, operator string, item input, now time.Time,
+) (mutation, error) {
+	if !canAmendSubmittedPlan(record, operator) {
+		return mutation{}, errConflict
+	}
+	if planStarted(record, now) {
+		return mutation{}, errPlanClosed
+	}
+	if !matchesSubmittedIdentity(record, item) {
+		return mutation{}, errConflict
+	}
+	if _, err := lockActiveFiling(ctx, tx, record.FilingID, institution); err != nil {
+		return mutation{}, err
+	}
+	var result mutation
+	err := tx.QueryRow(ctx, `UPDATE implementation_reports SET planned_start=$2::text::date,
+	  planned_end=$3::text::date,plan=$4,version=version+1
+	  WHERE id=$1 RETURNING id::text,status,version`, record.ID, item.PlannedStart, item.PlannedEnd, item.Plan).
+		Scan(&result.ID, &result.Status, &result.Version)
+	if err != nil {
+		return mutation{}, err
+	}
+	return finish(ctx, tx, result, record, command{Action: "edit"}, operator, now)
+}
+
+// matchesSubmittedIdentity 防止修订既有计划时变更报备归属、人员或类型。
+// 参数 record 为已提交的报备，item 为经基础校验的表单。
+// 返回值 已提交的关键字段保持原值或省略时为真。
+func matchesSubmittedIdentity(record storedRecord, item input) bool {
+	return record.FilingID == item.FilingID && record.Type == item.Type &&
+		(item.AssessmentOrg == "" || record.AssessmentOrg == item.AssessmentOrg) &&
+		(item.Reporter == "" || record.Reporter == item.Reporter) &&
+		(item.Contact == "" || record.Contact == item.Contact) &&
+		(item.ReporterID == nil || *item.ReporterID == reporterIdentifier(record))
 }
 
 // editableFiling 判断当前状态能否编辑关联并取得相应备案资料。
@@ -192,21 +242,18 @@ func (s *Service) reportOperator(ctx context.Context, institution string) string
 	return s.operator
 }
 
-// prepareAction 在提交或撤销前锁定需要重新校验的备案。
+// prepareAction 串行处理同一备案的撤销和提交，并在提交前校验冷却及额度。
 // 参数 ctx 控制查询，tx 持有报备锁，record 为待操作记录，institution、action、now 描述经办范围与动作。
 // 返回值 归属、备案状态、目标机构或额度错误。
 func prepareAction(ctx context.Context, tx pgx.Tx, record *storedRecord, institution, action string, now time.Time) error {
-	if action == "submit" && record.Status == draft {
-		return firstSubmission(ctx, tx, record, institution, now)
-	}
-	if operatorOrganization(ctx) == "" {
-		return nil
-	}
-	filing, err := lockScopedFiling(ctx, tx, record.FilingID, "", action == "submit")
-	if err != nil || action != "submit" {
+	switch action {
+	case "submit":
+		return prepareSubmission(ctx, tx, record, institution, now)
+	case "withdraw":
+		_, err := lockScopedFiling(ctx, tx, record.FilingID, "", false)
 		return err
 	}
-	return validateOperatorChange(record.Type, record.AssessmentOrg, filing)
+	return nil
 }
 
 // checkInstitutionAction 限定机构端可用的提交和撤销命令。
@@ -226,20 +273,32 @@ func checkInstitutionAction(record storedRecord, operator, action string) error 
 	return nil
 }
 
-// firstSubmission 在备案行锁下检查生效条件和年度变更余额。
+// prepareSubmission 在备案行锁下核对每次提交冷却，并在首次提交时占用额度。
 // 参数 ctx 控制查询，tx 为当前事务，record 为待提交记录，institution 为机构范围，now 为提交时刻。
-// 返回值 备案失效、年度额度用尽或查询错误。
-func firstSubmission(ctx context.Context, tx pgx.Tx, record *storedRecord, institution string, now time.Time) error {
-	filing, err := lockActiveFiling(ctx, tx, record.FilingID, institution)
+// 返回值 备案失效、冷却未结束、年度额度用尽或查询错误。
+func prepareSubmission(ctx context.Context, tx pgx.Tx, record *storedRecord, institution string, now time.Time) error {
+	first := record.Status == draft
+	operator := operatorOrganization(ctx) != ""
+	if !first {
+		institution = ""
+	}
+	filing, err := lockScopedFiling(ctx, tx, record.FilingID, institution, first || operator)
 	if err != nil {
 		return err
 	}
-	if operatorOrganization(ctx) != "" {
+	available, err := readResubmitAvailableAt(ctx, tx, record.FilingID, now)
+	if err != nil {
+		return err
+	}
+	if available != nil {
+		return errCooldown
+	}
+	if operator {
 		if err := validateOperatorChange(record.Type, record.AssessmentOrg, filing); err != nil {
 			return err
 		}
 	}
-	if record.Type != change {
+	if !first || record.Type != change {
 		return nil
 	}
 	year := quotaYear(now)

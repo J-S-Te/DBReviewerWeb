@@ -398,7 +398,7 @@ def implementation_action(path, action, expected, status=200, comment=None):
 
 
 def verify_implementation(filing_id):
-    """验证实施报备年度额度、撤销、初审终审和监管复核。
+    """验证实施报备额度、撤销冷却、两级审核、监管复核和归档。
     参数 filing_id 为已通过且有效的真实备案。
     返回值 无。
     """
@@ -408,13 +408,16 @@ def verify_implementation(filing_id):
     first = base + "/" + request("POST", base, payload, 201)["id"]
     second = base + "/" + request("POST", base, payload, 201)["id"]
     third = base + "/" + request("POST", base, payload, 201)["id"]
+    fourth = base + "/" + request("POST", base, payload, 201)["id"]
     implementation_action(first, "submit", "submitted")
     implementation_action(second, "submit", "submitted")
-    quota = request("GET", base + "/quota?filingId=" + filing_id)
-    assert quota["used"] == quota["limit"] == 2
-    implementation_action(third, "submit", "draft", 409)
-    implementation_action(first, "withdraw", "withdrawn")
     implementation_action(third, "submit", "submitted")
+    quota_path = base + "/quota?filingId=" + filing_id
+    quota = request("GET", quota_path)
+    assert quota["used"] == quota["limit"] == 3
+    refused = implementation_action(fourth, "submit", "draft", 409)
+    assert refused["code"] == "change_quota", refused
+
     implementation_action(third, "accept", "pending_initial")
     assert "withdraw" not in request("GET", third)["allowedActions"]
     implementation_action(third, "return_for_correction", "returned", comment="请补正实施计划")
@@ -439,7 +442,21 @@ def verify_implementation(filing_id):
     assert request("GET", third + "/history")["items"][0]["action"] == "archive"
     assert archived["id"] in {item["id"] for item in request("GET", base + "?archive=archived")["items"]}
     assert archived["id"] not in {item["id"] for item in request("GET", base + "?archive=unarchived")["items"]}
-    print("PASS: 实施变更额度、撤销恢复、初审终审、监管复核、归档及留痕")
+
+    implementation_action(first, "withdraw", "withdrawn")
+    withdrawn = request("GET", first + "/history")["items"][0]
+    assert withdrawn["action"] == "withdraw", withdrawn
+    quota = request("GET", quota_path)
+    assert quota["used"] == 2 and quota["limit"] == 3, quota
+    available_at = datetime.fromisoformat(quota["resubmitAvailableAt"])
+    assert available_at - datetime.fromisoformat(withdrawn["occurredAt"]) == timedelta(days=15), quota
+    current = request("GET", fourth)
+    assert current["resubmitAvailableAt"] == quota["resubmitAvailableAt"], current
+    assert "submit" not in current["allowedActions"], current
+    refused = implementation_action(fourth, "submit", "draft", 409)
+    assert refused["code"] == "resubmission_cooldown", refused
+    assert request("GET", fourth)["status"] == "draft"
+    print("PASS: 实施变更额度、撤销冷却、初审终审、监管复核、归档及留痕")
 
 
 def verify_remediation(report_id, alternate_report):

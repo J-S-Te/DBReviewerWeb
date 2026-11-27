@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"grade-business/internal/access"
+	"grade-business/internal/filingpolicy"
 )
 
 const recordColumns = `
@@ -197,7 +198,7 @@ func (s *Service) detailInScope(ctx context.Context, kind, id, institution strin
 		       SELECT 1 FROM case_review_events e WHERE e.case_id=c.id
 		         AND COALESCE(e.merge_history_scope,c.organization_name)=$4 AND `+filingReceiptEvent+`
 		   ) END,c.directory_person_id::text,c.directory_snapshot,
-		   (c.operator_origin AND EXISTS(SELECT 1 FROM filing_withdrawal_requests w
+		   c.classification_assessment,(c.operator_origin AND EXISTS(SELECT 1 FROM filing_withdrawal_requests w
 		      WHERE w.resource='filings' AND w.resource_id=c.id AND w.status='pending'))`+recordJoin+`
 		 WHERE c.kind=$1 AND c.id=$2 AND c.discarded_at IS NULL
 		   AND ($3='' OR c.assessment_org=$3)
@@ -205,9 +206,12 @@ func (s *Service) detailInScope(ctx context.Context, kind, id, institution strin
 		kind, id, institution, operatorFilingScope(ctx), access.Districts(ctx))
 	err := row.Scan(append(scanFields(&item.recordRow),
 		&item.FilingID, &item.Version, &profile, &item.operatorOrigin, &filingSubmittedAt, &item.ReceiptAvailable,
-		&item.AssessmentPersonID, &item.DirectorySnapshot, &item.withdrawalPending)...)
+		&item.AssessmentPersonID, &item.DirectorySnapshot, &item.Classification, &item.withdrawalPending)...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return recordDetail{}, ErrNotFound
+	}
+	if err != nil {
+		return recordDetail{}, err
 	}
 	item.AllowedActions = allowedActions(item.Status)
 	actor, authenticated := access.Current(ctx)
@@ -221,7 +225,14 @@ func (s *Service) detailInScope(ctx context.Context, kind, id, institution strin
 	if filingSubmittedAt != nil {
 		item.SubmittedAt = filingSubmittedAt
 	}
-	return item, err
+	if kind == filing {
+		policy, policyErr := filingpolicy.Load(ctx, s.db, false)
+		if policyErr != nil {
+			return recordDetail{}, policyErr
+		}
+		item.PolicyMaterials = policy.For(filingpolicy.Initial)
+	}
+	return item, nil
 }
 
 // ensureRecord 确认 URL 上的业务类型和标识共同对应一条真实记录。

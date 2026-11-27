@@ -70,10 +70,10 @@ func TestComplexUnitMergePreviewAndRevalidation(t *testing.T) {
 	}
 }
 
-// TestComplexUnitMergeReportsIssuedSupervisionBlock 验证正式下发任务逐笔提示，并使已取得令牌在下发后失效。
+// TestComplexUnitMergeRevalidatesIssuedSupervision 验证任务下发后要求重新预览，后续按已送达范围接续。
 // 参数 t 为隔离 PostgreSQL 测试上下文。
 // 返回值 无。
-func TestComplexUnitMergeReportsIssuedSupervisionBlock(t *testing.T) {
+func TestComplexUnitMergeRevalidatesIssuedSupervision(t *testing.T) {
 	pool := directoryTestPool(t)
 	mux := http.NewServeMux()
 	Register(mux, pool)
@@ -101,14 +101,14 @@ func TestComplexUnitMergeReportsIssuedSupervisionBlock(t *testing.T) {
 	testRequest(t, mux, "POST", mergePath, body, 409)
 	delete(body, "token")
 	preview = testJSON[mergePlan](t, testRequest(t, mux, "POST", mergePath+"/preview", body, 200))
-	if preview.Token != "" || len(preview.Impacts) != 1 || len(preview.Blockers) != 1 ||
-		preview.Impacts[0].ID != task || preview.Impacts[0].Disposition != "blocked" ||
-		preview.Blockers[0].Code != "supervision_open" {
-		t.Fatalf("已下发事项未单独显示办理条件：%+v", preview)
+	if preview.Token == "" || len(preview.Impacts) != 1 || len(preview.Blockers) != 0 ||
+		preview.Impacts[0].ID != task || preview.Impacts[0].Disposition != "transfer" ||
+		preview.Impacts[0].Status != "open" {
+		t.Fatalf("已下发事项未重新显示接续与原收件条件：%+v", preview)
 	}
 	var current string
 	if err := pool.QueryRow(t.Context(), `SELECT organization_name FROM business_cases WHERE id=$1`, filing).
 		Scan(&current); err != nil || current != source.Name {
-		t.Fatalf("带阻塞事项的归属被改写：%q / %v", current, err)
+		t.Fatalf("陈旧预览改写了备案归属：%q / %v", current, err)
 	}
 }

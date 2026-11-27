@@ -134,7 +134,7 @@ func (e inboxEndpoint) deliveries(w http.ResponseWriter, r *http.Request) {
 func knownResource(value string) bool {
 	switch value {
 	case "filings", "filing-applications", "reports", "implementations", "remediations", "hazards", "alerts",
-		"material-issues", "supervisions", "material-expiries", "supervision-site":
+		"material-issues", "supervisions", "material-expiries", "supervision-site", "assessment-dues":
 		return true
 	default:
 		return false

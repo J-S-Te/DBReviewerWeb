@@ -117,20 +117,50 @@ func countChanges(ctx context.Context, reader rowReader, filingID string, year i
 	return count, err
 }
 
-// readQuota 获取有效备案在本年度的变更额度。
+const latestWithdrawalSQL = `SELECT max(e.occurred_at)
+  FROM implementation_reports r JOIN implementation_events e ON e.report_id=r.id
+  WHERE r.filing_id=$1 AND r.status='withdrawn' AND e.action='withdraw'`
+
+// readResubmitAvailableAt 读取同一备案最近有效撤销对应的冷却截止时刻。
+// 参数 ctx、reader 为查询范围，filingID 为备案，now 为当前业务时间。
+// 返回值 尚在冷却时的截止时刻，否则为空，也可能返回数据库错误。
+func readResubmitAvailableAt(ctx context.Context, reader rowReader, filingID string, now time.Time) (*time.Time, error) {
+	var withdrawnAt *time.Time
+	err := reader.QueryRow(ctx, latestWithdrawalSQL, filingID).Scan(&withdrawnAt)
+	return resubmitAvailableAt(withdrawnAt, now), err
+}
+
+// resubmitAvailableAt 按撤销时刻计算仍在生效的 15 天冷却。
+// 参数 withdrawnAt 为最近一次撤销留痕时间，now 为当前业务时间。
+// 返回值 尚不能重新提交时的上海时间，或空值。
+func resubmitAvailableAt(withdrawnAt *time.Time, now time.Time) *time.Time {
+	if withdrawnAt == nil {
+		return nil
+	}
+	available := withdrawnAt.In(shanghai).AddDate(0, 0, 15)
+	if now.Before(available) {
+		return &available
+	}
+	return nil
+}
+
+// readQuota 获取有效备案在本年度的变更额度及当前冷却截止时刻。
 // 参数 ctx 控制查询，filingID 为备案标识，institution 为可选机构归属。
 // 返回值 年度额度或不可关联错误。
 func (s *Service) readQuota(ctx context.Context, filingID, institution string) (quota, error) {
-	result := quota{Year: quotaYear(s.now()), Limit: quotaLimit}
+	now := s.now()
+	result := quota{Year: quotaYear(now), Limit: quotaLimit}
+	var withdrawnAt *time.Time
 	err := s.pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM implementation_reports
-	 WHERE filing_id=$1 AND quota_year=$2 AND status<>'withdrawn')
+	 WHERE filing_id=$1 AND quota_year=$2 AND status<>'withdrawn'), (`+latestWithdrawalSQL+`)
 	 FROM business_cases WHERE id=$1 AND kind='filing' AND status='approved' AND cancelled_at IS NULL
 	 AND ($3::text='' OR assessment_org COLLATE "C" = $3)
 	 AND ($4::text='' OR organization_name COLLATE "C" = $4)`,
-		filingID, result.Year, institution, operatorOrganization(ctx)).Scan(&result.Used)
+		filingID, result.Year, institution, operatorOrganization(ctx)).Scan(&result.Used, &withdrawnAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return quota{}, errFiling
 	}
+	result.ResubmitAt = resubmitAvailableAt(withdrawnAt, now)
 	return result, err
 }
 

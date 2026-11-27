@@ -3,8 +3,10 @@ import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { ArrowLeft, Search } from '@lucide/vue'
 import { useRoute, useRouter } from 'vue-router'
 import AsyncState from '../components/AsyncState.vue'
+import ClassificationAssessmentPanel from '../components/ClassificationAssessment.vue'
 import DirectoryPicker from '../components/DirectoryPicker.vue'
 import { api, ApiError, errorText, isAbort, params } from '../lib/api'
+import type { ClassificationAssessment, ClassificationInput } from '../lib/classification'
 import { caseLabels, levels, risks, type CaseDetail, type CaseKind, type CaseMutation, type CaseSummary, type Page } from '../lib/domain'
 import { queryValue } from '../lib/paging'
 import { useDirectoryInstitution } from '../lib/useDirectoryInstitution'
@@ -28,6 +30,8 @@ const blank = {
 }
 const fields = reactive({ ...blank })
 const version = ref<number>()
+const classificationInitial = ref<ClassificationAssessment>()
+const classificationInput = ref<ClassificationInput>()
 const loading = ref(false)
 const saving = ref(false)
 const loadError = ref('')
@@ -61,6 +65,8 @@ async function load() {
   formError.value = ''
   stale.value = false
   version.value = undefined
+  classificationInitial.value = undefined
+  classificationInput.value = undefined
   Object.assign(fields, blank)
   institutionPicker.value = false
   unitPicker.value = false
@@ -99,6 +105,14 @@ function populate(result: CaseDetail) {
     return
   }
   version.value = result.version
+  classificationInitial.value = result.classificationAssessment
+  classificationInput.value = result.classificationAssessment && {
+    information: result.classificationAssessment.information,
+    service: result.classificationAssessment.service,
+    basis: result.classificationAssessment.basis,
+    competentAuthority: result.classificationAssessment.competentAuthority,
+    filingAuthority: result.classificationAssessment.filingAuthority,
+  }
   fields.number = result.number
   fields.systemName = result.systemName
   fields.organizationName = result.organizationName
@@ -173,6 +187,7 @@ async function save() {
     ...(!props.institutional ? { assessmentOrg: fields.assessmentOrg.trim() } : {}),
     ...(kind === 'filings'
       ? { systemName: fields.systemName.trim(), level: fields.level,
+        ...(classificationInput.value ? { classificationAssessment: classificationInput.value } : {}),
         ...(!props.operator ? { organizationName: fields.organizationName.trim() } : {}) }
       : { filingId: fields.filingId, risk: fields.risk,
         ...(fields.assessmentPersonId ? { assessmentPersonId: fields.assessmentPersonId } : {}) }),
@@ -264,6 +279,9 @@ onBeforeUnmount(() => {
                   <option v-for="(text, key) in levels" :key="key" :value="key">{{ text }}</option>
                 </select>
               </label>
+              <ClassificationAssessmentPanel :key="id" :initial="classificationInitial" :disabled="saving"
+                :expanded="route.query.classification === '1'" @change="classificationInput = $event"
+                @adopt="fields.level = $event" />
             </template>
             <template v-else>
               <label class="field">

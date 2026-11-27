@@ -158,26 +158,26 @@ func view(actor Principal) sessionView {
 		Permissions: []string{}}
 	switch actor.Role {
 	case SystemAdmin:
-		data.Menu = []string{"home", "grade", "archive", "monitor", "agent", "screen", "system"}
-		data.Pages = []string{"/", "/flow", "/filings", "/filing-applications",
+		data.Menu = []string{"home", "grade", "archive", "monitor", "agent", "screen", "system", "ai-review"}
+		data.Pages = []string{"/", "/flow", "/filings", "/filing-applications", "/filing-material-policy",
 			"/implementations", "/reports", "/remediations", "/hazards", "/archives", "/alerts",
-			"/supervisions", "/material-expiries", "/monitor/publications",
+			"/supervisions", "/material-expiries", "/assessment-dues", "/monitor/publications",
 			"/knowledge", "/dashboard", "/audit", "/workday-calendar", "/tag-catalog"}
 		data.Permissions = []string{"admin.agent.kb.edit", "admin.monitor.rule.config",
 			"admin.grade.case.edit", "admin.grade.filing.audit", "admin.grade.report.audit"}
 	case Regulator:
 		data.DataScope, data.Home = "AREA", "/filings"
-		data.Menu = []string{"grade", "agent"}
+		data.Menu = []string{"grade", "agent", "ai-review"}
 		data.Pages = []string{"/filings", "/reports", "/knowledge", "/flow"}
 		data.Permissions = []string{"admin.grade.filing.audit", "admin.grade.report.audit"}
 	case OrgAdmin:
 		return scopedView(data, "institution", "ORG", []string{"workbench", "filings", "implementations",
 			"reports", "hazards", "directory", "publications", "alerts", "feedback"},
-			[]string{"filing-applications", "material-expiries"})
+			[]string{"filing-applications", "material-expiries", "assessment-dues"})
 	case Operator:
 		return scopedView(data, "operator", "UNIT", []string{"workbench", "filings", "implementations",
 			"hazards", "remediations", "assessment-history", "supervisions", "feedback", "alerts",
-			"publications"}, []string{"filing-applications", "material-expiries"})
+			"publications"}, []string{"filing-applications", "material-expiries", "assessment-dues"})
 	}
 	return data
 }

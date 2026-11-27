@@ -21,11 +21,15 @@ const settings = computed(() => props.audience ? businessScopes[props.audience] 
 const scopeName = computed(() => settings.value ? queryValue(route.query[settings.value.key]).trim() : '')
 const scopeDraft = ref('')
 const scopeQuery = computed(() => settings.value ? { [settings.value.key]: scopeName.value } : {})
+const reportId = computed(() => queryValue(route.query.reportId))
+const listQuery = computed(() => ({ ...scopeQuery.value, reportId: reportId.value || undefined }))
 const criteria = computed(() => queryValue(route.query.status))
 const before = computed(() => queryValue(route.query.before))
+const statusQuery = computed(() => ({ ...listQuery.value, status: criteria.value || undefined }))
+const pageQuery = computed(() => ({ ...statusQuery.value, before: before.value || undefined }))
 const query = computed(() => params(scopeQuery.value))
-const endpoint = computed(() => path.value + params(id.value
-  ? scopeQuery.value : { ...scopeQuery.value, status: criteria.value, before: before.value }))
+const endpoint = computed(() => path.value + params(id.value ? scopeQuery.value : pageQuery.value))
+const heading = computed(() => reportId.value ? '测评材料有效期' : '材料到期台账')
 const available = computed(() => !settings.value || Boolean(scopeName.value))
 const list = shallowRef<ExpiryPage>()
 const detail = shallowRef<ExpiryDetail>()
@@ -74,7 +78,7 @@ async function load(quiet = false) {
  */
 function chooseScope() {
   return settings.value ? router.push({ path: base.value,
-    query: { [settings.value.key]: scopeDraft.value.trim() } }) : undefined
+    query: { ...listQuery.value, [settings.value.key]: scopeDraft.value.trim() } }) : undefined
 }
 
 /**
@@ -84,7 +88,7 @@ function chooseScope() {
  */
 function chooseState(event: Event) {
   const state = (event.target as HTMLSelectElement).value
-  return router.push({ path: base.value, query: { ...scopeQuery.value, status: state || undefined } })
+  return router.push({ path: base.value, query: { ...listQuery.value, status: state || undefined } })
 }
 
 /**
@@ -94,7 +98,7 @@ function chooseState(event: Event) {
  */
 function viewSaved(item: string) {
   showCreate.value = false
-  return router.push({ path: base.value + '/' + encodeURIComponent(item), query: scopeQuery.value })
+  return router.push({ path: base.value + '/' + encodeURIComponent(item), query: listQuery.value })
 }
 
 /**
@@ -135,19 +139,24 @@ watch(endpoint, () => {
   scopeDraft.value = scopeName.value
   void load()
 }, { immediate: true })
+watch(reportId, report => { showCreate.value = Boolean(report && !props.audience && !id.value) },
+  { immediate: true })
 refreshBusinessOnFocus(() => { if (!request) void load(true) }, 30_000)
 onScopeDispose(() => { request?.abort(); sweepRequest?.abort() })
 </script>
 
 <template>
-  <section class="v2-list expiry-page" aria-label="材料到期台账">
+  <section class="v2-list expiry-page" :aria-label="heading">
     <header class="v2-page-head">
-      <h1>材料到期台账</h1>
-      <RouterLink v-if="id" class="button neutral" :to="{ path: base, query: scopeQuery }">返回台账</RouterLink>
+      <h1>{{ heading }}</h1>
+      <RouterLink v-if="id" class="button neutral" :to="{ path: base, query: pageQuery }">返回台账</RouterLink>
       <div v-else-if="!audience" class="expiry-toolbar">
+        <RouterLink v-if="reportId" class="button neutral" :to="'/reports/' + encodeURIComponent(reportId)">
+          返回测评报告
+        </RouterLink>
         <button class="button primary" type="button" :disabled="showCreate"
           @click="showCreate = true">登记有效期</button>
-        <button class="button neutral" type="button" :disabled="sweeping" @click="sweep()">
+        <button v-if="!reportId" class="button neutral" type="button" :disabled="sweeping" @click="sweep()">
           {{ sweeping ? '扫描中…' : '同步到期提醒' }}
         </button>
       </div>
@@ -161,8 +170,8 @@ onScopeDispose(() => { request?.abort(); sweepRequest?.abort() })
       </div>
     </form>
     <p v-if="!available" class="muted">请先选择当前办理范围。</p>
-    <MaterialExpiryRegister v-if="showCreate && !audience && !id"
-      @close="showCreate = false" @saved="viewSaved" />
+    <MaterialExpiryRegister v-if="showCreate && !audience && !id" :key="reportId"
+      :report-id="reportId" @close="showCreate = false" @saved="viewSaved" />
     <p v-if="notice" class="form-message" role="status">{{ notice }}</p>
     <p v-if="mutationError" class="form-message error-message" role="alert">{{ mutationError }}</p>
     <template v-if="available && id">
@@ -194,7 +203,7 @@ onScopeDispose(() => { request?.abort(); sweepRequest?.abort() })
                   <br v-if="item.renewalPending"><small v-if="item.renewalPending" class="muted">续传待监管审核</small>
                 </td>
                 <td><RouterLink class="text-action"
-                  :to="{ path: base + '/' + item.id, query: scopeQuery }">查看材料</RouterLink></td>
+                  :to="{ path: base + '/' + item.id, query: pageQuery }">查看材料</RouterLink></td>
               </tr>
             </tbody>
           </table>
@@ -202,9 +211,9 @@ onScopeDispose(() => { request?.abort(); sweepRequest?.abort() })
       </AsyncState>
       <footer v-if="before || list?.nextBefore" class="panel-footer pager">
         <RouterLink v-if="before" class="button neutral"
-          :to="{ path: base, query: { ...scopeQuery, status: criteria || undefined } }">最新记录</RouterLink>
+          :to="{ path: base, query: statusQuery }">最新记录</RouterLink>
         <RouterLink v-if="list?.nextBefore" class="button neutral"
-          :to="{ path: base, query: { ...scopeQuery, status: criteria || undefined, before: list.nextBefore } }">下一页</RouterLink>
+          :to="{ path: base, query: { ...statusQuery, before: list.nextBefore } }">下一页</RouterLink>
       </footer>
     </template>
   </section>

@@ -9,7 +9,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"grade-business/internal/access"
+	"grade-business/internal/classification"
 	"grade-business/internal/directoryref"
+	"grade-business/internal/filingpolicy"
 )
 
 type saveFields struct {
@@ -17,6 +19,7 @@ type saveFields struct {
 	level, risk                                         string
 	filingID                                            *string
 	assessmentPersonID                                  *string
+	classification                                      *classification.Assessment
 }
 
 type stateRow struct {
@@ -42,6 +45,13 @@ func filingFields(input filingInput) (saveFields, error) {
 		!validText(fields.organizationName, 200) || !validText(fields.assessmentOrg, 200) ||
 		len(fields.level) != 1 || !strings.Contains("12345", fields.level) {
 		return saveFields{}, ErrInvalid
+	}
+	if input.Classification != nil {
+		assessment, err := classification.Evaluate(*input.Classification)
+		if err != nil {
+			return saveFields{}, err
+		}
+		fields.classification = &assessment
 	}
 	return fields, nil
 }
@@ -100,11 +110,12 @@ func createCaseInTx(ctx context.Context, tx pgx.Tx, kind string, fields saveFiel
 	row := tx.QueryRow(ctx, `
 		INSERT INTO business_cases
 		  (kind,number,system_name,organization_name,assessment_org,level,filing_id,risk,
-		   submission_profile,operator_origin,directory_unit_id,directory_institution_id,directory_person_id,directory_snapshot)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
+		   submission_profile,operator_origin,directory_unit_id,directory_institution_id,
+		   directory_person_id,directory_snapshot,classification_assessment)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
 		RETURNING id::text,status,version`, kind, fields.number, fields.systemName, fields.organizationName,
 		fields.assessmentOrg, fields.level, fields.filingID, fields.risk, profile, operatorFilingScope(ctx) != "",
-		unitID, institutionID, personID, snapshot)
+		unitID, institutionID, personID, snapshot, fields.classification)
 	return scanMutation(row)
 }
 
@@ -160,10 +171,12 @@ func (s *Service) update(ctx context.Context, kind, id string, expected int64,
 	row := tx.QueryRow(ctx, `
 		UPDATE business_cases SET number=$2,system_name=$3,organization_name=$4,assessment_org=$5,
 		    level=$6,filing_id=$7,risk=$8,version=version+1,directory_unit_id=$9,
-		    directory_institution_id=$10,directory_person_id=$11,directory_snapshot=$12
+		    directory_institution_id=$10,directory_person_id=$11,directory_snapshot=$12,
+		    classification_assessment=COALESCE($13,classification_assessment)
 		WHERE id=$1
 		RETURNING id::text,status,version`, id, fields.number, fields.systemName, fields.organizationName,
-		fields.assessmentOrg, fields.level, fields.filingID, fields.risk, unitID, institutionID, personID, snapshot)
+		fields.assessmentOrg, fields.level, fields.filingID, fields.risk, unitID, institutionID,
+		personID, snapshot, fields.classification)
 	result, err := scanMutation(row)
 	if err != nil {
 		return mutation{}, err
@@ -329,14 +342,22 @@ func submissionReady(ctx context.Context, tx pgx.Tx, kind, id string, input revi
 	}
 	required := requiredCaseMaterials(kind, current.submissionProfile)
 	var ready, hasIssue bool
+	scope := ""
+	if submitting && kind == filing {
+		scope = operatorFilingScope(ctx)
+	}
 	err := tx.QueryRow(ctx, `SELECT (
-		    ($3='filing' AND COALESCE(bool_or(kind='filing_package'),false))
-		    OR count(DISTINCT kind) FILTER (WHERE kind=ANY($2::text[]))=cardinality($2::text[])
+		    ($3='filing' AND COALESCE(bool_or(a.kind='filing_package'),false))
+		    OR count(DISTINCT a.kind) FILTER (WHERE a.kind=ANY($2::text[]))=cardinality($2::text[])
 		), EXISTS(SELECT 1 FROM material_issues WHERE case_id=$1 AND closed_at IS NULL)
-		FROM case_attachments WHERE case_id=$1`,
-		id, required, kind).Scan(&ready, &hasIssue)
+		FROM case_attachments a JOIN business_cases c ON c.id=a.case_id
+		WHERE a.case_id=$1 AND ($4='' OR COALESCE(a.merge_history_scope,c.organization_name)=$4)`,
+		id, required, kind, scope).Scan(&ready, &hasIssue)
 	if err == nil && hasIssue {
 		return false, ErrOpenMaterialIssues
+	}
+	if err == nil && ready && submitting && kind == filing {
+		err = checkConfiguredMaterials(ctx, tx, filingpolicy.Initial, id)
 	}
 	return ready, err
 }

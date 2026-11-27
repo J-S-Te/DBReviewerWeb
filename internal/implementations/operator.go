@@ -94,13 +94,7 @@ func canOperatorEdit(record storedRecord, operator string) bool {
 // 参数 record 为本单位报备，operator 为服务端发起人标记，now 为业务时刻。
 // 返回值 当前可用的操作代码。
 func operatorActions(record storedRecord, operator string, now time.Time) []string {
-	if canOperatorEdit(record, operator) {
-		return []string{"edit", "submit"}
-	}
-	if canWithdraw(record, operator, now) {
-		return []string{"withdraw"}
-	}
-	return []string{}
+	return applicantActions(record, operator, now, canOperatorEdit(record, operator))
 }
 
 // validateOperatorChange 核对换机构复测申请的类型及拟换入机构。

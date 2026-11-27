@@ -37,15 +37,17 @@ func (s *Service) handleOperatorReceipt(w http.ResponseWriter, r *http.Request) 
 	_, _ = io.WriteString(w, body)
 }
 
-// operatorReceipt 同时查询当前备案归属及最近一条可作为回执的审核事件。
+// operatorReceipt 读取调用方最近一条回执及其已有的原备案快照。
 // 参数 ctx 含已验证运营单位，id 为隐患标识。
 // 返回值 回执文字，或归属、事件缺失及数据库错误。
 func (s *Service) operatorReceipt(ctx context.Context, id string) (string, error) {
 	var number, system, action string
 	var at *time.Time
 	var version *int64
-	err := s.db.QueryRow(ctx, `SELECT c.filing_number,c.system_name,COALESCE(event.action,''),event.occurred_at,event.version`+
-		hazardJoin+` LEFT JOIN LATERAL (SELECT e.action,e.occurred_at,e.version FROM hazard_events e
+	err := s.db.QueryRow(ctx, `SELECT COALESCE(event.merge_history_number,c.filing_number),
+		COALESCE(event.merge_history_system_name,c.system_name),COALESCE(event.action,''),event.occurred_at,event.version`+
+		hazardJoin+` LEFT JOIN LATERAL (SELECT e.action,e.occurred_at,e.version,e.merge_history_number,
+			e.merge_history_system_name FROM hazard_events e
 		WHERE e.hazard_id=h.id AND COALESCE(e.merge_history_scope,c.organization_name)=$2
 		  AND `+hazardReceiptEvent+` ORDER BY e.version DESC LIMIT 1) event ON true
 		WHERE h.id=$1 AND h.status<>'pending_dispatch' AND (c.organization_name=$2 OR event.version IS NOT NULL)`, id, operatorOrganization(ctx)).

@@ -18,7 +18,7 @@ import (
 const (
 	path              = "/api/v1/implementations"
 	institutionalPath = "/api/v1/institution/implementations"
-	quotaLimit        = 2
+	quotaLimit        = 3
 	defaultLimit      = 20
 	maxLimit          = 100
 	routine           = "routine"
@@ -42,8 +42,10 @@ var (
 	errTarget     = errors.New("请选择与当前备案测评机构不同的拟换入机构。")
 	errStale      = errors.New("记录已更新，请刷新后重试。")
 	errConflict   = errors.New("当前状态不支持此操作。")
-	errQuota      = errors.New("同一备案在本年度最多可提交两次有效变更报备。")
-	errWithdrawal = errors.New("仅提交后 24 小时内、从未受理的报备可由发起人撤销。")
+	errQuota      = errors.New("同一备案在本年度最多可提交三次有效变更报备。")
+	errWithdrawal = errors.New("当前报备不符合发起人撤销条件。")
+	errPlanClosed = errors.New("已到测评开始日零点，无法修改计划或重新提交补正。")
+	errCooldown   = errors.New("该备案撤销后的 15 天冷却期尚未结束。")
 	errComment    = errors.New("退回补正必须填写意见。")
 	errInvalid    = errors.New("实施报备参数无效。")
 )
@@ -103,6 +105,8 @@ type detail struct {
 	Plan              string                 `json:"plan"`
 	Version           int64                  `json:"version"`
 	AcceptedAt        *time.Time             `json:"acceptedAt,omitempty"`
+	PlanEditDeadline  *time.Time             `json:"planEditDeadline,omitempty"`
+	ResubmitAt        *time.Time             `json:"resubmitAvailableAt,omitempty"`
 	AllowedActions    []string               `json:"allowedActions"`
 	CanPrecheck       bool                   `json:"canPrecheck"`
 	ReporterID        *string                `json:"reporterId,omitempty"`
@@ -138,9 +142,10 @@ type eventPage struct {
 }
 
 type quota struct {
-	Year  int `json:"year"`
-	Used  int `json:"used"`
-	Limit int `json:"limit"`
+	Year       int        `json:"year"`
+	Used       int        `json:"used"`
+	Limit      int        `json:"limit"`
+	ResubmitAt *time.Time `json:"resubmitAvailableAt,omitempty"`
 }
 
 type listOptions struct {

@@ -3,6 +3,7 @@ package supervision
 import (
 	"context"
 	"strconv"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -12,6 +13,12 @@ const taskColumns = `t.id::text,t.filing_id::text,t.filing_number,t.system_name,
 	t.sequence,COALESCE(t.submitted_version,0),COALESCE(t.return_version,0),COALESCE(t.correction_kind,'')`
 
 const matchingScope = `($2='' OR (t.organization_name COLLATE "C"=$2 AND t.published_at IS NOT NULL))`
+const originalTaskOwner = `COALESCE(t.merge_history_scope COLLATE "C"=$2,false)`
+const readableScope = `(` + matchingScope + ` OR (` + originalTaskOwner + ` AND t.published_at IS NOT NULL
+	AND t.merge_history_snapshot->>'status'<>'draft'))`
+const historyColumns = `,COALESCE(t.merge_history_version,0),
+	CASE WHEN ` + originalTaskOwner + ` THEN t.merge_history_snapshot END`
+const scopedTaskStatus = `(CASE WHEN ` + originalTaskOwner + ` THEN t.merge_history_snapshot->>'status' ELSE t.status END)`
 
 const eligibleFiling = `f.kind='filing' AND f.status='approved' AND f.cancelled_at IS NULL
 	AND length(f.organization_name) BETWEEN 1 AND 200 AND btrim(f.organization_name)<>''`
@@ -30,6 +37,30 @@ type reader interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 }
 
+type taskHistorySnapshot struct {
+	Status         string     `json:"status"`
+	SubmittedAt    *time.Time `json:"submitted_at"`
+	SubmittedVer   int64      `json:"submitted_version"`
+	ReturnedVer    int64      `json:"return_version"`
+	CorrectionKind string     `json:"correction_kind"`
+}
+
+type inspectionVersionRange struct{ after, through int64 }
+
+// inspectionVersions 按监管、原单位和承接单位限制可读取的历史版本。
+// 参数 owner、historical 为视角，handoff 为最后一个原单位版本。
+// 返回值 前后版本范围，零表示对应端无限制。
+func inspectionVersions(owner string, historical bool, handoff int64) inspectionVersionRange {
+	switch {
+	case owner == "":
+		return inspectionVersionRange{}
+	case historical:
+		return inspectionVersionRange{through: handoff}
+	default:
+		return inspectionVersionRange{after: handoff}
+	}
+}
+
 // taskTargets 返回查询字段和任务标识、快照及版本数据的扫描目标。
 // 参数 record 为待填充的任务记录。
 // 返回值 按 taskColumns 排列的列指针。
@@ -40,26 +71,42 @@ func taskTargets(record *taskRecord) []any {
 		&record.Sequence, &record.SubmittedVer, &record.ReturnedVer, &record.CorrectionKind}
 }
 
-// loadTask 只在任务下发后向原接收单位开放，锁定模式用于写入决策。
+// scanScopedTask 将原单位投影到移交时的年度状态和材料版本。
+// 参数 row、owner 为任务查询行和已校验的单位范围。
+// 返回值 可见任务的快照或查询错误。
+func scanScopedTask(row pgx.Row, owner string) (taskRecord, error) {
+	var record taskRecord
+	var history *taskHistorySnapshot
+	err := row.Scan(append(taskTargets(&record), &record.HistoryVersion, &history)...)
+	if err == nil && history != nil {
+		record.Historical = true
+		record.OrganizationName = owner
+		record.Version = record.HistoryVersion
+		record.Status, record.SubmittedAt = history.Status, history.SubmittedAt
+		record.SubmittedVer, record.ReturnedVer = history.SubmittedVer, history.ReturnedVer
+		record.CorrectionKind = history.CorrectionKind
+	}
+	return record, err
+}
+
+// loadTask 读取移交前后对应的任务视角，写入锁定只接受当前范围。
 // 参数 ctx、db 为读写环境，id 和 owner 指定任务及操作归属，lock 决定是否锁行。
 // 返回值 已持久化的任务或查询失败。
 func loadTask(ctx context.Context, db reader, id, owner string, lock bool) (taskRecord, error) {
-	query := `SELECT ` + taskColumns + ` FROM supervision_tasks t WHERE t.id=$1 AND ` + matchingScope
+	query := `SELECT ` + taskColumns + historyColumns + ` FROM supervision_tasks t WHERE t.id=$1 AND `
 	if lock {
-		query += " FOR UPDATE OF t"
+		return scanScopedTask(db.QueryRow(ctx, query+matchingScope+" FOR UPDATE OF t", id, owner), owner)
 	}
-	var record taskRecord
-	err := db.QueryRow(ctx, query, id, owner).Scan(taskTargets(&record)...)
-	return record, err
+	return scanScopedTask(db.QueryRow(ctx, query+readableScope, id, owner), owner)
 }
 
 // list 查询受当前归属和状态筛选限制的监督检查任务。
 // 参数 ctx、owner、status、before 分别为请求上下文、作用域、状态及分页序号。
 // 返回值 任务摘要、下一页游标或查询错误。
 func (s *Service) list(ctx context.Context, owner, status string, before int64) (page[taskSummary], error) {
-	rows, err := s.db.Query(ctx, `SELECT `+taskColumns+` FROM supervision_tasks t
-		WHERE ($1::bigint=0 OR t.sequence<$1) AND `+matchingScope+`
-		AND ($3='' OR t.status=$3) ORDER BY t.sequence DESC LIMIT $4`, before, owner, status, pageSize+1)
+	rows, err := s.db.Query(ctx, `SELECT `+taskColumns+historyColumns+` FROM supervision_tasks t
+		WHERE ($1::bigint=0 OR t.sequence<$1) AND `+readableScope+`
+		AND ($3='' OR `+scopedTaskStatus+`=$3) ORDER BY t.sequence DESC LIMIT $4`, before, owner, status, pageSize+1)
 	if err != nil {
 		return page[taskSummary]{}, err
 	}
@@ -67,12 +114,12 @@ func (s *Service) list(ctx context.Context, owner, status string, before int64) 
 	result := page[taskSummary]{Items: make([]taskSummary, 0, pageSize)}
 	var last int64
 	for rows.Next() {
-		var record taskRecord
 		if len(result.Items) == pageSize {
 			result.NextBefore = strconv.FormatInt(last, 10)
 			break
 		}
-		if err := rows.Scan(taskTargets(&record)...); err != nil {
+		record, err := scanScopedTask(rows, owner)
+		if err != nil {
 			return page[taskSummary]{}, err
 		}
 		result.Items = append(result.Items, record.taskSummary)
@@ -147,22 +194,28 @@ func (s *Service) detail(ctx context.Context, id, owner string) (taskDetail, err
 		}
 		result.taskSummary = record.taskSummary
 		result.CorrectionKind = record.CorrectionKind
+		active = active && !record.Historical
 		result.AllowedActions = canAct(record, owner != "", active, sitePending)
-		result.Attachments, err = latestVisibleMaterials(ctx, tx, record, owner != "")
+		result.Attachments, err = latestVisibleMaterials(ctx, tx, record, owner)
 		if err != nil {
 			return err
 		}
-		result.Rectification, err = taskRectification(ctx, tx, record, active)
+		result.Rectification, err = taskRectification(ctx, tx, record, owner, active)
 		return err
 	})
 	return result, err
 }
 
 // taskRectification 保留实际送审当时的整改快照，草稿可查看当前有效备案的实时汇总。
-// 参数 ctx、db 为读环境，record 是任务，active 表示备案仍属于原收件单位。
+// 参数 ctx、db 为读环境，record 是任务，owner、active 标记收件范围及其是否有效。
 // 返回值 真实汇总、未生成时为空，或者数据库错误。
-func taskRectification(ctx context.Context, db reader, record taskRecord, active bool) (*rectificationCounts, error) {
+func taskRectification(ctx context.Context, db reader, record taskRecord, owner string,
+	active bool,
+) (*rectificationCounts, error) {
 	if record.SubmittedVer != 0 && !editableResult(record.Status) {
+		if record.SubmittedVer <= inspectionVersions(owner, record.Historical, record.HistoryVersion).after {
+			return nil, nil
+		}
 		var counts rectificationCounts
 		err := db.QueryRow(ctx, `SELECT rectification FROM supervision_events
 			WHERE task_id=$1 AND version=$2 AND action='submit'`, record.ID, record.SubmittedVer).Scan(&counts)
@@ -197,13 +250,16 @@ const eventUploads = `(SELECT jsonb_agg(jsonb_build_object('id', a.id, 'kind', a
 func (s *Service) history(ctx context.Context, id, owner string, before int64) (page[reviewEvent], error) {
 	var result page[reviewEvent]
 	err := pgx.BeginTxFunc(ctx, s.db, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		if _, err := loadTask(ctx, tx, id, owner, false); err != nil {
+		record, err := loadTask(ctx, tx, id, owner, false)
+		if err != nil {
 			return err
 		}
+		versions := inspectionVersions(owner, record.Historical, record.HistoryVersion)
 		rows, err := tx.Query(ctx, `SELECT e.version,e.action,COALESCE(e.from_status,''),e.to_status,e.actor,
 			e.comment,COALESCE(e.correction_kind,''),e.created_at,`+eventUploads+`,e.rectification
 			FROM supervision_events e WHERE e.task_id=$1 AND ($2::bigint=0 OR e.version<$2)
-			  AND ($3='' OR e.action<>'create') ORDER BY e.version DESC LIMIT $4`, id, before, owner, pageSize+1)
+			  AND ($3='' OR e.action<>'create') AND e.version>$4 AND ($5::bigint=0 OR e.version<=$5)
+			ORDER BY e.version DESC LIMIT $6`, id, before, owner, versions.after, versions.through, pageSize+1)
 		if err != nil {
 			return err
 		}

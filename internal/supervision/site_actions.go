@@ -25,12 +25,16 @@ func (s *Service) executeSiteAction(ctx context.Context, id, owner string, input
 		if err != nil {
 			return err
 		}
-		record, err := loadSite(ctx, tx, id)
+		record, err := loadSite(ctx, tx, id, false)
 		if err != nil {
 			return err
 		}
 		if record.Version != *input.ExpectedVersion {
-			result, err = replaySiteAction(ctx, tx, id, *input.ExpectedVersion+1, hash)
+			version := *input.ExpectedVersion + 1
+			if owner != "" && version <= record.historyVersion {
+				return errState
+			}
+			result, err = replaySiteAction(ctx, tx, id, version, hash)
 			return err
 		}
 		next, err := prepareSiteAction(ctx, tx, task, record, owner, input)
@@ -106,11 +110,12 @@ func applySiteActionData(ctx context.Context, tx pgx.Tx, id string, next siteNex
 		next.FollowUpDueOn = input.FollowUpDueOn
 	case "record":
 		next.Outcome = input.Outcome
-		evidence, err := siteEvidenceForAction(ctx, tx, id, siteEvidence, []string{"schedule"})
+		evidence, err := siteEvidenceForAction(ctx, tx, id, siteEvidence, next.historyVersion, []string{"schedule"})
 		next.evidenceID = evidence
 		return next, err
 	case "submit_follow_up":
-		evidence, err := siteEvidenceForAction(ctx, tx, id, siteFollowUpEvidence, []string{"follow_up", "return_follow_up"})
+		evidence, err := siteEvidenceForAction(ctx, tx, id, siteFollowUpEvidence, next.historyVersion,
+			[]string{"follow_up", "return_follow_up"})
 		next.evidenceID = evidence
 		return next, err
 	}
@@ -118,14 +123,16 @@ func applySiteActionData(ctx context.Context, tx pgx.Tx, id string, next siteNex
 }
 
 // siteEvidenceForAction 选择确实晚于本轮开启操作的有效材料。
-// 参数 ctx、tx 为事务，id、kind、actions 为任务、材料类别及开启本轮的操作类型。
+// 参数 ctx、tx 为事务，id、kind、after、actions 为任务、材料类别、交接版本及开启本轮的动作。
 // 返回值 当前材料标识，缺少新材料时给出可操作错误。
-func siteEvidenceForAction(ctx context.Context, tx pgx.Tx, id, kind string, actions []string) (string, error) {
+func siteEvidenceForAction(ctx context.Context, tx pgx.Tx, id, kind string, after int64,
+	actions []string,
+) (string, error) {
 	var evidence string
 	err := tx.QueryRow(ctx, `SELECT id::text FROM supervision_site_attachments
-		WHERE task_id=$1 AND kind=$2 AND version > COALESCE((SELECT max(version)
-		  FROM supervision_site_events WHERE task_id=$1 AND action=ANY($3::text[])),0)
-		ORDER BY version DESC LIMIT 1`, id, kind, actions).Scan(&evidence)
+		WHERE task_id=$1 AND kind=$2 AND version>$3 AND version>COALESCE((SELECT max(version)
+		 FROM supervision_site_events WHERE task_id=$1 AND action=ANY($4::text[])),0)
+		ORDER BY version DESC LIMIT 1`, id, kind, after, actions).Scan(&evidence)
 	return evidence, requiredError(err)
 }
 

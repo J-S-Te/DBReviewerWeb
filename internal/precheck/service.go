@@ -5,20 +5,19 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"grade-business/internal/filingpolicy"
 	"grade-business/internal/httpx"
 )
 
 var ErrNotFound = errors.New("precheck filing or job not found")
 
-type Material struct {
-	ID   string `json:"id"`
-	Kind string `json:"kind"`
-}
+type Material = filingpolicy.Material
 type Snapshot struct {
 	Revision  int64
 	Materials []Material
@@ -65,12 +64,18 @@ func (s *Service) Start(ctx context.Context, id string) (Job, error) {
 	if snapshot.Materials == nil {
 		snapshot.Materials = []Material{}
 	}
+	policy, err := filingpolicy.Load(ctx, s.pool, false)
+	if err != nil {
+		return Job{}, err
+	}
 	var job Job
-	err = s.pool.QueryRow(ctx, `INSERT INTO filing_prechecks(filing_id,revision,materials) VALUES($1,$2,$3)
- ON CONFLICT (filing_id,revision) DO UPDATE SET status=CASE WHEN filing_prechecks.status='failed' THEN 'queued' ELSE filing_prechecks.status END,
+	err = s.pool.QueryRow(ctx, `INSERT INTO filing_prechecks
+ (filing_id,revision,materials,policy_version,policy_rules) VALUES($1,$2,$3,$4,$5)
+ ON CONFLICT (filing_id,revision,policy_version) DO UPDATE SET status=CASE WHEN filing_prechecks.status='failed' THEN 'queued' ELSE filing_prechecks.status END,
  attempt=CASE WHEN filing_prechecks.status='failed' THEN 0 ELSE filing_prechecks.attempt END,
  failure=CASE WHEN filing_prechecks.status='failed' THEN '' ELSE filing_prechecks.failure END
- RETURNING id::text,status,findings,failure`, id, snapshot.Revision, snapshot.Materials).Scan(&job.ID, &job.Status, &job.Findings, &job.Failure)
+ RETURNING id::text,status,findings,failure`, id, snapshot.Revision, snapshot.Materials,
+		policy.Version, policy.For(filingpolicy.Initial)).Scan(&job.ID, &job.Status, &job.Findings, &job.Failure)
 	return job, err
 }
 
@@ -91,7 +96,9 @@ func (s *Service) Get(ctx context.Context, id, jobID string) (Job, error) {
 		wanted = jobID
 	}
 	var job Job
-	err = s.pool.QueryRow(ctx, `SELECT id::text,status,revision<>$2,findings,failure FROM filing_prechecks
+	err = s.pool.QueryRow(ctx, `SELECT id::text,status,
+ revision<>$2 OR policy_version<>(SELECT version FROM filing_material_policy WHERE singleton),findings,failure
+ FROM filing_prechecks
  WHERE filing_id=$1 AND ($3::uuid IS NULL OR id=$3::uuid) ORDER BY created_at DESC,id DESC LIMIT 1`,
 		id, snapshot.Revision, wanted).Scan(&job.ID, &job.Status, &job.Stale, &job.Findings, &job.Failure)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -168,10 +175,12 @@ func (s *Service) runOne(ctx context.Context) error {
 	var id string
 	var attempt int
 	var materials []Material
+	var rules []filingpolicy.Rule
 	err := s.pool.QueryRow(ctx, `WITH target AS (SELECT id FROM filing_prechecks WHERE status='queued' OR
  (status='running' AND attempt<3 AND lease_until<now()) ORDER BY created_at,id FOR UPDATE SKIP LOCKED LIMIT 1)
  UPDATE filing_prechecks p SET status='running',attempt=p.attempt+1,lease_until=now()+interval '30 seconds'
- FROM target WHERE p.id=target.id RETURNING p.id::text,p.attempt,p.materials`).Scan(&id, &attempt, &materials)
+ FROM target WHERE p.id=target.id RETURNING p.id::text,p.attempt,p.materials,p.policy_rules`).
+		Scan(&id, &attempt, &materials, &rules)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -179,8 +188,25 @@ func (s *Service) runOne(ctx context.Context) error {
 		return err
 	}
 	_, err = s.pool.Exec(ctx, `UPDATE filing_prechecks SET status='succeeded',findings=$3,lease_until=NULL
- WHERE id=$1 AND attempt=$2 AND status='running'`, id, attempt, evaluate(materials))
+ WHERE id=$1 AND attempt=$2 AND status='running'`, id, attempt, evaluateWithPolicy(materials, rules))
 	return err
+}
+
+// evaluateWithPolicy 合并基础备案材料规则和已锁定版本的附加规则。
+// 参数 materials 为任务附件快照，rules 为发起预审时的附加规则。
+// 返回值 携带真实附件标识的核对结果。
+func evaluateWithPolicy(materials []Material, rules []filingpolicy.Rule) []Finding {
+	findings := evaluate(materials)
+	for i, rule := range rules {
+		id := "configured." + strconv.Itoa(i+1)
+		attachment := filingpolicy.Match(rule, materials)
+		if attachment == "" {
+			findings = append(findings, Finding{RuleID: id + ".missing", Message: "缺少" + rule.Label})
+		} else {
+			findings = append(findings, Finding{RuleID: id + ".present", Message: "已上传" + rule.Label, AttachmentID: attachment})
+		}
+	}
+	return findings
 }
 
 // evaluate 核对当前材料快照的必要单件或已验证备案包。

@@ -37,6 +37,11 @@ type mergeUnit struct {
 	Version   int64  `json:"version"`
 }
 
+type mergeAlias struct {
+	mergeUnit
+	MergedIntoID string `json:"mergedIntoId"`
+}
+
 type mergeMove struct {
 	ID         string `json:"id"`
 	Number     string `json:"number"`
@@ -57,6 +62,7 @@ type mergePlan struct {
 	Impacts   []mergeImpact  `json:"impacts,omitempty"`
 	Target    mergeUnit      `json:"target"`
 	Sources   []mergeUnit    `json:"sources"`
+	Aliases   []mergeAlias   `json:"aliases,omitempty"`
 	Moves     []mergeMove    `json:"moves"`
 	Blockers  []mergeBlocker `json:"blockers"`
 	Linked    int64          `json:"membershipsToAdd"`
@@ -160,7 +166,7 @@ func (s service) confirmMerge(ctx context.Context, input mergeInput) (mergeResul
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		if err := lockMergeWork(ctx, tx, input.Mode); err != nil {
+		if err := lockMergeWork(ctx, tx, input); err != nil {
 			return err
 		}
 		plan, err := readMergePlan(ctx, tx, input)
@@ -183,18 +189,37 @@ func (s service) confirmMerge(ctx context.Context, input mergeInput) (mergeResul
 }
 
 // lockMergeWork 防止确认与备案、子业务同时改写范围，纯查询仍可继续。
-// 参数 ctx 和 tx 为当前合并事务，mode 表示是否逐笔核对证据与送达。
+// 参数 ctx 和 tx 为当前合并事务，input 提供业务模式及主从目录范围。
 // 返回值 已取得排他业务写锁，或需要稍后重试的业务冲突。
-func lockMergeWork(ctx context.Context, tx pgx.Tx, mode string) error {
+func lockMergeWork(ctx context.Context, tx pgx.Tx, input mergeInput) error {
 	tables := `business_cases,filing_applications,implementation_reports,
 		remediation_plans,hazard_items,material_issues,supervision_tasks,supervision_site_inspections,
 		material_expiry_records`
-	if mode == complexMerge {
+	if input.Mode == complexMerge {
 		tables += `,remediation_attachments,hazard_attachments,supervision_attachments,
 			material_expiry_renewals,local_alerts,hazard_events,filing_withdrawal_requests,case_attachments,
-			case_review_events,archive_coverage_targets`
+			case_review_events`
 	}
-	_, err := tx.Exec(ctx, "LOCK TABLE "+tables+" IN EXCLUSIVE MODE NOWAIT")
+	if _, err := tx.Exec(ctx, "LOCK TABLE "+tables+" IN EXCLUSIVE MODE NOWAIT"); err != nil {
+		return mergeLockError(err)
+	}
+	// 清册登记先锁目录行。冲突时先退出，避免阻塞清册写入后再等待目录行。
+	ids := append([]string{input.TargetID}, input.SourceIDs...)
+	if _, err := tx.Exec(ctx, `SELECT id FROM directory_parties WHERE kind='unit'
+		AND id=ANY($1::uuid[]) ORDER BY id FOR NO KEY UPDATE NOWAIT`, ids); err != nil {
+		return mergeLockError(err)
+	}
+	if input.Mode == complexMerge {
+		_, err := tx.Exec(ctx, "LOCK TABLE archive_coverage_targets IN EXCLUSIVE MODE NOWAIT")
+		return mergeLockError(err)
+	}
+	return nil
+}
+
+// mergeLockError 将无法立即取得锁的数据库错误转换成可重试的业务冲突。
+// 参数 err 为加锁结果，可能为空。
+// 返回值 业务忙碌或原加锁结果。
+func mergeLockError(err error) error {
 	var dbError *pgconn.PgError
 	if errors.As(err, &dbError) && dbError.Code == "55P03" {
 		return errMergeBusy

@@ -69,6 +69,9 @@ refreshBusinessOnFocus(() => { if (route.path === implementationPath) void refre
         </div>
       </form>
 
+      <p v-if="view === 'reports' || view === 'changes'" class="muted">
+        同一备案每年最多三次有效变更报备。计划可修改至测评开始日零点。发起人撤销后，同一备案须等待 15 天才能重新提交。
+      </p>
       <AsyncState :loading="loading" :error="failure" :empty="page.items.length === 0" empty-text="暂无符合条件的实施报备。" @retry="load">
         <div class="table-wrap v2-list-table">
           <table class="data-table">

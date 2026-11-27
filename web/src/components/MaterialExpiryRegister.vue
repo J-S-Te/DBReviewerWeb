@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue'
+import { computed, onMounted, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import { api, attachmentURL, errorText, isAbort, params } from '../lib/api'
 import { materials, reportSubmissionMaterials } from '../lib/domain'
 
@@ -16,7 +16,9 @@ interface Source {
 
 interface SourcePage { items: Source[]; nextBefore?: string }
 type SourceKind = Source['caseKind'] | ''
+const props = defineProps<{ reportId?: string }>()
 const emit = defineEmits<{ close: []; saved: [id: string] }>()
+const heading = computed(() => props.reportId ? '登记测评材料有效期' : '登记材料有效期')
 const keyword = ref('')
 const caseKind = ref<SourceKind>('')
 const sources = shallowRef<SourcePage>()
@@ -58,7 +60,7 @@ async function search(direction: 'first' | 'next' | 'previous' = 'first') {
   failure.value = ''
   try {
     const result = await api<SourcePage>('/material-expiries/source-options'
-      + params({ ...filters, before }), { signal: active.signal })
+      + params({ ...filters, before, reportId: props.reportId }), { signal: active.signal })
     if (!active.signal.aborted) {
       if (direction === 'first') previousCursors.value = []
       if (direction === 'next') previousCursors.value = [...previousCursors.value, activeCursor]
@@ -122,13 +124,17 @@ watch(selected, () => {
   evidence.value = ''
   warningDays.value = 7
 })
+onMounted(() => { if (props.reportId) void search() })
 onScopeDispose(() => { lookup?.abort(); request?.abort() })
 </script>
 
 <template>
-  <section class="panel expiry-register" aria-label="登记材料有效期">
-    <h2>登记材料有效期</h2>
-    <form class="expiry-source-search" @submit.prevent="search()">
+  <section class="panel expiry-register" :aria-label="heading">
+    <h2>{{ heading }}</h2>
+    <p v-if="reportId && searching" class="muted" role="status">正在查找本报告的正式测评材料。</p>
+    <button v-if="reportId && !sources && !searching && failure" class="button neutral" type="button"
+      @click="search()">重试</button>
+    <form v-if="!reportId" class="expiry-source-search" @submit.prevent="search()">
       <label class="field"><span>核对材料来源</span>
         <input v-model="keyword" type="search" maxlength="120" :disabled="searching || busy"
           placeholder="备案或报告编号、系统、单位、原件文件名">

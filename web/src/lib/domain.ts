@@ -1,4 +1,6 @@
 import type { DirectorySnapshot } from './directory'
+import type { ClassificationAssessment } from './classification'
+import type { FilingMaterialRule } from './filingPolicy'
 
 export type CaseKind = 'filings' | 'reports'
 export type Status = 'draft' | 'pending_initial' | 'pending_final' | 'approved' | 'returned' | 'withdrawn'
@@ -23,6 +25,8 @@ export interface CaseSummary {
 }
 
 export interface CaseDetail extends CaseSummary {
+  classificationAssessment?: ClassificationAssessment
+  policyMaterials?: FilingMaterialRule[]
   version: number
   allowedActions: CaseAction[]
   filingId?: string

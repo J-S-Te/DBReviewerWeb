@@ -28,13 +28,14 @@ type siteActionInput struct {
 }
 
 type siteRecord struct {
-	Status        string     `json:"status,omitempty"`
-	Version       int64      `json:"version"`
-	VisitAt       *time.Time `json:"visitAt,omitempty"`
-	Location      string     `json:"location,omitempty"`
-	Inspectors    string     `json:"inspectors,omitempty"`
-	Outcome       string     `json:"outcome,omitempty"`
-	FollowUpDueOn string     `json:"followUpDueOn,omitempty"`
+	Status         string     `json:"status,omitempty"`
+	Version        int64      `json:"version"`
+	VisitAt        *time.Time `json:"visitAt,omitempty"`
+	Location       string     `json:"location,omitempty"`
+	Inspectors     string     `json:"inspectors,omitempty"`
+	Outcome        string     `json:"outcome,omitempty"`
+	FollowUpDueOn  string     `json:"followUpDueOn,omitempty"`
+	historyVersion int64
 }
 
 type siteEvent struct {
@@ -115,15 +116,23 @@ func validateSiteDecision(input siteActionInput, operator bool) bool {
 	}
 }
 
-// loadSite 读取已有现场记录；不存在时版本为零并供监管安排。
-// 参数 ctx、db 负责查询，taskID 是已核验监督任务。
+// loadSite 读取已有现场记录或原范围在交接时的冻结详情。
+// 参数 ctx、db 负责查询，taskID 是已核验任务，historical 为原历史范围。
 // 返回值 独立现场状态和版本，或数据库错误。
-func loadSite(ctx context.Context, db reader, taskID string) (siteRecord, error) {
+func loadSite(ctx context.Context, db reader, taskID string, historical bool) (siteRecord, error) {
 	var record siteRecord
-	err := db.QueryRow(ctx, `SELECT status,version,visit_at,location,inspectors,COALESCE(outcome,''),
-		COALESCE(follow_up_due_on::text,'') FROM supervision_site_inspections WHERE task_id=$1`, taskID).
+	err := db.QueryRow(ctx, `SELECT
+		CASE WHEN $2 THEN merge_history_snapshot->>'status' ELSE status END,
+		CASE WHEN $2 THEN merge_history_version ELSE version END,
+		CASE WHEN $2 THEN (merge_history_snapshot->>'visit_at')::timestamptz ELSE visit_at END,
+		CASE WHEN $2 THEN merge_history_snapshot->>'location' ELSE location END,
+		CASE WHEN $2 THEN merge_history_snapshot->>'inspectors' ELSE inspectors END,
+		COALESCE(CASE WHEN $2 THEN merge_history_snapshot->>'outcome' ELSE outcome END,''),
+		COALESCE(CASE WHEN $2 THEN merge_history_snapshot->>'follow_up_due_on' ELSE follow_up_due_on::text END,''),
+		COALESCE(merge_history_version,0) FROM supervision_site_inspections
+		WHERE task_id=$1 AND (NOT $2 OR merge_history_version IS NOT NULL)`, taskID, historical).
 		Scan(&record.Status, &record.Version, &record.VisitAt, &record.Location, &record.Inspectors,
-			&record.Outcome, &record.FollowUpDueOn)
+			&record.Outcome, &record.FollowUpDueOn, &record.historyVersion)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = nil
 	}
@@ -203,7 +212,7 @@ func (s *Service) siteDetail(ctx context.Context, id, owner string) (siteView, e
 			if err != nil {
 				return err
 			}
-			result.siteRecord, err = loadSite(ctx, tx, id)
+			result.siteRecord, err = loadSite(ctx, tx, id, task.Historical)
 			if err != nil {
 				return err
 			}
@@ -211,26 +220,28 @@ func (s *Service) siteDetail(ctx context.Context, id, owner string) (siteView, e
 			if err != nil {
 				return err
 			}
-			result.AllowedActions = siteActions(task, result.siteRecord, owner != "", active)
+			result.AllowedActions = siteActions(task, result.siteRecord, owner != "", active && !task.Historical)
 			if result.Version == 0 {
 				return nil
 			}
-			result.Attachments, err = latestSiteAttachments(ctx, tx, id, owner)
+			versions := inspectionVersions(owner, task.Historical, result.historyVersion)
+			result.Attachments, err = latestSiteAttachments(ctx, tx, id, owner, versions)
 			if err != nil {
 				return err
 			}
-			result.Events, err = siteHistory(ctx, tx, id)
+			result.Events, err = siteHistory(ctx, tx, id, versions)
 			return err
 		})
 	return result, err
 }
 
 // siteHistory 读取最近完成的现场动作与实际归档材料标识。
-// 参数 ctx、db 为读事务，id 为已经核验的监督任务。
+// 参数 ctx、db 为读事务，id、versions 为监督任务及已核验的版本范围。
 // 返回值 近期轨迹或数据库错误。
-func siteHistory(ctx context.Context, db reader, id string) ([]siteEvent, error) {
+func siteHistory(ctx context.Context, db reader, id string, versions inspectionVersionRange) ([]siteEvent, error) {
 	rows, err := db.Query(ctx, `SELECT version,action,status,actor,comment,COALESCE(evidence_id::text,''),occurred_at
-		FROM supervision_site_events WHERE task_id=$1 ORDER BY version DESC LIMIT 30`, id)
+		FROM supervision_site_events WHERE task_id=$1 AND version>$2 AND ($3::bigint=0 OR version<=$3)
+		ORDER BY version DESC LIMIT 30`, id, versions.after, versions.through)
 	if err != nil {
 		return nil, err
 	}

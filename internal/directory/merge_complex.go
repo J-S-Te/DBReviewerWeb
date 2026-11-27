@@ -30,44 +30,48 @@ type impactRule struct {
 }
 
 var mergeImpactRules = map[string]impactRule{
-	"expiry_already_handed_off":   {"blocked", "该登记已有一次续办移交。先由监管结束当前登记，再核验符合新归属的原件并重新登记。"},
-	"alert_retained":              {"preserve", "已关闭预警、处置记录和原单位历史范围保持原样。"},
-	"alert_open":                  {"blocked", "先完成或关闭预警及相关处置审批。"},
-	"coverage_transfer":           {"transfer", "在册对象与现行备案关联交由主单位承接。"},
-	"coverage_retained":           {"preserve", "已停用清册保留原归属与留痕。"},
-	"legacy_scope_conflict":       {"blocked", "先核对并修正历史单位名称与目录归属。"},
-	"filing_open":                 {"blocked", "先办结、撤回或依法处置未完成备案。"},
-	"system_name_conflict":        {"blocked", "先核对同名系统的实际归属和备案编号。"},
-	"filing_retained":             {"preserve", "已注销或撤回的备案、原件和历史留在原单位。"},
-	"filing_withdrawal_open":      {"blocked", "先处理待确认的备案撤回申请。"},
-	"report_open":                 {"blocked", "先完成报告审核或撤回，避免变更在途审核的单位范围。"},
-	"report_retained":             {"preserve", "原报告、机构提交范围和审核快照继续保留。"},
-	"implementation_open":         {"blocked", "先办结或撤回实施报备，保留原联系人与办理范围。"},
-	"implementation_retained":     {"preserve", "原报备作者、联系人和运营者历史访问范围继续保留。"},
-	"filing_application_open":     {"blocked", "先办结或撤回备案变更或注销申请。"},
-	"filing_application_retained": {"preserve", "原变更或注销申请及其历史收件范围继续保留。"},
-	"remediation_transfer":        {"transfer", "未提交且没有材料的整改草稿由主单位继续编制。"},
-	"remediation_retained":        {"preserve", "已办结整改规划及原件、审核、回执留在原单位。"},
-	"remediation_open":            {"blocked", "先办结或撤回已有材料、提交或补正记录的整改规划。"},
-	"hazard_transfer":             {"transfer", "未形成运营者证据或预警处置，主单位可以继续派发或整改，原送达保留。"},
-	"hazard_retained":             {"preserve", "办结隐患的证据、作者与原运营者范围继续保留。"},
-	"hazard_open":                 {"blocked", "先处理复测、审核、证据或预警处置，办结后保留原收件范围。"},
-	"material_issue_open":         {"blocked", "先关闭材料异常并确认实际恢复结果。"},
-	"material_issue_retained":     {"preserve", "已关闭材料异常的处理记录和原收件范围继续保留。"},
-	"supervision_transfer":        {"transfer", "监督任务未正式下发，主单位将在下发后接收任务。"},
-	"supervision_retained":        {"preserve", "原监督送达、现场材料及已办快照继续留在原收件范围。"},
-	"supervision_open":            {"blocked", "先办结或撤销已下发自查、关联预警的待下发任务或未完成现场检查。"},
-	"supervision_site_open":       {"blocked", "先办结或取消现场检查及其整改、复核。"},
-	"supervision_site_retained":   {"preserve", "现场检查的证据和经办历史继续留在原收件范围。"},
-	"expiry_transfer":             {"transfer", "当前有效期及续办责任移交主单位，历史登记依据和原件保留。"},
-	"expiry_open":                 {"blocked", "先处理续传审核；已有续传历史或旧归属不符的记录需由监管核对后结束登记。"},
-	"expiry_retained":             {"preserve", "已结束有效期登记、原件和续传证据保留原收件范围。"},
+	"expiry_already_handed_off":      {"blocked", "该登记已有一次续办移交。先由监管结束当前登记，再核验符合新归属的原件并重新登记。"},
+	"alert_retained":                 {"preserve", "已关闭预警、处置记录和原单位历史范围保持原样。"},
+	"alert_open":                     {"blocked", "先完成或关闭预警及相关处置审批。"},
+	"coverage_transfer":              {"transfer", "在册对象与现行备案关联交由主单位承接。"},
+	"coverage_retained":              {"preserve", "已停用清册保留原归属与留痕。"},
+	"legacy_scope_conflict":          {"blocked", "先核对并修正历史单位名称与目录归属。"},
+	"filing_open":                    {"blocked", "先办结、撤回或依法处置未完成备案。"},
+	"filing_review_transfer":         {"transfer", "主单位承接在审首报，原审核机构、材料与历史回执继续保留。"},
+	"system_name_conflict":           {"blocked", "先核对同名系统的实际归属和备案编号。"},
+	"filing_retained":                {"preserve", "已注销或撤回的备案、原件和历史留在原单位。"},
+	"filing_withdrawal_open":         {"blocked", "先处理待确认的备案撤回申请。"},
+	"report_open":                    {"blocked", "先完成报告审核或撤回，避免变更在途审核的单位范围。"},
+	"report_retained":                {"preserve", "原报告、机构提交范围和审核快照继续保留。"},
+	"implementation_open":            {"blocked", "先办结或撤回实施报备，保留原联系人与办理范围。"},
+	"implementation_retained":        {"preserve", "原报备作者、联系人和运营者历史访问范围继续保留。"},
+	"filing_application_open":        {"blocked", "先办结或撤回备案变更或注销申请。"},
+	"filing_application_retained":    {"preserve", "原变更或注销申请及其历史收件范围继续保留。"},
+	"remediation_transfer":           {"transfer", "未提交且没有材料的整改草稿由主单位继续编制。"},
+	"remediation_retained":           {"preserve", "已办结整改规划及原件、审核、回执留在原单位。"},
+	"remediation_open":               {"blocked", "先办结或撤回已有材料、提交或补正记录的整改规划。"},
+	"hazard_transfer":                {"transfer", "主单位接续当前隐患，原证据、审核、回执及送达保留在原范围。"},
+	"hazard_retained":                {"preserve", "办结隐患的证据、作者与原运营者范围继续保留。"},
+	"hazard_open":                    {"blocked", "存在关联预警或无法接续的状态，须先核对处置与原收件范围。"},
+	"material_issue_open":            {"blocked", "先关闭材料异常并确认实际恢复结果。"},
+	"material_issue_retained":        {"preserve", "已关闭材料异常的处理记录和原收件范围继续保留。"},
+	"supervision_transfer":           {"transfer", "监督任务未正式下发，主单位将在下发后接收任务。"},
+	"supervision_issued_transfer":    {"transfer", "主单位接续已下发的监督任务，原范围保留历史材料与送达。"},
+	"supervision_retained":           {"preserve", "原监督送达、现场材料及已办快照继续留在原收件范围。"},
+	"supervision_open":               {"blocked", "先核对关联预警、原归属或尚不能承接的监督状态。"},
+	"supervision_already_handed_off": {"blocked", "监督任务已有原收件快照，须先办结当前监督和现场工作。"},
+	"supervision_site_open":          {"blocked", "现场检查随所属监督任务办理，须先核对其承接条件。"},
+	"supervision_site_transfer":      {"transfer", "主单位接续现场检查，原记录和证据保留原范围。"},
+	"supervision_site_retained":      {"preserve", "现场检查的证据和经办历史继续留在原收件范围。"},
+	"expiry_transfer":                {"transfer", "当前有效期及续办责任移交主单位，历史登记依据和原件保留。"},
+	"expiry_open":                    {"blocked", "先处理续传审核；已有续传历史或旧归属不符的记录需由监管核对后结束登记。"},
+	"expiry_retained":                {"preserve", "已结束有效期登记、原件和续传证据保留原收件范围。"},
 }
 
-// addFilingBlocker 对同一备案规则保留简单模式提示，并记录复杂核对中的实际备案。
+// addFilingRule 对同一备案规则保留简单模式提示，并逐笔记录复杂模式的首报接续与阻塞。
 // 参数 plan 为当前计划，item 为来源备案，rule 为命中的规则标识。
 // 返回值 无。
-func addFilingBlocker(plan *mergePlan, item filingMergeCandidate, rule string) {
+func addFilingRule(plan *mergePlan, item filingMergeCandidate, rule string) {
 	if plan.Mode != complexMerge {
 		message := map[string]string{
 			"legacy_scope_conflict": "存在与目录标识不一致的历史单位名称，需先核对归属。",
@@ -132,6 +136,22 @@ WITH moved AS (
 ), hazards AS (
     SELECT h.*,f.id AS filing_id,f.number,f.system_name,hc.organization_name
     FROM hazard_items h JOIN hazard_context hc ON hc.id=h.id JOIN moved f ON f.id=hc.filing_id
+), supervisions AS (
+    SELECT t.*,f.number AS current_filing_number,s.status AS site_status,s.version AS site_version,
+        CASE
+            WHEN t.status IN ('approved','cancelled')
+              AND (s.status IS NULL OR s.status IN ('closed','cancelled')) THEN 'supervision_retained'
+            WHEN t.lead_alert_id IS NOT NULL OR t.organization_name COLLATE "C"<>f.organization_name
+              THEN 'supervision_open'
+            WHEN t.merge_history_scope IS NOT NULL OR s.merge_history_version IS NOT NULL
+              THEN 'supervision_already_handed_off'
+            WHEN t.status='draft' AND t.published_at IS NULL AND s.status IS NULL THEN 'supervision_transfer'
+            WHEN t.status NOT IN ('draft','cancelled') AND t.published_at IS NOT NULL
+              THEN 'supervision_issued_transfer'
+            ELSE 'supervision_open'
+        END AS handoff_rule
+    FROM supervision_tasks t JOIN moved f ON f.id=t.filing_id
+    LEFT JOIN supervision_site_inspections s ON s.task_id=t.id
 ), dependencies(kind,id,filing_id,number,title,status,organization,version,rule) AS (
     SELECT 'filing',f.id,f.id,f.number,f.system_name,
         CASE WHEN f.cancelled_at IS NULL THEN f.status ELSE 'cancelled' END,
@@ -175,8 +195,7 @@ WITH moved AS (
         h.status,h.organization_name,h.version,
         CASE WHEN h.status='closed' THEN 'hazard_retained'
              WHEN EXISTS (SELECT 1 FROM local_alerts a WHERE a.hazard_id=h.id) THEN 'hazard_open'
-             WHEN h.status IN ('pending_dispatch','open','returned') AND NOT EXISTS (
-                 SELECT 1 FROM hazard_attachments a WHERE a.hazard_id=h.id)
+             WHEN h.status IN ('pending_dispatch','open','returned','pending_retest','pending_review')
              THEN 'hazard_transfer' ELSE 'hazard_open' END
     FROM hazards h
     UNION ALL
@@ -195,16 +214,15 @@ WITH moved AS (
         CASE WHEN m.closed_at IS NULL THEN 'material_issue_open' ELSE 'material_issue_retained' END
     FROM material_issues m LEFT JOIN reports r ON r.id=m.case_id JOIN moved f ON f.id=COALESCE(r.filing_id,m.case_id)
     UNION ALL
-    SELECT 'supervision',t.id,f.id,f.number,t.title,t.status,t.organization_name,t.version,
-        CASE WHEN t.status IN ('approved','cancelled') THEN 'supervision_retained'
-             WHEN t.status='draft' AND t.published_at IS NULL AND t.lead_alert_id IS NULL
-             THEN 'supervision_transfer' ELSE 'supervision_open' END
-    FROM supervision_tasks t JOIN moved f ON f.id=t.filing_id
+    SELECT 'supervision',t.id,t.filing_id,t.current_filing_number,t.title,t.status,t.organization_name,
+        t.version,t.handoff_rule FROM supervisions t
     UNION ALL
-    SELECT 'supervision-site',t.id,f.id,f.number,t.title,s.status,t.organization_name,s.version,
-        CASE WHEN s.status IN ('closed','cancelled') THEN 'supervision_site_retained'
+    SELECT 'supervision-site',t.id,t.filing_id,t.current_filing_number,t.title,t.site_status,t.organization_name,
+        t.site_version,CASE WHEN t.site_status IN ('closed','cancelled') THEN 'supervision_site_retained'
+             WHEN t.handoff_rule='supervision_issued_transfer' THEN 'supervision_site_transfer'
+             WHEN t.handoff_rule='supervision_already_handed_off' THEN t.handoff_rule
              ELSE 'supervision_site_open' END
-    FROM supervision_site_inspections s JOIN supervision_tasks t ON t.id=s.task_id JOIN moved f ON f.id=t.filing_id
+    FROM supervisions t WHERE t.site_status IS NOT NULL
     UNION ALL
     SELECT 'material-expiry',e.id,f.id,f.number,'材料有效期',s.date_status,
         s.organization_name,e.version,
@@ -245,13 +263,24 @@ func recordComplexMergeImpact(ctx context.Context, tx pgx.Tx, plan mergePlan, me
 // 返回值 写入成功为 nil，发现错误时由调用方原子回滚。
 func deliverComplexHandoffs(ctx context.Context, tx pgx.Tx, plan mergePlan) error {
 	for _, item := range plan.Impacts {
-		if item.Kind != "hazard" || item.Disposition != "transfer" || item.Status == "pending_dispatch" {
+		if item.Disposition != "transfer" {
 			continue
 		}
-		notice := reviewinbox.Notice{Audience: "operator", Resource: "hazards",
-			ResourceID: item.ID, Version: item.Version + 1, State: item.Status,
-			Recipient: plan.Target.ScopeName, Reference: item.Number, Subject: item.Title,
-			Comment: "单位归并后，请接续本项隐患整改并按期提交本轮证据。"}
+		notice := reviewinbox.Notice{Audience: "operator", ResourceID: item.ID, Version: item.Version + 1,
+			Recipient: plan.Target.ScopeName, Reference: item.Number, Subject: item.Title}
+		switch {
+		case item.Kind == "filing":
+			notice.Resource, notice.State = "filings", "merge_handoff"
+			notice.Comment = "单位归并后，请查看本项首报的办理进度。"
+		case item.Kind == "hazard" && item.Status != "pending_dispatch":
+			notice.Resource, notice.State = "hazards", item.Status
+			notice.Comment = "单位归并后，请接续本项隐患并查看当前办理进度。"
+		case item.Kind == "supervision" && item.Status != "draft":
+			notice.Resource, notice.State = "supervisions", "merge_handoff"
+			notice.Comment = "单位归并后，请查看本项监督任务及现场检查的办理进度。"
+		default:
+			continue
+		}
 		if err := reviewinbox.Deliver(ctx, tx, notice); err != nil {
 			return err
 		}
@@ -266,8 +295,7 @@ func queueComplexDependencies(batch *pgx.Batch, plan mergePlan) {
 	for _, item := range plan.Impacts {
 		switch {
 		case item.Kind == "supervision" && item.Disposition == "transfer":
-			batch.Queue(`UPDATE supervision_tasks SET organization_name=$2,version=version+1,
-				updated_at=clock_timestamp() WHERE id=$1`, item.ID, plan.Target.ScopeName)
+			queueSupervisionHandoff(batch, item, plan.Target.ScopeName)
 		case item.Kind == "material-expiry" && item.Disposition == "transfer":
 			batch.Queue(`UPDATE material_expiry_records SET current_organization_name=$2,
 				handoff_version=version+1,handoff_valid_until=valid_until,handoff_cycle=cycle,
@@ -292,11 +320,42 @@ func queueComplexDependencies(batch *pgx.Batch, plan mergePlan) {
 				WHERE h.id=$1 AND f.id=$3 AND h.frozen_organization_name IS NULL`,
 				item.ID, item.SourceName, item.FilingID)
 		case item.Kind == "hazard" && item.Disposition == "transfer":
-			batch.Queue(`UPDATE hazard_events SET merge_history_scope=$2
-				WHERE hazard_id=$1 AND merge_history_scope IS NULL`, item.ID, item.SourceName)
-			batch.Queue(`UPDATE hazard_items SET version=version+1 WHERE id=$1`, item.ID)
+			queueHazardHandoff(batch, item)
 		}
 	}
+}
+
+// queueSupervisionHandoff 移交年度任务与现场检查，冻结已获送达的原收件版本及状态。
+// 参数 batch 为归并事务的批量写入，item、targetScope 为原监督任务及承接范围。
+// 返回值 无。
+func queueSupervisionHandoff(batch *pgx.Batch, item mergeImpact, targetScope string) {
+	if item.Status == "draft" {
+		batch.Queue(`UPDATE supervision_tasks SET organization_name=$2,version=version+1,
+			updated_at=clock_timestamp() WHERE id=$1`, item.ID, targetScope)
+		return
+	}
+	batch.Queue(`UPDATE supervision_tasks SET organization_name=$2,
+		merge_history_scope=organization_name,merge_history_version=version,
+		merge_history_snapshot=jsonb_build_object('status',status,'submitted_at',submitted_at,
+			'submitted_version',submitted_version,'return_version',return_version,'correction_kind',correction_kind),
+		version=version+1,updated_at=clock_timestamp() WHERE id=$1`, item.ID, targetScope)
+	batch.Queue(`UPDATE supervision_site_inspections SET merge_history_version=version,
+		merge_history_snapshot=jsonb_build_object('status',status,'visit_at',visit_at,'location',location,
+			'inspectors',inspectors,'outcome',outcome,'follow_up_due_on',follow_up_due_on),
+		version=version+1 WHERE task_id=$1`, item.ID)
+}
+
+// queueHazardHandoff 保留原单位证据及回执快照，并划定承接方整改版本起点。
+// 参数 batch 为归并事务内的批量写入，item 为已核对的隐患及原备案。
+// 返回值 无。
+func queueHazardHandoff(batch *pgx.Batch, item mergeImpact) {
+	batch.Queue(`UPDATE hazard_attachments SET merge_history_scope=$2
+		WHERE hazard_id=$1 AND merge_history_scope IS NULL`, item.ID, item.SourceName)
+	batch.Queue(`UPDATE hazard_events e SET merge_history_scope=$2,
+		merge_history_number=f.number,merge_history_system_name=f.system_name
+		FROM business_cases f WHERE e.hazard_id=$1 AND e.merge_history_scope IS NULL AND f.id=$3`,
+		item.ID, item.SourceName, item.FilingID)
+	batch.Queue(`UPDATE hazard_items SET version=version+1,handoff_version=version+1 WHERE id=$1`, item.ID)
 }
 
 // 仅封存原单位在本次归并生效前已经具备的正式报告查看范围。
@@ -304,7 +363,7 @@ const freezeApprovedReportHistory = `
 	UPDATE business_cases r SET merge_history_scope=f.organization_name,
 		merge_history_number=f.number,merge_history_system_name=f.system_name
 	FROM business_cases f
-	WHERE f.id::text=ANY($1::text[]) AND r.filing_id=f.id
+	WHERE f.id::text=ANY($1::text[]) AND f.status='approved' AND r.filing_id=f.id
 	  AND r.kind='report' AND r.status='approved' AND r.discarded_at IS NULL
 	  AND r.merge_history_scope IS NULL
 	  AND COALESCE(NULLIF(r.directory_snapshot#>>'{unit,scopeName}',''),

@@ -9,7 +9,8 @@ import type { DirectoryOption } from '../lib/directory'
 import { queryValue } from '../lib/paging'
 import { useDirectoryInstitution } from '../lib/useDirectoryInstitution'
 import {
-  implementationPath, implementationRecord, implementationTypes,
+  formatImplementationRuleTime, implementationPath, implementationRecord, implementationTypes,
+  watchImplementationRuleTimes,
   type FilingOption, type ImplementationDetail, type ImplementationInput,
   type ImplementationMutation, type ImplementationQuota,
 } from '../lib/implementations'
@@ -42,6 +43,10 @@ const stale = ref(false)
 const saving = ref(false)
 const version = ref<number>()
 const isCorrection = ref(false)
+const isAmendment = ref(false)
+const lockFiling = computed(() => isCorrection.value || isAmendment.value)
+const planEditDeadline = ref<string>()
+const existingCooldown = ref<string>()
 const searchText = ref('')
 const options = ref<FilingOption[]>([])
 const selected = ref<FilingOption>()
@@ -49,13 +54,14 @@ const searching = ref(false)
 const searchError = ref('')
 const quota = ref<ImplementationQuota>()
 const quotaError = ref('')
+const resubmitAvailableAt = computed(() => existingCooldown.value ?? quota.value?.resubmitAvailableAt)
 const preferDirectory = ref(false)
 const effectiveInstitution = computed(() => (institution.value || fields.assessmentOrg || selected.value?.assessmentOrg || '').trim())
 const { option: directoryInstitution, loading: checkingInstitution } =
   useDirectoryInstitution(() => props.operator ? '' : effectiveInstitution.value)
 const useReporterPicker = computed(() => !props.operator && Boolean(effectiveInstitution.value)
   && Boolean(directoryInstitution.value?.id || fields.reporterId))
-const checkingReporter = computed(() => checkingInstitution.value && !useReporterPicker.value)
+const checkingReporter = computed(() => !isAmendment.value && checkingInstitution.value && !useReporterPicker.value)
 let detailRequest: AbortController | undefined
 let choicesRequest: AbortController | undefined
 let quotaRequest: AbortController | undefined
@@ -96,15 +102,15 @@ async function findFilings() {
 }
 
 /**
- * 用途 加载报备草稿所选备案的当年变更次数。
- * 参数 无，类型及备案来自当前表单。
- * 返回值 额度读取任务。
+ * 用途 加载草稿所选备案的年度额度与冷却时间。
+ * 参数 无，备案来自当前表单。
+ * 返回值 规则读取任务。
  */
 async function loadQuota() {
   quotaRequest?.abort()
   quota.value = undefined
   quotaError.value = ''
-  if (isCorrection.value || fields.type !== 'change' || !fields.filingId) return
+  if (lockFiling.value || !fields.filingId) return
   const request = new AbortController()
   quotaRequest = request
   try {
@@ -128,6 +134,9 @@ function populate(record: ImplementationDetail) {
     return
   }
   isCorrection.value = record.status === 'returned'
+  isAmendment.value = record.status === 'submitted'
+  planEditDeadline.value = record.planEditDeadline
+  existingCooldown.value = record.resubmitAvailableAt
   version.value = record.version
   const { filingId, type, reporter, plannedStart, plannedEnd, plan, assessmentOrg } = record
   Object.assign(fields, {
@@ -156,6 +165,9 @@ async function load() {
   selected.value = undefined
   version.value = undefined
   isCorrection.value = false
+  isAmendment.value = false
+  planEditDeadline.value = undefined
+  existingCooldown.value = undefined
   options.value = []
   searchText.value = ''
   searchError.value = ''
@@ -180,7 +192,7 @@ async function load() {
     const result = await api<ImplementationDetail>(recordURL.value, { signal: request.signal })
     if (request.signal.aborted) return
     populate(result)
-    if (!isCorrection.value && !loadError.value) void findFilings()
+    if (!lockFiling.value && !loadError.value) void findFilings()
   } catch (error) {
     if (!request.signal.aborted && !isAbort(error)) loadError.value = errorText(error)
   } finally {
@@ -222,12 +234,25 @@ function chooseReporter(item?: DirectoryOption) {
 }
 
 /**
+ * 用途 到达测评开始日零点时提醒用户重新查看报备，并阻止继续保存编辑。
+ * 参数 无，截止时间取自当前报备。
+ * 返回值 已超过计划编辑期限时为真。
+ */
+function closeElapsedPlan() {
+  if (!planEditDeadline.value || Date.now() < Date.parse(planEditDeadline.value)) return false
+  stale.value = true
+  formError.value = '已到测评开始日零点，无法保存计划修改。'
+  return true
+}
+
+/**
  * 用途 保存实施报备表单的必要字段。
  * 参数 无，使用表单快照和编辑时的版本。
  * 返回值 保存及成功后的导航任务。
  */
 async function save() {
   if (saving.value || stale.value || loading.value || loadError.value || checkingReporter.value) return
+  if (closeElapsedPlan()) return
   const current = recordURL.value
   const editing = Boolean(id.value)
   const { filingId, type, plannedStart, plannedEnd } = fields
@@ -244,7 +269,7 @@ async function save() {
     formError.value = '请选择与备案现有测评机构不同的目标机构。'
     return
   }
-  if (useReporterPicker.value && !fields.reporterId) {
+  if (!isAmendment.value && useReporterPicker.value && !fields.reporterId) {
     formError.value = '请从测评人员名录选择报备人员。'
     return
   }
@@ -263,14 +288,19 @@ async function save() {
   } catch (error) {
     if (recordURL.value !== current) return
     formError.value = errorText(error)
-    if (error instanceof ApiError && error.code === 'stale_version') stale.value = true
+    if (error instanceof ApiError && ['stale_version', 'plan_edit_deadline'].includes(error.code)) stale.value = true
   } finally {
     saving.value = false
   }
 }
 
 watch([recordURL, pinnedFiling], load, { immediate: true })
-watch([() => fields.type, () => fields.filingId, isCorrection], loadQuota)
+watch([() => fields.filingId, lockFiling], loadQuota)
+watchImplementationRuleTimes(() => ({ planEditDeadline: planEditDeadline.value }), closeElapsedPlan)
+watchImplementationRuleTimes(() => ({ resubmitAvailableAt: resubmitAvailableAt.value }), () => {
+  if (lockFiling.value) existingCooldown.value = undefined
+  else void loadQuota()
+})
 onBeforeUnmount(() => {
   detailRequest?.abort()
   choicesRequest?.abort()
@@ -282,14 +312,16 @@ onBeforeUnmount(() => {
   <section class="form-page">
     <RouterLink class="back-link" :to="returnTo"><ArrowLeft :size="16" aria-hidden="true" />{{ id ? '返回报备详情' : sourceApplication ? '返回备案变更申请' : '返回实施管理' }}</RouterLink>
     <header class="page-header">
-      <div><h1>{{ id ? '编辑实施报备' : '新建实施报备' }}</h1>
-        <p>{{ isCorrection ? '按退回意见补充报备信息，保存后重新提交。' : '选择有效备案并填写实施计划。' }}</p>
+      <div><h1>{{ isAmendment ? '修改实施计划' : id ? '编辑实施报备' : '新建实施报备' }}</h1>
+        <p v-if="isCorrection">按退回意见补充报备信息，保存后重新提交。</p>
+        <p v-else-if="isAmendment">修改计划日期和范围，报备保持待受理。</p>
+        <p v-else>选择有效备案并填写实施计划。</p>
       </div>
     </header>
     <AsyncState :loading="loading" :error="loadError" @retry="load">
       <form class="panel form-panel" @submit.prevent="save">
         <div class="form-grid">
-          <div v-if="!isCorrection && !pinnedFiling" class="field wide">
+          <div v-if="!lockFiling && !pinnedFiling" class="field wide">
             <label for="implementation-filing-search">检索备案</label>
             <div class="input-action">
               <input id="implementation-filing-search" v-model="searchText" type="search" maxlength="120"
@@ -302,7 +334,7 @@ onBeforeUnmount(() => {
           </div>
           <label class="field">
             <span>关联备案</span>
-            <select v-model="fields.filingId" required :disabled="Boolean(pinnedFiling) || isCorrection || saving" @change="chooseFiling">
+            <select v-model="fields.filingId" required :disabled="Boolean(pinnedFiling) || lockFiling || saving" @change="chooseFiling">
               <option value="" disabled>{{ searching ? '加载候选…' : '选择已通过的有效备案' }}</option>
               <option v-for="option in filingOptions" :key="option.id" :value="option.id">{{ option.number }} · {{ option.systemName }}</option>
             </select>
@@ -312,35 +344,38 @@ onBeforeUnmount(() => {
           </label>
           <label class="field">
             <span>报备类型</span>
-            <select v-model="fields.type" :disabled="isCorrection || saving">
+            <select v-model="fields.type" :disabled="lockFiling || saving">
               <option v-for="(label, value) in (operator ? { change: implementationTypes.change } : implementationTypes)" :key="value" :value="value">{{ label }}</option>
             </select>
           </label>
-          <p v-if="quota && !isCorrection" class="wide" role="status">
+          <p v-if="quota && fields.type === 'change' && !lockFiling" class="wide" role="status">
             {{ quota.year }} 年变更已用 {{ quota.used }} 次，剩余 {{ quota.limit - quota.used }} 次。
             {{ quota.used === quota.limit ? '当前额度已用完，可以保存草稿。' : '首次提交后占用一次额度。' }}
+          </p>
+          <p v-if="resubmitAvailableAt" class="wide" role="status">
+            本备案的撤销冷却期截至 {{ formatImplementationRuleTime(resubmitAvailableAt) }}。
           </p>
           <p v-if="quotaError" class="form-message error-message wide" role="alert">{{ quotaError }}</p>
           <DirectoryPicker v-if="useReporterPicker" v-model="fields.reporterId" kind="person"
             label="报备人员" :institution="effectiveInstitution" :initial-label="fields.reporter"
-            required :disabled="saving" @picked="chooseReporter" />
+            required :disabled="isAmendment || saving" @picked="chooseReporter" />
           <p v-else-if="checkingReporter" class="field" role="status"><span>报备人员</span><small>正在核对机构名录…</small></p>
           <label v-else class="field">
-            <span>报备人员</span><input v-model="fields.reporter" type="text" required maxlength="120" :disabled="saving" />
+            <span>报备人员</span><input v-model="fields.reporter" type="text" required maxlength="120" :disabled="isAmendment || saving" />
           </label>
           <label class="field">
-            <span>联系电话（选填）</span><input v-model="fields.contact" type="tel" maxlength="60" :disabled="saving" />
+            <span>联系电话（选填）</span><input v-model="fields.contact" type="tel" maxlength="60" :disabled="isAmendment || saving" />
           </label>
           <div v-if="!institutional" class="field wide">
             <DirectoryPicker v-if="preferDirectory" v-model="fields.assessmentOrg" kind="institution"
               :label="operator ? '目标测评机构' : '测评机构'" :required="operator" :initial-label="fields.assessmentOrg"
-              :disabled="saving || (operator && (isCorrection || Boolean(sourceApplication)))" @picked="clearReporter" />
+              :disabled="isAmendment || saving || (operator && (isCorrection || Boolean(sourceApplication)))" @picked="clearReporter" />
             <label v-else class="field"><span>{{ operator ? '目标测评机构' : '测评机构' }}</span>
               <input v-model="fields.assessmentOrg" type="text" maxlength="200" :required="operator"
                 :placeholder="operator ? '填写新的测评机构' : selected?.assessmentOrg || '留空时沿用备案测评机构'"
-                :disabled="saving || (operator && (isCorrection || Boolean(sourceApplication)))" @change="clearReporter" />
+                :disabled="isAmendment || saving || (operator && (isCorrection || Boolean(sourceApplication)))" @change="clearReporter" />
             </label>
-            <button v-if="!operator || (!isCorrection && !sourceApplication)" class="text-action directory-mode" type="button"
+            <button v-if="!isAmendment && (!operator || (!isCorrection && !sourceApplication))" class="text-action directory-mode" type="button"
               :disabled="saving" @click="preferDirectory = !preferDirectory">{{ preferDirectory ? '手工录入办理名称' : '从机构名录选择' }}</button>
           </div>
           <p v-else class="field wide"><span>测评机构</span><strong>{{ institution }}</strong></p>
@@ -354,7 +389,8 @@ onBeforeUnmount(() => {
           <label class="field wide">
             <span>实施计划与范围</span><textarea v-model="fields.plan" rows="5" required maxlength="5000"
               placeholder="填写实施内容、影响范围及计划时间窗口" :disabled="saving" />
-            <small v-if="!isCorrection">首次提交后的 24 小时内，发起人可在受理前撤销，释放已占用的变更次数。</small>
+            <small v-if="planEditDeadline">计划修改截止于 {{ formatImplementationRuleTime(planEditDeadline) }}。</small>
+            <small v-else>测评开始前，发起人可在提交后 24 小时内且未受理时撤销。测评开始后可撤销未办结报备。撤销后，同一备案须等待 15 天才能重报。</small>
           </label>
         </div>
         <p v-if="formError" class="form-message error-message" role="alert">{{ formError }}</p>

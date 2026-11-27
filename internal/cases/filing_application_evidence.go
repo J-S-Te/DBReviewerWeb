@@ -51,6 +51,11 @@ func checkApplicationEvidence(ctx context.Context, tx pgx.Tx, id string, app *ap
 		if !found {
 			return errApplicationMaterials
 		}
+		if action == submit {
+			if err := checkConfiguredMaterials(ctx, tx, app.kind, id); err != nil {
+				return err
+			}
+		}
 	}
 	if app.kind != applicationChange || app.before.AssessmentOrg == app.after.AssessmentOrg {
 		return nil

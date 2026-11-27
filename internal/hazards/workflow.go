@@ -102,15 +102,16 @@ func lockHazardScope(ctx context.Context, tx pgx.Tx, id string) error {
 		id, operatorOrganization(ctx), hazardInstitution(ctx)).Scan(&matched)
 }
 
-// requireEvidence 核验整改人已提交本轮材料，退回后的补正必须登记新证据。
+// requireEvidence 核验整改人已提交本轮材料，退回或交接后必须登记新的证据。
 // 参数 ctx 为请求上下文，tx 为已锁目标行的事务，id 为隐患标识。
 // 返回值 可提交时为 nil，缺失本轮材料或查询失败时返回错误。
 func requireEvidence(ctx context.Context, tx pgx.Tx, id string) error {
 	var ready bool
 	err := tx.QueryRow(ctx, `SELECT EXISTS (
-		SELECT 1 FROM hazard_attachments a WHERE a.hazard_id=$1 AND a.kind='evidence'
-		AND a.item_version>coalesce((SELECT max(version) FROM hazard_events
-		    WHERE hazard_id=$1 AND action IN ('return_for_correction','retest_return')),0)
+		SELECT 1 FROM hazard_attachments a JOIN hazard_items h ON h.id=a.hazard_id
+		WHERE a.hazard_id=$1 AND a.kind='evidence'
+		AND a.item_version>GREATEST(h.handoff_version,COALESCE((SELECT max(version) FROM hazard_events
+		    WHERE hazard_id=$1 AND action IN ('return_for_correction','retest_return')),0))
 	)`, id).Scan(&ready)
 	if err == nil && !ready {
 		return errEvidence

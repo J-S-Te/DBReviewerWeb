@@ -20,6 +20,7 @@ import (
 	"grade-business/internal/alerts"
 	"grade-business/internal/app"
 	"grade-business/internal/archives"
+	"grade-business/internal/assessmentdue"
 	"grade-business/internal/audittrail"
 	"grade-business/internal/cases"
 	"grade-business/internal/compliance"
@@ -169,6 +170,7 @@ func serve(ctx context.Context, cfg settings) error {
 	stopped := make(chan struct{})
 	alertsStopped := make(chan struct{})
 	expiriesStopped := make(chan struct{})
+	assessmentDueStopped := make(chan struct{})
 	remindersStopped := make(chan struct{})
 	go func() { defer close(stopped); checks.Run(worker) }()
 	localAlerts := alerts.NewWithRuleWindows(pool, "本地预警任务", alerts.RuleWindows{
@@ -177,6 +179,8 @@ func serve(ctx context.Context, cfg settings) error {
 	go func() { defer close(alertsStopped); localAlerts.Run(worker) }()
 	expiries := materialexpiry.New(pool, records, cfg.operator)
 	go func() { defer close(expiriesStopped); expiries.Run(worker) }()
+	assessmentDues := assessmentdue.New(pool, cfg.operator)
+	go func() { defer close(assessmentDueStopped); assessmentDues.Run(worker) }()
 	go func() {
 		defer close(remindersStopped)
 		windows := cfg.reviewWindows
@@ -191,6 +195,7 @@ func serve(ctx context.Context, cfg settings) error {
 		<-stopped
 		<-alertsStopped
 		<-expiriesStopped
+		<-assessmentDueStopped
 		<-remindersStopped
 	}()
 	return listen(ctx, cfg.address, handler)
@@ -233,7 +238,7 @@ func materialSource(records *cases.Service) precheck.Source {
 		}
 		materials := make([]precheck.Material, 0, len(snapshot.Attachments))
 		for _, file := range snapshot.Attachments {
-			materials = append(materials, precheck.Material{ID: file.ID, Kind: file.Kind})
+			materials = append(materials, precheck.Material{ID: file.ID, Kind: file.Kind, FileName: file.FileName})
 		}
 		return precheck.Snapshot{Revision: snapshot.Revision, Materials: materials}, nil
 	}
@@ -274,6 +279,7 @@ func routes(cfg settings, pool *pgxpool.Pool, records *cases.Service,
 	alertService.RegisterOperator(mux)
 	alertService.RegisterInstitution(mux)
 	materialexpiry.New(pool, records, cfg.operator).Register(mux)
+	assessmentdue.New(pool, cfg.operator).Register(mux)
 	publications.NewWithAttachments(pool, cfg.operator, records).Register(mux)
 	supervision.New(pool, records, cfg.operator).Register(mux)
 	dashboard.Register(mux, pool, workflowreminders.Windows{

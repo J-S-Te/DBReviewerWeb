@@ -2,6 +2,7 @@ import { knownActions, levels, statuses, type CaseAction, type CaseMutation, typ
   type ReviewAction, type Status } from './domain'
 
 import type { ImplementationStatus } from './implementations'
+import type { FilingMaterialRule } from './filingPolicy'
 
 export const filingApplicationsPath = '/filing-applications'
 export type FilingApplicationType = 'change' | 'cancel'
@@ -48,6 +49,7 @@ export interface FilingApplicationDetail extends FilingApplicationSummary {
   implementationId?: string
   retestImplementation?: { id: string; status: ImplementationStatus }
   requiredMaterials?: string[]
+  policyMaterials?: FilingMaterialRule[]
   receiptAvailable?: boolean
 }
 

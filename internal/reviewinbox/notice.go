@@ -90,10 +90,21 @@ const listSQL = `
 	    CASE
 	        WHEN issue.id IS NOT NULL THEN CASE WHEN issue.closed_at IS NULL THEN 'open' ELSE 'closed' END
 	        WHEN expiry.id IS NOT NULL THEN expiry.date_status
+	        WHEN due_filing.id IS NOT NULL THEN CASE
+	            WHEN due_record.closed_at IS NOT NULL THEN 'closed'
+	            WHEN due_filing.status<>'approved' OR due_filing.cancelled_at IS NOT NULL THEN 'suspended'
+	            WHEN due_record.due_on < (current_timestamp AT TIME ZONE 'Asia/Shanghai')::date THEN 'expired'
+	            WHEN due_record.due_on = (current_timestamp AT TIME ZONE 'Asia/Shanghai')::date THEN 'due'
+	            WHEN due_record.due_on <= (current_timestamp AT TIME ZONE 'Asia/Shanghai')::date + due_record.warning_days THEN 'due_soon'
+	            ELSE 'upcoming' END
 	        WHEN n.resource='supervision-site' THEN
-	            CASE WHEN supervision_scope.current_owner THEN site.status END
+	            CASE WHEN supervision.organization_name=n.recipient AND supervision_scope.current_owner THEN site.status
+	                 WHEN supervision.merge_history_scope=n.recipient THEN site.merge_history_snapshot->>'status' END
 	        WHEN supervision.id IS NOT NULL THEN
-	            CASE WHEN left(n.state,5)='site_' THEN site.status ELSE supervision.status END
+	            CASE WHEN supervision.merge_history_scope=n.recipient THEN
+	                   CASE WHEN left(n.state,5)='site_' THEN site.merge_history_snapshot->>'status'
+	                        ELSE supervision.merge_history_snapshot->>'status' END
+	                 WHEN left(n.state,5)='site_' THEN site.status ELSE supervision.status END
 	        WHEN (n.audience='institution' AND filing.assessment_org=n.recipient)
 	          OR (n.audience='operator' AND filing.organization_name=n.recipient) THEN
 	            CASE WHEN filing.cancelled_at IS NULL THEN filing.status ELSE 'cancelled' END
@@ -114,7 +125,8 @@ const listSQL = `
 	LEFT JOIN business_cases assessment ON n.resource='reports' AND assessment.id=n.resource_id AND assessment.kind='report'
 	LEFT JOIN material_issues issue ON n.resource='material-issues' AND issue.id=n.resource_id
 	LEFT JOIN supervision_tasks supervision ON n.resource IN ('supervisions','supervision-site')
-	    AND supervision.id=n.resource_id AND supervision.organization_name COLLATE "C"=n.recipient
+	    AND supervision.id=n.resource_id AND (supervision.organization_name COLLATE "C"=n.recipient
+	      OR supervision.merge_history_scope COLLATE "C"=n.recipient)
 	LEFT JOIN supervision_site_inspections site ON site.task_id=supervision.id
 	LEFT JOIN supervision_filing_scope supervision_scope ON n.resource='supervision-site'
 	    AND supervision_scope.task_id=supervision.id
@@ -123,6 +135,11 @@ const listSQL = `
 	      (n.audience='operator' AND expiry.organization_name COLLATE "C"=n.recipient) OR
 	      (n.audience='institution' AND expiry.institution_name COLLATE "C"=n.recipient)
 	    )
+	LEFT JOIN assessment_due_records due_record ON n.resource='assessment-dues' AND due_record.id=n.resource_id
+	LEFT JOIN business_cases due_filing ON due_filing.id=due_record.filing_id AND (
+	    (n.audience='operator' AND due_filing.organization_name COLLATE "C"=n.recipient) OR
+	    (n.audience='institution' AND due_filing.assessment_org COLLATE "C"=n.recipient)
+	)
 	LEFT JOIN filing_applications a ON n.resource='filing-applications' AND a.id=n.resource_id
 	LEFT JOIN implementation_reports i ON n.resource='implementations' AND i.id=n.resource_id
 	LEFT JOIN business_cases implementation_filing ON implementation_filing.id=i.filing_id

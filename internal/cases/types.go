@@ -3,7 +3,9 @@ package cases
 import (
 	"time"
 
+	"grade-business/internal/classification"
 	"grade-business/internal/directoryref"
+	"grade-business/internal/filingpolicy"
 )
 
 // Attachment 提供可公开的材料元数据。
@@ -39,13 +41,15 @@ type recordRow struct {
 
 type recordDetail struct {
 	recordRow
-	FilingID           string                 `json:"filingId,omitempty"`
-	Version            int64                  `json:"version"`
-	AllowedActions     []string               `json:"allowedActions"`
-	RequiredMaterials  []string               `json:"requiredMaterials,omitempty"`
-	ReceiptAvailable   *bool                  `json:"receiptAvailable,omitempty"`
-	AssessmentPersonID *string                `json:"assessmentPersonId,omitempty"`
-	DirectorySnapshot  *directoryref.Snapshot `json:"directorySnapshot,omitempty"`
+	FilingID           string                     `json:"filingId,omitempty"`
+	Version            int64                      `json:"version"`
+	AllowedActions     []string                   `json:"allowedActions"`
+	RequiredMaterials  []string                   `json:"requiredMaterials,omitempty"`
+	ReceiptAvailable   *bool                      `json:"receiptAvailable,omitempty"`
+	AssessmentPersonID *string                    `json:"assessmentPersonId,omitempty"`
+	DirectorySnapshot  *directoryref.Snapshot     `json:"directorySnapshot,omitempty"`
+	Classification     *classification.Assessment `json:"classificationAssessment,omitempty"`
+	PolicyMaterials    []filingpolicy.Rule        `json:"policyMaterials,omitempty"`
 	operatorOrigin     bool
 	withdrawalPending  bool
 }
@@ -56,11 +60,12 @@ type listResponse struct {
 }
 
 type filingInput struct {
-	Number           string `json:"number"`
-	SystemName       string `json:"systemName"`
-	OrganizationName string `json:"organizationName"`
-	AssessmentOrg    string `json:"assessmentOrg"`
-	Level            string `json:"level"`
+	Number           string                `json:"number"`
+	SystemName       string                `json:"systemName"`
+	OrganizationName string                `json:"organizationName"`
+	AssessmentOrg    string                `json:"assessmentOrg"`
+	Level            string                `json:"level"`
+	Classification   *classification.Input `json:"classificationAssessment,omitempty"`
 }
 
 type reportInput struct {

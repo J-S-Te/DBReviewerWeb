@@ -24,7 +24,7 @@ export type BusinessResource = keyof typeof businessResources
 export interface BusinessFeedbackMessage {
   id: string
   resource: BusinessResource | 'alerts' | 'reports' | 'material-issues'
-    | 'supervisions' | 'supervision-site' | 'material-expiries'
+    | 'supervisions' | 'supervision-site' | 'material-expiries' | 'assessment-dues'
   resourceId: string
   reference: string
   subject: string
@@ -102,6 +102,10 @@ const reminderLabels: Readonly<Record<string, string>> = {
   site_returned: '现场整改补正', site_closed: '现场检查已办结', site_cancelled: '现场检查已取消',
   material_due: '材料即将到期', material_expired: '材料已到期', material_renewal_approved: '材料续办已确认',
   material_renewal_rejected: '材料续办退回', material_expiry_retired: '材料有效期已停用',
+  assessment_due_soon: '系统测评即将到期', assessment_due: '系统测评到期',
+}
+export const assessmentDueLabels: Readonly<Record<string, string>> = {
+  upcoming: '待到期', due_soon: '临近到期', due: '今日到期', expired: '已逾期', closed: '已办结', suspended: '已暂停',
 }
 const supervisionLabels: Readonly<Record<string, string>> = {
   draft: '草稿', open: '待自查', submitted: '待监管审核',
@@ -143,6 +147,7 @@ export function businessStatus(resource: BusinessFeedbackMessage['resource'], st
   if (Object.hasOwn(reminderLabels, status)) return reminderLabels[status] ?? status
   if (resource === 'material-issues') return materialIssueLabels[status] ?? status
   if (resource === 'material-expiries') return expiryLabels[status] ?? status
+  if (resource === 'assessment-dues') return assessmentDueLabels[status] ?? status
   if (resource === 'supervisions' || resource === 'supervision-site') return supervisionLabels[status] ?? status
   const labels: Readonly<Record<string, string>> | undefined = resource === 'alerts'
     ? { ...alertDispositionStatuses, ...alertStatuses }

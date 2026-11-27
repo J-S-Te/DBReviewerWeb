@@ -3,7 +3,7 @@ import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch 
 import {
   Bell, BellRing, BookOpenText, Building2, ClipboardCheck, ClipboardList, ClipboardPenLine,
   FileChartColumn, FileUp, Files, FolderArchive, History, LayoutDashboard, ListChecks,
-  Megaphone, MessageSquareText, Radar, ScanSearch, Settings, ShieldCheck, Users, Workflow, Wrench,
+  Megaphone, MessageSquareText, Radar, ScanSearch, ScanText, Settings, ShieldCheck, Users, Workflow, Wrench,
 } from '@lucide/vue'
 import { useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
 import CopyrightFooter from './components/CopyrightFooter.vue'
@@ -52,6 +52,7 @@ const governance = [
   { key: 'agent', name: 'M5 智能体', icon: BookOpenText, path: '/knowledge' },
   { key: 'screen', name: 'M6 指挥驾驶舱', icon: Radar, path: dashboardPath },
   { key: 'system', name: 'M7 系统管理', icon: Settings, path: '/audit' },
+  { key: 'ai-review', name: 'M8 AI 智能审核', icon: ScanText, path: '' },
 ]
 const navigation = [
   { label: '业务监管', items: regulatory },
@@ -62,12 +63,13 @@ const modules = [
     key: 'grade',
     title: '等级保护',
     subtitle: '备案 · 实施 · 测评 · 整改规划',
-    selected: ['filings', 'implementations', 'reports', 'remediations'],
+    selected: ['filings', 'implementations', 'reports', 'remediations', 'filing-material-policy'],
     tabs: [
       { key: 'filings', name: '备案管理', path: '/filings' },
       { key: 'implementations', name: '实施管理', path: '/implementations' },
       { key: 'reports', name: '测评管理', path: '/reports' },
       { key: 'remediations', name: '整改规划审核', path: '/remediations' },
+      { key: 'filing-material-policy', name: '备案材料规则', path: '/filing-material-policy' },
     ],
   },
   {
@@ -173,7 +175,7 @@ const visibleNavigation = computed(() => navigation.map(group => ({
 const activeScopedNavigation = computed(() => scopedAudience.value && scopedNavigation[scopedAudience.value])
 const activeScopedGroup = computed(() => {
   const resource = route.path.split('/')[2]
-  if (resource === 'material-expiries') return 'alerts'
+  if (resource === 'material-expiries' || resource === 'assessment-dues') return 'alerts'
   if (resource === 'filings' || resource === 'filing-applications') {
     return 'filings'
   }
@@ -390,9 +392,9 @@ onBeforeUnmount(() => {
   <div v-else-if="session" class="workspace v2-shell regulator-shell">
     <a class="skip-link" href="#workspace-content">跳至主要内容</a>
     <aside id="v2-sidebar" class="v2-sidebar" :class="{ 'v2-sidebar-open': sidebarOpen }">
-      <RouterLink class="v2-brand" to="/" aria-label="等级保护智能体工作台">
+      <RouterLink class="v2-brand" to="/" aria-label="网络安全等级保护平台工作台">
         <span class="v2-logo" aria-hidden="true"><ShieldCheck :size="21" /></span>
-        <span>等级保护智能体<small>网络安全监管</small></span>
+        <span>网络安全等级保护平台<small>网络安全监管</small></span>
       </RouterLink>
       <nav aria-label="业务导航" class="v2-navigation">
         <template v-for="group in visibleNavigation" :key="group.label">
@@ -405,9 +407,11 @@ onBeforeUnmount(() => {
               :aria-current="activeGroup === item.key ? 'page' : undefined">
               <span class="v2-nav-icon" aria-hidden="true"><component :is="item.icon" :size="15" /></span>{{ item.name }}
             </RouterLink>
-            <span v-else class="v2-nav-item v2-unavailable" aria-disabled="true" title="本地版本尚未接入">
+            <button v-else class="v2-nav-item v2-unavailable v2-reserved-entry" type="button" disabled
+              title="待对接审核系统" aria-describedby="ai-review-status">
               <span class="v2-nav-icon" aria-hidden="true"><component :is="item.icon" :size="15" /></span>{{ item.name }}
-            </span>
+              <small id="ai-review-status" class="v2-reserved-status">待接入</small>
+            </button>
           </template>
         </template>
       </nav>
@@ -484,6 +488,10 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.v2-reserved-entry {
+  width: 100%; background: transparent; font: inherit; text-align: left; cursor: default;
+}
+.v2-reserved-status { margin-inline-start: auto; font-size: .75rem; white-space: nowrap; }
 .scoped-unread { padding: 0 5px; border-radius: 10px; background: var(--c-primary); color: white; }
 .scoped-topbar { gap: 10px; }
 .scoped-home { color: var(--c-primary-700); font-weight: 600; white-space: nowrap; }

@@ -59,6 +59,8 @@ type taskRecord struct {
 	SubmittedVer   int64
 	ReturnedVer    int64
 	CorrectionKind string
+	HistoryVersion int64
+	Historical     bool
 }
 
 type taskDetail struct {

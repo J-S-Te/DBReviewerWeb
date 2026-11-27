@@ -192,6 +192,9 @@ func (s *Service) handleMaterial(r *http.Request, id, owner string) (attachmentM
 	if err != nil {
 		return attachmentMutation{}, err
 	}
+	if record.Historical {
+		return attachmentMutation{}, pgx.ErrNoRows
+	}
 	if !canUpload(record, owner, kind) {
 		return attachmentMutation{}, errState
 	}

@@ -8,6 +8,8 @@ import BusinessReceiptDialog from '../components/BusinessReceiptDialog.vue'
 import FilingWithdrawalPanel from '../components/FilingWithdrawalPanel.vue'
 import AttachmentPanel from '../components/AttachmentPanel.vue'
 import PrecheckPanel from '../components/PrecheckPanel.vue'
+import ClassificationSummary from '../components/ClassificationSummary.vue'
+import FilingPolicyMaterials from '../components/FilingPolicyMaterials.vue'
 import ReportFeedbackReceipts from '../components/ReportFeedbackReceipts.vue'
 import { filingReviewLabel } from '../lib/domain'
 import StatusBadge from '../components/StatusBadge.vue'
@@ -266,6 +268,12 @@ onBeforeUnmount(() => {
           <div v-if="canEditCase || canReviewCase" class="page-actions">
             <template v-if="canEditCase">
             <BusinessReceiptDialog v-if="kind === 'filings'" resource="filings" :record-id="record.id" />
+            <RouterLink v-if="kind === 'reports' && record.status === 'approved'" class="button neutral"
+              :to="{ path: '/material-expiries', query: { reportId: record.id } }">测评材料有效期</RouterLink>
+            <RouterLink v-if="kind === 'filings' && record.status === 'approved' && !record.cancelledAt"
+              class="button neutral" :to="{ path: '/assessment-dues', query: { filingId: record.id } }">
+              系统测评到期
+            </RouterLink>
             <RouterLink v-if="!changing && record.allowedActions.includes('edit')" class="button neutral"
               :to="{ path: path + '/edit', query: route.query }">
               <Pencil :size="16" aria-hidden="true" />{{ returnedCase ? '编辑补正' : '编辑草稿' }}
@@ -352,6 +360,10 @@ onBeforeUnmount(() => {
               :required="record.requiredMaterials"
               :editable="canEditCase && record.allowedActions.includes('edit')" :loading="attachmentsLoading" :error="attachmentError"
               @uploaded="refresh" @retry="loadAttachments" />
+            <ClassificationSummary v-if="kind === 'filings' && record.classificationAssessment"
+              :assessment="record.classificationAssessment" :declared="record.level" />
+            <FilingPolicyMaterials v-if="kind === 'filings' && record.policyMaterials?.length"
+              :rules="record.policyMaterials" :files="attachments" />
             <PrecheckPanel v-if="hasPermission('admin.grade.case.edit') && kind === 'filings'" :path="path" :revision="revision" />
             <div v-if="canEditCase && reportTab === 'extraction'">
               <ReportExtractionPanel :key="path" :path="path" :attachments="attachments" />

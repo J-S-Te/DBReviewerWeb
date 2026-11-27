@@ -53,6 +53,7 @@ const sourceRelations = `
  JOIN business_cases c ON c.id=a.case_id
  JOIN business_cases f ON f.id=COALESCE(c.filing_id,c.id)
 `
+const assessmentExpiryKindsSQL = `('assessment_conclusion','report_file')`
 const validSource = sourceRelations + `
  CROSS JOIN LATERAL (
    SELECT CASE WHEN c.kind='filing' THEN a.uploaded_at
@@ -128,12 +129,17 @@ func loadRecord(ctx context.Context, db reader, seat scope, id string) (expiryRe
 }
 
 // listRecords 按明确归属和状态筛选，返回有界、稳定翻页的台账。
-// 参数 ctx、seat、state、before 为读取上下文、访问端和筛选条件。
+// 参数 ctx、seat 为读取上下文和访问端，state、reportID、before 为状态、报告和游标。
 // 返回值 可公开记录的有界清单。
-func (s *Service) listRecords(ctx context.Context, seat scope, state string, before int64) (page[expirySummary], error) {
+func (s *Service) listRecords(ctx context.Context, seat scope, state, reportID string,
+	before int64,
+) (page[expirySummary], error) {
 	rows, err := s.db.Query(ctx, "SELECT "+columns+recordSource+`
-	  AND ($3='' OR (CASE WHEN `+originalOperator+` THEN 'retired' ELSE s.date_status END)=$3) AND ($4::bigint=0 OR e.sequence<$4)
-	  ORDER BY e.sequence DESC LIMIT $5`, seat.audience, seat.name, state, before, pageLength+1)
+	  AND ($3='' OR (CASE WHEN `+originalOperator+` THEN 'retired' ELSE s.date_status END)=$3)
+	  AND ($4::bigint=0 OR e.sequence<$4)
+	  AND ($5='' OR (e.case_id=NULLIF($5,'')::uuid AND e.case_kind='report'
+	       AND e.attachment_kind IN `+assessmentExpiryKindsSQL+`))
+	  ORDER BY e.sequence DESC LIMIT $6`, seat.audience, seat.name, state, before, reportID, pageLength+1)
 	if err != nil {
 		return page[expirySummary]{}, err
 	}
@@ -149,9 +155,9 @@ func (s *Service) listRecords(ctx context.Context, seat scope, state string, bef
 }
 
 // sourceOptions 逐页提供仍可登记的正式文件，并隐去内部存储字段。
-// 参数 ctx 控制查询，keyword 和 kind 为材料筛选，before 为续页位置。
+// 参数 ctx 控制查询，keyword、kind、reportID 为材料筛选，before 为续页位置。
 // 返回值 候选材料列表或数据库错误。
-func (s *Service) sourceOptions(ctx context.Context, keyword, kind string,
+func (s *Service) sourceOptions(ctx context.Context, keyword, kind, reportID string,
 	before sourceCursor,
 ) (page[sourceOption], error) {
 	rows, err := s.db.Query(ctx, "SELECT "+sourceColumns+validSource+`
@@ -161,8 +167,10 @@ func (s *Service) sourceOptions(ctx context.Context, keyword, kind string,
 	      f.number,a.file_name)),lower($1))>0)
 	  AND ($2='' OR c.kind=$2)
 	  AND ($3::timestamptz IS NULL OR (a.uploaded_at,a.id)<($3,NULLIF($4,'')::uuid))
-	  ORDER BY a.uploaded_at DESC,a.id DESC LIMIT $5`,
-		keyword, kind, before.uploadedAt, before.attachmentID, pageLength+1)
+	  AND ($5='' OR (c.id=NULLIF($5,'')::uuid AND c.kind='report'
+	       AND a.kind IN `+assessmentExpiryKindsSQL+`))
+	  ORDER BY a.uploaded_at DESC,a.id DESC LIMIT $6`,
+		keyword, kind, before.uploadedAt, before.attachmentID, reportID, pageLength+1)
 	if err != nil {
 		return page[sourceOption]{}, err
 	}

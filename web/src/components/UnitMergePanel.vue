@@ -24,6 +24,7 @@ interface UnitMergePreview {
   impacts?: UnitMergeImpact[]
   target: { id: string; name: string; scopeName: string }
   sources: { id: string; name: string; scopeName: string }[]
+  aliases?: { id: string; name: string; scopeName: string; mergedIntoId: string }[]
   moves: { id: string; number: string; systemName: string; sourceName: string }[]
   blockers: { code: string; message: string; count: number }[]
   membershipsToAdd: number
@@ -236,9 +237,11 @@ defineExpose({ open, openHistory })
         <p><strong>主单位</strong> {{ displayed.target.name }}
           <span v-if="displayed.target.scopeName !== displayed.target.name">（{{ displayed.target.scopeName }}）</span></p>
         <p><strong>来源单位</strong> {{ displayed.sources.map(unit => unit.name).join('、') }}</p>
-        <p>{{ history ? '已迁移' : '拟迁移' }} {{ displayed.moves.length }} 条有效备案，
+        <p>{{ history ? '已迁移' : '拟迁移' }} {{ displayed.moves.length }} 条备案，
           保留 {{ displayed.retainedCancelled }} 条注销备案的原归属，{{ history ? '已补充' : '拟补充' }}
           {{ displayed.membershipsToAdd }} 项机构关联。</p>
+        <p v-if="displayed.aliases?.length"><strong>历史归并单位</strong>
+          {{ displayed.aliases.map(unit => unit.name).join('、') }}。各单位原有收件范围和归并回执继续保留。</p>
         <ul v-if="displayed.blockers.length" class="form-message error-message" aria-label="合并阻塞项">
           <li v-for="blocker in displayed.blockers" :key="blocker.code">{{ blocker.message }}（{{ blocker.count }}）</li>
         </ul>
