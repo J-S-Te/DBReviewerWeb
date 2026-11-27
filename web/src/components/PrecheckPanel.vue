@@ -3,6 +3,7 @@ import { onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { CheckCircle2, Clock3, FileSearch, LoaderCircle } from '@lucide/vue'
 import { api, ApiError, attachmentURL, errorText, isAbort } from '../lib/api'
 import type { Precheck } from '../lib/domain'
+import FilingMaterialReview from './FilingMaterialReview.vue'
 
 const props = defineProps<{ path: string; revision: string }>()
 const latest = shallowRef<Precheck>()
@@ -105,26 +106,39 @@ onBeforeUnmount(() => {
         <button class="text-action" type="button" @click="read(latest?.id ?? 'latest')">重新查询</button>
       </p>
       <p v-else-if="loading" class="hint-row" role="status">正在读取预审状态…</p>
-      <p v-else-if="!latest" class="hint-row">上传材料后可执行规则检查，并查看命中依据。</p>
+      <p v-else-if="!latest" class="hint-row">发起预审后可查看 11 项检查的结论和原件依据。</p>
       <template v-else>
-        <p v-if="latest.stale" class="form-message warning-message" role="status">材料已更新，请重新预审。</p>
+        <p v-if="latest.stale" class="form-message warning-message" role="status">材料或规则已更新，请重新预审。</p>
+        <p v-if="!latest.stale && latest.fallbackReason" class="form-message warning-message" role="status">
+          {{ latest.fallbackReason }}
+        </p>
         <p v-if="latest.status === 'queued' || latest.status === 'running'" class="hint-row" role="status">
           <Clock3 :size="16" aria-hidden="true" />{{ latest.status === 'queued' ? '等待检查' : '正在检查' }}
         </p>
-        <p v-else-if="latest.status === 'failed'" class="form-message error-message" role="alert">
+        <p v-if="latest.status === 'failed'" class="form-message error-message" role="alert">
           {{ latest.failure || '本次预审失败，请重新发起。' }}
         </p>
-        <template v-else>
-          <p class="hint-row" role="status"><CheckCircle2 :size="17" aria-hidden="true" />规则检查已完成</p>
-          <ul v-if="latest.findings?.length" class="finding-list">
-            <li v-for="(finding, index) in latest.findings" :key="finding.ruleId + ':' + index">
-              <span>{{ finding.message }}</span>
-              <a v-if="finding.attachmentId" class="text-action" :href="attachmentURL(path, finding.attachmentId)">查看材料</a>
-            </li>
-          </ul>
-          <p v-else class="hint-row">当前无规则疑点。</p>
+        <template v-if="!latest.stale && (latest.status === 'succeeded' || latest.checkSource === 'local_rules')">
+          <p v-if="latest.status === 'succeeded'" class="hint-row" role="status">
+            <CheckCircle2 :size="17" aria-hidden="true" />
+            {{ latest.checkSource === 'deepseek' ? 'DeepSeek 预审已完成' : '规则检查已完成' }}
+          </p>
+          <details v-if="latest.findings?.length" class="material-checklist">
+            <summary>必传材料检查</summary>
+            <ul class="finding-list">
+              <li v-for="(finding, index) in latest.findings" :key="finding.ruleId + ':' + index">
+                <span>{{ finding.message }}</span>
+                <a v-if="finding.attachmentId" class="text-action" :href="attachmentURL(path, finding.attachmentId)">查看材料</a>
+              </li>
+            </ul>
+          </details>
+          <p v-if="!latest.checks?.length" class="hint-row">请重新发起预审以获取 11 项内容规则结论。</p>
         </template>
       </template>
+      <FilingMaterialReview :path="path" :revision="revision"
+        :source="latest?.checkSource"
+        :checks="latest && !latest.stale &&
+          (latest.status === 'succeeded' || latest.status === 'failed') ? latest.checks : undefined" />
     </div>
   </section>
 </template>
