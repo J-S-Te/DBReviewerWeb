@@ -3,6 +3,7 @@ import { computed, onScopeDispose, ref, shallowRef } from 'vue'
 import { useRouter } from 'vue-router'
 import { api, errorText, isAbort, params } from '../lib/api'
 import { type CaseMutation, type CaseSummary } from '../lib/domain'
+import { createRequestId } from '../lib/requestId'
 
 type FilingRow = CaseSummary & { version: number }
 type Action = 'submit' | 'discard'
@@ -71,7 +72,7 @@ function open(next: Operation) {
  */
 function requestID(payload: object) {
   const fingerprint = JSON.stringify(payload)
-  if (identity?.fingerprint !== fingerprint) identity = { key: crypto.randomUUID(), fingerprint }
+  if (identity?.fingerprint !== fingerprint) identity = { key: createRequestId(), fingerprint }
   return identity.key
 }
 
@@ -157,8 +158,8 @@ defineExpose({ openCopy })
       <h2 id="institution-batch-title">{{ title }}</h2>
       <template v-if="'copy' in operation">
         <p>源备案 {{ operation.copy.number }}。新草稿复制系统、单位和定级，材料需重新上传。</p>
-        <label class="field"><span>新备案编号</span>
-          <input v-model="copyNumber" maxlength="80" required :disabled="loading">
+        <label class="field"><span>预填备案编号（选填）</span>
+          <input v-model="copyNumber" maxlength="80" placeholder="终审通过后生效" :disabled="loading">
         </label>
       </template>
       <template v-else>

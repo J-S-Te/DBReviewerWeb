@@ -59,7 +59,11 @@ func allowed(actor Principal, pattern string) bool {
 	}
 	switch {
 	case strings.HasPrefix(path, "/api/v1/institution/"):
-		return role == OrgAdmin && !strings.HasSuffix(path, "/review-actions")
+		if strings.HasSuffix(path, "/review-actions") {
+			return role == OrgAdmin && (path == "/api/v1/institution/filings/{id}/review-actions" ||
+				path == "/api/v1/institution/filing-applications/{id}/review-actions")
+		}
+		return role == OrgAdmin
 	case strings.HasPrefix(path, "/api/v1/operator/"):
 		return role == Operator
 	case role == SystemAdmin:
@@ -79,14 +83,19 @@ func allowed(actor Principal, pattern string) bool {
 // 参数 method、path 为实际匹配的接口方法和路径。
 // 返回值 确认具备辖区校验或属于共享知识数据时为真。
 func regulatorAllowed(method, path string) bool {
+	if method == "PUT" {
+		return path == "/api/v1/filings/{id}/prechecks/review/{ruleId}"
+	}
 	if method == "POST" {
-		return path == "/api/v1/filings/{id}/review-actions" || path == "/api/v1/reports/{id}/review-actions"
+		return path == "/api/v1/filings/{id}/review-actions" ||
+			path == "/api/v1/reports/{id}/review-actions" || path == "/api/v1/filings/{id}/prechecks"
 	}
 	if method != "GET" {
 		return false
 	}
 	switch path {
 	case "/api/v1/filings", "/api/v1/filings/{id}", "/api/v1/filings/{id}/review-history",
+		"/api/v1/filings/{id}/prechecks/{jobId}", "/api/v1/filings/{id}/prechecks/review",
 		"/api/v1/reports", "/api/v1/reports/{id}", "/api/v1/reports/{id}/review-history",
 		"/api/v1/filings/{id}/attachments", "/api/v1/filings/{id}/attachments/{attachmentId}",
 		"/api/v1/filings/{id}/attachments/{attachmentId}/text",
@@ -121,7 +130,8 @@ func bindSubject(r *http.Request, actor Principal, pattern string) bool {
 		return !query.Has(key) && len(query["kind"]) == 1 && query.Get("kind") == "institution"
 	}
 	if actor.Role == OrgAdmin && query.Get("review") == "assigned" {
-		return false
+		return pattern == "GET /api/v1/institution/filings" ||
+			pattern == "GET /api/v1/institution/filing-applications"
 	}
 	query.Set(key, actor.Subject)
 	r.URL.RawQuery = query.Encode()

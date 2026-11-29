@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -26,6 +27,7 @@ import (
 	"grade-business/internal/compliance"
 	"grade-business/internal/dashboard"
 	"grade-business/internal/directory"
+	"grade-business/internal/filingaudit"
 	"grade-business/internal/hazards"
 	"grade-business/internal/httpx"
 	"grade-business/internal/implementations"
@@ -45,8 +47,11 @@ import (
 
 type settings struct {
 	address, dsn, assets, attachments, operator string
+	tlsCert, tlsKey                             string
 	reviewWindows                               app.ReviewWindows
 	lan                                         netip.Prefix
+	filingAI                                    *filingaudit.DeepSeek
+	accessOptions                               access.Options
 }
 
 // main 启动管理端业务服务，可使用本机回环或经配置的服务器内网地址。
@@ -89,7 +94,33 @@ func loadSettings() (settings, error) {
 	if strings.TrimSpace(cfg.dsn) == "" {
 		return settings{}, errors.New("请配置 GRADE_BUSINESS_DSN")
 	}
+	cfg.accessOptions.SecureCookies, err = strconv.ParseBool(env("GRADE_BUSINESS_COOKIE_SECURE", "false"))
+	if err != nil {
+		return settings{}, errors.New("GRADE_BUSINESS_COOKIE_SECURE 必须是布尔值")
+	}
+	cfg.tlsCert = strings.TrimSpace(os.Getenv("GRADE_BUSINESS_TLS_CERT"))
+	cfg.tlsKey = strings.TrimSpace(os.Getenv("GRADE_BUSINESS_TLS_KEY"))
+	if (cfg.tlsCert == "") != (cfg.tlsKey == "") {
+		return settings{}, errors.New("业务 HTTPS 需同时配置 GRADE_BUSINESS_TLS_CERT 与 GRADE_BUSINESS_TLS_KEY")
+	}
+	if proxy := strings.TrimSpace(os.Getenv("GRADE_BUSINESS_AUTH_TRUSTED_PROXY")); proxy != "" {
+		addr, parseErr := netip.ParseAddr(proxy)
+		if parseErr != nil || addr.Zone() != "" || addr.IsUnspecified() {
+			return settings{}, errors.New("GRADE_BUSINESS_AUTH_TRUSTED_PROXY 必须是单一反代 IP 地址")
+		}
+		cfg.accessOptions.TrustedProxy = addr.Unmap()
+	}
+	idleMinutes, idleErr := strconv.Atoi(env("GRADE_BUSINESS_SESSION_IDLE_MINUTES", "30"))
+	if idleErr != nil || idleMinutes < 1 || idleMinutes > 720 {
+		return settings{}, errors.New("GRADE_BUSINESS_SESSION_IDLE_MINUTES 需为 1 至 720 之间的整数")
+	}
+	cfg.accessOptions.IdleTimeout = time.Duration(idleMinutes) * time.Minute
 	cfg.reviewWindows, err = loadReviewWindows()
+	if err != nil {
+		return settings{}, err
+	}
+	cfg.filingAI, err = filingaudit.LoadDeepSeek(os.Getenv("GRADE_BUSINESS_FILING_AI_CONFIG"),
+		os.Getenv("DEEPSEEK_API_KEY"))
 	return cfg, err
 }
 
@@ -164,7 +195,11 @@ func serve(ctx context.Context, cfg settings) error {
 	if err != nil {
 		return errors.New("请先构建前端产物，确认 GRADE_BUSINESS_WEB_DIR")
 	}
-	checks := precheck.New(pool, materialSource(records))
+	checks := precheck.New(pool, materialSource(records), materialContent(records, cfg.filingAI.UsesImages()))
+	checks.WithUnitSource(records.FilingAuditUnit)
+	if cfg.filingAI != nil {
+		checks.WithAssessor(cfg.filingAI)
+	}
 	handler := routes(cfg, pool, records, checks, pages)
 	worker, cancelWorker := context.WithCancel(ctx)
 	stopped := make(chan struct{})
@@ -198,7 +233,7 @@ func serve(ctx context.Context, cfg settings) error {
 		<-assessmentDueStopped
 		<-remindersStopped
 	}()
-	return listen(ctx, cfg.address, handler)
+	return listen(ctx, cfg, handler)
 }
 
 // connect 建立本地业务数据库连接池并检查连通性。
@@ -241,6 +276,46 @@ func materialSource(records *cases.Service) precheck.Source {
 			materials = append(materials, precheck.Material{ID: file.ID, Kind: file.Kind, FileName: file.FileName})
 		}
 		return precheck.Snapshot{Revision: snapshot.Revision, Materials: materials}, nil
+	}
+}
+
+// materialContent 组装备案例后台预审使用的文字及可选原件图像提取。
+// 参数 records、includeImages 为材料服务及是否提供图像。
+// 返回值 只读取预审快照原件的内容来源。
+func materialContent(records *cases.Service, includeImages bool) precheck.ContentSource {
+	return func(ctx context.Context, id string, materials []precheck.Material) ([]filingaudit.Document, filingaudit.Unit, error) {
+		imageCount, imageBytes := 0, 0
+		return records.FilingAuditContent(ctx, id, materials, func(ctx context.Context,
+			name string, source io.ReaderAt, size int64,
+		) ([]filingaudit.Line, []filingaudit.Image, error) {
+			lines, err := filingaudit.Parse(ctx, name, source, size, reportextract.FilingPDFText)
+			if err != nil || !includeImages || imageCount >= 10 || imageBytes >= 8<<20 {
+				return lines, nil, err
+			}
+			var selected []filingaudit.Image
+			for _, image := range filingVisuals(ctx, name, source, size) {
+				if imageCount < 10 && imageBytes+len(image.Data) <= 8<<20 {
+					selected = append(selected, image)
+					imageCount++
+					imageBytes += len(image.Data)
+				}
+			}
+			return lines, selected, err
+		})
+	}
+}
+
+// filingVisuals 从支持的原件提取可定位的预审图像。
+// 参数 ctx、name、source、size 为期限、文件名、实际附件和已知大小。
+// 返回值 Word 内嵌图像或 PDF 页面。
+func filingVisuals(ctx context.Context, name string, source io.ReaderAt, size int64) []filingaudit.Image {
+	switch {
+	case strings.HasSuffix(strings.ToLower(name), ".docx"):
+		return filingaudit.WordImages(source, size)
+	case strings.HasSuffix(strings.ToLower(name), ".pdf"):
+		return reportextract.FilingPDFImages(ctx, io.NewSectionReader(source, 0, size))
+	default:
+		return nil
 	}
 }
 
@@ -294,7 +369,7 @@ func routes(cfg settings, pool *pgxpool.Pool, records *cases.Service,
 	app.RegisterWorkdayCalendar(mux, pool, cfg.operator)
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) { ready(w, r, pool) })
 	mux.Handle("/", pages)
-	return app.LocalBoundary(cfg.address, cfg.lan, access.New(pool).Protect(mux))
+	return app.LocalBoundary(cfg.address, cfg.lan, access.New(pool, cfg.accessOptions).Protect(mux))
 }
 
 // ready 提供仅含业务服务就绪状态的探针。
@@ -313,18 +388,29 @@ func ready(w http.ResponseWriter, r *http.Request, pool *pgxpool.Pool) {
 }
 
 // listen 在指定的本机地址提供业务 HTTP 并等待平滑停止。
-// 参数 ctx 控制运行，address 为回环地址，handler 为业务应用入口。
+// 配置了 GRADE_BUSINESS_TLS_CERT 与 GRADE_BUSINESS_TLS_KEY 时直接以 HTTPS 提供，会话 Cookie 自动携带 Secure。
+// 参数 ctx 控制运行，cfg 为含监听地址与可选证书的业务配置，handler 为业务应用入口。
 // 返回值 监听、服务或关停错误。
-func listen(ctx context.Context, address string, handler http.Handler) error {
-	socket, err := net.Listen("tcp", address)
+func listen(ctx context.Context, cfg settings, handler http.Handler) error {
+	socket, err := net.Listen("tcp", cfg.address)
 	if err != nil {
 		return errors.New("本机业务端口无法使用，请选择空闲端口")
 	}
 	server := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 2 * time.Minute,
 		WriteTimeout: 2 * time.Minute, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32 << 10}
 	done := make(chan error, 1)
-	go func() { done <- server.Serve(socket) }()
-	slog.Info("本地业务管理端可访问", "address", "http://"+address)
+	go func() {
+		if cfg.tlsCert != "" {
+			done <- server.ServeTLS(socket, cfg.tlsCert, cfg.tlsKey)
+			return
+		}
+		done <- server.Serve(socket)
+	}()
+	scheme := "http"
+	if cfg.tlsCert != "" {
+		scheme = "https"
+	}
+	slog.Info("本地业务管理端可访问", "address", scheme+"://"+cfg.address)
 	select {
 	case err := <-done:
 		return err

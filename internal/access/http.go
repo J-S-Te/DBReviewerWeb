@@ -12,6 +12,7 @@ import (
 
 const authRoot = "/api/v1/auth"
 const loginPattern = "POST " + authRoot + "/login"
+const loginAreasPattern = "GET " + authRoot + "/login-areas"
 const logoutPattern = "POST " + authRoot + "/logout"
 const sessionPattern = "GET " + authRoot + "/session"
 const passwordPattern = "POST " + authRoot + "/password"
@@ -19,6 +20,7 @@ const passwordPattern = "POST " + authRoot + "/password"
 type loginInput struct {
 	Username string `json:"username"`
 	Password string `json:"password"`
+	AreaCode string `json:"areaCode"`
 }
 
 type passwordInput struct {
@@ -31,6 +33,7 @@ type passwordInput struct {
 // 返回值 先验证会话与权限，再派发到原路由的处理器。
 func (s *Service) Protect(mux *http.ServeMux) http.Handler {
 	mux.HandleFunc(loginPattern, s.login)
+	mux.HandleFunc(loginAreasPattern, loginAreas)
 	mux.HandleFunc(sessionPattern, s.current)
 	mux.HandleFunc(logoutPattern, s.logout)
 	mux.HandleFunc(passwordPattern, s.changePassword)
@@ -39,7 +42,7 @@ func (s *Service) Protect(mux *http.ServeMux) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, pattern := mux.Handler(r)
 		switch pattern {
-		case loginPattern, registrationSubmitPattern, registrationStatusPattern:
+		case loginPattern, loginAreasPattern, registrationSubmitPattern, registrationStatusPattern, registrationAreasPattern:
 			mux.ServeHTTP(w, r)
 			return
 		}
@@ -85,7 +88,7 @@ func (s *Service) authorize(w http.ResponseWriter, r *http.Request, next http.Ha
 }
 
 // login 验证账号和口令，为通过认证的用户建立会话。
-// 参数 w、r 为请求及响应，输入为账号和密码。
+// 参数 w、r 为响应及请求，输入包括账号、密码和监管员选择的登录辖区。
 // 返回值 无。
 func (s *Service) login(w http.ResponseWriter, r *http.Request) {
 	var input loginInput
@@ -95,21 +98,21 @@ func (s *Service) login(w http.ResponseWriter, r *http.Request) {
 	}
 	input.Username = strings.ToLower(strings.TrimSpace(input.Username))
 	if !usernamePattern.MatchString(input.Username) || !validPassword(input.Password) {
-		httpx.Error(w, 401, "invalid_credentials", "账号、密码或账号状态无效。")
+		rejectLogin(w)
 		return
 	}
-	if !s.limitLogin(r.RemoteAddr, input.Username) {
+	if !s.limitLogin(s.authSource(r), input.Username) {
 		w.Header().Set("Retry-After", "300")
 		httpx.Error(w, 429, "login_throttled", "登录尝试过多，请五分钟后重试。")
 		return
 	}
-	actor, fingerprint, err := s.authenticate(r.Context(), input.Username, input.Password)
+	actor, fingerprint, err := s.authenticate(r.Context(), input)
 	if err == nil {
 		err = s.issue(r.Context(), w, r, actor, fingerprint)
 	}
 	if errors.Is(err, errCredential) {
 		s.record(r.Context(), Principal{}, "login_failed", "login")
-		httpx.Error(w, 401, "invalid_credentials", "账号、密码或账号状态无效。")
+		rejectLogin(w)
 		return
 	}
 	if err != nil {
@@ -118,6 +121,13 @@ func (s *Service) login(w http.ResponseWriter, r *http.Request) {
 	}
 	s.record(r.Context(), actor, "login", "login")
 	httpx.JSON(w, 200, view(actor))
+}
+
+// rejectLogin 以统一提示拒绝密码、账号状态或辖区不匹配的请求。
+// 参数 w 为当前登录响应。
+// 返回值 无。
+func rejectLogin(w http.ResponseWriter) {
+	httpx.Error(w, 401, "invalid_credentials", "账号、密码或登录辖区不匹配，或账号不可用。")
 }
 
 // current 返回当前会话的角色、数据范围、菜单和权限。
@@ -139,7 +149,7 @@ func (s *Service) logout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.record(r.Context(), actor, "logout", "session")
-	clearCookie(w, r)
+	s.clearCookie(w, r)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -148,13 +158,14 @@ func (s *Service) logout(w http.ResponseWriter, r *http.Request) {
 // 返回值 无。
 func (s *Service) changePassword(w http.ResponseWriter, r *http.Request) {
 	var input passwordInput
-	if httpx.Decode(w, r, &input) != nil || !validPassword(input.Next) ||
+	if httpx.Decode(w, r, &input) != nil || !strongPassword(input.Next) ||
 		!validPassword(input.Current) || input.Current == input.Next {
-		httpx.Error(w, 400, "invalid_password", "请填写当前密码，新密码至少 12 位且须与当前密码不同。")
+		httpx.Error(w, 400, "invalid_password",
+			"请填写当前密码，新密码至少 12 位且含大小写字母、数字、符号四类中的三类，并须与当前密码不同。")
 		return
 	}
 	actor, _ := Current(r.Context())
-	if !s.limitLogin(r.RemoteAddr, actor.ID) {
+	if !s.limitLogin(s.authSource(r), actor.ID) {
 		httpx.Error(w, 429, "login_throttled", "口令校验次数过多，请五分钟后重试。")
 		return
 	}
@@ -169,14 +180,14 @@ func (s *Service) changePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.record(r.Context(), actor, "password_changed", "password")
-	clearCookie(w, r)
+	s.clearCookie(w, r)
 	w.WriteHeader(http.StatusNoContent)
 }
 
 // clearCookie 让浏览器删除当前应用的会话 Cookie。
 // 参数 w、r 为响应及用于识别传输方式的请求。
 // 返回值 无。
-func clearCookie(w http.ResponseWriter, r *http.Request) {
+func (s *Service) clearCookie(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Path: "/", MaxAge: -1,
-		HttpOnly: true, Secure: r.TLS != nil, SameSite: http.SameSiteStrictMode})
+		HttpOnly: true, Secure: s.options.SecureCookies || r.TLS != nil, SameSite: http.SameSiteStrictMode})
 }

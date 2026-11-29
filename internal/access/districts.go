@@ -3,9 +3,11 @@ package access
 import (
 	"context"
 	"maps"
+	"net/http"
 	"slices"
 
 	"grade-business/internal/geoarea"
+	"grade-business/internal/httpx"
 )
 
 const quzhouCityCode = geoarea.QuzhouCityCode
@@ -29,6 +31,27 @@ func regulatorDistrictNames() map[string]string {
 var cityDistricts = map[string][]string{
 	quzhouCityCode: slices.Sorted(maps.Keys(quzhouNames)),
 	"331000":       {"331000", "331002", "331003", "331004", "331022", "331023", "331024", "331081", "331082", "331083"},
+}
+
+// loginAreas 向登录页公开监管账号可绑定的市级及区县选项。
+// 参数 w 为匿名查询的 HTTP 响应。
+// 返回值 无。
+func loginAreas(w http.ResponseWriter, _ *http.Request) {
+	type option struct {
+		Code  string `json:"code"`
+		Label string `json:"label"`
+	}
+	items := make([]option, 0, len(districtNames))
+	for _, code := range slices.Sorted(maps.Keys(districtNames)) {
+		label := districtNames[code]
+		if len(cityDistricts[code]) > 0 {
+			label += "本级"
+		}
+		items = append(items, option{Code: code, Label: label})
+	}
+	httpx.JSON(w, 200, struct {
+		Items []option `json:"items"`
+	}{Items: items})
 }
 
 type dashboardArea struct {
@@ -80,7 +103,7 @@ func RegulatorAreaNames(ctx context.Context) map[string]string {
 
 // Districts 为辖区查询提供当前账号可访问的标准区县名称与编码。
 // 参数 ctx 为带监管身份的请求上下文。
-// 返回值 非监管员返回 nil，监管员返回可比对的编码和标准全称。
+// 返回值 非监管员返回 nil，监管员返回编码、标准全称和受支持的历史简写。
 func Districts(ctx context.Context) []string {
 	areas := RegulatorAreaNames(ctx)
 	if areas == nil {
@@ -89,6 +112,9 @@ func Districts(ctx context.Context) []string {
 	result := make([]string, 0, 2*len(areas))
 	for code, name := range areas {
 		result = append(result, code, name)
+	}
+	if areas["331000"] != "" {
+		result = append(result, "台州")
 	}
 	return result
 }

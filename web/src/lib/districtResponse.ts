@@ -1,15 +1,24 @@
 import { computed, onScopeDispose, ref, shallowRef, watch, type Ref } from 'vue'
 import { api } from './api'
 import type { AlertCounts } from './alerts'
-import { dashboardPath, type DashboardAlert, type DashboardStatistics, type DashboardSystemRisk } from './dashboard'
+import {
+  dashboardPath, type DashboardAlert, type DashboardComparison, type DashboardDutySummary,
+  type DashboardRiskIndex, type DashboardRiskLevel, type DashboardStatistics, type DashboardSystemRisk,
+} from './dashboard'
 import type { DashboardAnalytics } from './dashboardAnalytics'
 import type { DistrictCounts, DistrictRiskRow, DistrictRiskSummary } from './dashboardGeo'
 import type { Risk } from './domain'
 import type { HazardStatus } from './hazards'
 import { refreshBusinessOnFocus } from './scopedBusiness'
 
-export type ResponseCounts = DistrictCounts & { overdue: number }
-type ResponseRow = DistrictRiskRow & { overdue: number }
+export type ResponseCounts = DistrictCounts & { overdue: number; pendingRetest: number }
+type ResponseRow = DistrictRiskRow & {
+  overdue: number
+  pendingRetest: number
+  pendingAlerts: number
+  riskIndex: number
+  riskLevel: DashboardRiskLevel
+}
 export type ResponseSummary = Omit<DistrictRiskSummary, 'items' | 'withoutDistrict'> & {
   items: ResponseRow[]
   withoutDistrict: ResponseCounts
@@ -23,8 +32,13 @@ export type DistrictTask = {
 export type DistrictResponse = {
   district: string | null
   counts: ResponseCounts & {
-    pendingRetest: number; pendingReview: number; pendingPlanReview: number; pendingAlerts: number
+    pendingReview: number; pendingPlanReview: number; pendingAlerts: number
   }
+  risk: DashboardRiskIndex
+  duty: DashboardDutySummary
+  comparison: DashboardComparison
+  // benchmark 为账号全域同窗口对比，仅在选中区县时返回，用于“占全域”对照。
+  benchmark?: DashboardComparison
   tasks: DistrictTask[]
   highRiskSystems: DashboardSystemRisk[]; alerts: DashboardAlert[]
   statistics?: Omit<DashboardStatistics, 'highRiskSystems'>
@@ -87,8 +101,11 @@ export function useDistrictSummary(enabled: Readonly<Ref<boolean>>) {
  * 返回值 最近成功的整屏快照、读取状态和刷新入口。
  */
 export function useDistrictDetail(district: Readonly<Ref<string | null>>, enabled: Readonly<Ref<boolean>>) {
-  const response = shallowRef<DistrictResponse>()
-  const snapshot = computed(() => enabled.value ? response.value : undefined)
+  const response = shallowRef<{ requestedDistrict: string | null; data: DistrictResponse }>()
+  const snapshot = computed(() =>
+    enabled.value && response.value?.requestedDistrict === district.value
+      ? response.value.data
+      : undefined)
   const loading = ref(false)
   const failed = ref(false)
   let pending: AbortController | undefined
@@ -109,7 +126,7 @@ export function useDistrictDetail(district: Readonly<Ref<string | null>>, enable
       const query = new URLSearchParams(selected === null ? { scope: 'all' } : { district: selected })
       const data = await api<DistrictResponse>(dashboardPath + '/district-response?' + query, { signal: request.signal })
       if (pending === request && district.value === selected && enabled.value) {
-        response.value = data
+        response.value = { requestedDistrict: selected, data }
         failed.value = false
       }
     } catch {

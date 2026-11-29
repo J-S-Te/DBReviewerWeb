@@ -36,22 +36,24 @@ type recordRow struct {
 	SubmittedAt           *time.Time `json:"submittedAt,omitempty"`
 	CancelledAt           *time.Time `json:"cancelledAt,omitempty"`
 	InitialReviewAudience string     `json:"initialReviewAudience,omitempty"`
+	PrecheckStatus        string     `json:"precheckStatus,omitempty"`
 	BatchVersion          *int64     `json:"version,omitempty"`
 }
 
 type recordDetail struct {
 	recordRow
-	FilingID           string                     `json:"filingId,omitempty"`
-	Version            int64                      `json:"version"`
-	AllowedActions     []string                   `json:"allowedActions"`
-	RequiredMaterials  []string                   `json:"requiredMaterials,omitempty"`
-	ReceiptAvailable   *bool                      `json:"receiptAvailable,omitempty"`
-	AssessmentPersonID *string                    `json:"assessmentPersonId,omitempty"`
-	DirectorySnapshot  *directoryref.Snapshot     `json:"directorySnapshot,omitempty"`
-	Classification     *classification.Assessment `json:"classificationAssessment,omitempty"`
-	PolicyMaterials    []filingpolicy.Rule        `json:"policyMaterials,omitempty"`
-	operatorOrigin     bool
-	withdrawalPending  bool
+	FilingID                string                     `json:"filingId,omitempty"`
+	Version                 int64                      `json:"version"`
+	AllowedActions          []string                   `json:"allowedActions"`
+	RequiredMaterials       []string                   `json:"requiredMaterials,omitempty"`
+	ReceiptAvailable        *bool                      `json:"receiptAvailable,omitempty"`
+	AssessmentPersonID      *string                    `json:"assessmentPersonId,omitempty"`
+	DirectorySnapshot       *directoryref.Snapshot     `json:"directorySnapshot,omitempty"`
+	Classification          *classification.Assessment `json:"classificationAssessment,omitempty"`
+	PolicyMaterials         []filingpolicy.Rule        `json:"policyMaterials,omitempty"`
+	FilingNumberProvisional bool                       `json:"filingNumberProvisional,omitempty"`
+	operatorOrigin          bool
+	withdrawalPending       bool
 }
 
 type listResponse struct {
@@ -108,6 +110,7 @@ type reviewEvent struct {
 type listQuery struct {
 	keyword, status, lifecycle, risk, institution string
 	assignedReview                                bool
+	includePrecheckStatus                         bool
 	cursor                                        listCursor
 	limit                                         int
 }

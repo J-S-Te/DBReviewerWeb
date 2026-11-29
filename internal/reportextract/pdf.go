@@ -72,7 +72,7 @@ func extractPDF(ctx context.Context, file *os.File, size int64) ([]field, error)
 // readPDFText 检查页数与加密状态并按页读取 PDF 的文字层。
 // 参数 ctx 限制提取时间，file 为受控 PDF 正文。
 // 返回值 按物理页排序的文字层，或工具、格式及边界错误。
-func readPDFText(ctx context.Context, file *os.File) ([]pdfPage, error) {
+func readPDFText(ctx context.Context, file io.ReadSeeker) ([]pdfPage, error) {
 	info, err := runPDFTool(ctx, "pdfinfo", file, 64<<10, errPDFUnavailable, "-")
 	if err != nil {
 		return nil, err
@@ -201,7 +201,8 @@ func readPDFScan(ctx context.Context, file *os.File, page int) (string, error) {
 
 // runPDFTool 以标准流调用本地工具，限制期限、输出和子进程环境。
 // 参数 ctx 控制期限，name 为工具名，input 为标准输入，limit 为输出上限，
-// unavailable 为工具缺失错误，args 为受控参数。
+// unavailable 为工具缺失错误，args 为受控参数。工具名与参数均为代码内字面量
+// （或页码整数的文本），不拼接任何外部数据，不可信内容只经标准输入进入子进程。
 // 返回值 有界的标准输出，或工具、进程、输入输出限制错误。
 func runPDFTool(ctx context.Context, name string, input io.Reader, limit int,
 	unavailable error, args ...string,
@@ -210,7 +211,7 @@ func runPDFTool(ctx context.Context, name string, input io.Reader, limit int,
 	if err != nil {
 		return nil, unavailable
 	}
-	if file, ok := input.(*os.File); ok {
+	if file, ok := input.(io.ReadSeeker); ok {
 		if _, err := file.Seek(0, io.SeekStart); err != nil {
 			return nil, err
 		}

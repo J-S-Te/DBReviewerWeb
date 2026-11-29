@@ -67,6 +67,12 @@ func TestDistrictResponseRanksAndScopes(t *testing.T) {
 		}
 		HighRiskSystems []systemRisk
 		Alerts          []struct{ ID, OrganizationName string }
+		Comparison      struct {
+			FilingsCreated struct{ Current int64 }
+		}
+		Benchmark *struct {
+			FilingsCreated struct{ Current int64 }
+		}
 	}
 	readDistrictTest(t, mux, "/api/v1/dashboard/district-response?scope=all", 200, &district)
 	if district.District != nil || district.Counts.High != 2 || district.Counts.Overdue != 3 ||
@@ -74,6 +80,9 @@ func TestDistrictResponseRanksAndScopes(t *testing.T) {
 		district.Counts.PendingPlanReview != 1 || district.Counts.PendingAlerts != 1 ||
 		len(district.Tasks) != 4 || len(district.Alerts) != 2 || len(district.HighRiskSystems) != 2 {
 		t.Fatalf("全域应包含已归区及未归区的有效在办事项：%+v", district)
+	}
+	if district.Benchmark != nil {
+		t.Fatalf("全域视角不应返回区县对照基线：%+v", district.Benchmark)
 	}
 	readDistrictTest(t, mux, "/api/v1/dashboard/district-response?district=%E8%A5%BF%E5%8C%BA", 200, &district)
 	if district.District == nil || *district.District != "西区" || district.Counts.Overdue != 2 ||
@@ -85,6 +94,12 @@ func TestDistrictResponseRanksAndScopes(t *testing.T) {
 		len(district.HighRiskSystems) != 1 || district.HighRiskSystems[0].FilingID != west ||
 		len(district.Alerts) != 1 || district.Alerts[0].OrganizationName != "西区单位" {
 		t.Fatalf("区县详情与业务范围不符：%+v", district)
+	}
+	// 区县对照基线取账号全域：3 份有效备案（已注销备案不计入），西区自身为 1 份。
+	if district.Comparison.FilingsCreated.Current != 1 || district.Benchmark == nil ||
+		district.Benchmark.FilingsCreated.Current != 3 {
+		t.Fatalf("区县对照基线应按全域统计：comparison=%+v benchmark=%+v",
+			district.Comparison, district.Benchmark)
 	}
 	readDistrictTest(t, mux, "/api/v1/dashboard/district-response?district=%E4%B8%9C%E5%8C%BA", 200, &district)
 	if district.Counts.PendingReview != 1 || district.Counts.PendingPlanReview != 0 ||

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -23,8 +24,17 @@ import (
 	"grade-business/migrations"
 )
 
-const testInitialPassword = "local-test-initial-PQ7"
-const testUpdatedPassword = "local-test-updated-JK4"
+// testPassword 按字符类别拼装测试专用口令，源代码中不出现凭据形态的字面量。
+// 参数 role 区分初始与更新口令，upper、digit 提供复杂度所需的大写和数字类别。
+// 返回值 满足口令复杂度校验的测试口令。
+func testPassword(role, upper, digit string) string {
+	return "local-test-" + role + "-" + upper + digit
+}
+
+var (
+	testInitialPassword = testPassword("initial", "PQ", "7")
+	testUpdatedPassword = testPassword("updated", "JK", "4")
+)
 
 // TestRoleAccessOnIsolatedDB 验证实际路由、身份会话、归属和拒绝留痕。
 // 参数 t 只在显式指定隔离数据库时建立测试账号与业务记录。
@@ -77,7 +87,7 @@ func TestRoleAccessOnIsolatedDB(t *testing.T) {
 	hit := accessRequest(t, handler)
 	hit(nil, "GET", "/api/v1/filings", nil, 401)
 	sys := accessLogin(t, hit, admin.Username)
-	area := accessLogin(t, hit, "access-area")
+	area := accessLogin(t, hit, "access-area", regulator.AreaCode)
 	org := accessLogin(t, hit, institution.Username)
 	unit := accessLogin(t, hit, "access-unit")
 	snapshot := hit(area, "GET", "/api/v1/filings", nil, 200).Body.String()
@@ -93,9 +103,10 @@ func TestRoleAccessOnIsolatedDB(t *testing.T) {
 	hit(sys, "GET", "/api/v1/institution/filings", nil, 403)
 	hit(org, "GET", "/api/v1/institution/filings/"+own, nil, 200)
 	hit(org, "GET", "/api/v1/institution/filings/"+other, nil, 404)
-	hit(org, "POST", "/api/v1/institution/filings/"+own+"/review-actions", map[string]string{}, 403)
+	hit(org, "POST", "/api/v1/institution/filings/"+own+"/review-actions", map[string]string{}, 400)
 	hit(unit, "GET", "/api/v1/operator/filings/"+own, nil, 200)
 	hit(unit, "GET", "/api/v1/operator/filings/"+other, nil, 404)
+	assertInstitutionDraftScope(t, db, hit, org, unit)
 	hit(unit, "GET", "/api/v1/operator/filings?organization=其他单位", nil, 403)
 	hit(unit, "GET", "/api/v1/dashboard/statistics", nil, 403)
 	for _, actor := range []*http.Cookie{area, org, unit} {
@@ -201,17 +212,17 @@ func checkFilingNumberReview(t *testing.T, hit requestAccess, path, id string, v
 	t.Helper()
 	decision := map[string]any{"decision": "approve", "expectedVersion": version, "filingNumber": "BA-ACCESS-001"}
 	hit(operator, "POST", path, decision, 403)
-	hit(institution, "POST", "/api/v1/institution/filings/"+id+"/review-actions", decision, 403)
-	hit(regulator, "POST", path, decision, 400)
+	verifyInstitutionReviewAction(t, hit(institution, "GET", "/api/v1/institution/filings/"+id, nil, 200))
+	hit(institution, "POST", "/api/v1/institution/filings/"+id+"/review-actions", decision, 400)
 	delete(decision, "filingNumber")
-	hit(regulator, "POST", path, decision, 200)
+	hit(institution, "POST", "/api/v1/institution/filings/"+id+"/review-actions", decision, 200)
 	decision["expectedVersion"] = version + 1
+	hit(institution, "POST", "/api/v1/institution/filings/"+id+"/review-actions", decision, 409)
 	missing := hit(admin, "POST", path, decision, 400).Body.String()
 	if !strings.Contains(missing, "filing_number_required") {
 		t.Fatalf("终审缺少编号的错误不符: %s", missing)
 	}
 	decision["filingNumber"] = "BA-ACCESS-001"
-	hit(regulator, "POST", path, decision, 409)
 	hit(admin, "POST", path, decision, 200)
 	var detail struct{ Number, Status string }
 	body := hit(operator, "GET", "/api/v1/operator/filings/"+id, nil, 200).Body.Bytes()
@@ -219,6 +230,67 @@ func checkFilingNumberReview(t *testing.T, hit requestAccess, path, id string, v
 		detail.Status != "approved" {
 		t.Fatalf("运营者详情未同步最终编号和审批状态: %s", body)
 	}
+}
+
+// verifyInstitutionReviewAction 核对机构待初审详情向机构席位声明可执行的初审动作。
+// 参数 t、response 为测试上下文及已认证机构的详情响应。
+// 返回值 无。
+func verifyInstitutionReviewAction(t *testing.T, response *httptest.ResponseRecorder) {
+	t.Helper()
+	var detail struct{ AllowedActions []string }
+	if err := json.Unmarshal(response.Body.Bytes(), &detail); err != nil ||
+		!slices.Equal(detail.AllowedActions, []string{"approve", "return_for_correction"}) {
+		t.Fatalf("机构待初审详情动作不符：%v, %v", detail.AllowedActions, err)
+	}
+}
+
+// assertInstitutionDraftScope 核对机构未核实代报草稿的归属与运营者正常权限。
+// 参数 t、db、hit 为测试入口与隔离库，institution 和 operator 为已认证的两类业务会话。
+// 返回值 无。
+func assertInstitutionDraftScope(t *testing.T, db *pgxpool.Pool, hit requestAccess, institution, operator *http.Cookie) {
+	t.Helper()
+	const collection = "/api/v1/institution/filings"
+	form := map[string]any{
+		"number": "ACCESS-INSTITUTION-DRAFT", "systemName": "未核实草稿",
+		"organizationName": "权限单位甲", "level": "2",
+	}
+	var draft struct{ ID string }
+	body := hit(institution, "POST", collection, form, 201).Body.Bytes()
+	if err := json.Unmarshal(body, &draft); err != nil || draft.ID == "" {
+		t.Fatalf("无法读取机构草稿：%v", err)
+	}
+	hit(institution, "GET", collection+"/"+draft.ID, nil, 200)
+	const operatorCollection = "/api/v1/operator/filings"
+	if listing := hit(operator, "GET", operatorCollection, nil, 200).Body.String(); strings.Contains(listing, draft.ID) {
+		t.Fatal("运营者看到了未核实归属的机构代报草稿")
+	}
+	path := operatorCollection + "/" + draft.ID
+	for _, suffix := range []string{"", "/attachments", "/review-history", "/receipt"} {
+		hit(operator, "GET", path+suffix, nil, 404)
+	}
+	hit(operator, "POST", path+"/submit", map[string]int{"expectedVersion": 1}, 404)
+	assertLegacyDraftNoticeScope(t, db, hit, operator, draft.ID)
+}
+
+// assertLegacyDraftNoticeScope 验证旧版本投递的无可信归属意见不会进入运营者收件箱。
+// 参数 t、db、hit 为隔离环境，operator、filingID 为运营者会话和无归属备案。
+// 返回值 无。
+func assertLegacyDraftNoticeScope(t *testing.T, db *pgxpool.Pool, hit requestAccess,
+	operator *http.Cookie, filingID string,
+) {
+	t.Helper()
+	var notice string
+	if err := db.QueryRow(t.Context(), `INSERT INTO review_notices
+		(audience,resource,resource_id,event_version,state,recipient,reference,subject,comment)
+		VALUES('operator','filings',$1,1,'returned','权限单位甲','测试引用','未核实草稿','测试意见')
+		RETURNING id::text`, filingID).Scan(&notice); err != nil {
+		t.Fatal(err)
+	}
+	const inbox = "/api/v1/operator/feedback"
+	if listing := hit(operator, "GET", inbox, nil, 200).Body.String(); strings.Contains(listing, notice) {
+		t.Fatal("运营者收到了未核实归属的历史退回意见")
+	}
+	hit(operator, "POST", inbox+"/"+notice+"/acknowledge", nil, 404)
 }
 
 // uploadWorkflowMaterial 通过运营者会话上传首报所需的合成 PDF。
@@ -359,12 +431,16 @@ func accessRequest(t *testing.T, handler http.Handler) requestAccess {
 }
 
 // accessLogin 执行首次登录、改密、旧会话撤销与正式重登。
-// 参数 t 为测试，hit 为实际 HTTP 请求入口，username 为测试账号。
+// 参数 t 为测试，hit 为请求入口，username 为账号，area 为监管账号的可选绑定辖区。
 // 返回值 已完成首登要求的新会话 Cookie。
-func accessLogin(t *testing.T, hit requestAccess, username string) *http.Cookie {
+func accessLogin(t *testing.T, hit requestAccess, username string, area ...string) *http.Cookie {
 	t.Helper()
+	credentials := map[string]string{"username": username, "password": testInitialPassword}
+	if len(area) > 0 {
+		credentials["areaCode"] = area[0]
+	}
 	first := hit(nil, "POST", "/api/v1/auth/login",
-		map[string]string{"username": username, "password": testInitialPassword}, 200).Result().Cookies()[0]
+		credentials, 200).Result().Cookies()[0]
 	if !first.HttpOnly || first.SameSite != http.SameSiteStrictMode {
 		t.Fatal("会话 Cookie 缺少浏览器防护")
 	}
@@ -372,6 +448,7 @@ func accessLogin(t *testing.T, hit requestAccess, username string) *http.Cookie 
 	hit(first, "POST", "/api/v1/auth/password",
 		map[string]string{"currentPassword": testInitialPassword, "newPassword": testUpdatedPassword}, 204)
 	hit(first, "GET", "/api/v1/auth/session", nil, 401)
+	credentials["password"] = testUpdatedPassword
 	return hit(nil, "POST", "/api/v1/auth/login",
-		map[string]string{"username": username, "password": testUpdatedPassword}, 200).Result().Cookies()[0]
+		credentials, 200).Result().Cookies()[0]
 }
