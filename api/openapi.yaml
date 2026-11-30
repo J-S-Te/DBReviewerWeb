@@ -7194,6 +7194,9 @@ paths:
           "$ref": "#/components/responses/Error"
     post:
       operationId: operatorUploadFilingAttachment
+      description: 每个备案材料类别只保留一份有效文件，新文件校验通过后替换同类旧件。备案 ZIP 须包含备案表和定级报告。
+      parameters:
+      - "$ref": "#/components/parameters/MaterialUploadKind"
       responses:
         '201':
           description: 业务操作结果
@@ -7223,6 +7226,7 @@ paths:
                   - filing_form
                   - classification_report
                   - supporting
+                  - filing_package
   "/operator/filings/{id}/attachments/{attachmentId}":
     parameters:
     - name: id

@@ -126,10 +126,9 @@ const fullEditRoute = computed(() => path.value && canEdit.value &&
 const canUpload = computed(() => Boolean(fileOptions.value
   && (resource.value !== 'filing-applications' || operator.value)
   && (resource.value === 'hazards' ? canSubmit.value : canEdit.value)))
-const uploadCategories = computed(() => Object.entries(fileOptions.value ?? {})
-  .filter(([name]) => name !== filingPackageKind || !operator.value))
-const institutionFilingMaterials = computed(() => !operator.value && resource.value === 'filings')
-const replacingMaterial = computed(() => institutionFilingMaterials.value
+const uploadCategories = computed(() => Object.entries(fileOptions.value ?? {}))
+const filingMaterialUpload = computed(() => resource.value === 'filings')
+const replacingMaterial = computed(() => filingMaterialUpload.value
   ? files.value.filter(file => file.kind === kind.value).at(-1) : undefined)
 const implementationStatus = computed(() => record.value?.resource === 'implementations'
   ? record.value.detail.status : undefined)
@@ -291,7 +290,7 @@ async function mutate(action: Exclude<NonNullable<typeof operation.value>, 'remi
     await api(path.value + endpoint + query.value, {
       method: action === 'save' ? 'PATCH' : 'POST', body, signal: request.signal,
       expectedVersion: action === 'upload' && resource.value === 'hazards' ? uploadVersion.value : undefined,
-      materialKind: action === 'upload' && !operator.value && resource.value === 'filings' ? kind.value : undefined,
+      materialKind: action === 'upload' && filingMaterialUpload.value ? kind.value : undefined,
     })
     if (request.signal.aborted) return
     if (action === 'save') editing.value = false
@@ -719,7 +718,7 @@ onScopeDispose(() => {
             <form v-if="canUpload" class="scoped-upload" @submit.prevent="upload">
               <p v-if="resource === 'hazards'" class="muted">请上传本轮整改证据后申请机构复测。</p>
               <p v-if="replacingMaterial" class="muted">上传成功后将替换「{{ replacingMaterial.fileName }}」。</p>
-              <p v-else-if="institutionFilingMaterials" class="muted">每个材料类别仅保留一份有效文件。</p>
+              <p v-else-if="filingMaterialUpload" class="muted">每个材料类别仅保留一份有效文件。</p>
               <p v-if="kind === filingPackageKind" class="muted">
                 ZIP 包须包含备案表和定级报告，支持 PDF、DOC 和 DOCX，通过校验后可一并满足两项必传材料。
               </p>
