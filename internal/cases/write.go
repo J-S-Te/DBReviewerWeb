@@ -449,7 +449,8 @@ func submissionReady(ctx context.Context, tx pgx.Tx, kind, id string, input revi
 		    OR count(DISTINCT a.kind) FILTER (WHERE a.kind=ANY($2::text[]))=cardinality($2::text[])
 		), EXISTS(SELECT 1 FROM material_issues WHERE case_id=$1 AND closed_at IS NULL)
 		FROM case_attachments a JOIN business_cases c ON c.id=a.case_id
-		WHERE a.case_id=$1 AND ($4='' OR COALESCE(a.merge_history_scope,c.organization_name)=$4)`,
+		WHERE a.case_id=$1 AND a.superseded_at IS NULL
+		  AND ($4='' OR COALESCE(a.merge_history_scope,c.organization_name)=$4)`,
 		id, required, kind, scope).Scan(&ready, &hasIssue)
 	if err == nil && hasIssue {
 		return false, ErrOpenMaterialIssues

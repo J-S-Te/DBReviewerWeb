@@ -1863,7 +1863,7 @@ paths:
           "$ref": "#/components/responses/Error"
     post:
       operationId: institutionUploadFilingAttachment
-      description: 机构备案材料包使用 filing_package 类别。ZIP 根目录或单一包装目录内须含 PDF 或 DOCX 格式的备案表及定级报告，校验通过后满足两项必传材料要求。重发可绑定同记录同类别的异常标识。
+      description: 机构备案的每个材料类别只保留一份有效文件，新文件校验通过后替换同类旧件。机构备案材料包使用 filing_package 类别。ZIP 根目录或单一包装目录内须含 PDF、DOC 或 DOCX 格式的备案表及定级报告，校验通过后满足两项必传材料要求。重发可绑定同记录同类别的异常标识。
       parameters:
       - "$ref": "#/components/parameters/MaterialUploadKind"
       responses:

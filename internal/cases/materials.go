@@ -23,7 +23,7 @@ func (s *Service) materials(ctx context.Context, kind, id string) (MaterialSnaps
 	return s.materialsInScope(ctx, kind, id, "")
 }
 
-// materialsInScope 查询当前归属记录的附件及材料版本。
+// materialsInScope 用途为查询当前归属记录的有效附件及材料版本。
 // 参数 ctx 携带可选运营单位，kind 和 id 指定记录，institution 为可选机构范围。
 // 返回值 一致的附件快照或数据库错误。
 func (s *Service) materialsInScope(ctx context.Context, kind, id, institution string) (MaterialSnapshot, error) {
@@ -33,7 +33,7 @@ func (s *Service) materialsInScope(ctx context.Context, kind, id, institution st
 	rows, err := s.db.Query(ctx, `
 		SELECT c.material_revision,a.id::text,a.kind,a.file_name,a.size_bytes,a.uploaded_at
 		FROM business_cases c LEFT JOIN business_cases f ON f.id=c.filing_id
-		LEFT JOIN case_attachments a ON c.id=a.case_id
+		LEFT JOIN case_attachments a ON c.id=a.case_id AND a.superseded_at IS NULL
 		  AND ($4='' OR a.merge_history_scope=$4 OR (a.merge_history_scope IS NULL
 		    AND c.organization_name=$4 AND`+operatorFilingBinding("$6")+`))
 		WHERE c.kind=$1 AND c.id=$2 AND c.discarded_at IS NULL
@@ -77,7 +77,7 @@ func readMaterials(rows pgx.Rows) (MaterialSnapshot, error) {
 	return out, nil
 }
 
-// insertAttachment 核对锁定记录的材料类别，保存元数据并同步推进业务和材料版本。
+// insertAttachment 用途为登记已校验的材料并原子替换同类机构备案附件。
 // 参数 ctx 为请求上下文，kind 和 id 标识父记录，institution 为可选机构范围，uploaded 为上传文件。
 // 返回值 已登记附件、是否复用同一材料，或父记录状态、归属及写入错误。
 func (s *Service) insertAttachment(ctx context.Context, kind, id, institution string,
@@ -95,9 +95,15 @@ func (s *Service) insertAttachment(ctx context.Context, kind, id, institution st
 	if err := validateMaterialUpload(ctx, tx, current, kind, id, institution, uploaded); err != nil {
 		return Attachment{}, false, err
 	}
-	row, reused, err := persistMaterial(ctx, tx, id, uploaded)
+	replace := kind == filing && institution != ""
+	row, reused, err := persistMaterial(ctx, tx, id, uploaded, replace)
 	if err != nil {
 		return Attachment{}, false, err
+	}
+	if replace {
+		if err := supersedeFilingMaterials(ctx, tx, id, row, reused); err != nil {
+			return Attachment{}, false, err
+		}
 	}
 	if err := closeValidatedMaterial(ctx, tx, kind, id, row); err != nil {
 		return Attachment{}, false, err
@@ -128,13 +134,13 @@ func validateMaterialUpload(ctx context.Context, tx pgx.Tx, current stateRow, ki
 	return ensureRetryIssue(ctx, tx, id, institution, upload)
 }
 
-// persistMaterial 复用同一类别最近一次相同内容，否则登记附件并推进版本。
-// 参数 ctx、tx 为已锁定业务记录的事务，id 和 uploaded 指定文件与父记录。
+// persistMaterial 用途为复用同类最新有效文件，或登记新附件并推进版本。
+// 参数 ctx、tx 为已锁定业务记录的事务，id、uploaded 指定文件与父记录，replace 表示机构材料覆盖上传。
 // 返回值 实际附件、是否复用现有附件，或写入错误。
-func persistMaterial(ctx context.Context, tx pgx.Tx, id string, uploaded attachmentRow) (Attachment, bool, error) {
+func persistMaterial(ctx context.Context, tx pgx.Tx, id string, uploaded attachmentRow, replace bool) (Attachment, bool, error) {
 	row := uploaded.Attachment
 	if uploaded.digest != "" {
-		existing, err := lastMatchingMaterial(ctx, tx, id, uploaded)
+		existing, err := lastMatchingMaterial(ctx, tx, id, uploaded, replace)
 		if err == nil {
 			return existing, true, nil
 		}
@@ -149,22 +155,48 @@ func persistMaterial(ctx context.Context, tx pgx.Tx, id string, uploaded attachm
 	if err != nil {
 		return Attachment{}, false, err
 	}
-	_, err = tx.Exec(ctx, `UPDATE business_cases
-		SET version=version+1,material_revision=material_revision+1 WHERE id=$1`, id)
-	return row, false, err
+	return row, false, advanceMaterialRevision(ctx, tx, id)
 }
 
-// lastMatchingMaterial 匹配该类别最新的同名同内容文件，避免重复写入。
-// 参数 ctx、tx、id 为记录查询范围，uploaded 为待校验的文件。
+// supersedeFilingMaterials 用途为停用当前归属内的同类旧件并保留历史引用。
+// 参数 ctx、tx 为事务，id 为备案标识，row 为保留的材料，reused 表示登记阶段复用了现有文件。
+// 返回值 替换或同步材料版本失败时返回数据库错误。
+func supersedeFilingMaterials(ctx context.Context, tx pgx.Tx, id string, row Attachment, reused bool) error {
+	result, err := tx.Exec(ctx, `UPDATE case_attachments SET superseded_at=clock_timestamp()
+		WHERE case_id=$1 AND kind=$2 AND id<>$3 AND superseded_at IS NULL AND merge_history_scope IS NULL`,
+		id, row.Kind, row.ID)
+	if err != nil {
+		return err
+	}
+	if reused && result.RowsAffected() > 0 {
+		return advanceMaterialRevision(ctx, tx, id)
+	}
+	return nil
+}
+
+// advanceMaterialRevision 用途为同步推进业务编辑版本与材料快照版本。
+// 参数 ctx、tx 为写入上下文及事务，id 为已锁定的业务记录。
+// 返回值 版本更新的数据库错误，成功时为空。
+func advanceMaterialRevision(ctx context.Context, tx pgx.Tx, id string) error {
+	_, err := tx.Exec(ctx, `UPDATE business_cases
+		SET version=version+1,material_revision=material_revision+1 WHERE id=$1`, id)
+	return err
+}
+
+// lastMatchingMaterial 用途为匹配该类别最新有效的同名同内容文件，避免重复写入。
+// 参数 ctx、tx、id 为记录查询范围，uploaded 为待校验的文件，replace 表示只复用备案当前归属文件。
 // 返回值 匹配材料；没有或已被其他材料替换时为 pgx.ErrNoRows。
-func lastMatchingMaterial(ctx context.Context, tx pgx.Tx, id string, uploaded attachmentRow) (Attachment, error) {
+func lastMatchingMaterial(ctx context.Context, tx pgx.Tx, id string, uploaded attachmentRow,
+	replace bool,
+) (Attachment, error) {
 	var row Attachment
 	err := tx.QueryRow(ctx, `SELECT id::text,kind,file_name,size_bytes,uploaded_at FROM (
 		SELECT id,kind,file_name,size_bytes,uploaded_at,upload_digest
-		FROM case_attachments WHERE case_id=$1 AND kind=$2
+		FROM case_attachments WHERE case_id=$1 AND kind=$2 AND superseded_at IS NULL
+		  AND (NOT $5::bool OR merge_history_scope IS NULL)
 		ORDER BY uploaded_at DESC,id DESC LIMIT 1
 	) latest WHERE upload_digest=$3 AND file_name=$4`,
-		id, uploaded.Kind, uploaded.digest, uploaded.FileName).
+		id, uploaded.Kind, uploaded.digest, uploaded.FileName, replace).
 		Scan(&row.ID, &row.Kind, &row.FileName, &row.Size, &row.UploadedAt)
 	return row, err
 }
@@ -180,7 +212,7 @@ func closeValidatedMaterial(ctx context.Context, tx pgx.Tx, kind, id string, row
 	return closeMaterialIssues(ctx, tx, id, categories, &row.ID)
 }
 
-// readAttachment 查找归属于指定业务记录的单个附件。
+// readAttachment 用途为查找归属于指定业务记录的单个有效附件。
 // 参数 ctx 携带可选运营单位，kind、id 和 materialID 指定父记录及附件，institution 为可选机构范围。
 // 返回值 附件元数据及内部存储键，或未找到和数据库错误。
 func (s *Service) readAttachment(ctx context.Context, kind, id, materialID, institution string) (attachmentRow, error) {
@@ -192,7 +224,7 @@ func (s *Service) readAttachment(ctx context.Context, kind, id, materialID, inst
 		SELECT a.id::text,a.kind,a.file_name,a.size_bytes,a.uploaded_at,a.file_key
 		FROM case_attachments a JOIN business_cases c ON a.case_id=c.id
 		LEFT JOIN business_cases f ON f.id=c.filing_id
-		WHERE c.kind=$1 AND c.id=$2 AND a.id=$3 AND c.discarded_at IS NULL
+		WHERE c.kind=$1 AND c.id=$2 AND a.id=$3 AND c.discarded_at IS NULL AND a.superseded_at IS NULL
 		  AND ($4='' OR c.assessment_org=$4)
 		  AND ($5='' OR (c.kind='filing' AND (a.merge_history_scope=$5 OR
 		    (a.merge_history_scope IS NULL AND c.organization_name=$5 AND`+operatorFilingBinding("$7")+`))))`+caseReadScope("$6"),
