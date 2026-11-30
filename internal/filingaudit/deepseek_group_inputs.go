@@ -17,7 +17,7 @@ func containsOne(text string, words []string) bool {
 	return slices.ContainsFunc(words, func(word string) bool { return strings.Contains(text, word) })
 }
 
-// sourceMatchesGroup 用途为组织本轮原文。业务组只保留业务正文和定级对象关联字段，矩阵只送等级组。
+// sourceMatchesGroup 选择组内原文，保留资产组识别云角色所需的业务证据。
 // 参数 source、group 为已脱敏来源及目标规则组。
 // 返回值 来源可用于本组时为真。
 func sourceMatchesGroup(source promptSource, group ruleGroup) bool {
@@ -27,7 +27,8 @@ func sourceMatchesGroup(source promptSource, group ruleGroup) bool {
 	case source.Matrix != nil:
 		return group.id == "protection"
 	case source.BusinessSection != "":
-		return group.id == "business"
+		return group.id == "business" || group.id == "assets_data" &&
+			containsOne(comparable(source.Text), []string{"云平台", "云服务", "公有云", "私有云", "混合云", "租户", "机房"})
 	}
 	text := comparable(source.Text)
 	return containsOne(text, group.keywords) || containsOne(text, []string{"系统名称", "定级对象名称", "定级对象编号"})
