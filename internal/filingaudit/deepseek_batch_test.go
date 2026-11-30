@@ -89,6 +89,9 @@ func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
 				t.Errorf("第 %d 轮系统消息缺少 %q", n, requirement)
 			}
 		}
+		if n < 3 && !strings.Contains(instructions, "单件结论为 manual 时也保留已核对字段的原文") {
+			t.Error("逐件审核应为终审保留已有可核对字段的证据")
+		}
 		switch n {
 		case 1:
 			if !strings.Contains(payload, formText) || strings.Contains(payload, reportText) {
@@ -101,7 +104,11 @@ func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
 			for _, requirement := range []string{"附件2 网络安全等级保护备案表（2025版）",
 				"表一 15", "部级单位", "选项左侧", "表四", "表五", "表六", "数据分类的最小单元",
 				"模板依据定位", "填写框架，需确认后使用", "条件不成立的证据", "建议完善不计入缺陷",
-				"完整读取相关范围", "尚未提供待审核的备案表"} {
+				"完整读取相关范围", "尚未提供待审核的备案表",
+				"表六由第三级及以上网络运营使用单位填写", "区分封面备案表编号与表二定级对象编号",
+				"表二 03 的对象类型可多选", "国家安全或地区安全、国计民生（四、五、五）",
+				"未采用的技术分支不判缺项", "选“无交互”只对应本字段",
+			} {
 				if !strings.Contains(instructions, requirement) {
 					t.Errorf("备案表系统消息缺少 %q", requirement)
 				}
@@ -161,6 +168,9 @@ func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
 			if !strings.Contains(instructions, "保留备案表的模板依据定位") {
 				t.Error("终审指令应保留备案表意见对应的模板依据")
 			}
+			if !strings.Contains(instructions, "按同一定级对象关联表二、表三和定级报告") {
+				t.Error("终审指令应按对象关联备案表和定级报告")
+			}
 			if !strings.Contains(instructions, "定级责任单位与 unit.Name") ||
 				!strings.Contains(payload, filingUnit) {
 				t.Error("终审缺少系统填报单位或定级责任单位一致性检查要求")
@@ -173,6 +183,16 @@ func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
 			}
 			if !strings.Contains(instructions, "对 R04 保留数据类别、存储位置、数据责任、级别及使用和流转范围的核对结果") {
 				t.Error("终审指令应保留承载数据的专项检查结果")
+			}
+			for _, requirement := range []string{
+				"附件同名不能证明是同一个对象", "两份材料的原文依据",
+				"同一规则存在已证实缺陷时使用 fail", "单件通过不能代替跨材料核对",
+				"正文等级与结论表分项", "本次对象数、历史累计数和数据表张数",
+				"表六（10）单位间数据流转", "每项 message 最多 800 字",
+			} {
+				if !strings.Contains(instructions, requirement) {
+					t.Errorf("终审指令缺少 %q", requirement)
+				}
 			}
 			writeBatchCompletion(w, "S2", reportText)
 		default:
