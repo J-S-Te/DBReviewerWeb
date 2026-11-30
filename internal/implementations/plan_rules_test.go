@@ -44,7 +44,7 @@ func TestImplementationPlanChangesCloseAtShanghaiMidnight(t *testing.T) {
 	record = performAction(t, mux, record, "return_for_correction", "补充联系人。")
 	assertImplementationPlan(t, mux, current+scope, "补充影响范围和停机计划。", returned, "withdraw")
 	institutionImplementationAction(t, mux, record, "withdraw", http.StatusOK)
-	result := assertImplementationPlan(t, mux, current+scope, "补充影响范围和停机计划。", withdrawn, "")
+	result := assertImplementationPlan(t, mux, current+scope, "补充影响范围和停机计划。", withdrawn, "edit")
 	if result.AcceptedAt == nil || !result.AcceptedAt.Equal(start) {
 		t.Fatalf("撤回未保留首次受理时间：%+v", result.AcceptedAt)
 	}
@@ -92,7 +92,7 @@ func assertInstitutionWithdrawalBlocked(t *testing.T, mux *http.ServeMux, curren
 		command{Action: "withdraw", ExpectedVersion: version}), code)
 }
 
-// TestImplementationWithdrawalCooldownSpansSubmissionEntrypoints 验证同备案三端在冷却期内无法提交。
+// TestImplementationWithdrawalCooldownSpansSubmissionEntrypoints 验证机构入口与其他入口分别应用对应冷却。
 // 参数 t 为隔离 PostgreSQL 测试上下文。
 // 返回值 无。
 func TestImplementationWithdrawalCooldownSpansSubmissionEntrypoints(t *testing.T) {
@@ -123,13 +123,10 @@ func TestImplementationWithdrawalCooldownSpansSubmissionEntrypoints(t *testing.T
 	}
 	assertImplementationRuleFailure(t, callImplementation(mux, http.MethodPost, path+"/"+admin.ID+"/actions",
 		command{Action: "submit", ExpectedVersion: admin.Version}), "resubmission_cooldown")
-	assertImplementationRuleFailure(t, callImplementation(mux, http.MethodPost,
-		institutionalPath+"/"+institution.ID+"/actions"+firstImplementationScope(),
-		command{Action: "submit", ExpectedVersion: institution.Version}), "resubmission_cooldown")
+	institutionImplementationAction(t, mux, institution, "submit", http.StatusOK)
 	assertOperatorImplementationError(t, mux, operator, "submit", http.StatusConflict, "resubmission_cooldown")
 	now = available
 	performAction(t, mux, admin, "submit", "")
-	institutionImplementationAction(t, mux, institution, "submit", http.StatusOK)
 	performOperatorImplementationAction(t, mux, operator, "submit")
 }
 

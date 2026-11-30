@@ -153,7 +153,7 @@ func (s *Service) finishPrecheckedAcceptance(ctx context.Context, tx pgx.Tx, pre
 			return mutation{}, err
 		}
 		if err := saveImplementationAction(ctx, tx, accepted, previous, action,
-			"系统材料预检", access.Principal{}, now); err != nil {
+			automaticPrecheckOperator, access.Principal{}, now); err != nil {
 			return mutation{}, err
 		}
 	}

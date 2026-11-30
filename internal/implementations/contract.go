@@ -16,24 +16,25 @@ import (
 )
 
 const (
-	path              = "/api/v1/implementations"
-	institutionalPath = "/api/v1/institution/implementations"
-	quotaLimit        = 3
-	defaultLimit      = 20
-	maxLimit          = 100
-	routine           = "routine"
-	change            = "change"
-	draft             = "draft"
-	submitted         = "submitted"
-	initial           = "pending_initial"
-	final             = "pending_final"
-	supervision       = "pending_supervision"
-	approved          = "approved"
-	returned          = "returned"
-	withdrawn         = "withdrawn"
-	archived          = "archived"
-	unarchived        = "unarchived"
-	withdrawWindow    = 24 * time.Hour
+	path                       = "/api/v1/implementations"
+	institutionalPath          = "/api/v1/institution/implementations"
+	quotaLimit                 = 3
+	defaultLimit               = 20
+	maxLimit                   = 100
+	routine                    = "routine"
+	change                     = "change"
+	draft                      = "draft"
+	submitted                  = "submitted"
+	initial                    = "pending_initial"
+	final                      = "pending_final"
+	supervision                = "pending_supervision"
+	approved                   = "approved"
+	returned                   = "returned"
+	withdrawn                  = "withdrawn"
+	archived                   = "archived"
+	unarchived                 = "unarchived"
+	withdrawWindow             = 24 * time.Hour
+	institutionApplicantPrefix = "本地机构："
 )
 
 var (
@@ -47,6 +48,7 @@ var (
 	errWithdrawal          = errors.New("当前报备不符合发起人撤销条件。")
 	errPlanClosed          = errors.New("已到测评开始日零点，无法修改计划或重新提交补正。")
 	errCooldown            = errors.New("该备案撤销后的 15 天冷却期尚未结束。")
+	errReviewCooldown      = errors.New("该机构的报备审批冷却期尚未结束，可继续编辑，期满后再提交。")
 	errComment             = errors.New("退回补正必须填写意见。")
 	errInvalid             = errors.New("实施报备参数无效。")
 	errPermission          = errors.New("当前账号无权执行此报备操作。")

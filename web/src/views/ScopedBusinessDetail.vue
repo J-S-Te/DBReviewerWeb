@@ -118,8 +118,10 @@ const relatedImplementation = computed(() => {
 const retestWaiting = computed(() => operator.value && Boolean(retestTarget.value)
   && relatedImplementation.value?.status !== 'approved')
 const isDraft = computed(() => record.value?.detail.status === 'draft')
-const draftEditRoute = computed(() => path.value && isDraft.value && canEdit.value &&
-  (resource.value === 'implementations' || resource.value === 'remediations')
+const reopenedImplementation = computed(() => !operator.value && record.value?.resource === 'implementations'
+  && record.value.detail.status === 'withdrawn')
+const fullEditRoute = computed(() => path.value && canEdit.value &&
+  (reopenedImplementation.value || (isDraft.value && (resource.value === 'implementations' || resource.value === 'remediations')))
   ? { path: path.value + '/edit', query: { [scopeKey.value]: scope.value } } : undefined)
 const canUpload = computed(() => Boolean(fileOptions.value
   && (resource.value !== 'filing-applications' || operator.value)
@@ -135,7 +137,7 @@ const acceptedImplementation = computed(() => !operator.value && Boolean(impleme
   && ['pending_initial', 'pending_final', 'pending_supervision'].includes(implementationStatus.value)))
 const submitLabel = computed(() => resource.value === 'hazards' ? '申请机构复测'
   : resource.value === 'implementations'
-    ? implementationStatus.value === 'returned' ? '重新提交' : '提交报备'
+    ? ['returned', 'withdrawn'].includes(implementationStatus.value ?? '') ? '重新提交' : '提交报备'
     : '提交审核')
 const missingMaterials = computed(() => {
   const item = record.value
@@ -149,7 +151,9 @@ const confirmLabel = computed(() => confirmedAction.value === 'withdraw' ? withd
   : confirmedAction.value === 'remind' ? '确认复测催办' : submitLabel.value)
 const confirmHelp = computed(() => confirmedAction.value === 'withdraw'
   ? resource.value === 'implementations'
-    ? '撤回后该报备停止办理，已提交的材料与历史仍可查询。同一备案在 15 天内不能重新提交报备。'
+    ? operator.value
+      ? '撤回后该报备停止办理。同一备案在 15 天内不能重新提交报备。'
+      : '撤回后可编辑原报备并重新提交，已提交的材料和历史仍可查询。'
     : '确认撤回后停止办理，已提交材料和办理历史仍可查询。'
   : confirmedAction.value === 'remind' ? '向负责本轮复测的测评机构发送站内催办。'
     : resource.value === 'implementations' ? '提交后进入待受理，监管受理后将关闭撤回。'
@@ -354,7 +358,9 @@ async function remindRetest() {
  */
 function save(body: object) {
   if (locked.value || !editing.value || !canEdit.value) return
-  return mutate('save', '', body, isDraft.value ? '草稿已保存。' : '补正内容已保存。')
+  const message = isDraft.value ? '草稿已保存。'
+    : implementationStatus.value === 'withdrawn' ? '报备内容已保存。' : '补正内容已保存。'
+  return mutate('save', '', body, message)
 }
 
 /**
@@ -555,7 +561,9 @@ onScopeDispose(() => {
                 发起{{ applicationTypes[type] }}
               </RouterLink>
             </template>
-            <RouterLink v-if="draftEditRoute && !locked" class="button neutral" :to="draftEditRoute">编辑草稿</RouterLink>
+            <RouterLink v-if="fullEditRoute && !locked" class="button neutral" :to="fullEditRoute">
+              {{ reopenedImplementation ? '编辑报备' : '编辑草稿' }}
+            </RouterLink>
             <button v-else-if="canEdit" class="button neutral" type="button" :disabled="locked"
               @click="startEdit">{{ isDraft ? '编辑草稿' : '编辑补正' }}</button>
             <button v-if="canWithdraw" class="button neutral" type="button" :disabled="locked || editing"
@@ -585,7 +593,8 @@ onScopeDispose(() => {
         <template v-if="record.resource === 'implementations'">
           <p v-if="acceptedImplementation" class="muted">监管已受理，当前阶段不能撤回。</p>
           <p v-if="record.detail.resubmitAvailableAt" class="form-message warning-message" role="status">
-            本备案的撤销冷却期截至 {{ formatImplementationRuleTime(record.detail.resubmitAvailableAt) }}。
+            {{ operator ? '撤销' : '审批' }}冷却期截至 {{ formatImplementationRuleTime(record.detail.resubmitAvailableAt) }}。
+            <template v-if="!operator">冷却期间可继续编辑，期满后可再次提交。</template>
           </p>
           <p v-if="canEdit && record.detail.planEditDeadline" class="muted">
             计划修改截止于 {{ formatImplementationRuleTime(record.detail.planEditDeadline) }}。

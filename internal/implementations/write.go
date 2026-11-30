@@ -3,6 +3,7 @@ package implementations
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -163,6 +164,9 @@ func editableFiling(ctx context.Context, tx pgx.Tx, record storedRecord, institu
 	if record.Status == draft {
 		return lockScopedFiling(ctx, tx, item.FilingID, institution, true, item.Type == change)
 	}
+	if institution != "" && record.Status == withdrawn && record.FilingID == item.FilingID && record.Type == item.Type {
+		return lockScopedFiling(ctx, tx, record.FilingID, institution, true, record.Type == change)
+	}
 	if record.Status != returned || record.FilingID != item.FilingID || record.Type != item.Type {
 		return choice{}, errConflict
 	}
@@ -243,6 +247,11 @@ func (s *Service) execute(ctx context.Context, id, institution string, change co
 	if change.Action == "accept" {
 		return s.finishPrecheckedAcceptance(ctx, tx, record, result, change, operator, now)
 	}
+	if change.Action == "return_for_correction" && strings.HasPrefix(record.CreatedBy, institutionApplicantPrefix) {
+		if err := applyInstitutionReviewCooldown(ctx, tx, record.ID, now); err != nil {
+			return mutation{}, err
+		}
+	}
 	return finish(ctx, tx, result, record, change, operator, now)
 }
 
@@ -254,7 +263,7 @@ func (s *Service) reportOperator(ctx context.Context, institution string) string
 		return operatorApplicantPrefix + organization
 	}
 	if institution != "" {
-		return "本地机构：" + institution
+		return institutionApplicantPrefix + institution
 	}
 	return s.operator
 }
@@ -294,7 +303,8 @@ func checkInstitutionAction(record storedRecord, operator, action string) error 
 // 参数 ctx 控制查询，tx 为当前事务，record 为待提交记录，institution 为机构范围，now 为提交时刻。
 // 返回值 备案失效、冷却未结束、年度额度用尽或查询错误。
 func prepareSubmission(ctx context.Context, tx pgx.Tx, record *storedRecord, institution string, now time.Time) error {
-	first := record.Status == draft
+	first := record.Status == draft || (institution != "" && record.Status == withdrawn)
+	blockedInstitution := institution
 	operator := operatorOrganization(ctx) != ""
 	if !first {
 		institution = ""
@@ -303,11 +313,14 @@ func prepareSubmission(ctx context.Context, tx pgx.Tx, record *storedRecord, ins
 	if err != nil {
 		return err
 	}
-	available, err := readResubmitAvailableAt(ctx, tx, record.FilingID, now)
+	available, err := readSubmissionCooldown(ctx, tx, record.FilingID, blockedInstitution, now)
 	if err != nil {
 		return err
 	}
 	if available != nil {
+		if blockedInstitution != "" {
+			return errReviewCooldown
+		}
 		return errCooldown
 	}
 	if operator {
