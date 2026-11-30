@@ -404,9 +404,12 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 			return contentResult{checks: checks, source: "deepseek"}, nil
 		}
 		stage = "fallback"
-		if errors.Is(modelErr, filingaudit.ErrNoEvidence) {
+		switch {
+		case errors.Is(modelErr, filingaudit.ErrNoReviewMaterials):
+			result.fallback = "本批次没有定级报告或备案表可供 AI 审核，已执行本地规则。"
+		case errors.Is(modelErr, filingaudit.ErrNoEvidence):
 			result.fallback = "有材料缺少可核对的原件依据，已执行本地规则。"
-		} else {
+		default:
 			slog.Warn("DeepSeek 备案预审调用未完成")
 			result.fallback = "DeepSeek 未完成逐件审核或终审，已执行本地规则。"
 		}

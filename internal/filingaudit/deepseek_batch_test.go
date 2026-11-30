@@ -54,6 +54,7 @@ func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
 	const filingUnit = "合成备案填报单位"
 	const partlyFilled = "安全主管部门为合成安全管理部，直接负责的主管人员为XXX。"
 	const unused = "从未被引用的正文"
+	const outsideScopeText = "范围外附件的合成正文"
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var input struct {
@@ -75,7 +76,12 @@ func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
 		}
 		payload := string(input.Messages[1].Content)
 		instructions := string(input.Messages[0].Content)
+		if strings.Contains(payload, outsideScopeText) || strings.Contains(payload, "范围外合成附件") ||
+			strings.Contains(payload, "比较备案表、定级报告和专家意见书") {
+			t.Error("模型请求不得携带范围外附件或要求审核其内容")
+		}
 		for _, requirement := range []string{
+			"审核范围仅限定级报告和备案表",
 			"缺少对比材料时，先审核现有证据", "语意是否通顺", "前后表述是否对应",
 			"关联是否成立", "仅将证据不足的部分列为待复核",
 		} {
@@ -169,12 +175,40 @@ func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
 	report := auditFixture("classification_report", "定级报告.docx",
 		reportText, partlyFilled, strings.Repeat("甲", 1001))
 	form.AttachmentID, report.AttachmentID = "form-id", "report-id"
-	results, err := model.Assess(t.Context(), []Document{form, report}, Unit{Name: filingUnit})
+	batch, err := model.AssessBatch(t.Context(), []Document{
+		auditFixture("expert_opinion", "范围外合成附件.docx", outsideScopeText),
+		form, {Kind: "supporting", FileName: "范围外合成附件.pdf"}, report,
+	}, Unit{Name: filingUnit}, nil)
+	results := batch.Checks
 	if err != nil || calls.Load() != 3 || len(results) != 11 {
 		t.Fatalf("需要两次单件审核及一次终审，实际调用 %d 次，结果 %d，错误 %v", calls.Load(), len(results), err)
 	}
+	if len(batch.Materials) != 2 || batch.Materials[0].AttachmentID != "form-id" ||
+		batch.Materials[1].AttachmentID != "report-id" {
+		t.Fatalf("逐份审核只应记录备案表和定级报告：%+v", batch.Materials)
+	}
 	if evidence := results[0].Evidence; len(evidence) != 1 || evidence[0].AttachmentID != "report-id" {
 		t.Fatalf("终审引用未还原到正确附件：%+v", evidence)
+	}
+}
+
+// TestDeepSeekSkipsBatchWithoutReviewDocuments 用途 验证只上传辅助材料时跳过模型请求。
+// 参数 t 为本地模型替身及合成辅助附件的测试上下文。
+// 返回值 无。
+func TestDeepSeekSkipsBatchWithoutReviewDocuments(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		writeBatchCompletion(w, "", "")
+	}))
+	defer server.Close()
+	model := newDeepSeek(defaultDeepSeekConfig(), "fixture-key")
+	model.endpoint = server.URL
+	batch, err := model.AssessBatch(t.Context(), []Document{
+		auditFixture("filing_certificate", "合成证明.pdf", "合成证明正文"),
+	}, Unit{}, nil)
+	if !errors.Is(err, ErrNoReviewMaterials) || calls.Load() != 0 || len(batch.Materials) != 0 {
+		t.Fatalf("只有范围外附件时应跳过 AI 审核，调用 %d 次，批次 %+v，错误 %v", calls.Load(), batch, err)
 	}
 }
 
