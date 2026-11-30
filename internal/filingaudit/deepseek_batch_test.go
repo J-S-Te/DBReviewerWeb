@@ -6,10 +6,44 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
 )
+
+// TestFilingFormReviewCovers2025Template 用途 检查真实模板最后一张表能完整进入备案表审核。
+// 参数 t 为测试上下文，FILING_WORD_TEST_DOC 指定已提供的旧版 Word 模板。
+// 返回值 无。
+func TestFilingFormReviewCovers2025Template(t *testing.T) {
+	name := os.Getenv("FILING_WORD_TEST_DOC")
+	if name == "" {
+		t.Skip("未提供备案表模板")
+	}
+	file, err := os.Open(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines, err := Parse(t.Context(), name, file, info.Size(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sources, truncated := prepareAISources(Document{Kind: form, Lines: lines}, false)
+	if truncated {
+		t.Fatalf("2025 备案表模板有 %d 个原始段落，仅送审 %d 条来源", len(lines), len(sources))
+	}
+	for _, source := range sources {
+		if strings.Contains(strings.ReplaceAll(source.Prompt.Text, " ", ""), "数据存储位置") {
+			return
+		}
+	}
+	t.Fatal("审核来源缺少表六最后的存储位置字段")
+}
 
 // TestDeepSeekReviewsFilesBeforeSummary 验证原件分别进入独立请求，终审只接收核验后的依据。
 // 参数 t 提供本地模型替身和两份合成材料。
@@ -49,8 +83,19 @@ func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
 				strings.Contains(payload, "textExcerptTruncated") {
 				t.Error("定级报告专项规则及截断标识不应传给备案表")
 			}
+			for _, requirement := range []string{"附件2 网络安全等级保护备案表（2025版）",
+				"表一 15", "部级单位", "选项左侧", "表四", "表五", "表六", "数据分类的最小单元",
+				"模板依据定位", "填写框架，需确认后使用", "条件不成立的证据", "建议完善不计入缺陷",
+				"完整读取相关范围", "尚未提供待审核的备案表"} {
+				if !strings.Contains(instructions, requirement) {
+					t.Errorf("备案表系统消息缺少 %q", requirement)
+				}
+			}
 			writeBatchCompletion(w, "S1", formText)
 		case 2:
+			if strings.Contains(instructions, "附件2 网络安全等级保护备案表（2025版）") {
+				t.Error("定级报告单件审核不应接收备案表专项规则")
+			}
 			if !strings.Contains(payload, reportText) || strings.Contains(payload, formText) {
 				t.Error("定级报告请求混入另一份原件")
 			}
@@ -82,6 +127,9 @@ func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
 			if !strings.Contains(instructions, "保留定级报告的章节定位、缺项和可替换句") ||
 				!strings.Contains(instructions, "建议完善不得升级为缺陷") {
 				t.Error("终审指令应保留定级报告的问题、修改建议及其依据性质")
+			}
+			if !strings.Contains(instructions, "保留备案表的模板依据定位") {
+				t.Error("终审指令应保留备案表意见对应的模板依据")
 			}
 			writeBatchCompletion(w, "S2", reportText)
 		default:

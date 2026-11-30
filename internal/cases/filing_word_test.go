@@ -5,11 +5,41 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+// TestFilingLayoutRequiresReviewScope 用途 验证版式预览没有审阅身份时直接拒绝。
+// 参数 t 为测试上下文。
+// 返回值 无。
+func TestFilingLayoutRequiresReviewScope(t *testing.T) {
+	response := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/attachments/sample/text?layout=word", nil)
+	endpoint{service: &Service{}}.filingMaterialText(response, request)
+	if response.Code != http.StatusForbidden {
+		t.Fatalf("版式预览应先检查审阅身份，实际状态 %d", response.Code)
+	}
+}
+
+// TestFilingLayoutReturnsOriginalDOCX 用途 验证版式接口返回未经转换的 DOCX 原件字节。
+// 参数 t 为测试上下文。
+// 返回值 无。
+func TestFilingLayoutReturnsOriginalDOCX(t *testing.T) {
+	content := buildFilingPackage(t, filingPackageFixtureMember{"word/document.xml",
+		`<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+<w:body><w:p><w:r><w:t>合成原文</w:t></w:r></w:p></w:body></w:document>`})
+	item := Attachment{FileName: "备案表.docx", Size: int64(len(content))}
+	response := httptest.NewRecorder()
+	writeFilingLayout(response, bytes.NewReader(content), item, false, "")
+	if response.Code != http.StatusOK || !bytes.Equal(content, response.Body.Bytes()) ||
+		response.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("版式预览应原样返回有界 DOCX，实际状态 %d", response.Code)
+	}
+}
 
 // TestFilingWordPreviewKeepsCitationPositions 核对分节和空段落不会改变依据段号。
 // 参数 t 为测试上下文。
@@ -72,6 +102,14 @@ func TestFilingWordPreviewSelectsExactMember(t *testing.T) {
 	_, err = filingTextDocuments(bytes.NewReader(archive), item, true, "意见.docx")
 	if !errors.Is(err, ErrNotFound) {
 		t.Fatalf("仅提供文件名时应返回不存在: %v", err)
+	}
+	layout, err := filingLayoutInput(bytes.NewReader(archive), item, true, "乙/意见.docx")
+	if err != nil || layout.name != "乙/意见.docx" {
+		t.Fatalf("版式预览应选择完整路径的成员，实际 %q: %v", layout.name, err)
+	}
+	_, err = filingLayoutInput(bytes.NewReader(archive), item, true, "意见.docx")
+	if !errors.Is(err, ErrNotFound) {
+		t.Fatalf("版式预览不应按文件名模糊匹配: %v", err)
 	}
 }
 

@@ -1339,10 +1339,20 @@ paths:
         schema:
           type: string
           maxLength: 512
+      - name: layout
+        in: query
+        description: 传入 word 时返回可审阅的单份 DOCX 原件，备案 ZIP 须指定成员完整路径
+        schema:
+          type: string
+          enum: [word]
       responses:
         '200':
-          description: 按材料与章节组织的原件文字
+          description: 按材料与章节组织的原件文字，或供 Word 版式预览的 DOCX 原件
           content:
+            application/vnd.openxmlformats-officedocument.wordprocessingml.document:
+              schema:
+                type: string
+                format: binary
             application/json:
               schema:
                 type: object

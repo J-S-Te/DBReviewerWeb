@@ -39,7 +39,7 @@ func prepareAISources(doc Document, includeImages bool) ([]preparedSource, bool)
 			truncated = true
 			break
 		}
-		text, shortened := limitedPromptLine(line.Text, doc.Kind == report)
+		text, shortened := limitedPromptLine(line.Text, doc.Kind == report || doc.Kind == form)
 		truncated = truncated || shortened || len(text) > remaining
 		if text == "" || len(text) > remaining {
 			continue
@@ -56,12 +56,12 @@ func prepareAISources(doc Document, includeImages bool) ([]preparedSource, bool)
 }
 
 // limitedPromptLine 用途 保留可核对的原文并限定单条依据的长度。
-// 参数 raw 为原件文字，reportText 表示定级报告中已填内容可能与占位符同段。
+// 参数 raw 为原件文字，keepPartial 表示备案表或定级报告中的部分填写内容应保留。
 // 返回值 脱敏原文和原文是否因长度上限被截断。
-func limitedPromptLine(raw string, reportText bool) (string, bool) {
+func limitedPromptLine(raw string, keepPartial bool) (string, bool) {
 	text := strings.Join(strings.Fields(maskPersonalData(raw)), " ")
 	candidate := text
-	if reportText {
+	if keepPartial {
 		candidate = strings.ReplaceAll(strings.ToUpper(text), "XXX", "")
 	}
 	if !filled(candidate) {
