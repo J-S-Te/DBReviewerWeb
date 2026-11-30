@@ -53,6 +53,7 @@ const formError = ref('')
 const filingKeyword = ref('')
 const filingOptions = ref<CaseSummary[]>([])
 const savedFiling = ref<{ id: string; label: string }>()
+const lockedImplementation = ref(false)
 const searching = ref(false)
 const searchError = ref('')
 const stale = ref(false)
@@ -67,7 +68,7 @@ let detailsRequest: AbortController | undefined
 let filingsRequest: AbortController | undefined
 
 /**
- * 用途 载入记录或重置新建表单。
+ * 用途 载入已有记录或初始化新建表单，已绑定实施的报告沿用所属备案。
  * 参数 无，记录类型与标识来自路由。
  * 返回值 当前表单加载任务。
  */
@@ -88,6 +89,7 @@ async function load() {
   unitPicker.value = false
   savedPersonName.value = ''
   savedFiling.value = undefined
+  lockedImplementation.value = false
   filingOptions.value = []
   filingKeyword.value = ''
   loading.value = Boolean(id.value)
@@ -96,13 +98,16 @@ async function load() {
     loading.value = false
     return
   }
-  if (props.kind === 'reports') void findFilings()
-  else filingsRequest?.abort()
-  if (!id.value) return
+  filingsRequest?.abort()
+  if (!id.value) {
+    if (props.kind === 'reports') void findFilings()
+    return
+  }
   try {
     const result = await api<CaseDetail>(resourceURL.value, { signal: request.signal })
     if (detailsRequest !== request) return
     populate(result)
+    if (props.kind === 'reports' && !lockedImplementation.value && !loadError.value) void findFilings()
   } catch (error) {
     if (detailsRequest === request && !isAbort(error)) loadError.value = errorText(error)
   } finally {
@@ -111,7 +116,7 @@ async function load() {
 }
 
 /**
- * 用途 将可编辑记录回填到对应表单。
+ * 用途 回填详情并保留已关联实施计划的固定备案。
  * 参数 result 为服务端详情。
  * 返回值 无。
  */
@@ -121,6 +126,7 @@ function populate(result: CaseDetail) {
     return
   }
   version.value = result.version
+  lockedImplementation.value = Boolean(result.implementationId)
   classificationInitial.value = result.classificationAssessment
   classificationInput.value = result.classificationAssessment && {
     information: result.classificationAssessment.information,
@@ -314,7 +320,7 @@ onBeforeUnmount(() => {
                   <option v-for="(text, key) in reportRatingOptions" :key="key" :value="key">{{ text }}</option>
                 </select>
               </label>
-              <div class="field wide">
+              <div v-if="!lockedImplementation" class="field wide">
                 <label for="find-filing">检索备案</label>
                 <div class="input-action">
                   <input id="find-filing" v-model="filingKeyword" type="search" maxlength="120"
@@ -325,7 +331,10 @@ onBeforeUnmount(() => {
                 </div>
                 <small v-if="searchError" class="danger-text" role="alert">{{ searchError }}</small>
               </div>
-              <label class="field wide">
+              <p v-if="lockedImplementation" class="field wide">
+                <span>实施计划关联备案</span><strong>{{ savedFiling?.label }}</strong>
+              </p>
+              <label v-else class="field wide">
                 <span>关联备案</span>
                 <select v-model="fields.filingId" required>
                   <option disabled value="">请选择备案记录</option>

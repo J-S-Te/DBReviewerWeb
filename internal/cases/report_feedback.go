@@ -58,6 +58,8 @@ type institutionReport struct {
 	ReturnComment      *string                `json:"returnComment,omitempty"`
 	Attachments        []Attachment           `json:"attachments"`
 	AssessmentPersonID *string                `json:"assessmentPersonId,omitempty"`
+	ImplementationID   *string                `json:"implementationId,omitempty"`
+	ImplementationPlan *reportPlanMatch       `json:"implementationPlan,omitempty"`
 	DirectorySnapshot  *directoryref.Snapshot `json:"directorySnapshot,omitempty"`
 }
 
@@ -163,12 +165,16 @@ const institutionReportSQL = `
 	                FROM case_attachments WHERE case_id=c.id
             ) ranked ORDER BY (kind_rank=1) DESC,
 	                uploaded_at DESC,id DESC LIMIT 30) a),'[]'::jsonb)
-	    ,c.directory_person_id::text,c.directory_snapshot
+	    ,c.directory_person_id::text,c.directory_snapshot,c.report_implementation_id::text,
+	    CASE WHEN i.id IS NOT NULL THEN jsonb_build_object(
+	      'filingNumber',i.filing_number,'planStatus',i.status,
+	      'plannedStart',i.planned_start,'plannedEnd',i.planned_end,'createdAt',i.created_at) END
 	FROM business_cases c JOIN business_cases f ON f.id=c.filing_id
+	LEFT JOIN implementation_reports i ON i.id=c.report_implementation_id
 	WHERE c.kind='report' AND c.id=$1 AND c.assessment_org=$2 AND c.discarded_at IS NULL
 `
 
-// readInstitutionReport 查询本机构报告、当前退回意见和各类代表材料。
+// readInstitutionReport 用途为查询机构报告、关联实施计划、退回意见和材料。
 // 参数 ctx 为请求上下文，institution 为机构范围，id 为报告标识。
 // 返回值 同一快照的报告数据，或归属和数据库错误。
 func (s *Service) readInstitutionReport(ctx context.Context, institution, id string) (institutionReport, error) {
@@ -180,7 +186,8 @@ func (s *Service) readInstitutionReport(ctx context.Context, institution, id str
 	err := s.db.QueryRow(ctx, institutionReportSQL, id, institution).Scan(&result.ID, &result.Number,
 		&result.SystemName, &result.OrganizationName, &result.AssessmentOrg, &result.FilingID, &result.FilingNumber,
 		&result.Risk, &result.Status, &result.SubmittedAt, &result.Version, &profile, &result.ReturnComment,
-		&result.Attachments, &result.AssessmentPersonID, &result.DirectorySnapshot)
+		&result.Attachments, &result.AssessmentPersonID, &result.DirectorySnapshot,
+		&result.ImplementationID, &result.ImplementationPlan)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return institutionReport{}, ErrNotFound
 	}

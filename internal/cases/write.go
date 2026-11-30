@@ -32,6 +32,7 @@ type stateRow struct {
 	operatorOrigin     bool
 	numberProvisional  bool
 	assessmentPersonID *string
+	implementationID   *string
 }
 
 // filingFields 去除备案表单的首尾空白并检查业务字段。
@@ -233,11 +234,14 @@ func filingNumberAfterEdit(ctx context.Context, current stateRow, number, instit
 	}
 }
 
-// validateReportAssociation 锁定新选择的备案，并在新版报告的草稿阶段重新核对归属。
+// validateReportAssociation 用途为核对报告备案及实施关联，并锁定需要验证的备案。
 // 参数 ctx 与 tx 控制写入，current、fields 为已有记录状态与表单，institution 为可选机构范围。
 // 返回值 关联备案无效或范围不符时返回业务错误。
 func validateReportAssociation(ctx context.Context, tx pgx.Tx, current stateRow, fields saveFields, institution string) error {
 	newAssociation := !strings.EqualFold(*fields.filingID, current.filingID)
+	if current.implementationID != nil && (newAssociation || fields.assessmentOrg != current.assessmentOrg) {
+		return errReportPlanChanged
+	}
 	institutionReport := current.submissionProfile == institutionSubmissionProfile
 	if !newAssociation && !current.requiresInitialFilingScope(institution) {
 		return nil
@@ -288,14 +292,14 @@ func lockInstitutionRecord(ctx context.Context, tx pgx.Tx, kind, id, institution
 	var row stateRow
 	err := tx.QueryRow(ctx, `SELECT c.number,c.status,c.version,COALESCE(c.filing_id::text,''),
 		    c.assessment_org,c.submission_profile,c.operator_origin,c.directory_person_id::text,
-		    c.filing_number_provisional`+
+		    c.filing_number_provisional,c.report_implementation_id::text`+
 		recordJoin+`
 		WHERE c.kind=$1 AND c.id=$2 AND c.discarded_at IS NULL
 		  AND ($3='' OR (c.kind='filing' AND c.organization_name=$3 AND`+operatorFilingBinding("$6")+`))
 		  AND ($4='' OR c.assessment_org=$4) AND `+district+
 		` FOR UPDATE OF c`, kind, id, operatorFilingScope(ctx), institution, access.Districts(ctx), operatorUnitID(ctx)).
 		Scan(&row.number, &row.status, &row.version, &row.filingID, &row.assessmentOrg, &row.submissionProfile,
-			&row.operatorOrigin, &row.assessmentPersonID, &row.numberProvisional)
+			&row.operatorOrigin, &row.assessmentPersonID, &row.numberProvisional, &row.implementationID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = ErrNotFound
 	}
@@ -410,7 +414,7 @@ func filingNumberAfterReview(kind string, current stateRow, next, assigned strin
 	return number, nil
 }
 
-// submissionReady 按锁定记录的提交配置核对资格与材料，并在自主备案通过前复查必传材料。
+// submissionReady 用途为按锁定记录核对提交资料及报送资格。
 // 参数 ctx 与 tx 控制审核事务，kind、id 指定记录，input 为业务操作与范围，current 为锁定的状态。
 // 返回值 必传材料是否齐备，或关联业务及数据库错误。
 func submissionReady(ctx context.Context, tx pgx.Tx, kind, id string, input reviewInput, current stateRow) (bool, error) {
@@ -421,6 +425,9 @@ func submissionReady(ctx context.Context, tx pgx.Tx, kind, id string, input revi
 		return true, nil
 	}
 	if kind == report {
+		if current.implementationID != nil && current.number == "" {
+			return false, errReportDetailsRequired
+		}
 		initial := current.requiresInitialFilingScope(input.institution)
 		if initial || current.submissionProfile == institutionSubmissionProfile {
 			institution := ""

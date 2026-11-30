@@ -1,0 +1,99 @@
+package cases
+
+import (
+	"bytes"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+)
+
+// TestInstitutionReportImportUsesLatestPlan 验证精确匹配、最新计划、草稿及幂等上传。
+// 参数 t 为隔离 PostgreSQL 及临时材料目录的测试上下文。
+// 返回值 无。
+func TestInstitutionReportImportUsesLatestPlan(t *testing.T) {
+	service, handler := fixtureService(t)
+	filing := approvedFiling(t, handler, "BA-REPORT-IMPORT")
+	old := seedReportImportPlan(t, service, filing.ID, "2026-11-26T09:00:00Z", approved)
+	latest := seedReportImportPlan(t, service, filing.ID, "2026-11-28T09:00:00Z", pendingInitial)
+	const name = "测试单位+监管系统.pdf"
+	scope := firstSubmissionScope("测评中心")
+	matches := institutionBase + "/reports/import-matches"
+	query := map[string]any{"fileNames": []string{name, "测试单位+测试.pdf", "格式错误.pdf", name}}
+	found := readResponse[struct {
+		Items []struct{ State, ImplementationID string }
+	}](t, requestJSON(handler, "POST", matches+scope, query), 200)
+	if len(found.Items) != 4 || found.Items[0].ImplementationID != latest ||
+		found.Items[0].State != "not_approved" || found.Items[1].State != "unmatched" ||
+		found.Items[2].State != "invalid_name" || found.Items[3] != found.Items[0] {
+		t.Fatalf("最新实施匹配结果不符：%+v", found)
+	}
+	create := institutionBase + "/reports/import-drafts" + scope
+	const requestID = "00000000-0000-4000-8000-000000009505"
+	assertError(t, importReportRequest(t, handler, create, requestID, old, name), 409, "implementation_changed")
+	if _, err := service.db.Exec(t.Context(), `UPDATE implementation_reports SET status='approved' WHERE id=$1`, latest); err != nil {
+		t.Fatal(err)
+	}
+	created := readResponse[mutation](t, importReportRequest(t, handler, create, requestID, latest, name), 201)
+	replayed := readResponse[mutation](t, importReportRequest(t, handler, create, requestID, latest, name), 201)
+	if created != replayed || created.Status != draft {
+		t.Fatalf("报告导入重试结果不符：%+v / %+v", created, replayed)
+	}
+	resource := institutionBase + "/reports/" + created.ID
+	detail := readResponse[institutionReport](t, requestJSON(handler, "GET", resource+scope, nil), 200)
+	if detail.FilingID != filing.ID || detail.ImplementationID == nil || *detail.ImplementationID != latest ||
+		detail.ImplementationPlan == nil || detail.ImplementationPlan.FilingNumber != "BA-REPORT-IMPORT" ||
+		detail.Number != "" || detail.Risk != "" ||
+		len(detail.Attachments) != 1 || detail.Attachments[0].FileName != name {
+		t.Fatalf("报告草稿回读不符：%+v", detail)
+	}
+	assertError(t, requestJSON(handler, "POST", resource+"/submit"+scope, versionInput{created.Version}), 400, "report_details_required")
+}
+
+// seedReportImportPlan 创建符合实施状态约束的报备样例。
+// 参数 t 和 service 为测试环境，filingID、createdAt、status 为实例属性。
+// 返回值 实施报备标识。
+func seedReportImportPlan(t *testing.T, service *Service, filingID, createdAt, status string) string {
+	t.Helper()
+	var id string
+	err := service.db.QueryRow(t.Context(), `INSERT INTO implementation_reports
+		(filing_id,filing_number,system_name,organization_name,assessment_org,report_type,reporter,
+		 planned_start,planned_end,plan,created_by,status,created_at,submitted_at,accepted_at)
+		SELECT id,number,system_name,organization_name,assessment_org,'routine','示例测评员',
+		 '2026-12-01','2026-12-05','实施计划','机构',$3,$2::text::timestamptz,now(),now()
+		FROM business_cases WHERE id=$1 RETURNING id::text`, filingID, createdAt, status).Scan(&id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// importReportRequest 用真实由界面提交的格式发送一个导入项。
+// 参数 t 为测试环境，handler、path 为路由，requestID、implementationID、name 为导入字段。
+// 返回值 HTTP 回执。
+func importReportRequest(t *testing.T, handler http.Handler, path, requestID, implementationID, name string) *httptest.ResponseRecorder {
+	t.Helper()
+	var body bytes.Buffer
+	form := multipart.NewWriter(&body)
+	if err := form.WriteField("requestId", requestID); err != nil {
+		t.Fatal(err)
+	}
+	if err := form.WriteField("implementationId", implementationID); err != nil {
+		t.Fatal(err)
+	}
+	file, err := form.CreateFormFile("file", name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = file.Write([]byte(testPDF)); err != nil {
+		t.Fatal(err)
+	}
+	if err = form.Close(); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest("POST", path, &body)
+	req.Header.Set("Content-Type", form.FormDataContentType())
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, req)
+	return response
+}

@@ -33,6 +33,7 @@ export interface CaseDetail extends CaseSummary {
   version: number
   allowedActions: CaseAction[]
   filingId?: string
+  implementationId?: string
   requiredMaterials?: string[]
   receiptAvailable?: boolean
   assessmentPersonId?: string
