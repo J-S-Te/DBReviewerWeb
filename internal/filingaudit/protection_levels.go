@@ -204,12 +204,14 @@ func checkProtectionPart(out *evaluation, doc Document, part protectionNarrative
 	}
 	if !subjectOK || !degreeOK {
 		out.Manual = append(out.Manual, "定级报告"+name+"的实际侵害客体或对应侵害程度需核验")
+		checkMatrixSelection(out, doc, table, -1, -1, "")
 		return
 	}
 	for _, item := range part.degrees {
 		declaredSubjects := matchProtectionSubjects(doc.Lines[item.line].Text, item.line)
 		if len(declaredSubjects) > 0 && (len(declaredSubjects) != 1 || declaredSubjects[0].index != subject.index) {
 			out.Manual = append(out.Manual, "定级报告"+name+"的侵害程度与前述客体对应关系需核验")
+			checkMatrixSelection(out, doc, table, -1, -1, "")
 			return
 		}
 	}
@@ -252,23 +254,34 @@ func checkMatrixSelection(out *evaluation, doc Document, table, subject, degree 
 			grades = append(grades, index)
 		}
 	}
-	if len(rows) != 1 || len(columns) != 1 || len(grades) != 1 {
-		out.Manual = append(out.Manual, label+"涂黑情况无法核验")
+	for _, index := range slices.Concat(rows, columns, grades) {
+		out.addEvidence(reportGradeValue(doc, levelCriterion{line: index}).source)
+	}
+	if len(grades) != 1 {
+		if len(rows)+len(columns)+len(grades) == 0 {
+			out.Manual = append(out.Manual, label+"未读取到明确的单元格底纹标记")
+		} else {
+			out.Manual = append(out.Manual, fmt.Sprintf("%s已读到底纹，标记客体%d处、侵害程度%d处、交叉等级%d处，请核对所选项",
+				label, len(rows), len(columns), len(grades)))
+		}
 		return
 	}
 	selected := doc.Lines[grades[0]].Matrix
 	x, y := selected.X, selected.Y
-	if x > 3 || y > 3 || doc.Lines[rows[0]].Matrix.Y != y || doc.Lines[columns[0]].Matrix.X != x {
-		out.Manual = append(out.Manual, label+"底纹所标行、列与等级单元格无法对应")
+	if x > 3 || y > 3 {
+		out.Manual = append(out.Manual, label+"已读到底纹，但等级单元格坐标无法核验")
 		return
 	}
-	for _, index := range []int{rows[0], columns[0], grades[0]} {
-		out.addEvidence(reportGradeValue(doc, levelCriterion{line: index}).source)
-	}
 	level := protectionMatrix[y-1][x-1]
-	if x != degree+1 || y != subject+1 {
-		out.Failed = append(out.Failed, fmt.Sprintf("%s，%s底纹标为%s＋%s（X=%d，Y=%d，%s）",
-			basis, label, protectionSubjects[y-1], protectionDegrees[x-1], x, y, levelLabel(level)))
+	mark := fmt.Sprintf("%s底纹标为%s＋%s（X=%d，Y=%d，%s，底色 #%s）",
+		label, protectionSubjects[y-1], protectionDegrees[x-1], x, y, levelLabel(level), selected.DirectFill)
+	if subject >= 0 && degree >= 0 && (x != degree+1 || y != subject+1) {
+		out.Failed = append(out.Failed, "定级报告"+mark+"，与正文论证不一致，"+basis)
+	} else {
+		out.Notes = append(out.Notes, mark)
+	}
+	if len(rows) != 1 || len(columns) != 1 || doc.Lines[rows[0]].Matrix.Y != y || doc.Lines[columns[0]].Matrix.X != x {
+		out.Manual = append(out.Manual, label+"客体或侵害程度的底纹标记缺失、重复或与交叉等级格不对应")
 	}
 	if levelValue(selected.ActualText) != strconv.Itoa(level) {
 		out.Failed = append(out.Failed, fmt.Sprintf("%s固定等级文字与模板不一致（X=%d，Y=%d，应为%s）", label, x, y, levelLabel(level)))

@@ -32,6 +32,8 @@ func TestCompletedPrecheckRecommendation(t *testing.T) {
 		{"证据不足人工复核", Job{Status: "succeeded", Checks: slices.Delete(slices.Clone(doubt), 3, 4)},
 			"manual_review", "主管人员"},
 		{"材料齐全且全部通过", Job{Status: "succeeded", Checks: all}, "pass", ""},
+		{"部分原件不可读", Job{Status: "succeeded", Source: "deepseek", Checks: all,
+			MaterialReviews: []filingaudit.MaterialReview{{Status: "unreadable"}}}, "manual_review", ""},
 		{"旧任务数据不全", Job{Status: "succeeded"}, "manual_review", ""},
 		{"过期任务不展示", Job{Status: "succeeded", Stale: true, Checks: all}, "", ""},
 		{"执行中不产生建议", Job{Status: "running", Checks: all}, "", ""},

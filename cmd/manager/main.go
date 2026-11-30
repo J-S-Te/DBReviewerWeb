@@ -306,7 +306,7 @@ func serve(ctx context.Context, cfg settings) error {
 	if err != nil {
 		return errors.New("请先构建前端产物，确认 GRADE_BUSINESS_WEB_DIR")
 	}
-	checks := precheck.New(pool, materialSource(records), materialContent(records))
+	checks := precheck.New(pool, materialSource(records), materialContent(records, cfg.filingAI))
 	checks.WithUnitSource(records.FilingAuditUnit)
 	if cfg.filingAI != nil {
 		checks.WithAssessor(cfg.filingAI)
@@ -405,15 +405,21 @@ func materialSource(records *cases.Service) precheck.Source {
 	}
 }
 
-// materialContent 组装备案例后台预审使用的原件文字提取。
-// 参数 records 为负责按快照读取备案附件的材料服务。
-// 返回值 读取原件文字供本地规则和模型送审前脱敏的内容来源。
-func materialContent(records *cases.Service) precheck.ContentSource {
+// materialContent 用途为组装备案例后台预审的文字提取和授权视觉区域。
+// 参数 records 为按快照读取附件的服务，model 为可选的视觉配置。
+// 返回值 原件文本及与批准原件摘要匹配的脱敏图像来源。
+func materialContent(records *cases.Service, model *filingaudit.DeepSeek) precheck.ContentSource {
 	return func(ctx context.Context, id string, materials []precheck.Material) ([]filingaudit.Document, filingaudit.Unit, error) {
 		return records.FilingAuditContent(ctx, id, materials, func(ctx context.Context,
 			name string, source io.ReaderAt, size int64,
 		) ([]filingaudit.Line, []filingaudit.Image, error) {
 			lines, err := filingaudit.Parse(ctx, name, source, size, reportextract.FilingPDFText)
+			images := model.ApprovedVisualImages(ctx, source, size, func(ctx context.Context, region filingaudit.VisionRegion) (filingaudit.Image, bool) {
+				return filingVisionImage(ctx, name, source, size, region)
+			})
+			if len(images) > 0 {
+				return lines, images, nil
+			}
 			return lines, nil, err
 		})
 	}

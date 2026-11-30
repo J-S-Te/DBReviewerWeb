@@ -14,13 +14,14 @@ type ReviewCheckpoints interface {
 	BeforeRequest(context.Context) error
 }
 
-const checkpointProtocol = "filing-precheck-evidence-v2"
+const checkpointProtocol = "filing-precheck-evidence-v5"
 
 // checkpointKeys 用途 按完整输入生成独立的材料及整批指纹。
 // 参数 docs 为按原件位置解析的本批材料，unit 为同次读取的名录信息。
 // 返回值 整批指纹、按当前材料顺序排列的单件指纹及编码错误。
 func (d *DeepSeek) checkpointKeys(docs []Document, unit Unit) (string, []string, error) {
-	common, err := fingerprint(checkpointProtocol, d.config.Model, d.config.MaxTokens, auditSystemPrompt, Rules(), unit)
+	common, err := fingerprint(checkpointProtocol, d.config.Model, d.config.MaxTokens, d.config.ReportMaxTokens,
+		d.config.SummaryMaxTokens, d.config.RetryMaxTokens, auditSystemPrompt, Rules(), unit)
 	if err != nil {
 		return "", nil, err
 	}

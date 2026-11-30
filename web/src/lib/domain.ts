@@ -79,16 +79,20 @@ export interface Precheck {
   checkSource?: 'deepseek' | 'local_rules'
   fallbackReason?: string
   failure?: string
-  progressStage?: 'materials' | 'deepseek' | 'deepseek_summary' | 'local_rules' | 'fallback'
+  progressStage?: 'materials' | 'deepseek' | 'deepseek_compare' | 'deepseek_vision' | 'deepseek_summary' | 'local_rules' | 'fallback'
+  stageStartedAt?: string
   stageDurationsMs?: Partial<Record<NonNullable<Precheck['progressStage']> | 'queued', number>>
   materialReviewTotal?: number
   materialReviews?: {
     attachmentId: string
     fileName: string
-    status: 'reviewed' | 'unreadable' | 'failed'
+    status: 'pending' | 'reviewing' | 'retrying' | 'reviewed' | 'unreadable' | 'failed'
     failureReason?: string
     failedChecks?: number
     manualChecks?: number
+    activeGroup?: string
+    completedRules?: number
+    totalRules?: number
   }[]
   recommendation?: {
     action: 'correct' | 'manual_review' | 'pass'
@@ -111,6 +115,7 @@ export interface FilingRuleCheck {
   ruleId: string
   status: 'pass' | 'fail' | 'manual' | 'not_applicable'
   message: string
+  crossMaterial?: boolean
   evidence?: FilingRuleEvidence[]
 }
 

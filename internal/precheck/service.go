@@ -58,6 +58,7 @@ type Job struct {
 	Failure             string                       `json:"failure,omitempty"`
 	Stage               string                       `json:"progressStage,omitempty"`
 	StageDurationsMS    map[string]int64             `json:"stageDurationsMs,omitempty"`
+	StageStartedAt      *time.Time                   `json:"stageStartedAt,omitempty"`
 	Advice              *Recommendation              `json:"recommendation,omitempty"`
 	MaterialReviews     []filingaudit.MaterialReview `json:"materialReviews,omitempty"`
 	MaterialReviewTotal int                          `json:"materialReviewTotal,omitempty"`
@@ -101,7 +102,7 @@ func (s *Service) profile() string {
 		return s.assessor.Profile()
 	}
 	if s.content != nil {
-		return "local-rules-v2"
+		return "local-rules-v4"
 	}
 	return ""
 }
@@ -160,16 +161,17 @@ func (s *Service) Get(ctx context.Context, id, jobID string) (Job, error) {
 	err = s.pool.QueryRow(ctx, `SELECT id::text,status,
  revision<>$2 OR policy_version<>(SELECT version FROM filing_material_policy WHERE singleton) OR check_profile<>$4,
  findings,check_results,check_source,fallback_reason,failure,progress_stage,material_reviews,material_review_total,
- unit_fingerprint,stage_durations_ms
+ unit_fingerprint,stage_durations_ms,
+ CASE WHEN status='queued' THEN created_at WHEN status='running' THEN progress_started_at END
  FROM (
-   SELECT `+readBatchFields+` FROM filing_prechecks WHERE filing_id=$1
+   SELECT `+readBatchFields+`,progress_started_at FROM filing_prechecks WHERE filing_id=$1
    UNION ALL
-   SELECT `+readBatchFields+` FROM filing_precheck_history WHERE filing_id=$1
+   SELECT `+readBatchFields+`,NULL::timestamptz FROM filing_precheck_history WHERE filing_id=$1
  ) AS batches
  WHERE filing_id=$1 AND ($3::uuid IS NULL OR id=$3::uuid) ORDER BY created_at DESC,id DESC LIMIT 1`,
 		id, snapshot.Revision, wanted, s.profile()).
 		Scan(&job.ID, &job.Status, &job.Stale, &job.Findings, &job.Checks,
-			&job.Source, &job.Fallback, &job.Failure, &job.Stage, &job.MaterialReviews, &job.MaterialReviewTotal, &unitKey, &job.StageDurationsMS)
+			&job.Source, &job.Fallback, &job.Failure, &job.Stage, &job.MaterialReviews, &job.MaterialReviewTotal, &unitKey, &job.StageDurationsMS, &job.StageStartedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = ErrNotFound
 	}
@@ -278,7 +280,7 @@ func (s *Service) runWorker(ctx context.Context) {
 // 返回值 数据库错误，成功或无待办任务返回空值。
 func (s *Service) runOne(ctx context.Context) error {
 	if _, err := s.pool.Exec(ctx, `UPDATE filing_prechecks SET status='failed',failure='处理超时，可以重新发起预审',
- lease_until=NULL,claim_token=NULL,progress_stage=''
+ lease_until=NULL,claim_token=NULL,progress_stage='',progress_started_at=NULL
  WHERE status='running' AND attempt>=3 AND lease_until<now()`); err != nil {
 		return err
 	}
@@ -293,6 +295,7 @@ func (s *Service) runOne(ctx context.Context) error {
 	err := s.pool.QueryRow(ctx, `WITH target AS (SELECT id FROM filing_prechecks WHERE status='queued' OR
  (status='running' AND attempt<3 AND lease_until<now()) ORDER BY created_at,id FOR UPDATE SKIP LOCKED LIMIT 1)
  UPDATE filing_prechecks p SET status='running',attempt=p.attempt+1,progress_stage='materials',
+ progress_started_at=clock_timestamp(),
  claim_token=gen_random_uuid(),material_reviews='[]'::jsonb,material_review_total=0,
  stage_durations_ms=jsonb_build_object('queued', COALESCE(p.stage_durations_ms->'queued',
   to_jsonb(GREATEST(0, (extract(epoch FROM (statement_timestamp()-p.created_at))*1000)::bigint)))),
@@ -330,7 +333,7 @@ func (s *Service) runOne(ctx context.Context) error {
 	durations[phase] += time.Since(started).Milliseconds()
 	_, err = s.pool.Exec(ctx, `UPDATE filing_prechecks SET status=$3,findings=$4,
 		check_results=$5,check_source=$6,check_profile=$7,failure=$8,fallback_reason=$9,unit_fingerprint=$10,
-		stage_durations_ms=$11,lease_until=NULL,claim_token=NULL,progress_stage=''
+		stage_durations_ms=$11,lease_until=NULL,claim_token=NULL,progress_stage='',progress_started_at=NULL
 		WHERE id=$1 AND claim_token=$2 AND status='running' AND lease_until>now()`,
 		run.job, run.claim, status, evaluateWithPolicy(materials, rules), result.checks, result.source,
 		s.profile(), result.failure, result.fallback, run.unitKey, durations)
@@ -347,6 +350,8 @@ func (s *Service) advanceProgress(ctx context.Context, id, claim, stage string,
 		reviews = []filingaudit.MaterialReview{}
 	}
 	tag, err := s.pool.Exec(ctx, `UPDATE filing_prechecks SET progress_stage=$3,
+		progress_started_at=CASE WHEN progress_stage=$3 AND progress_started_at IS NOT NULL
+			THEN progress_started_at ELSE clock_timestamp() END,
 		material_reviews=CASE WHEN $5>0 THEN $4::jsonb ELSE material_reviews END,
 		material_review_total=CASE WHEN $5>0 THEN $5 ELSE material_review_total END,
 		stage_durations_ms=$7,lease_until=now()+$6::integer*interval '1 second'

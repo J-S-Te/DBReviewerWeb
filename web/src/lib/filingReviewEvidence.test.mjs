@@ -7,7 +7,7 @@ test('按附件标识和归档成员完整路径定位同名 Word 的原文段�
   const chosen = { ...first, id: 'b' }
   assert.deepEqual(wordEvidenceTarget({ attachmentId: 'b', fileName: '材料.zip / 定稿/备案表.docx',
     location: '第 5 段', quote: '系统名称：平台' }, [first, chosen]),
-  { attachment: chosen, member: '定稿/备案表.docx', paragraph: 5 })
+  { attachment: chosen, member: '定稿/备案表.docx', paragraph: 5, quote: '系统名称：平台' })
 })
 
 test('仅使用解析器返回的原始段号，图片、缺失和跳过的段落不产生定位', () => {
@@ -79,4 +79,49 @@ test('版式定位只在正文顺序能消除歧义时选中重复的段落', ()
   assert.equal(wordLayoutParagraphIndex(original, 4, ['甲表', '联系人', '', '乙表', '联系人']), 4)
   assert.equal(wordLayoutParagraphIndex(original, 4, ['甲表', '联系人', '乙表']), undefined)
   assert.equal(wordLayoutParagraphIndex(original, 4, ['乙表', '联系人', '甲表', '联系人']), undefined)
+})
+
+test('跨页拆段不影响按相邻表格文字定位重复的单元格', () => {
+  const original = { sections: [{ title: '正文', paragraphs: [
+    '备案单位', '信息化中心', '该段在版式预览中跨页', '运营单位', '信息化中心', '联系人电话',
+  ], paragraphNumbers: [94, 95, 100, 114, 115, 116] }] }
+  const rendered = ['备案单位', '信息化中心', '该段在版式', '预览中跨页',
+    '运营单位', '信息化中心', '联系人电话']
+  assert.equal(wordLayoutParagraphIndex(original, 95, rendered), 1)
+  assert.equal(wordLayoutParagraphIndex(original, 115, rendered), 5)
+})
+
+test('局部共有文字顺序不同或重复项数目不同时保留文字定位', () => {
+  const original = { sections: [{ title: '正文', paragraphs: [
+    '联系人信息', '姓名', '部门', '姓名', '部门', '所属单位',
+  ], paragraphNumbers: [1, 2, 3, 4, 5, 6] }] }
+  assert.equal(wordLayoutParagraphIndex(original, 4,
+    ['联系人信息', '部门', '姓名', '部门', '姓名', '所属单位']), undefined)
+  assert.equal(wordLayoutParagraphIndex(original, 4,
+    ['联系人信息', '姓名', '部门', '部门', '所属单位']), undefined)
+})
+
+test('被引用原段跨页时跳到包含已核实摘录的版式片段', () => {
+  const first = '系统运行中断时，线上预约服务将暂停。'
+  const quote = '居民无法在服务门户查看最近的预约记录'
+  const second = `与此同时，${quote}。`
+  const original = { sections: [{ title: '正文', paragraphs: ['业务中断影响', first + second, '下节标题'],
+    paragraphNumbers: [86, 87, 88] }] }
+  const rendered = ['业务中断影响', first, '', second, '下节标题']
+  assert.equal(wordLayoutParagraphIndex(original, 87, rendered, { pages: [0, 0, 0, 1, 1], quote }), 3)
+  assert.equal(wordLayoutParagraphIndex(original, 87, rendered, { pages: [0, 0, 0, 1, 1] }), 1)
+  assert.equal(wordLayoutParagraphIndex(original, 87, rendered, { pages: [0, 0, 0, 0, 0] }), undefined)
+  assert.equal(wordLayoutParagraphIndex(original, 87, ['业务中断影响', first + second, first, second, '下节标题'],
+    { pages: [0, 0, 0, 1, 1], quote }), undefined)
+})
+
+test('摘录兜底只选原段已核实且落在相邻原文之间的唯一连续文字', () => {
+  const quote = '居民无法在服务门户查看最近的预约记录'
+  const original = { sections: [{ title: '正文', paragraphs: ['业务中断影响', `系统中断后${quote}。`, '下节标题'],
+    paragraphNumbers: [86, 87, 88] }] }
+  assert.equal(wordLayoutParagraphIndex(original, 87, ['业务中断影响', `版式只保留${quote}。`, '下节标题'], { quote }), 1)
+  assert.equal(wordLayoutParagraphIndex(original, 87, ['业务中断影响', '当前段无法显示', '下节标题', quote], { quote }), undefined)
+  assert.equal(wordLayoutParagraphIndex(original, 87, ['业务中断影响', quote, quote, '下节标题'], { quote }), undefined)
+  const otherQuote = '当前业务处理功能受服务影响'
+  assert.equal(wordLayoutParagraphIndex(original, 87, ['业务中断影响', otherQuote, '下节标题'], { quote: otherQuote }), undefined)
 })

@@ -1,9 +1,13 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref, watch } from 'vue'
 import { wordLayoutParagraphIndex, wordParagraphKey, type FilingTextDocument } from '../lib/filingReviewEvidence'
+import { wordLayoutParagraphText, wordLayoutRenderElement } from '../lib/filingWordLayout'
 import { fitWordCellPictures, prepareWordCellPictures } from '../lib/filingWordPictures'
 
-const props = defineProps<{ url: string; citation?: { document: FilingTextDocument; paragraph: number } }>()
+const props = defineProps<{
+  url: string
+  citation?: { document: FilingTextDocument; paragraph: number; quote?: string }
+}>()
 const emit = defineEmits<{ failed: []; located: [found: boolean]; geometry: [] }>()
 const documentHTML = ref('')
 const frame = ref<HTMLIFrameElement>()
@@ -20,7 +24,7 @@ async function read() {
   request = current
   documentHTML.value = ''
   try {
-    const [response, { renderAsync }] = await Promise.all([
+    const [response, { defaultOptions, renderAsync }] = await Promise.all([
       fetch(props.url, { signal: current.signal, redirect: 'error' }),
       import('docx-preview'),
     ])
@@ -31,6 +35,7 @@ async function read() {
     await renderAsync(data, page, page, {
       breakPages: true, ignoreLastRenderedPageBreak: false, renderAltChunks: false,
       renderComments: false, useBase64URL: true,
+      h: value => wordLayoutRenderElement(value, defaultOptions.h),
     })
     if (current.signal.aborted) return
     if (!page.querySelector('section.docx')) throw new Error('Word 原件没有可预览的页面')
@@ -73,9 +78,15 @@ function revealCitation() {
     return
   }
   const paragraphs = Array.from(content.querySelectorAll<HTMLElement>('section.docx > article p'))
+  const pages = Array.from(content.querySelectorAll('section.docx'))
+  const pageNumbers = new Map<Element | null, number>(pages.map((page, index) => [page, index]))
   const match = wordLayoutParagraphIndex(citation.document, citation.paragraph,
-    paragraphs.map(paragraph => paragraph.textContent ?? ''))
-  const anchor = match === undefined ? undefined : paragraphs[match]
+    paragraphs.map(wordLayoutParagraphText), {
+      pages: paragraphs.map(paragraph => pageNumbers.get(paragraph.closest('section.docx'))),
+      quote: citation.quote,
+    })
+  const paragraph = match === undefined ? undefined : paragraphs[match]
+  const anchor = paragraph?.getClientRects().length ? paragraph : undefined
   emit('located', Boolean(anchor))
   if (anchor) {
     anchor.dataset.wordLayoutCitation = wordParagraphKey(citation.document.member, citation.paragraph)

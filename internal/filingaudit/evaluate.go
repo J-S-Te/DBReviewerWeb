@@ -14,6 +14,7 @@ type evaluation struct {
 	Evidence []Evidence
 	Failed   []string
 	Manual   []string
+	Notes    []string
 }
 
 type auditInput struct {
@@ -46,6 +47,9 @@ func Evaluate(docs []Document, unit Unit, asOf time.Time) []Result {
 			result.Status, result.Message = "manual", strings.Join(outcome.Manual, "；")+"。"
 		case rule.ID == "filing_certificate" && unusedTechnologies(data):
 			result.Status, result.Message = "not_applicable", "备案表明确填写未采用云计算及大数据场景。"
+		}
+		if len(outcome.Notes) != 0 {
+			result.Message += strings.Join(outcome.Notes, "。") + "。"
 		}
 		results = append(results, result)
 	}
@@ -275,15 +279,6 @@ func evaluateAssets(out *evaluation, in auditInput) {
 	out.require("备案表网络性质", in.entries[form]["network"])
 	out.require("定级报告网络边界", in.entries[report]["boundary"])
 	out.compare("资产清单与拓扑节点", false, listValue, in.entries[report]["assets"], in.entries[report]["topology"])
-}
-
-// evaluateBusiness 发现新技术栏的明确差异并对业务描述作一致性比对。
-// 参数 out、in 为结论及材料事实。
-// 返回值 无。
-func evaluateBusiness(out *evaluation, in auditInput) {
-	a, b := in.entries[form], in.entries[report]
-	out.compare("承载业务", false, comparable, a["business"], b["business"])
-	out.compare("新技术新应用场景", false, listValue, a["new_tech"], b["new_tech"])
 }
 
 // evaluateCarriedData 对齐数据类型和明确的跨单位流转表述。
