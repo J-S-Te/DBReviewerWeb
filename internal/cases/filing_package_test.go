@@ -16,14 +16,17 @@ import (
 
 const filingPackagePDF = "%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n"
 
-// TestAuditPackageReadsOnlyReviewMaterials 用途 验证预审只解析 ZIP 内的备案表和定级报告。
-// 参数 t 为含旧版附件的合成归档与测试上下文。
+// TestAuditPackageDetectsOptionalReviewMaterials 验证按名称或正文识别辅助材料。
+// 参数 t 为含辅助附件和无关附件的合成归档与测试上下文。
 // 返回值 无。
-func TestAuditPackageReadsOnlyReviewMaterials(t *testing.T) {
+func TestAuditPackageDetectsOptionalReviewMaterials(t *testing.T) {
 	data := buildFilingPackage(t,
 		filingPackageFixtureMember{"备案表.pdf", filingPackagePDF},
 		filingPackageFixtureMember{"定级报告.pdf", filingPackagePDF},
 		filingPackageFixtureMember{"专家意见表.pdf", filingPackagePDF},
+		filingPackageFixtureMember{"附件A.pdf", filingPackagePDF},
+		filingPackageFixtureMember{"其他说明.txt", "普通说明"},
+		filingPackageFixtureMember{"其它证明.pdf", filingPackagePDF},
 	)
 	archive, err := os.CreateTemp(t.TempDir(), "audit-*.zip")
 	if err != nil {
@@ -38,10 +41,19 @@ func TestAuditPackageReadsOnlyReviewMaterials(t *testing.T) {
 	docs := auditPackageContent(t.Context(), archive, Attachment{FileName: "材料.zip", Size: int64(len(data))},
 		&budget, maxAuditDocuments, func(_ context.Context, name string, _ io.ReaderAt, _ int64) ([]filingaudit.Line, []filingaudit.Image, error) {
 			parsed = append(parsed, name)
+			if name == "附件A.pdf" {
+				return []filingaudit.Line{{Text: "备案授权委托书"}}, nil, nil
+			}
+			if name == "其它证明.pdf" {
+				return []filingaudit.Line{{Text: "其他用途的说明，正文提到专家意见表。"}}, nil, nil
+			}
 			return nil, nil, nil
 		})
-	if len(docs) != 2 || !reflect.DeepEqual(parsed, []string{"备案表.pdf", "定级报告.pdf"}) {
-		t.Fatalf("预审解析了范围外成员：%v", parsed)
+	if len(docs) != 4 || !reflect.DeepEqual(parsed[:2], []string{"备案表.pdf", "定级报告.pdf"}) {
+		t.Fatalf("主材料应优先且只有相关辅助材料进入预审：%+v，读取 %v", docs, parsed)
+	}
+	if docs[2].Kind != "expert_opinion" || docs[3].Kind != "authorization_letter" {
+		t.Fatalf("未检出两个辅助分支：%+v", docs)
 	}
 }
 

@@ -26,6 +26,7 @@ type Line struct {
 	Location string
 	Text     string
 	Matrix   *matrixCell
+	FormRow  *filingFormRow
 }
 
 // Unit 是业务名录中的在册责任单位。

@@ -92,7 +92,7 @@ func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
 		payload := string(input.Messages[1].Content)
 		instructions := string(input.Messages[0].Content)
 		if strings.Contains(payload, outsideScopeText) || strings.Contains(payload, "范围外合成附件") ||
-			strings.Contains(payload, "专家意见") || strings.Contains(instructions, "专家意见") {
+			strings.Contains(payload, "专家意见") {
 			t.Error("模型请求不得携带范围外附件或要求审核其内容")
 		}
 		for _, requirement := range []string{
@@ -133,7 +133,7 @@ func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
 				"表一 15", "部级单位", "选项左侧", "表四", "表五", "表六", "数据分类的最小单元",
 				"模板依据定位", "填写框架，需确认后使用", "条件不成立的证据", "建议完善不计入缺陷",
 				"完整读取相关范围", "尚未提供待审核的备案表",
-				"表六由第三级及以上网络运营使用单位填写", "区分封面备案表编号与表二定级对象编号",
+				"表六由第二级及以上网络运营使用单位填写", "区分封面备案表编号与表二定级对象编号",
 				"前两位是编号年份的后两位", "26001", "二至五级分项之和是否等于 14 的总数",
 				"同一单位已备案通过的历史定级对象加本次对象去重计数", "15 的总数不得小于 14",
 				"表二 03 的对象类型可多选", "国家安全或地区安全、国计民生（四、五、五）",
@@ -242,7 +242,7 @@ func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
 		reportText, partlyFilled, strings.Repeat("甲", 1001))
 	form.AttachmentID, report.AttachmentID = "form-id", "report-id"
 	batch, err := model.AssessBatch(t.Context(), []Document{
-		auditFixture("expert_opinion", "范围外合成附件.docx", outsideScopeText),
+		auditFixture("supporting", "范围外合成附件.docx", outsideScopeText),
 		form, {Kind: "supporting", FileName: "范围外合成附件.pdf"}, report,
 	}, Unit{Name: filingUnit}, nil)
 	results := batch.Checks

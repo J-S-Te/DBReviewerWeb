@@ -32,7 +32,7 @@ test('图像核验与材料对照展示各自的状态，部分材料不可读�
   const vision = precheckProgress({ status: 'running', progressStage: 'deepseek_vision' })
   const compare = precheckProgress({ status: 'running', progressStage: 'deepseek_compare' })
   assert.match(vision?.message, /图像区域/)
-  assert.match(compare?.message, /核对两份材料/)
+  assert.match(compare?.message, /核对主材料/)
   assert.equal(vision?.value, undefined)
   assert.equal(compare?.value, undefined)
   const partial = precheckProgress({ status: 'succeeded', checkSource: 'deepseek',

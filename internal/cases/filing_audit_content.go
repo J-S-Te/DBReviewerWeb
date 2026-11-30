@@ -8,6 +8,8 @@ import (
 	"io"
 	"os"
 	"path"
+	"regexp"
+	"slices"
 	"strings"
 
 	"grade-business/internal/filingaudit"
@@ -19,7 +21,7 @@ const maxAuditDocuments, maxAuditInputBytes = 32, 80 << 20
 // AuditText 约束备案材料内容读取函数，解析器仅访问本任务受控附件。
 type AuditText func(context.Context, string, io.ReaderAt, int64) ([]filingaudit.Line, []filingaudit.Image, error)
 
-// FilingAuditContent 加载预审快照中两类正文材料及备案绑定的单位名录。
+// FilingAuditContent 优先读取主材料，并识别本批专家意见和委托书。
 // 参数 ctx、id、materials 和 read 为任务上下文、备案、快照附件和实际正文读取函数。
 // 返回值 可读取的材料及名录，或数据库和任务取消错误。
 func (s *Service) FilingAuditContent(ctx context.Context, id string, materials []filingpolicy.Material,
@@ -31,6 +33,11 @@ func (s *Service) FilingAuditContent(ctx context.Context, id string, materials [
 	}
 	var result []filingaudit.Document
 	var budget int64 = maxAuditInputBytes
+	materials = slices.Clone(materials)
+	slices.SortStableFunc(materials, func(a, b filingpolicy.Material) int {
+		return auditMaterialPriority(auditMaterialKind(a.Kind, a.FileName)) -
+			auditMaterialPriority(auditMaterialKind(b.Kind, b.FileName))
+	})
 	for _, material := range materials {
 		if err := ctx.Err(); err != nil {
 			return nil, unit, err
@@ -38,7 +45,8 @@ func (s *Service) FilingAuditContent(ctx context.Context, id string, materials [
 		if len(result) >= maxAuditDocuments || budget <= 0 {
 			break
 		}
-		if auditMaterialKind(material.Kind, material.FileName) == "" {
+		if auditMaterialKind(material.Kind, material.FileName) == "" &&
+			(material.Kind != "supporting" || !auditDocumentFormat(material.FileName)) {
 			continue
 		}
 		item, err := s.readAttachment(ctx, filing, id, material.ID, "")
@@ -72,8 +80,13 @@ func (s *Service) FilingAuditUnit(ctx context.Context, id string) (filingaudit.U
 func (s *Service) readAuditAttachment(ctx context.Context, item attachmentRow,
 	budget *int64, remaining int, read AuditText,
 ) []filingaudit.Document {
+	doc := filingaudit.Document{AttachmentID: item.ID, FileName: item.FileName,
+		Kind: auditMaterialKind(item.Kind, item.FileName)}
 	file, err := openAttachment(s.attachmentDir, item.fileKey)
 	if err != nil {
+		if filingaudit.IsSupplementalMaterial(doc.Kind) {
+			return []filingaudit.Document{doc}
+		}
 		return nil
 	}
 	defer file.Close()
@@ -81,17 +94,24 @@ func (s *Service) readAuditAttachment(ctx context.Context, item attachmentRow,
 		return auditPackageContent(ctx, file, item.Attachment, budget, remaining, read)
 	}
 	if item.Size <= 0 || item.Size > *budget {
+		if filingaudit.IsSupplementalMaterial(doc.Kind) {
+			return []filingaudit.Document{doc}
+		}
 		return nil
 	}
 	*budget -= item.Size
 	lines, images, err := read(ctx, item.FileName, file, item.Size)
-	if err != nil {
+	if err != nil && !filingaudit.IsSupplementalMaterial(doc.Kind) {
 		return nil
 	}
-	return []filingaudit.Document{{
-		AttachmentID: item.ID, FileName: item.FileName,
-		Kind: auditMaterialKind(item.Kind, item.FileName), Lines: lines, Images: images,
-	}}
+	if doc.Kind == "" {
+		doc.Kind = supplementalHeadingKind(lines)
+	}
+	if doc.Kind == "" {
+		return nil
+	}
+	doc.Lines, doc.Images = lines, images
+	return []filingaudit.Document{doc}
 }
 
 // auditPackageContent 复用安全归档规则读取实际备案包成员。
@@ -113,11 +133,25 @@ func auditPackageContent(ctx context.Context, file *os.File, item Attachment,
 		return nil
 	}
 	var result []filingaudit.Document
-	for _, member := range []*zip.File{required[filingPackageForm], required[filingPackageReport]} {
+	ordered := []*zip.File{required[filingPackageForm], required[filingPackageReport]}
+	for _, member := range members {
+		if filingaudit.IsSupplementalMaterial(auditMaterialKind("", member.Name)) {
+			ordered = append(ordered, member)
+		}
+	}
+	for _, member := range members {
+		if auditMaterialKind("", member.Name) == "" && auditDocumentFormat(member.Name) &&
+			!filingPackageMetadata(member.Name) {
+			ordered = append(ordered, member)
+		}
+	}
+	for _, member := range ordered {
 		if ctx.Err() != nil || len(result) >= remaining {
 			break
 		}
-		result = append(result, readAuditMember(ctx, member, item, budget, read))
+		if doc := readAuditMember(ctx, member, item, budget, read); doc.Kind != "" {
+			result = append(result, doc)
+		}
 	}
 	return result
 }
@@ -130,9 +164,7 @@ func readAuditMember(ctx context.Context, member *zip.File, item Attachment, bud
 ) filingaudit.Document {
 	doc := filingaudit.Document{AttachmentID: item.ID, FileName: item.FileName + " / " + member.Name,
 		Kind: auditMaterialKind("", member.Name)}
-	switch strings.ToLower(path.Ext(member.Name)) {
-	case ".doc", ".docx", ".pdf", ".xlsx":
-	default:
+	if !auditDocumentFormat(member.Name) {
 		return doc
 	}
 	size := member.UncompressedSize64
@@ -147,6 +179,9 @@ func readAuditMember(ctx context.Context, member *zip.File, item Attachment, bud
 	lines, images, err := read(ctx, member.Name, bytes.NewReader(content.Bytes()), int64(content.Len()))
 	if err == nil {
 		doc.Lines, doc.Images = lines, images
+		if doc.Kind == "" {
+			doc.Kind = supplementalHeadingKind(lines)
+		}
 	}
 	return doc
 }
@@ -165,5 +200,83 @@ func auditMaterialKind(kind, name string) string {
 	case filingPackageReport:
 		return "classification_report"
 	}
+	if filingPackageMetadata(name) {
+		return ""
+	}
+	stem := strings.TrimSuffix(path.Base(name), path.Ext(name))
+	return supplementalKind(stem)
+}
+
+var supplementalTitleSuffix = regexp.MustCompile(`(?i)(?:\s*[（(][0-9]+[）)]|[_ .-]*(?:修订|签章|扫描|正式|盖章|签字)(?:版|件)?)$`)
+
+// supplementalKind 按实际标题或有辨识度的文件名识别两个辅助材料类别。
+// 参数 title 为单独标题或不含扩展名的文件名。
+// 返回值 识别出的辅助材料类别，普通说明返回空。
+func supplementalKind(title string) string {
+	title = strings.TrimSpace(title)
+	for {
+		trimmed := supplementalTitleSuffix.ReplaceAllString(title, "")
+		if trimmed == title {
+			break
+		}
+		title = trimmed
+	}
+	switch {
+	case strings.HasSuffix(title, "专家意见书"), strings.HasSuffix(title, "专家意见表"),
+		strings.HasSuffix(title, "专家评审意见"), strings.HasSuffix(title, "专家评审意见书"),
+		strings.HasSuffix(title, "专家评审意见表"), title == "专家意见",
+		strings.EqualFold(title, filingaudit.ExpertOpinion):
+		return filingaudit.ExpertOpinion
+	case strings.HasSuffix(title, "委托书"), strings.HasSuffix(title, "委托授权书"),
+		strings.EqualFold(title, filingaudit.AuthorizationLetter):
+		return filingaudit.AuthorizationLetter
+	}
 	return ""
+}
+
+// supplementalHeadingKind 检查材料开头的独立标题，允许通用文件名的附件进入预审。
+// 参数 lines 为在本地解析出的实际正文。
+// 返回值 识别出的辅助材料类别，未读到明确标题时为空。
+func supplementalHeadingKind(lines []filingaudit.Line) string {
+	checked := 0
+	for _, line := range lines {
+		title := strings.TrimSpace(line.Text)
+		if title == "" {
+			continue
+		}
+		if !strings.ContainsAny(title, "。；：:、") && len([]rune(title)) <= 72 {
+			if kind := supplementalKind(title); kind != "" {
+				return kind
+			}
+		}
+		checked++
+		if checked == 8 {
+			break
+		}
+	}
+	return ""
+}
+
+// auditDocumentFormat 确认附件能使用既有有界正文解析器。
+// 参数 name 为备案附件或归档成员文件名。
+// 返回值 支持本地提取正文时为真。
+func auditDocumentFormat(name string) bool {
+	switch strings.ToLower(path.Ext(name)) {
+	case ".doc", ".docx", ".pdf", ".xlsx":
+		return true
+	}
+	return false
+}
+
+// auditMaterialPriority 保证直接上传的主材料早于辅助材料使用解析限额。
+// 参数 kind 为已识别的材料类别。
+// 返回值 越小越先读取。
+func auditMaterialPriority(kind string) int {
+	switch kind {
+	case "filing_form", "classification_report", "filing_package":
+		return 0
+	case filingaudit.ExpertOpinion, filingaudit.AuthorizationLetter:
+		return 1
+	}
+	return 2
 }
