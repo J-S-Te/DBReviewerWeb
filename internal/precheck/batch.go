@@ -44,6 +44,9 @@ func (s *Service) assessContents(ctx context.Context, docs []filingaudit.Documen
 		if run.err != nil {
 			if errors.Is(run.err, context.DeadlineExceeded) &&
 				errors.Is(modelContext.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
+				if errors.Is(err, filingaudit.ErrSummaryIncomplete) {
+					return result.Checks, err, progressErr
+				}
 				return nil, run.err, nil
 			}
 			return nil, nil, run.err

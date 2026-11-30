@@ -102,7 +102,7 @@ func (s *Service) profile() string {
 		return s.assessor.Profile()
 	}
 	if s.content != nil {
-		return "local-rules-v4"
+		return "local-rules-v5"
 	}
 	return ""
 }
@@ -368,7 +368,7 @@ type contentResult struct {
 	source, fallback, failure string
 }
 
-// checkContents 优先使用 DeepSeek，模型不可用时自动完成本地规则预审。
+// checkContents 优先使用 DeepSeek，保留部分终审结果，前序审核无法完成时执行本地规则。
 // 参数 ctx、id、revision、materials 为执行上下文、备案、版本和快照，
 // run 记录本次领取，progress 记录阶段。
 // 返回值 内容结论、回退或失败原因，以及无法更新任务状态时的错误。
@@ -418,6 +418,10 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 		}
 		if modelErr == nil {
 			return contentResult{checks: checks, source: "deepseek"}, nil
+		}
+		if errors.Is(modelErr, filingaudit.ErrSummaryIncomplete) {
+			return contentResult{checks: checks, source: "deepseek",
+				fallback: "汇总终审未全部完成，已保留完成的分组及前序审核结论。请复核未完成项，或重新发起预审补齐。"}, nil
 		}
 		stage = "fallback"
 		switch {

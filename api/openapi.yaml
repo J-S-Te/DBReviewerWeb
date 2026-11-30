@@ -18318,7 +18318,7 @@ components:
           enum: [deepseek, local_rules]
         fallbackReason:
           type: string
-          description: DeepSeek 未能使用时，本次已完成本地规则审核的原因
+          description: 部分终审结果已保留或本次已执行本地规则时的说明
         progressStage:
           type: string
           description: 预审执行中的当前阶段

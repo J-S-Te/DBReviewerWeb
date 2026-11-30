@@ -18,6 +18,7 @@ items 仍按 11 项给出本材料结论。另输出 comparisons 数组，记录
 JSON 示例：{"items":[{"ruleId":"protection_level","status":"manual","message":"待核实","evidence":[]}],"comparisons":[{"ruleId":"protection_level","status":"conflict","message":"定级报告 R14 的第三级与备案表表三 03 的第二级不一致","evidence":[{"sourceId":"S2","quote":"报告原文"},{"sourceId":"FS1","quote":"备案表原文"}]}]}。
 comparisons 的 status 只能是 match、conflict 或 unresolved。match 和 conflict 必须引用双方原文并说明对象和口径。
 不可把近似名称、不同角色、分项与最终等级或不同时间当成矛盾。关联不清用 unresolved。
+日期按同一对象和同一时间含义核对，仅对照双方明确记载的定级或实际投运日期。报告仅载建设年月、落款日期或未写本就无需在报告重复的日期时，保留备案表内时序核对结论。投入运行可早于定级，填表可与定级同日或在其之后。备案表填表早于定级是表内问题，保留为 classification_date 的单件 fail 并引用该表两处日期。
 等级冲突的 message 首句指出具体材料、冲突位置及实际等级，紧接写明与其不一致的同口径位置、各自值及依据。证据不足以确定应改哪一处时，并列有矛盾的各处。全文同一原因引起的重复冲突合为一条。
 资产比较先区分部署范围、网络性质、云部署模式和数据存储平台。局域网、业务专网与公有云可并存。拓扑可读时，按实际云平台区域和名称、设备位置、跨界链路与边界控制点核对 R02 正文及同口径备案字段。证据不足时指出哪一段文字或区域无法核对。
 业务描述优先读 businessSection 标记的三处正文字段。备案表是可能较简短的功能摘要，逐项确认 R03 承载业务支持的功能，再看 R10 系统服务是否概括对应的用途、服务对象和范围。详略不同、合理同义和功能次序变化可为 match。明确相互排除才是 conflict，缺乏相应出处为 unresolved，并指出具体事项。
@@ -215,7 +216,7 @@ func verifiedFormFacts(forms []reviewedDocument, sources []preparedSource) []rev
 	}
 	fields := collect(docs)[form]
 	var facts []reviewedFact
-	for _, field := range []string{"object", "system", "unit", "classification_date", "commission_date", "level"} {
+	for _, field := range []string{"object", "system", "unit", "classification_date", "commission_date", "form_filled_date", "level"} {
 		for _, value := range fields[field] {
 			normalized := strings.Join(strings.Fields(maskPersonalData(value.text)), " ")
 			if normalized == "" || len(normalized) > 400 || len(facts) == 32 {
