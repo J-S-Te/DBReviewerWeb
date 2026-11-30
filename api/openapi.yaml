@@ -3514,6 +3514,7 @@ paths:
         format: uuid
     post:
       operationId: actOnImplementation
+      summary: 受理实施报备，或一次办结待审核报备
       description: 受理后自动预检，明确不一致时返回待补正状态并保存回执。初终审须由不同账号完成。旧记录缺少可信审核身份时可填写原因并重新初审。
       responses:
         '200':
@@ -3539,7 +3540,6 @@ paths:
                   - accept
                   - approve
                   - return_for_correction
-                  - restart_initial
                   - withdraw
                   - archive
                 expectedVersion:
@@ -7149,6 +7149,7 @@ paths:
     - "$ref": "#/components/parameters/ReviewOrganization"
     post:
       operationId: operatorSubmitFiling
+      summary: 提交自主首报或重新提交已确认撤回的自主首报
       responses:
         '200':
           description: 业务操作结果
@@ -16951,8 +16952,6 @@ components:
           type: integer
           format: int64
           minimum: 1
-        reviewBlockReason:
-          type: string
         allowedActions:
           type: array
           items:

@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// TestImplementationProgression 用途为验证受理、初审、终审和监管复核为不同步骤。
+// TestImplementationProgression 用途为验证保留受理，当前及存量在审节点一次通过。
 // 参数 t 为测试上下文。
 // 返回值 无。
 func TestImplementationProgression(t *testing.T) {
@@ -14,8 +14,8 @@ func TestImplementationProgression(t *testing.T) {
 	cases := []struct{ before, action, after string }{
 		{"draft", "submit", "submitted"},
 		{"submitted", "accept", "pending_initial"},
-		{"pending_initial", "approve", "pending_final"},
-		{"pending_final", "approve", "pending_supervision"},
+		{"pending_initial", "approve", "approved"},
+		{"pending_final", "approve", "approved"},
 		{"pending_supervision", "approve", "approved"},
 		{"pending_supervision", "return_for_correction", "returned"},
 		{"returned", "submit", "submitted"},
@@ -28,6 +28,7 @@ func TestImplementationProgression(t *testing.T) {
 	}
 	for _, tc := range []struct{ before, action, comment string }{
 		{"submitted", "approve", ""}, {"approved", "accept", ""},
+		{"approved", "approve", ""}, {"pending_final", "restart_initial", "历史报备"},
 		{"pending_initial", "return_for_correction", "  "}, {"withdrawn", "submit", ""},
 	} {
 		if _, err := nextStatus(storedRecord{detail: detail{summary: summary{Status: tc.before}}}, tc.action, tc.comment, "测试监管", now, false); err == nil {

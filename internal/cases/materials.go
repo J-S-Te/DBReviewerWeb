@@ -120,7 +120,7 @@ func validateMaterialUpload(ctx context.Context, tx pgx.Tx, current stateRow, ki
 	if err := current.checkInstitutionEdit(institution); err != nil {
 		return err
 	}
-	if !editable(current.status) {
+	if !caseEditable(ctx, kind, current.status, current.operatorOrigin) {
 		return ErrConflict
 	}
 	if !allowedUploadKind(kind, upload.Kind, current.submissionProfile, scopedMaterialUpload(ctx, kind, institution != "")) {

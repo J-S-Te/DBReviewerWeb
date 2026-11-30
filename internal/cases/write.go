@@ -173,7 +173,7 @@ func (s *Service) update(ctx context.Context, kind, id string, expected int64,
 	if fixedAssessment && fields.assessmentOrg != current.assessmentOrg {
 		return mutation{}, ErrConflict
 	}
-	if current.version != expected || !editable(current.status) {
+	if current.version != expected || !caseEditable(ctx, kind, current.status, current.operatorOrigin) {
 		return mutation{}, ErrConflict
 	}
 	if kind == filing {
@@ -371,7 +371,12 @@ func (s *Service) changeStatusInTx(ctx context.Context, tx pgx.Tx, kind, id stri
 		return mutation{}, ErrMaterials
 	}
 	comment := strings.TrimSpace(input.Comment)
-	next, err := transition(current.status, input.Decision, comment, ready)
+	transitionStatus := current.status
+	if input.Decision == submit && operatorCanResubmitFiling(ctx, kind, current.status, current.operatorOrigin) {
+		// 重报沿用首次提交的流转校验，落库时记录实际的撤回前态。
+		transitionStatus = draft
+	}
+	next, err := transition(transitionStatus, input.Decision, comment, ready)
 	if err != nil {
 		return mutation{}, err
 	}
@@ -417,7 +422,7 @@ func filingNumberAfterReview(kind string, current stateRow, next, assigned strin
 // 参数 ctx 与 tx 控制审核事务，kind、id 指定记录，input 为业务操作与范围，current 为锁定的状态。
 // 返回值 必传材料是否齐备，或关联业务及数据库错误。
 func submissionReady(ctx context.Context, tx pgx.Tx, kind, id string, input reviewInput, current stateRow) (bool, error) {
-	submitting := input.Decision == submit && editable(current.status)
+	submitting := input.Decision == submit && caseEditable(ctx, kind, current.status, current.operatorOrigin)
 	approvingFiling := input.Decision == approve && current.operatorOrigin &&
 		(current.status == pendingInitial || current.status == pendingFinal)
 	if !submitting && !approvingFiling {

@@ -1,6 +1,7 @@
 package cases
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"strings"
@@ -82,6 +83,13 @@ func validReviewComment(comment string) bool {
 // 返回值 可编辑时为真。
 func editable(status string) bool {
 	return status == draft || status == returned
+}
+
+// caseEditable 在通用编辑规则上允许运营者修改已确认撤回的自主首报。
+// 参数 ctx 为办理范围，kind、status、operatorOrigin 为已核验的单据属性。
+// 返回值 当前入口允许编辑、上传和提交时为真。
+func caseEditable(ctx context.Context, kind, status string, operatorOrigin bool) bool {
+	return editable(status) || operatorCanResubmitFiling(ctx, kind, status, operatorOrigin)
 }
 
 // allowedActions 返回业务状态在详情页可执行的命令。

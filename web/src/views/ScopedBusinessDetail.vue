@@ -118,6 +118,8 @@ const relatedImplementation = computed(() => {
 const retestWaiting = computed(() => operator.value && Boolean(retestTarget.value)
   && relatedImplementation.value?.status !== 'approved')
 const isDraft = computed(() => record.value?.detail.status === 'draft')
+const withdrawnOperatorFiling = computed(() => operator.value && record.value?.resource === 'filings'
+  && record.value.detail.status === 'withdrawn' && canSubmit.value)
 const reopenedImplementation = computed(() => !operator.value && record.value?.resource === 'implementations'
   && record.value.detail.status === 'withdrawn')
 const fullEditRoute = computed(() => path.value && canEdit.value &&
@@ -137,7 +139,7 @@ const acceptedImplementation = computed(() => !operator.value && Boolean(impleme
 const submitLabel = computed(() => resource.value === 'hazards' ? '申请机构复测'
   : resource.value === 'implementations'
     ? ['returned', 'withdrawn'].includes(implementationStatus.value ?? '') ? '重新提交' : '提交报备'
-    : '提交审核')
+    : withdrawnOperatorFiling.value ? '重新提交' : '提交审核')
 const missingMaterials = computed(() => {
   const item = record.value
   const required = item?.resource === 'filings' ? (item.detail.requiredMaterials ?? ['filing_form', 'classification_report'])
@@ -156,7 +158,8 @@ const confirmHelp = computed(() => confirmedAction.value === 'withdraw'
     : '确认撤回后停止办理，已提交材料和办理历史仍可查询。'
   : confirmedAction.value === 'remind' ? '向负责本轮复测的测评机构发送站内催办。'
     : resource.value === 'implementations' ? '提交后进入待受理，监管受理后将关闭撤回。'
-      : '确认提交后，业务将进入下一审核阶段。')
+      : withdrawnOperatorFiling.value ? '重新提交后，原备案将重新进入初审。'
+        : '确认提交后，业务将进入下一审核阶段。')
 let readRequest: AbortController | undefined
 let actionRequest: AbortController | undefined
 let interval: ReturnType<typeof setInterval> | undefined
@@ -431,7 +434,8 @@ function submitDecision() {
     return mutate('submit', '/actions', { ...body, action: 'submit' }, '实施报备已提交。')
   }
   return mutate('submit', '/submit', body,
-    current === 'implementations' ? '实施报备已提交。' : '已提交审核。')
+    current === 'implementations' ? '实施报备已提交。'
+      : withdrawnOperatorFiling.value ? '备案已重新提交，等待初审。' : '已提交审核。')
 }
 
 /**
@@ -452,7 +456,7 @@ function refreshVisible() {
 function eventLabel(event: BusinessEvent) {
   if (resource.value === 'implementations') {
     const implementation = event as ImplementationEvent
-    return implementationActionLabel(implementation.action, implementation.fromStatus)
+    return implementationActionLabel(implementation.action, implementation.fromStatus, implementation.toStatus)
   }
   if (resource.value === 'hazards') return hazardEventLabel(event as HazardEvent) ?? event.action
   if (event.action === 'withdraw') return '撤回申请'
@@ -564,7 +568,7 @@ onScopeDispose(() => {
               {{ reopenedImplementation ? '编辑报备' : '编辑草稿' }}
             </RouterLink>
             <button v-else-if="canEdit" class="button neutral" type="button" :disabled="locked"
-              @click="startEdit">{{ isDraft ? '编辑草稿' : '编辑补正' }}</button>
+              @click="startEdit">{{ isDraft ? '编辑草稿' : withdrawnOperatorFiling ? '编辑备案' : '编辑补正' }}</button>
             <button v-if="canWithdraw" class="button neutral" type="button" :disabled="locked || editing"
               @click="confirmAction('withdraw')">{{ withdrawLabel }}</button>
             <button v-if="canRemind" class="button neutral" type="button" :disabled="locked"
@@ -669,7 +673,7 @@ onScopeDispose(() => {
             </dl>
             <div class="retest-actions">
               <span v-if="retestWaiting" class="muted">
-                请联系目标测评机构办理实施报备。通过监管复核后可提交备案变更。
+                请联系目标测评机构办理实施报备。通过监管审核后可提交备案变更。
               </span>
             </div>
           </section>
