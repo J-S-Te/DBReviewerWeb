@@ -1,6 +1,7 @@
 package precheck
 
 import (
+	"slices"
 	"strings"
 
 	"grade-business/internal/filingaudit"
@@ -23,6 +24,9 @@ func recommendReview(job Job) *Recommendation {
 		return nil
 	}
 	recommendation := &Recommendation{Action: "pass"}
+	recommendation.Incomplete = slices.ContainsFunc(job.MaterialReviews, func(material filingaudit.MaterialReview) bool {
+		return material.Status == "unreadable" || material.Status == "failed"
+	})
 	for _, finding := range job.Findings {
 		if strings.HasSuffix(finding.RuleID, ".missing") {
 			material := strings.TrimSpace(strings.TrimPrefix(finding.Message, "缺少"))

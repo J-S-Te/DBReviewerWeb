@@ -16,6 +16,7 @@ import (
 type checkpointAssessorProbe struct {
 	assessmentStub
 	calls         int
+	stages        []string
 	stopAfterSave context.CancelFunc
 	afterSave     func()
 }
@@ -47,10 +48,16 @@ func (model *checkpointAssessorProbe) AssessWithCheckpoints(ctx context.Context,
 		}
 		model.calls++
 		run := store.(*aiExecution)
-		run.recordUsage(ctx, filingaudit.Usage{Model: "deepseek-flash", Stage: filingaudit.ReviewingMaterials,
-			Outcome: "success", Reported: true, CacheReported: true, PromptTokens: 420,
-			CacheHitTokens: 100, CacheMissTokens: 320, CompletionTokens: 140, ReasoningTokens: 50,
-			DurationMS: 124, HTTPStatus: 200, FinishReason: "stop", Validation: "valid", ReasoningEffort: "low"})
+		stages := model.stages
+		if len(stages) == 0 {
+			stages = []string{filingaudit.ReviewingMaterials}
+		}
+		for _, stage := range stages {
+			run.recordUsage(ctx, filingaudit.Usage{Model: "deepseek-flash", Stage: stage,
+				Outcome: "success", Reported: true, CacheReported: true, PromptTokens: 420,
+				CacheHitTokens: 100, CacheMissTokens: 320, CompletionTokens: 140, ReasoningTokens: 50,
+				DurationMS: 124, HTTPStatus: 200, FinishReason: "stop", Validation: "valid", ReasoningEffort: "low"})
+		}
 		result.Checks = []filingaudit.Result{{RuleID: "object_number", Status: "manual",
 			Message: docs[0].FileName}}
 		result.Materials = []filingaudit.MaterialReview{{FileName: docs[0].FileName, Status: "reviewed"}}
@@ -135,6 +142,14 @@ func TestPrecheckAIStoreIntegration(t *testing.T) {
 	if err != nil || records != 1 {
 		t.Fatalf("强制重审的新调用应单独计量，记录 %d，错误 %v", records, err)
 	}
+	model.stages = []string{filingaudit.ComparingMaterials, filingaudit.ObservingImages}
+	followup := run(filing, true)
+	err = pool.QueryRow(t.Context(), `SELECT count(DISTINCT stage) FROM filing_precheck_ai_usage
+		WHERE job_id=$1 AND stage IN ('deepseek_compare','deepseek_vision')`, followup.ID).Scan(&records)
+	if err != nil || records != 2 {
+		t.Fatalf("续审和视觉核验都应独立计量：%d，%v", records, err)
+	}
+	model.stages = nil
 	resumeAfterWorkerStop(t, service, model, filing)
 	assertDirectoryChange(t, service, model, filing, &currentUnit)
 }

@@ -72,6 +72,18 @@ func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
 			return
 		}
 		n := calls.Add(1)
+		if n == 3 && len(input.Messages) == 4 {
+			instructions := string(input.Messages[0].Content)
+			history := string(input.Messages[2].Content)
+			next := string(input.Messages[3].Content)
+			if input.Messages[2].Role != "assistant" || input.Messages[3].Role != "user" ||
+				!strings.Contains(instructions, "comparisons") || !strings.Contains(history, reportText) ||
+				!strings.Contains(next, formText) || !strings.Contains(next, reportText) {
+				t.Error("定级报告续审缺少已核验的上轮结果或备案表出处")
+			}
+			writeCheckpointCompletion(w, "S1", reportText)
+			return
+		}
 		if len(input.Messages) != 2 || input.Messages[0].Role != "system" || input.Messages[1].Role != "user" {
 			t.Error("单次请求应只有本轮指令和输入")
 			w.WriteHeader(http.StatusBadRequest)
@@ -175,7 +187,7 @@ func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
 			}
 			writeBatchCompletion(w, "S1", reportText)
 		case strings.Contains(payload, "fileReviews"):
-			if n != 3 || input.ReasoningEffort != "high" {
+			if n != 4 || input.ReasoningEffort != "high" {
 				t.Errorf("终审必须最后请求并使用 high，实际第 %d 次、%q", n, input.ReasoningEffort)
 			}
 			if !strings.Contains(payload, formText) || !strings.Contains(payload, reportText) ||
@@ -234,7 +246,7 @@ func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
 		form, {Kind: "supporting", FileName: "范围外合成附件.pdf"}, report,
 	}, Unit{Name: filingUnit}, nil)
 	results := batch.Checks
-	if err != nil || calls.Load() != 3 || len(results) != 11 {
+	if err != nil || calls.Load() != 4 || len(results) != 11 {
 		t.Fatalf("需要两次单件审核及一次终审，实际调用 %d 次，结果 %d，错误 %v", calls.Load(), len(results), err)
 	}
 	if len(batch.Materials) != 2 || batch.Materials[0].AttachmentID != "form-id" ||
@@ -289,10 +301,10 @@ func TestPreserveClassificationReportIssue(t *testing.T) {
 	}
 }
 
-// TestDeepSeekRequiresCompleteFileReviews 验证未读原件阻止终审并保留已完成的逐件记录。
+// TestDeepSeekSummarizesReadableMaterial 验证保留可读材料的结论并记录其他材料无法读取。
 // 参数 t 提供合成原件和本地 HTTP 模型替身。
 // 返回值 无。
-func TestDeepSeekRequiresCompleteFileReviews(t *testing.T) {
+func TestDeepSeekSummarizesReadableMaterial(t *testing.T) {
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		calls.Add(1)
@@ -305,10 +317,10 @@ func TestDeepSeekRequiresCompleteFileReviews(t *testing.T) {
 		auditFixture("filing_form", "备案表.docx", "独立原件"),
 		{FileName: "损坏的定级报告.docx", Kind: "classification_report"},
 	}, Unit{}, nil)
-	if !errors.Is(err, ErrNoEvidence) || calls.Load() != 1 || len(batch.Checks) != 0 ||
+	if err != nil || calls.Load() != 2 || len(batch.Checks) != len(Rules()) ||
 		len(batch.Materials) != 2 || batch.Materials[0].Status != "reviewed" ||
 		batch.Materials[1].Status != "unreadable" {
-		t.Fatalf("不完整批次不能给出 AI 终审结论：调用 %d 次，批次 %+v，错误 %v", calls.Load(), batch, err)
+		t.Fatalf("不可读材料应单独记录，同时汇总可读材料已有的检查结果：调用 %d 次，批次 %+v，错误 %v", calls.Load(), batch, err)
 	}
 }
 
@@ -346,4 +358,16 @@ func writeBatchCompletion(w http.ResponseWriter, source, quote string) {
 	}
 	body, _ := json.Marshal(map[string]any{"items": items})
 	fmt.Fprintf(w, `{"choices":[{"finish_reason":"stop","message":{"content":%q}}]}`, body)
+}
+
+// writeCheckpointCompletion 用途为返回续审阶段的单件结果与空对照数组。
+// 参数 w 为响应，id 和 quote 为一条经过验证的来源和摘录。
+// 返回值 无。
+func writeCheckpointCompletion(w http.ResponseWriter, id, quote string) {
+	items := make([]aiItem, 0, len(Rules()))
+	for _, rule := range Rules() {
+		items = append(items, aiItem{RuleID: rule.ID, Status: "manual", Message: "待核实", Evidence: []aiCitation{{id, quote}}})
+	}
+	raw, _ := json.Marshal(map[string]any{"items": items, "comparisons": []aiItem{}})
+	fmt.Fprintf(w, `{"choices":[{"finish_reason":"stop","message":{"content":%q}}]}`, raw)
 }

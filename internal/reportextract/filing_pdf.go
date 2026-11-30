@@ -55,3 +55,19 @@ func FilingPDFImages(ctx context.Context, file io.ReadSeeker) []filingaudit.Imag
 	}
 	return images
 }
+
+// FilingPDFPageImage 用途为按物理页渲染原件中的一个已批准页面。
+// 参数 ctx、file 为限定执行上下文和可重复读的 PDF，page 是从 1 开始的物理页码。
+// 返回值 资源范围内的 JPEG 页面和渲染是否成功。
+func FilingPDFPageImage(ctx context.Context, file io.ReadSeeker, page int) (filingaudit.Image, bool) {
+	if page < 1 || page > maxPDFPages {
+		return filingaudit.Image{}, false
+	}
+	number := strconv.Itoa(page)
+	data, err := runPDFTool(ctx, "pdftoppm", file, 2<<20, errPDFUnavailable,
+		"-jpeg", "-f", number, "-l", number, "-singlefile", "-scale-to", "1600", "-")
+	if err != nil || !bytes.HasPrefix(data, []byte{0xff, 0xd8, 0xff}) {
+		return filingaudit.Image{}, false
+	}
+	return filingaudit.Image{Location: "第 " + number + " 页", MIME: "image/jpeg", Data: data}, true
+}

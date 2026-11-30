@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"sync"
 )
 
@@ -21,6 +22,7 @@ const documentReviewPrompt = `
 
 const summaryReviewPrompt = `
 本轮终审只汇总定级报告和备案表，按 rules 输出 11 项结论。fileReviews 是单件结果，sources 是本轮可引用的已脱敏摘录及结构证据。
+kind=image 是经过批准的图像区域的可见观察，只能用于其 ruleId 对应的核对，图像真实性继续交人工确认。
 先用 sources 核对单件摘要中的事实，再判断跨材料是否一致。摘要、模板说明、选项标签和文件名不能替代实际填报值。
 只引用本轮 sources 的标识。unit 是系统名录，可用于已知值对照，在 message 说明其来源，不当作材料原文引用。
 
@@ -140,24 +142,19 @@ func (d *DeepSeek) AssessWithCheckpoints(ctx context.Context, docs []Document, u
 		}
 	}
 	reviewed, err := d.reviewDocuments(ctx, docs, unit, progress, &batch, store, docKeys)
-	if err != nil {
+	if err != nil && (!errors.Is(err, ErrNoEvidence) || !slices.ContainsFunc(reviewed, func(item reviewedDocument) bool {
+		return len(item.checks) != 0
+	})) {
+		return batch, err
+	}
+	if err := d.followupDocuments(ctx, reviewed, unit, progress, &batch, store); err != nil {
 		return batch, err
 	}
 	if err := progress(SummarizingReview, batch.Materials, len(docs)); err != nil {
 		return batch, err
 	}
-	select {
-	case d.slots <- struct{}{}:
-		defer func() { <-d.slots }()
-	case <-ctx.Done():
-		return batch, ctx.Err()
-	}
-	if store != nil {
-		if err := store.BeforeRequest(ctx); err != nil {
-			return batch, err
-		}
-	}
-	batch.Checks, err = d.summarizeReviews(ctx, reviewed, unit)
+	readable := slices.DeleteFunc(slices.Clone(reviewed), func(item reviewedDocument) bool { return len(item.checks) == 0 })
+	batch.Checks, err = d.summarizeReviews(ctx, readable, unit, store)
 	if err == nil && store != nil && reusableBatch(batch, reviewed) {
 		err = store.Save(ctx, batchKey, batch)
 	}
@@ -172,7 +169,7 @@ func reusableBatch(batch BatchResult, files []reviewedDocument) bool {
 		return false
 	}
 	for _, file := range files {
-		if !reusableChecks(file.checks) {
+		if !reusableChecks(file.checks) || hasPendingVisualEvidence(file) {
 			return false
 		}
 	}
@@ -299,7 +296,7 @@ func recordDocumentReview(ctx context.Context, result documentReviewResult, docs
 func (d *DeepSeek) reviewDocument(ctx context.Context, doc Document, unit Unit) ([]Result, error) {
 	sources, truncated := prepareAISources(doc)
 	if len(sources) == 0 {
-		return nil, ErrNoEvidence
+		return unreadableTextChecks(doc)
 	}
 	input, err := d.requestBody(sources, unit, doc.Kind, truncated)
 	if err != nil {
@@ -341,7 +338,7 @@ func maskedUnit(unit Unit) Unit {
 // summarizeReviews 构建只包含单件核验结果及其来源的终审请求。
 // 参数 ctx、files、unit 为批次上下文、逐件核验结果和可信名录。
 // 返回值 具有本轮真实原件出处的 11 项终审结论或模型错误。
-func (d *DeepSeek) summarizeReviews(ctx context.Context, files []reviewedDocument, unit Unit) ([]Result, error) {
+func (d *DeepSeek) summarizeReviews(ctx context.Context, files []reviewedDocument, unit Unit, store ReviewCheckpoints) ([]Result, error) {
 	reviews, sources := summarySources(files)
 	refs := make([]promptSource, 0, len(sources))
 	for _, source := range sources {
@@ -365,8 +362,15 @@ func (d *DeepSeek) summarizeReviews(ctx context.Context, files []reviewedDocumen
 	if err != nil {
 		return nil, err
 	}
-	results, err := d.completeReview(ctx, SummarizingReview, request, sources)
+	var results []Result
+	err = d.runConversationRequest(ctx, SummarizingReview, request, store, func(raw []byte) (bool, error) {
+		var validationErr error
+		results, validationErr = validateAIItems(raw, sources)
+		return hasInvalidReviewEvidence(results), validationErr
+	})
 	preserveDocumentIssues(results, files)
+	preserveVerifiedComparisons(results, files)
+	preserveReportGradeConflicts(results, files)
 	return results, err
 }
 
@@ -394,22 +398,37 @@ func summarySources(files []reviewedDocument) ([]summaryFile, []preparedSource) 
 	var reports []summaryFile
 	var sources []preparedSource
 	index := make(map[Evidence]string)
+	type documentKey struct{ attachment, name string }
+	owners := make(map[documentKey]Document, len(files))
+	matrices := make(map[documentKey]map[string]*matrixCell)
 	for _, file := range files {
-		report := summaryFile{Name: maskPersonalData(file.doc.FileName), Category: file.doc.Kind}
-		matrices := make(map[string]*matrixCell)
+		key := documentKey{file.doc.AttachmentID, file.doc.FileName}
+		owners[key] = file.doc
 		for _, line := range file.doc.Lines {
-			if file.doc.Kind == "classification_report" && line.Matrix != nil {
-				matrices[line.Location] = line.Matrix
+			if file.doc.Kind == report && line.Matrix != nil {
+				if matrices[key] == nil {
+					matrices[key] = make(map[string]*matrixCell)
+				}
+				matrices[key][line.Location] = line.Matrix
 			}
 		}
+	}
+	for _, file := range files {
+		report := summaryFile{Name: maskPersonalData(file.doc.FileName), Category: file.doc.Kind}
+
 		for _, check := range file.checks {
 			citations := make([]aiCitation, 0, len(check.Evidence))
 			for _, ref := range check.Evidence {
 				id, ok := index[ref]
 				if !ok {
-					entry := aiSource(len(sources)+1, file.doc, ref.Location)
+					key := documentKey{ref.AttachmentID, ref.FileName}
+					owner := owners[key]
+					entry := aiSource(len(sources)+1, owner, ref.Location)
 					entry.Prompt.Text = maskPersonalData(ref.Quote)
-					entry.Prompt.Matrix = matrices[ref.Location]
+					entry.Prompt.Matrix = matrices[key][ref.Location]
+					if ref.Kind == "image" {
+						entry.Prompt.Kind, entry.Prompt.RuleID = ref.Kind, check.RuleID
+					}
 					entry.Ref = ref
 					sources = append(sources, entry)
 					id = entry.Prompt.ID
@@ -450,4 +469,51 @@ func preserveDocumentIssues(results []Result, files []reviewedDocument) {
 			}
 		}
 	}
+}
+
+// preserveVerifiedComparisons 用途为保留已由双方原文证实的跨材料矛盾。
+// 参数 results 为终审结论，files 为本次各材料的已核验结果。
+// 返回值 无。
+func preserveVerifiedComparisons(results []Result, files []reviewedDocument) {
+	for i, result := range results {
+		for _, file := range files {
+			for _, check := range file.checks {
+				if check.RuleID == result.RuleID && check.CrossMaterial {
+					if results[i].Status == "fail" {
+						check = mergeProvenIssues(check, results[i])
+					}
+					results[i] = check
+				}
+			}
+		}
+	}
+}
+
+// preserveReportGradeConflicts 用途为防止终审遗漏本地复算确认的定级矩阵及等级矛盾。
+// 参数 results 为终审结论，files 为本次材料和单件结果。
+// 返回值 无。
+func preserveReportGradeConflicts(results []Result, files []reviewedDocument) {
+	levelIndex := slices.IndexFunc(results, func(check Result) bool { return check.RuleID == "protection_level" })
+	if levelIndex < 0 {
+		return
+	}
+	var evidence evaluation
+	for _, file := range files {
+		if file.doc.Kind == report {
+			checkReportProtection(&evidence, file.doc)
+		}
+	}
+	if len(evidence.Failed) == 0 {
+		return
+	}
+	confirmed := Result{RuleID: "protection_level", Status: "fail",
+		Message: strings.Join(evidence.Failed, "。") + "。", Evidence: evidence.Evidence}
+	existing := results[levelIndex]
+	switch {
+	case existing.CrossMaterial:
+		confirmed = mergeProvenIssues(existing, confirmed)
+	case existing.Status == "fail":
+		confirmed = mergeProvenIssues(confirmed, existing)
+	}
+	results[levelIndex] = confirmed
 }

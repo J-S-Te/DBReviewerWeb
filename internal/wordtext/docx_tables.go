@@ -82,7 +82,7 @@ func (r *tableReader) end(name xml.Name, state *paragraphReader) {
 	}
 }
 
-// directCellFill 用途 识别 Word 单元格直接设置的纯色底纹。
+// directCellFill 用途 读取 Word 保存的单元格纯色底纹，使用正文预览所读取的 RGB。
 // 参数 attributes 为单元格底纹属性。
 // 返回值 大写 RGB 色值，或空值表示没有可确认的直接纯色。
 func directCellFill(attributes []xml.Attr) string {
@@ -96,8 +96,6 @@ func directCellFill(attributes []xml.Attr) string {
 			value = attribute.Value
 		case "fill":
 			fill = strings.ToUpper(attribute.Value)
-		case "themeFill":
-			return ""
 		}
 	}
 	if (value != "" && value != "clear") || len(fill) != 6 ||

@@ -18,7 +18,8 @@ let request: AbortController | undefined
 const reviewStates = { reviewed: '已审核', unreadable: '未读取到可审核内容', failed: 'AI 审核失败' }
 const progress = computed(() => precheckProgress(latest.value))
 const timingLabels = {
-  queued: '排队', materials: '读取材料', deepseek: '单件审核', deepseek_summary: '汇总终审',
+  queued: '排队', materials: '读取材料', deepseek: '备案表与定级报告独立审核',
+  deepseek_compare: '续审与跨材料核对', deepseek_vision: '图像核验', deepseek_summary: '汇总终审',
   local_rules: '本地规则', fallback: '本地规则兜底',
 } satisfies Record<keyof NonNullable<Precheck['stageDurationsMs']>, string>
 const durationFormat = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 })
