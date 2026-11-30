@@ -118,7 +118,10 @@ func (d *DeepSeek) requestBody(sources []preparedSource, unit Unit, kind string,
 		catalog = append(catalog, source.Prompt)
 	}
 	instructions := auditSystemPrompt + documentReviewPrompt
-	if kind == report {
+	switch kind {
+	case form:
+		instructions += filingFormReviewPrompt
+	case report:
 		instructions += classificationReportReviewPrompt
 	}
 	text, err := json.Marshal(struct {
@@ -126,7 +129,7 @@ func (d *DeepSeek) requestBody(sources []preparedSource, unit Unit, kind string,
 		Unit                 Unit           `json:"unit"`
 		Source               []promptSource `json:"sources"`
 		TextExcerptTruncated bool           `json:"textExcerptTruncated,omitempty"`
-	}{Rules(), maskedUnit(unit), catalog, kind == report && truncated})
+	}{Rules(), maskedUnit(unit), catalog, (kind == report || kind == form) && truncated})
 	if err != nil {
 		return nil, err
 	}

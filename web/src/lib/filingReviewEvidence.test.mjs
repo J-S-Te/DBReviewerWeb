@@ -49,3 +49,11 @@ test('证据打开归档成员后按完整路径收窄批注', () => {
   assert.deepEqual(reviewRows([item], checks, archive, '定稿/备案表.docx')[0].citations,
     [{ evidence: second, index: 1 }])
 })
+
+test('备案表的表三和表六缺项在当前附件批注中可见', () => {
+  const form = { id: 'form', fileName: '备案表.docx', kind: 'filing_form' }
+  const items = [{ ruleId: 'responsible_person' }, { ruleId: 'carried_data' }]
+  const checks = new Map(items.map(item => [item.ruleId, { status: 'manual', evidence: [] }]))
+  assert.deepEqual(reviewRows(items, checks, form).map(row => row.item.ruleId),
+    ['responsible_person', 'carried_data'])
+})
