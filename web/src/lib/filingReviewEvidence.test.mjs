@@ -80,3 +80,23 @@ test('版式定位只在正文顺序能消除歧义时选中重复的段落', ()
   assert.equal(wordLayoutParagraphIndex(original, 4, ['甲表', '联系人', '乙表']), undefined)
   assert.equal(wordLayoutParagraphIndex(original, 4, ['乙表', '联系人', '甲表', '联系人']), undefined)
 })
+
+test('跨页拆段不影响按相邻表格文字定位重复的单元格', () => {
+  const original = { sections: [{ title: '正文', paragraphs: [
+    '备案单位', '信息化中心', '该段在版式预览中跨页', '运营单位', '信息化中心', '联系人电话',
+  ], paragraphNumbers: [94, 95, 100, 114, 115, 116] }] }
+  const rendered = ['备案单位', '信息化中心', '该段在版式', '预览中跨页',
+    '运营单位', '信息化中心', '联系人电话']
+  assert.equal(wordLayoutParagraphIndex(original, 95, rendered), 1)
+  assert.equal(wordLayoutParagraphIndex(original, 115, rendered), 5)
+})
+
+test('局部共有文字顺序不同或重复项数目不同时保留文字定位', () => {
+  const original = { sections: [{ title: '正文', paragraphs: [
+    '联系人信息', '姓名', '部门', '姓名', '部门', '所属单位',
+  ], paragraphNumbers: [1, 2, 3, 4, 5, 6] }] }
+  assert.equal(wordLayoutParagraphIndex(original, 4,
+    ['联系人信息', '部门', '姓名', '部门', '姓名', '所属单位']), undefined)
+  assert.equal(wordLayoutParagraphIndex(original, 4,
+    ['联系人信息', '姓名', '部门', '部门', '所属单位']), undefined)
+})

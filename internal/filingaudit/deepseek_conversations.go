@@ -28,6 +28,8 @@ type reviewedFact struct {
 }
 
 type reviewFollowup struct {
+	RuleGroup   string         `json:"ruleGroup,omitempty"`
+	Rules       []Rule         `json:"rules,omitempty"`
 	Stage       string         `json:"stage"`
 	FormReviews []summaryFile  `json:"formReviews,omitempty"`
 	FormFacts   []reviewedFact `json:"formFacts,omitempty"`
@@ -56,7 +58,10 @@ func (d *DeepSeek) followupDocuments(ctx context.Context, files []reviewedDocume
 				return err
 			}
 			files[index].checks = checks
-			batch.Materials[index] = materialOutcome(file.doc, checks, nil)
+			previous := batch.Materials[index]
+			outcome := materialOutcome(file.doc, checks, nil)
+			outcome.CompletedRules, outcome.TotalRules = previous.CompletedRules, previous.TotalRules
+			batch.Materials[index] = outcome
 		}
 	}
 	return nil
@@ -98,7 +103,7 @@ func (d *DeepSeek) followupDocument(ctx context.Context, file reviewedDocument, 
 	if len(forms) == 0 && len(observations) == 0 {
 		return file.checks, nil
 	}
-	checks, err := d.continueDocument(ctx, file, forms, unit, observations, store, progress)
+	checks, err := d.continueDocument(ctx, file, forms, unit, observations, store, key, progress)
 	if err == nil && store != nil && len(observations) == len(images) && reusableChecks(checks) {
 		err = store.Save(ctx, key, BatchResult{Checks: checks})
 	}
@@ -106,11 +111,29 @@ func (d *DeepSeek) followupDocument(ctx context.Context, file reviewedDocument, 
 }
 
 // continueDocument 用途为构造可重放的 DeepSeek 多轮请求并校验跨材料结论。
-// 参数 ctx、file、forms、unit、observations 为本轮依据，store 和 progress 用于续租及进度。
+// 参数 ctx、file、forms、unit、observations 为本轮依据，store、key 和 progress 用于续租、区分本轮及进度。
 // 返回值 保留已证实单件问题的最终单件结论或执行错误。
 func (d *DeepSeek) continueDocument(ctx context.Context, file reviewedDocument, forms []reviewedDocument,
-	unit Unit, observations []preparedSource, store ReviewCheckpoints, progress func(string) error,
+	unit Unit, observations []preparedSource, store ReviewCheckpoints, key string, progress func(string) error,
 ) ([]Result, error) {
+	stage := ObservingImages
+	if len(forms) > 0 {
+		stage = ComparingMaterials
+	}
+	if err := progress(stage); err != nil {
+		return nil, err
+	}
+	scope, err := fingerprint(checkpointProtocol, "continuation", key, observations)
+	if err != nil {
+		return nil, err
+	}
+	useGroups, err := useGroupedReview(ctx, store, scope, isLongReport(file.doc))
+	if err != nil {
+		return nil, err
+	}
+	if useGroups {
+		return d.continueGroups(ctx, file, forms, unit, observations, stage, scope, store)
+	}
 	own, truncated := prepareAISources(file.doc)
 	initial, err := d.requestBody(own, unit, file.doc.Kind, truncated)
 	if err != nil {
@@ -137,19 +160,15 @@ func (d *DeepSeek) continueDocument(ctx context.Context, file reviewedDocument, 
 	if err != nil {
 		return nil, err
 	}
-	stage := ObservingImages
-	if len(forms) > 0 {
-		stage = ComparingMaterials
-	}
-	if err := progress(stage); err != nil {
-		return nil, err
-	}
 	var checks []Result
 	err = d.runConversationRequest(ctx, stage, wire, store, func(raw []byte) (bool, error) {
 		var validationErr error
 		checks, validationErr = validateFollowup(raw, sources, len(forms) > 0)
 		return hasInvalidReviewEvidence(checks), validationErr
 	})
+	if errors.Is(err, modelOutputLimit) {
+		return d.continueGroups(ctx, file, forms, unit, observations, stage, scope, store)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -242,12 +261,25 @@ func historyItems(checks []Result, sources []preparedSource) []aiItem {
 // 参数 raw、sources 为模型 JSON 和实际原文，cross 标识是否包含备案表对照。
 // 返回值 已核对的结果或响应结构错误。
 func validateFollowup(raw []byte, sources []preparedSource, cross bool) ([]Result, error) {
+	return validateFollowupRules(raw, sources, cross, nil)
+}
+
+// validateFollowupRules 用途为在原有续审格式下校验完整批次或分组规则。
+// 参数 raw、sources、cross、rules 为回包、证据、跨材料标记和可选规则子集。
+// 返回值 已核验规则结论或结构错误。
+func validateFollowupRules(raw []byte, sources []preparedSource, cross bool, rules []Rule) ([]Result, error) {
 	var response struct{ Comparisons *[]aiItem }
 	if json.Unmarshal(raw, &response) != nil || response.Comparisons == nil || (!cross && len(*response.Comparisons) > 0) {
 		return nil, modelInvalid
 	}
 	own := slices.DeleteFunc(slices.Clone(sources), func(item preparedSource) bool { return strings.HasPrefix(item.Prompt.ID, "F") })
-	checks, err := validateAIItems(raw, own)
+	var checks []Result
+	var err error
+	if rules == nil {
+		checks, err = validateAIItems(raw, own)
+	} else {
+		checks, err = validateScopedItems(raw, own, rules)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -257,7 +289,11 @@ func validateFollowup(raw []byte, sources []preparedSource, cross bool) ([]Resul
 		index[source.Prompt.ID] = source
 	}
 	for _, item := range *response.Comparisons {
-		if !HasRule(item.RuleID) || seen[item.RuleID] {
+		allowed := HasRule(item.RuleID)
+		if rules != nil {
+			allowed = slices.ContainsFunc(rules, func(rule Rule) bool { return rule.ID == item.RuleID })
+		}
+		if !allowed || seen[item.RuleID] {
 			return nil, modelInvalid
 		}
 		seen[item.RuleID] = true
@@ -266,6 +302,9 @@ func validateFollowup(raw []byte, sources []preparedSource, cross bool) ([]Resul
 			return nil, err
 		}
 		column := slices.IndexFunc(checks, func(check Result) bool { return check.RuleID == item.RuleID })
+		if column < 0 {
+			continue
+		}
 		if comparison.Status == "fail" || (comparison.Status == "manual" && checks[column].Status != "fail") {
 			if checks[column].Status == "fail" {
 				comparison = mergeProvenIssues(comparison, checks[column])

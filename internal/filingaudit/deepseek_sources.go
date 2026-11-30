@@ -35,8 +35,18 @@ func maskPersonalData(text string) string {
 // 参数 doc 为本次解析的原件。
 // 返回值 带原件定位的输入及文字是否因大小或条数上限被裁剪。
 func prepareAISources(doc Document) ([]preparedSource, bool) {
+	return prepareDocumentSources(doc, nil)
+}
+
+// prepareDocumentSources 用途为按规则范围选出脱敏原文，优先保留结构化依据和相邻字段值。
+// 参数 doc 为原件，group 为空时保留常规整件读取方式。
+// 返回值 本轮可引用的段落及范围内的字节截取标记。
+func prepareDocumentSources(doc Document, group *ruleGroup) ([]preparedSource, bool) {
 	var sources []preparedSource
 	remaining := 24 << 10
+	if group != nil {
+		remaining = 12 << 10
+	}
 	truncated := false
 	lines := maskedLineTexts(doc.Lines)
 	var matrixLines, gradeLines, businessLines, otherLines []int
@@ -67,15 +77,25 @@ func prepareAISources(doc Document) ([]preparedSource, bool) {
 		}
 		text, shortened := limitedPromptLine(lines[index], doc.Kind == report || doc.Kind == form)
 		line := doc.Lines[index]
-		truncated = truncated || shortened || len(text) > remaining
-		if (text == "" && (line.Matrix == nil || doc.Kind != report)) || len(text) > remaining {
-			continue
-		}
 		entry := aiSource(len(sources)+1, doc, line.Location)
 		entry.Prompt.Text = text
 		entry.Prompt.BusinessSection = business[index]
 		if doc.Kind == report {
 			entry.Prompt.Matrix = line.Matrix
+		}
+		if group != nil {
+			entry.Prompt.ID = "G" + strconv.Itoa(index+1)
+			related := grades[index] && group.id == "protection"
+			if index > 0 && group.id != "business" && line.Matrix == nil && business[index] == "" {
+				related = related || containsOne(comparable(lines[index-1]), group.keywords)
+			}
+			if !related && !sourceMatchesGroup(entry.Prompt, *group) {
+				continue
+			}
+		}
+		truncated = truncated || shortened || len(text) > remaining
+		if (text == "" && (line.Matrix == nil || doc.Kind != report)) || len(text) > remaining {
+			continue
 		}
 		sources = append(sources, entry)
 		remaining -= len(text)

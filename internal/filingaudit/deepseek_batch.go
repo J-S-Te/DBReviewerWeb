@@ -73,12 +73,15 @@ filing_certificate。按表二 03、表四和报告所述技术核对适用场�
 
 // MaterialReview 保存一份原件的处理状态和需要处理的规则项数量。
 type MaterialReview struct {
-	AttachmentID  string `json:"attachmentId"`
-	FileName      string `json:"fileName"`
-	Status        string `json:"status"`
-	FailureReason string `json:"failureReason,omitempty"`
-	FailedChecks  int    `json:"failedChecks,omitempty"`
-	ManualChecks  int    `json:"manualChecks,omitempty"`
+	AttachmentID   string `json:"attachmentId"`
+	FileName       string `json:"fileName"`
+	Status         string `json:"status"`
+	FailureReason  string `json:"failureReason,omitempty"`
+	FailedChecks   int    `json:"failedChecks,omitempty"`
+	ManualChecks   int    `json:"manualChecks,omitempty"`
+	ActiveGroup    string `json:"activeGroup,omitempty"`
+	CompletedRules int    `json:"completedRules,omitempty"`
+	TotalRules     int    `json:"totalRules,omitempty"`
 }
 
 // BatchResult 承载同一次审核的原件处理记录和终审结论。
@@ -207,6 +210,7 @@ func (d *DeepSeek) reviewDocuments(ctx context.Context, docs []Document, unit Un
 	verified := make([]reviewedDocument, len(docs))
 	queue := make([]int, len(docs))
 	attempts := make([]int, len(docs))
+	grouped := make([]int, 0, len(docs))
 	for i, doc := range docs {
 		queue[i] = i
 		states[i] = materialOutcome(doc, nil, nil)
@@ -235,6 +239,17 @@ func (d *DeepSeek) reviewDocuments(ctx context.Context, docs []Document, unit Un
 				}
 				next++
 				continue
+			}
+			if attempts[index] == 0 {
+				useGroups, err := useGroupedReview(ctx, store, documentScope(keys, index), isLongReport(docs[index]))
+				if err != nil {
+					return nil, err
+				}
+				if useGroups {
+					grouped = append(grouped, index)
+					next++
+					continue
+				}
 			}
 			slot = d.slots
 		}
@@ -275,6 +290,10 @@ func (d *DeepSeek) reviewDocuments(ctx context.Context, docs []Document, unit Un
 				}
 				continue
 			}
+			if errors.Is(result.err, modelOutputLimit) && docs[result.index].Kind == report {
+				grouped = append(grouped, result.index)
+				continue
+			}
 			if err := recordDocumentReview(ctx, result, docs, verified, states, batch, store, keys, progress); err != nil {
 				return nil, err
 			}
@@ -283,7 +302,36 @@ func (d *DeepSeek) reviewDocuments(ctx context.Context, docs []Document, unit Un
 			}
 		}
 	}
+	for _, index := range grouped {
+		checks, err := d.reviewDocumentGroups(ctx, docs[index], unit, documentScope(keys, index), store,
+			func(label string, done, total int) error {
+				state := &states[index]
+				if state.Status == "pending" {
+					state.Status = "reviewing"
+				}
+				state.ActiveGroup, state.CompletedRules, state.TotalRules = label, done, total
+				return progress(ReviewingMaterials, slices.Clone(states), len(docs))
+			})
+		states[index].TotalRules = len(catalog)
+		result := documentReviewResult{index: index, checks: checks, err: err}
+		if err := recordDocumentReview(ctx, result, docs, verified, states, batch, store, keys, progress); err != nil {
+			return nil, err
+		}
+		if err != nil {
+			reviewErr = err
+		}
+	}
 	return verified, reviewErr
+}
+
+// documentScope 用途为获取当前材料分组所使用的业务检查点范围。
+// 参数 keys、index 为可选材料指纹列表和当前下标。
+// 返回值 存储可用时返回真实材料指纹，纯内存审核时返回空。
+func documentScope(keys []string, index int) string {
+	if len(keys) == 0 {
+		return ""
+	}
+	return keys[index]
 }
 
 // loadDocumentReview 用途 读取已核验的单件检查点。
@@ -314,7 +362,11 @@ func recordDocumentReview(ctx context.Context, result documentReviewResult, docs
 		}
 		verified[index] = reviewedDocument{docs[index], checks}
 	}
-	states[index] = materialOutcome(docs[index], checks, result.err)
+	state := materialOutcome(docs[index], checks, result.err)
+	if states[index].TotalRules != 0 {
+		state.TotalRules, state.CompletedRules = states[index].TotalRules, len(checks)
+	}
+	states[index] = state
 	batch.Materials = slices.Clone(states)
 	return progress(ReviewingMaterials, batch.Materials, len(docs))
 }
@@ -385,9 +437,6 @@ func (d *DeepSeek) summarizeReviews(ctx context.Context, files []reviewedDocumen
 	if err != nil {
 		return nil, err
 	}
-	if len(payload) > 240<<10 {
-		return nil, errors.New("终审汇总超出输入范围")
-	}
 	request, err := json.Marshal(completionInput{d.config.Model, d.config.ReasoningEffort, d.outputBudget(SummarizingReview),
 		[]aiMessage{{"system", auditSystemPrompt + summaryReviewPrompt}, {"user", string(payload)}},
 		map[string]string{"type": "json_object"}})
@@ -395,11 +444,24 @@ func (d *DeepSeek) summarizeReviews(ctx context.Context, files []reviewedDocumen
 		return nil, err
 	}
 	var results []Result
-	err = d.runConversationRequest(ctx, SummarizingReview, request, store, func(raw []byte) (bool, error) {
-		var validationErr error
-		results, validationErr = validateAIItems(raw, sources)
-		return hasInvalidReviewEvidence(results), validationErr
-	})
+	scope, err := fingerprint(checkpointProtocol, "summary", d.Profile(), request)
+	if err != nil {
+		return nil, err
+	}
+	grouped, err := useGroupedReview(ctx, store, scope, len(payload) > 240<<10)
+	if err != nil {
+		return nil, err
+	}
+	if !grouped {
+		err = d.runConversationRequest(ctx, SummarizingReview, request, store, func(raw []byte) (bool, error) {
+			var validationErr error
+			results, validationErr = validateAIItems(raw, sources)
+			return hasInvalidReviewEvidence(results), validationErr
+		})
+	}
+	if grouped || errors.Is(err, modelOutputLimit) {
+		results, err = d.summarizeGroups(ctx, reviews, sources, unit, scope, store)
+	}
 	preserveDocumentIssues(results, files)
 	preserveVerifiedComparisons(results, files)
 	preserveReportGradeConflicts(results, files)

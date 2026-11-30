@@ -1,0 +1,31 @@
+import type { Options } from 'docx-preview'
+
+const symbolAttribute = 'data-word-layout-symbol'
+
+/**
+ * 用途 标记版式渲染器为 Word 符号生成的节点，保持原件中的复选框可见。
+ * 参数 value 是渲染器发送的节点描述，render 是渲染器的默认节点构造方法。
+ * 返回值 原样渲染的节点，符号节点带有定位时可识别的标记。
+ */
+export function wordLayoutRenderElement(value: Parameters<Options['h']>[0], render: Options['h']) {
+  const node = render(value)
+  // docx-preview 的普通 Word 文本使用有命名空间的 run，w:sym 另生成字体 span。
+  if (typeof value === 'object' && 'tagName' in value && value.tagName === 'span' &&
+    value.ns === undefined && typeof value.style === 'object' && value.style.fontFamily) {
+    (node as Element).setAttribute(symbolAttribute, '')
+  }
+  return node
+}
+
+/**
+ * 用途 取与后端正文提取口径一致的版式文字，保留正文文字自身包含的符号。
+ * 参数 paragraph 为 iframe 内渲染的正文或表格段落。
+ * 返回值 仅用于定位的文字，去除后端未提取的 w:sym 字形。
+ */
+export function wordLayoutParagraphText(paragraph: HTMLElement) {
+  const selector = `[${symbolAttribute}]`
+  if (!paragraph.querySelector(selector)) return paragraph.textContent ?? ''
+  const copy = paragraph.cloneNode(true) as HTMLElement
+  copy.querySelectorAll(selector).forEach(symbol => symbol.remove())
+  return copy.textContent ?? ''
+}
