@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useId, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import { ListChecks, Quote, RefreshCw } from '@lucide/vue'
 import { api, ApiError, errorText, isAbort } from '../lib/api'
@@ -43,29 +43,8 @@ const selection = shallowRef<{ rule: string; index: number; evidence: FilingRule
 const workspace = ref<HTMLElement>()
 const commentPane = ref<HTMLElement>()
 const commentList = ref<HTMLOListElement>()
-type VisibleCitation = {
-  id: string; ruleId: string; source: DOMRect; x: number; y: number; active: boolean
-}
-type Connector = {
-  id: string; ruleId: string; path: string; x: number; y: number; endX: number; endY: number
-  active: boolean; outside?: 'above' | 'below'
-}
-const connectors = shallowRef<Connector[]>([])
 const linkedAnchors = shallowRef<ReadonlySet<string>>(new Set())
-const connectorColors = {
-  pending: { start: '#087e9c', end: '#315cc6' },
-  pass: { start: '#13814a', end: '#22853d' },
-  fail: { start: '#c32f47', end: '#b52239' },
-} satisfies Record<FilingReviewStatus, { start: string; end: string }>
-const reviewStatuses = computed(() => new Map(
-  form.value?.items.map(item => [item.ruleId, item.draft.status]),
-))
-const coloredConnectors = computed(() => connectors.value.map(link => {
-  const status = reviewStatuses.value.get(link.ruleId) ?? 'pending'
-  return { ...link, status, color: connectorColors[status] }
-}))
 const activeIndex = computed(() => form.value?.items.findIndex(item => item.ruleId === selection.value?.rule) ?? -1)
-const connectorGradient = useId()
 let frame = 0
 let resize: ResizeObserver | undefined
 
@@ -80,17 +59,16 @@ async function selectEvidence(rule: string, index: number, evidence: FilingRuleE
   if (target.value) attachmentId.value = target.value.attachment.id
   await nextTick()
   workspace.value?.querySelector<HTMLElement>('[data-current-citation]')?.scrollIntoView({ block: 'nearest' })
-  queueLink()
+  queueHighlights()
 }
 
 /**
- * 用途 清除此前的原文锚点、批注激活态与连线。
+ * 用途 清除此前的原文锚点和批注激活态。
  * 参数 无。
  * 返回值 无。
  */
 function clearCitation() {
   selection.value = target.value = undefined
-  connectors.value = []
   linkedAnchors.value = new Set()
 }
 
@@ -119,7 +97,7 @@ async function chooseAttachment(id: string) {
   const next = scopeKey.value
   await nextTick()
   if (next !== before && next === scopeKey.value) restorePosition(undefined, positions.get(next))
-  queueLink()
+  queueHighlights()
 }
 
 /**
@@ -135,7 +113,7 @@ async function changeScope(all: boolean) {
   await nextTick()
   if (next !== scopeKey.value) return
   restorePosition(previous, positions.get(next))
-  queueLink()
+  queueHighlights()
 }
 
 /**
@@ -148,7 +126,7 @@ function rememberPosition(): ReviewPosition | undefined {
   if (!pane) return
   const bounds = pane.getBoundingClientRect()
   const visible = [...pane.querySelectorAll<HTMLElement>('[data-review-item]')]
-    .filter(card => visibleMidpoint(card.getBoundingClientRect(), bounds) !== undefined)
+    .filter(card => isVerticallyVisible(card.getBoundingClientRect(), bounds))
   const anchor = visible.find(card => card.dataset.reviewItem === selection.value?.rule) ?? visible[0]
   const position = {
     ruleId: anchor?.dataset.reviewItem, offset: anchor ? anchor.getBoundingClientRect().top - bounds.top : 0,
@@ -189,83 +167,47 @@ function returnToCitation() {
 }
 
 /**
- * 用途 将预览或批注的滚动与尺寸变化合并到下一次绘制。
+ * 用途 合并预览和批注的滚动及尺寸变化，在下一帧更新原文高亮。
  * 参数 无。
  * 返回值 无。
  */
-function queueLink() {
-  if (!frame) frame = requestAnimationFrame(drawCitations)
+function queueHighlights() {
+  if (!frame) frame = requestAnimationFrame(updateHighlights)
 }
 
 /**
- * 用途 计算段落或出处在可滚动面板内的可见位置。
+ * 用途 判断内容是否至少有一部分位于滚动面板的垂直可见范围。
  * 参数 bounds、pane 分别为内容和面板的边界。
- * 返回值 可见部分的垂直中心，完全不可见时为空。
+ * 返回值 两个垂直范围相交时为真。
  */
-function visibleMidpoint(bounds: DOMRect, pane: DOMRect) {
-  const top = Math.max(bounds.top, pane.top)
-  const bottom = Math.min(bounds.bottom, pane.bottom)
-  return bottom > top ? (top + bottom) / 2 : undefined
+function isVerticallyVisible(bounds: DOMRect, pane: DOMRect) {
+  return Math.min(bounds.bottom, pane.bottom) > Math.max(bounds.top, pane.top)
 }
 
 /**
- * 用途 收集可见依据的位置以及文字预览或 Word 版式中的段落标记。
+ * 用途 收集两侧都可见的审核依据对应的原文段落标识。
  * 参数 preview、comments 为原文与批注的滚动区，pane、column 为各自边界。
- * 返回值 对应段落标记和可定位的依据坐标。
+ * 返回值 当前需要高亮的段落标识集合。
  */
-function visibleCitations(preview: HTMLElement, comments: HTMLElement, pane: DOMRect, column: DOMRect) {
+function visibleAnchors(preview: HTMLElement, comments: HTMLElement, pane: DOMRect, column: DOMRect) {
   const origins = new Map(Array.from(preview.querySelectorAll<HTMLElement>('[data-review-paragraph]'),
     paragraph => [paragraph.dataset.reviewParagraph, paragraph]))
-  const wordFrame = preview.querySelector<HTMLIFrameElement>('[data-filing-word-frame]')
-  const selected = wordFrame?.contentDocument?.querySelector<HTMLElement>('[data-word-layout-citation]')
-  let layoutOrigin: DOMRect | undefined
-  if (wordFrame && selected) {
-    const frameBounds = wordFrame.getBoundingClientRect()
-    const paragraph = selected.getBoundingClientRect()
-    layoutOrigin = new DOMRect(frameBounds.left + paragraph.left,
-      frameBounds.top + paragraph.top, paragraph.width, paragraph.height)
-  }
   const anchors = new Set<string>()
-  const citations: VisibleCitation[] = []
   for (const button of comments.querySelectorAll<HTMLElement>('[data-review-citation]')) {
     const anchor = button.dataset.reviewCitation
-    const id = button.dataset.reviewCitationId
-    const ruleId = button.dataset.reviewRule
-    const source = anchor === selected?.dataset.wordLayoutCitation
-      ? layoutOrigin : origins.get(anchor)?.getBoundingClientRect()
-    if (!id || !ruleId || !anchor || !source) continue
-    const bounds = button.getBoundingClientRect()
-    const y = visibleMidpoint(bounds, column)
-    if (y === undefined) continue
-    if (visibleMidpoint(source, pane) !== undefined) anchors.add(anchor)
-    citations.push({ id, ruleId, source, x: bounds.left, y, active: button.hasAttribute('data-current-citation') })
+    if (!anchor || !isVerticallyVisible(button.getBoundingClientRect(), column)) continue
+    const origin = origins.get(anchor)
+    if (origin && isVerticallyVisible(origin.getBoundingClientRect(), pane)) anchors.add(anchor)
   }
-  return { anchors, citations }
+  return anchors
 }
 
 /**
- * 用途 生成单条证据连线，原文滚出视口时将端点落在对应方向的边缘。
- * 参数 citation 为批注与原文坐标，pane、area 为预览面板与画布边界。
- * 返回值 曲线、端点及原文是否在可见范围。
- */
-function makeConnector(citation: VisibleCitation, pane: DOMRect, area: DOMRect): Connector {
-  const midpoint = visibleMidpoint(citation.source, pane)
-  const outside = midpoint === undefined ? (citation.source.bottom <= pane.top ? 'above' : 'below') : undefined
-  const x = citation.source.right - area.left
-  const y = (midpoint ?? (outside === 'above' ? pane.top + 9 : pane.bottom - 9)) - area.top
-  const endX = citation.x - area.left
-  const endY = citation.y - area.top
-  const bend = (endX - x) * 0.46
-  const path = `M ${x} ${y} C ${x + bend} ${y}, ${endX - bend} ${endY}, ${endX} ${endY}`
-  return { id: citation.id, ruleId: citation.ruleId, active: citation.active, path, x, y, endX, endY, outside }
-}
-
-/**
- * 用途 更新段落标记，为右侧可见依据自动绘制连线，选中连线置于顶层。
+ * 用途 在原文和批注的可见范围变化时同步段落高亮。
  * 参数 无。
- * 返回值 无，窄屏或不存在有效出处时清空画布。
+ * 返回值 无。
  */
-function drawCitations() {
+function updateHighlights() {
   frame = 0
   const root = workspace.value
   const preview = root?.querySelector<HTMLElement>('[data-review-preview]')
@@ -273,19 +215,10 @@ function drawCitations() {
   if (!root || !preview || !comments) return
   const pane = preview.getBoundingClientRect()
   const right = comments.getBoundingClientRect()
-  const { anchors, citations } = visibleCitations(preview, comments, pane, right)
+  const anchors = visibleAnchors(preview, comments, pane, right)
   if (linkedAnchors.value.size !== anchors.size || [...anchors].some(key => !linkedAnchors.value.has(key))) {
     linkedAnchors.value = anchors
   }
-  if (pane.right > right.left) {
-    connectors.value = []
-    return
-  }
-  const area = root.getBoundingClientRect()
-  connectors.value = citations
-    .filter(citation => citation.source.right < citation.x)
-    .sort((first, second) => Number(first.active) - Number(second.active))
-    .map(citation => makeConnector(citation, pane, area))
 }
 
 /**
@@ -477,7 +410,7 @@ watch(() => [props.path, props.revision] as const, ([path], before) => {
   loading.value = false
   void load()
 }, { immediate: true })
-watch(rows, queueLink, { flush: 'post' })
+watch(rows, queueHighlights, { flush: 'post' })
 watch(commentList, (list, previous) => {
   if (previous) resize?.unobserve(previous)
   if (list) resize?.observe(list)
@@ -491,7 +424,7 @@ watch(() => props.checks, () => {
     current.location !== location || current.quote !== quote || current.kind !== kind) clearCitation()
 })
 onMounted(() => {
-  resize = new ResizeObserver(queueLink)
+  resize = new ResizeObserver(queueHighlights)
   if (workspace.value) resize.observe(workspace.value)
   if (commentList.value) resize.observe(commentList.value)
 })
@@ -526,10 +459,10 @@ onBeforeUnmount(() => {
       <button type="button" class="button neutral small" :disabled="loading"
         @click="acceptNewMaterial">放弃旧草稿并读取新材料</button>
     </div>
-    <div ref="workspace" class="review-workspace" @scroll.capture="queueLink">
+    <div ref="workspace" class="review-workspace" @scroll.capture="queueHighlights">
       <FilingReviewDocument :key="revision" :path="path" :attachments="attachments"
         :attachment="activeAttachment" :target="target" :linked-anchors="linkedAnchors"
-        @select-attachment="chooseAttachment" @return-to-citation="returnToCitation" @geometry="queueLink" />
+        @select-attachment="chooseAttachment" @return-to-citation="returnToCitation" @geometry="queueHighlights" />
       <section class="review-comments" aria-labelledby="review-comments-title">
         <header class="review-toolbar">
           <div class="review-toolbar-title">
@@ -574,8 +507,6 @@ onBeforeUnmount(() => {
                         <li v-for="{ evidence, index } in citations" :key="index">
                           <button type="button" class="evidence-button"
                             :data-review-citation="citationParagraph(evidence)"
-                            :data-review-citation-id="item.ruleId + ':' + index"
-                            :data-review-rule="item.ruleId"
                             :aria-pressed="selection?.rule === item.ruleId && selection?.index === index"
                             :data-current-citation="selection?.rule === item.ruleId && selection?.index === index
                               ? '' : undefined"
@@ -636,25 +567,6 @@ onBeforeUnmount(() => {
           </ol>
         </div>
       </section>
-      <svg v-if="connectors.length" class="review-connector" aria-hidden="true" focusable="false">
-        <defs>
-          <linearGradient v-for="(color, status) in connectorColors" :key="status"
-            :id="connectorGradient + '-' + status" gradientUnits="userSpaceOnUse" x1="48%" x2="64%">
-            <stop :stop-color="color.start" />
-            <stop offset="100%" :stop-color="color.end" />
-          </linearGradient>
-        </defs>
-        <g v-for="link in coloredConnectors" :key="link.id" :data-review-connection="link.id"
-          :class="{ 'connector-active': link.active, 'connector-outside': link.outside }">
-          <path :d="link.path" class="connector-track" />
-          <path :d="link.path" class="connector-line" :stroke="'url(#' + connectorGradient + '-' + link.status + ')'" />
-          <path v-if="link.outside" class="connector-direction" d="M -4 2 L 0 -2 L 4 2"
-            :stroke="link.color.start"
-            :transform="`translate(${link.x} ${link.y}) scale(1 ${link.outside === 'above' ? 1 : -1})`" />
-          <circle v-else :cx="link.x" :cy="link.y" :r="link.active ? 4 : 3" :fill="link.color.start" />
-          <circle :cx="link.endX" :cy="link.endY" :r="link.active ? 4 : 3" :fill="link.color.end" />
-        </g>
-      </svg>
     </div>
   </div>
 </template>
@@ -729,21 +641,10 @@ onBeforeUnmount(() => {
 .evidence-button svg { vertical-align: -.16em; margin-inline-end: .3rem; }
 .evidence-button span { color: var(--muted, #41576a); }
 .evidence-button:hover, .evidence-button[aria-pressed="true"] { background: #eaf2ff; border-color: #7fa9e8; }
-.review-connector { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 1; }
-.review-connector path { fill: none; stroke-linecap: round; }
-.connector-track { stroke: #f7fbff; stroke-width: 3.5; }
-.connector-line { stroke-width: 1.75; }
-.connector-active .connector-track { stroke-width: 5; }
-.connector-active .connector-line { stroke-width: 3; }
-.connector-outside { opacity: .72; }
-.connector-outside .connector-line { stroke-dasharray: 4 4; }
-.connector-direction { stroke-width: 2; stroke-linejoin: round; }
-.review-connector circle { stroke: white; stroke-width: 1.7; }
 @media (min-width: 861px) {
   .review-workspace { grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr); }
 }
 @media (max-width: 860px) {
   .material-review { --review-pane-height: 55dvh; }
-  .review-connector { display: none; }
 }
 </style>
