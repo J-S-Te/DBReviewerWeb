@@ -62,8 +62,8 @@ func TestDeepSeekCheckpointParity(t *testing.T) {
 		usage = append(usage, event)
 	})
 	baseline, err := model.AssessBatch(ctx, docs, unit, nil)
-	if err != nil || calls.Load() != 4 {
-		t.Fatalf("全量基线应调用四次，实际 %d，错误 %v", calls.Load(), err)
+	if err != nil || calls.Load() != 3 {
+		t.Fatalf("两类材料的全量基线应调用三次，实际 %d，错误 %v", calls.Load(), err)
 	}
 	assertCheckpointQuality(t, baseline)
 	logCheckpointCost(t, "全量基线", usage)
@@ -75,7 +75,7 @@ func TestDeepSeekCheckpointParity(t *testing.T) {
 		return result, calls.Load() - prior, err
 	}
 	fresh, paid, err := run(docs)
-	if err != nil || paid != 4 || !reflect.DeepEqual(fresh, baseline) {
+	if err != nil || paid != 3 || !reflect.DeepEqual(fresh, baseline) {
 		t.Fatalf("首次审核应等同基线，调用 %d，错误 %v", paid, err)
 	}
 	usage = nil
@@ -84,6 +84,12 @@ func TestDeepSeekCheckpointParity(t *testing.T) {
 		t.Fatalf("整批命中应复用完整结论，调用 %d，错误 %v", paid, err)
 	}
 	logCheckpointCost(t, "相同材料重跑", usage)
+
+	docs[2].Lines[0].Text = "范围外专家意见已更新"
+	cached, paid, err = run(docs)
+	if err != nil || paid != 0 || !reflect.DeepEqual(cached, baseline) {
+		t.Fatalf("范围外附件变化不应使 AI 结果失效，调用 %d，错误 %v", paid, err)
+	}
 
 	docs[1].Lines[0].Text = "系统名称：合成系统乙，定级报告补正"
 	fullAfterEdit, err := model.AssessBatch(t.Context(), docs, unit, nil)
@@ -101,10 +107,10 @@ func TestDeepSeekCheckpointParity(t *testing.T) {
 	failSummary.Store(1)
 	usage = nil
 	failed, err := model.AssessWithCheckpoints(ctx, docs, unit, nil, cold)
-	if err == nil || len(failed.Materials) != 3 || len(failed.Checks) != 0 {
+	if err == nil || len(failed.Materials) != 2 || len(failed.Checks) != 0 {
 		t.Fatalf("汇总失败应保留逐件状态，批次 %+v，错误 %v", failed, err)
 	}
-	if len(usage) != 4 || usage[3].Stage != SummarizingReview || usage[3].Reported {
+	if len(usage) != 3 || usage[2].Stage != SummarizingReview || usage[2].Reported {
 		t.Fatalf("失败的汇总仍应记录发起过请求且用量未知：%+v", usage)
 	}
 	usage = nil
@@ -227,7 +233,7 @@ func writeCheckpointFixture(w http.ResponseWriter, r *http.Request, failSummary 
 func assertCheckpointQuality(t *testing.T, batch BatchResult) {
 	t.Helper()
 	if len(batch.Checks) != 11 || batch.Checks[0].Status != "pass" || batch.Checks[1].Status != "fail" ||
-		len(batch.Checks[1].Evidence) != 3 || batch.Checks[1].Evidence[1].AttachmentID != "test-attachment-1" ||
+		len(batch.Checks[1].Evidence) != 2 || batch.Checks[1].Evidence[1].AttachmentID != "test-attachment-1" ||
 		batch.Checks[1].Evidence[1].Location != "第 1 段" || batch.Checks[3].Status != "manual" {
 		t.Fatalf("跨材料冲突、定位或待核验状态异常：%+v", batch)
 	}

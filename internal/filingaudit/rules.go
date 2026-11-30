@@ -28,6 +28,29 @@ var catalog = []Rule{
 // 返回值 调用方可安全读取的目录副本。
 func Rules() []Rule { return slices.Clone(catalog) }
 
+var aiRuleMethods = map[string]string{
+	"system_and_unit":     "比较备案表和定级报告中的单位与系统名称，核对备案表的属地、隶属关系、行政区划及可核验的统一社会信用代码。",
+	"classification_date": "比较备案表和定级报告的定级时间，核对投入运行日期是否合理。",
+	"seals":               "在可读取的定级报告和备案表中核对适用的用章要求及可见章印。",
+	"responsible_person":  "核对定级报告主管人员的填写，以及备案表内相关人员和专家评审状态的填写。",
+	"protection_level":    "比较备案表和定级报告的安全、业务信息及系统服务保护等级，核对报告所列侵害客体及判断依据是否贴合本对象。",
+	"carried_data":        "将定级报告与备案表内的表六逐项比对，核对数据类别、用途、流转对象及对外提供，区分内部系统交互和单位间流转。",
+	"filing_certificate":  "核对备案表内适用的云计算和大数据场景、备案证明相关字段及已填写说明。单独提交的证明原件不在审核范围。",
+}
+
+// aiRules 用途 为定级报告和备案表生成沿用正式规则标识的审核要求。
+// 参数 无。
+// 返回值 与本轮 AI 材料范围一致的规则副本。
+func aiRules() []Rule {
+	rules := Rules()
+	for index, rule := range rules {
+		if method, scoped := aiRuleMethods[rule.ID]; scoped {
+			rules[index].Method = method
+		}
+	}
+	return rules
+}
+
 // HasRule 判断提交的规则标识是否属于审核表。
 // 参数 id 为规则标识。
 // 返回值 属于 11 项正式规则时为真。

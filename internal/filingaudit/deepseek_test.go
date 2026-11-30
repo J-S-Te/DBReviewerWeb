@@ -33,6 +33,9 @@ func TestDeepSeekAssessment(t *testing.T) {
 			case "seals":
 				row["status"], row["message"] = "fail", "报告写明未盖章"
 				row["evidence"] = []map[string]string{{"sourceId": "S1", "quote": "盖章状态：未盖章"}}
+			case "responsible_person":
+				row["status"], row["message"] = "pass", "报告已填写主管人员"
+				row["evidence"] = []map[string]string{{"sourceId": "S2", "quote": "主管人员：合成主管"}}
 			case "object_number":
 				row["status"], row["message"] = "pass", "编号一致"
 				row["evidence"] = []map[string]string{{"sourceId": "S1", "quote": "不存在的原文"}}
@@ -50,7 +53,7 @@ func TestDeepSeekAssessment(t *testing.T) {
 	model := newDeepSeek(DeepSeekConfig{Model: "deepseek-flash", ReasoningEffort: "max", MaxTokens: 16384, TimeoutSeconds: 15}, "fixture-key")
 	model.endpoint = server.URL + "/chat/completions"
 	result, err := model.Assess(t.Context(), []Document{
-		auditFixture("classification_report", "定级报告.docx", "盖章状态：未盖章"),
+		auditFixture("classification_report", "定级报告.docx", "盖章状态：未盖章", "主管人员：合成主管"),
 	}, Unit{})
 	if err != nil || len(result) != 11 {
 		t.Fatalf("逐项结论未返回: %v", err)
@@ -58,6 +61,9 @@ func TestDeepSeekAssessment(t *testing.T) {
 	if result[0].Status != "manual" || result[3].Status != "fail" ||
 		len(result[3].Evidence) != 1 || result[3].Evidence[0].FileName != "定级报告.docx" {
 		t.Fatalf("未正确区分虚构证据和原文引用: %+v %+v", result[0], result[3])
+	}
+	if result[4].Status != "pass" || len(result[4].Evidence) != 1 {
+		t.Fatalf("主管人员填写可由报告文字核对：%+v", result[4])
 	}
 }
 
