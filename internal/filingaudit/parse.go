@@ -22,8 +22,10 @@ func Parse(ctx context.Context, name string, source io.ReaderAt, size int64, pdf
 		text, err := wordtext.DOC(source, size)
 		return wordLines(text), err
 	case ".docx":
-		text, err := wordtext.DOCX(source, size)
-		return wordLines(text), err
+		text, tables, err := wordtext.DOCXWithTables(source, size)
+		lines := wordLines(text)
+		attachMatrixCells(lines, tables)
+		return lines, err
 	case ".pdf":
 		if pdf == nil || size < 1 || size > 20<<20 {
 			return nil, wordtext.ErrInvalid
@@ -43,7 +45,7 @@ func Parse(ctx context.Context, name string, source io.ReaderAt, size int64, pdf
 func wordLines(text []string) []Line {
 	lines := make([]Line, 0, len(text))
 	for i, paragraph := range text {
-		lines = append(lines, Line{"第 " + strconv.Itoa(i+1) + " 段", paragraph})
+		lines = append(lines, Line{Location: "第 " + strconv.Itoa(i+1) + " 段", Text: paragraph})
 	}
 	return lines
 }
@@ -57,7 +59,7 @@ func pdfLines(pages []string) []Line {
 		location := "第 " + strconv.Itoa(i+1) + " 页"
 		for raw := range strings.SplitSeq(page, "\n") {
 			if line := strings.TrimSpace(raw); line != "" {
-				lines = append(lines, Line{location, line})
+				lines = append(lines, Line{Location: location, Text: line})
 			}
 		}
 	}

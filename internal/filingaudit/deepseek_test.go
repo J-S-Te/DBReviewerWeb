@@ -2,9 +2,11 @@ package filingaudit
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -64,6 +66,50 @@ func TestDeepSeekAssessment(t *testing.T) {
 	}
 	if result[4].Status != "pass" || len(result[4].Evidence) != 1 {
 		t.Fatalf("主管人员填写可由报告文字核对：%+v", result[4])
+	}
+}
+
+// TestDeepSeekRedactsIdentityBeforeSending 用途 验证报告身份证号码在外发前被替换。
+// 参数 t 为合成报告及本地模型替身的测试上下文。
+// 返回值 无。
+func TestDeepSeekRedactsIdentityBeforeSending(t *testing.T) {
+	const formattedID = "１１０１０１－１９９００１０１－００１Ｘ"
+	const filenameID = "11010119900101002X"
+	const legacyID = "110101900101003"
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		call := calls.Add(1)
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		for _, sensitive := range []string{formattedID, filenameID, legacyID, "1101011990", "0101004X", "image_url"} {
+			if strings.Contains(string(body), sensitive) {
+				t.Errorf("第 %d 轮请求包含未经脱敏的合成值或图像", call)
+			}
+		}
+		if call == 1 && (!strings.Contains(string(body), "【身份证号已脱敏】") ||
+			!strings.Contains(string(body), "主管人员：合成主管")) {
+			t.Error("脱敏应保留主管人员文字及可识别的脱敏标记")
+		}
+		writeBatchCompletion(w, "S1", "主管人员：合成主管")
+	}))
+	defer server.Close()
+	config := defaultDeepSeekConfig()
+	config.IncludeImages = true
+	model := newDeepSeek(config, "fixture-key")
+	model.endpoint = server.URL
+	doc := Document{Kind: report, FileName: "定级报告-" + filenameID + ".docx", Lines: []Line{
+		{Location: "第 1 页", Text: "主管人员：合成主管 身份证号码：" + formattedID},
+		{Location: "第 1 页", Text: "身份证号：" + legacyID},
+		{Location: "第 2 页", Text: "身份证号码：1101011990"},
+		{Location: "第 2 页", Text: "0101004X"},
+	}, Images: []Image{{Location: "第 2 页", MIME: "image/png", Data: []byte(filenameID)}}}
+	if result, err := model.Assess(t.Context(), []Document{doc}, Unit{}); err != nil ||
+		calls.Load() != 2 || len(result) != 11 {
+		t.Fatalf("报告脱敏后应完成逐件审核和终审，调用 %d，错误 %v", calls.Load(), err)
 	}
 }
 

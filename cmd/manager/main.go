@@ -306,7 +306,7 @@ func serve(ctx context.Context, cfg settings) error {
 	if err != nil {
 		return errors.New("请先构建前端产物，确认 GRADE_BUSINESS_WEB_DIR")
 	}
-	checks := precheck.New(pool, materialSource(records), materialContent(records, cfg.filingAI.UsesImages()))
+	checks := precheck.New(pool, materialSource(records), materialContent(records))
 	checks.WithUnitSource(records.FilingAuditUnit)
 	if cfg.filingAI != nil {
 		checks.WithAssessor(cfg.filingAI)
@@ -405,43 +405,17 @@ func materialSource(records *cases.Service) precheck.Source {
 	}
 }
 
-// materialContent 组装备案例后台预审使用的文字及可选原件图像提取。
-// 参数 records、includeImages 为材料服务及是否提供图像。
-// 返回值 只读取预审快照原件的内容来源。
-func materialContent(records *cases.Service, includeImages bool) precheck.ContentSource {
+// materialContent 组装备案例后台预审使用的原件文字提取。
+// 参数 records 为负责按快照读取备案附件的材料服务。
+// 返回值 读取原件文字供本地规则和模型送审前脱敏的内容来源。
+func materialContent(records *cases.Service) precheck.ContentSource {
 	return func(ctx context.Context, id string, materials []precheck.Material) ([]filingaudit.Document, filingaudit.Unit, error) {
-		imageCount, imageBytes := 0, 0
 		return records.FilingAuditContent(ctx, id, materials, func(ctx context.Context,
 			name string, source io.ReaderAt, size int64,
 		) ([]filingaudit.Line, []filingaudit.Image, error) {
 			lines, err := filingaudit.Parse(ctx, name, source, size, reportextract.FilingPDFText)
-			if err != nil || !includeImages || imageCount >= 10 || imageBytes >= 8<<20 {
-				return lines, nil, err
-			}
-			var selected []filingaudit.Image
-			for _, image := range filingVisuals(ctx, name, source, size) {
-				if imageCount < 10 && imageBytes+len(image.Data) <= 8<<20 {
-					selected = append(selected, image)
-					imageCount++
-					imageBytes += len(image.Data)
-				}
-			}
-			return lines, selected, err
+			return lines, nil, err
 		})
-	}
-}
-
-// filingVisuals 从支持的原件提取可定位的预审图像。
-// 参数 ctx、name、source、size 为期限、文件名、实际附件和已知大小。
-// 返回值 Word 内嵌图像或 PDF 页面。
-func filingVisuals(ctx context.Context, name string, source io.ReaderAt, size int64) []filingaudit.Image {
-	switch {
-	case strings.HasSuffix(strings.ToLower(name), ".docx"):
-		return filingaudit.WordImages(source, size)
-	case strings.HasSuffix(strings.ToLower(name), ".pdf"):
-		return reportextract.FilingPDFImages(ctx, io.NewSectionReader(source, 0, size))
-	default:
-		return nil
 	}
 }
 

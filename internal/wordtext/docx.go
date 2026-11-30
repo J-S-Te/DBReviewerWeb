@@ -31,19 +31,35 @@ func isWordName(name xml.Name) bool {
 // 参数 source 为归档内容，size 为归档的文件大小。
 // 返回值 正文段落，或无法读取正文的错误。
 func DOCX(source io.ReaderAt, size int64) ([]string, error) {
+	part, err := docxPart(source, size)
+	if err != nil {
+		return nil, err
+	}
+	return readParagraphs(part, nil)
+}
+
+// DOCXWithTables 用途 同时读取正文段落及顶层表格单元格的文字和直接底纹。
+// 参数 source、size 为 Word 归档及实际字节数。
+// 返回值 保留原顺序的段落和表格，或原件无法解析的错误。
+func DOCXWithTables(source io.ReaderAt, size int64) ([]string, []Table, error) {
+	part, err := docxPart(source, size)
+	if err != nil {
+		return nil, nil, err
+	}
+	var tables tableReader
+	paragraphs, err := readParagraphs(part, &tables)
+	return paragraphs, tables.tables, err
+}
+
+// docxPart 用途 校验归档目录并读取限定大小的正文 XML。
+// 参数 source、size 为 Word 归档及真实字节数。
+// 返回值 正文 XML 或归档结构错误。
+func docxPart(source io.ReaderAt, size int64) ([]byte, error) {
 	archive, err := zip.NewReader(source, size)
 	if err != nil || len(archive.File) > 2000 {
 		return nil, ErrInvalid
 	}
-	part, err := readMain(archive.File)
-	if err != nil {
-		return nil, err
-	}
-	paragraphs, err := readParagraphs(part)
-	if err != nil {
-		return nil, err
-	}
-	return paragraphs, nil
+	return readMain(archive.File)
 }
 
 // readMain 限量读取 DOCX 的唯一正文 XML，不解析外部关系。
@@ -85,9 +101,9 @@ type paragraphReader struct {
 }
 
 // readParagraphs 按正文顺序读取 Word 段落，包括表格单元格内的段落。
-// 参数 source 为经限长的 DOCX 正文。
+// 参数 source 为经限长的 DOCX 正文，tables 用于可选的表格读取。
 // 返回值 含空段落的有序段落文本，或无法解析的错误。
-func readParagraphs(source []byte) ([]string, error) {
+func readParagraphs(source []byte, tables *tableReader) ([]string, error) {
 	decoder := xml.NewDecoder(bytes.NewReader(source))
 	var state paragraphReader
 	for {
@@ -103,9 +119,15 @@ func readParagraphs(source []byte) ([]string, error) {
 			if !state.start(node.Name) {
 				return nil, ErrInvalid
 			}
+			if tables != nil {
+				tables.start(node, &state)
+			}
 		case xml.EndElement:
 			if !state.end() {
 				return nil, ErrInvalid
+			}
+			if tables != nil {
+				tables.end(node.Name, &state)
 			}
 		case xml.CharData:
 			if state.text > 0 {
