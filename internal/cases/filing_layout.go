@@ -1,0 +1,103 @@
+package cases
+
+import (
+	"archive/zip"
+	"bytes"
+	"io"
+	"net/http"
+	"path"
+	"strconv"
+	"strings"
+
+	"grade-business/internal/httpx"
+	"grade-business/internal/wordtext"
+)
+
+type filingLayoutDocument struct {
+	io.ReaderAt
+	size int64
+	name string
+}
+
+// writeFilingLayout 用途 按受控附件范围把未改写的 DOCX 提供给浏览器 Word 预览器。
+// 参数 w 为响应，source 和 item 为已授权附件，packaged 和 member 指定归档成员。
+// 返回值 无，响应 DOCX 字节或可展示的业务错误。
+func writeFilingLayout(w http.ResponseWriter, source io.ReaderAt, item Attachment, packaged bool, member string) {
+	input, err := filingLayoutInput(source, item, packaged, member)
+	if err != nil {
+		respondError(w, err)
+		return
+	}
+	if err := validateFilingLayout(input); err != nil {
+		httpx.Error(w, 422, "filing_layout_unreadable", "无法读取 DOCX 版式，请查看文字定位或下载原件。")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+	w.Header().Set("Content-Length", strconv.FormatInt(input.size, 10))
+	w.Header().Set("Content-Disposition", "attachment")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	_, _ = io.Copy(w, io.NewSectionReader(input, 0, input.size))
+}
+
+// filingLayoutInput 用途 按完整归档路径选择受控的单份 Word 文件。
+// 参数 source 与 item 是附件内容和元数据，packaged 与 member 指定是否从归档选择。
+// 返回值 格式和大小受限的 Word 输入或业务错误。
+func filingLayoutInput(source io.ReaderAt, item Attachment, packaged bool, member string) (filingLayoutDocument, error) {
+	if !packaged {
+		return filingLayoutDocument{source, item.Size, item.FileName}, nil
+	}
+	if member == "" {
+		return filingLayoutDocument{}, ErrInvalid
+	}
+	archive, err := zip.NewReader(source, item.Size)
+	if err != nil {
+		return filingLayoutDocument{}, ErrFileType
+	}
+	members, err := filingPackageMembers(archive, maxPackageSize)
+	if err != nil {
+		return filingLayoutDocument{}, err
+	}
+	for _, entry := range members {
+		if entry.Name != member || filingPackageMetadata(entry.Name) {
+			continue
+		}
+		if !strings.EqualFold(path.Ext(entry.Name), ".docx") {
+			return filingLayoutDocument{}, ErrFileType
+		}
+		if entry.UncompressedSize64 > maxDocumentSize {
+			return filingLayoutDocument{}, ErrFileSize
+		}
+		var content bytes.Buffer
+		if err := readFilingPackageMember(entry, &content); err != nil {
+			return filingLayoutDocument{}, err
+		}
+		return filingLayoutDocument{bytes.NewReader(content.Bytes()), int64(content.Len()), entry.Name}, nil
+	}
+	return filingLayoutDocument{}, ErrNotFound
+}
+
+// validateFilingLayout 用途 限制浏览器预览的原件体积并校验 DOCX 结构。
+// 参数 input 为待送往浏览器的原件。
+// 返回值 可以预览时为空，否则返回类型、大小或内容错误。
+func validateFilingLayout(input filingLayoutDocument) error {
+	if !strings.EqualFold(path.Ext(input.name), ".docx") {
+		return ErrFileType
+	}
+	if input.size <= 0 || input.size > maxDocumentSize {
+		return ErrFileSize
+	}
+	archive, err := zip.NewReader(input, input.size)
+	if err != nil || len(archive.File) > 2000 {
+		return ErrFileType
+	}
+	var remaining uint64 = 64 << 20
+	for _, entry := range archive.File {
+		if entry.UncompressedSize64 > remaining {
+			return ErrFileSize
+		}
+		remaining -= entry.UncompressedSize64
+	}
+	_, err = wordtext.DOCX(input, input.size)
+	return err
+}

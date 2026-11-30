@@ -53,11 +53,38 @@ func TestFilingMaterialReviewScope(t *testing.T) {
 	city := accessLogin(t, hit, "audit-330800", "330800")
 	assertFilingMaterialReview(t, hit, county, city, own, other)
 	assertFilingContentPrecheck(t, hit, county, own, other)
+	assertFilingWordLayout(t, db, hit, county, city, own)
 	if _, err := db.Exec(t.Context(), "UPDATE business_cases SET material_revision=material_revision+1 WHERE id=$1", own); err != nil {
 		t.Fatal(err)
 	}
 	if result := hit(county, "GET", "/api/v1/filings/"+own+"/prechecks/review", nil, 200); strings.Contains(result.Body.String(), "请补充盖章后的材料") {
 		t.Fatal("新版材料沿用了旧版人工意见")
+	}
+}
+
+// assertFilingWordLayout 用途 核对版式接口沿用原件访问范围并返回相同的 DOCX。
+// 参数 t、db、hit 为隔离验证上下文，county、city 为已登录监管员，filingID 为合成备案。
+// 返回值 无。
+func assertFilingWordLayout(t *testing.T, db *pgxpool.Pool, hit requestAccess,
+	county, city *http.Cookie, filingID string,
+) {
+	t.Helper()
+	var attachmentID string
+	err := db.QueryRow(t.Context(), `SELECT id FROM case_attachments
+		WHERE case_id=$1 AND kind='classification_report'`, filingID).Scan(&attachmentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := "/api/v1/filings/" + filingID + "/attachments/" + attachmentID
+	path := base + "/text?layout=word"
+	hit(nil, http.MethodGet, path, nil, http.StatusUnauthorized)
+	original := hit(county, http.MethodGet, base, nil, http.StatusOK)
+	for _, reviewer := range []*http.Cookie{county, city} {
+		preview := hit(reviewer, http.MethodGet, path, nil, http.StatusOK)
+		if !bytes.Equal(preview.Body.Bytes(), original.Body.Bytes()) ||
+			preview.Header().Get("Cache-Control") != "no-store" {
+			t.Fatal("版式预览应返回未经修改的备案附件")
+		}
 	}
 }
 
