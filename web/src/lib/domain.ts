@@ -90,6 +90,9 @@ export interface Precheck {
     failureReason?: string
     failedChecks?: number
     manualChecks?: number
+    activeGroup?: string
+    completedRules?: number
+    totalRules?: number
   }[]
   recommendation?: {
     action: 'correct' | 'manual_review' | 'pass'

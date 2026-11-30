@@ -120,7 +120,58 @@ export function wordLayoutParagraphIndex(document: FilingTextDocument, number: n
 
   const layout = rendered.map((text, index) => ({ index, text: normalize(text) })).filter(entry => entry.text)
   const matches = layout.filter(entry => entry.text === target.text)
+  if (!matches.length) return
   if (matches.length === 1 && source.filter(entry => entry.text === target.text).length === 1) return matches[0]?.index
-  if (!document.truncated && matches.length > 1 && layout.length === source.length &&
+  if (!document.truncated && layout.length === source.length &&
     source.every((entry, index) => entry.text === layout[index]?.text)) return layout[position]?.index
+
+  return repeatedWordLayoutParagraphIndex(source, layout, position, Boolean(document.truncated))
+}
+
+type WordLayoutText = { text: string }
+
+/**
+ * 用途 用原文和版式共有的唯一段落限定重复表格文字的查找范围。
+ * 参数 source 和 layout 为两边的有序文字，position 为出处位置，truncated 标识文字预览已截断。
+ * 返回值 相邻原文支持的版式段落索引，顺序或重复次数有冲突时为空。
+ */
+function repeatedWordLayoutParagraphIndex(source: readonly WordLayoutText[],
+  layout: readonly (WordLayoutText & { index: number })[], position: number, truncated: boolean,
+) {
+  const sourceOffsets = wordLayoutTextOffsets(source)
+  const layoutOffsets = wordLayoutTextOffsets(layout)
+  let start = { source: 0, layout: 0 }
+  let end = { source: source.length, layout: layout.length }
+  let previousLayoutOffset = -1
+  for (const [text, sourceOffset] of sourceOffsets) {
+    const layoutOffset = layoutOffsets.get(text) ?? -1
+    if (sourceOffset < 0 || layoutOffset < 0) continue
+    if (layoutOffset <= previousLayoutOffset) return
+    previousLayoutOffset = layoutOffset
+    if (sourceOffset < position) start = { source: sourceOffset + 1, layout: layoutOffset + 1 }
+    if (sourceOffset > position && end.source === source.length) {
+      end = { source: sourceOffset, layout: layoutOffset }
+    }
+  }
+  const reachesEnd = end.source === source.length
+  if (reachesEnd && (truncated || start.source === 0)) return
+
+  // 仅允许一侧独有的文字差异，例如被分页拆开的段落。
+  const sharedSource = source.slice(start.source, end.source).filter(entry => layoutOffsets.has(entry.text))
+  const sharedLayout = layout.slice(start.layout, end.layout).filter(entry => sourceOffsets.has(entry.text))
+  if (sharedSource.length === sharedLayout.length &&
+    sharedSource.every((entry, index) => entry.text === sharedLayout[index]?.text)) {
+    return sharedLayout[sharedSource.findIndex(entry => entry === source[position])]?.index
+  }
+}
+
+/**
+ * 用途 记录可作顺序锚点的唯一文字，同时保留重复文字的存在标记。
+ * 参数 entries 为原文或版式的有序非空文字。
+ * 返回值 文字到段落偏移的映射，重复文字的偏移标为 -1。
+ */
+function wordLayoutTextOffsets(entries: readonly WordLayoutText[]) {
+  const offsets = new Map<string, number>()
+  entries.forEach(({ text }, index) => offsets.set(text, offsets.has(text) ? -1 : index))
+  return offsets
 }

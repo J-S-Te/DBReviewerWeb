@@ -192,6 +192,8 @@ onBeforeUnmount(() => {
               <span>{{ review.fileName }} · {{ review.failureReason || reviewStates[review.status] }}</span>
               <span v-if="review.failedChecks"> · {{ review.failedChecks }} 项异常</span>
               <span v-if="review.manualChecks"> · {{ review.manualChecks }} 项待核实</span>
+              <span v-if="review.activeGroup"> · 当前 {{ review.activeGroup }}</span>
+              <span v-if="review.totalRules"> · 已核对 {{ review.completedRules ?? 0 }} / {{ review.totalRules }} 项规则</span>
             </li>
           </ul>
         </details>
