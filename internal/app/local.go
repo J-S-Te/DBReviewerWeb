@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"strings"
 
 	"grade-business/internal/httpx"
@@ -26,7 +27,10 @@ func LocalBoundary(address string, lan netip.Prefix, next http.Handler) http.Han
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
+		w.Header().Set("Content-Security-Policy",
+			"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "+
+				"img-src 'self' data:; object-src 'none'; base-uri 'none'; "+
+				"frame-ancestors 'none'; form-action 'self'")
 		if !allowed[r.Host] {
 			httpx.Error(w, 400, "invalid_host", "请使用服务配置的地址访问业务页面")
 			return
@@ -38,7 +42,7 @@ func LocalBoundary(address string, lan netip.Prefix, next http.Handler) http.Han
 				return
 			}
 		}
-		if origin := r.Header.Get("Origin"); origin != "" && origin != "http://"+r.Host {
+		if origin := r.Header.Get("Origin"); origin != "" && !sameOrigin(origin, r.Host) {
 			httpx.Error(w, 403, "invalid_origin", "请求来源与业务页面不一致")
 			return
 		}
@@ -49,6 +53,17 @@ func LocalBoundary(address string, lan netip.Prefix, next http.Handler) http.Han
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// sameOrigin 判断浏览器来源是否指向本业务主机，同时兼容 HTTP 内网与 HTTPS 部署。
+// 参数 origin 为请求的 Origin 头，host 为当前请求的 Host 头。
+// 返回值 来源主机端口与本机一致且方案为 http 或 https 时为真。
+func sameOrigin(origin, host string) bool {
+	parsed, err := url.Parse(origin)
+	if err != nil || parsed.Host == "" || parsed.Host != host {
+		return false
+	}
+	return parsed.Scheme == "http" || parsed.Scheme == "https"
 }
 
 // Frontend 提供应用页面与缓存友好的构建资源。
@@ -71,10 +86,14 @@ func Frontend(assets fs.FS) (http.Handler, error) {
 				return
 			}
 			if strings.HasPrefix(r.URL.Path, "/assets/") {
-				if info, err := fs.Stat(assets, strings.TrimPrefix(r.URL.Path, "/")); err == nil && !info.IsDir() {
-					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-					files.ServeHTTP(w, r)
-					return
+				name := strings.TrimPrefix(r.URL.Path, "/")
+				// 预压缩文件只通过原资源地址协商，缓存和文件类型仍沿用原资源。
+				if !strings.HasSuffix(name, ".gz") {
+					if info, err := fs.Stat(assets, name); err == nil && !info.IsDir() {
+						w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+						serveFrontendAsset(w, r, assets, files, name)
+						return
+					}
 				}
 			}
 		}

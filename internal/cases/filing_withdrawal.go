@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"grade-business/internal/access"
 	"grade-business/internal/reviewinbox"
 )
 
@@ -65,9 +66,10 @@ func lockWithdrawalTarget(ctx context.Context, tx pgx.Tx, scope withdrawalScope)
 	if scope.resource == withdrawalApplications {
 		var id string
 		err := tx.QueryRow(ctx, `SELECT f.id::text FROM filing_applications a
-			JOIN business_cases f ON f.id=a.filing_id
+			JOIN business_cases f ON f.id=a.filing_id AND f.kind='filing'
 			WHERE a.id=$1 AND ($2='' OR a.before_values->>'organizationName'=$2)
-			FOR UPDATE OF f`, scope.id, scope.organization).Scan(&id)
+			AND `+filingUnitDistrictScope("f.directory_unit_id", "$3", true)+` FOR UPDATE OF f`,
+			scope.id, scope.organization, access.Districts(ctx)).Scan(&id)
 		if errors.Is(err, pgx.ErrNoRows) {
 			err = ErrNotFound
 		}
@@ -88,7 +90,10 @@ func readWithdrawalTarget(ctx context.Context, tx pgx.Tx, scope withdrawalScope,
 	query := `SELECT c.status,c.version,c.organization_name,c.assessment_org,c.number,c.system_name,
 		c.operator_origin AND c.cancelled_at IS NULL FROM business_cases c
 		WHERE c.id=$1 AND c.kind='filing' AND c.discarded_at IS NULL
-		  AND ($2='' OR c.organization_name=$2) AND ($3='' OR c.assessment_org=$3)`
+		  AND ($2='' OR (c.organization_name=$2 AND` + operatorFilingBinding("$4") + `))
+		  AND ($3='' OR c.assessment_org=$3)
+		  AND ` + filingUnitDistrictScope("c.directory_unit_id", "$5", lock)
+	args := []any{scope.id, scope.organization, scope.institution}
 	if scope.resource == withdrawalApplications {
 		query = `SELECT a.status,a.version,a.before_values->>'organizationName',
 			a.before_values->>'assessmentOrg',a.filing_number,a.before_values->>'systemName',
@@ -96,15 +101,19 @@ func readWithdrawalTarget(ctx context.Context, tx pgx.Tx, scope withdrawalScope,
 			AND f.cancelled_at IS NULL AND a.before_values->>'organizationName'=f.organization_name
 			FROM filing_applications a JOIN business_cases f ON f.id=a.filing_id
 			WHERE a.id=$1 AND ($2='' OR a.before_values->>'organizationName'=$2)
-			  AND ($3='' OR a.before_values->>'assessmentOrg'=$3)`
+			  AND ($3='' OR a.before_values->>'assessmentOrg'=$3)
+			  AND ` + filingUnitDistrictScope("f.directory_unit_id", "$4", lock)
+	} else {
+		args = append(args, operatorUnitID(ctx))
 	}
+	args = append(args, access.Districts(ctx))
 	if lock && scope.resource == withdrawalFilings {
 		query += " FOR UPDATE OF c"
 	}
 	if lock && scope.resource == withdrawalApplications {
 		query += " FOR UPDATE OF a"
 	}
-	err := tx.QueryRow(ctx, query, scope.id, scope.organization, scope.institution).Scan(
+	err := tx.QueryRow(ctx, query, args...).Scan(
 		&target.status, &target.version, &target.organization, &target.institution,
 		&target.number, &target.system, &target.eligible)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -155,7 +164,7 @@ func guardWithdrawalReview(ctx context.Context, tx pgx.Tx, resource, id string) 
 	return err
 }
 
-// notifyWithdrawal 在同一事务中投递给原测评机构和运营者。
+// notifyWithdrawal 在同一事务中通知运营者及已指定的测评机构。
 // 参数 ctx、tx 为持锁事务，scope、target 提供原归属，record 是已保存的撤回阶段。
 // 返回值 送达登记错误，重复通知利用原有数据库约束。
 func notifyWithdrawal(ctx context.Context, tx pgx.Tx, scope withdrawalScope,
@@ -168,8 +177,10 @@ func notifyWithdrawal(ctx context.Context, tx pgx.Tx, scope withdrawalScope,
 	notice := reviewinbox.Notice{Resource: scope.resource, ResourceID: scope.id,
 		Version: record.CaseVersion, State: state, Reference: target.number, Subject: target.system,
 		Comment: message, Audience: "institution", Recipient: target.institution}
-	if err := reviewinbox.Deliver(ctx, tx, notice); err != nil {
-		return err
+	if notice.Recipient != "" {
+		if err := reviewinbox.Deliver(ctx, tx, notice); err != nil {
+			return err
+		}
 	}
 	notice.Audience, notice.Recipient = "operator", target.organization
 	return reviewinbox.Deliver(ctx, tx, notice)

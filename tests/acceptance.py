@@ -247,7 +247,19 @@ def verify_extraction(filing_id, other_report_id):
     suffix = "/attachments/" + file["id"] + "/extraction"
     request("POST", API + "/reports/" + other_report_id + suffix, status=404)
     assert request("GET", path + suffix, status=404)["code"] == "extraction_not_found"
-    extracted = request("POST", path + suffix, status=201)
+    assert request("GET", path + suffix + "/job", status=404)["code"] == "extraction_job_not_found"
+    assert request("POST", path + suffix, status=202)["status"] == "queued"
+    request("GET", API + "/reports/" + other_report_id + suffix + "/job", status=404)
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        job = request("GET", path + suffix + "/job")
+        if job["status"] == "succeeded":
+            break
+        assert job["status"] in {"queued", "running"}, job
+        time.sleep(0.1)
+    else:
+        raise AssertionError("报告后台提取未在验收期限内完成")
+    extracted = request("GET", path + suffix)
     assert set(extracted) == {"fields", "version"} and extracted["version"] == 1, extracted
     assert request("POST", path + suffix) == extracted
     fields = {item["key"]: item for item in extracted["fields"]}
@@ -266,7 +278,7 @@ def verify_extraction(filing_id, other_report_id):
     verify_compliance(path, file, confirmed)
     transition(path, "approve", "pending_final")
     transition(path, "approve", "approved")
-    print("PASS: DOCX 提取、原文定位、不同报告附件归属和人工校对版本")
+    print("PASS: DOCX 后台提取、原文定位、不同报告附件归属和人工校对版本")
     return report["id"]
 
 

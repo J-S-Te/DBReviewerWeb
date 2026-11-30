@@ -1,5 +1,5 @@
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
-import { canVisit, deniedRoute, refreshSession, session } from './lib/session'
+import { canVisit, deniedRoute, refreshSession, reviewLoginDestination, session } from './lib/session'
 import { caseLabels, type CaseKind } from './lib/domain'
 
 /**
@@ -43,21 +43,31 @@ const institutionCaseForm = () => import('./views/CaseForm.vue')
  */
 const scopedWorkbench = () => import('./views/ScopedWorkbench.vue')
 
+/**
+ * 用途 按需载入登录与首登改密共用表单。
+ * 参数 无。
+ * 返回值 登录页模块的加载任务。
+ */
+const loadSignIn = () => import('./views/SignIn.vue')
+
 export const router = createRouter({
   history: createWebHistory(),
   routes: [
-    { path: '/login', component: () => import('./views/SignIn.vue'), meta: { authLayout: true } },
+    { path: '/login', component: loadSignIn, meta: { authLayout: true } },
     { path: '/operator-register', component: () => import('./views/OperatorRegister.vue'),
       meta: { authLayout: true, title: '运营单位注册' } },
     { path: '/operator-registrations', component: () => import('./views/OperatorRegistrationReview.vue'),
       meta: { section: 'operator-registrations', title: '注册审核' } },
-    { path: '/account/password', component: () => import('./views/SignIn.vue'), meta: { authLayout: true } },
+    { path: '/account/password', component: loadSignIn, meta: { authLayout: true } },
     { path: '/institution-accounts', component: () => import('./views/InstitutionAccounts.vue'),
       meta: { section: 'institution-accounts', title: '机构用户' } },
     { path: '/', component: () => import('./views/Workbench.vue'), meta: { section: 'home', title: '工作台' } },
     ...caseRoutes('filings'),
     { path: '/filings/:id/material-review', component: () => import('./views/FilingReview.vue'),
       props: true, meta: { section: 'filings', title: '材料审阅', standalone: true } },
+    // 智能审阅已并入平台审核工作台 /review/#issues；保留旧地址只为把已有链接转过去。
+    { path: '/reports/:id/ai-review', component: () => import('./views/ReportAiReviewRedirect.vue'),
+      props: true, meta: { section: 'reports', title: '问题与证据', standalone: true } },
     { path: '/filing-material-policy', component: () => import('./views/FilingMaterialPolicy.vue'),
       meta: { section: 'filing-material-policy', title: '备案材料规则' } },
     { path: '/filings/history-import', component: () => import('./views/FilingHistoryImport.vue'),
@@ -190,6 +200,11 @@ export const router = createRouter({
 
 router.beforeEach(async to => {
   const publicPage = to.path === '/login' || to.path === '/operator-register'
+  if (to.path === '/login') {
+    void loadSignIn().catch(() => {
+      // 这里只进行预加载，实际路由加载失败由 Vue Router 报告。
+    })
+  }
   let actor
   try {
     actor = await refreshSession()
@@ -200,7 +215,13 @@ router.beforeEach(async to => {
   if (!actor) {
     return publicPage ? true : { path: '/login', query: { redirect: to.fullPath } }
   }
-  if (actor.mustChangePassword) return to.path === '/account/password' ? true : '/account/password'
+  if (actor.mustChangePassword) {
+    if (to.path === '/account/password') return true
+    const redirect = to.path === '/login' && canVisit(actor, '/review')
+      ? reviewLoginDestination(to.query.redirect, to.hash)
+      : undefined
+    return { path: '/account/password', query: { redirect } }
+  }
   if (to.path === '/account/password') return true
   if (!canVisit(actor, to.path)) {
     if (!publicPage) deniedRoute.value = to.path

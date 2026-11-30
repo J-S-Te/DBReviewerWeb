@@ -3,13 +3,16 @@ package directory
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"grade-business/internal/geoarea"
 )
 
-// create 完成主档登记、机构关联和首条历史的同一事务。
+var regulatorAreas = geoarea.RegulatorAreas()
+
+// create 在同一事务中完成主档登记、机构关联和首条历史。
 // 参数 ctx 为写入上下文，kind、scope 指定目录和机构范围，input 为登记字段。
 // 返回值 新目录条目或校验、并发和数据库错误。
 func (s service) create(ctx context.Context, kind, scope string, input change) (entry, error) {
@@ -63,6 +66,14 @@ func prepareCreate(ctx context.Context, tx pgx.Tx, kind, scope string, item entr
 	if !validEntry(kind, item) {
 		return entry{}, errInvalid
 	}
+	if kind == unit {
+		if scope != "" {
+			// 机构登记用于开始报送，系统管理员或注册审批核实后才建立监管辖区。
+			item.District = ""
+		} else {
+			item.District = canonicalUnitDistrict(item.District)
+		}
+	}
 	if kind == person {
 		return item, nil
 	}
@@ -89,7 +100,7 @@ func stableScopeName(ctx context.Context, tx pgx.Tx, kind, name string) (string,
 	return result, err
 }
 
-// insertEntry 将校验后的名录候选写入对应的主表。
+// insertEntry 写入校验后的名录档案，测评师工号使用数据库空值默认值。
 // 参数 ctx、tx 为登记事务，kind、item 为类型和目录字段。
 // 返回值 新记录标识或数据库错误。
 func insertEntry(ctx context.Context, tx pgx.Tx, kind string, item entry) (string, error) {
@@ -97,9 +108,9 @@ func insertEntry(ctx context.Context, tx pgx.Tx, kind string, item entry) (strin
 	var row pgx.Row
 	if kind == person {
 		row = tx.QueryRow(ctx, `INSERT INTO directory_people(
-			institution_id,name,code,certificate_no,qualification,valid_until,status)
-			VALUES ($1,$2,$3,$4,$5,NULLIF($6,'')::date,$7) RETURNING id::text`,
-			item.InstitutionID, item.Name, item.Code, item.CertificateNo, item.Qualification,
+			institution_id,name,certificate_no,qualification,valid_until,status)
+			VALUES ($1,$2,$3,$4,NULLIF($5,'')::date,$6) RETURNING id::text`,
+			item.InstitutionID, item.Name, item.CertificateNo, item.Qualification,
 			item.ValidUntil, item.Status)
 	} else {
 		row = tx.QueryRow(ctx, `INSERT INTO directory_parties(
@@ -116,17 +127,27 @@ func insertEntry(ctx context.Context, tx pgx.Tx, kind string, item entry) (strin
 // 参数 ctx 为修改上下文，kind、scope、id 为条目范围，input 为预期版本和修改字段。
 // 返回值 更新条目，或权限、冲突和数据库错误。
 func (s service) patch(ctx context.Context, kind, scope, id string, input change) (entry, error) {
-	if input.ExpectedVersion < 1 || input == (change{ExpectedVersion: input.ExpectedVersion}) ||
-		!validateChangeKind(kind, scope, input) {
+	version := input.ExpectedVersion
+	input.ExpectedVersion = 0
+	if version < 1 || input == (change{}) || !validateChangeKind(kind, scope, input) {
 		return entry{}, errInvalid
 	}
 	var result entry
 	err := s.write(ctx, func(tx pgx.Tx) error {
-		before, err := editableEntry(ctx, tx, kind, scope, id, input.ExpectedVersion)
+		before, err := editableEntry(ctx, tx, kind, scope, id, version)
 		if err != nil {
 			return err
 		}
 		candidate := mergeChange(before, input)
+		switch {
+		case kind == unit && scope != "":
+			candidate, err = prepareInstitutionUnitChange(before, candidate)
+			if err != nil {
+				return err
+			}
+		case kind == unit && input.District != nil:
+			candidate.District = canonicalUnitDistrict(candidate.District)
+		}
 		if candidate == before {
 			result = before
 			return nil
@@ -140,19 +161,47 @@ func (s service) patch(ctx context.Context, kind, scope, id string, input change
 	return result, err
 }
 
+// canonicalUnitDistrict 统一受支持的监管区划并兼容原有通用区县名称。
+// 参数 district 为已登记或候选的区县。
+// 返回值 标准监管区划名称或去除首尾空白的原有区县名称。
+func canonicalUnitDistrict(district string) string {
+	if name := regulatorAreas[geoarea.RegulatorAreaCode(district)]; name != "" {
+		return name
+	}
+	return strings.TrimSpace(district)
+}
+
+// unitCreditCodeManaged 判断单位信用代码是否已随监管区划交由管理员维护。
+// 参数 item 为已有的单位档案。
+// 返回值 当前单位已登记受支持的监管区划时为真。
+func unitCreditCodeManaged(item entry) bool {
+	return geoarea.RegulatorAreaCode(item.District) != ""
+}
+
+// prepareInstitutionUnitChange 保护可信辖区及其绑定的单位身份，并保留机构兼容的等价输入。
+// 参数 before、candidate 为已锁定的原值和候选值。
+// 返回值 通过单位身份核对的候选值，或提交了由系统管理员维护的修改。
+func prepareInstitutionUnitChange(before, candidate entry) (entry, error) {
+	if canonicalUnitDistrict(before.District) != canonicalUnitDistrict(candidate.District) {
+		return entry{}, errDistrictManaged
+	}
+	candidate.District = before.District
+	sameCode := strings.EqualFold(strings.TrimSpace(before.Code), candidate.Code)
+	if !sameCode && unitCreditCodeManaged(before) {
+		return entry{}, errUnitCodeManaged
+	}
+	if sameCode {
+		candidate.Code = before.Code
+	}
+	return candidate, nil
+}
+
 // applyChange 验证新归属和状态，并在提交前检查是否妨碍进行中的业务。
 // 参数 ctx、tx 为修改事务，kind、scope 为目录范围，before、candidate 为修改前后值。
 // 返回值 新值或不符合资质、业务时序、数据库约束的错误。
 func applyChange(ctx context.Context, tx pgx.Tx, kind, scope string, before, candidate entry) (entry, error) {
 	if !validEntry(kind, candidate) {
 		return entry{}, errInvalid
-	}
-	if kind == unit && scope != "" {
-		oldArea := geoarea.QuzhouAreaCode(before.District)
-		newArea := geoarea.QuzhouAreaCode(candidate.District)
-		if oldArea != newArea {
-			return entry{}, errDistrictManaged
-		}
 	}
 	moving := before.InstitutionID != candidate.InstitutionID
 	if kind == person && (moving || candidate.Status == active && before.Status != active) {
@@ -248,14 +297,14 @@ func eligibleInstitution(ctx context.Context, tx pgx.Tx, scope, id string) (stri
 	return result, err
 }
 
-// updateEntry 按已锁定条目保存名录字段并递增版本。
+// updateEntry 保存已锁定的名录条目并递增版本，保留测评师的历史工号。
 // 参数 ctx、tx 为修改事务，kind、item 为目标主表和待保存字段。
 // 返回值 修改操作的数据库错误。
 func updateEntry(ctx context.Context, tx pgx.Tx, kind string, item entry) error {
 	if kind == person {
-		_, err := tx.Exec(ctx, `UPDATE directory_people SET institution_id=$2,name=$3,code=$4,
-			certificate_no=$5,qualification=$6,valid_until=NULLIF($7,'')::date,status=$8,version=version+1
-			WHERE id=$1`, item.ID, item.InstitutionID, item.Name, item.Code, item.CertificateNo,
+		_, err := tx.Exec(ctx, `UPDATE directory_people SET institution_id=$2,name=$3,
+			certificate_no=$4,qualification=$5,valid_until=NULLIF($6,'')::date,status=$7,version=version+1
+			WHERE id=$1`, item.ID, item.InstitutionID, item.Name, item.CertificateNo,
 			item.Qualification, item.ValidUntil, item.Status)
 		return err
 	}

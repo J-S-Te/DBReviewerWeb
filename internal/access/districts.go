@@ -3,32 +3,46 @@ package access
 import (
 	"context"
 	"maps"
+	"net/http"
 	"slices"
 
 	"grade-business/internal/geoarea"
+	"grade-business/internal/httpx"
 )
 
 const quzhouCityCode = geoarea.QuzhouCityCode
 
 var quzhouNames = geoarea.QuzhouAreas()
-var districtNames = regulatorDistrictNames()
-
-// regulatorDistrictNames 构建可为监管员登记账号的区划名录。
-// 参数 无。
-// 返回值 区划代码和名称，包含仍有在用账号的台州区划。
-func regulatorDistrictNames() map[string]string {
-	names := maps.Clone(quzhouNames)
-	maps.Copy(names, map[string]string{
-		"331000": "台州市", "331002": "椒江区", "331003": "黄岩区", "331004": "路桥区",
-		"331022": "三门县", "331023": "天台县", "331024": "仙居县",
-		"331081": "温岭市", "331082": "临海市", "331083": "玉环市",
-	})
-	return names
-}
+var districtNames = geoarea.RegulatorAreas()
 
 var cityDistricts = map[string][]string{
 	quzhouCityCode: slices.Sorted(maps.Keys(quzhouNames)),
 	"331000":       {"331000", "331002", "331003", "331004", "331022", "331023", "331024", "331081", "331082", "331083"},
+}
+
+// loginAreas 提供登录区划，审核入口可选择平台支持的所有监管辖区。
+// 参数 w 为匿名查询响应，r 的 scope 指定是否从 AI 智能审核进入登录。
+// 返回值 无。
+func loginAreas(w http.ResponseWriter, r *http.Request) {
+	type option struct {
+		Code  string `json:"code"`
+		Label string `json:"label"`
+	}
+	codes := districtCodes(quzhouCityCode)
+	if r.URL.Query().Get("scope") == "ai-review" {
+		codes = slices.Sorted(maps.Keys(districtNames))
+	}
+	items := make([]option, 0, len(codes))
+	for _, code := range codes {
+		label := districtNames[code]
+		if len(cityDistricts[code]) > 0 {
+			label += "本级"
+		}
+		items = append(items, option{Code: code, Label: label})
+	}
+	httpx.JSON(w, 200, struct {
+		Items []option `json:"items"`
+	}{Items: items})
 }
 
 type dashboardArea struct {

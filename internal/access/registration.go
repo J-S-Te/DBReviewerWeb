@@ -1,6 +1,7 @@
 package access
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
@@ -14,14 +15,17 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"grade-business/internal/directory"
+	"grade-business/internal/privacy"
 )
 
 const registrationRoot = "/api/v1/operator-registrations"
 const registrationSubmitPattern = "POST " + authRoot + "/operator-registrations"
 const registrationStatusPattern = registrationSubmitPattern + "/status"
+const registrationAreasPattern = "GET " + authRoot + "/operator-registrations/areas"
 const registrationListPattern = "GET " + registrationRoot
 const registrationReviewPattern = "POST " + registrationRoot + "/{id}/review-actions"
 const registrationPermission = "admin.sys.user.audit"
+const registrationPhoneDomain = "operator_registrations.phone"
 
 const creditAlphabet = "0123456789ABCDEFGHJKLMNPQRTUWXY"
 
@@ -33,17 +37,17 @@ var (
 	errRegistrationAccount  = errors.New("单位已有账号")
 	errRegistrationUsername = errors.New("登录账号已被使用")
 	errRegistrationPending  = errors.New("已存在在审或已通过申请")
-	errRegistrationDaily    = errors.New("此统一社会信用代码今日申请次数已用完")
 	errRegistrationReviewed = errors.New("申请已完成审核")
 )
 
 type registrationInput struct {
-	UnitName    string `json:"unitName"`
-	CreditCode  string `json:"creditCode"`
-	ContactName string `json:"contactName"`
-	Phone       string `json:"phone"`
-	Username    string `json:"username"`
-	Password    string `json:"password"`
+	UnitName    string  `json:"unitName"`
+	CreditCode  string  `json:"creditCode"`
+	ContactName string  `json:"contactName"`
+	Phone       string  `json:"phone"`
+	Username    string  `json:"username"`
+	Password    string  `json:"password"`
+	AreaCode    *string `json:"areaCode"`
 }
 
 type registrationResult struct {
@@ -54,17 +58,19 @@ type registrationResult struct {
 }
 
 type registrationItem struct {
-	ID          string `json:"id"`
-	UnitName    string `json:"unitName"`
-	CreditCode  string `json:"creditCode"`
-	ContactName string `json:"contactName"`
-	Phone       string `json:"phone"`
-	Username    string `json:"username"`
-	AreaCode    string `json:"areaCode"`
-	District    string `json:"district"`
-	Reviewer    string `json:"reviewer,omitempty"`
-	ReviewRole  Role   `json:"reviewerRole,omitempty"`
-	SubjectID   string `json:"subjectId,omitempty"`
+	ID                string `json:"id"`
+	UnitName          string `json:"unitName"`
+	CreditCode        string `json:"creditCode"`
+	ContactName       string `json:"contactName"`
+	Phone             string `json:"phone"`
+	Username          string `json:"username"`
+	AreaCode          string `json:"areaCode"`
+	District          string `json:"district"`
+	RequestedDistrict string `json:"requestedDistrict,omitempty"`
+	Reviewer          string `json:"reviewer,omitempty"`
+	ReviewRole        Role   `json:"reviewerRole,omitempty"`
+	SubjectID         string `json:"subjectId,omitempty"`
+	PendingCount      int64  `json:"pendingCount,omitempty"`
 	registrationResult
 	sequence int64
 }
@@ -86,8 +92,18 @@ func normalizeRegistration(input *registrationInput) bool {
 	input.Username = strings.ToLower(strings.TrimSpace(input.Username))
 	return registrationText(input.UnitName, 200, false) && registrationText(input.ContactName, 100, false) &&
 		validCreditCode(input.CreditCode) && registrationPhone.MatchString(input.Phone) &&
-		usernamePattern.MatchString(input.Username) && validPassword(input.Password) &&
-		!strings.ContainsRune(input.Password, 0)
+		usernamePattern.MatchString(input.Username) && strongPassword(input.Password) &&
+		!strings.ContainsRune(input.Password, 0) && (input.AreaCode == nil || quzhouNames[*input.AreaCode] != "")
+}
+
+// registrationDistrictLabel 按注册和审批界面的口径显示行政归属。
+// 参数 area 为审核或申请人选择的区划代码。
+// 返回值 显示名称，未知代码返回空字符串。
+func registrationDistrictLabel(area string) string {
+	if area == quzhouCityCode {
+		return "市本级"
+	}
+	return districtNames[area]
 }
 
 // registrationText 检查申请和审核文字可安全存储及展示。
@@ -147,7 +163,7 @@ func registrationStoreError(err error) error {
 		return errRegistrationUsername
 	case "access_accounts_subject_id_key":
 		return errRegistrationAccount
-	case "operator_registrations_open_code":
+	case "operator_registrations_approved_code":
 		return errRegistrationPending
 	case "directory_parties_kind_scope", "directory_parties_kind_name", "directory_parties_kind_code":
 		return errRegistrationUnit
@@ -156,17 +172,34 @@ func registrationStoreError(err error) error {
 	}
 }
 
-// registrationFields 读取审批清单和办理结果共享的安全展示字段。
-// 参数 item 为扫描目标，row 为查询行。
-// 返回值 查询或扫描错误。
-func registrationFields(item *registrationItem, row pgx.Row) error {
+// registrationFields 用途为读取审批展示字段并恢复已授权查看的账号和手机号。
+// 参数 ctx 为通过审核权限校验的上下文，item 为接收业务值的对象，row 为查询行。
+// 返回值 查询、扫描或解密错误。
+func registrationFields(ctx context.Context, item *registrationItem, row pgx.Row) error {
+	var requestedArea, phone, username, usernameCiphertext string
 	err := row.Scan(&item.ID, &item.sequence, &item.UnitName, &item.CreditCode, &item.ContactName,
-		&item.Phone, &item.Username, &item.AreaCode, &item.Status, &item.CreatedAt, &item.ReviewedAt,
-		&item.Reason, &item.Reviewer, &item.ReviewRole, &item.SubjectID)
-	item.District = districtNames[item.AreaCode]
-	return err
+		&phone, &username, &usernameCiphertext, &item.AreaCode, &requestedArea, &item.Status,
+		&item.CreatedAt, &item.ReviewedAt,
+		&item.Reason, &item.Reviewer, &item.ReviewRole, &item.SubjectID, &item.PendingCount)
+	if err != nil {
+		return err
+	}
+	item.Phone, err = privacy.OpenText(ctx, registrationPhoneDomain, phone)
+	if err != nil {
+		return err
+	}
+	item.Username, err = privacy.OpenIdentifier(ctx, accountUsernameDomain, username, usernameCiphertext)
+	if err != nil {
+		return err
+	}
+	item.District = registrationDistrictLabel(item.AreaCode)
+	item.RequestedDistrict = registrationDistrictLabel(requestedArea)
+	if item.District == "" {
+		item.District = "辖区待核实"
+	}
+	return nil
 }
 
-const registrationColumns = `id::text,sequence,unit_name,credit_code,contact_name,phone,username,
-	area_code,status,created_at,reviewed_at,reason,COALESCE(reviewer_name,''),
+const registrationColumns = `id::text,sequence,unit_name,credit_code,contact_name,phone,username,username_ciphertext,
+	area_code,requested_area_code,status,created_at,reviewed_at,reason,COALESCE(reviewer_name,''),
 	COALESCE(reviewer_role,''),COALESCE(subject_id::text,'')`
