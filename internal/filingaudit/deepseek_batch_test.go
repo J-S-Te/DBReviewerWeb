@@ -45,7 +45,7 @@ func TestFilingFormReviewCovers2025Template(t *testing.T) {
 	t.Fatal("审核来源缺少表六最后的存储位置字段")
 }
 
-// TestDeepSeekReviewsFilesBeforeSummary 验证原件分别进入独立请求，终审只接收核验后的依据。
+// TestDeepSeekReviewsFilesBeforeSummary 用途 验证原件独立审核和已核验依据的汇总。
 // 参数 t 提供本地模型替身和两份合成材料。
 // 返回值 无。
 func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
@@ -74,6 +74,14 @@ func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
 		}
 		payload := string(input.Messages[1].Content)
 		instructions := string(input.Messages[0].Content)
+		for _, requirement := range []string{
+			"缺少对比材料时，先审核现有证据", "语意是否通顺", "前后表述是否对应",
+			"关联是否成立", "仅将证据不足的部分列为待复核",
+		} {
+			if !strings.Contains(instructions, requirement) {
+				t.Errorf("第 %d 轮系统消息缺少 %q", n, requirement)
+			}
+		}
 		switch n {
 		case 1:
 			if !strings.Contains(payload, formText) || strings.Contains(payload, reportText) {
