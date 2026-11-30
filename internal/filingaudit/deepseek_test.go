@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -143,7 +144,7 @@ func TestDeepSeekConfigEffort(t *testing.T) {
 func TestLoadDeepSeekFromEnvironment(t *testing.T) {
 	t.Chdir(t.TempDir())
 	client, err := LoadDeepSeek("", "synthetic-deployment-test-key")
-	if err != nil || client == nil || client.config != defaultDeepSeekConfig() {
+	if err != nil || client == nil || !reflect.DeepEqual(client.config, defaultDeepSeekConfig()) {
 		t.Fatal("仅提供部署密钥时应使用默认参数")
 	}
 	client, err = LoadDeepSeek("", "")

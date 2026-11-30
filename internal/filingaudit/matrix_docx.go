@@ -20,8 +20,7 @@ type matrixCell struct {
 func attachMatrixCells(lines []Line, tables []wordtext.Table) {
 	var masked []string
 	for _, table := range tables {
-		if len(table.Rows) != 5 || len(table.Rows[0]) != 2 || len(table.Rows[1]) != 4 ||
-			len(table.Rows[2]) != 4 || len(table.Rows[3]) != 4 || len(table.Rows[4]) != 4 {
+		if !matrixRows(table) {
 			continue
 		}
 		number := protectionMatrixNumber(table)
@@ -33,6 +32,9 @@ func attachMatrixCells(lines []Line, tables []wordtext.Table) {
 		}
 		for row, cells := range table.Rows {
 			for column, cell := range cells {
+				if row == 1 && len(cells) == 3 {
+					column++
+				}
 				if (row == 1 && column == 0) || cell.Paragraph >= cell.End || cell.End > len(lines) {
 					continue
 				}
@@ -42,6 +44,28 @@ func attachMatrixCells(lines []Line, tables []wordtext.Table) {
 			}
 		}
 	}
+}
+
+// matrixRows 用途为识别等级矩阵，包括省略合并表头续格的 Word 表格。
+// 参数 table 为解析后的顶层表格。
+// 返回值 后三行及侵害程度列可按原顺序映射时为真。
+func matrixRows(table wordtext.Table) bool {
+	rows := table.Rows
+	if len(rows) != 5 || len(rows[0]) != 2 || len(rows[2]) != 4 || len(rows[3]) != 4 || len(rows[4]) != 4 {
+		return false
+	}
+	if len(rows[1]) == 4 {
+		return true
+	}
+	if len(rows[1]) != 3 {
+		return false
+	}
+	for column, cell := range rows[1] {
+		if comparable(cell.Text) != protectionDegrees[column] {
+			return false
+		}
+	}
+	return true
 }
 
 // protectionMatrixNumber 用途 从表名或首个表头识别业务信息或系统服务矩阵。

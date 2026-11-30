@@ -65,8 +65,8 @@ func TestDeepSeekCheckpointParity(t *testing.T) {
 		usage = append(usage, event)
 	})
 	baseline, err := model.AssessBatch(ctx, docs, unit, nil)
-	if err != nil || calls.Load() != 3 {
-		t.Fatalf("两类材料的全量基线应调用三次，实际 %d，错误 %v", calls.Load(), err)
+	if err != nil || calls.Load() != 4 {
+		t.Fatalf("两类材料的全量基线应调用四次，实际 %d，错误 %v", calls.Load(), err)
 	}
 	assertCheckpointQuality(t, baseline)
 	logCheckpointCost(t, "全量基线", usage)
@@ -78,7 +78,7 @@ func TestDeepSeekCheckpointParity(t *testing.T) {
 		return result, calls.Load() - prior, err
 	}
 	fresh, paid, err := run(docs)
-	if err != nil || paid != 3 || !reflect.DeepEqual(fresh, baseline) {
+	if err != nil || paid != 4 || !reflect.DeepEqual(fresh, baseline) {
 		t.Fatalf("首次审核应等同基线，调用 %d，错误 %v", paid, err)
 	}
 	usage = nil
@@ -100,8 +100,8 @@ func TestDeepSeekCheckpointParity(t *testing.T) {
 		t.Fatal(err)
 	}
 	incremental, paid, err := run(docs)
-	if err != nil || paid != 2 || !reflect.DeepEqual(incremental, fullAfterEdit) {
-		t.Fatalf("单件补正只需审核变更单件和汇总，调用 %d，错误 %v", paid, err)
+	if err != nil || paid != 3 || !reflect.DeepEqual(incremental, fullAfterEdit) {
+		t.Fatalf("单件补正只需审核变更单件、材料对照和汇总，调用 %d，错误 %v", paid, err)
 	}
 	logCheckpointCost(t, "单件补正", usage)
 	assertCheckpointQuality(t, incremental)
@@ -113,7 +113,7 @@ func TestDeepSeekCheckpointParity(t *testing.T) {
 	if err == nil || len(failed.Materials) != 2 || len(failed.Checks) != 0 {
 		t.Fatalf("汇总失败应保留逐件状态，批次 %+v，错误 %v", failed, err)
 	}
-	if len(usage) != 3 || usage[2].Stage != SummarizingReview || usage[2].Reported {
+	if len(usage) != 4 || usage[3].Stage != SummarizingReview || usage[3].Reported {
 		t.Fatalf("失败的汇总仍应记录发起过请求且用量未知：%+v", usage)
 	}
 	usage = nil
@@ -137,7 +137,7 @@ func TestDeepSeekResumesAfterOutputLimit(t *testing.T) {
 			t.Error(err)
 			return
 		}
-		if strings.Contains(string(body), "合成备案表.docx") && !strings.Contains(string(body), "fileReviews") && formCalls.Add(1) == 1 {
+		if strings.Contains(string(body), "合成备案表.docx") && !strings.Contains(string(body), "fileReviews") && !strings.Contains(string(body), "cross_check") && formCalls.Add(1) == 1 {
 			fmt.Fprint(w, `{"choices":[{"finish_reason":"length","message":{"content":""}}]}`)
 			return
 		}
@@ -167,8 +167,8 @@ func TestDeepSeekResumesAfterOutputLimit(t *testing.T) {
 		t.Fatalf("应记录上游终止原因和独立的业务校验状态：%+v", events)
 	}
 	resumed, err := model.AssessWithCheckpoints(t.Context(), docs, Unit{}, nil, store)
-	if err != nil || calls.Load() != 4 || formCalls.Load() != 2 || len(resumed.Checks) != 11 {
-		t.Fatalf("续跑只应调用失败的备案表及终审：%+v, %v", resumed, err)
+	if err != nil || calls.Load() != 5 || formCalls.Load() != 2 || len(resumed.Checks) != 11 {
+		t.Fatalf("续跑只应调用失败的备案表、材料对照及终审：%+v, %v", resumed, err)
 	}
 }
 
@@ -218,14 +218,15 @@ func writeCheckpointFixture(w http.ResponseWriter, r *http.Request, failSummary 
 	if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
 		return err
 	}
-	if len(input.Messages) != 2 {
+	if len(input.Messages) != 2 && len(input.Messages) != 4 {
 		return fmt.Errorf("消息数量错误")
 	}
-	body := input.Messages[1].Content
-	summary := body[0] == '"'
+	body := input.Messages[len(input.Messages)-1].Content
+	followup := len(input.Messages) == 4
+	summary := !followup && body[0] == '"'
 	var text string
-	if summary {
-		if failSummary.CompareAndSwap(1, 0) {
+	if summary || followup {
+		if summary && failSummary.CompareAndSwap(1, 0) {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return nil
 		}
@@ -248,6 +249,9 @@ func writeCheckpointFixture(w http.ResponseWriter, r *http.Request, failSummary 
 		item := aiItem{RuleID: rule.ID, Status: "manual", Message: "缺少可单独核对的证据"}
 		if rule.ID == "object_number" {
 			for _, source := range payload.Sources {
+				if followup && strings.HasPrefix(source.ID, "F") {
+					continue
+				}
 				if strings.Contains(source.Text, "定级对象编号") {
 					item.Evidence = append(item.Evidence, aiCitation{source.ID, source.Text})
 				}
@@ -259,6 +263,9 @@ func writeCheckpointFixture(w http.ResponseWriter, r *http.Request, failSummary 
 		if rule.ID == "system_and_unit" {
 			item.Message = "已核对材料内系统名称"
 			for _, source := range payload.Sources {
+				if followup && strings.HasPrefix(source.ID, "F") {
+					continue
+				}
 				if strings.Contains(source.Text, "系统名称") {
 					item.Evidence = append(item.Evidence, aiCitation{source.ID, source.Text})
 				}
@@ -269,7 +276,23 @@ func writeCheckpointFixture(w http.ResponseWriter, r *http.Request, failSummary 
 		}
 		items = append(items, item)
 	}
-	raw, err := json.Marshal(map[string]any{"items": items})
+	output := map[string]any{"items": items}
+	if followup {
+		comparisons := []aiItem{}
+		item := aiItem{RuleID: "system_and_unit", Status: "conflict", Message: "备案表和定级报告的系统名称不一致"}
+		for _, kind := range []string{form, report} {
+			for _, source := range payload.Sources {
+				if source.Category == kind && strings.Contains(source.Text, "系统名称") {
+					item.Evidence = append(item.Evidence, aiCitation{source.ID, source.Text})
+				}
+			}
+		}
+		if len(item.Evidence) == 2 {
+			comparisons = append(comparisons, item)
+		}
+		output["comparisons"] = comparisons
+	}
+	raw, err := json.Marshal(output)
 	if err != nil {
 		return err
 	}

@@ -14,6 +14,7 @@ type evaluation struct {
 	Evidence []Evidence
 	Failed   []string
 	Manual   []string
+	Notes    []string
 }
 
 type auditInput struct {
@@ -46,6 +47,9 @@ func Evaluate(docs []Document, unit Unit, asOf time.Time) []Result {
 			result.Status, result.Message = "manual", strings.Join(outcome.Manual, "；")+"。"
 		case rule.ID == "filing_certificate" && unusedTechnologies(data):
 			result.Status, result.Message = "not_applicable", "备案表明确填写未采用云计算及大数据场景。"
+		}
+		if len(outcome.Notes) != 0 {
+			result.Message += strings.Join(outcome.Notes, "。") + "。"
 		}
 		results = append(results, result)
 	}

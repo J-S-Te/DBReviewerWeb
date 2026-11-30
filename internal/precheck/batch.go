@@ -26,7 +26,7 @@ func (s *Service) assessContents(ctx context.Context, docs []filingaudit.Documen
 		return checks, err, nil
 	}
 	docs = includeUnreadableMaterials(docs, materials)
-	duration := min(20*time.Minute, s.assessor.Timeout()*time.Duration(len(docs)+1))
+	duration := min(20*time.Minute, s.assessor.Timeout()*time.Duration(2*len(docs)+2))
 	modelContext, cancel := context.WithTimeout(ctx, duration)
 	defer cancel()
 	var progressErr error

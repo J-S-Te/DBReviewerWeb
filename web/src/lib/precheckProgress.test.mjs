@@ -27,3 +27,15 @@ test('预审成功填满进度条，失败和过期结论不显示完成条', ()
   assert.equal(precheckProgress({ status: 'failed' }), undefined)
   assert.equal(precheckProgress({ status: 'succeeded', stale: true }), undefined)
 })
+
+test('图像核验与材料对照展示各自的状态，部分材料不可读时标注复核', () => {
+  const vision = precheckProgress({ status: 'running', progressStage: 'deepseek_vision' })
+  const compare = precheckProgress({ status: 'running', progressStage: 'deepseek_compare' })
+  assert.match(vision?.message, /图像区域/)
+  assert.match(compare?.message, /核对两份材料/)
+  assert.equal(vision?.value, undefined)
+  assert.equal(compare?.value, undefined)
+  const partial = precheckProgress({ status: 'succeeded', checkSource: 'deepseek',
+    materialReviewTotal: 2, materialReviews: [material, { ...material, status: 'unreadable' }] })
+  assert.match(partial?.message, /部分材料需人工复核/)
+})

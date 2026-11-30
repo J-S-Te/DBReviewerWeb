@@ -18322,7 +18322,7 @@ components:
         progressStage:
           type: string
           description: 预审执行中的当前阶段
-          enum: [materials, deepseek, deepseek_summary, local_rules, fallback]
+          enum: [materials, deepseek, deepseek_compare, deepseek_vision, deepseek_summary, local_rules, fallback]
         stageDurationsMs:
           type: object
           description: 已结束阶段的实际耗时，单位毫秒
@@ -18331,6 +18331,8 @@ components:
             queued: {type: integer, minimum: 0}
             materials: {type: integer, minimum: 0}
             deepseek: {type: integer, minimum: 0}
+            deepseek_compare: {type: integer, minimum: 0}
+            deepseek_vision: {type: integer, minimum: 0}
             deepseek_summary: {type: integer, minimum: 0}
             local_rules: {type: integer, minimum: 0}
             fallback: {type: integer, minimum: 0}
@@ -18371,6 +18373,9 @@ components:
         ruleId: {type: string}
         status: {type: string, enum: [pass, fail, manual, not_applicable]}
         message: {type: string}
+        crossMaterial:
+          type: boolean
+          description: 已引用并核验备案表与定级报告双方原文的跨材料矛盾
         evidence:
           type: array
           items:

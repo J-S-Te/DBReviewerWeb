@@ -10,6 +10,9 @@ import (
 
 // Image 保存从实际备案附件提取的有界图片及其原件位置。
 type Image struct {
+	Approved bool
+	RuleID   string
+	Question string
 	Location string
 	MIME     string
 	Data     []byte

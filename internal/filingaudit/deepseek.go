@@ -37,6 +37,8 @@ type DeepSeek struct {
 }
 
 type promptSource struct {
+	Kind     string      `json:"kind,omitempty"`
+	RuleID   string      `json:"ruleId,omitempty"`
 	ID       string      `json:"sourceId"`
 	Category string      `json:"category"`
 	File     string      `json:"fileName"`
@@ -335,7 +337,7 @@ func verifiedAIItem(item aiItem, index map[string]preparedSource) Result {
 	result := Result{RuleID: item.RuleID, Status: item.Status, Message: summary}
 	for _, citation := range item.Evidence {
 		source, known := index[citation.SourceID]
-		if !known || len(result.Evidence) == 8 {
+		if !known || len(result.Evidence) == 8 || (source.Prompt.RuleID != "" && source.Prompt.RuleID != item.RuleID) {
 			continue
 		}
 		ref := source.Ref

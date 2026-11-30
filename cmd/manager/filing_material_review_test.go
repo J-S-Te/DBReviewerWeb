@@ -107,7 +107,7 @@ func filingReviewRoutes(t *testing.T, db *pgxpool.Pool, filingID string) request
 	if err != nil {
 		t.Fatal(err)
 	}
-	checks := precheck.New(db, materialSource(records), materialContent(records))
+	checks := precheck.New(db, materialSource(records), materialContent(records, nil))
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	go func() { defer close(done); checks.Run(ctx) }()

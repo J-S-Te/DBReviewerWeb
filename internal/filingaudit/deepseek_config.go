@@ -1,6 +1,7 @@
 package filingaudit
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -14,12 +15,13 @@ import (
 
 // DeepSeekConfig 承载可调整的 DeepSeek 预审参数，不含凭据。
 type DeepSeekConfig struct {
-	Model                   string `json:"model"`
-	ReasoningEffort         string `json:"reasoning_effort"`
-	DocumentReasoningEffort string `json:"document_reasoning_effort"`
-	IncludeImages           bool   `json:"include_images"` // 兼容历史配置，模型输入仅使用脱敏文字。
-	TimeoutSeconds          int    `json:"timeout_seconds"`
-	MaxTokens               int    `json:"max_tokens"`
+	Model                   string         `json:"model"`
+	ReasoningEffort         string         `json:"reasoning_effort"`
+	DocumentReasoningEffort string         `json:"document_reasoning_effort"`
+	IncludeImages           bool           `json:"include_images"` // 历史配置兼容，视觉只读取明确批准的区域。
+	VisionRegions           []VisionRegion `json:"vision_regions,omitempty"`
+	TimeoutSeconds          int            `json:"timeout_seconds"`
+	MaxTokens               int            `json:"max_tokens"`
 }
 
 type deepSeekFile struct {
@@ -104,11 +106,19 @@ func defaultDeepSeekConfig() DeepSeekConfig {
 // 返回值 补齐默认值的配置，或静态配置错误。
 func readDeepSeekConfig(source io.Reader) (deepSeekFile, error) {
 	config := deepSeekFile{DeepSeekConfig: defaultDeepSeekConfig()}
-	decoder := json.NewDecoder(io.LimitReader(source, 4097))
+	const maxConfigBytes = 64 << 10
+	data, err := io.ReadAll(io.LimitReader(source, maxConfigBytes+1))
+	if err != nil || len(data) > maxConfigBytes {
+		return config, errors.New("DeepSeek 预审配置读取失败或超过 64 KiB")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	var extra json.RawMessage
 	if err := decoder.Decode(&config); err != nil || decoder.Decode(&extra) != io.EOF {
 		return config, errors.New("DeepSeek 预审配置必须是一个 JSON 对象")
+	}
+	if err := validateVisionRegions(config.VisionRegions); err != nil {
+		return config, err
 	}
 	if config.Model != "deepseek-flash" {
 		return config, errors.New("DeepSeek-V4.1-Flash 的 API 模型标识是 deepseek-flash")
@@ -143,7 +153,7 @@ func validReasoningEffort(effort string) bool {
 func (d *DeepSeek) Profile() string {
 	raw, _ := json.Marshal(d.config)
 	digest := sha256.Sum256(raw)
-	return "deepseek-v10-" + hex.EncodeToString(digest[:])
+	return "deepseek-v11-" + hex.EncodeToString(digest[:])
 }
 
 // Timeout 返回一次 DeepSeek API 调用允许的最长时长。
