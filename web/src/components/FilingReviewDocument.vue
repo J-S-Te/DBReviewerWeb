@@ -45,9 +45,9 @@ const layoutURL = computed(() => {
 const showLayout = computed(() => format.value === 'layout' && Boolean(layoutURL.value) && !layoutFailure.value)
 const targetDocument = computed(() => documents.value.find(document => document.member === member.value))
 const layoutCitation = computed(() => {
-  const paragraph = props.target?.attachment.id === attachmentId.value ? props.target?.paragraph : undefined
+  const target = props.target?.attachment.id === attachmentId.value ? props.target : undefined
   const document = targetDocument.value
-  return paragraph && document ? { document, paragraph } : undefined
+  return target?.paragraph && document ? { document, paragraph: target.paragraph, quote: target.quote } : undefined
 })
 const located = computed(() => props.target?.attachment.id === attachmentId.value &&
   props.target?.paragraph && targetDocument.value &&
