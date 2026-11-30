@@ -192,12 +192,21 @@ func (out *evaluation) matchDirectory(label string, values []value, registered s
 	}
 }
 
-// evaluateDates 比较实际定级日期及投入运行日期，避免把版式差异当作异常。
+// evaluateDates 比较同口径日期，并核对备案表的填表日期与定级时间顺序。
 // 参数 out、in 为结论及材料事实。
 // 返回值 无。
 func evaluateDates(out *evaluation, in auditInput) {
 	a, b := in.entries[form], in.entries[report]
-	out.compare("备案表与定级报告的定级时间", true, dateValue, a["classification_date"], b["classification_date"])
+	if len(b["classification_date"]) != 0 {
+		out.compare("备案表与定级报告的定级时间", true, dateValue, a["classification_date"], b["classification_date"])
+	} else if len(out.read(a["classification_date"], dateValue)) == 0 {
+		out.Manual = append(out.Manual, "备案表表三 04 定级时间无法确认")
+	}
+	for _, doc := range in.docs {
+		if doc.Kind == form {
+			checkFilingDateOrder(out, collect([]Document{doc})[form])
+		}
+	}
 	operation := out.read(a["commission_date"], dateValue)
 	if len(operation) == 0 {
 		out.Manual = append(out.Manual, "备案表投入运行时间无法确认")
@@ -210,6 +219,17 @@ func evaluateDates(out *evaluation, in auditInput) {
 			out.Manual = append(out.Manual, "填写的投入运行时间晚于预审日期，请确认是否为计划日期")
 			break
 		}
+	}
+}
+
+// checkFilingDateOrder 核对同一备案表中明确可关联的填表日期与定级时间。
+// 参数 out 为本项结论，fields 为同一份备案表有出处的字段。
+// 返回值 无，已确认的倒序连同双方日期原文记入结论。
+func checkFilingDateOrder(out *evaluation, fields map[string][]value) {
+	classification := out.read(fields["classification_date"], dateValue)
+	filled := out.read(fields["form_filled_date"], dateValue)
+	if len(classification) == 1 && len(filled) == 1 && filled[0] < classification[0] {
+		out.Failed = append(out.Failed, "备案表填表日期 "+filled[0]+" 早于表三 04 定级时间 "+classification[0]+"，请按实际日期更正")
 	}
 }
 
@@ -306,7 +326,9 @@ func evaluateResponsibleEntity(out *evaluation, in auditInput) {
 	a, b := in.entries[form], in.entries[report]
 	out.compare("责任主体与备案单位", true, comparable, a["unit"], b["responsible"])
 	out.compare("备案表与定级报告系统名称", true, comparable, a["system"], b["system"])
-	out.compare("投入运行时间", true, dateValue, a["commission_date"], b["commission_date"])
+	if len(b["commission_date"]) != 0 {
+		out.compare("投入运行时间", true, dateValue, a["commission_date"], b["commission_date"])
+	}
 	out.compare("运维主体与责任单位", false, comparable, b["maintenance"], b["responsible"])
 }
 

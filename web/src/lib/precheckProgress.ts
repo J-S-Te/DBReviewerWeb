@@ -39,6 +39,9 @@ export function precheckProgress(job?: Precheck, now = Date.now()) {
     material.status === 'reviewed' || material.status === 'unreadable' || material.status === 'failed').length ?? 0
   const count = total > 0 ? { total, processed: Math.min(processed, total) } : undefined
   if (job.status === 'succeeded') {
+    if (job.checkSource === 'deepseek' && job.fallbackReason) {
+      return { message: 'DeepSeek 已保留部分终审结果', count, max: 1, value: 1 }
+    }
     const partial = job.materialReviews?.some(material => material.status === 'unreadable' || material.status === 'failed')
     if (partial && job.checkSource === 'deepseek') {
       return { message: 'DeepSeek 已汇总可读材料，部分材料需人工复核', count, max: 1, value: 1 }

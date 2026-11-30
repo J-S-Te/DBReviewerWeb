@@ -73,7 +73,7 @@ func sourcePrompts(sources []preparedSource) []promptSource {
 func (d *DeepSeek) reviewDocumentGroups(ctx context.Context, doc Document, unit Unit, scope string,
 	store ReviewCheckpoints, progress groupProgress,
 ) ([]Result, error) {
-	return assessGroups(ctx, store, scope, progress, func(callCtx context.Context, group ruleGroup, rules []Rule) ([]Result, error) {
+	return assessGroups(ctx, store, scope, progress, false, func(callCtx context.Context, group ruleGroup, rules []Rule) ([]Result, error) {
 		sources, truncated := prepareDocumentSources(doc, &group)
 		payload := struct {
 			Group     string         `json:"ruleGroup"`
@@ -167,13 +167,13 @@ func summaryPromptForGroup(group ruleGroup) string {
 	return prompt.String()
 }
 
-// summarizeGroups 用途为在终审输出截断时分组定结论，只携带相关的核验结果和证据。
+// summarizeGroups 在完整终审超时或输出截断时分组汇总，只携带相关的核验结果和证据。
 // 参数 ctx、reviews、sources、unit、scope、store 为上下文、单件结果、证据、名录、阶段指纹和存储。
 // 返回值 可验证的终审规则结果和覆盖错误。
 func (d *DeepSeek) summarizeGroups(ctx context.Context, reviews []summaryFile, sources []preparedSource,
 	unit Unit, scope string, store ReviewCheckpoints,
 ) ([]Result, error) {
-	return assessGroups(ctx, store, scope, nil, func(callCtx context.Context, group ruleGroup, rules []Rule) ([]Result, error) {
+	return assessGroups(ctx, store, scope, nil, true, func(callCtx context.Context, group ruleGroup, rules []Rule) ([]Result, error) {
 		files, retained := selectGroupReviews(reviews, rules)
 		inputSources := selectGroupSources(sources, group, retained)
 		payload := struct {
@@ -207,7 +207,7 @@ func (d *DeepSeek) summarizeGroups(ctx context.Context, reviews []summaryFile, s
 func (d *DeepSeek) continueGroups(ctx context.Context, file reviewedDocument, forms []reviewedDocument,
 	unit Unit, observations []preparedSource, stage, scope string, store ReviewCheckpoints,
 ) ([]Result, error) {
-	checks, err := assessGroups(ctx, store, scope, nil, func(callCtx context.Context, group ruleGroup, rules []Rule) ([]Result, error) {
+	checks, err := assessGroups(ctx, store, scope, nil, false, func(callCtx context.Context, group ruleGroup, rules []Rule) ([]Result, error) {
 		own, truncated := prepareDocumentSources(file.doc, &group)
 		observed := selectGroupSources(observations, group, nil)
 		last, allSources := comparisonInput(own, observed, forms)

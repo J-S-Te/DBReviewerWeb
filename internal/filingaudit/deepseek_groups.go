@@ -79,10 +79,11 @@ func useGroupedReview(ctx context.Context, store ReviewCheckpoints, scope string
 }
 
 // assessGroups 用途为执行固定规则组并按正式目录合并，只补跑尚无有效结果的规则。
-// 参数 ctx、store、scope、progress、assess 为上下文、检查点、阶段指纹、可选进度和分组审核器。
+// 参数 ctx、store、scope、progress、assess 为上下文、检查点、阶段指纹、可选进度和分组审核器，
+// continueOnTimeout 表示终审的独立分组可在单组请求超时后继续。
 // 返回值 按目录排序的有效规则结果，覆盖不完整时附带错误。
 func assessGroups(ctx context.Context, store ReviewCheckpoints, scope string,
-	progress groupProgress, assess groupedAssessment,
+	progress groupProgress, continueOnTimeout bool, assess groupedAssessment,
 ) ([]Result, error) {
 	if store != nil {
 		key, err := groupedRouteKey(scope)
@@ -96,11 +97,17 @@ func assessGroups(ctx context.Context, store ReviewCheckpoints, scope string,
 	out := make(map[string]Result, len(catalog))
 	var deferred error
 	for _, group := range auditRuleGroups {
+		if err := ctx.Err(); err != nil {
+			deferred = err
+			break
+		}
 		items, err := assessOneGroup(ctx, store, scope, group, len(out), progress, assess)
 		putRuleResults(out, items)
 		if err != nil {
 			deferred = err
-			if !errors.Is(err, modelOutputLimit) && !errors.Is(err, modelInvalid) && !errors.Is(err, modelIncomplete) {
+			retryable := errors.Is(err, modelOutputLimit) || errors.Is(err, modelInvalid) ||
+				errors.Is(err, modelIncomplete) || continueOnTimeout && errors.Is(err, modelTimeout)
+			if !retryable {
 				break
 			}
 		}

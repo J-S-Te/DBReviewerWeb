@@ -47,7 +47,8 @@ system_and_unit。先按表二 01 与报告对象名称关联同一定级对象�
 表一 02 信用代码逐一比较填报值、unit.Code 及本轮实际提供且能核实同一主体的登记查询值。缺查询结果仍做名录比对；三方不一致时写明差异来源，不猜测正确值。
 表一 05 行政区划与 unit.District 比对。代码和地名用可核验的映射按同一行政层级核对，03 单位地址只作旁证。缺少映射或可读值时指出具体项。
 按名称、类型、行业、信用代码、行政区划分别说明结论，保留已证实差异和准确原文位置，单列待核的值或依据。系统名录、查询值与材料原文须标明各自来源，只把实际原文放入 evidence。
-classification_date。比较表三 04 和报告定级时间，另核对表二 08 与报告投入运行时间。区分建设、运行、定级、填表、备案日期。
+classification_date。按同一对象分别核对表三 04 定级时间、表二 08 实际投入运行日期及填表日期。系统可以先投入运行、后定级。填表日期在定级当天或之后均符合时序。填表早于定级时判 fail，首先写明错误位置和两个日期，引用备案表表三 04 及填表日期的原文。
+只有报告明确记载同口径的定级或实际投运日期时才比对。仍须独立核对备案表内日期关系。报告只写建设时间或落款、缺少模板未要求重复填报的日期时，不据此判不一致或要求补写。若备案表某日期不可读，明确指出该字段及无法核验的关系。
 seals。分别保留两件材料已有的用章说明及人工复核点。文字提示、印章占位及对方材料用章不能证明本件已实际盖章。
 responsible_person。以定级报告 R05 直接负责的主管人员与备案表表一 08“网络安全责任部门联系人”为对应人员，优先比对两处姓名。标题表述不同但能从报告安全责任段确认人员实质承担网络安全日常落实职责时，认可该角色。
 两处姓名明确且一致时，确认人员一致；双方均写了部门或职务时再核对归属及含义。像“信息化中心负责人”和“信息化中心主任”可结合上下文认定相符，不凭字面差异判错。报告无需复述 08 的联系方式。
@@ -436,11 +437,31 @@ func maskedUnit(unit Unit) Unit {
 	return Unit{maskPersonalData(unit.Name), maskPersonalData(unit.Code), maskPersonalData(unit.District)}
 }
 
-// summarizeReviews 构建只包含单件核验结果及其来源的终审请求。
-// 参数 ctx、files、unit 为批次上下文、逐件核验结果和可信名录。
-// 返回值 具有本轮真实原件出处的 11 项终审结论或模型错误。
+// ErrSummaryIncomplete 表示终审分组未全部完成，但可发布已有结论供人工复核。
+var ErrSummaryIncomplete = errors.New("汇总终审未全部完成")
+
+// summarizeReviews 使用已完成的单件和跨材料审核汇总，终审中断时保留有效结论。
+// 参数 ctx、files、unit、store 为批次上下文、前序结论、名录和检查点存储。
+// 返回值 终审结论，部分完成时附带 ErrSummaryIncomplete，其他执行错误原样返回。
 func (d *DeepSeek) summarizeReviews(ctx context.Context, files []reviewedDocument, unit Unit, store ReviewCheckpoints) ([]Result, error) {
 	reviews, sources := summarySources(files)
+	results, err := d.requestSummary(ctx, reviews, sources, unit, store)
+	if errors.Is(err, ErrSummaryIncomplete) {
+		results = retainIncompleteSummary(results, files)
+	}
+	preserveDocumentIssues(results, files)
+	preserveVerifiedComparisons(results, files)
+	preserveReportGradeConflicts(results, files)
+	preserveFilingDateConflicts(results, files)
+	return results, err
+}
+
+// requestSummary 请求完整终审，超时或截断时通过同一证据和结论分组续审。
+// 参数 ctx、reviews、sources、unit、store 为任务上下文、前序结论、证据、名录和检查点。
+// 返回值 已通过校验的终审项及模型、检查点或任务中断原因。
+func (d *DeepSeek) requestSummary(ctx context.Context, reviews []summaryFile, sources []preparedSource,
+	unit Unit, store ReviewCheckpoints,
+) ([]Result, error) {
 	refs := make([]promptSource, 0, len(sources))
 	for _, source := range sources {
 		refs = append(refs, source.Prompt)
@@ -466,23 +487,65 @@ func (d *DeepSeek) summarizeReviews(ctx context.Context, files []reviewedDocumen
 		return nil, err
 	}
 	grouped, err := useGroupedReview(ctx, store, scope, len(payload) > 240<<10)
-	if err != nil {
-		return nil, err
-	}
-	if !grouped {
+	if err == nil && !grouped {
 		err = d.runConversationRequest(ctx, SummarizingReview, request, store, func(raw []byte) (bool, error) {
 			var validationErr error
 			results, validationErr = validateAIItems(raw, sources)
 			return hasInvalidReviewEvidence(results), validationErr
 		})
 	}
-	if grouped || errors.Is(err, modelOutputLimit) {
+	if ctx.Err() == nil && (grouped || errors.Is(err, modelOutputLimit) || errors.Is(err, modelTimeout)) {
+		grouped = true
 		results, err = d.summarizeGroups(ctx, reviews, sources, unit, scope, store)
 	}
-	preserveDocumentIssues(results, files)
-	preserveVerifiedComparisons(results, files)
-	preserveReportGradeConflicts(results, files)
+	var failure modelFailure
+	deadline := errors.Is(ctx.Err(), context.DeadlineExceeded) &&
+		(errors.Is(err, context.DeadlineExceeded) || errors.Is(err, modelTimeout))
+	if deadline || grouped && !errors.Is(ctx.Err(), context.Canceled) && errors.As(err, &failure) {
+		return results, ErrSummaryIncomplete
+	}
 	return results, err
+}
+
+// retainIncompleteSummary 保留完成的终审项，使用前序证据补充尚未完成的规则。
+// 参数 results、files 为终审分组结果及已核验的单件和跨材料结果。
+// 返回值 按目录排序的检查项，尚无足够结论的规则保留人工核实状态。
+func retainIncompleteSummary(results []Result, files []reviewedDocument) []Result {
+	items := make(map[string]Result, len(catalog))
+	putRuleResults(items, results)
+	for _, rule := range catalog {
+		if _, ok := items[rule.ID]; ok {
+			continue
+		}
+		retained := Result{RuleID: rule.ID, Status: "manual", Message: "该项汇总终审未完成，需人工复核。"}
+		var preceding evaluation
+		for _, file := range files {
+			for _, check := range file.checks {
+				if check.RuleID != rule.ID || check.Message == invalidEvidenceMessage || len(check.Evidence) == 0 {
+					continue
+				}
+				switch {
+				case check.Status == "fail" && retained.Status == "fail":
+					retained = mergeProvenIssues(retained, check)
+				case check.Status == "fail":
+					retained = check
+				case retained.Status == "manual":
+					preceding.addEvidence(check.Evidence...)
+					if check.Status == "manual" && check.Message != "" && !slices.Contains(preceding.Notes, check.Message) {
+						preceding.Notes = append(preceding.Notes, check.Message)
+					}
+				}
+			}
+		}
+		if retained.Status == "manual" {
+			retained.Evidence = preceding.Evidence
+			if len(preceding.Notes) > 0 {
+				retained.Message += "\n前序审核意见 " + preceding.Notes[0]
+			}
+		}
+		items[rule.ID] = retained
+	}
+	return orderedRules(items, catalog)
 }
 
 // completeReview 用途 提交本轮审核并核验模型正文中的规则和引用。
@@ -552,7 +615,31 @@ func summarySources(files []reviewedDocument) ([]summaryFile, []preparedSource) 
 		reports = append(reports, report)
 	}
 	sources = appendBusinessSources(files, sources, index)
+	sources = appendDateSources(files, sources, index)
 	return reports, appendReportGradeSources(files, sources, index)
+}
+
+// appendDateSources 补充定位明确的日期，供终审核对同一对象及表内日期顺序。
+// 参数 files、sources、index 为本批材料、已有来源和出处编号。
+// 返回值 补充日期来源后的引用表。
+func appendDateSources(files []reviewedDocument, sources []preparedSource, index map[Evidence]string) []preparedSource {
+	for _, file := range files {
+		fields := collect([]Document{file.doc})[file.doc.Kind]
+		for _, field := range []string{"classification_date", "commission_date", "form_filled_date"} {
+			_, refs := valuesFor(fields[field], dateValue)
+			for _, ref := range refs {
+				if _, exists := index[ref]; exists || len(sources) >= 200 {
+					continue
+				}
+				entry := aiSource(len(sources)+1, file.doc, ref.Location)
+				entry.Prompt.Text, entry.Prompt.RuleID = ref.Quote, "classification_date"
+				entry.Ref = ref
+				index[ref] = entry.Prompt.ID
+				sources = append(sources, entry)
+			}
+		}
+	}
+	return sources
 }
 
 // appendReportGradeSources 用途为保留报告全文中可定位的等级声明及底纹，供终审比对。
@@ -667,6 +754,33 @@ func preserveVerifiedComparisons(results []Result, files []reviewedDocument) {
 				}
 			}
 		}
+	}
+}
+
+// preserveFilingDateConflicts 保留备案表明确的填表日期倒序问题。
+// 参数 results 为终审结论，files 为本次审核所依据的原件。
+// 返回值 无。
+func preserveFilingDateConflicts(results []Result, files []reviewedDocument) {
+	index := slices.IndexFunc(results, func(check Result) bool { return check.RuleID == "classification_date" })
+	if index < 0 {
+		return
+	}
+	for _, file := range files {
+		if file.doc.Kind != form {
+			continue
+		}
+		var outcome evaluation
+		checkFilingDateOrder(&outcome, collect([]Document{file.doc})[form])
+		if len(outcome.Failed) == 0 {
+			continue
+		}
+		confirmed := Result{RuleID: "classification_date", Status: "fail",
+			Message: outcome.Failed[0] + "。", Evidence: outcome.Evidence}
+		if existing := results[index]; existing.Status == "fail" {
+			confirmed = mergeProvenIssues(confirmed, existing)
+			confirmed.CrossMaterial = existing.CrossMaterial
+		}
+		results[index] = confirmed
 	}
 }
 
