@@ -336,7 +336,7 @@ func (s *Service) changeStatus(ctx context.Context, kind, id string, input revie
 	return result, tx.Commit(ctx)
 }
 
-// changeStatusInTx 在单笔办理和批量保存点中执行同一状态与材料校验。
+// changeStatusInTx 在单笔办理和批量保存点中执行同一审核规则、状态与材料校验。
 // 参数 ctx、tx 为请求和写入事务，kind、id、input 为记录类型、标识及操作。
 // 返回值 本事务内已推进的状态及版本，或业务与数据库错误。
 func (s *Service) changeStatusInTx(ctx context.Context, tx pgx.Tx, kind, id string, input reviewInput) (mutation, error) {
@@ -356,13 +356,12 @@ func (s *Service) changeStatusInTx(ctx context.Context, tx pgx.Tx, kind, id stri
 	if err := input.checkReviewRole(ctx, current.status, current.operatorOrigin); err != nil {
 		return mutation{}, err
 	}
-	if err := requireSeparateReviewer(ctx, tx, id, current.status, false); err != nil {
-		return mutation{}, err
-	}
 	if kind == filing {
 		if err := guardWithdrawalReview(ctx, tx, withdrawalFilings, id); err != nil {
 			return mutation{}, err
 		}
+	} else if err := requireSeparateReviewer(ctx, tx, id, current.status, false); err != nil {
+		return mutation{}, err
 	}
 	ready, err := submissionReady(ctx, tx, kind, id, input, current)
 	if err != nil {
