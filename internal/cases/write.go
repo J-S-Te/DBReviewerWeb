@@ -24,6 +24,7 @@ type saveFields struct {
 
 type stateRow struct {
 	number             string
+	numberProvisional  bool
 	status             string
 	version            int64
 	filingID           string
@@ -251,7 +252,7 @@ func lockRecord(ctx context.Context, tx pgx.Tx, kind, id string) (stateRow, erro
 	return lockInstitutionRecord(ctx, tx, kind, id, "")
 }
 
-// lockInstitutionRecord 在读取和锁定记录前应用机构和已有的运营单位范围。
+// lockInstitutionRecord 用途 按业务范围锁定记录，并兼容尚无预留编号字段的数据库。
 // 参数 ctx、tx 为请求及事务，kind、id、institution 为业务标识及可选机构。
 // 返回值 当前版本、状态及归属，或记录不可见和数据库错误。
 func lockInstitutionRecord(ctx context.Context, tx pgx.Tx, kind, id, institution string) (stateRow, error) {
@@ -260,14 +261,15 @@ func lockInstitutionRecord(ctx context.Context, tx pgx.Tx, kind, id, institution
 	}
 	var row stateRow
 	err := tx.QueryRow(ctx, `SELECT c.number,c.status,c.version,COALESCE(c.filing_id::text,''),
-		    c.assessment_org,c.submission_profile,c.operator_origin,c.directory_person_id::text`+
+		    c.assessment_org,c.submission_profile,c.operator_origin,c.directory_person_id::text,
+		    COALESCE((to_jsonb(c)->>'filing_number_provisional')::boolean,false)`+
 		recordJoin+`
 		WHERE c.kind=$1 AND c.id=$2 AND c.discarded_at IS NULL
 		  AND ($3='' OR (c.kind='filing' AND c.organization_name=$3))
 		  AND ($4='' OR c.assessment_org=$4)`+caseDistrictScope("$5")+
 		` FOR UPDATE OF c`, kind, id, operatorFilingScope(ctx), institution, access.Districts(ctx)).
 		Scan(&row.number, &row.status, &row.version, &row.filingID, &row.assessmentOrg, &row.submissionProfile,
-			&row.operatorOrigin, &row.assessmentPersonID)
+			&row.operatorOrigin, &row.assessmentPersonID, &row.numberProvisional)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = ErrNotFound
 	}
@@ -343,11 +345,12 @@ func (s *Service) changeStatusInTx(ctx context.Context, tx pgx.Tx, kind, id stri
 	return s.persistDecision(ctx, tx, kind, id, current, next, input.Decision, comment, operator)
 }
 
-// filingNumberAfterReview 只在无编号首报终审通过时接收管理端分配的编号。
+// filingNumberAfterReview 用途 在终审时为无号首报分配编号并确认迁移后的预填编号。
 // 参数 kind、current、next 为记录类型、已有状态和目标状态，assigned 为管理端给出的正式编号。
 // 返回值 应保存的编号或输入错误。
 func filingNumberAfterReview(kind string, current stateRow, next, assigned string) (string, error) {
-	if kind != filing || !current.operatorOrigin || current.number != "" || next != approved {
+	needsNumber := current.numberProvisional || (current.operatorOrigin && current.number == "")
+	if kind != filing || next != approved || !needsNumber {
 		if assigned != "" {
 			return "", ErrInvalid
 		}
@@ -355,6 +358,9 @@ func filingNumberAfterReview(kind string, current stateRow, next, assigned strin
 	}
 
 	number := strings.TrimSpace(assigned)
+	if assigned == "" {
+		number = current.number
+	}
 	if number == "" {
 		return "", errFilingNumberRequired
 	}
@@ -408,15 +414,19 @@ func submissionReady(ctx context.Context, tx pgx.Tx, kind, id string, input revi
 	return ready, err
 }
 
-// persistDecision 同时持久化状态、审核记录及相应的测评或备案意见。
+// persistDecision 用途 保存审核结果，并在迁移后的库中同时确认预填的备案编号。
 // 参数 ctx、tx、kind、id、current 为事务及锁定记录，next、action、comment、operator 描述操作。
 // 返回值 新状态与版本，或数据库执行错误。
 func (s *Service) persistDecision(ctx context.Context, tx pgx.Tx,
 	kind, id string, current stateRow, next, action, comment, operator string,
 ) (mutation, error) {
+	confirmReservation := ""
+	if current.numberProvisional && next == approved {
+		confirmReservation = ", filing_number_provisional=false"
+	}
 	result, err := scanMutation(tx.QueryRow(ctx, `
 		UPDATE business_cases SET status=$2,version=version+1,number=$4,
-		    submitted_at=CASE WHEN $3='submit' THEN clock_timestamp() ELSE submitted_at END
+		    submitted_at=CASE WHEN $3='submit' THEN clock_timestamp() ELSE submitted_at END`+confirmReservation+`
 		WHERE id=$1 RETURNING id::text,status,version`, id, next, action, current.number))
 	if err != nil {
 		return mutation{}, err
