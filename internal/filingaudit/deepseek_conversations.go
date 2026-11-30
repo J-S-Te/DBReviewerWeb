@@ -381,7 +381,7 @@ func preserveInitialChecks(initial, updated []Result) []Result {
 // 返回值 合并且去重后的失败结论。
 func mergeProvenIssues(primary, other Result) Result {
 	if other.Message != "" && !strings.Contains(primary.Message, other.Message) {
-		combined := primary.Message + "。另有问题：" + other.Message
+		combined := strings.TrimSpace(primary.Message + "\n" + other.Message)
 		if utf8.RuneCountInString(combined) <= 1600 {
 			primary.Message = combined
 		}

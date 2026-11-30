@@ -10,6 +10,7 @@ import { canPreviewWord, reviewRows, wordEvidenceTarget, wordParagraphKey,
   type WordEvidenceTarget } from '../lib/filingReviewEvidence'
 import { filingReviewCSV, filingReviewCSVName } from '../lib/filingReviewExport'
 import FilingReviewDocument from './FilingReviewDocument.vue'
+import FilingReviewMessage from './FilingReviewMessage.vue'
 
 const props = defineProps<{
   path: string; revision: string; attachments: Attachment[]
@@ -528,7 +529,7 @@ onBeforeUnmount(() => {
                       <strong class="review-status" :data-status="check.status">
                         {{ source === 'deepseek' ? 'AI 预审' : '规则预审' }} · {{ checkLabels[check.status] }}
                       </strong>
-                      <p>{{ check.message }}</p>
+                      <FilingReviewMessage :message="check.message" :status="check.status" />
                       <ul v-if="citations.length" class="review-evidence" aria-label="审核依据">
                         <li v-for="{ evidence, index } in citations" :key="index">
                           <button type="button" class="evidence-button"
@@ -644,7 +645,6 @@ onBeforeUnmount(() => {
 .review-record { margin-block-start: .35rem; color: #344d6b; font-size: .87rem; line-height: 1.45; }
 .review-rule p { margin-block-start: .25rem; font-size: .88rem; line-height: 1.55; }
 .review-rule-result { margin-block-start: .65rem; }
-.review-rule-result > p { margin-block-start: .3rem; line-height: 1.55; }
 .review-status { display: inline-block; padding: .16rem .45rem; border-radius: 5px;
   font-size: .8rem; background: #edf2f8; }
 .review-status[data-status="fail"] { color: #9b2437; background: #fff0f0; }

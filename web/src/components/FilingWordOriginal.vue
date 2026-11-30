@@ -4,7 +4,10 @@ import { wordLayoutParagraphIndex, wordParagraphKey, type FilingTextDocument } f
 import { wordLayoutParagraphText, wordLayoutRenderElement } from '../lib/filingWordLayout'
 import { fitWordCellPictures, prepareWordCellPictures } from '../lib/filingWordPictures'
 
-const props = defineProps<{ url: string; citation?: { document: FilingTextDocument; paragraph: number } }>()
+const props = defineProps<{
+  url: string
+  citation?: { document: FilingTextDocument; paragraph: number; quote?: string }
+}>()
 const emit = defineEmits<{ failed: []; located: [found: boolean]; geometry: [] }>()
 const documentHTML = ref('')
 const frame = ref<HTMLIFrameElement>()
@@ -75,7 +78,13 @@ function revealCitation() {
     return
   }
   const paragraphs = Array.from(content.querySelectorAll<HTMLElement>('section.docx > article p'))
-  const match = wordLayoutParagraphIndex(citation.document, citation.paragraph, paragraphs.map(wordLayoutParagraphText))
+  const pages = Array.from(content.querySelectorAll('section.docx'))
+  const pageNumbers = new Map<Element | null, number>(pages.map((page, index) => [page, index]))
+  const match = wordLayoutParagraphIndex(citation.document, citation.paragraph,
+    paragraphs.map(wordLayoutParagraphText), {
+      pages: paragraphs.map(paragraph => pageNumbers.get(paragraph.closest('section.docx'))),
+      quote: citation.quote,
+    })
   const paragraph = match === undefined ? undefined : paragraphs[match]
   const anchor = paragraph?.getClientRects().length ? paragraph : undefined
   emit('located', Boolean(anchor))
