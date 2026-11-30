@@ -77,7 +77,7 @@ func readMaterials(rows pgx.Rows) (MaterialSnapshot, error) {
 	return out, nil
 }
 
-// insertAttachment 用途为登记已校验的材料并原子替换同类机构备案附件。
+// insertAttachment 用途为登记已校验的材料并原子替换同类申报端备案附件。
 // 参数 ctx 为请求上下文，kind 和 id 标识父记录，institution 为可选机构范围，uploaded 为上传文件。
 // 返回值 已登记附件、是否复用同一材料，或父记录状态、归属及写入错误。
 func (s *Service) insertAttachment(ctx context.Context, kind, id, institution string,
@@ -95,7 +95,7 @@ func (s *Service) insertAttachment(ctx context.Context, kind, id, institution st
 	if err := validateMaterialUpload(ctx, tx, current, kind, id, institution, uploaded); err != nil {
 		return Attachment{}, false, err
 	}
-	replace := kind == filing && institution != ""
+	replace := kind == filing && scopedMaterialUpload(ctx, kind, institution != "")
 	row, reused, err := persistMaterial(ctx, tx, id, uploaded, replace)
 	if err != nil {
 		return Attachment{}, false, err
@@ -111,7 +111,7 @@ func (s *Service) insertAttachment(ctx context.Context, kind, id, institution st
 	return row, reused, tx.Commit(ctx)
 }
 
-// validateMaterialUpload 核对持锁后的机构归属、材料类别、在审限制和重发标识。
+// validateMaterialUpload 用途为核对持锁后的归属、材料类别、在审限制和重发标识。
 // 参数 ctx、tx 为写入事务，current 是锁定记录，kind、id、institution 与 upload 指定待办上传。
 // 返回值 可处理时为空，或材料归属、状态和参数错误。
 func validateMaterialUpload(ctx context.Context, tx pgx.Tx, current stateRow, kind, id,
@@ -123,7 +123,7 @@ func validateMaterialUpload(ctx context.Context, tx pgx.Tx, current stateRow, ki
 	if !editable(current.status) {
 		return ErrConflict
 	}
-	if !allowedUploadKind(kind, upload.Kind, current.submissionProfile, institution != "") {
+	if !allowedUploadKind(kind, upload.Kind, current.submissionProfile, scopedMaterialUpload(ctx, kind, institution != "")) {
 		return ErrInvalid
 	}
 	if kind == report && current.requiresInitialFilingScope(institution) {
@@ -135,7 +135,7 @@ func validateMaterialUpload(ctx context.Context, tx pgx.Tx, current stateRow, ki
 }
 
 // persistMaterial 用途为复用同类最新有效文件，或登记新附件并推进版本。
-// 参数 ctx、tx 为已锁定业务记录的事务，id、uploaded 指定文件与父记录，replace 表示机构材料覆盖上传。
+// 参数 ctx、tx 为已锁定业务记录的事务，id、uploaded 指定文件与父记录，replace 表示备案同类覆盖上传。
 // 返回值 实际附件、是否复用现有附件，或写入错误。
 func persistMaterial(ctx context.Context, tx pgx.Tx, id string, uploaded attachmentRow, replace bool) (Attachment, bool, error) {
 	row := uploaded.Attachment
