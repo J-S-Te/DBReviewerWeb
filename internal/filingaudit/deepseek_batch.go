@@ -45,9 +45,11 @@ responsible_person。分别核对 R05 主管人员及备案表已填写人员，
 responsible_entity。对 R01 保留各责任主体子项及定级责任单位与 unit.Name 的核对结果。报告写下属部门时，先证实上级法人全称再比较。
 表一网络安全、数据安全部门与 R01、R05 按同一角色比对。建设、运维、安全主管、定级责任分别核对，不能因单位不同直接判冲突。
 assets。对 R02 保留图文一致性、设备数量差异及待复核的拓扑事项。以表二 06、07 及表四对照实际部署、互联、边界及采用技术。
-平台等级、平台运维地点和本对象等级、客户运维地点分别比较。图未送检或不可读时保留文字结论及图像核验限制。
+表二 03、表四与 R02 比较适用技术，不能依据报告反推表内勾选。平台等级、平台运维地点和本对象等级、客户运维地点分别比较。图未送检或不可读时保留文字结论及图像核验限制。
 business_description。对 R03 保留业务独立性的判断依据、正文与子系统表的差异，以及独立的互联与数据调用结果。
-表二 04、05 与报告 R03、R10 比较业务功能、服务对象和覆盖范围。表二 03、表四与 R02 比较适用技术，不能依据报告反推表内勾选。
+重点把表二 04 的业务描述当作可能较简短的摘要，按同一定级对象逐项对照报告 R03 承载业务。再核对报告 R10 系统服务描述和表二 05 中明确的服务对象、用途和覆盖范围。
+摘要概括、同义表述和例举详略可视为一致。报告写了更多功能、服务对象或支撑细节时，不因表二少列举就判不一致。R10 用服务场景解释主要用途即可，不要求重复 R03 的功能清单。
+明确不同的业务用途、已声明的排除项、同口径服务对象或范围矛盾才判 fail。找不到支持时用 manual，指出哪项功能或范围、缺哪处原文。释明能对应的核心功能及各方补充信息，尽量引用 businessSection 标记的三个出处。
 carried_data。对 R04 保留数据类别、存储位置、数据责任、级别及使用和流转范围的核对结果，并结合 R06 核对规模。
 以同一对象及数据类别比对表六的个人信息标记、级别、存储和职责。“重要及以上”可对应报告中的重要或核心数据，不能借此推断具体级别。
 表六（10）单位间数据流转按外部单位及方向比对，区别同单位系统调用。第 11 项的数据处理关系分别核对，两字段不能互相代填。
@@ -189,9 +191,6 @@ type documentReviewResult struct {
 func (d *DeepSeek) reviewDocuments(ctx context.Context, docs []Document, unit Unit,
 	progress BatchProgress, batch *BatchResult, store ReviewCheckpoints, keys []string,
 ) ([]reviewedDocument, error) {
-	if err := progress(ReviewingMaterials, nil, len(docs)); err != nil {
-		return nil, err
-	}
 	ctx, cancel := context.WithCancel(ctx)
 	var workers sync.WaitGroup
 	defer func() { cancel(); workers.Wait() }()
@@ -206,16 +205,31 @@ func (d *DeepSeek) reviewDocuments(ctx context.Context, docs []Document, unit Un
 	completed := make(chan documentReviewResult, maxConcurrentModelRequests)
 	states := make([]MaterialReview, len(docs))
 	verified := make([]reviewedDocument, len(docs))
+	queue := make([]int, len(docs))
+	attempts := make([]int, len(docs))
+	for i, doc := range docs {
+		queue[i] = i
+		states[i] = materialOutcome(doc, nil, nil)
+		states[i].Status = "pending"
+	}
+	if err := progress(ReviewingMaterials, states, len(docs)); err != nil {
+		return nil, err
+	}
 	var reviewErr error
-	for next, active := 0, 0; next < len(docs) || active > 0; {
+	for next, active := 0, 0; next < len(queue) || active > 0; {
 		var slot chan struct{}
-		if next < len(docs) && active < maxConcurrentModelRequests {
-			cached, hit, err := loadDocumentReview(ctx, store, keys, next)
+		if next < len(queue) && active < maxConcurrentModelRequests {
+			index := queue[next]
+			var cache ReviewCheckpoints
+			if attempts[index] == 0 {
+				cache = store
+			}
+			cached, hit, err := loadDocumentReview(ctx, cache, keys, index)
 			if err != nil {
 				return nil, err
 			}
 			if hit {
-				result := documentReviewResult{index: next, checks: cached}
+				result := documentReviewResult{index: index, checks: cached}
 				if err := recordDocumentReview(ctx, result, docs, verified, states, batch, nil, keys, progress); err != nil {
 					return nil, err
 				}
@@ -234,16 +248,33 @@ func (d *DeepSeek) reviewDocuments(ctx context.Context, docs []Document, unit Un
 					return nil, err
 				}
 			}
-			index := next
+			index := queue[next]
+			retry := attempts[index] > 0
+			if !retry {
+				states[index].Status = "reviewing"
+				if err := progress(ReviewingMaterials, states, len(docs)); err != nil {
+					<-slot
+					return nil, err
+				}
+			}
+			attempts[index]++
 			next++
 			active++
 			workers.Go(func() {
 				defer func() { <-slot }()
-				checks, err := d.reviewDocument(ctx, docs[index], unit)
+				checks, err := d.reviewDocument(ctx, docs[index], unit, retry)
 				completed <- documentReviewResult{index: index, checks: checks, err: err}
 			})
 		case result := <-completed:
 			active--
+			if errors.Is(result.err, modelOutputLimit) && attempts[result.index] == 1 {
+				queue = append(queue, result.index)
+				states[result.index].Status = "retrying"
+				if err := progress(ReviewingMaterials, states, len(docs)); err != nil {
+					return nil, err
+				}
+				continue
+			}
 			if err := recordDocumentReview(ctx, result, docs, verified, states, batch, store, keys, progress); err != nil {
 				return nil, err
 			}
@@ -284,21 +315,22 @@ func recordDocumentReview(ctx context.Context, result documentReviewResult, docs
 		verified[index] = reviewedDocument{docs[index], checks}
 	}
 	states[index] = materialOutcome(docs[index], checks, result.err)
-	batch.Materials = slices.DeleteFunc(slices.Clone(states), func(state MaterialReview) bool {
-		return state.Status == ""
-	})
+	batch.Materials = slices.Clone(states)
 	return progress(ReviewingMaterials, batch.Materials, len(docs))
 }
 
 // reviewDocument 用途 按原件类别使用一份原件的脱敏文字摘录审核。
 // 参数 ctx、doc、unit 为本轮上下文、单件原件和可信名录。
 // 返回值 该文档的 11 项核验结果或模型错误。
-func (d *DeepSeek) reviewDocument(ctx context.Context, doc Document, unit Unit) ([]Result, error) {
+func (d *DeepSeek) reviewDocument(ctx context.Context, doc Document, unit Unit, retry bool) ([]Result, error) {
 	sources, truncated := prepareAISources(doc)
 	if len(sources) == 0 {
 		return unreadableTextChecks(doc)
 	}
 	input, err := d.requestBody(sources, unit, doc.Kind, truncated)
+	if err == nil && retry {
+		input, err = d.increaseOutputBudget(input)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -356,7 +388,7 @@ func (d *DeepSeek) summarizeReviews(ctx context.Context, files []reviewedDocumen
 	if len(payload) > 240<<10 {
 		return nil, errors.New("终审汇总超出输入范围")
 	}
-	request, err := json.Marshal(completionInput{d.config.Model, d.config.ReasoningEffort, d.config.MaxTokens,
+	request, err := json.Marshal(completionInput{d.config.Model, d.config.ReasoningEffort, d.outputBudget(SummarizingReview),
 		[]aiMessage{{"system", auditSystemPrompt + summaryReviewPrompt}, {"user", string(payload)}},
 		map[string]string{"type": "json_object"}})
 	if err != nil {
@@ -440,7 +472,40 @@ func summarySources(files []reviewedDocument) ([]summaryFile, []preparedSource) 
 		}
 		reports = append(reports, report)
 	}
-	return reports, sources
+	return reports, appendBusinessSources(files, sources, index)
+}
+
+// appendBusinessSources 用途为将可定位的三处业务原文带入材料对照和终审。
+// 参数 files、sources、index 为本批原件、已有来源和出处编号。
+// 返回值 补充业务来源后的引用表。
+func appendBusinessSources(files []reviewedDocument, sources []preparedSource, index map[Evidence]string) []preparedSource {
+	positions := make(map[string]int, len(sources))
+	for n, source := range sources {
+		positions[source.Prompt.ID] = n
+	}
+	for _, file := range files {
+		counts := make(map[string]int)
+		for _, passage := range businessPassages(file.doc) {
+			ref := passage.value.source
+			if ref.Quote == "" || counts[passage.section] >= 3 || len(sources) >= 200 {
+				continue
+			}
+			counts[passage.section]++
+			if id, ok := index[ref]; ok {
+				sources[positions[id]].Prompt.BusinessSection = passage.section
+				continue
+			}
+			entry := aiSource(len(sources)+1, file.doc, ref.Location)
+			entry.Prompt.Text = ref.Quote
+			entry.Prompt.BusinessSection = passage.section
+			entry.Prompt.RuleID = "business_description"
+			entry.Ref = ref
+			index[ref] = entry.Prompt.ID
+			positions[entry.Prompt.ID] = len(sources)
+			sources = append(sources, entry)
+		}
+	}
+	return sources
 }
 
 // preserveDocumentIssues 用途 将仍有单件明确问题的终审通过项交回人工复核并保留专项建议。

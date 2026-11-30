@@ -22,6 +22,9 @@ type DeepSeekConfig struct {
 	VisionRegions           []VisionRegion `json:"vision_regions,omitempty"`
 	TimeoutSeconds          int            `json:"timeout_seconds"`
 	MaxTokens               int            `json:"max_tokens"`
+	ReportMaxTokens         int            `json:"report_max_tokens,omitempty"`
+	SummaryMaxTokens        int            `json:"summary_max_tokens,omitempty"`
+	RetryMaxTokens          int            `json:"retry_max_tokens,omitempty"`
 }
 
 type deepSeekFile struct {
@@ -132,6 +135,11 @@ func readDeepSeekConfig(source io.Reader) (deepSeekFile, error) {
 		config.MaxTokens > 393216 {
 		return config, errors.New("DeepSeek timeout_seconds 须为 5–900，max_tokens 须为 2048–393216")
 	}
+	for _, budget := range []int{config.ReportMaxTokens, config.SummaryMaxTokens, config.RetryMaxTokens} {
+		if budget != 0 && (budget < 2048 || budget > 393216) {
+			return config, errors.New("DeepSeek 分阶段输出上限须为 2048–393216")
+		}
+	}
 	return config, nil
 }
 
@@ -153,7 +161,7 @@ func validReasoningEffort(effort string) bool {
 func (d *DeepSeek) Profile() string {
 	raw, _ := json.Marshal(d.config)
 	digest := sha256.Sum256(raw)
-	return "deepseek-v11-" + hex.EncodeToString(digest[:])
+	return "deepseek-v12-" + hex.EncodeToString(digest[:])
 }
 
 // Timeout 返回一次 DeepSeek API 调用允许的最长时长。

@@ -15,8 +15,14 @@ const publishedChecks = computed(() => latest.value && !latest.value.stale &&
   (latest.value.status === 'succeeded' || latest.value.status === 'failed') ? latest.value.checks : undefined)
 let timer: ReturnType<typeof setTimeout> | undefined
 let request: AbortController | undefined
-const reviewStates = { reviewed: '已审核', unreadable: '未读取到可审核内容', failed: 'AI 审核失败' }
-const progress = computed(() => precheckProgress(latest.value))
+const now = ref(Date.now())
+let elapsedTimer: ReturnType<typeof setInterval> | undefined
+const reviewStates = {
+  pending: '等待审核', reviewing: '独立审核中', retrying: '达到输出上限，正在重试',
+  reviewed: '已审核', unreadable: '未读取到可审核内容', failed: 'AI 审核失败',
+}
+const isActive = computed(() => !latest.value?.stale && (latest.value?.status === 'running' || latest.value?.status === 'queued'))
+const progress = computed(() => precheckProgress(latest.value, now.value))
 const timingLabels = {
   queued: '排队', materials: '读取材料', deepseek: '备案表与定级报告独立审核',
   deepseek_compare: '续审与跨材料核对', deepseek_vision: '图像核验', deepseek_summary: '汇总终审',
@@ -74,6 +80,7 @@ async function read(identifier = 'latest', quiet = false) {
  */
 function update(result: Precheck) {
   latest.value = result
+  now.value = Date.now()
   if (result.status === 'queued' || result.status === 'running') {
     timer = setTimeout(() => void read(result.id, true), 700)
   }
@@ -105,7 +112,12 @@ watch(() => [props.path, props.revision], () => {
   starting.value = false
   void read()
 }, { immediate: true })
+watch(isActive, active => {
+  clearInterval(elapsedTimer)
+  if (active) elapsedTimer = setInterval(() => { now.value = Date.now() }, 1000)
+})
 onBeforeUnmount(() => {
+  clearInterval(elapsedTimer)
   clearTimeout(timer)
   request?.abort()
 })
@@ -146,6 +158,12 @@ onBeforeUnmount(() => {
               已处理 {{ progress.count.processed }} / {{ progress.count.total }} 份
             </span>
           </div>
+          <div v-if="progress.detail" class="precheck-stage-detail">
+            <span>{{ progress.detail }}</span>
+            <span v-if="progress.elapsedSeconds !== undefined" class="precheck-progress-count">
+              本阶段已用时 {{ progress.elapsedSeconds }} 秒
+            </span>
+          </div>
           <div class="precheck-meter" :class="{ 'precheck-meter-running': progress.value === undefined }">
             <progress :value="progress.value" :max="progress.max"
               :aria-label="latest.status === 'running' && latest.progressStage === 'deepseek' && progress.count
@@ -161,14 +179,15 @@ onBeforeUnmount(() => {
             <dd>{{ stage.seconds }} 秒</dd>
           </div>
         </dl>
-        <details v-if="!latest.stale && latest.materialReviews?.length" class="material-checklist">
+        <details v-if="!latest.stale && latest.materialReviews?.length" class="material-checklist"
+          :open="latest.status === 'running' && latest.progressStage === 'deepseek' ? true : undefined">
           <summary>
             逐份审核记录
             <span v-if="!progress && latest.materialReviewTotal">
-              · 已处理 {{ latest.materialReviews.length }} / {{ latest.materialReviewTotal }} 份
+              · 已处理 {{ latest.materialReviews.filter(item => item.status !== 'pending' && item.status !== 'reviewing' && item.status !== 'retrying').length }} / {{ latest.materialReviewTotal }} 份
             </span>
           </summary>
-          <ul class="finding-list">
+          <ul class="finding-list" aria-live="polite">
             <li v-for="review in latest.materialReviews" :key="review.attachmentId + ':' + review.fileName">
               <span>{{ review.fileName }} · {{ review.failureReason || reviewStates[review.status] }}</span>
               <span v-if="review.failedChecks"> · {{ review.failedChecks }} 项异常</span>
@@ -200,7 +219,7 @@ onBeforeUnmount(() => {
               <li v-if="latest.recommendation.manualChecks?.length">
                 人工复核 {{ latest.recommendation.manualChecks.join('、') }}
               </li>
-              <li v-if="latest.recommendation.incomplete">检查结果未覆盖全部 11 项，请重新发起预审。</li>
+              <li v-if="latest.recommendation.incomplete">部分材料或审核项尚未完成，请核对逐份审核记录后重新发起预审。</li>
             </ul>
             <p v-else>必传材料齐全，11 项检查均通过或不适用。</p>
             <small>供监管员复核参考。</small>
@@ -228,6 +247,8 @@ onBeforeUnmount(() => {
   gap: .35rem .9rem; }
 .precheck-progress-label { display: inline-flex; align-items: center; gap: .5rem; font-weight: 650; }
 .precheck-progress-label svg { flex: none; color: var(--primary, #155f9e); }
+.precheck-stage-detail { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .35rem 1rem;
+  color: var(--muted, #526476); font-size: .875rem; }
 .precheck-progress-count { color: var(--muted, #526476); font-size: .875rem; font-variant-numeric: tabular-nums; }
 .precheck-stage-times { display: flex; flex-wrap: wrap; gap: .3rem 1rem; margin-block: .6rem;
   color: var(--muted, #526476); font-size: .875rem; }
