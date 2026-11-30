@@ -33,6 +33,7 @@ async function read() {
     })
     if (current.signal.aborted) return
     if (!page.querySelector('section.docx')) throw new Error('Word 原件没有可预览的页面')
+    keepCellPicturesInFlow(page)
     page.querySelectorAll('script,iframe,object,embed,link,meta,base,form').forEach(node => node.remove())
     page.querySelectorAll('a[href]').forEach(link => link.removeAttribute('href'))
     for (const style of page.querySelectorAll('style')) {
@@ -47,6 +48,22 @@ async function read() {
       </head><body>${page.innerHTML}</body></html>`
   } catch {
     if (!current.signal.aborted) emit('failed')
+  }
+}
+
+/**
+ * 用途 让 Word 预览器渲染的表格浮动图片留在所属单元格，并为图片保留行高。
+ * 参数 page 为尚未装入预览框的 Word 版式。
+ * 返回值 无。
+ */
+function keepCellPicturesInFlow(page: HTMLElement) {
+  // docx-preview 将 VML 图片的绝对定位直接复制到 SVG，网页定位基准可能落到表格之外。
+  for (const image of page.querySelectorAll<SVGImageElement>('td svg > image, th svg > image')) {
+    const picture = image.ownerSVGElement
+    if (picture?.style.position !== 'absolute') continue
+    picture.style.position = 'static'
+    // 单元格按图片尺寸和边距占位，不再采用浮动坐标。
+    picture.style.inset = 'auto'
   }
 }
 
