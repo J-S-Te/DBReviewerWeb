@@ -116,6 +116,9 @@ func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
 				"R01-01 建设时间", "R01-02 建设主体", "R01-03 运行维护主体",
 				"R01-04 安全主管部门", "R01-05 定级责任单位", "R01-06 保护责任声明",
 				"R01-07 系统填报单位一致性", "unit.Name", "上级单位全称",
+				"R02-01 基本要素", "R02-02 物理环境", "R02-03 网络结构", "R02-04 网络边界",
+				"R02-05 安全措施", "R02-06 设备部署", "R02-07 网络拓扑图", "R02-08 新技术和新应用",
+				"负责网络管理的单位或部门", "同一范围、同一统计口径", "拓扑图无法核验",
 				"数据摆渡设备", "云服务模式", "数据处理环节", "未找到", "可替换句",
 				"1、2、2", "2、3、4", "4、5、5", "重要数据至少第三级", "核心数据至少第四级", "较高者",
 				"R01", "R14", "明确要求、条件要求、模板一致性、参考示例和模板建议",
@@ -149,6 +152,9 @@ func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
 			if !strings.Contains(instructions, "定级责任单位与 unit.Name") ||
 				!strings.Contains(payload, filingUnit) {
 				t.Error("终审缺少系统填报单位或定级责任单位一致性检查要求")
+			}
+			if !strings.Contains(instructions, "对 R02 保留图文一致性、设备数量差异及待复核的拓扑事项") {
+				t.Error("终审指令应保留定级对象构成的图文比对结果")
 			}
 			writeBatchCompletion(w, "S2", reportText)
 		default:
