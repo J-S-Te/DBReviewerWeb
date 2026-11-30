@@ -30,10 +30,8 @@ const implementationContactDomain = "implementation_reports.contact"
 // institution 为可选机构范围，lock 表示是否需要写入行锁。
 // 返回值 已还原联系方式的记录，或不存在、读取及解密错误。
 func getRecord(ctx context.Context, reader rowReader, id, institution string, lock bool) (storedRecord, error) {
-	firstReviewer := implementationReviewerSQL("i.status IN ('pending_final','pending_supervision')", initial, final)
-	finalReviewer := implementationReviewerSQL("i.status='pending_supervision'", final, supervision)
 	query := `SELECT ` + summarySQL + `, filing_id::text, reporter, contact, plan, version,
-	  accepted_at, created_by, quota_year,directory_person_id::text,directory_snapshot,` + firstReviewer + `,` + finalReviewer + `
+	  accepted_at, created_by, quota_year,directory_person_id::text,directory_snapshot
 	  FROM implementation_reports i
 	  WHERE id=$1 AND ($2::text='' OR assessment_org COLLATE "C" = $2)
 	  AND ($3::text='' OR COALESCE(i.frozen_organization_name, (SELECT f.organization_name
@@ -48,7 +46,7 @@ func getRecord(ctx context.Context, reader rowReader, id, institution string, lo
 		&item.SubmittedAt, &item.PlannedStart, &item.PlannedEnd, &item.ArchivedAt,
 		&item.FilingID, &item.Reporter, &item.Contact,
 		&item.Plan, &item.Version, &item.AcceptedAt, &item.CreatedBy, &item.QuotaYear,
-		&item.ReporterID, &item.DirectorySnapshot, &item.FirstReviewerID, &item.FinalReviewerID)
+		&item.ReporterID, &item.DirectorySnapshot)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return storedRecord{}, errNotFound
 	}
@@ -68,7 +66,8 @@ func getRecord(ctx context.Context, reader rowReader, id, institution string, lo
 func (s *Service) readPage(ctx context.Context, institution string, options listOptions) (page, error) {
 	query := `SELECT ` + summarySQL + `, created_at FROM implementation_reports i
 	 WHERE ($1::text='' OR strpos(lower(concat_ws(' ',filing_number,system_name,organization_name,assessment_org,reporter)),lower($1))>0)
-	 AND ($2::text='' OR status=$2) AND ($3::text='' OR report_type=$3)
+	 AND ($2::text='' OR status=$2 OR ($2='pending_initial' AND status IN ('pending_final','pending_supervision')))
+	 AND ($3::text='' OR report_type=$3)
 	 AND ($4::timestamptz IS NULL OR (created_at,id)<($4,$5::uuid))
 	 AND ($7::text='' OR assessment_org COLLATE "C" = $7)
 	 AND ($8::text='' OR COALESCE(i.frozen_organization_name, (SELECT f.organization_name

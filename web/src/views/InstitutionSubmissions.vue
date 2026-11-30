@@ -10,14 +10,14 @@ import { params } from '../lib/api'
 import { institutionReportConclusions } from '../lib/assessmentHistory'
 import { filingReviewLabel, statuses, type CaseSummary } from '../lib/domain'
 import { filingApplicationStatuses, applicationTypes, type FilingApplicationSummary } from '../lib/filingApplications'
-import { implementationStatuses, implementationTypes, type ImplementationSummary } from '../lib/implementations'
+import { implementationStatusFilters, implementationStatuses, implementationTypes, type ImplementationSummary } from '../lib/implementations'
 import { queryValue, usePagedList } from '../lib/paging'
 import { businessBadge, businessScopes, refreshBusinessOnFocus, type BusinessAudience } from '../lib/scopedBusiness'
 
 const collections = {
   filings: { label: '备案材料', create: '新报备案', states: statuses },
   'filing-applications': { label: '备案变更与注销', create: '发起变更或注销', states: filingApplicationStatuses },
-  implementations: { label: '实施报备', create: '新建实施报备', states: implementationStatuses },
+  implementations: { label: '实施报备', create: '新建实施报备', states: implementationStatusFilters },
   reports: { label: '测评报告', create: '新报测评报告', states: statuses },
 }
 const props = defineProps<{ resource: keyof typeof collections; audience?: BusinessAudience }>()
@@ -213,7 +213,7 @@ refreshBusinessOnFocus(() => { if (scope.value && !failedReports.value && !uploa
               <span v-else class="status-badge" :class="businessBadge(item.status)">
                 <span aria-hidden="true"></span>{{
                   filingReviewLabel(item.status, 'initialReviewAudience' in item ? item.initialReviewAudience : undefined)
-                    ?? (collection.states as Record<string, string>)[item.status] ?? item.status
+                    ?? ((resource === 'implementations' ? implementationStatuses : collection.states) as Record<string, string>)[item.status] ?? item.status
                 }}
               </span></td>
               <td class="institution-row-actions"><RouterLink class="text-action" :aria-label="'查看 ' + reference(item)"

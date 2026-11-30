@@ -93,7 +93,7 @@ WITH business_day AS (
 	FROM business_cases CROSS JOIN business_day d
 ), implementation AS (
 	SELECT count(*) FILTER (WHERE status IN ('submitted','pending_initial','pending_final','pending_supervision','returned')) AS open,
-	       count(*) FILTER (WHERE status='pending_supervision') AS for_supervision
+	       count(*) FILTER (WHERE status IN ('pending_initial','pending_final','pending_supervision')) AS in_review
 	FROM implementation_reports
 ), hazards AS (
 	SELECT count(*) AS total,
@@ -102,7 +102,7 @@ WITH business_day AS (
 	           AND deadline BETWEEN d.today AND d.today+30) AS due
 	FROM hazard_items CROSS JOIN business_day d
 )
-SELECT c.filing_total,c.filing_new,i.open,i.for_supervision,c.report_initial,c.report_final,h.total,h.closed,h.due
+SELECT c.filing_total,c.filing_new,i.open,i.in_review,c.report_initial,c.report_final,h.total,h.closed,h.due
 FROM cases c CROSS JOIN implementation i CROSS JOIN hazards h
 `
 

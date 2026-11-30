@@ -157,7 +157,7 @@ func TestRoleAccessOnIsolatedDB(t *testing.T) {
 		managed := accessFiling(t, db, "BA-ACCESS-MANAGED", "权限单位甲", "权限机构甲", unitID, orgID)
 		assertOperatorFilingInstitutionEdit(t, handler, unit, managed)
 	})
-	t.Run("未指定机构的首报可撤回", func(t *testing.T) {
+	t.Run("未指定机构的首报可撤回并重提", func(t *testing.T) {
 		assertUnassignedFilingWithdrawal(t, handler, area, unit)
 	})
 
@@ -252,9 +252,9 @@ func assertOperatorFilingInstitutionEdit(t *testing.T, handler http.Handler, ope
 	hit(operator, "PATCH", path, form, 200)
 }
 
-// assertUnassignedFilingWithdrawal 验证无机构首报仍可在审撤回并由监管确认。
+// assertUnassignedFilingWithdrawal 验证无机构首报经监管确认撤回后由原运营者再次提交。
 // 参数 t、handler、regulator、operator 为隔离测试、实际路由与已登录监管和运营者。
-// 返回值 无，撤回申请或确认失败时测试失败。
+// 返回值 无，撤回、再次提交或留痕不符时测试失败。
 func assertUnassignedFilingWithdrawal(t *testing.T, handler http.Handler, regulator, operator *http.Cookie) {
 	t.Helper()
 	const collection = "/api/v1/operator/filings"
@@ -284,8 +284,17 @@ func assertUnassignedFilingWithdrawal(t *testing.T, handler http.Handler, regula
 		"withdrawalId": pending.Request.ID, "expectedVersion": pending.Request.CaseVersion,
 		"decision": "approve", "comment": "同意撤回",
 	}, 200)
-	decodeWorkflow(t, hit(operator, "GET", local, nil, 200), "withdrawn")
+	withdrawn := decodeWorkflow(t, hit(operator, "GET", local, nil, 200), "withdrawn")
 	assertOperatorFilingNotice(t, hit, operator, draft.ID, "withdrawal_approved")
+	reposted := decodeWorkflow(t, hit(operator, "POST", local+"/submit",
+		map[string]int64{"expectedVersion": withdrawn.Version}, 200), "pending_initial")
+	if reposted.ID != draft.ID {
+		t.Fatal("重报应继续使用原备案记录")
+	}
+	history := hit(operator, "GET", local+"/review-history", nil, 200).Body.String()
+	if !strings.Contains(history, `"action":"submit","fromStatus":"withdrawn","toStatus":"pending_initial"`) {
+		t.Fatalf("运营者重报未记录撤回前态: %s", history)
+	}
 }
 
 // assertUnassignedFilingApplications 验证无机构备案的变更、注销进入监管待办并完成两级审核。

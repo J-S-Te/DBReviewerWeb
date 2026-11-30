@@ -37,7 +37,8 @@ func (h endpoint) upload(w http.ResponseWriter, r *http.Request) {
 func (h endpoint) uploadToScope(w http.ResponseWriter, r *http.Request, institution string) {
 	id := r.PathValue("id")
 	current, err := h.service.detailInScope(r.Context(), h.kind, id, institution)
-	if err == nil && (!editable(current.Status) || (institution != "" && current.operatorOrigin)) {
+	if err == nil && (!caseEditable(r.Context(), h.kind, current.Status, current.operatorOrigin) ||
+		(institution != "" && current.operatorOrigin)) {
 		err = ErrConflict
 	}
 	if err != nil {
