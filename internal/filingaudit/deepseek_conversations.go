@@ -15,9 +15,10 @@ const followupPrompt = `
 继续同一材料的审核会话。上一轮 assistant 是服务端核验并整理过的本材料结论。
 第二轮 sources 只含本材料依据、已批准的视觉观察和备案表已核验的依据。图像观察只说明可见状态，真实性须人工确认。
 items 仍按 11 项给出本材料结论。另输出 comparisons 数组，记录不同材料之间的逐规则比较。非跨材料阶段输出空数组。
-JSON 示例：{"items":[{"ruleId":"protection_level","status":"manual","message":"待核实","evidence":[]}],"comparisons":[{"ruleId":"protection_level","status":"conflict","message":"同一对象的最终等级不一致","evidence":[{"sourceId":"S2","quote":"报告原文"},{"sourceId":"FS1","quote":"备案表原文"}]}]}。
+JSON 示例：{"items":[{"ruleId":"protection_level","status":"manual","message":"待核实","evidence":[]}],"comparisons":[{"ruleId":"protection_level","status":"conflict","message":"定级报告 R14 的第三级与备案表表三 03 的第二级不一致","evidence":[{"sourceId":"S2","quote":"报告原文"},{"sourceId":"FS1","quote":"备案表原文"}]}]}。
 comparisons 的 status 只能是 match、conflict 或 unresolved。match 和 conflict 必须引用双方原文并说明对象和口径。
 不可把近似名称、不同角色、分项与最终等级或不同时间当成矛盾。关联不清用 unresolved。
+等级冲突的 message 首句指出具体材料、冲突位置及实际等级，紧接写明与其不一致的同口径位置、各自值及依据。证据不足以确定应改哪一处时，并列有矛盾的各处。全文同一原因引起的重复冲突合为一条。
 业务描述优先读 businessSection 标记的三处正文字段。备案表是可能较简短的功能摘要，逐项确认 R03 承载业务支持的功能，再看 R10 系统服务是否概括对应的用途、服务对象和范围。详略不同、合理同义和功能次序变化可为 match。明确相互排除才是 conflict，缺乏相应出处为 unresolved，并指出具体事项。
 保留单件已确认的缺陷。需要修正上一轮时，说明新依据。只在有可定位观察且无需真实性确认的情况下使用视觉证据。`
 

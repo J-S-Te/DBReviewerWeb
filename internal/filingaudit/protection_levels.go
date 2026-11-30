@@ -276,7 +276,7 @@ func checkMatrixSelection(out *evaluation, doc Document, table, subject, degree 
 	mark := fmt.Sprintf("%s底纹标为%s＋%s（X=%d，Y=%d，%s，底色 #%s）",
 		label, protectionSubjects[y-1], protectionDegrees[x-1], x, y, levelLabel(level), selected.DirectFill)
 	if subject >= 0 && degree >= 0 && (x != degree+1 || y != subject+1) {
-		out.Failed = append(out.Failed, basis+"，"+mark)
+		out.Failed = append(out.Failed, "定级报告"+mark+"，与正文论证不一致，"+basis)
 	} else {
 		out.Notes = append(out.Notes, mark)
 	}
