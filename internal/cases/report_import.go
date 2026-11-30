@@ -182,7 +182,7 @@ func (s *Service) importReportDraft(ctx context.Context, institution, requestID,
 	if err := insertImportedReport(ctx, tx, institution, requestID, plan, identity); err != nil {
 		return mutation{}, false, err
 	}
-	if _, _, err := persistMaterial(ctx, tx, requestID, file); err != nil {
+	if _, _, err := persistMaterial(ctx, tx, requestID, file, false); err != nil {
 		return mutation{}, false, err
 	}
 	result, err := scanMutation(tx.QueryRow(ctx, `SELECT id::text,status,version FROM business_cases WHERE id=$1`, requestID))

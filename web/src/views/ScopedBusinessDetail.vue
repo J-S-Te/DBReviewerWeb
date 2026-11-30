@@ -126,6 +126,9 @@ const canUpload = computed(() => Boolean(fileOptions.value
   && (resource.value === 'hazards' ? canSubmit.value : canEdit.value)))
 const uploadCategories = computed(() => Object.entries(fileOptions.value ?? {})
   .filter(([name]) => name !== filingPackageKind || !operator.value))
+const institutionFilingMaterials = computed(() => !operator.value && resource.value === 'filings')
+const replacingMaterial = computed(() => institutionFilingMaterials.value
+  ? files.value.filter(file => file.kind === kind.value).at(-1) : undefined)
 const implementationStatus = computed(() => record.value?.resource === 'implementations'
   ? record.value.detail.status : undefined)
 const acceptedImplementation = computed(() => !operator.value && Boolean(implementationStatus.value
@@ -378,7 +381,7 @@ function upload() {
   body.append('kind', kind.value)
   body.append('file', file)
   if (record.value.resource === 'remediations') body.append('reportId', record.value.detail.reportId)
-  return mutate('upload', '/attachments', body, '材料已登记。')
+  return mutate('upload', '/attachments', body, replacingMaterial.value ? '同类材料已更新。' : '材料已登记。')
 }
 
 /**
@@ -706,6 +709,8 @@ onScopeDispose(() => {
             </AsyncState>
             <form v-if="canUpload" class="scoped-upload" @submit.prevent="upload">
               <p v-if="resource === 'hazards'" class="muted">请上传本轮整改证据后申请机构复测。</p>
+              <p v-if="replacingMaterial" class="muted">上传成功后将替换「{{ replacingMaterial.fileName }}」。</p>
+              <p v-else-if="institutionFilingMaterials" class="muted">每个材料类别仅保留一份有效文件。</p>
               <p v-if="kind === filingPackageKind" class="muted">
                 ZIP 包须包含备案表和定级报告，支持 PDF、DOC 和 DOCX，通过校验后可一并满足两项必传材料。
               </p>
@@ -724,7 +729,9 @@ onScopeDispose(() => {
               </fieldset>
               <div class="form-actions">
                 <button class="button neutral" type="submit" :disabled="locked">
-                  <Upload :size="16" aria-hidden="true" />{{ operation === 'upload' ? '上传中…' : '上传材料' }}
+                  <Upload :size="16" aria-hidden="true" />{{
+                    operation === 'upload' ? '上传中…' : replacingMaterial ? '替换材料' : '上传材料'
+                  }}
                 </button>
               </div>
             </form>

@@ -77,7 +77,7 @@ func checkConfiguredMaterials(ctx context.Context, tx pgx.Tx, stage, id string) 
 	return nil
 }
 
-// readPolicyMaterials 获取当前申报人可用于提交的附件名称与ID。
+// readPolicyMaterials 用途为获取当前申报人可用于提交的有效附件名称与 ID。
 // 参数 ctx、tx 为办理上下文和事务，stage、id 为提交类型及记录。
 // 返回值 可核对的真实附件或查询错误。
 func readPolicyMaterials(ctx context.Context, tx pgx.Tx, stage, id string) ([]filingpolicy.Material, error) {
@@ -87,7 +87,8 @@ func readPolicyMaterials(ctx context.Context, tx pgx.Tx, stage, id string) ([]fi
 	if stage == filingpolicy.Initial {
 		query = `SELECT a.id::text,a.kind,a.file_name FROM case_attachments a
 			JOIN business_cases c ON c.id=a.case_id
-			WHERE a.case_id=$1 AND ($2='' OR COALESCE(a.merge_history_scope,c.organization_name)=$2)
+			WHERE a.case_id=$1 AND a.superseded_at IS NULL
+			  AND ($2='' OR COALESCE(a.merge_history_scope,c.organization_name)=$2)
 			ORDER BY a.uploaded_at,a.id`
 		args = append(args, operatorFilingScope(ctx))
 	}
