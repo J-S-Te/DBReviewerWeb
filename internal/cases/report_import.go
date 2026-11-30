@@ -1,0 +1,237 @@
+package cases
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"grade-business/internal/directoryref"
+)
+
+var (
+	errReportImportName      = errors.New("report import name is invalid")
+	errReportPlanChanged     = errors.New("latest implementation plan is not selectable")
+	errReportDetailsRequired = errors.New("imported report details are incomplete")
+)
+
+type reportFileIdentity struct {
+	organization, system string
+}
+
+type reportPlanMatch struct {
+	State            string     `json:"state,omitempty"`
+	ImplementationID string     `json:"implementationId,omitempty"`
+	FilingID         string     `json:"-"`
+	FilingNumber     string     `json:"filingNumber,omitempty"`
+	PlanStatus       string     `json:"planStatus,omitempty"`
+	PlannedStart     string     `json:"plannedStart,omitempty"`
+	PlannedEnd       string     `json:"plannedEnd,omitempty"`
+	CreatedAt        *time.Time `json:"createdAt,omitempty"`
+}
+
+// reportFileNames 用途为校验报告文件并拆分精确匹配所需名称。
+// 参数 name 为用户选取的文件名，单位和系统必须由一个半角加号分隔。
+// 返回值 备案匹配名称，以及文件名符合约定时的真值。
+func reportFileNames(name string) (reportFileIdentity, bool) {
+	ext, err := attachmentExtension(name)
+	if err != nil || (ext != ".pdf" && ext != ".docx") {
+		return reportFileIdentity{}, false
+	}
+	org, system, ok := strings.Cut(strings.TrimSuffix(name, filepath.Ext(name)), "+")
+	org, system = strings.TrimSpace(org), strings.TrimSpace(system)
+	return reportFileIdentity{organization: org, system: system}, ok && org != "" && system != "" && !strings.Contains(system, "+")
+}
+
+const reportPlanColumns = `i.id::text,i.filing_id::text,i.filing_number,i.status,
+	to_char(i.planned_start,'YYYY-MM-DD'),to_char(i.planned_end,'YYYY-MM-DD'),i.created_at`
+const reportPlanFrom = ` FROM implementation_reports i JOIN business_cases f ON f.id=i.filing_id
+	WHERE i.assessment_org=$1 AND i.archived_at IS NULL
+	  AND f.kind='filing' AND f.status='approved' AND f.discarded_at IS NULL
+	  AND f.cancelled_at IS NULL AND f.assessment_org=$1`
+const reportPlanLatest = ` ORDER BY i.created_at DESC,i.id DESC LIMIT 1`
+
+const latestReportPlanSQL = `SELECT ` + reportPlanColumns + reportPlanFrom +
+	` AND i.organization_name=$2 AND i.system_name=$3` + reportPlanLatest
+
+const batchReportPlansSQL = `SELECT name.organization,name.system,plan.*
+	FROM (SELECT DISTINCT organization,system FROM unnest($2::text[],$3::text[])
+	      AS input(organization,system)) name
+	CROSS JOIN LATERAL (SELECT ` + reportPlanColumns + reportPlanFrom +
+	` AND i.organization_name=name.organization AND i.system_name=name.system` + reportPlanLatest + `) plan`
+
+type reportPlanReader interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
+// latestReportPlan 用途为查找本机构同名的最新有效实施记录，再判断其审批状态。
+// 参数 ctx、reader 为读取上下文与数据库，institution、name 限定范围，lock 表示锁定所选计划。
+// 返回值 精确匹配结果与审批状态，或数据库错误。
+func latestReportPlan(ctx context.Context, reader reportPlanReader, institution string,
+	name reportFileIdentity, lock bool,
+) (reportPlanMatch, error) {
+	query := latestReportPlanSQL
+	if lock {
+		query += " FOR SHARE OF i"
+	}
+	match, err := scanReportPlan(reader.QueryRow(ctx, query, institution, name.organization, name.system))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return reportPlanMatch{State: "unmatched"}, nil
+	}
+	return match, err
+}
+
+// scanReportPlan 用途为读取实施计划字段并判断最新计划是否通过。
+// 参数 row 为数据库当前行，prefix 为批量查询时在计划字段前返回的匹配名称。
+// 返回值 计划、其可选状态及读取错误。
+func scanReportPlan(row pgx.Row, prefix ...any) (reportPlanMatch, error) {
+	var match reportPlanMatch
+	err := row.Scan(append(prefix, &match.ImplementationID, &match.FilingID, &match.FilingNumber,
+		&match.PlanStatus, &match.PlannedStart, &match.PlannedEnd, &match.CreatedAt)...)
+	if err != nil {
+		return reportPlanMatch{}, err
+	}
+	match.State = "not_approved"
+	if match.PlanStatus == approved {
+		match.State = "matched"
+	}
+	return match, nil
+}
+
+// batchReportPlans 用途为一次查询获取同一机构各组精确名称的最新有效计划。
+// 参数 ctx 用于取消查询，institution 为会话机构，names 为通过格式校验的文件名。
+// 返回值 按单位与系统名称索引的计划和数据库错误，找不到的名称不返回记录。
+func (s *Service) batchReportPlans(ctx context.Context, institution string,
+	names []reportFileIdentity,
+) (map[reportFileIdentity]reportPlanMatch, error) {
+	matches := make(map[reportFileIdentity]reportPlanMatch, len(names))
+	if len(names) == 0 {
+		return matches, nil
+	}
+	organizations := make([]string, 0, len(names))
+	systems := make([]string, 0, len(names))
+	for _, name := range names {
+		organizations = append(organizations, name.organization)
+		systems = append(systems, name.system)
+	}
+	rows, err := s.db.Query(ctx, batchReportPlansSQL, institution, organizations, systems)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name reportFileIdentity
+		match, err := scanReportPlan(rows, &name.organization, &name.system)
+		if err != nil {
+			return nil, err
+		}
+		matches[name] = match
+	}
+	return matches, rows.Err()
+}
+
+// lockedReportPlan 用途为在写入事务中确认所选计划仍是最新通过记录。
+// 参数 ctx、tx 控制事务，institution、identity、selected 为本机构文件名及确认的计划。
+// 返回值 已锁定的计划，或计划、主备案状态变更与数据库错误。
+func lockedReportPlan(ctx context.Context, tx pgx.Tx, institution string,
+	identity reportFileIdentity, selected string,
+) (reportPlanMatch, error) {
+	match, err := latestReportPlan(ctx, tx, institution, identity, true)
+	if err != nil {
+		return reportPlanMatch{}, err
+	}
+	if match.ImplementationID != selected || match.State != "matched" {
+		return reportPlanMatch{}, errReportPlanChanged
+	}
+	if err := lockReportFiling(ctx, tx, match.FilingID, institution); err != nil {
+		return reportPlanMatch{}, err
+	}
+	// 新实施报备创建时锁住主备案。持有主备案锁后重新读取，可识别刚提交的新计划。
+	current, err := latestReportPlan(ctx, tx, institution, identity, false)
+	if err == nil && (current.ImplementationID != selected || current.State != "matched") {
+		err = errReportPlanChanged
+	}
+	return current, err
+}
+
+// importReportDraft 用途为原子登记已匹配计划的草稿及报告正文。
+// 参数 ctx 控制操作，institution、requestID、selected 为机构、去重标识及计划，file 为校验后的文件。
+// 返回值 实际草稿、是否为重复回执和业务或存储错误。
+func (s *Service) importReportDraft(ctx context.Context, institution, requestID, selected string,
+	identity reportFileIdentity, file attachmentRow,
+) (mutation, bool, error) {
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return mutation{}, false, err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,271123882))`, requestID); err != nil {
+		return mutation{}, false, err
+	}
+	prior, err := priorReportImport(ctx, tx, institution, requestID, selected, file)
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return prior, err == nil, err
+	}
+	plan, err := lockedReportPlan(ctx, tx, institution, identity, selected)
+	if err != nil {
+		return mutation{}, false, err
+	}
+	if err := insertImportedReport(ctx, tx, institution, requestID, plan, identity); err != nil {
+		return mutation{}, false, err
+	}
+	if _, _, err := persistMaterial(ctx, tx, requestID, file); err != nil {
+		return mutation{}, false, err
+	}
+	result, err := scanMutation(tx.QueryRow(ctx, `SELECT id::text,status,version FROM business_cases WHERE id=$1`, requestID))
+	if err != nil {
+		return mutation{}, false, err
+	}
+	return result, false, tx.Commit(ctx)
+}
+
+// priorReportImport 用途为同一请求返回已有草稿，防止重试产生重复记录。
+// 参数 ctx、tx 为持有请求锁的事务，institution、id、selected、file 描述首次上传内容。
+// 返回值 业务回执、未找到时的 pgx.ErrNoRows，或标识冲突与数据库错误。
+func priorReportImport(ctx context.Context, tx pgx.Tx, institution, id, selected string,
+	file attachmentRow,
+) (mutation, error) {
+	var result mutation
+	var agrees bool
+	err := tx.QueryRow(ctx, `SELECT c.id::text,c.status,c.version,
+		c.kind='report' AND c.assessment_org=$2 AND c.discarded_at IS NULL
+		AND COALESCE(c.report_implementation_id=$3,false) AND EXISTS (
+		  SELECT 1 FROM case_attachments a WHERE a.case_id=c.id AND a.kind='report_file'
+		    AND a.file_name=$4 AND a.upload_digest=$5)
+		FROM business_cases c WHERE c.id=$1`, id, institution, selected, file.FileName, file.digest).
+		Scan(&result.ID, &result.Status, &result.Version, &agrees)
+	if err == nil && !agrees {
+		return mutation{}, ErrConflict
+	}
+	return result, err
+}
+
+// insertImportedReport 用途为在填写编号、人员和结论前登记已关联实施的报告草稿。
+// 参数 ctx、tx 控制写入，institution、id 为机构和幂等标识，plan、identity 为已锁定关联。
+// 返回值 名录或草稿写入错误，暂未指定测评人员时仍会核对机构可用性。
+func insertImportedReport(ctx context.Context, tx pgx.Tx, institution, id string,
+	plan reportPlanMatch, identity reportFileIdentity,
+) error {
+	var organization string
+	if err := tx.QueryRow(ctx, `SELECT organization_name FROM business_cases WHERE id=$1`, plan.FilingID).Scan(&organization); err != nil {
+		return err
+	}
+	snapshot, err := directoryref.Resolve(ctx, tx, organization, institution, "", false)
+	if err != nil {
+		return err
+	}
+	unit, org, _ := snapshot.References()
+	_, err = tx.Exec(ctx, `INSERT INTO business_cases(id,kind,number,system_name,organization_name,
+		assessment_org,filing_id,submission_profile,report_implementation_id,directory_unit_id,
+		directory_institution_id,directory_snapshot)
+		VALUES($1,'report','',$2,$3,$4,$5,$6,$7,$8,$9,$10)`, id, identity.system,
+		organization, institution, plan.FilingID, institutionSubmissionProfile, plan.ImplementationID, unit, org, snapshot)
+	return constraintError(err)
+}

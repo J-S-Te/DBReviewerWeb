@@ -2590,6 +2590,81 @@ paths:
                     format: date-time
         default:
           "$ref": "#/components/responses/Error"
+  "/institution/reports/import-matches":
+    parameters:
+    - "$ref": "#/components/parameters/FeedbackInstitution"
+    post:
+      operationId: matchInstitutionReportImports
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [fileNames]
+              properties:
+                fileNames:
+                  type: array
+                  minItems: 1
+                  maxItems: 50
+                  items: {type: string}
+                query:
+                  type: string
+                  maxLength: 200
+                  description: 仅对单份报告可按单位、系统、备案编号或实施记录 ID 重新检索。
+      responses:
+        '200':
+          description: 按输入顺序返回当前机构的最新实施计划及可选状态。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    maxItems: 50
+                    items:
+                      allOf:
+                      - "$ref": "#/components/schemas/InstitutionReportImplementation"
+                      - type: object
+                        required: [state]
+                        properties:
+                          state:
+                            type: string
+                            enum: [invalid_name, unmatched, not_approved, matched]
+        default:
+          "$ref": "#/components/responses/Error"
+  "/institution/reports/import-drafts":
+    parameters:
+    - "$ref": "#/components/parameters/FeedbackInstitution"
+    post:
+      operationId: createInstitutionReportImportDraft
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [requestId, implementationId, file]
+              properties:
+                requestId: {type: string, format: uuid}
+                implementationId: {type: string, format: uuid}
+                file:
+                  type: string
+                  format: binary
+                  description: 20 MiB 内的 PDF 或 DOCX，文件名使用单位名称+系统名称。
+      responses:
+        '201':
+          description: 草稿及附件已保存，相同请求标识和内容重试返回原草稿。
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Mutation"
+        default:
+          "$ref": "#/components/responses/Error"
   "/institution/reports/{id}":
     parameters:
     - "$ref": "#/components/parameters/FeedbackInstitution"
@@ -16045,6 +16120,15 @@ components:
         acknowledgedAt:
           type: string
           format: date-time
+    InstitutionReportImplementation:
+      type: object
+      properties:
+        implementationId: {type: string, format: uuid}
+        filingNumber: {type: string}
+        planStatus: {type: string}
+        plannedStart: {type: string, format: date}
+        plannedEnd: {type: string, format: date}
+        createdAt: {type: string, format: date-time}
     InstitutionReport:
       type: object
       additionalProperties: false
@@ -16076,6 +16160,7 @@ components:
         risk:
           type: string
           enum:
+          - ''
           - low
           - medium
           - high
@@ -16111,6 +16196,11 @@ components:
           format: uuid
         filingNumber:
           type: string
+        implementationId:
+          type: string
+          format: uuid
+        implementationPlan:
+          "$ref": "#/components/schemas/InstitutionReportImplementation"
         organizationName:
           type: string
         assessmentOrg:

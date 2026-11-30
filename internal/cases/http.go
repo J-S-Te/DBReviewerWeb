@@ -17,7 +17,7 @@ type endpoint struct {
 	kind    string
 }
 
-// Register 挂载备案、生命周期申请、测评及本地机构回传接口。
+// Register 用途为挂载备案、测评、机构批量导入和其他业务路由。
 // 参数 mux 为管理端使用的 HTTP 路由器。
 // 返回值 无。
 func (s *Service) Register(mux *http.ServeMux) {
@@ -44,6 +44,7 @@ func (s *Service) Register(mux *http.ServeMux) {
 	s.registerReportFeedback(mux)
 	s.registerInstitutionFilings(mux)
 	s.registerInstitutionCollections(mux)
+	s.registerInstitutionReportImport(mux)
 	s.registerInstitutionBulk(mux)
 	s.registerMaterialIssues(mux)
 	s.registerFilingHistoryImport(mux)
@@ -237,7 +238,7 @@ func respond(w http.ResponseWriter, status int, result any, err error) {
 	httpx.JSON(w, status, result)
 }
 
-// respondError 将内部错误转换成可公开的状态、代码和业务提示。
+// respondError 用途为将内部错误转换成可公开的状态、代码和业务提示。
 // 参数 w 为响应对象，err 为业务操作或数据库错误。
 // 返回值 无。
 func respondError(w http.ResponseWriter, err error) {
@@ -257,6 +258,12 @@ func respondError(w http.ResponseWriter, err error) {
 		httpx.Error(w, http.StatusConflict, "conflict", "记录已变化，请刷新后核对可操作状态。")
 	case errors.Is(err, ErrFilingInactive):
 		httpx.Error(w, http.StatusConflict, "filing_inactive", "请核对备案是否已通过并且仍然有效。")
+	case errors.Is(err, errReportPlanChanged):
+		httpx.Error(w, http.StatusConflict, "implementation_changed", "最新实施计划未通过或已变化，请重新检索。")
+	case errors.Is(err, errReportImportName):
+		httpx.Error(w, http.StatusBadRequest, "report_import_name", "请将 PDF 或 DOCX 文件命名为「单位名称+系统名称」。")
+	case errors.Is(err, errReportDetailsRequired):
+		httpx.Error(w, http.StatusBadRequest, "report_details_required", "请先编辑草稿，补全报告编号、测评人员和等级测评结论。")
 	case errors.Is(err, directoryref.ErrUnavailable):
 		httpx.Error(w, http.StatusConflict, "directory_unavailable", err.Error())
 	case errors.Is(err, directoryref.ErrPersonRequired):

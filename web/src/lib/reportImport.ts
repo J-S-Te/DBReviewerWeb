@@ -1,0 +1,43 @@
+import { api, params } from './api'
+import type { CaseMutation } from './domain'
+
+export const reportImportLimit = 50
+export const reportImportMaxSize = 20 * 1024 * 1024
+
+export interface ReportImplementationPlan {
+  filingNumber: string
+  planStatus: string
+  plannedStart: string
+  plannedEnd: string
+  createdAt: string
+}
+
+export interface ReportImportMatch extends Partial<ReportImplementationPlan> {
+  state: 'matched' | 'not_approved' | 'unmatched' | 'invalid_name'
+  implementationId?: string
+}
+
+/**
+ * 用途 将本批文件名发送给服务端精确匹配实施计划，或重新检索单份报告。
+ * 参数 institution 为当前机构，names 为按顺序匹配的文件名，query 为可选检索词，signal 控制取消。
+ * 返回值 服务端按输入顺序给出的匹配结果。
+ */
+export async function findReportPlans(institution: string, names: string[], query?: string, signal?: AbortSignal) {
+  const response = await api<{ items: ReportImportMatch[] }>('/institution/reports/import-matches' + params({ institution }), {
+    method: 'POST', body: { fileNames: names, query }, signal,
+  })
+  return response.items
+}
+
+/**
+ * 用途 上传一份预选报告并生成可补充的实际草稿。
+ * 参数 institution 为当前机构，file 为原始文件，implementationId 为所选计划，id 为稳定的重试标识。
+ * 返回值 成功生成或重用的草稿回执。
+ */
+export function uploadReportDraft(institution: string, file: File, implementationId: string, id: string) {
+  const body = new FormData()
+  body.append('file', file)
+  body.append('implementationId', implementationId)
+  body.append('requestId', id)
+  return api<CaseMutation>('/institution/reports/import-drafts' + params({ institution }), { method: 'POST', body })
+}
