@@ -2,6 +2,7 @@ package filingaudit
 
 import (
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -38,7 +39,11 @@ func prepareAISources(doc Document) ([]preparedSource, bool) {
 	remaining := 24 << 10
 	truncated := false
 	lines := maskedLineTexts(doc.Lines)
-	var matrixLines, gradeLines, otherLines []int
+	var matrixLines, gradeLines, businessLines, otherLines []int
+	business := make(map[int]string)
+	for _, passage := range businessPassages(doc) {
+		business[passage.line] = passage.section
+	}
 	var grades map[int]bool
 	if doc.Kind == report {
 		grades = reportLevelLines(doc)
@@ -47,13 +52,15 @@ func prepareAISources(doc Document) ([]preparedSource, bool) {
 		switch {
 		case doc.Kind == report && line.Matrix != nil:
 			matrixLines = append(matrixLines, index)
+		case business[index] != "":
+			businessLines = append(businessLines, index)
 		case grades[index]:
 			gradeLines = append(gradeLines, index)
 		default:
 			otherLines = append(otherLines, index)
 		}
 	}
-	for _, index := range append(append(matrixLines, gradeLines...), otherLines...) {
+	for _, index := range slices.Concat(matrixLines, gradeLines, businessLines, otherLines) {
 		if remaining < 120 || len(sources) >= 480 {
 			truncated = true
 			break
@@ -66,6 +73,7 @@ func prepareAISources(doc Document) ([]preparedSource, bool) {
 		}
 		entry := aiSource(len(sources)+1, doc, line.Location)
 		entry.Prompt.Text = text
+		entry.Prompt.BusinessSection = business[index]
 		if doc.Kind == report {
 			entry.Prompt.Matrix = line.Matrix
 		}

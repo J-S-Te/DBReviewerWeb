@@ -37,14 +37,15 @@ type DeepSeek struct {
 }
 
 type promptSource struct {
-	Kind     string      `json:"kind,omitempty"`
-	RuleID   string      `json:"ruleId,omitempty"`
-	ID       string      `json:"sourceId"`
-	Category string      `json:"category"`
-	File     string      `json:"fileName"`
-	Location string      `json:"location"`
-	Text     string      `json:"text,omitempty"`
-	Matrix   *matrixCell `json:"matrixCell,omitempty"`
+	BusinessSection string      `json:"businessSection,omitempty"`
+	Kind            string      `json:"kind,omitempty"`
+	RuleID          string      `json:"ruleId,omitempty"`
+	ID              string      `json:"sourceId"`
+	Category        string      `json:"category"`
+	File            string      `json:"fileName"`
+	Location        string      `json:"location"`
+	Text            string      `json:"text,omitempty"`
+	Matrix          *matrixCell `json:"matrixCell,omitempty"`
 }
 
 type preparedSource struct {
@@ -146,7 +147,7 @@ func (d *DeepSeek) requestBody(sources []preparedSource, unit Unit, kind string,
 		return nil, err
 	}
 	parts := []aiContent{{Type: "text", Text: string(text)}}
-	return json.Marshal(completionInput{d.config.Model, d.config.DocumentReasoningEffort, d.config.MaxTokens,
+	return json.Marshal(completionInput{d.config.Model, d.config.DocumentReasoningEffort, d.outputBudget(kind),
 		[]aiMessage{{"system", instructions}, {"user", parts}}, map[string]string{"type": "json_object"}})
 }
 

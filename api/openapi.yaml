@@ -18323,6 +18323,10 @@ components:
           type: string
           description: 预审执行中的当前阶段
           enum: [materials, deepseek, deepseek_compare, deepseek_vision, deepseek_summary, local_rules, fallback]
+        stageStartedAt:
+          type: string
+          format: date-time
+          description: 当前排队或执行阶段的开始时间
         stageDurationsMs:
           type: object
           description: 已结束阶段的实际耗时，单位毫秒
@@ -18350,7 +18354,7 @@ components:
             properties:
               attachmentId: {type: string, format: uuid}
               fileName: {type: string}
-              status: {type: string, enum: [reviewed, unreadable, failed]}
+              status: {type: string, enum: [pending, reviewing, retrying, reviewed, unreadable, failed]}
               failureReason: {type: string}
               failedChecks: {type: integer, minimum: 1}
               manualChecks: {type: integer, minimum: 1}

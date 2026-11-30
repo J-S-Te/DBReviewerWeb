@@ -80,12 +80,13 @@ export interface Precheck {
   fallbackReason?: string
   failure?: string
   progressStage?: 'materials' | 'deepseek' | 'deepseek_compare' | 'deepseek_vision' | 'deepseek_summary' | 'local_rules' | 'fallback'
+  stageStartedAt?: string
   stageDurationsMs?: Partial<Record<NonNullable<Precheck['progressStage']> | 'queued', number>>
   materialReviewTotal?: number
   materialReviews?: {
     attachmentId: string
     fileName: string
-    status: 'reviewed' | 'unreadable' | 'failed'
+    status: 'pending' | 'reviewing' | 'retrying' | 'reviewed' | 'unreadable' | 'failed'
     failureReason?: string
     failedChecks?: number
     manualChecks?: number

@@ -18,6 +18,7 @@ items 仍按 11 项给出本材料结论。另输出 comparisons 数组，记录
 JSON 示例：{"items":[{"ruleId":"protection_level","status":"manual","message":"待核实","evidence":[]}],"comparisons":[{"ruleId":"protection_level","status":"conflict","message":"同一对象的最终等级不一致","evidence":[{"sourceId":"S2","quote":"报告原文"},{"sourceId":"FS1","quote":"备案表原文"}]}]}。
 comparisons 的 status 只能是 match、conflict 或 unresolved。match 和 conflict 必须引用双方原文并说明对象和口径。
 不可把近似名称、不同角色、分项与最终等级或不同时间当成矛盾。关联不清用 unresolved。
+业务描述优先读 businessSection 标记的三处正文字段。备案表是可能较简短的功能摘要，逐项确认 R03 承载业务支持的功能，再看 R10 系统服务是否概括对应的用途、服务对象和范围。详略不同、合理同义和功能次序变化可为 match。明确相互排除才是 conflict，缺乏相应出处为 unresolved，并指出具体事项。
 保留单件已确认的缺陷。需要修正上一轮时，说明新依据。只在有可定位观察且无需真实性确认的情况下使用视觉证据。`
 
 type reviewedFact struct {
@@ -375,14 +376,26 @@ func (d *DeepSeek) runConversationRequest(ctx context.Context, stage string, wir
 		return ctx.Err()
 	}
 	var err error
-	for range 2 {
+	for attempt := range 2 {
 		if store != nil {
 			if err := store.BeforeRequest(ctx); err != nil {
 				return err
 			}
 		}
 		_, err = d.complete(withUsageStage(ctx, stage), wire, validate)
-		if !errors.Is(err, modelInvalid) || ctx.Err() != nil {
+		if ctx.Err() != nil || attempt == 1 {
+			return err
+		}
+		switch {
+		case errors.Is(err, modelOutputLimit):
+			var marshalErr error
+			wire, marshalErr = d.increaseOutputBudget(wire)
+			if marshalErr != nil {
+				return marshalErr
+			}
+		case errors.Is(err, modelInvalid):
+			continue
+		default:
 			return err
 		}
 	}

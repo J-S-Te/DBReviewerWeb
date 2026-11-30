@@ -137,7 +137,7 @@ func TestDeepSeekResumesAfterOutputLimit(t *testing.T) {
 			t.Error(err)
 			return
 		}
-		if strings.Contains(string(body), "合成备案表.docx") && !strings.Contains(string(body), "fileReviews") && !strings.Contains(string(body), "cross_check") && formCalls.Add(1) == 1 {
+		if strings.Contains(string(body), "合成备案表.docx") && !strings.Contains(string(body), "fileReviews") && !strings.Contains(string(body), "cross_check") && formCalls.Add(1) <= 2 {
 			fmt.Fprint(w, `{"choices":[{"finish_reason":"length","message":{"content":""}}]}`)
 			return
 		}
@@ -154,12 +154,12 @@ func TestDeepSeekResumesAfterOutputLimit(t *testing.T) {
 	var events []Usage
 	ctx := WithUsageObserver(t.Context(), func(_ context.Context, usage Usage) { events = append(events, usage) })
 	failed, err := model.AssessWithCheckpoints(ctx, docs, Unit{}, nil, store)
-	if err == nil || !strings.Contains(err.Error(), "输出上限") || calls.Load() != 2 ||
+	if err == nil || !strings.Contains(err.Error(), "输出上限") || calls.Load() != 3 ||
 		len(failed.Materials) != 2 || failed.Materials[0].Status != "failed" ||
 		!strings.Contains(failed.Materials[0].FailureReason, "输出上限") || failed.Materials[1].Status != "reviewed" {
 		t.Fatalf("应保留输出截断原因和另一份结论：%+v, %v", failed, err)
 	}
-	if len(events) != 2 || !slices.ContainsFunc(events, func(event Usage) bool {
+	if len(events) != 3 || !slices.ContainsFunc(events, func(event Usage) bool {
 		return event.Outcome == "incomplete_response" && event.FinishReason == "length" && event.Validation == ""
 	}) || !slices.ContainsFunc(events, func(event Usage) bool {
 		return event.Outcome == "success" && event.FinishReason == "stop" && event.Validation == "valid"
@@ -167,7 +167,7 @@ func TestDeepSeekResumesAfterOutputLimit(t *testing.T) {
 		t.Fatalf("应记录上游终止原因和独立的业务校验状态：%+v", events)
 	}
 	resumed, err := model.AssessWithCheckpoints(t.Context(), docs, Unit{}, nil, store)
-	if err != nil || calls.Load() != 5 || formCalls.Load() != 2 || len(resumed.Checks) != 11 {
+	if err != nil || calls.Load() != 6 || formCalls.Load() != 3 || len(resumed.Checks) != 11 {
 		t.Fatalf("续跑只应调用失败的备案表、材料对照及终审：%+v, %v", resumed, err)
 	}
 }
