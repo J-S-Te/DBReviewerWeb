@@ -41,54 +41,63 @@ test('示例批注只在主动进入示例时显示，原件视图保持真实�
   assert.doesNotMatch(evidenceMarkup({ example: false, hasPDF: true }), /data-evidence-paper/)
 })
 
-test('前后不一致：跨页问题自动双列并标出原文，摘录编号与文本层包围盒按条目切分', async () => {
-  const { readRun, runCard, orderedQuotes, isInconsistent, quoteBoxes } = await import(evidenceURL)
+test('跨页批注可按页对照，原有摘录仅作为批注文字展示', async () => {
+  const { readRun, runCard, orderedQuotes, reviewPagePair } = await import(evidenceURL)
   const run = readRun(sampleRun)
+  const cross = run.items[0]
+  const card = runCard(cross, { selected: 'i1', filters: { page: 3 }, total: 40 })
+  assert.match(card, /自动并排打开标注的 PDF 页/)
+  assert.doesNotMatch(card, /高亮|原文未定位/)
+  assert.deepEqual(orderedQuotes(cross, 26).map(q => [q.index, q.pageNo]), [[1, 26], [2, 3]])
+  assert.deepEqual(reviewPagePair(cross, undefined, 1), { page: 3, comparePage: 26 })
+  assert.deepEqual(reviewPagePair(cross, 26, 3), { page: 26, comparePage: 3 })
+  assert.deepEqual(reviewPagePair(cross, 99, 1), { page: 3, comparePage: 26 })
+  assert.deepEqual(reviewPagePair(run.items[2], undefined, 31), { page: 31, comparePage: null })
+})
+
+test('正式结果工具栏提供初始未激活的全屏复核入口', async () => {
+  const { readRun, runMarkup } = await import(evidenceURL)
+  const markup = runMarkup(readRun(sampleRun), true)
+  assert.match(markup, /data-run-focus\s+aria-pressed="false">全屏复核/)
+})
+
+test('复核列表按物理页排序，卡片、筛选和页地图均不展示严重度', async () => {
+  const { readRun, runMarkup, runCard, pageMapMarkers } = await import(evidenceURL)
+  const first = { item_id: 'early', item_type: 'FINDING', title: '前页问题', priority: 'P2', primary_page: 2 }
+  const last = { item_id: 'late', item_type: 'FINDING', title: '后页问题', priority: 'P0', primary_page: 8 }
+  const run = readRun({ ...sampleRun, items: [last, first] })
+  assert.deepEqual(run.items.map(item => item.itemId), ['early', 'late'])
+  assert.doesNotMatch(runCard(run.items[0], { filters: { page: 2 } }), /P2 一般|m8-run-tag/)
+  assert.doesNotMatch(runMarkup(run, true), /data-run-filter="priority"/)
+  assert.match(pageMapMarkers([3], run.pageIssueCounts, 40)[0].title, /审核发现 1/)
+})
+
+test('物理页和逻辑页分开显示，越界与错附件的跳转不可用', async () => {
+  const { readRun, runCard, reviewPagePair, reviewPDFBinding } = await import(evidenceURL)
+  const run = readRun({ ...sampleRun, page_labels: { 3: 'iv', 26: 11, 41: '附 12', '-2': '无效' } })
   const item = run.items[0]
-  assert.equal(isInconsistent(item), true)
-  assert.equal(isInconsistent({ pages: [3], kind: 'CROSS_PAGE' }), true)
-  assert.equal(isInconsistent(run.items[2]), false)
-  // 当前页优先、主证据其次，编号从 1 起；无关页与空摘录不参与。
-  assert.deepEqual(orderedQuotes(item, 3).map((quote) => [quote.index, quote.pageNo]), [[1, 3], [2, 26]])
-  assert.deepEqual(orderedQuotes(item, 26).map((quote) => [quote.index, quote.pageNo]), [[1, 26], [2, 3]])
-  assert.deepEqual(orderedQuotes({ pages: [3], quotes: [{ pageNo: 9, quote: 'x' }, { pageNo: 3, quote: '' }] }, 3), [])
-  const open = runCard(item, { selected: 'i1', filters: { page: 3 } })
-  assert.match(open, /m8-run-kind is-cross">前后不一致</)
-  assert.match(open, /前后不一致：已自动切换双列对照/)
-  assert.match(open, /<i\s+class="m8-run-quote-no">1<\/i>第 3 页/)
-  assert.match(open, /<i\s+class="m8-run-quote-no">2<\/i>第 26 页/)
-  const single = runCard(run.items[2], { selected: 'i3', filters: { page: 1 } })
-  assert.doesNotMatch(single, /is-cross|前后不一致/)
+  const view = { selected: 'i1', filters: { page: 3 }, logicalLabels: run.pageLabels, total: 20 }
+  const html = runCard(item, view)
+  assert.match(html, /PDF 第 3 页 · 逻辑第 iv 页/)
+  assert.match(html, /data-run-page="26"[^>]*disabled[^>]*>PDF 第 26 页 · 超出原件页数/)
+  assert.match(runCard(item, { ...view, logicalLabels: new Map() }), /PDF 第 3 页 · 逻辑页未标注/)
+  assert.deepEqual(reviewPagePair(item, 26, 1, 20), { page: 3, comparePage: null })
+  assert.match(reviewPDFBinding(run, 'a2', 40, 2), /另一份 PDF/)
+  assert.match(reviewPDFBinding(run, 'a1', 39, 1), /页数不一致/)
+  assert.match(reviewPDFBinding({ ...run, attachmentId: '' }, 'a1', 40, 2), /未指定/)
+  assert.equal(reviewPDFBinding(run, 'a1', 40, 1), '')
+})
+
+test('问题页选择优先保留当前记录，其次选择以该页为主证据的记录', async () => {
+  const { reviewIssueOnPage } = await import(evidenceURL)
   const items = [
-    { str: '资产总额 ', transform: [10, 0, 0, 10, 100, 500], width: 50, height: 10 },
-    { str: '1,280,000', transform: [10, 0, 0, 10, 150, 500], width: 54, height: 10 },
-    { str: ' 元', transform: [10, 0, 0, 10, 205, 500], width: 15, height: 10 },
-    { str: '其他', transform: [10, 0, 0, 10, 300, 500], width: 20, height: 10 },
+    { itemId: 'cross', primaryPage: 6, pages: [6, 110] },
+    { itemId: 'single', primaryPage: 110, pages: [110] },
   ]
-  // 整句横跨三个文本条目：按条目各出一个包围盒，纵向按基线上 0.9、下 0.2 倍字高。
-  assert.deepEqual(quoteBoxes(items, '资产总额 1,280,000 元'),
-    [[100, 498, 150, 509], [150, 498, 204, 509], [205, 498, 220, 509]])
-  // 从条目中间命中时按字符占比切分宽度；数字条目被完整覆盖时保持整段宽度。
-  assert.deepEqual(quoteBoxes(items, '总额 1,280,000'), [[125, 498, 150, 509], [150, 498, 204, 509]])
-  // 整句找不到时放宽为前 12 个字。
-  assert.deepEqual(quoteBoxes(items, '资产总额 1,280,000 元 多出的尾巴'),
-    [[100, 498, 150, 509], [150, 498, 198, 509]])
-  assert.deepEqual(quoteBoxes(items, '完全不存在的文字'), [])
-  assert.deepEqual(quoteBoxes(items, ''), [])
-  assert.deepEqual(quoteBoxes(null, '资产总额'), [])
-  // 扫描件 OCR 常把页码拆成"第"、" "、"4"、" "、"页"：短摘录也要能跨空白条目命中。
-  const ocr = [
-    { str: '第', transform: [9, 0, 0, 9, 265.01, 61.344], width: 9, height: 9 },
-    { str: ' ', transform: [9, 0, 0, 9, 274.01, 61.344], width: 2.28, height: 0 },
-    { str: '4', transform: [9, 0, 0, 9, 276.29, 61.344], width: 4.5, height: 9 },
-    { str: ' ', transform: [9, 0, 0, 9, 280.79, 61.344], width: 2.22, height: 0 },
-    { str: '页', transform: [9, 0, 0, 9, 283.01, 61.344], width: 9, height: 9 },
-    { str: ' ', transform: [9, 0, 0, 9, 292.01, 61.344], width: 2.28, height: 0 },
-  ]
-  // 纵向按基线上 0.9、下 0.2 倍字高，用同一公式生成期望值避免浮点尾差。
-  const y1 = 61.344 - 9 * 0.2, y2 = 61.344 + 9 * 0.9
-  assert.deepEqual(quoteBoxes(ocr, '第 4 页'), [[265.01, y1, 274.01, y2], [276.29, y1, 280.79, y2],
-    [283.01, y1, 292.01, y2]])
+  assert.equal(reviewIssueOnPage(items, 110, 'cross').itemId, 'cross')
+  assert.equal(reviewIssueOnPage(items, 110, '').itemId, 'single')
+  assert.equal(reviewIssueOnPage(items, 6, 'single').itemId, 'cross')
+  assert.equal(reviewIssueOnPage(items, 45, ''), undefined)
 })
 
 test('曲线沿双栏间隙从原文锚点连接到当前批注', async () => {
@@ -124,6 +133,23 @@ test('适应宽度允许长页在阅读区内纵向滚动', async () => {
   }), { width: 450, height: 600, scale: 0.75 })
 })
 
+test('高分屏提升 PDF 画布像素且保留显示宽度，大页限制画布内存', async () => {
+  const { renderPDFCanvas } = await import(evidenceURL)
+  const canvas = { style: {}, ownerDocument: { defaultView: { devicePixelRatio: 2 } } }
+  const page = { render: parameters => parameters }
+  const viewport = { width: 582, height: 823 }
+  const parameters = renderPDFCanvas(page, canvas, viewport)
+  assert.equal(canvas.style.width, '582px')
+  assert.deepEqual([canvas.width, canvas.height], [1164, 1646])
+  assert.deepEqual(parameters.transform, [2, 0, 0, 2, 0, 0])
+  assert.equal(parameters.viewport, viewport)
+
+  renderPDFCanvas(page, canvas, { width: 3000, height: 4100 })
+  assert.equal(canvas.style.width, '3000px')
+  assert.ok(canvas.width <= 4096 && canvas.height <= 4096)
+  assert.ok(canvas.width * canvas.height <= 8 * 1024 * 1024)
+})
+
 const sampleRun = {
   run_id: 'run-1', attachment_id: 'a1', report_sha256: 'ABCDEF12', status: 'COMPLETED_WITH_GAPS',
   summary: { source_page_count: 40, processed_page_count: 38, finding_total: 2, gap_total: 1 },
@@ -141,16 +167,13 @@ const sampleRun = {
   ],
 }
 
-test('审核批次按严重度与主跳页排序，页码、摘录、数值与判定均按契约解析', async () => {
-  const { readRun, decisionTally, issuePages, pageSeverity, pageMapMarkers } = await import(evidenceURL)
+test('审核批次按主跳页排序，页码、摘录、数值与判定均按契约解析', async () => {
+  const { readRun, decisionTally, issuePages, pageMapMarkers } = await import(evidenceURL)
   const run = readRun(sampleRun)
   assert.deepEqual(run.items.map(item => item.itemId), ['i1', 'i2', 'i3'])
   assert.deepEqual(run.summary, { sourcePageCount: 40, processedPageCount: 38, findingTotal: 2, gapTotal: 1 })
   assert.deepEqual(run.limitations, ['扫描页未识别'])
   assert.deepEqual(issuePages(run), [3, 26, 40])
-  assert.equal(pageSeverity(run.pageIssueCounts.get(3)), 'P0')
-  assert.equal(pageSeverity(run.pageIssueCounts.get(40)), 'GAP')
-  assert.equal(pageSeverity(undefined), null)
   const first = run.items[0]
   assert.deepEqual(first.pages, [3, 26])
   assert.equal(first.primaryPage, 3)
@@ -164,10 +187,10 @@ test('审核批次按严重度与主跳页排序，页码、摘录、数值与�
   assert.deepEqual(decisionTally(run.items), { confirmed: 1, dismissed: 0, pending: 2, total: 3 })
   const markers = pageMapMarkers(issuePages(run), run.pageIssueCounts, 40, [26])
   assert.equal(markers.length, 3)
-  assert.deepEqual([markers[0].page, markers[0].level, markers[0].related, Math.round(markers[0].left)],
-    [3, 'p0', false, 5])
+  assert.deepEqual([markers[0].page, markers[0].related, Math.round(markers[0].left)],
+    [3, false, 5])
   assert.equal(markers[1].related, true)
-  assert.equal(markers[2].title, '第 40 页 · 缺口 1')
+  assert.equal(markers[2].title, '第 40 页 · 解析缺口 1')
   assert.deepEqual(pageMapMarkers([3], run.pageIssueCounts, 1), [])
   assert.throws(() => readRun({}), /缺少标识/)
   assert.throws(() => readRun(null), /结构无效/)
@@ -176,10 +199,9 @@ test('审核批次按严重度与主跳页排序，页码、摘录、数值与�
 test('筛选、问题页跳转、判定覆盖与补正草稿只基于已确认条目', async () => {
   const { readRun, filterItems, neighborPage, applyDecision, correctionDraft } = await import(evidenceURL)
   let run = readRun(sampleRun)
-  const base = { tab: 'finding', priority: 'ALL', decision: 'ALL', currentPageOnly: false, page: 3 }
+  const base = { tab: 'finding', decision: 'ALL', currentPageOnly: false, page: 3 }
   assert.deepEqual(filterItems(run.items, base).map(item => item.itemId), ['i1', 'i2'])
   assert.deepEqual(filterItems(run.items, { ...base, tab: 'gap' }).map(item => item.itemId), ['i3'])
-  assert.deepEqual(filterItems(run.items, { ...base, priority: 'P1' }).map(item => item.itemId), ['i2'])
   assert.deepEqual(filterItems(run.items, { ...base, decision: 'PENDING' }).map(item => item.itemId), ['i1'])
   assert.deepEqual(filterItems(run.items, { ...base, decision: 'CONFIRMED' }).map(item => item.itemId), ['i2'])
   assert.deepEqual(filterItems(run.items, { ...base, currentPageOnly: true }).map(item => item.itemId), ['i1'])
@@ -196,22 +218,22 @@ test('筛选、问题页跳转、判定覆盖与补正草稿只基于已确认�
   assert.equal(correctionDraft([], 'x'), '')
 })
 
-test('连续复核跳过已判定问题并遵守当前页签、严重度和页码筛选', async () => {
+test('连续复核跳过已判定问题并遵守当前页签和页码筛选', async () => {
   const { readRun, nextUnreviewedItem } = await import(evidenceURL)
   const { items } = readRun({
     ...sampleRun,
     items: [...sampleRun.items,
-      { item_id: 'other-page', item_type: 'FINDING', title: '同级不同页', priority: 'P0', pages: [17] },
-      { item_id: 'same-page', item_type: 'FINDING', title: '同级同页', priority: 'P0', pages: [3, 20] }],
+      { item_id: 'other-page', item_type: 'FINDING', title: '不同页', priority: 'P0', pages: [17] },
+      { item_id: 'same-page', item_type: 'FINDING', title: '相同页', priority: 'P0', pages: [3, 20] }],
   })
-  const scope = { tab: 'finding', priority: 'P0', decision: 'ALL', currentPageOnly: true, page: 3 }
+  const scope = { tab: 'finding', decision: 'ALL', currentPageOnly: true, page: 3 }
   assert.equal(nextUnreviewedItem(items, 'i1', scope).itemId, 'same-page')
   assert.equal(nextUnreviewedItem(items, 'same-page', scope).itemId, 'i1')
   assert.equal(nextUnreviewedItem(items, 'i1', { ...scope, page: 26 }), undefined)
 })
 
 test('真实结果工作台转义服务端文字，仅选中卡片展开判定按钮', async () => {
-  const { readRun, runMarkup, runCard, pdfFailureText, priorityCounts } = await import(evidenceURL)
+  const { readRun, runMarkup, runCard, pdfFailureText } = await import(evidenceURL)
   const run = readRun({ ...sampleRun, run_id: '<img src=x onerror=1>', limitations: ['<b>限制</b>'] })
   const markup = runMarkup(run, true)
   assert.match(markup, /&lt;b&gt;限制&lt;\/b&gt;/)
@@ -219,7 +241,6 @@ test('真实结果工作台转义服务端文字，仅选中卡片展开判定�
   assert.doesNotMatch(markup, /本批次状态/)
   assert.match(runMarkup({ ...run, status: 'REVIEWING' }, false), /本批次状态：审核中/)
   assert.match(runMarkup({ ...run, status: 'FAILED' }, false), /本批次状态：审核失败/)
-  assert.deepEqual(priorityCounts(run.items), { P0: 1, P1: 1, P2: 0, GAP: 1 })
   const open = runCard(run.items[2], { selected: 'i3', filters: { page: 1 } })
   assert.match(open, /&lt;script&gt;缺口&lt;\/script&gt;/)
   assert.match(open, /data-run-decide="CONFIRMED"/)
@@ -227,7 +248,7 @@ test('真实结果工作台转义服务端文字，仅选中卡片展开判定�
   assert.doesNotMatch(closed, /data-run-decide/)
   assert.doesNotMatch(closed, /资产总额/)
   const first = runCard(run.items[0], { selected: 'i1', filters: { page: 3 } })
-  assert.match(first, /第 3 页 · 主证据/)
+  assert.match(first, /PDF 第 3 页 · 逻辑页未标注 · 主证据/)
   assert.match(first, /资产总额 1,280,000 元/)
   assert.match(first, /报告原值/)
   assert.equal(pdfFailureText({ name: 'InvalidPDFException' }), '报告原件不是有效的 PDF 文件，请在报告详情重新上传。')
