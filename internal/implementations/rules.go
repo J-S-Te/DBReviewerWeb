@@ -50,12 +50,16 @@ func canAmendSubmittedPlan(record storedRecord, operator string) bool {
 	return record.Status == submitted && record.AcceptedAt == nil && record.CreatedBy == operator
 }
 
-// canWithdraw 核对发起人、报备状态和测评开始前后的撤销时限。
-// 参数 record 为数据库当前记录，operator 为当前操作者，now 为操作时刻。
+// canWithdraw 用途为核对发起人、当前报备阶段及撤回时限。
+// 参数 record 为当前报备，operator 为当前操作者，now 为操作时刻，institutional 表示机构端办理。
 // 返回值 符合撤销条件时为真。
-func canWithdraw(record storedRecord, operator string, now time.Time) bool {
+func canWithdraw(record storedRecord, operator string, now time.Time, institutional bool) bool {
 	if operator != record.CreatedBy || record.SubmittedAt == nil || now.Before(*record.SubmittedAt) {
 		return false
+	}
+	if institutional {
+		// 退回后由发起机构决定是否继续。再次提交开启新一轮受理。
+		return record.Status == submitted || record.Status == returned
 	}
 	if planStarted(record, now) {
 		switch record.Status {
@@ -67,6 +71,13 @@ func canWithdraw(record storedRecord, operator string, now time.Time) bool {
 	return record.Status == submitted && record.AcceptedAt == nil && now.Before(record.SubmittedAt.Add(withdrawWindow))
 }
 
+// correctionPlanClosed 用途为判断退回补正是否受原测评计划开始日期限制。
+// 参数 record 为当前报备，now 为操作时刻，institutional 表示机构端办理。
+// 返回值 原计划已经开始且当前入口仍受该时限限制时为真。
+func correctionPlanClosed(record storedRecord, now time.Time, institutional bool) bool {
+	return !institutional && record.Status == returned && planStarted(record, now)
+}
+
 // canInstitutionEdit 判断当前机构可否编辑自建草稿或已退回报备。
 // 参数 record 为已通过归属校验的报备，operator 为服务端确定的机构经办人标记。
 // 返回值 报备可编辑并提交时为真。
@@ -75,26 +86,25 @@ func canInstitutionEdit(record storedRecord, operator string) bool {
 		(record.Status == draft && record.CreatedBy == operator)
 }
 
-// institutionActions 返回当前机构可执行的动作。
+// institutionActions 用途为返回当前机构可执行的动作。
 // 参数 record 为已通过归属校验的报备，operator 为机构经办人标记，now 为当前业务时刻。
 // 返回值 可在该报备上执行的操作代码。
 func institutionActions(record storedRecord, operator string, now time.Time) []string {
-	return applicantActions(record, operator, now, canInstitutionEdit(record, operator))
+	return applicantActions(record, operator, now, canInstitutionEdit(record, operator), true)
 }
 
-// applicantActions 汇总报备发起及补正阶段的编辑、提交和撤销动作。
-// 参数 record、operator、now 为报备和经办时刻，editable 表示允许编辑草稿或补正。
+// applicantActions 用途为汇总报备发起及补正阶段的编辑、提交和撤回动作。
+// 参数 record、operator、now 为报备、经办人和办理时刻，editable 表示可编辑草稿或补正，
+// institutional 表示机构端办理。
 // 返回值 与当前状态、时限和身份一致的可执行操作。
-func applicantActions(record storedRecord, operator string, now time.Time, editable bool) []string {
+func applicantActions(record storedRecord, operator string, now time.Time, editable, institutional bool) []string {
 	actions := []string{}
-	if record.Status == draft || !planStarted(record, now) {
-		if editable {
-			actions = append(actions, "edit", "submit")
-		} else if canAmendSubmittedPlan(record, operator) {
-			actions = append(actions, "edit")
-		}
+	if editable && !correctionPlanClosed(record, now, institutional) {
+		actions = append(actions, "edit", "submit")
+	} else if canAmendSubmittedPlan(record, operator) && !planStarted(record, now) {
+		actions = append(actions, "edit")
 	}
-	if canWithdraw(record, operator, now) {
+	if canWithdraw(record, operator, now, institutional) {
 		actions = append(actions, "withdraw")
 	}
 	return actions
@@ -107,13 +117,14 @@ func canArchive(record storedRecord) bool {
 	return record.Status == approved && record.ArchivedAt == nil
 }
 
-// nextStatus 按当前审核节点计算操作后的状态，归档沿用已有审核结论。
-// 参数 record 为数据库当前记录，action、comment 为命令，operator 和 now 为操作人和时刻。
+// nextStatus 用途为按当前审核节点计算操作后的状态，归档沿用已有审核结论。
+// 参数 record 为数据库当前记录，action、comment 为命令，operator 和 now 为操作者和时刻，
+// institutional 表示机构端办理。
 // 返回值 新状态或领域拒绝原因。
-func nextStatus(record storedRecord, action, comment, operator string, now time.Time) (string, error) {
+func nextStatus(record storedRecord, action, comment, operator string, now time.Time, institutional bool) (string, error) {
 	switch action {
 	case "submit":
-		if record.Status == returned && planStarted(record, now) {
+		if correctionPlanClosed(record, now, institutional) {
 			return "", errPlanClosed
 		}
 		if record.Status == draft || record.Status == returned {
@@ -147,7 +158,7 @@ func nextStatus(record storedRecord, action, comment, operator string, now time.
 			return initial, nil
 		}
 	case "withdraw":
-		if !canWithdraw(record, operator, now) {
+		if !canWithdraw(record, operator, now, institutional) {
 			return "", errWithdrawal
 		}
 		return withdrawn, nil
@@ -161,17 +172,17 @@ func nextStatus(record storedRecord, action, comment, operator string, now time.
 	return "", errConflict
 }
 
-// allowedActions 根据记录和服务端时刻告知页面可操作项。
+// allowedActions 用途为根据记录和服务端时刻提供管理端页面可操作项。
 // 参数 record 为数据库当前记录，operator 和 now 为操作人和时刻。
 // 返回值 页面操作代码，空结果为非空数组。
 func allowedActions(record storedRecord, operator string, now time.Time) []string {
 	switch record.Status {
 	case draft, returned:
-		return applicantActions(record, operator, now, true)
+		return applicantActions(record, operator, now, true, false)
 	case submitted:
-		return append([]string{"accept"}, applicantActions(record, operator, now, false)...)
+		return append([]string{"accept"}, applicantActions(record, operator, now, false, false)...)
 	case initial, final, supervision:
-		return append([]string{"approve", "return_for_correction"}, applicantActions(record, operator, now, false)...)
+		return append([]string{"approve", "return_for_correction"}, applicantActions(record, operator, now, false, false)...)
 	case approved:
 		if canArchive(record) {
 			return []string{"archive"}

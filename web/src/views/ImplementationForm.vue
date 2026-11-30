@@ -408,7 +408,13 @@ onBeforeUnmount(() => {
             <span>实施计划与范围</span><textarea v-model="fields.plan" rows="5" required maxlength="5000"
               placeholder="填写实施内容、影响范围及计划时间窗口" :disabled="saving" />
             <small v-if="planEditDeadline">计划修改截止于 {{ formatImplementationRuleTime(planEditDeadline) }}。</small>
-            <small v-else>测评开始前，发起人可在提交后 24 小时内且未受理时撤销。测评开始后可撤销未办结报备。撤销后，同一备案须等待 15 天才能重报。</small>
+            <small v-else-if="institutional && !isCorrection">
+              发起机构可在监管受理前撤回。退回补正后也可撤回。撤回后，同一备案须等待 15 天才能重报。
+            </small>
+            <small v-else-if="!institutional">
+              测评开始前，发起人可在提交后 24 小时内且未受理时撤销。测评开始后可撤销未办结报备。
+              撤销后，同一备案须等待 15 天才能重报。
+            </small>
           </label>
         </div>
         <p v-if="formError" class="form-message error-message" role="alert">{{ formError }}</p>
