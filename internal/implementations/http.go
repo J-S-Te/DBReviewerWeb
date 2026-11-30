@@ -157,7 +157,7 @@ func (s *Service) quotaHTTP(w http.ResponseWriter, r *http.Request, institution 
 	respond(w, http.StatusOK, result, err)
 }
 
-// detailHTTP 返回报备详情和当前可执行的业务动作。
+// detailHTTP 用途为返回报备详情和当前可执行的业务动作。
 // 参数 w 为响应对象，r 为包含报备标识的请求，institution 为机构范围，监管端留空。
 // 返回值 无。
 func (s *Service) detailHTTP(w http.ResponseWriter, r *http.Request, institution string) {
@@ -178,18 +178,23 @@ func (s *Service) detailHTTP(w http.ResponseWriter, r *http.Request, institution
 		default:
 			setReviewActions(r.Context(), &result, s.operator, now)
 		}
-		err = s.detailRuleTimes(r.Context(), &result, now)
+		err = s.detailRuleTimes(r.Context(), &result, now, institution != "")
 	}
 	respond(w, http.StatusOK, result.detail, err)
 }
 
-// detailRuleTimes 返回计划修订时间及已获提交权限的冷却提示。
-// 参数 ctx 为查询上下文，record 为已确认动作范围的详情，now 为一致的规则时刻。
+// detailRuleTimes 用途为返回适用的计划修订时间及已获提交权限的冷却提示。
+// 参数 ctx 为查询上下文，record 为已确认动作范围的详情，now 为一致的规则时刻，
+// institutional 表示机构端办理。
 // 返回值 所需冷却查询失败时的数据库错误。
-func (s *Service) detailRuleTimes(ctx context.Context, record *storedRecord, now time.Time) error {
+func (s *Service) detailRuleTimes(ctx context.Context, record *storedRecord, now time.Time, institutional bool) error {
 	switch record.Status {
-	case submitted, initial, final, supervision, returned:
+	case submitted, initial, final, supervision:
 		record.PlanEditDeadline = planEditDeadline(*record)
+	case returned:
+		if !institutional {
+			record.PlanEditDeadline = planEditDeadline(*record)
+		}
 	}
 	if !slices.Contains(record.AllowedActions, "submit") {
 		return nil

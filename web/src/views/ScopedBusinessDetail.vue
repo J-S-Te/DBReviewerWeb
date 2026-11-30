@@ -126,8 +126,14 @@ const canUpload = computed(() => Boolean(fileOptions.value
   && (resource.value === 'hazards' ? canSubmit.value : canEdit.value)))
 const uploadCategories = computed(() => Object.entries(fileOptions.value ?? {})
   .filter(([name]) => name !== filingPackageKind || !operator.value))
+const implementationStatus = computed(() => record.value?.resource === 'implementations'
+  ? record.value.detail.status : undefined)
+const acceptedImplementation = computed(() => !operator.value && Boolean(implementationStatus.value
+  && ['pending_initial', 'pending_final', 'pending_supervision'].includes(implementationStatus.value)))
 const submitLabel = computed(() => resource.value === 'hazards' ? '申请机构复测'
-  : resource.value === 'implementations' ? '提交报备' : '提交审核')
+  : resource.value === 'implementations'
+    ? implementationStatus.value === 'returned' ? '重新提交' : '提交报备'
+    : '提交审核')
 const missingMaterials = computed(() => {
   const item = record.value
   const required = item?.resource === 'filings' ? (item.detail.requiredMaterials ?? ['filing_form', 'classification_report'])
@@ -135,14 +141,16 @@ const missingMaterials = computed(() => {
     : item?.resource === 'remediations' ? remediationRequiredMaterials : []
   return missingCaseMaterials(required, files.value)
 })
-const confirmLabel = computed(() => confirmedAction.value === 'withdraw' ? '撤回申请'
+const withdrawLabel = computed(() => resource.value === 'implementations' ? '撤回报备' : '撤回申请')
+const confirmLabel = computed(() => confirmedAction.value === 'withdraw' ? withdrawLabel.value
   : confirmedAction.value === 'remind' ? '确认复测催办' : submitLabel.value)
 const confirmHelp = computed(() => confirmedAction.value === 'withdraw'
   ? resource.value === 'implementations'
-    ? '撤销后该报备停止办理，已提交的材料与历史仍可查询。同一备案在 15 天内不能重新提交报备。'
+    ? '撤回后该报备停止办理，已提交的材料与历史仍可查询。同一备案在 15 天内不能重新提交报备。'
     : '确认撤回后停止办理，已提交材料和办理历史仍可查询。'
   : confirmedAction.value === 'remind' ? '向负责本轮复测的测评机构发送站内催办。'
-    : '确认提交后，业务将进入下一审核阶段。')
+    : resource.value === 'implementations' ? '提交后进入待受理，监管受理后将关闭撤回。'
+      : '确认提交后，业务将进入下一审核阶段。')
 let readRequest: AbortController | undefined
 let actionRequest: AbortController | undefined
 let interval: ReturnType<typeof setInterval> | undefined
@@ -296,6 +304,9 @@ async function mutate(action: Exclude<NonNullable<typeof operation.value>, 'remi
     stale.value = error instanceof ApiError && error.status === 409
       && error.code !== 'retest_required' && error.code !== 'implementation_required'
       && error.code !== 'material_issues_open'
+    if (stale.value && action === 'withdraw' && resource.value === 'implementations' && !operator.value) {
+      await load()
+    }
   } finally {
     if (actionRequest === request) {
       actionRequest = undefined
@@ -544,11 +555,12 @@ onScopeDispose(() => {
             <RouterLink v-if="draftEditRoute && !locked" class="button neutral" :to="draftEditRoute">编辑草稿</RouterLink>
             <button v-else-if="canEdit" class="button neutral" type="button" :disabled="locked"
               @click="startEdit">{{ isDraft ? '编辑草稿' : '编辑补正' }}</button>
-            <button v-if="canWithdraw" class="button neutral" type="button" :disabled="locked"
-              @click="confirmAction('withdraw')">撤回申请</button>
+            <button v-if="canWithdraw" class="button neutral" type="button" :disabled="locked || editing"
+              @click="confirmAction('withdraw')">{{ withdrawLabel }}</button>
             <button v-if="canRemind" class="button neutral" type="button" :disabled="locked"
               @click="confirmAction('remind')">催办复测</button>
-            <button v-if="canSubmit" class="button primary" type="button" :disabled="locked || Boolean(missingMaterials.length) || retestWaiting"
+            <button v-if="canSubmit" class="button primary" type="button"
+              :disabled="locked || editing || Boolean(missingMaterials.length) || retestWaiting"
               @click="confirmAction('submit')">{{ submitLabel }}</button>
           </div>
         </header>
@@ -568,6 +580,7 @@ onScopeDispose(() => {
         <ScopedReviewDeadline v-if="resource" :audience="audience" :scope="scope" :resource="resource" :id="id"
           :version="record.detail.version" />
         <template v-if="record.resource === 'implementations'">
+          <p v-if="acceptedImplementation" class="muted">监管已受理，当前阶段不能撤回。</p>
           <p v-if="record.detail.resubmitAvailableAt" class="form-message warning-message" role="status">
             本备案的撤销冷却期截至 {{ formatImplementationRuleTime(record.detail.resubmitAvailableAt) }}。
           </p>
@@ -600,7 +613,7 @@ onScopeDispose(() => {
           <FilingPolicyMaterials v-if="!editing && (record.resource === 'filings' || record.resource === 'filing-applications')
             && record.detail.policyMaterials?.length" :rules="record.detail.policyMaterials" :files="files" />
           <ImplementationPrecheck v-if="!editing && record.resource === 'implementations' && record.detail.canPrecheck"
-            :path="path" :filing-id="record.detail.filingId" :version="record.detail.version"
+            :path="path" :version="record.detail.version"
             :audience="audience" :scope="scope" :disabled="locked" @refresh="reload" />
 
           <section v-if="!editing && record.resource === 'filing-applications' && record.detail.changes?.length"

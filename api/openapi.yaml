@@ -3478,7 +3478,7 @@ paths:
         format: uuid
     post:
       operationId: actOnImplementation
-      description: 初终审须由不同账号完成。旧记录缺少可信审核身份时可填写原因并重新初审。
+      description: 受理后自动预检，明确不一致时返回待补正状态并保存回执。初终审须由不同账号完成。旧记录缺少可信审核身份时可填写原因并重新初审。
       responses:
         '200':
           description: 业务操作结果
@@ -12970,18 +12970,6 @@ components:
                 - unavailable
               message:
                 type: string
-              evidence:
-                type: object
-                additionalProperties: false
-                required:
-                - attachmentId
-                - fileName
-                properties:
-                  attachmentId:
-                    type: string
-                    format: uuid
-                  fileName:
-                    type: string
     SupervisionBatchCriteria:
       type: object
       additionalProperties: false

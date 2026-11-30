@@ -60,7 +60,7 @@ func (s *Service) createReport(ctx context.Context, institution string, item cre
 	return finish(ctx, tx, result, storedRecord{}, command{Action: "create"}, operator, s.now())
 }
 
-// editReport 校验版本、经办权限及时间边界，再更新报备。
+// editReport 用途为校验版本、经办权限及时间边界，再更新报备。
 // 参数 ctx 控制写入，id 为记录标识，institution 为可选机构范围，patch 为新字段和已见版本。
 // 返回值 新版本及数据库或领域错误。
 func (s *Service) editReport(ctx context.Context, id, institution string, patch patchInput) (mutation, error) {
@@ -88,7 +88,7 @@ func (s *Service) editReport(ctx context.Context, id, institution string, patch 
 	if operatorOrganization(ctx) != "" && !canOperatorEdit(record, operator) {
 		return mutation{}, errConflict
 	}
-	if record.Status == returned && planStarted(record, now) {
+	if correctionPlanClosed(record, now, institution != "") {
 		return mutation{}, errPlanClosed
 	}
 	filing, err := editableFiling(ctx, tx, record, institution, operator, &patch.input)
@@ -194,7 +194,7 @@ func applyEdit(ctx context.Context, tx pgx.Tx, id string, filing choice, item in
 	return result, err
 }
 
-// execute 锁定当前版本并办理受理、审核、提交、撤销或归档。
+// execute 用途为锁定当前版本并办理受理、审核、提交、撤销或归档。
 // 参数 ctx 控制写入，id 为报备标识，institution 为可选机构范围，change 为命令和已见版本。
 // 返回值 更新后的状态、版本或领域拒绝原因。
 func (s *Service) execute(ctx context.Context, id, institution string, change command) (mutation, error) {
@@ -224,7 +224,7 @@ func (s *Service) execute(ctx context.Context, id, institution string, change co
 		return mutation{}, err
 	}
 	now := s.now()
-	next, err := nextStatus(record, change.Action, change.Comment, operator, now)
+	next, err := nextStatus(record, change.Action, change.Comment, operator, now, institution != "")
 	if err != nil {
 		return mutation{}, err
 	}
@@ -239,6 +239,9 @@ func (s *Service) execute(ctx context.Context, id, institution string, change co
 	result, err := updateStatus(ctx, tx, record, change.Action, next, now)
 	if err != nil {
 		return mutation{}, err
+	}
+	if change.Action == "accept" {
+		return s.finishPrecheckedAcceptance(ctx, tx, record, result, change, operator, now)
 	}
 	return finish(ctx, tx, result, record, change, operator, now)
 }
@@ -347,6 +350,21 @@ func updateStatus(ctx context.Context, tx pgx.Tx, record storedRecord, action, n
 func finish(ctx context.Context, tx pgx.Tx, result mutation,
 	previous storedRecord, change command, operator string, now time.Time) (mutation, error) {
 	actor, _ := access.Current(ctx)
+	if err := saveImplementationAction(ctx, tx, result, previous, change, operator, actor, now); err != nil {
+		return mutation{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return mutation{}, err
+	}
+	return result, nil
+}
+
+// saveImplementationAction 保存本次动作的审核留痕并按原路径发送意见。
+// 参数 ctx、tx 控制写入，result、previous、change 为流转，operator、actor、now 为经办信息。
+// 返回值 留痕或通知写入错误。
+func saveImplementationAction(ctx context.Context, tx pgx.Tx, result mutation, previous storedRecord,
+	change command, operator string, actor access.Principal, now time.Time,
+) error {
 	if actor.ID != "" {
 		operator = actor.Name
 	}
@@ -358,22 +376,17 @@ func finish(ctx context.Context, tx pgx.Tx, result mutation,
 		result.ID, result.Version, change.Action, previous.Status,
 		result.Status, operator, change.Comment, now, actor.ID, actor.Role)
 	if err != nil {
-		return mutation{}, err
+		return err
 	}
 	if change.Action == "return_for_correction" || (change.Action == "approve" && result.Status == approved) {
 		if err := deliverImplementationNotice(ctx, tx, previous, result.Status, result.Version, change.Comment); err != nil {
-			return mutation{}, err
+			return err
 		}
 		if operatorInitiated(previous) {
-			if err := deliverOperatorImplementationReview(ctx, tx, previous, result, change.Comment); err != nil {
-				return mutation{}, err
-			}
+			return deliverOperatorImplementationReview(ctx, tx, previous, result, change.Comment)
 		}
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return mutation{}, err
-	}
-	return result, nil
+	return nil
 }
 
 // deliverImplementationNotice 将审核事件送达报备登记的测评机构。
