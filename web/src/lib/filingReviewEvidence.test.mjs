@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { reviewRows, wordEvidenceTarget, wordPreviewParagraph } from './filingReviewEvidence.ts'
+import { reviewRows, wordEvidenceTarget, wordLayoutParagraphIndex, wordPreviewParagraph } from './filingReviewEvidence.ts'
 
 test('按附件标识和归档成员完整路径定位同名 Word 的原文段号', () => {
   const first = { id: 'a', fileName: '材料.zip', kind: 'filing_package' }
@@ -56,4 +56,21 @@ test('备案表的表三和表六缺项在当前附件批注中可见', () => {
   const checks = new Map(items.map(item => [item.ruleId, { status: 'manual', evidence: [] }]))
   assert.deepEqual(reviewRows(items, checks, form).map(row => row.item.ruleId),
     ['responsible_person', 'carried_data'])
+})
+
+test('版式定位使用正文和表格中的原文，保留原始段号', () => {
+  const original = { sections: [{ title: '一、单位情况', titleParagraph: 2,
+    paragraphs: ['系统名称： 测试平台', '联系电话'], paragraphNumbers: [4, 7] }] }
+  const rendered = ['一、单位情况', '', '系统名称：测试平台', '联系电话']
+  assert.equal(wordLayoutParagraphIndex(original, 4, rendered), 2)
+  assert.equal(wordLayoutParagraphIndex(original, 3, rendered), undefined)
+  assert.equal(wordLayoutParagraphIndex({ ...original, truncated: true }, 7, rendered), undefined)
+})
+
+test('版式定位只在正文顺序能消除歧义时选中重复的段落', () => {
+  const original = { sections: [{ title: '正文',
+    paragraphs: ['甲表', '联系人', '乙表', '联系人'], paragraphNumbers: [1, 2, 3, 4] }] }
+  assert.equal(wordLayoutParagraphIndex(original, 4, ['甲表', '联系人', '', '乙表', '联系人']), 4)
+  assert.equal(wordLayoutParagraphIndex(original, 4, ['甲表', '联系人', '乙表']), undefined)
+  assert.equal(wordLayoutParagraphIndex(original, 4, ['乙表', '联系人', '甲表', '联系人']), undefined)
 })
