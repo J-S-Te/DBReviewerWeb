@@ -51,6 +51,7 @@ func TestFilingFormReviewCovers2025Template(t *testing.T) {
 func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
 	const formText = "备案表独有字段"
 	const reportText = "定级报告独有字段"
+	const filingUnit = "合成备案填报单位"
 	const partlyFilled = "安全主管部门为合成安全管理部，直接负责的主管人员为XXX。"
 	const unused = "从未被引用的正文"
 	var calls atomic.Int32
@@ -112,6 +113,9 @@ func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
 			}
 			for _, requirement := range []string{
 				"附件1 网络安全等级保护定级报告模版（2025版）", "网络安全和数据安全保护责任",
+				"R01-01 建设时间", "R01-02 建设主体", "R01-03 运行维护主体",
+				"R01-04 安全主管部门", "R01-05 定级责任单位", "R01-06 保护责任声明",
+				"R01-07 系统填报单位一致性", "unit.Name", "上级单位全称",
 				"数据摆渡设备", "云服务模式", "数据处理环节", "未找到", "可替换句",
 				"1、2、2", "2、3、4", "4、5、5", "重要数据至少第三级", "核心数据至少第四级", "较高者",
 				"R01", "R14", "明确要求、条件要求、模板一致性、参考示例和模板建议",
@@ -126,6 +130,9 @@ func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
 			if !strings.Contains(payload, `\"textExcerptTruncated\":true`) {
 				t.Error("定级报告的正文摘录被截断时应通知模型")
 			}
+			if !strings.Contains(payload, filingUnit) {
+				t.Error("定级报告单件审核缺少本备案绑定的系统填报单位名称")
+			}
 			writeBatchCompletion(w, "S1", reportText)
 		case 3:
 			if !strings.Contains(payload, formText) || !strings.Contains(payload, reportText) ||
@@ -138,6 +145,10 @@ func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
 			}
 			if !strings.Contains(instructions, "保留备案表的模板依据定位") {
 				t.Error("终审指令应保留备案表意见对应的模板依据")
+			}
+			if !strings.Contains(instructions, "定级责任单位与 unit.Name") ||
+				!strings.Contains(payload, filingUnit) {
+				t.Error("终审缺少系统填报单位或定级责任单位一致性检查要求")
 			}
 			writeBatchCompletion(w, "S2", reportText)
 		default:
@@ -152,7 +163,7 @@ func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
 	report := auditFixture("classification_report", "定级报告.docx",
 		reportText, partlyFilled, strings.Repeat("甲", 1001))
 	form.AttachmentID, report.AttachmentID = "form-id", "report-id"
-	results, err := model.Assess(t.Context(), []Document{form, report}, Unit{})
+	results, err := model.Assess(t.Context(), []Document{form, report}, Unit{Name: filingUnit})
 	if err != nil || calls.Load() != 3 || len(results) != 11 {
 		t.Fatalf("需要两次单件审核及一次终审，实际调用 %d 次，结果 %d，错误 %v", calls.Load(), len(results), err)
 	}
