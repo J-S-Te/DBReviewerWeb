@@ -7,7 +7,8 @@ import ScopedReviewDeadline from '../components/ScopedReviewDeadline.vue'
 import StatusBadge from '../components/StatusBadge.vue'
 import { api, ApiError, errorText, isAbort, params } from '../lib/api'
 import { directorySnapshotLabel } from '../lib/directory'
-import { reportSubmissionMaterials, risks, type CaseMutation } from '../lib/domain'
+import { institutionReportConclusions } from '../lib/assessmentHistory'
+import { reportSubmissionMaterials, type CaseMutation } from '../lib/domain'
 import { queryValue } from '../lib/paging'
 import { institutionReportPath, type InstitutionReport } from '../lib/reportFeedback'
 
@@ -29,6 +30,7 @@ const deleteDialog = ref<HTMLDialogElement>()
 const canEdit = computed(() => record.value?.allowedActions?.includes('edit'))
 const canDelete = computed(() => record.value?.allowedActions?.includes('delete'))
 const draft = computed(() => record.value?.status === 'draft')
+const detailsRequired = computed(() => Boolean(record.value?.implementationId) && (!record.value?.number || !record.value?.risk))
 const missing = computed(() => (record.value?.requiredMaterials ?? ['report_file'])
   .filter(kind => !record.value?.attachments.some(file => file.kind === kind)))
 const locked = computed(() => submitting.value || uploading.value || loading.value || Boolean(failure.value))
@@ -62,13 +64,13 @@ async function load(quiet = false) {
 }
 
 /**
- * 用途 以当前报告版本进行首次提交或补正重提，进入初审。
+ * 用途 以已补齐资料的报告版本进行首次提交或补正重提。
  * 参数 无，报告版本由详情接口提供。
  * 返回值 持久化后的状态更新任务。
  */
 async function submit() {
   const item = record.value
-  if (!item?.canCorrect || locked.value || missing.value.length) return
+  if (!item?.canCorrect || locked.value || detailsRequired.value || missing.value.length) return
   const scopeAtStart = path.value + query.value
   submitting.value = true
   actionError.value = notice.value = ''
@@ -161,7 +163,8 @@ onScopeDispose(() => {
     <AsyncState v-else :loading="loading && !record" :error="record ? '' : failure" @retry="load()">
       <template v-if="record">
         <header class="page-header">
-          <div><h1>{{ record.systemName }}</h1><p>测评报告 {{ record.number }} · {{ risks[record.risk] }}</p>
+          <div><h1>{{ record.systemName }}</h1>
+            <p>测评报告 {{ record.number || '编号待填写' }} · {{ record.risk ? institutionReportConclusions[record.risk] : '结论待填写' }}</p>
             <p v-if="directorySnapshotLabel(record.directorySnapshot)">{{ directorySnapshotLabel(record.directorySnapshot) }}</p>
           </div>
           <div class="page-actions">
@@ -185,6 +188,13 @@ onScopeDispose(() => {
             :to="{ path: '/institution/reports', query: { institution: scope, view: 'failed' } }">查看未成功列表</RouterLink>
         </p>
         <p v-if="notice" class="form-message success-message" role="status">{{ notice }}</p>
+        <p v-if="record.implementationPlan" class="form-message">
+          关联实施计划 {{ record.implementationPlan.filingNumber }} · {{ record.implementationPlan.plannedStart }}
+          至 {{ record.implementationPlan.plannedEnd }}
+        </p>
+        <p v-if="detailsRequired" class="form-message warning-message">
+          请先编辑草稿，补充报告编号、测评人员和等级测评结论。
+        </p>
         <div v-if="record.returnComment" class="form-message warning-message">
           <strong>退回意见</strong>
           <div class="institution-comment">{{ record.returnComment }}</div>
@@ -197,7 +207,7 @@ onScopeDispose(() => {
           :editable="record.canCorrect && !submitting && !failure" @retry="load()" @uploaded="load()"
           @busy="uploading = $event" />
         <div v-if="record.canCorrect" class="form-actions">
-          <button class="button primary" type="button" :disabled="locked || Boolean(missing.length)"
+          <button class="button primary" type="button" :disabled="locked || detailsRequired || Boolean(missing.length)"
             @click="confirmDialog?.showModal()">{{ draft ? '提交初审' : '重新提交初审' }}</button>
         </div>
       </template>

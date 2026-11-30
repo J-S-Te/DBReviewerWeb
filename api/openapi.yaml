@@ -1181,6 +1181,7 @@ paths:
         format: uuid
     post:
       operationId: reviewFiling
+      description: 有权办理该备案的监管账号可依次完成初审和终审，系统分别记录两次办理。
       responses:
         '200':
           description: 业务操作结果
@@ -1862,7 +1863,7 @@ paths:
           "$ref": "#/components/responses/Error"
     post:
       operationId: institutionUploadFilingAttachment
-      description: 机构备案材料包使用 filing_package 类别。ZIP 根目录或单一包装目录内须含 PDF 或 DOCX 格式的备案表及定级报告，校验通过后满足两项必传材料要求。重发可绑定同记录同类别的异常标识。
+      description: 机构备案的每个材料类别只保留一份有效文件，新文件校验通过后替换同类旧件。机构备案材料包使用 filing_package 类别。ZIP 根目录或单一包装目录内须含 PDF、DOC 或 DOCX 格式的备案表及定级报告，校验通过后满足两项必传材料要求。重发可绑定同记录同类别的异常标识。
       parameters:
       - "$ref": "#/components/parameters/MaterialUploadKind"
       responses:
@@ -2590,6 +2591,81 @@ paths:
                     format: date-time
         default:
           "$ref": "#/components/responses/Error"
+  "/institution/reports/import-matches":
+    parameters:
+    - "$ref": "#/components/parameters/FeedbackInstitution"
+    post:
+      operationId: matchInstitutionReportImports
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [fileNames]
+              properties:
+                fileNames:
+                  type: array
+                  minItems: 1
+                  maxItems: 50
+                  items: {type: string}
+                query:
+                  type: string
+                  maxLength: 200
+                  description: 仅对单份报告可按单位、系统、备案编号或实施记录 ID 重新检索。
+      responses:
+        '200':
+          description: 按输入顺序返回当前机构的最新实施计划及可选状态。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    maxItems: 50
+                    items:
+                      allOf:
+                      - "$ref": "#/components/schemas/InstitutionReportImplementation"
+                      - type: object
+                        required: [state]
+                        properties:
+                          state:
+                            type: string
+                            enum: [invalid_name, unmatched, not_approved, matched]
+        default:
+          "$ref": "#/components/responses/Error"
+  "/institution/reports/import-drafts":
+    parameters:
+    - "$ref": "#/components/parameters/FeedbackInstitution"
+    post:
+      operationId: createInstitutionReportImportDraft
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [requestId, implementationId, file]
+              properties:
+                requestId: {type: string, format: uuid}
+                implementationId: {type: string, format: uuid}
+                file:
+                  type: string
+                  format: binary
+                  description: 20 MiB 内的 PDF 或 DOCX，文件名使用单位名称+系统名称。
+      responses:
+        '201':
+          description: 草稿及附件已保存，相同请求标识和内容重试返回原草稿。
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Mutation"
+        default:
+          "$ref": "#/components/responses/Error"
   "/institution/reports/{id}":
     parameters:
     - "$ref": "#/components/parameters/FeedbackInstitution"
@@ -3282,6 +3358,42 @@ paths:
         required: false
         schema:
           type: string
+  "/implementations/cooldown-settings":
+    get:
+      operationId: readImplementationCooldownSettings
+      description: 系统管理员在监管端读取全局实施报备审批冷却设置。
+      responses:
+        '200':
+          description: 当前冷却设置
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ImplementationCooldownSettings"
+        default:
+          "$ref": "#/components/responses/Error"
+    put:
+      operationId: updateImplementationCooldownSettings
+      description: 系统管理员保存用于之后人工退回的天数。已生效的冷却继续使用原截止时间。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [days, expectedVersion]
+              properties:
+                days: {type: integer, minimum: 1, maximum: 365}
+                expectedVersion: {type: integer, format: int64, minimum: 1}
+      responses:
+        '200':
+          description: 保存后的冷却设置
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ImplementationCooldownSettings"
+        default:
+          "$ref": "#/components/responses/Error"
   "/implementations/quota":
     get:
       operationId: getImplementationQuota
@@ -3402,7 +3514,7 @@ paths:
         format: uuid
     post:
       operationId: actOnImplementation
-      description: 初终审须由不同账号完成。旧记录缺少可信审核身份时可填写原因并重新初审。
+      description: 受理后自动预检，明确不一致时返回待补正状态并保存回执。初终审须由不同账号完成。旧记录缺少可信审核身份时可填写原因并重新初审。
       responses:
         '200':
           description: 业务操作结果
@@ -6667,6 +6779,15 @@ paths:
                 filingId:
                   type: string
                   format: uuid
+                filing:
+                  type: object
+                  description: 机构手填的备案信息，保存时在授权范围内核对有效备案。
+                  additionalProperties: false
+                  required: [number, systemName, organizationName]
+                  properties:
+                    number: {type: string, minLength: 1, maxLength: 80}
+                    systemName: {type: string, minLength: 1, maxLength: 200}
+                    organizationName: {type: string, minLength: 1, maxLength: 200}
                 type:
                   type: string
                   enum:
@@ -6687,8 +6808,10 @@ paths:
                   format: date
                 plan:
                   type: string
+              oneOf:
+              - required: [filingId]
+              - required: [filing]
               required:
-              - filingId
               - type
               - plannedStart
               - plannedEnd
@@ -7071,6 +7194,9 @@ paths:
           "$ref": "#/components/responses/Error"
     post:
       operationId: operatorUploadFilingAttachment
+      description: 每个备案材料类别只保留一份有效文件，新文件校验通过后替换同类旧件。备案 ZIP 须包含备案表和定级报告。
+      parameters:
+      - "$ref": "#/components/parameters/MaterialUploadKind"
       responses:
         '201':
           description: 业务操作结果
@@ -7100,6 +7226,7 @@ paths:
                   - filing_form
                   - classification_report
                   - supporting
+                  - filing_package
   "/operator/filings/{id}/attachments/{attachmentId}":
     parameters:
     - name: id
@@ -12844,6 +12971,13 @@ components:
               type: boolean
             override:
               type: boolean
+    ImplementationCooldownSettings:
+      type: object
+      additionalProperties: false
+      required: [days, version]
+      properties:
+        days: {type: integer, minimum: 1, maximum: 365, default: 15}
+        version: {type: integer, format: int64, minimum: 1}
     ImplementationPrecheck:
       type: object
       additionalProperties: false
@@ -12883,18 +13017,6 @@ components:
                 - unavailable
               message:
                 type: string
-              evidence:
-                type: object
-                additionalProperties: false
-                required:
-                - attachmentId
-                - fileName
-                properties:
-                  attachmentId:
-                    type: string
-                    format: uuid
-                  fileName:
-                    type: string
     SupervisionBatchCriteria:
       type: object
       additionalProperties: false
@@ -16034,6 +16156,15 @@ components:
         acknowledgedAt:
           type: string
           format: date-time
+    InstitutionReportImplementation:
+      type: object
+      properties:
+        implementationId: {type: string, format: uuid}
+        filingNumber: {type: string}
+        planStatus: {type: string}
+        plannedStart: {type: string, format: date}
+        plannedEnd: {type: string, format: date}
+        createdAt: {type: string, format: date-time}
     InstitutionReport:
       type: object
       additionalProperties: false
@@ -16065,6 +16196,7 @@ components:
         risk:
           type: string
           enum:
+          - ''
           - low
           - medium
           - high
@@ -16100,6 +16232,11 @@ components:
           format: uuid
         filingNumber:
           type: string
+        implementationId:
+          type: string
+          format: uuid
+        implementationPlan:
+          "$ref": "#/components/schemas/InstitutionReportImplementation"
         organizationName:
           type: string
         assessmentOrg:

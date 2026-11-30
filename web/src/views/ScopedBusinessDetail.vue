@@ -118,16 +118,26 @@ const relatedImplementation = computed(() => {
 const retestWaiting = computed(() => operator.value && Boolean(retestTarget.value)
   && relatedImplementation.value?.status !== 'approved')
 const isDraft = computed(() => record.value?.detail.status === 'draft')
-const draftEditRoute = computed(() => path.value && isDraft.value && canEdit.value &&
-  (resource.value === 'implementations' || resource.value === 'remediations')
+const reopenedImplementation = computed(() => !operator.value && record.value?.resource === 'implementations'
+  && record.value.detail.status === 'withdrawn')
+const fullEditRoute = computed(() => path.value && canEdit.value &&
+  (reopenedImplementation.value || (isDraft.value && (resource.value === 'implementations' || resource.value === 'remediations')))
   ? { path: path.value + '/edit', query: { [scopeKey.value]: scope.value } } : undefined)
 const canUpload = computed(() => Boolean(fileOptions.value
   && (resource.value !== 'filing-applications' || operator.value)
   && (resource.value === 'hazards' ? canSubmit.value : canEdit.value)))
-const uploadCategories = computed(() => Object.entries(fileOptions.value ?? {})
-  .filter(([name]) => name !== filingPackageKind || !operator.value))
+const uploadCategories = computed(() => Object.entries(fileOptions.value ?? {}))
+const filingMaterialUpload = computed(() => resource.value === 'filings')
+const replacingMaterial = computed(() => filingMaterialUpload.value
+  ? files.value.filter(file => file.kind === kind.value).at(-1) : undefined)
+const implementationStatus = computed(() => record.value?.resource === 'implementations'
+  ? record.value.detail.status : undefined)
+const acceptedImplementation = computed(() => !operator.value && Boolean(implementationStatus.value
+  && ['pending_initial', 'pending_final', 'pending_supervision'].includes(implementationStatus.value)))
 const submitLabel = computed(() => resource.value === 'hazards' ? '申请机构复测'
-  : resource.value === 'implementations' ? '提交报备' : '提交审核')
+  : resource.value === 'implementations'
+    ? ['returned', 'withdrawn'].includes(implementationStatus.value ?? '') ? '重新提交' : '提交报备'
+    : '提交审核')
 const missingMaterials = computed(() => {
   const item = record.value
   const required = item?.resource === 'filings' ? (item.detail.requiredMaterials ?? ['filing_form', 'classification_report'])
@@ -135,14 +145,18 @@ const missingMaterials = computed(() => {
     : item?.resource === 'remediations' ? remediationRequiredMaterials : []
   return missingCaseMaterials(required, files.value)
 })
-const confirmLabel = computed(() => confirmedAction.value === 'withdraw' ? '撤回申请'
+const withdrawLabel = computed(() => resource.value === 'implementations' ? '撤回报备' : '撤回申请')
+const confirmLabel = computed(() => confirmedAction.value === 'withdraw' ? withdrawLabel.value
   : confirmedAction.value === 'remind' ? '确认复测催办' : submitLabel.value)
 const confirmHelp = computed(() => confirmedAction.value === 'withdraw'
   ? resource.value === 'implementations'
-    ? '撤销后该报备停止办理，已提交的材料与历史仍可查询。同一备案在 15 天内不能重新提交报备。'
+    ? operator.value
+      ? '撤回后该报备停止办理。同一备案在 15 天内不能重新提交报备。'
+      : '撤回后可编辑原报备并重新提交，已提交的材料和历史仍可查询。'
     : '确认撤回后停止办理，已提交材料和办理历史仍可查询。'
   : confirmedAction.value === 'remind' ? '向负责本轮复测的测评机构发送站内催办。'
-    : '确认提交后，业务将进入下一审核阶段。')
+    : resource.value === 'implementations' ? '提交后进入待受理，监管受理后将关闭撤回。'
+      : '确认提交后，业务将进入下一审核阶段。')
 let readRequest: AbortController | undefined
 let actionRequest: AbortController | undefined
 let interval: ReturnType<typeof setInterval> | undefined
@@ -276,7 +290,7 @@ async function mutate(action: Exclude<NonNullable<typeof operation.value>, 'remi
     await api(path.value + endpoint + query.value, {
       method: action === 'save' ? 'PATCH' : 'POST', body, signal: request.signal,
       expectedVersion: action === 'upload' && resource.value === 'hazards' ? uploadVersion.value : undefined,
-      materialKind: action === 'upload' && !operator.value && resource.value === 'filings' ? kind.value : undefined,
+      materialKind: action === 'upload' && filingMaterialUpload.value ? kind.value : undefined,
     })
     if (request.signal.aborted) return
     if (action === 'save') editing.value = false
@@ -296,6 +310,9 @@ async function mutate(action: Exclude<NonNullable<typeof operation.value>, 'remi
     stale.value = error instanceof ApiError && error.status === 409
       && error.code !== 'retest_required' && error.code !== 'implementation_required'
       && error.code !== 'material_issues_open'
+    if (stale.value && action === 'withdraw' && resource.value === 'implementations' && !operator.value) {
+      await load()
+    }
   } finally {
     if (actionRequest === request) {
       actionRequest = undefined
@@ -340,7 +357,9 @@ async function remindRetest() {
  */
 function save(body: object) {
   if (locked.value || !editing.value || !canEdit.value) return
-  return mutate('save', '', body, isDraft.value ? '草稿已保存。' : '补正内容已保存。')
+  const message = isDraft.value ? '草稿已保存。'
+    : implementationStatus.value === 'withdrawn' ? '报备内容已保存。' : '补正内容已保存。'
+  return mutate('save', '', body, message)
 }
 
 /**
@@ -367,7 +386,7 @@ function upload() {
   body.append('kind', kind.value)
   body.append('file', file)
   if (record.value.resource === 'remediations') body.append('reportId', record.value.detail.reportId)
-  return mutate('upload', '/attachments', body, '材料已登记。')
+  return mutate('upload', '/attachments', body, replacingMaterial.value ? '同类材料已更新。' : '材料已登记。')
 }
 
 /**
@@ -541,14 +560,17 @@ onScopeDispose(() => {
                 发起{{ applicationTypes[type] }}
               </RouterLink>
             </template>
-            <RouterLink v-if="draftEditRoute && !locked" class="button neutral" :to="draftEditRoute">编辑草稿</RouterLink>
+            <RouterLink v-if="fullEditRoute && !locked" class="button neutral" :to="fullEditRoute">
+              {{ reopenedImplementation ? '编辑报备' : '编辑草稿' }}
+            </RouterLink>
             <button v-else-if="canEdit" class="button neutral" type="button" :disabled="locked"
               @click="startEdit">{{ isDraft ? '编辑草稿' : '编辑补正' }}</button>
-            <button v-if="canWithdraw" class="button neutral" type="button" :disabled="locked"
-              @click="confirmAction('withdraw')">撤回申请</button>
+            <button v-if="canWithdraw" class="button neutral" type="button" :disabled="locked || editing"
+              @click="confirmAction('withdraw')">{{ withdrawLabel }}</button>
             <button v-if="canRemind" class="button neutral" type="button" :disabled="locked"
               @click="confirmAction('remind')">催办复测</button>
-            <button v-if="canSubmit" class="button primary" type="button" :disabled="locked || Boolean(missingMaterials.length) || retestWaiting"
+            <button v-if="canSubmit" class="button primary" type="button"
+              :disabled="locked || editing || Boolean(missingMaterials.length) || retestWaiting"
               @click="confirmAction('submit')">{{ submitLabel }}</button>
           </div>
         </header>
@@ -568,8 +590,10 @@ onScopeDispose(() => {
         <ScopedReviewDeadline v-if="resource" :audience="audience" :scope="scope" :resource="resource" :id="id"
           :version="record.detail.version" />
         <template v-if="record.resource === 'implementations'">
+          <p v-if="acceptedImplementation" class="muted">监管已受理，当前阶段不能撤回。</p>
           <p v-if="record.detail.resubmitAvailableAt" class="form-message warning-message" role="status">
-            本备案的撤销冷却期截至 {{ formatImplementationRuleTime(record.detail.resubmitAvailableAt) }}。
+            {{ operator ? '撤销' : '审批' }}冷却期截至 {{ formatImplementationRuleTime(record.detail.resubmitAvailableAt) }}。
+            <template v-if="!operator">冷却期间可继续编辑，期满后可再次提交。</template>
           </p>
           <p v-if="canEdit && record.detail.planEditDeadline" class="muted">
             计划修改截止于 {{ formatImplementationRuleTime(record.detail.planEditDeadline) }}。
@@ -600,7 +624,7 @@ onScopeDispose(() => {
           <FilingPolicyMaterials v-if="!editing && (record.resource === 'filings' || record.resource === 'filing-applications')
             && record.detail.policyMaterials?.length" :rules="record.detail.policyMaterials" :files="files" />
           <ImplementationPrecheck v-if="!editing && record.resource === 'implementations' && record.detail.canPrecheck"
-            :path="path" :filing-id="record.detail.filingId" :version="record.detail.version"
+            :path="path" :version="record.detail.version"
             :audience="audience" :scope="scope" :disabled="locked" @refresh="reload" />
 
           <section v-if="!editing && record.resource === 'filing-applications' && record.detail.changes?.length"
@@ -693,6 +717,8 @@ onScopeDispose(() => {
             </AsyncState>
             <form v-if="canUpload" class="scoped-upload" @submit.prevent="upload">
               <p v-if="resource === 'hazards'" class="muted">请上传本轮整改证据后申请机构复测。</p>
+              <p v-if="replacingMaterial" class="muted">上传成功后将替换「{{ replacingMaterial.fileName }}」。</p>
+              <p v-else-if="filingMaterialUpload" class="muted">每个材料类别仅保留一份有效文件。</p>
               <p v-if="kind === filingPackageKind" class="muted">
                 ZIP 包须包含备案表和定级报告，支持 PDF、DOC 和 DOCX，通过校验后可一并满足两项必传材料。
               </p>
@@ -711,7 +737,9 @@ onScopeDispose(() => {
               </fieldset>
               <div class="form-actions">
                 <button class="button neutral" type="submit" :disabled="locked">
-                  <Upload :size="16" aria-hidden="true" />{{ operation === 'upload' ? '上传中…' : '上传材料' }}
+                  <Upload :size="16" aria-hidden="true" />{{
+                    operation === 'upload' ? '上传中…' : replacingMaterial ? '替换材料' : '上传材料'
+                  }}
                 </button>
               </div>
             </form>

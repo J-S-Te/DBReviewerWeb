@@ -39,6 +39,9 @@ let historyRequest: AbortController | undefined
 
 const label = computed(() => implementationActionLabel(command.value, record.value?.status))
 const stage = computed(() => record.value?.status ?? 'draft')
+const returnComment = computed(() => stage.value === 'returned'
+  ? history.value.find(item => item.action === 'return_for_correction')?.comment
+  : undefined)
 const opinionLabels: Partial<Record<ImplementationAction, string>> = {
   approve: '审核意见（选填）',
   return_for_correction: '退回补正意见',
@@ -152,14 +155,16 @@ async function act() {
   actionError.value = ''
   actionNotice.value = ''
   try {
-    await api<ImplementationMutation>(current + '/actions', {
+    const result = await api<ImplementationMutation>(current + '/actions', {
       method: 'POST',
       body: { action, expectedVersion: snapshot.version, ...(note ? { comment: note } : {}) },
     })
     void refreshWorkbench()
     if (path.value !== current) return
     dialog.value?.close()
-    actionNotice.value = implementationActionLabel(action, snapshot.status) + '已保存。'
+    actionNotice.value = action === 'accept' && result.status === 'returned'
+      ? '受理后的材料预检未通过，系统已退回补正。'
+      : implementationActionLabel(action, snapshot.status) + '已保存。'
     await refresh()
   } catch (error) {
     if (path.value !== current) return
@@ -230,7 +235,11 @@ onBeforeUnmount(() => {
           </div>
         </header>
 
-        <p v-if="actionNotice" class="form-message success-message detail-notice" role="status">{{ actionNotice }}</p>
+        <p v-if="returnComment" class="form-message error-message detail-notice implementation-review-comment" role="alert">
+          {{ returnComment }}
+        </p>
+        <p v-else-if="actionNotice" class="form-message detail-notice"
+          :class="stage === 'returned' ? 'error-message' : 'success-message'" role="status">{{ actionNotice }}</p>
         <p v-if="record.reviewBlockReason" class="detail-notice muted" role="status">{{ record.reviewBlockReason }}</p>
         <p v-if="record.resubmitAvailableAt" class="detail-notice muted" role="status">
           本备案的撤销冷却期截至 {{ formatImplementationRuleTime(record.resubmitAvailableAt) }}。
@@ -263,8 +272,9 @@ onBeforeUnmount(() => {
               <header class="panel-heading panel-compact"><h2 id="implementation-plan">实施计划与范围</h2></header>
               <p class="implementation-plan">{{ record.plan }}</p>
             </section>
-            <ImplementationPrecheck v-if="record.canPrecheck" :path="path" :filing-id="record.filingId"
-              :version="record.version" :disabled="changing || loading" @refresh="refresh" />
+            <ImplementationPrecheck v-if="record.canPrecheck" :path="path" :version="record.version"
+              :auto-run="Boolean(record.acceptedAt) && stage !== 'submitted'"
+              :disabled="changing || loading" @refresh="refresh" />
           </div>
           <section class="panel detail-panel timeline-panel" aria-labelledby="implementation-history">
             <header class="panel-heading panel-compact">
@@ -278,7 +288,7 @@ onBeforeUnmount(() => {
                   <strong>{{ implementationActionLabel(item.action, item.fromStatus) }}</strong>
                   <span v-if="item.fromStatus && item.fromStatus !== item.toStatus">{{ implementationStatuses[item.fromStatus] }} → {{ implementationStatuses[item.toStatus] }}</span>
                   <span v-else>{{ implementationStatuses[item.toStatus] }}</span>
-                  <p v-if="item.comment">{{ item.comment }}</p>
+                  <p v-if="item.comment" class="implementation-review-comment">{{ item.comment }}</p>
                   <p v-if="directorySnapshotLabel(item.directorySnapshot)">{{ directorySnapshotLabel(item.directorySnapshot) }}</p>
                   <small>{{ item.operator }} · {{ formatTime(item.occurredAt) }}</small>
                 </li>
@@ -299,7 +309,9 @@ onBeforeUnmount(() => {
       <form @submit.prevent="act">
         <h2 id="implementation-decision">{{ label }}</h2>
         <p v-if="command === 'submit'">提交后进入待受理状态。</p>
-        <p v-else-if="command === 'accept'">受理后进入实施报备初审。</p>
+        <p v-else-if="command === 'accept'">
+          受理后自动预检。发现不一致时退回补正，其余报备进入初审。审核期间机构不能撤回。
+        </p>
         <p v-else-if="command === 'withdraw'">撤销后释放已占用的变更额度，同一备案接下来 15 天内不能重新提交报备。</p>
         <p v-else-if="command === 'archive'">归档后可在「已归档」视图查询本次实施报备及其审核记录。</p>
         <label v-if="opinionLabel" class="field">
@@ -318,6 +330,7 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.implementation-review-comment { white-space: pre-line; overflow-wrap: anywhere; }
 .implementation-plan {
   margin: 0;
   padding: 16px 20px;

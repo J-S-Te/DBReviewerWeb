@@ -134,6 +134,11 @@ func (w isolatedWorkflow) assessment(t *testing.T, filing, reporter string) stri
 		map[string]int64{"expectedVersion": draft.Version + int64(len(kinds))}, 200), "pending_initial")
 	path := "/api/v1/reports/" + draft.ID + "/review-actions"
 	first := w.review(t, w.regulator, path, sent.Version, "approve", "pending_final", nil)
+	blocked := w.hit(w.regulator, "POST", path,
+		map[string]any{"decision": "approve", "expectedVersion": first.Version}, 409)
+	if !strings.Contains(blocked.Body.String(), "different_reviewer_required") {
+		t.Fatalf("测评报告应继续要求另一监管账号终审: %s", blocked.Body.String())
+	}
 	w.review(t, w.admin, path, first.Version, "approve", "approved", nil)
 	decodeWorkflow(t, w.hit(w.institution, "GET", local, nil, 200), "approved")
 	t.Log("机构测评材料、监管初审与独立终审均已通过")

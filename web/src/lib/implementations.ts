@@ -80,7 +80,6 @@ export interface ImplementationPrecheckFinding {
   ruleId: string
   status: 'pass' | 'warning' | 'unavailable'
   message: string
-  evidence?: { attachmentId: string; fileName: string }
 }
 
 export interface ImplementationPrecheck {

@@ -178,19 +178,21 @@ func resubmitAvailableAt(withdrawnAt *time.Time, now time.Time) *time.Time {
 func (s *Service) readQuota(ctx context.Context, filingID, institution string) (quota, error) {
 	now := s.now()
 	result := quota{Year: quotaYear(now), Limit: quotaLimit}
-	var withdrawnAt *time.Time
 	err := s.pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM implementation_reports
-	 WHERE filing_id=$1 AND quota_year=$2 AND status<>'withdrawn'), (`+latestWithdrawalSQL+`)
+	 WHERE filing_id=$1 AND quota_year=$2 AND status<>'withdrawn')
 	 FROM business_cases f
 	 WHERE id=$1 AND kind='filing' AND status='approved' AND cancelled_at IS NULL AND discarded_at IS NULL
 	 AND ($3::text='' OR assessment_org COLLATE "C" = $3 OR `+retestHandoffSQL("$3")+`)
 	 AND ($4::text='' OR organization_name COLLATE "C" = $4)
 	 AND `+access.FilingDistrictScope("f.id", "$5", false),
-		filingID, result.Year, institution, operatorOrganization(ctx), access.Districts(ctx)).Scan(&result.Used, &withdrawnAt)
+		filingID, result.Year, institution, operatorOrganization(ctx), access.Districts(ctx)).Scan(&result.Used)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return quota{}, errFiling
 	}
-	result.ResubmitAt = resubmitAvailableAt(withdrawnAt, now)
+	if err != nil {
+		return quota{}, err
+	}
+	result.ResubmitAt, err = readSubmissionCooldown(ctx, s.pool, filingID, institution, now)
 	return result, err
 }
 

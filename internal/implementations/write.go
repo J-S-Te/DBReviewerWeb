@@ -3,6 +3,7 @@ package implementations
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -16,7 +17,7 @@ import (
 // createReport 用途是获取有效备案快照并原子保存报备草稿及首次事件。
 // 参数 ctx 控制写入生命周期，institution 为可选机构范围，item 为已校验的报备输入。
 // 返回值 新建记录的标识、状态和版本或写入失败原因。
-func (s *Service) createReport(ctx context.Context, institution string, item input) (mutation, error) {
+func (s *Service) createReport(ctx context.Context, institution string, item createInput) (mutation, error) {
 	if institution != "" {
 		if item.AssessmentOrg != "" && item.AssessmentOrg != institution {
 			return mutation{}, errInvalid
@@ -28,11 +29,12 @@ func (s *Service) createReport(ctx context.Context, institution string, item inp
 		return mutation{}, err
 	}
 	defer tx.Rollback(ctx)
-	filing, err := lockScopedFiling(ctx, tx, item.FilingID, institution, true, item.Type == change)
+	filing, err := lockImplementationFiling(ctx, tx, item.FilingID, item.Filing, institution, true, item.Type == change)
 	if err != nil {
 		return mutation{}, err
 	}
-	snapshot, err := prepareImplementationDirectory(ctx, tx, filing, &item,
+	item.FilingID = filing.ID
+	snapshot, err := prepareImplementationDirectory(ctx, tx, filing, &item.input,
 		institution, operatorOrganization(ctx) != "", nil)
 	if err != nil {
 		return mutation{}, err
@@ -59,7 +61,7 @@ func (s *Service) createReport(ctx context.Context, institution string, item inp
 	return finish(ctx, tx, result, storedRecord{}, command{Action: "create"}, operator, s.now())
 }
 
-// editReport 校验版本、经办权限及时间边界，再更新报备。
+// editReport 用途为校验版本、经办权限及时间边界，再更新报备。
 // 参数 ctx 控制写入，id 为记录标识，institution 为可选机构范围，patch 为新字段和已见版本。
 // 返回值 新版本及数据库或领域错误。
 func (s *Service) editReport(ctx context.Context, id, institution string, patch patchInput) (mutation, error) {
@@ -87,7 +89,7 @@ func (s *Service) editReport(ctx context.Context, id, institution string, patch 
 	if operatorOrganization(ctx) != "" && !canOperatorEdit(record, operator) {
 		return mutation{}, errConflict
 	}
-	if record.Status == returned && planStarted(record, now) {
+	if correctionPlanClosed(record, now, institution != "") {
 		return mutation{}, errPlanClosed
 	}
 	filing, err := editableFiling(ctx, tx, record, institution, operator, &patch.input)
@@ -162,6 +164,9 @@ func editableFiling(ctx context.Context, tx pgx.Tx, record storedRecord, institu
 	if record.Status == draft {
 		return lockScopedFiling(ctx, tx, item.FilingID, institution, true, item.Type == change)
 	}
+	if institution != "" && record.Status == withdrawn && record.FilingID == item.FilingID && record.Type == item.Type {
+		return lockScopedFiling(ctx, tx, record.FilingID, institution, true, record.Type == change)
+	}
 	if record.Status != returned || record.FilingID != item.FilingID || record.Type != item.Type {
 		return choice{}, errConflict
 	}
@@ -193,7 +198,7 @@ func applyEdit(ctx context.Context, tx pgx.Tx, id string, filing choice, item in
 	return result, err
 }
 
-// execute 锁定当前版本并办理受理、审核、提交、撤销或归档。
+// execute 用途为锁定当前版本并办理受理、审核、提交、撤销或归档。
 // 参数 ctx 控制写入，id 为报备标识，institution 为可选机构范围，change 为命令和已见版本。
 // 返回值 更新后的状态、版本或领域拒绝原因。
 func (s *Service) execute(ctx context.Context, id, institution string, change command) (mutation, error) {
@@ -223,7 +228,7 @@ func (s *Service) execute(ctx context.Context, id, institution string, change co
 		return mutation{}, err
 	}
 	now := s.now()
-	next, err := nextStatus(record, change.Action, change.Comment, operator, now)
+	next, err := nextStatus(record, change.Action, change.Comment, operator, now, institution != "")
 	if err != nil {
 		return mutation{}, err
 	}
@@ -239,6 +244,14 @@ func (s *Service) execute(ctx context.Context, id, institution string, change co
 	if err != nil {
 		return mutation{}, err
 	}
+	if change.Action == "accept" {
+		return s.finishPrecheckedAcceptance(ctx, tx, record, result, change, operator, now)
+	}
+	if change.Action == "return_for_correction" && strings.HasPrefix(record.CreatedBy, institutionApplicantPrefix) {
+		if err := applyInstitutionReviewCooldown(ctx, tx, record.ID, now); err != nil {
+			return mutation{}, err
+		}
+	}
 	return finish(ctx, tx, result, record, change, operator, now)
 }
 
@@ -250,7 +263,7 @@ func (s *Service) reportOperator(ctx context.Context, institution string) string
 		return operatorApplicantPrefix + organization
 	}
 	if institution != "" {
-		return "本地机构：" + institution
+		return institutionApplicantPrefix + institution
 	}
 	return s.operator
 }
@@ -290,7 +303,8 @@ func checkInstitutionAction(record storedRecord, operator, action string) error 
 // 参数 ctx 控制查询，tx 为当前事务，record 为待提交记录，institution 为机构范围，now 为提交时刻。
 // 返回值 备案失效、冷却未结束、年度额度用尽或查询错误。
 func prepareSubmission(ctx context.Context, tx pgx.Tx, record *storedRecord, institution string, now time.Time) error {
-	first := record.Status == draft
+	first := record.Status == draft || (institution != "" && record.Status == withdrawn)
+	blockedInstitution := institution
 	operator := operatorOrganization(ctx) != ""
 	if !first {
 		institution = ""
@@ -299,11 +313,14 @@ func prepareSubmission(ctx context.Context, tx pgx.Tx, record *storedRecord, ins
 	if err != nil {
 		return err
 	}
-	available, err := readResubmitAvailableAt(ctx, tx, record.FilingID, now)
+	available, err := readSubmissionCooldown(ctx, tx, record.FilingID, blockedInstitution, now)
 	if err != nil {
 		return err
 	}
 	if available != nil {
+		if blockedInstitution != "" {
+			return errReviewCooldown
+		}
 		return errCooldown
 	}
 	if operator {
@@ -346,6 +363,21 @@ func updateStatus(ctx context.Context, tx pgx.Tx, record storedRecord, action, n
 func finish(ctx context.Context, tx pgx.Tx, result mutation,
 	previous storedRecord, change command, operator string, now time.Time) (mutation, error) {
 	actor, _ := access.Current(ctx)
+	if err := saveImplementationAction(ctx, tx, result, previous, change, operator, actor, now); err != nil {
+		return mutation{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return mutation{}, err
+	}
+	return result, nil
+}
+
+// saveImplementationAction 保存本次动作的审核留痕并按原路径发送意见。
+// 参数 ctx、tx 控制写入，result、previous、change 为流转，operator、actor、now 为经办信息。
+// 返回值 留痕或通知写入错误。
+func saveImplementationAction(ctx context.Context, tx pgx.Tx, result mutation, previous storedRecord,
+	change command, operator string, actor access.Principal, now time.Time,
+) error {
 	if actor.ID != "" {
 		operator = actor.Name
 	}
@@ -357,22 +389,17 @@ func finish(ctx context.Context, tx pgx.Tx, result mutation,
 		result.ID, result.Version, change.Action, previous.Status,
 		result.Status, operator, change.Comment, now, actor.ID, actor.Role)
 	if err != nil {
-		return mutation{}, err
+		return err
 	}
 	if change.Action == "return_for_correction" || (change.Action == "approve" && result.Status == approved) {
 		if err := deliverImplementationNotice(ctx, tx, previous, result.Status, result.Version, change.Comment); err != nil {
-			return mutation{}, err
+			return err
 		}
 		if operatorInitiated(previous) {
-			if err := deliverOperatorImplementationReview(ctx, tx, previous, result, change.Comment); err != nil {
-				return mutation{}, err
-			}
+			return deliverOperatorImplementationReview(ctx, tx, previous, result, change.Comment)
 		}
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return mutation{}, err
-	}
-	return result, nil
+	return nil
 }
 
 // deliverImplementationNotice 将审核事件送达报备登记的测评机构。
@@ -412,21 +439,40 @@ func lockActiveFiling(ctx context.Context, tx pgx.Tx, id, institution string) (c
 	return lockScopedFiling(ctx, tx, id, institution, true, false)
 }
 
-// lockScopedFiling 锁住备案并按归属或已指定的目标机构校验可办理范围。
+// lockScopedFiling 用途为锁定已知标识的备案并校验可办理范围。
 // 参数 ctx 与 tx 控制查询，id、institution 为备案及机构，active、handoff 控制有效性与换机构授权。
 // 返回值 备案的当前可用字段或不可关联错误。
 func lockScopedFiling(ctx context.Context, tx pgx.Tx, id, institution string, active, handoff bool) (choice, error) {
+	return lockImplementationFiling(ctx, tx, id, nil, institution, active, handoff)
+}
+
+// lockImplementationFiling 用途为统一校验所选或手填备案，并在当前事务中锁定。
+// 参数 ctx、tx 为事务环境，id 或 manual 指明备案，institution 为机构范围，
+// active 要求备案有效，handoff 允许已获授权的变更报备。
+// 返回值 备案快照，或未匹配和数据库错误。
+func lockImplementationFiling(ctx context.Context, tx pgx.Tx, id string, manual *filingIdentity,
+	institution string, active, handoff bool) (choice, error) {
+	match := "f.id=$1"
+	args := []any{id, institution, operatorOrganization(ctx), active, handoff, access.Districts(ctx)}
+	notFound := errFiling
+	if manual != nil {
+		match = `lower(f.number)=lower($1) AND f.system_name COLLATE "C" = $7
+		  AND f.organization_name COLLATE "C" = $8`
+		args[0] = manual.Number
+		args = append(args, manual.SystemName, manual.OrganizationName)
+		notFound = errManualFiling
+	}
 	var result choice
 	err := tx.QueryRow(ctx, `SELECT id::text, number, system_name, organization_name, assessment_org FROM business_cases f
-	 WHERE id=$1 AND kind='filing' AND ($2::text='' OR assessment_org COLLATE "C" = $2
+	 WHERE `+match+` AND kind='filing' AND ($2::text='' OR assessment_org COLLATE "C" = $2
 	   OR ($5::bool AND `+retestHandoffSQL("$2")+`))
 	 AND ($3::text='' OR organization_name COLLATE "C" = $3)
 	 AND (NOT $4::bool OR (status='approved' AND cancelled_at IS NULL AND discarded_at IS NULL))
 	 AND `+access.FilingDistrictScope("f.id", "$6", true)+` FOR UPDATE OF f`,
-		id, institution, operatorOrganization(ctx), active, handoff, access.Districts(ctx)).
+		args...).
 		Scan(&result.ID, &result.Number, &result.SystemName, &result.OrganizationName, &result.AssessmentOrg)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return choice{}, errFiling
+		return choice{}, notFound
 	}
 	return result, err
 }
