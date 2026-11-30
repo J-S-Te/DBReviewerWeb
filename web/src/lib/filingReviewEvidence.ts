@@ -25,10 +25,6 @@ const rulesByMaterial = new Map<string, readonly string[]>([
     'assets', 'business_description', 'carried_data', 'responsible_entity', 'filing_certificate']],
   ['classification_report', ['system_and_unit', 'classification_date', 'seals', 'responsible_person',
     'protection_level', 'assets', 'business_description', 'carried_data', 'responsible_entity']],
-  ['expert_opinion', ['system_and_unit', 'classification_date', 'responsible_person', 'protection_level']],
-  ['data_survey', ['carried_data']],
-  ['filing_certificate', ['filing_certificate']],
-  ['authorization', ['seals']],
 ])
 
 /**

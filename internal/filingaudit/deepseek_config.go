@@ -14,11 +14,12 @@ import (
 
 // DeepSeekConfig 承载可调整的 DeepSeek 预审参数，不含凭据。
 type DeepSeekConfig struct {
-	Model           string `json:"model"`
-	ReasoningEffort string `json:"reasoning_effort"`
-	IncludeImages   bool   `json:"include_images"` // 兼容历史配置，模型输入仅使用脱敏文字。
-	TimeoutSeconds  int    `json:"timeout_seconds"`
-	MaxTokens       int    `json:"max_tokens"`
+	Model                   string `json:"model"`
+	ReasoningEffort         string `json:"reasoning_effort"`
+	DocumentReasoningEffort string `json:"document_reasoning_effort"`
+	IncludeImages           bool   `json:"include_images"` // 兼容历史配置，模型输入仅使用脱敏文字。
+	TimeoutSeconds          int    `json:"timeout_seconds"`
+	MaxTokens               int    `json:"max_tokens"`
 }
 
 type deepSeekFile struct {
@@ -93,7 +94,8 @@ func checkDeepSeekConfigPath(path string) error {
 // 返回值 DeepSeek 模型、思考档位、超时和输出长度的默认值。
 func defaultDeepSeekConfig() DeepSeekConfig {
 	return DeepSeekConfig{
-		Model: "deepseek-flash", ReasoningEffort: "high", TimeoutSeconds: 180, MaxTokens: 16384,
+		Model: "deepseek-flash", ReasoningEffort: "high", DocumentReasoningEffort: "low",
+		TimeoutSeconds: 180, MaxTokens: 16384,
 	}
 }
 
@@ -112,10 +114,9 @@ func readDeepSeekConfig(source io.Reader) (deepSeekFile, error) {
 		return config, errors.New("DeepSeek-V4.1-Flash 的 API 模型标识是 deepseek-flash")
 	}
 	config.ReasoningEffort = strings.ToLower(strings.TrimSpace(config.ReasoningEffort))
-	switch config.ReasoningEffort {
-	case "none", "low", "high", "max":
-	default:
-		return config, errors.New("DeepSeek reasoning_effort 只接受 none、low、high 或 max")
+	config.DocumentReasoningEffort = strings.ToLower(strings.TrimSpace(config.DocumentReasoningEffort))
+	if !validReasoningEffort(config.ReasoningEffort) || !validReasoningEffort(config.DocumentReasoningEffort) {
+		return config, errors.New("DeepSeek reasoning_effort 和 document_reasoning_effort 只接受 none、low、high 或 max")
 	}
 	if config.TimeoutSeconds < 5 || config.TimeoutSeconds > 900 || config.MaxTokens < 2048 ||
 		config.MaxTokens > 393216 {
@@ -124,13 +125,25 @@ func readDeepSeekConfig(source io.Reader) (deepSeekFile, error) {
 	return config, nil
 }
 
+// validReasoningEffort 用途 检查配置是否使用模型支持的推理档位。
+// 参数 effort 为已去除空白并转为小写的档位。
+// 返回值 支持该档位时为真。
+func validReasoningEffort(effort string) bool {
+	switch effort {
+	case "none", "low", "high", "max":
+		return true
+	default:
+		return false
+	}
+}
+
 // Profile 用途 生成用于材料预审缓存的参数指纹。
 // 参数 无。
 // 返回值 随模型参数或提示协议变化的标识。
 func (d *DeepSeek) Profile() string {
 	raw, _ := json.Marshal(d.config)
 	digest := sha256.Sum256(raw)
-	return "deepseek-v9-" + hex.EncodeToString(digest[:])
+	return "deepseek-v10-" + hex.EncodeToString(digest[:])
 }
 
 // Timeout 返回一次 DeepSeek API 调用允许的最长时长。

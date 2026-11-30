@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref, watch } from 'vue'
 import { wordLayoutParagraphIndex, wordParagraphKey, type FilingTextDocument } from '../lib/filingReviewEvidence'
+import { fitWordCellPictures, prepareWordCellPictures } from '../lib/filingWordPictures'
 
 const props = defineProps<{ url: string; citation?: { document: FilingTextDocument; paragraph: number } }>()
 const emit = defineEmits<{ failed: []; located: [found: boolean]; geometry: [] }>()
@@ -33,7 +34,7 @@ async function read() {
     })
     if (current.signal.aborted) return
     if (!page.querySelector('section.docx')) throw new Error('Word 原件没有可预览的页面')
-    keepCellPicturesInFlow(page)
+    prepareWordCellPictures(page)
     page.querySelectorAll('script,iframe,object,embed,link,meta,base,form').forEach(node => node.remove())
     page.querySelectorAll('a[href]').forEach(link => link.removeAttribute('href'))
     for (const style of page.querySelectorAll('style')) {
@@ -44,26 +45,15 @@ async function read() {
       <meta http-equiv="Content-Security-Policy" content="${policy}">
       <style>body{margin:0;background:#e9f0f8}.docx-wrapper{min-width:max-content}
       p[data-word-layout-citation]{background-color:#fff0ac!important;outline:2px solid #8a5c14;outline-offset:2px}
+      [data-word-cell-picture]{display:inline-block;position:relative;vertical-align:middle;width:0;height:0;line-height:0}
+      [data-word-cell-picture]:not([data-word-picture-fitted]){visibility:hidden}
+      [data-word-picture-layer]{position:absolute;inset:0 auto auto 0;transform-origin:0 0}
+      [data-word-picture-layer]>img,[data-word-picture-layer]>svg{
+        position:absolute!important;inset:0 auto auto 0!important;float:none!important;margin:0!important}
       </style>
       </head><body>${page.innerHTML}</body></html>`
   } catch {
     if (!current.signal.aborted) emit('failed')
-  }
-}
-
-/**
- * 用途 让 Word 预览器渲染的表格浮动图片留在所属单元格，并为图片保留行高。
- * 参数 page 为尚未装入预览框的 Word 版式。
- * 返回值 无。
- */
-function keepCellPicturesInFlow(page: HTMLElement) {
-  // docx-preview 将 VML 图片的绝对定位直接复制到 SVG，网页定位基准可能落到表格之外。
-  for (const image of page.querySelectorAll<SVGImageElement>('td svg > image, th svg > image')) {
-    const picture = image.ownerSVGElement
-    if (picture?.style.position !== 'absolute') continue
-    picture.style.position = 'static'
-    // 单元格按图片尺寸和边距占位，不再采用浮动坐标。
-    picture.style.inset = 'auto'
   }
 }
 
@@ -103,7 +93,15 @@ function revealCitation() {
  * 返回值 无。
  */
 function onFrameLoad() {
-  frame.value?.contentWindow?.addEventListener('scroll', notifyGeometry, { signal: request?.signal })
+  const preview = frame.value
+  if (!preview) return
+  fitWordCellPictures(preview)
+  const options = { signal: request?.signal }
+  preview.contentWindow?.addEventListener('scroll', notifyGeometry, options)
+  preview.contentWindow?.addEventListener('resize', () => {
+    fitWordCellPictures(preview)
+    notifyGeometry()
+  }, options)
   revealCitation()
 }
 

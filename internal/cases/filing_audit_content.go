@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"path"
-	"slices"
 	"strings"
 
 	"grade-business/internal/filingaudit"
@@ -20,7 +19,7 @@ const maxAuditDocuments, maxAuditInputBytes = 32, 80 << 20
 // AuditText 约束备案材料内容读取函数，解析器仅访问本任务受控附件。
 type AuditText func(context.Context, string, io.ReaderAt, int64) ([]filingaudit.Line, []filingaudit.Image, error)
 
-// FilingAuditContent 加载预审快照中的附件及备案当下绑定的单位名录。
+// FilingAuditContent 加载预审快照中两类正文材料及备案绑定的单位名录。
 // 参数 ctx、id、materials 和 read 为任务上下文、备案、快照附件和实际正文读取函数。
 // 返回值 可读取的材料及名录，或数据库和任务取消错误。
 func (s *Service) FilingAuditContent(ctx context.Context, id string, materials []filingpolicy.Material,
@@ -30,18 +29,17 @@ func (s *Service) FilingAuditContent(ctx context.Context, id string, materials [
 	if err != nil {
 		return nil, unit, err
 	}
-	ordered := slices.Clone(materials)
-	slices.SortStableFunc(ordered, func(a, b filingpolicy.Material) int {
-		return auditMaterialPriority(a) - auditMaterialPriority(b)
-	})
 	var result []filingaudit.Document
 	var budget int64 = maxAuditInputBytes
-	for _, material := range ordered {
+	for _, material := range materials {
 		if err := ctx.Err(); err != nil {
 			return nil, unit, err
 		}
 		if len(result) >= maxAuditDocuments || budget <= 0 {
 			break
+		}
+		if auditMaterialKind(material.Kind, material.FileName) == "" {
+			continue
 		}
 		item, err := s.readAttachment(ctx, filing, id, material.ID, "")
 		if errors.Is(err, ErrNotFound) {
@@ -66,20 +64,6 @@ func (s *Service) FilingAuditUnit(ctx context.Context, id string) (filingaudit.U
 		WHERE c.id=$1 AND c.kind='filing' AND c.discarded_at IS NULL`, id).
 		Scan(&unit.Name, &unit.Code, &unit.District)
 	return unit, err
-}
-
-// auditMaterialPriority 优先读取基础材料与可识别的专家、摸底和证明附件。
-// 参数 material 为快照中的材料元信息。
-// 返回值 用于稳定排序的处理顺序。
-func auditMaterialPriority(material filingpolicy.Material) int {
-	switch auditMaterialKind(material.Kind, material.FileName) {
-	case "filing_form", "classification_report", "filing_package":
-		return 0
-	case "expert_opinion", "data_survey", "filing_certificate", "authorization":
-		return 1
-	default:
-		return 2
-	}
 }
 
 // readAuditAttachment 按实际存储标识读取单件或以原 ZIP 附件为证据读取成员。
@@ -128,23 +112,11 @@ func auditPackageContent(ctx context.Context, file *os.File, item Attachment,
 	if err != nil {
 		return nil
 	}
-	first := []*zip.File{required[filingPackageForm], required[filingPackageReport]}
-	candidates := slices.Concat(first, members)
 	var result []filingaudit.Document
-	seen := make(map[string]bool)
-	for _, member := range candidates {
-		if ctx.Err() != nil {
+	for _, member := range []*zip.File{required[filingPackageForm], required[filingPackageReport]} {
+		if ctx.Err() != nil || len(result) >= remaining {
 			break
 		}
-		if seen[member.Name] || filingPackageMetadata(member.Name) {
-			continue
-		}
-		if len(result) >= remaining {
-			result = append(result, filingaudit.Document{AttachmentID: item.ID,
-				FileName: item.FileName + " / 超出逐件读取数量限制的材料", Kind: item.Kind})
-			break
-		}
-		seen[member.Name] = true
 		result = append(result, readAuditMember(ctx, member, item, budget, read))
 	}
 	return result
@@ -193,16 +165,5 @@ func auditMaterialKind(kind, name string) string {
 	case filingPackageReport:
 		return "classification_report"
 	}
-	switch {
-	case strings.Contains(name, "专家") && strings.Contains(name, "意见"):
-		return "expert_opinion"
-	case strings.Contains(name, "摸底") || strings.Contains(name, "承载数据调查"):
-		return "data_survey"
-	case strings.Contains(name, "备案证明") || strings.Contains(name, "备案凭证"):
-		return "filing_certificate"
-	case strings.Contains(name, "委托书"):
-		return "authorization"
-	default:
-		return "supporting"
-	}
+	return ""
 }

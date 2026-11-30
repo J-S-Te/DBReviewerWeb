@@ -35,15 +35,22 @@ func prepareAISources(doc Document) ([]preparedSource, bool) {
 	remaining := 24 << 10
 	truncated := false
 	lines := maskedLineTexts(doc.Lines)
-	var matrixLines, otherLines []int
+	var matrixLines, gradeLines, otherLines []int
+	var grades map[int]bool
+	if doc.Kind == report {
+		grades = reportLevelLines(doc)
+	}
 	for index, line := range doc.Lines {
-		if doc.Kind == report && line.Matrix != nil {
+		switch {
+		case doc.Kind == report && line.Matrix != nil:
 			matrixLines = append(matrixLines, index)
-		} else {
+		case grades[index]:
+			gradeLines = append(gradeLines, index)
+		default:
 			otherLines = append(otherLines, index)
 		}
 	}
-	for _, index := range append(matrixLines, otherLines...) {
+	for _, index := range append(append(matrixLines, gradeLines...), otherLines...) {
 		if remaining < 120 || len(sources) >= 480 {
 			truncated = true
 			break

@@ -10,9 +10,6 @@ import (
 const (
 	form   = "filing_form"
 	report = "classification_report"
-	expert = "expert_opinion"
-	survey = "data_survey"
-	proof  = "filing_certificate"
 )
 
 // Document 是备案附件或其归档成员中已读取的正文。
@@ -53,11 +50,12 @@ type Result struct {
 	Evidence []Evidence `json:"evidence,omitempty"`
 }
 
-var headingPrefix = regexp.MustCompile(`^(?:[（(][一二三四五六七八九十0-9]+[）)]|[0-9一二三四五六七八九十]+[、.)．])\s*`)
+var headingPrefix = regexp.MustCompile(`^(?:[（(][一二三四五六七八九十0-9]+[）)]|[0-9一二三四五六七八九十]+[、.)．]|[0-9]{2}[\t 　]+)\s*`)
 
 var labels = map[string][]string{
 	"object":              {"定级对象编号", "对象编号"},
-	"count":               {"定级对象总数", "定级对象数量"},
+	"current_count":       {"本次备案的定级对象数量", "本次备案定级对象数量", "本次定级对象数量"},
+	"total_count":         {"定级对象总数", "定级对象总数（含本次备案）", "定级对象总数(含本次备案)"},
 	"unit":                {"单位名称", "定级单位名称", "运营使用单位名称", "备案单位名称"},
 	"system":              {"系统名称", "定级对象名称", "网络名称"},
 	"district":            {"行政区划", "行政区划代码", "单位属地"},
@@ -66,7 +64,6 @@ var labels = map[string][]string{
 	"classification_date": {"定级时间", "定级日期"},
 	"commission_date":     {"投入运行时间", "投入运行日期", "上线时间"},
 	"seal":                {"用章状态", "盖章状态", "盖章核验结果", "用章核验结果"},
-	"signature":           {"专家签字", "专家签名", "签字状态"},
 	"person":              {"主管人员", "直接负责的主管人员", "负责人姓名"},
 	"level":               {"安全保护等级", "定级对象安全保护等级", "网络安全保护等级", "系统定级级别", "保护等级"},
 	"business_level":      {"业务保护等级", "业务信息安全保护等级", "业务信息保护等级"},
@@ -87,6 +84,8 @@ var labels = map[string][]string{
 	"cloud":               {"云计算场景", "是否采用云计算", "采用云计算"},
 	"bigdata":             {"大数据场景", "是否采用大数据", "采用大数据"},
 	"cloud_name":          {"云平台名称", "云服务平台名称"},
+	"cloud_proof":         {"云平台的备案证明", "云平台备案证明"},
+	"bigdata_proof":       {"大数据平台的备案证明", "大数据平台备案证明"},
 	"bigdata_name":        {"大数据平台名称", "大数据系统名称"},
 }
 
@@ -109,6 +108,9 @@ func collect(docs []Document) entries {
 	}
 	result := make(entries)
 	for _, doc := range docs {
+		if doc.Kind != form && doc.Kind != report {
+			continue
+		}
 		group := result[doc.Kind]
 		if group == nil {
 			group = make(map[string][]value)

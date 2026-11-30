@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { CheckCircle2, Clock3, FileSearch, LoaderCircle } from '@lucide/vue'
 import { api, ApiError, attachmentURL, errorText, isAbort } from '../lib/api'
 import type { Precheck } from '../lib/domain'
+import { precheckProgress } from '../lib/precheckProgress'
 
 defineOptions({ inheritAttrs: false })
 const props = defineProps<{ path: string; revision: string; reviewLink?: string }>()
@@ -14,22 +15,20 @@ const publishedChecks = computed(() => latest.value && !latest.value.stale &&
   (latest.value.status === 'succeeded' || latest.value.status === 'failed') ? latest.value.checks : undefined)
 let timer: ReturnType<typeof setTimeout> | undefined
 let request: AbortController | undefined
-const steps = ['排队', '读取材料', '逐份审核', '汇总终审', '完成']
-const checkingMessages = {
-  materials: '正在读取材料',
-  deepseek: 'DeepSeek 正在逐份审核材料',
-  deepseek_summary: 'DeepSeek 正在汇总本次审核并给出终审结论',
-  local_rules: '正在执行本地规则检查',
-  fallback: 'DeepSeek 未完成，正在执行本地规则检查',
-}
 const reviewStates = { reviewed: '已审核', unreadable: '未读取到可审核内容', failed: 'AI 审核失败' }
-const progress = computed(() => {
-  const job = latest.value
-  if (job?.status === 'queued') return { step: 0, message: '已提交，等待后台检查' }
-  if (job?.status !== 'running') return undefined
-  if (!job.progressStage) return { step: -1, message: '正在检查' }
-  const step = job.progressStage === 'materials' ? 1 : job.progressStage === 'deepseek_summary' ? 3 : 2
-  return { step, message: checkingMessages[job.progressStage] }
+const progress = computed(() => precheckProgress(latest.value))
+const timingLabels = {
+  queued: '排队', materials: '读取材料', deepseek: '单件审核', deepseek_summary: '汇总终审',
+  local_rules: '本地规则', fallback: '本地规则兜底',
+} satisfies Record<keyof NonNullable<Precheck['stageDurationsMs']>, string>
+const durationFormat = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 })
+const stageTimes = computed(() => {
+  const durations = latest.value?.stageDurationsMs
+  if (latest.value?.stale || !durations) return []
+  return (Object.keys(timingLabels) as Array<keyof typeof timingLabels>).flatMap(stage => {
+    const ms = durations[stage]
+    return ms === undefined ? [] : [{ label: timingLabels[stage], seconds: durationFormat.format(ms / 1000) }]
+  })
 })
 const adviceTitles = { correct: '建议补正', manual_review: '建议人工复核', pass: '建议通过材料审核' }
 
@@ -134,25 +133,43 @@ onBeforeUnmount(() => {
           {{ latest.fallbackReason }}
         </p>
         <div v-if="progress" class="precheck-progress">
-          <p class="hint-row" role="status">
-            <Clock3 :size="16" aria-hidden="true" />{{ progress.message }}
-          </p>
-          <ol v-if="progress.step >= 0" class="precheck-steps" aria-label="预审进度">
-            <li v-for="(label, index) in steps" :key="label" :aria-current="index === progress.step ? 'step' : undefined"
-              :data-state="index < progress.step ? 'done' : undefined">
-              <CheckCircle2 v-if="index < progress.step" :size="14" aria-label="已完成" />
-              {{ label }}
-            </li>
-          </ol>
+          <div class="precheck-progress-heading" role="status">
+            <span class="precheck-progress-label">
+              <CheckCircle2 v-if="latest.status === 'succeeded'" :size="17" aria-hidden="true" />
+              <Clock3 v-else :size="17" aria-hidden="true" />{{ progress.message }}
+            </span>
+            <span v-if="latest.status === 'succeeded' && latest.checks?.length" class="precheck-progress-count">
+              已检查 {{ latest.checks.length }} / 11 项
+            </span>
+            <span v-else-if="progress.count" class="precheck-progress-count">
+              已处理 {{ progress.count.processed }} / {{ progress.count.total }} 份
+            </span>
+          </div>
+          <div class="precheck-meter" :class="{ 'precheck-meter-running': progress.value === undefined }">
+            <progress :value="progress.value" :max="progress.max"
+              :aria-label="latest.status === 'running' && latest.progressStage === 'deepseek' && progress.count
+                ? '逐份审核进度' : '材料预审进度'" />
+          </div>
         </div>
         <p v-if="latest.status === 'failed'" class="form-message error-message" role="alert">
           {{ latest.failure || '本次预审失败，请重新发起。' }}
         </p>
-        <details v-if="!latest.stale && latest.materialReviewTotal" class="material-checklist">
-          <summary>逐份审核 · 已处理 {{ latest.materialReviews?.length ?? 0 }} / {{ latest.materialReviewTotal }} 份</summary>
-          <ul v-if="latest.materialReviews?.length" class="finding-list">
+        <dl v-if="stageTimes.length" class="precheck-stage-times" aria-label="预审阶段耗时">
+          <div v-for="stage in stageTimes" :key="stage.label">
+            <dt>{{ stage.label }}</dt>
+            <dd>{{ stage.seconds }} 秒</dd>
+          </div>
+        </dl>
+        <details v-if="!latest.stale && latest.materialReviews?.length" class="material-checklist">
+          <summary>
+            逐份审核记录
+            <span v-if="!progress && latest.materialReviewTotal">
+              · 已处理 {{ latest.materialReviews.length }} / {{ latest.materialReviewTotal }} 份
+            </span>
+          </summary>
+          <ul class="finding-list">
             <li v-for="review in latest.materialReviews" :key="review.attachmentId + ':' + review.fileName">
-              <span>{{ review.fileName }} · {{ reviewStates[review.status] }}</span>
+              <span>{{ review.fileName }} · {{ review.failureReason || reviewStates[review.status] }}</span>
               <span v-if="review.failedChecks"> · {{ review.failedChecks }} 项异常</span>
               <span v-if="review.manualChecks"> · {{ review.manualChecks }} 项待核实</span>
             </li>
@@ -160,12 +177,6 @@ onBeforeUnmount(() => {
         </details>
         <template v-if="!latest.stale &&
           (latest.status === 'succeeded' || latest.status === 'failed' && latest.checkSource === 'local_rules')">
-          <p v-if="latest.status === 'succeeded'" class="hint-row" role="status">
-            <CheckCircle2 :size="17" aria-hidden="true" />
-            {{ latest.checkSource === 'deepseek'
-              ? (latest.materialReviewTotal ? 'DeepSeek 汇总终审已完成' : 'DeepSeek 预审已完成') : '规则检查已完成' }}
-            <span v-if="latest.checks?.length">· 已检查 {{ latest.checks.length }} / 11 项</span>
-          </p>
           <details v-if="latest.findings?.length" class="material-checklist">
             <summary>必传材料检查</summary>
             <ul class="finding-list">
@@ -203,16 +214,39 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.precheck-steps {
-  display: flex;
-  flex-wrap: wrap;
-  gap: .5rem 1rem;
-  list-style: none;
-  margin: .5rem 0 1rem;
-  padding: 0;
+.precheck-progress {
+  display: grid;
+  gap: .7rem;
+  margin-block: .8rem;
+  padding: .85rem 1rem;
+  border: 1px solid var(--line, #d8e3ed);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--primary, #155f9e) 3%, white);
 }
-.precheck-steps li { display: inline-flex; align-items: center; gap: .25rem; color: var(--muted, #526476); }
-.precheck-steps li[aria-current="step"] { color: var(--primary, #155f9e); font-weight: 700; }
+.precheck-progress-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: .35rem .9rem; }
+.precheck-progress-label { display: inline-flex; align-items: center; gap: .5rem; font-weight: 650; }
+.precheck-progress-label svg { flex: none; color: var(--primary, #155f9e); }
+.precheck-progress-count { color: var(--muted, #526476); font-size: .875rem; font-variant-numeric: tabular-nums; }
+.precheck-stage-times { display: flex; flex-wrap: wrap; gap: .3rem 1rem; margin-block: .6rem;
+  color: var(--muted, #526476); font-size: .875rem; }
+.precheck-stage-times div { display: flex; gap: .4rem; }
+.precheck-stage-times dd { margin: 0; font-variant-numeric: tabular-nums; }
+.precheck-meter { position: relative; overflow: hidden; border-radius: 9px; }
+.precheck-meter progress { display: block; width: 100%; height: .55rem; appearance: none; border: 0;
+  background: color-mix(in srgb, var(--primary, #155f9e) 12%, white); }
+.precheck-meter progress::-webkit-progress-bar { background: transparent; }
+.precheck-meter progress::-webkit-progress-value { background: var(--primary, #155f9e); border-radius: 9px; }
+.precheck-meter progress::-moz-progress-bar { background: var(--primary, #155f9e); border-radius: 9px; }
+.precheck-meter-running progress::-webkit-progress-value { background: transparent; }
+.precheck-meter-running progress::-moz-progress-bar { background: transparent; }
+.precheck-meter-running::after { content: ''; position: absolute; inset-block: 0; inset-inline-start: 0;
+  width: 35%; border-radius: 9px; background: var(--primary, #155f9e);
+  animation: precheck-sweep 1.6s ease-in-out infinite; }
+@keyframes precheck-sweep { from { transform: translateX(-100%); } to { transform: translateX(290%); } }
+@media (prefers-reduced-motion: reduce) {
+  .precheck-meter-running::after { animation: none; inset-inline-start: 32.5%; }
+}
 .precheck-advice { border-block-start: 1px solid var(--line, #d8e3ed); margin-block: .75rem; padding-block: .75rem; }
 .precheck-advice h3 { margin: 0 0 .35rem; font-size: 1rem; }
 .precheck-advice p, .precheck-advice ul { margin-block: .35rem; }

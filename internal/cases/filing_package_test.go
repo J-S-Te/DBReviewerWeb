@@ -3,13 +3,47 @@ package cases
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"errors"
+	"io"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
+
+	"grade-business/internal/filingaudit"
 )
 
 const filingPackagePDF = "%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n"
+
+// TestAuditPackageReadsOnlyReviewMaterials 用途 验证预审只解析 ZIP 内的备案表和定级报告。
+// 参数 t 为含旧版附件的合成归档与测试上下文。
+// 返回值 无。
+func TestAuditPackageReadsOnlyReviewMaterials(t *testing.T) {
+	data := buildFilingPackage(t,
+		filingPackageFixtureMember{"备案表.pdf", filingPackagePDF},
+		filingPackageFixtureMember{"定级报告.pdf", filingPackagePDF},
+		filingPackageFixtureMember{"专家意见表.pdf", filingPackagePDF},
+	)
+	archive, err := os.CreateTemp(t.TempDir(), "audit-*.zip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer archive.Close()
+	if _, err := archive.Write(data); err != nil {
+		t.Fatal(err)
+	}
+	var parsed []string
+	budget := int64(maxAuditInputBytes)
+	docs := auditPackageContent(t.Context(), archive, Attachment{FileName: "材料.zip", Size: int64(len(data))},
+		&budget, maxAuditDocuments, func(_ context.Context, name string, _ io.ReaderAt, _ int64) ([]filingaudit.Line, []filingaudit.Image, error) {
+			parsed = append(parsed, name)
+			return nil, nil, nil
+		})
+	if len(docs) != 2 || !reflect.DeepEqual(parsed, []string{"备案表.pdf", "定级报告.pdf"}) {
+		t.Fatalf("预审解析了范围外成员：%v", parsed)
+	}
+}
 
 type filingPackageFixtureMember struct {
 	name, body string
