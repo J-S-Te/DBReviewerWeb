@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // TestFilingFormReviewCovers2025Template 用途 检查真实模板最后一张表能完整进入备案表审核。
@@ -55,10 +56,12 @@ func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
 	const partlyFilled = "安全主管部门为合成安全管理部，直接负责的主管人员为XXX。"
 	const unused = "从未被引用的正文"
 	const outsideScopeText = "范围外附件的合成正文"
-	var calls atomic.Int32
+	var calls, documents atomic.Int32
+	bothStarted := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var input struct {
-			Messages []struct {
+			ReasoningEffort string `json:"reasoning_effort"`
+			Messages        []struct {
 				Role    string
 				Content json.RawMessage
 			}
@@ -77,7 +80,7 @@ func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
 		payload := string(input.Messages[1].Content)
 		instructions := string(input.Messages[0].Content)
 		if strings.Contains(payload, outsideScopeText) || strings.Contains(payload, "范围外合成附件") ||
-			strings.Contains(payload, "比较备案表、定级报告和专家意见书") {
+			strings.Contains(payload, "专家意见") || strings.Contains(instructions, "专家意见") {
 			t.Error("模型请求不得携带范围外附件或要求审核其内容")
 		}
 		for _, requirement := range []string{
@@ -92,8 +95,21 @@ func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
 		if n < 3 && !strings.Contains(instructions, "单件结论为 manual 时也保留已核对字段的原文") {
 			t.Error("逐件审核应为终审保留已有可核对字段的证据")
 		}
-		switch n {
-		case 1:
+		if !strings.Contains(payload, "fileReviews") {
+			if input.ReasoningEffort != "low" {
+				t.Errorf("单件审核应使用 low，实际 %q", input.ReasoningEffort)
+			}
+			if documents.Add(1) == 2 {
+				close(bothStarted)
+			}
+			select {
+			case <-bothStarted:
+			case <-time.After(2 * time.Second):
+				t.Error("两份材料必须同时发出请求")
+			}
+		}
+		switch {
+		case strings.Contains(payload, formText) && !strings.Contains(payload, "fileReviews"):
 			if !strings.Contains(payload, formText) || strings.Contains(payload, reportText) {
 				t.Error("备案表请求混入另一份原件")
 			}
@@ -106,6 +122,8 @@ func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
 				"模板依据定位", "填写框架，需确认后使用", "条件不成立的证据", "建议完善不计入缺陷",
 				"完整读取相关范围", "尚未提供待审核的备案表",
 				"表六由第三级及以上网络运营使用单位填写", "区分封面备案表编号与表二定级对象编号",
+				"前两位是编号年份的后两位", "26001", "二至五级分项之和是否等于 14 的总数",
+				"同一单位已备案通过的历史定级对象加本次对象去重计数", "15 的总数不得小于 14",
 				"表二 03 的对象类型可多选", "国家安全或地区安全、国计民生（四、五、五）",
 				"未采用的技术分支不判缺项", "选“无交互”只对应本字段",
 			} {
@@ -114,7 +132,7 @@ func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
 				}
 			}
 			writeBatchCompletion(w, "S1", formText)
-		case 2:
+		case strings.Contains(payload, reportText) && !strings.Contains(payload, "fileReviews"):
 			if strings.Contains(instructions, "附件2 网络安全等级保护备案表（2025版）") {
 				t.Error("定级报告单件审核不应接收备案表专项规则")
 			}
@@ -156,7 +174,10 @@ func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
 				t.Error("定级报告单件审核缺少本备案绑定的系统填报单位名称")
 			}
 			writeBatchCompletion(w, "S1", reportText)
-		case 3:
+		case strings.Contains(payload, "fileReviews"):
+			if n != 3 || input.ReasoningEffort != "high" {
+				t.Errorf("终审必须最后请求并使用 high，实际第 %d 次、%q", n, input.ReasoningEffort)
+			}
 			if !strings.Contains(payload, formText) || !strings.Contains(payload, reportText) ||
 				strings.Contains(payload, unused) || !strings.Contains(payload, "fileReviews") {
 				t.Error("终审输入缺少逐件核验结果或包含未引用的原件正文")
@@ -188,6 +209,7 @@ func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
 				"附件同名不能证明是同一个对象", "两份材料的原文依据",
 				"同一规则存在已证实缺陷时使用 fail", "单件通过不能代替跨材料核对",
 				"正文等级与结论表分项", "本次对象数、历史累计数和数据表张数",
+				"不可根据编号后三位推算数量", "表一 15 统计同一单位已备案通过的历史对象及本次对象",
 				"表六（10）单位间数据流转", "每项 message 最多 800 字",
 			} {
 				if !strings.Contains(instructions, requirement) {
@@ -201,7 +223,7 @@ func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	model := newDeepSeek(DeepSeekConfig{Model: "deepseek-flash", MaxTokens: 4096, TimeoutSeconds: 5}, "fixture-key")
+	model := newDeepSeek(defaultDeepSeekConfig(), "fixture-key")
 	model.endpoint = server.URL
 	form := auditFixture("filing_form", "备案表.docx", formText, unused)
 	report := auditFixture("classification_report", "定级报告.docx",

@@ -9,7 +9,7 @@ import (
 
 const readBatchFields = `id,filing_id,revision,policy_version,check_profile,created_at,status,findings,
 	check_results,check_source,fallback_reason,failure,progress_stage,material_reviews,material_review_total,
-	unit_fingerprint`
+	unit_fingerprint,stage_durations_ms`
 
 const archiveBatchFields = readBatchFields + `,materials,policy_rules,attempt,lease_until,claim_token,force_ai`
 
@@ -18,7 +18,7 @@ const insertCurrentBatch = `INSERT INTO filing_prechecks AS current
 	ON CONFLICT (filing_id,revision,policy_version) DO UPDATE SET force_ai=
 		CASE WHEN current.status='queued' THEN current.force_ai OR EXCLUDED.force_ai ELSE current.force_ai END
 	RETURNING id::text,status,findings,check_results,check_source,fallback_reason,failure,
-		progress_stage,material_reviews,material_review_total,force_ai`
+		progress_stage,material_reviews,material_review_total,stage_durations_ms,force_ai`
 
 // startBatch 锁定当前版本的批次，完成或失败后原子归档并创建新批次。
 // 参数 ctx、filing、snapshot、policy 为请求上下文、备案、材料快照与规则版本，force 表示显式重审。
@@ -69,6 +69,6 @@ func scanBatch(row pgx.Row) (Job, bool, error) {
 	var job Job
 	var force bool
 	err := row.Scan(&job.ID, &job.Status, &job.Findings, &job.Checks, &job.Source, &job.Fallback,
-		&job.Failure, &job.Stage, &job.MaterialReviews, &job.MaterialReviewTotal, &force)
+		&job.Failure, &job.Stage, &job.MaterialReviews, &job.MaterialReviewTotal, &job.StageDurationsMS, &force)
 	return job, force, err
 }

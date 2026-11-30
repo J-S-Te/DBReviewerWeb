@@ -1,12 +1,15 @@
 package filingaudit
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -120,6 +123,53 @@ func TestDeepSeekCheckpointParity(t *testing.T) {
 		t.Fatalf("续跑应只请求汇总，调用 %d，错误 %v", calls.Load()-prior, err)
 	}
 	logCheckpointCost(t, "汇总失败后的续跑", usage)
+}
+
+// TestDeepSeekResumesAfterOutputLimit 用途 验证达到输出上限时可定位单件失败并复用另一份材料。
+// 参数 t 为合成材料、HTTP 模型替身和临时检查点的测试上下文。
+// 返回值 无。
+func TestDeepSeekResumesAfterOutputLimit(t *testing.T) {
+	var calls, formCalls, failSummary atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		if strings.Contains(string(body), "合成备案表.docx") && !strings.Contains(string(body), "fileReviews") && formCalls.Add(1) == 1 {
+			fmt.Fprint(w, `{"choices":[{"finish_reason":"length","message":{"content":""}}]}`)
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		if err := writeCheckpointFixture(w, r, &failSummary); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer server.Close()
+	model := newDeepSeek(defaultDeepSeekConfig(), "fixture-key")
+	model.endpoint = server.URL
+	store := memoryReviewCheckpoints{results: make(map[string]BatchResult)}
+	docs := checkpointDocuments()
+	var events []Usage
+	ctx := WithUsageObserver(t.Context(), func(_ context.Context, usage Usage) { events = append(events, usage) })
+	failed, err := model.AssessWithCheckpoints(ctx, docs, Unit{}, nil, store)
+	if err == nil || !strings.Contains(err.Error(), "输出上限") || calls.Load() != 2 ||
+		len(failed.Materials) != 2 || failed.Materials[0].Status != "failed" ||
+		!strings.Contains(failed.Materials[0].FailureReason, "输出上限") || failed.Materials[1].Status != "reviewed" {
+		t.Fatalf("应保留输出截断原因和另一份结论：%+v, %v", failed, err)
+	}
+	if len(events) != 2 || !slices.ContainsFunc(events, func(event Usage) bool {
+		return event.Outcome == "incomplete_response" && event.FinishReason == "length" && event.Validation == ""
+	}) || !slices.ContainsFunc(events, func(event Usage) bool {
+		return event.Outcome == "success" && event.FinishReason == "stop" && event.Validation == "valid"
+	}) {
+		t.Fatalf("应记录上游终止原因和独立的业务校验状态：%+v", events)
+	}
+	resumed, err := model.AssessWithCheckpoints(t.Context(), docs, Unit{}, nil, store)
+	if err != nil || calls.Load() != 4 || formCalls.Load() != 2 || len(resumed.Checks) != 11 {
+		t.Fatalf("续跑只应调用失败的备案表及终审：%+v, %v", resumed, err)
+	}
 }
 
 // logCheckpointCost 用途 以人民币闲时定价记录同一组合成用量的可重复对照。

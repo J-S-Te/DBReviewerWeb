@@ -49,7 +49,8 @@ func (model *checkpointAssessorProbe) AssessWithCheckpoints(ctx context.Context,
 		run := store.(*aiExecution)
 		run.recordUsage(ctx, filingaudit.Usage{Model: "deepseek-flash", Stage: filingaudit.ReviewingMaterials,
 			Outcome: "success", Reported: true, CacheReported: true, PromptTokens: 420,
-			CacheHitTokens: 100, CacheMissTokens: 320, CompletionTokens: 140, ReasoningTokens: 50})
+			CacheHitTokens: 100, CacheMissTokens: 320, CompletionTokens: 140, ReasoningTokens: 50,
+			DurationMS: 124, HTTPStatus: 200, FinishReason: "stop", Validation: "valid", ReasoningEffort: "low"})
 		result.Checks = []filingaudit.Result{{RuleID: "object_number", Status: "manual",
 			Message: docs[0].FileName}}
 		result.Materials = []filingaudit.MaterialReview{{FileName: docs[0].FileName, Status: "reviewed"}}
@@ -111,8 +112,9 @@ func TestPrecheckAIStoreIntegration(t *testing.T) {
 	if model.calls != 1 || repeated.ID == first.ID || !reflect.DeepEqual(first.Checks, repeated.Checks) {
 		t.Fatal("重复发起应复用已核验结论并保留独立批次")
 	}
-	if _, err := service.Get(t.Context(), filing, first.ID); err != nil {
-		t.Fatal(err)
+	archived, err := service.Get(t.Context(), filing, first.ID)
+	if err != nil || !reflect.DeepEqual(archived.StageDurationsMS, first.StageDurationsMS) {
+		t.Fatalf("历史批次应保留阶段耗时：%+v，%v", archived, err)
 	}
 	if _, err := service.Get(t.Context(), other, first.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("其他备案不应读到同案缓存或批次：%v", err)
@@ -121,14 +123,15 @@ func TestPrecheckAIStoreIntegration(t *testing.T) {
 	forced := run(filing, true)
 	var records int
 	var allOutput int64
-	err := pool.QueryRow(t.Context(), `SELECT count(*),sum(completion_tokens)
+	err = pool.QueryRow(t.Context(), `SELECT count(*),sum(completion_tokens)
 		FROM filing_precheck_ai_usage WHERE usage_reported AND cache_reported`).Scan(&records, &allOutput)
 	if err != nil || model.calls != 3 || records != 3 || allOutput != 420 {
 		t.Fatalf("只应记录真实请求并按备案隔离，调用 %d，记录 %d，输出 %d，错误 %v",
 			model.calls, records, allOutput, err)
 	}
 	err = pool.QueryRow(t.Context(), `SELECT count(*) FROM filing_precheck_ai_usage
-		WHERE job_id=$1 AND stage='deepseek' AND reasoning_tokens=50`, forced.ID).Scan(&records)
+		WHERE job_id=$1 AND stage='deepseek' AND reasoning_tokens=50 AND duration_ms=124 AND http_status=200
+		AND finish_reason='stop' AND validation_status='valid' AND reasoning_effort='low'`, forced.ID).Scan(&records)
 	if err != nil || records != 1 {
 		t.Fatalf("强制重审的新调用应单独计量，记录 %d，错误 %v", records, err)
 	}

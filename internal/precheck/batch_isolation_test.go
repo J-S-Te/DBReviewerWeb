@@ -174,6 +174,11 @@ func TestBatchProgressPersistsMaterialResults(t *testing.T) {
 		job.MaterialReviews[0].AttachmentID != "form-id" || job.MaterialReviews[1].AttachmentID != "report-id" {
 		t.Fatalf("终审完成后未保留本批次的两份材料记录：%+v", job.MaterialReviews)
 	}
+	for _, stage := range []string{"queued", "materials", filingaudit.ReviewingMaterials, filingaudit.SummarizingReview} {
+		if duration, recorded := job.StageDurationsMS[stage]; !recorded || duration < 0 {
+			t.Errorf("批次缺少阶段 %s 的实际耗时：%+v", stage, job.StageDurationsMS)
+		}
+	}
 }
 
 // assertStoredMaterials 核对可供前端轮询的阶段、总数与已处理数。

@@ -57,6 +57,7 @@ type Job struct {
 	Fallback            string                       `json:"fallbackReason,omitempty"`
 	Failure             string                       `json:"failure,omitempty"`
 	Stage               string                       `json:"progressStage,omitempty"`
+	StageDurationsMS    map[string]int64             `json:"stageDurationsMs,omitempty"`
 	Advice              *Recommendation              `json:"recommendation,omitempty"`
 	MaterialReviews     []filingaudit.MaterialReview `json:"materialReviews,omitempty"`
 	MaterialReviewTotal int                          `json:"materialReviewTotal,omitempty"`
@@ -100,7 +101,7 @@ func (s *Service) profile() string {
 		return s.assessor.Profile()
 	}
 	if s.content != nil {
-		return "local-rules-v1"
+		return "local-rules-v2"
 	}
 	return ""
 }
@@ -159,7 +160,7 @@ func (s *Service) Get(ctx context.Context, id, jobID string) (Job, error) {
 	err = s.pool.QueryRow(ctx, `SELECT id::text,status,
  revision<>$2 OR policy_version<>(SELECT version FROM filing_material_policy WHERE singleton) OR check_profile<>$4,
  findings,check_results,check_source,fallback_reason,failure,progress_stage,material_reviews,material_review_total,
- unit_fingerprint
+ unit_fingerprint,stage_durations_ms
  FROM (
    SELECT `+readBatchFields+` FROM filing_prechecks WHERE filing_id=$1
    UNION ALL
@@ -168,7 +169,7 @@ func (s *Service) Get(ctx context.Context, id, jobID string) (Job, error) {
  WHERE filing_id=$1 AND ($3::uuid IS NULL OR id=$3::uuid) ORDER BY created_at DESC,id DESC LIMIT 1`,
 		id, snapshot.Revision, wanted, s.profile()).
 		Scan(&job.ID, &job.Status, &job.Stale, &job.Findings, &job.Checks,
-			&job.Source, &job.Fallback, &job.Failure, &job.Stage, &job.MaterialReviews, &job.MaterialReviewTotal, &unitKey)
+			&job.Source, &job.Fallback, &job.Failure, &job.Stage, &job.MaterialReviews, &job.MaterialReviewTotal, &unitKey, &job.StageDurationsMS)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = ErrNotFound
 	}
@@ -284,27 +285,36 @@ func (s *Service) runOne(ctx context.Context) error {
 	run := aiExecution{service: s}
 	var materials []Material
 	var rules []filingpolicy.Rule
-	lease := 60 * time.Second
+	run.lease = 60 * time.Second
 	if s.assessor != nil {
-		lease += s.assessor.Timeout()
+		run.lease += s.assessor.Timeout()
 	}
+	var durations map[string]int64
 	err := s.pool.QueryRow(ctx, `WITH target AS (SELECT id FROM filing_prechecks WHERE status='queued' OR
  (status='running' AND attempt<3 AND lease_until<now()) ORDER BY created_at,id FOR UPDATE SKIP LOCKED LIMIT 1)
  UPDATE filing_prechecks p SET status='running',attempt=p.attempt+1,progress_stage='materials',
  claim_token=gen_random_uuid(),material_reviews='[]'::jsonb,material_review_total=0,
+ stage_durations_ms=jsonb_build_object('queued', COALESCE(p.stage_durations_ms->'queued',
+  to_jsonb(GREATEST(0, (extract(epoch FROM (statement_timestamp()-p.created_at))*1000)::bigint)))),
  lease_until=now()+$1::integer*interval '1 second'
  FROM target WHERE p.id=target.id
  RETURNING p.id::text,p.filing_id::text,p.revision,p.claim_token::text,p.materials,p.policy_rules,
- p.policy_version,p.force_ai`, int(lease.Seconds())).
-		Scan(&run.job, &run.filing, &run.revision, &run.claim, &materials, &rules, &run.policy, &run.force)
+ p.policy_version,p.force_ai,p.stage_durations_ms`, int(run.lease.Seconds())).
+		Scan(&run.job, &run.filing, &run.revision, &run.claim, &materials, &rules, &run.policy, &run.force, &durations)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
+	phase, started := "materials", time.Now()
 	recordProgress := func(stage string, reviews []filingaudit.MaterialReview, total int) error {
-		return s.advanceProgress(ctx, run.job, run.claim, stage, reviews, total, lease)
+		if stage != phase {
+			now := time.Now()
+			durations[phase] += now.Sub(started).Milliseconds()
+			phase, started = stage, now
+		}
+		return s.advanceProgress(ctx, run.job, run.claim, stage, reviews, total, run.lease, durations)
 	}
 	result, err := s.checkContents(ctx, run.filing, run.revision, materials, &run, recordProgress)
 	if err != nil {
@@ -317,20 +327,21 @@ func (s *Service) runOne(ctx context.Context) error {
 	if result.failure != "" {
 		status = "failed"
 	}
+	durations[phase] += time.Since(started).Milliseconds()
 	_, err = s.pool.Exec(ctx, `UPDATE filing_prechecks SET status=$3,findings=$4,
 		check_results=$5,check_source=$6,check_profile=$7,failure=$8,fallback_reason=$9,unit_fingerprint=$10,
-		lease_until=NULL,claim_token=NULL,progress_stage=''
+		stage_durations_ms=$11,lease_until=NULL,claim_token=NULL,progress_stage=''
 		WHERE id=$1 AND claim_token=$2 AND status='running' AND lease_until>now()`,
 		run.job, run.claim, status, evaluateWithPolicy(materials, rules), result.checks, result.source,
-		s.profile(), result.failure, result.fallback, run.unitKey)
+		s.profile(), result.failure, result.fallback, run.unitKey, durations)
 	return err
 }
 
 // advanceProgress 写入当前领取者的阶段和逐件结果并续租。
-// 参数 ctx、id、claim、stage、reviews、total、lease 为执行上下文、批次、领取凭据、阶段、逐件记录、总数和租期。
+// 参数 ctx、id、claim、stage、reviews、total、lease 为执行上下文、批次、领取凭据、阶段、逐件记录、总数、租期和已结束阶段的耗时。
 // 返回值 阶段写入错误，或租约失效错误。
 func (s *Service) advanceProgress(ctx context.Context, id, claim, stage string,
-	reviews []filingaudit.MaterialReview, total int, lease time.Duration,
+	reviews []filingaudit.MaterialReview, total int, lease time.Duration, durations map[string]int64,
 ) error {
 	if reviews == nil {
 		reviews = []filingaudit.MaterialReview{}
@@ -338,9 +349,9 @@ func (s *Service) advanceProgress(ctx context.Context, id, claim, stage string,
 	tag, err := s.pool.Exec(ctx, `UPDATE filing_prechecks SET progress_stage=$3,
 		material_reviews=CASE WHEN $5>0 THEN $4::jsonb ELSE material_reviews END,
 		material_review_total=CASE WHEN $5>0 THEN $5 ELSE material_review_total END,
-		lease_until=now()+$6::integer*interval '1 second'
+		stage_durations_ms=$7,lease_until=now()+$6::integer*interval '1 second'
 		WHERE id=$1 AND claim_token=$2 AND status='running' AND lease_until>now()`,
-		id, claim, stage, reviews, total, int(lease.Seconds()))
+		id, claim, stage, reviews, total, int(lease.Seconds()), durations)
 	if err == nil && tag.RowsAffected() == 0 {
 		return errors.New("备案预审任务租约已失效")
 	}
@@ -410,8 +421,12 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 		case errors.Is(modelErr, filingaudit.ErrNoEvidence):
 			result.fallback = "有材料缺少可核对的原件依据，已执行本地规则。"
 		default:
-			slog.Warn("DeepSeek 备案预审调用未完成")
-			result.fallback = "DeepSeek 未完成逐件审核或终审，已执行本地规则。"
+			reason := filingaudit.ModelFailureMessage(modelErr)
+			if reason == "" {
+				reason = "DeepSeek 未完成逐件审核或终审"
+			}
+			slog.Warn("DeepSeek 备案预审调用未完成", "reason", reason)
+			result.fallback = reason + "，已执行本地规则。"
 		}
 	}
 	if err := progress(stage, nil, 0); err != nil {

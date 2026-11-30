@@ -58,6 +58,12 @@ test('备案表的表三和表六缺项在当前附件批注中可见', () => {
     ['responsible_person', 'carried_data'])
 })
 
+test('旧版专家意见附件不生成适用规则批注', () => {
+  const attachment = { id: 'legacy', fileName: '历史专家意见表.docx', kind: 'expert_opinion' }
+  const items = [{ ruleId: 'classification_date' }, { ruleId: 'responsible_person' }]
+  assert.deepEqual(reviewRows(items, new Map(), attachment), [])
+})
+
 test('版式定位使用正文和表格中的原文，保留原始段号', () => {
   const original = { sections: [{ title: '一、单位情况', titleParagraph: 2,
     paragraphs: ['系统名称： 测试平台', '联系电话'], paragraphNumbers: [4, 7] }] }

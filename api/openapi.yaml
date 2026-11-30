@@ -18186,6 +18186,17 @@ components:
           type: string
           description: 预审执行中的当前阶段
           enum: [materials, deepseek, deepseek_summary, local_rules, fallback]
+        stageDurationsMs:
+          type: object
+          description: 已结束阶段的实际耗时，单位毫秒
+          additionalProperties: false
+          properties:
+            queued: {type: integer, minimum: 0}
+            materials: {type: integer, minimum: 0}
+            deepseek: {type: integer, minimum: 0}
+            deepseek_summary: {type: integer, minimum: 0}
+            local_rules: {type: integer, minimum: 0}
+            fallback: {type: integer, minimum: 0}
         materialReviewTotal:
           type: integer
           minimum: 1
@@ -18201,6 +18212,7 @@ components:
               attachmentId: {type: string, format: uuid}
               fileName: {type: string}
               status: {type: string, enum: [reviewed, unreadable, failed]}
+              failureReason: {type: string}
               failedChecks: {type: integer, minimum: 1}
               manualChecks: {type: integer, minimum: 1}
         recommendation:

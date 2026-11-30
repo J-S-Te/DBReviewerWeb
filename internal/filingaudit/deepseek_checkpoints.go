@@ -14,27 +14,25 @@ type ReviewCheckpoints interface {
 	BeforeRequest(context.Context) error
 }
 
-const checkpointProtocol = "filing-precheck-evidence-v1"
+const checkpointProtocol = "filing-precheck-evidence-v2"
 
 // checkpointKeys 用途 按完整输入生成独立的材料及整批指纹。
 // 参数 docs 为按原件位置解析的本批材料，unit 为同次读取的名录信息。
 // 返回值 整批指纹、按当前材料顺序排列的单件指纹及编码错误。
 func (d *DeepSeek) checkpointKeys(docs []Document, unit Unit) (string, []string, error) {
-	profile, err := fingerprint(
-		checkpointProtocol, d.Profile(), auditSystemPrompt, documentReviewPrompt,
-		filingFormReviewPrompt, classificationReportReviewPrompt, summaryReviewPrompt, aiRules(), unit,
-	)
+	common, err := fingerprint(checkpointProtocol, d.config.Model, d.config.MaxTokens, auditSystemPrompt, Rules(), unit)
 	if err != nil {
 		return "", nil, err
 	}
 	keys := make([]string, len(docs))
 	for index, doc := range docs {
-		keys[index], err = fingerprint("document", profile, doc)
+		keys[index], err = fingerprint("document", common, d.config.DocumentReasoningEffort,
+			documentReviewPrompt, documentSpecialtyPrompt(doc.Kind), doc)
 		if err != nil {
 			return "", nil, err
 		}
 	}
-	batch, err := fingerprint("batch", profile, keys)
+	batch, err := fingerprint("batch", common, d.config.ReasoningEffort, summaryReviewPrompt, keys)
 	return batch, keys, err
 }
 

@@ -24,7 +24,11 @@ func TestDeepSeekAssessment(t *testing.T) {
 			json.NewDecoder(r.Body).Decode(&input) != nil {
 			t.Error("请求没有通过 chat completions 发往模型")
 		}
-		if input.Model != "deepseek-flash" || input.ReasoningEffort != "max" ||
+		expectedEffort := "low"
+		if len(input.Messages) == 2 && strings.Contains(string(input.Messages[1].Content), "fileReviews") {
+			expectedEffort = "max"
+		}
+		if input.Model != "deepseek-flash" || input.ReasoningEffort != expectedEffort ||
 			len(input.Messages) != 2 || !strings.Contains(string(input.Messages[1].Content), "盖章状态：未盖章") {
 			t.Error("请求未携带配置的模型、思考程度和原文")
 		}

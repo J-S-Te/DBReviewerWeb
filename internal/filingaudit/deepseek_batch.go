@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"sync"
 )
 
 const (
@@ -30,12 +31,15 @@ const summaryReviewPrompt = `
 关联不清时写明涉及的表、报告和缺少的关联字段，标为 manual。仍可核对各自已提供内容及其他已确认对象。
 
 【逐项核对】
-object_number。区分封面备案表编号和表二对象编号。按实际对象比对同口径编号，公安编号交人工复核。
-核对表一 14、本次表二和表三对象及对应分级数量。表一 15 是历史已备案加本次的总数。本次对象数、历史累计数和数据表张数分别核对。
+object_number。区分封面备案表编号和表二 02 的五位对象编号。前两位是编号年份的后两位，后三位是该系统在本单位定级对象中的顺序号。
+定级报告已有同口径对象编号时，按同一对象与表二 02 比对。分格不清、年份口径不明或没有记录支持顺序号时列待核验，公安编号交人工复核。
+表一 14 仅统计本次定级材料中的不同对象，与表二、表三及报告关联后核对总数和二至五级分项。表一 15 统计同一单位已备案通过的历史对象及本次对象，同一对象只计一次。
+核对 15 的一至五级分项合计，且总数不得小于 14。历史记录缺少时保留已核对的合计与口径，标明累计实际值待核验。
+本次对象数、历史累计数和数据表张数分别核对。不可根据编号后三位推算数量，或根据数量推算顺序号。
 system_and_unit。比较封面、表一 01、表二 01 与报告名称。代码、区划只核对已知名录值，名称简称须有可核实的同一主体依据。
 classification_date。比较表三 04 和报告定级时间，另核对表二 08 与报告投入运行时间。区分建设、运行、定级、填表、备案日期。
 seals。分别保留两件材料已有的用章说明及人工复核点。文字提示、印章占位及对方材料用章不能证明本件已实际盖章。
-responsible_person。按角色核对 R05 的主管人员及报告职责，保留表内人员和专家评审状态字段结论。不同职责可由不同人员承担。
+responsible_person。分别核对 R05 主管人员及备案表已填写人员，只比较同一职责。
 responsible_entity。对 R01 保留各责任主体子项及定级责任单位与 unit.Name 的核对结果。报告写下属部门时，先证实上级法人全称再比较。
 表一网络安全、数据安全部门与 R01、R05 按同一角色比对。建设、运维、安全主管、定级责任分别核对，不能因单位不同直接判冲突。
 assets。对 R02 保留图文一致性、设备数量差异及待复核的拓扑事项。以表二 06、07 及表四对照实际部署、互联、边界及采用技术。
@@ -46,6 +50,8 @@ carried_data。对 R04 保留数据类别、存储位置、数据责任、级别
 以同一对象及数据类别比对表六的个人信息标记、级别、存储和职责。“重要及以上”可对应报告中的重要或核心数据，不能借此推断具体级别。
 表六（10）单位间数据流转按外部单位及方向比对，区别同单位系统调用。第 11 项的数据处理关系分别核对，两字段不能互相代填。
 protection_level。按表三 01、02、03 对照报告 R07 至 R09、R11 至 R14，分别比较客体、程度、正文等级与结论表分项及最终等级。
+先按同一分项明确的正文客体和对应程度取模板交叉值，再比对报告分项结论、矩阵底纹行列和 R14，并核对备案表的实际选项及等级。即使其中一份材料缺少可比字段也保留可完成的复算和已证实的内部矛盾。
+注明缺的是备案表表三的哪一项，还是报告的客体、程度、正文等级、矩阵底纹或最终结论。分别写清模板计算值、材料明示值和标记坐标。
 仅据已引用的结构证据保留两张报告矩阵的坐标、底纹和固定文字差异。缺少底纹时不从文字反推标记，缺少勾选证据时不从等级反推选项。
 两分项可核实时核对最终等级是否取较高者，同时保留单件中已证实的分项矛盾和待复核事项。
 filing_certificate。按表二 03、表四和报告所述技术核对适用场景，检查表内平台名称、等级、编号和证明填写。仅当云计算与大数据均明确未采用时可选 not_applicable。
@@ -63,11 +69,12 @@ filing_certificate。按表二 03、表四和报告所述技术核对适用场�
 
 // MaterialReview 保存一份原件的处理状态和需要处理的规则项数量。
 type MaterialReview struct {
-	AttachmentID string `json:"attachmentId"`
-	FileName     string `json:"fileName"`
-	Status       string `json:"status"`
-	FailedChecks int    `json:"failedChecks,omitempty"`
-	ManualChecks int    `json:"manualChecks,omitempty"`
+	AttachmentID  string `json:"attachmentId"`
+	FileName      string `json:"fileName"`
+	Status        string `json:"status"`
+	FailureReason string `json:"failureReason,omitempty"`
+	FailedChecks  int    `json:"failedChecks,omitempty"`
+	ManualChecks  int    `json:"manualChecks,omitempty"`
 }
 
 // BatchResult 承载同一次审核的原件处理记录和终审结论。
@@ -139,6 +146,12 @@ func (d *DeepSeek) AssessWithCheckpoints(ctx context.Context, docs []Document, u
 	if err := progress(SummarizingReview, batch.Materials, len(docs)); err != nil {
 		return batch, err
 	}
+	select {
+	case d.slots <- struct{}{}:
+		defer func() { <-d.slots }()
+	case <-ctx.Done():
+		return batch, ctx.Err()
+	}
 	if store != nil {
 		if err := store.BeforeRequest(ctx); err != nil {
 			return batch, err
@@ -166,68 +179,118 @@ func reusableBatch(batch BatchResult, files []reviewedDocument) bool {
 	return true
 }
 
-// reviewDocuments 对本次快照逐份发起无历史消息的模型调用，随后记录实际状态。
-// 参数 ctx、docs、unit、progress、batch 为审核上下文、原件、名录、进度回调与本批记录，
-// store、keys 为可选复用存储及按原件排列的指纹。
-// 返回值 可用于终审的已核验材料结果，或不可完整汇总的原因。
+type documentReviewResult struct {
+	index  int
+	checks []Result
+	err    error
+}
+
+// reviewDocuments 用途 并行发出单件模型请求，由当前执行者按输入顺序记录状态、缓存和终审输入。
+// 参数 ctx、docs、unit 为审核上下文、原件和名录，progress、batch 记录本批进度，
+// store、keys 为可选的检查点存储和单件指纹。
+// 返回值 已核验的单件结论及无法完成批次的原因。
 func (d *DeepSeek) reviewDocuments(ctx context.Context, docs []Document, unit Unit,
 	progress BatchProgress, batch *BatchResult, store ReviewCheckpoints, keys []string,
 ) ([]reviewedDocument, error) {
 	if err := progress(ReviewingMaterials, nil, len(docs)); err != nil {
 		return nil, err
 	}
-	reviewed := make([]reviewedDocument, 0, len(docs))
-	var reviewErr error
-	for index, doc := range docs {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		var key string
-		if store != nil {
-			key = keys[index]
-		}
-		checks, err, checkpointErr := d.reviewWithCheckpoint(ctx, doc, unit, store, key)
-		if checkpointErr != nil {
-			return nil, checkpointErr
-		}
-		batch.Materials = append(batch.Materials, materialOutcome(doc, checks, err))
-		if err := progress(ReviewingMaterials, batch.Materials, len(docs)); err != nil {
-			return nil, err
-		}
-		if err != nil {
-			if reviewErr == nil || !errors.Is(err, ErrNoEvidence) {
-				reviewErr = err
-			}
-			continue
-		}
-		reviewed = append(reviewed, reviewedDocument{doc, checks})
+	ctx, cancel := context.WithCancel(ctx)
+	var workers sync.WaitGroup
+	defer func() { cancel(); workers.Wait() }()
+	if observe, ok := ctx.Value(usageObserverKey).(func(context.Context, Usage)); ok && observe != nil {
+		var observeLock sync.Mutex
+		ctx = WithUsageObserver(ctx, func(callCtx context.Context, usage Usage) {
+			observeLock.Lock()
+			defer observeLock.Unlock()
+			observe(callCtx, usage)
+		})
 	}
-	return reviewed, reviewErr
+	completed := make(chan documentReviewResult, maxConcurrentModelRequests)
+	states := make([]MaterialReview, len(docs))
+	verified := make([]reviewedDocument, len(docs))
+	var reviewErr error
+	for next, active := 0, 0; next < len(docs) || active > 0; {
+		var slot chan struct{}
+		if next < len(docs) && active < maxConcurrentModelRequests {
+			cached, hit, err := loadDocumentReview(ctx, store, keys, next)
+			if err != nil {
+				return nil, err
+			}
+			if hit {
+				result := documentReviewResult{index: next, checks: cached}
+				if err := recordDocumentReview(ctx, result, docs, verified, states, batch, nil, keys, progress); err != nil {
+					return nil, err
+				}
+				next++
+				continue
+			}
+			slot = d.slots
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case slot <- struct{}{}:
+			if store != nil {
+				if err := store.BeforeRequest(ctx); err != nil {
+					<-slot
+					return nil, err
+				}
+			}
+			index := next
+			next++
+			active++
+			workers.Go(func() {
+				defer func() { <-slot }()
+				checks, err := d.reviewDocument(ctx, docs[index], unit)
+				completed <- documentReviewResult{index: index, checks: checks, err: err}
+			})
+		case result := <-completed:
+			active--
+			if err := recordDocumentReview(ctx, result, docs, verified, states, batch, store, keys, progress); err != nil {
+				return nil, err
+			}
+			if result.err != nil && (reviewErr == nil || !errors.Is(result.err, ErrNoEvidence)) {
+				reviewErr = result.err
+			}
+		}
+	}
+	return verified, reviewErr
 }
 
-// reviewWithCheckpoint 用途 在调用模型前检查单件是否已有可复用的原文结论。
-// 参数 ctx、doc、unit 为本次审核输入，store、key 为复用存储及输入指纹。
-// 返回值 逐项结论、模型错误及独立的存储错误。
-func (d *DeepSeek) reviewWithCheckpoint(ctx context.Context, doc Document, unit Unit,
-	store ReviewCheckpoints, key string,
-) ([]Result, error, error) {
-	if store != nil {
-		cached, hit, err := store.Load(ctx, key)
-		if err != nil {
-			return nil, nil, err
-		}
-		if hit && reusableChecks(cached.Checks) {
-			return cached.Checks, nil, nil
-		}
-		if err := store.BeforeRequest(ctx); err != nil {
-			return nil, nil, err
-		}
+// loadDocumentReview 用途 读取已核验的单件检查点。
+// 参数 ctx、store、keys、index 为当前执行上下文、可选存储、指纹列表和原件位置。
+// 返回值 已核验结论、是否命中及存储错误。
+func loadDocumentReview(ctx context.Context, store ReviewCheckpoints, keys []string, index int) ([]Result, bool, error) {
+	if store == nil {
+		return nil, false, ctx.Err()
 	}
-	checks, err := d.reviewDocument(ctx, doc, unit)
-	if err == nil && store != nil && reusableChecks(checks) {
-		return checks, nil, store.Save(ctx, key, BatchResult{Checks: checks})
+	cached, hit, err := store.Load(ctx, keys[index])
+	return cached.Checks, hit && reusableChecks(cached.Checks), err
+}
+
+// recordDocumentReview 用途 保存成功单件并更新按原件顺序排列的逐件处理进度。
+// 参数 ctx、result、docs、verified、states 为当前执行上下文、单件结果、原件和逐件状态，
+// batch、store、keys、progress 为批次结果、可选检查点、指纹及进度回调。
+// 返回值 状态或检查点写入错误。
+func recordDocumentReview(ctx context.Context, result documentReviewResult, docs []Document,
+	verified []reviewedDocument, states []MaterialReview, batch *BatchResult,
+	store ReviewCheckpoints, keys []string, progress BatchProgress,
+) error {
+	index, checks := result.index, result.checks
+	if result.err == nil {
+		if store != nil && reusableChecks(checks) {
+			if err := store.Save(ctx, keys[index], BatchResult{Checks: checks}); err != nil {
+				return err
+			}
+		}
+		verified[index] = reviewedDocument{docs[index], checks}
 	}
-	return checks, err, nil
+	states[index] = materialOutcome(docs[index], checks, result.err)
+	batch.Materials = slices.DeleteFunc(slices.Clone(states), func(state MaterialReview) bool {
+		return state.Status == ""
+	})
+	return progress(ReviewingMaterials, batch.Materials, len(docs))
 }
 
 // reviewDocument 用途 按原件类别使用一份原件的脱敏文字摘录审核。
@@ -242,11 +305,7 @@ func (d *DeepSeek) reviewDocument(ctx context.Context, doc Document, unit Unit) 
 	if err != nil {
 		return nil, err
 	}
-	raw, err := d.complete(withUsageStage(ctx, ReviewingMaterials), input)
-	if err != nil {
-		return nil, err
-	}
-	return validateAIItems(raw, sources)
+	return d.completeReview(ctx, ReviewingMaterials, input, sources)
 }
 
 // materialOutcome 记录单件处理状态，避免向列表接口输出原始模型响应。
@@ -259,6 +318,7 @@ func materialOutcome(doc Document, checks []Result, err error) MaterialReview {
 		result.Status = "unreadable"
 	case err != nil:
 		result.Status = "failed"
+		result.FailureReason = ModelFailureMessage(err)
 	}
 	for _, check := range checks {
 		switch check.Status {
@@ -292,7 +352,7 @@ func (d *DeepSeek) summarizeReviews(ctx context.Context, files []reviewedDocumen
 		Unit    Unit           `json:"unit"`
 		Files   []summaryFile  `json:"fileReviews"`
 		Sources []promptSource `json:"sources"`
-	}{aiRules(), maskedUnit(unit), reviews, refs})
+	}{Rules(), maskedUnit(unit), reviews, refs})
 	if err != nil {
 		return nil, err
 	}
@@ -305,12 +365,25 @@ func (d *DeepSeek) summarizeReviews(ctx context.Context, files []reviewedDocumen
 	if err != nil {
 		return nil, err
 	}
-	raw, err := d.complete(withUsageStage(ctx, SummarizingReview), request)
-	if err != nil {
-		return nil, err
-	}
-	results, err := validateAIItems(raw, sources)
+	results, err := d.completeReview(ctx, SummarizingReview, request, sources)
 	preserveDocumentIssues(results, files)
+	return results, err
+}
+
+// completeReview 用途 提交本轮审核并核验模型正文中的规则和引用。
+// 参数 ctx、stage、request、sources 为任务上下文、阶段、模型请求及本轮真实依据。
+// 返回值 已核验的规则结论或模型错误。
+func (d *DeepSeek) completeReview(ctx context.Context, stage string,
+	request []byte, sources []preparedSource,
+) ([]Result, error) {
+	var results []Result
+	_, err := d.complete(withUsageStage(ctx, stage), request, func(raw []byte) (bool, error) {
+		var validationErr error
+		results, validationErr = validateAIItems(raw, sources)
+		return slices.ContainsFunc(results, func(item Result) bool {
+			return item.Message == invalidEvidenceMessage
+		}), validationErr
+	})
 	return results, err
 }
 

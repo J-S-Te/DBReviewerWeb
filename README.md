@@ -180,15 +180,15 @@ PDF 文字提取需要应用进程的 `PATH` 包含 Poppler 的 `pdfinfo`、`pdf
 服务从运行环境的 `DEEPSEEK_API_KEY` 读取密钥，默认使用内置模型参数。如需调整参数，可复制 `config/filing-audit.deepseek.example.json` 为 `config/filing-audit.deepseek.local.json`，或用 `GRADE_BUSINESS_FILING_AI_CONFIG` 指定自定义参数文件的绝对路径。GitHub 测试部署通过同名仓库 Actions Secret 注入密钥。
 
 - `model` 使用 `deepseek-flash`，对应 DeepSeek-V4.1-Flash。
-- `reasoning_effort` 默认 `high`，支持 `none`、`low`、`high` 和 `max`。
+- `document_reasoning_effort` 控制单件审核，默认 `low`。`reasoning_effort` 控制汇总终审，默认 `high`。两项都支持 `none`、`low`、`high` 和 `max`。
 - DeepSeek 预审使用系统脱敏后的文字，身份证号码以固定标记替换。历史配置 `include_images` 仍可读取。签章、签名、拓扑及勾选状态等仅能从原件图像确认的事项由监管员复核。
-- DeepSeek 逐份审核和终审只使用定级报告和备案表，可以审核备案 ZIP 内的同类文件。备案表内的附件相关字段按填写要求核对。单独上传的佐证附件由原有材料检查和人工审阅处理。
+- AI 与本地规则的内容审核只读取定级报告和备案表，支持备案 ZIP 内的同类文件。单件独立核对，汇总按同一定级对象交叉核对。备案表内适用的填写项仍按表内内容处理。
 - 备案表按 2025 版附件 2 核对封面、填表说明和表一至表六。批注同时定位填报字段和模板依据，给出补填、改选或改写建议。条件不明、不可读的勾选和公安填写项目交人工复核。
 - 定级报告逐份对照《附件1 网络安全等级保护定级报告模版（2025版）》的 R01–R14 检查项，核对明确要求、条件要求、等级矩阵及结论一致性。示例或模板建议产生的意见写作「建议完善」。缺项、报告和模板定位、占位补写建议及无法核实的事项归入备案详情现有的 11 项审核批注。
 - 缺少对比材料时，AI 先核对现有文字的语义、填写要求、前后对应和可验证的关联。批注保留已确认的问题，并说明需要补证的材料、字段和待核对关系。
 - 进程启动时读取参数。修改后重启，再从备案详情发起预审。运行环境提供密钥后优先调用 DeepSeek，模型不可用时自动完成本地规则审核，并在结果中显示来源和原因。
-- 备案、名录、规则和模型输入一致时，重复发起预审可复用已核验的 DeepSeek 结果。补报材料或恢复中断任务时，系统续用仍有效的逐件结果，再核对整套材料。需要显式重新推理时可调用 `POST /api/v1/filings/{id}/prechecks?force=true`。
-- 数据库表 `filing_precheck_ai_usage` 按任务和审核阶段保存实际模型请求、用量、缓存细分和结果状态。按 `job_id` 查询并汇总可估算该批次费用。供应商未上报用量的请求通过 `usage_reported` 标记，费用应计为未知。
+- 两份材料可并行复核，所有预审批次共享每进程两路模型请求配额，两份结果齐备后汇总终审。重新发起、补报或恢复任务时，继续复用有效的单件结果，只补审未核验或已变化的文件。需要显式重新推理时可调用 `POST /api/v1/filings/{id}/prechecks?force=true`。
+- 预审面板展示失败原因及已完成阶段的耗时。迁移 099 为 `filing_precheck_ai_usage` 增加请求耗时、HTTP 状态、模型结束原因、业务校验状态及推理档位。可按 `stage`、`reasoning_effort` 统计新请求的 `duration_ms`，结合 `outcome`、`validation_status` 对照时延与有效结论比例。缺少供应商用量的请求费用计为未知。
 
 ## 执行验收
 
