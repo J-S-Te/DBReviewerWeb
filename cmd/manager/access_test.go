@@ -132,18 +132,20 @@ func TestRoleAccessOnIsolatedDB(t *testing.T) {
 	}
 	review := map[string]any{"decision": "approve", "expectedVersion": 1}
 	hit(area, "POST", "/api/v1/filings/"+other+"/review-actions", review, 404)
-	hit(area, "POST", "/api/v1/filings/"+own+"/review-actions", review, 200)
-	review["expectedVersion"] = 2
-	blocked := hit(area, "POST", "/api/v1/filings/"+own+"/review-actions", review, 409)
-	if !strings.Contains(blocked.Body.String(), "different_reviewer_required") {
-		t.Fatal("终审拒绝原因不是初审终审同人")
-	}
-	hit(sys, "POST", "/api/v1/filings/"+own+"/review-actions", review, 200)
-	var distinctActors int
-	err = db.QueryRow(t.Context(), `SELECT count(DISTINCT operator_id)
-		FROM case_review_events WHERE case_id=$1 AND operator_role IS NOT NULL`, own).Scan(&distinctActors)
-	if err != nil || distinctActors != 2 {
-		t.Fatalf("审核事件未保留两个独立账号: %d %v", distinctActors, err)
+	reviewPath := "/api/v1/filings/" + own + "/review-actions"
+	initial := decodeWorkflow(t, hit(area, "POST", reviewPath, review, 200), "pending_final")
+	hit(area, "POST", reviewPath, review, 409)
+	review["expectedVersion"] = initial.Version
+	decodeWorkflow(t, hit(area, "POST", reviewPath, review, 200), "approved")
+	var recordedStages int
+	err = db.QueryRow(t.Context(), `SELECT count(DISTINCT e.from_status)
+		FROM case_review_events e JOIN access_accounts a ON a.id=e.operator_id
+		WHERE e.case_id=$1 AND a.username=$2 AND e.operator_role='ROLE_REGULATOR' AND e.action='approve'
+		AND ((e.from_status='pending_initial' AND e.to_status='pending_final')
+			OR (e.from_status='pending_final' AND e.to_status='approved'))`, own, "access-area").
+		Scan(&recordedStages)
+	if err != nil || recordedStages != 2 {
+		t.Fatalf("同一监管账号的两阶段审核未分别留痕: %d %v", recordedStages, err)
 	}
 	t.Run("运营者首报由管理端终审编号", func(t *testing.T) {
 		assertOperatorFilingWorkflow(t, handler, sys, area, org, unit)
@@ -210,7 +212,7 @@ func assertOperatorFilingWithoutInstitution(t *testing.T, handler http.Handler,
 	delete(decision, "comment")
 	hit(regulator, "POST", review, decision, 200)
 	decision["filingNumber"], decision["expectedVersion"] = "BA-ACCESS-OPTIONAL", draft.Version+7
-	hit(admin, "POST", review, decision, 200)
+	hit(regulator, "POST", review, decision, 200)
 	var detail struct {
 		Number, Status, AssessmentOrg string
 		AssessmentOrgOptional         bool

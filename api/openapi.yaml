@@ -1181,6 +1181,7 @@ paths:
         format: uuid
     post:
       operationId: reviewFiling
+      description: 有权办理该备案的监管账号可依次完成初审和终审，系统分别记录两次办理。
       responses:
         '200':
           description: 业务操作结果
