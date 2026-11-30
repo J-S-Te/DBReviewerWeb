@@ -33,7 +33,7 @@ func TestFilingFormReviewCovers2025Template(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sources, truncated := prepareAISources(Document{Kind: form, Lines: lines}, false)
+	sources, truncated := prepareAISources(Document{Kind: form, Lines: lines})
 	if truncated {
 		t.Fatalf("2025 备案表模板有 %d 个原始段落，仅送审 %d 条来源", len(lines), len(sources))
 	}
@@ -125,6 +125,12 @@ func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
 				"R02-01 基本要素", "R02-02 物理环境", "R02-03 网络结构", "R02-04 网络边界",
 				"R02-05 安全措施", "R02-06 设备部署", "R02-07 网络拓扑图", "R02-08 新技术和新应用",
 				"负责网络管理的单位或部门", "同一范围、同一统计口径", "拓扑图无法核验",
+				"R03-01 业务独立性", "R03-02 主要功能", "R03-03 服务对象", "R03-04 系统规模",
+				"R03-05 系统互联", "R03-06 数据调用", "R03-07 正文与子系统表一致性",
+				"明确声明本系统或其业务相对独立时", "互联和数据调用分别判断",
+				"R04-01 系统范围", "R04-02 数据类别", "R04-03 存储位置", "R04-04 数据责任",
+				"R04-05 数据级别", "R04-06 数据使用范围与流转", "R04-07 数据处理环节",
+				"个人信息和其他业务数据", "定级范围内的系统间交换", "与定级范围外的系统交换",
 				"数据摆渡设备", "云服务模式", "数据处理环节", "未找到", "可替换句",
 				"1、2、2", "2、3、4", "4、5、5", "重要数据至少第三级", "核心数据至少第四级", "较高者",
 				"R01", "R14", "明确要求、条件要求、模板一致性、参考示例和模板建议",
@@ -161,6 +167,12 @@ func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
 			}
 			if !strings.Contains(instructions, "对 R02 保留图文一致性、设备数量差异及待复核的拓扑事项") {
 				t.Error("终审指令应保留定级对象构成的图文比对结果")
+			}
+			if !strings.Contains(instructions, "对 R03 保留业务独立性的判断依据") {
+				t.Error("终审指令应保留承载业务的独立性判断依据")
+			}
+			if !strings.Contains(instructions, "对 R04 保留数据类别、存储位置、数据责任、级别及使用和流转范围的核对结果") {
+				t.Error("终审指令应保留承载数据的专项检查结果")
 			}
 			writeBatchCompletion(w, "S2", reportText)
 		default:

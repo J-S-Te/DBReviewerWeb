@@ -28,6 +28,7 @@ type Document struct {
 type Line struct {
 	Location string
 	Text     string
+	Matrix   *matrixCell
 }
 
 // Unit 是业务名录中的在册责任单位。
@@ -53,7 +54,6 @@ type Result struct {
 }
 
 var headingPrefix = regexp.MustCompile(`^(?:[（(][一二三四五六七八九十0-9]+[）)]|[0-9一二三四五六七八九十]+[、.)．])\s*`)
-var identityNumber = regexp.MustCompile(`[0-9]{6}(?:19|20)[0-9]{9}[0-9Xx]`)
 
 var labels = map[string][]string{
 	"object":              {"定级对象编号", "对象编号"},

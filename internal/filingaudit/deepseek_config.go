@@ -16,7 +16,7 @@ import (
 type DeepSeekConfig struct {
 	Model           string `json:"model"`
 	ReasoningEffort string `json:"reasoning_effort"`
-	IncludeImages   bool   `json:"include_images"`
+	IncludeImages   bool   `json:"include_images"` // 兼容历史配置，模型输入仅使用脱敏文字。
 	TimeoutSeconds  int    `json:"timeout_seconds"`
 	MaxTokens       int    `json:"max_tokens"`
 }
@@ -130,7 +130,7 @@ func readDeepSeekConfig(source io.Reader) (deepSeekFile, error) {
 func (d *DeepSeek) Profile() string {
 	raw, _ := json.Marshal(d.config)
 	digest := sha256.Sum256(raw)
-	return "deepseek-v8-" + hex.EncodeToString(digest[:])
+	return "deepseek-v9-" + hex.EncodeToString(digest[:])
 }
 
 // Timeout 返回一次 DeepSeek API 调用允许的最长时长。
@@ -139,8 +139,3 @@ func (d *DeepSeek) Profile() string {
 func (d *DeepSeek) Timeout() time.Duration {
 	return time.Duration(d.config.TimeoutSeconds) * time.Second
 }
-
-// UsesImages 表示是否发送选定的原件图像。
-// 参数 无。
-// 返回值 已启用图片分析时为真。
-func (d *DeepSeek) UsesImages() bool { return d != nil && d.config.IncludeImages }
