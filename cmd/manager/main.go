@@ -11,8 +11,10 @@ import (
 	"net/netip"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -33,7 +35,9 @@ import (
 	"grade-business/internal/implementations"
 	"grade-business/internal/knowledge"
 	"grade-business/internal/materialexpiry"
+	"grade-business/internal/operability"
 	"grade-business/internal/precheck"
+	"grade-business/internal/privacy"
 	"grade-business/internal/publications"
 	"grade-business/internal/remediations"
 	"grade-business/internal/reportextract"
@@ -47,9 +51,18 @@ import (
 
 type settings struct {
 	address, dsn, assets, attachments, operator string
+	tlsCert, tlsKey                             string
 	reviewWindows                               app.ReviewWindows
 	lan                                         netip.Prefix
 	filingAI                                    *filingaudit.DeepSeek
+	accessOptions                               access.Options
+	skipMigrations                              bool
+}
+
+type runtimeServices struct {
+	extractor *reportextract.Service
+	observer  *operability.Observer
+	protector *privacy.Protector
 }
 
 // main 启动管理端业务服务，可使用本机回环或经配置的服务器内网地址。
@@ -58,14 +71,100 @@ type settings struct {
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	cfg, err := loadSettings()
-	if err == nil {
-		err = serve(ctx, cfg)
-	}
-	if err != nil {
-		slog.Error("业务管理端启动失败", "reason", err)
+	if err := runManager(ctx, os.Args[1:]); err != nil {
+		slog.Error("业务管理端执行失败", "reason", err)
 		os.Exit(1)
 	}
+}
+
+// runManager 分派常规业务服务、独立迁移及发布探针。
+// 参数 ctx 用于终止命令，args 是程序名后面的可选子命令。
+// 返回值 命令失败的安全摘要，成功时为 nil。
+func runManager(ctx context.Context, args []string) error {
+	if len(args) == 0 {
+		cfg, err := loadSettings()
+		if err != nil {
+			return err
+		}
+		return serve(ctx, cfg)
+	}
+	if len(args) != 1 {
+		return errors.New("管理端只接受一个子命令")
+	}
+	switch args[0] {
+	case "migrate":
+		return migrateDatabase(ctx)
+	case "encrypt-personal-data":
+		return encryptPersonalData(ctx)
+	case "smoke", "smoke-config":
+		cfg, err := loadSmokeConfig()
+		if err != nil || args[0] == "smoke-config" {
+			return err
+		}
+		probe, cancel := context.WithTimeout(ctx, 60*time.Second)
+		defer cancel()
+		transport := http.DefaultTransport.(*http.Transport).Clone()
+		transport.Proxy = nil
+		defer transport.CloseIdleConnections()
+		return runSmoke(probe, cfg, &http.Client{Transport: transport, Timeout: 12 * time.Second})
+	default:
+		return errors.New("不支持的管理端子命令")
+	}
+}
+
+// encryptPersonalData 在专门的维护窗口激活目标数据库的号码字段加密。
+// 参数 ctx 控制命令期限，数据库与两把密钥分别由外部环境指定。
+// 返回值 激活失败的安全摘要，成功后重复执行会核对现有密钥。
+func encryptPersonalData(ctx context.Context) error {
+	protector, err := privacy.LoadConfiguredProtector()
+	if err != nil {
+		return err
+	}
+	if protector == nil {
+		return errors.New("维护命令需要配置两把个人信息密钥文件")
+	}
+	dsn := strings.TrimSpace(os.Getenv("GRADE_BUSINESS_DSN"))
+	if dsn == "" {
+		return errors.New("请配置目标业务库 GRADE_BUSINESS_DSN")
+	}
+	pool, err := connect(ctx, dsn)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	bounded, cancel := context.WithTimeout(ctx, 20*time.Minute)
+	defer cancel()
+	if err := migrations.Verify(bounded, pool); err != nil {
+		return errors.New("目标数据库的结构未就绪，请先执行 migrate")
+	}
+	if err := privacy.EncryptStoredNumbers(bounded, pool, protector); err != nil {
+		slog.Error("个人号码加密迁移失败", "error_type", fmt.Sprintf("%T", err))
+		return errors.New("激活个人号码加密失败，事务未确认提交，请核对数据库状态与密钥")
+	}
+	slog.Info("个人号码加密已激活")
+	return nil
+}
+
+// migrateDatabase 使用候选镜像自带的 SQL 脚本独立迁移目标业务库。
+// 参数 ctx 为受发布流程控制的运行上下文，目标库来自 GRADE_BUSINESS_DSN。
+// 返回值 数据库连接或迁移错误，输出不含连接凭据。
+func migrateDatabase(ctx context.Context) error {
+	dsn := strings.TrimSpace(os.Getenv("GRADE_BUSINESS_DSN"))
+	if dsn == "" {
+		return errors.New("请配置 GRADE_BUSINESS_DSN")
+	}
+	pool, err := connect(ctx, dsn)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	bounded, cancel := context.WithTimeout(ctx, 4*time.Minute)
+	defer cancel()
+	if err := migrations.Apply(bounded, pool); err != nil {
+		slog.Error("独立迁移失败", "error_type", fmt.Sprintf("%T", err))
+		return errors.New("业务库迁移失败，请核对迁移记录和发布日志")
+	}
+	return nil
 }
 
 // loadSettings 读取部署所需的应用、数据库、材料和内网配置。
@@ -92,6 +191,32 @@ func loadSettings() (settings, error) {
 	if strings.TrimSpace(cfg.dsn) == "" {
 		return settings{}, errors.New("请配置 GRADE_BUSINESS_DSN")
 	}
+	runMigrations, err := strconv.ParseBool(env("GRADE_BUSINESS_RUN_MIGRATIONS", "true"))
+	if err != nil {
+		return settings{}, errors.New("GRADE_BUSINESS_RUN_MIGRATIONS 必须是布尔值")
+	}
+	cfg.skipMigrations = !runMigrations
+	cfg.accessOptions.SecureCookies, err = strconv.ParseBool(env("GRADE_BUSINESS_COOKIE_SECURE", "false"))
+	if err != nil {
+		return settings{}, errors.New("GRADE_BUSINESS_COOKIE_SECURE 必须是布尔值")
+	}
+	cfg.tlsCert = strings.TrimSpace(os.Getenv("GRADE_BUSINESS_TLS_CERT"))
+	cfg.tlsKey = strings.TrimSpace(os.Getenv("GRADE_BUSINESS_TLS_KEY"))
+	if (cfg.tlsCert == "") != (cfg.tlsKey == "") {
+		return settings{}, errors.New("业务 HTTPS 需同时配置 GRADE_BUSINESS_TLS_CERT 与 GRADE_BUSINESS_TLS_KEY")
+	}
+	if proxy := strings.TrimSpace(os.Getenv("GRADE_BUSINESS_AUTH_TRUSTED_PROXY")); proxy != "" {
+		addr, parseErr := netip.ParseAddr(proxy)
+		if parseErr != nil || addr.Zone() != "" || addr.IsUnspecified() {
+			return settings{}, errors.New("GRADE_BUSINESS_AUTH_TRUSTED_PROXY 必须是单一反代 IP 地址")
+		}
+		cfg.accessOptions.TrustedProxy = addr.Unmap()
+	}
+	idleMinutes, idleErr := strconv.Atoi(env("GRADE_BUSINESS_SESSION_IDLE_MINUTES", "30"))
+	if idleErr != nil || idleMinutes < 1 || idleMinutes > 720 {
+		return settings{}, errors.New("GRADE_BUSINESS_SESSION_IDLE_MINUTES 需为 1 至 720 之间的整数")
+	}
+	cfg.accessOptions.IdleTimeout = time.Duration(idleMinutes) * time.Minute
 	cfg.reviewWindows, err = loadReviewWindows()
 	if err != nil {
 		return settings{}, err
@@ -157,12 +282,21 @@ func serve(ctx context.Context, cfg settings) error {
 		return err
 	}
 	defer pool.Close()
-	migrateCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	err = migrations.Apply(migrateCtx, pool)
-	cancel()
+	if err := prepareSchema(ctx, pool, cfg.skipMigrations); err != nil {
+		return err
+	}
+	protector, err := privacy.LoadConfiguredProtector()
 	if err != nil {
-		slog.Error("业务库迁移发生错误", "error_type", fmt.Sprintf("%T", err))
-		return errors.New("业务库迁移失败，请核对迁移配置")
+		return err
+	}
+	verifyStorage, cancelStorage := context.WithTimeout(ctx, 5*time.Second)
+	err = privacy.VerifyStorage(verifyStorage, pool, protector)
+	cancelStorage()
+	if err != nil {
+		return err
+	}
+	if protector != nil {
+		ctx = privacy.WithProtector(ctx, protector)
 	}
 	records, err := cases.New(pool, cfg.attachments, cfg.operator)
 	if err != nil {
@@ -173,43 +307,59 @@ func serve(ctx context.Context, cfg settings) error {
 		return errors.New("请先构建前端产物，确认 GRADE_BUSINESS_WEB_DIR")
 	}
 	checks := precheck.New(pool, materialSource(records), materialContent(records, cfg.filingAI.UsesImages()))
+	checks.WithUnitSource(records.FilingAuditUnit)
 	if cfg.filingAI != nil {
 		checks.WithAssessor(cfg.filingAI)
 	}
-	handler := routes(cfg, pool, records, checks, pages)
+	runtime := runtimeServices{
+		extractor: reportextract.New(pool, records, cfg.operator), observer: operability.New(), protector: protector,
+	}
+	handler := routes(cfg, pool, records, checks, pages, runtime)
 	worker, cancelWorker := context.WithCancel(ctx)
-	stopped := make(chan struct{})
-	alertsStopped := make(chan struct{})
-	expiriesStopped := make(chan struct{})
-	assessmentDueStopped := make(chan struct{})
-	remindersStopped := make(chan struct{})
-	go func() { defer close(stopped); checks.Run(worker) }()
+	var workers sync.WaitGroup
+	defer func() {
+		cancelWorker()
+		workers.Wait()
+	}()
+	workers.Go(func() { checks.Run(worker) })
+	workers.Go(func() { runtime.extractor.Run(worker) })
+	workers.Go(func() { runtime.observer.Run(worker, pool) })
 	localAlerts := alerts.NewWithRuleWindows(pool, "本地预警任务", alerts.RuleWindows{
 		InitialDays: cfg.reviewWindows.FilingDays, FinalDays: cfg.reviewWindows.FilingFinalDays,
 	})
-	go func() { defer close(alertsStopped); localAlerts.Run(worker) }()
+	workers.Go(func() { localAlerts.Run(worker) })
 	expiries := materialexpiry.New(pool, records, cfg.operator)
-	go func() { defer close(expiriesStopped); expiries.Run(worker) }()
+	workers.Go(func() { expiries.Run(worker) })
 	assessmentDues := assessmentdue.New(pool, cfg.operator)
-	go func() { defer close(assessmentDueStopped); assessmentDues.Run(worker) }()
-	go func() {
-		defer close(remindersStopped)
+	workers.Go(func() { assessmentDues.Run(worker) })
+	workers.Go(func() {
 		windows := cfg.reviewWindows
 		workflowreminders.Run(worker, pool, workflowreminders.Windows{
 			FilingInitial: windows.FilingDays, FilingFinal: windows.FilingFinalDays,
 			Report: windows.ReportDays, Implementation: windows.ImplementationDays,
 			Remediation: windows.RemediationDays,
 		})
-	}()
-	defer func() {
-		cancelWorker()
-		<-stopped
-		<-alertsStopped
-		<-expiriesStopped
-		<-assessmentDueStopped
-		<-remindersStopped
-	}()
-	return listen(ctx, cfg.address, handler)
+	})
+	return listen(ctx, cfg, handler)
+}
+
+// prepareSchema 在本地兼容自动迁移，显式发布模式只核验镜像要求的版本。
+// 参数 ctx 控制启动时间，pool 为业务库，skip 表示应当已有独立迁移记录。
+// 返回值 未迁移完整、迁移失败或数据库错误时返回安全摘要。
+func prepareSchema(ctx context.Context, pool *pgxpool.Pool, skip bool) error {
+	bounded, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	if skip {
+		if err := migrations.Verify(bounded, pool); err != nil {
+			return errors.New("业务库迁移版本未就绪，请先执行独立迁移")
+		}
+		return nil
+	}
+	if err := migrations.Apply(bounded, pool); err != nil {
+		slog.Error("业务库迁移发生错误", "error_type", fmt.Sprintf("%T", err))
+		return errors.New("业务库迁移失败，请核对迁移配置")
+	}
+	return nil
 }
 
 // connect 建立本地业务数据库连接池并检查连通性。
@@ -296,11 +446,18 @@ func filingVisuals(ctx context.Context, name string, source io.ReaderAt, size in
 }
 
 // routes 装配同源页面、业务路由和就绪检查。
-// 参数 cfg 为本地服务和审核期限配置，pool 为业务库，records 和 checks 为业务服务，pages 为前端资源。
+// 参数 cfg 为本地服务和审核期限配置，pool 为业务库，records 和 checks 为业务服务，pages 为前端资源，运行组件由当前进程共享。
 // 返回值 应用了本机访问边界的完整 HTTP 处理器。
 func routes(cfg settings, pool *pgxpool.Pool, records *cases.Service,
-	checks *precheck.Service, pages http.Handler,
+	checks *precheck.Service, pages http.Handler, components ...runtimeServices,
 ) http.Handler {
+	var runtime runtimeServices
+	if len(components) != 0 {
+		runtime = components[0]
+	}
+	if runtime.extractor == nil {
+		runtime.extractor = reportextract.New(pool, records, cfg.operator)
+	}
 	mux := http.NewServeMux()
 	records.Register(mux)
 	records.RegisterOperatorFilingRoutes(mux)
@@ -317,7 +474,7 @@ func routes(cfg settings, pool *pgxpool.Pool, records *cases.Service,
 	ledger.RegisterWorkbench(mux)
 	ledger.RegisterOperator(mux)
 	ledger.RegisterInstitution(mux)
-	reportextract.New(pool, records, cfg.operator).Register(mux)
+	runtime.extractor.Register(mux)
 	reporthistory.NewWithAttachments(pool, records, cfg.operator).Register(mux)
 	compliance.New(pool, cfg.operator).Register(mux)
 	archives.Register(mux, pool)
@@ -339,13 +496,35 @@ func routes(cfg settings, pool *pgxpool.Pool, records *cases.Service,
 	})
 	audittrail.New(pool).Register(mux)
 	tagcatalog.Register(mux, pool)
-	reviewinbox.Register(mux, pool)
+	reviewinbox.Register(mux, pool, receiptDistrictScope)
 	workflowreminders.Register(mux, pool)
 	app.RegisterWorkbenchOverview(mux, pool, cfg.reviewWindows)
 	app.RegisterWorkdayCalendar(mux, pool, cfg.operator)
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) { ready(w, r, pool) })
+	app.RegisterAIReview(mux, os.DirFS(filepath.Join(cfg.assets, "review")))
 	mux.Handle("/", pages)
-	return app.LocalBoundary(cfg.address, cfg.lan, access.New(pool).Protect(mux))
+	handler := app.LocalBoundary(cfg.address, cfg.lan, access.New(pool, cfg.accessOptions).Protect(mux))
+	if runtime.protector != nil {
+		protected := handler
+		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			protected.ServeHTTP(w, r.WithContext(privacy.WithProtector(r.Context(), runtime.protector)))
+		})
+	}
+	if runtime.observer != nil {
+		return runtime.observer.Wrap(handler, mux)
+	}
+	return handler
+}
+
+// receiptDistrictScope 将审核回执绑定在当前监管员的可信辖区内。
+// 参数 ctx 为请求身份，filing 为受控备案查询，param 为授权区县数组参数。
+// 返回值 可用的 SQL 条件和授权辖区，非监管席位返回 nil 范围。
+func receiptDistrictScope(ctx context.Context, filing, param string) (string, []string) {
+	districts := access.Districts(ctx)
+	if districts == nil || filing == "" {
+		return "", districts
+	}
+	return access.FilingDistrictScope(filing, param, false), districts
 }
 
 // ready 提供仅含业务服务就绪状态的探针。
@@ -364,18 +543,29 @@ func ready(w http.ResponseWriter, r *http.Request, pool *pgxpool.Pool) {
 }
 
 // listen 在指定的本机地址提供业务 HTTP 并等待平滑停止。
-// 参数 ctx 控制运行，address 为回环地址，handler 为业务应用入口。
+// 配置了 GRADE_BUSINESS_TLS_CERT 与 GRADE_BUSINESS_TLS_KEY 时直接以 HTTPS 提供，会话 Cookie 自动携带 Secure。
+// 参数 ctx 控制运行，cfg 为含监听地址与可选证书的业务配置，handler 为业务应用入口。
 // 返回值 监听、服务或关停错误。
-func listen(ctx context.Context, address string, handler http.Handler) error {
-	socket, err := net.Listen("tcp", address)
+func listen(ctx context.Context, cfg settings, handler http.Handler) error {
+	socket, err := net.Listen("tcp", cfg.address)
 	if err != nil {
 		return errors.New("本机业务端口无法使用，请选择空闲端口")
 	}
 	server := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 2 * time.Minute,
 		WriteTimeout: 2 * time.Minute, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32 << 10}
 	done := make(chan error, 1)
-	go func() { done <- server.Serve(socket) }()
-	slog.Info("本地业务管理端可访问", "address", "http://"+address)
+	go func() {
+		if cfg.tlsCert != "" {
+			done <- server.ServeTLS(socket, cfg.tlsCert, cfg.tlsKey)
+			return
+		}
+		done <- server.Serve(socket)
+	}()
+	scheme := "http"
+	if cfg.tlsCert != "" {
+		scheme = "https"
+	}
+	slog.Info("本地业务管理端可访问", "address", scheme+"://"+cfg.address)
 	select {
 	case err := <-done:
 		return err

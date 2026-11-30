@@ -24,7 +24,8 @@ var (
 	// ErrFilingInactive 表示备案已注销，无法发起需要有效备案的业务。
 	ErrFilingInactive = errors.New("filing is inactive")
 	// ErrActiveApplication 表示同一备案已有未办结的变更或注销申请。
-	ErrActiveApplication = errors.New("filing already has an active application")
+	ErrActiveApplication      = errors.New("filing already has an active application")
+	errApplicationOwnerChange = errors.New("filing owner change requires administrative review")
 )
 
 type filingValues struct {
@@ -161,8 +162,9 @@ func lockApplicationFiling(ctx context.Context, tx pgx.Tx, id, institution strin
 		system_name,organization_name,assessment_org,level
 		FROM business_cases WHERE kind='filing' AND id=$1 AND discarded_at IS NULL
 		AND ($2='' OR assessment_org=$2)
-		AND ($3='' OR organization_name=$3) FOR UPDATE`,
-		id, institution, applicationOrganization(ctx)).Scan(
+		AND ($3='' OR organization_name=$3)
+		AND `+filingUnitDistrictScope("business_cases.directory_unit_id", "$4", true)+` FOR UPDATE`,
+		id, institution, applicationOrganization(ctx), access.Districts(ctx)).Scan(
 		&source.number, &source.version, &status, &cancelled,
 		&fields.SystemName, &fields.OrganizationName, &fields.AssessmentOrg, &fields.Level)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -338,6 +340,9 @@ func (s *Service) changeApplicationStatus(ctx context.Context, id string, input 
 	if err != nil {
 		return mutation{}, err
 	}
+	if input.Decision == approve && regulatorOwnerChange(ctx, app.before, app.after) {
+		return mutation{}, errApplicationOwnerChange
+	}
 	if err := requireSeparateReviewer(ctx, tx, id, app.status, true); err != nil {
 		return mutation{}, err
 	}
@@ -368,6 +373,14 @@ func (s *Service) changeApplicationStatus(ctx context.Context, id string, input 
 	return result, tx.Commit(ctx)
 }
 
+// regulatorOwnerChange 判断辖区审核是否涉及改写备案的所属法律单位名称。
+// 参数 ctx 携带真实会话，before、after 为申请生效前后的备案快照。
+// 返回值 当前辖区监管员不得批准拟变更的所属单位名称时为真。
+func regulatorOwnerChange(ctx context.Context, before, after filingValues) bool {
+	actor, authenticated := access.Current(ctx)
+	return authenticated && actor.Role == access.Regulator && before.OrganizationName != after.OrganizationName
+}
+
 // lockApplicationStatus 按审核席位或发起人选择申请锁定检查，并校验阶段权限。
 // 参数 ctx 与 tx 为本次申请事务，id 为申请标识，input 为决定、范围和预期版本。
 // 返回值 已持锁且满足所需角色的申请，或归属、状态及读取错误。
@@ -385,9 +398,9 @@ func lockApplicationStatus(ctx context.Context, tx pgx.Tx, id string, input revi
 	return app, input.checkReviewRole(ctx, app.status, app.operatorOrigin)
 }
 
-// deliverApplicationReview 按原备案快照向机构和运营者原子送达办理通知。
+// deliverApplicationReview 按原备案快照通知运营者及已指定的测评机构。
 // 参数 ctx 为请求上下文，tx 为审核事务，result、app 和 comment 分别为状态、归属与意见。
-// 返回值 两端意见保存成功时为 nil，失败时由调用方回滚审核。
+// 返回值 应投递的通知全部保存时为 nil，失败时由调用方回滚审核。
 func deliverApplicationReview(ctx context.Context, tx pgx.Tx, result mutation, app applicationState, comment string) error {
 	terminal := result.Status == returned || result.Status == approved
 	if !terminal && (!app.operatorOrigin || (result.Status != pendingInitial && result.Status != pendingFinal)) {
@@ -396,7 +409,7 @@ func deliverApplicationReview(ctx context.Context, tx pgx.Tx, result mutation, a
 	notice := reviewinbox.Notice{Audience: institutionReviewAudience, Resource: "filing-applications",
 		ResourceID: result.ID, Version: result.Version, State: result.Status, Recipient: app.before.AssessmentOrg,
 		Reference: app.number, Subject: app.before.SystemName, Comment: comment}
-	if terminal || result.Status == pendingInitial {
+	if notice.Recipient != "" && (terminal || result.Status == pendingInitial) {
 		if err := reviewinbox.Deliver(ctx, tx, notice); err != nil {
 			return err
 		}

@@ -1,15 +1,28 @@
 import { onMounted, onScopeDispose, ref, shallowRef } from 'vue'
+import type { RouteLocationRaw, Router } from 'vue-router'
 import { alertPath, type AlertCounts, type AlertItem } from './alerts'
 import { api } from './api'
 import type { DashboardAnalytics } from './dashboardAnalytics'
 import { metricPercent, type DashboardDay } from './dashboardMetrics'
 import type { Page } from './domain'
 import { refreshBusinessOnFocus } from './scopedBusiness'
+import { canVisit, session } from './session'
 import type { workbench } from './workbench'
 
 export const dashboardPath = '/dashboard'
 export const dashboardTabFlag = 'standalone'
 export const dashboardTabLocation = { path: dashboardPath, query: { [dashboardTabFlag]: '1' } }
+/**
+ * 用途 确认汇总链接可访问，并且不会在跳转时丢掉已选的区县范围。
+ * 参数 router 解析站内路由，to 为目标位置，district 为当前选区。
+ * 返回值 当前账号可进入且目标保留区县时为真。
+ */
+export function canOpenDashboardScope(router: Router, to: RouteLocationRaw, district: string | null) {
+  const target = router.resolve(to)
+  return Boolean(session.value && canVisit(session.value, target.path)
+    && (district === null || (target.path === dashboardPath && target.query.district === district)))
+}
+
 export type DashboardAlert = Pick<AlertItem, 'id' | 'type' | 'severity' | 'systemName' |
   'organizationName' | 'status' | 'triggeredAt'>
 
@@ -51,6 +64,8 @@ export interface DashboardMetricDelta {
   rate: number | null
   /** 相对上期是否恶化，流量型业务量指标恒为 false。 */
   worse: boolean
+  previousUnavailable?: boolean
+  yearAgoUnavailable?: boolean
 }
 
 /** 比率型指标的对比，单位为百分点。 */
@@ -60,6 +75,8 @@ export interface DashboardCompletionDelta {
   yearAgo: number
   change: number
   hasCurrent: boolean
+  hasPrevious: boolean
+  hasYearAgo: boolean
 }
 
 /** 当前范围的同比环比结果，全部基于真实事件与时点重放。 */
@@ -115,7 +132,7 @@ const snapshotTime = new Intl.DateTimeFormat('zh-CN', {
  * 返回值 格式化数字或缺少数据标记。
  */
 export function dashboardNumber(value?: number) {
-  return value === undefined ? '—' : localNumber.format(value)
+  return value === undefined ? '暂无' : localNumber.format(value)
 }
 
 /**
@@ -125,7 +142,7 @@ export function dashboardNumber(value?: number) {
  */
 export function dashboardPercent(part?: number, total?: number) {
   const result = metricPercent(part, total)
-  return result === undefined ? '—' : `${result}%`
+  return result === undefined ? '暂无' : `${result}%`
 }
 
 /**

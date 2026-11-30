@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"grade-business/internal/access"
 	"grade-business/internal/classification"
 	"grade-business/internal/httpx"
 	"grade-business/internal/reviewinbox"
@@ -20,7 +21,7 @@ type operatorFilingScopeKey struct{}
 type operatorFilingInput struct {
 	Number         string                `json:"number"` // 兼容旧客户端，运营者提交的编号不入库。
 	SystemName     string                `json:"systemName"`
-	AssessmentOrg  string                `json:"assessmentOrg"`
+	AssessmentOrg  *string               `json:"assessmentOrg"`
 	Level          string                `json:"level"`
 	Classification *classification.Input `json:"classificationAssessment,omitempty"`
 }
@@ -70,6 +71,16 @@ func operatorFilingScope(ctx context.Context) string {
 	return organization
 }
 
+// operatorUnitID 提取已认证会话中的运营单位，供备案核心查询验证实际归属。
+// 参数 ctx 为当前请求及权限网关写入的上下文。
+// 返回值 运营单位 UUID，非运营者或旧内部测试入口为空。
+func operatorUnitID(ctx context.Context) string {
+	if actor, ok := access.Current(ctx); ok && actor.Role == access.Operator {
+		return actor.SubjectID
+	}
+	return ""
+}
+
 // operatorFilingList 查询指定运营单位的备案及真实办理状态。
 // 参数 w 为响应，r 包含单位名称、查询过滤条件和分页位置。
 // 返回值 无。
@@ -102,6 +113,7 @@ func (h endpoint) operatorFilingDetail(w http.ResponseWriter, r *http.Request) {
 	item, err := h.service.detail(r.Context(), filing, r.PathValue("id"))
 	item.AllowedActions = institutionEditActions(item.Status)
 	item.RequiredMaterials = requiredCaseMaterials(filing, legacySubmissionProfile)
+	item.AssessmentOrgOptional = item.operatorOrigin
 	respond(w, http.StatusOK, item, err)
 }
 
@@ -131,7 +143,7 @@ func (h endpoint) updateOperatorFiling(w http.ResponseWriter, r *http.Request) {
 		operatorFilingInput
 		versionInput
 	}
-	if httpx.Decode(w, r, &input) != nil || input.ExpectedVersion < 1 {
+	if httpx.Decode(w, r, &input) != nil || input.ExpectedVersion < 1 || input.AssessmentOrg == nil {
 		respondError(w, ErrInvalid)
 		return
 	}
@@ -144,14 +156,18 @@ func (h endpoint) updateOperatorFiling(w http.ResponseWriter, r *http.Request) {
 	respond(w, http.StatusOK, item, err)
 }
 
-// asFields 依据选定运营者归属生成共用备案处理字段。
+// asFields 生成运营者备案字段，允许在未确定测评机构时保存。
 // 参数 organization 为服务端已校验的运营单位名称。
 // 返回值 可存储的备案字段或表单错误。
 func (input operatorFilingInput) asFields(organization string) (saveFields, error) {
+	assessmentOrg := ""
+	if input.AssessmentOrg != nil {
+		assessmentOrg = *input.AssessmentOrg
+	}
 	return parseFilingFields(filingInput{
 		SystemName: input.SystemName, OrganizationName: organization,
-		AssessmentOrg: input.AssessmentOrg, Level: input.Level, Classification: input.Classification,
-	}, false)
+		AssessmentOrg: assessmentOrg, Level: input.Level, Classification: input.Classification,
+	}, false, false)
 }
 
 // downloadOperatorFilingReceipt 根据最新提交或审核通过记录返回 UTF-8 业务回执。
@@ -190,12 +206,14 @@ func (s *Service) operatorFilingReceipt(ctx context.Context, id string) (string,
 		FROM business_cases c LEFT JOIN LATERAL (
 		    SELECT e.to_status,e.occurred_at,e.merge_history_number,e.merge_history_system_name
 		    FROM case_review_events e
-		    WHERE e.case_id=c.id AND COALESCE(e.merge_history_scope,c.organization_name)=$2
+		    WHERE e.case_id=c.id AND (e.merge_history_scope=$2 OR (e.merge_history_scope IS NULL
+		      AND c.organization_name=$2 AND`+operatorFilingBinding("$3")+`))
 		      AND `+filingReceiptEvent+`
 		    ORDER BY e.id DESC LIMIT 1
 		) receipt ON true
-		WHERE c.kind='filing' AND c.id=$1 AND (c.organization_name=$2 OR receipt.occurred_at IS NOT NULL)
-		  AND c.discarded_at IS NULL`, id, organization).
+		WHERE c.kind='filing' AND c.id=$1 AND (receipt.occurred_at IS NOT NULL OR
+		  (c.organization_name=$2 AND`+operatorFilingBinding("$3")+`))
+		  AND c.discarded_at IS NULL`, id, organization, operatorUnitID(ctx)).
 		Scan(&number, &systemName, &state, &occurred)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):

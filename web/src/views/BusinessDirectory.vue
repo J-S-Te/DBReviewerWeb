@@ -21,6 +21,7 @@ const tabs = computed(() => props.institutional
 const collection = computed<DirectoryCollection>(() => (
   tabs.value.find(item => item.key === route.query.tab)?.key ?? tabs.value[0].key
 ))
+const isPeople = computed(() => collection.value === 'people')
 const title = computed(() => tabs.value.find(item => item.key === collection.value)?.name ?? '')
 const institution = computed(() => props.institutional ? queryValue(route.query.institution).trim() : '')
 const scope = computed(() => props.institutional ? { institution: institution.value } : {})
@@ -142,7 +143,8 @@ function openEditor(item?: DirectoryEntry, kind: 'edit' | 'status' | 'link' = 'e
   if (item) {
     const { name, code, classification, district, qualification, validUntil, institutionId, certificateNo } = item
     Object.assign(fields, {
-      name, code: code ?? '', classification: classification ?? '', district: district ?? '',
+      name, code: isPeople.value ? '' : code ?? '',
+      classification: classification ?? '', district: district ?? '',
       qualification: qualification ?? '', validUntil: validUntil ?? '', institutionId: institutionId ?? '',
       certificateNo: certificateNo ?? '',
     })
@@ -168,13 +170,16 @@ function closeEditor() {
 function entryBody(kind: DirectoryCollection) {
   const common = { name: fields.name.trim(), code: fields.code.trim() }
   if (kind === 'units') return {
-    ...common, code: common.code.toUpperCase(), classification: fields.classification.trim(), district: fields.district.trim(),
+    name: common.name, classification: fields.classification.trim(),
+    ...(!selected.value?.codeManaged ? { code: common.code.toUpperCase() } : {}),
+    ...(!props.institutional ? { district: fields.district.trim() } : {}),
   }
-  if (kind === 'institutions') return {
-    ...common, qualification: fields.qualification.trim(), validUntil: fields.validUntil,
+  if (kind === 'institutions') return { ...common, validUntil: fields.validUntil }
+  return {
+    name: common.name, qualification: fields.qualification.trim(),
+    certificateNo: fields.certificateNo.trim(), validUntil: fields.validUntil,
+    ...(!props.institutional ? { institutionId: fields.institutionId } : {}),
   }
-  return { ...common, qualification: fields.qualification.trim(), certificateNo: fields.certificateNo.trim(),
-    validUntil: fields.validUntil, ...(!props.institutional ? { institutionId: fields.institutionId } : {}) }
 }
 
 /**
@@ -263,8 +268,9 @@ function openHistory(item: DirectoryEntry) {
  */
 function historyText(item?: DirectoryEntry) {
   if (!item) return '—'
+  const identifier = isPeople.value ? item.certificateNo : item.code
   return [
-    item.name, item.institutionName || item.institutionId, item.code, item.qualification, item.validUntil,
+    item.name, item.institutionName || item.institutionId, identifier, item.qualification, item.validUntil,
     item.status === 'inactive' ? '停用' : '启用',
   ].filter(Boolean).join(' · ')
 }
@@ -337,7 +343,8 @@ onScopeDispose(() => {
       <form class="v2-list-toolbar" @submit.prevent="applyFilters">
         <div class="v2-toolbar-row">
           <label class="field filter-keyword"><span>检索{{ title }}</span>
-            <input v-model="keyword" type="search" maxlength="120" placeholder="输入名称或编号">
+            <input v-model="keyword" type="search" maxlength="120"
+              :placeholder="isPeople ? '输入姓名或证书编号' : '输入名称或编号'">
           </label>
           <label class="field"><span>状态</span><select v-model="status">
             <option value="">全部状态</option><option value="active">启用</option><option value="inactive">停用</option>
@@ -355,7 +362,7 @@ onScopeDispose(() => {
           <table class="data-table">
             <thead><tr>
               <th>{{ collection === 'people' ? '姓名' : '名称' }}</th>
-              <th>{{ collection === 'units' ? '统一社会信用代码' : collection === 'people' ? '工号／证书编号' : '资质证书编号' }}</th>
+              <th>{{ isPeople ? '证书编号' : collection === 'units' ? '统一社会信用代码' : '资质证书编号' }}</th>
               <th>{{ collection === 'units' ? '类型／区县' : '资质' }}</th>
               <th v-if="collection === 'people'">归属机构</th>
               <th v-if="collection === 'units'">所属系统</th>
@@ -365,8 +372,7 @@ onScopeDispose(() => {
             <tbody><tr v-for="item in page.items" :key="item.id || item.scopeName || item.name">
               <td><strong>{{ item.name }}</strong>
                 <small v-if="item.scopeName && item.scopeName !== item.name" class="muted subtext">办理名称 {{ item.scopeName }}</small></td>
-              <td class="code">{{ item.code || '—' }}
-                <small v-if="item.certificateNo" class="muted subtext">{{ item.certificateNo }}</small></td>
+              <td class="code">{{ (isPeople ? item.certificateNo : item.code) || '—' }}</td>
               <td>{{ collection === 'units' ? [item.classification, item.district].filter(Boolean).join('／') || '—' : item.qualification || '—' }}</td>
               <td v-if="collection === 'people'">{{ item.institutionName || '—' }}</td>
               <td>{{ collection === 'units' ? item.systemCount ?? '—' : item.validUntil || '—' }}</td>
@@ -410,18 +416,24 @@ onScopeDispose(() => {
           <label class="field"><span>{{ collection === 'people' ? '姓名' : '名称' }}</span>
             <input v-model="fields.name" maxlength="200" required>
           </label>
-          <label class="field"><span>{{ collection === 'units' ? '统一社会信用代码' : collection === 'people' ? '工号' : '资质证书编号' }}</span>
+          <label v-if="!isPeople" class="field">
+            <span>{{ collection === 'units' ? '统一社会信用代码' : '资质证书编号' }}</span>
             <input v-model="fields.code" :maxlength="collection === 'units' ? 18 : 80"
-              :pattern="collection === 'units' ? '[0-9A-Za-z]{18}' : undefined" required>
+              :pattern="collection === 'units' ? '[0-9A-Za-z]{18}' : undefined"
+              :readonly="selected?.codeManaged" required>
+            <small v-if="selected?.codeManaged" class="muted">已核定单位的信用代码由系统管理员维护</small>
           </label>
           <template v-if="collection === 'units'">
             <label class="field"><span>单位类型</span><input v-model="fields.classification" maxlength="80"></label>
-            <label class="field"><span>所属区县</span><input v-model="fields.district" maxlength="80"></label>
+            <label class="field"><span>所属区县</span>
+              <input v-model="fields.district" maxlength="80" :readonly="institutional"
+                :placeholder="institutional ? '由系统管理员核定' : undefined">
+            </label>
           </template>
           <template v-else>
-            <label class="field"><span>{{ collection === 'institutions' ? '资质等级' : '测评资质' }}</span>
-              <input v-if="collection === 'institutions'" v-model="fields.qualification" maxlength="100" required>
-              <select v-else v-model="fields.qualification">
+            <label v-if="collection === 'people'" class="field">
+              <span>测评资质</span>
+              <select v-model="fields.qualification">
                 <option value="">请选择测评资质</option>
                 <option v-if="legacyAssessorQualification" :value="legacyAssessorQualification">
                   {{ legacyAssessorQualification }}（历史值）

@@ -7,11 +7,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"grade-business/internal/access"
 	"grade-business/internal/directoryref"
+	"grade-business/internal/privacy"
 	"grade-business/internal/reviewinbox"
 )
 
-// createReport 获取有效备案快照并原子保存报备草稿及首次事件。
+// createReport 用途是获取有效备案快照并原子保存报备草稿及首次事件。
 // 参数 ctx 控制写入生命周期，institution 为可选机构范围，item 为已校验的报备输入。
 // 返回值 新建记录的标识、状态和版本或写入失败原因。
 func (s *Service) createReport(ctx context.Context, institution string, item input) (mutation, error) {
@@ -35,6 +37,10 @@ func (s *Service) createReport(ctx context.Context, institution string, item inp
 	if err != nil {
 		return mutation{}, err
 	}
+	contact, err := privacy.SealText(ctx, implementationContactDomain, item.Contact)
+	if err != nil {
+		return mutation{}, err
+	}
 	unitID, institutionID, personID := snapshot.References()
 	var result mutation
 	operator := s.reportOperator(ctx, institution)
@@ -44,7 +50,7 @@ func (s *Service) createReport(ctx context.Context, institution string, item inp
 	  directory_institution_id,directory_person_id,directory_snapshot
 	) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::text::date,$10::text::date,$11,$12,$13,$14,$15,$16)
 	RETURNING id::text,status,version`, item.FilingID, filing.Number, filing.SystemName,
-		filing.OrganizationName, item.AssessmentOrg, item.Type, item.Reporter, item.Contact,
+		filing.OrganizationName, item.AssessmentOrg, item.Type, item.Reporter, contact,
 		item.PlannedStart, item.PlannedEnd, item.Plan, operator, unitID, institutionID, personID, snapshot).
 		Scan(&result.ID, &result.Status, &result.Version)
 	if err != nil {
@@ -163,21 +169,25 @@ func editableFiling(ctx context.Context, tx pgx.Tx, record storedRecord, institu
 		OrganizationName: record.OrganizationName, AssessmentOrg: record.AssessmentOrg}, nil
 }
 
-// applyEdit 保存表单字段和新增版本号。
+// applyEdit 用途是保存表单字段和新增版本号。
 // 参数 ctx、tx 控制写入，id 为报备标识，filing、item、snapshot 为备案、输入和名录的已核对数据。
-// 返回值 更新后的版本或数据库错误。
+// 返回值 更新后的版本、加密错误或数据库错误。
 func applyEdit(ctx context.Context, tx pgx.Tx, id string, filing choice, item input,
 	snapshot *directoryref.Snapshot,
 ) (mutation, error) {
+	contact, err := privacy.SealText(ctx, implementationContactDomain, item.Contact)
+	if err != nil {
+		return mutation{}, err
+	}
 	var result mutation
 	unitID, institutionID, personID := snapshot.References()
-	err := tx.QueryRow(ctx, `UPDATE implementation_reports SET
+	err = tx.QueryRow(ctx, `UPDATE implementation_reports SET
 	  filing_id=$2, filing_number=$3, system_name=$4, organization_name=$5, assessment_org=$6,
 	  report_type=$7, reporter=$8, contact=$9, planned_start=$10::text::date, planned_end=$11::text::date,
 	  plan=$12,version=version+1,directory_unit_id=$13,directory_institution_id=$14,
 	  directory_person_id=$15,directory_snapshot=$16 WHERE id=$1 RETURNING id::text,status,version`,
 		id, item.FilingID, filing.Number, filing.SystemName, filing.OrganizationName, item.AssessmentOrg,
-		item.Type, item.Reporter, item.Contact, item.PlannedStart, item.PlannedEnd, item.Plan,
+		item.Type, item.Reporter, contact, item.PlannedStart, item.PlannedEnd, item.Plan,
 		unitID, institutionID, personID, snapshot).
 		Scan(&result.ID, &result.Status, &result.Version)
 	return result, err
@@ -207,6 +217,9 @@ func (s *Service) execute(ctx context.Context, id, institution string, change co
 		err = checkInstitutionAction(record, operator, change.Action)
 	}
 	if err != nil {
+		return mutation{}, err
+	}
+	if err := checkImplementationReview(ctx, record, change.Action); err != nil {
 		return mutation{}, err
 	}
 	now := s.now()
@@ -332,11 +345,17 @@ func updateStatus(ctx context.Context, tx pgx.Tx, record storedRecord, action, n
 // 返回值 已提交的写入结果，或回滚前的错误。
 func finish(ctx context.Context, tx pgx.Tx, result mutation,
 	previous storedRecord, change command, operator string, now time.Time) (mutation, error) {
+	actor, _ := access.Current(ctx)
+	if actor.ID != "" {
+		operator = actor.Name
+	}
 	_, err := tx.Exec(ctx, `INSERT INTO implementation_events
-	 (report_id,version,action,from_status,to_status,operator,comment,occurred_at,directory_snapshot)
-	 SELECT id,$2,$3,$4,$5,$6,$7,$8,directory_snapshot FROM implementation_reports WHERE id=$1`,
+	 (report_id,version,action,from_status,to_status,operator,comment,occurred_at,directory_snapshot,
+	  operator_id,operator_role)
+	 SELECT id,$2,$3,$4,$5,$6,$7,$8,directory_snapshot,NULLIF($9,'')::uuid,NULLIF($10,'')
+	 FROM implementation_reports WHERE id=$1`,
 		result.ID, result.Version, change.Action, previous.Status,
-		result.Status, operator, change.Comment, now)
+		result.Status, operator, change.Comment, now, actor.ID, actor.Role)
 	if err != nil {
 		return mutation{}, err
 	}
@@ -402,8 +421,9 @@ func lockScopedFiling(ctx context.Context, tx pgx.Tx, id, institution string, ac
 	 WHERE id=$1 AND kind='filing' AND ($2::text='' OR assessment_org COLLATE "C" = $2
 	   OR ($5::bool AND `+retestHandoffSQL("$2")+`))
 	 AND ($3::text='' OR organization_name COLLATE "C" = $3)
-	 AND (NOT $4::bool OR (status='approved' AND cancelled_at IS NULL AND discarded_at IS NULL)) FOR UPDATE`,
-		id, institution, operatorOrganization(ctx), active, handoff).
+	 AND (NOT $4::bool OR (status='approved' AND cancelled_at IS NULL AND discarded_at IS NULL))
+	 AND `+access.FilingDistrictScope("f.id", "$6", true)+` FOR UPDATE OF f`,
+		id, institution, operatorOrganization(ctx), active, handoff, access.Districts(ctx)).
 		Scan(&result.ID, &result.Number, &result.SystemName, &result.OrganizationName, &result.AssessmentOrg)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return choice{}, errFiling
