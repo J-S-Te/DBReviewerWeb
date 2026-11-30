@@ -23,6 +23,7 @@ const supported = computed(() => props.attachment && canPreviewWord(props.attach
 const format = ref<'layout' | 'text'>('layout')
 const layoutMember = ref('')
 const layoutFailure = ref(false)
+const layoutUnlocated = ref(false)
 const page = ref(1)
 const pageCount = ref(0)
 const layoutChoices = computed(() => documents.value.filter(document => document.member &&
@@ -43,6 +44,11 @@ const layoutURL = computed(() => {
 })
 const showLayout = computed(() => format.value === 'layout' && Boolean(layoutURL.value) && !layoutFailure.value)
 const targetDocument = computed(() => documents.value.find(document => document.member === member.value))
+const layoutCitation = computed(() => {
+  const paragraph = props.target?.attachment.id === attachmentId.value ? props.target?.paragraph : undefined
+  const document = targetDocument.value
+  return paragraph && document ? { document, paragraph } : undefined
+})
 const located = computed(() => props.target?.attachment.id === attachmentId.value &&
   props.target?.paragraph && targetDocument.value &&
   wordPreviewParagraph(targetDocument.value, props.target.paragraph) !== undefined)
@@ -111,8 +117,9 @@ async function revealAnchor() {
 
 watch([() => props.path, attachmentId], () => { layoutMember.value = '' })
 watch([() => props.path, attachmentId, () => props.target], () => {
-  format.value = props.target?.attachment.id === attachmentId.value && props.target.paragraph ? 'text' : 'layout'
+  format.value = 'layout'
 }, { immediate: true })
+watch([() => props.target, layoutURL], () => { layoutUnlocated.value = false })
 watch(layoutURL, () => {
   page.value = 1
   pageCount.value = 0
@@ -147,6 +154,8 @@ onBeforeUnmount(() => request?.abort())
         @click="format = 'layout'; layoutFailure = false">原文版式</button>
       <button type="button" class="text-action" :aria-pressed="!showLayout"
         @click="format = 'text'">文字定位</button>
+      <span v-if="showLayout && !loading && target?.paragraph && (!layoutCitation || layoutUnlocated)"
+        class="muted" role="status">原文版式中未能可靠定位此段，可切换到文字定位。</span>
       <select v-if="showLayout && !member && layoutChoices.length > 1" aria-label="预览归档成员"
         :value="layoutMember || layoutChoices[0]?.member"
         @change="layoutMember = ($event.target as HTMLSelectElement).value">
@@ -168,7 +177,8 @@ onBeforeUnmount(() => request?.abort())
         <PdfPageCanvasViewer :key="layoutURL" :url="layoutURL" :page="page" :zoom="0" :rotation="0"
           @update:page="page = $event" @update:total="pageCount = $event" @failed="layoutFailure = true" />
       </template>
-      <FilingWordOriginal v-else-if="showLayout" :url="layoutURL" @failed="layoutFailure = true" />
+      <FilingWordOriginal v-else-if="showLayout" :url="layoutURL" :citation="layoutCitation"
+        @located="layoutUnlocated = !$event" @geometry="emit('geometry')" @failed="layoutFailure = true" />
       <p v-if="layoutFailure && format === 'layout'" class="muted" role="status">
         版式预览暂不可用，{{ supported ? '已切换至文字定位。' : '可下载原件核对。' }}
         <button type="button" class="text-action" @click="layoutFailure = false">重试版式预览</button>

@@ -101,3 +101,30 @@ export function wordPreviewParagraph(document: FilingTextDocument, number: numbe
     if (index >= 0) return section.paragraphs[index]
   }
 }
+
+/**
+ * 用途 将解析段号对应到 DOCX 正文章节或表格单元的渲染段落。
+ * 参数 document 为带原始段号的文字，number 为批注段号，rendered 为版式中的段落文字。
+ * 返回值 可可靠定位的版式段落索引，内容缺失或有歧义时为空。
+ */
+export function wordLayoutParagraphIndex(document: FilingTextDocument, number: number, rendered: readonly string[]) {
+  /**
+   * 用途 忽略 Office 渲染引入的空白差异，保留原文其余字符。
+   * 参数 value 为提取或版式渲染的单段文字。
+   * 返回值 用于比较的文字。
+   */
+  const normalize = (value: string) => value.normalize('NFC').replace(/[\s\u200b]+/gu, '')
+  const source = document.sections.flatMap(section => [
+    ...(section.titleParagraph === undefined ? [] : [{ text: section.title, number: section.titleParagraph }]),
+    ...section.paragraphs.map((text, index) => ({ text, number: section.paragraphNumbers?.[index] })),
+  ]).map(entry => ({ ...entry, text: normalize(entry.text) })).filter(entry => entry.text)
+  const position = source.findIndex(entry => entry.number === number)
+  const target = source[position]
+  if (!target || document.truncated && position === source.length - 1) return
+
+  const layout = rendered.map((text, index) => ({ index, text: normalize(text) })).filter(entry => entry.text)
+  const matches = layout.filter(entry => entry.text === target.text)
+  if (matches.length === 1 && source.filter(entry => entry.text === target.text).length === 1) return matches[0]?.index
+  if (!document.truncated && matches.length > 1 && layout.length === source.length &&
+    source.every((entry, index) => entry.text === layout[index]?.text)) return layout[position]?.index
+}

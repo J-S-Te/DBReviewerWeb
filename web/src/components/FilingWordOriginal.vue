@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref, watch } from 'vue'
+import { wordLayoutParagraphIndex, wordParagraphKey, type FilingTextDocument } from '../lib/filingReviewEvidence'
 
-const props = defineProps<{ url: string }>()
-const emit = defineEmits<{ failed: [] }>()
+const props = defineProps<{ url: string; citation?: { document: FilingTextDocument; paragraph: number } }>()
+const emit = defineEmits<{ failed: []; located: [found: boolean]; geometry: [] }>()
 const documentHTML = ref('')
+const frame = ref<HTMLIFrameElement>()
 let request: AbortController | undefined
 
 /**
@@ -31,23 +33,80 @@ async function read() {
     })
     if (current.signal.aborted) return
     if (!page.querySelector('section.docx')) throw new Error('Word 原件没有可预览的页面')
+    page.querySelectorAll('script,iframe,object,embed,link,meta,base,form').forEach(node => node.remove())
     page.querySelectorAll('a[href]').forEach(link => link.removeAttribute('href'))
+    for (const style of page.querySelectorAll('style')) {
+      style.textContent = (style.textContent ?? '').replaceAll('<', '\\3c ')
+    }
     const policy = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'"
     documentHTML.value = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
       <meta http-equiv="Content-Security-Policy" content="${policy}">
-      <style>body{margin:0;background:#e9f0f8}.docx-wrapper{min-width:max-content}</style>
+      <style>body{margin:0;background:#e9f0f8}.docx-wrapper{min-width:max-content}
+      p[data-word-layout-citation]{background-color:#fff0ac!important;outline:2px solid #8a5c14;outline-offset:2px}
+      </style>
       </head><body>${page.innerHTML}</body></html>`
   } catch {
     if (!current.signal.aborted) emit('failed')
   }
 }
 
+/**
+ * 用途 让原版中可靠对应的段落居中并标出当前批注。
+ * 参数 无，目标来自附件的已核验段号及解析正文。
+ * 返回值 无，通知父组件是否定位成功。
+ */
+function revealCitation() {
+  const content = frame.value?.contentDocument
+  const view = frame.value?.contentWindow
+  if (!content?.querySelector('section.docx') || !view) return
+  content.querySelector('[data-word-layout-citation]')?.removeAttribute('data-word-layout-citation')
+  const citation = props.citation
+  if (!citation) {
+    emit('geometry')
+    return
+  }
+  const paragraphs = Array.from(content.querySelectorAll<HTMLElement>('section.docx > article p'))
+  const match = wordLayoutParagraphIndex(citation.document, citation.paragraph,
+    paragraphs.map(paragraph => paragraph.textContent ?? ''))
+  const anchor = match === undefined ? undefined : paragraphs[match]
+  emit('located', Boolean(anchor))
+  if (anchor) {
+    anchor.dataset.wordLayoutCitation = wordParagraphKey(citation.document.member, citation.paragraph)
+    const bounds = anchor.getBoundingClientRect()
+    const left = bounds.left < 0 || bounds.right > view.innerWidth ? view.scrollX + bounds.left - 16 : view.scrollX
+    view.scrollTo({ top: view.scrollY + bounds.top - view.innerHeight / 3, left })
+    if (matchMedia('(max-width: 860px)').matches) frame.value?.scrollIntoView({ block: 'nearest' })
+  }
+  emit('geometry')
+}
+
+/**
+ * 用途 Word 版式装载后跟随框内滚动更新批注连线。
+ * 参数 无，监听只持续到当前附件切换或组件关闭。
+ * 返回值 无。
+ */
+function onFrameLoad() {
+  frame.value?.contentWindow?.addEventListener('scroll', notifyGeometry, { signal: request?.signal })
+  revealCitation()
+}
+
+/**
+ * 用途 通知父组件重新测量当前 Word 批注的位置。
+ * 参数 无。
+ * 返回值 无。
+ */
+function notifyGeometry() {
+  emit('geometry')
+}
+
 watch(() => props.url, () => void read(), { immediate: true })
+watch(() => props.citation, revealCitation, { flush: 'post' })
 onBeforeUnmount(() => request?.abort())
 </script>
 
 <template>
-  <iframe v-if="documentHTML" class="filing-word-frame" sandbox="" title="Word 原文版式" :srcdoc="documentHTML" />
+  <iframe v-if="documentHTML" ref="frame" class="filing-word-frame" data-filing-word-frame
+    sandbox="allow-same-origin" title="Word 原文版式" :srcdoc="documentHTML" @load="onFrameLoad" />
   <p v-else class="word-layout-state muted" role="status">正在读取 Word 原文版式…</p>
 </template>
 

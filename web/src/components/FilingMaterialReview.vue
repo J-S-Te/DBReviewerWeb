@@ -209,25 +209,34 @@ function visibleMidpoint(bounds: DOMRect, pane: DOMRect) {
 }
 
 /**
- * 用途 收集可见依据的位置以及它们在原文预览中的段落标记。
+ * 用途 收集可见依据的位置以及文字预览或 Word 版式中的段落标记。
  * 参数 preview、comments 为原文与批注的滚动区，pane、column 为各自边界。
  * 返回值 对应段落标记和可定位的依据坐标。
  */
 function visibleCitations(preview: HTMLElement, comments: HTMLElement, pane: DOMRect, column: DOMRect) {
   const origins = new Map(Array.from(preview.querySelectorAll<HTMLElement>('[data-review-paragraph]'),
     paragraph => [paragraph.dataset.reviewParagraph, paragraph]))
+  const wordFrame = preview.querySelector<HTMLIFrameElement>('[data-filing-word-frame]')
+  const selected = wordFrame?.contentDocument?.querySelector<HTMLElement>('[data-word-layout-citation]')
+  let layoutOrigin: DOMRect | undefined
+  if (wordFrame && selected) {
+    const frameBounds = wordFrame.getBoundingClientRect()
+    const paragraph = selected.getBoundingClientRect()
+    layoutOrigin = new DOMRect(frameBounds.left + paragraph.left,
+      frameBounds.top + paragraph.top, paragraph.width, paragraph.height)
+  }
   const anchors = new Set<string>()
   const citations: VisibleCitation[] = []
   for (const button of comments.querySelectorAll<HTMLElement>('[data-review-citation]')) {
     const anchor = button.dataset.reviewCitation
     const id = button.dataset.reviewCitationId
     const ruleId = button.dataset.reviewRule
-    const origin = origins.get(anchor)
-    if (!id || !ruleId || !anchor || !origin) continue
+    const source = anchor === selected?.dataset.wordLayoutCitation
+      ? layoutOrigin : origins.get(anchor)?.getBoundingClientRect()
+    if (!id || !ruleId || !anchor || !source) continue
     const bounds = button.getBoundingClientRect()
     const y = visibleMidpoint(bounds, column)
     if (y === undefined) continue
-    const source = origin.getBoundingClientRect()
     if (visibleMidpoint(source, pane) !== undefined) anchors.add(anchor)
     citations.push({ id, ruleId, source, x: bounds.left, y, active: button.hasAttribute('data-current-citation') })
   }
