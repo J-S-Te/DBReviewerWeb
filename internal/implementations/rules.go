@@ -78,12 +78,12 @@ func correctionPlanClosed(record storedRecord, now time.Time, institutional bool
 	return !institutional && record.Status == returned && planStarted(record, now)
 }
 
-// canInstitutionEdit 判断当前机构可否编辑自建草稿或已退回报备。
+// canInstitutionEdit 判断当前机构可否编辑自建草稿、已撤销或退回的报备。
 // 参数 record 为已通过归属校验的报备，operator 为服务端确定的机构经办人标记。
 // 返回值 报备可编辑并提交时为真。
 func canInstitutionEdit(record storedRecord, operator string) bool {
 	return (record.Status == returned && !operatorInitiated(record)) ||
-		(record.Status == draft && record.CreatedBy == operator)
+		((record.Status == draft || record.Status == withdrawn) && record.CreatedBy == operator)
 }
 
 // institutionActions 用途为返回当前机构可执行的动作。
@@ -127,7 +127,7 @@ func nextStatus(record storedRecord, action, comment, operator string, now time.
 		if correctionPlanClosed(record, now, institutional) {
 			return "", errPlanClosed
 		}
-		if record.Status == draft || record.Status == returned {
+		if record.Status == draft || record.Status == returned || (institutional && record.Status == withdrawn) {
 			return submitted, nil
 		}
 	case "accept":

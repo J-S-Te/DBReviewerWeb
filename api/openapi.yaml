@@ -3358,6 +3358,42 @@ paths:
         required: false
         schema:
           type: string
+  "/implementations/cooldown-settings":
+    get:
+      operationId: readImplementationCooldownSettings
+      description: 系统管理员在监管端读取全局实施报备审批冷却设置。
+      responses:
+        '200':
+          description: 当前冷却设置
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ImplementationCooldownSettings"
+        default:
+          "$ref": "#/components/responses/Error"
+    put:
+      operationId: updateImplementationCooldownSettings
+      description: 系统管理员保存用于之后人工退回的天数。已生效的冷却继续使用原截止时间。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [days, expectedVersion]
+              properties:
+                days: {type: integer, minimum: 1, maximum: 365}
+                expectedVersion: {type: integer, format: int64, minimum: 1}
+      responses:
+        '200':
+          description: 保存后的冷却设置
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/ImplementationCooldownSettings"
+        default:
+          "$ref": "#/components/responses/Error"
   "/implementations/quota":
     get:
       operationId: getImplementationQuota
@@ -12931,6 +12967,13 @@ components:
               type: boolean
             override:
               type: boolean
+    ImplementationCooldownSettings:
+      type: object
+      additionalProperties: false
+      required: [days, version]
+      properties:
+        days: {type: integer, minimum: 1, maximum: 365, default: 15}
+        version: {type: integer, format: int64, minimum: 1}
     ImplementationPrecheck:
       type: object
       additionalProperties: false
