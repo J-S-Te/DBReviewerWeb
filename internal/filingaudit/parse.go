@@ -25,6 +25,7 @@ func Parse(ctx context.Context, name string, source io.ReaderAt, size int64, pdf
 		text, tables, err := wordtext.DOCXWithTables(source, size)
 		lines := wordLines(text)
 		attachMatrixCells(lines, tables)
+		attachFilingFormRows(lines, tables)
 		return lines, err
 	case ".pdf":
 		if pdf == nil || size < 1 || size > 20<<20 {

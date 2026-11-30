@@ -24,7 +24,7 @@ const reviewStates = {
 const isActive = computed(() => !latest.value?.stale && (latest.value?.status === 'running' || latest.value?.status === 'queued'))
 const progress = computed(() => precheckProgress(latest.value, now.value))
 const timingLabels = {
-  queued: '排队', materials: '读取材料', deepseek: '备案表与定级报告独立审核',
+  queued: '排队', materials: '读取材料', deepseek: '主材料及适用附件独立审核',
   deepseek_compare: '续审与跨材料核对', deepseek_vision: '图像核验', deepseek_summary: '汇总终审',
   local_rules: '本地规则', fallback: '本地规则兜底',
 } satisfies Record<keyof NonNullable<Precheck['stageDurationsMs']>, string>

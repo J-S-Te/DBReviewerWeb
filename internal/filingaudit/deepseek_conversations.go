@@ -69,6 +69,32 @@ func (d *DeepSeek) followupDocuments(ctx context.Context, files []reviewedDocume
 			batch.Materials[index] = outcome
 		}
 	}
+	return d.observeSupplementalMaterials(ctx, files, progress, batch, store)
+}
+
+// observeSupplementalMaterials 给终审补充辅助原件中已获授权的签章等可见依据。
+// 参数 ctx、files、progress、batch、store 为任务、已读原件、进度与检查点。
+// 返回值 观察中断或进度错误，不读超出授权区域的原件图像。
+func (d *DeepSeek) observeSupplementalMaterials(ctx context.Context, files []reviewedDocument,
+	progress BatchProgress, batch *BatchResult, store ReviewCheckpoints,
+) error {
+	for _, file := range files {
+		if !IsSupplementalMaterial(file.doc.Kind) {
+			continue
+		}
+		observations, err := d.observeImages(ctx, file.doc, pendingVisualImages(file), store, func(stage string) error {
+			return progress(stage, batch.Materials, len(files))
+		})
+		if err != nil {
+			return err
+		}
+		for _, observation := range observations {
+			index := slices.IndexFunc(file.checks, func(check Result) bool { return check.RuleID == observation.Prompt.RuleID })
+			if index >= 0 && !slices.Contains(file.checks[index].Evidence, observation.Ref) {
+				file.checks[index].Evidence = append(file.checks[index].Evidence, observation.Ref)
+			}
+		}
+	}
 	return nil
 }
 

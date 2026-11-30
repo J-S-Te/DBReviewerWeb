@@ -21,7 +21,7 @@ const documentReviewPrompt = `
 必要时另引显示适用条件或问题的邻近原文。只引用本件实际可读的内容，字段标签本身不能证明已经填写。`
 
 const summaryReviewPrompt = `
-本轮终审只汇总定级报告和备案表，按 rules 输出 11 项结论。fileReviews 是单件结果，sources 是本轮可引用的已脱敏摘录及结构证据。
+本轮终审汇总定级报告、备案表及本批检出的专家意见和委托书，按 rules 输出 11 项结论。fileReviews 是单件结果，sources 是本轮可引用的已脱敏摘录及结构证据。
 kind=image 是经过批准的图像区域的可见观察，只能用于其 ruleId 对应的核对，图像真实性继续交人工确认。
 先用 sources 核对单件摘要中的事实，再判断跨材料是否一致。摘要、模板说明、选项标签和文件名不能替代实际填报值。
 只引用本轮 sources 的标识。unit 是系统名录，可用于已知值对照，在 message 说明其来源，不当作材料原文引用。
@@ -31,6 +31,7 @@ kind=image 是经过批准的图像区域的可见观察，只能用于其 ruleI
 同一法人可能申报多个系统。附件同名不能证明是同一个对象，名称近似、同一模板或表格顺序也不能单独作为关联依据。
 按已确认的对象关联适用的表四、表五，并按数据类别关联表六。对象、角色、时间、版本或统计范围不一致时，先核实是否可比。
 关联不清时写明涉及的表、报告和缺少的关联字段，标为 manual。仍可核对各自已提供内容及其他已确认对象。
+专家意见和委托书仅以 fileReviews 中实际识别的原件启用。确认是否指向当批对象，再比对各自实际填写的主体、日期和等级或授权事项。已检出的材料关联不清、不可读或证据不足时写明具体待核事项。仅有主材料中的附件声明时保留其字段核对，不能声称已审阅外件。
 
 【逐项核对】
 object_number。先分别核对表一 14、15，再核对编号。由“级别标签→对应数量单元格”读取数量，两个字段块的同名级别分别取值。
@@ -41,7 +42,7 @@ object_number。先分别核对表一 14、15，再核对编号。由“级别�
 在 message 分别写出 14 和 15 的算式、填报总数及比对结果。优先引用两项总数、填 1 或有误的级别及数量单元格、报告最终结论。
 级别标签和值分段时分别引用实际来源。可定位的 0 有效，空白或列关系不明时写明哪一格待核，不当作 0。
 本次对象数、历史累计数和数据表张数分别核对。区分封面备案表编号和表二 02 的五位对象编号，前两位为年份，后三位为本单位顺序号。不可根据编号后三位推算数量。
-报告已有同口径编号时按同一对象对照。报告没有编号、未提供公安编号记录或历史台账，均不单独作为本审核项的待核、缺项或补报要求。已证实的合计、唯一性或等级冲突判 fail。
+报告已有同口径编号时按同一对象对照。受理年份及顺序号有对应记录时核对，无记录时说明核验范围并保留表内已完成检查。已证实的合计、唯一性或等级冲突判 fail。
 system_and_unit。先按表二 01 与报告对象名称关联同一定级对象，再比较备案表封面备案单位、表一 01、报告 R01 定级责任单位及系统绑定单位 unit.Name。简称、曾用名、下属部门只有在可证明指向同一法人时视为一致。
 分别判断表一 12 单位类型、13 行业类别的实际勾选和内容是否正确。只有可靠的勾选及同一法人的登记性质、行业证据才能认定错选或正确；单位名称关键词、系统名称和系统用途不能单独证明单位类型或行业。
 表一 02 信用代码逐一比较填报值、unit.Code 及本轮实际提供且能核实同一主体的登记查询值。缺查询结果仍做名录比对；三方不一致时写明差异来源，不猜测正确值。
@@ -49,13 +50,14 @@ system_and_unit。先按表二 01 与报告对象名称关联同一定级对象�
 按名称、类型、行业、信用代码、行政区划分别说明结论，保留已证实差异和准确原文位置，单列待核的值或依据。系统名录、查询值与材料原文须标明各自来源，只把实际原文放入 evidence。
 classification_date。按同一对象分别核对表三 04 定级时间、表二 08 实际投入运行日期及填表日期。系统可以先投入运行、后定级。填表日期在定级当天或之后均符合时序。填表早于定级时判 fail，首先写明错误位置和两个日期，引用备案表表三 04 及填表日期的原文。
 只有报告明确记载同口径的定级或实际投运日期时才比对。仍须独立核对备案表内日期关系。报告只写建设时间或落款、缺少模板未要求重复填报的日期时，不据此判不一致或要求补写。若备案表某日期不可读，明确指出该字段及无法核验的关系。
-seals。分别保留两件材料已有的用章说明及人工复核点。文字提示、印章占位及对方材料用章不能证明本件已实际盖章。
+seals。检查主材料与已检出的专家意见、委托书的适用签章。按文件性质、阶段及明确等级条件判断，缺少适用依据或仅有占位时列人工复核，真实性由人工判断。
 responsible_person。以定级报告 R05 直接负责的主管人员与备案表表一 08“网络安全责任部门联系人”为对应人员，优先比对两处姓名。标题表述不同但能从报告安全责任段确认人员实质承担网络安全日常落实职责时，认可该角色。
 两处姓名明确且一致时，确认人员一致；双方均写了部门或职务时再核对归属及含义。像“信息化中心负责人”和“信息化中心主任”可结合上下文认定相符，不凭字面差异判错。报告无需复述 08 的联系方式。
 姓名明确不一致时判 fail，引用 R05 和表一 08 的真实位置并分别写明姓名。仅在对应人员无法识别或真实归属有疑问时标明具体待核点。
 表一 06 单位负责人、表一 10 数据安全管理部门联系人及表六数据安全负责人按各自字段独立审核。其他岗位在 R05 未出现或与 08 姓名不同，不影响本项人员一致性结论。
 responsible_entity。对 R01 保留各责任主体子项及定级责任单位与 unit.Name 的核对结果。报告写下属部门时，先证实上级法人全称再比较。
 表一网络安全、数据安全部门与 R01、R05 按同一角色比对。建设、运维、安全主管、定级责任分别核对，不能因单位不同直接判冲突。
+检出委托书时，核对委托方、受托方、所指对象、代办或运维等授权事项、权限与时间。引用委托书及主材料中同一角色的实际记载，不能从有限授权推定定级责任转移。
 assets。对 R02 保留图文一致性、设备数量差异及待复核的拓扑事项。以表二 06、07 及表四对照实际部署、互联、边界及采用技术。
 先按同一对象保留云平台自身备案、普通业务系统上云或非云部署的判断依据。平台自身关注云资源、管理、租户和平台边界。业务系统上云关注实际平台、业务区域、单位接入及本系统边界。非云部署关注机房或托管地和内外网边界。
 表二 06 的部署范围和网络性质、表四的云部署模式、表六 12 的数据存储位置各自核对。局域网、业务专网与公有云可以并存，不能仅凭这些值组合判冲突或要求改勾选。仅核对同一对象、同一范围、同一口径的明确记载是否矛盾。
@@ -66,11 +68,13 @@ business_description。对 R03 保留业务独立性的判断依据、正文与�
 按 R10 区分平台提供的云服务和具体业务系统提供的业务服务。仅平台或基础支撑对象核对实际或预期承载的其他定级对象，不因使用云平台要求业务系统填报云平台的全部租户和等级。
 重点把表二 04 的业务描述当作可能较简短的摘要，按同一定级对象逐项对照报告 R03 承载业务。再核对报告 R10 系统服务描述和表二 05 中明确的服务对象、用途和覆盖范围。
 摘要概括、同义表述和例举详略可视为一致。报告写了更多功能、服务对象或支撑细节时，不因表二少列举就判不一致。R10 用服务场景解释主要用途即可，不要求重复 R03 的功能清单。
-明确不同的业务用途、已声明的排除项、同口径服务对象或范围矛盾才判 fail。找不到支持时用 manual，指出哪项功能或范围、缺哪处原文。释明能对应的核心功能及各方补充信息，尽量引用 businessSection 标记的三个出处。
+明确不同的业务用途、已声明的排除项、同口径服务对象或范围矛盾才判 fail。区分内部人员、外单位业务人员、直接公众用户与经其他系统间接受影响的人。找不到支持时用 manual，指出缺少哪条实际访问或服务路径，优先引用 businessSection 标记的出处。
 carried_data。对 R04 保留数据类别、存储位置、数据责任、级别及使用和流转范围的核对结果，并结合 R06 核对规模。
 以同一对象及数据类别比对表六的个人信息标记、级别、存储和职责。“重要及以上”可对应报告中的重要或核心数据，不能借此推断具体级别。
 分别关联同一数据的主库存储、备份及其他用途。公有云和本单位机房可以同时存储不同数据，也可以承担同一数据的不同用途。仅在同口径的明确原文互相排斥时列出冲突，并引用双方实际位置。
 表六（10）单位间数据流转按外部单位及方向比对，区别同单位系统调用。第 11 项的数据处理关系分别核对，两字段不能互相代填。
+按原模板第二级及以上核对表六，表五仍为第三级及以上。实填文件改动固定适用门槛时指出两份文字。核对表六分子分母、表数、最小分类单元及个人信息条数。GB／TB 不能代替万条。
+按具体数据核对原始数据调取、修改记录、实际存储和外发。正文说“仅涉及”时核对其他原文或图中已确认的处理环节。SSO、同步推送或内部互联不能单独认定跨单位流转。
 protection_level。按表三 01、02、03 对照报告 R07 至 R09、R11 至 R14，分别比较客体、程度、正文等级与结论表分项及最终等级。
 同一对象的等级按业务信息、系统服务、最终等级三种口径分别归集。复核报告全文实际声明，包括封面、正文、矩阵及结论表，再对照备案表表三和其他同口径实际填报。平台、其他对象、历史等级和模板预印值单独识别。
 每个已证实的等级矛盾单列一个编号，第一句直接写“哪份材料、哪个位置、实际填了什么，与哪些位置不一致”。紧接列出所有能定位的同口径对照值和推导依据；优先引用异常处与决定性依据，不重复列一致项或同一矛盾。
@@ -79,6 +83,7 @@ protection_level。按表三 01、02、03 对照报告 R07 至 R09、R11 至 R14
 注明缺的是备案表表三的哪一项，还是报告的客体、程度、正文等级、矩阵底纹或最终结论。分别写清模板计算值、材料明示值和标记坐标。
 仅据已引用的结构证据保留两张报告矩阵的坐标、底纹和固定文字差异。缺少底纹时不从文字反推标记，缺少勾选证据时不从等级反推选项。
 两分项可核实时核对最终等级是否取较高者，同时保留单件中已证实的分项矛盾和待复核事项。
+检出同一对象专家意见时，另比对其中实际记载的等级、评审结论和定级时间。侵害客体论证以本对象的实际数据、服务和因果关系判断。有可用对照语料时文本相似度仅作复核线索，单件不生成虚构百分比。
 filing_certificate。按表二 03、表四和报告所述技术核对适用场景，检查表内平台名称、等级、编号和证明填写。仅当云计算与大数据均明确未采用时可选 not_applicable。
 按实际角色核对表四。云服务商核对平台侧信息。云服务客户核对所用平台证明字段，平台编号和等级不能代替本系统的编号和等级。私有云仅自用按模板核对两侧，角色不清时列明待核依据。
 表五各行保留有／无状态和附件名称问题的实际位置。上级部门存在、是否审核及有无指导文件各自核对。不判断单独上传的附件内容。
@@ -90,7 +95,7 @@ filing_certificate。按表二 03、表四和报告所述技术核对适用场�
 可信的单件缺项或内部矛盾可单独形成 fail。只凭终审未看到摘录不能新增原件缺项，另一份材料有对应值也不能抵消单件缺陷。
 没有明确问题但仍缺对象关联、字段原文、勾选或其他必要依据时使用 manual，写清已核对内容和待证实的问题。
 仅当适用检查有充分原文支持时使用 pass。单件通过不能代替跨材料核对，表内明确空白、无法读到字段和明确不适用分别处理。
-同一问题只写一次并保留两处真实定位。每项 message 最多 800 字，按编号逐条写问题或待核实事项，补填、改选或改写建议另起一行。
+逐一核对适用子项，区分已核对、未覆盖、缺失、不可读和不适用。每项 message 最多 800 字，按编号逐条写问题或待核实事项，补填、改选或改写建议另起一行。同一问题保留一次及全部关键位置。
 证据优先引用支持结论的最短可核对原文，每项最多 8 条。无法证实哪个值正确时，请核实真实值后同步修改，用占位符表达未知内容。`
 
 // MaterialReview 保存一份原件的处理状态和需要处理的规则项数量。
@@ -144,7 +149,7 @@ func (d *DeepSeek) AssessWithCheckpoints(ctx context.Context, docs []Document, u
 ) (BatchResult, error) {
 	var batch BatchResult
 	docs = slices.DeleteFunc(slices.Clone(docs), func(doc Document) bool {
-		return doc.Kind != form && doc.Kind != report
+		return doc.Kind != form && doc.Kind != report && !IsSupplementalMaterial(doc.Kind)
 	})
 	if len(docs) == 0 {
 		return batch, ErrNoReviewMaterials
@@ -180,8 +185,11 @@ func (d *DeepSeek) AssessWithCheckpoints(ctx context.Context, docs []Document, u
 	if err := progress(SummarizingReview, batch.Materials, len(docs)); err != nil {
 		return batch, err
 	}
-	readable := slices.DeleteFunc(slices.Clone(reviewed), func(item reviewedDocument) bool { return len(item.checks) == 0 })
+	readable := slices.DeleteFunc(slices.Clone(reviewed), func(item reviewedDocument) bool {
+		return len(item.checks) == 0 && !IsSupplementalMaterial(item.doc.Kind)
+	})
 	batch.Checks, err = d.summarizeReviews(ctx, readable, unit, store)
+	preserveFilingFormFindings(batch.Checks, docs)
 	if err == nil && store != nil && reusableBatch(batch, reviewed) {
 		err = store.Save(ctx, batchKey, batch)
 	}
@@ -196,7 +204,7 @@ func reusableBatch(batch BatchResult, files []reviewedDocument) bool {
 		return false
 	}
 	for _, file := range files {
-		if !reusableChecks(file.checks) || hasPendingVisualEvidence(file) {
+		if !reusableRuleChecks(file.checks, documentRules(file.doc.Kind)) || hasPendingVisualEvidence(file) {
 			return false
 		}
 	}
@@ -250,7 +258,7 @@ func (d *DeepSeek) reviewDocuments(ctx context.Context, docs []Document, unit Un
 			if attempts[index] == 0 {
 				cache = store
 			}
-			cached, hit, err := loadDocumentReview(ctx, cache, keys, index)
+			cached, hit, err := loadDocumentReview(ctx, cache, keys, index, docs[index].Kind)
 			if err != nil {
 				return nil, err
 			}
@@ -319,7 +327,8 @@ func (d *DeepSeek) reviewDocuments(ctx context.Context, docs []Document, unit Un
 			if err := recordDocumentReview(ctx, result, docs, verified, states, batch, store, keys, progress); err != nil {
 				return nil, err
 			}
-			if result.err != nil && (reviewErr == nil || !errors.Is(result.err, ErrNoEvidence)) {
+			if result.err != nil && !IsSupplementalMaterial(docs[result.index].Kind) &&
+				(reviewErr == nil || !errors.Is(result.err, ErrNoEvidence)) {
 				reviewErr = result.err
 			}
 		}
@@ -357,14 +366,16 @@ func documentScope(keys []string, index int) string {
 }
 
 // loadDocumentReview 用途 读取已核验的单件检查点。
-// 参数 ctx、store、keys、index 为当前执行上下文、可选存储、指纹列表和原件位置。
+// 参数 ctx、store、keys、index、kind 为执行上下文、可选存储、指纹、原件位置和材料类别。
 // 返回值 已核验结论、是否命中及存储错误。
-func loadDocumentReview(ctx context.Context, store ReviewCheckpoints, keys []string, index int) ([]Result, bool, error) {
+func loadDocumentReview(ctx context.Context, store ReviewCheckpoints, keys []string,
+	index int, kind string,
+) ([]Result, bool, error) {
 	if store == nil {
 		return nil, false, ctx.Err()
 	}
 	cached, hit, err := store.Load(ctx, keys[index])
-	return cached.Checks, hit && reusableChecks(cached.Checks), err
+	return cached.Checks, hit && reusableRuleChecks(cached.Checks, documentRules(kind)), err
 }
 
 // recordDocumentReview 用途 保存成功单件并更新按原件顺序排列的逐件处理进度。
@@ -377,12 +388,14 @@ func recordDocumentReview(ctx context.Context, result documentReviewResult, docs
 ) error {
 	index, checks := result.index, result.checks
 	if result.err == nil {
-		if store != nil && reusableChecks(checks) {
+		if store != nil && reusableRuleChecks(checks, documentRules(docs[index].Kind)) {
 			if err := store.Save(ctx, keys[index], BatchResult{Checks: checks}); err != nil {
 				return err
 			}
 		}
 		verified[index] = reviewedDocument{docs[index], checks}
+	} else if IsSupplementalMaterial(docs[index].Kind) {
+		verified[index] = reviewedDocument{doc: docs[index]}
 	}
 	state := materialOutcome(docs[index], checks, result.err)
 	if states[index].TotalRules != 0 {
@@ -395,7 +408,7 @@ func recordDocumentReview(ctx context.Context, result documentReviewResult, docs
 
 // reviewDocument 用途 按原件类别使用一份原件的脱敏文字摘录审核。
 // 参数 ctx、doc、unit 为本轮上下文、单件原件和可信名录。
-// 返回值 该文档的 11 项核验结果或模型错误。
+// 返回值 该文档适用的核验结果或模型错误。
 func (d *DeepSeek) reviewDocument(ctx context.Context, doc Document, unit Unit, retry bool) ([]Result, error) {
 	sources, truncated := prepareAISources(doc)
 	if len(sources) == 0 {
@@ -408,7 +421,7 @@ func (d *DeepSeek) reviewDocument(ctx context.Context, doc Document, unit Unit, 
 	if err != nil {
 		return nil, err
 	}
-	return d.completeReview(ctx, ReviewingMaterials, input, sources)
+	return d.completeReview(ctx, ReviewingMaterials, input, sources, documentRules(doc.Kind))
 }
 
 // materialOutcome 记录单件处理状态，避免向列表接口输出原始模型响应。
@@ -455,6 +468,7 @@ func (d *DeepSeek) summarizeReviews(ctx context.Context, files []reviewedDocumen
 	}
 	preserveDocumentIssues(results, files)
 	preserveVerifiedComparisons(results, files)
+	preserveSupplementalIssues(results, files)
 	preserveReportGradeConflicts(results, files)
 	preserveFilingDateConflicts(results, files)
 	return results, err
@@ -553,15 +567,22 @@ func retainIncompleteSummary(results []Result, files []reviewedDocument) []Resul
 }
 
 // completeReview 用途 提交本轮审核并核验模型正文中的规则和引用。
-// 参数 ctx、stage、request、sources 为任务上下文、阶段、模型请求及本轮真实依据。
+// 参数 ctx、stage、request、sources、rules 为任务上下文、阶段、请求、真实依据和适用规则。
 // 返回值 已核验的规则结论或模型错误。
 func (d *DeepSeek) completeReview(ctx context.Context, stage string,
-	request []byte, sources []preparedSource,
+	request []byte, sources []preparedSource, rules []Rule,
 ) ([]Result, error) {
 	var results []Result
 	_, err := d.complete(withUsageStage(ctx, stage), request, func(raw []byte) (bool, error) {
 		var validationErr error
-		results, validationErr = validateAIItems(raw, sources)
+		if len(rules) == len(catalog) {
+			results, validationErr = validateAIItems(raw, sources)
+		} else {
+			results, validationErr = validateScopedItems(raw, sources, rules)
+			if validationErr == nil && len(results) != len(rules) {
+				validationErr = modelIncomplete
+			}
+		}
 		return slices.ContainsFunc(results, func(item Result) bool {
 			return item.Message == invalidEvidenceMessage
 		}), validationErr

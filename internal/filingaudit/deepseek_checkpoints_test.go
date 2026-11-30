@@ -198,7 +198,7 @@ func checkpointDocuments() []Document {
 	docs := []Document{
 		auditFixture("filing_form", "合成备案表.docx", "系统名称：合成系统甲"),
 		auditFixture("classification_report", "合成定级报告.docx", "系统名称：合成系统乙"),
-		auditFixture("expert_opinion", "合成专家意见.docx", "系统名称：合成系统甲"),
+		auditFixture("supporting", "合成其他附件.docx", "系统名称：合成系统甲"),
 	}
 	for index := range docs {
 		docs[index].AttachmentID = fmt.Sprintf("test-attachment-%d", index)

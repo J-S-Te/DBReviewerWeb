@@ -14,7 +14,7 @@ type ReviewCheckpoints interface {
 	BeforeRequest(context.Context) error
 }
 
-const checkpointProtocol = "filing-precheck-evidence-v5"
+const checkpointProtocol = "filing-precheck-evidence-v6"
 
 // checkpointKeys 用途 按完整输入生成独立的材料及整批指纹。
 // 参数 docs 为按原件位置解析的本批材料，unit 为同次读取的名录信息。
@@ -55,11 +55,18 @@ func fingerprint(values ...any) (string, error) {
 // 参数 checks 为原有证据检查完成后的逐项结论。
 // 返回值 允许持久复用时返回真。
 func reusableChecks(checks []Result) bool {
-	if len(checks) != len(catalog) {
+	return reusableRuleChecks(checks, catalog)
+}
+
+// reusableRuleChecks 核对检查点结果覆盖当前材料的全部适用规则。
+// 参数 checks、rules 为已核验结果和当前适用范围。
+// 返回值 规则完整、排序正确且证据未被判无效时为真。
+func reusableRuleChecks(checks []Result, rules []Rule) bool {
+	if len(checks) != len(rules) {
 		return false
 	}
 	for index, check := range checks {
-		if check.RuleID != catalog[index].ID || check.Message == invalidEvidenceMessage {
+		if check.RuleID != rules[index].ID || check.Message == invalidEvidenceMessage {
 			return false
 		}
 	}

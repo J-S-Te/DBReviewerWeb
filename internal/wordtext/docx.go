@@ -119,6 +119,9 @@ func readParagraphs(source []byte, tables *tableReader) ([]string, error) {
 			if !state.start(node.Name) {
 				return nil, ErrInvalid
 			}
+			if state.paragraph > 0 && isWordName(node.Name) && node.Name.Local == "sym" {
+				state.buffer.WriteString(wordCheckboxSymbol(node.Attr))
+			}
 			if tables != nil {
 				tables.start(node, &state)
 			}
@@ -137,6 +140,31 @@ func readParagraphs(source []byte, tables *tableReader) ([]string, error) {
 			return nil, ErrInvalid
 		}
 	}
+}
+
+// wordCheckboxSymbol 将明确的 Wingdings 2 勾选框按原件状态转为 Unicode。
+// 参数 attrs 为 Word 字形的字体与字符编码。
+// 返回值 已知的空框或勾选框，其他字形返回空。
+func wordCheckboxSymbol(attrs []xml.Attr) string {
+	var font, code string
+	for _, attr := range attrs {
+		switch attr.Name.Local {
+		case "font":
+			font = attr.Value
+		case "char":
+			code = strings.ToUpper(attr.Value)
+		}
+	}
+	if !strings.EqualFold(font, "Wingdings 2") {
+		return ""
+	}
+	switch code {
+	case "0052", "F052":
+		return "☑"
+	case "0030", "F030", "00A3", "F0A3":
+		return "□"
+	}
+	return ""
 }
 
 // start 跟踪正文内的段落与文本元素并限制 XML 嵌套。

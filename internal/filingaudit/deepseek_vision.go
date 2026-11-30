@@ -34,7 +34,8 @@ type visualContent struct {
 func pendingVisualImages(file reviewedDocument) []Image {
 	pending := make(map[string]bool)
 	for _, check := range file.checks {
-		pending[check.RuleID] = check.Status == "manual"
+		pending[check.RuleID] = check.Status == "manual" ||
+			(file.doc.Kind == report && check.RuleID == "assets" && check.Status == "fail")
 	}
 	var images []Image
 	for _, image := range file.doc.Images {
@@ -158,8 +159,9 @@ func imageObservationSource(doc Document, image Image, ordinal int, value string
 func unreadableTextChecks(doc Document) ([]Result, error) {
 	for _, image := range doc.Images {
 		if image.Approved {
-			checks := make([]Result, 0, len(catalog))
-			for _, rule := range catalog {
+			rules := documentRules(doc.Kind)
+			checks := make([]Result, 0, len(rules))
+			for _, rule := range rules {
 				checks = append(checks, Result{RuleID: rule.ID, Status: "manual", Message: "缺少可读文字，需核对批准的图像区域或人工复核。"})
 			}
 			return checks, nil
