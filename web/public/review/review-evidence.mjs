@@ -15,16 +15,16 @@ const demoPages = {
 }
 const demoItems = [
   {
-    id: 'score', category: 'finding', primary: 88, pages: [88, 12], label: 'P0',
+    id: 'score', category: 'finding', primary: 88, pages: [88, 12],
     rule: 'LP-SCORE-003', title: '综合得分与扣分项复算不一致',
     description: '第 88 页的综合得分与第 12 页的扣分汇总相差 2.3 分。',
   },
   {
-    id: 'section', category: 'finding', primary: null, pages: [], label: 'P1',
+    id: 'section', category: 'finding', primary: null, pages: [],
     title: '缺少整改建议汇总章节', description: '请核对目录与正文，确认整改建议是否单独成章。',
   },
   {
-    id: 'signature', category: 'gap', primary: 3, pages: [3], label: '待核验',
+    id: 'signature', category: 'gap', primary: 3, pages: [3],
     rule: 'LP-SIGN-001', title: '签署日期笔迹模糊',
     description: '请对照第 3 页签署栏，确认签署日期是否填写。',
   },
@@ -40,9 +40,6 @@ const escapeHTML = value => String(value ?? '').replace(/[&<>"']/g, ch => (
 ))
 
 /* ---------- 审核结果解析：与 report_ai_review_web_server_plan.md §4.2 契约一致 ---------- */
-export const priorityLabels = Object.freeze({
-  P0: 'P0 严重', P1: 'P1 较高', P2: 'P2 一般', GAP: '解析缺口',
-})
 export const decisionLabels = Object.freeze({
   CONFIRMED: '已确认', DISMISSED: '已驳回', NEEDS_CHECK: '待核实',
 })
@@ -85,7 +82,9 @@ export function readPageIssueCounts(value) {
  */
 function readPages(value) {
   const raw = Array.isArray(value.pages) ? value.pages : []
-  const pages = [...new Set(raw.filter(page => Number.isInteger(page) && page >= 1))]
+  const primary = Number.isSafeInteger(value.primary_page) && value.primary_page >= 1
+    ? value.primary_page : null
+  const pages = [...new Set([...raw, primary].filter(page => Number.isSafeInteger(page) && page >= 1))]
   pages.sort((left, right) => left - right)
   const quotes = []
   if (Array.isArray(value.page_quotes)) {
@@ -100,9 +99,35 @@ function readPages(value) {
         quote: text(entry.quote).slice(0, 200), bbox })
     }
   }
-  const primary = Number.isInteger(value.primary_page) && value.primary_page >= 1
-    ? value.primary_page : null
   return { primaryPage: primary, pages, quotes }
+}
+
+/**
+ * 用途 从审核结果或 PDF 元数据读取物理页对应的逻辑页标签。
+ * 参数 value 为物理页到标签的映射，或从物理第 1 页起的标签数组。
+ * 返回值 以物理页号为键的标签表；无法识别的页号和标签被忽略。
+ */
+function readPageLabels(value) {
+  if (!isRecord(value) && !Array.isArray(value)) return new Map()
+  const entries = Array.isArray(value) ? value.map((label, i) => [i + 1, label]) : Object.entries(value)
+  const labels = new Map()
+  for (const [key, value] of entries) {
+    const page = Number(key)
+    const label = typeof value === 'number' && Number.isFinite(value) ? String(value) : text(value).trim()
+    if (Number.isSafeInteger(page) && page > 0 && label) labels.set(page, label.slice(0, 48))
+  }
+  return labels
+}
+
+/**
+ * 用途 生成同时标明 PDF 物理页和逻辑页的定位说明。
+ * 参数 page 为物理页号，labels 为逻辑页标签，total 为工具栏可选的物理页总数。
+ * 返回值 可直接展示的页码文字。
+ */
+function reviewPageLabel(page, labels, total = 0) {
+  const logical = labels?.get(page)
+  const physical = total ? `${page} / ${total}` : page
+  return `PDF 第 ${physical} 页 · ${logical ? `逻辑第 ${logical} 页` : '逻辑页未标注'}`
 }
 
 /**
@@ -153,15 +178,13 @@ export function readItem(value) {
 }
 
 /**
- * 用途 按严重度、主跳页和标题稳定排序，保证不同批次刷新后顺序一致。
+ * 用途 按 PDF 主跳页和标题稳定排序，便于逐页复核。
  * 参数 items 为任意顺序的问题列表。
- * 返回值 新数组，P0 在前，整报级条目排在同类末尾。
+ * 返回值 新数组，整报级条目排在末尾。
  */
 export function sortItems(items) {
-  const rank = { P0: 0, P1: 1, P2: 2, GAP: 3 }
-  const pageRank = item => item.primaryPage ?? Number.MAX_SAFE_INTEGER
+  const pageRank = item => item.primaryPage ?? item.pages[0] ?? Number.MAX_SAFE_INTEGER
   return [...items].sort((left, right) =>
-    rank[left.priority] - rank[right.priority] ||
     pageRank(left) - pageRank(right) ||
     left.title.localeCompare(right.title, 'zh-Hans-CN'))
 }
@@ -197,26 +220,37 @@ export function readRun(value) {
       gapTotal: count(summary.gap_total),
     },
     pageIssueCounts: readPageIssueCounts(value.page_issue_counts),
+    pageLabels: readPageLabels(value.page_labels),
     limitations: Array.isArray(value.limitations) ? value.limitations.map(text).filter(Boolean) : [],
     items: sortItems(items),
   }
 }
 
 /**
- * 用途 按页签、级别、处置状态和当前页联动筛选问题。
+ * 用途 按页签、处置状态和当前页联动筛选问题。
  * 参数 items 为全量问题，filters 为面板上的筛选条件。
  * 返回值 过滤后的问题列表，保持原有排序。
  */
 export function filterItems(items, filters) {
   return items.filter(item => {
     if ((item.itemType === 'GAP' ? 'gap' : 'finding') !== filters.tab) return false
-    if (filters.priority !== 'ALL' && item.priority !== filters.priority) return false
     if (filters.decision === 'PENDING') {
       if (item.decision) return false
     } else if (filters.decision !== 'ALL' && item.decision?.decision !== filters.decision) return false
     if (filters.currentPageOnly && !item.pages.includes(filters.page)) return false
     return true
   })
+}
+
+/**
+ * 用途 在目标页选择应同步打开的审核记录。
+ * 参数 items 为当前筛选范围内的记录，page 为目标物理页，selectedID 为原选中记录标识。
+ * 返回值 与该页关联的记录，优先保留现有选择，再选择主证据页匹配的记录。
+ */
+export function reviewIssueOnPage(items, page, selectedID) {
+  const matches = items.filter(item => item.pages.includes(page))
+  return matches.find(item => item.itemId === selectedID) ??
+    matches.find(item => item.primaryPage === page) ?? matches[0]
 }
 
 /**
@@ -268,37 +302,22 @@ export function neighborPage(pages, current, direction) {
 }
 
 /**
- * 用途 汇总某一页的问题严重度，用于页地图的颜色标记。
- * 参数 counts 为该页的分级计数。
- * 返回值 最高严重度，无问题时为空。
- */
-export function pageSeverity(counts) {
-  if (!counts) return null
-  if (counts.p0 > 0) return 'P0'
-  if (counts.p1 > 0) return 'P1'
-  if (counts.p2 > 0) return 'P2'
-  if (counts.gap > 0) return 'GAP'
-  return null
-}
-
-/**
  * 用途 生成页地图上每个问题页的标记数据。
  * 参数 pages 为升序问题页，counts 为页级计数，total 为原件总页数，related 为当前选中问题的关联页。
- * 返回值 含百分比位置、严重度和提示文字的标记数组；总页数不足两页时为空。
+ * 返回值 含百分比位置和分类计数提示的标记数组；总页数不足两页时为空。
  */
 export function pageMapMarkers(pages, counts, total, related = []) {
   if (!Number.isInteger(total) || total < 2) return []
   return pages.map(page => {
     const entry = counts.get(page)
-    const level = (pageSeverity(entry) ?? 'P2').toLowerCase()
+    const findings = (entry?.p0 ?? 0) + (entry?.p1 ?? 0) + (entry?.p2 ?? 0)
     const parts = [
-      entry?.p0 ? 'P0 ' + entry.p0 : '', entry?.p1 ? 'P1 ' + entry.p1 : '',
-      entry?.p2 ? 'P2 ' + entry.p2 : '', entry?.gap ? '缺口 ' + entry.gap : '',
+      findings ? '审核发现 ' + findings : '', entry?.gap ? '解析缺口 ' + entry.gap : '',
     ].filter(Boolean)
     return {
-      page, level, related: related.includes(page),
+      page, related: related.includes(page),
       left: ((page - 1) / (total - 1)) * 100,
-      title: '第 ' + page + ' 页 · ' + parts.join(' / '),
+      title: '第 ' + page + ' 页' + (parts.length ? ' · ' + parts.join(' / ') : ''),
     }
   })
 }
@@ -313,7 +332,7 @@ export function isInconsistent(item) {
 }
 
 /**
- * 用途 给问题摘录编号并排序：当前页优先、主证据优先，编号与原件上的高亮标记一致。
+ * 用途 给批注中提供的摘录编号，按当前页与主证据页优先排列。
  * 参数 item 为问题项，page 为当前左栏页号。
  * 返回值 带 index 的摘录列表（最多 3 条），空摘录与无关页不参与。
  */
@@ -327,74 +346,32 @@ export function orderedQuotes(item, page) {
     .map((quote, index) => ({ ...quote, index: index + 1 }))
 }
 
-// 检索原文时忽略空白：PDF 文本层常把一句话拆成多个无空格条目。
-const normalizeText = value => String(value ?? '').replace(/\s+/g, '')
-
 /**
- * 用途 把 PDF 文本层条目拼成连续文本并记录各条目的偏移，供摘录定位。
- * 参数 items 为 page.getTextContent().items。
- * 返回值 规范化全文与逐条目的起止偏移。
+ * 用途 为批注选择当前 PDF 物理页和并排对照页。
+ * 参数 item 为批注，requested 为显式点击的页码，current 为当前阅读页，total 为物理页总数。
+ * 返回值 主视图和对照视图页码，批注无页码时保留当前位置。
  */
-function textIndex(items) {
-  const entries = []
-  let full = ''
-  for (const item of Array.isArray(items) ? items : []) {
-    const str = normalizeText(item?.str)
-    if (!str) continue
-    entries.push({ item, start: full.length, end: full.length + str.length })
-    full += str
-  }
-  return { full, entries }
+export function reviewPagePair(item, requested, current, total = Number.MAX_SAFE_INTEGER) {
+  const pages = item.pages.filter(number => number <= total)
+  const primary = pages.includes(item.primaryPage) ? item.primaryPage : pages[0]
+  const page = pages.includes(requested) ? requested : (primary ?? current)
+  const comparePage = primary && primary !== page ? primary : pages.find(number => number !== page)
+  return { page, comparePage: comparePage ?? null }
 }
 
 /**
- * 用途 根据文本条目的变换矩阵计算单条目中 [from, to) 字符区间的包围盒（PDF 用户坐标）。
- * 参数 item 为文本条目，from、to 为 0 到 1 的字符占比。
- * 返回值 [x1, y1, x2, y2]，左下与右上角坐标。
+ * 用途 检查审核批次能否与当前 PDF 建立可信的页码关联。
+ * 参数 run 为审核批次，fileID 为当前附件标识，total 为实际物理页数，fileCount 为正文候选数。
+ * 返回值 禁用问题定位时的原因，可用时为空。
  */
-function textBox(item, from, to) {
-  const transform = Array.isArray(item.transform) && item.transform.length === 6
-    ? item.transform : [1, 0, 0, 1, 0, 0]
-  const [, b, , d, e, f] = transform
-  const width = Number(item.width) || 0
-  const size = Math.abs(Number(d)) || Math.abs(Number(b)) || Number(item.height) || 10
-  const x1 = e + width * from, x2 = e + width * to
-  // 文本条目的 f 是基线，字形框按基线下方 0.2 倍、上方 0.9 倍字高估算。
-  const y1 = f - size * 0.2, y2 = f + size * 0.9
-  return [Math.min(x1, x2), Math.min(y1, y2), Math.max(x1, x2), Math.max(y1, y2)]
-}
-
-/**
- * 用途 在一页文本层中定位摘录原文，返回需要高亮的包围盒（PDF 用户坐标）。
- * 参数 items 为该页文本条目，quote 为摘录文字。
- * 返回值 包围盒数组；整句找不到时放宽为前 12 字或后 12 字，仍找不到则为空。
- */
-export function quoteBoxes(items, quote) {
-  const needle = normalizeText(quote)
-  if (needle.length < 2) return []
-  const { full, entries } = textIndex(items)
-  if (!entries.length) return []
-  // 整句优先；放宽候选只在前 12 字或后 12 字足够长（≥4 字）时才尝试，短摘录本身不受长度限制。
-  const candidates = [...new Set([needle, needle.slice(0, 12), needle.slice(-12)])]
-    .filter((str, index) => index === 0 || str.length >= 4)
-  let hit = null
-  for (const candidate of candidates) {
-    const index = full.indexOf(candidate)
-    if (index >= 0) { hit = { start: index, end: index + candidate.length - 1 }; break }
+export function reviewPDFBinding(run, fileID, total, fileCount) {
+  if (!fileID) return '当前报告没有可预览的 PDF，暂时无法定位批注。'
+  if (run.attachmentId && run.attachmentId !== fileID) return '此批次对应另一份 PDF，已暂停批注定位。'
+  if (!run.attachmentId && fileCount > 1) return '审核结果未指定对应附件，已暂停批注定位。'
+  if (total && run.summary.sourcePageCount && total !== run.summary.sourcePageCount) {
+    return '审核结果与当前 PDF 的页数不一致，已暂停批注定位。'
   }
-  if (!hit) return []
-  const first = entries.findIndex(entry => entry.start <= hit.start && hit.start < entry.end)
-  const last = entries.findIndex(entry => entry.start <= hit.end && hit.end < entry.end)
-  if (first < 0 || last < 0) return []
-  const boxes = []
-  for (let index = first; index <= last; index++) {
-    const entry = entries[index]
-    const length = entry.end - entry.start
-    const from = index === first ? (hit.start - entry.start) / length : 0
-    const to = index === last ? (hit.end - entry.start + 1) / length : 1
-    if (to > from) boxes.push(textBox(entry.item, from, to))
-  }
-  return boxes
+  return ''
 }
 
 /**
@@ -487,7 +464,7 @@ function exampleComment(item, page, decision) {
         ${item.rule ? `<small>${item.rule}</small>` : ''}</div>
       <span class="badge">${exampleDecisionLabels[decision] || '待复核'}</span>
     </header>
-    <h3><span class="badge ${item.label === 'P0' ? 'red' : 'orange'}">${item.label}</span> ${item.title}</h3>
+    <h3>${item.title}</h3>
     <p>${item.description}</p>
     ${item.pages.length ? `<div class="button-row">${item.pages.map((number) => `<button type="button" class="button"
       data-evidence-page="${number}" aria-pressed="${number === page}">第 ${number} 页 · ${number === item.primary ? '主证据' : '关联'}</button>`).join('')}</div>` : ''}
@@ -510,6 +487,26 @@ export function fitPageSize({ box, page, zoom = 1, fitWidth = false }) {
   const fit = fitWidth ? widthRatio : Math.min(widthRatio, box.height / page.height)
   const scale = Math.min(2.5, Math.max(0.3, fit * (Number.isFinite(zoom) ? zoom : 1)))
   return { width: page.width * scale, height: page.height * scale, scale }
+}
+
+/**
+ * 用途 按屏幕像素密度绘制清晰的 PDF，保持页面显示宽度并限制大画布内存。
+ * 参数 page 为 PDF.js 页面，canvas 为预览画布，viewport 为 CSS 尺寸下的页面视口。
+ * 返回值 PDF.js 绘制任务，调用方负责等待完成和取消过期任务。
+ */
+export function renderPDFCanvas(page, canvas, viewport) {
+  const { width, height } = viewport
+  const ratio = canvas.ownerDocument.defaultView?.devicePixelRatio || 1
+  const scale = Math.min(
+    Math.max(1, ratio),
+    4096 / Math.max(width, height),
+    Math.sqrt((8 * 1024 * 1024) / (width * height)),
+  )
+  canvas.style.width = Math.ceil(width) + 'px'
+  canvas.width = Math.max(1, Math.floor(width * scale))
+  canvas.height = Math.max(1, Math.floor(height * scale))
+  const transform = [canvas.width / width, 0, 0, canvas.height / height, 0, 0]
+  return page.render({ canvas, viewport, transform })
 }
 
 /**
@@ -747,19 +744,8 @@ function showDraft(root, state, focusField = false) {
 const verdictButtons = [
   ['CONFIRMED', '确认采纳', 'accept'], ['DISMISSED', '误报驳回', 'dismiss'], ['NEEDS_CHECK', '待核实', 'check'],
 ]
-const priorityFilters = ['ALL', 'P0', 'P1', 'P2']
 const decisionFilters = ['ALL', 'PENDING', 'CONFIRMED', 'DISMISSED']
 const zoomSteps = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3]
-
-/**
- * 用途 统计各严重度条目数，供筛选标签展示。
- * 参数 items 为全量问题。
- * 返回值 P0、P1、P2 与解析缺口的数量。
- */
-export function priorityCounts(items) {
-  const countOf = level => items.filter(item => item.priority === level).length
-  return { P0: countOf('P0'), P1: countOf('P1'), P2: countOf('P2'), GAP: countOf('GAP') }
-}
 
 /**
  * 用途 创建带审核结果的双栏工作台静态骨架：左侧原件与页地图，右侧问题流与判定。
@@ -768,7 +754,7 @@ export function priorityCounts(items) {
  */
 export function runMarkup(run, hasPDF) {
   const status = runStatusLabels[run.status]
-  return `<div class="m8-evidence-workbench m8-run-workbench">
+  return `<div class="m8-evidence-workbench m8-run-workbench" data-run-workbench>
     <div class="m8-run-context" data-run-context aria-live="polite"></div>
     ${run.limitations.length ? `<p class="m8-run-limitations">审核限制：${run.limitations.map(escapeHTML).join('；')}</p>` : ''}
     ${status && !['COMPLETED', 'COMPLETED_WITH_GAPS'].includes(run.status) ? `<p class="m8-run-limitations is-danger" role="status">本批次状态：${escapeHTML(status)}，以下为当前已返回的条目。</p>` : ''}
@@ -776,6 +762,7 @@ export function runMarkup(run, hasPDF) {
       <section class="panel m8-evidence-document" aria-label="报告原件">
         <div class="panel-heading m8-run-head">
           <h2>报告原件</h2>
+          <span class="m8-run-focus-title" data-run-focus-title hidden></span>
           <span class="m8-run-indicator" data-run-indicator>第 <b>1</b> / — 页</span>
           ${hasPDF ? `<label data-evidence-files hidden>报告附件<select aria-label="报告附件"></select></label>` : ''}
           <div class="m8-run-tools">
@@ -788,8 +775,10 @@ export function runMarkup(run, hasPDF) {
             <button type="button" class="button" data-run-jump="-1">‹ 上一问题页</button>
             <button type="button" class="button" data-run-jump="1">下一问题页 ›</button>
             <button type="button" class="button" data-run-compare aria-pressed="false" disabled>并排对照</button>
+            <button type="button" class="button primary" data-run-focus aria-pressed="false">全屏复核</button>
           </div>
         </div>
+        <p class="m8-run-index-notice" data-run-index-notice role="status" hidden></p>
         <div class="m8-run-pagemap" data-run-pagemap hidden></div>
         <div class="m8-evidence-stage" data-evidence-stage>
           <div class="m8-run-status"><span class="muted" data-evidence-load role="status"></span>
@@ -804,7 +793,7 @@ export function runMarkup(run, hasPDF) {
               <div data-evidence-canvas></div></div>
           </div>
         </div>
-        <footer class="m8-run-foot"><span>← → 翻页 · J / K 切换问题页 · Esc 退出对照</span>
+        <footer class="m8-run-foot"><span>← → 翻页 · J / K 切换问题页 · <span data-run-escape>Esc 退出对照</span></span>
           <span class="is-danger" data-run-notice aria-live="polite"></span></footer>
       </section>
       <div class="m8-run-split" data-run-split role="separator" tabindex="0"
@@ -817,9 +806,13 @@ export function runMarkup(run, hasPDF) {
             <button type="button" role="tab" class="m8-run-tab" data-run-tab="gap" aria-selected="false" tabindex="-1">解析缺口 <b></b></button>
           </div>
         </div>
-        <div class="m8-run-filter" data-run-filter="priority"></div>
-        <div class="m8-run-filter secondary" data-run-filter="decision"></div>
+        <div class="m8-run-filter" data-run-filter="decision"></div>
         <div class="m8-run-feedback" data-run-feedback role="status"></div>
+        <div class="m8-run-pinned" data-run-pinned hidden>
+          <button type="button" class="text-button" data-run-return-to-item></button>
+          <span class="m8-run-pinned-reason" data-run-pinned-reason></span>
+          <small data-run-pinned-page></small>
+        </div>
         <div class="m8-run-list" data-run-list></div>
         <div class="m8-run-review-bar" data-run-review-bar hidden>
           <p class="m8-run-decision-error" data-run-decision-error role="alert"></p>
@@ -854,17 +847,22 @@ export function runCard(item, view) {
   const done = decision === 'CONFIRMED' || decision === 'DISMISSED'
   const page = view.filters.page
   const quotes = orderedQuotes(item, page)
-  // 跨页问题即"前后不一致"，选中后自动双列对照并在原件上标出摘录。
   const pair = item.pages.length > 1
   const kind = kindLabels[item.kind] || item.kind
-  const classes = ['m8-run-card', open && 'is-open', done && 'is-done', decision === 'DISMISSED' && 'is-dismissed',
-    item.priority === 'P0' && 'is-p0']
+  const jumpAvailable = !view.indexNotice && view.total > 0
+  const pageButtons = item.pages.map(number => {
+    const outside = view.total > 0 && number > view.total
+    const active = open && jumpAvailable && !outside && number === page
+    const label = outside ? `PDF 第 ${number} 页 · 超出原件页数` : reviewPageLabel(number, view.logicalLabels)
+    return `<button type="button" class="m8-run-pill${active ? ' on' : ''}"
+      data-run-page="${number}" aria-pressed="${active}" ${jumpAvailable && !outside ? '' : 'disabled'}>${escapeHTML(label)}${item.primaryPage === number ? ' · 主证据' : ''}</button>`
+  }).join('')
+  const classes = ['m8-run-card', open && 'is-open', done && 'is-done', decision === 'DISMISSED' && 'is-dismissed']
     .filter(Boolean).join(' ')
   return `<li><article class="${classes}" tabindex="0" data-run-item="${escapeHTML(item.itemId)}"
       aria-current="${open}">
       <header class="m8-run-meta">
-        <span class="m8-run-tag tag-${item.priority.toLowerCase()}">${priorityLabels[item.priority]}</span>
-        ${pair ? '<span class="m8-run-kind is-cross">前后不一致</span>' : ''}
+        ${pair ? '<span class="m8-run-kind is-cross">跨页对照</span>' : ''}
         ${kind && item.kind !== 'CROSS_PAGE' ? `<span class="m8-run-kind">${escapeHTML(kind)}</span>` : ''}
         ${item.ruleId ? `<span class="m8-run-rule">${escapeHTML(item.ruleId)}</span>` : ''}
         <span class="m8-run-state${done ? ' done' : ''}">${decision ? decisionLabels[decision] : '待复核'}</span>
@@ -875,10 +873,11 @@ export function runCard(item, view) {
         <div><dt>机器复算值</dt><dd>${escapeHTML(item.numbers.computed)}</dd></div>
         <div class="is-diff"><dt>差值</dt><dd>${escapeHTML(item.numbers.difference)}</dd></div></dl>` : ''}
       ${item.reason ? `<p class="m8-run-reason">${escapeHTML(item.reason)}</p>` : ''}
-      ${item.pages.length ? `<div class="m8-run-pages">${item.pages.map((number) => `<button type="button"
-        class="m8-run-pill${number === page ? ' on' : ''}" data-run-page="${number}" aria-pressed="${number === page}">第 ${number} 页${item.primaryPage === number ? ' · 主证据' : ''}</button>`).join('')}
-        ${open ? '<button type="button" class="text-button m8-run-locate" data-run-locate>跳到原文</button>' : ''}</div>` : ''}
-      ${open && pair ? '<p class="m8-run-hint">前后不一致：已自动切换双列对照，原件中能定位到的原文已高亮标出；未定位到的请按摘录人工核对。</p>' : ''}
+      ${pageButtons ? `<div class="m8-run-pages">${pageButtons}
+        ${open && jumpAvailable && item.pages.some(number => number <= view.total)
+          ? '<button type="button" class="text-button m8-run-locate" data-run-locate>跳到原文</button>' : ''}</div>` : ''}
+      ${open && jumpAvailable && item.pages.filter(number => number <= view.total).length > 1
+        ? '<p class="m8-run-hint">自动并排打开标注的 PDF 页。可点击页码切换主视图。</p>' : ''}
       ${open ? quotes.map((quote) => `<blockquote class="m8-run-quote"><span class="m8-run-quote-page"><i
         class="m8-run-quote-no">${quote.index}</i>第 ${quote.pageNo} 页</span><p>${escapeHTML(quote.quote)}</p></blockquote>`).join('') : ''}
       ${open && item.suggestedAction ? `<p class="m8-run-action"><strong>建议处置</strong>${escapeHTML(item.suggestedAction)}</p>` : ''}
@@ -906,47 +905,6 @@ async function openDocument(id, urlFor) {
 }
 
 /**
- * 用途 把摘录在该页上的位置换算成覆盖在画布上的高亮层：有坐标用坐标，否则按摘录检索文本层。
- * 参数 content 为该页 getTextContent 结果（无文本层时为空），viewport 为本次绘制使用的视口，
- *        marks 为带编号的摘录，alive 判断绘制是否已过期。
- * 返回值 含高亮层节点与命中条数；绘制过期时为空，没有命中时节点为空。
- */
-async function markLayer(content, viewport, marks, alive) {
-  let located = 0
-  try {
-    if (!alive()) return null
-    const layer = document.createElement('div')
-    layer.className = 'm8-run-marks'
-    layer.setAttribute('aria-hidden', 'true')
-    for (const mark of marks) {
-      const boxes = mark.bbox ? [mark.bbox] : quoteBoxes(content.items, mark.quote)
-      if (!boxes.length) continue
-      located += 1
-      boxes.forEach((box, order) => {
-        // 本地 PDF.js 构建只提供点变换：两个角点分别变换后取最小外接矩形（视口 y 轴向下）。
-        const [ax, ay] = viewport.convertToViewportPoint(box[0], box[1])
-        const [bx, by] = viewport.convertToViewportPoint(box[2], box[3])
-        const left = Math.min(ax, bx), right = Math.max(ax, bx)
-        const top = Math.min(ay, by), bottom = Math.max(ay, by)
-        const span = document.createElement('span')
-        span.className = 'm8-run-mark' + (order ? '' : ' is-first')
-        span.dataset.runMark = mark.index
-        // 位置按画布百分比写入，画布即使被样式缩放也能对准原文。
-        span.style.left = left / viewport.width * 100 + '%'
-        span.style.top = top / viewport.height * 100 + '%'
-        span.style.width = (right - left) / viewport.width * 100 + '%'
-        span.style.height = (bottom - top) / viewport.height * 100 + '%'
-        layer.append(span)
-      })
-    }
-    return { layer: layer.childElementCount ? layer : null, located }
-  } catch (error) {
-    console.warn('原文定位失败', error)
-    return { layer: null, located }
-  }
-}
-
-/**
  * 用途 创建单栏画布渲染器：按预览区尺寸整页适应绘制指定物理页，并防止旧页面回填。
  * 参数 session 为 PDF 会话，host 为画布挂载节点，onStatus 为状态文字回调，fail 为失败回调。
  * 返回值 支持绘制与取消的渲染器。
@@ -954,12 +912,11 @@ async function markLayer(content, viewport, marks, alive) {
 function paneRenderer(session, host, onStatus, fail) {
   let frame = 0, painting
   /**
-   * 用途 绘制指定物理页，并按摘录在文本层中的位置叠加高亮。
-   * 参数 page 为页号；选项提供可用宽高、缩放倍率、是否适应宽度和旋转角度，
-   *        marks 为该页要标出的摘录，onMarks 在绘制结束后回报命中条数与应标条数。
-   * 返回值 绘制任务；文档缺失、页码非法或被更新的绘制取代时不落画布。
+   * 用途 绘制指定物理页，并在画布就绪后通知页码索引。
+   * 参数 page 为页号，选项提供阅读区尺寸、缩放、旋转和完成回调。
+   * 返回值 绘制任务，已被替换的任务不更新画布。
    */
-  async function draw(page, { box, zoom = 1, fitWidth = false, rotation = 0, marks = [], onMarks }) {
+  async function draw(page, { box, zoom = 1, fitWidth = false, rotation = 0, onDraw }) {
     const pdfDocument = session.document
     if (!pdfDocument || !host.isConnected || !Number.isInteger(page) || page < 1 || page > pdfDocument.numPages) return
     const own = ++frame
@@ -972,21 +929,14 @@ function paneRenderer(session, host, onStatus, fail) {
       const { scale } = fitPageSize({ box, page: base, zoom, fitWidth })
       const viewport = source.getViewport({ scale, rotation })
       const canvas = host.ownerDocument.createElement('canvas')
-      canvas.width = Math.ceil(viewport.width)
-      canvas.height = Math.ceil(viewport.height)
       canvas.setAttribute('role', 'img')
       canvas.setAttribute('aria-label', '报告 PDF 第 ' + page + ' 页')
-      // 文本层与页面并行读取，高亮只在本次绘制仍为最新时落到画布上。
-      const text = marks.length && marks.some(mark => !mark.bbox) ? source.getTextContent() : null
-      painting = source.render({ canvas, viewport })
+      canvas.dataset.pdfPage = String(page)
+      painting = renderPDFCanvas(source, canvas, viewport)
       await painting.promise
       if (own !== frame) return
-      const overlay = marks.length
-        ? await markLayer(text ? await text : { items: [] }, viewport, marks, () => own === frame)
-        : { layer: null, located: 0 }
-      if (own !== frame) return
-      host.replaceChildren(...(overlay?.layer ? [canvas, overlay.layer] : [canvas]))
-      onMarks?.(overlay?.located ?? 0, marks.length)
+      host.replaceChildren(canvas)
+      onDraw()
       onStatus('')
     } catch (error) {
       if (own === frame && error?.name !== 'RenderingCancelledException') fail(error)
@@ -1035,23 +985,27 @@ export function mountRunWorkspace(root, { run, reportTitle, files, urlFor, onAut
   const view = {
     pageA: 1, pageB: 1, total: 0, zoom: 1, fitWidth: false, rotation: 0, comparing: false,
     selected: '', pending: '', notice: '', copied: '', decisionError: null,
-    readyMarks: { a: false, b: false }, unlocated: { a: false, b: false },
-    filters: { tab: 'finding', priority: 'ALL',
+    focused: false, indexNotice: '', logicalLabels: new Map(),
+    filters: { tab: 'finding',
       decision: run.items.some(item => item.itemType === 'FINDING' && !item.decision) ? 'PENDING' : 'ALL',
       currentPageOnly: false, page: 1 },
   }
   const events = new AbortController()
   let task, pdfDocument, revision = 0
-  let fileID = initialFileID, resizeFrame = 0, curveFrame = 0, drag = null, revealEvidence = false
+  let fileID = initialFileID, resizeFrame = 0, curveFrame = 0, drag = null
   const grid = root.querySelector('[data-evidence-grid]')
   const split = query('split')
+  const workbench = query('workbench')
   const stage = query('stage-inner')
   const list = query('list')
   const notes = root.querySelector('.m8-run-issues')
   const curve = query('curve')
   const panes = new Map()
   const selectedItem = () => run.items.find(item => item.itemId === view.selected)
-  const issuePageList = () => issuePages(run)
+  const reviewCandidates = () => filterItems(run.items, { ...view.filters, currentPageOnly: false })
+  const issuePageList = () => view.indexNotice || !view.total ? [] :
+    [...new Set(reviewCandidates().flatMap(item => item.pages).filter(page => page <= view.total))]
+      .sort((left, right) => left - right)
 
   function fail(error) {
     if (error?.status === 401 || error?.status === 403) { onAuthError(error.status); return }
@@ -1059,7 +1013,6 @@ export function mountRunWorkspace(root, { run, reportTitle, files, urlFor, onAut
     root.querySelector('[data-evidence-stage]').classList.add('is-failed')
     root.querySelector('[data-evidence-load]').textContent = pdfFailureText(error) + ' 可重试或从报告详情下载。'
     root.querySelector('[data-evidence-retry]').hidden = false
-    view.readyMarks = { a: false, b: false }
     curve.toggleAttribute('hidden', true)
   }
 
@@ -1074,9 +1027,8 @@ export function mountRunWorkspace(root, { run, reportTitle, files, urlFor, onAut
     void task?.destroy().catch(() => {})
     task = pdfDocument = null
     view.total = 0
-    revealEvidence = false
-    view.unlocated = { a: false, b: false }
-    view.readyMarks = { a: false, b: false }
+    view.logicalLabels = new Map()
+    stage.querySelectorAll('[data-evidence-canvas]').forEach(host => host.replaceChildren())
     curve.toggleAttribute('hidden', true)
   }
 
@@ -1098,45 +1050,67 @@ export function mountRunWorkspace(root, { run, reportTitle, files, urlFor, onAut
   }
 
   /**
-   * 用途 将正式 PDF 高亮连接到当前可见批注，并在任一端离开滚动区时隐藏。
-   * 参数 无，读取两栏的实际位置与已经完成的高亮。
-   * 返回值 无。
+   * 用途 将当前批注连到对应 PDF 页的可见页边。
+   * 参数 无，读取当前批注、已绘制页码和视口。
+   * 返回值 无；页面或批注不可见时隐藏曲线。
    */
   function paintRunCurve() {
     curve.toggleAttribute('hidden', true)
+    syncPinnedIssue()
+    if (!pdfDocument || view.indexNotice || !split.offsetWidth ||
+      !selectedItem()?.pages.includes(view.pageA)) return
     const title = list.querySelector('[aria-current="true"] [data-run-card-title]')
-    if (!split.offsetWidth || !title) return
+    const page = byValue('pane', 'a').querySelector(`canvas[data-pdf-page="${view.pageA}"]`)
+    if (!title || !page || root.querySelector('[data-evidence-stage]').classList.contains('is-failed')) return
     const bounds = grid.getBoundingClientRect()
     const clip = stage.getBoundingClientRect()
+    const rect = page.getBoundingClientRect()
     const card = title.closest('[data-run-item]').getBoundingClientRect()
     const head = title.getBoundingClientRect()
     const endY = (head.top + head.bottom) / 2
     if (!containsPoint(card.left, endY, list.getBoundingClientRect())) return
-    // 双页时优先连接靠近批注的高亮，减少线条横穿另一页。
-    for (const key of view.comparing ? ['b', 'a'] : ['a']) {
-      if (!view.readyMarks[key]) continue
-      const marks = byValue('pane', key).querySelectorAll('.m8-run-mark.is-first')
-      for (const mark of marks) {
-        const rect = mark.getBoundingClientRect()
-        const y = (rect.top + rect.bottom) / 2
-        if (!rect.width || !containsPoint(rect.right, y, clip)) continue
-        const startX = rect.right - bounds.left, startY = y - bounds.top
-        const endX = card.left - bounds.left, localEndY = endY - bounds.top
-        const path = evidenceCurve({
-          startX, startY, pageRight: clip.right - bounds.left, endX, endY: localEndY,
-        })
-        if (!path) return
-        curve.setAttribute('viewBox', `0 0 ${bounds.width} ${bounds.height}`)
-        curve.querySelector('path').setAttribute('d', path)
-        const [source, target] = curve.querySelectorAll('circle')
-        source.setAttribute('cx', startX)
-        source.setAttribute('cy', startY)
-        target.setAttribute('cx', endX)
-        target.setAttribute('cy', localEndY)
-        curve.toggleAttribute('hidden', false)
-        return
-      }
-    }
+    const edge = Math.min(rect.right, clip.right - 8)
+    const y = Math.max(rect.top, clip.top) + 16
+    if (edge <= Math.max(rect.left, clip.left) || y >= Math.min(rect.bottom, clip.bottom)) return
+    const startX = edge - bounds.left, startY = y - bounds.top
+    const endX = card.left - bounds.left, localEndY = endY - bounds.top
+    const path = evidenceCurve({
+      startX, startY, pageRight: clip.right - bounds.left, endX, endY: localEndY,
+    })
+    if (!path) return
+    curve.setAttribute('viewBox', `0 0 ${bounds.width} ${bounds.height}`)
+    curve.dataset.runCurvePage = String(view.pageA)
+    curve.querySelector('path').setAttribute('d', path)
+    const [source, target] = curve.querySelectorAll('circle')
+    source.setAttribute('cx', startX)
+    source.setAttribute('cy', startY)
+    target.setAttribute('cx', endX)
+    target.setAttribute('cy', localEndY)
+    curve.toggleAttribute('hidden', false)
+  }
+
+  /**
+   * 用途 在当前记录滚出列表时保留标题和页码，供复核时快速回到这条记录。
+   * 参数 无，读取当前选中记录和列表可见区域。
+   * 返回值 无；没有选中记录或选中标题已可见时隐藏固定摘要。
+   */
+  function syncPinnedIssue() {
+    const pinned = query('pinned')
+    const card = list.querySelector('[aria-current="true"]')
+    const head = card?.querySelector('[data-run-card-title]')
+    if (!head) { pinned.hidden = true; return }
+    const clip = list.getBoundingClientRect()
+    const { top, bottom } = head.getBoundingClientRect()
+    pinned.hidden = top >= clip.top && bottom <= clip.bottom
+    const button = query('return-to-item')
+    button.textContent = head.textContent
+    button.setAttribute('aria-label', '回到所选审核记录：' + head.textContent)
+    const item = selectedItem()
+    const reason = query('pinned-reason')
+    reason.textContent = item.reason
+    reason.hidden = !item.reason
+    const page = item.pages.includes(view.pageA) ? view.pageA : item.primaryPage ?? item.pages[0]
+    query('pinned-page').textContent = page ? reviewPageLabel(page, view.logicalLabels) : '整报级'
   }
 
   /**
@@ -1150,42 +1124,11 @@ export function mountRunWorkspace(root, { run, reportTitle, files, urlFor, onAut
   }
 
   /**
-   * 用途 列出某页需要高亮的摘录：只取当前选中问题在该页上的原文，编号与卡片一致。
-   * 参数 page 为分栏页号。
-   * 返回值 带 quote 与 index 的标记数组。
-   */
-  function marksFor(page) {
-    return orderedQuotes(selectedItem(), view.pageA)
-      .filter(quote => quote.pageNo === page)
-      .map(quote => ({ quote: quote.quote, index: quote.index, bbox: quote.bbox }))
-  }
-
-  /**
-   * 用途 记录某栏摘录是否在原件上定位成功，未命中时在分栏标签上提示按摘录人工核对。
-   * 参数 key 为分栏 a 或 b。
-   * 返回值 回报函数，参数为命中条数与应标条数。
-   */
-  function reportMarks(key) {
-    return (located, expected) => {
-      view.readyMarks[key] = located > 0
-      view.unlocated[key] = expected > located
-      if (key === 'a' && revealEvidence) {
-        revealEvidence = false
-        const mark = byValue('pane', 'a').querySelector('.m8-run-mark.is-first')
-        if (mark) revealIn(stage, mark)
-      }
-      scheduleCurve()
-      syncDocument()
-    }
-  }
-
-  /**
    * 用途 按当前页码、缩放与旋转重绘所有可见分栏，并同步工具栏状态。
    * 参数 无。
    * 返回值 无。
    */
   function drawPanes() {
-    view.readyMarks = { a: false, b: false }
     curve.toggleAttribute('hidden', true)
     if (!pdfDocument) { syncDocument(); return }
     root.querySelector('[data-evidence-stage]').classList.remove('is-failed')
@@ -1194,11 +1137,12 @@ export function mountRunWorkspace(root, { run, reportTitle, files, urlFor, onAut
     // 右栏先解除隐藏、先切换对照样式，再测量预览区：双列会收起页地图，可用高度随之变化。
     byValue('pane', 'b').hidden = !view.comparing
     root.querySelector('[data-evidence-grid]').classList.toggle('is-comparing', view.comparing)
-    const options = { zoom: view.zoom, fitWidth: view.fitWidth, rotation: view.rotation, box: paneBox() }
-    void panes.get('a').draw(view.pageA, { ...options, marks: marksFor(view.pageA), onMarks: reportMarks('a') })
-    if (view.comparing) {
-      void panes.get('b').draw(view.pageB, { ...options, marks: marksFor(view.pageB), onMarks: reportMarks('b') })
+    const options = {
+      zoom: view.zoom, fitWidth: view.fitWidth, rotation: view.rotation, box: paneBox(),
+      onDraw: scheduleCurve,
     }
+    void panes.get('a').draw(view.pageA, options)
+    if (view.comparing) void panes.get('b').draw(view.pageB, options)
     syncDocument()
   }
 
@@ -1208,10 +1152,13 @@ export function mountRunWorkspace(root, { run, reportTitle, files, urlFor, onAut
    * 返回值 无。
    */
   function syncDocument() {
-    const total = view.total || run.summary.sourcePageCount || 0
+    const total = view.total
+    view.indexNotice = reviewPDFBinding(run, fileID, total, files.length)
     const pages = issuePageList()
-    query('indicator').innerHTML = `第 <b>${view.pageA}</b> / ${total || '—'} 页` +
-      (view.comparing ? ` · 右 <b>${view.pageB}</b> / ${total || '—'} 页` : '')
+    const indexNotice = query('index-notice')
+    indexNotice.textContent = view.indexNotice
+    indexNotice.hidden = !view.indexNotice
+    query('indicator').textContent = total ? reviewPageLabel(view.pageA, view.logicalLabels, total) : ''
     const fit = query('fit')
     fit.setAttribute('aria-pressed', String(view.fitWidth))
     fit.textContent = view.zoom === 1 ? (view.fitWidth ? '适应宽度' : '适应页面') : Math.round(view.zoom * 100) + '%'
@@ -1224,12 +1171,13 @@ export function mountRunWorkspace(root, { run, reportTitle, files, urlFor, onAut
       jump.disabled = !pages.length || !pdfDocument ||
         (direction < 0 ? view.pageA <= pages[0] : view.pageA >= pages.at(-1))
     }
-    // 分栏标签带上该页在当前问题中的角色；摘录在原件上没定位到时提示按摘录人工核对。
     const item = selectedItem()
     for (const key of ['a', 'b']) {
       const number = key === 'a' ? view.pageA : view.pageB
-      const role = item?.pages.includes(number) ? (item.primaryPage === number ? ' · 主证据' : ' · 关联') : ''
-      byValue('tag', key).textContent = '第 ' + number + ' 页' + role + (view.unlocated[key] ? ' · 原文未定位' : '')
+      const role = !view.indexNotice && item?.pages.includes(number)
+        ? (item.primaryPage === number ? ' · 主证据' : ' · 关联') : ''
+      byValue('tag', key).textContent = reviewPageLabel(number, view.logicalLabels) + role
+      byValue('pane', key).classList.toggle('is-indexed', key === 'a' && Boolean(role))
     }
     byValue('pane', 'b').hidden = !view.comparing
     root.querySelector('[data-evidence-grid]').classList.toggle('is-comparing', view.comparing)
@@ -1254,7 +1202,7 @@ export function mountRunWorkspace(root, { run, reportTitle, files, urlFor, onAut
     const markers = pageMapMarkers(pages, run.pageIssueCounts, total, related)
     map.innerHTML = `<div class="m8-run-pagemap-track" role="list" aria-label="问题页分布">
         <span class="m8-run-pagemap-cursor" aria-hidden="true"></span>
-        ${markers.map((marker) => `<button type="button" role="listitem" class="m8-run-pagemap-dot is-${marker.level}${marker.related ? ' is-related' : ''}"
+        ${markers.map((marker) => `<button type="button" role="listitem" class="m8-run-pagemap-dot${marker.related ? ' is-related' : ''}"
           title="${escapeHTML(marker.title)}" aria-label="${escapeHTML(marker.title)}" data-run-dot="${marker.page}"></button>`).join('')}
       </div>
       <div class="m8-run-pagemap-scale" aria-hidden="true"><span>1</span><span>${Math.round(total / 4)}</span>
@@ -1264,19 +1212,17 @@ export function mountRunWorkspace(root, { run, reportTitle, files, urlFor, onAut
   }
 
   /**
-   * 用途 更新批次信息条：批次号、原件摘要、解析覆盖、复核进度与 P0 处置提醒。
+   * 用途 更新批次信息条的原件摘要、解析覆盖和复核进度。
    * 参数 无。
    * 返回值 无。
    */
   function syncContext() {
     const tally = decisionTally(run.items)
-    const p0Pending = run.items.filter(item => item.priority === 'P0' && !item.decision).length
     query('context').innerHTML = `
       <span>批次 <b>${escapeHTML(run.runId)}</b></span>
       <span>原件摘要 <b>${escapeHTML(run.reportSha256.slice(0, 8) || '未登记')}</b></span>
       <span>原件 <b>${run.summary.sourcePageCount}</b> 页 · 已解析 <b>${run.summary.processedPageCount}</b> 页</span>
-      <span>复核进度 <b>${tally.total - tally.pending} / ${tally.total}</b></span>
-      <span class="m8-run-context-note${p0Pending ? ' is-danger' : ''}">${p0Pending ? `仍有 ${p0Pending} 项 P0 未处置` : '全部 P0 已处置'}</span>`
+      <span>复核进度 <b>${tally.total - tally.pending} / ${tally.total}</b></span>`
   }
 
   /**
@@ -1286,21 +1232,18 @@ export function mountRunWorkspace(root, { run, reportTitle, files, urlFor, onAut
    */
   function renderIssues() {
     const scrollTop = list.scrollTop
-    const counts = priorityCounts(run.items)
     const finding = run.items.filter(item => item.itemType === 'FINDING').length
     root.querySelectorAll('[data-run-tab]').forEach((tab) => {
       const active = tab.dataset.runTab === view.filters.tab
       tab.classList.toggle('active', active)
       tab.setAttribute('aria-selected', String(active))
       tab.tabIndex = active ? 0 : -1
-      tab.querySelector('b').textContent = tab.dataset.runTab === 'finding' ? finding : counts.GAP
+      tab.querySelector('b').textContent = tab.dataset.runTab === 'finding' ? finding : run.items.length - finding
     })
-    byValue('filter', 'priority').innerHTML = priorityFilters.map((level) => `<button type="button"
-        class="m8-run-chip${view.filters.priority === level ? ' on' : ''}" aria-pressed="${view.filters.priority === level}" data-run-priority="${level}">${level === 'ALL' ? '全部' : priorityLabels[level]}${level !== 'ALL' ? ` <b>${counts[level]}</b>` : ''}</button>`).join('') +
+    byValue('filter', 'decision').innerHTML = decisionFilters.map((state) => `<button type="button"
+        class="m8-run-chip small${view.filters.decision === state ? ' on' : ''}" aria-pressed="${view.filters.decision === state}" data-run-decision="${state}">${state === 'ALL' ? '全部状态' : state === 'PENDING' ? '待复核' : decisionLabels[state]}</button>`).join('') +
       `<label class="m8-run-switch"><input type="checkbox" data-run-current-only ${view.filters.currentPageOnly ? 'checked' : ''}>
         <span class="m8-run-switch-track" aria-hidden="true"></span>仅看当前页</label>`
-    byValue('filter', 'decision').innerHTML = decisionFilters.map((state) => `<button type="button"
-        class="m8-run-chip small${view.filters.decision === state ? ' on' : ''}" aria-pressed="${view.filters.decision === state}" data-run-decision="${state}">${state === 'ALL' ? '全部状态' : state === 'PENDING' ? '待复核' : decisionLabels[state]}</button>`).join('')
     const visible = filterItems(run.items, view.filters)
     const shown = visible.length ? `<ul class="m8-run-cards">${visible.map((item) => runCard(item, view)).join('')}</ul>`
       : run.items.length ? `<div class="m8-run-empty"><p>${view.filters.decision === 'PENDING'
@@ -1318,7 +1261,7 @@ export function mountRunWorkspace(root, { run, reportTitle, files, urlFor, onAut
       <button type="button" class="button primary" data-run-draft ${ready ? '' : 'disabled'}>整理补正意见${ready ? ` · ${tally.confirmed}` : ''}</button>`
     syncContext()
     scheduleCurve()
-    renderPageMap(view.total || run.summary.sourcePageCount, issuePageList())
+    syncDocument()
   }
 
   /**
@@ -1340,15 +1283,16 @@ export function mountRunWorkspace(root, { run, reportTitle, files, urlFor, onAut
 
   /**
    * 用途 跳转到指定物理页，并同步筛选条上的当前页。
-   * 参数 page 为目标页号，locate 为真时在阅读区滚动到已定位的摘录。
+   * 参数 page 为目标 PDF 物理页号。
    * 返回值 无。
    */
-  function goTo(page, locate = false) {
-    const upper = view.total || run.summary.sourcePageCount || page
-    if (!Number.isInteger(page) || page < 1 || page > upper) return
+  function goTo(page) {
+    if (!Number.isInteger(page) || page < 1 || page > view.total) return
+    if (!selectedItem()?.pages.includes(page)) view.selected = ''
+    if (view.comparing && page === view.pageB) view.pageB = view.pageA
     view.pageA = page
     view.filters.page = page
-    revealEvidence = locate
+    stage.scrollTo(0, 0)
     drawPanes()
     renderIssues()
   }
@@ -1360,16 +1304,36 @@ export function mountRunWorkspace(root, { run, reportTitle, files, urlFor, onAut
    */
   function select(item, keepPage) {
     view.selected = item.itemId
-    // 左栏落主证据页，其余页放右栏；整报级问题保留页码并清除上一条高亮。
-    const primary = item.primaryPage ?? item.pages[0]
-    view.pageA = keepPage ?? primary ?? view.pageA
-    const others = item.pages.filter(page => page !== view.pageA)
-    view.comparing = others.length > 0
-    if (view.comparing) view.pageB = others.includes(primary) ? primary : others[0]
-    view.filters.page = view.pageA
-    revealEvidence = item.pages.length > 0
+    if (!view.total || view.indexNotice) { renderIssues(); return }
+    const { page, comparePage } = reviewPagePair(item, keepPage, view.pageA, view.total)
+    view.pageA = view.filters.page = page
+    view.comparing = comparePage !== null
+    if (view.comparing) view.pageB = comparePage
+    if (item.pages.length) stage.scrollTo(0, 0)
     drawPanes()
     renderIssues()
+    showSelectedIssue()
+  }
+
+  /**
+   * 用途 在右侧列表中露出当前审核记录，避免滚动整页或原件区。
+   * 参数 无，读取已展开记录的标题。
+   * 返回值 无，没有可见记录时保持当前位置。
+   */
+  function showSelectedIssue() {
+    const title = list.querySelector('[aria-current="true"] [data-run-card-title]')
+    if (title) revealIn(list, title)
+    scheduleCurve()
+  }
+
+  /**
+   * 用途 从问题页定位到对应审核记录，同时更新原件与右侧选中状态。
+   * 参数 page 为问题对应的物理页。
+   * 返回值 无；没有匹配记录时不改变选择。
+   */
+  function selectIssuePage(page) {
+    const item = reviewIssueOnPage(reviewCandidates(), page, view.selected)
+    if (item) select(item, page)
   }
 
   /**
@@ -1385,7 +1349,7 @@ export function mountRunWorkspace(root, { run, reportTitle, files, urlFor, onAut
       return
     }
     view.notice = ''
-    goTo(next)
+    selectIssuePage(next)
   }
 
   /**
@@ -1408,9 +1372,9 @@ export function mountRunWorkspace(root, { run, reportTitle, files, urlFor, onAut
    */
   async function openFile(id) {
     closeDocument()
-    view.pageA = Math.min(view.pageA, Math.max(1, view.pageA))
     const own = revision
     syncDocument()
+    renderIssues()
     root.querySelector('[data-evidence-load]').textContent = '正在读取 PDF 原件…'
     root.querySelector('[data-evidence-retry]').hidden = true
     try {
@@ -1419,6 +1383,8 @@ export function mountRunWorkspace(root, { run, reportTitle, files, urlFor, onAut
       task = loaded.task
       pdfDocument = loaded.document
       view.total = pdfDocument.numPages
+      view.indexNotice = reviewPDFBinding(run, id, view.total, files.length)
+      if (!view.indexNotice) view.logicalLabels = new Map(run.pageLabels)
       for (const key of ['a', 'b']) {
         panes.get(key)?.cancel()
         const host = byValue('pane', key).querySelector('[data-evidence-canvas]')
@@ -1431,9 +1397,24 @@ export function mountRunWorkspace(root, { run, reportTitle, files, urlFor, onAut
       // 先同步页地图等随总页数出现的区块，再按最终布局测量预览区并绘制。
       syncDocument()
       drawPanes()
+      renderIssues()
+      void loadPDFPageLabels(loaded.document, own)
     } catch (error) {
       if (own === revision) fail(error)
     }
+  }
+
+  /**
+   * 用途 加载 PDF 内嵌逻辑页标签，匹配附件的审核批次映射优先。
+   * 参数 document 为当前 PDF 文档，own 为附件加载代次。
+   * 返回值 加载任务；标签缺失时保留已有映射。
+   */
+  async function loadPDFPageLabels(document, own) {
+    const embedded = await document.getPageLabels().catch(() => null)
+    if (own !== revision || !embedded) return
+    view.logicalLabels = new Map([...readPageLabels(embedded), ...view.logicalLabels])
+    syncDocument()
+    renderIssues()
   }
 
   /**
@@ -1536,8 +1517,38 @@ export function mountRunWorkspace(root, { run, reportTitle, files, urlFor, onAut
    * 返回值 无。
    */
   function sizeGrid() {
+    if (view.focused) return
     const top = grid.getBoundingClientRect().top + window.scrollY
     grid.style.height = Math.round(Math.min(1400, Math.max(520, window.innerHeight - top - 24))) + 'px'
+  }
+
+  /**
+   * 用途 切换覆盖视口的复核模式，沿用同一个报告、批注和 PDF 阅读状态。
+   * 参数 enabled 为真时进入全屏复核。
+   * 返回值 无。
+   */
+  function setFocusMode(enabled) {
+    view.focused = enabled
+    const button = query('focus')
+    workbench.classList.toggle('is-focused', enabled)
+    if (enabled) {
+      workbench.setAttribute('role', 'dialog')
+      workbench.setAttribute('aria-modal', 'true')
+      workbench.setAttribute('aria-label', '全屏复核')
+    } else {
+      workbench.removeAttribute('role')
+      workbench.removeAttribute('aria-modal')
+      workbench.removeAttribute('aria-label')
+    }
+    query('focus-title').hidden = !enabled || !reportTitle
+    query('focus-title').textContent = reportTitle
+    button.setAttribute('aria-pressed', String(enabled))
+    button.textContent = enabled ? '退出全屏' : '全屏复核'
+    query('escape').textContent = enabled ? 'Esc 退出全屏' : 'Esc 退出对照'
+    if (enabled) grid.style.removeProperty('height')
+    else sizeGrid()
+    button.focus({ preventScroll: true })
+    scheduleLayout()
   }
 
   /**
@@ -1625,19 +1636,24 @@ export function mountRunWorkspace(root, { run, reportTitle, files, urlFor, onAut
     } else if (button.hasAttribute('data-run-rotate')) { view.rotation = (view.rotation + 90) % 360; drawPanes() }
     else if (button.dataset.runJump) jumpIssue(Number(button.dataset.runJump))
     else if (button.hasAttribute('data-run-compare')) toggleCompare()
+    else if (button.hasAttribute('data-run-focus')) setFocusMode(!view.focused)
     else if (button.dataset.runPaneStep) {
       view.pageB = Math.min(Math.max(1, view.pageB + Number(button.dataset.runPaneStep)), view.total || 1)
       drawPanes()
-    } else if (button.dataset.runDot) goTo(Number(button.dataset.runDot))
-    else if (button.dataset.runPage) goTo(Number(button.dataset.runPage), Boolean(button.closest('[aria-current="true"]')))
+    } else if (button.dataset.runDot) selectIssuePage(Number(button.dataset.runDot))
+    else if (button.dataset.runPage) {
+      const card = button.closest('[data-run-item]')
+      const item = run.items.find(entry => entry.itemId === card.dataset.runItem)
+      select(item, Number(button.dataset.runPage))
+    }
     else if (button.hasAttribute('data-run-locate')) select(selectedItem())
+    else if (button.hasAttribute('data-run-return-to-item')) showSelectedIssue()
     else if (button.hasAttribute('data-run-decide-next')) void saveDecision(selectedItem(), 'CONFIRMED', true)
     else if (button.dataset.runDecide) void saveDecision(selectedItem(), button.dataset.runDecide)
     else if (button.dataset.runTab) { view.filters.tab = button.dataset.runTab; renderIssues() }
-    else if (button.dataset.runPriority) { view.filters.priority = button.dataset.runPriority; renderIssues() }
     else if (button.dataset.runDecision) { view.filters.decision = button.dataset.runDecision; renderIssues() }
     else if (button.hasAttribute('data-run-clear-filters')) {
-      view.filters = { ...view.filters, priority: 'ALL', decision: 'ALL', currentPageOnly: false }
+      view.filters = { ...view.filters, decision: 'ALL', currentPageOnly: false }
       renderIssues()
     } else if (button.hasAttribute('data-run-draft')) toggleDraft(true)
     else if (button.hasAttribute('data-run-drawer-close') || button.hasAttribute('data-run-scrim')) toggleDraft(false)
@@ -1656,13 +1672,38 @@ export function mountRunWorkspace(root, { run, reportTitle, files, urlFor, onAut
     }
   }, { signal: events.signal })
 
-  // 用途 响应阅读器快捷键：左右翻页、J/K 切换问题页、Esc 关闭草稿或退出对照；输入框内不拦截。
+  /**
+   * 用途 全屏复核时把 Tab 焦点留在当前复核界面或打开的草稿抽屉内。
+   * 参数 event 为当前键盘事件。
+   * 返回值 无。
+   */
+  function keepReviewFocus(event) {
+    const drawer = query('drawer')
+    const scope = drawer.hidden ? workbench : drawer
+    const controls = [...scope.querySelectorAll('button, select, textarea, [tabindex="0"]')]
+      .filter(element => element.tabIndex >= 0 && !element.disabled && element.getClientRects().length)
+    const first = controls[0], last = controls.at(-1)
+    if (!first) return
+    const active = document.activeElement
+    if (controls.includes(active) && active !== (event.shiftKey ? first : last)) return
+    event.preventDefault()
+    const target = event.shiftKey ? last : first
+    target.focus({ preventScroll: true })
+  }
+
+  /**
+   * 用途 处理阅读器翻页键及全屏复核和对照的退出。
+   * 参数 event 为键盘事件，输入控件保留文字和选择操作。
+   * 返回值 无。
+   */
   function onKeydown(event) {
     if (!root.isConnected) return
+    if (view.focused && event.key === 'Tab') { keepReviewFocus(event); return }
     // Esc 无论焦点在哪都要能关掉草稿抽屉。
     if (event.key === 'Escape') {
       if (!query('drawer').hidden) toggleDraft(false)
-      else if (view.comparing) { view.comparing = false; drawPanes(); syncDocument() }
+      else if (view.focused) setFocusMode(false)
+      else if (view.comparing) { view.comparing = false; drawPanes() }
       else return
       event.preventDefault()
       return
@@ -1787,11 +1828,9 @@ function pdfPreview(root, urlFor, onAuthError) {
         height: Math.max(320, stage.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom) - 2),
       }
       const viewport = source.getViewport({ scale: fitPageSize({ box, page: size, zoom }).scale })
-      canvas.width = Math.ceil(viewport.width)
-      canvas.height = Math.ceil(viewport.height)
       canvas.setAttribute('role', 'img')
       canvas.setAttribute('aria-label', '报告 PDF 第 ' + value + ' 页')
-      painting = source.render({ canvas, viewport })
+      painting = renderPDFCanvas(source, canvas, viewport)
       await painting.promise
       if (own !== frame) return
       query('canvas').replaceChildren(canvas)
@@ -1850,7 +1889,7 @@ export function mountEvidenceWorkspace(root, options) {
   const pdf = pdfPreview(root, urlFor, onAuthError)
   const events = new AbortController()
   let showExample = false
-  let fileID = files.at(-1)?.id
+  let fileID = files.find(file => file.id === run?.attachmentId)?.id ?? files.at(-1)?.id
   let runView, observer
 
   /**

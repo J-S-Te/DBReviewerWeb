@@ -2817,14 +2817,19 @@ mark.m8-evidence-anchor { display:inline; }
 /* 真实审核结果工作台：批次条、页地图、问题流与补正抽屉，沿用 M8 浅色面板。 */
 .m8-run-workbench { display:flex; flex-direction:column; gap:10px; }
 .m8-run-workbench [hidden] { display:none; }
+html:has(.m8-run-workbench.is-focused) { overflow:hidden; }
+.m8-run-workbench.is-focused {
+  position:fixed; inset:0; z-index:90; height:100dvh;
+  padding:8px; background:var(--panel2); overscroll-behavior:contain;
+}
+.m8-run-workbench.is-focused > :is(.m8-run-context,.m8-run-limitations) { display:none; }
+.m8-run-workbench.is-focused .m8-evidence-grid.m8-run { height:100%; min-height:0; }
 .m8-run-context {
   display:flex; flex-wrap:wrap; align-items:center; gap:4px 18px;
   padding:8px 14px; border:1px solid var(--border); border-radius:8px;
   background:var(--panel); color:var(--muted); font-size:12.5px;
 }
 .m8-run-context b { color:var(--text); font-weight:600; font-variant-numeric:tabular-nums; }
-.m8-run-context-note { margin-left:auto; padding:2px 9px; border-radius:999px; background:#e1f5ee; color:#0f6e56; font-weight:600; }
-.m8-run-context-note.is-danger { background:#fcefd6; color:#9a6a12; }
 .m8-run-limitations { margin:0; padding:6px 12px; border-radius:8px; background:var(--panel2); color:var(--muted); font-size:12px; }
 .m8-run-limitations.is-danger { color:#c0392b; background:#fcebeb; }
 .m8-evidence-grid.m8-run {
@@ -2853,10 +2858,17 @@ mark.m8-evidence-anchor { display:inline; }
 .m8-run-curve circle { fill:var(--accent); }
 .m8-run-head { flex-wrap:wrap; gap:8px 10px; padding:8px 12px; background:var(--panel2); }
 .m8-run-head h2 { font-size:13.5px; font-weight:650; }
+.m8-run-focus-title {
+  max-width:min(30vw,320px); overflow:hidden; text-overflow:ellipsis;
+  white-space:nowrap; font-size:12px; color:var(--muted);
+}
 .m8-run-head label { display:flex; align-items:center; gap:6px; font-size:12px; color:var(--muted); }
 .m8-run-head select { min-width:0; max-width:min(30vw,260px); padding:5px 8px; }
 .m8-run-indicator { color:var(--muted); font-size:12px; font-variant-numeric:tabular-nums; }
 .m8-run-indicator b { color:var(--text); }
+.m8-run-index-notice {
+  flex:none; margin:0; padding:7px 12px; color:#8a4b00; background:#fdf3dd; font-size:12px;
+}
 .m8-run-tools { display:flex; flex-wrap:wrap; align-items:center; gap:4px; margin-left:auto; }
 .m8-run-divider { width:1px; height:18px; margin:0 4px; background:var(--border); }
 .m8-run-workbench .button.m8-run-icon {
@@ -2873,10 +2885,6 @@ mark.m8-evidence-anchor { display:inline; }
   position:absolute; bottom:-4px; width:7px; height:7px; min-height:0; padding:0; margin-left:-3.5px;
   border:0; border-radius:50%; background:#7f97ad; cursor:pointer;
 }
-.m8-run-pagemap-dot.is-p0 { background:#c0392b; }
-.m8-run-pagemap-dot.is-p1 { background:#c08a1f; }
-.m8-run-pagemap-dot.is-p2 { background:#a9a25a; }
-.m8-run-pagemap-dot.is-gap { background:#0f6e56; }
 .m8-run-pagemap-dot.is-related { box-shadow:0 0 0 3px #185fa52e; transform:scale(1.35); }
 .m8-run-pagemap-cursor { position:absolute; bottom:-7px; width:2px; height:14px; margin-left:-1px; background:var(--accent); border-radius:1px; }
 .m8-run-pagemap-scale { display:flex; justify-content:space-between; padding-top:4px; color:var(--faint); font-size:10px; font-variant-numeric:tabular-nums; }
@@ -2909,18 +2917,8 @@ mark.m8-evidence-anchor { display:inline; }
 .m8-run-panetag-tool button { display:inline-flex; padding:1px; border:0; background:transparent; color:inherit; cursor:pointer; }
 .m8-run-panetag-tool button:disabled { opacity:.4; cursor:default; }
 .m8-run-pane [data-evidence-canvas] { position:relative; display:block; }
-/* 前后不一致的原文高亮：覆盖层与画布同尺寸，位置按画布百分比定位。 */
-.m8-run-marks { position:absolute; inset:0; pointer-events:none; }
-.m8-run-mark {
-  position:absolute; border:2px solid #e67e22; border-radius:3px;
-  background:rgba(255,193,7,.32); box-shadow:0 0 0 3px rgba(255,193,7,.22);
-}
-.m8-run-mark::after {
-  content:attr(data-run-mark); position:absolute; top:-11px; left:-3px; min-width:16px; height:16px;
-  border-radius:999px; background:#e67e22; color:#fff; font-size:10px; font-weight:700; line-height:16px;
-  text-align:center;
-}
-.m8-run-mark:not(.is-first)::after { content:none; }
+.m8-run-pane.is-indexed { outline:2px solid var(--accent); }
+.m8-run-pane.is-indexed .m8-run-panetag { background:var(--accent); color:#fff; }
 .m8-run-foot {
   display:flex; justify-content:space-between; gap:12px; flex:none; padding:6px 12px;
   border-top:1px solid var(--border); background:var(--panel2); color:var(--faint); font-size:11px;
@@ -2936,11 +2934,22 @@ mark.m8-evidence-anchor { display:inline; }
 .m8-run-tab.active { border-color:var(--border); background:var(--panel); color:var(--text); font-weight:600; box-shadow:var(--m8-shadow); }
 .m8-run-tab.active b { color:var(--accent); }
 .m8-run-filter { display:flex; flex-wrap:wrap; align-items:center; gap:6px; padding:8px 10px; border-bottom:1px solid var(--border); font-size:11.5px; }
-.m8-run-filter.secondary { padding-top:6px; }
 .m8-run-feedback {
   padding:5px 10px; color:var(--accent); background:var(--accent-bg); font-size:11.5px;
 }
 .m8-run-feedback:empty { padding:0; }
+.m8-run-pinned {
+  flex:none; display:grid; gap:2px; padding:6px 10px; color:var(--accent);
+  background:var(--accent-bg); border-bottom:1px solid var(--border);
+}
+.m8-run-pinned .text-button {
+  display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden;
+  padding:0; min-height:0; font-size:12px; font-weight:650; overflow-wrap:anywhere;
+}
+.m8-run-pinned-reason {
+  display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden;
+  color:var(--muted); font-size:11px;
+}
 .m8-run-chip {
   height:24px; min-height:24px; padding:0 9px; border:1px solid var(--border); border-radius:999px;
   background:var(--panel); color:var(--muted); font-size:11.5px; cursor:pointer;
@@ -2971,13 +2980,7 @@ mark.m8-evidence-anchor { display:inline; }
 .m8-run-card.is-open { border-color:#9dc0e3; box-shadow:0 0 0 3px var(--accent-bg); }
 .m8-run-card.is-done { background:#fcfdfe; }
 .m8-run-card.is-dismissed { opacity:.72; }
-.m8-run-card.is-open.is-p0 { border-left-color:#c0392b; }
 .m8-run-meta { display:flex; align-items:center; gap:6px; color:var(--faint); font-size:10.5px; }
-.m8-run-tag { padding:1px 6px; border-radius:4px; font-size:10px; font-weight:700; letter-spacing:.2px; }
-.m8-run-tag.tag-p0 { color:#c0392b; background:#fcebeb; border:1px solid #f2c9c4; }
-.m8-run-tag.tag-p1 { color:#9a6a12; background:#fdf3dd; border:1px solid #eed4a8; }
-.m8-run-tag.tag-p2 { color:#7d7426; background:#fbf7e2; border:1px solid #e9e1bd; }
-.m8-run-tag.tag-gap { color:#0f6e56; background:#e1f5ee; border:1px solid #c6e3da; }
 .m8-run-kind { padding:1px 6px; border:1px solid var(--border); border-radius:4px; color:var(--muted); }
 .m8-run-kind.is-cross { border-color:#f0cf9a; background:#fdf3dd; color:#9a4a00; font-weight:600; }
 .m8-run-hint { margin:7px 0 0; padding:5px 8px; border-radius:6px; background:#fdf3dd; color:#8a4b00; font-size:11.5px; line-height:1.5; }
@@ -2998,10 +3001,11 @@ mark.m8-evidence-anchor { display:inline; }
 .m8-run-numbers .is-diff dd { color:#c0392b; }
 .m8-run-pages { display:flex; flex-wrap:wrap; gap:5px; margin-top:7px; }
 .m8-run-pill {
-  height:22px; min-height:22px; padding:0 8px; border:1px solid #cfe0f1; border-radius:5px;
-  background:#f7fbff; color:#0f3f6e; font-size:10.5px; cursor:pointer;
+  min-height:22px; padding:2px 8px; border:1px solid #cfe0f1; border-radius:5px;
+  background:#f7fbff; color:#0f3f6e; font-size:10.5px; cursor:pointer; text-align:left;
 }
 .m8-run-pill.on { background:var(--accent); border-color:var(--accent); color:#fff; }
+.m8-run-pill:disabled { opacity:.55; cursor:default; }
 .m8-run-locate { margin-left:auto; padding:0 3px; min-height:22px; font-size:11px; }
 .m8-run-quote {
   display:flex; align-items:flex-start; gap:6px; margin:7px 0 0; padding:6px 8px;
@@ -3059,4 +3063,6 @@ mark.m8-evidence-anchor { display:inline; }
   .m8-evidence-grid.m8-run { grid-template-columns:minmax(0,1fr); gap:16px; }
   .m8-run-split,.m8-run-curve { display:none; }
   .m8-run-issues { max-height:520px; }
+  .m8-run-workbench.is-focused .m8-run { grid-template-rows:minmax(0,1.15fr) minmax(0,1fr); gap:8px; }
+  .m8-run-workbench.is-focused .m8-run-issues { max-height:none; }
 }
