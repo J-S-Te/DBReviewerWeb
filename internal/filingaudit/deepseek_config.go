@@ -161,7 +161,7 @@ func validReasoningEffort(effort string) bool {
 func (d *DeepSeek) Profile() string {
 	raw, _ := json.Marshal(d.config)
 	digest := sha256.Sum256(raw)
-	return "deepseek-v20-" + hex.EncodeToString(digest[:])
+	return "deepseek-v21-" + hex.EncodeToString(digest[:])
 }
 
 // Timeout 返回一次 DeepSeek API 调用允许的最长时长。

@@ -6,8 +6,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"grade-business/internal/geoarea"
 )
 
 type evaluation struct {
@@ -167,7 +165,7 @@ func checkCumulativeObjectCount(out *evaluation, current, total []string) {
 	}
 }
 
-// evaluateSystemAndUnit 对齐备案表与定级报告的名称并与本地名录核对。
+// evaluateSystemAndUnit 用途 核对名称、信用代码、隶属关系和表一 05 的填报情况。
 // 参数 out、in 为结论及材料事实。
 // 返回值 无。
 func evaluateSystemAndUnit(out *evaluation, in auditInput) {
@@ -177,7 +175,7 @@ func evaluateSystemAndUnit(out *evaluation, in auditInput) {
 	out.require("备案表单位隶属关系", a["relation"])
 	out.matchDirectory("单位名称", a["unit"], in.unit.Name, comparable)
 	out.matchDirectory("统一社会信用代码", a["credit"], in.unit.Code, codeValue)
-	out.matchDirectory("行政区划", a["district"], in.unit.District, districtValue)
+	out.require("表一 05 行政区划代码", a["district_code"])
 }
 
 // matchDirectory 将材料明确值和同一备案所绑定的名录值比较。
@@ -407,16 +405,6 @@ func levelValue(text string) string {
 // 参数 text 为材料中的对象编号或信用代码。
 // 返回值 忽略大小写和首尾空白后的值。
 func codeValue(text string) string { return strings.ToUpper(strings.TrimSpace(text)) }
-
-// districtValue 归一化已知衢州区划编码和名称。
-// 参数 text 为单一标准区划字段。
-// 返回值 归一化区划标识。
-func districtValue(text string) string {
-	if code := geoarea.QuzhouAreaCode(text); code != "" {
-		return code
-	}
-	return comparable(text)
-}
 
 // objectNumberValue 用途 将同一字段中的分隔数字归一为五位定级对象编号。
 // 参数 text 为定位到编号字段的实际原文。
