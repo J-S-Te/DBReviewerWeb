@@ -3,6 +3,7 @@ package precheck
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -100,6 +101,10 @@ func TestIndependentPrecheckBatches(t *testing.T) {
 	if err != nil || active.ID != repeat.ID || active.Status != "queued" {
 		t.Fatalf("新批次排队时应复用同一批次：%v", err)
 	}
+	if err := service.runOne(t.Context(), systemC); err != nil {
+		t.Fatal(err)
+	}
+	waitBatchCheck(t, service, systemC, repeat.ID)
 	waitBatchCheck(t, service, systemC, c.ID)
 }
 
@@ -115,7 +120,9 @@ func waitBatchCheck(t *testing.T, service *Service, filing, job string) {
 			t.Fatal(err)
 		}
 		if result.Status == "succeeded" {
-			if len(result.Checks) != 1 || result.Checks[0].Message != filing {
+			if !slices.ContainsFunc(result.Checks, func(check filingaudit.Result) bool {
+				return check.RuleID == "object_number" && check.Message == filing
+			}) {
 				t.Fatalf("批次结果与备案不符：%+v", result)
 			}
 			return

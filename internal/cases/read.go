@@ -37,6 +37,11 @@ const recordSearchFields = `c.number,f.number,COALESCE(f.system_name,c.system_na
 	COALESCE(f.organization_name,c.organization_name),c.assessment_org`
 const recordSearch = ` AND ($3='' OR strpos(lower(concat_ws(' ',` + recordSearchFields + `)),lower($3))>0)`
 const filingListIndustry = `CASE WHEN p.status='succeeded' THEN p.industry_type ELSE '' END`
+const filingListIndustryStatus = `CASE
+    WHEN p.status='succeeded' AND p.industry_type<>'' THEN 'verified'
+    WHEN p.status='succeeded' AND p.check_source='deepseek'
+      AND jsonb_path_exists(p.check_results, '$[*] ? (@.ruleId == "system_and_unit" && @.industry.status == "manual")')
+    THEN 'manual' ELSE '' END`
 const listSearch = ` AND ($3='' OR strpos(lower(concat_ws(' ',` + recordSearchFields + `,
 	NULLIF(` + filingListIndustry + `,''))),lower($3))>0)`
 
@@ -150,8 +155,9 @@ func (s *Service) list(ctx context.Context, kind string, input listQuery) (listR
 		created, id = &input.cursor.CreatedAt, &input.cursor.ID
 	}
 	query := "SELECT " + recordColumns + `,c.created_at,
-	    COALESCE(p.status,''),
+	    CASE WHEN p.cancelled_at IS NOT NULL THEN 'cancelled' ELSE COALESCE(p.status,'') END,
 	    ` + filingListIndustry + `,
+	    ` + filingListIndustryStatus + `,
 	    CASE WHEN $9<>'' AND c.kind='filing' AND NOT c.operator_origin
 	         AND c.cancelled_at IS NULL AND c.status<>'withdrawn' THEN c.version END` + recordJoin + `
 	  LEFT JOIN filing_prechecks p ON $13::bool AND p.filing_id=c.id AND p.revision=c.material_revision
@@ -187,7 +193,7 @@ func collectList(rows pgx.Rows, limit int) (listResponse, error) {
 			break
 		}
 		var item recordRow
-		fields := append(scanFields(&item), &last.CreatedAt, &item.PrecheckStatus, &item.IndustryType, &item.BatchVersion)
+		fields := append(scanFields(&item), &last.CreatedAt, &item.PrecheckStatus, &item.IndustryType, &item.IndustryStatus, &item.BatchVersion)
 		if err := rows.Scan(fields...); err != nil {
 			return listResponse{}, err
 		}
