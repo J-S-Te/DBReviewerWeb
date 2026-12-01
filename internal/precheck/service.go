@@ -25,6 +25,7 @@ var errPrecheckEnded = errors.New("precheck already ended")
 var errResumeTimedOutReview = errors.New("备案审核超时，等待自动续审")
 
 const maxPrecheckAttempts = jobqueue.DefaultMaxAttempts
+const modelTimeoutRetryDelay = 15 * time.Second
 
 var precheckQueue = jobqueue.Table{
 	Name: "filing_prechecks", Key: "id", EnqueuedAt: "created_at", Partition: "filing_id",
@@ -40,7 +41,7 @@ var claimPrecheckSQL = precheckQueue.ClaimSQL(`,progress_stage='materials',
 		jsonb_build_object('queued',COALESCE(j.stage_durations_ms->'queued',
 			to_jsonb(GREATEST(0, (extract(epoch FROM (statement_timestamp()-j.created_at))*1000)::bigint))))`,
 	`j.id::text,j.filing_id::text,j.revision,j.claim_token::text,j.materials,j.policy_rules,
-	 j.policy_version,j.force_ai,j.stage_durations_ms,j.attempt`)
+	 j.policy_version,j.force_ai,j.stage_durations_ms`)
 
 const currentPrecheckClaim = `WHERE id=$1 AND claim_token=$2 AND ` + jobqueue.ActiveLeaseSQL
 
@@ -353,10 +354,12 @@ func (s *Service) runOne(serviceCtx context.Context, filing string) error {
 // 参数 ctx、run、durations 为后台生命周期、当前领取凭据及阶段耗时。
 // 返回值 更新失败时返回数据库错误。
 func (s *Service) scheduleTimedOutReview(ctx context.Context, run *aiExecution, durations map[string]int64) error {
-	_, err := s.pool.Exec(ctx, `UPDATE filing_prechecks SET claim_token=NULL,progress_started_at=NULL,
+	// 主动续审已经安全移交进度，只有未能移交的领取才消耗队列尝试次数。
+	_, err := s.pool.Exec(ctx, `UPDATE filing_prechecks SET attempt=GREATEST(0,attempt-1),
+		claim_token=NULL,progress_stage='',progress_started_at=NULL,
 		progress_observed_at=NULL,stage_durations_ms=$4,lease_until=clock_timestamp()+$3::integer*interval '1 second',fallback_reason=$5
 		`+currentPrecheckClaim,
-		run.job, run.claim, 5*run.attempt, durations, errResumeTimedOutReview.Error())
+		run.job, run.claim, int(modelTimeoutRetryDelay.Seconds()), durations, errResumeTimedOutReview.Error())
 	return err
 }
 
@@ -516,10 +519,10 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 }
 
 // canResumeReview 用途 判断当前批次超时后能否自动重新领取。
-// 参数 ctx、err、run 为后台生命周期、实际超时错误及领取轮次。
-// 返回值 任务仍运行且有剩余尝试次数时为真。
+// 参数 ctx、err、run 为后台生命周期、实际超时错误及可持久化的领取记录。
+// 返回值 同一批次可安全移交时为真。
 func canResumeReview(ctx context.Context, err error, run *aiExecution) bool {
-	return run != nil && run.attempt < maxPrecheckAttempts && ctx.Err() == nil && filingaudit.IsReviewTimeout(err)
+	return run != nil && ctx.Err() == nil && filingaudit.IsReviewTimeout(err)
 }
 
 // localChecks 执行本地规则供人工复核或模型失败时参考。

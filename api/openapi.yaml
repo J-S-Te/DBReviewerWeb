@@ -18642,10 +18642,10 @@ components:
                   reason: {type: string}
         fallbackReason:
           type: string
-          description: 部分终审结果已保留或本次已执行本地规则时的说明
+          description: 等待自动续审、保留部分审核结果或执行本地规则时的说明
         progressStage:
           type: string
-          description: 预审执行中的当前阶段
+          description: 预审执行中的当前阶段，等待自动续审时省略
           enum: [materials, deepseek, deepseek_compare, deepseek_vision, deepseek_summary, local_rules, fallback]
         stageStartedAt:
           type: string
