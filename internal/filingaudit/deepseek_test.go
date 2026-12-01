@@ -2,10 +2,12 @@ package filingaudit
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
-	"slices"
+	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -23,7 +25,11 @@ func TestDeepSeekAssessment(t *testing.T) {
 			json.NewDecoder(r.Body).Decode(&input) != nil {
 			t.Error("请求没有通过 chat completions 发往模型")
 		}
-		if input.Model != "deepseek-flash" || input.ReasoningEffort != "max" ||
+		expectedEffort := "low"
+		if len(input.Messages) == 2 && strings.Contains(string(input.Messages[1].Content), "fileReviews") {
+			expectedEffort = "max"
+		}
+		if input.Model != "deepseek-flash" || input.ReasoningEffort != expectedEffort ||
 			len(input.Messages) != 2 || !strings.Contains(string(input.Messages[1].Content), "盖章状态：未盖章") {
 			t.Error("请求未携带配置的模型、思考程度和原文")
 		}
@@ -34,6 +40,9 @@ func TestDeepSeekAssessment(t *testing.T) {
 			case "seals":
 				row["status"], row["message"] = "fail", "报告写明未盖章"
 				row["evidence"] = []map[string]string{{"sourceId": "S1", "quote": "盖章状态：未盖章"}}
+			case "responsible_person":
+				row["status"], row["message"] = "pass", "报告已填写主管人员"
+				row["evidence"] = []map[string]string{{"sourceId": "S2", "quote": "主管人员：合成主管"}}
 			case "object_number":
 				row["status"], row["message"] = "pass", "编号一致"
 				row["evidence"] = []map[string]string{{"sourceId": "S1", "quote": "不存在的原文"}}
@@ -51,7 +60,7 @@ func TestDeepSeekAssessment(t *testing.T) {
 	model := newDeepSeek(DeepSeekConfig{Model: "deepseek-flash", ReasoningEffort: "max", MaxTokens: 16384, TimeoutSeconds: 15}, "fixture-key")
 	model.endpoint = server.URL + "/chat/completions"
 	result, err := model.Assess(t.Context(), []Document{
-		auditFixture("classification_report", "定级报告.docx", "盖章状态：未盖章"),
+		auditFixture("classification_report", "定级报告.docx", "盖章状态：未盖章", "主管人员：合成主管"),
 	}, Unit{})
 	if err != nil || len(result) != 11 {
 		t.Fatalf("逐项结论未返回: %v", err)
@@ -60,70 +69,52 @@ func TestDeepSeekAssessment(t *testing.T) {
 		len(result[3].Evidence) != 1 || result[3].Evidence[0].FileName != "定级报告.docx" {
 		t.Fatalf("未正确区分虚构证据和原文引用: %+v %+v", result[0], result[3])
 	}
+	if result[4].Status != "pass" || len(result[4].Evidence) != 1 {
+		t.Fatalf("主管人员填写可由报告文字核对：%+v", result[4])
+	}
 }
 
-// TestRecoverReportCitationsFromOriginalText 用途 验证定级报告漏填引文时仍可核对实际出处。
-// 参数 t 用于核对明确缺陷的原文和待核实矩阵的定位。
+// TestDeepSeekRedactsIdentityBeforeSending 用途 验证报告身份证号码在外发前被替换。
+// 参数 t 为合成报告及本地模型替身的测试上下文。
 // 返回值 无。
-func TestRecoverReportCitationsFromOriginalText(t *testing.T) {
-	const sectionOne = "含重要数据，业务信息安全保护等级：第二级"
-	const sectionTwo = "表二 系统服务安全保护等级矩阵"
-	const conclusion = "系统服务安全保护等级：第三级，最终安全保护等级：第二级"
-	doc := Document{AttachmentID: "report-id", FileName: "合成定级报告.docx", Kind: report,
-		Lines: []Line{
-			{Location: "第 1 段（表一）", Text: sectionOne},
-			{Location: "第 2 段（表二）", Text: sectionTwo},
-			{Location: "第 3 段（结论表）", Text: conclusion},
-		}}
-	sources, _ := prepareAISources(doc, false)
-	index := make(map[string]preparedSource, len(sources))
-	for _, source := range sources {
-		index[source.Prompt.ID] = source
-	}
-	item := aiItem{RuleID: "protection_level", Status: "fail",
-		Message: "【明确缺陷】第1段（表一）｜“" + sectionOne + "”与下限冲突。\n" +
-			"【明确缺陷】第3段（结论表）｜“" + conclusion + "”，最终等级未取较高者。\n" +
-			"【待核实】表二（第2段仅见标题）｜未提供涂黑情况。",
-		Evidence: []aiCitation{{SourceID: "S1"}, {SourceID: "S2"}, {SourceID: "S3"}}}
-	got := verifiedAIItem(item, index)
-	if got.Status != "fail" || got.Message != item.Message {
-		t.Errorf("已核对的等级缺陷和待核实说明应保留：%+v", got)
-	}
-	for _, source := range sources {
-		if !slices.ContainsFunc(got.Evidence, func(e Evidence) bool {
-			return e.AttachmentID == doc.AttachmentID && e.Location == source.Ref.Location &&
-				e.Quote == source.Prompt.Text
-		}) {
-			t.Errorf("应保留出处 %q，得到 %+v", source.Ref.Location, got.Evidence)
+func TestDeepSeekRedactsIdentityBeforeSending(t *testing.T) {
+	const formattedID = "１１０１０１－１９９００１０１－００１Ｘ"
+	const filenameID = "11010119900101002X"
+	const legacyID = "110101900101003"
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		call := calls.Add(1)
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
 		}
-	}
-}
-
-// TestRecoverReportCitationsRejectsUnsupportedDefects 用途 验证单有编号和错误引文不能维持失败结论。
-// 参数 t 用于区分待核实定位与支持明确缺陷的原件引文。
-// 返回值 无。
-func TestRecoverReportCitationsRejectsUnsupportedDefects(t *testing.T) {
-	const title = "表二 系统服务安全保护等级矩阵"
-	index := map[string]preparedSource{
-		"S1": {Prompt: promptSource{Text: title, Location: "第 2 段（表二）"}},
-	}
-	for name, item := range map[string]aiItem{
-		"只有编号和待核实定位": {Message: "【明确缺陷】表一填写有误。\n【待核实】第2段表二未见涂黑。",
-			Evidence: []aiCitation{{SourceID: "S1"}}},
-		"引文和来源不匹配": {Message: "【明确缺陷】“" + title + "”填写有误。",
-			Evidence: []aiCitation{{SourceID: "S1", Quote: "伪造的引文"}}},
-		"仅待核实文字逐字匹配": {Message: "【明确缺陷】表一填写有误。\n【待核实】“" + title + "”无法核验。",
-			Evidence: []aiCitation{{SourceID: "S1"}}},
-		"未知来源": {Message: "【明确缺陷】“" + title + "”填写有误。",
-			Evidence: []aiCitation{{SourceID: "S2"}}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			item.RuleID, item.Status = "protection_level", "fail"
-			got := verifiedAIItem(item, index)
-			if got.Status != "manual" || got.Message != invalidEvidenceMessage {
-				t.Errorf("缺少有效原文不得维持明确缺陷：%+v", got)
+		for _, sensitive := range []string{formattedID, filenameID, legacyID, "1101011990", "0101004X", "image_url"} {
+			if strings.Contains(string(body), sensitive) {
+				t.Errorf("第 %d 轮请求包含未经脱敏的合成值或图像", call)
 			}
-		})
+		}
+		if call == 1 && (!strings.Contains(string(body), "【身份证号已脱敏】") ||
+			!strings.Contains(string(body), "主管人员：合成主管")) {
+			t.Error("脱敏应保留主管人员文字及可识别的脱敏标记")
+		}
+		writeBatchCompletion(w, "S1", "主管人员：合成主管")
+	}))
+	defer server.Close()
+	config := defaultDeepSeekConfig()
+	config.IncludeImages = true
+	model := newDeepSeek(config, "fixture-key")
+	model.endpoint = server.URL
+	doc := Document{Kind: report, FileName: "定级报告-" + filenameID + ".docx", Lines: []Line{
+		{Location: "第 1 页", Text: "主管人员：合成主管 身份证号码：" + formattedID},
+		{Location: "第 1 页", Text: "身份证号：" + legacyID},
+		{Location: "第 2 页", Text: "身份证号码：1101011990"},
+		{Location: "第 2 页", Text: "0101004X"},
+	}, Images: []Image{{Location: "第 2 页", MIME: "image/png", Data: []byte(filenameID)}}}
+	if result, err := model.Assess(t.Context(), []Document{doc}, Unit{}); err != nil ||
+		calls.Load() != 2 || len(result) != 11 {
+		t.Fatalf("报告脱敏后应完成逐件审核和终审，调用 %d，错误 %v", calls.Load(), err)
 	}
 }
 
@@ -134,7 +125,7 @@ func TestDeepSeekConfigEffort(t *testing.T) {
 	for _, effort := range []string{"none", "low", "high", "max"} {
 		config := `{"model":"deepseek-flash","reasoning_effort":"` + effort + `"}`
 		value, err := readDeepSeekConfig(strings.NewReader(config))
-		if err != nil || value.ReasoningEffort != effort {
+		if err != nil || value.ReasoningEffort != effort || value.DocumentReasoningEffort != effort {
 			t.Fatalf("合法参数 %s 被拒绝: %v", effort, err)
 		}
 	}
@@ -145,6 +136,14 @@ func TestDeepSeekConfigEffort(t *testing.T) {
 	if err != nil || config.ReasoningEffort != "max" {
 		t.Fatalf("未兼容配置文件中的 Max 写法: %v", err)
 	}
+	if config.SummaryTimeoutSeconds != 0 {
+		t.Fatalf("本地格式未指定终审单独时限，应沿用批次期限：%d", config.SummaryTimeoutSeconds)
+	}
+	config, err = readDeepSeekConfig(strings.NewReader(
+		`{"reasoning_effort":"max","document_reasoning_effort":"low","summary_timeout_seconds":150}`))
+	if err != nil || config.DocumentReasoningEffort != "low" || config.SummaryTimeoutSeconds != 150 {
+		t.Fatalf("部署方显式指定的逐件档位及终审上限应保留：%+v，%v", config.DeepSeekConfig, err)
+	}
 }
 
 // TestLoadDeepSeekFromEnvironment 验证没有本地配置文件时可使用部署提供的密钥。
@@ -153,7 +152,7 @@ func TestDeepSeekConfigEffort(t *testing.T) {
 func TestLoadDeepSeekFromEnvironment(t *testing.T) {
 	t.Chdir(t.TempDir())
 	client, err := LoadDeepSeek("", "synthetic-deployment-test-key")
-	if err != nil || client == nil || client.config != defaultDeepSeekConfig() {
+	if err != nil || client == nil || !reflect.DeepEqual(client.config, defaultDeepSeekConfig()) {
 		t.Fatal("仅提供部署密钥时应使用默认参数")
 	}
 	client, err = LoadDeepSeek("", "")

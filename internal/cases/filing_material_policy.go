@@ -53,7 +53,7 @@ func (s *Service) putFilingMaterialPolicy(w http.ResponseWriter, r *http.Request
 	respond(w, http.StatusOK, result, err)
 }
 
-// checkConfiguredMaterials 在提交事务中校验变更、注销的附加材料规则。
+// checkConfiguredMaterials 用途为在提交事务中校验变更、注销的附加材料规则。
 // 参数 ctx、tx 为办理上下文和事务，stage、id 指定备案申请事项。
 // 返回值 无缺件时为空，否则返回具体缺失规则或查询错误。
 func checkConfiguredMaterials(ctx context.Context, tx pgx.Tx, stage, id string) error {

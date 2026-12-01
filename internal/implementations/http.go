@@ -338,14 +338,6 @@ func writeError(w http.ResponseWriter, err error) {
 		httpx.Error(w, http.StatusConflict, "stale_version", errStale.Error())
 	case errors.Is(err, errPermission):
 		httpx.Error(w, http.StatusForbidden, "permission_denied", errPermission.Error())
-	case errors.Is(err, errSameReviewer):
-		httpx.Error(w, http.StatusConflict, "same_reviewer", errSameReviewer.Error())
-	case errors.Is(err, errUnknownReviewer):
-		httpx.Error(w, http.StatusConflict, "first_reviewer_unverified", errUnknownReviewer.Error())
-	case errors.Is(err, errUnverifiedReviewers):
-		httpx.Error(w, http.StatusConflict, "review_separation_unverified", errUnverifiedReviewers.Error())
-	case errors.Is(err, errRestartUnavailable):
-		httpx.Error(w, http.StatusConflict, "legacy_review_restart_unavailable", errRestartUnavailable.Error())
 	case errors.Is(err, errConflict):
 		httpx.Error(w, http.StatusConflict, "invalid_state", errConflict.Error())
 	case errors.Is(err, errQuota):
@@ -358,7 +350,7 @@ func writeError(w http.ResponseWriter, err error) {
 		httpx.Error(w, http.StatusConflict, "resubmission_cooldown", errCooldown.Error())
 	case errors.Is(err, errReviewCooldown):
 		httpx.Error(w, http.StatusConflict, "review_resubmission_cooldown", errReviewCooldown.Error())
-	case errors.Is(err, errInvalid), errors.Is(err, errComment), errors.Is(err, errRestartComment):
+	case errors.Is(err, errInvalid), errors.Is(err, errComment):
 		httpx.Error(w, http.StatusBadRequest, "validation_error", err.Error())
 	default:
 		httpx.Error(w, http.StatusInternalServerError, "internal_error", "实施报备暂时无法处理，请稍后重试。")

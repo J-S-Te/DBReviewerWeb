@@ -72,7 +72,8 @@ func (p *paragraphReader) captureCheckbox(node xml.StartElement) bool {
 // 返回值 无。
 func (p *paragraphReader) captureLegacyCheckboxField(node xml.StartElement) {
 	state := &p.checkboxes
-	switch wordAttr(node, "fldCharType") {
+	typeName := wordAttribute(node, "fldCharType")
+	switch typeName {
 	case "begin":
 		state.fields = append(state.fields, docxCheckboxField{
 			resultCovered: state.fieldResultHidden() || insideRemovedDOCXRun(p.stack),
@@ -90,10 +91,17 @@ func (p *paragraphReader) captureLegacyCheckboxField(node xml.StartElement) {
 			}
 		}
 		field.separated = true
-		if wordAttr(node, "fldCharType") == "end" {
+		if typeName == "end" {
 			state.fields = state.fields[:last]
 		}
 	}
+}
+
+// hidesSavedValue 用途 判断当前控件或字段的缓存值是否已被实际状态替换。
+// 参数 无。
+// 返回值 不应继续使用缓存文字、字形和图像时为真。
+func (r *docxCheckboxReader) hidesSavedValue() bool {
+	return r.displayDepth != 0 || r.fieldResultHidden()
 }
 
 // captureLegacyCheckboxProperties 用途 记录旧版复选框的保存值及用于核对的字段指令。

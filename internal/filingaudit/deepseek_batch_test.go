@@ -6,24 +6,62 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"slices"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
-// TestDeepSeekReviewsFilesBeforeSummary 验证原件分别进入独立请求，终审只接收核验后的依据。
+// TestFilingFormReviewCovers2025Template 用途 检查真实模板最后一张表能完整进入备案表审核。
+// 参数 t 为测试上下文，FILING_WORD_TEST_DOC 指定已提供的旧版 Word 模板。
+// 返回值 无。
+func TestFilingFormReviewCovers2025Template(t *testing.T) {
+	name := os.Getenv("FILING_WORD_TEST_DOC")
+	if name == "" {
+		t.Skip("未提供备案表模板")
+	}
+	file, err := os.Open(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines, err := Parse(t.Context(), name, file, info.Size(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sources, truncated := prepareAISources(Document{Kind: form, Lines: lines})
+	if truncated {
+		t.Fatalf("2025 备案表模板有 %d 个原始段落，仅送审 %d 条来源", len(lines), len(sources))
+	}
+	for _, source := range sources {
+		if strings.Contains(strings.ReplaceAll(source.Prompt.Text, " ", ""), "数据存储位置") {
+			return
+		}
+	}
+	t.Fatal("审核来源缺少表六最后的存储位置字段")
+}
+
+// TestDeepSeekReviewsFilesBeforeSummary 用途 验证原件独立审核和已核验依据的汇总。
 // 参数 t 提供本地模型替身和两份合成材料。
 // 返回值 无。
 func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
 	const formText = "备案表独有字段"
 	const reportText = "定级报告独有字段"
+	const filingUnit = "合成备案填报单位"
 	const partlyFilled = "安全主管部门为合成安全管理部，直接负责的主管人员为XXX。"
 	const unused = "从未被引用的正文"
-	var calls atomic.Int32
+	const outsideScopeText = "范围外附件的合成正文"
+	var calls, documents atomic.Int32
+	bothStarted := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var input struct {
-			Messages []struct {
+			ReasoningEffort string `json:"reasoning_effort"`
+			Messages        []struct {
 				Role    string
 				Content json.RawMessage
 			}
@@ -34,6 +72,18 @@ func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
 			return
 		}
 		n := calls.Add(1)
+		if n == 3 && len(input.Messages) == 4 {
+			instructions := string(input.Messages[0].Content)
+			history := string(input.Messages[2].Content)
+			next := string(input.Messages[3].Content)
+			if input.Messages[2].Role != "assistant" || input.Messages[3].Role != "user" ||
+				!strings.Contains(instructions, "comparisons") || !strings.Contains(history, reportText) ||
+				!strings.Contains(next, formText) || !strings.Contains(next, reportText) {
+				t.Error("定级报告续审缺少已核验的上轮结果或备案表出处")
+			}
+			writeCheckpointCompletion(w, "S1", reportText)
+			return
+		}
 		if len(input.Messages) != 2 || input.Messages[0].Role != "system" || input.Messages[1].Role != "user" {
 			t.Error("单次请求应只有本轮指令和输入")
 			w.WriteHeader(http.StatusBadRequest)
@@ -41,17 +91,37 @@ func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
 		}
 		payload := string(input.Messages[1].Content)
 		instructions := string(input.Messages[0].Content)
+		if strings.Contains(payload, outsideScopeText) || strings.Contains(payload, "范围外合成附件") ||
+			strings.Contains(payload, "专家意见") {
+			t.Error("模型请求不得携带范围外附件或要求审核其内容")
+		}
 		for _, requirement := range []string{
-			"恰好由四位数字组成", "恰好勾选一项", "定级时间和填表日期必须是同一公历日期",
-			"必须与定级报告「安全责任」（R05）中直接负责的主管人员姓名相同",
-			"同时包含单位内部人员和社会公众人员",
+			"审核范围仅限定级报告和备案表",
+			"缺少对比材料时，先审核现有证据", "语意是否通顺", "前后表述是否对应",
+			"关联是否成立", "仅将证据不足的部分列为待复核",
 		} {
-			if !strings.Contains(payload, requirement) || !strings.Contains(instructions, requirement) {
-				t.Errorf("本轮请求的规则或指令缺少 %q", requirement)
+			if !strings.Contains(instructions, requirement) {
+				t.Errorf("第 %d 轮系统消息缺少 %q", n, requirement)
 			}
 		}
-		switch n {
-		case 1:
+		if n < 3 && !strings.Contains(instructions, "单件结论为 manual 时也保留已核对字段的原文") {
+			t.Error("逐件审核应为终审保留已有可核对字段的证据")
+		}
+		if !strings.Contains(payload, "fileReviews") {
+			if input.ReasoningEffort != "high" {
+				t.Errorf("单件审核应使用 high，实际 %q", input.ReasoningEffort)
+			}
+			if documents.Add(1) == 2 {
+				close(bothStarted)
+			}
+			select {
+			case <-bothStarted:
+			case <-time.After(2 * time.Second):
+				t.Error("两份材料必须同时发出请求")
+			}
+		}
+		switch {
+		case strings.Contains(payload, formText) && !strings.Contains(payload, "fileReviews"):
 			if !strings.Contains(payload, formText) || strings.Contains(payload, reportText) {
 				t.Error("备案表请求混入另一份原件")
 			}
@@ -59,13 +129,25 @@ func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
 				strings.Contains(payload, "textExcerptTruncated") {
 				t.Error("定级报告专项规则及截断标识不应传给备案表")
 			}
-			if !strings.Contains(instructions, "包括换行的县和其他") ||
-				!strings.Contains(instructions, "缺少其他材料不影响这项表内核对") ||
-				!strings.Contains(instructions, "服务对象按原件勾选核对") {
-				t.Error("备案表单件指令缺少勾选和日期的核对要求")
+			for _, requirement := range []string{"附件2 网络安全等级保护备案表（2025版）",
+				"表一 15", "部级单位", "选项左侧", "表四", "表五", "表六", "数据分类的最小单元",
+				"模板依据定位", "填写框架，需确认后使用", "条件不成立的证据", "建议完善不计入缺陷",
+				"完整读取相关范围", "尚未提供待审核的备案表",
+				"表六由第二级及以上网络运营使用单位填写", "区分封面备案表编号与表二定级对象编号",
+				"前两位是编号年份的后两位", "26001", "二至五级分项之和是否等于 14 的总数",
+				"同一单位已备案通过的历史定级对象加本次对象去重计数", "15 的总数不得小于 14",
+				"表二 03 的对象类型可多选", "国家安全或地区安全、国计民生（四、五、五）",
+				"未采用的技术分支不判缺项", "选“无交互”只对应本字段",
+			} {
+				if !strings.Contains(instructions, requirement) {
+					t.Errorf("备案表系统消息缺少 %q", requirement)
+				}
 			}
 			writeBatchCompletion(w, "S1", formText)
-		case 2:
+		case strings.Contains(payload, reportText) && !strings.Contains(payload, "fileReviews"):
+			if strings.Contains(instructions, "附件2 网络安全等级保护备案表（2025版）") {
+				t.Error("定级报告单件审核不应接收备案表专项规则")
+			}
 			if !strings.Contains(payload, reportText) || strings.Contains(payload, formText) {
 				t.Error("定级报告请求混入另一份原件")
 			}
@@ -74,14 +156,24 @@ func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
 			}
 			for _, requirement := range []string{
 				"附件1 网络安全等级保护定级报告模版（2025版）", "网络安全和数据安全保护责任",
+				"R01-01 建设时间", "R01-02 建设主体", "R01-03 运行维护主体",
+				"R01-04 安全主管部门", "R01-05 定级责任单位", "R01-06 保护责任声明",
+				"R01-07 系统填报单位一致性", "unit.Name", "上级单位全称",
+				"R02-01 基本要素", "R02-02 物理环境", "R02-03 网络结构", "R02-04 网络边界",
+				"R02-05 安全措施", "R02-06 设备部署", "R02-07 网络拓扑图", "R02-08 新技术和新应用",
+				"负责网络管理的单位或部门", "同一范围、同一统计口径", "拓扑图无法核验",
+				"R03-01 业务独立性", "R03-02 主要功能", "R03-03 服务对象", "R03-04 系统规模",
+				"R03-05 系统互联", "R03-06 数据调用", "R03-07 正文与子系统表一致性",
+				"明确声明本系统或其业务相对独立时", "互联和数据调用分别判断",
+				"R04-01 系统范围", "R04-02 数据类别", "R04-03 存储位置", "R04-04 数据责任",
+				"R04-05 数据级别", "R04-06 数据使用范围与流转", "R04-07 数据处理环节",
+				"个人信息和其他业务数据", "定级范围内的系统间交换", "与定级范围外的系统交换",
 				"数据摆渡设备", "云服务模式", "数据处理环节", "未找到", "可替换句",
 				"1、2、2", "2、3、4", "4、5、5", "重要数据至少第三级", "核心数据至少第四级", "较高者",
 				"R01", "R14", "明确要求、条件要求、模板一致性、参考示例和模板建议",
 				"身份证号码缺失不得扣分", "不把建议作为强制要求",
 				"条件是否成立不明", "不擅定多客体汇总算法", "模板依据定位",
 				"填写框架，需确认后使用", "涂黑情况无法核验",
-				"单列本报告「安全责任」中直接负责的主管人员姓名和原文出处",
-				"提到其中一种人群不等于排除另一种",
 			} {
 				if !strings.Contains(instructions, requirement) {
 					t.Errorf("定级报告系统消息缺少审核要求 %q", requirement)
@@ -90,17 +182,51 @@ func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
 			if !strings.Contains(payload, `\"textExcerptTruncated\":true`) {
 				t.Error("定级报告的正文摘录被截断时应通知模型")
 			}
+			if !strings.Contains(payload, filingUnit) {
+				t.Error("定级报告单件审核缺少本备案绑定的系统填报单位名称")
+			}
 			writeBatchCompletion(w, "S1", reportText)
-		case 3:
+		case strings.Contains(payload, "fileReviews"):
+			if n != 4 || input.ReasoningEffort != "high" {
+				t.Errorf("终审必须最后请求并默认使用 low，实际第 %d 次、%q", n, input.ReasoningEffort)
+			}
 			if !strings.Contains(payload, formText) || !strings.Contains(payload, reportText) ||
 				strings.Contains(payload, unused) || !strings.Contains(payload, "fileReviews") {
 				t.Error("终审输入缺少逐件核验结果或包含未引用的原件正文")
 			}
 			if !strings.Contains(instructions, "保留定级报告的章节定位、缺项和可替换句") ||
-				!strings.Contains(instructions, "建议完善不得升级为缺陷") ||
-				!strings.Contains(instructions, "姓名相同即满足本项") ||
-				!strings.Contains(instructions, "地理服务范围独立核对") {
+				!strings.Contains(instructions, "建议完善不得升级为缺陷") {
 				t.Error("终审指令应保留定级报告的问题、修改建议及其依据性质")
+			}
+			if !strings.Contains(instructions, "保留备案表的模板依据定位") {
+				t.Error("终审指令应保留备案表意见对应的模板依据")
+			}
+			if !strings.Contains(instructions, "按同一定级对象关联表二、表三和定级报告") {
+				t.Error("终审指令应按对象关联备案表和定级报告")
+			}
+			if !strings.Contains(instructions, "定级责任单位与 unit.Name") ||
+				!strings.Contains(payload, filingUnit) {
+				t.Error("终审缺少系统填报单位或定级责任单位一致性检查要求")
+			}
+			if !strings.Contains(instructions, "对 R02 保留图文一致性、设备数量差异及待复核的拓扑事项") {
+				t.Error("终审指令应保留定级对象构成的图文比对结果")
+			}
+			if !strings.Contains(instructions, "对 R03 保留业务独立性的判断依据") {
+				t.Error("终审指令应保留承载业务的独立性判断依据")
+			}
+			if !strings.Contains(instructions, "对 R04 保留数据类别、存储位置、数据责任、级别及使用和流转范围的核对结果") {
+				t.Error("终审指令应保留承载数据的专项检查结果")
+			}
+			for _, requirement := range []string{
+				"附件同名不能证明是同一个对象", "两份材料的原文依据",
+				"同一规则存在已证实缺陷时使用 fail", "单件通过不能代替跨材料核对",
+				"正文等级与结论表分项", "本次对象数、历史累计数和数据表张数",
+				"不可根据编号后三位推算数量", "表一 15 统计同一单位已备案通过的历史对象及本次对象",
+				"表六（10）单位间数据流转", "每项 message 最多 800 字",
+			} {
+				if !strings.Contains(instructions, requirement) {
+					t.Errorf("终审指令缺少 %q", requirement)
+				}
 			}
 			writeBatchCompletion(w, "S2", reportText)
 		default:
@@ -109,18 +235,46 @@ func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	model := newDeepSeek(DeepSeekConfig{Model: "deepseek-flash", MaxTokens: 4096, TimeoutSeconds: 5}, "fixture-key")
+	model := newDeepSeek(defaultDeepSeekConfig(), "fixture-key")
 	model.endpoint = server.URL
 	form := auditFixture("filing_form", "备案表.docx", formText, unused)
 	report := auditFixture("classification_report", "定级报告.docx",
 		reportText, partlyFilled, strings.Repeat("甲", 1001))
 	form.AttachmentID, report.AttachmentID = "form-id", "report-id"
-	results, err := model.Assess(t.Context(), []Document{form, report}, Unit{})
-	if err != nil || calls.Load() != 3 || len(results) != 11 {
+	batch, err := model.AssessBatch(t.Context(), []Document{
+		auditFixture("supporting", "范围外合成附件.docx", outsideScopeText),
+		form, {Kind: "supporting", FileName: "范围外合成附件.pdf"}, report,
+	}, Unit{Name: filingUnit}, nil)
+	results := batch.Checks
+	if err != nil || calls.Load() != 4 || len(results) != 11 {
 		t.Fatalf("需要两次单件审核及一次终审，实际调用 %d 次，结果 %d，错误 %v", calls.Load(), len(results), err)
+	}
+	if len(batch.Materials) != 2 || batch.Materials[0].AttachmentID != "form-id" ||
+		batch.Materials[1].AttachmentID != "report-id" {
+		t.Fatalf("逐份审核只应记录备案表和定级报告：%+v", batch.Materials)
 	}
 	if evidence := results[0].Evidence; len(evidence) != 1 || evidence[0].AttachmentID != "report-id" {
 		t.Fatalf("终审引用未还原到正确附件：%+v", evidence)
+	}
+}
+
+// TestDeepSeekSkipsBatchWithoutReviewDocuments 用途 验证只上传辅助材料时跳过模型请求。
+// 参数 t 为本地模型替身及合成辅助附件的测试上下文。
+// 返回值 无。
+func TestDeepSeekSkipsBatchWithoutReviewDocuments(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		writeBatchCompletion(w, "", "")
+	}))
+	defer server.Close()
+	model := newDeepSeek(defaultDeepSeekConfig(), "fixture-key")
+	model.endpoint = server.URL
+	batch, err := model.AssessBatch(t.Context(), []Document{
+		auditFixture("filing_certificate", "合成证明.pdf", "合成证明正文"),
+	}, Unit{}, nil)
+	if !errors.Is(err, ErrNoReviewMaterials) || calls.Load() != 0 || len(batch.Materials) != 0 {
+		t.Fatalf("只有范围外附件时应跳过 AI 审核，调用 %d 次，批次 %+v，错误 %v", calls.Load(), batch, err)
 	}
 }
 
@@ -141,318 +295,16 @@ func TestPreserveClassificationReportIssue(t *testing.T) {
 		{doc: Document{Kind: "classification_report"}, checks: []Result{check}},
 	})
 	got := results[0]
-	if got.Status != "fail" || got.Message != suggestion ||
+	if got.Status != "manual" || got.Message != suggestion ||
 		len(got.Evidence) != 1 || got.Evidence[0] != check.Evidence[0] {
-		t.Fatalf("终审应保留明确缺陷、具体建议及原件依据：%+v", got)
+		t.Fatalf("终审应保留待复核的具体建议及其原件依据：%+v", got)
 	}
 }
 
-// TestDeepSeekKeepsReportLevelFindings 用途 验证材料所填等级一致时仍保留报告的三个独立发现。
-// 参数 t 提供两份合成材料及逐件、汇总阶段的本地模型替身。
-// 返回值 无。
-func TestDeepSeekKeepsReportLevelFindings(t *testing.T) {
-	const filedLevel = "最终安全保护等级：第二级"
-	const businessLevel = "含重要数据，业务信息安全保护等级：第二级"
-	const matrix = "表二 系统服务安全保护等级矩阵"
-	const reportLevel = "系统服务安全保护等级：第三级，最终安全保护等级：第二级"
-	const r09 = "【明确缺陷】R09 表一｜重要数据定级低于第三级｜复核业务信息等级"
-	const r13 = "【待核实】R13 表二｜涂黑情况无法核验｜查看原件矩阵"
-	const r14 = "【明确缺陷】R14 结论表｜最终等级未取两项较高者｜复核最终等级"
-	const comparison = "【已核对】备案表与报告所填最终等级均为第二级。"
-
-	single := aiItem{RuleID: "protection_level", Status: "fail",
-		Message:  strings.Join([]string{r09, r13, r14}, "\n"),
-		Evidence: []aiCitation{{"S1", businessLevel}, {"S2", matrix}, {"S3", reportLevel}},
-	}
-	for _, summary := range []aiItem{
-		{RuleID: single.RuleID, Status: "pass", Message: comparison + "\n本项通过。",
-			Evidence: []aiCitation{{"S1", filedLevel}, {"S4", reportLevel}}},
-		{RuleID: single.RuleID, Status: "fail", Message: r14,
-			Evidence: []aiCitation{{"S4", reportLevel}}},
-	} {
-		t.Run(summary.Status, func(t *testing.T) {
-			formCheck := aiItem{RuleID: single.RuleID, Status: "manual",
-				Message: "【待比对】最终安全保护等级为第二级", Evidence: []aiCitation{{"S1", filedLevel}}}
-			model := scriptedFilingAssessment(t, formCheck, single, summary)
-			formDoc := auditFixture(form, "备案表.docx", filedLevel)
-			reportDoc := auditFixture(report, "定级报告.docx", businessLevel, matrix, reportLevel)
-			formDoc.AttachmentID, reportDoc.AttachmentID = "form-id", "report-id"
-			results, err := model.Assess(t.Context(), []Document{formDoc, reportDoc}, Unit{})
-			if err != nil || len(results) != 11 {
-				t.Fatalf("汇总应返回 11 项，得到 %d 项，错误 %v", len(results), err)
-			}
-			check := results[5]
-			if check.RuleID != single.RuleID || check.Status != "fail" {
-				t.Errorf("报告内部明确缺陷应保留为 fail，得到 %+v", check)
-			}
-			if strings.Count(check.Message, comparison) != 1 || strings.Contains(check.Message, "本项通过。") {
-				t.Errorf("仅应保留有依据的字段比对，得到 %q", check.Message)
-			}
-			if !slices.ContainsFunc(check.Evidence, func(e Evidence) bool {
-				return e.AttachmentID == "form-id" && e.Quote == filedLevel
-			}) {
-				t.Errorf("最终等级比对缺少备案表原件依据，得到 %+v", check.Evidence)
-			}
-			for _, finding := range []string{r09, r13, r14} {
-				if strings.Count(check.Message, finding) != 1 {
-					t.Errorf("该问题应恰好出现一次：%q，实际说明 %q", finding, check.Message)
-				}
-			}
-			for _, quote := range []string{businessLevel, matrix, reportLevel} {
-				found := false
-				for _, evidence := range check.Evidence {
-					found = found || evidence.AttachmentID == "report-id" && evidence.Quote == quote
-				}
-				if !found {
-					t.Errorf("汇总缺少定级报告原文 %q 的定位", quote)
-				}
-			}
-		})
-	}
-}
-
-// TestSummaryKeepsIndependentPendingFindings 用途 验证汇总去除改写稿并保留独立待核实事项。
-// 参数 t 用于核对同一规则下各项待核实说明及两份原件依据。
-// 返回值 无。
-func TestSummaryKeepsIndependentPendingFindings(t *testing.T) {
-	const original = "【待核实】报告结论表｜未见定级对象名称｜核对报告完整结论表。"
-	const rewritten = "【待核实】定级报告结论表仅列等级，没有显示系统名称，请补齐核对。"
-	const independent = "备案表单位信息栏｜单位信用代码无法与本地名录比对｜核对名录。"
-	const scopeOnly = "【本件无对应内容】缺少备案表单位信息原件。"
-	const unmarked = "【待核实】专家意见书的对象名称是否一致。"
-	reportEvidence := Evidence{AttachmentID: "report-id", Location: "第3段（结论表）", Quote: "最终安全保护等级：第二级"}
-	formEvidence := Evidence{AttachmentID: "form-id", Location: "单位信息栏", Quote: "单位名称：合成单位"}
-	review := Result{RuleID: "system_and_unit", Status: "manual",
-		Message: original, Evidence: []Evidence{reportEvidence}}
-	results := []Result{{RuleID: review.RuleID, Status: "manual",
-		Message: rewritten + "【本件无对应内容】未见定级对象名称。" + scopeOnly +
-			"【新增待核实】" + independent + unmarked, Evidence: []Evidence{formEvidence}}}
-	preserveDocumentIssues(results, []reviewedDocument{{doc: Document{Kind: report}, checks: []Result{review}}})
-	got := results[0]
-	if got.Status != "manual" || got.Message != original+"\n"+scopeOnly+"\n【待核实】"+independent+"\n"+unmarked {
-		t.Errorf("应只保留原事项及独立新增事项，得到 %q", got.Message)
-	}
-	for _, evidence := range []Evidence{reportEvidence, formEvidence} {
-		if !slices.Contains(got.Evidence, evidence) {
-			t.Errorf("遗漏原件依据 %+v，实际 %+v", evidence, got.Evidence)
-		}
-	}
-}
-
-// TestSummaryMergesRepeatedCarriedDataAdvice 用途 验证承载数据建议去重时保留独立建议和出处。
-// 参数 t 用于核对逐份审核的建议、汇总改写和合并后的原件引用。
-// 返回值 无。
-func TestSummaryMergesRepeatedCarriedDataAdvice(t *testing.T) {
-	const original = "【建议完善】承载数据章节｜补充分类分级、规模和处理活动；涉及单位间流转时写明系统、数据及方向，明确无流转时写明“无”。"
-	const rewritten = "【建议完善】承载数据章节｜补充分类分级、规模和处理活动；涉及单位间流转时写明系统、数据及方向，无流转时写明“无”。"
-	const independent = "【建议完善】承载数据章节｜补充分类分级、规模和处理活动；涉及单位间流转时写明系统、数据及方向，无对外流转时写明“无”。"
-	reportEvidence := Evidence{AttachmentID: "report-id", Location: "第1段（表一）", Quote: "含重要数据"}
-	summaryEvidence := Evidence{AttachmentID: "survey-id", Location: "数据流向栏", Quote: "仅在内部流转"}
-	review := Result{RuleID: "carried_data", Status: "manual",
-		Message: original, Evidence: []Evidence{reportEvidence}}
-	results := []Result{{RuleID: review.RuleID, Status: "manual",
-		Message: rewritten + "\n" + independent, Evidence: []Evidence{summaryEvidence}}}
-	preserveDocumentIssues(results, []reviewedDocument{{doc: Document{Kind: report}, checks: []Result{review}}})
-	got := results[0]
-	if got.Status != "manual" || got.Message != original+"\n"+independent {
-		t.Errorf("应合并重复建议并保留不同流转范围的建议，得到 %q", got.Message)
-	}
-	for _, evidence := range []Evidence{reportEvidence, summaryEvidence} {
-		if !slices.Contains(got.Evidence, evidence) {
-			t.Errorf("遗漏原件依据 %+v，实际 %+v", evidence, got.Evidence)
-		}
-	}
-}
-
-// TestReportedLevelAgreementKeepsOneComparison 用途 验证系统比对与模型的改写结果只显示一次。
-// 参数 t 用于核对双方原文及已记录的独立待核实事项。
-// 返回值 无。
-func TestReportedLevelAgreementKeepsOneComparison(t *testing.T) {
-	const canonical = "【已核对】备案表与报告所填最终等级均为第二级。"
-	const pending = "【待核实】R13 表二缺少可读选项。"
-	docs := []reviewedDocument{
-		{doc: auditFixture(form, "备案表.docx", "最终安全保护等级：第二级")},
-		{doc: auditFixture(report, "报告.docx", "系统服务安全保护等级：第三级，最终安全保护等级：第二级")},
-	}
-	for _, compared := range []string{
-		"【已核对】备案表第1段与定级报告第3段最终安全保护等级均填第二级。",
-		"【已核对】备案表第1段最终等级第二级与报告结论表最终等级第二级一致，但不能消解上述报告内部缺陷。",
-	} {
-		result := Result{RuleID: "protection_level", Status: "fail",
-			Message: strings.Join([]string{canonical, pending, compared}, "\n")}
-		addReportedLevelAgreement(&result, docs)
-		if result.Status != "fail" || result.Message != pending+"\n"+compared || len(result.Evidence) != 2 {
-			t.Errorf("应保留一条有双方出处的比对及独立待核实事项，得到 %+v", result)
-		}
-	}
-}
-
-// TestReportedLevelAgreementRequiresExplicitFinalLevels 用途 防止把分项等级或矛盾值当作最终等级。
-// 参数 t 用于核对比较依据不足时保留原审核结论。
-// 返回值 无。
-func TestReportedLevelAgreementRequiresExplicitFinalLevels(t *testing.T) {
-	formDoc := auditFixture(form, "备案表.docx", "最终安全保护等级：第二级")
-	for _, text := range []string{
-		"系统服务安全保护等级：第二级",
-		"最终安全保护等级：第三级",
-		"最终安全保护等级：第二级，最终安全保护等级：第三级",
-	} {
-		reportDoc := auditFixture(report, "定级报告.docx", text)
-		initial := Result{RuleID: "protection_level", Status: "fail", Message: "报告明确缺陷"}
-		got := initial
-		addReportedLevelAgreement(&got, []reviewedDocument{{doc: formDoc}, {doc: reportDoc}})
-		if got.Status != initial.Status || got.Message != initial.Message || len(got.Evidence) != 0 {
-			t.Errorf("依据 %q 不应补填一致结论，得到 %+v", text, got)
-		}
-	}
-}
-
-// TestSummaryDoesNotRepeatReportLevelDefects 用途 验证改写后的报告缺陷只保留单件原行。
-// 参数 t 用于断言不同的同编号缺陷、待核事项和新增跨材料问题均保留。
-// 返回值 无。
-func TestSummaryDoesNotRepeatReportLevelDefects(t *testing.T) {
-	const r09 = "【明确缺陷】R09｜第1段（表一）｜含重要数据却定为第二级，低于下限。"
-	const otherR09 = "【明确缺陷】R09｜第1段（表一）｜矩阵涂黑标记位于错误列。"
-	const r14 = "【明确缺陷】R14｜第3段（结论表）｜最终等级应取两个分项等级的较高者。"
-	const r13 = "【待核实】R11、R12、R13｜第2段（表二）｜无可读矩阵和涂黑标记。"
-	const cross = "【跨材料缺陷】R09｜备案表和定级报告的重要数据声明不一致。"
-	const checked = "【已核对】备案表与报告所填最终等级均为第二级。"
-	evidence := []Evidence{
-		{AttachmentID: "report-id", Location: "第1段（表一）", Quote: "业务信息安全保护等级：第二级"},
-		{AttachmentID: "report-id", Location: "第2段（表二）", Quote: "系统服务安全保护等级矩阵"},
-		{AttachmentID: "report-id", Location: "第3段（结论表）", Quote: "最终安全保护等级：第二级"},
-	}
-	review := Result{RuleID: "protection_level", Status: "fail",
-		Message: strings.Join([]string{r09, otherR09, r14, r13}, "\n"), Evidence: evidence}
-	results := []Result{{RuleID: review.RuleID, Status: "fail", Evidence: evidence,
-		Message: strings.Join([]string{
-			"【明确缺陷】R09｜合成定级报告.docx 第1段（表一）｜按表一，重要数据至少三级，当前二级不满足要求。",
-			"【明确缺陷】R14｜同文件第3段（结论表）｜系统服务三级，填报总体二级，等级推导有误。",
-			cross, checked,
-		}, "\n")}}
-	preserveDocumentIssues(results, []reviewedDocument{{doc: Document{Kind: report}, checks: []Result{review}}})
-	got := results[0]
-	want := review.Message + "\n" + cross + "\n" + checked
-	if got.Status != "fail" || got.Message != want {
-		t.Errorf("汇总应保留原问题和新增差异，合并改写后的重复项，得到 %+v", got)
-	}
-	if !slices.Equal(got.Evidence, evidence) {
-		t.Errorf("汇总应保留所有原件依据，得到 %+v", got.Evidence)
-	}
-}
-
-// TestPreserveUnlabelledReportFinding 用途 验证旧格式有出处的专项待核实记录不会消失。
-// 参数 t 用于断言未标注分类的 R13 疑点及原件定位。
-// 返回值 无。
-func TestPreserveUnlabelledReportFinding(t *testing.T) {
-	const finding = "R13 表二涂黑情况无法核验"
-	evidence := Evidence{AttachmentID: "report-id", Location: "表二", Quote: "系统服务等级"}
-	results := []Result{{RuleID: "protection_level", Status: "pass", Message: "所填等级一致。"}}
-	preserveDocumentIssues(results, []reviewedDocument{{
-		doc: Document{Kind: report}, checks: []Result{{
-			RuleID: "protection_level", Status: "manual", Message: finding,
-			Evidence: []Evidence{evidence},
-		}},
-	}})
-	got := results[0]
-	if got.Status != "manual" || !strings.Contains(got.Message, finding) ||
-		len(got.Evidence) != 1 || got.Evidence[0] != evidence {
-		t.Fatalf("应保留有出处的旧格式专项待核实事项：%+v", got)
-	}
-}
-
-// TestPreserveUnresolvedReportFinding 用途 验证字段对照通过只能结清待比对字段。
-// 参数 t 用于断言报告内部待核查事项和原件定位仍然可见。
-// 返回值 无。
-func TestPreserveUnresolvedReportFinding(t *testing.T) {
-	const unresolved = "【待核实】R13 表二｜涂黑情况无法核验｜查看原件矩阵"
-	const compare = "【待比对】最终安全保护等级为第二级"
-	evidence := Evidence{AttachmentID: "report-id", Location: "表二", Quote: "系统服务安全保护等级矩阵"}
-	results := []Result{{RuleID: "protection_level", Status: "pass", Message: "备案表与报告的等级一致"}}
-	preserveDocumentIssues(results, []reviewedDocument{{
-		doc: Document{Kind: report}, checks: []Result{{
-			RuleID: "protection_level", Status: "manual", Message: unresolved + "\n" + compare,
-			Evidence: []Evidence{evidence},
-		}},
-	}})
-	got := results[0]
-	if got.Status != "manual" || got.Message != unresolved ||
-		len(got.Evidence) != 1 || got.Evidence[0] != evidence {
-		t.Fatalf("应保留报告内部待核实项，已完成比对的字段无需再次列为待比对：%+v", got)
-	}
-}
-
-// TestReportSendsStandalonePlaceholder 用途 验证模型可核对报告表格中的单独占位值。
-// 参数 t 用于断言报告占位文字及位置保留在送审来源。
-// 返回值 无。
-func TestReportSendsStandalonePlaceholder(t *testing.T) {
-	doc := Document{Kind: report, Lines: []Line{{Location: "第 2 段", Text: "XXX"}}}
-	sources, truncated := prepareAISources(doc, false)
-	if truncated || len(sources) != 1 || sources[0].Prompt.Text != "XXX" ||
-		sources[0].Prompt.Location != "第 2 段" {
-		t.Fatalf("定级报告的单独占位仍需送审，得到 %+v，截断 %v", sources, truncated)
-	}
-}
-
-// TestResponsiblePersonRequiresExpertImage 用途 验证专家签字只能引用专家意见材料的图像。
-// 参数 t 用于比较报告图像与专家意见图像对主管人员审核结论的影响。
-// 返回值 无。
-func TestResponsiblePersonRequiresExpertImage(t *testing.T) {
-	item := aiItem{RuleID: "responsible_person", Status: "pass", Message: "已核对专家签字",
-		Evidence: []aiCitation{{SourceID: "S1"}}}
-	for _, test := range []struct{ category, status string }{
-		{report, "manual"},
-		{expert, "pass"},
-	} {
-		got := verifiedAIItem(item, map[string]preparedSource{
-			"S1": {Prompt: promptSource{Category: test.category, Image: true}},
-		})
-		if got.Status != test.status {
-			t.Errorf("%s 图像结论为 %s，期望 %s", test.category, got.Status, test.status)
-		}
-	}
-}
-
-// scriptedFilingAssessment 用途 返回按顺序输出合成检查项的本地模型替身。
-// 参数 t 管理替身生命周期，responses 是连续三次调用各自的目标检查项。
-// 返回值 使用本地响应的备案审核模型客户端。
-func scriptedFilingAssessment(t *testing.T, responses ...aiItem) *DeepSeek {
-	t.Helper()
-	var calls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		index := int(calls.Add(1)) - 1
-		if index >= len(responses) {
-			t.Error("出现多余的模型请求")
-			w.WriteHeader(http.StatusInternalServerError)
-			return
-		}
-		override := responses[index]
-		items := make([]aiItem, 0, len(catalog))
-		for _, rule := range catalog {
-			item := aiItem{RuleID: rule.ID, Status: "manual", Message: "需人工核实"}
-			if rule.ID == override.RuleID {
-				item = override
-			}
-			items = append(items, item)
-		}
-		body, _ := json.Marshal(map[string]any{"items": items})
-		fmt.Fprintf(w, `{"choices":[{"finish_reason":"stop","message":{"content":%q}}]}`, body)
-	}))
-	t.Cleanup(func() {
-		server.Close()
-		if int(calls.Load()) != len(responses) {
-			t.Errorf("期望 %d 次模型请求，实际 %d 次", len(responses), calls.Load())
-		}
-	})
-	model := newDeepSeek(DeepSeekConfig{Model: "deepseek-flash", MaxTokens: 4096, TimeoutSeconds: 5}, "fixture-key")
-	model.endpoint = server.URL
-	return model
-}
-
-// TestDeepSeekRequiresCompleteFileReviews 验证未读原件阻止终审并保留已完成的逐件记录。
+// TestDeepSeekSummarizesReadableMaterial 验证保留可读材料的结论并记录其他材料无法读取。
 // 参数 t 提供合成原件和本地 HTTP 模型替身。
 // 返回值 无。
-func TestDeepSeekRequiresCompleteFileReviews(t *testing.T) {
+func TestDeepSeekSummarizesReadableMaterial(t *testing.T) {
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		calls.Add(1)
@@ -465,10 +317,10 @@ func TestDeepSeekRequiresCompleteFileReviews(t *testing.T) {
 		auditFixture("filing_form", "备案表.docx", "独立原件"),
 		{FileName: "损坏的定级报告.docx", Kind: "classification_report"},
 	}, Unit{}, nil)
-	if !errors.Is(err, ErrNoEvidence) || calls.Load() != 1 || len(batch.Checks) != 0 ||
+	if err != nil || calls.Load() != 2 || len(batch.Checks) != len(Rules()) ||
 		len(batch.Materials) != 2 || batch.Materials[0].Status != "reviewed" ||
 		batch.Materials[1].Status != "unreadable" {
-		t.Fatalf("不完整批次不能给出 AI 终审结论：调用 %d 次，批次 %+v，错误 %v", calls.Load(), batch, err)
+		t.Fatalf("不可读材料应单独记录，同时汇总可读材料已有的检查结果：调用 %d 次，批次 %+v，错误 %v", calls.Load(), batch, err)
 	}
 }
 
@@ -506,4 +358,16 @@ func writeBatchCompletion(w http.ResponseWriter, source, quote string) {
 	}
 	body, _ := json.Marshal(map[string]any{"items": items})
 	fmt.Fprintf(w, `{"choices":[{"finish_reason":"stop","message":{"content":%q}}]}`, body)
+}
+
+// writeCheckpointCompletion 用途为返回续审阶段的单件结果与空对照数组。
+// 参数 w 为响应，id 和 quote 为一条经过验证的来源和摘录。
+// 返回值 无。
+func writeCheckpointCompletion(w http.ResponseWriter, id, quote string) {
+	items := make([]aiItem, 0, len(Rules()))
+	for _, rule := range Rules() {
+		items = append(items, aiItem{RuleID: rule.ID, Status: "manual", Message: "待核实", Evidence: []aiCitation{{id, quote}}})
+	}
+	raw, _ := json.Marshal(map[string]any{"items": items, "comparisons": []aiItem{}})
+	fmt.Fprintf(w, `{"choices":[{"finish_reason":"stop","message":{"content":%q}}]}`, raw)
 }

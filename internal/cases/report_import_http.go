@@ -119,7 +119,7 @@ func (s *Service) createReportImportHTTP(w http.ResponseWriter, r *http.Request,
 	if institution != "" {
 		selectedField = "implementationId"
 	}
-	part, requestID, selected, err := importUploadFields(r.MultipartForm, selectedField)
+	part, selection, err := importUploadFields(r.MultipartForm, selectedField)
 	if err != nil {
 		respondError(w, err)
 		return
@@ -133,28 +133,39 @@ func (s *Service) createReportImportHTTP(w http.ResponseWriter, r *http.Request,
 		respondError(w, ErrFileSize)
 		return
 	}
-	result, err := s.stageReportImport(r, part, institution, requestID, selected, identity, sendForReview)
+	result, err := s.stageReportImport(r, part, institution, selection, identity, sendForReview)
 	respond(w, http.StatusCreated, result, err)
 }
 
 // importUploadFields 用途为拒绝重复、缺失及不受支持的上传字段。
-// 参数 form 为受大小限制的已解析表单，selectedField 为办理端的关联字段。
-// 返回值 报告部分、请求标识、所选关联或参数错误。
-func importUploadFields(form *multipart.Form, selectedField string) (*multipart.FileHeader, string, string, error) {
+// 参数 form 为已解析表单，selectedField 为办理端要求的关联字段。
+// 返回值 报告文件、请求及计划与人员的选择，或参数错误。
+func importUploadFields(form *multipart.Form, selectedField string) (*multipart.FileHeader, reportImportSelection, error) {
 	request, selected, file := form.Value["requestId"], form.Value[selectedField], form.File["file"]
-	if len(form.Value) != 2 || len(form.File) != 1 || len(request) != 1 ||
-		len(selected) != 1 || len(file) != 1 || !validID(request[0]) || !validID(selected[0]) {
-		return nil, "", "", ErrInvalid
+	people, hasPerson := form.Value["assessmentPersonId"]
+	fieldCount := 2
+	var person string
+	if hasPerson {
+		if selectedField != "implementationId" || len(people) != 1 || !validID(people[0]) {
+			return nil, reportImportSelection{}, ErrInvalid
+		}
+		fieldCount++
+		person = strings.ToLower(people[0])
 	}
-	return file[0], strings.ToLower(request[0]), strings.ToLower(selected[0]), nil
+	if len(form.Value) != fieldCount || len(form.File) != 1 || len(request) != 1 ||
+		len(selected) != 1 || len(file) != 1 || !validID(request[0]) || !validID(selected[0]) {
+		return nil, reportImportSelection{}, ErrInvalid
+	}
+	return file[0], reportImportSelection{requestID: strings.ToLower(request[0]),
+		targetID: strings.ToLower(selected[0]), assessmentPersonID: person}, nil
 }
 
 // stageReportImport 用途为复用机构报告的内容校验及附件目录，失败时清理未入库文件。
-// 参数 r、part 为导入请求及文件，institution、requestID、selected、identity 描述匹配范围。
+// 参数 r、part 为导入请求及文件，institution、selection、identity 描述机构、关联选择及文件名。
 // sendForReview 表示是否在登记后直接送审。
 // 返回值 办理回执或校验、写入错误。
 func (s *Service) stageReportImport(r *http.Request, part *multipart.FileHeader,
-	institution, requestID, selected string, identity reportFileIdentity, sendForReview bool,
+	institution string, selection reportImportSelection, identity reportFileIdentity, sendForReview bool,
 ) (mutation, error) {
 	source, err := part.Open()
 	if err != nil {
@@ -166,7 +177,7 @@ func (s *Service) stageReportImport(r *http.Request, part *multipart.FileHeader,
 	if err != nil {
 		return mutation{}, err
 	}
-	result, replayed, err := s.importReport(r.Context(), institution, requestID, selected, identity, file, sendForReview)
+	result, replayed, err := s.importReport(r.Context(), institution, selection, identity, file, sendForReview)
 	if err != nil || replayed {
 		if cleanup := s.discardUnreferenced(r.Context(), file.fileKey); cleanup != nil {
 			slog.Warn("未登记的导入报告暂待清理")

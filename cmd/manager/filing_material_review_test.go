@@ -53,11 +53,38 @@ func TestFilingMaterialReviewScope(t *testing.T) {
 	city := accessLogin(t, hit, "audit-330800", "330800")
 	assertFilingMaterialReview(t, hit, county, city, own, other)
 	assertFilingContentPrecheck(t, hit, county, own, other)
+	assertFilingWordLayout(t, db, hit, county, city, own)
 	if _, err := db.Exec(t.Context(), "UPDATE business_cases SET material_revision=material_revision+1 WHERE id=$1", own); err != nil {
 		t.Fatal(err)
 	}
 	if result := hit(county, "GET", "/api/v1/filings/"+own+"/prechecks/review", nil, 200); strings.Contains(result.Body.String(), "请补充盖章后的材料") {
 		t.Fatal("新版材料沿用了旧版人工意见")
+	}
+}
+
+// assertFilingWordLayout 用途 核对版式接口沿用原件访问范围并返回相同的 DOCX。
+// 参数 t、db、hit 为隔离验证上下文，county、city 为已登录监管员，filingID 为合成备案。
+// 返回值 无。
+func assertFilingWordLayout(t *testing.T, db *pgxpool.Pool, hit requestAccess,
+	county, city *http.Cookie, filingID string,
+) {
+	t.Helper()
+	var attachmentID string
+	err := db.QueryRow(t.Context(), `SELECT id FROM case_attachments
+		WHERE case_id=$1 AND kind='classification_report'`, filingID).Scan(&attachmentID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := "/api/v1/filings/" + filingID + "/attachments/" + attachmentID
+	path := base + "/text?layout=word"
+	hit(nil, http.MethodGet, path, nil, http.StatusUnauthorized)
+	original := hit(county, http.MethodGet, base, nil, http.StatusOK)
+	for _, reviewer := range []*http.Cookie{county, city} {
+		preview := hit(reviewer, http.MethodGet, path, nil, http.StatusOK)
+		if !bytes.Equal(preview.Body.Bytes(), original.Body.Bytes()) ||
+			preview.Header().Get("Cache-Control") != "no-store" {
+			t.Fatal("版式预览应返回未经修改的备案附件")
+		}
 	}
 }
 
@@ -80,7 +107,7 @@ func filingReviewRoutes(t *testing.T, db *pgxpool.Pool, filingID string) request
 	if err != nil {
 		t.Fatal(err)
 	}
-	checks := precheck.New(db, materialSource(records), materialContent(records, false))
+	checks := precheck.New(db, materialSource(records), materialContent(records, nil))
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	go func() { defer close(done); checks.Run(ctx) }()
@@ -148,6 +175,40 @@ func assertFilingContentPrecheck(t *testing.T, hit requestAccess, county *http.C
 	assertFilingIssueReviews(t, hit, county, own, other, job)
 }
 
+// assertFilingMaterialReview 检查真实接口保存、拒绝跨区和并发旧版本写入。
+// 参数 t、hit 为测试环境，county、city 为会话，own、other 为不同辖区备案。
+// 返回值 无。
+func assertFilingMaterialReview(t *testing.T, hit requestAccess, county, city *http.Cookie, own, other string) {
+	t.Helper()
+	path := "/api/v1/filings/" + own + "/prechecks/review"
+	outside := "/api/v1/filings/" + other + "/prechecks/review"
+	hit(nil, "GET", path, nil, 401)
+	hit(county, "GET", outside, nil, 404)
+	hit(city, "GET", outside, nil, 200)
+	result := hit(county, "GET", path, nil, 200)
+	var review struct {
+		MaterialRevision int64 `json:"materialRevision"`
+		Items            []struct {
+			RuleID string `json:"ruleId"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(result.Body.Bytes(), &review); err != nil || len(review.Items) != 11 {
+		t.Fatalf("未返回完整的 11 项检查: %v", err)
+	}
+	rule := "/" + review.Items[3].RuleID
+	body := map[string]any{"status": "fail", "remark": "请补充盖章后的材料",
+		"materialRevision": review.MaterialRevision, "expectedVersion": 0}
+	hit(county, "PUT", outside+rule, body, 404)
+	hit(county, "PUT", path+rule, body, 200)
+	hit(city, "PUT", path+rule, body, 409)
+	persisted := hit(city, "GET", path, nil, 200)
+	if !strings.Contains(persisted.Body.String(), "请补充盖章后的材料") {
+		t.Fatal("辖区内另一审核席位未读取到已保存的意见")
+	}
+	hit(county, "POST", "/api/v1/filings/"+own+"/prechecks", nil, 202)
+	hit(county, "POST", "/api/v1/filings/"+other+"/prechecks", nil, 404)
+}
+
 // assertFilingIssueReviews 用途 验证同一备案的逐条复核及历史归档可从真实接口读取。
 // 参数 t、hit、county、own、other、job 为测试、路由、会话、两个备案及完成任务。
 // 返回值 无。
@@ -191,38 +252,4 @@ func assertFilingIssueReviews(t *testing.T, hit requestAccess, county *http.Cook
 		t.Fatalf("批次归档后丢失人工复核：%s", history)
 	}
 	hit(county, "PUT", path+"/"+issue+"/review", decision, 409)
-}
-
-// assertFilingMaterialReview 检查真实接口保存、拒绝跨区和并发旧版本写入。
-// 参数 t、hit 为测试环境，county、city 为会话，own、other 为不同辖区备案。
-// 返回值 无。
-func assertFilingMaterialReview(t *testing.T, hit requestAccess, county, city *http.Cookie, own, other string) {
-	t.Helper()
-	path := "/api/v1/filings/" + own + "/prechecks/review"
-	outside := "/api/v1/filings/" + other + "/prechecks/review"
-	hit(nil, "GET", path, nil, 401)
-	hit(county, "GET", outside, nil, 404)
-	hit(city, "GET", outside, nil, 200)
-	result := hit(county, "GET", path, nil, 200)
-	var review struct {
-		MaterialRevision int64 `json:"materialRevision"`
-		Items            []struct {
-			RuleID string `json:"ruleId"`
-		} `json:"items"`
-	}
-	if err := json.Unmarshal(result.Body.Bytes(), &review); err != nil || len(review.Items) != 11 {
-		t.Fatalf("未返回完整的 11 项检查: %v", err)
-	}
-	rule := "/" + review.Items[3].RuleID
-	body := map[string]any{"status": "fail", "remark": "请补充盖章后的材料",
-		"materialRevision": review.MaterialRevision, "expectedVersion": 0}
-	hit(county, "PUT", outside+rule, body, 404)
-	hit(county, "PUT", path+rule, body, 200)
-	hit(city, "PUT", path+rule, body, 409)
-	persisted := hit(city, "GET", path, nil, 200)
-	if !strings.Contains(persisted.Body.String(), "请补充盖章后的材料") {
-		t.Fatal("辖区内另一审核席位未读取到已保存的意见")
-	}
-	hit(county, "POST", "/api/v1/filings/"+own+"/prechecks", nil, 202)
-	hit(county, "POST", "/api/v1/filings/"+other+"/prechecks", nil, 404)
 }

@@ -59,7 +59,7 @@ func (s *Service) materialsInScope(ctx context.Context, kind, id, institution st
 	return snapshot, err
 }
 
-// readMaterials 将可空的连接结果转成由已存在附件组成的快照。
+// readMaterials 用途为将可空的连接结果转成实际存在的附件快照。
 // 参数 rows 为数据库返回的记录和附件列。
 // 返回值 数据库读取得到的快照，或没有该记录及数据库错误。
 func readMaterials(rows pgx.Rows) (MaterialSnapshot, error) {
@@ -132,7 +132,7 @@ func validateMaterialUpload(ctx context.Context, tx pgx.Tx, current stateRow, ki
 	if err := current.checkInstitutionEdit(institution); err != nil {
 		return err
 	}
-	if !editable(current.status) {
+	if !caseEditable(ctx, kind, current.status, current.operatorOrigin) {
 		return ErrConflict
 	}
 	if !allowedUploadKind(kind, upload.Kind, current.submissionProfile, scopedMaterialUpload(ctx, kind, institution != "")) {
@@ -248,7 +248,7 @@ func packageCoverage(kind string) []string {
 	return nil
 }
 
-// closeValidatedMaterial 用实际登记的替代附件关闭同类异常。
+// closeValidatedMaterial 用途为按已登记附件的实际覆盖范围关闭材料异常。
 // 参数 ctx、tx 为材料事务，id 为父记录，row 为已验证的附件。
 // 返回值 异常和关闭通知均写入时为 nil，否则返回事务错误。
 func closeValidatedMaterial(ctx context.Context, tx pgx.Tx, id string, row Attachment) error {

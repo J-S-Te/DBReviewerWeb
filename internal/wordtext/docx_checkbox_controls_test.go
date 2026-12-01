@@ -18,9 +18,9 @@ xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"><w:body>
 <w:r><w:t>其他</w:t></w:r></w:p>
 <w:p><w:sdt><w:sdtPr/><w:sdtContent><w:r><w:t>一般控件内容</w:t></w:r></w:sdtContent></w:sdt></w:p>
 </w:body></w:document>`
-	paragraphs, err := readParagraphs([]byte(document))
-	if err != nil || len(paragraphs) != 2 || paragraphs[0].Text != "适用范围☑省内□跨省☑其他" ||
-		paragraphs[1].Text != "一般控件内容" {
+	paragraphs, err := readParagraphs([]byte(document), nil, nil)
+	if err != nil || len(paragraphs) != 2 || paragraphs[0] != "适用范围☑省内□跨省☑其他" ||
+		paragraphs[1] != "一般控件内容" {
 		t.Fatalf("复选框状态或正文次序错误：%+v %v", paragraphs, err)
 	}
 }
@@ -46,8 +46,8 @@ func TestDOCXCheckboxFormFieldUsesCurrentValue(t *testing.T) {
 <w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>原文字段</w:t></w:r>
 <w:r><w:fldChar w:fldCharType="end"/></w:r>
 </w:p></w:body></w:document>`
-	paragraphs, err := readParagraphs([]byte(document))
-	if err != nil || len(paragraphs) != 1 || paragraphs[0].Text != "□未选☑已选原文字段" {
+	paragraphs, err := readParagraphs([]byte(document), nil, nil)
+	if err != nil || len(paragraphs) != 1 || paragraphs[0] != "□未选☑已选原文字段" {
 		t.Fatalf("未按保存状态读取旧版表单字段：%+v %v", paragraphs, err)
 	}
 }

@@ -136,7 +136,7 @@ export const router = createRouter({
       props: { resource: 'implementations' }, meta: institutionMeta },
     { path: '/institution/filings/new', component: institutionCaseForm,
       props: { kind: 'filings', institutional: true }, meta: institutionMeta },
-    { path: '/institution/reports/new', component: () => import('./views/InstitutionReportUpload.vue'),
+    { path: '/institution/reports/new', component: () => import('./views/InstitutionReportCreate.vue'),
       meta: institutionMeta },
     { path: '/institution/reports/:id/edit', component: institutionCaseForm,
       props: { kind: 'reports', institutional: true }, meta: institutionMeta },

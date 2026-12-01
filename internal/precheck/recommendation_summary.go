@@ -6,7 +6,45 @@ import (
 	"strings"
 
 	"grade-business/internal/filingaudit"
+	"grade-business/internal/privacy"
 )
+
+type auditIssueSummary struct {
+	defects, pending             []string
+	confirmedRules, pendingRules map[string]bool
+}
+
+// summarizeAuditIssues 用途 从批次快照提炼独立缺陷和待核事项，兼容旧版规则结果。
+// 参数 job 为已保存的预审批次及其证据。
+// 返回值 按问题编号去重后的两类描述及已具备明细的规则。
+func summarizeAuditIssues(job Job) auditIssueSummary {
+	result := auditIssueSummary{confirmedRules: make(map[string]bool), pendingRules: make(map[string]bool)}
+	issues := job.Issues
+	if issues == nil {
+		issues = filingaudit.AuditIssues(job.Checks, nil)
+	}
+	seen := make(map[string]bool, len(issues))
+	for _, issue := range issues {
+		if issue.Kind == "coverage" || seen[issue.ID] ||
+			issue.Status == "pending" && filingaudit.IsIncompleteRuleMessage(issue.Message) {
+			continue
+		}
+		detail := shortConclusion(issue.Message)
+		if detail == "" {
+			continue
+		}
+		seen[issue.ID] = true
+		switch issue.Status {
+		case "confirmed":
+			result.defects = append(result.defects, detail)
+			result.confirmedRules[issue.RuleID] = true
+		case "pending":
+			result.pending = append(result.pending, detail)
+			result.pendingRules[issue.RuleID] = true
+		}
+	}
+	return result
+}
 
 // recommendationSummary 用途 将当前建议的实际依据汇总为一句话。
 // 参数 rec、job 为当前审核建议和任务，coverageUncertain 表示覆盖范围待确认，
@@ -27,12 +65,12 @@ func recommendationSummary(rec *Recommendation, job Job, coverageUncertain bool,
 		parts = append(parts, "需人工核实"+conclusionList(pending, 2, "项"))
 	}
 	switch {
-	case rec.Incomplete || job.MaterialReviewTotal > 0 && job.Source != "deepseek":
-		parts = append(parts, "部分材料或审核项尚待核验")
 	case coverageUncertain:
 		parts = append(parts, "材料审核覆盖情况待核实")
+	case rec.Incomplete || job.MaterialReviewTotal > 0 && job.Source != "deepseek":
+		parts = append(parts, "部分材料或审核项尚待核验")
 	}
-	return strings.Join(parts, "，") + "。"
+	return privacy.MaskIdentityNumbers(strings.Join(parts, "，")) + "。"
 }
 
 // conclusionDetail 用途 提取与该项最终状态一致的简短事实。
@@ -57,8 +95,7 @@ func conclusionDetail(check filingaudit.Result, fallback string) string {
 			plain = shortConclusion(line)
 		}
 	}
-	if plain == "" || strings.HasPrefix(plain, "模型结论缺少可核对的原件依据") ||
-		strings.HasPrefix(plain, "该项汇总终审未完成") {
+	if plain == "" || filingaudit.IsIncompleteRuleMessage(plain) {
 		return fallback
 	}
 	return plain
@@ -68,7 +105,7 @@ func conclusionDetail(check filingaudit.Result, fallback string) string {
 // 参数 text 为已有的缺陷或待核说明。
 // 返回值 可拼入汇总结论的文字短语。
 func shortConclusion(text string) string {
-	text, _, _ = strings.Cut(text, "。")
+	text, _, _ = strings.Cut(privacy.MaskIdentityNumbers(text), "。")
 	text = strings.Trim(text, " \t，；;.!！？")
 	text = strings.NewReplacer("；", "，", ";", "，").Replace(text)
 	if chars := []rune(text); len(chars) > 72 {
@@ -87,8 +124,9 @@ func conclusionList(details []string, limit int, unit string) string {
 			unique = append(unique, detail)
 		}
 	}
-	if len(unique) <= limit {
+	if len(unique) <= limit && len(unique) == len(details) {
 		return strings.Join(unique, "、")
 	}
-	return strings.Join(unique[:limit], "、") + "等 " + strconv.Itoa(len(unique)) + unit
+	return strings.Join(unique[:min(len(unique), limit)], "、") +
+		"等 " + strconv.Itoa(len(details)) + " " + unit
 }

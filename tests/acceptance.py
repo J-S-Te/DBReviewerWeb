@@ -413,7 +413,7 @@ def implementation_action(path, action, expected, status=200, comment=None):
 
 
 def verify_implementation(filing_id):
-    """验证实施报备额度、撤销冷却、两级审核、监管复核和归档。
+    """验证实施报备额度、撤销冷却、一次审核和归档。
     参数 filing_id 为已通过且有效的真实备案。
     返回值 无。
     """
@@ -445,9 +445,7 @@ def verify_implementation(filing_id):
     result = request("POST", assigned + "/actions" + scope, {"action": "submit", "expectedVersion": edited["version"]})
     assert result["status"] == "submitted"
     implementation_action(third, "accept", "pending_initial")
-    implementation_action(third, "approve", "pending_final")
-    implementation_action(third, "approve", "pending_supervision")
-    implementation_action(third, "approve", "approved", comment="监管复核已完成")
+    implementation_action(third, "approve", "approved", comment="监管审核已完成")
     check_business_delivery(third, "institution", bureau, "approved")
     history = request("GET", third + "/history")["items"]
     assert history[0]["toStatus"] == "approved" and any(step["action"] == "accept" for step in history), history

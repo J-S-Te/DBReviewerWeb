@@ -88,7 +88,7 @@ func (s *Service) filingPrecheck(ctx context.Context, tx pgx.Tx, record storedRe
 	return findings, nil
 }
 
-// quotaPrecheck 核对上海年度内的实时额度，区分首次提交和已有额度占用。
+// quotaPrecheck 用途为根据实际提交口径核对上海自然年的变更额度。
 // 参数 ctx、reader 为读取快照，record 为待核对的变更报备。
 // 返回值 当前额度提示或查询错误。
 func (s *Service) quotaPrecheck(ctx context.Context, reader rowReader, record storedRecord) (precheckFinding, error) {

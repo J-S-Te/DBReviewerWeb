@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { api, errorText, isAbort } from '../lib/api'
+import { api, errorText, isAbort, params } from '../lib/api'
 import type { Attachment, FilingAuditIssue, FilingAuditIssuePage, FilingIssueDecision,
   FilingReviewItem, FilingRuleEvidence } from '../lib/domain'
 
 const props = defineProps<{ path: string; jobId: string; attachments: Attachment[]; rules: FilingReviewItem[] }>()
-const emit = defineEmits<{ evidence: [evidence: FilingRuleEvidence] }>()
+const emit = defineEmits<{ evidence: [evidence: FilingRuleEvidence, control: HTMLElement] }>()
 const endpoint = computed(() => `${props.path}/prechecks/${encodeURIComponent(props.jobId)}/issues`)
 const issues = ref<FilingAuditIssue[]>([])
 const remarks = ref<Record<string, string>>({})
@@ -20,6 +20,7 @@ const draft = ref({ ruleId: '', attachmentId: '', location: '', subject: '', fie
 const decisionLabels = { confirmed: '已确认', dismissed: '已驳回', checked: '已核验范围' }
 const sourceLabels = { local_rules: '本地规则', deepseek: 'AI', summary: '预审摘要', coverage: '覆盖缺口', human: '人工补录' }
 const titles = computed(() => new Map(props.rules.map(rule => [rule.ruleId, rule.title])))
+const busy = computed(() => loading.value || saving.value)
 let requests = new AbortController()
 
 /**
@@ -32,7 +33,7 @@ async function load(offset = 0) {
   loading.value = true
   failure.value = ''
   try {
-    const page = await api<FilingAuditIssuePage>(`${endpoint.value}?offset=${offset}`, { signal: operation.signal })
+    const page = await api<FilingAuditIssuePage>(endpoint.value + params({ offset }), { signal: operation.signal })
     if (requests !== operation) return
     available.value = page.available
     materialRevision.value = page.materialRevision
@@ -51,14 +52,17 @@ async function load(offset = 0) {
  * 返回值 意见保存后的异步任务。
  */
 async function save(item: FilingAuditIssue, decision: FilingIssueDecision) {
+  if (busy.value || materialRevision.value === undefined) return
   const operation = requests
   failure.value = ''
   saving.value = true
   try {
     const updated = await api<FilingAuditIssue>(`${endpoint.value}/${encodeURIComponent(item.issueId)}/review`, {
       method: 'PUT', signal: operation.signal,
-      body: { decision, remark: remarks.value[item.issueId] ?? '', materialRevision: materialRevision.value,
-        expectedVersion: item.review?.version ?? 0 },
+      body: {
+        decision, remark: remarks.value[item.issueId] ?? '', materialRevision: materialRevision.value,
+        expectedVersion: item.review?.version ?? 0,
+      },
     })
     if (operation === requests) {
       issues.value = issues.value.map(issue => issue.issueId === updated.issueId ? updated : issue)
@@ -77,6 +81,7 @@ async function save(item: FilingAuditIssue, decision: FilingIssueDecision) {
  * 返回值 补录后的异步任务。
  */
 async function add() {
+  if (busy.value || materialRevision.value === undefined) return
   const operation = requests
   failure.value = ''
   saving.value = true
@@ -101,6 +106,7 @@ watch(endpoint, () => {
   issues.value = []
   remarks.value = {}
   available.value = false
+  materialRevision.value = nextOffset.value = undefined
   saving.value = adding.value = false
   draft.value = { ruleId: '', attachmentId: '', location: '', subject: '', field: '', message: '' }
   void load()
@@ -112,8 +118,8 @@ onBeforeUnmount(() => requests.abort())
   <section class="filing-issues" aria-label="逐条问题复核">
     <header>
       <h4>逐条问题复核</h4>
-      <button type="button" class="button neutral small" :disabled="loading || saving" @click="load()">重新读取</button>
-      <button v-if="available" type="button" class="button neutral small" :disabled="saving"
+      <button type="button" class="button neutral small" :disabled="busy" @click="load()">重新读取</button>
+      <button v-if="available" type="button" class="button neutral small" :disabled="busy || !rules.length"
         @click="adding = !adding">{{ adding ? '收起补录' : '补录缺陷' }}</button>
     </header>
     <p v-if="failure" class="form-message error-message" role="alert">{{ failure }}</p>
@@ -133,7 +139,7 @@ onBeforeUnmount(() => requests.abort())
       <label>备案对象 <input v-model.trim="draft.subject" maxlength="240" /></label>
       <label>问题字段 <input v-model.trim="draft.field" maxlength="100" /></label>
       <label>问题说明 <textarea v-model.trim="draft.message" rows="2" maxlength="2000" required /></label>
-      <button class="button neutral small" type="submit" :disabled="saving">保存缺陷</button>
+      <button class="button neutral small" type="submit" :disabled="busy">保存缺陷</button>
     </form>
     <ol v-if="issues.length" class="issue-list">
       <li v-for="item in issues" :key="item.issueId">
@@ -141,7 +147,8 @@ onBeforeUnmount(() => requests.abort())
         <small class="muted"> · {{ item.status === 'confirmed' ? '发现明确缺陷' : '待核实' }}</small>
         <p>{{ item.message }}</p>
         <template v-for="(evidence, index) in item.evidence" :key="index">
-          <button v-if="evidence.attachmentId" type="button" class="text-action" @click="emit('evidence', evidence)">
+          <button v-if="evidence.attachmentId" type="button" class="text-action"
+            @click="emit('evidence', evidence, $event.currentTarget as HTMLElement)">
             {{ [evidence.fileName, evidence.location].filter(Boolean).join(' · ') || '查看原件' }}
           </button>
           <small v-else-if="evidence.location" class="muted">{{ evidence.location }}</small>
@@ -149,18 +156,20 @@ onBeforeUnmount(() => requests.abort())
         <p v-if="item.review" class="muted">{{ decisionLabels[item.review.decision] }} · {{ item.review.reviewer }}
           <span v-if="item.review.remark"> · {{ item.review.remark }}</span>
         </p>
-        <label>复核说明 <input v-model.trim="remarks[item.issueId]" maxlength="2000" :disabled="saving" /></label>
+        <label>复核说明 <input v-model.trim="remarks[item.issueId]" maxlength="2000" :disabled="busy" /></label>
         <div class="issue-actions">
           <button v-if="item.kind === 'coverage'" type="button" class="button neutral small"
-            :disabled="saving || !remarks[item.issueId]" @click="save(item, 'checked')">标记已核验</button>
+            :disabled="busy || !remarks[item.issueId]" @click="save(item, 'checked')">标记已核验</button>
           <template v-else>
-            <button type="button" class="button neutral small" :disabled="saving" @click="save(item, 'confirmed')">确认缺陷</button>
-            <button type="button" class="button neutral small" :disabled="saving" @click="save(item, 'dismissed')">驳回</button>
+            <button type="button" class="button neutral small" :disabled="busy"
+              @click="save(item, 'confirmed')">确认缺陷</button>
+            <button type="button" class="button neutral small" :disabled="busy"
+              @click="save(item, 'dismissed')">驳回</button>
           </template>
         </div>
       </li>
     </ol>
-    <button v-if="nextOffset !== undefined" type="button" class="button neutral small" :disabled="loading"
+    <button v-if="nextOffset !== undefined" type="button" class="button neutral small" :disabled="busy"
       @click="load(nextOffset)">查看更多问题</button>
   </section>
 </template>

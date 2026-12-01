@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { api, errorText, isAbort } from '../lib/api'
-import type { Attachment, CaseDetail, Page } from '../lib/domain'
+import type { Attachment, CaseAttachmentPage, CaseDetail } from '../lib/domain'
 import FilingMaterialReview from '../components/FilingMaterialReview.vue'
 import PrecheckPanel from '../components/PrecheckPanel.vue'
 
@@ -27,7 +27,7 @@ async function load() {
   try {
     const [detail, page] = await Promise.all([
       api<CaseDetail>(scope, { signal: current.signal }),
-      api<Page<Attachment>>(scope + '/attachments', { signal: current.signal }),
+      api<CaseAttachmentPage>(scope + '/attachments', { signal: current.signal }),
     ])
     if (request !== current) return
     record.value = detail
@@ -68,8 +68,7 @@ onBeforeUnmount(() => request?.abort())
       class="hint-row" role="status">正在读取或等待预审结果…</p>
     <p v-else-if="!precheck.checks?.length" class="hint-row">暂无预审结果，可返回备案详情发起或重试预审。</p>
     <FilingMaterialReview :path="path" :revision="revision" :attachments="attachments"
-      :job-id="precheck.job?.status === 'succeeded' && !precheck.job.stale ? precheck.job.id : undefined"
-      :checks="precheck.checks" :source="precheck.job?.checkSource" @refresh="precheck.refresh(); load()" />
+      :record="record" :checks="precheck.checks" :source="precheck.job?.checkSource" @refresh="precheck.refresh(); load()" />
   </PrecheckPanel>
 </template>
 

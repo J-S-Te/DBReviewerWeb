@@ -6,15 +6,15 @@ import (
 	"strconv"
 	"strings"
 	"time"
-
-	"grade-business/internal/geoarea"
 )
 
 type evaluation struct {
 	Evidence        []Evidence
 	Failed          []string
 	Manual          []string
+	Notes           []string
 	objectAmbiguous bool
+	findings        []reviewFinding
 }
 
 type auditInput struct {
@@ -34,29 +34,9 @@ var evaluateRules = [...]func(*evaluation, auditInput){
 // 参数 docs 为实际备案材料，unit 为关联名录，asOf 为本次执行日期。
 // 返回值 每项的状态、理由及真实原文依据。
 func Evaluate(docs []Document, unit Unit, asOf time.Time) []Result {
-	return evaluateChecks(docs, unit, asOf, false)
-}
-
-// EvaluateForReview 用途 核对预审事实，区分同一对象冲突和仍需确认的多对象问题。
-// 参数 docs、unit、asOf 分别为原件快照、备案名录与业务时间。
-// 返回值 规则目录顺序的 11 项结论。
-func EvaluateForReview(docs []Document, unit Unit, asOf time.Time) []Result {
-	result := evaluateChecks(docs, unit, asOf, hasAmbiguousObjects(docs))
-	for i := range result {
-		if result[i].RuleID == "protection_level" {
-			result[i] = locallyComparableProtectionLevel(docs)
-			break
-		}
-	}
-	return result
-}
-
-// evaluateChecks 用途 根据已读取原件逐项完成本地核对。
-// 参数 docs、unit、asOf 为原件、名录和业务日期，ambiguous 表示存在未能归一的对象。
-// 返回值 规则结论及逐条发现。
-func evaluateChecks(docs []Document, unit Unit, asOf time.Time, ambiguous bool) []Result {
-	data := auditInput{entries: collect(docs), unit: unit, date: asOf, docs: docs}
+	data := auditInput{collect(docs), unit, asOf, docs}
 	results := make([]Result, 0, len(catalog))
+	ambiguous := hasAmbiguousObjectNumbers(docs)
 	for index, rule := range catalog {
 		outcome := evaluation{objectAmbiguous: ambiguous}
 		evaluateRules[index](&outcome, data)
@@ -69,32 +49,35 @@ func evaluateChecks(docs []Document, unit Unit, asOf time.Time, ambiguous bool) 
 		case rule.ID == "filing_certificate" && unusedTechnologies(data):
 			result.Status, result.Message = "not_applicable", "备案表明确填写未采用云计算及大数据场景。"
 		}
-		for _, message := range outcome.Failed {
-			result.findings = append(result.findings, reviewFinding{
-				Kind: findingDefect, Text: message, Source: "local_rules", Evidence: outcome.Evidence,
-			})
+		if len(outcome.Notes) != 0 {
+			result.Message += strings.Join(outcome.Notes, "。") + "。"
 		}
-		for _, message := range outcome.Manual {
-			result.findings = append(result.findings, reviewFinding{
-				Kind: findingPending, Text: message, Source: "local_rules",
-			})
-		}
+		result.findings = outcome.findings
+		result.CrossMaterial = slices.ContainsFunc(result.findings, func(finding reviewFinding) bool {
+			return finding.Kind == "cross_defect"
+		})
 		results = append(results, result)
 	}
+	preserveFilingFormFindings(results, docs)
+	preserveUnsentTopologies(results, docs)
 	return results
 }
 
-// hasAmbiguousObjects 用途 判定本批是否明确出现多个不同的定级对象编号。
-// 参数 docs 为当前备案原件。
-// 返回值 能识别到不同对象时为真。
-func hasAmbiguousObjects(docs []Document) bool {
+// hasAmbiguousObjectNumbers 用途 识别批次内实际填报的不同对象编号。
+// 参数 docs 为同一批次中实际读取的原件。
+// 返回值 发现多个编号时为真，字段差异进入人工识别对象后再比对。
+func hasAmbiguousObjectNumbers(docs []Document) bool {
 	var first string
 	for _, doc := range docs {
-		for _, object := range reportedLevelObjectValues(doc, "object") {
-			if first != "" && object != first {
+		if doc.Kind != form && doc.Kind != report {
+			continue
+		}
+		values, _ := valuesFor(reportedLevelFields(doc)["object"], codeValue)
+		for _, number := range values {
+			if first != "" && first != number {
 				return true
 			}
-			first = object
+			first = number
 		}
 	}
 	return false
@@ -105,6 +88,14 @@ func hasAmbiguousObjects(docs []Document) bool {
 // 返回值 可参与比对的不同值。
 func (out *evaluation) read(values []value, normalize func(string) string) []string {
 	keys, evidence := valuesFor(values, normalize)
+	out.addEvidence(evidence...)
+	return keys
+}
+
+// addEvidence 用途 追加可定位的真实依据，避免重复和证据过多。
+// 参数 evidence 为各材料已经核实的原文位置。
+// 返回值 无。
+func (out *evaluation) addEvidence(evidence ...Evidence) {
 	for _, item := range evidence {
 		if len(out.Evidence) >= 18 {
 			break
@@ -113,7 +104,6 @@ func (out *evaluation) read(values []value, normalize func(string) string) []str
 			out.Evidence = append(out.Evidence, item)
 		}
 	}
-	return keys
 }
 
 // compare 检查所需材料的字段是否齐全且可比对。
@@ -150,41 +140,67 @@ func (out *evaluation) require(label string, values []value) {
 	}
 }
 
-// evaluateObjectNumber 核对备案表的对象编号和显式对象总数。
+// evaluateObjectNumber 用途 分别核对五位编号、本次数量和含本次的累计数。
 // 参数 out、in 为结论及材料事实。
 // 返回值 无。
 func evaluateObjectNumber(out *evaluation, in auditInput) {
-	ids := out.read(in.entries[form]["object"], codeValue)
-	counts := out.read(in.entries[form]["count"], positiveNumber)
-	for _, kind := range []string{report, expert} {
-		for _, id := range out.read(in.entries[kind]["object"], codeValue) {
-			if len(ids) > 0 && !slices.Contains(ids, id) {
-				out.Failed = append(out.Failed, "材料中出现备案表未列明的定级对象编号")
+	formFields := in.entries[form]
+	ids := out.read(formFields["object"], objectNumberValue)
+	reportIDs := out.read(in.entries[report]["object"], objectNumberValue)
+	current := out.read(formFields["current_count"], objectCountValue)
+	total := out.read(formFields["total_count"], objectCountValue)
+	if len(ids) == 0 {
+		out.Manual = append(out.Manual, "未提取到表二 02 可核对的五位定级对象编号")
+	}
+	switch {
+	case len(current) > 1:
+		out.Failed = append(out.Failed, "表一 14 出现多个不同的本次备案对象数量")
+	case len(current) == 0:
+		out.Manual = append(out.Manual, "未提取到表一 14 本次备案的定级对象数量")
+	case current[0] != strconv.Itoa(len(ids)):
+		out.Manual = append(out.Manual, "表一 14 与可读取的不同对象编号数量有差异，请核对本次表二及表三")
+	default:
+		for _, id := range reportIDs {
+			if !slices.Contains(ids, id) {
+				out.Failed = append(out.Failed, "定级报告中出现备案表未列明的定级对象编号")
+				break
 			}
 		}
 	}
+	checkCumulativeObjectCount(out, current, total)
+}
+
+// checkCumulativeObjectCount 用途 比较备案表两项合计，保留累计实际值的人工核验。
+// 参数 out、current、total 为结论，以及表一 14 和 15 的可读数量。
+// 返回值 无。
+func checkCumulativeObjectCount(out *evaluation, current, total []string) {
 	switch {
-	case len(counts) > 1:
-		out.Failed = append(out.Failed, "备案表出现多个不同的定级对象总数")
-	case len(ids) == 0 || len(counts) == 0:
-		out.Manual = append(out.Manual, "备案表缺少可识别的对象编号或对象总数")
-	case counts[0] != strconv.Itoa(len(ids)):
-		out.Manual = append(out.Manual, "可提取的对象编号数量与明示总数不一致，请核对表一")
+	case len(total) > 1:
+		out.Failed = append(out.Failed, "表一 15 出现多个不同的累计总数")
+	case len(total) == 0:
+		out.Manual = append(out.Manual, "未提取到表一 15 定级对象总数（含本次备案）")
+	default:
+		if len(current) == 1 {
+			currentCount, _ := strconv.Atoi(current[0])
+			totalCount, _ := strconv.Atoi(total[0])
+			if totalCount < currentCount {
+				out.Failed = append(out.Failed, "表一 15 累计总数小于本次备案的定级对象数量")
+				return
+			}
+		}
+		out.Manual = append(out.Manual, "累计总数待人工核实，请核对本单位已备案通过的历史对象及本次对象")
 	}
 }
 
-// evaluateSystemAndUnit 用途 核对三类文档名称、单位名录和备案表实填字段。
+// evaluateSystemAndUnit 用途 核对名称、信用代码、隶属关系和表一 05 的代码位数。
 // 参数 out、in 为结论及材料事实。
 // 返回值 无。
 func evaluateSystemAndUnit(out *evaluation, in auditInput) {
-	a, b, c := in.entries[form], in.entries[report], in.entries[expert]
-	out.compare("单位名称", true, comparable, a["unit"], b["unit"], c["unit"])
-	out.compare("系统名称", true, comparable, a["system"], b["system"], c["system"])
+	a, b := in.entries[form], in.entries[report]
+	out.compare("单位名称", true, comparable, a["unit"], b["unit"])
+	out.compare("系统名称", true, comparable, a["system"], b["system"])
 	out.matchDirectory("单位名称", a["unit"], in.unit.Name, comparable)
 	out.matchDirectory("统一社会信用代码", a["credit"], in.unit.Code, codeValue)
-	if len(a["district"]) != 0 {
-		out.matchDirectory("单位属地", a["district"], in.unit.District, districtValue)
-	}
 	districtCodeCheck(out, a["district_code"])
 	affiliationCheck(out, a["relation"])
 }
@@ -199,24 +215,28 @@ func (out *evaluation) matchDirectory(label string, values []value, registered s
 	case known == "" || len(candidates) == 0:
 		out.Manual = append(out.Manual, label+"缺少材料或可核验名录值")
 	case len(candidates) > 1 || candidates[0] != known:
-		out.Failed = append(out.Failed, label+"与本地单位名录不一致")
+		message := label + "与本地单位名录不一致"
+		out.Failed = append(out.Failed, message)
+		_, refs := valuesFor(values, normalize)
+		out.findings = append(out.findings, reviewFinding{Kind: "defect", Text: message,
+			Source: "local_rules", Evidence: refs})
 	}
 }
 
-// evaluateDates 用途 比较表内日期及跨材料的同类日期，忽略书写格式差异。
+// evaluateDates 用途 比较备案表同一对象的填表与定级日期，以及原件对应的同口径日期。
 // 参数 out、in 为结论及材料事实。
 // 返回值 无。
 func evaluateDates(out *evaluation, in auditInput) {
-	a, b, c := in.entries[form], in.entries[report], in.entries[expert]
+	a, b := in.entries[form], in.entries[report]
 	evaluateFilingFormDates(out, in.docs)
-	compareClassificationDates(out, a["classification_date"], b["classification_date"], c["classification_date"])
+	if len(out.read(a["classification_date"], dateValue)) == 0 {
+		out.Manual = append(out.Manual, "备案表表三 04 定级时间无法确认")
+	}
 	operation := out.read(a["commission_date"], dateValue)
 	if len(operation) == 0 {
 		out.Manual = append(out.Manual, "备案表投入运行时间无法确认")
 	}
-	if len(b["commission_date"]) != 0 {
-		out.compare("投入运行日期", true, dateValue, a["commission_date"], b["commission_date"])
-	}
+	compareMaterialDates(out, in.docs, a, b)
 	for _, date := range operation {
 		if date > in.date.Format("2006-01-02") {
 			out.Manual = append(out.Manual, "填写的投入运行时间晚于预审日期，请确认是否为计划日期")
@@ -225,24 +245,34 @@ func evaluateDates(out *evaluation, in auditInput) {
 	}
 }
 
-// compareClassificationDates 用途 仅在各材料可建立单一日期口径时比对同类日期。
-// 参数 out 为规则结论，groups 为备案表、定级报告和专家意见的日期原文。
-// 返回值 无。
-func compareClassificationDates(out *evaluation, groups ...[]value) {
-	for _, group := range groups {
-		if len(out.read(group, dateValue)) > 1 {
-			out.Manual = append(out.Manual, "材料中有多组定级时间，请按同一定级对象比对")
-			return
-		}
+// compareMaterialDates 用途 按同一定级对象核对两份主材料的同口径日期。
+// 参数 out、docs、filing、classification 为结论、原件和双方已定位字段。
+// 返回值 无，无法可靠配对时记录待核实。
+func compareMaterialDates(out *evaluation, docs []Document, filing, classification map[string][]value) {
+	if len(classification["classification_date"])+len(classification["commission_date"]) == 0 {
+		return
 	}
-	out.compare("三份材料的定级时间", true, dateValue, groups...)
+	formDoc, reportDoc := uniqueFilingReportPair(docs)
+	if formDoc == nil || reportDoc == nil || !compatibleReportedLevelObjects(*formDoc, *reportDoc) {
+		out.read(classification["classification_date"], dateValue)
+		out.read(classification["commission_date"], dateValue)
+		out.Manual = append(out.Manual, "请按同一定级对象配对备案表与定级报告，再核对同口径日期")
+		return
+	}
+	if len(classification["classification_date"]) != 0 {
+		out.compare("备案表与定级报告的定级时间", true, dateValue,
+			filing["classification_date"], classification["classification_date"])
+	}
+	if len(classification["commission_date"]) != 0 {
+		out.compare("投入运行日期", true, dateValue, filing["commission_date"], classification["commission_date"])
+	}
 }
 
 // evaluateSeals 捕获写明的缺章结论，纸质或图片章印交由人工。
 // 参数 out、in 为结论及材料事实。
 // 返回值 无。
 func evaluateSeals(out *evaluation, in auditInput) {
-	for _, kind := range []string{form, report, "authorization", "supporting"} {
+	for _, kind := range []string{form, report} {
 		values := out.read(in.entries[kind]["seal"], comparable)
 		if slices.Contains(values, "未盖章") || slices.Contains(values, "未用章") || slices.Contains(values, "缺章") {
 			out.Failed = append(out.Failed, "原件明确记载存在未盖章材料")
@@ -252,36 +282,56 @@ func evaluateSeals(out *evaluation, in auditInput) {
 	out.Manual = append(out.Manual, "请按保护等级核对适用的用章要求并查验原件章印")
 }
 
-// evaluateResponsiblePerson 用途 对照主管人员姓名并单独核对专家签字。
+// evaluateResponsiblePerson 用途 核对备案表第 08 栏和定级报告 R05 的真实姓名。
 // 参数 out、in 为结论及材料事实。
-// 返回值 无。
+// 返回值 无，专家签字由相应辅助材料审核。
 func evaluateResponsiblePerson(out *evaluation, in auditInput) {
 	evaluateResponsibilityContact(out, in.docs)
-	signatures := out.read(in.entries[expert]["signature"], comparable)
-	if slices.Contains(signatures, "未签字") || slices.Contains(signatures, "未签名") {
-		out.Failed = append(out.Failed, "专家意见材料明确记载未签字")
-		return
-	}
-	out.Manual = append(out.Manual, "请核对专家签字原件")
 }
 
-// evaluateLevels 核对三类保护等级以及报告中的受侵害客体说明。
+// evaluateLevels 核对两份材料的三项保护等级以及报告中的受侵害客体说明。
 // 参数 out、in 为结论及材料事实。
 // 返回值 无。
 func evaluateLevels(out *evaluation, in auditInput) {
-	a, b, c := in.entries[form], in.entries[report], in.entries[expert]
-	for _, field := range []struct{ key, label string }{
-		{"level", "安全保护等级"}, {"business_level", "业务保护等级"}, {"system_level", "系统保护等级"},
-	} {
-		out.compare(field.label, true, levelValue, a[field.key], b[field.key], c[field.key])
+	formGrades, reportGrades := make(map[string][]value), make(map[string][]value)
+	var forms, reports []Document
+	for _, doc := range in.docs {
+		switch doc.Kind {
+		case form:
+			forms = append(forms, doc)
+			for key, values := range reportedLevelFields(doc) {
+				formGrades[key] = append(formGrades[key], values...)
+			}
+		case report:
+			reports = append(reports, doc)
+			for key, values := range checkReportProtection(out, doc) {
+				reportGrades[key] = append(reportGrades[key], values...)
+			}
+		}
 	}
-	business := out.read(b["object_business"], comparable)
-	system := out.read(b["object_system"], comparable)
-	switch {
-	case len(business) == 0 || len(system) == 0:
-		out.Manual = append(out.Manual, "请核对定级报告的业务信息和系统服务侵害客体论证")
-	case slices.Equal(business, system):
-		out.Manual = append(out.Manual, "两处侵害客体论证文字相同，请核对是否结合了本对象")
+	comparablePair := len(forms) == 1 && len(reports) == 1 && compatibleReportedLevelObjects(forms[0], reports[0])
+	if !comparablePair && len(forms) > 0 && len(reports) > 0 {
+		out.Manual = append(out.Manual, "请按同一定级对象配对备案表与定级报告后核对各项等级")
+	}
+	for _, field := range []struct{ key, label, formField, reportField string }{
+		{"level", "最终安全保护等级", "表三 03", "R14"},
+		{"business_level", "业务信息安全保护等级", "表三 01", "R09"},
+		{"system_level", "系统服务安全保护等级", "表三 02", "R13"},
+	} {
+		formValues, reportValues := out.read(formGrades[field.key], levelValue), out.read(reportGrades[field.key], levelValue)
+		if len(formValues) == 0 {
+			out.Manual = append(out.Manual, "备案表"+field.formField+"未提取到"+field.label)
+		} else if len(formValues) > 1 {
+			out.Manual = append(out.Manual, "备案表"+field.formField+"有多个"+field.label+"，请按对象核对")
+		}
+		if len(reportValues) == 0 {
+			out.Manual = append(out.Manual, "定级报告 "+field.reportField+" 未提取到"+field.label)
+		} else if len(reportValues) > 1 {
+			out.Manual = append(out.Manual, "定级报告 "+field.reportField+" 有多个"+field.label+"，请按对象核对")
+		}
+		if comparablePair && len(formValues) == 1 && len(reportValues) == 1 && formValues[0] != reportValues[0] {
+			out.Failed = append(out.Failed, "备案表"+field.formField+"与定级报告 "+field.reportField+" 的"+field.label+"不一致")
+		}
 	}
 }
 
@@ -294,25 +344,17 @@ func evaluateAssets(out *evaluation, in auditInput) {
 	out.compare("资产清单与拓扑节点", false, listValue, in.entries[report]["assets"], in.entries[report]["topology"])
 }
 
-// evaluateBusiness 用途 核对业务描述、新技术及可辨认的服务对象勾选。
-// 参数 out、in 为结论及材料事实。
-// 返回值 无。
-func evaluateBusiness(out *evaluation, in auditInput) {
-	a, b := in.entries[form], in.entries[report]
-	out.compare("承载业务", false, comparable, a["business"], b["business"])
-	out.compare("新技术新应用场景", false, listValue, a["new_tech"], b["new_tech"])
-	for _, doc := range in.docs {
-		refs := serviceAudienceEvidence(doc)
-		out.Evidence = distinctFindingEvidence(out.Evidence, refs[:min(len(refs), 2)])
-	}
-}
-
 // evaluateCarriedData 对齐数据类型和明确的跨单位流转表述。
 // 参数 out、in 为结论及材料事实。
 // 返回值 无。
 func evaluateCarriedData(out *evaluation, in auditInput) {
-	a, b := in.entries[report], in.entries[survey]
-	out.compare("承载数据", false, listValue, a["data"], b["data"])
+	a, b := in.entries[report], in.entries[form]
+	out.require("定级报告承载数据", a["data"])
+	if len(b["data"])+len(b["sharing"])+len(b["recipient"]) == 0 {
+		out.Manual = append(out.Manual, "请确认备案表表六是否适用及是否有可比对的数据")
+		return
+	}
+	out.compare("定级报告与备案表表六的承载数据", false, listValue, a["data"], b["data"])
 	out.compare("单位间数据流转", true, yesNo, a["sharing"], b["sharing"])
 	uses := out.read(a["sharing"], yesNo)
 	if slices.Contains(uses, "yes") || len(a["recipient"])+len(b["recipient"]) > 0 {
@@ -327,36 +369,53 @@ func evaluateResponsibleEntity(out *evaluation, in auditInput) {
 	a, b := in.entries[form], in.entries[report]
 	out.compare("责任主体与备案单位", true, comparable, a["unit"], b["responsible"])
 	out.compare("备案表与定级报告系统名称", true, comparable, a["system"], b["system"])
-	out.compare("投入运行时间", true, dateValue, a["commission_date"], b["commission_date"])
+	if len(b["commission_date"]) != 0 {
+		out.compare("投入运行时间", true, dateValue, a["commission_date"], b["commission_date"])
+	}
 	out.compare("运维主体与责任单位", false, comparable, b["maintenance"], b["responsible"])
 }
 
-// evaluateCertificate 用途 按实选技术核对证明的原件及平台归属。
+// evaluateCertificate 用途 逐份核对表四采用选项及同栏已附证明的情况。
 // 参数 out、in 为结论及材料事实。
 // 返回值 无。
 func evaluateCertificate(out *evaluation, in auditInput) {
-	for _, item := range []struct{ key, label string }{{"cloud", "云计算"}, {"bigdata", "大数据"}} {
-		values := out.read(in.entries[form][item.key], technologyChoice)
-		var pictures []Evidence
-		for _, doc := range in.docs {
-			pictures = append(pictures, certificateImageEvidence(doc, item.key)...)
+	found := false
+	for _, doc := range in.docs {
+		if doc.Kind != form {
+			continue
 		}
-		out.Evidence = distinctFindingEvidence(out.Evidence, pictures)
-		switch {
-		case len(values) != 1:
-			out.Manual = append(out.Manual, "请确认备案表是否采用"+item.label)
-		case values[0] == "yes":
-			key := item.key + "_name"
-			if len(pictures) != 0 && len(in.entries[proof][key]) == 0 {
-				out.Manual = append(out.Manual, item.label+"平台备案证明已附内嵌图片，请核对图片内容及平台归属")
-			} else {
-				out.compare(item.label+"平台与备案证明", true, comparable, in.entries[form][key], in.entries[proof][key])
-			}
+		found = true
+		fields := collect([]Document{doc})[form]
+		checkTechnologyCertificate(out, doc, fields, "cloud", "云计算")
+		checkTechnologyCertificate(out, doc, fields, "bigdata", "大数据")
+	}
+	if !found {
+		out.Manual = append(out.Manual, "请确认备案表是否采用云计算和大数据")
+	}
+}
+
+// checkTechnologyCertificate 用途 分别核对技术选项、证明存在及平台归属。
+// 参数 out、doc、fields 为结论、备案表原件及其字段，key、label 为技术标识和名称。
+// 返回值 无，图像内容或平台归属不清时保留待核结论。
+func checkTechnologyCertificate(out *evaluation, doc Document, fields map[string][]value, key, label string) {
+	values := out.read(fields[key], technologyChoice)
+	pictures := certificateImageEvidence(doc, key)
+	out.addEvidence(pictures...)
+	switch {
+	case len(values) != 1:
+		out.Manual = append(out.Manual, "请确认备案表是否采用"+label)
+	case values[0] == "yes":
+		out.require("备案表"+label+"平台名称", fields[key+"_name"])
+		if len(pictures) != 0 {
+			out.Manual = append(out.Manual, label+"平台备案证明栏已附内嵌图片，请核对图片内容及平台归属")
+		} else {
+			out.read(fields[key+"_proof"], comparable)
+			out.Manual = append(out.Manual, "请核对备案表内的"+label+"备案证明字段和可对应的证明材料")
 		}
 	}
 }
 
-// unusedTechnologies 用途 判断备案表是否明确声明两类证明均不适用。
+// unusedTechnologies 判断备案表是否明确声明两类证明均不适用。
 // 参数 in 为当前备案事实。
 // 返回值 两项场景均填未采用时为真。
 func unusedTechnologies(in auditInput) bool {
@@ -368,7 +427,7 @@ func unusedTechnologies(in auditInput) bool {
 var knownDate = regexp.MustCompile(`^([0-9]{4})\s*[年./-]\s*([0-9]{1,2})\s*[月./-]\s*([0-9]{1,2})\s*日?$`)
 var knownLevel = regexp.MustCompile(`^(?:第)?([一二三四五1-5])(?:级|等)?$`)
 
-// dateValue 用途 将实际存在的日期转为统一格式，并归一版式空白。
+// dateValue 用途 将的确存在的日期和原件版式空白统一为年月日格式。
 // 参数 text 为日期字段原文。
 // 返回值 年月日格式，无法确认时为空。
 func dateValue(text string) string {
@@ -402,22 +461,32 @@ func levelValue(text string) string {
 // 返回值 忽略大小写和首尾空白后的值。
 func codeValue(text string) string { return strings.ToUpper(strings.TrimSpace(text)) }
 
-// districtValue 归一化已知衢州区划编码和名称。
-// 参数 text 为单一标准区划字段。
-// 返回值 归一化区划标识。
-func districtValue(text string) string {
-	if code := geoarea.QuzhouAreaCode(text); code != "" {
-		return code
+// objectNumberValue 用途 将同一字段中的分隔数字归一为五位定级对象编号。
+// 参数 text 为定位到编号字段的实际原文。
+// 返回值 保留前导零的编号，格式不能确认时为空。
+func objectNumberValue(text string) string {
+	digits := strings.Join(strings.Fields(text), "")
+	digits = strings.Map(func(ch rune) rune {
+		if ch >= '０' && ch <= '９' {
+			return ch - '０' + '0'
+		}
+		return ch
+	}, digits)
+	if len(digits) != 5 || digits[2:] == "000" || strings.IndexFunc(digits, func(ch rune) bool {
+		return ch < '0' || ch > '9'
+	}) >= 0 {
+		return ""
 	}
-	return comparable(text)
+	return digits
 }
 
-// positiveNumber 读取明确填写的正整数对象数量。
-// 参数 text 为总数字段。
-// 返回值 十进制数，非正整数时为空。
-func positiveNumber(text string) string {
-	n, err := strconv.Atoi(strings.TrimSuffix(strings.TrimSpace(text), "个"))
-	if err != nil || n <= 0 {
+// objectCountValue 用途 读取带单位或空白的非负整数量。
+// 参数 text 为表一数量字段原文。
+// 返回值 十进制数量，无法确定时为空。
+func objectCountValue(text string) string {
+	count := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(text), "个"))
+	n, err := strconv.Atoi(count)
+	if err != nil || n < 0 {
 		return ""
 	}
 	return strconv.Itoa(n)

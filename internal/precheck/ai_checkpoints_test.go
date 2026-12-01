@@ -8,7 +8,6 @@ import (
 	"reflect"
 	"strings"
 	"testing"
-	"time"
 
 	"grade-business/internal/filingaudit"
 )
@@ -16,6 +15,7 @@ import (
 type checkpointAssessorProbe struct {
 	assessmentStub
 	calls         int
+	stages        []string
 	stopAfterSave context.CancelFunc
 	afterSave     func()
 }
@@ -47,9 +47,16 @@ func (model *checkpointAssessorProbe) AssessWithCheckpoints(ctx context.Context,
 		}
 		model.calls++
 		run := store.(*aiExecution)
-		run.recordUsage(ctx, filingaudit.Usage{Model: "deepseek-flash", Stage: filingaudit.ReviewingMaterials,
-			Outcome: "success", Reported: true, CacheReported: true, PromptTokens: 420,
-			CacheHitTokens: 100, CacheMissTokens: 320, CompletionTokens: 140, ReasoningTokens: 50})
+		stages := model.stages
+		if len(stages) == 0 {
+			stages = []string{filingaudit.ReviewingMaterials}
+		}
+		for _, stage := range stages {
+			run.recordUsage(ctx, filingaudit.Usage{Model: "deepseek-flash", Stage: stage,
+				Outcome: "success", Reported: true, CacheReported: true, PromptTokens: 420,
+				CacheHitTokens: 100, CacheMissTokens: 320, CompletionTokens: 140, ReasoningTokens: 50,
+				DurationMS: 124, HTTPStatus: 200, FinishReason: "stop", Validation: "valid", ReasoningEffort: "low"})
+		}
 		result.Checks = []filingaudit.Result{{RuleID: "object_number", Status: "manual",
 			Message: docs[0].FileName}}
 		result.Materials = []filingaudit.MaterialReview{{FileName: docs[0].FileName, Status: "reviewed"}}
@@ -96,7 +103,7 @@ func TestPrecheckAIStoreIntegration(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := service.runOne(t.Context()); err != nil {
+		if err := service.runOne(t.Context(), id); err != nil {
 			t.Fatal(err)
 		}
 		job, err = service.Get(t.Context(), id, job.ID)
@@ -111,8 +118,9 @@ func TestPrecheckAIStoreIntegration(t *testing.T) {
 	if model.calls != 1 || repeated.ID == first.ID || !reflect.DeepEqual(first.Checks, repeated.Checks) {
 		t.Fatal("重复发起应复用已核验结论并保留独立批次")
 	}
-	if _, err := service.Get(t.Context(), filing, first.ID); err != nil {
-		t.Fatal(err)
+	archived, err := service.Get(t.Context(), filing, first.ID)
+	if err != nil || !reflect.DeepEqual(archived.StageDurationsMS, first.StageDurationsMS) {
+		t.Fatalf("历史批次应保留阶段耗时：%+v，%v", archived, err)
 	}
 	if _, err := service.Get(t.Context(), other, first.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("其他备案不应读到同案缓存或批次：%v", err)
@@ -121,17 +129,26 @@ func TestPrecheckAIStoreIntegration(t *testing.T) {
 	forced := run(filing, true)
 	var records int
 	var allOutput int64
-	err := pool.QueryRow(t.Context(), `SELECT count(*),sum(completion_tokens)
+	err = pool.QueryRow(t.Context(), `SELECT count(*),sum(completion_tokens)
 		FROM filing_precheck_ai_usage WHERE usage_reported AND cache_reported`).Scan(&records, &allOutput)
 	if err != nil || model.calls != 3 || records != 3 || allOutput != 420 {
 		t.Fatalf("只应记录真实请求并按备案隔离，调用 %d，记录 %d，输出 %d，错误 %v",
 			model.calls, records, allOutput, err)
 	}
 	err = pool.QueryRow(t.Context(), `SELECT count(*) FROM filing_precheck_ai_usage
-		WHERE job_id=$1 AND stage='deepseek' AND reasoning_tokens=50`, forced.ID).Scan(&records)
+		WHERE job_id=$1 AND stage='deepseek' AND reasoning_tokens=50 AND duration_ms=124 AND http_status=200
+		AND finish_reason='stop' AND validation_status='valid' AND reasoning_effort='low'`, forced.ID).Scan(&records)
 	if err != nil || records != 1 {
 		t.Fatalf("强制重审的新调用应单独计量，记录 %d，错误 %v", records, err)
 	}
+	model.stages = []string{filingaudit.ComparingMaterials, filingaudit.ObservingImages}
+	followup := run(filing, true)
+	err = pool.QueryRow(t.Context(), `SELECT count(DISTINCT stage) FROM filing_precheck_ai_usage
+		WHERE job_id=$1 AND stage IN ('deepseek_compare','deepseek_vision')`, followup.ID).Scan(&records)
+	if err != nil || records != 2 {
+		t.Fatalf("续审和视觉核验都应独立计量：%d，%v", records, err)
+	}
+	model.stages = nil
 	resumeAfterWorkerStop(t, service, model, filing)
 	assertDirectoryChange(t, service, model, filing, &currentUnit)
 }
@@ -148,7 +165,7 @@ func assertDirectoryChange(t *testing.T, service *Service, model *checkpointAsse
 		t.Fatal(err)
 	}
 	model.afterSave = func() { current.Name = "合成单位乙" }
-	if err := service.runOne(t.Context()); err != nil {
+	if err := service.runOne(t.Context(), filing); err != nil {
 		t.Fatal(err)
 	}
 	model.afterSave = nil
@@ -170,7 +187,7 @@ func resumeAfterWorkerStop(t *testing.T, service *Service, model *checkpointAsse
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	model.stopAfterSave = cancel
-	if err := service.runOne(ctx); !errors.Is(err, context.Canceled) {
+	if err := service.runOne(ctx, filing); !errors.Is(err, context.Canceled) {
 		t.Fatalf("第一个 worker 应在保存检查点后退出：%v", err)
 	}
 	model.stopAfterSave = nil
@@ -183,7 +200,7 @@ func resumeAfterWorkerStop(t *testing.T, service *Service, model *checkpointAsse
 		t.Fatal(err)
 	}
 	calls := model.calls
-	if err := service.runOne(t.Context()); err != nil {
+	if err := service.runOne(t.Context(), filing); err != nil {
 		t.Fatal(err)
 	}
 	result, err = service.Get(t.Context(), filing, job.ID)
@@ -246,17 +263,30 @@ func TestForcePrecheckClaimConflict(t *testing.T) {
 	}
 }
 
-type checkpointTimeoutProbe struct{ checkpointAssessorProbe }
+type checkpointTimeoutProbe struct {
+	checkpointAssessorProbe
+	timeouts int
+}
 
-// Timeout 用途 模拟模型总期限在查询检查点前到期。
-// 参数 无。
-// 返回值 立即到期的测试期限。
-func (model *checkpointTimeoutProbe) Timeout() time.Duration { return 0 }
+// AssessWithCheckpoints 用途 模拟保存已完成项之后，未完成项连续超时并最终恢复。
+// 参数 ctx、docs、unit、progress、store 为模型上下文、合成材料、名录、进度和真实检查点。
+// 返回值 已核验的项、模拟超时或持久化错误。
+func (model *checkpointTimeoutProbe) AssessWithCheckpoints(ctx context.Context,
+	docs []filingaudit.Document, unit filingaudit.Unit, progress filingaudit.BatchProgress,
+	store filingaudit.ReviewCheckpoints,
+) (filingaudit.BatchResult, error) {
+	result, err := model.checkpointAssessorProbe.AssessWithCheckpoints(ctx, docs, unit, progress, store)
+	if err == nil && model.timeouts > 0 {
+		model.timeouts--
+		return result, context.DeadlineExceeded
+	}
+	return result, err
+}
 
-// TestCheckpointTimeoutResumesBeforeFallback 用途 验证模型超时先续审，到达尝试上限后完成本地回退。
+// TestCheckpointTimeoutRetriesUntilSuccess 用途 验证连续超时不消耗崩溃尝试次数，能从原批次继续。
 // 参数 t 提供隔离 PostgreSQL 与合成材料。
 // 返回值 无。
-func TestCheckpointTimeoutResumesBeforeFallback(t *testing.T) {
+func TestCheckpointTimeoutRetriesUntilSuccess(t *testing.T) {
 	pool := isolatedPool(t)
 	const filing = "00000000-0000-4000-8000-100000000003"
 	service := New(pool, func(ctx context.Context, _ string) (Snapshot, error) {
@@ -264,31 +294,34 @@ func TestCheckpointTimeoutResumesBeforeFallback(t *testing.T) {
 	}, func(context.Context, string, []Material) ([]filingaudit.Document, filingaudit.Unit, error) {
 		return []filingaudit.Document{{Kind: "filing_form"}}, filingaudit.Unit{}, nil
 	})
-	model := &checkpointTimeoutProbe{}
+	const timeoutCount = maxPrecheckAttempts + 2
+	model := &checkpointTimeoutProbe{timeouts: timeoutCount}
 	service.WithAssessor(model)
 	job, err := service.Start(t.Context(), filing)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for attempt := 1; attempt < maxPrecheckAttempts; attempt++ {
-		if err := service.runOne(t.Context()); err != nil {
+	for attempt := 1; attempt <= timeoutCount; attempt++ {
+		if err := service.runOne(t.Context(), filing); err != nil {
 			t.Fatal(err)
 		}
-		result, err := service.Get(t.Context(), filing, job.ID)
-		if err != nil || result.Status != "running" || result.Fallback != errResumeTimedOutReview.Error() {
-			t.Fatalf("第 %d 次超时应保留同一任务等待续审：%+v，%v", attempt, result, err)
+		waiting, err := service.Get(t.Context(), filing, job.ID)
+		if err != nil || waiting.Status != "running" || waiting.Stage != "" ||
+			waiting.StageStartedAt != nil || waiting.Fallback != errResumeTimedOutReview.Error() {
+			t.Fatalf("第 %d 次超时应保留原批次等待续审：%+v，%v", attempt, waiting, err)
 		}
-		if _, err := pool.Exec(t.Context(), `UPDATE filing_prechecks SET lease_until=now()-interval '1 second'
-			WHERE id=$1 AND status='running' AND claim_token IS NULL AND attempt=$2`, job.ID, attempt); err != nil {
-			t.Fatal(err)
+		tag, err := pool.Exec(t.Context(), `UPDATE filing_prechecks SET lease_until=now()-interval '1 second'
+			WHERE id=$1 AND claim_token IS NULL AND attempt=0 AND lease_until>statement_timestamp()`, job.ID)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("续审应释放领取，保留等待期及崩溃次数：%v", err)
 		}
 	}
-	if err := service.runOne(t.Context()); err != nil {
+	if err := service.runOne(t.Context(), filing); err != nil {
 		t.Fatal(err)
 	}
 	result, err := service.Get(t.Context(), filing, job.ID)
-	if err != nil || result.Status != "succeeded" || result.Source != "local_rules" ||
-		result.Fallback == "" || model.calls != 0 {
-		t.Fatalf("模型期限到期应完成本地回退：%+v，%v", result, err)
+	if err != nil || result.Status != "succeeded" || result.Source != "deepseek" ||
+		result.Fallback != "" || model.calls != 1 || len(result.Checks) == 0 {
+		t.Fatalf("恢复后应复用已核验项并在原批次写入 AI 结果：%+v，%v", result, err)
 	}
 }

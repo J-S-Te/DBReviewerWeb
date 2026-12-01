@@ -138,19 +138,15 @@ read_managed_schema() {
 
 # 用途 在独立容器中按应用的顺序和事务规则演练待执行的迁移。
 # 参数 $1、$2 为独立容器和迁移目录，$3 为待执行的迁移文件名。
-# 返回值 事务中所有仍待执行的迁移成功时返回 0。
+# 返回值 全部迁移在单一事务内成功执行时返回 0。
 rehearse_migrations() {
   local name
   {
     printf '%s\n' 'SELECT pg_advisory_xact_lock(271123881);' \
       'CREATE TABLE IF NOT EXISTS schema_migrations (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now());'
     while IFS= read -r name; do
-      # 正式迁移逐个核对账本，前一个迁移可能已采纳后续脚本的旧文件名。
-      printf '%s\n' "SELECT NOT EXISTS(SELECT 1 FROM schema_migrations WHERE name='$name') AS migration_pending" \
-        '\gset' '\if :migration_pending'
       cat -- "$2/$name" || return 1
       printf "\nINSERT INTO schema_migrations(name) VALUES ('%s');\n" "$name"
-      printf '%s\n' '\endif'
     done <<< "$3"
   } | docker exec -i "$1" psql -X -q -U grade_business -d grade_business \
     --single-transaction -v ON_ERROR_STOP=1 -f - >/dev/null

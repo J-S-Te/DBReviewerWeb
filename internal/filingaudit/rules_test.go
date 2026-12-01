@@ -1,7 +1,7 @@
 package filingaudit
 
 import (
-	"slices"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -12,30 +12,33 @@ import (
 // 返回值 无。
 func TestEvaluateFilingRules(t *testing.T) {
 	docs := []Document{
-		auditFixture("filing_form", "备案表.doc", "定级对象编号：合成-A01", "定级对象总数：1",
-			"单位名称：合成测试单位", "系统名称：合成系统", "行政区划代码：0576",
-			"隶属关系：□1中央 □2省 □3地 ☑4县 □9其他",
-			"统一社会信用代码：913308020000000001", "定级时间：2026年1月22日",
-			"填表日期：2026年1月22日",
+		auditFixture("filing_form", "备案表.doc", "定级对象编号：26001", "本次备案的定级对象数量：1", "定级对象总数：1",
+			"单位名称：合成测试单位", "系统名称：合成系统", "行政区划代码：0576", "隶属关系：□1中央 □2省 □3地 ☑4县 □9其他",
+			"统一社会信用代码：913308020000000001", "定级时间：2026年1月22日", "填表日期：2026-01-22",
 			"投入运行时间：2025-12-01", "承载业务：受理测试工单", "新技术新应用：无",
-			"云计算场景：未采用", "大数据场景：否"),
-		auditFixture("classification_report", "定级报告.docx", "定级对象编号：合成-A01",
+			"云计算场景：未采用", "大数据场景：否", "数据类别：测试工单", "是否单位间数据流转：无"),
+		auditFixture("classification_report", "定级报告.docx", "定级对象编号：26001",
 			"单位名称：合成测试单位", "系统名称：合成系统", "定级时间：2026-01-22",
 			"投入运行时间：2025年12月1日", "盖章状态：未盖章", "承载业务：受理测试工单",
+			"系统服务描述：为辖区工作人员受理测试工单",
 			"新技术新应用：无", "承载数据：测试工单", "是否单位间数据流转：有",
 			"数据流转对象：外部测试单位"),
 		auditFixture("expert_opinion", "专家意见书.pdf", "单位名称：另一单位",
-			"系统名称：合成系统", "定级时间：2026/1/22", "专家签字：张某"),
+			"系统名称：合成系统", "定级时间：2026/1/23", "专家签字：未签字"),
 		auditFixture("data_survey", "数据摸底调查.docx", "承载数据：测试工单",
-			"是否单位间数据流转：无"),
+			"是否单位间数据流转：有"),
 	}
-	got := Evaluate(docs, Unit{Name: "合成测试单位", Code: "913308020000000001", District: "柯城区"},
-		time.Date(2026, 11, 27, 0, 0, 0, 0, time.UTC))
+	unit := Unit{Name: "合成测试单位", Code: "913308020000000001", District: "柯城区"}
+	asOf := time.Date(2026, 11, 27, 0, 0, 0, 0, time.UTC)
+	got := Evaluate(docs, unit, asOf)
+	if !reflect.DeepEqual(got, Evaluate(docs[:2], unit, asOf)) {
+		t.Error("额外附件不应改变本地审核结论或证据")
+	}
 	if len(got) != 11 {
 		t.Fatalf("规则数为 %d", len(got))
 	}
 	expected := map[string]string{
-		"object_number": "pass", "system_and_unit": "fail", "classification_date": "pass",
+		"object_number": "manual", "system_and_unit": "pass", "classification_date": "pass",
 		"seals": "fail", "responsible_person": "manual", "protection_level": "manual",
 		"assets": "manual", "business_description": "pass", "carried_data": "fail",
 		"responsible_entity": "manual", "filing_certificate": "not_applicable",
@@ -55,109 +58,32 @@ func TestEvaluateFilingRules(t *testing.T) {
 	}
 }
 
-// TestFilingFormUnitFields 用途 核对表一代码格式及实际勾选数，保留相应原件依据。
-// 参数 t 为合成备案表和独立名录的测试上下文。
+// TestEvaluateObjectCountScopes 用途 验证本次数量与累计总数按各自口径核对。
+// 参数 t 为含备案表和定级报告的合成测试上下文。
 // 返回值 无。
-func TestFilingFormUnitFields(t *testing.T) {
-	const firstOptions = "□1中央 □2省（自治区、直辖市） □3地（区、市、州、盟）"
-	const checkedOptions = "☑4县（区、市、旗） □9其他"
+func TestEvaluateObjectCountScopes(t *testing.T) {
 	for _, test := range []struct {
-		name, code, first, last, status, problem string
+		name, counts, status, message string
 	}{
-		{"实际勾选单项", "0576", firstOptions, checkedOptions, "pass", ""},
-		{"其他选项", "0000", firstOptions, "□4县 ☑9其他", "pass", ""},
-		{"未选其他的预留文字", "0576", firstOptions, "☑4县 □9其他 XXX", "pass", ""},
-		{"全角数字", "０５７６", firstOptions, checkedOptions, "pass", ""},
-		{"旧六位编码", "330802", firstOptions, checkedOptions, "fail", "四位"},
-		{"字母", "0A76", firstOptions, checkedOptions, "fail", "四位"},
-		{"分隔符", "05-76", firstOptions, checkedOptions, "fail", "四位"},
-		{"少一位", "576", firstOptions, checkedOptions, "fail", "四位"},
-		{"全为空框", "0576", firstOptions, "□4县 □9其他", "fail", "未勾选"},
-		{"有多个勾选", "0576", firstOptions, "☑4县 ☑9其他", "fail", "勾选多项"},
-		{"旧版丢失符号", "0576", "(1中央 (2省 (3地", "(4县 (9其他", "manual", "勾选状态"},
-		{"下一栏勾选不计入", "0576", firstOptions, "", "manual", "勾选状态"},
+		{"累计数允许大于本次数", "14. 本次备案的定级对象数量：1 个\n15. 定级对象总数（含本次备案）：3 个",
+			"manual", "累计总数待人工核实"},
+		{"累计数不能少于本次数", "14. 本次备案的定级对象数量：2 个\n15. 定级对象总数（含本次备案）：1 个",
+			"fail", "累计总数小于本次备案的定级对象数量"},
+		{"累计数不能代替本次数", "定级对象总数：3 个",
+			"manual", "未提取到表一 14 本次备案的定级对象数量"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			formDoc := auditFixture(form, "备案表.doc", "单位名称：合成单位", "系统名称：合成系统",
-				"统一社会信用代码：TEST-CREDIT", "05 行政区划代码", test.code,
-				"11 隶属关系", test.first, test.last, "12 单位类型", "☑4企业")
-			docs := []Document{formDoc,
-				auditFixture(report, "定级报告.docx", "单位名称：合成单位", "系统名称：合成系统"),
-				auditFixture(expert, "专家意见.docx", "单位名称：合成单位", "系统名称：合成系统"),
+			formLines := append([]string{"定级对象编号：2 6 0 0 9"}, strings.Split(test.counts, "\n")...)
+			docs := []Document{
+				auditFixture("filing_form", "备案表.docx", formLines...),
+				auditFixture("classification_report", "定级报告.docx", "定级对象编号：26009"),
 			}
-			unit := Unit{Name: "合成单位", Code: "TEST-CREDIT", District: "柯城区"}
-			result := EvaluateForReview(docs, unit, time.Now())[1]
-			if result.Status != test.status || !strings.Contains(result.Message, test.problem) {
-				t.Fatalf("预期 %s %s，实际 %+v", test.status, test.problem, result)
-			}
-			if !slices.ContainsFunc(result.Evidence, func(ref Evidence) bool {
-				return ref.AttachmentID == formDoc.AttachmentID && strings.Contains(ref.Quote, test.code)
-			}) {
-				t.Fatalf("缺少保留前导零的代码原文：%+v", result.Evidence)
+			got := Evaluate(docs, Unit{}, time.Now())[0]
+			if got.Status != test.status || !strings.Contains(got.Message, test.message) ||
+				strings.Contains(got.Message, "备案表未列明") || strings.Contains(got.Message, "明示总数不一致") {
+				t.Fatalf("编号 26009 的序号不能代替数量：%+v", got)
 			}
 		})
-	}
-}
-
-// TestFilingFormDates 用途 确认同一备案表内两个日期独立比对并引用各自实填值。
-// 参数 t 为合成原件和不同日期写法的测试上下文。
-// 返回值 无。
-func TestFilingFormDates(t *testing.T) {
-	for _, test := range []struct {
-		name, filledDate, status string
-	}{
-		{"不同写法同一天", "2026 年 10 月 13日", "manual"},
-		{"差一天且定级报告缺少", "2026 年 10 月 14日", "fail"},
-		{"只填写年月", "2026 年 10 月", "manual"},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			docs := []Document{auditFixture(form, "备案表.doc", "04 定级时间", "2026年 10月 13 日",
-				"填表日期："+test.filledDate, "投入运行日期：2018-05-20", "审核日期：2026-10-15")}
-			result := EvaluateForReview(docs, Unit{}, time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))[2]
-			if result.Status != test.status || (test.status == "fail" &&
-				!strings.Contains(result.Message, "定级时间与填表日期")) {
-				t.Fatalf("预期 %s，实际 %+v", test.status, result)
-			}
-			if !slices.ContainsFunc(result.Evidence, func(ref Evidence) bool {
-				return strings.Contains(ref.Quote, "填表日期：") &&
-					strings.Contains(ref.Quote, test.filledDate)
-			}) {
-				t.Fatalf("缺少填表日期的原件引文：%+v", result.Evidence)
-			}
-		})
-	}
-}
-
-// TestFilingFormDatesAcrossObjects 用途 防止不同表三的缺失日期跨对象错配。
-// 参数 t 为包含两个表三的合成备案表。
-// 返回值 无。
-func TestFilingFormDatesAcrossObjects(t *testing.T) {
-	doc := auditFixture(form, "备案表.doc", "表三（1/2）定级对象定级情况",
-		"04 定级时间", "2026年10月13日", "填表日期：", "",
-		"表三（2/2）定级对象定级情况", "04 定级时间", "", "填表日期：2026年10月14日")
-	result := EvaluateForReview([]Document{doc}, Unit{}, time.Now())[2]
-	if result.Status != "manual" || strings.Contains(result.Message, "日期不一致") {
-		t.Fatalf("两张表缺少的日期应分别核实，实际 %+v", result)
-	}
-	doc = auditFixture(form, "备案表.doc", "表三（1/2）定级对象定级情况",
-		"定级时间：2026-10-13", "填表日期：2026-10-13",
-		"表三（2/2）定级对象定级情况", "定级时间：2026-10-14", "填表日期：2026-10-14")
-	result = EvaluateForReview([]Document{doc}, Unit{}, time.Now())[2]
-	if result.Status != "manual" || strings.Contains(result.Message, "存在明确差异") {
-		t.Fatalf("不同对象分别填报一致时，缺外部材料须待核实，实际 %+v", result)
-	}
-}
-
-// TestFilingFormFieldsNeverUseNextColumn 用途 防止 PDF 相邻栏的文字冒充本栏填报值。
-// 参数 t 为合成的跨栏 PDF 抽取结果。
-// 返回值 无。
-func TestFilingFormFieldsNeverUseNextColumn(t *testing.T) {
-	doc := auditFixture(form, "备案表.pdf", "行政区划代码", "06 单位负责人",
-		"隶属关系 □1中央 □2省 □3地 ☑4县 单位类型 □1党政机关 ☑9其他")
-	result := EvaluateForReview([]Document{doc}, Unit{}, time.Now())[1]
-	if result.Status != "manual" || !strings.Contains(result.Message, "未提取到备案表行政区划代码") ||
-		!strings.Contains(result.Message, "无法确认备案表隶属关系的勾选状态") {
-		t.Fatalf("相邻栏的文字及方框不得用于本栏的判断，实际 %+v", result)
 	}
 }
 
