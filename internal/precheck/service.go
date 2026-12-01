@@ -478,10 +478,14 @@ func localChecks(docs []filingaudit.Document, unit filingaudit.Unit) []filingaud
 	return filingaudit.EvaluateForReview(docs, unit, time.Now().In(time.FixedZone("UTC+8", 8*60*60)))
 }
 
-// evaluateWithPolicy 合并基础备案材料规则和已锁定版本的附加规则。
+// evaluateWithPolicy 用途 核对直传文档，或按已锁定版本检查其他备案的基础和附加规则。
 // 参数 materials 为任务附件快照，rules 为发起预审时的附加规则。
 // 返回值 携带真实附件标识的核对结果。
 func evaluateWithPolicy(materials []Material, rules []filingpolicy.Rule) []Finding {
+	direct := filingpolicy.Rule{Kind: filingpolicy.DirectDocumentKind, Label: filingpolicy.DirectDocumentLabel}
+	if document, present := filingpolicy.Match(direct, materials); present {
+		return []Finding{{RuleID: direct.Kind + ".present", Message: "已上传" + direct.Label, AttachmentID: document.ID}}
+	}
 	findings := evaluate(materials)
 	for i, rule := range rules {
 		id := "configured." + strconv.Itoa(i+1)

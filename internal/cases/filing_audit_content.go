@@ -107,10 +107,29 @@ func (s *Service) readAuditAttachment(ctx context.Context, item attachmentRow,
 	if err != nil {
 		return nil
 	}
+	kind := auditMaterialKind(item.Kind, item.FileName)
+	if item.Kind == filingpolicy.DirectDocumentKind && kind == "supporting" {
+		kind = directFilingAuditKind(lines)
+	}
 	return []filingaudit.Document{{
 		AttachmentID: item.ID, FileName: item.FileName,
-		Kind: auditMaterialKind(item.Kind, item.FileName), Lines: lines, Images: images,
+		Kind: kind, Lines: lines, Images: images,
 	}}
+}
+
+// directFilingAuditKind 用途 按直传文档的正式标题识别可审核的备案主材料。
+// 参数 lines 为原件解析出的有序正文。
+// 返回值 可确定的材料类别，标题不足以识别时按其他材料处理。
+func directFilingAuditKind(lines []filingaudit.Line) string {
+	for _, line := range lines[:min(len(lines), 30)] {
+		switch filingPackageCategory(line.Text) {
+		case filingPackageForm:
+			return "filing_form"
+		case filingPackageReport:
+			return "classification_report"
+		}
+	}
+	return "supporting"
 }
 
 // auditPackageContent 复用安全归档规则读取实际备案包成员。
