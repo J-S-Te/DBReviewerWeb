@@ -390,6 +390,10 @@ func (d *DeepSeek) reviewDocuments(ctx context.Context, docs []Document, unit Un
 			}
 			active--
 			result := *event.result
+			if errors.Is(result.err, ErrReviewCheckpoint) {
+				cancel()
+				return verified, result.err
+			}
 			if result.totalRules != 0 {
 				states[result.index].TotalRules = result.totalRules
 			}

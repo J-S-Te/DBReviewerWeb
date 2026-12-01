@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"regexp"
 	"slices"
 	"strings"
@@ -352,7 +353,11 @@ func serializeReviewCheckpoints(store ReviewCheckpoints) ReviewCheckpoints {
 func (guard *serializedReviewCheckpoints) Load(ctx context.Context, key string) (BatchResult, bool, error) {
 	guard.lock.Lock()
 	defer guard.lock.Unlock()
-	return guard.store.Load(ctx, key)
+	result, hit, err := guard.store.Load(ctx, key)
+	if err != nil {
+		return BatchResult{}, false, fmt.Errorf("%w: %w", ErrReviewCheckpoint, err)
+	}
+	return result, hit, nil
 }
 
 // Save 用途串行保存已验证的单件、规则组或终审结论。
@@ -361,7 +366,10 @@ func (guard *serializedReviewCheckpoints) Load(ctx context.Context, key string) 
 func (guard *serializedReviewCheckpoints) Save(ctx context.Context, key string, result BatchResult) error {
 	guard.lock.Lock()
 	defer guard.lock.Unlock()
-	return guard.store.Save(ctx, key, result)
+	if err := guard.store.Save(ctx, key, result); err != nil {
+		return fmt.Errorf("%w: %w", ErrReviewCheckpoint, err)
+	}
+	return nil
 }
 
 // BeforeRequest 用途串行校验模型请求前的规则版本和任务领取状态。
@@ -370,7 +378,10 @@ func (guard *serializedReviewCheckpoints) Save(ctx context.Context, key string, 
 func (guard *serializedReviewCheckpoints) BeforeRequest(ctx context.Context) error {
 	guard.lock.Lock()
 	defer guard.lock.Unlock()
-	return guard.store.BeforeRequest(ctx)
+	if err := guard.store.BeforeRequest(ctx); err != nil {
+		return fmt.Errorf("%w: %w", ErrReviewCheckpoint, err)
+	}
+	return nil
 }
 
 // continueGroups 用途为用当前规则的首轮结论及双方必要依据分组续审。
