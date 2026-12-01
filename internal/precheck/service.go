@@ -477,7 +477,7 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 		default:
 			reason := filingaudit.ModelFailureMessage(modelErr)
 			if reason == "" {
-				reason = "DeepSeek 未完成逐件审核或终审"
+				reason = "AI 未完成逐件审核或终审"
 			}
 			slog.Warn("DeepSeek 备案预审调用未完成", "reason", reason)
 			result.fallback = reason + "，已执行本地规则。"

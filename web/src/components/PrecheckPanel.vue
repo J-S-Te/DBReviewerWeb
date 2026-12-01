@@ -145,11 +145,11 @@ onBeforeUnmount(() => {
       </p>
       <p v-else-if="loading" class="hint-row" role="status">正在读取预审状态…</p>
       <p v-else-if="starting" class="hint-row" role="status">正在提交预审…</p>
-      <p v-else-if="!latest" class="hint-row">发起预审后可查看逐份审核和 11 项汇总结论。</p>
+      <p v-else-if="!latest" class="hint-row">预审完成后可查看审核结论、需补正事项和待核实问题。</p>
       <template v-else>
         <p v-if="latest.stale" class="form-message warning-message" role="status">材料或规则已更新，请重新预审。</p>
         <p v-if="!latest.stale && latest.fallbackReason" class="form-message warning-message" role="status">
-          {{ latest.fallbackReason }}
+          {{ latest.fallbackReason.replace(/DeepSeek/g, 'AI') }}
         </p>
         <div v-if="progress" class="precheck-progress">
           <div class="precheck-progress-heading" role="status">
@@ -229,22 +229,29 @@ onBeforeUnmount(() => {
             </ul>
           </details>
           <section v-if="latest.recommendation" class="precheck-advice" aria-labelledby="precheck-advice-title">
-            <h3 id="precheck-advice-title">审核建议</h3>
+            <h3 id="precheck-advice-title">{{ latest.checkSource === 'deepseek' ? 'AI 审核结论' : '预审结论' }}</h3>
             <strong>{{ adviceTitles[latest.recommendation.action] }}</strong>
-            <ul v-if="latest.recommendation.action !== 'pass'">
-              <li v-if="latest.recommendation.missingMaterials?.length">
-                补传 {{ latest.recommendation.missingMaterials.join('、') }}
-              </li>
-              <li v-if="latest.recommendation.failedChecks?.length">
-                核对并修正 {{ latest.recommendation.failedChecks.join('、') }}
-              </li>
-              <li v-if="latest.recommendation.manualChecks?.length">
-                人工复核 {{ latest.recommendation.manualChecks.join('、') }}
-              </li>
-              <li v-if="latest.recommendation.incomplete">部分材料或审核项尚未完成，请核对逐份审核记录后重新发起预审。</li>
-            </ul>
-            <p v-else>必传材料齐全，11 项检查均通过或不适用。</p>
-            <small>供监管员复核参考。</small>
+            <p v-if="latest.recommendation.summary">{{ latest.recommendation.summary }}</p>
+            <p v-else-if="latest.recommendation.action === 'pass'">必传材料齐全，适用的审核项均通过。</p>
+            <details v-if="latest.recommendation.action !== 'pass' &&
+              (latest.recommendation.missingMaterials?.length || latest.recommendation.failedChecks?.length ||
+                latest.recommendation.manualChecks?.length || latest.recommendation.incomplete)"
+              class="material-checklist" :open="!latest.recommendation.summary">
+              <summary>查看涉及的审核项</summary>
+              <ul>
+                <li v-if="latest.recommendation.missingMaterials?.length">
+                  补传 {{ latest.recommendation.missingMaterials.join('、') }}
+                </li>
+                <li v-if="latest.recommendation.failedChecks?.length">
+                  核对并修正 {{ latest.recommendation.failedChecks.join('、') }}
+                </li>
+                <li v-if="latest.recommendation.manualChecks?.length">
+                  人工复核 {{ latest.recommendation.manualChecks.join('、') }}
+                </li>
+                <li v-if="latest.recommendation.incomplete">部分材料或审核项尚未完成，请先核对逐份审核记录。</li>
+              </ul>
+            </details>
+            <small>备案审核结果以监管员复核为准。</small>
           </section>
           <p v-if="!latest.checks?.length" class="hint-row">请重新发起预审以获取 11 项内容规则结论。</p>
         </template>

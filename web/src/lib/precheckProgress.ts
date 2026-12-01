@@ -2,10 +2,10 @@ import type { Precheck } from './domain'
 
 const checkingMessages = {
   materials: '正在读取材料',
-  deepseek: 'DeepSeek 正在独立审核备案表和定级报告',
-  deepseek_compare: 'DeepSeek 正在续审和核对主材料',
-  deepseek_vision: 'DeepSeek 正在核验已批准的图像区域',
-  deepseek_summary: 'AI 正在汇总终审',
+  deepseek: 'AI 正在独立审核备案表和定级报告',
+  deepseek_compare: 'AI 正在续审和核对主材料',
+  deepseek_vision: 'AI 正在核验已批准的图像区域',
+  deepseek_summary: 'AI 正在汇总审核结论',
   local_rules: '正在执行本地规则检查',
   fallback: '正在执行本地规则检查',
 }
@@ -77,14 +77,14 @@ export function precheckProgress(job?: Precheck, now = Date.now()) {
   const count = total > 0 ? { total, processed: Math.min(processed, total) } : undefined
   if (job.status === 'succeeded') {
     if (job.checkSource === 'deepseek' && job.fallbackReason) {
-      return { message: 'DeepSeek 已保留部分终审结果', count, max: 1, value: 1 }
+      return { message: 'AI 已保留部分终审结果', count, max: 1, value: 1 }
     }
     const partial = job.materialReviews?.some(material => material.status === 'unreadable' || material.status === 'failed')
     if (partial && job.checkSource === 'deepseek') {
-      return { message: 'DeepSeek 已汇总可读材料，部分材料需人工复核', count, max: 1, value: 1 }
+      return { message: 'AI 已汇总可读材料，部分材料需人工复核', count, max: 1, value: 1 }
     }
     const message = job.checkSource === 'deepseek'
-      ? (count ? 'DeepSeek 汇总终审已完成' : 'DeepSeek 预审已完成')
+      ? (count ? 'AI 汇总终审已完成' : 'AI 预审已完成')
       : '规则检查已完成'
     return { message, count, max: 1, value: 1 }
   }
