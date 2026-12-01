@@ -640,7 +640,7 @@ func retainIncompleteSummary(results []Result, files []reviewedDocument) []Resul
 		if _, ok := items[rule.ID]; ok {
 			continue
 		}
-		retained := Result{RuleID: rule.ID, Status: "manual", Message: "该项汇总终审未完成，需人工复核。"}
+		retained := Result{RuleID: rule.ID, Status: "manual", Message: incompleteSummaryMessage}
 		var preceding evaluation
 		for _, file := range files {
 			for _, check := range file.checks {
@@ -858,7 +858,7 @@ func appendBusinessSources(files []reviewedDocument, sources []preparedSource, i
 	return sources
 }
 
-// preserveDocumentIssues 用途 将单件已核验的报告缺陷和其他材料的待复核问题传入终审。
+// preserveDocumentIssues 用途 将单件已核验的报告缺陷和待复核问题传入终审。
 // 参数 results 和 files 分别为终审核验结果和真实的单件检查。
 // 返回值 无。存在多份原件时保留各自的独立问题和引文。
 func preserveDocumentIssues(results []Result, files []reviewedDocument) {
@@ -869,19 +869,27 @@ func preserveDocumentIssues(results []Result, files []reviewedDocument) {
 				continue
 			}
 			for _, check := range file.checks {
-				if check.RuleID != result.RuleID || check.Status != "fail" ||
+				if check.RuleID != result.RuleID ||
 					check.Message == invalidEvidenceMessage || len(check.Evidence) == 0 {
 					continue
 				}
+				headingOnly := onlyResponsibilityHeadings(check)
+				if check.Status != "fail" && (check.Status != "manual" || !headingOnly) {
+					continue
+				}
+				provenReportIssue := file.doc.Kind == report && !headingOnly
 				switch {
 				case result.Status == "pass" || result.Status == "not_applicable" || result.Message == invalidEvidenceMessage:
 					*result = check
-					if file.doc.Kind != report {
+					if !provenReportIssue {
 						result.Status = "manual"
 					}
-				case file.doc.Kind == report && result.Status != "fail":
+				case provenReportIssue && result.Status != "fail":
 					*result = mergeProvenIssues(check, *result)
 				default:
+					if headingOnly && !strings.HasPrefix(check.Message, "【待核实】") {
+						check.Message = "【待核实】" + check.Message
+					}
 					*result = mergeProvenIssues(*result, check)
 				}
 			}

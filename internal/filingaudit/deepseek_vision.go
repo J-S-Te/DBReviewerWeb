@@ -104,9 +104,9 @@ func (d *DeepSeek) observeImage(ctx context.Context, doc Document, image Image, 
 		}
 		if hit && len(previous.Checks) == 1 && len(previous.Checks[0].Evidence) == 1 {
 			cached := previous.Checks[0]
-			source := imageObservationSource(doc, image, ordinal, cached.Evidence[0].Quote)
-			source.VisualStatus = cached.TopologyStatus
-			return source, nil
+			return imageObservationSource(doc, image, ordinal, visualObservation{
+				Status: cached.TopologyStatus, Value: cached.Evidence[0].Quote,
+			}), nil
 		}
 	}
 	observed, err := d.readVisualValue(ctx, image, store)
@@ -127,8 +127,7 @@ func (d *DeepSeek) observeImage(ctx context.Context, doc Document, image Image, 
 	if observed.Value == "" {
 		observed.Status = topologyUnreadable
 	}
-	source := imageObservationSource(doc, image, ordinal, observed.Value)
-	source.VisualStatus = observed.Status
+	source := imageObservationSource(doc, image, ordinal, observed)
 	if store != nil && observed.Value != "" {
 		check := Result{RuleID: image.RuleID, Status: "manual", Message: "图像观察",
 			Evidence: []Evidence{source.Ref}, TopologyStatus: observed.Status}
@@ -170,13 +169,19 @@ func (d *DeepSeek) readVisualValue(ctx context.Context, image Image, store Revie
 }
 
 // imageObservationSource 用途为把短观察绑定到原材料区域，供后续文字会话引用。
-// 参数 doc、image 为所属材料和已批准图像，ordinal 为会话内位置，value 为已校验的观察。
+// 参数 doc、image 为所属材料和已批准图像，ordinal 为会话内位置，observed 为核验状态和观察内容。
 // 返回值 保留观察性质和原件坐标的已准备来源。
-func imageObservationSource(doc Document, image Image, ordinal int, value string) *preparedSource {
+func imageObservationSource(doc Document, image Image, ordinal int, observed visualObservation) *preparedSource {
 	source := aiSource(ordinal+1, doc, image.Location)
 	source.Prompt.ID = "V" + strconv.Itoa(ordinal+1)
-	source.Prompt.Text, source.Prompt.Kind, source.Prompt.RuleID = value, "image", image.RuleID
-	source.Ref.Kind, source.Ref.Quote = "image", value
+	kind := "image"
+	if observed.Status != topologyObserved {
+		// 局部可读内容用于引导人工看原图，完整图像核验仍需单独依据。
+		kind = "image_location"
+	}
+	source.Prompt.Text, source.Prompt.Kind, source.Prompt.RuleID = observed.Value, kind, image.RuleID
+	source.Ref.Kind, source.Ref.Quote = kind, observed.Value
+	source.VisualStatus = observed.Status
 	return &source
 }
 

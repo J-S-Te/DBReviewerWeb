@@ -9,7 +9,7 @@ test('排队从零开始，读取和汇总阶段没有估算进度', () => {
   assert.equal(precheckProgress({ status: 'running', progressStage: 'materials' })?.value, undefined)
   const summary = precheckProgress({ status: 'running', progressStage: 'deepseek_summary',
     materialReviewTotal: 1, materialReviews: [material] })
-  assert.equal(summary?.message, 'AI 正在汇总终审')
+  assert.equal(summary?.message, 'AI 正在汇总审核结论')
   assert.equal(summary?.value, undefined)
   assert.deepEqual(summary?.count, { processed: 1, total: 1 })
 })
@@ -39,6 +39,24 @@ test('图像核验与材料对照展示各自的状态，部分材料不可读�
   const partial = precheckProgress({ status: 'succeeded', checkSource: 'deepseek',
     materialReviewTotal: 2, materialReviews: [material, { ...material, status: 'unreadable' }] })
   assert.match(partial?.message, /部分材料需人工复核/)
+})
+
+test('已有 11 条记录但覆盖不完整时，顶部明确提示仍有未覆盖范围', () => {
+  const result = precheckProgress({ status: 'succeeded', checkSource: 'deepseek',
+    materialReviewTotal: 1, materialReviews: [material],
+    coverage: { status: 'partial', gaps: [{ reason: '扫描页不可读' }] },
+    recommendation: { action: 'correct', incomplete: true,
+      ruleCounts: { verified: 8, pending: 3, notApplicable: 0, withoutResult: 0 } } })
+  assert.match(result?.message, /覆盖不完整/)
+  assert.equal(result?.complete, false)
+})
+
+test('材料覆盖完整但存在待复核事项时，汇总状态保留复核提示', () => {
+  const result = precheckProgress({ status: 'succeeded', checkSource: 'deepseek',
+    materialReviewTotal: 1, materialReviews: [material], coverage: { status: 'complete' },
+    recommendation: { action: 'correct', pendingIssueCount: 1 } })
+  assert.match(result?.message, /待人工复核/)
+  assert.equal(result?.complete, true)
 })
 
 test('独立审核时只累计真正完成的材料，并显示当前步骤的实时耗时', () => {

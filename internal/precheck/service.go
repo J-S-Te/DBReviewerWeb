@@ -81,6 +81,7 @@ type Job struct {
 	MaterialReviews     []filingaudit.MaterialReview `json:"materialReviews,omitempty"`
 	MaterialReviewTotal int                          `json:"materialReviewTotal,omitempty"`
 	Coverage            *filingaudit.Coverage        `json:"coverage,omitempty"`
+	Issues              []filingaudit.Issue          `json:"-"`
 }
 type Service struct {
 	pool     *pgxpool.Pool
@@ -181,7 +182,7 @@ func (s *Service) Get(ctx context.Context, id, jobID string) (Job, error) {
  revision<>$2 OR policy_version<>(SELECT version FROM filing_material_policy WHERE singleton) OR check_profile<>$4,
  findings,check_results,check_source,fallback_reason,failure,progress_stage,material_reviews,material_review_total,
  unit_fingerprint,stage_durations_ms,
- CASE WHEN status='queued' THEN created_at WHEN status='running' THEN progress_started_at END,audit_coverage
+ CASE WHEN status='queued' THEN created_at WHEN status='running' THEN progress_started_at END,audit_coverage,audit_issues
  FROM (
    SELECT `+readBatchFields+`,progress_started_at FROM filing_prechecks WHERE filing_id=$1
    UNION ALL
@@ -190,7 +191,8 @@ func (s *Service) Get(ctx context.Context, id, jobID string) (Job, error) {
  WHERE filing_id=$1 AND ($3::uuid IS NULL OR id=$3::uuid) ORDER BY created_at DESC,id DESC LIMIT 1`,
 		id, snapshot.Revision, wanted, s.profile()).
 		Scan(&job.ID, &job.Status, &job.Stale, &job.Findings, &job.Checks,
-			&job.Source, &job.Fallback, &job.Failure, &job.Stage, &job.MaterialReviews, &job.MaterialReviewTotal, &unitKey, &job.StageDurationsMS, &job.StageStartedAt, &job.Coverage)
+			&job.Source, &job.Fallback, &job.Failure, &job.Stage, &job.MaterialReviews, &job.MaterialReviewTotal,
+			&unitKey, &job.StageDurationsMS, &job.StageStartedAt, &job.Coverage, &job.Issues)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = ErrNotFound
 	}

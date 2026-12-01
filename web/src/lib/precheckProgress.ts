@@ -76,17 +76,7 @@ export function precheckProgress(job?: Precheck, now = Date.now()) {
     material.status === 'reviewed' || material.status === 'unreadable' || material.status === 'failed').length ?? 0
   const count = total > 0 ? { total, processed: Math.min(processed, total) } : undefined
   if (job.status === 'succeeded') {
-    if (job.checkSource === 'deepseek' && job.fallbackReason) {
-      return { message: 'AI 已保留部分终审结果', count, max: 1, value: 1 }
-    }
-    const partial = job.materialReviews?.some(material => material.status === 'unreadable' || material.status === 'failed')
-    if (partial && job.checkSource === 'deepseek') {
-      return { message: 'AI 已汇总可读材料，部分材料需人工复核', count, max: 1, value: 1 }
-    }
-    const message = job.checkSource === 'deepseek'
-      ? (count ? 'AI 汇总终审已完成' : 'AI 预审已完成')
-      : '规则检查已完成'
-    return { message, count, max: 1, value: 1 }
+    return { ...completedPrecheck(job), count, max: 1, value: 1 }
   }
 
   const stage = job.progressStage
@@ -96,4 +86,31 @@ export function precheckProgress(job?: Precheck, now = Date.now()) {
     return { message, detail, elapsedSeconds, count, max: count.total, value: count.processed }
   }
   return { message, detail, elapsedSeconds, count, max: 1 }
+}
+
+/**
+ * 用途 区分后台执行结束、材料覆盖和人工待核状态。
+ * 参数 job 为当前已返回结论的预审批次。
+ * 返回值 完成阶段的提示与覆盖是否完整。
+ */
+function completedPrecheck(job: Precheck) {
+  const ai = job.checkSource === 'deepseek'
+  const label = ai ? 'AI 审核' : '规则检查'
+  if (ai && job.fallbackReason) {
+    return { message: 'AI 已保留部分终审结果，仍有待核验范围', complete: false }
+  }
+  if (ai && job.materialReviews?.some(material => material.status === 'unreadable' || material.status === 'failed')) {
+    return { message: 'AI 已汇总可读材料，部分材料需人工复核', complete: false }
+  }
+  if (job.coverage?.status === 'unknown') {
+    return { message: `${label}已返回结论，覆盖范围待确认`, complete: false }
+  }
+  if (job.coverage?.status === 'partial' || job.coverage?.gaps?.length || job.recommendation?.incomplete) {
+    return { message: `${label}已返回结论，覆盖不完整`, complete: false }
+  }
+  if (job.recommendation?.action === 'manual_review' || job.recommendation?.ruleCounts?.pending ||
+    job.recommendation?.pendingIssueCount) {
+    return { message: `${label}已汇总，部分事项待人工复核`, complete: true }
+  }
+  return { message: `${label}已完成`, complete: true }
 }

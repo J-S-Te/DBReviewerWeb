@@ -43,7 +43,7 @@ func AuditCoverage(docs []Document, batch BatchResult, checks []Result, finished
 		coverage.Add(Document{}, "跨材料比对", "未完成所有模型跨材料核验")
 	}
 	if len(checks) != len(catalog) || slices.ContainsFunc(checks, func(check Result) bool {
-		return check.Message == invalidEvidenceMessage
+		return check.Status == "manual" && IsIncompleteRuleMessage(check.Message)
 	}) {
 		coverage.Add(Document{}, "审核规则", "部分规则缺少经核验的结论")
 	}
@@ -64,35 +64,14 @@ func recordMaterialCoverage(coverage *Coverage, doc Document, batch BatchResult,
 		coverage.Add(doc, "", doc.UnreadableReason)
 		return
 	}
-	if !slices.ContainsFunc(doc.Lines, func(line Line) bool { return strings.TrimSpace(line.Text) != "" }) {
+	pdf := strings.HasSuffix(strings.ToLower(doc.FileName), ".pdf")
+	if slices.ContainsFunc(doc.Lines, func(line Line) bool { return strings.TrimSpace(line.Text) != "" }) {
+		recordDocumentReviewCoverage(coverage, doc, batch.Materials)
+	} else if !pdf || len(doc.Lines) == 0 {
 		coverage.Add(doc, "", "未取得可读取的原件正文")
-		return
 	}
-	index := slices.IndexFunc(batch.Materials, func(review MaterialReview) bool {
-		return review.AttachmentID == doc.AttachmentID && review.FileName == doc.FileName
-	})
-	if index >= 0 && batch.Materials[index].Status != "reviewed" {
-		reason := batch.Materials[index].FailureReason
-		if reason == "" {
-			reason = "该份材料未完成模型审核"
-		}
-		coverage.Add(doc, "", reason)
-	} else if index < 0 {
-		coverage.Add(doc, "", "该份材料未完成模型审核")
-	}
-	if strings.HasSuffix(strings.ToLower(doc.FileName), ".pdf") {
-		for _, line := range doc.Lines {
-			if strings.TrimSpace(line.Text) == "" {
-				coverage.Add(doc, line.Location, "该页无可读取文字，局部图像无法覆盖整个扫描页")
-				continue
-			}
-			for _, hint := range pageVisualHints {
-				if slices.ContainsFunc(hint.words, func(word string) bool { return strings.Contains(line.Text, word) }) &&
-					!hasVisualEvidence(doc, line.Location, hint.rule, checks) {
-					coverage.Add(doc, line.Location, hint.reason)
-				}
-			}
-		}
+	if pdf {
+		recordPDFVisualCoverage(coverage, doc, checks)
 	}
 	for _, check := range checks {
 		for _, ref := range check.Evidence {
@@ -105,6 +84,42 @@ func recordMaterialCoverage(coverage *Coverage, doc Document, batch BatchResult,
 	for _, image := range doc.Images {
 		if image.Approved && !hasVisualEvidence(doc, image.Location, image.RuleID, checks) {
 			coverage.Add(doc, image.Location, "该处批准的图像区域缺少可复核的结论")
+		}
+	}
+}
+
+// recordDocumentReviewCoverage 用途 留存正文可读但模型尚未核定的材料。
+// 参数 coverage、doc、reviews 为批次覆盖记录、已读原件及逐份审核结果。
+// 返回值 无，有未核范围时记入覆盖缺口。
+func recordDocumentReviewCoverage(coverage *Coverage, doc Document, reviews []MaterialReview) {
+	index := slices.IndexFunc(reviews, func(review MaterialReview) bool {
+		return review.AttachmentID == doc.AttachmentID && review.FileName == doc.FileName
+	})
+	if index < 0 {
+		coverage.Add(doc, "", "该份材料未完成模型审核")
+	} else if review := reviews[index]; review.Status != "reviewed" {
+		reason := review.FailureReason
+		if reason == "" {
+			reason = "该份材料未完成模型审核"
+		}
+		coverage.Add(doc, "", reason)
+	}
+}
+
+// recordPDFVisualCoverage 用途 按物理页保留扫描正文、签章和图表仍未核实的区域。
+// 参数 coverage、doc、checks 分别为覆盖记录、已读取物理页的 PDF 和已验证依据。
+// 返回值 无，确认的覆盖缺口包含所在页。
+func recordPDFVisualCoverage(coverage *Coverage, doc Document, checks []Result) {
+	for _, line := range doc.Lines {
+		if strings.TrimSpace(line.Text) == "" {
+			coverage.Add(doc, line.Location, "该页无可读取文字，局部图像无法覆盖整个扫描页")
+			continue
+		}
+		for _, hint := range pageVisualHints {
+			if slices.ContainsFunc(hint.words, func(word string) bool { return strings.Contains(line.Text, word) }) &&
+				!hasVisualEvidence(doc, line.Location, hint.rule, checks) {
+				coverage.Add(doc, line.Location, hint.reason)
+			}
 		}
 	}
 }

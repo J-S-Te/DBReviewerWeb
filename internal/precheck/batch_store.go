@@ -9,9 +9,9 @@ import (
 
 const readBatchFields = `id,filing_id,revision,policy_version,check_profile,created_at,status,findings,
 	check_results,check_source,fallback_reason,failure,progress_stage,material_reviews,material_review_total,
-	unit_fingerprint,stage_durations_ms,audit_coverage`
+	unit_fingerprint,stage_durations_ms,audit_coverage,audit_issues`
 
-const archiveBatchFields = readBatchFields + `,materials,policy_rules,attempt,lease_until,claim_token,force_ai,audit_issues`
+const archiveBatchFields = readBatchFields + `,materials,policy_rules,attempt,lease_until,claim_token,force_ai`
 
 const insertCurrentBatch = `INSERT INTO filing_prechecks AS current
 	(filing_id,revision,materials,policy_version,policy_rules,check_profile,force_ai) VALUES($1,$2,$3,$4,$5,$6,$7)
