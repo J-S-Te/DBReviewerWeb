@@ -25,6 +25,7 @@ const form = ref<{ materialRevision: number; items: Row[] }>()
 const pendingMaterial = shallowRef<FilingMaterialReview>()
 const loading = ref(false)
 const failure = ref('')
+const previewRefresh = ref(0)
 let requests = new AbortController()
 const attachmentId = ref('')
 const showAll = ref(false)
@@ -244,11 +245,12 @@ function downloadReview() {
 }
 
 /**
- * 用途 同时刷新人工审核记录与所属材料和预审状态。
+ * 用途 重新读取人工审核、材料预览及所属备案的预审状态。
  * 参数 无。
  * 返回值 无。
  */
 function refresh() {
+  previewRefresh.value++
   emit('refresh')
   void load()
 }
@@ -482,7 +484,7 @@ onBeforeUnmount(() => {
         @click="acceptNewMaterial">放弃旧草稿并读取新材料</button>
     </div>
     <div ref="workspace" class="review-workspace" @scroll.capture="queueHighlights">
-      <FilingReviewDocument :key="revision" :path="path" :attachments="attachments"
+      <FilingReviewDocument :key="`${path}:${revision}:${previewRefresh}`" :path="path" :attachments="attachments"
         :attachment="activeAttachment" :target="target" :linked-anchors="linkedAnchors"
         @select-attachment="chooseAttachment" @return-to-citation="returnToCitation" @geometry="queueHighlights" />
       <section class="review-comments" aria-labelledby="review-comments-title">

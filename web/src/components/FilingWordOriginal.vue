@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { onBeforeUnmount, ref, watch } from 'vue'
+import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { wordLayoutParagraphIndex, wordParagraphKey, type FilingTextDocument } from '../lib/filingReviewEvidence'
 import { wordLayoutParagraphText, wordLayoutRenderElement } from '../lib/filingWordLayout'
 import { fitWordCellPictures, prepareWordCellPictures } from '../lib/filingWordPictures'
 
 const props = defineProps<{
   url: string
+  active: boolean
   citation?: { document: FilingTextDocument; paragraph: number; quote?: string }
 }>()
 const emit = defineEmits<{ failed: []; located: [found: boolean]; geometry: [] }>()
@@ -81,6 +82,7 @@ async function read() {
  * 返回值 无，通知父组件是否定位成功。
  */
 function revealCitation() {
+  if (!props.active || !frame.value?.getClientRects().length) return
   const content = frame.value?.contentDocument
   const view = frame.value?.contentWindow
   if (!content?.querySelector('section.docx') || !view) return
@@ -117,20 +119,38 @@ function revealCitation() {
 
 /**
  * 用途 Word 版式装载后跟随框内滚动更新批注连线。
- * 参数 无，监听只持续到当前附件切换或组件关闭。
+ * 参数 无，监听随该版式销毁而清理。
  * 返回值 无。
  */
 function onFrameLoad() {
   const preview = frame.value
   if (!preview) return
-  fitWordCellPictures(preview)
   const options = { signal: request?.signal }
   preview.contentWindow?.addEventListener('scroll', notifyGeometry, options)
-  preview.contentWindow?.addEventListener('resize', () => {
-    fitWordCellPictures(preview)
-    notifyGeometry()
-  }, options)
+  preview.contentWindow?.addEventListener('resize', fitActivePictures, options)
+  void resumeLayout()
+}
+
+/**
+ * 用途 恢复可见预览的表格图片布局并应用当前批注。
+ * 参数 无，使用已挂载的 Word 版式。
+ * 返回值 预览重新可见后的调整任务。
+ */
+async function resumeLayout() {
+  await nextTick()
+  fitActivePictures()
   revealCitation()
+}
+
+/**
+ * 用途 仅在 Word 版式可见时按当前画面尺寸调整表格图片和连线。
+ * 参数 无，尺寸从活动预览框获取。
+ * 返回值 无。
+ */
+function fitActivePictures() {
+  if (!props.active || !frame.value) return
+  fitWordCellPictures(frame.value)
+  notifyGeometry()
 }
 
 /**
@@ -139,16 +159,19 @@ function onFrameLoad() {
  * 返回值 无。
  */
 function notifyGeometry() {
-  emit('geometry')
+  if (props.active) emit('geometry')
 }
 
 watch(() => props.url, () => void read(), { immediate: true })
-watch(() => props.citation, revealCitation, { flush: 'post' })
+watch([() => props.active, () => props.citation], ([active], [previouslyActive]) => {
+  if (active && !previouslyActive) void resumeLayout()
+  else revealCitation()
+}, { flush: 'post' })
 onBeforeUnmount(() => request?.abort())
 </script>
 
 <template>
-  <iframe v-if="documentHTML" ref="frame" class="filing-word-frame" data-filing-word-frame
+  <iframe v-if="documentHTML" ref="frame" class="filing-word-frame" :data-filing-word-frame="active ? '' : undefined"
     sandbox="allow-same-origin" title="Word 原文版式" :srcdoc="documentHTML" @load="onFrameLoad" />
   <p v-else class="word-layout-state muted" role="status">正在读取 Word 原文版式…</p>
 </template>
