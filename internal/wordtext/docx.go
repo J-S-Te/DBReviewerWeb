@@ -151,7 +151,7 @@ func readParagraphs(source []byte, tables *tableReader, observe paragraphObserve
 	}
 }
 
-// wordCheckboxSymbol 将明确的 Wingdings 2 勾选框按原件状态转为 Unicode。
+// wordCheckboxSymbol 用途 将明确的 Wingdings 2 勾选框按原件状态转为 Unicode。
 // 参数 attrs 为 Word 字形的字体与字符编码。
 // 返回值 已知的空框或勾选框，其他字形返回空。
 func wordCheckboxSymbol(attrs []xml.Attr) string {
@@ -167,6 +167,13 @@ func wordCheckboxSymbol(attrs []xml.Attr) string {
 	if !strings.EqualFold(font, "Wingdings 2") {
 		return ""
 	}
+	return wingdingsCheckbox(code)
+}
+
+// wingdingsCheckbox 用途 识别 Wingdings 2 中与备案审核相关的勾选字形。
+// 参数 code 为大写十六进制字符码。
+// 返回值 对应的空框、勾选框或空值。
+func wingdingsCheckbox(code string) string {
 	switch code {
 	case "0052", "F052":
 		return "☑"

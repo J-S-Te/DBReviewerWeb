@@ -3,6 +3,8 @@ package cases
 import (
 	"archive/zip"
 	"bytes"
+	"context"
+	"errors"
 	"io"
 	"net/http"
 	"path"
@@ -20,23 +22,54 @@ type filingLayoutDocument struct {
 }
 
 // writeFilingLayout 用途 按受控附件范围向浏览器提供 Word 预览。
-// 参数 w 为响应，source 和 item 为已授权附件，packaged 和 member 指定归档成员，anchored 指示是否生成定位副本。
+// 参数 ctx、w 为请求上下文与响应，source、item 为已授权附件。
+// packaged 和 member 指定归档成员，anchored 指示是否生成定位副本。
 // 返回值 无，响应 DOCX 字节或可展示的业务错误。
-func writeFilingLayout(w http.ResponseWriter, source io.ReaderAt, item Attachment, packaged bool, member string, anchored bool) {
+func writeFilingLayout(ctx context.Context, w http.ResponseWriter, source io.ReaderAt, item Attachment,
+	packaged bool, member string, anchored bool,
+) {
 	input, err := filingLayoutInput(source, item, packaged, member)
 	if err != nil {
 		respondError(w, err)
 		return
 	}
-	if err := validateFilingLayout(input); err != nil {
-		httpx.Error(w, 422, "filing_layout_unreadable", "无法读取 DOCX 版式，请查看文字定位或下载原件。")
+	legacy := strings.EqualFold(path.Ext(input.name), ".doc")
+	var paragraphs []string
+	if legacy {
+		input, paragraphs, err = prepareLegacyFilingLayout(ctx, input)
+		if errors.Is(err, errFilingDOCUnavailable) {
+			httpx.Error(w, 503, "filing_layout_converter_unavailable", "当前服务未配置旧版 DOC 版式转换，请查看文字定位或下载原件。")
+			return
+		}
+	}
+	if err != nil || validateFilingLayout(input) != nil {
+		httpx.Error(w, 422, "filing_layout_unreadable", "无法读取 Word 版式，请查看文字定位或下载原件。")
 		return
 	}
-	if anchored {
-		if preview, prefix, err := wordtext.AnchoredDOCX(input, input.size); err == nil {
-			input.ReaderAt, input.size = bytes.NewReader(preview), int64(len(preview))
-			w.Header().Set("X-Filing-Word-Anchor-Prefix", prefix)
+	if legacy || anchored {
+		var preview []byte
+		var prefix string
+		if legacy {
+			if !anchored {
+				paragraphs = nil
+			}
+			preview, prefix, err = wordtext.LegacyDOCXPreview(input, input.size, paragraphs)
+		} else {
+			preview, prefix, err = wordtext.AnchoredDOCX(input, input.size)
 		}
+		if legacy && err != nil {
+			httpx.Error(w, 422, "filing_layout_unreadable", "无法读取转换后的 Word 版式，请查看文字定位或下载原件。")
+			return
+		}
+		if err == nil {
+			input.ReaderAt, input.size = bytes.NewReader(preview), int64(len(preview))
+			if prefix != "" {
+				w.Header().Set("X-Filing-Word-Anchor-Prefix", prefix)
+			}
+		}
+	}
+	if legacy {
+		w.Header().Set("X-Filing-Word-Legacy", "1")
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
@@ -68,7 +101,8 @@ func filingLayoutInput(source io.ReaderAt, item Attachment, packaged bool, membe
 		if entry.Name != member || filingPackageMetadata(entry.Name) {
 			continue
 		}
-		if !strings.EqualFold(path.Ext(entry.Name), ".docx") {
+		extension := strings.ToLower(path.Ext(entry.Name))
+		if extension != ".docx" && extension != ".doc" {
 			return filingLayoutDocument{}, ErrFileType
 		}
 		if entry.UncompressedSize64 > maxDocumentSize {

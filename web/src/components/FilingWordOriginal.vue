@@ -32,13 +32,14 @@ async function read() {
     ])
     if (!response.ok) throw new Error('Word 原件读取失败')
     const prefix = response.headers.get('X-Filing-Word-Anchor-Prefix') ?? ''
+    const legacy = response.headers.get('X-Filing-Word-Legacy') === '1'
     const data = await response.blob()
     if (current.signal.aborted) return
     const page = document.createElement('div')
     await renderAsync(data, page, page, {
       breakPages: true, ignoreLastRenderedPageBreak: false, renderAltChunks: false,
       renderComments: false, useBase64URL: true,
-      h: value => wordLayoutRenderElement(value, defaultOptions.h),
+      h: value => wordLayoutRenderElement(value, defaultOptions.h, legacy),
     })
     if (current.signal.aborted) return
     if (!page.querySelector('section.docx')) throw new Error('Word 原件没有可预览的页面')

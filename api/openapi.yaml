@@ -1342,13 +1342,29 @@ paths:
           maxLength: 512
       - name: layout
         in: query
-        description: 传入 word 时返回可审阅的单份 DOCX 原件，备案 ZIP 须指定成员完整路径
+        description: 传入 word 时返回单份 Word 版式所用的 DOCX，旧版 DOC 按需转换，备案 ZIP 须指定成员完整路径
         schema:
           type: string
           enum: [word]
+      - name: anchors
+        in: query
+        description: 传入 1 时加入可核实的原件段号书签
+        schema:
+          type: integer
+          enum: [1]
       responses:
         '200':
-          description: 按材料与章节组织的原件文字，或供 Word 版式预览的 DOCX 原件
+          description: 按材料与章节组织的原件文字，或供 Word 版式预览的 DOCX
+          headers:
+            X-Filing-Word-Anchor-Prefix:
+              description: 成功生成原件段号书签时返回的名称前缀
+              schema:
+                type: string
+            X-Filing-Word-Legacy:
+              description: 旧版 DOC 转换为 DOCX 时返回 1
+              schema:
+                type: string
+                enum: ['1']
           content:
             application/vnd.openxmlformats-officedocument.wordprocessingml.document:
               schema:
@@ -1367,6 +1383,8 @@ paths:
         '415':
           "$ref": "#/components/responses/Error"
         '422':
+          "$ref": "#/components/responses/Error"
+        '503':
           "$ref": "#/components/responses/Error"
         default:
           "$ref": "#/components/responses/Error"

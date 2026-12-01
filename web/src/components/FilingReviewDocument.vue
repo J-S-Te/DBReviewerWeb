@@ -28,20 +28,19 @@ const layoutRequested = ref(false)
 const page = ref(1)
 const pageCount = ref(0)
 const layoutChoices = computed(() => documents.value.filter(document => document.member &&
-  /\.docx$/i.test(document.fileName)))
+  /\.docx?$/i.test(document.fileName)))
 const originalURL = computed(() => attachmentId.value ? attachmentURL(props.path, attachmentId.value) : '')
 const isPDF = computed(() => /\.pdf$/i.test(props.attachment?.fileName ?? ''))
-const isLegacyWord = computed(() => /\.doc$/i.test(member.value ?? props.attachment?.fileName ?? ''))
 const layoutURL = computed(() => {
   const attachment = props.attachment
   if (!attachment) return ''
   if (isPDF.value) return originalURL.value
   if (attachment.kind === 'filing_package') {
     const selected = member.value ?? (layoutMember.value || layoutChoices.value[0]?.member)
-    return selected && /\.docx$/i.test(selected)
+    return selected && /\.docx?$/i.test(selected)
       ? originalURL.value + '/text' + params({ layout: 'word', anchors: 1, member: selected }) : ''
   }
-  return /\.docx$/i.test(attachment.fileName) ? originalURL.value + '/text?layout=word&anchors=1' : ''
+  return /\.docx?$/i.test(attachment.fileName) ? originalURL.value + '/text?layout=word&anchors=1' : ''
 })
 const showLayout = computed(() => format.value === 'layout' && Boolean(layoutURL.value) && !layoutFailure.value)
 const targetDocument = computed(() => documents.value.find(document => document.member === member.value))
@@ -198,7 +197,6 @@ onBeforeUnmount(() => request?.abort())
         <button type="button" class="text-action" @click="layoutFailure = false">重试版式预览</button>
       </p>
       <template v-if="!showLayout">
-        <p v-if="isLegacyWord && !loading" class="muted">旧版 DOC 可下载到 Word 查看原始版式。</p>
         <p v-if="loading" class="muted" role="status">正在读取 Word 正文和表格文字…</p>
         <p v-else-if="failure" class="error-message" role="alert">
           {{ failure }} <button class="text-action" type="button" @click="read">重试</button>
