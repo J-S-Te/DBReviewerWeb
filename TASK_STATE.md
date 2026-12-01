@@ -1,5 +1,13 @@
 # 等保管理端业务版验收记录
 
+## 2026-12-01 定级报告拓扑图本机 OCR
+
+- 预审按已定位的 DOCX 原图在本机识别标签，支持单独附件及 ZIP 中的定级报告。结果随原图段落显示在资产检查项，本机 OCR 数据在模型调用前剥离。图中文字供人工核对，设备连线和边界仍以实际视觉核验为准。
+- 用现有报告在隔离 PostgreSQL 完成两条链路，核对第 11 段 `image1.png` 的区域和设备标签。相关竞态测试、静态检查与差异检查通过。内网运行需要本机 Tesseract 中英语料。
+- Go 全包检查的四项失败在未修改基线上复现，分别为 `TestPreserveClassificationReportIssue`、`TestDeepSeekSummarizesManualFindings`、`TestCheckpointRejectsInvalidEvidence` 和 `TestDeepSeekAssessment`。
+
+- 本次内网发布同时包含监管端编辑测评报告的三项结论选项，以及材料预审「AI 正在汇总终审」标题。按要求跳过重跑测试，保留构建与上线探活。
+
 ## 2026-12-01 测评报告原件直传及监管详情
 
 - 当前机构的最新实施计划通过后，单份及批量报告可凭原件直接提交初审。测评人员可选填；已匹配的存量草稿可凭原件送审。

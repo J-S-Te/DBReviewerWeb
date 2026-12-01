@@ -405,15 +405,20 @@ func materialSource(records *cases.Service) precheck.Source {
 	}
 }
 
-// materialContent 用途为组装备案例后台预审的文字提取和授权视觉区域。
+// materialContent 用途为组装备案例后台预审的正文、拓扑文字和授权视觉区域。
 // 参数 records 为按快照读取附件的服务，model 为可选的视觉配置。
-// 返回值 原件文本及与批准原件摘要匹配的脱敏图像来源。
+// 返回值 原件文本、本机拓扑文字及与批准原件摘要匹配的脱敏图像来源。
 func materialContent(records *cases.Service, model *filingaudit.DeepSeek) precheck.ContentSource {
 	return func(ctx context.Context, id string, materials []precheck.Material) ([]filingaudit.Document, filingaudit.Unit, error) {
+		topologyBudget := 3
 		return records.FilingAuditContent(ctx, id, materials, func(ctx context.Context,
-			name string, source io.ReaderAt, size int64,
-		) ([]filingaudit.Line, []filingaudit.Image, error) {
+			doc filingaudit.Document, name string, source io.ReaderAt, size int64,
+		) (filingaudit.Document, error) {
 			lines, err := filingaudit.Parse(ctx, name, source, size, reportextract.FilingPDFText)
+			doc.Lines = lines
+			if err == nil && doc.Kind == "classification_report" {
+				doc.LocalTopologyText = readLocalTopologyText(ctx, lines, source, size, &topologyBudget)
+			}
 			images := model.ApprovedVisualImages(ctx, source, size, func(ctx context.Context, region filingaudit.VisionRegion) (filingaudit.Image, bool) {
 				image, ok := filingVisionImage(ctx, name, source, size, region)
 				if location := filingaudit.FilingTopologyImageLocation(lines, region.WordImage); ok && location != "" {
@@ -422,9 +427,10 @@ func materialContent(records *cases.Service, model *filingaudit.DeepSeek) preche
 				return image, ok
 			})
 			if len(images) > 0 {
-				return lines, images, nil
+				doc.Images = images
+				return doc, nil
 			}
-			return lines, nil, err
+			return doc, err
 		})
 	}
 }

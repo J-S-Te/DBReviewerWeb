@@ -18,14 +18,16 @@ import (
 
 const maxAuditDocuments, maxAuditInputBytes = 32, 80 << 20
 
-// AuditText 约束备案材料内容读取函数，解析器仅访问本任务受控附件。
-type AuditText func(context.Context, string, io.ReaderAt, int64) ([]filingaudit.Line, []filingaudit.Image, error)
+// AuditDocumentReader 读取备案材料的正文和证据，并保留原件的归属与名称。
+type AuditDocumentReader func(context.Context, filingaudit.Document, string, io.ReaderAt, int64) (
+	filingaudit.Document, error,
+)
 
 // FilingAuditContent 优先读取主材料，并识别本批专家意见和委托书。
 // 参数 ctx、id、materials 和 read 为任务上下文、备案、快照附件和实际正文读取函数。
 // 返回值 可读取的材料及名录，或数据库和任务取消错误。
 func (s *Service) FilingAuditContent(ctx context.Context, id string, materials []filingpolicy.Material,
-	read AuditText,
+	read AuditDocumentReader,
 ) ([]filingaudit.Document, filingaudit.Unit, error) {
 	unit, err := s.FilingAuditUnit(ctx, id)
 	if err != nil {
@@ -78,7 +80,7 @@ func (s *Service) FilingAuditUnit(ctx context.Context, id string) (filingaudit.U
 // 参数 ctx、item、budget、remaining、read 为上下文、附件及本任务的字节、件数和正文读法。
 // 返回值 带归档内来源的可读取文档。
 func (s *Service) readAuditAttachment(ctx context.Context, item attachmentRow,
-	budget *int64, remaining int, read AuditText,
+	budget *int64, remaining int, read AuditDocumentReader,
 ) []filingaudit.Document {
 	doc := filingaudit.Document{AttachmentID: item.ID, FileName: item.FileName,
 		Kind: auditMaterialKind(item.Kind, item.FileName)}
@@ -100,25 +102,24 @@ func (s *Service) readAuditAttachment(ctx context.Context, item attachmentRow,
 		return nil
 	}
 	*budget -= item.Size
-	lines, images, err := read(ctx, item.FileName, file, item.Size)
+	parsed, err := read(ctx, doc, item.FileName, file, item.Size)
 	if err != nil && !filingaudit.IsSupplementalMaterial(doc.Kind) {
 		return nil
 	}
 	if doc.Kind == "" {
-		doc.Kind = supplementalHeadingKind(lines)
+		parsed.Kind = supplementalHeadingKind(parsed.Lines)
 	}
-	if doc.Kind == "" {
+	if parsed.Kind == "" {
 		return nil
 	}
-	doc.Lines, doc.Images = lines, images
-	return []filingaudit.Document{doc}
+	return []filingaudit.Document{parsed}
 }
 
 // auditPackageContent 复用安全归档规则读取实际备案包成员。
 // 参数 ctx、file、item、budget、remaining、read 为任务、归档、元信息、边界及正文读法。
 // 返回值 保留外层附件标识及成员名的正文集合。
 func auditPackageContent(ctx context.Context, file *os.File, item Attachment,
-	budget *int64, remaining int, read AuditText,
+	budget *int64, remaining int, read AuditDocumentReader,
 ) []filingaudit.Document {
 	archive, err := zip.NewReader(file, item.Size)
 	if err != nil {
@@ -160,7 +161,7 @@ func auditPackageContent(ctx context.Context, file *os.File, item Attachment,
 // 参数 ctx、member、item、budget、read 为任务、成员、外层附件、余量与正文读法。
 // 返回值 保留材料标识和可读取内容的文档，无法解析时仅返回标识。
 func readAuditMember(ctx context.Context, member *zip.File, item Attachment, budget *int64,
-	read AuditText,
+	read AuditDocumentReader,
 ) filingaudit.Document {
 	doc := filingaudit.Document{AttachmentID: item.ID, FileName: item.FileName + " / " + member.Name,
 		Kind: auditMaterialKind("", member.Name)}
@@ -176,11 +177,11 @@ func readAuditMember(ctx context.Context, member *zip.File, item Attachment, bud
 	if err := readFilingPackageMember(member, &content); err != nil {
 		return doc
 	}
-	lines, images, err := read(ctx, member.Name, bytes.NewReader(content.Bytes()), int64(content.Len()))
+	parsed, err := read(ctx, doc, member.Name, bytes.NewReader(content.Bytes()), int64(content.Len()))
 	if err == nil {
-		doc.Lines, doc.Images = lines, images
+		doc = parsed
 		if doc.Kind == "" {
-			doc.Kind = supplementalHeadingKind(lines)
+			doc.Kind = supplementalHeadingKind(doc.Lines)
 		}
 	}
 	return doc
