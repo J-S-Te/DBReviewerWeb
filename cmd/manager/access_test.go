@@ -100,6 +100,13 @@ func TestRoleAccessOnIsolatedDB(t *testing.T) {
 	hit(area, "GET", "/api/v1/knowledge", nil, 200)
 	hit(area, "GET", "/api/v1/archives/units", nil, 403)
 	hit(sys, "GET", "/api/v1/filings/"+other, nil, 200)
+	for _, path := range []string{"/api/v1/reports/import-matches", "/api/v1/reports/import-drafts"} {
+		hit(nil, "POST", path, nil, 401)
+		for _, actor := range []*http.Cookie{area, org, unit} {
+			hit(actor, "POST", path, nil, 403)
+		}
+	}
+	hit(sys, "POST", "/api/v1/reports/import-matches", map[string][]string{"fileNames": {"权限单位甲+权限系统.pdf"}}, 200)
 	hit(sys, "GET", "/api/v1/institution/filings", nil, 403)
 	hit(org, "GET", "/api/v1/institution/filings/"+own, nil, 200)
 	hit(org, "GET", "/api/v1/institution/filings/"+other, nil, 404)

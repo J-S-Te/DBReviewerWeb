@@ -12,7 +12,10 @@ function caseRoutes(kind: CaseKind): RouteRecordRaw[] {
   const view = () => import('./views/CaseForm.vue')
   return [
     { path: '/' + kind, component: () => import('./views/CaseList.vue'), props: { kind }, meta },
-    { path: '/' + kind + '/new', component: view, props: { kind }, meta },
+    kind === 'reports'
+      ? { path: '/reports/new', component: () => import('./views/RegulatorReportUpload.vue'),
+        meta: { ...meta, title: '批量上传测评报告' } }
+      : { path: '/filings/new', component: view, props: { kind }, meta },
     { path: '/' + kind + '/:id', component: () => import('./views/CaseDetail.vue'), props: { kind }, meta },
     { path: '/' + kind + '/:id/edit', component: view, props: { kind }, meta },
   ]

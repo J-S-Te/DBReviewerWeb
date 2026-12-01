@@ -1454,6 +1454,78 @@ paths:
           application/json:
             schema:
               "$ref": "#/components/schemas/ReportInput"
+  "/reports/import-matches":
+    post:
+      operationId: matchRegulatorReportImports
+      description: 使用半角 + 拆分文件名中的单位和系统全称，精确匹配已通过且有效的备案。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [fileNames]
+              properties:
+                fileNames:
+                  type: array
+                  minItems: 1
+                  maxItems: 50
+                  items: {type: string}
+                query:
+                  type: string
+                  maxLength: 200
+                  description: 单份报告可在精确匹配范围内按单位、系统、备案编号或备案 ID 检索。
+      responses:
+        '200':
+          description: 按输入顺序返回匹配结果，多条同名有效备案时返回冲突状态。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    maxItems: 50
+                    items:
+                      type: object
+                      required: [state]
+                      properties:
+                        state: {type: string, enum: [invalid_name, unmatched, ambiguous, matched]}
+                        filingId: {type: string, format: uuid}
+                        filingNumber: {type: string}
+                        assessmentOrg: {type: string}
+        default:
+          "$ref": "#/components/responses/Error"
+  "/reports/import-drafts":
+    post:
+      operationId: createRegulatorReportImportDraft
+      description: 逐份核对原件文件名和唯一有效备案，并保存原件及关联备案的报告草稿。
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [file, filingId, requestId]
+              properties:
+                file:
+                  type: string
+                  format: binary
+                  description: 名称为单位全称加系统全称的 PDF 或 DOCX 原件，大小不超过 20 MB。
+                filingId: {type: string, format: uuid}
+                requestId: {type: string, format: uuid}
+      responses:
+        '201':
+          description: 草稿及原件已保存，相同请求标识和内容重试返回原记录。
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Mutation"
+        default:
+          "$ref": "#/components/responses/Error"
   "/reports/{id}":
     parameters:
     - name: id
@@ -16301,6 +16373,9 @@ components:
         implementationId:
           type: string
           format: uuid
+        filingAssociationLocked:
+          type: boolean
+          description: 监管批量上传时按文件名匹配的备案须保留。
         implementationPlan:
           "$ref": "#/components/schemas/InstitutionReportImplementation"
         organizationName:
@@ -18311,6 +18386,9 @@ components:
           type: string
           format: uuid
         implementationId: {type: string, format: uuid}
+        filingAssociationLocked:
+          type: boolean
+          description: 监管批量上传时按文件名匹配的备案须保留。
         version:
           type: integer
           format: int64

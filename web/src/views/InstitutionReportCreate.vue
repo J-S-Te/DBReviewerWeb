@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ArrowLeft } from '@lucide/vue'
-import InstitutionReportImport from '../components/InstitutionReportImport.vue'
+import ReportBatchUpload from '../components/ReportBatchUpload.vue'
 import { queryValue } from '../lib/paging'
 
 const route = useRoute()
@@ -31,7 +31,7 @@ function openReport(id: string) {
         <p>实施计划匹配通过后，上传报告原件并提交初审。</p>
       </div>
     </header>
-    <InstitutionReportImport v-if="institution" :key="institution" :institution="institution" single
+    <ReportBatchUpload v-if="institution" :key="institution" :institution="institution" single
       @submitted="openReport" />
     <p v-else class="form-message warning-message" role="alert">请先在机构报送页选择测评机构。</p>
   </section>

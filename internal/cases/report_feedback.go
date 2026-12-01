@@ -41,26 +41,27 @@ type feedbackReceipt struct {
 }
 
 type institutionReport struct {
-	ID                 string                 `json:"id"`
-	Number             string                 `json:"number"`
-	SystemName         string                 `json:"systemName"`
-	OrganizationName   string                 `json:"organizationName"`
-	AssessmentOrg      string                 `json:"assessmentOrg"`
-	FilingID           string                 `json:"filingId"`
-	FilingNumber       string                 `json:"filingNumber"`
-	Risk               string                 `json:"risk"`
-	Status             string                 `json:"status"`
-	SubmittedAt        *time.Time             `json:"submittedAt,omitempty"`
-	Version            int64                  `json:"version"`
-	CanCorrect         bool                   `json:"canCorrect"`
-	AllowedActions     []string               `json:"allowedActions"`
-	RequiredMaterials  []string               `json:"requiredMaterials,omitempty"`
-	ReturnComment      *string                `json:"returnComment,omitempty"`
-	Attachments        []Attachment           `json:"attachments"`
-	AssessmentPersonID *string                `json:"assessmentPersonId,omitempty"`
-	ImplementationID   *string                `json:"implementationId,omitempty"`
-	ImplementationPlan *reportPlanMatch       `json:"implementationPlan,omitempty"`
-	DirectorySnapshot  *directoryref.Snapshot `json:"directorySnapshot,omitempty"`
+	ID                      string                 `json:"id"`
+	Number                  string                 `json:"number"`
+	SystemName              string                 `json:"systemName"`
+	OrganizationName        string                 `json:"organizationName"`
+	AssessmentOrg           string                 `json:"assessmentOrg"`
+	FilingID                string                 `json:"filingId"`
+	FilingNumber            string                 `json:"filingNumber"`
+	Risk                    string                 `json:"risk"`
+	Status                  string                 `json:"status"`
+	SubmittedAt             *time.Time             `json:"submittedAt,omitempty"`
+	Version                 int64                  `json:"version"`
+	CanCorrect              bool                   `json:"canCorrect"`
+	AllowedActions          []string               `json:"allowedActions"`
+	RequiredMaterials       []string               `json:"requiredMaterials,omitempty"`
+	ReturnComment           *string                `json:"returnComment,omitempty"`
+	Attachments             []Attachment           `json:"attachments"`
+	AssessmentPersonID      *string                `json:"assessmentPersonId,omitempty"`
+	ImplementationID        *string                `json:"implementationId,omitempty"`
+	FilingAssociationLocked bool                   `json:"filingAssociationLocked,omitempty"`
+	ImplementationPlan      *reportImportMatch     `json:"implementationPlan,omitempty"`
+	DirectorySnapshot       *directoryref.Snapshot `json:"directorySnapshot,omitempty"`
 }
 
 // checkInstitutionEdit 核对机构可以办理本机构的可编辑记录，自主备案只读。
@@ -192,6 +193,7 @@ func (s *Service) readInstitutionReport(ctx context.Context, institution, id str
 		return institutionReport{}, ErrNotFound
 	}
 	result.CanCorrect = editable(result.Status)
+	result.FilingAssociationLocked = profile == regulatorReportImportProfile
 	result.AllowedActions = institutionEditActions(result.Status)
 	if result.Status == draft && result.SubmittedAt == nil {
 		result.AllowedActions = append(result.AllowedActions, "delete")
