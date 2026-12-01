@@ -30,7 +30,7 @@ const deleteDialog = ref<HTMLDialogElement>()
 const canEdit = computed(() => record.value?.allowedActions?.includes('edit'))
 const canDelete = computed(() => record.value?.allowedActions?.includes('delete'))
 const draft = computed(() => record.value?.status === 'draft')
-const detailsRequired = computed(() => Boolean(record.value?.implementationId) && (!record.value?.number || !record.value?.risk))
+const missingAssessor = computed(() => Boolean(record.value?.implementationId) && !record.value?.assessmentPersonId)
 const missing = computed(() => (record.value?.requiredMaterials ?? ['report_file'])
   .filter(kind => !record.value?.attachments.some(file => file.kind === kind)))
 const locked = computed(() => submitting.value || uploading.value || loading.value || Boolean(failure.value))
@@ -70,7 +70,7 @@ async function load(quiet = false) {
  */
 async function submit() {
   const item = record.value
-  if (!item?.canCorrect || locked.value || detailsRequired.value || missing.value.length) return
+  if (!item?.canCorrect || locked.value || missingAssessor.value || missing.value.length) return
   const scopeAtStart = path.value + query.value
   submitting.value = true
   actionError.value = notice.value = ''
@@ -164,7 +164,8 @@ onScopeDispose(() => {
       <template v-if="record">
         <header class="page-header">
           <div><h1>{{ record.systemName }}</h1>
-            <p>测评报告 {{ record.number || '编号待填写' }} · {{ record.risk ? institutionReportConclusions[record.risk] : '结论待填写' }}</p>
+            <p>测评报告<span v-if="record.number"> {{ record.number }}</span>
+              <span v-if="record.risk"> · {{ institutionReportConclusions[record.risk] }}</span></p>
             <p v-if="directorySnapshotLabel(record.directorySnapshot)">{{ directorySnapshotLabel(record.directorySnapshot) }}</p>
           </div>
           <div class="page-actions">
@@ -192,8 +193,8 @@ onScopeDispose(() => {
           关联实施计划 {{ record.implementationPlan.filingNumber }} · {{ record.implementationPlan.plannedStart }}
           至 {{ record.implementationPlan.plannedEnd }}
         </p>
-        <p v-if="detailsRequired" class="form-message warning-message">
-          请先编辑草稿，补充报告编号、测评人员和等级测评结论。
+        <p v-if="record.canCorrect && missingAssessor" class="form-message warning-message">
+          请先编辑报告，选择测评人员。
         </p>
         <div v-if="record.returnComment" class="form-message warning-message">
           <strong>退回意见</strong>
@@ -207,7 +208,7 @@ onScopeDispose(() => {
           :editable="record.canCorrect && !submitting && !failure" @retry="load()" @uploaded="load()"
           @busy="uploading = $event" />
         <div v-if="record.canCorrect" class="form-actions">
-          <button class="button primary" type="button" :disabled="locked || detailsRequired || Boolean(missing.length)"
+          <button class="button primary" type="button" :disabled="locked || missingAssessor || Boolean(missing.length)"
             @click="confirmDialog?.showModal()">{{ draft ? '提交初审' : '重新提交初审' }}</button>
         </div>
       </template>

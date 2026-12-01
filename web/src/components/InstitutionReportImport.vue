@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { FileText, Search, Upload } from '@lucide/vue'
+import DirectoryPicker from './DirectoryPicker.vue'
 import { ApiError, errorText, isAbort } from '../lib/api'
 import { implementationStatuses, type ImplementationStatus } from '../lib/implementations'
 import { findReportPlans, reportImportLimit, reportImportMaxSize, uploadReportDraft, type ReportImportMatch } from '../lib/reportImport'
@@ -18,10 +19,11 @@ interface ImportRow {
   replaceFile?: boolean
 }
 
-const props = defineProps<{ institution: string }>()
-const emit = defineEmits<{ imported: [count: number] }>()
+const props = defineProps<{ institution: string; single?: boolean }>()
+const emit = defineEmits<{ imported: [count: number]; draftCreated: [id: string] }>()
 const rows = ref<ImportRow[]>([])
 const fileInput = ref<HTMLInputElement>()
+const assessmentPerson = ref('')
 const replacement = ref('')
 const editing = ref('')
 const searchValue = ref('')
@@ -37,6 +39,8 @@ const busy = computed(() => matching.value || importing.value)
 const target = computed(() => rows.value.find(row => row.id === editing.value))
 const ready = computed(() => rows.value.filter(row => row.match?.state === 'matched' && !row.draftId && !row.replaceFile))
 const chosen = computed(() => ready.value.filter(row => row.checked))
+const canImport = computed(() => !busy.value && chosen.value.length > 0 &&
+  (!props.single || Boolean(assessmentPerson.value)))
 const reportScope = computed(() => ({ institution: props.institution }))
 let matchingRequest: AbortController | undefined
 let searchRequest: AbortController | undefined
@@ -49,7 +53,7 @@ let searchRequest: AbortController | undefined
 function openFiles(id = '') {
   if (!fileInput.value || busy.value) return
   replacement.value = id
-  fileInput.value.multiple = !id
+  fileInput.value.multiple = !props.single && !id
   fileInput.value.click()
 }
 
@@ -69,14 +73,15 @@ function selectFiles(event: Event) {
 
 /**
  * 用途 把选取或拖入的文件加入待处理队列，并对名称进行批量匹配。
- * 参数 files 是新增文件，replaceId 是可选的原队列行。
+ * 参数 files 是新增文件，replaceId 是批量模式中可选的原队列行。
  * 返回值 匹配任务。
  */
 async function addFiles(files: File[], replaceId = '') {
   if (busy.value || !files.length) return
-  const replaceIndex = rows.value.findIndex(row => row.id === replaceId)
-  if (rows.value.length + files.length - Number(replaceIndex >= 0) > reportImportLimit) {
-    error.value = '每批最多处理 ' + reportImportLimit + ' 份报告，请移除部分文件后再添加。'
+  const replaceIndex = props.single && rows.value.length ? 0 : rows.value.findIndex(row => row.id === replaceId)
+  const limit = props.single ? 1 : reportImportLimit
+  if (rows.value.length + files.length - Number(replaceIndex >= 0) > limit) {
+    error.value = props.single ? '请选择一份报告。' : '每批最多处理 ' + limit + ' 份报告，请移除部分文件后再添加。'
     return
   }
   const added = files.map(file => {
@@ -200,13 +205,14 @@ function remove(row: ImportRow) {
 
 /**
  * 用途 逐份上传已选文件，每份草稿和附件独立保存，失败行可继续处理。
- * 参数 无，使用点击时勾选的条目及会话机构。
- * 返回值 批次处理及已提交数量的通知。
+ * 参数 无，使用点击时勾选的条目、会话机构及单份新报选择的测评人员。
+ * 返回值 草稿写入任务及生成结果通知。
  */
 async function importSelected() {
-  if (busy.value || !chosen.value.length) return
+  if (!canImport.value) return
   const institution = props.institution
   const batch = [...chosen.value]
+  const person = props.single ? assessmentPerson.value : undefined
   importing.value = true
   closeSearch()
   let imported = 0
@@ -218,7 +224,7 @@ async function importSelected() {
       uploadingId.value = row.id
       row.error = undefined
       try {
-        const result = await uploadReportDraft(institution, row.file, implementationId, row.id)
+        const result = await uploadReportDraft(institution, row.file, implementationId, row.id, person)
         row.draftId = result.id
         row.checked = false
         imported++
@@ -244,6 +250,8 @@ async function importSelected() {
     uploadingId.value = ''
     importing.value = false
   }
+  const saved = batch[0]?.draftId
+  if (props.single && props.institution === institution && saved) emit('draftCreated', saved)
 }
 
 /**
@@ -269,20 +277,27 @@ watch(() => props.institution, () => {
   matching.value = false
   closeSearch()
   rows.value = []
+  assessmentPerson.value = ''
   notice.value = error.value = ''
 })
 </script>
 
 <template>
   <div class="report-import">
+    <section v-if="single" class="panel import-person" aria-label="基本信息">
+      <p class="field"><span>测评机构</span><strong>{{ institution }}</strong></p>
+      <DirectoryPicker v-model="assessmentPerson" kind="person" label="测评人员" select-id="new-report-assessment-person"
+        :institution="institution"
+        required :disabled="busy" />
+    </section>
     <section class="panel import-upload" aria-label="上传测评报告" @dragover.prevent
       @drop.prevent="addFiles(Array.from($event.dataTransfer?.files ?? []))">
       <Upload :size="23" aria-hidden="true" />
       <div>
-        <h2>批量上传报告</h2>
+        <h2>{{ single ? '上传报告文件' : '批量上传报告' }}</h2>
         <p class="muted">选择或拖入 PDF、DOCX 文件，按「单位名称+系统名称」命名，使用半角 +。</p>
       </div>
-      <input ref="fileInput" type="file" accept=".pdf,.docx" multiple hidden @change="selectFiles" />
+      <input ref="fileInput" type="file" accept=".pdf,.docx" :multiple="!single" hidden @change="selectFiles" />
       <button type="button" class="button primary" :disabled="busy" @click="openFiles()">选择报告</button>
     </section>
     <p v-if="error" class="form-message error-message" role="alert">{{ error }}</p>
@@ -313,8 +328,10 @@ watch(() => props.institution, () => {
         </table>
       </div>
       <div class="import-heading import-footer">
-        <span class="muted" role="status">已选 {{ chosen.length }} 份。生成草稿后可继续补充报告信息和材料。</span>
-        <button type="button" class="button primary" :disabled="busy || !chosen.length" @click="importSelected">
+        <span class="muted" role="status">
+          {{ single && !assessmentPerson ? '请先选择测评人员。' : '已选 ' + chosen.length + ' 份。生成草稿后可继续补充报告信息和材料。' }}
+        </span>
+        <button type="button" class="button primary" :disabled="!canImport" @click="importSelected">
           {{ importing ? '正在生成草稿…' : '生成报告草稿' }}
         </button>
       </div>
@@ -344,6 +361,8 @@ watch(() => props.institution, () => {
 
 <style scoped>
 .report-import { display: grid; gap: 12px; }
+.import-person { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: 16px; padding: 16px; }
+.import-person > p { margin: 0; align-content: start; }
 .import-upload { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; padding: 16px; border-style: dashed; }
 .import-upload div { flex: 1 1 260px; }
 .import-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; }

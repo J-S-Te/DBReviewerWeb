@@ -2671,6 +2671,10 @@ paths:
               properties:
                 requestId: {type: string, format: uuid}
                 implementationId: {type: string, format: uuid}
+                assessmentPersonId:
+                  type: string
+                  format: uuid
+                  description: 单份新报时选择的本机构测评人员，批量上传时可暂不指定。
                 file:
                   type: string
                   format: binary
@@ -14454,19 +14458,19 @@ components:
       type: object
       additionalProperties: false
       required:
-      - number
       - filingId
-      - risk
       - expectedVersion
       properties:
         assessmentPersonId: {type: string, format: uuid}
         number:
           type: string
+          description: 省略时保留原报告编号。
         filingId:
           type: string
           format: uuid
         risk:
           type: string
+          description: 省略时保留原等级测评结论。
           enum:
           - low
           - medium
