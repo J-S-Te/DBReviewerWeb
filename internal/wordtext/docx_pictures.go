@@ -23,27 +23,29 @@ type pictureRelationship struct {
 
 // DOCXWithTablesAndPictures 用途为读取正文、表格和可定位的内嵌图像引用。
 // 参数 source、size 为已授权的原件和真实字节大小。
-// 返回值 原件段落、表格、图片引用和解析错误。图片引用不含像素内容。
-func DOCXWithTablesAndPictures(source io.ReaderAt, size int64) ([]string, []Table, []Picture, error) {
+// 返回值 原件段落、表格、图片引用、段落结构和解析错误。图片引用不含像素内容。
+func DOCXWithTablesAndPictures(source io.ReaderAt, size int64) ([]string, []Table, []Picture, map[int]ParagraphStructure, error) {
 	archive, err := zip.NewReader(source, size)
 	if err != nil || len(archive.File) > 2000 {
-		return nil, nil, nil, ErrInvalid
+		return nil, nil, nil, nil, ErrInvalid
 	}
 	part, err := readMain(archive.File)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	relations := pictureRelationships(archive)
 	var tables tableReader
 	var pictures []Picture
+	structure := make(map[int]ParagraphStructure)
 	paragraphs, err := readParagraphs(part, &tables, func(token xml.Token, state *paragraphReader, _, _ int) {
 		if element, ok := token.(xml.StartElement); ok && state.paragraph > 0 && len(pictures) < maxParagraphs {
+			recordParagraphStructure(structure, element, state)
 			if name := relations[pictureRelationshipID(element)]; name != "" {
 				pictures = append(pictures, Picture{len(state.paragraphs), name})
 			}
 		}
 	})
-	return paragraphs, tables.tables, pictures, err
+	return paragraphs, tables.tables, pictures, structure, err
 }
 
 // pictureRelationshipID 用途为识别原件中的内嵌绘图和旧式 VML 图像。

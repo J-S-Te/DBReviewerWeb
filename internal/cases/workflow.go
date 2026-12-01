@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"grade-business/internal/filingpolicy"
 )
 
 const (
@@ -134,12 +136,12 @@ var optionalInstitutionReportMaterials = []string{
 	"cloud_extension", "big_data_extension", "major_risk_recommendations", "supporting",
 }
 
-// requiredCaseMaterials 返回报告或备案提交时核对的必传材料。
+// requiredCaseMaterials 用途为返回报告或备案提交时核对的必传材料。
 // 参数 kind 为记录类型，profile 为固化配置，matched 表示报告通过匹配关联实施计划。
 // 返回值 当前记录提交必须齐备的材料类别。
 func requiredCaseMaterials(kind, profile string, matched bool) []string {
 	if kind == filing {
-		return []string{"filing_form", "classification_report"}
+		return filingpolicy.InitialKinds()
 	}
 	if profile == institutionSubmissionProfile && !matched {
 		return institutionReportMaterials

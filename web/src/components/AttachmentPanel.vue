@@ -28,18 +28,15 @@ const failure = ref('')
 const showRecovery = ref(false)
 const notice = ref('')
 const recoveryScope = computed(() => new URLSearchParams(props.query).get('institution'))
-const requiredKinds = {
-  filings: ['filing_form', 'classification_report'],
-  reports: ['report_file'],
-}
+const requiredKinds = computed(() => props.required ?? (props.kind === 'reports' ? ['report_file'] : []))
 const materialLabels = computed(() => props.kind === 'reports' && (props.reportOnly || (props.required?.length ?? 0) > 1)
   ? reportSubmissionMaterials : materials[props.kind])
 const categoryOptions = computed(() => Object.entries(materialLabels.value)
   .filter(([material]) => material !== filingPackageKind))
-const missingKinds = computed(() => missingCaseMaterials(props.required ?? requiredKinds[props.kind], props.attachments))
+const missingKinds = computed(() => missingCaseMaterials(requiredKinds.value, props.attachments))
 const groups = computed(() => Object.entries(materialLabels.value)
   .map(([key, label]) => ({
-    key, label, required: (props.required ?? requiredKinds[props.kind]).includes(key),
+    key, label, required: requiredKinds.value.includes(key),
     files: props.attachments.filter(file => file.kind === key),
   }))
   .filter(group => !props.reportOnly || group.key === 'report_file' || group.files.length)

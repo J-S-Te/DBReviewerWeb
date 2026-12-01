@@ -13,10 +13,14 @@ type Table struct {
 
 // TableCell 保存单元格文字、首个有效段落的零基索引及直接底纹。
 type TableCell struct {
-	Text       string
-	Paragraph  int
-	End        int
-	DirectFill string
+	Text           string
+	Paragraph      int
+	End            int
+	DirectFill     string
+	FirstParagraph int
+	ColumnSpan     int
+	VerticalMerge  string
+	ShadingPattern string
 }
 
 type tableReader struct {
@@ -46,12 +50,12 @@ func (r *tableReader) start(node xml.StartElement, state *paragraphReader) {
 		r.table.Rows = append(r.table.Rows, nil)
 	case r.table != nil && depth == 3 && node.Name.Local == "tc" && len(r.table.Rows) > 0:
 		last := &r.table.Rows[len(r.table.Rows)-1]
-		*last = append(*last, TableCell{Paragraph: len(state.paragraphs)})
+		*last = append(*last, TableCell{Paragraph: len(state.paragraphs), FirstParagraph: len(state.paragraphs), ColumnSpan: 1})
 		r.cell = &(*last)[len(*last)-1]
-	case r.cell != nil && depth == 5 && node.Name.Local == "shd":
+	case r.cell != nil && depth == 5:
 		parent := state.stack[len(state.stack)-2]
 		if isWordName(parent) && parent.Local == "tcPr" {
-			r.cell.DirectFill = directCellFill(node.Attr)
+			r.cell.captureProperties(node)
 		}
 	}
 }

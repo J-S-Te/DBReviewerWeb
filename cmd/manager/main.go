@@ -451,6 +451,7 @@ func routes(cfg settings, pool *pgxpool.Pool, records *cases.Service,
 	implementation.Register(mux)
 	knowledge.New(pool).Register(mux)
 	checks.Register(mux)
+	records.RegisterIssueReviews(mux, checks.Get)
 	plans := remediations.New(pool, records, cfg.operator)
 	plans.Register(mux)
 	plans.RegisterOperator(mux)

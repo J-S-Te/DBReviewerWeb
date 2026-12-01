@@ -120,6 +120,7 @@ type MaterialReview struct {
 type BatchResult struct {
 	Materials []MaterialReview
 	Checks    []Result
+	Coverage  *Coverage
 }
 
 // BatchProgress 被同步调用，用于记录当前批次处理阶段和逐件结果。
@@ -188,20 +189,28 @@ func (d *DeepSeek) AssessWithCheckpoints(ctx context.Context, docs []Document, u
 	if err != nil && (!errors.Is(err, ErrNoEvidence) || !slices.ContainsFunc(reviewed, func(item reviewedDocument) bool {
 		return len(item.checks) != 0
 	})) {
+		if slices.ContainsFunc(reviewed, func(item reviewedDocument) bool { return len(item.checks) != 0 }) {
+			batch.Checks = retainedTimedOutChecks(reviewed)
+		}
 		return batch, err
+	}
+	if err := d.reviewDocumentWindows(ctx, reviewed, unit, progress, &batch, store); err != nil {
+		batch.Checks = retainedTimedOutChecks(reviewed)
+		return batch, errors.Join(ErrSummaryIncomplete, err)
 	}
 	if err := d.followupDocuments(ctx, reviewed, unit, progress, &batch, store); err != nil {
 		if IsReviewTimeout(err) {
 			batch.Checks = retainedTimedOutChecks(reviewed)
 			return batch, errors.Join(ErrSummaryIncomplete, err)
 		}
+		batch.Checks = retainedTimedOutChecks(reviewed)
 		return batch, err
 	}
 	if err := progress(SummarizingReview, batch.Materials, len(docs)); err != nil {
 		return batch, err
 	}
 	batch.Checks, err = d.summarizeReviews(ctx, reviewed, unit, store)
-	if err == nil && store != nil && reusableBatch(batch, reviewed) {
+	if err == nil && store != nil && (batch.Coverage == nil || batch.Coverage.Status == "complete") && reusableBatch(batch, reviewed) {
 		err = store.Save(ctx, batchKey, batch)
 	}
 	return batch, err
@@ -405,8 +414,8 @@ func recordDocumentReview(ctx context.Context, result documentReviewResult, docs
 			}
 		}
 		verified[index] = reviewedDocument{docs[index], checks}
-	} else if IsSupplementalMaterial(docs[index].Kind) {
-		verified[index] = reviewedDocument{doc: docs[index]}
+	} else if len(checks) != 0 || IsSupplementalMaterial(docs[index].Kind) {
+		verified[index] = reviewedDocument{doc: docs[index], checks: checks}
 	}
 	state := materialOutcome(docs[index], checks, result.err)
 	if states[index].TotalRules != 0 {
@@ -497,6 +506,7 @@ func (d *DeepSeek) summarizeReviews(ctx context.Context, files []reviewedDocumen
 		results = retainIncompleteSummary(results, files)
 	}
 	preserveDocumentIssues(results, files)
+	preserveIndividualFindings(results, files)
 	preserveSupplementalIssues(results, files)
 	for index, current := range results {
 		finding, known := confirmed[current.RuleID]
@@ -662,6 +672,7 @@ func retainIncompleteSummary(results []Result, files []reviewedDocument) []Resul
 func retainedTimedOutChecks(files []reviewedDocument) []Result {
 	results := retainIncompleteSummary(nil, files)
 	preserveDocumentIssues(results, files)
+	preserveIndividualFindings(results, files)
 	preserveSupplementalIssues(results, files)
 	preserveReportGradeConflicts(results, files)
 	guardReportedLevelComparison(results, files)
@@ -740,7 +751,8 @@ func summarySources(files []reviewedDocument) ([]summaryFile, []preparedSource) 
 				}
 				citations = append(citations, aiCitation{SourceID: id})
 			}
-			report.Checks = append(report.Checks, aiItem{check.RuleID, check.Status, maskPersonalData(check.Message), citations})
+			report.Checks = append(report.Checks, aiItem{RuleID: check.RuleID, Status: check.Status,
+				Message: maskPersonalData(check.Message), Evidence: citations})
 		}
 		reports = append(reports, report)
 	}

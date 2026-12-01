@@ -9,10 +9,12 @@ import (
 )
 
 type evaluation struct {
-	Evidence []Evidence
-	Failed   []string
-	Manual   []string
-	Notes    []string
+	Evidence        []Evidence
+	Failed          []string
+	Manual          []string
+	Notes           []string
+	objectAmbiguous bool
+	findings        []reviewFinding
 }
 
 type auditInput struct {
@@ -34,8 +36,9 @@ var evaluateRules = [...]func(*evaluation, auditInput){
 func Evaluate(docs []Document, unit Unit, asOf time.Time) []Result {
 	data := auditInput{collect(docs), unit, asOf, docs}
 	results := make([]Result, 0, len(catalog))
+	ambiguous := hasAmbiguousObjectNumbers(docs)
 	for index, rule := range catalog {
-		var outcome evaluation
+		outcome := evaluation{objectAmbiguous: ambiguous}
 		evaluateRules[index](&outcome, data)
 		result := Result{RuleID: rule.ID, Status: "pass", Message: "已核对规则所需字段，未发现不一致。", Evidence: outcome.Evidence}
 		switch {
@@ -49,11 +52,32 @@ func Evaluate(docs []Document, unit Unit, asOf time.Time) []Result {
 		if len(outcome.Notes) != 0 {
 			result.Message += strings.Join(outcome.Notes, "。") + "。"
 		}
+		result.findings = outcome.findings
 		results = append(results, result)
 	}
 	preserveFilingFormFindings(results, docs)
 	preserveUnsentTopologies(results, docs)
 	return results
+}
+
+// hasAmbiguousObjectNumbers 用途 识别批次内实际填报的不同对象编号。
+// 参数 docs 为同一批次中实际读取的原件。
+// 返回值 发现多个编号时为真，字段差异进入人工识别对象后再比对。
+func hasAmbiguousObjectNumbers(docs []Document) bool {
+	var first string
+	for _, doc := range docs {
+		if doc.Kind != form && doc.Kind != report {
+			continue
+		}
+		values, _ := valuesFor(reportedLevelFields(doc)["object"], codeValue)
+		for _, number := range values {
+			if first != "" && first != number {
+				return true
+			}
+			first = number
+		}
+	}
+	return false
 }
 
 // read 读取实际命中的值并附上有限数量的不重复原文。
@@ -95,7 +119,7 @@ func (out *evaluation) compare(label string, strict bool, normalize func(string)
 		}
 	}
 	switch {
-	case len(keys) > 1 && strict:
+	case len(keys) > 1 && strict && !out.objectAmbiguous:
 		out.Failed = append(out.Failed, label+"存在明确差异")
 	case len(keys) > 1:
 		out.Manual = append(out.Manual, label+"表述不同，请核对原文")
@@ -188,7 +212,11 @@ func (out *evaluation) matchDirectory(label string, values []value, registered s
 	case known == "" || len(candidates) == 0:
 		out.Manual = append(out.Manual, label+"缺少材料或可核验名录值")
 	case len(candidates) > 1 || candidates[0] != known:
-		out.Failed = append(out.Failed, label+"与本地单位名录不一致")
+		message := label + "与本地单位名录不一致"
+		out.Failed = append(out.Failed, message)
+		_, refs := valuesFor(values, normalize)
+		out.findings = append(out.findings, reviewFinding{Kind: "defect", Text: message,
+			Source: "local_rules", Evidence: refs})
 	}
 }
 

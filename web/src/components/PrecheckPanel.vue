@@ -209,6 +209,16 @@ onBeforeUnmount(() => {
         </details>
         <template v-if="!latest.stale &&
           (latest.status === 'succeeded' || latest.status === 'failed' && latest.checkSource === 'local_rules')">
+          <details v-if="latest.coverage?.gaps?.length" class="material-checklist" open>
+            <summary>待核验范围 · {{ latest.coverage.gaps.length }} 处</summary>
+            <ul class="finding-list">
+              <li v-for="(gap, index) in latest.coverage.gaps" :key="index">
+                <span>{{ [gap.fileName, gap.location, gap.reason].filter(Boolean).join(' · ') }}</span>
+                <a v-if="gap.attachmentId" class="text-action" :href="attachmentURL(path, gap.attachmentId)">查看材料</a>
+              </li>
+            </ul>
+          </details>
+          <p v-else-if="latest.coverage?.status === 'unknown'" class="hint-row">审核覆盖情况待核实，请查看原件。</p>
           <details v-if="latest.findings?.length" class="material-checklist">
             <summary>必传材料检查</summary>
             <ul class="finding-list">

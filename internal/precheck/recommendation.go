@@ -24,7 +24,8 @@ func recommendReview(job Job) *Recommendation {
 		return nil
 	}
 	recommendation := &Recommendation{Action: "pass"}
-	recommendation.Incomplete = (job.Source == "deepseek" && job.Fallback != "") ||
+	recommendation.Incomplete = job.Coverage == nil || job.Coverage.Status != "complete" ||
+		len(job.Coverage.Gaps) != 0 || (job.Source == "deepseek" && job.Fallback != "") ||
 		slices.ContainsFunc(job.MaterialReviews, func(material filingaudit.MaterialReview) bool {
 			return material.Status == "unreadable" || material.Status == "failed"
 		})

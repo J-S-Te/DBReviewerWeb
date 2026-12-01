@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"grade-business/internal/filingaudit"
+	"grade-business/internal/filingpolicy"
 )
 
 // assessContents 使用独立批次模型并区分进度写入失败与模型回退。
@@ -14,16 +15,16 @@ import (
 // 返回值 内容结论、模型错误、进度写入错误。
 func (s *Service) assessContents(ctx context.Context, docs []filingaudit.Document,
 	materials []Material, unit filingaudit.Unit, run *aiExecution, progress filingaudit.BatchProgress,
-) ([]filingaudit.Result, error, error) {
+) (filingaudit.BatchResult, error, error) {
 	model, ok := s.assessor.(batchAssessor)
 	if !ok {
 		if err := progress(filingaudit.ReviewingMaterials, nil, 0); err != nil {
-			return nil, nil, err
+			return filingaudit.BatchResult{}, nil, err
 		}
 		modelContext, cancel := context.WithTimeout(ctx, s.assessor.Timeout())
 		defer cancel()
 		checks, err := s.assessor.Assess(modelContext, docs, unit)
-		return checks, err, nil
+		return filingaudit.BatchResult{Checks: checks}, err, nil
 	}
 	docs = includeUnreadableMaterials(docs, materials)
 	duration := min(20*time.Minute, s.assessor.Timeout()*time.Duration(2*len(docs)+2))
@@ -45,16 +46,16 @@ func (s *Service) assessContents(ctx context.Context, docs []filingaudit.Documen
 			if errors.Is(run.err, context.DeadlineExceeded) &&
 				errors.Is(modelContext.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
 				if errors.Is(err, filingaudit.ErrSummaryIncomplete) {
-					return result.Checks, err, progressErr
+					return result, err, progressErr
 				}
-				return result.Checks, run.err, nil
+				return result, run.err, nil
 			}
-			return nil, nil, run.err
+			return filingaudit.BatchResult{}, nil, run.err
 		}
-		return result.Checks, err, progressErr
+		return result, err, progressErr
 	}
 	result, err := model.AssessBatch(modelContext, docs, unit, recordProgress)
-	return result.Checks, err, progressErr
+	return result, err, progressErr
 }
 
 // includeUnreadableMaterials 为因格式、体积或读取失败而缺失的附件保留处理记录。
@@ -66,9 +67,11 @@ func includeUnreadableMaterials(docs []filingaudit.Document, materials []Materia
 		seen[doc.AttachmentID] = true
 	}
 	for _, item := range materials {
-		if !seen[item.ID] {
+		if !seen[item.ID] && (item.Kind == "filing_form" || item.Kind == "classification_report" ||
+			item.Kind == filingpolicy.PackageKind || filingaudit.IsSupplementalMaterial(item.Kind)) {
 			docs = append(docs, filingaudit.Document{
 				AttachmentID: item.ID, FileName: item.FileName, Kind: item.Kind,
+				UnreadableReason: "未取得可读取的原件正文",
 			})
 		}
 	}

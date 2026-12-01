@@ -301,6 +301,7 @@ func preserveFilingFormFindings(results []Result, docs []Document) {
 			}
 			verified := Result{RuleID: current.RuleID, Status: "fail",
 				Message: strings.Join(finding.Failed, "。") + "。", Evidence: finding.Evidence}
+			verified.findings = mergeReviewFindings(verified.findings, current.findings)
 			if current.Status == "fail" {
 				verified = mergeProvenIssues(verified, current)
 				verified.CrossMaterial = current.CrossMaterial

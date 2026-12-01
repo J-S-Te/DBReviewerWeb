@@ -255,3 +255,14 @@ test('真实结果工作台转义服务端文字，仅选中卡片展开判定�
   assert.equal(pdfFailureText({ status: 404 }), '报告原件不存在或当前账号无权读取。')
   assert.equal(pdfFailureText(null), '连接业务服务失败，请稍后重试。')
 })
+
+test('正式审阅解析忽略缺少标识、标题和非法页号的数据', async () => {
+  const { readRun } = await import(evidenceURL)
+  const run = readRun({
+    ...sampleRun,
+    items: [{ title: '无标识' }, { item_id: 'no-title' }, ...sampleRun.items],
+    page_issue_counts: { 3: { finding_p0: 'x', gap: 2 }, '-1': {}, 4: null },
+  })
+  assert.deepEqual(run.items.map(item => item.itemId), ['i1', 'i2', 'i3'])
+  assert.deepEqual([...run.pageIssueCounts], [[3, { p0: 0, p1: 0, p2: 0, gap: 2 }]])
+})

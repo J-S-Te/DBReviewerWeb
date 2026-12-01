@@ -16,12 +16,12 @@ import (
 	"time"
 )
 
-// listAttachments 返回当前记录实际登记的公开材料字段。
+// listAttachments 用途为返回当前记录的公开附件及备案基础必传类别。
 // 参数 w 为响应对象，r 为带有业务记录标识的请求。
 // 返回值 无。
 func (h endpoint) listAttachments(w http.ResponseWriter, r *http.Request) {
 	result, err := h.service.materials(r.Context(), h.kind, r.PathValue("id"))
-	respond(w, http.StatusOK, itemResponse[Attachment]{Items: result.Attachments}, err)
+	respond(w, http.StatusOK, result, err)
 }
 
 // upload 校验业务归属、表单和材料数据后登记新附件。

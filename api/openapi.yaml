@@ -1245,6 +1245,11 @@ paths:
                 required:
                 - items
                 properties:
+                  requiredMaterials:
+                    type: array
+                    description: 当前备案首报的基础必传材料类别
+                    items:
+                      type: string
                   items:
                     type: array
                     items:
@@ -1945,6 +1950,11 @@ paths:
                 required:
                 - items
                 properties:
+                  requiredMaterials:
+                    type: array
+                    description: 当前备案首报的基础必传材料类别
+                    items:
+                      type: string
                   items:
                     type: array
                     items:
@@ -3067,6 +3077,76 @@ paths:
                 "$ref": "#/components/schemas/Precheck"
         default:
           "$ref": "#/components/responses/Error"
+  "/filings/{id}/prechecks/{jobId}/issues":
+    parameters:
+    - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    - {name: jobId, in: path, required: true, schema: {type: string, format: uuid}}
+    get:
+      operationId: listFilingAuditIssues
+      parameters:
+      - {name: offset, in: query, schema: {type: integer, minimum: 0}}
+      responses:
+        '200':
+          description: 任务的逐条发现和对应人工意见
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [materialRevision, available, items]
+                properties:
+                  materialRevision: {type: integer, format: int64, minimum: 0}
+                  available: {type: boolean}
+                  items: {type: array, items: {$ref: "#/components/schemas/FilingAuditIssue"}}
+                  nextOffset: {type: integer, minimum: 1}
+        default: {$ref: "#/components/responses/Error"}
+    post:
+      operationId: addFilingAuditIssue
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [materialRevision, ruleId, attachmentId, location, message]
+              properties:
+                materialRevision: {type: integer, format: int64, minimum: 0}
+                ruleId: {type: string}
+                attachmentId: {type: string, format: uuid}
+                location: {type: string, minLength: 1, maxLength: 300}
+                message: {type: string, minLength: 1, maxLength: 2000}
+                field: {type: string, maxLength: 100}
+                subject: {type: string, maxLength: 240}
+      responses:
+        '201':
+          description: 监管员补录的问题
+          content: {application/json: {schema: {$ref: "#/components/schemas/FilingAuditIssue"}}}
+        default: {$ref: "#/components/responses/Error"}
+  "/filings/{id}/prechecks/{jobId}/issues/{issueId}/review":
+    parameters:
+    - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    - {name: jobId, in: path, required: true, schema: {type: string, format: uuid}}
+    - {name: issueId, in: path, required: true, schema: {type: string, pattern: '^[a-f0-9]{64}$'}}
+    put:
+      operationId: reviewFilingAuditIssue
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [materialRevision, expectedVersion, decision]
+              properties:
+                materialRevision: {type: integer, format: int64, minimum: 0}
+                expectedVersion: {type: integer, format: int64, minimum: 0}
+                decision: {type: string, enum: [confirmed, dismissed, checked]}
+                remark: {type: string, maxLength: 2000}
+      responses:
+        '200':
+          description: 保存后的问题和意见
+          content: {application/json: {schema: {$ref: "#/components/schemas/FilingAuditIssue"}}}
+        default: {$ref: "#/components/responses/Error"}
   "/filings/{id}/prechecks/{jobId}":
     parameters:
     - name: id
@@ -7281,6 +7361,11 @@ paths:
                 required:
                 - items
                 properties:
+                  requiredMaterials:
+                    type: array
+                    description: 当前备案首报的基础必传材料类别
+                    items:
+                      type: string
                   items:
                     type: array
                     items:
@@ -17964,6 +18049,11 @@ components:
         uploadedAt:
           type: string
           format: date-time
+        coversKinds:
+          type: array
+          description: 服务端已校验的备案材料包可覆盖的基础必传类别，其他附件省略
+          items:
+            type: string
     OperatorFilingInput:
       type: object
       additionalProperties: false
@@ -18458,6 +18548,23 @@ components:
         checkSource:
           type: string
           enum: [deepseek, local_rules]
+        coverage:
+          type: object
+          additionalProperties: false
+          required: [status]
+          properties:
+            status: {type: string, enum: [complete, partial, unknown]}
+            gaps:
+              type: array
+              items:
+                type: object
+                additionalProperties: false
+                required: [reason]
+                properties:
+                  attachmentId: {type: string, format: uuid}
+                  fileName: {type: string}
+                  location: {type: string}
+                  reason: {type: string}
         fallbackReason:
           type: string
           description: 部分终审结果已保留或本次已执行本地规则时的说明
@@ -18515,6 +18622,40 @@ components:
             incomplete: {type: boolean}
         failure:
           type: string
+    FilingAuditIssue:
+      type: object
+      required: [issueId, kind, status, message, source]
+      properties:
+        issueId: {type: string, pattern: '^[a-f0-9]{64}$'}
+        ruleId: {type: string}
+        code: {type: string}
+        field: {type: string}
+        subject: {type: string}
+        place: {type: string}
+        kind: {type: string}
+        status: {type: string, enum: [confirmed, pending]}
+        message: {type: string}
+        source: {type: string, enum: [local_rules, deepseek, summary, coverage, human]}
+        evidence:
+          type: array
+          items:
+            type: object
+            required: [attachmentId, fileName, location, quote]
+            properties:
+              attachmentId: {type: string}
+              fileName: {type: string}
+              location: {type: string}
+              quote: {type: string}
+              kind: {type: string}
+        review:
+          type: object
+          required: [decision, remark, version, reviewer, reviewedAt]
+          properties:
+            decision: {type: string, enum: [confirmed, dismissed, checked]}
+            remark: {type: string}
+            version: {type: integer, format: int64, minimum: 1}
+            reviewer: {type: string}
+            reviewedAt: {type: string, format: date-time}
     FilingMaterialCheck:
       type: object
       required: [ruleId, status, message]

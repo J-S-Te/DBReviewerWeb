@@ -3,6 +3,7 @@ package cases
 import (
 	"net/http"
 	"net/url"
+	"slices"
 	"testing"
 
 	"grade-business/internal/filingpolicy"
@@ -117,13 +118,21 @@ func assertSupersededFilingMaterialCannotSatisfyPolicy(t *testing.T, handler htt
 // 返回值 无。
 func assertActiveFilingMaterials(t *testing.T, handler http.Handler, path string, latest map[string]Attachment) {
 	t.Helper()
-	result := readResponse[itemResponse[Attachment]](t, requestJSON(handler, http.MethodGet, path, nil), 200)
-	if len(result.Items) != len(latest) {
-		t.Fatalf("有效材料数量为 %d，期望 %d：%+v", len(result.Items), len(latest), result.Items)
+	result := readResponse[MaterialSnapshot](t, requestJSON(handler, http.MethodGet, path, nil), 200)
+	required := []string{"filing_form", "classification_report"}
+	if !slices.Equal(result.RequiredMaterials, required) {
+		t.Fatalf("备案列表未返回基础必传类别：%v", result.RequiredMaterials)
 	}
-	for _, file := range result.Items {
+	if len(result.Attachments) != len(latest) {
+		t.Fatalf("有效材料数量为 %d，期望 %d：%+v", len(result.Attachments), len(latest), result.Attachments)
+	}
+	for _, file := range result.Attachments {
 		if file.ID != latest[file.Kind].ID {
 			t.Fatalf("列表仍显示非当前材料：%+v", file)
+		}
+		if file.Kind == "filing_package" && (!slices.Equal(file.CoversKinds, required) ||
+			!slices.Equal(latest[file.Kind].CoversKinds, required)) {
+			t.Fatalf("上传响应或列表未返回备案包覆盖类别：%+v", file)
 		}
 	}
 }

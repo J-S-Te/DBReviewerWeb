@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { pdfFailureText } from '../../lib/aiReview'
-import { pdfAssetRoot } from '../../lib/pdfAssets'
+import { loadPdfModule, pdfAssetRoot, pdfFailureText } from '../../lib/pdfAssets'
 
 const props = defineProps<{
   url: string
@@ -96,9 +95,8 @@ async function open() {
   status.value = '正在读取 PDF 原件…'
   const own = frame
   try {
-    const pdf = await import(/* @vite-ignore */ pdfAssetRoot + 'pdf.mjs')
+    const pdf = await loadPdfModule()
     if (own !== frame) return
-    pdf.GlobalWorkerOptions.workerSrc = pdfAssetRoot + 'pdf.worker.mjs'
     loadingTask = pdf.getDocument({
       url: props.url, withCredentials: true, disableAutoFetch: true, disableStream: true,
       cMapUrl: pdfAssetRoot + 'cmaps/', cMapPacked: true,
