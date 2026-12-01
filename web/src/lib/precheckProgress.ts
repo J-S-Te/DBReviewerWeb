@@ -5,7 +5,7 @@ const checkingMessages = {
   deepseek: 'DeepSeek 正在独立审核备案表和定级报告',
   deepseek_compare: 'DeepSeek 正在续审和核对主材料',
   deepseek_vision: 'DeepSeek 正在核验已批准的图像区域',
-  deepseek_summary: 'DeepSeek 正在汇总终审',
+  deepseek_summary: 'AI 正在汇总终审',
   local_rules: '正在执行本地规则检查',
   fallback: '正在执行本地规则检查',
 }
