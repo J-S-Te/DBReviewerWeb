@@ -249,7 +249,7 @@ onBeforeUnmount(() => {
     <header class="page-header">
       <div>
         <h1>{{ id ? '编辑' : '新建' }}{{ label.record }}</h1>
-        <p v-if="kind === 'reports' && !institutional">保存草稿后，可在「AI 抽取」上传报告正文，再提交审核。</p>
+        <p v-if="kind === 'reports' && !institutional">保存草稿后，可在详情的「基本信息」上传报告原件，再提交审核。</p>
         <p v-else-if="kind === 'reports' && lockedImplementation">保存后可在详情查看报告和审核状态。</p>
         <p v-else>保存草稿后，可在详情中添加材料并提交审核。</p>
       </div>
