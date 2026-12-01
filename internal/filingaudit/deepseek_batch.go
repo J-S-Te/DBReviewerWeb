@@ -27,6 +27,16 @@ const documentReviewPrompt = `
 报告自身的正文、图像、矩阵等尚未核实的事项用【待核实】。只有确认相关范围已完整覆盖，才可根据未出现的内容判定缺项。
 textExcerptTruncated 为 true 时，按实际可见范围审查并指出未覆盖的内容。
 可见空项、确属未填的占位或直接矛盾可以作为明确缺陷。摘录截断、未提供图像或表格不可读时，具体说明待核验范围。
+审核备案表时，在本件完成行政区划代码的四位数字校验及隶属关系的勾选计数。核对隶属关系全部选项，包括换行的县和其他。
+仅列出选项、抽取结果出现普通括号或图像看不清时，视为勾选状态不明。单位类型、行业类别等其他栏的勾选不计入。
+按同一个表三核对定级时间和填表日期，清晰且日期不同就判本件缺陷。两栏一致时记录已核对事实。缺少其他材料不影响这项表内核对。
+投入运行日期、审核日期和专家评审日期不得代替填表日期。
+备案表保留第 08 栏网络安全责任部门联系人姓名，定级报告保留 R05 直接负责的主管人员姓名，各自引用姓名和所在栏或句子。
+跨材料姓名一致性留给汇总核对。职务称谓、部门写法和身份证号码不作为本项姓名一致性的前提。
+备案表「网络服务情况」的服务对象按原件勾选核对。看到 ☑3 两者均包括，须记录这项实选及原文，解释为同时覆盖内部人员和社会公众。
+服务范围是地理范围，按它自己的选中项单独记录。确认不了勾选符号时只说明读不到标记，不从选项排版猜测未勾选。
+对表四云计算、大数据的「是／否」以及责任主体、服务模式、部署模式，逐栏读取明确选中的记号并分别保留引文。
+来源 certificateImageFor 为 cloud 或 bigdata 时，表示对应证明栏的原件内嵌图位置。含文字的该类来源只证明图片存在；带图像的来源可继续核对内容。
 仅当本件原文足以判断云计算和大数据均未采用时，备案证明规则才可给 not_applicable。`
 
 const summaryReviewPrompt = `
@@ -36,6 +46,16 @@ const summaryReviewPrompt = `
 无标签的单件说明按其文字和证据判断；依据不足时保留具体疑点和原位置，标为【待核实】。
 按同一对象、字段含义、角色、时间和口径逐份比对。分别比较最终等级、业务信息等级、系统服务等级中实际对应的字段。
 需要三份来源时，每份均有可引用值才可写三份一致。缺少哪份材料、哪个字段或原文时逐一说明。
+保留备案表行政区划代码格式、隶属关系勾选数及定级时间与填表日期的表内结论。代码和勾选数只依据备案表原件。
+表内日期按同一份备案表、同一个表三归组，分别保留两栏出处。另列已有原文支持的跨材料同类日期比对。
+缺定级报告或专家意见仅影响相应跨材料比对。备案表两栏同一天时不得因外部材料缺失而将表内核对写为待核实。
+分别引用备案表第 08 栏网络安全责任部门联系人和定级报告 R05 直接负责的主管人员姓名。同名则记录已核对事实，姓名不同则记跨材料缺陷。
+姓名相同即满足本项，职务、部门称谓和身份证号码的写法不得导致本项转人工。专家签字单独按图像核验。
+优先核对备案表服务对象的勾选原文。3「两者均包括」有效时无需补勾 1、2，服务对象本身也无需因选项 1、2 为空再待核实。
+将报告业务描述和系统服务描述按同一对象与口径合并理解。某段面向内部人员、另一段提到社会公众可以同时成立。
+服务对象冲突要引用同一范围内明确排除某类人群的原文。地理服务范围独立核对。
+已能读取的勾选标记优先于单件阶段的「未见选定标记」描述，按云计算和大数据两个栏位分别核对。
+证明栏的内嵌图片属于已提供材料。汇总保留图片出处，分别判断是否已附图片和内容能否核验。附件名空白不能成为缺件或补传理由。
 只引用本轮 sources 的标识。图像只提供单件阶段已核验的出处和观察。仅有单件摘录及结论时，不能新增对原件缺项或矩阵、盖章和拓扑的判断。
 
 【保留、结清和归并】
@@ -66,7 +86,7 @@ R14 的对象名称归 system_and_unit，等级及结论表中的等级关系归
 每条单件明确缺陷和待核实事项都须有去向，即保留、合并后仍可定位、或有针对性的证据结清。
 特别检查 protection_level 下的业务信息等级、系统服务等级、两张矩阵及最终等级能否逐一辨认。
 例如 R09 表一等级错误、R13 表二涂黑无法核验、R14 最终等级未取较高者，即使备案表与报告填写一致，也要保留三条，状态为 fail。
-responsible_person 分别说明可用文本核验的报告责任人填写，以及需对应图像核验的专家签字，最后给顶层状态。
+responsible_person 分别说明报告责任人填写、与备案表第 08 栏的姓名一致性和需对应图像核验的专家签字，最后给顶层状态。
 保留模板依据和具体补正动作。超过单项容量时按通用输出要求压缩，明确指出尚未展开的范围。`
 
 // MaterialReview 保存一份原件的处理状态和需要处理的规则项数量。
@@ -459,7 +479,7 @@ func summarySources(files []reviewedDocument) ([]summaryFile, []preparedSource) 
 	return reports, table.sources
 }
 
-// crossMaterialAnchors 用途 为跨材料核验补入单件模型可能漏引的真实关键字段。
+// crossMaterialAnchors 用途 为汇总核验补入单件模型可能漏引的真实关键字段。
 // 参数 doc 为本次实际处理的原件。
 // 返回值 每个关键字段按原件顺序选取的有限证据。
 func crossMaterialAnchors(doc Document) []Evidence {
@@ -468,18 +488,28 @@ func crossMaterialAnchors(doc Document) []Evidence {
 	default:
 		return nil
 	}
-	doc.Lines = actualReportedLines(doc.Lines)
+	contacts := responsibilityContactEvidence(doc)
+	if doc.Kind != form {
+		doc.Lines = actualReportedLines(doc.Lines)
+	}
 	fields := collect([]Document{doc})[doc.Kind]
 	var refs []Evidence
-	for _, key := range []string{"object", "system", "unit", "credit", "district", "classification_date",
-		"commission_date", "level", "business_level", "system_level"} {
+	keys := []string{"object", "system", "unit", "credit", "district", "classification_date",
+		"commission_date", "level", "business_level", "system_level"}
+	if doc.Kind == form {
+		keys = append(keys, "district_code", "relation", "form_filled_date", "cloud", "bigdata")
+	}
+	for _, key := range keys {
 		_, sources := valuesFor(fields[key], comparable)
 		for _, source := range sources[:min(len(sources), 2)] {
 			source.Quote = maskPersonalData(source.Quote)
 			refs = append(refs, source)
 		}
 	}
-	return refs
+	audiences := serviceAudienceEvidence(doc)
+	refs = append(refs, audiences[:min(len(audiences), 2)]...)
+	refs = append(refs, certificateImageEvidence(doc, "")...)
+	return append(refs, contacts[:min(len(contacts), 2)]...)
 }
 
 type summaryCitationKey struct {
@@ -505,9 +535,20 @@ func (table *summaryCitationTable) citations(doc Document, refs, locators []Evid
 			entry.Prompt.Image, entry.Prompt.Locator = ref.Kind == "image", key.locator
 			if !entry.Prompt.Image {
 				entry.Prompt.Text = ref.Quote
-				if doc.Kind == report {
-					entry.OriginalText = doc.Lines
+			}
+			if technology, ok := strings.CutPrefix(ref.Kind, certificateImageKind); ok {
+				entry.Prompt.CertificateTechnology = technology
+				entry.CertificateSlot = certificateSlotLocation(doc, ref.Location, technology)
+			} else if entry.Prompt.Image {
+				for _, picture := range doc.Images {
+					if picture.Location == ref.Location && picture.CertificateTechnology != "" {
+						entry.Prompt.CertificateTechnology = picture.CertificateTechnology
+						break
+					}
 				}
+			}
+			if doc.Kind == report || doc.Kind == form {
+				entry.OriginalText = doc.Lines
 			}
 			entry.Ref = ref
 			table.sources = append(table.sources, entry)

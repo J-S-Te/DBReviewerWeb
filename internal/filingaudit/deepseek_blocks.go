@@ -180,6 +180,13 @@ func (d *DeepSeek) reviewMaterial(ctx context.Context, doc Document, unit Unit, 
 		part := Document{AttachmentID: doc.AttachmentID, FileName: doc.FileName, Kind: doc.Kind, Lines: lines}
 		if i == 0 {
 			part.Images = doc.Images
+		} else {
+			for _, picture := range doc.Images {
+				if picture.CertificateTechnology != "" {
+					part.Images = append(part.Images, Image{Location: picture.Location,
+						CertificateTechnology: picture.CertificateTechnology, CertificateSlot: picture.CertificateSlot})
+				}
+			}
 		}
 		sources, truncated := prepareAISources(part, d.UsesImages())
 		if i == 0 {

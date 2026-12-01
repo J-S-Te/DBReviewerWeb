@@ -8,9 +8,11 @@ import (
 
 // Image 保存从实际备案附件提取的有界图片及其原件位置。
 type Image struct {
-	Location string
-	MIME     string
-	Data     []byte
+	Location              string
+	MIME                  string
+	Data                  []byte
+	CertificateTechnology string
+	CertificateSlot       string
 }
 
 var personalPhone = regexp.MustCompile(`\b1[3-9][0-9]{9}\b`)
@@ -46,11 +48,20 @@ func prepareAISources(doc Document, includeImages bool) ([]preparedSource, bool)
 		}
 		entry := aiSource(len(sources)+1, doc, line.Location)
 		entry.Prompt.Text = text
-		if doc.Kind == report {
+		if doc.Kind == report || doc.Kind == form {
 			entry.OriginalText = doc.Lines
 		}
 		sources = append(sources, entry)
 		remaining -= len(text)
+	}
+	for _, ref := range certificateImageEvidence(doc, "") {
+		entry := aiSource(len(sources)+1, doc, ref.Location)
+		entry.Prompt.Text = ref.Quote
+		entry.Prompt.CertificateTechnology = strings.TrimPrefix(ref.Kind, certificateImageKind)
+		entry.CertificateSlot = certificateSlotLocation(doc, ref.Location, entry.Prompt.CertificateTechnology)
+		entry.Ref = ref
+		entry.OriginalText = doc.Lines
+		sources = append(sources, entry)
 	}
 	if includeImages {
 		sources = appendAISourceImages(sources, []Document{doc})
@@ -94,6 +105,10 @@ func appendAISourceImages(sources []preparedSource, docs []Document) []preparedS
 			}
 			entry := aiSource(len(sources)+1, doc, image.Location)
 			entry.Prompt.Image, entry.Image = true, image
+			entry.Prompt.CertificateTechnology = image.CertificateTechnology
+			if doc.Kind == form {
+				entry.OriginalText = doc.Lines
+			}
 			sources = append(sources, entry)
 			count++
 			budget -= len(image.Data)

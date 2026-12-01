@@ -112,6 +112,87 @@ func TestStructuredCheckedEvidenceCanSupportPass(t *testing.T) {
 	}
 }
 
+// TestStructuredContactComparison 用途 仅用双方实填姓名支撑该跨材料审核结论。
+// 参数 t 为终审的两份合成附件和模型返回。
+// 返回值 无。
+func TestStructuredContactComparison(t *testing.T) {
+	for _, test := range []struct {
+		name, reportName, citedForm, kind string
+	}{
+		{"明确不同", "李样", "张样", "cross_defect"},
+		{"同名但模型报告不同", "张样", "张样", "checked"},
+		{"错引职务", "李样", "合成职务", "pending"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			formDoc := auditFixture(form, "备案表.docx",
+				"08 网络安全责任部门联系人 姓名：张样 职务/职称：合成职务")
+			reportDoc := auditFixture(report, "定级报告.docx", "（五）安全责任",
+				"负责人"+test.reportName+"为直接负责的主管人员。")
+			formSource := aiSource(1, formDoc, formDoc.Lines[0].Location)
+			formSource.OriginalText, formSource.Prompt.Text = formDoc.Lines, formDoc.Lines[0].Text
+			reportSource := aiSource(2, reportDoc, reportDoc.Lines[1].Location)
+			reportSource.OriginalText, reportSource.Prompt.Text = reportDoc.Lines, reportDoc.Lines[1].Text
+			citations, _ := json.Marshal([]aiCitation{
+				{SourceID: "S1", Quote: test.citedForm},
+				{SourceID: "S2", Quote: test.reportName},
+			})
+			result := structuredFixture(t, "responsible_person", "fail", `[
+				{"kind":"cross_defect","field":"responsibility_contact_name","text":"模型报告两份姓名不同。",
+				"evidence":`+string(citations)+`}
+			]`, []preparedSource{formSource, reportSource})
+			if len(result.findings) != 1 || result.findings[0].Kind != test.kind {
+				t.Fatalf("该姓名结论应为 %s，实际 %+v", test.kind, result)
+			}
+		})
+	}
+}
+
+// TestStructuredFormChecksUseActualValues 用途 验证有正确引文也不能误判已核验的表内字段。
+// 参数 t 为三个不应报缺陷的合成原件字段。
+// 返回值 无。
+func TestStructuredFormChecksUseActualValues(t *testing.T) {
+	for _, test := range []struct {
+		rule, field string
+		lines       []string
+	}{
+		{"system_and_unit", "district_code", []string{"行政区划代码：0576"}},
+		{"system_and_unit", "filing_affiliation", []string{"隶属关系：□1中央 □2省 □3地 ☑4县 □9其他"}},
+		{"classification_date", "filing_form_dates", []string{"定级时间：2026年10月13日", "填表日期：2026-10-13"}},
+	} {
+		t.Run(test.field, func(t *testing.T) {
+			doc := auditFixture(form, "备案表.docx", test.lines...)
+			sources, _ := prepareAISources(doc, false)
+			var refs []aiCitation
+			for _, source := range sources {
+				refs = append(refs, aiCitation{SourceID: source.Prompt.ID, Quote: source.Prompt.Text})
+			}
+			raw, _ := json.Marshal([]aiFinding{{
+				Field: test.field, Kind: findingDefect, Text: "模型误判字段不符合要求。", Evidence: refs,
+			}})
+			check := structuredFixture(t, test.rule, "fail", string(raw), sources)
+			if check.Status == "fail" || len(check.findings) != 1 || check.findings[0].Kind != findingChecked {
+				t.Fatalf("已满足表内要求，模型误判应按原件校正：%+v", check)
+			}
+		})
+	}
+}
+
+// TestStructuredFormImageCannotOverrideReadableValue 用途 验证图像引文不可覆盖可读的实填代码。
+// 参数 t 为含文字和图像出处的合成备案表。
+// 返回值 无。
+func TestStructuredFormImageCannotOverrideReadableValue(t *testing.T) {
+	doc := auditFixture(form, "备案表.docx", "行政区划代码：0576")
+	doc.Images = []Image{{Location: "第 1 页", MIME: "image/png", Data: []byte{1}}}
+	sources, _ := prepareAISources(doc, true)
+	check := structuredFixture(t, "system_and_unit", "fail", `[
+		{"kind":"defect","field":"district_code","text":"图像中的代码不符合位数要求。",
+		"evidence":[{"sourceId":"S2","quote":""}]}
+	]`, sources)
+	if check.Status == "fail" || len(check.findings) != 1 || check.findings[0].Kind != findingChecked {
+		t.Fatalf("同份原件可读的四位代码应通过，实际 %+v", check)
+	}
+}
+
 // TestStructuredFindingRetainsLongDefectAndAllCitations 用途 验证公开摘要限额不影响内部证据判定及保存。
 // 参数 t 为两份合成原件、九条引文和较长独立发现的验证上下文。
 // 返回值 无。

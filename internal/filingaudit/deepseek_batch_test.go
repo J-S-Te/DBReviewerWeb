@@ -41,6 +41,15 @@ func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
 		}
 		payload := string(input.Messages[1].Content)
 		instructions := string(input.Messages[0].Content)
+		for _, requirement := range []string{
+			"恰好由四位数字组成", "恰好勾选一项", "定级时间和填表日期必须是同一公历日期",
+			"必须与定级报告「安全责任」（R05）中直接负责的主管人员姓名相同",
+			"同时包含单位内部人员和社会公众人员",
+		} {
+			if !strings.Contains(payload, requirement) || !strings.Contains(instructions, requirement) {
+				t.Errorf("本轮请求的规则或指令缺少 %q", requirement)
+			}
+		}
 		switch n {
 		case 1:
 			if !strings.Contains(payload, formText) || strings.Contains(payload, reportText) {
@@ -49,6 +58,11 @@ func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
 			if strings.Contains(instructions, "附件1 网络安全等级保护定级报告模版（2025版）") ||
 				strings.Contains(payload, "textExcerptTruncated") {
 				t.Error("定级报告专项规则及截断标识不应传给备案表")
+			}
+			if !strings.Contains(instructions, "包括换行的县和其他") ||
+				!strings.Contains(instructions, "缺少其他材料不影响这项表内核对") ||
+				!strings.Contains(instructions, "服务对象按原件勾选核对") {
+				t.Error("备案表单件指令缺少勾选和日期的核对要求")
 			}
 			writeBatchCompletion(w, "S1", formText)
 		case 2:
@@ -66,6 +80,8 @@ func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
 				"身份证号码缺失不得扣分", "不把建议作为强制要求",
 				"条件是否成立不明", "不擅定多客体汇总算法", "模板依据定位",
 				"填写框架，需确认后使用", "涂黑情况无法核验",
+				"单列本报告「安全责任」中直接负责的主管人员姓名和原文出处",
+				"提到其中一种人群不等于排除另一种",
 			} {
 				if !strings.Contains(instructions, requirement) {
 					t.Errorf("定级报告系统消息缺少审核要求 %q", requirement)
@@ -81,7 +97,9 @@ func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
 				t.Error("终审输入缺少逐件核验结果或包含未引用的原件正文")
 			}
 			if !strings.Contains(instructions, "保留定级报告的章节定位、缺项和可替换句") ||
-				!strings.Contains(instructions, "建议完善不得升级为缺陷") {
+				!strings.Contains(instructions, "建议完善不得升级为缺陷") ||
+				!strings.Contains(instructions, "姓名相同即满足本项") ||
+				!strings.Contains(instructions, "地理服务范围独立核对") {
 				t.Error("终审指令应保留定级报告的问题、修改建议及其依据性质")
 			}
 			writeBatchCompletion(w, "S2", reportText)

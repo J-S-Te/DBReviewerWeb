@@ -63,10 +63,12 @@ var labels = map[string][]string{
 	"count":               {"定级对象总数", "定级对象数量"},
 	"unit":                {"单位名称", "定级单位名称", "运营使用单位名称", "备案单位名称"},
 	"system":              {"系统名称", "定级对象名称", "网络名称"},
-	"district":            {"行政区划", "行政区划代码", "单位属地"},
+	"district":            {"行政区划", "单位属地"},
+	"district_code":       {"行政区划代码", "行政区划码"},
 	"relation":            {"隶属关系", "单位隶属关系"},
 	"credit":              {"统一社会信用代码", "单位统一社会信用代码", "社会信用代码"},
 	"classification_date": {"定级时间", "定级日期"},
+	"form_filled_date":    {"填表日期"},
 	"commission_date":     {"投入运行时间", "投入运行日期", "上线时间"},
 	"seal":                {"用章状态", "盖章状态", "盖章核验结果", "用章核验结果"},
 	"signature":           {"专家签字", "专家签名", "签字状态"},
@@ -87,8 +89,8 @@ var labels = map[string][]string{
 	"recipient":           {"数据流转对象", "对外提供对象", "单位间数据流转对象"},
 	"responsible":         {"责任主体", "网络安全保护责任主体"},
 	"maintenance":         {"运维主体", "运行维护主体"},
-	"cloud":               {"云计算场景", "是否采用云计算", "采用云计算"},
-	"bigdata":             {"大数据场景", "是否采用大数据", "采用大数据"},
+	"cloud":               {"云计算场景", "是否采用云计算技术", "是否采用云计算", "采用云计算"},
+	"bigdata":             {"大数据场景", "是否采用大数据技术", "是否采用大数据", "采用大数据"},
 	"cloud_name":          {"云平台名称", "云服务平台名称"},
 	"bigdata_name":        {"大数据平台名称", "大数据系统名称"},
 }
@@ -104,12 +106,6 @@ type entries map[string]map[string][]value
 // 参数 docs 为按附件和原件位置排序的材料正文。
 // 返回值 按材料类别及字段分组的原文值。
 func collect(docs []Document) entries {
-	fields := make(map[string]string)
-	for key, names := range labels {
-		for _, name := range names {
-			fields[name] = key
-		}
-	}
 	result := make(entries)
 	for _, doc := range docs {
 		group := result[doc.Kind]
@@ -118,8 +114,8 @@ func collect(docs []Document) entries {
 			result[doc.Kind] = group
 		}
 		for i, line := range doc.Lines {
-			key, text, quote := fieldAt(doc.Lines, i, fields)
-			if key == "" || !filled(text) {
+			key, text, quote := fieldAt(doc.Lines, i, auditFieldLabels)
+			if key == "" || (key != "relation" && !filled(text)) || strings.TrimSpace(text) == "" {
 				continue
 			}
 			e := Evidence{AttachmentID: doc.AttachmentID, FileName: doc.FileName,
@@ -130,14 +126,39 @@ func collect(docs []Document) entries {
 	return result
 }
 
-// fieldAt 识别带分隔符的字段及 Word 表格中分开的标签和值。
+var auditFieldLabels = indexAuditLabels()
+
+// indexAuditLabels 用途 创建按标签查找审核字段的只读索引。
+// 参数 无。
+// 返回值 从材料标签到审核字段的映射。
+func indexAuditLabels() map[string]string {
+	fields := make(map[string]string)
+	for key, names := range labels {
+		for _, name := range names {
+			fields[name] = key
+		}
+	}
+	return fields
+}
+
+// fieldAt 用途 识别带分隔符的字段及 Word 表格中分开的标签和值。
 // 参数 lines、i 为原文和行位置，fields 为支持的标签。
 // 返回值 字段标识、值和带上下文的原文引证。
 func fieldAt(lines []Line, i int, fields map[string]string) (string, string, string) {
 	text := fieldText(lines[i].Text)
 	field := headingPrefix.ReplaceAllString(text, "")
+	if label := filingAffiliationLabel.FindString(field); label != "" && fields["隶属关系"] == "relation" {
+		value, quote := filingAffiliationAt(lines, i, text, field[len(label):])
+		return "relation", value, quote
+	}
 	if !filled(field) {
 		return "", "", ""
+	}
+	if match := filingFormFieldLabel.FindStringSubmatch(field); match != nil && fields[match[1]] != "" {
+		field = match[1] + "：" + field[len(match[0]):]
+	}
+	if match := filingTechnologyLabel.FindStringSubmatch(field); match != nil && fields[match[1]] != "" {
+		field = match[1] + "：" + field[len(match[0]):]
 	}
 	separator := strings.IndexAny(field, "：:\t")
 	if separator < 0 {
@@ -162,6 +183,9 @@ func fieldAt(lines []Line, i int, fields map[string]string) (string, string, str
 	next := fieldText(lines[i+1].Text)
 	nextLabel, _, _ := strings.Cut(headingPrefix.ReplaceAllString(next, ""), "：")
 	if fields[nextLabel] != "" || fields[strings.SplitN(next, ":", 2)[0]] != "" ||
+		filingFormFieldLabel.MatchString(next) || filingAffiliationLabel.MatchString(next) ||
+		filingTechnologyLabel.MatchString(next) ||
+		(key == "district_code" && filingCodeNextHeading.MatchString(next)) ||
 		!filled(next) || strings.HasPrefix(next, "表") {
 		return "", "", ""
 	}

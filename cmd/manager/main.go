@@ -400,7 +400,7 @@ func materialSource(records *cases.Service) precheck.Source {
 	}
 }
 
-// materialContent 组装备案例后台预审使用的文字及可选原件图像提取。
+// materialContent 用途 组装备案预审的正文、内嵌事实及可选原件图像。
 // 参数 records、includeImages 为材料服务及是否提供图像。
 // 返回值 只读取预审快照原件的内容来源。
 func materialContent(records *cases.Service, includeImages bool) precheck.ContentSource {
@@ -409,16 +409,20 @@ func materialContent(records *cases.Service, includeImages bool) precheck.Conten
 		return records.FilingAuditContent(ctx, id, materials, func(ctx context.Context,
 			name string, source io.ReaderAt, size int64,
 		) ([]filingaudit.Line, []filingaudit.Image, error) {
-			lines, err := filingaudit.Parse(ctx, name, source, size, reportextract.FilingPDFText)
-			if err != nil || !includeImages || imageCount >= 10 || imageBytes >= 8<<20 {
-				return lines, nil, err
+			limit := 0
+			if includeImages && imageBytes < 8<<20 {
+				limit = 10 - imageCount
 			}
+			lines, pictures, err := filingMaterialEvidence(ctx, name, source, size, limit)
 			var selected []filingaudit.Image
-			for _, image := range filingVisuals(ctx, name, source, size, lines, 10-imageCount) {
-				if imageCount < 10 && imageBytes+len(image.Data) <= 8<<20 {
+			for _, image := range pictures {
+				if len(image.Data) != 0 && limit > 0 && imageCount < 10 && imageBytes+len(image.Data) <= 8<<20 {
 					selected = append(selected, image)
 					imageCount++
 					imageBytes += len(image.Data)
+				} else if image.CertificateTechnology != "" {
+					image.MIME, image.Data = "", nil
+					selected = append(selected, image)
 				}
 			}
 			return lines, selected, err
@@ -426,21 +430,23 @@ func materialContent(records *cases.Service, includeImages bool) precheck.Conten
 	}
 }
 
-// filingVisuals 从支持的原件提取可定位的预审图像。
-// 参数 ctx、name、source、size、lines、limit 为期限、文件名、内容、大小、页面正文和图像上限。
-// 返回值 Word 内嵌图像或 PDF 页面。
-func filingVisuals(ctx context.Context, name string, source io.ReaderAt, size int64,
-	lines []filingaudit.Line, limit int,
-) []filingaudit.Image {
-	switch {
-	case strings.HasSuffix(strings.ToLower(name), ".docx"):
-		return filingaudit.WordImages(source, size)
-	case strings.HasSuffix(strings.ToLower(name), ".pdf"):
-		return reportextract.FilingPDFImagesForAudit(ctx, io.NewSectionReader(source, 0, size),
-			filingaudit.AuditVisualPages(lines), limit)
-	default:
-		return nil
+// filingMaterialEvidence 用途 按原件格式读取有定位的正文、内嵌事实及可选图像。
+// 参数 ctx、name、source、size、limit 为期限、文件名、原件、大小与可用图像数量。
+// 返回值 审核正文、图像证据和不能解析原件时的错误。
+func filingMaterialEvidence(ctx context.Context, name string, source io.ReaderAt, size int64,
+	limit int,
+) ([]filingaudit.Line, []filingaudit.Image, error) {
+	extension := strings.ToLower(filepath.Ext(name))
+	if extension == ".doc" || extension == ".docx" {
+		return filingaudit.WordAuditContent(name, source, size, limit > 0)
 	}
+	lines, err := filingaudit.Parse(ctx, name, source, size, reportextract.FilingPDFText)
+	if err != nil || extension != ".pdf" || limit <= 0 {
+		return lines, nil, err
+	}
+	pictures := reportextract.FilingPDFImagesForAudit(ctx, io.NewSectionReader(source, 0, size),
+		filingaudit.AuditVisualPages(lines), limit)
+	return lines, pictures, nil
 }
 
 // routes 装配同源页面、业务路由和就绪检查。

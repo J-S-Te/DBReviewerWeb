@@ -107,7 +107,7 @@ func (s *Service) WithUnitSource(source func(context.Context, string) (filingaud
 	s.unit = source
 }
 
-// profile 返回结果应使用的模型或本地规则版本。
+// profile 用途 返回结果应使用的模型或本地规则版本。
 // 参数 无。
 // 返回值 可判断历史结果是否仍可复用的版本标识。
 func (s *Service) profile() string {
@@ -115,7 +115,7 @@ func (s *Service) profile() string {
 		return s.assessor.Profile()
 	}
 	if s.content != nil {
-		return "local-rules-v1"
+		return "local-rules-v4"
 	}
 	return ""
 }

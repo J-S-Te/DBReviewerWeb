@@ -45,7 +45,13 @@ func (p *paragraphReader) captureStructure(node xml.StartElement) {
 		}
 	case "sym":
 		if p.paragraph != 0 {
-			p.current.Symbols = append(p.current.Symbols, Symbol{wordAttr(node, "font"), wordAttr(node, "char")})
+			symbol := Symbol{wordAttr(node, "font"), wordAttr(node, "char")}
+			p.current.Symbols = append(p.current.Symbols, symbol)
+			if code, err := strconv.ParseUint(symbol.Code, 16, 16); err == nil {
+				if char := checkboxGlyph(symbol.Font, uint16(code)); char != 0 {
+					p.buffer.WriteRune(char)
+				}
+			}
 		}
 	}
 }

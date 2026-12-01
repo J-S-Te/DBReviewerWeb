@@ -46,24 +46,32 @@ func DOCX(source io.ReaderAt, size int64) ([]string, error) {
 // 参数 source、size 为归档内容和实际文件大小。
 // 返回值 按原文顺序排列的段落，或读取和解析错误。
 func DOCXParagraphs(source io.ReaderAt, size int64) ([]Paragraph, error) {
-	archive, err := zip.NewReader(source, size)
-	if err != nil || len(archive.File) > 2000 {
-		return nil, ErrInvalid
-	}
-	part, err := readMain(archive.File)
+	_, part, err := readDOCXSource(source, size)
 	if err != nil {
 		return nil, err
 	}
 	return readParagraphs(part)
 }
 
-// readMain 限量读取 DOCX 的唯一正文 XML，不解析外部关系。
-// 参数 entries 为归档中的成员目录。
-// 返回值 正文 XML 内容，或缺失、重复及超限错误。
-func readMain(entries []*zip.File) ([]byte, error) {
+// readDOCXSource 用途 打开有界 Word 归档并读取主文档 XML。
+// 参数 source 和 size 为归档原件和大小。
+// 返回值 归档目录、主文档 XML 和解析错误。
+func readDOCXSource(source io.ReaderAt, size int64) (*zip.Reader, []byte, error) {
+	archive, err := zip.NewReader(source, size)
+	if err != nil || len(archive.File) > 2000 {
+		return nil, nil, ErrInvalid
+	}
+	part, err := readDOCXXMLPart(archive.File, mainPart)
+	return archive, part, err
+}
+
+// readDOCXXMLPart 用途 限量读取 DOCX 中名称唯一的 XML 部件。
+// 参数 entries 为归档成员目录，name 为部件路径。
+// 返回值 XML 内容，或部件缺失、重复及超限错误。
+func readDOCXXMLPart(entries []*zip.File, name string) ([]byte, error) {
 	var result []byte
 	for _, entry := range entries {
-		if entry.Name != mainPart {
+		if entry.Name != name {
 			continue
 		}
 		if result != nil || entry.UncompressedSize64 > maxXML {
@@ -86,47 +94,59 @@ func readMain(entries []*zip.File) ([]byte, error) {
 }
 
 type paragraphReader struct {
-	stack      []xml.Name
-	body       int
-	paragraph  int
-	text       int
-	buffer     strings.Builder
-	paragraphs []Paragraph
-	gotBody    bool
-	current    Paragraph
-	tables     []tablePosition
-	tableCount int
+	stack           []xml.Name
+	body            int
+	paragraph       int
+	text            int
+	buffer          strings.Builder
+	paragraphs      []Paragraph
+	gotBody         bool
+	current         Paragraph
+	tables          []tablePosition
+	tableCount      int
+	collectPictures bool
+	pictures        []docxPictureRef
+	checkboxes      docxCheckboxReader
 }
 
 // readParagraphs 按正文顺序读取 Word 段落，包括表格单元格内的段落。
 // 参数 source 为经限长的 DOCX 正文。
 // 返回值 含空段落的有序段落文本，或无法解析的错误。
 func readParagraphs(source []byte) ([]Paragraph, error) {
+	state, err := decodeDOCXBody(source, false)
+	return state.paragraphs, err
+}
+
+// decodeDOCXBody 用途 读取正文段落、表格结构及可选的内嵌图片引用。
+// 参数 source 为限长的 DOCX 正文，collectPictures 表示是否记录图片引用。
+// 返回值 已读正文和对应结构，或无法解析的错误。
+func decodeDOCXBody(source []byte, collectPictures bool) (paragraphReader, error) {
 	decoder := xml.NewDecoder(bytes.NewReader(source))
-	var state paragraphReader
+	state := paragraphReader{collectPictures: collectPictures}
 	for {
 		token, err := decoder.Token()
 		if err == io.EOF && len(state.stack) == 0 && state.gotBody {
-			return state.paragraphs, nil
+			return state, nil
 		}
 		if err != nil {
-			return nil, ErrInvalid
+			return paragraphReader{}, ErrInvalid
 		}
 		switch node := token.(type) {
 		case xml.StartElement:
 			if !state.start(node) {
-				return nil, ErrInvalid
+				return paragraphReader{}, ErrInvalid
 			}
 		case xml.EndElement:
 			if !state.end() {
-				return nil, ErrInvalid
+				return paragraphReader{}, ErrInvalid
 			}
 		case xml.CharData:
 			if state.text > 0 {
 				state.buffer.Write(node)
 			}
+			state.checkboxes.readInstruction(node)
 		case xml.Directive:
-			return nil, ErrInvalid
+			return paragraphReader{}, ErrInvalid
 		}
 	}
 }
@@ -141,7 +161,13 @@ func (p *paragraphReader) start(node xml.StartElement) bool {
 		return false
 	}
 	p.stack = append(p.stack, name)
+	if p.paragraph != 0 && p.captureCheckbox(node) {
+		return true
+	}
 	if !isWordName(name) {
+		if p.collectPictures && p.paragraph != 0 {
+			p.capturePicture(node)
+		}
 		return true
 	}
 	switch name.Local {
@@ -175,6 +201,7 @@ func (p *paragraphReader) end() bool {
 	depth := len(p.stack)
 	name := p.stack[depth-1]
 	p.stack = p.stack[:depth-1]
+	p.checkboxes.end(depth)
 	switch depth {
 	case p.text:
 		p.text = 0
@@ -184,6 +211,7 @@ func (p *paragraphReader) end() bool {
 		p.current = Paragraph{}
 		p.buffer.Reset()
 		p.paragraph = 0
+		p.checkboxes = docxCheckboxReader{}
 	case p.body:
 		p.body = 0
 	}

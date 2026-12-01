@@ -15,6 +15,7 @@ const (
 	findingChecked     = "checked"
 	findingScope       = "scope"
 	finalLevelField    = "form_report_final_level"
+	contactNameField   = "responsibility_contact_name"
 )
 
 const structuredReviewPrompt = `
@@ -24,6 +25,16 @@ const structuredReviewPrompt = `
 每条使用 kind（defect、cross_defect、pending、compare、advice、checked 或 scope）、field（事项的稳定英文标识）、place（材料与位置）、
 code（定级专项填写 R01 到 R14）、text（具体问题与动作）和 evidence（该条自身的 [{sourceId,quote}]）。text 不重复添加分类标签。
 同一事项改写时沿用同一个 field；不同字段、来源范围或处理动作分别记录。汇总若复述既有事项，要保留同一 field 与原件位置。
+行政区划代码使用 district_code，隶属关系勾选数使用 filing_affiliation，分别归 system_and_unit。
+备案表内定级时间与填表日期的比对使用 filing_form_dates，归 classification_date。两栏不同用 defect，并引用同一表三的两条日期原文。
+上述三项均为表内核查，使用 checked、defect 或 pending。真正的跨材料同类日期差异另列。
+备案表网络安全责任部门联系人与定级报告直接负责的主管人员的姓名一致性用 responsibility_contact_name，归 responsible_person，code 为 R05。
+逐件用 compare 保存本件姓名。汇总用 checked 记录同名或 cross_defect 记录不同名，并逐条引用两份原件的姓名及在表内或报告中的角色。
+以上四项都用对应 field 写入 findings，顶层 message 只汇总，避免把其他栏或无关材料的问题算到这四项。
+备案表「服务对象」的实际勾选用 filing_service_audience。报告 R03、R10 与备案表的服务人群一致性用 service_audience_consistency。两项均归 business_description。
+引用 3「两者均包括」时保留原文勾选标记。服务人群明确冲突时引用双方原文及实际排他表述。地理服务范围单列 service_geographic_scope。
+备案证明用 cloud_adoption、bigdata_adoption 记录各自的实际勾选，用 cloud_certificate_presence、bigdata_certificate_presence 核对是否已附证明。
+证明图像的清晰度和平台归属用 cloud_certificate_content、bigdata_certificate_content 单独记录。内嵌图片已确认存在时，附件名称留空属于正常填写。
 R09 重要数据等级下限使用 important_data_floor，R13 表二不可核验使用 service_matrix_visibility，R14 最终等级取较高者使用 final_level_maximum。
 R13 选格缺陷引用含实际选择的表二原文，或引用对应图像并说明可见的客体与损害程度。表题、示例和未选择的矩阵只用于定位。
 同一字段如分别比较了不同的材料，用不同发现记录，并为每项分别绑定本次比对双方的引文。
@@ -59,7 +70,7 @@ type reviewFinding struct {
 var reviewFieldKey = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
 var specializedFindingCodes = map[string]string{
 	dataFloorField: "R09", "service_matrix_visibility": "R13",
-	maximumLevelField: "R14",
+	maximumLevelField: "R14", contactNameField: "R05",
 }
 var primaryFindingRules = map[string]string{
 	"R01": "responsible_entity", "R02": "assets", "R03": "business_description",
@@ -138,6 +149,26 @@ func verifyReviewFinding(rule string, raw aiFinding, index map[string]preparedSo
 	}
 	f.Evidence, f.Locators, _ = resolveReviewCitations(
 		aiItem{RuleID: rule, Status: status, Evidence: raw.Evidence}, f.line(), index)
+	if f.Field == contactNameField &&
+		(f.Kind == findingCrossDefect || f.Kind == findingDefect ||
+			f.Kind == findingChecked || f.Kind == findingPending) {
+		return verifyContactFinding(f, raw.Evidence, index), true
+	}
+	if filingFormFieldChecks[f.Field].rule == rule &&
+		(f.Kind == findingCrossDefect || f.Kind == findingDefect ||
+			f.Kind == findingChecked || f.Kind == findingPending || f.Kind == findingCompare) {
+		return verifyFilingFormFinding(f, raw.Evidence, index), true
+	}
+	if rule == "business_description" && (f.Field == filingServiceAudienceField || f.Field == serviceAudienceComparisonField) {
+		if verified, ok := verifyServiceAudienceFinding(f, raw.Evidence, index); ok {
+			return verified, true
+		}
+	}
+	if rule == "filing_certificate" {
+		if verified, ok := verifyCertificateFinding(f, index); ok {
+			return verified, true
+		}
+	}
 	verifyLevelFinding(rule, &f, index)
 	if f.Code == "R13" && (f.Kind == findingDefect || f.Kind == findingCrossDefect || f.Kind == findingChecked) &&
 		!hasReadableServiceMatrix(f.Text, f.Evidence, index) {
@@ -155,6 +186,51 @@ func verifyReviewFinding(rule string, raw aiFinding, index map[string]preparedSo
 		f.Locators, f.Evidence = distinctFindingEvidence(f.Evidence, f.Locators), nil
 	}
 	return f, true
+}
+
+// verifyContactFinding 用途 对照原件修正模型对两个指定姓名的比对结论。
+// 参数 finding 为模型所报事项，citations 和 index 为本条引文与本轮出处。
+// 返回值 证据充分的同名或异名结果，角色或对象无法确认时为待核实。
+func verifyContactFinding(finding reviewFinding, citations []aiCitation,
+	index map[string]preparedSource,
+) reviewFinding {
+	docs := citedReviewDocuments(citations, index, func(doc Document, location string) bool {
+		return citationSupportsContact(doc, location, finding.Evidence)
+	})
+	var verified evaluation
+	evaluateResponsibilityContact(&verified, docs)
+	switch {
+	case len(verified.Failed) != 0:
+		finding.Kind, finding.Text = findingCrossDefect, verified.Failed[0]+"。"
+		finding.Evidence = verified.Evidence
+	case len(verified.Manual) != 0:
+		finding.Kind, finding.Text = findingPending, verified.Manual[0]+"。"
+		finding.Locators, finding.Evidence = distinctFindingEvidence(finding.Evidence, finding.Locators), nil
+	default:
+		finding.Kind = findingChecked
+		finding.Text = "备案表网络安全责任部门联系人与定级报告安全责任中的主管人员姓名一致。"
+		finding.Evidence = verified.Evidence
+	}
+	return finding
+}
+
+// citationSupportsContact 用途 确认引文定位到指定角色的实填姓名。
+// 参数 doc、location、evidence 分别为原件、引文位置和已通过逐字校验的证据。
+// 返回值 本条在正确位置引到姓名时为真。
+func citationSupportsContact(doc Document, location string, evidence []Evidence) bool {
+	for _, contact := range responsibilityContacts(doc) {
+		if contact.source.Location != location {
+			continue
+		}
+		name := responsibilityNameKey(contact.text)
+		for _, ref := range evidence {
+			if sameFilingDocument(ref, contact.source) && ref.Location == location &&
+				strings.Contains(strings.ToLower(strings.Join(strings.Fields(ref.Quote), "")), name) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // crossFindingHasDifferentValues 用途 排除以相同字段值冒充跨材料差异的结论。
@@ -501,6 +577,9 @@ func preserveNonReportFindings(result *Result, files []reviewedDocument) {
 // 参数 finding 为某份非报告材料已验证出处的单件发现。
 // 返回值 原文明确记载对应字段未填写、未签字或未盖章时为真。
 func hasExplicitNonReportDefect(finding reviewFinding) bool {
+	if finding.Source == "local_rules" && filingFormFieldChecks[finding.Field].rule != "" {
+		return true
+	}
 	for _, ref := range finding.Evidence {
 		field, raw, ok := strings.Cut(strings.ReplaceAll(ref.Quote, "：", ":"), ":")
 		if !ok {
