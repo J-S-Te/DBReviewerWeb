@@ -75,7 +75,7 @@ func (h endpoint) list(w http.ResponseWriter, r *http.Request) {
 	h.listRecords(w, r, false)
 }
 
-// listRecords 校验备案或测评的分页条件，并按接口要求限制机构范围。
+// listRecords 用途 校验分页条件，并按读取入口限制机构范围和预审字段。
 // 参数 w 与 r 为响应及列表请求，scoped 决定是否要求机构名称。
 // 返回值 无。
 func (h endpoint) listRecords(w http.ResponseWriter, r *http.Request, scoped bool) {
@@ -100,7 +100,7 @@ func (h endpoint) listRecords(w http.ResponseWriter, r *http.Request, scoped boo
 	}
 	input.institution = institution
 	input.assignedReview = assigned
-	input.includePrecheckStatus = !scoped && h.kind == filing
+	input.includePrecheck = !scoped && h.kind == filing
 	result, err := h.service.list(r.Context(), h.kind, input)
 	respond(w, http.StatusOK, result, err)
 }

@@ -14,9 +14,10 @@ import ReportFeedbackReceipts from '../components/ReportFeedbackReceipts.vue'
 import { filingReviewLabel } from '../lib/domain'
 import StatusBadge from '../components/StatusBadge.vue'
 import { api, ApiError, errorText, isAbort } from '../lib/api'
+import { formatReportConclusion, reportConclusionLabel } from '../lib/assessmentHistory'
 import { directorySnapshotLabel } from '../lib/directory'
 import { refreshWorkbench } from '../lib/workbench'
-import { caseLabels, formatTime, knownActions, levels, risks, statuses,
+import { caseLabels, formatTime, knownActions, levels, statuses,
   type Attachment, type CaseAttachmentPage, type CaseDetail, type CaseKind, type CaseMutation,
   type Page, type Review, type ReviewAction,
 } from '../lib/domain'
@@ -396,7 +397,8 @@ onBeforeUnmount(() => {
                     </RouterLink>
                     <span v-else>—</span>
                   </dd></div>
-                  <div><dt>风险级别</dt><dd :class="'risk-' + (record.risk ?? '')">{{ record.risk ? risks[record.risk] : '—' }}</dd></div>
+                  <div><dt>{{ reportConclusionLabel }}</dt>
+                    <dd :class="'risk-' + (record.risk ?? '')">{{ formatReportConclusion(record.risk) }}</dd></div>
                   <div><dt>提交时间</dt><dd>{{ formatTime(record.submittedAt) }}</dd></div>
                   <div v-if="record.directorySnapshot?.person"><dt>测评人员</dt>
                     <dd>{{ record.directorySnapshot.person.name }}<template v-if="record.directorySnapshot.person.certificateNo">（{{ record.directorySnapshot.person.certificateNo }}）</template></dd>

@@ -117,7 +117,8 @@ func (d *DeepSeek) completeSummary(ctx context.Context, input summaryInput, file
 	if err != nil {
 		return nil, err
 	}
-	results, err := validateAIItems(raw, input.sources)
+	review, err := validateAIResponse(raw, input.sources)
+	results := review.Checks
 	if err == nil && len(files) != 0 {
 		finishSummary(results, files)
 	}

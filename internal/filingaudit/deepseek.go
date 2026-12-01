@@ -143,6 +143,9 @@ func (d *DeepSeek) requestBody(sources []preparedSource, unit Unit, kind string,
 	if kind == report {
 		instructions += classificationReportReviewPrompt
 	}
+	if kind == form {
+		instructions += filingIndustryPrompt
+	}
 	instructions += structuredReviewPrompt
 	text, err := json.Marshal(struct {
 		Rules                []Rule         `json:"rules"`
@@ -261,13 +264,16 @@ func readDeepSeekCompletion(body io.Reader, usage *Usage) ([]byte, error) {
 	return []byte(choices[0].Message.Content), nil
 }
 
-// validateAIItems 验证逐项、唯一、合法状态并使用本次输入恢复真实出处。
+// validateAIResponse 用途 验证审核项唯一性并用本次输入核对模型证据。
 // 参数 raw、sources 为模型最终 JSON 及已经发送的依据表。
-// 返回值 仅含可信出处的规范化结论，或结构错误。
-func validateAIItems(raw []byte, sources []preparedSource) ([]Result, error) {
-	var response struct{ Items []aiItem }
+// 返回值 有原件依据的审核结论及可选行业，或响应结构错误。
+func validateAIResponse(raw []byte, sources []preparedSource) (BatchResult, error) {
+	var response struct {
+		Items          []aiItem
+		FilingIndustry json.RawMessage
+	}
 	if json.Unmarshal(raw, &response) != nil || len(response.Items) != len(catalog) {
-		return nil, errors.New("DeepSeek 返回的检查项数不正确")
+		return BatchResult{}, errors.New("DeepSeek 返回的检查项数不正确")
 	}
 	index := make(map[string]preparedSource, len(sources))
 	for _, source := range sources {
@@ -276,7 +282,7 @@ func validateAIItems(raw []byte, sources []preparedSource) ([]Result, error) {
 	items := make(map[string]Result, len(catalog))
 	for _, item := range response.Items {
 		if !HasRule(item.RuleID) || items[item.RuleID].RuleID != "" {
-			return nil, errors.New("DeepSeek 返回未知或重复的检查项")
+			return BatchResult{}, errors.New("DeepSeek 返回未知或重复的检查项")
 		}
 		items[item.RuleID] = verifiedAIItem(item, index)
 	}
@@ -284,7 +290,7 @@ func validateAIItems(raw []byte, sources []preparedSource) ([]Result, error) {
 	for _, rule := range catalog {
 		results = append(results, items[rule.ID])
 	}
-	return results, nil
+	return BatchResult{Checks: results, IndustryType: verifiedFilingIndustry(response.FilingIndustry, index)}, nil
 }
 
 // verifiedAIItem 保证通过或不通过只能基于可定位证据。

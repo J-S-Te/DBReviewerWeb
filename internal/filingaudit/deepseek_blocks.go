@@ -159,20 +159,21 @@ func tableGroupEnd(lines []Line, start int) (int, int) {
 
 // reviewMaterial 用途 按窗口核验一份材料并保留可恢复的逐块检查点。
 // 参数 ctx、doc、unit 为任务、原件及名录，coverage 记录未完成范围，store、docKey 为检查点及指纹。
-// 返回值 已核验结果、模型错误和独立的存储错误。
+// 返回值 已核验结果、各窗口的行业值、模型错误和独立的存储错误。
 func (d *DeepSeek) reviewMaterial(ctx context.Context, doc Document, unit Unit, coverage *Coverage,
 	store ReviewCheckpoints, docKey string,
-) ([]Result, error, error) {
+) ([]Result, []string, error, error) {
 	blocks, split := documentBlocks(doc)
 	var profile string
 	if len(blocks) > 1 && store != nil {
 		var err error
 		profile, err = d.checkpointProfile(unit)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
 	}
 	var checks []Result
+	var industries []string
 	var failure error
 	var sentSources []preparedSource
 	for i, lines := range blocks {
@@ -199,19 +200,22 @@ func (d *DeepSeek) reviewMaterial(ctx context.Context, doc Document, unit Unit, 
 			var err error
 			key, err = fingerprint("document-block", profile, part, meta)
 			if err != nil {
-				return nil, nil, err
+				return nil, nil, nil, err
 			}
 		}
 		found, err, storeErr := d.reviewWithCheckpoint(ctx, sources, doc.Kind,
 			truncated || split || len(blocks) > 1, meta, unit, store, key)
 		if len(checks) == 0 {
-			checks = found
-		} else if len(found) != 0 {
-			checks = mergeChecks(checks, found, true)
+			checks = found.Checks
+		} else if len(found.Checks) != 0 {
+			checks = mergeChecks(checks, found.Checks, true)
+		}
+		if found.IndustryType != "" {
+			industries = append(industries, found.IndustryType)
 		}
 		if storeErr != nil {
 			coverage.Add(doc, blockLocation(meta), "分块结果尚未完成保存或核验")
-			return checks, nil, storeErr
+			return checks, industries, nil, storeErr
 		}
 		if err != nil || truncated {
 			coverage.Add(doc, blockLocation(meta), "该范围未完成模型核验")
@@ -223,13 +227,13 @@ func (d *DeepSeek) reviewMaterial(ctx context.Context, doc Document, unit Unit, 
 			if len(blocks) > i+1 {
 				coverage.Add(doc, blockLocation(describeBlock(blocks[i+1], i+1, len(blocks))), "其余范围尚未送审")
 			}
-			return checks, ctx.Err(), nil
+			return checks, industries, ctx.Err(), nil
 		}
 	}
 	if len(sentSources) != 0 {
 		recordDocumentCoverage(coverage, doc, sentSources)
 	}
-	return checks, failure, nil
+	return checks, industries, failure, nil
 }
 
 // describeBlock 用途 将完整位置和批内序号提供给模型与失败记录。

@@ -23,6 +23,7 @@ export interface CaseSummary {
   cancelledAt?: string
   initialReviewAudience?: 'institution'
   precheckStatus?: Precheck['status']
+  industryType?: string
 }
 
 export interface CaseDetail extends CaseSummary {
@@ -83,6 +84,7 @@ export interface Precheck {
   findings?: RuleFinding[]
   checks?: FilingRuleCheck[]
   checkSource?: 'deepseek' | 'local_rules'
+  industryType?: string
   coverage?: {
     status: 'complete' | 'partial' | 'unknown'
     gaps?: { attachmentId?: string; fileName?: string; location?: string; reason: string }[]

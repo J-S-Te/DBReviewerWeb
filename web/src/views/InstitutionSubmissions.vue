@@ -7,7 +7,7 @@ import InstitutionFilingCommands from '../components/InstitutionFilingCommands.v
 import ReportBatchUpload from '../components/ReportBatchUpload.vue'
 import MaterialIssueList from '../components/MaterialIssueList.vue'
 import { params } from '../lib/api'
-import { institutionReportConclusions } from '../lib/assessmentHistory'
+import { formatReportConclusion, reportConclusionLabel, reportConclusions } from '../lib/assessmentHistory'
 import { filingReviewLabel, statuses, type CaseSummary } from '../lib/domain'
 import { filingApplicationStatuses, applicationTypes, type FilingApplicationSummary } from '../lib/filingApplications'
 import { implementationStatuses, implementationTypes, type ImplementationSummary } from '../lib/implementations'
@@ -175,9 +175,9 @@ refreshBusinessOnFocus(() => { if (scope.value && !failedReports.value && !uploa
               <option v-if="resource !== 'reports' || key !== 'withdrawn'" :value="key">{{ label }}</option>
             </template>
           </select></label>
-          <label v-if="onReports" class="field"><span>等级测评结论</span><select v-model="extraFilter">
+          <label v-if="onReports" class="field"><span>{{ reportConclusionLabel }}</span><select v-model="extraFilter">
             <option value="">全部结论</option>
-            <option v-for="(label, key) in institutionReportConclusions" :key="key" :value="key">{{ label }}</option>
+            <option v-for="(label, key) in reportConclusions" :key="key" :value="key">{{ label }}</option>
           </select></label>
           <label class="field filter-keyword"><span>关键词</span><input v-model="keyword" type="search" maxlength="120"></label>
           <button class="button primary" type="submit">查询</button>
@@ -199,7 +199,7 @@ refreshBusinessOnFocus(() => { if (scope.value && !failedReports.value && !uploa
         <div class="table-wrap v2-list-table">
           <table class="data-table">
             <thead><tr><th v-if="hasFilingCommands" scope="col">选择</th>
-              <th>编号</th><th>系统 / 单位</th><th>业务</th><th>当前状态</th><th>操作</th></tr></thead>
+              <th>编号</th><th>系统 / 单位</th><th>{{ onReports ? reportConclusionLabel : '业务' }}</th><th>当前状态</th><th>操作</th></tr></thead>
             <tbody><tr v-for="item in page.items" :key="item.id">
               <td v-if="hasFilingCommands">
                 <input v-if="rowWithVersion(item) && (item.status === 'draft' || item.status === 'returned')"
@@ -208,7 +208,8 @@ refreshBusinessOnFocus(() => { if (scope.value && !failedReports.value && !uploa
               </td>
               <td class="code">{{ reference(item) }}</td>
               <td><strong>{{ item.systemName }}</strong><br><small class="muted">{{ item.organizationName }}</small></td>
-              <td>{{ typeLabel(item) || collection.label }}</td>
+              <td v-if="onReports">{{ formatReportConclusion('risk' in item ? item.risk : undefined) }}</td>
+              <td v-else>{{ typeLabel(item) || collection.label }}</td>
               <td><span v-if="'cancelledAt' in item && item.cancelledAt" class="level-tag">已注销</span>
               <span v-else class="status-badge" :class="businessBadge(item.status)">
                 <span aria-hidden="true"></span>{{

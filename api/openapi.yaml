@@ -18205,6 +18205,9 @@ components:
           type: string
           enum: [queued, running, succeeded, failed]
           description: 监管端备案列表中当前材料和规则版本的预审任务状态，未发起时省略
+        industryType:
+          type: string
+          description: 监管端备案列表中当前材料和规则版本的完成批次所核实的行业类别，未确认时省略。
         version:
           type: integer
           minimum: 1
@@ -18500,6 +18503,9 @@ components:
         checkSource:
           type: string
           enum: [deepseek, local_rules]
+        industryType:
+          type: string
+          description: 本次 AI 预审核对备案表原件后确认的行业类别，未确认时省略。
         coverage:
           type: object
           additionalProperties: false

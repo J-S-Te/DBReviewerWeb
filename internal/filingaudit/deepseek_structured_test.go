@@ -257,7 +257,8 @@ func structuredFixture(t *testing.T, rule, status, findings string, sources []pr
 	if err != nil {
 		t.Fatal(err)
 	}
-	results, err := validateAIItems(raw, sources)
+	review, err := validateAIResponse(raw, sources)
+	results := review.Checks
 	if err != nil {
 		t.Fatal(err)
 	}

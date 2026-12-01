@@ -83,6 +83,7 @@ type BatchResult struct {
 	Materials     []MaterialReview
 	Checks        []Result
 	Coverage      *Coverage `json:"coverage,omitempty"`
+	IndustryType  string    `json:"industryType,omitempty"`
 	PartialChecks []Result  `json:"-"`
 }
 
@@ -230,7 +231,7 @@ func reusableBatch(batch BatchResult, files []reviewedDocument) bool {
 }
 
 // reviewDocuments 对本次快照逐份发起无历史消息的模型调用，随后记录实际状态。
-// 参数 ctx、docs、unit、progress、batch 为审核上下文、原件、名录、进度回调与本批记录，
+// 参数 ctx、docs、unit、progress、batch 为审核上下文、原件、名录、进度回调与含行业类别的批次记录，
 // store、keys 为可选复用存储及按原件排列的指纹。
 // 返回值 可用于终审的已核验材料结果，或不可完整汇总的原因。
 func (d *DeepSeek) reviewDocuments(ctx context.Context, docs []Document, unit Unit,
@@ -240,6 +241,7 @@ func (d *DeepSeek) reviewDocuments(ctx context.Context, docs []Document, unit Un
 		return nil, err
 	}
 	reviewed := make([]reviewedDocument, 0, len(docs))
+	industries := make(map[string]struct{})
 	var reviewErr error
 	for index, doc := range docs {
 		if err := ctx.Err(); err != nil {
@@ -249,7 +251,10 @@ func (d *DeepSeek) reviewDocuments(ctx context.Context, docs []Document, unit Un
 		if store != nil {
 			key = keys[index]
 		}
-		checks, err, checkpointErr := d.reviewMaterial(ctx, doc, unit, batch.Coverage, store, key)
+		checks, foundIndustries, err, checkpointErr := d.reviewMaterial(ctx, doc, unit, batch.Coverage, store, key)
+		for _, industry := range foundIndustries {
+			industries[industry] = struct{}{}
+		}
 		if len(checks) != 0 {
 			reviewed = append(reviewed, reviewedDocument{doc, checks})
 		}
@@ -269,57 +274,62 @@ func (d *DeepSeek) reviewDocuments(ctx context.Context, docs []Document, unit Un
 			}
 		}
 	}
+	if len(industries) == 1 {
+		for industry := range industries {
+			batch.IndustryType = industry
+		}
+	}
 	return reviewed, reviewErr
 }
 
 // reviewWithCheckpoint 用途 在调用模型前检查单件是否已有可复用的原文结论。
 // 参数 ctx、sources、kind、truncated、block、unit 为审核输入，store、key 为检查点存储及指纹。
-// 返回值 逐项结论、模型错误及独立的存储错误。
+// 返回值 逐项结论与核对的行业、模型错误及独立的存储错误。
 func (d *DeepSeek) reviewWithCheckpoint(ctx context.Context, sources []preparedSource, kind string, truncated bool,
 	block reviewBlock, unit Unit,
 	store ReviewCheckpoints, key string,
-) ([]Result, error, error) {
+) (BatchResult, error, error) {
 	if store != nil {
 		cached, hit, err := store.Load(ctx, key)
 		if err != nil {
-			return nil, nil, err
+			return BatchResult{}, nil, err
 		}
 		if hit && reusableChecks(cached.Checks) {
-			return cached.Checks, nil, nil
+			return cached, nil, nil
 		}
 		if err := store.BeforeRequest(ctx); err != nil {
-			return nil, nil, err
+			return BatchResult{}, nil, err
 		}
 	}
-	checks, err := d.reviewDocument(ctx, sources, kind, truncated, block, unit)
+	review, err := d.reviewDocument(ctx, sources, kind, truncated, block, unit)
 	var guardFailure reviewRequestGuardFailure
 	if errors.As(err, &guardFailure) {
-		return checks, nil, guardFailure.error
+		return review, nil, guardFailure.error
 	}
-	if err == nil && store != nil && reusableChecks(checks) {
-		return checks, nil, store.Save(ctx, key, BatchResult{Checks: checks})
+	if err == nil && store != nil && reusableChecks(review.Checks) {
+		return review, nil, store.Save(ctx, key, review)
 	}
-	return checks, err, nil
+	return review, err, nil
 }
 
 // reviewDocument 用途 按原件类别使用一份原件的有界摘录及已启用的图像审核。
 // 参数 ctx、sources、kind、truncated、block、unit 为上下文、证据、材料类别、范围标记、位置及名录。
-// 返回值 该文档的 11 项核验结果或模型错误。
+// 返回值 本次文档范围的 11 项核验结果与可选行业，或模型错误。
 func (d *DeepSeek) reviewDocument(ctx context.Context, sources []preparedSource, kind string, truncated bool,
 	block reviewBlock, unit Unit,
-) ([]Result, error) {
+) (BatchResult, error) {
 	if len(sources) == 0 {
-		return nil, ErrNoEvidence
+		return BatchResult{}, ErrNoEvidence
 	}
 	input, err := d.requestBody(sources, unit, kind, truncated, block)
 	if err != nil {
-		return nil, err
+		return BatchResult{}, err
 	}
 	raw, err := d.completeReview(withUsageStage(ctx, ReviewingMaterials), input)
 	if err != nil {
-		return nil, err
+		return BatchResult{}, err
 	}
-	return validateAIItems(raw, sources)
+	return validateAIResponse(raw, sources)
 }
 
 // materialOutcome 记录单件处理状态，避免向列表接口输出原始模型响应。

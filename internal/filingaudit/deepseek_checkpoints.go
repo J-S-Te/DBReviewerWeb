@@ -40,7 +40,7 @@ func (d *DeepSeek) checkpointKeys(docs []Document, unit Unit) (string, []string,
 // 返回值 可用于材料或分块检查点的配置指纹及编码错误。
 func (d *DeepSeek) checkpointProfile(unit Unit) (string, error) {
 	return fingerprint(checkpointProtocol, d.Profile(), auditSystemPrompt, documentReviewPrompt,
-		classificationReportReviewPrompt, summaryReviewPrompt, structuredReviewPrompt, Rules(), unit)
+		classificationReportReviewPrompt, summaryReviewPrompt, structuredReviewPrompt, filingIndustryPrompt, Rules(), unit)
 }
 
 // fingerprint 用途 以分隔编码计算审核内容指纹，持久化仅使用摘要。

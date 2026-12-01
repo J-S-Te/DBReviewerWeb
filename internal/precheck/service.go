@@ -74,6 +74,7 @@ type Job struct {
 	MaterialReviews     []filingaudit.MaterialReview `json:"materialReviews,omitempty"`
 	MaterialReviewTotal int                          `json:"materialReviewTotal,omitempty"`
 	Coverage            *filingaudit.Coverage        `json:"coverage,omitempty"`
+	IndustryType        string                       `json:"industryType,omitempty"`
 }
 type Service struct {
 	pool     *pgxpool.Pool
@@ -154,7 +155,7 @@ func (s *Service) start(ctx context.Context, id string, force bool) (Job, error)
 
 // Get 读取指定备案中的一条预审任务并比较当前材料版本。
 // 参数 ctx 控制读写，id 为备案标识，jobID 为空时查最新任务。
-// 返回值 任务公开状态，或不存在和查询错误。
+// 返回值 任务公开状态及审核结果，或不存在和查询错误。
 func (s *Service) Get(ctx context.Context, id, jobID string) (Job, error) {
 	snapshot, err := s.source(ctx, id)
 	if err != nil {
@@ -173,7 +174,7 @@ func (s *Service) Get(ctx context.Context, id, jobID string) (Job, error) {
 	err = s.pool.QueryRow(ctx, `SELECT id::text,status,
  revision<>$2 OR policy_version<>(SELECT version FROM filing_material_policy WHERE singleton) OR check_profile<>$4,
  findings,check_results,check_source,fallback_reason,failure,progress_stage,material_reviews,material_review_total,
- unit_fingerprint,audit_coverage
+ unit_fingerprint,audit_coverage,industry_type
  FROM (
    SELECT `+readBatchFields+` FROM filing_prechecks WHERE filing_id=$1
    UNION ALL
@@ -183,7 +184,7 @@ func (s *Service) Get(ctx context.Context, id, jobID string) (Job, error) {
 		id, snapshot.Revision, wanted, s.profile()).
 		Scan(&job.ID, &job.Status, &job.Stale, &job.Findings, &job.Checks,
 			&job.Source, &job.Fallback, &job.Failure, &job.Stage, &job.MaterialReviews, &job.MaterialReviewTotal,
-			&unitKey, &job.Coverage)
+			&unitKey, &job.Coverage, &job.IndustryType)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = ErrNotFound
 	}
@@ -273,7 +274,7 @@ func (s *Service) Run(ctx context.Context) {
 
 // runOne 领取一个任务并以租约轮次保证只有当前执行者能保存结果。
 // 参数 ctx 控制数据库操作。
-// 返回值 数据库错误，成功或无待办任务返回空值。
+// 返回值 任务结果保存错误，成功或无待办任务返回空值。
 func (s *Service) runOne(ctx context.Context) error {
 	if _, err := s.pool.Exec(ctx, expirePrechecksSQL, maxPrecheckAttempts); err != nil {
 		return err
@@ -312,12 +313,12 @@ func (s *Service) runOne(ctx context.Context) error {
 	}
 	_, err = s.pool.Exec(ctx, `UPDATE filing_prechecks SET status=$3,findings=$4,
 		check_results=$5,check_source=$6,check_profile=$7,failure=$8,fallback_reason=$9,unit_fingerprint=$10,
-		audit_coverage=$11,audit_issues=$12,
+		audit_coverage=$11,audit_issues=$12,industry_type=$13,
 		lease_until=NULL,claim_token=NULL,progress_stage=''
 		`+currentPrecheckClaim,
 		run.job, run.claim, status, evaluateWithPolicy(materials, rules), result.checks, result.source,
 		s.profile(), result.failure, result.fallback, run.unitKey, result.coverage,
-		filingaudit.AuditIssues(result.checks, result.coverage))
+		filingaudit.AuditIssues(result.checks, result.coverage), result.industryType)
 	return err
 }
 
@@ -358,12 +359,13 @@ type contentResult struct {
 	checks                    []filingaudit.Result
 	source, fallback, failure string
 	coverage                  *filingaudit.Coverage
+	industryType              string
 }
 
 // checkContents 执行本地规则并汇入能够核验的 DeepSeek 发现。
 // 参数 ctx、id、revision、materials 为执行上下文、备案、版本和快照，
 // run 记录本次领取，progress 记录阶段。
-// 返回值 内容结论、回退或失败原因，以及无法更新任务状态时的错误。
+// 返回值 内容结论、AI 核对的行业、回退或失败原因，以及任务状态更新错误。
 func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 	materials []Material, run *aiExecution, progress filingaudit.BatchProgress,
 ) (result contentResult, resultErr error) {
@@ -416,6 +418,7 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 			return result, ctx.Err()
 		}
 		result.coverage = batch.Coverage
+		result.industryType = batch.IndustryType
 		checks := batch.Checks
 		if len(checks) == 0 {
 			checks = batch.PartialChecks

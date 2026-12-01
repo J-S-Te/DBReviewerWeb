@@ -9,7 +9,7 @@ import (
 
 const readBatchFields = `id,filing_id,revision,policy_version,check_profile,created_at,status,findings,
 	check_results,check_source,fallback_reason,failure,progress_stage,material_reviews,material_review_total,
-	unit_fingerprint,audit_coverage`
+	unit_fingerprint,audit_coverage,industry_type`
 
 const archiveBatchFields = readBatchFields + `,materials,policy_rules,attempt,lease_until,claim_token,force_ai,audit_issues`
 
@@ -54,7 +54,7 @@ func (s *Service) startBatch(ctx context.Context, filing string, snapshot Snapsh
 
 // archiveBatch 在事务内把已锁定的旧批次移动到只读历史表。
 // 参数 ctx、tx、id 为事务上下文、已持有行锁的事务和批次号。
-// 返回值 归档写入错误，事务由发起方统一提交。
+// 返回值 归档完整审核结果时的写入错误，事务由发起方统一提交。
 func archiveBatch(ctx context.Context, tx pgx.Tx, id string) error {
 	_, err := tx.Exec(ctx, `WITH moved AS (
 		DELETE FROM filing_prechecks WHERE id=$1 RETURNING `+archiveBatchFields+`
