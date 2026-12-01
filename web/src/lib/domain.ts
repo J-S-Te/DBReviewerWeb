@@ -24,7 +24,6 @@ export interface CaseSummary {
   initialReviewAudience?: 'institution'
   precheckStatus?: Precheck['status']
   industryType?: string
-  industryStatus?: 'verified' | 'manual'
 }
 
 export interface CaseDetail extends CaseSummary {
@@ -81,7 +80,7 @@ export interface RuleFinding {
 
 export interface Precheck {
   id: string
-  status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'
+  status: 'queued' | 'running' | 'succeeded' | 'failed'
   stale: boolean
   findings?: RuleFinding[]
   checks?: FilingRuleCheck[]
@@ -93,20 +92,14 @@ export interface Precheck {
   }
   fallbackReason?: string
   failure?: string
-  progressStage?: 'materials' | 'deepseek' | 'deepseek_compare' | 'deepseek_vision' | 'deepseek_summary' | 'local_rules' | 'fallback'
-  stageStartedAt?: string
-  stageDurationsMs?: Partial<Record<NonNullable<Precheck['progressStage']> | 'queued', number>>
+  progressStage?: 'materials' | 'deepseek' | 'deepseek_summary' | 'local_rules' | 'fallback'
   materialReviewTotal?: number
   materialReviews?: {
     attachmentId: string
     fileName: string
-    status: 'pending' | 'reviewing' | 'retrying' | 'reviewed' | 'unreadable' | 'failed'
-    failureReason?: string
+    status: 'reviewed' | 'unreadable' | 'failed'
     failedChecks?: number
     manualChecks?: number
-    activeGroup?: string
-    completedRules?: number
-    totalRules?: number
   }[]
   recommendation?: {
     action: 'correct' | 'manual_review' | 'pass'
@@ -115,9 +108,6 @@ export interface Precheck {
     failedChecks?: string[]
     manualChecks?: string[]
     incomplete?: boolean
-    ruleCounts?: { verified: number; pending: number; notApplicable: number; withoutResult: number }
-    confirmedIssueCount?: number
-    pendingIssueCount?: number
   }
 }
 
@@ -126,16 +116,14 @@ export interface FilingRuleEvidence {
   fileName: string
   location: string
   quote: string
-  kind?: 'image' | 'image_location'
+  kind?: 'image'
 }
 
 export interface FilingRuleCheck {
   ruleId: string
   status: 'pass' | 'fail' | 'manual' | 'not_applicable'
   message: string
-  crossMaterial?: boolean
   evidence?: FilingRuleEvidence[]
-  industry?: { status: 'verified' | 'manual'; code?: string; label?: string; evidence?: FilingRuleEvidence }
 }
 
 export type FilingReviewStatus = 'pending' | 'pass' | 'fail'

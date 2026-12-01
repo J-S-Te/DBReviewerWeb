@@ -20,18 +20,25 @@ var cityDistricts = map[string][]string{
 	"331000":       {"331000", "331002", "331003", "331004", "331022", "331023", "331024", "331081", "331082", "331083"},
 }
 
-// loginAreas 用途为按驾驶舱地图范围向所有登录入口提供相同辖区。
-// 参数 w 为匿名查询响应，请求参数不改变发布的地图范围。
+// loginAreas 提供登录区划，审核入口可选择平台支持的所有监管辖区。
+// 参数 w 为匿名查询响应，r 的 scope 指定是否从 AI 智能审核进入登录。
 // 返回值 无。
-func loginAreas(w http.ResponseWriter, _ *http.Request) {
+func loginAreas(w http.ResponseWriter, r *http.Request) {
 	type option struct {
 		Code  string `json:"code"`
 		Label string `json:"label"`
 	}
-	areas := geoarea.QuzhouAreaOptions()
-	items := make([]option, 0, len(areas))
-	for _, area := range areas {
-		items = append(items, option{Code: area.Code, Label: area.Label})
+	codes := districtCodes(quzhouCityCode)
+	if r.URL.Query().Get("scope") == "ai-review" {
+		codes = slices.Sorted(maps.Keys(districtNames))
+	}
+	items := make([]option, 0, len(codes))
+	for _, code := range codes {
+		label := districtNames[code]
+		if len(cityDistricts[code]) > 0 {
+			label += "本级"
+		}
+		items = append(items, option{Code: code, Label: label})
 	}
 	httpx.JSON(w, 200, struct {
 		Items []option `json:"items"`

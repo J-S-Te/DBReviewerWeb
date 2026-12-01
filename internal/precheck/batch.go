@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"grade-business/internal/filingaudit"
-	"grade-business/internal/filingpolicy"
 )
 
 // assessContents 使用独立批次模型并区分进度写入失败与模型回退。
@@ -27,7 +26,12 @@ func (s *Service) assessContents(ctx context.Context, docs []filingaudit.Documen
 		return filingaudit.BatchResult{Checks: checks}, err, nil
 	}
 	docs = includeUnreadableMaterials(docs, materials)
-	duration := min(20*time.Minute, s.assessor.Timeout()*time.Duration(2*len(docs)+2))
+	requestBudget := len(docs) + 1
+	if _, resumable := model.(checkpointedAssessor); resumable {
+		// 每个阶段的截断重试也受同一个批次期限和单次请求超时约束。
+		requestBudget *= 2
+	}
+	duration := min(20*time.Minute, s.assessor.Timeout()*time.Duration(requestBudget))
 	modelContext, cancel := context.WithTimeout(ctx, duration)
 	defer cancel()
 	var progressErr error
@@ -40,15 +44,11 @@ func (s *Service) assessContents(ctx context.Context, docs []filingaudit.Documen
 		err := run.BeforeRequest(modelContext)
 		if err == nil {
 			modelContext = filingaudit.WithUsageObserver(modelContext, run.recordUsage)
-			modelContext = filingaudit.WithPriorSummaryDuration(modelContext, run.summaryElapsed)
 			result, err = resumable.AssessWithCheckpoints(modelContext, docs, unit, recordProgress, run)
 		}
 		if run.err != nil {
 			if errors.Is(run.err, context.DeadlineExceeded) &&
 				errors.Is(modelContext.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
-				if errors.Is(err, filingaudit.ErrSummaryIncomplete) {
-					return result, err, progressErr
-				}
 				return result, run.err, nil
 			}
 			return filingaudit.BatchResult{}, nil, run.err
@@ -68,11 +68,9 @@ func includeUnreadableMaterials(docs []filingaudit.Document, materials []Materia
 		seen[doc.AttachmentID] = true
 	}
 	for _, item := range materials {
-		if !seen[item.ID] && (item.Kind == "filing_form" || item.Kind == "classification_report" ||
-			item.Kind == filingpolicy.PackageKind || filingaudit.IsSupplementalMaterial(item.Kind)) {
+		if !seen[item.ID] {
 			docs = append(docs, filingaudit.Document{
 				AttachmentID: item.ID, FileName: item.FileName, Kind: item.Kind,
-				UnreadableReason: "未取得可读取的原件正文",
 			})
 		}
 	}

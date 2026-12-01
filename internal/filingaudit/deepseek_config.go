@@ -1,7 +1,6 @@
 package filingaudit
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -15,17 +14,11 @@ import (
 
 // DeepSeekConfig 承载可调整的 DeepSeek 预审参数，不含凭据。
 type DeepSeekConfig struct {
-	Model                   string         `json:"model"`
-	ReasoningEffort         string         `json:"reasoning_effort"`
-	DocumentReasoningEffort string         `json:"document_reasoning_effort"`
-	IncludeImages           bool           `json:"include_images"` // 历史配置兼容，视觉只读取明确批准的区域。
-	VisionRegions           []VisionRegion `json:"vision_regions,omitempty"`
-	TimeoutSeconds          int            `json:"timeout_seconds"`
-	SummaryTimeoutSeconds   int            `json:"summary_timeout_seconds,omitempty"`
-	MaxTokens               int            `json:"max_tokens"`
-	ReportMaxTokens         int            `json:"report_max_tokens,omitempty"`
-	SummaryMaxTokens        int            `json:"summary_max_tokens,omitempty"`
-	RetryMaxTokens          int            `json:"retry_max_tokens,omitempty"`
+	Model           string `json:"model"`
+	ReasoningEffort string `json:"reasoning_effort"`
+	IncludeImages   bool   `json:"include_images"`
+	TimeoutSeconds  int    `json:"timeout_seconds"`
+	MaxTokens       int    `json:"max_tokens"`
 }
 
 type deepSeekFile struct {
@@ -100,8 +93,7 @@ func checkDeepSeekConfigPath(path string) error {
 // 返回值 DeepSeek 模型、思考档位、超时和输出长度的默认值。
 func defaultDeepSeekConfig() DeepSeekConfig {
 	return DeepSeekConfig{
-		Model: "deepseek-flash", ReasoningEffort: "high", DocumentReasoningEffort: "high",
-		TimeoutSeconds: 180, MaxTokens: 16384,
+		Model: "deepseek-flash", ReasoningEffort: "high", TimeoutSeconds: 180, MaxTokens: 16384,
 	}
 }
 
@@ -110,57 +102,26 @@ func defaultDeepSeekConfig() DeepSeekConfig {
 // 返回值 补齐默认值的配置，或静态配置错误。
 func readDeepSeekConfig(source io.Reader) (deepSeekFile, error) {
 	config := deepSeekFile{DeepSeekConfig: defaultDeepSeekConfig()}
-	config.DocumentReasoningEffort = ""
-	const maxConfigBytes = 64 << 10
-	data, err := io.ReadAll(io.LimitReader(source, maxConfigBytes+1))
-	if err != nil || len(data) > maxConfigBytes {
-		return config, errors.New("DeepSeek 预审配置读取失败或超过 64 KiB")
-	}
-	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder := json.NewDecoder(io.LimitReader(source, 4097))
 	decoder.DisallowUnknownFields()
 	var extra json.RawMessage
 	if err := decoder.Decode(&config); err != nil || decoder.Decode(&extra) != io.EOF {
 		return config, errors.New("DeepSeek 预审配置必须是一个 JSON 对象")
 	}
-	if err := validateVisionRegions(config.VisionRegions); err != nil {
-		return config, err
-	}
 	if config.Model != "deepseek-flash" {
 		return config, errors.New("DeepSeek-V4.1-Flash 的 API 模型标识是 deepseek-flash")
 	}
 	config.ReasoningEffort = strings.ToLower(strings.TrimSpace(config.ReasoningEffort))
-	config.DocumentReasoningEffort = strings.ToLower(strings.TrimSpace(config.DocumentReasoningEffort))
-	if config.DocumentReasoningEffort == "" {
-		config.DocumentReasoningEffort = config.ReasoningEffort
-	}
-	if !validReasoningEffort(config.ReasoningEffort) || !validReasoningEffort(config.DocumentReasoningEffort) {
-		return config, errors.New("DeepSeek reasoning_effort 和 document_reasoning_effort 只接受 none、low、high 或 max")
+	switch config.ReasoningEffort {
+	case "none", "low", "high", "max":
+	default:
+		return config, errors.New("DeepSeek reasoning_effort 只接受 none、low、high 或 max")
 	}
 	if config.TimeoutSeconds < 5 || config.TimeoutSeconds > 900 || config.MaxTokens < 2048 ||
-		config.MaxTokens > 393216 {
+		config.MaxTokens > maxDeepSeekCompletionTokens {
 		return config, errors.New("DeepSeek timeout_seconds 须为 5–900，max_tokens 须为 2048–393216")
 	}
-	if config.SummaryTimeoutSeconds != 0 && (config.SummaryTimeoutSeconds < 15 || config.SummaryTimeoutSeconds > 900) {
-		return config, errors.New("DeepSeek summary_timeout_seconds 须为 0 或 15–900")
-	}
-	for _, budget := range []int{config.ReportMaxTokens, config.SummaryMaxTokens, config.RetryMaxTokens} {
-		if budget != 0 && (budget < 2048 || budget > 393216) {
-			return config, errors.New("DeepSeek 分阶段输出上限须为 2048–393216")
-		}
-	}
 	return config, nil
-}
-
-// validReasoningEffort 用途 检查配置是否使用模型支持的推理档位。
-// 参数 effort 为已去除空白并转为小写的档位。
-// 返回值 支持该档位时为真。
-func validReasoningEffort(effort string) bool {
-	switch effort {
-	case "none", "low", "high", "max":
-		return true
-	default:
-		return false
-	}
 }
 
 // Profile 用途 生成用于材料预审缓存的参数指纹。
@@ -169,7 +130,7 @@ func validReasoningEffort(effort string) bool {
 func (d *DeepSeek) Profile() string {
 	raw, _ := json.Marshal(d.config)
 	digest := sha256.Sum256(raw)
-	return "deepseek-v26-" + hex.EncodeToString(digest[:])
+	return "deepseek-v7-" + hex.EncodeToString(digest[:])
 }
 
 // Timeout 返回一次 DeepSeek API 调用允许的最长时长。
@@ -178,3 +139,8 @@ func (d *DeepSeek) Profile() string {
 func (d *DeepSeek) Timeout() time.Duration {
 	return time.Duration(d.config.TimeoutSeconds) * time.Second
 }
+
+// UsesImages 表示是否发送选定的原件图像。
+// 参数 无。
+// 返回值 已启用图片分析时为真。
+func (d *DeepSeek) UsesImages() bool { return d != nil && d.config.IncludeImages }

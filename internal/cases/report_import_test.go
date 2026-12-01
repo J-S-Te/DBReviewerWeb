@@ -54,58 +54,6 @@ func TestInstitutionReportImportUsesLatestPlan(t *testing.T) {
 	}
 }
 
-// TestInstitutionReportImportPreservesSelectedPerson 验证单份导入保留机构选择的测评人员。
-// 参数 t 为隔离 PostgreSQL 及临时材料目录的测试上下文。
-// 返回值 无。
-func TestInstitutionReportImportPreservesSelectedPerson(t *testing.T) {
-	service, handler := fixtureService(t)
-	person, replacement := reportDirectoryFixture(t, service)
-	filing := approvedFiling(t, handler, "BA-REPORT-SINGLE")
-	plan := seedReportImportPlan(t, service, filing.ID, "2026-11-28T09:00:00Z", approved)
-	scope := firstSubmissionScope("测评中心")
-	create := institutionBase + "/reports/import-drafts" + scope
-	const requestID = "00000000-0000-4000-8000-000000009506"
-	const name = "测试单位+监管系统.pdf"
-	const unknown = "00000000-0000-4000-8000-000000009507"
-	assertError(t, importReportRequest(t, handler, create, requestID, plan, name, unknown), 400, "directory_person_invalid")
-
-	created := readResponse[mutation](t, importReportRequest(t, handler, create, requestID, plan, name, person), 201)
-	replayed := readResponse[mutation](t, importReportRequest(t, handler, create, requestID, plan, name, person), 201)
-	if created != replayed {
-		t.Fatalf("单份报告重试产生不同回执：%+v / %+v", created, replayed)
-	}
-	assertError(t, importReportRequest(t, handler, create, requestID, plan, name, replacement), 409, "conflict")
-	resource := institutionBase + "/reports/" + created.ID
-	detail := readResponse[institutionReport](t, requestJSON(handler, "GET", resource+scope, nil), 200)
-	if detail.AssessmentPersonID == nil || *detail.AssessmentPersonID != person || detail.DirectorySnapshot == nil ||
-		detail.DirectorySnapshot.Person == nil || detail.DirectorySnapshot.Person.ID != person ||
-		detail.Number != "" || detail.Risk != "" {
-		t.Fatalf("单份报告草稿名录或补录字段不符：%+v", detail)
-	}
-	for _, material := range institutionReportMaterials[1:] {
-		postMaterialAt(t, handler, resource+"/attachments"+scope, material)
-	}
-	detail = readResponse[institutionReport](t, requestJSON(handler, "GET", resource+scope, nil), 200)
-	submitted := readResponse[mutation](t, requestJSON(handler, "POST", resource+"/submit"+scope,
-		versionInput{detail.Version}), 200)
-	if submitted.Status != pendingInitial {
-		t.Fatalf("无编号及结论的报告应进入待初审：%+v", submitted)
-	}
-	admin := reportsURL + "/" + created.ID
-	returned := readResponse[mutation](t, reviewRequest(handler, admin,
-		returnForFix, "更新测评人员", submitted.Version), 200)
-	edited := readResponse[mutation](t, requestJSON(handler, "PATCH", resource+scope, map[string]any{
-		"expectedVersion": returned.Version, "filingId": filing.ID, "assessmentPersonId": replacement,
-	}), 200)
-	resubmitted := readResponse[mutation](t, requestJSON(handler, "POST", resource+"/submit"+scope,
-		versionInput{edited.Version}), 200)
-	initial := readResponse[mutation](t, reviewRequest(handler, admin, approve, "", resubmitted.Version), 200)
-	final := readResponse[mutation](t, reviewRequest(handler, admin, approve, "", initial.Version), 200)
-	if initial.Status != pendingFinal || final.Status != approved {
-		t.Fatalf("无编号及结论的报告应能通过初审和终审：%+v / %+v", initial, final)
-	}
-}
-
 // TestInstitutionReportImportSubmitsOriginal 验证报告原件和初审留痕原子入库，重复上传保持同一回执。
 // 参数 t 为隔离数据库及临时材料目录的测试上下文。
 // 返回值 无。
@@ -115,7 +63,7 @@ func TestInstitutionReportImportSubmitsOriginal(t *testing.T) {
 	plan := seedReportImportPlan(t, service, filing.ID, "2026-11-28T09:00:00Z", approved)
 	reportDirectoryFixture(t, service)
 	const name = "测试单位+监管系统.pdf"
-	const requestID = "00000000-0000-4000-8000-000000009508"
+	const requestID = "00000000-0000-4000-8000-000000009506"
 	scope := firstSubmissionScope("测评中心")
 	path := institutionBase + "/reports/import-submissions"
 	assertError(t, importReportRequest(t, handler, path+firstSubmissionScope("其他机构"), requestID, plan, name), 409, "implementation_changed")
@@ -187,21 +135,17 @@ func seedReportImportPlan(t *testing.T, service *Service, filingID, createdAt, s
 }
 
 // importReportRequest 用真实由界面提交的格式发送一个导入项。
-// 参数 t 为测试环境，handler、path 为路由，其余参数为导入字段和可选测评人员。
+// 参数 t 为测试环境，handler、path 为路由，requestID、implementationID、name 为导入字段。
 // 返回值 HTTP 回执。
-func importReportRequest(t *testing.T, handler http.Handler, path, requestID, implementationID, name string,
-	person ...string,
-) *httptest.ResponseRecorder {
+func importReportRequest(t *testing.T, handler http.Handler, path, requestID, implementationID, name string) *httptest.ResponseRecorder {
 	t.Helper()
-	return reportImportRequestWithField(t, handler, path, requestID, "implementationId", implementationID, name, person...)
+	return reportImportRequestWithField(t, handler, path, requestID, "implementationId", implementationID, name)
 }
 
-// reportImportRequestWithField 用途为发送两个办理端共用格式的报告原件。
-// 参数 t、handler 为测试环境，path、requestID、field、selected、name 为上传位置和关联，person 为可选测评人员。
+// reportImportRequestWithField 用途为发送两个办理端共用格式的单条报告原件。
+// 参数 t、handler 为测试环境，path、requestID、field、selected、name 描述上传地址和关联字段。
 // 返回值 HTTP 回执。
-func reportImportRequestWithField(t *testing.T, handler http.Handler, path, requestID, field, selected, name string,
-	person ...string,
-) *httptest.ResponseRecorder {
+func reportImportRequestWithField(t *testing.T, handler http.Handler, path, requestID, field, selected, name string) *httptest.ResponseRecorder {
 	t.Helper()
 	var body bytes.Buffer
 	form := multipart.NewWriter(&body)
@@ -210,11 +154,6 @@ func reportImportRequestWithField(t *testing.T, handler http.Handler, path, requ
 	}
 	if err := form.WriteField(field, selected); err != nil {
 		t.Fatal(err)
-	}
-	if len(person) > 0 {
-		if err := form.WriteField("assessmentPersonId", person[0]); err != nil {
-			t.Fatal(err)
-		}
 	}
 	file, err := form.CreateFormFile("file", name)
 	if err != nil {

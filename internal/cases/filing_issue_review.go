@@ -13,15 +13,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"grade-business/internal/access"
 	"grade-business/internal/filingaudit"
-	"grade-business/internal/filingpolicy"
 	"grade-business/internal/httpx"
-	"grade-business/internal/precheck"
-	"grade-business/internal/privacy"
 )
 
 const issueReviewPath = "/api/v1/filings/{id}/prechecks/{jobId}/issues"
-
-type issueBatchReader func(context.Context, string, string) (precheck.Job, error)
 
 type issueDecision struct {
 	Decision   string    `json:"decision"`
@@ -53,17 +48,13 @@ type manualIssueInput struct {
 	Message          string `json:"message"`
 }
 
-// RegisterIssueReviews 用途 复用备案材料审阅的权限边界提供逐条缺陷接口。
-// 参数 mux 为备案路由表，readBatch 为预审服务读取批次有效状态的入口。
+// registerIssueReviews 用途 复用备案材料审阅的权限边界提供逐条缺陷接口。
+// 参数 mux 为备案路由表。
 // 返回值 无。
-func (s *Service) RegisterIssueReviews(mux *http.ServeMux, readBatch issueBatchReader) {
+func (s *Service) registerIssueReviews(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+issueReviewPath, s.listIssueReviews)
-	mux.HandleFunc("POST "+issueReviewPath, func(w http.ResponseWriter, r *http.Request) {
-		s.postManualIssue(w, r, readBatch)
-	})
-	mux.HandleFunc("PUT "+issueReviewPath+"/{issueId}/review", func(w http.ResponseWriter, r *http.Request) {
-		s.putIssueReview(w, r, readBatch)
-	})
+	mux.HandleFunc("POST "+issueReviewPath, s.postManualIssue)
+	mux.HandleFunc("PUT "+issueReviewPath+"/{issueId}/review", s.putIssueReview)
 }
 
 // issueReviewer 用途 检查当前账号具有材料审阅权限。
@@ -71,7 +62,7 @@ func (s *Service) RegisterIssueReviews(mux *http.ServeMux, readBatch issueBatchR
 // 返回值 审核人和是否授权，失败时响应拒绝访问。
 func issueReviewer(w http.ResponseWriter, r *http.Request) (access.Principal, bool) {
 	actor, ok := access.Current(r.Context())
-	if !ok || actor.ID == "" || (actor.Role != access.Regulator && actor.Role != access.SystemAdmin) {
+	if !ok || (actor.Role != access.Regulator && actor.Role != access.SystemAdmin) {
 		httpx.Error(w, http.StatusForbidden, "permission_denied", "当前账号无权审核备案材料。")
 		return actor, false
 	}
@@ -177,9 +168,9 @@ func (s *Service) issueOpinions(ctx context.Context, id, job string) (map[string
 }
 
 // putIssueReview 用途 为机器发现或人工补录保存一条带版本的审阅意见。
-// 参数 w、r 为响应及包含问题和意见版本的请求，readBatch 核对预审批次状态。
+// 参数 w、r 为响应和包含问题与预期版本的请求。
 // 返回值 无。
-func (s *Service) putIssueReview(w http.ResponseWriter, r *http.Request, readBatch issueBatchReader) {
+func (s *Service) putIssueReview(w http.ResponseWriter, r *http.Request) {
 	actor, ok := issueReviewer(w, r)
 	if !ok {
 		return
@@ -191,18 +182,14 @@ func (s *Service) putIssueReview(w http.ResponseWriter, r *http.Request, readBat
 		return
 	}
 	id, job, key := r.PathValue("id"), r.PathValue("jobId"), r.PathValue("issueId")
-	if len(key) != 64 || strings.Trim(key, "0123456789abcdef") != "" {
-		respondError(w, ErrNotFound)
-		return
-	}
-	result, err := s.writeIssueReview(r.Context(), id, job, key, input, actor, nil, readBatch)
+	result, err := s.writeIssueReview(r.Context(), id, job, key, input, actor, nil)
 	respond(w, http.StatusOK, result, err)
 }
 
 // postManualIssue 用途 在备案当前批次补录带有原件位置的人工缺陷。
-// 参数 w、r 为响应及用户提交的缺陷、附件和材料版本，readBatch 核对预审批次状态。
+// 参数 w、r 为响应及用户提交的缺陷、附件和材料版本。
 // 返回值 无。
-func (s *Service) postManualIssue(w http.ResponseWriter, r *http.Request, readBatch issueBatchReader) {
+func (s *Service) postManualIssue(w http.ResponseWriter, r *http.Request) {
 	actor, ok := issueReviewer(w, r)
 	if !ok {
 		return
@@ -218,8 +205,7 @@ func (s *Service) postManualIssue(w http.ResponseWriter, r *http.Request, readBa
 		Evidence: []filingaudit.Evidence{{AttachmentID: input.AttachmentID, Location: strings.TrimSpace(input.Location)}}}
 	var first int64
 	result, err := s.writeIssueReview(r.Context(), r.PathValue("id"), r.PathValue("jobId"), "",
-		issueReviewInput{MaterialRevision: input.MaterialRevision, ExpectedVersion: &first, Decision: "confirmed"},
-		actor, &issue, readBatch)
+		issueReviewInput{MaterialRevision: input.MaterialRevision, ExpectedVersion: &first, Decision: "confirmed"}, actor, &issue)
 	respond(w, http.StatusCreated, result, err)
 }
 
@@ -252,26 +238,15 @@ func validIssueDecision(issue filingaudit.Issue, decision, remark string) bool {
 
 // writeIssueReview 用途 锁定备案和当前审核任务后追加版本化意见。
 // 参数 ctx、id、job、key 为会话、备案、任务和问题，input、actor、manual 为意见、审核人及新问题。
-// readBatch 复用预审配置和名录有效性判断。
 // 返回值 保存后的问题及意见，或权限、版本与数据库错误。
 func (s *Service) writeIssueReview(ctx context.Context, id, job, key string, input issueReviewInput,
-	actor access.Principal, manual *filingaudit.Issue, readBatch issueBatchReader,
+	actor access.Principal, manual *filingaudit.Issue,
 ) (issueItem, error) {
 	var item issueItem
 	if !validID(job) {
 		return item, ErrNotFound
 	}
-	precheckJob, err := readBatch(ctx, id, job)
-	if errors.Is(err, precheck.ErrNotFound) {
-		return item, ErrNotFound
-	}
-	if err != nil {
-		return item, err
-	}
-	if precheckJob.Stale || precheckJob.Status != "succeeded" {
-		return item, ErrConflict
-	}
-	err = pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
 		revision, issues, err := lockIssueBatch(ctx, tx, id, job, *input.MaterialRevision)
 		if err != nil {
 			return err
@@ -284,7 +259,7 @@ func (s *Service) writeIssueReview(ctx context.Context, id, job, key string, inp
 				}
 				return err
 			}
-			*manual = filingaudit.RedactIssue(filingaudit.IdentifyIssue(*manual))
+			*manual = filingaudit.IdentifyIssue(*manual)
 			key = manual.ID
 		}
 		item, err = saveIssueDecision(ctx, tx, id, job, key, revision, issues, input, actor, manual)
@@ -304,16 +279,12 @@ func lockIssueBatch(ctx context.Context, tx pgx.Tx, id, job string, expected int
 	if revision != expected {
 		return 0, nil, ErrConflict
 	}
-	policy, err := filingpolicy.Load(ctx, tx, true)
-	if err != nil {
-		return 0, nil, err
-	}
+	var current, status string
 	var issues []filingaudit.Issue
-	err = tx.QueryRow(ctx, `SELECT audit_issues FROM filing_prechecks
-		WHERE filing_id=$1 AND revision=$2 AND policy_version=$3 AND id=$4
-		  AND status='succeeded' AND audit_issues IS NOT NULL FOR UPDATE`, id, revision, policy.Version, job).
-		Scan(&issues)
-	if errors.Is(err, pgx.ErrNoRows) {
+	err = tx.QueryRow(ctx, `SELECT id::text,status,audit_issues FROM filing_prechecks
+		WHERE filing_id=$1 AND revision=$2 AND policy_version=(SELECT version FROM filing_material_policy WHERE singleton)
+		ORDER BY created_at DESC,id DESC LIMIT 1 FOR UPDATE`, id, revision).Scan(&current, &status, &issues)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && (current != job || status != "succeeded" || issues == nil) {
 		return 0, nil, ErrConflict
 	}
 	return revision, issues, err
@@ -333,8 +304,7 @@ func saveIssueDecision(ctx context.Context, tx pgx.Tx, id, job, key string, revi
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return item, err
 	}
-	machine := slices.IndexFunc(issues, func(issue filingaudit.Issue) bool { return issue.ID == key })
-	if head != *input.ExpectedVersion || (manual != nil && machine >= 0) {
+	if head != *input.ExpectedVersion {
 		return item, ErrConflict
 	}
 	if manual == nil {
@@ -342,15 +312,15 @@ func saveIssueDecision(ctx context.Context, tx pgx.Tx, id, job, key string, revi
 	}
 	if manual != nil {
 		item.Issue = *manual
-	} else if machine >= 0 {
-		item.Issue = issues[machine]
+	} else if index := slices.IndexFunc(issues, func(issue filingaudit.Issue) bool { return issue.ID == key }); index >= 0 {
+		item.Issue = issues[index]
 	} else {
 		return item, ErrNotFound
 	}
 	if !validIssueDecision(item.Issue, input.Decision, input.Remark) {
 		return item, ErrInvalid
 	}
-	item.Review = &issueDecision{Decision: input.Decision, Remark: privacy.MaskIdentityNumbers(strings.TrimSpace(input.Remark)),
+	item.Review = &issueDecision{Decision: input.Decision, Remark: strings.TrimSpace(input.Remark),
 		Version: head + 1, Reviewer: actor.Name}
 	err = tx.QueryRow(ctx, `INSERT INTO filing_precheck_issue_reviews
 		(filing_id,job_id,issue_id,material_revision,version,decision,remark,issue,reviewer_id,reviewer_name)

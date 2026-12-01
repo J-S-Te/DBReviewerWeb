@@ -36,18 +36,15 @@ export async function matchReportImports(institution: string | undefined, names:
 /**
  * 用途 上传一份已匹配的原件，监管端保存草稿，机构端提交初审。
  * 参数 institution 为测评机构，监管入口传 undefined。file 为原件，
- * targetId 为关联备案或计划，id 为稳定的重试标识，assessmentPersonId 为机构单份新报的可选人员。
+ * targetId 为关联备案或计划，id 为稳定的重试标识。
  * 返回值 草稿或初审提交回执，重试时复用已保存的报告。
  */
-export function uploadMatchedReport(institution: string | undefined, file: File, targetId: string, id: string,
-  assessmentPersonId?: string,
-) {
+export function uploadMatchedReport(institution: string | undefined, file: File, targetId: string, id: string) {
   const regulator = institution === undefined
   const path = regulator ? '/reports/import-drafts' : '/institution/reports/import-submissions'
   const body = new FormData()
   body.append('file', file)
   body.append(regulator ? 'filingId' : 'implementationId', targetId)
   body.append('requestId', id)
-  if (!regulator && assessmentPersonId) body.append('assessmentPersonId', assessmentPersonId)
   return api<CaseMutation>(path + params({ institution }), { method: 'POST', body })
 }

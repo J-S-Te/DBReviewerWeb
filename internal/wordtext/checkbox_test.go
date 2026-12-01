@@ -3,7 +3,6 @@ package wordtext
 import (
 	"bytes"
 	"encoding/binary"
-	"encoding/xml"
 	"os"
 	"strings"
 	"testing"
@@ -79,14 +78,9 @@ func TestDOCXKeepsCheckboxesInText(t *testing.T) {
 <w:r><w:sym w:font="Wingdings 2" w:char="F052"/><w:t>4县（区、市、旗） </w:t></w:r>
 <w:r><w:sym w:font="Symbol" w:char="F052"/><w:t>9其他</w:t></w:r>
 </w:p></w:body></w:document>`
-	structure := make(map[int]ParagraphStructure)
-	result, err := readParagraphs([]byte(content), nil, func(token xml.Token, state *paragraphReader, _, _ int) {
-		if node, ok := token.(xml.StartElement); ok && state.paragraph != 0 {
-			recordParagraphStructure(structure, node, state)
-		}
-	})
+	result, err := readParagraphs([]byte(content))
 	const want = "隶属关系 □1中央 ☑4县（区、市、旗） 9其他"
-	if err != nil || len(result) != 1 || result[0] != want || len(structure[0].Symbols) != 3 {
+	if err != nil || len(result) != 1 || result[0].Text != want || len(result[0].Symbols) != 3 {
 		t.Fatalf("符号应随原选项保留且不误识别其他字体，得到 %+v，错误 %v", result, err)
 	}
 }

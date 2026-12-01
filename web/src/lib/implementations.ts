@@ -8,19 +8,15 @@ export const implementationTypes = {
   change: '变更实施报备',
 } as const
 
-export const implementationStatusFilters = {
+export const implementationStatuses = {
   draft: '草稿',
   submitted: '待受理',
-  pending_initial: '待审核',
+  pending_initial: '待初审',
+  pending_final: '待终审',
+  pending_supervision: '待监管复核',
   approved: '已通过',
   returned: '待补正',
   withdrawn: '已撤销',
-} as const
-
-export const implementationStatuses = {
-  ...implementationStatusFilters,
-  pending_final: implementationStatusFilters.pending_initial,
-  pending_supervision: implementationStatusFilters.pending_initial,
 } as const
 
 export const implementationActions = {
@@ -37,7 +33,7 @@ export const implementationActions = {
 
 export type ImplementationType = keyof typeof implementationTypes
 export type ImplementationStatus = keyof typeof implementationStatuses
-export type ImplementationAction = Exclude<keyof typeof implementationActions, 'create' | 'edit' | 'restart_initial'>
+export type ImplementationAction = Exclude<keyof typeof implementationActions, 'create' | 'edit'>
 
 export interface ImplementationInput {
   filingId: string
@@ -76,6 +72,7 @@ export interface ImplementationDetail extends ImplementationSummary, Implementat
   acceptedAt?: string
   allowedActions: Array<ImplementationAction | 'edit'>
   canPrecheck: boolean
+  reviewBlockReason?: string
   directorySnapshot?: DirectorySnapshot
 }
 
@@ -154,17 +151,17 @@ export function implementationStatusClass(status: ImplementationStatus): string 
 
 /**
  * 用途 在操作按钮与流转记录中显示实际审核阶段。
- * 参数 action 为动作，from、to 为历史记录中的流转前后状态。
+ * 参数 action 为动作，from 为动作发生前的报备状态。
  * 返回值 可展示的业务动作。
  */
 export function implementationActionLabel(
   action: keyof typeof implementationActions,
   from?: ImplementationStatus,
-  to?: ImplementationStatus,
 ): string {
   if (action === 'approve') {
-    if (from === 'pending_initial' && to === 'pending_final') return '初审通过'
-    if (from === 'pending_final' && to === 'pending_supervision') return '终审通过'
+    if (from === 'pending_initial') return '初审通过'
+    if (from === 'pending_final') return '终审通过'
+    if (from === 'pending_supervision') return '监管复核通过'
   }
   return implementationActions[action]
 }

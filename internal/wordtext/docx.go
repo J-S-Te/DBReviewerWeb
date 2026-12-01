@@ -6,7 +6,6 @@ import (
 	"encoding/xml"
 	"errors"
 	"io"
-	"strconv"
 	"strings"
 )
 
@@ -32,44 +31,47 @@ func isWordName(name xml.Name) bool {
 // 参数 source 为归档内容，size 为归档的文件大小。
 // 返回值 正文段落，或无法读取正文的错误。
 func DOCX(source io.ReaderAt, size int64) ([]string, error) {
-	part, err := docxPart(source, size)
+	paragraphs, err := DOCXParagraphs(source, size)
 	if err != nil {
 		return nil, err
 	}
-	return readParagraphs(part, nil, nil)
-}
-
-// DOCXWithTables 用途 同时读取正文段落及顶层表格单元格的文字和直接底纹。
-// 参数 source、size 为 Word 归档及实际字节数。
-// 返回值 保留原顺序的段落和表格，或原件无法解析的错误。
-func DOCXWithTables(source io.ReaderAt, size int64) ([]string, []Table, error) {
-	part, err := docxPart(source, size)
-	if err != nil {
-		return nil, nil, err
+	var text []string
+	for _, paragraph := range paragraphs {
+		text = append(text, paragraph.Text)
 	}
-	var tables tableReader
-	paragraphs, err := readParagraphs(part, &tables, nil)
-	return paragraphs, tables.tables, err
+	return text, nil
 }
 
-// docxPart 用途 校验归档目录并读取限定大小的正文 XML。
-// 参数 source、size 为 Word 归档及真实字节数。
-// 返回值 正文 XML 或归档结构错误。
-func docxPart(source io.ReaderAt, size int64) ([]byte, error) {
+// DOCXParagraphs 用途 读取附有原件结构及视觉属性的 Word 正文段落。
+// 参数 source、size 为归档内容和实际文件大小。
+// 返回值 按原文顺序排列的段落，或读取和解析错误。
+func DOCXParagraphs(source io.ReaderAt, size int64) ([]Paragraph, error) {
+	_, part, err := readDOCXSource(source, size)
+	if err != nil {
+		return nil, err
+	}
+	return readParagraphs(part)
+}
+
+// readDOCXSource 用途 打开有界 Word 归档并读取主文档 XML。
+// 参数 source 和 size 为归档原件和大小。
+// 返回值 归档目录、主文档 XML 和解析错误。
+func readDOCXSource(source io.ReaderAt, size int64) (*zip.Reader, []byte, error) {
 	archive, err := zip.NewReader(source, size)
 	if err != nil || len(archive.File) > 2000 {
-		return nil, ErrInvalid
+		return nil, nil, ErrInvalid
 	}
-	return readMain(archive.File)
+	part, err := readDOCXXMLPart(archive.File, mainPart)
+	return archive, part, err
 }
 
-// readMain 限量读取 DOCX 的唯一正文 XML，不解析外部关系。
-// 参数 entries 为归档中的成员目录。
-// 返回值 正文 XML 内容，或缺失、重复及超限错误。
-func readMain(entries []*zip.File) ([]byte, error) {
+// readDOCXXMLPart 用途 限量读取 DOCX 中名称唯一的 XML 部件。
+// 参数 entries 为归档成员目录，name 为部件路径。
+// 返回值 XML 内容，或部件缺失、重复及超限错误。
+func readDOCXXMLPart(entries []*zip.File, name string) ([]byte, error) {
 	var result []byte
 	for _, entry := range entries {
-		if entry.Name != mainPart {
+		if entry.Name != name {
 			continue
 		}
 		if result != nil || entry.UncompressedSize64 > maxXML {
@@ -92,57 +94,51 @@ func readMain(entries []*zip.File) ([]byte, error) {
 }
 
 type paragraphReader struct {
-	stack      []xml.Name
-	body       int
-	paragraph  int
-	text       int
-	buffer     strings.Builder
-	paragraphs []string
-	gotBody    bool
-	checkboxes docxCheckboxReader
+	stack           []xml.Name
+	body            int
+	paragraph       int
+	text            int
+	buffer          strings.Builder
+	paragraphs      []Paragraph
+	gotBody         bool
+	current         Paragraph
+	tables          []tablePosition
+	tableCount      int
+	collectPictures bool
+	pictures        []docxPictureRef
+	checkboxes      docxCheckboxReader
 }
 
-type paragraphObserver func(xml.Token, *paragraphReader, int, int)
-
 // readParagraphs 按正文顺序读取 Word 段落，包括表格单元格内的段落。
-// 参数 source 为经限长的 DOCX 正文，tables 与 observe 为可选的表格读取器和 XML 位置观察器。
+// 参数 source 为经限长的 DOCX 正文。
 // 返回值 含空段落的有序段落文本，或无法解析的错误。
-func readParagraphs(source []byte, tables *tableReader, observe paragraphObserver) ([]string, error) {
+func readParagraphs(source []byte) ([]Paragraph, error) {
+	state, err := decodeDOCXBody(source, false)
+	return state.paragraphs, err
+}
+
+// decodeDOCXBody 用途 读取正文段落、表格结构及可选的内嵌图片引用。
+// 参数 source 为限长的 DOCX 正文，collectPictures 表示是否记录图片引用。
+// 返回值 已读正文和对应结构，或无法解析的错误。
+func decodeDOCXBody(source []byte, collectPictures bool) (paragraphReader, error) {
 	decoder := xml.NewDecoder(bytes.NewReader(source))
-	var state paragraphReader
+	state := paragraphReader{collectPictures: collectPictures}
 	for {
-		before := int(decoder.InputOffset())
 		token, err := decoder.Token()
 		if err == io.EOF && len(state.stack) == 0 && state.gotBody {
-			return state.paragraphs, nil
+			return state, nil
 		}
 		if err != nil {
-			return nil, ErrInvalid
+			return paragraphReader{}, ErrInvalid
 		}
 		switch node := token.(type) {
 		case xml.StartElement:
 			if !state.start(node) {
-				return nil, ErrInvalid
-			}
-			if observe != nil {
-				observe(node, &state, before, int(decoder.InputOffset()))
-			}
-			if state.paragraph > 0 && isWordName(node.Name) && node.Name.Local == "sym" &&
-				!state.checkboxes.hidesSavedValue() && !insideRemovedDOCXRun(state.stack) {
-				state.buffer.WriteString(wordCheckboxSymbol(node))
-			}
-			if tables != nil {
-				tables.start(node, &state)
+				return paragraphReader{}, ErrInvalid
 			}
 		case xml.EndElement:
-			if observe != nil {
-				observe(node, &state, before, int(decoder.InputOffset()))
-			}
 			if !state.end() {
-				return nil, ErrInvalid
-			}
-			if tables != nil {
-				tables.end(node.Name, &state)
+				return paragraphReader{}, ErrInvalid
 			}
 		case xml.CharData:
 			if state.text > 0 {
@@ -150,39 +146,13 @@ func readParagraphs(source []byte, tables *tableReader, observe paragraphObserve
 			}
 			state.checkboxes.readInstruction(node)
 		case xml.Directive:
-			return nil, ErrInvalid
+			return paragraphReader{}, ErrInvalid
 		}
 	}
 }
 
-// wordCheckboxSymbol 用途 将明确的 Word 字形按原件勾选状态转为 Unicode。
-// 参数 node 为带符号字体及字符编码的 Word 元素。
-// 返回值 已知的空框或勾选框，其他字形返回空。
-func wordCheckboxSymbol(node xml.StartElement) string {
-	code, err := strconv.ParseUint(wordAttribute(node, "char"), 16, 16)
-	if err == nil {
-		if mark := checkboxGlyph(wordAttribute(node, "font"), uint16(code)); mark != 0 {
-			return string(mark)
-		}
-	}
-	return ""
-}
-
-// wingdingsCheckbox 用途 识别 Wingdings 2 中与备案审核相关的勾选字形。
-// 参数 code 为大写十六进制字符码。
-// 返回值 对应的空框、勾选框或空值。
-func wingdingsCheckbox(code string) string {
-	value, err := strconv.ParseUint(code, 16, 16)
-	if err == nil {
-		if mark := checkboxGlyph("Wingdings 2", uint16(value)); mark != 0 {
-			return string(mark)
-		}
-	}
-	return ""
-}
-
-// start 用途 跟踪正文段落、文本及复选框元素并限制 XML 嵌套。
-// 参数 node 为开始读取的正文元素及属性。
+// start 跟踪正文内的段落与文本元素并限制 XML 嵌套。
+// 参数 node 为开始读取的元素及其属性。
 // 返回值 元素结构可接受时为真。
 func (p *paragraphReader) start(node xml.StartElement) bool {
 	name := node.Name
@@ -195,6 +165,9 @@ func (p *paragraphReader) start(node xml.StartElement) bool {
 		return true
 	}
 	if !isWordName(name) {
+		if p.collectPictures && p.paragraph != 0 {
+			p.capturePicture(node)
+		}
 		return true
 	}
 	switch name.Local {
@@ -215,25 +188,35 @@ func (p *paragraphReader) start(node xml.StartElement) bool {
 			p.buffer.WriteByte(' ')
 		}
 	}
+	if p.body != 0 {
+		p.captureStructure(node)
+	}
 	return true
 }
 
-// end 用途 结束元素读取并保留段落、复选框状态及既有段号。
+// end 结束元素读取并保留已读取的段落及位置。
 // 参数 无。
 // 返回值 段落数仍在限制内时为真。
 func (p *paragraphReader) end() bool {
 	depth := len(p.stack)
+	name := p.stack[depth-1]
 	p.stack = p.stack[:depth-1]
 	p.checkboxes.end(depth)
 	switch depth {
 	case p.text:
 		p.text = 0
 	case p.paragraph:
-		p.paragraphs = append(p.paragraphs, strings.TrimSpace(p.buffer.String()))
+		p.current.Text = strings.TrimSpace(p.buffer.String())
+		p.paragraphs = append(p.paragraphs, p.current)
+		p.current = Paragraph{}
 		p.buffer.Reset()
 		p.paragraph = 0
+		p.checkboxes = docxCheckboxReader{}
 	case p.body:
 		p.body = 0
+	}
+	if p.body != 0 && name.Local == "tbl" && isWordName(name) && len(p.tables) != 0 {
+		p.tables = p.tables[:len(p.tables)-1]
 	}
 	return len(p.paragraphs) <= maxParagraphs
 }

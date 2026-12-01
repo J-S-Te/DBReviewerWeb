@@ -233,7 +233,7 @@ func (s *Service) execute(ctx context.Context, id, institution string, change co
 	if err != nil {
 		return mutation{}, err
 	}
-	if err := checkImplementationReview(ctx, change.Action); err != nil {
+	if err := checkImplementationReview(ctx, record, change.Action); err != nil {
 		return mutation{}, err
 	}
 	now := s.now()

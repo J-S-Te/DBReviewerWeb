@@ -97,7 +97,7 @@ func (h endpoint) institutionFilingSubmit(w http.ResponseWriter, r *http.Request
 	respond(w, 200, item, err)
 }
 
-// institutionMaterials 用途为查询机构备案或报告的附件及备案基础必传类别。
+// institutionMaterials 查询所属备案或测评报告已真实登记的公开材料。
 // 参数 w、r 为响应和材料请求，institution 为接收范围。
 // 返回值 无。
 func (h endpoint) institutionMaterials(w http.ResponseWriter, r *http.Request, institution string) {

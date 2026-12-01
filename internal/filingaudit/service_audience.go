@@ -2,6 +2,7 @@ package filingaudit
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -64,6 +65,45 @@ func serviceAudienceEvidence(doc Document) []Evidence {
 	return refs
 }
 
+// verifyServiceAudienceFinding 用途 复核备案表双覆盖与服务对象差异的模型结论。
+// 参数 finding、citations、index 为当前发现、引文及本轮原件索引。
+// 返回值 可用原件校正的结论，以及是否已按服务对象规则处理。
+func verifyServiceAudienceFinding(finding reviewFinding, citations []aiCitation,
+	index map[string]preparedSource,
+) (reviewFinding, bool) {
+	docs := citedReviewDocuments(citations, index, func(doc Document, location string) bool {
+		return slices.ContainsFunc(finding.Evidence, func(ref Evidence) bool {
+			return ref.AttachmentID == doc.AttachmentID && ref.FileName == doc.FileName && ref.Location == location
+		})
+	})
+	var audienceRefs, reportRefs []Evidence
+	for _, doc := range docs {
+		audienceRefs = append(audienceRefs, serviceAudienceEvidence(doc)...)
+		if doc.Kind == report {
+			reportRefs = append(reportRefs, serviceAudienceReportRefs(doc, finding.Evidence)...)
+		}
+	}
+	both := len(audienceRefs) == 1 && formFieldCitationMatches(audienceRefs, finding.Evidence)
+	if both && finding.Field == filingServiceAudienceField {
+		finding.Kind, finding.Text, finding.Evidence = findingChecked, bothServiceAudiences, audienceRefs
+		return finding, true
+	}
+	if finding.Field != serviceAudienceComparisonField ||
+		(finding.Kind != findingDefect && finding.Kind != findingCrossDefect) {
+		return finding, false
+	}
+	if both && len(reportRefs) != 0 {
+		return verifyServiceAudienceComparison(finding, docs, audienceRefs[0], reportRefs)
+	}
+	if slices.ContainsFunc(reportRefs, func(ref Evidence) bool { return internalAudience.MatchString(ref.Quote) }) &&
+		slices.ContainsFunc(reportRefs, func(ref Evidence) bool { return publicAudience.MatchString(ref.Quote) }) &&
+		!slices.ContainsFunc(reportRefs, excludesServiceAudience) {
+		finding.Kind, finding.Text = findingScope, "引文分别说明了内部人员和社会公众的服务内容。"
+		return finding, true
+	}
+	return finding, false
+}
+
 // serviceAudienceReportRefs 用途 选取本份定级报告中经原文核验的正文引文。
 // 参数 doc 为定级报告，refs 为模型引用通过逐字检查的原件证据。
 // 返回值 同一报告的引文，能定位原句时保留范围限定词。
@@ -85,6 +125,33 @@ func serviceAudienceReportRefs(doc Document, refs []Evidence) []Evidence {
 		}
 	}
 	return reportRefs
+}
+
+// verifyServiceAudienceComparison 用途 核对报告的服务对象描述能否与备案表双覆盖并存。
+// 参数 finding、docs 为模型发现及引用原件，selected、reportRefs 为勾选及报告引文。
+// 返回值 双覆盖可接纳的结论，或有实际排他证据的跨材料缺陷。
+func verifyServiceAudienceComparison(finding reviewFinding, docs []Document, selected Evidence,
+	reportRefs []Evidence,
+) (reviewFinding, bool) {
+	if offset := slices.IndexFunc(reportRefs, excludesServiceAudience); offset >= 0 {
+		if len(docs) != 2 || !compatibleReportedLevelObjects(docs[0], docs[1]) {
+			finding.Kind, finding.Text = findingPending, "请先确认备案表和定级报告对应同一定级对象。"
+			finding.Locators = distinctFindingEvidence(finding.Evidence, finding.Locators)
+			finding.Evidence = nil
+			return finding, true
+		}
+		finding.Kind = findingCrossDefect
+		finding.Evidence = []Evidence{selected, reportRefs[offset]}
+		return finding, true
+	}
+	if slices.ContainsFunc(reportRefs, func(ref Evidence) bool {
+		return internalAudience.MatchString(ref.Quote) || publicAudience.MatchString(ref.Quote)
+	}) {
+		finding.Kind, finding.Text = findingChecked, bothServiceAudiences
+		finding.Evidence = append([]Evidence{selected}, reportRefs...)
+		return finding, true
+	}
+	return finding, false
 }
 
 // excludesServiceAudience 用途 从实际引文确认限制为单一群体或明确排除一类人群。

@@ -10,35 +10,25 @@ import (
 const (
 	form   = "filing_form"
 	report = "classification_report"
+	expert = "expert_opinion"
+	survey = "data_survey"
+	proof  = "filing_certificate"
 )
 
 // Document 是备案附件或其归档成员中已读取的正文。
 type Document struct {
-	AttachmentID      string
-	FileName          string
-	Kind              string
-	Lines             []Line
-	Images            []Image
-	LocalTopologyText []TopologyText `json:"-"`
-	UnreadableReason  string         `json:",omitempty"`
-}
-
-// TopologyText 保存本机识别出的图中文字及其原件位置。
-type TopologyText struct {
-	Location string
-	Text     string
+	AttachmentID     string
+	FileName         string
+	Kind             string
+	Lines            []Line
+	Images           []Image
+	UnreadableReason string
 }
 
 // Line 指向原件的物理页、文档段落或表格行。
 type Line struct {
-	Location              string
-	Text                  string
-	Matrix                *matrixCell
-	FormRow               *filingFormRow
-	TopologyImages        []string      `json:",omitempty"`
-	Structure             *wordLocation `json:",omitempty"`
-	CertificateTechnology string        `json:",omitempty"`
-	CertificateSlot       string        `json:",omitempty"`
+	Location string
+	Text     string
 }
 
 // Unit 是业务名录中的在册责任单位。
@@ -57,31 +47,31 @@ type Evidence struct {
 
 // Result 保存一条规则的独立结论、理由和出处。
 type Result struct {
-	RuleID         string          `json:"ruleId"`
-	Status         string          `json:"status"`
-	Message        string          `json:"message"`
-	Evidence       []Evidence      `json:"evidence,omitempty"`
-	CrossMaterial  bool            `json:"crossMaterial,omitempty"`
-	TopologyStatus string          `json:"topologyStatus,omitempty"`
-	Industry       *FilingIndustry `json:"industry,omitempty"`
-	findings       []reviewFinding
+	RuleID   string     `json:"ruleId"`
+	Status   string     `json:"status"`
+	Message  string     `json:"message"`
+	Evidence []Evidence `json:"evidence,omitempty"`
+	findings []reviewFinding
+	locators []Evidence
 }
 
-var headingPrefix = regexp.MustCompile(`^(?:[（(][一二三四五六七八九十0-9]+[）)]|[0-9一二三四五六七八九十]+[、.)．]|[0-9]{2}[\t 　]+)\s*`)
+var headingPrefix = regexp.MustCompile(`^(?:[（(][一二三四五六七八九十0-9]+[）)]|[0-9一二三四五六七八九十]+[、.)．])\s*`)
+var identityNumber = regexp.MustCompile(`[0-9]{6}(?:19|20)[0-9]{9}[0-9Xx]`)
 
 var labels = map[string][]string{
 	"object":              {"定级对象编号", "对象编号"},
-	"current_count":       {"本次备案的定级对象数量", "本次备案定级对象数量", "本次定级对象数量"},
-	"total_count":         {"定级对象总数", "定级对象总数（含本次备案）", "定级对象总数(含本次备案)"},
+	"count":               {"定级对象总数", "定级对象数量"},
 	"unit":                {"单位名称", "定级单位名称", "运营使用单位名称", "备案单位名称"},
 	"system":              {"系统名称", "定级对象名称", "网络名称"},
+	"district":            {"行政区划", "单位属地"},
 	"district_code":       {"行政区划代码", "行政区划码"},
 	"relation":            {"隶属关系", "单位隶属关系"},
 	"credit":              {"统一社会信用代码", "单位统一社会信用代码", "社会信用代码"},
 	"classification_date": {"定级时间", "定级日期"},
+	"form_filled_date":    {"填表日期"},
 	"commission_date":     {"投入运行时间", "投入运行日期", "上线时间"},
-	"form_filled_date":    {"填表日期", "填表时间"},
 	"seal":                {"用章状态", "盖章状态", "盖章核验结果", "用章核验结果"},
+	"signature":           {"专家签字", "专家签名", "签字状态"},
 	"person":              {"主管人员", "直接负责的主管人员", "负责人姓名"},
 	"level":               {"安全保护等级", "定级对象安全保护等级", "网络安全保护等级", "系统定级级别", "保护等级"},
 	"business_level":      {"业务保护等级", "业务信息安全保护等级", "业务信息保护等级"},
@@ -99,11 +89,9 @@ var labels = map[string][]string{
 	"recipient":           {"数据流转对象", "对外提供对象", "单位间数据流转对象"},
 	"responsible":         {"责任主体", "网络安全保护责任主体"},
 	"maintenance":         {"运维主体", "运行维护主体"},
-	"cloud":               {"云计算场景", "是否采用云计算", "采用云计算", "是否采用云计算技术", "是否采用云计算场景"},
-	"bigdata":             {"大数据场景", "是否采用大数据", "采用大数据", "是否采用大数据技术", "是否采用大数据场景"},
+	"cloud":               {"云计算场景", "是否采用云计算技术", "是否采用云计算", "采用云计算"},
+	"bigdata":             {"大数据场景", "是否采用大数据技术", "是否采用大数据", "采用大数据"},
 	"cloud_name":          {"云平台名称", "云服务平台名称"},
-	"cloud_proof":         {"云平台的备案证明", "云平台备案证明"},
-	"bigdata_proof":       {"大数据平台的备案证明", "大数据平台备案证明"},
 	"bigdata_name":        {"大数据平台名称", "大数据系统名称"},
 }
 
@@ -120,9 +108,6 @@ type entries map[string]map[string][]value
 func collect(docs []Document) entries {
 	result := make(entries)
 	for _, doc := range docs {
-		if doc.Kind != form && doc.Kind != report {
-			continue
-		}
 		group := result[doc.Kind]
 		if group == nil {
 			group = make(map[string][]value)
@@ -130,7 +115,7 @@ func collect(docs []Document) entries {
 		}
 		for i, line := range doc.Lines {
 			key, text, quote := fieldAt(doc.Lines, i, auditFieldLabels)
-			if key == "" || strings.TrimSpace(text) == "" || (key != "relation" && !filled(text)) {
+			if key == "" || (key != "relation" && !filled(text)) || strings.TrimSpace(text) == "" {
 				continue
 			}
 			e := Evidence{AttachmentID: doc.AttachmentID, FileName: doc.FileName,
@@ -141,7 +126,12 @@ func collect(docs []Document) entries {
 	return result
 }
 
-var auditFieldLabels = func() map[string]string {
+var auditFieldLabels = indexAuditLabels()
+
+// indexAuditLabels 用途 创建按标签查找审核字段的只读索引。
+// 参数 无。
+// 返回值 从材料标签到审核字段的映射。
+func indexAuditLabels() map[string]string {
 	fields := make(map[string]string)
 	for key, names := range labels {
 		for _, name := range names {
@@ -149,9 +139,9 @@ var auditFieldLabels = func() map[string]string {
 		}
 	}
 	return fields
-}()
+}
 
-// fieldAt 用途 识别带分隔符的字段和表格内分开的标签和值。
+// fieldAt 用途 识别带分隔符的字段及 Word 表格中分开的标签和值。
 // 参数 lines、i 为原文和行位置，fields 为支持的标签。
 // 返回值 字段标识、值和带上下文的原文引证。
 func fieldAt(lines []Line, i int, fields map[string]string) (string, string, string) {
@@ -164,11 +154,11 @@ func fieldAt(lines []Line, i int, fields map[string]string) (string, string, str
 	if !filled(field) {
 		return "", "", ""
 	}
-	for _, label := range []*regexp.Regexp{filingFormFieldLabel, filingTechnologyLabel} {
-		if match := label.FindStringSubmatch(field); match != nil && fields[match[1]] != "" {
-			field = match[1] + "：" + field[len(match[0]):]
-			break
-		}
+	if match := filingFormFieldLabel.FindStringSubmatch(field); match != nil && fields[match[1]] != "" {
+		field = match[1] + "：" + field[len(match[0]):]
+	}
+	if match := filingTechnologyLabel.FindStringSubmatch(field); match != nil && fields[match[1]] != "" {
+		field = match[1] + "：" + field[len(match[0]):]
 	}
 	separator := strings.IndexAny(field, "：:\t")
 	if separator < 0 {
@@ -194,16 +184,17 @@ func fieldAt(lines []Line, i int, fields map[string]string) (string, string, str
 	nextLabel, _, _ := strings.Cut(headingPrefix.ReplaceAllString(next, ""), "：")
 	if fields[nextLabel] != "" || fields[strings.SplitN(next, ":", 2)[0]] != "" ||
 		filingFormFieldLabel.MatchString(next) || filingAffiliationLabel.MatchString(next) ||
-		filingTechnologyLabel.MatchString(next) || (key == "district_code" && filingCodeNextHeading.MatchString(next)) ||
+		filingTechnologyLabel.MatchString(next) ||
+		(key == "district_code" && filingCodeNextHeading.MatchString(next)) ||
 		!filled(next) || strings.HasPrefix(next, "表") {
 		return "", "", ""
 	}
 	return key, next, text + " " + next
 }
 
-// fieldText 用途 从原件文字剥离可选的格式证据后缀。
-// 参数 text 为材料原文。
-// 返回值 不带版式说明的实填文字。
+// fieldText 用途 供本地字段比较使用，避免把附加的视觉属性视作实填值。
+// 参数 text 为原件文本以及可选的 Word 格式证据。
+// 返回值 去除格式后缀的原件正文。
 func fieldText(text string) string {
 	for _, marker := range []string{"〔Word 符号 ", "〔合并单元格 ", "〔单元格底纹 "} {
 		if before, _, ok := strings.Cut(text, marker); ok {
@@ -227,17 +218,10 @@ func filled(text string) bool {
 // 参数 text 为从原件获取的真实文本。
 // 返回值 可展示的有界证据摘录。
 func evidenceQuote(text string) string {
-	return boundedEvidenceQuote(text, 240)
-}
-
-// boundedEvidenceQuote 用途为给不同的证据来源应用相同的脱敏和长度限制。
-// 参数 text 为证据来源的文字，limit 为允许显示的最大字符数。
-// 返回值 已脱敏的证据摘录，超出限制时追加省略号。
-func boundedEvidenceQuote(text string, limit int) string {
 	text = maskPersonalData(text)
 	characters := []rune(strings.Join(strings.Fields(text), " "))
-	if len(characters) > limit {
-		return string(characters[:limit]) + "…"
+	if len(characters) > 240 {
+		return string(characters[:240]) + "…"
 	}
 	return string(characters)
 }

@@ -113,7 +113,7 @@ func validFilingPackagePath(name string) bool {
 		!strings.ContainsAny(name, "\\:") && strings.IndexFunc(name, unicode.IsControl) == -1
 }
 
-// requiredFilingPackageFiles 用途为按标准命名核对必传材料且要求同目录保存。
+// requiredFilingPackageFiles 按标准命名选出同一目录下的备案表和定级报告。
 // 参数 files 为已经完成路径边界检查的成员。
 // 返回值 分类对应的文件，或缺失、重复和目录错误。
 func requiredFilingPackageFiles(files []*zip.File) (map[string]*zip.File, error) {

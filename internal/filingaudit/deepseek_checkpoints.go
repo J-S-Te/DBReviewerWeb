@@ -14,27 +14,33 @@ type ReviewCheckpoints interface {
 	BeforeRequest(context.Context) error
 }
 
-const checkpointProtocol = "filing-precheck-evidence-v9"
+const checkpointProtocol = "filing-precheck-evidence-v5"
 
 // checkpointKeys 用途 按完整输入生成独立的材料及整批指纹。
 // 参数 docs 为按原件位置解析的本批材料，unit 为同次读取的名录信息。
 // 返回值 整批指纹、按当前材料顺序排列的单件指纹及编码错误。
 func (d *DeepSeek) checkpointKeys(docs []Document, unit Unit) (string, []string, error) {
-	common, err := fingerprint(checkpointProtocol, d.config.Model, d.config.MaxTokens, d.config.ReportMaxTokens,
-		d.config.SummaryMaxTokens, d.config.RetryMaxTokens, auditSystemPrompt, Rules(), unit)
+	profile, err := d.checkpointProfile(unit)
 	if err != nil {
 		return "", nil, err
 	}
 	keys := make([]string, len(docs))
 	for index, doc := range docs {
-		keys[index], err = fingerprint("document", common, d.config.DocumentReasoningEffort,
-			documentReviewPrompt, documentSpecialtyPrompt(doc.Kind), doc)
+		keys[index], err = fingerprint("document", profile, doc)
 		if err != nil {
 			return "", nil, err
 		}
 	}
-	batch, err := fingerprint("batch", common, d.config.ReasoningEffort, summaryReviewPrompt, keys)
+	batch, err := fingerprint("batch", profile, keys)
 	return batch, keys, err
+}
+
+// checkpointProfile 用途 将审核规则、解析协议和模型输入配置纳入检查点。
+// 参数 unit 为本次审核的单位名录。
+// 返回值 可用于材料或分块检查点的配置指纹及编码错误。
+func (d *DeepSeek) checkpointProfile(unit Unit) (string, error) {
+	return fingerprint(checkpointProtocol, d.Profile(), auditSystemPrompt, documentReviewPrompt,
+		classificationReportReviewPrompt, summaryReviewPrompt, structuredReviewPrompt, filingIndustryPrompt, Rules(), unit)
 }
 
 // fingerprint 用途 以分隔编码计算审核内容指纹，持久化仅使用摘要。
@@ -55,18 +61,11 @@ func fingerprint(values ...any) (string, error) {
 // 参数 checks 为原有证据检查完成后的逐项结论。
 // 返回值 允许持久复用时返回真。
 func reusableChecks(checks []Result) bool {
-	return reusableRuleChecks(checks, catalog)
-}
-
-// reusableRuleChecks 核对检查点结果覆盖当前材料的全部适用规则。
-// 参数 checks、rules 为已核验结果和当前适用范围。
-// 返回值 规则完整、排序正确且证据未被判无效时为真。
-func reusableRuleChecks(checks []Result, rules []Rule) bool {
-	if len(checks) != len(rules) {
+	if len(checks) != len(catalog) {
 		return false
 	}
 	for index, check := range checks {
-		if check.RuleID != rules[index].ID || check.Message == invalidEvidenceMessage {
+		if check.RuleID != catalog[index].ID || check.Message == invalidEvidenceMessage {
 			return false
 		}
 	}
