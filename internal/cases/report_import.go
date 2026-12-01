@@ -13,13 +13,16 @@ import (
 )
 
 var (
-	errReportImportName      = errors.New("report import name is invalid")
-	errReportPlanChanged     = errors.New("latest implementation plan is not selectable")
-	errReportDetailsRequired = errors.New("imported report details are incomplete")
+	errReportImportName  = errors.New("report import name is invalid")
+	errReportPlanChanged = errors.New("latest implementation plan is not selectable")
 )
 
 type reportFileIdentity struct {
 	organization, system string
+}
+
+type reportImportSelection struct {
+	requestID, implementationID, assessmentPersonID string
 }
 
 type reportPlanMatch struct {
@@ -158,34 +161,35 @@ func lockedReportPlan(ctx context.Context, tx pgx.Tx, institution string,
 }
 
 // importReportDraft 用途为原子登记已匹配计划的草稿及报告正文。
-// 参数 ctx 控制操作，institution、requestID、selected 为机构、去重标识及计划，file 为校验后的文件。
+// 参数 ctx 控制操作，institution、selection、identity 为机构、关联选择及文件名，file 为已核验文件。
 // 返回值 实际草稿、是否为重复回执和业务或存储错误。
-func (s *Service) importReportDraft(ctx context.Context, institution, requestID, selected string,
-	identity reportFileIdentity, file attachmentRow,
+func (s *Service) importReportDraft(ctx context.Context, institution string,
+	selection reportImportSelection, identity reportFileIdentity, file attachmentRow,
 ) (mutation, bool, error) {
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return mutation{}, false, err
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,271123882))`, requestID); err != nil {
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,271123882))`, selection.requestID); err != nil {
 		return mutation{}, false, err
 	}
-	prior, err := priorReportImport(ctx, tx, institution, requestID, selected, file)
+	prior, err := priorReportImport(ctx, tx, institution, selection, file)
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return prior, err == nil, err
 	}
-	plan, err := lockedReportPlan(ctx, tx, institution, identity, selected)
+	plan, err := lockedReportPlan(ctx, tx, institution, identity, selection.implementationID)
 	if err != nil {
 		return mutation{}, false, err
 	}
-	if err := insertImportedReport(ctx, tx, institution, requestID, plan, identity); err != nil {
+	if err := insertImportedReport(ctx, tx, institution, selection, plan, identity); err != nil {
 		return mutation{}, false, err
 	}
-	if _, _, err := persistMaterial(ctx, tx, requestID, file, false); err != nil {
+	if _, _, err := persistMaterial(ctx, tx, selection.requestID, file, false); err != nil {
 		return mutation{}, false, err
 	}
-	result, err := scanMutation(tx.QueryRow(ctx, `SELECT id::text,status,version FROM business_cases WHERE id=$1`, requestID))
+	result, err := scanMutation(tx.QueryRow(ctx, `SELECT id::text,status,version FROM business_cases WHERE id=$1`,
+		selection.requestID))
 	if err != nil {
 		return mutation{}, false, err
 	}
@@ -193,19 +197,21 @@ func (s *Service) importReportDraft(ctx context.Context, institution, requestID,
 }
 
 // priorReportImport 用途为同一请求返回已有草稿，防止重试产生重复记录。
-// 参数 ctx、tx 为持有请求锁的事务，institution、id、selected、file 描述首次上传内容。
+// 参数 ctx、tx 为持有请求锁的事务，institution、selection、file 描述首次上传内容。
 // 返回值 业务回执、未找到时的 pgx.ErrNoRows，或标识冲突与数据库错误。
-func priorReportImport(ctx context.Context, tx pgx.Tx, institution, id, selected string,
+func priorReportImport(ctx context.Context, tx pgx.Tx, institution string, selection reportImportSelection,
 	file attachmentRow,
 ) (mutation, error) {
 	var result mutation
 	var agrees bool
 	err := tx.QueryRow(ctx, `SELECT c.id::text,c.status,c.version,
 		c.kind='report' AND c.assessment_org=$2 AND c.discarded_at IS NULL
-		AND COALESCE(c.report_implementation_id=$3,false) AND EXISTS (
+		AND COALESCE(c.report_implementation_id=$3,false)
+		AND ($6='' OR COALESCE(c.directory_person_id::text=$6,false)) AND EXISTS (
 		  SELECT 1 FROM case_attachments a WHERE a.case_id=c.id AND a.kind='report_file'
 		    AND a.file_name=$4 AND a.upload_digest=$5)
-		FROM business_cases c WHERE c.id=$1`, id, institution, selected, file.FileName, file.digest).
+		FROM business_cases c WHERE c.id=$1`, selection.requestID, institution, selection.implementationID,
+		file.FileName, file.digest, selection.assessmentPersonID).
 		Scan(&result.ID, &result.Status, &result.Version, &agrees)
 	if err == nil && !agrees {
 		return mutation{}, ErrConflict
@@ -213,25 +219,26 @@ func priorReportImport(ctx context.Context, tx pgx.Tx, institution, id, selected
 	return result, err
 }
 
-// insertImportedReport 用途为在填写编号、人员和结论前登记已关联实施的报告草稿。
-// 参数 ctx、tx 控制写入，institution、id 为机构和幂等标识，plan、identity 为已锁定关联。
+// insertImportedReport 用途为登记已关联实施及可选测评人员的报告草稿。
+// 参数 ctx、tx 控制写入，institution、selection 为归属机构及所选人员，plan、identity 为已锁定关联。
 // 返回值 名录或草稿写入错误，暂未指定测评人员时仍会核对机构可用性。
-func insertImportedReport(ctx context.Context, tx pgx.Tx, institution, id string,
-	plan reportPlanMatch, identity reportFileIdentity,
+func insertImportedReport(ctx context.Context, tx pgx.Tx, institution string,
+	selection reportImportSelection, plan reportPlanMatch, identity reportFileIdentity,
 ) error {
 	var organization string
 	if err := tx.QueryRow(ctx, `SELECT organization_name FROM business_cases WHERE id=$1`, plan.FilingID).Scan(&organization); err != nil {
 		return err
 	}
-	snapshot, err := directoryref.Resolve(ctx, tx, organization, institution, "", false)
+	snapshot, err := directoryref.Resolve(ctx, tx, organization, institution, selection.assessmentPersonID, false)
 	if err != nil {
 		return err
 	}
-	unit, org, _ := snapshot.References()
+	unit, org, person := snapshot.References()
 	_, err = tx.Exec(ctx, `INSERT INTO business_cases(id,kind,number,system_name,organization_name,
 		assessment_org,filing_id,submission_profile,report_implementation_id,directory_unit_id,
-		directory_institution_id,directory_snapshot)
-		VALUES($1,'report','',$2,$3,$4,$5,$6,$7,$8,$9,$10)`, id, identity.system,
-		organization, institution, plan.FilingID, institutionSubmissionProfile, plan.ImplementationID, unit, org, snapshot)
+		directory_institution_id,directory_person_id,directory_snapshot)
+		VALUES($1,'report','',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`, selection.requestID, identity.system,
+		organization, institution, plan.FilingID, institutionSubmissionProfile, plan.ImplementationID, unit, org,
+		person, snapshot)
 	return constraintError(err)
 }

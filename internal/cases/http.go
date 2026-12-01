@@ -158,7 +158,7 @@ func (h endpoint) decodeForm(w http.ResponseWriter, r *http.Request, updating bo
 	if httpx.Decode(w, r, &input) != nil {
 		return saveFields{}, 0, ErrInvalid
 	}
-	result, err := reportFields(input)
+	result, err := reportFields(input, true)
 	return result, 0, err
 }
 
@@ -184,7 +184,7 @@ func (h endpoint) decodeUpdate(w http.ResponseWriter, r *http.Request) (saveFiel
 	if httpx.Decode(w, r, &input) != nil || input.ExpectedVersion < 1 {
 		return saveFields{}, 0, ErrInvalid
 	}
-	result, err := reportFields(input.reportInput)
+	result, err := reportFields(input.reportInput, true)
 	return result, input.ExpectedVersion, err
 }
 
@@ -262,8 +262,6 @@ func respondError(w http.ResponseWriter, err error) {
 		httpx.Error(w, http.StatusConflict, "implementation_changed", "最新实施计划未通过或已变化，请重新检索。")
 	case errors.Is(err, errReportImportName):
 		httpx.Error(w, http.StatusBadRequest, "report_import_name", "请将 PDF 或 DOCX 文件命名为「单位名称+系统名称」。")
-	case errors.Is(err, errReportDetailsRequired):
-		httpx.Error(w, http.StatusBadRequest, "report_details_required", "请先编辑草稿，补全报告编号、测评人员和等级测评结论。")
 	case errors.Is(err, directoryref.ErrUnavailable):
 		httpx.Error(w, http.StatusConflict, "directory_unavailable", err.Error())
 	case errors.Is(err, directoryref.ErrPersonRequired):

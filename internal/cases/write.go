@@ -24,6 +24,7 @@ type saveFields struct {
 
 type stateRow struct {
 	number             string
+	risk               string
 	status             string
 	version            int64
 	filingID           string
@@ -70,16 +71,17 @@ func parseFilingFields(input filingInput, requireNumber, requireAssessmentOrg bo
 }
 
 // reportFields 去除测评表单的首尾空白并检查关联参数。
-// 参数 input 为报告录入或编辑表单。
+// 参数 input 为报告录入或编辑表单，requireDetails 表示是否必填编号及结论。
 // 返回值 待持久化字段或表单错误。
-func reportFields(input reportInput) (saveFields, error) {
+func reportFields(input reportInput, requireDetails bool) (saveFields, error) {
 	fields := saveFields{
 		number: strings.TrimSpace(input.Number), filingID: &input.FilingID,
 		assessmentOrg: strings.TrimSpace(input.AssessmentOrg), risk: input.Risk,
 		assessmentPersonID: input.AssessmentPersonID,
 	}
-	if !validText(fields.number, 80) || !validText(fields.assessmentOrg, 200) ||
-		!validID(input.FilingID) || !validRisk(fields.risk) {
+	if ((requireDetails || fields.number != "") && !validText(fields.number, 80)) ||
+		((requireDetails || fields.risk != "") && !validRisk(fields.risk)) ||
+		!validText(fields.assessmentOrg, 200) || !validID(input.FilingID) {
 		return saveFields{}, ErrInvalid
 	}
 	if fields.assessmentPersonID != nil && *fields.assessmentPersonID != "" && !validID(*fields.assessmentPersonID) {
@@ -183,6 +185,14 @@ func (s *Service) update(ctx context.Context, kind, id string, expected int64,
 		fields.number, err = filingNumberAfterEdit(ctx, current, fields.number, institution)
 		if err != nil {
 			return mutation{}, err
+		}
+	} else if institution != "" {
+		// 机构编辑表单不再填写这两项，保留记录中历史已登记的值。
+		if fields.number == "" {
+			fields.number = current.number
+		}
+		if fields.risk == "" {
+			fields.risk = current.risk
 		}
 	}
 	snapshot, err := prepareCaseUpdate(ctx, tx, kind, institution, current, &fields)
@@ -290,7 +300,7 @@ func lockInstitutionRecord(ctx context.Context, tx pgx.Tx, kind, id, institution
 		district = filingUnitDistrictScope("c.directory_unit_id", "$5", true)
 	}
 	var row stateRow
-	err := tx.QueryRow(ctx, `SELECT c.number,c.status,c.version,COALESCE(c.filing_id::text,''),
+	err := tx.QueryRow(ctx, `SELECT c.number,c.risk,c.status,c.version,COALESCE(c.filing_id::text,''),
 		    c.assessment_org,c.submission_profile,c.operator_origin,c.directory_person_id::text,
 		    c.filing_number_provisional,c.report_implementation_id::text`+
 		recordJoin+`
@@ -298,7 +308,7 @@ func lockInstitutionRecord(ctx context.Context, tx pgx.Tx, kind, id, institution
 		  AND ($3='' OR (c.kind='filing' AND c.organization_name=$3 AND`+operatorFilingBinding("$6")+`))
 		  AND ($4='' OR c.assessment_org=$4) AND `+district+
 		` FOR UPDATE OF c`, kind, id, operatorFilingScope(ctx), institution, access.Districts(ctx), operatorUnitID(ctx)).
-		Scan(&row.number, &row.status, &row.version, &row.filingID, &row.assessmentOrg, &row.submissionProfile,
+		Scan(&row.number, &row.risk, &row.status, &row.version, &row.filingID, &row.assessmentOrg, &row.submissionProfile,
 			&row.operatorOrigin, &row.assessmentPersonID, &row.numberProvisional, &row.implementationID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = ErrNotFound
@@ -429,9 +439,6 @@ func submissionReady(ctx context.Context, tx pgx.Tx, kind, id string, input revi
 		return true, nil
 	}
 	if kind == report {
-		if current.implementationID != nil && current.number == "" {
-			return false, errReportDetailsRequired
-		}
 		initial := current.requiresInitialFilingScope(input.institution)
 		if initial || current.submissionProfile == institutionSubmissionProfile {
 			institution := ""

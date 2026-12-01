@@ -90,10 +90,10 @@ function chooseScope() {
 /**
  * 用途 将已保存在各业务表中的编号统一显示在第一列。
  * 参数 item 为机构业务列表的摘要。
- * 返回值 报告编号或原备案编号。
+ * 返回值 现有报告编号、原备案编号或相应的空值显示。
  */
 function reference(item: CaseSummary | FilingApplicationSummary | ImplementationSummary) {
-  return 'number' in item ? item.number || '待分配' : item.filingNumber
+  return 'number' in item ? item.number || (onReports.value ? '—' : '待分配') : item.filingNumber
 }
 
 /**
@@ -216,7 +216,8 @@ refreshBusinessOnFocus(() => { if (scope.value && !failedReports.value && !uploa
                     ?? ((resource === 'implementations' ? implementationStatuses : collection.states) as Record<string, string>)[item.status] ?? item.status
                 }}
               </span></td>
-              <td class="institution-row-actions"><RouterLink class="text-action" :aria-label="'查看 ' + reference(item)"
+              <td class="institution-row-actions"><RouterLink class="text-action"
+                :aria-label="'查看 ' + (onReports && 'number' in item && !item.number ? item.systemName : reference(item))"
                 :to="{ path: path + '/' + encodeURIComponent(item.id), query: { ...scopeQuery, review: reviewQueue ? 'assigned' : undefined } }">
                 {{ reviewQueue ? '办理初审' : item.status === 'draft' ? '继续办理' : item.status === 'returned' ? '办理补正' : '查看进度' }}
               </RouterLink>
