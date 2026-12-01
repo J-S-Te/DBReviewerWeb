@@ -24,6 +24,19 @@ fail() {
 
 source "$source_dir/lan-database.sh"
 
+# 用途 在切换服务版本前准备旧版 Word 预览所需的转换程序。
+# 参数 无，检查发布服务器的 soffice，缺失时从发行版仓库安装 Writer。
+# 返回值 转换程序启动成功时返回 0，否则中止发布。
+ensure_word_preview_runtime() {
+  if ! command -v soffice >/dev/null; then
+    echo '服务器缺少 soffice，安装 LibreOffice Writer'
+    apt-get -o Acquire::Retries=2 update || fail '无法更新 LibreOffice Writer 的软件包索引'
+    DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=60 install -y \
+      --no-install-recommends libreoffice-writer || fail '无法安装 LibreOffice Writer'
+  fi
+  soffice --version || fail 'LibreOffice Writer 的 soffice 无法启动'
+}
+
 # 用途 选用 Ubuntu 网卡上配置的私有 IPv4 地址和前缀。
 # 参数 无，优先选与 Gitea 通信的网卡，其次使用默认路由。
 # 返回值 内网地址及前缀，无法唯一识别且无适用路由时返回非零。
@@ -137,9 +150,11 @@ EOF
 # 参数 无，读取 systemd 主进程的实际监听地址并使用发布产物校验。
 # 返回值 检查通过返回 0，进程未就绪或响应不一致返回非零。
 check_release() {
-  local pid address tls ready scheme_check
+  local pid address tls ready scheme_check service_path
   pid=$(systemctl show "$service" -p MainPID --value) || return 1
   [[ "$pid" =~ ^[1-9][0-9]*$ && "/proc/$pid/exe" -ef "$binary" ]] || return 1
+  service_path=$(tr '\0' '\n' < "/proc/$pid/environ" | sed -n 's/^PATH=//p') || return 1
+  [[ -n "$service_path" ]] && PATH="$service_path" command -v soffice >/dev/null || return 1
   address=$(tr '\0' '\n' < "/proc/$pid/environ" | sed -n 's/^GRADE_BUSINESS_ADDR=//p') ||
     return 1
   address=${address:-127.0.0.1:18444}
@@ -220,6 +235,7 @@ if [[ -n "$repository" ]]; then
     exit 0
   fi
 fi
+ensure_word_preview_runtime
 transaction=$(mktemp -d "$root/.deploy.XXXXXX")
 switched=0
 previously_active=0
