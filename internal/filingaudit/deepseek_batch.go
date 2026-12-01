@@ -123,17 +123,19 @@ type MaterialReview struct {
 
 // BatchResult 承载同一次审核的原件处理记录和终审结论。
 type BatchResult struct {
-	Materials []MaterialReview
-	Checks    []Result
-	Coverage  *Coverage
+	Materials    []MaterialReview
+	Checks       []Result
+	Coverage     *Coverage
+	IndustryType string `json:"industryType,omitempty"`
 }
 
 // BatchProgress 被同步调用，用于记录当前批次处理阶段和逐件结果。
 type BatchProgress func(stage string, reviews []MaterialReview, total int) error
 
 type reviewedDocument struct {
-	doc    Document
-	checks []Result
+	doc          Document
+	checks       []Result
+	industryType string
 }
 
 type summaryFile struct {
@@ -187,6 +189,9 @@ func (d *DeepSeek) AssessWithCheckpoints(ctx context.Context, docs []Document, u
 		}
 	}
 	reviewed, err := d.reviewDocuments(ctx, docs, unit, progress, &batch, store, docKeys)
+	if err == nil || errors.Is(err, ErrNoEvidence) {
+		batch.IndustryType = reviewedFilingIndustry(reviewed)
+	}
 	if IsReviewTimeout(err) {
 		batch.Checks = retainedTimedOutChecks(reviewed)
 		return batch, errors.Join(ErrSummaryIncomplete, err)
@@ -237,9 +242,10 @@ func reusableBatch(batch BatchResult, files []reviewedDocument) bool {
 }
 
 type documentReviewResult struct {
-	index  int
-	checks []Result
-	err    error
+	index        int
+	checks       []Result
+	industryType string
+	err          error
 }
 
 // reviewDocuments 用途 并行发出单件模型请求，由当前执行者按输入顺序记录状态、缓存和终审输入。
@@ -288,7 +294,7 @@ func (d *DeepSeek) reviewDocuments(ctx context.Context, docs []Document, unit Un
 				return nil, err
 			}
 			if hit {
-				result := documentReviewResult{index: index, checks: cached}
+				result := documentReviewResult{index: index, checks: cached.Checks, industryType: cached.IndustryType}
 				if err := recordDocumentReview(ctx, result, docs, verified, states, batch, nil, keys, progress); err != nil {
 					return nil, err
 				}
@@ -332,8 +338,9 @@ func (d *DeepSeek) reviewDocuments(ctx context.Context, docs []Document, unit Un
 			active++
 			workers.Go(func() {
 				defer func() { <-slot }()
-				checks, err := d.reviewDocument(ctx, docs[index], unit, retry)
-				completed <- documentReviewResult{index: index, checks: checks, err: err}
+				review, err := d.reviewDocument(ctx, docs[index], unit, retry)
+				completed <- documentReviewResult{index: index, checks: review.Checks,
+					industryType: review.IndustryType, err: err}
 			})
 		case result := <-completed:
 			active--
@@ -392,15 +399,15 @@ func documentScope(keys []string, index int) string {
 
 // loadDocumentReview 用途 读取已核验的单件检查点。
 // 参数 ctx、store、keys、index、kind 为执行上下文、可选存储、指纹、原件位置和材料类别。
-// 返回值 已核验结论、是否命中及存储错误。
+// 返回值 已核验的单件结论和可选行业、是否命中及存储错误。
 func loadDocumentReview(ctx context.Context, store ReviewCheckpoints, keys []string,
 	index int, kind string,
-) ([]Result, bool, error) {
+) (BatchResult, bool, error) {
 	if store == nil {
-		return nil, false, ctx.Err()
+		return BatchResult{}, false, ctx.Err()
 	}
 	cached, hit, err := store.Load(ctx, keys[index])
-	return cached.Checks, hit && reusableRuleChecks(cached.Checks, documentRules(kind)), err
+	return cached, hit && reusableRuleChecks(cached.Checks, documentRules(kind)), err
 }
 
 // recordDocumentReview 用途 保存成功单件并更新按原件顺序排列的逐件处理进度。
@@ -414,11 +421,11 @@ func recordDocumentReview(ctx context.Context, result documentReviewResult, docs
 	index, checks := result.index, result.checks
 	if result.err == nil {
 		if store != nil && reusableRuleChecks(checks, documentRules(docs[index].Kind)) {
-			if err := store.Save(ctx, keys[index], BatchResult{Checks: checks}); err != nil {
+			if err := store.Save(ctx, keys[index], BatchResult{Checks: checks, IndustryType: result.industryType}); err != nil {
 				return err
 			}
 		}
-		verified[index] = reviewedDocument{docs[index], checks}
+		verified[index] = reviewedDocument{doc: docs[index], checks: checks, industryType: result.industryType}
 	} else if len(checks) != 0 || IsSupplementalMaterial(docs[index].Kind) {
 		verified[index] = reviewedDocument{doc: docs[index], checks: checks}
 	}
@@ -432,19 +439,20 @@ func recordDocumentReview(ctx context.Context, result documentReviewResult, docs
 }
 
 // reviewDocument 用途 按原件类别使用一份原件的脱敏文字摘录审核。
-// 参数 ctx、doc、unit 为本轮上下文、单件原件和可信名录。
-// 返回值 该文档适用的核验结果或模型错误。
-func (d *DeepSeek) reviewDocument(ctx context.Context, doc Document, unit Unit, retry bool) ([]Result, error) {
+// 参数 ctx、doc、unit 为本轮上下文、单件原件和可信名录，retry 表示增加输出预算。
+// 返回值 该文档适用的核验结果、可选行业或模型错误。
+func (d *DeepSeek) reviewDocument(ctx context.Context, doc Document, unit Unit, retry bool) (BatchResult, error) {
 	sources, truncated := prepareAISources(doc)
 	if len(sources) == 0 {
-		return unreadableTextChecks(doc)
+		checks, err := unreadableTextChecks(doc)
+		return BatchResult{Checks: checks}, err
 	}
 	input, err := d.requestBody(sources, unit, doc.Kind, truncated)
 	if err == nil && retry {
 		input, err = d.increaseOutputBudget(input)
 	}
 	if err != nil {
-		return nil, err
+		return BatchResult{}, err
 	}
 	return d.completeReview(ctx, ReviewingMaterials, input, sources, documentRules(doc.Kind))
 }
@@ -686,11 +694,12 @@ func retainedTimedOutChecks(files []reviewedDocument) []Result {
 
 // completeReview 用途 提交本轮审核并核验模型正文中的规则和引用。
 // 参数 ctx、stage、request、sources、rules 为任务上下文、阶段、请求、真实依据和适用规则。
-// 返回值 已核验的规则结论或模型错误。
+// 返回值 已核验的规则结论、可选行业或模型错误。
 func (d *DeepSeek) completeReview(ctx context.Context, stage string,
 	request []byte, sources []preparedSource, rules []Rule,
-) ([]Result, error) {
+) (BatchResult, error) {
 	var results []Result
+	var industry string
 	_, err := d.complete(withUsageStage(ctx, stage), request, func(raw []byte) (bool, error) {
 		var validationErr error
 		if len(rules) == len(catalog) {
@@ -701,11 +710,14 @@ func (d *DeepSeek) completeReview(ctx context.Context, stage string,
 				validationErr = modelIncomplete
 			}
 		}
+		if validationErr == nil {
+			industry = verifiedFilingIndustry(raw, sources)
+		}
 		return slices.ContainsFunc(results, func(item Result) bool {
 			return item.Message == invalidEvidenceMessage
 		}), validationErr
 	})
-	return results, err
+	return BatchResult{Checks: results, IndustryType: industry}, err
 }
 
 // summarySources 为本批次的已核验出处及可定位分项原文编号，不传递会话历史或原图。

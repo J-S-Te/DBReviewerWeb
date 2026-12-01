@@ -138,7 +138,7 @@ func scanFields(row *recordRow) []any {
 
 // list 查询指定业务记录，使用稳定游标和最小列表投影。
 // 参数 ctx 携带可选运营单位，kind 为业务类型，input 为筛选与分页条件。
-// 返回值 一页最小业务字段和可选下一页游标。
+// 返回值 一页业务字段、监管备案预审摘要及可选下一页游标。
 func (s *Service) list(ctx context.Context, kind string, input listQuery) (listResponse, error) {
 	var created *time.Time
 	var id *string
@@ -146,13 +146,12 @@ func (s *Service) list(ctx context.Context, kind string, input listQuery) (listR
 		created, id = &input.cursor.CreatedAt, &input.cursor.ID
 	}
 	query := "SELECT " + recordColumns + `,c.created_at,
-	    CASE WHEN $13::bool THEN COALESCE((
-	        SELECT p.status FROM filing_prechecks p
-	        WHERE p.filing_id=c.id AND p.revision=c.material_revision
-	          AND p.policy_version=(SELECT version FROM filing_material_policy WHERE singleton)
-	    ),'') ELSE '' END,
+	    COALESCE(p.status,''),
+	    CASE WHEN p.status='succeeded' THEN p.industry_type ELSE '' END,
 	    CASE WHEN $9<>'' AND c.kind='filing' AND NOT c.operator_origin
-	         AND c.cancelled_at IS NULL AND c.status<>'withdrawn' THEN c.version END` + recordJoin + recordFilters + `
+	         AND c.cancelled_at IS NULL AND c.status<>'withdrawn' THEN c.version END` + recordJoin + `
+	  LEFT JOIN filing_prechecks p ON $13::bool AND p.filing_id=c.id AND p.revision=c.material_revision
+	    AND p.policy_version=(SELECT version FROM filing_material_policy WHERE singleton)` + recordFilters + `
 	   AND ($6::timestamptz IS NULL OR (c.created_at,c.id)<($6,$7::uuid))
 	   AND ($9='' OR c.assessment_org=$9)
 	   AND ($10='' OR (c.kind='filing' AND c.organization_name=$10 AND` + operatorFilingBinding("$14") + `))
@@ -164,7 +163,7 @@ func (s *Service) list(ctx context.Context, kind string, input listQuery) (listR
 	 LIMIT $8`
 	rows, err := s.db.Query(ctx, query, kind, input.status, input.keyword, input.lifecycle, input.risk,
 		created, id, input.limit+1, input.institution, operatorFilingScope(ctx), input.assignedReview,
-		access.Districts(ctx), input.includePrecheckStatus, operatorUnitID(ctx))
+		access.Districts(ctx), input.includePrecheck, operatorUnitID(ctx))
 	if err != nil {
 		return listResponse{}, err
 	}
@@ -174,7 +173,7 @@ func (s *Service) list(ctx context.Context, kind string, input listQuery) (listR
 
 // collectList 将查询记录转换为列表响应并摘取下一页位置。
 // 参数 rows 为已排序查询游标，limit 为最多返回的条数。
-// 返回值 列表响应或数据库迭代错误。
+// 返回值 含当前预审摘要的列表响应或数据库迭代错误。
 func collectList(rows pgx.Rows, limit int) (listResponse, error) {
 	result := listResponse{Items: make([]recordRow, 0, limit)}
 	var last listCursor
@@ -184,7 +183,7 @@ func collectList(rows pgx.Rows, limit int) (listResponse, error) {
 			break
 		}
 		var item recordRow
-		fields := append(scanFields(&item), &last.CreatedAt, &item.PrecheckStatus, &item.BatchVersion)
+		fields := append(scanFields(&item), &last.CreatedAt, &item.PrecheckStatus, &item.IndustryType, &item.BatchVersion)
 		if err := rows.Scan(fields...); err != nil {
 			return listResponse{}, err
 		}

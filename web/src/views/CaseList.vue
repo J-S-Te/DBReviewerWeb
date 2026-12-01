@@ -6,7 +6,8 @@ import { useRoute } from 'vue-router'
 import AsyncState from '../components/AsyncState.vue'
 import StatusBadge from '../components/StatusBadge.vue'
 import { filingReviewLabel } from '../lib/domain'
-import { caseLabels, formatTime, levels, risks, statuses, type CaseKind, type CaseSummary, type Precheck } from '../lib/domain'
+import { caseLabels, formatTime, levels, statuses, type CaseKind, type CaseSummary, type Precheck } from '../lib/domain'
+import { formatReportConclusion, reportConclusionLabel, reportConclusions } from '../lib/assessmentHistory'
 import { params } from '../lib/api'
 import { queryValue, usePagedList } from '../lib/paging'
 import { refreshBusinessOnFocus } from '../lib/scopedBusiness'
@@ -18,6 +19,7 @@ const { keyword, filter, extraFilter, page, loading, failure, load, refresh, sea
 const columns = {
   systemName: '系统名称',
   organizationName: '所属单位',
+  industryType: '行业类型',
   assessmentOrg: '测评机构',
   number: '备案编号',
   level: '定级',
@@ -57,10 +59,10 @@ refreshBusinessOnFocus(() => { if (route.path === '/' + props.kind) void refresh
           </select>
         </label>
         <label v-if="kind === 'reports'" class="field">
-          <span>风险等级</span>
+          <span>{{ reportConclusionLabel }}</span>
           <select v-model="extraFilter" @change="search">
-            <option value="">全部风险</option>
-            <option v-for="(name, key) in risks" :key="key" :value="key">{{ name }}</option>
+            <option value="">全部结论</option>
+            <option v-for="(name, key) in reportConclusions" :key="key" :value="key">{{ name }}</option>
           </select>
         </label>
         <label class="field filter-keyword">
@@ -111,7 +113,8 @@ refreshBusinessOnFocus(() => { if (route.path === '/' + props.kind) void refresh
                   <th v-for="(label, key) in columns" v-show="visibleColumns.includes(key)" :key="key">{{ label }}</th>
                 </template>
                 <template v-else>
-                  <th>报告编号</th><th>系统名称</th><th>测评机构</th><th>提交时间</th><th>风险级别</th><th>审核状态</th>
+                  <th>报告编号</th><th>系统名称</th><th>测评机构</th><th>提交时间</th>
+                  <th>{{ reportConclusionLabel }}</th><th>审核状态</th>
                 </template>
                 <th>操作</th>
               </tr>
@@ -121,6 +124,9 @@ refreshBusinessOnFocus(() => { if (route.path === '/' + props.kind) void refresh
                 <template v-if="kind === 'filings'">
                   <td v-show="visibleColumns.includes('systemName')">{{ item.systemName }}</td>
                   <td v-show="visibleColumns.includes('organizationName')">{{ item.organizationName }}</td>
+                  <td v-show="visibleColumns.includes('industryType')" :class="{ muted: !item.industryType }">
+                    {{ item.industryType || '—' }}
+                  </td>
                   <td v-show="visibleColumns.includes('assessmentOrg')">{{ item.assessmentOrg }}</td>
                   <td v-show="visibleColumns.includes('number')" class="code">{{ item.number || "待分配" }}</td>
                   <td v-show="visibleColumns.includes('level')">
@@ -130,7 +136,7 @@ refreshBusinessOnFocus(() => { if (route.path === '/' + props.kind) void refresh
                 <template v-else>
                   <td class="code">{{ item.number || '未登记' }}</td><td class="emphasis">{{ item.systemName }}</td>
                   <td>{{ item.assessmentOrg }}</td><td>{{ formatTime(item.submittedAt) }}</td>
-                  <td><span :class="'risk-' + (item.risk ?? '')">{{ item.risk ? risks[item.risk] : '—' }}</span></td>
+                  <td><span :class="'risk-' + (item.risk ?? '')">{{ formatReportConclusion(item.risk) }}</span></td>
                 </template>
                 <td v-show="kind === 'reports' || visibleColumns.includes('status')">
                   <span v-if="item.cancelledAt" class="level-tag">已注销</span>

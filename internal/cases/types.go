@@ -39,6 +39,7 @@ type recordRow struct {
 	CancelledAt           *time.Time `json:"cancelledAt,omitempty"`
 	InitialReviewAudience string     `json:"initialReviewAudience,omitempty"`
 	PrecheckStatus        string     `json:"precheckStatus,omitempty"`
+	IndustryType          string     `json:"industryType,omitempty"`
 	BatchVersion          *int64     `json:"version,omitempty"`
 }
 
@@ -115,7 +116,7 @@ type reviewEvent struct {
 type listQuery struct {
 	keyword, status, lifecycle, risk, institution string
 	assignedReview                                bool
-	includePrecheckStatus                         bool
+	includePrecheck                               bool
 	cursor                                        listCursor
 	limit                                         int
 }
