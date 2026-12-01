@@ -9625,7 +9625,7 @@ paths:
   "/directory/unit-areas":
     get:
       operationId: listDirectoryUnitAreas
-      summary: 列出系统地理信息中的单位区县选项
+      summary: 列出与监管登录和衢州驾驶舱一致的单位区县选项
       responses:
         '200':
           description: 标准区划编码、存储名称与显示标签
