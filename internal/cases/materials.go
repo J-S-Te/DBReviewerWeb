@@ -49,6 +49,12 @@ func (s *Service) materialsInScope(ctx context.Context, kind, id, institution st
 	snapshot, err := readMaterials(rows)
 	if err == nil && kind == filing {
 		snapshot.RequiredMaterials = filingpolicy.InitialKinds()
+		for _, attachment := range snapshot.Attachments {
+			if attachment.Kind == filingpolicy.DirectDocumentKind {
+				snapshot.RequiredMaterials = []string{filingpolicy.DirectDocumentKind}
+				break
+			}
+		}
 	}
 	return snapshot, err
 }
@@ -132,12 +138,37 @@ func validateMaterialUpload(ctx context.Context, tx pgx.Tx, current stateRow, ki
 	if !allowedUploadKind(kind, upload.Kind, current.submissionProfile, scopedMaterialUpload(ctx, kind, institution != "")) {
 		return ErrInvalid
 	}
+	if kind == filing {
+		if err := validateFilingDocumentReplacement(ctx, tx, id, upload.Kind); err != nil {
+			return err
+		}
+	}
 	if kind == report && current.requiresInitialFilingScope(institution) {
 		if err := lockReportFiling(ctx, tx, current.filingID, current.assessmentOrg); err != nil {
 			return err
 		}
 	}
 	return ensureRetryIssue(ctx, tx, id, institution, upload)
+}
+
+// validateFilingDocumentReplacement 用途 让直传备案只替换原备案文档，约束其他办件使用各自材料类别。
+// 参数 ctx、tx、id、kind 为当前办理范围、持锁事务、备案标识和上传材料类别。
+// 返回值 符合当前备案的办理方式时为空，否则返回参数或数据库错误。
+func validateFilingDocumentReplacement(ctx context.Context, tx pgx.Tx, id, kind string) error {
+	directUpload := kind == filingpolicy.DirectDocumentKind
+	if operatorFilingScope(ctx) == "" {
+		if directUpload {
+			return ErrInvalid
+		}
+		return nil
+	}
+	var direct bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM case_attachments WHERE case_id=$1 AND kind=$2
+		AND superseded_at IS NULL AND merge_history_scope IS NULL)`, id, filingpolicy.DirectDocumentKind).Scan(&direct)
+	if err == nil && direct != directUpload {
+		return ErrInvalid
+	}
+	return err
 }
 
 // persistMaterial 用途为复用同类最新有效文件，或登记新附件并推进版本。

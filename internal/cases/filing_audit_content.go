@@ -108,6 +108,9 @@ func (s *Service) readAuditAttachment(ctx context.Context, item attachmentRow,
 		doc.UnreadableReason = "原件正文无法解析"
 		return []filingaudit.Document{doc}
 	}
+	if parsed.Kind == filingpolicy.DirectDocumentKind {
+		parsed.Kind = directFilingAuditKind(parsed.Lines)
+	}
 	return retainedAuditDocument(classifyAuditDocument(parsed))
 }
 
@@ -134,6 +137,21 @@ func retainedAuditDocument(doc filingaudit.Document) []filingaudit.Document {
 		return nil
 	}
 	return []filingaudit.Document{doc}
+}
+
+// directFilingAuditKind 用途 按直传文档的正式标题识别可审核的备案主材料。
+// 参数 lines 为原件解析出的有序正文。
+// 返回值 可确定的材料类别，标题不足以识别时按其他材料处理。
+func directFilingAuditKind(lines []filingaudit.Line) string {
+	for _, line := range lines[:min(len(lines), 30)] {
+		switch filingPackageCategory(line.Text) {
+		case filingPackageForm:
+			return "filing_form"
+		case filingPackageReport:
+			return "classification_report"
+		}
+	}
+	return "supporting"
 }
 
 // auditPackageContent 用途为按安全归档规则读取备案包成员并记录覆盖缺口。
@@ -235,6 +253,9 @@ func auditMaterialKind(kind, name string) string {
 		return "filing_form"
 	case filingPackageReport:
 		return "classification_report"
+	}
+	if kind == filingpolicy.DirectDocumentKind {
+		return kind
 	}
 	if filingPackageMetadata(name) {
 		return ""

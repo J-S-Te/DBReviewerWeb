@@ -220,6 +220,7 @@ func (s *Service) detailInScope(ctx context.Context, kind, id, institution strin
 	var item recordDetail
 	var profile string
 	var filingSubmittedAt *time.Time
+	var directDocument bool
 	row := s.db.QueryRow(ctx, "SELECT "+recordColumns+
 		`, COALESCE(c.filing_id::text,''),c.version,c.submission_profile,c.operator_origin,
 		   CASE WHEN $4<>'' THEN c.submitted_at END,
@@ -229,15 +230,18 @@ func (s *Service) detailInScope(ctx context.Context, kind, id, institution strin
 		   ) END,c.directory_person_id::text,c.directory_snapshot,
 		   c.classification_assessment,(c.operator_origin AND EXISTS(SELECT 1 FROM filing_withdrawal_requests w
 		      WHERE w.resource='filings' AND w.resource_id=c.id AND w.status='pending')),
-		   c.filing_number_provisional,c.report_implementation_id::text`+recordJoin+`
+		   c.filing_number_provisional,c.report_implementation_id::text,
+		   c.operator_origin AND EXISTS (SELECT 1 FROM case_attachments a WHERE a.case_id=c.id
+		     AND a.kind=$7 AND a.superseded_at IS NULL AND a.merge_history_scope IS NULL)`+recordJoin+`
 		 WHERE c.kind=$1 AND c.id=$2 AND c.discarded_at IS NULL
 		   AND ($3='' OR c.assessment_org=$3)
 		   AND ($4='' OR (c.kind='filing' AND c.organization_name=$4 AND`+operatorFilingBinding("$6")+`))`+
-		caseReadScope("$5"), kind, id, institution, operatorFilingScope(ctx), access.Districts(ctx), operatorUnitID(ctx))
+		caseReadScope("$5"), kind, id, institution, operatorFilingScope(ctx), access.Districts(ctx),
+		operatorUnitID(ctx), filingpolicy.DirectDocumentKind)
 	err := row.Scan(append(scanFields(&item.recordRow),
 		&item.FilingID, &item.Version, &profile, &item.operatorOrigin, &filingSubmittedAt, &item.ReceiptAvailable,
 		&item.AssessmentPersonID, &item.DirectorySnapshot, &item.Classification, &item.withdrawalPending,
-		&item.FilingNumberProvisional, &item.ImplementationID)...)
+		&item.FilingNumberProvisional, &item.ImplementationID, &directDocument)...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return recordDetail{}, ErrNotFound
 	}
@@ -257,7 +261,9 @@ func (s *Service) detailInScope(ctx context.Context, kind, id, institution strin
 	if filingSubmittedAt != nil {
 		item.SubmittedAt = filingSubmittedAt
 	}
-	if kind == filing {
+	if directDocument {
+		item.RequiredMaterials = []string{filingpolicy.DirectDocumentKind}
+	} else if kind == filing {
 		policy, policyErr := filingpolicy.Load(ctx, s.db, false)
 		if policyErr != nil {
 			return recordDetail{}, policyErr
