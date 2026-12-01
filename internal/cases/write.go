@@ -450,7 +450,7 @@ func submissionReady(ctx context.Context, tx pgx.Tx, kind, id string, input revi
 			}
 		}
 	}
-	required := requiredCaseMaterials(kind, current.submissionProfile)
+	required := requiredCaseMaterials(kind, current.submissionProfile, current.implementationID != nil)
 	var ready, hasIssue bool
 	scope := ""
 	if submitting && kind == filing {

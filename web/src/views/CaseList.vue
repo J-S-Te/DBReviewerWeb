@@ -128,7 +128,7 @@ refreshBusinessOnFocus(() => { if (route.path === '/' + props.kind) void refresh
                   </td>
                 </template>
                 <template v-else>
-                  <td class="code">{{ item.number }}</td><td class="emphasis">{{ item.systemName }}</td>
+                  <td class="code">{{ item.number || '未登记' }}</td><td class="emphasis">{{ item.systemName }}</td>
                   <td>{{ item.assessmentOrg }}</td><td>{{ formatTime(item.submittedAt) }}</td>
                   <td><span :class="'risk-' + (item.risk ?? '')">{{ item.risk ? risks[item.risk] : '—' }}</span></td>
                 </template>

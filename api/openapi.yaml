@@ -2661,27 +2661,27 @@ paths:
     post:
       operationId: createInstitutionReportImportDraft
       requestBody:
-        required: true
-        content:
-          multipart/form-data:
-            schema:
-              type: object
-              additionalProperties: false
-              required: [requestId, implementationId, file]
-              properties:
-                requestId: {type: string, format: uuid}
-                implementationId: {type: string, format: uuid}
-                assessmentPersonId:
-                  type: string
-                  format: uuid
-                  description: 单份新报时选择的本机构测评人员，批量上传时可暂不指定。
-                file:
-                  type: string
-                  format: binary
-                  description: 20 MiB 内的 PDF 或 DOCX，文件名使用单位名称+系统名称。
+        "$ref": "#/components/requestBodies/MatchedReportUpload"
       responses:
         '201':
           description: 草稿及附件已保存，相同请求标识和内容重试返回原草稿。
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Mutation"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/institution/reports/import-submissions":
+    parameters:
+    - "$ref": "#/components/parameters/FeedbackInstitution"
+    post:
+      operationId: submitInstitutionReportImport
+      description: 重新核对本机构的最新实施计划，计划已通过时仅凭报告原件提交初审。
+      requestBody:
+        "$ref": "#/components/requestBodies/MatchedReportUpload"
+      responses:
+        '201':
+          description: 原件及初审提交已保存，相同请求标识和内容重试返回原记录。
           content:
             application/json:
               schema:
@@ -12151,6 +12151,25 @@ components:
       in: cookie
       name: grade_business_session
   requestBodies:
+    MatchedReportUpload:
+      required: true
+      content:
+        multipart/form-data:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [requestId, implementationId, file]
+            properties:
+              requestId: {type: string, format: uuid}
+              implementationId: {type: string, format: uuid}
+              assessmentPersonId:
+                type: string
+                format: uuid
+                description: 可选的本机构测评人员。
+              file:
+                type: string
+                format: binary
+                description: 20 MiB 内的 PDF 或 DOCX，文件名使用单位名称+系统名称。
     MaterialCaseVersion:
       required: true
       description: 用提交操作时看到的报告版本防止误删已经流转的记录。
@@ -16272,7 +16291,7 @@ components:
             - assessment_conclusion
             - issues_recommendations
             - cover_basic_statement
-          minItems: 5
+          minItems: 1
           maxItems: 5
         filingId:
           type: string
@@ -18256,7 +18275,6 @@ components:
       - systemName
       - organizationName
       - assessmentOrg
-      - risk
       - status
       - filingId
       - version
@@ -18292,6 +18310,7 @@ components:
         filingId:
           type: string
           format: uuid
+        implementationId: {type: string, format: uuid}
         version:
           type: integer
           format: int64
@@ -18315,7 +18334,7 @@ components:
             - assessment_conclusion
             - issues_recommendations
             - cover_basic_statement
-          minItems: 5
+          minItems: 1
           maxItems: 5
     Precheck:
       type: object

@@ -30,12 +30,12 @@ export async function findReportPlans(institution: string, names: string[], quer
 }
 
 /**
- * 用途 上传一份预选报告并生成可补充的实际草稿。
+ * 用途 上传一份已匹配的报告原件并提交初审。
  * 参数 institution、file 为当前机构及原始文件，implementationId、id 为计划及请求标识，
  *      assessmentPersonId 为单份新报选择的测评人员。
- * 返回值 成功生成或重用的草稿回执。
+ * 返回值 初审提交回执，重试时复用已保存的报告。
  */
-export function uploadReportDraft(institution: string, file: File, implementationId: string, id: string,
+export function submitMatchedReport(institution: string, file: File, implementationId: string, id: string,
   assessmentPersonId?: string,
 ) {
   const body = new FormData()
@@ -43,5 +43,5 @@ export function uploadReportDraft(institution: string, file: File, implementatio
   body.append('implementationId', implementationId)
   body.append('requestId', id)
   if (assessmentPersonId) body.append('assessmentPersonId', assessmentPersonId)
-  return api<CaseMutation>('/institution/reports/import-drafts' + params({ institution }), { method: 'POST', body })
+  return api<CaseMutation>('/institution/reports/import-submissions' + params({ institution }), { method: 'POST', body })
 }

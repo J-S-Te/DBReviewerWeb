@@ -197,7 +197,7 @@ func (s *Service) readInstitutionReport(ctx context.Context, institution, id str
 		result.AllowedActions = append(result.AllowedActions, "delete")
 	}
 	if profile == institutionSubmissionProfile {
-		result.RequiredMaterials = institutionReportMaterials
+		result.RequiredMaterials = requiredCaseMaterials(report, profile, result.ImplementationID != nil)
 	}
 	return result, err
 }

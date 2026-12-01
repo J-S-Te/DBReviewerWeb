@@ -160,11 +160,12 @@ func lockedReportPlan(ctx context.Context, tx pgx.Tx, institution string,
 	return current, err
 }
 
-// importReportDraft 用途为原子登记已匹配计划的草稿及报告正文。
+// importReport 用途为原子登记已匹配实施计划的报告正文，并按入口送审或保存草稿。
 // 参数 ctx 控制操作，institution、selection、identity 为机构、关联选择及文件名，file 为已核验文件。
-// 返回值 实际草稿、是否为重复回执和业务或存储错误。
-func (s *Service) importReportDraft(ctx context.Context, institution string,
-	selection reportImportSelection, identity reportFileIdentity, file attachmentRow,
+// sendForReview 表示登记正文后是否直接提交初审。
+// 返回值 实际办理回执、是否复用已有记录和业务或存储错误。
+func (s *Service) importReport(ctx context.Context, institution string,
+	selection reportImportSelection, identity reportFileIdentity, file attachmentRow, sendForReview bool,
 ) (mutation, bool, error) {
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
@@ -176,6 +177,9 @@ func (s *Service) importReportDraft(ctx context.Context, institution string,
 	}
 	prior, err := priorReportImport(ctx, tx, institution, selection, file)
 	if !errors.Is(err, pgx.ErrNoRows) {
+		if err == nil && sendForReview && prior.Status == draft {
+			return mutation{}, false, ErrConflict
+		}
 		return prior, err == nil, err
 	}
 	plan, err := lockedReportPlan(ctx, tx, institution, identity, selection.implementationID)
@@ -193,10 +197,18 @@ func (s *Service) importReportDraft(ctx context.Context, institution string,
 	if err != nil {
 		return mutation{}, false, err
 	}
+	if sendForReview {
+		result, err = s.changeStatusInTx(ctx, tx, report, selection.requestID, reviewInput{
+			versionInput: versionInput{ExpectedVersion: result.Version}, Decision: submit, institution: institution,
+		})
+		if err != nil {
+			return mutation{}, false, err
+		}
+	}
 	return result, false, tx.Commit(ctx)
 }
 
-// priorReportImport 用途为同一请求返回已有草稿，防止重试产生重复记录。
+// priorReportImport 用途为同一请求返回已有报告，防止重试产生重复记录。
 // 参数 ctx、tx 为持有请求锁的事务，institution、selection、file 描述首次上传内容。
 // 返回值 业务回执、未找到时的 pgx.ErrNoRows，或标识冲突与数据库错误。
 func priorReportImport(ctx context.Context, tx pgx.Tx, institution string, selection reportImportSelection,

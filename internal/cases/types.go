@@ -43,6 +43,7 @@ type recordRow struct {
 type recordDetail struct {
 	recordRow
 	FilingID                string                     `json:"filingId,omitempty"`
+	ImplementationID        *string                    `json:"implementationId,omitempty"`
 	Version                 int64                      `json:"version"`
 	AllowedActions          []string                   `json:"allowedActions"`
 	RequiredMaterials       []string                   `json:"requiredMaterials,omitempty"`

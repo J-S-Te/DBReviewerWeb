@@ -5,6 +5,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 )
 
@@ -47,7 +48,10 @@ func TestInstitutionReportImportUsesLatestPlan(t *testing.T) {
 		len(detail.Attachments) != 1 || detail.Attachments[0].FileName != name {
 		t.Fatalf("报告草稿回读不符：%+v", detail)
 	}
-	assertError(t, requestJSON(handler, "POST", resource+"/submit"+scope, versionInput{created.Version}), 400, "materials_required")
+	sent := readResponse[mutation](t, requestJSON(handler, "POST", resource+"/submit"+scope, versionInput{created.Version}), 200)
+	if sent.Status != pendingInitial {
+		t.Fatalf("此前已匹配的草稿未进入初审：%+v", sent)
+	}
 }
 
 // TestInstitutionReportImportPreservesSelectedPerson 验证单份导入保留机构选择的测评人员。
@@ -99,6 +103,68 @@ func TestInstitutionReportImportPreservesSelectedPerson(t *testing.T) {
 	final := readResponse[mutation](t, reviewRequest(handler, admin, approve, "", initial.Version), 200)
 	if initial.Status != pendingFinal || final.Status != approved {
 		t.Fatalf("无编号及结论的报告应能通过初审和终审：%+v / %+v", initial, final)
+	}
+}
+
+// TestInstitutionReportImportSubmitsOriginal 验证报告原件和初审留痕原子入库，重复上传保持同一回执。
+// 参数 t 为隔离数据库及临时材料目录的测试上下文。
+// 返回值 无。
+func TestInstitutionReportImportSubmitsOriginal(t *testing.T) {
+	service, handler := fixtureService(t)
+	filing := approvedFiling(t, handler, "BA-REPORT-DIRECT")
+	plan := seedReportImportPlan(t, service, filing.ID, "2026-11-28T09:00:00Z", approved)
+	reportDirectoryFixture(t, service)
+	const name = "测试单位+监管系统.pdf"
+	const requestID = "00000000-0000-4000-8000-000000009508"
+	scope := firstSubmissionScope("测评中心")
+	path := institutionBase + "/reports/import-submissions"
+	assertError(t, importReportRequest(t, handler, path+firstSubmissionScope("其他机构"), requestID, plan, name), 409, "implementation_changed")
+	if _, err := service.db.Exec(t.Context(), `ALTER TABLE case_review_events
+		ADD CONSTRAINT qa_reject_import_submit CHECK (action <> 'submit') NOT VALID`); err != nil {
+		t.Fatal(err)
+	}
+	assertError(t, importReportRequest(t, handler, path+scope, requestID, plan, name), 500, "internal_error")
+	resource := institutionBase + "/reports/" + requestID
+	assertError(t, requestJSON(handler, "GET", resource+scope, nil), 404, "not_found")
+	if _, err := service.db.Exec(t.Context(), `ALTER TABLE case_review_events DROP CONSTRAINT qa_reject_import_submit`); err != nil {
+		t.Fatal(err)
+	}
+	created := readResponse[mutation](t, importReportRequest(t, handler, path+scope, requestID, plan, name), 201)
+	replay := readResponse[mutation](t, importReportRequest(t, handler, path+scope, requestID, plan, name), 201)
+	if created != replay || created.Status != pendingInitial {
+		t.Fatalf("直接送审及重试回执不符：%+v / %+v", created, replay)
+	}
+	detail := readResponse[institutionReport](t, requestJSON(handler, "GET", resource+scope, nil), 200)
+	if detail.SubmittedAt == nil || detail.CanCorrect || detail.Number != "" || detail.Risk != "" ||
+		detail.AssessmentPersonID != nil || !slices.Equal(detail.RequiredMaterials, []string{"report_file"}) ||
+		len(detail.Attachments) != 1 || detail.Attachments[0].FileName != name {
+		t.Fatalf("仅凭报告原件送审后的详情不符：%+v", detail)
+	}
+	assertImportedReportReview(t, handler, created)
+}
+
+// assertImportedReportReview 验证直传报告可以由监管端读取原件并正常流转。
+// 参数 t 为测试上下文，handler 为实际路由，item 为机构上传回执。
+// 返回值 无。
+func assertImportedReportReview(t *testing.T, handler http.Handler, item mutation) {
+	t.Helper()
+	path := reportsURL + "/" + item.ID
+	files := readResponse[itemResponse[Attachment]](t, requestJSON(handler, "GET", path+"/attachments", nil), 200)
+	if len(files.Items) != 1 {
+		t.Fatalf("监管端报告原件数量不符：%+v", files)
+	}
+	response := requestJSON(handler, "GET", path+"/attachments/"+files.Items[0].ID, nil)
+	if response.Code != 200 || response.Body.String() != testPDF {
+		t.Fatalf("监管端未能下载报告原件：%d", response.Code)
+	}
+	items := readResponse[itemResponse[reviewEvent]](t, requestJSON(handler, "GET", path+"/review-history", nil), 200)
+	if len(items.Items) != 1 || items.Items[0].Action != submit || items.Items[0].ToStatus != pendingInitial {
+		t.Fatalf("上传重试后送审留痕不符：%+v", items)
+	}
+	initial := readResponse[mutation](t, reviewRequest(handler, path, approve, "", item.Version), 200)
+	final := readResponse[mutation](t, reviewRequest(handler, path, approve, "", initial.Version), 200)
+	if final.Status != approved {
+		t.Fatalf("报告未能完成监管审核：%+v", final)
 	}
 }
 

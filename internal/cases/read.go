@@ -220,7 +220,7 @@ func (s *Service) detailInScope(ctx context.Context, kind, id, institution strin
 		   ) END,c.directory_person_id::text,c.directory_snapshot,
 		   c.classification_assessment,(c.operator_origin AND EXISTS(SELECT 1 FROM filing_withdrawal_requests w
 		      WHERE w.resource='filings' AND w.resource_id=c.id AND w.status='pending')),
-		   c.filing_number_provisional`+recordJoin+`
+		   c.filing_number_provisional,c.report_implementation_id::text`+recordJoin+`
 		 WHERE c.kind=$1 AND c.id=$2 AND c.discarded_at IS NULL
 		   AND ($3='' OR c.assessment_org=$3)
 		   AND ($4='' OR (c.kind='filing' AND c.organization_name=$4 AND`+operatorFilingBinding("$6")+`))`+
@@ -228,7 +228,7 @@ func (s *Service) detailInScope(ctx context.Context, kind, id, institution strin
 	err := row.Scan(append(scanFields(&item.recordRow),
 		&item.FilingID, &item.Version, &profile, &item.operatorOrigin, &filingSubmittedAt, &item.ReceiptAvailable,
 		&item.AssessmentPersonID, &item.DirectorySnapshot, &item.Classification, &item.withdrawalPending,
-		&item.FilingNumberProvisional)...)
+		&item.FilingNumberProvisional, &item.ImplementationID)...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return recordDetail{}, ErrNotFound
 	}
@@ -242,7 +242,7 @@ func (s *Service) detailInScope(ctx context.Context, kind, id, institution strin
 		item.AllowedActions = []string{}
 	}
 	if profile == institutionSubmissionProfile {
-		item.RequiredMaterials = institutionReportMaterials
+		item.RequiredMaterials = requiredCaseMaterials(report, profile, item.ImplementationID != nil)
 	}
 	if filingSubmittedAt != nil {
 		item.SubmittedAt = filingSubmittedAt

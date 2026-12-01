@@ -122,7 +122,7 @@ func (h endpoint) operatorFilingDetail(w http.ResponseWriter, r *http.Request) {
 	if caseEditable(r.Context(), filing, item.Status, item.operatorOrigin) {
 		item.AllowedActions = allowedActions(draft)
 	}
-	item.RequiredMaterials = requiredCaseMaterials(filing, legacySubmissionProfile)
+	item.RequiredMaterials = requiredCaseMaterials(filing, legacySubmissionProfile, false)
 	item.AssessmentOrgOptional = item.operatorOrigin
 	respond(w, http.StatusOK, item, err)
 }

@@ -17,7 +17,8 @@ import { api, ApiError, errorText, isAbort } from '../lib/api'
 import { directorySnapshotLabel } from '../lib/directory'
 import { refreshWorkbench } from '../lib/workbench'
 import { caseLabels, formatTime, knownActions, levels, risks, statuses,
-  type Attachment, type CaseDetail, type CaseKind, type CaseMutation, type Page, type Review, type ReviewAction,
+  type Attachment, type CaseDetail, type CaseKind, type CaseMutation,
+  type Page, type Review, type ReviewAction,
 } from '../lib/domain'
 
 const props = defineProps<{ kind: CaseKind }>()
@@ -40,7 +41,7 @@ const filingSections = [
   { id: 'filing-precheck', title: '材料规则预审' },
   { id: 'filing-history', title: '审核记录' },
 ]
-const reportTab = ref<'overview' | 'extraction' | 'compliance' | 'comparison' | 'result' | 'history' | 'attachments'>('overview')
+const reportTab = ref<'overview' | 'extraction' | 'compliance' | 'comparison' | 'result' | 'history'>('overview')
 const attachments = shallowRef<Attachment[]>([])
 const history = shallowRef<Review[]>([])
 const loading = ref(false)
@@ -54,6 +55,7 @@ const command = ref<ReviewAction | 'submit'>('submit')
 const comment = ref('')
 const assignedFilingNumber = ref('')
 const changing = ref(false)
+const reportSourceSaving = ref(false)
 const actionError = ref('')
 const actionNotice = ref('')
 const stale = ref(false)
@@ -65,7 +67,8 @@ const decisionText = computed(() => record.value?.status === 'pending_final' ? '
 const assignsFilingNumber = computed(() => props.kind === 'filings' && command.value === 'approve'
   && record.value?.status === 'pending_final' && (!record.value.number || record.value.filingNumberProvisional))
 const numberLabel = computed(() => record.value?.filingNumberProvisional ? '预填备案编号' : label.value.number)
-const numberPlaceholder = computed(() => record.value?.filingNumberProvisional ? '未填写' : '待分配')
+const numberPlaceholder = computed(() => props.kind === 'reports' ? '未登记'
+  : record.value?.filingNumberProvisional ? '未填写' : '待分配')
 const returnedCase = computed(() => record.value?.status === 'returned')
 const submitText = computed(() => returnedCase.value ? '重新提交' : '提交审核')
 const returnReason = computed(() => returnedCase.value
@@ -160,6 +163,23 @@ function refresh() {
 }
 
 /**
+ * 用途 上传监管端报告原件，并在允许送审前刷新对应的记录版本。
+ * 参数 body 为含报告原件及材料类别的上传表单。
+ * 返回值 已登记的附件，上传失败时返回服务端错误。
+ */
+async function saveReportSource(body: FormData) {
+  const sourcePath = path.value
+  reportSourceSaving.value = true
+  try {
+    const file = await api<Attachment>(sourcePath + '/attachments', { method: 'POST', body })
+    if (path.value === sourcePath) await refresh()
+    return file
+  } finally {
+    reportSourceSaving.value = false
+  }
+}
+
+/**
  * 用途 在备案详情窗口内滚动到指定分区，并将键盘焦点移入该分区。
  * 参数 id 为分区的元素标识。
  * 返回值 无。
@@ -176,7 +196,7 @@ function jumpToFilingSection(id: string) {
  * 返回值 无。
  */
 function confirm(value: ReviewAction | 'submit') {
-  if (changing.value || loading.value || !record.value?.allowedActions.includes(value)) return
+  if (changing.value || loading.value || reportSourceSaving.value || !record.value?.allowedActions.includes(value)) return
   command.value = value
   comment.value = ''
   assignedFilingNumber.value = assignsFilingNumber.value ? record.value.number : ''
@@ -263,7 +283,7 @@ function navigateRecord() {
  */
 function syncVisibleReport() {
   if (document.visibilityState !== 'visible' || !record.value ||
-    summaryRequest || changing.value || dialog.value?.open) return
+    summaryRequest || changing.value || reportSourceSaving.value || dialog.value?.open) return
   void loadRecord(true)
 }
 
@@ -312,7 +332,7 @@ onBeforeUnmount(() => {
               <Pencil :size="16" aria-hidden="true" />{{ returnedCase ? '编辑补正' : '编辑草稿' }}
             </RouterLink>
             <button v-if="record.allowedActions.includes('submit')" type="button" class="button primary"
-              :disabled="changing" @click="confirm('submit')">
+              :disabled="changing || reportSourceSaving" @click="confirm('submit')">
               <Send :size="16" aria-hidden="true" />{{ submitText }}
             </button>
             </template>
@@ -352,8 +372,6 @@ onBeforeUnmount(() => {
             :aria-pressed="reportTab === 'result'" @click="reportTab = 'result'">测评结论登记</button>
           <button class="v2-tab" type="button" :class="{ active: reportTab === 'history' }"
             :aria-pressed="reportTab === 'history'" @click="reportTab = 'history'">审核留痕</button>
-          <button class="v2-tab" type="button" :class="{ active: reportTab === 'attachments' }"
-            :aria-pressed="reportTab === 'attachments'" @click="reportTab = 'attachments'">附件</button>
         </nav>
         <div class="detail-grid">
           <div v-show="kind === 'filings' || reportTab !== 'history'" class="detail-main">
@@ -394,10 +412,8 @@ onBeforeUnmount(() => {
                 </template>
               </div>
             </section>
-            <AttachmentPanel v-show="kind === 'filings' || reportTab === 'attachments'" :key="path"
-              :id="kind === 'filings' ? 'filing-materials' : undefined"
-              :tabindex="kind === 'filings' ? -1 : undefined"
-              :path="path" :kind="kind" :attachments="attachments"
+            <AttachmentPanel v-if="kind === 'filings'" :key="path" id="filing-materials" tabindex="-1"
+              :path="path" kind="filings" :attachments="attachments"
               :required="record.requiredMaterials"
               :editable="canEditCase && record.allowedActions.includes('edit')" :loading="attachmentsLoading" :error="attachmentError"
               @uploaded="refresh" @retry="loadAttachments" />
@@ -420,8 +436,11 @@ onBeforeUnmount(() => {
                 </div>
               </section>
             </template>
-            <div v-if="canEditCase && reportTab === 'extraction'">
-              <ReportExtractionPanel :key="path" :path="path" :attachments="attachments" />
+            <div v-if="kind === 'reports' && canEditCase && reportTab === 'extraction'">
+              <ReportExtractionPanel :key="path" :path="path" :attachments="attachments"
+                :upload-source="record.allowedActions.includes('edit') ? saveReportSource : undefined"
+                :uploading="reportSourceSaving" :attachment-error="attachmentError"
+                @retry-attachments="loadAttachments" />
             </div>
             <ReportHistory v-if="kind === 'reports' && reportTab === 'comparison'" :key="path" :path="path" />
             <AssessmentResultPanel v-if="kind === 'reports' && reportTab === 'result'" :key="path"
