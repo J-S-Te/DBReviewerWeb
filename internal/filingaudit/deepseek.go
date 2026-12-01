@@ -136,7 +136,7 @@ var ErrNoReviewMaterials = errors.New("本批次没有定级报告或备案表�
 func documentSpecialtyPrompt(kind string) string {
 	switch kind {
 	case form:
-		return filingFormReviewPrompt
+		return filingFormReviewPrompt + filingIndustryPrompt
 	case report:
 		return classificationReportReviewPrompt
 	case ExpertOpinion:
