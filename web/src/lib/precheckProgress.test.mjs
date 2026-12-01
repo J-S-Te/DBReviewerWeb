@@ -9,6 +9,7 @@ test('排队从零开始，读取和汇总阶段没有估算进度', () => {
   assert.equal(precheckProgress({ status: 'running', progressStage: 'materials' })?.value, undefined)
   const summary = precheckProgress({ status: 'running', progressStage: 'deepseek_summary',
     materialReviewTotal: 1, materialReviews: [material] })
+  assert.equal(summary?.message, 'AI 正在汇总终审')
   assert.equal(summary?.value, undefined)
   assert.deepEqual(summary?.count, { processed: 1, total: 1 })
 })

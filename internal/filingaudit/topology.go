@@ -159,6 +159,58 @@ func preserveTopologyReviews(results []Result, files []reviewedDocument) {
 	}
 }
 
+// AppendLocalTopologyEvidence 用途为给最终资产结论补充本机 OCR 及原图出处。
+// 参数 results 为准备交付的检查结论，docs 为本次读取的材料及本地识别结果。
+// 返回值 无，保留已有视觉核验状态和明确发现的问题。
+func AppendLocalTopologyEvidence(results []Result, docs []Document) {
+	index := slices.IndexFunc(results, func(check Result) bool { return check.RuleID == "assets" })
+	if index < 0 || results[index].TopologyStatus == topologyObserved {
+		return
+	}
+	check := &results[index]
+	var found bool
+	for _, doc := range docs {
+		if doc.Kind == report && appendTopologyText(check, doc) {
+			found = true
+		}
+	}
+	if !found {
+		return
+	}
+	if check.TopologyStatus == "" {
+		check.TopologyStatus = topologyPending
+	}
+	if check.Status != "fail" {
+		check.Status = "manual"
+	}
+	check.Message = "已在本机识别拓扑图中的文字标签，设备连线和边界仍待图文核验。\n" + check.Message
+}
+
+// appendTopologyText 用途为在同一原图出处展示其 OCR 转写，避免重复的原件链接。
+// 参数 check 为最终资产结论，doc 为有本地识别结果的定级报告。
+// 返回值 有至少一处可引用的标签时为真。
+func appendTopologyText(check *Result, doc Document) bool {
+	var found bool
+	for _, item := range doc.LocalTopologyText {
+		if strings.TrimSpace(item.Text) == "" || item.Location == "" {
+			continue
+		}
+		ref := Evidence{AttachmentID: doc.AttachmentID, FileName: doc.FileName, Location: item.Location,
+			Quote: boundedEvidenceQuote("本机 OCR 转写（仅文字）："+item.Text, 480), Kind: "image_location"}
+		index := slices.IndexFunc(check.Evidence, func(existing Evidence) bool {
+			return existing.Kind == ref.Kind && existing.AttachmentID == ref.AttachmentID &&
+				existing.FileName == ref.FileName && existing.Location == ref.Location
+		})
+		if index < 0 {
+			check.Evidence = append(check.Evidence, ref)
+		} else {
+			check.Evidence[index] = ref
+		}
+		found = true
+	}
+	return found
+}
+
 // topologyStatusText 用途为把后台实际执行状态转换为可追溯的审核提示。
 // 参数 status 为报告拓扑图的已知核验状态。
 // 返回值 对应该次实际处理状态的说明。

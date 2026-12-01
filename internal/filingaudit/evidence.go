@@ -14,11 +14,18 @@ const (
 
 // Document 是备案附件或其归档成员中已读取的正文。
 type Document struct {
-	AttachmentID string
-	FileName     string
-	Kind         string
-	Lines        []Line
-	Images       []Image
+	AttachmentID      string
+	FileName          string
+	Kind              string
+	Lines             []Line
+	Images            []Image
+	LocalTopologyText []TopologyText `json:"-"`
+}
+
+// TopologyText 保存本机识别出的图中文字及其原件位置。
+type TopologyText struct {
+	Location string
+	Text     string
 }
 
 // Line 指向原件的物理页、文档段落或表格行。
@@ -186,10 +193,17 @@ func filled(text string) bool {
 // 参数 text 为从原件获取的真实文本。
 // 返回值 可展示的有界证据摘录。
 func evidenceQuote(text string) string {
+	return boundedEvidenceQuote(text, 240)
+}
+
+// boundedEvidenceQuote 用途为给不同的证据来源应用相同的脱敏和长度限制。
+// 参数 text 为证据来源的文字，limit 为允许显示的最大字符数。
+// 返回值 已脱敏的证据摘录，超出限制时追加省略号。
+func boundedEvidenceQuote(text string, limit int) string {
 	text = maskPersonalData(text)
 	characters := []rune(strings.Join(strings.Fields(text), " "))
-	if len(characters) > 240 {
-		return string(characters[:240]) + "…"
+	if len(characters) > limit {
+		return string(characters[:limit]) + "…"
 	}
 	return string(characters)
 }

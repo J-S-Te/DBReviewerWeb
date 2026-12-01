@@ -146,6 +146,24 @@ EOF
   install -m 0644 "$transaction/service" "$units/$service"
 }
 
+# 用途 记录已上线服务是否具备本机拓扑文字识别所需的中英文语料。
+# 参数 $1 为服务进程 ID，$2 为服务进程的 PATH。
+# 返回值 无，识别工具缺失时记录实际状态，保留预审的文字审核能力。
+report_topology_ocr_runtime() {
+  local prefix languages
+  local -a ocr_env=("PATH=$2" LANG=C LC_ALL=C)
+  prefix=$(tr '\0' '\n' < "/proc/$1/environ" | sed -n 's/^TESSDATA_PREFIX=//p') || prefix=""
+  if [[ -n "$prefix" ]]; then
+    ocr_env+=("TESSDATA_PREFIX=$prefix")
+  fi
+  if languages=$(env -i "${ocr_env[@]}" timeout 5s tesseract --list-langs 2>/dev/null) &&
+    grep -Fxq chi_sim <<<"$languages" && grep -Fxq eng <<<"$languages"; then
+    printf '%s\n' '本机拓扑 OCR 可用，已确认中英文语料。'
+  else
+    printf '%s\n' '本机拓扑 OCR 暂不可用，请核对 Tesseract 及中英文语料。' >&2
+  fi
+}
+
 # 用途 检查本次构建的进程、数据库和前端首页均可用。
 # 参数 无，读取 systemd 主进程的实际监听地址并使用发布产物校验。
 # 返回值 检查通过返回 0，进程未就绪或响应不一致返回非零。
@@ -176,7 +194,8 @@ check_release() {
   curl "${scheme_check[@]}" --noproxy '*' -fsS --max-time 3 "$endpoint/" -o "$transaction/index" 2>/dev/null &&
     cmp -s "$transaction/index" "$web/index.html" &&
     curl "${scheme_check[@]}" --noproxy '*' -fsS --max-time 3 "$endpoint$entry" -o "$transaction/entry" 2>/dev/null &&
-    cmp -s "$transaction/entry" "$web$entry"
+    cmp -s "$transaction/entry" "$web$entry" || return 1
+  report_topology_ocr_runtime "$pid" "$service_path"
 }
 
 # 用途 发布失败时恢复原有业务进程和前端配置，并清理本次临时文件。

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -435,12 +436,22 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 		result.failure = "材料正文暂时无法检查，请重新发起预审。"
 		return result, nil
 	}
+	// 本机 OCR 只在结论即将返回时补入，避免进入模型请求和模型检查点。
+	defer func() {
+		if resultErr == nil {
+			filingaudit.AppendLocalTopologyEvidence(result.checks, docs)
+		}
+	}()
 	if run != nil {
 		run.unit, run.unitKey = unit, unitFingerprint(unit)
 	}
 	stage := "local_rules"
 	if s.assessor != nil {
-		checks, modelErr, progressErr := s.assessContents(ctx, docs, materials, unit, run, progress)
+		modelDocs := slices.Clone(docs)
+		for i := range modelDocs {
+			modelDocs[i].LocalTopologyText = nil
+		}
+		checks, modelErr, progressErr := s.assessContents(ctx, modelDocs, materials, unit, run, progress)
 		if errors.Is(progressErr, errAIInputSuperseded) {
 			return result, nil
 		}

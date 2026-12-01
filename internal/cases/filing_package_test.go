@@ -39,15 +39,17 @@ func TestAuditPackageDetectsOptionalReviewMaterials(t *testing.T) {
 	var parsed []string
 	budget := int64(maxAuditInputBytes)
 	docs := auditPackageContent(t.Context(), archive, Attachment{FileName: "材料.zip", Size: int64(len(data))},
-		&budget, maxAuditDocuments, func(_ context.Context, name string, _ io.ReaderAt, _ int64) ([]filingaudit.Line, []filingaudit.Image, error) {
+		&budget, maxAuditDocuments, func(_ context.Context, doc filingaudit.Document, name string,
+			_ io.ReaderAt, _ int64,
+		) (filingaudit.Document, error) {
 			parsed = append(parsed, name)
 			if name == "附件A.pdf" {
-				return []filingaudit.Line{{Text: "备案授权委托书"}}, nil, nil
+				doc.Lines = []filingaudit.Line{{Text: "备案授权委托书"}}
 			}
 			if name == "其它证明.pdf" {
-				return []filingaudit.Line{{Text: "其他用途的说明，正文提到专家意见表。"}}, nil, nil
+				doc.Lines = []filingaudit.Line{{Text: "其他用途的说明，正文提到专家意见表。"}}
 			}
-			return nil, nil, nil
+			return doc, nil
 		})
 	if len(docs) != 4 || !reflect.DeepEqual(parsed[:2], []string{"备案表.pdf", "定级报告.pdf"}) {
 		t.Fatalf("主材料应优先且只有相关辅助材料进入预审：%+v，读取 %v", docs, parsed)
