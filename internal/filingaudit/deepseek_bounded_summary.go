@@ -75,7 +75,7 @@ func (review boundedSummaryGroup) body(rules []Rule) ([]byte, []preparedSource, 
 	return input, sources, err
 }
 
-// summarizeBoundedGroup 用途为在保持证据完整的前提下拆分超限的终审组。
+// summarizeBoundedGroup 用途为在保持证据完整的前提下拆分超限或缺项的终审组。
 // 参数 ctx、review、rules 为任务、组输入及规则范围，partial 收集仍需跨组核实的结果。
 // 返回值 各项完整结论和覆盖或执行错误，已完成的独立规则写入检查点。
 func (d *DeepSeek) summarizeBoundedGroup(ctx context.Context, review boundedSummaryGroup,
@@ -103,7 +103,8 @@ func (d *DeepSeek) summarizeBoundedGroup(ctx context.Context, review boundedSumm
 	var checks []Result
 	if len(input) <= summaryInputLimit {
 		checks, err = d.requestBoundedSummaryGroup(ctx, input, sources, rules, review.store)
-		if !errors.Is(err, modelOutputLimit) || len(rules) == 1 {
+		missingItems := err == nil && ctx.Err() == nil && len(checks) < len(rules)
+		if len(rules) == 1 || (!missingItems && !errors.Is(err, modelOutputLimit)) {
 			return checks, err
 		}
 	} else if len(rules) == 1 {
@@ -221,7 +222,7 @@ func (d *DeepSeek) summarizeMaterialPart(ctx context.Context, part boundedSummar
 		})
 }
 
-// requestBoundedSummaryGroup 用途为发送一次组内终审并按当前规则和原文核验结果。
+// requestBoundedSummaryGroup 用途为按当前规则和原文核验终审，单项截断时加额重试。
 // 参数 ctx、input、sources、rules、store 为任务、已限长输入、真实原文、规则及租约存储。
 // 返回值 通过本轮校验的检查项或请求错误，截断前全组已核验时可完成本组。
 func (d *DeepSeek) requestBoundedSummaryGroup(ctx context.Context, input []byte,
@@ -235,7 +236,21 @@ func (d *DeepSeek) requestBoundedSummaryGroup(ctx context.Context, input []byte,
 		return nil, err
 	}
 	checks, err := d.completeScopedReview(ctx, SummarizingReview, wire, sources, rules, store)
-	if errors.Is(err, modelOutputLimit) && len(checks) == len(rules) && !hasInvalidReviewEvidence(checks) {
+	if !errors.Is(err, modelOutputLimit) {
+		return checks, err
+	}
+	if reusableRuleChecks(checks, rules) {
+		return checks, nil
+	}
+	if len(rules) != 1 || ctx.Err() != nil {
+		return checks, err
+	}
+	retryWire, retryErr := d.increaseOutputBudget(wire)
+	if retryErr != nil {
+		return checks, retryErr
+	}
+	checks, err = d.completeScopedReview(ctx, SummarizingReview, retryWire, sources, rules, store)
+	if errors.Is(err, modelOutputLimit) && reusableRuleChecks(checks, rules) {
 		return checks, nil
 	}
 	return checks, err
