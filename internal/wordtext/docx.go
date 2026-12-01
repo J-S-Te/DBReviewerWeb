@@ -35,7 +35,7 @@ func DOCX(source io.ReaderAt, size int64) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return readParagraphs(part, nil)
+	return readParagraphs(part, nil, nil)
 }
 
 // DOCXWithTables 用途 同时读取正文段落及顶层表格单元格的文字和直接底纹。
@@ -47,7 +47,7 @@ func DOCXWithTables(source io.ReaderAt, size int64) ([]string, []Table, error) {
 		return nil, nil, err
 	}
 	var tables tableReader
-	paragraphs, err := readParagraphs(part, &tables)
+	paragraphs, err := readParagraphs(part, &tables, nil)
 	return paragraphs, tables.tables, err
 }
 
@@ -100,13 +100,16 @@ type paragraphReader struct {
 	gotBody    bool
 }
 
+type paragraphObserver func(xml.Token, *paragraphReader, int, int)
+
 // readParagraphs 按正文顺序读取 Word 段落，包括表格单元格内的段落。
-// 参数 source 为经限长的 DOCX 正文，tables 用于可选的表格读取。
+// 参数 source 为经限长的 DOCX 正文，tables 与 observe 为可选的表格读取器和 XML 位置观察器。
 // 返回值 含空段落的有序段落文本，或无法解析的错误。
-func readParagraphs(source []byte, tables *tableReader) ([]string, error) {
+func readParagraphs(source []byte, tables *tableReader, observe paragraphObserver) ([]string, error) {
 	decoder := xml.NewDecoder(bytes.NewReader(source))
 	var state paragraphReader
 	for {
+		before := int(decoder.InputOffset())
 		token, err := decoder.Token()
 		if err == io.EOF && len(state.stack) == 0 && state.gotBody {
 			return state.paragraphs, nil
@@ -119,6 +122,9 @@ func readParagraphs(source []byte, tables *tableReader) ([]string, error) {
 			if !state.start(node.Name) {
 				return nil, ErrInvalid
 			}
+			if observe != nil {
+				observe(node, &state, before, int(decoder.InputOffset()))
+			}
 			if state.paragraph > 0 && isWordName(node.Name) && node.Name.Local == "sym" {
 				state.buffer.WriteString(wordCheckboxSymbol(node.Attr))
 			}
@@ -126,6 +132,9 @@ func readParagraphs(source []byte, tables *tableReader) ([]string, error) {
 				tables.start(node, &state)
 			}
 		case xml.EndElement:
+			if observe != nil {
+				observe(node, &state, before, int(decoder.InputOffset()))
+			}
 			if !state.end() {
 				return nil, ErrInvalid
 			}

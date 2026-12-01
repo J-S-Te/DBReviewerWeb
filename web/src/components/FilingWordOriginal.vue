@@ -12,6 +12,7 @@ const emit = defineEmits<{ failed: []; located: [found: boolean]; geometry: [] }
 const documentHTML = ref('')
 const frame = ref<HTMLIFrameElement>()
 let request: AbortController | undefined
+let anchorPrefix = ''
 
 /**
  * 用途 在隔离的页面中显示原始 DOCX 的版式，禁止文档脚本及外部资源加载。
@@ -23,12 +24,14 @@ async function read() {
   const current = new AbortController()
   request = current
   documentHTML.value = ''
+  anchorPrefix = ''
   try {
     const [response, { defaultOptions, renderAsync }] = await Promise.all([
       fetch(props.url, { signal: current.signal, redirect: 'error' }),
       import('docx-preview'),
     ])
     if (!response.ok) throw new Error('Word 原件读取失败')
+    const prefix = response.headers.get('X-Filing-Word-Anchor-Prefix') ?? ''
     const data = await response.blob()
     if (current.signal.aborted) return
     const page = document.createElement('div')
@@ -39,6 +42,7 @@ async function read() {
     })
     if (current.signal.aborted) return
     if (!page.querySelector('section.docx')) throw new Error('Word 原件没有可预览的页面')
+    if (/^filing_review_[a-f0-9]{16}_$/.test(prefix)) anchorPrefix = prefix
     prepareWordCellPictures(page)
     page.querySelectorAll('script,iframe,object,embed,link,meta,base,form').forEach(node => node.remove())
     page.querySelectorAll('a[href]').forEach(link => link.removeAttribute('href'))
@@ -80,10 +84,14 @@ function revealCitation() {
   const paragraphs = Array.from(content.querySelectorAll<HTMLElement>('section.docx > article p'))
   const pages = Array.from(content.querySelectorAll('section.docx'))
   const pageNumbers = new Map<Element | null, number>(pages.map((page, index) => [page, index]))
+  const markers = anchorPrefix ? content.querySelectorAll(`[id="${anchorPrefix}${citation.paragraph}"]`) : []
+  const anchorIndexes = Array.from(new Set(Array.from(markers, marker =>
+    paragraphs.indexOf(marker.closest('p') as HTMLElement))))
   const match = wordLayoutParagraphIndex(citation.document, citation.paragraph,
     paragraphs.map(wordLayoutParagraphText), {
       pages: paragraphs.map(paragraph => pageNumbers.get(paragraph.closest('section.docx'))),
       quote: citation.quote,
+      anchorIndexes,
     })
   const paragraph = match === undefined ? undefined : paragraphs[match]
   const anchor = paragraph?.getClientRects().length ? paragraph : undefined

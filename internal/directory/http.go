@@ -4,8 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
+	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -29,7 +32,29 @@ func Register(mux *http.ServeMux, pool *pgxpool.Pool) {
 	registerDirectory(mux, publicDirectory, endpoint{service: s})
 	registerDirectory(mux, institutionDirectory, endpoint{service: s, scoped: true})
 	mux.HandleFunc("GET "+publicDirectory+"/options", s.optionsHTTP)
+	mux.HandleFunc("GET "+publicDirectory+"/unit-areas", unitAreasHTTP)
 	mux.HandleFunc("POST "+institutionDirectory+"/units/{id}/link", endpoint{service: s, scoped: true}.linkHTTP)
+}
+
+// unitAreasHTTP 用途为从系统区划字典生成单位档案的区县下拉选项。
+// 参数 w 为响应，区划资料由名录和监管范围共用的字典提供。
+// 返回值 无，响应按区划编码排序的选项及可保存的标准名称。
+func unitAreasHTTP(w http.ResponseWriter, _ *http.Request) {
+	type area struct {
+		Code  string `json:"code"`
+		Name  string `json:"name"`
+		Label string `json:"label"`
+	}
+	items := make([]area, 0, len(regulatorAreas))
+	for _, code := range slices.Sorted(maps.Keys(regulatorAreas)) {
+		name := regulatorAreas[code]
+		label := name
+		if strings.HasSuffix(code, "00") {
+			label += "本级"
+		}
+		items = append(items, area{Code: code, Name: name, Label: label})
+	}
+	respond(w, http.StatusOK, page[area]{Items: items}, nil)
 }
 
 // registerDirectory 注册两个办理角色统一的目录入口。

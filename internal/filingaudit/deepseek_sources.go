@@ -12,6 +12,7 @@ import (
 // Image 保存从实际备案附件提取的有界图片及其原件位置。
 type Image struct {
 	Approved bool
+	Topology bool `json:",omitempty"`
 	RuleID   string
 	Question string
 	Location string

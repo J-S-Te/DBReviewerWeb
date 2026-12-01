@@ -19,7 +19,7 @@ JSON 示例：{"items":[{"ruleId":"protection_level","status":"manual","message"
 comparisons 的 status 只能是 match、conflict 或 unresolved。match 和 conflict 必须引用双方原文并说明对象和口径。
 不可把近似名称、不同角色、分项与最终等级或不同时间当成矛盾。关联不清用 unresolved。
 日期按同一对象和同一时间含义核对，仅对照双方明确记载的定级或实际投运日期。报告仅载建设年月、落款日期或未写本就无需在报告重复的日期时，保留备案表内时序核对结论。投入运行可早于定级，填表可与定级同日或在其之后。备案表填表早于定级是表内问题，保留为 classification_date 的单件 fail 并引用该表两处日期。
-等级冲突的 message 首句指出具体材料、冲突位置及实际等级，紧接写明与其不一致的同口径位置、各自值及依据。证据不足以确定应改哪一处时，并列有矛盾的各处。全文同一原因引起的重复冲突合为一条。
+已证实的同口径等级冲突归为“前后不一致”。message 以“【前后不一致】”开头，直接指出具体材料、冲突位置及实际等级，紧接写明同一分项各处的实际值及依据。证据不足以确定应改哪一处时，并列有矛盾的各处。矩阵错标和正文、结论表、备案表的同一处矛盾合为一条。
 按表二对象名称、表四云服务商或客户字段、报告 R02 定级范围及 R10 服务对象关联本次对象和角色。仅比较同一对象和同一职责。平台等级与业务系统等级分别对应各自对象。
 资产比较先区分部署范围、网络性质、云部署模式和数据存储平台。局域网、业务专网与公有云可并存。按表六 12 与 R04 核对同一数据的主库、备份等实际存储范围及用途。
 拓扑可读时按适用场景核对 R02 正文、图中的实际区域和平台名称、设备位置、跨界链路及边界控制点。图文矛盾逐处定位。没有可用图像依据时写“拓扑图无法核验，需人工进行图文对照”，不推定图未送检或原件缺图。
@@ -82,7 +82,7 @@ func (d *DeepSeek) observeSupplementalMaterials(ctx context.Context, files []rev
 		if !IsSupplementalMaterial(file.doc.Kind) {
 			continue
 		}
-		observations, err := d.observeImages(ctx, file.doc, pendingVisualImages(file), store, func(stage string) error {
+		observations, _, err := d.observeImages(ctx, file.doc, pendingVisualImages(file), store, func(stage string) error {
 			return progress(stage, batch.Materials, len(files))
 		})
 		if err != nil {
@@ -106,7 +106,7 @@ func (d *DeepSeek) followupDocument(ctx context.Context, file reviewedDocument, 
 ) ([]Result, error) {
 	images := pendingVisualImages(file)
 	if len(forms) == 0 && len(images) == 0 {
-		return file.checks, nil
+		return attachTopologyReview(file.doc, file.checks, nil, ""), nil
 	}
 	formInputs := make([]Document, 0, len(forms))
 	for _, upstream := range forms {
@@ -127,14 +127,15 @@ func (d *DeepSeek) followupDocument(ctx context.Context, file reviewedDocument, 
 			return cached.Checks, nil
 		}
 	}
-	observations, err := d.observeImages(ctx, file.doc, images, store, progress)
+	observations, topology, err := d.observeImages(ctx, file.doc, images, store, progress)
 	if err != nil {
 		return nil, err
 	}
 	if len(forms) == 0 && len(observations) == 0 {
-		return file.checks, nil
+		return attachTopologyReview(file.doc, file.checks, nil, topology), nil
 	}
 	checks, err := d.continueDocument(ctx, file, forms, unit, observations, store, key, progress)
+	checks = attachTopologyReview(file.doc, checks, observations, topology)
 	if err == nil && store != nil && len(observations) == len(images) && reusableChecks(checks) {
 		err = store.Save(ctx, key, BatchResult{Checks: checks})
 	}
@@ -377,7 +378,7 @@ func checkedComparison(item aiItem, index map[string]preparedSource) (Result, er
 		if cited > len(result.Evidence) {
 			break
 		}
-		if source.Ref.Kind != "image" {
+		if source.Ref.Kind == "" {
 			formSide = formSide || source.Prompt.Category == form
 			reportSide = reportSide || source.Prompt.Category == report
 		}

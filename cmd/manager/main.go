@@ -415,7 +415,11 @@ func materialContent(records *cases.Service, model *filingaudit.DeepSeek) preche
 		) ([]filingaudit.Line, []filingaudit.Image, error) {
 			lines, err := filingaudit.Parse(ctx, name, source, size, reportextract.FilingPDFText)
 			images := model.ApprovedVisualImages(ctx, source, size, func(ctx context.Context, region filingaudit.VisionRegion) (filingaudit.Image, bool) {
-				return filingVisionImage(ctx, name, source, size, region)
+				image, ok := filingVisionImage(ctx, name, source, size, region)
+				if location := filingaudit.FilingTopologyImageLocation(lines, region.WordImage); ok && location != "" {
+					image.Topology, image.Location = true, location+" · "+image.Location
+				}
+				return image, ok
 			})
 			if len(images) > 0 {
 				return lines, images, nil

@@ -2,6 +2,21 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { reviewRows, wordEvidenceTarget, wordLayoutParagraphIndex, wordPreviewParagraph } from './filingReviewEvidence.ts'
 
+test('预览书签优先定位重复的表格勾选项', () => {
+  const original = { sections: [{ title: '正文', paragraphs: ['☑1局域网', '☑1局域网'], paragraphNumbers: [3, 8] }] }
+  assert.equal(wordLayoutParagraphIndex(original, 8, ['1局域网', '1局域网'], { anchorIndexes: [1] }), 1)
+  assert.equal(wordLayoutParagraphIndex(original, 8, ['无可靠内容', '无可靠内容'], { anchorIndexes: [0, 1] }), undefined)
+})
+
+test('本地发现的拓扑图可沿备案包成员和原始段号打开 Word 原图', () => {
+  const attachment = { id: 'package', kind: 'filing_package', fileName: '备案.zip' }
+  const evidence = { attachmentId: 'package', fileName: '备案.zip / 报告/定级报告.docx',
+    kind: 'image_location', location: '第 11 段 · 内嵌图像 image1.png', quote: 'R02 的原图位置' }
+  assert.deepEqual(wordEvidenceTarget(evidence, [attachment]), {
+    attachment, member: '报告/定级报告.docx', paragraph: 11, quote: undefined,
+  })
+})
+
 test('按附件标识和归档成员完整路径定位同名 Word 的原文段号', () => {
   const first = { id: 'a', fileName: '材料.zip', kind: 'filing_package' }
   const chosen = { ...first, id: 'b' }

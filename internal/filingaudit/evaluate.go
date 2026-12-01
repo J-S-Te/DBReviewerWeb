@@ -54,6 +54,7 @@ func Evaluate(docs []Document, unit Unit, asOf time.Time) []Result {
 		results = append(results, result)
 	}
 	preserveFilingFormFindings(results, docs)
+	preserveUnsentTopologies(results, docs)
 	return results
 }
 

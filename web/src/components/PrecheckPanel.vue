@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { CheckCircle2, Clock3, FileSearch, LoaderCircle } from '@lucide/vue'
 import { api, ApiError, attachmentURL, errorText, isAbort } from '../lib/api'
 import type { Precheck } from '../lib/domain'
-import { precheckProgress } from '../lib/precheckProgress'
+import { formatPrecheckDuration, precheckProgress, precheckTotalDuration } from '../lib/precheckProgress'
 
 defineOptions({ inheritAttrs: false })
 const props = defineProps<{ path: string; revision: string; reviewLink?: string }>()
@@ -28,13 +28,13 @@ const timingLabels = {
   deepseek_compare: '续审与跨材料核对', deepseek_vision: '图像核验', deepseek_summary: '汇总终审',
   local_rules: '本地规则', fallback: '本地规则兜底',
 } satisfies Record<keyof NonNullable<Precheck['stageDurationsMs']>, string>
-const durationFormat = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 })
+const totalDuration = computed(() => precheckTotalDuration(latest.value, now.value))
 const stageTimes = computed(() => {
   const durations = latest.value?.stageDurationsMs
   if (latest.value?.stale || !durations) return []
   return (Object.keys(timingLabels) as Array<keyof typeof timingLabels>).flatMap(stage => {
     const ms = durations[stage]
-    return ms === undefined ? [] : [{ label: timingLabels[stage], seconds: durationFormat.format(ms / 1000) }]
+    return ms === undefined ? [] : [{ label: timingLabels[stage], duration: formatPrecheckDuration(ms) }]
   })
 })
 const adviceTitles = { correct: '建议补正', manual_review: '建议人工复核', pass: '建议通过材料审核' }
@@ -161,7 +161,7 @@ onBeforeUnmount(() => {
           <div v-if="progress.detail" class="precheck-stage-detail">
             <span>{{ progress.detail }}</span>
             <span v-if="progress.elapsedSeconds !== undefined" class="precheck-progress-count">
-              本阶段已用时 {{ progress.elapsedSeconds }} 秒
+              本阶段已用时 {{ formatPrecheckDuration(progress.elapsedSeconds * 1000) }}
             </span>
           </div>
           <div class="precheck-meter" :class="{ 'precheck-meter-running': progress.value === undefined }">
@@ -173,10 +173,14 @@ onBeforeUnmount(() => {
         <p v-if="latest.status === 'failed'" class="form-message error-message" role="alert">
           {{ latest.failure || '本次预审失败，请重新发起。' }}
         </p>
-        <dl v-if="stageTimes.length" class="precheck-stage-times" aria-label="预审阶段耗时">
+        <dl v-if="totalDuration !== undefined || stageTimes.length" class="precheck-stage-times" aria-label="预审耗时">
+          <div v-if="totalDuration !== undefined" class="precheck-total-time">
+            <dt>总用时</dt>
+            <dd>{{ formatPrecheckDuration(totalDuration) }}</dd>
+          </div>
           <div v-for="stage in stageTimes" :key="stage.label">
             <dt>{{ stage.label }}</dt>
-            <dd>{{ stage.seconds }} 秒</dd>
+            <dd>{{ stage.duration }}</dd>
           </div>
         </dl>
         <details v-if="!latest.stale && latest.materialReviews?.length" class="material-checklist"
@@ -256,6 +260,7 @@ onBeforeUnmount(() => {
   color: var(--muted, #526476); font-size: .875rem; }
 .precheck-stage-times div { display: flex; gap: .4rem; }
 .precheck-stage-times dd { margin: 0; font-variant-numeric: tabular-nums; }
+.precheck-total-time { font-weight: 650; color: var(--text, #243445); }
 .precheck-meter { position: relative; overflow: hidden; border-radius: 9px; }
 .precheck-meter progress { display: block; width: 100%; height: .55rem; appearance: none; border: 0;
   background: color-mix(in srgb, var(--primary, #155f9e) 12%, white); }

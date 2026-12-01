@@ -1,6 +1,6 @@
 {
   "model": "deepseek-flash",
-  "reasoning_effort": "high",
+  "reasoning_effort": "low",
   "document_reasoning_effort": "low",
   "include_images": false,
   "vision_regions": [],

@@ -99,7 +99,7 @@ func checkDeepSeekConfigPath(path string) error {
 // 返回值 DeepSeek 模型、思考档位、超时和输出长度的默认值。
 func defaultDeepSeekConfig() DeepSeekConfig {
 	return DeepSeekConfig{
-		Model: "deepseek-flash", ReasoningEffort: "high", DocumentReasoningEffort: "low",
+		Model: "deepseek-flash", ReasoningEffort: "low", DocumentReasoningEffort: "low",
 		TimeoutSeconds: 180, MaxTokens: 16384,
 	}
 }
@@ -161,7 +161,7 @@ func validReasoningEffort(effort string) bool {
 func (d *DeepSeek) Profile() string {
 	raw, _ := json.Marshal(d.config)
 	digest := sha256.Sum256(raw)
-	return "deepseek-v18-" + hex.EncodeToString(digest[:])
+	return "deepseek-v20-" + hex.EncodeToString(digest[:])
 }
 
 // Timeout 返回一次 DeepSeek API 调用允许的最长时长。

@@ -21,10 +21,13 @@ const documentReviewPrompt = `
 必要时另引显示适用条件或问题的邻近原文。只引用本件实际可读的内容，字段标签本身不能证明已经填写。`
 
 const summaryReviewPrompt = `
-本轮终审汇总定级报告、备案表及本批检出的专家意见和委托书，按 rules 输出 11 项结论。fileReviews 是单件结果，sources 是本轮可引用的已脱敏摘录及结构证据。
+本轮终审汇总定级报告、备案表及本批检出的专家意见和委托书，按 rules 输出列明的结论。fileReviews 是单件和跨材料核对结果，sources 是本轮可引用的已脱敏摘录及结构证据。
 kind=image 是经过批准的图像区域的可见观察，只能用于其 ruleId 对应的核对，图像真实性继续交人工确认。
+fileReviews 的 topologyStatus 是系统记录的图像核验状态。image_location 仅说明本地发现了内嵌图。OCR补读标签只证明可见文字。连线、边界和定级范围依据实际图像观察核对。
+已发现图像时依据实际状态写待送检、部分可读、未读清或请求失败。已取得观察时使用实际观察，原件存在时不要建议重新上传拓扑图。保留未验证的具体图文关系。
 先用 sources 核对单件摘要中的事实，再判断跨材料是否一致。摘要、模板说明、选项标签和文件名不能替代实际填报值。
 只引用本轮 sources 的标识。unit 是系统名录，可用于已知值对照，在 message 说明其来源，不当作材料原文引用。
+confirmedFindings 列出服务端已经保留的问题。本轮只核对尚未覆盖的子项，发现其他矛盾或证据缺口时明确写出位置。服务端负责合并原有问题。本轮写 pass 时仍须有足够依据支持其余适用子项。
 
 【先关联对象，再比较字段】
 按同一定级对象关联表二、表三和定级报告。优先使用实际对象全称和同口径编号，结合责任单位、表次和明确上下文确认对象。
@@ -77,7 +80,9 @@ carried_data。对 R04 保留数据类别、存储位置、数据责任、级别
 按具体数据核对原始数据调取、修改记录、实际存储和外发。正文说“仅涉及”时核对其他原文或图中已确认的处理环节。SSO、同步推送或内部互联不能单独认定跨单位流转。
 protection_level。按表三 01、02、03 对照报告 R07 至 R09、R11 至 R14，分别比较客体、程度、正文等级与结论表分项及最终等级。
 同一对象的等级按业务信息、系统服务、最终等级三种口径分别归集。复核报告全文实际声明，包括封面、正文、矩阵及结论表，再对照备案表表三和其他同口径实际填报。平台、其他对象、历史等级和模板预印值单独识别。
-每个已证实的等级矛盾单列一个编号，第一句直接写“哪份材料、哪个位置、实际填了什么，与哪些位置不一致”。紧接列出所有能定位的同口径对照值和推导依据；优先引用异常处与决定性依据，不重复列一致项或同一矛盾。
+已证实的同一对象、同一分项等级或判定依据在不同位置互相矛盾时，归为“前后不一致”，使用 fail。每个独立原因只写一条，以“【前后不一致】”开头，直接列出异常位置及实际值、相关对照位置及实际值。
+矩阵错标同时与正文、结论表和备案表矛盾时，把这些对照值写进同一问题。已在 confirmedFindings 中列出的同一处错标只补充有原文支持的新对照位置，不重新叙述已有问题。分别保留其他独立问题。
+调整底纹时只按该分项已经核实的客体和程度修改选中格。业务信息、系统服务和最终等级分别核对，最终等级按规则取较高者。仅有一处分项矩阵错标时，无需建议把三项改成相同等级。
 例如报告表一底纹标在“一般损害”交叉格（X=1、Y=1，第一级），与 R08 的“严重损害”、R09 和报告结论表的业务信息第二级、备案表表三 01 的对应选项不一致，只写一条并引用实际可核实的位置。依据不足以判定哪一处有误时，并列写出各处和不同值；不按出现次数判定正确值。
 先按同一分项明确的正文客体和对应程度取模板交叉值，再比对报告分项结论、矩阵底纹行列和 R14，并核对备案表的实际选项及等级。即使其中一份材料缺少可比字段也保留可完成的复算和已证实的内部矛盾。
 注明缺的是备案表表三的哪一项，还是报告的客体、程度、正文等级、矩阵底纹或最终结论。分别写清模板计算值、材料明示值和标记坐标。
@@ -96,7 +101,8 @@ filing_certificate。按表二 03、表四和报告所述技术核对适用场�
 没有明确问题但仍缺对象关联、字段原文、勾选或其他必要依据时使用 manual，写清已核对内容和待证实的问题。
 仅当适用检查有充分原文支持时使用 pass。单件通过不能代替跨材料核对，表内明确空白、无法读到字段和明确不适用分别处理。
 逐一核对适用子项，区分已核对、未覆盖、缺失、不可读和不适用。每项 message 最多 800 字，按编号逐条写问题或待核实事项，补填、改选或改写建议另起一行。同一问题保留一次及全部关键位置。
-证据优先引用支持结论的最短可核对原文，每项最多 8 条。无法证实哪个值正确时，请核实真实值后同步修改，用占位符表达未知内容。`
+message 优先写一句结论，必要时加一条可操作的修改建议。多处同口径冲突仍逐一指明位置和值，省略已核实的重复说明。
+证据优先引用支持结论的最短可核对原文，每项最多 8 条。来源本身是短句时仅返回 sourceId，长段落仍给出连续原文 quote。无法证实哪个值正确时，请核实真实值后同步修改，用占位符表达未知内容。`
 
 // MaterialReview 保存一份原件的处理状态和需要处理的规则项数量。
 type MaterialReview struct {
@@ -126,9 +132,10 @@ type reviewedDocument struct {
 }
 
 type summaryFile struct {
-	Name     string   `json:"fileName"`
-	Category string   `json:"category"`
-	Checks   []aiItem `json:"checks"`
+	Name           string   `json:"fileName"`
+	Category       string   `json:"category"`
+	Checks         []aiItem `json:"checks"`
+	TopologyStatus string   `json:"topologyStatus,omitempty"`
 }
 
 // AssessBatch 每份材料独立审核，随后仅以本批次已验证的证据和结果执行终审。
@@ -185,11 +192,7 @@ func (d *DeepSeek) AssessWithCheckpoints(ctx context.Context, docs []Document, u
 	if err := progress(SummarizingReview, batch.Materials, len(docs)); err != nil {
 		return batch, err
 	}
-	readable := slices.DeleteFunc(slices.Clone(reviewed), func(item reviewedDocument) bool {
-		return len(item.checks) == 0 && !IsSupplementalMaterial(item.doc.Kind)
-	})
-	batch.Checks, err = d.summarizeReviews(ctx, readable, unit, store)
-	preserveFilingFormFindings(batch.Checks, docs)
+	batch.Checks, err = d.summarizeReviews(ctx, reviewed, unit, store)
 	if err == nil && store != nil && reusableBatch(batch, reviewed) {
 		err = store.Save(ctx, batchKey, batch)
 	}
@@ -461,40 +464,70 @@ var ErrSummaryIncomplete = errors.New("汇总终审未全部完成")
 // 参数 ctx、files、unit、store 为批次上下文、前序结论、名录和检查点存储。
 // 返回值 终审结论，部分完成时附带 ErrSummaryIncomplete，其他执行错误原样返回。
 func (d *DeepSeek) summarizeReviews(ctx context.Context, files []reviewedDocument, unit Unit, store ReviewCheckpoints) ([]Result, error) {
-	reviews, sources := summarySources(files)
-	results, err := d.requestSummary(ctx, reviews, sources, unit, store)
+	confirmed := confirmedSummaryFindings(files)
+	readable := slices.DeleteFunc(slices.Clone(files), func(item reviewedDocument) bool {
+		return len(item.checks) == 0 && !IsSupplementalMaterial(item.doc.Kind)
+	})
+	reviews, sources := summarySources(readable)
+	rules := Rules()
+	var reused []Result
+	if canReusePersonConflict(files, confirmed["responsible_person"]) {
+		reused = append(reused, confirmed["responsible_person"])
+		rules = slices.DeleteFunc(rules, func(rule Rule) bool { return rule.ID == "responsible_person" })
+	}
+	results, err := d.requestSummary(ctx, reviews, sources, rules, confirmed, unit, store)
+	if err != nil && !errors.Is(err, ErrSummaryIncomplete) {
+		return results, err
+	}
+	items := make(map[string]Result, len(catalog))
+	for _, result := range results {
+		items[result.RuleID] = result
+	}
+	putRuleResults(items, reused)
+	results = orderedRules(items, catalog)
 	if errors.Is(err, ErrSummaryIncomplete) {
 		results = retainIncompleteSummary(results, files)
 	}
 	preserveDocumentIssues(results, files)
-	preserveVerifiedComparisons(results, files)
 	preserveSupplementalIssues(results, files)
-	preserveReportGradeConflicts(results, files)
-	preserveFilingDateConflicts(results, files)
+	for index, current := range results {
+		finding, known := confirmed[current.RuleID]
+		if !known {
+			continue
+		}
+		if current.Status == "manual" && current.Message != invalidEvidenceMessage && current.Message != "" {
+			current.Message = "待核事项 " + current.Message
+			finding = mergeProvenIssues(finding, current)
+		} else if current.Status == "fail" {
+			finding = mergeProvenIssues(finding, current)
+		}
+		results[index] = finding
+	}
+	preserveTopologyReviews(results, files)
 	return results, err
 }
 
 // requestSummary 请求完整终审，超时或截断时通过同一证据和结论分组续审。
-// 参数 ctx、reviews、sources、unit、store 为任务上下文、前序结论、证据、名录和检查点。
+// 参数 ctx、reviews、sources、rules、confirmed、unit、store 分别为任务、前序结论、证据、待核规则、已确认问题、名录和检查点。
 // 返回值 已通过校验的终审项及模型、检查点或任务中断原因。
 func (d *DeepSeek) requestSummary(ctx context.Context, reviews []summaryFile, sources []preparedSource,
-	unit Unit, store ReviewCheckpoints,
+	rules []Rule, confirmed map[string]Result, unit Unit, store ReviewCheckpoints,
 ) ([]Result, error) {
-	refs := make([]promptSource, 0, len(sources))
-	for _, source := range sources {
-		refs = append(refs, source.Prompt)
+	instructions := strings.Replace(auditSystemPrompt, "核对 rules 的 11 项", "核对 rules 列出的检查项", 1)
+	if len(rules) != len(catalog) {
+		var retained map[string]bool
+		reviews, retained = selectGroupReviews(reviews, rules)
+		sources = slices.DeleteFunc(slices.Clone(sources), func(source preparedSource) bool {
+			return source.Prompt.RuleID != "" && !retained[source.Prompt.ID] &&
+				!slices.ContainsFunc(rules, func(rule Rule) bool { return rule.ID == source.Prompt.RuleID })
+		})
 	}
-	payload, err := json.Marshal(struct {
-		Rules   []Rule         `json:"rules"`
-		Unit    Unit           `json:"unit"`
-		Files   []summaryFile  `json:"fileReviews"`
-		Sources []promptSource `json:"sources"`
-	}{Rules(), maskedUnit(unit), reviews, refs})
+	payload, err := json.Marshal(newSummaryInput("", rules, unit, reviews, sources, confirmed))
 	if err != nil {
 		return nil, err
 	}
 	request, err := json.Marshal(completionInput{d.config.Model, d.config.ReasoningEffort, d.outputBudget(SummarizingReview),
-		[]aiMessage{{"system", auditSystemPrompt + summaryReviewPrompt}, {"user", string(payload)}},
+		[]aiMessage{{"system", instructions + summaryPromptForRules(rules)}, {"user", string(payload)}},
 		map[string]string{"type": "json_object"}})
 	if err != nil {
 		return nil, err
@@ -508,13 +541,23 @@ func (d *DeepSeek) requestSummary(ctx context.Context, reviews []summaryFile, so
 	if err == nil && !grouped {
 		err = d.runConversationRequest(ctx, SummarizingReview, request, store, func(raw []byte) (bool, error) {
 			var validationErr error
-			results, validationErr = validateAIItems(raw, sources)
+			results, validationErr = validateScopedItems(raw, sources, rules)
+			if validationErr == nil && len(results) != len(rules) {
+				validationErr = modelIncomplete
+			}
 			return hasInvalidReviewEvidence(results), validationErr
 		})
 	}
-	if ctx.Err() == nil && (grouped || errors.Is(err, modelOutputLimit) || errors.Is(err, modelTimeout)) {
+	if ctx.Err() == nil && (grouped || errors.Is(err, modelOutputLimit) || errors.Is(err, modelTimeout) ||
+		errors.Is(err, modelInvalid) || errors.Is(err, modelIncomplete)) {
 		grouped = true
-		results, err = d.summarizeGroups(ctx, reviews, sources, unit, scope, store)
+		accepted := make(map[string]Result, len(rules))
+		putRuleResults(accepted, results)
+		missing := slices.DeleteFunc(slices.Clone(rules), func(rule Rule) bool { return accepted[rule.ID].RuleID != "" })
+		var followup []Result
+		followup, err = d.summarizeGroups(ctx, reviews, sources, missing, confirmed, unit, scope, store)
+		putRuleResults(accepted, followup)
+		results = orderedRules(accepted, rules)
 	}
 	var failure modelFailure
 	deadline := errors.Is(ctx.Err(), context.DeadlineExceeded) &&
@@ -616,6 +659,9 @@ func summarySources(files []reviewedDocument) ([]summaryFile, []preparedSource) 
 		report := summaryFile{Name: maskPersonalData(file.doc.FileName), Category: file.doc.Kind}
 
 		for _, check := range file.checks {
+			if check.RuleID == "assets" {
+				report.TopologyStatus = check.TopologyStatus
+			}
 			citations := make([]aiCitation, 0, len(check.Evidence))
 			for _, ref := range check.Evidence {
 				id, ok := index[ref]
@@ -625,7 +671,7 @@ func summarySources(files []reviewedDocument) ([]summaryFile, []preparedSource) 
 					entry := aiSource(len(sources)+1, owner, ref.Location)
 					entry.Prompt.Text = maskPersonalData(ref.Quote)
 					entry.Prompt.Matrix = matrices[key][ref.Location]
-					if ref.Kind == "image" {
+					if ref.Kind == "image" || ref.Kind == "image_location" {
 						entry.Prompt.Kind, entry.Prompt.RuleID = ref.Kind, check.RuleID
 					}
 					entry.Ref = ref

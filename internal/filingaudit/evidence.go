@@ -23,10 +23,11 @@ type Document struct {
 
 // Line 指向原件的物理页、文档段落或表格行。
 type Line struct {
-	Location string
-	Text     string
-	Matrix   *matrixCell
-	FormRow  *filingFormRow
+	Location       string
+	Text           string
+	Matrix         *matrixCell
+	FormRow        *filingFormRow
+	TopologyImages []string `json:",omitempty"`
 }
 
 // Unit 是业务名录中的在册责任单位。
@@ -45,11 +46,12 @@ type Evidence struct {
 
 // Result 保存一条规则的独立结论、理由和出处。
 type Result struct {
-	RuleID        string     `json:"ruleId"`
-	Status        string     `json:"status"`
-	Message       string     `json:"message"`
-	Evidence      []Evidence `json:"evidence,omitempty"`
-	CrossMaterial bool       `json:"crossMaterial,omitempty"`
+	RuleID         string     `json:"ruleId"`
+	Status         string     `json:"status"`
+	Message        string     `json:"message"`
+	Evidence       []Evidence `json:"evidence,omitempty"`
+	CrossMaterial  bool       `json:"crossMaterial,omitempty"`
+	TopologyStatus string     `json:"topologyStatus,omitempty"`
 }
 
 var headingPrefix = regexp.MustCompile(`^(?:[（(][一二三四五六七八九十0-9]+[）)]|[0-9一二三四五六七八九十]+[、.)．]|[0-9]{2}[\t 　]+)\s*`)

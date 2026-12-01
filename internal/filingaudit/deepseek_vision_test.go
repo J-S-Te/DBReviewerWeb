@@ -1,6 +1,7 @@
 package filingaudit
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -14,9 +15,110 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 )
+
+// TestTopologyOCRRunsOnlyAfterPartialVision 验证读不清时才向 OCR 发送同一已批准局部。
+// 参数 t 提供回环模型和 OCR 替身，使用合成数据。
+// 返回值 无。
+func TestTopologyOCRRunsOnlyAfterPartialVision(t *testing.T) {
+	var order []string
+	var orderLock sync.Mutex
+	var complete atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		orderLock.Lock()
+		order = append(order, r.URL.Path)
+		orderLock.Unlock()
+		if r.URL.Path == "/v1/tools/ocr" {
+			file, _, err := r.FormFile("file")
+			if err != nil || r.FormValue("purpose") != "text_recognition" {
+				t.Error("OCR 未收到同一个已批准区域")
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			defer file.Close()
+			pixels, _ := io.ReadAll(file)
+			if string(pixels) != "approved-crop" {
+				t.Error("OCR 只可使用已批准裁切区域")
+			}
+			fmt.Fprint(w, `{"object":"ocr.result","page_count":1,"pages":[{"index":0,"text":"平台标签A","finish_reason":"stop"}]}`)
+			return
+		}
+		if complete.Load() {
+			fmt.Fprint(w, `{"choices":[{"finish_reason":"stop","message":{"content":"{\"status\":\"observed\",\"value\":\"区域、节点和连线均可见\"}"}}]}`)
+			return
+		}
+		fmt.Fprint(w, `{"choices":[{"finish_reason":"stop","message":{"content":"{\"status\":\"partial\",\"value\":\"两节点通过边界设备连接\"}"}}]}`)
+	}))
+	defer server.Close()
+	model := newDeepSeek(defaultDeepSeekConfig(), "fixture-key")
+	model.endpoint = server.URL + "/chat/completions"
+	doc := Document{Kind: report, FileName: "报告.docx"}
+	image := Image{Approved: true, RuleID: "assets", Question: "读网络拓扑图", Location: "第 11 段",
+		MIME: "image/png", Data: []byte("approved-crop")}
+	source, err := model.observeImage(t.Context(), doc, image, 0, nil)
+	complete.Store(true)
+	readable, readableErr := model.observeImage(t.Context(), doc, image, 0, nil)
+	orderLock.Lock()
+	defer orderLock.Unlock()
+	if err != nil || source == nil || !strings.Contains(source.Ref.Quote, "两节点") ||
+		!strings.Contains(source.Ref.Quote, "平台标签A") || source.VisualStatus != topologyPartial ||
+		readableErr != nil || readable == nil || readable.VisualStatus != topologyObserved ||
+		strings.Join(order, ",") != "/chat/completions,/v1/tools/ocr,/chat/completions" {
+		t.Fatalf("图像理解和补 OCR 的次序或合并内容有误，调用 %v，依据 %+v，错误 %v", order, source, err)
+	}
+}
+
+// TestTopologyLocatedWithoutExternalApproval 验证报告图片能通过正文关系定位，且不批准也能说明存在原图。
+// 参数 t 为不含任何真实资料的内存 DOCX 和定位测试上下文。
+// 返回值 无。
+func TestTopologyLocatedWithoutExternalApproval(t *testing.T) {
+	var content bytes.Buffer
+	archive := zip.NewWriter(&content)
+	parts := map[string]string{
+		"word/document.xml": `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+<w:body><w:p><w:r><w:t>系统网络拓扑图如下</w:t></w:r></w:p><w:p><w:r><w:drawing><a:blip r:embed="rId1"/></w:drawing></w:r></w:p></w:body></w:document>`,
+		"word/_rels/document.xml.rels": `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rId1" Target="media/image1.png" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image"/>
+</Relationships>`,
+		"word/media/image1.png": "synthetic image bytes",
+	}
+	for name, text := range parts {
+		entry, err := archive.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(entry, text); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := archive.Close(); err != nil {
+		t.Fatal(err)
+	}
+	lines, err := Parse(t.Context(), "报告.docx", bytes.NewReader(content.Bytes()), int64(content.Len()), nil)
+	if err != nil || len(lines) != 2 || len(lines[1].TopologyImages) != 1 || lines[1].TopologyImages[0] != "image1.png" {
+		t.Fatalf("没有按报告段落定位内嵌图：%+v，%v", lines, err)
+	}
+	doc := Document{Kind: report, FileName: "报告.docx", Lines: lines}
+	file := reviewedDocument{doc: doc, checks: []Result{{RuleID: "assets", Status: "pass", Message: "已核对文字"}}}
+	model := newDeepSeek(defaultDeepSeekConfig(), "fixture-key")
+	model.endpoint = ""
+	file.checks, err = model.followupDocument(t.Context(), file, nil, Unit{}, nil, func(stage string) error {
+		t.Errorf("无批准区域时不应进入外部图片核验阶段 %s", stage)
+		return nil
+	})
+	results := []Result{{RuleID: "assets", Status: "pass", Message: "已核对文字"}}
+	preserveTopologyReviews(results, []reviewedDocument{file})
+	check := results[0]
+	if err != nil || check.Status != "manual" || check.TopologyStatus != topologyPending ||
+		!strings.Contains(check.Message, "已定位，待送检") || len(check.Evidence) != 1 ||
+		check.Evidence[0].Location != "第 2 段 · 内嵌图像 image1.png" {
+		t.Fatalf("发现图像但未获批准，应保留真实位置和待送检状态：%+v，%v", check, err)
+	}
+}
 
 // TestDeepSeekVisualCropStaysWithinApprovedRegion 用途为验证审批绑定原件、图像裁切和会话传递的完整链路。
 // 参数 t 提供本地模型替身和内存生成的虚构样张。

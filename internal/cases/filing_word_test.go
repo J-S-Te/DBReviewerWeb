@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -34,10 +35,43 @@ func TestFilingLayoutReturnsOriginalDOCX(t *testing.T) {
 <w:body><w:p><w:r><w:t>合成原文</w:t></w:r></w:p></w:body></w:document>`})
 	item := Attachment{FileName: "备案表.docx", Size: int64(len(content))}
 	response := httptest.NewRecorder()
-	writeFilingLayout(response, bytes.NewReader(content), item, false, "")
+	writeFilingLayout(response, bytes.NewReader(content), item, false, "", false)
 	if response.Code != http.StatusOK || !bytes.Equal(content, response.Body.Bytes()) ||
 		response.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("版式预览应原样返回有界 DOCX，实际状态 %d", response.Code)
+	}
+}
+
+// TestFilingLayoutAnchorsPreserveParagraphOrder 验证临时副本保留跨表的真实段序。
+// 参数 t 为两处相同文字和一个空段的合成 Word 测试上下文。
+// 返回值 无。
+func TestFilingLayoutAnchorsPreserveParagraphOrder(t *testing.T) {
+	content := buildFilingPackage(t, filingPackageFixtureMember{"word/document.xml",
+		`<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
+<w:p/><w:p><w:r><w:t>同名选项</w:t></w:r></w:p>
+<w:tbl><w:tr><w:tc><w:p><w:r><w:t>同名选项</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+</w:body></w:document>`})
+	item := Attachment{FileName: "备案表.docx", Size: int64(len(content))}
+	response := httptest.NewRecorder()
+	writeFilingLayout(response, bytes.NewReader(content), item, false, "", true)
+	prefix := response.Header().Get("X-Filing-Word-Anchor-Prefix")
+	archive, err := zip.NewReader(bytes.NewReader(response.Body.Bytes()), int64(response.Body.Len()))
+	if response.Code != http.StatusOK || err != nil || prefix == "" {
+		t.Fatalf("未生成定位副本：HTTP %d，%v", response.Code, err)
+	}
+	part, err := archive.Open("word/document.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer part.Close()
+	body, err := io.ReadAll(part)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(body)
+	if strings.Contains(text, prefix+`1"`) || strings.Count(text, prefix+`2"`) != 1 ||
+		strings.Count(text, prefix+`3"`) != 1 || strings.Count(text, "同名选项") != 2 {
+		t.Fatalf("定位副本段落位置错误：%s", text)
 	}
 }
 

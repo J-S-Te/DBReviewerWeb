@@ -19,10 +19,10 @@ type filingLayoutDocument struct {
 	name string
 }
 
-// writeFilingLayout 用途 按受控附件范围把未改写的 DOCX 提供给浏览器 Word 预览器。
-// 参数 w 为响应，source 和 item 为已授权附件，packaged 和 member 指定归档成员。
+// writeFilingLayout 用途 按受控附件范围向浏览器提供 Word 预览。
+// 参数 w 为响应，source 和 item 为已授权附件，packaged 和 member 指定归档成员，anchored 指示是否生成定位副本。
 // 返回值 无，响应 DOCX 字节或可展示的业务错误。
-func writeFilingLayout(w http.ResponseWriter, source io.ReaderAt, item Attachment, packaged bool, member string) {
+func writeFilingLayout(w http.ResponseWriter, source io.ReaderAt, item Attachment, packaged bool, member string, anchored bool) {
 	input, err := filingLayoutInput(source, item, packaged, member)
 	if err != nil {
 		respondError(w, err)
@@ -31,6 +31,12 @@ func writeFilingLayout(w http.ResponseWriter, source io.ReaderAt, item Attachmen
 	if err := validateFilingLayout(input); err != nil {
 		httpx.Error(w, 422, "filing_layout_unreadable", "无法读取 DOCX 版式，请查看文字定位或下载原件。")
 		return
+	}
+	if anchored {
+		if preview, prefix, err := wordtext.AnchoredDOCX(input, input.size); err == nil {
+			input.ReaderAt, input.size = bytes.NewReader(preview), int64(len(preview))
+			w.Header().Set("X-Filing-Word-Anchor-Prefix", prefix)
+		}
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.wordprocessingml.document")

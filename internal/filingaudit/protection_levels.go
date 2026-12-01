@@ -186,7 +186,8 @@ func checkReportProtection(out *evaluation, doc Document) map[string][]value {
 	system, s := unambiguousCriterion(facts.parts[1].grade)
 	final, f := unambiguousCriterion(facts.final)
 	if b && s && f && final.index != max(business.index, system.index) {
-		out.Failed = append(out.Failed, "定级报告最终安全保护等级与两个分项正文等级的较高者不一致")
+		out.Failed = append(out.Failed, "【前后不一致】定级报告最终安全保护等级为"+levelLabel(final.index)+
+			"，两个分项正文等级的较高者为"+levelLabel(max(business.index, system.index)))
 		out.addEvidence(reportGradeValue(doc, business).source, reportGradeValue(doc, system).source, reportGradeValue(doc, final).source)
 	}
 	return grades
@@ -225,7 +226,7 @@ func checkProtectionPart(out *evaluation, doc Document, part protectionNarrative
 		case table == 1 && grade.index > expected && grade.index >= 3:
 			out.Manual = append(out.Manual, basis+"，正文写为"+levelLabel(grade.index)+"，请核验数据分级下限或其他提高等级的依据")
 		case grade.index != expected:
-			out.Failed = append(out.Failed, basis+"，正文写为"+levelLabel(grade.index))
+			out.Failed = append(out.Failed, "【前后不一致】"+basis+"，正文写为"+levelLabel(grade.index))
 		}
 	} else {
 		out.Manual = append(out.Manual, basis+"，报告的分项正文等级需核验")
@@ -276,7 +277,7 @@ func checkMatrixSelection(out *evaluation, doc Document, table, subject, degree 
 	mark := fmt.Sprintf("%s底纹标为%s＋%s（X=%d，Y=%d，%s，底色 #%s）",
 		label, protectionSubjects[y-1], protectionDegrees[x-1], x, y, levelLabel(level), selected.DirectFill)
 	if subject >= 0 && degree >= 0 && (x != degree+1 || y != subject+1) {
-		out.Failed = append(out.Failed, "定级报告"+mark+"，与正文论证不一致，"+basis)
+		out.Failed = append(out.Failed, "【前后不一致】定级报告"+mark+"，与正文论证不一致，"+basis)
 	} else {
 		out.Notes = append(out.Notes, mark)
 	}

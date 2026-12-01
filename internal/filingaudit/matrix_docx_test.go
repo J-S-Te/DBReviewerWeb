@@ -144,7 +144,8 @@ func TestGrayMatrixMarksDisagreement(t *testing.T) {
 	result := checks[5]
 	ai := []Result{{RuleID: "protection_level", Status: "manual", Message: "表一涂黑情况无法核验"}}
 	preserveReportGradeConflicts(ai, []reviewedDocument{{doc: doc}})
-	if ai[0].Status != "fail" || !strings.Contains(ai[0].Message, "底色 #A6A6A6") {
+	if ai[0].Status != "fail" || strings.Count(ai[0].Message, "【前后不一致】") != 1 ||
+		!strings.Contains(ai[0].Message, "底色 #A6A6A6") {
 		t.Fatalf("终审应保留本地已确认的底纹等级矛盾：%+v", ai[0])
 	}
 	for _, required := range []string{"底纹标为", "一般损害", "第一级", "严重损害", "第二级"} {
