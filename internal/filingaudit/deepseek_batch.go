@@ -132,6 +132,7 @@ type reviewedDocument struct {
 }
 
 type summaryFile struct {
+	attachmentID   string
 	Name           string   `json:"fileName"`
 	Category       string   `json:"category"`
 	Checks         []aiItem `json:"checks"`
@@ -181,12 +182,20 @@ func (d *DeepSeek) AssessWithCheckpoints(ctx context.Context, docs []Document, u
 		}
 	}
 	reviewed, err := d.reviewDocuments(ctx, docs, unit, progress, &batch, store, docKeys)
+	if IsReviewTimeout(err) {
+		batch.Checks = retainedTimedOutChecks(reviewed)
+		return batch, errors.Join(ErrSummaryIncomplete, err)
+	}
 	if err != nil && (!errors.Is(err, ErrNoEvidence) || !slices.ContainsFunc(reviewed, func(item reviewedDocument) bool {
 		return len(item.checks) != 0
 	})) {
 		return batch, err
 	}
 	if err := d.followupDocuments(ctx, reviewed, unit, progress, &batch, store); err != nil {
+		if IsReviewTimeout(err) {
+			batch.Checks = retainedTimedOutChecks(reviewed)
+			return batch, errors.Join(ErrSummaryIncomplete, err)
+		}
 		return batch, err
 	}
 	if err := progress(SummarizingReview, batch.Materials, len(docs)); err != nil {
@@ -288,7 +297,7 @@ func (d *DeepSeek) reviewDocuments(ctx context.Context, docs []Document, unit Un
 		}
 		select {
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return verified, ctx.Err()
 		case slot <- struct{}{}:
 			if store != nil {
 				if err := store.BeforeRequest(ctx); err != nil {
@@ -330,8 +339,8 @@ func (d *DeepSeek) reviewDocuments(ctx context.Context, docs []Document, unit Un
 			if err := recordDocumentReview(ctx, result, docs, verified, states, batch, store, keys, progress); err != nil {
 				return nil, err
 			}
-			if result.err != nil && !IsSupplementalMaterial(docs[result.index].Kind) &&
-				(reviewErr == nil || !errors.Is(result.err, ErrNoEvidence)) {
+			if IsReviewTimeout(result.err) || result.err != nil && !IsReviewTimeout(reviewErr) &&
+				!IsSupplementalMaterial(docs[result.index].Kind) && (reviewErr == nil || !errors.Is(result.err, ErrNoEvidence)) {
 				reviewErr = result.err
 			}
 		}
@@ -351,7 +360,7 @@ func (d *DeepSeek) reviewDocuments(ctx context.Context, docs []Document, unit Un
 		if err := recordDocumentReview(ctx, result, docs, verified, states, batch, store, keys, progress); err != nil {
 			return nil, err
 		}
-		if err != nil {
+		if err != nil && (IsReviewTimeout(err) || !IsReviewTimeout(reviewErr)) {
 			reviewErr = err
 		}
 	}
@@ -504,6 +513,7 @@ func (d *DeepSeek) summarizeReviews(ctx context.Context, files []reviewedDocumen
 		results[index] = finding
 	}
 	preserveTopologyReviews(results, files)
+	guardReportedLevelComparison(results, files)
 	return results, err
 }
 
@@ -522,7 +532,12 @@ func (d *DeepSeek) requestSummary(ctx context.Context, reviews []summaryFile, so
 				!slices.ContainsFunc(rules, func(rule Rule) bool { return rule.ID == source.Prompt.RuleID })
 		})
 	}
-	payload, err := json.Marshal(newSummaryInput("", rules, unit, reviews, sources, confirmed))
+	input := newSummaryInput("", rules, unit, reviews, sources, confirmed)
+	original, err := json.Marshal(input)
+	if err != nil {
+		return nil, err
+	}
+	payload, err := marshalSummaryInput(input)
 	if err != nil {
 		return nil, err
 	}
@@ -533,20 +548,50 @@ func (d *DeepSeek) requestSummary(ctx context.Context, reviews []summaryFile, so
 		return nil, err
 	}
 	var results []Result
-	scope, err := fingerprint(checkpointProtocol, "summary", d.Profile(), request)
+	scopeWire := request
+	if !slices.Equal(original, payload) {
+		scopeWire, err = json.Marshal(completionInput{d.config.Model, d.config.ReasoningEffort, d.outputBudget(SummarizingReview),
+			[]aiMessage{{"system", instructions + summaryPromptForRules(rules)}, {"user", string(original)}},
+			map[string]string{"type": "json_object"}})
+		if err != nil {
+			return nil, err
+		}
+	}
+	scope, err := fingerprint(checkpointProtocol, "summary", d.Profile(), scopeWire)
 	if err != nil {
 		return nil, err
 	}
-	grouped, err := useGroupedReview(ctx, store, scope, len(payload) > 240<<10)
+	partialKey, err := fingerprint(checkpointProtocol, "summary-partial", scope)
+	if err != nil {
+		return nil, err
+	}
+	accepted := make(map[string]Result, len(rules))
+	if store != nil {
+		saved, hit, err := store.Load(ctx, partialKey)
+		if err != nil {
+			return nil, err
+		}
+		if hit {
+			putRuleResults(accepted, saved.Checks)
+			results = orderedRules(accepted, rules)
+		}
+	}
+	grouped, err := useGroupedReview(ctx, store, scope, len(payload) > summaryInputLimit || len(results) != 0)
 	if err == nil && !grouped {
 		err = d.runConversationRequest(ctx, SummarizingReview, request, store, func(raw []byte) (bool, error) {
-			var validationErr error
-			results, validationErr = validateScopedItems(raw, sources, rules)
+			items, validationErr := validateScopedItems(raw, sources, rules)
+			putRuleResults(accepted, items)
+			results = orderedRules(accepted, rules)
 			if validationErr == nil && len(results) != len(rules) {
 				validationErr = modelIncomplete
 			}
-			return hasInvalidReviewEvidence(results), validationErr
+			return hasInvalidReviewEvidence(items), validationErr
 		})
+		if store != nil && err != nil && len(results) != 0 && !errors.Is(ctx.Err(), context.Canceled) {
+			if saveErr := store.Save(ctx, partialKey, BatchResult{Checks: results}); saveErr != nil {
+				return results, saveErr
+			}
+		}
 	}
 	if ctx.Err() == nil && (grouped || errors.Is(err, modelOutputLimit) || errors.Is(err, modelTimeout) ||
 		errors.Is(err, modelInvalid) || errors.Is(err, modelIncomplete)) {
@@ -562,7 +607,10 @@ func (d *DeepSeek) requestSummary(ctx context.Context, reviews []summaryFile, so
 	var failure modelFailure
 	deadline := errors.Is(ctx.Err(), context.DeadlineExceeded) &&
 		(errors.Is(err, context.DeadlineExceeded) || errors.Is(err, modelTimeout))
-	if deadline || grouped && !errors.Is(ctx.Err(), context.Canceled) && errors.As(err, &failure) {
+	if deadline || !errors.Is(ctx.Err(), context.Canceled) && IsReviewTimeout(err) {
+		return results, errors.Join(ErrSummaryIncomplete, err)
+	}
+	if grouped && !errors.Is(ctx.Err(), context.Canceled) && errors.As(err, &failure) {
 		return results, ErrSummaryIncomplete
 	}
 	return results, err
@@ -607,6 +655,18 @@ func retainIncompleteSummary(results []Result, files []reviewedDocument) []Resul
 		items[rule.ID] = retained
 	}
 	return orderedRules(items, catalog)
+}
+
+// retainedTimedOutChecks 用途 在续审次数用尽时保留中断前完成的单件及可独立核实的问题。
+// 参数 files 为截至中断时的原件审核记录。
+// 返回值 仍按规则目录排列的 11 项结果。
+func retainedTimedOutChecks(files []reviewedDocument) []Result {
+	results := retainIncompleteSummary(nil, files)
+	preserveDocumentIssues(results, files)
+	preserveSupplementalIssues(results, files)
+	preserveReportGradeConflicts(results, files)
+	guardReportedLevelComparison(results, files)
+	return results
 }
 
 // completeReview 用途 提交本轮审核并核验模型正文中的规则和引用。
@@ -656,7 +716,7 @@ func summarySources(files []reviewedDocument) ([]summaryFile, []preparedSource) 
 		}
 	}
 	for _, file := range files {
-		report := summaryFile{Name: maskPersonalData(file.doc.FileName), Category: file.doc.Kind}
+		report := summaryFile{attachmentID: file.doc.AttachmentID, Name: maskPersonalData(file.doc.FileName), Category: file.doc.Kind}
 
 		for _, check := range file.checks {
 			if check.RuleID == "assets" {
@@ -782,29 +842,32 @@ func appendBusinessSources(files []reviewedDocument, sources []preparedSource, i
 	return sources
 }
 
-// preserveDocumentIssues 用途 将仍有单件明确问题的终审通过项交回人工复核并保留专项建议。
-// 参数 results 和 files 分别为终审核验结果和本次真实的单件检查。
-// 返回值 无。
+// preserveDocumentIssues 用途 将单件已核验的报告缺陷和其他材料的待复核问题传入终审。
+// 参数 results 和 files 分别为终审核验结果和真实的单件检查。
+// 返回值 无。存在多份原件时保留各自的独立问题和引文。
 func preserveDocumentIssues(results []Result, files []reviewedDocument) {
-	for idx, result := range results {
-		if result.Status != "pass" && result.Status != "not_applicable" {
-			continue
-		}
+	for i := range results {
+		result := &results[i]
 		for _, file := range files {
-			found := slices.IndexFunc(file.checks, func(item Result) bool {
-				return item.RuleID == result.RuleID && item.Status == "fail"
-			})
-			isSpecialized := file.doc.Kind == report || file.doc.Kind == form
-			if found < 0 || (results[idx].Status == "manual" && file.doc.Kind != report) {
+			if file.doc.Kind != report && file.doc.Kind != form {
 				continue
 			}
-			results[idx] = file.checks[found]
-			results[idx].Status = "manual"
-			if file.doc.Kind == report {
-				break
-			}
-			if !isSpecialized {
-				results[idx].Message = "单件审核发现明确问题，请结合原件复核。"
+			for _, check := range file.checks {
+				if check.RuleID != result.RuleID || check.Status != "fail" ||
+					check.Message == invalidEvidenceMessage || len(check.Evidence) == 0 {
+					continue
+				}
+				switch {
+				case result.Status == "pass" || result.Status == "not_applicable" || result.Message == invalidEvidenceMessage:
+					*result = check
+					if file.doc.Kind != report {
+						result.Status = "manual"
+					}
+				case file.doc.Kind == report && result.Status != "fail":
+					*result = mergeProvenIssues(check, *result)
+				default:
+					*result = mergeProvenIssues(*result, check)
+				}
 			}
 		}
 	}
@@ -864,16 +927,40 @@ func preserveReportGradeConflicts(results []Result, files []reviewedDocument) {
 		return
 	}
 	var evidence evaluation
+	var tableTwoNotes []string
 	for _, file := range files {
-		if file.doc.Kind == report {
-			checkReportProtection(&evidence, file.doc)
+		if file.doc.Kind != report {
+			continue
+		}
+		var reportEvidence evaluation
+		checkReportProtection(&reportEvidence, file.doc)
+		evidence.Failed = append(evidence.Failed, reportEvidence.Failed...)
+		evidence.addEvidence(reportEvidence.Evidence...)
+		for _, note := range reportEvidence.Manual {
+			if strings.Contains(note, "表二") {
+				label := "【待核实】R13 " + maskPersonalData(file.doc.FileName) + " " + note
+				if !slices.Contains(tableTwoNotes, label) {
+					tableTwoNotes = append(tableTwoNotes, label)
+				}
+				for _, line := range file.doc.Lines {
+					if strings.Contains(line.Text, "表二") && strings.Contains(line.Text, "矩阵") {
+						evidence.addEvidence(Evidence{AttachmentID: file.doc.AttachmentID, FileName: file.doc.FileName,
+							Location: line.Location, Quote: evidenceQuote(line.Text)})
+						break
+					}
+				}
+			}
 		}
 	}
 	if len(evidence.Failed) == 0 {
 		return
 	}
+	message := strings.Join(evidence.Failed, "。") + "。"
+	if len(tableTwoNotes) != 0 {
+		message += "\n" + strings.Join(tableTwoNotes, "\n")
+	}
 	confirmed := Result{RuleID: "protection_level", Status: "fail",
-		Message: strings.Join(evidence.Failed, "。") + "。", Evidence: evidence.Evidence}
+		Message: message, Evidence: evidence.Evidence}
 	existing := results[levelIndex]
 	switch {
 	case existing.CrossMaterial:

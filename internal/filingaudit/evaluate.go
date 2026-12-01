@@ -262,22 +262,32 @@ func evaluateResponsiblePerson(out *evaluation, in auditInput) {
 // 参数 out、in 为结论及材料事实。
 // 返回值 无。
 func evaluateLevels(out *evaluation, in auditInput) {
-	a, b := in.entries[form], in.entries[report]
-	reportGrades := make(map[string][]value)
+	formGrades, reportGrades := make(map[string][]value), make(map[string][]value)
+	var forms, reports []Document
 	for _, doc := range in.docs {
-		if doc.Kind == report {
+		switch doc.Kind {
+		case form:
+			forms = append(forms, doc)
+			for key, values := range reportedLevelFields(doc) {
+				formGrades[key] = append(formGrades[key], values...)
+			}
+		case report:
+			reports = append(reports, doc)
 			for key, values := range checkReportProtection(out, doc) {
 				reportGrades[key] = append(reportGrades[key], values...)
 			}
 		}
+	}
+	comparablePair := len(forms) == 1 && len(reports) == 1 && compatibleReportedLevelObjects(forms[0], reports[0])
+	if !comparablePair && len(forms) > 0 && len(reports) > 0 {
+		out.Manual = append(out.Manual, "请按同一定级对象配对备案表与定级报告后核对各项等级")
 	}
 	for _, field := range []struct{ key, label, formField, reportField string }{
 		{"level", "最终安全保护等级", "表三 03", "R14"},
 		{"business_level", "业务信息安全保护等级", "表三 01", "R09"},
 		{"system_level", "系统服务安全保护等级", "表三 02", "R13"},
 	} {
-		declared := append(reportGrades[field.key], b[field.key]...)
-		formValues, reportValues := out.read(a[field.key], levelValue), out.read(declared, levelValue)
+		formValues, reportValues := out.read(formGrades[field.key], levelValue), out.read(reportGrades[field.key], levelValue)
 		if len(formValues) == 0 {
 			out.Manual = append(out.Manual, "备案表"+field.formField+"未提取到"+field.label)
 		} else if len(formValues) > 1 {
@@ -288,7 +298,7 @@ func evaluateLevels(out *evaluation, in auditInput) {
 		} else if len(reportValues) > 1 {
 			out.Manual = append(out.Manual, "定级报告 "+field.reportField+" 有多个"+field.label+"，请按对象核对")
 		}
-		if len(formValues) == 1 && len(reportValues) == 1 && formValues[0] != reportValues[0] {
+		if comparablePair && len(formValues) == 1 && len(reportValues) == 1 && formValues[0] != reportValues[0] {
 			out.Failed = append(out.Failed, "备案表"+field.formField+"与定级报告 "+field.reportField+" 的"+field.label+"不一致")
 		}
 	}

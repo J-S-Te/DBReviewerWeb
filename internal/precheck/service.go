@@ -19,6 +19,9 @@ import (
 
 var ErrNotFound = errors.New("precheck filing or job not found")
 var errPrecheckInProgress = errors.New("existing precheck is already running")
+var errResumeTimedOutReview = errors.New("备案审核超时，等待自动续审")
+
+const maxPrecheckAttempts = 3
 
 type Material = filingpolicy.Material
 type Snapshot struct {
@@ -281,7 +284,7 @@ func (s *Service) runWorker(ctx context.Context) {
 func (s *Service) runOne(ctx context.Context) error {
 	if _, err := s.pool.Exec(ctx, `UPDATE filing_prechecks SET status='failed',failure='处理超时，可以重新发起预审',
  lease_until=NULL,claim_token=NULL,progress_stage='',progress_started_at=NULL
- WHERE status='running' AND attempt>=3 AND lease_until<now()`); err != nil {
+ WHERE status='running' AND attempt>=$1 AND lease_until<now()`, maxPrecheckAttempts); err != nil {
 		return err
 	}
 	run := aiExecution{service: s}
@@ -293,17 +296,17 @@ func (s *Service) runOne(ctx context.Context) error {
 	}
 	var durations map[string]int64
 	err := s.pool.QueryRow(ctx, `WITH target AS (SELECT id FROM filing_prechecks WHERE status='queued' OR
- (status='running' AND attempt<3 AND lease_until<now()) ORDER BY created_at,id FOR UPDATE SKIP LOCKED LIMIT 1)
+ (status='running' AND attempt<$2 AND lease_until<now()) ORDER BY created_at,id FOR UPDATE SKIP LOCKED LIMIT 1)
  UPDATE filing_prechecks p SET status='running',attempt=p.attempt+1,progress_stage='materials',
  progress_started_at=clock_timestamp(),
- claim_token=gen_random_uuid(),material_reviews='[]'::jsonb,material_review_total=0,
- stage_durations_ms=jsonb_build_object('queued', COALESCE(p.stage_durations_ms->'queued',
+ claim_token=gen_random_uuid(),fallback_reason='',
+ stage_durations_ms=p.stage_durations_ms || jsonb_build_object('queued', COALESCE(p.stage_durations_ms->'queued',
   to_jsonb(GREATEST(0, (extract(epoch FROM (statement_timestamp()-p.created_at))*1000)::bigint)))),
  lease_until=now()+$1::integer*interval '1 second'
  FROM target WHERE p.id=target.id
  RETURNING p.id::text,p.filing_id::text,p.revision,p.claim_token::text,p.materials,p.policy_rules,
- p.policy_version,p.force_ai,p.stage_durations_ms`, int(run.lease.Seconds())).
-		Scan(&run.job, &run.filing, &run.revision, &run.claim, &materials, &rules, &run.policy, &run.force, &durations)
+ p.policy_version,p.force_ai,p.stage_durations_ms,p.attempt`, int(run.lease.Seconds()), maxPrecheckAttempts).
+		Scan(&run.job, &run.filing, &run.revision, &run.claim, &materials, &rules, &run.policy, &run.force, &durations, &run.attempt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -320,6 +323,10 @@ func (s *Service) runOne(ctx context.Context) error {
 		return s.advanceProgress(ctx, run.job, run.claim, stage, reviews, total, run.lease, durations)
 	}
 	result, err := s.checkContents(ctx, run.filing, run.revision, materials, &run, recordProgress)
+	if errors.Is(err, errResumeTimedOutReview) {
+		durations[phase] += time.Since(started).Milliseconds()
+		return s.scheduleTimedOutReview(ctx, &run, durations)
+	}
 	if err != nil {
 		return err
 	}
@@ -340,6 +347,17 @@ func (s *Service) runOne(ctx context.Context) error {
 	return err
 }
 
+// scheduleTimedOutReview 用途 保留超时批次的进度，释放当前领取并安排自动续审。
+// 参数 ctx、run、durations 为后台生命周期、当前领取凭据及阶段耗时。
+// 返回值 更新失败时返回数据库错误。
+func (s *Service) scheduleTimedOutReview(ctx context.Context, run *aiExecution, durations map[string]int64) error {
+	_, err := s.pool.Exec(ctx, `UPDATE filing_prechecks SET claim_token=NULL,progress_started_at=NULL,
+		stage_durations_ms=$4,lease_until=now()+$3::integer*interval '1 second',fallback_reason=$5
+		WHERE id=$1 AND claim_token=$2 AND status='running' AND lease_until>now()`,
+		run.job, run.claim, 5*run.attempt, durations, errResumeTimedOutReview.Error())
+	return err
+}
+
 // advanceProgress 写入当前领取者的阶段和逐件结果并续租。
 // 参数 ctx、id、claim、stage、reviews、total、lease 为执行上下文、批次、领取凭据、阶段、逐件记录、总数、租期和已结束阶段的耗时。
 // 返回值 阶段写入错误，或租约失效错误。
@@ -352,7 +370,17 @@ func (s *Service) advanceProgress(ctx context.Context, id, claim, stage string,
 	tag, err := s.pool.Exec(ctx, `UPDATE filing_prechecks SET progress_stage=$3,
 		progress_started_at=CASE WHEN progress_stage=$3 AND progress_started_at IS NOT NULL
 			THEN progress_started_at ELSE clock_timestamp() END,
-		material_reviews=CASE WHEN $5>0 THEN $4::jsonb ELSE material_reviews END,
+		material_reviews=CASE WHEN $5>0 AND $3='deepseek' AND material_review_total=$5
+			AND jsonb_array_length(material_reviews)=jsonb_array_length($4::jsonb)
+			THEN (SELECT COALESCE(jsonb_agg(
+				CASE WHEN old.item->>'attachmentId'=incoming.item->>'attachmentId'
+					AND old.item->>'fileName'=incoming.item->>'fileName' AND old.item->>'status'='reviewed'
+					AND incoming.item->>'status' IN ('pending','reviewing','retrying')
+					THEN old.item ELSE incoming.item END ORDER BY incoming.ord), '[]'::jsonb)
+				FROM jsonb_array_elements($4::jsonb) WITH ORDINALITY AS incoming(item,ord)
+				LEFT JOIN jsonb_array_elements(material_reviews) WITH ORDINALITY AS old(item,ord)
+				ON old.ord=incoming.ord)
+			WHEN $5>0 THEN $4::jsonb ELSE material_reviews END,
 		material_review_total=CASE WHEN $5>0 THEN $5 ELSE material_review_total END,
 		stage_durations_ms=$7,lease_until=now()+$6::integer*interval '1 second'
 		WHERE id=$1 AND claim_token=$2 AND status='running' AND lease_until>now()`,
@@ -393,11 +421,17 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 		return result, nil
 	}
 	if err != nil {
+		if canResumeReview(ctx, err, run) {
+			return result, errResumeTimedOutReview
+		}
 		result.failure = "材料版本暂时无法读取，请重新发起预审。"
 		return result, nil
 	}
 	docs, unit, err := s.content(deadline, id, materials)
 	if err != nil {
+		if canResumeReview(ctx, err, run) {
+			return result, errResumeTimedOutReview
+		}
 		result.failure = "材料正文暂时无法检查，请重新发起预审。"
 		return result, nil
 	}
@@ -419,9 +453,12 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 		if modelErr == nil {
 			return contentResult{checks: checks, source: "deepseek"}, nil
 		}
+		if canResumeReview(ctx, modelErr, run) {
+			return result, errResumeTimedOutReview
+		}
 		if errors.Is(modelErr, filingaudit.ErrSummaryIncomplete) {
 			return contentResult{checks: checks, source: "deepseek",
-				fallback: "汇总终审未全部完成，已保留完成的分组及前序审核结论。请复核未完成项，或重新发起预审补齐。"}, nil
+				fallback: "AI 审核未全部完成，已保留完成的分组与前序审核结论。请复核未完成项。"}, nil
 		}
 		stage = "fallback"
 		switch {
@@ -443,6 +480,13 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 	}
 	result.checks, result.source = localChecks(docs, unit), "local_rules"
 	return result, nil
+}
+
+// canResumeReview 用途 判断当前批次超时后能否自动重新领取。
+// 参数 ctx、err、run 为后台生命周期、实际超时错误及领取轮次。
+// 返回值 任务仍运行且有剩余尝试次数时为真。
+func canResumeReview(ctx context.Context, err error, run *aiExecution) bool {
+	return run != nil && run.attempt < maxPrecheckAttempts && ctx.Err() == nil && filingaudit.IsReviewTimeout(err)
 }
 
 // localChecks 执行本地规则供人工复核或模型失败时参考。

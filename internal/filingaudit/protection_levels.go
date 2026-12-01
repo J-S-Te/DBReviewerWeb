@@ -14,11 +14,179 @@ var protectionSubjects = [...]string{
 var protectionDegrees = [...]string{"一般损害", "严重损害", "特别严重损害"}
 var protectionMatrix = [3][3]int{{1, 2, 2}, {2, 3, 4}, {4, 5, 5}}
 
-var reportGradeSentence = regexp.MustCompile(
-	`(业务信息安全保护等级|系统服务安全保护等级|网络安全保护等级|定级对象安全保护等级|安全保护等级)(?:确定为|为|[:：])(第[一二三四五1-5]级)`,
-)
 var degreePhrase = regexp.MustCompile(`特别严重损害|严重损害|一般损害`)
 var degreeDeclaration = regexp.MustCompile(`(?:造成|构成|属于|判定为|确定为|程度为|程度[：:])(?:特别严重损害|严重损害|一般损害)`)
+var nonActualProtectionText = regexp.MustCompile(`示例|样例|例如|填写说明|填表说明|模板|假设|如果|如有|若|[□☐]`)
+var standaloneProtectionExample = regexp.MustCompile(`^(?:填写示例|填表示例|示例|样例|例如)\s*[:：]?$`)
+var protectionFieldDeclaration = regexp.MustCompile(`^(.+?)\s*(?:确定为|定级为|填报为|填写为|评定为|为|[:：\t]| {2,})\s*(.*)$`)
+
+var protectionFieldKeys = func() map[string]string {
+	fields := make(map[string]string)
+	for _, key := range []string{"object", "system", "current_count", "level", "business_level", "system_level"} {
+		for _, label := range labels[key] {
+			fields[label] = key
+		}
+	}
+	for _, label := range []string{"最终安全保护等级", "最终等级", "定级对象的安全保护等级", "本系统安全保护等级"} {
+		fields[label] = "level"
+	}
+	return fields
+}()
+
+type protectionField struct {
+	key  string
+	line int
+	value
+}
+
+// actualProtectionLines 用途 筛出可能包含本次实际填报值的正文，保留原始行序。
+// 参数 lines 为同一文档的段落或物理页分行。
+// 返回值 与原件等长的正文行，示例、说明和矩阵预印行保留空位。
+func actualProtectionLines(lines []Line) []Line {
+	actual := make([]Line, len(lines))
+	skipExample := false
+	for i, line := range lines {
+		text := strings.TrimSpace(line.Text)
+		if text == "" || line.Matrix != nil {
+			continue
+		}
+		if standaloneProtectionExample.MatchString(text) {
+			skipExample = true
+			continue
+		}
+		if skipExample {
+			skipExample = false
+			continue
+		}
+		var sentences []string
+		for _, sentence := range strings.FieldsFunc(text, func(r rune) bool {
+			return strings.ContainsRune("。；;\n", r)
+		}) {
+			if filled(sentence) && !nonActualProtectionText.MatchString(sentence) {
+				sentences = append(sentences, sentence)
+			}
+		}
+		actual[i] = Line{Location: line.Location, Text: strings.Join(sentences, "；")}
+	}
+	return actual
+}
+
+// readProtectionFields 用途 识别有明确字段标签的对象标识和实填等级。
+// 参数 doc 为原件，lines 为筛除示例和预印内容后与原件同序的段落。
+// 返回值 可用于核验的字段值及其原始位置。
+func readProtectionFields(doc Document, lines []Line) []protectionField {
+	var fields []protectionField
+	for index, line := range lines {
+		clauses := strings.FieldsFunc(line.Text, func(r rune) bool {
+			return strings.ContainsRune("，,；;。|｜", r)
+		})
+		for _, clause := range clauses {
+			key, text := protectionFieldValue(clause)
+			quote := strings.TrimSpace(clause)
+			if key != "" && text == "" && len(clauses) == 1 && index+1 < len(lines) {
+				next := strings.TrimSpace(lines[index+1].Text)
+				if strings.IndexAny(next, ":：；;，,|｜") < 0 && protectionFieldKeys[next] == "" {
+					text, quote = next, quote+" "+next
+				}
+			}
+			if key == "level" || key == "business_level" || key == "system_level" {
+				text = levelValue(text)
+			}
+			if key != "" && filled(text) {
+				ref := Evidence{AttachmentID: doc.AttachmentID, FileName: doc.FileName,
+					Location: line.Location, Quote: evidenceQuote(quote)}
+				fields = append(fields, protectionField{key, index, value{text, ref}})
+			}
+		}
+	}
+	return fields
+}
+
+// protectionFieldValue 用途 从实际填写的独立字段取出名称及原始值。
+// 参数 clause 为已排除示例和填写说明的短句。
+// 返回值 已识别的字段和值，无法确认时返回空值。
+func protectionFieldValue(clause string) (string, string) {
+	clause = headingPrefix.ReplaceAllString(strings.TrimSpace(clause), "")
+	if key := protectionFieldKeys[clause]; key != "" {
+		return key, ""
+	}
+	if match := protectionFieldDeclaration.FindStringSubmatch(clause); match != nil {
+		if key := protectionFieldKeys[strings.TrimSpace(match[1])]; key != "" {
+			return key, strings.TrimSpace(match[2])
+		}
+	}
+	return "", ""
+}
+
+// reportedLevelFields 用途 汇总可用于定级材料比较的实填字段，过滤示例和矩阵预印值。
+// 参数 doc 为本次待核验的单份原件。
+// 返回值 按字段分组的对象标识、实填等级和实际引文。
+func reportedLevelFields(doc Document) map[string][]value {
+	fields := make(map[string][]value)
+	for _, item := range readProtectionFields(doc, actualProtectionLines(doc.Lines)) {
+		fields[item.key] = append(fields[item.key], item.value)
+	}
+	return fields
+}
+
+// compatibleReportedLevelObjects 用途 检查候选双方的对象范围、名称和编号有无冲突。
+// 参数 formDoc、reportDoc 为同一批唯一待比较的备案表与定级报告。
+// 返回值 能以该材料组作为同一候选对象时为真。
+func compatibleReportedLevelObjects(formDoc, reportDoc Document) bool {
+	left, right := reportedLevelFields(formDoc), reportedLevelFields(reportDoc)
+	for _, values := range [][]value{left["current_count"], right["current_count"]} {
+		counts, _ := valuesFor(values, objectCountValue)
+		if len(counts) > 1 || len(counts) == 1 && counts[0] != "1" {
+			return false
+		}
+	}
+	for field, normalize := range map[string]func(string) string{"system": comparable, "object": codeValue} {
+		first, _ := valuesFor(left[field], normalize)
+		second, _ := valuesFor(right[field], normalize)
+		if len(first) > 1 || len(second) > 1 || len(first) == 1 && len(second) == 1 && first[0] != second[0] {
+			return false
+		}
+	}
+	return true
+}
+
+// uniqueProtectionGrade 用途 确认同一材料的等级字段只有一个实际值。
+// 参数 items 为同一等级字段的所有声明及出处。
+// 返回值 唯一等级及原文，缺失或出现不同值时返回空值。
+func uniqueProtectionGrade(items []value) (string, Evidence) {
+	grades, refs := valuesFor(items, levelValue)
+	if len(grades) != 1 || len(refs) == 0 {
+		return "", Evidence{}
+	}
+	return grades[0], refs[0]
+}
+
+// finalGradeDefect 用途 复算报告最终等级与实填分项等级的关系。
+// 参数 business、service、final 为已归一化的业务信息、系统服务及最终等级，缺失时为空。
+// 返回值 已证实差异的统一说明，未能证实时为空字符串。
+func finalGradeDefect(business, service, final string) string {
+	higher := max(business, service)
+	if final == "" || higher == "" || final == higher {
+		return ""
+	}
+	message := "【明确缺陷】R14 报告最终安全保护等级填为" + protectionGradeLabel(final)
+	if business != "" && service != "" {
+		return message + "，与业务信息和系统服务两分项的较高者" + protectionGradeLabel(higher) + "不一致。"
+	}
+	if final < higher {
+		component := "业务信息"
+		if business == "" {
+			component = "系统服务"
+		}
+		return message + "，低于已明确的" + component + "安全保护等级" + protectionGradeLabel(higher) + "。"
+	}
+	return ""
+}
+
+// protectionGradeLabel 用途 将已归一化的实填级别表示为审核用语。
+// 参数 code 为已确认的一级至五级数字。
+// 返回值 对应的中文等级名称。
+func protectionGradeLabel(code string) string { return levelLabel(int(code[0] - '0')) }
 
 type levelCriterion struct {
 	index int
@@ -32,31 +200,38 @@ type protectionNarrative struct {
 }
 
 type reportProtection struct {
-	parts [2]protectionNarrative
-	final []levelCriterion
+	parts  [2]protectionNarrative
+	final  []levelCriterion
+	grades map[string][]value
 }
 
 // readReportProtection 用途 从定级报告的正文小节和独立等级声明提取可交叉核对的证据。
 // 参数 doc 为已解析的定级报告。
 // 返回值 业务信息、系统服务及最终等级的原文位置和值。
 func readReportProtection(doc Document) (facts reportProtection) {
+	lines := actualProtectionLines(doc.Lines)
+	facts.grades = make(map[string][]value)
+	for _, item := range readProtectionFields(doc, lines) {
+		grade, _ := strconv.Atoi(item.text)
+		criterion := levelCriterion{grade, item.line}
+		switch item.key {
+		case "business_level":
+			facts.parts[0].grade = append(facts.parts[0].grade, criterion)
+		case "system_level":
+			facts.parts[1].grade = append(facts.parts[1].grade, criterion)
+		case "level":
+			facts.final = append(facts.final, criterion)
+		default:
+			continue
+		}
+		facts.grades[item.key] = append(facts.grades[item.key], item.value)
+	}
 	part, section := 0, ""
-	for index, line := range doc.Lines {
-		if line.Matrix != nil {
+	for index, line := range lines {
+		if line.Text == "" {
 			continue
 		}
 		text := strings.Join(strings.Fields(line.Text), "")
-		for _, match := range reportGradeSentence.FindAllStringSubmatch(text, -1) {
-			grade, _ := strconv.Atoi(levelValue(match[2]))
-			switch match[1] {
-			case "业务信息安全保护等级":
-				facts.parts[0].grade = append(facts.parts[0].grade, levelCriterion{grade, index})
-			case "系统服务安全保护等级":
-				facts.parts[1].grade = append(facts.parts[1].grade, levelCriterion{grade, index})
-			default:
-				facts.final = append(facts.final, levelCriterion{grade, index})
-			}
-		}
 		if next, field, ok := protectionSection(text); ok {
 			part, section = next, field
 		}
@@ -170,27 +345,25 @@ func reportLevelLines(doc Document) map[int]bool {
 // 返回值 可用于与备案表交叉核对的正文等级。
 func checkReportProtection(out *evaluation, doc Document) map[string][]value {
 	facts := readReportProtection(doc)
-	grades := make(map[string][]value)
-	keys := [2]string{"business_level", "system_level"}
 	names := [2]string{"业务信息", "系统服务"}
 	for index, part := range facts.parts {
-		for _, grade := range part.grade {
-			grades[keys[index]] = append(grades[keys[index]], reportGradeValue(doc, grade))
-		}
 		checkProtectionPart(out, doc, part, index+1, names[index])
 	}
-	for _, grade := range facts.final {
-		grades["level"] = append(grades["level"], reportGradeValue(doc, grade))
+	business, businessRef := uniqueProtectionGrade(facts.grades["business_level"])
+	system, systemRef := uniqueProtectionGrade(facts.grades["system_level"])
+	final, finalRef := uniqueProtectionGrade(facts.grades["level"])
+	if len(facts.grades["business_level"]) != 0 && business == "" || len(facts.grades["system_level"]) != 0 && system == "" {
+		return facts.grades
 	}
-	business, b := unambiguousCriterion(facts.parts[0].grade)
-	system, s := unambiguousCriterion(facts.parts[1].grade)
-	final, f := unambiguousCriterion(facts.final)
-	if b && s && f && final.index != max(business.index, system.index) {
-		out.Failed = append(out.Failed, "【前后不一致】定级报告最终安全保护等级为"+levelLabel(final.index)+
-			"，两个分项正文等级的较高者为"+levelLabel(max(business.index, system.index)))
-		out.addEvidence(reportGradeValue(doc, business).source, reportGradeValue(doc, system).source, reportGradeValue(doc, final).source)
+	if message := finalGradeDefect(business, system, final); message != "" {
+		out.Failed = append(out.Failed, strings.TrimSuffix(message, "。"))
+		for _, ref := range []Evidence{businessRef, systemRef, finalRef} {
+			if ref.Quote != "" {
+				out.addEvidence(ref)
+			}
+		}
 	}
-	return grades
+	return facts.grades
 }
 
 // checkProtectionPart 用途 对单个明确的客体和程度查矩阵并核对正文及底纹。

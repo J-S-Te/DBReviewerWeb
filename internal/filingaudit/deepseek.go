@@ -202,6 +202,13 @@ func ModelFailureMessage(err error) string {
 	return ""
 }
 
+// IsReviewTimeout 用途 标识可自动续审的模型请求或批次超时。
+// 参数 err 为模型请求、证据读取或终审的执行错误。
+// 返回值 可确认有超时原因时为真。
+func IsReviewTimeout(err error) bool {
+	return errors.Is(err, modelTimeout) || errors.Is(err, context.DeadlineExceeded)
+}
+
 // complete 用途 发起模型请求，分别保存供应商结果和业务校验状态。
 // 参数 ctx、body 为请求生命周期和负载，validate 校验模型正文并判断证据是否需复核。
 // 返回值 模型正文和可安全展示的错误。
@@ -256,6 +263,10 @@ func (d *DeepSeek) readCompletion(request *http.Request, usage *Usage) ([]byte, 
 	usage.RequestID = usageRequestID(response.Header.Get("X-Request-ID"))
 	if response.StatusCode != http.StatusOK {
 		usage.Outcome = "http_error"
+		if response.StatusCode == http.StatusRequestTimeout || response.StatusCode == http.StatusGatewayTimeout {
+			usage.Outcome = "timeout"
+			return nil, modelTimeout
+		}
 		if response.StatusCode == http.StatusTooManyRequests {
 			return nil, modelRateLimited
 		}
@@ -377,5 +388,5 @@ func verifiedAIItem(item aiItem, index map[string]preparedSource) Result {
 		(item.Status != "manual" && len(result.Evidence) == 0) || visual {
 		result.Status, result.Message = "manual", invalidEvidenceMessage
 	}
-	return result
+	return guardAIProtectionClaims(result, item.Evidence, index)
 }
