@@ -95,6 +95,9 @@ func checkInitialMaterials(ctx context.Context, tx pgx.Tx, id, scope string, sub
 	if hasIssue {
 		return false, ErrOpenMaterialIssues
 	}
+	if _, present := filingpolicy.Match(filingpolicy.Rule{Kind: filingpolicy.DirectDocumentKind}, materials); present {
+		return true, nil
+	}
 	if err := checkMaterialRules(filingpolicy.InitialRules(), materials); err != nil {
 		return false, nil
 	}

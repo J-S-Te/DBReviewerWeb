@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"grade-business/internal/access"
+	"grade-business/internal/filingpolicy"
 	"grade-business/internal/httpx"
 	"grade-business/internal/wordtext"
 )
@@ -39,11 +40,11 @@ type filingTextDocument struct {
 	Message   string              `json:"message,omitempty"`
 }
 
-// isFilingWordKind 限定允许上传旧版 Word 的两类独立备案材料。
+// isFilingWordKind 用途 识别支持旧版 Word 的备案材料类别。
 // 参数 kind 为当前材料类别。
-// 返回值 是备案表或定级报告时为真。
+// 返回值 备案表、定级报告或直传备案文档时为真。
 func isFilingWordKind(kind string) bool {
-	return kind == "filing_form" || kind == "classification_report"
+	return kind == "filing_form" || kind == "classification_report" || kind == filingpolicy.DirectDocumentKind
 }
 
 // validateLegacyFilingWord 校验旧版 Word 的真实正文，保持文件原样入库。
