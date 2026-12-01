@@ -23,11 +23,14 @@ type AuditDocumentReader func(context.Context, filingaudit.Document, string, io.
 	filingaudit.Document, error,
 )
 
+// AuditEvidenceReader 在原件仍可读时，为同一来源已分类的审核范围补充证据。
+type AuditEvidenceReader func(context.Context, []filingaudit.Document, string, io.ReaderAt, int64)
+
 // FilingAuditContent 用途为读取主材料、专家意见和委托书，并记录未读范围。
-// 参数 ctx、id、materials 和 read 为任务上下文、备案、快照附件和实际正文读取函数。
+// 参数 ctx、id、materials、read、evidence 为任务、备案、快照附件、正文解析和分类后取证。
 // 返回值 可读取的材料及名录，或数据库和任务取消错误。
 func (s *Service) FilingAuditContent(ctx context.Context, id string, materials []filingpolicy.Material,
-	read AuditDocumentReader,
+	read AuditDocumentReader, evidence AuditEvidenceReader,
 ) ([]filingaudit.Document, filingaudit.Unit, error) {
 	unit, err := s.FilingAuditUnit(ctx, id)
 	if err != nil {
@@ -63,7 +66,7 @@ func (s *Service) FilingAuditContent(ctx context.Context, id string, materials [
 		if err != nil {
 			return nil, unit, err
 		}
-		docs := s.readAuditAttachment(ctx, item, &budget, maxAuditDocuments-len(result), read)
+		docs := s.readAuditAttachment(ctx, item, &budget, maxAuditDocuments-len(result), read, evidence)
 		result = append(result, docs...)
 	}
 	return result, unit, ctx.Err()
@@ -82,10 +85,10 @@ func (s *Service) FilingAuditUnit(ctx context.Context, id string) (filingaudit.U
 }
 
 // readAuditAttachment 用途为读取原件或以备案包为证据读取其成员。
-// 参数 ctx、item、budget、remaining、read 为上下文、附件及本任务的字节、件数和正文读法。
+// 参数 ctx、item、budget、remaining、read、evidence 为任务、附件、字节和件数限额、解析及取证。
 // 返回值 带归档内来源的文档，以及已识别但无法读取的材料。
 func (s *Service) readAuditAttachment(ctx context.Context, item attachmentRow,
-	budget *int64, remaining int, read AuditDocumentReader,
+	budget *int64, remaining int, read AuditDocumentReader, evidence AuditEvidenceReader,
 ) []filingaudit.Document {
 	doc := filingaudit.Document{AttachmentID: item.ID, FileName: item.FileName,
 		Kind: auditMaterialKind(item.Kind, item.FileName)}
@@ -96,22 +99,44 @@ func (s *Service) readAuditAttachment(ctx context.Context, item attachmentRow,
 	}
 	defer file.Close()
 	if item.Kind == "filing_package" && strings.EqualFold(path.Ext(item.FileName), ".zip") {
-		return auditPackageContent(ctx, file, item.Attachment, budget, remaining, read)
+		return auditPackageContent(ctx, file, item.Attachment, budget, remaining, read, evidence)
 	}
 	if item.Size <= 0 || item.Size > *budget {
 		doc.UnreadableReason = "材料为空或超过本批读取字节上限"
 		return []filingaudit.Document{doc}
 	}
 	*budget -= item.Size
-	parsed, err := read(ctx, doc, item.FileName, file, item.Size)
+	return readAuditSource(ctx, doc, item.FileName, file, item.Size, remaining,
+		"原件正文无法解析", read, evidence)
+}
+
+// readAuditSource 解析一次原件，在原来的内容流上给已确定归属的材料取证。
+// 参数 ctx、doc、name、source、size、remaining、parseFailure、read、evidence 为任务、
+// 原件信息、实际文件名、内容流、大小、可用件数、解析失败说明、解析及取证函数。
+// 返回值 已识别的范围或有具体覆盖原因的记录。
+func readAuditSource(ctx context.Context, doc filingaudit.Document, name string, source io.ReaderAt,
+	size int64, remaining int, parseFailure string, read AuditDocumentReader, evidence AuditEvidenceReader,
+) []filingaudit.Document {
+	parsed, err := read(ctx, doc, name, source, size)
+	parsed.AttachmentID, parsed.FileName, parsed.Kind = doc.AttachmentID, doc.FileName, doc.Kind
+	parsed.ScopeID = doc.ScopeID
 	if err != nil {
-		doc.UnreadableReason = "原件正文无法解析"
-		return []filingaudit.Document{doc}
+		parsed.Lines = nil
+		parsed.UnreadableReason = parseFailure
 	}
-	if parsed.Kind == filingpolicy.DirectDocumentKind {
-		parsed.Kind = directFilingAuditKind(parsed.Lines)
+	var docs []filingaudit.Document
+	if doc.Kind == filingpolicy.DirectDocumentKind {
+		docs = routeDirectAuditDocument(parsed, remaining)
+	} else if err != nil {
+		docs = retainedAuditDocument(parsed)
+	} else {
+		docs = retainedAuditDocument(classifyAuditDocument(parsed))
 	}
-	return retainedAuditDocument(classifyAuditDocument(parsed))
+	if evidence != nil && len(docs) != 0 && ctx.Err() == nil &&
+		docs[0].Kind != "" && docs[0].Kind != filingpolicy.DirectDocumentKind {
+		evidence(ctx, docs, name, source, size)
+	}
+	return docs
 }
 
 // classifyAuditDocument 用途 从正文标题识别候选附件并保留空白原件的覆盖缺口。
@@ -139,26 +164,11 @@ func retainedAuditDocument(doc filingaudit.Document) []filingaudit.Document {
 	return []filingaudit.Document{doc}
 }
 
-// directFilingAuditKind 用途 按直传文档的正式标题识别可审核的备案主材料。
-// 参数 lines 为原件解析出的有序正文。
-// 返回值 可确定的材料类别，标题不足以识别时按其他材料处理。
-func directFilingAuditKind(lines []filingaudit.Line) string {
-	for _, line := range lines[:min(len(lines), 30)] {
-		switch filingPackageCategory(line.Text) {
-		case filingPackageForm:
-			return "filing_form"
-		case filingPackageReport:
-			return "classification_report"
-		}
-	}
-	return "supporting"
-}
-
 // auditPackageContent 用途为按安全归档规则读取备案包成员并记录覆盖缺口。
-// 参数 ctx、file、item、budget、remaining、read 为任务、归档、元信息、边界及正文读法。
+// 参数 ctx、file、item、budget、remaining、read、evidence 为任务、归档、附件、限额、解析及取证。
 // 返回值 保留外层附件标识及成员名的正文集合，或材料包未能读取的原因。
 func auditPackageContent(ctx context.Context, file *os.File, item Attachment,
-	budget *int64, remaining int, read AuditDocumentReader,
+	budget *int64, remaining int, read AuditDocumentReader, evidence AuditEvidenceReader,
 ) []filingaudit.Document {
 	archive, err := zip.NewReader(file, item.Size)
 	if err != nil {
@@ -195,7 +205,7 @@ func auditPackageContent(ctx context.Context, file *os.File, item Attachment,
 				UnreadableReason: "归档成员超过本批读取数量或字节上限"})
 			continue
 		}
-		result = append(result, retainedAuditDocument(readAuditMember(ctx, member, item, budget, read))...)
+		result = append(result, readAuditMember(ctx, member, item, budget, read, evidence)...)
 	}
 	return result
 }
@@ -209,34 +219,30 @@ func unreadableAuditPackage(item Attachment, reason string) []filingaudit.Docume
 }
 
 // readAuditMember 用途为限量读取单个归档成员并记录读取失败的原因。
-// 参数 ctx、member、item、budget、read 为任务、成员、外层附件、余量与正文读法。
+// 参数 ctx、member、item、budget、read、evidence 为任务、成员、外层附件、余量、解析及取证。
 // 返回值 保留材料标识和可读取内容的文档，无法解析时仅返回标识。
 func readAuditMember(ctx context.Context, member *zip.File, item Attachment, budget *int64,
-	read AuditDocumentReader,
-) filingaudit.Document {
+	read AuditDocumentReader, evidence AuditEvidenceReader,
+) []filingaudit.Document {
 	doc := filingaudit.Document{AttachmentID: item.ID, FileName: item.FileName + " / " + member.Name,
 		Kind: auditMaterialKind("", member.Name)}
 	if !auditDocumentFormat(member.Name) {
 		doc.UnreadableReason = "归档成员的格式暂不可解析"
-		return doc
+		return []filingaudit.Document{doc}
 	}
 	size := member.UncompressedSize64
 	if size == 0 || size > maxDocumentSize || size > uint64(*budget) {
 		doc.UnreadableReason = "归档成员为空或超过读取字节上限"
-		return doc
+		return []filingaudit.Document{doc}
 	}
 	*budget -= int64(size)
 	var content bytes.Buffer
 	if err := readFilingPackageMember(member, &content); err != nil {
 		doc.UnreadableReason = "归档成员无法读取"
-		return doc
+		return []filingaudit.Document{doc}
 	}
-	parsed, err := read(ctx, doc, member.Name, bytes.NewReader(content.Bytes()), int64(content.Len()))
-	if err != nil {
-		doc.UnreadableReason = "归档成员的正文无法解析"
-		return doc
-	}
-	return classifyAuditDocument(parsed)
+	return readAuditSource(ctx, doc, member.Name, bytes.NewReader(content.Bytes()), int64(content.Len()),
+		1, "归档成员的正文无法解析", read, evidence)
 }
 
 // auditMaterialKind 依据已登记类别和常见正式材料名称组织同类证据。
@@ -245,7 +251,7 @@ func readAuditMember(ctx context.Context, member *zip.File, item Attachment, bud
 func auditMaterialKind(kind, name string) string {
 	switch kind {
 	case "filing_form", "classification_report", "filing_package",
-		filingaudit.ExpertOpinion, filingaudit.AuthorizationLetter:
+		filingpolicy.DirectDocumentKind, filingaudit.ExpertOpinion, filingaudit.AuthorizationLetter:
 		return kind
 	}
 	switch filingPackageCategory(name) {
@@ -253,9 +259,6 @@ func auditMaterialKind(kind, name string) string {
 		return "filing_form"
 	case filingPackageReport:
 		return "classification_report"
-	}
-	if kind == filingpolicy.DirectDocumentKind {
-		return kind
 	}
 	if filingPackageMetadata(name) {
 		return ""
@@ -338,8 +341,10 @@ func auditMaterialPriority(kind string) int {
 	switch kind {
 	case "filing_form", "classification_report", "filing_package":
 		return 0
-	case filingaudit.ExpertOpinion, filingaudit.AuthorizationLetter:
+	case filingpolicy.DirectDocumentKind:
 		return 1
+	case filingaudit.ExpertOpinion, filingaudit.AuthorizationLetter:
+		return 2
 	}
-	return 2
+	return 3
 }
