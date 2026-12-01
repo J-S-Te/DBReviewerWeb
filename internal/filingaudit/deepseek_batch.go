@@ -328,7 +328,7 @@ func (d *DeepSeek) reviewDocuments(ctx context.Context, docs []Document, unit Un
 				continue
 			}
 			if attempts[index] == 0 {
-				useGroups, err := useGroupedReview(ctx, store, documentScope(keys, index), isLongReport(docs[index]))
+				useGroups, err := useGroupedReview(ctx, store, documentScope(keys, index), groupInitialReview(docs[index]))
 				if err != nil {
 					return nil, err
 				}
@@ -370,16 +370,20 @@ func (d *DeepSeek) reviewDocuments(ctx context.Context, docs []Document, unit Un
 			})
 		case result := <-completed:
 			active--
-			if errors.Is(result.err, modelOutputLimit) && attempts[result.index] == 1 {
-				queue = append(queue, result.index)
+			kind := docs[result.index].Kind
+			truncated := errors.Is(result.err, modelOutputLimit)
+			moreOutput := truncated && kind != form && attempts[result.index] == 1
+			split := (kind == form || kind == report) && (truncated || errors.Is(result.err, modelTimeout))
+			if moreOutput || split {
+				if moreOutput {
+					queue = append(queue, result.index)
+				} else {
+					grouped = append(grouped, result.index)
+				}
 				states[result.index].Status = "retrying"
 				if err := progress(ReviewingMaterials, states, len(docs)); err != nil {
 					return nil, err
 				}
-				continue
-			}
-			if errors.Is(result.err, modelOutputLimit) && docs[result.index].Kind == report {
-				grouped = append(grouped, result.index)
 				continue
 			}
 			if err := recordDocumentReview(ctx, result, docs, verified, states, batch, store, keys, progress); err != nil {
@@ -392,7 +396,7 @@ func (d *DeepSeek) reviewDocuments(ctx context.Context, docs []Document, unit Un
 		}
 	}
 	for _, index := range grouped {
-		checks, err := d.reviewDocumentGroups(ctx, docs[index], unit, documentScope(keys, index), store,
+		groupedReview, err := d.reviewDocumentGroups(ctx, docs[index], unit, documentScope(keys, index), store,
 			func(label string, done, total int) error {
 				state := &states[index]
 				if state.Status == "pending" {
@@ -402,7 +406,8 @@ func (d *DeepSeek) reviewDocuments(ctx context.Context, docs []Document, unit Un
 				return progress(ReviewingMaterials, slices.Clone(states), len(docs))
 			})
 		states[index].TotalRules = len(catalog)
-		result := documentReviewResult{index: index, checks: checks, err: err}
+		result := documentReviewResult{index: index, checks: groupedReview.Checks,
+			industryType: groupedReview.IndustryType, err: err}
 		if err := recordDocumentReview(ctx, result, docs, verified, states, batch, store, keys, progress); err != nil {
 			return nil, err
 		}

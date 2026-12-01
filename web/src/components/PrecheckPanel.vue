@@ -22,7 +22,7 @@ let request: AbortController | undefined
 const now = ref(Date.now())
 let elapsedTimer: ReturnType<typeof setInterval> | undefined
 const reviewStates = {
-  pending: '等待审核', reviewing: '独立审核中', retrying: '达到输出上限，正在重试',
+  pending: '等待审核', reviewing: '独立审核中', retrying: '正在续审',
   reviewed: '已审核', unreadable: '未读取到可审核内容', failed: 'AI 审核失败',
 }
 const isActive = computed(() => !latest.value?.stale && hasActiveJob.value)
