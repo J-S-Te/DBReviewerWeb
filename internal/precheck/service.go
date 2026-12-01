@@ -304,6 +304,7 @@ func (s *Service) runOne(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	run.summaryElapsed = time.Duration(durations[filingaudit.SummarizingReview]) * time.Millisecond
 	phase, started := "materials", time.Now()
 	recordProgress := func(stage string, reviews []filingaudit.MaterialReview, total int) error {
 		if stage != phase {
@@ -470,8 +471,12 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 			return result, errResumeTimedOutReview
 		}
 		if errors.Is(modelErr, filingaudit.ErrSummaryIncomplete) {
+			fallback := "AI 审核未全部完成，已保留完成的分组与前序审核结论。请复核未完成项。"
+			if errors.Is(modelErr, filingaudit.ErrSummaryBudgetExhausted) {
+				fallback = "汇总终审达到累计时间上限，已保留核验结果。请复核未完成项。"
+			}
 			return contentResult{checks: filingaudit.MergeLocalChecks(batch.Checks, local), source: "deepseek",
-				fallback: "AI 审核未全部完成，已保留完成的分组与前序审核结论。请复核未完成项。"}, nil
+				fallback: fallback}, nil
 		}
 		stage = "fallback"
 		switch {

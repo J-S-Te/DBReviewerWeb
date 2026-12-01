@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -488,21 +489,36 @@ func hasInvalidReviewEvidence(checks []Result) bool {
 func (d *DeepSeek) runConversationRequest(ctx context.Context, stage string, wire []byte,
 	store ReviewCheckpoints, validate func([]byte) (bool, error),
 ) error {
+	callCtx := ctx
+	if deadline, ok := ctx.Value(summaryRequestDeadlineKey).(time.Time); ok && stage == SummarizingReview {
+		var cancel context.CancelFunc
+		callCtx, cancel = context.WithDeadline(ctx, deadline)
+		defer cancel()
+	}
 	select {
 	case d.slots <- struct{}{}:
 		defer func() { <-d.slots }()
-	case <-ctx.Done():
-		return ctx.Err()
+	case <-callCtx.Done():
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return modelTimeout
 	}
 	var err error
 	for attempt := range 2 {
+		if callCtx.Err() != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return modelTimeout
+		}
 		if store != nil {
 			if err := store.BeforeRequest(ctx); err != nil {
 				return err
 			}
 		}
-		_, err = d.complete(withUsageStage(ctx, stage), wire, validate)
-		if ctx.Err() != nil || attempt == 1 {
+		_, err = d.complete(withUsageStage(callCtx, stage), wire, validate)
+		if callCtx.Err() != nil || attempt == 1 {
 			return err
 		}
 		switch {

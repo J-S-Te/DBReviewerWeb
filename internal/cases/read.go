@@ -28,13 +28,17 @@ const recordJoin = " FROM business_cases c LEFT JOIN business_cases f ON f.id=c.
 const recordFilters = `
 	 WHERE c.kind=$1 AND c.discarded_at IS NULL
 	   AND ($2='' OR c.status=$2)
-	   AND ($3='' OR strpos(lower(concat_ws(' ',c.number,f.number,
-	     COALESCE(f.system_name,c.system_name),COALESCE(f.organization_name,c.organization_name),
-	     c.assessment_org)),lower($3))>0)
 	   AND ($4='' OR ($4='active' AND c.cancelled_at IS NULL AND c.status<>'withdrawn')
 	      OR ($4='cancelled' AND c.cancelled_at IS NOT NULL))
 	   AND ($5='' OR c.risk=$5)
 `
+
+const recordSearchFields = `c.number,f.number,COALESCE(f.system_name,c.system_name),
+	COALESCE(f.organization_name,c.organization_name),c.assessment_org`
+const recordSearch = ` AND ($3='' OR strpos(lower(concat_ws(' ',` + recordSearchFields + `)),lower($3))>0)`
+const filingListIndustry = `CASE WHEN p.status='succeeded' THEN p.industry_type ELSE '' END`
+const listSearch = ` AND ($3='' OR strpos(lower(concat_ws(' ',` + recordSearchFields + `,
+	NULLIF(` + filingListIndustry + `,''))),lower($3))>0)`
 
 // caseDistrictScope 为备案与测评查询接入名录中的现行辖区。
 // 参数 parameter 为查询中绑定标准区县列表的 SQL 参数位置。
@@ -147,11 +151,11 @@ func (s *Service) list(ctx context.Context, kind string, input listQuery) (listR
 	}
 	query := "SELECT " + recordColumns + `,c.created_at,
 	    COALESCE(p.status,''),
-	    CASE WHEN p.status='succeeded' THEN p.industry_type ELSE '' END,
+	    ` + filingListIndustry + `,
 	    CASE WHEN $9<>'' AND c.kind='filing' AND NOT c.operator_origin
 	         AND c.cancelled_at IS NULL AND c.status<>'withdrawn' THEN c.version END` + recordJoin + `
 	  LEFT JOIN filing_prechecks p ON $13::bool AND p.filing_id=c.id AND p.revision=c.material_revision
-	    AND p.policy_version=(SELECT version FROM filing_material_policy WHERE singleton)` + recordFilters + `
+	    AND p.policy_version=(SELECT version FROM filing_material_policy WHERE singleton)` + recordFilters + listSearch + `
 	   AND ($6::timestamptz IS NULL OR (c.created_at,c.id)<($6,$7::uuid))
 	   AND ($9='' OR c.assessment_org=$9)
 	   AND ($10='' OR (c.kind='filing' AND c.organization_name=$10 AND` + operatorFilingBinding("$14") + `))

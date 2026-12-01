@@ -222,7 +222,7 @@ func (d *DeepSeek) AssessWithCheckpoints(ctx context.Context, docs []Document, u
 	if err := progress(SummarizingReview, batch.Materials, len(docs)); err != nil {
 		return batch, err
 	}
-	batch.Checks, err = d.summarizeReviews(ctx, reviewed, unit, store)
+	batch.Checks, err = d.summarizeWithBudget(ctx, reviewed, unit, store)
 	if err == nil && store != nil && (batch.Coverage == nil || batch.Coverage.Status == "complete") && reusableBatch(batch, reviewed) {
 		err = store.Save(ctx, batchKey, batch)
 	}
@@ -506,8 +506,13 @@ func (d *DeepSeek) summarizeReviews(ctx context.Context, files []reviewedDocumen
 	var reused []Result
 	if canReusePersonConflict(files, confirmed["responsible_person"]) {
 		reused = append(reused, confirmed["responsible_person"])
-		rules = slices.DeleteFunc(rules, func(rule Rule) bool { return rule.ID == "responsible_person" })
 	}
+	if dates, ok := resolvedSummaryDates(files); ok {
+		reused = append(reused, dates)
+	}
+	rules = slices.DeleteFunc(rules, func(rule Rule) bool {
+		return slices.ContainsFunc(reused, func(result Result) bool { return result.RuleID == rule.ID })
+	})
 	results, err := d.requestSummary(ctx, reviews, sources, rules, confirmed, unit, store)
 	if err != nil && !errors.Is(err, ErrSummaryIncomplete) {
 		return results, err
@@ -601,7 +606,10 @@ func (d *DeepSeek) requestSummary(ctx context.Context, reviews []summaryFile, so
 			results = orderedRules(accepted, rules)
 		}
 	}
-	grouped, err := useGroupedReview(ctx, store, scope, len(payload) > summaryInputLimit || len(results) != 0)
+	const earlySummaryGroupBytes = 64 << 10
+	plannedGroups := len(payload) > summaryInputLimit ||
+		(len(rules) > 3 && (len(payload) >= earlySummaryGroupBytes || complexSummaryMaterials(reviews)))
+	grouped, err := useGroupedReview(ctx, store, scope, plannedGroups || len(results) != 0)
 	if err == nil && !grouped {
 		err = d.runConversationRequest(ctx, SummarizingReview, request, store, func(raw []byte) (bool, error) {
 			items, validationErr := validateScopedItems(raw, sources, rules)

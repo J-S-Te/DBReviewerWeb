@@ -1068,6 +1068,7 @@ paths:
       parameters:
       - name: q
         in: query
+        description: 按系统、单位、备案编号或当前 AI 预审确认的行业类型检索。
         schema:
           type: string
       - name: status

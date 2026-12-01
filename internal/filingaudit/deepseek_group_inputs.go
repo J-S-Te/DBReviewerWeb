@@ -3,9 +3,11 @@ package filingaudit
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 )
 
 var reportSectionHeading = regexp.MustCompile(`(?m)^(?:R[0-9]{2} .*→.*|【[^\n]*】)$`)
@@ -171,19 +173,95 @@ func summaryPromptForRules(rules []Rule) string {
 	return prompt.String()
 }
 
-// summarizeGroups 在完整终审超时或输出截断时分组汇总，只携带相关的核验结果和证据。
+// summarizeGroups 在共享模型配额内并行汇总独立规则组，只提交相关证据。
 // 参数 ctx、reviews、sources、remaining、confirmed、unit、scope、store 为任务、单件结果、证据、待核规则、已确认问题、名录、阶段指纹和存储。
 // 返回值 可验证的终审规则结果和覆盖错误。
 func (d *DeepSeek) summarizeGroups(ctx context.Context, reviews []summaryFile, sources []preparedSource,
 	remaining []Rule, confirmed map[string]Result, unit Unit, scope string, store ReviewCheckpoints,
 ) ([]Result, error) {
-	partial := make(map[string]Result)
-	checks, err := assessGroups(ctx, store, scope, remaining, nil, true, func(callCtx context.Context, group ruleGroup, rules []Rule) ([]Result, error) {
-		review := boundedSummaryGroup{group, reviews, sources, confirmed, unit, scope, store}
-		return d.summarizeBoundedGroup(callCtx, review, rules, partial)
-	})
-	putRuleResults(partial, checks)
-	return orderedRules(partial, catalog), err
+	if store != nil {
+		key, err := groupedRouteKey(scope)
+		if err != nil {
+			return nil, err
+		}
+		if err := store.Save(ctx, key, BatchResult{}); err != nil {
+			return nil, err
+		}
+		store = &summaryCheckpointLock{store: store}
+	}
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	type groupOutcome struct {
+		items []Result
+		err   error
+	}
+	outcomes := make([]groupOutcome, len(auditRuleGroups))
+	var workers sync.WaitGroup
+	for index, group := range auditRuleGroups {
+		group.rules = slices.DeleteFunc(slices.Clone(group.rules), func(id string) bool {
+			return !slices.ContainsFunc(remaining, func(rule Rule) bool { return rule.ID == id })
+		})
+		if len(group.rules) == 0 {
+			continue
+		}
+		workers.Go(func() {
+			partial := make(map[string]Result)
+			review := boundedSummaryGroup{group, reviews, sources, confirmed, unit, scope, store}
+			items, err := assessOneGroup(ctx, store, scope, group, 0, nil,
+				func(callCtx context.Context, _ ruleGroup, rules []Rule) ([]Result, error) {
+					return d.summarizeBoundedGroup(callCtx, review, rules, partial)
+				})
+			putRuleResults(partial, items)
+			outcomes[index] = groupOutcome{orderedRules(partial, catalog), err}
+			if err != nil && !recoverableGroupError(err, true) {
+				cancel(err)
+			}
+		})
+	}
+	workers.Wait()
+	items := make(map[string]Result)
+	var deferred error
+	for _, outcome := range outcomes {
+		putRuleResults(items, outcome.items)
+		deferred = errors.Join(deferred, outcome.err)
+	}
+	if cause := context.Cause(ctx); cause != nil {
+		deferred = cause
+	}
+	return orderedRules(items, catalog), deferred
+}
+
+// summaryCheckpointLock 保证并发终审的检查点与领取状态按顺序读写。
+type summaryCheckpointLock struct {
+	store ReviewCheckpoints
+	lock  sync.Mutex
+}
+
+// Load 串行读取对应终审组已经校验的结论。
+// 参数 ctx 为当前任务，key 为组输入指纹。
+// 返回值 已保存结果、命中状态和读取错误。
+func (guard *summaryCheckpointLock) Load(ctx context.Context, key string) (BatchResult, bool, error) {
+	guard.lock.Lock()
+	defer guard.lock.Unlock()
+	return guard.store.Load(ctx, key)
+}
+
+// Save 串行保存已完成的终审组或子项。
+// 参数 ctx、key 和 result 为当前任务、组输入指纹和已验证结论。
+// 返回值 保存或租约错误。
+func (guard *summaryCheckpointLock) Save(ctx context.Context, key string, result BatchResult) error {
+	guard.lock.Lock()
+	defer guard.lock.Unlock()
+	return guard.store.Save(ctx, key, result)
+}
+
+// BeforeRequest 串行校验本组付费请求前的版本和领取状态。
+// 参数 ctx 为本组的任务上下文。
+// 返回值 只有任务仍有效才返回空错误。
+func (guard *summaryCheckpointLock) BeforeRequest(ctx context.Context) error {
+	guard.lock.Lock()
+	defer guard.lock.Unlock()
+	return guard.store.BeforeRequest(ctx)
 }
 
 // continueGroups 用途为用当前规则的首轮结论及双方必要依据分组续审。

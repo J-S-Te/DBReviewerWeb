@@ -21,6 +21,7 @@ type DeepSeekConfig struct {
 	IncludeImages           bool           `json:"include_images"` // 历史配置兼容，视觉只读取明确批准的区域。
 	VisionRegions           []VisionRegion `json:"vision_regions,omitempty"`
 	TimeoutSeconds          int            `json:"timeout_seconds"`
+	SummaryTimeoutSeconds   int            `json:"summary_timeout_seconds,omitempty"`
 	MaxTokens               int            `json:"max_tokens"`
 	ReportMaxTokens         int            `json:"report_max_tokens,omitempty"`
 	SummaryMaxTokens        int            `json:"summary_max_tokens,omitempty"`
@@ -100,7 +101,7 @@ func checkDeepSeekConfigPath(path string) error {
 func defaultDeepSeekConfig() DeepSeekConfig {
 	return DeepSeekConfig{
 		Model: "deepseek-flash", ReasoningEffort: "low", DocumentReasoningEffort: "low",
-		TimeoutSeconds: 180, MaxTokens: 16384,
+		TimeoutSeconds: 180, SummaryTimeoutSeconds: 150, MaxTokens: 16384,
 	}
 }
 
@@ -135,6 +136,9 @@ func readDeepSeekConfig(source io.Reader) (deepSeekFile, error) {
 		config.MaxTokens > 393216 {
 		return config, errors.New("DeepSeek timeout_seconds 须为 5–900，max_tokens 须为 2048–393216")
 	}
+	if config.SummaryTimeoutSeconds < 15 || config.SummaryTimeoutSeconds > 900 {
+		return config, errors.New("DeepSeek summary_timeout_seconds 须为 15–900")
+	}
 	for _, budget := range []int{config.ReportMaxTokens, config.SummaryMaxTokens, config.RetryMaxTokens} {
 		if budget != 0 && (budget < 2048 || budget > 393216) {
 			return config, errors.New("DeepSeek 分阶段输出上限须为 2048–393216")
@@ -161,7 +165,7 @@ func validReasoningEffort(effort string) bool {
 func (d *DeepSeek) Profile() string {
 	raw, _ := json.Marshal(d.config)
 	digest := sha256.Sum256(raw)
-	return "deepseek-v22-" + hex.EncodeToString(digest[:])
+	return "deepseek-v23-" + hex.EncodeToString(digest[:])
 }
 
 // Timeout 返回一次 DeepSeek API 调用允许的最长时长。
