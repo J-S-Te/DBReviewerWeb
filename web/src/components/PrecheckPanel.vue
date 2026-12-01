@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { CheckCircle2, Clock3, FileSearch, LoaderCircle } from '@lucide/vue'
-import { api, ApiError, attachmentURL, errorText, isAbort } from '../lib/api'
+import { api, ApiError, attachmentURL, errorText, isAbort, params } from '../lib/api'
 import type { Precheck } from '../lib/domain'
 import { formatPrecheckDuration, precheckProgress, precheckTotalDuration } from '../lib/precheckProgress'
 
@@ -9,7 +9,9 @@ defineOptions({ inheritAttrs: false })
 const props = defineProps<{ path: string; revision: string; reviewLink?: string }>()
 const latest = shallowRef<Precheck>()
 const loading = ref(false)
-const starting = ref(false)
+const starting = ref<'regular' | 'fresh'>()
+const startDisabled = computed(() => Boolean(starting.value) || loading.value ||
+  latest.value?.status === 'queued' || latest.value?.status === 'running')
 const failure = ref('')
 const publishedChecks = computed(() => latest.value && !latest.value.stale &&
   (latest.value.status === 'succeeded' || latest.value.status === 'failed') ? latest.value.checks : undefined)
@@ -87,29 +89,29 @@ function update(result: Precheck) {
 }
 
 /**
- * 用途 为当前备案发起一次真实材料规则检查。
- * 参数 无。
- * 返回值 发起请求任务，结果继续异步查询。
+ * 用途 为当前备案发起普通预审或从头重新预审。
+ * 参数 fromScratch 表示是否忽略历史 AI 审核结果。
+ * 返回值 提交预审请求的异步任务，成功后查询新任务进度。
  */
-async function start() {
-  if (starting.value) return
+async function start(fromScratch = false) {
+  if (startDisabled.value) return
   const current = renewRequest()
-  const path = props.path
-  starting.value = true
+  const endpoint = props.path + '/prechecks' + params({ force: fromScratch ? 'true' : undefined })
+  starting.value = fromScratch ? 'fresh' : 'regular'
   failure.value = ''
   try {
-    const result = await api<Precheck>(path + '/prechecks', { method: 'POST', signal: current.signal })
+    const result = await api<Precheck>(endpoint, { method: 'POST', signal: current.signal })
     if (request === current) update(result)
   } catch (error) {
     if (request === current && !isAbort(error)) failure.value = errorText(error)
   } finally {
-    if (request === current) starting.value = false
+    if (request === current) starting.value = undefined
   }
 }
 
 watch(() => [props.path, props.revision], () => {
   latest.value = undefined
-  starting.value = false
+  starting.value = undefined
   void read()
 }, { immediate: true })
 watch(isActive, active => {
@@ -125,17 +127,21 @@ onBeforeUnmount(() => {
 
 <template>
   <section v-if="!$slots.default" v-bind="$attrs" class="panel detail-panel" aria-labelledby="precheck-title">
-    <header class="panel-heading panel-compact">
+    <header class="panel-heading panel-compact precheck-heading">
       <div class="heading-icon"><FileSearch :size="20" aria-hidden="true" /><h2 id="precheck-title">材料规则预审</h2></div>
-      <button class="button neutral small" type="button"
-        :disabled="starting || loading || latest?.status === 'queued' || latest?.status === 'running'" @click="start">
-        <LoaderCircle v-if="starting" class="spinner" :size="16" aria-hidden="true" />发起预审
-      </button>
+      <div class="precheck-actions">
+        <button class="button neutral small" type="button" :disabled="startDisabled" @click="start()">
+          <LoaderCircle v-if="starting === 'regular'" class="spinner" :size="16" aria-hidden="true" />发起预审
+        </button>
+        <button v-if="latest" class="button neutral small" type="button" :disabled="startDisabled" @click="start(true)">
+          <LoaderCircle v-if="starting === 'fresh'" class="spinner" :size="16" aria-hidden="true" />从头重新预审
+        </button>
+      </div>
     </header>
     <div class="precheck-body">
       <p v-if="failure" class="form-message error-message" role="alert">
         {{ failure }}
-        <button class="text-action" type="button" @click="read(latest?.id ?? 'latest')">重新查询</button>
+        <button class="text-action" type="button" :disabled="Boolean(starting)" @click="read()">重新查询</button>
       </p>
       <p v-else-if="loading" class="hint-row" role="status">正在读取预审状态…</p>
       <p v-else-if="starting" class="hint-row" role="status">正在提交预审…</p>
@@ -240,6 +246,8 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.precheck-heading { flex-wrap: wrap; }
+.precheck-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-inline-start: auto; }
 .precheck-progress {
   display: grid;
   gap: .7rem;
