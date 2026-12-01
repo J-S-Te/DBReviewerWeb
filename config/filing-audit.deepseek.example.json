@@ -1,8 +1,7 @@
 {
   "model": "deepseek-flash",
-  "reasoning_effort": "max",
+  "reasoning_effort": "high",
   "include_images": false,
-  "vision_regions": [],
   "timeout_seconds": 180,
   "max_tokens": 16384
 }

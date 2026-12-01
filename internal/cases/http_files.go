@@ -18,7 +18,7 @@ import (
 	"grade-business/internal/filingpolicy"
 )
 
-// listAttachments 用途为返回当前记录的公开附件及备案基础必传类别。
+// listAttachments 返回当前记录实际登记的公开材料字段。
 // 参数 w 为响应对象，r 为带有业务记录标识的请求。
 // 返回值 无。
 func (h endpoint) listAttachments(w http.ResponseWriter, r *http.Request) {
@@ -39,8 +39,7 @@ func (h endpoint) upload(w http.ResponseWriter, r *http.Request) {
 func (h endpoint) uploadToScope(w http.ResponseWriter, r *http.Request, institution string) {
 	id := r.PathValue("id")
 	current, err := h.service.detailInScope(r.Context(), h.kind, id, institution)
-	if err == nil && (!caseEditable(r.Context(), h.kind, current.Status, current.operatorOrigin) ||
-		(institution != "" && current.operatorOrigin)) {
+	if err == nil && (!editable(current.Status) || (institution != "" && current.operatorOrigin)) {
 		err = ErrConflict
 	}
 	if err != nil {

@@ -92,7 +92,7 @@ func allowed(actor Principal, pattern string) bool {
 	}
 }
 
-// regulatorAllowed 用途为开放已接通辖区筛选的业务接口和共享知识条目。
+// regulatorAllowed 只开放已经接通辖区筛选的业务接口和共享知识条目。
 // 参数 method、path 为实际匹配的接口方法和路径。
 // 返回值 确认具备辖区校验或属于共享知识数据时为真。
 func regulatorAllowed(method, path string) bool {
@@ -102,7 +102,6 @@ func regulatorAllowed(method, path string) bool {
 		"POST /filings/{id}/prechecks/{jobId}/issues",
 		"POST /filings/{id}/review-actions",
 		"POST /filings/{id}/prechecks",
-		"POST /filings/{id}/prechecks/{jobId}/cancel",
 		"POST /filings/{id}/withdrawal/decision",
 		"POST " + reportAuditRoute,
 		"POST /filing-applications/{id}/review-actions",

@@ -1,95 +1,111 @@
 package filingaudit
 
 import (
-	"archive/zip"
-	"bytes"
-	"image"
-	_ "image/jpeg"
-	_ "image/png"
 	"io"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
+
+	"grade-business/internal/wordtext"
 )
 
-// WordImages 选择至多三张可读取的 DOCX 内嵌图片。
-// 参数 source、size 为受控 Word 附件和真实字节数。
-// 返回值 可定位、大小受限的原件内嵌图片。
-func WordImages(source io.ReaderAt, size int64) []Image {
-	archive, err := zip.NewReader(source, size)
-	if err != nil {
+var certificateSlot = regexp.MustCompile(
+	`^(?:0?[0-9]\s*)?(云(?:计算)?|大数据)平台(?:的)?备案证明(?:[：:\s　]+|$)`)
+
+type wordCertificateSlot struct{ technology, location string }
+
+// WordAuditContent 用途 读取旧版或新版 Word 的正文及有定位的内嵌图片。
+// 参数 name、source、size 为受控文件，includeData 控制是否读取可送审的图片字节。
+// 返回值 原件段落、图片证据及无法解析正文时的错误。
+func WordAuditContent(name string, source io.ReaderAt, size int64, includeData bool) ([]Line, []Image, error) {
+	var lines []Line
+	var pictures []wordtext.EmbeddedPicture
+	switch strings.ToLower(path.Ext(name)) {
+	case ".doc":
+		text, embedded, err := wordtext.DOCWithPictures(source, size, includeData)
+		if err != nil {
+			return nil, nil, err
+		}
+		lines, pictures = wordLines(text), embedded
+	case ".docx":
+		paragraphs, embedded, err := wordtext.DOCXWithPictures(source, size, includeData)
+		if err != nil {
+			return nil, nil, err
+		}
+		lines, pictures = structuredWordLines(paragraphs), embedded
+	default:
+		return nil, nil, wordtext.ErrInvalid
+	}
+	return lines, locatedWordImages(lines, pictures), nil
+}
+
+// locatedWordImages 用途 把 Word 图片的段号映射为原件位置并优先保留证明栏证据。
+// 参数 lines 为完整原文，pictures 为已验证的内嵌图片。
+// 返回值 带正文位置的图像，支持证明栏仅有内嵌事实的情形。
+func locatedWordImages(lines []Line, pictures []wordtext.EmbeddedPicture) []Image {
+	if len(pictures) == 0 {
 		return nil
 	}
-	var candidates []*zip.File
-	for _, file := range archive.File {
-		if !strings.HasPrefix(file.Name, "word/media/") {
+	slots := certificateImageSlots(lines)
+	var certificates, other []Image
+	for _, picture := range pictures {
+		index := picture.Paragraph - 1
+		if index < 0 || index >= len(lines) {
 			continue
 		}
-		switch strings.ToLower(path.Ext(file.Name)) {
-		case ".jpeg", ".jpg", ".png":
-			candidates = append(candidates, file)
+		slot := slots[index]
+		image := Image{Location: lines[index].Location, MIME: picture.MIME, Data: picture.Data,
+			CertificateTechnology: slot.technology, CertificateSlot: slot.location}
+		if image.CertificateTechnology != "" {
+			certificates = append(certificates, image)
+		} else if len(picture.Data) != 0 {
+			other = append(other, image)
 		}
 	}
-	slices.SortFunc(candidates, func(a, b *zip.File) int { return strings.Compare(a.Name, b.Name) })
-	if len(candidates) > 3 {
-		candidates = []*zip.File{candidates[0], candidates[len(candidates)/2], candidates[len(candidates)-1]}
-	}
-	var selected []Image
-	for _, candidate := range candidates {
-		if result, ok := decodeWordImage(candidate); ok {
-			selected = append(selected, result)
+	return slices.Concat(certificates, other)
+}
+
+// certificateImageSlots 用途 将表四证明标题映射到同一栏可容纳图片的段落。
+// 参数 lines 为含原件段号及可选表格坐标的 Word 正文。
+// 返回值 正文下标与相应证明类别的映射。
+func certificateImageSlots(lines []Line) map[int]wordCertificateSlot {
+	slots := make(map[int]wordCertificateSlot)
+	for i, line := range lines {
+		match := certificateSlot.FindStringSubmatch(fieldText(line.Text))
+		if match == nil {
+			continue
+		}
+		technology := "cloud"
+		if match[1] == "大数据" {
+			technology = "bigdata"
+		}
+		end := certificateSlotEnd(lines, i)
+		for index := i; index < end; index++ {
+			slots[index] = wordCertificateSlot{technology, line.Location}
 		}
 	}
-	return selected
+	return slots
 }
 
-// decodeWordImage 校验原始内嵌图片的媒体类型、解压大小和尺寸。
-// 参数 file 为同一 Word 归档中的候选图片。
-// 返回值 有界图片和读取是否成功。
-func decodeWordImage(file *zip.File) (Image, bool) {
-	const limit = 2 << 20
-	if file.UncompressedSize64 == 0 || file.UncompressedSize64 > limit {
-		return Image{}, false
-	}
-	reader, err := file.Open()
-	if err != nil {
-		return Image{}, false
-	}
-	defer reader.Close()
-	raw, err := io.ReadAll(io.LimitReader(reader, limit+1))
-	if err != nil || len(raw) > limit {
-		return Image{}, false
-	}
-	config, format, err := image.DecodeConfig(bytes.NewReader(raw))
-	if err != nil || config.Width < 20 || config.Height < 20 ||
-		config.Width > 5000 || config.Height > 5000 || (format != "jpeg" && format != "png") {
-		return Image{}, false
-	}
-	return Image{Location: "内嵌图像 " + path.Base(file.Name), MIME: "image/" + format, Data: raw}, true
-}
-
-// FilingWordImage 用途为读取已批准名称指向的单张 DOCX 内嵌图片。
-// 参数 source、size 为受控原件，name 为批准配置中的媒体文件名。
-// 返回值 匹配的有界图像，及能否定位并读取的状态。
-func FilingWordImage(source io.ReaderAt, size int64, name string) (Image, bool) {
-	if name == "" || path.Base(name) != name {
-		return Image{}, false
-	}
-	archive, err := zip.NewReader(source, size)
-	if err != nil {
-		return Image{}, false
-	}
-	var candidate *zip.File
-	for _, file := range archive.File {
-		if file.Name == "word/media/"+name {
-			if candidate != nil {
-				return Image{}, false
+// certificateSlotEnd 用途 划定证明栏，避免后续材料或其他栏的图片混入。
+// 参数 lines、start 为完整原文及证明标签位置。
+// 返回值 该栏末尾之后的下标。
+func certificateSlotEnd(lines []Line, start int) int {
+	row, _, structured := strings.Cut(lines[start].Location, " · 列 ")
+	end := start + 1
+	for end < len(lines) {
+		if structured {
+			if !strings.HasPrefix(lines[end].Location, row+" · 列 ") {
+				break
 			}
-			candidate = file
+		} else {
+			text := fieldText(lines[end].Text)
+			if end-start > 6 || (text != "" && !strings.HasPrefix(text, "附件")) {
+				break
+			}
 		}
+		end++
 	}
-	if candidate == nil {
-		return Image{}, false
-	}
-	return decodeWordImage(candidate)
+	return end
 }

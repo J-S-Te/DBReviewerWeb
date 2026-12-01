@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"grade-business/internal/access"
 	"grade-business/internal/classification"
+	"grade-business/internal/filingpolicy"
 	"grade-business/internal/httpx"
 	"grade-business/internal/reviewinbox"
 )
@@ -72,13 +73,6 @@ func operatorFilingScope(ctx context.Context) string {
 	return organization
 }
 
-// operatorCanResubmitFiling 核对运营者能否在原首报上续办已确认撤回的备案。
-// 参数 ctx 含运营者路由范围，kind、status、operatorOrigin 为已核验的单据属性。
-// 返回值 当前运营者可以重报这笔首报时为真。
-func operatorCanResubmitFiling(ctx context.Context, kind, status string, operatorOrigin bool) bool {
-	return kind == filing && status == applicationWithdrawn && operatorOrigin && operatorFilingScope(ctx) != ""
-}
-
 // operatorUnitID 提取已认证会话中的运营单位，供备案核心查询验证实际归属。
 // 参数 ctx 为当前请求及权限网关写入的上下文。
 // 返回值 运营单位 UUID，非运营者或旧内部测试入口为空。
@@ -119,12 +113,9 @@ func (h endpoint) operatorFilingList(w http.ResponseWriter, r *http.Request) {
 // 返回值 无。
 func (h endpoint) operatorFilingDetail(w http.ResponseWriter, r *http.Request) {
 	item, err := h.service.detail(r.Context(), filing, r.PathValue("id"))
-	item.AllowedActions = []string{}
-	if caseEditable(r.Context(), filing, item.Status, item.operatorOrigin) {
-		item.AllowedActions = allowedActions(draft)
-	}
+	item.AllowedActions = institutionEditActions(item.Status)
 	if len(item.RequiredMaterials) == 0 {
-		item.RequiredMaterials = requiredCaseMaterials(filing, legacySubmissionProfile, false)
+		item.RequiredMaterials = filingpolicy.InitialKinds()
 	}
 	item.AssessmentOrgOptional = item.operatorOrigin
 	respond(w, http.StatusOK, item, err)

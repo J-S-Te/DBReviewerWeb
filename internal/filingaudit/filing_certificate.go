@@ -13,7 +13,7 @@ const certificateImageKind = "embedded_certificate_image_"
 
 var checkedTechnologyOption = regexp.MustCompile(`[☑☒✓✔√]\s*([是否])`)
 var filingTechnologyLabel = regexp.MustCompile(
-	`^(?:0?1\s*)?(是否采用云计算技术|是否采用云计算场景|是否采用云计算|是否采用大数据技术|是否采用大数据场景|是否采用大数据)(?:[：:\s　]+|$)`)
+	`^(?:0?1\s*)?(是否采用云计算技术|是否采用大数据技术)(?:[：:\s　]+|$)`)
 
 // technologyChoice 用途 读取表四两选一的实际勾选以及明确填写的文字答复。
 // 参数 text 为对应技术采用栏原文。
@@ -37,10 +37,9 @@ func certificateImageEvidence(doc Document, technology string) []Evidence {
 		return nil
 	}
 	var refs []Evidence
-	for _, line := range doc.Lines {
-		tech := line.CertificateTechnology
-		if (tech != "cloud" && tech != "bigdata") || (technology != "" && tech != technology) ||
-			line.Location == "" || line.CertificateSlot == "" {
+	for _, picture := range doc.Images {
+		tech := picture.CertificateTechnology
+		if tech == "" || (technology != "" && tech != technology) {
 			continue
 		}
 		label := "云平台的备案证明"
@@ -48,7 +47,7 @@ func certificateImageEvidence(doc Document, technology string) []Evidence {
 			label = "大数据平台的备案证明"
 		}
 		refs = append(refs, Evidence{AttachmentID: doc.AttachmentID, FileName: doc.FileName,
-			Location: line.Location, Quote: label + "栏已附内嵌图片。", Kind: certificateImageKind + tech})
+			Location: picture.Location, Quote: label + "栏已附内嵌图片。", Kind: certificateImageKind + tech})
 	}
 	return refs
 }
@@ -57,9 +56,9 @@ func certificateImageEvidence(doc Document, technology string) []Evidence {
 // 参数 doc、imageLocation、technology 为原件、图片位置及证明类别。
 // 返回值 实际证明栏标题位置，找不到时为空。
 func certificateSlotLocation(doc Document, imageLocation, technology string) string {
-	for _, line := range doc.Lines {
-		if line.Location == imageLocation && line.CertificateTechnology == technology {
-			return line.CertificateSlot
+	for _, picture := range doc.Images {
+		if picture.Location == imageLocation && picture.CertificateTechnology == technology {
+			return picture.CertificateSlot
 		}
 	}
 	return ""

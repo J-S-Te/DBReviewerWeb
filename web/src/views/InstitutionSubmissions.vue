@@ -10,15 +10,15 @@ import { params } from '../lib/api'
 import { formatReportConclusion, reportConclusionLabel, reportConclusions } from '../lib/assessmentHistory'
 import { filingReviewLabel, statuses, type CaseSummary } from '../lib/domain'
 import { filingApplicationStatuses, applicationTypes, type FilingApplicationSummary } from '../lib/filingApplications'
-import { implementationStatusFilters, implementationStatuses, implementationTypes, type ImplementationSummary } from '../lib/implementations'
+import { implementationStatuses, implementationTypes, type ImplementationSummary } from '../lib/implementations'
 import { queryValue, usePagedList } from '../lib/paging'
 import { businessBadge, businessScopes, refreshBusinessOnFocus, type BusinessAudience } from '../lib/scopedBusiness'
 
 const collections = {
   filings: { label: '备案材料', create: '新报备案', states: statuses },
   'filing-applications': { label: '备案变更与注销', create: '发起变更或注销', states: filingApplicationStatuses },
-  implementations: { label: '实施报备', create: '新建实施报备', states: implementationStatusFilters },
-  reports: { label: '测评报告', create: '新报测评报告', states: statuses },
+  implementations: { label: '实施报备', create: '新建实施报备', states: implementationStatuses },
+  reports: { label: '测评报告', create: '新建测评报告', states: statuses },
 }
 const props = defineProps<{ resource: keyof typeof collections; audience?: BusinessAudience }>()
 const route = useRoute()
@@ -64,8 +64,8 @@ const reportExport = computed(() => '/api/v1/institution/reports/export' + param
 const batchReportNotice = ref('')
 
 /**
- * 用途 显示上一批成功提交初审的报告数量。
- * 参数 count 为成功上传并送审的报告数量。
+ * 用途 在返回报告列表时显示上一批成功提交初审的数量。
+ * 参数 count 为本批成功上传并送审的报告数量。
  * 返回值 无，待处理行留在批量上传页签。
  */
 function reportsSubmitted(count: number) {
@@ -90,10 +90,10 @@ function chooseScope() {
 /**
  * 用途 将已保存在各业务表中的编号统一显示在第一列。
  * 参数 item 为机构业务列表的摘要。
- * 返回值 现有报告编号、原备案编号或相应的空值显示。
+ * 返回值 报告编号或原备案编号。
  */
 function reference(item: CaseSummary | FilingApplicationSummary | ImplementationSummary) {
-  return 'number' in item ? item.number || (onReports.value ? '—' : '待分配') : item.filingNumber
+  return 'number' in item ? item.number || (onReports.value ? '未登记' : '待分配') : item.filingNumber
 }
 
 /**
@@ -214,11 +214,10 @@ refreshBusinessOnFocus(() => { if (scope.value && !failedReports.value && !uploa
               <span v-else class="status-badge" :class="businessBadge(item.status)">
                 <span aria-hidden="true"></span>{{
                   filingReviewLabel(item.status, 'initialReviewAudience' in item ? item.initialReviewAudience : undefined)
-                    ?? ((resource === 'implementations' ? implementationStatuses : collection.states) as Record<string, string>)[item.status] ?? item.status
+                    ?? (collection.states as Record<string, string>)[item.status] ?? item.status
                 }}
               </span></td>
-              <td class="institution-row-actions"><RouterLink class="text-action"
-                :aria-label="'查看 ' + (onReports && 'number' in item && !item.number ? item.systemName : reference(item))"
+              <td class="institution-row-actions"><RouterLink class="text-action" :aria-label="'查看 ' + reference(item)"
                 :to="{ path: path + '/' + encodeURIComponent(item.id), query: { ...scopeQuery, review: reviewQueue ? 'assigned' : undefined } }">
                 {{ reviewQueue ? '办理初审' : item.status === 'draft' ? '继续办理' : item.status === 'returned' ? '办理补正' : '查看进度' }}
               </RouterLink>

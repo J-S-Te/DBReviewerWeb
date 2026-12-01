@@ -207,8 +207,8 @@ func characterProperties(properties []byte, fonts map[uint16]string, includePict
 // 返回值 对应的空框或勾选字形，无法确认时为零。
 func checkboxGlyph(font string, code uint16) rune {
 	font = strings.ToLower(font)
-	// 2025 版备案表和既有转换预览中的这两种字形表示空选项。
-	if font == "wingdings 2" && (code == 0x0030 || code == 0xf030) {
+	// 2025 版备案表中 Wingdings 2 的非私用区 0030 表示模板空选项。
+	if font == "wingdings 2" && code == 0x0030 {
 		return '□'
 	}
 	if code >= 0xf020 && code <= 0xf0ff {

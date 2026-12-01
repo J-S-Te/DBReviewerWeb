@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { FileText, Search, Upload } from '@lucide/vue'
-import DirectoryPicker from './DirectoryPicker.vue'
 import { ApiError, errorText, isAbort } from '../lib/api'
 import { implementationStatuses, type ImplementationStatus } from '../lib/implementations'
 import { matchReportImports, reportImportLimit, reportImportMaxSize, uploadMatchedReport, type ReportImportMatch } from '../lib/reportImport'
@@ -20,10 +19,9 @@ interface ImportRow {
 }
 
 const props = defineProps<{ institution?: string; single?: boolean }>()
-const emit = defineEmits<{ imported: [count: number]; submitted: [id: string] }>()
+const emit = defineEmits<{ imported: [count: number] }>()
 const rows = ref<ImportRow[]>([])
 const fileInput = ref<HTMLInputElement>()
-const assessmentPerson = ref('')
 const replacement = ref('')
 const editing = ref('')
 const searchValue = ref('')
@@ -207,14 +205,13 @@ function remove(row: ImportRow) {
 
 /**
  * 用途 逐份上传已匹配的报告，监管保存草稿，机构送审，失败行可单独重试。
- * 参数 无，使用勾选条目、当前入口及单份新报可选的测评人员。
+ * 参数 无，使用点击时勾选的条目及当前办理入口。
  * 返回值 批次处理及成功上传数量的通知。
  */
 async function importSelected() {
   if (busy.value || !chosen.value.length) return
   const institution = props.institution
   const batch = [...chosen.value]
-  const person = props.single ? assessmentPerson.value : undefined
   importing.value = true
   error.value = notice.value = ''
   closeSearch()
@@ -227,7 +224,7 @@ async function importSelected() {
       uploadingId.value = row.id
       row.error = undefined
       try {
-        const result = await uploadMatchedReport(institution, row.file, targetId, row.id, person)
+        const result = await uploadMatchedReport(institution, row.file, targetId, row.id)
         row.reportId = result.id
         row.checked = false
         imported++
@@ -260,8 +257,6 @@ async function importSelected() {
     uploadingId.value = ''
     importing.value = false
   }
-  const saved = batch[0]?.reportId
-  if (props.single && props.institution === institution && saved) emit('submitted', saved)
 }
 
 /**
@@ -292,24 +287,17 @@ watch(() => props.institution, () => {
   matching.value = false
   closeSearch()
   rows.value = []
-  assessmentPerson.value = ''
   notice.value = error.value = ''
 })
 </script>
 
 <template>
   <div class="report-import">
-    <section v-if="single && institution" class="panel import-person" aria-label="基本信息">
-      <p class="field"><span>测评机构</span><strong>{{ institution }}</strong></p>
-      <DirectoryPicker v-model="assessmentPerson" kind="person" label="测评人员（选填）" select-id="new-report-assessment-person"
-        :institution="institution"
-        :disabled="busy" />
-    </section>
     <section class="panel import-upload" aria-label="上传测评报告" @dragover.prevent
       @drop.prevent="addFiles(Array.from($event.dataTransfer?.files ?? []))">
       <Upload :size="23" aria-hidden="true" />
       <div>
-        <h2>{{ regulatorUpload ? '报告文件' : single ? '上传报告文件' : '批量上传报告' }}</h2>
+        <h2>{{ regulatorUpload ? '报告文件' : single ? '上传报告' : '批量上传报告' }}</h2>
         <p class="muted">选择或拖入 PDF、DOCX 文件，按「单位名称+系统名称」命名，使用半角 +。</p>
       </div>
       <input ref="fileInput" type="file" accept=".pdf,.docx" :multiple="!single" hidden @change="selectFiles" />
@@ -386,8 +374,6 @@ watch(() => props.institution, () => {
 
 <style scoped>
 .report-import { display: grid; gap: 12px; }
-.import-person { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: 16px; padding: 16px; }
-.import-person > p { margin: 0; align-content: start; }
 .import-upload { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; padding: 16px; border-style: dashed; }
 .import-upload div { flex: 1 1 260px; }
 .import-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; }
