@@ -30,6 +30,7 @@ type aiExecution struct {
 	unitKey            string
 	force              bool
 	lease              time.Duration
+	summaryElapsed     time.Duration
 	err                error
 }
 

@@ -68,7 +68,7 @@ refreshBusinessOnFocus(() => { if (route.path === '/' + props.kind) void refresh
         <label class="field filter-keyword">
           <span>关键词</span>
           <input v-model="keyword" type="search" maxlength="120"
-            :placeholder="kind === 'filings' ? '系统 / 单位 / 备案编号' : '报告编号 / 系统 / 机构'">
+            :placeholder="kind === 'filings' ? '系统 / 单位 / 行业类型 / 备案编号' : '报告编号 / 系统 / 机构'">
         </label>
         <button class="button primary" type="submit">查询</button>
         <button class="button neutral" type="button" @click="reset">重置</button>

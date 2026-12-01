@@ -15,7 +15,7 @@ func TestFilingListPrecheckStatus(t *testing.T) {
 	postMaterial(t, handler, filingsURL+"/"+item.ID, "filing_form")
 	_, err := service.db.Exec(t.Context(), `INSERT INTO filing_prechecks
 		(filing_id, revision, materials, status, industry_type)
-		VALUES ($1, 0, '[]', 'succeeded', '铁路')`, item.ID)
+		VALUES ($1, 0, '[]', 'succeeded', '银行')`, item.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,6 +31,15 @@ func TestFilingListPrecheckStatus(t *testing.T) {
 		}
 	}
 	assertListPrecheck(path, "", "")
+	industryPath := filingsURL + "?q=" + url.QueryEscape("银行")
+	assertNoIndustrySearchResults := func() {
+		t.Helper()
+		items := readResponse[itemResponse[recordRow]](t, requestJSON(handler, "GET", industryPath, nil), 200).Items
+		if len(items) != 0 {
+			t.Fatalf("行业未通过当前预审时应排除在搜索结果外，实际列表为 %+v", items)
+		}
+	}
+	assertNoIndustrySearchResults()
 	_, err = service.db.Exec(t.Context(), `INSERT INTO filing_prechecks
 		(filing_id, revision, materials) VALUES ($1, 1, '[]')`, item.ID)
 	if err != nil {
@@ -45,10 +54,12 @@ func TestFilingListPrecheckStatus(t *testing.T) {
 		}
 		if status == "succeeded" {
 			assertListPrecheck(path, status, "银行")
+			assertListPrecheck(industryPath, status, "银行")
 			institutionPath := "/api/v1/institution/filings?q=QA-PRECHECK-LIST&institution=" + url.QueryEscape("测评中心")
 			assertListPrecheck(institutionPath, "", "")
 		} else {
 			assertListPrecheck(path, status, "")
+			assertNoIndustrySearchResults()
 		}
 	}
 	if _, err := service.db.Exec(t.Context(), `UPDATE filing_prechecks
@@ -59,4 +70,5 @@ func TestFilingListPrecheckStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertListPrecheck(path, "", "")
+	assertNoIndustrySearchResults()
 }

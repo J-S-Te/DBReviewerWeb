@@ -1,9 +1,66 @@
 package filingaudit
 
 import (
+	"context"
+	"errors"
+	"path"
 	"slices"
 	"strings"
+	"time"
 )
+
+type summaryTimingKey uint8
+
+const (
+	priorSummaryDurationKey summaryTimingKey = iota
+	summaryRequestDeadlineKey
+)
+
+// ErrSummaryBudgetExhausted 表示同一任务已用完累计终审预算，剩余项需要复核。
+var ErrSummaryBudgetExhausted = errors.New("汇总终审达到累计时间上限")
+
+// WithPriorSummaryDuration 把同一任务已消耗的终审时间带入本轮续审。
+// 参数 ctx 为模型执行上下文，elapsed 为已持久化的终审耗时。
+// 返回值 带有累计终审计时的上下文。
+func WithPriorSummaryDuration(ctx context.Context, elapsed time.Duration) context.Context {
+	return context.WithValue(ctx, priorSummaryDurationKey, max(0, elapsed))
+}
+
+// summarizeWithBudget 限制同一任务终审跨多轮的模型调用时间。
+// 参数 ctx、files、unit、store 为批次、候选原件、名录和检查点。
+// 返回值 终审结果或可发布的部分结果，预算耗尽时停止自动续跑。
+func (d *DeepSeek) summarizeWithBudget(ctx context.Context, files []reviewedDocument, unit Unit,
+	store ReviewCheckpoints,
+) ([]Result, error) {
+	seconds := d.config.SummaryTimeoutSeconds
+	if seconds == 0 {
+		seconds = defaultDeepSeekConfig().SummaryTimeoutSeconds
+	}
+	spent, _ := ctx.Value(priorSummaryDurationKey).(time.Duration)
+	deadline := time.Now().Add(time.Duration(seconds)*time.Second - spent)
+	timed := context.WithValue(ctx, summaryRequestDeadlineKey, deadline)
+	checks, err := d.summarizeReviews(timed, files, unit, store)
+	if ctx.Err() == nil && !time.Now().Before(deadline) && errors.Is(err, ErrSummaryIncomplete) {
+		return checks, errors.Join(ErrSummaryIncomplete, ErrSummaryBudgetExhausted)
+	}
+	return checks, err
+}
+
+// complexSummaryMaterials 识别需要较早分组的多个主材料或旧版 Word 文件。
+// 参数 files 为当前终审提供的已核验材料。
+// 返回值 材料组合更适合分组处理时为真。
+func complexSummaryMaterials(files []summaryFile) bool {
+	primary := 0
+	for _, file := range files {
+		if file.Category == form || file.Category == report {
+			primary++
+			if strings.EqualFold(path.Ext(file.Name), ".doc") || primary > 2 {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 type summaryInput struct {
 	Group             string            `json:"ruleGroup,omitempty"`
@@ -97,4 +154,41 @@ func canReusePersonConflict(files []reviewedDocument, finding Result) bool {
 	formNames, _ := valuesFor(fields[form]["system"], comparable)
 	reportNames, _ := valuesFor(fields[report]["system"], comparable)
 	return len(counts) == 1 && counts[0] == "1" && len(formNames) == 1 && slices.Equal(formNames, reportNames)
+}
+
+// resolvedSummaryDates 仅在单对象主材料日期齐全时复用程序的日期核对。
+// 参数 files 为本次单件及跨材料审核后的实际原件。
+// 返回值 可完成整项日期检查的结论，仍有日期或对象待核时返回假。
+func resolvedSummaryDates(files []reviewedDocument) (Result, bool) {
+	if len(files) != 2 || files[0].doc.Kind == files[1].doc.Kind ||
+		IsSupplementalMaterial(files[0].doc.Kind) || IsSupplementalMaterial(files[1].doc.Kind) {
+		return Result{}, false
+	}
+	docs := []Document{files[0].doc, files[1].doc}
+	fields := collect(docs)
+	a, b := fields[form], fields[report]
+	counts, _ := valuesFor(a["current_count"], objectCountValue)
+	formNames, _ := valuesFor(a["system"], comparable)
+	reportNames, _ := valuesFor(b["system"], comparable)
+	if !slices.Equal(counts, []string{"1"}) || len(formNames) != 1 || !slices.Equal(formNames, reportNames) {
+		return Result{}, false
+	}
+	for _, values := range [][]value{a["classification_date"], a["form_filled_date"],
+		a["commission_date"], b["classification_date"], b["commission_date"]} {
+		if len(values) != 1 || dateValue(values[0].text) == "" {
+			return Result{}, false
+		}
+	}
+	var outcome evaluation
+	evaluateDates(&outcome, auditInput{entries: fields, date: time.Now().UTC().Add(8 * time.Hour), docs: docs})
+	if len(outcome.Manual) > 0 || len(outcome.Evidence) == 0 {
+		return Result{}, false
+	}
+	result := Result{RuleID: "classification_date", Status: "pass", Evidence: outcome.Evidence,
+		Message: "同一对象两份材料的定级和投入运行日期一致，备案表填表日期符合时序。"}
+	if len(outcome.Failed) > 0 {
+		result.Status = "fail"
+		result.Message = strings.Join(outcome.Failed, "。") + "。"
+	}
+	return result, true
 }

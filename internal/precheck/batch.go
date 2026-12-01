@@ -40,6 +40,7 @@ func (s *Service) assessContents(ctx context.Context, docs []filingaudit.Documen
 		err := run.BeforeRequest(modelContext)
 		if err == nil {
 			modelContext = filingaudit.WithUsageObserver(modelContext, run.recordUsage)
+			modelContext = filingaudit.WithPriorSummaryDuration(modelContext, run.summaryElapsed)
 			result, err = resumable.AssessWithCheckpoints(modelContext, docs, unit, recordProgress, run)
 		}
 		if run.err != nil {
