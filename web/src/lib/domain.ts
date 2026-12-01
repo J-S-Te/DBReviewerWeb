@@ -28,6 +28,7 @@ export interface CaseSummary {
 
 export interface CaseDetail extends CaseSummary {
   filingNumberProvisional?: boolean
+  filingIndustryOptions?: string[]
   assessmentOrgOptional?: boolean
   classificationAssessment?: ClassificationAssessment
   policyMaterials?: FilingMaterialRule[]
