@@ -18543,10 +18543,11 @@ components:
               manualChecks: {type: integer, minimum: 1}
         recommendation:
           type: object
-          description: 当前材料版本的预审审核建议
-          required: [action]
+          description: 当前材料版本的预审结论及建议
+          required: [action, summary]
           properties:
             action: {type: string, enum: [correct, manual_review, pass]}
+            summary: {type: string, description: 一句话概括已确认的缺项或差异与待核事项}
             missingMaterials: {type: array, items: {type: string}}
             failedChecks: {type: array, items: {type: string}}
             manualChecks: {type: array, items: {type: string}}

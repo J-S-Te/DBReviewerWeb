@@ -435,7 +435,7 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 			result.fallback = "有材料缺少可核对的原件依据，已执行本地规则。"
 		} else {
 			slog.Warn("DeepSeek 备案预审调用未完成")
-			result.fallback = "DeepSeek 未完成逐件审核或终审，已执行本地规则。"
+			result.fallback = "AI 未完成逐件审核或终审，已执行本地规则。"
 		}
 	}
 	if err := progress(stage, nil, 0); err != nil {

@@ -9,6 +9,7 @@ import (
 // Recommendation 汇总当前预审的审核建议及可核对的待办项。
 type Recommendation struct {
 	Action           string   `json:"action"`
+	Summary          string   `json:"summary"`
 	MissingMaterials []string `json:"missingMaterials,omitempty"`
 	FailedChecks     []string `json:"failedChecks,omitempty"`
 	ManualChecks     []string `json:"manualChecks,omitempty"`
@@ -17,7 +18,7 @@ type Recommendation struct {
 
 // recommendReview 从当前已完成任务的缺件与内容检查得出建议。
 // 参数 job 为携带结果和过期状态的预审任务。
-// 返回值 当前任务的审核建议，未完成或已过期时为空。
+// 返回值 当前任务的审核建议及简明结论，未完成或已过期时为空。
 func recommendReview(job Job) *Recommendation {
 	if job.Status != "succeeded" || job.Stale {
 		return nil
@@ -30,34 +31,41 @@ func recommendReview(job Job) *Recommendation {
 		}
 	}
 	catalog := filingaudit.Rules()
-	statuses := make(map[string]string, len(job.Checks))
+	checks := make(map[string]filingaudit.Result, len(job.Checks))
 	for _, check := range job.Checks {
-		if _, exists := statuses[check.RuleID]; exists {
+		if previous, exists := checks[check.RuleID]; exists {
 			recommendation.Incomplete = true
-			if statuses[check.RuleID] == "fail" {
+			if previous.Status == "fail" {
 				continue
 			}
 		}
-		statuses[check.RuleID] = check.Status
+		checks[check.RuleID] = check
 	}
+	var defects, pending []string
 	for _, rule := range catalog {
-		switch statuses[rule.ID] {
+		check := checks[rule.ID]
+		switch check.Status {
 		case "pass", "not_applicable":
 		case "fail":
 			recommendation.FailedChecks = append(recommendation.FailedChecks, rule.Title)
+			defects = append(defects, conclusionDetail(check, rule.Title+"存在不符合项"))
 		case "manual":
 			recommendation.ManualChecks = append(recommendation.ManualChecks, rule.Title)
+			pending = append(pending, conclusionDetail(check, rule.Title))
 		default:
 			recommendation.Incomplete = true
 		}
 	}
+	coverageUncertain := job.Coverage == nil ||
+		job.Coverage.Status != "complete" || len(job.Coverage.Gaps) != 0
 	switch {
 	case len(recommendation.MissingMaterials) > 0 || len(recommendation.FailedChecks) > 0:
 		recommendation.Action = "correct"
 	case recommendation.Incomplete || len(recommendation.ManualChecks) > 0 ||
-		job.Coverage == nil || job.Coverage.Status != "complete" || len(job.Coverage.Gaps) != 0 ||
+		coverageUncertain ||
 		job.MaterialReviewTotal > 0 && job.Source != "deepseek":
 		recommendation.Action = "manual_review"
 	}
+	recommendation.Summary = recommendationSummary(recommendation, job, coverageUncertain, defects, pending)
 	return recommendation
 }
