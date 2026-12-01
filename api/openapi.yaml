@@ -18319,11 +18319,11 @@ components:
           description: 监管端备案列表中当前材料和规则版本的预审任务状态，未发起时省略
         industryType:
           type: string
-          description: 监管端备案列表中当前材料和规则版本的完成批次所核实的行业类别，未确认时省略。
+          description: 监管端备案列表中已保存的行业类别，由已核实的 AI 预审结果写入，后续预审保持该值。未确认时省略。
         industryStatus:
           type: string
           enum: [verified, manual]
-          description: 当前行业的核验状态，没有结构化结论时省略。
+          description: 已保存行业标为已核实。尚未保存行业时，采用当前批次的待核实状态。
         version:
           type: integer
           minimum: 1

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -43,6 +44,13 @@ var claimPrecheckSQL = precheckQueue.ClaimSQL(`,progress_stage='materials',
 	 j.policy_version,j.force_ai,j.stage_durations_ms,j.attempt`)
 
 const currentPrecheckClaim = `WHERE id=$1 AND claim_token=$2 AND ` + jobqueue.ActiveLeaseSQL
+
+// 与人工复核采用相同的锁顺序，先锁备案，再核对规则和保存批次。
+const filingIndustryCandidate = `SELECT true FROM filing_material_policy
+	WHERE singleton AND version=$3 AND EXISTS (
+		SELECT 1 FROM business_cases WHERE id=$1 AND kind='filing' AND material_revision=$2
+		AND discarded_at IS NULL AND industry_type='' FOR NO KEY UPDATE
+	) FOR SHARE`
 
 type Material = filingpolicy.Material
 type Snapshot struct {
@@ -334,19 +342,48 @@ func (s *Service) runOne(serviceCtx context.Context, filing string) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
+	durations[phase] += time.Since(started).Milliseconds()
+	return s.completePrecheck(ctx, run, evaluateWithPolicy(materials, rules), result, durations)
+}
+
+// completePrecheck 保存当前预审批次，在同一事务中首次写入已核实的备案行业。
+// 参数 ctx、run 为上下文和领取凭据，findings、result、durations 为规则发现、审核结论和阶段耗时。
+// 返回值 保存批次或备案行业时的数据库错误，领取已失效时为空。
+func (s *Service) completePrecheck(ctx context.Context, run *aiExecution, findings []Finding,
+	result contentResult, durations map[string]int64,
+) error {
 	status := "succeeded"
 	if result.failure != "" {
 		status = "failed"
 	}
-	durations[phase] += time.Since(started).Milliseconds()
-	_, err = s.pool.Exec(ctx, `UPDATE filing_prechecks SET status=$3,findings=$4,
+	query := `UPDATE filing_prechecks SET status=$3,findings=$4,
 		check_results=$5,check_source=$6,check_profile=$7,failure=$8,fallback_reason=$9,unit_fingerprint=$10,
 		stage_durations_ms=$11,audit_coverage=$12,audit_issues=$13,industry_type=$14,
 		lease_until=NULL,claim_token=NULL,progress_stage='',progress_started_at=NULL,progress_observed_at=NULL
-		`+currentPrecheckClaim,
-		run.job, run.claim, status, evaluateWithPolicy(materials, rules), result.checks, result.source,
-		s.profile(), result.failure, result.fallback, run.unitKey, durations, result.coverage, result.issues, result.industryType)
-	return err
+		` + currentPrecheckClaim
+	args := []any{run.job, run.claim, status, findings, result.checks, result.source,
+		s.profile(), result.failure, result.fallback, run.unitKey, durations, result.coverage,
+		result.issues, result.industryType}
+
+	industry := strings.TrimSpace(result.industryType)
+	if status != "succeeded" || result.source != "deepseek" || industry == "" || industry == "待核实" {
+		_, err := s.pool.Exec(ctx, query, args...)
+		return err
+	}
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		var eligible bool
+		err := tx.QueryRow(ctx, filingIndustryCandidate, run.filing, run.revision, run.policy).Scan(&eligible)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		tag, err := tx.Exec(ctx, query, args...)
+		if err != nil || !eligible || tag.RowsAffected() == 0 {
+			return err
+		}
+		_, err = tx.Exec(ctx, `UPDATE business_cases SET industry_type=$2 WHERE id=$1 AND industry_type=''`,
+			run.filing, industry)
+		return err
+	})
 }
 
 // scheduleTimedOutReview 用途 保留超时批次的进度，释放当前领取并安排自动续审。
