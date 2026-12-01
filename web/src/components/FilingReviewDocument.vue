@@ -24,6 +24,7 @@ const format = ref<'layout' | 'text'>('layout')
 const layoutMember = ref('')
 const layoutFailure = ref(false)
 const layoutUnlocated = ref(false)
+const layoutRequested = ref(false)
 const page = ref(1)
 const pageCount = ref(0)
 const layoutChoices = computed(() => documents.value.filter(document => document.member &&
@@ -38,9 +39,9 @@ const layoutURL = computed(() => {
   if (attachment.kind === 'filing_package') {
     const selected = member.value ?? (layoutMember.value || layoutChoices.value[0]?.member)
     return selected && /\.docx$/i.test(selected)
-      ? originalURL.value + '/text' + params({ layout: 'word', member: selected }) : ''
+      ? originalURL.value + '/text' + params({ layout: 'word', anchors: 1, member: selected }) : ''
   }
-  return /\.docx$/i.test(attachment.fileName) ? originalURL.value + '/text?layout=word' : ''
+  return /\.docx$/i.test(attachment.fileName) ? originalURL.value + '/text?layout=word&anchors=1' : ''
 })
 const showLayout = computed(() => format.value === 'layout' && Boolean(layoutURL.value) && !layoutFailure.value)
 const targetDocument = computed(() => documents.value.find(document => document.member === member.value))
@@ -115,9 +116,20 @@ async function revealAnchor() {
   emit('geometry')
 }
 
+/**
+ * 用途 在版式无法定位时自动显示已知的文字出处。
+ * 参数 found 表示本次原文版式内是否已定位。
+ * 返回值 无，手动打开原文时保留版式以便浏览。
+ */
+function onWordLocated(found: boolean) {
+  layoutUnlocated.value = !found
+  if (!found && located.value && !layoutRequested.value) format.value = 'text'
+}
+
 watch([() => props.path, attachmentId], () => { layoutMember.value = '' })
 watch([() => props.path, attachmentId, () => props.target], () => {
   format.value = 'layout'
+  layoutRequested.value = false
 }, { immediate: true })
 watch([() => props.target, layoutURL], () => { layoutUnlocated.value = false })
 watch(layoutURL, () => {
@@ -151,11 +163,13 @@ onBeforeUnmount(() => request?.abort())
     </header>
     <div v-if="layoutURL && supported" class="word-preview-controls" aria-label="材料显示方式">
       <button type="button" class="text-action" :aria-pressed="showLayout"
-        @click="format = 'layout'; layoutFailure = false">原文版式</button>
+        @click="format = 'layout'; layoutFailure = false; layoutRequested = true">原文版式</button>
       <button type="button" class="text-action" :aria-pressed="!showLayout"
         @click="format = 'text'">文字定位</button>
-      <span v-if="showLayout && !loading && target?.paragraph && (!layoutCitation || layoutUnlocated)"
-        class="muted" role="status">原文版式中未能可靠定位此段，可切换到文字定位。</span>
+      <span v-if="!loading && target?.paragraph && layoutUnlocated && !showLayout"
+        class="muted" role="status">已跳转到文字出处。</span>
+      <span v-else-if="showLayout && !loading && target?.paragraph && (!layoutCitation || layoutUnlocated)"
+        class="muted" role="status">原文版式中未能可靠定位此段。</span>
       <select v-if="showLayout && !member && layoutChoices.length > 1" aria-label="预览归档成员"
         :value="layoutMember || layoutChoices[0]?.member"
         @change="layoutMember = ($event.target as HTMLSelectElement).value">
@@ -178,7 +192,7 @@ onBeforeUnmount(() => request?.abort())
           @update:page="page = $event" @update:total="pageCount = $event" @failed="layoutFailure = true" />
       </template>
       <FilingWordOriginal v-else-if="showLayout" :url="layoutURL" :citation="layoutCitation"
-        @located="layoutUnlocated = !$event" @geometry="emit('geometry')" @failed="layoutFailure = true" />
+        @located="onWordLocated" @geometry="emit('geometry')" @failed="layoutFailure = true" />
       <p v-if="layoutFailure && format === 'layout'" class="muted" role="status">
         版式预览暂不可用，{{ supported ? '已切换至文字定位。' : '可下载原件核对。' }}
         <button type="button" class="text-action" @click="layoutFailure = false">重试版式预览</button>

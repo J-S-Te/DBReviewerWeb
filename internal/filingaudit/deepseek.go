@@ -61,8 +61,9 @@ type promptSource struct {
 }
 
 type preparedSource struct {
-	Prompt promptSource
-	Ref    Evidence
+	Prompt       promptSource
+	Ref          Evidence
+	VisualStatus string
 }
 
 type aiContent struct {

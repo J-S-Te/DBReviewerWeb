@@ -100,7 +100,7 @@ func (h endpoint) filingMaterialTextFromScope(w http.ResponseWriter, r *http.Req
 	}
 	defer file.Close()
 	if layout {
-		writeFilingLayout(w, file, item.Attachment, isPackage, member)
+		writeFilingLayout(w, file, item.Attachment, isPackage, member, r.URL.Query().Get("anchors") == "1")
 		return
 	}
 	documents, err := filingTextDocuments(file, item.Attachment, isPackage, member)

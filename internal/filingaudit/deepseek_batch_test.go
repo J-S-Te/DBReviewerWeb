@@ -187,8 +187,8 @@ func TestDeepSeekReviewsFilesBeforeSummary(t *testing.T) {
 			}
 			writeBatchCompletion(w, "S1", reportText)
 		case strings.Contains(payload, "fileReviews"):
-			if n != 4 || input.ReasoningEffort != "high" {
-				t.Errorf("终审必须最后请求并使用 high，实际第 %d 次、%q", n, input.ReasoningEffort)
+			if n != 4 || input.ReasoningEffort != "low" {
+				t.Errorf("终审必须最后请求并默认使用 low，实际第 %d 次、%q", n, input.ReasoningEffort)
 			}
 			if !strings.Contains(payload, formText) || !strings.Contains(payload, reportText) ||
 				strings.Contains(payload, unused) || !strings.Contains(payload, "fileReviews") {

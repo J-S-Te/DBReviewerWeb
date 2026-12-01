@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -22,10 +23,11 @@ func Parse(ctx context.Context, name string, source io.ReaderAt, size int64, pdf
 		text, err := wordtext.DOC(source, size)
 		return wordLines(text), err
 	case ".docx":
-		text, tables, err := wordtext.DOCXWithTables(source, size)
+		text, tables, pictures, err := wordtext.DOCXWithTablesAndPictures(source, size)
 		lines := wordLines(text)
 		attachMatrixCells(lines, tables)
 		attachFilingFormRows(lines, tables)
+		attachTopologyPictures(lines, pictures)
 		return lines, err
 	case ".pdf":
 		if pdf == nil || size < 1 || size > 20<<20 {
@@ -37,6 +39,26 @@ func Parse(ctx context.Context, name string, source io.ReaderAt, size int64, pdf
 		return workbookLines(source, size)
 	default:
 		return nil, wordtext.ErrInvalid
+	}
+}
+
+// attachTopologyPictures 用途为把图题或图文引用附近的内嵌图片关联到原始段落。
+// 参数 lines、pictures 为同一原件中保持顺序的段落和有效媒体引用。
+// 返回值 无，重复关系只登记一次，未经图题关联的图片保持原状。
+func attachTopologyPictures(lines []Line, pictures []wordtext.Picture) {
+	for _, picture := range pictures {
+		index := picture.Paragraph
+		if index < 0 || index >= len(lines) {
+			continue
+		}
+		nearby := lines[max(0, index-2):min(len(lines), index+2)]
+		if !slices.ContainsFunc(nearby, func(line Line) bool {
+			text := comparable(line.Text)
+			return len([]rune(text)) <= 120 && strings.Contains(text, "拓扑图")
+		}) || slices.Contains(lines[index].TopologyImages, picture.Name) {
+			continue
+		}
+		lines[index].TopologyImages = append(lines[index].TopologyImages, picture.Name)
 	}
 }
 

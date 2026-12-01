@@ -162,7 +162,7 @@ func cropApprovedRegion(original Image, region VisionRegion) (Image, bool) {
 	if png.Encode(&data, result) != nil || data.Len() > maxVisionImageBytes {
 		return Image{}, false
 	}
-	return Image{Approved: true, RuleID: region.RuleID, Question: maskPersonalData(region.Question),
+	return Image{Approved: true, Topology: original.Topology, RuleID: region.RuleID, Question: maskPersonalData(region.Question),
 		Location: fmt.Sprintf("%s · %s 图像区域 (%d,%d %d×%d)", original.Location, region.RuleID,
 			crop.X, crop.Y, crop.Width, crop.Height), MIME: "image/png", Data: data.Bytes()}, true
 }

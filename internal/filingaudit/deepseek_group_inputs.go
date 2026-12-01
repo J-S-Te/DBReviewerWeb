@@ -74,7 +74,7 @@ func sourcePrompts(sources []preparedSource) []promptSource {
 func (d *DeepSeek) reviewDocumentGroups(ctx context.Context, doc Document, unit Unit, scope string,
 	store ReviewCheckpoints, progress groupProgress,
 ) ([]Result, error) {
-	return assessGroups(ctx, store, scope, progress, false, func(callCtx context.Context, group ruleGroup, rules []Rule) ([]Result, error) {
+	return assessGroups(ctx, store, scope, nil, progress, false, func(callCtx context.Context, group ruleGroup, rules []Rule) ([]Result, error) {
 		sources, truncated := prepareDocumentSources(doc, &group)
 		payload := struct {
 			Group     string         `json:"ruleGroup"`
@@ -130,6 +130,9 @@ func selectGroupReviews(reviews []summaryFile, rules []Rule) ([]summaryFile, map
 				continue
 			}
 			copy.Checks = append(copy.Checks, item)
+			if item.RuleID == "assets" {
+				copy.TopologyStatus = review.TopologyStatus
+			}
 			for _, ref := range item.Evidence {
 				refs[ref.SourceID] = true
 			}
@@ -148,15 +151,15 @@ func selectGroupSources(sources []preparedSource, group ruleGroup, refs map[stri
 	})
 }
 
-// summaryPromptForGroup 用途为保留通用终审要求与本组对应的逐规则指引。
-// 参数 group 为本轮目标规则组。
+// summaryPromptForRules 用途为保留通用终审要求与所请求规则的指引。
+// 参数 rules 为本轮请求的具体规则。
 // 返回值 适用的终审提示词。
-func summaryPromptForGroup(group ruleGroup) string {
+func summaryPromptForRules(rules []Rule) string {
 	var prompt strings.Builder
 	keep := true
 	for _, line := range strings.Split(summaryReviewPrompt, "\n") {
 		if name, _, ok := strings.Cut(line, "。"); ok && HasRule(name) {
-			keep = slices.Contains(group.rules, name)
+			keep = slices.ContainsFunc(rules, func(rule Rule) bool { return rule.ID == name })
 		}
 		if strings.HasPrefix(line, "【结论与修改建议】") {
 			keep = true
@@ -169,29 +172,22 @@ func summaryPromptForGroup(group ruleGroup) string {
 }
 
 // summarizeGroups 在完整终审超时或输出截断时分组汇总，只携带相关的核验结果和证据。
-// 参数 ctx、reviews、sources、unit、scope、store 为上下文、单件结果、证据、名录、阶段指纹和存储。
+// 参数 ctx、reviews、sources、remaining、confirmed、unit、scope、store 为任务、单件结果、证据、待核规则、已确认问题、名录、阶段指纹和存储。
 // 返回值 可验证的终审规则结果和覆盖错误。
 func (d *DeepSeek) summarizeGroups(ctx context.Context, reviews []summaryFile, sources []preparedSource,
-	unit Unit, scope string, store ReviewCheckpoints,
+	remaining []Rule, confirmed map[string]Result, unit Unit, scope string, store ReviewCheckpoints,
 ) ([]Result, error) {
-	return assessGroups(ctx, store, scope, nil, true, func(callCtx context.Context, group ruleGroup, rules []Rule) ([]Result, error) {
+	return assessGroups(ctx, store, scope, remaining, nil, true, func(callCtx context.Context, group ruleGroup, rules []Rule) ([]Result, error) {
 		files, retained := selectGroupReviews(reviews, rules)
 		inputSources := selectGroupSources(sources, group, retained)
-		payload := struct {
-			Group   string         `json:"ruleGroup"`
-			Rules   []Rule         `json:"rules"`
-			Unit    Unit           `json:"unit"`
-			Files   []summaryFile  `json:"fileReviews"`
-			Sources []promptSource `json:"sources"`
-		}{group.id, rules, maskedUnit(unit), files, sourcePrompts(inputSources)}
-		input, err := json.Marshal(payload)
+		input, err := json.Marshal(newSummaryInput(group.id, rules, unit, files, inputSources, confirmed))
 		if err != nil {
 			return nil, err
 		}
 		if len(input) > 240<<10 {
 			return nil, modelOutputLimit
 		}
-		instructions := groupedSystemPrompt(auditSystemPrompt + summaryPromptForGroup(group))
+		instructions := groupedSystemPrompt(auditSystemPrompt + summaryPromptForRules(rules))
 		wire, err := json.Marshal(completionInput{d.config.Model, d.config.ReasoningEffort,
 			min(12288, d.outputBudget(SummarizingReview)), []aiMessage{{"system", instructions}, {"user", string(input)}},
 			map[string]string{"type": "json_object"}})
@@ -208,7 +204,7 @@ func (d *DeepSeek) summarizeGroups(ctx context.Context, reviews []summaryFile, s
 func (d *DeepSeek) continueGroups(ctx context.Context, file reviewedDocument, forms []reviewedDocument,
 	unit Unit, observations []preparedSource, stage, scope string, store ReviewCheckpoints,
 ) ([]Result, error) {
-	checks, err := assessGroups(ctx, store, scope, nil, false, func(callCtx context.Context, group ruleGroup, rules []Rule) ([]Result, error) {
+	checks, err := assessGroups(ctx, store, scope, nil, nil, false, func(callCtx context.Context, group ruleGroup, rules []Rule) ([]Result, error) {
 		own, truncated := prepareDocumentSources(file.doc, &group)
 		observed := selectGroupSources(observations, group, nil)
 		last, allSources := comparisonInput(own, observed, forms)

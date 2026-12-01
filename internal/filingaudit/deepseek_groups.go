@@ -80,10 +80,10 @@ func useGroupedReview(ctx context.Context, store ReviewCheckpoints, scope string
 }
 
 // assessGroups 用途为执行固定规则组并按正式目录合并，只补跑尚无有效结果的规则。
-// 参数 ctx、store、scope、progress、assess 为上下文、检查点、阶段指纹、可选进度和分组审核器，
+// 参数 ctx、store、scope、rules、progress、assess 为上下文、检查点、阶段指纹、目标规则、可选进度和分组审核器，
 // continueOnTimeout 表示终审的独立分组可在单组请求超时后继续。
 // 返回值 按目录排序的有效规则结果，覆盖不完整时附带错误。
-func assessGroups(ctx context.Context, store ReviewCheckpoints, scope string,
+func assessGroups(ctx context.Context, store ReviewCheckpoints, scope string, rules []Rule,
 	progress groupProgress, continueOnTimeout bool, assess groupedAssessment,
 ) ([]Result, error) {
 	if store != nil {
@@ -101,6 +101,14 @@ func assessGroups(ctx context.Context, store ReviewCheckpoints, scope string,
 		if err := ctx.Err(); err != nil {
 			deferred = err
 			break
+		}
+		if rules != nil {
+			group.rules = slices.DeleteFunc(slices.Clone(group.rules), func(id string) bool {
+				return !slices.ContainsFunc(rules, func(rule Rule) bool { return rule.ID == id })
+			})
+			if len(group.rules) == 0 {
+				continue
+			}
 		}
 		items, err := assessOneGroup(ctx, store, scope, group, len(out), progress, assess)
 		putRuleResults(out, items)

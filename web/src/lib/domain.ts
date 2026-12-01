@@ -108,7 +108,7 @@ export interface FilingRuleEvidence {
   fileName: string
   location: string
   quote: string
-  kind?: 'image'
+  kind?: 'image' | 'image_location'
 }
 
 export interface FilingRuleCheck {

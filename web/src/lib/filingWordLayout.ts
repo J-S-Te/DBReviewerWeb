@@ -12,7 +12,12 @@ export function wordLayoutRenderElement(value: Parameters<Options['h']>[0], rend
   // docx-preview 的普通 Word 文本使用有命名空间的 run，w:sym 另生成字体 span。
   if (typeof value === 'object' && 'tagName' in value && value.tagName === 'span' &&
     value.ns === undefined && typeof value.style === 'object' && value.style.fontFamily) {
-    (node as Element).setAttribute(symbolAttribute, '')
+    const symbol = node as Element
+    const code = symbol.textContent?.codePointAt(0) ?? 0
+    const wingdings = value.style.fontFamily.toLowerCase() === 'wingdings 2'
+    const checked = code === 0x0052 || code === 0xf052
+    const unchecked = [0x0030, 0xf030, 0x00a3, 0xf0a3].includes(code)
+    symbol.setAttribute(symbolAttribute, wingdings && checked ? '☑' : wingdings && unchecked ? '□' : '')
   }
   return node
 }
@@ -20,12 +25,12 @@ export function wordLayoutRenderElement(value: Parameters<Options['h']>[0], rend
 /**
  * 用途 取与后端正文提取口径一致的版式文字，保留正文文字自身包含的符号。
  * 参数 paragraph 为 iframe 内渲染的正文或表格段落。
- * 返回值 仅用于定位的文字，去除后端未提取的 w:sym 字形。
+ * 返回值 用于定位的文字，按后端口径识别复选框并忽略其他 w:sym 字形。
  */
 export function wordLayoutParagraphText(paragraph: HTMLElement) {
   const selector = `[${symbolAttribute}]`
   if (!paragraph.querySelector(selector)) return paragraph.textContent ?? ''
   const copy = paragraph.cloneNode(true) as HTMLElement
-  copy.querySelectorAll(selector).forEach(symbol => symbol.remove())
+  copy.querySelectorAll(selector).forEach(symbol => symbol.replaceWith(symbol.getAttribute(symbolAttribute) ?? ''))
   return copy.textContent ?? ''
 }

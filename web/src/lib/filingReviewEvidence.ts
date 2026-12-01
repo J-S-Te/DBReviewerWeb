@@ -71,10 +71,11 @@ export function wordEvidenceTarget(evidence: FilingRuleEvidence, attachments: At
   const prefix = attachment.fileName + ' / '
   const member = attachment.kind === 'filing_package' && evidence.fileName.startsWith(prefix)
     ? evidence.fileName.slice(prefix.length) || undefined : undefined
-  const found = /^第\s*([1-9]\d*)\s*段$/.exec(evidence.location)
-  const paragraph = found && !evidence.kind && (attachment.kind !== 'filing_package' || member) &&
+  const image = evidence.kind === 'image' || evidence.kind === 'image_location'
+  const found = (image ? /^第\s*([1-9]\d*)\s*段 · 内嵌图像 / : /^第\s*([1-9]\d*)\s*段$/).exec(evidence.location)
+  const paragraph = found && (!evidence.kind || image) && (attachment.kind !== 'filing_package' || member) &&
     canPreviewWord(attachment, member) ? Number(found[1]) : undefined
-  return { attachment, member, paragraph, quote: paragraph ? evidence.quote : undefined }
+  return { attachment, member, paragraph, quote: paragraph && !image ? evidence.quote : undefined }
 }
 
 /**
@@ -102,19 +103,25 @@ export function wordPreviewParagraph(document: FilingTextDocument, number: numbe
 /**
  * 用途 将解析段号对应到 DOCX 正文章节或表格单元的渲染段落。
  * 参数 document 为带原始段号的文字，number 为批注段号，rendered 为版式中的段落文字。
- * 参数 options 提供实际渲染页及原文依据摘录。
+ * 参数 options 提供实际渲染页、原文依据摘录和当前原件版本的书签位置。
  * 返回值 可可靠定位的版式段落索引，内容缺失或有歧义时为空。
  */
 export function wordLayoutParagraphIndex(document: FilingTextDocument, number: number, rendered: readonly string[],
-  options: { pages?: readonly (number | undefined)[]; quote?: string } = {},
+  options: { pages?: readonly (number | undefined)[]; quote?: string; anchorIndexes?: readonly number[] } = {},
 ) {
+  const anchors = options.anchorIndexes?.filter(index => index >= 0 && index < rendered.length) ?? []
+  const wanted = normalizeWordLayoutText(options.quote ?? '').replace(/…$/u, '')
+  const anchoredQuotes = wanted ? anchors.filter(index => normalizeWordLayoutText(rendered[index]!).includes(wanted)) : []
+  if (anchoredQuotes.length === 1) return anchoredQuotes[0]
+  if (anchors.length > 1) return
+  const anchor = anchors[0]
   const source = document.sections.flatMap(section => [
     ...(section.titleParagraph === undefined ? [] : [{ text: section.title, number: section.titleParagraph }]),
     ...section.paragraphs.map((text, index) => ({ text, number: section.paragraphNumbers?.[index] })),
   ]).map(entry => ({ ...entry, text: normalizeWordLayoutText(entry.text) })).filter(entry => entry.text)
   const position = source.findIndex(entry => entry.number === number)
   const target = source[position]
-  if (!target || document.truncated && position === source.length - 1) return
+  if (!target || document.truncated && position === source.length - 1) return anchor
 
   const rawQuote = normalizeWordLayoutText(options.quote ?? '')
   const quote = target.text.includes(rawQuote) ? rawQuote : rawQuote.replace(/…$/u, '')
@@ -122,6 +129,12 @@ export function wordLayoutParagraphIndex(document: FilingTextDocument, number: n
     index, page: options.pages?.[index], text: normalizeWordLayoutText(text),
   })).filter(entry => entry.text)
   const layout = options.pages ? joinedWordLayoutParagraphs(source, renderedText, target.text, quote) : renderedText
+  if (anchor !== undefined) {
+    // 末尾书签到最后一页。摘录落在前一页时，用完整拼接结果定位该片段。
+    const split = layout.find(entry => entry.text === target.text && entry.index !== anchor)
+    return quote && split && !renderedText.some(entry => entry.index === split.index && entry.text === target.text)
+      ? split.index : anchor
+  }
   const matches = layout.filter(entry => entry.text === target.text)
   if (matches.length === 1 && source.filter(entry => entry.text === target.text).length === 1) {
     return matches[0]?.index

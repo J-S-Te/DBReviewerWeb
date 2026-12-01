@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { precheckProgress } from './precheckProgress.ts'
+import { formatPrecheckDuration, precheckProgress, precheckTotalDuration } from './precheckProgress.ts'
 
 const material = { attachmentId: 'one', fileName: '材料.docx', status: 'reviewed' }
 
@@ -56,4 +56,25 @@ test('独立审核时只累计真正完成的材料，并显示当前步骤的�
 test('材料对照和终审显示各自正在执行的工作', () => {
   assert.match(precheckProgress({ status: 'running', progressStage: 'deepseek_compare' })?.detail, /双方原文/)
   assert.match(precheckProgress({ status: 'running', progressStage: 'deepseek_summary' })?.detail, /11 项/)
+})
+
+test('耗时未满一分钟显示秒，达到一分钟后显示分钟和秒', () => {
+  assert.equal(formatPrecheckDuration(200), '0.2秒')
+  assert.equal(formatPrecheckDuration(59_940), '59.9秒')
+  assert.equal(formatPrecheckDuration(60_000), '1分钟0秒')
+  assert.equal(formatPrecheckDuration(80_500), '1分钟20秒')
+  assert.equal(formatPrecheckDuration(489_000), '8分钟9秒')
+})
+
+test('总用时累计排队、已记录阶段及当前执行时间，任务结束后固定', () => {
+  const started = '2026-11-30T10:00:00Z'
+  const now = Date.parse(started) + 20_000
+  const running = { status: 'running', progressStage: 'deepseek_summary', stageStartedAt: started,
+    stageDurationsMs: { queued: 150, deepseek: 60_000, deepseek_compare: 500 } }
+  assert.equal(precheckTotalDuration({ status: 'queued', stageStartedAt: started }, now), 20_000)
+  assert.equal(precheckTotalDuration(running, now), 80_650)
+  assert.equal(precheckTotalDuration({ ...running, status: 'succeeded',
+    stageDurationsMs: { ...running.stageDurationsMs, deepseek_summary: 22_000 } }, now + 60_000), 82_650)
+  assert.equal(precheckTotalDuration({ ...running, stale: true }, now), undefined)
+  assert.equal(precheckTotalDuration({ status: 'succeeded' }, now), undefined)
 })
