@@ -43,7 +43,7 @@ const filingSections = [
   { id: 'filing-precheck', title: '材料规则预审' },
   { id: 'filing-history', title: '审核记录' },
 ]
-const reportTab = ref<'overview' | 'extraction' | 'compliance' | 'comparison' | 'result' | 'history'>('overview')
+const reportTab = ref<'overview' | 'compliance' | 'comparison' | 'result' | 'history'>('overview')
 const attachmentPage = shallowRef<CaseAttachmentPage>({ items: [] })
 const attachments = computed(() => attachmentPage.value.items)
 const history = shallowRef<Review[]>([])
@@ -373,9 +373,6 @@ onBeforeUnmount(() => {
           <button class="v2-tab" type="button" :class="{ active: reportTab === 'overview' }"
             :aria-pressed="reportTab === 'overview'" @click="reportTab = 'overview'">基本信息</button>
           <button v-if="hasPermission('admin.grade.case.edit')" class="v2-tab" type="button"
-            :class="{ active: reportTab === 'extraction' }"
-            :aria-pressed="reportTab === 'extraction'" @click="reportTab = 'extraction'">AI 抽取</button>
-          <button v-if="hasPermission('admin.grade.case.edit')" class="v2-tab" type="button"
             :class="{ active: reportTab === 'compliance' }"
             :aria-pressed="reportTab === 'compliance'" @click="reportTab = 'compliance'">合规比对</button>
           <button v-if="hasPermission('admin.grade.case.edit')" class="v2-tab" type="button"
@@ -453,12 +450,11 @@ onBeforeUnmount(() => {
                 </div>
               </section>
             </template>
-            <div v-if="kind === 'reports' && canEditCase && reportTab === 'extraction'">
-              <ReportExtractionPanel :key="path" :path="path" :attachments="attachments"
-                :upload-source="record.allowedActions.includes('edit') ? saveReportSource : undefined"
-                :uploading="reportSourceSaving" :attachment-error="attachmentError"
-                @retry-attachments="loadAttachments" />
-            </div>
+            <ReportExtractionPanel v-if="kind === 'reports' && canEditCase && reportTab === 'overview'"
+              :key="path" :path="path" :attachments="attachments" source-only
+              :upload-source="record.allowedActions.includes('edit') ? saveReportSource : undefined"
+              :uploading="reportSourceSaving" :attachment-error="attachmentError"
+              @retry-attachments="loadAttachments" />
             <ReportHistory v-if="kind === 'reports' && reportTab === 'comparison'" :key="path" :path="path" />
             <AssessmentResultPanel v-if="kind === 'reports' && reportTab === 'result'" :key="path"
               :path="path" :report-version="record.version" :report-status="record.status" />

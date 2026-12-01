@@ -9,17 +9,17 @@ import (
 
 const readBatchFields = `id,filing_id,revision,policy_version,check_profile,created_at,status,findings,
 	check_results,check_source,fallback_reason,failure,progress_stage,material_reviews,material_review_total,
-	unit_fingerprint,audit_coverage,industry_type`
+	unit_fingerprint,stage_durations_ms,audit_coverage,audit_issues,industry_type,cancelled_at`
 
-const archiveBatchFields = readBatchFields +
-	`,materials,policy_rules,attempt,lease_until,claim_token,force_ai,audit_issues,stage_durations_ms,cancelled_at`
+const archiveBatchFields = readBatchFields + `,materials,policy_rules,attempt,lease_until,claim_token,force_ai`
 
 const insertCurrentBatch = `INSERT INTO filing_prechecks AS current
 	(filing_id,revision,materials,policy_version,policy_rules,check_profile,force_ai) VALUES($1,$2,$3,$4,$5,$6,$7)
 	ON CONFLICT (filing_id,revision,policy_version) DO UPDATE SET force_ai=
 		CASE WHEN current.status='queued' THEN current.force_ai OR EXCLUDED.force_ai ELSE current.force_ai END
 	RETURNING id::text,status,findings,check_results,check_source,fallback_reason,failure,
-	progress_stage,material_reviews,material_review_total,force_ai,audit_coverage`
+		progress_stage,material_reviews,material_review_total,stage_durations_ms,force_ai,
+		CASE WHEN status='queued' THEN created_at WHEN status='running' THEN progress_started_at END,audit_coverage`
 
 // startBatch 锁定当前版本的批次，完成或失败后原子归档并创建新批次。
 // 参数 ctx、filing、snapshot、policy 为请求上下文、备案、材料快照与规则版本，force 表示显式重审。
@@ -70,6 +70,6 @@ func scanBatch(row pgx.Row) (Job, bool, error) {
 	var job Job
 	var force bool
 	err := row.Scan(&job.ID, &job.Status, &job.Findings, &job.Checks, &job.Source, &job.Fallback,
-		&job.Failure, &job.Stage, &job.MaterialReviews, &job.MaterialReviewTotal, &force, &job.Coverage)
+		&job.Failure, &job.Stage, &job.MaterialReviews, &job.MaterialReviewTotal, &job.StageDurationsMS, &force, &job.StageStartedAt, &job.Coverage)
 	return job, force, err
 }

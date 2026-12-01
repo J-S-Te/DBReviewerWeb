@@ -14,7 +14,7 @@ const filingDatesRule = "备案表表三同一定级对象的定级时间和填�
 const affiliationOptionCount = 5
 
 var filingFormFieldLabel = regexp.MustCompile(
-	`^(?:[Cc]?0?[45]\s*)?(行政区划代码|行政区划码|定级时间|定级日期|填表日期)(?:[：:\s　]+|$)`)
+	`^(?:[Cc]?0?[45]\s*)?(行政区划代码|行政区划码|定级时间|定级日期|填表日期|填表时间)(?:[：:\s　]+|$)`)
 var fourDigitDistrictCode = regexp.MustCompile(`^[0-9０-９]{4}$`)
 var filingCodeNextHeading = regexp.MustCompile(`^(?:[Cc]?0?6\s*)?单位负责人(?:[：:\s　]+|$)`)
 var filingDateSection = regexp.MustCompile(`^表三\s*(?:[（(][^）)]*[）)]\s*)?定级对象定级情况`)
@@ -49,12 +49,12 @@ func filingAffiliationAt(lines []Line, i int, heading, inline string) (string, s
 // 参数 out 为本规则结论，values 为备案表行政区划代码字段。
 // 返回值 无。
 func districtCodeCheck(out *evaluation, values []value) {
-	codes := out.read(values, strings.TrimSpace)
-	if len(codes) == 0 {
-		out.Manual = append(out.Manual, "未提取到备案表行政区划代码")
+	if len(values) == 0 {
+		out.Manual = append(out.Manual, "未提取到表一 05 行政区划代码")
 	}
-	for _, code := range codes {
-		if !fourDigitDistrictCode.MatchString(code) {
+	for _, item := range values {
+		out.addEvidence(item.source)
+		if !fourDigitDistrictCode.MatchString(strings.TrimSpace(item.text)) {
 			out.Failed = append(out.Failed, "备案表行政区划代码必须是四位数字")
 			break
 		}

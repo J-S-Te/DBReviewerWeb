@@ -100,6 +100,35 @@ func TestRoleAccessOnIsolatedDB(t *testing.T) {
 	hit(area, "GET", "/api/v1/knowledge", nil, 200)
 	hit(area, "GET", "/api/v1/archives/units", nil, 403)
 	hit(sys, "GET", "/api/v1/filings/"+other, nil, 200)
+	t.Run("结束本辖区预审", func(t *testing.T) {
+		otherPath := "/api/v1/filings/" + other + "/prechecks"
+		var unrelated, owned precheck.Job
+		if err := json.NewDecoder(hit(sys, "POST", otherPath, nil, 202).Body).Decode(&unrelated); err != nil {
+			t.Fatal(err)
+		}
+		hit(area, "POST", otherPath+"/"+unrelated.ID+"/cancel", nil, 404)
+		ownPath := "/api/v1/filings/" + own + "/prechecks"
+		if err := json.NewDecoder(hit(area, "POST", ownPath, nil, 202).Body).Decode(&owned); err != nil {
+			t.Fatal(err)
+		}
+		endpoint := ownPath + "/" + owned.ID + "/cancel"
+		hit(nil, "POST", endpoint, nil, 401)
+		for _, actor := range []*http.Cookie{org, unit} {
+			hit(actor, "POST", endpoint, nil, 403)
+		}
+		if err := json.NewDecoder(hit(area, "POST", endpoint, nil, 200).Body).Decode(&owned); err != nil {
+			t.Fatal(err)
+		}
+		if owned.Status != "cancelled" {
+			t.Fatalf("辖区预审未结束：%s", owned.Status)
+		}
+		if err := json.NewDecoder(hit(sys, "GET", otherPath+"/"+unrelated.ID, nil, 200).Body).Decode(&unrelated); err != nil {
+			t.Fatal(err)
+		}
+		if unrelated.Status != "queued" {
+			t.Fatalf("另一辖区的预审状态发生变化：%s", unrelated.Status)
+		}
+	})
 	for _, path := range []string{"/api/v1/reports/import-matches", "/api/v1/reports/import-drafts"} {
 		hit(nil, "POST", path, nil, 401)
 		for _, actor := range []*http.Cookie{area, org, unit} {
@@ -164,7 +193,7 @@ func TestRoleAccessOnIsolatedDB(t *testing.T) {
 		managed := accessFiling(t, db, "BA-ACCESS-MANAGED", "权限单位甲", "权限机构甲", unitID, orgID)
 		assertOperatorFilingInstitutionEdit(t, handler, unit, managed)
 	})
-	t.Run("未指定机构的首报可撤回", func(t *testing.T) {
+	t.Run("未指定机构的首报可撤回并重提", func(t *testing.T) {
 		assertUnassignedFilingWithdrawal(t, handler, area, unit)
 	})
 
@@ -259,9 +288,9 @@ func assertOperatorFilingInstitutionEdit(t *testing.T, handler http.Handler, ope
 	hit(operator, "PATCH", path, form, 200)
 }
 
-// assertUnassignedFilingWithdrawal 验证无机构首报仍可在审撤回并由监管确认。
+// assertUnassignedFilingWithdrawal 验证无机构首报经监管确认撤回后由原运营者再次提交。
 // 参数 t、handler、regulator、operator 为隔离测试、实际路由与已登录监管和运营者。
-// 返回值 无，撤回申请或确认失败时测试失败。
+// 返回值 无，撤回、再次提交或留痕不符时测试失败。
 func assertUnassignedFilingWithdrawal(t *testing.T, handler http.Handler, regulator, operator *http.Cookie) {
 	t.Helper()
 	const collection = "/api/v1/operator/filings"
@@ -291,8 +320,17 @@ func assertUnassignedFilingWithdrawal(t *testing.T, handler http.Handler, regula
 		"withdrawalId": pending.Request.ID, "expectedVersion": pending.Request.CaseVersion,
 		"decision": "approve", "comment": "同意撤回",
 	}, 200)
-	decodeWorkflow(t, hit(operator, "GET", local, nil, 200), "withdrawn")
+	withdrawn := decodeWorkflow(t, hit(operator, "GET", local, nil, 200), "withdrawn")
 	assertOperatorFilingNotice(t, hit, operator, draft.ID, "withdrawal_approved")
+	reposted := decodeWorkflow(t, hit(operator, "POST", local+"/submit",
+		map[string]int64{"expectedVersion": withdrawn.Version}, 200), "pending_initial")
+	if reposted.ID != draft.ID {
+		t.Fatal("重报应继续使用原备案记录")
+	}
+	history := hit(operator, "GET", local+"/review-history", nil, 200).Body.String()
+	if !strings.Contains(history, `"action":"submit","fromStatus":"withdrawn","toStatus":"pending_initial"`) {
+		t.Fatalf("运营者重报未记录撤回前态: %s", history)
+	}
 }
 
 // assertUnassignedFilingApplications 验证无机构备案的变更、注销进入监管待办并完成两级审核。

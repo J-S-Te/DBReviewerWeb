@@ -27,8 +27,8 @@ func TestFilingIndustryFromAIReview(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				items := make([]aiItem, 0, len(Rules()))
-				for _, rule := range Rules() {
+				items := make([]aiItem, 0, len(documentRules(test.kind)))
+				for _, rule := range documentRules(test.kind) {
 					items = append(items, aiItem{RuleID: rule.ID, Status: "manual", Message: "需人工核实"})
 				}
 				response, err := json.Marshal(map[string]any{"items": items,
@@ -40,10 +40,10 @@ func TestFilingIndustryFromAIReview(t *testing.T) {
 				fmt.Fprintf(w, `{"choices":[{"finish_reason":"stop","message":{"content":%q}}]}`, response)
 			}))
 			defer server.Close()
-			model := newDeepSeek(DeepSeekConfig{MaxTokens: 4096, TimeoutSeconds: 5}, "fixture-key")
+			model := newDeepSeek(defaultDeepSeekConfig(), "fixture-key")
 			model.endpoint = server.URL
 			doc := auditFixture(test.kind, "合成材料.docx", test.text)
-			batch, err := model.AssessBatch(t.Context(), []Document{doc}, Unit{}, nil)
+			batch, err := model.reviewDocument(t.Context(), doc, Unit{}, false)
 			if err != nil {
 				t.Fatal(err)
 			}

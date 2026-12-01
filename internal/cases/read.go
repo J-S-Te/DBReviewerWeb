@@ -28,13 +28,22 @@ const recordJoin = " FROM business_cases c LEFT JOIN business_cases f ON f.id=c.
 const recordFilters = `
 	 WHERE c.kind=$1 AND c.discarded_at IS NULL
 	   AND ($2='' OR c.status=$2)
-	   AND ($3='' OR strpos(lower(concat_ws(' ',c.number,f.number,
-	     COALESCE(f.system_name,c.system_name),COALESCE(f.organization_name,c.organization_name),
-	     c.assessment_org)),lower($3))>0)
 	   AND ($4='' OR ($4='active' AND c.cancelled_at IS NULL AND c.status<>'withdrawn')
 	      OR ($4='cancelled' AND c.cancelled_at IS NOT NULL))
 	   AND ($5='' OR c.risk=$5)
 `
+
+const recordSearchFields = `c.number,f.number,COALESCE(f.system_name,c.system_name),
+	COALESCE(f.organization_name,c.organization_name),c.assessment_org`
+const recordSearch = ` AND ($3='' OR strpos(lower(concat_ws(' ',` + recordSearchFields + `)),lower($3))>0)`
+const filingListIndustry = `CASE WHEN $13::bool AND c.kind='filing' THEN c.industry_type ELSE '' END`
+const filingListIndustryStatus = `CASE
+    WHEN ` + filingListIndustry + `<>'' THEN 'verified'
+    WHEN p.status='succeeded' AND p.check_source='deepseek'
+      AND jsonb_path_exists(p.check_results, '$[*] ? (@.ruleId == "system_and_unit" && @.industry.status == "manual")')
+    THEN 'manual' ELSE '' END`
+const listSearch = ` AND ($3='' OR strpos(lower(concat_ws(' ',` + recordSearchFields + `,
+	NULLIF(` + filingListIndustry + `,''))),lower($3))>0)`
 
 // caseDistrictScope 为备案与测评查询接入名录中的现行辖区。
 // 参数 parameter 为查询中绑定标准区县列表的 SQL 参数位置。
@@ -136,9 +145,9 @@ func scanFields(row *recordRow) []any {
 	}
 }
 
-// list 用途 查询业务记录和已保存的备案行业，使用稳定游标分页。
+// list 查询指定业务记录，使用稳定游标和最小列表投影。
 // 参数 ctx 携带可选运营单位，kind 为业务类型，input 为筛选与分页条件。
-// 返回值 一页业务字段、监管备案预审摘要及可选下一页游标。
+// 返回值 一页业务字段、监管备案已保存的行业和预审摘要及可选下一页游标。
 func (s *Service) list(ctx context.Context, kind string, input listQuery) (listResponse, error) {
 	var created *time.Time
 	var id *string
@@ -146,12 +155,13 @@ func (s *Service) list(ctx context.Context, kind string, input listQuery) (listR
 		created, id = &input.cursor.CreatedAt, &input.cursor.ID
 	}
 	query := "SELECT " + recordColumns + `,c.created_at,
-	    COALESCE(p.status,''),
-	    CASE WHEN $13::bool AND c.kind='filing' THEN c.industry_type ELSE '' END,
+	    CASE WHEN p.cancelled_at IS NOT NULL THEN 'cancelled' ELSE COALESCE(p.status,'') END,
+	    ` + filingListIndustry + `,
+	    ` + filingListIndustryStatus + `,
 	    CASE WHEN $9<>'' AND c.kind='filing' AND NOT c.operator_origin
 	         AND c.cancelled_at IS NULL AND c.status<>'withdrawn' THEN c.version END` + recordJoin + `
 	  LEFT JOIN filing_prechecks p ON $13::bool AND p.filing_id=c.id AND p.revision=c.material_revision
-	    AND p.policy_version=(SELECT version FROM filing_material_policy WHERE singleton)` + recordFilters + `
+	    AND p.policy_version=(SELECT version FROM filing_material_policy WHERE singleton)` + recordFilters + listSearch + `
 	   AND ($6::timestamptz IS NULL OR (c.created_at,c.id)<($6,$7::uuid))
 	   AND ($9='' OR c.assessment_org=$9)
 	   AND ($10='' OR (c.kind='filing' AND c.organization_name=$10 AND` + operatorFilingBinding("$14") + `))
@@ -183,7 +193,7 @@ func collectList(rows pgx.Rows, limit int) (listResponse, error) {
 			break
 		}
 		var item recordRow
-		fields := append(scanFields(&item), &last.CreatedAt, &item.PrecheckStatus, &item.IndustryType, &item.BatchVersion)
+		fields := append(scanFields(&item), &last.CreatedAt, &item.PrecheckStatus, &item.IndustryType, &item.IndustryStatus, &item.BatchVersion)
 		if err := rows.Scan(fields...); err != nil {
 			return listResponse{}, err
 		}

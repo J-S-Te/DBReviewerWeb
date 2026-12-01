@@ -9,7 +9,7 @@ import { formatTime } from '../lib/domain'
 import { queryValue, usePagedList } from '../lib/paging'
 import { refreshBusinessOnFocus } from '../lib/scopedBusiness'
 import {
-  implementationPath, implementationRecord, implementationStatusClass, implementationStatuses, implementationTypes,
+  implementationPath, implementationRecord, implementationStatusClass, implementationStatusFilters, implementationStatuses, implementationTypes,
   type ImplementationSummary,
 } from '../lib/implementations'
 
@@ -55,7 +55,7 @@ refreshBusinessOnFocus(() => { if (route.path === implementationPath) void refre
           <span>流转状态</span>
           <select v-model="status">
             <option value="">全部状态</option>
-            <option v-for="(label, value) in implementationStatuses" :key="value" :value="value">{{ label }}</option>
+            <option v-for="(label, value) in implementationStatusFilters" :key="value" :value="value">{{ label }}</option>
           </select>
         </label>
         <label class="field filter-keyword">

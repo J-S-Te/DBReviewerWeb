@@ -5,240 +5,197 @@ import (
 	"encoding/xml"
 	"image"
 	_ "image/gif"
-	_ "image/jpeg"
-	_ "image/png"
 	"io"
-	"net/url"
 	"path"
 	"strings"
 )
 
-const (
-	docxDocumentRelationships = "word/_rels/document.xml.rels"
-	documentRelationships     = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
-	strictDocumentRelations   = "http://purl.oclc.org/ooxml/officeDocument/relationships"
-	drawingNamespace          = "http://schemas.openxmlformats.org/drawingml/2006/main"
-	strictDrawingNamespace    = "http://purl.oclc.org/ooxml/drawingml/main"
-	vmlNamespace              = "urn:schemas-microsoft-com:vml"
-	maxDOCXPictureReferences  = 256
-	maxDOCXPictureParts       = 64
-	maxDOCXPictureHeader      = 256 << 10
-	maxDOCXPictureBytes       = 2 << 20
-	maxDOCXPicturesBytes      = 8 << 20
-)
-
-type docxPictureRef struct {
-	paragraph int
-	relation  string
+// Picture 指明正文段落所引用的内嵌媒体成员及本地核验状态。
+type Picture struct {
+	Paragraph     int
+	Name          string
+	VerifiedImage bool
 }
 
-type docxPictureRelationship struct {
+type pictureRelationship struct {
 	ID         string `xml:"Id,attr"`
-	Type       string `xml:"Type,attr"`
 	Target     string `xml:"Target,attr"`
+	Type       string `xml:"Type,attr"`
 	TargetMode string `xml:"TargetMode,attr"`
 }
 
-// DOCXWithPictures 用途 读取正文及图片位置，按需保留受限的图片数据。
-// 参数 source 与 size 为 DOCX 归档内容和大小，includeData 表示是否需要图片数据。
-// 返回值 有序正文段落及其图片，或读取正文失败时的错误。
-func DOCXWithPictures(source io.ReaderAt, size int64, includeData bool) ([]Paragraph, []EmbeddedPicture, error) {
-	archive, part, err := readDOCXSource(source, size)
+// DOCXWithTablesAndPictures 用途为读取正文、表格和可定位的内嵌图像引用。
+// 参数 source、size 为已授权的原件和真实字节大小。
+// 返回值 原件段落、表格、图片引用、段落结构和解析错误。图片引用不含像素内容。
+func DOCXWithTablesAndPictures(source io.ReaderAt, size int64) ([]string, []Table, []Picture, map[int]ParagraphStructure, error) {
+	archive, err := zip.NewReader(source, size)
+	if err != nil || len(archive.File) > 2000 {
+		return nil, nil, nil, nil, ErrInvalid
+	}
+	part, err := readMain(archive.File)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, nil, err
 	}
-	state, err := decodeDOCXBody(part, true)
-	if err != nil {
-		return nil, nil, err
-	}
-	return state.paragraphs, docxBodyPictures(archive.File, state.pictures, includeData), nil
-}
-
-// capturePicture 用途 记录正文中实际用于绘图或 VML 图形的内嵌媒体关系。
-// 参数 node 为已进入当前正文段落的图像元素。
-// 返回值 无。
-func (p *paragraphReader) capturePicture(node xml.StartElement) {
-	if len(p.pictures) >= maxDOCXPictureReferences {
-		return
-	}
-	var attr string
-	switch {
-	case node.Name.Local == "blip" &&
-		(node.Name.Space == drawingNamespace || node.Name.Space == strictDrawingNamespace):
-		attr = "embed"
-	case node.Name.Local == "imagedata" && node.Name.Space == vmlNamespace:
-		attr = "id"
-	default:
-		return
-	}
-	if insideRemovedDOCXRun(p.stack) || !isDOCXPictureContainer(p.stack, attr) {
-		return
-	}
-	for _, item := range node.Attr {
-		if item.Name.Local == attr && item.Value != "" &&
-			(item.Name.Space == documentRelationships || item.Name.Space == strictDocumentRelations) {
-			p.pictures = append(p.pictures, docxPictureRef{len(p.paragraphs) + 1, item.Value})
-			return
-		}
-	}
-}
-
-// isDOCXPictureContainer 用途 验证图片实际位于对应的正文绘图中。
-// 参数 stack 为图像元素及其父级，attr 为对应的嵌入关系属性。
-// 返回值 在可见图片容器中时为真。
-func isDOCXPictureContainer(stack []xml.Name, attr string) bool {
-	for _, name := range stack {
-		if !isWordName(name) {
-			continue
-		}
-		switch name.Local {
-		case "drawing":
-			if attr == "embed" {
-				return true
-			}
-		case "pict", "object":
-			if attr == "id" {
-				return true
+	relations := pictureRelationships(archive)
+	var tables tableReader
+	var pictures []Picture
+	structure := make(map[int]ParagraphStructure)
+	paragraphs, err := readParagraphs(part, &tables, func(token xml.Token, state *paragraphReader, _, _ int) {
+		if element, ok := token.(xml.StartElement); ok && state.paragraph > 0 && len(pictures) < maxParagraphs {
+			recordParagraphStructure(structure, element, state)
+			if name := relations[pictureRelationshipID(element)]; name != "" {
+				pictures = append(pictures, Picture{
+					Paragraph: len(state.paragraphs), Name: name, VerifiedImage: pictureInBodyDrawing(state, element.Name),
+				})
 			}
 		}
-	}
-	return false
+	})
+	verifyDOCXPicturePayloads(archive.File, pictures)
+	return paragraphs, tables.tables, pictures, structure, err
 }
 
-// docxImageTargets 用途 将主文档中的内部图片关系解析为同一归档内的成员路径。
-// 参数 entries 为 DOCX 归档成员。
-// 返回值 可唯一定位的关系编号及其图片路径，关系文件缺失或损坏时为空。
-func docxImageTargets(entries []*zip.File) map[string]string {
-	part, err := readDOCXXMLPart(entries, docxDocumentRelationships)
-	if err != nil {
-		return nil
+// pictureInBodyDrawing 用途 核对已引用的媒体是否显示在正文绘图中。
+// 参数 state、node 为正文解析位置和图片元素。
+// 返回值 可作为正文附图证据候选时为真。
+func pictureInBodyDrawing(state *paragraphReader, node xml.Name) bool {
+	if state.checkboxes.hidesSavedValue() || insideRemovedDOCXRun(state.stack) {
+		return false
 	}
-	var relations struct {
-		XMLName xml.Name                  `xml:"http://schemas.openxmlformats.org/package/2006/relationships Relationships"`
-		Items   []docxPictureRelationship `xml:"http://schemas.openxmlformats.org/package/2006/relationships Relationship"`
-	}
-	if xml.Unmarshal(part, &relations) != nil {
-		return nil
-	}
-	targets := make(map[string]string, len(relations.Items))
-	for _, relation := range relations.Items {
-		if relation.ID == "" {
+	var picture bool
+	for i := len(state.stack) - 2; i >= state.body; i-- {
+		parent := state.stack[i]
+		if !isWordName(parent) {
 			continue
 		}
-		if _, exists := targets[relation.ID]; exists {
-			targets[relation.ID] = ""
-			continue
+		if parent.Local == "object" {
+			return false
 		}
-		targets[relation.ID] = docxInternalImageTarget(relation)
+		if node.Local == "blip" && parent.Local == "drawing" ||
+			node.Local == "imagedata" && parent.Local == "pict" {
+			picture = true
+		}
 	}
-	return targets
+	return picture
 }
 
-// docxInternalImageTarget 用途 把内部图片的关系地址转换为安全的归档成员名称。
-// 参数 relation 为 OPC 图片关系的类型、目标和模式。
-// 返回值 归档根目录内的图片路径，外链或无法解析时为空。
-func docxInternalImageTarget(relation docxPictureRelationship) string {
-	if (relation.Type != documentRelationships+"/image" &&
-		relation.Type != strictDocumentRelations+"/image") ||
-		(relation.TargetMode != "" && relation.TargetMode != "Internal") {
-		return ""
-	}
-	target, err := url.Parse(relation.Target)
-	if err != nil || target.Scheme != "" || target.Host != "" || target.User != nil ||
-		target.Opaque != "" || target.ForceQuery || target.RawQuery != "" || target.Fragment != "" ||
-		target.Path == "" || strings.ContainsAny(target.Path, "\\\x00") {
-		return ""
-	}
-	relative := target.Path
-	if strings.HasPrefix(relative, "/") {
-		relative = strings.TrimPrefix(relative, "/")
-	} else {
-		relative = path.Dir(mainPart) + "/" + relative
-	}
-	cleaned := path.Clean(relative)
-	if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") || path.IsAbs(cleaned) {
-		return ""
-	}
-	return cleaned
-}
-
-// docxBodyPictures 用途 校验正文锚点所引用图片并按原件顺序配对。
-// 参数 entries 为归档成员，refs 为正文内的关系锚点，includeData 表示是否保留发送用图片。
-// 返回值 可定位的内嵌图片。
-func docxBodyPictures(entries []*zip.File, refs []docxPictureRef, includeData bool) []EmbeddedPicture {
-	if len(refs) == 0 {
-		return nil
-	}
-	targets := docxImageTargets(entries)
-	parts := make(map[string]*zip.File, len(entries))
+// verifyDOCXPicturePayloads 用途 对正文绘图引用做有界的本地图像头校验。
+// 参数 entries 为同一归档的成员，pictures 为已定位的正文图像引用。
+// 返回值 无，只标记已核实是媒体文件的引用，原有拓扑定位仍使用关系信息。
+func verifyDOCXPicturePayloads(entries []*zip.File, pictures []Picture) {
+	const maxCheckedImages = 64
+	names := make(map[string]*zip.File)
 	for _, entry := range entries {
-		if _, exists := parts[entry.Name]; exists {
-			parts[entry.Name] = nil
-		} else {
-			parts[entry.Name] = entry
+		dir, name := path.Split(entry.Name)
+		if dir == "word/media/" && name != "" {
+			names[name] = entry
 		}
 	}
-	result := make([]EmbeddedPicture, 0, min(len(refs), maxDOCXPictureParts))
-	cache := make(map[*zip.File]EmbeddedPicture)
-	seen := make(map[docxPictureRef]bool)
-	budget := maxDOCXPicturesBytes
-	for _, ref := range refs {
-		target := targets[ref.relation]
-		key := docxPictureRef{ref.paragraph, target}
-		file := parts[target]
-		if target == "" || file == nil || seen[key] {
+	checked := make(map[string]bool)
+	for i := range pictures {
+		if !pictures[i].VerifiedImage {
 			continue
 		}
-		seen[key] = true
-		picture, cached := cache[file]
-		if !cached && len(cache) < maxDOCXPictureParts {
-			picture = readDOCXPicture(file, includeData, budget)
-			cache[file] = picture
+		name := pictures[i].Name
+		verified, seen := checked[name]
+		if !seen && len(checked) < maxCheckedImages {
+			verified = hasDOCXImageHeader(names[name])
+			checked[name] = verified
 		}
-		if picture.MIME == "" {
-			continue
-		}
-		picture.Paragraph = ref.paragraph
-		if len(picture.Data) > budget {
-			picture.Data = nil
-		}
-		budget -= len(picture.Data)
-		result = append(result, picture)
+		pictures[i].VerifiedImage = verified
 	}
-	return result
 }
 
-// readDOCXPicture 用途 验证目标是受支持的图片并按预算读取可发送的图片字节。
-// 参数 file 为目标归档成员，includeData 为发送图片开关，budget 为本份剩余图片字节。
-// 返回值 图片存在证据和可选数据，文件不可核验时返回零值。
-func readDOCXPicture(file *zip.File, includeData bool, budget int) EmbeddedPicture {
-	if file.UncompressedSize64 == 0 || file.FileInfo().IsDir() {
-		return EmbeddedPicture{}
-	}
-	header, err := file.Open()
-	if err != nil {
-		return EmbeddedPicture{}
-	}
-	config, format, err := image.DecodeConfig(io.LimitReader(header, maxDOCXPictureHeader))
-	header.Close()
-	if err != nil || config.Width <= 0 || config.Height <= 0 {
-		return EmbeddedPicture{}
-	}
-	picture := EmbeddedPicture{MIME: "image/" + format}
-	if !includeData || (format != "jpeg" && format != "png") ||
-		file.UncompressedSize64 > uint64(min(maxDOCXPictureBytes, budget)) ||
-		config.Width < 20 || config.Height < 20 || config.Width > 5000 || config.Height > 5000 {
-		return picture
+// hasDOCXImageHeader 用途 通过有界媒体头确认成员是可识别的栅格图像。
+// 参数 file 为关系指向的同一归档成员。
+// 返回值 原件图片尺寸及媒体头有效时为真。
+func hasDOCXImageHeader(file *zip.File) bool {
+	if file == nil || file.UncompressedSize64 == 0 || file.FileInfo().IsDir() {
+		return false
 	}
 	reader, err := file.Open()
 	if err != nil {
-		return EmbeddedPicture{}
+		return false
 	}
 	defer reader.Close()
-	data, err := io.ReadAll(io.LimitReader(reader, maxDOCXPictureBytes+1))
-	if err != nil || len(data) == 0 || len(data) > min(maxDOCXPictureBytes, budget) {
-		return EmbeddedPicture{}
+	config, _, err := image.DecodeConfig(io.LimitReader(reader, 256<<10))
+	return err == nil && config.Width > 0 && config.Height > 0
+}
+
+// pictureRelationshipID 用途为识别原件中的内嵌绘图和旧式 VML 图像。
+// 参数 element 为正文中的单个 XML 元素。
+// 返回值 对应的内部关系标识，外链或非图片元素为空。
+func pictureRelationshipID(element xml.StartElement) string {
+	var attribute string
+	switch {
+	case element.Name.Local == "blip" && (element.Name.Space == "http://schemas.openxmlformats.org/drawingml/2006/main" ||
+		element.Name.Space == "http://purl.oclc.org/ooxml/drawingml/main"):
+		attribute = "embed"
+	case element.Name.Local == "imagedata" && element.Name.Space == "urn:schemas-microsoft-com:vml":
+		attribute = "id"
+	default:
+		return ""
 	}
-	picture.Data = data
-	return picture
+	for _, attr := range element.Attr {
+		if attr.Name.Local == attribute && (attr.Name.Space == "http://schemas.openxmlformats.org/officeDocument/2006/relationships" ||
+			attr.Name.Space == "http://purl.oclc.org/ooxml/officeDocument/relationships") {
+			return attr.Value
+		}
+	}
+	return ""
+}
+
+// pictureRelationships 用途为把正文关系标识解析为同一归档内的实际媒体成员。
+// 参数 archive 为已限量的 Word 归档目录。
+// 返回值 仅指向唯一已存在内嵌媒体成员的关系表。
+func pictureRelationships(archive *zip.Reader) map[string]string {
+	const relPart = "word/_rels/document.xml.rels"
+	const maxRelationships = 256 << 10
+	members := make(map[string]int, len(archive.File))
+	for _, entry := range archive.File {
+		members[entry.Name]++
+	}
+	if members[relPart] != 1 {
+		return nil
+	}
+	file, err := archive.Open(relPart)
+	if err != nil {
+		return nil
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, maxRelationships+1))
+	if err != nil || len(data) > maxRelationships {
+		return nil
+	}
+	var list struct {
+		XMLName xml.Name              `xml:"http://schemas.openxmlformats.org/package/2006/relationships Relationships"`
+		Items   []pictureRelationship `xml:"Relationship"`
+	}
+	if xml.Unmarshal(data, &list) != nil {
+		return nil
+	}
+	return embeddedPictureRelationships(list.Items, members)
+}
+
+// embeddedPictureRelationships 用途为排除外部目标、重复标识及无实际媒体成员的引用。
+// 参数 relations 和 members 为受限关系数据和归档成员计数。
+// 返回值 图像关系标识到文件名的映射。
+func embeddedPictureRelationships(relations []pictureRelationship, members map[string]int) map[string]string {
+	seen := make(map[string]bool, len(relations))
+	result := make(map[string]string)
+	for _, item := range relations {
+		if seen[item.ID] {
+			delete(result, item.ID)
+			continue
+		}
+		seen[item.ID] = true
+		if item.ID == "" || item.TargetMode != "" && item.TargetMode != "Internal" || !strings.HasSuffix(item.Type, "/image") {
+			continue
+		}
+		name := path.Base(item.Target)
+		member := "word/media/" + name
+		if members[member] == 1 && (item.Target == "media/"+name || item.Target == "/"+member) {
+			result[item.ID] = name
+		}
+	}
+	return result
 }

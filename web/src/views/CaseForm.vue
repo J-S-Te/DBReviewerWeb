@@ -30,8 +30,8 @@ const blank = {
 const fields = reactive({ ...blank })
 const awaitingNumber = ref(false)
 const provisionalNumber = ref(false)
-const showNumber = computed(() => props.kind !== 'filings'
-  || props.institutional || provisionalNumber.value || !awaitingNumber.value)
+const showNumber = computed(() => props.kind === 'reports' ? !props.institutional
+  : (props.institutional || provisionalNumber.value || !awaitingNumber.value))
 const lockedNumber = computed(() => props.kind === 'filings'
   && props.institutional && Boolean(id.value) && !provisionalNumber.value)
 const optionalNumber = computed(() => props.kind === 'filings' && !lockedNumber.value
@@ -198,7 +198,7 @@ async function save() {
   if ((requireNumber.value && !fields.number.trim())
     || !assessmentOrg
     || (kind === 'filings' ? (!fields.systemName.trim() || !fields.organizationName.trim() || !fields.level)
-      : (!fields.filingId || !fields.risk))) {
+      : (!fields.filingId || (!props.institutional && !fields.risk)))) {
     formError.value = '请填写完整的业务信息。'
     return
   }
@@ -213,7 +213,7 @@ async function save() {
       ? { systemName: fields.systemName.trim(), level: fields.level,
         ...(classificationInput.value ? { classificationAssessment: classificationInput.value } : {}),
         organizationName: fields.organizationName.trim() }
-      : { filingId: fields.filingId, risk: fields.risk,
+      : { filingId: fields.filingId, ...(!props.institutional ? { risk: fields.risk } : {}),
         ...(fields.assessmentPersonId ? { assessmentPersonId: fields.assessmentPersonId } : {}) }),
     ...(currentId ? { expectedVersion: version.value } : {}),
   }
@@ -251,7 +251,7 @@ onBeforeUnmount(() => {
       <div>
         <h1>{{ id ? '编辑' : '新建' }}{{ label.record }}</h1>
         <p v-if="importedFiling">报告原件已上传。补齐登记信息并保存后，可提交审核。</p>
-        <p v-else-if="kind === 'reports' && !institutional">保存草稿后，可在「AI 抽取」上传报告正文，再提交审核。</p>
+        <p v-else-if="kind === 'reports' && !institutional">保存草稿后，可在详情的「基本信息」上传报告原件，再提交审核。</p>
         <p v-else-if="kind === 'reports' && lockedImplementation">保存后可在详情查看报告和审核状态。</p>
         <p v-else>保存草稿后，可在详情中添加材料并提交审核。</p>
       </div>
@@ -313,7 +313,7 @@ onBeforeUnmount(() => {
                 @adopt="fields.level = $event" />
             </template>
             <template v-else>
-              <label class="field">
+              <label v-if="!institutional" class="field">
                 <span>{{ reportConclusionLabel }}</span>
                 <select v-model="fields.risk" required>
                   <option disabled value="">请选择{{ reportConclusionLabel }}</option>

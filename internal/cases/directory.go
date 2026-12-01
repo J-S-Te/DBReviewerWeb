@@ -116,9 +116,8 @@ func applyAssessmentScope(fields *saveFields, institution string, snapshot *dire
 // 参数 ctx、tx 为送审事务，id 为报告标识，current 为加锁后的报告数据。
 // 返回值 校验或写入错误，失败时审核状态保持原值。
 func refreshReportDirectory(ctx context.Context, tx pgx.Tx, id string, current stateRow) error {
-	requirePerson := current.implementationID == nil
 	snapshot, err := resolveReportDirectory(ctx, tx, current.filingID, current.assessmentOrg,
-		current.assessmentPersonID, requirePerson)
+		current.assessmentPersonID, current.implementationID == nil)
 	if err != nil {
 		return err
 	}

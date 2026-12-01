@@ -24,6 +24,7 @@ type saveFields struct {
 
 type stateRow struct {
 	number             string
+	risk               string
 	status             string
 	version            int64
 	filingID           string
@@ -63,16 +64,17 @@ func parseFilingFields(input filingInput, requireNumber, requireAssessmentOrg bo
 }
 
 // reportFields 去除测评表单的首尾空白并检查关联参数。
-// 参数 input 为报告录入或编辑表单。
+// 参数 input 为报告录入或编辑表单，requireDetails 表示是否必填编号及结论。
 // 返回值 待持久化字段或表单错误。
-func reportFields(input reportInput) (saveFields, error) {
+func reportFields(input reportInput, requireDetails bool) (saveFields, error) {
 	fields := saveFields{
 		number: strings.TrimSpace(input.Number), filingID: &input.FilingID,
 		assessmentOrg: strings.TrimSpace(input.AssessmentOrg), risk: input.Risk,
 		assessmentPersonID: input.AssessmentPersonID,
 	}
-	if !validText(fields.number, 80) || !validText(fields.assessmentOrg, 200) ||
-		!validID(input.FilingID) || !validRisk(fields.risk) {
+	if ((requireDetails || fields.number != "") && !validText(fields.number, 80)) ||
+		((requireDetails || fields.risk != "") && !validRisk(fields.risk)) ||
+		!validText(fields.assessmentOrg, 200) || !validID(input.FilingID) {
 		return saveFields{}, ErrInvalid
 	}
 	if fields.assessmentPersonID != nil && *fields.assessmentPersonID != "" && !validID(*fields.assessmentPersonID) {
@@ -167,7 +169,7 @@ func (s *Service) update(ctx context.Context, kind, id string, expected int64,
 	if fixedAssessment && fields.assessmentOrg != current.assessmentOrg {
 		return mutation{}, ErrConflict
 	}
-	if current.version != expected || !editable(current.status) {
+	if current.version != expected || !caseEditable(ctx, kind, current.status, current.operatorOrigin) {
 		return mutation{}, ErrConflict
 	}
 	if kind == filing {
@@ -177,6 +179,14 @@ func (s *Service) update(ctx context.Context, kind, id string, expected int64,
 		fields.number, err = filingNumberAfterEdit(ctx, current, fields.number, institution)
 		if err != nil {
 			return mutation{}, err
+		}
+	} else if institution != "" {
+		// 机构编辑表单不再填写这两项，保留记录中历史已登记的值。
+		if fields.number == "" {
+			fields.number = current.number
+		}
+		if fields.risk == "" {
+			fields.risk = current.risk
 		}
 	}
 	snapshot, err := prepareCaseUpdate(ctx, tx, kind, institution, current, &fields)
@@ -294,7 +304,7 @@ func lockInstitutionRecord(ctx context.Context, tx pgx.Tx, kind, id, institution
 		district = filingUnitDistrictScope("c.directory_unit_id", "$5", true)
 	}
 	var row stateRow
-	err := tx.QueryRow(ctx, `SELECT c.number,c.status,c.version,COALESCE(c.filing_id::text,''),
+	err := tx.QueryRow(ctx, `SELECT c.number,c.risk,c.status,c.version,COALESCE(c.filing_id::text,''),
 		    c.assessment_org,c.submission_profile,c.operator_origin,c.directory_person_id::text,
 		    c.filing_number_provisional,c.report_implementation_id::text`+
 		recordJoin+`
@@ -302,7 +312,7 @@ func lockInstitutionRecord(ctx context.Context, tx pgx.Tx, kind, id, institution
 		  AND ($3='' OR (c.kind='filing' AND c.organization_name=$3 AND`+operatorFilingBinding("$6")+`))
 		  AND ($4='' OR c.assessment_org=$4) AND `+district+
 		` FOR UPDATE OF c`, kind, id, operatorFilingScope(ctx), institution, access.Districts(ctx), operatorUnitID(ctx)).
-		Scan(&row.number, &row.status, &row.version, &row.filingID, &row.assessmentOrg, &row.submissionProfile,
+		Scan(&row.number, &row.risk, &row.status, &row.version, &row.filingID, &row.assessmentOrg, &row.submissionProfile,
 			&row.operatorOrigin, &row.assessmentPersonID, &row.numberProvisional, &row.implementationID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = ErrNotFound
@@ -375,7 +385,12 @@ func (s *Service) changeStatusInTx(ctx context.Context, tx pgx.Tx, kind, id stri
 		return mutation{}, ErrMaterials
 	}
 	comment := strings.TrimSpace(input.Comment)
-	next, err := transition(current.status, input.Decision, comment, ready)
+	transitionStatus := current.status
+	if input.Decision == submit && operatorCanResubmitFiling(ctx, kind, current.status, current.operatorOrigin) {
+		// 重报沿用首次提交的流转校验，落库时记录实际的撤回前态。
+		transitionStatus = draft
+	}
+	next, err := transition(transitionStatus, input.Decision, comment, ready)
 	if err != nil {
 		return mutation{}, err
 	}
@@ -433,7 +448,7 @@ func filingNumberAfterReview(ctx context.Context, tx pgx.Tx, id, kind string, cu
 // 参数 ctx 与 tx 控制审核事务，kind、id 指定记录，input 为业务操作与范围，current 为锁定的状态。
 // 返回值 必传材料是否齐备，或关联业务及数据库错误。
 func submissionReady(ctx context.Context, tx pgx.Tx, kind, id string, input reviewInput, current stateRow) (bool, error) {
-	submitting := input.Decision == submit && editable(current.status)
+	submitting := input.Decision == submit && caseEditable(ctx, kind, current.status, current.operatorOrigin)
 	approvingFiling := input.Decision == approve && current.operatorOrigin &&
 		(current.status == pendingInitial || current.status == pendingFinal)
 	if !submitting && !approvingFiling {
@@ -441,7 +456,7 @@ func submissionReady(ctx context.Context, tx pgx.Tx, kind, id string, input revi
 	}
 	if kind == report {
 		if current.submissionProfile == regulatorReportImportProfile {
-			if current.number == "" || current.assessmentOrg == "" {
+			if current.number == "" || current.assessmentOrg == "" || !validRisk(current.risk) {
 				return false, errReportImportMetadataRequired
 			}
 			if err := lockApprovedReportFiling(ctx, tx, current.filingID); err != nil {

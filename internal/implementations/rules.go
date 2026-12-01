@@ -128,7 +128,7 @@ func applicantActions(record storedRecord, operator string, now time.Time, edita
 	return actions
 }
 
-// canArchive 判断实施报备是否已完成监管复核且尚未归档。
+// canArchive 判断实施报备是否已审核通过且尚未归档。
 // 参数 record 为当前实施报备记录。
 // 返回值 允许归档时为真。
 func canArchive(record storedRecord) bool {
@@ -152,29 +152,17 @@ func nextStatus(record storedRecord, action, comment, operator string, now time.
 		if record.Status == submitted {
 			return initial, nil
 		}
-	case "approve":
-		switch record.Status {
-		case initial:
-			return final, nil
-		case final:
-			return supervision, nil
-		case supervision:
+	case "approve", "return_for_correction":
+		if record.Status != initial && record.Status != final && record.Status != supervision {
+			return "", errConflict
+		}
+		if action == "approve" {
 			return approved, nil
 		}
-	case "return_for_correction":
-		if record.Status == initial || record.Status == final || record.Status == supervision {
-			if strings.TrimSpace(comment) == "" {
-				return "", errComment
-			}
-			return returned, nil
+		if strings.TrimSpace(comment) == "" {
+			return "", errComment
 		}
-	case "restart_initial":
-		if record.Status == final || record.Status == supervision {
-			if strings.TrimSpace(comment) == "" {
-				return "", errRestartComment
-			}
-			return initial, nil
-		}
+		return returned, nil
 	case "withdraw":
 		if !canWithdraw(record, operator, now, institutional) {
 			return "", errWithdrawal

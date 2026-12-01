@@ -133,7 +133,7 @@ func readPrecheckFiling(ctx context.Context, reader rowReader, id string, lock b
 
 // finishPrecheckedAcceptance 记录受理并同步预检，明确不一致时在同一事务办理系统退回。
 // 参数 ctx、tx 控制事务，previous、accepted、change 表示受理前后记录，operator、now 为办理信息。
-// 返回值 已提交的待初审或待补正结果，或预检、留痕和回执错误。
+// 返回值 已提交的待审核或待补正结果，或预检、留痕和回执错误。
 func (s *Service) finishPrecheckedAcceptance(ctx context.Context, tx pgx.Tx, previous storedRecord,
 	accepted mutation, change command, operator string, now time.Time,
 ) (mutation, error) {

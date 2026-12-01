@@ -7,6 +7,11 @@ import (
 	"unicode"
 )
 
+const filingResponsibilityContactRule = "核对同一定级对象：备案表表一第 08 栏网络安全责任部门联系人姓名，" +
+	"必须与定级报告「安全责任」（R05）中直接负责的主管人员姓名相同。" +
+	"忽略排版空白，双方姓名明确不同时判缺陷；缺少一方姓名或对象归属无法确认时待核实。" +
+	"该比对只看姓名，单位负责人、数据安全管理部门联系人、职务、身份证号码及专家签字均不作为替代。"
+
 var filingContactHeading = regexp.MustCompile(
 	`^(?:[Cc]?[0０]?[8８]\s*)?网络安全责任部门联系人(?:[：:\s　]+|$)`)
 var contactNameHeading = regexp.MustCompile(`^姓[\s　]*名(?:[：:\s　]+|$)`)
@@ -25,20 +30,18 @@ var responsibilityPersonName = regexp.MustCompile(
 // 参数 out 为审核结论，docs 为本批备案原件。
 // 返回值 无。
 func evaluateResponsibilityContact(out *evaluation, docs []Document) {
-	var forms, reports []Document
 	var formValues, reportValues []value
 	for _, doc := range docs {
 		switch doc.Kind {
 		case form:
-			forms = append(forms, doc)
 			formValues = append(formValues, responsibilityContacts(doc)...)
 		case report:
-			reports = append(reports, doc)
 			reportValues = append(reportValues, responsibilityContacts(doc)...)
 		}
 	}
 	formNames := out.read(formValues, responsibilityNameKey)
 	reportNames := out.read(reportValues, responsibilityNameKey)
+	formDoc, reportDoc := uniqueFilingReportPair(docs)
 	switch {
 	case len(formNames) == 0 && len(reportNames) == 0:
 		out.Manual = append(out.Manual, "缺少备案表第08栏及定级报告安全责任的可核对姓名")
@@ -46,13 +49,40 @@ func evaluateResponsibilityContact(out *evaluation, docs []Document) {
 		out.Manual = append(out.Manual, "备案表第08栏网络安全责任部门联系人姓名无法确认")
 	case len(reportNames) == 0:
 		out.Manual = append(out.Manual, "定级报告安全责任中直接负责的主管人员姓名无法确认")
-	case len(forms) != 1 || len(reports) != 1 || len(formNames) != 1 || len(reportNames) != 1 ||
-		!compatibleReportedLevelObjects(forms[0], reports[0]):
+	case formDoc == nil || reportDoc == nil || len(formNames) != 1 || len(reportNames) != 1 ||
+		!compatibleReportedLevelObjects(*formDoc, *reportDoc):
 		out.Manual = append(out.Manual, "请按同一定级对象核对备案表联系人和定级报告安全责任中的姓名")
 	case formNames[0] != reportNames[0]:
-		out.Failed = append(out.Failed, "备案表网络安全责任部门联系人“"+formValues[0].text+
-			"”与定级报告安全责任中直接负责的主管人员“"+reportValues[0].text+"”姓名不一致")
+		message := "备案表网络安全责任部门联系人“" + formValues[0].text +
+			"”与定级报告安全责任中直接负责的主管人员“" + reportValues[0].text + "”姓名不一致"
+		out.Failed = append(out.Failed, message)
+		out.findings = append(out.findings, reviewFinding{Kind: "cross_defect", Field: "responsibility_contact_name", Code: "R05",
+			Text: message, Source: "local_rules", Evidence: []Evidence{formValues[0].source, reportValues[0].source}})
+	default:
+		out.Notes = append(out.Notes, "已核对备案表第08栏联系人与定级报告 R05 主管人员姓名一致")
 	}
+}
+
+// uniqueFilingReportPair 用途 安全地识别批次内唯一的一份备案表和一份定级报告。
+// 参数 docs 为本批已读取文档，可含辅助材料。
+// 返回值 主材料双方，出现多份同类主材料时均为空。
+func uniqueFilingReportPair(docs []Document) (*Document, *Document) {
+	var formDoc, reportDoc *Document
+	for i := range docs {
+		switch docs[i].Kind {
+		case form:
+			if formDoc != nil {
+				return nil, nil
+			}
+			formDoc = &docs[i]
+		case report:
+			if reportDoc != nil {
+				return nil, nil
+			}
+			reportDoc = &docs[i]
+		}
+	}
+	return formDoc, reportDoc
 }
 
 // responsibilityContactEvidence 用途 为汇总提供可定位的实填姓名引文。
@@ -133,7 +163,7 @@ func filingContactNameAt(lines []Line, index int, inline string) (string, int) {
 // 参数 doc 为定级报告原件及按顺序读取的段落或表格行。
 // 返回值 能明确对应该角色的实填姓名及定位。
 func reportSupervisorNames(doc Document) []value {
-	lines := actualReportedLines(doc.Lines)
+	lines := actualProtectionLines(doc.Lines)
 	sectionFound := slices.ContainsFunc(lines, func(line Line) bool {
 		return isSafetyResponsibilitySection(fieldText(line.Text))
 	})
@@ -149,7 +179,7 @@ func reportSupervisorNames(doc Document) []value {
 			!reportSupervisorHeading.MatchString(headingPrefix.ReplaceAllString(text, "")):
 			inSection = false
 		}
-		if !inSection && !strings.Contains(line.Location, "安全责任") {
+		if !inSection && (doc.Lines[index].Structure == nil || !strings.Contains(doc.Lines[index].Structure.Section, "安全责任")) {
 			continue
 		}
 		if name, side, quote := reportSupervisorNameAt(lines, index); responsibilityNameKey(name) != "" {

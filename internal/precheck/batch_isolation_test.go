@@ -3,6 +3,7 @@ package precheck
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -100,6 +101,10 @@ func TestIndependentPrecheckBatches(t *testing.T) {
 	if err != nil || active.ID != repeat.ID || active.Status != "queued" {
 		t.Fatalf("新批次排队时应复用同一批次：%v", err)
 	}
+	if err := service.runOne(t.Context(), systemC); err != nil {
+		t.Fatal(err)
+	}
+	waitBatchCheck(t, service, systemC, repeat.ID)
 	waitBatchCheck(t, service, systemC, c.ID)
 }
 
@@ -115,7 +120,9 @@ func waitBatchCheck(t *testing.T, service *Service, filing, job string) {
 			t.Fatal(err)
 		}
 		if result.Status == "succeeded" {
-			if len(result.Checks) != 1 || result.Checks[0].Message != filing {
+			if !slices.ContainsFunc(result.Checks, func(check filingaudit.Result) bool {
+				return check.RuleID == "object_number" && check.Message == filing
+			}) {
 				t.Fatalf("批次结果与备案不符：%+v", result)
 			}
 			return
@@ -146,6 +153,12 @@ func (probe *batchProgressProbe) AssessBatch(ctx context.Context, docs []filinga
 	assertStoredMaterials(probe.t, probe.service, probe.filing, filingaudit.ReviewingMaterials, 1)
 	reviews = append(reviews, filingaudit.MaterialReview{AttachmentID: docs[1].AttachmentID,
 		FileName: docs[1].FileName, Status: "reviewed"})
+	for _, stage := range []string{filingaudit.ObservingImages, filingaudit.ComparingMaterials} {
+		if err := progress(stage, reviews, 2); err != nil {
+			return filingaudit.BatchResult{}, err
+		}
+		assertStoredMaterials(probe.t, probe.service, probe.filing, stage, 2)
+	}
 	if err := progress(filingaudit.SummarizingReview, reviews, 2); err != nil {
 		return filingaudit.BatchResult{}, err
 	}
@@ -173,6 +186,12 @@ func TestBatchProgressPersistsMaterialResults(t *testing.T) {
 	if job.MaterialReviewTotal != 2 || len(job.MaterialReviews) != 2 ||
 		job.MaterialReviews[0].AttachmentID != "form-id" || job.MaterialReviews[1].AttachmentID != "report-id" {
 		t.Fatalf("终审完成后未保留本批次的两份材料记录：%+v", job.MaterialReviews)
+	}
+	for _, stage := range []string{"queued", "materials", filingaudit.ReviewingMaterials,
+		filingaudit.ObservingImages, filingaudit.ComparingMaterials, filingaudit.SummarizingReview} {
+		if duration, recorded := job.StageDurationsMS[stage]; !recorded || duration < 0 {
+			t.Errorf("批次缺少阶段 %s 的实际耗时：%+v", stage, job.StageDurationsMS)
+		}
 	}
 }
 

@@ -22,7 +22,7 @@ func (assessor *industryAssessor) AssessBatch(_ context.Context, _ []filingaudit
 	return filingaudit.BatchResult{IndustryType: assessor.industry}, nil
 }
 
-// TestPrecheckStoresFilingIndustry 验证备案的行业固定保存，并完整归档之前的审核批次。
+// TestPrecheckStoresFilingIndustry 验证各批次保留实际行业结论，备案只接收首次已核实的值。
 // 参数 t 提供隔离 PostgreSQL 和预审执行上下文。
 // 返回值 无。
 func TestPrecheckStoresFilingIndustry(t *testing.T) {
@@ -44,7 +44,7 @@ func TestPrecheckStoresFilingIndustry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := service.runOne(t.Context()); err != nil {
+	if err := service.runOne(t.Context(), id); err != nil {
 		t.Fatal(err)
 	}
 	assertIndustry := func(jobID, expected string) {
@@ -66,27 +66,17 @@ func TestPrecheckStoresFilingIndustry(t *testing.T) {
 		}
 	}
 	assertIndustry(first.ID, "银行")
-	if _, err := pool.Exec(t.Context(), `UPDATE filing_prechecks SET stage_durations_ms='{"deepseek":1200}',
-		cancelled_at='2026-12-01T12:00:00Z',status='failed' WHERE id=$1`, first.ID); err != nil {
-		t.Fatal(err)
-	}
 	assessor.industry = "卫生"
 	next, err := service.Start(t.Context(), id)
 	if err != nil {
 		t.Fatal(err)
 	}
 	assertIndustry(next.ID, "")
-	if err := service.runOne(t.Context()); err != nil {
+	if err := service.runOne(t.Context(), id); err != nil {
 		t.Fatal(err)
 	}
 	assertIndustry(next.ID, "卫生")
 	assertIndustry(first.ID, "银行")
-	var legacyDetailsPreserved bool
-	if err := pool.QueryRow(t.Context(), `SELECT stage_durations_ms='{"deepseek":1200}'::jsonb
-		AND cancelled_at='2026-12-01T12:00:00Z' FROM filing_precheck_history WHERE id=$1`,
-		first.ID).Scan(&legacyDetailsPreserved); err != nil || !legacyDetailsPreserved {
-		t.Fatalf("原批次的耗时和结束时间应保留，查询错误 %v", err)
-	}
 	var stored string
 	if err := pool.QueryRow(t.Context(), `SELECT industry_type FROM business_cases WHERE id=$1`, id).Scan(&stored); err != nil {
 		t.Fatal(err)

@@ -1,20 +1,21 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
-import { ListChecks, Quote, RefreshCw } from '@lucide/vue'
+import { Download, ListChecks, Quote, RefreshCw } from '@lucide/vue'
 import { api, ApiError, errorText, isAbort } from '../lib/api'
 import { formatTime } from '../lib/domain'
 import type { Attachment, FilingMaterialReview, FilingReviewItem, FilingReviewStatus,
   FilingRuleCheck, FilingRuleEvidence, FilingRuleReview } from '../lib/domain'
 import { canPreviewWord, reviewRows, wordEvidenceTarget, wordParagraphKey,
   type WordEvidenceTarget } from '../lib/filingReviewEvidence'
+import { filingReviewCSV, filingReviewCSVName } from '../lib/filingReviewExport'
 import FilingReviewDocument from './FilingReviewDocument.vue'
-import FilingIssueReview from './FilingIssueReview.vue'
+import FilingReviewMessage from './FilingReviewMessage.vue'
 
 const props = defineProps<{
   path: string; revision: string; attachments: Attachment[]
+  record: { number: string; systemName: string; organizationName: string }
   checks?: FilingRuleCheck[]; source?: 'deepseek' | 'local_rules'
-  jobId?: string
 }>()
 const emit = defineEmits<{ refresh: [] }>()
 type Draft = { status: FilingReviewStatus; remark: string; baseVersion: number; saving: boolean; failure: string }
@@ -24,6 +25,7 @@ const form = ref<{ materialRevision: number; items: Row[] }>()
 const pendingMaterial = shallowRef<FilingMaterialReview>()
 const loading = ref(false)
 const failure = ref('')
+const previewRefresh = ref(0)
 let requests = new AbortController()
 const attachmentId = ref('')
 const showAll = ref(false)
@@ -62,17 +64,6 @@ async function selectEvidence(rule: string, index: number, evidence: FilingRuleE
   await nextTick()
   workspace.value?.querySelector<HTMLElement>('[data-current-citation]')?.scrollIntoView({ block: 'nearest' })
   queueHighlights()
-}
-
-/**
- * 用途 从逐条复核打开相应原件，能定位 Word 段落时沿用批注锚点。
- * 参数 evidence 为逐条审核问题的原件出处。
- * 返回值 原件选择和定位的异步任务。
- */
-async function selectIssueEvidence(evidence: FilingRuleEvidence) {
-  if (!props.attachments.some(file => file.id === evidence.attachmentId)) return
-  await chooseAttachment(evidence.attachmentId)
-  await selectEvidence('', -1, evidence)
 }
 
 /**
@@ -169,7 +160,7 @@ function restorePosition(preferred?: ReviewPosition, fallback?: ReviewPosition) 
 }
 
 /**
- * 用途 在窄屏上从文档回到正在核对的批注。
+ * 用途 在窄屏上从文档回到正在核对的审核项依据。
  * 参数 无。
  * 返回值 无。
  */
@@ -235,11 +226,31 @@ function updateHighlights() {
 }
 
 /**
- * 用途 同时刷新人工审核记录与所属材料和预审状态。
+ * 用途 下载当前材料版本的整份备案审核记录。
+ * 参数 无，读取当前授权页面上的已保存意见及预审结论。
+ * 返回值 无，浏览器发起 CSV 下载。
+ */
+function downloadReview() {
+  if (!form.value || pendingMaterial.value || loading.value || saving.value) return
+  const content = filingReviewCSV({
+    ...props.record, materialRevision: form.value.materialRevision, items: form.value.items,
+    checks: checks.value, source: props.source,
+  })
+  const url = URL.createObjectURL(new Blob([content], { type: 'text/csv;charset=utf-8' }))
+  const link = document.createElement('a')
+  link.href = url
+  link.download = filingReviewCSVName(props.record.number)
+  link.click()
+  window.setTimeout(() => URL.revokeObjectURL(url), 30000)
+}
+
+/**
+ * 用途 重新读取人工审核、材料预览及所属备案的预审状态。
  * 参数 无。
  * 返回值 无。
  */
 function refresh() {
+  previewRefresh.value++
   emit('refresh')
   void load()
 }
@@ -473,7 +484,7 @@ onBeforeUnmount(() => {
         @click="acceptNewMaterial">放弃旧草稿并读取新材料</button>
     </div>
     <div ref="workspace" class="review-workspace" @scroll.capture="queueHighlights">
-      <FilingReviewDocument :key="revision" :path="path" :attachments="attachments"
+      <FilingReviewDocument :key="`${path}:${revision}:${previewRefresh}`" :path="path" :attachments="attachments"
         :attachment="activeAttachment" :target="target" :linked-anchors="linkedAnchors"
         @select-attachment="chooseAttachment" @return-to-citation="returnToCitation" @geometry="queueHighlights" />
       <section class="review-comments" aria-labelledby="review-comments-title">
@@ -487,14 +498,17 @@ onBeforeUnmount(() => {
               </p>
             </div>
           </div>
-          <div v-if="form && activeAttachment" class="review-scope" role="group" aria-label="批注范围">
-            <button type="button" :aria-pressed="!showAll" @click="changeScope(false)">当前附件</button>
-            <button type="button" :aria-pressed="showAll" @click="changeScope(true)">全部审核项</button>
+          <div v-if="form" class="review-toolbar-actions">
+            <button type="button" class="button neutral small" :disabled="loading || saving || Boolean(pendingMaterial)"
+              title="下载当前材料版本的已保存审核意见及预审依据"
+              @click="downloadReview"><Download :size="15" aria-hidden="true" />下载审核记录</button>
+            <div v-if="activeAttachment" class="review-scope" role="group" aria-label="批注范围">
+              <button type="button" :aria-pressed="!showAll" @click="changeScope(false)">当前附件</button>
+              <button type="button" :aria-pressed="showAll" @click="changeScope(true)">全部审核项</button>
+            </div>
           </div>
         </header>
         <div ref="commentPane" class="review-scroll" data-review-scroll tabindex="0" aria-label="逐项审核批注">
-          <FilingIssueReview v-if="jobId" :path="path" :job-id="jobId" :attachments="attachments"
-            :rules="form?.items ?? []" @evidence="selectIssueEvidence" />
           <p v-if="form && !rows.length" class="review-empty muted" role="status">当前附件暂无关联的审核批注。</p>
           <ol v-if="rows.length" ref="commentList" class="review-items">
             <li v-for="{ item, check, citations } in rows" :key="item.ruleId" class="review-item"
@@ -517,7 +531,7 @@ onBeforeUnmount(() => {
                       <strong class="review-status" :data-status="check.status">
                         {{ source === 'deepseek' ? 'AI 预审' : '规则预审' }} · {{ checkLabels[check.status] }}
                       </strong>
-                      <p>{{ check.message }}</p>
+                      <FilingReviewMessage :message="check.message" :status="check.status" />
                       <ul v-if="citations.length" class="review-evidence" aria-label="审核依据">
                         <li v-for="{ evidence, index } in citations" :key="index">
                           <button type="button" class="evidence-button"
@@ -606,9 +620,10 @@ onBeforeUnmount(() => {
 .review-workspace { position: relative; display: grid; align-items: start; gap: 1.35rem; }
 .review-comments { min-width: 0; border: 1px solid var(--review-border); border-radius: 14px;
   background: #eef4fb; overflow: hidden; box-shadow: 0 6px 18px #1734590d; }
-.review-toolbar, .review-toolbar-title { display: flex; align-items: center; gap: .65rem; }
+.review-toolbar, .review-toolbar-title, .review-toolbar-actions { display: flex; align-items: center; gap: .65rem; }
 .review-toolbar { justify-content: space-between; flex-wrap: wrap; min-height: var(--review-toolbar-height);
   padding: .6rem .9rem; background: var(--review-panel); border-bottom: 1px solid var(--review-border); }
+.review-toolbar-actions { flex-wrap: wrap; }
 .review-toolbar-title > svg { color: var(--review-accent); flex: none; }
 .review-toolbar h3, .review-toolbar p { margin: 0; }
 .review-toolbar h3 { font-size: 1rem; }
@@ -632,7 +647,6 @@ onBeforeUnmount(() => {
 .review-record { margin-block-start: .35rem; color: #344d6b; font-size: .87rem; line-height: 1.45; }
 .review-rule p { margin-block-start: .25rem; font-size: .88rem; line-height: 1.55; }
 .review-rule-result { margin-block-start: .65rem; }
-.review-rule-result > p { margin-block-start: .3rem; line-height: 1.55; white-space: pre-line; }
 .review-status { display: inline-block; padding: .16rem .45rem; border-radius: 5px;
   font-size: .8rem; background: #edf2f8; }
 .review-status[data-status="fail"] { color: #9b2437; background: #fff0f0; }

@@ -306,7 +306,7 @@ func serve(ctx context.Context, cfg settings) error {
 	if err != nil {
 		return errors.New("请先构建前端产物，确认 GRADE_BUSINESS_WEB_DIR")
 	}
-	checks := precheck.New(pool, materialSource(records), materialContent(records, cfg.filingAI.UsesImages()))
+	checks := precheck.New(pool, materialSource(records), materialContent(records, cfg.filingAI))
 	checks.WithUnitSource(records.FilingAuditUnit)
 	if cfg.filingAI != nil {
 		checks.WithAssessor(cfg.filingAI)
@@ -400,53 +400,34 @@ func materialSource(records *cases.Service) precheck.Source {
 	}
 }
 
-// materialContent 用途 组装备案预审的正文、内嵌事实及可选原件图像。
-// 参数 records、includeImages 为材料服务及是否提供图像。
-// 返回值 只读取预审快照原件的内容来源。
-func materialContent(records *cases.Service, includeImages bool) precheck.ContentSource {
+// materialContent 用途为组装备案例后台预审的正文、拓扑文字和授权视觉区域。
+// 参数 records 为按快照读取附件的服务，model 为可选的视觉配置。
+// 返回值 原件文本、本机拓扑文字及与批准原件摘要匹配的脱敏图像来源。
+func materialContent(records *cases.Service, model *filingaudit.DeepSeek) precheck.ContentSource {
 	return func(ctx context.Context, id string, materials []precheck.Material) ([]filingaudit.Document, filingaudit.Unit, error) {
-		imageCount, imageBytes := 0, 0
+		topologyBudget := 3
 		return records.FilingAuditContent(ctx, id, materials, func(ctx context.Context,
-			name string, source io.ReaderAt, size int64,
-		) ([]filingaudit.Line, []filingaudit.Image, error) {
-			limit := 0
-			if includeImages && imageBytes < 8<<20 {
-				limit = 10 - imageCount
+			doc filingaudit.Document, name string, source io.ReaderAt, size int64,
+		) (filingaudit.Document, error) {
+			lines, err := filingaudit.Parse(ctx, name, source, size, reportextract.FilingPDFText)
+			doc.Lines = lines
+			if err == nil && doc.Kind == "classification_report" {
+				doc.LocalTopologyText = readLocalTopologyText(ctx, lines, source, size, &topologyBudget)
 			}
-			lines, pictures, err := filingMaterialEvidence(ctx, name, source, size, limit)
-			var selected []filingaudit.Image
-			for _, image := range pictures {
-				if len(image.Data) != 0 && limit > 0 && imageCount < 10 && imageBytes+len(image.Data) <= 8<<20 {
-					selected = append(selected, image)
-					imageCount++
-					imageBytes += len(image.Data)
-				} else if image.CertificateTechnology != "" {
-					image.MIME, image.Data = "", nil
-					selected = append(selected, image)
+			images := model.ApprovedVisualImages(ctx, source, size, func(ctx context.Context, region filingaudit.VisionRegion) (filingaudit.Image, bool) {
+				image, ok := filingVisionImage(ctx, name, source, size, region)
+				if location := filingaudit.FilingTopologyImageLocation(lines, region.WordImage); ok && location != "" {
+					image.Topology, image.Location = true, location+" · "+image.Location
 				}
+				return image, ok
+			})
+			if len(images) > 0 {
+				doc.Images = images
+				return doc, nil
 			}
-			return lines, selected, err
+			return doc, err
 		})
 	}
-}
-
-// filingMaterialEvidence 用途 按原件格式读取有定位的正文、内嵌事实及可选图像。
-// 参数 ctx、name、source、size、limit 为期限、文件名、原件、大小与可用图像数量。
-// 返回值 审核正文、图像证据和不能解析原件时的错误。
-func filingMaterialEvidence(ctx context.Context, name string, source io.ReaderAt, size int64,
-	limit int,
-) ([]filingaudit.Line, []filingaudit.Image, error) {
-	extension := strings.ToLower(filepath.Ext(name))
-	if extension == ".doc" || extension == ".docx" {
-		return filingaudit.WordAuditContent(name, source, size, limit > 0)
-	}
-	lines, err := filingaudit.Parse(ctx, name, source, size, reportextract.FilingPDFText)
-	if err != nil || extension != ".pdf" || limit <= 0 {
-		return lines, nil, err
-	}
-	pictures := reportextract.FilingPDFImagesForAudit(ctx, io.NewSectionReader(source, 0, size),
-		filingaudit.AuditVisualPages(lines), limit)
-	return lines, pictures, nil
 }
 
 // routes 装配同源页面、业务路由和就绪检查。
@@ -470,6 +451,7 @@ func routes(cfg settings, pool *pgxpool.Pool, records *cases.Service,
 	implementation.Register(mux)
 	knowledge.New(pool).Register(mux)
 	checks.Register(mux)
+	records.RegisterIssueReviews(mux, checks.Get)
 	plans := remediations.New(pool, records, cfg.operator)
 	plans.Register(mux)
 	plans.RegisterOperator(mux)
