@@ -138,7 +138,7 @@ func TestDeepSeekUsage(t *testing.T) {
 			}
 			row.want.Model = "deepseek-flash"
 			row.want.Stage = "document"
-			row.want.ReasoningEffort = "low"
+			row.want.ReasoningEffort = "high"
 			row.want.HTTPStatus = row.code
 			if row.want.Outcome == "success" {
 				row.want.FinishReason = "stop"
@@ -170,7 +170,7 @@ func TestDeepSeekUsageTransportError(t *testing.T) {
 	if _, err := model.complete(withUsageStage(ctx, "summary"), []byte("{}"), nil); err == nil {
 		t.Fatal("应返回连接错误")
 	}
-	want := Usage{Model: "deepseek-flash", Stage: "summary", Outcome: "transport_error", ReasoningEffort: "low"}
+	want := Usage{Model: "deepseek-flash", Stage: "summary", Outcome: "transport_error", ReasoningEffort: "high"}
 	if len(got) != 1 || got[0] != want {
 		t.Fatalf("传输错误计量不符合预期，实际 %+v，预期 %+v", got, want)
 	}

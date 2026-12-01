@@ -95,7 +95,7 @@ func (d *DeepSeek) reviewDocumentGroups(ctx context.Context, doc Document, unit 
 			return nil, err
 		}
 		wire, err := json.Marshal(completionInput{d.config.Model, d.config.DocumentReasoningEffort,
-			min(12288, d.outputBudget(doc.Kind)), []aiMessage{{"system", instructions}, {"user", string(input)}},
+			d.outputBudget(doc.Kind), []aiMessage{{"system", instructions}, {"user", string(input)}},
 			map[string]string{"type": "json_object"}})
 		if err != nil {
 			return nil, err
@@ -337,5 +337,5 @@ func (d *DeepSeek) groupFollowupWire(file reviewedDocument, group ruleGroup, rul
 	messages := []aiMessage{{"system", instructions}, {"user", string(initial)},
 		{"assistant", string(previous)}, {"user", string(body)}}
 	return json.Marshal(completionInput{d.config.Model, d.config.DocumentReasoningEffort,
-		min(12288, d.outputBudget(file.doc.Kind)), messages, map[string]string{"type": "json_object"}})
+		d.outputBudget(file.doc.Kind), messages, map[string]string{"type": "json_object"}})
 }

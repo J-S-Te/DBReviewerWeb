@@ -106,7 +106,7 @@ type aiItem struct {
 }
 
 // newDeepSeek 建立不经代理及重定向向官方端点发送请求的客户端。
-// 参数 config、key 为公开参数及运行时 API 密钥。
+// 参数 config、key 为公开参数及运行时 API 密钥，逐件档位未设置时跟随通用档位。
 // 返回值 已配置的 DeepSeek 客户端。
 func newDeepSeek(config DeepSeekConfig, key string) *DeepSeek {
 	transport := &http.Transport{
@@ -114,7 +114,7 @@ func newDeepSeek(config DeepSeekConfig, key string) *DeepSeek {
 		TLSHandshakeTimeout: 10 * time.Second, ForceAttemptHTTP2: true, IdleConnTimeout: 90 * time.Second,
 	}
 	if config.DocumentReasoningEffort == "" {
-		config.DocumentReasoningEffort = defaultDeepSeekConfig().DocumentReasoningEffort
+		config.DocumentReasoningEffort = config.ReasoningEffort
 	}
 	return &DeepSeek{config: config, key: key, endpoint: deepSeekEndpoint, slots: make(chan struct{}, maxConcurrentModelRequests), client: &http.Client{
 		Transport: transport, Timeout: time.Duration(config.TimeoutSeconds) * time.Second,

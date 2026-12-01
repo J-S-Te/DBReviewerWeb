@@ -125,7 +125,7 @@ func TestDeepSeekConfigEffort(t *testing.T) {
 	for _, effort := range []string{"none", "low", "high", "max"} {
 		config := `{"model":"deepseek-flash","reasoning_effort":"` + effort + `"}`
 		value, err := readDeepSeekConfig(strings.NewReader(config))
-		if err != nil || value.ReasoningEffort != effort {
+		if err != nil || value.ReasoningEffort != effort || value.DocumentReasoningEffort != effort {
 			t.Fatalf("合法参数 %s 被拒绝: %v", effort, err)
 		}
 	}
@@ -135,6 +135,14 @@ func TestDeepSeekConfigEffort(t *testing.T) {
 	config, err := readDeepSeekConfig(strings.NewReader(`{"reasoning_effort":" Max "}`))
 	if err != nil || config.ReasoningEffort != "max" {
 		t.Fatalf("未兼容配置文件中的 Max 写法: %v", err)
+	}
+	if config.SummaryTimeoutSeconds != 0 {
+		t.Fatalf("本地格式未指定终审单独时限，应沿用批次期限：%d", config.SummaryTimeoutSeconds)
+	}
+	config, err = readDeepSeekConfig(strings.NewReader(
+		`{"reasoning_effort":"max","document_reasoning_effort":"low","summary_timeout_seconds":150}`))
+	if err != nil || config.DocumentReasoningEffort != "low" || config.SummaryTimeoutSeconds != 150 {
+		t.Fatalf("部署方显式指定的逐件档位及终审上限应保留：%+v，%v", config.DeepSeekConfig, err)
 	}
 }
 
