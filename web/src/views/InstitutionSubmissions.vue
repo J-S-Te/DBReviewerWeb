@@ -64,12 +64,12 @@ const reportExport = computed(() => '/api/v1/institution/reports/export' + param
 const batchReportNotice = ref('')
 
 /**
- * 用途 记录已生成的报告草稿数量，返回报告列表时可以看到本批结果。
- * 参数 count 为成功入库的报告数量。
+ * 用途 显示上一批成功提交初审的报告数量。
+ * 参数 count 为成功上传并送审的报告数量。
  * 返回值 无，待处理行留在批量上传页签。
  */
-function reportDraftsImported(count: number) {
-  batchReportNotice.value = '已生成 ' + count + ' 份报告草稿，可在报告列表继续办理。'
+function reportsSubmitted(count: number) {
+  batchReportNotice.value = '已上传并提交初审 ' + count + ' 份报告。'
 }
 
 /**
@@ -163,7 +163,7 @@ refreshBusinessOnFocus(() => { if (scope.value && !failedReports.value && !uploa
       </div>
     </form>
     <InstitutionReportImport v-if="onReports && scope" v-show="uploadReports" :institution="scope"
-      @imported="reportDraftsImported" />
+      @imported="reportsSubmitted" />
     <MaterialIssueList v-if="scope && failedReports" audience="institution" :scope="scope" case-kind="report" failed-list />
     <template v-else-if="scope && !uploadReports">
       <p v-if="onReports && batchReportNotice" class="form-message success-message" role="status">{{ batchReportNotice }}</p>

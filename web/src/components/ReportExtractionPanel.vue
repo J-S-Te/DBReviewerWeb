@@ -1,10 +1,17 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import AsyncState from './AsyncState.vue'
-import { api, ApiError, errorText, isAbort } from '../lib/api'
+import { api, ApiError, attachmentURL, errorText, isAbort } from '../lib/api'
 import { formatTime, type Attachment } from '../lib/domain'
 
-const props = defineProps<{ path: string; attachments: Attachment[] }>()
+const props = defineProps<{
+  path: string
+  attachments: Attachment[]
+  uploadSource?: (body: FormData) => Promise<Attachment>
+  uploading?: boolean
+  attachmentError?: string
+}>()
+const emit = defineEmits<{ retryAttachments: [] }>()
 
 const names = {
   assets: '资产清单',
@@ -56,6 +63,7 @@ const failure = ref('')
 const actionError = ref('')
 const notice = ref('')
 const conflict = ref(false)
+const uploadError = ref('')
 let request: AbortController | undefined
 let pollTimer: ReturnType<typeof setTimeout> | undefined
 
@@ -67,6 +75,31 @@ let pollTimer: ReturnType<typeof setTimeout> | undefined
 function syncSource() {
   if (!sources.value.some((file) => file.id === source.value)) {
     source.value = sources.value.at(-1)?.id ?? ''
+  }
+}
+
+/**
+ * 用途 为可编辑的测评报告上传用于抽取和审核的原件，并在刷新后选中该原件。
+ * 参数 event 为上传表单的提交事件。
+ * 返回值 文件登记任务，失败时显示服务端原因并保留所选文件。
+ */
+async function uploadReportSource(event: SubmitEvent) {
+  if (!props.uploadSource || props.uploading) return
+  const form = event.currentTarget as HTMLFormElement
+  const body = new FormData(form)
+  const file = body.get('file')
+  uploadError.value = ''
+  if (!(file instanceof File) || !file.size || !/\.(pdf|docx)$/i.test(file.name)) {
+    uploadError.value = '请选择非空的 PDF 或 DOCX 报告。'
+    return
+  }
+  body.append('kind', 'report_file')
+  try {
+    const stored = await props.uploadSource(body)
+    if (sources.value.some(file => file.id === stored.id)) source.value = stored.id
+    form.reset()
+  } catch (error) {
+    uploadError.value = errorText(error)
   }
 }
 
@@ -218,8 +251,18 @@ onBeforeUnmount(() => {
 <template>
   <section class="panel detail-panel" aria-labelledby="extract-title">
     <header class="panel-heading panel-compact"><h2 id="extract-title">报告提取与校对</h2></header>
-    <p v-if="!sources.length">上传含栏目标题的 DOCX 或 PDF 测评报告正文后可提取。</p>
-    <template v-else>
+    <form v-if="uploadSource" class="extract-source-upload" @submit.prevent="uploadReportSource">
+      <label class="field"><span>报告原件</span>
+        <input name="file" type="file" accept=".pdf,.docx" required :disabled="uploading" />
+      </label>
+      <button class="button neutral" type="submit" :disabled="uploading">{{ uploading ? '上传中…' : '上传报告原件' }}</button>
+    </form>
+    <p v-if="uploadError" class="form-message error-message" role="alert">{{ uploadError }}</p>
+    <p v-if="attachmentError" class="form-message error-message" role="alert">
+      {{ attachmentError }}<button class="text-action" type="button" @click="emit('retryAttachments')">重新加载原件</button>
+    </p>
+    <p v-if="!sources.length && !attachmentError">上传含栏目标题的 DOCX 或 PDF 测评报告正文后可提取。</p>
+    <template v-if="sources.length">
       <label class="field">
         <span>测评报告正文</span>
         <select v-model="source">
@@ -228,6 +271,7 @@ onBeforeUnmount(() => {
           </option>
         </select>
       </label>
+      <a v-if="source" class="text-action" :href="attachmentURL(path, source)">下载所选原件</a>
       <p v-if="isPDF && !extraction">PDF 的扫描页使用本地文字识别，提取后请对照附件校对。</p>
       <AsyncState :loading="loading" :error="failure" @retry="refresh">
         <template v-if="extraction">
@@ -276,6 +320,7 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.extract-source-upload { display: flex; flex-wrap: wrap; align-items: end; gap: 0.75rem; margin-bottom: 1rem; }
 .extract-form, .extract-field { display: grid; gap: 0.75rem; }
 .extract-form { margin-top: 1rem; justify-items: start; }
 .extract-field { width: 100%; }
