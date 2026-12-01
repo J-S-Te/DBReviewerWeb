@@ -28,6 +28,16 @@ func FilingPDFText(ctx context.Context, file io.ReadSeeker) ([]string, error) {
 // 参数 ctx、file 为限定执行上下文和可重复读的有效 PDF 材料。
 // 返回值 能在资源边界内生成的原件页面图像。
 func FilingPDFImages(ctx context.Context, file io.ReadSeeker) []filingaudit.Image {
+	return FilingPDFImagesForAudit(ctx, file, nil, 3)
+}
+
+// FilingPDFImagesForAudit 用途 优先渲染已定位的审核关键页，再补首尾页。
+// 参数 ctx、file 为执行期限和受控原件，priority、limit 为候选物理页及渲染数量上限。
+// 返回值 成功渲染的页面图像及其原件位置。
+func FilingPDFImagesForAudit(ctx context.Context, file io.ReadSeeker, priority []int, limit int) []filingaudit.Image {
+	if limit < 1 {
+		return nil
+	}
 	metadata, err := runPDFTool(ctx, "pdfinfo", file, 64<<10, errPDFUnavailable, "-")
 	if err != nil {
 		return nil
@@ -36,15 +46,17 @@ func FilingPDFImages(ctx context.Context, file io.ReadSeeker) []filingaudit.Imag
 	if last < 1 || last > maxPDFPages {
 		return nil
 	}
-	pages := []int{last}
-	if last > 1 {
-		pages = append(pages, 1)
-	}
-	if last > 2 {
-		pages = append(pages, last-1)
-	}
-	images := make([]filingaudit.Image, 0, len(pages))
+	pages := append(append([]int(nil), priority...), last, 1, last-1)
+	seen := make(map[int]bool)
+	images := make([]filingaudit.Image, 0, min(limit, len(pages)))
 	for _, page := range pages {
+		if len(seen) >= limit || ctx.Err() != nil {
+			break
+		}
+		if page < 1 || page > last || seen[page] {
+			continue
+		}
+		seen[page] = true
 		n := strconv.Itoa(page)
 		data, err := runPDFTool(ctx, "pdftoppm", file, 2<<20, errPDFUnavailable,
 			"-jpeg", "-f", n, "-l", n, "-singlefile", "-scale-to", "1600", "-")

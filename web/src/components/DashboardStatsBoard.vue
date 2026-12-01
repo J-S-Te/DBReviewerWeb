@@ -120,7 +120,7 @@ function choose(district: string) {
 
     <section class="card glass" aria-label="隐患结构与整改">
       <div class="card-head"><h3>隐患结构与整改</h3>
-        <RouterLink v-if="canOpen('/hazards')" class="link" to="/hazards">隐患台账 →</RouterLink>
+        <RouterLink v-if="selected === null && canOpen('/hazards')" class="link" to="/hazards">隐患台账 →</RouterLink>
       </div>
       <div class="board-rings">
         <DashboardDistribution :slices="hazardSlices" label="未销项隐患" :loading="loading" :failed="failed" />

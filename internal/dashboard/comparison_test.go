@@ -172,3 +172,28 @@ func TestDashboardComparisonReplaysHazardEvents(t *testing.T) {
 		t.Fatalf("历史风险应按当时复测、期限与派发记录计算：%+v", comparison)
 	}
 }
+
+// TestDashboardComparisonIncludesLastCalendarDay 验证结束日白天归入对应窗口。
+// 参数 t 为隔离数据库测试上下文。
+// 返回值 无。
+func TestDashboardComparisonIncludesLastCalendarDay(t *testing.T) {
+	db := dashboardTestPool(t)
+	previous := dashboardTestFiling(t, db, "上期末日备案", "上期单位", "approved", false)
+	yearAgo := dashboardTestFiling(t, db, "同期末日备案", "去年单位", "approved", false)
+	dashboardExec(t, db, `WITH calendar AS (
+		SELECT (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Shanghai')::date AS today
+	) UPDATE business_cases SET created_at=(
+		CASE WHEN id=$1::uuid THEN today - 7
+			ELSE (today - interval '1 year')::date END + TIME '12:00'
+		) AT TIME ZONE 'Asia/Shanghai'
+	FROM calendar WHERE id IN ($1::uuid,$2::uuid)`, previous, yearAgo)
+
+	mux := http.NewServeMux()
+	Register(mux, db)
+	var result struct{ Comparison dashboardComparison }
+	readDistrictTest(t, mux, "/api/v1/dashboard/district-response?scope=all&window=7", 200, &result)
+	filings := result.Comparison.FilingsCreated
+	if filings.Current != 0 || filings.Previous != 1 || filings.YearAgo != 1 {
+		t.Fatalf("窗口结束日的备案未正确统计：%+v", filings)
+	}
+}

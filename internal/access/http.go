@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"grade-business/internal/httpx"
+	"grade-business/internal/privacy"
 )
 
 const authRoot = "/api/v1/auth"
@@ -35,6 +36,7 @@ func (s *Service) Protect(mux *http.ServeMux) http.Handler {
 	mux.HandleFunc(loginPattern, s.login)
 	mux.HandleFunc(loginAreasPattern, loginAreas)
 	mux.HandleFunc(sessionPattern, s.current)
+	mux.HandleFunc(aiReviewContextPattern, s.current)
 	mux.HandleFunc(logoutPattern, s.logout)
 	mux.HandleFunc(passwordPattern, s.changePassword)
 	mux.HandleFunc(institutionAccountPattern, s.createInstitutionAccount)
@@ -46,7 +48,7 @@ func (s *Service) Protect(mux *http.ServeMux) http.Handler {
 			mux.ServeHTTP(w, r)
 			return
 		}
-		if !strings.HasPrefix(r.URL.Path, "/api/") && !strings.Contains(pattern, " /api/") {
+		if !isAIReviewPattern(pattern) && !strings.HasPrefix(r.URL.Path, "/api/") && !strings.Contains(pattern, " /api/") {
 			mux.ServeHTTP(w, r)
 			return
 		}
@@ -61,6 +63,10 @@ func (s *Service) authorize(w http.ResponseWriter, r *http.Request, next http.Ha
 	w.Header().Set("Cache-Control", "no-store")
 	actor, err := s.session(r)
 	if errors.Is(err, pgx.ErrNoRows) {
+		if isAIReviewPattern(pattern) && !strings.HasPrefix(r.URL.Path, "/api/") {
+			http.Redirect(w, r, "/login?redirect=%2Freview%2F", http.StatusSeeOther)
+			return
+		}
 		httpx.Error(w, 401, "authentication_required", "请登录后再办理。")
 		return
 	}
@@ -76,6 +82,10 @@ func (s *Service) authorize(w http.ResponseWriter, r *http.Request, next http.Ha
 	}
 	if actor.MustChange {
 		s.record(ctx, actor, "denied", pattern)
+		if isAIReviewPattern(pattern) && !strings.HasPrefix(r.URL.Path, "/api/") {
+			http.Redirect(w, r, "/account/password?redirect=%2Freview%2F", http.StatusSeeOther)
+			return
+		}
 		httpx.Error(w, 403, "password_change_required", "请先修改初始密码。")
 		return
 	}
@@ -87,7 +97,7 @@ func (s *Service) authorize(w http.ResponseWriter, r *http.Request, next http.Ha
 	next.ServeHTTP(w, r.WithContext(ctx))
 }
 
-// login 验证账号和口令，为通过认证的用户建立会话。
+// login 用途为标准化登录账号、限制凭据尝试频率并为通过认证的用户建立会话。
 // 参数 w、r 为响应及请求，输入包括账号、密码和监管员选择的登录辖区。
 // 返回值 无。
 func (s *Service) login(w http.ResponseWriter, r *http.Request) {
@@ -97,13 +107,23 @@ func (s *Service) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	input.Username = strings.ToLower(strings.TrimSpace(input.Username))
-	if !usernamePattern.MatchString(input.Username) || !validPassword(input.Password) {
-		rejectLogin(w)
-		return
+	validUsername := usernamePattern.MatchString(input.Username)
+	rateKey := ""
+	if validUsername {
+		rateKey = privacy.SearchIdentifier(r.Context(), accountUsernameDomain, input.Username)
 	}
-	if !s.limitLogin(s.authSource(r), input.Username) {
+	allowed, reportThrottle := s.limitLogin(s.authSource(r), rateKey)
+	if !allowed {
+		if reportThrottle {
+			s.record(r.Context(), Principal{}, "login_throttled", "login")
+		}
 		w.Header().Set("Retry-After", "300")
 		httpx.Error(w, 429, "login_throttled", "登录尝试过多，请五分钟后重试。")
+		return
+	}
+	if !validUsername || !validPassword(input.Password) {
+		s.record(r.Context(), Principal{}, "login_failed", "login")
+		rejectLogin(w)
 		return
 	}
 	actor, fingerprint, err := s.authenticate(r.Context(), input)
@@ -165,7 +185,11 @@ func (s *Service) changePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	actor, _ := Current(r.Context())
-	if !s.limitLogin(s.authSource(r), actor.ID) {
+	allowed, reportThrottle := s.limitLogin(s.authSource(r), actor.ID)
+	if !allowed {
+		if reportThrottle {
+			s.record(r.Context(), actor, "password_change_throttled", "password")
+		}
 		httpx.Error(w, 429, "login_throttled", "口令校验次数过多，请五分钟后重试。")
 		return
 	}

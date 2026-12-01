@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"grade-business/internal/access"
+	"grade-business/internal/geoarea"
 	"grade-business/migrations"
 )
 
@@ -61,23 +62,68 @@ func TestRegulatorLoginAreaBinding(t *testing.T) {
 	}
 }
 
-// TestPublicLoginAreas 验证登录前即可读取在用监管辖区选项。
-// 参数 t 提供匿名 HTTP 路由的测试上下文。
+// TestAIReviewLoginAreasCoverRegulators 验证审核入口提供所有已支持的监管登录辖区。
+// 参数 t 为使用公开登录选项路由的测试上下文。
 // 返回值 无。
-func TestPublicLoginAreas(t *testing.T) {
+func TestAIReviewLoginAreasCoverRegulators(t *testing.T) {
+	handler := access.New(nil).Protect(http.NewServeMux())
+	hit := accessRequest(t, handler)
+	body := hit(nil, "GET", "/api/v1/auth/login-areas?scope=ai-review", nil, 200).Body.Bytes()
+	var response struct {
+		Items []struct{ Code, Label string }
+	}
+	if err := json.Unmarshal(body, &response); err != nil {
+		t.Fatal(err)
+	}
+	expected := geoarea.RegulatorAreas()
+	expected["330800"], expected["331000"] = "衢州市本级", "台州市本级"
+	for _, option := range response.Items {
+		if label, ok := expected[option.Code]; !ok || option.Label != label {
+			t.Errorf("辖区选项无效或重复：%s %q", option.Code, option.Label)
+		}
+		delete(expected, option.Code)
+	}
+	if len(expected) > 0 {
+		t.Fatalf("审核登录缺少辖区选项：%v", expected)
+	}
+}
+
+// TestPublicLoginAreasMatchDashboard 验证匿名登录选项与发布的驾驶舱地图保持一致。
+// 参数 t 提供匿名 HTTP 路由和发布地图的测试上下文。
+// 返回值 无。
+func TestPublicLoginAreasMatchDashboard(t *testing.T) {
+	mapData, err := os.ReadFile("../../web/src/assets/district-boundaries.geojson")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var boundary struct {
+		Features []struct {
+			Properties struct{ Code, Name string }
+		}
+	}
+	if err := json.Unmarshal(mapData, &boundary); err != nil {
+		t.Fatal(err)
+	}
+	expected := map[string]string{"330800": "衢州市本级"}
+	for _, feature := range boundary.Features {
+		expected[feature.Properties.Code] = feature.Properties.Name
+	}
+
 	hit := accessRequest(t, access.New(nil).Protect(http.NewServeMux()))
 	var response struct {
 		Items []struct{ Code, Label string }
 	}
-	if err := json.Unmarshal(hit(nil, "GET", "/api/v1/auth/login-areas", nil, 200).Body.Bytes(), &response); err != nil {
+	body := hit(nil, "GET", "/api/v1/auth/login-areas", nil, 200).Body.Bytes()
+	if err := json.Unmarshal(body, &response); err != nil {
 		t.Fatal(err)
 	}
-	areas := map[string]string{}
-	for _, option := range response.Items {
-		areas[option.Code] = option.Label
+	if len(response.Items) != len(expected) {
+		t.Fatalf("登录辖区有 %d 项，地图范围应有 %d 项", len(response.Items), len(expected))
 	}
-	if areas["330800"] != "衢州市本级" || areas["330802"] != "柯城区" ||
-		areas["331000"] != "台州市本级" || areas["331002"] != "椒江区" {
-		t.Fatalf("登录辖区选项不完整：%+v", areas)
+	for _, option := range response.Items {
+		if want, ok := expected[option.Code]; !ok || option.Label != want {
+			t.Errorf("登录选项 %s %q 与地图范围不符", option.Code, option.Label)
+		}
+		delete(expected, option.Code)
 	}
 }

@@ -9,7 +9,7 @@ import { computed, onMounted, onScopeDispose, type Component } from 'vue'
 import { RouterLink, useRouter, type RouteLocationRaw } from 'vue-router'
 import DashboardStatsBoard from './DashboardStatsBoard.vue'
 import {
-  dashboardNumber, dashboardPercent, type DashboardComparison, type DashboardStatistics,
+  canOpenDashboardScope, dashboardNumber, dashboardPercent, type DashboardComparison, type DashboardStatistics,
   type DashboardSystemRisk,
 } from '../lib/dashboard'
 import type { DeltaChip, DeltaTone } from '../lib/dashboardComparison'
@@ -39,9 +39,8 @@ const assetLabels = {
 } as const
 
 const paneStatus = computed(() => props.loading ? '正在读取当前范围…' : props.failed ? '暂时无法读取数据' : '暂无数据')
-/** 结论条下拉可选的范围：优先用账号辖区，其次用区县汇总名单。 */
-const districtOptions = computed(() => props.area?.districts
-  ?? props.summary?.items.map(item => item.district) ?? [])
+// 汇总接口单独返回授权选项，区县没有风险记录时仍可选择。
+const districtOptions = computed(() => props.summary?.districtOptions ?? props.area?.districts ?? [])
 const conclusion = computed(() => statsConclusion({
   days: props.comparison?.windowDays ?? 30, trend: props.statistics?.trend, comparison: props.comparison,
   closed: props.overview?.hazardClosed, total: props.overview?.hazardTotal,
@@ -161,7 +160,7 @@ onScopeDispose(() => window.removeEventListener('keydown', escapeDistrict))
           <div class="card-head"><h3>核心指标</h3><span class="cap">{{ scope }} · 同比环比</span></div>
           <ul v-if="metrics.length" class="metric-list">
             <li v-for="item in metrics" :key="item.label">
-              <component :is="canOpen(item.path) ? RouterLink : 'div'" class="metric-row" :to="item.path">
+              <component :is="canOpenDashboardScope(router, item.path, selected) ? RouterLink : 'div'" class="metric-row" :to="item.path">
                 <span class="metric-name" :title="item.label">{{ item.label }}</span>
                 <b class="metric-value">{{ item.value }}</b>
                 <span class="metric-chips">
@@ -178,12 +177,12 @@ onScopeDispose(() => window.removeEventListener('keydown', escapeDistrict))
 
         <section class="card glass">
           <div class="card-head"><h3>备案覆盖</h3>
-            <RouterLink v-if="canOpen(coverageLocation)" class="link" :to="coverageLocation">覆盖清册 →</RouterLink>
+            <RouterLink v-if="canOpenDashboardScope(router, coverageLocation, selected)" class="link" :to="coverageLocation">覆盖清册 →</RouterLink>
           </div>
           <template v-if="coverageRows.length">
             <ul class="risk-rows">
               <li v-for="row in coverageRows" :key="row.level">
-                <component :is="canOpen(coverageLocation) ? RouterLink : 'span'" class="risk-row" :to="coverageLocation">
+                <component :is="canOpenDashboardScope(router, coverageLocation, selected) ? RouterLink : 'span'" class="risk-row" :to="coverageLocation">
                   <span class="label">{{ row.label }}</span>
                   <span class="bar" :class="'r-' + row.level">
                     <i :style="{ width: row.count * 100 / (coverage?.eligible || 1) + '%' }"></i>
@@ -202,7 +201,7 @@ onScopeDispose(() => window.removeEventListener('keydown', escapeDistrict))
 
         <section class="card glass grow">
           <div class="card-head"><h3>备案状态分布</h3>
-            <RouterLink v-if="canOpen('/filings')" class="link" to="/filings">备案台账 →</RouterLink>
+            <RouterLink v-if="canOpenDashboardScope(router, '/filings', selected)" class="link" to="/filings">备案台账 →</RouterLink>
           </div>
           <div v-if="filingSegments.length" class="donut-wrap">
             <div class="alert-donut">
@@ -217,10 +216,11 @@ onScopeDispose(() => window.removeEventListener('keydown', escapeDistrict))
             </div>
             <ul class="fs-legend">
               <li v-for="item in filingSegments" :key="item.label">
-                <RouterLink v-if="canOpen('/filings')" class="legend-link" to="/filings">
+                <component :is="canOpenDashboardScope(router, '/filings', selected) ? RouterLink : 'span'"
+                  class="legend-link" to="/filings">
                   <i class="dot" :style="{ background: item.color ?? dashboardColors[item.tone] }"></i>
                   <span class="label">{{ item.label }}</span><span class="val">{{ item.count }}</span>
-                </RouterLink>
+                </component>
               </li>
             </ul>
           </div>
@@ -237,7 +237,7 @@ onScopeDispose(() => window.removeEventListener('keydown', escapeDistrict))
       <aside class="risk-right" aria-label="高风险系统与测评资产">
         <section class="card glass grow systems-card">
           <div class="card-head"><h3>高风险系统</h3>
-            <RouterLink v-if="canOpen('/hazards')" class="link" to="/hazards">隐患台账 →</RouterLink>
+            <RouterLink v-if="canOpenDashboardScope(router, '/hazards', selected)" class="link" to="/hazards">隐患台账 →</RouterLink>
           </div>
           <div v-if="systems.length" v-dashboard-scroll class="roll-viewport" tabindex="0" aria-label="高风险隐患系统">
             <ul class="top-list" data-dashboard-loop-original>
@@ -258,19 +258,19 @@ onScopeDispose(() => window.removeEventListener('keydown', escapeDistrict))
 
         <section class="card glass asset-card">
           <div class="card-head"><h3>测评与资产</h3>
-            <RouterLink v-if="canOpen(archivePaths.systems)" class="link" :to="archivePaths.systems">系统档案 →</RouterLink>
+            <RouterLink v-if="canOpenDashboardScope(router, archivePaths.systems, selected)" class="link" :to="archivePaths.systems">系统档案 →</RouterLink>
           </div>
           <div v-if="reportReview || assetRows.length" v-dashboard-scroll class="roll-viewport" tabindex="0" aria-label="测评与资产登记">
             <ul class="top-list" data-dashboard-loop-original>
               <li v-if="reportReview">
-                <component :is="canOpen('/reports') ? RouterLink : 'span'" class="top-row" to="/reports">
+                <component :is="canOpenDashboardScope(router, '/reports', selected) ? RouterLink : 'span'" class="top-row" to="/reports">
                   <span class="top-head"><span class="label">测评报告首轮通过</span>
                     <span class="val">{{ dashboardPercent(reportReview.approved, reportReview.decided) }}</span></span>
                   <span class="bar"><i :style="{ width: (metricPercent(reportReview.approved, reportReview.decided) ?? 0) + '%' }"></i></span>
                 </component>
               </li>
               <li v-for="row in assetRows" :key="row.key">
-                <component :is="canOpen(archivePaths.systems) ? RouterLink : 'span'" class="top-row" :to="archivePaths.systems">
+                <component :is="canOpenDashboardScope(router, archivePaths.systems, selected) ? RouterLink : 'span'" class="top-row" :to="archivePaths.systems">
                   <span class="top-head"><span class="label">{{ row.label }}</span><span class="val">{{ dashboardNumber(row.count) }}</span></span>
                   <span class="bar" :class="{ amber: row === assetRows[0] }">
                     <i :style="{ width: row.count * 100 / maxAsset + '%' }"></i>
@@ -287,7 +287,7 @@ onScopeDispose(() => window.removeEventListener('keydown', escapeDistrict))
 
     <footer class="risk-bottom">
       <div class="strip-inner">
-        <component v-for="item in stripIndicators" :key="item.label" :is="canOpen(item.path) ? RouterLink : 'div'" :to="item.path" class="strip-item">
+        <component v-for="item in stripIndicators" :key="item.label" :is="canOpenDashboardScope(router, item.path, selected) ? RouterLink : 'div'" :to="item.path" class="strip-item">
           <component :is="item.icon" class="ico" aria-hidden="true" />
           <span class="label">{{ item.label }}</span><span class="val">{{ item.value ?? '暂无' }}</span>
         </component>

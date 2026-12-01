@@ -4,13 +4,16 @@ import { RouterLink, useRouter, type RouteLocationRaw } from 'vue-router'
 import DashboardRiskMap from './DashboardRiskMap.vue'
 import { alertPath, alertStatuses, alertTypes, type AlertCounts } from '../lib/alerts'
 import {
-  dashboardNumber, dashboardTime, type DashboardAlert, type DashboardStatistics, type DashboardSystemRisk,
+  canOpenDashboardScope, dashboardNumber, dashboardTime, type DashboardAlert, type DashboardStatistics, type DashboardSystemRisk,
 } from '../lib/dashboard'
 import type { DashboardAnalytics } from '../lib/dashboardAnalytics'
 import { vDashboardScroll } from '../lib/dashboardAutoScroll'
 import { periodChip, withWindowRange, yearChip } from '../lib/dashboardComparison'
 import type { DashboardDay, DashboardTrendRange } from '../lib/dashboardMetrics'
-import { rankRiskIndustries, riskAlertSegments, riskColor, riskGaugeArc, riskLevels, riskParts } from '../lib/dashboardRiskAnalysis'
+import {
+  activeRiskAlertCount, rankRiskIndustries, riskAlertSegments,
+  riskColor, riskGaugeArc, riskLevels, riskParts,
+} from '../lib/dashboardRiskAnalysis'
 import type { DistrictResponse, ResponseSummary } from '../lib/districtResponse'
 import { canVisit, session, type DashboardArea } from '../lib/session'
 
@@ -56,7 +59,7 @@ const openTotal = computed(() => props.statistics
 const maxOpen = computed(() => Math.max(1, ...openRows.value.map(row => row.count ?? 0)))
 const daysInTrend = computed(() => props.statistics?.trend.slice(-trendRange.value) ?? [])
 const peak = computed(() => Math.max(0, ...daysInTrend.value.flatMap(day => series.map(item => day[item.key]))))
-const activeAlerts = computed(() => props.alertCounts && props.alertCounts.pending + props.alertCounts.processing)
+const activeAlerts = computed(() => activeRiskAlertCount(props.alertCounts))
 const segments = computed(() => riskAlertSegments(props.alertCounts))
 const industries = computed(() => rankRiskIndustries(props.analytics))
 const issues = computed(() => props.analytics?.recentCommonIssues?.items.slice(0, 5) ?? [])
@@ -178,7 +181,7 @@ onScopeDispose(() => window.removeEventListener('keydown', escapeDistrict))
 
         <section class="card glass">
           <div class="card-head"><h3>未销项风险构成</h3>
-            <RouterLink v-if="canOpen('/hazards')" class="link" to="/hazards">隐患台账 →</RouterLink>
+            <RouterLink v-if="selected === null && canOpen('/hazards')" class="link" to="/hazards">隐患台账 →</RouterLink>
           </div>
           <div class="stack-total">
             <div class="stack-bar" aria-hidden="true">
@@ -192,7 +195,7 @@ onScopeDispose(() => window.removeEventListener('keydown', escapeDistrict))
           </div>
           <ul class="risk-rows">
             <li v-for="row in openRows" :key="row.level">
-              <component :is="canOpen(hazardListLocation(row.level)) ? RouterLink : 'span'"
+              <component :is="selected === null && canOpen(hazardListLocation(row.level)) ? RouterLink : 'span'"
                 class="risk-row" :to="hazardListLocation(row.level)">
                 <span class="label">{{ row.label }}</span>
                 <span class="bar" :class="'r-' + row.level"><i :style="{ width: (row.count ?? 0) * 100 / maxOpen + '%' }"></i></span>
@@ -243,7 +246,7 @@ onScopeDispose(() => window.removeEventListener('keydown', escapeDistrict))
         <div class="map-bottom">
           <section class="card glass">
             <div class="card-head"><h3>高风险隐患系统</h3><span class="cap">{{ scope }} · 未销项高危 · 前 10</span>
-              <RouterLink v-if="canOpen('/hazards')" class="link" to="/hazards">隐患台账 →</RouterLink>
+              <RouterLink v-if="selected === null && canOpen('/hazards')" class="link" to="/hazards">隐患台账 →</RouterLink>
             </div>
             <div v-if="systems?.length" v-dashboard-scroll class="roll-viewport" tabindex="0" aria-label="高风险隐患系统列表">
               <ul class="mini-list" data-dashboard-loop-original>
@@ -284,7 +287,8 @@ onScopeDispose(() => window.removeEventListener('keydown', escapeDistrict))
       <aside class="risk-right" aria-label="风险待办与分类">
         <section class="card glass">
           <div class="card-head"><h3>风险待办</h3><span class="cap">{{ scope }}</span></div>
-          <component v-for="task in tasks" :key="task.label" :is="canOpen(task.to) ? RouterLink : 'div'" :to="task.to" class="dg-row">
+          <component v-for="task in tasks" :key="task.label"
+            :is="selected === null && canOpen(task.to) ? RouterLink : 'div'" :to="task.to" class="dg-row">
             <component :is="task.icon" class="ico" aria-hidden="true" />
             <span class="label">{{ task.label }}</span>
             <span class="val" :class="{ hot: task.urgent && task.value }">{{ dashboardNumber(task.value || undefined) }}</span>
@@ -333,7 +337,7 @@ onScopeDispose(() => window.removeEventListener('keydown', escapeDistrict))
 
     <footer class="risk-bottom">
       <div class="strip-inner">
-        <component v-for="item in indicators" :key="item.label" :is="canOpen(item.path) ? RouterLink : 'div'" :to="item.path" class="strip-item">
+        <component v-for="item in indicators" :key="item.label" :is="canOpenDashboardScope(router, item.path, selected) ? RouterLink : 'div'" :to="item.path" class="strip-item">
           <component :is="item.icon" class="ico" aria-hidden="true" />
           <span class="label">{{ item.label }}</span><span class="val">{{ item.value ?? '暂无' }}</span>
         </component>
@@ -341,5 +345,3 @@ onScopeDispose(() => window.removeEventListener('keydown', escapeDistrict))
     </footer>
   </section>
 </template>
-
-<style src="./dashboardRiskAnalysis.css"></style>

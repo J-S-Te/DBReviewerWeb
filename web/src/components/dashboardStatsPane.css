@@ -129,17 +129,17 @@
 /* 可点击的整行 */
 .stats-pane .top-row {
   display: block; width: 100%; margin: 0; padding: 0; border: 0; background: transparent;
-  color: inherit; font: inherit; text-align: left; text-decoration: none; cursor: pointer;
+  color: inherit; font: inherit; text-align: left; text-decoration: none;
 }
-.stats-pane .top-row:disabled { cursor: default; }
-.stats-pane .top-row:is(:hover, :focus-visible) .label { color: var(--accent); }
+.stats-pane a.top-row { cursor: pointer; }
+.stats-pane a.top-row:is(:hover, :focus-visible) .label { color: var(--accent); }
 
 /* 环图的图例行 */
 .stats-pane .fs-legend .legend-link {
   display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0;
   color: inherit; text-decoration: none;
 }
-.stats-pane .fs-legend .legend-link:hover .label { color: var(--accent); }
+.stats-pane .fs-legend a.legend-link:hover .label { color: var(--accent); }
 
 /* 轮播列表上下边缘渐隐，只在真的滚动时出现；列表没溢出时不淡化首末行文字。 */
 .stats-pane .roll-viewport[data-looping="true"] {

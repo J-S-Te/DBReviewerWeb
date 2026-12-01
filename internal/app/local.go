@@ -27,7 +27,10 @@ func LocalBoundary(address string, lan netip.Prefix, next http.Handler) http.Han
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'")
+		w.Header().Set("Content-Security-Policy",
+			"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "+
+				"img-src 'self' data:; object-src 'none'; base-uri 'none'; "+
+				"frame-ancestors 'none'; form-action 'self'")
 		if !allowed[r.Host] {
 			httpx.Error(w, 400, "invalid_host", "请使用服务配置的地址访问业务页面")
 			return
@@ -83,10 +86,14 @@ func Frontend(assets fs.FS) (http.Handler, error) {
 				return
 			}
 			if strings.HasPrefix(r.URL.Path, "/assets/") {
-				if info, err := fs.Stat(assets, strings.TrimPrefix(r.URL.Path, "/")); err == nil && !info.IsDir() {
-					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-					files.ServeHTTP(w, r)
-					return
+				name := strings.TrimPrefix(r.URL.Path, "/")
+				// 预压缩文件只通过原资源地址协商，缓存和文件类型仍沿用原资源。
+				if !strings.HasSuffix(name, ".gz") {
+					if info, err := fs.Stat(assets, name); err == nil && !info.IsDir() {
+						w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+						serveFrontendAsset(w, r, assets, files, name)
+						return
+					}
 				}
 			}
 		}

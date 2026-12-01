@@ -3,6 +3,8 @@ package cases
 import (
 	"errors"
 	"slices"
+
+	"grade-business/internal/filingpolicy"
 	"strings"
 	"unicode/utf8"
 )
@@ -23,6 +25,7 @@ const (
 
 	legacySubmissionProfile      = "legacy"
 	institutionSubmissionProfile = "institution_v2"
+	regulatorReportImportProfile = "regulator_import"
 )
 
 var (
@@ -125,14 +128,14 @@ var optionalInstitutionReportMaterials = []string{
 	"cloud_extension", "big_data_extension", "major_risk_recommendations", "supporting",
 }
 
-// requiredCaseMaterials 返回此次提交对应的既有或机构九类模式必传材料。
-// 参数 kind 为记录类型，profile 为记录保存时固化的提交配置。
+// requiredCaseMaterials 返回报告或备案提交时核对的必传材料。
+// 参数 kind 为记录类型，profile 为固化配置，matched 表示报告已通过匹配关联实施计划。
 // 返回值 当前记录提交必须齐备的材料类别。
-func requiredCaseMaterials(kind, profile string) []string {
+func requiredCaseMaterials(kind, profile string, matched bool) []string {
 	if kind == filing {
-		return []string{"filing_form", "classification_report"}
+		return filingpolicy.InitialKinds()
 	}
-	if profile == institutionSubmissionProfile {
+	if profile == institutionSubmissionProfile && !matched {
 		return institutionReportMaterials
 	}
 	return []string{"report_file"}
@@ -142,7 +145,7 @@ func requiredCaseMaterials(kind, profile string) []string {
 // 参数 kind 为业务记录类型，material 为材料类别，profile 为该记录的提交配置。
 // 返回值 记录可接收该材料类别时为真。
 func validMaterialKind(kind, material, profile string) bool {
-	if material == "supporting" || slices.Contains(requiredCaseMaterials(kind, profile), material) {
+	if material == "supporting" || slices.Contains(requiredCaseMaterials(kind, profile, false), material) {
 		return true
 	}
 	return kind == report && profile == institutionSubmissionProfile &&

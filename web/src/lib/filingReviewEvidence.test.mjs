@@ -10,6 +10,13 @@ test('按附件标识和归档成员完整路径定位同名 Word 的原文段�
   { attachment: chosen, member: '定稿/备案表.docx', paragraph: 5 })
 })
 
+test('表格与章节证据沿用同一份 Word 的原始段号', () => {
+  const file = { id: 'report', fileName: '定级报告.docx', kind: 'classification_report' }
+  const evidence = { attachmentId: file.id, fileName: file.fileName,
+    location: '保护等级 · 表 1 · 行 1 · 列 3 · 第 5 段', quote: '表格内容' }
+  assert.equal(wordEvidenceTarget(evidence, [file])?.paragraph, 5)
+})
+
 test('仅使用解析器返回的原始段号，图片、缺失和跳过的段落不产生定位', () => {
   const source = { id: 'word', fileName: '材料.DOC', kind: 'filing_form' }
   const evidence = { attachmentId: source.id, fileName: source.fileName, location: '第 2 段' }

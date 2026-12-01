@@ -143,10 +143,14 @@ check_release() {
   address=$(tr '\0' '\n' < "/proc/$pid/environ" | sed -n 's/^GRADE_BUSINESS_ADDR=//p') ||
     return 1
   address=${address:-127.0.0.1:18444}
-  tls=$(tr '\0' '\n' < "/proc/$pid/environ" | sed -n 's/^GRADE_BUSINESS_TLS_CERT=//p')
+  tls=$(tr '\0' '\n' < "/proc/$pid/environ" | sed -n 's/^GRADE_BUSINESS_TLS_CERT=//p') ||
+    return 1
   if [[ -n "$tls" ]]; then
+    [[ "$tls" = /* ]] || tls="/proc/$pid/cwd/$tls"
+    openssl x509 -in "$tls" -pubkey -noout > "$transaction/probe-public-key.pem" || return 1
     endpoint="https://${lan%/*}:${address##*:}"
-    scheme_check=(-k)
+    # 内网探针直连监听地址，使用进程配置的证书公钥验证服务身份。
+    scheme_check=(--insecure --pinnedpubkey "$transaction/probe-public-key.pem")
   else
     endpoint="http://${lan%/*}:${address##*:}"
     scheme_check=()

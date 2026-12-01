@@ -43,6 +43,7 @@ type materialReviewInput struct {
 func (s *Service) registerMaterialReviews(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+materialReviewPath, s.listMaterialReviews)
 	mux.HandleFunc("PUT "+materialReviewPath+"/{ruleId}", s.putMaterialReview)
+	s.registerIssueReviews(mux)
 }
 
 // listMaterialReviews 返回当前有权备案的规则目录及对应材料版本的最新意见。

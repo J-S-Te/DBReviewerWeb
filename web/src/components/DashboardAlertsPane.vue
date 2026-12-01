@@ -5,14 +5,15 @@
  * 左栏为预警概况与严重度分布，中栏为按活跃预警数隆起的三维预警沙盘，
  * 右栏为可按状态筛选的预警流。列表溢出时自动轮播，点击区县后整页切换为该区县范围。
  */
-import { computed, onMounted, onScopeDispose, ref, type Component } from 'vue'
+import { computed, onMounted, onScopeDispose, ref, shallowRef, watch, type Component } from 'vue'
 import { RouterLink, useRouter, type RouteLocationRaw } from 'vue-router'
 import { RefreshCw } from '@lucide/vue'
 import DashboardRiskMap from './DashboardRiskMap.vue'
 import { alertPath, alertStatuses, alertTypes, type AlertCounts } from '../lib/alerts'
-import { dashboardNumber, dashboardPercent, dashboardTime, type DashboardAlert } from '../lib/dashboard'
+import { canOpenDashboardScope, dashboardNumber, dashboardPercent, dashboardTime, type DashboardAlert } from '../lib/dashboard'
 import { vDashboardScroll } from '../lib/dashboardAutoScroll'
-import { riskAlertSegments } from '../lib/dashboardRiskAnalysis'
+import { newHighAlertIds } from '../lib/dashboardMetrics'
+import { activeRiskAlertCount, riskAlertSegments } from '../lib/dashboardRiskAnalysis'
 import type { DistrictResponse, ResponseSummary } from '../lib/districtResponse'
 import { canVisit, session, type DashboardArea } from '../lib/session'
 
@@ -26,24 +27,27 @@ const props = defineProps<{
   alerts?: readonly DashboardAlert[]; counts?: AlertCounts; summary?: ResponseSummary; detail?: DistrictResponse
   indicators: readonly Indicator[]; loading: boolean; failed: boolean
   detailLoading: boolean; detailFailed: boolean
-  summaryLoading: boolean; summaryFailed: boolean; syncing: boolean
+  summaryLoading: boolean; summaryFailed: boolean; syncing: boolean; canSync: boolean; syncFailure: string; syncMessage: string
 }>()
 const emit = defineEmits<{ select: [district: string | null]; sync: []; retrySummary: []; retryDetail: [] }>()
 const router = useRouter()
 const filter = ref<'all' | StatusKey>('all')
-const filters = (['all', 'pending', 'processing', 'closed'] as const).map(key => ({
-  key, label: key === 'all' ? '全部' : alertStatuses[key],
-}))
+const recentCount = computed(() => props.alerts?.length)
+const recentCaption = computed(() =>
+  recentCount.value === undefined ? '近期预警' : `最近 ${dashboardNumber(recentCount.value)} 条预警`)
+const filters = computed(() => (['all', 'pending', 'processing', 'closed'] as const).map(key => ({
+  key, label: key === 'all' ? '全部近期' : alertStatuses[key],
+  count: key === 'all' ? recentCount.value : props.alerts?.filter(item => item.status === key).length,
+})))
 // 本页签里的“查看全部”等入口指向站内预警列表本身，而不是回到驾驶舱的预警页签。
 const alertsListLocation: RouteLocationRaw = { path: alertPath }
-const pendingListLocation: RouteLocationRaw = { path: alertPath, query: { status: 'pending' } }
 
-const active = computed(() => props.counts ? props.counts.pending + props.counts.processing : undefined)
+const active = computed(() => activeRiskAlertCount(props.counts))
 const segments = computed(() => riskAlertSegments(props.counts))
 const conclusion = computed(() => {
   if (!props.counts?.total) return props.loading ? '正在读取预警…' : props.failed ? '暂时无法读取预警' : '当前范围暂无预警'
   const parts = [`待处理 ${dashboardNumber(props.counts.pending)}`, `处理中 ${dashboardNumber(props.counts.processing)}`]
-  if (worst.value) parts.push(`预警最集中在${worst.value.district}（${worst.value.pendingAlerts} 条），建议优先督办`)
+  if (props.selected === null && worst.value) parts.push(`预警最集中在${worst.value.district}（${worst.value.pendingAlerts} 条），建议优先督办`)
   return parts.join('，') + '。'
 })
 const worst = computed(() => [...(props.summary?.items ?? [])]
@@ -64,7 +68,7 @@ const feed = computed(() => (props.alerts ?? []).filter(item => filter.value ===
 const paneStatus = computed(() => props.loading ? '正在读取当前范围…' : props.failed ? '暂时无法读取数据' : '暂无数据')
 const feedStatus = computed(() => {
   if (!props.alerts) return paneStatus.value
-  return props.alerts.length ? '当前筛选下暂无预警' : '当前范围暂无预警'
+  return props.alerts.length ? '近期预警中暂无此状态的记录' : '当前范围暂无近期预警'
 })
 
 /**
@@ -79,7 +83,7 @@ function canOpen(to: RouteLocationRaw) {
 /**
  * 用途 返回预警办理状态在原有列表中的过滤入口。
  * 参数 status 为待处理、处理中或已关闭。
-* 返回值 站内预警列表的真实状态筛选路由。
+ * 返回值 站内预警列表的真实状态筛选路由。
  */
 function statusLocation(status: StatusKey): RouteLocationRaw {
   return { path: alertPath, query: { status } }
@@ -121,7 +125,25 @@ function escapeDistrict(event: KeyboardEvent) {
   if (event.key === 'Escape' && !event.defaultPrevented && props.selected !== null && !props.locked) emit('select', null)
 }
 onMounted(() => window.addEventListener('keydown', escapeDistrict))
-onScopeDispose(() => window.removeEventListener('keydown', escapeDistrict))
+const highlighted = shallowRef(new Set<string>())
+let highlightTimer: ReturnType<typeof setTimeout> | undefined
+watch(() => [props.selected, props.alerts] as const, ([district, current], [oldDistrict, previous]) => {
+  if (district !== oldDistrict) {
+    clearTimeout(highlightTimer)
+    highlighted.value = new Set()
+    return
+  }
+  if (!current) return
+  const ids = newHighAlertIds(previous, current)
+  if (!ids.length) return
+  clearTimeout(highlightTimer)
+  highlighted.value = new Set(ids)
+  highlightTimer = setTimeout(() => { highlighted.value = new Set() }, 8_000)
+})
+onScopeDispose(() => {
+  window.removeEventListener('keydown', escapeDistrict)
+  clearTimeout(highlightTimer)
+})
 </script>
 
 <template>
@@ -151,7 +173,7 @@ onScopeDispose(() => window.removeEventListener('keydown', escapeDistrict))
             </div>
             <ul v-if="segments.length" class="fs-legend">
               <li v-for="item in segments" :key="item.status">
-                <component :is="canOpen(statusLocation(item.status)) ? RouterLink : 'span'" class="legend-link"
+                <component :is="canOpenDashboardScope(router, statusLocation(item.status), selected) ? RouterLink : 'span'" class="legend-link"
                   :to="statusLocation(item.status)">
                   <i class="dot" :style="{ background: item.color }"></i><span class="label">{{ item.label }}</span>
                   <span class="val">{{ item.count }} · {{ Math.round(item.percent) }}%</span>
@@ -163,10 +185,10 @@ onScopeDispose(() => window.removeEventListener('keydown', escapeDistrict))
         </section>
 
         <section class="card glass">
-          <div class="card-head"><h3>严重度分布</h3><span class="cap">当前范围预警</span></div>
+          <div class="card-head"><h3>严重度分布</h3><span class="cap">{{ recentCaption }}</span></div>
           <ul v-if="alerts?.length" class="risk-rows">
             <li v-for="row in severityRows" :key="row.severity">
-              <component :is="canOpen(severityLocation(row.severity)) ? RouterLink : 'span'" class="risk-row"
+              <component :is="canOpenDashboardScope(router, severityLocation(row.severity), selected) ? RouterLink : 'span'" class="risk-row"
                 :to="severityLocation(row.severity)">
                 <span class="label">{{ row.label }}</span>
                 <span class="bar" :class="'r-' + row.level">
@@ -178,15 +200,17 @@ onScopeDispose(() => window.removeEventListener('keydown', escapeDistrict))
               </component>
             </li>
           </ul>
-          <p v-else class="panel-status" role="status">{{ alerts ? '当前范围暂无预警' : paneStatus }}</p>
+          <p v-else class="panel-status" role="status">{{ alerts ? '当前范围暂无近期预警' : paneStatus }}</p>
         </section>
 
         <section class="card glass grow">
           <div class="card-head"><h3>数据同步</h3><span class="cap">每 30 秒自动刷新</span></div>
           <p class="panel-status">预警由已登记隐患按预警规则生成；隐患登记、整改逾期等事件触发后即时产生新预警。</p>
-          <button class="chip sync-button" type="button" :disabled="syncing" @click="emit('sync')">
+          <button v-if="canSync" class="chip sync-button" type="button" title="同步全域预警" :disabled="syncing" @click="emit('sync')">
             <RefreshCw :class="{ spinning: syncing }" aria-hidden="true" />{{ syncing ? '同步中…' : '立即同步' }}
           </button>
+          <p v-if="syncFailure" class="panel-status" role="alert">{{ syncFailure }}</p>
+          <p v-else-if="syncMessage" class="panel-status" role="status">{{ syncMessage }}</p>
         </section>
       </aside>
 
@@ -194,7 +218,7 @@ onScopeDispose(() => window.removeEventListener('keydown', escapeDistrict))
         <DashboardRiskMap presentation="alerts" :summary="summary" :detail="detail" :selected="selected" :scope="scope"
           :area="area" :locked="locked" :starting-rank="false" :summary-loading="summaryLoading"
           :summary-failed="summaryFailed" :loading="detailLoading" :failed="detailFailed" :active-alerts="active"
-          :can-open="canOpen" :scoped-alerts-location="pendingListLocation" @select="emit('select', $event)"
+          :can-open="canOpen" @select="emit('select', $event)"
           @retry-summary="emit('retrySummary')" @retry-detail="emit('retryDetail')" />
         <div class="map-bottom">
           <section class="card glass">
@@ -218,43 +242,44 @@ onScopeDispose(() => window.removeEventListener('keydown', escapeDistrict))
             </p>
           </section>
           <section class="card glass">
-            <div class="card-head"><h3>预警类型</h3>
-              <RouterLink v-if="canOpen(alertsListLocation)" class="link" :to="alertsListLocation">预警列表 →</RouterLink>
+            <div class="card-head"><h3>预警类型</h3><span class="cap">{{ recentCaption }}</span>
+              <RouterLink v-if="canOpenDashboardScope(router, alertsListLocation, selected)" class="link" :to="alertsListLocation">预警列表 →</RouterLink>
             </div>
             <div v-if="typeRows.length" v-dashboard-scroll class="roll-viewport" tabindex="0" aria-label="预警类型分布">
               <ul class="top-list" data-dashboard-loop-original>
                 <li v-for="item in typeRows" :key="item.type">
-                  <component :is="canOpen(alertsListLocation) ? RouterLink : 'span'" class="top-row" :to="alertsListLocation">
+                  <span class="top-row">
                     <span class="top-head"><span class="label">{{ item.label }}</span><span class="val">{{ item.count }}<small> 条</small></span></span>
                     <span class="bar" :class="{ amber: item === typeRows[0] }">
                       <i :style="{ width: item.count * 100 / (typeRows[0]?.count || 1) + '%' }"></i>
                     </span>
-                  </component>
+                  </span>
                 </li>
               </ul>
               <ul class="top-list roll-copy" data-dashboard-loop-copy aria-hidden="true" hidden></ul>
             </div>
-            <p v-else class="panel-status" role="status">{{ alerts ? '当前范围暂无预警' : paneStatus }}</p>
+            <p v-else class="panel-status" role="status">{{ alerts ? '当前范围暂无近期预警' : paneStatus }}</p>
           </section>
         </div>
       </section>
 
       <aside class="risk-right alerts-feed" aria-label="预警流">
         <section class="card glass feed-card">
-          <div class="card-head"><h3>预警流</h3>
-            <RouterLink v-if="canOpen(alertsListLocation)" class="link" :to="alertsListLocation">查看全部 →</RouterLink>
+          <div class="card-head"><h3>预警流</h3><span class="cap">{{ recentCaption }}</span>
+            <RouterLink v-if="canOpenDashboardScope(router, alertsListLocation, selected)" class="link" :to="alertsListLocation">查看全部 →</RouterLink>
           </div>
-          <div class="feed-filter" role="group" aria-label="预警状态筛选">
+          <div class="feed-filter" role="group" aria-label="近期预警状态筛选">
             <button v-for="option in filters" :key="option.key" class="chip mini" type="button"
               :class="{ active: filter === option.key }" :aria-pressed="filter === option.key" @click="filter = option.key">
-              {{ option.label }}<template v-if="option.key !== 'all' && counts"> {{ dashboardNumber(counts[option.key]) }}</template>
+              {{ option.label }}<template v-if="option.count !== undefined"> {{ dashboardNumber(option.count) }}</template>
             </button>
           </div>
-          <div v-if="feed.length" v-dashboard-scroll class="roll-viewport" tabindex="0" aria-label="实时预警列表">
+          <div v-if="feed.length" v-dashboard-scroll class="roll-viewport" tabindex="0" aria-label="当前范围近期预警列表">
             <ul class="mini-list" data-dashboard-loop-original>
-              <li v-for="item in feed" :key="item.id">
+              <li v-for="item in feed" :key="item.id" :class="{ 'new-alert': highlighted.has(item.id) }">
                 <component :is="canOpen(alertLocation(item.id)) ? RouterLink : 'span'" :to="alertLocation(item.id)">
                   <span class="alert-time">{{ dashboardTime(item.triggeredAt) }}</span>
+                  <b v-if="highlighted.has(item.id)" class="alert-new-label">新增</b>
                   <span class="tag" :class="item.severity === 'medium' ? 'tag-mid' : 'tag-' + item.severity">
                     {{ item.severity === 'high' ? '高' : item.severity === 'medium' ? '中' : '低' }}
                   </span>{{ item.systemName }}<span class="when">{{ alertStatuses[item.status as StatusKey] }}</span>
@@ -271,7 +296,7 @@ onScopeDispose(() => window.removeEventListener('keydown', escapeDistrict))
 
     <footer class="risk-bottom">
       <div class="strip-inner">
-        <component v-for="item in indicators" :key="item.label" :is="canOpen(item.path) ? RouterLink : 'div'" :to="item.path" class="strip-item">
+        <component v-for="item in indicators" :key="item.label" :is="canOpenDashboardScope(router, item.path, selected) ? RouterLink : 'div'" :to="item.path" class="strip-item">
           <component :is="item.icon" class="ico" aria-hidden="true" />
           <span class="label">{{ item.label }}</span><span class="val">{{ item.value ?? '暂无' }}</span>
         </component>

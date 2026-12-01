@@ -145,6 +145,52 @@ func assertFilingContentPrecheck(t *testing.T, hit requestAccess, county *http.C
 		t.Fatalf("真实正文未形成对应的用章异常及段落位置: %+v", seal)
 	}
 	hit(county, "GET", base+other+"/prechecks/"+job.ID, nil, 404)
+	assertFilingIssueReviews(t, hit, county, own, other, job)
+}
+
+// assertFilingIssueReviews 用途 验证同一备案的逐条复核及历史归档可从真实接口读取。
+// 参数 t、hit、county、own、other、job 为测试、路由、会话、两个备案及完成任务。
+// 返回值 无。
+func assertFilingIssueReviews(t *testing.T, hit requestAccess, county *http.Cookie, own, other string, job precheck.Job) {
+	t.Helper()
+	base := "/api/v1/filings/" + own + "/prechecks"
+	path := base + "/" + job.ID + "/issues"
+	var page struct {
+		MaterialRevision int64 `json:"materialRevision"`
+		Available        bool  `json:"available"`
+		Items            []struct {
+			ID, RuleID, Status string
+			IssueID            string `json:"issueId"`
+		} `json:"items"`
+	}
+	result := hit(county, "GET", path, nil, 200)
+	if err := json.Unmarshal(result.Body.Bytes(), &page); err != nil || !page.Available {
+		t.Fatalf("逐条问题不可读取：%s，%v", result.Body.String(), err)
+	}
+	var issue string
+	for _, item := range page.Items {
+		if item.RuleID == "seals" && item.Status == "confirmed" {
+			issue = item.IssueID
+			break
+		}
+	}
+	if issue == "" {
+		t.Fatal("本地规则发现没有保存为可核验的问题")
+	}
+	hit(county, "GET", "/api/v1/filings/"+other+"/prechecks/"+job.ID+"/issues", nil, 404)
+	decision := map[string]any{"materialRevision": page.MaterialRevision, "expectedVersion": 0,
+		"decision": "confirmed", "remark": "逐条核实原件"}
+	hit(county, "PUT", path+"/"+issue+"/review", decision, 200)
+	hit(county, "PUT", path+"/"+issue+"/review", decision, 409)
+	manual := map[string]any{"materialRevision": page.MaterialRevision, "ruleId": "carried_data",
+		"attachmentId": job.Checks[3].Evidence[0].AttachmentID, "location": "第 2 段", "message": "人工补录的数据口径异常"}
+	hit(county, "POST", path, manual, 201)
+	hit(county, "POST", base, nil, 202)
+	history := hit(county, "GET", path, nil, 200).Body.String()
+	if !strings.Contains(history, "人工补录的数据口径异常") || !strings.Contains(history, "逐条核实原件") {
+		t.Fatalf("批次归档后丢失人工复核：%s", history)
+	}
+	hit(county, "PUT", path+"/"+issue+"/review", decision, 409)
 }
 
 // assertFilingMaterialReview 检查真实接口保存、拒绝跨区和并发旧版本写入。

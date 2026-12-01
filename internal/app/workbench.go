@@ -11,6 +11,7 @@ import (
 	"grade-business/internal/alerts"
 	"grade-business/internal/hazards"
 	"grade-business/internal/httpx"
+	"grade-business/internal/workflowreminders"
 )
 
 type overview struct {
@@ -51,6 +52,16 @@ type ReviewWindows struct {
 	ReportDays         int
 	ImplementationDays int
 	RemediationDays    int
+}
+
+// DeadlineWindows 用途为向工作台、提醒及驾驶舱提供同一份审核时限参数。
+// 参数 无，接收者为服务启动时加载的审核配置。
+// 返回值 对应任务投影各审核阶段的工作日配置。
+func (w ReviewWindows) DeadlineWindows() workflowreminders.Windows {
+	return workflowreminders.Windows{
+		FilingInitial: w.FilingDays, FilingFinal: w.FilingFinalDays, Report: w.ReportDays,
+		Implementation: w.ImplementationDays, Remediation: w.RemediationDays,
+	}
 }
 
 type reviewDeadlineCounts struct {

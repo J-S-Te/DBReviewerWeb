@@ -55,6 +55,7 @@ const comparisonScopeNote = "按当前所选范围统计，风险指数取当前
 
 // comparisonSQL 在同一语句快照内统计三个窗口的流量与存量。
 //
+// 窗口包含起点并排除终点，历史窗口的终点是末日之后的北京时间零点。
 // 流量型指标按事件发生时间落在窗口内计数；存量型指标按窗口末时点重放，
 // 即"在该时点已创建且尚未销项"的隐患与"在该时点已触发且尚未关闭"的预警。
 // 通过当前所选范围获取业务记录，风险指数只用有效备案关联隐患。
@@ -63,36 +64,34 @@ const comparisonSQL = dashboardScopeSQL + `, business_clock AS (
            (statement_timestamp() AT TIME ZONE 'Asia/Shanghai')::date AS today,
            ((statement_timestamp() AT TIME ZONE 'Asia/Shanghai')::date - interval '1 year')::date AS year_ago
 ), compare_windows AS (
-    -- 本期统计截至查询时刻，历史窗口覆盖截止日在北京时间的完整自然日。
     SELECT 'current'::text AS tag,
-           b.as_of AS end_at,
-           b.today AS end_day,
+           b.as_of AS end_at, b.today AS end_day,
            (b.today - ($3::int - 1))::timestamp AT TIME ZONE 'Asia/Shanghai' AS start_at
     FROM business_clock b
     UNION ALL
-    SELECT 'previous', ((b.today - $3::int + 1)::timestamp AT TIME ZONE 'Asia/Shanghai' - interval '1 microsecond'),
-           (b.today - $3::int),
+    SELECT 'previous', (b.today - ($3::int - 1))::timestamp AT TIME ZONE 'Asia/Shanghai',
+           b.today - $3::int,
            (b.today - ($3::int * 2 - 1))::timestamp AT TIME ZONE 'Asia/Shanghai'
     FROM business_clock b
     UNION ALL
-    SELECT 'yearAgo', ((b.year_ago + 1)::timestamp AT TIME ZONE 'Asia/Shanghai' - interval '1 microsecond'),
+    SELECT 'yearAgo', (b.year_ago + 1)::timestamp AT TIME ZONE 'Asia/Shanghai',
            b.year_ago,
            (b.year_ago - ($3::int - 1))::timestamp AT TIME ZONE 'Asia/Shanghai'
     FROM business_clock b
 ), compare_cases AS (
     SELECT
       count(*) FILTER (WHERE w.tag='current' AND c.kind='filing'
-        AND c.created_at BETWEEN w.start_at AND w.end_at) AS cur_filings,
+        AND c.created_at >= w.start_at AND c.created_at < w.end_at) AS cur_filings,
       count(*) FILTER (WHERE w.tag='previous' AND c.kind='filing'
-        AND c.created_at BETWEEN w.start_at AND w.end_at) AS prev_filings,
+        AND c.created_at >= w.start_at AND c.created_at < w.end_at) AS prev_filings,
       count(*) FILTER (WHERE w.tag='yearAgo' AND c.kind='filing'
-        AND c.created_at BETWEEN w.start_at AND w.end_at) AS year_filings,
+        AND c.created_at >= w.start_at AND c.created_at < w.end_at) AS year_filings,
       count(*) FILTER (WHERE w.tag='current' AND c.kind='report'
-        AND c.created_at BETWEEN w.start_at AND w.end_at) AS cur_reports,
+        AND c.created_at >= w.start_at AND c.created_at < w.end_at) AS cur_reports,
       count(*) FILTER (WHERE w.tag='previous' AND c.kind='report'
-        AND c.created_at BETWEEN w.start_at AND w.end_at) AS prev_reports,
+        AND c.created_at >= w.start_at AND c.created_at < w.end_at) AS prev_reports,
       count(*) FILTER (WHERE w.tag='yearAgo' AND c.kind='report'
-        AND c.created_at BETWEEN w.start_at AND w.end_at) AS year_reports
+        AND c.created_at >= w.start_at AND c.created_at < w.end_at) AS year_reports
     FROM (SELECT kind,created_at,discarded_at FROM scope_filings
           UNION ALL SELECT kind,created_at,discarded_at FROM scope_reports) c
     CROSS JOIN compare_windows w
@@ -100,22 +99,22 @@ const comparisonSQL = dashboardScopeSQL + `, business_clock AS (
 ), compare_alerts AS (
     SELECT
       count(*) FILTER (WHERE w.tag='current'
-        AND a.triggered_at BETWEEN w.start_at AND w.end_at) AS cur_triggered,
+        AND a.triggered_at >= w.start_at AND a.triggered_at < w.end_at) AS cur_triggered,
       count(*) FILTER (WHERE w.tag='previous'
-        AND a.triggered_at BETWEEN w.start_at AND w.end_at) AS prev_triggered,
+        AND a.triggered_at >= w.start_at AND a.triggered_at < w.end_at) AS prev_triggered,
       count(*) FILTER (WHERE w.tag='yearAgo'
-        AND a.triggered_at BETWEEN w.start_at AND w.end_at) AS year_triggered,
-      count(*) FILTER (WHERE w.tag='current' AND a.triggered_at <= w.end_at
-        AND (a.closed_at IS NULL OR a.closed_at > w.end_at)) AS cur_active,
-      count(*) FILTER (WHERE w.tag='previous' AND a.triggered_at <= w.end_at
-        AND (a.closed_at IS NULL OR a.closed_at > w.end_at)) AS prev_active,
-      count(*) FILTER (WHERE w.tag='yearAgo' AND a.triggered_at <= w.end_at
-        AND (a.closed_at IS NULL OR a.closed_at > w.end_at)) AS year_active
+        AND a.triggered_at >= w.start_at AND a.triggered_at < w.end_at) AS year_triggered,
+      count(*) FILTER (WHERE w.tag='current' AND a.triggered_at < w.end_at
+        AND (a.closed_at IS NULL OR a.closed_at >= w.end_at)) AS cur_active,
+      count(*) FILTER (WHERE w.tag='previous' AND a.triggered_at < w.end_at
+        AND (a.closed_at IS NULL OR a.closed_at >= w.end_at)) AS prev_active,
+      count(*) FILTER (WHERE w.tag='yearAgo' AND a.triggered_at < w.end_at
+        AND (a.closed_at IS NULL OR a.closed_at >= w.end_at)) AS year_active
     FROM scope_alerts a CROSS JOIN compare_windows w
 ), hazard_windows AS (
     SELECT w.tag, w.start_at, w.end_at, h.closed_at, h.severity,
-           (h.registration_filing_id IS NULL OR h.dispatched_at <= w.end_at)
-               AND (h.closed_at IS NULL OR h.closed_at > w.end_at) AS open,
+           (h.registration_filing_id IS NULL OR h.dispatched_at < w.end_at)
+               AND (h.closed_at IS NULL OR h.closed_at >= w.end_at) AS open,
            (` + eligibleIndustrySQL + `) AS risk_eligible,
            CASE WHEN w.tag='current' THEN h.status
                 WHEN previous_transition.to_status IS NOT NULL THEN previous_transition.to_status
@@ -124,17 +123,17 @@ const comparisonSQL = dashboardScopeSQL + `, business_clock AS (
            CASE WHEN extension.version IS NULL THEN to_char(h.deadline,'YYYY-MM-DD')
                 ELSE extension.before_deadline END < to_char(w.end_day,'YYYY-MM-DD') AS overdue
     FROM scope_hazards h JOIN scope_filings f ON f.id=h.scope_filing_id
-    JOIN compare_windows w ON h.created_at <= w.end_at
+    JOIN compare_windows w ON h.created_at < w.end_at
     LEFT JOIN LATERAL (
         SELECT e.to_status
         FROM hazard_events e WHERE w.tag<>'current' AND e.hazard_id=h.id
-          AND e.from_status<>e.to_status AND e.occurred_at <= w.end_at
+          AND e.from_status<>e.to_status AND e.occurred_at < w.end_at
         ORDER BY e.occurred_at DESC,e.version DESC LIMIT 1
     ) previous_transition ON true
     LEFT JOIN LATERAL (
         SELECT e.from_status FROM hazard_events e
         WHERE w.tag<>'current' AND previous_transition.to_status IS NULL
-          AND e.hazard_id=h.id AND e.from_status<>e.to_status AND e.occurred_at > w.end_at
+          AND e.hazard_id=h.id AND e.from_status<>e.to_status AND e.occurred_at >= w.end_at
         ORDER BY e.occurred_at,e.version LIMIT 1
     ) next_transition ON true
     LEFT JOIN LATERAL (
@@ -142,14 +141,14 @@ const comparisonSQL = dashboardScopeSQL + `, business_clock AS (
         SELECT substring(e.comment FROM '^整改期限由 ([0-9]{4}-[0-9]{2}-[0-9]{2}) 延至 ') AS before_deadline,
                e.version
         FROM hazard_events e WHERE w.tag<>'current' AND e.hazard_id=h.id
-          AND e.action='extend_deadline' AND e.occurred_at > w.end_at
+          AND e.action='extend_deadline' AND e.occurred_at >= w.end_at
         ORDER BY e.occurred_at,e.version LIMIT 1
     ) extension ON true
 ), compare_hazards AS (
     SELECT
-      count(*) FILTER (WHERE tag='current' AND closed_at BETWEEN start_at AND end_at) AS cur_closed,
-      count(*) FILTER (WHERE tag='previous' AND closed_at BETWEEN start_at AND end_at) AS prev_closed,
-      count(*) FILTER (WHERE tag='yearAgo' AND closed_at BETWEEN start_at AND end_at) AS year_closed,
+      count(*) FILTER (WHERE tag='current' AND closed_at >= start_at AND closed_at < end_at) AS cur_closed,
+      count(*) FILTER (WHERE tag='previous' AND closed_at >= start_at AND closed_at < end_at) AS prev_closed,
+      count(*) FILTER (WHERE tag='yearAgo' AND closed_at >= start_at AND closed_at < end_at) AS year_closed,
       count(*) FILTER (WHERE tag='current' AND open) AS cur_open,
       count(*) FILTER (WHERE tag='previous' AND open) AS prev_open,
       count(*) FILTER (WHERE tag='yearAgo' AND open) AS year_open,
@@ -162,9 +161,9 @@ const comparisonSQL = dashboardScopeSQL + `, business_clock AS (
       count(*) FILTER (WHERE tag='current' AND open AND risk_eligible AND overdue) AS cur_overdue,
       count(*) FILTER (WHERE tag='previous' AND open AND risk_eligible AND overdue) AS prev_overdue,
       count(*) FILTER (WHERE tag='yearAgo' AND open AND risk_eligible AND overdue) AS year_overdue,
-      count(*) FILTER (WHERE tag='current' AND closed_at <= end_at) AS cur_closed_total,
-      count(*) FILTER (WHERE tag='previous' AND closed_at <= end_at) AS prev_closed_total,
-      count(*) FILTER (WHERE tag='yearAgo' AND closed_at <= end_at) AS year_closed_total,
+      count(*) FILTER (WHERE tag='current' AND closed_at < end_at) AS cur_closed_total,
+      count(*) FILTER (WHERE tag='previous' AND closed_at < end_at) AS prev_closed_total,
+      count(*) FILTER (WHERE tag='yearAgo' AND closed_at < end_at) AS year_closed_total,
       count(*) FILTER (WHERE tag='current') AS cur_registered_total,
       count(*) FILTER (WHERE tag='previous') AS prev_registered_total,
       count(*) FILTER (WHERE tag='yearAgo') AS year_registered_total,

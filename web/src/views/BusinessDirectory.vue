@@ -168,14 +168,15 @@ function closeEditor() {
  * 返回值 当前表单经过整理的请求字段。
  */
 function entryBody(kind: DirectoryCollection) {
-  const name = fields.name.trim()
+  const common = { name: fields.name.trim(), code: fields.code.trim() }
   if (kind === 'units') return {
-    name, code: fields.code.trim().toUpperCase(), classification: fields.classification.trim(),
-    district: fields.district.trim(),
+    name: common.name, classification: fields.classification.trim(),
+    ...(!selected.value?.codeManaged ? { code: common.code.toUpperCase() } : {}),
+    ...(!props.institutional ? { district: fields.district.trim() } : {}),
   }
-  if (kind === 'institutions') return { name, code: fields.code.trim(), validUntil: fields.validUntil }
+  if (kind === 'institutions') return { ...common, validUntil: fields.validUntil }
   return {
-    name, qualification: fields.qualification.trim(),
+    name: common.name, qualification: fields.qualification.trim(),
     certificateNo: fields.certificateNo.trim(), validUntil: fields.validUntil,
     ...(!props.institutional ? { institutionId: fields.institutionId } : {}),
   }
@@ -418,11 +419,16 @@ onScopeDispose(() => {
           <label v-if="!isPeople" class="field">
             <span>{{ collection === 'units' ? '统一社会信用代码' : '资质证书编号' }}</span>
             <input v-model="fields.code" :maxlength="collection === 'units' ? 18 : 80"
-              :pattern="collection === 'units' ? '[0-9A-Za-z]{18}' : undefined" required>
+              :pattern="collection === 'units' ? '[0-9A-Za-z]{18}' : undefined"
+              :readonly="selected?.codeManaged" required>
+            <small v-if="selected?.codeManaged" class="muted">已核定单位的信用代码由系统管理员维护</small>
           </label>
           <template v-if="collection === 'units'">
             <label class="field"><span>单位类型</span><input v-model="fields.classification" maxlength="80"></label>
-            <label class="field"><span>所属区县</span><input v-model="fields.district" maxlength="80"></label>
+            <label class="field"><span>所属区县</span>
+              <input v-model="fields.district" maxlength="80" :readonly="institutional"
+                :placeholder="institutional ? '由系统管理员核定' : undefined">
+            </label>
           </template>
           <template v-else>
             <label v-if="collection === 'people'" class="field">

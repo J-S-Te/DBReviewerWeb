@@ -40,10 +40,15 @@ const recordFilters = `
 // 参数 parameter 为查询中绑定标准区县列表的 SQL 参数位置。
 // 返回值 匹配可信单位标识及当前区县的 SQL 条件。
 func caseDistrictScope(parameter string) string {
-	return ` AND (` + parameter + `::text[] IS NULL OR EXISTS (
-	    SELECT 1 FROM directory_parties u
-	    WHERE u.id=COALESCE(f.directory_unit_id,c.directory_unit_id)
-	      AND u.kind='unit' AND btrim(u.district)=ANY(` + parameter + `::text[])))`
+	return " AND " + access.FilingDistrictScope("COALESCE(f.id,c.id)", parameter, false)
+}
+
+// caseReadScope 限定监管员读取本辖区已经提交的测评报告。
+// 参数 parameter 为绑定监管辖区列表的 SQL 参数，非监管员绑定 NULL。
+// 返回值 可接入业务查询的辖区和报告状态条件，已办理的历史报告按状态识别。
+func caseReadScope(parameter string) string {
+	return caseDistrictScope(parameter) +
+		" AND (c.kind<>'report' OR " + parameter + "::text[] IS NULL OR c.status<>'draft')"
 }
 
 // operatorFilingBinding 在运营者入口核对可信单位外键，并兼容已审或自主提交的历史记录。
@@ -154,7 +159,7 @@ func (s *Service) list(ctx context.Context, kind string, input listQuery) (listR
 	   AND (NOT $11::bool OR (c.operator_origin AND c.status='pending_initial' AND NOT EXISTS(
 	       SELECT 1 FROM filing_withdrawal_requests w
 	       WHERE w.resource='filings' AND w.resource_id=c.id AND w.status='pending')))` +
-		caseDistrictScope("$12") + `
+		caseReadScope("$12") + `
 	 ORDER BY c.created_at DESC,c.id DESC
 	 LIMIT $8`
 	rows, err := s.db.Query(ctx, query, kind, input.status, input.keyword, input.lifecycle, input.risk,
@@ -215,15 +220,15 @@ func (s *Service) detailInScope(ctx context.Context, kind, id, institution strin
 		   ) END,c.directory_person_id::text,c.directory_snapshot,
 		   c.classification_assessment,(c.operator_origin AND EXISTS(SELECT 1 FROM filing_withdrawal_requests w
 		      WHERE w.resource='filings' AND w.resource_id=c.id AND w.status='pending')),
-		   c.filing_number_provisional`+recordJoin+`
+		   c.filing_number_provisional,c.report_implementation_id::text`+recordJoin+`
 		 WHERE c.kind=$1 AND c.id=$2 AND c.discarded_at IS NULL
 		   AND ($3='' OR c.assessment_org=$3)
 		   AND ($4='' OR (c.kind='filing' AND c.organization_name=$4 AND`+operatorFilingBinding("$6")+`))`+
-		caseDistrictScope("$5"), kind, id, institution, operatorFilingScope(ctx), access.Districts(ctx), operatorUnitID(ctx))
+		caseReadScope("$5"), kind, id, institution, operatorFilingScope(ctx), access.Districts(ctx), operatorUnitID(ctx))
 	err := row.Scan(append(scanFields(&item.recordRow),
 		&item.FilingID, &item.Version, &profile, &item.operatorOrigin, &filingSubmittedAt, &item.ReceiptAvailable,
 		&item.AssessmentPersonID, &item.DirectorySnapshot, &item.Classification, &item.withdrawalPending,
-		&item.FilingNumberProvisional)...)
+		&item.FilingNumberProvisional, &item.ImplementationID)...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return recordDetail{}, ErrNotFound
 	}
@@ -231,13 +236,14 @@ func (s *Service) detailInScope(ctx context.Context, kind, id, institution strin
 		return recordDetail{}, err
 	}
 	item.AllowedActions = allowedActions(item.Status)
+	item.FilingAssociationLocked = profile == regulatorReportImportProfile
 	actor, authenticated := access.Current(ctx)
 	if item.withdrawalPending ||
 		(item.operatorOrigin && item.Status == pendingInitial && (!authenticated || (actor.Role != access.SystemAdmin && actor.Role != access.Regulator))) {
 		item.AllowedActions = []string{}
 	}
 	if profile == institutionSubmissionProfile {
-		item.RequiredMaterials = institutionReportMaterials
+		item.RequiredMaterials = requiredCaseMaterials(report, profile, item.ImplementationID != nil)
 	}
 	if filingSubmittedAt != nil {
 		item.SubmittedAt = filingSubmittedAt
@@ -288,7 +294,7 @@ func (s *Service) history(ctx context.Context, kind, id, institution string) ([]
 		WHERE c.id=$1 AND c.kind=$2 AND c.discarded_at IS NULL
 		  AND ($3='' OR (c.kind='filing' AND (e.id IS NOT NULL OR
 		    (c.organization_name=$3 AND`+operatorFilingBinding("$6")+`))))
-		  AND ($4='' OR c.assessment_org=$4)`+caseDistrictScope("$5")+`
+		  AND ($4='' OR c.assessment_org=$4)`+caseReadScope("$5")+`
 		ORDER BY e.id DESC`, id, kind, operatorFilingScope(ctx), institution, access.Districts(ctx), operatorUnitID(ctx))
 	return collectReviewHistory(rows, err)
 }

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onScopeDispose, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onMounted, onScopeDispose, ref, watch } from 'vue'
 import {
   Activity, ArrowLeft, ArrowRight, BellRing, Boxes, CalendarClock, ChartNoAxesCombined, CircleCheck,
   ClipboardList, ClipboardPenLine, FileChartColumn, FileSearch, Files, Maximize, Minimize, RefreshCw,
@@ -11,11 +11,8 @@ import DashboardDistribution from '../components/DashboardDistribution.vue'
 import DashboardRiskMap from '../components/DashboardRiskMap.vue'
 import DashboardOverviewTrend from '../components/DashboardOverviewTrend.vue'
 import DashboardScene from '../components/DashboardScene.vue'
-import DashboardAlertsPane from '../components/DashboardAlertsPane.vue'
-import DashboardStatsPane from '../components/DashboardStatsPane.vue'
-import DashboardRiskAnalysis from '../components/DashboardRiskAnalysis.vue'
 import { alertPath, alertStatuses, type AlertStatus } from '../lib/alerts'
-import { api, dashboardAccessEvent, sessionChangeKey } from '../lib/api'
+import { api, dashboardAccessEvent, errorText, sessionChangeKey } from '../lib/api'
 import { archivePaths } from '../lib/archives'
 import {
   dashboardNumber, dashboardPath, dashboardPercent, dashboardTabFlag, dashboardTime, useDashboard,
@@ -39,6 +36,9 @@ const tabs = {
   alerts: { label: '实时预警', icon: BellRing },
   statistics: { label: '统计分析', icon: ChartNoAxesCombined },
 }
+const DashboardRiskAnalysis = defineAsyncComponent(() => import('../components/DashboardRiskAnalysis.vue'))
+const DashboardAlertsPane = defineAsyncComponent(() => import('../components/DashboardAlertsPane.vue'))
+const DashboardStatsPane = defineAsyncComponent(() => import('../components/DashboardStatsPane.vue'))
 const route = useRoute()
 const router = useRouter()
 const tabSessionKey = 'grade-business.dashboard-standalone'
@@ -353,14 +353,26 @@ async function refreshScreen() {
   await Promise.all([refresh(), districts.refresh(), districtDetail.refresh()])
 }
 
-/** 手动同步本地预警，并联动刷新整屏数据。 */
 const alertSyncing = ref(false)
+const alertSyncFailure = ref('')
+const alertSyncMessage = ref('')
+const canSyncAlerts = computed(() => session.value?.permissions.includes('admin.monitor.rule.config') === true)
+
+/**
+ * 用途 管理员手动同步预警并刷新当前大屏数据。
+ * 参数 无，执行范围由服务端同步接口确定。
+ * 返回值 同步与刷新完成任务，失败原因在预警页展示。
+ */
 async function syncAlerts() {
-  if (alertSyncing.value) return
+  if (!canSyncAlerts.value || alertSyncing.value) return
+  alertSyncFailure.value = alertSyncMessage.value = ''
   alertSyncing.value = true
   try {
-    await api('/alerts/sync', { method: 'POST' })
+    const result = await api<{ created: number }>(alertPath + '/sync', { method: 'POST' })
+    alertSyncMessage.value = result.created ? `本次新增 ${result.created} 条预警。` : '本次同步没有新增预警。'
     await refreshScreen()
+  } catch (error) {
+    alertSyncFailure.value = errorText(error)
   } finally {
     alertSyncing.value = false
   }
@@ -578,8 +590,8 @@ onScopeDispose(() => {
                   <span class="metric-head">
                     <span class="metric-label">{{ item.label }}</span>
                     <span class="delta-chip" :class="item.period.tone"
-                      :title="`${item.period.text} · ${item.period.title}。${item.year.text} · ${item.year.title}`"
-                      :aria-label="`${item.period.text}，${item.year.text}`">{{ overviewPeriod(item.period) }}</span>
+                      :title="[item.period, item.year, item.scope].flatMap(chip => chip ? [chip.text + ' · ' + chip.title] : []).join('。')"
+                      :aria-label="[item.period.text, item.year.text, item.scope?.text].filter(Boolean).join('，')">{{ overviewPeriod(item.period) }}</span>
                   </span>
                   <span class="metric-row">
                     <strong class="metric-value">{{ item.value }}</strong>
@@ -743,7 +755,7 @@ onScopeDispose(() => {
         :indicators="footerFigures" :loading="metricsLoading" :failed="metricsFailed"
         :detail-loading="scopedLoading" :detail-failed="scopedFailed"
         :summary-loading="districts.loading.value" :summary-failed="districts.failed.value"
-        :syncing="alertSyncing" @select="selectDistrict"
+        :syncing="alertSyncing" :can-sync="canSyncAlerts" :sync-failure="alertSyncFailure" :sync-message="alertSyncMessage" @select="selectDistrict"
         @sync="syncAlerts" @retry-summary="districts.refresh" @retry-detail="districtDetail.refresh" />
 
       <DashboardStatsPane v-else-if="tab === 'statistics'"

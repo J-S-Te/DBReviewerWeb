@@ -14,16 +14,13 @@ type ReviewCheckpoints interface {
 	BeforeRequest(context.Context) error
 }
 
-const checkpointProtocol = "filing-precheck-evidence-v1"
+const checkpointProtocol = "filing-precheck-evidence-v5"
 
 // checkpointKeys 用途 按完整输入生成独立的材料及整批指纹。
 // 参数 docs 为按原件位置解析的本批材料，unit 为同次读取的名录信息。
 // 返回值 整批指纹、按当前材料顺序排列的单件指纹及编码错误。
 func (d *DeepSeek) checkpointKeys(docs []Document, unit Unit) (string, []string, error) {
-	profile, err := fingerprint(
-		checkpointProtocol, d.Profile(), auditSystemPrompt, documentReviewPrompt,
-		summaryReviewPrompt, Rules(), unit,
-	)
+	profile, err := d.checkpointProfile(unit)
 	if err != nil {
 		return "", nil, err
 	}
@@ -36,6 +33,14 @@ func (d *DeepSeek) checkpointKeys(docs []Document, unit Unit) (string, []string,
 	}
 	batch, err := fingerprint("batch", profile, keys)
 	return batch, keys, err
+}
+
+// checkpointProfile 用途 将审核规则、解析协议和模型输入配置纳入检查点。
+// 参数 unit 为本次审核的单位名录。
+// 返回值 可用于材料或分块检查点的配置指纹及编码错误。
+func (d *DeepSeek) checkpointProfile(unit Unit) (string, error) {
+	return fingerprint(checkpointProtocol, d.Profile(), auditSystemPrompt, documentReviewPrompt,
+		classificationReportReviewPrompt, summaryReviewPrompt, structuredReviewPrompt, Rules(), unit)
 }
 
 // fingerprint 用途 以分隔编码计算审核内容指纹，持久化仅使用摘要。

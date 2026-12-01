@@ -6,6 +6,7 @@ import AsyncState from '../components/AsyncState.vue'
 import ClassificationAssessmentPanel from '../components/ClassificationAssessment.vue'
 import DirectoryPicker from '../components/DirectoryPicker.vue'
 import { api, ApiError, errorText, isAbort, params } from '../lib/api'
+import { institutionReportConclusions } from '../lib/assessmentHistory'
 import type { ClassificationAssessment, ClassificationInput } from '../lib/classification'
 import { caseLabels, levels, risks, type CaseDetail, type CaseKind, type CaseMutation, type CaseSummary, type Page } from '../lib/domain'
 import { queryValue } from '../lib/paging'
@@ -24,6 +25,8 @@ const scopeQuery = computed(() => props.institutional ? { institution: instituti
 const resourceURL = computed(() => path.value + params(scopeQuery.value))
 const returnTo = computed(() => ({ path: path.value, query: scopeQuery.value }))
 const label = computed(() => caseLabels[props.kind])
+const reportRatingLabel = computed(() => props.institutional ? '等级测评结论' : '风险级别')
+const reportRatingOptions = computed(() => props.institutional ? institutionReportConclusions : risks)
 const blank = {
   number: '', systemName: '', organizationName: '', assessmentOrg: '', level: '', filingId: '', risk: '',
   assessmentPersonId: '',
@@ -38,6 +41,8 @@ const lockedNumber = computed(() => props.kind === 'filings'
 const optionalNumber = computed(() => props.kind === 'filings' && !lockedNumber.value
   && (props.institutional || provisionalNumber.value))
 const requireNumber = computed(() => showNumber.value && !optionalNumber.value && !lockedNumber.value)
+const optionalAssessmentOrg = computed(() => props.operator && props.kind === 'filings')
+const assessmentOrgLabel = computed(() => optionalAssessmentOrg.value ? '测评机构（选填）' : '测评机构')
 const version = ref<number>()
 const classificationInitial = ref<ClassificationAssessment>()
 const classificationInput = ref<ClassificationInput>()
@@ -48,6 +53,9 @@ const formError = ref('')
 const filingKeyword = ref('')
 const filingOptions = ref<CaseSummary[]>([])
 const savedFiling = ref<{ id: string; label: string }>()
+const lockedImplementation = ref(false)
+const importedFiling = ref(false)
+const lockedFiling = computed(() => lockedImplementation.value || importedFiling.value)
 const searching = ref(false)
 const searchError = ref('')
 const stale = ref(false)
@@ -62,7 +70,7 @@ let detailsRequest: AbortController | undefined
 let filingsRequest: AbortController | undefined
 
 /**
- * 用途 载入记录或重置新建表单。
+ * 用途 载入已有记录或初始化表单，已匹配的报告保留所属备案。
  * 参数 无，记录类型与标识来自路由。
  * 返回值 当前表单加载任务。
  */
@@ -83,6 +91,8 @@ async function load() {
   unitPicker.value = false
   savedPersonName.value = ''
   savedFiling.value = undefined
+  lockedImplementation.value = false
+  importedFiling.value = false
   filingOptions.value = []
   filingKeyword.value = ''
   loading.value = Boolean(id.value)
@@ -91,13 +101,16 @@ async function load() {
     loading.value = false
     return
   }
-  if (props.kind === 'reports') void findFilings()
-  else filingsRequest?.abort()
-  if (!id.value) return
+  filingsRequest?.abort()
+  if (!id.value) {
+    if (props.kind === 'reports') void findFilings()
+    return
+  }
   try {
     const result = await api<CaseDetail>(resourceURL.value, { signal: request.signal })
     if (detailsRequest !== request) return
     populate(result)
+    if (props.kind === 'reports' && !lockedFiling.value && !loadError.value) void findFilings()
   } catch (error) {
     if (detailsRequest === request && !isAbort(error)) loadError.value = errorText(error)
   } finally {
@@ -106,7 +119,7 @@ async function load() {
 }
 
 /**
- * 用途 将可编辑记录回填到对应表单。
+ * 用途 回填详情并保留已关联实施计划的固定备案。
  * 参数 result 为服务端详情。
  * 返回值 无。
  */
@@ -116,6 +129,8 @@ function populate(result: CaseDetail) {
     return
   }
   version.value = result.version
+  lockedImplementation.value = Boolean(result.implementationId)
+  importedFiling.value = result.filingAssociationLocked === true
   classificationInitial.value = result.classificationAssessment
   classificationInput.value = result.classificationAssessment && {
     information: result.classificationAssessment.information,
@@ -185,8 +200,9 @@ async function save() {
   const currentId = id.value
   const kind = props.kind
   const url = resourceURL.value
+  const assessmentOrg = props.institutional ? institution.value : fields.assessmentOrg.trim()
   if ((requireNumber.value && !fields.number.trim())
-    || !(props.institutional ? institution.value : fields.assessmentOrg.trim())
+    || (!optionalAssessmentOrg.value && !assessmentOrg)
     || (kind === 'filings' ? (!fields.systemName.trim() || (!props.operator && !fields.organizationName.trim()) || !fields.level)
       : (!fields.filingId || !fields.risk))) {
     formError.value = '请填写完整的业务信息。'
@@ -198,7 +214,7 @@ async function save() {
   }
   const body = {
     ...(showNumber.value ? { number: fields.number.trim() } : {}),
-    ...(!props.institutional ? { assessmentOrg: fields.assessmentOrg.trim() } : {}),
+    ...(!props.institutional ? { assessmentOrg } : {}),
     ...(kind === 'filings'
       ? { systemName: fields.systemName.trim(), level: fields.level,
         ...(classificationInput.value ? { classificationAssessment: classificationInput.value } : {}),
@@ -240,7 +256,10 @@ onBeforeUnmount(() => {
     <header class="page-header">
       <div>
         <h1>{{ id ? '编辑' : '新建' }}{{ label.record }}</h1>
-        <p>保存草稿后，可在详情中添加材料并提交审核。</p>
+        <p v-if="importedFiling">报告原件已上传。补齐登记信息并保存后，可提交审核。</p>
+        <p v-else-if="kind === 'reports' && !institutional">保存草稿后，可在「AI 抽取」上传报告正文，再提交审核。</p>
+        <p v-else-if="kind === 'reports' && lockedImplementation">保存后可在详情查看报告和审核状态。</p>
+        <p v-else>保存草稿后，可在详情中添加材料并提交审核。</p>
       </div>
     </header>
 
@@ -256,11 +275,13 @@ onBeforeUnmount(() => {
             </label>
             <div v-if="!institutional" class="field directory-field">
               <DirectoryPicker v-if="institutionPicker" v-model="fields.assessmentOrg" kind="institution"
-                label="测评机构" :initial-label="fields.assessmentOrg" required :disabled="saving"
+                :label="assessmentOrgLabel" :initial-label="fields.assessmentOrg"
+                :required="!optionalAssessmentOrg" :disabled="saving"
                 @picked="clearAssessmentPerson" />
               <label v-else class="field">
-                <span>测评机构</span>
-                <input v-model="fields.assessmentOrg" required maxlength="200" placeholder="请输入机构名称"
+                <span>{{ assessmentOrgLabel }}</span>
+                <input v-model="fields.assessmentOrg" :required="!optionalAssessmentOrg" maxlength="200"
+                  placeholder="请输入机构名称"
                   @change="clearAssessmentPerson">
               </label>
               <button class="text-action directory-mode" type="button" @click="institutionPicker = !institutionPicker">
@@ -300,13 +321,13 @@ onBeforeUnmount(() => {
             </template>
             <template v-else>
               <label class="field">
-                <span>风险级别</span>
+                <span>{{ reportRatingLabel }}</span>
                 <select v-model="fields.risk" required>
-                  <option disabled value="">请选择风险级别</option>
-                  <option v-for="(text, key) in risks" :key="key" :value="key">{{ text }}</option>
+                  <option disabled value="">请选择{{ reportRatingLabel }}</option>
+                  <option v-for="(text, key) in reportRatingOptions" :key="key" :value="key">{{ text }}</option>
                 </select>
               </label>
-              <div class="field wide">
+              <div v-if="!lockedFiling" class="field wide">
                 <label for="find-filing">检索备案</label>
                 <div class="input-action">
                   <input id="find-filing" v-model="filingKeyword" type="search" maxlength="120"
@@ -317,7 +338,11 @@ onBeforeUnmount(() => {
                 </div>
                 <small v-if="searchError" class="danger-text" role="alert">{{ searchError }}</small>
               </div>
-              <label class="field wide">
+              <p v-if="lockedFiling" class="field wide">
+                <span>{{ importedFiling ? '按文件名匹配的备案' : '实施计划关联备案' }}</span>
+                <strong>{{ savedFiling?.label }}</strong>
+              </p>
+              <label v-else class="field wide">
                 <span>关联备案</span>
                 <select v-model="fields.filingId" required>
                   <option disabled value="">请选择备案记录</option>

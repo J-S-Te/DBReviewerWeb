@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { hasPermission } from '../lib/session'
+import { hasPermission, session } from '../lib/session'
 import { computed, ref } from 'vue'
 import { ChevronLeft, ChevronRight, Plus, Settings } from '@lucide/vue'
 import { useRoute } from 'vue-router'
@@ -27,7 +27,7 @@ const columns = {
 const precheckBadges = {
   queued: { label: '进行中', detail: '进行中，等待预审' },
   running: { label: '进行中', detail: '进行中，正在预审' },
-  succeeded: { label: '已结束', detail: '已结束，可查看预审结果' },
+  succeeded: { label: '已结束', detail: '最近一次预审已结束，结果以详情页为准' },
   failed: { label: '已结束', detail: '已结束，预审失败' },
 } satisfies Record<Precheck['status'], { label: string; detail: string }>
 const visibleColumns = ref(Object.keys(columns))
@@ -51,7 +51,8 @@ refreshBusinessOnFocus(() => { if (route.path === '/' + props.kind) void refresh
           <select v-model="filter" @change="search">
             <option value="">全部状态</option>
             <template v-for="(status, key) in statuses" :key="key">
-              <option v-if="kind === 'filings' || key !== 'withdrawn'" :value="key">{{ status }}</option>
+              <option v-if="kind === 'filings' || (key !== 'withdrawn' &&
+                (key !== 'draft' || session?.dataScope === 'ALL'))" :value="key">{{ status }}</option>
             </template>
           </select>
         </label>
@@ -72,7 +73,7 @@ refreshBusinessOnFocus(() => { if (route.path === '/' + props.kind) void refresh
         </div>
         <div class="v2-toolbar-row">
           <RouterLink v-if="hasPermission('admin.grade.case.edit')" class="button primary" :to="'/' + kind + '/new'">
-            <Plus :size="16" aria-hidden="true" />{{ kind === 'filings' ? '备案录入' : '上传测评报告' }}
+            <Plus :size="16" aria-hidden="true" />{{ kind === 'filings' ? '备案录入' : '批量上传报告' }}
           </RouterLink>
           <RouterLink v-if="kind === 'filings' && hasPermission('admin.grade.case.edit')" class="button neutral" to="/filings/history-import">导入历史材料</RouterLink>
           <span class="v2-toolbar-spacer"></span>
@@ -127,7 +128,7 @@ refreshBusinessOnFocus(() => { if (route.path === '/' + props.kind) void refresh
                   </td>
                 </template>
                 <template v-else>
-                  <td class="code">{{ item.number }}</td><td class="emphasis">{{ item.systemName }}</td>
+                  <td class="code">{{ item.number || '未登记' }}</td><td class="emphasis">{{ item.systemName }}</td>
                   <td>{{ item.assessmentOrg }}</td><td>{{ formatTime(item.submittedAt) }}</td>
                   <td><span :class="'risk-' + (item.risk ?? '')">{{ item.risk ? risks[item.risk] : '—' }}</span></td>
                 </template>

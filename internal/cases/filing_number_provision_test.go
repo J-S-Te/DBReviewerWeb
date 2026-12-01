@@ -87,7 +87,7 @@ func TestFilingNumberReservationMigration(t *testing.T) {
 		ALTER TABLE business_cases DROP COLUMN filing_number_provisional;
 		CREATE UNIQUE INDEX business_cases_kind_number ON business_cases(kind,lower(number))
 			WHERE discarded_at IS NULL AND status<>'withdrawn' AND number<>'';
-		DELETE FROM schema_migrations WHERE name='081_filing_number_reservation.sql';
+		DELETE FROM schema_migrations WHERE name='082_filing_number_reservation.sql';
 		INSERT INTO business_cases(kind,number,system_name,organization_name,assessment_org,level,status,version)
 		SELECT 'filing', 'OLD-' || status, '存量系统', '存量单位', '存量机构', '2', status, 4
 		FROM unnest(ARRAY['draft','pending_initial','pending_final','returned','approved']) AS status;

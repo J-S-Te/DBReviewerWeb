@@ -41,7 +41,9 @@ func (s *Service) FilingAuditContent(ctx context.Context, id string, materials [
 			return nil, unit, err
 		}
 		if len(result) >= maxAuditDocuments || budget <= 0 {
-			break
+			result = append(result, filingaudit.Document{AttachmentID: material.ID,
+				FileName: material.FileName, Kind: material.Kind, UnreadableReason: "材料超过本批读取预算"})
+			continue
 		}
 		item, err := s.readAttachment(ctx, filing, id, material.ID, "")
 		if errors.Is(err, ErrNotFound) {
@@ -90,7 +92,8 @@ func (s *Service) readAuditAttachment(ctx context.Context, item attachmentRow,
 ) []filingaudit.Document {
 	file, err := openAttachment(s.attachmentDir, item.fileKey)
 	if err != nil {
-		return nil
+		return []filingaudit.Document{{AttachmentID: item.ID, FileName: item.FileName, Kind: item.Kind,
+			UnreadableReason: "存储中的原件无法读取"}}
 	}
 	defer file.Close()
 	if item.Kind == "filing_package" && strings.EqualFold(path.Ext(item.FileName), ".zip") {
@@ -139,12 +142,13 @@ func auditPackageContent(ctx context.Context, file *os.File, item Attachment,
 		if seen[member.Name] || filingPackageMetadata(member.Name) {
 			continue
 		}
+		seen[member.Name] = true
 		if len(result) >= remaining {
 			result = append(result, filingaudit.Document{AttachmentID: item.ID,
-				FileName: item.FileName + " / 超出逐件读取数量限制的材料", Kind: item.Kind})
-			break
+				FileName: item.FileName + " / " + member.Name, Kind: item.Kind,
+				UnreadableReason: "该归档成员超过本批读取数量上限"})
+			continue
 		}
-		seen[member.Name] = true
 		result = append(result, readAuditMember(ctx, member, item, budget, read))
 	}
 	return result
@@ -161,20 +165,25 @@ func readAuditMember(ctx context.Context, member *zip.File, item Attachment, bud
 	switch strings.ToLower(path.Ext(member.Name)) {
 	case ".doc", ".docx", ".pdf", ".xlsx":
 	default:
+		doc.UnreadableReason = "该归档成员的格式暂不可解析"
 		return doc
 	}
 	size := member.UncompressedSize64
 	if size == 0 || size > maxDocumentSize || size > uint64(*budget) {
+		doc.UnreadableReason = "该归档成员为空或超过读取预算"
 		return doc
 	}
 	*budget -= int64(size)
 	var content bytes.Buffer
 	if err := readFilingPackageMember(member, &content); err != nil {
+		doc.UnreadableReason = "该归档成员无法读取"
 		return doc
 	}
 	lines, images, err := read(ctx, member.Name, bytes.NewReader(content.Bytes()), int64(content.Len()))
 	if err == nil {
 		doc.Lines, doc.Images = lines, images
+	} else {
+		doc.UnreadableReason = "该归档成员无法解析"
 	}
 	return doc
 }

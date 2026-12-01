@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -58,6 +59,71 @@ func TestDeepSeekAssessment(t *testing.T) {
 	if result[0].Status != "manual" || result[3].Status != "fail" ||
 		len(result[3].Evidence) != 1 || result[3].Evidence[0].FileName != "定级报告.docx" {
 		t.Fatalf("未正确区分虚构证据和原文引用: %+v %+v", result[0], result[3])
+	}
+}
+
+// TestRecoverReportCitationsFromOriginalText 用途 验证定级报告漏填引文时仍可核对实际出处。
+// 参数 t 用于核对明确缺陷的原文和待核实矩阵的定位。
+// 返回值 无。
+func TestRecoverReportCitationsFromOriginalText(t *testing.T) {
+	const sectionOne = "含重要数据，业务信息安全保护等级：第二级"
+	const sectionTwo = "表二 系统服务安全保护等级矩阵"
+	const conclusion = "系统服务安全保护等级：第三级，最终安全保护等级：第二级"
+	doc := Document{AttachmentID: "report-id", FileName: "合成定级报告.docx", Kind: report,
+		Lines: []Line{
+			{Location: "第 1 段（表一）", Text: sectionOne},
+			{Location: "第 2 段（表二）", Text: sectionTwo},
+			{Location: "第 3 段（结论表）", Text: conclusion},
+		}}
+	sources, _ := prepareAISources(doc, false)
+	index := make(map[string]preparedSource, len(sources))
+	for _, source := range sources {
+		index[source.Prompt.ID] = source
+	}
+	item := aiItem{RuleID: "protection_level", Status: "fail",
+		Message: "【明确缺陷】第1段（表一）｜“" + sectionOne + "”与下限冲突。\n" +
+			"【明确缺陷】第3段（结论表）｜“" + conclusion + "”，最终等级未取较高者。\n" +
+			"【待核实】表二（第2段仅见标题）｜未提供涂黑情况。",
+		Evidence: []aiCitation{{SourceID: "S1"}, {SourceID: "S2"}, {SourceID: "S3"}}}
+	got := verifiedAIItem(item, index)
+	if got.Status != "fail" || got.Message != item.Message {
+		t.Errorf("已核对的等级缺陷和待核实说明应保留：%+v", got)
+	}
+	for _, source := range sources {
+		if !slices.ContainsFunc(got.Evidence, func(e Evidence) bool {
+			return e.AttachmentID == doc.AttachmentID && e.Location == source.Ref.Location &&
+				e.Quote == source.Prompt.Text
+		}) {
+			t.Errorf("应保留出处 %q，得到 %+v", source.Ref.Location, got.Evidence)
+		}
+	}
+}
+
+// TestRecoverReportCitationsRejectsUnsupportedDefects 用途 验证单有编号和错误引文不能维持失败结论。
+// 参数 t 用于区分待核实定位与支持明确缺陷的原件引文。
+// 返回值 无。
+func TestRecoverReportCitationsRejectsUnsupportedDefects(t *testing.T) {
+	const title = "表二 系统服务安全保护等级矩阵"
+	index := map[string]preparedSource{
+		"S1": {Prompt: promptSource{Text: title, Location: "第 2 段（表二）"}},
+	}
+	for name, item := range map[string]aiItem{
+		"只有编号和待核实定位": {Message: "【明确缺陷】表一填写有误。\n【待核实】第2段表二未见涂黑。",
+			Evidence: []aiCitation{{SourceID: "S1"}}},
+		"引文和来源不匹配": {Message: "【明确缺陷】“" + title + "”填写有误。",
+			Evidence: []aiCitation{{SourceID: "S1", Quote: "伪造的引文"}}},
+		"仅待核实文字逐字匹配": {Message: "【明确缺陷】表一填写有误。\n【待核实】“" + title + "”无法核验。",
+			Evidence: []aiCitation{{SourceID: "S1"}}},
+		"未知来源": {Message: "【明确缺陷】“" + title + "”填写有误。",
+			Evidence: []aiCitation{{SourceID: "S2"}}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			item.RuleID, item.Status = "protection_level", "fail"
+			got := verifiedAIItem(item, index)
+			if got.Status != "manual" || got.Message != invalidEvidenceMessage {
+				t.Errorf("缺少有效原文不得维持明确缺陷：%+v", got)
+			}
+		})
 	}
 }
 

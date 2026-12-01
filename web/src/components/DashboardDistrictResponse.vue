@@ -3,18 +3,19 @@ import { computed, onMounted, ref, shallowRef } from 'vue'
 import { ArrowUpRight, ListOrdered, Map as MapIcon } from '@lucide/vue'
 import { districtAsset, loadPublishedDistrictBoundaries } from '../lib/dashboardBoundary'
 import { projectDistrictOutlines, type DistrictOutline } from '../lib/dashboardGeo'
+import {
+  buildMap3D, defaultMapCamera, riskHeightOf, type District3DItem,
+} from '../lib/dashboardGeo3d'
 import { dashboardNumber } from '../lib/dashboard'
 import { risks } from '../lib/domain'
 import { hazardPath, hazardStatuses } from '../lib/hazards'
 import type { DashboardArea } from '../lib/session'
 import type { ResponseSummary, DistrictResponse } from '../lib/districtResponse'
-import DashboardSandboxMap from './DashboardSandboxMap.vue'
 
 /**
  * 驾驶舱的区县处置态势面板。
  *
- * 左侧为按综合风险指数浮起的三维沙盘（WebGL 实时渲染，支持环绕缩放与点选下钻），
- * 右侧为重点隐患清单。
+ * 左侧为按综合风险指数浮起的三维沙盘，右侧为重点隐患清单。
  */
 const props = defineProps<{
   summary?: ResponseSummary; selected: string | null; detail?: DistrictResponse
@@ -26,7 +27,9 @@ const emit = defineEmits<{ select: [district: string | null]; retrySummary: []; 
 const outlines = shallowRef<DistrictOutline[]>([])
 const mapFailed = ref(false)
 const showMap = ref(!props.initialRanking)
-const metersPerUnit = ref<number>()
+const heightScale = 34
+/** 基础厚度：没有风险数据时也让区县保持可见的立体台面，避免退化成平面图。 */
+const baseHeight = 15
 
 const districtRecords = computed(() => new globalThis.Map(
   (props.summary?.items ?? []).map(item => [item.district, item] as const)))
@@ -47,15 +50,28 @@ const riskRows = computed(() => outlines.value.map(outline => {
     label: outline.label,
     value: index,
     level: row?.riskLevel ?? 'none',
-  }
+    height: Math.max(baseHeight, riskHeightOf(index, heightScale)),
+    beam: index >= 66,
+  } satisfies District3DItem
 }))
-const legendRows = [
-  { key: 'high', label: '高', range: '66-100', color: '#e0685a' },
-  { key: 'mid', label: '中', range: '34-65', color: '#d99b3a' },
-  { key: 'low', label: '低', range: '1-33', color: '#3b8fc0' },
-  { key: 'none', label: '无', range: '0', color: '#22455f' },
-]
 
+const model = computed(() => buildMap3D(riskRows.value, defaultMapCamera, props.selected))
+/** 当前悬停的区县，用于边界高亮与跟随提示。 */
+const hovered = ref<string | null>(null)
+const hoveredRow = computed(() => hovered.value ? districtRecords.value.get(hovered.value) : undefined)
+const hoveredPoint = ref<{ x: number; y: number } | null>(null)
+/**
+ * 用途 记录鼠标在地图上的位置，供跟随提示定位。
+ * 参数 event 为鼠标事件，district 为所在区县。
+ * 返回值 无。
+ */
+function trackHover(event: MouseEvent, district: string) {
+  const box = (event.currentTarget as SVGGraphicsElement).ownerSVGElement?.getBoundingClientRect()
+  hovered.value = district
+  if (box) {
+    hoveredPoint.value = { x: event.clientX - box.left, y: event.clientY - box.top }
+  }
+}
 const currentScope = computed(() => {
   const detail = props.detail
   const counts = detail?.counts
@@ -69,6 +85,22 @@ const currentScope = computed(() => {
     review: hazards ? counts?.pendingReview : undefined,
   }
 })
+const legendRows = computed(() => {
+  const levels = [
+    { key: 'high', label: '高', range: '66-100', color: '#e0685a' },
+    { key: 'mid', label: '中', range: '34-65', color: '#d99b3a' },
+    { key: 'low', label: '低', range: '1-33', color: '#3b8fc0' },
+    { key: 'none', label: '无', range: '0', color: '#3d7ba6' },
+  ]
+  return levels
+})
+
+const viewBox = computed(() => model.value.viewBox)
+const groundPaths = computed(() => model.value.ground)
+const wallPaths = computed(() => model.value.walls)
+const facePaths = computed(() => model.value.faces)
+const edgePaths = computed(() => model.value.edges.map(item => item.d))
+const beamPaths = computed(() => model.value.beams.map(item => item.d))
 
 /**
  * 用途 从排名或地图标签切换区县，重复选择当前区县时返回完整范围。
@@ -80,7 +112,7 @@ function toggleDistrict(district: string) {
 }
 
 /**
- * 用途 读取同源发布的区县边界并投影为三维可用的环坐标，同时换算真实比例。
+ * 用途 读取同源发布的区县边界并投影为三维可用的环坐标。
  * 参数 activate 表示读取时是否切换至地图。
  * 返回值 本次读取任务。
  */
@@ -93,32 +125,6 @@ async function showMapData(activate: boolean) {
       : []
     outlines.value = projectDistrictOutlines(boundaries, props.area?.districts)
     mapFailed.value = false
-
-    /* 比例尺换算：北南方向的米距离除以投影后的纵向跨度。 */
-    let minLat = 1e9
-    let maxLat = -1e9
-    for (const boundary of boundaries) {
-      for (const polygon of boundary.geometry.coordinates) {
-        for (const ring of polygon) {
-          for (const point of ring) {
-            minLat = Math.min(minLat, point[1])
-            maxLat = Math.max(maxLat, point[1])
-          }
-        }
-      }
-    }
-    let minPy = 1e9
-    let maxPy = -1e9
-    for (const outline of outlines.value) {
-      for (const polygon of outline.rings) {
-        for (const [, y] of polygon[0]!) {
-          minPy = Math.min(minPy, y)
-          maxPy = Math.max(maxPy, y)
-        }
-      }
-    }
-    const latMeters = (maxLat - minLat) * 111_320
-    metersPerUnit.value = latMeters / Math.max(1, maxPy - minPy)
   } catch {
     outlines.value = []
     mapFailed.value = true
@@ -155,9 +161,134 @@ onMounted(() => { if (districtAsset) void showMapData(false) })
       <p v-else-if="loadingSummary && !summary" class="response-note" role="status">正在读取区县排序…</p>
 
       <div v-if="showMap" class="map-stage">
-        <DashboardSandboxMap v-if="riskRows.length" class="map-canvas"
-          :rows="riskRows" :selected="selected" :meters-per-unit="metersPerUnit"
-          :locked="locked" @select="toggleDistrict" />
+        <svg v-if="riskRows.length" class="map-canvas" :viewBox="viewBox" preserveAspectRatio="xMidYMid meet">
+          <defs>
+            <filter id="dashboard-wall-glow" x="-40%" y="-40%" width="180%" height="190%">
+              <feGaussianBlur in="SourceAlpha" stdDeviation="5" result="blur" />
+              <feFlood flood-color="#5fd8ff" flood-opacity=".75" result="tint" />
+              <feComposite in="tint" in2="blur" operator="in" result="glow" />
+              <feMerge><feMergeNode in="glow" /><feMergeNode in="SourceGraphic" /></feMerge>
+            </filter>
+            <filter id="dashboard-hover-glow" x="-60%" y="-60%" width="220%" height="220%">
+              <feGaussianBlur in="SourceAlpha" stdDeviation="5" result="hb" />
+              <feFlood flood-color="#8de5ff" flood-opacity=".95" result="hc" />
+              <feComposite in="hc" in2="hb" operator="in" result="hg" />
+              <feGaussianBlur in="SourceAlpha" stdDeviation="1.5" result="hb2" />
+              <feFlood flood-color="#ffffff" flood-opacity=".95" result="hc2" />
+              <feComposite in="hc2" in2="hb2" operator="in" result="hg2" />
+              <feMerge>
+                <feMergeNode in="hg" /><feMergeNode in="hg2" /><feMergeNode in="SourceGraphic" />
+              </feMerge>
+            </filter>
+            <filter id="dashboard-edge-glow" x="-60%" y="-60%" width="220%" height="220%">
+              <feGaussianBlur in="SourceAlpha" stdDeviation="6" result="blur1" />
+              <feFlood flood-color="#8de5ff" flood-opacity=".95" result="tint1" />
+              <feComposite in="tint1" in2="blur1" operator="in" result="glow1" />
+              <feGaussianBlur in="SourceAlpha" stdDeviation="1.8" result="blur2" />
+              <feFlood flood-color="#eaf8ff" flood-opacity=".9" result="tint2" />
+              <feComposite in="tint2" in2="blur2" operator="in" result="glow2" />
+              <feMerge>
+                <feMergeNode in="glow1" /><feMergeNode in="glow2" /><feMergeNode in="SourceGraphic" />
+              </feMerge>
+            </filter>
+            <linearGradient id="dashboard-top-high" x1="0.08" y1="0" x2="0.72" y2="1">
+              <stop offset="0" stop-color="#ffb59f" /><stop offset="0.46" stop-color="#e0685a" />
+              <stop offset="1" stop-color="#93352f" />
+            </linearGradient>
+            <linearGradient id="dashboard-top-mid" x1="0.08" y1="0" x2="0.72" y2="1">
+              <stop offset="0" stop-color="#ffd89b" /><stop offset="0.46" stop-color="#d99b3a" />
+              <stop offset="1" stop-color="#8b5c1b" />
+            </linearGradient>
+            <linearGradient id="dashboard-top-low" x1="0.08" y1="0" x2="0.72" y2="1">
+              <stop offset="0" stop-color="#a4dbf7" /><stop offset="0.46" stop-color="#3b8fc0" />
+              <stop offset="1" stop-color="#1b4c6d" />
+            </linearGradient>
+            <linearGradient id="dashboard-top-none" x1="0.08" y1="0" x2="0.72" y2="1">
+              <stop offset="0" stop-color="#8ec6e8" /><stop offset="0.46" stop-color="#3d7ba6" />
+              <stop offset="1" stop-color="#1b3f5c" />
+            </linearGradient>
+            <linearGradient id="dashboard-wall-high" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0" stop-color="#8d3b33" /><stop offset="1" stop-color="#2c1310" />
+            </linearGradient>
+            <linearGradient id="dashboard-wall-mid" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0" stop-color="#8a6526" /><stop offset="1" stop-color="#2a2010" />
+            </linearGradient>
+            <linearGradient id="dashboard-wall-low" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0" stop-color="#255b7c" /><stop offset="1" stop-color="#0f2432" />
+            </linearGradient>
+            <linearGradient id="dashboard-wall-none" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0" stop-color="#4b8fbb" /><stop offset="0.45" stop-color="#25597c" /><stop offset="1" stop-color="#0c2032" />
+            </linearGradient>
+            <linearGradient id="dashboard-beam" x1="0" y1="1" x2="0" y2="0">
+              <stop offset="0" stop-color="#ff7a4d" stop-opacity=".45" />
+              <stop offset="0.4" stop-color="#ff8f66" stop-opacity=".14" />
+              <stop offset="1" stop-color="#ff8f66" stop-opacity="0" />
+            </linearGradient>
+          </defs>
+
+          <g class="map-floor">
+            <path v-for="(item, index) in model.floor" :key="`fl-${index}`" :d="item.d" />
+          </g>
+          <g class="map-radar">
+            <path v-for="(item, index) in model.radar" :key="`rd-${index}`" :d="item.d"
+              :style="{ animationDelay: `${-index * 6}s` }" />
+          </g>
+          <g class="map-ground">
+            <path v-for="(item, index) in groundPaths" :key="`g-${index}`" :d="item.d"
+              :class="['district', { 'is-hover': hovered === item.district }]"
+              :fill="`url(#dashboard-top-${item.level})`" fill-rule="evenodd"
+              :stroke="hovered === item.district ? '#dff2ff' : 'rgba(223,242,255,.45)'"
+              :stroke-width="hovered === item.district ? 2.2 : 1"
+              @mouseenter="trackHover($event, item.district)" @mousemove="trackHover($event, item.district)"
+              @mouseleave="hovered = null" @click="toggleDistrict(item.district)" />
+          </g>
+          <g class="map-walls">
+            <path v-for="(item, index) in wallPaths" :key="`w-${index}`" :d="item.d"
+              :class="{ 'is-hover': hovered === item.district }"
+              :fill="`url(#dashboard-wall-${item.level})`" />
+          </g>
+          <g class="map-beams" style="mix-blend-mode:screen">
+            <path v-for="(d, index) in beamPaths" :key="`b-${index}`" :d="d" fill="url(#dashboard-beam)" />
+          </g>
+          <g class="map-faces">
+            <path v-for="(item, index) in facePaths" :key="`f-${index}`" :d="item.d"
+              :class="['district', 'face', { 'is-hover': hovered === item.district }]"
+              :fill="`url(#dashboard-top-${item.level})`" fill-rule="evenodd"
+              :stroke="hovered === item.district ? '#ffffff' : '#dff2ff'"
+              :stroke-width="hovered === item.district ? 2.4 : 1"
+              stroke-opacity=".85"
+              @mouseenter="trackHover($event, item.district)" @mousemove="trackHover($event, item.district)"
+              @mouseleave="hovered = null" @click="toggleDistrict(item.district)" />
+          </g>
+          <g class="map-hover-tip" v-if="hovered && hoveredPoint && hoveredRow">
+            <g :transform="`translate(${Math.min(hoveredPoint.x + 14, 196)}, ${Math.max(hoveredPoint.y - 16, 8)})`">
+              <rect x="0" y="0" width="176" height="74" rx="7" />
+              <text x="12" y="21" class="tip-title">{{ hoveredRow.district }}</text>
+              <text x="164" y="21" text-anchor="end" class="tip-index"
+                :class="hoveredRow.riskLevel">{{ hoveredRow.riskIndex }}</text>
+              <text x="12" y="41" class="tip-line">未销项隐患 {{ hoveredRow.high }} 高 / {{ hoveredRow.medium }} 中 / {{ hoveredRow.low }} 低</text>
+              <text x="12" y="58" class="tip-line">已逾期 {{ hoveredRow.overdue }} · 涉及系统 {{ hoveredRow.systems }}</text>
+            </g>
+          </g>
+          <g class="map-edges">
+            <path v-for="(d, index) in edgePaths" :key="`e-${index}`" :d="d" fill="none"
+              stroke="#eaf8ff" stroke-width="2.2" stroke-linejoin="round" filter="url(#dashboard-edge-glow)" />
+          </g>
+          <g class="map-labels">
+            <g v-for="label in model.labels" :key="label.district" class="map-label"
+              :class="{ 'map-selectable': !locked, 'is-hover': hovered === label.district }" :role="locked ? undefined : 'button'"
+              :tabindex="locked ? undefined : 0" :aria-label="locked ? undefined : '查看' + label.district"
+              :aria-pressed="locked ? undefined : label.selected" @click="toggleDistrict(label.district)"
+              @keydown.enter.prevent="toggleDistrict(label.district)"
+              @keydown.space.prevent="toggleDistrict(label.district)">
+              <rect :x="label.x - 14" :y="label.y - 8" width="28" height="17" rx="4" fill="rgba(2,8,14,.92)" />
+              <rect :x="label.x - 14" :y="label.y - 11" width="28" height="17" rx="4" fill="url(#dashboard-badge)"
+                :stroke="label.selected ? '#eaf8ff' : 'rgba(141,229,255,.7)'" stroke-width="1" />
+              <text :x="label.x" :y="label.y + 1" text-anchor="middle" class="map-label-value">{{ dashboardNumber(districtRecords.get(label.district)?.riskIndex) }}</text>
+              <text :x="label.x" :y="label.y + 18" text-anchor="middle" class="map-label-name">{{ label.district }}</text>
+            </g>
+          </g>
+        </svg>
         <div v-else class="map-empty">
           <MapIcon aria-hidden="true" />
           <p class="response-note" role="status">
@@ -255,7 +386,7 @@ onMounted(() => { if (districtAsset) void showMapData(false) })
 </template>
 
 <style scoped>
-.district-layout{display:grid;grid-template-columns:minmax(0,1fr) 296px;gap:10px;flex:1;min-height:0}
+.district-layout{display:grid;grid-template-columns:minmax(0,1fr) 296px;grid-template-rows:minmax(0,1fr);gap:10px;flex:1;min-height:0}
 .district-board{display:flex;flex-direction:column;gap:8px;min-width:0;min-height:0}
 .district-heading{display:flex;align-items:center;justify-content:space-between;gap:10px}
 .response-switch{display:flex;gap:6px}
@@ -267,10 +398,29 @@ onMounted(() => { if (districtAsset) void showMapData(false) })
 .response-note,.response-status{margin:0;font-size:11px;color:var(--dashboard-muted)}
 .response-status{color:#f6c681}
 
-.map-stage{position:relative;flex:1;min-height:320px;border-radius:8px;overflow:hidden;
+.map-stage{position:relative;flex:1;min-height:16em;border-radius:8px;overflow:hidden;
   border:1px solid rgba(111,198,255,.26);background:radial-gradient(70% 85% at 50% 58%,rgba(14,48,82,.5),rgba(4,13,24,.86) 74%);
   box-shadow:inset 0 0 46px rgba(0,0,0,.7)}
 .map-canvas{position:absolute;inset:0;width:100%;height:100%}
+.district{cursor:pointer;transition:stroke .16s,stroke-width .16s,filter .16s}
+.district.is-hover{filter:url(#dashboard-hover-glow)}
+.face.is-hover{filter:url(#dashboard-hover-glow)}
+.map-label{pointer-events:none}
+.map-label.is-hover rect:first-of-type{stroke:#eaf8ff;stroke-width:1.6}
+.map-label.is-hover .dnum-badge{fill:#ffffff}
+.map-hover-tip{pointer-events:none}
+.map-hover-tip rect{fill:rgba(6,20,34,.94);stroke:rgba(141,229,255,.55);stroke-width:1}
+.tip-title{font-family:inherit;font-size:13px;font-weight:600;fill:#eaf7ff}
+.tip-index{font-family:var(--mono,ui-monospace,monospace);font-size:15px;font-weight:600;fill:#8fc4ea}
+.tip-index.high{fill:#ff9aa5}
+.tip-index.mid{fill:#f3c88c}
+.tip-line{font-family:inherit;font-size:10.5px;fill:#9fbdd4}
+.map-floor path{fill:none;stroke:rgba(95,216,255,.16);stroke-width:.9}
+.map-radar path{fill:none;stroke:rgba(95,216,255,.22);stroke-width:1;stroke-dasharray:6 9;
+  transform-box:fill-box;transform-origin:center;animation:map-radar-spin 26s linear infinite}
+.map-radar path:nth-child(2){stroke:rgba(95,216,255,.16);animation-duration:38s;animation-direction:reverse}
+.map-radar path:nth-child(3){stroke:rgba(95,216,255,.11);stroke-dasharray:none;animation-duration:50s}
+@keyframes map-radar-spin{to{transform:rotate(360deg)}}
 .map-empty{display:grid;justify-items:center;align-content:center;gap:8px;height:100%;text-align:center;color:var(--dashboard-muted)}
 .map-empty svg{width:22px;height:22px}
 .map-overlay{position:absolute;z-index:2;background:rgba(7,22,38,.74);border:1px solid rgba(111,198,255,.3);

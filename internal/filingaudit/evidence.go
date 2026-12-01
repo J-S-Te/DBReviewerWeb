@@ -17,11 +17,12 @@ const (
 
 // Document 是备案附件或其归档成员中已读取的正文。
 type Document struct {
-	AttachmentID string
-	FileName     string
-	Kind         string
-	Lines        []Line
-	Images       []Image
+	AttachmentID     string
+	FileName         string
+	Kind             string
+	Lines            []Line
+	Images           []Image
+	UnreadableReason string
 }
 
 // Line 指向原件的物理页、文档段落或表格行。
@@ -50,6 +51,8 @@ type Result struct {
 	Status   string     `json:"status"`
 	Message  string     `json:"message"`
 	Evidence []Evidence `json:"evidence,omitempty"`
+	findings []reviewFinding
+	locators []Evidence
 }
 
 var headingPrefix = regexp.MustCompile(`^(?:[（(][一二三四五六七八九十0-9]+[）)]|[0-9一二三四五六七八九十]+[、.)．])\s*`)
@@ -131,7 +134,7 @@ func collect(docs []Document) entries {
 // 参数 lines、i 为原文和行位置，fields 为支持的标签。
 // 返回值 字段标识、值和带上下文的原文引证。
 func fieldAt(lines []Line, i int, fields map[string]string) (string, string, string) {
-	text := strings.TrimSpace(lines[i].Text)
+	text := fieldText(lines[i].Text)
 	field := headingPrefix.ReplaceAllString(text, "")
 	if !filled(field) {
 		return "", "", ""
@@ -156,13 +159,25 @@ func fieldAt(lines []Line, i int, fields map[string]string) (string, string, str
 	if key == "" || i+1 >= len(lines) {
 		return "", "", ""
 	}
-	next := strings.TrimSpace(lines[i+1].Text)
+	next := fieldText(lines[i+1].Text)
 	nextLabel, _, _ := strings.Cut(headingPrefix.ReplaceAllString(next, ""), "：")
 	if fields[nextLabel] != "" || fields[strings.SplitN(next, ":", 2)[0]] != "" ||
 		!filled(next) || strings.HasPrefix(next, "表") {
 		return "", "", ""
 	}
 	return key, next, text + " " + next
+}
+
+// fieldText 用途 供本地字段比较使用，避免把附加的视觉属性视作实填值。
+// 参数 text 为原件文本以及可选的 Word 格式证据。
+// 返回值 去除格式后缀的原件正文。
+func fieldText(text string) string {
+	for _, marker := range []string{"〔Word 符号 ", "〔合并单元格 ", "〔单元格底纹 "} {
+		if before, _, ok := strings.Cut(text, marker); ok {
+			text = before
+		}
+	}
+	return strings.TrimSpace(text)
 }
 
 // filled 过滤空白、模板占位和说明段落。

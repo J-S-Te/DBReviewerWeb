@@ -74,7 +74,7 @@ export function wordEvidenceTarget(evidence: FilingRuleEvidence, attachments: At
   const prefix = attachment.fileName + ' / '
   const member = attachment.kind === 'filing_package' && evidence.fileName.startsWith(prefix)
     ? evidence.fileName.slice(prefix.length) || undefined : undefined
-  const found = /^第\s*([1-9]\d*)\s*段$/.exec(evidence.location)
+  const found = /(?:^| · )第\s*([1-9]\d*)\s*段$/.exec(evidence.location)
   const paragraph = found && !evidence.kind && (attachment.kind !== 'filing_package' || member) &&
     canPreviewWord(attachment, member) ? Number(found[1]) : undefined
   return { attachment, member, paragraph }

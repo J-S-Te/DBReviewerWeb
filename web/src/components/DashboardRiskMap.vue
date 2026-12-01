@@ -8,14 +8,14 @@ import { dashboardNumber, dashboardTime, type DashboardAlert } from '../lib/dash
 import { projectRiskSandbox, type DistrictOutline } from '../lib/dashboardGeo'
 import type { DistrictResponse, ResponseSummary } from '../lib/districtResponse'
 import { hazardPath } from '../lib/hazards'
-import { riskLevels, riskColor, riskParts } from '../lib/dashboardRiskAnalysis'
+import { riskLevels, riskColor, riskParts, summarizedPendingAlerts } from '../lib/dashboardRiskAnalysis'
 import type { DashboardArea } from '../lib/session'
 
 const props = defineProps<{
   summary?: ResponseSummary; detail?: DistrictResponse; selected: string | null; scope: string
   area?: DashboardArea; locked: boolean; startingRank: boolean
   summaryLoading: boolean; summaryFailed: boolean; loading: boolean; failed: boolean
-  openTotal?: number; closedTotal?: number; activeAlerts?: number; scopedAlertsLocation: RouteLocationRaw
+  openTotal?: number; closedTotal?: number; activeAlerts?: number; scopedAlertsLocation?: RouteLocationRaw
   canOpen: (to: RouteLocationRaw) => boolean
   overview?: boolean
   presentation?: 'risk' | 'alerts'
@@ -31,13 +31,22 @@ const codes = shallowRef(new Map<string, string>())
 const mapError = ref('')
 const metersPerUnit = ref<number>()
 const districts = computed(() => new Map(props.summary?.items.map(item => [item.district, item])))
+
+/**
+ * 用途 读取区县真实活跃预警数，汇总尚未覆盖时保留未知状态。
+ * 参数 district 为地图或排行中的区县名称。
+ * 返回值 已知预警数，尚未载入或未纳入排行时为空。
+ */
+function alertCount(district: string) {
+  return summarizedPendingAlerts(districts.value.get(district), props.summary?.omittedDistricts)
+}
 type RiskRecord = ResponseSummary['items'][number]
 const presentation = computed(() => props.presentation ?? 'risk')
 const openOf = (record?: RiskRecord) => record ? record.high + record.medium + record.low : undefined
 const alertColor = (count: number) => count >= 4 ? '#d9505e' : count >= 2 ? '#d9a441' : count > 0 ? '#4f9dd8' : '#7e93b6'
 const rows = computed(() => outlines.value.map(outline => {
   const item = districts.value.get(outline.district)
-  return { ...outline, code: codes.value.get(outline.district), value: item?.riskIndex, level: item?.riskLevel ?? 'none' as const, stats: item, pendingAlerts: item?.pendingAlerts ?? 0 }
+  return { ...outline, code: codes.value.get(outline.district), value: item?.riskIndex, level: item?.riskLevel ?? 'none' as const, stats: item, pendingAlerts: alertCount(outline.district) }
 }))
 const ranking = computed(() => {
   const known = props.area?.districts.filter(name => props.locked || name !== props.area?.name)
@@ -45,7 +54,7 @@ const ranking = computed(() => {
   const names = new Set([...districts.value.keys(), ...known])
   const items = [...names].map(name => {
     const record = districts.value.get(name)
-    return { name, record, open: openOf(record), alerts: record?.pendingAlerts }
+    return { name, record, open: openOf(record), alerts: alertCount(name) }
   })
   if (presentation.value === 'alerts') return items.sort((a, b) => (b.alerts ?? -1) - (a.alerts ?? -1))
   return props.overview ? items.sort((a, b) => (b.record?.riskIndex ?? -1) - (a.record?.riskIndex ?? -1)) : items
@@ -93,12 +102,18 @@ const rankTitle = computed(() => presentation.value === 'alerts' ? '预警排行
 /** 预警呈现下右上角浮层的统计行，风险呈现沿用原有模板。 */
 const statRows = computed(() => {
   if (presentation.value === 'alerts') {
-    const active = rows.value.filter(row => row.pendingAlerts > 0)
-    const top = [...active].sort((a, b) => b.pendingAlerts - a.pendingAlerts)[0]
+    if (props.selected !== null) {
+      const value = props.activeAlerts ?? (props.selected ? alertCount(props.selected) : undefined)
+      return [{ label: '活跃预警', value, red: true }]
+    }
+    const complete = props.summary?.omittedDistricts === 0 && rows.value.length > 0
+      && rows.value.every(row => row.pendingAlerts !== undefined)
+    const active = rows.value.filter(row => (row.pendingAlerts ?? 0) > 0)
+    const top = [...active].sort((a, b) => (b.pendingAlerts ?? 0) - (a.pendingAlerts ?? 0))[0]
     return [
-      { label: '涉及区县', value: active.length },
-      { label: '活跃预警', value: rows.value.reduce((sum, row) => sum + row.pendingAlerts, 0), red: true },
-      { label: '预警最多', text: top ? `${top.district} ${top.pendingAlerts}` : '暂无' },
+      { label: '涉及区县', value: complete ? active.length : undefined },
+      { label: '活跃预警', value: complete ? active.reduce((sum, row) => sum + (row.pendingAlerts ?? 0), 0) : undefined, red: true },
+      { label: '预警最多', text: complete && top ? `${top.district} ${top.pendingAlerts}` : '暂无' },
     ]
   }
   return undefined
@@ -207,7 +222,7 @@ onScopeDispose(() => document.removeEventListener('keydown', leaveSelection))
 </script>
 
 <template>
-  <section class="map-card glass" :aria-label="overview ? '区县处置态势' : undefined">
+  <section class="map-card glass" :aria-label="mapTitle">
     <header class="map-head">
       <h3>{{ mapTitle }}</h3>
       <div class="tabs" role="group" aria-label="区县展示方式">
@@ -217,7 +232,7 @@ onScopeDispose(() => document.removeEventListener('keydown', leaveSelection))
           :aria-pressed="mode === 'heat'" @click="mode = 'heat'">{{ heatLabel }}</button>
       </div>
       <span class="cap grow">{{ headCaption }}</span>
-      <button v-if="overview && !area && (summary?.withoutDistrict.systems ?? 0) > 0"
+      <button v-if="presentation === 'risk' && !locked && !area && (summary?.withoutDistrict.systems ?? 0) > 0"
         class="chip mini" type="button" :aria-pressed="selected === ''" @click="choose('')">未归区</button>
       <button v-if="!locked" class="chip mini" type="button" @click="reset">{{ area ? '市域' : '全域' }}</button>
     </header>
@@ -230,6 +245,7 @@ onScopeDispose(() => document.removeEventListener('keydown', leaveSelection))
         @unavailable="mapError = '当前浏览器无法加载三维地图'" />
       <div v-if="mode === 'heat' && mapError" class="map-empty" role="status">
         {{ mapError }}
+        <button class="chip mini" type="button" @click="loadMap">重试地图</button>
         <button class="chip mini" type="button" @click="mode = 'rank'">查看排名</button>
       </div>
       <div v-else-if="mode === 'heat' && !rows.length" class="map-empty" role="status">正在加载区县边界…</div>
@@ -256,9 +272,12 @@ onScopeDispose(() => document.removeEventListener('keydown', leaveSelection))
           <div class="stats-row"><span>未销项隐患</span><b :class="{ red: !overview }">{{ dashboardNumber(openTotal) }}</b></div>
           <div v-if="overview" class="stats-row"><span>已办结</span><b class="red">{{ dashboardNumber(closedTotal) }}</b></div>
           <div v-else-if="selected === null" class="stats-row"><span>其中高风险</span>
-            <b class="red">{{ dashboardNumber(detailCount?.high) }}</b>
+            <b class="red">{{ dashboardNumber(openTotal ? detailCount?.high : undefined) }}</b>
           </div>
           <div class="stats-row"><span>活跃预警</span><b :class="{ red: overview }">{{ dashboardNumber(activeAlerts) }}</b></div>
+        </div>
+        <div v-if="summaryFailed" class="map-summary-status panel-status" role="status">
+          区县数据更新失败 <button class="chip mini" type="button" @click="emit('retrySummary')">重试</button>
         </div>
         <div class="map-caption">{{ captionText }}</div>
         <div class="rotate-hint">北向上 · 拖动旋转 · 滚轮缩放{{ hintTail }}</div>
@@ -335,8 +354,8 @@ onScopeDispose(() => document.removeEventListener('keydown', leaveSelection))
           <ul class="mini-list">
             <li v-if="detail.duty.total">{{ detail.duty.conclusion }}</li>
             <li v-else class="panel-status">当前范围暂无待办事项</li>
-            <li v-if="detail.alerts.length" class="clickable">
-              <RouterLink :to="scopedAlertsLocation">{{ presentation === 'alerts' ? '打开待处理预警列表' : '查看' + scope + '预警' }} →</RouterLink>
+            <li v-if="detail.alerts.length && scopedAlertsLocation && canOpen(scopedAlertsLocation)" class="clickable">
+              <RouterLink :to="scopedAlertsLocation">查看{{ scope }}预警 →</RouterLink>
             </li>
           </ul>
         </template>
@@ -344,3 +363,5 @@ onScopeDispose(() => document.removeEventListener('keydown', leaveSelection))
     </div>
   </section>
 </template>
+
+<style src="./dashboardRiskAnalysis.css"></style>

@@ -164,8 +164,18 @@ onBeforeUnmount(() => {
             <CheckCircle2 :size="17" aria-hidden="true" />
             {{ latest.checkSource === 'deepseek'
               ? (latest.materialReviewTotal ? 'DeepSeek 汇总终审已完成' : 'DeepSeek 预审已完成') : '规则检查已完成' }}
-            <span v-if="latest.checks?.length">· 已检查 {{ latest.checks.length }} / 11 项</span>
+            <span v-if="latest.checks?.length">· 已生成 {{ latest.checks.length }} / 11 项结论</span>
           </p>
+          <details v-if="latest.coverage?.gaps?.length" class="material-checklist" open>
+            <summary>待核验范围 · {{ latest.coverage.gaps.length }} 处</summary>
+            <ul class="finding-list">
+              <li v-for="(gap, index) in latest.coverage.gaps" :key="index">
+                <span>{{ [gap.fileName, gap.location, gap.reason].filter(Boolean).join(' · ') }}</span>
+                <a v-if="gap.attachmentId" class="text-action" :href="attachmentURL(path, gap.attachmentId)">查看材料</a>
+              </li>
+            </ul>
+          </details>
+          <p v-else-if="latest.coverage?.status === 'unknown'" class="hint-row">审核覆盖情况待核实，请查看原件。</p>
           <details v-if="latest.findings?.length" class="material-checklist">
             <summary>必传材料检查</summary>
             <ul class="finding-list">

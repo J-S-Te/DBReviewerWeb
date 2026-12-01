@@ -31,6 +31,21 @@ func isWordName(name xml.Name) bool {
 // 参数 source 为归档内容，size 为归档的文件大小。
 // 返回值 正文段落，或无法读取正文的错误。
 func DOCX(source io.ReaderAt, size int64) ([]string, error) {
+	paragraphs, err := DOCXParagraphs(source, size)
+	if err != nil {
+		return nil, err
+	}
+	var text []string
+	for _, paragraph := range paragraphs {
+		text = append(text, paragraph.Text)
+	}
+	return text, nil
+}
+
+// DOCXParagraphs 用途 读取附有原件结构及视觉属性的 Word 正文段落。
+// 参数 source、size 为归档内容和实际文件大小。
+// 返回值 按原文顺序排列的段落，或读取和解析错误。
+func DOCXParagraphs(source io.ReaderAt, size int64) ([]Paragraph, error) {
 	archive, err := zip.NewReader(source, size)
 	if err != nil || len(archive.File) > 2000 {
 		return nil, ErrInvalid
@@ -39,11 +54,7 @@ func DOCX(source io.ReaderAt, size int64) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	paragraphs, err := readParagraphs(part)
-	if err != nil {
-		return nil, err
-	}
-	return paragraphs, nil
+	return readParagraphs(part)
 }
 
 // readMain 限量读取 DOCX 的唯一正文 XML，不解析外部关系。
@@ -80,14 +91,17 @@ type paragraphReader struct {
 	paragraph  int
 	text       int
 	buffer     strings.Builder
-	paragraphs []string
+	paragraphs []Paragraph
 	gotBody    bool
+	current    Paragraph
+	tables     []tablePosition
+	tableCount int
 }
 
 // readParagraphs 按正文顺序读取 Word 段落，包括表格单元格内的段落。
 // 参数 source 为经限长的 DOCX 正文。
 // 返回值 含空段落的有序段落文本，或无法解析的错误。
-func readParagraphs(source []byte) ([]string, error) {
+func readParagraphs(source []byte) ([]Paragraph, error) {
 	decoder := xml.NewDecoder(bytes.NewReader(source))
 	var state paragraphReader
 	for {
@@ -100,7 +114,7 @@ func readParagraphs(source []byte) ([]string, error) {
 		}
 		switch node := token.(type) {
 		case xml.StartElement:
-			if !state.start(node.Name) {
+			if !state.start(node) {
 				return nil, ErrInvalid
 			}
 		case xml.EndElement:
@@ -118,9 +132,10 @@ func readParagraphs(source []byte) ([]string, error) {
 }
 
 // start 跟踪正文内的段落与文本元素并限制 XML 嵌套。
-// 参数 name 为开始读取的元素名称。
+// 参数 node 为开始读取的元素及其属性。
 // 返回值 元素结构可接受时为真。
-func (p *paragraphReader) start(name xml.Name) bool {
+func (p *paragraphReader) start(node xml.StartElement) bool {
+	name := node.Name
 	depth := len(p.stack) + 1
 	if depth > 128 || depth == 1 && (p.gotBody || !isWordName(name) || name.Local != "document") {
 		return false
@@ -147,6 +162,9 @@ func (p *paragraphReader) start(name xml.Name) bool {
 			p.buffer.WriteByte(' ')
 		}
 	}
+	if p.body != 0 {
+		p.captureStructure(node)
+	}
 	return true
 }
 
@@ -155,16 +173,22 @@ func (p *paragraphReader) start(name xml.Name) bool {
 // 返回值 段落数仍在限制内时为真。
 func (p *paragraphReader) end() bool {
 	depth := len(p.stack)
+	name := p.stack[depth-1]
 	p.stack = p.stack[:depth-1]
 	switch depth {
 	case p.text:
 		p.text = 0
 	case p.paragraph:
-		p.paragraphs = append(p.paragraphs, strings.TrimSpace(p.buffer.String()))
+		p.current.Text = strings.TrimSpace(p.buffer.String())
+		p.paragraphs = append(p.paragraphs, p.current)
+		p.current = Paragraph{}
 		p.buffer.Reset()
 		p.paragraph = 0
 	case p.body:
 		p.body = 0
+	}
+	if p.body != 0 && name.Local == "tbl" && isWordName(name) && len(p.tables) != 0 {
+		p.tables = p.tables[:len(p.tables)-1]
 	}
 	return len(p.paragraphs) <= maxParagraphs
 }

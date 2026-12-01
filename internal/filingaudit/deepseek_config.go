@@ -118,19 +118,19 @@ func readDeepSeekConfig(source io.Reader) (deepSeekFile, error) {
 		return config, errors.New("DeepSeek reasoning_effort 只接受 none、low、high 或 max")
 	}
 	if config.TimeoutSeconds < 5 || config.TimeoutSeconds > 900 || config.MaxTokens < 2048 ||
-		config.MaxTokens > 393216 {
+		config.MaxTokens > maxDeepSeekCompletionTokens {
 		return config, errors.New("DeepSeek timeout_seconds 须为 5–900，max_tokens 须为 2048–393216")
 	}
 	return config, nil
 }
 
-// Profile 生成用于材料预审缓存的参数指纹。
+// Profile 用途 生成用于材料预审缓存的参数指纹。
 // 参数 无。
 // 返回值 随模型参数或提示协议变化的标识。
 func (d *DeepSeek) Profile() string {
 	raw, _ := json.Marshal(d.config)
 	digest := sha256.Sum256(raw)
-	return "deepseek-v2-" + hex.EncodeToString(digest[:])
+	return "deepseek-v4-" + hex.EncodeToString(digest[:])
 }
 
 // Timeout 返回一次 DeepSeek API 调用允许的最长时长。

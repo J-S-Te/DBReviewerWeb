@@ -55,6 +55,7 @@ func recommendReview(job Job) *Recommendation {
 	case len(recommendation.MissingMaterials) > 0 || len(recommendation.FailedChecks) > 0:
 		recommendation.Action = "correct"
 	case recommendation.Incomplete || len(recommendation.ManualChecks) > 0 ||
+		job.Coverage == nil || job.Coverage.Status != "complete" || len(job.Coverage.Gaps) != 0 ||
 		job.MaterialReviewTotal > 0 && job.Source != "deepseek":
 		recommendation.Action = "manual_review"
 	}

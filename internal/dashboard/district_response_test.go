@@ -45,14 +45,15 @@ func TestDistrictResponseRanksAndScopes(t *testing.T) {
 	Register(mux, db)
 	var ranked struct {
 		Items []struct {
-			District      string
-			High, Overdue int
+			District                     string
+			High, Overdue, PendingAlerts int
 		}
 		WithoutDistrict struct{ Systems, Overdue int }
 	}
 	readDistrictTest(t, mux, "/api/v1/dashboard/risk-by-district?limit=2", 200, &ranked)
 	if len(ranked.Items) != 2 || ranked.Items[0].District != "西区" || ranked.Items[0].High != 1 ||
 		ranked.Items[0].Overdue != 2 || ranked.Items[1].Overdue != 0 ||
+		ranked.Items[0].PendingAlerts != 1 || ranked.Items[1].PendingAlerts != 1 ||
 		ranked.WithoutDistrict.Systems != 1 || ranked.WithoutDistrict.Overdue != 1 {
 		t.Fatalf("区县排序和逾期不符：%+v", ranked)
 	}
@@ -95,9 +96,9 @@ func TestDistrictResponseRanksAndScopes(t *testing.T) {
 		len(district.Alerts) != 1 || district.Alerts[0].OrganizationName != "西区单位" {
 		t.Fatalf("区县详情与业务范围不符：%+v", district)
 	}
-	// 区县对照基线取账号全域：3 份有效备案（已注销备案不计入），西区自身为 1 份。
-	if district.Comparison.FilingsCreated.Current != 1 || district.Benchmark == nil ||
-		district.Benchmark.FilingsCreated.Current != 3 {
+	// 新增备案按创建时间统计，已注销备案仍计入创建时所在的区县和全域。
+	if district.Comparison.FilingsCreated.Current != 2 || district.Benchmark == nil ||
+		district.Benchmark.FilingsCreated.Current != 4 {
 		t.Fatalf("区县对照基线应按全域统计：comparison=%+v benchmark=%+v",
 			district.Comparison, district.Benchmark)
 	}
@@ -150,6 +151,14 @@ func TestDistrictSnapshotScopesAllDashboardPanels(t *testing.T) {
 	dashboardExec(t, db, `INSERT INTO local_alerts(hazard_id,kind,severity,system_name,organization_name,deadline,status)
 		SELECT id,'high_risk',severity,'东区系统','东区单位',deadline,'processing'
 		FROM hazard_items WHERE title='东区未销项'`)
+	// 预警的关闭状态独立于隐患销项状态，存量记录也应按预警自身状态计数。
+	dashboardExec(t, db, `INSERT INTO local_alerts(hazard_id,kind,severity,system_name,
+		organization_name,deadline,status,closed_at)
+		SELECT h.id,v.kind,h.severity,'西区系统','西区单位',h.deadline,v.status,
+			CASE WHEN v.status='closed' THEN now() END
+		FROM hazard_items h JOIN (VALUES ('西区留存风险','high_risk','processing'),
+			('西区历史销项','high_risk','pending'),('西区历史销项','overdue','closed')
+		) AS v(title,kind,status) ON h.title=v.title`)
 	mux := http.NewServeMux()
 	Register(mux, db, workflowreminders.Windows{Report: 3})
 	var response districtResponse
@@ -162,9 +171,31 @@ func TestDistrictSnapshotScopesAllDashboardPanels(t *testing.T) {
 		s.FilingCoverage != (filingCoverage{Eligible: 1, Covered: 1}) ||
 		s.RegisteredAssets.IP != 1 || s.RegisteredAssets.Domain != 0 || len(s.Trend) != 30 ||
 		o.FilingTotal != 1 || o.ReportFinal != 1 || o.HazardTotal != 2 || o.HazardClosed != 1 ||
-		o.AlertCounts.Total != 0 || o.ReviewDeadlines == nil || o.ReviewDeadlines.Overdue != 1 ||
+		o.AlertCounts != (districtAlertTotals{Total: 3, Pending: 1, Processing: 1, Closed: 1}) ||
+		o.ReviewDeadlines == nil || o.ReviewDeadlines.Overdue != 1 ||
 		response.Analytics.CommonIssues.Unclassified != 2 {
 		t.Fatalf("西区统计混入其他范围或缺少数据：统计 %+v，概览 %+v", s, o)
+	}
+	var ranking districtRiskSummary
+	readDistrictTest(t, mux, "/api/v1/dashboard/risk-by-district", 200, &ranking)
+	active := o.AlertCounts.Pending + o.AlertCounts.Processing
+	var recentActive int64
+	for _, alert := range response.Alerts {
+		if alert.Status == "pending" || alert.Status == "processing" {
+			recentActive++
+		}
+	}
+	matched := false
+	for _, row := range ranking.Items {
+		if row.District == "西区" && row.PendingAlerts == active &&
+			row.Systems == 1 && row.Medium == 1 && row.Low == 0 && recentActive == active {
+			matched = true
+			break
+		}
+	}
+	if !matched {
+		t.Fatalf("区县排行应与顶部和预警流一致，且不把销项隐患计回风险：%+v，近期在办 %d",
+			ranking.Items, recentActive)
 	}
 	var unknown districtResponse
 	readDistrictTest(t, mux, "/api/v1/dashboard/district-response?district=", 200, &unknown)

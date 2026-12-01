@@ -167,7 +167,11 @@ function sideMaterial(colorHex: number, height: number) {
   })
 }
 
-/** 把投影后的区县环转成可挤出的平面形状，内环作为孔洞。 */
+/**
+ * 用途 把区县环转换为可挤出的平面，内环保留为孔洞。
+ * 参数 polygon 为按外环、内环顺序组织的同一块区县投影。
+ * 返回值 对应的 Three.js 平面形状。
+ */
 function outlineShape(polygon: SandboxPoint[][]) {
   const shape = new THREE.Shape(polygon[0]!.map(([x, y]) => new THREE.Vector2(x, -y)))
   for (const hole of polygon.slice(1)) shape.holes.push(new THREE.Path(hole.map(([x, y]) => new THREE.Vector2(x, -y))))
@@ -437,7 +441,7 @@ function rebuild() {
     controls.minDistance = fit * (props.riskPresentation ? 0.45 : 0.4)
     controls.maxDistance = fit * (props.riskPresentation ? 1.3 : 1.5)
     computeOverview(w, h)
-    applySelection(props.selected)
+    if (props.overviewPresentation) applySelection(props.selected)
   }
 }
 
@@ -483,7 +487,7 @@ function rebuildLabels() {
     if (presentation === 'alerts') {
       const pending = row.pendingAlerts ?? 0
       chip.className = `sandbox-chip ${pending >= 4 ? 'lv-high' : pending >= 2 ? 'lv-mid' : pending > 0 ? 'lv-low' : 'lv-none'}`
-      chip.textContent = String(pending)
+      chip.textContent = row.pendingAlerts === undefined ? '暂无' : String(pending)
     } else {
       chip.className = `sandbox-chip lv-${row.level}`
       chip.textContent = row.value === undefined ? '暂无' : String(row.value)
@@ -504,7 +508,11 @@ function rebuildLabels() {
 let labelSizes: { w: number; h: number }[] = []
 const labelPushed: boolean[] = []
 
-/** 读取标签的实际尺寸；标签量不到尺寸时留待可见后的下一帧再量。 */
+/**
+ * 用途 记录实际标签尺寸，供区县标签避让布局使用。
+ * 参数 无，读取当前可见画布中的标签。
+ * 返回值 无，标签无尺寸时将在后续可见帧重新测量。
+ */
 function measureLabels() {
   labelSizes = labelEls.map(el => ({ w: el.offsetWidth, h: el.offsetHeight }))
 }
@@ -633,10 +641,12 @@ function frame() {
     const base = props.riskPresentation ? 0.4 : 0.34
     sel.mats.forEach(mat => { mat.emissiveIntensity = base + Math.sin(clockNow() / 320) * 0.08 })
   }
-  for (const beacon of beacons) {
-    const pulse = 1 + Math.sin(clockNow() / 300) * 0.25
-    beacon.scale.setScalar(pulse)
-    ;(beacon.material as THREE.MeshBasicMaterial).opacity = 0.5 + Math.sin(clockNow() / 300) * 0.25
+  if (!reducedMotion) {
+    const pulse = Math.sin(clockNow() / 300) * 0.25
+    for (const beacon of beacons) {
+      beacon.scale.setScalar(1 + pulse)
+      ;(beacon.material as THREE.MeshBasicMaterial).opacity = 0.5 + pulse
+    }
   }
   controls.update()
   updateHud()
@@ -803,14 +813,17 @@ onMounted(() => {
 
   rebuild()
   resize()
-  ;(window as unknown as { __sandboxDbg?: object }).__sandboxDbg = {
-    camera, controls, scene, blockGroup,
-    entries: () => entries.map(e => ({ district: e.district, center: e.worldCenter.toArray().map(v => Math.round(v * 10) / 10) })),
-    state: () => ({
-      fit: Math.round(fit), overview: { dist: Math.round(overview.dist), height: Math.round(overview.height) },
-      cam: camera?.position.toArray().map(v => Math.round(v)), target: controls?.target.toArray().map(v => Math.round(v)),
-      samples: ovSamples.length, running, blocks: blockGroup?.children.length ?? 0,
-    }),
+  if (!props.overviewPresentation) applySelection(props.selected)
+  if (import.meta.env.DEV) {
+    (window as unknown as { __sandboxDbg?: object }).__sandboxDbg = {
+      camera, controls, scene, blockGroup,
+      entries: () => entries.map(e => ({ district: e.district, center: e.worldCenter.toArray().map(v => Math.round(v * 10) / 10) })),
+      state: () => ({
+        fit: Math.round(fit), overview: { dist: Math.round(overview.dist), height: Math.round(overview.height) },
+        cam: camera?.position.toArray().map(v => Math.round(v)), target: controls?.target.toArray().map(v => Math.round(v)),
+        samples: ovSamples.length, running, blocks: blockGroup?.children.length ?? 0,
+      }),
+    }
   }
 
   resizeObserver = new ResizeObserver(() => resize())
@@ -879,6 +892,7 @@ watch(() => props.rows, (next, prior) => {
   const unchanged = next.length === prior.length && next.every((row, index) => {
     const previous = prior[index]
     return row.rings === previous?.rings && row.value === previous.value && row.level === previous.level
+      && (props.presentation !== 'alerts' || row.pendingAlerts === previous.pendingAlerts)
   })
   if (!unchanged) rebuild()
 })
@@ -895,7 +909,10 @@ watch(() => props.locked, () => rebuildLabels())
     <div v-if="tip && hoveredRow" class="sandbox-tip" :style="{ left: tip.x + 'px', top: tip.y + 'px' }">
       <b>{{ hoveredRow.district }}</b>
       <span v-if="hoveredRow.code && (props.presentation ?? 'risk') === 'risk'">区划代码 {{ hoveredRow.code }}</span>
-      <span v-if="(props.presentation ?? 'risk') === 'alerts'">活跃预警 {{ hoveredRow.pendingAlerts ?? 0 }} 条 · 点击查看该区县预警</span>
+      <span v-if="(props.presentation ?? 'risk') === 'alerts'">
+        活跃预警 {{ hoveredRow.pendingAlerts === undefined ? '暂无' : hoveredRow.pendingAlerts + ' 条' }}
+        <template v-if="!locked"> · 点击查看该区县预警</template>
+      </span>
       <span v-else>风险指数 {{ hoveredRow.value ?? '暂无' }}</span>
       <template v-if="hoveredRow.stats && (props.presentation ?? 'risk') === 'risk'">
         <span>涉及系统 {{ hoveredRow.stats.systems }} · 逾期 {{ hoveredRow.stats.overdue }}</span>

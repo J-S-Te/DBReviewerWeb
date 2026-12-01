@@ -37,6 +37,16 @@ func Current(ctx context.Context) (Principal, bool) {
 	return value, ok
 }
 
+const aiReviewContextPattern = "GET /api/v1/ai-review/context"
+const reportAuditRoute = "/reports/{id}/review-actions"
+const reportAuditPattern = "POST /api/v1" + reportAuditRoute
+const reportAuditPermission = "admin.grade.report.audit"
+
+// isAIReviewPattern 仅匹配固定的审核入口与只读会话接口。
+func isAIReviewPattern(pattern string) bool {
+	return pattern == aiReviewContextPattern || pattern == "GET /review/{$}" || pattern == "GET /review/{asset...}" || pattern == "GET /review"
+}
+
 const directoryOptions = "/api/v1/directory/options"
 
 // allowed 按实际匹配的服务端路由与方法判断角色授权。
@@ -44,6 +54,9 @@ const directoryOptions = "/api/v1/directory/options"
 // 返回值 当前角色能进入该业务路由时为真。
 func allowed(actor Principal, pattern string) bool {
 	role := actor.Role
+	if isAIReviewPattern(pattern) {
+		pattern = reportAuditPattern
+	}
 	if pattern == institutionAccountPattern {
 		return role == SystemAdmin
 	}
@@ -83,25 +96,57 @@ func allowed(actor Principal, pattern string) bool {
 // 参数 method、path 为实际匹配的接口方法和路径。
 // 返回值 确认具备辖区校验或属于共享知识数据时为真。
 func regulatorAllowed(method, path string) bool {
-	if method == "PUT" {
-		return path == "/api/v1/filings/{id}/prechecks/review/{ruleId}"
-	}
-	if method == "POST" {
-		return path == "/api/v1/filings/{id}/review-actions" ||
-			path == "/api/v1/reports/{id}/review-actions" || path == "/api/v1/filings/{id}/prechecks"
-	}
-	if method != "GET" {
-		return false
-	}
-	switch path {
-	case "/api/v1/filings", "/api/v1/filings/{id}", "/api/v1/filings/{id}/review-history",
-		"/api/v1/filings/{id}/prechecks/{jobId}", "/api/v1/filings/{id}/prechecks/review",
-		"/api/v1/reports", "/api/v1/reports/{id}", "/api/v1/reports/{id}/review-history",
-		"/api/v1/filings/{id}/attachments", "/api/v1/filings/{id}/attachments/{attachmentId}",
-		"/api/v1/filings/{id}/attachments/{attachmentId}/text",
-		"/api/v1/reports/{id}/attachments", "/api/v1/reports/{id}/attachments/{attachmentId}",
-		"/api/v1/knowledge", "/api/v1/knowledge/{id}",
-		"/api/v1/knowledge/{id}/versions", "/api/v1/knowledge/{id}/versions/{version}":
+	switch method + " " + strings.TrimPrefix(path, "/api/v1") {
+	case "PUT /filings/{id}/prechecks/review/{ruleId}",
+		"PUT /filings/{id}/prechecks/{jobId}/issues/{issueId}/review",
+		"POST /filings/{id}/prechecks/{jobId}/issues",
+		"POST /filings/{id}/review-actions",
+		"POST /filings/{id}/prechecks",
+		"POST /filings/{id}/withdrawal/decision",
+		"POST " + reportAuditRoute,
+		"POST /filing-applications/{id}/review-actions",
+		"POST /filing-applications/{id}/withdrawal/decision",
+		"POST /implementations/{id}/actions",
+		"POST /remediations/{id}/review-actions",
+		"POST /remediations/reminders",
+		"POST /hazards",
+		"POST /hazards/{target}/{operation}",
+		"POST /alerts/{id}/actions",
+		"POST /supervisions",
+		"POST /supervisions/batches",
+		"POST /supervisions/batches/preview",
+		"POST /supervisions/{id}/actions",
+		"POST /supervisions/{id}/attachments",
+		"POST /supervisions/{id}/site-inspection/actions",
+		"POST /supervisions/{id}/site-inspection/attachments":
+		return true
+	case "GET /filings", "GET /filings/{id}", "GET /filings/{id}/review-history",
+		"GET /filings/{id}/prechecks/{jobId}", "GET /filings/{id}/prechecks/review",
+		"GET /filings/{id}/prechecks/{jobId}/issues",
+		"GET /filings/{id}/withdrawal",
+		"GET /reports", "GET /reports/{id}", "GET /reports/{id}/review-history",
+		"GET /filings/{id}/attachments", "GET /filings/{id}/attachments/{attachmentId}",
+		"GET /filings/{id}/attachments/{attachmentId}/text",
+		"GET /reports/{id}/attachments", "GET /reports/{id}/attachments/{attachmentId}",
+		"GET /filing-applications", "GET /filing-applications/{id}",
+		"GET /filing-applications/{id}/review-history", "GET /filing-applications/{id}/withdrawal",
+		"GET /filing-applications/{id}/attachments", "GET /filing-applications/{id}/attachments/{attachmentId}",
+		"GET /implementations", "GET /implementations/{id}", "GET /implementations/{id}/history",
+		"GET /implementations/{id}/precheck",
+		"GET /remediations", "GET /remediations/statistics", "GET /remediations/export",
+		"GET /remediations/{id}", "GET /remediations/{id}/review-history",
+		"GET /remediations/{id}/attachments", "GET /remediations/{id}/attachments/{attachmentId}",
+		"GET /hazards", "GET /hazards/filing-options", "GET /hazards/export",
+		"GET /hazards/{id}", "GET /hazards/{id}/history",
+		"GET /hazards/{id}/attachments", "GET /hazards/{id}/attachments/{attachmentId}",
+		"GET /alerts", "GET /alerts/summary", "GET /alerts/supervision-leads", "GET /alerts/{id}",
+		"GET /supervisions/batches/template-options",
+		"GET /supervisions", "GET /supervisions/filing-options", "GET /supervisions/{id}",
+		"GET /supervisions/{id}/history", "GET /supervisions/{id}/attachments/{attachmentId}",
+		"GET /supervisions/{id}/site-inspection", "GET /supervisions/{id}/site-inspection/attachments/{attachmentId}",
+		"GET /review-feedback/{resource}/{id}",
+		"GET /knowledge", "GET /knowledge/{id}",
+		"GET /knowledge/{id}/versions", "GET /knowledge/{id}/versions/{version}":
 		return true
 	}
 	return false
@@ -157,30 +202,36 @@ func view(actor Principal) sessionView {
 		Permissions: []string{}}
 	switch actor.Role {
 	case SystemAdmin:
-		data.Menu = []string{"home", "grade", "archive", "monitor", "agent", "screen", "system", "ai-review"}
+		data.Menu = []string{"home", "grade", "archive", "monitor", "agent", "screen", "system"}
 		data.Pages = []string{"/", "/flow", "/filings", "/filing-applications", "/filing-material-policy",
 			"/implementations", "/reports", "/remediations", "/hazards", "/archives", "/alerts",
 			"/supervisions", "/material-expiries", "/assessment-dues", "/monitor/publications",
 			"/knowledge", "/dashboard", "/audit", "/workday-calendar", "/tag-catalog", "/institution-accounts", "/operator-registrations"}
 		data.Permissions = []string{"admin.agent.kb.edit", "admin.monitor.rule.config",
-			"admin.grade.case.edit", "admin.grade.filing.audit", "admin.grade.report.audit", "admin.sys.user.edit", registrationPermission}
+			"admin.grade.case.edit", "admin.grade.filing.audit", "admin.sys.user.edit", registrationPermission}
 	case Regulator:
 		data.DataScope, data.Home = "AREA", "/filings"
-		data.Menu = []string{"grade", "agent", "ai-review", "system"}
-		data.Pages = []string{"/filings", "/reports", "/knowledge", "/flow", "/operator-registrations"}
+		data.Menu = []string{"grade", "archive", "monitor", "agent", "system"}
+		data.Pages = []string{"/filings", "/filing-applications", "/implementations", "/reports",
+			"/remediations", "/hazards", "/alerts", "/supervisions", "/knowledge", "/flow", "/operator-registrations"}
 		if data.Dashboard = quzhouDashboard(actor.AreaCode); data.Dashboard != nil {
 			data.Menu = append(data.Menu, "screen")
 			data.Pages = append(data.Pages, "/dashboard")
 		}
-		data.Permissions = []string{"admin.grade.filing.audit", "admin.grade.report.audit", registrationPermission}
+		data.Permissions = []string{"admin.grade.filing.audit", registrationPermission}
 	case OrgAdmin:
-		return scopedView(data, "institution", "ORG", []string{"workbench", "filings", "implementations",
+		data = scopedView(data, "institution", "ORG", []string{"workbench", "filings", "implementations",
 			"reports", "hazards", "directory", "publications", "alerts", "feedback"},
 			[]string{"filing-applications", "material-expiries", "assessment-dues"})
 	case Operator:
-		return scopedView(data, "operator", "UNIT", []string{"workbench", "filings",
+		data = scopedView(data, "operator", "UNIT", []string{"workbench", "filings",
 			"hazards", "remediations", "assessment-history", "supervisions", "feedback", "alerts",
 			"publications"}, []string{"filing-applications", "material-expiries", "assessment-dues"})
+	}
+	if allowed(actor, reportAuditPattern) {
+		data.Menu = append(data.Menu, "ai-review")
+		data.Pages = append(data.Pages, "/review")
+		data.Permissions = append(data.Permissions, reportAuditPermission, "admin.ai-review.view")
 	}
 	return data
 }

@@ -11,9 +11,10 @@ import (
 )
 
 type evaluation struct {
-	Evidence []Evidence
-	Failed   []string
-	Manual   []string
+	Evidence        []Evidence
+	Failed          []string
+	Manual          []string
+	objectAmbiguous bool
 }
 
 type auditInput struct {
@@ -32,10 +33,31 @@ var evaluateRules = [...]func(*evaluation, auditInput){
 // 参数 docs 为实际备案材料，unit 为关联名录，asOf 为本次执行日期。
 // 返回值 每项的状态、理由及真实原文依据。
 func Evaluate(docs []Document, unit Unit, asOf time.Time) []Result {
+	return evaluateChecks(docs, unit, asOf, false)
+}
+
+// EvaluateForReview 用途 核对预审事实，区分同一对象冲突和仍需确认的多对象问题。
+// 参数 docs、unit、asOf 分别为原件快照、备案名录与业务时间。
+// 返回值 规则目录顺序的 11 项结论。
+func EvaluateForReview(docs []Document, unit Unit, asOf time.Time) []Result {
+	result := evaluateChecks(docs, unit, asOf, hasAmbiguousObjects(docs))
+	for i := range result {
+		if result[i].RuleID == "protection_level" {
+			result[i] = locallyComparableProtectionLevel(docs)
+			break
+		}
+	}
+	return result
+}
+
+// evaluateChecks 用途 根据已读取原件逐项完成本地核对。
+// 参数 docs、unit、asOf 为原件、名录和业务日期，ambiguous 表示存在未能归一的对象。
+// 返回值 规则结论及逐条发现。
+func evaluateChecks(docs []Document, unit Unit, asOf time.Time, ambiguous bool) []Result {
 	data := auditInput{collect(docs), unit, asOf}
 	results := make([]Result, 0, len(catalog))
 	for index, rule := range catalog {
-		var outcome evaluation
+		outcome := evaluation{objectAmbiguous: ambiguous}
 		evaluateRules[index](&outcome, data)
 		result := Result{RuleID: rule.ID, Status: "pass", Message: "已核对规则所需字段，未发现不一致。", Evidence: outcome.Evidence}
 		switch {
@@ -46,9 +68,35 @@ func Evaluate(docs []Document, unit Unit, asOf time.Time) []Result {
 		case rule.ID == "filing_certificate" && unusedTechnologies(data):
 			result.Status, result.Message = "not_applicable", "备案表明确填写未采用云计算及大数据场景。"
 		}
+		for _, message := range outcome.Failed {
+			result.findings = append(result.findings, reviewFinding{
+				Kind: findingDefect, Text: message, Source: "local_rules", Evidence: outcome.Evidence,
+			})
+		}
+		for _, message := range outcome.Manual {
+			result.findings = append(result.findings, reviewFinding{
+				Kind: findingPending, Text: message, Source: "local_rules",
+			})
+		}
 		results = append(results, result)
 	}
 	return results
+}
+
+// hasAmbiguousObjects 用途 判定本批是否明确出现多个不同的定级对象编号。
+// 参数 docs 为当前备案原件。
+// 返回值 能识别到不同对象时为真。
+func hasAmbiguousObjects(docs []Document) bool {
+	var first string
+	for _, doc := range docs {
+		for _, object := range reportedLevelObjectValues(doc, "object") {
+			if first != "" && object != first {
+				return true
+			}
+			first = object
+		}
+	}
+	return false
 }
 
 // read 读取实际命中的值并附上有限数量的不重复原文。
@@ -83,7 +131,7 @@ func (out *evaluation) compare(label string, strict bool, normalize func(string)
 		}
 	}
 	switch {
-	case len(keys) > 1 && strict:
+	case len(keys) > 1 && strict && !out.objectAmbiguous:
 		out.Failed = append(out.Failed, label+"存在明确差异")
 	case len(keys) > 1:
 		out.Manual = append(out.Manual, label+"表述不同，请核对原文")

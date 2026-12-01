@@ -25,6 +25,7 @@ type aiExecution struct {
 	service            *Service
 	job, filing, claim string
 	revision, policy   int64
+	attempt            int
 	unit               filingaudit.Unit
 	unitKey            string
 	force              bool
@@ -56,7 +57,7 @@ func (run *aiExecution) Save(ctx context.Context, key string, result filingaudit
 	tag, err := run.service.pool.Exec(saveCtx, `INSERT INTO filing_precheck_ai_checkpoints
 		(filing_id,policy_version,input_key,job_id,result)
 		SELECT filing_id,policy_version,$3,id,$4 FROM filing_prechecks
-		WHERE id=$1 AND claim_token=$2 AND status='running' AND lease_until>now()
+		`+currentPrecheckClaim+`
 		FOR UPDATE
 		ON CONFLICT (filing_id,policy_version,input_key)
 		DO UPDATE SET job_id=EXCLUDED.job_id,result=EXCLUDED.result`, run.job, run.claim, key, result)
@@ -109,8 +110,7 @@ func unitFingerprint(unit filingaudit.Unit) string {
 func (run *aiExecution) checkLease(ctx context.Context) error {
 	var leaseValid, policyValid bool
 	err := run.service.pool.QueryRow(ctx, `SELECT
-		EXISTS (SELECT 1 FROM filing_prechecks WHERE id=$1 AND claim_token=$2
-			AND status='running' AND lease_until>now()),
+		EXISTS (SELECT 1 FROM filing_prechecks `+currentPrecheckClaim+`),
 		EXISTS (SELECT 1 FROM filing_material_policy WHERE singleton AND version=$3)`,
 		run.job, run.claim, run.policy).Scan(&leaseValid, &policyValid)
 	if err != nil {
