@@ -53,7 +53,15 @@ async function read() {
     documentHTML.value = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
       <meta http-equiv="Content-Security-Policy" content="${policy}">
       <style>body{margin:0;background:#e9f0f8}.docx-wrapper{min-width:max-content}
-      p[data-word-layout-citation]{background-color:#fff0ac!important;outline:2px solid #8a5c14;outline-offset:2px}
+      p[data-word-layout-citation]{outline:2px solid #8a5c14;outline-offset:2px}
+      p[data-word-layout-citation]:not(td p,th p){background-color:#fff0ac!important}
+      [data-word-layout-symbol="☑"],[data-word-layout-symbol="□"]{
+        position:relative;display:inline-block;box-sizing:border-box;width:.9em;height:.9em;
+        border:1px solid currentColor;vertical-align:-.1em}
+      [data-word-layout-symbol="☑"]::after{
+        content:"";position:absolute;left:.24em;top:.04em;box-sizing:border-box;
+        width:.32em;height:.56em;border:solid currentColor;border-width:0 .1em .1em 0;
+        transform:rotate(45deg)}
       [data-word-cell-picture]{display:inline-block;position:relative;vertical-align:middle;width:0;height:0;line-height:0}
       [data-word-cell-picture]:not([data-word-picture-fitted]){visibility:hidden}
       [data-word-picture-layer]{position:absolute;inset:0 auto auto 0;transform-origin:0 0}

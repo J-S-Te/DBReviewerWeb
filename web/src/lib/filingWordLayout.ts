@@ -3,21 +3,29 @@ import type { Options } from 'docx-preview'
 const symbolAttribute = 'data-word-layout-symbol'
 
 /**
- * 用途 标记版式渲染器为 Word 符号生成的节点，保持原件中的复选框可见。
+ * 用途 将 Word 的已知勾选符号交给预览绘制，并保留定位使用的状态。
  * 参数 value 是渲染器发送的节点描述，render 是渲染器的默认节点构造方法。
- * 返回值 原样渲染的节点，符号节点带有定位时可识别的标记。
+ * 返回值 已知勾选符号为可访问的复选框图形，其他符号保留原渲染。
  */
 export function wordLayoutRenderElement(value: Parameters<Options['h']>[0], render: Options['h']) {
   const node = render(value)
   // docx-preview 的普通 Word 文本使用有命名空间的 run，w:sym 另生成字体 span。
   if (typeof value === 'object' && 'tagName' in value && value.tagName === 'span' &&
     value.ns === undefined && typeof value.style === 'object' && value.style.fontFamily) {
-    const symbol = node as Element
+    const symbol = node as HTMLSpanElement
     const code = symbol.textContent?.codePointAt(0) ?? 0
-    const wingdings = value.style.fontFamily.toLowerCase() === 'wingdings 2'
+    const family = value.style.fontFamily.trim().replace(/^['"]|['"]$/gu, '').toLowerCase()
+    const wingdings = family === 'wingdings 2'
     const checked = code === 0x0052 || code === 0xf052
     const unchecked = [0x0030, 0xf030, 0x00a3, 0xf0a3].includes(code)
-    symbol.setAttribute(symbolAttribute, wingdings && checked ? '☑' : wingdings && unchecked ? '□' : '')
+    const checkbox = wingdings && checked ? '☑' : wingdings && unchecked ? '□' : ''
+    symbol.setAttribute(symbolAttribute, checkbox)
+    if (checkbox) {
+      symbol.textContent = ''
+      symbol.style.removeProperty('font-family')
+      symbol.setAttribute('role', 'img')
+      symbol.setAttribute('aria-label', checked ? '已勾选' : '未勾选')
+    }
   }
   return node
 }
