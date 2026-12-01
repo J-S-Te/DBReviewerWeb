@@ -9622,6 +9622,30 @@ paths:
                 "$ref": "#/components/schemas/DirectoryEntry"
         default:
           "$ref": "#/components/responses/Error"
+  "/directory/unit-areas":
+    get:
+      operationId: listDirectoryUnitAreas
+      summary: 列出系统地理信息中的单位区县选项
+      responses:
+        '200':
+          description: 标准区划编码、存储名称与显示标签
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [code, name, label]
+                      properties:
+                        code: {type: string}
+                        name: {type: string}
+                        label: {type: string}
+        default:
+          "$ref": "#/components/responses/Error"
   "/directory/options":
     get:
       operationId: listDirectoryOptions

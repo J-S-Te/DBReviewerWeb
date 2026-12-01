@@ -11,6 +11,7 @@ import { formatTime, type Page } from '../lib/domain'
 import { queryValue } from '../lib/paging'
 
 type DirectoryRow = DirectoryEntry & { mergedIntoId?: string; mergeId?: string }
+type UnitArea = { code: string; name: string; label: string }
 
 const props = defineProps<{ institutional?: boolean }>()
 const route = useRoute()
@@ -44,6 +45,18 @@ const editor = ref<HTMLDialogElement>()
 const editorVisible = ref(false)
 const historyDialog = ref<HTMLDialogElement>()
 const selected = ref<DirectoryEntry>()
+const defaultUnitType = '网络运营者'
+const unitAreas = shallowRef<UnitArea[]>([])
+const unitAreasLoading = ref(false)
+const unitAreasError = ref('')
+const previousUnitType = computed(() => {
+  const value = selected.value?.classification
+  return value && value !== defaultUnitType ? value : undefined
+})
+const previousUnitDistrict = computed(() => {
+  const value = selected.value?.district
+  return value && !unitAreas.value.some(area => area.name === value) ? value : undefined
+})
 const assessorQualifications = ['初级', '中级', '高级'].map(level => '网络安全等级保护测评师（' + level + '）')
 const legacyAssessorQualification = computed(() => {
   const qualification = selected.value?.qualification
@@ -64,6 +77,28 @@ const fields = reactive({ ...blank })
 let active: AbortController | undefined
 let historyRequest: AbortController | undefined
 let writeRequest: AbortController | undefined
+let areasRequest: AbortController | undefined
+
+/**
+ * 用途 加载系统的标准单位区县选项，页面内重复打开时复用成功结果。
+ * 参数 无，辖区名录从当前角色可访问的单位档案接口取得。
+ * 返回值 可取消的区县请求。
+ */
+async function loadUnitAreas() {
+  if (unitAreas.value.length || unitAreasLoading.value) return
+  const request = new AbortController()
+  areasRequest = request
+  unitAreasLoading.value = true
+  unitAreasError.value = ''
+  try {
+    const result = await api<{ items: UnitArea[] }>('/directory/unit-areas', { signal: request.signal })
+    if (areasRequest === request) unitAreas.value = result.items
+  } catch (error) {
+    if (areasRequest === request && !isAbort(error)) unitAreasError.value = errorText(error)
+  } finally {
+    if (areasRequest === request) unitAreasLoading.value = false
+  }
+}
 
 /**
  * 用途 使用当前查询和游标读取一页档案。
@@ -148,6 +183,10 @@ function openEditor(item?: DirectoryEntry, kind: 'edit' | 'status' | 'link' = 'e
       qualification: qualification ?? '', validUntil: validUntil ?? '', institutionId: institutionId ?? '',
       certificateNo: certificateNo ?? '',
     })
+  }
+  if (kind === 'edit' && collection.value === 'units') {
+    fields.classification ||= defaultUnitType
+    if (!props.institutional) void loadUnitAreas()
   }
   editorVisible.value = true
   void nextTick(() => { if (editorVisible.value) editor.value?.showModal() })
@@ -311,6 +350,7 @@ onScopeDispose(() => {
   active?.abort()
   historyRequest?.abort()
   writeRequest?.abort()
+  areasRequest?.abort()
 })
 </script>
 
@@ -424,11 +464,25 @@ onScopeDispose(() => {
             <small v-if="selected?.codeManaged" class="muted">已核定单位的信用代码由系统管理员维护</small>
           </label>
           <template v-if="collection === 'units'">
-            <label class="field"><span>单位类型</span><input v-model="fields.classification" maxlength="80"></label>
-            <label class="field"><span>所属区县</span>
-              <input v-model="fields.district" maxlength="80" :readonly="institutional"
-                :placeholder="institutional ? '由系统管理员核定' : undefined">
+            <label class="field"><span>单位类型</span>
+              <select v-model="fields.classification" required>
+                <option :value="defaultUnitType">{{ defaultUnitType }}</option>
+                <option v-if="previousUnitType" :value="previousUnitType">{{ previousUnitType }}（历史值）</option>
+              </select>
             </label>
+            <div class="field">
+              <label class="field"><span>所属区县</span>
+                <input v-if="institutional" :value="fields.district" readonly placeholder="由系统管理员核定">
+                <select v-else v-model="fields.district" :disabled="unitAreasLoading || !!unitAreasError">
+                  <option value="">{{ unitAreasLoading ? '正在读取区县' : '请选择区县' }}</option>
+                  <option v-if="previousUnitDistrict" :value="previousUnitDistrict">{{ previousUnitDistrict }}（历史值）</option>
+                  <option v-for="area in unitAreas" :key="area.code" :value="area.name">{{ area.label }}</option>
+                </select>
+              </label>
+              <small v-if="!institutional && unitAreasError" class="muted">
+                {{ unitAreasError }} <button class="text-action" type="button" @click="loadUnitAreas">重试读取区县</button>
+              </small>
+            </div>
           </template>
           <template v-else>
             <label v-if="collection === 'people'" class="field">

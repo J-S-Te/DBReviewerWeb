@@ -49,6 +49,9 @@ func (s service) create(ctx context.Context, kind, scope string, input change) (
 // 参数 ctx、tx 为登记事务，kind、scope 为目标目录和机构，item 为待保存字段。
 // 返回值 含实际归属和范围的候选条目或业务错误。
 func prepareCreate(ctx context.Context, tx pgx.Tx, kind, scope string, item entry) (entry, error) {
+	if kind == unit && item.Classification == "" {
+		item.Classification = "网络运营者"
+	}
 	if kind == person || scope != "" {
 		if scope == "" && !validID(item.InstitutionID) {
 			return entry{}, errInvalid
