@@ -10,6 +10,7 @@ const props = defineProps<{
   uploadSource?: (body: FormData) => Promise<Attachment>
   uploading?: boolean
   attachmentError?: string
+  sourceOnly?: boolean
 }>()
 const emit = defineEmits<{ retryAttachments: [] }>()
 
@@ -131,6 +132,7 @@ function renewRequest(): AbortController {
  * 返回值 初次加载结束后的任务。
  */
 async function refresh() {
+  if (props.sourceOnly) return
   const next = renewRequest()
   const url = endpoint.value
   busy.value = false
@@ -250,7 +252,7 @@ onBeforeUnmount(() => {
 
 <template>
   <section class="panel detail-panel" aria-labelledby="extract-title">
-    <header class="panel-heading panel-compact"><h2 id="extract-title">报告提取与校对</h2></header>
+    <header class="panel-heading panel-compact"><h2 id="extract-title">{{ sourceOnly ? '报告原件' : '报告提取与校对' }}</h2></header>
     <form v-if="uploadSource" class="extract-source-upload" @submit.prevent="uploadReportSource">
       <label class="field"><span>报告原件</span>
         <input name="file" type="file" accept=".pdf,.docx" required :disabled="uploading" />
@@ -261,7 +263,9 @@ onBeforeUnmount(() => {
     <p v-if="attachmentError" class="form-message error-message" role="alert">
       {{ attachmentError }}<button class="text-action" type="button" @click="emit('retryAttachments')">重新加载原件</button>
     </p>
-    <p v-if="!sources.length && !attachmentError">上传含栏目标题的 DOCX 或 PDF 测评报告正文后可提取。</p>
+    <p v-if="!sources.length && !attachmentError">
+      {{ sourceOnly ? '暂无报告原件。' : '上传含栏目标题的 DOCX 或 PDF 测评报告正文后可提取。' }}
+    </p>
     <template v-if="sources.length">
       <label class="field">
         <span>测评报告正文</span>
@@ -272,8 +276,8 @@ onBeforeUnmount(() => {
         </select>
       </label>
       <a v-if="source" class="text-action" :href="attachmentURL(path, source)">下载所选原件</a>
-      <p v-if="isPDF && !extraction">PDF 的扫描页使用本地文字识别，提取后请对照附件校对。</p>
-      <AsyncState :loading="loading" :error="failure" @retry="refresh">
+      <p v-if="!sourceOnly && isPDF && !extraction">PDF 的扫描页使用本地文字识别，提取后请对照附件校对。</p>
+      <AsyncState v-if="!sourceOnly" :loading="loading" :error="failure" @retry="refresh">
         <template v-if="extraction">
           <form class="extract-form" @submit.prevent="run('PATCH')">
             <div v-for="field in extraction.fields" :key="field.key" class="extract-field">
@@ -313,8 +317,8 @@ onBeforeUnmount(() => {
           </button>
         </template>
       </AsyncState>
-      <p v-if="actionError" class="form-message error-message" role="alert">{{ actionError }}</p>
-      <p v-if="notice" class="form-message success-message" role="status">{{ notice }}</p>
+      <p v-if="!sourceOnly && actionError" class="form-message error-message" role="alert">{{ actionError }}</p>
+      <p v-if="!sourceOnly && notice" class="form-message success-message" role="status">{{ notice }}</p>
     </template>
   </section>
 </template>
