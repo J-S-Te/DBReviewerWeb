@@ -154,11 +154,21 @@ onBeforeUnmount(() => {
         <div v-if="progress" class="precheck-progress">
           <div class="precheck-progress-heading" role="status">
             <span class="precheck-progress-label">
-              <CheckCircle2 v-if="latest.status === 'succeeded'" :size="17" aria-hidden="true" />
+              <CheckCircle2 v-if="'complete' in progress && progress.complete" :size="17" aria-hidden="true" />
               <Clock3 v-else :size="17" aria-hidden="true" />{{ progress.message }}
             </span>
-            <span v-if="latest.status === 'succeeded' && latest.checks?.length" class="precheck-progress-count">
-              已检查 {{ latest.checks.length }} / 11 项
+            <span v-if="latest.recommendation?.ruleCounts" class="precheck-progress-count">
+              已判定 {{ latest.recommendation.ruleCounts.verified }} 项
+              · 待复核 {{ latest.recommendation.ruleCounts.pending }} 项
+              <template v-if="latest.recommendation.ruleCounts.notApplicable">
+                · 不适用 {{ latest.recommendation.ruleCounts.notApplicable }} 项
+              </template>
+              <template v-if="latest.recommendation.ruleCounts.withoutResult">
+                · 未出结论 {{ latest.recommendation.ruleCounts.withoutResult }} 项
+              </template>
+            </span>
+            <span v-else-if="latest.status === 'succeeded' && latest.checks?.length" class="precheck-progress-count">
+              已返回 {{ latest.checks.length }} 条规则结果
             </span>
             <span v-else-if="progress.count" class="precheck-progress-count">
               已处理 {{ progress.count.processed }} / {{ progress.count.total }} 份
@@ -203,7 +213,9 @@ onBeforeUnmount(() => {
               <span v-if="review.failedChecks"> · {{ review.failedChecks }} 项异常</span>
               <span v-if="review.manualChecks"> · {{ review.manualChecks }} 项待核实</span>
               <span v-if="review.activeGroup"> · 当前 {{ review.activeGroup }}</span>
-              <span v-if="review.totalRules"> · 已核对 {{ review.completedRules ?? 0 }} / {{ review.totalRules }} 项规则</span>
+              <span v-if="review.totalRules">
+                · 已返回 {{ review.completedRules ?? 0 }} / {{ review.totalRules }} 条规则结果
+              </span>
             </li>
           </ul>
         </details>
@@ -233,6 +245,11 @@ onBeforeUnmount(() => {
             <strong>{{ adviceTitles[latest.recommendation.action] }}</strong>
             <p v-if="latest.recommendation.summary">{{ latest.recommendation.summary }}</p>
             <p v-else-if="latest.recommendation.action === 'pass'">必传材料齐全，适用的审核项均通过。</p>
+            <p v-if="latest.recommendation.confirmedIssueCount || latest.recommendation.pendingIssueCount"
+              class="precheck-progress-count">
+              已确认 {{ latest.recommendation.confirmedIssueCount ?? 0 }} 个问题
+              · 待核实 {{ latest.recommendation.pendingIssueCount ?? 0 }} 个事项
+            </p>
             <details v-if="latest.recommendation.action !== 'pass' &&
               (latest.recommendation.missingMaterials?.length || latest.recommendation.failedChecks?.length ||
                 latest.recommendation.manualChecks?.length || latest.recommendation.incomplete)"

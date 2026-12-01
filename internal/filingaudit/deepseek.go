@@ -399,6 +399,7 @@ func verifiedAIItem(item aiItem, index map[string]preparedSource) Result {
 func verifyBaseAIItem(item aiItem, index map[string]preparedSource) Result {
 	summary := strings.TrimSpace(maskPersonalData(item.Message))
 	result := Result{RuleID: item.RuleID, Status: item.Status, Message: summary}
+	var hasProof bool
 	for _, citation := range item.Evidence {
 		source, known := index[citation.SourceID]
 		if !known || len(result.Evidence) == 8 || (source.Prompt.RuleID != "" && source.Prompt.RuleID != item.RuleID) {
@@ -411,13 +412,39 @@ func verifyBaseAIItem(item aiItem, index map[string]preparedSource) Result {
 		}
 		ref.Quote = evidenceQuote(quote)
 		result.Evidence = append(result.Evidence, ref)
+		hasProof = hasProof || ref.Kind != "image_location"
 	}
 	understood := item.Status == "pass" || item.Status == "fail" || item.Status == "manual" ||
 		item.Status == "not_applicable" && item.RuleID == "filing_certificate"
 	visual := item.Status == "pass" && item.RuleID == "seals"
 	if !understood || summary == "" || utf8.RuneCountInString(summary) > 800 ||
-		(item.Status != "manual" && len(result.Evidence) == 0) || visual {
+		(item.Status != "manual" && !hasProof) || visual {
 		result.Status, result.Message = "manual", invalidEvidenceMessage
 	}
+	if result.Status == "fail" && onlyResponsibilityHeadings(result) {
+		result.Status = "manual"
+	}
 	return guardAIProtectionClaims(result, item.Evidence, index)
+}
+
+// onlyResponsibilityHeadings 用途 判断责任主体的引文是否只能定位章节。
+// 参数 check 为含已核验引文的规则结果。
+// 返回值 至少有一个责任章节标题且没有任何具体原文时为真。
+func onlyResponsibilityHeadings(check Result) bool {
+	if check.RuleID != "responsible_entity" {
+		return false
+	}
+	var headingFound bool
+	for _, reference := range check.Evidence {
+		quote := strings.TrimSpace(reference.Quote)
+		if quote == "" {
+			continue
+		}
+		heading := comparable(headingPrefix.ReplaceAllString(quote, ""))
+		if heading != "责任主体" && heading != "安全责任" {
+			return false
+		}
+		headingFound = true
+	}
+	return headingFound
 }

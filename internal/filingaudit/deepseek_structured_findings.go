@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -12,6 +13,7 @@ const structuredFindingsPrompt = `
 field（稳定英文标识）、code（适用的 R01 到 R14）、subject（实际定级对象）、place（原件位置）、text（具体问题）和
 本条自己的 evidence。关联同一问题时沿用原 field 和出处，多个对象或位置分开记录。明确缺陷需有本条引文，
 跨材料结论引用同对象和同口径的双方原文。最终安全保护等级比对使用 form_report_final_level，与分项和专家意见分列。
+引用跨材料差异时保留实际字段和值，表格中有空白间隔时引用原有间隔，不添加原件里没有的冒号。
 R09 引用报告实填数据分类及业务等级。R13 引用表二实际选择，表题只用于定位。R14 引用明确填写的最终等级及分项。
 `
 
@@ -148,11 +150,19 @@ func crossFindingHasDifferentValues(rule string, refs []Evidence) bool {
 // 参数 rule、quote 为正式规则及模型已核验的原文引文。
 // 返回值 字段和归一值，口径不明确时为空。
 func comparableReviewField(rule, quote string) (string, string) {
-	label, raw, ok := strings.Cut(strings.ReplaceAll(quote, "：", ":"), ":")
-	if !ok {
-		return "", ""
+	quote = headingPrefix.ReplaceAllString(strings.TrimSpace(quote), "")
+	label, raw, hasColon := strings.Cut(strings.ReplaceAll(quote, "：", ":"), ":")
+	if !hasColon {
+		boundary := strings.IndexFunc(quote, unicode.IsSpace)
+		if boundary < 0 {
+			return "", ""
+		}
+		label, raw = quote[:boundary], quote[boundary:]
 	}
 	label, raw = strings.TrimSpace(label), strings.TrimSpace(raw)
+	if !filled(raw) {
+		return "", ""
+	}
 	switch rule {
 	case "classification_date":
 		for _, field := range []string{"classification_date", "commission_date"} {
@@ -160,6 +170,7 @@ func comparableReviewField(rule, quote string) (string, string) {
 				return field, dateValue(raw)
 			}
 		}
+		return "", ""
 	case "protection_level":
 		if label == "最终安全保护等级" || label == "最终等级" {
 			return "level", levelValue(raw)
@@ -169,7 +180,13 @@ func comparableReviewField(rule, quote string) (string, string) {
 				return field, levelValue(raw)
 			}
 		}
-	default:
+		return "", ""
+	case "object_number":
+		if slices.Contains(labels["object"], label) {
+			return "object", objectNumberValue(raw)
+		}
+	}
+	if hasColon {
 		return comparable(label), comparable(raw)
 	}
 	return "", ""

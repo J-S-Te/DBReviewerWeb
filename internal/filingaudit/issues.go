@@ -130,9 +130,22 @@ func issueEvidence(evidence []Evidence, line string, single bool) []Evidence {
 // 参数 line 为移除编号后的原始结论行。
 // 返回值 该行不应成为独立问题时为真。
 func skipIssueLine(line string) bool {
-	return strings.HasPrefix(line, "怎么处理") || strings.HasPrefix(line, "【建议") || strings.HasPrefix(line, "【已核对】") ||
+	return IsIncompleteRuleMessage(line) || strings.HasPrefix(line, "怎么处理") ||
+		strings.HasPrefix(line, "【建议") || strings.HasPrefix(line, "【已核对】") ||
 		strings.HasPrefix(line, "建议：") || strings.HasPrefix(line, "已在本机识别拓扑图中的文字标签") ||
 		strings.HasSuffix(line, " · "+topologyStatusText(topologyObserved))
+}
+
+const incompleteSummaryMessage = "该项汇总终审未完成，需人工复核。"
+
+// IsIncompleteRuleMessage 用途 识别新旧批次中表示规则未出结论的占位说明。
+// 参数 message 为规则结果或该规则拆出的独立说明。
+// 返回值 原因是流程未完成或证据校验失败时为真。
+func IsIncompleteRuleMessage(message string) bool {
+	line, _, _ := strings.Cut(strings.TrimSpace(message), "\n")
+	line = strings.TrimRight(line, "。")
+	return line == strings.TrimRight(invalidEvidenceMessage, "。") ||
+		line == strings.TrimRight(incompleteSummaryMessage, "。")
 }
 
 // IdentifyIssue 用途 用规范字段和原件位置生成稳定的问题标识。

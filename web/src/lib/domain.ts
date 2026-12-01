@@ -111,6 +111,9 @@ export interface Precheck {
     failedChecks?: string[]
     manualChecks?: string[]
     incomplete?: boolean
+    ruleCounts?: { verified: number; pending: number; notApplicable: number; withoutResult: number }
+    confirmedIssueCount?: number
+    pendingIssueCount?: number
   }
 }
 

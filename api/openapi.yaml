@@ -18613,7 +18613,7 @@ components:
         recommendation:
           type: object
           description: 当前材料版本的预审结论及建议
-          required: [action, summary]
+          required: [action, summary, ruleCounts, confirmedIssueCount, pendingIssueCount]
           properties:
             action: {type: string, enum: [correct, manual_review, pass]}
             summary: {type: string, description: 概括已确认的缺项或差异与待核事项}
@@ -18621,6 +18621,17 @@ components:
             failedChecks: {type: array, items: {type: string}}
             manualChecks: {type: array, items: {type: string}}
             incomplete: {type: boolean}
+            ruleCounts:
+              type: object
+              description: 按最终状态分类的规则数量，已判定包括通过与不通过，覆盖缺口另列
+              required: [verified, pending, notApplicable, withoutResult]
+              properties:
+                verified: {type: integer, minimum: 0}
+                pending: {type: integer, minimum: 0}
+                notApplicable: {type: integer, minimum: 0}
+                withoutResult: {type: integer, minimum: 0}
+            confirmedIssueCount: {type: integer, minimum: 0, description: 去重后的已确认独立问题数}
+            pendingIssueCount: {type: integer, minimum: 0, description: 去重后的独立待核事项数，覆盖缺口另列}
         failure:
           type: string
     FilingAuditIssue:

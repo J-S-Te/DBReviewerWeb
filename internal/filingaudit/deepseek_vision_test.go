@@ -65,9 +65,75 @@ func TestTopologyOCRRunsOnlyAfterPartialVision(t *testing.T) {
 	defer orderLock.Unlock()
 	if err != nil || source == nil || !strings.Contains(source.Ref.Quote, "两节点") ||
 		!strings.Contains(source.Ref.Quote, "平台标签A") || source.VisualStatus != topologyPartial ||
+		source.Ref.Kind != "image_location" ||
 		readableErr != nil || readable == nil || readable.VisualStatus != topologyObserved ||
+		readable.Ref.Kind != "image" ||
 		strings.Join(order, ",") != "/chat/completions,/v1/tools/ocr,/chat/completions" {
 		t.Fatalf("图像理解和补 OCR 的次序或合并内容有误，调用 %v，依据 %+v，错误 %v", order, source, err)
+	}
+}
+
+// TestPartialSealObservationLeavesCoverageGap 验证签章的局部观察保留核验缺口。
+// 参数 t 为回环模型替身和合成图像的测试上下文。
+// 返回值 无。
+func TestPartialSealObservationLeavesCoverageGap(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"choices":[{"finish_reason":"stop","message":{"content":"{\"status\":\"partial\",\"value\":\"仅看到印章边缘\"}"}}]}`)
+	}))
+	defer server.Close()
+	model := newDeepSeek(defaultDeepSeekConfig(), "fixture-key")
+	model.endpoint = server.URL
+	image := Image{Approved: true, RuleID: "seals", Question: "读签章",
+		Location: "第 2 页", MIME: "image/png", Data: []byte("approved-crop")}
+	doc := Document{Kind: form, AttachmentID: "synthetic", FileName: "备案表.pdf",
+		Lines: []Line{{Location: "第 2 页", Text: "备案单位盖章"}}, Images: []Image{image}}
+	observed, err := model.observeImage(t.Context(), doc, image, 0, nil)
+	if err != nil || observed == nil {
+		t.Fatalf("局部图像观察失败：%v", err)
+	}
+	checks := []Result{{RuleID: "seals", Status: "manual", Evidence: []Evidence{observed.Ref}}}
+	if observed.Ref.Kind != "image_location" || hasVisualEvidence(doc, image.Location, image.RuleID, checks) {
+		t.Fatalf("局部读到的印章边缘不能作为完整图像核验：%+v", observed)
+	}
+	coverage := &Coverage{Status: "complete"}
+	review := MaterialReview{AttachmentID: doc.AttachmentID, FileName: doc.FileName, Status: "reviewed"}
+	recordMaterialCoverage(coverage, doc, BatchResult{Materials: []MaterialReview{review}}, checks)
+	if len(coverage.Gaps) == 0 || coverage.Gaps[0].Location != image.Location {
+		t.Fatalf("缺少签章所在页的核验缺口：%+v", coverage)
+	}
+}
+
+// TestImageLocationAloneCannotProveDefect 验证只有图像位置时明确缺陷应转人工。
+// 参数 t 为原件引文和图像位置的合成对照测试上下文。
+// 返回值 无。
+func TestImageLocationAloneCannotProveDefect(t *testing.T) {
+	index := map[string]preparedSource{
+		"location": {Prompt: promptSource{Text: "仅看到印章边缘", RuleID: "seals"},
+			Ref: Evidence{Kind: "image_location"}},
+		"text": {Prompt: promptSource{Text: "报告声明用章无效", RuleID: "seals"}},
+	}
+	item := aiItem{RuleID: "seals", Status: "fail", Message: "报告用章无效",
+		Evidence: []aiCitation{{SourceID: "location", Quote: "仅看到印章边缘"}}}
+	if result := verifyBaseAIItem(item, index); result.Status != "manual" || len(result.Evidence) != 1 {
+		t.Fatalf("定位应保留作人工核验，但不得单独证实问题：%+v", result)
+	}
+	item.Evidence = append(item.Evidence, aiCitation{SourceID: "text", Quote: "报告声明用章无效"})
+	if result := verifyBaseAIItem(item, index); result.Status != "fail" {
+		t.Fatalf("补齐独立原文后应保留明确缺陷：%+v", result)
+	}
+}
+
+// TestScanCoverageNamesPhysicalPages 验证纯扫描材料按缺少文字层的物理页追踪覆盖。
+// 参数 t 为合成两页扫描件的测试上下文。
+// 返回值 无。
+func TestScanCoverageNamesPhysicalPages(t *testing.T) {
+	coverage := &Coverage{Status: "complete"}
+	doc := Document{Kind: form, AttachmentID: "synthetic", FileName: "扫描备案表.pdf",
+		Lines: []Line{{Location: "第 1 页"}, {Location: "第 2 页"}}}
+	recordMaterialCoverage(coverage, doc, BatchResult{}, nil)
+	if len(coverage.Gaps) != 2 || coverage.Gaps[0].Location != "第 1 页" ||
+		coverage.Gaps[1].Location != "第 2 页" {
+		t.Fatalf("应逐页记录扫描正文的覆盖缺口：%+v", coverage.Gaps)
 	}
 }
 

@@ -14,13 +14,23 @@ const windowSourceBudget = 360
 const documentWindowPrompt = `
 【本轮仅限原件当前分块】
 按 window 的首尾位置核对这个范围内可以独立确认的事实。未看到其他块的任何事实或字段时，不能据此认定原件缺项。
+window.tableContext 是同一张表的原件首行，只用于辨认列和上下文。根据实际内容判断它是否为表头。
+缺陷的实际填报值和出处仍从本块 sources 核对。不把首行语境当作当前行的填写值。
 相邻分块会重复少量位置。使用相同字段和证据记录同一问题。区分本块未涉及与本块实际有关但无法证实的情况。`
 
 type reviewWindow struct {
-	Number int    `json:"number"`
-	Total  int    `json:"total"`
-	First  string `json:"first"`
-	Last   string `json:"last"`
+	Number       int                `json:"number"`
+	Total        int                `json:"total"`
+	First        string             `json:"first"`
+	Last         string             `json:"last"`
+	Table        int                `json:"table,omitempty"`
+	TableContext []tableContextCell `json:"tableContext,omitempty"`
+}
+
+type tableContextCell struct {
+	Column     int    `json:"column"`
+	ColumnSpan int    `json:"columnSpan,omitempty"`
+	Text       string `json:"text"`
 }
 
 // reviewDocumentWindows 用途 为有界摘录裁剪过的原件补查各分块，保留前序单件审核及续审语义。
@@ -51,12 +61,17 @@ func (d *DeepSeek) reviewDocumentWindows(ctx context.Context, files []reviewedDo
 func (d *DeepSeek) reviewFileWindows(ctx context.Context, file *reviewedDocument, index int, unit Unit,
 	progress BatchProgress, batch *BatchResult, store ReviewCheckpoints,
 ) error {
-	windows := documentWindows(file.doc)
+	masked := maskedLineTexts(file.doc.Lines)
+	windows := documentWindows(file.doc.Lines, masked)
+	firstTableRows := documentFirstTableRows(file.doc.Lines, masked)
 	if batch.Coverage == nil {
 		batch.Coverage = &Coverage{Status: "complete"}
 	}
 	for i, lines := range windows {
 		meta := reviewWindow{Number: i + 1, Total: len(windows), First: lines[0].Location, Last: lines[len(lines)-1].Location}
+		if loc := lines[0].Structure; loc != nil && loc.Row > 1 && len(firstTableRows[loc.Table]) != 0 {
+			meta.Table, meta.TableContext = loc.Table, firstTableRows[loc.Table]
+		}
 		states := batch.Materials
 		state := &states[index]
 		state.ActiveGroup = "原文分段 " + strconv.Itoa(meta.Number) + "/" + strconv.Itoa(meta.Total)
@@ -134,14 +149,33 @@ func (d *DeepSeek) assessDocumentWindow(ctx context.Context, file Document, line
 	return checks, truncated || !reusableRuleChecks(checks, rules), err
 }
 
-// documentWindows 用途 按实际原件顺序拆分有界段落，保留跨段脱敏、原有结构和相邻上下文。
-// 参数 doc 为已解析的同一份原件。
+// documentFirstTableRows 用途 提取续接大表所需的原件首行和物理列序。
+// 参数 original、masked 分别为原件各段及其同序脱敏文本。
+// 返回值 按表编号组织的有界首行语境，不作为可引用的核验来源。
+func documentFirstTableRows(original []Line, masked []string) map[int][]tableContextCell {
+	const maxContextEntries = 16
+	const maxContextRunes = 120
+	result := make(map[int][]tableContextCell)
+	for i, line := range original {
+		loc := line.Structure
+		if text := masked[i]; text != "" && loc != nil && loc.Table > 0 && loc.Row == 1 &&
+			loc.Column > 0 && len(result[loc.Table]) < maxContextEntries {
+			result[loc.Table] = append(result[loc.Table], tableContextCell{
+				Column: loc.Column, ColumnSpan: loc.ColumnSpan, Text: findingText(text, maxContextRunes),
+			})
+		}
+	}
+	return result
+}
+
+// documentWindows 用途 按实际原件顺序拆分有界段落，保留原有结构和相邻上下文。
+// 参数 original、masked 分别为原件各段及其同序脱敏文本。
 // 返回值 每块都不会超出常规模型的文字和引用条数上限。
-func documentWindows(doc Document) [][]Line {
+func documentWindows(original []Line, masked []string) [][]Line {
 	const maxSourceRunes = 1000
 	var lines []Line
-	for i, text := range maskedLineTexts(doc.Lines) {
-		line := doc.Lines[i]
+	for i, text := range masked {
+		line := original[i]
 		if text == "" && line.Matrix == nil && (line.Structure == nil || len(line.Structure.Symbols) == 0) {
 			continue
 		}
