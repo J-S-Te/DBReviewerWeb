@@ -107,7 +107,43 @@ func (s *Service) claimFiling(ctx context.Context, filing string) (filingClaim, 
 	return claim, err
 }
 
-// watchClaim 用途 检测其他进程结束或接管任务，撤销本进程对应的审核上下文。
+// stageDurationsThroughSQL 用途 在移交租约时把可确认的本段时间结算至已用总量。
+// 参数 observedAt 是可信的 SQL 时间表达式，来自最后观测或本次主动移交。
+// 返回值 更新阶段耗时的 JSONB 表达式，无已知起止时间时保留原记录。
+func stageDurationsThroughSQL(observedAt string) string {
+	return `CASE WHEN progress_stage<>'' AND progress_started_at IS NOT NULL
+		AND ` + observedAt + ` IS NOT NULL THEN stage_durations_ms || jsonb_build_object(
+			progress_stage, COALESCE((stage_durations_ms->>progress_stage)::bigint,0) +
+			GREATEST(0, (extract(epoch FROM (` + observedAt + `-progress_started_at))*1000)::bigint))
+		ELSE stage_durations_ms END`
+}
+
+// releaseStoppedReview 用途 关停时在同一批次结算耗时并交回租约，供新进程立即续跑。
+// 参数 ctx 为已结束的服务上下文，run 为本进程领取的任务和令牌。
+// 返回值 无，数据库不可用时记录失败并由租约过期路径接管。
+func (s *Service) releaseStoppedReview(ctx context.Context, run *aiExecution) {
+	releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	_, err := s.pool.Exec(releaseCtx, `UPDATE filing_prechecks SET attempt=GREATEST(0,attempt-1),
+		claim_token=NULL,lease_until=statement_timestamp(),progress_started_at=NULL,progress_observed_at=NULL,
+		fallback_reason='服务重启，等待自动续审',
+		stage_durations_ms=`+stageDurationsThroughSQL("statement_timestamp()")+`
+		`+currentPrecheckClaim,
+		run.job, run.claim)
+	if err != nil {
+		slog.Warn("备案预审关停时暂未移交任务，等待租约到期续审", "jobId", run.job, "error", err)
+	}
+}
+
+const observePrecheckClaimSQL = `WITH observation AS (
+	UPDATE filing_prechecks SET progress_observed_at=statement_timestamp()
+	` + currentPrecheckClaim + `
+		AND (progress_observed_at IS NULL OR progress_observed_at<=statement_timestamp()-interval '1 second')
+	RETURNING id
+)
+SELECT EXISTS (SELECT 1 FROM filing_prechecks ` + currentPrecheckClaim + `)`
+
+// watchClaim 用途 检测结束或接管并撤销审核上下文，同时定期记录当前阶段的存活时间。
 // 参数 ctx 为审核上下文，run 提供批次与租约，cancel 仅结束本次执行。
 // 返回值 无。
 func (s *Service) watchClaim(ctx context.Context, run *aiExecution, cancel context.CancelFunc) {
@@ -115,8 +151,7 @@ func (s *Service) watchClaim(ctx context.Context, run *aiExecution, cancel conte
 	defer ticker.Stop()
 	for {
 		var active bool
-		err := s.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM filing_prechecks
-			`+currentPrecheckClaim+`)`, run.job, run.claim).Scan(&active)
+		err := s.pool.QueryRow(ctx, observePrecheckClaimSQL, run.job, run.claim).Scan(&active)
 		if err == nil && !active {
 			cancel()
 			return

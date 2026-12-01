@@ -1,7 +1,9 @@
 package filingaudit
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"path"
 	"slices"
@@ -44,6 +46,39 @@ func (d *DeepSeek) summarizeWithBudget(ctx context.Context, files []reviewedDocu
 		return checks, errors.Join(ErrSummaryIncomplete, ErrSummaryBudgetExhausted)
 	}
 	return checks, err
+}
+
+// completedSummaryItems 用途为从被截断的终审 JSON 提取已闭合的规则对象，交给原有校验器。
+// 参数 raw 为供应商标记输出超限的正文，可能在最后一个规则对象中途结束。
+// 返回值 用于常规范围和证据校验的 JSON，没有可解析的完整项时返回空。
+func completedSummaryItems(raw []byte) []byte {
+	if json.Valid(raw) {
+		return raw
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	want := []json.Token{json.Delim('{'), "items", json.Delim('[')}
+	for _, expected := range want {
+		token, err := decoder.Token()
+		if err != nil || token != expected {
+			return nil
+		}
+	}
+	items := make([]json.RawMessage, 0, len(catalog))
+	for decoder.More() {
+		var item json.RawMessage
+		if err := decoder.Decode(&item); err != nil {
+			break
+		}
+		if len(items) == len(catalog) {
+			return nil
+		}
+		items = append(items, item)
+	}
+	if len(items) == 0 {
+		return nil
+	}
+	result, _ := json.Marshal(map[string][]json.RawMessage{"items": items})
+	return result
 }
 
 // complexSummaryMaterials 识别需要较早分组的多个主材料或旧版 Word 文件。
