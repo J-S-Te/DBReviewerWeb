@@ -299,7 +299,7 @@ func checkInstitutionAction(record storedRecord, operator, action string) error 
 	return nil
 }
 
-// prepareSubmission 在备案行锁下核对每次提交冷却，并在首次提交时占用额度。
+// prepareSubmission 用途为在备案行锁下核对提交冷却期及本次占用的额度。
 // 参数 ctx 控制查询，tx 为当前事务，record 为待提交记录，institution 为机构范围，now 为提交时刻。
 // 返回值 备案失效、冷却未结束、年度额度用尽或查询错误。
 func prepareSubmission(ctx context.Context, tx pgx.Tx, record *storedRecord, institution string, now time.Time) error {
@@ -331,7 +331,7 @@ func prepareSubmission(ctx context.Context, tx pgx.Tx, record *storedRecord, ins
 	if !first || record.Type != change {
 		return nil
 	}
-	year := quotaYear(now)
+	year, _ := record.changeQuotaYear(now)
 	used, err := countChanges(ctx, tx, record.FilingID, year)
 	if err != nil {
 		return err

@@ -248,6 +248,9 @@ func guardReportedLevelComparison(results []Result, files []reviewedDocument) {
 	}
 	result := &results[position]
 	left, right, formRef, reportRef := matchedFinalProtectionGrades(files)
+	result.findings = slices.DeleteFunc(slices.Clone(result.findings), func(finding reviewFinding) bool {
+		return finding.Field == "form_report_final_level" || claimsFinalLevelComparison(finding.Text)
+	})
 	var lines []string
 	checked, independent, pendingOther := false, false, false
 	for _, line := range protectionMessageLines(result.Message) {

@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"grade-business/internal/access"
+	"grade-business/internal/filingpolicy"
 )
 
 // FilingMaterials 返回在同一数据库快照中读取的备案实际材料和材料版本。
@@ -45,10 +46,14 @@ func (s *Service) materialsInScope(ctx context.Context, kind, id, institution st
 		return MaterialSnapshot{}, err
 	}
 	defer rows.Close()
-	return readMaterials(rows)
+	snapshot, err := readMaterials(rows)
+	if err == nil && kind == filing {
+		snapshot.RequiredMaterials = filingpolicy.InitialKinds()
+	}
+	return snapshot, err
 }
 
-// readMaterials 将可空的连接结果转成由已存在附件组成的快照。
+// readMaterials 用途为将可空的连接结果转成实际存在的附件快照。
 // 参数 rows 为数据库返回的记录和附件列。
 // 返回值 数据库读取得到的快照，或没有该记录及数据库错误。
 func readMaterials(rows pgx.Rows) (MaterialSnapshot, error) {
@@ -63,9 +68,9 @@ func readMaterials(rows pgx.Rows) (MaterialSnapshot, error) {
 		}
 		found = true
 		if id != nil {
-			out.Attachments = append(out.Attachments, Attachment{
-				ID: *id, Kind: *kind, FileName: *name, Size: *size, UploadedAt: *uploaded,
-			})
+			item := Attachment{ID: *id, Kind: *kind, FileName: *name, Size: *size, UploadedAt: *uploaded}
+			item.CoversKinds = packageCoverage(item.Kind)
+			out.Attachments = append(out.Attachments, item)
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -105,7 +110,8 @@ func (s *Service) insertAttachment(ctx context.Context, kind, id, institution st
 			return Attachment{}, false, err
 		}
 	}
-	if err := closeValidatedMaterial(ctx, tx, kind, id, row); err != nil {
+	row.CoversKinds = packageCoverage(row.Kind)
+	if err := closeValidatedMaterial(ctx, tx, id, row); err != nil {
 		return Attachment{}, false, err
 	}
 	return row, reused, tx.Commit(ctx)
@@ -201,14 +207,21 @@ func lastMatchingMaterial(ctx context.Context, tx pgx.Tx, id string, uploaded at
 	return row, err
 }
 
-// closeValidatedMaterial 用实际登记的替代附件关闭同类异常。
-// 参数 ctx、tx 为材料事务，kind、id 为父记录，row 为已验证的附件。
-// 返回值 异常和关闭通知均写入时为 nil，否则返回事务错误。
-func closeValidatedMaterial(ctx context.Context, tx pgx.Tx, kind, id string, row Attachment) error {
-	categories := []string{row.Kind}
-	if kind == filing && row.Kind == "filing_package" {
-		categories = append(categories, "filing_form", "classification_report")
+// packageCoverage 用途为给已登记的合格备案包提供覆盖的附件类别。
+// 参数 kind 为服务端已校验或已登记的附件类别。
+// 返回值 备案包覆盖的基础类别，单件附件为空。
+func packageCoverage(kind string) []string {
+	if kind == filingpolicy.PackageKind {
+		return filingpolicy.InitialKinds()
 	}
+	return nil
+}
+
+// closeValidatedMaterial 用途为按已登记附件的实际覆盖范围关闭材料异常。
+// 参数 ctx、tx 为材料事务，id 为父记录，row 为已验证的附件。
+// 返回值 异常和关闭通知均写入时为 nil，否则返回事务错误。
+func closeValidatedMaterial(ctx context.Context, tx pgx.Tx, id string, row Attachment) error {
+	categories := append([]string{row.Kind}, row.CoversKinds...)
 	return closeMaterialIssues(ctx, tx, id, categories, &row.ID)
 }
 

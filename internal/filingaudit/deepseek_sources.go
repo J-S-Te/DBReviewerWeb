@@ -81,6 +81,7 @@ func prepareDocumentSources(doc Document, group *ruleGroup) ([]preparedSource, b
 		entry := aiSource(len(sources)+1, doc, line.Location)
 		entry.Prompt.Text = text
 		entry.Prompt.BusinessSection = business[index]
+		entry.Prompt.Structure = line.Structure
 		if doc.Kind == report {
 			entry.Prompt.Matrix = line.Matrix
 		}
@@ -95,7 +96,8 @@ func prepareDocumentSources(doc Document, group *ruleGroup) ([]preparedSource, b
 			}
 		}
 		truncated = truncated || shortened || len(text) > remaining
-		if (text == "" && (line.Matrix == nil || doc.Kind != report)) || len(text) > remaining {
+		hasSymbol := line.Structure != nil && len(line.Structure.Symbols) != 0
+		if (text == "" && !hasSymbol && (line.Matrix == nil || doc.Kind != report)) || len(text) > remaining {
 			continue
 		}
 		sources = append(sources, entry)

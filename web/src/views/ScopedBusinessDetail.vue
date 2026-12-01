@@ -14,7 +14,7 @@ import ScopedReviewDeadline from '../components/ScopedReviewDeadline.vue'
 import AsyncState from '../components/AsyncState.vue'
 import ScopedBusinessCorrection from '../components/ScopedBusinessCorrection.vue'
 import { api, ApiError, attachmentURL, errorText, isAbort, params } from '../lib/api'
-import { filingReviewLabel, formatSize, formatTime, knownActions, levels, materials, risks, type Attachment, type Page, type Review } from '../lib/domain'
+import { filingReviewLabel, formatSize, formatTime, knownActions, levels, materials, risks, type CaseAttachmentPage, type Page, type Review } from '../lib/domain'
 import { canPreviewFilingWord, filingPackageKind, isFilingWordKind, materialRecoveryErrors, missingCaseMaterials } from '../lib/materialIssues'
 import { applicationMaterials, applicationTypes, displayFilingValue, filingFields, type FilingApplicationReview } from '../lib/filingApplications'
 import { hazardEventLabel, hazardSources, type HazardEvent } from '../lib/hazards'
@@ -54,7 +54,8 @@ const backLink = computed(() => ({
 const title = computed(() => resource.value ? businessResources[resource.value].label : '业务详情')
 const record = shallowRef<BusinessRecord>()
 const editableRecord = computed(() => record.value?.resource !== 'hazards' ? record.value : undefined)
-const files = shallowRef<Attachment[]>([])
+const filePage = shallowRef<CaseAttachmentPage>({ items: [] })
+const files = computed(() => filePage.value.items)
 type BusinessEvent = Review | FilingApplicationReview | ImplementationEvent | RemediationReview | HazardEvent
 const history = shallowRef<BusinessEvent[]>([])
 const loading = ref(false)
@@ -142,11 +143,13 @@ const submitLabel = computed(() => resource.value === 'hazards' ? '申请机构�
     : withdrawnOperatorFiling.value ? '重新提交' : '提交审核')
 const missingMaterials = computed(() => {
   const item = record.value
-  const required = item?.resource === 'filings' ? (item.detail.requiredMaterials ?? ['filing_form', 'classification_report'])
+  const required = item?.resource === 'filings' ? (filePage.value.requiredMaterials ?? item.detail.requiredMaterials ?? [])
     : item?.resource === 'filing-applications' ? (item.detail.requiredMaterials ?? [])
     : item?.resource === 'remediations' ? remediationRequiredMaterials : []
   return missingCaseMaterials(required, files.value)
 })
+const submitBlocked = computed(() => missingMaterials.value.length > 0 || retestWaiting.value
+  || (resource.value === 'filings' && Boolean(filesError.value)))
 const withdrawLabel = computed(() => resource.value === 'implementations' ? '撤回报备' : '撤回申请')
 const confirmLabel = computed(() => confirmedAction.value === 'withdraw' ? withdrawLabel.value
   : confirmedAction.value === 'remind' ? '确认复测催办' : submitLabel.value)
@@ -186,7 +189,7 @@ async function load(quiet = false) {
   const [detail, attachments, events] = await Promise.allSettled([
     api<BusinessDetails[typeof currentResource]>(base + suffix, options),
     fileOptions.value || currentResource === 'filing-applications'
-      ? api<Page<Attachment>>(base + '/attachments' + suffix, options) : undefined,
+      ? api<CaseAttachmentPage>(base + '/attachments' + suffix, options) : undefined,
     historySupported.value
       ? api<Page<BusinessEvent>>(base + (currentResource === 'hazards' ? '/history' : '/review-history') + suffix, options)
       : undefined,
@@ -198,7 +201,7 @@ async function load(quiet = false) {
     failure.value = errorText(detail.reason)
     if (detail.reason instanceof ApiError && [403, 404].includes(detail.reason.status)) {
       record.value = undefined
-      files.value = []
+      filePage.value = { items: [] }
     }
     return
   }
@@ -207,7 +210,7 @@ async function load(quiet = false) {
   stale.value = false
   failure.value = ''
   filesError.value = attachments.status === 'rejected' ? errorText(attachments.reason) : ''
-  if (attachments.status === 'fulfilled') files.value = attachments.value?.items ?? []
+  if (attachments.status === 'fulfilled') filePage.value = attachments.value ?? { items: [] }
   historyError.value = events.status === 'rejected' ? errorText(events.reason) : ''
   if (events.status === 'fulfilled') history.value = events.value?.items ?? []
 }
@@ -222,7 +225,7 @@ function openRecord() {
   actionRequest = undefined
   dialog.value?.close()
   record.value = undefined
-  files.value = []
+  filePage.value = { items: [] }
   uploadVersion.value = undefined
   history.value = []
   failure.value = filesError.value = historyError.value = actionError.value = notice.value = comment.value = ''
@@ -399,7 +402,7 @@ function upload() {
  */
 function confirmAction(action: NonNullable<typeof confirmedAction.value>) {
   if (locked.value || editing.value) return
-  if (action === 'submit' && (!canSubmit.value || missingMaterials.value.length || retestWaiting.value)) return
+  if (action === 'submit' && (!canSubmit.value || submitBlocked.value)) return
   if (action === 'withdraw' && !canWithdraw.value) return
   if (action === 'remind' && !canRemind.value) return
   readRequest?.abort()
@@ -424,7 +427,7 @@ function submitDecision() {
       ? mutate('withdraw', '/actions', { ...body, action: 'withdraw' }, '实施报备已撤回。')
       : mutate('withdraw', '/withdraw', body, '申请已撤回。')
   }
-  if (confirmedAction.value !== 'submit' || !canSubmit.value || missingMaterials.value.length || retestWaiting.value) return
+  if (confirmedAction.value !== 'submit' || !canSubmit.value || submitBlocked.value) return
   if (current === 'hazards') {
     const note = comment.value.trim()
     if (!note) return
@@ -574,7 +577,7 @@ onScopeDispose(() => {
             <button v-if="canRemind" class="button neutral" type="button" :disabled="locked"
               @click="confirmAction('remind')">催办复测</button>
             <button v-if="canSubmit" class="button primary" type="button"
-              :disabled="locked || editing || Boolean(missingMaterials.length) || retestWaiting"
+              :disabled="locked || editing || submitBlocked"
               @click="confirmAction('submit')">{{ submitLabel }}</button>
           </div>
         </header>

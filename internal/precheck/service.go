@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
-	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -16,13 +15,28 @@ import (
 	"grade-business/internal/filingaudit"
 	"grade-business/internal/filingpolicy"
 	"grade-business/internal/httpx"
+	"grade-business/internal/jobqueue"
 )
 
 var ErrNotFound = errors.New("precheck filing or job not found")
 var errPrecheckInProgress = errors.New("existing precheck is already running")
 var errResumeTimedOutReview = errors.New("备案审核超时，等待自动续审")
 
-const maxPrecheckAttempts = 3
+const maxPrecheckAttempts = jobqueue.DefaultMaxAttempts
+
+var precheckQueue = jobqueue.Table{Name: "filing_prechecks", Key: "id", EnqueuedAt: "created_at"}
+
+var expirePrechecksSQL = precheckQueue.ExpireSQL(
+	",failure='处理超时，可以重新发起预审',progress_stage='',progress_started_at=NULL")
+
+var claimPrecheckSQL = precheckQueue.ClaimSQL(`,progress_stage='materials',progress_started_at=clock_timestamp(),
+	fallback_reason='',stage_durations_ms=j.stage_durations_ms || jsonb_build_object('queued',
+		COALESCE(j.stage_durations_ms->'queued',
+			to_jsonb(GREATEST(0, (extract(epoch FROM (statement_timestamp()-j.created_at))*1000)::bigint))))`,
+	`j.id::text,j.filing_id::text,j.revision,j.claim_token::text,j.materials,j.policy_rules,
+	 j.policy_version,j.force_ai,j.stage_durations_ms,j.attempt`)
+
+const currentPrecheckClaim = `WHERE id=$1 AND claim_token=$2 AND ` + jobqueue.ActiveLeaseSQL
 
 type Material = filingpolicy.Material
 type Snapshot struct {
@@ -66,6 +80,7 @@ type Job struct {
 	Advice              *Recommendation              `json:"recommendation,omitempty"`
 	MaterialReviews     []filingaudit.MaterialReview `json:"materialReviews,omitempty"`
 	MaterialReviewTotal int                          `json:"materialReviewTotal,omitempty"`
+	Coverage            *filingaudit.Coverage        `json:"coverage,omitempty"`
 }
 type Service struct {
 	pool     *pgxpool.Pool
@@ -166,7 +181,7 @@ func (s *Service) Get(ctx context.Context, id, jobID string) (Job, error) {
  revision<>$2 OR policy_version<>(SELECT version FROM filing_material_policy WHERE singleton) OR check_profile<>$4,
  findings,check_results,check_source,fallback_reason,failure,progress_stage,material_reviews,material_review_total,
  unit_fingerprint,stage_durations_ms,
- CASE WHEN status='queued' THEN created_at WHEN status='running' THEN progress_started_at END
+ CASE WHEN status='queued' THEN created_at WHEN status='running' THEN progress_started_at END,audit_coverage
  FROM (
    SELECT `+readBatchFields+`,progress_started_at FROM filing_prechecks WHERE filing_id=$1
    UNION ALL
@@ -175,7 +190,7 @@ func (s *Service) Get(ctx context.Context, id, jobID string) (Job, error) {
  WHERE filing_id=$1 AND ($3::uuid IS NULL OR id=$3::uuid) ORDER BY created_at DESC,id DESC LIMIT 1`,
 		id, snapshot.Revision, wanted, s.profile()).
 		Scan(&job.ID, &job.Status, &job.Stale, &job.Findings, &job.Checks,
-			&job.Source, &job.Fallback, &job.Failure, &job.Stage, &job.MaterialReviews, &job.MaterialReviewTotal, &unitKey, &job.StageDurationsMS, &job.StageStartedAt)
+			&job.Source, &job.Fallback, &job.Failure, &job.Stage, &job.MaterialReviews, &job.MaterialReviewTotal, &unitKey, &job.StageDurationsMS, &job.StageStartedAt, &job.Coverage)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = ErrNotFound
 	}
@@ -247,6 +262,9 @@ func reply(w http.ResponseWriter, status int, job Job, err error) {
 		httpx.Error(w, 500, "internal_error", "暂时无法读取或提交预审任务")
 		return
 	}
+	if job.Status == "succeeded" && job.Coverage == nil {
+		job.Coverage = &filingaudit.Coverage{Status: "unknown"}
+	}
 	job.Advice = recommendReview(job)
 	httpx.JSON(w, status, job)
 }
@@ -255,37 +273,16 @@ func reply(w http.ResponseWriter, status int, job Job, err error) {
 // 参数 ctx 用于停止任务循环或取消当前数据库操作。
 // 返回值 无。
 func (s *Service) Run(ctx context.Context) {
-	var workers sync.WaitGroup
-	workers.Go(func() { s.runWorker(ctx) })
-	s.runWorker(ctx)
-	workers.Wait()
-}
-
-// runWorker 循环领取独立批次，其他工作循环可以同时处理不同备案。
-// 参数 ctx 为应用工作循环的生命周期。
-// 返回值 无。
-func (s *Service) runWorker(ctx context.Context) {
-	tick := time.NewTicker(250 * time.Millisecond)
-	defer tick.Stop()
-	for {
-		if err := s.runOne(ctx); err != nil && ctx.Err() == nil {
-			slog.Warn("预审任务暂时无法处理，将在下轮继续")
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-tick.C:
-		}
-	}
+	jobqueue.Run(ctx, 2, 250*time.Millisecond, s.runOne, func(error) {
+		slog.Warn("预审任务暂时无法处理，将在下轮继续")
+	})
 }
 
 // runOne 领取一个任务并以租约轮次保证只有当前执行者能保存结果。
 // 参数 ctx 控制数据库操作。
 // 返回值 数据库错误，成功或无待办任务返回空值。
 func (s *Service) runOne(ctx context.Context) error {
-	if _, err := s.pool.Exec(ctx, `UPDATE filing_prechecks SET status='failed',failure='处理超时，可以重新发起预审',
- lease_until=NULL,claim_token=NULL,progress_stage='',progress_started_at=NULL
- WHERE status='running' AND attempt>=$1 AND lease_until<now()`, maxPrecheckAttempts); err != nil {
+	if _, err := s.pool.Exec(ctx, expirePrechecksSQL, maxPrecheckAttempts); err != nil {
 		return err
 	}
 	run := aiExecution{service: s}
@@ -296,17 +293,7 @@ func (s *Service) runOne(ctx context.Context) error {
 		run.lease += s.assessor.Timeout()
 	}
 	var durations map[string]int64
-	err := s.pool.QueryRow(ctx, `WITH target AS (SELECT id FROM filing_prechecks WHERE status='queued' OR
- (status='running' AND attempt<$2 AND lease_until<now()) ORDER BY created_at,id FOR UPDATE SKIP LOCKED LIMIT 1)
- UPDATE filing_prechecks p SET status='running',attempt=p.attempt+1,progress_stage='materials',
- progress_started_at=clock_timestamp(),
- claim_token=gen_random_uuid(),fallback_reason='',
- stage_durations_ms=p.stage_durations_ms || jsonb_build_object('queued', COALESCE(p.stage_durations_ms->'queued',
-  to_jsonb(GREATEST(0, (extract(epoch FROM (statement_timestamp()-p.created_at))*1000)::bigint)))),
- lease_until=now()+$1::integer*interval '1 second'
- FROM target WHERE p.id=target.id
- RETURNING p.id::text,p.filing_id::text,p.revision,p.claim_token::text,p.materials,p.policy_rules,
- p.policy_version,p.force_ai,p.stage_durations_ms,p.attempt`, int(run.lease.Seconds()), maxPrecheckAttempts).
+	err := s.pool.QueryRow(ctx, claimPrecheckSQL, maxPrecheckAttempts, int(run.lease.Seconds())).
 		Scan(&run.job, &run.filing, &run.revision, &run.claim, &materials, &rules, &run.policy, &run.force, &durations, &run.attempt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
@@ -341,10 +328,10 @@ func (s *Service) runOne(ctx context.Context) error {
 	durations[phase] += time.Since(started).Milliseconds()
 	_, err = s.pool.Exec(ctx, `UPDATE filing_prechecks SET status=$3,findings=$4,
 		check_results=$5,check_source=$6,check_profile=$7,failure=$8,fallback_reason=$9,unit_fingerprint=$10,
-		stage_durations_ms=$11,lease_until=NULL,claim_token=NULL,progress_stage='',progress_started_at=NULL
-		WHERE id=$1 AND claim_token=$2 AND status='running' AND lease_until>now()`,
+		stage_durations_ms=$11,audit_coverage=$12,audit_issues=$13,lease_until=NULL,claim_token=NULL,progress_stage='',progress_started_at=NULL
+		`+currentPrecheckClaim,
 		run.job, run.claim, status, evaluateWithPolicy(materials, rules), result.checks, result.source,
-		s.profile(), result.failure, result.fallback, run.unitKey, durations)
+		s.profile(), result.failure, result.fallback, run.unitKey, durations, result.coverage, result.issues)
 	return err
 }
 
@@ -353,8 +340,8 @@ func (s *Service) runOne(ctx context.Context) error {
 // 返回值 更新失败时返回数据库错误。
 func (s *Service) scheduleTimedOutReview(ctx context.Context, run *aiExecution, durations map[string]int64) error {
 	_, err := s.pool.Exec(ctx, `UPDATE filing_prechecks SET claim_token=NULL,progress_started_at=NULL,
-		stage_durations_ms=$4,lease_until=now()+$3::integer*interval '1 second',fallback_reason=$5
-		WHERE id=$1 AND claim_token=$2 AND status='running' AND lease_until>now()`,
+		stage_durations_ms=$4,lease_until=clock_timestamp()+$3::integer*interval '1 second',fallback_reason=$5
+		`+currentPrecheckClaim,
 		run.job, run.claim, 5*run.attempt, durations, errResumeTimedOutReview.Error())
 	return err
 }
@@ -383,8 +370,8 @@ func (s *Service) advanceProgress(ctx context.Context, id, claim, stage string,
 				ON old.ord=incoming.ord)
 			WHEN $5>0 THEN $4::jsonb ELSE material_reviews END,
 		material_review_total=CASE WHEN $5>0 THEN $5 ELSE material_review_total END,
-		stage_durations_ms=$7,lease_until=now()+$6::integer*interval '1 second'
-		WHERE id=$1 AND claim_token=$2 AND status='running' AND lease_until>now()`,
+		stage_durations_ms=$7,lease_until=clock_timestamp()+$6::integer*interval '1 second'
+		`+currentPrecheckClaim,
 		id, claim, stage, reviews, total, int(lease.Seconds()), durations)
 	if err == nil && tag.RowsAffected() == 0 {
 		return errors.New("备案预审任务租约已失效")
@@ -395,6 +382,8 @@ func (s *Service) advanceProgress(ctx context.Context, id, claim, stage string,
 type contentResult struct {
 	checks                    []filingaudit.Result
 	source, fallback, failure string
+	coverage                  *filingaudit.Coverage
+	issues                    []filingaudit.Issue
 }
 
 // checkContents 优先使用 DeepSeek，保留部分终审结果，前序审核无法完成时执行本地规则。
@@ -436,22 +425,29 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 		result.failure = "材料正文暂时无法检查，请重新发起预审。"
 		return result, nil
 	}
+	var batch filingaudit.BatchResult
+	var complete bool
 	// 本机 OCR 只在结论即将返回时补入，避免进入模型请求和模型检查点。
 	defer func() {
-		if resultErr == nil {
-			filingaudit.AppendLocalTopologyEvidence(result.checks, docs)
+		if resultErr != nil || result.source == "" || result.failure != "" {
+			return
 		}
+		filingaudit.AppendLocalTopologyEvidence(result.checks, docs)
+		result.coverage = filingaudit.AuditCoverage(includeUnreadableMaterials(docs, materials), batch, result.checks, complete)
+		result.issues = filingaudit.AuditIssues(result.checks, result.coverage)
 	}()
 	if run != nil {
 		run.unit, run.unitKey = unit, unitFingerprint(unit)
 	}
 	stage := "local_rules"
+	local := localChecks(docs, unit)
 	if s.assessor != nil {
 		modelDocs := slices.Clone(docs)
 		for i := range modelDocs {
 			modelDocs[i].LocalTopologyText = nil
 		}
-		checks, modelErr, progressErr := s.assessContents(ctx, modelDocs, materials, unit, run, progress)
+		var modelErr, progressErr error
+		batch, modelErr, progressErr = s.assessContents(ctx, modelDocs, materials, unit, run, progress)
 		if errors.Is(progressErr, errAIInputSuperseded) {
 			return result, nil
 		}
@@ -462,13 +458,14 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 			return result, ctx.Err()
 		}
 		if modelErr == nil {
-			return contentResult{checks: checks, source: "deepseek"}, nil
+			complete = true
+			return contentResult{checks: filingaudit.MergeLocalChecks(batch.Checks, local), source: "deepseek"}, nil
 		}
 		if canResumeReview(ctx, modelErr, run) {
 			return result, errResumeTimedOutReview
 		}
 		if errors.Is(modelErr, filingaudit.ErrSummaryIncomplete) {
-			return contentResult{checks: checks, source: "deepseek",
+			return contentResult{checks: filingaudit.MergeLocalChecks(batch.Checks, local), source: "deepseek",
 				fallback: "AI 审核未全部完成，已保留完成的分组与前序审核结论。请复核未完成项。"}, nil
 		}
 		stage = "fallback"
@@ -489,7 +486,7 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 	if err := progress(stage, nil, 0); err != nil {
 		return result, err
 	}
-	result.checks, result.source = localChecks(docs, unit), "local_rules"
+	result.checks, result.source = filingaudit.MergeLocalChecks(batch.Checks, local), "local_rules"
 	return result, nil
 }
 
@@ -514,11 +511,11 @@ func evaluateWithPolicy(materials []Material, rules []filingpolicy.Rule) []Findi
 	findings := evaluate(materials)
 	for i, rule := range rules {
 		id := "configured." + strconv.Itoa(i+1)
-		attachment := filingpolicy.Match(rule, materials)
-		if attachment == "" {
+		material, matched := filingpolicy.Match(rule, materials)
+		if !matched || material.ID == "" {
 			findings = append(findings, Finding{RuleID: id + ".missing", Message: "缺少" + rule.Label})
 		} else {
-			findings = append(findings, Finding{RuleID: id + ".present", Message: "已上传" + rule.Label, AttachmentID: attachment})
+			findings = append(findings, Finding{RuleID: id + ".present", Message: "已上传" + rule.Label, AttachmentID: material.ID})
 		}
 	}
 	return findings
@@ -528,15 +525,12 @@ func evaluateWithPolicy(materials []Material, rules []filingpolicy.Rule) []Findi
 // 参数 materials 是备案发起预审时已经保存的材料证据。
 // 返回值 规则命中与真实附件引用。
 func evaluate(materials []Material) []Finding {
-	results := make([]Finding, 0, 2)
-	for _, rule := range []struct{ kind, label string }{{"filing_form", "备案表"}, {"classification_report", "定级报告"}} {
-		result := Finding{RuleID: rule.kind + ".missing", Message: "缺少" + rule.label}
-		for _, material := range materials {
-			if material.Kind != rule.kind && material.Kind != "filing_package" {
-				continue
-			}
-			result = Finding{RuleID: rule.kind + ".present", Message: "已上传" + rule.label, AttachmentID: material.ID}
-			break
+	rules := filingpolicy.InitialRules()
+	results := make([]Finding, 0, len(rules))
+	for _, rule := range rules {
+		result := Finding{RuleID: rule.Kind + ".missing", Message: "缺少" + rule.Label}
+		if material, matched := filingpolicy.Match(rule, materials); matched {
+			result = Finding{RuleID: rule.Kind + ".present", Message: "已上传" + rule.Label, AttachmentID: material.ID}
 		}
 		results = append(results, result)
 	}

@@ -398,12 +398,14 @@ func checkedComparison(item aiItem, index map[string]preparedSource) (Result, er
 // 返回值 合并后的已核验结果。
 func preserveInitialChecks(initial, updated []Result) []Result {
 	for index, check := range initial {
+		updated[index].findings = mergeReviewFindings(updated[index].findings, check.findings)
 		next := updated[index]
 		if check.Status != "fail" {
 			continue
 		}
 		if next.Status != "fail" {
 			updated[index] = check
+			updated[index].findings = next.findings
 		} else {
 			updated[index] = mergeProvenIssues(next, check)
 		}
@@ -415,6 +417,7 @@ func preserveInitialChecks(initial, updated []Result) []Result {
 // 参数 primary、other 为已确认问题，primary 的证据按原排序优先保留。
 // 返回值 合并且去重后的失败结论。
 func mergeProvenIssues(primary, other Result) Result {
+	primary.findings = mergeReviewFindings(primary.findings, other.findings)
 	if other.Message != "" {
 		message := other.Message
 		if sameIssueMaterialScope(primary.Evidence, other.Evidence) {

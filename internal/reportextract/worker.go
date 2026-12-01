@@ -7,10 +7,10 @@ import (
 	"log/slog"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 
 	"grade-business/internal/cases"
+	"grade-business/internal/jobqueue"
 )
 
 const (
@@ -22,28 +22,9 @@ const (
 // 参数 ctx 为应用生命周期和在途解析的取消信号。
 // 返回值 无。
 func (s *Service) Run(ctx context.Context) {
-	var workers sync.WaitGroup
-	for range 2 {
-		workers.Go(func() { s.runWorker(ctx) })
-	}
-	workers.Wait()
-}
-
-// runWorker 轮询持久化队列，需要重试的数据库异常保留任务供后续领取。
-// 参数 ctx 为工作循环生命周期。
-// 返回值 无。
-func (s *Service) runWorker(ctx context.Context) {
-	tick := time.NewTicker(workerInterval)
-	defer tick.Stop()
-	for ctx.Err() == nil {
-		if err := s.runOne(ctx); err != nil && ctx.Err() == nil {
-			slog.Warn("测评报告提取队列处理失败", "error_type", fmt.Sprintf("%T", err))
-		}
-		select {
-		case <-ctx.Done():
-		case <-tick.C:
-		}
-	}
+	jobqueue.Run(ctx, 2, workerInterval, s.runOne, func(err error) {
+		slog.Warn("测评报告提取队列处理失败", "error_type", fmt.Sprintf("%T", err))
+	})
 }
 
 // runOne 在有限租约内处理一份报告，关闭应用时由其他工作循环回收任务。

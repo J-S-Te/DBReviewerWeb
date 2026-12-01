@@ -7,12 +7,18 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"grade-business/internal/cases"
+	"grade-business/internal/jobqueue"
 )
 
-const (
-	maxJobAttempts = 3
-	jobLease       = 2 * time.Minute
-)
+const jobLease = 2 * time.Minute
+
+var extractionQueue = jobqueue.Table{
+	Name: "report_extraction_jobs", Key: "attachment_id", EnqueuedAt: "queued_at",
+}
+
+var expireExtractionsSQL = extractionQueue.ExpireSQL(",failure=$2")
+
+var claimExtractionSQL = extractionQueue.ClaimSQL("", "j.report_id::text,j.attachment_id::text,j.claim_token::text")
 
 var errJobMissing = errors.New("extraction job not found")
 
@@ -119,30 +125,20 @@ func (s *Service) getJob(ctx context.Context, id, attachment string) (jobStatus,
 // 返回值 本轮任务及租约凭据，或空任务与数据库错误。
 func (s *Service) claimJob(ctx context.Context) (jobClaim, error) {
 	failure := jobFailure{"report_extraction_interrupted", "提取多次中断，请重新发起提取"}
-	_, err := s.db.Exec(ctx, `UPDATE report_extraction_jobs SET status='failed', failure=$1,
-		claim_token=NULL, lease_until=NULL WHERE status='running' AND attempt >= $2
-		AND lease_until <= clock_timestamp()`, failure, maxJobAttempts)
+	_, err := s.db.Exec(ctx, expireExtractionsSQL, jobqueue.DefaultMaxAttempts, failure)
 	if err != nil {
 		return jobClaim{}, err
 	}
 	var claim jobClaim
-	err = s.db.QueryRow(ctx, `WITH target AS (
-		SELECT attachment_id FROM report_extraction_jobs WHERE status='queued'
-		OR (status='running' AND attempt < $1 AND lease_until <= clock_timestamp())
-		ORDER BY queued_at,attachment_id FOR UPDATE SKIP LOCKED LIMIT 1
-	) UPDATE report_extraction_jobs j SET status='running', attempt=j.attempt+1,
-		claim_token=gen_random_uuid(), lease_until=clock_timestamp()+$2::integer*interval '1 second'
-	FROM target WHERE j.attachment_id=target.attachment_id
-	RETURNING j.report_id::text,j.attachment_id::text,j.claim_token::text`,
-		maxJobAttempts, int(jobLease.Seconds())).Scan(&claim.report, &claim.attachment, &claim.token)
+	err = s.db.QueryRow(ctx, claimExtractionSQL,
+		jobqueue.DefaultMaxAttempts, int(jobLease.Seconds())).Scan(&claim.report, &claim.attachment, &claim.token)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return jobClaim{}, nil
 	}
 	return claim, err
 }
 
-const currentClaim = ` WHERE report_id=$1 AND attachment_id=$2 AND claim_token=$3
-	AND status='running' AND lease_until > clock_timestamp()`
+const currentClaim = ` WHERE report_id=$1 AND attachment_id=$2 AND claim_token=$3 AND ` + jobqueue.ActiveLeaseSQL
 
 // failJob 持久化当前领取者的对外错误摘要，允许稍后重新提交。
 // 参数 ctx 为数据库操作上下文，claim 标识当前领取，failure 为公开原因。

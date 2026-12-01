@@ -20,6 +20,7 @@ type Document struct {
 	Lines             []Line
 	Images            []Image
 	LocalTopologyText []TopologyText `json:"-"`
+	UnreadableReason  string         `json:",omitempty"`
 }
 
 // TopologyText 保存本机识别出的图中文字及其原件位置。
@@ -34,7 +35,8 @@ type Line struct {
 	Text           string
 	Matrix         *matrixCell
 	FormRow        *filingFormRow
-	TopologyImages []string `json:",omitempty"`
+	TopologyImages []string      `json:",omitempty"`
+	Structure      *wordLocation `json:",omitempty"`
 }
 
 // Unit 是业务名录中的在册责任单位。
@@ -59,6 +61,7 @@ type Result struct {
 	Evidence       []Evidence `json:"evidence,omitempty"`
 	CrossMaterial  bool       `json:"crossMaterial,omitempty"`
 	TopologyStatus string     `json:"topologyStatus,omitempty"`
+	findings       []reviewFinding
 }
 
 var headingPrefix = regexp.MustCompile(`^(?:[（(][一二三四五六七八九十0-9]+[）)]|[0-9一二三四五六七八九十]+[、.)．]|[0-9]{2}[\t 　]+)\s*`)

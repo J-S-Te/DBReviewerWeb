@@ -17,7 +17,7 @@ import { api, ApiError, errorText, isAbort } from '../lib/api'
 import { directorySnapshotLabel } from '../lib/directory'
 import { refreshWorkbench } from '../lib/workbench'
 import { caseLabels, formatTime, knownActions, levels, risks, statuses,
-  type Attachment, type CaseDetail, type CaseKind, type CaseMutation,
+  type Attachment, type CaseAttachmentPage, type CaseDetail, type CaseKind, type CaseMutation,
   type Page, type Review, type ReviewAction,
 } from '../lib/domain'
 
@@ -42,7 +42,8 @@ const filingSections = [
   { id: 'filing-history', title: '审核记录' },
 ]
 const reportTab = ref<'overview' | 'compliance' | 'comparison' | 'result' | 'history'>('overview')
-const attachments = shallowRef<Attachment[]>([])
+const attachmentPage = shallowRef<CaseAttachmentPage>({ items: [] })
+const attachments = computed(() => attachmentPage.value.items)
 const history = shallowRef<Review[]>([])
 const loading = ref(false)
 const attachmentsLoading = ref(false)
@@ -123,8 +124,8 @@ async function loadAttachments() {
   attachmentsLoading.value = true
   attachmentError.value = ''
   try {
-    const page = await api<Page<Attachment>>(path.value + '/attachments', { signal: next.signal })
-    if (attachmentRequest === next) attachments.value = page.items
+    const page = await api<CaseAttachmentPage>(path.value + '/attachments', { signal: next.signal })
+    if (attachmentRequest === next) attachmentPage.value = page
   } catch (error) {
     if (attachmentRequest === next && !isAbort(error)) attachmentError.value = errorText(error)
   } finally {
@@ -269,7 +270,7 @@ async function act() {
 function navigateRecord() {
   reportTab.value = 'overview'
   record.value = undefined
-  attachments.value = []
+  attachmentPage.value = { items: [] }
   history.value = []
   actionNotice.value = ''
   dialog.value?.close()
@@ -411,7 +412,7 @@ onBeforeUnmount(() => {
             </section>
             <AttachmentPanel v-if="kind === 'filings'" :key="path" id="filing-materials" tabindex="-1"
               :path="path" kind="filings" :attachments="attachments"
-              :required="record.requiredMaterials"
+              :required="attachmentPage.requiredMaterials ?? record.requiredMaterials"
               :editable="canEditCase && record.allowedActions.includes('edit')" :loading="attachmentsLoading" :error="attachmentError"
               @uploaded="refresh" @retry="loadAttachments" />
             <ClassificationSummary v-if="kind === 'filings' && record.classificationAssessment"

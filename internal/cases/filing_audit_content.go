@@ -23,7 +23,7 @@ type AuditDocumentReader func(context.Context, filingaudit.Document, string, io.
 	filingaudit.Document, error,
 )
 
-// FilingAuditContent 优先读取主材料，并识别本批专家意见和委托书。
+// FilingAuditContent 用途为读取主材料、专家意见和委托书，并记录未读范围。
 // 参数 ctx、id、materials 和 read 为任务上下文、备案、快照附件和实际正文读取函数。
 // 返回值 可读取的材料及名录，或数据库和任务取消错误。
 func (s *Service) FilingAuditContent(ctx context.Context, id string, materials []filingpolicy.Material,
@@ -44,15 +44,24 @@ func (s *Service) FilingAuditContent(ctx context.Context, id string, materials [
 		if err := ctx.Err(); err != nil {
 			return nil, unit, err
 		}
-		if len(result) >= maxAuditDocuments || budget <= 0 {
-			break
+		kind := auditMaterialKind(material.Kind, material.FileName)
+		if kind == "" && (material.Kind != "supporting" || !auditDocumentFormat(material.FileName)) {
+			continue
 		}
-		if auditMaterialKind(material.Kind, material.FileName) == "" &&
-			(material.Kind != "supporting" || !auditDocumentFormat(material.FileName)) {
+		missing := filingaudit.Document{AttachmentID: material.ID, FileName: material.FileName, Kind: kind}
+		if len(result) >= maxAuditDocuments || budget <= 0 {
+			if kind != "" {
+				missing.UnreadableReason = "材料超过本批读取数量或字节上限"
+				result = append(result, missing)
+			}
 			continue
 		}
 		item, err := s.readAttachment(ctx, filing, id, material.ID, "")
 		if errors.Is(err, ErrNotFound) {
+			if kind != "" {
+				missing.UnreadableReason = "本批登记原件已无法读取"
+				result = append(result, missing)
+			}
 			continue
 		}
 		if err != nil {
@@ -76,9 +85,9 @@ func (s *Service) FilingAuditUnit(ctx context.Context, id string) (filingaudit.U
 	return unit, err
 }
 
-// readAuditAttachment 按实际存储标识读取单件或以原 ZIP 附件为证据读取成员。
+// readAuditAttachment 用途为读取原件或以备案包为证据读取其成员。
 // 参数 ctx、item、budget、remaining、read 为上下文、附件及本任务的字节、件数和正文读法。
-// 返回值 带归档内来源的可读取文档。
+// 返回值 带归档内来源的文档，以及已识别但无法读取的材料。
 func (s *Service) readAuditAttachment(ctx context.Context, item attachmentRow,
 	budget *int64, remaining int, read AuditDocumentReader,
 ) []filingaudit.Document {
@@ -86,52 +95,56 @@ func (s *Service) readAuditAttachment(ctx context.Context, item attachmentRow,
 		Kind: auditMaterialKind(item.Kind, item.FileName)}
 	file, err := openAttachment(s.attachmentDir, item.fileKey)
 	if err != nil {
-		if filingaudit.IsSupplementalMaterial(doc.Kind) {
-			return []filingaudit.Document{doc}
-		}
-		return nil
+		doc.UnreadableReason = "存储中的原件无法读取"
+		return knownAuditDocument(doc)
 	}
 	defer file.Close()
 	if item.Kind == "filing_package" && strings.EqualFold(path.Ext(item.FileName), ".zip") {
 		return auditPackageContent(ctx, file, item.Attachment, budget, remaining, read)
 	}
 	if item.Size <= 0 || item.Size > *budget {
-		if filingaudit.IsSupplementalMaterial(doc.Kind) {
-			return []filingaudit.Document{doc}
-		}
-		return nil
+		doc.UnreadableReason = "材料为空或超过本批读取字节上限"
+		return knownAuditDocument(doc)
 	}
 	*budget -= item.Size
 	parsed, err := read(ctx, doc, item.FileName, file, item.Size)
-	if err != nil && !filingaudit.IsSupplementalMaterial(doc.Kind) {
-		return nil
+	if err != nil {
+		doc.UnreadableReason = "原件正文无法解析"
+		return knownAuditDocument(doc)
 	}
 	if doc.Kind == "" {
 		parsed.Kind = supplementalHeadingKind(parsed.Lines)
 	}
-	if parsed.Kind == "" {
-		return nil
-	}
-	return []filingaudit.Document{parsed}
+	return knownAuditDocument(parsed)
 }
 
-// auditPackageContent 复用安全归档规则读取实际备案包成员。
+// knownAuditDocument 保留明确属于当前预审范围的单份材料。
+// 参数 doc 为已按文件名或实际标题识别的材料及读取结果。
+// 返回值 已识别的单份材料，无法识别时为空。
+func knownAuditDocument(doc filingaudit.Document) []filingaudit.Document {
+	if doc.Kind == "" {
+		return nil
+	}
+	return []filingaudit.Document{doc}
+}
+
+// auditPackageContent 用途为按安全归档规则读取备案包成员并记录覆盖缺口。
 // 参数 ctx、file、item、budget、remaining、read 为任务、归档、元信息、边界及正文读法。
-// 返回值 保留外层附件标识及成员名的正文集合。
+// 返回值 保留外层附件标识及成员名的正文集合，或材料包未能读取的原因。
 func auditPackageContent(ctx context.Context, file *os.File, item Attachment,
 	budget *int64, remaining int, read AuditDocumentReader,
 ) []filingaudit.Document {
 	archive, err := zip.NewReader(file, item.Size)
 	if err != nil {
-		return nil
+		return unreadableAuditPackage(item, "备案材料包无法打开")
 	}
 	members, err := filingPackageMembers(archive, maxPackageSize)
 	if err != nil {
-		return nil
+		return unreadableAuditPackage(item, "备案材料包的归档成员无法安全读取")
 	}
 	required, err := requiredFilingPackageFiles(members)
 	if err != nil {
-		return nil
+		return unreadableAuditPackage(item, "备案材料包无法定位本批所需的主材料")
 	}
 	var result []filingaudit.Document
 	ordered := []*zip.File{required[filingPackageForm], required[filingPackageReport]}
@@ -147,8 +160,16 @@ func auditPackageContent(ctx context.Context, file *os.File, item Attachment,
 		}
 	}
 	for _, member := range ordered {
-		if ctx.Err() != nil || len(result) >= remaining {
+		if ctx.Err() != nil {
 			break
+		}
+		if len(result) >= remaining || *budget <= 0 {
+			if kind := auditMaterialKind("", member.Name); kind != "" {
+				result = append(result, filingaudit.Document{AttachmentID: item.ID,
+					FileName: item.FileName + " / " + member.Name, Kind: kind,
+					UnreadableReason: "归档成员超过本批读取数量或字节上限"})
+			}
+			continue
 		}
 		if doc := readAuditMember(ctx, member, item, budget, read); doc.Kind != "" {
 			result = append(result, doc)
@@ -157,7 +178,15 @@ func auditPackageContent(ctx context.Context, file *os.File, item Attachment,
 	return result
 }
 
-// readAuditMember 限量读取可解析的单个归档成员。
+// unreadableAuditPackage 记录无法枚举或校验的备案包及其原件标识。
+// 参数 item 为上传的备案材料包，reason 为无法读取的具体原因。
+// 返回值 与原附件关联的覆盖缺口。
+func unreadableAuditPackage(item Attachment, reason string) []filingaudit.Document {
+	return []filingaudit.Document{{AttachmentID: item.ID, FileName: item.FileName,
+		Kind: item.Kind, UnreadableReason: reason}}
+}
+
+// readAuditMember 用途为限量读取单个归档成员并记录读取失败的原因。
 // 参数 ctx、member、item、budget、read 为任务、成员、外层附件、余量与正文读法。
 // 返回值 保留材料标识和可读取内容的文档，无法解析时仅返回标识。
 func readAuditMember(ctx context.Context, member *zip.File, item Attachment, budget *int64,
@@ -166,15 +195,18 @@ func readAuditMember(ctx context.Context, member *zip.File, item Attachment, bud
 	doc := filingaudit.Document{AttachmentID: item.ID, FileName: item.FileName + " / " + member.Name,
 		Kind: auditMaterialKind("", member.Name)}
 	if !auditDocumentFormat(member.Name) {
+		doc.UnreadableReason = "归档成员的格式暂不可解析"
 		return doc
 	}
 	size := member.UncompressedSize64
 	if size == 0 || size > maxDocumentSize || size > uint64(*budget) {
+		doc.UnreadableReason = "归档成员为空或超过读取字节上限"
 		return doc
 	}
 	*budget -= int64(size)
 	var content bytes.Buffer
 	if err := readFilingPackageMember(member, &content); err != nil {
+		doc.UnreadableReason = "归档成员无法读取"
 		return doc
 	}
 	parsed, err := read(ctx, doc, member.Name, bytes.NewReader(content.Bytes()), int64(content.Len()))
@@ -183,6 +215,8 @@ func readAuditMember(ctx context.Context, member *zip.File, item Attachment, bud
 		if doc.Kind == "" {
 			doc.Kind = supplementalHeadingKind(doc.Lines)
 		}
+	} else {
+		doc.UnreadableReason = "归档成员的正文无法解析"
 	}
 	return doc
 }

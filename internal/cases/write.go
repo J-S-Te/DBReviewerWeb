@@ -11,7 +11,6 @@ import (
 	"grade-business/internal/access"
 	"grade-business/internal/classification"
 	"grade-business/internal/directoryref"
-	"grade-business/internal/filingpolicy"
 )
 
 type saveFields struct {
@@ -466,25 +465,20 @@ func submissionReady(ctx context.Context, tx pgx.Tx, kind, id string, input revi
 			}
 		}
 	}
-	required := requiredCaseMaterials(kind, current.submissionProfile, current.implementationID != nil)
-	var ready, hasIssue bool
-	scope := ""
-	if submitting && kind == filing {
-		scope = operatorFilingScope(ctx)
+	if kind == filing {
+		scope := ""
+		if submitting {
+			scope = operatorFilingScope(ctx)
+		}
+		return checkInitialMaterials(ctx, tx, id, scope, submitting)
 	}
-	err := tx.QueryRow(ctx, `SELECT (
-		    ($3='filing' AND COALESCE(bool_or(a.kind='filing_package'),false))
-		    OR count(DISTINCT a.kind) FILTER (WHERE a.kind=ANY($2::text[]))=cardinality($2::text[])
-		), EXISTS(SELECT 1 FROM material_issues WHERE case_id=$1 AND closed_at IS NULL)
-		FROM case_attachments a JOIN business_cases c ON c.id=a.case_id
-		WHERE a.case_id=$1 AND a.superseded_at IS NULL
-		  AND ($4='' OR COALESCE(a.merge_history_scope,c.organization_name)=$4)`,
-		id, required, kind, scope).Scan(&ready, &hasIssue)
+	var ready, hasIssue bool
+	required := requiredCaseMaterials(kind, current.submissionProfile, current.implementationID != nil)
+	err := tx.QueryRow(ctx, `SELECT count(DISTINCT kind) FILTER (WHERE kind=ANY($2::text[]))=cardinality($2::text[]),
+		EXISTS(SELECT 1 FROM material_issues WHERE case_id=$1 AND closed_at IS NULL)
+		FROM case_attachments WHERE case_id=$1 AND superseded_at IS NULL`, id, required).Scan(&ready, &hasIssue)
 	if err == nil && hasIssue {
 		return false, ErrOpenMaterialIssues
-	}
-	if err == nil && ready && submitting && kind == filing {
-		err = checkConfiguredMaterials(ctx, tx, filingpolicy.Initial, id)
 	}
 	return ready, err
 }

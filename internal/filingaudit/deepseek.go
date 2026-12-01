@@ -38,7 +38,7 @@ const auditSystemPrompt = `审核范围仅限定级报告和备案表，以及�
 普通业务系统上云以实际提供业务功能的系统为定级对象。按客户角色核对所用平台、本系统在云上的区域及业务边界。云平台的备案信息和等级只对应平台，本系统等级仍按自身业务信息和系统服务确定。
 非云部署按实际机房、托管地点和网络责任审核。明确未采用云计算时，云计算分支不适用，仍核对其他实际采用的技术。仅使用云存储、备份、外部云接口，或材料名称含“云”时，均不足以推定业务系统整体上云或为云服务商。
 确认私有云仅自用时按表四模板核对云服务商和云服务客户两侧职责。按平台与业务系统的实际边界和角色分别比较，不能因单位相同就合并对象。
-场景依据不足时写明需核实的对象、部署区域或责任关系，继续核对其余可见内容。只引用实际证据，不从术语或例子推定必有某个区域、角色或设备。`
+场景依据不足时写明需核实的对象、部署区域或责任关系，继续核对其余可见内容。只引用实际证据，不从术语或例子推定必有某个区域、角色或设备。` + structuredFindingsPrompt
 
 const maxConcurrentModelRequests = 2
 
@@ -52,15 +52,16 @@ type DeepSeek struct {
 }
 
 type promptSource struct {
-	BusinessSection string      `json:"businessSection,omitempty"`
-	Kind            string      `json:"kind,omitempty"`
-	RuleID          string      `json:"ruleId,omitempty"`
-	ID              string      `json:"sourceId"`
-	Category        string      `json:"category"`
-	File            string      `json:"fileName"`
-	Location        string      `json:"location"`
-	Text            string      `json:"text,omitempty"`
-	Matrix          *matrixCell `json:"matrixCell,omitempty"`
+	BusinessSection string        `json:"businessSection,omitempty"`
+	Kind            string        `json:"kind,omitempty"`
+	RuleID          string        `json:"ruleId,omitempty"`
+	ID              string        `json:"sourceId"`
+	Category        string        `json:"category"`
+	File            string        `json:"fileName"`
+	Location        string        `json:"location"`
+	Text            string        `json:"text,omitempty"`
+	Matrix          *matrixCell   `json:"matrixCell,omitempty"`
+	Structure       *wordLocation `json:"wordStructure,omitempty"`
 }
 
 type preparedSource struct {
@@ -97,6 +98,7 @@ type aiItem struct {
 	Status   string       `json:"status"`
 	Message  string       `json:"message"`
 	Evidence []aiCitation `json:"evidence"`
+	Findings []aiFinding  `json:"findings,omitempty"`
 }
 
 // newDeepSeek 建立不经代理及重定向向官方端点发送请求的客户端。
@@ -152,11 +154,23 @@ func documentSpecialtyPrompt(kind string) string {
 func (d *DeepSeek) requestBody(sources []preparedSource, unit Unit, kind string,
 	truncated bool,
 ) ([]byte, error) {
+	return d.requestBodyWithWindow(sources, unit, kind, truncated, nil)
+}
+
+// requestBodyWithWindow 用途 构建普通单件请求或带首尾位置的脱敏分块请求。
+// 参数 sources、unit、kind、truncated、window 为证据、名录、类型、略有省略标记和可选分块位置。
+// 返回值 保存当前审核范围的请求正文，或编码错误。
+func (d *DeepSeek) requestBodyWithWindow(sources []preparedSource, unit Unit, kind string,
+	truncated bool, window *reviewWindow,
+) ([]byte, error) {
 	catalog := make([]promptSource, 0, len(sources))
 	for _, source := range sources {
 		catalog = append(catalog, source.Prompt)
 	}
 	instructions := auditSystemPrompt + documentReviewPrompt + documentSpecialtyPrompt(kind)
+	if window != nil {
+		instructions += documentWindowPrompt
+	}
 	rules := documentRules(kind)
 	if IsSupplementalMaterial(kind) {
 		instructions = groupedSystemPrompt(instructions)
@@ -166,7 +180,8 @@ func (d *DeepSeek) requestBody(sources []preparedSource, unit Unit, kind string,
 		Unit                 Unit           `json:"unit"`
 		Source               []promptSource `json:"sources"`
 		TextExcerptTruncated bool           `json:"textExcerptTruncated,omitempty"`
-	}{rules, maskedUnit(unit), catalog, truncated})
+		Window               *reviewWindow  `json:"window,omitempty"`
+	}{rules, maskedUnit(unit), catalog, truncated, window})
 	if err != nil {
 		return nil, err
 	}
@@ -369,6 +384,19 @@ func validateAIItems(raw []byte, sources []preparedSource) ([]Result, error) {
 // 参数 item、index 为模型的一项输出和对应输入出处。
 // 返回值 保留或降级为待人工核实的结果。
 func verifiedAIItem(item aiItem, index map[string]preparedSource) Result {
+	result := verifyBaseAIItem(item, index)
+	for _, raw := range item.Findings[:min(64, len(item.Findings))] {
+		if finding, ok := verifiedFinding(item.RuleID, raw, index); ok {
+			result.findings = mergeReviewFindings(result.findings, []reviewFinding{finding})
+		}
+	}
+	return result
+}
+
+// verifyBaseAIItem 用途 通过主线证据门禁核验审核项或单条发现中的原文。
+// 参数 item、index 为核验项及本轮实际发出的引用来源。
+// 返回值 附可靠出处的规则内容，证据不足时降为人工待核。
+func verifyBaseAIItem(item aiItem, index map[string]preparedSource) Result {
 	summary := strings.TrimSpace(maskPersonalData(item.Message))
 	result := Result{RuleID: item.RuleID, Status: item.Status, Message: summary}
 	for _, citation := range item.Evidence {
