@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// TestFilingListPrecheckStatus 核对监管备案列表只显示当前预审的状态和已完成的行业结果。
+// TestFilingListPrecheckStatus 核对监管备案列表分别读取当前预审状态与已保存行业。
 // 参数 t 为隔离数据库和真实 HTTP 路由的测试上下文。
 // 返回值 无。
 func TestFilingListPrecheckStatus(t *testing.T) {
@@ -37,18 +37,21 @@ func TestFilingListPrecheckStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertListPrecheck(path, "queued", "")
+	if _, err := service.db.Exec(t.Context(), `UPDATE business_cases
+		SET industry_type='银行' WHERE id=$1`, item.ID); err != nil {
+		t.Fatal(err)
+	}
+	assertListPrecheck(path, "queued", "银行")
 	for _, status := range []string{"running", "succeeded", "failed"} {
 		_, err := service.db.Exec(t.Context(), `UPDATE filing_prechecks
-			SET status=$2, industry_type='银行' WHERE filing_id=$1 AND revision=1`, item.ID, status)
+			SET status=$2, industry_type='卫生' WHERE filing_id=$1 AND revision=1`, item.ID, status)
 		if err != nil {
 			t.Fatal(err)
 		}
+		assertListPrecheck(path, status, "银行")
 		if status == "succeeded" {
-			assertListPrecheck(path, status, "银行")
 			institutionPath := "/api/v1/institution/filings?q=QA-PRECHECK-LIST&institution=" + url.QueryEscape("测评中心")
 			assertListPrecheck(institutionPath, "", "")
-		} else {
-			assertListPrecheck(path, status, "")
 		}
 	}
 	if _, err := service.db.Exec(t.Context(), `UPDATE filing_prechecks
@@ -58,5 +61,5 @@ func TestFilingListPrecheckStatus(t *testing.T) {
 	if _, err := service.db.Exec(t.Context(), `UPDATE filing_material_policy SET version=version+1`); err != nil {
 		t.Fatal(err)
 	}
-	assertListPrecheck(path, "", "")
+	assertListPrecheck(path, "", "银行")
 }

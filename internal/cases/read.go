@@ -136,7 +136,7 @@ func scanFields(row *recordRow) []any {
 	}
 }
 
-// list 查询指定业务记录，使用稳定游标和最小列表投影。
+// list 用途 查询业务记录和已保存的备案行业，使用稳定游标分页。
 // 参数 ctx 携带可选运营单位，kind 为业务类型，input 为筛选与分页条件。
 // 返回值 一页业务字段、监管备案预审摘要及可选下一页游标。
 func (s *Service) list(ctx context.Context, kind string, input listQuery) (listResponse, error) {
@@ -147,7 +147,7 @@ func (s *Service) list(ctx context.Context, kind string, input listQuery) (listR
 	}
 	query := "SELECT " + recordColumns + `,c.created_at,
 	    COALESCE(p.status,''),
-	    CASE WHEN p.status='succeeded' THEN p.industry_type ELSE '' END,
+	    CASE WHEN $13::bool AND c.kind='filing' THEN c.industry_type ELSE '' END,
 	    CASE WHEN $9<>'' AND c.kind='filing' AND NOT c.operator_origin
 	         AND c.cancelled_at IS NULL AND c.status<>'withdrawn' THEN c.version END` + recordJoin + `
 	  LEFT JOIN filing_prechecks p ON $13::bool AND p.filing_id=c.id AND p.revision=c.material_revision
