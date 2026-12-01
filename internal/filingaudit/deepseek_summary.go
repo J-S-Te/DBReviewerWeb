@@ -28,7 +28,7 @@ func WithPriorSummaryDuration(ctx context.Context, elapsed time.Duration) contex
 	return context.WithValue(ctx, priorSummaryDurationKey, max(0, elapsed))
 }
 
-// summarizeWithBudget 限制同一任务终审跨多轮的模型调用时间。
+// summarizeWithBudget 应用部署方显式指定的终审累计时限，默认沿用批次时限。
 // 参数 ctx、files、unit、store 为批次、候选原件、名录和检查点。
 // 返回值 终审结果或可发布的部分结果，预算耗尽时停止自动续跑。
 func (d *DeepSeek) summarizeWithBudget(ctx context.Context, files []reviewedDocument, unit Unit,
@@ -36,7 +36,7 @@ func (d *DeepSeek) summarizeWithBudget(ctx context.Context, files []reviewedDocu
 ) ([]Result, error) {
 	seconds := d.config.SummaryTimeoutSeconds
 	if seconds == 0 {
-		seconds = defaultDeepSeekConfig().SummaryTimeoutSeconds
+		return d.summarizeReviews(ctx, files, unit, store)
 	}
 	spent, _ := ctx.Value(priorSummaryDurationKey).(time.Duration)
 	deadline := time.Now().Add(time.Duration(seconds)*time.Second - spent)
