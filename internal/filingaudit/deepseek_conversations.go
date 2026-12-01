@@ -62,6 +62,9 @@ func (d *DeepSeek) followupDocuments(ctx context.Context, files []reviewedDocume
 			if err != nil {
 				return err
 			}
+			if kind == report && len(forms) != 0 {
+				guardReportedLevelComparison(checks, append(forms, file))
+			}
 			files[index].checks = checks
 			previous := batch.Materials[index]
 			outcome := materialOutcome(file.doc, checks, nil)
@@ -412,8 +415,31 @@ func preserveInitialChecks(initial, updated []Result) []Result {
 // 参数 primary、other 为已确认问题，primary 的证据按原排序优先保留。
 // 返回值 合并且去重后的失败结论。
 func mergeProvenIssues(primary, other Result) Result {
-	if other.Message != "" && !strings.Contains(primary.Message, other.Message) {
-		combined := strings.TrimSpace(primary.Message + "\n" + other.Message)
+	if other.Message != "" {
+		message := other.Message
+		if sameIssueMaterialScope(primary.Evidence, other.Evidence) {
+			lines := strings.Split(strings.TrimSpace(primary.Message), "\n")
+			var added []string
+			for _, line := range strings.Split(other.Message, "\n") {
+				line = strings.TrimSpace(line)
+				if line != "" && !slices.Contains(lines, line) && !slices.Contains(added, line) {
+					added = append(added, line)
+				}
+			}
+			message = strings.Join(added, "\n")
+		} else if strings.Contains(primary.Message, other.Message) {
+			var files []string
+			for _, ref := range other.Evidence {
+				name := maskPersonalData(ref.FileName)
+				if name != "" && !slices.Contains(files, name) {
+					files = append(files, name)
+				}
+			}
+			if len(files) != 0 {
+				message = strings.Join(files, "、") + "：" + message
+			}
+		}
+		combined := strings.TrimSpace(primary.Message + "\n" + message)
 		if utf8.RuneCountInString(combined) <= 1600 {
 			primary.Message = combined
 		}
@@ -425,6 +451,25 @@ func mergeProvenIssues(primary, other Result) Result {
 		}
 	}
 	return primary
+}
+
+// sameIssueMaterialScope 用途 区分使用不同原件组合的独立问题。
+// 参数 first、second 为两项结论各自引用的原件。
+// 返回值 两侧引用的附件及归档成员相同时为真。
+func sameIssueMaterialScope(first, second []Evidence) bool {
+	scope := make(map[[2]string]bool)
+	for _, ref := range first {
+		scope[[2]string{ref.AttachmentID, ref.FileName}] = true
+	}
+	matched := make(map[[2]string]bool)
+	for _, ref := range second {
+		key := [2]string{ref.AttachmentID, ref.FileName}
+		if !scope[key] {
+			return false
+		}
+		matched[key] = true
+	}
+	return len(matched) == len(scope)
 }
 
 // hasInvalidReviewEvidence 用途为向现有用量记录报告证据校验问题。

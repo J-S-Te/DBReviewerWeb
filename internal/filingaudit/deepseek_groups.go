@@ -113,15 +113,22 @@ func assessGroups(ctx context.Context, store ReviewCheckpoints, scope string, ru
 		items, err := assessOneGroup(ctx, store, scope, group, len(out), progress, assess)
 		putRuleResults(out, items)
 		if err != nil {
-			deferred = err
-			retryable := errors.Is(err, modelOutputLimit) || errors.Is(err, modelInvalid) ||
-				errors.Is(err, modelIncomplete) || continueOnTimeout && errors.Is(err, modelTimeout)
-			if !retryable {
+			if !recoverableGroupError(err, continueOnTimeout) {
+				deferred = err
 				break
 			}
+			deferred = errors.Join(deferred, err)
 		}
 	}
 	return orderedRules(out, catalog), deferred
+}
+
+// recoverableGroupError 用途为判断当前错误是否允许继续核对独立分组。
+// 参数 err 为本组执行错误，continueOnTimeout 表示单次模型超时后是否继续。
+// 返回值 可以继续其他组时为真。
+func recoverableGroupError(err error, continueOnTimeout bool) bool {
+	return errors.Is(err, modelOutputLimit) || errors.Is(err, modelInvalid) ||
+		errors.Is(err, modelIncomplete) || continueOnTimeout && errors.Is(err, modelTimeout)
 }
 
 // assessOneGroup 用途为复用本组的已核验项，并将 JSON 缺项限定到下一次请求。
@@ -160,14 +167,15 @@ func assessOneGroup(ctx context.Context, store ReviewCheckpoints, scope string, 
 			}
 		}
 		items, err := assess(ctx, group, missing)
-		if err != nil {
-			return orderedRules(accepted, rules), err
-		}
+		previous := len(accepted)
 		putRuleResults(accepted, items)
-		if store != nil && len(accepted) != 0 {
+		if store != nil && len(accepted) > previous {
 			if err := store.Save(ctx, key, BatchResult{Checks: orderedRules(accepted, rules)}); err != nil {
 				return nil, err
 			}
+		}
+		if err != nil {
+			return orderedRules(accepted, rules), err
 		}
 	}
 	if len(accepted) != len(rules) {

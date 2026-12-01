@@ -124,7 +124,7 @@ func selectGroupReviews(reviews []summaryFile, rules []Rule) ([]summaryFile, map
 	refs := make(map[string]bool)
 	scoped := make([]summaryFile, 0, len(reviews))
 	for _, review := range reviews {
-		copy := summaryFile{Name: review.Name, Category: review.Category}
+		copy := summaryFile{Name: review.Name, Category: review.Category, attachmentID: review.attachmentID}
 		for _, item := range review.Checks {
 			if !slices.ContainsFunc(rules, func(r Rule) bool { return r.ID == item.RuleID }) {
 				continue
@@ -177,25 +177,13 @@ func summaryPromptForRules(rules []Rule) string {
 func (d *DeepSeek) summarizeGroups(ctx context.Context, reviews []summaryFile, sources []preparedSource,
 	remaining []Rule, confirmed map[string]Result, unit Unit, scope string, store ReviewCheckpoints,
 ) ([]Result, error) {
-	return assessGroups(ctx, store, scope, remaining, nil, true, func(callCtx context.Context, group ruleGroup, rules []Rule) ([]Result, error) {
-		files, retained := selectGroupReviews(reviews, rules)
-		inputSources := selectGroupSources(sources, group, retained)
-		input, err := json.Marshal(newSummaryInput(group.id, rules, unit, files, inputSources, confirmed))
-		if err != nil {
-			return nil, err
-		}
-		if len(input) > 240<<10 {
-			return nil, modelOutputLimit
-		}
-		instructions := groupedSystemPrompt(auditSystemPrompt + summaryPromptForRules(rules))
-		wire, err := json.Marshal(completionInput{d.config.Model, d.config.ReasoningEffort,
-			min(12288, d.outputBudget(SummarizingReview)), []aiMessage{{"system", instructions}, {"user", string(input)}},
-			map[string]string{"type": "json_object"}})
-		if err != nil {
-			return nil, err
-		}
-		return d.completeScopedReview(callCtx, SummarizingReview, wire, inputSources, rules, store)
+	partial := make(map[string]Result)
+	checks, err := assessGroups(ctx, store, scope, remaining, nil, true, func(callCtx context.Context, group ruleGroup, rules []Rule) ([]Result, error) {
+		review := boundedSummaryGroup{group, reviews, sources, confirmed, unit, scope, store}
+		return d.summarizeBoundedGroup(callCtx, review, rules, partial)
 	})
+	putRuleResults(partial, checks)
+	return orderedRules(partial, catalog), err
 }
 
 // continueGroups 用途为用当前规则的首轮结论及双方必要依据分组续审。

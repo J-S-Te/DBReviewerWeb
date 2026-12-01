@@ -47,7 +47,7 @@ func (s *Service) assessContents(ctx context.Context, docs []filingaudit.Documen
 				if errors.Is(err, filingaudit.ErrSummaryIncomplete) {
 					return result.Checks, err, progressErr
 				}
-				return nil, run.err, nil
+				return result.Checks, run.err, nil
 			}
 			return nil, nil, run.err
 		}

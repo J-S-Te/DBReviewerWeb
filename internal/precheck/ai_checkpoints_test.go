@@ -271,10 +271,10 @@ type checkpointTimeoutProbe struct{ checkpointAssessorProbe }
 // 返回值 立即到期的测试期限。
 func (model *checkpointTimeoutProbe) Timeout() time.Duration { return 0 }
 
-// TestCheckpointTimeoutFallsBack 用途 验证模型子期限到期仍会完成本地规则审核。
+// TestCheckpointTimeoutResumesBeforeFallback 用途 验证模型超时自动恢复，耗尽尝试次数后仍可完成本地核对。
 // 参数 t 提供隔离 PostgreSQL 与合成材料。
 // 返回值 无。
-func TestCheckpointTimeoutFallsBack(t *testing.T) {
+func TestCheckpointTimeoutResumesBeforeFallback(t *testing.T) {
 	pool := isolatedPool(t)
 	const filing = "00000000-0000-4000-8000-100000000003"
 	service := New(pool, func(ctx context.Context, _ string) (Snapshot, error) {
@@ -287,6 +287,19 @@ func TestCheckpointTimeoutFallsBack(t *testing.T) {
 	job, err := service.Start(t.Context(), filing)
 	if err != nil {
 		t.Fatal(err)
+	}
+	for attempt := 1; attempt < maxPrecheckAttempts; attempt++ {
+		if err := service.runOne(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		waiting, err := service.Get(t.Context(), filing, job.ID)
+		if err != nil || waiting.Status != "running" || waiting.Fallback != errResumeTimedOutReview.Error() {
+			t.Fatalf("第 %d 次超时应保留原批次等待续审：%+v，%v", attempt, waiting, err)
+		}
+		if _, err := pool.Exec(t.Context(), `UPDATE filing_prechecks SET lease_until=now()-interval '1 second'
+			WHERE id=$1 AND claim_token IS NULL AND attempt=$2`, job.ID, attempt); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := service.runOne(t.Context()); err != nil {
 		t.Fatal(err)
