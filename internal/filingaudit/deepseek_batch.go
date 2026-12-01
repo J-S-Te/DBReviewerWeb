@@ -133,9 +133,10 @@ type BatchResult struct {
 type BatchProgress func(stage string, reviews []MaterialReview, total int) error
 
 type reviewedDocument struct {
-	doc          Document
-	checks       []Result
-	industryType string
+	doc              Document
+	checks           []Result
+	industryType     string
+	industryConflict bool
 }
 
 type summaryFile struct {
@@ -204,9 +205,11 @@ func (d *DeepSeek) AssessWithCheckpoints(ctx context.Context, docs []Document, u
 		}
 		return batch, err
 	}
-	if err := d.reviewDocumentWindows(ctx, reviewed, unit, progress, &batch, store); err != nil {
+	windowErr := d.reviewDocumentWindows(ctx, reviewed, unit, progress, &batch, store)
+	batch.IndustryType = reviewedFilingIndustry(reviewed)
+	if windowErr != nil {
 		batch.Checks = retainedTimedOutChecks(reviewed)
-		return batch, errors.Join(ErrSummaryIncomplete, err)
+		return batch, errors.Join(ErrSummaryIncomplete, windowErr)
 	}
 	if err := d.followupDocuments(ctx, reviewed, unit, progress, &batch, store); err != nil {
 		if IsReviewTimeout(err) {

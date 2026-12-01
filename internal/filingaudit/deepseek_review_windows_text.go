@@ -78,8 +78,11 @@ func (d *DeepSeek) reviewFileWindows(ctx context.Context, file *reviewedDocument
 		if err := progress(ReviewingMaterials, states, len(states)); err != nil {
 			return err
 		}
-		checks, truncated, err := d.assessDocumentWindow(ctx, file.doc, lines, meta, unit, store)
-		file.checks = mergeWindowFindings(file.checks, checks)
+		review, truncated, err := d.assessDocumentWindow(ctx, file.doc, lines, meta, unit, store)
+		file.checks = mergeWindowFindings(file.checks, review.Checks)
+		if err == nil {
+			file.includeIndustry(review.IndustryType)
+		}
 		location := meta.First
 		if meta.Last != meta.First {
 			location += " 至 " + meta.Last
@@ -110,43 +113,46 @@ func (d *DeepSeek) reviewFileWindows(ctx context.Context, file *reviewedDocument
 
 // assessDocumentWindow 用途 在原有全局请求并发、租约和输出重试约束下审核一块原文。
 // 参数 ctx、file、lines、meta、unit、store 为任务、原件、分块文字与范围、名录和检查点。
-// 返回值 已核验分块结论、分块输入是否仍被裁剪及执行错误。
+// 返回值 已核验分块结论和行业、分块输入是否仍被裁剪及执行错误。
 func (d *DeepSeek) assessDocumentWindow(ctx context.Context, file Document, lines []Line, meta reviewWindow,
 	unit Unit, store ReviewCheckpoints,
-) ([]Result, bool, error) {
+) (BatchResult, bool, error) {
 	part := Document{AttachmentID: file.AttachmentID, FileName: file.FileName, Kind: file.Kind, Lines: lines}
 	sources, truncated := prepareAISources(part)
 	if len(sources) == 0 {
-		return nil, truncated, ErrNoEvidence
+		return BatchResult{}, truncated, ErrNoEvidence
 	}
 	wire, err := d.requestBodyWithWindow(sources, unit, file.Kind, true, &meta)
 	if err != nil {
-		return nil, truncated, err
+		return BatchResult{}, truncated, err
 	}
 	if len(wire) > 240<<10 {
-		return nil, true, nil
+		return BatchResult{}, true, nil
 	}
 	key, err := fingerprint(checkpointProtocol, "document-window", file.AttachmentID, file.FileName, unit, wire)
 	if err != nil {
-		return nil, truncated, err
+		return BatchResult{}, truncated, err
 	}
 	rules := documentRules(file.Kind)
 	if store != nil {
 		cached, hit, err := store.Load(ctx, key)
 		if err != nil || hit && reusableRuleChecks(cached.Checks, rules) {
-			return cached.Checks, truncated, err
+			return cached, truncated, err
 		}
 	}
-	var checks []Result
+	var review BatchResult
 	err = d.runConversationRequest(ctx, ReviewingMaterials, wire, store, func(raw []byte) (bool, error) {
 		var err error
-		checks, err = validateScopedItems(raw, sources, rules)
-		return len(checks) != len(rules), err
+		review.Checks, err = validateScopedItems(raw, sources, rules)
+		if err == nil && len(review.Checks) == len(rules) {
+			review.IndustryType = verifiedFilingIndustry(raw, sources)
+		}
+		return len(review.Checks) != len(rules), err
 	})
-	if err == nil && store != nil && reusableRuleChecks(checks, rules) {
-		err = store.Save(ctx, key, BatchResult{Checks: checks})
+	if err == nil && store != nil && reusableRuleChecks(review.Checks, rules) {
+		err = store.Save(ctx, key, review)
 	}
-	return checks, truncated || !reusableRuleChecks(checks, rules), err
+	return review, truncated || !reusableRuleChecks(review.Checks, rules), err
 }
 
 // documentFirstTableRows 用途 提取续接大表所需的原件首行和物理列序。
