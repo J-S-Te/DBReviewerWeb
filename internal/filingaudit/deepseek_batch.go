@@ -550,7 +550,7 @@ func (d *DeepSeek) summarizeReviews(ctx context.Context, files []reviewedDocumen
 	return results, err
 }
 
-// requestSummary 请求完整终审，超时或截断时通过同一证据和结论分组续审。
+// requestSummary 请求完整终审，记录截断和已核验结果，仅对缺项规则分组续审。
 // 参数 ctx、reviews、sources、rules、confirmed、unit、store 分别为任务、前序结论、证据、待核规则、已确认问题、名录和检查点。
 // 返回值 已通过校验的终审项及模型、检查点或任务中断原因。
 func (d *DeepSeek) requestSummary(ctx context.Context, reviews []summaryFile, sources []preparedSource,
@@ -599,20 +599,22 @@ func (d *DeepSeek) requestSummary(ctx context.Context, reviews []summaryFile, so
 		return nil, err
 	}
 	accepted := make(map[string]Result, len(rules))
+	var resumeGroups bool
 	if store != nil {
 		saved, hit, err := store.Load(ctx, partialKey)
 		if err != nil {
 			return nil, err
 		}
 		if hit {
+			resumeGroups = true
 			putRuleResults(accepted, saved.Checks)
 			results = orderedRules(accepted, rules)
 		}
 	}
 	const earlySummaryGroupBytes = 64 << 10
-	plannedGroups := len(payload) > summaryInputLimit ||
+	plannedGroups := resumeGroups || len(payload) > summaryInputLimit ||
 		(len(rules) > 3 && (len(payload) >= earlySummaryGroupBytes || complexSummaryMaterials(reviews)))
-	grouped, err := useGroupedReview(ctx, store, scope, plannedGroups || len(results) != 0)
+	grouped, err := useGroupedReview(ctx, store, scope, plannedGroups)
 	if err == nil && !grouped {
 		err = d.runConversationRequest(ctx, SummarizingReview, request, store, func(raw []byte) (bool, error) {
 			items, validationErr := validateScopedItems(raw, sources, rules)
@@ -623,17 +625,18 @@ func (d *DeepSeek) requestSummary(ctx context.Context, reviews []summaryFile, so
 			}
 			return hasInvalidReviewEvidence(items), validationErr
 		})
-		if store != nil && err != nil && len(results) != 0 && !errors.Is(ctx.Err(), context.Canceled) {
+		if store != nil && (len(results) != 0 || errors.Is(err, modelOutputLimit)) {
 			if saveErr := store.Save(ctx, partialKey, BatchResult{Checks: results}); saveErr != nil {
 				return results, saveErr
 			}
 		}
 	}
+	if len(results) == len(rules) && len(rules) != 0 {
+		return results, nil
+	}
 	if ctx.Err() == nil && (grouped || errors.Is(err, modelOutputLimit) || errors.Is(err, modelTimeout) ||
 		errors.Is(err, modelInvalid) || errors.Is(err, modelIncomplete)) {
 		grouped = true
-		accepted := make(map[string]Result, len(rules))
-		putRuleResults(accepted, results)
 		missing := slices.DeleteFunc(slices.Clone(rules), func(rule Rule) bool { return accepted[rule.ID].RuleID != "" })
 		var followup []Result
 		followup, err = d.summarizeGroups(ctx, reviews, sources, missing, confirmed, unit, scope, store)

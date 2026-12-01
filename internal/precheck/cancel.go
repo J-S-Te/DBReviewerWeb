@@ -14,7 +14,8 @@ const cancelBatchSQL = `WITH selected AS (
 )
 UPDATE filing_prechecks AS batch
 SET status='failed', cancelled_at=clock_timestamp(), failure='本次预审已手动结束',
-	claim_token=NULL, lease_until=NULL, progress_stage='', progress_started_at=NULL, fallback_reason=''
+	claim_token=NULL, lease_until=NULL, progress_stage='', progress_started_at=NULL,
+	progress_observed_at=NULL, fallback_reason=''
 FROM selected
 WHERE batch.filing_id=selected.filing_id AND batch.status IN ('queued','running')
 	AND (batch.created_at,batch.id)<=(selected.created_at,selected.id)
