@@ -236,6 +236,7 @@ func (s *Service) detailInScope(ctx context.Context, kind, id, institution strin
 		return recordDetail{}, err
 	}
 	item.AllowedActions = allowedActions(item.Status)
+	item.FilingAssociationLocked = profile == regulatorReportImportProfile
 	actor, authenticated := access.Current(ctx)
 	if item.withdrawalPending ||
 		(item.operatorOrigin && item.Status == pendingInitial && (!authenticated || (actor.Role != access.SystemAdmin && actor.Role != access.Regulator))) {

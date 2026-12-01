@@ -24,6 +24,7 @@ const (
 
 	legacySubmissionProfile      = "legacy"
 	institutionSubmissionProfile = "institution_v2"
+	regulatorReportImportProfile = "regulator_import"
 )
 
 var (

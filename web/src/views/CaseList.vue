@@ -73,7 +73,7 @@ refreshBusinessOnFocus(() => { if (route.path === '/' + props.kind) void refresh
         </div>
         <div class="v2-toolbar-row">
           <RouterLink v-if="hasPermission('admin.grade.case.edit')" class="button primary" :to="'/' + kind + '/new'">
-            <Plus :size="16" aria-hidden="true" />{{ kind === 'filings' ? '备案录入' : '上传测评报告' }}
+            <Plus :size="16" aria-hidden="true" />{{ kind === 'filings' ? '备案录入' : '批量上传报告' }}
           </RouterLink>
           <RouterLink v-if="kind === 'filings' && hasPermission('admin.grade.case.edit')" class="button neutral" to="/filings/history-import">导入历史材料</RouterLink>
           <span class="v2-toolbar-spacer"></span>

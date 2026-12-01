@@ -12,18 +12,24 @@ import (
 
 const maxReportImportFiles = 50
 
-// registerInstitutionReportImport 用途为接入机构测评报告的文件名匹配、直接送审和草稿上传。
-// 参数 mux 为受机构权限网关保护的业务路由。
+// registerReportImports 用途为接入监管备案匹配和机构实施计划匹配的报告上传。
+// 参数 mux 为受原有监管和机构权限网关保护的业务路由。
 // 返回值 无。
-func (s *Service) registerInstitutionReportImport(mux *http.ServeMux) {
+func (s *Service) registerReportImports(mux *http.ServeMux) {
 	const path = "/api/v1/institution/reports"
 	mux.HandleFunc("POST "+path+"/import-matches", withInstitution(s.matchReportImportsHTTP))
 	mux.HandleFunc("POST "+path+"/import-drafts", s.reportImportHTTP(false))
 	mux.HandleFunc("POST "+path+"/import-submissions", s.reportImportHTTP(true))
+	mux.HandleFunc("POST /api/v1/reports/import-matches", func(w http.ResponseWriter, r *http.Request) {
+		s.matchReportImportsHTTP(w, r, "")
+	})
+	mux.HandleFunc("POST /api/v1/reports/import-drafts", func(w http.ResponseWriter, r *http.Request) {
+		s.createReportImportHTTP(w, r, "", false)
+	})
 }
 
-// matchReportImportsHTTP 用途为批量精准匹配或在指定单件上重新检索最新实施计划。
-// 参数 w、r 为响应及名称和可选检索词，institution 为已验证机构范围。
+// matchReportImportsHTTP 用途为批量精确匹配，或在单件原件名限定的范围内重新检索。
+// 参数 w、r 为响应及名称和可选检索词，institution 为空时按监管办件匹配备案。
 // 返回值 与原文件顺序一致的定位结果，失败时返回业务错误。
 func (s *Service) matchReportImportsHTTP(w http.ResponseWriter, r *http.Request, institution string) {
 	var form struct {
@@ -35,7 +41,7 @@ func (s *Service) matchReportImportsHTTP(w http.ResponseWriter, r *http.Request,
 		respondError(w, ErrInvalid)
 		return
 	}
-	items := make([]reportPlanMatch, len(form.FileNames))
+	items := make([]reportImportMatch, len(form.FileNames))
 	names := make([]reportFileIdentity, len(form.FileNames))
 	valid := make([]reportFileIdentity, 0, len(form.FileNames))
 	for i, file := range form.FileNames {
@@ -47,7 +53,13 @@ func (s *Service) matchReportImportsHTTP(w http.ResponseWriter, r *http.Request,
 		names[i] = identity
 		valid = append(valid, identity)
 	}
-	matches, err := s.batchReportPlans(r.Context(), institution, valid)
+	var matches map[reportFileIdentity]reportImportMatch
+	var err error
+	if institution == "" {
+		matches, err = s.batchReportFilings(r.Context(), valid)
+	} else {
+		matches, err = s.batchReportPlans(r.Context(), institution, valid)
+	}
 	if err != nil {
 		respondError(w, err)
 		return
@@ -57,22 +69,26 @@ func (s *Service) matchReportImportsHTTP(w http.ResponseWriter, r *http.Request,
 			continue
 		}
 		match, found := matches[identity]
-		if !found || (form.Query != "" && !matchesImportQuery(form.Query, identity, match)) {
-			match = reportPlanMatch{State: "unmatched"}
+		if !found || (match.State != "ambiguous" && form.Query != "" && !matchesImportQuery(form.Query, identity, match)) {
+			match = reportImportMatch{State: "unmatched"}
+		}
+		if institution != "" {
+			match.FilingID = ""
 		}
 		items[i] = match
 	}
-	respond(w, http.StatusOK, itemResponse[reportPlanMatch]{Items: items}, nil)
+	respond(w, http.StatusOK, itemResponse[reportImportMatch]{Items: items}, nil)
 }
 
 // matchesImportQuery 用途为按检索词收窄当前文件的最新精确匹配结果。
-// 参数 query 为手工输入的词，identity 为文件名，match 为本机构匹配记录。
-// 返回值 单位、系统、备案编号或实施记录标识命中时为真。
-func matchesImportQuery(query string, identity reportFileIdentity, match reportPlanMatch) bool {
+// 参数 query 为手工输入的词，identity 为文件名，match 为当前办理端可见的匹配记录。
+// 返回值 单位、系统、备案编号或匹配标识命中时为真。
+func matchesImportQuery(query string, identity reportFileIdentity, match reportImportMatch) bool {
 	value := strings.ToLower(strings.TrimSpace(query))
 	return strings.Contains(strings.ToLower(identity.organization), value) ||
 		strings.Contains(strings.ToLower(identity.system), value) ||
-		strings.Contains(strings.ToLower(match.FilingNumber), value) || strings.Contains(match.ImplementationID, value)
+		strings.Contains(strings.ToLower(match.FilingNumber), value) || strings.Contains(match.ImplementationID, value) ||
+		strings.Contains(match.FilingID, value)
 }
 
 // reportImportHTTP 用途为将单份报告上传绑定到指定办理入口。
@@ -84,8 +100,8 @@ func (s *Service) reportImportHTTP(sendForReview bool) http.HandlerFunc {
 	})
 }
 
-// createReportImportHTTP 用途为接收单件报告上传，校验文件和所选实施计划。
-// 参数 w、r 为响应和限量表单，institution 为会话机构，sendForReview 表示是否送审。
+// createReportImportHTTP 用途为接收单件报告上传，校验文件和所选备案或实施计划。
+// 参数 w、r 为响应和限量表单，institution 为空时接收监管备案关联，sendForReview 表示是否送审。
 // 返回值 无，成功提供办理回执或返回可逐行处理的错误。
 func (s *Service) createReportImportHTTP(w http.ResponseWriter, r *http.Request, institution string, sendForReview bool) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxDocumentSize+(64<<10))
@@ -99,7 +115,11 @@ func (s *Service) createReportImportHTTP(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	defer r.MultipartForm.RemoveAll()
-	part, selection, err := importUploadFields(r.MultipartForm)
+	selectedField := "filingId"
+	if institution != "" {
+		selectedField = "implementationId"
+	}
+	part, selection, err := importUploadFields(r.MultipartForm, selectedField)
 	if err != nil {
 		respondError(w, err)
 		return
@@ -118,15 +138,15 @@ func (s *Service) createReportImportHTTP(w http.ResponseWriter, r *http.Request,
 }
 
 // importUploadFields 用途为拒绝重复、缺失及不受支持的上传字段。
-// 参数 form 为受大小限制的已解析表单。
+// 参数 form 为已解析表单，selectedField 为办理端要求的关联字段。
 // 返回值 报告文件、请求及计划与人员的选择，或参数错误。
-func importUploadFields(form *multipart.Form) (*multipart.FileHeader, reportImportSelection, error) {
-	request, selected, file := form.Value["requestId"], form.Value["implementationId"], form.File["file"]
+func importUploadFields(form *multipart.Form, selectedField string) (*multipart.FileHeader, reportImportSelection, error) {
+	request, selected, file := form.Value["requestId"], form.Value[selectedField], form.File["file"]
 	people, hasPerson := form.Value["assessmentPersonId"]
 	fieldCount := 2
 	var person string
 	if hasPerson {
-		if len(people) != 1 || !validID(people[0]) {
+		if selectedField != "implementationId" || len(people) != 1 || !validID(people[0]) {
 			return nil, reportImportSelection{}, ErrInvalid
 		}
 		fieldCount++
@@ -137,7 +157,7 @@ func importUploadFields(form *multipart.Form) (*multipart.FileHeader, reportImpo
 		return nil, reportImportSelection{}, ErrInvalid
 	}
 	return file[0], reportImportSelection{requestID: strings.ToLower(request[0]),
-		implementationID: strings.ToLower(selected[0]), assessmentPersonID: person}, nil
+		targetID: strings.ToLower(selected[0]), assessmentPersonID: person}, nil
 }
 
 // stageReportImport 用途为复用机构报告的内容校验及附件目录，失败时清理未入库文件。

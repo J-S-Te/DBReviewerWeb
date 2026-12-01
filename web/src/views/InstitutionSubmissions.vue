@@ -4,7 +4,7 @@ import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AsyncState from '../components/AsyncState.vue'
 import InstitutionFilingCommands from '../components/InstitutionFilingCommands.vue'
-import InstitutionReportImport from '../components/InstitutionReportImport.vue'
+import ReportBatchUpload from '../components/ReportBatchUpload.vue'
 import MaterialIssueList from '../components/MaterialIssueList.vue'
 import { params } from '../lib/api'
 import { institutionReportConclusions } from '../lib/assessmentHistory'
@@ -162,7 +162,7 @@ refreshBusinessOnFocus(() => { if (scope.value && !failedReports.value && !uploa
         <button class="button primary" type="submit">查看办理记录</button>
       </div>
     </form>
-    <InstitutionReportImport v-if="onReports && scope" v-show="uploadReports" :institution="scope"
+    <ReportBatchUpload v-if="onReports && scope" v-show="uploadReports" :institution="scope"
       @imported="reportsSubmitted" />
     <MaterialIssueList v-if="scope && failedReports" audience="institution" :scope="scope" case-kind="report" failed-list />
     <template v-else-if="scope && !uploadReports">

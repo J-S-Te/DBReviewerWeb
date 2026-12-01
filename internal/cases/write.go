@@ -203,7 +203,9 @@ func (s *Service) update(ctx context.Context, kind, id string, expected int64,
 	// 机构只修改系统信息时保留此前核验的单位归属与快照。
 	const keepDirectory = `kind='filing' AND organization_name COLLATE "C"=$4 AND $12::jsonb IS NULL`
 	row := tx.QueryRow(ctx, `
-		UPDATE business_cases SET number=$2,system_name=$3,organization_name=$4,assessment_org=$5,
+		UPDATE business_cases SET number=$2,
+		    system_name=CASE WHEN submission_profile=$14 THEN system_name ELSE $3 END,
+		    organization_name=CASE WHEN submission_profile=$14 THEN organization_name ELSE $4 END, assessment_org=$5,
 		    level=$6,filing_id=$7,risk=$8,version=version+1,
 		    directory_unit_id=CASE WHEN `+keepDirectory+` THEN directory_unit_id ELSE $9 END,
 		    directory_institution_id=CASE WHEN `+keepDirectory+` THEN directory_institution_id ELSE $10 END,
@@ -213,7 +215,7 @@ func (s *Service) update(ctx context.Context, kind, id string, expected int64,
 		WHERE id=$1
 		RETURNING id::text,status,version`, id, fields.number, fields.systemName, fields.organizationName,
 		fields.assessmentOrg, fields.level, fields.filingID, fields.risk, unitID, institutionID,
-		personID, snapshot, fields.classification)
+		personID, snapshot, fields.classification, regulatorReportImportProfile)
 	result, err := scanMutation(row)
 	if err != nil {
 		return mutation{}, err
@@ -249,6 +251,12 @@ func filingNumberAfterEdit(ctx context.Context, current stateRow, number, instit
 // 返回值 关联备案无效或范围不符时返回业务错误。
 func validateReportAssociation(ctx context.Context, tx pgx.Tx, current stateRow, fields saveFields, institution string) error {
 	newAssociation := !strings.EqualFold(*fields.filingID, current.filingID)
+	if current.submissionProfile == regulatorReportImportProfile {
+		if newAssociation {
+			return errReportImportFilingLocked
+		}
+		return lockApprovedReportFiling(ctx, tx, current.filingID)
+	}
 	if current.implementationID != nil && (newAssociation || fields.assessmentOrg != current.assessmentOrg) {
 		return errReportPlanChanged
 	}
@@ -439,6 +447,14 @@ func submissionReady(ctx context.Context, tx pgx.Tx, kind, id string, input revi
 		return true, nil
 	}
 	if kind == report {
+		if current.submissionProfile == regulatorReportImportProfile {
+			if current.number == "" || current.assessmentOrg == "" || !validRisk(current.risk) {
+				return false, errReportImportMetadataRequired
+			}
+			if err := lockApprovedReportFiling(ctx, tx, current.filingID); err != nil {
+				return false, err
+			}
+		}
 		initial := current.requiresInitialFilingScope(input.institution)
 		if initial || current.submissionProfile == institutionSubmissionProfile {
 			institution := ""

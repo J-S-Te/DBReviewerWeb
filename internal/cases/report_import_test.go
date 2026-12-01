@@ -193,12 +193,22 @@ func importReportRequest(t *testing.T, handler http.Handler, path, requestID, im
 	person ...string,
 ) *httptest.ResponseRecorder {
 	t.Helper()
+	return reportImportRequestWithField(t, handler, path, requestID, "implementationId", implementationID, name, person...)
+}
+
+// reportImportRequestWithField 用途为发送两个办理端共用格式的报告原件。
+// 参数 t、handler 为测试环境，path、requestID、field、selected、name 为上传位置和关联，person 为可选测评人员。
+// 返回值 HTTP 回执。
+func reportImportRequestWithField(t *testing.T, handler http.Handler, path, requestID, field, selected, name string,
+	person ...string,
+) *httptest.ResponseRecorder {
+	t.Helper()
 	var body bytes.Buffer
 	form := multipart.NewWriter(&body)
 	if err := form.WriteField("requestId", requestID); err != nil {
 		t.Fatal(err)
 	}
-	if err := form.WriteField("implementationId", implementationID); err != nil {
+	if err := form.WriteField(field, selected); err != nil {
 		t.Fatal(err)
 	}
 	if len(person) > 0 {

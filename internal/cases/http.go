@@ -44,7 +44,7 @@ func (s *Service) Register(mux *http.ServeMux) {
 	s.registerReportFeedback(mux)
 	s.registerInstitutionFilings(mux)
 	s.registerInstitutionCollections(mux)
-	s.registerInstitutionReportImport(mux)
+	s.registerReportImports(mux)
 	s.registerInstitutionBulk(mux)
 	s.registerMaterialIssues(mux)
 	s.registerFilingHistoryImport(mux)
@@ -260,6 +260,12 @@ func respondError(w http.ResponseWriter, err error) {
 		httpx.Error(w, http.StatusConflict, "filing_inactive", "请核对备案是否已通过并且仍然有效。")
 	case errors.Is(err, errReportPlanChanged):
 		httpx.Error(w, http.StatusConflict, "implementation_changed", "最新实施计划未通过或已变化，请重新检索。")
+	case errors.Is(err, errReportFilingChanged):
+		httpx.Error(w, http.StatusConflict, "report_filing_changed", "备案已变化或存在同名有效备案，请重新匹配。")
+	case errors.Is(err, errReportImportFilingLocked):
+		httpx.Error(w, http.StatusConflict, "report_import_filing_locked", "批量上传的报告须保留按原件文件名匹配的备案。")
+	case errors.Is(err, errReportImportMetadataRequired):
+		httpx.Error(w, http.StatusBadRequest, "report_import_metadata_required", "请先编辑草稿，填报报告编号、测评机构和等级测评结论。")
 	case errors.Is(err, errReportImportName):
 		httpx.Error(w, http.StatusBadRequest, "report_import_name", "请将 PDF 或 DOCX 文件命名为「单位名称+系统名称」。")
 	case errors.Is(err, directoryref.ErrUnavailable):

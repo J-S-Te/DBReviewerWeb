@@ -54,6 +54,8 @@ const filingKeyword = ref('')
 const filingOptions = ref<CaseSummary[]>([])
 const savedFiling = ref<{ id: string; label: string }>()
 const lockedImplementation = ref(false)
+const importedFiling = ref(false)
+const lockedFiling = computed(() => lockedImplementation.value || importedFiling.value)
 const searching = ref(false)
 const searchError = ref('')
 const stale = ref(false)
@@ -68,7 +70,7 @@ let detailsRequest: AbortController | undefined
 let filingsRequest: AbortController | undefined
 
 /**
- * 用途 载入已有记录或初始化新建表单，已绑定实施的报告沿用所属备案。
+ * 用途 载入已有记录或初始化表单，已匹配的报告保留所属备案。
  * 参数 无，记录类型与标识来自路由。
  * 返回值 当前表单加载任务。
  */
@@ -90,6 +92,7 @@ async function load() {
   savedPersonName.value = ''
   savedFiling.value = undefined
   lockedImplementation.value = false
+  importedFiling.value = false
   filingOptions.value = []
   filingKeyword.value = ''
   loading.value = Boolean(id.value)
@@ -107,7 +110,7 @@ async function load() {
     const result = await api<CaseDetail>(resourceURL.value, { signal: request.signal })
     if (detailsRequest !== request) return
     populate(result)
-    if (props.kind === 'reports' && !lockedImplementation.value && !loadError.value) void findFilings()
+    if (props.kind === 'reports' && !lockedFiling.value && !loadError.value) void findFilings()
   } catch (error) {
     if (detailsRequest === request && !isAbort(error)) loadError.value = errorText(error)
   } finally {
@@ -127,6 +130,7 @@ function populate(result: CaseDetail) {
   }
   version.value = result.version
   lockedImplementation.value = Boolean(result.implementationId)
+  importedFiling.value = result.filingAssociationLocked === true
   classificationInitial.value = result.classificationAssessment
   classificationInput.value = result.classificationAssessment && {
     information: result.classificationAssessment.information,
@@ -252,7 +256,8 @@ onBeforeUnmount(() => {
     <header class="page-header">
       <div>
         <h1>{{ id ? '编辑' : '新建' }}{{ label.record }}</h1>
-        <p v-if="kind === 'reports' && !institutional">保存草稿后，可在详情的「基本信息」上传报告原件，再提交审核。</p>
+        <p v-if="importedFiling">报告原件已上传。补齐登记信息并保存后，可提交审核。</p>
+        <p v-else-if="kind === 'reports' && !institutional">保存草稿后，可在详情的「基本信息」上传报告原件，再提交审核。</p>
         <p v-else-if="kind === 'reports' && lockedImplementation">保存后可在详情查看报告和审核状态。</p>
         <p v-else>保存草稿后，可在详情中添加材料并提交审核。</p>
       </div>
@@ -322,7 +327,7 @@ onBeforeUnmount(() => {
                   <option v-for="(text, key) in reportRatingOptions" :key="key" :value="key">{{ text }}</option>
                 </select>
               </label>
-              <div v-if="!lockedImplementation" class="field wide">
+              <div v-if="!lockedFiling" class="field wide">
                 <label for="find-filing">检索备案</label>
                 <div class="input-action">
                   <input id="find-filing" v-model="filingKeyword" type="search" maxlength="120"
@@ -333,8 +338,9 @@ onBeforeUnmount(() => {
                 </div>
                 <small v-if="searchError" class="danger-text" role="alert">{{ searchError }}</small>
               </div>
-              <p v-if="lockedImplementation" class="field wide">
-                <span>实施计划关联备案</span><strong>{{ savedFiling?.label }}</strong>
+              <p v-if="lockedFiling" class="field wide">
+                <span>{{ importedFiling ? '按文件名匹配的备案' : '实施计划关联备案' }}</span>
+                <strong>{{ savedFiling?.label }}</strong>
               </p>
               <label v-else class="field wide">
                 <span>关联备案</span>
