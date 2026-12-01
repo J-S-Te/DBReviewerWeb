@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"regexp"
 	"slices"
 	"strings"
@@ -275,6 +276,7 @@ func summaryPromptForRules(rules []Rule) string {
 func (d *DeepSeek) summarizeGroups(ctx context.Context, reviews []summaryFile, sources []preparedSource,
 	remaining []Rule, confirmed map[string]Result, unit Unit, scope string, store ReviewCheckpoints,
 ) ([]Result, error) {
+	store = serializeReviewCheckpoints(store)
 	if store != nil {
 		key, err := groupedRouteKey(scope)
 		if err != nil {
@@ -283,7 +285,6 @@ func (d *DeepSeek) summarizeGroups(ctx context.Context, reviews []summaryFile, s
 		if err := store.Save(ctx, key, BatchResult{}); err != nil {
 			return nil, err
 		}
-		store = &summaryCheckpointLock{store: store}
 	}
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
@@ -327,37 +328,60 @@ func (d *DeepSeek) summarizeGroups(ctx context.Context, reviews []summaryFile, s
 	return orderedRules(items, catalog), deferred
 }
 
-// summaryCheckpointLock 保证并发终审的检查点与领取状态按顺序读写。
-type summaryCheckpointLock struct {
+// serializedReviewCheckpoints 保证并发单件和终审请求串行访问检查点。
+type serializedReviewCheckpoints struct {
 	store ReviewCheckpoints
 	lock  sync.Mutex
 }
 
-// Load 串行读取对应终审组已经校验的结论。
-// 参数 ctx 为当前任务，key 为组输入指纹。
-// 返回值 已保存结果、命中状态和读取错误。
-func (guard *summaryCheckpointLock) Load(ctx context.Context, key string) (BatchResult, bool, error) {
-	guard.lock.Lock()
-	defer guard.lock.Unlock()
-	return guard.store.Load(ctx, key)
+// serializeReviewCheckpoints 用途为复用串行检查点访问器，保护并发调用的读写顺序。
+// 参数 store 为可选的批次检查点存储。
+// 返回值 nil、原串行访问器或被包装的存储。
+func serializeReviewCheckpoints(store ReviewCheckpoints) ReviewCheckpoints {
+	if store == nil {
+		return nil
+	}
+	if _, ok := store.(*serializedReviewCheckpoints); ok {
+		return store
+	}
+	return &serializedReviewCheckpoints{store: store}
 }
 
-// Save 串行保存已完成的终审组或子项。
-// 参数 ctx、key 和 result 为当前任务、组输入指纹和已验证结论。
+// Load 用途串行读取已校验的检查点，避免并发请求同时访问存储。
+// 参数 ctx、key 为当前任务上下文和检查点指纹。
+// 返回值 已保存结果、命中状态及读取错误。
+func (guard *serializedReviewCheckpoints) Load(ctx context.Context, key string) (BatchResult, bool, error) {
+	guard.lock.Lock()
+	defer guard.lock.Unlock()
+	result, hit, err := guard.store.Load(ctx, key)
+	if err != nil {
+		return BatchResult{}, false, fmt.Errorf("%w: %w", ErrReviewCheckpoint, err)
+	}
+	return result, hit, nil
+}
+
+// Save 用途串行保存已验证的单件、规则组或终审结论。
+// 参数 ctx、key、result 为当前任务上下文、检查点指纹和已验证结论。
 // 返回值 保存或租约错误。
-func (guard *summaryCheckpointLock) Save(ctx context.Context, key string, result BatchResult) error {
+func (guard *serializedReviewCheckpoints) Save(ctx context.Context, key string, result BatchResult) error {
 	guard.lock.Lock()
 	defer guard.lock.Unlock()
-	return guard.store.Save(ctx, key, result)
+	if err := guard.store.Save(ctx, key, result); err != nil {
+		return fmt.Errorf("%w: %w", ErrReviewCheckpoint, err)
+	}
+	return nil
 }
 
-// BeforeRequest 串行校验本组付费请求前的版本和领取状态。
-// 参数 ctx 为本组的任务上下文。
-// 返回值 只有任务仍有效才返回空错误。
-func (guard *summaryCheckpointLock) BeforeRequest(ctx context.Context) error {
+// BeforeRequest 用途串行校验模型请求前的规则版本和任务领取状态。
+// 参数 ctx 为当前请求所属的任务上下文。
+// 返回值 任务有效时为空，否则返回输入或租约错误。
+func (guard *serializedReviewCheckpoints) BeforeRequest(ctx context.Context) error {
 	guard.lock.Lock()
 	defer guard.lock.Unlock()
-	return guard.store.BeforeRequest(ctx)
+	if err := guard.store.BeforeRequest(ctx); err != nil {
+		return fmt.Errorf("%w: %w", ErrReviewCheckpoint, err)
+	}
+	return nil
 }
 
 // continueGroups 用途为用当前规则的首轮结论及双方必要依据分组续审。

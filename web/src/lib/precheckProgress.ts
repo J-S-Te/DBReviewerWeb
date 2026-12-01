@@ -2,7 +2,7 @@ import type { Precheck } from './domain'
 
 const checkingMessages = {
   materials: '正在读取材料',
-  deepseek: 'AI 正在独立审核备案表和定级报告',
+  deepseek: 'AI 正在独立审核材料',
   deepseek_compare: 'AI 正在续审和核对主材料',
   deepseek_vision: 'AI 正在核验已批准的图像区域',
   deepseek_summary: 'AI 正在汇总审核结论',
@@ -12,7 +12,7 @@ const checkingMessages = {
 
 const checkingDetails = {
   materials: '正在读取附件和提取可核对的原文，识别备案表、定级报告和可用证据。',
-  deepseek: '独立核对备案表填报要求和定级报告正文，保留各自的原文依据。',
+  deepseek: '分别核对备案表填报要求和定级报告正文，并保留各自的原文依据。',
   deepseek_compare: '用双方原文对照同一定级对象的字段、业务和服务含义。',
   deepseek_vision: '正在读取已批准的局部图像或将观察结果补入材料审核。',
   deepseek_summary: '汇集单件审核和跨材料证据，生成并核验全部 11 项结论。',

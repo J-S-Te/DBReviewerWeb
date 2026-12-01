@@ -509,7 +509,7 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 		}
 		var modelErr, progressErr error
 		batch, modelErr, progressErr = s.assessContents(ctx, modelDocs, materials, unit, run, progress)
-		if errors.Is(progressErr, errAIInputSuperseded) {
+		if errors.Is(progressErr, errAIInputSuperseded) || errors.Is(modelErr, errAIInputSuperseded) {
 			return result, nil
 		}
 		if progressErr != nil {
@@ -524,6 +524,9 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 		}
 		if canResumeReview(ctx, modelErr, run) {
 			return result, errResumeTimedOutReview
+		}
+		if errors.Is(modelErr, filingaudit.ErrReviewCheckpoint) {
+			return result, modelErr
 		}
 		if errors.Is(modelErr, filingaudit.ErrSummaryIncomplete) {
 			fallback := "AI 审核未全部完成，已保留完成的分组与前序审核结论。请复核未完成项。"
