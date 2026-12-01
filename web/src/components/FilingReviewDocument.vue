@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, shallowReactive, shallowRef, watch } from 'vue'
 import { Download, FileText } from '@lucide/vue'
 import { api, attachmentURL, errorText, isAbort, params } from '../lib/api'
 import type { Attachment } from '../lib/domain'
@@ -15,11 +15,19 @@ const props = defineProps<{
 const emit = defineEmits<{ selectAttachment: [id: string]; returnToCitation: []; geometry: [] }>()
 const attachmentId = computed(() => props.attachment?.id ?? '')
 const member = computed(() => props.target?.attachment.id === attachmentId.value ? props.target?.member : undefined)
-const documents = shallowRef<FilingTextDocument[]>([])
-const loading = ref(false)
-const failure = ref('')
+const textPreviews = shallowReactive(new Map<string, {
+  request: AbortController; items?: FilingTextDocument[]; failure?: string
+}>())
+const wordLayouts = shallowRef<string[]>([])
+const wordLayoutUse = new Set<string>()
 const paper = ref<HTMLElement>()
 const supported = computed(() => props.attachment && canPreviewWord(props.attachment, member.value))
+const textURL = computed(() => supported.value ? props.path + '/attachments/' +
+  encodeURIComponent(attachmentId.value) + '/text' + params({ review: 1, member: member.value }) : '')
+const textPreview = computed(() => textPreviews.get(textURL.value))
+const documents = computed(() => textPreview.value?.items ?? [])
+const failure = computed(() => textPreview.value?.failure ?? '')
+const loading = computed(() => Boolean(textURL.value) && !textPreview.value?.items && !failure.value)
 const format = ref<'layout' | 'text'>('layout')
 const layoutMember = ref('')
 const layoutFailure = ref(false)
@@ -43,6 +51,7 @@ const layoutURL = computed(() => {
   return /\.docx?$/i.test(attachment.fileName) ? originalURL.value + '/text?layout=word&anchors=1' : ''
 })
 const showLayout = computed(() => format.value === 'layout' && Boolean(layoutURL.value) && !layoutFailure.value)
+const activeWordLayout = computed(() => showLayout.value && !isPDF.value ? layoutURL.value : '')
 const targetDocument = computed(() => documents.value.find(document => document.member === member.value))
 const layoutCitation = computed(() => {
   const target = props.target?.attachment.id === attachmentId.value ? props.target : undefined
@@ -52,31 +61,62 @@ const layoutCitation = computed(() => {
 const located = computed(() => props.target?.attachment.id === attachmentId.value &&
   props.target?.paragraph && targetDocument.value &&
   wordPreviewParagraph(targetDocument.value, props.target.paragraph) !== undefined)
-let request: AbortController | undefined
 
 /**
- * 用途 查询当前备案附件或归档成员的文字预览。
- * 参数 无，读取范围来自当前工作区与已选择附件。
+ * 用途 读取并复用当前审阅页的文字预览和进行中的请求。
+ * 参数 无，完整接口地址含备案、附件和可选归档成员。
  * 返回值 预览请求任务。
  */
 async function read() {
-  request?.abort()
-  const current = new AbortController()
-  request = current
-  documents.value = []
-  failure.value = ''
-  loading.value = Boolean(supported.value)
-  if (!supported.value) return
-  const query = params({ review: 1, member: member.value })
-  const url = `/attachments/${encodeURIComponent(attachmentId.value)}/text${query}`
-  try {
-    const result = await api<{ items: FilingTextDocument[] }>(props.path + url, { signal: current.signal })
-    if (request === current) documents.value = result.items
-  } catch (error) {
-    if (request === current && !isAbort(error)) failure.value = errorText(error)
-  } finally {
-    if (request === current) loading.value = false
+  const url = textURL.value
+  if (!url) return
+  const cached = textPreviews.get(url)
+  textPreviews.delete(url)
+  if (cached && !cached.failure) {
+    textPreviews.set(url, cached)
+    return
   }
+  const request = new AbortController()
+  textPreviews.set(url, { request })
+  if (textPreviews.size > 6) {
+    const oldest = textPreviews.keys().next().value!
+    textPreviews.get(oldest)?.request.abort()
+    textPreviews.delete(oldest)
+  }
+  try {
+    const { items } = await api<{ items: FilingTextDocument[] }>(url, { signal: request.signal })
+    if (!request.signal.aborted) textPreviews.set(url, { request, items })
+  } catch (error) {
+    if (!request.signal.aborted && !isAbort(error)) {
+      textPreviews.set(url, { request, failure: errorText(error) })
+    }
+  }
+}
+
+/**
+ * 用途 保留最近使用的三份 Word 版式，命中时保持 iframe 的挂载位置。
+ * 参数 url 为当前启用版式的附件或归档成员地址。
+ * 返回值 无。
+ */
+function keepWordLayout(url: string) {
+  if (!url) return
+  const existed = wordLayoutUse.delete(url)
+  wordLayoutUse.add(url)
+  if (existed) return
+  if (wordLayoutUse.size > 3) wordLayoutUse.delete(wordLayoutUse.values().next().value!)
+  // 保持已挂载版式的 DOM 顺序，避免移动 iframe 使浏览器重载内部文档。
+  wordLayouts.value = [...wordLayouts.value.filter(item => wordLayoutUse.has(item)), url]
+}
+
+/**
+ * 用途 移除失败的 Word 预览，使重试重新读取该附件。
+ * 参数 url 为发生错误的版式地址。
+ * 返回值 无，当前版式失败时显示文字定位。
+ */
+function onWordFailed(url: string) {
+  if (url === activeWordLayout.value) layoutFailure.value = true
+  wordLayoutUse.delete(url)
+  wordLayouts.value = wordLayouts.value.filter(item => item !== url)
 }
 
 /**
@@ -136,9 +176,13 @@ watch(layoutURL, () => {
   pageCount.value = 0
   layoutFailure.value = false
 })
-watch([() => props.path, attachmentId, member], () => void read(), { immediate: true })
+watch(textURL, () => void read(), { immediate: true })
+watch(activeWordLayout, keepWordLayout, { immediate: true })
 watch([() => props.target, documents, showLayout], () => void revealAnchor(), { flush: 'post' })
-onBeforeUnmount(() => request?.abort())
+onBeforeUnmount(() => {
+  for (const { request } of textPreviews.values()) request.abort()
+  textPreviews.clear()
+})
 </script>
 
 <template>
@@ -190,8 +234,11 @@ onBeforeUnmount(() => request?.abort())
         <PdfPageCanvasViewer :key="layoutURL" :url="layoutURL" :page="page" :zoom="0" :rotation="0"
           @update:page="page = $event" @update:total="pageCount = $event" @failed="layoutFailure = true" />
       </template>
-      <FilingWordOriginal v-else-if="showLayout" :url="layoutURL" :citation="layoutCitation"
-        @located="onWordLocated" @geometry="emit('geometry')" @failed="layoutFailure = true" />
+      <div v-for="url in wordLayouts" v-show="url === activeWordLayout" :key="url">
+        <FilingWordOriginal :url="url" :active="url === activeWordLayout"
+          :citation="url === activeWordLayout ? layoutCitation : undefined"
+          @located="onWordLocated" @geometry="emit('geometry')" @failed="onWordFailed(url)" />
+      </div>
       <p v-if="layoutFailure && format === 'layout'" class="muted" role="status">
         版式预览暂不可用，{{ supported ? '已切换至文字定位。' : '可下载原件核对。' }}
         <button type="button" class="text-action" @click="layoutFailure = false">重试版式预览</button>
