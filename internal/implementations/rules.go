@@ -24,6 +24,16 @@ func shanghaiLocation() *time.Location {
 // 返回值 中国上海自然年。
 func quotaYear(now time.Time) int { return now.In(shanghai).Year() }
 
+// changeQuotaYear 用途为确定变更报备所用的额度年度，补正沿用占用，撤销后按重新提交时计算。
+// 参数 now 为本次判断额度的时刻，接收者为已保存的报备。
+// 返回值 上海自然年及该报备在该年度是否已经占用额度。
+func (record storedRecord) changeQuotaYear(now time.Time) (int, bool) {
+	if record.QuotaYear != nil && record.Status != draft && record.Status != withdrawn {
+		return *record.QuotaYear, true
+	}
+	return quotaYear(now), false
+}
+
 // planEditDeadline 获取原计划测评开始日期的上海零点。
 // 参数 record 为已保存的报备。
 // 返回值 计划修订的截止时刻，存量日期无法解析时为空。

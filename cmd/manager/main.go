@@ -333,12 +333,7 @@ func serve(ctx context.Context, cfg settings) error {
 	assessmentDues := assessmentdue.New(pool, cfg.operator)
 	workers.Go(func() { assessmentDues.Run(worker) })
 	workers.Go(func() {
-		windows := cfg.reviewWindows
-		workflowreminders.Run(worker, pool, workflowreminders.Windows{
-			FilingInitial: windows.FilingDays, FilingFinal: windows.FilingFinalDays,
-			Report: windows.ReportDays, Implementation: windows.ImplementationDays,
-			Remediation: windows.RemediationDays,
-		})
+		workflowreminders.Run(worker, pool, cfg.reviewWindows.DeadlineWindows())
 	})
 	return listen(ctx, cfg, handler)
 }
@@ -479,11 +474,7 @@ func routes(cfg settings, pool *pgxpool.Pool, records *cases.Service,
 	assessmentdue.New(pool, cfg.operator).Register(mux)
 	publications.NewWithAttachments(pool, cfg.operator, records).Register(mux)
 	supervision.New(pool, records, cfg.operator).Register(mux)
-	dashboard.Register(mux, pool, workflowreminders.Windows{
-		FilingInitial: cfg.reviewWindows.FilingDays, FilingFinal: cfg.reviewWindows.FilingFinalDays,
-		Report: cfg.reviewWindows.ReportDays, Implementation: cfg.reviewWindows.ImplementationDays,
-		Remediation: cfg.reviewWindows.RemediationDays,
-	})
+	dashboard.Register(mux, pool, cfg.reviewWindows.DeadlineWindows())
 	audittrail.New(pool).Register(mux)
 	tagcatalog.Register(mux, pool)
 	reviewinbox.Register(mux, pool, receiptDistrictScope)

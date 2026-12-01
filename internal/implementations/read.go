@@ -134,13 +134,15 @@ func (s *Service) filingChoices(ctx context.Context, institution, q, filingID st
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[choice])
 }
 
-// countChanges 计算指定上海年度仍占用配额的变更报备数。
+const countChangesSQL = `SELECT count(*) FROM implementation_reports
+ WHERE filing_id=$1 AND quota_year=$2 AND status<>'withdrawn'`
+
+// countChanges 用途为计算指定上海年度仍占用配额的变更报备数。
 // 参数 ctx 控制查询，reader 为池或事务，filingID 和 year 确定配额范围。
 // 返回值 已占用额度及数据库错误。
 func countChanges(ctx context.Context, reader rowReader, filingID string, year int) (int, error) {
 	var count int
-	err := reader.QueryRow(ctx, `SELECT count(*) FROM implementation_reports
-	 WHERE filing_id=$1 AND quota_year=$2 AND status<>'withdrawn'`, filingID, year).Scan(&count)
+	err := reader.QueryRow(ctx, countChangesSQL, filingID, year).Scan(&count)
 	return count, err
 }
 
@@ -171,14 +173,13 @@ func resubmitAvailableAt(withdrawnAt *time.Time, now time.Time) *time.Time {
 	return nil
 }
 
-// readQuota 为已有归属或目标机构获取有效备案的年度额度和冷却截止时间。
+// readQuota 用途为查询所属或拟换入机构的有效备案年度额度及冷却截止时间。
 // 参数 ctx 控制查询，filingID 为备案标识，institution 为可选机构归属。
 // 返回值 年度额度或不可关联错误。
 func (s *Service) readQuota(ctx context.Context, filingID, institution string) (quota, error) {
 	now := s.now()
 	result := quota{Year: quotaYear(now), Limit: quotaLimit}
-	err := s.pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM implementation_reports
-	 WHERE filing_id=$1 AND quota_year=$2 AND status<>'withdrawn')
+	err := s.pool.QueryRow(ctx, `SELECT (`+countChangesSQL+`)
 	 FROM business_cases f
 	 WHERE id=$1 AND kind='filing' AND status='approved' AND cancelled_at IS NULL AND discarded_at IS NULL
 	 AND ($3::text='' OR assessment_org COLLATE "C" = $3 OR `+retestHandoffSQL("$3")+`)
