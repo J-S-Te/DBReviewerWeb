@@ -156,7 +156,7 @@ func (d *DeepSeek) AssessBatch(ctx context.Context, docs []Document, unit Unit,
 	return d.AssessWithCheckpoints(ctx, docs, unit, progress, nil)
 }
 
-// AssessWithCheckpoints 用途 逐件审核并汇总，复用相同输入对应的已核验结论。
+// AssessWithCheckpoints 用途 用本批次的独立请求名额逐件审核、续审和汇总。
 // 参数 ctx、docs、unit 为批次上下文、原件与单位名录，progress 记录进度，
 // store 为本备案的可选检查点存储。
 // 返回值 本次材料状态、终审结论及任何中断原因。
@@ -170,6 +170,9 @@ func (d *DeepSeek) AssessWithCheckpoints(ctx context.Context, docs []Document, u
 	if len(docs) == 0 {
 		return batch, ErrNoReviewMaterials
 	}
+	batchModel := *d
+	batchModel.slots = make(chan struct{}, maxConcurrentModelRequests)
+	d = &batchModel
 	if progress == nil {
 		progress = func(string, []MaterialReview, int) error { return nil }
 	}

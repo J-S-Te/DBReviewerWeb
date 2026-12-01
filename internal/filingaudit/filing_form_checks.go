@@ -21,6 +21,7 @@ type filingFormRow struct {
 type filingFormCell struct {
 	Text string
 	Line int
+	End  int
 }
 
 var tableSixTitle = regexp.MustCompile(`^\s*表六\s*[(（]\s*([0-9]+)\s*/\s*([0-9]+)\s*[)）]\s*数据摸底调查表`)
@@ -49,7 +50,7 @@ func attachFilingFormRows(lines []Line, tables []wordtext.Table) {
 			}
 			fields := make([]filingFormCell, 0, len(row))
 			for _, cell := range row {
-				fields = append(fields, filingFormCell{maskPersonalData(cell.Text), cell.Paragraph})
+				fields = append(fields, filingFormCell{Text: maskPersonalData(cell.Text), Line: cell.Paragraph, End: cell.End})
 			}
 			lines[row[0].Paragraph].FormRow = &filingFormRow{Table: number, Page: page, Cells: fields}
 		}
