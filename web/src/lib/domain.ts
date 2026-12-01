@@ -106,6 +106,7 @@ export interface Precheck {
   }[]
   recommendation?: {
     action: 'correct' | 'manual_review' | 'pass'
+    summary?: string
     missingMaterials?: string[]
     failedChecks?: string[]
     manualChecks?: string[]

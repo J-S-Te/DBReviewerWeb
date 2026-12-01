@@ -18612,10 +18612,11 @@ components:
               totalRules: {type: integer, minimum: 1, maximum: 11}
         recommendation:
           type: object
-          description: 当前材料版本的预审审核建议
-          required: [action]
+          description: 当前材料版本的预审结论及建议
+          required: [action, summary]
           properties:
             action: {type: string, enum: [correct, manual_review, pass]}
+            summary: {type: string, description: 概括已确认的缺项或差异与待核事项}
             missingMaterials: {type: array, items: {type: string}}
             failedChecks: {type: array, items: {type: string}}
             manualChecks: {type: array, items: {type: string}}

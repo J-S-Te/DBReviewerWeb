@@ -18,7 +18,7 @@ const saving = ref(false)
 const adding = ref(false)
 const draft = ref({ ruleId: '', attachmentId: '', location: '', subject: '', field: '', message: '' })
 const decisionLabels = { confirmed: '已确认', dismissed: '已驳回', checked: '已核验范围' }
-const sourceLabels = { local_rules: '本地规则', deepseek: 'DeepSeek', summary: '预审摘要', coverage: '覆盖缺口', human: '人工补录' }
+const sourceLabels = { local_rules: '本地规则', deepseek: 'AI', summary: '预审摘要', coverage: '覆盖缺口', human: '人工补录' }
 const titles = computed(() => new Map(props.rules.map(rule => [rule.ruleId, rule.title])))
 const busy = computed(() => loading.value || saving.value)
 let requests = new AbortController()
