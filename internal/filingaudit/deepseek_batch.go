@@ -231,9 +231,13 @@ func (d *DeepSeek) AssessWithCheckpoints(ctx context.Context, docs []Document, u
 		return batch, errors.Join(ErrSummaryIncomplete, err)
 	}
 	hasReviewedChecks := slices.ContainsFunc(reviewed, func(item reviewedDocument) bool { return len(item.checks) != 0 })
-	partialFormat := ctx.Err() == nil && !errors.Is(err, ErrReviewCheckpoint) &&
-		(errors.Is(err, modelInvalid) || errors.Is(err, modelIncomplete)) && hasVerifiedMaterialEvidence(reviewed)
+	partialFormat := hasReviewedChecks && ctx.Err() == nil && !errors.Is(err, ErrReviewCheckpoint) &&
+		(errors.Is(err, modelInvalid) || errors.Is(err, modelIncomplete))
 	if partialFormat {
+		if !hasVerifiedMaterialEvidence(reviewed) {
+			batch.Checks = retainedTimedOutChecks(reviewed)
+			return batch, errors.Join(ErrSummaryIncomplete, err)
+		}
 		batch.Coverage = &Coverage{Status: "complete"}
 		batch.Coverage.Add(Document{}, "主材料及附件独立审核", "部分独立审核规则仍未完成，已保留可核验的材料结论")
 	} else if err != nil && (!errors.Is(err, ErrNoEvidence) || !hasReviewedChecks) {
@@ -706,7 +710,7 @@ func (d *DeepSeek) summarizeReviews(ctx context.Context, files []reviewedDocumen
 	return results, err
 }
 
-// requestSummary 请求完整终审，记录截断和已核验结果，仅对缺项规则分组续审。
+// requestSummary 用途 请求完整终审，记录截断和已核验结果，仅对缺项规则分组续审。
 // 参数 ctx、reviews、sources、rules、confirmed、unit、store 分别为任务、前序结论、证据、待核规则、已确认问题、名录和检查点。
 // 返回值 已通过校验的终审项及模型、检查点或任务中断原因。
 func (d *DeepSeek) requestSummary(ctx context.Context, reviews []summaryFile, sources []preparedSource,

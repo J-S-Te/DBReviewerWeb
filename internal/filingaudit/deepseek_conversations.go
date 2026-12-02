@@ -231,7 +231,8 @@ func (d *DeepSeek) followupDocument(ctx context.Context, file reviewedDocument, 
 		checks = retainFollowupChecks(file, checks)
 	}
 	checks = attachTopologyReview(file.doc, checks, observations, topology)
-	reusableVisualObservations := len(observations) == len(images)
+	reusableVisualObservations := len(observations) == len(images) &&
+		!slices.ContainsFunc(observations, func(source preparedSource) bool { return source.ocrFallback })
 	if err == nil && store != nil && reusableVisualObservations && reusableChecks(checks) {
 		err = store.Save(ctx, key, BatchResult{Checks: checks})
 	}

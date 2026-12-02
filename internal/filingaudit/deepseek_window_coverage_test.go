@@ -147,6 +147,48 @@ func TestBusinessWindowKeepsCrossSectionRules(t *testing.T) {
 	}
 }
 
+// TestBusinessWindowRetainsExplicitRuleClues 用途 验证业务段中新出现的跨规则线索仍会补审。
+// 参数 t 为前序覆盖、当前业务片段和待审规则的测试上下文。
+// 返回值 无。
+func TestBusinessWindowRetainsExplicitRuleClues(t *testing.T) {
+	rules := Rules()
+	var previouslyChecked []string
+	for _, rule := range rules {
+		previouslyChecked = append(previouslyChecked, rule.ID)
+	}
+	coverage := documentWindowCoverage{"前序已审片段": previouslyChecked}
+	for _, test := range []struct {
+		name, text string
+		extra      []string
+	}{
+		{name: "普通业务描述", text: "用于档案管理和附件查询"},
+		{name: "保护等级", text: "本系统安全保护等级为第二级", extra: []string{"protection_level"}},
+		{name: "责任人员", text: "网络安全责任人由信息科人员担任", extra: []string{"responsible_person"}},
+		{name: "责任主体", text: "系统运行维护主体为示例技术公司", extra: []string{"responsible_entity"}},
+		{name: "用章及签字", text: "报告已盖章并附专家签字", extra: []string{"seals", "responsible_person"}},
+		{name: "备案证明", text: "云平台未提供备案证明", extra: []string{"filing_certificate"}},
+		{name: "定级日期", text: "定级日期为 2026 年 11 月 30 日", extra: []string{"classification_date"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			source := preparedSource{
+				Prompt: promptSource{BusinessSection: "承载业务", Text: test.text},
+				Ref:    Evidence{AttachmentID: "report", Location: "新业务段位置"},
+			}
+			remaining := uncoveredWindowRules(coverage, []preparedSource{source}, rules)
+			want := append([]string{"business_description", "assets", "carried_data"}, test.extra...)
+			var got []string
+			for _, rule := range remaining {
+				got = append(got, rule.ID)
+			}
+			slices.Sort(got)
+			slices.Sort(want)
+			if !slices.Equal(got, want) {
+				t.Errorf("新业务段应仅补审 %v，实际补审 %v", want, got)
+			}
+		})
+	}
+}
+
 type windowCoverageFixture struct {
 	Rules   []Rule
 	Sources []promptSource

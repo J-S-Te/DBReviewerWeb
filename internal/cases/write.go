@@ -15,7 +15,7 @@ import (
 
 type saveFields struct {
 	number, systemName, organizationName, assessmentOrg string
-	id                                                  string
+	requestedID                                         string
 	level, risk                                         string
 	filingID                                            *string
 	assessmentPersonID                                  *string
@@ -106,7 +106,7 @@ func (s *Service) create(ctx context.Context, kind string, fields saveFields, in
 	return result, tx.Commit(ctx)
 }
 
-// createCaseInTx 用途为保存草稿及名录快照，支持直传备案指定幂等标识。
+// createCaseInTx 用途为保存草稿及名录快照，支持原件直传使用确定的标识。
 // 参数 ctx、tx 为请求及写入事务，kind、fields、institution 为业务类型、输入和机构范围。
 // 返回值 本事务保存的草稿或业务错误。
 func createCaseInTx(ctx context.Context, tx pgx.Tx, kind string, fields saveFields, institution string) (mutation, error) {
@@ -124,7 +124,8 @@ func createCaseInTx(ctx context.Context, tx pgx.Tx, kind string, fields saveFiel
 		  COALESCE(NULLIF($17,'')::uuid,gen_random_uuid()))
 		RETURNING id::text,status,version`, kind, fields.number, fields.systemName, fields.organizationName,
 		fields.assessmentOrg, fields.level, fields.filingID, fields.risk, profile, operatorFilingScope(ctx) != "",
-		unitID, institutionID, personID, snapshot, fields.classification, kind == filing && institution != "", fields.id)
+		unitID, institutionID, personID, snapshot, fields.classification, kind == filing && institution != "",
+		fields.requestedID)
 	return scanMutation(row)
 }
 

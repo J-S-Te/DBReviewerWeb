@@ -78,7 +78,7 @@ func TestFilingListPrecheckStatus(t *testing.T) {
 	assertListPrecheck(industryPath, "", "银行")
 }
 
-// TestFilingListShowsManualIndustryOnlyForCurrentReview 核对待核行业随当前审核结果显示。
+// TestFilingListShowsManualIndustryOnlyForCurrentReview 用途为核对待核行业随当前审核结果显示。
 // 参数 t 为隔离数据库和实际备案列表路由的测试上下文。
 // 返回值 无。
 func TestFilingListShowsManualIndustryOnlyForCurrentReview(t *testing.T) {

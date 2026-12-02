@@ -28,7 +28,7 @@ func WithPriorSummaryDuration(ctx context.Context, elapsed time.Duration) contex
 	return context.WithValue(ctx, priorSummaryDurationKey, max(0, elapsed))
 }
 
-// summarizeWithBudget 应用部署方显式指定的终审累计时限，默认沿用批次时限。
+// summarizeWithBudget 用途 应用部署方显式指定的终审累计时限，默认沿用批次时限。
 // 参数 ctx、files、unit、store 为批次、候选原件、名录和检查点。
 // 返回值 终审结果或可发布的部分结果，预算耗尽时停止自动续跑。
 func (d *DeepSeek) summarizeWithBudget(ctx context.Context, files []reviewedDocument, unit Unit,

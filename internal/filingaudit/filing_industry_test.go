@@ -2,7 +2,7 @@ package filingaudit
 
 import "testing"
 
-// TestFilingIndustryUsesOnlyTableOneSelection 验证行业来源、位置和多选处理。
+// TestFilingIndustryUsesOnlyTableOneSelection 用途 验证行业来源、位置和多选处理。
 // 参数 t 为备案表行与真实段落位置的测试上下文。
 // 返回值 无。
 func TestFilingIndustryUsesOnlyTableOneSelection(t *testing.T) {

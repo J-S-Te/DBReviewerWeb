@@ -133,7 +133,7 @@ func documentGroupSeed(ctx context.Context, scope string, store ReviewCheckpoint
 	return previous, store.Save(ctx, key, previous)
 }
 
-// assessSplittableGroup 用途 对超时、截断、纠正后仍格式无效或指定需拆分缺项的分组，逐条补审。
+// assessSplittableGroup 用途 逐条补审超时、截断、无效证据及跨材料漏项。
 // 参数 ctx、group、rules、scope、store 为任务、规则组、待审规则、阶段指纹和检查点。
 // 参数 splitMissing 控制是否拆分合法但缺项的回包，assess 执行模型核验。
 // 返回值 已核验的规则结果及未完成的原因。
@@ -157,18 +157,23 @@ func assessSplittableGroup(ctx context.Context, group ruleGroup, rules []Rule, s
 	}
 	if !split {
 		partial.Checks, err = assess(ctx, group, rules)
+		if cancelErr := ctx.Err(); cancelErr != nil {
+			return partial.Checks, cancelErr
+		}
 		splitForComparison := splitMissing && (recoverableGroupError(err) ||
 			err == nil && !reusableRuleChecks(partial.Checks, rules))
 		shouldSplit := splitForComparison || IsReviewTimeout(err) ||
-			errors.Is(err, modelOutputLimit) || errors.Is(err, modelInvalid)
-		if ctx.Err() != nil || !shouldSplit {
+			errors.Is(err, modelOutputLimit) || errors.Is(err, modelInvalid) ||
+			err == nil && hasInvalidReviewEvidence(partial.Checks)
+		if !shouldSplit {
 			return partial.Checks, err
 		}
 		if store != nil {
 			accepted := make(map[string]Result, len(rules))
 			putRuleResults(accepted, partial.Checks)
-			if err := store.Save(ctx, splitKey, BatchResult{Checks: orderedRules(accepted, rules)}); err != nil {
-				return partial.Checks, err
+			checkpoint := BatchResult{Checks: orderedRules(accepted, rules)}
+			if err := store.Save(ctx, splitKey, checkpoint); err != nil {
+				return checkpoint.Checks, err
 			}
 		}
 	}
@@ -244,6 +249,7 @@ func (d *DeepSeek) completeScopedReview(ctx context.Context, stage string, wire 
 	sources []preparedSource, rules []Rule, store ReviewCheckpoints,
 ) ([]Result, error) {
 	verified := make(map[string]Result, len(rules))
+	unverified := make(map[string]Result)
 	err := d.runConversationRequest(ctx, stage, wire, store, func(raw []byte) (bool, error) {
 		results, validationErr := validateScopedItems(raw, sources, rules)
 		if validationErr == nil && stage == ReviewingMaterials {
@@ -256,6 +262,11 @@ func (d *DeepSeek) completeScopedReview(ctx context.Context, stage string, wire 
 				}
 			}
 		}
+		for _, result := range results {
+			if result.Message == invalidEvidenceMessage {
+				unverified[result.RuleID] = result
+			}
+		}
 		putCorrectedRuleResults(verified, results)
 		if len(verified) == len(rules) && errors.Is(validationErr, modelInvalid) {
 			validationErr = nil
@@ -266,7 +277,13 @@ func (d *DeepSeek) completeScopedReview(ctx context.Context, stage string, wire 
 	if len(results) != 0 && stage == ReviewingMaterials {
 		recordDocumentWindowCoverage(ctx, sources, results)
 	}
-	return results, err
+	// 补审器需要识别无效引文，原文窗口和检查点只使用核验后的结论。
+	for id, result := range unverified {
+		if _, ok := verified[id]; !ok {
+			verified[id] = result
+		}
+	}
+	return orderedRules(verified, rules), err
 }
 
 // selectGroupReviews 用途为选取与本次规则相关的已核验单件结论及其引用。

@@ -14,7 +14,9 @@ import (
 	"grade-business/internal/filingpolicy"
 )
 
-var errFilingDocumentType = fmt.Errorf("%w: 备案文档仅支持 PDF、DOC 或 DOCX", ErrFileType)
+const filingDocumentTypeMessage = "备案文档仅支持内容有效的 PDF、DOC 或 DOCX。"
+
+var errFilingDocumentType = fmt.Errorf("%w: %s", ErrFileType, filingDocumentTypeMessage)
 
 type filingSubmissionPart struct {
 	kind   string
@@ -84,7 +86,7 @@ func filingSubmissionFields(values map[string][]string, institution, organizatio
 		AssessmentOrg: institution, Level: values["level"][0],
 	}, false, institution != "")
 	// UUID 字母大小写等价，同一标识必须使用同一把事务锁。
-	fields.id = strings.ToLower(values["requestId"][0])
+	fields.requestedID = strings.ToLower(values["requestId"][0])
 	return fields, err
 }
 
@@ -170,7 +172,7 @@ func (s *Service) submitFilingMaterials(ctx context.Context, fields saveFields, 
 	}
 	defer tx.Rollback(ctx)
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1,271123882))`,
-		fields.id); err != nil {
+		fields.requestedID); err != nil {
 		return mutation{}, false, err
 	}
 	previous, err := priorFilingSubmission(ctx, tx, fields, institution, files)
@@ -222,7 +224,7 @@ func priorFilingSubmission(ctx context.Context, tx pgx.Tx, fields saveFields, in
 		      AND jsonb_object_agg(a.kind,jsonb_build_array(a.file_name,a.upload_digest))=$8::jsonb
 		    FROM case_attachments a WHERE a.case_id=c.id AND a.superseded_at IS NULL
 		      AND a.merge_history_scope IS NULL AND ($8::jsonb ? a.kind)), false)
-		FROM business_cases c WHERE c.id=$1`, fields.id, fields.organizationName, fields.systemName,
+		FROM business_cases c WHERE c.id=$1`, fields.requestedID, fields.organizationName, fields.systemName,
 		fields.level, institution == "", institution, operatorUnitID(ctx), originals).
 		Scan(&item.ID, &item.Status, &item.Version, &matches)
 	if err == nil && !matches {
@@ -241,11 +243,11 @@ func priorFilingDocument(ctx context.Context, tx pgx.Tx, fields saveFields, file
 		SELECT c.id::text,c.status,c.version,COALESCE(c.kind='filing' AND c.operator_origin
 		  AND c.organization_name=$2 AND`+operatorFilingBinding("$7")+`
 		  AND c.system_name=$3 AND c.level=$4 AND a.file_name=$5 AND a.upload_digest=$6, false)
-		FROM business_cases c LEFT JOIN case_attachments a ON a.case_id=c.id AND a.kind=$8
-		  AND a.superseded_at IS NULL AND a.merge_history_scope IS NULL
+		FROM business_cases c LEFT JOIN case_attachments a ON a.case_id=c.id
+		  AND `+currentFilingDocumentSQL+`
 		WHERE c.id=$1`,
-		fields.id, fields.organizationName, fields.systemName, fields.level, file.FileName, file.digest,
-		operatorUnitID(ctx), filingpolicy.DirectDocumentKind).Scan(&item.ID, &item.Status, &item.Version, &matches)
+		fields.requestedID, fields.organizationName, fields.systemName, fields.level, file.FileName,
+		file.digest, operatorUnitID(ctx)).Scan(&item.ID, &item.Status, &item.Version, &matches)
 	if err == nil && !matches {
 		return mutation{}, ErrConflict
 	}

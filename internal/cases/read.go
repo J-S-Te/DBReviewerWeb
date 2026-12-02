@@ -145,7 +145,7 @@ func scanFields(row *recordRow) []any {
 	}
 }
 
-// list 查询指定业务记录，使用稳定游标和最小列表投影。
+// list 用途为使用稳定游标查询业务记录及当前预审摘要。
 // 参数 ctx 携带可选运营单位，kind 为业务类型，input 为筛选与分页条件。
 // 返回值 一页业务字段、监管备案已保存的行业和预审摘要及可选下一页游标。
 func (s *Service) list(ctx context.Context, kind string, input listQuery) (listResponse, error) {
@@ -181,7 +181,7 @@ func (s *Service) list(ctx context.Context, kind string, input listQuery) (listR
 	return collectList(rows, input.limit)
 }
 
-// collectList 将查询记录转换为列表响应并摘取下一页位置。
+// collectList 用途为扫描业务列表及预审摘要并计算下一页位置。
 // 参数 rows 为已排序查询游标，limit 为最多返回的条数。
 // 返回值 含当前预审摘要的列表响应或数据库迭代错误。
 func collectList(rows pgx.Rows, limit int) (listResponse, error) {
@@ -193,7 +193,8 @@ func collectList(rows pgx.Rows, limit int) (listResponse, error) {
 			break
 		}
 		var item recordRow
-		fields := append(scanFields(&item), &last.CreatedAt, &item.PrecheckStatus, &item.IndustryType, &item.IndustryStatus, &item.BatchVersion)
+		fields := append(scanFields(&item), &last.CreatedAt, &item.PrecheckStatus,
+			&item.IndustryType, &item.IndustryStatus, &item.BatchVersion)
 		if err := rows.Scan(fields...); err != nil {
 			return listResponse{}, err
 		}
@@ -232,12 +233,11 @@ func (s *Service) detailInScope(ctx context.Context, kind, id, institution strin
 		      WHERE w.resource='filings' AND w.resource_id=c.id AND w.status='pending')),
 		   c.filing_number_provisional,c.report_implementation_id::text,
 		   c.operator_origin AND EXISTS (SELECT 1 FROM case_attachments a WHERE a.case_id=c.id
-		     AND a.kind=$7 AND a.superseded_at IS NULL AND a.merge_history_scope IS NULL)`+recordJoin+`
+		     AND `+currentFilingDocumentSQL+`)`+recordJoin+`
 		 WHERE c.kind=$1 AND c.id=$2 AND c.discarded_at IS NULL
 		   AND ($3='' OR c.assessment_org=$3)
 		   AND ($4='' OR (c.kind='filing' AND c.organization_name=$4 AND`+operatorFilingBinding("$6")+`))`+
-		caseReadScope("$5"), kind, id, institution, operatorFilingScope(ctx), access.Districts(ctx),
-		operatorUnitID(ctx), filingpolicy.DirectDocumentKind)
+		caseReadScope("$5"), kind, id, institution, operatorFilingScope(ctx), access.Districts(ctx), operatorUnitID(ctx))
 	err := row.Scan(append(scanFields(&item.recordRow),
 		&item.FilingID, &item.Version, &profile, &item.operatorOrigin, &filingSubmittedAt, &item.ReceiptAvailable,
 		&item.AssessmentPersonID, &item.DirectorySnapshot, &item.Classification, &item.withdrawalPending,

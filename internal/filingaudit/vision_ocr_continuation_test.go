@@ -14,7 +14,7 @@ import (
 	"testing"
 )
 
-// TestTopologyFormatFailureRefocusesWithinFollowup 验证有 OCR 线索时当次审核重取视觉观察。
+// TestTopologyFormatFailureRefocusesWithinFollowup 用途 验证有 OCR 线索时当次审核重取视觉观察。
 // 参数 t 为回环模型、批准合成图像和同一续审检查点的测试上下文。
 // 返回值 无。
 func TestTopologyFormatFailureRefocusesWithinFollowup(t *testing.T) {
@@ -44,11 +44,48 @@ func TestTopologyFormatFailureRefocusesWithinFollowup(t *testing.T) {
 	assertContinuationObservation(t, second, image.Location, topologyObserved, "image", "连接业务区")
 }
 
+// TestOCRFallbackDoesNotCompleteFollowupCheckpoint 用途 验证保存的 OCR 线索仍保留人工待核状态。
+// 参数 t 为视觉定焦失败及再次领取的测试上下文。
+// 返回值 无。
+func TestOCRFallbackDoesNotCompleteFollowupCheckpoint(t *testing.T) {
+	fixture := newOCRContinuationFixture(t)
+	fixture.refocusFails.Store(true)
+	docs := checkpointDocuments()
+	file := reviewedDocument{doc: docs[1]}
+	image := Image{Approved: true, Topology: true, RuleID: "assets", Location: "第 11 段 · 批准区域",
+		MIME: "image/png", Data: []byte("approved-topology")}
+	file.doc.Images = []Image{image}
+	forms := []reviewedDocument{{doc: docs[0]}}
+	store := memoryReviewCheckpoints{results: make(map[string]BatchResult)}
+	for range 2 {
+		checks, err := fixture.model.followupDocument(t.Context(), file, forms, Unit{}, store, func(string) error { return nil })
+		if err != nil {
+			t.Fatalf("应保留图像待核线索并继续文字审核：%v", err)
+		}
+		assertContinuationObservation(t, checks, image.Location, topologyPartial, "image_location", "核心交换机")
+	}
+	if fixture.images.Load() != 3 || fixture.ocr.Load() != 1 || fixture.text.Load() != 1 {
+		t.Fatalf("应复用待核线索和已核验的文字，视觉 %d，OCR %d，续审 %d",
+			fixture.images.Load(), fixture.ocr.Load(), fixture.text.Load())
+	}
+	for _, saved := range store.results {
+		if len(saved.Checks) != len(Rules()) {
+			continue
+		}
+		if slices.ContainsFunc(saved.Checks, func(check Result) bool {
+			return check.RuleID == "assets" && check.TopologyStatus == topologyPartial
+		}) {
+			t.Fatal("OCR 线索只能以待核证据保存，不能写入整份续审检查点")
+		}
+	}
+}
+
 type ocrContinuationFixture struct {
 	model             *DeepSeek
 	images, ocr, text atomic.Int32
 	mu                sync.Mutex
 	visualRequests    []completionInput
+	refocusFails      atomic.Bool
 }
 
 // newOCRContinuationFixture 模拟首次图像格式错误、OCR 补读及再次观察成功。
@@ -63,7 +100,7 @@ func newOCRContinuationFixture(t *testing.T) *ocrContinuationFixture {
 	return fixture
 }
 
-// reply 调度合成图像理解、OCR 和对应的跨材料续审响应。
+// reply 用途 调度合成图像理解、OCR 和对应的跨材料续审响应。
 // 参数 w、r 分别为回环模型的响应和当前请求。
 // 返回值 无。
 func (fixture *ocrContinuationFixture) reply(w http.ResponseWriter, r *http.Request) {
@@ -90,7 +127,7 @@ func (fixture *ocrContinuationFixture) reply(w http.ResponseWriter, r *http.Requ
 		fixture.mu.Lock()
 		fixture.visualRequests = append(fixture.visualRequests, input)
 		fixture.mu.Unlock()
-		if count > 2 {
+		if count > 2 && !fixture.refocusFails.Load() {
 			content = `\"status\":\"observed\",\"value\":\"边界设备连接业务区\"`
 		}
 		_, _ = io.WriteString(w, `{"choices":[{"finish_reason":"stop","message":{"content":"{`+

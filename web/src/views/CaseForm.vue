@@ -31,7 +31,7 @@ const fields = reactive({ ...blank })
 const awaitingNumber = ref(false)
 const provisionalNumber = ref(false)
 const showNumber = computed(() => props.kind === 'reports' ? !props.institutional
-  : (props.institutional || provisionalNumber.value || !awaitingNumber.value))
+  : props.institutional || provisionalNumber.value || !awaitingNumber.value)
 const lockedNumber = computed(() => props.kind === 'filings'
   && props.institutional && Boolean(id.value) && !provisionalNumber.value)
 const optionalNumber = computed(() => props.kind === 'filings' && !lockedNumber.value
@@ -185,7 +185,7 @@ async function findFilings() {
 }
 
 /**
- * 用途 保存当前业务草稿的必要字段。
+ * 用途 保存监管端或机构端业务草稿的必要字段。
  * 参数 无，使用表单提交时的快照。
  * 返回值 提交任务，保存成功后打开实际记录。
  */
@@ -211,8 +211,8 @@ async function save() {
     ...(!props.institutional ? { assessmentOrg } : {}),
     ...(kind === 'filings'
       ? { systemName: fields.systemName.trim(), level: fields.level,
-        ...(classificationInput.value ? { classificationAssessment: classificationInput.value } : {}),
-        organizationName: fields.organizationName.trim() }
+        organizationName: fields.organizationName.trim(),
+        ...(classificationInput.value ? { classificationAssessment: classificationInput.value } : {}) }
       : { filingId: fields.filingId, ...(!props.institutional ? { risk: fields.risk } : {}),
         ...(fields.assessmentPersonId ? { assessmentPersonId: fields.assessmentPersonId } : {}) }),
     ...(currentId ? { expectedVersion: version.value } : {}),
@@ -269,8 +269,7 @@ onBeforeUnmount(() => {
             </label>
             <div v-if="!institutional" class="field directory-field">
               <DirectoryPicker v-if="institutionPicker" v-model="fields.assessmentOrg" kind="institution"
-                label="测评机构" :initial-label="fields.assessmentOrg"
-                required :disabled="saving"
+                label="测评机构" :initial-label="fields.assessmentOrg" required :disabled="saving"
                 @picked="clearAssessmentPerson" />
               <label v-else class="field">
                 <span>测评机构</span>

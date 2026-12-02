@@ -77,7 +77,7 @@ func serviceAudienceEvidence(doc Document) []Evidence {
 func serviceAudienceReportRefs(doc Document, refs []Evidence) []Evidence {
 	var reportRefs []Evidence
 	for _, ref := range refs {
-		if ref.materialKey() == doc.materialKey() && ref.Kind != "image" {
+		if ref.materialKey() == doc.materialKey() && ref.Kind == "" && ref.Quote != "" {
 			for _, line := range doc.Lines {
 				if line.Location != ref.Location {
 					continue

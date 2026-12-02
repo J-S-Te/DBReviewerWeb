@@ -73,6 +73,7 @@ type preparedSource struct {
 	VisualStatus    string
 	OriginalText    []Line `json:"-"`
 	CertificateSlot string `json:"-"`
+	ocrFallback     bool
 }
 
 type aiContent struct {
@@ -106,7 +107,7 @@ type aiItem struct {
 	Findings []aiFinding  `json:"findings,omitempty"`
 }
 
-// newDeepSeek 建立不经代理及重定向向官方端点发送请求的客户端。
+// newDeepSeek 用途 建立不经代理及重定向向官方端点发送请求的客户端。
 // 参数 config、key 为公开参数及运行时 API 密钥，逐件档位未设置时跟随通用档位。
 // 返回值 已配置的 DeepSeek 客户端。
 func newDeepSeek(config DeepSeekConfig, key string) *DeepSeek {
@@ -324,7 +325,7 @@ func classifyModelIOError(err error, usage *Usage, fallback modelFailure) error 
 	return fallback
 }
 
-// readDeepSeekCompletion 读取有界响应的已完成正文和独立计量字段。
+// readDeepSeekCompletion 用途 读取有界响应的已完成正文和独立计量字段。
 // 参数 body 为模型响应流，usage 为本次调用计量的接收对象。
 // 返回值 正常正文或固定错误，终审截断时同时提供待核验的正文片段。
 func readDeepSeekCompletion(body io.Reader, usage *Usage) ([]byte, error) {

@@ -95,7 +95,7 @@ func checkDeepSeekConfigPath(path string) error {
 	return nil
 }
 
-// defaultDeepSeekConfig 提供仅设置运行时密钥时使用的预审参数。
+// defaultDeepSeekConfig 用途 提供仅设置运行时密钥时使用的预审参数。
 // 参数 无。
 // 返回值 DeepSeek 模型、思考档位、超时和输出长度的默认值。
 func defaultDeepSeekConfig() DeepSeekConfig {
@@ -105,7 +105,7 @@ func defaultDeepSeekConfig() DeepSeekConfig {
 	}
 }
 
-// readDeepSeekConfig 校验可在官方请求中生效的模型和思考档位。
+// readDeepSeekConfig 用途 校验可在官方请求中生效的模型和思考档位。
 // 参数 source 为 JSON 配置文件内容。
 // 返回值 补齐默认值的配置，或静态配置错误。
 func readDeepSeekConfig(source io.Reader) (deepSeekFile, error) {

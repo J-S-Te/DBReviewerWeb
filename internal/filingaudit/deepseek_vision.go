@@ -36,9 +36,12 @@ const topologyFormatRefocusPrompt = `仅核对这张网络拓扑原图。图中�
 记录能确认的资产名称或类别、所在分区及可辨连线。数量仅在图上已标注或能逐个确认时记录。不可猜测或转录个人敏感字段。
 仅返回一个 JSON 对象，字段 "status" 和 "value" 均为字符串，value 最多 180 字。资产核对所需信息可辨时用 observed；只能读到局部时用 partial 并保留可见内容；无可用观察时用 unreadable，value 为空字符串。`
 
+const topologyOCRHintCheckpoint = "拓扑图 OCR 待核线索"
+
 type visualObservation struct {
-	Status string `json:"status"`
-	Value  string `json:"value"`
+	Status      string `json:"status"`
+	Value       string `json:"value"`
+	ocrFallback bool
 }
 
 type visualContent struct {
@@ -128,8 +131,9 @@ func (d *DeepSeek) observeImage(ctx context.Context, doc Document, image Image, 
 	}
 	var saved visualObservation
 	if topology && observed.Status == topologyPartial && observed.Value != "" {
-		// 先保留人工可查线索，任务中断后可直接续审，避免再次发送同一张图。
-		if err := saveVisualObservation(ctx, store, key, imageObservationSource(doc, image, ordinal, observed)); err != nil {
+		// 在定焦前保存待核线索，自动续领时沿用其核验性质。
+		partial := imageObservationSource(doc, image, ordinal, observed)
+		if err := saveVisualObservation(ctx, store, key, partial); err != nil {
 			return nil, err
 		}
 		saved = observed
@@ -192,7 +196,8 @@ func loadVisualObservation(ctx context.Context, store ReviewCheckpoints, key str
 	if ref.Quote == "" || !fullObservation && !partialObservation {
 		return nil, nil
 	}
-	return &visualObservation{Status: cached.TopologyStatus, Value: ref.Quote}, nil
+	return &visualObservation{Status: cached.TopologyStatus, Value: ref.Quote,
+		ocrFallback: partialObservation && cached.Message == topologyOCRHintCheckpoint}, nil
 }
 
 // saveVisualObservation 用途为保存来自当前图像的观察性质、内容和原件定位。
@@ -202,7 +207,11 @@ func saveVisualObservation(ctx context.Context, store ReviewCheckpoints, key str
 	if store == nil {
 		return nil
 	}
-	check := Result{RuleID: source.Prompt.RuleID, Status: "manual", Message: "图像观察",
+	message := "图像观察"
+	if source.ocrFallback {
+		message = topologyOCRHintCheckpoint
+	}
+	check := Result{RuleID: source.Prompt.RuleID, Status: "manual", Message: message,
 		Evidence: []Evidence{source.Ref}, TopologyStatus: source.VisualStatus}
 	return store.Save(ctx, key, BatchResult{Checks: []Result{check}})
 }
@@ -241,6 +250,7 @@ func (d *DeepSeek) initialVisualObservation(ctx context.Context, image Image, st
 	if observed.Value == "" {
 		observed.Status = topologyUnreadable
 	}
+	observed.ocrFallback = formatFallback
 	return observed, formatFallback, nil
 }
 
@@ -365,6 +375,7 @@ func imageObservationSource(doc Document, image Image, ordinal int, observed vis
 	source.Prompt.Text, source.Prompt.Kind, source.Prompt.RuleID = observed.Value, kind, image.RuleID
 	source.Ref.Kind, source.Ref.Quote = kind, observed.Value
 	source.VisualStatus = observed.Status
+	source.ocrFallback = observed.ocrFallback
 	return &source
 }
 
