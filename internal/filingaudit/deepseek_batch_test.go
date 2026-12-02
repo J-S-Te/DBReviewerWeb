@@ -360,7 +360,7 @@ func writeBatchCompletion(w http.ResponseWriter, source, quote string) {
 	fmt.Fprintf(w, `{"choices":[{"finish_reason":"stop","message":{"content":%q}}]}`, body)
 }
 
-// writeCheckpointCompletion 用途为返回续审阶段的单件结果与空对照数组。
+// writeCheckpointCompletion 用途为返回续审阶段的单件结果与待核对照。
 // 参数 w 为响应，id 和 quote 为一条经过验证的来源和摘录。
 // 返回值 无。
 func writeCheckpointCompletion(w http.ResponseWriter, id, quote string) {
@@ -368,6 +368,6 @@ func writeCheckpointCompletion(w http.ResponseWriter, id, quote string) {
 	for _, rule := range Rules() {
 		items = append(items, aiItem{RuleID: rule.ID, Status: "manual", Message: "待核实", Evidence: []aiCitation{{id, quote}}})
 	}
-	raw, _ := json.Marshal(map[string]any{"items": items, "comparisons": []aiItem{}})
+	raw, _ := json.Marshal(map[string]any{"items": items, "comparisons": unresolvedComparisonFixtures(Rules())})
 	fmt.Fprintf(w, `{"choices":[{"finish_reason":"stop","message":{"content":%q}}]}`, raw)
 }

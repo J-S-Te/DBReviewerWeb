@@ -1,6 +1,14 @@
 package filingaudit
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"strings"
+)
+
+const legacyReportOutputTokens = 24 << 10
+const wideWindowOutputTokens = 20 << 10
+
+const conciseOutputPrompt = "保留要求的完整 JSON 和规则项，理由只写结论、关键依据与待复核事项。证据只引用必要短句，省略重复说明。"
 
 // reasoningForRules 用途 按当前规则难度选档，再应用部署配置的最高推理强度。
 // 参数 stage 为请求阶段，rules 为本轮实际核对的规则。
@@ -59,17 +67,53 @@ func (d *DeepSeek) outputBudget(phase string) int {
 // 参数 wire 为首次已构建的 Chat Completions 请求。
 // 返回值 增加输出额度的请求，或请求序列化错误。
 func (d *DeepSeek) increaseOutputBudget(wire []byte) ([]byte, error) {
+	return setReviewOutputBudget(wire, d.retryOutputBudget(), "重试输出")
+}
+
+// expandLegacyReportOutputBudget 用途 为内网回归中容易截断的旧版 Word 整件报告提高首发额度。
+// 参数 wire 为已构建的旧版定级报告请求。
+// 返回值 保留显式专用额度及推理档位的请求，或请求序列化错误。
+func (d *DeepSeek) expandLegacyReportOutputBudget(wire []byte) ([]byte, error) {
+	return d.expandDefaultDocumentOutputBudget(wire, report, legacyReportOutputTokens)
+}
+
+// expandDefaultDocumentOutputBudget 用途 为易截断的文档请求增加仍在配置约束内的首发余量。
+// 参数 wire、kind、target 为已构建请求、材料类别和建议的首发额度。
+// 返回值 保留原证据、推理档位和显式额度的请求，或请求序列化错误。
+func (d *DeepSeek) expandDefaultDocumentOutputBudget(wire []byte, kind string, target int) ([]byte, error) {
+	base := d.outputBudget(kind)
+	limit := min(target, d.retryOutputBudget())
+	reportOverride := kind == report && d.config.ReportMaxTokens != 0
+	if reportOverride || base != defaultDeepSeekConfig().MaxTokens || limit <= base {
+		return wire, nil
+	}
+	return setReviewOutputBudget(wire, limit, "输出要求")
+}
+
+// retryOutputBudget 用途 获取截断后已有的输出额度边界。
+// 参数 无。
+// 返回值 部署配置的重试额度，未配置时使用原有默认额度。
+func (d *DeepSeek) retryOutputBudget() int {
+	if d.config.RetryMaxTokens > 0 {
+		return d.config.RetryMaxTokens
+	}
+	return 65536
+}
+
+// setReviewOutputBudget 用途 提高当前请求的输出额度并限定回复冗余。
+// 参数 wire、limit、heading 为已有请求、可使用的 token 额度和提示标题。
+// 返回值 原证据和规则保持完整的 JSON，或请求序列化错误。
+func setReviewOutputBudget(wire []byte, limit int, heading string) ([]byte, error) {
 	var request completionInput
 	if err := json.Unmarshal(wire, &request); err != nil {
 		return nil, err
 	}
-	limit := d.config.RetryMaxTokens
-	if limit == 0 {
-		limit = 65536
+	if len(request.Messages) == 0 {
+		return nil, modelInvalid
 	}
 	request.MaxTokens = max(request.MaxTokens, limit)
-	if prompt, ok := request.Messages[0].Content.(string); ok {
-		request.Messages[0].Content = prompt + "\n重试输出：保留要求的完整 JSON 和规则项，理由只写结论、关键依据与待复核事项。证据只引用必要短句，省略重复说明。"
+	if prompt, ok := request.Messages[0].Content.(string); ok && !strings.HasSuffix(prompt, conciseOutputPrompt) {
+		request.Messages[0].Content = prompt + "\n" + heading + "：" + conciseOutputPrompt
 	}
 	return json.Marshal(request)
 }
