@@ -2,7 +2,9 @@ package precheck
 
 import (
 	"context"
+	"slices"
 	"testing"
+	"time"
 
 	"grade-business/internal/filingaudit"
 )
@@ -32,10 +34,17 @@ func TestModelPassCannotCoverLocalDirectoryMismatch(t *testing.T) {
 			filingaudit.Unit{Code: "91330000000000000B"}, nil
 	})
 	service.WithAssessor(&passingReview{})
+	var stages []string
 	result, err := service.checkContents(t.Context(), "fixture", 1, nil, nil,
-		func(string, []filingaudit.MaterialReview, int) error { return nil })
+		func(stage string, _ []filingaudit.MaterialReview, _ int) error {
+			stages = append(stages, stage)
+			return nil
+		})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !slices.Equal(stages, []string{filingaudit.ReviewingMaterials, "local_rules"}) {
+		t.Fatalf("本地规则应在模型阶段后执行：%v", stages)
 	}
 	for _, check := range result.checks {
 		if check.RuleID != "system_and_unit" {
@@ -72,7 +81,7 @@ func TestLocalLevelsDoNotCompareDifferentObjects(t *testing.T) {
 			{Text: "定级对象编号：B"}, {Text: "安全保护等级：第三级"},
 		}},
 	}
-	for _, check := range localChecks(docs, filingaudit.Unit{}) {
+	for _, check := range filingaudit.Evaluate(docs, filingaudit.Unit{}, time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)) {
 		if check.RuleID == "protection_level" && check.Status == "fail" {
 			t.Fatalf("不同已知对象的等级被当成明确缺陷：%+v", check)
 		}

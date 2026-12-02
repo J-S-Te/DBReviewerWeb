@@ -58,7 +58,7 @@ func TestWallClockSettlesAcrossReclaims(t *testing.T) {
 		t.Fatal(err)
 	}
 	firstQueue := run.durations["queued"]
-	if err := service.scheduleTimedOutReview(ctx, &run.run, run.durations); err != nil {
+	if err := service.scheduleTimedOutReview(ctx, &run.run, run.durations, false); err != nil {
 		t.Fatal(err)
 	}
 	waiting, err := service.Get(ctx, filing, job.ID)
@@ -141,7 +141,7 @@ func TestWallClockTerminalPaths(t *testing.T) {
 		}
 		switch state {
 		case "cancelled":
-			if err := service.scheduleTimedOutReview(ctx, &run.run, run.durations); err != nil {
+			if err := service.scheduleTimedOutReview(ctx, &run.run, run.durations, false); err != nil {
 				t.Fatal(err)
 			}
 			_, err = pool.Exec(ctx, `UPDATE filing_prechecks SET

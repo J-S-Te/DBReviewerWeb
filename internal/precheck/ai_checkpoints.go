@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -22,17 +23,23 @@ type checkpointedAssessor interface {
 }
 
 type aiExecution struct {
-	service            *Service
-	job, filing, claim string
-	revision, policy   int64
-	unit               filingaudit.Unit
-	unitKey            string
-	force              bool
-	lease              time.Duration
-	summaryElapsed     time.Duration
-	checkpointRules    map[string]int
-	savedRuleProgress  bool
-	err                error
+	service                   *Service
+	job, filing, claim        string
+	revision, policy          int64
+	unit                      filingaudit.Unit
+	unitKey                   string
+	force                     bool
+	lease                     time.Duration
+	summaryElapsed            time.Duration
+	checkpointRules           map[string]checkpointProgress
+	savedRuleProgress         bool
+	aiTimeoutsWithoutProgress int
+	err                       error
+}
+
+type checkpointProgress struct {
+	reusable int
+	verified int
 }
 
 // Load 用途 读取同一备案和规则下已核验的输入结果。
@@ -44,10 +51,11 @@ func (run *aiExecution) Load(ctx context.Context, key string) (filingaudit.Batch
 		WHERE filing_id=$1 AND policy_version=$2 AND input_key=$3 AND (NOT $4 OR job_id=$5)`,
 		run.filing, run.policy, key, run.force, run.job).Scan(&result)
 	if errors.Is(err, pgx.ErrNoRows) {
+		run.rememberCheckpointRules(key, checkpointProgress{})
 		return result, false, nil
 	}
 	if err == nil {
-		run.observeCheckpointRules(key, result, false)
+		run.rememberCheckpointRules(key, measureCheckpointProgress(result))
 		slog.Info("备案预审复用已保存进度", "jobId", run.job,
 			"checkpoint", key, "rules", len(result.Checks))
 	}
@@ -59,21 +67,39 @@ func (run *aiExecution) Load(ctx context.Context, key string) (filingaudit.Batch
 // 参数 ctx、key、result 为执行上下文、输入指纹和核验结论。
 // 返回值 写入失败或当前租约失效时的错误。
 func (run *aiExecution) Save(ctx context.Context, key string, result filingaudit.BatchResult) error {
+	current := measureCheckpointProgress(result)
 	// 已完成的模型响应仍可在短暂的独立写入期保存，写入资格由数据库租约决定。
 	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer cancel()
-	tag, err := run.service.pool.Exec(saveCtx, `INSERT INTO filing_precheck_ai_checkpoints
-		(filing_id,policy_version,input_key,job_id,result)
+	// 有的调用方直接写入，先确认历史数量，避免重启后把同一结果算作新进展。
+	if _, known := run.checkpointRules[key]; !known && current.reusable > 0 {
+		if _, _, err := run.Load(saveCtx, key); err != nil {
+			return err
+		}
+	}
+	previous := run.checkpointRules[key]
+	hasNewProgress := current.reusable > previous.reusable || current.verified > previous.verified
+	// 与检查点同时清零，避免写入后进程中断时，新进展丢失在超时计数中。
+	var saved bool
+	err := run.service.pool.QueryRow(saveCtx, `WITH saved AS (
+		INSERT INTO filing_precheck_ai_checkpoints (filing_id,policy_version,input_key,job_id,result)
 		SELECT filing_id,policy_version,$3,id,$4 FROM filing_prechecks
-		`+currentPrecheckClaim+`
-		FOR UPDATE
+		`+currentPrecheckClaim+` FOR UPDATE
 		ON CONFLICT (filing_id,policy_version,input_key)
-		DO UPDATE SET job_id=EXCLUDED.job_id,result=EXCLUDED.result`, run.job, run.claim, key, result)
-	if err == nil && tag.RowsAffected() == 0 {
+		DO UPDATE SET job_id=EXCLUDED.job_id,result=EXCLUDED.result RETURNING job_id
+	), reset_timeout AS (
+		UPDATE filing_prechecks SET ai_timeouts_without_progress=0
+		WHERE id=(SELECT job_id FROM saved) AND $5::boolean AND ai_timeouts_without_progress>0
+	) SELECT EXISTS (SELECT 1 FROM saved)`, run.job, run.claim, key, result, hasNewProgress).Scan(&saved)
+	if err == nil && !saved {
 		err = errAILeaseLost
 	}
 	if err == nil {
-		run.observeCheckpointRules(key, result, true)
+		run.rememberCheckpointRules(key, current)
+		if hasNewProgress {
+			run.savedRuleProgress = true
+			run.aiTimeoutsWithoutProgress = 0
+		}
 		slog.Info("备案预审保存进度", "jobId", run.job,
 			"checkpoint", key, "rules", len(result.Checks))
 	} else {
@@ -83,24 +109,34 @@ func (run *aiExecution) Save(ctx context.Context, key string, result filingaudit
 	return err
 }
 
-// observeCheckpointRules 用途 识别当前领取中新入库的有效规则项，避免重复写入重置退避。
-// 参数 key 为检查点指纹，result 为已读取或写入的结果，saved 表示本次写入。
-// 返回值 无，记录本轮可复用结果是否增加。
-func (run *aiExecution) observeCheckpointRules(key string, result filingaudit.BatchResult, saved bool) {
-	if run.checkpointRules == nil {
-		run.checkpointRules = make(map[string]int)
-	}
-	count := 0
+// measureCheckpointProgress 用途 统计可续用结果及已有确证的内容或图像。
+// 参数 result 为本次读取或写入的审核结果。
+// 返回值 可续用结果数量和已核验结果数量，用于区分新增项及证据升级。
+func measureCheckpointProgress(result filingaudit.BatchResult) checkpointProgress {
+	var progress checkpointProgress
 	for _, check := range result.Checks {
-		if check.RuleID != "" && !filingaudit.IsIncompleteRuleMessage(check.Message) &&
-			(check.Status == "manual" || len(check.Evidence) != 0) {
-			count++
+		if check.RuleID == "" || filingaudit.IsIncompleteRuleMessage(check.Message) ||
+			(check.Status != "manual" && len(check.Evidence) == 0) {
+			continue
+		}
+		progress.reusable++
+		if check.Status != "manual" || slices.ContainsFunc(check.Evidence, func(ref filingaudit.Evidence) bool {
+			return ref.Kind == "image" && ref.Quote != ""
+		}) {
+			progress.verified++
 		}
 	}
-	if saved && count > run.checkpointRules[key] {
-		run.savedRuleProgress = true
+	return progress
+}
+
+// rememberCheckpointRules 用途 记录检查点已有的核验量，供同次领取识别新增结果。
+// 参数 key 为检查点指纹，progress 为已保存的审核进度。
+// 返回值 无。
+func (run *aiExecution) rememberCheckpointRules(key string, progress checkpointProgress) {
+	if run.checkpointRules == nil {
+		run.checkpointRules = make(map[string]checkpointProgress)
 	}
-	run.checkpointRules[key] = count
+	run.checkpointRules[key] = progress
 }
 
 // BeforeRequest 用途 在复用批次和发出付费请求前核对材料版本、规则版本与执行租约。

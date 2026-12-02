@@ -341,10 +341,27 @@ type documentReviewEvent struct {
 // 返回值 已核验的单件结论及无法完成批次的原因。
 func (d *DeepSeek) reviewDocuments(ctx context.Context, docs []Document, unit Unit,
 	progress BatchProgress, batch *BatchResult, store ReviewCheckpoints, keys []string,
-) ([]reviewedDocument, error) {
+) (reviewed []reviewedDocument, resultErr error) {
 	ctx, cancel := context.WithCancel(ctx)
 	var workers sync.WaitGroup
-	defer func() { cancel(); workers.Wait() }()
+	states := make([]MaterialReview, len(docs))
+	verified := make([]reviewedDocument, len(docs))
+	workerResults := make([]*documentReviewResult, len(docs))
+	defer func() {
+		cancel()
+		workers.Wait()
+		if !errors.Is(ctx.Err(), context.DeadlineExceeded) || !IsReviewTimeout(resultErr) {
+			return
+		}
+		// 截止后不再写入阶段进度，但已核验分组仍须纳入批次的部分结果。
+		for _, result := range workerResults {
+			if result != nil {
+				applyDocumentReview(*result, docs, verified, states)
+			}
+		}
+		batch.Materials = slices.Clone(states)
+		reviewed = verified
+	}()
 	store = serializeReviewCheckpoints(store)
 	if observe, ok := ctx.Value(usageObserverKey).(func(context.Context, Usage)); ok && observe != nil {
 		var observeLock sync.Mutex
@@ -355,8 +372,6 @@ func (d *DeepSeek) reviewDocuments(ctx context.Context, docs []Document, unit Un
 		})
 	}
 	events := make(chan documentReviewEvent, maxConcurrentModelRequests*2)
-	states := make([]MaterialReview, len(docs))
-	verified := make([]reviewedDocument, len(docs))
 	queue := make([]int, 0, len(docs))
 	prioritized := make([]bool, len(docs))
 	for i, doc := range docs {
@@ -411,6 +426,7 @@ func (d *DeepSeek) reviewDocuments(ctx context.Context, docs []Document, unit Un
 			workers.Go(func() {
 				result := d.reviewOneDocument(ctx, index, docs[index], unit, grouped,
 					documentScope(keys, index), store, events)
+				workerResults[index] = &result
 				select {
 				case events <- documentReviewEvent{index: index, result: &result}:
 				case <-ctx.Done():
@@ -444,9 +460,6 @@ func (d *DeepSeek) reviewDocuments(ctx context.Context, docs []Document, unit Un
 			if errors.Is(result.err, ErrReviewCheckpoint) {
 				cancel()
 				return verified, result.err
-			}
-			if result.totalRules != 0 {
-				states[result.index].TotalRules = result.totalRules
 			}
 			if err := recordDocumentReview(ctx, result, docs, verified, states, batch, store, keys, progress); err != nil {
 				cancel()
@@ -582,26 +595,40 @@ func recordDocumentReview(ctx context.Context, result documentReviewResult, docs
 	store ReviewCheckpoints, keys []string, progress BatchProgress,
 ) error {
 	index, checks := result.index, result.checks
-	if result.err == nil {
-		if store != nil && reusableRuleChecks(checks, documentRules(docs[index].Kind)) {
-			checkpoint := BatchResult{Checks: checks, IndustryType: result.industryType,
-				WindowCoverage: result.windowCoverage}
-			if err := store.Save(ctx, keys[index], checkpoint); err != nil {
-				return err
-			}
+	if result.err == nil && store != nil && reusableRuleChecks(checks, documentRules(docs[index].Kind)) {
+		checkpoint := BatchResult{Checks: checks, IndustryType: result.industryType,
+			WindowCoverage: result.windowCoverage}
+		if err := store.Save(ctx, keys[index], checkpoint); err != nil {
+			return err
 		}
+	}
+	applyDocumentReview(result, docs, verified, states)
+	batch.Materials = slices.Clone(states)
+	return progress(ReviewingMaterials, batch.Materials, len(docs))
+}
+
+// applyDocumentReview 用途 在批次内归并已核验的单件结果和状态。
+// 参数 result、docs、verified、states 为单件结果、原件、已核验结果及逐件状态。
+// 返回值 无。
+func applyDocumentReview(result documentReviewResult, docs []Document,
+	verified []reviewedDocument, states []MaterialReview,
+) {
+	index, checks := result.index, result.checks
+	if result.err == nil {
 		verified[index] = reviewedDocument{doc: docs[index], checks: checks,
 			industryType: result.industryType, windowCoverage: result.windowCoverage}
 	} else if len(checks) != 0 || IsSupplementalMaterial(docs[index].Kind) {
 		verified[index] = reviewedDocument{doc: docs[index], checks: checks, windowCoverage: result.windowCoverage}
 	}
 	state := materialOutcome(docs[index], checks, result.err)
-	if states[index].TotalRules != 0 {
-		state.TotalRules, state.CompletedRules = states[index].TotalRules, len(checks)
+	totalRules := result.totalRules
+	if totalRules == 0 {
+		totalRules = states[index].TotalRules
+	}
+	if totalRules != 0 {
+		state.TotalRules, state.CompletedRules = totalRules, len(checks)
 	}
 	states[index] = state
-	batch.Materials = slices.Clone(states)
-	return progress(ReviewingMaterials, batch.Materials, len(docs))
 }
 
 // reviewDocument 用途 按原件类别使用一份原件的脱敏文字摘录审核。

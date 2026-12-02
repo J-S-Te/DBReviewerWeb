@@ -24,9 +24,11 @@ var ErrNotFound = errors.New("precheck filing or job not found")
 var errPrecheckInProgress = errors.New("existing precheck is already running")
 var errPrecheckEnded = errors.New("precheck already ended")
 var errResumeTimedOutReview = errors.New("备案审核超时，等待自动续审")
+var errResumeTimedOutAIReview = errors.New("模型审核超时，需要自动续审")
 
 const maxPrecheckAttempts = jobqueue.DefaultMaxAttempts
 const modelTimeoutRetryDelay = 15 * time.Second
+const maxAITimeoutsWithoutProgress = 3
 
 var precheckQueue = jobqueue.Table{
 	Name: "filing_prechecks", Key: "id", EnqueuedAt: "created_at", Partition: "filing_id",
@@ -42,7 +44,7 @@ var claimPrecheckSQL = precheckQueue.ClaimSQL(`,progress_stage='materials',
 	resume_wait_started_at=NULL,resume_wait_duration_ms=`+settledResumeWaitSQL+`,
 	stage_durations_ms=`+stageDurationsThroughSQL("progress_observed_at")+` || `+firstQueueDurationSQL,
 	`j.id::text,j.filing_id::text,j.revision,j.claim_token::text,j.materials,j.policy_rules,
-	 j.policy_version,j.force_ai,j.stage_durations_ms`)
+	 j.policy_version,j.force_ai,j.stage_durations_ms,j.ai_timeouts_without_progress`)
 
 const currentPrecheckClaim = `WHERE id=$1 AND claim_token=$2 AND ` + jobqueue.ActiveLeaseSQL
 
@@ -344,9 +346,10 @@ func (s *Service) runOne(serviceCtx context.Context, filing string) error {
 		return s.advanceProgress(ctx, run.job, run.claim, stage, reviews, total, run.lease, durations)
 	}
 	result, err := s.checkContents(ctx, run.filing, run.revision, materials, run, recordProgress)
-	if errors.Is(err, errResumeTimedOutReview) {
+	aiTimeout := errors.Is(err, errResumeTimedOutAIReview)
+	if aiTimeout || errors.Is(err, errResumeTimedOutReview) {
 		durations[phase] += time.Since(started).Milliseconds()
-		return s.scheduleTimedOutReview(ctx, run, durations)
+		return s.scheduleTimedOutReview(ctx, run, durations, aiTimeout)
 	}
 	if err != nil {
 		return err
@@ -398,20 +401,24 @@ func (s *Service) completePrecheck(ctx context.Context, run *aiExecution, findin
 	})
 }
 
-// scheduleTimedOutReview 用途 保留超时批次进度，连续无新增结果时延长等待再续审。
-// 参数 ctx、run、durations 为后台生命周期、当前领取凭据及阶段耗时。
+// scheduleTimedOutReview 用途 保留超时批次进度，单独累计没有新证据的模型超时。
+// 参数 ctx、run、durations 为后台生命周期、当前领取凭据及阶段耗时，aiTimeout 表示模型超时。
 // 返回值 更新失败时返回数据库错误。
-func (s *Service) scheduleTimedOutReview(ctx context.Context, run *aiExecution, durations map[string]int64) error {
+func (s *Service) scheduleTimedOutReview(ctx context.Context, run *aiExecution,
+	durations map[string]int64, aiTimeout bool,
+) error {
 	// 主动续审已经安全移交进度，只有未能移交的领取才消耗队列尝试次数。
 	_, err := s.pool.Exec(ctx, `UPDATE filing_prechecks SET attempt=GREATEST(0,attempt-1),
 		claim_token=NULL,progress_stage='',progress_started_at=NULL,
 		progress_observed_at=NULL,stage_durations_ms=$4,fallback_reason=$5,
 		resume_wait_started_at=clock_timestamp(),lease_until=clock_timestamp()+$3::integer*
 			(1 << CASE WHEN $6::boolean THEN 0 ELSE LEAST(timeout_retry_streak,3) END)*interval '1 second',
-		timeout_retry_streak=CASE WHEN $6::boolean THEN 1 ELSE LEAST(timeout_retry_streak+1,4) END
+		timeout_retry_streak=CASE WHEN $6::boolean THEN 1 ELSE LEAST(timeout_retry_streak+1,4) END,
+		ai_timeouts_without_progress=ai_timeouts_without_progress+
+			CASE WHEN $7::boolean AND NOT $6::boolean THEN 1 ELSE 0 END
 		`+currentPrecheckClaim,
 		run.job, run.claim, int(modelTimeoutRetryDelay.Seconds()), durations, errResumeTimedOutReview.Error(),
-		run.savedRuleProgress)
+		run.savedRuleProgress, aiTimeout)
 	return err
 }
 
@@ -459,7 +466,7 @@ type contentResult struct {
 	industryType              string
 }
 
-// checkContents 优先使用 DeepSeek，保留部分终审结果，前序审核无法完成时执行本地规则。
+// checkContents 用途 先发起模型审核，在发布完整、部分或兜底结果前执行本地规则。
 // 参数 ctx、id、revision、materials 为执行上下文、备案、版本和快照，
 // run 记录本次领取，progress 记录阶段。
 // 返回值 内容结论、AI 核对的行业、回退或失败原因，以及任务状态更新错误。
@@ -500,12 +507,19 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 	}
 	var batch filingaudit.BatchResult
 	var complete bool
-	// 本机原件证据在结果保存前补入，避免进入模型请求和模型检查点。
+	stage := "local_rules"
+	// 保留读取完成时的北京时间，模型审核跨零点时仍按同一日期核对本地规则。
+	asOf := time.Now().In(time.FixedZone("UTC+8", 8*60*60))
 	defer func() {
 		if resultErr != nil || result.source == "" || result.failure != "" {
 			return
 		}
+		if resultErr = progress(stage, batch.Materials, len(batch.Materials)); resultErr != nil {
+			return
+		}
+		result.checks = filingaudit.MergeLocalChecks(result.checks, filingaudit.Evaluate(docs, unit, asOf))
 		result.industryType = batch.IndustryType
+		// 本机原件证据只在发布时补入，避免进入模型请求和检查点。
 		filingaudit.AppendLocalTopologyEvidence(result.checks, docs)
 		result.coverage = filingaudit.AuditCoverage(includeUnreadableMaterials(docs, materials), batch, result.checks, complete)
 		result.issues = filingaudit.AuditIssues(result.checks, result.coverage)
@@ -516,8 +530,6 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 	if run != nil {
 		run.unit, run.unitKey = unit, unitFingerprint(unit)
 	}
-	stage := "local_rules"
-	local := localChecks(docs, unit)
 	if s.assessor != nil {
 		modelDocs := slices.Clone(docs)
 		for i := range modelDocs {
@@ -536,10 +548,11 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 		}
 		if modelErr == nil {
 			complete = true
-			return contentResult{checks: filingaudit.MergeLocalChecks(batch.Checks, local), source: "deepseek"}, nil
+			return contentResult{checks: batch.Checks, source: "deepseek"}, nil
 		}
 		if canResumeReview(ctx, modelErr, run) {
-			return result, errResumeTimedOutReview
+			stage = "fallback"
+			return finishTimedOutModelReview(ctx, run, batch)
 		}
 		if errors.Is(modelErr, filingaudit.ErrReviewCheckpoint) {
 			return result, modelErr
@@ -549,7 +562,7 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 			if errors.Is(modelErr, filingaudit.ErrSummaryBudgetExhausted) {
 				fallback = "汇总终审达到累计时间上限，已保留核验结果。请复核未完成项。"
 			}
-			return contentResult{checks: filingaudit.MergeLocalChecks(batch.Checks, local), source: "deepseek",
+			return contentResult{checks: batch.Checks, source: "deepseek",
 				fallback: fallback}, nil
 		}
 		stage = "fallback"
@@ -567,10 +580,7 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 			result.fallback = reason + "，已执行本地规则。"
 		}
 	}
-	if err := progress(stage, nil, 0); err != nil {
-		return result, err
-	}
-	result.checks, result.source = filingaudit.MergeLocalChecks(batch.Checks, local), "local_rules"
+	result.checks, result.source = batch.Checks, "local_rules"
 	return result, nil
 }
 
@@ -581,11 +591,36 @@ func canResumeReview(ctx context.Context, err error, run *aiExecution) bool {
 	return run != nil && ctx.Err() == nil && filingaudit.IsReviewTimeout(err)
 }
 
-// localChecks 执行本地规则供人工复核或模型失败时参考。
-// 参数 docs、unit 为已读取的材料和所属单位。
-// 返回值 北京时间下的逐项内容核对结果。
-func localChecks(docs []filingaudit.Document, unit filingaudit.Unit) []filingaudit.Result {
-	return filingaudit.Evaluate(docs, unit, time.Now().In(time.FixedZone("UTC+8", 8*60*60)))
+// finishTimedOutModelReview 用途 决定模型超时后续审或发布可核验的兜底结果。
+// 参数 ctx 为当前任务上下文，run 为有效领取，batch 为模型已返回的审核结果。
+// 返回值 可发布的部分结果及续审、版本或存储错误。
+func finishTimedOutModelReview(ctx context.Context, run *aiExecution,
+	batch filingaudit.BatchResult,
+) (contentResult, error) {
+	empty := contentResult{checks: []filingaudit.Result{}}
+	// 模型批次截止时中断的检查点操作也属于该次模型超时。
+	if run.err != nil && !errors.Is(run.err, context.DeadlineExceeded) {
+		return empty, errResumeTimedOutReview
+	}
+	if run.aiTimeoutsWithoutProgress < maxAITimeoutsWithoutProgress-1 {
+		return empty, errResumeTimedOutAIReview
+	}
+	if err := run.BeforeRequest(ctx); err != nil {
+		if errors.Is(err, errAIInputSuperseded) {
+			return empty, nil
+		}
+		return empty, err
+	}
+
+	hasPrecedingEvidence := slices.ContainsFunc(batch.Checks, func(check filingaudit.Result) bool {
+		return len(check.Evidence) > 0
+	})
+	if !hasPrecedingEvidence && measureCheckpointProgress(batch).reusable == 0 {
+		return contentResult{source: "local_rules",
+			fallback: "AI 连续超时且未新增核验结果，已执行本地规则。请复核未完成项。"}, nil
+	}
+	return contentResult{checks: batch.Checks, source: "deepseek",
+		fallback: "AI 连续超时且未新增核验结果，已合并已有结论和本地规则。请复核未完成项。"}, nil
 }
 
 // evaluateWithPolicy 用途 核对直传文档，或按已锁定版本检查其他备案的基础和附加规则。
