@@ -102,7 +102,7 @@ func filingFormFindings(doc Document) map[string]evaluation {
 		counts.addEvidence(relation.Evidence...)
 	}
 	var number evaluation
-	checkStructuredFilingNumbers(&number, doc)
+	evaluateFilingNumber(&number, doc)
 	if len(number.Failed) > 0 {
 		counts.Failed = append(counts.Failed, number.Failed...)
 		counts.addEvidence(number.Evidence...)
