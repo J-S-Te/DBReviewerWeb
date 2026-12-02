@@ -50,6 +50,15 @@ test('按附件标识和归档成员完整路径定位同名 Word 的原文段�
   { attachment: chosen, member: '定稿/备案表.docx', paragraph: 5, quote: '系统名称：平台' })
 })
 
+test('子项证据以结构锚点定位实际 Word 成员，缺少成员不得猜测', () => {
+  const archive = { id: 'archive', fileName: '材料.zip', kind: 'filing_package' }
+  const evidence = { attachmentId: archive.id, fileName: '材料.zip / 定稿/备案表.docx',
+    location: '表三第 4 行', quote: '2026年10月22日', wordAnchor: { paragraph: 5, table: 3, row: 4, column: 2 } }
+  assert.equal(wordEvidenceTarget(evidence, [archive]).paragraph, 5)
+  assert.equal(wordEvidenceTarget({ ...evidence, fileName: archive.fileName }, [archive]).paragraph, undefined)
+  assert.equal(wordEvidenceTarget({ ...evidence, wordAnchor: { paragraph: 1.2 } }, [archive]).paragraph, undefined)
+})
+
 test('表四的内嵌证明可定位合订原件及归档成员的实际段号', () => {
   const direct = { id: 'direct', fileName: '合订件.docx', kind: 'filing_document' }
   const archive = { id: 'archive', fileName: '材料.zip', kind: 'filing_package' }

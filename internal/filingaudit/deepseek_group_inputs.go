@@ -585,7 +585,7 @@ func (d *DeepSeek) continueGroups(ctx context.Context, file reviewedDocument, fo
 
 // requestFollowupGroup 用途 用当前待核规则、单件结论和双方相关原文进行一组续审。
 // 参数 ctx、file、forms、unit、observations、stage、store 为批次资料及状态，group、rules 为实际请求范围。
-// 返回值 经过原件复核的结果和请求错误。
+// 返回值 经过原件复核且保留独立核验结果的续审结论，以及请求错误。
 func (d *DeepSeek) requestFollowupGroup(ctx context.Context, file reviewedDocument, forms []reviewedDocument,
 	unit Unit, observations []preparedSource, stage string, store ReviewCheckpoints,
 	group ruleGroup, rules []Rule,
@@ -626,12 +626,18 @@ func (d *DeepSeek) requestFollowupGroup(ctx context.Context, file reviewedDocume
 		return nil, err
 	}
 	var results []Result
-	err = d.runConversationRequestWithCorrection(ctx, stage, wire, store, func(raw []byte) (bool, error) {
+	var repair func([]byte) *followupEvidenceRepair
+	if stage == ComparingMaterials && len(forms) == 1 && len(rules) == 1 && rules[0].ID == "system_and_unit" {
+		repair = func(raw []byte) *followupEvidenceRepair {
+			return objectNameEvidenceRepair(raw, wire, sources, forms[0].doc, file.doc, rules, &results)
+		}
+	}
+	err = d.runConversationRequestWithRepair(ctx, stage, wire, store, func(raw []byte) (bool, error) {
 		var validationErr error
 		results, validationErr = validateFollowupRules(ctx, raw, sources, len(forms) > 0, rules)
 		missing := stage == ComparingMaterials && len(rules) == 1 && len(results) == 0
 		return missing || hasInvalidReviewEvidence(results), validationErr
-	}, correctiveVisualFollowupPrompt)
+	}, correctiveVisualFollowupPrompt, repair)
 	if err == nil && stage == ComparingMaterials && len(rules) == 1 && !reusableRuleChecks(results, rules) {
 		err = modelIncomplete
 	}

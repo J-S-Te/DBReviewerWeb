@@ -65,6 +65,7 @@ func AuditIssues(checks []Result, coverage *Coverage) []Issue {
 			appendIssue(issue)
 		}
 	}
+	issues = coalesceConfirmedTopologyIssues(issues, seen)
 	issues = preferConfirmedIssues(issues, seen)
 	if coverage != nil {
 		for _, gap := range coverage.Gaps {
@@ -80,6 +81,78 @@ func AuditIssues(checks []Result, coverage *Coverage) []Issue {
 		}
 	}
 	return issues
+}
+
+type topologyIssueOccurrence struct {
+	field, subject, place, kind string
+	material                    materialKey
+}
+
+// coalesceConfirmedTopologyIssues 用途 合并本批次同一拓扑问题的不同表述。
+// 参数 issues 为展示记录，originals 为原始问题及其引文。
+// 返回值 保留首条问题的兼容标识和各阶段不同引文的去重结果。
+func coalesceConfirmedTopologyIssues(issues []Issue, originals map[string]Issue) []Issue {
+	positions := make(map[topologyIssueOccurrence][]int)
+	merged := issues[:0]
+	for _, display := range issues {
+		issue := originals[display.ID]
+		key, eligible := topologyIssueOccurrenceOf(issue)
+		if !eligible {
+			merged = append(merged, display)
+			continue
+		}
+		priorPositions := positions[key]
+		match := slices.IndexFunc(priorPositions, func(position int) bool {
+			return sameTypedIssueEvidence(originals[merged[position].ID].Evidence, issue.Evidence)
+		})
+		if match < 0 {
+			positions[key] = append(priorPositions, len(merged))
+			merged = append(merged, display)
+			continue
+		}
+		position := priorPositions[match]
+		prior := originals[merged[position].ID]
+		prior.Evidence = appendUniqueTopologyEvidence(slices.Clone(prior.Evidence), issue.Evidence...)
+		originals[prior.ID] = prior
+		merged[position] = RedactIssue(prior)
+	}
+	return merged
+}
+
+// topologyIssueOccurrenceOf 用途 识别有设备、位置及同份原件双侧证据的拓扑问题。
+// 参数 issue 为未经脱敏且已核验的结构化问题。
+// 返回值 用于匹配重复发生的业务键，以及是否具备明确归属。
+func topologyIssueOccurrenceOf(issue Issue) (topologyIssueOccurrence, bool) {
+	if issue.RuleID != "assets" || issue.Code != "R02" || issue.Status != "confirmed" ||
+		len(issue.Evidence) < 2 {
+		return topologyIssueOccurrence{}, false
+	}
+	switch issue.Field {
+	case "topology_asset_identity", "topology_asset_count", "topology_asset_location":
+	default:
+		return topologyIssueOccurrence{}, false
+	}
+	subject, place := normalizeIssuePosition(issue.Subject), normalizeIssuePosition(issue.Place)
+	if subject == "" || place == "" {
+		return topologyIssueOccurrence{}, false
+	}
+	material := issue.Evidence[0].materialKey()
+	hasText, hasImage := false, false
+	for _, ref := range issue.Evidence {
+		if ref.materialKey() != material || ref.AttachmentID == "" ||
+			strings.TrimSpace(ref.Location) == "" || strings.TrimSpace(ref.Quote) == "" {
+			return topologyIssueOccurrence{}, false
+		}
+		switch {
+		case ref.Kind == "":
+			hasText = true
+		case topologyImageObservation(ref):
+			hasImage = true
+		default:
+			return topologyIssueOccurrence{}, false
+		}
+	}
+	return topologyIssueOccurrence{issue.Field, subject, place, issue.Kind, material}, hasText && hasImage
 }
 
 // preferConfirmedIssues 用途 保留证据唯一对应的明确缺陷并沿用旧待核标识。
@@ -394,10 +467,7 @@ func RedactIssue(issue Issue) Issue {
 	issue.Message = maskPersonalData(issue.Message)
 	issue.Evidence = slices.Clone(issue.Evidence)
 	for i := range issue.Evidence {
-		ref := &issue.Evidence[i]
-		ref.FileName = maskPersonalData(ref.FileName)
-		ref.Location = maskPersonalData(ref.Location)
-		ref.Quote = maskPersonalData(ref.Quote)
+		issue.Evidence[i] = redactEvidence(issue.Evidence[i])
 	}
 	return issue
 }

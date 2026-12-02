@@ -868,6 +868,17 @@ func (d *DeepSeek) runConversationRequest(ctx context.Context, stage string, wir
 func (d *DeepSeek) runConversationRequestWithCorrection(ctx context.Context, stage string, wire []byte,
 	store ReviewCheckpoints, validate func([]byte) (bool, error), correction string,
 ) error {
+	return d.runConversationRequestWithRepair(ctx, stage, wire, store, validate, correction, nil)
+}
+
+// runConversationRequestWithRepair 用途 在原有重试额度内优先使用可独立核验的证据纠错范围。
+// 参数 ctx、stage、wire、store、validate 为上下文、阶段、请求、检查点和校验。
+// 参数 correction 为常规纠错指令，repair 为可从首轮回包确定的定向纠错方案。
+// 返回值 最终模型、租约或校验错误。
+func (d *DeepSeek) runConversationRequestWithRepair(ctx context.Context, stage string, wire []byte,
+	store ReviewCheckpoints, validate func([]byte) (bool, error), correction string,
+	repair func([]byte) *followupEvidenceRepair,
+) error {
 	callCtx := ctx
 	if deadline, ok := ctx.Value(summaryRequestDeadlineKey).(time.Time); ok && stage == SummarizingReview {
 		var cancel context.CancelFunc
@@ -904,7 +915,8 @@ func (d *DeepSeek) runConversationRequestWithCorrection(ctx context.Context, sta
 		var validationErr error
 		current := withUsageAttempt(withUsageStage(callCtx, stage), firstWire, attempt+1, retryReason, waited)
 		waited = 0
-		_, err = d.complete(current, wire, func(raw []byte) (bool, error) {
+		var raw []byte
+		raw, err = d.complete(current, wire, func(raw []byte) (bool, error) {
 			needsEvidence, validationErr = validate(raw)
 			return needsEvidence, validationErr
 		})
@@ -931,6 +943,11 @@ func (d *DeepSeek) runConversationRequestWithCorrection(ctx context.Context, sta
 			retryReason = "evidence"
 			if errors.Is(err, modelInvalid) {
 				retryReason = "format"
+			} else if repair != nil {
+				if scoped := repair(raw); scoped != nil {
+					wire, validate = scoped.wire, scoped.validate
+					continue
+				}
 			}
 			corrected, correctionErr := correctiveFollowupWire(wire, errors.Is(err, modelInvalid))
 			if correctionErr != nil {

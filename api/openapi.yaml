@@ -18758,6 +18758,22 @@ components:
                   status:
                     type: string
                     enum: [checked, issue_found, insufficient_evidence, execution_failed, not_applicable]
+            subchecks:
+              type: array
+              description: 已登记的日期及设备数量核验口径，带独立状态和可复核的原件证据。
+              items:
+                type: object
+                additionalProperties: false
+                required: [ruleId, key, title, status]
+                properties:
+                  ruleId: {type: string}
+                  key: {type: string}
+                  title: {type: string}
+                  status: {type: string, enum: [checked, issue_found, insufficient_evidence]}
+                  message: {type: string}
+                  evidence:
+                    type: array
+                    items: {$ref: "#/components/schemas/FilingMaterialEvidence"}
             gaps:
               type: array
               items:
@@ -18960,6 +18976,16 @@ components:
         quote: {type: string}
         kind: {type: string, enum: [image, image_location, embedded_certificate_image_cloud, embedded_certificate_image_bigdata]}
         visualRegionId: {type: string}
+        wordAnchor:
+          type: object
+          description: Word 原件解析器的段落和可选的物理单元格坐标。
+          additionalProperties: false
+          required: [paragraph]
+          properties:
+            paragraph: {type: integer, minimum: 1}
+            table: {type: integer, minimum: 1}
+            row: {type: integer, minimum: 1}
+            column: {type: integer, minimum: 1}
     FilingMaterialReviewItem:
       type: object
       required: [ruleId, title, method]

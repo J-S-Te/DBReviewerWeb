@@ -507,6 +507,8 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 	}
 	var batch filingaudit.BatchResult
 	var complete bool
+	coverageDocs := includeUnreadableMaterials(docs, materials)
+	subcheckPlan := filingaudit.PlanAuditSubchecks(coverageDocs)
 	// 保留读取完成时的北京时间，模型审核跨零点时仍按同一日期核对本地规则。
 	asOf := time.Now().In(time.FixedZone("UTC+8", 8*60*60))
 	defer func() {
@@ -520,7 +522,9 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 		}
 		// 本机原件证据只在发布时补入，避免进入模型请求和检查点。
 		filingaudit.AppendLocalTopologyEvidence(result.checks, docs)
-		result.coverage = filingaudit.AuditCoverage(includeUnreadableMaterials(docs, materials), batch,
+		filingaudit.ApplyProvenDateSubchecks(result.checks, subcheckPlan)
+		batch.SubcheckPlan = subcheckPlan
+		result.coverage = filingaudit.AuditCoverage(coverageDocs, batch,
 			result.checks, complete && result.source == "deepseek")
 		if len(missingTitles) != 0 {
 			result.coverage.Add(filingaudit.Document{}, "审核规则", "AI 未完成规则核验："+strings.Join(missingTitles, "、"))
@@ -529,6 +533,7 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 		if result.source == "deepseek" {
 			result.industryType = filingaudit.AttachFilingIndustry(result.checks, docs, batch.IndustryType)
 		}
+		filingaudit.AttachWordEvidenceAnchors(docs, result.checks, result.coverage, result.issues)
 	}()
 	if run != nil {
 		run.unit, run.unitKey = unit, unitFingerprint(unit)

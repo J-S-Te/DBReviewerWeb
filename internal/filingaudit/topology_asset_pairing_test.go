@@ -291,3 +291,150 @@ func TestTopologyAssetUnstructuredClaimDoesNotUseOCRAsProof(t *testing.T) {
 		}
 	}
 }
+
+// TestTopologyAssetCountUsesComparableValues 用途 验证续审和终审按实际图文数量复算设备结论。
+// 参数 t 为使用同报告批准图像和正文引文的测试上下文。
+// 返回值 无。
+func TestTopologyAssetCountUsesComparableValues(t *testing.T) {
+	for _, tc := range []struct {
+		name, subject, visual, written string
+		claimed, want, kind            string
+	}{
+		{
+			"同值拒绝冲突", "边界防火墙", "图中业务区边界防火墙 2 台。",
+			"正文在业务区部署边界防火墙 2 台。", "fail", "manual", "checked",
+		},
+		{
+			"异值拒绝通过", "边界防火墙", "图中业务区边界防火墙 2 台。",
+			"正文在业务区部署边界防火墙 3 台。", "pass", "fail", "defect",
+		},
+		{
+			"同区等值保留通过", "边界防火墙", "图中业务区边界防火墙：２台。",
+			"业务区部署两台边界防火墙。", "pass", "pass", "checked",
+		},
+		{
+			"不同分区同名不配对", "防火墙", "图中管理区防火墙 2 台。",
+			"正文在业务区部署防火墙 3 台。", "fail", "manual", "pending",
+		},
+		{
+			"同页其他分区不补证", "防火墙", "图中业务区路由器 1 台。管理区防火墙 2 台。",
+			"正文在业务区部署防火墙 3 台。", "fail", "manual", "pending",
+		},
+		{
+			"同区不同设备组不配对", "防火墙", "图中业务区核心防火墙 2 台。",
+			"正文在业务区部署备用防火墙 3 台。", "fail", "manual", "pending",
+		},
+		{
+			"设备编号必须完整", "FW-01", "图中业务区 FW-010 2 台。",
+			"正文在业务区部署 FW-01 2 台。", "pass", "manual", "pending",
+		},
+		{
+			"数量缺失不靠图标猜", "防火墙", "图中业务区可见防火墙图标。",
+			"正文在业务区部署防火墙 2 台。", "pass", "manual", "pending",
+		},
+		{
+			"数量区间不当成实数", "防火墙", "图中业务区防火墙 2～3 台。",
+			"正文在业务区部署防火墙 3 台。", "pass", "manual", "pending",
+		},
+		{
+			"数量单位不混用", "防火墙", "图中业务区防火墙 2 套。",
+			"正文在业务区部署防火墙 2 台。", "pass", "manual", "pending",
+		},
+		{
+			"分组数量不当总数", "防火墙", "图中业务区每组部署防火墙 2 台。",
+			"正文在业务区部署防火墙共 3 台。", "fail", "manual", "pending",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checks := topologyAssetCountReplies(t, tc.subject, tc.visual, tc.written, tc.claimed)
+			for _, check := range checks {
+				if check.Status != tc.want || len(check.findings) != 1 ||
+					check.findings[0].Kind != tc.kind {
+					t.Fatalf("想要规则 %s、数量项 %s，实际 %+v", tc.want, tc.kind, check)
+				}
+				finding := check.findings[0]
+				if tc.kind != "pending" {
+					publishTopologyComparisons(&check)
+					if len(check.TopologyComparisons) != 1 || len(finding.Evidence) != 2 ||
+						!slices.Equal(check.TopologyComparisons[0].Evidence, finding.Evidence) ||
+						finding.Evidence[0].Kind != "image" || finding.Evidence[0].VisualRegionID == "" ||
+						finding.Evidence[0].Quote != tc.visual || finding.Evidence[1].Quote != tc.written {
+						t.Fatalf("确定的数量判断必须保留双方原件引文：%+v", check)
+					}
+				}
+				confirmed := slices.ContainsFunc(AuditIssues([]Result{check}, nil), func(issue Issue) bool {
+					return issue.Field == "topology_asset_count" && issue.Status == "confirmed"
+				})
+				if confirmed != (tc.kind == "defect") {
+					t.Fatalf("数量问题的确认状态与复算结论不一致：%+v", check)
+				}
+			}
+		})
+	}
+}
+
+// TestTopologyAssetCountLegacyTextRequiresProof 用途 防止旧式图文数量概述绕过逐设备核验。
+// 参数 t 为使用批准图像和独立缺陷引文的测试上下文。
+// 返回值 无。
+func TestTopologyAssetCountLegacyTextRequiresProof(t *testing.T) {
+	doc, image := topologyRefocusInput()
+	observed := imageObservationSource(doc, image, 0,
+		visualObservation{Status: topologyObserved, Value: "业务区防火墙2台。"})
+	prose := aiSource(1, doc, "第 8 段")
+	prose.Prompt.Text = "业务区部署防火墙2台。设备清单用途栏为空。"
+	sources := map[string]preparedSource{observed.Prompt.ID: *observed, prose.Prompt.ID: prose}
+	const claim = "图文防火墙台数存在差异。"
+	const independent = "设备清单用途栏为空。"
+	for _, tc := range []struct{ message, status string }{
+		{claim, "manual"},
+		{claim + "\n" + independent, "fail"},
+	} {
+		result := verifiedAIItem(aiItem{RuleID: "assets", Status: "fail", Message: tc.message,
+			Evidence: []aiCitation{{SourceID: observed.Prompt.ID, Quote: observed.Prompt.Text},
+				{SourceID: prose.Prompt.ID, Quote: prose.Prompt.Text}}}, sources)
+		if result.Status != tc.status || strings.Contains(result.Message, claim) ||
+			(tc.status == "fail" && !strings.Contains(result.Message, independent)) ||
+			!slices.ContainsFunc(result.findings, func(item reviewFinding) bool {
+				return item.Field == "topology_asset_count" && item.Kind == "pending"
+			}) {
+			t.Fatalf("旧式数量主张应待核并保留独立问题，实际 %+v", result)
+		}
+	}
+}
+
+// topologyAssetCountReplies 用途 构造数量模型回包，并经过正式的续审与终审校验。
+// 参数 t 为测试上下文，subject、visual、written 为设备及两边引文，claimed 为模型结论。
+// 返回值 续审与终审分别核验后的资产规则。
+func topologyAssetCountReplies(t *testing.T, subject, visual, written, claimed string) []Result {
+	t.Helper()
+	doc, image := topologyRefocusInput()
+	observed := imageObservationSource(doc, image, 0,
+		visualObservation{Status: topologyObserved, Value: visual})
+	writtenSource := aiSource(1, doc, "第 8 段")
+	writtenSource.Prompt.Text = written
+	sources := []preparedSource{*observed, writtenSource}
+	citations := []aiCitation{{SourceID: observed.Prompt.ID, Quote: visual},
+		{SourceID: writtenSource.Prompt.ID, Quote: written}}
+	kind, message := "checked", "拓扑图和正文所示设备数量一致。"
+	if claimed == "fail" {
+		kind, message = "defect", "拓扑图和正文所示设备数量不一致。"
+	}
+	raw, err := json.Marshal(map[string]any{"comparisons": []aiItem{}, "items": []aiItem{{
+		RuleID: "assets", Status: claimed, Message: message, Evidence: citations,
+		Findings: []aiFinding{{Kind: kind, Code: "R02", Field: "topology_asset_count",
+			Subject: subject, Place: "业务区", Text: message, Evidence: citations}},
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules := []Rule{{ID: "assets"}}
+	followup, err := validateFollowupRules(context.Background(), raw, sources, false, rules)
+	if err != nil || len(followup) != 1 {
+		t.Fatalf("无法获得单项续审结论：%+v，%v", followup, err)
+	}
+	summary, err := validateSummaryItems(raw, sources, rules)
+	if err != nil || len(summary) != 1 {
+		t.Fatalf("无法获得单项终审结论：%+v，%v", summary, err)
+	}
+	return []Result{followup[0], summary[0]}
+}

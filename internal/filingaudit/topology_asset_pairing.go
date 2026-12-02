@@ -12,6 +12,7 @@ const topologyAssetComparisonPrompt = `
 在 items.assets.findings 按设备或图例明确的同类设备组逐项填写。code 用 R02，subject 填可辨设备名称或实际类别，place 填图中位置。
 field 使用 topology_asset_identity、topology_asset_count 或 topology_asset_location。图、文引文中都要带有 subject 指定的实际设备名称或类别。双方同口径内容一致写 checked，有明确差异写 defect。
 图例未给出台数、设备只局部可辨或一侧没有实填记载时，在对应设备及字段单列 pending，保留已经核实的其他字段。引用设备组真实标注，图标个数不能当作台数。
+核对数量时，两侧逐字引文均须包含设备标识或同类设备组名称、其明确分区以及实际数量和单位。明确设备编号无分区时仍可引用该编号及实数。
 `
 
 // topologyAssetTextSources 用途 为同一报告的图文核对保留可定位的 R02 设备描述。
@@ -117,7 +118,7 @@ func pairedTopologyAssetEvidence(evidence []Evidence, subject string) []Evidence
 		return nil
 	}
 	refs := slices.DeleteFunc(slices.Clone(evidence), func(ref Evidence) bool {
-		if !strings.Contains(strings.ToLower(comparable(ref.Quote)), name) {
+		if !containsTopologyAssetSubject(ref.Quote, subject) {
 			return true
 		}
 		if ref.Kind == "" {
@@ -141,7 +142,16 @@ func guardTopologyAssetResult(item Result) Result {
 			!slices.Contains([]string{"checked", "defect", "cross_defect"}, finding.Kind) {
 			continue
 		}
-		if refs := pairedTopologyAssetEvidence(finding.Evidence, finding.Subject); len(refs) > 0 {
+		refs := pairedTopologyAssetEvidence(finding.Evidence, finding.Subject)
+		if finding.Field == topologyAssetCountField {
+			original := finding.Text
+			finding = verifyTopologyAssetCount(finding, refs)
+			item.findings[i] = finding
+			item.Evidence = appendUniqueTopologyEvidence(item.Evidence, finding.Evidence...)
+			adjustments = append(adjustments, filingAdjustment{original, finding})
+			continue
+		}
+		if len(refs) > 0 {
 			item.findings[i].Evidence = refs
 			item.Evidence = appendUniqueTopologyEvidence(item.Evidence, refs...)
 			continue
@@ -164,8 +174,12 @@ func guardTopologyAssetResult(item Result) Result {
 // 返回值 保留独立资产缺陷，只用有同设备双证的明细确认图文对照。
 func reconcileTopologyAssetClaims(item Result, adjustments []filingAdjustment) Result {
 	var kept []string
-	var claimedMatch, claimedDefect bool
+	var claimedMatch, claimedDefect, claimedCount bool
 	for _, line := range protectionMessageLines(item.Message) {
+		if !protectionPendingLine(line) && topologyCountComparisonClaim(line) {
+			claimedCount = true
+			continue
+		}
 		if !protectionPendingLine(line) && strings.Contains(line, "拓扑") &&
 			containsOne(line, []string{"正文", "图文", "描述"}) {
 			switch {
@@ -179,7 +193,7 @@ func reconcileTopologyAssetClaims(item Result, adjustments []filingAdjustment) R
 		}
 		kept = append(kept, line)
 	}
-	if !claimedMatch && !claimedDefect {
+	if !claimedMatch && !claimedDefect && !claimedCount {
 		return reconcileFilingResult(item, adjustments)
 	}
 	item.Message = strings.Join(kept, "\n")
@@ -196,7 +210,25 @@ func reconcileTopologyAssetClaims(item Result, adjustments []filingAdjustment) R
 		default:
 			continue
 		}
-		adjustments = append(adjustments, filingAdjustment{finding.Text, finding})
+		if finding.Field != topologyAssetCountField {
+			adjustments = append(adjustments, filingAdjustment{finding.Text, finding})
+		}
+	}
+	if claimedCount && !slices.ContainsFunc(adjustments, func(change filingAdjustment) bool {
+		return change.finding.Field == topologyAssetCountField
+	}) {
+		index := slices.IndexFunc(item.findings, func(finding reviewFinding) bool {
+			return finding.Field == topologyAssetCountField &&
+				(finding.Kind == "pending" || finding.Kind == "compare")
+		})
+		if index < 0 {
+			item.findings = append(item.findings, reviewFinding{
+				Kind: "pending", Code: "R02", Field: topologyAssetCountField, Evidence: item.Evidence,
+				Text: "设备图文数量缺少逐项对应的实填依据，需复核。",
+			})
+			index = len(item.findings) - 1
+		}
+		adjustments = append(adjustments, filingAdjustment{finding: item.findings[index]})
 	}
 	if (claimedMatch && !confirmedMatch || claimedDefect && !confirmedDefect) && len(adjustments) == 0 {
 		finding := reviewFinding{Kind: "pending", Code: "R02", Field: "topology_asset_identity",
@@ -206,6 +238,16 @@ func reconcileTopologyAssetClaims(item Result, adjustments []filingAdjustment) R
 		adjustments = append(adjustments, filingAdjustment{finding: finding})
 	}
 	return reconcileFilingResult(item, adjustments)
+}
+
+// topologyCountComparisonClaim 用途 识别需要由逐设备数量证据支持的旧式规则说明。
+// 参数 line 为模型返回的单条规则概述。
+// 返回值 同时声称图文对应关系和设备数量时为真。
+func topologyCountComparisonClaim(line string) bool {
+	diagramAndText := strings.Contains(line, "图文") ||
+		strings.Contains(line, "拓扑") && containsOne(line, []string{"正文", "描述"})
+	return diagramAndText && containsOne(line, []string{"台数", "数量", "设备数"}) &&
+		containsOne(line, []string{"一致", "相符", "不符", "对应", "已核对", "不同", "冲突", "差异"})
 }
 
 // appendSummaryTopologyAssetSources 用途 让终审继续引用已经读到原图的报告设备原文。

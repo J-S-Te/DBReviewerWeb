@@ -311,6 +311,26 @@ onBeforeUnmount(() => {
             <ul class="finding-list">
               <li v-for="rule in latest.coverage.ruleExecutions" :key="rule.ruleId">
                 {{ rule.title }} · {{ ruleExecutionLabels[rule.status] }}
+                <ul v-if="latest.coverage.subchecks?.some(item => item.ruleId === rule.ruleId)" class="finding-list">
+                  <template v-for="(item, subcheckIndex) in latest.coverage.subchecks" :key="subcheckIndex">
+                    <li v-if="item.ruleId === rule.ruleId">
+                      <span>{{ item.title }} · {{ ruleExecutionLabels[item.status] }}</span>
+                      <p v-if="item.message">{{ item.message }}</p>
+                      <ul v-if="item.evidence?.length" class="precheck-issue-evidence">
+                        <li v-for="(evidence, evidenceIndex) in item.evidence" :key="evidenceIndex">
+                          <RouterLink v-if="reviewLink && evidence.wordAnchor && evidence.attachmentId" class="text-action"
+                            :to="{ path: reviewLink, query: { focus: [latest.id, subcheckIndex, evidenceIndex].join(':') } }">
+                            {{ [evidence.fileName, evidence.location].filter(Boolean).join(' · ') }}
+                          </RouterLink>
+                          <a v-else-if="evidence.attachmentId" class="text-action" :href="attachmentURL(path, evidence.attachmentId)">
+                            {{ [evidence.fileName, evidence.location].filter(Boolean).join(' · ') }}
+                          </a>
+                          <span v-if="evidence.quote"> {{ evidence.quote }}</span>
+                        </li>
+                      </ul>
+                    </li>
+                  </template>
+                </ul>
               </li>
             </ul>
           </details>

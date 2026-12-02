@@ -155,6 +155,7 @@ type BatchResult struct {
 	Coverage           *Coverage
 	IndustryType       string                 `json:"industryType,omitempty"`
 	WindowCoverage     documentWindowCoverage `json:"windowCoverage,omitempty"`
+	SubcheckPlan       []AuditSubcheck        `json:"-"`
 	comparisonFinished bool
 }
 

@@ -118,9 +118,11 @@ export function wordEvidenceTarget(evidence: FilingRuleEvidence, attachments: At
   const position = image
     ? /^第\s*([1-9]\d*)\s*段 · (?:内嵌图像 |旧版内嵌图像(?:$| · ))/
     : /^第\s*([1-9]\d*)\s*段$/
-  const found = position.exec(evidence.location)
-  const paragraph = found && (!evidence.kind || image || embeddedProof) && (attachment.kind !== 'filing_package' || member) &&
-    canPreviewWord(attachment, member) ? Number(found[1]) : undefined
+  const anchored = evidence.wordAnchor?.paragraph
+  const found = anchored !== undefined && Number.isSafeInteger(anchored) && anchored > 0
+    ? anchored : Number(position.exec(evidence.location)?.[1])
+  const paragraph = found > 0 && (!evidence.kind || image || embeddedProof) &&
+    (attachment.kind !== 'filing_package' || member) && canPreviewWord(attachment, member) ? found : undefined
   const pictureName = image && paragraph
     ? /^第\s*[1-9]\d*\s*段 · 内嵌图像 (.+)$/u.exec(evidence.location)?.[1]
       ?.replace(/ · [a-z_]+ 图像区域 \(\d+,\d+ \d+×\d+\)$/u, '') : undefined
