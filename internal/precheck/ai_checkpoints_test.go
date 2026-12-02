@@ -285,6 +285,12 @@ func (model *checkpointTimeoutProbe) AssessWithCheckpoints(ctx context.Context,
 	claim := model.claims
 	model.claims++
 	if claim >= len(model.timeouts) {
+		for _, rule := range filingaudit.Rules() {
+			if !slices.ContainsFunc(result.Checks, func(item filingaudit.Result) bool { return item.RuleID == rule.ID }) {
+				result.Checks = append(result.Checks, filingaudit.Result{RuleID: rule.ID, Status: "manual",
+					Message: "合成材料的对应字段需要人工复核"})
+			}
+		}
 		return result, progress(filingaudit.ReviewingMaterials, result.Materials, len(docs))
 	}
 	if err := store.BeforeRequest(ctx); err != nil {

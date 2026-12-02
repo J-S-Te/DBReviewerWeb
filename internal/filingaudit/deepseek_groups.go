@@ -33,7 +33,8 @@ var auditRuleGroups = []ruleGroup{
 const reviewEvidenceQuotePrompt = `每条 evidence 都同时返回 sourceId 和 quote。来源是短句时，quote 填完整原文。长段落只引用足以支持结论的最短连续原文。`
 
 const groupedReviewPrompt = `
-本请求只核对 rules 列出的规则。各规则最多生成一个条目，严禁输出其他规则。每项给出具体结论和关键理由。
+本请求只核对 rules 列出的规则。每条规则必须且只能返回一项。资料不足时返回 manual，说明待核的材料、字段或关系，仍须保留该项。严禁输出其他规则。
+每项给出具体结论和关键理由。
 evidence 最多 4 条。` + reviewEvidenceQuotePrompt + `跨材料一致或矛盾的 comparisons 始终附双方原文短句。避免重复引用同一原文。
 已知不同出处时分别保留。资料不足时指出待补的原文或字段。以完整 JSON 结束。`
 

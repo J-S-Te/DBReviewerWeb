@@ -34,10 +34,20 @@ var evaluateRules = [...]func(*evaluation, auditInput){
 // 参数 docs 为实际备案材料，unit 为关联名录，asOf 为本次执行日期。
 // 返回值 每项的状态、理由及真实原文依据。
 func Evaluate(docs []Document, unit Unit, asOf time.Time) []Result {
+	return evaluateSelectedRules(docs, unit, asOf, catalog)
+}
+
+// evaluateSelectedRules 用途 按正式目录顺序运行指定的本地正文规则。
+// 参数 docs 为备案原件，unit 为名录，asOf 为核对日期，rules 为本轮待核规则。
+// 返回值 每项的状态、理由及原件依据。
+func evaluateSelectedRules(docs []Document, unit Unit, asOf time.Time, rules []Rule) []Result {
 	data := auditInput{collect(docs), unit, asOf, docs}
-	results := make([]Result, 0, len(catalog))
+	results := make([]Result, 0, len(rules))
 	ambiguous := hasAmbiguousObjectNumbers(docs)
 	for index, rule := range catalog {
+		if !slices.ContainsFunc(rules, func(selected Rule) bool { return selected.ID == rule.ID }) {
+			continue
+		}
 		outcome := evaluation{objectAmbiguous: ambiguous}
 		evaluateRules[index](&outcome, data)
 		result := Result{RuleID: rule.ID, Status: "pass", Message: "已核对规则所需字段，未发现不一致。", Evidence: outcome.Evidence}

@@ -855,6 +855,9 @@ func (d *DeepSeek) requestSummary(ctx context.Context, reviews []summaryFile, so
 		putRuleResults(accepted, followup)
 		results = orderedRules(accepted, rules)
 	}
+	if err == nil && len(results) != len(rules) {
+		return results, errors.Join(ErrSummaryIncomplete, modelIncomplete)
+	}
 	var failure modelFailure
 	deadline := errors.Is(ctx.Err(), context.DeadlineExceeded) &&
 		(errors.Is(err, context.DeadlineExceeded) || errors.Is(err, modelTimeout))

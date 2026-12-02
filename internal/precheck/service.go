@@ -507,21 +507,24 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 	}
 	var batch filingaudit.BatchResult
 	var complete bool
-	stage := "local_rules"
 	// 保留读取完成时的北京时间，模型审核跨零点时仍按同一日期核对本地规则。
 	asOf := time.Now().In(time.FixedZone("UTC+8", 8*60*60))
 	defer func() {
 		if resultErr != nil || result.source == "" || result.failure != "" {
 			return
 		}
-		if resultErr = progress(stage, batch.Materials, len(batch.Materials)); resultErr != nil {
+		missingTitles, err := s.applyContentFallback(&result, batch, complete, docs, unit, asOf, progress)
+		if err != nil {
+			resultErr = err
 			return
 		}
-		result.checks = filingaudit.MergeLocalChecks(result.checks, filingaudit.Evaluate(docs, unit, asOf))
-		result.industryType = batch.IndustryType
 		// 本机原件证据只在发布时补入，避免进入模型请求和检查点。
 		filingaudit.AppendLocalTopologyEvidence(result.checks, docs)
-		result.coverage = filingaudit.AuditCoverage(includeUnreadableMaterials(docs, materials), batch, result.checks, complete)
+		result.coverage = filingaudit.AuditCoverage(includeUnreadableMaterials(docs, materials), batch,
+			result.checks, complete && result.source == "deepseek")
+		if len(missingTitles) != 0 {
+			result.coverage.Add(filingaudit.Document{}, "审核规则", "AI 未完成规则核验："+strings.Join(missingTitles, "、"))
+		}
 		result.issues = filingaudit.AuditIssues(result.checks, result.coverage)
 		if result.source == "deepseek" {
 			result.industryType = filingaudit.AttachFilingIndustry(result.checks, docs, batch.IndustryType)
@@ -551,7 +554,6 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 			return contentResult{checks: batch.Checks, source: "deepseek"}, nil
 		}
 		if canResumeReview(ctx, modelErr, run) {
-			stage = "fallback"
 			return finishTimedOutModelReview(ctx, run, batch)
 		}
 		if errors.Is(modelErr, filingaudit.ErrReviewCheckpoint) {
@@ -565,23 +567,56 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 			return contentResult{checks: batch.Checks, source: "deepseek",
 				fallback: fallback}, nil
 		}
-		stage = "fallback"
 		switch {
 		case errors.Is(modelErr, filingaudit.ErrNoReviewMaterials):
-			result.fallback = "本批次没有可供 AI 审核的备案材料，已执行本地规则。"
+			result.fallback = "本批次没有可供 AI 审核的备案材料。"
 		case errors.Is(modelErr, filingaudit.ErrNoEvidence):
-			result.fallback = "有材料缺少可核对的原件依据，已执行本地规则。"
+			result.fallback = "有材料缺少可核对的原件依据。"
 		default:
 			reason := filingaudit.ModelFailureMessage(modelErr)
 			if reason == "" {
 				reason = "AI 未完成逐件审核或终审"
 			}
 			slog.Warn("DeepSeek 备案预审调用未完成", "reason", reason)
-			result.fallback = reason + "，已执行本地规则。"
+			result.fallback = strings.TrimRight(reason, "。") + "。"
 		}
 	}
 	result.checks, result.source = batch.Checks, "local_rules"
 	return result, nil
+}
+
+// applyContentFallback 用途 发布模型已核结果，对其余规则按需执行本地正文审核。
+// 参数 result、batch 为待发布及模型结果，complete 表示模型流程正常完成，
+// docs、unit、asOf 为原件、名录和读取日期，progress 为阶段记录回调。
+// 返回值 仍缺 AI 结论的规则标题，或阶段记录失败的原因。
+func (s *Service) applyContentFallback(result *contentResult, batch filingaudit.BatchResult,
+	complete bool, docs []filingaudit.Document, unit filingaudit.Unit, asOf time.Time,
+	progress filingaudit.BatchProgress,
+) ([]string, error) {
+	missing, hasEvidence := filingaudit.ModelFallbackScope(result.checks)
+	catalog := filingaudit.Rules()
+	if hasEvidence || complete && (len(missing) < len(catalog) || batch.IndustryType != "") {
+		result.source = "deepseek"
+	} else {
+		result.source, result.checks, missing = "local_rules", nil, catalog
+	}
+	if len(missing) == 0 {
+		return nil, nil
+	}
+	stage := "local_rules"
+	var titles []string
+	if s.assessor != nil {
+		stage = "fallback"
+		result.fallback = strings.TrimSpace(result.fallback + " 已使用本地规则补查未核验项。")
+		for _, rule := range missing {
+			titles = append(titles, rule.Title)
+		}
+	}
+	if err := progress(stage, batch.Materials, len(batch.Materials)); err != nil {
+		return nil, err
+	}
+	result.checks = filingaudit.EvaluateLocalFallback(result.checks, missing, docs, unit, asOf)
+	return titles, nil
 }
 
 // canResumeReview 用途 判断当前批次超时后能否自动重新领取。
@@ -612,15 +647,8 @@ func finishTimedOutModelReview(ctx context.Context, run *aiExecution,
 		return empty, err
 	}
 
-	hasPrecedingEvidence := slices.ContainsFunc(batch.Checks, func(check filingaudit.Result) bool {
-		return len(check.Evidence) > 0
-	})
-	if !hasPrecedingEvidence && measureCheckpointProgress(batch).reusable == 0 {
-		return contentResult{source: "local_rules",
-			fallback: "AI 连续超时且未新增核验结果，已执行本地规则。请复核未完成项。"}, nil
-	}
 	return contentResult{checks: batch.Checks, source: "deepseek",
-		fallback: "AI 连续超时且未新增核验结果，已合并已有结论和本地规则。请复核未完成项。"}, nil
+		fallback: "AI 连续超时且未新增核验结果。请复核未完成项。"}, nil
 }
 
 // evaluateWithPolicy 用途 核对直传文档，或按已锁定版本检查其他备案的基础和附加规则。

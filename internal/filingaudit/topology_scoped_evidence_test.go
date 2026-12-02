@@ -135,8 +135,9 @@ func TestTopologySummaryRetainsScopedComparisonAndUnresolvedCount(t *testing.T) 
 	local := []Result{{RuleID: "assets", Status: "fail", Message: "设备型号未填写。",
 		Evidence: []Evidence{file.doc.evidenceAt("第 7 段", "设备型号：空白")}}}
 	merged := MergeLocalChecks(final, local)
-	if got := merged[0]; got.Status != "fail" || got.TopologyStatus != topologyPartial ||
+	if got := merged[0]; got.Status != "manual" || got.TopologyStatus != topologyPartial ||
 		!strings.Contains(got.Message, compared) || !strings.Contains(got.Message, count) ||
+		strings.Contains(got.Message, "设备型号未填写") ||
 		!slices.Contains(got.Evidence, text) || !slices.Contains(got.Evidence, image) ||
 		slices.Contains(got.Evidence, otherText) ||
 		!slices.ContainsFunc(AuditIssues(merged, nil), func(issue Issue) bool {
