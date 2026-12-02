@@ -216,6 +216,14 @@ const (
 // 返回值 不含供应商正文和材料内容的错误说明。
 func (failure modelFailure) Error() string { return string(failure) }
 
+// reasoningOnlyOutputLimit 标记有可信计量的纯推理截断，沿用原模型错误说明。
+type reasoningOnlyOutputLimit struct{ modelFailure }
+
+// Unwrap 用途 暴露通用输出截断错误，供组内重试及用户提示沿用原判断。
+// 参数 无。
+// 返回值 通用模型输出截断错误。
+func (failure reasoningOnlyOutputLimit) Unwrap() error { return failure.modelFailure }
+
 // ModelFailureMessage 用途 提取可对用户展示的模型失败原因。
 // 参数 err 为逐件或终审的执行错误。
 // 返回值 已知模型错误说明，未知错误返回空。
@@ -372,8 +380,14 @@ func readDeepSeekCompletion(body io.Reader, usage *Usage) ([]byte, error) {
 	if usage.FinishReason != "stop" {
 		usage.Outcome = "incomplete_response"
 		if usage.FinishReason == "length" {
+			content := choices[0].Message.Content
 			if usage.Stage == SummarizingReview {
-				return []byte(choices[0].Message.Content), modelOutputLimit
+				return []byte(content), modelOutputLimit
+			}
+			if usage.Stage == ReviewingMaterials && strings.TrimSpace(content) == "" &&
+				usage.Reported && usage.CompletionTokens > 0 &&
+				usage.CompletionTokens == usage.ReasoningTokens {
+				return nil, reasoningOnlyOutputLimit{modelOutputLimit}
 			}
 			return nil, modelOutputLimit
 		}

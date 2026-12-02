@@ -484,7 +484,10 @@ func (d *DeepSeek) reviewOneDocument(ctx context.Context, index int, doc Documen
 			groupProgressEvent(index, ctx, notify))
 	} else {
 		result, err = d.reviewDocumentWithSlot(ctx, doc, unit, false, store)
-		if errors.Is(err, modelOutputLimit) && doc.Kind != form {
+		var reasoningOnly reasoningOnlyOutputLimit
+		// 定级报告只有推理、没有可审核正文时，直接缩小规则范围。
+		skipWholeReportRetry := doc.Kind == report && errors.As(err, &reasoningOnly)
+		if errors.Is(err, modelOutputLimit) && doc.Kind != form && !skipWholeReportRetry {
 			if !notify(documentReviewEvent{index: index, status: "retrying"}) {
 				return documentReviewResult{index: index, err: ctx.Err()}
 			}
@@ -494,6 +497,9 @@ func (d *DeepSeek) reviewOneDocument(ctx context.Context, index int, doc Documen
 			groupedReview = true
 			if !notify(documentReviewEvent{index: index, status: "retrying"}) {
 				return documentReviewResult{index: index, err: ctx.Err()}
+			}
+			if skipWholeReportRetry {
+				ctx = withUsageScope(ctx, scope, "reasoning_only_limit")
 			}
 			result.WindowCoverage = windowCoverage
 			result, err = d.reviewDocumentGroups(ctx, doc, unit, scope, store, result,
