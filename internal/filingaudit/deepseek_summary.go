@@ -44,7 +44,8 @@ func (d *DeepSeek) summarizeWithBudget(ctx context.Context, files []reviewedDocu
 	deadline := time.Now().Add(time.Duration(seconds)*time.Second - spent)
 	timed := context.WithValue(ctx, summaryRequestDeadlineKey, deadline)
 	checks, err := d.summarizeReviews(timed, files, unit, store)
-	if ctx.Err() == nil && !time.Now().Before(deadline) && errors.Is(err, ErrSummaryIncomplete) {
+	if ctx.Err() == nil && !time.Now().Before(deadline) && errors.Is(err, ErrSummaryIncomplete) &&
+		!errors.Is(err, ErrModelBatchBudget) {
 		return checks, errors.Join(ErrSummaryIncomplete, ErrSummaryBudgetExhausted)
 	}
 	return checks, err

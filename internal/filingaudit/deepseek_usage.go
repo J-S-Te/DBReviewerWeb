@@ -25,20 +25,24 @@ type Usage struct {
 	Trace                             *ModelCallTrace
 }
 
-// ModelCallTrace 将审核范围、实际 HTTP 调用和重试关联起来，只保存编号及摘要。
+// ModelCallTrace 将审核范围、实际 HTTP 调用和重试关联起来，只保存元数据。
 type ModelCallTrace struct {
-	CallID        string   `json:"callId,omitempty"`
-	ScopeKey      string   `json:"scopeKey,omitempty"`
-	InputDigest   string   `json:"inputDigest,omitempty"`
-	RuleGroup     string   `json:"ruleGroup,omitempty"`
-	Window        int      `json:"window,omitempty"`
-	WindowCount   int      `json:"windowCount,omitempty"`
-	RuleIDs       []string `json:"ruleIds,omitempty"`
-	Attempt       int      `json:"attempt,omitempty"`
-	RetryReason   string   `json:"retryReason,omitempty"`
-	MaxTokens     int      `json:"maxTokens,omitempty"`
-	SlotWaitMS    int64    `json:"slotWaitMs,omitempty"`
-	StartedUnixMS int64    `json:"startedUnixMs,omitempty"`
+	CallID              string   `json:"callId,omitempty"`
+	ScopeKey            string   `json:"scopeKey,omitempty"`
+	InputDigest         string   `json:"inputDigest,omitempty"`
+	RuleGroup           string   `json:"ruleGroup,omitempty"`
+	Window              int      `json:"window,omitempty"`
+	WindowCount         int      `json:"windowCount,omitempty"`
+	RuleIDs             []string `json:"ruleIds,omitempty"`
+	Attempt             int      `json:"attempt,omitempty"`
+	RetryReason         string   `json:"retryReason,omitempty"`
+	MaxTokens           int      `json:"maxTokens,omitempty"`
+	SlotWaitMS          int64    `json:"slotWaitMs,omitempty"`
+	StartedUnixMS       int64    `json:"startedUnixMs,omitempty"`
+	TextInputBytes      *int     `json:"textInputBytes,omitempty"`
+	EvidenceSourceCount *int     `json:"evidenceSourceCount,omitempty"`
+	ImageCount          int      `json:"imageCount,omitempty"`
+	ReasoningReported   bool     `json:"reasoningReported,omitempty"`
 }
 
 type usageContextKey uint8
@@ -103,6 +107,7 @@ func withUsageImage(ctx context.Context, image Image, group string) context.Cont
 	}
 	trace.RuleGroup = group
 	trace.RuleIDs = []string{image.RuleID}
+	trace.ImageCount = 1
 	return context.WithValue(ctx, usageTraceKey, trace)
 }
 
@@ -136,7 +141,7 @@ func modelCallTrace(ctx context.Context, wire []byte, stage string, started time
 	return &trace
 }
 
-// readUsageRuleScope 从实际请求的结构化输入提取规则编号、组和额度。
+// readUsageRuleScope 从实际请求累计消息文字字节，读取本轮规则和证据来源数量。
 // 参数 wire 为实际请求，trace 为记录这些非原文字段的目标。
 // 返回值 无，输入不可读时保留先前已有的范围信息。
 func readUsageRuleScope(wire []byte, trace *ModelCallTrace) {
@@ -149,56 +154,71 @@ func readUsageRuleScope(wire []byte, trace *ModelCallTrace) {
 	if json.Unmarshal(wire, &request) != nil {
 		return
 	}
-	for index := len(request.Messages) - 1; index >= 0; index-- {
-		message := request.Messages[index]
-		if message.Role != "user" {
-			continue
+	var textBytes int
+	var userInput string
+	for _, message := range request.Messages {
+		text, size := usageTextInput(message.Content)
+		textBytes += size
+		if message.Role == "user" {
+			userInput = text
 		}
-		content := usageTextInput(message.Content)
-		if content == "" {
-			return
-		}
-		var scope struct {
-			Group  string `json:"ruleGroup"`
-			Window struct {
-				Number int `json:"number"`
-				Total  int `json:"total"`
-			} `json:"window"`
-			Rules []struct {
-				ID string `json:"ruleId"`
-			} `json:"rules"`
-		}
-		if json.Unmarshal([]byte(content), &scope) != nil {
-			return
-		}
-		trace.RuleGroup = usageRequestID(scope.Group)
-		trace.Window, trace.WindowCount = scope.Window.Number, scope.Window.Total
-		for _, rule := range scope.Rules {
-			if HasRule(rule.ID) {
-				trace.RuleIDs = append(trace.RuleIDs, rule.ID)
-			}
-		}
+	}
+	trace.TextInputBytes = &textBytes
+	readUsageEvidenceScope(userInput, trace)
+}
+
+// readUsageEvidenceScope 取出当轮结构化证据清单的长度与规则元数据。
+// 参数 userInput 为实际送出的末条用户消息文字，trace 为计量记录。
+// 返回值 无，无法识别清单时证据来源数仍未知。
+func readUsageEvidenceScope(userInput string, trace *ModelCallTrace) {
+	var scope struct {
+		Group  string `json:"ruleGroup"`
+		Window struct {
+			Number int `json:"number"`
+			Total  int `json:"total"`
+		} `json:"window"`
+		Rules []struct {
+			ID string `json:"ruleId"`
+		} `json:"rules"`
+		Sources *[]struct{} `json:"sources"`
+	}
+	if json.Unmarshal([]byte(userInput), &scope) != nil {
 		return
+	}
+	if scope.Sources != nil {
+		count := len(*scope.Sources)
+		trace.EvidenceSourceCount = &count
+	}
+	trace.RuleGroup = usageRequestID(scope.Group)
+	trace.Window, trace.WindowCount = scope.Window.Number, scope.Window.Total
+	for _, rule := range scope.Rules {
+		if HasRule(rule.ID) {
+			trace.RuleIDs = append(trace.RuleIDs, rule.ID)
+		}
 	}
 }
 
 // usageTextInput 对照正文输入使用的两种封装读取结构化请求。
-// 参数 raw 为 user 消息的 JSON 内容。
-// 返回值 文本输入或空字符串，忽略原图及其他内容。
-func usageTextInput(raw json.RawMessage) string {
+// 参数 raw 为一条消息的 JSON 内容。
+// 返回值 第一个文字块与全部文字块的 UTF-8 字节量，忽略图片及其他内容。
+func usageTextInput(raw json.RawMessage) (string, int) {
 	var content string
 	if json.Unmarshal(raw, &content) == nil {
-		return content
+		return content, len(content)
 	}
 	var parts []aiContent
+	var size int
 	if json.Unmarshal(raw, &parts) == nil {
 		for _, part := range parts {
 			if part.Type == "text" {
-				return part.Text
+				if size == 0 {
+					content = part.Text
+				}
+				size += len(part.Text)
 			}
 		}
 	}
-	return ""
+	return content, size
 }
 
 // usageRequestID 选取格式可控的供应商请求标识。
@@ -263,6 +283,9 @@ func (usage *Usage) readCounts(raw json.RawMessage) {
 	if json.Unmarshal(value.CompletionDetails, &completion) == nil {
 		if count := optionalUsageCount(completion.Reasoning); count != nil && *count <= usage.CompletionTokens {
 			usage.ReasoningTokens = *count
+			if usage.Trace != nil {
+				usage.Trace.ReasoningReported = true
+			}
 		}
 	}
 	usage.readCacheCounts(value)

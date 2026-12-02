@@ -72,6 +72,7 @@ type reviewFollowup struct {
 	RuleGroup   string         `json:"ruleGroup,omitempty"`
 	Rules       []Rule         `json:"rules,omitempty"`
 	Stage       string         `json:"stage"`
+	DateFields  []string       `json:"dateFields,omitempty"`
 	FormReviews []summaryFile  `json:"formReviews,omitempty"`
 	FormFacts   []reviewedFact `json:"formFacts,omitempty"`
 	Sources     []promptSource `json:"sources"`
@@ -239,7 +240,7 @@ func (d *DeepSeek) followupDocument(ctx context.Context, file reviewedDocument, 
 	return checks, err
 }
 
-// continueDocument 用途为构造可重放的 DeepSeek 多轮请求并校验跨材料结论。
+// continueDocument 用途 先保留可从原件核验的日期，再构造可重放的多轮请求核对其余规则。
 // 参数 ctx、file、forms、unit、observations 为本轮依据，store、key 和 progress 用于续租、区分本轮及进度。
 // 返回值 保留各次核验确认的单件问题，以及跨材料审核结论或执行错误。
 func (d *DeepSeek) continueDocument(ctx context.Context, file reviewedDocument, forms []reviewedDocument,
@@ -286,6 +287,19 @@ func (d *DeepSeek) continueDocument(ctx context.Context, file reviewedDocument, 
 			return nil, err
 		}
 	}
+	rules := catalog
+	date, dateFocus := plannedFollowupDates(file, forms)
+	if date.RuleID != "" {
+		rules = withoutFollowupDateRule(rules)
+		if len(dateFocus) == 0 {
+			partial.Checks = mergePlannedFollowupDates(partial.Checks, date, catalog)
+		}
+		defer func() {
+			if resultErr != nil {
+				checks = mergePlannedFollowupDates(checks, date, catalog)
+			}
+		}()
+	}
 	legacyComparison := len(forms) > 0 && (strings.EqualFold(path.Ext(file.doc.FileName), ".doc") ||
 		slices.ContainsFunc(forms, func(form reviewedDocument) bool {
 			return strings.EqualFold(path.Ext(form.doc.FileName), ".doc")
@@ -298,28 +312,35 @@ func (d *DeepSeek) continueDocument(ctx context.Context, file reviewedDocument, 
 		return d.continueGroups(ctx, file, forms, unit, observations, stage, scope, store, partial.Checks)
 	}
 	own, truncated := prepareAISources(file.doc)
-	inputs, sources := comparisonInput(own, observations, forms, file.doc, catalog)
-	inputs.Rules = catalog
+	inputs, sources := comparisonInput(own, observations, forms, file.doc, rules)
+	inputs.Rules = rules
 	body, err := json.Marshal(inputs)
 	if err != nil {
 		return nil, err
 	}
 	if len(forms) > 0 && len(body) > 24<<10 {
-		return d.continueGroups(ctx, file, forms, unit, observations, stage, scope, store, nil)
+		return d.continueGroups(ctx, file, forms, unit, observations, stage, scope, store, partial.Checks)
 	}
-	wire, err := d.followupWire(file, nil, catalog, unit, own, truncated, body, stage)
+	wire, err := d.followupWire(file, nil, rules, unit, own, truncated, body, stage)
 	if err != nil {
 		return nil, err
 	}
-	wire, err = applyTopologyAssetFollowup(wire, file.doc, catalog, sources)
+	wire, err = applyTopologyAssetFollowup(wire, file.doc, rules, sources)
 	if err != nil {
 		return nil, err
 	}
 	err = d.runConversationRequestWithCorrection(ctx, stage, wire, store, func(raw []byte) (bool, error) {
 		var validationErr error
-		checks, validationErr = validateFollowupRules(ctx, raw, sources, len(forms) > 0, nil)
+		var scopeRules []Rule
+		if date.RuleID != "" {
+			scopeRules = rules
+		}
+		checks, validationErr = validateFollowupRules(ctx, raw, sources, len(forms) > 0, scopeRules)
 		return hasInvalidReviewEvidence(checks), validationErr
 	}, correctiveVisualFollowupPrompt)
+	if len(dateFocus) == 0 {
+		checks = mergePlannedFollowupDates(checks, date, catalog)
+	}
 	if len(forms) > 0 && (err == nil || recoverableGroupError(err) || IsReviewTimeout(err)) {
 		accepted := make(map[string]Result, len(checks))
 		putRuleResults(accepted, checks)

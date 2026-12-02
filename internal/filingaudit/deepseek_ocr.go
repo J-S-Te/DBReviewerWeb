@@ -73,6 +73,10 @@ func (d *DeepSeek) requestTopologyOCR(ctx context.Context, body io.Reader, conte
 	}
 	request.Header.Set("Authorization", "Bearer "+d.key)
 	request.Header.Set("Content-Type", contentType)
+	ctx, err = reserveModelRequest(ctx, 0)
+	if err != nil {
+		return "", err
+	}
 	usage := Usage{Model: "deepseek-ocr", Stage: ObservingImages, Outcome: "transport_error"}
 	started := time.Now()
 	if observer, _ := ctx.Value(usageObserverKey).(func(context.Context, Usage)); observer != nil {

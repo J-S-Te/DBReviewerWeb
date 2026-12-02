@@ -146,7 +146,7 @@ func (s *Service) profile() string {
 		return s.assessor.Profile()
 	}
 	if s.content != nil {
-		return "local-rules-v8"
+		return "local-rules-v9"
 	}
 	return ""
 }
@@ -318,6 +318,10 @@ func (s *Service) runOne(serviceCtx context.Context, filing string) error {
 		return err
 	}
 	run := &claimed.run
+	if s.assessor != nil {
+		run.modelStoreTimings = new([modelStoreOperationCount]modelStoreTiming)
+		defer run.logModelStoreTiming(serviceCtx)
+	}
 	materials, rules, durations := claimed.materials, claimed.rules, claimed.durations
 	ctx, cancel := context.WithCancel(serviceCtx)
 	signal := &cancellationSignal{cancel: cancel}
@@ -358,7 +362,13 @@ func (s *Service) runOne(serviceCtx context.Context, filing string) error {
 		return ctx.Err()
 	}
 	durations[phase] += time.Since(started).Milliseconds()
-	return s.completePrecheck(ctx, run, evaluateWithPolicy(materials, rules), result, durations)
+	if err := s.completePrecheck(ctx, run, evaluateWithPolicy(materials, rules), result, durations); err != nil {
+		return err
+	}
+	if s.assessor != nil && result.source != "" {
+		run.logModelUsageSummary(ctx)
+	}
+	return nil
 }
 
 // completePrecheck 用途 保存审核结果和终态时间，在同一事务中首次写入已核实的备案行业。
@@ -558,11 +568,19 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 			complete = true
 			return contentResult{checks: batch.Checks, source: "deepseek"}, nil
 		}
-		if canResumeReview(ctx, modelErr, run) {
+		if !errors.Is(modelErr, filingaudit.ErrModelBatchBudget) && canResumeReview(ctx, modelErr, run) {
 			return finishTimedOutModelReview(ctx, run, batch)
 		}
 		if errors.Is(modelErr, filingaudit.ErrReviewCheckpoint) {
 			return result, modelErr
+		}
+		if errors.Is(modelErr, filingaudit.ErrModelBatchBudget) {
+			if batch.Coverage == nil {
+				batch.Coverage = &filingaudit.Coverage{Status: "complete"}
+			}
+			batch.Coverage.Add(filingaudit.Document{}, "模型请求预算", "已达到整案模型预算，未执行的核验项待复核")
+			return contentResult{checks: batch.Checks, source: "deepseek",
+				fallback: "已达到整案模型预算，保留已核验结果。请复核未完成项。"}, nil
 		}
 		if errors.Is(modelErr, filingaudit.ErrSummaryIncomplete) {
 			fallback := "AI 审核未全部完成，已保留完成的分组与前序审核结论。请复核未完成项。"

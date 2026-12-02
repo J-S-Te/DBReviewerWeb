@@ -25,6 +25,9 @@ const checkpointProtocol = "filing-precheck-evidence-v10"
 func (d *DeepSeek) checkpointKeys(docs []Document, unit Unit) (string, []string, error) {
 	common, err := fingerprint(checkpointProtocol, d.config.Model, d.config.MaxTokens, d.config.ReportMaxTokens,
 		d.config.SummaryMaxTokens, d.config.RetryMaxTokens, auditSystemPrompt, Rules(), unit)
+	if err == nil && d.config.maxTokensExplicit && d.config.MaxTokens == defaultDeepSeekConfig().MaxTokens {
+		common, err = fingerprint(common, "explicit-output-budget")
+	}
 	if err != nil {
 		return "", nil, err
 	}

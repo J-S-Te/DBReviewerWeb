@@ -173,7 +173,7 @@ func (d *DeepSeek) summarizeSeparateRules(ctx context.Context, review boundedSum
 			})
 		checks = append(checks, items...)
 		if err != nil {
-			if !recoverableGroupError(err) {
+			if !errors.Is(err, ErrModelBatchBudget) && !recoverableGroupError(err) {
 				return checks, err
 			}
 			deferred = errors.Join(deferred, err)
@@ -204,7 +204,7 @@ func (d *DeepSeek) summarizeMaterialParts(ctx context.Context, review boundedSum
 		items, err := d.summarizeMaterialPart(ctx, part, rules)
 		checks = append(checks, items...)
 		if err != nil {
-			if !recoverableGroupError(err) {
+			if !errors.Is(err, ErrModelBatchBudget) && !recoverableGroupError(err) {
 				return checks, err
 			}
 			deferred = errors.Join(deferred, err)
@@ -242,9 +242,9 @@ func (d *DeepSeek) summarizeMaterialPart(ctx context.Context, part boundedSummar
 func (d *DeepSeek) requestBoundedSummaryGroup(ctx context.Context, input []byte,
 	sources []preparedSource, rules []Rule, scope string, store ReviewCheckpoints,
 ) ([]Result, error) {
-	instructions := groupedSystemPrompt(auditSystemPrompt + summaryPromptForRules(rules))
+	instructions, budget := d.initialRuleOutput(SummarizingReview, rules,
+		groupedSystemPrompt(auditSystemPrompt+summaryPromptForRules(rules)))
 	effort := d.reasoningForRules(SummarizingReview, rules)
-	budget := d.outputBudget(SummarizingReview)
 	if len(rules) == 1 && rules[0].ID == "protection_level" && effort == "max" &&
 		d.config.SummaryMaxTokens == 0 && budget == defaultDeepSeekConfig().MaxTokens {
 		budget = max(budget, min(protectionSummaryOutputTokens, d.retryOutputBudget()))

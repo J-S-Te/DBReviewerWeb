@@ -40,6 +40,15 @@ func (s *Service) assessContents(ctx context.Context, docs []filingaudit.Documen
 		err := run.BeforeRequest(modelContext)
 		if err == nil {
 			modelContext = filingaudit.WithUsageObserver(modelContext, run.recordUsage)
+			if limited, ok := model.(interface {
+				ModelBatchLimits() filingaudit.ModelBatchLimits
+			}); ok {
+				if limit := limited.ModelBatchLimits(); limit.Calls > 0 || limit.Tokens > 0 {
+					modelContext = filingaudit.WithModelRequestGate(modelContext, func(ctx context.Context, tokens int64) error {
+						return run.reserveModelBudget(ctx, limit, tokens)
+					})
+				}
+			}
 			modelContext = filingaudit.WithPriorSummaryDuration(modelContext, run.summaryElapsed)
 			modelContext = filingaudit.WithSummaryOutputResumeJob(modelContext, run.job)
 			result, err = resumable.AssessWithCheckpoints(modelContext, docs, unit, recordProgress, run)
