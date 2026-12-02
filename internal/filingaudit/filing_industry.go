@@ -68,8 +68,11 @@ func filingIndustryFromForm(doc Document) (FilingIndustry, bool) {
 	var selected bool
 	for _, line := range doc.Lines {
 		row := line.FormRow
-		if row == nil || row.Table != 1 || len(row.Cells) < 2 ||
-			strings.TrimPrefix(comparable(row.Cells[0].Text), "13") != "行业类别" {
+		if row == nil || row.Table != 1 || len(row.Cells) < 2 {
+			continue
+		}
+		label := strings.TrimPrefix(comparable(row.Cells[0].Text), "13")
+		if label != "行业类别" && label != "行业类型" {
 			continue
 		}
 		for _, cell := range row.Cells[1:] {

@@ -28,7 +28,7 @@ type operatorFilingInput struct {
 
 const filingReceiptEvent = "(e.action='submit' OR e.to_status='approved')"
 
-// RegisterOperatorFilingRoutes 用途 挂载运营者自主备案及办理进度接口。
+// RegisterOperatorFilingRoutes 用途为挂载运营者自主备案、原件直传和办理进度接口。
 // 参数 mux 为管理端共用 HTTP 路由。
 // 返回值 无。
 func (s *Service) RegisterOperatorFilingRoutes(mux *http.ServeMux) {
@@ -114,7 +114,7 @@ func (h endpoint) operatorFilingList(w http.ResponseWriter, r *http.Request) {
 	respond(w, http.StatusOK, result, err)
 }
 
-// operatorFilingDetail 用途 展示本单位可办理的备案详情、材料要求及回执状态。
+// operatorFilingDetail 用途为展示本单位可办理的备案详情、材料要求及回执状态。
 // 参数 w 为响应，r 为包含备案标识和本地运营单位的请求。
 // 返回值 无。
 func (h endpoint) operatorFilingDetail(w http.ResponseWriter, r *http.Request) {

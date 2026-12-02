@@ -68,7 +68,7 @@ func TestSummaryRoutesLargeInputBeforeModelCall(t *testing.T) {
 	}
 }
 
-// TestSummaryBudgetStopsFurtherProviderRequests 验证续审预算耗尽后保留前序结果并停止调用。
+// TestSummaryBudgetStopsFurtherProviderRequests 用途 验证续审预算耗尽后保留前序结果并停止调用。
 // 参数 t 为已核对主材料及请求计数的测试上下文。
 // 返回值 无。
 func TestSummaryBudgetStopsFurtherProviderRequests(t *testing.T) {
@@ -92,7 +92,7 @@ func TestSummaryBudgetStopsFurtherProviderRequests(t *testing.T) {
 	}
 }
 
-// TestSummaryWithoutStageLimitUsesBatchDeadline 验证取消终审单独上限后可续审超过旧上限的批次。
+// TestSummaryWithoutStageLimitUsesBatchDeadline 用途 验证取消终审单独上限后可续审超过旧上限的批次。
 // 参数 t 提供已累计终审耗时和隔离模型替身。
 // 返回值 无。
 func TestSummaryWithoutStageLimitUsesBatchDeadline(t *testing.T) {

@@ -40,9 +40,9 @@ type filingTextDocument struct {
 	Message   string              `json:"message,omitempty"`
 }
 
-// isFilingWordKind 用途 识别支持旧版 Word 的备案材料类别。
+// isFilingWordKind 用途为识别支持独立上传旧版 Word 的备案材料类别。
 // 参数 kind 为当前材料类别。
-// 返回值 备案表、定级报告或直传备案文档时为真。
+// 返回值 备案表、定级报告或直传备案文档返回真。
 func isFilingWordKind(kind string) bool {
 	return kind == "filing_form" || kind == "classification_report" || kind == filingpolicy.DirectDocumentKind
 }
@@ -88,7 +88,7 @@ func (h endpoint) filingMaterialTextFromScope(w http.ResponseWriter, r *http.Req
 	isPackage := item.Kind == "filing_package" && extension == ".zip"
 	isWord := extension == ".doc" || extension == ".docx"
 	if !isPackage && (member != "" || !isWord || !review && !isFilingWordKind(item.Kind)) {
-		httpx.Error(w, 415, "unsupported_filing_word", "请选择备案表或定级报告的 DOC、DOCX 文件，或备案材料包。")
+		httpx.Error(w, 415, "unsupported_filing_word", "请选择 DOC、DOCX 格式的备案表、定级报告或备案文档，也可选择备案材料包。")
 		return
 	}
 	file, err := openAttachment(h.service.attachmentDir, item.fileKey)
@@ -117,7 +117,7 @@ func (h endpoint) filingMaterialTextFromScope(w http.ResponseWriter, r *http.Req
 	httpx.JSON(w, 200, itemResponse[filingTextDocument]{Items: documents})
 }
 
-// filingTextDocuments 解析单件 Word，或从已保存备案 ZIP 分别读取两类正式材料。
+// filingTextDocuments 用途为解析独立备案 Word 原件或归档中的正式材料。
 // 参数 source 为受控附件，item 为外层附件元数据，isPackage 为备案 ZIP 标识，member 为指定成员路径。
 // 返回值 与实际材料一一对应的解析结果，或文件解析错误。
 func filingTextDocuments(source io.ReaderAt, item Attachment, isPackage bool, member string) ([]filingTextDocument, error) {
@@ -128,6 +128,8 @@ func filingTextDocuments(source io.ReaderAt, item Attachment, isPackage bool, me
 			category = filingPackageForm
 		case "classification_report":
 			category = filingPackageReport
+		case filingpolicy.DirectDocumentKind:
+			category = filingpolicy.DirectDocumentLabel
 		}
 		file, err := parseFilingWord(source, item.Size, item.FileName, category)
 		if err != nil {

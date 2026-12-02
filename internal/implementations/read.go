@@ -117,7 +117,7 @@ func retestHandoffSQL(institution string) string {
 	 AND (a.after_values->>'assessmentOrg') COLLATE "C" = ` + institution + `)`
 }
 
-// filingChoices 用途 按现有归属或换机构草稿授权读取可关联的有效备案。
+// filingChoices 用途为按现有归属或换机构草稿授权读取可关联的有效备案。
 // 参数 ctx 控制查询并携带运营者范围，institution 为可选机构归属，q、filingID 为已校验筛选。
 // 返回值 可关联备案的必要字段或数据库错误。
 func (s *Service) filingChoices(ctx context.Context, institution, q, filingID string) ([]choice, error) {
@@ -174,7 +174,7 @@ func resubmitAvailableAt(withdrawnAt *time.Time, now time.Time) *time.Time {
 	return nil
 }
 
-// readQuota 用途 为备案所属、获准换入或已有报备关联的机构读取有效备案的额度。
+// readQuota 用途为查询所属、获准换入或已有报备关联的机构可读的额度及冷却期限。
 // 参数 ctx 控制查询，filingID 为备案标识，institution 为可选机构归属。
 // 返回值 年度额度或不可关联错误。
 func (s *Service) readQuota(ctx context.Context, filingID, institution string) (quota, error) {

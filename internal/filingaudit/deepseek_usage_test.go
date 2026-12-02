@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// TestDeepSeekUsage 验证计量只读取响应元数据，保留模型正文和完成校验。
+// TestDeepSeekUsage 用途 验证计量只读取响应元数据，保留模型正文和完成校验。
 // 参数 t 提供脱敏的请求、响应和用量观察器。
 // 返回值 无。
 func TestDeepSeekUsage(t *testing.T) {
@@ -155,7 +155,7 @@ func TestDeepSeekUsage(t *testing.T) {
 	}
 }
 
-// TestDeepSeekUsageTransportError 验证无响应时也计入一次调用。
+// TestDeepSeekUsageTransportError 用途 验证无响应时也计入一次调用。
 // 参数 t 提供已关闭的本地服务和计量断言。
 // 返回值 无。
 func TestDeepSeekUsageTransportError(t *testing.T) {

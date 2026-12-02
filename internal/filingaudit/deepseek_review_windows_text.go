@@ -146,8 +146,14 @@ func windowSourceRules(source promptSource, rules []Rule) []string {
 	case source.Matrix != nil:
 		return []string{"protection_level"}
 	case source.BusinessSection != "" && (source.Structure == nil || source.Structure.Table == 0):
-		// 业务正文同时提供系统互联、资产部署和数据调用的依据。
-		return []string{"business_description", "assets", "carried_data"}
+		text := comparable(source.Text)
+		var matching []string
+		for _, rule := range rules {
+			if businessWindowRuleMatches(text, rule.ID) {
+				matching = append(matching, rule.ID)
+			}
+		}
+		return matching
 	}
 	// 普通段落和表格单元格的关键词无法排除其他业务含义。
 	matching := make([]string, 0, len(rules))
@@ -155,6 +161,32 @@ func windowSourceRules(source promptSource, rules []Rule) []string {
 		matching = append(matching, rule.ID)
 	}
 	return matching
+}
+
+// businessWindowRuleMatches 用途 为业务正文保留其明确涉及的其他审核规则。
+// 参数 text 为去除版式差异的原文，ruleID 为当前审核规则。
+// 返回值 原文包含本规则适用线索时为真。
+func businessWindowRuleMatches(text, ruleID string) bool {
+	switch ruleID {
+	case "business_description", "assets", "carried_data":
+		// 业务正文同时提供系统互联、资产部署和数据调用的依据。
+		return true
+	case "protection_level":
+		return containsOne(text, labels["level"]) || degreePhrase.MatchString(text) ||
+			containsOne(text, []string{"保护级别", "最终等级", "定级为", "等保等级", "等保级别"})
+	case "responsible_person":
+		if containsOne(text, []string{"安全责任人", "安全负责人"}) {
+			return true
+		}
+	case "responsible_entity":
+		if containsOne(text, []string{"建设单位", "运维单位", "安全保护义务"}) {
+			return true
+		}
+	case "filing_certificate":
+		return containsOne(text, labels["cloud"]) || containsOne(text, labels["bigdata"]) ||
+			containsOne(text, []string{"备案证明", "备案凭证"})
+	}
+	return containsOne(text, followupRuleKeywords(ruleID, nil))
 }
 
 // reviewDocumentWindows 用途 为有界摘录裁剪过的原件补查各分块，保留前序单件审核及续审语义。

@@ -61,7 +61,7 @@ func (s *Service) createReport(ctx context.Context, institution string, item cre
 	return finish(ctx, tx, result, storedRecord{}, command{Action: "create"}, operator, s.now())
 }
 
-// editReport 用途为校验版本、经办权限及时间边界，再更新报备。
+// editReport 用途为在版本、经办权限和计划时限约束内更新报备。
 // 参数 ctx 控制写入，id 为记录标识，institution 为可选机构范围，patch 为新字段和已见版本。
 // 返回值 新版本及数据库或领域错误。
 func (s *Service) editReport(ctx context.Context, id, institution string, patch patchInput) (mutation, error) {
@@ -116,8 +116,8 @@ func (s *Service) editReport(ctx context.Context, id, institution string, patch 
 	return finish(ctx, tx, result, record, command{Action: "edit"}, operator, now)
 }
 
-// editSubmittedPlan 用途 更新未受理报备的计划，并核对已关联的备案仍然有效。
-// 参数 ctx、tx 控制持锁事务，record 为报备，operator 为经办人，item 和 now 为拟改内容及时间。
+// editSubmittedPlan 用途为修订未受理的报备计划并核对已关联的备案仍然有效。
+// 参数 ctx、tx 控制持锁事务，record 为报备，operator 为经办人，item 和 now 为新计划及时刻。
 // 返回值 已更新记录的版本，或规则与持久化错误。
 func editSubmittedPlan(ctx context.Context, tx pgx.Tx, record storedRecord,
 	operator string, item input, now time.Time,
@@ -156,7 +156,7 @@ func matchesSubmittedIdentity(record storedRecord, item input) bool {
 		(item.ReporterID == nil || *item.ReporterID == reporterIdentifier(record))
 }
 
-// editableFiling 用途 根据当前报备状态确定可编辑的备案关联并读取备案快照。
+// editableFiling 用途为按报备状态确定可编辑的关联并读取备案快照。
 // 参数 ctx 控制锁定，tx 为当前事务，record 为现有报备，institution、operator 为经办范围及标记，item 为拟更新字段。
 // 返回值 对应的备案快照或冲突原因。
 func editableFiling(ctx context.Context, tx pgx.Tx, record storedRecord, institution, operator string, item *input) (choice, error) {
@@ -308,7 +308,7 @@ func checkInstitutionAction(record storedRecord, operator, action string) error 
 	return nil
 }
 
-// prepareSubmission 用途 在备案行锁下核对机构报备的关联信息、提交冷却及首次提交额度。
+// prepareSubmission 用途为在备案行锁下核对关联信息、冷却期限及首次占用额度。
 // 参数 ctx 控制查询，tx 为当前事务，record 为待提交记录，institution 为机构范围，now 为提交时刻。
 // 返回值 备案失效、冷却未结束、年度额度用尽或查询错误。
 func prepareSubmission(ctx context.Context, tx pgx.Tx, record *storedRecord, institution string, now time.Time) error {
@@ -454,9 +454,9 @@ func lockScopedFiling(ctx context.Context, tx pgx.Tx, id, institution string, ac
 	return lockImplementationFiling(ctx, tx, id, nil, institution, active, handoff)
 }
 
-// lockImplementationFiling 用途为按已知标识或三项精确填报信息锁定备案。
-// 参数 ctx、tx 为事务环境，id 为备案标识，manual 为跨机构精确匹配的三项填报信息，
-// institution 限定标识查询的机构范围，active 要求备案有效，handoff 允许已获授权的变更报备。
+// lockImplementationFiling 用途为按已知标识或三项精确填报信息核对和锁定备案。
+// 参数 ctx、tx 为事务环境，id 为备案标识，manual 为三项填报信息，
+// institution 限定标识查询范围，active 要求备案有效，handoff 允许已获授权的变更报备。
 // 返回值 备案快照，或未匹配和数据库错误。
 func lockImplementationFiling(ctx context.Context, tx pgx.Tx, id string, manual *filingIdentity,
 	institution string, active, handoff bool) (choice, error) {

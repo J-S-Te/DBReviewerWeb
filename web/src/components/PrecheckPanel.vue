@@ -125,7 +125,7 @@ async function start(fromScratch = false) {
  */
 async function cancel() {
   const job = latest.value
-  if (!job || !hasActiveJob.value || cancelling.value) return
+  if (!job || !hasActiveJob.value || cancelling.value || loading.value) return
   const current = renewRequest()
   cancelling.value = true
   failure.value = ''
@@ -174,7 +174,8 @@ onBeforeUnmount(() => {
         <button v-if="latest" class="button neutral small" type="button" :disabled="startDisabled" @click="start(true)">
           <LoaderCircle v-if="starting === 'fresh'" class="spinner" :size="16" aria-hidden="true" />从头重新预审
         </button>
-        <button v-if="hasActiveJob" class="button neutral small" type="button" :disabled="cancelling" @click="cancel">
+        <button v-if="hasActiveJob" class="button neutral small" type="button"
+          :disabled="cancelling || loading" @click="cancel">
           <LoaderCircle v-if="cancelling" class="spinner" :size="16" aria-hidden="true" />立即结束审核
         </button>
       </div>

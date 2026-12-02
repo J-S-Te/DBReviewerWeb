@@ -229,6 +229,16 @@ func TestDirectAuditRoutingKeepsUncertainMaterialVisible(t *testing.T) {
 			[]string{"目录", "定级报告", "一、定级对象描述", "备案表", "备案单位", "3"}, true},
 		{"无正式标题保留旧文件名回退并提供缺口", filingpolicy.DirectDocumentKind,
 			"备案表.docx", "filing_form", []string{"已填单位：示例单位"}, true},
+		{"通用文件名按正文识别专家意见", filingpolicy.DirectDocumentKind, "补充材料.docx",
+			filingaudit.ExpertOpinion, []string{"定级评审专家意见", "专家结论：同意定级"}, false},
+		{"保留目录之前的辅助材料标题", filingpolicy.DirectDocumentKind, "补充材料.docx",
+			filingaudit.ExpertOpinion, []string{"定级评审专家意见", "目录", "一、专家结论"}, false},
+		{"目录中的辅助材料标题不触发分类", filingpolicy.DirectDocumentKind, "补充材料.docx",
+			filingpolicy.DirectDocumentKind, []string{"目录", "定级评审专家意见"}, true},
+		{"标准文件名识别委托书", filingpolicy.DirectDocumentKind, "备案授权书.docx",
+			filingaudit.AuthorizationLetter, []string{"授权受托单位办理备案手续。"}, false},
+		{"辅助材料文件名不覆盖正式主件标题", filingpolicy.DirectDocumentKind, "备案授权书.docx",
+			"filing_form", []string{"网络安全等级保护备案表", "备案单位：示例单位"}, false},
 		{"已登记分件不重新分类", "filing_form", "定级报告.docx", "filing_form",
 			[]string{"网络安全等级保护定级报告", "一、定级对象描述"}, false},
 	} {
@@ -356,8 +366,13 @@ func readRoutingWord(t *testing.T, kind, filename string, lines ...string) []fil
 		}
 		for i := range docs {
 			doc := &docs[i]
-			if doc.Kind != "filing_form" && doc.Kind != "classification_report" || len(doc.Lines) == 0 {
-				t.Fatalf("取证应位于已确定类别和正文范围之后，得到 %+v", doc)
+			switch doc.Kind {
+			case directAuditForm, directAuditReport, filingaudit.ExpertOpinion, filingaudit.AuthorizationLetter:
+			default:
+				t.Fatalf("取证前应已确定材料类别，得到 %+v", doc)
+			}
+			if len(doc.Lines) == 0 {
+				t.Fatalf("取证前应已确定正文范围，得到 %+v", doc)
 			}
 			doc.LocalTopologyText = []filingaudit.TopologyText{{Location: doc.Lines[0].Location, Text: "测试证据"}}
 		}
