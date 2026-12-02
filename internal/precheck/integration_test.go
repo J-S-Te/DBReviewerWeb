@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -175,8 +176,12 @@ func TestRecommendationReadsStoredAndArchivedIssues(t *testing.T) {
 		t.Fatal(err)
 	}
 	issues := []filingaudit.Issue{
-		{ID: "first", RuleID: "protection_level", Kind: "defect", Status: "confirmed", Message: "业务等级填错"},
-		{ID: "second", RuleID: "protection_level", Kind: "cross_defect", Status: "confirmed", Message: "最终等级不一致"},
+		{ID: strings.Repeat("a", 64), RuleID: "protection_level", Kind: "defect",
+			Status: "confirmed", Message: "业务等级填错"},
+		{ID: strings.Repeat("b", 64), RuleID: "protection_level", Kind: "cross_defect",
+			Status: "confirmed", Message: "最终等级不一致"},
+		{ID: strings.Repeat("c", 64), RuleID: "classification_date", Kind: "pending",
+			Status: "pending", Message: "核对定级报告原件日期"},
 	}
 	_, err = pool.Exec(t.Context(), `UPDATE filing_prechecks
 		SET status='succeeded', audit_issues=$1, audit_coverage='{"status":"complete"}' WHERE id=$2`, issues, first.ID)
@@ -196,9 +201,16 @@ func TestRecommendationReadsStoredAndArchivedIssues(t *testing.T) {
 		if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
 			t.Fatal(err)
 		}
-		if recommendation := result.Advice; recommendation == nil ||
-			recommendation.ConfirmedIssueCount != 2 || recommendation.Action != "correct" {
+		recommendation := result.Advice
+		if recommendation == nil || recommendation.Action != "correct" ||
+			recommendation.ConfirmedIssueCount != 2 || len(recommendation.ConfirmedIssues) != 2 ||
+			recommendation.PendingIssueCount != 1 || len(recommendation.PendingIssues) != 1 {
 			t.Fatalf("%s批次丢失独立问题：%+v", stage, recommendation)
+		}
+		if recommendation.ConfirmedIssues[0].ID != issues[0].ID ||
+			recommendation.ConfirmedIssues[1].ID != issues[1].ID ||
+			recommendation.PendingIssues[0].ID != issues[2].ID {
+			t.Fatalf("%s批次未保留原逐条问题标识：%+v", stage, recommendation)
 		}
 		if stage == "当前" {
 			next, err := service.Start(t.Context(), filing)
@@ -225,8 +237,8 @@ func TestRecommendationDistinguishesLegacyAndEmptyIssueSnapshots(t *testing.T) {
 	checks := []filingaudit.Result{{RuleID: "assets", Status: "manual", Message: "资产边界需看图核验"}}
 	fixtures := []struct {
 		snapshot any
-		expected int
-	}{{nil, 1}, {[]filingaudit.Issue{}, 0}}
+		legacy   bool
+	}{{nil, true}, {[]filingaudit.Issue{}, false}}
 	for _, fixture := range fixtures {
 		if _, err := pool.Exec(t.Context(), `UPDATE filing_prechecks
 			SET status='succeeded', audit_issues=$1, check_results=$2 WHERE id=$3`, fixture.snapshot, checks, job.ID); err != nil {
@@ -236,8 +248,11 @@ func TestRecommendationDistinguishesLegacyAndEmptyIssueSnapshots(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if advice := recommendReview(result); advice == nil || advice.PendingIssueCount != fixture.expected {
-			t.Fatalf("快照 %v 的待核问题数错误：%+v", fixture.snapshot, advice)
+		advice := recommendReview(result)
+		if advice == nil || advice.RuleCounts.Pending != 1 || advice.PendingIssueCount != 0 ||
+			len(advice.PendingIssues) != 0 || (result.Issues == nil) != fixture.legacy ||
+			strings.Contains(advice.Summary, "规则级人工复核提示为被测对象资产") != fixture.legacy {
+			t.Fatalf("快照 %v 未保留规则级结论及快照边界：%+v", fixture.snapshot, advice)
 		}
 	}
 }

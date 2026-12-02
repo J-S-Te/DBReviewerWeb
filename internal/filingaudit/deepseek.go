@@ -251,14 +251,16 @@ func (d *DeepSeek) complete(ctx context.Context, body []byte, validate func([]by
 	usage := Usage{Model: d.config.Model, Stage: stage, Outcome: "transport_error"}
 	var requestSettings struct {
 		ReasoningEffort string `json:"reasoning_effort"`
+		MaxTokens       int    `json:"max_tokens"`
 	}
 	_ = json.Unmarshal(body, &requestSettings)
 	usage.ReasoningEffort = requestSettings.ReasoningEffort
 	if usage.ReasoningEffort == "" {
 		usage.ReasoningEffort = "high" // 未指定档位的请求使用 DeepSeek 的默认思考强度。
 	}
-	started := time.Now()
 	if observe, _ := ctx.Value(usageObserverKey).(func(context.Context, Usage)); observe != nil {
+		usage.Trace = modelCallTrace(ctx, body, stage, time.Now())
+		usage.Trace.MaxTokens = requestSettings.MaxTokens
 		defer func() {
 			if d.key != "" && strings.Contains(usage.RequestID, d.key) {
 				usage.RequestID = ""
@@ -266,6 +268,7 @@ func (d *DeepSeek) complete(ctx context.Context, body []byte, validate func([]by
 			observe(ctx, usage)
 		}()
 	}
+	started := time.Now()
 	raw, err := d.readCompletion(request, &usage)
 	usage.DurationMS = time.Since(started).Milliseconds()
 	if errors.Is(err, modelOutputLimit) && stage == SummarizingReview {
@@ -276,6 +279,9 @@ func (d *DeepSeek) complete(ctx context.Context, body []byte, validate func([]by
 		hasInvalidEvidence, validationErr := validate(raw)
 		if validationErr != nil {
 			usage.Validation = "invalid"
+			if errors.Is(validationErr, modelIncomplete) || errors.Is(validationErr, errSummaryPartiallyVerified) {
+				usage.Validation = "incomplete"
+			}
 			if err != nil {
 				return nil, err
 			}
@@ -411,7 +417,7 @@ func verifiedAIItem(item aiItem, index map[string]preparedSource) Result {
 			if finding.Source == "local_rules" {
 				changes = append(changes, filingAdjustment{raw.Text, finding})
 			}
-			if finding.Kind != "checked" {
+			if finding.Kind != "checked" || item.RuleID == "assets" && topologyCheckedFinding(finding) {
 				result.findings = mergeReviewFindings(result.findings, []reviewFinding{finding})
 			}
 		}

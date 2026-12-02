@@ -179,7 +179,7 @@ func assessRuleGroup(ctx context.Context, store ReviewCheckpoints, scope string,
 			}
 		}
 	}
-	for range 2 {
+	for attempt := range 2 {
 		missing := slices.DeleteFunc(slices.Clone(rules), func(r Rule) bool { return accepted[r.ID].RuleID != "" })
 		if len(missing) == 0 {
 			break
@@ -189,7 +189,13 @@ func assessRuleGroup(ctx context.Context, store ReviewCheckpoints, scope string,
 				return nil, err
 			}
 		}
-		items, err := assess(ctx, group, missing)
+		reason := ""
+		if attempt != 0 {
+			reason = "missing_rules"
+		} else if len(missing) != len(rules) {
+			reason = "checkpoint"
+		}
+		items, err := assess(withUsageScope(ctx, key, reason), group, missing)
 		putRuleResults(accepted, items)
 		if store != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, ErrReviewCheckpoint) {
 			verified := orderedRules(accepted, groupRules)

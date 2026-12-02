@@ -504,7 +504,7 @@ onBeforeUnmount(() => {
                   <div class="review-rule-result">
                     <template v-if="check">
                       <strong class="review-status" :data-status="check.status">
-                        {{ source === 'deepseek' ? 'AI 预审' : '规则预审' }} · {{ checkLabels[check.status] }}
+                        {{ source === 'deepseek' ? 'AI 规则级预审' : '规则预审' }} · {{ checkLabels[check.status] }}
                       </strong>
                       <FilingReviewMessage :message="check.message" :status="check.status" />
                       <ul v-if="citations.length" class="review-evidence" aria-label="审核依据">
