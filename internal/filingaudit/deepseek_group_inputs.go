@@ -372,30 +372,26 @@ func (d *DeepSeek) summarizeGroups(ctx context.Context, reviews []summaryFile, s
 		items []Result
 		err   error
 	}
-	outcomes := make([]groupOutcome, len(auditRuleGroups))
-	var workers sync.WaitGroup
-	for index, group := range auditRuleGroups {
-		group.rules = slices.DeleteFunc(slices.Clone(group.rules), func(id string) bool {
-			return !slices.ContainsFunc(remaining, func(rule Rule) bool { return rule.ID == id })
-		})
-		if len(group.rules) == 0 {
-			continue
-		}
-		workers.Go(func() {
-			partial := make(map[string]Result)
-			review := boundedSummaryGroup{group, reviews, sources, confirmed, unit, scope, store}
-			items, err := assessOneGroup(ctx, store, scope, group, 0, nil,
-				func(callCtx context.Context, _ ruleGroup, rules []Rule) ([]Result, error) {
-					return d.summarizeBoundedGroup(callCtx, review, rules, partial)
-				})
-			putRuleResults(partial, items)
-			outcomes[index] = groupOutcome{orderedRules(partial, catalog), err}
-			if err != nil && !recoverableGroupError(err) {
-				cancel(err)
-			}
-		})
+	var groups []ruleGroup
+	if len(remaining) > 0 {
+		groups = selectedAuditRuleGroups(remaining)
 	}
-	workers.Wait()
+	outcomes := make([]groupOutcome, len(groups))
+	run := func(index int) {
+		group := groups[index]
+		partial := make(map[string]Result)
+		review := boundedSummaryGroup{group, reviews, sources, confirmed, unit, scope, store}
+		items, err := assessOneGroup(ctx, store, scope, group, 0, nil,
+			func(callCtx context.Context, _ ruleGroup, rules []Rule) ([]Result, error) {
+				return d.summarizeBoundedGroup(callCtx, review, rules, partial)
+			})
+		putRuleResults(partial, items)
+		outcomes[index] = groupOutcome{orderedRules(partial, catalog), err}
+		if err != nil && !recoverableGroupError(err) {
+			cancel(err)
+		}
+	}
+	d.runSummaryGroups(ctx, groups, run)
 	items := make(map[string]Result)
 	var deferred error
 	for _, outcome := range outcomes {
@@ -406,6 +402,45 @@ func (d *DeepSeek) summarizeGroups(ctx context.Context, reviews []summaryFile, s
 		deferred = cause
 	}
 	return orderedRules(items, catalog), deferred
+}
+
+// runSummaryGroups 用途 保证独立 max 安全保护等级组进入已有名额的首批派发。
+// 参数 ctx 为终审上下文，groups 为待审组，run 为处理指定目录下标的审核函数。
+// 返回值 无，等待已派发的组完成或结束。
+func (d *DeepSeek) runSummaryGroups(ctx context.Context, groups []ruleGroup, run func(int)) {
+	var workers sync.WaitGroup
+	priority := slices.IndexFunc(groups, func(group ruleGroup) bool {
+		return slices.Equal(group.rules, []string{"protection_level"}) &&
+			d.reasoningForRules(SummarizingReview, group.selectedRules()) == "max"
+	})
+	if priority < 0 {
+		for index := range groups {
+			workers.Go(func() { run(index) })
+		}
+		workers.Wait()
+		return
+	}
+
+	// 一次只派发现有请求名额所能容纳的组，其余按目录顺序补位。
+	queue := make(chan int, len(groups))
+	queue <- priority
+	for index := range groups {
+		if index != priority {
+			queue <- index
+		}
+	}
+	close(queue)
+	for range min(maxConcurrentModelRequests, len(groups)) {
+		workers.Go(func() {
+			for index := range queue {
+				if ctx.Err() != nil {
+					return
+				}
+				run(index)
+			}
+		})
+	}
+	workers.Wait()
 }
 
 // serializedReviewCheckpoints 保证并发单件和终审请求串行访问检查点。

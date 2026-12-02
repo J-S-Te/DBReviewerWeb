@@ -11,6 +11,7 @@ import (
 
 const summaryInputLimit = 240 << 10
 const summaryMessageLimit = 800
+const protectionSummaryOutputTokens = 32 << 10
 
 type boundedSummaryGroup struct {
 	group     ruleGroup
@@ -235,15 +236,21 @@ func (d *DeepSeek) summarizeMaterialPart(ctx context.Context, part boundedSummar
 		})
 }
 
-// requestBoundedSummaryGroup 用途为执行组内终审并核验结果，单项截断时允许扩大输出后重试一次。
+// requestBoundedSummaryGroup 用途为执行组内终审并核验证据，等级核对可使用较充足的首发额度。
 // 参数 ctx、input、sources、rules、scope、store 为任务、限长输入、真实原文、规则、来源范围及租约存储。
 // 返回值 通过本轮校验的检查项或请求错误，截断前全组已核验时可完成本组。
 func (d *DeepSeek) requestBoundedSummaryGroup(ctx context.Context, input []byte,
 	sources []preparedSource, rules []Rule, scope string, store ReviewCheckpoints,
 ) ([]Result, error) {
 	instructions := groupedSystemPrompt(auditSystemPrompt + summaryPromptForRules(rules))
-	wire, err := json.Marshal(completionInput{d.config.Model, d.reasoningForRules(SummarizingReview, rules),
-		d.outputBudget(SummarizingReview), []aiMessage{{"system", instructions}, {"user", string(input)}},
+	effort := d.reasoningForRules(SummarizingReview, rules)
+	budget := d.outputBudget(SummarizingReview)
+	if len(rules) == 1 && rules[0].ID == "protection_level" && effort == "max" &&
+		d.config.SummaryMaxTokens == 0 && budget == defaultDeepSeekConfig().MaxTokens {
+		budget = max(budget, min(protectionSummaryOutputTokens, d.retryOutputBudget()))
+	}
+	wire, err := json.Marshal(completionInput{d.config.Model, effort,
+		budget, []aiMessage{{"system", instructions}, {"user", string(input)}},
 		map[string]string{"type": "json_object"}})
 	if err != nil {
 		return nil, err
