@@ -77,3 +77,123 @@ export function fitWordCellPictures(frame: HTMLIFrameElement) {
     slot.dataset.wordPictureFitted = ''
   }
 }
+
+type RenderedWordNode = {
+  type?: string
+  name?: string
+  src?: string
+  children?: RenderedWordNode[]
+}
+
+type RenderedWordImageLink = { id: string; target: string; type: string; targetMode?: string }
+type RenderedWordMainPart = { path: string; body?: RenderedWordNode; rels?: RenderedWordImageLink[] }
+type RenderedWordDocument = {
+  documentPart?: RenderedWordMainPart
+  loadDocumentImage?: (id: string, part: RenderedWordMainPart) => Promise<string | null>
+}
+type WordImageParagraph = { markers: string[]; links: string[] }
+
+/**
+ * 用途 在版式 DOM 序列化前为可核验原图登记原始段号和媒体成员名。
+ * 参数 page 为 docx-preview 构造的版式，anchorPrefix 为服务端书签前缀，rendered 为同一次渲染返回的 Word 结构。
+ * 返回值 完成图片标记的异步任务，未能唯一核验的节点保持原样。
+ */
+export async function markWordCitationPictures(page: HTMLElement, anchorPrefix: string, rendered: unknown): Promise<void> {
+  if (!/^filing_review_[a-f0-9]{16}_$/.test(anchorPrefix) || !rendered || typeof rendered !== 'object') return
+  const word = rendered as RenderedWordDocument
+  const part = word.documentPart
+  if (part?.path !== 'word/document.xml' || !part.body || !Array.isArray(part.rels) ||
+    typeof word.loadDocumentImage !== 'function') return
+
+  const paragraphs = new Map<string, WordImageParagraph | undefined>()
+  collectWordPictureParagraphs(part.body, anchorPrefix, paragraphs)
+  const nodes = new Map<string, HTMLElement | undefined>()
+  for (const marker of page.querySelectorAll<HTMLElement>('section.docx > article [id]')) {
+    if (!marker.id.startsWith(anchorPrefix) || !paragraphs.has(marker.id)) continue
+    nodes.set(marker.id, nodes.has(marker.id) ? undefined : marker.closest('p') ?? undefined)
+  }
+  const relationships = new Map<string, string | undefined>()
+  for (const link of part.rels) {
+    relationships.set(link.id, relationships.has(link.id) ? undefined : wordPictureFilename(link))
+  }
+  const cache = new Map<string, Promise<string | undefined>>()
+  for (const [marker, element] of nodes) {
+    const paragraph = paragraphs.get(marker)
+    if (!element || !paragraph) continue
+    const images = [...element.querySelectorAll<HTMLImageElement>('img')]
+      .filter(image => image.closest('p') === element)
+    if (!images.length) continue
+    const sources = await wordPictureDataUrls(word, part, paragraph.links, relationships, cache)
+    for (const image of images) {
+      const src = image.getAttribute('src')
+      const name = src && sources.get(src)
+      if (!name || images.filter(other => other.getAttribute('src') === src).length !== 1) continue
+      image.dataset.wordPictureParagraph = marker.slice(anchorPrefix.length)
+      image.dataset.wordPictureName = name
+    }
+  }
+}
+
+/**
+ * 用途 在固定版本 docx-preview 的正文树中绑定生成的段落书签与 DrawingML 图片关系。
+ * 参数 node、prefix、paragraphs、current 为正文节点、书签前缀、匹配结果和当前段落内状态。
+ * 返回值 无，重复书签或段内有多个定位标记时不登记该段。
+ */
+function collectWordPictureParagraphs(node: RenderedWordNode, prefix: string,
+  paragraphs: Map<string, WordImageParagraph | undefined>, current?: WordImageParagraph,
+) {
+  const paragraph = node.type === 'paragraph' ? { markers: [], links: [] } as WordImageParagraph : current
+  if (paragraph && node.type === 'bookmarkStart' && node.name?.startsWith(prefix) &&
+    /^[1-9][0-9]*$/.test(node.name.slice(prefix.length))) paragraph.markers.push(node.name)
+  if (paragraph && node.type === 'image' && node.src) paragraph.links.push(node.src)
+  for (const child of node.children ?? []) collectWordPictureParagraphs(child, prefix, paragraphs, paragraph)
+  if (node.type === 'paragraph' && paragraph) {
+    for (const marker of paragraph.markers) {
+      paragraphs.set(marker, paragraphs.has(marker) || paragraph.markers.length !== 1 ? undefined : paragraph)
+    }
+  }
+}
+
+/**
+ * 用途 从正规正文图像关系提取原件 word/media 的直属成员名。
+ * 参数 link 为同一正文部件解析的图像关系。
+ * 返回值 可用于原图匹配的文件名，外链及歧义路径忽略。
+ */
+function wordPictureFilename(link: RenderedWordImageLink) {
+  if (!link.id || (link.targetMode && link.targetMode !== 'Internal') ||
+    !/^http:\/\/(?:schemas\.openxmlformats\.org\/officeDocument\/2006\/relationships|purl\.oclc\.org\/ooxml\/officeDocument\/relationships)\/image$/.test(link.type) ||
+    /[?#\\\x00-\x1f\x7f]/u.test(link.target)) return
+  try {
+    const match = /^(?:media\/|\/word\/media\/)([^/\\\x00-\x1f\x7f]+)$/u.exec(decodeURIComponent(link.target))
+    const name = match?.[1]
+    return name && name !== '.' && name !== '..' ? name : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * 用途 用固定版 docx-preview 实际渲染所使用的 data URL 核对同一段的原图关系。
+ * 参数 word、part 为已渲染的 Word 结构及正文部件，links、relationships、cache 为该段关系及字节读取缓存。
+ * 返回值 按实际图像数据索引的原件媒体名，同段多处数据完全相同时保留歧义。
+ */
+async function wordPictureDataUrls(word: RenderedWordDocument, part: RenderedWordMainPart, links: string[],
+  relationships: Map<string, string | undefined>, cache: Map<string, Promise<string | undefined>>,
+) {
+  const sources = new Map<string, string | undefined>()
+  const byRelation = await Promise.all(links.map(async id => {
+    const name = relationships.get(id)
+    if (!name) return
+    if (!cache.has(id)) {
+      cache.set(id, Promise.resolve().then(() => word.loadDocumentImage?.(id, part))
+        .then(value => value && /^data:image\/[a-z0-9.+-]+;base64,/i.test(value) ? value : undefined)
+        .catch(() => undefined))
+    }
+    const src = await cache.get(id)
+    return src ? { src, name } : undefined
+  }))
+  for (const picture of byRelation) {
+    if (picture) sources.set(picture.src, sources.has(picture.src) ? undefined : picture.name)
+  }
+  return sources
+}

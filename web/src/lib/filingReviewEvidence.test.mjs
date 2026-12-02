@@ -13,8 +13,19 @@ test('本地发现的拓扑图可沿备案包成员和原始段号打开 Word �
   const evidence = { attachmentId: 'package', fileName: '备案.zip / 报告/定级报告.docx',
     kind: 'image_location', location: '第 11 段 · 内嵌图像 image1.png', quote: 'R02 的原图位置' }
   assert.deepEqual(wordEvidenceTarget(evidence, [attachment]), {
-    attachment, member: '报告/定级报告.docx', paragraph: 11, quote: undefined,
+    attachment, member: '报告/定级报告.docx', paragraph: 11, quote: undefined, pictureName: 'image1.png',
   })
+})
+
+test('拓扑图引用保留所指的媒体文件，排除图像区域说明与正文', () => {
+  const attachment = { id: 'report', kind: 'classification_report', fileName: '定级报告.docx' }
+  const evidence = { attachmentId: 'report', fileName: attachment.fileName, location: '第 11 段 · 内嵌图像 image1.png · assets 图像区域 (0,0 1620×1080)',
+    kind: 'image', quote: '可定位的设备观察' }
+  assert.equal(wordEvidenceTarget(evidence, [attachment]).pictureName, 'image1.png')
+  assert.equal(wordEvidenceTarget({ ...evidence,
+    location: '第 11 段 · 内嵌图像 网络 · 拓扑.png · assets 图像区域 (0,0 1620×1080)',
+  }, [attachment]).pictureName, '网络 · 拓扑.png')
+  assert.equal(wordEvidenceTarget({ ...evidence, location: '第 12 段', kind: undefined }, [attachment]).pictureName, undefined)
 })
 
 test('旧版 DOC 的拓扑证据可定位归档批准区域和直传原图的段号', () => {
