@@ -183,8 +183,16 @@ func TestRecommendationReadsStoredAndArchivedIssues(t *testing.T) {
 		{ID: strings.Repeat("c", 64), RuleID: "classification_date", Kind: "pending",
 			Status: "pending", Message: "核对定级报告原件日期"},
 	}
+	coverage := &filingaudit.Coverage{Status: "complete", Subchecks: []filingaudit.AuditSubcheck{
+		{RuleID: "classification_date", Key: "filing_form_dates", Title: "备案表定级时间与填表日期",
+			Status: "checked", Evidence: []filingaudit.Evidence{{
+				AttachmentID: "00000000-0000-4000-8000-000000000005", FileName: "合订件.docx", ScopeID: "filing_form",
+				Location: "第 11 段", Quote: "2026年10月22日",
+				WordAnchor: filingaudit.WordEvidenceAnchor{Paragraph: 11, Table: 3, Row: 4, Column: 2},
+			}}},
+	}}
 	_, err = pool.Exec(t.Context(), `UPDATE filing_prechecks
-		SET status='succeeded', audit_issues=$1, audit_coverage='{"status":"complete"}' WHERE id=$2`, issues, first.ID)
+		SET status='succeeded', audit_issues=$1, audit_coverage=$2 WHERE id=$3`, issues, coverage, first.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,6 +208,11 @@ func TestRecommendationReadsStoredAndArchivedIssues(t *testing.T) {
 		var result Job
 		if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
 			t.Fatal(err)
+		}
+		if result.Coverage == nil || len(result.Coverage.Subchecks) != 1 ||
+			len(result.Coverage.Subchecks[0].Evidence) != 1 ||
+			result.Coverage.Subchecks[0].Evidence[0] != coverage.Subchecks[0].Evidence[0] {
+			t.Fatalf("%s批次丢失子项原文定位：%+v", stage, result.Coverage)
 		}
 		recommendation := result.Advice
 		if recommendation == nil || recommendation.Action != "correct" ||

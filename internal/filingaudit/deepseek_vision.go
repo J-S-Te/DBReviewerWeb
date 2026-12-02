@@ -331,11 +331,9 @@ func (d *DeepSeek) refocusTopology(ctx context.Context, image Image, store Revie
 	if err := ctx.Err(); err != nil {
 		return prior, err
 	}
-	if err := markStarted(); err != nil {
-		return prior, err
-	}
 	var focused visualObservation
 	callCtx := withUsageAttempt(withUsageStage(ctx, ObservingImages), wire, 1, "visual_refocus", waited)
+	callCtx = withModelBeforeSend(callCtx, markStarted)
 	_, err = d.complete(callCtx, wire, func(raw []byte) (bool, error) {
 		result, validationErr := decodeVisualObservation(raw)
 		focused = result

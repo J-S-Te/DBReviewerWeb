@@ -156,17 +156,46 @@ func verifiedDatePair(formDoc, reportDoc Document, refs []Evidence, conflict boo
 			!separateMaterialSources(leftRef, rightRef) {
 			continue
 		}
-		statement := fmt.Sprintf("同一对象的%s一致，双方均为 %s", field.label, first)
-		kind, findingText := "checked", "已读取双方实填"+field.label+"。"
-		if conflict {
-			statement = fmt.Sprintf("同一对象的%s不一致，备案表为 %s，定级报告为 %s", field.label, first, second)
-			kind, findingText = "cross_defect", statement
-		}
-		resolved = append(resolved, crossDateResolution{label: field.label, statement: statement,
-			finding: reviewFinding{Kind: kind, Field: crossDateFieldPrefix + field.id, Subject: object,
-				Text: findingText, Source: "local_rules", Evidence: []Evidence{leftRef, rightRef}}})
+		resolved = append(resolved, resolvedDateField(field.id, field.label, object, first, second, leftRef, rightRef))
 	}
 	return resolved
+}
+
+// localDateResolutions 用途 从实际材料复算所有明确配对的日期，无需模型重复引用。
+// 参数 formDoc、reportDoc 为本次唯一可配对的主材料。
+// 返回值 双边身份、位置、日期口径及实际值都明确的比较结果。
+func localDateResolutions(formDoc, reportDoc Document) []crossDateResolution {
+	object := dateComparisonObject(formDoc, reportDoc)
+	if object == "" || formDoc.AttachmentID == "" || reportDoc.AttachmentID == "" {
+		return nil
+	}
+	left, right := crossMaterialDateFields(formDoc), crossMaterialDateFields(reportDoc)
+	var resolved []crossDateResolution
+	for _, field := range comparedDateFields {
+		first, leftRefs := valuesFor(left[field.id], strings.TrimSpace)
+		second, rightRefs := valuesFor(right[field.id], strings.TrimSpace)
+		if len(first) != 1 || len(second) != 1 || !separateMaterialSources(leftRefs[0], rightRefs[0]) {
+			continue
+		}
+		resolved = append(resolved, resolvedDateField(field.id, field.label, object, first[0], second[0],
+			leftRefs[0], rightRefs[0]))
+	}
+	return resolved
+}
+
+// resolvedDateField 用途 为本地和引文复核共用相同的日期比较身份和结论。
+// 参数 id、label、object 为日期口径和定级对象，first、second 为归一化日期，left、right 为双方原件。
+// 返回值 从原件值复算得到的独立日期发现。
+func resolvedDateField(id, label, object, first, second string, left, right Evidence) crossDateResolution {
+	statement := fmt.Sprintf("同一对象的%s一致，双方均为 %s", label, first)
+	kind, findingText := "checked", "已读取双方实填"+label+"。"
+	if first != second {
+		statement = fmt.Sprintf("同一对象的%s不一致，备案表为 %s，定级报告为 %s", label, first, second)
+		kind, findingText = "cross_defect", statement
+	}
+	return crossDateResolution{label: label, statement: statement,
+		finding: reviewFinding{Kind: kind, Field: crossDateFieldPrefix + id, Subject: object,
+			Text: findingText, Source: "local_rules", Evidence: []Evidence{left, right}}}
 }
 
 // dateComparisonDetails 用途 汇总实际比对日期、双边原文及可结清待核的日期身份。
@@ -321,7 +350,11 @@ func citedDateValue(candidates []value, refs []Evidence) (string, Evidence) {
 		return "", Evidence{}
 	}
 	for _, ref := range original {
-		if slices.Contains(refs, ref) {
+		if slices.ContainsFunc(refs, func(citation Evidence) bool {
+			return citation == ref || (citation.Kind == "" && ref.Kind == "" &&
+				citation.materialKey() == ref.materialKey() && citation.Location == ref.Location &&
+				dateValue(citation.Quote) == days[0] && strings.Contains(ref.Quote, citation.Quote))
+		}) {
 			return days[0], ref
 		}
 	}

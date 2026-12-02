@@ -262,6 +262,15 @@ func (d *DeepSeek) complete(ctx context.Context, body []byte, validate func([]by
 		MaxTokens       int    `json:"max_tokens"`
 	}
 	_ = json.Unmarshal(body, &requestSettings)
+	ctx, err = reserveModelRequest(ctx, int64(len(body))+int64(requestSettings.MaxTokens))
+	if err != nil {
+		return nil, err
+	}
+	if beforeSend, _ := ctx.Value(modelBeforeSendKey).(func() error); beforeSend != nil {
+		if err := beforeSend(); err != nil {
+			return nil, err
+		}
+	}
 	usage.ReasoningEffort = requestSettings.ReasoningEffort
 	if usage.ReasoningEffort == "" {
 		usage.ReasoningEffort = "high" // 未指定档位的请求使用 DeepSeek 的默认思考强度。

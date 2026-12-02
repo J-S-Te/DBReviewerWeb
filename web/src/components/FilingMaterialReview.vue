@@ -14,6 +14,7 @@ import FilingReviewMessage from './FilingReviewMessage.vue'
 const props = defineProps<{
   path: string; revision: string; attachments: Attachment[]
   checks?: FilingRuleCheck[]; source?: 'deepseek' | 'local_rules'
+  focusEvidence?: FilingRuleEvidence
 }>()
 const emit = defineEmits<{ refresh: [] }>()
 type Draft = { status: FilingReviewStatus; remark: string; baseVersion: number; saving: boolean; failure: string }
@@ -28,6 +29,7 @@ let requests = new AbortController()
 const attachmentId = ref('')
 const showAll = ref(false)
 const target = shallowRef<WordEvidenceTarget>()
+const focusedSource = computed(() => props.focusEvidence && wordEvidenceTarget(props.focusEvidence, props.attachments))
 const activeAttachment = computed(() => props.attachments.find(file => file.id === attachmentId.value) ??
   props.attachments.find(file => canPreviewWord(file)) ?? props.attachments[0])
 const checks = computed(() => new Map(props.checks?.map(check => [check.ruleId, check])))
@@ -416,6 +418,15 @@ watch(() => [props.path, props.revision] as const, ([path], before) => {
   loading.value = false
   void load()
 }, { immediate: true })
+watch(focusedSource, (source, previous) => {
+  if (!source?.paragraph) {
+    if (previous?.paragraph && !selection.value) clearCitation()
+    return
+  }
+  clearCitation()
+  target.value = source
+  attachmentId.value = source.attachment.id
+}, { immediate: true })
 watch(rows, queueHighlights, { flush: 'post' })
 watch(commentList, (list, previous) => {
   if (previous) resize?.unobserve(previous)
@@ -460,6 +471,9 @@ onBeforeUnmount(() => {
         @click="refresh"><RefreshCw :size="15" aria-hidden="true" />重新读取</button>
     </div>
     <p v-if="failure" class="form-message error-message" role="alert">{{ failure }}</p>
+    <p v-if="focusEvidence && !focusedSource?.paragraph" class="form-message warning-message" role="status">
+      这处证据暂时无法定位段落，请从材料列表查看原件。
+    </p>
     <p v-if="loading && !form" class="hint-row" role="status">正在读取逐项审核…</p>
     <div v-if="pendingMaterial" class="form-message warning-message review-material-update" role="alert">
       <p>材料已更新。以下草稿属于上一个材料版本，请先核对或复制需要保留的内容。</p>

@@ -86,6 +86,18 @@ export const filingAuditScopeLabels = {
   classification_report: '定级报告',
 } satisfies Record<FilingAuditMaterialScope, string>
 
+export type FilingRuleExecutionStatus = 'checked' | 'issue_found' | 'insufficient_evidence' |
+  'execution_failed' | 'not_applicable'
+
+export interface FilingAuditSubcheck {
+  ruleId: string
+  key: string
+  title: string
+  status: FilingRuleExecutionStatus
+  message?: string
+  evidence?: FilingRuleEvidence[]
+}
+
 export interface Precheck {
   id: string
   status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'
@@ -106,8 +118,9 @@ export interface Precheck {
     ruleExecutions?: {
       ruleId: string
       title: string
-      status: 'checked' | 'issue_found' | 'insufficient_evidence' | 'execution_failed' | 'not_applicable'
+      status: FilingRuleExecutionStatus
     }[]
+    subchecks?: FilingAuditSubcheck[]
   }
   fallbackReason?: string
   failure?: string
@@ -155,6 +168,7 @@ export interface FilingRuleEvidence {
   quote: string
   kind?: 'image' | 'image_location' | 'embedded_certificate_image_cloud' | 'embedded_certificate_image_bigdata'
   visualRegionId?: string
+  wordAnchor?: { paragraph: number; table?: number; row?: number; column?: number }
 }
 
 export interface FilingTopologyComparison {

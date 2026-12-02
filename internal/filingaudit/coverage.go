@@ -10,6 +10,7 @@ type Coverage struct {
 	Status         string          `json:"status"`
 	Gaps           []CoverageGap   `json:"gaps,omitempty"`
 	RuleExecutions []RuleExecution `json:"ruleExecutions,omitempty"`
+	Subchecks      []AuditSubcheck `json:"subchecks,omitempty"`
 }
 
 // RuleExecution 保存规则的实际执行结果，和模型返回成功、业务结论分别计量。
@@ -87,7 +88,12 @@ func (coverage *Coverage) add(doc Document, location, reason, rule, region strin
 // 参数 docs、batch、checks 为原件、模型处理结果与最终核验结果，finished 表示模型完成终审。
 // 返回值 可供人工定位未覆盖范围的批次覆盖记录。
 func AuditCoverage(docs []Document, batch BatchResult, checks []Result, finished bool) *Coverage {
-	coverage := &Coverage{Status: "complete", RuleExecutions: ruleExecutions(catalog, checks)}
+	plan := batch.SubcheckPlan
+	if plan == nil {
+		plan = PlanAuditSubchecks(docs)
+	}
+	coverage := &Coverage{Status: "complete", RuleExecutions: ruleExecutions(catalog, checks),
+		Subchecks: resolveAuditSubchecks(plan, checks)}
 	if batch.Coverage != nil {
 		coverage.Status, coverage.Gaps = batch.Coverage.Status, slices.Clone(batch.Coverage.Gaps)
 	}

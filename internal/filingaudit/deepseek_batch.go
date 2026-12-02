@@ -155,6 +155,7 @@ type BatchResult struct {
 	Coverage           *Coverage
 	IndustryType       string                 `json:"industryType,omitempty"`
 	WindowCoverage     documentWindowCoverage `json:"windowCoverage,omitempty"`
+	SubcheckPlan       []AuditSubcheck        `json:"-"`
 	comparisonFinished bool
 }
 
@@ -267,7 +268,8 @@ func (d *DeepSeek) AssessWithCheckpoints(ctx context.Context, docs []Document, u
 		return batch, err
 	}
 	batch.Checks, err = d.summarizeWithBudget(ctx, reviewed, unit, store)
-	if err != nil && len(batch.Checks) == 0 && hasModelTopologyObservation(reviewed) {
+	if err != nil && len(batch.Checks) == 0 &&
+		(hasModelTopologyObservation(reviewed) || errors.Is(err, ErrModelBatchBudget)) {
 		batch.Checks = retainedTimedOutChecks(reviewed)
 	}
 	if followupErr != nil && (err == nil || errors.Is(err, ErrSummaryIncomplete)) {
@@ -412,6 +414,11 @@ func (d *DeepSeek) reviewDocuments(ctx context.Context, docs []Document, unit Un
 				next++
 				continue
 			}
+			if errors.Is(reviewErr, ErrModelBatchBudget) {
+				// 保留可复用的单件检查点，额度不足后不再调度新的外送请求。
+				next++
+				continue
+			}
 			grouped, err := useGroupedReview(ctx, store, documentScope(keys, index), groupInitialReview(docs[index]))
 			if err != nil {
 				return nil, err
@@ -465,8 +472,12 @@ func (d *DeepSeek) reviewDocuments(ctx context.Context, docs []Document, unit Un
 				cancel()
 				return nil, err
 			}
-			if IsReviewTimeout(result.err) || result.err != nil && !IsReviewTimeout(reviewErr) &&
-				!IsSupplementalMaterial(docs[result.index].Kind) && (reviewErr == nil || !errors.Is(result.err, ErrNoEvidence)) {
+			switch {
+			case errors.Is(result.err, ErrModelBatchBudget):
+				reviewErr = ErrModelBatchBudget
+			case errors.Is(reviewErr, ErrModelBatchBudget):
+			case IsReviewTimeout(result.err) || result.err != nil && !IsReviewTimeout(reviewErr) &&
+				!IsSupplementalMaterial(docs[result.index].Kind) && (reviewErr == nil || !errors.Is(result.err, ErrNoEvidence)):
 				reviewErr = result.err
 			}
 		}
@@ -713,6 +724,9 @@ func (d *DeepSeek) summarizeReviews(ctx context.Context, files []reviewedDocumen
 		return slices.ContainsFunc(reused, func(result Result) bool { return result.RuleID == rule.ID })
 	})
 	results, err := d.requestSummary(ctx, reviews, sources, rules, requestFindings, unit, store)
+	if errors.Is(err, ErrModelBatchBudget) {
+		err = errors.Join(ErrSummaryIncomplete, err)
+	}
 	if err != nil && !errors.Is(err, ErrSummaryIncomplete) {
 		return results, err
 	}

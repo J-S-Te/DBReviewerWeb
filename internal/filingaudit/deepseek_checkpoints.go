@@ -17,7 +17,7 @@ type ReviewCheckpoints interface {
 	BeforeRequest(context.Context) error
 }
 
-const checkpointProtocol = "filing-precheck-evidence-v9"
+const checkpointProtocol = "filing-precheck-evidence-v10"
 
 // checkpointKeys 用途 按完整输入生成独立的材料及整批指纹。
 // 参数 docs 为按原件位置解析的本批材料，unit 为同次读取的名录信息。
@@ -25,6 +25,9 @@ const checkpointProtocol = "filing-precheck-evidence-v9"
 func (d *DeepSeek) checkpointKeys(docs []Document, unit Unit) (string, []string, error) {
 	common, err := fingerprint(checkpointProtocol, d.config.Model, d.config.MaxTokens, d.config.ReportMaxTokens,
 		d.config.SummaryMaxTokens, d.config.RetryMaxTokens, auditSystemPrompt, Rules(), unit)
+	if err == nil && d.config.maxTokensExplicit && d.config.MaxTokens == defaultDeepSeekConfig().MaxTokens {
+		common, err = fingerprint(common, "explicit-output-budget")
+	}
 	if err != nil {
 		return "", nil, err
 	}

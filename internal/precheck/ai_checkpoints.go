@@ -34,6 +34,7 @@ type aiExecution struct {
 	checkpointRules           map[string]checkpointProgress
 	savedRuleProgress         bool
 	aiTimeoutsWithoutProgress int
+	modelStoreTimings         *[modelStoreOperationCount]modelStoreTiming
 	err                       error
 }
 
@@ -47,9 +48,11 @@ type checkpointProgress struct {
 // 返回值 已保存的结论、是否命中及查询错误。
 func (run *aiExecution) Load(ctx context.Context, key string) (filingaudit.BatchResult, bool, error) {
 	var result filingaudit.BatchResult
+	started := time.Now()
 	err := run.service.pool.QueryRow(ctx, `SELECT result FROM filing_precheck_ai_checkpoints
 		WHERE filing_id=$1 AND policy_version=$2 AND input_key=$3 AND (NOT $4 OR job_id=$5)`,
 		run.filing, run.policy, key, run.force, run.job).Scan(&result)
+	run.noteModelStoreTime(modelCheckpointRead, started)
 	if errors.Is(err, pgx.ErrNoRows) {
 		run.rememberCheckpointRules(key, checkpointProgress{})
 		return result, false, nil
@@ -81,6 +84,7 @@ func (run *aiExecution) Save(ctx context.Context, key string, result filingaudit
 	hasNewProgress := current.reusable > previous.reusable || current.verified > previous.verified
 	// 与检查点同时清零，避免写入后进程中断时，新进展丢失在超时计数中。
 	var saved bool
+	started := time.Now()
 	err := run.service.pool.QueryRow(saveCtx, `WITH saved AS (
 		INSERT INTO filing_precheck_ai_checkpoints (filing_id,policy_version,input_key,job_id,result)
 		SELECT filing_id,policy_version,$3,id,$4 FROM filing_prechecks
@@ -91,6 +95,7 @@ func (run *aiExecution) Save(ctx context.Context, key string, result filingaudit
 		UPDATE filing_prechecks SET ai_timeouts_without_progress=0
 		WHERE id=(SELECT job_id FROM saved) AND $5::boolean AND ai_timeouts_without_progress>0
 	) SELECT EXISTS (SELECT 1 FROM saved)`, run.job, run.claim, key, result, hasNewProgress).Scan(&saved)
+	run.noteModelStoreTime(modelCheckpointWrite, started)
 	if err == nil && !saved {
 		err = errAILeaseLost
 	}
@@ -143,6 +148,7 @@ func (run *aiExecution) rememberCheckpointRules(key string, progress checkpointP
 // 参数 ctx 为当前执行上下文。
 // 返回值 已过期、租约失效或查询错误。
 func (run *aiExecution) BeforeRequest(ctx context.Context) error {
+	defer run.noteModelStoreTime(modelInputCheck, time.Now())
 	snapshot, err := run.service.source(ctx, run.filing)
 	if errors.Is(err, ErrNotFound) || (err == nil && snapshot.Revision != run.revision) {
 		run.err = errAIInputSuperseded
@@ -206,18 +212,31 @@ func (run *aiExecution) renewRequestLease(ctx context.Context) error {
 // 参数 ctx 为请求上下文，usage 为供应商返回的计数及已归类的请求结果。
 // 返回值 无，写入失败记录运营日志。
 func (run *aiExecution) recordUsage(ctx context.Context, usage filingaudit.Usage) {
+	run.saveProviderUsage(ctx, usage, modelBudgetDelta(ctx, usage))
+}
+
+// saveProviderUsage 用途 记录供应商真实回执并在同一语句结算整案预算。
+// 参数 ctx、usage、budgetDelta 为回执上下文、报告用量及相对于预留应调整的 token 数。
+// 返回值 无。数据库写入失败保留原预算并记录运营日志。
+func (run *aiExecution) saveProviderUsage(ctx context.Context, usage filingaudit.Usage, budgetDelta int64) {
 	recordCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
-	_, err := run.service.pool.Exec(recordCtx, `INSERT INTO filing_precheck_ai_usage
+	started := time.Now()
+	_, err := run.service.pool.Exec(recordCtx, `WITH recorded AS (
+		INSERT INTO filing_precheck_ai_usage
 		(filing_id,job_id,claim_token,stage,model,provider_request_id,outcome,usage_reported,cache_reported,
 		 prompt_tokens,prompt_cache_hit_tokens,prompt_cache_miss_tokens,completion_tokens,reasoning_tokens,
 		 duration_ms,http_status,finish_reason,validation_status,reasoning_effort,call_trace)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,NULLIF($16,0),$17,$18,$19,COALESCE($20::jsonb,'{}'::jsonb))`,
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,NULLIF($16,0),$17,$18,$19,COALESCE($20::jsonb,'{}'::jsonb))
+		RETURNING job_id)
+		UPDATE filing_prechecks SET ai_budget_tokens=ai_budget_tokens+$21
+		WHERE id=$2 AND $21::bigint<>0 AND EXISTS (SELECT 1 FROM recorded)`,
 		run.filing, run.job, run.claim, usage.Stage, usage.Model, usage.RequestID, usage.Outcome,
 		usage.Reported, usage.CacheReported, usage.PromptTokens, usage.CacheHitTokens,
 		usage.CacheMissTokens, usage.CompletionTokens, usage.ReasoningTokens,
 		usage.DurationMS, usage.HTTPStatus, usage.FinishReason, usage.Validation,
-		usage.ReasoningEffort, usage.Trace)
+		usage.ReasoningEffort, usage.Trace, budgetDelta)
+	run.noteModelStoreTime(modelUsageWrite, started)
 	if err != nil {
 		slog.Warn("备案预审模型用量暂时无法写入", "jobId", run.job,
 			"stage", usage.Stage, "model", usage.Model, "outcome", usage.Outcome,

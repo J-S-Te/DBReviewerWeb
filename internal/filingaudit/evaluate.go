@@ -281,17 +281,24 @@ func compareMaterialDates(out *evaluation, docs []Document, classification map[s
 		out.Manual = append(out.Manual, dateComparisonPending)
 		return
 	}
-	left := crossMaterialDateFields(*formDoc)
+	resolved := localDateResolutions(*formDoc, *reportDoc)
 	for _, field := range comparedDateFields {
 		if len(classification[field.id])+len(right[field.id]) == 0 {
 			continue
 		}
-		first := out.read(left[field.id], strings.TrimSpace)
-		second := out.read(right[field.id], strings.TrimSpace)
-		if len(first) != 1 || len(second) != 1 {
+		index := slices.IndexFunc(resolved, func(item crossDateResolution) bool {
+			return item.finding.Field == crossDateFieldPrefix+field.id
+		})
+		if index < 0 {
+			out.addEvidence(dateFieldEvidence(right)...)
 			out.Manual = append(out.Manual, "请核对备案表与定级报告的"+field.label+"实填值")
-		} else if first[0] != second[0] {
-			out.Failed = append(out.Failed, "备案表与定级报告的"+field.label+"存在明确差异")
+			continue
+		}
+		item := resolved[index]
+		out.addEvidence(item.finding.Evidence...)
+		out.findings = append(out.findings, item.finding)
+		if item.finding.Kind == "cross_defect" {
+			out.Failed = append(out.Failed, item.statement)
 		}
 	}
 }

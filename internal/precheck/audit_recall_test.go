@@ -141,6 +141,73 @@ func TestUnverifiedModelPassTriggersLocalDirectoryCheck(t *testing.T) {
 	t.Fatal("缺少单位名录审核结果")
 }
 
+// TestModelPassCannotCoverLocalDateMismatch 用途 检查有据的模型日期结论仍可补入另一日期口径的原件差异。
+// 参数 t 为合订 Word 及合成模型回包的测试上下文。
+// 返回值 无。终审结果需同时保留独立日期状态、双边范围、原段落和一项明确问题。
+func TestModelPassCannotCoverLocalDateMismatch(t *testing.T) {
+	const name = "合订件.docx"
+	docs := []filingaudit.Document{
+		{AttachmentID: "word", FileName: name, Kind: "filing_form", ScopeID: "filing_form", Lines: []filingaudit.Line{
+			{Location: "第 1 段", Text: "定级对象名称：城市档案系统"},
+			{Location: "第 2 段", Text: "定级时间：2026年10月22日"},
+			{Location: "第 3 段", Text: "填表日期：2026年10月22日"},
+			{Location: "第 4 段", Text: "投入运行日期：2026年9月1日"},
+		}},
+		{AttachmentID: "word", FileName: name, Kind: "classification_report", ScopeID: "classification_report",
+			Lines: []filingaudit.Line{
+				{Location: "第 8 段", Text: "定级对象名称：城市档案系统"},
+				{Location: "第 9 段", Text: "定级日期：2026-10-23"},
+				{Location: "第 10 段", Text: "投入运行日期：2026/9/1"},
+			}},
+	}
+	service := New(nil, func(context.Context, string) (Snapshot, error) {
+		return Snapshot{Revision: 1}, nil
+	}, func(context.Context, string, []Material) ([]filingaudit.Document, filingaudit.Unit, error) {
+		return docs, filingaudit.Unit{}, nil
+	})
+	const modelMessage = "已核对投运日期一致"
+	service.WithAssessor(&passingReview{checks: []filingaudit.Result{{
+		RuleID: "classification_date", Status: "pass", Message: modelMessage, Evidence: []filingaudit.Evidence{{
+			AttachmentID: "word", FileName: name, ScopeID: "classification_report", Location: "第 10 段", Quote: "投入运行日期：2026/9/1",
+		}},
+	}}})
+	result, err := service.checkContents(t.Context(), "fixture", 1, nil, nil,
+		func(string, []filingaudit.MaterialReview, int) error { return nil })
+	if err != nil || result.coverage == nil {
+		t.Fatalf("预审未发布核验结果：%+v，%v", result, err)
+	}
+	if len(result.coverage.Subchecks) != 4 {
+		t.Fatalf("预期三个日期和一个拓扑核验项：%+v", result.coverage.Subchecks)
+	}
+	table, classification, commission := result.coverage.Subchecks[0], result.coverage.Subchecks[1], result.coverage.Subchecks[2]
+	if table.Status != "checked" || classification.Status != "issue_found" || commission.Status != "checked" {
+		t.Fatalf("三个日期口径应有各自的核验状态：%+v", result.coverage.Subchecks)
+	}
+	if len(classification.Evidence) != 2 || classification.Evidence[0].WordAnchor.Paragraph != 2 ||
+		classification.Evidence[1].WordAnchor.Paragraph != 9 ||
+		classification.Evidence[0].ScopeID == classification.Evidence[1].ScopeID {
+		t.Fatalf("同一合订文件的双方来源必须按范围与原段落区分：%+v", classification.Evidence)
+	}
+	if result.source != "deepseek" || !slices.ContainsFunc(result.checks, func(check filingaudit.Result) bool {
+		return check.RuleID == "classification_date" && check.Status == "fail" && strings.Contains(check.Message, modelMessage) &&
+			slices.ContainsFunc(check.Evidence, func(ref filingaudit.Evidence) bool { return ref.WordAnchor.Paragraph == 10 })
+	}) {
+		t.Fatalf("应保留模型已有的投运日期原判与证据：%+v", result.checks)
+	}
+	count := 0
+	for _, issue := range result.issues {
+		if issue.RuleID == "classification_date" && issue.Status == "confirmed" {
+			count++
+			if len(issue.Evidence) != 2 || issue.Evidence[1].WordAnchor.Paragraph != 9 {
+				t.Fatalf("发布日期问题缺少双边定位：%+v", issue)
+			}
+		}
+	}
+	if count != 1 {
+		t.Fatalf("可证实的日期差异应单列一次：%+v", result.issues)
+	}
+}
+
 // TestLegacyReviewWithoutCoverageCannotRecommendPass 用途 验证历史摘要无覆盖时转人工。
 // 参数 t 为旧格式结果的测试上下文。
 // 返回值 无。

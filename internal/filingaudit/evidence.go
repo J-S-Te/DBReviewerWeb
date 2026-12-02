@@ -60,7 +60,16 @@ type Evidence struct {
 	Quote        string `json:"quote"`
 	Kind         string `json:"kind,omitempty"`
 	// VisualRegionID 是已批准裁切图像的内容摘要。
-	VisualRegionID string `json:"visualRegionId,omitempty"`
+	VisualRegionID string             `json:"visualRegionId,omitempty"`
+	WordAnchor     WordEvidenceAnchor `json:"wordAnchor,omitzero"`
+}
+
+// WordEvidenceAnchor 标记 Word 原件段落及可用的物理单元格坐标。
+type WordEvidenceAnchor struct {
+	Paragraph int `json:"paragraph"`
+	Table     int `json:"table,omitempty"`
+	Row       int `json:"row,omitempty"`
+	Column    int `json:"column,omitempty"`
 }
 
 type materialKey struct {
@@ -99,6 +108,16 @@ func separateMaterialSources(first, second Evidence) bool {
 func (doc Document) evidenceAt(location, quote string) Evidence {
 	return Evidence{AttachmentID: doc.AttachmentID, FileName: doc.FileName,
 		ScopeID: doc.ScopeID, Location: location, Quote: quote}
+}
+
+// redactEvidence 用途 对公开发现中的文件名、位置或引文应用现行个人号码脱敏。
+// 参数 ref 为已收集的实际原件依据。
+// 返回值 保留材料身份、结构锚点和裁切标识的公开依据。
+func redactEvidence(ref Evidence) Evidence {
+	ref.FileName = maskPersonalData(ref.FileName)
+	ref.Location = maskPersonalData(ref.Location)
+	ref.Quote = maskPersonalData(ref.Quote)
+	return ref
 }
 
 // Result 保存一条规则的独立结论、理由和出处。
