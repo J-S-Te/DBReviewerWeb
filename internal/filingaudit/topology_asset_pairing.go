@@ -11,6 +11,8 @@ const topologyAssetComparisonPrompt = `
 【定级报告拓扑设备图文对照】
 在 items.assets.findings 按设备或图例明确的同类设备组逐项填写。code 用 R02，subject 填可辨设备名称或实际类别，place 填图中位置。
 field 使用 topology_asset_identity、topology_asset_count 或 topology_asset_location。图、文引文中都要带有 subject 指定的实际设备名称或类别。双方同口径内容一致写 checked，有明确差异写 defect。
+用 topology_asset_identity 分别核对同一设备的简称和型号，用 topology_asset_location 核对所属区域。每个字段确认一致或有差异时，都要引用原图观察和网络拓扑描述中各自的实际值。
+标为“本机 OCR 标签（仅供待核）”的内容只用于定位候选设备和待核字段。只有 OCR 或原图未辨明实际字段值时按 pending 列出，可引用本机标签的原图位置。分开的标签不能推断连线、边界或设备归属。
 图例未给出台数、设备只局部可辨或一侧没有实填记载时，在对应设备及字段单列 pending，保留已经核实的其他字段。引用设备组真实标注，图标个数不能当作台数。
 核对数量时，两侧逐字引文均须包含设备标识或同类设备组名称、其明确分区以及实际数量和单位。明确设备编号无分区时仍可引用该编号及实数。
 `
@@ -94,15 +96,15 @@ func applyTopologyAssetFollowup(wire []byte, doc Document, rules []Rule,
 	if !slices.ContainsFunc(rules, func(rule Rule) bool { return rule.ID == "assets" }) {
 		return wire, nil
 	}
-	var visual, written bool
+	var imageSource, written bool
 	for _, source := range sources {
 		if source.Ref.materialKey() != doc.materialKey() {
 			continue
 		}
-		visual = visual || topologyImageObservation(source.Ref)
+		imageSource = imageSource || topologyImageObservation(source.Ref) || isTopologyOCRHint(source.Ref)
 		written = written || strings.HasPrefix(source.Prompt.ID, "TS")
 	}
-	if !visual || !written {
+	if !imageSource || !written {
 		return wire, nil
 	}
 	return correctConversationWire(wire, topologyAssetComparisonPrompt)
@@ -151,7 +153,7 @@ func guardTopologyAssetResult(item Result) Result {
 			adjustments = append(adjustments, filingAdjustment{original, finding})
 			continue
 		}
-		if len(refs) > 0 {
+		if len(refs) > 0 && !slices.ContainsFunc(finding.Evidence, isTopologyOCRHint) {
 			item.findings[i].Evidence = refs
 			item.Evidence = appendUniqueTopologyEvidence(item.Evidence, refs...)
 			continue

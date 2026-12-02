@@ -32,15 +32,20 @@ func (d *DeepSeek) checkpointKeys(docs []Document, unit Unit) (string, []string,
 		return "", nil, err
 	}
 	keys := make([]string, len(docs))
+	var topologyInputs []any
 	for index, doc := range docs {
 		keys[index], err = fingerprint("document", common, d.config.DocumentReasoningEffort,
 			documentReviewPrompt, documentSpecialtyPrompt(doc.Kind), doc)
 		if err != nil {
 			return "", nil, err
 		}
+		if hints := topologyOCRSources(doc, nil); len(hints) != 0 {
+			// 标签只影响图文续审和整批缓存，可继续复用材料独立审核。
+			topologyInputs = append(topologyInputs, index, hints)
+		}
 	}
-	batch, err := fingerprint("batch", common, d.config.ReasoningEffort, summaryReviewPrompt,
-		comparisonCheckpointVersion, keys)
+	batchInputs := []any{"batch", common, d.config.ReasoningEffort, summaryReviewPrompt, comparisonCheckpointVersion, keys}
+	batch, err := fingerprint(append(batchInputs, topologyInputs...)...)
 	return batch, keys, err
 }
 

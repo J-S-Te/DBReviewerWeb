@@ -191,7 +191,8 @@ func (d *DeepSeek) followupDocument(ctx context.Context, file reviewedDocument, 
 	store ReviewCheckpoints, progress func(string) error,
 ) ([]Result, error) {
 	images := pendingVisualImages(file)
-	if len(forms) == 0 && len(images) == 0 {
+	ocrInputs := topologyOCRSources(file.doc, nil)
+	if len(forms) == 0 && len(images) == 0 && len(ocrInputs) == 0 {
 		return attachTopologyReview(file.doc, file.checks, nil, ""), nil
 	}
 	formInputs := make([]Document, 0, len(forms))
@@ -206,6 +207,9 @@ func (d *DeepSeek) followupDocument(ctx context.Context, file reviewedDocument, 
 	}
 	if slices.ContainsFunc(images, func(image Image) bool { return isReportTopology(file.doc, image) }) {
 		parts = append(parts, topologyRefocusPrompt)
+	}
+	if len(ocrInputs) != 0 {
+		parts = append(parts, ocrInputs)
 	}
 	key, err := fingerprint(parts...)
 	if err != nil {
@@ -224,7 +228,7 @@ func (d *DeepSeek) followupDocument(ctx context.Context, file reviewedDocument, 
 	if err != nil {
 		return nil, err
 	}
-	if len(forms) == 0 && len(observations) == 0 {
+	if len(forms) == 0 && len(observations) == 0 && len(ocrInputs) == 0 {
 		return attachTopologyReview(file.doc, file.checks, nil, topology), nil
 	}
 	checks, err := d.continueDocument(ctx, file, forms, unit, observations, store, key, progress)
@@ -261,6 +265,13 @@ func (d *DeepSeek) continueDocument(ctx context.Context, file reviewedDocument, 
 	if err := progress(stage); err != nil {
 		return nil, err
 	}
+	if len(forms) == 0 && len(observations) == 0 {
+		// 仅有本机标签时只补审资产项，沿用本报告已有的其他结论。
+		assets := slices.DeleteFunc(Rules(), func(rule Rule) bool { return rule.ID != "assets" })
+		group := selectedAuditRuleGroups(assets)[0]
+		checks, err := d.requestFollowupGroup(ctx, file, nil, unit, nil, stage, store, group, assets)
+		return retainFollowupChecks(file, checks), err
+	}
 	legacyScope, err := fingerprint(checkpointProtocol, "continuation", key, observations)
 	if err != nil {
 		return nil, err
@@ -273,8 +284,12 @@ func (d *DeepSeek) continueDocument(ctx context.Context, file reviewedDocument, 
 			formDocs = append(formDocs, upstream.doc)
 		}
 		_, formSources := summarySources(forms)
-		scope, err = fingerprint(checkpointProtocol, comparisonCheckpointVersion, d.Profile(), followupPrompt,
-			Rules(), file.doc, formDocs, observations, formSources, unit)
+		parts := []any{checkpointProtocol, comparisonCheckpointVersion, d.Profile(), followupPrompt,
+			Rules(), file.doc, formDocs, observations, formSources, unit}
+		if ocrInputs := topologyOCRSources(file.doc, observations); len(ocrInputs) != 0 {
+			parts = append(parts, ocrInputs)
+		}
+		scope, err = fingerprint(parts...)
 	}
 	if err != nil {
 		return nil, err
@@ -420,11 +435,15 @@ func comparisonInput(own, observations []preparedSource, forms []reviewedDocumen
 		own = prioritizeComparisonEvidence(own, originals[:1], rules, "C")
 		upstream = prioritizeComparisonEvidence(upstream, originals[1:], rules, "FC")
 	}
-	if slices.ContainsFunc(rules, func(rule Rule) bool { return rule.ID == "assets" }) &&
-		slices.ContainsFunc(observations, func(source preparedSource) bool {
+	if slices.ContainsFunc(rules, func(rule Rule) bool { return rule.ID == "assets" }) {
+		ocrInputs := topologyOCRSources(doc, observations)
+		hasVisual := slices.ContainsFunc(observations, func(source preparedSource) bool {
 			return source.Ref.materialKey() == doc.materialKey() && topologyImageObservation(source.Ref)
-		}) {
-		own = slices.Concat(own, topologyAssetTextSources(doc, 0))
+		})
+		if hasVisual || len(ocrInputs) != 0 {
+			own = slices.Concat(own, topologyAssetTextSources(doc, 0))
+			observations = slices.Concat(observations, ocrInputs)
+		}
 	}
 	sources := slices.Concat(own, observations, upstream)
 	numbers := documentPlatformNumbers(originals...)

@@ -1028,6 +1028,9 @@ func summarySources(files []reviewedDocument) ([]summaryFile, []preparedSource) 
 			}
 			citations := make([]aiCitation, 0, len(check.Evidence))
 			for _, ref := range check.Evidence {
+				if isTopologyOCRHint(ref) {
+					continue // 原始标签已用于续审，终审沿用已核结论和定位。
+				}
 				id, ok := index[ref]
 				if !ok {
 					key := ref.materialKey()

@@ -5,7 +5,6 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -549,12 +548,8 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 		run.unit, run.unitKey = unit, unitFingerprint(unit)
 	}
 	if s.assessor != nil {
-		modelDocs := slices.Clone(docs)
-		for i := range modelDocs {
-			modelDocs[i].LocalTopologyText = nil
-		}
 		var modelErr, progressErr error
-		batch, modelErr, progressErr = s.assessContents(ctx, modelDocs, materials, unit, run, progress)
+		batch, modelErr, progressErr = s.assessContents(ctx, docs, materials, unit, run, progress)
 		if errors.Is(progressErr, errAIInputSuperseded) || errors.Is(modelErr, errAIInputSuperseded) {
 			return result, nil
 		}

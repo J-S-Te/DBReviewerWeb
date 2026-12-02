@@ -469,6 +469,9 @@ func verifyBaseAIItem(item aiItem, index map[string]preparedSource) Result {
 		if quote == "" || !strings.Contains(source.Prompt.Text, quote) {
 			continue
 		}
+		if isTopologyOCRHint(source.Ref) && !strings.HasPrefix(quote, topologyOCRLabelPrefix) {
+			quote = topologyOCRLabelPrefix + quote
+		}
 		ref.Quote = evidenceQuote(quote)
 		result.Evidence = append(result.Evidence, ref)
 		hasProof = hasProof || ref.Kind != "image_location"

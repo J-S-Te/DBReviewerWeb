@@ -238,8 +238,9 @@ func publishTopologyComparisons(check *Result) {
 			continue
 		}
 		comparison := TopologyComparison{Subject: finding.Subject, Message: finding.Text}
+		pending := finding.Kind == "pending" || finding.Kind == "compare"
 		for _, ref := range finding.Evidence {
-			if ref.Kind == "" || topologyImageObservation(ref) {
+			if ref.Kind == "" || topologyImageObservation(ref) || pending && isTopologyOCRHint(ref) {
 				comparison.Evidence = appendUniqueTopologyEvidence(comparison.Evidence, ref)
 			}
 		}

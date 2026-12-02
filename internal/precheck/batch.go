@@ -3,6 +3,7 @@ package precheck
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	"grade-business/internal/filingaudit"
@@ -23,6 +24,11 @@ func (s *Service) assessContents(ctx context.Context, docs []filingaudit.Documen
 		}
 		modelContext, cancel := context.WithTimeout(ctx, s.assessor.Timeout())
 		defer cancel()
+		// 通用单件模型不负责图文续审，无需接收本机转写。
+		docs = slices.Clone(docs)
+		for i := range docs {
+			docs[i].LocalTopologyText = nil
+		}
 		checks, err := s.assessor.Assess(modelContext, docs, unit)
 		return filingaudit.BatchResult{Checks: checks}, err, nil
 	}
