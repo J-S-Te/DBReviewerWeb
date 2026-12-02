@@ -6,7 +6,7 @@ import { api, ApiError, errorText, isAbort } from '../lib/api'
 import { filingAuditScopeLabels, formatTime } from '../lib/domain'
 import type { Attachment, FilingMaterialReview, FilingReviewItem, FilingReviewStatus,
   FilingRuleCheck, FilingRuleEvidence, FilingRuleReview } from '../lib/domain'
-import { canPreviewWord, reviewRows, wordEvidenceTarget, wordParagraphKey,
+import { canPreviewWord, groupTopologyCitations, reviewRows, wordEvidenceTarget, wordParagraphKey,
   type WordEvidenceTarget } from '../lib/filingReviewEvidence'
 import FilingReviewDocument from './FilingReviewDocument.vue'
 import FilingReviewMessage from './FilingReviewMessage.vue'
@@ -32,13 +32,16 @@ const activeAttachment = computed(() => props.attachments.find(file => file.id =
   props.attachments.find(file => canPreviewWord(file)) ?? props.attachments[0])
 const checks = computed(() => new Map(props.checks?.map(check => [check.ruleId, check])))
 const rows = computed(() => reviewRows(form.value?.items ?? [], checks.value,
-  showAll.value ? undefined : activeAttachment.value))
+  showAll.value ? undefined : activeAttachment.value).map(row => ({
+  ...row, evidenceGroups: groupTopologyCitations(row.citations, row.check?.topologyComparisons),
+})))
 const scopeKey = computed(() => showAll.value ? 'all' : 'attachment:' + (activeAttachment.value?.id ?? ''))
 const positions = new Map<string, ReviewPosition>()
 const saving = computed(() => form.value?.items.some(item => item.draft.saving))
 const unsavedCount = computed(() => form.value?.items.filter(dirty).length ?? 0)
 const hasUnsaved = computed(() => unsavedCount.value > 0 || Boolean(saving.value))
 const checkLabels = { pass: '通过', fail: '不通过', manual: '待人工核实', not_applicable: '不适用' }
+const topologyComparisonLabels = { matched: '已核对', different: '不一致', pending: '待核实' }
 const reviewLabels = { pending: '未审核', pass: '通过', fail: '不通过' }
 const reviewedCount = computed(() => form.value?.items.filter(item => item.review && item.review.status !== 'pending').length ?? 0)
 const selection = shallowRef<{ rule: string; index: number; evidence: FilingRuleEvidence }>()
@@ -486,7 +489,7 @@ onBeforeUnmount(() => {
         <div ref="commentPane" class="review-scroll" data-review-scroll tabindex="0" aria-label="逐项审核批注">
           <p v-if="form && !rows.length" class="review-empty muted" role="status">当前附件暂无关联的审核批注。</p>
           <ol v-if="rows.length" ref="commentList" class="review-items">
-            <li v-for="{ item, check, citations } in rows" :key="item.ruleId" class="review-item"
+            <li v-for="{ item, check, evidenceGroups } in rows" :key="item.ruleId" class="review-item"
               :data-review-item="item.ruleId">
               <div class="review-row">
                 <div class="review-main">
@@ -507,23 +510,30 @@ onBeforeUnmount(() => {
                         {{ source === 'deepseek' ? 'AI 规则级预审' : '规则预审' }} · {{ checkLabels[check.status] }}
                       </strong>
                       <FilingReviewMessage :message="check.message" :status="check.status" />
-                      <ul v-if="citations.length" class="review-evidence" aria-label="审核依据">
-                        <li v-for="{ evidence, index } in citations" :key="index">
-                          <button type="button" class="evidence-button"
-                            :data-review-citation="citationParagraph(evidence)"
-                            :aria-pressed="selection?.rule === item.ruleId && selection?.index === index"
-                            :data-current-citation="selection?.rule === item.ruleId && selection?.index === index
-                              ? '' : undefined"
-                            @click="selectEvidence(item.ruleId, index, evidence)">
-                            <strong><Quote :size="14" aria-hidden="true" />{{ [evidence.fileName,
-                              evidence.scopeId && filingAuditScopeLabels[evidence.scopeId], evidence.location]
-                              .filter(Boolean).join(' · ') }}</strong>
-                            <span>{{ evidence.quote }}</span>
-                          </button>
-                          <small v-if="selection?.rule === item.ruleId && selection?.index === index && !target"
-                            class="muted" role="status">当前备案已无此附件，请核对预审记录。</small>
-                        </li>
-                      </ul>
+                      <template v-for="({ comparison, citations }, groupIndex) in evidenceGroups" :key="groupIndex">
+                        <p v-if="comparison">
+                          <strong>{{ topologyComparisonLabels[comparison.status] }} · {{ comparison.subject }}</strong>
+                          <span> {{ comparison.message }}</span>
+                        </p>
+                        <ul class="review-evidence" :aria-label="comparison ? comparison.subject + '图文依据' : '审核依据'">
+                          <li v-for="{ evidence, index } in citations" :key="index">
+                            <button type="button" class="evidence-button"
+                              :data-review-citation="citationParagraph(evidence)"
+                              :aria-pressed="selection?.rule === item.ruleId && selection?.index === index"
+                              :data-current-citation="selection?.rule === item.ruleId && selection?.index === index
+                                ? '' : undefined"
+                              @click="selectEvidence(item.ruleId, index, evidence)">
+                              <strong><Quote :size="14" aria-hidden="true" />{{ [
+                                comparison && (evidence.kind === 'image' ? '拓扑图' : '报告正文'), evidence.fileName,
+                                evidence.scopeId && filingAuditScopeLabels[evidence.scopeId], evidence.location]
+                                .filter(Boolean).join(' · ') }}</strong>
+                              <span>{{ evidence.quote }}</span>
+                            </button>
+                            <small v-if="selection?.rule === item.ruleId && selection?.index === index && !target"
+                              class="muted" role="status">当前备案已无此附件，请核对预审记录。</small>
+                          </li>
+                        </ul>
+                      </template>
                     </template>
                     <strong v-else class="review-status muted">待预审</strong>
                   </div>

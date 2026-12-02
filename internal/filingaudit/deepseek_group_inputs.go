@@ -86,7 +86,7 @@ func (d *DeepSeek) reviewDocumentGroups(ctx context.Context, doc Document, unit 
 	verified := make(map[string]Result, len(rules))
 	putRuleResults(verified, previous.Checks)
 	missing := slices.DeleteFunc(slices.Clone(rules), func(rule Rule) bool { return verified[rule.ID].RuleID != "" })
-	checks, err := assessGroups(ctx, store, scope, missing, progress,
+	checks, err := assessGroups(ctx, store, scope, ReviewingMaterials, missing, progress,
 		func(callCtx context.Context, group ruleGroup, rules []Rule) ([]Result, error) {
 			return assessSplittableGroup(callCtx, group, rules, scope, store, false,
 				func(ctx context.Context, group ruleGroup, rules []Rule) ([]Result, error) {
@@ -464,6 +464,57 @@ func (guard *serializedReviewCheckpoints) BeforeRequest(ctx context.Context) err
 	return nil
 }
 
+// assessParallelComparisonPair 用途 在同批已有模型名额内并行核验独立分组，统一归并已核发现。
+// 参数 ctx、store、scope、pair、assess 为阶段上下文、串行检查点、阶段指纹、两个规则组和组审核器。
+// 返回值 按组顺序排列的结果，以及可重试缺项或使本阶段中止的错误。
+func assessParallelComparisonPair(ctx context.Context, store ReviewCheckpoints, scope string, pair [2]ruleGroup,
+	assess groupedAssessment,
+) ([]Result, error) {
+	pairCtx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	if observe, _ := ctx.Value(usageObserverKey).(func(context.Context, Usage)); observe != nil {
+		var lock sync.Mutex
+		pairCtx = WithUsageObserver(pairCtx, func(callCtx context.Context, usage Usage) {
+			lock.Lock()
+			defer lock.Unlock()
+			observe(callCtx, usage)
+		})
+	}
+	type groupOutcome struct {
+		checks   []Result
+		findings map[string]Result
+		err      error
+	}
+	var outcomes [2]groupOutcome
+	var workers sync.WaitGroup
+	for index, group := range pair {
+		workers.Go(func() {
+			findings := make(map[string]Result)
+			// 续审可能保留已有有效证据的单边问题，由调用者统一归并。
+			groupCtx := context.WithValue(pairCtx, followupFindingsKey{}, findings)
+			checks, err := assessOneGroup(groupCtx, store, scope, group, 0, nil, assess)
+			outcomes[index] = groupOutcome{checks, findings, err}
+			if err != nil && !recoverableGroupError(err) {
+				cancel(err)
+			}
+		})
+	}
+	workers.Wait()
+	var checks []Result
+	var deferred error
+	for _, outcome := range outcomes {
+		checks = append(checks, outcome.checks...)
+		for _, finding := range outcome.findings {
+			retainFollowupFinding(ctx, finding)
+		}
+		deferred = errors.Join(deferred, outcome.err)
+	}
+	if cause := context.Cause(pairCtx); cause != nil {
+		deferred = cause
+	}
+	return checks, deferred
+}
+
 // continueGroups 用途为用当前规则的首轮结论及双方必要依据分组续审。
 // 参数 ctx、file、forms、unit、observations、stage、scope、store 为上下文、首轮材料、备案表、名录、视觉信息、阶段、范围与检查点，previous 为已核验项。
 // 返回值 完整续审时合并已证实的独立结论，未覆盖全部规则时返回已保存部分与错误。
@@ -476,7 +527,10 @@ func (d *DeepSeek) continueGroups(ctx context.Context, file reviewedDocument, fo
 	if len(remaining) == 0 {
 		return preserveInitialChecks(file.checks, orderedRules(accepted, catalog)), nil
 	}
-	checks, err := assessGroups(ctx, store, scope, remaining, nil,
+	if stage == ComparingMaterials {
+		store = serializeReviewCheckpoints(store)
+	}
+	checks, err := assessGroups(ctx, store, scope, stage, remaining, nil,
 		func(callCtx context.Context, group ruleGroup, rules []Rule) ([]Result, error) {
 			return assessSplittableGroup(callCtx, group, rules, scope, store, len(forms) > 0,
 				func(ctx context.Context, group ruleGroup, rules []Rule) ([]Result, error) {
@@ -529,6 +583,10 @@ func (d *DeepSeek) requestFollowupGroup(ctx context.Context, file reviewedDocume
 		return nil, err
 	}
 	wire, err := d.followupWire(file, &group, rules, unit, own, truncated, body, stage)
+	if err != nil {
+		return nil, err
+	}
+	wire, err = applyTopologyAssetFollowup(wire, file.doc, rules, sources)
 	if err != nil {
 		return nil, err
 	}

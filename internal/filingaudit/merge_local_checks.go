@@ -55,18 +55,32 @@ func preserveMergedTopology(merged *Result, model Result) {
 	}
 	lines := strings.Split(merged.Message, "\n")
 	for _, finding := range model.findings {
-		if topologyCheckedFinding(finding) {
-			line := finding.Text
-			if !strings.HasPrefix(line, "【已核对】") {
-				line = "【已核对】" + line
-			}
-			if !slices.Contains(lines, line) {
-				lines = append(lines, line)
-			}
+		var label string
+		switch {
+		case topologyCheckedFinding(finding):
+			label = "【已核对】"
 			merged.Evidence = appendUniqueTopologyEvidence(merged.Evidence, topologyComparisonEvidence(finding.Evidence)...)
-		} else if (finding.Kind != "pending" && finding.Kind != "compare") ||
-			!specificTopologyReview(finding.Field, finding.Text) {
+		case strings.HasPrefix(finding.Field, "topology_asset_") && finding.Kind == "defect":
+			refs := pairedTopologyAssetEvidence(finding.Evidence, finding.Subject)
+			if len(refs) == 0 {
+				continue
+			}
+			label = "【明确缺陷】"
+			merged.Status = "fail"
+			merged.Evidence = appendUniqueTopologyEvidence(merged.Evidence, refs...)
+		case (finding.Kind == "pending" || finding.Kind == "compare") &&
+			specificTopologyReview(finding.Field, finding.Text):
+			label = "【待核实】"
+			merged.Evidence = appendUniqueTopologyEvidence(merged.Evidence, finding.Evidence...)
+		default:
 			continue
+		}
+		line := finding.Text
+		if !strings.HasPrefix(line, label) {
+			line = label + line
+		}
+		if !slices.Contains(lines, line) {
+			lines = append(lines, line)
 		}
 		merged.findings = mergeReviewFindings(merged.findings, []reviewFinding{finding})
 	}

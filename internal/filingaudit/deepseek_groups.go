@@ -90,9 +90,10 @@ func useGroupedReview(ctx context.Context, store ReviewCheckpoints, scope string
 }
 
 // assessGroups 用途为执行固定规则组并按正式目录合并，只补跑尚无有效结果的规则。
-// 参数 ctx、store、scope、rules、progress、assess 为上下文、检查点、阶段指纹、目标规则、可选进度和分组审核器。
+// 参数 ctx、store、scope、stage 为上下文、检查点、阶段指纹和当前阶段。
+// 参数 rules、progress、assess 为目标规则、可选进度及分组审核器。
 // 返回值 按目录排序的有效规则结果，覆盖不完整时附带错误。
-func assessGroups(ctx context.Context, store ReviewCheckpoints, scope string, rules []Rule,
+func assessGroups(ctx context.Context, store ReviewCheckpoints, scope, stage string, rules []Rule,
 	progress groupProgress, assess groupedAssessment,
 ) ([]Result, error) {
 	if store != nil {
@@ -106,30 +107,49 @@ func assessGroups(ctx context.Context, store ReviewCheckpoints, scope string, ru
 	}
 	out := make(map[string]Result, len(catalog))
 	var deferred error
-	for _, group := range auditRuleGroups {
+	groups := selectedAuditRuleGroups(rules)
+	for len(groups) > 0 {
 		if err := ctx.Err(); err != nil {
 			deferred = err
 			break
 		}
+		group := groups[0]
+		groups = groups[1:]
+		var items []Result
+		var err error
+		if stage == ComparingMaterials && progress == nil && group.id == "protection" &&
+			len(groups) > 0 && groups[0].id == "assets_data" {
+			items, err = assessParallelComparisonPair(ctx, store, scope, [2]ruleGroup{group, groups[0]}, assess)
+			groups = groups[1:]
+		} else {
+			items, err = assessOneGroup(ctx, store, scope, group, len(out), progress, assess)
+		}
+		putRuleResults(out, items)
+		if err != nil && !recoverableGroupError(err) {
+			deferred = err
+			break
+		}
+		deferred = errors.Join(deferred, err)
+	}
+	return orderedRules(out, catalog), deferred
+}
+
+// selectedAuditRuleGroups 用途 为本阶段生成按正式目录排序的待核分组。
+// 参数 rules 为待核规则，传 nil 时选取全部规则。
+// 返回值 只包含本阶段待核规则的组，沿用对应的取证设置。
+func selectedAuditRuleGroups(rules []Rule) []ruleGroup {
+	groups := make([]ruleGroup, 0, len(auditRuleGroups))
+	for _, group := range auditRuleGroups {
 		if rules != nil {
 			group.rules = slices.DeleteFunc(slices.Clone(group.rules), func(id string) bool {
 				return !slices.ContainsFunc(rules, func(rule Rule) bool { return rule.ID == id })
 			})
-			if len(group.rules) == 0 {
-				continue
-			}
 		}
-		items, err := assessOneGroup(ctx, store, scope, group, len(out), progress, assess)
-		putRuleResults(out, items)
-		if err != nil {
-			if !recoverableGroupError(err) {
-				deferred = err
-				break
-			}
-			deferred = errors.Join(deferred, err)
+		if len(group.rules) > 0 {
+			groups = append(groups, group)
 		}
 	}
-	return orderedRules(out, catalog), deferred
+	return groups
 }
 
 // recoverableGroupError 用途为判断当前错误是否允许继续核对独立分组。

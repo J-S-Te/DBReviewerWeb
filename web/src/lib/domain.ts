@@ -154,6 +154,14 @@ export interface FilingRuleEvidence {
   location: string
   quote: string
   kind?: 'image' | 'image_location' | 'embedded_certificate_image_cloud' | 'embedded_certificate_image_bigdata'
+  visualRegionId?: string
+}
+
+export interface FilingTopologyComparison {
+  subject: string
+  status: 'matched' | 'different' | 'pending'
+  message: string
+  evidence: FilingRuleEvidence[]
 }
 
 export interface FilingRuleCheck {
@@ -162,6 +170,7 @@ export interface FilingRuleCheck {
   message: string
   crossMaterial?: boolean
   topologyStatus?: 'pending' | 'observed' | 'partial' | 'unreadable' | 'failed'
+  topologyComparisons?: FilingTopologyComparison[]
   evidence?: FilingRuleEvidence[]
   industry?: { status: 'verified' | 'manual'; code?: string; label?: string; evidence?: FilingRuleEvidence }
 }

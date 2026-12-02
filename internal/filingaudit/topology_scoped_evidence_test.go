@@ -236,7 +236,7 @@ func TestVerifiedTopologyFindingRequiresScopedImageAndText(t *testing.T) {
 				{SourceID: text.Prompt.ID, Quote: written}}
 			item := aiItem{RuleID: "assets", Status: "manual", Message: "另外的设备数量待核。",
 				Findings: []aiFinding{{Kind: "checked", Field: "topology_asset_location", Code: "R02",
-					Text: "拓扑图和正文均将核心交换机列在业务区。", Evidence: refs}}}
+					Subject: "核心交换机", Text: "拓扑图和正文均将核心交换机列在业务区。", Evidence: refs}}}
 			result := verifiedAIItem(item, map[string]preparedSource{observed.Prompt.ID: *observed, text.Prompt.ID: text})
 			if got := len(result.findings) == 1 && result.findings[0].Kind == "checked"; got != scenario.want {
 				t.Fatalf("已核对拓扑只应来自同一范围的完整图像和正文：%+v", result.findings)

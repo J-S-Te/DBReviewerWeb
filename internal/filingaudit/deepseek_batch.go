@@ -92,7 +92,8 @@ assets。对 R02 保留图文一致性、设备数量差异及待复核的拓扑
 表二 06 的部署范围和网络性质、表四的云部署模式、表六 12 的数据存储位置各自核对。局域网、业务专网与公有云可以并存，不能仅凭这些值组合判冲突或要求改勾选。仅核对同一对象、同一范围、同一口径的明确记载是否矛盾。
 按实际原文核对云部署模式、系统使用的云平台名称及同一数据的存储平台类别和名称。例如表四和报告均为公有云、表六写明相关数据存放于该对象使用的同一公有云平台时，将已确认的一致内容作为图文核对依据，不列为问题。平台名称取自本轮实际材料，不能把存储位置推成全部系统的部署位置。
 重点把报告 R02 的网络拓扑描述与可读拓扑图逐项对照。核对适用的平台名称、区域、资产位置、内外网连接、跨界控制点和定级范围。发现差异，写图中的位置和标注、正文的实际记载，并列出涉及的备案表字段。无可用图像依据时写“拓扑图无法核验，需人工进行图文对照”，保留已确认的文字结论，不推定图未送检或原件缺图。
-已有同一报告的图像观察和原文共同证实具体资产的图文对应时，单独用“【已核对】R02 拓扑图”开头写明对应的资产和位置，并在 evidence 保留图像和正文各自的出处。有其他缺陷或待核字段时也保留该项已核对的内容。
+按设备或图例明确的同类设备组在 findings 逐项输出。code 为 R02，subject 为设备名称或类别，place 为图中位置，field 用 topology_asset_identity、topology_asset_count 或 topology_asset_location。
+引用同一报告的可读原图观察和实际设备原文，两条引文均包含 subject 的具体设备。两边一致写 checked，明确同口径差异写 defect，具体字段无法核实写 pending。其他设备或字段待核时继续保留已核对子项。
 表二 03、表四与 R02 比较适用技术，不能依据报告反推表内勾选。平台等级、平台运维地点和本对象等级、客户运维地点分别比较。
 business_description。对 R03 保留业务独立性的判断依据、正文与子系统表的差异，以及独立的互联与数据调用结果。
 按 R10 区分平台提供的云服务和具体业务系统提供的业务服务。仅平台或基础支撑对象核对实际或预期承载的其他定级对象，不因使用云平台要求业务系统填报云平台的全部租户和等级。
@@ -671,6 +672,7 @@ func (d *DeepSeek) summarizeReviews(ctx context.Context, files []reviewedDocumen
 		return len(item.checks) == 0 && !IsSupplementalMaterial(item.doc.Kind)
 	})
 	reviews, sources := summarySources(readable)
+	sources = appendSummaryTopologyAssetSources(readable, sources)
 	requestFindings := redactSummaryCertificateNumbers(files, reviews, sources, confirmed)
 	rules := Rules()
 	var reused []Result

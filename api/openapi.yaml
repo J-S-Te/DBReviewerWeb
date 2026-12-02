@@ -18918,6 +18918,18 @@ components:
           type: string
           enum: [pending, observed, partial, unreadable, failed]
           description: 拓扑图像核验过程的状态，本机 OCR 标签作为原件依据另列。
+        topologyComparisons:
+          type: array
+          items:
+            type: object
+            required: [subject, status, message, evidence]
+            properties:
+              subject: {type: string}
+              status: {type: string, enum: [matched, different, pending]}
+              message: {type: string}
+              evidence:
+                type: array
+                items: {$ref: "#/components/schemas/FilingMaterialEvidence"}
         industry:
           type: object
           required: [status]
@@ -18936,16 +18948,18 @@ components:
                 quote: {type: string}
         evidence:
           type: array
-          items:
-            type: object
-            required: [attachmentId, fileName, location, quote]
-            properties:
-              attachmentId: {type: string, format: uuid}
-              fileName: {type: string}
-              scopeId: {$ref: "#/components/schemas/FilingAuditMaterialScope"}
-              location: {type: string}
-              quote: {type: string}
-              kind: {type: string, enum: [image, image_location, embedded_certificate_image_cloud, embedded_certificate_image_bigdata]}
+          items: {$ref: "#/components/schemas/FilingMaterialEvidence"}
+    FilingMaterialEvidence:
+      type: object
+      required: [attachmentId, fileName, location, quote]
+      properties:
+        attachmentId: {type: string, format: uuid}
+        fileName: {type: string}
+        scopeId: {$ref: "#/components/schemas/FilingAuditMaterialScope"}
+        location: {type: string}
+        quote: {type: string}
+        kind: {type: string, enum: [image, image_location, embedded_certificate_image_cloud, embedded_certificate_image_bigdata]}
+        visualRegionId: {type: string}
     FilingMaterialReviewItem:
       type: object
       required: [ruleId, title, method]

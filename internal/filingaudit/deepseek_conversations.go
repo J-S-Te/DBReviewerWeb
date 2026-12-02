@@ -311,6 +311,10 @@ func (d *DeepSeek) continueDocument(ctx context.Context, file reviewedDocument, 
 	if err != nil {
 		return nil, err
 	}
+	wire, err = applyTopologyAssetFollowup(wire, file.doc, catalog, sources)
+	if err != nil {
+		return nil, err
+	}
 	err = d.runConversationRequestWithCorrection(ctx, stage, wire, store, func(raw []byte) (bool, error) {
 		var validationErr error
 		checks, validationErr = validateFollowupRules(ctx, raw, sources, len(forms) > 0, nil)
@@ -394,6 +398,12 @@ func comparisonInput(own, observations []preparedSource, forms []reviewedDocumen
 		}
 		own = prioritizeComparisonEvidence(own, originals[:1], rules, "C")
 		upstream = prioritizeComparisonEvidence(upstream, originals[1:], rules, "FC")
+	}
+	if slices.ContainsFunc(rules, func(rule Rule) bool { return rule.ID == "assets" }) &&
+		slices.ContainsFunc(observations, func(source preparedSource) bool {
+			return source.Ref.materialKey() == doc.materialKey() && topologyImageObservation(source.Ref)
+		}) {
+		own = slices.Concat(own, topologyAssetTextSources(doc, 0))
 	}
 	sources := slices.Concat(own, observations, upstream)
 	numbers := documentPlatformNumbers(originals...)
@@ -586,6 +596,9 @@ func mergeFollowupRule(check, comparison Result) Result {
 		if check.Status == "fail" {
 			return mergeProvenIssues(comparison, check)
 		}
+		if comparison.RuleID == "assets" {
+			preserveMergedTopology(&comparison, check)
+		}
 		return comparison
 	}
 	if comparison.Status == "manual" {
@@ -599,15 +612,29 @@ func mergeFollowupRule(check, comparison Result) Result {
 	return mergeProvenIssues(check, comparison)
 }
 
-// retainFollowupFinding 用途 单独保留引文有效、但另一部分尚未核验的单件或跨材料缺陷。
+// retainFollowupFinding 用途 单独保留引文有效的缺陷及图文核对，等待另一部分继续核验。
 // 参数 ctx 关联当前报告的续审过程，finding 为已经通过对应原文核验的结果。
-// 返回值 无，缺陷保留到发布结果，但不填补跨材料检查点的缺项。
+// 返回值 无，留存的局部发现不纳入跨材料检查点的完整覆盖。
 func retainFollowupFinding(ctx context.Context, finding Result) {
 	retained, _ := ctx.Value(followupFindingsKey{}).(map[string]Result)
-	if retained == nil || finding.Status != "fail" || len(finding.Evidence) == 0 {
+	if retained == nil || len(finding.Evidence) == 0 {
 		return
 	}
+	if finding.Status != "fail" {
+		if finding.RuleID != "assets" || !slices.ContainsFunc(finding.findings, func(item reviewFinding) bool {
+			return item.Kind == "checked" && strings.HasPrefix(item.Field, "topology_asset_") &&
+				len(pairedTopologyAssetEvidence(item.Evidence, item.Subject)) != 0
+		}) {
+			return
+		}
+		partial := Result{RuleID: "assets", Status: "manual", Message: "【待比对】资产跨材料核对未完成。"}
+		preserveMergedTopology(&partial, finding)
+		finding = partial
+	}
 	if previous, known := retained[finding.RuleID]; known {
+		if finding.Status == "fail" && previous.Status != "fail" {
+			finding, previous = previous, finding
+		}
 		previous.CrossMaterial = previous.CrossMaterial || finding.CrossMaterial
 		finding = mergeProvenIssues(previous, finding)
 	}
@@ -721,8 +748,11 @@ func preserveInitialChecks(initial, updated []Result) []Result {
 			}
 			continue
 		}
-		updated[index].findings = mergeReviewFindings(updated[index].findings, check.findings)
-		next = updated[index]
+		if check.RuleID == "assets" {
+			preserveMergedTopology(&next, check)
+		}
+		next.findings = mergeReviewFindings(next.findings, check.findings)
+		updated[index] = next
 		if check.Status != "fail" {
 			continue
 		}

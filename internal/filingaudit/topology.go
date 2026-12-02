@@ -208,6 +208,7 @@ func AppendLocalTopologyEvidence(results []Result, docs []Document) {
 	}
 	allObserved := check.TopologyStatus == topologyObserved && allReportTopologiesObserved(docs, *check)
 	clearStaleTopologyNotices(check, docs, allObserved)
+	publishTopologyComparisons(check)
 	if check.TopologyStatus == topologyObserved {
 		return
 	}
@@ -224,6 +225,39 @@ func AppendLocalTopologyEvidence(results []Result, docs []Document) {
 		check.Message = "已在本机识别拓扑图中的文字标签，设备连线和边界仍待图文核验。\n" + check.Message
 	} else {
 		check.Message = topologyLocalReadSummary + "\n" + check.Message
+	}
+}
+
+// publishTopologyComparisons 用途为在发布资产结论时保留逐项的真实图文引文。
+// 参数 check 为本轮合并后的资产规则及已经验真的结构化事项。
+// 返回值 无。一般规则引用保留原索引，两侧可核验的设备事项单独保存。
+func publishTopologyComparisons(check *Result) {
+	check.TopologyComparisons = nil
+	for _, finding := range check.findings {
+		if !strings.HasPrefix(finding.Field, "topology_asset_") || finding.Subject == "" {
+			continue
+		}
+		comparison := TopologyComparison{Subject: finding.Subject, Message: finding.Text}
+		for _, ref := range finding.Evidence {
+			if ref.Kind == "" || topologyImageObservation(ref) {
+				comparison.Evidence = appendUniqueTopologyEvidence(comparison.Evidence, ref)
+			}
+		}
+		switch finding.Kind {
+		case "checked", "defect", "cross_defect":
+			comparison.Evidence = pairedTopologyAssetEvidence(comparison.Evidence, finding.Subject)
+			comparison.Status = "different"
+			if finding.Kind == "checked" {
+				comparison.Status = "matched"
+			}
+		case "pending", "compare":
+			comparison.Status = "pending"
+		}
+		if comparison.Status == "" || len(comparison.Evidence) == 0 {
+			continue
+		}
+		check.TopologyComparisons = append(check.TopologyComparisons, comparison)
+		check.Evidence = appendUniqueTopologyEvidence(check.Evidence, comparison.Evidence...)
 	}
 }
 

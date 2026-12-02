@@ -431,13 +431,15 @@ func verifiedAIItem(item aiItem, index map[string]preparedSource) Result {
 			if finding.Source == "local_rules" {
 				changes = append(changes, filingAdjustment{raw.Text, finding})
 			}
-			if finding.Kind != "checked" || item.RuleID == "assets" && topologyCheckedFinding(finding) {
+			if finding.Kind != "checked" || item.RuleID == "assets" &&
+				(strings.HasPrefix(finding.Field, "topology_asset_") || topologyCheckedFinding(finding)) {
 				result.findings = mergeReviewFindings(result.findings, []reviewFinding{finding})
 			}
 		}
 	}
 	changes = append(changes, unstructuredFilingAdjustments(result, index, len(item.Findings) > 0)...)
 	result = reconcileFilingResult(result, changes)
+	result = guardTopologyAssetResult(result)
 	return guardFilingCertificateStatus(guardUnusedBigData(result, index), index)
 }
 

@@ -168,3 +168,20 @@ test('摘录兜底只选原段已核实且落在相邻原文之间的唯一连�
   const otherQuote = '当前业务处理功能受服务影响'
   assert.equal(wordLayoutParagraphIndex(original, 87, ['业务中断影响', otherQuote, '下节标题'], { quote: otherQuote }), undefined)
 })
+
+test('逐设备图文依据各自成组并保留原文跳转索引', async () => {
+  const { groupTopologyCitations } = await import('./filingReviewEvidence.ts')
+  const image = { attachmentId: 'report', fileName: '定级报告.docx', kind: 'image',
+    location: '第 11 段 · 内嵌图像 image1.png', quote: '核心交换机', visualRegionId: 'region' }
+  const text = { attachmentId: 'report', fileName: '定级报告.docx',
+    location: '第 12 段', quote: '核心区部署核心交换机' }
+  const other = { ...text, location: '第 16 段', quote: '边界描述' }
+  const matched = { status: 'matched', subject: '核心交换机', message: '均在核心区', evidence: [image, text] }
+  const groups = groupTopologyCitations([
+    { evidence: other, index: 0 }, { evidence: text, index: 1 }, { evidence: image, index: 2 },
+  ], [matched])
+  assert.deepEqual(groups.map(group => group.citations.map(citation => citation.index)), [[2, 1], [0]])
+  assert.equal(groups[0].comparison, matched)
+  assert.equal(groups[1].comparison, undefined)
+  assert.equal(groupTopologyCitations([{ evidence: image, index: 2 }], [matched])[0].comparison, undefined)
+})
