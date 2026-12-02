@@ -112,6 +112,11 @@ export interface Precheck {
   fallbackReason?: string
   failure?: string
   progressStage?: 'materials' | 'deepseek' | 'deepseek_compare' | 'deepseek_vision' | 'deepseek_summary' | 'local_rules' | 'fallback'
+  createdAt?: string
+  finishedAt?: string
+  observedAt?: string
+  resumeWaitStartedAt?: string
+  resumeWaitDurationMs?: number
   stageStartedAt?: string
   stageDurationsMs?: Partial<Record<NonNullable<Precheck['progressStage']> | 'queued', number>>
   materialReviewTotal?: number
@@ -137,6 +142,8 @@ export interface Precheck {
     ruleCounts?: { verified: number; pending: number; notApplicable: number; withoutResult: number }
     confirmedIssueCount?: number
     pendingIssueCount?: number
+    confirmedIssues?: FilingAuditIssue[]
+    pendingIssues?: FilingAuditIssue[]
   }
 }
 
@@ -188,6 +195,7 @@ export interface FilingAuditIssue {
   issueId: string
   ruleId?: string
   code?: string
+  place?: string
   kind: string
   status: 'confirmed' | 'pending'
   message: string

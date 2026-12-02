@@ -48,6 +48,8 @@ func (run *aiExecution) Load(ctx context.Context, key string) (filingaudit.Batch
 	}
 	if err == nil {
 		run.observeCheckpointRules(key, result, false)
+		slog.Info("备案预审复用已保存进度", "jobId", run.job,
+			"checkpoint", key, "rules", len(result.Checks))
 	}
 	run.err = err
 	return result, err == nil, err
@@ -72,6 +74,10 @@ func (run *aiExecution) Save(ctx context.Context, key string, result filingaudit
 	}
 	if err == nil {
 		run.observeCheckpointRules(key, result, true)
+		slog.Info("备案预审保存进度", "jobId", run.job,
+			"checkpoint", key, "rules", len(result.Checks))
+	} else {
+		slog.Warn("备案预审进度保存失败", "jobId", run.job, "checkpoint", key)
 	}
 	run.err = err
 	return err
@@ -169,12 +175,13 @@ func (run *aiExecution) recordUsage(ctx context.Context, usage filingaudit.Usage
 	_, err := run.service.pool.Exec(recordCtx, `INSERT INTO filing_precheck_ai_usage
 		(filing_id,job_id,claim_token,stage,model,provider_request_id,outcome,usage_reported,cache_reported,
 		 prompt_tokens,prompt_cache_hit_tokens,prompt_cache_miss_tokens,completion_tokens,reasoning_tokens,
-		 duration_ms,http_status,finish_reason,validation_status,reasoning_effort)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,NULLIF($16,0),$17,$18,$19)`,
+		 duration_ms,http_status,finish_reason,validation_status,reasoning_effort,call_trace)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,NULLIF($16,0),$17,$18,$19,COALESCE($20::jsonb,'{}'::jsonb))`,
 		run.filing, run.job, run.claim, usage.Stage, usage.Model, usage.RequestID, usage.Outcome,
 		usage.Reported, usage.CacheReported, usage.PromptTokens, usage.CacheHitTokens,
 		usage.CacheMissTokens, usage.CompletionTokens, usage.ReasoningTokens,
-		usage.DurationMS, usage.HTTPStatus, usage.FinishReason, usage.Validation, usage.ReasoningEffort)
+		usage.DurationMS, usage.HTTPStatus, usage.FinishReason, usage.Validation,
+		usage.ReasoningEffort, usage.Trace)
 	if err != nil {
 		slog.Warn("备案预审模型用量暂时无法写入", "jobId", run.job,
 			"stage", usage.Stage, "model", usage.Model, "outcome", usage.Outcome,
@@ -183,6 +190,7 @@ func (run *aiExecution) recordUsage(ctx context.Context, usage filingaudit.Usage
 			"cacheMissTokens", usage.CacheMissTokens, "completionTokens", usage.CompletionTokens,
 			"reasoningTokens", usage.ReasoningTokens, "durationMs", usage.DurationMS,
 			"httpStatus", usage.HTTPStatus, "finishReason", usage.FinishReason,
-			"validationStatus", usage.Validation, "reasoningEffort", usage.ReasoningEffort)
+			"validationStatus", usage.Validation, "reasoningEffort", usage.ReasoningEffort,
+			"callTrace", usage.Trace)
 	}
 }

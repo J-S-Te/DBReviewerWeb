@@ -59,6 +59,8 @@ type Evidence struct {
 	Location     string `json:"location"`
 	Quote        string `json:"quote"`
 	Kind         string `json:"kind,omitempty"`
+	// VisualRegionID 是已批准裁切图像的内容摘要。
+	VisualRegionID string `json:"visualRegionId,omitempty"`
 }
 
 type materialKey struct {
@@ -109,6 +111,7 @@ type Result struct {
 	TopologyStatus string          `json:"topologyStatus,omitempty"`
 	Industry       *FilingIndustry `json:"industry,omitempty"`
 	findings       []reviewFinding
+	visualRefocus  topologyRefocusState
 }
 
 var headingPrefix = regexp.MustCompile(`^(?:[（(][一二三四五六七八九十0-9]+[）)]|[0-9一二三四五六七八九十]+[、.)．]|[0-9]{2}[\t 　]+)\s*`)

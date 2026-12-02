@@ -251,7 +251,11 @@ func (d *DeepSeek) completeScopedReview(ctx context.Context, stage string, wire 
 	verified := make(map[string]Result, len(rules))
 	unverified := make(map[string]Result)
 	err := d.runConversationRequest(ctx, stage, wire, store, func(raw []byte) (bool, error) {
-		results, validationErr := validateScopedItems(raw, sources, rules)
+		validate := validateScopedItems
+		if stage == SummarizingReview {
+			validate = validateSummaryItems
+		}
+		results, validationErr := validate(raw, sources, rules)
 		if validationErr == nil && stage == ReviewingMaterials {
 			for i := range results {
 				if results[i].RuleID == "system_and_unit" {
@@ -268,8 +272,13 @@ func (d *DeepSeek) completeScopedReview(ctx context.Context, stage string, wire 
 			}
 		}
 		putCorrectedRuleResults(verified, results)
-		if len(verified) == len(rules) && errors.Is(validationErr, modelInvalid) {
-			validationErr = nil
+		if errors.Is(validationErr, modelInvalid) {
+			switch {
+			case len(verified) == len(rules):
+				validationErr = nil
+			case stage == SummarizingReview && len(verified) > 0:
+				validationErr = errSummaryPartiallyVerified
+			}
 		}
 		return hasInvalidReviewEvidence(results), validationErr
 	})
@@ -576,7 +585,7 @@ func followupFactRelevant(field string, rules []string) bool {
 	return false
 }
 
-// followupWire 用途为重建仅发送一次原文依据的续审会话。
+// followupWire 用途 重建有规则范围的续审会话，并保留日期分栏的实际引用位置。
 // 参数 file、group、rules、unit、own、truncated、body、stage 为单件结论、范围、名录、原件、本轮证据及审核阶段。
 // 返回值 官方多轮 JSON 格式的请求或编码错误。
 func (d *DeepSeek) followupWire(file reviewedDocument, group *ruleGroup, rules []Rule, unit Unit,
@@ -592,7 +601,12 @@ func (d *DeepSeek) followupWire(file reviewedDocument, group *ruleGroup, rules [
 	selected := slices.DeleteFunc(slices.Clone(file.checks), func(item Result) bool {
 		return !slices.ContainsFunc(rules, func(rule Rule) bool { return rule.ID == item.RuleID })
 	})
-	previous, err := json.Marshal(map[string][]aiItem{"items": historyItems(selected, own)})
+	history := historyItems(selected, own)
+	numbers := documentPlatformNumbers(file.doc)
+	for i := range history {
+		history[i].Message = maskKnownPlatformNumbers(history[i].Message, numbers)
+	}
+	previous, err := json.Marshal(map[string][]aiItem{"items": history})
 	if err != nil {
 		return nil, err
 	}
@@ -614,6 +628,12 @@ func (d *DeepSeek) followupWire(file reviewedDocument, group *ruleGroup, rules [
 		instructions = groupedSystemPrompt(instructions)
 	}
 	instructions += followupResultPrompt
+	if slices.ContainsFunc(rules, func(rule Rule) bool { return rule.ID == "filing_certificate" }) {
+		instructions += certificateEvidencePrompt
+	}
+	if stage == ComparingMaterials && group != nil && slices.Equal(group.rules, []string{"classification_date"}) {
+		instructions += "日期字段名称和日期值分栏时，引用实填日期值所在位置的原文编号，不拼接不同位置的引文。"
+	}
 	messages := []aiMessage{{"system", instructions}, {"user", string(initial)},
 		{"assistant", string(previous)}, {"user", string(body)}}
 	return json.Marshal(completionInput{d.config.Model, d.reasoningForRules(stage, rules),

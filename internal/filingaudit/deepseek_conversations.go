@@ -60,7 +60,7 @@ const correctiveAuditPrompt = `
 const correctiveVisualFollowupPrompt = correctiveAuditPrompt + `
 本轮只关联当前材料及批准的视觉观察，顶层还须返回空数组 comparisons，不生成跨材料结论。`
 
-const comparisonCheckpointVersion = "cross-material-comparisons-v3"
+const comparisonCheckpointVersion = "cross-material-comparisons-v4"
 
 type reviewedFact struct {
 	Field    string `json:"field"`
@@ -385,17 +385,23 @@ func comparisonInput(own, observations []preparedSource, forms []reviewedDocumen
 		}
 	}
 	input := reviewFollowup{Stage: "visual_followup", FormReviews: formReviews}
+	originals := make([]Document, 0, len(forms)+1)
+	originals = append(originals, doc)
 	if len(forms) > 0 {
 		input.Stage = "cross_check"
-		formDocs := make([]Document, 0, len(forms))
 		for _, file := range forms {
-			formDocs = append(formDocs, file.doc)
+			originals = append(originals, file.doc)
 		}
-		own = prioritizeComparisonEvidence(own, []Document{doc}, rules, "C")
-		upstream = prioritizeComparisonEvidence(upstream, formDocs, rules, "FC")
-		input.FormFacts = verifiedFormFacts(forms, upstream)
+		own = prioritizeComparisonEvidence(own, originals[:1], rules, "C")
+		upstream = prioritizeComparisonEvidence(upstream, originals[1:], rules, "FC")
 	}
 	sources := slices.Concat(own, observations, upstream)
+	numbers := documentPlatformNumbers(originals...)
+	maskProofReviewNumbers(formReviews, numbers)
+	maskProofSourceNumbers(sources, numbers)
+	if len(forms) > 0 {
+		input.FormFacts = verifiedFormFacts(forms, sources[len(own)+len(observations):])
+	}
 	input.Sources = sourcePrompts(sources)
 	return input, sources
 }
@@ -454,43 +460,58 @@ func historyItems(checks []Result, sources []preparedSource) []aiItem {
 	return items
 }
 
-// validateFollowupRules 用途为在原有续审格式下校验完整批次或分组规则。
+// validateFollowupRules 用途 分别核验续审回包的单件与跨材料条目，并保留有效配对。
 // 参数 ctx 关联当前文档的独立缺陷，raw、sources、cross、rules 为回包、证据、跨材料标记和可选规则子集。
-// 返回值 已核验规则结论或结构错误。
+// 返回值 已核验规则结论及需要限定范围补查的结构或证据错误。
 func validateFollowupRules(ctx context.Context, raw []byte, sources []preparedSource, cross bool,
 	rules []Rule,
 ) ([]Result, error) {
-	var response struct{ Comparisons *[]aiItem }
-	if json.Unmarshal(raw, &response) != nil || response.Comparisons == nil ||
-		len(*response.Comparisons) > 2*len(catalog) || !cross && len(*response.Comparisons) != 0 {
+	var response struct{ Comparisons json.RawMessage }
+	if json.Unmarshal(raw, &response) != nil {
 		return nil, modelInvalid
 	}
-	own := slices.DeleteFunc(slices.Clone(sources), func(item preparedSource) bool { return strings.HasPrefix(item.Prompt.ID, "F") })
-	if !cross && rules == nil {
-		return validateAIItems(raw, own, false)
+	var entries *[]json.RawMessage
+	malformed := json.Unmarshal(response.Comparisons, &entries) != nil || entries == nil ||
+		len(*entries) > 2*len(catalog)
+	own := slices.DeleteFunc(slices.Clone(sources), func(item preparedSource) bool {
+		return strings.HasPrefix(item.Prompt.ID, "F")
+	})
+	if !cross {
+		if malformed || len(*entries) != 0 {
+			return nil, modelInvalid
+		}
+		if rules == nil {
+			return validateAIItems(raw, own, false)
+		}
+		return validateScopedItems(raw, own, rules)
 	}
 	if rules == nil {
 		rules = Rules()
 	}
 	checks, checkErr := validateScopedItems(raw, own, rules)
-	if !cross {
-		return checks, checkErr
+	var comparisons map[string]Result
+	var comparisonErr error
+	if malformed {
+		comparisonErr = modelInvalid
+	} else {
+		comparisons, comparisonErr = validateComparisons(*entries, sources, rules)
 	}
-	comparisons, comparisonErr := validateComparisons(*response.Comparisons, sources, rules)
 	paired := mergeFollowupComparisons(ctx, checks, comparisons)
-	if (checkErr != nil || comparisonErr != nil) && slices.ContainsFunc(paired, func(item Result) bool {
-		return item.Message != invalidEvidenceMessage
-	}) {
-		// 保留可独立核验的配对结果，交由分组只补剩余项。
-		return paired, modelIncomplete
+	for _, check := range paired {
+		if check.Message != invalidEvidenceMessage {
+			if !reusableRuleChecks(paired, rules) {
+				return paired, modelIncomplete
+			}
+			return paired, nil
+		}
 	}
 	return paired, errors.Join(checkErr, comparisonErr)
 }
 
-// validateComparisons 用途 核验本轮每条比较的范围、唯一性及实际引文。
-// 参数 items、sources、rules 为比较回包、已发送的原文出处及本轮目标规则。
-// 返回值 按规则索引的比较结论，以及可独立补审的格式错误。
-func validateComparisons(items []aiItem, sources []preparedSource, rules []Rule) (map[string]Result, error) {
+// validateComparisons 用途 逐条核验回包格式、范围、唯一性及实际引文。
+// 参数 entries、sources、rules 为原始比较条目、已发送的原文出处及本轮目标规则。
+// 返回值 按规则索引的可核验比较，以及影响其他条目的格式错误。
+func validateComparisons(entries []json.RawMessage, sources []preparedSource, rules []Rule) (map[string]Result, error) {
 	index := make(map[string]preparedSource, len(sources))
 	for _, source := range sources {
 		index[source.Prompt.ID] = source
@@ -498,18 +519,20 @@ func validateComparisons(items []aiItem, sources []preparedSource, rules []Rule)
 	seen := make(map[string]bool, len(rules))
 	comparisons := make(map[string]Result, len(rules))
 	var validationErr error
-	for _, item := range items {
+	for _, entry := range entries {
+		var item aiItem
+		decodeErr := json.Unmarshal(entry, &item)
 		allowed := slices.ContainsFunc(rules, func(rule Rule) bool { return rule.ID == item.RuleID })
-		if !allowed {
-			validationErr = modelInvalid
-			continue
-		}
-		if seen[item.RuleID] {
+		if !allowed || seen[item.RuleID] {
 			delete(comparisons, item.RuleID)
 			validationErr = modelInvalid
 			continue
 		}
 		seen[item.RuleID] = true
+		if decodeErr != nil {
+			validationErr = modelInvalid
+			continue
+		}
 		comparison, err := checkedComparison(item, index)
 		if err != nil {
 			validationErr = err
@@ -552,6 +575,13 @@ func mergeFollowupComparisons(ctx context.Context, checks []Result, comparisons 
 // 参数 check 为报告单件结果，comparison 为已经验证的跨材料结论。
 // 返回值 保留适用缺陷、待核事项和原文出处的规则结论。
 func mergeFollowupRule(check, comparison Result) Result {
+	if comparison.RuleID == "classification_date" && slices.ContainsFunc(comparison.findings, verifiedCrossDateFinding) {
+		if comparison.Status == "fail" {
+			return mergeDateResults(comparison, check)
+		}
+		comparison.Message = "【已核对】" + comparison.Message
+		return mergeDateResults(check, comparison)
+	}
 	if comparison.Status == "fail" {
 		if check.Status == "fail" {
 			return mergeProvenIssues(comparison, check)
@@ -584,7 +614,7 @@ func retainFollowupFinding(ctx context.Context, finding Result) {
 	retained[finding.RuleID] = finding
 }
 
-// checkedComparison 用途为验证配对依据来自报告与备案表两侧，禁止凭单边证据认定矛盾。
+// checkedComparison 用途 核对配对原文、材料范围和日期是否真正支持比较结论。
 // 参数 item、index 为模型比较及本轮可核验依据。
 // 返回值 已核验的比较结论或不支持的状态错误。
 func checkedComparison(item aiItem, index map[string]preparedSource) (Result, error) {
@@ -603,6 +633,21 @@ func checkedComparison(item aiItem, index map[string]preparedSource) (Result, er
 		item.Status = "manual"
 	default:
 		return Result{}, modelInvalid
+	}
+	if claim != "unresolved" && item.RuleID == "classification_date" {
+		result := verifyBaseAIItem(item, index)
+		message, proof, findings := dateComparisonDetails(
+			verifiedDateResolutions(result.Evidence, index, claim == "conflict"))
+		if result.Message == invalidEvidenceMessage || message == "" {
+			result.Status, result.Message, result.Evidence = "manual", dateComparisonPending, nil
+			if hasUnsentDateEvidence(index) {
+				result.Message = invalidEvidenceMessage
+			}
+			return result, nil
+		}
+		result.Message, result.Evidence, result.CrossMaterial = message, proof, claim == "conflict"
+		result.findings = findings
+		return result, nil
 	}
 	result := verifiedAIItem(item, index)
 	if claim == "unresolved" {
@@ -666,8 +711,18 @@ func preserveInitialChecks(initial, updated []Result) []Result {
 		if index < 0 {
 			continue
 		}
-		updated[index].findings = mergeReviewFindings(updated[index].findings, check.findings)
 		next := updated[index]
+		if check.RuleID == "classification_date" && (slices.ContainsFunc(next.findings, verifiedCrossDateFinding) ||
+			slices.ContainsFunc(check.findings, verifiedCrossDateFinding)) {
+			if check.Status == "fail" && next.Status != "fail" {
+				updated[index] = mergeDateResults(check, next)
+			} else {
+				updated[index] = mergeDateResults(next, check)
+			}
+			continue
+		}
+		updated[index].findings = mergeReviewFindings(updated[index].findings, check.findings)
+		next = updated[index]
 		if check.Status != "fail" {
 			continue
 		}
@@ -789,6 +844,7 @@ func (d *DeepSeek) runConversationRequestWithCorrection(ctx context.Context, sta
 		callCtx, cancel = context.WithDeadline(ctx, deadline)
 		defer cancel()
 	}
+	waiting := time.Now()
 	select {
 	case d.slots <- struct{}{}:
 		defer func() { <-d.slots }()
@@ -798,7 +854,10 @@ func (d *DeepSeek) runConversationRequestWithCorrection(ctx context.Context, sta
 		}
 		return modelTimeout
 	}
+	waited := time.Since(waiting)
+	firstWire := wire
 	var err error
+	var retryReason string
 	for attempt := range 2 {
 		if callCtx.Err() != nil {
 			if ctx.Err() != nil {
@@ -812,23 +871,37 @@ func (d *DeepSeek) runConversationRequestWithCorrection(ctx context.Context, sta
 			}
 		}
 		var needsEvidence bool
-		_, err = d.complete(withUsageStage(callCtx, stage), wire, func(raw []byte) (bool, error) {
-			var validationErr error
+		var validationErr error
+		current := withUsageAttempt(withUsageStage(callCtx, stage), firstWire, attempt+1, retryReason, waited)
+		waited = 0
+		_, err = d.complete(current, wire, func(raw []byte) (bool, error) {
 			needsEvidence, validationErr = validate(raw)
 			return needsEvidence, validationErr
 		})
+		if stage == ComparingMaterials && errors.Is(validationErr, modelIncomplete) {
+			// 先由调用方保存已核验配对，再用重新选出的范围发送缺项。
+			return validationErr
+		}
+		if errors.Is(validationErr, errSummaryPartiallyVerified) && errors.Is(err, modelInvalid) {
+			return modelIncomplete
+		}
 		if callCtx.Err() != nil || attempt == 1 ||
 			stage == SummarizingReview && errors.Is(err, modelOutputLimit) {
 			return err
 		}
 		switch {
 		case errors.Is(err, modelOutputLimit):
+			retryReason = "output_limit"
 			var marshalErr error
 			wire, marshalErr = d.increaseOutputBudget(wire)
 			if marshalErr != nil {
 				return marshalErr
 			}
 		case stage == ComparingMaterials && (errors.Is(err, modelInvalid) || err == nil && needsEvidence):
+			retryReason = "evidence"
+			if errors.Is(err, modelInvalid) {
+				retryReason = "format"
+			}
 			corrected, correctionErr := correctiveFollowupWire(wire, errors.Is(err, modelInvalid))
 			if correctionErr != nil {
 				return correctionErr
@@ -838,6 +911,7 @@ func (d *DeepSeek) runConversationRequestWithCorrection(ctx context.Context, sta
 			}
 			wire = corrected
 		case errors.Is(err, modelInvalid):
+			retryReason = "format"
 			if correction != "" {
 				var marshalErr error
 				wire, marshalErr = correctConversationWire(wire, correction)

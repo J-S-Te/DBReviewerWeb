@@ -32,15 +32,15 @@ var precheckQueue = jobqueue.Table{
 	Name: "filing_prechecks", Key: "id", EnqueuedAt: "created_at", Partition: "filing_id",
 }
 
-var expirePrechecksSQL = precheckQueue.ExpireSQL(
-	",failure='处理超时，可以重新发起预审',progress_stage='',progress_started_at=NULL," +
-		"progress_observed_at=NULL,stage_durations_ms=" + stageDurationsThroughSQL("progress_observed_at"))
+var expirePrechecksSQL = precheckQueue.ExpireSQL(`,failure='处理超时，可以重新发起预审',
+	finished_at=clock_timestamp(),progress_stage='',progress_started_at=NULL,progress_observed_at=NULL,
+	resume_wait_started_at=NULL,resume_wait_duration_ms=` + settledResumeWaitSQL + `,
+	stage_durations_ms=` + stageDurationsThroughSQL("progress_observed_at"))
 
 var claimPrecheckSQL = precheckQueue.ClaimSQL(`,progress_stage='materials',
-	progress_started_at=statement_timestamp(),progress_observed_at=statement_timestamp(),
-	fallback_reason='',stage_durations_ms=`+stageDurationsThroughSQL("progress_observed_at")+` ||
-		jsonb_build_object('queued',COALESCE(j.stage_durations_ms->'queued',
-			to_jsonb(GREATEST(0, (extract(epoch FROM (statement_timestamp()-j.created_at))*1000)::bigint))))`,
+	progress_started_at=clock_timestamp(),progress_observed_at=clock_timestamp(),fallback_reason='',
+	resume_wait_started_at=NULL,resume_wait_duration_ms=`+settledResumeWaitSQL+`,
+	stage_durations_ms=`+stageDurationsThroughSQL("progress_observed_at")+` || `+firstQueueDurationSQL,
 	`j.id::text,j.filing_id::text,j.revision,j.claim_token::text,j.materials,j.policy_rules,
 	 j.policy_version,j.force_ai,j.stage_durations_ms`)
 
@@ -81,23 +81,28 @@ type Finding struct {
 	AttachmentID string `json:"attachmentId,omitempty"`
 }
 type Job struct {
-	ID                  string                       `json:"id"`
-	Status              string                       `json:"status"`
-	Stale               bool                         `json:"stale"`
-	Findings            []Finding                    `json:"findings,omitempty"`
-	Checks              []filingaudit.Result         `json:"checks,omitempty"`
-	Source              string                       `json:"checkSource,omitempty"`
-	Fallback            string                       `json:"fallbackReason,omitempty"`
-	Failure             string                       `json:"failure,omitempty"`
-	Stage               string                       `json:"progressStage,omitempty"`
-	StageDurationsMS    map[string]int64             `json:"stageDurationsMs,omitempty"`
-	StageStartedAt      *time.Time                   `json:"stageStartedAt,omitempty"`
-	Advice              *Recommendation              `json:"recommendation,omitempty"`
-	MaterialReviews     []filingaudit.MaterialReview `json:"materialReviews,omitempty"`
-	MaterialReviewTotal int                          `json:"materialReviewTotal,omitempty"`
-	Coverage            *filingaudit.Coverage        `json:"coverage,omitempty"`
-	Issues              []filingaudit.Issue          `json:"-"`
-	IndustryType        string                       `json:"industryType,omitempty"`
+	ID                   string                       `json:"id"`
+	Status               string                       `json:"status"`
+	Stale                bool                         `json:"stale"`
+	Findings             []Finding                    `json:"findings,omitempty"`
+	Checks               []filingaudit.Result         `json:"checks,omitempty"`
+	Source               string                       `json:"checkSource,omitempty"`
+	Fallback             string                       `json:"fallbackReason,omitempty"`
+	Failure              string                       `json:"failure,omitempty"`
+	Stage                string                       `json:"progressStage,omitempty"`
+	StageDurationsMS     map[string]int64             `json:"stageDurationsMs,omitempty"`
+	StageStartedAt       *time.Time                   `json:"stageStartedAt,omitempty"`
+	CreatedAt            *time.Time                   `json:"createdAt,omitempty"`
+	FinishedAt           *time.Time                   `json:"finishedAt,omitempty"`
+	ObservedAt           *time.Time                   `json:"observedAt,omitempty"`
+	ResumeWaitStartedAt  *time.Time                   `json:"resumeWaitStartedAt,omitempty"`
+	ResumeWaitDurationMS *int64                       `json:"resumeWaitDurationMs,omitempty"`
+	Advice               *Recommendation              `json:"recommendation,omitempty"`
+	MaterialReviews      []filingaudit.MaterialReview `json:"materialReviews,omitempty"`
+	MaterialReviewTotal  int                          `json:"materialReviewTotal,omitempty"`
+	Coverage             *filingaudit.Coverage        `json:"coverage,omitempty"`
+	Issues               []filingaudit.Issue          `json:"-"`
+	IndustryType         string                       `json:"industryType,omitempty"`
 }
 type Service struct {
 	pool          *pgxpool.Pool
@@ -178,7 +183,7 @@ func (s *Service) start(ctx context.Context, id string, force bool) (Job, error)
 	return s.startBatch(ctx, id, snapshot, policy, force)
 }
 
-// Get 读取指定备案中的一条预审任务并比较当前材料版本。
+// Get 用途 读取指定备案的一条预审任务、数据库观测时刻并核对当前材料版本。
 // 参数 ctx 控制读写，id 为备案标识，jobID 为空时查最新任务。
 // 返回值 任务公开状态及审核结果，或不存在和查询错误。
 func (s *Service) Get(ctx context.Context, id, jobID string) (Job, error) {
@@ -198,19 +203,25 @@ func (s *Service) Get(ctx context.Context, id, jobID string) (Job, error) {
 	var unitKey string
 	err = s.pool.QueryRow(ctx, `SELECT id::text,CASE WHEN cancelled_at IS NOT NULL THEN 'cancelled' ELSE status END,
  revision<>$2 OR policy_version<>(SELECT version FROM filing_material_policy WHERE singleton) OR check_profile<>$4,
- findings,check_results,check_source,fallback_reason,failure,progress_stage,material_reviews,material_review_total,
+ findings,check_results,check_source,fallback_reason,failure,
+ CASE WHEN waiting_since IS NULL THEN progress_stage ELSE '' END,material_reviews,material_review_total,
  unit_fingerprint,stage_durations_ms,
- CASE WHEN status='queued' THEN created_at WHEN status='running' THEN progress_started_at END,audit_coverage,audit_issues,industry_type
+ CASE WHEN status='queued' THEN created_at
+      WHEN status='running' AND waiting_since IS NULL THEN progress_started_at END,
+ audit_coverage,audit_issues,industry_type,created_at,COALESCE(finished_at,cancelled_at),
+ statement_timestamp(),waiting_since,resume_wait_duration_ms
  FROM (
-   SELECT `+readBatchFields+`,progress_started_at FROM filing_prechecks WHERE filing_id=$1
+   SELECT `+readBatchFields+`,progress_started_at, `+resumeWaitStartSQL+` AS waiting_since
+   FROM filing_prechecks WHERE filing_id=$1
    UNION ALL
-   SELECT `+readBatchFields+`,NULL::timestamptz FROM filing_precheck_history WHERE filing_id=$1
+   SELECT `+readBatchFields+`,NULL::timestamptz,NULL::timestamptz FROM filing_precheck_history WHERE filing_id=$1
  ) AS batches
  WHERE filing_id=$1 AND ($3::uuid IS NULL OR id=$3::uuid) ORDER BY created_at DESC,id DESC LIMIT 1`,
 		id, snapshot.Revision, wanted, s.profile()).
 		Scan(&job.ID, &job.Status, &job.Stale, &job.Findings, &job.Checks,
 			&job.Source, &job.Fallback, &job.Failure, &job.Stage, &job.MaterialReviews, &job.MaterialReviewTotal,
-			&unitKey, &job.StageDurationsMS, &job.StageStartedAt, &job.Coverage, &job.Issues, &job.IndustryType)
+			&unitKey, &job.StageDurationsMS, &job.StageStartedAt, &job.Coverage, &job.Issues, &job.IndustryType,
+			&job.CreatedAt, &job.FinishedAt, &job.ObservedAt, &job.ResumeWaitStartedAt, &job.ResumeWaitDurationMS)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = ErrNotFound
 	}
@@ -347,7 +358,7 @@ func (s *Service) runOne(serviceCtx context.Context, filing string) error {
 	return s.completePrecheck(ctx, run, evaluateWithPolicy(materials, rules), result, durations)
 }
 
-// completePrecheck 保存当前预审批次，在同一事务中首次写入已核实的备案行业。
+// completePrecheck 用途 保存审核结果和终态时间，在同一事务中首次写入已核实的备案行业。
 // 参数 ctx、run 为上下文和领取凭据，findings、result、durations 为规则发现、审核结论和阶段耗时。
 // 返回值 保存批次或备案行业时的数据库错误，领取已失效时为空。
 func (s *Service) completePrecheck(ctx context.Context, run *aiExecution, findings []Finding,
@@ -357,7 +368,7 @@ func (s *Service) completePrecheck(ctx context.Context, run *aiExecution, findin
 	if result.failure != "" {
 		status = "failed"
 	}
-	query := `UPDATE filing_prechecks SET status=$3,findings=$4,
+	query := `UPDATE filing_prechecks SET status=$3,finished_at=clock_timestamp(),findings=$4,
 		check_results=$5,check_source=$6,check_profile=$7,failure=$8,fallback_reason=$9,unit_fingerprint=$10,
 		stage_durations_ms=$11,audit_coverage=$12,audit_issues=$13,industry_type=$14,
 		lease_until=NULL,claim_token=NULL,progress_stage='',progress_started_at=NULL,progress_observed_at=NULL
@@ -395,7 +406,7 @@ func (s *Service) scheduleTimedOutReview(ctx context.Context, run *aiExecution, 
 	_, err := s.pool.Exec(ctx, `UPDATE filing_prechecks SET attempt=GREATEST(0,attempt-1),
 		claim_token=NULL,progress_stage='',progress_started_at=NULL,
 		progress_observed_at=NULL,stage_durations_ms=$4,fallback_reason=$5,
-		lease_until=clock_timestamp()+$3::integer*
+		resume_wait_started_at=clock_timestamp(),lease_until=clock_timestamp()+$3::integer*
 			(1 << CASE WHEN $6::boolean THEN 0 ELSE LEAST(timeout_retry_streak,3) END)*interval '1 second',
 		timeout_retry_streak=CASE WHEN $6::boolean THEN 1 ELSE LEAST(timeout_retry_streak+1,4) END
 		`+currentPrecheckClaim,

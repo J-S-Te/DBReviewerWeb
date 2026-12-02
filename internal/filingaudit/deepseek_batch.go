@@ -117,7 +117,7 @@ protection_level。按表三 01、02、03 对照报告 R07 至 R09、R11 至 R14
 两分项可核实时核对最终等级是否取较高者，同时保留单件中已证实的分项矛盾和待复核事项。
 检出同一对象专家意见时，另比对其中实际记载的等级、评审结论和定级时间。侵害客体论证以本对象的实际数据、服务和因果关系判断。有可用对照语料时文本相似度仅作复核线索，单件不生成虚构百分比。
 filing_certificate。按表二 03、表四和报告所述技术核对适用场景，检查表内平台名称、等级、编号和证明填写。仅当云计算与大数据均明确未采用时可选 not_applicable。
-` + filingUnusedBigDataRule + filingCertificateRule + `
+` + filingUnusedBigDataRule + filingCertificateRule + certificateEvidencePrompt + `
 表四勾选以与本栏选项直接对应的原件标记为准。两类技术及证明分别核对，已定位到同一证明栏的内嵌图片认定已提供；附件名称空白无需补填，另核对内容和平台归属。按实际角色核对表四。云服务商核对平台侧信息。云服务客户核对所用平台证明字段，平台编号和等级不能代替本系统的编号和等级。私有云仅自用按模板核对两侧，角色不清时列明待核依据。
 表五各行保留有／无状态和附件名称问题的实际位置。上级部门存在、是否审核及有无指导文件各自核对。不判断单独上传的附件内容。
 
@@ -128,7 +128,8 @@ filing_certificate。按表二 03、表四和报告所述技术核对适用场�
 可信的单件缺项或内部矛盾可单独形成 fail。只凭终审未看到摘录不能新增原件缺项，另一份材料有对应值也不能抵消单件缺陷。
 没有明确问题但仍缺对象关联、字段原文、勾选或其他必要依据时使用 manual，写清已核对内容和待证实的问题。
 仅当适用检查有充分原文支持时使用 pass。单件通过不能代替跨材料核对，表内明确空白、无法读到字段和明确不适用分别处理。
-逐一核对适用子项，区分已核对、未覆盖、缺失、不可读和不适用。每项 message 最多 800 字，按编号逐条写问题或待核实事项，补填、改选或改写建议另起一行。` + conciseAuditFindingRule + `
+逐一核对适用子项，区分已核对、未覆盖、缺失、不可读和不适用。每项 message 最多 800 字。
+有逐条发现时，用 findings 单独写每项新发现、待核事实和真实出处。message 只概括规则的结论，不重复逐条发现或给出批次总数。` + conciseAuditFindingRule + `
 message 优先写一句结论，必要时加一条可操作的修改建议。多处同口径冲突仍逐一指明位置和值，省略已核实的重复说明。
 证据每项最多 8 条。` + reviewEvidenceQuotePrompt + `无法证实哪个值正确时，请核实真实值后同步修改，用占位符表达未知内容。`
 
@@ -664,6 +665,7 @@ func (d *DeepSeek) summarizeReviews(ctx context.Context, files []reviewedDocumen
 		return len(item.checks) == 0 && !IsSupplementalMaterial(item.doc.Kind)
 	})
 	reviews, sources := summarySources(readable)
+	requestFindings := redactSummaryCertificateNumbers(files, reviews, sources, confirmed)
 	rules := Rules()
 	var reused []Result
 	if canReusePersonConflict(files, confirmed["responsible_person"]) {
@@ -675,7 +677,7 @@ func (d *DeepSeek) summarizeReviews(ctx context.Context, files []reviewedDocumen
 	rules = slices.DeleteFunc(rules, func(rule Rule) bool {
 		return slices.ContainsFunc(reused, func(result Result) bool { return result.RuleID == rule.ID })
 	})
-	results, err := d.requestSummary(ctx, reviews, sources, rules, confirmed, unit, store)
+	results, err := d.requestSummary(ctx, reviews, sources, rules, requestFindings, unit, store)
 	if err != nil && !errors.Is(err, ErrSummaryIncomplete) {
 		return results, err
 	}
@@ -696,14 +698,22 @@ func (d *DeepSeek) summarizeReviews(ctx context.Context, files []reviewedDocumen
 		if !known {
 			continue
 		}
+		if current.RuleID == "classification_date" {
+			results[index] = mergeDateResults(finding, current)
+			continue
+		}
 		if current.Status == "manual" && current.Message != invalidEvidenceMessage && current.Message != "" {
 			current.Message = "待核事项 " + current.Message
 			finding = mergeProvenIssues(finding, current)
 		} else if current.Status == "fail" {
 			finding = mergeProvenIssues(finding, current)
 		}
+		if current.RuleID == "assets" {
+			preserveMergedTopology(&finding, current)
+		}
 		results[index] = finding
 	}
+	preserveFilingDateConflicts(results, files)
 	preserveTopologyReviews(results, files)
 	guardReportedLevelComparison(results, files)
 	finalizeFilingResults(results, sources)
@@ -775,19 +785,25 @@ func (d *DeepSeek) requestSummary(ctx context.Context, reviews []summaryFile, so
 		(len(rules) > 3 && (len(payload) >= earlySummaryGroupBytes || complexSummaryMaterials(reviews)))
 	grouped, err := useGroupedReview(ctx, store, scope, plannedGroups)
 	if err == nil && !grouped {
-		err = d.runConversationRequest(ctx, SummarizingReview, request, store, func(raw []byte) (bool, error) {
-			items, validationErr := validateScopedItems(raw, sources, rules)
+		callCtx := withUsageScope(ctx, scope, "")
+		err = d.runConversationRequest(callCtx, SummarizingReview, request, store, func(raw []byte) (bool, error) {
+			items, validationErr := validateSummaryItems(raw, sources, rules)
 			putCorrectedRuleResults(accepted, items)
 			results = orderedRules(accepted, rules)
-			if validationErr == nil && len(results) != len(rules) {
+			if len(results) == len(rules) {
+				return hasInvalidReviewEvidence(items), nil
+			}
+			if len(results) != 0 {
+				// 已核验项交给缺项调度，避免原范围格式重试再次提交这些规则。
+				return hasInvalidReviewEvidence(items), errSummaryPartiallyVerified
+			}
+			if validationErr == nil {
 				validationErr = modelIncomplete
 			}
 			return hasInvalidReviewEvidence(items), validationErr
 		})
-		if store != nil && (len(results) != 0 || errors.Is(err, modelOutputLimit)) {
-			if saveErr := store.Save(ctx, partialKey, BatchResult{Checks: results}); saveErr != nil {
-				return results, saveErr
-			}
+		if saveErr := saveSummaryProgress(ctx, store, partialKey, results, err); saveErr != nil {
+			return results, saveErr
 		}
 	}
 	if len(results) == len(rules) && len(rules) != 0 {
@@ -798,7 +814,9 @@ func (d *DeepSeek) requestSummary(ctx context.Context, reviews []summaryFile, so
 		grouped = true
 		missing := slices.DeleteFunc(slices.Clone(rules), func(rule Rule) bool { return accepted[rule.ID].RuleID != "" })
 		var followup []Result
-		followup, err = d.summarizeGroups(ctx, reviews, sources, missing, confirmed, unit, scope, store)
+		reason := summaryGroupReason(resumeGroups, err)
+		followup, err = d.summarizeGroups(withUsageScope(ctx, scope, reason),
+			reviews, sources, missing, confirmed, unit, scope, store)
 		putRuleResults(accepted, followup)
 		results = orderedRules(accepted, rules)
 	}
@@ -812,6 +830,26 @@ func (d *DeepSeek) requestSummary(ctx context.Context, reviews []summaryFile, so
 		return results, errors.Join(ErrSummaryIncomplete, err)
 	}
 	return results, err
+}
+
+// summaryGroupReason 说明终审为什么开始按组请求。
+// 参数 resumed、err 分别为是否恢复旧计划和整批调用的结果。
+// 返回值 可用于调用日志的调度原因，首发即分组时为空。
+func summaryGroupReason(resumed bool, err error) string {
+	switch {
+	case resumed:
+		return "resume"
+	case IsReviewTimeout(err):
+		return "timeout"
+	case errors.Is(err, modelOutputLimit):
+		return "output_limit"
+	case errors.Is(err, modelIncomplete):
+		return "missing_rules"
+	case errors.Is(err, modelInvalid):
+		return "format"
+	default:
+		return ""
+	}
 }
 
 // retainIncompleteSummary 保留完成的终审项，使用前序证据补充尚未完成的规则。
@@ -864,6 +902,7 @@ func retainedTimedOutChecks(files []reviewedDocument) []Result {
 	preserveIndividualFindings(results, files)
 	preserveSupplementalIssues(results, files)
 	preserveReportGradeConflicts(results, files)
+	preserveFilingDateConflicts(results, files)
 	preserveTopologyReviews(results, files)
 	guardReportedLevelComparison(results, files)
 	_, sources := summarySources(files)
@@ -1123,7 +1162,7 @@ func preserveVerifiedComparisons(results []Result, files []reviewedDocument) {
 	}
 }
 
-// preserveFilingDateConflicts 用途 保留备案表定级时间与填表日期的明确差异。
+// preserveFilingDateConflicts 用途 保留备案表定级时间与填表日期的实填证据及明确差异。
 // 参数 results 为终审结论，files 为本次审核所依据的原件。
 // 返回值 无。
 func preserveFilingDateConflicts(results []Result, files []reviewedDocument) {
@@ -1138,15 +1177,15 @@ func preserveFilingDateConflicts(results []Result, files []reviewedDocument) {
 		var outcome evaluation
 		evaluateFilingFormDates(&outcome, []Document{file.doc})
 		if len(outcome.Failed) == 0 {
+			preserveFilingDateReadings(&results[index], file.doc, outcome)
 			continue
 		}
 		confirmed := Result{RuleID: "classification_date", Status: "fail",
 			Message: strings.Join(outcome.Failed, "。") + "。", Evidence: outcome.Evidence}
-		if existing := results[index]; existing.Status == "fail" {
-			confirmed = mergeProvenIssues(confirmed, existing)
-			confirmed.CrossMaterial = existing.CrossMaterial
+		if finding, known := filingDateConflictFinding(outcome); known {
+			confirmed.findings = []reviewFinding{finding}
 		}
-		results[index] = confirmed
+		results[index] = mergeDateResults(confirmed, results[index])
 	}
 }
 
