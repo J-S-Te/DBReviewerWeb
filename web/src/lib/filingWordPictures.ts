@@ -94,11 +94,11 @@ type RenderedWordDocument = {
 type WordImageParagraph = { markers: string[]; links: string[] }
 
 /**
- * 用途 在版式 DOM 序列化前为可核验原图登记原始段号和媒体成员名。
- * 参数 page 为 docx-preview 构造的版式，anchorPrefix 为服务端书签前缀，rendered 为同一次渲染返回的 Word 结构。
- * 返回值 完成图片标记的异步任务，未能唯一核验的节点保持原样。
+ * 用途 在渲染器拆分分页段落前冻结原段号与内部媒体的关联。
+ * 参数 anchorPrefix 为服务端书签前缀，rendered 为解析完成且尚未渲染的 Word 结构。
+ * 返回值 可传给渲染后定位步骤的计划，缺少原件关联时为空。
  */
-export async function markWordCitationPictures(page: HTMLElement, anchorPrefix: string, rendered: unknown): Promise<void> {
+export function wordCitationPicturePlan(anchorPrefix: string, rendered: unknown) {
   if (!/^filing_review_[a-f0-9]{16}_$/.test(anchorPrefix) || !rendered || typeof rendered !== 'object') return
   const word = rendered as RenderedWordDocument
   const part = word.documentPart
@@ -106,47 +106,87 @@ export async function markWordCitationPictures(page: HTMLElement, anchorPrefix: 
     typeof word.loadDocumentImage !== 'function') return
 
   const paragraphs = new Map<string, WordImageParagraph | undefined>()
-  collectWordPictureParagraphs(part.body, anchorPrefix, paragraphs)
-  const nodes = new Map<string, HTMLElement | undefined>()
-  for (const marker of page.querySelectorAll<HTMLElement>('section.docx > article [id]')) {
-    if (!marker.id.startsWith(anchorPrefix) || !paragraphs.has(marker.id)) continue
-    nodes.set(marker.id, nodes.has(marker.id) ? undefined : marker.closest('p') ?? undefined)
-  }
+  const allLinks: string[] = []
+  collectWordPictureParagraphs(part.body, anchorPrefix, paragraphs, allLinks)
   const relationships = new Map<string, string | undefined>()
   for (const link of part.rels) {
     relationships.set(link.id, relationships.has(link.id) ? undefined : wordPictureFilename(link))
   }
+  return { anchorPrefix, word, part, paragraphs, allLinks, relationships }
+}
+
+/**
+ * 用途 在版式序列化前为可靠匹配的原图登记原始段号和媒体成员名。
+ * 参数 page 为 docx-preview 构造的版式，plan 为分页渲染前冻结的原件关联。
+ * 返回值 完成图片标记的异步任务，未能唯一核验的节点保持原样。
+ */
+export async function markWordCitationPictures(page: HTMLElement, plan: ReturnType<typeof wordCitationPicturePlan>): Promise<void> {
+  if (!plan) return
+  const { anchorPrefix, word, part, paragraphs, allLinks, relationships } = plan
+  const markers = new Map<string, HTMLElement | undefined>()
+  for (const marker of page.querySelectorAll<HTMLElement>('section.docx > article [id]')) {
+    if (!paragraphs.has(marker.id)) continue
+    markers.set(marker.id, markers.has(marker.id) ? undefined : marker)
+  }
+
   const cache = new Map<string, Promise<string | undefined>>()
-  for (const [marker, element] of nodes) {
-    const paragraph = paragraphs.get(marker)
-    if (!element || !paragraph) continue
-    const images = [...element.querySelectorAll<HTMLImageElement>('img')]
-      .filter(image => image.closest('p') === element)
+  let allSources: Map<string, string | undefined> | undefined
+  let documentImages: HTMLImageElement[] | undefined
+  for (const [id, marker] of markers) {
+    const paragraph = paragraphs.get(id)
+    if (!marker || !paragraph?.links.length) continue
+    const block = marker.closest('p')
+    const inline = block
+      ? [...block.querySelectorAll<HTMLImageElement>('img')].filter(image => image.closest('p') === block) : []
+    const images = inline.length ? inline : adjacentWordPictures(marker, block)
     if (!images.length) continue
     const sources = await wordPictureDataUrls(word, part, paragraph.links, relationships, cache)
+    if (!inline.length) {
+      allSources ??= await wordPictureDataUrls(word, part, allLinks, relationships, cache)
+      documentImages ??= [...page.querySelectorAll<HTMLImageElement>('section.docx > article img')]
+    }
     for (const image of images) {
       const src = image.getAttribute('src')
       const name = src && sources.get(src)
-      if (!name || images.filter(other => other.getAttribute('src') === src).length !== 1) continue
-      image.dataset.wordPictureParagraph = marker.slice(anchorPrefix.length)
+      if (!name) continue
+      const candidates = inline.length ? inline : documentImages ?? []
+      if ((!inline.length && allSources?.get(src) !== name) ||
+        candidates.filter(other => other.getAttribute('src') === src).length !== 1) continue
+      image.dataset.wordPictureParagraph = id.slice(anchorPrefix.length)
       image.dataset.wordPictureName = name
     }
   }
 }
 
 /**
- * 用途 在固定版本 docx-preview 的正文树中绑定生成的段落书签与 DrawingML 图片关系。
- * 参数 node、prefix、paragraphs、current 为正文节点、书签前缀、匹配结果和当前段落内状态。
+ * 用途 为脱离段落的浮动图保留同一正文区中段尾书签前面的绘图候选。
+ * 参数 marker、block 为已确认的段尾书签及仍存在时的段落节点。
+ * 返回值 直接相邻绘图区内的图像，跨段或无正文归属时为空。
+ */
+function adjacentWordPictures(marker: HTMLElement, block: HTMLParagraphElement | null) {
+  const boundary = block ?? marker
+  const article = marker.closest('article')
+  const drawing = boundary.previousElementSibling
+  if (!article || boundary.parentElement !== article || drawing?.localName !== 'div') return []
+  return [...drawing.querySelectorAll<HTMLImageElement>('img')].filter(image => !image.closest('p'))
+}
+
+/**
+ * 用途 在固定版本 docx-preview 的原正文树中绑定生成的段落书签与 DrawingML 图片关系。
+ * 参数 node、prefix、paragraphs、allLinks、current 为正文节点、前缀、段落关系、正文所有关系及当前段。
  * 返回值 无，重复书签或段内有多个定位标记时不登记该段。
  */
 function collectWordPictureParagraphs(node: RenderedWordNode, prefix: string,
-  paragraphs: Map<string, WordImageParagraph | undefined>, current?: WordImageParagraph,
+  paragraphs: Map<string, WordImageParagraph | undefined>, allLinks: string[], current?: WordImageParagraph,
 ) {
-  const paragraph = node.type === 'paragraph' ? { markers: [], links: [] } as WordImageParagraph : current
+  const paragraph: WordImageParagraph | undefined = node.type === 'paragraph' ? { markers: [], links: [] } : current
   if (paragraph && node.type === 'bookmarkStart' && node.name?.startsWith(prefix) &&
     /^[1-9][0-9]*$/.test(node.name.slice(prefix.length))) paragraph.markers.push(node.name)
-  if (paragraph && node.type === 'image' && node.src) paragraph.links.push(node.src)
-  for (const child of node.children ?? []) collectWordPictureParagraphs(child, prefix, paragraphs, paragraph)
+  if (node.type === 'image' && node.src) {
+    allLinks.push(node.src)
+    paragraph?.links.push(node.src)
+  }
+  for (const child of node.children ?? []) collectWordPictureParagraphs(child, prefix, paragraphs, allLinks, paragraph)
   if (node.type === 'paragraph' && paragraph) {
     for (const marker of paragraph.markers) {
       paragraphs.set(marker, paragraphs.has(marker) || paragraph.markers.length !== 1 ? undefined : paragraph)

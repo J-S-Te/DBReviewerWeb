@@ -1,8 +1,10 @@
 <script setup lang="ts">
+import type { Options } from 'docx-preview'
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { wordLayoutParagraphIndex, wordParagraphKey, type FilingTextDocument } from '../lib/filingReviewEvidence'
 import { wordLayoutParagraphText, wordLayoutRenderElement } from '../lib/filingWordLayout'
-import { fitWordCellPictures, markWordCitationPictures, prepareWordCellPictures } from '../lib/filingWordPictures'
+import { fitWordCellPictures, markWordCitationPictures, prepareWordCellPictures,
+  wordCitationPicturePlan } from '../lib/filingWordPictures'
 
 type LayoutCitation = { document: FilingTextDocument; paragraph: number; quote?: string; pictureName?: string }
 const props = defineProps<{
@@ -28,7 +30,7 @@ async function read() {
   documentHTML.value = ''
   anchorPrefix = ''
   try {
-    const [response, { defaultOptions, renderAsync }] = await Promise.all([
+    const [response, { defaultOptions, parseAsync, renderDocument }] = await Promise.all([
       fetch(props.url, { signal: current.signal, redirect: 'error' }),
       import('docx-preview'),
     ])
@@ -38,15 +40,19 @@ async function read() {
     const data = await response.blob()
     if (current.signal.aborted) return
     const page = document.createElement('div')
-    const rendered: unknown = await renderAsync(data, page, page, {
+    const options: Partial<Options> = {
       breakPages: true, ignoreLastRenderedPageBreak: false, renderAltChunks: false,
       renderComments: false, useBase64URL: true,
       h: value => wordLayoutRenderElement(value, defaultOptions.h, legacy),
-    })
+    }
+    const word = await parseAsync(data, options)
+    // 分页可能拆分正文树。先记录原始段落与图片关系，再生成页面。
+    const pictures = wordCitationPicturePlan(prefix, word)
+    page.append(...await renderDocument(word, options))
     if (current.signal.aborted) return
     if (!page.querySelector('section.docx')) throw new Error('Word 原件没有可预览的页面')
     if (/^filing_review_[a-f0-9]{16}_$/.test(prefix)) {
-      await markWordCitationPictures(page, prefix, rendered)
+      await markWordCitationPictures(page, pictures)
       if (current.signal.aborted) return
       anchorPrefix = prefix
     }
