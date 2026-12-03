@@ -182,6 +182,14 @@ func evaluateObjectNumber(out *evaluation, in auditInput) {
 			}
 		}
 	}
+	// 有原件物理表一时，表内数量关系由 preserveFilingFormFindings 按同一物理表复算。
+	if slices.ContainsFunc(in.docs, func(doc Document) bool {
+		return doc.Kind == form && slices.ContainsFunc(doc.Lines, func(line Line) bool {
+			return line.FormRow != nil && line.FormRow.Table == 1
+		})
+	}) {
+		current = nil
+	}
 	checkCumulativeObjectCount(out, current, total)
 }
 

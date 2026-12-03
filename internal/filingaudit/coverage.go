@@ -90,13 +90,14 @@ func (coverage *Coverage) add(doc Document, location, reason, rule, region strin
 func AuditCoverage(docs []Document, batch BatchResult, checks []Result, finished bool) *Coverage {
 	plan := batch.SubcheckPlan
 	if plan == nil {
-		plan = PlanAuditSubchecks(docs)
+		plan = PlanAuditSubchecks(docs, Unit{})
 	}
 	coverage := &Coverage{Status: "complete", RuleExecutions: ruleExecutions(catalog, checks),
 		Subchecks: resolveAuditSubchecks(plan, checks)}
 	if batch.Coverage != nil {
 		coverage.Status, coverage.Gaps = batch.Coverage.Status, slices.Clone(batch.Coverage.Gaps)
 	}
+	recordRequiredFieldGaps(coverage)
 	if !finished {
 		if batch.comparisonFinished {
 			coverage.Add(Document{}, "汇总终审", "部分模型终审规则未完成")

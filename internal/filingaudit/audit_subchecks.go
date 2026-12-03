@@ -7,10 +7,11 @@ import (
 
 const topologyCountSubcheck = "topology_asset_count"
 
-// AuditSubcheck 保存日期或资产规则中的独立核验口径、范围、状态和真实原件证据。
+// AuditSubcheck 保存业务规则中的独立核验口径、范围、状态和真实原件证据。
 type AuditSubcheck struct {
 	RuleID   string     `json:"ruleId"`
 	Key      string     `json:"key"`
+	ScopeKey string     `json:"scopeKey,omitempty"`
 	Title    string     `json:"title"`
 	Status   string     `json:"status"`
 	Message  string     `json:"message,omitempty"`
@@ -19,10 +20,10 @@ type AuditSubcheck struct {
 	finding  reviewFinding
 }
 
-// PlanAuditSubchecks 用途 在调用模型前登记可独立判定的日期口径与已知拓扑图范围。
-// 参数 docs 为包含材料身份和定位的同版本备案原件。
-// 返回值 本批待核清单，原件已能复算的日期项同时保留结论。
-func PlanAuditSubchecks(docs []Document) []AuditSubcheck {
+// PlanAuditSubchecks 用途 在调用模型前独立登记必核字段、日期及拓扑范围。
+// 参数 docs 为同版本原件，unit 为同批关联单位名录。
+// 返回值 本批待核清单，同时保留本地完成的核对。
+func PlanAuditSubchecks(docs []Document, unit Unit) []AuditSubcheck {
 	plan := make([]AuditSubcheck, 0)
 	hasMain, hasForm := false, false
 	for _, doc := range docs {
@@ -43,7 +44,9 @@ func PlanAuditSubchecks(docs []Document) []AuditSubcheck {
 			plan = append(plan, plannedTopologyCounts(doc)...)
 		}
 	}
-	return plan
+	plan = append(plan, planIdentitySubchecks(docs, unit)...)
+	plan = append(plan, planObjectNumberSubchecks(docs)...)
+	return append(plan, planFilingDetailSubchecks(docs)...)
 }
 
 // formDateSubcheck 用途 独立核验同一备案表的定级时间和填表日期。

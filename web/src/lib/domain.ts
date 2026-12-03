@@ -92,6 +92,7 @@ export type FilingRuleExecutionStatus = 'checked' | 'issue_found' | 'insufficien
 export interface FilingAuditSubcheck {
   ruleId: string
   key: string
+  scopeKey?: string
   title: string
   status: FilingRuleExecutionStatus
   message?: string
