@@ -98,6 +98,7 @@ func AuditCoverage(docs []Document, batch BatchResult, checks []Result, finished
 	plan := batch.SubcheckPlan
 	if plan == nil {
 		plan = PlanAuditSubchecks(docs, Unit{})
+		plan = append(plan, PlanInterconnectionSubchecks(docs, batch.TopologyObservations)...)
 	}
 	coverage := &Coverage{Status: "complete", RuleExecutions: ruleExecutions(catalog, checks),
 		Subchecks: resolveAuditSubchecks(plan, checks)}

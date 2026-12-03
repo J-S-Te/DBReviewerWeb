@@ -82,6 +82,10 @@ func attachTopologyReview(doc Document, checks []Result, observations []prepared
 		if source.Prompt.RuleID == "assets" && !slices.Contains(check.Evidence, source.Ref) {
 			check.Evidence = append(check.Evidence, source.Ref)
 		}
+		if source.Prompt.RuleID == "assets" && source.VisualStatus == topologyObserved &&
+			!source.ocrFallback && topologyImageObservation(source.Ref) {
+			check.topologyObservations = appendUniqueTopologyEvidence(check.topologyObservations, source.Ref)
+		}
 	}
 	for _, candidate := range topologyLocationEvidence(doc) {
 		if slices.ContainsFunc(observations, func(source preparedSource) bool {
@@ -107,6 +111,18 @@ func attachTopologyReview(doc Document, checks []Result, observations []prepared
 	}
 	check.TopologyStatus = status
 	return checks
+}
+
+// directTopologyObservations 用途 提取视觉阶段保留的完整拓扑观察，供本地规则和续审检查点使用。
+// 参数 checks 为同一份报告续审后的单件结果。
+// 返回值 具有完整原图观察的引用，不含后续模型对观察的二次摘录。
+func directTopologyObservations(checks []Result) []Evidence {
+	for _, check := range checks {
+		if check.RuleID == "assets" {
+			return check.topologyObservations
+		}
+	}
+	return nil
 }
 
 // incompleteTopologyStatus 用途为在仅发现定位或另一批准位置仍未观察时更新报告摘要。

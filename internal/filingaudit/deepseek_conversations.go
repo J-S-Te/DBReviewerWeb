@@ -41,7 +41,7 @@ comparisons 的 status 只能是 match、conflict 或 unresolved。match 和 con
 资产比较先区分部署范围、网络性质、云部署模式和数据存储平台。局域网、业务专网与公有云可并存。按表六 12 与 R04 核对同一数据的主库、备份等实际存储范围及用途。
 拓扑可读时按适用场景核对 R02 正文、图中的实际区域和平台名称、设备位置、跨界链路及边界控制点。图文矛盾逐处定位。没有可用图像依据时写“拓扑图无法核验，需人工进行图文对照”，不推定图未送检或原件缺图。
 业务描述优先读 businessSection 标记的三处正文字段。备案表是可能较简短的功能摘要，逐项确认 R03 承载业务支持的功能，再看 R10 系统服务是否概括对应的用途、服务对象和范围。表二 05 勾选 03 表明同时面向单位内部人员与社会公众。R03 与 R10 分别提及两类人群的内容可以互补。详略不同、合理同义和功能次序变化可为 match。明确相互排除才是 conflict，缺乏相应出处为 unresolved，并指出具体事项。
-` + filingServiceSelectionRule + filingDataCaptionRule + filingDataExchangeRule + filingDataResponsibilityRule + `
+` + filingServiceSelectionRule + filingInterconnectionComparisonRule + filingDataCaptionRule + filingDataExchangeRule + filingDataResponsibilityRule + `
 备案表表一 08 联系人和报告 R05 直接负责的主管人员仅比对实际姓名，姓名相同时不因职务、部门称谓或证件号差异认定冲突。已定位到相应的表四证明栏附图时认定已附，另外核对内容。
 保留单件已确认的缺陷。需要修正上一轮时，说明新依据。只在有可定位观察且无需真实性确认的情况下使用视觉证据。`
 
@@ -222,6 +222,11 @@ func (d *DeepSeek) followupDocument(ctx context.Context, file reviewedDocument, 
 			return nil, err
 		}
 		if hit && reusableChecks(cached.Checks) {
+			for i := range cached.Checks {
+				if cached.Checks[i].RuleID == "assets" {
+					cached.Checks[i].topologyObservations = cached.TopologyObservations
+				}
+			}
 			return cached.Checks, nil
 		}
 	}
@@ -240,7 +245,8 @@ func (d *DeepSeek) followupDocument(ctx context.Context, file reviewedDocument, 
 	reusableVisualObservations := len(observations) == len(images) &&
 		!slices.ContainsFunc(observations, func(source preparedSource) bool { return source.ocrFallback })
 	if err == nil && store != nil && reusableVisualObservations && reusableChecks(checks) {
-		err = store.Save(ctx, key, BatchResult{Checks: checks})
+		err = store.Save(ctx, key, BatchResult{Checks: checks,
+			TopologyObservations: directTopologyObservations(checks)})
 	}
 	return checks, err
 }
