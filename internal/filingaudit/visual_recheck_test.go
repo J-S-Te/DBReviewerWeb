@@ -158,3 +158,30 @@ func recheckTestDocument(written string) (Document, VisualRecheckTarget) {
 	return doc, VisualRecheckTarget{AttachmentID: doc.AttachmentID, FileName: doc.FileName,
 		ScopeID: doc.ScopeID, Location: doc.Images[0].Location}
 }
+
+// TestVisualRecheckAssetTimeoutDoesNotResend 用途 验证资产图文调用收到超时后保留待核。
+// 参数 t 为模拟上游网关超时的本机模型测试上下文。
+// 返回值 无。上游结果不明时，若同区域自动重发或恢复重发则失败。
+func TestVisualRecheckAssetTimeoutDoesNotResend(t *testing.T) {
+	var sent atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		sent.Add(1)
+		w.WriteHeader(http.StatusGatewayTimeout)
+	}))
+	defer server.Close()
+	model := newDeepSeek(defaultDeepSeekConfig(), "合成凭据")
+	model.endpoint = server.URL
+	doc, _ := recheckTestDocument("报告说明核心交换机部署在业务区")
+	image := doc.Images[0]
+	imageRef := imageObservationSource(doc, image, 0,
+		visualObservation{Status: topologyObserved, Value: "核心交换机标注在管理区"}).Ref
+	store := strictRecheckStore{memoryReviewCheckpoints{results: make(map[string]BatchResult)}}
+
+	result, err := model.recheckTopologyAssets(t.Context(), doc, image, imageRef, Unit{}, "timeout", store)
+	if result != nil || !IsReviewTimeout(err) || sent.Load() != 1 {
+		t.Fatalf("结果不明时不应发送第二次请求，实际 %d 次：%+v，%v", sent.Load(), result, err)
+	}
+	if _, err := model.recheckTopologyAssets(t.Context(), doc, image, imageRef, Unit{}, "timeout", store); !errors.Is(err, errVisualRecheckSent) || sent.Load() != 1 {
+		t.Fatalf("同一阶段恢复后仍应保留已派发标记，实际 %d 次：%v", sent.Load(), err)
+	}
+}

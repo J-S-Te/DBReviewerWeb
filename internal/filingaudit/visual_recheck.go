@@ -157,6 +157,7 @@ func (d *DeepSeek) recheckTopologyAssets(ctx context.Context, doc Document, imag
 			topologyAssetComparisonPrompt}
 	result, err := runVisualRecheckStage(ctx, store, scope, "assets", func(ctx context.Context) (Result, error) {
 		ctx = withUsageScope(ctx, scope, "topology-asset-recheck")
+		ctx = context.WithValue(ctx, summaryStopAfterTimeoutKey, true)
 		items, err := d.requestSummary(ctx, nil, sources, []Rule{rule}, nil, unit, nil)
 		if err != nil || len(items) != 1 || !slices.ContainsFunc(items[0].Evidence, func(other Evidence) bool {
 			return sameTopologyObservation(other, ref)

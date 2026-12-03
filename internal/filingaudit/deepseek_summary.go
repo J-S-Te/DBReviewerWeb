@@ -16,6 +16,7 @@ type summaryTimingKey uint8
 const (
 	priorSummaryDurationKey summaryTimingKey = iota
 	summaryRequestDeadlineKey
+	summaryStopAfterTimeoutKey
 )
 
 // ErrSummaryBudgetExhausted 表示同一任务已用完累计终审预算，剩余项需要复核。
