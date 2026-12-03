@@ -831,7 +831,8 @@ func (d *DeepSeek) requestSummary(ctx context.Context, reviews []summaryFile, so
 	}
 	const earlySummaryGroupBytes = 64 << 10
 	plannedGroups := resumeGroups || len(payload) > summaryInputLimit ||
-		(len(rules) > 3 && (len(payload) >= earlySummaryGroupBytes || complexSummaryMaterials(reviews)))
+		(len(rules) > 3 && (len(payload) >= earlySummaryGroupBytes || complexSummaryMaterials(reviews))) ||
+		shouldSeparateSummaryAssetsData(input, inputSpec.MaxTokens)
 	grouped, err := useGroupedReview(ctx, store, scope, plannedGroups)
 	if err == nil && !grouped {
 		callCtx := withUsageScope(ctx, scope, "")
