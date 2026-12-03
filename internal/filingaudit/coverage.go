@@ -121,7 +121,7 @@ func AuditCoverage(docs []Document, batch BatchResult, checks []Result, finished
 		coverage.Add(Document{}, "审核规则", "部分规则缺少经核验的结论")
 	}
 	for _, doc := range docs {
-		if doc.Kind != form && doc.Kind != report && !IsSupplementalMaterial(doc.Kind) && doc.UnreadableReason == "" {
+		if IsSupplementalMaterial(doc.Kind) || (doc.Kind != form && doc.Kind != report && doc.UnreadableReason == "") {
 			continue
 		}
 		recordMaterialCoverage(coverage, doc, batch, checks)

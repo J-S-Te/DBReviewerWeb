@@ -15,8 +15,6 @@ func scopedFilingFinding(rule string, finding reviewFinding, index map[string]pr
 	switch rule {
 	case "filing_certificate":
 		return verifyFilingCertificateFact(finding, index)
-	case "business_description":
-		return verifyServiceAudienceFact(finding, index)
 	case filingObjectField:
 		return verifyFilingObjectFact(finding, index)
 	default:

@@ -172,7 +172,7 @@ var labels = map[string][]string{
 	"data":                         {"承载数据", "数据类别", "数据类型"},
 	"sharing":                      {"是否单位间数据流转", "是否存在单位间数据流转", "单位间数据流转"},
 	"recipient":                    {"数据流转对象", "单位间数据流转对象"},
-	filingInternalFlowField:        {"本单位内部数据流转", "是否存在本单位内部数据流转", "单位内部数据流转"},
+	filingInternalFlowField:        {"外部单位数据流转", "是否存在外部单位数据流转", "与本单位外部主体的数据流转"},
 	filingExternalInteractionField: {"与其他数据处理者的交互情况", "与外部数据处理者交互", "是否与外部数据处理者交互"},
 	"responsible":                  {"责任主体", "网络安全保护责任主体"},
 	"maintenance":                  {"运维主体", "运行维护主体"},

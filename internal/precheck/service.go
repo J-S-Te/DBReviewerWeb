@@ -146,7 +146,7 @@ func (s *Service) profile() string {
 		return s.assessor.Profile()
 	}
 	if s.content != nil {
-		return "local-rules-v9"
+		return "local-rules-v10"
 	}
 	return ""
 }
@@ -521,6 +521,7 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 		result.failure = "材料正文暂时无法检查，请重新发起预审。"
 		return result, nil
 	}
+	docs = filingaudit.FilingReviewMaterials(docs)
 	var batch filingaudit.BatchResult
 	var complete bool
 	coverageDocs := includeUnreadableMaterials(docs, materials)
@@ -541,6 +542,14 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 		filingaudit.ApplyProvenDateSubchecks(result.checks, subcheckPlan, docs)
 		filingaudit.PublishVerifiedPersonnel(result.checks, docs)
 		filingaudit.ApplyProvenFieldSubchecks(result.checks, subcheckPlan)
+		var modelIndustry string
+		if result.source == "deepseek" {
+			modelIndustry = batch.IndustryType
+		}
+		industry := filingaudit.AttachFilingIndustry(result.checks, docs, modelIndustry)
+		if result.source == "deepseek" {
+			result.industryType = industry
+		}
 		batch.SubcheckPlan = subcheckPlan
 		result.coverage = filingaudit.AuditCoverage(coverageDocs, batch,
 			result.checks, complete && result.source == "deepseek")
@@ -548,9 +557,6 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 			result.coverage.Add(filingaudit.Document{}, "审核规则", "AI 未完成规则核验："+strings.Join(missingTitles, "、"))
 		}
 		result.issues = filingaudit.AuditIssues(result.checks, result.coverage)
-		if result.source == "deepseek" {
-			result.industryType = filingaudit.AttachFilingIndustry(result.checks, docs, batch.IndustryType)
-		}
 		filingaudit.AttachWordEvidenceAnchors(docs, result.checks, result.coverage, result.issues)
 	}()
 	if run != nil {
