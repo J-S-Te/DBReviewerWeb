@@ -150,7 +150,7 @@ func unstructuredFilingAdjustments(result Result, index map[string]preparedSourc
 		field := reviewFilingField(result.RuleID, line)
 		alwaysVerify := field == filingCoverDatesField || field == "district_code" ||
 			field == filingDataCaptionField || field == "cloud_certificate_content" || result.RuleID == filingObjectField ||
-			field == reportConclusionNameField ||
+			field == reportConclusionNameField || field == interconnectionConsistencyField ||
 			len(filingDetailReviewFields(result.RuleID, line)) > 0
 		if field == "" || structured && !alwaysVerify {
 			continue

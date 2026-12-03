@@ -253,6 +253,9 @@ func supportsFilingFact(field string, actual, cited []Evidence) bool {
 // 参数 rule、line 为审核项及该条结论。
 // 返回值 对应字段标识，其他检查的结论原样保留。
 func reviewFilingField(rule, line string) string {
+	if rule == "business_description" && claimsInterconnectionConflict(line) {
+		return interconnectionConsistencyField
+	}
 	if field := filingDetailReviewGroup(filingDetailReviewFields(rule, line)); field != "" {
 		return field
 	}

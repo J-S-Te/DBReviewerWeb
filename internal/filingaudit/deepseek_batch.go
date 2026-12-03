@@ -66,7 +66,7 @@ confirmedFindings 列出服务端已经保留的问题。本轮只核对尚未�
 object_number。` + filingObjectCountRule + `
 本次对象数、历史累计数和数据表张数分别核对。区分封面备案表编号和表二 02 的定级对象编号。` + filingObjectSerialRule + `
 报告已有同口径编号时按同一对象对照。顺序号只核对表内实填数字。已证实的合计、唯一性或等级冲突判 fail。
-system_information。按同一定级对象核对备案表表二 01、定级报告标题、正文、结论表和已检出适用辅助材料中的系统名称。
+system_information。按同一定级对象核对备案表表二 01、定级报告标题、正文和结论表中的系统名称。
 ` + reportConclusionNameRule + `
 unit_information。按同一定级对象分别核对同一角色的单位名称。备案表封面备案单位、表一 01 与报告 R01 定级责任单位、系统绑定单位 unit.Name 按可证明的同一法人关系比对。简称、曾用名或下属部门有实际关联依据时视为一致。
 ` + filingIndustrySelectionRule + `
@@ -85,6 +85,7 @@ assets。` + topologyAssetReviewRule + `
 无可用图像依据时写“拓扑图无法核验，需人工进行图文对照”，保留可定位的报告原文，不推定图未送检或原件缺图。
 表二 03、表四与报告 R02-08 比较适用技术，不能依据报告反推表内勾选。分别核对平台和本对象的实际使用场景与等级。
 business_description。对 R03 保留业务独立性的判断依据、正文与子系统表的差异，以及系统互联核对结果。
+` + filingInterconnectionComparisonRule + `
 按 R10 区分平台提供的云服务和具体业务系统提供的业务服务。仅平台或基础支撑对象核对实际或预期承载的其他定级对象，不因使用云平台要求业务系统填报云平台的全部租户和等级。
 重点把表二 04 的业务描述当作可能较简短的摘要，按同一定级对象逐项对照报告 R03 承载业务及 R10 系统服务描述。
 摘要概括、同义表述和例举详略可视为一致。报告写了更多功能、服务对象或支撑细节时，不因表二少列举就判不一致。R10 用服务场景解释主要用途即可，不要求重复 R03 的功能清单。
@@ -139,13 +140,14 @@ type MaterialReview struct {
 
 // BatchResult 承载同一次审核的原件处理记录和终审结论。
 type BatchResult struct {
-	Materials          []MaterialReview
-	Checks             []Result
-	Coverage           *Coverage
-	IndustryType       string                 `json:"industryType,omitempty"`
-	WindowCoverage     documentWindowCoverage `json:"windowCoverage,omitempty"`
-	SubcheckPlan       []AuditSubcheck        `json:"-"`
-	comparisonFinished bool
+	Materials            []MaterialReview
+	Checks               []Result
+	Coverage             *Coverage
+	IndustryType         string                 `json:"industryType,omitempty"`
+	WindowCoverage       documentWindowCoverage `json:"windowCoverage,omitempty"`
+	SubcheckPlan         []AuditSubcheck        `json:"-"`
+	TopologyObservations []Evidence             `json:"topologyObservations,omitempty"`
+	comparisonFinished   bool
 }
 
 // BatchProgress 被同步调用，用于记录当前批次处理阶段和逐件结果。
@@ -246,6 +248,9 @@ func (d *DeepSeek) AssessWithCheckpoints(ctx context.Context, docs []Document, u
 		return batch, errors.Join(ErrSummaryIncomplete, windowErr)
 	}
 	followupErr := d.followupDocuments(ctx, reviewed, unit, progress, &batch, store)
+	for _, file := range reviewed {
+		batch.TopologyObservations = append(batch.TopologyObservations, directTopologyObservations(file.checks)...)
+	}
 	if followupErr != nil && !errors.Is(followupErr, errComparisonIncomplete) {
 		batch.Checks = retainedTimedOutChecks(reviewed)
 		if IsReviewTimeout(followupErr) {
