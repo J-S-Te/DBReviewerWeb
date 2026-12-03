@@ -210,6 +210,11 @@ func applyProvenFieldSubcheck(check *Result, item AuditSubcheck) {
 		check.findings = preservePendingFieldIssues(*check)
 		check.Status, check.Message = "fail", item.Message
 	}
+	if finding.Field == interconnectionConsistencyField {
+		check.findings = slices.DeleteFunc(slices.Clone(check.findings), func(prior reviewFinding) bool {
+			return resolvedInterconnectionPending(prior, finding)
+		})
+	}
 	index := slices.IndexFunc(check.findings, func(prior reviewFinding) bool {
 		return sameProvenFieldIssue(prior, finding)
 	})
@@ -223,6 +228,21 @@ func applyProvenFieldSubcheck(check *Result, item AuditSubcheck) {
 	outcome.addEvidence(item.Evidence...)
 	check.Evidence = outcome.Evidence
 	check.CrossMaterial = check.CrossMaterial || finding.Kind == "cross_defect"
+}
+
+// resolvedInterconnectionPending 用途 去掉被同一原件矛盾结清的模型待核项。
+// 参数 prior 为原待核事项，confirmed 为后端复算的互联矛盾。
+// 返回值 原待核项的每条依据都与已确认依据同处时为真。
+func resolvedInterconnectionPending(prior, confirmed reviewFinding) bool {
+	if prior.Field != confirmed.Field || (prior.Kind != "pending" && prior.Kind != "compare") ||
+		len(prior.Evidence) == 0 {
+		return false
+	}
+	return !slices.ContainsFunc(prior.Evidence, func(ref Evidence) bool {
+		return ref.Location == "" || !slices.ContainsFunc(confirmed.Evidence, func(proof Evidence) bool {
+			return typedIssueAnchor(ref) == typedIssueAnchor(proof)
+		})
+	})
 }
 
 // preservePendingFieldIssues 用途 在宣布某个独立缺陷前保存该规则原有的待核归属。

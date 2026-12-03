@@ -96,6 +96,7 @@ assets。对 R02 保留图文一致性、设备数量差异及待复核的拓扑
 引用同一报告的可读原图观察和实际设备原文，两条引文均包含 subject 的具体设备。两边一致写 checked，明确同口径差异写 defect，具体字段无法核实写 pending。其他设备或字段待核时继续保留已核对子项。
 表二 03、表四与 R02 比较适用技术，不能依据报告反推表内勾选。平台等级、平台运维地点和本对象等级、客户运维地点分别比较。
 business_description。对 R03 保留业务独立性的判断依据、正文与子系统表的差异，以及独立的互联与数据调用结果。
+` + filingInterconnectionComparisonRule + `
 按 R10 区分平台提供的云服务和具体业务系统提供的业务服务。仅平台或基础支撑对象核对实际或预期承载的其他定级对象，不因使用云平台要求业务系统填报云平台的全部租户和等级。
 重点把表二 04 的业务描述当作可能较简短的摘要，按同一定级对象逐项对照报告 R03 承载业务。再核对报告 R10 系统服务描述和表二 05 中明确的服务对象、用途和覆盖范围。
 摘要概括、同义表述和例举详略可视为一致。报告写了更多功能、服务对象或支撑细节时，不因表二少列举就判不一致。R10 用服务场景解释主要用途即可，不要求重复 R03 的功能清单。
@@ -150,13 +151,14 @@ type MaterialReview struct {
 
 // BatchResult 承载同一次审核的原件处理记录和终审结论。
 type BatchResult struct {
-	Materials          []MaterialReview
-	Checks             []Result
-	Coverage           *Coverage
-	IndustryType       string                 `json:"industryType,omitempty"`
-	WindowCoverage     documentWindowCoverage `json:"windowCoverage,omitempty"`
-	SubcheckPlan       []AuditSubcheck        `json:"-"`
-	comparisonFinished bool
+	Materials            []MaterialReview
+	Checks               []Result
+	Coverage             *Coverage
+	IndustryType         string                 `json:"industryType,omitempty"`
+	WindowCoverage       documentWindowCoverage `json:"windowCoverage,omitempty"`
+	SubcheckPlan         []AuditSubcheck        `json:"-"`
+	TopologyObservations []Evidence             `json:"topologyObservations,omitempty"`
+	comparisonFinished   bool
 }
 
 // BatchProgress 被同步调用，用于记录当前批次处理阶段和逐件结果。
@@ -256,6 +258,9 @@ func (d *DeepSeek) AssessWithCheckpoints(ctx context.Context, docs []Document, u
 		return batch, errors.Join(ErrSummaryIncomplete, windowErr)
 	}
 	followupErr := d.followupDocuments(ctx, reviewed, unit, progress, &batch, store)
+	for _, file := range reviewed {
+		batch.TopologyObservations = append(batch.TopologyObservations, directTopologyObservations(file.checks)...)
+	}
 	if followupErr != nil && !errors.Is(followupErr, errComparisonIncomplete) {
 		batch.Checks = retainedTimedOutChecks(reviewed)
 		if IsReviewTimeout(followupErr) {

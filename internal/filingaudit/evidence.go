@@ -122,16 +122,17 @@ func redactEvidence(ref Evidence) Evidence {
 
 // Result 保存一条规则的独立结论、理由和出处。
 type Result struct {
-	RuleID              string               `json:"ruleId"`
-	Status              string               `json:"status"`
-	Message             string               `json:"message"`
-	Evidence            []Evidence           `json:"evidence,omitempty"`
-	CrossMaterial       bool                 `json:"crossMaterial,omitempty"`
-	TopologyStatus      string               `json:"topologyStatus,omitempty"`
-	TopologyComparisons []TopologyComparison `json:"topologyComparisons,omitempty"`
-	Industry            *FilingIndustry      `json:"industry,omitempty"`
-	findings            []reviewFinding
-	visualRefocus       topologyRefocusState
+	RuleID               string               `json:"ruleId"`
+	Status               string               `json:"status"`
+	Message              string               `json:"message"`
+	Evidence             []Evidence           `json:"evidence,omitempty"`
+	CrossMaterial        bool                 `json:"crossMaterial,omitempty"`
+	TopologyStatus       string               `json:"topologyStatus,omitempty"`
+	TopologyComparisons  []TopologyComparison `json:"topologyComparisons,omitempty"`
+	Industry             *FilingIndustry      `json:"industry,omitempty"`
+	findings             []reviewFinding
+	visualRefocus        topologyRefocusState
+	topologyObservations []Evidence
 }
 
 // TopologyComparison 保存同一设备的一项图文比对与独立可定位的引文。
