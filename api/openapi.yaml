@@ -18760,7 +18760,7 @@ components:
                     enum: [checked, issue_found, insufficient_evidence, execution_failed, not_applicable]
             subchecks:
               type: array
-              description: 已登记的日期及设备数量核验口径，带独立状态和可复核的原件证据。
+              description: 按材料范围独立登记的字段、日期及拓扑核验项，带独立状态和可复核证据。
               items:
                 type: object
                 additionalProperties: false
@@ -18768,6 +18768,10 @@ components:
                 properties:
                   ruleId: {type: string}
                   key: {type: string}
+                  scopeKey:
+                    type: string
+                    pattern: '^[a-f0-9]{64}$'
+                    description: 新登记字段的材料范围指纹。与 ruleId、key 组合标识同一字段回执。
                   title: {type: string}
                   status: {type: string, enum: [checked, issue_found, insufficient_evidence]}
                   message: {type: string}

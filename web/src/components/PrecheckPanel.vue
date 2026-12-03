@@ -3,9 +3,9 @@ import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { CheckCircle2, Clock3, FileSearch, LoaderCircle } from '@lucide/vue'
 import { api, ApiError, attachmentURL, errorText, isAbort, params } from '../lib/api'
 import { filingAuditScopeLabels } from '../lib/domain'
-import type { Precheck } from '../lib/domain'
+import type { FilingRuleEvidence, Precheck } from '../lib/domain'
 import {
-  formatPrecheckDuration, precheckObservationOffset, precheckProgress,
+  formatPrecheckDuration, precheckFieldProgress, precheckObservationOffset, precheckProgress,
   precheckResumeWaitDuration, precheckTotalDuration,
 } from '../lib/precheckProgress'
 
@@ -38,6 +38,7 @@ const isActive = computed(() => !latest.value?.stale && hasActiveJob.value)
 const activeMaterialCount = computed(() => latest.value?.materialReviews?.filter(item =>
   item.status === 'reviewing' || item.status === 'retrying').length ?? 0)
 const progress = computed(() => precheckProgress(latest.value, timeSinceObservation.value))
+const fieldProgress = computed(() => precheckFieldProgress(latest.value?.coverage?.subchecks))
 const timingLabels = {
   queued: '首次排队', materials: '读取材料', deepseek: '主材料及适用附件独立审核',
   deepseek_compare: '续审与跨材料核对', deepseek_vision: '图像核验', deepseek_summary: '汇总终审',
@@ -63,6 +64,16 @@ const issueLists = computed(() => {
     { title: '待人工核实事项', items: recommendation?.pendingIssues },
   ].filter(list => list.items?.length)
 })
+
+/**
+ * 用途 显示具体原件、合订材料范围和证据位置，便于区分同一附件的双方引用。
+ * 参数 evidence 为当前预审发布的原文依据。
+ * 返回值 证据链接文字，缺少可展示描述时使用查看材料。
+ */
+function evidenceLabel(evidence: FilingRuleEvidence) {
+  return [evidence.fileName, evidence.scopeId && filingAuditScopeLabels[evidence.scopeId], evidence.location]
+    .filter(Boolean).join(' · ') || '查看材料'
+}
 
 /**
  * 用途 停止前一项预审的查询和计时。
@@ -307,7 +318,10 @@ onBeforeUnmount(() => {
           </details>
           <p v-else-if="latest.coverage?.status === 'unknown'" class="hint-row">审核覆盖情况待核实，请查看原件。</p>
           <details v-if="latest.coverage?.ruleExecutions?.length" class="material-checklist">
-            <summary>逐项审核状态</summary>
+            <summary>逐项审核状态<span v-if="fieldProgress">
+              · 字段已核对 {{ fieldProgress.checked }} / {{ fieldProgress.total }} 项
+              <template v-if="fieldProgress.remaining"> · 待核对 {{ fieldProgress.remaining }} 项</template>
+            </span></summary>
             <ul class="finding-list">
               <li v-for="rule in latest.coverage.ruleExecutions" :key="rule.ruleId">
                 {{ rule.title }} · {{ ruleExecutionLabels[rule.status] }}
@@ -320,10 +334,10 @@ onBeforeUnmount(() => {
                         <li v-for="(evidence, evidenceIndex) in item.evidence" :key="evidenceIndex">
                           <RouterLink v-if="reviewLink && evidence.wordAnchor && evidence.attachmentId" class="text-action"
                             :to="{ path: reviewLink, query: { focus: [latest.id, subcheckIndex, evidenceIndex].join(':') } }">
-                            {{ [evidence.fileName, evidence.location].filter(Boolean).join(' · ') }}
+                            {{ evidenceLabel(evidence) }}
                           </RouterLink>
                           <a v-else-if="evidence.attachmentId" class="text-action" :href="attachmentURL(path, evidence.attachmentId)">
-                            {{ [evidence.fileName, evidence.location].filter(Boolean).join(' · ') }}
+                            {{ evidenceLabel(evidence) }}
                           </a>
                           <span v-if="evidence.quote"> {{ evidence.quote }}</span>
                         </li>
@@ -363,8 +377,7 @@ onBeforeUnmount(() => {
                     <li v-for="(evidence, index) in issue.evidence" :key="index">
                       <a v-if="evidence.attachmentId" class="text-action"
                         :href="attachmentURL(path, evidence.attachmentId)">
-                        {{ [evidence.fileName, evidence.scopeId && filingAuditScopeLabels[evidence.scopeId],
-                          evidence.location].filter(Boolean).join(' · ') || '查看材料' }}
+                        {{ evidenceLabel(evidence) }}
                       </a>
                       <span v-else>{{ [evidence.fileName, evidence.location].filter(Boolean).join(' · ') }}</span>
                       <span v-if="evidence.quote"> {{ evidence.quote }}</span>

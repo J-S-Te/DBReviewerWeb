@@ -1,10 +1,33 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
-  formatPrecheckDuration, precheckObservationOffset, precheckProgress, precheckResumeWaitDuration, precheckTotalDuration,
+  formatPrecheckDuration, precheckFieldProgress, precheckObservationOffset, precheckProgress,
+  precheckResumeWaitDuration, precheckTotalDuration,
 } from './precheckProgress.ts'
 
 const material = { attachmentId: 'one', fileName: '材料.docx', status: 'reviewed' }
+
+test('字段进度区分同范围的多个字段并计算待核数', () => {
+  const identity = { ruleId: 'system_and_unit', key: 'unit_name', scopeKey: 'filing_form:1', status: 'checked' }
+  const fields = [
+    identity,
+    { ...identity, key: 'unit_code', status: 'issue_found' },
+    { ...identity, key: 'district_code', status: 'execution_failed' },
+    { ...identity, scopeKey: 'classification_report:1', status: 'not_applicable' },
+    { ...identity, ruleId: 'responsible_entity', status: 'insufficient_evidence' },
+    { ...identity, scopeKey: undefined, status: 'checked' },
+  ]
+  assert.deepEqual(precheckFieldProgress(fields), { total: 5, checked: 3, remaining: 2 })
+})
+
+test('相同字段和范围只计一次，冲突状态仍需核实，历史数据不生成进度', () => {
+  const identity = { ruleId: 'carried_data', key: 'data_scale', scopeKey: 'filing_form:1', status: 'checked' }
+  const review = { ...identity, status: 'insufficient_evidence' }
+  assert.deepEqual(precheckFieldProgress([review, identity, identity]),
+    { total: 1, checked: 0, remaining: 1 })
+  assert.equal(precheckFieldProgress([{ ...identity, scopeKey: undefined }]), undefined)
+  assert.equal(precheckFieldProgress(undefined), undefined)
+})
 
 test('排队从零开始，读取和汇总阶段没有估算进度', () => {
   assert.equal(precheckProgress({ status: 'queued' })?.value, 0)

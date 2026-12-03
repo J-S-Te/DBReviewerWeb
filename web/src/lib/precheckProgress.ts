@@ -1,4 +1,4 @@
-import type { Precheck } from './domain'
+import type { FilingAuditSubcheck, Precheck } from './domain'
 
 const checkingMessages = {
   materials: '正在读取材料',
@@ -21,6 +21,24 @@ const checkingDetails = {
 }
 
 const secondsFormat = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 })
+
+/**
+ * 用途 按规则、字段和材料范围统计可独立核验的字段进度。
+ * 参数 subchecks 为已发布的子项，历史子项可能没有范围标识。
+ * 返回值 计划字段数、已核对数和待核对数，无计划字段时为空。
+ */
+export function precheckFieldProgress(subchecks?: readonly FilingAuditSubcheck[]) {
+  const fields = new Map<string, boolean>()
+  for (const { ruleId, key, scopeKey, status } of subchecks ?? []) {
+    if (!scopeKey) continue
+    const identity = JSON.stringify([ruleId, key, scopeKey])
+    const checked = status === 'checked' || status === 'issue_found' || status === 'not_applicable'
+    fields.set(identity, checked && fields.get(identity) !== false)
+  }
+  if (!fields.size) return
+  const checked = Array.from(fields.values()).filter(Boolean).length
+  return { total: fields.size, checked, remaining: fields.size - checked }
+}
 
 /**
  * 用途 将阶段和预审总耗时显示为秒或分钟加秒。

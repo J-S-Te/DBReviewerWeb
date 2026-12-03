@@ -517,7 +517,7 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 	var batch filingaudit.BatchResult
 	var complete bool
 	coverageDocs := includeUnreadableMaterials(docs, materials)
-	subcheckPlan := filingaudit.PlanAuditSubchecks(coverageDocs)
+	subcheckPlan := filingaudit.PlanAuditSubchecks(coverageDocs, unit)
 	// 保留读取完成时的北京时间，模型审核跨零点时仍按同一日期核对本地规则。
 	asOf := time.Now().In(time.FixedZone("UTC+8", 8*60*60))
 	defer func() {
@@ -532,6 +532,7 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 		// 本机原件证据只在发布时补入，避免进入模型请求和检查点。
 		filingaudit.AppendLocalTopologyEvidence(result.checks, docs)
 		filingaudit.ApplyProvenDateSubchecks(result.checks, subcheckPlan)
+		filingaudit.ApplyProvenFieldSubchecks(result.checks, subcheckPlan)
 		batch.SubcheckPlan = subcheckPlan
 		result.coverage = filingaudit.AuditCoverage(coverageDocs, batch,
 			result.checks, complete && result.source == "deepseek")
