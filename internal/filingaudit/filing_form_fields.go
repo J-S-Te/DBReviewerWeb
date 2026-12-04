@@ -29,12 +29,17 @@ var filingAffiliationOption = regexp.MustCompile(`([☑☒✓✔√□☐(（]?)
 
 // filingAffiliationAt 用途 读取表一隶属关系栏及其跨段选项。
 // 参数 lines、i 为原件及标签行，heading、inline 为原文标题行及可能同行的选项。
-// 返回值 供计数的选项文字和包含标签的原件引文。
-func filingAffiliationAt(lines []Line, i int, heading, inline string) (string, string) {
-	if before, suffix, found := strings.Cut(inline, "单位类型"); found {
-		return strings.TrimSpace(before), strings.TrimSuffix(heading, "单位类型"+suffix)
+// 返回值 供计数的选项文字、含标签的引文，以及逐段保留位置的选项原文。
+func filingAffiliationAt(lines []Line, i int, heading, inline string) (string, string, []Line) {
+	before, suffix, boundary := strings.Cut(inline, "单位类型")
+	options, quote := strings.TrimSpace(before), heading
+	var parts []Line
+	if options != "" {
+		parts = append(parts, Line{Location: lines[i].Location, Text: options})
 	}
-	options, quote := inline, heading
+	if boundary {
+		return options, strings.TrimSuffix(heading, "单位类型"+suffix), parts
+	}
 	for _, line := range lines[i+1 : min(len(lines), i+1+affiliationOptionCount)] {
 		text := fieldText(line.Text)
 		text, _, nextField := strings.Cut(text, "单位类型")
@@ -43,11 +48,12 @@ func filingAffiliationAt(lines []Line, i int, heading, inline string) (string, s
 		}
 		options += " " + text
 		quote += " " + text
+		parts = append(parts, Line{Location: line.Location, Text: strings.TrimSpace(text)})
 		if nextField {
 			break
 		}
 	}
-	return strings.TrimSpace(options), quote
+	return strings.TrimSpace(options), quote, parts
 }
 
 // districtCodeCheck 用途 核对备案表代码的位数和字符，保留其原始书写。

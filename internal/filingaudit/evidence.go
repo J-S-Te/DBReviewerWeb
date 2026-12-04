@@ -245,7 +245,7 @@ func fieldAt(lines []Line, i int, fields map[string]string) (string, string, str
 	text := fieldText(lines[i].Text)
 	field := headingPrefix.ReplaceAllString(text, "")
 	if label := filingAffiliationLabel.FindString(field); label != "" && fields["隶属关系"] == "relation" {
-		value, quote := filingAffiliationAt(lines, i, text, field[len(label):])
+		value, quote, _ := filingAffiliationAt(lines, i, text, field[len(label):])
 		return "relation", value, quote
 	}
 	if !filled(field) {
