@@ -144,3 +144,17 @@ func unitComparisonNameKey(name string) string {
 		return compact
 	}
 }
+
+// plannedUnitReportCheck 用途 从同一报告的 R01 原文完成定级责任单位与绑定单位的核对。
+// 参数 reportDoc、unit、sources 为当前报告、绑定名录与本轮原件引用。
+// 返回值 只有唯一的定级责任单位全称和名录完全一致时发布已核结果。
+func plannedUnitReportCheck(reportDoc Document, unit Unit, sources []preparedSource) (Result, bool) {
+	names, refs := valuesFor(unitComparisonReadings(reportDoc), unitComparisonNameKey)
+	name := unitComparisonNameKey(unit.Name)
+	if name == "" || len(names) != 1 || len(refs) == 0 || names[0] != name ||
+		len(localAuditSourceIDs(refs[:1], sources)) != 1 {
+		return Result{}, false
+	}
+	return Result{RuleID: UnitInformationRuleID, Status: "pass", Evidence: refs[:1],
+		Message: "定级报告 R01 实填定级责任单位与系统绑定单位全称一致。"}, true
+}

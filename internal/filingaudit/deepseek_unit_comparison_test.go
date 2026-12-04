@@ -123,3 +123,37 @@ func TestUnitFollowupUsesRealRoleAndKeepsUnprovenAssociation(t *testing.T) {
 		})
 	}
 }
+
+// TestUnitFollowupDoesNotReaskVerifiedReportRole 用途 在报告单位与绑定单位精确核对后复用本地回执。
+// 参数 t 为两个原件和无须接受重复模型请求的测试上下文。
+// 返回值 无。
+func TestUnitFollowupDoesNotReaskVerifiedReportRole(t *testing.T) {
+	formDoc := objectFieldsFixture(t)
+	formDoc.Lines = append(formDoc.Lines,
+		Line{Location: "第 89 段", FormRow: &filingFormRow{Table: 1, Cells: []filingFormCell{
+			{Text: "01"}, {Text: "单位名称", Location: "第 89 段"}, {Text: "合成文化中心", Location: "第 90 段"},
+		}}, Text: "单位名称"},
+		Line{Location: "第 90 段", Text: "合成文化中心"})
+	reportDoc, _, _ := reportConclusionNameFixture(t, "合成系统")
+	reportDoc.Lines = append([]Line{
+		{Location: "第 3 段", Text: "（一）责任主体"},
+		{Location: "第 4 段", Text: "合成文化中心为该定级对象的定级责任单位。"},
+		{Location: "第 5 段", Text: "（二）定级对象构成"},
+	}, reportDoc.Lines...)
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.WriteHeader(http.StatusBadRequest)
+	}))
+	t.Cleanup(server.Close)
+	model := newDeepSeek(defaultDeepSeekConfig(), "fixture-key")
+	model.endpoint = server.URL
+	rules := []Rule{{ID: UnitInformationRuleID}}
+	got, err := model.requestFollowupGroup(t.Context(), reviewedDocument{doc: reportDoc},
+		[]reviewedDocument{{doc: formDoc}}, Unit{Name: "合成文化中心"}, nil, ComparingMaterials, nil,
+		auditRuleGroups[0], rules)
+	if err != nil || calls.Load() != 0 || len(got) != 1 || got[0].Status != "pass" ||
+		!strings.Contains(got[0].Message, "系统绑定单位") || !strings.Contains(got[0].Message, unitComparisonMatch) {
+		t.Fatalf("已经由双方材料和名录证明的两项核对应直接发布：调用=%d，结果=%+v，错误=%v", calls.Load(), got, err)
+	}
+}

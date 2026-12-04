@@ -20,6 +20,7 @@ func PublishTerminalAuditIssues(checks []Result, coverage *Coverage, docs []Docu
 	formDoc, _ := issueReviewDocument(docs, form)
 	reportDoc, _ := issueReviewDocument(docs, report)
 	removed := make(map[string]bool)
+	foldTerminalReportCallRecaps(issues, reportDoc, removed)
 	for i := range issues {
 		issue := &issues[i]
 		switch issue.RuleID {
@@ -31,8 +32,14 @@ func PublishTerminalAuditIssues(checks []Result, coverage *Coverage, docs []Docu
 			foldTerminalFlowAdvice(issues, *issue, reportDoc, removed)
 			attachTerminalFlowLocation(issue, coverage, formDoc)
 			attachTerminalReportFlowLocation(issue, reportDoc)
+			attachTerminalReportSummaryLocations(issue, reportDoc)
 		case "filing_certificate":
 			publishCertificateSource(issue, formDoc, removed)
+		}
+	}
+	for _, issue := range issues {
+		if issue.RuleID == "filing_certificate" && !removed[issue.ID] {
+			foldTerminalCertificateContent(issues, issue, formDoc, removed)
 		}
 	}
 	return slices.DeleteFunc(issues, func(issue Issue) bool { return removed[issue.ID] })

@@ -14,9 +14,12 @@ var filingNarrativeGrade = regexp.MustCompile(`第[一二三四五1-5]级`)
 func unitSelectionNeedsProof(issue Issue) bool {
 	if issue.RuleID != UnitInformationRuleID || issue.Status != "confirmed" ||
 		issue.Source == "human" || issue.Source == "local_rules" ||
-		issue.Field != "" && issue.Field != "unit_type" && issue.Field != "industry" &&
-			issue.Field != "filing_unit_type" && issue.Field != "filing_industry" {
+		issue.Field != "" && !unitSelectionFieldMatches(issue.Field, unitTypeSelection) &&
+			!unitSelectionFieldMatches(issue.Field, unitIndustrySelection) {
 		return false
+	}
+	if len(jointUnitSelectionProofParts(issue.Message)) > 0 {
+		return !containsOne(issue.Message, []string{"不一致", "不相符", "已证实", "确认错选", "实质冲突"})
 	}
 	return containsOne(issue.Message, []string{"单位类型", "行业类别", "行业类型"}) &&
 		containsOne(issue.Message, []string{

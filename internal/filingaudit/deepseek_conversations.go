@@ -64,7 +64,7 @@ const correctiveAuditPrompt = `
 const correctiveVisualFollowupPrompt = correctiveAuditPrompt + `
 本轮只关联当前材料及批准的视觉观察，顶层还须返回空数组 comparisons，不生成跨材料结论。`
 
-const comparisonCheckpointVersion = "cross-material-comparisons-v8"
+const comparisonCheckpointVersion = "cross-material-comparisons-v9"
 
 type reviewedFact struct {
 	Field    string `json:"field"`
@@ -404,7 +404,7 @@ func (d *DeepSeek) continueDocument(ctx context.Context, file reviewedDocument, 
 	inputs, sources := comparisonInput(own, observations, forms, file.doc, rules, d.localAuditPlan)
 	inputs.Rules = rules
 	serverComparisons := d.scopeFollowupLocalChecks(&inputs, file.doc, forms, sources)
-	serverItems := scopeFollowupReportReuse(ctx, &inputs)
+	serverItems := scopeFollowupVerifiedReportItems(ctx, &inputs, file.doc, unit, sources)
 	body, err := json.Marshal(inputs)
 	if err != nil {
 		return nil, err
