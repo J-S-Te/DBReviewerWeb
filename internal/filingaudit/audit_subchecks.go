@@ -46,6 +46,7 @@ func PlanAuditSubchecks(docs []Document, unit Unit) []AuditSubcheck {
 		}
 	}
 	plan = append(plan, planIdentitySubchecks(original, unit)...)
+	plan = append(plan, planUnitSelectionSubchecks(original)...)
 	plan = append(plan, planObjectNumberSubchecks(docs)...)
 	plan = append(plan, planFilingDetailSubchecks(docs)...)
 	plan = append(plan, planFilingBranchSubchecks(docs)...)
