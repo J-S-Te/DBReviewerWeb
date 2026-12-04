@@ -18,12 +18,12 @@ field（稳定英文标识）、code（适用的 R01 到 R14）、subject（实�
 系统名称使用 system_name，归 system_information。单位名称用 filing_unit_name，统一社会信用代码用 filing_unit_credit_code，表一 05 行政区划代码用 district_code，表一 11 隶属关系用 filing_affiliation，均归 unit_information。表三两个日期是否同日使用 filing_form_dates，归 classification_date。
 表二 02 四位顺序号使用 object_number，place 指向实际数字格。表一 14 本次备案数量使用 current_count，表一 15 累计数量使用 total_count，两栏合计关系使用 object_count_relation，均归 object_number。表六标题编号使用 filing_data_caption，归 carried_data。
 表一 08 与 R05 直接负责主管人员姓名使用 responsibility_contact_name，归 responsible_person。
-表二 05 地理服务范围及服务对象的填写状态分别使用 filing_service_scope、filing_service_audience；表二 07 网络互联实填使用 filing_interconnection，三项归 business_description。
-表六 04、05 的实填分别使用 filing_data_department、filing_data_officer。第 10 项外部单位的数据来源及流出使用 filing_internal_data_flow，第 11 项与其他数据处理者的交互使用 filing_external_data_interaction，均归 carried_data。
+表二 05 地理服务范围及服务对象的填写状态分别使用 filing_service_scope、filing_service_audience；表二 07 网络互联实填使用 filing_interconnection，三项归 business_description。跨省、跨地市数量另用 filing_form_branch_cross_province_quantity、filing_form_branch_cross_city_quantity。保留可定位候选，原格或勾选无法确认时列待核。表二 05 与报告 R03、R10 的同对象服务对象或覆盖范围对照使用 business_service_scope_comparison。只有双方原文同一口径且明确互相排斥才提交 cross_defect，各方互补或分别描述子范围时保持通过或待核。
+表六 04、05 的实填分别使用 filing_data_department、filing_data_officer。第 10 项本单位内部的数据来源及流出使用 filing_internal_data_flow，第 11 项与其他数据处理者的交互使用 filing_external_data_interaction，均归 carried_data。
 云计算和大数据的勾选分别使用 cloud_adoption、bigdata_adoption；证明已提供用 cloud_certificate_presence 或 bigdata_certificate_presence；内容与平台核验用 cloud_certificate_content 或 bigdata_certificate_content。附图位置只支持已提供。
 R09 引用报告实填数据分类及业务等级。R13 引用表二实际选择，表题只用于定位。R14 引用明确填写的最终等级及分项。
 R14 结论表对象名称使用 report_conclusion_object_name，归 system_information，place 和引文定位到名称表头正下方的实填值。与表二 01 比对时引用双方的实填名称。
-R02 图文资产名称使用 topology_asset_identity，数量使用 topology_asset_count。名称不一致时，在 subject 写图文都明确标注的同一资产标识，diagramAssetName 和 descriptionAssetName 分别填写两个出处的实际名称，两侧引文同时包含各自的实际名称与共同标识。缺少共同标识时记录待核。名称一致时 subject 使用实际名称。
+R02 图文资产名称使用 topology_asset_identity，数量使用 topology_asset_count，位置使用 topology_asset_location。图文的网络结构、互联和边界分别使用 topology_network_structure、topology_network_interconnection、topology_network_boundary。图文发现 subject 写双方对应的实际设备或网络区域，各自引用同一报告的图与正文。R02 正文的物理环境、网络结构、边界、安全措施、设备部署分别使用 report_physical_environment、report_network_structure、report_network_boundary、report_security_measures、report_equipment_deployment，只依据可读且可定位的报告原文。名称不一致时，在 subject 写图文都明确标注的同一资产标识，diagramAssetName 和 descriptionAssetName 分别填写两个出处的实际名称，两侧引文同时包含各自的实际名称与共同标识。缺少共同标识时记录待核。名称一致时 subject 使用实际名称。
 `
 
 type aiFinding struct {
@@ -117,6 +117,14 @@ func verifiedFinding(rule string, raw aiFinding, index map[string]preparedSource
 	}
 	proof := verifyBaseAIItem(aiItem{RuleID: rule, Status: status, Message: message, Evidence: raw.Evidence}, index)
 	finding.Evidence = proof.Evidence
+	if rule == "business_description" && isFilingServiceQuantityField(finding.Field) {
+		// 已定位的实格由本地回执关闭，模型补查仍保留可定位的候选。
+		finding.Kind = "pending"
+		return finding, true
+	}
+	if _, applies := topologyScopeEvidence(finding); rule == "assets" && applies {
+		finding.Evidence = topologyReportReferences(finding.Evidence, raw.Evidence, index)
+	}
 	if verified, ok := scopedFilingFinding(rule, finding, index); ok {
 		return verified, true
 	}
@@ -128,6 +136,9 @@ func verifiedFinding(rule string, raw aiFinding, index map[string]preparedSource
 		finding.Kind = "pending"
 	}
 	if finding.Kind == "cross_defect" {
+		if rule == "business_description" && finding.Field == businessServiceScopeField {
+			return verifyBusinessServiceScope(finding, index), true
+		}
 		if rule == "classification_date" {
 			message, evidence := verifiedDateComparison(finding.Evidence, index, true)
 			if message == "" {
@@ -306,7 +317,7 @@ func comparableReviewField(rule, quote string) (string, string) {
 			return "", ""
 		}
 		if field == "credit" {
-			return field, codeValue(raw)
+			return field, filingCreditCodeValue(raw)
 		}
 		return field, comparable(raw)
 	case "classification_date":

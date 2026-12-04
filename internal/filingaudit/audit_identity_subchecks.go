@@ -3,6 +3,7 @@ package filingaudit
 import (
 	"slices"
 	"strings"
+	"unicode"
 )
 
 type identityFieldSpec struct {
@@ -40,6 +41,7 @@ func planIdentitySubchecks(docs []Document, unit Unit) []AuditSubcheck {
 		if item, found := industrySelectionSubcheck(doc); found {
 			plan = append(plan, item)
 		}
+		plan = append(plan, filingIndustryOtherRemarkSubchecks(doc)...)
 		if !identityWordMaterial(doc) {
 			continue
 		}
@@ -115,7 +117,7 @@ func evaluateIdentityField(doc Document, spec identityFieldSpec, unit Unit) eval
 	case "unit":
 		outcome.matchDirectory("单位名称", items, unit.Name, comparable)
 	case "credit":
-		outcome.matchDirectory("统一社会信用代码", items, unit.Code, codeValue)
+		compareFilingCreditCode(&outcome, items, unit.Code)
 	case "district_code":
 		districtCodeCheck(&outcome, items)
 	case "relation":
@@ -128,6 +130,37 @@ func evaluateIdentityField(doc Document, spec identityFieldSpec, unit Unit) eval
 		}}
 	}
 	return outcome
+}
+
+// filingCreditCodeValue 用途 归一备案与名录信用代码的大小写和排版空格。
+// 参数 text 为原件或可信名录的代码值。
+// 返回值 仅去除排版空白并统一大小写后的实际字符。
+func filingCreditCodeValue(text string) string {
+	return strings.Map(func(char rune) rune {
+		if unicode.IsSpace(char) {
+			return -1
+		}
+		return unicode.ToUpper(char)
+	}, text)
+}
+
+// compareFilingCreditCode 用途 对明确填写的信用代码比对同一备案绑定的名录。
+// 参数 out 为核验结果，items 为原件实填项，registered 为可信名录值。
+// 返回值 无，差异保留各自来源和实填值，证据只引用原件。
+func compareFilingCreditCode(out *evaluation, items []value, registered string) {
+	candidates := out.read(items, filingCreditCodeValue)
+	known := filingCreditCodeValue(registered)
+	switch {
+	case known == "" || len(candidates) == 0:
+		out.Manual = append(out.Manual, "统一社会信用代码缺少材料或可核验名录值")
+	case len(candidates) > 1 || candidates[0] != known:
+		actual, refs := valuesFor(items, strings.TrimSpace)
+		message := "统一社会信用代码与本地单位名录不一致（备案表实填 " +
+			evidenceQuote(strings.Join(actual, "、")) + "，名录 " + evidenceQuote(registered) + "）"
+		out.Failed = append(out.Failed, message)
+		out.findings = append(out.findings, reviewFinding{Kind: "defect", Text: message,
+			Source: "local_rules", Evidence: refs})
+	}
 }
 
 // identityFieldReadings 用途 优先只从真实表一单元格取值，文字回退限于可辨的同段标签。

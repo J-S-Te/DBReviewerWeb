@@ -89,9 +89,6 @@ func evaluateFilingObjectFact(out *evaluation, doc Document, field string) {
 			}
 		}
 	}
-	if field == filingCurrentCount && len(out.Notes)+len(out.Manual)+len(out.Failed) == 0 {
-		checkUnstructuredCurrentCount(out, doc)
-	}
 	if len(out.Notes)+len(out.Manual)+len(out.Failed) == 0 {
 		column := "表一 14 本次备案的对象数"
 		if field == filingTotalCount {

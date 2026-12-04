@@ -42,7 +42,7 @@ comparisons 的 status 只能是 match、conflict 或 unresolved。match 和 con
 按表六 12 与 R04 核对同一数据的主库、备份等实际存储范围及用途。
 ` + topologyAssetReviewRule + `
 没有可用图像依据时写“拓扑图无法核验，需人工进行图文对照”，不推定图未送检或原件缺图。
-业务描述优先读 businessSection 标记的三处正文字段。备案表表二 04 是可能较简短的功能摘要，逐项确认 R03 承载业务支持的功能，再看 R10 系统服务是否概括对应的用途。报告自身 R03 与 R10 的服务对象和范围可以互补。详略、合理同义和功能次序差异可为 match。明确相互排除才是 conflict，缺乏相应出处为 unresolved，并指出具体事项。
+业务描述优先读 businessSection 标记的三处正文字段。备案表表二 04 是可能较简短的功能摘要，逐项确认 R03 承载业务支持的功能，再看 R10 系统服务是否概括对应的用途。同一对象下，分别核对表二 05 的实际服务对象和地理范围。报告 R03、R10 的服务内容可以互补，表二 05 选 03 覆盖单位内部人员和社会公众。详略、合理同义和功能次序差异可为 match。明确相互排除才是 conflict，缺乏相应出处为 unresolved，并指出具体事项。
 ` + filingServicePresenceRule + filingServiceSelectionRule + filingInterconnectionComparisonRule + filingDataCaptionRule + filingDataExchangeRule + filingDataResponsibilityRule + `
 备案表表一 08 联系人和报告 R05 直接负责的主管人员仅比对实际姓名，姓名相同时不因职务、部门称谓或证件号差异认定冲突。已定位到相应的表四证明栏附图时认定已附，另外核对内容。
 保留单件已确认的缺陷。需要修正上一轮时，说明新依据。只在有可定位观察且无需真实性确认的情况下使用视觉证据。`
@@ -62,7 +62,7 @@ const correctiveAuditPrompt = `
 const correctiveVisualFollowupPrompt = correctiveAuditPrompt + `
 本轮只关联当前材料及批准的视觉观察，顶层还须返回空数组 comparisons，不生成跨材料结论。`
 
-const comparisonCheckpointVersion = "cross-material-comparisons-v4"
+const comparisonCheckpointVersion = "cross-material-comparisons-v6"
 
 type reviewedFact struct {
 	Field    string `json:"field"`
@@ -71,14 +71,17 @@ type reviewedFact struct {
 }
 
 type reviewFollowup struct {
-	RuleGroup   string         `json:"ruleGroup,omitempty"`
-	Rules       []Rule         `json:"rules,omitempty"`
-	Stage       string         `json:"stage"`
-	DateFields  []string       `json:"dateFields,omitempty"`
-	FocusField  string         `json:"focusField,omitempty"`
-	FormReviews []summaryFile  `json:"formReviews,omitempty"`
-	FormFacts   []reviewedFact `json:"formFacts,omitempty"`
-	Sources     []promptSource `json:"sources"`
+	RuleGroup         string                  `json:"ruleGroup,omitempty"`
+	Rules             []Rule                  `json:"rules,omitempty"`
+	Stage             string                  `json:"stage"`
+	DateFields        []string                `json:"dateFields,omitempty"`
+	FocusField        string                  `json:"focusField,omitempty"`
+	FormReviews       []summaryFile           `json:"formReviews,omitempty"`
+	FormFacts         []reviewedFact          `json:"formFacts,omitempty"`
+	Sources           []promptSource          `json:"sources"`
+	LocalChecks       []localAuditPromptCheck `json:"localChecks,omitempty"`
+	ServerItems       []string                `json:"serverItems,omitempty"`
+	ServerComparisons []string                `json:"serverComparisons,omitempty"`
 }
 
 type followupFindingsKey struct{}
@@ -179,6 +182,9 @@ func (d *DeepSeek) followupDocument(ctx context.Context, file reviewedDocument, 
 	if len(forms) > 0 {
 		parts = append(parts, comparisonCheckpointVersion)
 	}
+	if file.doc.Kind == form && slices.ContainsFunc(file.doc.Images, filingCertificateVisualTarget) {
+		parts = append(parts, certificateVisualScopeVersion)
+	}
 	if slices.ContainsFunc(images, func(image Image) bool { return isReportTopology(file.doc, image) }) {
 		parts = append(parts, topologyRefocusPrompt)
 	}
@@ -215,6 +221,7 @@ func (d *DeepSeek) followupDocument(ctx context.Context, file reviewedDocument, 
 		checks = retainFollowupChecks(file, checks)
 	}
 	checks = attachTopologyReview(file.doc, checks, observations, topology)
+	checks = retainCertificateVisualObservations(checks, observations)
 	reusableVisualObservations := len(observations) == len(images) &&
 		!slices.ContainsFunc(observations, func(source preparedSource) bool { return source.ocrFallback })
 	if err == nil && store != nil && reusableVisualObservations && reusableChecks(checks) {
@@ -252,6 +259,17 @@ func (d *DeepSeek) continueDocument(ctx context.Context, file reviewedDocument, 
 		checks, err := d.requestFollowupGroup(ctx, file, nil, unit, nil, stage, store, group, assets)
 		return retainFollowupChecks(file, checks), err
 	}
+	if len(forms) == 0 && file.doc.Kind == form && !slices.ContainsFunc(observations, func(source preparedSource) bool {
+		return !isCertificateObservation(source)
+	}) {
+		rules := slices.DeleteFunc(Rules(), func(rule Rule) bool { return rule.ID != "filing_certificate" })
+		group := selectedAuditRuleGroups(rules)[0]
+		checks, err := d.requestFollowupGroup(ctx, file, nil, unit, observations, stage, store, group, rules)
+		if err == nil && !reusableRuleChecks(checks, rules) {
+			err = modelIncomplete
+		}
+		return retainFollowupChecks(file, checks), err
+	}
 	legacyScope, err := fingerprint(checkpointProtocol, "continuation", key, observations)
 	if err != nil {
 		return nil, err
@@ -266,6 +284,12 @@ func (d *DeepSeek) continueDocument(ctx context.Context, file reviewedDocument, 
 		_, formSources := summarySources(forms)
 		parts := []any{checkpointProtocol, comparisonCheckpointVersion, d.Profile(), followupPrompt,
 			Rules(), file.doc, formDocs, observations, formSources, unit}
+		if len(reportProtectionRationale(file.doc)) != 0 {
+			parts = append(parts, protectionRationaleVersion)
+		}
+		if len(d.localAuditPlan) != 0 {
+			parts = append(parts, localCrossAuditScopeVersion, d.localAuditPlan)
+		}
 		if ocrInputs := topologyOCRSources(file.doc, observations); len(ocrInputs) != 0 {
 			parts = append(parts, ocrInputs)
 		}
@@ -273,6 +297,19 @@ func (d *DeepSeek) continueDocument(ctx context.Context, file reviewedDocument, 
 	}
 	if err != nil {
 		return nil, err
+	}
+	if len(forms) > 0 {
+		store = serializeReviewCheckpoints(store)
+		var reportKey string
+		ctx, reportKey, err = loadFollowupReportReuse(ctx, store, scope, file.doc)
+		if err != nil {
+			return nil, err
+		}
+		defer func() {
+			if resultErr != nil && !errors.Is(ctx.Err(), context.Canceled) {
+				resultErr = errors.Join(resultErr, saveFollowupReportReuse(ctx, store, reportKey))
+			}
+		}()
 	}
 	var partial BatchResult
 	var resumed bool
@@ -309,6 +346,8 @@ func (d *DeepSeek) continueDocument(ctx context.Context, file reviewedDocument, 
 	own, truncated := prepareAISources(file.doc)
 	inputs, sources := comparisonInput(own, observations, forms, file.doc, rules)
 	inputs.Rules = rules
+	serverComparisons := d.scopeFollowupLocalChecks(&inputs, file.doc, sources)
+	serverItems := scopeFollowupReportReuse(ctx, &inputs)
 	body, err := json.Marshal(inputs)
 	if err != nil {
 		return nil, err
@@ -330,7 +369,8 @@ func (d *DeepSeek) continueDocument(ctx context.Context, file reviewedDocument, 
 		if date.RuleID != "" {
 			scopeRules = rules
 		}
-		checks, validationErr = validateFollowupRules(ctx, raw, sources, len(forms) > 0, scopeRules)
+		checks, validationErr = validateFollowupWithServerResults(ctx, raw, sources,
+			len(forms) > 0, scopeRules, serverItems, serverComparisons)
 		return hasInvalidReviewEvidence(checks), validationErr
 	}, correctiveVisualFollowupPrompt)
 	if len(dateFocus) == 0 {
@@ -496,6 +536,15 @@ func historyItems(checks []Result, sources []preparedSource) []aiItem {
 func validateFollowupRules(ctx context.Context, raw []byte, sources []preparedSource, cross bool,
 	rules []Rule,
 ) ([]Result, error) {
+	return validateFollowupWithServerResults(ctx, raw, sources, cross, rules, nil, nil)
+}
+
+// validateFollowupWithServerResults 用途 核验模型部分并补入从同一原件核实的独立结果。
+// 参数 ctx、raw、sources、cross、rules 为续审范围，items、local 为本轮保留的报告和比较结果。
+// 返回值 可复核的规则配对及执行错误。
+func validateFollowupWithServerResults(ctx context.Context, raw []byte, sources []preparedSource,
+	cross bool, rules []Rule, items, local []Result,
+) ([]Result, error) {
 	var response struct{ Comparisons json.RawMessage }
 	if json.Unmarshal(raw, &response) != nil {
 		return nil, modelInvalid
@@ -518,13 +567,28 @@ func validateFollowupRules(ctx context.Context, raw []byte, sources []preparedSo
 	if rules == nil {
 		rules = Rules()
 	}
-	checks, checkErr := validateScopedItems(raw, own, rules)
+	pending := slices.DeleteFunc(slices.Clone(rules), func(rule Rule) bool {
+		return slices.ContainsFunc(items, func(item Result) bool { return item.RuleID == rule.ID })
+	})
+	checks, checkErr := validatePendingScopedItems(raw, own, pending, items)
 	var comparisons map[string]Result
 	var comparisonErr error
 	if malformed {
 		comparisonErr = modelInvalid
 	} else {
 		comparisons, comparisonErr = validateComparisons(*entries, sources, rules)
+		for _, result := range local {
+			if slices.ContainsFunc(rules, func(rule Rule) bool { return rule.ID == result.RuleID }) {
+				comparisons[result.RuleID] = result
+			}
+		}
+	}
+	rememberUnpairedReportResults(ctx, checks, comparisons)
+	if len(items) != 0 && (checkErr == nil || len(checks) != 0) {
+		byRule := make(map[string]Result, len(checks)+len(items))
+		putRuleResults(byRule, checks)
+		putRuleResults(byRule, items)
+		checks = orderedRules(byRule, rules)
 	}
 	paired := mergeFollowupComparisons(ctx, checks, comparisons)
 	for _, check := range paired {
@@ -534,6 +598,9 @@ func validateFollowupRules(ctx context.Context, raw []byte, sources []preparedSo
 			}
 			return paired, nil
 		}
+	}
+	if len(local) != 0 && len(checks) == 0 && checkErr == nil && comparisonErr == nil {
+		return paired, modelIncomplete
 	}
 	return paired, errors.Join(checkErr, comparisonErr)
 }
@@ -613,7 +680,9 @@ func mergeFollowupRule(check, comparison Result) Result {
 		return mergeDateResults(check, comparison)
 	}
 	if comparison.Status == "fail" {
-		if check.Status == "fail" {
+		if check.Status == "fail" ||
+			check.Status == "manual" &&
+				(comparison.RuleID == "responsible_person" || comparison.RuleID == SystemInformationRuleID) {
 			return mergeProvenIssues(comparison, check)
 		}
 		if comparison.RuleID == "assets" {
@@ -726,6 +795,11 @@ func checkedComparison(item aiItem, index map[string]preparedSource) (Result, er
 	}
 	if !hasSeparateMaterialSides(formRefs, reportRefs) {
 		result.Status, result.Message = "manual", invalidEvidenceMessage
+	} else if item.RuleID == "assets" || item.RuleID == "carried_data" {
+		if refs := conflictingAssetDataObjects(result.Evidence, index); len(refs) != 0 {
+			return Result{RuleID: item.RuleID, Status: "manual", Evidence: refs,
+				Message: "双方实填的定级对象编号不同，须先确认材料归属后再比对。"}, nil
+		}
 	} else if textualSealMatch {
 		result.Status = "pass"
 	}
@@ -1016,17 +1090,22 @@ func correctiveFollowupWire(wire []byte, formatError bool) ([]byte, error) {
 	if err := json.Unmarshal(wire, &request); err != nil || len(request.Messages) != 4 {
 		return nil, modelInvalid
 	}
-	if !formatError {
-		var scope reviewFollowup
-		body, _ := request.Messages[3].Content.(string)
-		if err := json.Unmarshal([]byte(body), &scope); err != nil {
-			return nil, err
-		}
-		if len(scope.Rules) != 1 {
-			return nil, nil
-		}
+	var scope reviewFollowup
+	body, _ := request.Messages[3].Content.(string)
+	if err := json.Unmarshal([]byte(body), &scope); err != nil {
+		return nil, err
+	}
+	if !formatError && len(scope.Rules) != 1 {
+		return nil, nil
 	}
 	instructions, _ := request.Messages[0].Content.(string)
-	request.Messages[0].Content = instructions + correctiveFollowupPrompt
+	instructions += correctiveFollowupPrompt
+	if len(scope.ServerComparisons) != 0 {
+		instructions += serverComparisonPrompt
+	}
+	if len(scope.ServerItems) != 0 {
+		instructions += serverItemPrompt
+	}
+	request.Messages[0].Content = instructions
 	return json.Marshal(request)
 }

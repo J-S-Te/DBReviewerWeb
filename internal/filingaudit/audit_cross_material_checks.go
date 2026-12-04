@@ -1,0 +1,108 @@
+package filingaudit
+
+import "fmt"
+
+const finalProtectionComparisonField = "form_report_final_level"
+
+// plannedCrossMaterialChecks 用途 按实际对象归属前置日期、姓名和明确最终等级的核对。
+// 参数 docs 为本轮已解析的原件，包含所有候选主件。
+// 返回值 每个可定位对象独立登记的跨材料回执，配对不明时保留待核。
+func plannedCrossMaterialChecks(docs []Document) []AuditSubcheck {
+	var forms, reports []Document
+	for _, doc := range docs {
+		switch doc.Kind {
+		case form:
+			forms = append(forms, doc)
+		case report:
+			reports = append(reports, doc)
+		}
+	}
+	if len(forms) == 0 {
+		return crossDateSubchecks(Document{}, Document{}, false)
+	}
+	var checks []AuditSubcheck
+	multiple := len(forms) > 1 || len(reports) > 1
+	for _, formDoc := range forms {
+		reportDoc := identityReportForForm(formDoc, forms, reports)
+		if !sameDateComparisonObject(formDoc, reportDoc) ||
+			!separateMaterialSources(formDoc.evidenceAt("", ""), reportDoc.evidenceAt("", "")) {
+			reportDoc = Document{}
+		}
+		checks = append(checks, crossDateSubchecks(formDoc, reportDoc, multiple)...)
+		if check, ok := plannedPersonnelContact(formDoc, reportDoc); ok {
+			checks = append(checks, check)
+		}
+		if reportDoc.Kind == report {
+			if check, ok := plannedFinalProtectionLevel(formDoc, reportDoc); ok {
+				checks = append(checks, check)
+			}
+		}
+	}
+	return checks
+}
+
+// plannedPersonnelContact 用途 核对明确角色的人名，配对不明时仅保留一侧证据。
+// 参数 formDoc、reportDoc 为待核备案表与配对报告，配对未知时报告为空。
+// 返回值 姓名差异、已核或有可定位证据的待核回执。
+func plannedPersonnelContact(formDoc, reportDoc Document) (AuditSubcheck, bool) {
+	var outcome evaluation
+	evaluateResponsibilityContact(&outcome, []Document{formDoc, reportDoc})
+	if len(outcome.Evidence) == 0 {
+		return AuditSubcheck{}, false
+	}
+	return plannedFieldSubcheck(formDoc, "responsible_person", personnelContactField,
+		"表一 08 联系人与报告 R05 主管人员姓名", outcome), true
+}
+
+// crossDateSubchecks 用途 分别记录定级时间和投入运行日期的双边原件核对。
+// 参数 formDoc、reportDoc 为本次配对原件，scoped 表示批内存在多个候选范围。
+// 返回值 两个日期子项及可复查依据，未配对的日期保留待核。
+func crossDateSubchecks(formDoc, reportDoc Document, scoped bool) []AuditSubcheck {
+	var readings []crossDateResolution
+	if formDoc.Kind == form && reportDoc.Kind == report {
+		readings = localDateResolutions(formDoc, reportDoc)
+	}
+	checks := make([]AuditSubcheck, 0, len(comparedDateFields))
+	for _, field := range comparedDateFields {
+		key := crossDateFieldPrefix + field.id
+		check := AuditSubcheck{RuleID: "classification_date", Key: key, Title: "表与报告的" + field.label,
+			Status: "insufficient_evidence", Message: "缺少可确认属于同一对象、同一口径的双边实填日期"}
+		if scoped {
+			setFieldOccurrence(&check, formDoc, "")
+		}
+		for _, entry := range readings {
+			if entry.finding.Field == key {
+				check.Status = subcheckFindingStatus(entry.finding.Kind)
+				check.Message, check.Evidence, check.finding = entry.statement, entry.finding.Evidence, entry.finding
+				break
+			}
+		}
+		checks = append(checks, check)
+	}
+	return checks
+}
+
+// plannedFinalProtectionLevel 用途 比较同一对象上两份材料的唯一实填最终等级。
+// 参数 formDoc、reportDoc 为已确认指向同一对象的备案表和报告，来源相互独立。
+// 返回值 双边原件支撑的结果及是否可以完成比较。
+func plannedFinalProtectionLevel(formDoc, reportDoc Document) (AuditSubcheck, bool) {
+	left, formRef := uniqueProtectionGrade(reportedLevelFields(formDoc)["level"])
+	right, reportRef := uniqueProtectionGrade(readReportProtection(reportDoc).grades["level"])
+	if left == "" || right == "" || formRef.Location == "" || reportRef.Location == "" {
+		return AuditSubcheck{}, false
+	}
+	outcome := evaluation{Evidence: []Evidence{formRef, reportRef}}
+	if left == right {
+		outcome.Notes = append(outcome.Notes, "备案表与定级报告的实填最终安全保护等级一致")
+	} else {
+		message := fmt.Sprintf("备案表最终安全保护等级为%s，定级报告实填最终安全保护等级为%s，两处不一致",
+			protectionGradeLabel(left), protectionGradeLabel(right))
+		outcome.Failed = append(outcome.Failed, message)
+		outcome.findings = append(outcome.findings, reviewFinding{
+			Kind: "cross_defect", Field: finalProtectionComparisonField, Code: "R14",
+			Text: message, Evidence: outcome.Evidence, Source: "local_rules",
+		})
+	}
+	return plannedFieldSubcheck(formDoc, "protection_level", finalProtectionComparisonField,
+		"备案表与定级报告最终安全保护等级", outcome), true
+}

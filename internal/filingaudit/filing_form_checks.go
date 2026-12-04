@@ -47,11 +47,11 @@ var tableSixTitle = regexp.MustCompile(`^\s*表六\s*[(（]\s*([0-9]+)\s*[/／]\
 const filingDataCaptionField = "filing_data_caption"
 const filingDataCaptionRule = "表六按实际数据分类单元逐张编号，第一张（1/1）、第二张（2/1），以此类推。斜杠前是表六顺序号，斜杠后固定是 1，不表示总张数。不能从斜杠后的数字推断缺张。"
 
-var selectedPersonalData = regexp.MustCompile(`[☑☒√✓]\s*[0-9]*\s*涉及(?:敏感个人信息|未成年人的?个人信息|一般个人信息)`)
+var selectedPersonalData = regexp.MustCompile(`[☑☒√✓✔]\s*[0-9０-９]*\s*涉及(?:敏感个人信息|未成年人的?个人信息|一般个人信息)`)
 var personalCountBlank = regexp.MustCompile(`[_＿]{2,}\s*万条`)
 var personalCountValue = regexp.MustCompile(`[0-9０-９]+(?:[.．][0-9０-９]+)?\s*万条`)
 
-// attachFilingFormRows 用途 保留表一数量、表二编号和表六字段的实际行列。
+// attachFilingFormRows 用途 保留可识别的备案表一至表六实际行列。
 // 参数 lines、tables 为从同一 Word 原件解析的段落及顶层表格。
 // 返回值 无，无法确认属于对应表时仍保留普通文字。
 func attachFilingFormRows(lines []Line, tables []wordtext.Table) {
@@ -63,6 +63,12 @@ func attachFilingFormRows(lines []Line, tables []wordtext.Table) {
 			number = 1
 		case strings.HasPrefix(caption, "表二") && strings.Contains(caption, "定级对象情况"):
 			number = 2
+		case strings.HasPrefix(caption, "表三") && strings.Contains(caption, "定级对象定级情况"):
+			number = 3
+		case strings.HasPrefix(caption, "表四") && strings.Contains(caption, "新技术新应用场景"):
+			number = 4
+		case strings.HasPrefix(caption, "表五") && strings.Contains(caption, "定级对象提交材料情况"):
+			number = 5
 		case strings.HasPrefix(caption, "表六") && strings.Contains(caption, "数据摸底调查表"):
 			number = 6
 		default:
@@ -113,6 +119,8 @@ func filingFormFinding(doc Document, ruleID string) evaluation {
 		affiliationCheck(&result, fields["relation"])
 	case "classification_date":
 		evaluateFilingFormDates(&result, []Document{doc})
+	case "protection_level":
+		inspectFilingProtectionLevels(&result, doc)
 	}
 	return result
 }
@@ -126,7 +134,7 @@ func inspectFilingCounts(doc Document, out *evaluation) {
 	}
 }
 
-// inspectCountBlock 用途 按同一字段块的真实单元格核对固定值、各级合计和填报总数。
+// inspectCountBlock 用途 按同一字段块的真实单元格核对各级合计和填报总数。
 // 参数 doc、out、block 为原件、核验输出及表一 14 或 15 的物理字段块。
 // 返回值 完整且一致的分项算式。已证实的冲突和具体待核位置记入 out。
 func inspectCountBlock(doc Document, out *evaluation, block filingCountBlock) string {
@@ -140,22 +148,17 @@ func inspectCountBlock(doc Document, out *evaluation, block filingCountBlock) st
 		out.addEvidence(ref)
 	}
 	counts := filingGradeCounts(doc, out, block)
-	var defects []string
-	if hasTotal && block.key == filingCurrentCount && total != 1 {
-		defects = append(defects, filingCurrentCountWrong(total))
-	}
 	if !hasTotal || len(counts) != 6-block.minLevel {
-		out.Failed = append(out.Failed, defects...)
 		return ""
 	}
-	return publishFilingCountCalculation(out, block, counts, total, defects)
+	return publishFilingCountCalculation(out, block, counts, total)
 }
 
-// publishFilingCountCalculation 用途 记录带级别的分项算式和实际总数，保留已有的固定值冲突。
-// 参数 out、block、counts、total、defects 为核验输出、字段块、分项、实填总数和已证实的缺陷。
+// publishFilingCountCalculation 用途 记录带级别的分项算式和实际总数。
+// 参数 out、block、counts、total、defects 为核验输出、字段块、分项和实填总数。
 // 返回值 一致时的完整算式，发生冲突时在缺陷中保存该算式。
 func publishFilingCountCalculation(out *evaluation, block filingCountBlock, counts map[int]int,
-	total int, defects []string,
+	total int,
 ) string {
 	labels := []string{"", "一", "二", "三", "四", "五"}
 	var sum int
@@ -163,7 +166,7 @@ func publishFilingCountCalculation(out *evaluation, block filingCountBlock, coun
 	for level := block.minLevel; level <= 5; level++ {
 		count := counts[level]
 		if count > math.MaxInt-sum {
-			out.Failed = append(out.Failed, append(defects, block.label+" 各级数量之和超过可填写的总数")...)
+			out.Failed = append(out.Failed, block.label+" 各级数量之和超过可填写的总数")
 			return ""
 		}
 		sum += count
@@ -171,38 +174,10 @@ func publishFilingCountCalculation(out *evaluation, block filingCountBlock, coun
 	}
 	note := fmt.Sprintf("%s：%s = %d，实填总数 %d", block.label, strings.Join(terms, " + "), sum, total)
 	if sum != total {
-		defects = append(defects, fmt.Sprintf("分级数量之和为 %d，与填报总数不一致", sum))
-	}
-	if len(defects) != 0 {
-		out.Failed = append(out.Failed, note+"。"+strings.Join(defects, "；"))
+		out.Failed = append(out.Failed, fmt.Sprintf("%s。分级数量之和为 %d，与填报总数不一致", note, sum))
 		return ""
 	}
 	return note + "，一致"
-}
-
-// filingCurrentCountWrong 用途 说明表一 14 实填总数与固定值 1 的冲突。
-// 参数 total 为从原件读取的本次备案对象总数。
-// 返回值 能直接对应实填数量的缺陷说明。
-func filingCurrentCountWrong(total int) string {
-	return fmt.Sprintf("表一 14 本次备案的定级对象总数必须为 1，实填为 %d", total)
-}
-
-// checkUnstructuredCurrentCount 用途 在缺少物理表格时核对能明确定位的第 14 项固定总数。
-// 参数 out、doc 为审核结果和当前备案表原件。
-// 返回值 无。缺少唯一实填依据时由字段取证继续处理。
-func checkUnstructuredCurrentCount(out *evaluation, doc Document) {
-	if slices.ContainsFunc(filingCountBlocks(doc), func(block filingCountBlock) bool {
-		return block.key == filingCurrentCount
-	}) {
-		return
-	}
-	fields := collect([]Document{doc})[form]
-	values, refs := valuesFor(fields[filingCurrentCount], objectCountValue)
-	if len(values) == 1 && values[0] != "1" {
-		total, _ := strconv.Atoi(values[0])
-		out.Failed = append(out.Failed, filingCurrentCountWrong(total))
-		out.addEvidence(refs...)
-	}
 }
 
 // filingGradeCounts 用途 从同一字段块读取各级标签后紧邻的数量，记录无法分配的空值。
@@ -265,8 +240,6 @@ func filingGradeCountCell(doc Document, cells []filingFormCell, index int, label
 // 参数 doc、out 为实际表单与承载数据核对结果。
 // 返回值 无，只记录可以从本份原件独立核实的问题。
 func inspectFilingDataTables(doc Document, out *evaluation) {
-	personal := make(map[int]Evidence)
-	quantity := make(map[int]Evidence)
 	for _, line := range doc.Lines {
 		text := comparable(line.Text)
 		if _, tail, found := strings.Cut(text, "表六为数据摸底调查表"); found &&
@@ -274,26 +247,14 @@ func inspectFilingDataTables(doc Document, out *evaluation) {
 			out.Failed = append(out.Failed, "备案表填表说明把表六适用范围写为第三级及以上，原始2025版模板为第二级及以上")
 			out.addEvidence(filingLineEvidence(doc, line, textFromTableSix(line.Text)))
 		}
-		if row := line.FormRow; row != nil && row.Table == 6 && len(row.Cells) >= 2 {
-			label, cell := comparable(row.Cells[0].Text), row.Cells[1]
-			switch {
-			case label == "个人信息涉及情况" && selectedPersonalData.MatchString(cell.Text):
-				personal[row.Page] = filingCellEvidence(doc, cell)
-			case label == "数据总量" && personalCountBlank.MatchString(cell.Text) &&
-				!personalCountValue.MatchString(cell.Text):
-				quantity[row.Page] = filingCellEvidence(doc, cell)
-			}
-		}
 	}
 	checkFilingDataCaptions(doc, out)
-	for _, line := range doc.Lines {
-		row := line.FormRow
-		if row == nil || row.Table != 6 || len(row.Cells) == 0 || comparable(row.Cells[0].Text) != "数据总量" {
-			continue
-		}
-		if selected, exists := personal[row.Page]; exists && quantity[row.Page].Quote != "" {
-			out.Failed = append(out.Failed, "备案表表六勾选了涉及个人信息，数据总量的个人信息万条栏空白")
-			out.addEvidence(selected, quantity[row.Page])
+	for _, table := range filingSubcheckTables(doc, 6) {
+		for _, check := range planDataFilingConditions(doc, table) {
+			if check.Status == "issue_found" {
+				out.Failed = append(out.Failed, check.Message)
+				out.addEvidence(check.Evidence...)
+			}
 		}
 	}
 }

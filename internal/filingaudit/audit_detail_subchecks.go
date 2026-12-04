@@ -45,6 +45,17 @@ func planFilingDetailSubchecks(docs []Document) []AuditSubcheck {
 		}
 		for _, group := range tables {
 			plan = append(plan, planDetailTableSubchecks(doc, group, texts)...)
+			if group.table.number == 2 {
+				plan = append(plan, planNetworkFilingConditions(doc, group)...)
+			} else {
+				plan = append(plan, planDataFilingConditions(doc, group)...)
+			}
+		}
+		var captions evaluation
+		captions.Evidence = checkFilingDataCaptions(doc, &captions)
+		if len(captions.Evidence) != 0 {
+			plan = append(plan, plannedFieldSubcheck(doc, "carried_data", filingDataCaptionField,
+				"表六标题编号", captions))
 		}
 	}
 	return plan
@@ -112,6 +123,8 @@ func planDetailTableSubchecks(doc Document, group filingSubcheckRows, texts map[
 		switch spec.field {
 		case filingServiceScopeField, filingServiceAudienceField:
 			outcome = filingServicePresenceOutcome(doc, group.rows, spec.field)
+		case filingExternalInteractionField:
+			outcome = filingExternalInteractionOutcome(doc, group, facts[spec.field], texts)
 		default:
 			outcome = detailFieldOutcome(spec.field, facts[spec.field], texts)
 		}
@@ -129,7 +142,7 @@ func planDetailTableSubchecks(doc Document, group filingSubcheckRows, texts map[
 // 返回值 有直接引文的已核结果，或原文无法核对的说明。
 func detailFieldOutcome(field string, facts []value, texts map[string]string) evaluation {
 	var outcome evaluation
-	hasSource, hasDestination := false, false
+	hasSource, hasDestination, hasNoFlow := false, false, false
 	for _, item := range facts {
 		ref := item.source
 		source := evidenceQuote(texts[ref.Location])
@@ -145,13 +158,19 @@ func detailFieldOutcome(field string, facts []value, texts map[string]string) ev
 		}
 		hasSource = hasSource || strings.HasPrefix(item.text, "数据来源单位 ")
 		hasDestination = hasDestination || strings.HasPrefix(item.text, "数据流出单位 ")
+		hasNoFlow = hasNoFlow || item.text == noInternalFlow
 	}
-	if len(outcome.Evidence) > 0 && field == filingInternalFlowField && !(hasSource && hasDestination) {
+	if len(outcome.Evidence) == 0 || field != filingInternalFlowField {
+		return outcome
+	}
+	if hasNoFlow && (hasSource || hasDestination) {
+		outcome.Manual = append(outcome.Manual, "同一表六同时写明无内部流转和具体内部流向，请核对实际填报")
+	} else if !hasNoFlow && !(hasSource && hasDestination) {
 		direction := "数据流出单位"
 		if !hasSource {
 			direction = "数据来源单位"
 		}
-		outcome.Manual = append(outcome.Manual, "请核对同一表六的"+direction+"是否属于本单位以外的主体")
+		outcome.Manual = append(outcome.Manual, "请核对同一表六的"+direction+"是否为本单位内部的部门、机构或系统")
 	}
 	return outcome
 }

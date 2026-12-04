@@ -15,6 +15,7 @@ type FilingIndustry struct {
 }
 
 const filingIndustryField = "filing_industry"
+const filingIndustryOtherRemarkField = "filing_industry_other_remark"
 const filingIndustryMultiple = "备案表表一 13 行业类别明确勾选了两项或以上"
 
 type industryReading struct {
@@ -59,7 +60,7 @@ func filingIndustryResult(docs []Document, modelLabel string) FilingIndustry {
 			continue
 		}
 		conflict = conflict || (industry.Label != "" && industry.Label != candidate.Label) ||
-			(modelLabel != "" && modelLabel != candidate.Label && candidate.Code != "99")
+			(modelLabel != "" && modelLabel != candidate.Label && candidate.Code != "99" && candidate.Code != "099")
 		industry = candidate
 	}
 	switch {
@@ -136,7 +137,7 @@ func filingIndustryRemark(doc Document, field industryFieldRange, other industry
 	return text
 }
 
-// applyIndustrySelectionFindings 用途 在单位信息中追加可独立复查的行业多选缺陷。
+// applyIndustrySelectionFindings 用途 在单位信息中追加可独立复查的行业多选和其他说明缺陷。
 // 参数 checks 为已生成的规则结果，docs 为其中各份备案材料。
 // 返回值 无，其他规则及同一规则的既有结论保留。
 func applyIndustrySelectionFindings(checks []Result, docs []Document) {
@@ -147,6 +148,11 @@ func applyIndustrySelectionFindings(checks []Result, docs []Document) {
 	for _, doc := range docs {
 		if item, found := industrySelectionSubcheck(doc); found {
 			applyProvenFieldSubcheck(&checks[index], item)
+		}
+		for _, item := range filingIndustryOtherRemarkSubchecks(doc) {
+			if item.Status == "issue_found" {
+				applyProvenFieldSubcheck(&checks[index], item)
+			}
 		}
 	}
 }
@@ -165,4 +171,49 @@ func industrySelectionSubcheck(doc Document) (AuditSubcheck, bool) {
 	}
 	setFieldOccurrence(&check, doc, reading.marks[0].Location)
 	return check, true
+}
+
+// filingIndustryOtherRemarkSubchecks 用途 核对实际勾选 099 或 99 其他后的说明是否填写。
+// 参数 doc 为保留未送给模型的备注和定位的原件。
+// 返回值 不泄露说明内容的独立检查回执。
+func filingIndustryOtherRemarkSubchecks(doc Document) []AuditSubcheck {
+	const title = "表一 13 行业类别“其他”说明"
+	var checks []AuditSubcheck
+	for _, field := range industryFieldRanges(doc) {
+		other, found := industryOtherInField(doc, field)
+		if !found {
+			continue
+		}
+		line := doc.Lines[other.line]
+		option := selectedOtherIndustry.FindString(line.Text[:other.endOfOption])
+		if option == "" {
+			continue
+		}
+		ref := filingLineEvidence(doc, line, option)
+		outcome := evaluation{Evidence: []Evidence{ref}}
+		switch {
+		case !readableIndustryRemark(doc, field, other):
+			outcome.Manual = append(outcome.Manual, title+"是否填写待核")
+		case filingUnwrittenValue.MatchString(filingIndustryRemark(doc, field, other)):
+			outcome.Failed = append(outcome.Failed, title+"未填写")
+		default:
+			outcome.Notes = append(outcome.Notes, title+"已填写")
+		}
+		check := plannedFieldSubcheck(doc, UnitInformationRuleID, filingIndustryOtherRemarkField, title, outcome)
+		setFieldOccurrence(&check, doc, ref.Location)
+		checks = append(checks, check)
+	}
+	return checks
+}
+
+// readableIndustryRemark 用途 只有字段整段可读时才能确认缺少行业其他说明。
+// 参数 doc、field、other 为原件、行业栏范围及实际选中的其他选项。
+// 返回值 文字和版式可确认覆盖说明区时为真。
+func readableIndustryRemark(doc Document, field industryFieldRange, other industryOtherLocation) bool {
+	if field.rowIndex < 0 && field.end == len(doc.Lines) {
+		return false
+	}
+	return !slices.ContainsFunc(doc.Lines[other.line:field.end], func(line Line) bool {
+		return len(line.WordImages)+len(line.CertificateImages) > 0 || strings.ContainsRune(line.Text, '�')
+	})
 }

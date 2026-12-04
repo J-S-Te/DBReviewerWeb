@@ -106,9 +106,9 @@ func TestEvaluateFilingRules(t *testing.T) {
 		}
 	}
 	data := filingRuleResult(t, got, "carried_data")
-	if !strings.Contains(data.Message, "外部单位归属") || len(data.Evidence) < 2 ||
+	if !strings.Contains(data.Message, "内部归属") || len(data.Evidence) < 2 ||
 		strings.Contains(data.Message, "不一致") {
-		t.Fatal("泛化的有无流转不能代替第 10 项外部单位核验")
+		t.Fatal("泛化的有无流转不能代替第 10 项内部流转核验")
 	}
 }
 
@@ -123,8 +123,8 @@ func TestEvaluateObjectCountScopes(t *testing.T) {
 			"manual", "累计总数待人工核实"},
 		{"累计数不能少于本次数", "14. 本次备案的定级对象数量：2 个\n15. 定级对象总数（含本次备案）：1 个",
 			"fail", "累计总数小于本次备案的定级对象数量"},
-		{"本次数量必须为一", "14. 本次备案的定级对象数量：2 个\n15. 定级对象总数（含本次备案）：3 个",
-			"fail", "本次备案的定级对象总数必须为 1"},
+		{"按实际对象核对本次数量", "14. 本次备案的定级对象数量：2 个\n15. 定级对象总数（含本次备案）：3 个",
+			"manual", "与可读取的不同对象编号数量有差异"},
 		{"累计数不能代替本次数", "定级对象总数：3 个",
 			"manual", "未提取到表一 14 本次备案的定级对象数量"},
 	} {

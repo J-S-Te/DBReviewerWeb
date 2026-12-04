@@ -21,6 +21,9 @@ var filingDistrictCode = regexp.MustCompile(`^(?:[0-9０-９]{4}|[0-9０-９]{6}
 var filingCodeNextHeading = regexp.MustCompile(`^(?:[Cc]?0?6\s*)?单位负责人(?:[：:\s　]+|$)`)
 var filingDateSection = regexp.MustCompile(`^表三\s*(?:[（(][^）)]*[）)]\s*)?定级对象定级情况`)
 
+var otherFilingDateSection = regexp.MustCompile(
+	`^表[一二四五六]\s*(?:[（(][^）)]*[）)]\s*)?(?:单位基本情况|定级对象情况|新技术新应用场景|定级对象提交材料情况|数据摸底调查表)`)
+
 var filingAffiliationLabel = regexp.MustCompile(`^(?:11\s*)?(?:单位)?隶属关系(?:[：:\s　]+|$)`)
 var filingAffiliationOption = regexp.MustCompile(`([☑☒✓✔√□☐(（]?)\s*0?(1\s*中央|2\s*省|3\s*地|4\s*县|9\s*其他)`)
 
@@ -125,17 +128,23 @@ func evaluateFilingFormDates(out *evaluation, docs []Document) {
 // 返回值 无。
 func evaluateFilingDateFields(out *evaluation, doc Document) {
 	var classification *value
-	started, pending := false, true
+	withinDateScope, seenDateScope, pending := true, false, false
 	actual := actualProtectionLines(doc.Lines)
 	for index, line := range doc.Lines {
 		if actual[index].Text == "" {
 			continue
 		}
-		if filingDateSection.MatchString(fieldText(line.Text)) {
-			if started && pending {
+		heading := fieldText(line.Text)
+		tableThree := filingDateSection.MatchString(heading)
+		if tableThree || otherFilingDateSection.MatchString(heading) {
+			if pending {
 				checkFilingDatePair(out, classification, nil)
 			}
-			started, pending, classification = true, true, nil
+			seenDateScope = seenDateScope || tableThree
+			withinDateScope, pending, classification = tableThree, tableThree, nil
+			continue
+		}
+		if !withinDateScope {
 			continue
 		}
 		key, field := filingDateFieldAt(doc, index, actual)
@@ -144,13 +153,13 @@ func evaluateFilingDateFields(out *evaluation, doc Document) {
 			if classification != nil {
 				checkFilingDatePair(out, classification, nil)
 			}
-			started, pending, classification = true, true, field
+			seenDateScope, pending, classification = true, true, field
 		case "form_filled_date":
 			checkFilingDatePair(out, classification, field)
-			started, pending, classification = true, false, nil
+			seenDateScope, pending, classification = true, false, nil
 		}
 	}
-	if pending {
+	if pending || !seenDateScope {
 		checkFilingDatePair(out, classification, nil)
 	}
 }

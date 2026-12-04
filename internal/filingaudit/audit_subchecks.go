@@ -24,6 +24,8 @@ type AuditSubcheck struct {
 // 参数 docs 为同版本原件，unit 为同批关联单位名录。
 // 返回值 本批待核清单，同时保留本地完成的核对。
 func PlanAuditSubchecks(docs []Document, unit Unit) []AuditSubcheck {
+	docs = slices.DeleteFunc(slices.Clone(docs), filingFormIsEmptyTemplate)
+	original := docs
 	docs = suppressIndustryRemarksForModel(docs)
 	plan := make([]AuditSubcheck, 0)
 	hasMain, hasForm := false, false
@@ -38,16 +40,17 @@ func PlanAuditSubchecks(docs []Document, unit Unit) []AuditSubcheck {
 		plan = append(plan, formDateSubcheck(Document{}))
 	}
 	if hasMain {
-		plan = append(plan, crossDateSubchecks(docs)...)
+		plan = append(plan, plannedCrossMaterialChecks(docs)...)
 	}
 	for _, doc := range docs {
 		if doc.Kind == report {
 			plan = append(plan, plannedTopologyCounts(doc)...)
 		}
 	}
-	plan = append(plan, planIdentitySubchecks(docs, unit)...)
+	plan = append(plan, planIdentitySubchecks(original, unit)...)
 	plan = append(plan, planObjectNumberSubchecks(docs)...)
-	return append(plan, planFilingDetailSubchecks(docs)...)
+	plan = append(plan, planFilingDetailSubchecks(docs)...)
+	return append(plan, planFilingBranchSubchecks(docs)...)
 }
 
 // formDateSubcheck 用途 独立核验同一备案表的定级时间和填表日期。
@@ -69,32 +72,6 @@ func formDateSubcheck(doc Document) AuditSubcheck {
 		check.Status, check.Message = "checked", "按公历日期核对，表内两项一致"
 	}
 	return check
-}
-
-// crossDateSubchecks 用途 分别记录定级时间和投入运行日期的双边原件核对。
-// 参数 docs 为同一批次的原件，只有唯一同对象材料可配对。
-// 返回值 两个独立的日期子项及各自能复查的原件。
-func crossDateSubchecks(docs []Document) []AuditSubcheck {
-	left, right := uniqueFilingReportPair(docs)
-	var readings []crossDateResolution
-	if left != nil && right != nil && !hasAmbiguousObjectNumbers(docs) {
-		readings = localDateResolutions(*left, *right)
-	}
-	checks := make([]AuditSubcheck, 0, len(comparedDateFields))
-	for _, field := range comparedDateFields {
-		key := crossDateFieldPrefix + field.id
-		check := AuditSubcheck{RuleID: "classification_date", Key: key, Title: "表与报告的" + field.label,
-			Status: "insufficient_evidence", Message: "缺少可确认属于同一对象、同一口径的双边实填日期"}
-		for _, entry := range readings {
-			if entry.finding.Field == key {
-				check.Status = subcheckFindingStatus(entry.finding.Kind)
-				check.Message, check.Evidence = entry.statement, entry.finding.Evidence
-				check.finding = entry.finding
-			}
-		}
-		checks = append(checks, check)
-	}
-	return checks
 }
 
 // ApplyProvenDateSubchecks 用途 发布已有原件证据的独立日期缺陷。

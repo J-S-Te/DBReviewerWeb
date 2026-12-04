@@ -185,6 +185,12 @@ func (d *DeepSeek) Profile() string {
 	// 调度预算影响允许发出的请求，已核验判断的复用条件不随额度变化。
 	config.MaxBatchModelCalls, config.MaxBatchTokens = 0, 0
 	raw, _ := json.Marshal(config)
+	if d.imageTextVersion != "" {
+		raw = append(raw, '\n')
+		raw = append(raw, originalImageTextProtocol...)
+		raw = append(raw, '\n')
+		raw = append(raw, d.imageTextVersion...)
+	}
 	digest := sha256.Sum256(raw)
 	return "deepseek-v28-" + hex.EncodeToString(digest[:])
 }

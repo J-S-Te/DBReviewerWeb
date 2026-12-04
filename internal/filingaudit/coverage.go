@@ -152,10 +152,20 @@ func recordMaterialCoverage(coverage *Coverage, doc Document, batch BatchResult,
 	if pdf {
 		recordPDFVisualCoverage(coverage, doc, checks)
 	}
+	certificateRegions := make(map[string]bool)
+	for _, image := range doc.Images {
+		if filingCertificateVisualTarget(image) {
+			certificateRegions[image.Location] = filingCertificateVisualNotApplicable(doc, image)
+		}
+	}
 	for _, check := range checks {
 		for _, ref := range check.Evidence {
 			if ref.materialKey() != doc.materialKey() || ref.Kind != "image_location" ||
 				hasVisualEvidence(doc, ref.Location, check.RuleID, checks) {
+				continue
+			}
+			if _, approved := certificateRegions[ref.Location]; check.RuleID == "filing_certificate" && approved {
+				// 批准区域的待核状态从当前实选技术生成，避免历史局部读数重复登记。
 				continue
 			}
 			if doc.Kind == report && check.RuleID == "assets" && hasApprovedTopologyAt(doc, ref.Location) {
@@ -167,7 +177,8 @@ func recordMaterialCoverage(coverage *Coverage, doc Document, batch BatchResult,
 		}
 	}
 	for _, image := range doc.Images {
-		if !image.Approved || hasApprovedImageEvidence(doc, image, checks) {
+		if !image.Approved || filingCertificateVisualTarget(image) && certificateRegions[image.Location] ||
+			hasApprovedImageEvidence(doc, image, checks) {
 			continue
 		}
 		region := ""
@@ -272,6 +283,9 @@ func hasApprovedImageEvidence(doc Document, image Image, checks []Result) bool {
 	return hasVisualEvidenceMatching(doc, image.RuleID, checks, func(ref Evidence) bool {
 		if ref.Location != image.Location {
 			return false
+		}
+		if filingCertificateVisualTarget(image) {
+			return ref.VisualRegionID != "" && ref.VisualRegionID == visualRegionID(image)
 		}
 		if !isReportTopology(doc, image) {
 			return true
