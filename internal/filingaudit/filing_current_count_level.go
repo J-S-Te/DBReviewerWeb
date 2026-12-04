@@ -167,15 +167,16 @@ func locatedFilingCountEvidence(ref Evidence) bool {
 }
 
 const r14SummaryReport = `(?:(?:定级)?报告(?:r14)?(?:结论表)?|r14(?:结论表)?)(?:中|内)?`
-const r14SummaryGrade = `最终(?:安全)?(?:保护)?等级(?:实填值|实填格|实填内容|实填|值)?`
-const r14SummaryMissing = `(?:尚)?(?:未(?:见(?:到)?|读到|找到|定位(?:到)?|填(?:写)?|提供|给出|` +
+const r14SummaryGrade = `最终(?:安全)?(?:保护)?等级(?:实填值|实填格|实填内容|实填|值)?(?:原文|引文|摘录)?`
+const r14SummaryMissing = `(?:(?:本轮|本次|当前))?(?:尚)?(?:未(?:见(?:到)?|读到|找到|定位(?:到)?|填(?:写)?|提供|给出|` +
 	`列(?:明|出|示)|(?:写|载|注)明|记载|记录|显示|标注|明确|录入)|` +
 	`(?:没有|没)(?:给出|提供|填写|列明|记载|写明)|缺少|缺失|为空|空白)`
 const r14SummaryRemedy = `(?:(?:请)?(?:补充或核对|补充并核对|补填|补充|核对)` +
-	r14SummaryReport + r14SummaryGrade + `后?)`
+	r14SummaryReport + r14SummaryGrade + `(?:后|并与表一14第[一二三四五1-5]级(?:1个?)?核对)?)`
 
-var missingR14Summary = regexp.MustCompile(`^` + r14SummaryReport + `(?:的)?(?:` +
-	r14SummaryMissing + r14SummaryGrade + `|` + r14SummaryGrade + r14SummaryMissing + `)$`)
+var missingR14Summary = regexp.MustCompile(`^(?:` + r14SummaryReport + `(?:的)?(?:` +
+	r14SummaryMissing + r14SummaryGrade + `|` + r14SummaryGrade + r14SummaryMissing + `)|` +
+	r14SummaryMissing + r14SummaryReport + `(?:的)?` + r14SummaryGrade + `)$`)
 
 var dependentR14Summary = regexp.MustCompile(
 	`^(?:无法(?:判断|核对|比对|确认)` + r14SummaryReport + r14SummaryGrade +
@@ -198,6 +199,10 @@ var r14FollowFormComparison = regexp.MustCompile(
 
 var sameSentenceR14FormLevel = regexp.MustCompile(
 	`^(?:备案表)?表一14(?:中)?(?:本次(?:唯一|同一)(?:定级)?对象|实填1的级别)(?:为|是)(第[一二三四五1-5]级)$`)
+var sameSentenceR14FormCount = regexp.MustCompile(
+	`^(?:[0-9]+)?(?:备案表)?表一14(?:中)?(第[一二三四五1-5]级)定级对象(?:数量|数)(?:实填|填报|填写)1个?$`)
+var sameSentenceR14UniqueComparison = regexp.MustCompile(
+	`^无法(?:判断|核对|确认|比对)(?:本次)?唯一(?:定级)?对象(?:最终|保护)?等级是否(?:为|是)(第[一二三四五1-5]级)$`)
 
 // reconcileFilingCurrentReportLevel 用途 对账表一 14 已有的本地 R14 回执和模型摘要。
 // 参数 checks、plan 为待发布规则和从同一原件快照生成的字段回执。
@@ -348,18 +353,26 @@ func removeSettledR14SentenceClauses(sentence, formLevel string) string {
 		plain := plainR14SummaryClause(clause)
 		followsLevel := i > 0 && (settled[i-1] || dependent[i-1])
 		if settled[i] || dependent[i] ||
-			(followsLevel && (sameSentenceR14Comparison.MatchString(plain) || r14FollowFormComparison.MatchString(plain))) {
+			followsLevel && (sameSentenceR14Comparison.MatchString(plain) || r14FollowFormComparison.MatchString(plain) ||
+				r14ClauseHasLevel(sameSentenceR14UniqueComparison, plain, formLevel)) {
 			continue
 		}
-		if i+1 < len(parts) && settled[i+1] {
-			grade := sameSentenceR14FormLevel.FindStringSubmatch(plain)
-			if len(grade) == 2 && formLevel != "" && levelValue(grade[1]) == formLevel {
-				continue
-			}
+		if i+1 < len(parts) && settled[i+1] &&
+			(r14ClauseHasLevel(sameSentenceR14FormLevel, plain, formLevel) ||
+				r14ClauseHasLevel(sameSentenceR14FormCount, plain, formLevel)) {
+			continue
 		}
 		kept = append(kept, strings.TrimSpace(clause))
 	}
 	return strings.Join(kept, "，")
+}
+
+// r14ClauseHasLevel 用途 核对依附于旧缺失说明的数量或比对陈述是否指向已证实的真实级别。
+// 参数 pattern、clause、formLevel 为具体说明模式、旧子句及实填等级。
+// 返回值 只有明示的比较级别与实际栏一致时为真。
+func r14ClauseHasLevel(pattern *regexp.Regexp, clause, formLevel string) bool {
+	level := pattern.FindStringSubmatch(clause)
+	return len(level) == 2 && formLevel != "" && levelValue(level[1]) == formLevel
 }
 
 // settledR14Claim 用途 识别明确指向最终等级实填值或表一 14 与其核对的结论范围。

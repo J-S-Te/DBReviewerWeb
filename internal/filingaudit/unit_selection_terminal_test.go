@@ -347,3 +347,35 @@ func TestUnitSelectionKeepsIndependentRegistrationDecision(t *testing.T) {
 		})
 	}
 }
+
+// TestUnitSelectionRetiresCurrentProofRecapOnly 用途 用当前绑定和两张主卡归并省略字段名的缺证复述。
+// 参数 t 为同法人原件及包含真实冲突、不同法人和独立字段的测试上下文。
+// 返回值 无。
+func TestUnitSelectionRetiresCurrentProofRecapOnly(t *testing.T) {
+	doc := unitSelectionTestDoc("□")
+	docs := []Document{doc}
+	receipts := planIdentitySubchecks(docs, Unit{Name: "某银行"})
+	joint := "表一12勾选“☑2政府机关”、表一13勾选“☑45卫生”，与某银行法人登记性质及行业是否相符缺少登记依据，待核实。"
+	same := "单位名称“某银行”与封面备案单位、名录单位名称一致。"
+	independent := strings.TrimSuffix(joint, "。") + "，营业执照明确登记为企业。"
+	other := strings.Replace(joint, "与某银行", "与某银行子公司", 1)
+	nameConflict := "单位名称“某银行”与名录单位名称一致，但封面仍填另一法人。"
+	otherCover := "单位名称“另一法人”与封面备案单位、名录单位名称一致。"
+	check := Result{RuleID: UnitInformationRuleID, Status: "fail",
+		Message: strings.Join([]string{joint, same, independent, other, nameConflict, otherCover}, "\n")}
+	reconcileUnitSelectionTerminalSummary(&check, docs, receipts)
+	reconcileUnitSelectionTerminalSummary(&check, docs, receipts)
+	for _, line := range protectionMessageLines(check.Message) {
+		if line == joint || line == same {
+			t.Fatalf("原始重复或正向案语又产生一张问题卡: %s", line)
+		}
+	}
+	for _, tail := range []string{independent, other, nameConflict, otherCover} {
+		if !strings.Contains(check.Message, tail) {
+			t.Fatalf("另一个主体、冲突或独立义务被删: %s", tail)
+		}
+	}
+	if !strings.Contains(check.Message, "【已核对】") || len(check.findings) != 2 {
+		t.Fatalf("需要两张主卡，已证实名录同名进入已核说明: %+v", check)
+	}
+}

@@ -185,6 +185,10 @@ func TestR14MissingSummaryRewriteKeepsIndependentConclusions(t *testing.T) {
 		typed, preserve                 bool
 	}{
 		{"线上新回包及结构化问题卡", actual, "pass", "", true, false},
+		{"原件已核对且只缺本轮摘录", "1、表一14第二级定级对象数实填“1个”，本轮未定位定级报告R14最终安全保护等级实填原文，无法核对唯一对象等级是否为第二级。\n" +
+			"怎么处理：补充报告R14结论表最终等级原文并与表一14第二级1核对", "pass", "", false, false},
+		{"其他级别的数量列不等同于本次级别", "表一14第三级定级对象数实填“1个”，报告R14未定位最终保护等级原文。",
+			"manual", "表一14第三级定级对象数", false, false},
 		{"最终等级被误判未记载", "定级报告 R14 未记载最终安全保护等级。", "pass", "", false, false},
 		{"最终等级被误判未写明", "报告 R14 最终安全保护等级未写明。", "pass", "", false, false},
 		{"最终等级被误判未列出", "报告 R14 最终安全保护等级未列出。", "pass", "", false, false},
