@@ -287,10 +287,12 @@ func (d *DeepSeek) complete(ctx context.Context, body []byte, validate func([]by
 		MaxTokens       int    `json:"max_tokens"`
 	}
 	_ = json.Unmarshal(body, &requestSettings)
-	ctx, err = reserveModelRequest(ctx, int64(len(body))+int64(requestSettings.MaxTokens))
+	// 输入按 Unicode 字符近似，避免中文的编码字节数放大预留，回执仍按真实 token 结算。
+	ctx, err = reserveModelRequest(ctx, int64(utf8.RuneCount(body))+int64(requestSettings.MaxTokens))
 	if err != nil {
 		return nil, err
 	}
+	defer finishModelRequest(ctx)
 	if beforeSend, _ := ctx.Value(modelBeforeSendKey).(func() error); beforeSend != nil {
 		if err := beforeSend(); err != nil {
 			return nil, err

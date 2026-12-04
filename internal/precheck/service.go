@@ -600,9 +600,16 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 			if batch.Coverage == nil {
 				batch.Coverage = &filingaudit.Coverage{Status: "complete"}
 			}
-			batch.Coverage.Add(filingaudit.Document{}, "模型请求预算", "已达到整案模型预算，未执行的核验项待复核")
+			reason := "已达到整案模型预算"
+			switch {
+			case errors.Is(modelErr, filingaudit.ErrModelCallBudget):
+				reason = "已达到整案模型预算，调用次数已用完"
+			case errors.Is(modelErr, filingaudit.ErrModelTokenBudget):
+				reason = "已达到整案模型预算，剩余 Token 不足以发送待核请求"
+			}
+			batch.Coverage.Add(filingaudit.Document{}, "模型请求预算", reason+"。未执行的核验项待复核。")
 			return contentResult{checks: batch.Checks, source: "deepseek",
-				fallback: "已达到整案模型预算，保留已核验结果。请复核未完成项。"}, nil
+				fallback: reason + "。已保留核验结果，请复核未完成项。"}, nil
 		}
 		retryableGap := filingaudit.IsRetryableReviewGap(modelErr)
 		if retryableGap && run != nil && run.attempt < maxPrecheckAttempts {

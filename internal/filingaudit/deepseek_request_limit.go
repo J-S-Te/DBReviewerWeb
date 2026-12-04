@@ -3,11 +3,18 @@ package filingaudit
 import (
 	"context"
 	"errors"
-	"sync/atomic"
+	"fmt"
+	"sync"
 )
 
 // ErrModelBatchBudget 是调用次数或 token 预留达到当前备案任务额度时的可发布中断原因。
 var ErrModelBatchBudget = errors.New("AI 审核达到整案请求次数或 token 预算")
+
+// ErrModelCallBudget 表示本批次已没有可用的模型调用次数。
+var ErrModelCallBudget = fmt.Errorf("%w：请求次数已用完", ErrModelBatchBudget)
+
+// ErrModelTokenBudget 表示当前请求放不进剩余额度，更小的请求仍可检查预算。
+var ErrModelTokenBudget = fmt.Errorf("%w：剩余额度不足以发送当前请求", ErrModelBatchBudget)
 
 // ModelBatchLimits 设置一条备案预审任务的额度，零表示该项仅观测。
 type ModelBatchLimits struct {
@@ -18,8 +25,11 @@ type ModelBatchLimits struct {
 type modelReservationKey uint8
 
 type modelRequestGate struct {
-	reserve   func(context.Context, int64) error
-	exhausted atomic.Bool
+	reserve        func(context.Context, int64) error
+	mu             sync.Mutex
+	inFlightTokens int64
+	settled        chan struct{}
+	terminal       error
 }
 
 const (
@@ -39,7 +49,8 @@ func (d *DeepSeek) ModelBatchLimits() ModelBatchLimits {
 // 参数 ctx 为审核上下文，reserve 在发送请求前预留一次请求和估计 token。
 // 返回值 供应商调用和回执共享的上下文。
 func WithModelRequestGate(ctx context.Context, reserve func(context.Context, int64) error) context.Context {
-	return context.WithValue(ctx, modelRequestGateKey, &modelRequestGate{reserve: reserve})
+	gate := &modelRequestGate{reserve: reserve, settled: make(chan struct{})}
+	return context.WithValue(ctx, modelRequestGateKey, gate)
 }
 
 // reserveModelRequest 用途 发请求前预留额度，并将预留记录交给现有的用量回执。
@@ -50,17 +61,69 @@ func reserveModelRequest(ctx context.Context, tokens int64) (context.Context, er
 	if gate == nil || gate.reserve == nil {
 		return ctx, nil
 	}
-	if gate.exhausted.Load() {
-		return ctx, ErrModelBatchBudget
-	}
-	if err := gate.reserve(ctx, tokens); err != nil {
-		if errors.Is(err, ErrModelBatchBudget) {
-			// 让其他组继续读取检查点，且不再占额度或发出新的模型请求。
-			gate.exhausted.Store(true)
+	for {
+		wait, err := gate.tryReserve(ctx, tokens)
+		if wait == nil {
+			if err != nil {
+				return ctx, err
+			}
+			return context.WithValue(ctx, modelReservationTokensKey, tokens), nil
 		}
-		return ctx, err
+		select {
+		case <-wait:
+		case <-ctx.Done():
+			return ctx, ctx.Err()
+		}
 	}
-	return context.WithValue(ctx, modelReservationTokensKey, tokens), nil
+}
+
+// tryReserve 用途 串行登记预留与在途请求，判断是否需要等候其他回执。
+// 参数 ctx、tokens 为请求上下文和本次估算用量。
+// 返回值 等待结算的信号或预留结果，调用次数耗尽时终止后续预留。
+func (gate *modelRequestGate) tryReserve(ctx context.Context, tokens int64) (<-chan struct{}, error) {
+	gate.mu.Lock()
+	defer gate.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if gate.terminal != nil {
+		return nil, gate.terminal
+	}
+	err := gate.reserve(ctx, tokens)
+	switch {
+	case err == nil:
+		gate.inFlightTokens += tokens
+	case errors.Is(err, ErrModelTokenBudget):
+		if gate.inFlightTokens > 0 {
+			return gate.settled, nil
+		}
+	case errors.Is(err, ErrModelBatchBudget):
+		gate.terminal = err
+	}
+	return nil, err
+}
+
+// canNarrowModelRequest 用途 判断缩小请求范围后是否仍可能取得模型额度。
+// 参数 err 为单次请求或多组核验汇总的执行错误。
+// 返回值 仅有 Token 不足且调用次数未用尽时为真。
+func canNarrowModelRequest(err error) bool {
+	return errors.Is(err, ErrModelTokenBudget) && !errors.Is(err, ErrModelCallBudget)
+}
+
+// finishModelRequest 用途 在用量结算后移除在途预留并通知预算等待中的请求。
+// 参数 ctx 为携带当前请求预留及预算门禁的上下文。
+// 返回值 无。数据库用量由请求观察回调结算。
+func finishModelRequest(ctx context.Context) {
+	tokens, ok := ModelRequestReservation(ctx)
+	if !ok || tokens == 0 {
+		return
+	}
+	gate, _ := ctx.Value(modelRequestGateKey).(*modelRequestGate)
+	gate.mu.Lock()
+	defer gate.mu.Unlock()
+	gate.inFlightTokens -= tokens
+	close(gate.settled)
+	gate.settled = make(chan struct{})
 }
 
 // ModelRequestReservation 用途 取得本次请求的预算预留，供用量入库时一次结算。

@@ -206,6 +206,10 @@ func (d *DeepSeek) reviewDocumentWindows(ctx context.Context, files []reviewedDo
 			continue
 		}
 		if err := d.reviewFileWindows(ctx, file, index, unit, progress, batch, store); err != nil {
+			if canNarrowModelRequest(err) && !IsReviewTimeout(err) {
+				batch.recoverableGap = errors.Join(batch.recoverableGap, err)
+				continue
+			}
 			return err
 		}
 	}
@@ -233,7 +237,7 @@ func (d *DeepSeek) reviewFileWindows(ctx context.Context, file *reviewedDocument
 	if batch.Coverage == nil {
 		batch.Coverage = &Coverage{Status: "complete"}
 	}
-	var timeout error
+	var incomplete error
 	for i, lines := range windows {
 		meta := reviewWindow{Number: i + 1, Total: len(windows), First: lines[0].Location, Last: lines[len(lines)-1].Location}
 		if loc := lines[0].Structure; loc != nil && loc.Row > 1 && len(firstTableRows[loc.Table]) != 0 {
@@ -264,7 +268,11 @@ func (d *DeepSeek) reviewFileWindows(ctx context.Context, file *reviewedDocument
 			return ctx.Err()
 		}
 		if IsReviewTimeout(err) {
-			timeout = err
+			incomplete = errors.Join(incomplete, err)
+			continue
+		}
+		if canNarrowModelRequest(err) {
+			incomplete = errors.Join(incomplete, err)
 			continue
 		}
 		var failure modelFailure
@@ -276,7 +284,7 @@ func (d *DeepSeek) reviewFileWindows(ctx context.Context, file *reviewedDocument
 	outcome := materialOutcome(file.doc, file.checks, nil)
 	outcome.CompletedRules, outcome.TotalRules = previous.CompletedRules, previous.TotalRules
 	batch.Materials[index] = outcome
-	return timeout
+	return incomplete
 }
 
 // assessDocumentWindow 用途 在原有全局请求并发、租约和输出重试约束下审核一块原文。
@@ -335,10 +343,20 @@ func (d *DeepSeek) assessDocumentWindow(ctx context.Context, file Document, line
 		return BatchResult{}, truncated, err
 	}
 	var review BatchResult
+	if !grouped {
+		review, err = d.requestDocumentWindow(ctx, wire, sources, rules, store)
+		grouped = len(rules) > 1 && canNarrowModelRequest(err)
+	}
 	if grouped {
+		accepted := make(map[string]Result, len(rules))
+		putRuleResults(accepted, review.Checks)
+		missing := slices.DeleteFunc(slices.Clone(rules), func(rule Rule) bool {
+			return accepted[rule.ID].RuleID != ""
+		})
 		groupWindow := meta
 		groupWindow.grouped = true
-		review, err = d.reviewWindowRuleGroups(ctx, scope, fullRules, rules, store,
+		var followup BatchResult
+		followup, err = d.reviewWindowRuleGroups(ctx, scope, fullRules, missing, store,
 			func(callCtx context.Context, pending []Rule, wideFirstRequest bool) ([]Result, error) {
 				request, err := d.requestBodyWithWindow(sources, unit, file.Kind, true, &groupWindow, pending)
 				if err != nil {
@@ -354,8 +372,11 @@ func (d *DeepSeek) assessDocumentWindow(ctx context.Context, file Document, line
 				}
 				return d.completeScopedReview(callCtx, ReviewingMaterials, request, sources, pending, store)
 			})
-	} else {
-		review, err = d.requestDocumentWindow(ctx, wire, sources, rules, store)
+		putRuleResults(accepted, followup.Checks)
+		review.Checks = orderedRules(accepted, rules)
+		if followup.IndustryType != "" {
+			review.IndustryType = followup.IndustryType
+		}
 	}
 	if err == nil || grouped {
 		coverage.record(sources, review.Checks)
@@ -453,11 +474,18 @@ func (d *DeepSeek) reviewWindowRuleGroups(ctx context.Context, scope string, ful
 		}
 		workers.Go(func() {
 			checks, err := assessRuleGroup(ctx, store, scope, group, pending, 0, nil,
-				func(callCtx context.Context, _ ruleGroup, missing []Rule) ([]Result, error) {
-					return assess(callCtx, missing, wide && len(missing) == len(pending))
+				func(callCtx context.Context, ruleSet ruleGroup, missing []Rule) ([]Result, error) {
+					items, err := assess(callCtx, missing, wide && len(missing) == len(pending))
+					if len(missing) < 2 || !canNarrowModelRequest(err) {
+						return items, err
+					}
+					return assessSeparateRules(callCtx, ruleSet, missing, scope, store, items,
+						func(singleCtx context.Context, _ ruleGroup, selected []Rule) ([]Result, error) {
+							return assess(singleCtx, selected, false)
+						})
 				})
 			results[index] = outcome{checks, err}
-			if err != nil && !recoverableGroupError(err) {
+			if err != nil && !recoverableGroupError(err) && !canNarrowModelRequest(err) {
 				cancel(err)
 			}
 		})
