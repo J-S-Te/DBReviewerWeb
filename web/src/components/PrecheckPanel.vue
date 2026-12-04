@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
-import { CheckCircle2, Clock3, FileSearch, LoaderCircle } from '@lucide/vue'
+import { Check, CheckCircle2, Clock3, FileSearch, LoaderCircle } from '@lucide/vue'
 import { api, ApiError, attachmentURL, errorText, isAbort, params } from '../lib/api'
 import { filingAuditScopeLabels } from '../lib/domain'
 import type { FilingRuleEvidence, Precheck } from '../lib/domain'
 import {
-  formatPrecheckDuration, precheckFieldProgress, precheckObservationOffset, precheckProgress,
-  precheckResumeWaitDuration, precheckTotalDuration, visualRecheckTarget,
+  formatPrecheckDuration, precheckFieldProgress, precheckFlowNodes, precheckObservationOffset,
+  precheckProgress, precheckTotalDuration, visualRecheckTarget,
 } from '../lib/precheckProgress'
 import type { PrecheckCoverageGap } from '../lib/precheckProgress'
 import { hasPermission } from '../lib/session'
@@ -41,26 +41,15 @@ const ruleExecutionLabels = {
 const isActive = computed(() => !latest.value?.stale && hasActiveJob.value)
 const activeMaterialCount = computed(() => latest.value?.materialReviews?.filter(item =>
   item.status === 'reviewing' || item.status === 'retrying').length ?? 0)
-const progress = computed(() => precheckProgress(latest.value, timeSinceObservation.value))
+const progress = computed(() => precheckProgress(latest.value))
+const flowNodes = computed(() => precheckFlowNodes(latest.value, timeSinceObservation.value))
+const flowElement = ref<HTMLOListElement>()
+const currentFlowStage = computed(() => flowNodes.value.find(node => node.status === 'current')?.stage)
 const fieldProgress = computed(() => precheckFieldProgress(latest.value?.coverage?.subchecks))
-const timingLabels = {
-  queued: '首次排队', materials: '读取材料', deepseek: '主材料及适用附件独立审核',
-  deepseek_compare: '续审与跨材料核对', deepseek_vision: '图像核验', deepseek_summary: '汇总终审',
-  local_rules: '本地规则', fallback: '本地规则兜底',
-} satisfies Record<keyof NonNullable<Precheck['stageDurationsMs']>, string>
 const totalDuration = computed(() => precheckTotalDuration(latest.value, timeSinceObservation.value))
-const resumeWaitDuration = computed(() => precheckResumeWaitDuration(latest.value, timeSinceObservation.value))
 const ruleCounts = computed(() => latest.value?.recommendation?.ruleCounts)
 const ruleTotal = computed(() => Object.values(ruleCounts.value ?? {}).reduce((sum, count) => sum + count, 0))
 const ruleTitles = computed(() => new Map(latest.value?.coverage?.ruleExecutions?.map(rule => [rule.ruleId, rule.title])))
-const stageTimes = computed(() => {
-  const durations = latest.value?.stageDurationsMs
-  if (latest.value?.stale || !durations) return []
-  return (Object.keys(timingLabels) as Array<keyof typeof timingLabels>).flatMap(stage => {
-    const ms = durations[stage]
-    return ms === undefined ? [] : [{ label: timingLabels[stage], duration: formatPrecheckDuration(ms) }]
-  })
-})
 const adviceTitles = { correct: '建议补正', manual_review: '建议人工复核', pass: '建议通过材料审核' }
 const issueLists = computed(() => {
   const recommendation = latest.value?.recommendation
@@ -213,6 +202,16 @@ watch(() => [props.path, props.revision], () => {
   cancelling.value = false
   void read()
 }, { immediate: true })
+watch(currentFlowStage, () => {
+  const scroller = flowElement.value
+  const current = scroller?.querySelector<HTMLElement>('[aria-current="step"]')
+  if (!scroller || !current || scroller.scrollWidth <= scroller.clientWidth) return
+  const view = scroller.getBoundingClientRect()
+  const step = current.getBoundingClientRect()
+  if (step.left < view.left || step.right > view.right) {
+    scroller.scrollLeft += step.left - view.left - (view.width - step.width) / 2
+  }
+}, { flush: 'post' })
 watch(isActive, active => {
   clearInterval(elapsedTimer)
   if (active) elapsedTimer = setInterval(() => {
@@ -260,8 +259,8 @@ onBeforeUnmount(() => {
         <p v-if="!latest.stale && latest.fallbackReason" class="form-message warning-message" role="status">
           {{ latest.fallbackReason.replace(/DeepSeek/g, 'AI') }}
         </p>
-        <div v-if="progress" class="precheck-progress">
-          <div class="precheck-progress-heading" role="status">
+        <div v-if="progress || flowNodes.length" class="precheck-progress">
+          <div v-if="progress" class="precheck-progress-heading" role="status">
             <span class="precheck-progress-label">
               <CheckCircle2 v-if="'complete' in progress && progress.complete" :size="17" aria-hidden="true" />
               <Clock3 v-else :size="17" aria-hidden="true" />{{ progress.message }}
@@ -286,35 +285,31 @@ onBeforeUnmount(() => {
               已处理 {{ progress.count.processed }} / {{ progress.count.total }} 份
             </span>
           </div>
-          <div v-if="progress.detail" class="precheck-stage-detail">
-            <span>{{ progress.detail }}</span>
-            <span v-if="progress.elapsedSeconds !== undefined" class="precheck-progress-count">
-              {{ latest.resumeWaitStartedAt ? '本次已等待' : '本阶段已用时' }}
-              {{ formatPrecheckDuration(progress.elapsedSeconds * 1000) }}
-            </span>
-          </div>
-          <div class="precheck-meter" :class="{ 'precheck-meter-running': progress.value === undefined }">
-            <progress :value="progress.value" :max="progress.max"
-              :aria-label="latest.status === 'running' && latest.progressStage === 'deepseek' && progress.count
-                ? '逐份审核进度' : '材料预审进度'" />
-          </div>
+          <p v-if="progress && 'detail' in progress && progress.detail" class="precheck-stage-detail">
+            {{ progress.detail }}
+          </p>
+          <ol v-if="flowNodes.length" ref="flowElement" class="precheck-flow" role="list" tabindex="0"
+            aria-label="预审流转节点">
+            <li v-for="node in flowNodes" :key="node.stage" class="precheck-flow-step"
+              :data-stage="node.stage" :data-state="node.status" :aria-current="node.status === 'current' ? 'step' : undefined">
+              <span class="precheck-flow-time">
+                {{ node.duration === undefined ? (node.status === 'pending' ? '未开始' : '计时中')
+                  : formatPrecheckDuration(node.duration) }}
+              </span>
+              <span class="precheck-flow-dot" aria-hidden="true">
+                <Check v-if="node.status === 'complete'" :size="11" :stroke-width="3" />
+              </span>
+              <span class="precheck-flow-label">{{ node.label }}</span>
+              <span v-if="node.status === 'complete'" class="precheck-flow-status">已结束</span>
+            </li>
+          </ol>
         </div>
         <p v-if="latest.status === 'failed'" class="form-message error-message" role="alert">
           {{ latest.failure || '本次预审失败，请重新发起。' }}
         </p>
-        <dl v-if="totalDuration !== undefined || resumeWaitDuration || stageTimes.length" class="precheck-stage-times" aria-label="预审耗时">
-          <div v-if="totalDuration !== undefined" class="precheck-total-time">
-            <dt>总用时</dt>
-            <dd>{{ formatPrecheckDuration(totalDuration) }}</dd>
-          </div>
-          <div v-if="resumeWaitDuration">
-            <dt>累计续审等待</dt>
-            <dd>{{ formatPrecheckDuration(resumeWaitDuration) }}</dd>
-          </div>
-          <div v-for="stage in stageTimes" :key="stage.label">
-            <dt>{{ stage.label }}</dt>
-            <dd>{{ stage.duration }}</dd>
-          </div>
+        <dl v-if="totalDuration !== undefined" class="precheck-total-time" aria-label="预审总耗时">
+          <dt>总用时</dt>
+          <dd>{{ formatPrecheckDuration(totalDuration) }}</dd>
         </dl>
         <details v-if="!latest.stale && latest.status !== 'cancelled' && latest.materialReviews?.length"
           class="material-checklist"
@@ -474,29 +469,79 @@ onBeforeUnmount(() => {
   gap: .35rem .9rem; }
 .precheck-progress-label { display: inline-flex; align-items: center; gap: .5rem; font-weight: 650; }
 .precheck-progress-label svg { flex: none; color: var(--primary, #155f9e); }
-.precheck-stage-detail { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .35rem 1rem;
-  color: var(--muted, #526476); font-size: .875rem; }
+.precheck-stage-detail { margin: 0; color: var(--muted, #526476); font-size: .875rem; }
 .precheck-progress-count { color: var(--muted, #526476); font-size: .875rem; font-variant-numeric: tabular-nums; }
-.precheck-stage-times { display: flex; flex-wrap: wrap; gap: .3rem 1rem; margin-block: .6rem;
-  color: var(--muted, #526476); font-size: .875rem; }
-.precheck-stage-times div { display: flex; gap: .4rem; }
-.precheck-stage-times dd { margin: 0; font-variant-numeric: tabular-nums; }
-.precheck-total-time { font-weight: 650; color: var(--text, #243445); }
-.precheck-meter { position: relative; overflow: hidden; border-radius: 9px; }
-.precheck-meter progress { display: block; width: 100%; height: .55rem; appearance: none; border: 0;
-  background: color-mix(in srgb, var(--primary, #155f9e) 12%, white); }
-.precheck-meter progress::-webkit-progress-bar { background: transparent; }
-.precheck-meter progress::-webkit-progress-value { background: var(--primary, #155f9e); border-radius: 9px; }
-.precheck-meter progress::-moz-progress-bar { background: var(--primary, #155f9e); border-radius: 9px; }
-.precheck-meter-running progress::-webkit-progress-value { background: transparent; }
-.precheck-meter-running progress::-moz-progress-bar { background: transparent; }
-.precheck-meter-running::after { content: ''; position: absolute; inset-block: 0; inset-inline-start: 0;
-  width: 35%; border-radius: 9px; background: var(--primary, #155f9e);
-  animation: precheck-sweep 1.6s ease-in-out infinite; }
-@keyframes precheck-sweep { from { transform: translateX(-100%); } to { transform: translateX(290%); } }
-@media (prefers-reduced-motion: reduce) {
-  .precheck-meter-running::after { animation: none; inset-inline-start: 32.5%; }
+.precheck-flow {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(6.5rem, 1fr);
+  overflow-x: auto;
+  scrollbar-width: thin;
+  list-style: none;
+  margin: 0;
+  padding: .25rem 0 .45rem;
 }
+.precheck-flow-step {
+  position: relative;
+  display: grid;
+  grid-template-rows: 1.35rem 1.4rem auto;
+  justify-items: center;
+  align-items: center;
+  gap: .25rem;
+  padding-inline: .25rem;
+  text-align: center;
+  color: var(--muted, #526476);
+  font-size: .8125rem;
+}
+.precheck-flow-step + .precheck-flow-step::before {
+  content: '';
+  position: absolute;
+  inset-block-start: 2.3rem;
+  inset-inline: -50% 50%;
+  border-block-start: 2px solid var(--line, #d8e3ed);
+}
+.precheck-flow-step[data-state='complete']::before,
+.precheck-flow-step[data-state='current']::before { border-color: var(--primary, #155f9e); }
+.precheck-flow-step[data-stage='resume_wait']::before { border-block-start-style: dashed; }
+.precheck-flow-time { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.precheck-flow-dot {
+  position: relative;
+  display: grid;
+  place-items: center;
+  inline-size: 1rem;
+  block-size: 1rem;
+  border: 2px solid var(--line, #d8e3ed);
+  border-radius: 50%;
+  background: var(--surface, white);
+}
+.precheck-flow-step[data-state='complete'] .precheck-flow-dot {
+  border-color: var(--primary, #155f9e);
+  background: var(--primary, #155f9e);
+  color: white;
+}
+.precheck-flow-step[data-state='current'] { color: var(--primary, #155f9e); font-weight: 700; }
+.precheck-flow-step[data-state='current'] .precheck-flow-dot {
+  border-color: currentColor;
+  box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 18%, transparent);
+}
+.precheck-flow-step[data-state='current'] .precheck-flow-dot::after {
+  content: '';
+  inline-size: .375rem;
+  block-size: .375rem;
+  border-radius: 50%;
+  background: currentColor;
+}
+.precheck-flow-label { white-space: nowrap; }
+.precheck-flow-status { position: absolute; inline-size: 1px; block-size: 1px; clip-path: inset(50%); overflow: hidden; }
+.precheck-total-time {
+  display: flex;
+  gap: .4rem;
+  margin-block: .6rem;
+  color: var(--text, #243445);
+  font-size: .875rem;
+  font-weight: 650;
+}
+.precheck-total-time dd { margin: 0; font-variant-numeric: tabular-nums; }
 .precheck-advice { border-block-start: 1px solid var(--line, #d8e3ed); margin-block: .75rem; padding-block: .75rem; }
 .precheck-advice h3 { margin: 0 0 .35rem; font-size: 1rem; }
 .precheck-advice p, .precheck-advice ul { margin-block: .35rem; }
