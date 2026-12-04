@@ -75,33 +75,20 @@ func verifyRoutedAuditFact(rule string, raw aiFinding, index map[string]prepared
 		return reviewFinding{}, true
 	}
 	finding, ok := verifiedFinding(owner, raw, index)
-	if !ok || finding.Kind == "checked" || len(finding.Evidence) == 0 {
+	if !ok || finding.Kind == "checked" {
+		return reviewFinding{}, true
+	}
+	if finding.Kind != "cross_defect" && finding.Kind != "defect" || !isCarriedDataPairField(finding.Field) {
+		// 原规则标签仍可验证逐字引文，但不足以代替权威规则下的结论证明。
+		proof := verifyBaseAIItem(aiItem{RuleID: rule, Status: "manual", Message: raw.Text, Evidence: raw.Evidence}, index)
+		finding.Evidence = mergeProvenIssues(Result{Evidence: finding.Evidence}, proof).Evidence
+		finding.Kind = "pending"
+	}
+	if len(finding.Evidence) == 0 {
 		return reviewFinding{}, true
 	}
 	finding.ForRule = owner
-	if !routedAuditFactIsConfirmed(finding, index) {
-		finding.Kind = "pending"
-	}
 	return finding, true
-}
-
-// routedAuditFactIsConfirmed 用途 仅在同一对象的独立实填证据可重验证时保留明确缺陷。
-// 参数 finding、index 为归属核验后的发现及原件来源。
-// 返回值 对象、口径、用途及相互排斥的实填值均明确时为真。
-func routedAuditFactIsConfirmed(finding reviewFinding, index map[string]preparedSource) bool {
-	if finding.Kind != "cross_defect" || finding.Field != dataStorageField || len(finding.Evidence) != 2 {
-		return false
-	}
-	formDoc, reportDoc := uniqueFilingReportPair(citedFilingDocuments(index, finding.Evidence))
-	if formDoc == nil || reportDoc == nil || !sameDateComparisonObject(*formDoc, *reportDoc) {
-		return false
-	}
-	first, second := finding.Evidence[0], finding.Evidence[1]
-	use := explicitStorageUse(first.Quote)
-	subject := comparable(finding.Subject)
-	return subject != "" && strings.Contains(comparable(first.Quote), subject) &&
-		strings.Contains(comparable(second.Quote), subject) &&
-		(use == storagePrimary || use == storageBackup) && use == explicitStorageUse(second.Quote)
 }
 
 // collectRoutedAuditFacts 用途 取出在非归属规则暂存的发现，避免作为该规则的结论显示。
@@ -148,7 +135,8 @@ func PublishRoutedAuditFacts(results []Result) {
 				target.Status = "manual"
 			}
 		} else {
-			target.Status, target.CrossMaterial = "fail", true
+			target.Status = "fail"
+			target.CrossMaterial = target.CrossMaterial || finding.Kind == "cross_defect"
 		}
 		*target = mergeProvenIssues(*target, Result{Message: message, Evidence: finding.Evidence,
 			findings: []reviewFinding{finding}})

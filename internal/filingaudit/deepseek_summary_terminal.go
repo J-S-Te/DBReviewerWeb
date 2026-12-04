@@ -112,7 +112,7 @@ func normalizeTerminalSummaryItem(item *aiItem, sources map[string]preparedSourc
 	if len(item.Findings) > 64 {
 		return modelInvalid
 	}
-	if !restoreTerminalCitations(item.RuleID, item.Evidence, sources) {
+	if !restoreTerminalCitations(item.RuleID, item.Evidence, sources, terminalCitationLimit) {
 		return errors.Join(modelInvalid, errTerminalSummaryReference)
 	}
 	for i := range item.Findings {
@@ -129,7 +129,7 @@ func normalizeTerminalSummaryItem(item *aiItem, sources map[string]preparedSourc
 		if strings.TrimSpace(finding.Text) == "" {
 			return modelInvalid
 		}
-		if !restoreTerminalCitations(item.RuleID, finding.Evidence, sources) ||
+		if !restoreTerminalFindingCitations(item.RuleID, *finding, sources) ||
 			finding.Kind == "cross_defect" && !terminalHasBothMaterials(finding.Evidence, sources) {
 			return errors.Join(modelInvalid, errTerminalSummaryReference)
 		}
@@ -138,11 +138,30 @@ func normalizeTerminalSummaryItem(item *aiItem, sources map[string]preparedSourc
 	return nil
 }
 
+const terminalCitationLimit = 8
+
+// restoreTerminalFindingCitations 用途 为每份报告的流转回执保留足够的可验证引文配额。
+// 参数 rule、finding、sources 为终审规则、职责回执及本轮送审原文。
+// 返回值 引文数量在该职责的可用范围内且所有原文核验通过时为真。
+func restoreTerminalFindingCitations(rule string, finding aiFinding, sources map[string]preparedSource) bool {
+	limit := terminalCitationLimit
+	if rule == carriedDataRuleID && finding.Kind == "checked" && finding.Field == terminalDataFlowsField {
+		available := 0
+		for _, source := range sources {
+			if terminalReportFlowSource(source) || terminalReportCallSource(source) {
+				available++
+			}
+		}
+		limit = max(limit, available)
+	}
+	return restoreTerminalCitations(rule, finding.Evidence, sources, limit)
+}
+
 // restoreTerminalCitations 用途 用请求内真实原文补全引用，再核验规则归属与引文。
-// 参数 rule、citations、sources 分别为审核规则、待验证引文和本次请求来源表。
+// 参数 rule、citations、sources、limit 为规则、待核引文、本次来源表和允许的引文数量。
 // 返回值 所有引用均能用本轮原文和规则证实才返回真。
-func restoreTerminalCitations(rule string, citations []aiCitation, sources map[string]preparedSource) bool {
-	if len(citations) > 8 {
+func restoreTerminalCitations(rule string, citations []aiCitation, sources map[string]preparedSource, limit int) bool {
+	if len(citations) > limit {
 		return false
 	}
 	for i := range citations {

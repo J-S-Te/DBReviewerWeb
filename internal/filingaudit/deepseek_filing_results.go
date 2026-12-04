@@ -43,6 +43,10 @@ func reconcileFilingResult(result Result, adjustments []filingAdjustment) Result
 		case "pending", "compare":
 			pending = true
 			label = "【待核实】"
+			if result.RuleID == carriedDataRuleID && isCarriedDataPairField(finding.Field) &&
+				len(finding.Evidence) != 0 {
+				result.findings = mergeReviewFindings(result.findings, []reviewFinding{finding})
+			}
 		}
 		corrected = append(corrected, label+finding.Text)
 		if finding.Field == filingObjectField || finding.Field == reportConclusionNameField {
@@ -126,6 +130,7 @@ func finalizeFilingResults(results []Result, sources []preparedSource) {
 		results[i] = guardFilingCertificateStatus(guardUnusedBigData(result, index), index)
 	}
 	PublishRoutedAuditFacts(results)
+	guardCertificateAdoptionConflicts(results, index)
 }
 
 // filingAdjustmentMatches 用途 确定旧式结论行与格式化字段判断是否属于同一问题。
@@ -151,6 +156,14 @@ func unstructuredFilingAdjustments(result Result, index map[string]preparedSourc
 	for _, line := range protectionMessageLines(result.Message) {
 		if outdatedAuditReviewClaim(result.RuleID, "", line, false) {
 			continue
+		}
+		if result.RuleID == carriedDataRuleID {
+			if adjustment, handled := unstructuredCarriedDataPair(result, line, index); handled {
+				if adjustment.finding.Kind != "" {
+					changes = append(changes, adjustment)
+				}
+				continue
+			}
 		}
 		field := reviewFilingField(result.RuleID, line)
 		materialField := materialChecklistField(line)

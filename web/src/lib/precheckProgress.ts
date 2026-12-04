@@ -63,14 +63,13 @@ export function visualRecheckTarget(
 
 /**
  * 用途 按规则、字段和材料范围统计可独立核验的字段进度。
- * 参数 subchecks 为已发布的子项，历史子项可能没有范围标识。
+ * 参数 subchecks 为已发布的子项，无范围标识的明细作为独立项统计。
  * 返回值 计划字段数、已核对数和待核对数，无计划字段时为空。
  */
 export function precheckFieldProgress(subchecks?: readonly FilingAuditSubcheck[]) {
   const fields = new Map<string, 'done' | 'evidence' | 'execution'>()
-  for (const { ruleId, key, scopeKey, status } of subchecks ?? []) {
-    if (!scopeKey) continue
-    const identity = JSON.stringify([ruleId, key, scopeKey])
+  for (const [index, { ruleId, key, scopeKey, status }] of (subchecks ?? []).entries()) {
+    const identity = JSON.stringify([ruleId, key, scopeKey || index])
     const previous = fields.get(identity)
     if (status === 'execution_failed' || previous === 'execution') fields.set(identity, 'execution')
     else if (status === 'insufficient_evidence' || previous === 'evidence') fields.set(identity, 'evidence')

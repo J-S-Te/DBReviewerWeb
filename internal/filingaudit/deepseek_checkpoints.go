@@ -18,7 +18,7 @@ type ReviewCheckpoints interface {
 	BeforeRequest(context.Context) error
 }
 
-const checkpointProtocol = "filing-precheck-evidence-v12"
+const checkpointProtocol = "filing-precheck-evidence-v13"
 const summaryMergeVersion = "local-audit-rule-parity-v5"
 
 // checkpointKeys 用途 按完整输入生成独立的材料及整批指纹。

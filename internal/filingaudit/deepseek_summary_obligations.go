@@ -30,10 +30,12 @@ var terminalAssetDuties = []terminalSummaryDuty{
 	{"terminal_asset_independent", "独立复核资产的遗漏、内部矛盾及业务影响", terminalReportText},
 }
 
+const terminalDataFlowsField = "terminal_data_flows"
+
 var terminalDataDuties = []terminalSummaryDuty{
 	{"terminal_data_scope", "同对象、同分类单元、个人信息范围及表六与报告的对应关系", terminalFormText | terminalR04Text},
 	{"terminal_data_storage_roles", "数据级别、主库与备份、存储用途及责任归属", terminalR04Text},
-	{"terminal_data_flows", "R04 数据使用、流转、外部处理及实际处理环节，关联同份报告的 R03-06 数据调用", terminalR04Text | terminalDataFlowPair},
+	{terminalDataFlowsField, "R04 数据使用、流转、外部处理及实际处理环节，关联同份报告的 R03-06 数据调用", terminalR04Text | terminalDataFlowPair},
 	{"terminal_data_volume", "R06 规模、个人信息条数及计量单位", terminalR06Text},
 	{"terminal_data_survey", "表六适用性、字段和数据分类单元的独立复核", terminalFormText},
 	{"terminal_data_independent", "独立复核数据范围的遗漏、排除声明、内部矛盾及业务影响", terminalR04Text},
@@ -44,7 +46,9 @@ const terminalSummaryDutiesPrompt = `
 下列职责仍需独立终审核对。localChecks 只关闭自己标记的单件原格或确定性比较，不能代替整项职责或独立复核。
 规则为 pass 时，每项列明的职责须在 findings 中恰好返回一条 checked，field 取该职责编号，
 text 简述实际核对范围，evidence 按本轮格式附实际依据。需要比对的附双方原文。图文提供同报告的真实图像观察和文字，
-subject 填两侧实际出现的同一资产。R04、R06 使用相应章节原文。终审来源中有同份报告的 R03-06 实际数据调用时，数据流转回执必须同时引用该调用和 R04 的关联流转。缺少证据、不能判断适用性或仍有独立待核时，
+subject 填两侧实际出现的同一资产。R04、R06 使用相应章节原文。
+数据流转回执须为每份送审的 R04 报告保留流转原文。有同份报告的 R03-06 实际数据调用时，同时引用该调用和关联流转。
+缺少证据、不能判断适用性或仍有独立待核时，
 以原有 manual 或 fail、pending 和实际发现格式保留问题。明确缺陷继续按原字段和原件分别输出。`
 
 // terminalSummaryDuties 用途 获取资产或数据规则独立终审所负责的语义义务。
@@ -105,13 +109,13 @@ func validateTerminalSummaryObligations(item *aiItem, sources map[string]prepare
 		if at < 0 || seen[finding.Field] || strings.TrimSpace(finding.Text) == "" {
 			return modelInvalid
 		}
-		if !restoreTerminalCitations(item.RuleID, finding.Evidence, sources) ||
+		if !restoreTerminalFindingCitations(item.RuleID, finding, sources) ||
 			!terminalDutyProof(duties[at].evidence, finding, sources) {
 			return errors.Join(modelInvalid, errTerminalSummaryReference)
 		}
 		seen[finding.Field] = true
 		for _, citation := range finding.Evidence {
-			if len(item.Evidence) < 8 && !slices.Contains(item.Evidence, citation) {
+			if len(item.Evidence) < terminalCitationLimit && !slices.Contains(item.Evidence, citation) {
 				item.Evidence = append(item.Evidence, citation)
 			}
 		}
@@ -180,19 +184,15 @@ func terminalDutyProof(required terminalDutyEvidence, finding aiFinding, sources
 	})
 }
 
-// terminalDataFlowProof 用途 检查已定位的调用原文是否和同一报告的 R04 流转共同被引用。
+// terminalDataFlowProof 用途 检查本轮发送的每份 R04 报告是否有流转及适用的调用引文。
 // 参数 citations、sources 为流转回执引用和本轮实际送出的来源索引。
-// 返回值 已引用流转的报告有可读调用信息时，两侧均满足同报告证据为真。
+// 返回值 每份可定位的 R04 均有引文且适用的 R03 同报告配齐时为真。
 func terminalDataFlowProof(citations []aiCitation, sources map[string]preparedSource) bool {
 	citedCalls := make(map[materialKey]bool)
 	citedFlows := make(map[materialKey]bool)
 	for _, citation := range citations {
-		source, known := sources[citation.SourceID]
-		if !known || source.Prompt.Category != report || source.Ref.AttachmentID == "" ||
-			source.Ref.Location == "" || source.Ref.Kind != "" || source.Prompt.Matrix != nil {
-			continue
-		}
-		if source.Prompt.DataSection == reportCarriedData {
+		source := sources[citation.SourceID]
+		if terminalReportFlowSource(source) {
 			citedFlows[source.Ref.materialKey()] = true
 		}
 		if terminalReportCallSource(source) {
@@ -204,6 +204,9 @@ func terminalDataFlowProof(citations []aiCitation, sources map[string]preparedSo
 	}
 	for _, source := range sources {
 		key := source.Ref.materialKey()
+		if terminalReportFlowSource(source) && !citedFlows[key] {
+			return false
+		}
 		if terminalReportCallSource(source) && citedFlows[key] && !citedCalls[key] {
 			return false
 		}
@@ -211,12 +214,20 @@ func terminalDataFlowProof(citations []aiCitation, sources map[string]preparedSo
 	return true
 }
 
+// terminalReportFlowSource 用途 识别本轮实际可定位的 R04 报告正文。
+// 参数 source 为终审送入的一条来源。
+// 返回值 原件身份及正文位置齐备且确属 R04 时为真。
+func terminalReportFlowSource(source preparedSource) bool {
+	return source.Prompt.Category == report && source.Prompt.DataSection == reportCarriedData &&
+		source.Ref.AttachmentID != "" && source.Ref.Location != "" && source.Ref.Kind == "" && source.Prompt.Matrix == nil
+}
+
 // terminalReportCallSource 用途 识别本轮已经按 R03 归属登记的实际数据调用来源。
 // 参数 source 为终审实际上送入且可定位的原件文字。
 // 返回值 可参与 R03 和 R04 同报告核对时为真。
 func terminalReportCallSource(source preparedSource) bool {
 	return source.Prompt.Category == report && source.Prompt.DataSection == reportDataCall &&
-		source.Ref.Location != "" && source.Ref.Kind == "" && source.Prompt.Matrix == nil
+		source.Ref.AttachmentID != "" && source.Ref.Location != "" && source.Ref.Kind == "" && source.Prompt.Matrix == nil
 }
 
 // normalizeTerminalSummaryResponse 用途 分别应用紧凑引文及终审职责回执两个试验开关。
