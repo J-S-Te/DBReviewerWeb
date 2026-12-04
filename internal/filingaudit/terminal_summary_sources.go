@@ -219,7 +219,7 @@ func terminalReportCallPair(issue Issue, doc Document, excerpts []reportDataExce
 var terminalTopologyLocationRecap = regexp.MustCompile(
 	`^拓扑图(?:将|把)[“「"]([^“”「」"]{2,40})[”」"].*?(?:定级)?报告第\s*([1-9][0-9]*)\s*段`)
 var terminalMissingReportPair = regexp.MustCompile(
-	`^(?:未提供|本轮未定位到)(?:定级)?报告\s*R03(?:-06)?\s*(?:和|与|及|、)\s*R04[，,]\s*无法核对`)
+	`^(?:(?:未提供|本轮未定位到)(?:定级)?报告\s*R03(?:-06)?\s*(?:和|与|及|、)\s*R04|(?:定级)?报告未提供)[，,]\s*无法(?:核对|比对)`)
 
 // foldTerminalTopologyLocationRecap 用途 将同一设备和原段的分区复述归回带图文证据的待核。
 // 参数 issues、notice、doc、removed 为本次事项、候选复述、报告及已归并记录。
@@ -312,7 +312,8 @@ func foldNamedReportCallIssues(issues []Issue, doc Document, excerpts []reportDa
 	type pairKey struct{ call, flow string }
 	parents := make(map[pairKey]int)
 	for i, issue := range issues {
-		if !terminalReportCallIssue(issue) || !terminalCallRestatesComparison(issue.Message) {
+		if !terminalReportCallIssue(issue) || !terminalCallRestatesComparison(issue.Message) &&
+			!terminalCallEndpointsNamedDifferently(issue.Message) {
 			continue
 		}
 		pair := terminalReportCallPair(issue, doc, excerpts)
@@ -325,17 +326,45 @@ func foldNamedReportCallIssues(issues []Issue, doc Document, excerpts []reportDa
 			parents[key] = i
 			continue
 		}
+		issues[parent].Evidence = appendUniqueTopologyEvidence(slices.Clone(issues[parent].Evidence), issue.Evidence...)
 		addTerminalIssueAdvice(&issues[parent], "核对两处系统名称是否指向同一来源，并确认数据类别和实际调取方向。")
 		removed[issue.ID] = true
 	}
+	for _, issue := range issues {
+		if issue.RuleID != carriedDataRuleID || !terminalSummaryNotice(issue) {
+			continue
+		}
+		match := terminalReportCallTwoParagraphs.FindStringSubmatch(issue.Message)
+		if len(match) != 3 || !terminalCallRestatesComparison(issue.Message) {
+			continue
+		}
+		pair := []string{"第 " + match[1] + " 段", "第 " + match[2] + " 段"}
+		if _, exists := parents[pairKey{pair[0], pair[1]}]; exists &&
+			terminalNamesBothReportEndpoints(issue, excerpts, pair) {
+			removed[issue.ID] = true
+		}
+	}
+}
+
+var terminalReportCallTwoParagraphs = regexp.MustCompile(
+	`^(?:定级)?报告第\s*([1-9][0-9]*)\s*段[^，,。；]+[，,]第\s*([1-9][0-9]*)\s*段`)
+var terminalSameSourceQuery = regexp.MustCompile(`是否(?:为)?同一(?:来源|系统|对端|对象)`)
+
+// terminalCallEndpointsNamedDifferently 用途 判断案语是否只补充了同一组调用的名称写法不同。
+// 参数 message 为保留待核状态的模型调用对照。
+// 返回值 仅同一调用的名称和依此作出的补正动作时为真。
+func terminalCallEndpointsNamedDifferently(message string) bool {
+	return containsOne(message, []string{"被调系统名称不一致", "来源系统名称不一致"}) &&
+		containsOne(message, []string{"统一为实际数据来源系统", "核实实际数据来源系统"}) &&
+		!containsOne(message, []string{"涉及单位", "定级范围", "另有", "不同数据类别", "相反方向"})
 }
 
 // terminalCallRestatesComparison 用途 识别纯粹核对两个来源名称及同一调用细节的待核。
 // 参数 message 为一条报告调用问题文字。
 // 返回值 只涉及同一对照且没有额外要求或已确认矛盾时为真。
 func terminalCallRestatesComparison(message string) bool {
-	return containsOne(message, []string{"待核", "待确认", "待核实", "需确认", "需要核实"}) &&
-		containsOne(message, []string{"是否为同一", "对应关系"}) &&
+	return containsOne(message, []string{"待核", "待确认", "待核实", "需确认", "须确认", "需要核实"}) &&
+		(terminalSameSourceQuery.MatchString(message) || containsOne(message, []string{"是否为同一", "被调系统是否同一", "对应关系"})) &&
 		!containsOne(message, []string{"另有", "另外", "补充", "涉及单位", "定级范围",
 			"另需", "不一致", "已确认", "存储位置", "机房", "责任主体"})
 }

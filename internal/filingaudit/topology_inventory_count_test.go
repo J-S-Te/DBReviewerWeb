@@ -56,3 +56,35 @@ func withSpecificCountSubject(finding reviewFinding) reviewFinding {
 	finding.Subject, finding.Text = "核心交换机", "图中核心交换机未标注台数，正文实配数待核。"
 	return finding
 }
+
+// TestTopologyCountUsesNamesInSameObservedZone 用途 核验图上有总节点标记时，同区同设备的实际数量问题只发布一次。
+// 参数 t 为同裁切、不同名称和不同分区的回归测试上下文。
+// 返回值 无。
+func TestTopologyCountUsesNamesInSameObservedZone(t *testing.T) {
+	doc := terminalOrdinalFixture(report, "报告.docx", "拓扑图原件")
+	doc.Lines[0].TopologyImages = []string{"diagram.png"}
+	ref := doc.evidenceAt("第 1 段 · 内嵌图像 diagram.png",
+		"8节点(集群待核)。外(不定级):外部数据系统；内(定级):业务服务器集群、测试缓存集群、核心交换机。")
+	ref.Kind, ref.VisualRegionID = "image", "current-crop"
+	first := reviewFinding{Kind: "pending", Field: topologyAssetCountField, Subject: "业务系统",
+		Text:     "内嵌拓扑图标注“8节点(集群待核)”，业务服务器集群、测试缓存集群等节点数量无法确认，需人工复核实际节点数量。",
+		Evidence: []Evidence{ref}}
+	another := first
+	another.Subject = "业务服务器集群、测试缓存集群等"
+	another.Text = "图中标注“8节点(集群待核)”，业务服务器集群、测试缓存集群等实际节点数量无法确认，需人工复核图中资产名称与数量。"
+	for _, input := range []struct {
+		other string
+		want  int
+	}{{another.Text, 1}, {"图中业务服务器集群、外部数据系统等实际节点数量无法确认，需人工复核实际数量。", 2}} {
+		candidate := another
+		candidate.Text = input.other
+		check := Result{RuleID: "assets", Status: "manual", findings: []reviewFinding{first, candidate},
+			Message: "【待核实】1、第1段内嵌拓扑图标注“8节点(集群待核)”，业务服务器集群、测试缓存集群等实际节点数量无法确认，需人工复核图中资产名称与数量。"}
+		publishTopologyCountFindings(&check, []Document{doc})
+		if len(check.findings) != input.want || input.want == 1 &&
+			(slices.ContainsFunc(check.findings, func(f reviewFinding) bool { return f.Kind != "pending" }) ||
+				len(protectionMessageLines(check.Message)) != 1) {
+			t.Errorf("原图标记的总数不可当作实配数，同分区同名范围才合并：%+v", check)
+		}
+	}
+}

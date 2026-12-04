@@ -14,7 +14,7 @@ var topologyCountGapNames = regexp.MustCompile(
 var topologyCountTextLocation = regexp.MustCompile(
 	`正文\s*第\s*([0-9]+)\s*段|第\s*([0-9]+)\s*段\s*正文`)
 
-var topologyCountFigureLocation = regexp.MustCompile(`第\s*([0-9]+)\s*段(?:的)?(?:拓扑图|图中|图上)`)
+var topologyCountFigureLocation = regexp.MustCompile(`第\s*([0-9]+)\s*段(?:的)?(?:内嵌)?(?:拓扑图|图中|图上)`)
 var topologyCountFigureZone = regexp.MustCompile(
 	`拓扑图[ ·]*([\p{Han}A-Za-z0-9_-]{1,13}?(?:区域|分区|网段|机房|区)|DMZ)(?:内|中)?(?:列出|列|[,，。:：]|$)`)
 var topologyCountGenericPosition = regexp.MustCompile(`(?:实际)?(?:设备)?(?:台数|数量)和部署位置待人工核对[。.]?$`)
@@ -33,6 +33,16 @@ var topologyCountInventoryNamedGap = regexp.MustCompile(
 var topologyCountInventoryGenericGap = regexp.MustCompile(
 	`^(?:拓扑图中|图中)(?:仅|只)(?:标出|列出|标明)(?:资产|设备)(?:组)?名称(?:与|和|及)(?:组件名|设备名)[，,]` +
 		`(?:未见可逐一辨认的数量|未标注实际数量)[，,](?:需|须)(?:人工)?(?:复核|核对|确认)(?:实际)?(?:台数|数量)[。.]?$`)
+
+var topologyObservedCountNames = regexp.MustCompile(
+	`^(?:(?:定级)?报告)?(?:第\s*[1-9][0-9]*\s*段(?:的)?)?(?:内嵌)?(?:拓扑图(?:中|上)?|图中|图上)` +
+		`(?:(?:标注|显示|注明|记载)[^，,。；;]+[，,]\s*)?([^，,。；;]+?)等(?:实际)?(?:节点)?` +
+		`(?:数量|台数)(?:(?:无法确认|不可辨|未读清|无法辨认|未注明)[，,]\s*` +
+		`(?:需|须)(?:人工)?(?:复核|核实|确认)(?:实际|图中)?(?:设备|资产)?(?:名称与)?(?:节点)?(?:数量|台数)|` +
+		`待(?:人工)?(?:复核|核实|确认))[。.]?$`)
+var topologyObservedZoneName = regexp.MustCompile(
+	`^(?:内|外|边界|终端|[\p{Han}A-Za-z0-9_-]{1,13}(?:区|网段|机房))` +
+		`(?:[（(][\p{Han}A-Za-z0-9_-]{1,8}[）)])?$`)
 
 type topologyCountGap struct {
 	position   int
@@ -239,6 +249,9 @@ func matchingTopologyInventory(ref Evidence, message string) ([]string, string, 
 	if key != "" || ref.VisualRegionID == "" {
 		return names, key, zone
 	}
+	if names, key, zone = topologyNamedCountInObservedZone(ref, message); key != "" {
+		return names, key, zone
+	}
 	inventory := topologyCountInventoryZone.FindStringSubmatch(strings.TrimSpace(ref.Quote))
 	if len(inventory) == 0 {
 		return nil, "", ""
@@ -254,6 +267,48 @@ func matchingTopologyInventory(ref Evidence, message string) ([]string, string, 
 		return names, key, inventory[1]
 	}
 	return nil, "", ""
+}
+
+// topologyNamedCountInObservedZone 用途 通过原图列明的设备名和分区确认数量待核的范围。
+// 参数 ref、message 为真实区域观察及只针对数量无法辨认的案语。
+// 返回值 同一分区明确点名的设备、比较键和分区名称，不把图上总数当成实际台数。
+func topologyNamedCountInObservedZone(ref Evidence, message string) ([]string, string, string) {
+	message = issueStatusPrefix.ReplaceAllString(strings.TrimSpace(message), "")
+	message = issueNumber.ReplaceAllString(message, "")
+	match := topologyObservedCountNames.FindStringSubmatch(message)
+	if len(match) != 2 {
+		return nil, "", ""
+	}
+	names, key := topologyDeviceSet(match[1])
+	if len(names) < 2 {
+		return nil, "", ""
+	}
+	zone := ""
+	for _, clause := range strings.FieldsFunc(ref.Quote, func(r rune) bool {
+		return strings.ContainsRune("。；;\n", r)
+	}) {
+		name, list, found := strings.Cut(strings.ReplaceAll(clause, "：", ":"), ":")
+		name = strings.TrimSpace(name)
+		if !found || !topologyObservedZoneName.MatchString(name) {
+			continue
+		}
+		observed, _ := topologyDeviceSet(list)
+		matches := !slices.ContainsFunc(names, func(device string) bool {
+			return !slices.ContainsFunc(observed, func(candidate string) bool {
+				return comparable(device) == comparable(candidate)
+			})
+		})
+		if matches && zone != "" {
+			return nil, "", ""
+		}
+		if matches {
+			zone = name
+		}
+	}
+	if zone == "" {
+		return nil, "", ""
+	}
+	return names, key, zone
 }
 
 // citedTopologyInventory 用途 以原图观察中的设备清单对照模型点名的同组设备。
@@ -459,7 +514,11 @@ func topologyCountSummaryFigure(message string, doc Document) string {
 		if paragraph != "" && entry.Location != paragraph {
 			continue
 		}
-		for _, name := range entry.TopologyImages {
+		images := entry.TopologyImages
+		if paragraph != "" && len(images) == 0 {
+			images = entry.WordImages
+		}
+		for _, name := range images {
 			figures = append(figures, entry.Location+" · 内嵌图像 "+name)
 		}
 	}

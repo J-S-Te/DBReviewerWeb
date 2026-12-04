@@ -25,13 +25,15 @@ var industryCountRecap = regexp.MustCompile(
 	`^(?:仅据本轮摘录无法确认是否另有勾选|本轮摘录未见其余选项无法确认是否仅勾选一项|其余分段未见勾选标记待核对是否仅此一项)$`)
 
 var jointUnitSelectionFields = regexp.MustCompile(
-	`^(?:备案表)?表一12(?:单位类型|单位类别)(?:仅勾选|勾选|实填|可见)(☑[1-49][\p{Han}]+?)` +
-		`(?:备案表)?表一13(?:行业类别|行业类型)(?:仅勾选|勾选|实填|可见)(☑[0-9]{2,3}[\p{Han}a-z]+?)` +
-		`(?:而|与|但)?单位名称(?:为|是)?(.+)$`)
+	`^(?:备案表)?表一12(?:单位类型|单位类别)?(?:实际)?(?:仅勾选|勾选|实填|可见)(☑[1-49][\p{Han}]+?)` +
+		`(?:备案表)?表一13(?:行业类别|行业类型)?(?:实际)?(?:仅勾选|勾选|实填|可见)(☑[0-9]{2,3}[\p{Han}a-z]+?)` +
+		`((?:而|与|但)(?:单位名称(?:为|是)?)?.+|单位名称(?:为|是)?.+)$`)
+var unitSelectionNameLead = regexp.MustCompile(`^(?:而|与|但)?单位名称(?:为|是)?`)
+var unitSelectionProofLink = regexp.MustCompile(`^(?:而|与|但)`)
 var quotedUnitSelectionName = regexp.MustCompile(`单位名称\s*(?:为|是)?\s*[“"「]([^”"」]+)[”"」]`)
 var unquotedUnitReviewStart = regexp.MustCompile(`三者|的法人登记|的登记|缺少|缺乏|需核|待核`)
 var unitProofReviewTerms = regexp.MustCompile(
-	`^(?:三者|这两项|两项|的|均|与|和|及|同一备案法人|备案法人|对应|实际所填|实际|是否正确|` +
+	`^(?:三者|这两项|两项|的|均|与|和|及|同一备案法人|备案法人|对应|实际所填|实际|是否正确|是否相符|是否一致|` +
 		`法人登记性质|登记性质|登记资料|登记信息|登记依据|法人登记|营业执照等|营业执照|登记|` +
 		`行业分类|行业材料|所属行业|所填行业|实际行业|行业依据|行业关联|行业|资料|性质|依据|信息|` +
 		`缺少|缺乏|不足|未见|尚缺|需|待|请|应|按|依据|进一步|人工|核对|核查|核实|确认|勾选|选项)+$`)
@@ -40,16 +42,30 @@ var unitProofReviewTerms = regexp.MustCompile(
 // 参数 message 为模型单条说明。真实冲突或独立结论不属于缺证复述。
 // 返回值 实际单位类型引文、行业引文及点名法人，任一语义不明确时返回空。
 func jointUnitSelectionProofParts(message string) []string {
+	return jointUnitSelectionProofForName(message, "")
+}
+
+// jointUnitSelectionProofForName 用途 对账模型原话中的两处实填及同法人证据不足。
+// 参数 message 为原说明，currentName 为范围已核的同表法人，可为空。
+// 返回值 只有两栏选项与登记或行业的纯复核语义时返回各要素。
+func jointUnitSelectionProofForName(message, currentName string) []string {
 	parts := jointUnitSelectionFields.FindStringSubmatch(unitSelectionComparisonText(auditIssueTextKey(message)))
 	if len(parts) != 4 {
 		return nil
 	}
 	detail := parts[3]
-	name := ""
-	if quoted := quotedUnitSelectionName.FindStringSubmatch(message); len(quoted) == 2 {
-		name = comparable(quoted[1])
-	} else if boundary := unquotedUnitReviewStart.FindStringIndex(detail); boundary != nil {
-		name = detail[:boundary[0]]
+	explicitName := unitSelectionNameLead.MatchString(detail)
+	detail = unitSelectionNameLead.ReplaceAllString(detail, "")
+	name := comparable(currentName)
+	if name != "" && !strings.HasPrefix(detail, name) {
+		detail = unitSelectionProofLink.ReplaceAllString(detail, "")
+	}
+	if name == "" && explicitName {
+		if quoted := quotedUnitSelectionName.FindStringSubmatch(message); len(quoted) == 2 {
+			name = comparable(quoted[1])
+		} else if boundary := unquotedUnitReviewStart.FindStringIndex(detail); boundary != nil {
+			name = detail[:boundary[0]]
+		}
 	}
 	reason, found := strings.CutPrefix(detail, name)
 	if name == "" || !found || !unitSelectionReviewReason(reason) {
@@ -95,7 +111,7 @@ func reconcileUnitSelectionTerminalSummary(check *Result, docs []Document, recei
 		readUnitSelectionRow(doc, tables[0], unitIndustrySelection),
 	}
 	joint := name.text != "" && unitSelectionReady(rows[0]) && unitSelectionReady(rows[1]) &&
-		reconcileJointUnitSelectionProof(check, rows, name)
+		reconcileJointUnitSelectionProof(check, rows, name, false)
 	for _, row := range rows {
 		if !unitSelectionReady(row) {
 			continue
@@ -104,6 +120,9 @@ func reconcileUnitSelectionTerminalSummary(check *Result, docs []Document, recei
 		if (bound || joint || needsProof) && !verifiedUnitSelectionDecision(check.findings, row, name, docs) {
 			appendUnitSelectionProof(check, row)
 		}
+	}
+	if bound {
+		reconcileUnitSelectionPublishedSummary(check, rows, name)
 	}
 }
 
@@ -152,13 +171,19 @@ func unitSelectionNameVerified(name identityFieldReading, receipts []AuditSubche
 }
 
 // reconcileJointUnitSelectionProof 用途 把合写的两个证据不足事项拆回各自物理栏。
-// 参数 check 为单位信息结果，rows 为同表唯一完整的两栏，name 为同表的实际法人名称。
+// 参数 check 为单位信息结果，rows 为同表两栏，name 为实际法人，published 为两栏主卡已出现。
 // 返回值 同法人两项的纯待核已经归并时为真。
-func reconcileJointUnitSelectionProof(check *Result, rows [2]unitSelectionRow, name identityFieldReading) bool {
+func reconcileJointUnitSelectionProof(check *Result, rows [2]unitSelectionRow, name identityFieldReading,
+	published bool,
+) bool {
 	marks := []Evidence{rows[0].marks[0], rows[1].marks[0]}
 	unit, industry := unitSelectionComparisonText(marks[0].Quote), unitSelectionComparisonText(marks[1].Quote)
+	currentName := ""
+	if published {
+		currentName = name.text
+	}
 	matches := func(text string) bool {
-		parts := jointUnitSelectionProofParts(text)
+		parts := jointUnitSelectionProofForName(text, currentName)
 		return len(parts) == 4 && parts[1] == unit && parts[2] == industry && parts[3] == comparable(name.text)
 	}
 	lines := protectionMessageLines(check.Message)
