@@ -67,8 +67,8 @@ func TestUnitSelectionTerminalConsolidation(t *testing.T) {
 	if len(plan) != 2 || plan[0].Status != "checked" || plan[1].Status != "checked" {
 		t.Fatalf("实填回执 = %+v", plan)
 	}
-	reconcileUnitSelectionTerminalSummary(&check, []Document{doc})
-	reconcileUnitSelectionTerminalSummary(&check, []Document{doc})
+	reconcileUnitSelectionTerminalSummary(&check, []Document{doc}, nil)
+	reconcileUnitSelectionTerminalSummary(&check, []Document{doc}, nil)
 	issues := issuesForCheck(check)
 	if len(issues) != 3 {
 		t.Fatalf("问题 = %+v", issues)
@@ -116,7 +116,7 @@ func TestUnitSelectionIncompleteAndIndependentConflict(t *testing.T) {
 				docs = append(docs, other)
 			}
 			check := Result{RuleID: UnitInformationRuleID, Status: "manual", Message: savedIndustryRecap}
-			reconcileUnitSelectionTerminalSummary(&check, docs)
+			reconcileUnitSelectionTerminalSummary(&check, docs, nil)
 			if check.Message != savedIndustryRecap {
 				t.Fatalf("不能结清的事项被改写: %q", check.Message)
 			}
@@ -138,7 +138,7 @@ func TestUnitSelectionIncompleteAndIndependentConflict(t *testing.T) {
 	check := Result{RuleID: UnitInformationRuleID, Status: "fail",
 		Message:  savedIndustryRecap + "\n" + independent + "\n" + otherName,
 		findings: []reviewFinding{conflict}}
-	reconcileUnitSelectionTerminalSummary(&check, []Document{doc})
+	reconcileUnitSelectionTerminalSummary(&check, []Document{doc}, nil)
 	if strings.Contains(check.Message, savedIndustryRecap) || !strings.Contains(check.Message, independent) ||
 		!strings.Contains(check.Message, otherName) || len(check.findings) != 1 ||
 		check.findings[0].Text != independent || len(check.findings[0].Evidence) != 2 {
@@ -217,8 +217,8 @@ func TestUnitSelectionJointProof(t *testing.T) {
 			jointUnitActionV41, mixed, wrongName, wrongValue, independent,
 			"【待核实】请核对本项实际字段与原件依据。"}, "\n"),
 		findings: []reviewFinding{{Field: "filing_unit_credit_code", Kind: "defect", Text: "信用代码与名录不一致"}}}
-	reconcileUnitSelectionTerminalSummary(&check, []Document{doc})
-	reconcileUnitSelectionTerminalSummary(&check, []Document{doc})
+	reconcileUnitSelectionTerminalSummary(&check, []Document{doc}, nil)
+	reconcileUnitSelectionTerminalSummary(&check, []Document{doc}, nil)
 	for _, text := range []string{joint, jointUnitActionV41} {
 		if strings.Contains(check.Message, text) {
 			t.Fatalf("共同缺证复述仍单列: %s", check.Message)
@@ -253,5 +253,97 @@ func TestJointUnitProofDoesNotBecomeConfirmedWithoutOriginal(t *testing.T) {
 	issue.Message = strings.TrimSuffix(issue.Message, "。") + "，登记资料已证实选项与法人类型冲突。"
 	if unitSelectionNeedsProof(issue) {
 		t.Fatal("应保留句中独立的已证实冲突")
+	}
+}
+
+const jointUnitProofV42 = "表一12单位类型勾选“☑2政府机关”、表一13行业类别勾选“☑45卫生”，与单位名称“某银行”的法人登记性质需核对。"
+
+// TestUnitSelectionPublishesWithoutModelSummary 用途 验证同表实际勾选直接产生可定位的业务待核。
+// 参数 t 为缺模型摘要的合成原件和已绑定单位上下文。
+// 返回值 无。
+func TestUnitSelectionPublishesWithoutModelSummary(t *testing.T) {
+	doc := unitSelectionTestDoc("□")
+	check := Result{RuleID: UnitInformationRuleID, Status: "pass"}
+	receipts := planIdentitySubchecks([]Document{doc}, Unit{Name: "某银行"})
+	reconcileUnitSelectionTerminalSummary(&check, []Document{doc}, receipts)
+	if check.Status != "manual" || len(check.findings) != 2 {
+		t.Fatalf("有原件勾选和已核法人时应明确待核，实际 %+v", check)
+	}
+}
+
+// TestUnitSelectionJointProofSemanticVariant 用途 验证合句措辞改变时仍按两处实填判断。
+// 参数 t 为同法人两处实际选项及相比对的自由摘要。
+// 返回值 无。
+func TestUnitSelectionJointProofSemanticVariant(t *testing.T) {
+	doc := unitSelectionTestDoc("□")
+	check := Result{RuleID: UnitInformationRuleID, Status: "fail", Message: jointUnitProofV42}
+	reconcileUnitSelectionTerminalSummary(&check, []Document{doc}, nil)
+	if strings.Contains(check.Message, jointUnitProofV42) || len(check.findings) != 2 {
+		t.Fatalf("合句未归到两个字段: %+v", check)
+	}
+}
+
+// TestUnitSelectionNeedsCurrentBoundNameForIndependentPublication 用途 验证缺少或错配本批法人核对时不主动新增待办。
+// 参数 t 为带完整物理实填和不同法人回执的测试上下文。
+// 返回值 无。
+func TestUnitSelectionNeedsCurrentBoundNameForIndependentPublication(t *testing.T) {
+	doc := unitSelectionTestDoc("□")
+	valid := planIdentitySubchecks([]Document{doc}, Unit{Name: "某银行"})
+	for _, name := range []string{"缺少回执", "另一法人", "其他原件", "非唯一回执", "同表回执冲突"} {
+		t.Run(name, func(t *testing.T) {
+			var receipts []AuditSubcheck
+			switch name {
+			case "同表回执冲突", "另一法人":
+				receipts = []AuditSubcheck{{RuleID: UnitInformationRuleID, Key: filingUnitNameSpec.key,
+					Status: "checked", Evidence: []Evidence{doc.evidenceAt("第 2 段", "某银行子公司")}}}
+				if name == "同表回执冲突" {
+					receipts = append(receipts, valid...)
+				}
+			case "其他原件":
+				other := unitSelectionTestDoc("□")
+				other.AttachmentID = "other-form"
+				receipts = planIdentitySubchecks([]Document{other}, Unit{Name: "某银行"})
+			case "非唯一回执":
+				receipts = append(slices.Clone(valid), valid...)
+			}
+			check := Result{RuleID: UnitInformationRuleID, Status: "pass"}
+			reconcileUnitSelectionTerminalSummary(&check, []Document{doc}, receipts)
+			if len(check.findings) != 0 || check.Status != "pass" {
+				t.Fatalf("当前法人未核仍主动产生业务结论: %+v", check)
+			}
+		})
+	}
+}
+
+// TestUnitSelectionKeepsIndependentRegistrationDecision 用途 保留真实登记冲突和已作出的行业结论。
+// 参数 t 为同法人独立原件和仅有相似名称的反例。
+// 返回值 无。
+func TestUnitSelectionKeepsIndependentRegistrationDecision(t *testing.T) {
+	doc := unitSelectionTestDoc("□")
+	bound := planIdentitySubchecks([]Document{doc}, Unit{Name: "某银行"})
+	for _, scenario := range []struct {
+		company string
+		want    int
+	}{{"某银行", 2}, {"某银行子公司", 4}} {
+		t.Run(scenario.company, func(t *testing.T) {
+			registration := Document{AttachmentID: "registry", FileName: "登记信息.docx", Kind: "other",
+				Lines: []Line{
+					{Location: "第 1 段", Text: "法人登记证书，法人名称：" + scenario.company + "，登记性质：企业"},
+					{Location: "第 2 段", Text: "行业归属证明，单位名称：" + scenario.company + "，所属行业：卫生"},
+				}}
+			check := Result{RuleID: UnitInformationRuleID, Status: "fail", findings: []reviewFinding{
+				{Kind: "cross_defect", Field: "unit_type", Text: "登记性质与实填不一致",
+					Evidence: []Evidence{doc.evidenceAt("第 4 段", "☑2政府机关"),
+						registration.evidenceAt("第 1 段", registration.Lines[0].Text)}},
+				{Kind: "checked", Field: "industry_category", Text: "所属行业一致",
+					Evidence: []Evidence{doc.evidenceAt("第 7 段", "☑45卫生"),
+						registration.evidenceAt("第 2 段", registration.Lines[1].Text)}},
+			}}
+			reconcileUnitSelectionTerminalSummary(&check, []Document{doc, registration}, bound)
+			if len(check.findings) != scenario.want || check.findings[0].Kind != "cross_defect" ||
+				check.findings[1].Kind != "checked" {
+				t.Fatalf("独立结论应保留，同一法人已核时不再另发待核: %+v", check.findings)
+			}
+		})
 	}
 }

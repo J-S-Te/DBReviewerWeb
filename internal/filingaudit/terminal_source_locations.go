@@ -6,7 +6,8 @@ import (
 	"strings"
 )
 
-var terminalFlowField = regexp.MustCompile(`^(?:备案表)?表六\s*(10|11|12)\s*(?:[项：:，,]|[\p{Han}])`)
+var terminalStorageAdvice = regexp.MustCompile(`^(?:请|需|须)(?:确认|核实|核对)实际存储位置主备关系(?:及|和)机房归属$`)
+var terminalFlowField = regexp.MustCompile(`^(?:备案表)?表六\s*(?:第\s*)?(10|11|12)\s*(?:[项：:，,]|[\p{Han}])`)
 var terminalMatrixAdvice = regexp.MustCompile(
 	`^若(?:以)?底纹为准(?:则)?(?:需|应)(?:同步)?(?:修正|修改|调整)(?:第[0-9]+[、和及与]?[0-9]*段(?:及|和|与)结论表等级|正文[rR]08[和及与]?[rR]09(?:及|和|与)最终等级相关表述)$`)
 var terminalFlowAdvice = regexp.MustCompile(`^(?:补充|完善)(?:定级)?报告后(?:再)?核对数据调用(?:与|和|及)流转$`)
@@ -26,13 +27,17 @@ func PublishTerminalAuditIssues(checks []Result, coverage *Coverage, docs []Docu
 		switch issue.RuleID {
 		case UnitInformationRuleID:
 			attachTerminalUnitSelectionLocation(issue, formDoc)
+		case "assets":
+			foldTerminalTopologyLocationRecap(issues, *issue, reportDoc, removed)
 		case "protection_level":
 			foldTerminalMatrixAdvice(issues, *issue, reportDoc, removed)
 		case carriedDataRuleID:
 			foldTerminalFlowAdvice(issues, *issue, reportDoc, removed)
+			foldTerminalFilingAdvice(issues, *issue, formDoc, removed)
 			attachTerminalFlowLocation(issue, coverage, formDoc)
 			attachTerminalReportFlowLocation(issue, reportDoc)
 			attachTerminalReportSummaryLocations(issue, reportDoc)
+			repairTerminalDataReportScope(issue, formDoc, reportDoc)
 		case "filing_certificate":
 			publishCertificateSource(issue, formDoc, removed)
 		}
@@ -228,6 +233,10 @@ func attachTerminalFlowLocation(issue *Issue, coverage *Coverage, doc Document) 
 	switch field {
 	case filingInternalFlowField, filingExternalInteractionField:
 		attachTerminalFieldReviewRefs(issue, coverage, doc, field)
+	case "":
+		if terminalStorageAdvice.MatchString(auditIssueTextKey(issue.Message)) {
+			attachTerminalStorageReviewRefs(issue, doc)
+		}
 	case dataStorageField:
 		attachTerminalStorageReviewRefs(issue, doc)
 	}

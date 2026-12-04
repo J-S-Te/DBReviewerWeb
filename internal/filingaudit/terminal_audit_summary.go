@@ -25,7 +25,7 @@ func ReconcileTerminalAuditSummary(checks []Result, coverage *Coverage, docs []D
 		case "business_description":
 			publish = reconcileInterconnectionTerminalSummary(check, receipts, docs)
 		case UnitInformationRuleID:
-			reconcileUnitSelectionTerminalSummary(check, docs)
+			reconcileUnitSelectionTerminalSummary(check, docs, receipts)
 		}
 		for _, receipt := range publish {
 			publishTerminalReceipt(check, receipt)

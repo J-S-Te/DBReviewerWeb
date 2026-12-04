@@ -157,3 +157,75 @@ func TestTerminalCertificateContentsFollowTheSameImage(t *testing.T) {
 		}
 	}
 }
+
+// TestTerminalFlowStorageAdviceUsesPhysicalRow 用途 确认带“第”和“项”的表号能连接同一实填格。
+// 参数 t 为相关物理表格入口的测试上下文。
+// 返回值 无。
+func TestTerminalFlowStorageAdviceUsesPhysicalRow(t *testing.T) {
+	formDoc := terminalOrdinalFixture(form, "备案表.docx", "表六 数据情况", "数据来源单位1：业务中心")
+	checks := []Result{{RuleID: carriedDataRuleID, Status: "manual",
+		Message: "表六第10项流转来源是否属本单位内部待核。"}}
+	coverage := &Coverage{Subchecks: []AuditSubcheck{{RuleID: carriedDataRuleID, Key: filingInternalFlowField,
+		ScopeKey: "current", Status: "insufficient_evidence",
+		Evidence: []Evidence{formDoc.evidenceAt("第 2 段", "数据来源单位1：业务中心")}}}}
+	issues := PublishTerminalAuditIssues(checks, coverage, []Document{formDoc})
+	AttachWordEvidenceAnchors([]Document{formDoc}, checks, coverage, issues)
+	if len(issues) != 1 || len(issues[0].ReviewLocations) != 1 || issues[0].ReviewLocations[0].WordAnchor.Paragraph != 2 {
+		t.Fatalf("实填行未定位：%+v", issues)
+	}
+}
+
+// TestTerminalTopologyLocationRecapRequiresSameSource 用途 归回同图同设备的位置复述，保留另一设备待核。
+// 参数 t 为图文对照和不同设备边界的测试上下文。
+// 返回值 无。
+func TestTerminalTopologyLocationRecapRequiresSameSource(t *testing.T) {
+	doc := terminalOrdinalFixture(report, "报告.docx", "（二）定级对象构成", "外部网络区访问业务数据库。")
+	proof := doc.evidenceAt("第 3 段 · 内嵌图像 network.png", "内部网络区：业务数据库、日志数据库")
+	proof.Kind, proof.VisualRegionID = "image", "region-1"
+	for _, example := range []struct {
+		name string
+		want int
+	}{{"业务数据库", 1}, {"日志数据库", 2}} {
+		checks := []Result{{RuleID: "assets", Status: "manual",
+			Message: "拓扑图将“" + example.name + "”列在内部，报告第2段记载外部访问，是否同一数据库及所在分区待确认。",
+			findings: []reviewFinding{{Kind: "pending", Field: "topology_asset_location",
+				Text: "业务数据库归属及部署待核。", Evidence: []Evidence{
+					proof, doc.evidenceAt("第 2 段", "外部网络区访问业务数据库。"),
+				}}}}}
+		issues := PublishTerminalAuditIssues(checks, nil, []Document{doc})
+		if len(issues) != example.want || len(issues[0].Evidence) != 2 {
+			t.Errorf("只合并同设备位置复述：%s %+v", example.name, issues)
+		}
+	}
+}
+
+// TestTerminalReportCallIssuesReconcileSameSource 用途 保留一张同对端和调用方向的有据待核，异范围仍独立。
+// 参数 t 为重复事项及独立定级范围的测试上下文。
+// 返回值 无。
+func TestTerminalReportCallIssuesReconcileSameSource(t *testing.T) {
+	doc := terminalOrdinalFixture(report, "报告.docx",
+		"（三）承载业务", "通过专线与上级受理平台互联，实时调取申请记录。",
+		"（四）承载数据", "访问区管理平台实时调取业务数据。")
+	refs := []Evidence{doc.evidenceAt("第 2 段", doc.Lines[1].Text), doc.evidenceAt("第 4 段", doc.Lines[3].Text)}
+	message := "报告两处说明上级受理平台和区管理平台的对应关系待核。"
+	checks := []Result{{RuleID: carriedDataRuleID, Status: "manual", findings: []reviewFinding{
+		{Kind: "pending", Field: dataCallFlowField, Source: "deepseek", Text: message, Evidence: refs},
+		{Kind: "pending", Field: dataCallFlowField, Source: "deepseek",
+			Text: "上级受理平台和区管理平台是否为同一对端待确认。", Evidence: refs},
+		{Kind: "pending", Field: dataCallFlowField, Source: "deepseek",
+			Text: "需确认上级受理平台、区管理平台对应关系和所属定级范围。", Evidence: refs},
+	}}}
+	issues := PublishTerminalAuditIssues(checks, nil, []Document{doc})
+	var merged, separate int
+	for _, issue := range issues {
+		if strings.Contains(issue.Message, "实际调取方向") {
+			merged++
+		}
+		if strings.Contains(issue.Message, "所属定级范围") {
+			separate++
+		}
+	}
+	if len(issues) != 2 || merged != 1 || separate != 1 {
+		t.Fatalf("独立范围事项和共享两侧原文的待核并存：%+v", issues)
+	}
+}
