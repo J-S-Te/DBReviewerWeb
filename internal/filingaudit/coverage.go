@@ -7,10 +7,11 @@ import (
 
 // Coverage 记录实际审核的覆盖状态及未完成的核验范围。
 type Coverage struct {
-	Status         string          `json:"status"`
-	Gaps           []CoverageGap   `json:"gaps,omitempty"`
-	RuleExecutions []RuleExecution `json:"ruleExecutions,omitempty"`
-	Subchecks      []AuditSubcheck `json:"subchecks,omitempty"`
+	Status         string                 `json:"status"`
+	Gaps           []CoverageGap          `json:"gaps,omitempty"`
+	RuleExecutions []RuleExecution        `json:"ruleExecutions,omitempty"`
+	Subchecks      []AuditSubcheck        `json:"subchecks,omitempty"`
+	WindowLedger   []WindowReviewCoverage `json:"windowLedger,omitempty"`
 }
 
 // RuleExecution 保存规则的实际执行结果，和模型返回成功、业务结论分别计量。
@@ -101,7 +102,8 @@ func AuditCoverage(docs []Document, batch BatchResult, checks []Result, finished
 		plan = append(plan, PlanInterconnectionSubchecks(docs, batch.TopologyObservations)...)
 	}
 	coverage := &Coverage{Status: "complete", RuleExecutions: ruleExecutions(catalog, checks),
-		Subchecks: resolveAuditSubchecks(plan, checks)}
+		Subchecks:    publishGradeCoverage(resolveAuditSubchecks(plan, checks), batch.GradeSubchecks, docs),
+		WindowLedger: slices.Clone(batch.WindowLedger)}
 	if batch.Coverage != nil {
 		coverage.Status, coverage.Gaps = batch.Coverage.Status, slices.Clone(batch.Coverage.Gaps)
 	}

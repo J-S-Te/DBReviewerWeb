@@ -590,18 +590,46 @@ def main():
     返回值 无，输入不合法时以非零状态退出。
     """
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("gold", type=Path)
-    parser.add_argument("observed", type=Path, help="单方案结果，比较时提供原流程结果")
-    parser.add_argument("--compare", nargs=2, type=Path, metavar=("ROUTING", "ROUTING_WITH_FALLBACK"),
-                        help="另提供分流及分流加兜底结果，计算三方案比较")
+    parser.add_argument("gold", nargs="?", type=Path)
+    parser.add_argument("observed", nargs="?", type=Path, help="单方案结果或比较的基线结果")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--compare", nargs=2, type=Path, metavar=("ROUTING", "ROUTING_WITH_FALLBACK"),
+                      help="另提供分流及分流加兜底结果，计算三方案比较")
+    mode.add_argument("--ab", type=Path, metavar="CANDIDATE",
+                      help="提供候选方案的离线采集，比较同一金标和基线")
+    mode.add_argument("--synthetic-ab", action="store_true", help="运行内置虚拟时钟负载")
     arguments = parser.parse_args()
     try:
-        paths = (arguments.gold, arguments.observed, *(arguments.compare or ()))
-        gold, *observed = (json.loads(path.read_text(encoding="utf-8")) for path in paths)
-        report = compare_replays(gold, *observed) if arguments.compare else evaluate(gold, *observed)
+        report = evaluation_report(arguments)
     except (OSError, ValueError, KeyError, TypeError) as error:
         parser.error(str(error))
     print(json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True))
+
+
+def evaluation_report(arguments):
+    """用途 根据命令行模式选择既有评估或 A/B 评估。
+    参数 arguments 为已解析且模式互斥的命令行参数。
+    返回值 输出 JSON 报告，缺少必需输入时抛出 ValueError。
+    """
+    if arguments.synthetic_ab:
+        if arguments.gold is not None or arguments.observed is not None:
+            raise ValueError("内置合成验收自行生成冻结样本，不能同时提供文件")
+        from filing_audit_ab import compare_audit_ab
+        from filing_audit_synthetic import synthetic_inputs
+
+        return compare_audit_ab(*synthetic_inputs())
+    if arguments.gold is None or arguments.observed is None:
+        raise ValueError("必须同时提供冻结标注和观测结果")
+    extra = arguments.compare or ((arguments.ab,) if arguments.ab else ())
+    paths = (arguments.gold, arguments.observed, *extra)
+    gold, *observed = (json.loads(path.read_text(encoding="utf-8")) for path in paths)
+    if arguments.compare:
+        return compare_replays(gold, *observed)
+    if arguments.ab:
+        from filing_audit_ab import compare_audit_ab
+
+        return compare_audit_ab(gold, *observed)
+    return evaluate(gold, *observed)
 
 
 if __name__ == "__main__":

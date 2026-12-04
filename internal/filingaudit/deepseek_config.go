@@ -15,20 +15,30 @@ import (
 
 // DeepSeekConfig 承载可调整的 DeepSeek 预审参数，不含凭据。
 type DeepSeekConfig struct {
-	Model                   string         `json:"model"`
-	ReasoningEffort         string         `json:"reasoning_effort"`
-	DocumentReasoningEffort string         `json:"document_reasoning_effort"`
-	IncludeImages           bool           `json:"include_images"` // 历史配置兼容，视觉只读取明确批准的区域。
-	VisionRegions           []VisionRegion `json:"vision_regions,omitempty"`
-	TimeoutSeconds          int            `json:"timeout_seconds"`
-	SummaryTimeoutSeconds   int            `json:"summary_timeout_seconds,omitempty"`
-	MaxTokens               int            `json:"max_tokens"`
-	ReportMaxTokens         int            `json:"report_max_tokens,omitempty"`
-	SummaryMaxTokens        int            `json:"summary_max_tokens,omitempty"`
-	RetryMaxTokens          int            `json:"retry_max_tokens,omitempty"`
-	MaxBatchModelCalls      int64          `json:"max_batch_model_calls,omitempty"`
-	MaxBatchTokens          int64          `json:"max_batch_tokens,omitempty"`
-	maxTokensExplicit       bool
+	Model                             string         `json:"model"`
+	ReasoningEffort                   string         `json:"reasoning_effort"`
+	DocumentReasoningEffort           string         `json:"document_reasoning_effort"`
+	IncludeImages                     bool           `json:"include_images"` // 历史配置兼容，视觉只读取明确批准的区域。
+	VisionRegions                     []VisionRegion `json:"vision_regions,omitempty"`
+	TimeoutSeconds                    int            `json:"timeout_seconds"`
+	SummaryTimeoutSeconds             int            `json:"summary_timeout_seconds,omitempty"`
+	MaxTokens                         int            `json:"max_tokens"`
+	ReportMaxTokens                   int            `json:"report_max_tokens,omitempty"`
+	SummaryMaxTokens                  int            `json:"summary_max_tokens,omitempty"`
+	RetryMaxTokens                    int            `json:"retry_max_tokens,omitempty"`
+	MaxBatchModelCalls                int64          `json:"max_batch_model_calls,omitempty"`
+	MaxBatchTokens                    int64          `json:"max_batch_tokens,omitempty"`
+	ReuseVerifiedGradeEvidence        bool           `json:"reuse_verified_grade_evidence,omitempty"`
+	ReuseExactWindowWork              bool           `json:"reuse_exact_window_work,omitempty"`
+	RequireGradeObligationReceipts    bool           `json:"require_grade_obligation_receipts,omitempty"`
+	TrialWindowOutputBudget           bool           `json:"trial_window_output_budget,omitempty"`
+	TrialWindowRelationships          bool           `json:"trial_window_relationships,omitempty"`
+	OptimizeTerminalSummary           bool           `json:"optimize_terminal_summary,omitempty"`
+	RequireTerminalObligationReceipts bool           `json:"require_terminal_obligation_receipts,omitempty"`
+	GlobalModelConcurrency            int            `json:"global_model_concurrency,omitempty"`
+	OverlapReviewStages               bool           `json:"overlap_review_stages,omitempty"`
+	ReuseStableArtifacts              bool           `json:"reuse_stable_artifacts,omitempty"`
+	maxTokensExplicit                 bool
 }
 
 type deepSeekFile struct {
@@ -162,6 +172,9 @@ func readDeepSeekConfig(source io.Reader) (deepSeekFile, error) {
 	if config.MaxBatchModelCalls < 0 || config.MaxBatchTokens < 0 {
 		return config, errors.New("DeepSeek 整案请求次数和 token 上限不能为负数")
 	}
+	if config.GlobalModelConcurrency < 0 {
+		return config, errors.New("DeepSeek 全局并发上限不能为负数")
+	}
 	return config, nil
 }
 
@@ -184,6 +197,7 @@ func (d *DeepSeek) Profile() string {
 	config := d.config
 	// 调度预算影响允许发出的请求，已核验判断的复用条件不随额度变化。
 	config.MaxBatchModelCalls, config.MaxBatchTokens = 0, 0
+	config.GlobalModelConcurrency = 0
 	raw, _ := json.Marshal(config)
 	if d.imageTextVersion != "" {
 		raw = append(raw, '\n')
@@ -192,7 +206,7 @@ func (d *DeepSeek) Profile() string {
 		raw = append(raw, d.imageTextVersion...)
 	}
 	digest := sha256.Sum256(raw)
-	return "deepseek-v30-" + hex.EncodeToString(digest[:])
+	return "deepseek-v32-" + hex.EncodeToString(digest[:])
 }
 
 // Timeout 返回一次 DeepSeek API 调用允许的最长时长。

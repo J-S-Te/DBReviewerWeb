@@ -107,7 +107,7 @@ func (run *aiExecution) Save(ctx context.Context, key string, result filingaudit
 			run.aiTimeoutsWithoutProgress = 0
 		}
 		slog.Info("备案预审保存进度", "jobId", run.job,
-			"checkpoint", key, "rules", len(result.Checks))
+			"checkpoint", key, "rules", len(result.Checks), "committedUnixMs", time.Now().UnixMilli())
 	} else {
 		slog.Warn("备案预审进度保存失败", "jobId", run.job, "checkpoint", key)
 	}
@@ -207,6 +207,16 @@ func (run *aiExecution) renewRequestLease(ctx context.Context) error {
 		return errAILeaseLost
 	}
 	return nil
+}
+
+// withModelObservations 用途 给同一领取中的请求关联模型用量和客户端名额观测。
+// 参数 ctx 为当前审核执行上下文。
+// 返回值 将实际归还的名额事件与本批物理调用关联的上下文。
+func (run *aiExecution) withModelObservations(ctx context.Context) context.Context {
+	ctx = filingaudit.WithUsageObserver(ctx, run.recordUsage)
+	return filingaudit.WithModelAdmissionObserver(ctx, func(event filingaudit.ModelAdmissionEvent) {
+		slog.Info("备案预审共享模型名额", "jobId", run.job, "attempt", run.attempt, "admission", event)
+	})
 }
 
 // recordUsage 用途 独立保存本次模型请求的计量结果，包括模型未返回用量的调用。

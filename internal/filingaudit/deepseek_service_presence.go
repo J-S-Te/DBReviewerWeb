@@ -54,6 +54,10 @@ func outdatedFilingServiceClaim(field, text string, cross bool) bool {
 // 参数 rule、field、text、cross 为规则、结构化字段、说明及跨材料标记。
 // 返回值 明确属于已调整口径的审核事项时为真。
 func outdatedAuditReviewClaim(rule, field, text string, cross bool) bool {
+	if owner := auditFactOwner(field, text); owner != "" && owner != rule &&
+		slices.Contains([]string{"assets", "filing_certificate", "business_description", carriedDataRuleID}, rule) {
+		return true
+	}
 	if rule != "business_description" && rule != "carried_data" {
 		return false
 	}
@@ -73,11 +77,11 @@ func outdatedAuditReviewClaim(rule, field, text string, cross bool) bool {
 // 参数 result 为合并的模型审核结果。
 // 返回值 保留仍适用的报告正文和表内核对，唯一缺陷被移除时标记待核。
 func guardAuditReviewScope(result Result) Result {
-	if result.RuleID != "business_description" && result.RuleID != "carried_data" {
+	if !slices.Contains([]string{"assets", "filing_certificate", "business_description", carriedDataRuleID}, result.RuleID) {
 		return result
 	}
 	findings := slices.DeleteFunc(slices.Clone(result.findings), func(finding reviewFinding) bool {
-		return outdatedAuditReviewClaim(result.RuleID, finding.Field, finding.Code+" "+finding.Text,
+		return finding.ForRule == "" && outdatedAuditReviewClaim(result.RuleID, finding.Field, finding.Code+" "+finding.Text,
 			finding.Kind == "cross_defect" || finding.Kind == "compare")
 	})
 	removed, hasFailure := len(findings) != len(result.findings), false
@@ -105,7 +109,7 @@ func guardAuditReviewScope(result Result) Result {
 	result.findings = findings
 	result.Message = strings.Join(kept, "\n")
 	hasFailure = hasFailure || slices.ContainsFunc(findings, func(finding reviewFinding) bool {
-		return finding.Kind == "defect" || finding.Kind == "cross_defect"
+		return finding.ForRule == "" && (finding.Kind == "defect" || finding.Kind == "cross_defect")
 	})
 	if result.Status == "fail" && !hasFailure || result.Message == "" {
 		result.Status, result.CrossMaterial = "manual", false

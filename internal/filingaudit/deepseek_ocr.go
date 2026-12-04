@@ -54,7 +54,7 @@ func (d *DeepSeek) readTopologyOCR(ctx context.Context, image Image, store Revie
 		!useOriginal && image.MIME != "image/png" {
 		return "", nil
 	}
-	return d.executeTopologyOCR(withUsageImage(ctx, image, "topology-ocr"), image.Data, store, useOriginal)
+	return d.stableTopologyOCR(withUsageImage(ctx, image, "topology-ocr"), store, image, useOriginal)
 }
 
 // executeTopologyOCR 用途 让默认和注入的文字识别共用并发、租约、预算和计量。
@@ -79,7 +79,12 @@ func (d *DeepSeek) executeTopologyOCR(ctx context.Context, data []byte, store Re
 			return "", err
 		}
 	}
-	ctx, err := reserveModelRequest(ctx, 0)
+	ctx, release, err := d.providerAdmit(withUsageStage(ctx, ObservingImages), store)
+	if err != nil {
+		return "", err
+	}
+	defer release()
+	ctx, err = reserveModelRequest(ctx, 0)
 	if err != nil {
 		return "", err
 	}

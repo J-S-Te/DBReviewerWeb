@@ -26,6 +26,15 @@ func scopedFilingFinding(rule string, finding reviewFinding, index map[string]pr
 		return verified, true
 	}
 	switch rule {
+	case "assets":
+		switch finding.Field {
+		case cloudAdoptionField, bigDataAdoptionField:
+			if finding.Kind == "cross_defect" || finding.Kind == "compare" || finding.Code == "R02" {
+				return finding, false
+			}
+			return verifyFilingCertificateFact(finding, index)
+		}
+		return finding, false
 	case "filing_certificate":
 		return verifyFilingCertificateFact(finding, index)
 	case filingObjectField:
@@ -155,16 +164,23 @@ func filingTechnologyChoice(index map[string]preparedSource, technology string, 
 		}
 		doc := Document{Kind: form, AttachmentID: identity.AttachmentID,
 			FileName: identity.FileName, ScopeID: identity.ScopeID, Lines: source.OriginalText}
-		fields, anchored := anchoredTechnologyFields(doc, technology)
-		if !anchored {
-			fields = collect([]Document{doc})[form][technology]
-		}
-		choices, evidence := valuesFor(fields, technologyChoice)
+		choices, evidence := recordedFilingTechnology(doc, technology)
 		if len(choices) == 1 && len(evidence) != 0 {
 			return evidence, choices[0]
 		}
 	}
 	return nil, ""
+}
+
+// recordedFilingTechnology 用途 从实际备案表原文读取同一技术的明确采用状态。
+// 参数 doc、technology 为备案表及云计算或大数据类型。
+// 返回值 实际选择及其出处，两处选择冲突时如实保留。
+func recordedFilingTechnology(doc Document, technology string) ([]string, []Evidence) {
+	fields, anchored := anchoredTechnologyFields(doc, technology)
+	if !anchored {
+		fields = collect([]Document{doc})[form][technology]
+	}
+	return valuesFor(fields, technologyChoice)
 }
 
 // hasReadableCertificate 用途 区分实际证明观察、可信对应的独立证明及仅有的附图位置。
@@ -343,6 +359,11 @@ func cloudImageClaim(text string) string {
 // 参数 rule、field、text 为审核项、字段及意见文字。
 // 返回值 仅涉及大数据专属分支时为真。
 func isUnusedBigDataIssue(rule, field, text string) bool {
+	if rule == "assets" && (field == bigDataAdoptionField ||
+		field == "" && strings.Contains(text, "大数据") && auditFactOwner("", text) == "assets") {
+		// 表四明确选否仍需核对采用状态与 R02 是否矛盾，只有专属后续字段跳过。
+		return false
+	}
 	switch rule {
 	case "filing_certificate", "assets", "carried_data":
 		if strings.HasPrefix(field, "bigdata_") {
@@ -375,11 +396,14 @@ func guardUnusedBigData(result Result, index map[string]preparedSource) Result {
 		cloud, cloudChoice := filingTechnologyChoice(index, "cloud", result.Evidence)
 		if cloudChoice == "no" {
 			return Result{RuleID: result.RuleID, Status: "not_applicable", Evidence: slices.Concat(cloud, bigdata),
-				Message: "备案表表四明确未采用云计算和大数据，备案证明不适用。"}
+				Message: "备案表表四明确未采用云计算和大数据，备案证明不适用。",
+				findings: slices.DeleteFunc(slices.Clone(result.findings), func(finding reviewFinding) bool {
+					return finding.ForRule == ""
+				})}
 		}
 	}
 	result.findings = slices.DeleteFunc(slices.Clone(result.findings), func(finding reviewFinding) bool {
-		return isUnusedBigDataIssue(result.RuleID, finding.Field, finding.Text)
+		return finding.ForRule == "" && isUnusedBigDataIssue(result.RuleID, finding.Field, finding.Text)
 	})
 	lines := protectionMessageLines(result.Message)
 	retained := slices.DeleteFunc(slices.Clone(lines), func(line string) bool {
@@ -398,7 +422,7 @@ func guardUnusedBigData(result Result, index map[string]preparedSource) Result {
 	}
 	result.Message = strings.Join(retained, "\n")
 	if result.Status == "fail" && !slices.ContainsFunc(result.findings, func(finding reviewFinding) bool {
-		return finding.Kind == "defect" || finding.Kind == "cross_defect"
+		return finding.ForRule == "" && (finding.Kind == "defect" || finding.Kind == "cross_defect")
 	}) && !slices.ContainsFunc(retained, func(line string) bool {
 		text := strings.TrimSpace(issueNumber.ReplaceAllString(line, ""))
 		return !skipIssueLine(text) && !protectionPendingLine(text) &&

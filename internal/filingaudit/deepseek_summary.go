@@ -187,11 +187,56 @@ type summaryInput struct {
 	LocalChecks       []localAuditPromptCheck `json:"localChecks,omitempty"`
 }
 
-// validateSummaryItems 用途 用终审逐条核验的发现替代同一规则的模型概述。
-// 参数 raw、sources、rules 为真实模型回包、可校验原文和本轮审核范围。
-// 返回值 可继续复用的规则结论及回包结构错误。
+// validateSummaryItems 用途 在原有引文格式下验证终审结论。
+// 参数 raw、sources、rules 为模型回包、本轮原文和待审正式规则。
+// 返回值 已核验的规则结论或回包校验错误。
 func validateSummaryItems(raw []byte, sources []preparedSource, rules []Rule) ([]Result, error) {
-	items, err := validateScopedItems(raw, sources, rules)
+	return validateSummaryItemProtocol(raw, sources, rules, nil)
+}
+
+// validateTerminalSummaryItems 用途 用当前终审响应协议还原来源并执行原有结果校验。
+// 参数 raw、sources、rules 为模型回包、本轮原文和待审正式规则。
+// 返回值 已核验的规则结论或回包校验错误。
+func (d *DeepSeek) validateTerminalSummaryItems(raw []byte, sources []preparedSource, rules []Rule) ([]Result, error) {
+	if !d.config.OptimizeTerminalSummary && !d.config.RequireTerminalObligationReceipts {
+		return validateSummaryItems(raw, sources, rules)
+	}
+	structured := make(map[string]bool, len(rules))
+	items, err := validateSummaryItemProtocol(raw, sources, rules,
+		func(item *aiItem, index map[string]preparedSource) error {
+			structured[item.RuleID] = len(item.Findings) != 0
+			return d.normalizeTerminalSummaryResponse(item, index)
+		})
+	if !d.config.OptimizeTerminalSummary {
+		return items, err
+	}
+	verified := slices.DeleteFunc(items, func(item Result) bool {
+		return structured[item.RuleID] && item.Message != invalidEvidenceMessage &&
+			!terminalSummaryStatusMatchesFindings(item)
+	})
+	if len(verified) != len(items) {
+		err = errors.Join(err, modelInvalid)
+	}
+	return verified, err
+}
+
+// terminalSummaryStatusMatchesFindings 用途 判断规则状态是否与原件复核后的独立发现一致。
+// 参数 item 为已通过该规则实际证据和业务校验的终审结论。
+// 返回值 已证实缺陷使用失败，已降级的发现不会仅凭概述被判失败时为真。
+func terminalSummaryStatusMatchesFindings(item Result) bool {
+	hasDefect := slices.ContainsFunc(item.findings, func(finding reviewFinding) bool {
+		return finding.Kind == "defect" || finding.Kind == "cross_defect"
+	})
+	return (item.Status == "fail") == hasDefect
+}
+
+// validateSummaryItemProtocol 用途 用终审逐条核验的发现替代同一规则的模型概述。
+// 参数 raw、sources、rules 为模型回包、可校验原文和本轮审核范围，normalize 为可选的引文还原。
+// 返回值 可继续复用的规则结论及回包结构错误。
+func validateSummaryItemProtocol(raw []byte, sources []preparedSource, rules []Rule,
+	normalize func(*aiItem, map[string]preparedSource) error,
+) ([]Result, error) {
+	items, err := validatePendingScopedItemProtocol(raw, sources, rules, nil, normalize)
 	for i := range items {
 		item := &items[i]
 		if item.Message == invalidEvidenceMessage || item.Status != "fail" && item.Status != "manual" {
@@ -200,6 +245,9 @@ func validateSummaryItems(raw []byte, sources []preparedSource, rules []Rule) ([
 		var details []string
 		var hasDefect, hasPending bool
 		for _, finding := range item.findings {
+			if finding.ForRule != "" {
+				continue
+			}
 			switch finding.Kind {
 			case "defect", "cross_defect":
 				hasDefect = true

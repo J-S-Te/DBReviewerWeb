@@ -60,6 +60,9 @@ func consolidateAuditIssues(issues []Issue, reviewed func(string) bool, fresh bo
 // 参数 first、second 为同批次候选问题，fresh 表示问题刚从当前审核结果生成。
 // 返回值 同规则、结论及业务归属一致，且原件和具体事实均对应时为真。
 func sameAuditIssueFact(first, second Issue, fresh bool) bool {
+	if first.TerminalFinding || second.TerminalFinding {
+		return first.TerminalFinding && second.TerminalFinding && first.ID != "" && first.ID == second.ID
+	}
 	if first.RuleID == "" || first.RuleID != second.RuleID ||
 		first.Kind != second.Kind || first.Status != second.Status || first.Source == "human" ||
 		second.Source == "human" || first.Kind == "coverage" || len(first.Evidence) == 0 {

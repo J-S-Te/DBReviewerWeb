@@ -312,7 +312,7 @@ func (s *Service) assessVisualRecheck(ctx context.Context, run *aiExecution, doc
 	}
 	modelCtx, cancel := context.WithTimeout(ctx, min(4*time.Minute, 2*s.assessor.Timeout()))
 	defer cancel()
-	modelCtx = filingaudit.WithUsageObserver(modelCtx, run.recordUsage)
+	modelCtx = run.withModelObservations(modelCtx)
 	if limited, ok := s.assessor.(interface {
 		ModelBatchLimits() filingaudit.ModelBatchLimits
 	}); ok {

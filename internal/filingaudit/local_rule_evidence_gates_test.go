@@ -78,7 +78,9 @@ func TestReportPromptKeepsIndependentAndDependentSubitems(t *testing.T) {
 		{"identity", SystemInformationRuleID, "R02-01"},
 		{"identity", UnitInformationRuleID, "R01-07"},
 		{"identity", "responsible_person", "R01-06"},
-		{"business", "business_description", "R04-06"},
+		{"business", "business_description", "R03-06"},
+		{"assets_data", "carried_data", "R03-06"},
+		{"assets_data", "carried_data", "R04-06"},
 	} {
 		prompt := reportPromptForGroup(ruleGroup{id: c.group, rules: []string{c.rule}})
 		if !strings.Contains(prompt, c.subitem) {
@@ -193,17 +195,16 @@ func TestMaterialIssuesRequireConfirmedLevel(t *testing.T) {
 	}
 }
 
-// TestGroupedBusinessKeepsR04FlowSources 用途 验证 R03-06 送审时一并取得 R04 的实际流转。
+// TestGroupedCarriedDataKeepsR04FlowSources 用途 验证承载数据分组取得 R04 的实际流转。
 // 参数 t 为包含相关流转和同词无关正文的合成定级报告。
 // 返回值 无。
-func TestGroupedBusinessKeepsR04FlowSources(t *testing.T) {
+func TestGroupedCarriedDataKeepsR04FlowSources(t *testing.T) {
 	const flow = "数据流转：办件记录由受理系统分别向档案平台推送。"
 	const unrelated = "数据流转：以下是办公附件与适用模板的说明。"
 	doc := auditFixture(report, "合成定级报告.docx", "定级对象名称：合成办件系统",
 		"（三）承载业务", "办理登记并与档案平台共享办件记录。", "（四）承载数据", flow,
 		"（五）安全责任", unrelated)
-	group := ruleGroup{id: "business", rules: []string{"business_description"},
-		keywords: []string{"业务描述", "承载业务", "系统服务描述"}}
+	group := ruleGroup{id: "assets_data", rules: []string{carriedDataRuleID}}
 	sources, _ := prepareDocumentSources(doc, &group)
 	has := func(text string) bool {
 		return slices.ContainsFunc(sources, func(source preparedSource) bool {

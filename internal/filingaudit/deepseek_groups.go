@@ -120,7 +120,8 @@ func assessGroups(ctx context.Context, store ReviewCheckpoints, scope, stage str
 		groups = groups[1:]
 		var items []Result
 		var err error
-		if stage == ComparingMaterials && progress == nil && group.id == "protection" &&
+		if stage == ComparingMaterials && progress == nil && !overlappingComparison(ctx) &&
+			group.id == "protection" &&
 			len(groups) > 0 && groups[0].id == "assets_data" {
 			items, err = assessParallelComparisonPair(ctx, store, scope, [2]ruleGroup{group, groups[0]}, assess)
 			groups = groups[1:]
@@ -324,12 +325,24 @@ func validateScopedItems(raw []byte, sources []preparedSource, rules []Rule) ([]
 func validatePendingScopedItems(raw []byte, sources []preparedSource,
 	rules []Rule, verified []Result,
 ) ([]Result, error) {
+	return validatePendingScopedItemProtocol(raw, sources, rules, verified, nil)
+}
+
+// validatePendingScopedItemProtocol 用途 统一校验规则范围、重复响应及该阶段的证据格式。
+// 参数 raw、sources、rules 为回包、当前原文及规则，verified 为已核实项，normalize 为可选的引用还原。
+// 返回值 本轮有效的独立规则结果及其余回包的校验错误。
+func validatePendingScopedItemProtocol(raw []byte, sources []preparedSource, rules []Rule, verified []Result,
+	normalize func(*aiItem, map[string]preparedSource) error,
+) ([]Result, error) {
 	var response struct{ Items *[]json.RawMessage }
 	if json.Unmarshal(raw, &response) != nil || response.Items == nil || len(*response.Items) > 2*len(catalog) {
 		return nil, modelInvalid
 	}
 	index := make(map[string]preparedSource, len(sources))
 	for _, source := range sources {
+		if _, duplicate := index[source.Prompt.ID]; duplicate && normalize != nil {
+			return nil, errors.Join(modelInvalid, errTerminalSummaryReference)
+		}
 		index[source.Prompt.ID] = source
 	}
 	expected := make(map[string]bool, len(rules))
@@ -349,19 +362,26 @@ func validatePendingScopedItems(raw []byte, sources []preparedSource,
 		}
 		if expected[item.RuleID] && seen[item.RuleID] {
 			delete(items, item.RuleID)
-			validationErr = modelInvalid
+			validationErr = errors.Join(validationErr, modelInvalid)
 			continue
 		}
 		if expected[item.RuleID] {
 			seen[item.RuleID] = true
 		}
 		if decodeErr != nil || !expected[item.RuleID] {
-			validationErr = modelInvalid
+			validationErr = errors.Join(validationErr, modelInvalid)
 			continue
 		}
-		fillGroupShortQuotes(item.Evidence, index)
-		for i := range item.Findings {
-			fillGroupShortQuotes(item.Findings[i].Evidence, index)
+		if normalize != nil {
+			if err := normalize(&item, index); err != nil {
+				validationErr = errors.Join(validationErr, err)
+				continue
+			}
+		} else {
+			fillGroupShortQuotes(item.Evidence, index)
+			for i := range item.Findings {
+				fillGroupShortQuotes(item.Findings[i].Evidence, index)
+			}
 		}
 		items[item.RuleID] = verifiedAIItem(item, index)
 	}

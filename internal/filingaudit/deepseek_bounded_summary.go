@@ -252,6 +252,7 @@ func (d *DeepSeek) requestBoundedSummaryGroup(ctx context.Context, input []byte,
 		instructions += localAuditScopePrompt
 	}
 	instructions += summaryAssetContextPrompt(sources, rules) + summaryReportDataContextPrompt(sources, rules)
+	instructions += d.terminalSummarySourcePrompt(sources) + d.terminalSummaryObligationsPrompt(rules)
 	instructions, budget := d.initialRuleOutput(SummarizingReview, rules, instructions)
 	effort := d.reasoningForRules(SummarizingReview, rules)
 	if len(rules) == 1 && rules[0].ID == "protection_level" && effort == "max" &&

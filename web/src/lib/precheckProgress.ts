@@ -1,4 +1,4 @@
-import type { FilingAuditSubcheck, Precheck } from './domain'
+import type { FilingAuditSubcheck, FilingWindowObligation, Precheck } from './domain'
 
 export type PrecheckCoverageGap = NonNullable<NonNullable<Precheck['coverage']>['gaps']>[number]
 
@@ -67,16 +67,63 @@ export function visualRecheckTarget(
  * 返回值 计划字段数、已核对数和待核对数，无计划字段时为空。
  */
 export function precheckFieldProgress(subchecks?: readonly FilingAuditSubcheck[]) {
-  const fields = new Map<string, boolean>()
+  const fields = new Map<string, 'done' | 'evidence' | 'execution'>()
   for (const { ruleId, key, scopeKey, status } of subchecks ?? []) {
     if (!scopeKey) continue
     const identity = JSON.stringify([ruleId, key, scopeKey])
-    const checked = status === 'checked' || status === 'issue_found' || status === 'not_applicable'
-    fields.set(identity, checked && fields.get(identity) !== false)
+    const previous = fields.get(identity)
+    if (status === 'execution_failed' || previous === 'execution') fields.set(identity, 'execution')
+    else if (status === 'insufficient_evidence' || previous === 'evidence') fields.set(identity, 'evidence')
+    else fields.set(identity, 'done')
   }
   if (!fields.size) return
-  const checked = Array.from(fields.values()).filter(Boolean).length
-  return { total: fields.size, checked, remaining: fields.size - checked }
+  const statuses = Array.from(fields.values())
+  const checked = statuses.filter(status => status === 'done').length
+  const evidencePending = statuses.filter(status => status === 'evidence').length
+  const executionPending = statuses.filter(status => status === 'execution').length
+  return { total: fields.size, checked, remaining: fields.size - checked, evidencePending, executionPending }
+}
+
+/**
+ * 用途 汇总长文窗口中可观测的执行步骤和业务待核状态。
+ * 参数 obligations 为当前窗口或批次的实际义务回执。
+ * 返回值 计划和各阶段累计数量，以及执行缺项和已验证的证据待核数。
+ */
+export function precheckWindowProgress(obligations: readonly FilingWindowObligation[]) {
+  const result = { planned: 0, sent: 0, parsed: 0, verified: 0, evidencePending: 0, executionPending: 0, restored: 0 }
+  for (const item of obligations) {
+    if (!item.planned) continue
+    result.planned++
+    if (item.legacyCheckpoint && item.verified) {
+      result.restored++
+      continue
+    }
+    if (item.contextSent) result.sent++
+    if (item.contextSent && item.parsed) result.parsed++
+    if (!item.contextSent || !item.parsed || !item.verified) {
+      result.executionPending++
+      continue
+    }
+    result.verified++
+    if (item.outcome === 'business_pending') result.evidencePending++
+  }
+  return result
+}
+
+/**
+ * 用途 把窗口回执的最远可证明执行步骤显示在对应义务上。
+ * 参数 obligation 为该窗口已经登记的一项审核回执。
+ * 返回值 区分历史恢复、模型执行缺项、证据不足和确定结论的标签。
+ */
+export function precheckWindowObligationLabel(obligation: FilingWindowObligation) {
+  if (obligation.legacyCheckpoint && obligation.verified) return '历史检查点已核'
+  if (!obligation.contextSent) return '未完整送审'
+  if (!obligation.parsed) return '未取得完整回执'
+  if (!obligation.verified) return '回执未通过证据校验'
+  if (obligation.outcome === 'business_pending') return '证据不足'
+  if (obligation.outcome === 'issue_found') return '发现问题'
+  if (obligation.outcome === 'not_applicable') return '不适用'
+  return '已验证'
 }
 
 /**

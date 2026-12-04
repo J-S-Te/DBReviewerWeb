@@ -40,7 +40,8 @@ unit_information 的跨材料比较核对表一 01 或封面备案单位与报�
 已证实的同口径等级冲突归为“前后不一致”。message 以“【前后不一致】”开头，直接指出具体材料、冲突位置及实际等级，紧接写明同一分项各处的实际值及依据。证据不足以确定应改哪一处时，并列有矛盾的各处。矩阵错标和正文、结论表、备案表的同一处矛盾合为一条。
 ` + protectionGradeFrequencyRule + `
 按表二对象名称、表四云服务商或客户字段、报告实际对象名称及 R10 服务对象关联本次对象和角色。仅比较同一对象和同一职责。平台等级与业务系统等级分别对应各自对象。
-按表六 12 与 R04 核对同一数据的主库、备份等实际存储范围及用途。
+formFacts 中已核的 cloud_adoption、bigdata_adoption 来自表四实选，yes 表示采用，no 表示未采用。资产据此比较报告采用情况，备案证明据此核对所需证明。
+承载数据按表六 12 与 R04 核对同一数据的主库、备份等实际存储范围及用途。资产只核对实际系统部署；已确认数据位置可供定位。
 ` + topologyAssetReviewRule + `
 没有可用图像依据时写“拓扑图无法核验，需人工进行图文对照”，不推定图未送检或原件缺图。
 业务描述优先读 businessSection 标记的三处正文字段。备案表表二 04 是可能较简短的功能摘要，逐项确认 R03 承载业务支持的功能，再看 R10 系统服务是否概括对应的用途。同一对象下，分别核对表二 05 的实际服务对象和地理范围。报告 R03、R10 的服务内容可以互补，表二 05 选 03 覆盖单位内部人员和社会公众。详略、合理同义和功能次序差异可为 match。明确相互排除才是 conflict，缺乏相应出处为 unresolved，并指出具体事项。
@@ -83,6 +84,8 @@ type reviewFollowup struct {
 	LocalChecks       []localAuditPromptCheck `json:"localChecks,omitempty"`
 	ServerItems       []string                `json:"serverItems,omitempty"`
 	ServerComparisons []string                `json:"serverComparisons,omitempty"`
+	GradeFacts        []verifiedGradeFact     `json:"gradeFacts,omitempty"`
+	GradeObligations  []gradeObligation       `json:"gradeObligations,omitempty"`
 }
 
 type followupFindingsKey struct{}
@@ -103,9 +106,13 @@ func (d *DeepSeek) followupDocuments(ctx context.Context, files []reviewedDocume
 			if kind == form {
 				forms = nil
 			}
-			checks, err := d.followupDocument(ctx, file, forms, unit, store, func(stage string) error {
-				return progress(stage, batch.Materials, len(files))
-			})
+			checks, err, reused := consumeEarlyComparison(ctx, file, forms)
+			if !reused {
+				reviewCtx := withAuditBarrier(ctx, []string{ReviewingMaterials, ObservingImages})
+				checks, err = d.followupDocument(reviewCtx, file, forms, unit, store, func(stage string) error {
+					return progress(stage, batch.Materials, len(files))
+				})
+			}
 			err = recordImageObservationGaps(batch, file.doc, err)
 			if kind == report && len(forms) != 0 {
 				guardReportedLevelComparison(checks, append(forms, file))
@@ -190,6 +197,7 @@ func recordImageObservationGaps(batch *BatchResult, doc Document, err error) err
 func (d *DeepSeek) followupDocument(ctx context.Context, file reviewedDocument, forms []reviewedDocument, unit Unit,
 	store ReviewCheckpoints, progress func(string) error,
 ) (results []Result, resultErr error) {
+	ctx = withAuditTraceMaterial(ctx, file.doc)
 	images := pendingVisualImages(file)
 	ocrInputs := topologyOCRSources(file.doc, nil)
 	if len(forms) == 0 && len(images) == 0 && len(ocrInputs) == 0 {
@@ -204,6 +212,13 @@ func (d *DeepSeek) followupDocument(ctx context.Context, file reviewedDocument, 
 		formInputs, formReviews, formSources, unit}
 	if len(forms) > 0 {
 		parts = append(parts, comparisonCheckpointVersion)
+		if d.config.RequireGradeObligationReceipts {
+			parts = append(parts, gradeContractVersion)
+		}
+		if d.config.RequireGradeObligationReceipts || d.config.ReuseVerifiedGradeEvidence {
+			partners := gradeComparisonForms(ctx, file.doc, forms)
+			parts = append(parts, gradePairingVersion, gradeDependencyCheckpointInput(file, partners))
+		}
 	}
 	if file.doc.Kind == form && slices.ContainsFunc(file.doc.Images, filingCertificateVisualTarget) {
 		parts = append(parts, certificateVisualScopeVersion)
@@ -322,6 +337,13 @@ func (d *DeepSeek) continueDocument(ctx context.Context, file reviewedDocument, 
 		if len(d.localAuditPlan) != 0 {
 			parts = append(parts, localCrossAuditScopeVersion, d.localAuditPlan)
 		}
+		partners := gradeComparisonForms(ctx, file.doc, forms)
+		if d.config.ReuseVerifiedGradeEvidence {
+			parts = append(parts, gradeDependencyVersion, gradePairingVersion, gradeDependencyCheckpointInput(file, partners))
+		}
+		if d.config.RequireGradeObligationReceipts {
+			parts = append(parts, gradeContractVersion, gradePairingVersion, gradeDependencyCheckpointInput(file, partners))
+		}
 		if ocrInputs := topologyOCRSources(file.doc, observations); len(ocrInputs) != 0 {
 			parts = append(parts, ocrInputs)
 		}
@@ -331,6 +353,7 @@ func (d *DeepSeek) continueDocument(ctx context.Context, file reviewedDocument, 
 		return nil, err
 	}
 	if len(forms) > 0 {
+		ctx = context.WithValue(ctx, gradeDependencyScopeKey{}, scope)
 		store = serializeReviewCheckpoints(store)
 		var reportKey string
 		ctx, reportKey, err = loadFollowupReportReuse(ctx, store, scope, file.doc)
@@ -368,7 +391,9 @@ func (d *DeepSeek) continueDocument(ctx context.Context, file reviewedDocument, 
 		slices.ContainsFunc(forms, func(form reviewedDocument) bool {
 			return strings.EqualFold(path.Ext(form.doc.FileName), ".doc")
 		}))
-	useGroups, err := useGroupedReview(ctx, store, scope, resumed || legacyComparison || groupInitialReview(file.doc))
+	requireGradeGroup := len(forms) != 0 && d.config.RequireGradeObligationReceipts
+	useGroups, err := useGroupedReview(ctx, store, scope,
+		resumed || legacyComparison || requireGradeGroup || groupInitialReview(file.doc))
 	if err != nil {
 		return nil, err
 	}
@@ -498,9 +523,39 @@ func comparisonInput(own, observations []preparedSource, forms []reviewedDocumen
 	maskProofSourceNumbers(sources, numbers)
 	if len(forms) > 0 {
 		input.FormFacts = verifiedFormFacts(forms, sources[len(own)+len(observations):])
+		input.FormFacts = append(input.FormFacts, verifiedTechnologyFacts(forms, sources)...)
 	}
 	input.Sources = sourcePrompts(sources)
 	return input, sources
+}
+
+// verifiedTechnologyFacts 用途 把备案表已确认的技术选项提供给资产和证明续审共用。
+// 参数 forms、sources 为备案表及本轮可复核来源。
+// 返回值 按同一份明确实际选择的备案表登记的技术状态和来源编号。
+func verifiedTechnologyFacts(forms []reviewedDocument, sources []preparedSource) []reviewedFact {
+	var facts []reviewedFact
+	for _, file := range forms {
+		for _, technology := range []struct{ kind, field string }{
+			{"cloud", cloudAdoptionField}, {"bigdata", bigDataAdoptionField},
+		} {
+			choices, refs := recordedFilingTechnology(file.doc, technology.kind)
+			if len(choices) != 1 {
+				continue
+			}
+			for i := range sources {
+				source := &sources[i].Prompt
+				if source.Category != form || !slices.ContainsFunc(refs, func(ref Evidence) bool {
+					return comparisonSourceContains(ref)(sources[i])
+				}) {
+					continue
+				}
+				source.AssetContext = true
+				facts = append(facts, reviewedFact{technology.field, choices[0], source.ID})
+				break
+			}
+		}
+	}
+	return facts
 }
 
 // verifiedFormFacts 用途为提取备案表中有已核验出处的共用字段，供报告会话关联对象。
@@ -678,6 +733,7 @@ func mergeFollowupComparisons(ctx context.Context, checks []Result, comparisons 
 		if !found || comparison.Message == invalidEvidenceMessage {
 			retainFollowupFinding(ctx, check)
 			if found {
+				retainFollowupFinding(ctx, comparison)
 				paired = append(paired, comparison)
 			}
 			continue
@@ -715,6 +771,7 @@ func mergeFollowupRule(check, comparison Result) Result {
 		if comparison.RuleID == "assets" {
 			preserveMergedTopology(&comparison, check)
 		}
+		comparison.findings = mergeReviewFindings(comparison.findings, routedAuditFacts(check))
 		return comparison
 	}
 	if comparison.Status == "manual" {
@@ -733,10 +790,29 @@ func mergeFollowupRule(check, comparison Result) Result {
 // 返回值 无，留存的局部发现不纳入跨材料检查点的完整覆盖。
 func retainFollowupFinding(ctx context.Context, finding Result) {
 	retained, _ := ctx.Value(followupFindingsKey{}).(map[string]Result)
-	if retained == nil || len(finding.Evidence) == 0 {
+	if retained == nil {
 		return
 	}
-	if finding.Status != "fail" {
+	grade := finding.RuleID == gradeCoverRuleID && slices.ContainsFunc(finding.findings, func(item reviewFinding) bool {
+		return item.AuditScope != ""
+	})
+	routed := routedAuditFacts(finding)
+	if !grade && len(finding.Evidence) == 0 && len(routed) == 0 {
+		return
+	}
+	if len(routed) != 0 && (finding.Status != "fail" || len(finding.Evidence) == 0) {
+		partial := Result{RuleID: finding.RuleID, Status: "manual", Message: incompleteReviewMessage, findings: routed}
+		for _, item := range routed {
+			partial = mergeProvenIssues(partial, Result{Evidence: item.Evidence})
+		}
+		if finding.RuleID == "assets" {
+			preserveMergedTopology(&partial, finding)
+		}
+		finding = partial
+	} else if finding.Status != "fail" && grade {
+		finding.Status = "manual"
+		finding.Message = "【待比对】等级核对仍有子项缺少合格的执行回执。"
+	} else if finding.Status != "fail" {
 		if finding.RuleID != "assets" || !slices.ContainsFunc(finding.findings, func(item reviewFinding) bool {
 			return item.Kind == "checked" && isTopologyAssetComparisonField(item.Field) &&
 				len(pairedTopologyAssetEvidence(item.Evidence, item.Subject)) != 0
@@ -1014,7 +1090,9 @@ func (d *DeepSeek) runConversationRequestWithRepair(ctx context.Context, stage s
 		}
 		return modelTimeout
 	}
-	waited := time.Since(waiting)
+	acquired := time.Now()
+	waited := acquired.Sub(waiting)
+	callCtx = withAuditConversationTrace(withUsageSlot(callCtx, waiting, acquired))
 	firstWire := wire
 	var err error
 	var retryReason string
@@ -1033,6 +1111,7 @@ func (d *DeepSeek) runConversationRequestWithRepair(ctx context.Context, stage s
 		var needsEvidence bool
 		var validationErr error
 		current := withUsageAttempt(withUsageStage(callCtx, stage), firstWire, attempt+1, retryReason, waited)
+		current = d.withProviderLease(current, store)
 		waited = 0
 		var raw []byte
 		raw, err = d.complete(current, wire, func(raw []byte) (bool, error) {

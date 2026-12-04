@@ -441,7 +441,7 @@ func materialContent(records *cases.Service, model *filingaudit.DeepSeek) preche
 			doc filingaudit.Document, name string, source io.ReaderAt, size int64,
 		) (filingaudit.Document, error) {
 			originals = nil
-			lines, err := filingaudit.Parse(ctx, name, source, size, reportextract.FilingPDFText)
+			lines, err := model.ParseReviewMaterial(ctx, id, name, source, size, reportextract.FilingPDFText)
 			doc.Lines = lines
 			if err == nil && doc.Kind == filingpolicy.DirectDocumentKind {
 				originals = lines
