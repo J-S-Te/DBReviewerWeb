@@ -70,11 +70,11 @@ func publishTopologyCountFindings(check *Result, docs []Document) {
 		}
 		changes = append(changes, filingAdjustment{finding: published})
 	}
-	if len(changes) == 0 {
-		return
+	if len(changes) != 0 {
+		check.findings = slices.DeleteFunc(check.findings, func(finding reviewFinding) bool { return finding.Kind == "" })
+		reconcilePublishedTopologyCounts(check, changes, dropped, gaps, docs)
 	}
-	check.findings = slices.DeleteFunc(check.findings, func(finding reviewFinding) bool { return finding.Kind == "" })
-	reconcilePublishedTopologyCounts(check, changes, dropped, gaps, docs)
+	publishReportTopologyCount(check, docs)
 }
 
 // isPendingTopologyCount 用途 限定可由原件进一步核验的设备数量待核项。

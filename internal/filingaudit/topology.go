@@ -29,6 +29,13 @@ var absentTopologyNotice = regexp.MustCompile(`^(?:第[0-9]+段仅有网络拓�
 	`(?:本轮无可用拓扑图像|本轮没有可用拓扑图像|本轮拓扑图未送检)` +
 	`(?:待人工核对网络分区设备位置和数量边界及定级范围|待人工核对(?:设备|资产)名称和数量|待人工进行图文对照|需人工进行图文对照)?$`)
 
+var scopedAbsentTopologyNotice = regexp.MustCompile(
+	`^(?:(?:定级)?报告((?:第\s*[0-9]+\s*段[、和及与]?)+已(?:文字)?说明[^，,。；;]{1,180})[，,]\s*但(?:是)?)?` +
+		`(?:(?:定级)?报告)?第\s*([0-9]+)\s*段(?:的)?(?:网络)?拓扑图(?:无可用图像|没有可用图像|未获图像依据)` +
+		`(?:[，,]\s*(?:待|需)人工核对(?:图中)?([^。；;（）()]+)(?:[（(]R02(?:-0[2-7])?(?:、R02(?:-0[2-7])?)*[）)])?)?[。.]?$`)
+
+var topologyFigureIntro = regexp.MustCompile(`^(?:本系统|系统)?(?:网络)?拓扑图(?:如下(?:所示)?|见下图)$`)
+
 // FilingTopologyImageLocation 用途为按同一原件的唯一媒体引用获取 Word 段落证据位置。
 // 参数 lines、name 为解析段落及获准核验的内嵌媒体名称。
 // 返回值 可唯一定位的段落，重复引用或没有关联段落时为空。
@@ -354,11 +361,65 @@ func clearStaleTopologyNotices(check *Result, docs []Document, allObserved bool)
 	lines := protectionMessageLines(check.Message)
 	retained := slices.DeleteFunc(slices.Clone(lines), func(line string) bool {
 		key := auditIssueTextKey(line)
-		return staleTopologyNotice(line) && !remaining[key] && (allObserved || resolved[key])
+		return !remaining[key] && (staleTopologyNotice(line) && (allObserved || resolved[key]) ||
+			scopedTopologyNoticeObserved(*check, docs, line))
 	})
 	if len(retained) < len(lines) {
 		check.Message = strings.Join(retained, "\n")
 	}
+}
+
+// scopedTopologyNoticeObserved 用途为按唯一报告和 Word 段落消除已观察图像的旧摘要。
+// 参数 check、docs、line 分别为当前资产结论、原件和旧的单条摘要。
+// 返回值 摘要仅说明缺图及其通用影响，且目标原图已有当前观察时为真。
+func scopedTopologyNoticeObserved(check Result, docs []Document, line string) bool {
+	line = issueStatusPrefix.ReplaceAllString(strings.TrimSpace(line), "")
+	line = issueNumber.ReplaceAllString(line, "")
+	line = issueStatusPrefix.ReplaceAllString(line, "")
+	match := scopedAbsentTopologyNotice.FindStringSubmatch(line)
+	if len(match) == 0 || containsOne(match[1], []string{
+		"不一致", "不符", "冲突", "错误", "缺少", "未", "不清", "待核", "无法", "不能", "另",
+	}) || !onlyGenericTopologyReviewTopics(match[3]) {
+		return false
+	}
+	index := slices.IndexFunc(docs, func(doc Document) bool { return doc.Kind == report })
+	if index < 0 || slices.ContainsFunc(docs[index+1:], func(doc Document) bool { return doc.Kind == report }) {
+		return false
+	}
+	doc := docs[index]
+	location := topologyNoticeFigureLocation(doc, "第 "+match[2]+" 段")
+	return location != "" && topologyLocationObserved(doc, doc.evidenceAt(location, ""), check)
+}
+
+// onlyGenericTopologyReviewTopics 用途为识别缺图时附带的通用核验范围。
+// 参数 text 为待人工核验的项目列表。
+// 返回值 仅列常规核验主题，且没有具体问题或特殊范围时为真。
+func onlyGenericTopologyReviewTopics(text string) bool {
+	topics := strings.FieldsFunc(text, func(r rune) bool { return strings.ContainsRune("、及和与", r) })
+	return !slices.ContainsFunc(topics, func(topic string) bool {
+		return !slices.Contains([]string{
+			"业务区", "网络分区", "设备名称", "设备数量", "设备位置", "位置",
+			"链路", "互联", "边界", "边界控制点", "定级范围",
+		}, comparable(topic))
+	})
+}
+
+// topologyNoticeFigureLocation 用途为解析旧摘要所指的原图段或紧邻的拓扑图引导段。
+// 参数 doc、paragraph 分别为已唯一归属的原件和摘要所指 Word 段落。
+// 返回值 唯一内嵌拓扑图的位置，无图、歧义或引导关系不足时为空。
+func topologyNoticeFigureLocation(doc Document, paragraph string) string {
+	index := slices.IndexFunc(doc.Lines, func(line Line) bool { return line.Location == paragraph })
+	if index < 0 {
+		return ""
+	}
+	line := doc.Lines[index]
+	if len(line.TopologyImages) == 0 && topologyFigureIntro.MatchString(comparable(line.Text)) && index+1 < len(doc.Lines) {
+		line = doc.Lines[index+1]
+	}
+	if len(line.TopologyImages) != 1 || line.Location == "" {
+		return ""
+	}
+	return line.Location + " · 内嵌图像 " + line.TopologyImages[0]
 }
 
 // topologyNoticeCovered 用途为核实旧提示指向的具体图像已在本次被证实。
