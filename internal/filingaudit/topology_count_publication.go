@@ -16,11 +16,13 @@ var topologyCountTextLocation = regexp.MustCompile(
 
 var topologyCountFigureLocation = regexp.MustCompile(`第\s*([0-9]+)\s*段(?:的)?(?:拓扑图|图中|图上)`)
 var topologyCountFigureZone = regexp.MustCompile(
-	`拓扑图[ ·]*([\p{Han}A-Za-z0-9_-]{1,13}?(?:区域|分区|网段|机房|区)|DMZ)(?:内|中)?(?:列出|[,，。:：])`)
+	`拓扑图[ ·]*([\p{Han}A-Za-z0-9_-]{1,13}?(?:区域|分区|网段|机房|区)|DMZ)(?:内|中)?(?:列出|列|[,，。:：]|$)`)
 var topologyCountGenericPosition = regexp.MustCompile(`(?:实际)?(?:设备)?(?:台数|数量)和部署位置待人工核对[。.]?$`)
 
 var topologyCountZoneLabel = regexp.MustCompile(
 	`(?:^|[ ·：:，,；;。、|\n(（])((?:[\p{Han}A-Za-z0-9_-]{1,13}(?:区域|分区|网段|机房|区)|DMZ))(?:$|[（(：:，,])`)
+
+var topologyInventoryNodeCount = regexp.MustCompile(`(?:等)?\s*[0-9]+\s*(?:个)?(?:节点|类设备)$`)
 
 type topologyCountGap struct {
 	position   int
@@ -60,7 +62,7 @@ func publishTopologyCountFindings(check *Result, docs []Document) {
 		}
 		published := gap.originals[0]
 		published.Subject, published.Place = strings.Join(gap.names, "、"), gap.zone
-		published.Text = published.Subject + "缺少同范围、同口径的明确图文数量。请在定级报告的设备部署说明及拓扑图中注明实际台数或集群节点数。"
+		published.Text = published.Subject + "缺少同范围、同口径的图文数量。请在定级报告的设备部署说明及拓扑图中注明设备台数、集群节点数或逻辑节点的统计口径。"
 		published.Evidence = topologyCountContext(gap, docs)
 		check.findings[gap.position] = published
 		for _, original := range gap.originals {
@@ -171,14 +173,7 @@ func pendingTopologyCountGap(position int, finding reviewFinding) (topologyCount
 		return topologyCountGap{}, false
 	}
 	names, key := namedTopologyCountGap(finding.Text)
-	fromSubject := key == ""
-	if fromSubject {
-		names, key = topologyDeviceSet(finding.Subject)
-		if key == "" {
-			return topologyCountGap{}, false
-		}
-	}
-	gap := topologyCountGap{position: position, names: names, key: key, originals: []reviewFinding{finding}}
+	gap := topologyCountGap{position: position, originals: []reviewFinding{finding}}
 	for _, ref := range finding.Evidence {
 		if !topologyImageObservation(ref) {
 			continue
@@ -186,15 +181,30 @@ func pendingTopologyCountGap(position int, finding reviewFinding) (topologyCount
 		if gap.image.Location != "" && typedIssueAnchor(gap.image) != typedIssueAnchor(ref) {
 			return topologyCountGap{}, false
 		}
-		if gap.image.Location == "" || topologyImageNames(ref, names) {
+		if gap.image.Location == "" || len(names) != 0 && topologyImageNames(ref, names) {
 			gap.image = ref
 		}
 	}
-	if zone := topologyCountZoneLabel.FindStringSubmatch(finding.Place); len(zone) > 0 {
+	if key == "" {
+		names, key, gap.zone = citedTopologyInventory(gap.image.Quote, finding.Text)
+		if key == "" {
+			names, key = topologyDeviceSet(finding.Subject)
+			if key == "" || !topologyImageNames(gap.image, names) {
+				return topologyCountGap{}, false
+			}
+		}
+	}
+	gap.names, gap.key = names, key
+	if zone := topologyCountFigureZone.FindStringSubmatch(finding.Place); len(zone) > 0 {
 		gap.zone = zone[1]
-	} else if zone := topologyCountZoneLabel.FindAllStringSubmatch(gap.image.Quote, 2); len(zone) == 1 &&
-		topologyImageNames(gap.image, names) {
-		gap.zone = zone[0][1]
+	} else if gap.zone == "" {
+		if zone := topologyCountZoneLabel.FindStringSubmatch(finding.Place); len(zone) > 0 {
+			gap.zone = zone[1]
+		}
+	}
+	if zones := topologyCountZoneLabel.FindAllStringSubmatch(gap.image.Quote, 2); gap.zone == "" &&
+		len(zones) == 1 && topologyImageNames(gap.image, names) {
+		gap.zone = zones[0][1]
 	}
 	if where := topologyCountTextLocation.FindStringSubmatch(finding.Text); len(where) > 0 {
 		gap.textSource = "第 " + where[1] + where[2] + " 段"
@@ -208,7 +218,36 @@ func pendingTopologyCountGap(position int, finding reviewFinding) (topologyCount
 		}
 		gap.textSource = ref.Location
 	}
-	return gap, gap.image.Location != "" && (!fromSubject || topologyImageNames(gap.image, names))
+	return gap, gap.image.Location != ""
+}
+
+// citedTopologyInventory 用途 以原图观察中的设备清单对照模型点名的同组设备。
+// 参数 quote 为原图观察，message 为数量证据不足的说明。
+// 返回值 双方都列出的原图设备、比较键与实际分区，图示节点总数不作为设备数量。
+func citedTopologyInventory(quote, message string) ([]string, string, string) {
+	if !containsOne(message, []string{"台数", "数量", "节点数"}) ||
+		!containsOne(message, []string{"未列", "待核", "无法辨认", "需核实", "未说明", "无法确认", "不明"}) {
+		return nil, "", ""
+	}
+	zone, raw, found := strings.Cut(strings.ReplaceAll(quote, "：", ":"), ":")
+	if !found {
+		return nil, "", ""
+	}
+	prefix := strings.TrimSuffix(strings.TrimSpace(zone), "定级")
+	area := topologyCountZoneLabel.FindStringSubmatch(prefix)
+	end := strings.IndexAny(raw, ",，。；;\n")
+	if len(area) == 0 || end < 0 {
+		return nil, "", ""
+	}
+	names, _ := topologyDeviceSet(topologyInventoryNodeCount.ReplaceAllString(strings.TrimSpace(raw[:end]), ""))
+	if len(names) < 2 {
+		return nil, "", ""
+	}
+	names = slices.DeleteFunc(names, func(name string) bool {
+		return !containsTopologyAssetSubject(message, name)
+	})
+	names, key := topologyDeviceSet(strings.Join(names, "、"))
+	return names, key, area[1]
 }
 
 // topologyCountHasIndependentPosition 用途 识别一句数量说明中另有部署位置或分区待核。
@@ -280,9 +319,13 @@ func topologyCountContext(gap topologyCountGap, docs []Document) []Evidence {
 			continue
 		}
 		for _, source := range topologyAssetTextSources(doc, 0) {
-			if source.Ref.Location == gap.textSource {
-				return appendUniqueTopologyEvidence(refs, source.Ref)
+			if source.Ref.Location != gap.textSource {
+				continue
 			}
+			refs = slices.DeleteFunc(refs, func(ref Evidence) bool {
+				return typedIssueAnchor(ref) == typedIssueAnchor(source.Ref)
+			})
+			return append(refs, source.Ref)
 		}
 	}
 	return refs
@@ -299,11 +342,15 @@ func reconcilePublishedTopologyCounts(check *Result, changes []filingAdjustment,
 			reports = append(reports, doc)
 		}
 	}
-	lines := slices.DeleteFunc(protectionMessageLines(check.Message), func(line string) bool {
-		return slices.ContainsFunc(dropped, func(old string) bool {
-			return auditIssueTextKey(old) == auditIssueTextKey(line)
-		}) || len(reports) == 1 && repeatedTopologyCountSummary(line, gaps, reports[0])
-	})
+	lines := protectionMessageLines(check.Message)
+	for _, statement := range dropped {
+		lines = removeRepeatedTopologyClauses(lines, protectionMessageLines(statement))
+	}
+	if len(reports) == 1 {
+		lines = slices.DeleteFunc(lines, func(line string) bool {
+			return repeatedTopologyCountSummary(line, gaps, reports[0])
+		})
+	}
 	check.Message = strings.Join(lines, "\n")
 	*check = reconcileFilingResult(*check, changes)
 	if check.Status == "manual" && !slices.ContainsFunc(check.findings, func(finding reviewFinding) bool {
@@ -315,29 +362,74 @@ func reconcilePublishedTopologyCounts(check *Result, changes []filingAdjustment,
 	}
 }
 
+// removeRepeatedTopologyClauses 用途 归并原结论被分号拆成的连续同源说明。
+// 参数 lines 为汇总案语，clauses 为某个已被替换数量事项的全部子句。
+// 返回值 仅删除完整匹配的连续说明，保留孤立子句与独立结论。
+func removeRepeatedTopologyClauses(lines, clauses []string) []string {
+	if len(clauses) == 0 {
+		return lines
+	}
+	for i := 0; i+len(clauses) <= len(lines); {
+		if slices.EqualFunc(lines[i:i+len(clauses)], clauses, func(line, clause string) bool {
+			return auditIssueTextKey(line) == auditIssueTextKey(clause)
+		}) {
+			lines = slices.Delete(lines, i, i+len(clauses))
+			continue
+		}
+		i++
+	}
+	return lines
+}
+
 // repeatedTopologyCountSummary 用途 识别同一图段及设备组已经归并的旧汇总案语。
 // 参数 line 为原资产汇总，gaps 为仍待核设备，doc 为唯一可归属的原报告。
 // 返回值 只有本行纯属已归并数量比较时为真。
 func repeatedTopologyCountSummary(line string, gaps []topologyCountGap, doc Document) bool {
-	_, key := namedTopologyCountGap(line)
-	location := topologyCountFigureLocation.FindStringSubmatch(line)
-	if key == "" || len(location) == 0 || topologyCountHasIndependentPosition(line) ||
+	if topologyCountHasIndependentPosition(line) ||
 		containsOne(line, []string{"不一致", "不符", "冲突", "一致", "另有", "另外", "同时", "建议"}) {
 		return false
 	}
-	paragraph := "第 " + location[1] + " 段"
-	index := slices.IndexFunc(doc.Lines, func(entry Line) bool { return entry.Location == paragraph })
-	if index < 0 || len(doc.Lines[index].TopologyImages) != 1 {
+	figure := topologyCountSummaryFigure(line, doc)
+	if figure == "" {
 		return false
 	}
-	figure := paragraph + " · 内嵌图像 " + doc.Lines[index].TopologyImages[0]
-	zone := topologyCountFigureZone.FindStringSubmatch(line)
+	_, named := namedTopologyCountGap(line)
+	explicitZone := topologyCountFigureZone.FindStringSubmatch(line)
 	written := topologyCountTextLocation.FindStringSubmatch(line)
 	return slices.ContainsFunc(gaps, func(gap topologyCountGap) bool {
-		sameZone := len(zone) == 0 && gap.zone == "" ||
-			len(zone) != 0 && comparable(zone[1]) == comparable(gap.zone)
+		zone, key := "", named
+		if named == "" {
+			_, key, zone = citedTopologyInventory(gap.image.Quote, line)
+		}
+		if len(explicitZone) != 0 {
+			zone = explicitZone[1]
+		}
 		sameWritten := len(written) == 0 || gap.textSource == "第 "+written[1]+written[2]+" 段"
-		return topologyImageNames(gap.image, gap.names) && gap.key == key && sameZone && sameWritten &&
+		return topologyImageNames(gap.image, gap.names) && gap.key == key &&
+			comparable(zone) == comparable(gap.zone) && sameWritten &&
 			visualLocationIncludes(figure, gap.image.Location)
 	})
+}
+
+// topologyCountSummaryFigure 用途 将数量摘要归到唯一可信的 Word 拓扑图位置。
+// 参数 message 为报告资产摘要，doc 为唯一有归属的报告。
+// 返回值 同段仅一图，或者未点段号而整份报告只有一图时返回实际位置。
+func topologyCountSummaryFigure(message string, doc Document) string {
+	paragraph := ""
+	if location := topologyCountFigureLocation.FindStringSubmatch(message); len(location) > 0 {
+		paragraph = "第 " + location[1] + " 段"
+	}
+	var figures []string
+	for _, entry := range doc.Lines {
+		if paragraph != "" && entry.Location != paragraph {
+			continue
+		}
+		for _, name := range entry.TopologyImages {
+			figures = append(figures, entry.Location+" · 内嵌图像 "+name)
+		}
+	}
+	if len(figures) == 1 {
+		return figures[0]
+	}
+	return ""
 }

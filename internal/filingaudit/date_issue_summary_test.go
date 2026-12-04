@@ -74,3 +74,40 @@ func TestDateSummaryPreservesIndependentIssues(t *testing.T) {
 		})
 	}
 }
+
+const dateContextNote = "报告仅载建设时间2024年4月及落款2026年10月22日，" +
+	"与表二08投入运行日期2024年4月2日不冲突，不因报告未单列定级日期判不一致"
+const dateFieldsPlaceholder = "【待核实】请核对本项实际字段与原件依据。"
+
+// TestDateSummaryOmitsContextAndRepeatedPlaceholder 用途 验证有明确子项时不重复发布日期说明。
+// 参数 t 为输出待办和两侧原件引文的测试上下文。
+// 返回值 无。
+func TestDateSummaryOmitsContextAndRepeatedPlaceholder(t *testing.T) {
+	formRef := Evidence{AttachmentID: "form", Location: "第 286 段", Quote: "2026年10月22日"}
+	reportRef := Evidence{AttachmentID: "report", Location: "第 127 段", Quote: "2026年10月22日"}
+	status := reviewFinding{Kind: "pending", Field: crossDateFieldPrefix + "classification_date",
+		Text: "定级报告未找到可比较的定级时间。", Evidence: []Evidence{formRef}}
+	for _, test := range []struct {
+		name, message string
+		findings      []reviewFinding
+		want          int
+	}{
+		{"带具体日期的免比较说明", dateContextNote, []reviewFinding{status}, 1},
+		{"无定位的通用待核", dateFieldsPlaceholder, []reviewFinding{status}, 1},
+		{"同句另有限定冲突", dateContextNote + "，但备案表定级日期与填表日期相差一天。", nil, 1},
+		{"无具体定位时保留通用待核", dateFieldsPlaceholder, nil, 1},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			check := Result{RuleID: "classification_date", Status: "manual",
+				Message: test.message + "\n【已核对】已读取备案表", Evidence: []Evidence{formRef, reportRef},
+				findings: test.findings}
+			issues := AuditIssues([]Result{check}, nil)
+			if len(issues) != test.want {
+				t.Fatalf("待核应按实际字段发布，实际 %d 项：%+v", len(issues), issues)
+			}
+			if len(test.findings) > 0 && !slices.Equal(issues[0].Evidence, []Evidence{formRef}) {
+				t.Fatalf("日期待核应保留备案表实填位置：%+v", issues[0])
+			}
+		})
+	}
+}

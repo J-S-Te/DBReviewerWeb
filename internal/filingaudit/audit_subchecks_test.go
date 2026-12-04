@@ -255,3 +255,50 @@ func TestTopologyCountPublicationPreservesIndependentPosition(t *testing.T) {
 		t.Fatalf("数量归并不能删除独立位置或另一区域待核：%s", checks[0].Message)
 	}
 }
+
+// TestTopologyCountUsesObservedInventoryLabels 用途 复现实案标题和措辞不同但原图及设备清单相同。
+// 参数 t 为同图同设备组、正文补充引用及独立网络顺序问题的测试上下文。
+// 返回值 无。节点总数不当作实配台数，重复明细与摘要各有唯一结论。
+func TestTopologyCountUsesObservedInventoryLabels(t *testing.T) {
+	const location = "第 11 段 · 内嵌图像 image1.png"
+	const devices = "核心/汇聚交换机、业务服务器集群、NGINX、REDIS、Zookeeper、Windows应用、Prometheus、独立修改库"
+	const extra = "定级报告第8段与第11段拓扑图对防火墙位置及访问顺序记载不一致。"
+	doc := Document{AttachmentID: "report", Kind: report, Lines: []Line{
+		{Location: "第 11 段", TopologyImages: []string{"image1.png"}},
+	}}
+	figure := doc.evidenceAt(location, "内部区定级："+devices+"9节点，集群台数待核")
+	figure.Kind, figure.VisualRegionID = "image", "region"
+	written := doc.evidenceAt("第 8 段", "用户通过系统终端，经由内部网络交换机进行系统访问")
+	wide := reviewFinding{Kind: "pending", Code: "R02", Field: topologyAssetCountField,
+		Subject: "云平台", Place: "定级报告第11段拓扑图内部区", Evidence: []Evidence{figure},
+		Text: "定级报告第11段拓扑图内部区列出9节点但业务服务器集群台数无法辨认，正文未列这些资产数量，需核实" +
+			devices + "的实际台数和清单。"}
+	narrow := reviewFinding{Kind: "pending", Code: "R02", Field: topologyAssetCountField,
+		Subject: "内部区业务服务器集群等9节点", Place: "第11段拓扑图；第8段",
+		Text:     "图列" + devices + "等9节点，集群台数待核；正文未列对应数量。",
+		Evidence: []Evidence{figure, written}}
+	summary := "【待核实】2、拓扑图内部区列" + devices + "等9节点，正文未列这些资产数量，集群台数待核。"
+	checks := []Result{{RuleID: "assets", Status: "fail", TopologyStatus: topologyObserved,
+		Message:  strings.Join([]string{wide.Text, narrow.Text, summary, extra}, "\n"),
+		findings: []reviewFinding{wide, narrow}}}
+
+	AppendLocalTopologyEvidence(checks, []Document{doc})
+	coverage := AuditCoverage([]Document{doc}, BatchResult{}, checks, true)
+	issues := AuditIssues(checks, nil)
+	var counts int
+	for _, item := range coverage.Subchecks {
+		if item.Key == topologyAssetCountField {
+			counts++
+		}
+	}
+	if counts != 1 || len(issues) != 2 || len(checks[0].TopologyComparisons) != 1 ||
+		!strings.Contains(checks[0].Message, extra) || strings.Contains(checks[0].Message, "正文未列对应数量") ||
+		strings.Contains(checks[0].Message, "9节点") {
+		t.Fatalf("有同一图文口径的数量缺口只发布一次，保留独立网络问题：%s / %+v", checks[0].Message, issues)
+	}
+	comparison := checks[0].TopologyComparisons[0]
+	if comparison.Subject != devices || comparison.Status != "pending" || len(comparison.Evidence) != 2 ||
+		comparison.Evidence[0] != figure || comparison.Evidence[1] != written {
+		t.Fatalf("应依实际原图设备名合并并保留图文位置：%+v", comparison)
+	}
+}
