@@ -64,7 +64,7 @@ const correctiveAuditPrompt = `
 const correctiveVisualFollowupPrompt = correctiveAuditPrompt + `
 本轮只关联当前材料及批准的视觉观察，顶层还须返回空数组 comparisons，不生成跨材料结论。`
 
-const comparisonCheckpointVersion = "cross-material-comparisons-v7"
+const comparisonCheckpointVersion = "cross-material-comparisons-v8"
 
 type reviewedFact struct {
 	Field    string `json:"field"`
@@ -401,7 +401,7 @@ func (d *DeepSeek) continueDocument(ctx context.Context, file reviewedDocument, 
 		return d.continueGroups(ctx, file, forms, unit, observations, stage, scope, store, partial.Checks)
 	}
 	own, truncated := prepareAISources(file.doc)
-	inputs, sources := comparisonInput(own, observations, forms, file.doc, rules)
+	inputs, sources := comparisonInput(own, observations, forms, file.doc, rules, d.localAuditPlan)
 	inputs.Rules = rules
 	serverComparisons := d.scopeFollowupLocalChecks(&inputs, file.doc, forms, sources)
 	serverItems := scopeFollowupReportReuse(ctx, &inputs)
@@ -479,10 +479,10 @@ func withComparisonRuleGap(cause error, checks []Result) error {
 }
 
 // comparisonInput 用途为设定续审输入，并为备案表来源分配与报告互不冲突的编号。
-// 参数 own、observations、forms、doc、rules 为本件文字、视觉观察、备案表结果、报告及待核规则。
+// 参数 own、observations、forms、doc、rules 为本件文字、视觉观察、备案表结果、报告和待核规则，plan 为本轮已完成的本地字段回执。
 // 返回值 JSON 输入和服务端验证表。
 func comparisonInput(own, observations []preparedSource, forms []reviewedDocument, doc Document,
-	rules []Rule,
+	rules []Rule, plan []AuditSubcheck,
 ) (reviewFollowup, []preparedSource) {
 	formReviews, upstream := summarySources(forms)
 	for index := range upstream {
@@ -504,8 +504,9 @@ func comparisonInput(own, observations []preparedSource, forms []reviewedDocumen
 		for _, file := range forms {
 			originals = append(originals, file.doc)
 		}
-		own = prioritizeComparisonEvidence(own, originals[:1], rules, "C")
-		upstream = prioritizeComparisonEvidence(upstream, originals[1:], rules, "FC")
+		knownR14 := pairedR14ComparisonEvidence(plan, originals)
+		own = prioritizeComparisonEvidence(own, originals[:1], rules, "C", knownR14)
+		upstream = prioritizeComparisonEvidence(upstream, originals[1:], rules, "FC", knownR14)
 	}
 	if slices.ContainsFunc(rules, func(rule Rule) bool { return rule.ID == "assets" }) {
 		ocrInputs := topologyOCRSources(doc, observations)

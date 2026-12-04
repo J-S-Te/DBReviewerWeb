@@ -33,7 +33,7 @@ func TestTopologyAssetFollowupIncludesR02Text(t *testing.T) {
 		{"局部线索", topologyPartial, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, sources := comparisonInput(nil, []preparedSource{observe(tc.status)}, nil, doc, rules)
+			_, sources := comparisonInput(nil, []preparedSource{observe(tc.status)}, nil, doc, rules, nil)
 			got := slices.ContainsFunc(sources, func(source preparedSource) bool {
 				return source.Prompt.RuleID == "assets" && source.Prompt.Text == written &&
 					source.Ref.Location == "第 8 段" && source.Ref.materialKey() == doc.materialKey()

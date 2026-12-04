@@ -270,7 +270,7 @@ func TestVerifiedObjectNameComparisonLeavesReportTitleReview(t *testing.T) {
 	model.localAuditPlan = localFilingAuditPlan([]Document{formDoc, reportDoc}, Unit{})
 	rules := slices.DeleteFunc(Rules(), func(rule Rule) bool { return rule.ID != SystemInformationRuleID })
 	own, _ := prepareAISources(reportDoc)
-	input, sources := comparisonInput(own, nil, []reviewedDocument{{doc: formDoc}}, reportDoc, rules)
+	input, sources := comparisonInput(own, nil, []reviewedDocument{{doc: formDoc}}, reportDoc, rules, model.localAuditPlan)
 	input.Rules = rules
 	local := model.scopeFollowupLocalChecks(&input, reportDoc, nil, sources)
 	if !slices.Equal(input.ServerComparisons, []string{SystemInformationRuleID}) || len(local) != 1 {

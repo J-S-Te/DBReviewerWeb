@@ -44,6 +44,7 @@ func filingCurrentCountLevelSubchecks(docs []Document) []AuditSubcheck {
 		}}
 	}
 	check := plannedFieldSubcheck(*formDoc, "object_number", filingCurrentReportLevelField, title, outcome)
+	check.finding.Subject = object
 	setFieldOccurrence(&check, *formDoc, refs[1].Location)
 	return []AuditSubcheck{check}
 }
@@ -212,12 +213,7 @@ func reconcileFilingCurrentReportLevel(checks []Result, plan []AuditSubcheck) {
 		}
 		receipt = item
 	}
-	knownComparison := receipt.Status == "checked" ||
-		receipt.Status == "issue_found" && receipt.finding.Kind == "cross_defect"
-	if receipt.ScopeKey == "" || !knownComparison || len(receipt.Evidence) != 3 ||
-		slices.ContainsFunc(receipt.Evidence, func(ref Evidence) bool { return !locatedFilingCountEvidence(ref) }) ||
-		!sameFilingEvidenceDocument(receipt.Evidence[0], receipt.Evidence[1]) ||
-		!separateMaterialSources(receipt.Evidence[0], receipt.Evidence[2]) {
+	if !isProvenR14Receipt(receipt) {
 		return
 	}
 	index := slices.IndexFunc(checks, func(check Result) bool { return check.RuleID == "object_number" })
@@ -244,14 +240,15 @@ func currentReportLevelSummaryInScope(refs, proof []Evidence) bool {
 func clearProvenR14Summary(check *Result, receipt AuditSubcheck) {
 	gradeLabel := comparable(receipt.Evidence[0].Quote)
 	formLevel := levelValue(strings.TrimSuffix(gradeLabel, "定级对象数"))
-	message, changed := removeSettledR14Summary(check.Message, formLevel)
+	var changed bool
+	var protected []string
 	findings := make([]reviewFinding, 0, len(check.findings))
 	for _, finding := range check.findings {
-		levelFinding := finding.Field == "" || finding.Field == filingCurrentReportLevelField ||
-			finding.Field == finalProtectionComparisonField
-		if finding.ForRule != "" || !levelFinding ||
-			(len(finding.Evidence) != 0 && !currentReportLevelSummaryInScope(finding.Evidence, receipt.Evidence)) {
+		if !legacyR14FindingInScope(finding, receipt) {
 			findings = append(findings, finding)
+			if finding.Text != "" {
+				protected = append(protected, auditIssueTextKey(finding.Text))
+			}
 			continue
 		}
 		if text, removed := removeSettledR14Summary(finding.Text, formLevel); removed {
@@ -262,7 +259,8 @@ func clearProvenR14Summary(check *Result, receipt AuditSubcheck) {
 			findings = append(findings, finding)
 		}
 	}
-	if !changed {
+	message, summaryChanged := removeScopedLegacyR14Summary(check.Message, formLevel, protected)
+	if !changed && !summaryChanged {
 		return
 	}
 	check.Message, check.findings = message, findings
@@ -271,6 +269,45 @@ func clearProvenR14Summary(check *Result, receipt AuditSubcheck) {
 			Evidence: receipt.Evidence})
 	}
 	updateR14ReconciledStatus(check)
+}
+
+// legacyR14FindingInScope 用途 为没有完整字段回执的旧输出限制对象和原件身份。
+// 参数 finding、receipt 是旧问题和已核实表一14回执。
+// 返回值 同一对象与材料范围内的待核问题为真，已确认问题交给自己的规则。
+func legacyR14FindingInScope(finding reviewFinding, receipt AuditSubcheck) bool {
+	subject := r14NamedSubject(finding.Subject)
+	levelField := finding.Field == "" || finding.Field == filingCurrentReportLevelField ||
+		finding.Field == finalProtectionComparisonField
+	return finding.ForRule == "" && levelField && (finding.Kind == "pending" || finding.Kind == "compare") &&
+		(subject == "" || subject == dateObjectName(receipt.finding.Subject)) &&
+		(len(finding.Evidence) == 0 || currentReportLevelSummaryInScope(finding.Evidence, receipt.Evidence))
+}
+
+// removeScopedLegacyR14Summary 用途 清理旧的 R14 缺失摘要并保留归属不同的结构化说明。
+// 参数 message、level、protected 是规则原说明、本次实填级别和不得删除的问题文字指纹。
+// 返回值 重写后的说明及是否删去了明确归属的旧待核。
+func removeScopedLegacyR14Summary(message, level string, protected []string) (string, bool) {
+	if len(protected) == 0 {
+		return removeSettledR14Summary(message, level)
+	}
+	var updated []string
+	changed := false
+	for _, line := range protectionMessageLines(message) {
+		key := auditIssueTextKey(line)
+		if slices.ContainsFunc(protected, func(claim string) bool { return claim != "" && strings.Contains(key, claim) }) {
+			updated = append(updated, line)
+			continue
+		}
+		text, removed := removeSettledR14Summary(line, level)
+		changed = changed || removed
+		if text != "" {
+			updated = append(updated, text)
+		}
+	}
+	if !changed {
+		return message, false
+	}
+	return strings.Join(updated, "\n"), true
 }
 
 // removeSettledR14Summary 用途 仅删除明确指向 R14 最终等级的缺失、待核和相应的后续说明。

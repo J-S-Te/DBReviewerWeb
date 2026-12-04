@@ -147,7 +147,7 @@ func (s *Service) profile() string {
 		return s.assessor.Profile()
 	}
 	if s.content != nil {
-		return "local-rules-v16"
+		return "local-rules-v17"
 	}
 	return ""
 }

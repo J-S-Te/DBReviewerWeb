@@ -241,3 +241,66 @@ func TestR14MissingSummaryRewriteKeepsIndependentConclusions(t *testing.T) {
 		})
 	}
 }
+
+const unresolvedR14Excerpt = "定级报告R14结论表最终安全保护等级实填值未在摘录中定位，无法与备案表表三03“☑第二级”核对。"
+
+// TestProvenR14ReconcilesStructuredFieldOwner 用途 验证最终等级按具体字段和双边原件对账。
+// 参数 t 为含已核证据、技术缺项和独立待核的发布测试上下文。
+// 返回值 无。仅结清有唯一回执的旧事项，保留正确的规则归属和证据。
+func TestProvenR14ReconcilesStructuredFieldOwner(t *testing.T) {
+	const differentWording = "终审摘录没有呈现双方等级的对应结论。"
+	const other = "表一 15 累计数量仍要和历史台账核对。"
+	for _, tc := range []struct {
+		name, text, subject, sourceScope, formGrade string
+		removed                                     bool
+	}{
+		{"线上错归编号规则", unresolvedR14Excerpt, "测试业务系统", "", "第二级", true},
+		{"同字段换一种措辞", differentWording, "测试业务系统", "", "第二级", true},
+		{"真实差异只在保护等级规则发布", unresolvedR14Excerpt, "测试业务系统", "", "第三级", true},
+		{"另一个备案对象", unresolvedR14Excerpt, "另一个系统", "", "第二级", false},
+		{"另一个备案对象沿用旧措辞", "定级报告R14最终安全保护等级未提供。", "另一个系统", "", "第二级", false},
+		{"同附件另一个合订范围", unresolvedR14Excerpt, "测试业务系统", "other", "第二级", false},
+		{"备案表缺少独立最终级别证据", unresolvedR14Excerpt, "测试业务系统", "", "", false},
+		{"同时提到独立等级论证", "报告最终等级的实填虽在，定级论证依据仍待核实。", "测试业务系统", "", "第二级", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			formDoc, reportDoc := filingCurrentCountLevelFixtures("测试业务系统", "第二级", "1个", "0个")
+			const formAt = "第 100 段"
+			if tc.formGrade != "" {
+				formDoc.Lines = append(formDoc.Lines, Line{Location: formAt, Text: "安全保护等级：" + tc.formGrade})
+			}
+			ref := formDoc.evidenceAt(formAt, "安全保护等级："+tc.formGrade)
+			ref.ScopeID = tc.sourceScope
+			model := reviewFinding{Field: finalProtectionComparisonField, Kind: "pending",
+				Subject: tc.subject, Text: tc.text, Evidence: []Evidence{ref}}
+			results := []Result{{RuleID: "object_number", Status: "manual",
+				Message:  tc.text + "\n" + other + "\n" + incompleteSummaryMessage,
+				Evidence: []Evidence{ref}, findings: []reviewFinding{model}},
+				{RuleID: "protection_level", Status: "pass"}}
+			plan := PlanAuditSubchecks([]Document{formDoc, reportDoc}, Unit{})
+			ApplyProvenFieldSubchecks(results, plan)
+			filing := results[0]
+			if strings.Contains(filing.Message, tc.text) == tc.removed {
+				t.Errorf("编号规则旧案语的保留状态错误：%s", filing.Message)
+			}
+			if !strings.Contains(filing.Message, other) || !strings.Contains(filing.Message, incompleteSummaryMessage) ||
+				filing.Status != "manual" {
+				t.Errorf("独立待核和技术占位须保留：%+v", filing)
+			}
+			issues := AuditIssues(results, nil)
+			for _, issue := range issues {
+				if issue.RuleID == "object_number" && issue.Field == finalProtectionComparisonField && tc.removed {
+					t.Errorf("原件已证实的保护等级事项不能重复发布在编号规则：%+v", issue)
+				}
+			}
+			if tc.removed && !slices.ContainsFunc(results[1].Evidence, func(e Evidence) bool {
+				return e.AttachmentID == reportDoc.AttachmentID && e.Location == reportDoc.Lines[11].Location
+			}) {
+				t.Errorf("保护等级规则应展示正确报告原文：%+v", results[1])
+			}
+			if (results[1].Status == "fail") != (tc.formGrade == "第三级") {
+				t.Errorf("保护等级真实不一致须保持所属规则确认：%+v", results[1])
+			}
+		})
+	}
+}

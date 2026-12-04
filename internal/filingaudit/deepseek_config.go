@@ -206,7 +206,7 @@ func (d *DeepSeek) Profile() string {
 		raw = append(raw, d.imageTextVersion...)
 	}
 	digest := sha256.Sum256(raw)
-	return "deepseek-v38-" + hex.EncodeToString(digest[:])
+	return "deepseek-v39-" + hex.EncodeToString(digest[:])
 }
 
 // Timeout 返回一次 DeepSeek API 调用允许的最长时长。
