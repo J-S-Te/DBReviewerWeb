@@ -431,6 +431,7 @@ func skipIssueLine(line string) bool {
 }
 
 const incompleteSummaryMessage = "该项汇总终审未完成，需人工复核。"
+const incompleteReviewMessage = "该项 AI 审核未完成，需人工复核。"
 
 // IsIncompleteRuleMessage 用途 识别新旧批次中表示规则未出结论的占位说明。
 // 参数 message 为规则结果或该规则拆出的独立说明。
@@ -439,7 +440,8 @@ func IsIncompleteRuleMessage(message string) bool {
 	line, _, _ := strings.Cut(strings.TrimSpace(message), "\n")
 	line = strings.TrimRight(line, "。")
 	return line == strings.TrimRight(invalidEvidenceMessage, "。") ||
-		line == strings.TrimRight(incompleteSummaryMessage, "。")
+		line == strings.TrimRight(incompleteSummaryMessage, "。") ||
+		line == strings.TrimRight(incompleteReviewMessage, "。")
 }
 
 // IdentifyIssue 用途 用规范字段和原件位置生成稳定的问题标识。

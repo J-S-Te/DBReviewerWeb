@@ -47,9 +47,13 @@ func checkCertificateFailureVisualRoute(t *testing.T, malformed bool) {
 	model := newDeepSeek(defaultDeepSeekConfig(), "fixture-key")
 	model.endpoint = server.URL
 	checks, err := model.followupDocument(t.Context(), file, nil, Unit{}, nil, func(string) error { return nil })
-	if visionCalls.Load() != 1 || followupCalls.Load() != 1 ||
+	wantFollowups := int32(1)
+	if malformed {
+		wantFollowups = 2
+	}
+	if visionCalls.Load() != 1 || followupCalls.Load() != wantFollowups ||
 		(!malformed && err != nil) || (malformed && !errors.Is(err, modelIncomplete)) {
-		t.Errorf("应只补审一张证明图和一项文字核对，实际 %d 次和 %d 次，错误 %v",
+		t.Errorf("应只核对一张证明图和一个文字规则，模型请求实际 %d 次和 %d 次，错误 %v",
 			visionCalls.Load(), followupCalls.Load(), err)
 	}
 	after := filingRuleResult(t, checks, "filing_certificate")

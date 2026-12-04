@@ -105,6 +105,7 @@ func (d *DeepSeek) followupDocuments(ctx context.Context, files []reviewedDocume
 			checks, err := d.followupDocument(ctx, file, forms, unit, store, func(stage string) error {
 				return progress(stage, batch.Materials, len(files))
 			})
+			err = recordImageObservationGaps(batch, file.doc, err)
 			if kind == report && len(forms) != 0 {
 				guardReportedLevelComparison(checks, append(forms, file))
 			}
@@ -124,6 +125,7 @@ func (d *DeepSeek) followupDocuments(ctx context.Context, files []reviewedDocume
 					if len(forms) != 0 {
 						incomplete = errors.Join(incomplete, err)
 					} else {
+						batch.recoverableGap = errors.Join(batch.recoverableGap, err)
 						if batch.Coverage == nil {
 							batch.Coverage = &Coverage{Status: "complete"}
 						}
@@ -161,12 +163,32 @@ func retainFollowupChecks(file reviewedDocument, updates []Result) []Result {
 	return orderedRules(retained, documentRules(file.doc.Kind))
 }
 
+// recordImageObservationGaps 用途 为图像技术失败保留原图位置，并登记可补查的失败。
+// 参数 batch 为待发布结果，doc 为图像原件，err 为观察与关联续审的执行错误。
+// 返回值 关联续审自身的错误，图像局部失败已写入 batch。
+func recordImageObservationGaps(batch *BatchResult, doc Document, err error) error {
+	var gaps *imageObservationGaps
+	if !errors.As(err, &gaps) {
+		return err
+	}
+	if batch.Coverage == nil {
+		batch.Coverage = &Coverage{Status: "complete"}
+	}
+	for _, gap := range gaps.failures {
+		batch.Coverage.Add(doc, gap.location, ModelFailureMessage(gap.reason))
+		if IsRetryableReviewGap(gap.reason) || IsReviewTimeout(gap.reason) {
+			batch.recoverableGap = errors.Join(batch.recoverableGap, modelIncomplete)
+		}
+	}
+	return gaps.followup
+}
+
 // followupDocument 用途为从已保存的单件结论继续定级报告或视觉核验会话。
 // 参数 ctx、file、forms、unit 为上下文、当前材料、备案表证据和名录，store 和 progress 为运行状态。
 // 返回值 已验证的续审结果，中断时保留通过核验的部分并返回模型或任务错误。
 func (d *DeepSeek) followupDocument(ctx context.Context, file reviewedDocument, forms []reviewedDocument, unit Unit,
 	store ReviewCheckpoints, progress func(string) error,
-) ([]Result, error) {
+) (results []Result, resultErr error) {
 	images := pendingVisualImages(file)
 	ocrInputs := topologyOCRSources(file.doc, nil)
 	if len(forms) == 0 && len(images) == 0 && len(ocrInputs) == 0 {
@@ -210,7 +232,13 @@ func (d *DeepSeek) followupDocument(ctx context.Context, file reviewedDocument, 
 		}
 	}
 	observations, topology, err := d.observeImages(ctx, file.doc, images, store, progress)
-	if err != nil {
+	var visualGaps *imageObservationGaps
+	if errors.As(err, &visualGaps) {
+		defer func() {
+			visualGaps.followup = resultErr
+			resultErr = visualGaps
+		}()
+	} else if err != nil {
 		return nil, err
 	}
 	if len(forms) == 0 && len(observations) == 0 && len(ocrInputs) == 0 {
@@ -224,7 +252,7 @@ func (d *DeepSeek) followupDocument(ctx context.Context, file reviewedDocument, 
 	checks = retainCertificateVisualObservations(checks, observations)
 	reusableVisualObservations := len(observations) == len(images) &&
 		!slices.ContainsFunc(observations, func(source preparedSource) bool { return source.ocrFallback })
-	if err == nil && store != nil && reusableVisualObservations && reusableChecks(checks) {
+	if err == nil && visualGaps == nil && store != nil && reusableVisualObservations && reusableChecks(checks) {
 		err = store.Save(ctx, key, BatchResult{Checks: checks,
 			TopologyObservations: directTopologyObservations(checks)})
 	}
@@ -252,27 +280,30 @@ func (d *DeepSeek) continueDocument(ctx context.Context, file reviewedDocument, 
 	if err := progress(stage); err != nil {
 		return nil, err
 	}
-	if len(forms) == 0 && len(observations) == 0 {
-		// 仅有本机标签时只补审资产项，沿用本报告已有的其他结论。
-		assets := slices.DeleteFunc(Rules(), func(rule Rule) bool { return rule.ID != "assets" })
-		group := selectedAuditRuleGroups(assets)[0]
-		checks, err := d.requestFollowupGroup(ctx, file, nil, unit, nil, stage, store, group, assets)
-		return retainFollowupChecks(file, checks), err
-	}
-	if len(forms) == 0 && file.doc.Kind == form && !slices.ContainsFunc(observations, func(source preparedSource) bool {
-		return !isCertificateObservation(source)
-	}) {
-		rules := slices.DeleteFunc(Rules(), func(rule Rule) bool { return rule.ID != "filing_certificate" })
-		group := selectedAuditRuleGroups(rules)[0]
-		checks, err := d.requestFollowupGroup(ctx, file, nil, unit, observations, stage, store, group, rules)
-		if err == nil && !reusableRuleChecks(checks, rules) {
-			err = modelIncomplete
-		}
-		return retainFollowupChecks(file, checks), err
-	}
 	legacyScope, err := fingerprint(checkpointProtocol, "continuation", key, observations)
 	if err != nil {
 		return nil, err
+	}
+	if len(forms) == 0 {
+		var ruleID string
+		switch {
+		case len(observations) == 0:
+			// 只有本机标签时，原文关联只核对资产规则。
+			ruleID = "assets"
+		case file.doc.Kind == form && !slices.ContainsFunc(observations, func(source preparedSource) bool {
+			return !isCertificateObservation(source)
+		}):
+			ruleID = "filing_certificate"
+		}
+		if ruleID != "" {
+			rules := slices.DeleteFunc(Rules(), func(rule Rule) bool { return rule.ID != ruleID })
+			group := selectedAuditRuleGroups(rules)[0]
+			checks, err := assessOneGroup(ctx, store, legacyScope, group, 0, nil,
+				func(callCtx context.Context, group ruleGroup, rules []Rule) ([]Result, error) {
+					return d.requestFollowupGroup(callCtx, file, nil, unit, observations, stage, store, group, rules)
+				})
+			return retainFollowupChecks(file, checks), err
+		}
 	}
 	scope := legacyScope
 	if len(forms) > 0 {
@@ -313,7 +344,7 @@ func (d *DeepSeek) continueDocument(ctx context.Context, file reviewedDocument, 
 	}
 	var partial BatchResult
 	var resumed bool
-	if len(forms) > 0 && store != nil {
+	if store != nil {
 		partial, resumed, err = store.Load(ctx, scope)
 		if err != nil {
 			return nil, err
@@ -365,18 +396,16 @@ func (d *DeepSeek) continueDocument(ctx context.Context, file reviewedDocument, 
 	}
 	err = d.runConversationRequestWithCorrection(ctx, stage, wire, store, func(raw []byte) (bool, error) {
 		var validationErr error
-		var scopeRules []Rule
-		if date.RuleID != "" {
-			scopeRules = rules
-		}
 		checks, validationErr = validateFollowupWithServerResults(ctx, raw, sources,
-			len(forms) > 0, scopeRules, serverItems, serverComparisons)
+			len(forms) > 0, rules, serverItems, serverComparisons)
 		return hasInvalidReviewEvidence(checks), validationErr
 	}, correctiveVisualFollowupPrompt)
 	if len(dateFocus) == 0 {
 		checks = mergePlannedFollowupDates(checks, date, catalog)
 	}
-	if len(forms) > 0 && (err == nil || recoverableGroupError(err) || IsReviewTimeout(err)) {
+	canKeepPartial := err == nil || recoverableGroupError(err) || IsReviewTimeout(err)
+	needsGroups := err != nil || !reusableRuleChecks(checks, catalog)
+	if canKeepPartial && (len(forms) > 0 || needsGroups) {
 		accepted := make(map[string]Result, len(checks))
 		putRuleResults(accepted, checks)
 		partial.Checks = orderedRules(accepted, catalog)
@@ -392,9 +421,6 @@ func (d *DeepSeek) continueDocument(ctx context.Context, file reviewedDocument, 
 		if ctx.Err() == nil && (err != nil || len(accepted) != len(catalog)) {
 			return d.continueGroups(ctx, file, forms, unit, observations, stage, scope, store, partial.Checks)
 		}
-	}
-	if len(forms) == 0 && ctx.Err() == nil && recoverableGroupError(err) {
-		return d.continueGroups(ctx, file, forms, unit, observations, stage, scope, store, nil)
 	}
 	if len(forms) != 0 {
 		err = withComparisonRuleGap(err, checks)

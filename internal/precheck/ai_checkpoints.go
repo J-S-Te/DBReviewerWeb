@@ -34,6 +34,7 @@ type aiExecution struct {
 	checkpointRules           map[string]checkpointProgress
 	savedRuleProgress         bool
 	aiTimeoutsWithoutProgress int
+	attempt                   int
 	modelStoreTimings         *[modelStoreOperationCount]modelStoreTiming
 	err                       error
 }

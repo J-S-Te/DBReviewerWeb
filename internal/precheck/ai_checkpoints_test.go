@@ -476,9 +476,9 @@ func TestCheckpointVisualProgressSurvivesRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	result, err := service.Get(ctx, filing, job.ID)
-	if err != nil || result.Status != "succeeded" || result.Source != "local_rules" ||
+	if err != nil || result.Status != "succeeded" || result.Source != "deepseek" ||
 		result.Coverage == nil || result.Coverage.Status != "partial" {
-		t.Fatalf("第三次无进展后应发布本地兜底和覆盖缺口：%+v，%v", result, err)
+		t.Fatalf("第三次无进展后应保留技术缺项和已核验的确定性字段：%+v，%v", result, err)
 	}
 }
 
@@ -507,7 +507,7 @@ func assertCheckpointResumeWait(t *testing.T, service *Service, filing, job stri
 	}
 }
 
-// assertTimeoutPublishedEvidence 用途 核对发布结果同时保留已验模型证据与本地规则发现。
+// assertTimeoutPublishedEvidence 用途 核对发布结果同时保留已验模型证据与独立的确定性字段发现。
 // 参数 t 为测试上下文，result 为从数据库读取的已终结批次。
 // 返回值 无。
 func assertTimeoutPublishedEvidence(t *testing.T, result Job) {

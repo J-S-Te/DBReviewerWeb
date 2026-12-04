@@ -109,7 +109,8 @@ func unpairedObjectNameComparison(raw []byte, sources []preparedSource, formDoc,
 	claim, ok := readRepairComparison(raw, SystemInformationRuleID, 1-len(serverItems))
 	selected := objectNameRepairSources(sources, refs)
 	if !ok || claim.Status != "match" && claim.Status != "conflict" ||
-		len(selected) != 2 || !hasObjectNameRepairHint(claim, sources, selected) {
+		len(selected) != 2 || (!hasObjectNameRepairHint(claim, sources, selected) &&
+		!explicitObjectNameComparison(claim)) {
 		return Result{}, false
 	}
 	reportResult, ok := independentObjectNameResult(raw, sources, reportDoc, serverItems)
@@ -121,6 +122,20 @@ func unpairedObjectNameComparison(raw []byte, sources []preparedSource, formDoc,
 	pending := Result{RuleID: SystemInformationRuleID, Status: "manual", Message: reportConclusionNameAssociationPending,
 		Evidence: refs, findings: []reviewFinding{finding}}
 	return mergeFollowupRule(reportResult, pending), true
+}
+
+// explicitObjectNameComparison 用途 识别失效引文所属子项，以原件生成待核回执。
+// 参数 claim 为本轮唯一比较条目，回包文字只用于辨认本轮比较范围。
+// 返回值 回包明确仅核对 R14 与表二 01 的对象名称时为真。
+func explicitObjectNameComparison(claim aiItem) bool {
+	if len(claim.Findings) != 1 || claim.Findings[0].Field != reportConclusionNameField {
+		return false
+	}
+	describesBothFields := func(text string) bool {
+		text = strings.ToUpper(strings.Join(strings.Fields(text), ""))
+		return strings.Contains(text, "R14") && strings.Contains(text, "表二01")
+	}
+	return describesBothFields(claim.Message) && describesBothFields(claim.Findings[0].Text)
 }
 
 // independentObjectNameResult 用途 在合并待核比较前独立核验报告单件结论。
