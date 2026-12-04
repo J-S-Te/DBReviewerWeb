@@ -94,7 +94,7 @@ func TestTopologySubcheckReportsUnverifiedScope(t *testing.T) {
 		Lines: []Line{{Location: "第 3 段", TopologyImages: []string{"image1.png"}}}}
 	ref := doc.evidenceAt("第 3 段 · 内嵌图像 image1.png", "防火墙 2 台")
 	ref.Kind = "image"
-	finding := reviewFinding{Field: topologyCountSubcheck, Kind: "checked", Subject: "防火墙", Evidence: []Evidence{ref}}
+	finding := reviewFinding{Field: topologyAssetCountField, Kind: "checked", Subject: "防火墙", Evidence: []Evidence{ref}}
 	coverage := AuditCoverage([]Document{doc}, BatchResult{}, []Result{{RuleID: "assets", findings: []reviewFinding{finding}}}, true)
 	AttachWordEvidenceAnchors([]Document{doc}, nil, coverage, nil)
 	var checked, uncovered bool
@@ -104,7 +104,7 @@ func TestTopologySubcheckReportsUnverifiedScope(t *testing.T) {
 				t.Fatalf("新增覆盖台账不应显示完整个人号码：%+v", check)
 			}
 		}
-		if check.Key == topologyCountSubcheck {
+		if check.Key == topologyAssetCountField {
 			checked = checked || check.Status == "checked"
 			uncovered = uncovered || check.Status == "insufficient_evidence" && len(check.Evidence) == 1 &&
 				check.Evidence[0].WordAnchor.Paragraph == 3
@@ -112,5 +112,146 @@ func TestTopologySubcheckReportsUnverifiedScope(t *testing.T) {
 	}
 	if !checked || !uncovered {
 		t.Fatalf("单设备已核对，未枚举图源范围仍需待核：%+v", coverage.Subchecks)
+	}
+}
+
+// TestTopologyCountPublishesOnePendingPerEvidenceGap 用途 复现同图同设备重复待核。
+// 参数 t 为含两个设备、不同图和独立位置待核的测试上下文。
+// 返回值 无。汇总、逐项和问题卡必须使用同一份数量结论。
+func TestTopologyCountPublishesOnePendingPerEvidenceGap(t *testing.T) {
+	const scope = "第 11 段 · 内嵌图像 image1.png"
+	doc := Document{AttachmentID: "report", Kind: report,
+		Lines: []Line{
+			{Location: "第 7 段", Text: "网络拓扑描述"},
+			{Location: "第 8 段", Text: "用户通过内部网络交换机访问系统，再通过边界防火墙。"},
+			{Location: "第 11 段", TopologyImages: []string{"image1.png"}},
+			{Location: "第 13 段", TopologyImages: []string{"image2.png"}},
+		},
+	}
+	image := doc.evidenceAt(scope, "内部网络区：核心交换机、业务服务器集群、REDIS缓存集群")
+	image.Kind, image.VisualRegionID = "image", "region"
+	brief := image
+	brief.Quote = "服务器/缓存集群台数待核。"
+	otherImage := image
+	otherImage.Location, otherImage.VisualRegionID = "第 13 段 · 内嵌图像 image2.png", "other"
+	makeCount := func(kind, subject, place, message string, refs ...Evidence) reviewFinding {
+		return reviewFinding{Code: "R02", Field: topologyAssetCountField, Kind: kind,
+			Subject: subject, Place: place, Text: message, Evidence: refs}
+	}
+	wide := makeCount("pending", "公共卫生云平台", "定级报告第11段拓扑图及第8段",
+		"定级报告第11段拓扑图中业务服务器集群、REDIS缓存集群等未标注台数，第8段正文也无设备数量，实际设备台数和部署位置待人工核对。", image)
+	narrow := makeCount("pending", "业务服务器集群、REDIS缓存集群", "报告第11段拓扑图·内部网络区",
+		"图中业务服务器集群、REDIS缓存集群未标注台数，正文第8段亦无数量，需人工核对实际台数", brief)
+	separate := makeCount("pending", "核心交换机", "内部网络区",
+		"图中核心交换机未标注台数，正文第8段亦无数量。", image)
+	sameElsewhere := narrow
+	sameElsewhere.Evidence, sameElsewhere.Place, sameElsewhere.Text = []Evidence{otherImage}, "第13段",
+		"第13段拓扑图中业务服务器集群、REDIS缓存集群未标注台数。"
+	location := reviewFinding{Code: "R02", Field: "topology_asset_location", Kind: "pending",
+		Subject: "防火墙", Text: "防火墙位置待核。", Evidence: []Evidence{image}}
+	checks := []Result{{RuleID: "assets", Status: "manual", TopologyStatus: topologyObserved,
+		Message: strings.Join([]string{wide.Text, narrow.Text,
+			"第11段拓扑图内部网络区列出业务服务器集群、REDIS缓存集群等，未标注台数，第8段正文也无数量，需人工核对实际台数。",
+			separate.Text, sameElsewhere.Text, location.Text}, "\n"),
+		findings: []reviewFinding{wide, separate, narrow, sameElsewhere, location}}}
+
+	AppendLocalTopologyEvidence(checks, []Document{doc})
+	coverage := AuditCoverage([]Document{doc}, BatchResult{}, checks, true)
+	issues := AuditIssues(checks, nil)
+	var counts, pending int
+	for _, subcheck := range coverage.Subchecks {
+		if subcheck.Key == topologyAssetCountField {
+			counts++
+		}
+	}
+	for _, issue := range issues {
+		if issue.Field == topologyAssetCountField {
+			pending++
+		}
+	}
+	if counts != 3 || pending != 3 || len(issues) != 4 || len(checks[0].TopologyComparisons) != 3 {
+		t.Fatalf("两张图上三个数量问题和一个独立位置问题应各出现一次：%+v；%+v", coverage.Subchecks, issues)
+	}
+	first := checks[0].TopologyComparisons[0]
+	if first.Subject != narrow.Subject || len(first.Evidence) != 2 ||
+		first.Evidence[0] != image || first.Evidence[1].Location != "第 8 段" ||
+		strings.Contains(checks[0].Message, "实际设备台数和部署位置") {
+		t.Fatalf("待核数量应保留原图和原件正文定位，不混入位置推测：%+v", checks[0])
+	}
+}
+
+// TestTopologyCountPublishesDeterministicFinding 用途 验证原件的确切数量直接结案。
+// 参数 t 为模型仍报待核、图文原件已明确两侧数量的测试上下文。
+// 返回值 无。确定性结论应进入逐项、主规则和问题卡。
+func TestTopologyCountPublishesDeterministicFinding(t *testing.T) {
+	for _, text := range []struct{ quote, status, checked string }{
+		{"业务区部署核心交换机 2 台。", "pass", "matched"},
+		{"业务区部署核心交换机 3 台。", "fail", "different"},
+		{"业务区有核心交换机图例。", "manual", "pending"},
+		{"报告部署核心交换机 3 台。", "manual", "pending"},
+	} {
+		doc := Document{AttachmentID: "report", Kind: report,
+			Lines: []Line{{Location: "第 9 段", TopologyImages: []string{"image1.png"}}}}
+		visual := doc.evidenceAt("第 9 段 · 内嵌图像 image1.png", "业务区核心交换机 2 台")
+		visual.Kind, visual.VisualRegionID = "image", "region"
+		written := doc.evidenceAt("第 8 段", text.quote)
+		const message = "核心交换机的图文数量需人工核实。"
+		checks := []Result{{RuleID: "assets", Status: "manual", TopologyStatus: topologyObserved, Message: message,
+			findings: []reviewFinding{{Code: "R02", Field: topologyAssetCountField, Kind: "pending",
+				Subject: "核心交换机", Text: message, Evidence: []Evidence{visual, written}}}}}
+		AppendLocalTopologyEvidence(checks, []Document{doc})
+		got := checks[0]
+		if got.Status != text.status || len(got.TopologyComparisons) != 1 ||
+			got.TopologyComparisons[0].Status != text.checked {
+			t.Errorf("确切原件状态为 %s，实际 %+v", text.status, got)
+		}
+	}
+}
+
+// TestTopologyCountPendingPreservesUnassignedScope 用途 保留没有归属证明的同名设备。
+// 参数 t 为同图两个已知区域及一条归属未知的待核测试上下文。
+// 返回值 无。先后顺序不能改变未知项的独立性。
+func TestTopologyCountPendingPreservesUnassignedScope(t *testing.T) {
+	const subject = "核心交换机"
+	image := Evidence{AttachmentID: "report", Location: "拓扑图", VisualRegionID: "region",
+		Kind: "image", Quote: "核心交换机"}
+	names := []string{"业务区", "管理区"}
+	for range 2 {
+		findings := []reviewFinding{{Kind: "pending", Field: topologyAssetCountField, Subject: subject,
+			Text: "图中核心交换机未标注台数。", Evidence: []Evidence{image}}}
+		for _, zone := range names {
+			finding := findings[0]
+			finding.Place = zone
+			findings = append(findings, finding)
+		}
+		if groups := groupTopologyCountGaps(findings); len(groups) != 3 {
+			t.Errorf("有两个不同区时，无归属的同名设备仍需独立待核：%+v", groups)
+		}
+		names[0], names[1] = names[1], names[0]
+	}
+}
+
+// TestTopologyCountPublicationPreservesIndependentPosition 用途 防止数量发布吞掉真实位置事项。
+// 参数 t 为已分区的数量待核及含独立位置描述的一组测试结果。
+// 返回值 无。位置事实和异区数量说明需要继续展示。
+func TestTopologyCountPublicationPreservesIndependentPosition(t *testing.T) {
+	const spot = "第 11 段 · 内嵌图像 image1.png"
+	doc := Document{AttachmentID: "report", Kind: report, Lines: []Line{
+		{Location: "第 11 段", TopologyImages: []string{"image1.png"}},
+	}}
+	img := doc.evidenceAt(spot, "业务区：核心交换机；管理区：核心交换机")
+	img.Kind, img.VisualRegionID = "image", "region"
+	const mixed = "图中核心交换机未标注台数，正文另记其部署位置为管理区，位置待核。"
+	const other = "第11段拓扑图管理区内，图中核心交换机未标注台数。"
+	const single = "图中核心交换机未标注台数。"
+	finding := reviewFinding{Kind: "pending", Field: topologyAssetCountField,
+		Subject: "核心交换机", Place: "业务区", Text: single, Evidence: []Evidence{img}}
+	mixedFinding := finding
+	mixedFinding.Text, mixedFinding.Place = mixed, ""
+	checks := []Result{{RuleID: "assets", Status: "manual", TopologyStatus: topologyObserved,
+		Message: strings.Join([]string{single, mixed, other}, "\n"), findings: []reviewFinding{finding, mixedFinding}}}
+	AppendLocalTopologyEvidence(checks, []Document{doc})
+	if !strings.Contains(checks[0].Message, mixed) || !strings.Contains(checks[0].Message, other) {
+		t.Fatalf("数量归并不能删除独立位置或另一区域待核：%s", checks[0].Message)
 	}
 }

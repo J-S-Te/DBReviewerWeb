@@ -230,6 +230,7 @@ func AppendLocalTopologyEvidence(results []Result, docs []Document) {
 	}
 	allObserved := check.TopologyStatus == topologyObserved && allReportTopologiesObserved(docs, *check)
 	clearStaleTopologyNotices(check, docs, allObserved)
+	publishTopologyCountFindings(check, docs)
 	publishTopologyComparisons(check)
 	if check.TopologyStatus == topologyObserved {
 		return

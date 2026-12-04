@@ -416,6 +416,9 @@ func issuesForCheck(check Result) []Issue {
 		issues = append(issues, Issue{RuleID: check.RuleID, Code: issueCode.FindString(line),
 			Kind: kind, Status: status, Message: line, Source: "summary", Evidence: refs})
 	}
+	if check.RuleID == "classification_date" {
+		return filterDateSummaryIssues(issues)
+	}
 	return issues
 }
 

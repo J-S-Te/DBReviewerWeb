@@ -5,8 +5,6 @@ import (
 	"strings"
 )
 
-const topologyCountSubcheck = "topology_asset_count"
-
 // AuditSubcheck 保存业务规则中的独立核验口径、范围、状态和真实原件证据。
 type AuditSubcheck struct {
 	RuleID   string     `json:"ruleId"`
@@ -135,7 +133,7 @@ func plannedTopologyCounts(doc Document) []AuditSubcheck {
 	}
 	checks := make([]AuditSubcheck, 0, len(targets))
 	for _, ref := range targets {
-		check := AuditSubcheck{RuleID: "assets", Key: topologyCountSubcheck, Title: "拓扑资产数量的核验范围",
+		check := AuditSubcheck{RuleID: "assets", Key: topologyAssetCountField, Title: "拓扑资产数量的核验范围",
 			Status: "insufficient_evidence", Message: "暂无可复核的同设备、同范围图文数量证据", target: ref}
 		if ref.Location != "" {
 			check.Evidence = []Evidence{ref}
@@ -166,7 +164,7 @@ func resolveAuditSubchecks(plan []AuditSubcheck, checks []Result) []AuditSubchec
 	for _, check := range checks {
 		if check.RuleID == "assets" {
 			for _, finding := range check.findings {
-				if finding.Field == topologyCountSubcheck && finding.Subject != "" {
+				if finding.Field == topologyAssetCountField && finding.Subject != "" {
 					counts = append(counts, finding)
 				}
 			}
@@ -177,7 +175,7 @@ func resolveAuditSubchecks(plan []AuditSubcheck, checks []Result) []AuditSubchec
 		scope := len(result)
 		result = append(result, entry)
 		for _, finding := range counts {
-			if entry.Key == topologyCountSubcheck && matchesTopologySubcheck(entry.target, finding) {
+			if entry.Key == topologyAssetCountField && matchesTopologySubcheck(entry.target, finding) {
 				item := entry
 				item.Title = "图文设备数量 · " + finding.Subject
 				if finding.Place != "" {
@@ -193,7 +191,12 @@ func resolveAuditSubchecks(plan []AuditSubcheck, checks []Result) []AuditSubchec
 				}
 			}
 		}
-		if len(result) > scope+1 {
+		if slices.ContainsFunc(result[scope+1:], func(item AuditSubcheck) bool {
+			return item.Status == "insufficient_evidence"
+		}) {
+			// 图范围已随具体设备待核呈现，避免把同一补证操作再算一次。
+			result = slices.Delete(result, scope, scope+1)
+		} else if len(result) > scope+1 {
 			result[scope].Message = "以下是已定位的设备，图中其余设备的数量覆盖仍需核对"
 		}
 	}
