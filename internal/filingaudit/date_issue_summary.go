@@ -8,6 +8,10 @@ import (
 const dateIndependentReviewNotice = "原件内有独立事项需继续核实"
 const dateFieldReviewNotice = "请核对本项实际字段与原件依据"
 const reportDateInChinese = `[0-9]{4}年[0-9]{1,2}月(?:[0-9]{1,2}日)?`
+const reportConstructionDateNote = `建设(?:时间|日期|年月)(?:为)?` + reportDateInChinese
+const reportSignatureDateNote = `(?:报告)?落款(?:日期|时间)?(?:为)?` + reportDateInChinese
+const filingCommissionDateNote = `(?:备案表)?(?:表二08)?(?:实际)?(?:投入运行|投运)(?:日期|时间)?(?:为)?` +
+	reportDateInChinese
 
 var compliantDateSequence = regexp.MustCompile(
 	`^(?:备案表)?(?:表二08)?(?:实际)?投入运行(?:日期|时间)(?:为)?(?:[0-9]{4}年[0-9]{1,2}月[0-9]{1,2}日|[0-9]{8})?` +
@@ -21,10 +25,15 @@ var unavailableDateComparison = regexp.MustCompile(
 		`(?:不作差异|不列为差异|不判不一致|无需补写|不作跨材料比对|不进行跨材料比对)$`)
 
 var reportDateContextNote = regexp.MustCompile(
-	`^(?:定级)?报告(?:仅|只)(?:有|载|写|记载)建设(?:时间|日期|年月)(?:为)?` + reportDateInChinese +
-		`(?:及|和|与)(?:报告)?落款(?:日期|时间)?(?:为)?` + reportDateInChinese +
-		`与(?:备案表)?(?:表二08)?(?:实际)?(?:投入运行|投运)(?:日期|时间)(?:为)?` +
-		reportDateInChinese + `(?:不冲突|无冲突)(?:不因(?:定级)?报告未单列定级(?:日期|时间)判不一致)?$`)
+	`^(?:定级)?报告(?:仅|只)(?:有|载|写|记载)` + reportConstructionDateNote +
+		`(?:及|和|与)` + reportSignatureDateNote + `与` + filingCommissionDateNote +
+		`(?:不冲突|无冲突)(?:不因(?:定级)?报告未单列定级(?:日期|时间)判不一致)?$`)
+
+var reportDatesNotComparableNote = regexp.MustCompile(
+	`^(?:定级)?报告(?:` + reportSignatureDateNote + `(?:及|和|与)?` + reportConstructionDateNote + `|` +
+		reportConstructionDateNote + `(?:及|和|与)?` + reportSignatureDateNote + `)` +
+		`未明确构成定级(?:日期|时间)?(?:或|及|与)(?:实际)?(?:投入运行|投运)(?:日期|时间)` +
+		`未发现与` + filingCommissionDateNote + `的可比矛盾$`)
 
 // filterDateSummaryIssues 用途 避免日期规则的合规说明、免比较说明及重复状态提示转成待办。
 // 参数 issues 为日期规则已提取的结构化事项与摘要条目。
@@ -55,5 +64,6 @@ func dateNonActionableSummary(issue Issue) bool {
 	}
 	text := auditIssueTextKey(issue.Message)
 	return compliantDateSequence.MatchString(text) ||
-		unavailableDateComparison.MatchString(text) || reportDateContextNote.MatchString(text)
+		unavailableDateComparison.MatchString(text) ||
+		reportDateContextNote.MatchString(text) || reportDatesNotComparableNote.MatchString(text)
 }

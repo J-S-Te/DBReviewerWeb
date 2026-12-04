@@ -24,7 +24,8 @@ func plannedCrossMaterialChecks(docs []Document) []AuditSubcheck {
 	multiple := len(forms) > 1 || len(reports) > 1
 	for _, formDoc := range forms {
 		reportDoc := identityReportForForm(formDoc, forms, reports)
-		if !sameDateComparisonObject(formDoc, reportDoc) ||
+		object := dateComparisonObject(formDoc, reportDoc)
+		if object == "" ||
 			!separateMaterialSources(formDoc.evidenceAt("", ""), reportDoc.evidenceAt("", "")) {
 			reportDoc = Document{}
 		}
@@ -33,7 +34,7 @@ func plannedCrossMaterialChecks(docs []Document) []AuditSubcheck {
 			checks = append(checks, check)
 		}
 		if reportDoc.Kind == report {
-			if check, ok := plannedFinalProtectionLevel(formDoc, reportDoc); ok {
+			if check, ok := plannedFinalProtectionLevel(formDoc, reportDoc, object); ok {
 				checks = append(checks, check)
 			}
 		}
@@ -95,9 +96,9 @@ func crossDateSubchecks(formDoc, reportDoc Document, scoped bool) []AuditSubchec
 }
 
 // plannedFinalProtectionLevel 用途 比较同一对象上两份材料的唯一实填最终等级。
-// 参数 formDoc、reportDoc 为已确认指向同一对象的备案表和报告，来源相互独立。
+// 参数 formDoc、reportDoc 为独立的备案表与报告，object 为已经认定的共同对象。
 // 返回值 双边原件支撑的结果及是否可以完成比较。
-func plannedFinalProtectionLevel(formDoc, reportDoc Document) (AuditSubcheck, bool) {
+func plannedFinalProtectionLevel(formDoc, reportDoc Document, object string) (AuditSubcheck, bool) {
 	left, formRef := uniqueProtectionGrade(reportedLevelFields(formDoc)["level"])
 	right, reportRef := uniqueProtectionGrade(readReportProtection(reportDoc).grades["level"])
 	if left == "" || right == "" || formRef.Location == "" || reportRef.Location == "" {
@@ -115,6 +116,8 @@ func plannedFinalProtectionLevel(formDoc, reportDoc Document) (AuditSubcheck, bo
 			Text: message, Evidence: outcome.Evidence, Source: "local_rules",
 		})
 	}
-	return plannedFieldSubcheck(formDoc, "protection_level", finalProtectionComparisonField,
-		"备案表与定级报告最终安全保护等级", outcome), true
+	check := plannedFieldSubcheck(formDoc, "protection_level", finalProtectionComparisonField,
+		"备案表与定级报告最终安全保护等级", outcome)
+	check.finding.Subject = object
+	return check, true
 }

@@ -195,6 +195,7 @@ func recordRequiredFieldGaps(coverage *Coverage) {
 // 参数 checks 为待发布规则结果，plan 为同一材料快照的字段回执。
 // 返回值 无。保留已有同源缺陷及其他审核结果。
 func ApplyProvenFieldSubchecks(checks []Result, plan []AuditSubcheck) {
+	reconcileR14FieldReceipts(checks, plan)
 	reconcileFilingCurrentReportLevel(checks, plan)
 	for _, item := range plan {
 		if item.RuleID == "classification_date" || item.ScopeKey == "" || item.Status != "issue_found" {

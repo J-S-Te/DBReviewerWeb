@@ -64,7 +64,7 @@ func settledFilingAuditField(check AuditSubcheck) bool {
 	case "filing_form_dates", "district_code", "filing_affiliation", filingObjectField,
 		filingCurrentCount, filingTotalCount, filingCountRelation, filingDataCaptionField:
 		return true
-	case personnelContactField, reportConclusionNameField, finalProtectionComparisonField,
+	case personnelContactField, reportConclusionNameField, finalProtectionComparisonField, filingCurrentReportLevelField,
 		crossDateFieldPrefix + "classification_date", crossDateFieldPrefix + "commission_date":
 		return localCrossMaterialCheck(check)
 	}
@@ -109,8 +109,11 @@ func (d *DeepSeek) localAuditPromptChecks(sources []preparedSource, rules []Rule
 
 // localCrossMaterialCheck 用途 验证本地结果包含可区分的双边原件依据。
 // 参数 check 为已按规则取得的核验回执。
-// 返回值 有两处独立原件实填证据时为真。
+// 返回值 有双方独立原件依据时为真。表一 14 的级别标签与分项计数分别引用。
 func localCrossMaterialCheck(check AuditSubcheck) bool {
+	if check.Key == filingCurrentReportLevelField {
+		return isProvenR14Receipt(check)
+	}
 	return len(check.Evidence) == 2 && separateMaterialSources(check.Evidence[0], check.Evidence[1])
 }
 

@@ -2,6 +2,7 @@ package filingaudit
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -150,5 +151,71 @@ func TestAuditPlanKeepsTableSixCaptionProof(t *testing.T) {
 		filingDataCaptionField, "issue_found")
 	if len(receipt.Evidence) != 2 || receipt.Evidence[1].Quote != doc.Lines[3].Text {
 		t.Fatalf("表六编号应保留真实标题证据：%+v", receipt)
+	}
+}
+
+// TestFilingCurrentLevelComparisonKeepsResidualObligations 用途 核对编号续审只扣除已证实的等级原子义务。
+// 参数 t 为包含多材料和模型漏项的合成流程测试上下文。
+// 返回值 无。
+func TestFilingCurrentLevelComparisonKeepsResidualObligations(t *testing.T) {
+	formDoc, reportDoc := filingCurrentCountLevelFixtures("测试业务系统", "第二级", "1个", "0个")
+	docs := []Document{formDoc, reportDoc}
+	model := &DeepSeek{localAuditPlan: localFilingAuditPlan(docs, Unit{})}
+	rules := []Rule{{ID: "object_number", Title: "定级对象编号"}}
+	input, sources := comparisonInput(nil, nil, []reviewedDocument{{doc: formDoc}}, reportDoc, rules, model.localAuditPlan)
+	input.Rules = rules
+	group := ruleGroup{rules: []string{"object_number"}, keywords: followupRuleKeywords("object_number", nil)}
+	sources = selectGroupSources(sources, group, nil)
+	server := model.scopeFollowupLocalChecks(&input, reportDoc, nil, sources)
+	receipt, ok := findCurrentLevelPromptReceipt(input.LocalChecks)
+	if !ok || !receipt.CrossMaterial || receipt.FilingFieldOnly || receipt.Status != "checked" ||
+		len(receipt.SourceIDs) != 3 {
+		t.Errorf("编号续审要收到一个有双边三处原件引文的确定性等级回执，实得 %+v", receipt)
+	}
+	if len(input.ServerComparisons) != 0 || len(server) != 0 || len(input.Rules) != 1 {
+		t.Fatal("已核等级不能替代整个编号规则比较")
+	}
+	otherRules := []Rule{{ID: "system_information", Title: "系统信息"}}
+	results, err := validateFollowupWithServerResults(t.Context(),
+		[]byte(`{"items":[],"comparisons":[]}`), sources, true, rules, nil, server)
+	var gap *comparisonRuleGap
+	if reusableRuleChecks(results, rules) || !errors.As(withComparisonRuleGap(err, results), &gap) ||
+		!slices.Contains(gap.titles, "定级对象编号") {
+		t.Fatalf("模型未返回剩余义务时要保持编号规则执行缺项，结果 %+v，错误 %v", results, err)
+	}
+	if _, ok := findCurrentLevelPromptReceipt(model.localAuditPromptChecks(sources, otherRules)); ok {
+		t.Fatal("已核等级不能移到其他规则")
+	}
+	withoutReport := slices.DeleteFunc(slices.Clone(sources), func(source preparedSource) bool {
+		return source.Ref.materialKey() == reportDoc.materialKey()
+	})
+	if _, ok := findCurrentLevelPromptReceipt(model.localAuditPromptChecks(withoutReport, rules)); ok {
+		t.Fatal("任一原件引文未送出时不能声明该回执已结清")
+	}
+}
+
+// findCurrentLevelPromptReceipt 用途 查找送给模型的表一 14 与报告 R14 明确回执。
+// 参数 checks 为模型请求携带的本地已核字段。
+// 返回值 字段回执以及是否实际出现。
+func findCurrentLevelPromptReceipt(checks []localAuditPromptCheck) (localAuditPromptCheck, bool) {
+	for _, check := range checks {
+		if check.Field == filingCurrentReportLevelField {
+			return check, true
+		}
+	}
+	return localAuditPromptCheck{}, false
+}
+
+// TestComparisonSourcesUseOnlyPairedCurrentLevel 用途 保证跨材料比较只复用已配对的表一 14 与 R14 证据。
+// 参数 t 为同一备案表和两个不同对象报告的测试上下文。
+// 返回值 无。另一对象的 R14 值不能当成当前备案表的已核字段原文。
+func TestComparisonSourcesUseOnlyPairedCurrentLevel(t *testing.T) {
+	formDoc, otherReport := filingCurrentCountLevelFixtures("另一业务系统", "第二级", "1个", "0个")
+	rules := []Rule{{ID: "object_number", Title: "定级对象编号"}}
+	_, sources := comparisonInput(nil, nil, []reviewedDocument{{doc: formDoc}}, otherReport, rules, localFilingAuditPlan([]Document{formDoc, otherReport}, Unit{}))
+	for _, source := range sources {
+		if source.Ref.AttachmentID == otherReport.AttachmentID && source.Ref.Location == otherReport.Lines[11].Location {
+			t.Fatalf("未经同对象原件核实的 R14 不应由本地优先证据注入比较请求：%+v", source.Ref)
+		}
 	}
 }

@@ -654,7 +654,7 @@ func (d *DeepSeek) requestFollowupGroup(ctx context.Context, file reviewedDocume
 	}
 	own, truncated := prepareDocumentSources(file.doc, &group)
 	observed := selectGroupSources(observations, group, nil)
-	last, allSources := comparisonInput(own, observed, forms, file.doc, rules)
+	last, allSources := comparisonInput(own, observed, forms, file.doc, rules, d.localAuditPlan)
 	last.RuleGroup, last.Rules = group.id, rules
 	var needed map[string]bool
 	last.FormReviews, needed = selectGroupReviews(last.FormReviews, rules)
