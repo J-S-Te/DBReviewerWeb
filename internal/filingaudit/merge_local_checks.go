@@ -3,29 +3,33 @@ package filingaudit
 import (
 	"slices"
 	"strings"
-	"time"
 )
 
-// ModelFallbackScope 用途 找出模型尚未完成的规则，并区分是否已有可用原件证据。
-// 参数 reviewed 为已经经过模型证据校验流程的逐项结果。
-// 返回值 按目录排列的缺项，以及是否至少有一项保留了模型校验通过的原件证据。
-func ModelFallbackScope(reviewed []Result) ([]Rule, bool) {
+// ModelRuleReceipts 用途 为缺少有效模型结果的规则保留明确、可统计的执行回执。
+// 参数 reviewed 为经过原件证据校验的模型结果。
+// 返回值 发布回执、缺模型结论的规则，以及是否至少有一项现成模型依据。
+func ModelRuleReceipts(reviewed []Result) ([]Result, []Rule, bool) {
+	byRule := make(map[string]Result, len(reviewed))
+	for _, check := range reviewed {
+		byRule[check.RuleID] = check
+	}
+	receipts := make([]Result, 0, len(catalog))
 	var missing []Rule
 	var hasEvidence bool
 	for _, rule := range catalog {
-		index := slices.IndexFunc(reviewed, func(check Result) bool { return check.RuleID == rule.ID })
-		if index < 0 {
-			missing = append(missing, rule)
-			continue
-		}
-		check := reviewed[index]
-		if !hasModelRuleDecision(check) {
-			missing = append(missing, rule)
-		}
+		check := byRule[rule.ID]
 		hasEvidence = hasEvidence ||
 			!slices.Contains(protectionMessageLines(check.Message), invalidEvidenceMessage) && hasAuditProof(check)
+		if !hasModelRuleDecision(check) {
+			missing = append(missing, rule)
+			check.RuleID = rule.ID
+			if check.Status != "manual" || strings.TrimSpace(check.Message) == "" {
+				check.Status, check.Message = "manual", incompleteReviewMessage
+			}
+		}
+		receipts = append(receipts, check)
 	}
-	return missing, hasEvidence
+	return receipts, missing, hasEvidence
 }
 
 // hasModelRuleDecision 用途 区分有效的逐项核验或待核意见和执行中断占位。
@@ -38,16 +42,6 @@ func hasModelRuleDecision(check Result) bool {
 	}
 	return (check.Status == "pass" || check.Status == "fail" || check.Status == "not_applicable") &&
 		hasAuditProof(check)
-}
-
-// EvaluateLocalFallback 用途 仅执行缺项对应的本地正文规则并保留既有模型结论。
-// 参数 reviewed 为已验证的模型结果，missing 为待补规则，docs、unit、asOf 为原件、名录及核对日期。
-// 返回值 按目录排序的合并结果，有原件证据的模型判定优先。
-func EvaluateLocalFallback(reviewed []Result, missing []Rule, docs []Document, unit Unit, asOf time.Time) []Result {
-	if len(missing) == 0 {
-		return reviewed
-	}
-	return MergeLocalChecks(reviewed, evaluateSelectedRules(docs, unit, asOf, missing))
 }
 
 // MergeLocalChecks 用途 按规则补入本地结果并保留已核验的模型结论。

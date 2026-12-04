@@ -149,7 +149,13 @@ type BatchResult struct {
 	SubcheckPlan         []AuditSubcheck        `json:"-"`
 	TopologyObservations []Evidence             `json:"topologyObservations,omitempty"`
 	comparisonFinished   bool
+	recoverableGap       error
 }
+
+// RecoverableReviewGap 用途 公开终审成功时仍需补查的前序模型缺项。
+// 参数 无。
+// 返回值 本轮可恢复的执行错误，终审已结清且无技术缺项时为空。
+func (batch BatchResult) RecoverableReviewGap() error { return batch.recoverableGap }
 
 // BatchProgress 被同步调用，用于记录当前批次处理阶段和逐件结果。
 type BatchProgress func(stage string, reviews []MaterialReview, total int) error
@@ -236,8 +242,9 @@ func (d *DeepSeek) AssessWithCheckpoints(ctx context.Context, docs []Document, u
 	}
 	hasReviewedChecks := slices.ContainsFunc(reviewed, func(item reviewedDocument) bool { return len(item.checks) != 0 })
 	partialFormat := hasReviewedChecks && ctx.Err() == nil && !errors.Is(err, ErrReviewCheckpoint) &&
-		(errors.Is(err, modelInvalid) || errors.Is(err, modelIncomplete))
+		recoverableGroupError(err)
 	if partialFormat {
+		batch.recoverableGap = err
 		if !hasVerifiedMaterialEvidence(reviewed) {
 			batch.Checks = retainedTimedOutChecks(reviewed)
 			return batch, errors.Join(ErrSummaryIncomplete, err)

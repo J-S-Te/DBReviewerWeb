@@ -52,15 +52,19 @@ func planIdentitySubchecks(docs []Document, unit Unit) []AuditSubcheck {
 				plan = append(plan, plannedFieldSubcheck(doc, UnitInformationRuleID, spec.key, spec.title, outcome))
 			}
 		}
-		// 先按同批所有已分类原件配对，避免筛掉 PDF 或不可读原件后出现伪一一对应。
-		paired := identityReportForForm(doc, forms, reports)
-		if !identityWordMaterial(paired) {
-			paired = Document{}
+		// 按同批全部原件选择候选，避免过滤不可读材料后出现伪一一对应。
+		candidate := identityReportForForm(doc, forms, reports)
+		// 唯一两件 Word 即使编号冲突，也可以在同一条待核回执展示双方原文。
+		if candidate.Kind == "" && len(forms) == 1 && len(reports) == 1 {
+			candidate = reports[0]
 		}
-		if recognized || identityReportAnchor(paired).Location != "" {
-			plan = append(plan, identityNameSubcheck(doc, paired))
-			if paired.Kind != "" {
-				pairedReports[paired.materialKey()] = true
+		if !identityWordMaterial(candidate) {
+			candidate = Document{}
+		}
+		if recognized || identityReportAnchor(candidate).Location != "" {
+			plan = append(plan, identityNameSubcheck(doc, candidate))
+			if candidate.Kind != "" {
+				pairedReports[candidate.materialKey()] = true
 			}
 		}
 	}
@@ -360,8 +364,12 @@ func identityNameSubcheck(formDoc, reportDoc Document) AuditSubcheck {
 	}
 	if len(names) != 1 || len(reportNames) != 1 ||
 		names[0].source.Location == "" || reportNames[0].source.Location == "" {
-		outcome.Manual = append(outcome.Manual, "缺少可定位且属于同一对象的备案表表二 01 或定级报告 R14 实填名称")
-		return plannedFieldSubcheck(scope, SystemInformationRuleID, reportConclusionNameField, title, outcome)
+		outcome.Manual = append(outcome.Manual, "对象归属待核，缺少可定位且属于同一对象的备案表表二 01 或定级报告 R14 实填名称")
+		check := plannedFieldSubcheck(scope, SystemInformationRuleID, reportConclusionNameField, title, outcome)
+		if len(names) == 0 && len(check.Evidence) != 0 {
+			check.target = check.Evidence[0]
+		}
+		return check
 	}
 	finding := reviewFinding{
 		Kind: "checked", Field: reportConclusionNameField, Code: "R14", Place: "R14 结论表",

@@ -116,9 +116,24 @@ func needsVisualFollowup(file reviewedDocument, check Result, image Image) bool 
 		!hasApprovedImageEvidence(file.doc, image, file.checks)
 }
 
+type imageObservationFailure struct {
+	location string
+	reason   error
+}
+
+type imageObservationGaps struct {
+	failures []imageObservationFailure
+	followup error
+}
+
+// Error 用途 标识有图像观察失败，同时允许评估同份材料的其他内容。
+// 参数 无。
+// 返回值 固定的技术缺项说明。
+func (*imageObservationGaps) Error() string { return "部分图像观察未取得模型结果" }
+
 // observeImages 用途为按需调用图像理解，失败或看不清时保留本地待核实状态。
 // 参数 ctx、doc、images 为上下文、所属材料与已授权局部图，store、progress 用于租约及阶段。
-// 返回值 可供同会话引用的观察、拓扑图的实际核验状态及任务错误。
+// 返回值 可供同会话引用的观察、拓扑状态，以及可分离的观察缺项或任务错误。
 func (d *DeepSeek) observeImages(ctx context.Context, doc Document, images []Image,
 	store ReviewCheckpoints, progress func(string) error,
 ) ([]preparedSource, string, error) {
@@ -130,11 +145,13 @@ func (d *DeepSeek) observeImages(ctx context.Context, doc Document, images []Ima
 	}
 	var observations []preparedSource
 	var states []string
+	var gaps imageObservationGaps
 	for i, image := range images {
 		source, err := d.observeImage(ctx, doc, image, i, store)
 		if err != nil {
 			var failure modelFailure
 			if errors.As(err, &failure) && ctx.Err() == nil {
+				gaps.failures = append(gaps.failures, imageObservationFailure{image.Location, err})
 				if isReportTopology(doc, image) {
 					states = append(states, topologyFailed)
 				}
@@ -148,6 +165,9 @@ func (d *DeepSeek) observeImages(ctx context.Context, doc Document, images []Ima
 		if source != nil && source.Ref.Quote != "" {
 			observations = append(observations, *source)
 		}
+	}
+	if len(gaps.failures) > 0 {
+		return observations, topologyOutcome(states), &gaps
 	}
 	return observations, topologyOutcome(states), nil
 }
@@ -184,7 +204,7 @@ func (d *DeepSeek) observeImage(ctx context.Context, doc Document, image Image, 
 			return nil, err
 		}
 	}
-	if observed.Value != "" {
+	if observed.Value != "" || observed.Status == topologyUnreadable {
 		if err := save(observed); err != nil {
 			return nil, err
 		}
@@ -268,6 +288,9 @@ func loadVisualObservation(ctx context.Context, store ReviewCheckpoints, key str
 	}
 	cached := previous.Checks[0]
 	ref := cached.Evidence[0]
+	if cached.TopologyStatus == topologyUnreadable && ref.Kind == "image_location" && ref.Location != "" {
+		return &visualObservation{Status: topologyUnreadable, refocus: cached.visualRefocus}, nil
+	}
 	fullObservation := cached.TopologyStatus == topologyObserved && ref.Kind == "image"
 	partialObservation := cached.TopologyStatus == topologyPartial && ref.Kind == "image_location"
 	if ref.Quote == "" || !fullObservation && !partialObservation {

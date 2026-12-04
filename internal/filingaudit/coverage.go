@@ -130,6 +130,27 @@ func AuditCoverage(docs []Document, batch BatchResult, checks []Result, finished
 	return coverage
 }
 
+// RecordUnexecutedModelRules 用途 把技术缺项写入最终覆盖，独立于原件确定性缺陷。
+// 参数 coverage 为发布覆盖，missing 为模型未能交付有效结论的规则。
+// 返回值 无。更新各规则执行状态并记录标题。
+func RecordUnexecutedModelRules(coverage *Coverage, missing []Rule) {
+	if len(missing) == 0 {
+		return
+	}
+	titles := make([]string, 0, len(missing))
+	keys := make(map[string]bool, len(missing))
+	for _, rule := range missing {
+		keys[rule.ID] = true
+		titles = append(titles, rule.Title)
+	}
+	for i, entry := range coverage.RuleExecutions {
+		if keys[entry.RuleID] {
+			coverage.RuleExecutions[i].Status = "execution_failed"
+		}
+	}
+	coverage.Add(Document{}, "审核规则", "AI 未完成规则核验："+strings.Join(titles, "、"))
+}
+
 // recordMaterialCoverage 用途 保留各独立原件无法解析、未审及视觉核验不足的位置。
 // 参数 coverage、doc、batch、checks 为覆盖记录、原件、逐件过程及终审结论。
 // 返回值 无。

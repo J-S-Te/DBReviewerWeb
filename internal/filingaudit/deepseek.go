@@ -254,6 +254,22 @@ func IsReviewTimeout(err error) bool {
 	return errors.Is(err, modelTimeout) || errors.Is(err, context.DeadlineExceeded)
 }
 
+var errModelRequestRejected = errors.New("模型服务拒绝该请求")
+
+// IsRetryableReviewGap 用途 标识模型未交付、截断或校验失败时可重新核验的技术缺项。
+// 参数 err 为本次模型审核返回的执行错误。
+// 返回值 允许在现有预算内续审时为真，缺少原件依据或预算已用尽时为假。
+func IsRetryableReviewGap(err error) bool {
+	if errors.Is(err, context.Canceled) || errors.Is(err, ErrReviewCheckpoint) ||
+		errors.Is(err, errModelRequestRejected) ||
+		errors.Is(err, ErrSummaryBudgetExhausted) || errors.Is(err, ErrModelBatchBudget) ||
+		errors.Is(err, ErrNoEvidence) || errors.Is(err, ErrNoReviewMaterials) || IsReviewTimeout(err) {
+		return false
+	}
+	return errors.Is(err, ErrSummaryIncomplete) || recoverableGroupError(err) ||
+		errors.Is(err, modelUnavailable) || errors.Is(err, modelRateLimited)
+}
+
 // complete 用途 发起模型请求，分别保存供应商结果和业务校验状态。
 // 参数 ctx、body 为请求生命周期和负载，validate 校验模型正文并判断证据是否需复核。
 // 返回值 模型正文和可安全展示的错误，终审截断时校验其中已完整返回的项。
@@ -343,6 +359,9 @@ func (d *DeepSeek) readCompletion(request *http.Request, usage *Usage) ([]byte, 
 		}
 		if response.StatusCode == http.StatusTooManyRequests {
 			return nil, modelRateLimited
+		}
+		if response.StatusCode >= http.StatusBadRequest && response.StatusCode < http.StatusInternalServerError {
+			return nil, errors.Join(modelUnavailable, errModelRequestRejected)
 		}
 		return nil, modelUnavailable
 	}

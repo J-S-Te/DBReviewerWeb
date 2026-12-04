@@ -163,6 +163,7 @@ func TestObjectNameComparisonKeepsUnresolvedIdentity(t *testing.T) {
 		completes bool
 	}{
 		{"名称配对无证据", true},
+		{"两次返回失效的引用编号", true},
 		{"报告缺乏单件证据", false},
 		{"比较涉及其他名称字段", false},
 	} {
@@ -246,6 +247,11 @@ func unresolvedNameComparisonModel(t *testing.T, location, name, independent, va
 			Message: "R14 结论表和表二 01 的定级对象名称不一致", Evidence: []aiCitation{own},
 			Findings: []aiFinding{{Kind: "cross_defect", Field: reportConclusionNameField,
 				Text: "R14 结论表和表二 01 的定级对象名称不一致", Evidence: []aiCitation{own}}}}
+		if variant == "两次返回失效的引用编号" {
+			invalid := []aiCitation{{SourceID: "非原件编号", Quote: "无效模型引文"}}
+			comparison.Evidence = invalid
+			comparison.Findings[0].Evidence = invalid
+		}
 		if variant == "报告缺乏单件证据" {
 			items[0] = aiItem{RuleID: SystemInformationRuleID, Status: "manual", Message: "报告内容待核实"}
 		}
