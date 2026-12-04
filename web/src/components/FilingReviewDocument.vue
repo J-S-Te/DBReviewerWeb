@@ -39,6 +39,8 @@ const layoutChoices = computed(() => documents.value.filter(document => document
   /\.docx?$/i.test(document.fileName)))
 const originalURL = computed(() => attachmentId.value ? attachmentURL(props.path, attachmentId.value) : '')
 const isPDF = computed(() => /\.pdf$/i.test(props.attachment?.fileName ?? ''))
+const evidencePage = computed(() => isPDF.value && props.target?.attachment.id === attachmentId.value
+  ? props.target.page : undefined)
 const layoutURL = computed(() => {
   const attachment = props.attachment
   if (!attachment) return ''
@@ -177,6 +179,10 @@ watch(layoutURL, () => {
   pageCount.value = 0
   layoutFailure.value = false
 })
+watch([layoutURL, () => props.target], () => {
+  const requestedPage = evidencePage.value
+  if (requestedPage && (!pageCount.value || requestedPage <= pageCount.value)) page.value = requestedPage
+}, { immediate: true })
 watch(textURL, () => void read(), { immediate: true })
 watch(activeWordLayout, keepWordLayout, { immediate: true })
 watch([() => props.target, documents, showLayout], () => void revealAnchor(), { flush: 'post' })
@@ -232,6 +238,10 @@ onBeforeUnmount(() => {
           <span aria-live="polite">第 {{ page }} / {{ pageCount }} 页</span>
           <button type="button" class="button neutral small" :disabled="page >= pageCount" @click="page++">下一页</button>
         </div>
+        <p v-if="evidencePage && pageCount" class="muted" role="status">
+          {{ evidencePage > pageCount ? '依据所指页码超出当前原件范围，请核对原件。'
+            : `依据位于第 ${evidencePage} 页，可结合右侧摘录核对。` }}
+        </p>
         <PdfPageCanvasViewer :key="layoutURL" :url="layoutURL" :page="page" :zoom="0" :rotation="0"
           @update:page="page = $event" @update:total="pageCount = $event" @failed="layoutFailure = true" />
       </template>

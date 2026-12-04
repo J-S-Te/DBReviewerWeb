@@ -87,6 +87,8 @@ onBeforeUnmount(() => request?.abort())
     </p>
     <FilingMaterialReview :path="path" :revision="revision" :attachments="attachments"
       :checks="precheck.checks" :source="precheck.job?.checkSource" :focus-evidence="focusEvidence(precheck.job)"
+      :job-id="precheck.checks?.length ? precheck.job?.id : undefined"
+      :can-review-issues="precheck.job?.status === 'succeeded' && !precheck.job.stale"
       @refresh="precheck.refresh(); load()" />
   </PrecheckPanel>
 </template>
