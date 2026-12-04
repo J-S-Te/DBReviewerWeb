@@ -707,13 +707,26 @@ func (d *DeepSeek) requestFollowupGroup(ctx context.Context, file reviewedDocume
 		}
 	}
 	splitOnLength := stage == ComparingMaterials && group.id == "assets_data" && len(rules) > 1
+	canRecordUnpairedName := stage == ComparingMaterials && len(forms) == 1 && len(rules) == 1 &&
+		rules[0].ID == SystemInformationRuleID && len(serverComparisons) == 0
+	var nameEvidenceReply []byte
 	err = d.runConversationRequestWithRepair(ctx, stage, wire, store, func(raw []byte) (bool, error) {
 		var validationErr error
 		results, validationErr = validateFollowupWithServerResults(ctx, raw, sources,
 			len(forms) > 0, rules, serverItems, serverComparisons)
 		missing := stage == ComparingMaterials && len(rules) == 1 && len(results) == 0
-		return missing || hasInvalidReviewEvidence(results), validationErr
+		invalidEvidence := hasInvalidReviewEvidence(results)
+		if canRecordUnpairedName && invalidEvidence && validationErr == nil {
+			nameEvidenceReply = raw
+		}
+		return missing || invalidEvidence, validationErr
 	}, correctiveVisualFollowupPrompt, splitOnLength, repair)
+	if err == nil && len(nameEvidenceReply) != 0 && hasInvalidReviewEvidence(results) {
+		if pending, ok := unpairedObjectNameComparison(nameEvidenceReply, sources,
+			forms[0].doc, file.doc, serverItems); ok {
+			results = []Result{pending}
+		}
+	}
 	if err == nil && stage == ComparingMaterials && len(rules) == 1 && !reusableRuleChecks(results, rules) {
 		err = modelIncomplete
 	}

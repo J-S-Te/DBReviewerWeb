@@ -81,6 +81,70 @@ func objectNameRepairProof(formDoc, reportDoc Document) (reviewFinding, bool) {
 	return proof, len(proof.Evidence) == 2 && (proof.Kind == "checked" || proof.Kind == "cross_defect")
 }
 
+// unpairedObjectNameComparison 用途 在名称引文续审仍失败时记录可独立定位的对象归属疑点。
+// 参数 raw、sources 为遭证据拒绝的特定回包和已发送原文，formDoc、reportDoc 为唯一候选原件，
+// 参数 serverItems 为本轮已核验并复用的报告单件结果。
+// 返回值 只在原格、原回包和独立报告条目均能核实时合并待核结果。
+func unpairedObjectNameComparison(raw []byte, sources []preparedSource, formDoc, reportDoc Document,
+	serverItems []Result,
+) (Result, bool) {
+	formNames, _ := filingTableTwoNames(formDoc)
+	reportNames := reportConclusionNames(reportDoc)
+	if len(formNames) != 1 || len(reportNames) != 1 {
+		return Result{}, false
+	}
+	formName, reportName := dateObjectName(formNames[0].text), dateObjectName(reportNames[0].text)
+	if formName == "" || reportName == "" || formName == reportName {
+		return Result{}, false
+	}
+	left, right := formNames[0].source, reportNames[0].source
+	if !locatedFilingCountEvidence(left) || !locatedFilingCountEvidence(right) || !separateMaterialSources(left, right) {
+		return Result{}, false
+	}
+	formNumber := identityObjectNumber(formDoc)
+	if formNumber != "" && formNumber == identityObjectNumber(reportDoc) {
+		return Result{}, false
+	}
+	refs := []Evidence{right, left}
+	claim, ok := readRepairComparison(raw, SystemInformationRuleID, 1-len(serverItems))
+	selected := objectNameRepairSources(sources, refs)
+	if !ok || claim.Status != "match" && claim.Status != "conflict" ||
+		len(selected) != 2 || !hasObjectNameRepairHint(claim, sources, selected) {
+		return Result{}, false
+	}
+	reportResult, ok := independentObjectNameResult(raw, sources, reportDoc, serverItems)
+	if !ok {
+		return Result{}, false
+	}
+	finding := reviewFinding{Kind: "pending", Field: reportConclusionNameField, Code: "R14",
+		Place: "R14 结论表", Text: reportConclusionNameAssociationPending, Source: "local_rules", Evidence: refs}
+	pending := Result{RuleID: SystemInformationRuleID, Status: "manual", Message: reportConclusionNameAssociationPending,
+		Evidence: refs, findings: []reviewFinding{finding}}
+	return mergeFollowupRule(reportResult, pending), true
+}
+
+// independentObjectNameResult 用途 在合并待核比较前独立核验报告单件结论。
+// 参数 raw、sources 为该次有效格式回包与原文，doc 为报告，serverItems 为已核验的单件结果。
+// 返回值 只含该报告证据的可用系统信息结论，缺依据返回假。
+func independentObjectNameResult(raw []byte, sources []preparedSource, doc Document, serverItems []Result) (Result, bool) {
+	checks := serverItems
+	if len(checks) == 0 {
+		own := slices.DeleteFunc(slices.Clone(sources), func(source preparedSource) bool {
+			return strings.HasPrefix(source.Prompt.ID, "F")
+		})
+		var err error
+		checks, err = validateScopedItems(raw, own, []Rule{{ID: SystemInformationRuleID}})
+		if err != nil {
+			return Result{}, false
+		}
+	}
+	if len(checks) != 1 || checks[0].RuleID != SystemInformationRuleID ||
+		!reusableIndependentReport(checks[0], doc.materialKey()) {
+		return Result{}, false
+	}
+	return checks[0], true
+}
+
 // objectNameRepairSources 用途 在首轮已允许引用的来源中取出双方实填原文。
 // 参数 sources 为首轮实际发送来源，refs 为报告和备案表各自的实填原文位置。
 // 返回值 只含双方必要原文的来源列表，任一来源未发送时为空。
