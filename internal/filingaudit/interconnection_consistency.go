@@ -11,9 +11,10 @@ const interconnectionConsistencyField = "filing_interconnection_consistency"
 const interconnectionReviewPending = "网络互联情况需按同一对象、范围和时点核对无互联声明与实际连接依据。"
 
 var selectedInterconnectionOption = regexp.MustCompile(selectedFilingOptionPrefix)
+var filingInterconnectionPeer = regexp.MustCompile("[（(]([^（）()]+)[）)]$")
 
 type interconnectionClaims struct {
-	present, absent []Evidence
+	present, absent, related []Evidence
 }
 
 // claimsInterconnectionConflict 用途 识别未标注字段的旧式互联冲突结论。
@@ -124,17 +125,17 @@ func reportClaims(doc Document, observations []Evidence) interconnectionClaims {
 	if !unique {
 		return interconnectionClaims{}
 	}
-	present, absent := reportInterconnectionClaims(doc)
+	claims := reportInterconnectionClaims(doc)
 	for _, ref := range observations {
 		if ref.materialKey() != doc.materialKey() || !topologyImageObservation(ref) ||
 			!currentVisualRegion(doc, "assets", ref) || !currentInterconnectionTopology(doc, ref, name) {
 			continue
 		}
 		if connected, _ := classifyInterconnectionText(ref.Quote); connected {
-			present = append(present, ref)
+			claims.present = append(claims.present, ref)
 		}
 	}
-	return interconnectionClaims{present, absent}
+	return claims
 }
 
 // currentInterconnectionTopology 用途 确认裁切属于报告中描述当前对象的拓扑段落。
@@ -184,6 +185,15 @@ func formInterconnectionSubchecks(doc Document, group filingSubcheckRows, other 
 		return []AuditSubcheck{interconnectionPending(doc, target.Location,
 			"定级报告有明确互联依据，请核对表二 07 的实际勾选或补填互联情况", other.present[:1])}
 	}
+	if len(claims.present) > 0 && len(other.related) > 0 &&
+		unresolvedInterconnectionPeer(claims.present, other.present) {
+		var refs evaluation
+		refs.addEvidence(claims.present...)
+		refs.addEvidence(other.related...)
+		refs.addEvidence(other.present...)
+		return []AuditSubcheck{interconnectionPending(doc, target.Location,
+			"已定位备案表的互联对象及报告的数据库连接，请核对两方记载是否为同一对端。", refs.Evidence)}
+	}
 	if len(claims.present) > 0 && len(other.present) == 0 && len(other.absent) == 0 && target.Location != "" {
 		return []AuditSubcheck{interconnectionPending(doc, target.Location,
 			"备案表明确勾选互联，报告中缺少可对照的当前连接依据，请核对对应链路", claims.present[:1])}
@@ -195,6 +205,25 @@ func formInterconnectionSubchecks(doc Document, group filingSubcheckRows, other 
 		return []AuditSubcheck{interconnectionAgreement(doc, claims.absent[0], other.absent[0], "两份材料均明确记载无网络互联")}
 	}
 	return nil
+}
+
+// unresolvedInterconnectionPeer 用途 判断已发现的数据库连接线索是否还需要核对表中具名的对端。
+// 参数 formRefs、reportRefs 为表二实际选项及报告明确的互联陈述。
+// 返回值 只有连接线索，或表中具名对端在报告确认的互联陈述中尚无对应时为真。
+func unresolvedInterconnectionPeer(formRefs, reportRefs []Evidence) bool {
+	if len(reportRefs) == 0 {
+		return true
+	}
+	return slices.ContainsFunc(formRefs, func(formRef Evidence) bool {
+		match := filingInterconnectionPeer.FindStringSubmatch(strings.TrimSpace(formRef.Quote))
+		if len(match) < 2 || comparable(match[1]) == "" {
+			return false
+		}
+		name := comparable(match[1])
+		return !slices.ContainsFunc(reportRefs, func(reportRef Evidence) bool {
+			return strings.Contains(comparable(reportRef.Quote), name)
+		})
+	})
 }
 
 // interconnectionAgreement 用途 记录两份原件对是否存在互联的共同结论。

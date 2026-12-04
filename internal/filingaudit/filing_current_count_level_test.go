@@ -1,6 +1,9 @@
 package filingaudit
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // TestFilingCurrentCountComparesOnlySameObjectFinalLevel 用途 验证表一 14 与 R14 的实填等级分别取证。
 // 参数 t 为同对象、缺项及歧义对照的测试上下文。
@@ -92,5 +95,76 @@ func TestFilingCurrentReportGradeRequiresR14Evidence(t *testing.T) {
 	doc.Lines[3].Text = "最终安全保护等级：第二级"
 	if level, _ := filingCurrentReportGrade(doc); level != "" {
 		t.Fatalf("R14 中多个明确最终值不一致时应交由后续核对，实际 %s", level)
+	}
+}
+
+// TestCurrentCountReceiptCorrectsMissingR14Summary 用途 验证发布时只关闭同一范围内已核实的 R14 缺失提示。
+// 参数 t 为正式本地回执与模型旧式和结构化结论的合成回归上下文。
+// 返回值 无。
+func TestCurrentCountReceiptCorrectsMissingR14Summary(t *testing.T) {
+	const missing = "定级报告结论表未见最终安全保护等级实填值，无法核对R14最终等级是否同为第二级。"
+	const action = "怎么处理：补充或核对定级报告R14最终安全保护等级后，与表一14第二级比对。"
+	const settledCount = "【已核对】表一 14 本次备案对象数为 1，表一 15 含本次的累计总数为 1。"
+	const other = "表一 15 第三级累计数量的实填值无法识别。"
+	const realConflict = "备案表表一 14 的第二级与报告 R14 最终安全保护等级第三级不一致。"
+	for _, test := range []struct {
+		name, reportLevel, message, wantStatus string
+		otherScope, typed                      bool
+		removed                                bool
+	}{
+		{"还原终态摘要", "第二级", missing + "\n" + action + "\n" + settledCount, "pass", false, false, true},
+		{"同句独立待核", "第二级", "表一 15 第三级累计数量的实填值无法识别，" + missing, "manual", false, true, true},
+		{"不同附件范围", "第二级", missing, "manual", true, false, false},
+		{"没有最终等级", "", missing, "manual", false, false, false},
+		{"存在真正等级不一致", "第三级", missing, "fail", false, false, true},
+		{"旧摘要还包含独立不一致", "第二级", missing + "\n" + action + "\n" + realConflict, "manual", false, false, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f, r := filingCurrentCountLevelFixtures("测试业务系统", test.reportLevel, "1个", "0个")
+			plan := PlanAuditSubchecks([]Document{f, r}, Unit{})
+			reportRef := r.evidenceAt(r.Lines[4].Location, "定级对象名称")
+			if test.otherScope {
+				reportRef.ScopeID = "另一报告成员"
+			}
+			result := []Result{{RuleID: "object_number", Status: "manual", Message: test.message,
+				Evidence: []Evidence{f.evidenceAt(f.Lines[1].Location, f.Lines[1].Text), reportRef}}}
+			if test.typed {
+				result[0].findings = []reviewFinding{{Field: filingCurrentReportLevelField,
+					Kind: "pending", Text: missing, Evidence: []Evidence{reportRef}}}
+			}
+			ApplyProvenFieldSubchecks(result, plan)
+			got := result[0]
+			if got.Status != test.wantStatus {
+				t.Errorf("状态应为 %s，实际 %+v", test.wantStatus, got)
+			}
+			for _, issue := range issuesForCheck(got) {
+				if test.removed && strings.Contains(issue.Message, "未见最终安全保护等级") {
+					t.Errorf("确证同一报告后应删除旧缺失待办：%+v", issue)
+				}
+			}
+			if test.removed && (strings.Contains(got.Message, "未见最终安全保护等级") ||
+				strings.Contains(got.Message, "补充或核对定级报告")) {
+				t.Errorf("应把旧说明替换为本地已核回执：%+v", got)
+			}
+			if test.removed && strings.Contains(test.message, "累计数量的实填值无法识别") &&
+				!strings.Contains(got.Message, strings.TrimSuffix(other, "。")) {
+				t.Errorf("同句中的其他待核不可一并删除：%+v", got)
+			}
+			if test.reportLevel == "第二级" && test.removed && !strings.Contains(got.Message, "两者一致") {
+				t.Errorf("应发布已核回执：%+v", got)
+			}
+			if test.reportLevel == "第三级" && !strings.Contains(got.Message, "两者不一致") {
+				t.Errorf("应发布真实的等级冲突：%+v", got)
+			}
+			if strings.Contains(test.message, realConflict) && !strings.Contains(got.Message, realConflict) {
+				t.Errorf("独立的矛盾表述仍需保留：%+v", got)
+			}
+			if test.otherScope && got.Message != missing {
+				t.Errorf("同附件不同范围不能用同一报告回执结清：%+v", got)
+			}
+			if test.reportLevel == "" && got.Message != missing {
+				t.Errorf("确实缺最终等级时应保留待核：%+v", got)
+			}
+		})
 	}
 }

@@ -56,8 +56,12 @@ func plannedPersonnelContact(formDoc, reportDoc Document) (AuditSubcheck, bool) 
 
 // crossDateSubchecks 用途 分别记录定级时间和投入运行日期的双边原件核对。
 // 参数 formDoc、reportDoc 为本次配对原件，scoped 表示批内存在多个候选范围。
-// 返回值 两个日期子项及可复查依据，未配对的日期保留待核。
+// 返回值 两个日期子项及可复查依据，仍待核时保留备案表实填日期。
 func crossDateSubchecks(formDoc, reportDoc Document, scoped bool) []AuditSubcheck {
+	var filingDates map[string][]value
+	if formDoc.Kind == form && formDoc.AttachmentID != "" {
+		filingDates = crossMaterialDateFields(formDoc)
+	}
 	var readings []crossDateResolution
 	if formDoc.Kind == form && reportDoc.Kind == report {
 		readings = localDateResolutions(formDoc, reportDoc)
@@ -69,6 +73,14 @@ func crossDateSubchecks(formDoc, reportDoc Document, scoped bool) []AuditSubchec
 			Status: "insufficient_evidence", Message: "缺少可确认属于同一对象、同一口径的双边实填日期"}
 		if scoped {
 			setFieldOccurrence(&check, formDoc, "")
+		}
+		var actual evaluation
+		for _, date := range filingDates[field.id] {
+			actual.addEvidence(date.source)
+		}
+		if len(actual.Evidence) != 0 {
+			check.Evidence = actual.Evidence
+			check.Message = "已定位备案表实填" + field.label + "，报告的同对象、同口径日期仍待核对。"
 		}
 		for _, entry := range readings {
 			if entry.finding.Field == key {
