@@ -13,6 +13,7 @@ import (
 const windowTextBudget = 22 << 10
 const windowSourceBudget = 360
 const minRulesForParallelWindowReview = 8
+const windowCoverageVersion = "verified-source-v2"
 
 const documentWindowPrompt = `
 【本轮仅限原件当前分块】
@@ -22,13 +23,15 @@ window.tableContext 是同一张表的原件首行，只用于辨认列和上下
 相邻分块会重复少量位置。使用相同字段和证据记录同一问题。区分本块未涉及与本块实际有关但无法证实的情况。`
 
 type reviewWindow struct {
-	Number       int                `json:"number"`
-	Total        int                `json:"total"`
-	First        string             `json:"first"`
-	Last         string             `json:"last"`
-	Table        int                `json:"table,omitempty"`
-	TableContext []tableContextCell `json:"tableContext,omitempty"`
-	grouped      bool
+	Number                int                        `json:"number"`
+	Total                 int                        `json:"total"`
+	First                 string                     `json:"first"`
+	Last                  string                     `json:"last"`
+	Table                 int                        `json:"table,omitempty"`
+	TableContext          []tableContextCell         `json:"tableContext,omitempty"`
+	MergedTableContext    []windowMergedTableContext `json:"mergedTableContext,omitempty"`
+	MissingTableRelations int                        `json:"missingTableRelations,omitempty"`
+	grouped               bool
 }
 
 type tableContextCell struct {
@@ -41,6 +44,17 @@ type tableContextCell struct {
 type documentWindowCoverage map[string][]string
 
 type documentWindowCoverageKey struct{}
+type documentWindowSnapshotKey struct{}
+
+// windowDocumentSnapshot 用途 使用完整原件及解析结构绑定分段结论的实际验证上下文。
+// 参数 ctx、doc 为当前材料上下文和包含原文定位的原件。
+// 返回值 当前原件摘要及编码错误。
+func windowDocumentSnapshot(ctx context.Context, doc Document) (string, error) {
+	if snapshot, _ := ctx.Value(documentWindowSnapshotKey{}).(string); snapshot != "" {
+		return snapshot, nil
+	}
+	return fingerprint(doc)
+}
 
 // withDocumentWindowCoverage 用途 将单件实际审核的原文范围带入补审规划。
 // 参数 ctx、coverage 为单件审核上下文和该件独有的覆盖记录。
@@ -57,20 +71,27 @@ func recordDocumentWindowCoverage(ctx context.Context, sources []preparedSource,
 	coverage.record(sources, checks)
 }
 
-// record 用途 登记有实质依据的结论，待核或无有效出处的规则继续留给后续分段。
+// record 用途 登记有实质依据的原文位置，已发送但未获证的片段继续留给后续分段。
 // 参数 sources、checks 为该次实际送审的出处和校验后的结论。
 // 返回值 无。
 func (coverage documentWindowCoverage) record(sources []preparedSource, checks []Result) {
 	if coverage == nil {
 		return
 	}
-	var checked []string
+	checked := make(map[materialKey]map[string][]Result)
 	for _, check := range checks {
-		if (check.Status == "pass" || check.Status == "fail" || check.Status == "not_applicable") &&
-			slices.ContainsFunc(check.Evidence, func(ref Evidence) bool {
-				return ref.Kind == "" && strings.TrimSpace(ref.Quote) != ""
-			}) {
-			checked = append(checked, check.RuleID)
+		if check.Status != "pass" && check.Status != "fail" && check.Status != "not_applicable" {
+			continue
+		}
+		for _, ref := range check.Evidence {
+			if ref.Kind != "" || strings.TrimSpace(ref.Quote) == "" {
+				continue
+			}
+			key := ref.materialKey()
+			if checked[key] == nil {
+				checked[key] = make(map[string][]Result)
+			}
+			checked[key][ref.Location] = append(checked[key][ref.Location], check)
 		}
 	}
 	if len(checked) == 0 {
@@ -89,8 +110,13 @@ func (coverage documentWindowCoverage) record(sources []preparedSource, checks [
 			continue
 		}
 		var added []string
-		for _, id := range checked {
-			if (source.Prompt.RuleID == "" || source.Prompt.RuleID == id) && !slices.Contains(coverage[key], id) {
+		for _, check := range checked[source.Ref.materialKey()][source.Ref.Location] {
+			id := check.RuleID
+			if (source.Prompt.RuleID == "" || source.Prompt.RuleID == id) &&
+				!slices.Contains(coverage[key], id) && !slices.Contains(added, id) &&
+				slices.ContainsFunc(check.Evidence, func(ref Evidence) bool {
+					return comparisonSourceContains(ref)(source)
+				}) {
 				added = append(added, id)
 			}
 		}
@@ -107,7 +133,7 @@ func (source preparedSource) windowCoverageKey() string {
 	if source.Ref.Kind != "" || source.Ref.Location == "" {
 		return ""
 	}
-	key, _ := fingerprint(source.Ref.AttachmentID, source.Ref.FileName, source.Ref.ScopeID,
+	key, _ := fingerprint(windowCoverageVersion, source.Ref.AttachmentID, source.Ref.FileName, source.Ref.ScopeID,
 		source.Ref.Location, source.Prompt.Text, source.Prompt.Structure, source.Prompt.Matrix, source.Prompt.RuleID)
 	return key
 }
@@ -223,11 +249,20 @@ func (d *DeepSeek) reviewFileWindows(ctx context.Context, file *reviewedDocument
 	progress BatchProgress, batch *BatchResult, store ReviewCheckpoints,
 ) error {
 	file.doc = suppressIndustryRemarkForModel(file.doc)
+	ctx = withAuditTraceMaterial(ctx, file.doc)
+	snapshot, err := windowDocumentSnapshot(ctx, file.doc)
+	if err != nil {
+		return err
+	}
+	ctx = context.WithValue(ctx, documentWindowSnapshotKey{}, snapshot)
 	coverage := maps.Clone(file.windowCoverage)
 	if coverage == nil {
 		coverage = make(documentWindowCoverage)
 	}
 	masked := maskedLineTexts(file.doc.Lines)
+	if d.config.TrialWindowRelationships {
+		ctx = withWindowTableLinks(ctx, file.doc, masked)
+	}
 	textBudget := windowTextBudget
 	if file.doc.Kind == form {
 		textBudget = groupedSourceTextBudget
@@ -237,12 +272,13 @@ func (d *DeepSeek) reviewFileWindows(ctx context.Context, file *reviewedDocument
 	if batch.Coverage == nil {
 		batch.Coverage = &Coverage{Status: "complete"}
 	}
+	next := 0
+	defer func() {
+		d.recordUnsentDocumentWindows(ctx, file.doc, unit, batch, windows, next, firstTableRows, coverage)
+	}()
 	var incomplete error
 	for i, lines := range windows {
-		meta := reviewWindow{Number: i + 1, Total: len(windows), First: lines[0].Location, Last: lines[len(lines)-1].Location}
-		if loc := lines[0].Structure; loc != nil && loc.Row > 1 && len(firstTableRows[loc.Table]) != 0 {
-			meta.Table, meta.TableContext = loc.Table, firstTableRows[loc.Table]
-		}
+		meta := documentWindowMetadata(lines, i, len(windows), firstTableRows)
 		states := batch.Materials
 		state := &states[index]
 		state.ActiveGroup = "原文分段 " + strconv.Itoa(meta.Number) + "/" + strconv.Itoa(meta.Total)
@@ -250,6 +286,8 @@ func (d *DeepSeek) reviewFileWindows(ctx context.Context, file *reviewedDocument
 			return err
 		}
 		review, truncated, err := d.assessDocumentWindow(ctx, file.doc, lines, meta, unit, store, coverage)
+		batch.WindowLedger = append(batch.WindowLedger, review.WindowLedger...)
+		next = i + 1
 		file.checks = mergeWindowFindings(file.checks, review.Checks)
 		if err == nil {
 			file.includeIndustry(review.IndustryType)
@@ -258,13 +296,14 @@ func (d *DeepSeek) reviewFileWindows(ctx context.Context, file *reviewedDocument
 		if meta.Last != meta.First {
 			location += " 至 " + meta.Last
 		}
-		if err != nil || truncated {
+		if slices.ContainsFunc(review.WindowLedger, func(window WindowReviewCoverage) bool {
+			return window.MissingTableRelations != 0
+		}) {
+			batch.Coverage.Add(file.doc, location, "该原文分段的合并单元格关系无法完整核验")
+		} else if err != nil || truncated {
 			batch.Coverage.Add(file.doc, location, "该原文分段未完成模型核验")
 		}
 		if ctx.Err() != nil {
-			if i+1 < len(windows) {
-				batch.Coverage.Add(file.doc, windows[i+1][0].Location, "后续原文分段尚未送审")
-			}
 			return ctx.Err()
 		}
 		if IsReviewTimeout(err) {
@@ -287,12 +326,86 @@ func (d *DeepSeek) reviewFileWindows(ctx context.Context, file *reviewedDocument
 	return incomplete
 }
 
+// documentWindowMetadata 用途 按窗口原有首尾定位和续表关系建立请求元数据。
+// 参数 lines、index、total、firstTableRows 为窗口原文、序号、总数及已读取表头。
+// 返回值 本窗口的脱敏前定位、表头和序号。
+func documentWindowMetadata(lines []Line, index, total int, firstTableRows map[int][]tableContextCell) reviewWindow {
+	meta := reviewWindow{Number: index + 1, Total: total, First: lines[0].Location, Last: lines[len(lines)-1].Location}
+	if loc := lines[0].Structure; loc != nil && loc.Row > 1 {
+		if header := firstTableRows[loc.Table]; len(header) != 0 {
+			meta.Table, meta.TableContext = loc.Table, header
+		}
+	}
+	return meta
+}
+
+// recordUnsentDocumentWindows 用途 保留被进度、取消或存储中断的后续窗口应审范围。
+// 参数 ctx、file、unit、batch 为任务、原件、名录和批次，windows、next、headers、coverage 为既有窗口划分、待发序号、表头和已审范围。
+// 返回值 无。无法登记的范围仍按原位置记录技术缺口。
+func (d *DeepSeek) recordUnsentDocumentWindows(ctx context.Context, file Document, unit Unit, batch *BatchResult,
+	windows [][]Line, next int, headers map[int][]tableContextCell, coverage documentWindowCoverage,
+) {
+	if next >= len(windows) {
+		return
+	}
+	batch.Coverage.Add(file, windows[next][0].Location, "后续原文分段尚未送审")
+	for index := next; index < len(windows); index++ {
+		lines := windows[index]
+		meta := documentWindowMetadata(lines, index, len(windows), headers)
+		plan, err := d.planDocumentWindow(ctx, file, lines, meta, unit, coverage)
+		if err == nil {
+			batch.WindowLedger = append(batch.WindowLedger, plan.tracker.receipts(nil)...)
+		}
+	}
+}
+
 // assessDocumentWindow 用途 在原有全局请求并发、租约和输出重试约束下审核一块原文。
 // 参数 ctx、file、lines、meta、unit、store、coverage 为任务、原件、分块范围、名录、检查点和已审原文。
 // 返回值 已核验分块结论和行业、分块输入是否仍被裁剪及执行错误。
 func (d *DeepSeek) assessDocumentWindow(ctx context.Context, file Document, lines []Line, meta reviewWindow,
 	unit Unit, store ReviewCheckpoints, coverage documentWindowCoverage,
-) (BatchResult, bool, error) {
+) (review BatchResult, incomplete bool, err error) {
+	plan, err := d.planDocumentWindow(ctx, file, lines, meta, unit, coverage)
+	if err != nil {
+		return BatchResult{}, false, err
+	}
+	defer func() {
+		review.WindowLedger = plan.tracker.receipts(nil)
+	}()
+	if len(plan.sources) == 0 {
+		return BatchResult{}, true, ErrNoEvidence
+	}
+	if len(plan.rules) == 0 {
+		return BatchResult{}, false, nil
+	}
+	wire, err := d.requestBodyWithWindowPlan(plan, unit, file.Kind, plan.meta, plan.rules)
+	if err != nil {
+		return BatchResult{}, plan.tracker.truncated, err
+	}
+	if len(wire) > 240<<10 {
+		return BatchResult{}, true, nil
+	}
+	review, err = d.runPreparedDocumentWindow(ctx, file, unit, store, plan, wire)
+	if plan.meta.MissingTableRelations == 0 {
+		coverage.record(plan.sources, review.Checks)
+	}
+	return review, !plan.tracker.complete() || !reusableRuleChecks(review.Checks, plan.rules), err
+}
+
+type documentWindowPlan struct {
+	meta             reviewWindow
+	sources          []preparedSource
+	fullRules, rules []Rule
+	tracker          *windowLedgerTracker
+	grades           []windowGradeObligation
+}
+
+// planDocumentWindow 用途 生成一次长文分块的原文、共同阅读语境和稳定审核范围。
+// 参数 ctx、file、lines、meta、unit、coverage 为任务、原件、分块范围及名录和已审记录。
+// 返回值 分块实际输入、应审范围、覆盖记录器及摘要计算错误。
+func (d *DeepSeek) planDocumentWindow(ctx context.Context, file Document, lines []Line, meta reviewWindow,
+	unit Unit, coverage documentWindowCoverage,
+) (documentWindowPlan, error) {
 	part := Document{AttachmentID: file.AttachmentID, FileName: file.FileName,
 		Kind: file.Kind, ScopeID: file.ScopeID, Lines: lines}
 	sources, truncated := prepareAISources(part)
@@ -300,91 +413,144 @@ func (d *DeepSeek) assessDocumentWindow(ctx context.Context, file Document, line
 	maskProofSourceNumbers(sources, numbers)
 	meta.First = maskKnownPlatformNumbers(meta.First, numbers)
 	meta.Last = maskKnownPlatformNumbers(meta.Last, numbers)
+	if d.config.TrialWindowRelationships {
+		links, cached := ctx.Value(windowTableLinksKey{}).(windowTableLinks)
+		if !cached {
+			links = documentWindowTableLinks(file, maskedLineTexts(file.Lines))
+		}
+		includeWindowTableRelations(&meta, lines, sources, links)
+	}
 	for index := range sources {
-		// 只向模型发送当前分块，服务端仍用同一原件的完整正文复核实际字段。
+		// 保持发送范围为当前分块，服务端仍按完整原件核实实际字段。
 		sources[index].OriginalText = file.Lines
 	}
-	if len(sources) == 0 {
-		return BatchResult{}, truncated, ErrNoEvidence
-	}
 	fullRules := documentRules(file.Kind)
+	grades := planWindowGradeObligations(file, sources, truncated)
 	rules := fullRules
-	// 表格续块的首行只作为不可引用的语境，没有已经送审的定位证明时完整补审。
-	if !truncated && len(meta.TableContext) == 0 {
-		rules = uncoveredWindowRules(coverage, sources, rules)
+	if !d.config.ReuseExactWindowWork && !truncated && len(meta.TableContext) == 0 &&
+		!meta.hasTableRelationships() && len(sources) != 0 {
+		uncovered := uncoveredWindowRules(coverage, sources, rules)
+		rules = slices.DeleteFunc(slices.Clone(fullRules), func(rule Rule) bool {
+			if len(grades) != 0 && rule.ID == "protection_level" {
+				return false
+			}
+			return !slices.ContainsFunc(uncovered, func(candidate Rule) bool { return rule.ID == candidate.ID })
+		})
 	}
-	if len(rules) == 0 {
-		return BatchResult{}, false, nil
-	}
-	wire, err := d.requestBodyWithWindow(sources, unit, file.Kind, true, &meta, rules)
+	snapshot, err := windowDocumentSnapshot(ctx, file)
 	if err != nil {
-		return BatchResult{}, truncated, err
+		return documentWindowPlan{}, err
 	}
-	if len(wire) > 240<<10 {
-		return BatchResult{}, true, nil
-	}
-	key, err := materialFingerprint(file.ScopeID, checkpointProtocol, "document-window",
-		file.AttachmentID, file.FileName, unit, wire)
+	tracker, err := newWindowLedgerTracker(snapshot, lines, sources, meta, unit, rules, grades, truncated)
 	if err != nil {
-		return BatchResult{}, truncated, err
+		return documentWindowPlan{}, err
+	}
+	tracker.coverage.AttachmentID, tracker.coverage.ScopeID = file.AttachmentID, file.ScopeID
+	tracker.coverage.FileName = maskKnownPlatformNumbers(maskPersonalData(file.FileName), numbers)
+	tracker.coverage.First, tracker.coverage.Last = maskPersonalData(meta.First), maskPersonalData(meta.Last)
+	return documentWindowPlan{meta: meta, sources: sources, fullRules: fullRules, rules: rules, tracker: tracker, grades: grades}, nil
+}
+
+// runPreparedDocumentWindow 用途 用原有检查点和同批完全重复执行复用范围一致的窗口结果。
+// 参数 ctx、file、unit、store、plan、wire 为审核上下文、原件、单位、检查点、规划和基准请求。
+// 返回值 当前窗口结论及错误。耗尽的义务留在既有规则组检查点。
+func (d *DeepSeek) runPreparedDocumentWindow(ctx context.Context, file Document, unit Unit,
+	store ReviewCheckpoints, plan documentWindowPlan, wire []byte,
+) (BatchResult, error) {
+	input := []any{checkpointProtocol, "document-window", file.AttachmentID, file.FileName, unit, wire}
+	if d.config.ReuseExactWindowWork {
+		input = append(input, windowCoverageVersion, plan.tracker.coverage.MaterialDigest)
+	}
+	if d.config.TrialWindowOutputBudget {
+		input = append(input, windowOutputTrialProtocol)
+	}
+	if plan.meta.hasTableRelationships() {
+		input = append(input, windowTableRelationsProtocol)
+	}
+	key, err := materialFingerprint(file.ScopeID, input...)
+	if err != nil {
+		return BatchResult{}, err
 	}
 	if store != nil {
 		cached, hit, err := store.Load(ctx, key)
-		if err != nil || hit && reusableRuleChecks(cached.Checks, rules) {
-			if err == nil {
-				coverage.record(sources, cached.Checks)
+		if err != nil {
+			return BatchResult{}, err
+		}
+		if hit && reusableRuleChecks(cached.Checks, plan.rules) {
+			checks, same := plan.tracker.restore(cached, plan.rules)
+			if same && plan.tracker.complete() && reusableRuleChecks(checks, plan.rules) {
+				return cached, nil
 			}
-			return cached, truncated, err
 		}
 	}
 	store = serializeReviewCheckpoints(store)
-	scope, grouped, err := d.windowGroupRoute(ctx, file, unit, meta, sources, fullRules, rules, wire, store)
+	execute := func() (BatchResult, error) {
+		runCtx := withUsageScope(ctx, key, "")
+		review, err := d.executeDocumentWindow(runCtx, file, unit, plan, wire, store)
+		review.Checks = plan.tracker.appendGradeFindings(review.Checks)
+		review.WindowLedger = plan.tracker.receipts(nil)
+		if err == nil && store != nil && plan.tracker.complete() && reusableRuleChecks(review.Checks, plan.rules) {
+			err = store.Save(runCtx, key, review)
+		}
+		return review, err
+	}
+	if !d.config.ReuseExactWindowWork {
+		return execute()
+	}
+	review, err := d.windowWork.run(ctx, documentWindowDuty, key, execute)
+	if len(review.WindowLedger) != 0 {
+		plan.tracker.restore(review, plan.rules)
+	}
+	review.Checks = slices.Clone(review.Checks)
+	return review, err
+}
+
+// executeDocumentWindow 用途 在实际原文和共同阅读上下文不变时路由窗口请求。
+// 参数 ctx、file、unit、plan、wire、store 为任务、原件、名录、范围、基准请求和检查点。
+// 返回值 窗口内独立获证的结论，以及可能中断核验的错误。
+func (d *DeepSeek) executeDocumentWindow(ctx context.Context, file Document, unit Unit, plan documentWindowPlan,
+	wire []byte, store ReviewCheckpoints,
+) (BatchResult, error) {
+	meta, sources, rules := plan.meta, plan.sources, plan.rules
+	scope, grouped, err := d.windowGroupRoute(ctx, file, unit, plan, wire, store)
 	if err != nil {
-		return BatchResult{}, truncated, err
+		return BatchResult{}, err
 	}
 	var review BatchResult
 	if !grouped {
-		review, err = d.requestDocumentWindow(ctx, wire, sources, rules, store)
-		grouped = len(rules) > 1 && canNarrowModelRequest(err)
+		requestCtx := withWindowLedgerRequest(ctx, plan.tracker, rules, d.localAuditPromptChecks(sources, rules))
+		review, err = d.requestDocumentWindow(requestCtx, wire, sources, rules, store)
+		if len(rules) < 2 || !canNarrowModelRequest(err) || (store != nil && scope == "") {
+			return review, err
+		}
 	}
-	if grouped {
-		accepted := make(map[string]Result, len(rules))
-		putRuleResults(accepted, review.Checks)
-		missing := slices.DeleteFunc(slices.Clone(rules), func(rule Rule) bool {
-			return accepted[rule.ID].RuleID != ""
-		})
-		groupWindow := meta
-		groupWindow.grouped = true
-		var followup BatchResult
-		followup, err = d.reviewWindowRuleGroups(ctx, scope, fullRules, missing, store,
-			func(callCtx context.Context, pending []Rule, wideFirstRequest bool) ([]Result, error) {
-				request, err := d.requestBodyWithWindow(sources, unit, file.Kind, true, &groupWindow, pending)
+	accepted := make(map[string]Result, len(rules))
+	putRuleResults(accepted, review.Checks)
+	missing := slices.DeleteFunc(slices.Clone(rules), func(rule Rule) bool {
+		return accepted[rule.ID].RuleID != ""
+	})
+	meta.grouped = true
+	followup, err := d.reviewWindowRuleGroups(ctx, scope, plan.fullRules, missing, store, plan.tracker,
+		func(callCtx context.Context, pending []Rule, wideFirstRequest bool) ([]Result, error) {
+			request, err := d.requestBodyWithWindowPlan(plan, unit, file.Kind, meta, pending)
+			if err != nil {
+				return nil, err
+			}
+			if wideFirstRequest {
+				request, err = d.firstWindowGroupRequest(request, file, plan, pending)
 				if err != nil {
 					return nil, err
 				}
-				// 适度增加首发余量不改变原文窗以及分组检查点所用的请求指纹。
-				if wideFirstRequest {
-					budget := windowGroupOutputBudget(file.Kind, pending)
-					request, err = d.expandDefaultDocumentOutputBudget(request, file.Kind, budget)
-					if err != nil {
-						return nil, err
-					}
-				}
-				return d.completeScopedReview(callCtx, ReviewingMaterials, request, sources, pending, store)
-			})
-		putRuleResults(accepted, followup.Checks)
-		review.Checks = orderedRules(accepted, rules)
-		if followup.IndustryType != "" {
-			review.IndustryType = followup.IndustryType
-		}
+			}
+			callCtx = withWindowLedgerRequest(callCtx, plan.tracker, pending, d.localAuditPromptChecks(sources, pending))
+			return d.completeScopedReview(callCtx, ReviewingMaterials, request, sources, pending, store)
+		})
+	putRuleResults(accepted, followup.Checks)
+	review.Checks = orderedRules(accepted, rules)
+	if followup.IndustryType != "" {
+		review.IndustryType = followup.IndustryType
 	}
-	if err == nil || grouped {
-		coverage.record(sources, review.Checks)
-	}
-	if err == nil && store != nil && reusableRuleChecks(review.Checks, rules) {
-		err = store.Save(ctx, key, review)
-	}
-	return review, truncated || !reusableRuleChecks(review.Checks, rules), err
+	return review, err
 }
 
 // requestDocumentWindow 用途 按原输出额度和校验方式审核规则量较小的单个原文窗口。
@@ -407,26 +573,55 @@ func (d *DeepSeek) requestDocumentWindow(ctx context.Context, wire []byte, sourc
 	return review, err
 }
 
+// requestBodyWithWindowPlan 用途 为本轮窗口规则加入完整来源和可核验的独立子项。
+// 参数 plan、unit、kind、meta、rules 为窗口计划、名录、文档类别、窗口元数据和规则组。
+// 返回值 实际模型载荷及编码错误。
+func (d *DeepSeek) requestBodyWithWindowPlan(plan documentWindowPlan, unit Unit, kind string,
+	meta reviewWindow, rules []Rule,
+) ([]byte, error) {
+	wire, err := d.requestBodyWithWindow(plan.sources, unit, kind, true, &meta, rules)
+	if err != nil {
+		return nil, err
+	}
+	wire, err = addWindowGradeObligations(wire, plan.grades, rules)
+	if err != nil {
+		return nil, err
+	}
+	return addWindowTableRelationshipPrompt(wire, meta)
+}
+
 // windowGroupRoute 用途 为较宽的原文窗口选择分组，续领时保持相同分组检查点。
-// 参数 ctx、file、unit、meta、sources 为任务、材料、名录、原文位置和本次证据。
-// 参数 fullRules、rules、wire、store 为完整和待审规则、当前请求及检查点。
+// 参数 ctx、file、unit、plan、wire、store 为任务、材料、名录、计划、当前请求及检查点。
 // 返回值 稳定分组范围、是否按组审核以及可能的编码或存储错误。
-func (d *DeepSeek) windowGroupRoute(ctx context.Context, file Document, unit Unit, meta reviewWindow,
-	sources []preparedSource, fullRules, rules []Rule, wire []byte, store ReviewCheckpoints,
+func (d *DeepSeek) windowGroupRoute(ctx context.Context, file Document, unit Unit, plan documentWindowPlan,
+	wire []byte, store ReviewCheckpoints,
 ) (string, bool, error) {
-	planned := len(rules) >= minRulesForParallelWindowReview
+	planned := len(plan.rules) >= minRulesForParallelWindowReview
 	if file.Kind != form && file.Kind != report || !planned && store == nil {
 		return "", false, nil
 	}
-	if len(rules) != len(fullRules) {
+	if len(plan.rules) != len(plan.fullRules) {
 		var err error
-		wire, err = d.requestBodyWithWindow(sources, unit, file.Kind, true, &meta, fullRules)
+		wire, err = d.requestBodyWithWindowPlan(plan, unit, file.Kind, plan.meta, plan.fullRules)
 		if err != nil {
 			return "", false, err
 		}
 	}
-	scope, err := materialFingerprint(file.ScopeID, checkpointProtocol, "document-window-groups",
-		file.AttachmentID, file.FileName, unit, wire)
+	snapshot, err := windowDocumentSnapshot(ctx, file)
+	if err != nil {
+		return "", false, err
+	}
+	input := []any{checkpointProtocol, "document-window-groups", file.AttachmentID, file.FileName, unit, wire}
+	if d.config.ReuseExactWindowWork {
+		input = append(input, windowCoverageVersion, snapshot)
+	}
+	if d.config.TrialWindowOutputBudget {
+		input = append(input, windowOutputTrialProtocol)
+	}
+	if plan.meta.hasTableRelationships() {
+		input = append(input, windowTableRelationsProtocol)
+	}
+	scope, err := materialFingerprint(file.ScopeID, input...)
 	if err != nil {
 		return "", false, err
 	}
@@ -435,11 +630,11 @@ func (d *DeepSeek) windowGroupRoute(ctx context.Context, file Document, unit Uni
 }
 
 // reviewWindowRuleGroups 用途 将待审规则分两组并行核验，同一组的完成条目单独保存。
-// 参数 ctx、scope、fullRules、rules、store 为任务、窗口指纹、完整目录、待审规则及存储。
+// 参数 ctx、scope、fullRules、rules、store、tracker 为任务、窗口指纹、完整目录、待审规则、存储及窗口台账。
 // 参数 assess 接收任务、仍需核验的规则及当前请求是否为宽窗口整组首发。
 // 返回值 按目录顺序合并的窗口结论和行业，以及未完成的执行错误。
 func (d *DeepSeek) reviewWindowRuleGroups(ctx context.Context, scope string, fullRules, rules []Rule,
-	store ReviewCheckpoints, assess func(context.Context, []Rule, bool) ([]Result, error),
+	store ReviewCheckpoints, tracker *windowLedgerTracker, assess func(context.Context, []Rule, bool) ([]Result, error),
 ) (BatchResult, error) {
 	if store != nil {
 		key, err := groupedRouteKey(scope)
@@ -472,14 +667,23 @@ func (d *DeepSeek) reviewWindowRuleGroups(ctx context.Context, scope string, ful
 		if len(pending) == 0 {
 			continue
 		}
+		groupStore := store
+		if store != nil {
+			tracked, err := newWindowLedgerGroupStore(store, scope, group, half, tracker)
+			if err != nil {
+				cancel(err)
+				break
+			}
+			groupStore = tracked
+		}
 		workers.Go(func() {
-			checks, err := assessRuleGroup(ctx, store, scope, group, pending, 0, nil,
+			checks, err := assessRuleGroup(ctx, groupStore, scope, group, pending, 0, nil,
 				func(callCtx context.Context, ruleSet ruleGroup, missing []Rule) ([]Result, error) {
 					items, err := assess(callCtx, missing, wide && len(missing) == len(pending))
 					if len(missing) < 2 || !canNarrowModelRequest(err) {
 						return items, err
 					}
-					return assessSeparateRules(callCtx, ruleSet, missing, scope, store, items,
+					return assessSeparateRules(callCtx, ruleSet, missing, scope, groupStore, items,
 						func(singleCtx context.Context, _ ruleGroup, selected []Rule) ([]Result, error) {
 							return assess(singleCtx, selected, false)
 						})
@@ -617,6 +821,10 @@ func mergeWindowFindings(existing, window []Result) []Result {
 		}
 		current := &merged[index]
 		current.findings = mergeReviewFindings(current.findings, check.findings)
+		if check.RuleID == "protection_level" && check.Status == "manual" && current.Status == "pass" &&
+			strings.HasPrefix(check.Message, incompleteReviewMessage) {
+			*current = mergeProvenIssues(check, *current)
+		}
 		if check.Status == "fail" && len(check.Evidence) != 0 {
 			if current.Status != "fail" {
 				*current = mergeProvenIssues(check, *current)
@@ -643,7 +851,7 @@ func preserveIndividualFindings(results []Result, files []reviewedDocument) {
 		}
 		clearResolvedDatePending(check)
 		if check.Status == "pass" && slices.ContainsFunc(check.findings, func(finding reviewFinding) bool {
-			return finding.Kind == "pending" || finding.Kind == "compare"
+			return finding.ForRule == "" && (finding.Kind == "pending" || finding.Kind == "compare")
 		}) {
 			check.Status = "manual"
 			check.Message = strings.TrimSpace("原件内有独立事项需继续核实。\n" + check.Message)

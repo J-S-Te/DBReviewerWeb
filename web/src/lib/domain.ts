@@ -86,6 +86,30 @@ export const filingAuditScopeLabels = {
   classification_report: '定级报告',
 } satisfies Record<FilingAuditMaterialScope, string>
 
+export type FilingWindowObligation = {
+  ruleId: string
+  subcheckId?: string
+  scopeDigest?: string
+  planned: boolean
+  contextSent: boolean
+  parsed: boolean
+  verified: boolean
+  outcome?: string
+  legacyCheckpoint?: boolean
+}
+
+export type FilingWindowCoverage = {
+  windowId: string
+  windowNumber: number
+  materialDigest?: string
+  attachmentId?: string
+  fileName?: string
+  scopeId?: FilingAuditMaterialScope
+  first?: string
+  last?: string
+  obligations: FilingWindowObligation[]
+}
+
 export type FilingRuleExecutionStatus = 'checked' | 'issue_found' | 'insufficient_evidence' |
   'execution_failed' | 'not_applicable'
 
@@ -123,6 +147,7 @@ export interface Precheck {
       status: FilingRuleExecutionStatus
     }[]
     subchecks?: FilingAuditSubcheck[]
+    windowLedger?: FilingWindowCoverage[]
   }
   fallbackReason?: string
   failure?: string

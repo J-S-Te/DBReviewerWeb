@@ -10,7 +10,8 @@ import (
 
 const (
 	carriedDataRuleID        = "carried_data"
-	reportDataContextVersion = "summary-report-data-context-v1"
+	reportDataContextVersion = "summary-report-data-context-v2"
+	reportDataCall           = "R03"
 	reportCarriedData        = "R04"
 	reportBusinessInfo       = "R06"
 	reportDataSectionLimit   = 4
@@ -21,7 +22,7 @@ var reportDataOutlineHeading = regexp.MustCompile(
 
 var reportDataFields = []string{
 	"系统范围", "数据类别", "数据类型", "存储位置", "数据存储", "数据责任", "数据级别",
-	"数据使用范围与流转", "数据使用范围", "数据流转", "数据处理环节", "数据规模", "数据量",
+	"数据使用范围与流转", "数据使用范围", "数据流转", "数据处理环节", "数据规模", "数据量", "数据调用",
 }
 
 var reportDataFacets = [][]string{
@@ -40,7 +41,7 @@ type reportDataExcerpt struct {
 	section string
 }
 
-// reportDataHeading 用途 识别原件上的承载数据与业务信息描述标题及同行正文。
+// reportDataHeading 用途 识别原件上的承载业务、承载数据和业务信息描述标题及同行正文。
 // 参数 raw 为原件当前行。标题可带报告章节编号和排版序号。
 // 返回值 归属章节和同行正文，无法确认标题时返回空。
 func reportDataHeading(raw string) (section, body string) {
@@ -53,6 +54,8 @@ func reportDataHeading(raw string) (section, body string) {
 	name, body, _ := strings.Cut(strings.Replace(text, "：", ":", 1), ":")
 	name = strings.Join(strings.Fields(headingPrefix.ReplaceAllString(name, "")), "")
 	switch {
+	case name == "承载业务" && (code == "" || code == reportDataCall):
+		return reportDataCall, strings.TrimSpace(body)
 	case name == "承载数据" && (code == "" || code == reportCarriedData):
 		return reportCarriedData, strings.TrimSpace(body)
 	case name == "业务信息描述" && (code == "" || code == reportBusinessInfo):
@@ -85,24 +88,27 @@ func endsReportDataSection(text string) bool {
 
 // reportDataExcerpts 用途 从同一份报告按真实章节定位收集脱敏可引用原文。
 // 参数 doc 为本次定级报告及其物理位置。
-// 返回值 R04、R06 各自的有界证据，按原件位置排序。
+// 返回值 R03 实际调用及 R04、R06 的有界证据，按原件位置排序。
 func reportDataExcerpts(doc Document) []reportDataExcerpt {
 	if doc.Kind != report {
 		return nil
 	}
 	var masked []string
-	candidates := make(map[string][]reportDataExcerpt, 2)
+	candidates := make(map[string][]reportDataExcerpt, 3)
 	section := ""
 	for i, line := range doc.Lines {
 		text := fieldText(line.Text)
 		body := text
 		if next, inline := reportDataHeading(text); next != "" {
 			section, body = next, inline
+		} else if strings.HasPrefix(text, "R03-06") {
+			section = reportDataCall
 		} else if section != "" && endsReportDataSection(text) {
 			section = ""
 		}
 		if section == "" || line.Location == "" || line.Matrix != nil ||
-			!filled(body) || nonActualProtectionText.MatchString(body) {
+			!filled(body) || nonActualProtectionText.MatchString(body) ||
+			section == reportDataCall && !reportDataCallText(body) {
 			continue
 		}
 		if masked == nil {
@@ -116,8 +122,8 @@ func reportDataExcerpts(doc Document) []reportDataExcerpt {
 			})
 		}
 	}
-	selected := append(selectReportDataExcerpts(candidates[reportCarriedData]),
-		selectReportDataExcerpts(candidates[reportBusinessInfo])...)
+	selected := slices.Concat(selectReportDataExcerpts(candidates[reportDataCall]),
+		selectReportDataExcerpts(candidates[reportCarriedData]), selectReportDataExcerpts(candidates[reportBusinessInfo]))
 	slices.SortFunc(selected, func(a, b reportDataExcerpt) int { return cmp.Compare(a.index, b.index) })
 	return selected
 }
@@ -159,7 +165,7 @@ func selectReportDataExcerpts(candidates []reportDataExcerpt) []reportDataExcerp
 	return selected
 }
 
-// appendSummaryReportDataSources 用途 为 R04、R06 保留独立小节额度并复用同一原文引用。
+// appendSummaryReportDataSources 用途 为 R03 调用、R04、R06 保留原文并复用已有引用。
 // 参数 files、sources、index 为实际终审材料、已有脱敏来源和其原件位置索引。
 // 返回值 可供承载数据核验的章节依据以及原有规则来源。
 func appendSummaryReportDataSources(files []reviewedDocument, sources []preparedSource,
@@ -181,6 +187,9 @@ func appendSummaryReportDataSources(files []reviewedDocument, sources []prepared
 			entry := aiSource(len(sources)+1, file.doc, item.ref.Location)
 			entry.Prompt.Text, entry.Prompt.RuleID = item.ref.Quote, carriedDataRuleID
 			entry.Prompt.DataSection, entry.Ref = item.section, item.ref
+			if item.section == reportDataCall {
+				entry.Prompt.BusinessSection = carriedBusiness
+			}
 			entry.Prompt.ProtectionContext = item.section == reportBusinessInfo
 			positions[entry.Prompt.ID] = len(sources)
 			index[item.ref] = entry.Prompt.ID
@@ -198,7 +207,7 @@ func summaryReportDataContextPrompt(sources []preparedSource, rules []Rule) stri
 		!slices.ContainsFunc(sources, func(source preparedSource) bool { return source.Prompt.DataSection != "" }) {
 		return ""
 	}
-	return "\n承载数据使用 dataSection 标记的报告原文核对 R04 与 R06。" +
+	return "\n承载数据使用 dataSection 标记的报告原文核对 R03 调用与 R04 流转，以及 R04、R06 的数据描述。" +
 		"仅在同一原件、同一定级对象和同一类数据范围内比较，分别核对存储用途、责任、流转、级别和规模。" +
 		"这些原文是定位摘录，未出现的段落或字段仍按待核范围处理。"
 }

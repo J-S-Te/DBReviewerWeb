@@ -11,6 +11,7 @@ import (
 
 // Issue 是可逐条定位、确认或驳回的一项审核记录。
 type Issue struct {
+	TerminalFinding bool                  `json:"terminalFinding,omitempty"`
 	ID              string                `json:"issueId"`
 	RuleID          string                `json:"ruleId,omitempty"`
 	Code            string                `json:"code,omitempty"`
@@ -51,7 +52,11 @@ func AuditIssues(checks []Result, coverage *Coverage) []Issue {
 		if unitSelectionNeedsProof(issue) {
 			issue.Kind, issue.Status = "pending", "pending"
 		}
-		issue = IdentifyIssue(issue)
+		if issue.TerminalFinding {
+			issue.ID, _ = fingerprint(issue.ID, issue.Kind, issue.Status)
+		} else {
+			issue = IdentifyIssue(issue)
+		}
 		for prior, exists := seen[issue.ID]; exists; prior, exists = seen[issue.ID] {
 			if !sameIssueEvidenceLocations(prior.Evidence, issue.Evidence) {
 				issue.ID = versionedIssueID(issue)
@@ -127,7 +132,7 @@ func coalesceConfirmedTopologyIssues(issues []Issue, originals map[string]Issue)
 // 参数 issue 为未经脱敏且已核验的结构化问题。
 // 返回值 用于匹配重复发生的业务键，以及是否具备明确归属。
 func topologyIssueOccurrenceOf(issue Issue) (topologyIssueOccurrence, bool) {
-	if issue.RuleID != "assets" || issue.Code != "R02" || issue.Status != "confirmed" ||
+	if issue.TerminalFinding || issue.RuleID != "assets" || issue.Code != "R02" || issue.Status != "confirmed" ||
 		len(issue.Evidence) < 2 {
 		return topologyIssueOccurrence{}, false
 	}
@@ -201,7 +206,8 @@ func preferConfirmedIssues(issues []Issue, originals map[string]Issue) []Issue {
 func sameLocatedIssue(pending, confirmed Issue) bool {
 	subject := normalizeIssuePosition(pending.Subject)
 	place := normalizeIssuePosition(pending.Place)
-	if pending.RuleID == "" || pending.RuleID != confirmed.RuleID || pending.Code != confirmed.Code ||
+	if pending.TerminalFinding || confirmed.TerminalFinding || pending.RuleID == "" ||
+		pending.RuleID != confirmed.RuleID || pending.Code != confirmed.Code ||
 		pending.Field == "" || pending.Field != confirmed.Field || subject == "" ||
 		subject != normalizeIssuePosition(confirmed.Subject) || place == "" ||
 		place != normalizeIssuePosition(confirmed.Place) || len(pending.Evidence) == 0 {
@@ -355,7 +361,7 @@ func issuesForCheck(check Result) []Issue {
 	lines := protectionMessageLines(check.Message)
 	issues := make([]Issue, 0, len(lines)+len(check.findings))
 	for _, finding := range check.findings {
-		if finding.Kind == "checked" {
+		if finding.Kind == "checked" || finding.ForRule != "" {
 			continue
 		}
 		kind, status := finding.Kind, "pending"
@@ -370,9 +376,14 @@ func issuesForCheck(check Result) []Issue {
 		if source == "" {
 			source = "deepseek"
 		}
-		issues = append(issues, Issue{RuleID: check.RuleID, Code: finding.Code, Field: finding.Field,
+		issue := Issue{RuleID: check.RuleID, Code: finding.Code, Field: finding.Field,
 			Subject: finding.Subject, Place: finding.Place, Kind: kind, Status: status, Message: finding.Text,
-			Source: source, Evidence: finding.Evidence})
+			Source: source, Evidence: finding.Evidence}
+		if finding.TerminalIdentity != "" {
+			issue.ID = finding.TerminalIdentity
+			issue.TerminalFinding = true
+		}
+		issues = append(issues, issue)
 	}
 	if check.Status != "fail" && check.Status != "manual" {
 		return issues

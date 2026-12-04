@@ -18,7 +18,7 @@ type ReviewCheckpoints interface {
 	BeforeRequest(context.Context) error
 }
 
-const checkpointProtocol = "filing-precheck-evidence-v11"
+const checkpointProtocol = "filing-precheck-evidence-v12"
 const summaryMergeVersion = "local-audit-rule-parity-v5"
 
 // checkpointKeys 用途 按完整输入生成独立的材料及整批指纹。
@@ -62,7 +62,14 @@ func (d *DeepSeek) checkpointKeys(docs []Document, unit Unit) (string, []string,
 		}
 	}
 	batchInputs := []any{"batch", common, d.config.ReasoningEffort, summaryReviewPrompt,
-		comparisonCheckpointVersion, summaryMergeVersion, keys}
+		comparisonCheckpointVersion, summaryMergeVersion, windowCoverageVersion, windowLedgerProtocol, keys}
+	if d.config.ReuseVerifiedGradeEvidence {
+		batchInputs = append(batchInputs, gradeDependencyVersion, gradePairingVersion)
+	}
+	if d.config.RequireGradeObligationReceipts || d.config.TrialWindowOutputBudget || d.config.TrialWindowRelationships ||
+		d.config.OptimizeTerminalSummary || d.config.RequireTerminalObligationReceipts {
+		batchInputs = append(batchInputs, gradeContractVersion, d.Profile())
+	}
 	if slices.ContainsFunc(docs, func(doc Document) bool {
 		return doc.Kind == report && slices.ContainsFunc(doc.Lines, func(line Line) bool {
 			section, _ := reportDataHeading(line.Text)

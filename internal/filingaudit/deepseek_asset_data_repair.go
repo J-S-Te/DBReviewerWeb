@@ -14,7 +14,7 @@ var assetDataEvidenceFields = []assetDataEvidenceField{
 	{"asset_deployment", "assets", []string{"部署范围", "部署地域"}},
 	{"asset_network_scope", "assets", []string{"网络性质", "业务专网", "办公专网", "局域网"}},
 	{"cloud_deployment", "assets", []string{"云部署模式", "公有云", "私有云", "混合云"}},
-	{"data_storage", "", []string{"数据存储", "存储位置", "存储平台", "主库", "备份位置", "备份存储"}},
+	{dataStorageField, carriedDataRuleID, []string{"数据存储", "存储位置", "存储平台", "主库", "备份位置", "备份存储"}},
 	{"data_category", "carried_data", []string{"数据类型", "数据类别", "数据分类单元"}},
 	{"data_level", "carried_data", []string{"数据级别", "数据分级", "数据等级"}},
 	{"data_volume", "carried_data", []string{"数据规模", "数据总量", "个人信息条数", "记录数量"}},
@@ -214,7 +214,7 @@ func assetDataRepairCitations(claim aiItem, rule string, field assetDataEvidence
 		if !known || actual.id != field.id {
 			return false
 		}
-		if field.id == "data_storage" {
+		if field.id == dataStorageField {
 			role := explicitStorageUse(quote)
 			if role == 0 {
 				role = explicitStorageUse(source.Prompt.Text)

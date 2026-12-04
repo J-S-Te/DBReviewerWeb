@@ -10,7 +10,7 @@ import (
 
 const platformNumberMask = "【平台备案编号已脱敏】"
 
-const certificateEvidencePrompt = "分别核对表四技术选项、证明是否提供、证明内容可读性及与报告部署和服务对象的对应。" +
+const certificateEvidencePrompt = "依据已核验的表四实际技术选项和资产采用情况确认适用证明。分别核对证明是否提供、内容可读性及与报告平台和服务对象的对应。" +
 	"已脱敏的证明编号交由本地按双方原件精确核对；需要比对时引用两处编号字段并使用 cloud_certificate_number_comparison 或 bigdata_certificate_number_comparison。"
 
 var platformNumberText = regexp.MustCompile(

@@ -101,6 +101,10 @@ func finalizeFilingResults(results []Result, sources []preparedSource) {
 		var changes []filingAdjustment
 		var findings []reviewFinding
 		for _, finding := range result.findings {
+			if finding.ForRule != "" {
+				findings = append(findings, finding)
+				continue
+			}
 			if finding.Source != "local_rules" {
 				if verified, ok := scopedFilingFinding(result.RuleID, finding, index); ok {
 					changes = append(changes, filingAdjustment{finding.Text, verified})
@@ -121,6 +125,7 @@ func finalizeFilingResults(results []Result, sources []preparedSource) {
 		result.Message = strings.Join(deduplicateAuditLines(protectionMessageLines(result.Message)), "\n")
 		results[i] = guardFilingCertificateStatus(guardUnusedBigData(result, index), index)
 	}
+	PublishRoutedAuditFacts(results)
 }
 
 // filingAdjustmentMatches 用途 确定旧式结论行与格式化字段判断是否属于同一问题。

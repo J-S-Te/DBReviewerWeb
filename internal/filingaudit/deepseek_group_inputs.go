@@ -86,8 +86,8 @@ func linkedReportPromptLines(section string, rules []string) string {
 		}
 	} else if strings.HasPrefix(section, "R02 ") && slices.Contains(rules, SystemInformationRuleID) {
 		prefixes = append(prefixes, "R02-01")
-	} else if strings.HasPrefix(section, "R04 ") && slices.Contains(rules, "business_description") {
-		prefixes = append(prefixes, "R04-06", "分别核对两类流转", "定级范围、系统范围")
+	} else if strings.HasPrefix(section, "R03 ") && slices.Contains(rules, carriedDataRuleID) {
+		prefixes = append(prefixes, "R03-06")
 	}
 	var kept strings.Builder
 	for _, line := range strings.Split(section, "\n") {
@@ -297,9 +297,10 @@ func (d *DeepSeek) completeScopedReview(ctx context.Context, stage string, wire 
 	err := d.runConversationRequest(ctx, stage, wire, store, func(raw []byte) (bool, error) {
 		validate := validateScopedItems
 		if stage == SummarizingReview {
-			validate = validateSummaryItems
+			validate = d.validateTerminalSummaryItems
 		}
 		results, validationErr := validate(raw, sources, rules)
+		evidenceRejected := hasInvalidReviewEvidence(results) || errors.Is(validationErr, errTerminalSummaryReference)
 		if validationErr == nil && stage == ReviewingMaterials {
 			for i := range results {
 				if results[i].RuleID == UnitInformationRuleID {
@@ -324,7 +325,7 @@ func (d *DeepSeek) completeScopedReview(ctx context.Context, stage string, wire 
 				validationErr = errSummaryPartiallyVerified
 			}
 		}
-		return hasInvalidReviewEvidence(results), validationErr
+		return evidenceRejected, validationErr
 	})
 	results := orderedRules(verified, rules)
 	if len(results) != 0 && stage == ReviewingMaterials {
@@ -670,6 +671,21 @@ func (d *DeepSeek) requestFollowupGroup(ctx context.Context, file reviewedDocume
 	last.Sources = sourcePrompts(sources)
 	serverComparisons := d.scopeFollowupLocalChecks(&last, file.doc, forms, sources)
 	serverItems := scopeFollowupReportReuse(ctx, &last)
+	legacyInput, legacySources := last, sources
+	gradeForms := forms
+	if group.id == "protection" {
+		gradeForms = gradeComparisonForms(ctx, file.doc, forms)
+		ctx, sources = d.attachGradeDependency(ctx, &last, file, gradeForms, sources)
+	}
+	var gradePlan, legacyGradePlan []gradeObligationPlan
+	if group.id == "protection" && stage == ComparingMaterials && d.config.RequireGradeObligationReceipts {
+		gradePlan = planGradeObligations(file, gradeForms, sources, last.GradeFacts)
+		last.GradeObligations = gradeObligationWire(gradePlan)
+		if len(last.GradeFacts) != 0 {
+			legacyGradePlan = planGradeObligations(file, gradeForms, legacySources, nil)
+			legacyInput.GradeObligations = gradeObligationWire(legacyGradePlan)
+		}
+	}
 	body, err := json.Marshal(last)
 	if err != nil {
 		return nil, err
@@ -683,6 +699,7 @@ func (d *DeepSeek) requestFollowupGroup(ctx context.Context, file reviewedDocume
 		return nil, err
 	}
 	var repair func([]byte) *followupEvidenceRepair
+	var needsGradeFallback bool
 	if stage == ComparingMaterials && len(forms) == 1 && len(rules) == 1 {
 		switch rules[0].ID {
 		case SystemInformationRuleID:
@@ -692,6 +709,30 @@ func (d *DeepSeek) requestFollowupGroup(ctx context.Context, file reviewedDocume
 		case "assets", "carried_data":
 			repair = func(raw []byte) *followupEvidenceRepair {
 				return assetDataComparisonRepair(raw, wire, sources, forms[0].doc, file.doc, rules, &results)
+			}
+		case "protection_level":
+			repair = func(_ []byte) *followupEvidenceRepair {
+				if !needsGradeFallback {
+					return nil
+				}
+				legacyItems := scopeFollowupReportReuse(ctx, &legacyInput)
+				payload, err := json.Marshal(legacyInput)
+				if err != nil {
+					return nil
+				}
+				retry, err := d.followupWire(file, &group, rules, unit, own, truncated, payload, stage)
+				if err != nil {
+					return nil
+				}
+				return &followupEvidenceRepair{wire: retry, validate: func(raw []byte) (bool, error) {
+					var err error
+					results, err = validateFollowupWithServerResults(ctx, raw, legacySources,
+						true, rules, legacyItems, serverComparisons)
+					if err == nil {
+						results, err = gradeObligationResults(ctx, raw, legacySources, legacyGradePlan, results)
+					}
+					return hasInvalidReviewEvidence(results), err
+				}}
 			}
 		}
 	}
@@ -712,8 +753,18 @@ func (d *DeepSeek) requestFollowupGroup(ctx context.Context, file reviewedDocume
 	var nameEvidenceReply []byte
 	err = d.runConversationRequestWithRepair(ctx, stage, wire, store, func(raw []byte) (bool, error) {
 		var validationErr error
+		gradeRaw := raw
+		if len(last.GradeFacts) == 1 {
+			raw, needsGradeFallback = gradeResidualReply(raw, sources, last.GradeFacts[0])
+		}
 		results, validationErr = validateFollowupWithServerResults(ctx, raw, sources,
 			len(forms) > 0, rules, serverItems, serverComparisons)
+		if needsGradeFallback {
+			return true, nil
+		}
+		if validationErr == nil {
+			results, validationErr = gradeObligationResults(ctx, gradeRaw, sources, gradePlan, results)
+		}
 		missing := stage == ComparingMaterials && len(rules) == 1 && len(results) == 0
 		invalidEvidence := hasInvalidReviewEvidence(results)
 		if canRecordUnpairedName && invalidEvidence && validationErr == nil {
@@ -776,6 +827,8 @@ func followupFactRelevant(field string, rules []string) bool {
 		return slices.Contains(rules, "classification_date")
 	case "level":
 		return slices.Contains(rules, "protection_level") || slices.Contains(rules, "seals")
+	case cloudAdoptionField, bigDataAdoptionField:
+		return slices.Contains(rules, "assets") || slices.Contains(rules, "filing_certificate")
 	}
 	return false
 }
@@ -819,6 +872,12 @@ func (d *DeepSeek) followupWire(file reviewedDocument, group *ruleGroup, rules [
 	instructions += followupResultPrompt
 	if stage == ComparingMaterials {
 		instructions += serverItemPrompt
+		if hasVerifiedGradePayload(body) {
+			instructions += gradeDependencyPrompt
+		}
+		if d.config.RequireGradeObligationReceipts && group != nil && group.id == "protection" {
+			instructions += gradeContractPrompt
+		}
 	}
 	if len(d.localAuditPlan) != 0 {
 		instructions += localAuditScopePrompt + serverComparisonPrompt

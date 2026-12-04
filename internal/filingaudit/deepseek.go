@@ -8,7 +8,9 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 )
@@ -52,7 +54,12 @@ type DeepSeek struct {
 	endpoint           string
 	client             *http.Client
 	slots              chan struct{}
+	provider           *providerAdmission
 	localAuditPlan     []AuditSubcheck
+	windowWork         *exactReviewWork[BatchResult]
+	gradeWork          *exactReviewWork[gradeDependencyDecision]
+	ocrWork            *exactReviewWork[string]
+	parseCache         *reviewParseCache
 	imageTextVersion   string
 	recognizeImageText func(context.Context, []byte) (string, error)
 }
@@ -79,7 +86,8 @@ type promptSource struct {
 // 返回值 原文的归属规则或补充章节允许当前规则引用时为真。
 func (source promptSource) supportsRule(rule string) bool {
 	return source.RuleID == rule || rule == "assets" && source.AssetContext ||
-		rule == carriedDataRuleID && source.DataSection != "" ||
+		rule == carriedDataRuleID && (source.DataSection != "" ||
+			source.BusinessSection == carriedBusiness && reportDataCallText(source.Text)) ||
 		rule == "protection_level" && source.DataSection == reportBusinessInfo
 }
 
@@ -134,10 +142,17 @@ func newDeepSeek(config DeepSeekConfig, key string) *DeepSeek {
 	if config.DocumentReasoningEffort == "" {
 		config.DocumentReasoningEffort = config.ReasoningEffort
 	}
-	return &DeepSeek{config: config, key: key, endpoint: deepSeekEndpoint, slots: make(chan struct{}, maxConcurrentModelRequests), client: &http.Client{
-		Transport: transport, Timeout: time.Duration(config.TimeoutSeconds) * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}}
+	var parseCache *reviewParseCache
+	if config.ReuseStableArtifacts {
+		parseCache = &reviewParseCache{}
+	}
+	return &DeepSeek{config: config, key: key, endpoint: deepSeekEndpoint,
+		provider:   newProviderAdmission(config.GlobalModelConcurrency),
+		parseCache: parseCache,
+		slots:      make(chan struct{}, maxConcurrentModelRequests), client: &http.Client{
+			Transport: transport, Timeout: time.Duration(config.TimeoutSeconds) * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		}}
 }
 
 // Assess 调用 DeepSeek，并只返回能关联到此次原件的公开结论。
@@ -274,6 +289,14 @@ func IsRetryableReviewGap(err error) bool {
 // 参数 ctx、body 为请求生命周期和负载，validate 校验模型正文并判断证据是否需复核。
 // 返回值 模型正文和可安全展示的错误，终审截断时校验其中已完整返回的项。
 func (d *DeepSeek) complete(ctx context.Context, body []byte, validate func([]byte) (bool, error)) ([]byte, error) {
+	ctx, release, err := d.providerAdmit(ctx, nil)
+	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil, modelTimeout
+		}
+		return nil, err
+	}
+	defer release()
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, d.endpoint, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
@@ -303,24 +326,41 @@ func (d *DeepSeek) complete(ctx context.Context, body []byte, validate func([]by
 		usage.ReasoningEffort = "high" // 未指定档位的请求使用 DeepSeek 的默认思考强度。
 	}
 	if observe, _ := ctx.Value(usageObserverKey).(func(context.Context, Usage)); observe != nil {
+		var sentAt atomic.Int64
+		sentTrace := &httptrace.ClientTrace{WroteRequest: func(info httptrace.WroteRequestInfo) {
+			if info.Err == nil {
+				sentAt.CompareAndSwap(0, time.Now().UnixMilli())
+			}
+		}}
+		request = request.WithContext(httptrace.WithClientTrace(request.Context(), sentTrace))
 		usage.Trace = modelCallTrace(ctx, body, stage, time.Now())
 		usage.Trace.MaxTokens = requestSettings.MaxTokens
 		defer func() {
 			if d.key != "" && strings.Contains(usage.RequestID, d.key) {
 				usage.RequestID = ""
 			}
+			usage.Trace.RequestSentUnixMS = sentAt.Load()
 			observe(ctx, usage)
 		}()
 	}
 	started := time.Now()
+	request = observeDocumentWindowRequest(ctx, request, body)
 	raw, err := d.readCompletion(request, &usage)
-	usage.DurationMS = time.Since(started).Milliseconds()
+	responseEnded := time.Now()
+	usage.DurationMS = responseEnded.Sub(started).Milliseconds()
+	if usage.Trace != nil {
+		usage.Trace.ResponseEndedUnixMS = responseEnded.UnixMilli()
+	}
 	if errors.Is(err, modelOutputLimit) && stage == SummarizingReview {
 		raw = completedSummaryItems(raw)
 	}
 	if raw != nil && validate != nil {
+		observeDocumentWindowResponse(request.Context(), raw)
 		usage.Validation = "valid"
 		hasInvalidEvidence, validationErr := validate(raw)
+		if usage.Trace != nil {
+			usage.Trace.ValidationEndedUnixMS = time.Now().UnixMilli()
+		}
 		if validationErr != nil {
 			usage.Validation = "invalid"
 			var visualFailure visualValidationFailure
@@ -367,7 +407,27 @@ func (d *DeepSeek) readCompletion(request *http.Request, usage *Usage) ([]byte, 
 		}
 		return nil, modelUnavailable
 	}
-	return readDeepSeekCompletion(response.Body, usage)
+	var body io.Reader = response.Body
+	if usage.Trace != nil {
+		body = &firstModelBodyRead{Reader: body, trace: usage.Trace}
+	}
+	return readDeepSeekCompletion(body, usage)
+}
+
+type firstModelBodyRead struct {
+	io.Reader
+	trace *ModelCallTrace
+}
+
+// Read 用途 记录客户端读到第一个 HTTP 正文数据的时刻。
+// 参数 buffer 为下游解析器提供的读取缓冲区。
+// 返回值 读取字节数及底层 I/O 错误。
+func (body *firstModelBodyRead) Read(buffer []byte) (int, error) {
+	count, err := body.Reader.Read(buffer)
+	if count > 0 && body.trace.FirstBodyUnixMS == 0 {
+		body.trace.FirstBodyUnixMS = time.Now().UnixMilli()
+	}
+	return count, err
 }
 
 // classifyModelIOError 用途 辨别拨号或响应读取期间的超时。
@@ -480,7 +540,14 @@ func verifiedAIItem(item aiItem, index map[string]preparedSource) Result {
 	item = releaseFilingTableCountsToLocal(item)
 	result := verifyBaseAIItem(item, index)
 	var changes []filingAdjustment
+	var routed []reviewFinding
 	for _, raw := range item.Findings[:min(64, len(item.Findings))] {
+		if finding, handled := verifyRoutedAuditFact(item.RuleID, raw, index); handled {
+			if finding.ForRule != "" {
+				routed = append(routed, finding)
+			}
+			continue
+		}
 		if finding, ok := verifiedFinding(item.RuleID, raw, index); ok {
 			if finding.Source == "local_rules" || finding.Field == businessServiceScopeField {
 				changes = append(changes, filingAdjustment{raw.Text, finding})
@@ -496,7 +563,9 @@ func verifiedAIItem(item aiItem, index map[string]preparedSource) Result {
 	result = guardIdentityMessage(result)
 	result = guardAuditReviewScope(result)
 	result = guardTopologyAssetResult(result)
-	return guardFilingCertificateStatus(guardUnusedBigData(result, index), index)
+	result = guardFilingCertificateStatus(guardUnusedBigData(result, index), index)
+	result.findings = append(result.findings, routed...)
+	return result
 }
 
 // verifyBaseAIItem 用途 通过主线证据门禁核验审核项或单条发现中的原文。

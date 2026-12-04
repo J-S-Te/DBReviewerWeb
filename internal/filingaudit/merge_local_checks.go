@@ -18,16 +18,22 @@ func ModelRuleReceipts(reviewed []Result) ([]Result, []Rule, bool) {
 	var hasEvidence bool
 	for _, rule := range catalog {
 		check := byRule[rule.ID]
-		hasEvidence = hasEvidence ||
-			!slices.Contains(protectionMessageLines(check.Message), invalidEvidenceMessage) && hasAuditProof(check)
-		if !hasModelRuleDecision(check) {
+		incomplete := slices.ContainsFunc(protectionMessageLines(check.Message), IsIncompleteRuleMessage)
+		if incomplete || !hasModelRuleDecision(check) {
 			missing = append(missing, rule)
 			check.RuleID = rule.ID
-			if check.Status != "manual" || strings.TrimSpace(check.Message) == "" {
-				check.Status, check.Message = "manual", incompleteReviewMessage
+			if check.Status != "fail" || !hasAuditProof(check) {
+				if check.Status != "manual" || strings.TrimSpace(check.Message) == "" {
+					check.Status, check.Message = "manual", incompleteReviewMessage
+				}
 			}
 		}
 		receipts = append(receipts, check)
+	}
+	PublishRoutedAuditFacts(receipts)
+	for _, check := range receipts {
+		hasEvidence = hasEvidence ||
+			!slices.Contains(protectionMessageLines(check.Message), invalidEvidenceMessage) && hasAuditProof(check)
 	}
 	return receipts, missing, hasEvidence
 }

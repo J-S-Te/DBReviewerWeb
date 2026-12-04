@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
   formatPrecheckDuration, precheckFieldProgress, precheckFlowNodes, precheckObservationOffset, precheckProgress,
-  precheckResumeWaitDuration, precheckTotalDuration, visualRecheckTarget,
+  precheckResumeWaitDuration, precheckTotalDuration, precheckWindowProgress, precheckWindowObligationLabel, visualRecheckTarget,
 } from './precheckProgress.ts'
 
 const material = { attachmentId: 'one', fileName: '材料.docx', status: 'reviewed' }
@@ -48,14 +48,14 @@ test('字段进度区分同范围的多个字段并计算待核数', () => {
     { ...identity, ruleId: 'system_information', key: 'system_name', status: 'insufficient_evidence' },
     { ...identity, scopeKey: undefined, status: 'checked' },
   ]
-  assert.deepEqual(precheckFieldProgress(fields), { total: 5, checked: 3, remaining: 2 })
+  assert.deepEqual(precheckFieldProgress(fields), { total: 5, checked: 3, remaining: 2, evidencePending: 1, executionPending: 1 })
 })
 
 test('相同字段和范围只计一次，冲突状态仍需核实，历史数据不生成进度', () => {
   const identity = { ruleId: 'carried_data', key: 'data_scale', scopeKey: 'filing_form:1', status: 'checked' }
   const review = { ...identity, status: 'insufficient_evidence' }
   assert.deepEqual(precheckFieldProgress([review, identity, identity]),
-    { total: 1, checked: 0, remaining: 1 })
+    { total: 1, checked: 0, remaining: 1, evidencePending: 1, executionPending: 0 })
   assert.equal(precheckFieldProgress([{ ...identity, scopeKey: undefined }]), undefined)
   assert.equal(precheckFieldProgress(undefined), undefined)
 })
@@ -235,4 +235,22 @@ test('单图复核只展示该任务的节点，累计续审等待独立保留�
     ['deepseek_vision', 'pending', undefined], ['resume_wait', 'complete', 300],
   ])
   assert.equal(nodes.at(-1).label, '累计续审等待')
+})
+
+
+test('长文窗口将技术未完成、证据不足和已核验分开', () => {
+  const obligations = [
+    { planned: true, contextSent: false, parsed: true, verified: false },
+    { planned: true, contextSent: true, parsed: false, verified: false },
+    { planned: true, contextSent: true, parsed: true, verified: false },
+    { planned: true, contextSent: true, parsed: true, verified: true, outcome: 'business_pending' },
+    { planned: true, contextSent: true, parsed: true, verified: true, outcome: 'checked' },
+    { planned: true, contextSent: true, parsed: true, verified: true, legacyCheckpoint: true },
+  ]
+  assert.deepEqual(precheckWindowProgress(obligations), {
+    planned: 6, sent: 4, parsed: 3, verified: 2, evidencePending: 1, executionPending: 3, restored: 1,
+  })
+  assert.deepEqual(obligations.map(precheckWindowObligationLabel), [
+    '未完整送审', '未取得完整回执', '回执未通过证据校验', '证据不足', '已验证', '历史检查点已核',
+  ])
 })

@@ -73,12 +73,13 @@ func prepareDocumentSources(doc Document, group *ruleGroup) ([]preparedSource, b
 	for _, passage := range businessPassages(doc) {
 		business[passage.line] = passage.section
 	}
-	var grades, flowContext map[int]bool
+	var grades map[int]bool
+	var flowContext map[int]string
 	var rationale map[int]int
 	if doc.Kind == report {
 		grades = reportLevelLines(doc)
-		if group != nil && group.id == "business" {
-			flowContext = reportBusinessFlowContext(doc)
+		if group == nil || slices.Contains(group.rules, carriedDataRuleID) {
+			flowContext = reportCarriedDataFlowContext(doc)
 		}
 		if group != nil && group.id == "protection" {
 			rationale = reportProtectionRationale(doc)
@@ -88,7 +89,7 @@ func prepareDocumentSources(doc Document, group *ruleGroup) ([]preparedSource, b
 		switch {
 		case doc.Kind == report && line.Matrix != nil:
 			matrixLines = append(matrixLines, index)
-		case flowContext[index] || business[index] != "" && rationale[index] == 0:
+		case flowContext[index] != "" || business[index] != "" && rationale[index] == 0:
 			businessLines = append(businessLines, index)
 		case grades[index]:
 			gradeLines = append(gradeLines, index)
@@ -110,6 +111,10 @@ func prepareDocumentSources(doc Document, group *ruleGroup) ([]preparedSource, b
 		entry := aiSource(len(sources)+1, doc, line.Location)
 		entry.Prompt.Text = text
 		entry.Prompt.BusinessSection = business[index]
+		entry.Prompt.DataSection = flowContext[index]
+		if entry.Prompt.DataSection == reportDataCall {
+			entry.Prompt.BusinessSection = carriedBusiness
+		}
 		entry.Prompt.ProtectionContext = rationale[index] != 0
 		entry.Prompt.Structure = line.Structure
 		if doc.Kind == report {
@@ -117,7 +122,7 @@ func prepareDocumentSources(doc Document, group *ruleGroup) ([]preparedSource, b
 		}
 		if group != nil {
 			entry.Prompt.ID = "G" + strconv.Itoa(index+1)
-			related := flowContext[index] || grades[index] && group.id == "protection"
+			related := entry.Prompt.DataSection != "" || grades[index] && group.id == "protection"
 			if doc.Kind == form && slices.Contains(group.rules, UnitInformationRuleID) {
 				related = related || strings.Contains(text, "行业") || selectedIndustry.MatchString(text)
 			}
@@ -141,15 +146,15 @@ func prepareDocumentSources(doc Document, group *ruleGroup) ([]preparedSource, b
 	return sources, truncated
 }
 
-// reportBusinessFlowContext 用途 为 R03-06 跨系统调用保留同报告 R04 的实际流转出处。
+// reportCarriedDataFlowContext 用途 为承载数据比较保留同报告 R03 调用及 R04 流转出处。
 // 参数 doc 为已定位章节和正文的定级报告。
-// 返回值 属于已识别 R04 流转原文的行号集合。
-func reportBusinessFlowContext(doc Document) map[int]bool {
-	found := make(map[int]bool)
+// 返回值 实际调用、流转原文的段落下标与章节。
+func reportCarriedDataFlowContext(doc Document) map[int]string {
+	found := make(map[int]string)
 	for _, excerpt := range reportDataExcerpts(doc) {
-		if excerpt.section == reportCarriedData &&
+		if excerpt.section == reportDataCall || excerpt.section == reportCarriedData &&
 			containsOne(comparable(excerpt.ref.Quote), []string{"流转", "调用", "调取", "交换", "推送", "外发", "传输", "接收"}) {
-			found[excerpt.index] = true
+			found[excerpt.index] = excerpt.section
 		}
 	}
 	return found

@@ -45,7 +45,7 @@ func (s *Service) assessContents(ctx context.Context, docs []filingaudit.Documen
 		var result filingaudit.BatchResult
 		err := run.BeforeRequest(modelContext)
 		if err == nil {
-			modelContext = filingaudit.WithUsageObserver(modelContext, run.recordUsage)
+			modelContext = run.withModelObservations(modelContext)
 			if limited, ok := model.(interface {
 				ModelBatchLimits() filingaudit.ModelBatchLimits
 			}); ok {

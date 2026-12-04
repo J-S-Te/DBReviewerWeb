@@ -181,7 +181,9 @@ func recordRequiredFieldGaps(coverage *Coverage) {
 			location = check.Title
 		}
 		reason := check.Title + "待人工核验"
-		if strings.HasPrefix(check.Key, filingTableCountPrefix) || check.Key == reportConclusionNameField {
+		if check.Status == "execution_failed" && check.Message != "" {
+			reason = check.Title + "：" + check.Message
+		} else if strings.HasPrefix(check.Key, filingTableCountPrefix) || check.Key == reportConclusionNameField {
 			reason = check.Message
 		}
 		coverage.Add(Document{AttachmentID: target.AttachmentID, FileName: target.FileName, ScopeID: target.ScopeID},
@@ -266,10 +268,14 @@ func preservePendingFieldIssues(check Result) []reviewFinding {
 		}
 	}
 	for _, issue := range issuesForCheck(check) {
-		findings = append(findings, reviewFinding{
+		finding := reviewFinding{
 			Kind: issue.Kind, Field: issue.Field, Code: issue.Code, Subject: issue.Subject,
 			Place: issue.Place, Text: issue.Message, Source: issue.Source, Evidence: issue.Evidence,
-		})
+		}
+		if issue.TerminalFinding {
+			finding.TerminalIdentity = issue.ID
+		}
+		findings = append(findings, finding)
 	}
 	return findings
 }

@@ -61,22 +61,23 @@ var catalog = []Rule{
 			protectionGradeFrequencyRule +
 			"定级报告内逐条保留业务信息受损和系统服务受损涉及的客体、侵害程度、两张矩阵及最终等级形成依据。等级一致性和报告内部缺陷分别核对，保留各自的出处。"},
 	{"assets", "被测对象资产",
-		topologyAssetReviewRule + "报告采用新技术时核对 R02-08 在对象构成中的实际用法。"},
+		topologyAssetReviewRule + "按表二 03、表四和报告 R02-08 核对新技术采用情况及在对象构成中的实际用法。"},
 	{"business_description", "业务描述准确性",
 		"核对定级报告中的实际业务功能、系统规模、服务范围和服务对象，比较双方材料中对应的承载业务及新技术应用场景。" +
 			filingServicePresenceRule +
 			filingServiceSelectionRule +
-			"分别核对与其他系统的互联说明和 R03-06 数据调用，并按同一对象及口径与 R04 流转对照。符合平台类或基础支撑类适用条件时，核对其已承载或计划承载的对象及对应等级。"},
+			"分别核对与其他系统的互联说明和 R03-06 数据调用的填报。符合平台类或基础支撑类适用条件时，核对其已承载或计划承载的对象及对应等级。"},
 	{"carried_data", "承载数据准确性",
 		"核对定级报告关于数据类别、级别、规模、用途、存储、职责、实际处理活动和流转的说明。" +
+			"按同一对象和数据口径核对 R03-06 数据调用与 R04 流转的对应关系。" +
 			"备案表数据摸底调查适用时，逐项比对口径相同的实填字段。" +
 			filingDataCaptionRule + filingDataExchangeRule + filingDataResponsibilityRule},
 	{"responsible_entity", "责任主体合规性",
 		"核对建设、运行维护、安全主管、定级责任及安全保护义务落实主体能否明确识别，所列角色和职责能否对应到本定级对象。" +
 			"对照材料核对同一职责所填主体，认可有明确记载的兼任或委托关系。单位名称和日期字段本身的矛盾分别归单位信息和定级时间。"},
 	{"filing_certificate", "备案证明",
-		"核对新技术新应用表及相关原件记载的云计算和大数据场景。确认采用且需提供证明时，核对对应证明及其与适用对象的关系。" +
-			filingCheckboxRule + filingCertificateRule + filingUnusedBigDataRule +
+		"依据表四已核验的技术选项及资产规则的采用情况，判定是否需要证明。适用时核对对应证明及其与适用对象的关系。" +
+			filingCertificateRule + filingUnusedBigDataRule +
 			"原件明确说明两类技术均未采用时可判不适用，需引用该说明。应用条件或所需证明无法确认时写明待核实的是哪一类技术、哪份材料或哪个条件。"},
 }
 

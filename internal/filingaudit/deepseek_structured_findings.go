@@ -20,7 +20,8 @@ field（稳定英文标识）、code（适用的 R01 到 R14）、subject（实�
 表一 08 与 R05 直接负责主管人员姓名使用 responsibility_contact_name，归 responsible_person。
 表二 05 地理服务范围及服务对象的填写状态分别使用 filing_service_scope、filing_service_audience；表二 07 网络互联实填使用 filing_interconnection，三项归 business_description。跨省、跨地市数量另用 filing_form_branch_cross_province_quantity、filing_form_branch_cross_city_quantity。保留可定位候选，原格或勾选无法确认时列待核。表二 05 与报告 R03、R10 的同对象服务对象或覆盖范围对照使用 business_service_scope_comparison。只有双方原文同一口径且明确互相排斥才提交 cross_defect，各方互补或分别描述子范围时保持通过或待核。
 表六 04、05 的实填分别使用 filing_data_department、filing_data_officer。第 10 项本单位内部的数据来源及流出使用 filing_internal_data_flow，第 11 项与其他数据处理者的交互使用 filing_external_data_interaction，均归 carried_data。
-云计算和大数据的勾选分别使用 cloud_adoption、bigdata_adoption；证明已提供用 cloud_certificate_presence 或 bigdata_certificate_presence；内容与平台核验用 cloud_certificate_content 或 bigdata_certificate_content。附图位置只支持已提供。
+表二 03、表四及 R02-08 的云计算和大数据采用情况分别用 ` + cloudAdoptionField + `、` + bigDataAdoptionField + `，只归 assets。filing_certificate 复用实际采用情况确定证明适用性。证明已提供用 cloud_certificate_presence 或 bigdata_certificate_presence；内容与平台核验用 cloud_certificate_content 或 bigdata_certificate_content。附图位置只支持已提供。
+表六 12 与报告 R04 的数据存储对照用 ` + dataStorageField + `；报告 R03-06 数据调用和 R04 流转的一致性用 ` + dataCallFlowField + `，均只归 carried_data。business_description 仍核对 R03-06 的调用关系有无说明及该字段实际填报。共用原文可供各自取证，已核对的同一事实只发布一次。
 R09 引用报告实填数据分类及业务等级。报告表一同一格底纹与正文论证矛盾时，用 report_business_matrix_selection，
 列出该格实际等级和正文等级，引用确切交叉格及正文依据。其他坐标、固定文字及独立矛盾单列。
 R04 排除存储的声明与同一数据实际存储相矛盾时，用 report_data_storage_scope，一条问题引用两处独立原文。
@@ -31,6 +32,8 @@ R02 图文资产名称使用 topology_asset_identity，数量使用 topology_ass
 `
 
 type aiFinding struct {
+	FindingID            string `json:"findingId,omitempty"`
+	terminal             bool
 	Kind                 string       `json:"kind"`
 	Field                string       `json:"field"`
 	Code                 string       `json:"code,omitempty"`
@@ -43,6 +46,8 @@ type aiFinding struct {
 }
 
 type reviewFinding struct {
+	AuditScope           string     `json:"auditScope,omitempty"`
+	TerminalIdentity     string     `json:"terminalIdentity,omitempty"`
 	Kind                 string     `json:"kind"`
 	Field                string     `json:"field,omitempty"`
 	Code                 string     `json:"code,omitempty"`
@@ -50,6 +55,7 @@ type reviewFinding struct {
 	Place                string     `json:"place,omitempty"`
 	Text                 string     `json:"text"`
 	Source               string     `json:"source,omitempty"`
+	ForRule              string     `json:"forRule,omitempty"`
 	DiagramAssetName     string     `json:"diagramAssetName,omitempty"`
 	DescriptionAssetName string     `json:"descriptionAssetName,omitempty"`
 	Evidence             []Evidence `json:"evidence,omitempty"`
@@ -67,7 +73,14 @@ var reportFindingRules = map[string]string{
 // verifiedFinding 用途 按所属规则和实际提供的独立引文核验一条模型发现。
 // 参数 rule、raw、index 为正式规则、模型发现和本轮可用来源。
 // 返回值 脱敏且经现有证据门禁校验的发现，以及是否应保留。
-func verifiedFinding(rule string, raw aiFinding, index map[string]preparedSource) (reviewFinding, bool) {
+func verifiedFinding(rule string, raw aiFinding, index map[string]preparedSource) (verified reviewFinding, ok bool) {
+	if raw.terminal {
+		defer func() {
+			if ok {
+				verified.TerminalIdentity = terminalFindingIdentity(rule, raw.FindingID, verified)
+			}
+		}()
+	}
 	if !slices.Contains([]string{"defect", "cross_defect", "pending", "compare", "checked"}, raw.Kind) {
 		return reviewFinding{}, false
 	}
@@ -105,6 +118,7 @@ func verifiedFinding(rule string, raw aiFinding, index map[string]preparedSource
 		finding.Code = issueCode.FindString(finding.Text)
 	}
 	if finding.Code != "" && reportFindingRules[finding.Code] != rule &&
+		!(finding.Code == "R03" && rule == carriedDataRuleID && finding.Field == dataCallFlowField) &&
 		!(finding.Code == "R05" && rule == "responsible_person") &&
 		!((finding.Code == "R14" || finding.Code == "R02") && rule == SystemInformationRuleID &&
 			(finding.Field == reportConclusionNameField || finding.Field == "system_name" || claimsReportConclusionName(finding.Text))) &&
@@ -220,7 +234,11 @@ func mergeReviewFindings(existing, incoming []reviewFinding) []reviewFinding {
 		place := normalizeIssuePosition(finding.Place)
 		hasLocatedDefect := place != "" && (finding.Kind == "defect" || finding.Kind == "cross_defect")
 		position := slices.IndexFunc(merged, func(other reviewFinding) bool {
-			return finding.Kind == other.Kind && finding.Code == other.Code && finding.Field == other.Field &&
+			if finding.TerminalIdentity != "" || other.TerminalIdentity != "" {
+				return finding.TerminalIdentity == other.TerminalIdentity
+			}
+			return finding.AuditScope == other.AuditScope && finding.ForRule == other.ForRule && finding.Kind == other.Kind &&
+				finding.Code == other.Code && finding.Field == other.Field &&
 				finding.Subject == other.Subject && place == normalizeIssuePosition(other.Place) &&
 				((auditIssueTextKey(finding.Text) == auditIssueTextKey(other.Text) &&
 					sameTypedIssueEvidence(finding.Evidence, other.Evidence)) ||

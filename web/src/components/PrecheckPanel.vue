@@ -6,7 +6,7 @@ import { filingAuditScopeLabels } from '../lib/domain'
 import type { FilingRuleEvidence, Precheck } from '../lib/domain'
 import {
   formatPrecheckDuration, precheckFieldProgress, precheckFlowNodes, precheckObservationOffset,
-  precheckProgress, precheckTotalDuration, visualRecheckTarget,
+  precheckProgress, precheckTotalDuration, precheckWindowObligationLabel, precheckWindowProgress, visualRecheckTarget,
 } from '../lib/precheckProgress'
 import type { PrecheckCoverageGap } from '../lib/precheckProgress'
 import { hasPermission } from '../lib/session'
@@ -46,6 +46,14 @@ const flowNodes = computed(() => precheckFlowNodes(latest.value, timeSinceObserv
 const flowElement = ref<HTMLOListElement>()
 const currentFlowStage = computed(() => flowNodes.value.find(node => node.status === 'current')?.stage)
 const fieldProgress = computed(() => precheckFieldProgress(latest.value?.coverage?.subchecks))
+const windowRows = computed(() => latest.value?.coverage?.windowLedger?.map(window => ({
+  ...window,
+  progress: precheckWindowProgress(window.obligations),
+})) ?? [])
+const windowProgress = computed(() => precheckWindowProgress(windowRows.value.flatMap(window => window.obligations)))
+const windowSubcheckTitles: Record<string, string> = {
+  business_matrix: '业务信息等级矩阵', service_matrix: '系统服务等级矩阵',
+}
 const totalDuration = computed(() => precheckTotalDuration(latest.value, timeSinceObservation.value))
 const ruleCounts = computed(() => latest.value?.recommendation?.ruleCounts)
 const ruleTotal = computed(() => Object.values(ruleCounts.value ?? {}).reduce((sum, count) => sum + count, 0))
@@ -355,7 +363,11 @@ onBeforeUnmount(() => {
           <details v-if="latest.coverage?.ruleExecutions?.length" class="material-checklist">
             <summary>逐项审核状态<span v-if="fieldProgress">
               · 字段已核对 {{ fieldProgress.checked }} / {{ fieldProgress.total }} 项
-              <template v-if="fieldProgress.remaining"> · 待核对 {{ fieldProgress.remaining }} 项</template>
+              <template v-if="fieldProgress.remaining">
+                · 待核对 {{ fieldProgress.remaining }} 项
+                <template v-if="fieldProgress.evidencePending">（证据不足 {{ fieldProgress.evidencePending }}）</template>
+                <template v-if="fieldProgress.executionPending">（执行缺项 {{ fieldProgress.executionPending }}）</template>
+              </template>
             </span></summary>
             <ul class="finding-list precheck-rule-status">
               <li v-for="rule in latest.coverage.ruleExecutions" :key="rule.ruleId">
@@ -380,6 +392,39 @@ onBeforeUnmount(() => {
                     </li>
                   </template>
                 </ul>
+              </li>
+            </ul>
+          </details>
+          <details v-if="windowRows.length" class="material-checklist">
+            <summary>长文执行记录 · {{ windowRows.length }} 个窗口 · 已验证 {{ windowProgress.verified }} /
+              {{ windowProgress.planned }} 项
+              <template v-if="windowProgress.executionPending"> · 执行缺项 {{ windowProgress.executionPending }} 项</template>
+              <template v-if="windowProgress.evidencePending"> · 证据不足 {{ windowProgress.evidencePending }} 项</template>
+              <template v-if="windowProgress.restored"> · 历史已核 {{ windowProgress.restored }} 项</template>
+            </summary>
+            <ul class="finding-list precheck-rule-status">
+              <li v-for="window in windowRows" :key="window.windowId">
+                <details>
+                  <summary>
+                    {{ [window.fileName, window.scopeId && filingAuditScopeLabels[window.scopeId],
+                      '窗口 ' + window.windowNumber, window.first,
+                      window.last && window.last !== window.first && '至 ' + window.last].filter(Boolean).join(' · ') }}
+                    · 已送审 {{ window.progress.sent }} · 已解析 {{ window.progress.parsed }} · 已验证 {{ window.progress.verified }}
+                  </summary>
+                  <p v-if="window.attachmentId">
+                    <a class="text-action" :href="attachmentURL(path, window.attachmentId)">查看原件</a>
+                  </p>
+                  <ul class="finding-list">
+                    <li v-for="obligation in window.obligations"
+                      :key="[obligation.ruleId, obligation.subcheckId, obligation.scopeDigest].join(':')">
+                      {{ ruleTitles.get(obligation.ruleId) ?? '审核规则' }}
+                      <span v-if="obligation.subcheckId">
+                        · {{ windowSubcheckTitles[obligation.subcheckId] ?? '独立子项' }}
+                      </span>
+                      · {{ precheckWindowObligationLabel(obligation) }}
+                    </li>
+                  </ul>
+                </details>
               </li>
             </ul>
           </details>
