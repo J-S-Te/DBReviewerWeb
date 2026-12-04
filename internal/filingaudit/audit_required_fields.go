@@ -73,7 +73,7 @@ func planObjectNumberSubchecks(docs []Document) []AuditSubcheck {
 func planNumberTable(doc Document, group filingSubcheckRows) []AuditSubcheck {
 	var plan []AuditSubcheck
 	for _, row := range group.rows {
-		if cells := filingLabeledCells(row.Cells, "02", labels["object"]); len(cells) != 0 {
+		if cells := filingTableTwoField(row.Cells, "02", labels["object"]); len(cells) != 0 {
 			plan = append(plan, plannedObjectNumber(doc, cells))
 		}
 	}

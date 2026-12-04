@@ -129,9 +129,9 @@ func TestFilingDetailDataFlowRequiresInternalParties(t *testing.T) {
 		evidence                  int
 	}{
 		{"本单位信息中心", "本单位内部服务部", "checked", 2},
-		{"省档案管理平台", "共享交换中心", "insufficient_evidence", 0},
-		{"外部单位：合成来源机构", "本单位内部服务部", "insufficient_evidence", 1},
-		{"外部单位：合成来源机构", "合成接收机构（本单位以外）", "insufficient_evidence", 0},
+		{"省档案管理平台", "共享交换中心", "insufficient_evidence", 2},
+		{"外部单位：合成来源机构", "本单位内部服务部", "insufficient_evidence", 2},
+		{"外部单位：合成来源机构", "合成接收机构（本单位以外）", "insufficient_evidence", 2},
 	} {
 		t.Run(scenario.source, func(t *testing.T) {
 			var markup strings.Builder
@@ -160,7 +160,10 @@ func assertSeparateFilingDataFlow(t *testing.T, doc Document, want string, evide
 		case filingInternalFlowField:
 			found++
 			if check.Status != want || len(check.Evidence) != evidence {
-				t.Errorf("第 10 项必须以有明确内部归属的流转为依据：%+v", check)
+				t.Errorf("第 10 项保留实填原文，仅确认明确归属的内部流转：%+v", check)
+			}
+			if want == "insufficient_evidence" && !strings.Contains(check.Message, "归属") {
+				t.Errorf("第 10 项已找到填报时须说明待核的是归属：%+v", check)
 			}
 		case filingExternalInteractionField:
 			found++

@@ -144,13 +144,6 @@ func recordInventorySheets(inventory *filingTableInventory, doc *Document, group
 		sheet := filingTableSheet{doc: doc, group: group, ref: inventorySheetEvidence(*doc, group)}
 		if number >= 2 && number <= 5 {
 			sheet.object = filingBranchObjectAt(*doc, group)
-			if number == 2 && sheet.object.name == "" {
-				field := branchFieldInput(*doc, group.rows, "定级对象")
-				if field.known && branchActualValue(field.text) {
-					sheet.object.name = comparable(field.text)
-					sheet.object.evidence = append(sheet.object.evidence, field.evidence...)
-				}
-			}
 		}
 		if number == 1 {
 			field := branchFieldInput(*doc, group.rows, "单位名称|备案单位名称")

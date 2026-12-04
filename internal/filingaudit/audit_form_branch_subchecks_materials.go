@@ -55,6 +55,7 @@ func filingMaterialsGrade(doc Document, materials filingSubcheckRows, tables []f
 	}
 	var matched []filingSubcheckRows
 	var matchedRefs []Evidence
+	var countLevel string
 	for _, table := range tables {
 		if table.table.number != 3 {
 			continue
@@ -67,8 +68,9 @@ func filingMaterialsGrade(doc Document, materials filingSubcheckRows, tables []f
 		}
 	}
 	if len(matched) == 0 {
-		if table, refs, known := singleFilingGradingTable(doc, tables, right); known {
+		if table, refs, level := singleFilingGradingTable(doc, tables, right); level != "" {
 			matched, matchedRefs = []filingSubcheckRows{table}, refs
+			countLevel = level
 		}
 	}
 	if len(matched) != 1 {
@@ -81,31 +83,35 @@ func filingMaterialsGrade(doc Document, materials filingSubcheckRows, tables []f
 	}
 	matchedRefs = append(matchedRefs, grade.evidence...)
 	levels := branchSelectedOptions(grade.text, "第一级|第二级|第三级|第四级|第五级")
+	var selected string
 	if len(levels) == 1 {
-		return levelValue(levels[0]), input, matchedRefs
+		selected = levelValue(levels[0])
 	}
 	if len(levels) == 0 && branchActualValue(grade.text) && strings.HasSuffix(comparable(grade.text), "级") {
-		return levelValue(grade.text), input, matchedRefs
+		selected = levelValue(grade.text)
 	}
-	return "", input, matchedRefs
+	if countLevel != "" && countLevel != selected {
+		return "", input, matchedRefs
+	}
+	return selected, input, matchedRefs
 }
 
 // singleFilingGradingTable 用途 只在表一14声明一个对象且表二有可核对象时按单对象范围关联。
 // 参数 doc、tables、right 为原件、候选物理表及当前表五已有的对象标识。
-// 返回值 唯一可用的表三、单对象范围证据及其是否可靠。
-func singleFilingGradingTable(doc Document, tables []filingSubcheckRows, right filingBranchObject) (filingSubcheckRows, []Evidence, bool) {
+// 返回值 唯一可用的表三、单对象范围证据和表一实填的等级；关联不明确时等级为空。
+func singleFilingGradingTable(doc Document, tables []filingSubcheckRows, right filingBranchObject) (filingSubcheckRows, []Evidence, string) {
 	var objectTable, gradeTable filingSubcheckRows
 	var materialTables int
 	for _, table := range tables {
 		switch table.table.number {
 		case 2:
 			if len(objectTable.rows) > 0 {
-				return filingSubcheckRows{}, nil, false
+				return filingSubcheckRows{}, nil, ""
 			}
 			objectTable = table
 		case 3:
 			if len(gradeTable.rows) > 0 {
-				return filingSubcheckRows{}, nil, false
+				return filingSubcheckRows{}, nil, ""
 			}
 			gradeTable = table
 		case 5:
@@ -114,21 +120,24 @@ func singleFilingGradingTable(doc Document, tables []filingSubcheckRows, right f
 	}
 	level, countRefs := filingCurrentCountGrade(doc)
 	if level == "" || len(gradeTable.rows) == 0 || materialTables != 1 {
-		return filingSubcheckRows{}, nil, false
+		return filingSubcheckRows{}, nil, ""
 	}
 	object := filingBranchObjectAt(doc, objectTable)
 	grade := filingBranchObjectAt(doc, gradeTable)
 	if len(object.evidence) == 0 || !compatibleFilingBranchObjects(object, right) ||
 		!compatibleFilingBranchObjects(object, grade) || !compatibleFilingBranchObjects(grade, right) {
-		return filingSubcheckRows{}, nil, false
+		return filingSubcheckRows{}, nil, ""
 	}
-	return gradeTable, slices.Concat(countRefs, object.evidence, grade.evidence, right.evidence), true
+	return gradeTable, slices.Concat(countRefs, object.evidence, grade.evidence, right.evidence), level
 }
 
 // filingBranchObjectAt 用途 从指定物理表获取可定位的对象编号或名称。
 // 参数 doc、table 为原件及其一张物理表。
 // 返回值 原件明确写出的对象标识，未知值留空。
 func filingBranchObjectAt(doc Document, table filingSubcheckRows) filingBranchObject {
+	if table.table.number == 2 {
+		return filingTableTwoObjectAt(doc, table)
+	}
 	var object filingBranchObject
 	number := branchFieldInput(doc, table.rows, strings.Join(labels["object"], "|"))
 	if number.known && branchActualValue(number.text) {
@@ -141,6 +150,37 @@ func filingBranchObjectAt(doc Document, table filingSubcheckRows) filingBranchOb
 	if name.known && branchActualValue(name.text) {
 		object.name = comparable(name.text)
 		object.evidence = append(object.evidence, name.evidence...)
+	}
+	return object
+}
+
+// filingTableTwoObjectAt 用途 从当前物理表二读取并排或分行的对象名称和编号。
+// 参数 doc 为原件，table 为同一张表内的可核物理行。
+// 返回值 仅保留唯一实填的对象标识及对应的原件证据。
+func filingTableTwoObjectAt(doc Document, table filingSubcheckRows) filingBranchObject {
+	var names, numbers []value
+	for _, row := range table.rows {
+		if cells := filingTableTwoField(row.Cells, "01", filingTableTwoNameLabels); len(cells) >= 2 && filled(cells[1].Text) {
+			names = append(names, value{cells[1].Text, filingCellEvidence(doc, cells[1])})
+		}
+		if cells := filingTableTwoField(row.Cells, "02", labels["object"]); len(cells) >= 2 {
+			if raw, ok := filingObjectCellValue(cells[1:]); ok {
+				numbers = append(numbers, value{raw, filingCellEvidence(doc, cells[1])})
+			}
+		}
+	}
+	knownNames, nameRefs := valuesFor(names, comparable)
+	knownNumbers, numberRefs := valuesFor(numbers, objectNumberValue)
+	var object filingBranchObject
+	if len(knownNames) > 1 || len(knownNumbers) > 1 {
+		return object
+	}
+	if len(knownNames) == 1 {
+		object.name, object.evidence = knownNames[0], nameRefs
+	}
+	if len(knownNumbers) == 1 {
+		object.number = knownNumbers[0]
+		object.evidence = append(object.evidence, numberRefs...)
 	}
 	return object
 }
