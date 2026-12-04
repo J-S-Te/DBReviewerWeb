@@ -2,8 +2,41 @@ package filingaudit
 
 import (
 	"encoding/json"
+	"slices"
 	"testing"
 )
+
+// TestIssueNavigationResolvesDOCXSummaryParagraphs 用途 验证摘要引述可定位到原件的多个独立段落。
+// 参数 t 为合成 DOCX、正确引述和错误段号的测试上下文。
+// 返回值 无。
+func TestIssueNavigationResolvesDOCXSummaryParagraphs(t *testing.T) {
+	doc := parseSyntheticFilingDocx(t, `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+<w:body><w:p><w:r><w:t>合成定级报告</w:t></w:r></w:p>
+<w:p><w:r><w:t>系统服务涉及公共利益以及法人合法权益。</w:t></w:r></w:p>
+<w:p><w:r><w:t>对另一个侵害客体暂不考虑。</w:t></w:r></w:p>
+<w:p><w:r><w:t>公共服务受到一般损害。</w:t></w:r></w:p>
+<w:p><w:r><w:t>其它章节的技术说明。</w:t></w:r></w:p></w:body></w:document>`)
+	doc.Kind, doc.FileName = report, "合成定级报告.docx"
+	item := Issue{ID: "existing", Source: "summary", Status: "pending", RuleID: "protection_level",
+		Message: "定级报告第2段列明“公共利益”和“法人合法权益”，第3段写“另一个侵害客体暂不考虑。”，第4段是“公共服务受到一般损害”，第5段写“法人合法权益”。"}
+	item.ReviewLocations = []IssueReviewLocation{{Evidence: doc.evidenceAt("", ""), Label: "查阅定级报告"}}
+	issues := []Issue{item}
+	AttachWordEvidenceAnchors([]Document{doc}, nil, nil, issues)
+	got := issues[0]
+	var places []string
+	for _, ref := range got.ReviewLocations {
+		if ref.Quote != "" || ref.WordAnchor.Paragraph == 0 || ref.AttachmentID != doc.AttachmentID {
+			t.Fatalf("复核位置须保留原件坐标并与审核引文独立：%+v", ref)
+		}
+		places = append(places, ref.Location)
+	}
+	if !slices.Equal(places, []string{"第 2 段", "第 3 段", "第 4 段"}) {
+		t.Fatalf("应跳转到片段匹配的三处实际原件段落：%v", places)
+	}
+	if got.ID != item.ID || got.Status != item.Status || len(got.Evidence) != 0 {
+		t.Fatalf("导航补写不应改变历史意见归属与原始结论：%+v", got)
+	}
+}
 
 // TestIssueNavigationDoesNotReplaceProof 用途 复现摘要缺少引文时仍应提供可信复核范围。
 // 参数 t 为测试上下文。

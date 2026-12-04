@@ -253,6 +253,54 @@ func assertFilingContentPrecheck(t *testing.T, db *pgxpool.Pool, hit requestAcce
 	assertConsolidatedFilingIssueReview(t, db, hit, county, own, job.ID, reviewer)
 	assertFilingIssueReviews(t, hit, county, own, other, job)
 	assertArchivedReportDateReviewLocation(t, db, hit, county, own, job.ID)
+	assertArchivedDOCXIssueReviewLocations(t, db, hit, county, own, job.ID)
+}
+
+// assertArchivedDOCXIssueReviewLocations 用途 验证已归档批次从同一份 DOCX 恢复段落导航。
+// 参数 t、db、hit、county、filing、job 为隔离验证上下文、路由、会话和旧批次归属。
+// 返回值 无。
+func assertArchivedDOCXIssueReviewLocations(t *testing.T, db *pgxpool.Pool, hit requestAccess,
+	county *http.Cookie, filing, job string,
+) {
+	t.Helper()
+	var reportID string
+	if err := db.QueryRow(t.Context(), `SELECT id FROM case_attachments
+		WHERE case_id=$1 AND kind='classification_report'`, filing).Scan(&reportID); err != nil {
+		t.Fatal(err)
+	}
+	issue := filingaudit.IdentifyIssue(filingaudit.Issue{
+		RuleID: "protection_level", Kind: "pending", Status: "pending", Source: "summary",
+		Message: "定级报告第1段写“盖章状态：未盖章”，第2段写“承载数据：测试工单”，第3段也写“承载数据：测试工单”。",
+		ReviewLocations: []filingaudit.IssueReviewLocation{{Label: "查阅定级报告", Evidence: filingaudit.Evidence{
+			AttachmentID: reportID, FileName: "定级报告.docx",
+		}}},
+	})
+	if _, err := db.Exec(t.Context(), `UPDATE filing_precheck_history
+		SET audit_issues=audit_issues || $2::jsonb WHERE id=$1`, job, []filingaudit.Issue{issue}); err != nil {
+		t.Fatal(err)
+	}
+	path := "/api/v1/filings/" + filing + "/prechecks/" + job + "/issues"
+	var page struct{ Items []filingaudit.Issue }
+	if err := json.Unmarshal(hit(county, "GET", path, nil, 200).Body.Bytes(), &page); err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range page.Items {
+		if item.ID == issue.ID {
+			want := []string{"第 1 段", "第 2 段"}
+			var actual []string
+			for index, ref := range item.ReviewLocations {
+				if ref.AttachmentID != reportID || ref.Quote != "" || ref.WordAnchor.Paragraph != index+1 {
+					t.Fatalf("历史批注导航的原件或引文不正确：%+v", ref)
+				}
+				actual = append(actual, ref.Location)
+			}
+			if !slices.Equal(actual, want) || len(item.Evidence) != 0 {
+				t.Fatalf("旧批次应仅恢复核验通过的 DOCX 位置：%+v", item)
+			}
+			return
+		}
+	}
+	t.Fatal("待核摘要未从历史批次返回")
 }
 
 // assertArchivedReportDateReviewLocation 用途 验证旧批次待核项能打开缺少日期证据的一侧原件。

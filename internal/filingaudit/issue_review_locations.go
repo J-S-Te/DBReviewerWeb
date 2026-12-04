@@ -15,6 +15,9 @@ type IssueReviewLocation struct {
 
 var issueFormTable = regexp.MustCompile(`表[一二三四五六]\s*[0-9０-９]{2}(?:[^0-9０-９]|$)`)
 var issuePageLocation = regexp.MustCompile(`^第\s*[1-9][0-9]*\s*页$`)
+var issueWordParagraphMention = regexp.MustCompile(
+	`(?:(定级报告|备案表)(?:的|中)?\s*)?第\s*([1-9][0-9]{0,5})\s*段`)
+var issueWordQuote = regexp.MustCompile(`“([^”]+)”|「([^」]+)」|"([^"]+)"|([。！？；])`)
 var issueReportHeadings = func() map[string]string {
 	sections := regexp.MustCompile(`(?m)^(R(?:0[1-9]|1[0-4])) (.+?) →`)
 	headings := make(map[string]string, 14)
@@ -30,12 +33,13 @@ type issueReviewTarget struct {
 }
 
 // AttachIssueReviewLocations 用途 为可确定原件归属的待核项增加导航线索。
-// 参数 docs、issues 为本批实际原件或持久快照、已识别的审核事项。
+// 参数 docs、issues 为本批原件快照和审核事项，load 按需读取快照对应的历史原件。
 // 返回值 无。原有证据、意见和问题标识保持不变。
-func AttachIssueReviewLocations(docs []Document, issues []Issue) {
+func AttachIssueReviewLocations(docs []Document, issues []Issue, load func(Document) []Line) {
+	loaded := make(map[materialKey][]Line)
 	for i := range issues {
 		issue := &issues[i]
-		if issue.Status != "pending" || issue.Source == "human" || len(issue.ReviewLocations) > 0 {
+		if issue.Status != "pending" || issue.Source == "human" {
 			continue
 		}
 		for _, target := range issueReviewTargets(*issue) {
@@ -43,11 +47,127 @@ func AttachIssueReviewLocations(docs []Document, issues []Issue) {
 			if !ok || issueHasReviewEvidence(*issue, doc, target) {
 				continue
 			}
+			key := redactEvidence(doc.evidenceAt("", "")).materialKey()
+			rangeIndex := slices.IndexFunc(issue.ReviewLocations, func(ref IssueReviewLocation) bool {
+				return ref.materialKey() == key
+			})
+			if rangeIndex >= 0 && issue.ReviewLocations[rangeIndex].Location != "" {
+				continue
+			}
+			cues := issueWordCues(issue.Message, target.kind)
+			if len(cues) != 0 && load != nil && len(doc.Lines) == 0 && issueReviewIsWord(doc) {
+				if _, cached := loaded[key]; !cached {
+					loaded[key] = load(doc)
+				}
+				doc.Lines = loaded[key]
+			}
+			if locations := verifiedIssueWordLocations(doc, cues, target.label); len(locations) != 0 {
+				if rangeIndex >= 0 {
+					issue.ReviewLocations = slices.Replace(issue.ReviewLocations, rangeIndex, rangeIndex+1, locations...)
+				} else {
+					issue.ReviewLocations = append(issue.ReviewLocations, locations...)
+				}
+				continue
+			}
+			if rangeIndex >= 0 {
+				continue
+			}
 			position := issueReviewPosition(doc, target)
 			ref := redactEvidence(doc.evidenceAt(position, ""))
 			issue.ReviewLocations = append(issue.ReviewLocations, IssueReviewLocation{Evidence: ref, Label: target.label})
 		}
 	}
+}
+
+type issueWordCue struct {
+	location string
+	quotes   []string
+}
+
+// issueWordCues 用途 从摘要中读取已明确材料归属的段号和该段引述。
+// 参数 text 为摘要，kind 为本轮核对的材料类别。
+// 返回值 候选段落及连续引述，未指明材料或未引用原话时忽略。
+func issueWordCues(text, kind string) []issueWordCue {
+	var cues []issueWordCue
+	current := ""
+	matches := issueWordParagraphMention.FindAllStringSubmatchIndex(text, 12)
+	for i, ref := range matches {
+		if ref[2] >= 0 {
+			current = form
+			if text[ref[2]:ref[3]] == "定级报告" {
+				current = report
+			}
+		}
+		end := len(text)
+		if i+1 < len(matches) {
+			end = matches[i+1][0]
+		}
+		quotes, sentenceEnded := issueWordClauseQuotes(text[ref[1]:end])
+		if current == kind && len(quotes) != 0 {
+			cues = append(cues, issueWordCue{"第 " + text[ref[4]:ref[5]] + " 段", quotes})
+		}
+		if sentenceEnded {
+			current = ""
+		}
+	}
+	return cues
+}
+
+// issueWordClauseQuotes 用途 读取同一句内对段落的明确引述，保留引号内部的句末标点。
+// 参数 clause 为段号之后直至下一段号的摘要文字。
+// 返回值 可供核验的引述和句子是否已结束。
+func issueWordClauseQuotes(clause string) ([]string, bool) {
+	var quotes []string
+	for _, match := range issueWordQuote.FindAllStringSubmatch(clause, -1) {
+		if match[4] != "" {
+			return quotes, true
+		}
+		quote := comparable(match[1] + match[2] + match[3])
+		if len([]rune(quote)) >= 4 {
+			quotes = append(quotes, quote)
+		}
+	}
+	return quotes, false
+}
+
+// issueReviewIsWord 用途 确认复核材料支持 Word 段落定位。
+// 参数 doc 为预审批次中的目标原件。
+// 返回值 DOC 或 DOCX 材料为真。
+func issueReviewIsWord(doc Document) bool {
+	switch strings.ToLower(path.Ext(doc.FileName)) {
+	case ".doc", ".docx":
+		return true
+	default:
+		return false
+	}
+}
+
+// verifiedIssueWordLocations 用途 在对应 Word 原件核验摘要段号及全部有效引述。
+// 参数 doc、cues、label 为实际原件、候选段落和复核入口名称。
+// 返回值 核验通过的原文位置，可导航但不作为审核证据。
+func verifiedIssueWordLocations(doc Document, cues []issueWordCue, label string) []IssueReviewLocation {
+	if len(cues) == 0 || !issueReviewIsWord(doc) {
+		return nil
+	}
+	var locations []IssueReviewLocation
+	for _, cue := range cues {
+		for _, line := range doc.Lines {
+			if line.Location != cue.location {
+				continue
+			}
+			text := comparable(fieldText(line.Text))
+			if !slices.ContainsFunc(cue.quotes, func(quote string) bool { return !strings.Contains(text, quote) }) {
+				evidence := redactEvidence(doc.evidenceAt(line.Location, ""))
+				evidence.WordAnchor = originalWordAnchor(line)
+				ref := IssueReviewLocation{Evidence: evidence, Label: label}
+				if !slices.Contains(locations, ref) {
+					locations = append(locations, ref)
+				}
+			}
+			break
+		}
+	}
+	return locations
 }
 
 // issueReviewTargets 用途 从实际字段标识和明确的原件称谓区分待核侧。
