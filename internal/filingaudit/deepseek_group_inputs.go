@@ -200,7 +200,7 @@ func assessSplittableGroup(ctx context.Context, group ruleGroup, rules []Rule, s
 		}
 		splitForComparison := splitMissing && (recoverableGroupError(err) ||
 			err == nil && !reusableRuleChecks(partial.Checks, rules))
-		shouldSplit := splitForComparison || IsReviewTimeout(err) ||
+		shouldSplit := splitForComparison || IsReviewTimeout(err) || canNarrowModelRequest(err) ||
 			errors.Is(err, modelOutputLimit) || errors.Is(err, modelInvalid) ||
 			err == nil && hasInvalidReviewEvidence(partial.Checks)
 		if !shouldSplit {

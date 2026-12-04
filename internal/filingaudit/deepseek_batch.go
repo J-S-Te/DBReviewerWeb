@@ -245,7 +245,7 @@ func (d *DeepSeek) AssessWithCheckpoints(ctx context.Context, docs []Document, u
 	}
 	hasReviewedChecks := slices.ContainsFunc(reviewed, func(item reviewedDocument) bool { return len(item.checks) != 0 })
 	partialFormat := hasReviewedChecks && ctx.Err() == nil && !errors.Is(err, ErrReviewCheckpoint) &&
-		recoverableGroupError(err)
+		(recoverableGroupError(err) || canNarrowModelRequest(err))
 	if partialFormat {
 		batch.recoverableGap = err
 		if !hasVerifiedMaterialEvidence(reviewed) {
@@ -428,7 +428,7 @@ func (d *DeepSeek) reviewDocuments(ctx context.Context, docs []Document, unit Un
 				next++
 				continue
 			}
-			if errors.Is(reviewErr, ErrModelBatchBudget) {
+			if errors.Is(reviewErr, ErrModelBatchBudget) && !canNarrowModelRequest(reviewErr) {
 				// 保留可复用的单件检查点，额度不足后不再调度新的外送请求。
 				next++
 				continue
@@ -488,7 +488,11 @@ func (d *DeepSeek) reviewDocuments(ctx context.Context, docs []Document, unit Un
 			}
 			switch {
 			case errors.Is(result.err, ErrModelBatchBudget):
-				reviewErr = ErrModelBatchBudget
+				// 保留预算原因。调用次数用尽时无需继续尝试更小的请求。
+				if !errors.Is(reviewErr, ErrModelBatchBudget) ||
+					canNarrowModelRequest(reviewErr) && !canNarrowModelRequest(result.err) {
+					reviewErr = result.err
+				}
 			case errors.Is(reviewErr, ErrModelBatchBudget):
 			case IsReviewTimeout(result.err) || result.err != nil && !IsReviewTimeout(reviewErr) &&
 				(reviewErr == nil || !errors.Is(result.err, ErrNoEvidence)):
@@ -535,7 +539,7 @@ func (d *DeepSeek) reviewOneDocument(ctx context.Context, index int, doc Documen
 			}
 			result, err = d.reviewDocumentWithSlot(ctx, doc, unit, true, store)
 		}
-		if (doc.Kind == form || doc.Kind == report) && recoverableGroupError(err) {
+		if (doc.Kind == form || doc.Kind == report) && (recoverableGroupError(err) || canNarrowModelRequest(err)) {
 			groupedReview = true
 			if !notify(documentReviewEvent{index: index, status: "retrying"}) {
 				return documentReviewResult{index: index, err: ctx.Err()}
@@ -897,7 +901,7 @@ func (d *DeepSeek) requestSummary(ctx context.Context, reviews []summaryFile, so
 		return results, errors.Join(ErrSummaryIncomplete, err)
 	}
 	if ctx.Err() == nil && (grouped || errors.Is(err, modelOutputLimit) || errors.Is(err, modelTimeout) ||
-		errors.Is(err, modelInvalid) || errors.Is(err, modelIncomplete)) {
+		errors.Is(err, modelInvalid) || errors.Is(err, modelIncomplete) || canNarrowModelRequest(err)) {
 		grouped = true
 		missing := slices.DeleteFunc(slices.Clone(rules), func(rule Rule) bool { return accepted[rule.ID].RuleID != "" })
 		var followup []Result
@@ -937,6 +941,8 @@ func summaryGroupReason(resumed bool, err error) string {
 		return "missing_rules"
 	case errors.Is(err, modelInvalid):
 		return "format"
+	case canNarrowModelRequest(err):
+		return "token_budget"
 	default:
 		return ""
 	}

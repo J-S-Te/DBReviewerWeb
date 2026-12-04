@@ -121,8 +121,8 @@ func (d *DeepSeek) followupDocuments(ctx context.Context, files []reviewedDocume
 				if len(checks) != 0 {
 					files[index].checks = checks
 				}
-				if ctx.Err() == nil && !IsReviewTimeout(err) &&
-					!errors.Is(err, ErrReviewCheckpoint) && recoverableGroupError(err) {
+				if ctx.Err() == nil && !IsReviewTimeout(err) && !errors.Is(err, ErrReviewCheckpoint) &&
+					(recoverableGroupError(err) || canNarrowModelRequest(err)) {
 					if len(forms) != 0 {
 						incomplete = errors.Join(incomplete, err)
 					} else {
@@ -404,7 +404,7 @@ func (d *DeepSeek) continueDocument(ctx context.Context, file reviewedDocument, 
 	if len(dateFocus) == 0 {
 		checks = mergePlannedFollowupDates(checks, date, catalog)
 	}
-	canKeepPartial := err == nil || recoverableGroupError(err) || IsReviewTimeout(err)
+	canKeepPartial := err == nil || recoverableGroupError(err) || IsReviewTimeout(err) || canNarrowModelRequest(err)
 	needsGroups := err != nil || !reusableRuleChecks(checks, catalog)
 	if canKeepPartial && (len(forms) > 0 || needsGroups) {
 		accepted := make(map[string]Result, len(checks))

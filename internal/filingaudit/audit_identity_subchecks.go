@@ -169,7 +169,7 @@ func compareFilingCreditCode(out *evaluation, items []value, registered string) 
 	}
 }
 
-// identityFieldReadings 用途 优先只从真实表一单元格取值，文字回退限于可辨的同段标签。
+// identityFieldReadings 用途 优先从真实表一单元格取值，按已知字段边界读取旧版文字。
 // 参数 doc 为已划分材料范围的备案表，spec 为待查栏位。
 // 返回值 按原件顺序排列的独立读取项，已定位的空格也保留出处。
 func identityFieldReadings(doc Document, spec identityFieldSpec) []identityFieldReading {
@@ -198,12 +198,36 @@ func identityFieldReadings(doc Document, spec identityFieldSpec) []identityField
 	if hasTable {
 		return readings
 	}
-	for _, line := range doc.Lines {
+	for index, line := range doc.Lines {
 		if reading, ok := identityInlineReading(doc, line, spec); ok {
+			if spec.field == "relation" {
+				reading = identityAffiliationReading(doc, index, reading)
+			}
 			readings = append(readings, reading)
 		}
 	}
 	return readings
+}
+
+// identityAffiliationReading 用途 补齐旧版 Word 隶属关系题头后连续的选项段落。
+// 参数 doc 为备案表，index 为实际标签下标，fallback 为只有标签或同段值的原始取证。
+// 返回值 五个选项可供本地计数的文字及逐段引文，缺少选项时保留原始取证。
+func identityAffiliationReading(doc Document, index int, fallback identityFieldReading) identityFieldReading {
+	heading := fieldText(doc.Lines[index].Text)
+	field := headingPrefix.ReplaceAllString(heading, "")
+	label := filingAffiliationLabel.FindString(field)
+	if label == "" {
+		return fallback
+	}
+	options, _, parts := filingAffiliationAt(doc.Lines, index, heading, field[len(label):])
+	if len(parts) == 0 {
+		return fallback
+	}
+	reading := identityFieldReading{text: options, evidence: make([]Evidence, 0, len(parts))}
+	for _, part := range parts {
+		reading.evidence = append(reading.evidence, filingLineEvidence(doc, part, part.Text))
+	}
+	return reading
 }
 
 // identityInlineReading 用途 从一个真实段落读取明确标注的目标字段，保留未填写标签的位置。

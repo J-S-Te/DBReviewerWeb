@@ -120,7 +120,7 @@ func (d *DeepSeek) summarizeBoundedGroup(ctx context.Context, review boundedSumm
 	if len(input) <= summaryInputLimit {
 		checks, err = d.requestBoundedSummaryGroup(ctx, input, sources, rules, review.scope, review.store)
 		if len(rules) == 1 || ctx.Err() != nil ||
-			err != nil && !recoverableGroupError(err) ||
+			err != nil && !recoverableGroupError(err) && !canNarrowModelRequest(err) ||
 			err == nil && reusableRuleChecks(checks, rules) {
 			return checks, err
 		}
