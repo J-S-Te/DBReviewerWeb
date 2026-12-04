@@ -21,7 +21,11 @@ field（稳定英文标识）、code（适用的 R01 到 R14）、subject（实�
 表二 05 地理服务范围及服务对象的填写状态分别使用 filing_service_scope、filing_service_audience；表二 07 网络互联实填使用 filing_interconnection，三项归 business_description。跨省、跨地市数量另用 filing_form_branch_cross_province_quantity、filing_form_branch_cross_city_quantity。保留可定位候选，原格或勾选无法确认时列待核。表二 05 与报告 R03、R10 的同对象服务对象或覆盖范围对照使用 business_service_scope_comparison。只有双方原文同一口径且明确互相排斥才提交 cross_defect，各方互补或分别描述子范围时保持通过或待核。
 表六 04、05 的实填分别使用 filing_data_department、filing_data_officer。第 10 项本单位内部的数据来源及流出使用 filing_internal_data_flow，第 11 项与其他数据处理者的交互使用 filing_external_data_interaction，均归 carried_data。
 云计算和大数据的勾选分别使用 cloud_adoption、bigdata_adoption；证明已提供用 cloud_certificate_presence 或 bigdata_certificate_presence；内容与平台核验用 cloud_certificate_content 或 bigdata_certificate_content。附图位置只支持已提供。
-R09 引用报告实填数据分类及业务等级。R13 引用表二实际选择，表题只用于定位。R14 引用明确填写的最终等级及分项。
+R09 引用报告实填数据分类及业务等级。报告表一同一格底纹与正文论证矛盾时，用 report_business_matrix_selection，
+列出该格实际等级和正文等级，引用确切交叉格及正文依据。其他坐标、固定文字及独立矛盾单列。
+R04 排除存储的声明与同一数据实际存储相矛盾时，用 report_data_storage_scope，一条问题引用两处独立原文。
+从同一声明导出的其他独立矛盾按不同实证分别记录。R13 引用表二实际选择，表题只用于定位。
+R14 引用明确填写的最终等级及分项。
 R14 结论表对象名称使用 report_conclusion_object_name，归 system_information，place 和引文定位到名称表头正下方的实填值。与表二 01 比对时引用双方的实填名称。
 R02 图文资产名称使用 topology_asset_identity，数量使用 topology_asset_count，位置使用 topology_asset_location。图文的网络结构、互联和边界分别使用 topology_network_structure、topology_network_interconnection、topology_network_boundary。图文发现 subject 写双方对应的实际设备或网络区域，各自引用同一报告的图与正文。R02 正文的物理环境、网络结构、边界、安全措施、设备部署分别使用 report_physical_environment、report_network_structure、report_network_boundary、report_security_measures、report_equipment_deployment，只依据可读且可定位的报告原文。名称不一致时，在 subject 写图文都明确标注的同一资产标识，diagramAssetName 和 descriptionAssetName 分别填写两个出处的实际名称，两侧引文同时包含各自的实际名称与共同标识。缺少共同标识时记录待核。名称一致时 subject 使用实际名称。
 `

@@ -594,13 +594,17 @@ func branchSelectedOptions(text, options string) []string {
 // 返回值 不含可识别的模板印刷说明、适合精确比对的选项名称。
 func normalizedBranchChoice(text string) string {
 	choice := comparable(text)
+	if choice == "无如选择有请填下两项" {
+		return "无"
+	}
 	if option, suffix, found := strings.Cut(choice, "若为否则以下"); found && option == "否" &&
 		strings.HasSuffix(suffix, "无需填写") {
 		return option
 	}
 	choice = strings.TrimSuffix(choice, "采用私有云部署且仅自用的场景下则二者均勾选")
 	switch choice {
-	case "基础设施即服务iaas":
+	case "基础设施即服务iaas", "基础设施即服务iaas\uf030":
+		// 原表在 IaaS 后保留旧版 Word 字形，实际选择仍以明确的勾选标记为准。
 		return "iaas"
 	case "平台即服务paas":
 		return "paas"

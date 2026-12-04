@@ -357,7 +357,7 @@ onBeforeUnmount(() => {
               · 字段已核对 {{ fieldProgress.checked }} / {{ fieldProgress.total }} 项
               <template v-if="fieldProgress.remaining"> · 待核对 {{ fieldProgress.remaining }} 项</template>
             </span></summary>
-            <ul class="finding-list">
+            <ul class="finding-list precheck-rule-status">
               <li v-for="rule in latest.coverage.ruleExecutions" :key="rule.ruleId">
                 {{ rule.title }} · {{ ruleExecutionLabels[rule.status] }}
                 <ul v-if="latest.coverage.subchecks?.some(item => item.ruleId === rule.ruleId)" class="finding-list">
@@ -549,6 +549,8 @@ onBeforeUnmount(() => {
 .precheck-issue-list > li + li { border-block-start: 1px solid var(--line, #d8e3ed); padding-block-start: .5rem; }
 .precheck-issue-list > li { margin-block-end: .5rem; }
 .precheck-issue-evidence { padding-inline-start: 1.2rem; color: var(--muted, #526476); font-size: .875rem; }
+.precheck-rule-status li { display: block; overflow-wrap: anywhere; }
+.precheck-rule-status .precheck-issue-evidence .text-action { margin-inline: 0 .5rem; }
 .precheck-advice small { color: var(--muted, #526476); }
 .review-link { margin-block-start: .75rem; }
 </style>

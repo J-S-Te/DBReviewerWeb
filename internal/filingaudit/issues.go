@@ -47,6 +47,9 @@ func AuditIssues(checks []Result, coverage *Coverage) []Issue {
 	issues := make([]Issue, 0)
 	seen := make(map[string]Issue)
 	appendIssue := func(issue Issue) {
+		if unitSelectionNeedsProof(issue) {
+			issue.Kind, issue.Status = "pending", "pending"
+		}
 		issue = IdentifyIssue(issue)
 		for prior, exists := seen[issue.ID]; exists; prior, exists = seen[issue.ID] {
 			if !sameIssueEvidenceLocations(prior.Evidence, issue.Evidence) {
@@ -80,7 +83,7 @@ func AuditIssues(checks []Result, coverage *Coverage) []Issue {
 			appendIssue(issue)
 		}
 	}
-	return ConsolidateAuditIssues(issues, nil)
+	return consolidateAuditIssues(issues, nil, true)
 }
 
 type topologyIssueOccurrence struct {
@@ -377,9 +380,10 @@ func issuesForCheck(check Result) []Issue {
 	for _, line := range lines {
 		line = strings.TrimSpace(issueNumber.ReplaceAllString(line, ""))
 		key := auditIssueTextKey(line)
-		if line == "" || skipIssueLine(line) || slices.ContainsFunc(check.findings, func(finding reviewFinding) bool {
-			return strings.Contains(line, finding.Text) || key == auditIssueTextKey(finding.Text)
-		}) || seen[key] {
+		if line == "" || skipIssueLine(line) || settledFilingCountLine(check.RuleID, line) ||
+			slices.ContainsFunc(check.findings, func(finding reviewFinding) bool {
+				return strings.Contains(line, finding.Text) || key == auditIssueTextKey(finding.Text)
+			}) || seen[key] {
 			continue
 		}
 		seen[key] = true
@@ -401,6 +405,27 @@ func issuesForCheck(check Result) []Issue {
 			Kind: kind, Status: status, Message: line, Source: "summary", Evidence: refs})
 	}
 	return issues
+}
+
+var settledFilingCountStatements = []*regexp.Regexp{
+	regexp.MustCompile(`^(?:备案表)?表一14本次(第[一二三四五1-5]级)定级对象数为1与(?:定级)?报告r14最终(?:安全保护等级为)?(第[一二三四五1-5]级)一致$`),
+	regexp.MustCompile(`^(?:备案表)?表一14中实填1的级别为(第[一二三四五1-5]级)定级报告r14最终安全保护等级为(第[一二三四五1-5]级)两者一致$`),
+}
+
+// settledFilingCountLine 用途 识别表一 14 与报告最终等级已经一致的旧版汇总陈述。
+// 参数 ruleID 为规则标识，line 为单条原始结论。
+// 返回值 本条仅陈述已结清的等级比对时为真。
+func settledFilingCountLine(ruleID, line string) bool {
+	if ruleID != "object_number" {
+		return false
+	}
+	text := comparable(issueStatusPrefix.ReplaceAllString(line, ""))
+	for _, statement := range settledFilingCountStatements {
+		if grades := statement.FindStringSubmatch(text); len(grades) == 3 {
+			return levelValue(grades[1]) == levelValue(grades[2])
+		}
+	}
+	return false
 }
 
 // issueEvidence 用途 把公用审核证据关联到实际引用的单条意见。

@@ -17,13 +17,21 @@ type auditIssueGroup struct {
 // 参数 issues 为按原顺序排列的快照，reviewed 判断旧标识是否已有人工意见，可为空。
 // 返回值 保留首条的位置及已有意见标识，已有多份独立意见时逐份保留。
 func ConsolidateAuditIssues(issues []Issue, reviewed func(string) bool) []Issue {
-	if len(issues) < 2 {
+	return consolidateAuditIssues(issues, reviewed, false)
+}
+
+// consolidateAuditIssues 用途 合并同一问题，新批次额外识别同一原件事实的不同表述。
+// 参数 issues、reviewed 为问题快照及意见查询，fresh 表示问题刚从当前审核结果生成。
+// 返回值 稳定顺序的问题卡片，历史批次继续使用原有的归并口径。
+func consolidateAuditIssues(issues []Issue, reviewed func(string) bool, fresh bool) []Issue {
+	if len(issues) == 0 {
 		return issues
 	}
 	groups := make([]auditIssueGroup, 0, len(issues))
 	for _, issue := range issues {
+		hasOpinion := reviewed != nil && reviewed(issue.ID)
 		position := slices.IndexFunc(groups, func(group auditIssueGroup) bool {
-			return sameAuditIssueFact(group.item, issue)
+			return sameAuditIssueFact(group.item, issue, fresh)
 		})
 		if position < 0 {
 			position = len(groups)
@@ -31,7 +39,7 @@ func ConsolidateAuditIssues(issues []Issue, reviewed func(string) bool) []Issue 
 		} else {
 			groups[position].item = mergeAuditIssueCards(groups[position].item, issue)
 		}
-		if reviewed != nil && reviewed(issue.ID) {
+		if hasOpinion {
 			groups[position].reviewedIDs = append(groups[position].reviewedIDs, issue.ID)
 		}
 	}
@@ -49,17 +57,21 @@ func ConsolidateAuditIssues(issues []Issue, reviewed func(string) bool) []Issue 
 }
 
 // sameAuditIssueFact 用途 判断两张机器问题卡片是否明确描述同一问题。
-// 参数 first、second 为同批次候选问题，带有已核实的原件证据。
+// 参数 first、second 为同批次候选问题，fresh 表示问题刚从当前审核结果生成。
 // 返回值 同规则、结论及业务归属一致，且原件和具体事实均对应时为真。
-func sameAuditIssueFact(first, second Issue) bool {
-	if first.RuleID == "" || first.RuleID != second.RuleID || first.Code != second.Code ||
+func sameAuditIssueFact(first, second Issue, fresh bool) bool {
+	if first.RuleID == "" || first.RuleID != second.RuleID ||
 		first.Kind != second.Kind || first.Status != second.Status || first.Source == "human" ||
 		second.Source == "human" || first.Kind == "coverage" || len(first.Evidence) == 0 {
 		return false
 	}
-	if !compatibleIssueLabel(first.Field, second.Field) ||
-		!compatibleIssueLabel(first.Subject, second.Subject) ||
-		!compatibleIssueLabel(first.Place, second.Place) {
+	if !compatibleIssueLabel(first.Field, second.Field) || !compatibleIssueLabel(first.Subject, second.Subject) {
+		return false
+	}
+	if fresh && sameScopedFilingIssue(first, second) {
+		return true
+	}
+	if first.Code != second.Code || !compatibleIssueLabel(first.Place, second.Place) {
 		return false
 	}
 	credit, firstValues := issueCreditMismatch(first)
@@ -196,6 +208,9 @@ func mergeAuditIssueCards(first, second Issue) Issue {
 	isCredit := credit != (issueCreditDifference{}) && credit == otherCredit
 	if first.Source == "summary" && second.Source != "summary" {
 		first.Source, first.Message = second.Source, second.Message
+	}
+	if first.Code == "" {
+		first.Code = second.Code
 	}
 	if first.Field == "" {
 		first.Field = second.Field

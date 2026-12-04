@@ -48,8 +48,10 @@ func readFilingInventoryObjects(inventory filingTableInventory, population filin
 	for index := range objects {
 		object := &objects[index]
 		object.level, object.levelRef = inventoryObjectGrade(index, objects, inventory.sheets[3], single)
-		if object.level == "" && len(object.levelRef) == 0 && single && population.gradesRead {
-			object.level, object.levelRef = singlePopulationGrade(population), population.refs
+		if single && population.gradesRead {
+			object.level, object.levelRef = addInventoryFact(
+				object.level, object.levelRef, singlePopulationGrade(population), population.refs,
+			)
 		}
 		if len(object.data) == 1 {
 			grade, ref := filingCurrentReportGrade(object.data[0])

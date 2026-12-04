@@ -109,7 +109,7 @@ func filingSubcheckTables(doc Document, numbers ...int) []filingSubcheckRows {
 // 参数 doc 为原件，group 为当前物理表，texts 为同原件的逐段脱敏文字。
 // 返回值 当前表中应核对的各字段回执。
 func planDetailTableSubchecks(doc Document, group filingSubcheckRows, texts map[string]string) []AuditSubcheck {
-	facts := filingDetailFactsFromRows(doc, group.rows)
+	facts, unresolvedFlow := filingDetailFactsFromRows(doc, group.rows)
 	rule := "business_description"
 	if group.table.number == 6 {
 		rule = "carried_data"
@@ -125,6 +125,12 @@ func planDetailTableSubchecks(doc Document, group filingSubcheckRows, texts map[
 			outcome = filingServicePresenceOutcome(doc, group.rows, spec.field)
 		case filingExternalInteractionField:
 			outcome = filingExternalInteractionOutcome(doc, group, facts[spec.field], texts)
+		case filingInternalFlowField:
+			outcome = detailFieldOutcome(spec.field, facts[spec.field], texts)
+			if len(unresolvedFlow) != 0 {
+				outcome.addEvidence(unresolvedFlow...)
+				outcome.Manual = append(outcome.Manual, "已定位表六 10 的流转填报，请核对来源或流出单位的内部归属")
+			}
 		default:
 			outcome = detailFieldOutcome(spec.field, facts[spec.field], texts)
 		}

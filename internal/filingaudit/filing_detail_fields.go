@@ -56,20 +56,22 @@ func filingDetailFacts(doc Document) map[string][]value {
 			}
 		}
 	}
-	return filingDetailFactsFromRows(doc, rows)
+	facts, _ := filingDetailFactsFromRows(doc, rows)
+	return facts
 }
 
 // filingDetailFactsFromRows 用途 从指定物理表格行提取实填值，引用仍使用完整原件定位。
 // 参数 doc 为原件，rows 为按原件顺序选择的非空表格行。
-// 返回值 当前行范围内的实填值及其证据。
-func filingDetailFactsFromRows(doc Document, rows []*filingFormRow) map[string][]value {
+// 返回值 已核实的实填值，以及仍需核对归属的表六 10 原文。
+func filingDetailFactsFromRows(doc Document, rows []*filingFormRow) (map[string][]value, []Evidence) {
 	facts := make(map[string][]value)
+	var unresolvedFlow []Evidence
 	var flowCells []filingFormCell
 	lastPage := -1
 	for _, row := range rows {
 		field, cells := filingDetailRow(row)
 		if field == filingInternalFlowField {
-			addInternalFlowFacts(facts, doc, flowCells)
+			unresolvedFlow = append(unresolvedFlow, addInternalFlowFacts(facts, doc, flowCells)...)
 			flowCells, lastPage = slices.Clone(cells), row.Page
 			continue
 		}
@@ -77,7 +79,7 @@ func filingDetailFactsFromRows(doc Document, rows []*filingFormRow) map[string][
 			flowCells = append(flowCells, row.Cells...)
 			continue
 		}
-		addInternalFlowFacts(facts, doc, flowCells)
+		unresolvedFlow = append(unresolvedFlow, addInternalFlowFacts(facts, doc, flowCells)...)
 		flowCells, lastPage = nil, -1
 		switch field {
 		case filingDataDepartmentField, filingDataOfficerField:
@@ -86,8 +88,8 @@ func filingDetailFactsFromRows(doc Document, rows []*filingFormRow) map[string][
 			addMarkedFilingFacts(facts, doc, field, cells)
 		}
 	}
-	addInternalFlowFacts(facts, doc, flowCells)
-	return facts
+	unresolvedFlow = append(unresolvedFlow, addInternalFlowFacts(facts, doc, flowCells)...)
+	return facts, unresolvedFlow
 }
 
 // addDataResponsibilityFields 用途 同时读取表六 04 和 05 各自紧邻的实填单元格。
@@ -201,11 +203,12 @@ func filingExternalInteractionParty(selected string) (string, string, bool) {
 
 // addInternalFlowFacts 用途 保留归属明确的内部数据来源和流出方向。
 // 参数 facts、doc 为核验结果和备案表，cells 为表六 10 的起始及续行格。
-// 返回值 无。空白、归属不明或属于外部单位的主体不计入内部流向。
-func addInternalFlowFacts(facts map[string][]value, doc Document, cells []filingFormCell) {
+// 返回值 有填写但无法确认为本单位内部主体的原文证据。
+func addInternalFlowFacts(facts map[string][]value, doc Document, cells []filingFormCell) []Evidence {
 	if len(cells) < 2 {
-		return
+		return nil
 	}
+	var unresolved []Evidence
 	for _, cell := range cells[1:] {
 		content := comparable(cell.Text)
 		switch content {
@@ -226,11 +229,15 @@ func addInternalFlowFacts(facts map[string][]value, doc Document, cells []filing
 				party = strings.TrimRight(party[:at], "（(")
 			}
 			party = strings.Trim(party, " _＿:：")
-			if !hasExplicitInternalFlowParty(party) {
+			if !branchActualValue(party) {
 				continue
 			}
 			ref := filingDetailEvidence(doc, cell, raw)
 			ref.Quote = evidenceQuote(raw)
+			if !hasExplicitInternalFlowParty(party) {
+				unresolved = append(unresolved, ref)
+				continue
+			}
 			direction := "数据流出单位"
 			if strings.Contains(raw, "来源") {
 				direction = "数据来源单位"
@@ -239,6 +246,7 @@ func addInternalFlowFacts(facts map[string][]value, doc Document, cells []filing
 				value{text: direction + " " + party, source: ref})
 		}
 	}
+	return unresolved
 }
 
 // hasExplicitInternalFlowParty 用途 核对同一来源或流出格是否明确写明实际内部主体。

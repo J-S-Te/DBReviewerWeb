@@ -63,7 +63,7 @@ func filingObjectFields(doc Document) map[string][]value {
 func filingTableTwoNames(doc Document) (names []value, known bool) {
 	for _, line := range doc.Lines {
 		if row := line.FormRow; row != nil && row.Table == 2 {
-			cells := filingLabeledCells(row.Cells, "01", labels["system"])
+			cells := filingTableTwoField(row.Cells, "01", filingTableTwoNameLabels)
 			known = known || len(cells) != 0
 			if len(cells) >= 2 && filled(cells[1].Text) {
 				names = append(names, value{cells[1].Text, filingCellEvidence(doc, cells[1])})
@@ -80,12 +80,48 @@ func filingNumberRows(doc Document) [][]filingFormCell {
 	var rows [][]filingFormCell
 	for _, line := range doc.Lines {
 		if row := line.FormRow; row != nil && row.Table == 2 {
-			if cells := filingLabeledCells(row.Cells, "02", labels["object"]); len(cells) != 0 {
+			if cells := filingTableTwoField(row.Cells, "02", labels["object"]); len(cells) != 0 {
 				rows = append(rows, cells)
 			}
 		}
 	}
 	return rows
+}
+
+var filingTableTwoNameLabels = append(slices.Clone(labels["system"]), "定级对象")
+
+// filingTableTwoField 用途 定位表二同一行内并排填写的对象名称或编号。
+// 参数 cells 为当前物理行，ordinal、names 为目标栏号和等价标签。
+// 返回值 从字段标签到相邻字段之前的单元格，同一行找不到标签时为空。
+func filingTableTwoField(cells []filingFormCell, ordinal string, names []string) []filingFormCell {
+	labelOptions := strings.Join(names, "|")
+	for i := range cells {
+		if matched := filingLabeledCells(cells[i:], ordinal, names); len(matched) != 0 {
+			return filingTableTwoFieldCells(matched)
+		}
+		if matched, inline, text := branchLabel(cells[i].Text, labelOptions); matched && inline {
+			actual := cells[i]
+			actual.Text = text
+			return []filingFormCell{cells[i], actual}
+		}
+	}
+	return nil
+}
+
+// filingTableTwoFieldCells 用途 保持表二并排字段间的物理边界。
+// 参数 cells 为从当前字段标签起算的同行单元格。
+// 返回值 当前字段的标签和值格，空值保留标签。
+func filingTableTwoFieldCells(cells []filingFormCell) []filingFormCell {
+	nextLabels := strings.Join(filingTableTwoNameLabels, "|") + "|" + strings.Join(labels["object"], "|")
+	for i := 1; i < len(cells); i++ {
+		if matched, _, _ := branchLabel(cells[i].Text, nextLabels); matched {
+			if i > 1 && (comparable(cells[i-1].Text) == "01" || comparable(cells[i-1].Text) == "02") {
+				return cells[:i-1]
+			}
+			return cells[:i]
+		}
+	}
+	return cells
 }
 
 // evaluateFilingNumber 用途 核对编号的四位顺序号并引用实际数字格。
