@@ -33,7 +33,9 @@ func TestCoverageSeparatesTableAndCrossMaterialDates(t *testing.T) {
 		Subchecks []struct {
 			Key, Status string
 			Evidence    []struct {
-				WordAnchor struct{ Paragraph, Table, Row, Column int }
+				AttachmentID string
+				Location     string
+				WordAnchor   struct{ Paragraph, Table, Row, Column int }
 			}
 		}
 	}
@@ -64,9 +66,21 @@ func TestCoverageSeparatesTableAndCrossMaterialDates(t *testing.T) {
 	if cell.Paragraph != 3 || cell.Table != 3 || cell.Row != 4 || cell.Column != 2 {
 		t.Fatalf("表三日期应保留 Word 结构锚点：%+v", cell)
 	}
-	for _, check := range view.Subchecks[1:3] {
-		if check.Status != "insufficient_evidence" {
+	for i, anchor := range []struct {
+		key, location string
+		paragraph     int
+	}{
+		{"form_report_classification_date", "第 3 段", 3},
+		{"form_report_commission_date", "第 5 段", 5},
+	} {
+		check := view.Subchecks[i+1]
+		if check.Key != anchor.key || check.Status != "insufficient_evidence" {
 			t.Fatalf("报告落款不足以结清跨材料子项：%+v", check)
+		}
+		if len(check.Evidence) != 1 || check.Evidence[0].AttachmentID != "form" ||
+			check.Evidence[0].Location != anchor.location ||
+			check.Evidence[0].WordAnchor.Paragraph != anchor.paragraph {
+			t.Fatalf("待核日期须保留对应备案表原文和位置：%+v", check)
 		}
 	}
 }

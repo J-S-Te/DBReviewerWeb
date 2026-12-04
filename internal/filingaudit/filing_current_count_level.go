@@ -164,3 +164,134 @@ func filingCurrentReportConclusionLines(doc Document) []Line {
 func locatedFilingCountEvidence(ref Evidence) bool {
 	return ref.AttachmentID != "" && ref.Location != "" && ref.Quote != ""
 }
+
+const r14SummaryReport = `(?:(?:定级)?报告(?:r14)?(?:结论表)?|r14(?:结论表)?)`
+const r14SummaryGrade = `最终(?:安全)?(?:保护)?等级(?:实填值|实填格|实填内容|实填|值)?`
+const r14SummaryMissing = `(?:尚)?(?:未见(?:到)?|未读到|未找到|未定位|未填(?:写)?|缺少|缺失|为空|空白)`
+const r14SummaryRemedy = `(?:(?:请)?(?:补充或核对|补充并核对|补填|补充|核对)` +
+	r14SummaryReport + r14SummaryGrade + `后?|与表一14(?:实填|所填)?(?:第[一二三四五1-5]级|分项等级)?比对)`
+
+var missingR14Summary = regexp.MustCompile(`^` + r14SummaryReport + `(?:的)?(?:` +
+	r14SummaryMissing + r14SummaryGrade + `|` + r14SummaryGrade + r14SummaryMissing + `)$`)
+
+var dependentR14Summary = regexp.MustCompile(
+	`^(?:无法(?:判断|核对|比对|确认)` + r14SummaryReport + r14SummaryGrade +
+		`(?:是否(?:同为|为|一致|相符)(?:第[一二三四五1-5]级)?)?|(?:怎么处理|处理建议|建议)?` +
+		r14SummaryRemedy + `)$`)
+
+// reconcileFilingCurrentReportLevel 用途 对账表一 14 已有的本地 R14 回执和模型摘要。
+// 参数 checks、plan 为待发布规则和从同一原件快照生成的字段回执。
+// 返回值 无，只更新有唯一且可定位的同对象等级回执的编号规则。
+func reconcileFilingCurrentReportLevel(checks []Result, plan []AuditSubcheck) {
+	var receipt AuditSubcheck
+	for _, item := range plan {
+		if item.RuleID != "object_number" || item.Key != filingCurrentReportLevelField {
+			continue
+		}
+		if receipt.Key != "" {
+			return
+		}
+		receipt = item
+	}
+	knownComparison := receipt.Status == "checked" ||
+		receipt.Status == "issue_found" && receipt.finding.Kind == "cross_defect"
+	if receipt.ScopeKey == "" || !knownComparison || len(receipt.Evidence) != 3 ||
+		slices.ContainsFunc(receipt.Evidence, func(ref Evidence) bool { return !locatedFilingCountEvidence(ref) }) ||
+		!sameFilingEvidenceDocument(receipt.Evidence[0], receipt.Evidence[1]) ||
+		!separateMaterialSources(receipt.Evidence[0], receipt.Evidence[2]) {
+		return
+	}
+	index := slices.IndexFunc(checks, func(check Result) bool { return check.RuleID == "object_number" })
+	if index < 0 || !currentReportLevelSummaryInScope(checks[index].Evidence, receipt.Evidence) {
+		return
+	}
+	clearProvenR14MissingSummary(&checks[index], receipt)
+}
+
+// currentReportLevelSummaryInScope 用途 防止用同一附件的其他范围或另一份报告证据结清摘要。
+// 参数 refs、proof 为原结论的出处与该对对象的已核实双方实填证据。
+// 返回值 至少有一处材料引用，且全部引用的材料范围都属于已核对原件时为真。
+func currentReportLevelSummaryInScope(refs, proof []Evidence) bool {
+	return len(refs) != 0 && !slices.ContainsFunc(refs, func(ref Evidence) bool {
+		return ref.AttachmentID == "" || !slices.ContainsFunc(proof, func(actual Evidence) bool {
+			return sameFilingEvidenceDocument(ref, actual)
+		})
+	})
+}
+
+// clearProvenR14MissingSummary 用途 删除被同一 R14 实填值证伪的缺失说明及其补填建议。
+// 参数 check、receipt 为已确认同范围的编号规则和本地等级回执。
+// 返回值 无，独立待核、缺陷和技术占位继续保留。
+func clearProvenR14MissingSummary(check *Result, receipt AuditSubcheck) {
+	message, changed := removeMissingR14Summary(check.Message)
+	findings := make([]reviewFinding, 0, len(check.findings))
+	for _, finding := range check.findings {
+		if finding.ForRule != "" || (finding.Field != "" && finding.Field != filingCurrentReportLevelField) ||
+			(len(finding.Evidence) != 0 && !currentReportLevelSummaryInScope(finding.Evidence, receipt.Evidence)) {
+			findings = append(findings, finding)
+			continue
+		}
+		if text, removed := removeMissingR14Summary(finding.Text); removed {
+			changed = true
+			finding.Text = text
+		}
+		if finding.Text != "" {
+			findings = append(findings, finding)
+		}
+	}
+	if !changed {
+		return
+	}
+	check.Message, check.findings = message, findings
+	if receipt.Status == "checked" {
+		*check = mergeProvenIssues(*check, Result{Message: "【已核对】" + receipt.Message + "。",
+			Evidence: receipt.Evidence})
+	}
+	updateR14ReconciledStatus(check)
+}
+
+// removeMissingR14Summary 用途 仅删除明确声称 R14 最终等级缺失的子句及由它引出的固定待核说明。
+// 参数 message 为同一问题卡或规则的说明。
+// 返回值 保留其余可独立判断的说明，以及是否移除了旧缺失结论。
+func removeMissingR14Summary(message string) (string, bool) {
+	clauses := strings.FieldsFunc(message, func(r rune) bool { return strings.ContainsRune("，,。；;\n", r) })
+	if !slices.ContainsFunc(clauses, func(clause string) bool {
+		return missingR14Summary.MatchString(comparable(issueStatusPrefix.ReplaceAllString(strings.TrimSpace(clause), "")))
+	}) {
+		return message, false
+	}
+	var lines []string
+	for _, line := range protectionMessageLines(message) {
+		parts := strings.FieldsFunc(line, func(r rune) bool { return strings.ContainsRune("，,。", r) })
+		kept := slices.DeleteFunc(slices.Clone(parts), func(clause string) bool {
+			plain := comparable(issueStatusPrefix.ReplaceAllString(strings.TrimSpace(clause), ""))
+			return missingR14Summary.MatchString(plain) || dependentR14Summary.MatchString(plain)
+		})
+		if len(kept) == len(parts) {
+			lines = append(lines, line)
+		} else if len(kept) != 0 {
+			lines = append(lines, strings.Join(kept, "，")+"。")
+		}
+	}
+	return strings.Join(lines, "\n"), true
+}
+
+// updateR14ReconciledStatus 用途 依据尚存独立问题重新判断编号规则原有的待核或缺陷状态。
+// 参数 check 为已移除错误缺失说明的编号规则。
+// 返回值 无，已核实问题仍保持缺陷，技术执行缺项仍沿用原状态。
+func updateR14ReconciledStatus(check *Result) {
+	if check.Status != "manual" && check.Status != "fail" {
+		return
+	}
+	if slices.ContainsFunc(protectionMessageLines(check.Message), IsIncompleteRuleMessage) {
+		return
+	}
+	issues := issuesForCheck(*check)
+	if slices.ContainsFunc(issues, func(issue Issue) bool { return issue.Status == "confirmed" }) {
+		return
+	}
+	check.Status, check.CrossMaterial = "manual", false
+	if len(issues) == 0 {
+		check.Status = "pass"
+	}
+}
