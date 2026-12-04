@@ -1,6 +1,7 @@
 package filingaudit
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -164,6 +165,78 @@ func TestCurrentCountReceiptCorrectsMissingR14Summary(t *testing.T) {
 			}
 			if test.reportLevel == "" && got.Message != missing {
 				t.Errorf("确实缺最终等级时应保留待核：%+v", got)
+			}
+		})
+	}
+}
+
+// TestR14MissingSummaryRewriteKeepsIndependentConclusions 用途 验证线上新回包及其他 R14 缺失表达的发布对账。
+// 参数 t 为同一对象本地实填回执和若干混合摘要的测试上下文。
+// 返回值 无。
+func TestR14MissingSummaryRewriteKeepsIndependentConclusions(t *testing.T) {
+	const actual = "表一14本次唯一对象为第二级，定级报告R14最终安全保护等级未提供，待核对二者是否一致。"
+	const anotherMissing = "报告 R14 没有给出最终安全保护等级。"
+	const otherPending = "表一 15 的累计数量仍待人工核实"
+	const independentComparison = "待核对二者是否一致"
+	const supportMissing = "定级报告R14未提供最终安全保护等级的论证依据"
+	const contradiction = "表一14的分项等级与报告R14最终安全保护等级不一致"
+	for _, test := range []struct {
+		name, message, wantStatus, keep string
+		typed, preserve                 bool
+	}{
+		{"线上新回包及结构化问题卡", actual, "pass", "", true, false},
+		{"最终等级被误判未记载", "定级报告 R14 未记载最终安全保护等级。", "pass", "", false, false},
+		{"最终等级被误判未写明", "报告 R14 最终安全保护等级未写明。", "pass", "", false, false},
+		{"最终等级被误判未列出", "报告 R14 最终安全保护等级未列出。", "pass", "", false, false},
+		{"最终等级单独待确认", "报告 R14 最终等级待确认。", "pass", "", false, false},
+		{"两栏单独待比对", "表一 14 与报告 R14 最终等级待比对。", "pass", "", false, false},
+		{"另一条独立比对说明保留", actual + "累计对象的数量凭证需与表一 14 比对。",
+			"manual", "累计对象的数量凭证需与表一 14 比对", false, false},
+		{"正向缺失改写和后续独立事项", anotherMissing + otherPending + "。", "manual", otherPending, false, false},
+		{"保留同句独立待核", actual + otherPending + "。", "manual", otherPending, true, false},
+		{"不移除隔开的泛称待比对", "报告R14最终安全保护等级未提供，" + otherPending + "，" +
+			independentComparison + "。", "manual", independentComparison, false, false},
+		{"不移除另一个句子的待比对", anotherMissing + otherPending + "，" + independentComparison + "。",
+			"manual", independentComparison, false, false},
+		{"等级值存在仍应保留论证缺失", supportMissing + "。", "manual", supportMissing, true, true},
+		{"保留独立矛盾", actual + contradiction + "。", "manual", contradiction, false, false},
+		{"本次等级自己的矛盾保留", "表一14本次唯一对象为第三级，定级报告R14最终安全保护等级未提供，待核对二者是否一致。",
+			"manual", "表一14本次唯一对象为第三级", false, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f, report := filingCurrentCountLevelFixtures("测试业务系统", "第二级", "1个", "0个")
+			formRef := f.evidenceAt(f.Lines[3].Location, f.Lines[3].Text)
+			checks := []Result{{RuleID: "object_number", Status: "manual", Message: test.message,
+				Evidence: []Evidence{formRef}}}
+			if test.typed {
+				text := test.message
+				if !test.preserve {
+					text = actual
+				}
+				checks[0].findings = []reviewFinding{{Field: finalProtectionComparisonField, Kind: "pending",
+					Text: text, Evidence: []Evidence{formRef}}}
+			}
+			ApplyProvenFieldSubchecks(checks, PlanAuditSubchecks([]Document{f, report}, Unit{}))
+			got := checks[0]
+			if got.Status != test.wantStatus || !strings.Contains(got.Message, test.keep) {
+				t.Errorf("期望状态 %s 并保留 %q，实际 %s：%s", test.wantStatus, test.keep, got.Status, got.Message)
+			}
+			if test.preserve {
+				if got.Message != test.message || len(got.findings) != 1 {
+					t.Errorf("独立问题及其结构化记录应保留，实际 %+v", got)
+				}
+				return
+			}
+			if strings.Contains(got.Message, "最终安全保护等级未提供") ||
+				strings.Contains(got.Message, "没有给出最终安全保护等级") ||
+				!strings.Contains(got.Message, "两者一致") {
+				t.Errorf("应以本地已核结论替换缺失说明：%+v", got)
+			}
+			if test.wantStatus == "pass" && (len(issuesForCheck(got)) != 0 || len(got.findings) != 0 ||
+				!slices.ContainsFunc(got.Evidence, func(ref Evidence) bool {
+					return ref.AttachmentID == report.AttachmentID && ref.Location == report.Lines[11].Location
+				})) {
+				t.Errorf("不应留下旧问题卡，且需保留实填依据：%+v", got)
 			}
 		})
 	}
