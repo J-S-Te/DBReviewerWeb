@@ -76,6 +76,7 @@ func AuditIssues(checks []Result, coverage *Coverage) []Issue {
 	}
 	issues = coalesceConfirmedTopologyIssues(issues, seen)
 	issues = preferConfirmedIssues(issues, seen)
+	issues = coalesceInterconnectionIssues(issues, coverage)
 	if coverage != nil {
 		for _, gap := range coverage.Gaps {
 			if topologyGapRepresented(gap, coverage.Gaps, issues) {

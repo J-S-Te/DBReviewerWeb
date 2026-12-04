@@ -111,3 +111,37 @@ func TestDateSummaryOmitsContextAndRepeatedPlaceholder(t *testing.T) {
 		})
 	}
 }
+
+const dateContextWithoutComparableConflict = "报告落款2026年10月22日、建设时间2024年4月" +
+	"未明确构成定级或实际投运日期，未发现与备案表投入运行2024年4月2日的可比矛盾"
+
+// TestDateSummaryOmitsContextWithoutComparableConflict 用途 验证落款与建设时间的说明不占人工待办。
+// 参数 t 为同版原件证据和含独立日期结论的测试上下文。
+// 返回值 无。
+func TestDateSummaryOmitsContextWithoutComparableConflict(t *testing.T) {
+	formRef := Evidence{AttachmentID: "form", Location: "第 224 段", Quote: "2024年4月2日"}
+	reportRef := Evidence{AttachmentID: "report", Location: "第 127 段", Quote: "2026年10月22日"}
+	const conflict = "但表三填表日期与定级日期不同"
+	for _, scenario := range []struct {
+		name, suffix string
+		want         int
+	}{
+		{"只说明同口径证据不足", "", 1},
+		{"同句另有真实差异", "，" + conflict, 2},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			check := Result{RuleID: "classification_date", Status: "manual",
+				Message:  dateContextWithoutComparableConflict + scenario.suffix,
+				Evidence: []Evidence{formRef, reportRef},
+				findings: []reviewFinding{{Kind: "pending", Field: crossDateFieldPrefix + "commission_date",
+					Text: "报告侧缺少可比的实际投运日期。", Evidence: []Evidence{formRef}}}}
+			issues := AuditIssues([]Result{check}, nil)
+			if len(issues) != scenario.want || !slices.Equal(issues[0].Evidence, []Evidence{formRef}) {
+				t.Fatalf("仅保留有独立含义的日期待办及原文：%+v", issues)
+			}
+			if scenario.suffix != "" && !strings.Contains(issues[1].Message, conflict) {
+				t.Fatal("同句另一项实填日期冲突应保留")
+			}
+		})
+	}
+}
