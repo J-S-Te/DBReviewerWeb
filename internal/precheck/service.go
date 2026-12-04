@@ -187,7 +187,7 @@ func (s *Service) start(ctx context.Context, id string, force bool) (Job, error)
 	return s.startBatch(ctx, id, snapshot, policy, force)
 }
 
-// Get 用途 读取指定备案的一条预审任务、数据库观测时刻并核对当前材料版本。
+// Get 用途 读取当前预审结论、汇总重复机器问题并核对材料版本。
 // 参数 ctx 控制读写，id 为备案标识，jobID 为空时查最新任务。
 // 返回值 任务公开状态及审核结果，或不存在和查询错误。
 func (s *Service) Get(ctx context.Context, id, jobID string) (Job, error) {
@@ -232,6 +232,7 @@ func (s *Service) Get(ctx context.Context, id, jobID string) (Job, error) {
 	if err == nil && !job.Stale && s.unit != nil && job.Status == "succeeded" {
 		job.Stale, err = s.unitChanged(ctx, id, unitKey, job.Source)
 	}
+	job.Issues = filingaudit.ConsolidateAuditIssues(job.Issues, nil)
 	return job, err
 }
 

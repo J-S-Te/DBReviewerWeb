@@ -272,7 +272,7 @@ func TestVerifiedObjectNameComparisonLeavesReportTitleReview(t *testing.T) {
 	own, _ := prepareAISources(reportDoc)
 	input, sources := comparisonInput(own, nil, []reviewedDocument{{doc: formDoc}}, reportDoc, rules)
 	input.Rules = rules
-	local := model.scopeFollowupLocalChecks(&input, reportDoc, sources)
+	local := model.scopeFollowupLocalChecks(&input, reportDoc, nil, sources)
 	if !slices.Equal(input.ServerComparisons, []string{SystemInformationRuleID}) || len(local) != 1 {
 		t.Fatalf("双边值格已核验时应仅省略模型对象名称比较：%+v", input.ServerComparisons)
 	}

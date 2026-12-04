@@ -7,7 +7,7 @@ import (
 )
 
 const localAuditScopeVersion = "local-filing-field-scope-v3"
-const localCrossAuditScopeVersion = "local-cross-material-scope-v2"
+const localCrossAuditScopeVersion = "local-cross-material-scope-v3"
 
 const serverComparisonPrompt = "\n若有 serverComparisons，所列规则的跨材料比较由服务端完成。" +
 	"comparisons 只返回 rules 中其余规则，全部由服务端完成时返回空数组。" +
@@ -166,10 +166,10 @@ func localAuditSourceIDs(refs []Evidence, sources []preparedSource) []string {
 }
 
 // scopeFollowupLocalChecks 用途 为跨材料请求附上确已收口的比较，报告单件仍按原规则审核。
-// 参数 input、reportDoc、sources 为本次续审范围、实际报告和本轮脱敏原件出处。
-// 返回值 确认属于本报告且包含双方原件的服务端比较。
+// 参数 input、reportDoc、forms、sources 为续审范围、报告、备案表候选和本轮原文。
+// 返回值 含双方原文的服务端核验及可定位的对象待核回执。
 func (d *DeepSeek) scopeFollowupLocalChecks(input *reviewFollowup, reportDoc Document,
-	sources []preparedSource,
+	forms []reviewedDocument, sources []preparedSource,
 ) []Result {
 	input.LocalChecks = d.localAuditPromptChecks(sources, input.Rules)
 	if input.Stage != "cross_check" {
@@ -177,7 +177,11 @@ func (d *DeepSeek) scopeFollowupLocalChecks(input *reviewFollowup, reportDoc Doc
 	}
 	var results []Result
 	for _, rule := range input.Rules {
-		if result, ok := d.localFollowupComparison(rule.ID, reportDoc, sources); ok {
+		result, ok := d.localFollowupComparison(rule.ID, reportDoc, sources)
+		if rule.ID == UnitInformationRuleID {
+			result, ok = plannedUnitFollowupComparison(forms, reportDoc, sources)
+		}
+		if ok {
 			input.ServerComparisons = append(input.ServerComparisons, result.RuleID)
 			results = append(results, result)
 		}

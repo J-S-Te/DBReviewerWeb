@@ -80,7 +80,7 @@ func AuditIssues(checks []Result, coverage *Coverage) []Issue {
 			appendIssue(issue)
 		}
 	}
-	return issues
+	return ConsolidateAuditIssues(issues, nil)
 }
 
 type topologyIssueOccurrence struct {

@@ -668,7 +668,7 @@ func (d *DeepSeek) requestFollowupGroup(ctx context.Context, file reviewedDocume
 	}
 	sources := selectGroupSources(allSources, group, needed)
 	last.Sources = sourcePrompts(sources)
-	serverComparisons := d.scopeFollowupLocalChecks(&last, file.doc, sources)
+	serverComparisons := d.scopeFollowupLocalChecks(&last, file.doc, forms, sources)
 	serverItems := scopeFollowupReportReuse(ctx, &last)
 	body, err := json.Marshal(last)
 	if err != nil {

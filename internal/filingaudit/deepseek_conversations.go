@@ -34,6 +34,7 @@ JSON 示例：{"items":[{"ruleId":"protection_level","status":"manual","message"
 comparisons 的 status 只能是 match、conflict 或 unresolved。match 和 conflict 必须引用双方原文并说明对象和口径。
 不可把近似名称、不同角色、分项与最终等级或不同时间当成矛盾。关联不清用 unresolved。
 系统或对象名称只归 system_information。单位名称、名录、统一社会信用代码、单位属地、行政区划和隶属关系只归 unit_information。两个规则各自给出状态和对应原文。
+unit_information 的跨材料比较核对表一 01 或封面备案单位与报告 R01 定级责任单位。系统绑定名录及仅在备案表填写的信用代码、区划、隶属关系、行业属于单件核对。名录与备案表的差异不能代替双方报告和备案表的比较。
 日期按同一对象和同一时间含义核对，仅对照双方明确记载的定级或实际投运日期。报告仅载建设年月、落款日期或未写本就无需在报告重复的日期时，保留备案表内日期核对结论。投入运行可早于定级。表三 04 定级时间和填表日期必须为同一公历日期，不同日期是 classification_date 的表内问题，并引用同一表三的两处实填日期。
 ` + filingCoverDatesRule + `
 已证实的同口径等级冲突归为“前后不一致”。message 以“【前后不一致】”开头，直接指出具体材料、冲突位置及实际等级，紧接写明同一分项各处的实际值及依据。证据不足以确定应改哪一处时，并列有矛盾的各处。矩阵错标和正文、结论表、备案表的同一处矛盾合为一条。
@@ -62,7 +63,7 @@ const correctiveAuditPrompt = `
 const correctiveVisualFollowupPrompt = correctiveAuditPrompt + `
 本轮只关联当前材料及批准的视觉观察，顶层还须返回空数组 comparisons，不生成跨材料结论。`
 
-const comparisonCheckpointVersion = "cross-material-comparisons-v6"
+const comparisonCheckpointVersion = "cross-material-comparisons-v7"
 
 type reviewedFact struct {
 	Field    string `json:"field"`
@@ -377,7 +378,7 @@ func (d *DeepSeek) continueDocument(ctx context.Context, file reviewedDocument, 
 	own, truncated := prepareAISources(file.doc)
 	inputs, sources := comparisonInput(own, observations, forms, file.doc, rules)
 	inputs.Rules = rules
-	serverComparisons := d.scopeFollowupLocalChecks(&inputs, file.doc, sources)
+	serverComparisons := d.scopeFollowupLocalChecks(&inputs, file.doc, forms, sources)
 	serverItems := scopeFollowupReportReuse(ctx, &inputs)
 	body, err := json.Marshal(inputs)
 	if err != nil {
