@@ -6,9 +6,11 @@ import (
 )
 
 const (
-	reportConclusionNameField = "report_conclusion_object_name"
-	reportConclusionTitle     = "安全保护等级的确定"
-	reportConclusionNameRule  = "定级报告“安全保护等级的确定”结论表的定级对象名称，读取同列表头正下方的实填单元格，" +
+	reportConclusionNameField              = "report_conclusion_object_name"
+	reportConclusionTitle                  = "安全保护等级的确定"
+	reportConclusionNameAssociationPending = "备案表表二 01 与定级报告 R14 结论表的实填名称不同，" +
+		"缺少可核实的同一对象依据，需确认材料归属。"
+	reportConclusionNameRule = "定级报告“安全保护等级的确定”结论表的定级对象名称，读取同列表头正下方的实填单元格，" +
 		"同一单元格中分行的文字合读为完整名称。引用实填值所在位置，并与备案表表二 01 核对。" +
 		"该实填格空白或不可读时，注明具体位置待核。"
 )
@@ -161,12 +163,18 @@ func compareReportConclusionName(finding *reviewFinding, formDoc, reportDoc Docu
 	reportRef := finding.Evidence[0]
 	formNumber, reportNumber := identityObjectNumber(formDoc), identityObjectNumber(reportDoc)
 	sameNumber := formNumber != "" && formNumber == reportNumber
-	if len(left) != 1 || !separateMaterialSources(refs[0], reportRef) ||
-		len(counts) > 0 && (len(counts) != 1 || counts[0] != "1") ||
-		hasAmbiguousObjectNumbers([]Document{formDoc, reportDoc}) ||
-		left[0] != reportName && !sameNumber {
+	hasBothNames := len(left) == 1 && separateMaterialSources(refs[0], reportRef)
+	bothActual := hasBothNames && known && dateObjectName(refs[0].Quote) != "" && dateObjectName(reportRef.Quote) != ""
+	if bothActual {
+		finding.Evidence = []Evidence{reportRef, refs[0]}
+	}
+	if !hasBothNames || len(counts) > 0 && (len(counts) != 1 || counts[0] != "1") ||
+		hasAmbiguousObjectNumbers([]Document{formDoc, reportDoc}) || left[0] != reportName && !sameNumber {
 		finding.Kind = "pending"
 		finding.Text = strings.TrimSuffix(finding.Text, "。") + "，请核对备案表表二 01 的同一对象名称。"
+		if bothActual && left[0] != reportName && !sameNumber {
+			finding.Text = reportConclusionNameAssociationPending
+		}
 		return
 	}
 	finding.Evidence = []Evidence{reportRef, refs[0]}
