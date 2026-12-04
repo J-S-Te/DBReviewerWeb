@@ -64,6 +64,7 @@ func (index wordEvidenceIndex) anchor(refs []Evidence) []Evidence {
 // 返回值 无。模型请求、续审检查点和人工使用的问题身份不依赖展示坐标。
 func AttachWordEvidenceAnchors(docs []Document, checks []Result, coverage *Coverage, issues []Issue) {
 	index := newWordEvidenceIndex(docs)
+	AttachIssueReviewLocations(docs, issues)
 	for i := range checks {
 		check := &checks[i]
 		check.Evidence = index.anchor(check.Evidence)
@@ -80,6 +81,11 @@ func AttachWordEvidenceAnchors(docs []Document, checks []Result, coverage *Cover
 	}
 	for i := range issues {
 		issues[i].Evidence = index.anchor(issues[i].Evidence)
+		issue := &issues[i]
+		for j := range issue.ReviewLocations {
+			ref := &issue.ReviewLocations[j].Evidence
+			*ref = index.anchor([]Evidence{*ref})[0]
+		}
 	}
 	if coverage != nil {
 		for i := range coverage.Subchecks {

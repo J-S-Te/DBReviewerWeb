@@ -49,7 +49,7 @@ func TestReportConclusionNameCorrectsModelFinding(t *testing.T) {
 	} {
 		doc, header, cell := reportConclusionNameFixture(t, scenario.reportName)
 		doc.Lines = append(doc.Lines,
-			Line{Location: "第 100 段", Text: "定级对象编号：260001"})
+			Line{Location: "第 100 段", Text: "定级对象编号：26001"})
 		source := aiSource(1, doc, header.Location)
 		source.Prompt.Text = header.Text
 		index := map[string]preparedSource{"R": source}

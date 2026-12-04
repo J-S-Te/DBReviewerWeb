@@ -22,6 +22,7 @@ export interface WordEvidenceTarget {
   page?: number
   quote?: string
   pictureName?: string
+  reviewRange?: boolean
 }
 
 const rulesByMaterial = new Map<string, readonly string[]>([
@@ -81,7 +82,20 @@ function evidenceInReviewScope(evidence: FilingRuleEvidence, attachment?: Attach
  * 返回值 未限制附件或至少一个确切引用属于当前附件时为真。
  */
 export function issueInReviewScope(issue: FilingAuditIssue, attachment?: Attachment, member?: string) {
-  return !attachment || Boolean(issue.evidence?.some(ref => evidenceInReviewScope(ref, attachment, member)))
+  return !attachment || issueReviewCitations(issue).some(({ evidence }) => evidenceInReviewScope(evidence, attachment, member))
+}
+
+/**
+ * 用途 依次展示已验证引用和供人工查阅的原件范围，保留两者的来源区别。
+ * 参数 issue 为某项审核问题及可选导航位置。
+ * 返回值 可独立点击的原件引用与人工复核范围。
+ */
+export function issueReviewCitations(issue: FilingAuditIssue) {
+  const proof: { evidence: FilingRuleEvidence; label?: string; reviewRange: boolean }[] =
+    (issue.evidence ?? []).map(evidence => ({ evidence, reviewRange: false }))
+  return proof.concat((issue.reviewLocations ?? []).map(evidence => ({
+    evidence, label: evidence.label, reviewRange: true,
+  })))
 }
 
 type IndexedCitation = { evidence: FilingRuleEvidence; index: number }
@@ -134,10 +148,12 @@ export function canPreviewWord(attachment: Attachment, member?: string) {
 
 /**
  * 用途 将已有审核依据映射到准确的附件、归档成员及原文段号或 PDF 页码。
- * 参数 evidence 为审核依据，attachments 为当前有权读取的附件列表。
+ * 参数 evidence、attachments 为审核依据与有权读取的附件，reviewRange 表示人工查阅线索。
  * 返回值 真实出处，缺少对应附件时为空。
  */
-export function wordEvidenceTarget(evidence: FilingRuleEvidence, attachments: Attachment[]): WordEvidenceTarget | undefined {
+export function wordEvidenceTarget(evidence: FilingRuleEvidence, attachments: Attachment[],
+  reviewRange = false,
+): WordEvidenceTarget | undefined {
   const attachment = attachments.find(item => item.id === evidence.attachmentId)
   if (!attachment) return
   const prefix = attachment.fileName + ' / '
@@ -164,6 +180,7 @@ export function wordEvidenceTarget(evidence: FilingRuleEvidence, attachments: At
     attachment, member, paragraph, quote: paragraph && !image && !embeddedProof ? evidence.quote : undefined,
     ...(Number.isSafeInteger(page) && page > 0 ? { page } : {}),
     ...(pictureName ? { pictureName } : {}),
+    ...(reviewRange ? { reviewRange: true } : {}),
   }
 }
 

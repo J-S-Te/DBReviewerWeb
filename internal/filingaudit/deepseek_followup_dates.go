@@ -123,18 +123,18 @@ func compareFollowupDateFields(formDoc, reportDoc Document, subject string) (Res
 	return result, focus
 }
 
-// pendingFollowupDate 用途 按口径说明缺少实填原文或候选值仍有待核。
+// pendingFollowupDate 用途 按口径说明未定位到可比原文或候选值仍有待核。
 // 参数 key、label、subject 为口径和对象标识，left、right 为实际解析出的双方候选日期。
 // 返回值 待人工核对的独立日期事项及已定位的部分原文。
 func pendingFollowupDate(key, label, subject string, left, right []Evidence) reviewFinding {
 	result := reviewFinding{Kind: "pending", Field: key, Subject: subject}
 	switch {
 	case len(left) == 0 && len(right) == 0:
-		result.Text = "备案表和定级报告缺少可核验的" + label + "实填原文。"
+		result.Text = "备案表和定级报告均未定位到可核验的" + label + "实填原文。"
 	case len(left) == 0:
-		result.Text = "备案表缺少可与定级报告比对的" + label + "实填原文。"
+		result.Text = "备案表侧未定位到可与定级报告比对的" + label + "实填原文。"
 	case len(right) == 0:
-		result.Text = "定级报告缺少可与备案表比对的" + label + "实填原文。"
+		result.Text = "定级报告侧未定位到可与备案表比对的" + label + "实填原文。"
 	default:
 		result.Text = "备案表或定级报告的" + label + "候选值仍需核对是否属于同一口径。"
 	}

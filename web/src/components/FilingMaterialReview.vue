@@ -6,7 +6,7 @@ import { api, ApiError, errorText, isAbort } from '../lib/api'
 import { formatTime } from '../lib/domain'
 import type { Attachment, FilingAuditIssue, FilingIssueDecision, FilingMaterialReview, FilingReviewItem, FilingReviewStatus,
   FilingRuleCheck, FilingRuleEvidence, FilingRuleReview } from '../lib/domain'
-import { canPreviewWord, groupTopologyCitations, issueInReviewScope, reviewRows, wordEvidenceTarget, wordParagraphKey,
+import { canPreviewWord, groupTopologyCitations, issueInReviewScope, issueReviewCitations, reviewRows, wordEvidenceTarget, wordParagraphKey,
   type WordEvidenceTarget } from '../lib/filingReviewEvidence'
 import { useFilingAuditIssues } from '../lib/useFilingAuditIssues'
 import FilingIssueCard from './FilingIssueCard.vue'
@@ -116,12 +116,12 @@ async function reviewIssue(issue: FilingAuditIssue, decision: FilingIssueDecisio
 
 /**
  * 用途 激活某条审核依据，并将相应附件交给原文预览。
- * 参数 rule、index、evidence 为审核项、依据顺序和实际出处，issueId 为可选逐条事项标识。
+ * 参数 rule、index、evidence、issueId 为规则、位置、出处和事项标识，reviewRange 表示查阅线索。
  * 返回值 无。
  */
-async function selectEvidence(rule: string, index: number, evidence: FilingRuleEvidence, issueId?: string) {
+async function selectEvidence(rule: string, index: number, evidence: FilingRuleEvidence, issueId?: string, reviewRange = false) {
   selection.value = { rule, index, evidence, issueId }
-  target.value = wordEvidenceTarget(evidence, props.attachments)
+  target.value = wordEvidenceTarget(evidence, props.attachments, reviewRange)
   if (target.value) attachmentId.value = target.value.attachment.id
   await nextTick()
   workspace.value?.querySelector<HTMLElement>('[data-current-citation]')?.scrollIntoView({ block: 'nearest' })
@@ -626,11 +626,13 @@ onBeforeUnmount(() => {
                           :disabled="!canReviewIssues || loading || issuesLoading || Boolean(pendingMaterial) || issueSaves.has(issue.issueId)"
                   @update:remark="editIssueRemark(issue.issueId, $event)">
                           <template #evidence>
-                            <ul v-if="issue.evidence?.length" class="review-evidence" aria-label="本条原文定位">
-                              <li v-for="(evidence, index) in issue.evidence" :key="index">
+                            <ul v-if="issue.evidence?.length || issue.reviewLocations?.length" class="review-evidence" aria-label="本条原文定位">
+                              <li v-for="({ evidence, label, reviewRange }, index) in issueReviewCitations(issue)" :key="index">
                                 <FilingReviewCitation :evidence="evidence" :paragraph="citationParagraph(evidence)"
+                                  :label="label" :review-range="reviewRange"
+                                  :accessible="attachments.some(file => file.id === evidence.attachmentId)"
                                   :active="selection?.issueId === issue.issueId && selection?.index === index"
-                                  :unavailable="!target" @select="selectEvidence(item.ruleId, index, evidence, issue.issueId)" />
+                                  :unavailable="!target" @select="selectEvidence(item.ruleId, index, evidence, issue.issueId, reviewRange)" />
                               </li>
                             </ul>
                             <p v-else class="review-no-anchor muted">
@@ -715,11 +717,13 @@ onBeforeUnmount(() => {
                   :disabled="!canReviewIssues || loading || issuesLoading || Boolean(pendingMaterial) || issueSaves.has(issue.issueId)"
                   @update:remark="editIssueRemark(issue.issueId, $event)">
                   <template #evidence>
-                    <ul v-if="issue.evidence?.length" class="review-evidence" aria-label="本条原文定位">
-                      <li v-for="(evidence, index) in issue.evidence" :key="index">
+                    <ul v-if="issue.evidence?.length || issue.reviewLocations?.length" class="review-evidence" aria-label="本条原文定位">
+                      <li v-for="({ evidence, label, reviewRange }, index) in issueReviewCitations(issue)" :key="index">
                         <FilingReviewCitation :evidence="evidence" :paragraph="citationParagraph(evidence)"
+                          :label="label" :review-range="reviewRange"
+                          :accessible="attachments.some(file => file.id === evidence.attachmentId)"
                           :active="selection?.issueId === issue.issueId && selection?.index === index"
-                          :unavailable="!target" @select="selectEvidence(unassignedKey, index, evidence, issue.issueId)" />
+                          :unavailable="!target" @select="selectEvidence(unassignedKey, index, evidence, issue.issueId, reviewRange)" />
                       </li>
                     </ul>
                     <p v-else class="review-no-anchor muted">原件位置待确认。</p>

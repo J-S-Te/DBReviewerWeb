@@ -12,14 +12,16 @@ const (
 	filingTotalCount          = "total_count"
 	filingCountRelation       = "object_count_relation"
 	objectNumberYearDigits    = 2
-	objectNumberSerialDigits  = 4
+	objectNumberSerialDigits  = 3
 	objectNumberLength        = objectNumberYearDigits + objectNumberSerialDigits
-	legacyObjectNumberLength  = objectNumberLength - 1
-	filingObjectSerialPending = "请核对表二 02 定级对象编号右侧的四位顺序号"
-	filingObjectSerialRule    = "表二 02 按同一行从左到右读取编号格，核对年份前缀之后的四位顺序号，" +
-		"从 0001 起并保留前导零。例如 260001 的前两位是备案年份的后两位，四位顺序号是 0001。" +
-		"年份前缀用于定位顺序号，按编号栏的实填数字完成核对。分格时引用对应的实际数字格。" +
-		"实填不足四位或不可读时注明该位置待核。不可根据顺序号推算数量。"
+	legacyObjectNumberLength  = objectNumberLength + 1
+	firstObjectSerial         = "001"
+	zeroObjectSerial          = "000"
+	filingObjectSerialPending = "请核对表二 02 完整的五位定级对象编号（两位年份加三位顺序号）"
+	filingObjectSerialRule    = "表二 02 定级对象编号总长五位数字。前两位是备案年份的后两位，" +
+		"后三位是顺序号，从 " + firstObjectSerial + " 起并保留前导零。例如同一行分格 2 6 0 0 1 读作 26001，" +
+		"三位顺序号是 001，顺序号证据指向对应的三个实填数字格。有空白数字格或原文不可读时按实际位置待核。" +
+		"已完整读取且多于五位时，注明实际编号及位数错误。不可根据顺序号推算数量。"
 )
 
 type filingCountBlock struct {
@@ -124,7 +126,7 @@ func filingTableTwoFieldCells(cells []filingFormCell) []filingFormCell {
 	return cells
 }
 
-// evaluateFilingNumber 用途 核对编号的四位顺序号并引用实际数字格。
+// evaluateFilingNumber 用途 核对五位定级对象编号并引用实际数字格。
 // 参数 out 为核验输出，doc 为单份备案表。
 // 返回值 无，不能完整读取顺序号时将该栏列为待核。
 func evaluateFilingNumber(out *evaluation, doc Document) {
@@ -150,15 +152,20 @@ func evaluateFilingNumber(out *evaluation, doc Document) {
 	}
 }
 
-// filingNumberEvidence 用途 取得实际顺序号格在原件中的定位。
+// filingNumberEvidence 用途 取得顺序号或存在格式问题的编号格在原件中的定位。
 // 参数 doc 为备案表，cells 为表二 02 标签后的编号格。
-// 返回值 实填顺序号的出处，合为一格填写时指向该格。
+// 返回值 实填数字的出处，确认格式错误时包含可读的全部编号格。
 func filingNumberEvidence(doc Document, cells []filingFormCell) []Evidence {
 	var refs []Evidence
+	raw, _ := filingObjectCellValue(cells)
+	characters := len([]rune(strings.Join(strings.Fields(raw), "")))
+	digits := objectNumberDigits(raw)
+	allCells := len(cells) == 1 || len(digits) > objectNumberLength ||
+		characters == objectNumberLength && digits == ""
 	position := 0
 	for _, cell := range cells {
 		end := position + max(1, len([]rune(strings.Join(strings.Fields(cell.Text), ""))))
-		if len(cells) == 1 || end > objectNumberYearDigits && position < objectNumberLength {
+		if allCells || end > objectNumberYearDigits && position < objectNumberLength {
 			if ref := filingCellEvidence(doc, cell); ref.Location != "" && ref.Quote != "" {
 				refs = append(refs, ref)
 			}
@@ -168,29 +175,31 @@ func filingNumberEvidence(doc Document, cells []filingFormCell) []Evidence {
 	return refs
 }
 
-// inspectFilingNumber 用途 核对已读取编号的四位顺序号并保留前导零。
+// inspectFilingNumber 用途 核对两位年份和三位顺序号的实际格式并保留前导零。
 // 参数 out 为核验输出，raw 为同一栏完整的实填原文。
 // 返回值 无，按编号的实际可读情况写入对应结论。
 func inspectFilingNumber(out *evaluation, raw string) {
-	chars := []rune(strings.Join(strings.Fields(raw), ""))
-	if len(chars) != objectNumberLength {
-		message := filingObjectSerialPending
-		if len(chars) == legacyObjectNumberLength && objectNumberDigits(raw) != "" {
-			message = fmt.Sprintf("表二 02 定级对象编号实填为 %s，年份前缀后只读到三位，需核对四位顺序号", string(chars))
+	digits := objectNumberDigits(raw)
+	if len(digits) > objectNumberLength {
+		out.Failed = append(out.Failed, fmt.Sprintf(
+			"表二 02 定级对象编号实填为 %s，长度为 %d 位，应为五位数字（两位年份加三位顺序号）",
+			digits, len(digits)))
+		return
+	}
+	if len(digits) != objectNumberLength {
+		if len([]rune(strings.Join(strings.Fields(raw), ""))) == objectNumberLength {
+			out.Failed = append(out.Failed, "表二 02 定级对象编号应填写五位数字（两位年份加三位顺序号）")
+		} else {
+			out.Manual = append(out.Manual, filingObjectSerialPending)
 		}
-		out.Manual = append(out.Manual, message)
 		return
 	}
-	serial := objectNumberDigits(string(chars[objectNumberYearDigits:]))
-	if serial == "" || serial == "0000" {
-		out.Failed = append(out.Failed, "表二 02 定级对象编号的顺序号应为四位数字，从 0001 起")
+	serial := digits[objectNumberYearDigits:]
+	if serial == zeroObjectSerial {
+		out.Failed = append(out.Failed, "表二 02 定级对象编号的三位顺序号应从 "+firstObjectSerial+" 起")
 		return
 	}
-	label := "表二 02 定级对象编号"
-	if number := objectNumberValue(raw); number != "" {
-		label += " " + number
-	}
-	out.Notes = append(out.Notes, fmt.Sprintf("%s 的四位顺序号为 %s", label, serial))
+	out.Notes = append(out.Notes, fmt.Sprintf("表二 02 定级对象编号 %s 的三位顺序号为 %s", digits, serial))
 }
 
 // filingLabeledCells 用途 从一行开头识别同格或单独一格的栏号及实际字段名。
@@ -216,24 +225,16 @@ func filingLabeledCells(cells []filingFormCell, ordinal string, names []string) 
 // 参数 cells 为编号标签之后的原件单元格。
 // 返回值 保留原始分格的值及是否可以确认读取范围。
 func filingObjectCellValue(cells []filingFormCell) (string, bool) {
-	if len(cells) == 1 && filled(cells[0].Text) {
-		return cells[0].Text, true
-	}
-	if len(cells) > objectNumberLength {
+	if len(cells) == 0 {
 		return "", false
 	}
 	parts := make([]string, 0, len(cells))
-	size := 0
 	for _, cell := range cells {
 		text := strings.TrimSpace(cell.Text)
 		if !filled(text) {
 			return "", false
 		}
 		parts = append(parts, text)
-		size += len([]rune(strings.Join(strings.Fields(text), "")))
-	}
-	if size != objectNumberLength && size != legacyObjectNumberLength {
-		return "", false
 	}
 	return strings.Join(parts, " "), true
 }

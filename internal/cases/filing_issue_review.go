@@ -121,9 +121,13 @@ type auditIssuePage struct {
 func (s *Service) issuePage(ctx context.Context, id, job string, offset int) (auditIssuePage, error) {
 	var page auditIssuePage
 	var issues []filingaudit.Issue
-	err := s.db.QueryRow(ctx, `SELECT revision,audit_issues FROM filing_prechecks WHERE filing_id=$1 AND id=$2
-		UNION ALL SELECT revision,audit_issues FROM filing_precheck_history WHERE filing_id=$1 AND id=$2`, id, job).
-		Scan(&page.MaterialRevision, &issues)
+	var materials []filingpolicy.Material
+	var reviews []filingaudit.MaterialReview
+	err := s.db.QueryRow(ctx, `SELECT revision,audit_issues,materials,material_reviews
+		FROM filing_prechecks WHERE filing_id=$1 AND id=$2
+		UNION ALL SELECT revision,audit_issues,materials,material_reviews
+		FROM filing_precheck_history WHERE filing_id=$1 AND id=$2`, id, job).
+		Scan(&page.MaterialRevision, &issues, &materials, &reviews)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = ErrNotFound
 	}
@@ -137,6 +141,7 @@ func (s *Service) issuePage(ctx context.Context, id, job string, offset int) (au
 	}
 	issues = append(consolidateReviewedIssues(issues, opinions), manual...)
 	start, end := min(offset, len(issues)), min(min(offset, len(issues))+50, len(issues))
+	filingaudit.AttachIssueReviewLocations(issueReviewDocuments(materials, reviews), issues[start:end])
 	page.Items = make([]issueItem, 0, end-start)
 	for _, issue := range issues[start:end] {
 		page.Items = append(page.Items, issueItem{Issue: issue, Review: opinions[issue.ID]})

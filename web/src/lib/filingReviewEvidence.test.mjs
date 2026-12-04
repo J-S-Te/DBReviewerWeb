@@ -1,6 +1,23 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { reviewRows, wordEvidenceTarget, wordLayoutParagraphIndex, wordPreviewParagraph } from './filingReviewEvidence.ts'
+import { issueReviewCitations, reviewRows, wordEvidenceTarget, wordLayoutParagraphIndex, wordPreviewParagraph } from './filingReviewEvidence.ts'
+
+test('只取得备案表日期时可从当前报告范围打开原件且保留独立引文', () => {
+  const form = { id: 'form', kind: 'filing_form', fileName: '合成备案表.docx' }
+  const report = { id: 'report', kind: 'classification_report', fileName: '合成报告.docx' }
+  const proof = { attachmentId: form.id, fileName: form.fileName, location: '第 251 段', quote: '2026年12月1日' }
+  const range = { attachmentId: report.id, fileName: report.fileName, location: '', quote: '', label: '核查报告定级日期' }
+  const item = { ruleId: 'classification_date' }
+  const issue = { issueId: 'legacy-id', ruleId: item.ruleId, evidence: [proof], reviewLocations: [range] }
+  assert.deepEqual(reviewRows([item], new Map(), report, undefined, [issue])[0].issues, [issue])
+  assert.deepEqual(issueReviewCitations(issue), [
+    { evidence: proof, reviewRange: false },
+    { evidence: range, label: range.label, reviewRange: true },
+  ])
+  assert.deepEqual(wordEvidenceTarget(range, [report], true), {
+    attachment: report, member: undefined, paragraph: undefined, quote: undefined, reviewRange: true,
+  })
+})
 
 test('预览书签优先定位重复的表格勾选项', () => {
   const original = { sections: [{ title: '正文', paragraphs: ['☑1局域网', '☑1局域网'], paragraphNumbers: [3, 8] }] }

@@ -33,7 +33,7 @@ func TestFilingOriginalReceiptsUseFilledCells(t *testing.T) {
 	}, reportDoc.Lines...)
 	checks := PlanAuditSubchecks([]Document{formDoc, reportDoc}, Unit{})
 	for key, want := range map[string]string{
-		reportConclusionNameField: "checked", personnelContactField: "checked", filingObjectField: "insufficient_evidence",
+		reportConclusionNameField: "checked", personnelContactField: "checked", filingObjectField: "checked",
 		"filing_table_4_count": "checked", "filing_table_5_count": "not_applicable",
 		filingBranchPrefix + "materials_applicability": "not_applicable",
 		filingBranchPrefix + "grading_07_status":       "checked", filingBranchPrefix + "cloud_service_mode": "checked",
@@ -43,8 +43,9 @@ func TestFilingOriginalReceiptsUseFilledCells(t *testing.T) {
 			t.Errorf("缺少字段回执 %s", key)
 		} else if check := checks[index]; check.Status != want || len(check.Evidence) == 0 {
 			t.Errorf("%s 应为 %s 且引用实填证据，实际 %+v", key, want, check)
-		} else if key == filingObjectField && !strings.Contains(check.Message, "26001") {
-			t.Errorf("编号待核应保留实际五位编号：%+v", check)
+		} else if key == filingObjectField && (!strings.Contains(check.Message, "26001") ||
+			len(check.Evidence) != 3 || check.Evidence[2].Quote != "1") {
+			t.Errorf("应结清实际五位编号并保留三个顺序号格：%+v", check)
 		}
 	}
 	if slices.ContainsFunc(checks, func(check AuditSubcheck) bool {
