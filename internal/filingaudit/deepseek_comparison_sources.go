@@ -33,12 +33,22 @@ func prioritizeComparisonEvidence(existing []preparedSource, docs []Document, ru
 			}
 		}
 	}
+	var unitNames []value
+	if slices.ContainsFunc(rules, func(rule Rule) bool { return rule.ID == UnitInformationRuleID }) {
+		for _, doc := range docs {
+			unitNames = append(unitNames, unitComparisonReadings(doc)...)
+		}
+	}
 	var priority []preparedSource
 	moved := make(map[string]bool)
 	for _, rule := range rules {
 		for _, field := range comparisonEvidenceFields(rule.ID) {
 			values, normalize := collected[field], strings.TrimSpace
 			switch field {
+			case "unit":
+				if len(unitNames) != 0 {
+					values = slices.Concat(unitNames, values)
+				}
 			case "classification_date", "commission_date":
 				normalize = dateValue
 				if dates != nil {

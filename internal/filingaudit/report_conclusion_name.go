@@ -83,9 +83,15 @@ func reportConclusionNameBelow(doc Document, headerIndex int) (value, bool) {
 
 // claimsReportConclusionName 用途 识别旧格式中针对结论表名称实填值的说明。
 // 参数 line 为系统信息审核中的单条模型结论。
-// 返回值 涉及结论表名称取值或只引用了报告名称表头时为真。
+// 返回值 明确比较表二 01 与 R14，或涉及结论表名称取值时为真。
 func claimsReportConclusionName(line string) bool {
 	text := comparable(line)
+	if strings.Contains(text, "备案表") && strings.Contains(text, "表二01") &&
+		containsOne(text, []string{"r14", "结论表", reportConclusionTitle}) &&
+		(!containsOne(text, []string{"标题", "封面", "正文"}) ||
+			containsOne(text, []string{"均为", "均填写为", "均写为", "均载明为"})) {
+		return true
+	}
 	return containsOne(text, []string{"对象名称", "系统名称"}) &&
 		!containsOne(text, []string{"标题", "封面", "正文", "r01"}) &&
 		(containsOne(text, []string{"r14", "结论表", reportConclusionTitle}) ||
