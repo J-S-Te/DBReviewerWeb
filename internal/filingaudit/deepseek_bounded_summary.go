@@ -108,6 +108,7 @@ func (d *DeepSeek) summarizeBoundedGroup(ctx context.Context, review boundedSumm
 		}
 	}
 	scoped, sources := review.scopedInput(rules)
+	scoped.LocalChecks = d.localAuditPromptChecks(sources, rules)
 	if shouldSeparateSummaryAssetsData(scoped, d.outputBudget(SummarizingReview)) {
 		return d.summarizeSplitGroup(ctx, review, rules, partial, nil, splitKey)
 	}
@@ -222,6 +223,7 @@ func (d *DeepSeek) summarizeMaterialPart(ctx context.Context, part boundedSummar
 	rules []Rule,
 ) ([]Result, error) {
 	scoped, sources := part.scopedInput(rules)
+	scoped.LocalChecks = d.localAuditPromptChecks(sources, rules)
 	input, err := marshalSummaryInput(scoped)
 	if err != nil {
 		return nil, err
@@ -245,8 +247,12 @@ func (d *DeepSeek) summarizeMaterialPart(ctx context.Context, part boundedSummar
 func (d *DeepSeek) requestBoundedSummaryGroup(ctx context.Context, input []byte,
 	sources []preparedSource, rules []Rule, scope string, store ReviewCheckpoints,
 ) ([]Result, error) {
-	instructions, budget := d.initialRuleOutput(SummarizingReview, rules,
-		groupedSystemPrompt(auditSystemPrompt+summaryPromptForRules(rules)))
+	instructions := groupedSystemPrompt(auditSystemPrompt + summaryPromptForRules(rules))
+	if len(d.localAuditPromptChecks(sources, rules)) != 0 {
+		instructions += localAuditScopePrompt
+	}
+	instructions += summaryAssetContextPrompt(sources, rules) + summaryReportDataContextPrompt(sources, rules)
+	instructions, budget := d.initialRuleOutput(SummarizingReview, rules, instructions)
 	effort := d.reasoningForRules(SummarizingReview, rules)
 	if len(rules) == 1 && rules[0].ID == "protection_level" && effort == "max" &&
 		d.config.SummaryMaxTokens == 0 && budget == defaultDeepSeekConfig().MaxTokens {

@@ -294,20 +294,34 @@ func anchoredTechnologyFields(doc Document, technology string) ([]value, bool) {
 		if section != "form4" {
 			continue
 		}
-		key, raw, quote := fieldAt(doc.Lines, i, auditFieldLabels)
-		if key != technology || technologyChoice(raw) == "" {
-			continue
+		if field, found := filingTechnologyFieldAt(doc, i, technology); found && field.text != "" {
+			choices = append(choices, field)
 		}
-		line := doc.Lines[i]
-		if quote != fieldText(line.Text) {
-			next := doc.Lines[i+1]
-			if !protectionFieldValueFollows(line.Structure, next.Structure) {
-				continue
-			}
-			line = next
-		}
-		ref := doc.evidenceAt(line.Location, evidenceQuote(fieldText(line.Text)))
-		choices = append(choices, value{raw, ref})
 	}
 	return choices, slices.Contains(sections, "form4")
+}
+
+// filingTechnologyFieldAt 用途 读取一处采用栏并区分无法确认的选项和普通正文。
+// 参数 doc、index、technology 为备案表、所在段落和待核技术。
+// 返回值 可以复核的实填选项与是否发现该技术采用栏，值不明时保留空值。
+func filingTechnologyFieldAt(doc Document, index int, technology string) (value, bool) {
+	key, raw, quote := fieldAt(doc.Lines, index, auditFieldLabels)
+	line := doc.Lines[index]
+	if key != technology {
+		label := headingPrefix.ReplaceAllString(fieldText(line.Text), "")
+		match := filingTechnologyLabel.FindStringSubmatch(label)
+		return value{}, match != nil && auditFieldLabels[match[1]] == technology
+	}
+	if technologyChoice(raw) == "" {
+		return value{}, true
+	}
+	if quote != fieldText(line.Text) {
+		next := doc.Lines[index+1]
+		if !protectionFieldValueFollows(line.Structure, next.Structure) {
+			return value{}, true
+		}
+		line = next
+	}
+	ref := doc.evidenceAt(line.Location, evidenceQuote(fieldText(line.Text)))
+	return value{raw, ref}, true
 }

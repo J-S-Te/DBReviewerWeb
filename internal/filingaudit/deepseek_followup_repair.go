@@ -44,7 +44,8 @@ func objectNameEvidenceRepair(raw, wire []byte, sources []preparedSource, formDo
 	if err != nil || !reusableRuleChecks(checks, rules) || !hasAuditProof(checks[0]) {
 		return nil
 	}
-	corrected := objectNameRepairWire(wire, narrowed)
+	corrected := focusedEvidenceRepairWire(wire, narrowed, objectNameRepairPrompt,
+		SystemInformationRuleID, "")
 	if corrected == nil {
 		return nil
 	}
@@ -142,27 +143,29 @@ func hasObjectNameRepairHint(claim aiItem, available, selected []preparedSource)
 	return located
 }
 
-// objectNameRepairWire 用途 保留原模型参数和规则范围，只发送对象名称纠错指令及双方名称格原文。
-// 参数 wire、sources 为原续审请求和本次限定的证据。
-// 返回值 两消息模型请求；原请求格式无效时为空。
-func objectNameRepairWire(wire []byte, sources []preparedSource) []byte {
+// focusedEvidenceRepairWire 用途 保留模型配置，只发送一个原规则及对应字段的双边引文。
+// 参数 wire、sources、prompt、rule、field 为首轮请求、允许引用的原文、纠错要求、规则和字段。
+// 返回值 两条消息组成的定向请求，原规则或来源不足时为空。
+func focusedEvidenceRepairWire(wire []byte, sources []preparedSource, prompt, rule, field string) []byte {
 	var request completionInput
-	if json.Unmarshal(wire, &request) != nil || len(request.Messages) != 4 {
+	if len(sources) < 2 || json.Unmarshal(wire, &request) != nil || len(request.Messages) != 4 {
 		return nil
 	}
-	var scope reviewFollowup
+	var original reviewFollowup
 	body, _ := request.Messages[3].Content.(string)
-	if json.Unmarshal([]byte(body), &scope) != nil || scope.Stage != "cross_check" {
+	if json.Unmarshal([]byte(body), &original) != nil || original.Stage != "cross_check" ||
+		len(original.Rules) != 1 || original.Rules[0].ID != rule {
 		return nil
 	}
-	scope.FormFacts, scope.FormReviews = nil, nil
-	scope.Sources = sourcePrompts(sources)
-	bodyBytes, err := json.Marshal(scope)
+	targetRule := Rule{ID: rule, Title: original.Rules[0].Title}
+	scope := reviewFollowup{RuleGroup: original.RuleGroup, Rules: []Rule{targetRule},
+		Stage: original.Stage, FocusField: field, Sources: sourcePrompts(sources)}
+	encoded, err := json.Marshal(scope)
 	if err != nil {
 		return nil
 	}
-	request.Messages = []aiMessage{{Role: "system", Content: objectNameRepairPrompt},
-		{Role: "user", Content: string(bodyBytes)}}
+	request.Messages = []aiMessage{{Role: "system", Content: prompt},
+		{Role: "user", Content: string(encoded)}}
 	corrected, _ := json.Marshal(request)
 	return corrected
 }

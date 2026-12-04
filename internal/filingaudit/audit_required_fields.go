@@ -190,7 +190,7 @@ func recordRequiredFieldGaps(coverage *Coverage) {
 // 返回值 无。保留已有同源缺陷及其他审核结果。
 func ApplyProvenFieldSubchecks(checks []Result, plan []AuditSubcheck) {
 	for _, item := range plan {
-		if item.ScopeKey == "" || item.Status != "issue_found" {
+		if item.RuleID == "classification_date" || item.ScopeKey == "" || item.Status != "issue_found" {
 			continue
 		}
 		index := slices.IndexFunc(checks, func(check Result) bool { return check.RuleID == item.RuleID })

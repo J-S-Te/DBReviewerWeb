@@ -159,9 +159,12 @@ func compareReportConclusionName(finding *reviewFinding, formDoc, reportDoc Docu
 	left, refs := valuesFor(names, comparable)
 	counts, _ := valuesFor(formFields[filingCurrentCount], objectCountValue)
 	reportRef := finding.Evidence[0]
+	formNumber, reportNumber := identityObjectNumber(formDoc), identityObjectNumber(reportDoc)
+	sameNumber := formNumber != "" && formNumber == reportNumber
 	if len(left) != 1 || !separateMaterialSources(refs[0], reportRef) ||
 		len(counts) > 0 && (len(counts) != 1 || counts[0] != "1") ||
-		left[0] != reportName && hasAmbiguousObjectNumbers([]Document{formDoc, reportDoc}) {
+		hasAmbiguousObjectNumbers([]Document{formDoc, reportDoc}) ||
+		left[0] != reportName && !sameNumber {
 		finding.Kind = "pending"
 		finding.Text = strings.TrimSuffix(finding.Text, "。") + "，请核对备案表表二 01 的同一对象名称。"
 		return

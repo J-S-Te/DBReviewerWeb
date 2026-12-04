@@ -41,12 +41,18 @@ func Evaluate(docs []Document, unit Unit, asOf time.Time) []Result {
 // 参数 docs 为备案原件，unit 为名录，asOf 为核对日期，rules 为本轮待核规则。
 // 返回值 每项的状态、理由及原件依据。
 func evaluateSelectedRules(docs []Document, unit Unit, asOf time.Time, rules []Rule) []Result {
-	docs = suppressIndustryRemarksForModel(FilingReviewMaterials(docs))
+	original := FilingReviewMaterials(docs)
+	docs = slices.DeleteFunc(suppressIndustryRemarksForModel(original), filingFormIsEmptyTemplate)
 	data := auditInput{collect(docs), unit, asOf, docs}
+	emptyTemplateOnly := len(original) > 0 && len(docs) == 0
 	results := make([]Result, 0, len(rules))
 	ambiguous := hasAmbiguousObjectNumbers(docs)
 	for index, rule := range catalog {
 		if !slices.ContainsFunc(rules, func(selected Rule) bool { return selected.ID == rule.ID }) {
+			continue
+		}
+		if emptyTemplateOnly {
+			results = append(results, Result{RuleID: rule.ID, Status: "manual", Message: filingEmptyTemplateMessage})
 			continue
 		}
 		outcome := evaluation{objectAmbiguous: ambiguous}
@@ -70,7 +76,7 @@ func evaluateSelectedRules(docs []Document, unit Unit, asOf time.Time, rules []R
 		results = append(results, result)
 	}
 	preserveFilingFormFindings(results, docs)
-	applyIndustrySelectionFindings(results, docs)
+	applyIndustrySelectionFindings(results, original)
 	preserveUnsentTopologies(results, docs)
 	return results
 }
@@ -160,7 +166,6 @@ func evaluateObjectNumber(out *evaluation, in auditInput) {
 	for _, doc := range in.docs {
 		if doc.Kind == form {
 			evaluateFilingNumber(out, doc)
-			checkUnstructuredCurrentCount(out, doc)
 		}
 	}
 	if formFields == nil {
@@ -241,7 +246,7 @@ func evaluateUnitInformation(out *evaluation, in auditInput) {
 	a, b := in.entries[form], in.entries[report]
 	out.compare("单位名称", true, comparable, a["unit"], b["unit"])
 	out.matchDirectory("单位名称", a["unit"], in.unit.Name, comparable)
-	out.matchDirectory("统一社会信用代码", a["credit"], in.unit.Code, codeValue)
+	compareFilingCreditCode(out, a["credit"], in.unit.Code)
 	districtCodeCheck(out, a["district_code"])
 	affiliationCheck(out, a["relation"])
 }
@@ -372,7 +377,7 @@ func evaluateLevels(out *evaluation, in auditInput) {
 		switch doc.Kind {
 		case form:
 			forms = append(forms, doc)
-			for key, values := range reportedLevelFields(doc) {
+			for key, values := range inspectFilingProtectionLevels(out, doc) {
 				formGrades[key] = append(formGrades[key], values...)
 			}
 		case report:
@@ -382,7 +387,9 @@ func evaluateLevels(out *evaluation, in auditInput) {
 			}
 		}
 	}
-	comparablePair := len(forms) == 1 && len(reports) == 1 && compatibleReportedLevelObjects(forms[0], reports[0])
+	comparablePair := len(forms) == 1 && len(reports) == 1 &&
+		sameDateComparisonObject(forms[0], reports[0]) &&
+		separateMaterialSources(forms[0].evidenceAt("", ""), reports[0].evidenceAt("", ""))
 	if !comparablePair && len(forms) > 0 && len(reports) > 0 {
 		out.Manual = append(out.Manual, "请按同一定级对象配对备案表与定级报告后核对各项等级")
 	}
@@ -441,17 +448,17 @@ func evaluateCarriedData(out *evaluation, in auditInput) {
 		return
 	}
 	out.compare("定级报告与备案表表六的承载数据", false, listValue, a["data"], b["data"])
-	var hasExternalFlow bool
+	var hasInternalFlow bool
 	for _, fields := range formDetails {
-		hasExternalFlow = hasExternalFlow || len(fields[filingInternalFlowField]) > 0
+		hasInternalFlow = hasInternalFlow || len(fields[filingInternalFlowField]) > 0
 		for _, key := range []string{
 			filingInternalFlowField, filingExternalInteractionField, filingDataDepartmentField, filingDataOfficerField,
 		} {
 			out.read(fields[key], strings.TrimSpace)
 		}
 	}
-	if !hasExternalFlow && len(b["sharing"])+len(b["recipient"]) > 0 {
-		out.Manual = append(out.Manual, "请核对表六第 10 项数据流转对象的外部单位归属")
+	if !hasInternalFlow && len(b["sharing"])+len(b["recipient"]) > 0 {
+		out.Manual = append(out.Manual, "请核对表六第 10 项数据流转对象的内部归属")
 	}
 }
 

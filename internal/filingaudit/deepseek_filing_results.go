@@ -148,7 +148,11 @@ func unstructuredFilingAdjustments(result Result, index map[string]preparedSourc
 			continue
 		}
 		field := reviewFilingField(result.RuleID, line)
-		alwaysVerify := field == filingCoverDatesField || field == "district_code" ||
+		materialField := materialChecklistField(line)
+		if materialField != "" && result.Status == "fail" {
+			field = materialField
+		}
+		alwaysVerify := materialField != "" || field == filingCoverDatesField || field == "district_code" ||
 			field == filingDataCaptionField || field == "cloud_certificate_content" || result.RuleID == filingObjectField ||
 			field == reportConclusionNameField || field == interconnectionConsistencyField ||
 			len(filingDetailReviewFields(result.RuleID, line)) > 0

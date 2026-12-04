@@ -26,8 +26,12 @@ func containsOne(text string, words []string) bool {
 // 返回值 来源可用于本组时为真。
 func sourceMatchesGroup(source promptSource, group ruleGroup) bool {
 	switch {
+	case slices.ContainsFunc(group.rules, source.supportsRule):
+		return true
+	case source.ProtectionContext && group.id == "protection":
+		return true
 	case source.RuleID != "":
-		return slices.Contains(group.rules, source.RuleID)
+		return false
 	case source.Matrix != nil:
 		return group.id == "protection"
 	case source.BusinessSection != "":
@@ -52,17 +56,47 @@ func reportPromptForGroup(group ruleGroup) string {
 		name := classificationReportReviewPrompt[location[0]:location[1]]
 		include := containsOne(name, group.rules) || strings.Contains(name, "专项审核") ||
 			strings.Contains(name, "依据性质") || strings.Contains(name, "结果与修改意见") ||
-			group.id == "protection" && strings.Contains(name, "两张矩阵")
-		if !include {
-			continue
-		}
+			group.id == "protection" && (strings.Contains(name, "两张矩阵") ||
+				strings.HasPrefix(name, "R06 ") || strings.HasPrefix(name, "R10 "))
 		end := len(classificationReportReviewPrompt)
 		if i+1 < len(locations) {
 			end = locations[i+1][0]
 		}
-		prompt.WriteString(classificationReportReviewPrompt[location[0]:end])
+		section := classificationReportReviewPrompt[location[0]:end]
+		if include {
+			prompt.WriteString(section)
+			continue
+		}
+		prompt.WriteString(linkedReportPromptLines(section, group.rules))
 	}
 	return prompt.String()
+}
+
+// linkedReportPromptLines 用途 在分组或单规则重审时保留跨章节的明确子项依赖。
+// 参数 section、rules 为按报告主章节切出的规则提示和当前组需要返回的正式规则。
+// 返回值 属于当前规则或为其比较提供依据的条款，其他章节不扩大请求。
+func linkedReportPromptLines(section string, rules []string) string {
+	var prefixes []string
+	if strings.HasPrefix(section, "R01 ") {
+		if slices.Contains(rules, UnitInformationRuleID) {
+			prefixes = append(prefixes, "R01-07")
+		}
+		if slices.Contains(rules, "responsible_person") {
+			prefixes = append(prefixes, "R01-04", "R01-05", "R01-06")
+		}
+	} else if strings.HasPrefix(section, "R02 ") && slices.Contains(rules, SystemInformationRuleID) {
+		prefixes = append(prefixes, "R02-01")
+	} else if strings.HasPrefix(section, "R04 ") && slices.Contains(rules, "business_description") {
+		prefixes = append(prefixes, "R04-06", "分别核对两类流转", "定级范围、系统范围")
+	}
+	var kept strings.Builder
+	for _, line := range strings.Split(section, "\n") {
+		if slices.ContainsFunc(prefixes, func(prefix string) bool { return strings.HasPrefix(line, prefix) }) {
+			kept.WriteString(line)
+			kept.WriteByte('\n')
+		}
+	}
+	return kept.String()
 }
 
 // sourcePrompts 用途为把可校验原文转换成供应商请求中的出处对象。
@@ -221,18 +255,23 @@ func (d *DeepSeek) requestDocumentGroup(ctx context.Context, doc Document, unit 
 		return !slices.ContainsFunc(rules, func(rule Rule) bool { return rule.ID == id })
 	})
 	sources, truncated := prepareDocumentSources(doc, &group)
+	local := d.localAuditPromptChecks(sources, rules)
 	payload := struct {
-		Group     string         `json:"ruleGroup"`
-		Rules     []Rule         `json:"rules"`
-		Unit      Unit           `json:"unit"`
-		Sources   []promptSource `json:"sources"`
-		Truncated bool           `json:"textExcerptTruncated,omitempty"`
-	}{group.id, rules, maskedUnit(unit), sourcePrompts(sources), truncated}
+		Group       string                  `json:"ruleGroup"`
+		Rules       []Rule                  `json:"rules"`
+		Unit        Unit                    `json:"unit"`
+		Sources     []promptSource          `json:"sources"`
+		Truncated   bool                    `json:"textExcerptTruncated,omitempty"`
+		LocalChecks []localAuditPromptCheck `json:"localChecks,omitempty"`
+	}{group.id, rules, maskedUnit(unit), sourcePrompts(sources), truncated, local}
 	specialty := documentSpecialtyPrompt(doc.Kind)
 	if doc.Kind == report {
 		specialty = reportPromptForGroup(group)
 	}
 	instructions := groupedSystemPrompt(auditSystemPrompt + documentReviewPrompt + specialty)
+	if len(local) != 0 {
+		instructions += localAuditScopePrompt
+	}
 	instructions, budget := d.initialRuleOutput(doc.Kind, rules, instructions)
 	input, err := json.Marshal(payload)
 	if err != nil {
@@ -629,6 +668,8 @@ func (d *DeepSeek) requestFollowupGroup(ctx context.Context, file reviewedDocume
 	}
 	sources := selectGroupSources(allSources, group, needed)
 	last.Sources = sourcePrompts(sources)
+	serverComparisons := d.scopeFollowupLocalChecks(&last, file.doc, sources)
+	serverItems := scopeFollowupReportReuse(ctx, &last)
 	body, err := json.Marshal(last)
 	if err != nil {
 		return nil, err
@@ -650,14 +691,26 @@ func (d *DeepSeek) requestFollowupGroup(ctx context.Context, file reviewedDocume
 			}
 		case "assets", "carried_data":
 			repair = func(raw []byte) *followupEvidenceRepair {
-				return assetDataComparisonRepair(raw, wire, sources, rules, &results)
+				return assetDataComparisonRepair(raw, wire, sources, forms[0].doc, file.doc, rules, &results)
 			}
+		}
+	}
+	if stage == ComparingMaterials && len(rules) == 1 {
+		fieldRepair := repair
+		repair = func(raw []byte) *followupEvidenceRepair {
+			if fieldRepair != nil {
+				if focused := fieldRepair(raw); focused != nil {
+					return focused
+				}
+			}
+			return repairMissingComparison(ctx, wire, sources, serverComparisons, &results)
 		}
 	}
 	splitOnLength := stage == ComparingMaterials && group.id == "assets_data" && len(rules) > 1
 	err = d.runConversationRequestWithRepair(ctx, stage, wire, store, func(raw []byte) (bool, error) {
 		var validationErr error
-		results, validationErr = validateFollowupRules(ctx, raw, sources, len(forms) > 0, rules)
+		results, validationErr = validateFollowupWithServerResults(ctx, raw, sources,
+			len(forms) > 0, rules, serverItems, serverComparisons)
 		missing := stage == ComparingMaterials && len(rules) == 1 && len(results) == 0
 		return missing || hasInvalidReviewEvidence(results), validationErr
 	}, correctiveVisualFollowupPrompt, splitOnLength, repair)
@@ -751,6 +804,12 @@ func (d *DeepSeek) followupWire(file reviewedDocument, group *ruleGroup, rules [
 		instructions = groupedSystemPrompt(instructions)
 	}
 	instructions += followupResultPrompt
+	if stage == ComparingMaterials {
+		instructions += serverItemPrompt
+	}
+	if len(d.localAuditPlan) != 0 {
+		instructions += localAuditScopePrompt + serverComparisonPrompt
+	}
 	if slices.ContainsFunc(rules, func(rule Rule) bool { return rule.ID == "filing_certificate" }) {
 		instructions += certificateEvidencePrompt
 	}

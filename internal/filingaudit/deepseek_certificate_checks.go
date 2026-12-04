@@ -9,6 +9,9 @@ import (
 // 参数 rule、finding、index 为规则、单条发现及本轮证据。
 // 返回值 校正后的发现及是否已经核对。
 func scopedFilingFinding(rule string, finding reviewFinding, index map[string]preparedSource) (reviewFinding, bool) {
+	if isMaterialChecklistDefect(finding) {
+		return guardMaterialChecklistScope(finding, index), true
+	}
 	if rule == "business_description" &&
 		(finding.Field == interconnectionConsistencyField || claimsInterconnectionConflict(finding.Text) ||
 			finding.Field == filingInterconnectionField && containsOne(finding.Text, []string{"报告", "R03-05", "拓扑"})) {
@@ -221,14 +224,20 @@ func guardFilingCertificateStatus(result Result, index map[string]preparedSource
 		for _, technology := range []string{"cloud", "bigdata"} {
 			refs := filingCertificateImages(index, technology, result.Evidence)
 			choices, choice := filingTechnologyChoice(index, technology, result.Evidence)
-			if choice == "no" || hasReadableCertificate(index, technology, result.Evidence) {
+			if choice == "no" {
+				continue
+			}
+			label := certificateTechnologyLabel(technology)
+			if choice == "" {
+				pending = append(pending, "请核对表四"+label+"的实际选择及备案证明适用条件。")
+			}
+			if hasReadableCertificate(index, technology, result.Evidence) {
 				continue
 			}
 			if len(refs) != 0 {
 				pending = append(pending, certificateImageReviewMessage(technology))
 				result.Evidence = mergeProvenIssues(result, Result{Evidence: refs}).Evidence
 			} else if choice == "yes" {
-				label := certificateTechnologyLabel(technology)
 				pending = append(pending, "请核对表四所选"+label+"备案证明是否提供及其原件内容。")
 				result.Evidence = mergeProvenIssues(result, Result{Evidence: choices}).Evidence
 			}

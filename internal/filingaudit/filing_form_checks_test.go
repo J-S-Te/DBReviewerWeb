@@ -70,15 +70,15 @@ func TestFilingDataCaptionUsesOrdinal(t *testing.T) {
 func fixtureFormRow(doc Document, table int, indexes ...int) *filingFormRow {
 	cells := make([]filingFormCell, 0, len(indexes))
 	for _, i := range indexes {
-		cells = append(cells, filingFormCell{Text: doc.Lines[i].Text, Line: i})
+		cells = append(cells, filingFormCell{Text: doc.Lines[i].Text, Line: i, End: i + 1})
 	}
 	return &filingFormRow{Table: table, Page: table, Cells: cells}
 }
 
-// TestFilingCountMergedRuleChecksFixedTotalAndSeparateCalculations 用途 验证合并条款仍分别验算两栏并检查固定值。
+// TestFilingCountMergedRuleChecksSeparateCalculations 用途 验证本次数量和累计各自执行复算。
 // 参数 t 为物理表一数量与原件引用的测试上下文。
 // 返回值 无。
-func TestFilingCountMergedRuleChecksFixedTotalAndSeparateCalculations(t *testing.T) {
+func TestFilingCountMergedRuleChecksSeparateCalculations(t *testing.T) {
 	doc := Document{Kind: form, AttachmentID: "count-form", FileName: "备案表.docx",
 		Lines: wordLines([]string{
 			"本次备案的定级对象数量", "2", "第二级定级对象数", "1", "第三级定级对象数", "1",
@@ -91,15 +91,15 @@ func TestFilingCountMergedRuleChecksFixedTotalAndSeparateCalculations(t *testing
 	for _, check := range PlanAuditSubchecks([]Document{doc}, Unit{}) {
 		switch check.Key {
 		case filingCurrentCount:
-			if check.Status != "issue_found" || !strings.Contains(check.Message, "必须为 1") ||
+			if check.Status != "checked" ||
 				!strings.Contains(check.Message, "二级 1 + 三级 1 + 四级 0 + 五级 0 = 2") ||
 				len(check.Evidence) != 9 || check.Evidence[0].Location != "第 2 段" {
-				t.Errorf("各级虽然加总相符，实填总数 2 仍是缺陷，并应给出真实算式和引用：%+v", check)
+				t.Errorf("本次总数 2 与分项合计相符，应给出真实算式和引用：%+v", check)
 			}
 		case filingTotalCount:
 			if check.Status != "checked" || !strings.Contains(check.Message, "一级 1 + 二级 2 + 三级 0 + 四级 0 + 五级 0 = 3") ||
 				len(check.Evidence) != 11 || check.Evidence[0].Location != "第 12 段" {
-				t.Errorf("累计不套用固定值，要保留自己的分项和总数位置：%+v", check)
+				t.Errorf("累计应保留自己的分项和总数位置：%+v", check)
 			}
 		}
 	}
@@ -111,26 +111,18 @@ func TestFilingCountMergedRuleChecksFixedTotalAndSeparateCalculations(t *testing
 			t.Errorf("空白分项不是零，应指出缺失分项和单元格位置：%+v", check)
 		}
 	}
-	doc.Lines[0].FormRow.Cells[1].Text = "2"
+	doc.Lines[0].FormRow.Cells[5].Text = "1"
 	plan := PlanAuditSubchecks([]Document{doc}, Unit{})
-	foundIssue, foundMissing := false, false
-	for _, check := range plan {
-		if check.Key == filingCurrentCount && check.Status == "issue_found" {
-			foundIssue = strings.Contains(check.Message, "必须为 1")
-		}
-		if check.Key == filingCurrentCount+"_breakdown" && check.Status == "insufficient_evidence" {
-			foundMissing = strings.Contains(check.Message, "第三级") && strings.Contains(check.Message, "第 6 段")
-		}
-	}
-	if !foundIssue || !foundMissing {
-		t.Fatalf("固定值缺陷和空白格待核应分别保留：%+v", plan)
+	check := identityReceipt(t, plan, filingCurrentCount, "issue_found")
+	if !strings.Contains(check.Message, "分级数量之和为 2，与填报总数不一致") {
+		t.Fatalf("实填总数为 1 时应检出两处实填 1 的合计冲突：%+v", check)
 	}
 }
 
-// TestFilingCurrentCountFindingOwnsFixedTotal 用途 验证“本次备案总数”只进入第 14 项固定值复算。
-// 参数 t 为包含第 14 项固定总数和两栏关系说明的测试上下文。
+// TestFilingCurrentCountFindingOwnsDeclaredTotal 用途 验证“本次备案总数”只进入第 14 项复算。
+// 参数 t 为包含第 14 项实填总数和两栏关系说明的测试上下文。
 // 返回值 无。
-func TestFilingCurrentCountFindingOwnsFixedTotal(t *testing.T) {
+func TestFilingCurrentCountFindingOwnsDeclaredTotal(t *testing.T) {
 	for message, want := range map[string]string{
 		"表一 14 本次备案的定级对象总数必须为 1，实填为 2": filingCurrentCount,
 		"本次备案的定级对象总数必须为 1，实填为 2":       filingCurrentCount,

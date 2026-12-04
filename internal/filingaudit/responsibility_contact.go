@@ -50,7 +50,8 @@ func evaluateResponsibilityContact(out *evaluation, docs []Document) {
 	case len(reportNames) == 0:
 		out.Manual = append(out.Manual, "定级报告安全责任中直接负责的主管人员姓名无法确认")
 	case formDoc == nil || reportDoc == nil || len(formNames) != 1 || len(reportNames) != 1 ||
-		!compatibleReportedLevelObjects(*formDoc, *reportDoc):
+		!sameDateComparisonObject(*formDoc, *reportDoc) ||
+		!separateMaterialSources(formValues[0].source, reportValues[0].source):
 		out.Manual = append(out.Manual, "请按同一定级对象核对备案表联系人和定级报告安全责任中的姓名")
 	case formNames[0] != reportNames[0]:
 		message := "备案表网络安全责任部门联系人“" + formValues[0].text +

@@ -82,15 +82,16 @@ responsible_person。以定级报告 R05 直接负责的主管人员与备案表
 responsible_entity。对 R01 保留责任主体、角色及职责对应子项。
 表一网络安全、数据安全部门与 R01、R05 按同一角色比对。建设、运维、安全主管、定级责任分别核对，不能因单位不同直接判冲突。
 assets。` + topologyAssetReviewRule + `
+结合表二 06、07 与表四，分别审核实际部署、互联、边界和采用技术。局域网、专网和公有云可并存。表六存储位置只按同一数据、用途与范围比对，不代替系统部署。
 无可用图像依据时写“拓扑图无法核验，需人工进行图文对照”，保留可定位的报告原文，不推定图未送检或原件缺图。
 表二 03、表四与报告 R02-08 比较适用技术，不能依据报告反推表内勾选。分别核对平台和本对象的实际使用场景与等级。
-business_description。对 R03 保留业务独立性的判断依据、正文与子系统表的差异，以及系统互联核对结果。
+business_description。对 R03 保留业务独立性的判断依据、正文与子系统表的差异，以及系统互联和 R03-06 数据调用的独立核对结果。
 ` + filingInterconnectionComparisonRule + `
 按 R10 区分平台提供的云服务和具体业务系统提供的业务服务。仅平台或基础支撑对象核对实际或预期承载的其他定级对象，不因使用云平台要求业务系统填报云平台的全部租户和等级。
 重点把表二 04 的业务描述当作可能较简短的摘要，按同一定级对象逐项对照报告 R03 承载业务及 R10 系统服务描述。
 摘要概括、同义表述和例举详略可视为一致。报告写了更多功能、服务对象或支撑细节时，不因表二少列举就判不一致。R10 用服务场景解释主要用途即可，不要求重复 R03 的功能清单。
-` + filingServicePresenceRule + `报告 R03 和 R10 分别描述的内部人员、公众或各自功能可以互补。报告内部仅在同口径的实际服务描述明确排斥时列为矛盾，优先引用 businessSection 标记的出处。
-carried_data。对 R04 保留数据类别、存储位置、数据责任、级别及使用和流转范围的核对结果，并结合 R06 核对规模。
+` + filingServicePresenceRule + `报告 R03 和 R10 分别描述的内部人员、公众或各自功能可以互补。分别与表二 05 的实际服务对象与覆盖范围比对。03「两者均包括」覆盖单位内部人员和社会公众。只在同对象、同口径的原文明示互相排斥时列为矛盾，优先引用 R03、R10 或 businessSection 标记的出处。
+carried_data。对 R04 保留数据类别、存储位置、数据责任、级别及使用和流转范围的核对结果，与 R03 的数据调用交叉核对，并结合 R06 核对规模。
 以同一对象及数据类别比对表六的个人信息标记、级别、存储和职责。“重要及以上”可对应报告中的重要或核心数据，不能借此推断具体级别。
 分别关联同一数据的主库存储、备份及其他用途。公有云和本单位机房可以同时存储不同数据，也可以承担同一数据的不同用途。仅在同口径的明确原文互相排斥时列出冲突，并引用双方实际位置。
 表六（10）单位间数据流转与第 11 项分别核对。` + filingDataExchangeRule + filingDataResponsibilityRule + `
@@ -185,7 +186,7 @@ func (d *DeepSeek) AssessBatch(ctx context.Context, docs []Document, unit Unit,
 // 返回值 本次材料状态、终审结论及任何中断原因。
 func (d *DeepSeek) AssessWithCheckpoints(ctx context.Context, docs []Document, unit Unit,
 	progress BatchProgress, store ReviewCheckpoints,
-) (BatchResult, error) {
+) (published BatchResult, modelErr error) {
 	var batch BatchResult
 	docs = slices.DeleteFunc(slices.Clone(docs), func(doc Document) bool {
 		return doc.Kind != form && doc.Kind != report
@@ -193,10 +194,17 @@ func (d *DeepSeek) AssessWithCheckpoints(ctx context.Context, docs []Document, u
 	if len(docs) == 0 {
 		return batch, ErrNoReviewMaterials
 	}
-	docs = suppressIndustryRemarksForModel(docs)
 	batchModel := *d
 	batchModel.slots = make(chan struct{}, maxConcurrentModelRequests)
+	batchModel.localAuditPlan = localFilingAuditPlan(docs, unit)
+	docs = suppressIndustryRemarksForModel(docs)
 	d = &batchModel
+	if len(d.localAuditPlan) != 0 {
+		defer func() {
+			ApplyProvenDateSubchecks(published.Checks, d.localAuditPlan, docs)
+			ApplyProvenFieldSubchecks(published.Checks, d.localAuditPlan)
+		}()
+	}
 	store = serializeReviewCheckpoints(store)
 	if progress == nil {
 		progress = func(string, []MaterialReview, int) error { return nil }
@@ -486,6 +494,9 @@ func (d *DeepSeek) reviewDocuments(ctx context.Context, docs []Document, unit Un
 func (d *DeepSeek) reviewOneDocument(ctx context.Context, index int, doc Document, unit Unit,
 	grouped bool, scope string, store ReviewCheckpoints, events chan<- documentReviewEvent,
 ) documentReviewResult {
+	if filingFormIsEmptyTemplate(doc) {
+		return documentReviewResult{index: index, err: ErrNoEvidence}
+	}
 	windowCoverage := make(documentWindowCoverage)
 	ctx = withDocumentWindowCoverage(ctx, windowCoverage)
 	notify := func(event documentReviewEvent) bool {
@@ -671,6 +682,9 @@ func materialOutcome(doc Document, checks []Result, err error) MaterialReview {
 	switch {
 	case errors.Is(err, ErrNoEvidence):
 		result.Status = "unreadable"
+		if filingFormIsEmptyTemplate(doc) {
+			result.FailureReason = filingEmptyTemplateMessage
+		}
 	case err != nil:
 		result.Status = "failed"
 		result.FailureReason = ModelFailureMessage(err)
@@ -709,12 +723,10 @@ func (d *DeepSeek) summarizeReviews(ctx context.Context, files []reviewedDocumen
 	})
 	reviews, sources := summarySources(readable)
 	sources = appendSummaryTopologyAssetSources(readable, sources)
+	sources = d.appendLocalAuditSummarySources(readable, sources)
 	requestFindings := redactSummaryCertificateNumbers(files, reviews, sources, confirmed)
 	rules := Rules()
 	var reused []Result
-	if canReusePersonConflict(files, confirmed["responsible_person"]) {
-		reused = append(reused, confirmed["responsible_person"])
-	}
 	if dates, ok := resolvedSummaryDates(files); ok {
 		reused = append(reused, dates)
 	}
@@ -722,7 +734,11 @@ func (d *DeepSeek) summarizeReviews(ctx context.Context, files []reviewedDocumen
 		return slices.ContainsFunc(reused, func(result Result) bool { return result.RuleID == rule.ID })
 	})
 	results, err := d.requestSummary(ctx, reviews, sources, rules, requestFindings, unit, store)
-	if errors.Is(err, ErrModelBatchBudget) {
+	providerUnavailable := (errors.Is(err, modelUnavailable) || errors.Is(err, modelRateLimited)) &&
+		ctx.Err() == nil && !errors.Is(err, ErrReviewCheckpoint)
+	retainForProviderFailure := providerUnavailable &&
+		(len(confirmed) > 0 || len(reused) > 0 || hasProvenDocumentIssue(files))
+	if !errors.Is(err, ErrSummaryIncomplete) && (errors.Is(err, ErrModelBatchBudget) || retainForProviderFailure) {
 		err = errors.Join(ErrSummaryIncomplete, err)
 	}
 	if err != nil && !errors.Is(err, ErrSummaryIncomplete) {
@@ -774,16 +790,23 @@ func (d *DeepSeek) summarizeReviews(ctx context.Context, files []reviewedDocumen
 func (d *DeepSeek) requestSummary(ctx context.Context, reviews []summaryFile, sources []preparedSource,
 	rules []Rule, confirmed map[string]Result, unit Unit, store ReviewCheckpoints,
 ) ([]Result, error) {
+	sources = markSummaryAssetContext(sources, rules)
+	reviews, sources = compactSummaryEvidence(reviews, sources)
 	instructions := auditSystemPrompt
 	if len(rules) != len(catalog) {
 		var retained map[string]bool
 		reviews, retained = selectGroupReviews(reviews, rules)
 		sources = slices.DeleteFunc(slices.Clone(sources), func(source preparedSource) bool {
 			return source.Prompt.RuleID != "" && !retained[source.Prompt.ID] &&
-				!slices.ContainsFunc(rules, func(rule Rule) bool { return rule.ID == source.Prompt.RuleID })
+				!slices.ContainsFunc(rules, func(rule Rule) bool { return source.Prompt.supportsRule(rule.ID) })
 		})
 	}
 	input := newSummaryInput("", rules, unit, reviews, sources, confirmed)
+	input.LocalChecks = d.localAuditPromptChecks(sources, rules)
+	if len(input.LocalChecks) != 0 {
+		instructions += localAuditScopePrompt
+	}
+	instructions += summaryAssetContextPrompt(sources, rules) + summaryReportDataContextPrompt(sources, rules)
 	original, err := json.Marshal(input)
 	if err != nil {
 		return nil, err
@@ -906,6 +929,17 @@ func summaryGroupReason(resumed bool, err error) string {
 	default:
 		return ""
 	}
+}
+
+// hasProvenDocumentIssue 用途 判断前序材料是否已有可独立发布的缺陷。
+// 参数 files 为已核验来源的单件与跨材料审核结果。
+// 返回值 至少一个失败项拥有有效原件证据时为真。
+func hasProvenDocumentIssue(files []reviewedDocument) bool {
+	return slices.ContainsFunc(files, func(file reviewedDocument) bool {
+		return slices.ContainsFunc(file.checks, func(check Result) bool {
+			return check.Status == "fail" && check.Message != invalidEvidenceMessage && hasAuditProof(check)
+		})
+	})
 }
 
 // retainIncompleteSummary 保留完成的终审项，使用前序证据补充尚未完成的规则。
@@ -1068,7 +1102,8 @@ func summarySources(files []reviewedDocument) ([]summaryFile, []preparedSource) 
 	sources = appendFilingSources(files, sources, index)
 	sources = appendBusinessSources(files, sources, index)
 	sources = appendDateSources(files, sources, index)
-	return reports, appendReportGradeSources(files, sources, index)
+	sources = appendReportGradeSources(files, sources, index)
+	return reports, appendSummaryReportDataSources(files, sources, index)
 }
 
 // appendDateSources 补充定位明确的日期，供终审核对同一对象及表内日期顺序。
@@ -1105,21 +1140,33 @@ func appendReportGradeSources(files []reviewedDocument, sources []preparedSource
 			continue
 		}
 		grades, text := reportLevelLines(file.doc), maskedLineTexts(file.doc.Lines)
+		rationale := reportProtectionRationale(file.doc)
+		layout := protectionSummaryPositions(file.doc, grades, rationale)
 		added := 0
-		for position, line := range file.doc.Lines {
+		for _, position := range layout {
+			line := file.doc.Lines[position]
 			if added >= 24 || len(sources) >= 200 {
 				break
 			}
 			marked := line.Matrix != nil && line.Matrix.DirectFill != "" &&
 				!strings.EqualFold(line.Matrix.DirectFill, "FFFFFF")
-			if !grades[position] && !marked {
-				continue
-			}
 			entry := aiSource(len(sources)+1, file.doc, line.Location)
 			entry.Prompt.Text = evidenceQuote(text[position])
 			entry.Prompt.Matrix, entry.Prompt.RuleID = line.Matrix, "protection_level"
+			entry.Prompt.ProtectionContext = rationale[position] != 0
 			entry.Ref.Quote = entry.Prompt.Text
-			if _, exists := index[entry.Ref]; exists || entry.Ref.Quote == "" && !marked {
+			if id, exists := index[entry.Ref]; exists {
+				if rationale[position] != 0 {
+					for i := range sources {
+						if sources[i].Prompt.ID == id {
+							sources[i].Prompt.ProtectionContext = true
+							break
+						}
+					}
+				}
+				continue
+			}
+			if entry.Ref.Quote == "" && !marked {
 				continue
 			}
 			index[entry.Ref] = entry.Prompt.ID
@@ -1140,13 +1187,19 @@ func appendBusinessSources(files []reviewedDocument, sources []preparedSource, i
 	}
 	for _, file := range files {
 		counts := make(map[string]int)
+		keptCloudRole := false
 		for _, passage := range businessPassages(file.doc) {
 			ref := passage.value.source
-			if ref.Quote == "" || counts[passage.section] >= 3 || len(sources) >= 200 {
+			id, exists := index[ref]
+			// 每份报告可为云角色独立保留一处 R10 原文，避免通用来源额度已满时丢掉这项关联。
+			cloudRole := !keptCloudRole && passage.section == systemService && summaryCloudRoleText(ref.Quote)
+			hasRoom := counts[passage.section] < 3 && (exists || len(sources) < 200)
+			if ref.Quote == "" || !hasRoom && !cloudRole {
 				continue
 			}
 			counts[passage.section]++
-			if id, ok := index[ref]; ok {
+			keptCloudRole = keptCloudRole || cloudRole
+			if exists {
 				sources[positions[id]].Prompt.BusinessSection = passage.section
 				continue
 			}
@@ -1182,14 +1235,14 @@ func preserveDocumentIssues(results []Result, files []reviewedDocument) {
 				if check.Status != "fail" && (check.Status != "manual" || !headingOnly) {
 					continue
 				}
-				provenReportIssue := file.doc.Kind == report && !headingOnly
+				provenIssue := file.doc.Kind == report && !headingOnly || preservesIndependentCertificateDefect(file.doc, check)
 				switch {
 				case result.Status == "pass" || result.Status == "not_applicable" || result.Message == invalidEvidenceMessage:
 					*result = check
-					if !provenReportIssue {
+					if !provenIssue {
 						result.Status = "manual"
 					}
-				case provenReportIssue && result.Status != "fail":
+				case provenIssue && result.Status != "fail":
 					*result = mergeProvenIssues(check, *result)
 				default:
 					if headingOnly && !strings.HasPrefix(check.Message, "【待核实】") {
@@ -1256,7 +1309,7 @@ func preserveReportGradeConflicts(results []Result, files []reviewedDocument) {
 		return
 	}
 	var evidence evaluation
-	var tableTwoNotes []string
+	var matrixNotes []string
 	for _, file := range files {
 		if file.doc.Kind != report {
 			continue
@@ -1266,35 +1319,51 @@ func preserveReportGradeConflicts(results []Result, files []reviewedDocument) {
 		evidence.Failed = append(evidence.Failed, reportEvidence.Failed...)
 		evidence.addEvidence(reportEvidence.Evidence...)
 		for _, note := range reportEvidence.Manual {
-			if strings.Contains(note, "表二") {
-				label := "【待核实】R13 " + maskPersonalData(file.doc.FileName) + " " + note
-				if !slices.Contains(tableTwoNotes, label) {
-					tableTwoNotes = append(tableTwoNotes, label)
-				}
-				for _, line := range file.doc.Lines {
-					if strings.Contains(line.Text, "表二") && strings.Contains(line.Text, "矩阵") {
-						evidence.addEvidence(file.doc.evidenceAt(line.Location, evidenceQuote(line.Text)))
-						break
-					}
+			table, code := "", ""
+			switch {
+			case strings.Contains(note, "表一"):
+				table, code = "表一", "R09"
+			case strings.Contains(note, "表二"):
+				table, code = "表二", "R13"
+			}
+			if table == "" {
+				continue
+			}
+			label := "【待核实】" + code + " " + maskPersonalData(file.doc.FileName) + " " + note
+			if !slices.Contains(matrixNotes, label) {
+				matrixNotes = append(matrixNotes, label)
+			}
+			for _, line := range file.doc.Lines {
+				if strings.Contains(line.Text, table) && strings.Contains(line.Text, "矩阵") {
+					evidence.addEvidence(file.doc.evidenceAt(line.Location, evidenceQuote(line.Text)))
+					break
 				}
 			}
 		}
 	}
-	if len(evidence.Failed) == 0 {
+	if len(evidence.Failed)+len(matrixNotes) == 0 {
 		return
 	}
-	message := strings.Join(evidence.Failed, "。") + "。"
-	if len(tableTwoNotes) != 0 {
-		message += "\n" + strings.Join(tableTwoNotes, "\n")
+	current := results[levelIndex]
+	confirmed := Result{RuleID: "protection_level", Status: "manual",
+		Message: strings.Join(matrixNotes, "\n"), Evidence: evidence.Evidence}
+	if len(evidence.Failed) == 0 {
+		if current.Status == "pass" || current.Status == "not_applicable" {
+			current.Status = "manual"
+		}
+		results[levelIndex] = mergeProvenIssues(current, confirmed)
+		return
 	}
-	confirmed := Result{RuleID: "protection_level", Status: "fail",
-		Message: message, Evidence: evidence.Evidence}
-	existing := results[levelIndex]
-	switch {
-	case existing.CrossMaterial:
-		confirmed = mergeProvenIssues(existing, confirmed)
-	case existing.Status == "fail":
-		confirmed = mergeProvenIssues(confirmed, existing)
+	confirmed.Status = "fail"
+	confirmed.Message = strings.Join(evidence.Failed, "。") + "。"
+	if len(matrixNotes) != 0 {
+		confirmed.Message += "\n" + strings.Join(matrixNotes, "\n")
 	}
+	if current.CrossMaterial {
+		confirmed = mergeProvenIssues(current, confirmed)
+	} else if current.Status == "fail" || current.Status == "manual" {
+		confirmed = mergeProvenIssues(confirmed, current)
+	}
+	confirmed.Status = "fail"
 	results[levelIndex] = confirmed
 }

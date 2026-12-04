@@ -315,6 +315,15 @@ func orderedRules(items map[string]Result, rules []Rule) []Result {
 // 参数 raw、sources、rules 为模型 JSON、可引用出处和本轮规则。
 // 返回值 JSON 中唯一且可独立核对的规则结果，以及影响其余条目的结构错误。
 func validateScopedItems(raw []byte, sources []preparedSource, rules []Rule) ([]Result, error) {
+	return validatePendingScopedItems(raw, sources, rules, nil)
+}
+
+// validatePendingScopedItems 用途 核验本轮模型所负责的规则，忽略已经被服务端核实的重复结果。
+// 参数 raw、sources、rules 为模型回包、原件及待核规则，verified 为已绑定当前报告的独立结论。
+// 返回值 本轮有效的独立结论及模型格式或范围错误。
+func validatePendingScopedItems(raw []byte, sources []preparedSource,
+	rules []Rule, verified []Result,
+) ([]Result, error) {
 	var response struct{ Items *[]json.RawMessage }
 	if json.Unmarshal(raw, &response) != nil || response.Items == nil || len(*response.Items) > 2*len(catalog) {
 		return nil, modelInvalid
@@ -333,6 +342,11 @@ func validateScopedItems(raw []byte, sources []preparedSource, rules []Rule) ([]
 	for _, entry := range *response.Items {
 		var item aiItem
 		decodeErr := json.Unmarshal(entry, &item)
+		if decodeErr == nil && slices.ContainsFunc(verified, func(result Result) bool {
+			return result.RuleID == item.RuleID
+		}) {
+			continue
+		}
 		if expected[item.RuleID] && seen[item.RuleID] {
 			delete(items, item.RuleID)
 			validationErr = modelInvalid

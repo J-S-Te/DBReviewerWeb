@@ -29,7 +29,7 @@ func filingDetailReviewFields(rule, line string) []string {
 			fields = append(fields, filingInterconnectionField)
 		}
 	case "carried_data":
-		if containsOne(text, []string{"单位间数据流转", "外部单位数据流转", "表六10"}) {
+		if containsOne(text, []string{"单位间数据流转", "本单位内部数据流转", "表六10"}) {
 			fields = append(fields, filingInternalFlowField)
 		}
 		if containsOne(text, []string{"其他数据处理者", "外部数据处理者", "外部单位栏", "表六11"}) {

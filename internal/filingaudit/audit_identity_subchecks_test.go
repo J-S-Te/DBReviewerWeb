@@ -107,6 +107,8 @@ func TestIdentityNameReceiptUsesBothActualCells(t *testing.T) {
 	} {
 		formDoc := identityWordFixture(t, [][]string{{"01", "单位名称", "合成单位"}}, "合成系统")
 		reportDoc, _, cell := reportConclusionNameFixture(t, scenario.reportName)
+		reportDoc.Lines = append(reportDoc.Lines,
+			Line{Location: "第 100 段", Text: "定级对象编号：260001"})
 		docs := []Document{formDoc, reportDoc}
 		receipts := planIdentitySubchecks(docs, Unit{})
 		coverage := &Coverage{Subchecks: receipts}

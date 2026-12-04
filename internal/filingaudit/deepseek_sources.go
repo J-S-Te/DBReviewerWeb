@@ -19,6 +19,8 @@ type Image struct {
 	Location              string
 	MIME                  string
 	Data                  []byte
+	OCRImageDigest        string `json:"ocrImageDigest,omitempty"`
+	originalOCRImage      []byte
 }
 
 const groupedSourceTextBudget = 12 << 10
@@ -66,27 +68,39 @@ func prepareDocumentSources(doc Document, group *ruleGroup) ([]preparedSource, b
 	truncated := false
 	lines := maskedLineTexts(doc.Lines)
 	var matrixLines, gradeLines, businessLines, otherLines []int
+	var rationaleLines [2][]int
 	business := make(map[int]string)
 	for _, passage := range businessPassages(doc) {
 		business[passage.line] = passage.section
 	}
-	var grades map[int]bool
+	var grades, flowContext map[int]bool
+	var rationale map[int]int
 	if doc.Kind == report {
 		grades = reportLevelLines(doc)
+		if group != nil && group.id == "business" {
+			flowContext = reportBusinessFlowContext(doc)
+		}
+		if group != nil && group.id == "protection" {
+			rationale = reportProtectionRationale(doc)
+		}
 	}
 	for index, line := range doc.Lines {
 		switch {
 		case doc.Kind == report && line.Matrix != nil:
 			matrixLines = append(matrixLines, index)
-		case business[index] != "":
+		case flowContext[index] || business[index] != "" && rationale[index] == 0:
 			businessLines = append(businessLines, index)
 		case grades[index]:
 			gradeLines = append(gradeLines, index)
+		case rationale[index] != 0:
+			part := rationale[index] - 1
+			rationaleLines[part] = append(rationaleLines[part], index)
 		default:
 			otherLines = append(otherLines, index)
 		}
 	}
-	for _, index := range slices.Concat(matrixLines, gradeLines, businessLines, otherLines) {
+	for _, index := range slices.Concat(matrixLines, gradeLines, balancedProtectionRationale(rationaleLines),
+		businessLines, otherLines) {
 		if remaining < 120 || len(sources)+len(derived) >= 480 {
 			truncated = true
 			break
@@ -96,13 +110,14 @@ func prepareDocumentSources(doc Document, group *ruleGroup) ([]preparedSource, b
 		entry := aiSource(len(sources)+1, doc, line.Location)
 		entry.Prompt.Text = text
 		entry.Prompt.BusinessSection = business[index]
+		entry.Prompt.ProtectionContext = rationale[index] != 0
 		entry.Prompt.Structure = line.Structure
 		if doc.Kind == report {
 			entry.Prompt.Matrix = line.Matrix
 		}
 		if group != nil {
 			entry.Prompt.ID = "G" + strconv.Itoa(index+1)
-			related := grades[index] && group.id == "protection"
+			related := flowContext[index] || grades[index] && group.id == "protection"
 			if doc.Kind == form && slices.Contains(group.rules, UnitInformationRuleID) {
 				related = related || strings.Contains(text, "行业") || selectedIndustry.MatchString(text)
 			}
@@ -124,6 +139,20 @@ func prepareDocumentSources(doc Document, group *ruleGroup) ([]preparedSource, b
 	sources = append(sources, derived...)
 	maskProofSourceNumbers(sources, documentPlatformNumbers(doc))
 	return sources, truncated
+}
+
+// reportBusinessFlowContext 用途 为 R03-06 跨系统调用保留同报告 R04 的实际流转出处。
+// 参数 doc 为已定位章节和正文的定级报告。
+// 返回值 属于已识别 R04 流转原文的行号集合。
+func reportBusinessFlowContext(doc Document) map[int]bool {
+	found := make(map[int]bool)
+	for _, excerpt := range reportDataExcerpts(doc) {
+		if excerpt.section == reportCarriedData &&
+			containsOne(comparable(excerpt.ref.Quote), []string{"流转", "调用", "调取", "交换", "推送", "外发", "传输", "接收"}) {
+			found[excerpt.index] = true
+		}
+	}
+	return found
 }
 
 // maskedLineTexts 用途 在截取模型输入前识别跨行号码，并保留原件行索引。

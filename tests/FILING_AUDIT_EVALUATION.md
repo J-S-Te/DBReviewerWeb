@@ -31,9 +31,75 @@ python3 tests/filing_audit_eval.py gold.json observed.json > report.json
 
 必传缺件来自预审批次的 `findings`，逐条内容审核接口的 `issuePages` 范围是材料内容及覆盖缺口。验收必传缺件可复用原来的扁平 `automated`、`final` 输入。对确实不存在的附件采用固定虚拟定位。例如将规则 `classification_report.missing` 编码为 `ruleId`，以 `classification_report` 为 `field`，用 `@missing` 和 `必传材料清单` 作为 `attachmentId` 与 `location`，`subject` 使用样本相同的脱敏对象名。按同一口径转换标注和已确认结果，并将这个分项的指标单独报告。
 
+## 三方案离线比较
+
+使用同一份冻结标注比较原流程、分流、分流加兜底。先用相同的材料原件、
+规则、模型版本和采集口径运行三种实现，再按前文导出每案结果。记录实现版本，
+并固定评测环境、预算、并发、缓存初始状态和人工复核口径。涉及多种模型时，
+用统一的版本标识记录整个冻结配置，包括预先约定可被兜底路径调用的模型。
+
+```bash
+python3 tests/filing_audit_eval.py gold.json original.json \
+  --compare routing.json routing-with-fallback.json > comparison.json
+```
+
+标注和三份结果均须提供相同的 `metadata.datasetVersion`、`metadata.ruleVersion`、
+`metadata.modelVersion`，使用非空字符串。可在各方案的 `metadata.implementationVersion`
+记录实际实现或构建标识，随质量报告原样输出。以下为仅演示输入形状的合成标注。
+
+```json
+{
+  "metadata": {
+    "datasetVersion": "fixture-1",
+    "ruleVersion": "rules-1",
+    "modelVersion": "model-profile-1"
+  },
+  "cases": [
+    {"id": "case-a", "materialRevision": 7, "defects": []}
+  ]
+}
+```
+
+三份结果都须完整覆盖相同样本编号，顺序可不同。黄金标注与扁平结果逐案填写
+`materialRevision`。使用 `issuePages` 时以完整分页的版本为准，若同时填写案级版本，
+二者须一致。保留采集到的失败或不可用回执及其正确版本，质量报告会标记缺失阶段，
+并将该案保留在分母内。漏采样本及样本或版本不一致会使比较报错。
+
+每份结果可在 `cases[].metrics` 记录下列实测量。各项接受非负整数、`null` 或省略。
+确实观测为零时填写 `0`。例如一案有两项人工待核并实际调用三次模型，其中一次
+送图，模型有一笔用量回执缺失，自动预审耗时 1500 毫秒时，填写如下。
+
+```json
+{
+  "manualReviewItems": 2,
+  "modelRequests": 3,
+  "visualRequests": 1,
+  "totalTokens": null,
+  "wallClockMs": 1500
+}
+```
+
+| 字段 | 采集口径 |
+| --- | --- |
+| `manualReviewItems` | 自动预审完成、人工处置前同一批次的 `recommendation.pendingIssueCount`，即面向人工的内容待核项数。已确认缺陷和独立覆盖缺口另见质量报告。历史版本也须按同一口径采集。 |
+| `modelRequests` | 整案各阶段实际发出的模型请求数，包含重试和 OCR。确认回执记录完整时，可使用整案模型用量汇总的 `calls`。 |
+| `visualRequests` | 模型请求中实际发送图像的请求次数，包含送图的视觉模型和 OCR。可核对逐次请求的 `call_trace.imageCount` 和调用类型，每次请求只计一次。 |
+| `totalTokens` | 整案实际输入 Token 与完成 Token 之和，完成 Token 已包含推理 Token。仅在计量完整且汇总的 `usageUnknownCalls` 为 0 时使用 `inputTokens + completionTokens`。 |
+| `wallClockMs` | 同一批次自动预审的 `finishedAt - createdAt`，转成整数毫秒。包括排队及自动续审等待。 |
+
+报告 `variants` 中的 `original`、`routing`、`routingWithFallback` 分别提供
+原口径的 `quality` 和新增的 `operations`。质量报告保留漏报、误报、精确率、
+分层、规则明细，以及有黄金子项证据时的精确定位指标。使用 `scoringComplete`
+及缺失明细判断各阶段评分是否齐备。
+
+`operations.byCase` 保存逐案测量。`operations.metrics` 按整组样本汇总请求、
+Token 和人工待核总数。耗时以毫秒计，P50 使用中位数，P95 使用最近秩
+`ceil(0.95 × 样本数)`。某指标只要有一案未知，该方案的相应总数或耗时分位数
+便为 `null`，并在 `missingCases` 列出缺数样本。
+
 ## 可执行的合成样本
 
-在仓库根目录运行以下命令。它验证分页、去重、人工补录、未闭合复核、归档定位、分层指标，以及可选的子项覆盖和精确证据指标。
+在仓库根目录运行以下命令。它验证分页、去重、人工补录、未闭合复核、归档定位、分层、子项覆盖、证据定位，以及三方案比较、版本约束和未知实测指标。
 
 ```bash
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -p test_filing_audit_eval.py

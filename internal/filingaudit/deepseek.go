@@ -47,14 +47,20 @@ const maxConcurrentModelRequests = 2
 
 // DeepSeek 调用官方 Flash API 并将返回的依据校验到原件。
 type DeepSeek struct {
-	config   DeepSeekConfig
-	key      string
-	endpoint string
-	client   *http.Client
-	slots    chan struct{}
+	config             DeepSeekConfig
+	key                string
+	endpoint           string
+	client             *http.Client
+	slots              chan struct{}
+	localAuditPlan     []AuditSubcheck
+	imageTextVersion   string
+	recognizeImageText func(context.Context, []byte) (string, error)
 }
 
 type promptSource struct {
+	AssetContext          bool          `json:"assetContext,omitempty"`
+	DataSection           string        `json:"dataSection,omitempty"`
+	ProtectionContext     bool          `json:"protectionContext,omitempty"`
 	BusinessSection       string        `json:"businessSection,omitempty"`
 	Kind                  string        `json:"kind,omitempty"`
 	RuleID                string        `json:"ruleId,omitempty"`
@@ -66,6 +72,15 @@ type promptSource struct {
 	Matrix                *matrixCell   `json:"matrixCell,omitempty"`
 	CertificateTechnology string        `json:"certificateImageFor,omitempty"`
 	Structure             *wordLocation `json:"wordStructure,omitempty"`
+}
+
+// supportsRule 用途 判断原文是否已被服务端明确分配给当前规则。
+// 参数 rule 为当前审核规则编号。
+// 返回值 原文的归属规则或补充章节允许当前规则引用时为真。
+func (source promptSource) supportsRule(rule string) bool {
+	return source.RuleID == rule || rule == "assets" && source.AssetContext ||
+		rule == carriedDataRuleID && source.DataSection != "" ||
+		rule == "protection_level" && source.DataSection == reportBusinessInfo
 }
 
 type preparedSource struct {
@@ -174,13 +189,18 @@ func (d *DeepSeek) requestBodyWithWindow(sources []preparedSource, unit Unit, ki
 	if window != nil {
 		instructions += documentWindowPrompt
 	}
+	local := d.localAuditPromptChecks(sources, rules)
+	if len(local) != 0 {
+		instructions += localAuditScopePrompt
+	}
 	text, err := json.Marshal(struct {
-		Rules                []Rule         `json:"rules"`
-		Unit                 Unit           `json:"unit"`
-		Source               []promptSource `json:"sources"`
-		TextExcerptTruncated bool           `json:"textExcerptTruncated,omitempty"`
-		Window               *reviewWindow  `json:"window,omitempty"`
-	}{rules, maskedUnit(unit), catalog, truncated, window})
+		Rules                []Rule                  `json:"rules"`
+		Unit                 Unit                    `json:"unit"`
+		Source               []promptSource          `json:"sources"`
+		TextExcerptTruncated bool                    `json:"textExcerptTruncated,omitempty"`
+		Window               *reviewWindow           `json:"window,omitempty"`
+		LocalChecks          []localAuditPromptCheck `json:"localChecks,omitempty"`
+	}{rules, maskedUnit(unit), catalog, truncated, window, local})
 	if err != nil {
 		return nil, err
 	}
@@ -440,10 +460,11 @@ func verifiedAIItem(item aiItem, index map[string]preparedSource) Result {
 	var changes []filingAdjustment
 	for _, raw := range item.Findings[:min(64, len(item.Findings))] {
 		if finding, ok := verifiedFinding(item.RuleID, raw, index); ok {
-			if finding.Source == "local_rules" {
+			if finding.Source == "local_rules" || finding.Field == businessServiceScopeField {
 				changes = append(changes, filingAdjustment{raw.Text, finding})
 			}
-			if finding.Kind != "checked" || item.RuleID == "assets" && isTopologyAssetComparisonField(finding.Field) {
+			_, scopedTopology := topologyScopeEvidence(finding)
+			if finding.Kind != "checked" || item.RuleID == "assets" && (scopedTopology || isTopologyAssetComparisonField(finding.Field)) {
 				result.findings = mergeReviewFindings(result.findings, []reviewFinding{finding})
 			}
 		}
@@ -462,7 +483,7 @@ func verifiedAIItem(item aiItem, index map[string]preparedSource) Result {
 func verifyBaseAIItem(item aiItem, index map[string]preparedSource) Result {
 	summary := strings.TrimSpace(maskPersonalData(item.Message))
 	result := Result{RuleID: item.RuleID, Status: item.Status, Message: summary}
-	var hasProof bool
+	var hasProof, hasImage bool
 	for _, citation := range item.Evidence {
 		source, known := index[citation.SourceID]
 		if !known || len(result.Evidence) == 8 || !modelCitationInRule(item.RuleID, citation, source) {
@@ -476,12 +497,13 @@ func verifyBaseAIItem(item aiItem, index map[string]preparedSource) Result {
 		ref.Quote = evidenceQuote(quote)
 		result.Evidence = append(result.Evidence, ref)
 		hasProof = hasProof || ref.Kind != "image_location"
+		hasImage = hasImage || ref.Kind == "image" && source.Prompt.RuleID == "seals"
 	}
 	understood := item.Status == "pass" || item.Status == "fail" || item.Status == "manual" ||
 		item.Status == "not_applicable" && item.RuleID == "filing_certificate"
-	visual := item.Status == "pass" && item.RuleID == "seals"
+	missingSealImage := item.Status == "pass" && item.RuleID == "seals" && !hasImage
 	if !understood || summary == "" || utf8.RuneCountInString(summary) > 800 ||
-		(item.Status != "manual" && !hasProof) || visual {
+		(item.Status != "manual" && !hasProof) || missingSealImage {
 		result.Status, result.Message = "manual", invalidEvidenceMessage
 	}
 	if result.Status == "fail" && onlyResponsibilityHeadings(result) {
@@ -496,7 +518,7 @@ func verifyBaseAIItem(item aiItem, index map[string]preparedSource) Result {
 func modelCitationInRule(rule string, citation aiCitation, source preparedSource) bool {
 	quote := strings.Join(strings.Fields(citation.Quote), " ")
 	if quote == "" || !strings.Contains(source.Prompt.Text, quote) ||
-		(source.Prompt.RuleID != "" && source.Prompt.RuleID != rule) {
+		source.Prompt.RuleID != "" && !source.Prompt.supportsRule(rule) {
 		return false
 	}
 	if rule != SystemInformationRuleID && rule != UnitInformationRuleID && rule != "classification_date" {
