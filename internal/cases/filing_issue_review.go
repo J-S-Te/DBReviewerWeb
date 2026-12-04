@@ -141,7 +141,8 @@ func (s *Service) issuePage(ctx context.Context, id, job string, offset int) (au
 	}
 	issues = append(consolidateReviewedIssues(issues, opinions), manual...)
 	start, end := min(offset, len(issues)), min(min(offset, len(issues))+50, len(issues))
-	filingaudit.AttachIssueReviewLocations(issueReviewDocuments(materials, reviews), issues[start:end])
+	filingaudit.AttachIssueReviewLocations(issueReviewDocuments(materials, reviews), issues[start:end],
+		func(doc filingaudit.Document) []filingaudit.Line { return s.issueReviewWordLines(ctx, id, doc) })
 	page.Items = make([]issueItem, 0, end-start)
 	for _, issue := range issues[start:end] {
 		page.Items = append(page.Items, issueItem{Issue: issue, Review: opinions[issue.ID]})
