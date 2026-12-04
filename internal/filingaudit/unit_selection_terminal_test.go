@@ -1,0 +1,199 @@
+package filingaudit
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+)
+
+const savedUnitAction = "补充单位类型法人登记依据"
+const savedUnitAction2 = "按法人登记性质确认单位类型改选或补充说明"
+const savedIndustryAction = "核对行业类别是否仅勾选一项。"
+const savedIndustryAction2 = "按实际所属行业核对行业类别勾选。"
+const savedIndustryRecap = "表一13行业类别可见“☑45卫生”，其余分段未见勾选标记，待核对是否仅此一项。"
+const savedUnitRecap = "表一12单位类型仅勾选“☑2政府机关”，其是否正确缺少法人登记依据，待核实"
+
+// unitSelectionTestDoc 用途 构造带物理表坐标和跨段选项的合成备案表。
+// 参数 industryMark 为银行前的原件符号。
+// 返回值 可参与逐项检查和终态对账的 Word 解析结构。
+func unitSelectionTestDoc(industryMark string) Document {
+	doc := Document{AttachmentID: "form-a", FileName: "synthetic.docx", Kind: form}
+	rows := []struct {
+		label string
+		parts []string
+	}{
+		{"单位名称", []string{"某银行"}},
+		{"单位类型", []string{"□1党委机关 ☑2政府机关 □3事业单位 □4企业 □9其他"}},
+		{"行业类别", []string{"□11电信 " + industryMark + "22银行", "☑45卫生", "", "□99其他"}},
+	}
+	for i, row := range rows {
+		start := len(doc.Lines)
+		for j, raw := range append([]string{row.label}, row.parts...) {
+			col := 2
+			if j == 0 {
+				col = 1
+			}
+			doc.Lines = append(doc.Lines, Line{Location: fmt.Sprintf("第 %d 段", len(doc.Lines)+1),
+				Text: raw, Structure: &wordLocation{Table: 1, Row: i + 1, Column: col}})
+		}
+		doc.Lines[start].FormRow = &filingFormRow{Table: 1, Cells: []filingFormCell{
+			{Text: row.label, Line: start, End: start + 1, Location: doc.Lines[start].Location},
+			{Text: strings.Join(row.parts, " "), Line: start + 1, End: len(doc.Lines),
+				Location: doc.Lines[start+1].Location},
+		}}
+	}
+	return doc
+}
+
+// TestUnitSelectionTerminalConsolidation 用途 验证两项量化回执和两张带实填的证据不足卡。
+// 参数 t 为单元测试上下文。
+// 返回值 无。
+func TestUnitSelectionTerminalConsolidation(t *testing.T) {
+	doc := unitSelectionTestDoc("□")
+	check := Result{RuleID: UnitInformationRuleID, Status: "fail",
+		Message: strings.Join([]string{
+			savedUnitRecap, savedIndustryRecap, savedUnitAction, savedUnitAction2,
+			savedIndustryAction, savedIndustryAction2,
+		}, "\n"),
+		findings: []reviewFinding{
+			{Kind: "pending", Field: "unit_type", Text: savedUnitRecap,
+				Evidence: []Evidence{doc.evidenceAt("第 4 段", "☑2政府机关"), doc.evidenceAt("第 2 段", "某银行")}},
+			{Kind: "pending", Field: "industry_category", Text: savedIndustryRecap,
+				Evidence: []Evidence{doc.evidenceAt("第 7 段", "☑45卫生")}},
+			{Kind: "defect", Field: "filing_unit_credit_code", Text: "统一社会信用代码与名录不一致"},
+		}}
+	plan := planUnitSelectionSubchecks([]Document{doc})
+	if len(plan) != 2 || plan[0].Status != "checked" || plan[1].Status != "checked" {
+		t.Fatalf("实填回执 = %+v", plan)
+	}
+	reconcileUnitSelectionTerminalSummary(&check, []Document{doc})
+	reconcileUnitSelectionTerminalSummary(&check, []Document{doc})
+	issues := issuesForCheck(check)
+	if len(issues) != 3 {
+		t.Fatalf("问题 = %+v", issues)
+	}
+	for _, tt := range []struct{ field, evidence, reason string }{
+		{"unit_type", "第 4 段", "登记"}, {"industry_category", "第 7 段", "行业"},
+	} {
+		i := slices.IndexFunc(issues, func(issue Issue) bool { return issue.Field == tt.field })
+		if i < 0 || issues[i].Status != "pending" || len(issues[i].Evidence) != 1 ||
+			issues[i].Evidence[0].Location != tt.evidence || !strings.Contains(issues[i].Message, tt.reason) {
+			t.Fatalf("%s = %+v", tt.field, issues)
+		}
+	}
+}
+
+// TestUnitSelectionIncompleteAndIndependentConflict 用途 避免缺行、跨表和独立缺陷被误结清。
+// 参数 t 为单元测试上下文。
+// 返回值 无。
+func TestUnitSelectionIncompleteAndIndependentConflict(t *testing.T) {
+	for _, name := range []string{"丢段", "错列", "无法辨认选项", "图片可能承载选项", "其他项之后仍有选项", "另一物理表", "另一原件"} {
+		t.Run(name, func(t *testing.T) {
+			doc := unitSelectionTestDoc("□")
+			docs := []Document{doc}
+			switch name {
+			case "丢段":
+				docs[0].Lines = slices.Delete(docs[0].Lines, 5, 6)
+			case "错列":
+				docs[0].Lines[5].Structure.Column = 4
+			case "图片可能承载选项":
+				docs[0].Lines[6].WordImages = []string{"word/media/checkbox.png"}
+			case "其他项之后仍有选项":
+				docs[0].Lines[7].Text, docs[0].Lines[8].Text = "□99其他", "☑50农林牧渔"
+				docs[0].Lines[4].FormRow.Cells[1].Text = "□11电信 □22银行 ☑45卫生 □99其他 ☑50农林牧渔"
+			case "无法辨认选项":
+				docs[0].Lines[5].Text = strings.Replace(docs[0].Lines[5].Text, "□22", "▣22", 1)
+				cell := &docs[0].Lines[4].FormRow.Cells[1]
+				cell.Text = strings.Replace(cell.Text, "□22", "▣22", 1)
+			case "另一物理表":
+				docs[0].Lines = append(docs[0].Lines, Line{FormRow: &filingFormRow{
+					Table: 1, Page: 1, Cells: []filingFormCell{{Text: "单位名称"}},
+				}})
+			case "另一原件":
+				other := unitSelectionTestDoc("□")
+				other.AttachmentID = "form-b"
+				docs = append(docs, other)
+			}
+			check := Result{RuleID: UnitInformationRuleID, Status: "manual", Message: savedIndustryRecap}
+			reconcileUnitSelectionTerminalSummary(&check, docs)
+			if check.Message != savedIndustryRecap {
+				t.Fatalf("不能结清的事项被改写: %q", check.Message)
+			}
+			if name != "另一原件" && name != "另一物理表" {
+				plan := planUnitSelectionSubchecks(docs)
+				if len(plan) != 2 || plan[1].Status != "insufficient_evidence" {
+					t.Fatalf("缺少完整选项仍产生确定性结果: %+v", plan)
+				}
+			}
+		})
+	}
+
+	doc := unitSelectionTestDoc("□")
+	independent := "表一13行业类别实填与登记资料明确记载的银行业不一致。"
+	otherName := "表一12单位类型仅见“☑2政府机关”，与单位名称“另一法人”的法人登记性质缺少对应依据，待核实。"
+	conflict := reviewFinding{Field: "industry_category", Kind: "cross_defect", Text: independent,
+		Evidence: []Evidence{doc.evidenceAt("第 7 段", "☑45卫生"),
+			{AttachmentID: "official-registry", Location: "第 1 页", Quote: "行业分类：银行业"}}}
+	check := Result{RuleID: UnitInformationRuleID, Status: "fail",
+		Message:  savedIndustryRecap + "\n" + independent + "\n" + otherName,
+		findings: []reviewFinding{conflict}}
+	reconcileUnitSelectionTerminalSummary(&check, []Document{doc})
+	if strings.Contains(check.Message, savedIndustryRecap) || !strings.Contains(check.Message, independent) ||
+		!strings.Contains(check.Message, otherName) || len(check.findings) != 1 ||
+		check.findings[0].Text != independent || len(check.findings[0].Evidence) != 2 {
+		t.Fatalf("独立冲突、证明或另一法人待核被改动: %+v", check)
+	}
+}
+
+// TestUnitSelectionIndustryMultipleInSameTable 用途 按同张表判定多选，禁止合并两张表的选项。
+// 参数 t 为单元测试上下文。
+// 返回值 无。
+func TestUnitSelectionIndustryMultipleInSameTable(t *testing.T) {
+	doc := unitSelectionTestDoc("☑")
+	multiple := industrySelectionSubchecks(doc)
+	if len(multiple) != 1 || multiple[0].Status != "issue_found" || len(multiple[0].Evidence) != 2 {
+		t.Fatalf("行业多选回执 = %+v", multiple)
+	}
+	multi := multiple[0]
+	for _, item := range planUnitSelectionSubchecks([]Document{doc}) {
+		if item.Key == multi.Key || item.Status == "issue_found" || strings.Contains(item.Title, "行业类别") {
+			t.Fatalf("事实与多选缺陷重复发布: %+v", item)
+		}
+	}
+	doc = unitSelectionTestDoc("□")
+	other := unitSelectionTestDoc("☑")
+	other.Lines[6].Text = "□45卫生"
+	cells := other.Lines[4].FormRow.Cells
+	cells[1].Text = strings.ReplaceAll(cells[1].Text, "☑45卫生", "□45卫生")
+	offset := len(doc.Lines)
+	for i, line := range other.Lines {
+		line.Location = fmt.Sprintf("第 %d 段", offset+i+1)
+		line.Structure.Table = 2
+		if row := line.FormRow; row != nil {
+			row.Page = 1
+			for j := range row.Cells {
+				cell := &row.Cells[j]
+				cell.Line, cell.End = cell.Line+offset, cell.End+offset
+				cell.Location = fmt.Sprintf("第 %d 段", cell.Line+1)
+			}
+		}
+		doc.Lines = append(doc.Lines, line)
+	}
+	if items := industrySelectionSubchecks(doc); len(items) != 0 {
+		t.Fatalf("把不同物理表合成了多选: %+v", items)
+	}
+	plan := planUnitSelectionSubchecks([]Document{doc})
+	if len(plan) != 4 || plan[1].ScopeKey == plan[3].ScopeKey {
+		t.Fatalf("各物理表应独立登记: %+v", plan)
+	}
+	for _, start := range []int{0, offset} {
+		doc.Lines[start+5].Text = "□11电信 ☑22银行"
+		doc.Lines[start+6].Text = "☑45卫生"
+		doc.Lines[start+4].FormRow.Cells[1].Text = "□11电信 ☑22银行 ☑45卫生 □99其他"
+	}
+	multiple = industrySelectionSubchecks(doc)
+	if len(multiple) != 2 || multiple[0].ScopeKey == multiple[1].ScopeKey {
+		t.Fatalf("两张实有多选的物理表应分别报告: %+v", multiple)
+	}
+}

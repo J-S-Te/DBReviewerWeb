@@ -81,7 +81,7 @@ func isLocalFilingFieldOnly(field string) bool {
 	}
 	switch field {
 	case filingServiceScopeField, filingServiceAudienceField, filingInterconnectionField,
-		filingIndustryOtherRemarkField, filingInternalFlowField, filingExternalInteractionField, filingDataDepartmentField, filingDataOfficerField:
+		unitTypeSelection.key, unitIndustrySelection.key, filingIndustryOtherRemarkField, filingInternalFlowField, filingExternalInteractionField, filingDataDepartmentField, filingDataOfficerField:
 		return true
 	}
 	return false

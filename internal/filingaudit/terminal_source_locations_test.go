@@ -1,0 +1,106 @@
+package filingaudit
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+)
+
+const orphanCallFlowAdvice = "补充报告后核对数据调用与流转。"
+const orphanMatrixAdvice = "若以底纹为准，则需同步修正第 3、4 段及结论表等级。"
+const orphanProofReview = "【待核实】备案表表四云平台备案证明已附图，图中关键信息需人工复核。"
+
+// TestTerminalIssueActionsFollowSource 用途 核实报告中的补正子句附着在有真实原件证据的主事项下。
+// 参数 t 为同附件和异范围待办的测试上下文。
+// 返回值 无。
+func TestTerminalIssueActionsFollowSource(t *testing.T) {
+	doc := terminalOrdinalFixture(report, "定级报告.docx", "（三）承载业务", "从市级业务系统调取办理数据。",
+		"（四）承载数据", "办理数据从区级受理系统流入。")
+	check := Result{RuleID: carriedDataRuleID, Status: "manual", Message: orphanCallFlowAdvice,
+		findings: []reviewFinding{{Kind: "pending", Field: dataCallFlowField, Text: callFlowComparisonPending,
+			Evidence: []Evidence{doc.evidenceAt("第 2 段", "从市级业务系统调取办理数据。"),
+				doc.evidenceAt("第 4 段", "办理数据从区级受理系统流入。")}}}}
+	checks := []Result{check}
+	issues := PublishTerminalAuditIssues(checks, nil, []Document{doc})
+	AttachWordEvidenceAnchors([]Document{doc}, checks, nil, issues)
+	if len(issues) != 1 || !strings.Contains(issues[0].Message, orphanCallFlowAdvice) || len(issues[0].Evidence) != 2 {
+		t.Fatalf("补正应并回同报告的调用流转待核并保留两处引文：%+v", issues)
+	}
+}
+
+// TestTerminalCertificateUsesEmbeddedLocation 用途 证明已附图时挂原图位置且内容仍待核，不生成适用性待办。
+// 参数 t 为含物理证明栏位置的备案表测试上下文。
+// 返回值 无。
+func TestTerminalCertificateUsesEmbeddedLocation(t *testing.T) {
+	doc := terminalOrdinalFixture(form, "备案表.docx", "表四 新技术新应用情况", "是否采用云计算技术：☑是 □否",
+		"云平台的备案证明", "")
+	doc.Lines[3].CertificateTechnology = "cloud"
+	doc.Lines[3].CertificateSlot = "第 3 段"
+	checks := []Result{{RuleID: "filing_certificate", Status: "manual",
+		Message: "表四已勾选采用云计算技术，云平台备案证明适用。\n" + orphanProofReview}}
+	issues := PublishTerminalAuditIssues(checks, nil, []Document{doc})
+	AttachWordEvidenceAnchors([]Document{doc}, checks, nil, issues)
+	if len(issues) != 1 || issues[0].Status != "pending" || len(issues[0].Evidence) != 1 ||
+		issues[0].Evidence[0].Kind != certificateImageKind+"cloud" || issues[0].Evidence[0].WordAnchor.Paragraph != 4 {
+		t.Fatalf("附件是否存在与内容是否可核应分开：%+v", issues)
+	}
+}
+
+// TestTerminalFilingFlowLocatesActualValues 用途 根据当前物理字段回执定位步骤而非跳到表六标题。
+// 参数 t 为备案表实际值及异来源回执的测试上下文。
+// 返回值 无。
+func TestTerminalFilingFlowLocatesActualValues(t *testing.T) {
+	const text = "表六10数据来源单位1、数据流出单位1均填基层医疗机构，实际归属待核实。"
+	doc := terminalOrdinalFixture(form, "备案表.docx", "表六 数据情况", "数据来源单位1：基层医疗机构", "数据流出单位1：基层医疗机构")
+	coverage := &Coverage{Subchecks: []AuditSubcheck{{RuleID: carriedDataRuleID, Key: filingInternalFlowField,
+		ScopeKey: "current-field", Status: "insufficient_evidence", Evidence: []Evidence{
+			doc.evidenceAt("第 2 段", "数据来源单位1：基层医疗机构"),
+			doc.evidenceAt("第 3 段", "数据流出单位1：基层医疗机构"),
+		}}}}
+	checks := []Result{{RuleID: carriedDataRuleID, Status: "manual", Message: text}}
+	issues := PublishTerminalAuditIssues(checks, coverage, []Document{doc})
+	AttachWordEvidenceAnchors([]Document{doc}, checks, coverage, issues)
+	if len(issues) != 1 || len(issues[0].ReviewLocations) != 2 || issues[0].ReviewLocations[0].WordAnchor.Paragraph != 2 ||
+		issues[0].ReviewLocations[1].WordAnchor.Paragraph != 3 || len(issues[0].Evidence) != 0 {
+		t.Fatalf("应跳到回执对应实填而不把导航当成归属证据：%+v", issues)
+	}
+}
+
+// terminalOrdinalFixture 用途 为测试原件赋予可锚定的真实段号格式。
+// 参数 kind、name、lines 为材料类型、名称和原文。
+// 返回值 含 Word 段落位置的合成原件。
+func terminalOrdinalFixture(kind, name string, lines ...string) Document {
+	doc := auditFixture(kind, name, lines...)
+	for i := range doc.Lines {
+		doc.Lines[i].Location = fmt.Sprintf("第 %d 段", i+1)
+	}
+	return doc
+}
+
+// TestTerminalMatrixAdvicePreservesDifferentReportScope 用途 验证只有同一原件的真实选格可以承接更正建议。
+// 参数 t 为单件及多件报告的范围测试上下文。
+// 返回值 无。
+func TestTerminalMatrixAdvicePreservesDifferentReportScope(t *testing.T) {
+	doc := terminalOrdinalFixture(report, "定级报告.docx", "业务信息矩阵", "第一级", "严重损害", "第二级")
+	doc.Lines[1].Matrix = &matrixCell{Table: 1, X: 1, Y: 1, ActualText: "第一级", DirectFill: "A6A6A6"}
+	makeCheck := func(advice string) []Result {
+		return []Result{{RuleID: "protection_level", Status: "fail", Message: advice,
+			findings: []reviewFinding{{Kind: "defect", Field: "report_business_matrix_selection",
+				Text: "本报告选中格和正文不一致。", Evidence: []Evidence{
+					doc.evidenceAt("第 2 段", "第一级"), doc.evidenceAt("第 3 段", "严重损害"),
+					doc.evidenceAt("第 4 段", "第二级"),
+				}}}}}
+	}
+	one := PublishTerminalAuditIssues(makeCheck(orphanMatrixAdvice), nil, []Document{doc})
+	if len(one) != 1 || !strings.Contains(one[0].Message, "补正建议") || len(one[0].Evidence) != 3 {
+		t.Fatalf("补正应并回同一报告底纹冲突：%+v", one)
+	}
+	other := doc
+	other.AttachmentID = "other-report"
+	two := PublishTerminalAuditIssues(makeCheck(orphanMatrixAdvice), nil, []Document{doc, other})
+	outside := PublishTerminalAuditIssues(makeCheck("若以底纹为准，则需同步修正第 9、10 段及结论表等级。"), nil,
+		[]Document{doc})
+	if len(two) != 2 || len(outside) != 2 {
+		t.Fatalf("相同编号的另一份报告或不相关段落不能并入：%+v %+v", two, outside)
+	}
+}

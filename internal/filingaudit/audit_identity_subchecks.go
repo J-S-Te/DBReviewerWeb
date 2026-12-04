@@ -40,9 +40,7 @@ func planIdentitySubchecks(docs []Document, unit Unit) []AuditSubcheck {
 	var plan []AuditSubcheck
 	pairedReports := make(map[materialKey]bool)
 	for _, doc := range forms {
-		if item, found := industrySelectionSubcheck(doc); found {
-			plan = append(plan, item)
-		}
+		plan = append(plan, industrySelectionSubchecks(doc)...)
 		plan = append(plan, filingIndustryOtherRemarkSubchecks(doc)...)
 		if !identityWordMaterial(doc) {
 			continue
