@@ -115,7 +115,7 @@ type auditIssuePage struct {
 	NextOffset       *int        `json:"nextOffset,omitempty"`
 }
 
-// issuePage 用途 以稳定次序分页返回机器快照及最新人工意见。
+// issuePage 用途 以稳定次序分页返回归并后的逐条问题及最新人工意见。
 // 参数 ctx、id、job、offset 为会话、已鉴权备案及批次、分页位置。
 // 返回值 可读取的问题页，或查询错误。
 func (s *Service) issuePage(ctx context.Context, id, job string, offset int) (auditIssuePage, error) {
@@ -131,11 +131,11 @@ func (s *Service) issuePage(ctx context.Context, id, job string, offset int) (au
 		return page, err
 	}
 	page.Available = issues != nil
-	opinions, manual, err := s.issueOpinions(ctx, id, job)
+	opinions, manual, err := issueOpinions(ctx, s.db, id, job)
 	if err != nil {
 		return page, err
 	}
-	issues = append(issues, manual...)
+	issues = append(consolidateReviewedIssues(issues, opinions), manual...)
 	start, end := min(offset, len(issues)), min(min(offset, len(issues))+50, len(issues))
 	page.Items = make([]issueItem, 0, end-start)
 	for _, issue := range issues[start:end] {
@@ -147,11 +147,22 @@ func (s *Service) issuePage(ctx context.Context, id, job string, offset int) (au
 	return page, nil
 }
 
+type issueOpinionQuery interface {
+	Query(context.Context, string, ...any) (pgx.Rows, error)
+}
+
+// consolidateReviewedIssues 用途 为历史问题提供统一卡片并沿用已保存意见的版本。
+// 参数 issues 为机器快照，opinions 为按问题标识关联的最后一份意见。
+// 返回值 可读取或逐条复核的机器问题。
+func consolidateReviewedIssues(issues []filingaudit.Issue, opinions map[string]*issueDecision) []filingaudit.Issue {
+	return filingaudit.ConsolidateAuditIssues(issues, func(id string) bool { return opinions[id] != nil })
+}
+
 // issueOpinions 用途 取得每条问题最后一次意见以及人工补录的原始问题。
-// 参数 ctx、id、job 为会话和已鉴权备案、批次。
+// 参数 ctx、db、id、job 为会话、查询环境及已鉴权的备案、批次。
 // 返回值 审核状态、人工问题及数据库错误。
-func (s *Service) issueOpinions(ctx context.Context, id, job string) (map[string]*issueDecision, []filingaudit.Issue, error) {
-	rows, err := s.db.Query(ctx, `SELECT DISTINCT ON (issue_id) issue_id,decision,remark,version,
+func issueOpinions(ctx context.Context, db issueOpinionQuery, id, job string) (map[string]*issueDecision, []filingaudit.Issue, error) {
+	rows, err := db.Query(ctx, `SELECT DISTINCT ON (issue_id) issue_id,decision,remark,version,
 		reviewer_name,reviewed_at,issue FROM filing_precheck_issue_reviews
 		WHERE filing_id=$1 AND job_id=$2 ORDER BY issue_id,version DESC`, id, job)
 	if err != nil {
@@ -286,11 +297,37 @@ func (s *Service) writeIssueReview(ctx context.Context, id, job, key string, inp
 			}
 			*manual = filingaudit.RedactIssue(filingaudit.IdentifyIssue(*manual))
 			key = manual.ID
+		} else {
+			issues, err = reviewableAuditIssues(ctx, tx, id, job, key, issues)
+			if err != nil {
+				return err
+			}
 		}
 		item, err = saveIssueDecision(ctx, tx, id, job, key, revision, issues, input, actor, manual)
 		return err
 	})
 	return item, err
+}
+
+// reviewableAuditIssues 用途 在批次锁内使用与读取一致的归并结果处理机器问题。
+// 参数 ctx、tx、id、job、key 为事务范围、备案、批次和问题，issues 为已锁定的机器快照。
+// 返回值 可审阅的问题，旧页面尝试提交已归并的问题时返回版本冲突。
+func reviewableAuditIssues(ctx context.Context, tx pgx.Tx, id, job, key string,
+	issues []filingaudit.Issue,
+) ([]filingaudit.Issue, error) {
+	if len(filingaudit.ConsolidateAuditIssues(issues, nil)) == len(issues) {
+		return issues, nil
+	}
+	opinions, _, err := issueOpinions(ctx, tx, id, job)
+	if err != nil {
+		return nil, err
+	}
+	consolidated := consolidateReviewedIssues(issues, opinions)
+	isTarget := func(issue filingaudit.Issue) bool { return issue.ID == key }
+	if !slices.ContainsFunc(consolidated, isTarget) && slices.ContainsFunc(issues, isTarget) {
+		return nil, ErrConflict
+	}
+	return consolidated, nil
 }
 
 // lockIssueBatch 用途 校验辖区、材料版本、任务状态和当前规则版本。
