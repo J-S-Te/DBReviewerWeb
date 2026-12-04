@@ -152,6 +152,7 @@ func foldTerminalReportCallRecaps(issues []Issue, doc Document, removed map[stri
 		return
 	}
 	excerpts := reportDataExcerpts(doc)
+	foldNamedReportCallIssues(issues, doc, excerpts, removed)
 	for _, issue := range issues {
 		if !terminalReportCallIssue(issue) || auditIssueTextKey(issue.Message) != auditIssueTextKey(callFlowComparisonPending) {
 			continue
@@ -161,7 +162,7 @@ func foldTerminalReportCallRecaps(issues []Issue, doc Document, removed map[stri
 			continue
 		}
 		parent := terminalParentIssue(issues, func(candidate Issue) bool {
-			return terminalReportCallIssue(candidate) &&
+			return !removed[candidate.ID] && terminalReportCallIssue(candidate) &&
 				auditIssueTextKey(candidate.Message) != auditIssueTextKey(callFlowComparisonPending) &&
 				slices.Equal(terminalReportCallPair(candidate, doc, excerpts), pair)
 		})
@@ -213,4 +214,181 @@ func terminalReportCallPair(issue Issue, doc Document, excerpts []reportDataExce
 		return nil
 	}
 	return []string{call, flow}
+}
+
+var terminalTopologyLocationRecap = regexp.MustCompile(
+	`^拓扑图(?:将|把)[“「"]([^“”「」"]{2,40})[”」"].*?(?:定级)?报告第\s*([1-9][0-9]*)\s*段`)
+var terminalMissingReportPair = regexp.MustCompile(
+	`^(?:未提供|本轮未定位到)(?:定级)?报告\s*R03(?:-06)?\s*(?:和|与|及|、)\s*R04[，,]\s*无法核对`)
+
+// foldTerminalTopologyLocationRecap 用途 将同一设备和原段的分区复述归回带图文证据的待核。
+// 参数 issues、notice、doc、removed 为本次事项、候选复述、报告及已归并记录。
+// 返回值 无。图中设备或参照正文未对上时保留原事项。
+func foldTerminalTopologyLocationRecap(issues []Issue, notice Issue, doc Document, removed map[string]bool) {
+	if doc.AttachmentID == "" || !terminalSummaryNotice(notice) {
+		return
+	}
+	match := terminalTopologyLocationRecap.FindStringSubmatch(notice.Message)
+	if len(match) == 0 || !containsOne(notice.Message, []string{"是否同一数据库", "是否同一设备", "是否同一资产"}) ||
+		!containsOne(notice.Message, []string{"所在分区待确认", "所在区域待确认", "分区无法对应"}) ||
+		containsOne(notice.Message, []string{"另有", "另需", "同时", "此外", "补充", "确定不一致"}) {
+		return
+	}
+	paragraph := "第 " + match[2] + " 段"
+	name, _, _ := strings.Cut(match[1], "（")
+	parent := terminalParentIssue(issues, func(issue Issue) bool {
+		if issue.RuleID != notice.RuleID || issue.Field != "topology_asset_location" ||
+			issue.Status != "pending" || issue.Source == "human" {
+			return false
+		}
+		foundImage := slices.ContainsFunc(issue.Evidence, func(ref Evidence) bool {
+			return ref.materialKey() == doc.materialKey() && topologyImageObservation(ref) &&
+				containsTopologyAssetSubject(ref.Quote, match[1])
+		})
+		foundText := slices.ContainsFunc(issue.Evidence, func(ref Evidence) bool {
+			return ref.materialKey() == doc.materialKey() && ref.Location == paragraph && ref.Quote != "" &&
+				containsOne(ref.Quote, []string{"外部网络区", "内部网络区", "所在分区", "管理区"})
+		})
+		return foundImage && foundText && containsTopologyAssetSubject(issue.Message, name)
+	})
+	if parent >= 0 {
+		removed[notice.ID] = true
+	}
+}
+
+// repairTerminalDataReportScope 用途 对账跨材料事项引用的已读取报告章节，并保留真正的数据口径待核。
+// 参数 issue、filing、doc 为当前待核、对应备案表和唯一报告。
+// 返回值 无。原件未找到两处可复核正文时保留原来的缺件提示。
+func repairTerminalDataReportScope(issue *Issue, filing, doc Document) {
+	if !terminalReportCallIssue(*issue) || filing.AttachmentID == "" || doc.AttachmentID == "" ||
+		!sameDateComparisonObject(filing, doc) || !terminalMissingReportPair.MatchString(issue.Message) ||
+		len(issue.Evidence) == 0 || slices.ContainsFunc(issue.Evidence, func(ref Evidence) bool {
+		return ref.materialKey() != filing.materialKey()
+	}) {
+		return
+	}
+	if !strings.Contains(issue.Message, "表六") {
+		return
+	}
+	excerpts := reportDataExcerpts(doc)
+	call := evidencedDataReportSection(excerpts, reportDataCall)
+	flow := evidencedDataReportSection(excerpts, reportCarriedData)
+	if call == nil || flow == nil {
+		return
+	}
+	issue.Message = terminalMissingReportPair.ReplaceAllString(issue.Message,
+		"已定位定级报告 R03-06 和 R04，请核对")
+	appendTerminalReviewLocation(issue, *call, "查看报告 R03-06 调用原文")
+	appendTerminalReviewLocation(issue, *flow, "查看报告 R04 流转原文")
+}
+
+// evidencedDataReportSection 用途 区分实际记录数据调用的正文与只有存储总量的材料。
+// 参数 excerpts、section 为该报告已核实的原文及目标章节。
+// 返回值 唯一含调用、传输或流向的原文，无法划定阅读范围时为空。
+func evidencedDataReportSection(excerpts []reportDataExcerpt, section string) *Evidence {
+	var target *Evidence
+	for _, excerpt := range excerpts {
+		if excerpt.section != section ||
+			!containsOne(excerpt.ref.Quote, []string{"实时调取", "数据调用", "流入", "流出"}) {
+			continue
+		}
+		if target != nil {
+			return nil
+		}
+		ref := excerpt.ref
+		target = &ref
+	}
+	return target
+}
+
+var terminalReportCallParty = regexp.MustCompile(`与([^，。；：、]{2,45}?)(?:互联|对接)`)
+var terminalReportFlowParty = regexp.MustCompile(
+	`(?:访问|连接|对接)([^，。；：、]{2,45}?)(?:实时)?(?:调取|调用|获取)`)
+
+// foldNamedReportCallIssues 用途 汇总报告同一调用与流转对端的多条待核描述。
+// 参数 issues、doc、excerpts、removed 为待核事项、报告、已定位正文及已归并记录。
+// 返回值 无。具体对端或附加的独立问题不同仍单独保留。
+func foldNamedReportCallIssues(issues []Issue, doc Document, excerpts []reportDataExcerpt, removed map[string]bool) {
+	type pairKey struct{ call, flow string }
+	parents := make(map[pairKey]int)
+	for i, issue := range issues {
+		if !terminalReportCallIssue(issue) || !terminalCallRestatesComparison(issue.Message) {
+			continue
+		}
+		pair := terminalReportCallPair(issue, doc, excerpts)
+		if len(pair) != 2 || !terminalNamesBothReportEndpoints(issue, excerpts, pair) {
+			continue
+		}
+		key := pairKey{pair[0], pair[1]}
+		parent, exists := parents[key]
+		if !exists {
+			parents[key] = i
+			continue
+		}
+		addTerminalIssueAdvice(&issues[parent], "核对两处系统名称是否指向同一来源，并确认数据类别和实际调取方向。")
+		removed[issue.ID] = true
+	}
+}
+
+// terminalCallRestatesComparison 用途 识别纯粹核对两个来源名称及同一调用细节的待核。
+// 参数 message 为一条报告调用问题文字。
+// 返回值 只涉及同一对照且没有额外要求或已确认矛盾时为真。
+func terminalCallRestatesComparison(message string) bool {
+	return containsOne(message, []string{"待核", "待确认", "待核实", "需确认", "需要核实"}) &&
+		containsOne(message, []string{"是否为同一", "对应关系"}) &&
+		!containsOne(message, []string{"另有", "另外", "补充", "涉及单位", "定级范围",
+			"另需", "不一致", "已确认", "存储位置", "机房", "责任主体"})
+}
+
+// terminalNamesBothReportEndpoints 用途 对照报告确实列明的两处调用对端。
+// 参数 issue、excerpts、pair 为待核文字、报告引文和两节的确认段号。
+// 返回值 事项同时提及原件各自的对端名称时为真。
+func terminalNamesBothReportEndpoints(issue Issue, excerpts []reportDataExcerpt, pair []string) bool {
+	found := 0
+	for _, excerpt := range excerpts {
+		var pattern *regexp.Regexp
+		switch excerpt.ref.Location {
+		case pair[0]:
+			pattern = terminalReportCallParty
+		case pair[1]:
+			pattern = terminalReportFlowParty
+		default:
+			continue
+		}
+		names := pattern.FindAllStringSubmatch(excerpt.ref.Quote, 2)
+		if len(names) != 1 || !strings.Contains(comparable(issue.Message), comparable(names[0][1])) {
+			return false
+		}
+		found++
+	}
+	return found == 2
+}
+
+var terminalFilingFlowAdvice = regexp.MustCompile(
+	`^(?:请|需|须)(?:确认|核对|核实)(?:本单位)?内部归属及与第11项无交互是否对应$`)
+
+// foldTerminalFilingAdvice 用途 移除已有同一实填事项完整承载的表六补正动作。
+// 参数 issues、notice、doc、removed 为待办、短句、唯一备案表与已归并记录。
+// 返回值 无。主卡尚无该补正说明或原文时，独立保留短句。
+func foldTerminalFilingAdvice(issues []Issue, notice Issue, doc Document, removed map[string]bool) {
+	if doc.AttachmentID == "" || !terminalSummaryNotice(notice) {
+		return
+	}
+	text, field := auditIssueTextKey(notice.Message), ""
+	switch {
+	case terminalFilingFlowAdvice.MatchString(text):
+		field = filingInternalFlowField
+	case terminalStorageAdvice.MatchString(text):
+		field = dataStorageField
+	default:
+		return
+	}
+	if slices.ContainsFunc(issues, func(issue Issue) bool {
+		return issue.RuleID == notice.RuleID && issue.Field == field && issue.Status == "pending" &&
+			slices.ContainsFunc(issue.Evidence, func(ref Evidence) bool {
+				return ref.materialKey() == doc.materialKey() && ref.Location != "" && ref.Quote != ""
+			}) && strings.HasSuffix(auditIssueTextKey(issue.Message), text)
+	}) {
+		removed[notice.ID] = true
+	}
 }

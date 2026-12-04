@@ -24,24 +24,54 @@ var industryRecapStart = regexp.MustCompile(`^(?:备案表)?表一13(?:行业类
 var industryCountRecap = regexp.MustCompile(
 	`^(?:仅据本轮摘录无法确认是否另有勾选|本轮摘录未见其余选项无法确认是否仅勾选一项|其余分段未见勾选标记待核对是否仅此一项)$`)
 
-var jointUnitSelectionProof = regexp.MustCompile(
-	`^(?:备案表)?表一12(?:单位类型|单位类别)(?:仅勾选|勾选|实填)(☑[1-49][\p{Han}]+?)` +
-		`(?:备案表)?表一13(?:行业类别|行业类型)(?:仅勾选|勾选|实填)(☑[0-9]{2,3}[\p{Han}a-z]+?)` +
-		`(?:而)?单位名称(?:为|是)?([\p{Han}a-z0-9]+?)(?:三者)?` +
-		`(?:缺少|缺乏)(?:同一备案法人的)?登记性质(?:与|和|及)行业依据` +
-		`(?:(?:需|请)(?:按|依据)(?:营业执照等)?登记(?:信息|资料)(?:核对|核实)(?:勾选|选项)?)?$`)
+var jointUnitSelectionFields = regexp.MustCompile(
+	`^(?:备案表)?表一12(?:单位类型|单位类别)(?:仅勾选|勾选|实填|可见)(☑[1-49][\p{Han}]+?)` +
+		`(?:备案表)?表一13(?:行业类别|行业类型)(?:仅勾选|勾选|实填|可见)(☑[0-9]{2,3}[\p{Han}a-z]+?)` +
+		`(?:而|与|但)?单位名称(?:为|是)?(.+)$`)
+var quotedUnitSelectionName = regexp.MustCompile(`单位名称\s*(?:为|是)?\s*[“"「]([^”"」]+)[”"」]`)
+var unquotedUnitReviewStart = regexp.MustCompile(`三者|的法人登记|的登记|缺少|缺乏|需核|待核`)
+var unitProofReviewTerms = regexp.MustCompile(
+	`^(?:三者|这两项|两项|的|均|与|和|及|同一备案法人|备案法人|对应|实际所填|实际|是否正确|` +
+		`法人登记性质|登记性质|登记资料|登记信息|登记依据|法人登记|营业执照等|营业执照|登记|` +
+		`行业分类|行业材料|所属行业|所填行业|实际行业|行业依据|行业关联|行业|资料|性质|依据|信息|` +
+		`缺少|缺乏|不足|未见|尚缺|需|待|请|应|按|依据|进一步|人工|核对|核查|核实|确认|勾选|选项)+$`)
 
-// jointUnitSelectionProofParts 用途 识别只陈述两个选项均缺业务证明的整句。
-// 参数 message 为旧汇总或结构化审核说明。
-// 返回值 实际单位类型引文、行业引文和点名法人，不符合纯缺证口径时为空。
+// jointUnitSelectionProofParts 用途 按字段、实际选项、法人和待核原因识别双字段复述。
+// 参数 message 为模型单条说明。真实冲突或独立结论不属于缺证复述。
+// 返回值 实际单位类型引文、行业引文及点名法人，任一语义不明确时返回空。
 func jointUnitSelectionProofParts(message string) []string {
-	return jointUnitSelectionProof.FindStringSubmatch(unitSelectionComparisonText(auditIssueTextKey(message)))
+	parts := jointUnitSelectionFields.FindStringSubmatch(unitSelectionComparisonText(auditIssueTextKey(message)))
+	if len(parts) != 4 {
+		return nil
+	}
+	detail := parts[3]
+	name := ""
+	if quoted := quotedUnitSelectionName.FindStringSubmatch(message); len(quoted) == 2 {
+		name = comparable(quoted[1])
+	} else if boundary := unquotedUnitReviewStart.FindStringIndex(detail); boundary != nil {
+		name = detail[:boundary[0]]
+	}
+	reason, found := strings.CutPrefix(detail, name)
+	if name == "" || !found || !unitSelectionReviewReason(reason) {
+		return nil
+	}
+	parts[3] = name
+	return parts
+}
+
+// unitSelectionReviewReason 用途 只接受登记或行业证明不足及复核动作，排除混写的事实判断。
+// 参数 reason 为已去掉字段、选项、法人后的归一原因。
+// 返回值 有待核或缺证语义且所有用词均属于该核验动作时为真。
+func unitSelectionReviewReason(reason string) bool {
+	return containsOne(reason, []string{"登记", "行业", "营业执照"}) &&
+		containsOne(reason, []string{"缺少", "缺乏", "不足", "尚缺", "未见", "需", "待", "请"}) &&
+		unitProofReviewTerms.MatchString(reason)
 }
 
 // reconcileUnitSelectionTerminalSummary 用途 将同一物理栏的模型复述及补正动作归回字段卡。
-// 参数 check 为单位信息终态规则，docs 为用于本次预审的完整原件。
+// 参数 check 为单位信息终态规则，docs 为同批完整原件，receipts 为字段核对回执。
 // 返回值 无。证明范围不唯一时保留原有待核和问题。
-func reconcileUnitSelectionTerminalSummary(check *Result, docs []Document) {
+func reconcileUnitSelectionTerminalSummary(check *Result, docs []Document, receipts []AuditSubcheck) {
 	if check.RuleID != UnitInformationRuleID {
 		return
 	}
@@ -58,26 +88,73 @@ func reconcileUnitSelectionTerminalSummary(check *Result, docs []Document) {
 	if len(tables) != 1 {
 		return
 	}
-	names := identityFieldReadings(doc, filingUnitNameSpec)
+	name := unitSelectionNameOnForm(doc)
+	bound := unitSelectionNameVerified(name, receipts)
 	rows := [2]unitSelectionRow{
 		readUnitSelectionRow(doc, tables[0], unitTypeSelection),
 		readUnitSelectionRow(doc, tables[0], unitIndustrySelection),
 	}
-	if len(names) == 1 && rows[0].complete && len(rows[0].marks) == 1 &&
-		rows[1].complete && len(rows[1].marks) == 1 {
-		reconcileJointUnitSelectionProof(check, rows, names[0])
-	}
+	joint := name.text != "" && unitSelectionReady(rows[0]) && unitSelectionReady(rows[1]) &&
+		reconcileJointUnitSelectionProof(check, rows, name)
 	for _, row := range rows {
-		if row.complete && len(row.marks) == 1 {
-			reconcileUnitSelectionField(check, row, names)
+		if !unitSelectionReady(row) {
+			continue
+		}
+		needsProof := reconcileUnitSelectionField(check, row, name)
+		if (bound || joint || needsProof) && !verifiedUnitSelectionDecision(check.findings, row, name, docs) {
+			appendUnitSelectionProof(check, row)
 		}
 	}
 }
 
+// unitSelectionReady 用途 确定该完整物理栏是否可用唯一实填选项发布。
+// 参数 row 为表一物理栏读取结果。
+// 返回值 完整可读且恰好一个实际勾选时为真。
+func unitSelectionReady(row unitSelectionRow) bool {
+	return row.complete && len(row.marks) == 1
+}
+
+// unitSelectionNameOnForm 用途 提取同一张表中可追溯且唯一的法人实填名称。
+// 参数 doc 为已限定唯一表一的原件。
+// 返回值 同表实际名称及引文，存在多处不确定时为空。
+func unitSelectionNameOnForm(doc Document) identityFieldReading {
+	names := identityFieldReadings(doc, filingUnitNameSpec)
+	if len(names) != 1 || len(names[0].evidence) != 1 {
+		return identityFieldReading{}
+	}
+	return names[0]
+}
+
+// unitSelectionNameVerified 用途 用同一原件的表一01查验回执确认参与业务核对的法人。
+// 参数 name 为该表的唯一实填，receipts 为本次预审已完成的字段回执。
+// 返回值 唯一已核回执与表一名称、材料范围和真实引文一致时为真。
+func unitSelectionNameVerified(name identityFieldReading, receipts []AuditSubcheck) bool {
+	if name.text == "" || len(name.evidence) != 1 {
+		return false
+	}
+	ref := name.evidence[0]
+	verified := false
+	for _, receipt := range receipts {
+		if receipt.RuleID != UnitInformationRuleID || receipt.Key != filingUnitNameSpec.key ||
+			!slices.ContainsFunc(receipt.Evidence, func(proof Evidence) bool {
+				return proof.materialKey() == ref.materialKey()
+			}) {
+			continue
+		}
+		if verified || receipt.Status != "checked" || len(receipt.Evidence) != 1 ||
+			receipt.Evidence[0].Location != ref.Location ||
+			comparable(receipt.Evidence[0].Quote) != comparable(ref.Quote) {
+			return false
+		}
+		verified = true
+	}
+	return verified
+}
+
 // reconcileJointUnitSelectionProof 用途 把合写的两个证据不足事项拆回各自物理栏。
 // 参数 check 为单位信息结果，rows 为同表唯一完整的两栏，name 为同表的实际法人名称。
-// 返回值 无。只有整句与两项勾选和法人一致时才归并相关纯补正动作。
-func reconcileJointUnitSelectionProof(check *Result, rows [2]unitSelectionRow, name identityFieldReading) {
+// 返回值 同法人两项的纯待核已经归并时为真。
+func reconcileJointUnitSelectionProof(check *Result, rows [2]unitSelectionRow, name identityFieldReading) bool {
 	marks := []Evidence{rows[0].marks[0], rows[1].marks[0]}
 	unit, industry := unitSelectionComparisonText(marks[0].Quote), unitSelectionComparisonText(marks[1].Quote)
 	matches := func(text string) bool {
@@ -93,25 +170,19 @@ func reconcileJointUnitSelectionProof(check *Result, rows [2]unitSelectionRow, n
 			matches(finding.Text) && unitSelectionProofRefs(finding.Evidence, marks, name)
 	})
 	if len(remaining) == len(lines) && len(findings) == len(check.findings) {
-		return
+		return false
 	}
 	remaining = slices.DeleteFunc(remaining, func(line string) bool {
 		return auditIssueTextKey(line) == "按登记性质和行业重新确认表一1213的勾选"
 	})
 	check.Message, check.findings = strings.Join(remaining, "\n"), findings
-	for _, row := range rows {
-		appendUnitSelectionProof(check, row)
-	}
+	return true
 }
 
 // reconcileUnitSelectionField 用途 消除已证明的勾选数量复述，保留一张对应证据不足卡。
-// 参数 check 为单位信息结果，row 为确认过的原件字段，names 为同一物理表的备案单位名称。
-// 返回值 无。独立冲突、技术缺项和其他字段不参与归并。
-func reconcileUnitSelectionField(check *Result, row unitSelectionRow, names []identityFieldReading) {
-	var name identityFieldReading
-	if len(names) == 1 {
-		name = names[0]
-	}
+// 参数 check 为单位信息结果，row 为确认过的原件字段，name 为同一物理表的备案单位名称。
+// 返回值 是否已发现需核对实际登记或行业的说明。独立冲突和技术缺项保留。
+func reconcileUnitSelectionField(check *Result, row unitSelectionRow, name identityFieldReading) bool {
 	proofNeeded := false
 	lines := protectionMessageLines(check.Message)
 	keepLine := func(line string) bool {
@@ -128,13 +199,10 @@ func reconcileUnitSelectionField(check *Result, row unitSelectionRow, names []id
 	findings := slices.DeleteFunc(slices.Clone(check.findings), func(finding reviewFinding) bool {
 		return unitSelectionFindingInScope(finding, row, name) && !keepLine(finding.Text)
 	})
-	if len(remaining) == len(lines) && len(findings) == len(check.findings) {
-		return
+	if len(remaining) != len(lines) || len(findings) != len(check.findings) {
+		check.Message, check.findings = strings.Join(remaining, "\n"), findings
 	}
-	check.Message, check.findings = strings.Join(remaining, "\n"), findings
-	if proofNeeded {
-		appendUnitSelectionProof(check, row)
-	}
+	return proofNeeded
 }
 
 // unitSelectionNoticeFor 用途 识别已证实的选项数量复述或同栏独立证据补正。
@@ -230,7 +298,7 @@ func unitSelectionFieldMatches(key string, field unitSelectionField) bool {
 	if field.ordinal == "12" {
 		return key == "filing_unit_type"
 	}
-	return key == "industry" || key == filingIndustryField
+	return key == "industry" || key == "industry_type" || key == filingIndustryField
 }
 
 // appendUnitSelectionProof 用途 发布一张带真实勾选及业务取证要求的卡。
@@ -247,6 +315,9 @@ func appendUnitSelectionProof(check *Result, row unitSelectionRow) {
 		return finding.Text == message && unitSelectionFindingInScope(finding, row, identityFieldReading{})
 	}) {
 		return
+	}
+	if check.Status == "pass" {
+		check.Status = "manual"
 	}
 	check.findings = append(check.findings, reviewFinding{Kind: "pending", Field: row.field.field,
 		Place: row.field.title, Source: "local_rules", Text: message, Evidence: row.marks})
