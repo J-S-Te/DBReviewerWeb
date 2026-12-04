@@ -3,6 +3,8 @@ import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { Check, CheckCircle2, Clock3, FileSearch, LoaderCircle } from '@lucide/vue'
 import { api, ApiError, attachmentURL, errorText, isAbort, params } from '../lib/api'
 import { filingAuditScopeLabels } from '../lib/domain'
+import { issueReviewCitations } from '../lib/filingReviewEvidence'
+import { precheckGapReview } from '../lib/precheckFocus'
 import type { FilingRuleEvidence, Precheck } from '../lib/domain'
 import {
   formatPrecheckDuration, precheckFieldProgress, precheckFlowNodes, precheckObservationOffset,
@@ -46,6 +48,10 @@ const flowNodes = computed(() => precheckFlowNodes(latest.value, timeSinceObserv
 const flowElement = ref<HTMLOListElement>()
 const currentFlowStage = computed(() => flowNodes.value.find(node => node.status === 'current')?.stage)
 const fieldProgress = computed(() => precheckFieldProgress(latest.value?.coverage?.subchecks))
+const gapReviews = computed(() => {
+  const job = latest.value
+  return job?.coverage?.gaps?.map((gap, index) => ({ gap, review: precheckGapReview(job, index) })) ?? []
+})
 const windowRows = computed(() => latest.value?.coverage?.windowLedger?.map(window => ({
   ...window,
   progress: precheckWindowProgress(window.obligations),
@@ -347,15 +353,20 @@ onBeforeUnmount(() => {
           <details v-if="latest.coverage?.gaps?.length" class="material-checklist" open>
             <summary>待核验范围 · {{ latest.coverage.gaps.length }} 处</summary>
             <ul class="finding-list">
-              <li v-for="(gap, index) in latest.coverage.gaps" :key="index" class="precheck-gap">
+              <li v-for="({ gap, review }, index) in gapReviews" :key="index" class="precheck-gap">
                 <span>{{ [gap.fileName, gap.scopeId && filingAuditScopeLabels[gap.scopeId], gap.location, gap.reason]
                   .filter(Boolean).join(' · ') }}</span>
                 <span v-if="gap.attachmentId" class="precheck-gap-actions">
-                  <a class="text-action" :href="attachmentURL(path, gap.attachmentId)">查看材料</a>
+                  <RouterLink v-if="reviewLink && review" class="text-action"
+                    :to="{ path: reviewLink, query: { focus: review.focus } }">
+                    定位原文 · {{ review.evidence.location }}
+                  </RouterLink>
+                  <a v-else class="text-action" :href="attachmentURL(path, gap.attachmentId)">查看材料</a>
                   <button v-if="canRecheckVisual && visualRecheckTarget(latest, gap)" class="button neutral small"
                     type="button" :disabled="startDisabled" :aria-label="'复核此处图像 ' + gap.location"
                     @click="recheckVisual(gap)">复核此处图像</button>
                 </span>
+                <p v-if="review?.message && review.message !== gap.reason" class="precheck-gap-reason muted">{{ review.message }}</p>
               </li>
             </ul>
           </details>
@@ -454,16 +465,23 @@ onBeforeUnmount(() => {
                   <strong v-if="issue.ruleId && ruleTitles.get(issue.ruleId)">{{ ruleTitles.get(issue.ruleId) }} · </strong>
                   <span>{{ issue.message }}</span>
                   <template v-if="issue.place"> · {{ issue.place }}</template>
-                  <ul v-if="issue.evidence?.length" class="precheck-issue-evidence">
-                    <li v-for="(evidence, index) in issue.evidence" :key="index">
-                      <a v-if="evidence.attachmentId" class="text-action"
+                  <ul v-if="issue.evidence?.length || issue.reviewLocations?.length" class="precheck-issue-evidence">
+                    <li v-for="({ evidence, label, reviewRange }, index) in issueReviewCitations(issue)" :key="index">
+                      <RouterLink v-if="reviewLink && evidence.wordAnchor?.paragraph && evidence.attachmentId"
+                        class="text-action"
+                        :to="{ path: reviewLink, query: { focus: [latest.id, 'issue', issue.issueId, index].join(':') } }">
+                        {{ label ?? evidenceLabel(evidence) }}
+                      </RouterLink>
+                      <a v-else-if="evidence.attachmentId" class="text-action"
                         :href="attachmentURL(path, evidence.attachmentId)">
-                        {{ evidenceLabel(evidence) }}
+                        {{ label ?? evidenceLabel(evidence) }}
                       </a>
                       <span v-else>{{ [evidence.fileName, evidence.location].filter(Boolean).join(' · ') }}</span>
-                      <span v-if="evidence.quote"> {{ evidence.quote }}</span>
+                      <span v-if="reviewRange"> · {{ evidence.location || '待核查原件范围' }}</span>
+                      <span v-else-if="evidence.quote"> {{ evidence.quote }}</span>
                     </li>
                   </ul>
+                  <p v-else-if="issue.status === 'pending'" class="muted">本条回执未附可定位原文。</p>
                 </li>
               </ol>
             </details>
@@ -500,6 +518,7 @@ onBeforeUnmount(() => {
 .precheck-heading { flex-wrap: wrap; }
 .precheck-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-inline-start: auto; }
 .precheck-gap { flex-wrap: wrap; }
+.precheck-gap-reason { flex-basis: 100%; margin: 0; }
 .precheck-gap-actions { display: inline-flex; align-items: center; gap: .65rem; margin-inline-start: auto; }
 .precheck-progress {
   display: grid;

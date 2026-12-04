@@ -17,7 +17,7 @@ import FilingReviewMessage from './FilingReviewMessage.vue'
 const props = defineProps<{
   path: string; revision: string; attachments: Attachment[]
   checks?: FilingRuleCheck[]; source?: 'deepseek' | 'local_rules'
-  jobId?: string; canReviewIssues?: boolean; focusEvidence?: FilingRuleEvidence
+  jobId?: string; canReviewIssues?: boolean; focusEvidence?: FilingRuleEvidence; focusReviewRange?: boolean
 }>()
 const emit = defineEmits<{ refresh: [] }>()
 type Draft = { status: FilingReviewStatus; remark: string; baseVersion: number; saving: boolean; failure: string }
@@ -32,7 +32,7 @@ let requests = new AbortController()
 const attachmentId = ref('')
 const showAll = ref(false)
 const target = shallowRef<WordEvidenceTarget>()
-const focusedSource = computed(() => props.focusEvidence && wordEvidenceTarget(props.focusEvidence, props.attachments))
+const focusedSource = computed(() => props.focusEvidence && wordEvidenceTarget(props.focusEvidence, props.attachments, props.focusReviewRange))
 const activeAttachment = computed(() => props.attachments.find(file => file.id === attachmentId.value) ??
   props.attachments.find(file => canPreviewWord(file)) ?? props.attachments[0])
 const checks = computed(() => new Map(props.checks?.map(check => [check.ruleId, check])))

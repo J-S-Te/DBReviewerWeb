@@ -302,3 +302,49 @@ func TestTopologyCountUsesObservedInventoryLabels(t *testing.T) {
 		t.Fatalf("应依实际原图设备名合并并保留图文位置：%+v", comparison)
 	}
 }
+
+// TestTopologyReportWideCountUsesOneScopedReceipt 用途 验证执行范围与两个泛称数量待核复用一条回执。
+// 参数 t 为真实回包结构、同一报告图文位置及其他材料互联引用的测试上下文。
+// 返回值 无。仅使用同报告设备数量证据，逐项和问题卡都保留一次。
+func TestTopologyReportWideCountUsesOneScopedReceipt(t *testing.T) {
+	const at = "第 11 段 · 内嵌图像 image1.png"
+	doc := Document{AttachmentID: "report", Kind: report, Lines: []Line{
+		{Location: "第 7 段", Text: "网络拓扑描述"},
+		{Location: "第 8 段", Text: "用户通过内部网络交换机访问系统，再通过边界防火墙。"},
+		{Location: "第 11 段", TopologyImages: []string{"image1.png"}},
+		{Location: "第 12 段", Text: "网络中部署了边界防火墙并与外部网络互联。"},
+	}}
+	figure := doc.evidenceAt(at, "内部网络区：交换机、业务服务器集群；边界区：边界防火墙")
+	figure.Kind, figure.VisualRegionID = "image", "region"
+	body := doc.evidenceAt("第 8 段", doc.Lines[1].Text)
+	other := Evidence{AttachmentID: "form", Location: "第 221 段", Quote: "与本单位其他系统连接"}
+	generic := reviewFinding{Field: topologyAssetCountField, Kind: "pending", Code: "R02",
+		Text: "设备图文数量缺少逐项对应的实填依据，需复核。", Evidence: []Evidence{other, figure, body}}
+	broad := reviewFinding{Field: topologyAssetCountField, Kind: "pending", Code: "R02",
+		Subject: "服务器、交换机、防火墙", Place: "第11段内嵌图像 image1.png／第8段、第12段",
+		Text:     "图与正文均未标注各类设备数量，无法核对设备类别、数量与分区、边界的对应关系，需按实际清点结果补填。",
+		Evidence: []Evidence{doc.evidenceAt("第 12 段", doc.Lines[3].Text)}}
+	const independent = "图示防火墙与报告记载的访问顺序有差异，需按实际链路复核。"
+	checks := []Result{{RuleID: "assets", Status: "manual", TopologyStatus: topologyObserved,
+		Evidence: []Evidence{figure, body, other},
+		Message:  strings.Join([]string{generic.Text, broad.Text, independent}, "\n"),
+		findings: []reviewFinding{generic, broad}}}
+
+	AppendLocalTopologyEvidence(checks, []Document{doc})
+	coverage := AuditCoverage([]Document{doc}, BatchResult{}, checks, true)
+	issues := AuditIssues(checks, nil)
+	var rows []AuditSubcheck
+	for _, subcheck := range coverage.Subchecks {
+		if subcheck.Key == topologyAssetCountField {
+			rows = append(rows, subcheck)
+		}
+	}
+	if len(rows) != 1 || rows[0].Status != "insufficient_evidence" ||
+		len(issues) != 2 || !strings.Contains(checks[0].Message, independent) {
+		t.Fatalf("数量问题只展示一次，独立访问顺序继续保留：%+v / %+v", rows, issues)
+	}
+	if len(rows[0].Evidence) != 3 || rows[0].Evidence[0] != figure ||
+		rows[0].Evidence[1] != body || rows[0].Evidence[2].Location != "第 12 段" {
+		t.Fatalf("数量待核应关联报告原图和正文，排除无关备案表：%+v", rows[0].Evidence)
+	}
+}
