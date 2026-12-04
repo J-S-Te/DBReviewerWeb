@@ -77,8 +77,10 @@ func sameInterconnectionIssuePair(extra, owner Issue, item AuditSubcheck) bool {
 	}) {
 		return false
 	}
+	receiptCard := owner.Source == "local_rules" && strings.TrimSpace(item.Message) != "" &&
+		auditIssueTextKey(owner.Message) == auditIssueTextKey(item.Message)
 	return issueMentionsInterconnectionPair(extra, formRef, reportRef) &&
-		issueMentionsInterconnectionPair(owner, formRef, reportRef)
+		(receiptCard || issueMentionsInterconnectionPair(owner, formRef, reportRef))
 }
 
 // issueCitesReportEndpoint 用途 确保问题卡的报告引文本身可定位所说的互联对端。
@@ -129,4 +131,88 @@ func uniqueIssueEndpoint(text string, pattern *regexp.Regexp) string {
 		endpoint = name
 	}
 	return endpoint
+}
+
+var terminalInterconnectionRecap = regexp.MustCompile(
+	`^(?:备案表)?表二\s*0?7与(?:定级)?报告第\s*([1-9][0-9]*)\s*段互联对象(?:待确认|待核实|待核)[：:]\s*` +
+		`(?:备案表)?表二\s*0?7(?:为|填|实填)([^，,。；;]+)[，,]\s*(?:定级)?报告(?:为|记载|写明)([^。；;]+)[。]?$`)
+
+const terminalInterconnectionChecklist = "核对表二07与报告互联对象清单"
+
+// reconcileInterconnectionTerminalSummary 用途 将同一对端的自由摘要和通用提醒归入业务字段回执。
+// 参数 check、receipts、docs 为业务终态、字段台账和送审原件。
+// 返回值 可投影为问题卡的真实对端待核回执，未证明同源时保留现有案语。
+func reconcileInterconnectionTerminalSummary(check *Result, receipts []AuditSubcheck, docs []Document) []AuditSubcheck {
+	formDoc, reportDoc := uniqueFilingReportPair(docs)
+	if check.RuleID != "business_description" || formDoc == nil || reportDoc == nil ||
+		!interconnectionSameObject(*formDoc, *reportDoc) || interconnectionDifferentPeriod(*formDoc, *reportDoc) {
+		return nil
+	}
+	receipt, formPeer := terminalInterconnectionReceipt(receipts, *formDoc, *reportDoc)
+	if formPeer == "" {
+		return nil
+	}
+	lines := protectionMessageLines(check.Message)
+	var kept []string
+	otherPeer := false
+	for _, line := range lines {
+		plain := issueStatusPrefix.ReplaceAllString(issueNumber.ReplaceAllString(line, ""), "")
+		match := terminalInterconnectionRecap.FindStringSubmatch(plain)
+		if len(match) != 0 && comparable(match[2]) == formPeer &&
+			terminalInterconnectionReportPeer(match[1], match[3], *reportDoc, receipt.Evidence) {
+			continue
+		}
+		key := auditIssueTextKey(line)
+		otherPeer = otherPeer || key != terminalInterconnectionChecklist &&
+			containsOne(key, []string{"互联", "对端", "r0305", "表二07"})
+		kept = append(kept, line)
+	}
+	if !otherPeer {
+		kept = slices.DeleteFunc(kept, func(line string) bool {
+			return auditIssueTextKey(line) == terminalInterconnectionChecklist
+		})
+	}
+	if len(kept) != len(lines) {
+		check.Message = strings.Join(kept, "\n")
+	}
+	return []AuditSubcheck{receipt}
+}
+
+// terminalInterconnectionReceipt 用途 确认唯一的业务待核回执及其表二实填的对端。
+// 参数 receipts 为字段台账，formDoc、reportDoc 为已配对的同对象原件。
+// 返回值 唯一待核回执和其对端名，物理来源或名称不明时为空名称。
+func terminalInterconnectionReceipt(receipts []AuditSubcheck, formDoc, reportDoc Document) (AuditSubcheck, string) {
+	isInterconnection := func(item AuditSubcheck) bool {
+		return item.RuleID == "business_description" && item.Key == interconnectionConsistencyField
+	}
+	index := slices.IndexFunc(receipts, isInterconnection)
+	if index < 0 || slices.ContainsFunc(receipts[index+1:], isInterconnection) {
+		return AuditSubcheck{}, ""
+	}
+	item := receipts[index]
+	if item.Status != "insufficient_evidence" || item.ScopeKey == "" || len(item.Evidence) < 2 {
+		return AuditSubcheck{}, ""
+	}
+	ref := item.Evidence[0]
+	if ref.Kind != "" || ref.materialKey() != formDoc.materialKey() || !locatedFilingCountEvidence(ref) ||
+		!slices.ContainsFunc(item.Evidence[1:], func(reportRef Evidence) bool {
+			return reportRef.Kind == "" && reportRef.materialKey() == reportDoc.materialKey() &&
+				locatedFilingCountEvidence(reportRef) && uniqueIssueEndpoint(reportRef.Quote, issueReportEndpoint) != ""
+		}) {
+		return AuditSubcheck{}, ""
+	}
+	return item, uniqueIssueEndpoint(strings.TrimSpace(ref.Quote), filingInterconnectionPeer)
+}
+
+// terminalInterconnectionReportPeer 用途 校验摘要所指的报告段落和实际原文中的明确对端。
+// 参数 paragraph、peer 为摘要明确给出的段号及对端，doc、refs 为同版原件和已有引文。
+// 返回值 同样的具名对端在同范围同段落原件可定位时为真。
+func terminalInterconnectionReportPeer(paragraph, peer string, doc Document, refs []Evidence) bool {
+	name := comparable(peer)
+	return name != "" && slices.ContainsFunc(refs, func(ref Evidence) bool {
+		anchor := originalWordParagraph.FindStringSubmatch(ref.Location)
+		return len(anchor) == 2 && anchor[1] == paragraph && ref.Kind == "" &&
+			ref.materialKey() == doc.materialKey() && locatedFilingCountEvidence(ref) &&
+			uniqueIssueEndpoint(ref.Quote, issueReportEndpoint) == name
+	})
 }

@@ -24,6 +24,7 @@ func TestInterconnectionIssuesKeepOneOwnerForSamePair(t *testing.T) {
 		want int
 	}{
 		{"报告侧重复卡归到业务描述", 1},
+		{"权威字段发布后去除同端资产重复", 1},
 		{"同附件不同对象范围", 2},
 		{"另一份报告的同名对端", 2},
 		{"同一段内另一对端", 2},
@@ -39,7 +40,12 @@ func TestInterconnectionIssuesKeepOneOwnerForSamePair(t *testing.T) {
 			coverage := &Coverage{Subchecks: []AuditSubcheck{{RuleID: "business_description",
 				Key: interconnectionConsistencyField, ScopeKey: "当前表二及报告", Status: "insufficient_evidence",
 				Evidence: []Evidence{formRef, reportRef}}}}
+			owner := authority
 			switch scenario.name {
+			case "权威字段发布后去除同端资产重复":
+				owner.Text = "已定位备案表的互联对象及报告的数据库连接，请核对两方记载是否为同一对端。"
+				owner.Source = "local_rules"
+				coverage.Subchecks[0].Message = owner.Text
 			case "同附件不同对象范围":
 				asset.Evidence[0].ScopeID = "系统乙"
 			case "另一份报告的同名对端":
@@ -55,7 +61,7 @@ func TestInterconnectionIssuesKeepOneOwnerForSamePair(t *testing.T) {
 			}
 			issues := AuditIssues([]Result{
 				{RuleID: "assets", Status: "manual", Message: asset.Text, findings: []reviewFinding{asset, location}},
-				{RuleID: "business_description", Status: "manual", Message: authority.Text, findings: []reviewFinding{authority}},
+				{RuleID: "business_description", Status: "manual", Message: owner.Text, findings: []reviewFinding{owner}},
 			}, coverage)
 			var interconnection []Issue
 			for _, issue := range issues {

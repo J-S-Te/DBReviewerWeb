@@ -147,7 +147,7 @@ func (s *Service) profile() string {
 		return s.assessor.Profile()
 	}
 	if s.content != nil {
-		return "local-rules-v17"
+		return "local-rules-v18"
 	}
 	return ""
 }
@@ -563,6 +563,7 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 		result.coverage = filingaudit.AuditCoverage(coverageDocs, batch,
 			result.checks, complete && result.source == "deepseek")
 		filingaudit.RecordUnexecutedModelRules(result.coverage, unexecutedModelRules)
+		filingaudit.ReconcileTerminalAuditSummary(result.checks, result.coverage, docs)
 		result.issues = filingaudit.AuditIssues(result.checks, result.coverage)
 		filingaudit.AttachWordEvidenceAnchors(docs, result.checks, result.coverage, result.issues)
 	}()
