@@ -16,7 +16,7 @@ field（稳定英文标识）、code（适用的 R01 到 R14）、subject（实�
 跨材料结论引用同对象和同口径的双方原文。最终安全保护等级比对使用 form_report_final_level，与分项分别列出。
 引用跨材料差异时保留实际字段和值，表格中有空白间隔时引用原有间隔，不添加原件里没有的冒号。
 系统名称使用 system_name，归 system_information。单位名称用 filing_unit_name，统一社会信用代码用 filing_unit_credit_code，表一 05 行政区划代码用 district_code，表一 11 隶属关系用 filing_affiliation，均归 unit_information。表三两个日期是否同日使用 filing_form_dates，归 classification_date。
-表二 02 四位顺序号使用 object_number，place 指向实际数字格。表一 14 本次备案数量使用 current_count，表一 15 累计数量使用 total_count，两栏合计关系使用 object_count_relation，均归 object_number。表六标题编号使用 filing_data_caption，归 carried_data。
+表二 02 定级对象编号使用 object_number，place 指向实际数字格。表一 14 本次备案数量使用 current_count，表一 15 累计数量使用 total_count，两栏合计关系使用 object_count_relation，均归 object_number。表六标题编号使用 filing_data_caption，归 carried_data。
 表一 08 与 R05 直接负责主管人员姓名使用 responsibility_contact_name，归 responsible_person。
 表二 05 地理服务范围及服务对象的填写状态分别使用 filing_service_scope、filing_service_audience；表二 07 网络互联实填使用 filing_interconnection，三项归 business_description。跨省、跨地市数量另用 filing_form_branch_cross_province_quantity、filing_form_branch_cross_city_quantity。保留可定位候选，原格或勾选无法确认时列待核。表二 05 与报告 R03、R10 的同对象服务对象或覆盖范围对照使用 business_service_scope_comparison。只有双方原文同一口径且明确互相排斥才提交 cross_defect，各方互补或分别描述子范围时保持通过或待核。
 表六 04、05 的实填分别使用 filing_data_department、filing_data_officer。第 10 项本单位内部的数据来源及流出使用 filing_internal_data_flow，第 11 项与其他数据处理者的交互使用 filing_external_data_interaction，均归 carried_data。

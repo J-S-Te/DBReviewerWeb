@@ -18,6 +18,7 @@ import (
 	"grade-business/internal/access"
 	"grade-business/internal/cases"
 	"grade-business/internal/filingaudit"
+	"grade-business/internal/filingpolicy"
 	"grade-business/internal/precheck"
 	"grade-business/migrations"
 )
@@ -251,6 +252,64 @@ func assertFilingContentPrecheck(t *testing.T, db *pgxpool.Pool, hit requestAcce
 	hit(county, "GET", base+other+"/prechecks/"+job.ID, nil, 404)
 	assertConsolidatedFilingIssueReview(t, db, hit, county, own, job.ID, reviewer)
 	assertFilingIssueReviews(t, hit, county, own, other, job)
+	assertArchivedReportDateReviewLocation(t, db, hit, county, own, job.ID)
+}
+
+// assertArchivedReportDateReviewLocation 用途 验证旧批次待核项能打开缺少日期证据的一侧原件。
+// 参数 t、db、hit、county、filing、job 为测试、隔离数据库、路由、会话、备案及已归档批次。
+// 返回值 无。报告复核范围独立于原有备案表证据且继承历史问题标识。
+func assertArchivedReportDateReviewLocation(t *testing.T, db *pgxpool.Pool, hit requestAccess,
+	county *http.Cookie, filing, job string,
+) {
+	t.Helper()
+	const formFile = "9f34e8b2-8847-4e4d-be93-04c1397687e1"
+	var reportFile string
+	err := db.QueryRow(t.Context(), `SELECT m->>'id'
+		FROM filing_precheck_history j CROSS JOIN LATERAL jsonb_array_elements(j.materials) m
+		WHERE j.id=$1 AND m->>'kind'='classification_report'`, job).Scan(&reportFile)
+	if err != nil || reportFile == "" {
+		t.Fatalf("历史批次测试报告未登记：%v", err)
+	}
+	issue := filingaudit.IdentifyIssue(filingaudit.Issue{
+		RuleID: "classification_date", Field: "form_report_classification_date",
+		Kind: "pending", Status: "pending", Source: "ai",
+		Message: "定级报告缺少可与备案表比对的定级时间实填原文。",
+		Evidence: []filingaudit.Evidence{{
+			AttachmentID: formFile, FileName: "备案表.docx", Location: "第 2 段", Quote: "测试日期",
+		}},
+	})
+	formSnapshot := []filingpolicy.Material{{ID: formFile, Kind: "filing_form", FileName: "备案表.docx"}}
+	if _, err := db.Exec(t.Context(), `UPDATE filing_precheck_history
+		SET audit_issues=audit_issues || $2::jsonb, materials=materials || $3::jsonb
+		WHERE id=$1`, job, []filingaudit.Issue{issue}, formSnapshot); err != nil {
+		t.Fatal(err)
+	}
+	var page struct {
+		Items []struct {
+			ID              string `json:"issueId"`
+			Evidence        []filingaudit.Evidence
+			ReviewLocations []struct {
+				filingaudit.Evidence
+				Label string
+			}
+		}
+	}
+	path := "/api/v1/filings/" + filing + "/prechecks/" + job + "/issues"
+	if err := json.Unmarshal(hit(county, "GET", path, nil, 200).Body.Bytes(), &page); err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range page.Items {
+		if item.ID != issue.ID {
+			continue
+		}
+		if len(item.Evidence) != 1 || item.Evidence[0].AttachmentID != formFile ||
+			len(item.ReviewLocations) != 1 || item.ReviewLocations[0].AttachmentID != reportFile ||
+			item.ReviewLocations[0].Quote != "" || item.ReviewLocations[0].Label == "" {
+			t.Fatalf("历史待核项应分开保留表侧原文和报告查阅入口：%+v", item)
+		}
+		return
+	}
+	t.Fatal("历史日期待核项未返回")
 }
 
 // assertFilingMaterialReview 检查真实接口保存、拒绝跨区和并发旧版本写入。

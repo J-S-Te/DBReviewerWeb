@@ -11,17 +11,18 @@ import (
 
 // Issue 是可逐条定位、确认或驳回的一项审核记录。
 type Issue struct {
-	ID       string     `json:"issueId"`
-	RuleID   string     `json:"ruleId,omitempty"`
-	Code     string     `json:"code,omitempty"`
-	Field    string     `json:"field,omitempty"`
-	Subject  string     `json:"subject,omitempty"`
-	Place    string     `json:"place,omitempty"`
-	Kind     string     `json:"kind"`
-	Status   string     `json:"status"`
-	Message  string     `json:"message"`
-	Source   string     `json:"source"`
-	Evidence []Evidence `json:"evidence,omitempty"`
+	ID              string                `json:"issueId"`
+	RuleID          string                `json:"ruleId,omitempty"`
+	Code            string                `json:"code,omitempty"`
+	Field           string                `json:"field,omitempty"`
+	Subject         string                `json:"subject,omitempty"`
+	Place           string                `json:"place,omitempty"`
+	Kind            string                `json:"kind"`
+	Status          string                `json:"status"`
+	Message         string                `json:"message"`
+	Source          string                `json:"source"`
+	Evidence        []Evidence            `json:"evidence,omitempty"`
+	ReviewLocations []IssueReviewLocation `json:"reviewLocations,omitempty"`
 }
 
 var issueNumber = regexp.MustCompile(`^(?:[0-9]+[、.)．]|[（(][0-9]+[）)])\s*`)

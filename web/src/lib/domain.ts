@@ -235,6 +235,7 @@ export interface FilingAuditIssue {
   message: string
   source: 'local_rules' | 'deepseek' | 'summary' | 'coverage' | 'human'
   evidence?: FilingRuleEvidence[]
+  reviewLocations?: (FilingRuleEvidence & { label: string })[]
   review?: { decision: FilingIssueDecision; remark: string; version: number; reviewer: string; reviewedAt: string }
 }
 

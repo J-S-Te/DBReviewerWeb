@@ -8,18 +8,21 @@ defineProps<{
   paragraph?: string
   active?: boolean
   unavailable?: boolean
+  accessible?: boolean
   label?: string
+  reviewRange?: boolean
 }>()
 const emit = defineEmits<{ select: [] }>()
 </script>
 
 <template>
   <button type="button" class="evidence-button" :data-review-citation="paragraph" :aria-pressed="Boolean(active)"
-    :data-current-citation="active ? '' : undefined" :disabled="!evidence.attachmentId" @click="emit('select')">
-    <strong><Quote :size="14" aria-hidden="true" />{{ [label, evidence.scopeId && filingAuditScopeLabels[evidence.scopeId],
-      evidence.location || '原件位置待确认'].filter(Boolean).join(' · ') }}</strong>
+    :data-current-citation="active ? '' : undefined" :disabled="!evidence.attachmentId || accessible === false" @click="emit('select')">
+    <strong><Quote :size="14" aria-hidden="true" />{{ [reviewRange && '复核范围', label,
+      evidence.scopeId && filingAuditScopeLabels[evidence.scopeId],
+      evidence.location || (reviewRange ? '打开原件' : '原件位置待确认')].filter(Boolean).join(' · ') }}</strong>
     <span v-if="evidence.fileName" class="citation-file">{{ evidence.fileName }}</span>
-    <span v-if="evidence.quote">{{ evidence.quote }}</span>
+    <span v-if="evidence.quote && !reviewRange">{{ evidence.quote }}</span>
   </button>
   <small v-if="active && unavailable" class="muted" role="status">这处原文暂时无法定位，请核对预审记录。</small>
 </template>

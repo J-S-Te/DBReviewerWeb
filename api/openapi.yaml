@@ -18950,6 +18950,27 @@ components:
               location: {type: string}
               quote: {type: string}
               kind: {type: string}
+        reviewLocations:
+          type: array
+          description: 可查阅的待核原件范围，与已验证原文引用独立。
+          items:
+            type: object
+            required: [attachmentId, fileName, location, quote, label]
+            properties:
+              attachmentId: {type: string}
+              fileName: {type: string}
+              scopeId: {$ref: "#/components/schemas/FilingAuditMaterialScope"}
+              label: {type: string}
+              location: {type: string}
+              quote: {type: string, enum: ['']}
+              wordAnchor:
+                type: object
+                required: [paragraph]
+                properties:
+                  paragraph: {type: integer}
+                  table: {type: integer}
+                  row: {type: integer}
+                  column: {type: integer}
         review:
           type: object
           required: [decision, remark, version, reviewer, reviewedAt]
