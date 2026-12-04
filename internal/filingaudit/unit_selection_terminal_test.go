@@ -197,3 +197,61 @@ func TestUnitSelectionIndustryMultipleInSameTable(t *testing.T) {
 		t.Fatalf("两张实有多选的物理表应分别报告: %+v", multiple)
 	}
 }
+
+const jointUnitProofV41 = "表一12单位类型勾选“☑2政府机关”、表一13行业类别勾选“☑45卫生”，而单位名称为“某银行”，三者缺少同一备案法人的登记性质与行业依据，需按营业执照等登记信息核对。"
+const jointUnitActionV41 = "按登记性质和行业重新确认表一12、13的勾选。"
+
+// TestUnitSelectionJointProof 用途 验证模型把两处登记依据不足合写时的发布结果。
+// 参数 t 为带物理备案表及真实模型句式的合成回归上下文。
+// 返回值 无。
+func TestUnitSelectionJointProof(t *testing.T) {
+	doc := unitSelectionTestDoc("□")
+	joint := jointUnitProofV41
+	mixed := "核实登记信息后修正表一02代码，并据实确认表一12、13选项。"
+	wrongName := strings.Replace(joint, "某银行", "另一法人", 1)
+	wrongValue := strings.Replace(joint, "☑45卫生", "☑22银行", 1)
+	independent := strings.TrimSuffix(joint, "。") + "，法人登记已证明企业，与实际勾选不一致。"
+	check := Result{RuleID: UnitInformationRuleID, Status: "fail",
+		Message: strings.Join([]string{"2、" + joint,
+			"2、【待核实】" + strings.Replace(joint, "核对。", "核对勾选。", 1),
+			jointUnitActionV41, mixed, wrongName, wrongValue, independent,
+			"【待核实】请核对本项实际字段与原件依据。"}, "\n"),
+		findings: []reviewFinding{{Field: "filing_unit_credit_code", Kind: "defect", Text: "信用代码与名录不一致"}}}
+	reconcileUnitSelectionTerminalSummary(&check, []Document{doc})
+	reconcileUnitSelectionTerminalSummary(&check, []Document{doc})
+	for _, text := range []string{joint, jointUnitActionV41} {
+		if strings.Contains(check.Message, text) {
+			t.Fatalf("共同缺证复述仍单列: %s", check.Message)
+		}
+	}
+	for _, text := range []string{mixed, wrongName, wrongValue, independent, "请核对本项实际字段与原件依据"} {
+		if !strings.Contains(check.Message, text) {
+			t.Fatalf("独立事项被删: %s", text)
+		}
+	}
+	for _, field := range []string{"unit_type", "industry_category"} {
+		n := 0
+		for _, issue := range issuesForCheck(check) {
+			if issue.Field == field && issue.Status == "pending" && len(issue.Evidence) == 1 {
+				n++
+			}
+		}
+		if n != 1 {
+			t.Fatalf("字段未独立发布一张待核卡: %s %+v", field, check.findings)
+		}
+	}
+}
+
+// TestJointUnitProofDoesNotBecomeConfirmedWithoutOriginal 用途 防止同义合句缺证被误升为确认。
+// 参数 t 为只有已发布的事项、缺少物理行时的测试上下文。
+// 返回值 无。涉及真正登记冲突的复合句仍保留。
+func TestJointUnitProofDoesNotBecomeConfirmedWithoutOriginal(t *testing.T) {
+	issue := Issue{RuleID: UnitInformationRuleID, Source: "summary", Status: "confirmed", Message: jointUnitProofV41}
+	if !unitSelectionNeedsProof(issue) {
+		t.Fatal("明确缺登记依据的合句不能作已确认缺陷")
+	}
+	issue.Message = strings.TrimSuffix(issue.Message, "。") + "，登记资料已证实选项与法人类型冲突。"
+	if unitSelectionNeedsProof(issue) {
+		t.Fatal("应保留句中独立的已证实冲突")
+	}
+}

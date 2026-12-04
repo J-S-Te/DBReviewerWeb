@@ -161,3 +161,20 @@ func repairMissingComparison(ctx context.Context, wire []byte, sources []prepare
 		return hasInvalidReviewEvidence(*results), err
 	}}
 }
+
+// scopeFollowupVerifiedReportItems 用途 为已有双边单位比较的请求补入已确证的独立报告单位核对。
+// 参数 ctx、input、doc、unit、sources 为续审上下文、模型范围、同版报告、绑定单位和当前证据。
+// 返回值 可以直接复用的报告结果，其他规则仍使用原有的模型与检查点。
+func scopeFollowupVerifiedReportItems(ctx context.Context, input *reviewFollowup, doc Document,
+	unit Unit, sources []preparedSource) []Result {
+	items := scopeFollowupReportReuse(ctx, input)
+	if !slices.Contains(input.ServerComparisons, UnitInformationRuleID) ||
+		slices.Contains(input.ServerItems, UnitInformationRuleID) {
+		return items
+	}
+	if item, ok := plannedUnitReportCheck(doc, unit, sources); ok {
+		input.ServerItems = append(input.ServerItems, item.RuleID)
+		return append(items, item)
+	}
+	return items
+}

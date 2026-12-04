@@ -24,6 +24,16 @@ var topologyCountZoneLabel = regexp.MustCompile(
 
 var topologyInventoryNodeCount = regexp.MustCompile(`(?:等)?\s*[0-9]+\s*(?:个)?(?:节点|类设备)$`)
 
+var topologyCountInventoryZone = regexp.MustCompile(
+	`^([\p{Han}A-Za-z0-9_-]{1,13}?(?:区域|分区|网段|机房|区)|DMZ)(?:内)?(?:包含|包括)([^，,。；;：:\n]+)[。.]?$`)
+var topologyCountInventoryNamedGap = regexp.MustCompile(
+	`^(?:(?:定级)?报告第\s*[1-9][0-9]*\s*段)?(?:拓扑图中(?:的)?|图中)([^，,。；]+?)等(?:节点|设备|组件)(?:的)?` +
+		`(?:实际)?(?:数量|台数)(?:不可辨|无法辨认|未标注|不清)[，,](?:需|须)(?:人工)?(?:确认|复核)` +
+		`(?:实际)?(?:资产|设备|节点)?(?:数量|台数)[。.]?$`)
+var topologyCountInventoryGenericGap = regexp.MustCompile(
+	`^(?:拓扑图中|图中)(?:仅|只)(?:标出|列出|标明)(?:资产|设备)(?:组)?名称(?:与|和|及)(?:组件名|设备名)[，,]` +
+		`(?:未见可逐一辨认的数量|未标注实际数量)[，,](?:需|须)(?:人工)?(?:复核|核对|确认)(?:实际)?(?:台数|数量)[。.]?$`)
+
 type topologyCountGap struct {
 	position   int
 	image      Evidence
@@ -186,7 +196,7 @@ func pendingTopologyCountGap(position int, finding reviewFinding) (topologyCount
 		}
 	}
 	if key == "" {
-		names, key, gap.zone = citedTopologyInventory(gap.image.Quote, finding.Text)
+		names, key, gap.zone = matchingTopologyInventory(gap.image, finding.Text)
 		if key == "" {
 			names, key = topologyDeviceSet(finding.Subject)
 			if key == "" || !topologyImageNames(gap.image, names) {
@@ -219,6 +229,31 @@ func pendingTopologyCountGap(position int, finding reviewFinding) (topologyCount
 		gap.textSource = ref.Location
 	}
 	return gap, gap.image.Location != ""
+}
+
+// matchingTopologyInventory 用途 核对案语描述的范围是否对应同一裁切的设备清单。
+// 参数 ref 为真实图像观察，message 为只描述数量缺证的案语。
+// 返回值 设备名称、比较键及实际分区。无法确认同一清单时均为空。
+func matchingTopologyInventory(ref Evidence, message string) ([]string, string, string) {
+	names, key, zone := citedTopologyInventory(ref.Quote, message)
+	if key != "" || ref.VisualRegionID == "" {
+		return names, key, zone
+	}
+	inventory := topologyCountInventoryZone.FindStringSubmatch(strings.TrimSpace(ref.Quote))
+	if len(inventory) == 0 {
+		return nil, "", ""
+	}
+	names, key = topologyDeviceSet(strings.TrimSuffix(strings.TrimSpace(inventory[2]), "."))
+	if len(names) < 2 {
+		return nil, "", ""
+	}
+	message = strings.TrimSpace(message)
+	named := topologyCountInventoryNamedGap.FindStringSubmatch(message)
+	if topologyCountInventoryGenericGap.MatchString(message) || len(named) != 0 &&
+		slices.ContainsFunc(names, func(name string) bool { return comparable(name) == comparable(named[1]) }) {
+		return names, key, inventory[1]
+	}
+	return nil, "", ""
 }
 
 // citedTopologyInventory 用途 以原图观察中的设备清单对照模型点名的同组设备。
@@ -399,7 +434,7 @@ func repeatedTopologyCountSummary(line string, gaps []topologyCountGap, doc Docu
 	return slices.ContainsFunc(gaps, func(gap topologyCountGap) bool {
 		zone, key := "", named
 		if named == "" {
-			_, key, zone = citedTopologyInventory(gap.image.Quote, line)
+			_, key, zone = matchingTopologyInventory(gap.image, line)
 		}
 		if len(explicitZone) != 0 {
 			zone = explicitZone[1]

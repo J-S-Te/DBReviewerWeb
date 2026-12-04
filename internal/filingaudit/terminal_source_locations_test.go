@@ -104,3 +104,56 @@ func TestTerminalMatrixAdvicePreservesDifferentReportScope(t *testing.T) {
 		t.Fatalf("相同编号的另一份报告或不相关段落不能并入：%+v %+v", two, outside)
 	}
 }
+
+// TestTerminalReportSummaryUsesCorroboratedParagraphs 用途 检验无引文的摘要只链接到确有对应内容的原文。
+// 参数 t 为实填描述和不同规模原文的测试上下文。
+// 返回值 无。
+func TestTerminalReportSummaryUsesCorroboratedParagraphs(t *testing.T) {
+	doc := terminalOrdinalFixture(report, "报告.docx", "（一）责任主体",
+		"网络运营中心负责运行维护。", "（四）承载数据",
+		"业务记录存储量1.5GB，月增长0.02GB。", "月增长2GB。")
+	const describing = "第4段仅列业务记录及1.5GB、月增长0.02GB，未说明存储位置。"
+	const wrongParagraph = "第5段仅列业务记录及1.5GB、月增长0.02GB，未说明存储位置。"
+	const role = "数据责任仅见第2段运维部门“网络运营中心”，未逐类写明管理责任，待核。"
+	for _, scenario := range []struct {
+		summary   string
+		paragraph int
+	}{{describing, 4}, {wrongParagraph, 0}, {role, 2}} {
+		checks := []Result{{RuleID: carriedDataRuleID, Status: "manual", Message: scenario.summary}}
+		issues := PublishTerminalAuditIssues(checks, nil, []Document{doc})
+		AttachWordEvidenceAnchors([]Document{doc}, checks, nil, issues)
+		if len(issues) != 1 || len(issues[0].Evidence) != 0 {
+			t.Fatalf("待核口径和结论证据不能被导航改变：%+v", issues)
+		}
+		locations := issues[0].ReviewLocations
+		if scenario.paragraph != 0 &&
+			(len(locations) != 1 || locations[0].WordAnchor.Paragraph != scenario.paragraph) ||
+			scenario.paragraph == 0 && len(locations) != 0 {
+			t.Errorf("只应跳到有相同原文的段落：%s %+v", scenario.summary, locations)
+		}
+	}
+}
+
+// TestTerminalCertificateContentsFollowTheSameImage 用途 验证证明图核对要求跟随原件卡且与处理顺序无关。
+// 参数 t 为同一平台和其他平台案语的测试上下文。
+// 返回值 无。
+func TestTerminalCertificateContentsFollowTheSameImage(t *testing.T) {
+	doc := terminalOrdinalFixture(form, "备案表.docx", "表四 新技术新应用情况",
+		"是否采用云计算技术：☑是 □否", "平台名称_测试行业云_", "云平台的备案证明", "")
+	doc.Lines[4].CertificateTechnology = "cloud"
+	doc.Lines[4].CertificateSlot = "第 4 段"
+	for _, example := range []struct {
+		platform string
+		want     int
+	}{{"测试行业云", 1}, {"其他平台", 2}} {
+		explanation := "图中备案编号、平台名称和等级无法读取，无法核对其与" + example.platform + "是否对应。"
+		checks := []Result{{RuleID: "filing_certificate", Status: "manual", Message: explanation + "\n" + orphanProofReview}}
+		issues := PublishTerminalAuditIssues(checks, nil, []Document{doc})
+		AttachWordEvidenceAnchors([]Document{doc}, checks, nil, issues)
+		if len(issues) != example.want || example.want == 1 && (issues[0].Status != "pending" ||
+			issues[0].Field != "cloud_certificate_content" || !strings.Contains(issues[0].Message, "备案编号") ||
+			len(issues[0].Evidence) != 1 || issues[0].Evidence[0].WordAnchor.Paragraph != 5) {
+			t.Errorf("复核案语应只归并到同平台的原图：%s %+v", example.platform, issues)
+		}
+	}
+}

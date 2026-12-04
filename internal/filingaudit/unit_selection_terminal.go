@@ -24,6 +24,20 @@ var industryRecapStart = regexp.MustCompile(`^(?:备案表)?表一13(?:行业类
 var industryCountRecap = regexp.MustCompile(
 	`^(?:仅据本轮摘录无法确认是否另有勾选|本轮摘录未见其余选项无法确认是否仅勾选一项|其余分段未见勾选标记待核对是否仅此一项)$`)
 
+var jointUnitSelectionProof = regexp.MustCompile(
+	`^(?:备案表)?表一12(?:单位类型|单位类别)(?:仅勾选|勾选|实填)(☑[1-49][\p{Han}]+?)` +
+		`(?:备案表)?表一13(?:行业类别|行业类型)(?:仅勾选|勾选|实填)(☑[0-9]{2,3}[\p{Han}a-z]+?)` +
+		`(?:而)?单位名称(?:为|是)?([\p{Han}a-z0-9]+?)(?:三者)?` +
+		`(?:缺少|缺乏)(?:同一备案法人的)?登记性质(?:与|和|及)行业依据` +
+		`(?:(?:需|请)(?:按|依据)(?:营业执照等)?登记(?:信息|资料)(?:核对|核实)(?:勾选|选项)?)?$`)
+
+// jointUnitSelectionProofParts 用途 识别只陈述两个选项均缺业务证明的整句。
+// 参数 message 为旧汇总或结构化审核说明。
+// 返回值 实际单位类型引文、行业引文和点名法人，不符合纯缺证口径时为空。
+func jointUnitSelectionProofParts(message string) []string {
+	return jointUnitSelectionProof.FindStringSubmatch(unitSelectionComparisonText(auditIssueTextKey(message)))
+}
+
 // reconcileUnitSelectionTerminalSummary 用途 将同一物理栏的模型复述及补正动作归回字段卡。
 // 参数 check 为单位信息终态规则，docs 为用于本次预审的完整原件。
 // 返回值 无。证明范围不唯一时保留原有待核和问题。
@@ -45,11 +59,48 @@ func reconcileUnitSelectionTerminalSummary(check *Result, docs []Document) {
 		return
 	}
 	names := identityFieldReadings(doc, filingUnitNameSpec)
-	for _, field := range []unitSelectionField{unitTypeSelection, unitIndustrySelection} {
-		row := readUnitSelectionRow(doc, tables[0], field)
+	rows := [2]unitSelectionRow{
+		readUnitSelectionRow(doc, tables[0], unitTypeSelection),
+		readUnitSelectionRow(doc, tables[0], unitIndustrySelection),
+	}
+	if len(names) == 1 && rows[0].complete && len(rows[0].marks) == 1 &&
+		rows[1].complete && len(rows[1].marks) == 1 {
+		reconcileJointUnitSelectionProof(check, rows, names[0])
+	}
+	for _, row := range rows {
 		if row.complete && len(row.marks) == 1 {
 			reconcileUnitSelectionField(check, row, names)
 		}
+	}
+}
+
+// reconcileJointUnitSelectionProof 用途 把合写的两个证据不足事项拆回各自物理栏。
+// 参数 check 为单位信息结果，rows 为同表唯一完整的两栏，name 为同表的实际法人名称。
+// 返回值 无。只有整句与两项勾选和法人一致时才归并相关纯补正动作。
+func reconcileJointUnitSelectionProof(check *Result, rows [2]unitSelectionRow, name identityFieldReading) {
+	marks := []Evidence{rows[0].marks[0], rows[1].marks[0]}
+	unit, industry := unitSelectionComparisonText(marks[0].Quote), unitSelectionComparisonText(marks[1].Quote)
+	matches := func(text string) bool {
+		parts := jointUnitSelectionProofParts(text)
+		return len(parts) == 4 && parts[1] == unit && parts[2] == industry && parts[3] == comparable(name.text)
+	}
+	lines := protectionMessageLines(check.Message)
+	remaining := slices.DeleteFunc(slices.Clone(lines), matches)
+	findings := slices.DeleteFunc(slices.Clone(check.findings), func(finding reviewFinding) bool {
+		return finding.ForRule == "" && finding.TerminalIdentity == "" && finding.Source != "human" &&
+			(finding.Field == "" || unitSelectionFieldMatches(finding.Field, rows[0].field) ||
+				unitSelectionFieldMatches(finding.Field, rows[1].field)) &&
+			matches(finding.Text) && unitSelectionProofRefs(finding.Evidence, marks, name)
+	})
+	if len(remaining) == len(lines) && len(findings) == len(check.findings) {
+		return
+	}
+	remaining = slices.DeleteFunc(remaining, func(line string) bool {
+		return auditIssueTextKey(line) == "按登记性质和行业重新确认表一1213的勾选"
+	})
+	check.Message, check.findings = strings.Join(remaining, "\n"), findings
+	for _, row := range rows {
+		appendUnitSelectionProof(check, row)
 	}
 }
 
@@ -140,25 +191,33 @@ func unitSelectionFindingInScope(finding reviewFinding, row unitSelectionRow, na
 		!unitSelectionFieldMatches(finding.Field, row.field) {
 		return false
 	}
-	mark := row.marks[0]
-	found := false
-	for _, ref := range finding.Evidence {
-		if ref.materialKey() != mark.materialKey() || ref.Kind == "image" || ref.Kind == "image_location" {
+	return unitSelectionProofRefs(finding.Evidence, row.marks, name)
+}
+
+// unitSelectionProofRefs 用途 校验待归并事项的实际选项与同表身份出处。
+// 参数 refs 为事项的引文，marks 为需覆盖的勾选原文，name 为可引用的同表单位证据。
+// 返回值 各实际勾选均被引用且不引入其他材料或证据时为真。
+func unitSelectionProofRefs(refs, marks []Evidence, name identityFieldReading) bool {
+	found := make(map[int]bool, len(marks))
+	for _, ref := range refs {
+		if ref.materialKey() != marks[0].materialKey() || ref.Kind == "image" || ref.Kind == "image_location" {
 			return false
 		}
-		if ref.Location == mark.Location &&
-			strings.Contains(unitSelectionComparisonText(ref.Quote), unitSelectionComparisonText(mark.Quote)) {
-			found = true
+		index := slices.IndexFunc(marks, func(mark Evidence) bool {
+			return ref.Location == mark.Location && strings.Contains(
+				unitSelectionComparisonText(ref.Quote), unitSelectionComparisonText(mark.Quote))
+		})
+		if index >= 0 {
+			found[index] = true
 			continue
 		}
-		if slices.ContainsFunc(name.evidence, func(e Evidence) bool {
+		if !slices.ContainsFunc(name.evidence, func(e Evidence) bool {
 			return e.Location == ref.Location && comparable(e.Quote) == comparable(ref.Quote)
 		}) {
-			continue
+			return false
 		}
-		return false
 	}
-	return found
+	return len(found) == len(marks)
 }
 
 // unitSelectionFieldMatches 用途 兼容同一字段在历史结构化回包中的名称。

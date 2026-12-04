@@ -670,7 +670,13 @@ func (d *DeepSeek) requestFollowupGroup(ctx context.Context, file reviewedDocume
 	sources := selectGroupSources(allSources, group, needed)
 	last.Sources = sourcePrompts(sources)
 	serverComparisons := d.scopeFollowupLocalChecks(&last, file.doc, forms, sources)
-	serverItems := scopeFollowupReportReuse(ctx, &last)
+	serverItems := scopeFollowupVerifiedReportItems(ctx, &last, file.doc, unit, sources)
+	if len(rules) == 1 && rules[0].ID == UnitInformationRuleID && len(serverItems) == 1 && len(serverComparisons) == 1 {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return []Result{mergeFollowupRule(serverItems[0], serverComparisons[0])}, nil
+	}
 	legacyInput, legacySources := last, sources
 	gradeForms := forms
 	if group.id == "protection" {
