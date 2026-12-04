@@ -48,15 +48,19 @@ test('字段进度区分同范围的多个字段并计算待核数', () => {
     { ...identity, ruleId: 'system_information', key: 'system_name', status: 'insufficient_evidence' },
     { ...identity, scopeKey: undefined, status: 'checked' },
   ]
-  assert.deepEqual(precheckFieldProgress(fields), { total: 5, checked: 3, remaining: 2, evidencePending: 1, executionPending: 1 })
+  assert.deepEqual(precheckFieldProgress(fields), { total: 6, checked: 4, remaining: 2, evidencePending: 1, executionPending: 1 })
 })
 
-test('相同字段和范围只计一次，冲突状态仍需核实，历史数据不生成进度', () => {
+test('同范围重复回执只计一次，无范围的独立明细分别统计', () => {
   const identity = { ruleId: 'carried_data', key: 'data_scale', scopeKey: 'filing_form:1', status: 'checked' }
   const review = { ...identity, status: 'insufficient_evidence' }
   assert.deepEqual(precheckFieldProgress([review, identity, identity]),
     { total: 1, checked: 0, remaining: 1, evidencePending: 1, executionPending: 0 })
-  assert.equal(precheckFieldProgress([{ ...identity, scopeKey: undefined }]), undefined)
+  const firstTopology = { ruleId: 'assets', key: 'topology_count', status: 'insufficient_evidence' }
+  const secondTopology = { ...firstTopology, status: 'execution_failed' }
+  const date = { ruleId: 'classification_date', key: 'report_date', status: 'checked' }
+  assert.deepEqual(precheckFieldProgress([firstTopology, secondTopology, date]),
+    { total: 3, checked: 1, remaining: 2, evidencePending: 1, executionPending: 1 })
   assert.equal(precheckFieldProgress(undefined), undefined)
 })
 

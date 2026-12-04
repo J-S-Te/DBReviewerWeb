@@ -135,6 +135,9 @@ func verifiedFinding(rule string, raw aiFinding, index map[string]preparedSource
 	}
 	proof := verifyBaseAIItem(aiItem{RuleID: rule, Status: status, Message: message, Evidence: raw.Evidence}, index)
 	finding.Evidence = proof.Evidence
+	if rule == carriedDataRuleID && isCarriedDataPairField(finding.Field) {
+		return verifyCarriedDataPairFinding(finding, index), true
+	}
 	if rule == "business_description" && isFilingServiceQuantityField(finding.Field) {
 		// 已定位的实格由本地回执关闭，模型补查仍保留可定位的候选。
 		finding.Kind = "pending"

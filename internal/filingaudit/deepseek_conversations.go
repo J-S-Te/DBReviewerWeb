@@ -899,9 +899,20 @@ func checkedComparison(item aiItem, index map[string]preparedSource) (Result, er
 	if !hasSeparateMaterialSides(formRefs, reportRefs) {
 		result.Status, result.Message = "manual", invalidEvidenceMessage
 	} else if item.RuleID == "assets" || item.RuleID == "carried_data" {
+		if storageComparisonClaim(item) {
+			if !verifiedStoragePair(result.Evidence, index, claim == "conflict") {
+				result = reconcileFilingResult(result, []filingAdjustment{{
+					original: item.Message,
+					finding:  pendingCarriedDataPair(dataStorageField, result.Evidence),
+				}})
+			}
+			result.CrossMaterial = result.Status == "fail"
+			return result, nil
+		}
 		if refs := conflictingAssetDataObjects(result.Evidence, index); len(refs) != 0 {
 			return Result{RuleID: item.RuleID, Status: "manual", Evidence: refs,
-				Message: "双方实填的定级对象编号不同，须先确认材料归属后再比对。"}, nil
+				findings: routedAuditFacts(result),
+				Message:  "双方实填的定级对象编号不同，须先确认材料归属后再比对。"}, nil
 		}
 	} else if textualSealMatch {
 		result.Status = "pass"

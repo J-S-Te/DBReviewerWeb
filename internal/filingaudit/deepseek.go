@@ -533,7 +533,7 @@ func validateAIItems(raw []byte, sources []preparedSource, allowPartial bool) ([
 	return orderedRules(items, catalog), nil
 }
 
-// verifiedAIItem 保证通过或不通过只能基于可定位证据。
+// verifiedAIItem 用途 核验规则结论及独立发现，保留可归属的原件证据。
 // 参数 item、index 为模型的一项输出和对应输入出处。
 // 返回值 保留或降级为待人工核实的结果。
 func verifiedAIItem(item aiItem, index map[string]preparedSource) Result {
@@ -561,10 +561,17 @@ func verifiedAIItem(item aiItem, index map[string]preparedSource) Result {
 	changes = append(changes, unstructuredFilingAdjustments(result, index, len(item.Findings) > 0)...)
 	result = reconcileFilingResult(result, changes)
 	result = guardIdentityMessage(result)
+	result.findings = append(result.findings, routed...)
+	if result.Message == invalidEvidenceMessage && len(routed) != 0 {
+		lines := auditScopeMessageLines(item.Message)
+		if len(lines) == 1 && outdatedAuditReviewClaim(item.RuleID, "", lines[0], false) {
+			// 主规则可以缺少证据，已核实的归属规则原文仍能作为业务待核保留。
+			result.Message = routedAuditPendingMessage
+		}
+	}
 	result = guardAuditReviewScope(result)
 	result = guardTopologyAssetResult(result)
 	result = guardFilingCertificateStatus(guardUnusedBigData(result, index), index)
-	result.findings = append(result.findings, routed...)
 	return result
 }
 

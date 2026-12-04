@@ -461,7 +461,8 @@ func issueEvidence(evidence []Evidence, line string, single bool) []Evidence {
 // 参数 line 为移除编号后的原始结论行。
 // 返回值 该行不应成为独立问题时为真。
 func skipIssueLine(line string) bool {
-	return IsIncompleteRuleMessage(line) || strings.HasPrefix(line, "怎么处理") ||
+	return IsIncompleteRuleMessage(line) || strings.TrimRight(line, "。") == strings.TrimRight(routedAuditPendingMessage, "。") ||
+		strings.HasPrefix(line, "怎么处理") ||
 		strings.HasPrefix(line, "【建议") || strings.HasPrefix(line, "【已核对】") ||
 		strings.HasPrefix(line, "建议：") || strings.HasPrefix(line, "已在本机识别拓扑图中的文字标签") ||
 		strings.HasPrefix(line, topologyLocalReadSummary) || topologyStatusLine(line)

@@ -6,6 +6,7 @@ import (
 )
 
 const businessServiceScopeField = "business_service_scope_comparison"
+const routedAuditPendingMessage = "【待核实】已定位其他规则的相关原文，本规则的独立结论仍待核实。"
 
 // isFilingServicePresenceField 用途 判断字段是否属于表二 05 的两个实填框。
 // 参数 field 为模型结构化字段标识。
@@ -73,9 +74,9 @@ func outdatedAuditReviewClaim(rule, field, text string, cross bool) bool {
 	return appliesToTable10 && expectsOutsideParty
 }
 
-// guardAuditReviewScope 用途 移除已停止核对的模型说明和逐项发现。
-// 参数 result 为合并的模型审核结果。
-// 返回值 保留仍适用的报告正文和表内核对，唯一缺陷被移除时标记待核。
+// guardAuditReviewScope 用途 移除已停用的口径并保留归属变动事项的可定位原文。
+// 参数 result 为合并的模型审核结果及已经核验的引文。
+// 返回值 保留本规则的独立问题及待移交发现，结论无足够证据时待核。
 func guardAuditReviewScope(result Result) Result {
 	if !slices.Contains([]string{"assets", "filing_certificate", "business_description", carriedDataRuleID}, result.RuleID) {
 		return result
@@ -86,38 +87,156 @@ func guardAuditReviewScope(result Result) Result {
 	})
 	removed, hasFailure := len(findings) != len(result.findings), false
 	var kept []string
-	for _, line := range strings.FieldsFunc(result.Message, func(r rune) bool { return strings.ContainsRune("。；;\n", r) }) {
-		line = strings.TrimSpace(line)
-		if outdatedAuditReviewClaim(result.RuleID, "", line, false) &&
-			!slices.ContainsFunc(findings, func(finding reviewFinding) bool {
-				return (finding.Field == businessServiceScopeField || isFilingServiceQuantityField(finding.Field)) &&
-					auditIssueTextKey(finding.Text) == auditIssueTextKey(line)
-			}) {
+	var reassigned []Evidence
+	for _, finding := range routedAuditFacts(result) {
+		reassigned = append(reassigned, finding.Evidence...)
+	}
+	for _, line := range auditScopeMessageLines(result.Message) {
+		preserve := slices.ContainsFunc(findings, func(finding reviewFinding) bool {
+			return (finding.Field == businessServiceScopeField || isFilingServiceQuantityField(finding.Field)) &&
+				auditIssueTextKey(finding.Text) == auditIssueTextKey(line)
+		})
+		if outdatedAuditReviewClaim(result.RuleID, "", line, false) && !preserve {
+			if candidate, ok := legacyRoutedAuditFact(result.Status, line, result.Evidence, findings); ok {
+				findings = append(findings, candidate)
+				reassigned = append(reassigned, candidate.Evidence...)
+			}
 			removed = true
 			continue
 		}
-		if line == "" {
-			continue
-		}
 		kept = append(kept, line+"。")
-		hasFailure = hasFailure || !protectionPendingLine(line) && !skipIssueLine(line) && containsOne(line,
-			[]string{"不一致", "不符合", "不提供", "不支持", "不相符", "缺陷", "缺失", "缺少", "漏填", "未填", "未发现", "空白", "冲突"})
+		hasFailure = hasFailure || auditScopeFailure(line)
 	}
 	if !removed {
 		return result
 	}
 	result.findings = findings
 	result.Message = strings.Join(kept, "\n")
-	hasFailure = hasFailure || slices.ContainsFunc(findings, func(finding reviewFinding) bool {
+	result.Evidence = slices.DeleteFunc(slices.Clone(result.Evidence), func(ref Evidence) bool {
+		return slices.Contains(reassigned, ref) && !slices.ContainsFunc(findings, func(finding reviewFinding) bool {
+			return finding.ForRule == "" && slices.Contains(finding.Evidence, ref)
+		})
+	})
+	return settleScopedAuditMessage(result, hasFailure, len(reassigned) != 0)
+}
+
+// settleScopedAuditMessage 用途 按当前规则仍有的独立证据和可移交事项收敛说明。
+// 参数 result 为过滤后的结论，hasFailure 表示仍有独立失败说明，reassigned 表示已移交部分证据。
+// 返回值 完整的规则结论，含可识别的业务待核或无有效证据的状态。
+func settleScopedAuditMessage(result Result, hasFailure, reassigned bool) Result {
+	hasFailure = hasFailure || slices.ContainsFunc(result.findings, func(finding reviewFinding) bool {
 		return finding.ForRule == "" && (finding.Kind == "defect" || finding.Kind == "cross_defect")
 	})
 	if result.Status == "fail" && !hasFailure || result.Message == "" {
 		result.Status, result.CrossMaterial = "manual", false
 	}
+	if reassigned && result.Status != "manual" && !hasAuditProof(result) {
+		result.Status, result.CrossMaterial, result.Message = "manual", false, ""
+	}
 	if result.Message == "" {
 		result.Message = invalidEvidenceMessage
+		if len(routedAuditFacts(result)) != 0 {
+			result.Message = routedAuditPendingMessage
+		}
 	}
 	return result
+}
+
+// auditScopeMessageLines 用途 拆分传统自由文本中明确属于不同字段的独立说明。
+// 参数 message 为模型返回的规则说明。
+// 返回值 可逐条判断归属的非空说明，保留同一问题内部的逗号。
+func auditScopeMessageLines(message string) []string {
+	var lines []string
+	for _, line := range strings.FieldsFunc(message, func(r rune) bool { return strings.ContainsRune("。；;\n", r) }) {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		// 只有左右各自形成问题且后项有独立报告编号时，逗号才是问题边界。
+		start := 0
+		for i, delimiter := range line {
+			if delimiter != '，' && delimiter != ',' {
+				continue
+			}
+			next := i + len(string(delimiter))
+			left := strings.TrimSpace(line[start:i])
+			right, _, _ := strings.Cut(strings.TrimSpace(line[next:]), "，")
+			right, _, _ = strings.Cut(right, ",")
+			code := issueCode.FindStringIndex(right)
+			if code == nil || code[0] != 0 || !auditScopeFailure(left) || !auditScopeFailure(right) ||
+				auditFactOwner("", left) == auditFactOwner("", right) {
+				continue
+			}
+			lines = append(lines, left)
+			start = next
+		}
+		line = strings.TrimSpace(line[start:])
+		lines = append(lines, line)
+	}
+	return lines
+}
+
+// auditScopeFailure 用途 判断结论片段是否独立表达了需要处理的问题。
+// 参数 line 为审核说明中的独立片段。
+// 返回值 具有明确异常语义且不是人工待核或建议时为真。
+func auditScopeFailure(line string) bool {
+	return !protectionPendingLine(line) && !skipIssueLine(line) && containsOne(line,
+		[]string{"不一致", "不符合", "不提供", "不支持", "不相符", "缺陷", "缺失", "缺少", "漏填", "未填", "未说明", "未发现", "空白", "冲突"})
+}
+
+// legacyRoutedAuditFact 用途 把没有结构化字段的旧式错归结论保留为可定位的待核事项。
+// 参数 status、line、refs 为当前审核状态、错归说明和已核原文，findings 为已登记的独立事项。
+// 返回值 有相关真实原文且未被结构化回执覆盖时，返回可移交的待核事项。
+func legacyRoutedAuditFact(status, line string, refs []Evidence, findings []reviewFinding) (reviewFinding, bool) {
+	if status != "fail" && status != "manual" {
+		return reviewFinding{}, false
+	}
+	owner := auditFactOwner("", line)
+	field, anchors := legacyAuditFactEvidenceScope(owner, comparable(line))
+	if field == "" || !auditScopeFailure(line) && !containsOne(line, []string{"待核", "需核", "需确认"}) {
+		return reviewFinding{}, false
+	}
+	evidence := slices.DeleteFunc(slices.Clone(refs), func(ref Evidence) bool {
+		return ref.Kind != "" || ref.AttachmentID == "" || ref.Location == "" ||
+			!containsOne(comparable(ref.Quote), anchors)
+	})
+	if len(evidence) == 0 || slices.ContainsFunc(findings, func(finding reviewFinding) bool {
+		return finding.ForRule == owner && finding.Field == field && sameIssueEvidenceLocations(finding.Evidence, evidence)
+	}) {
+		return reviewFinding{}, false
+	}
+	return reviewFinding{ForRule: owner, Field: field, Kind: "pending",
+		Text: strings.TrimPrefix(line, "【待核实】"), Evidence: evidence}, true
+}
+
+// legacyAuditFactEvidenceScope 用途 确定旧式共享事实的字段名和相关原文范围。
+// 参数 owner、text 为规则归属和已经标准化的旧式说明。
+// 返回值 现有字段键及原件匹配需要的关键词，无可判断字段时皆为空。
+func legacyAuditFactEvidenceScope(owner, text string) (string, []string) {
+	switch owner {
+	case carriedDataRuleID:
+		field := carriedDataClaimField(text, false)
+		if field == dataCallFlowField {
+			return field, []string{"调用", "调取", "流转", "交换", "共享", "流入", "流出"}
+		}
+		storage := []string{"存储", "主库", "备份"}
+		if !containsOne(text, storage) {
+			return "", nil
+		}
+		if field == "" {
+			field = "report_data_storage_scope"
+		}
+		return field, storage
+	case "assets":
+		bigData, cloud := strings.Contains(text, "大数据"), strings.Contains(text, "云计算")
+		if bigData && !cloud {
+			return bigDataAdoptionField, []string{"大数据"}
+		}
+		if cloud && !bigData {
+			return cloudAdoptionField, []string{"云计算"}
+		}
+	}
+	return "", nil
 }
 
 // verifyBusinessServiceScope 用途 为服务语义差异核验双方原件和实际定级对象。

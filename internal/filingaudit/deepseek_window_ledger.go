@@ -11,7 +11,7 @@ import (
 	"unicode/utf8"
 )
 
-const windowLedgerProtocol = "text-window-ledger-v1"
+const windowLedgerProtocol = "text-window-ledger-v2"
 const documentWindowDuty = "independent_window_review"
 
 // WindowReviewCoverage 保存一个分块的原文、共同阅读关系及审核义务的脱敏回执。
@@ -290,33 +290,53 @@ func parsedWindowObligations(raw []byte, rules []Rule) (map[string]aiItem, bool)
 	return items, unexpected
 }
 
-// windowResponseClaimsInScope 用途 检查主结论和每条独立发现的引文都来自本轮实际送出的范围。
+// windowResponseClaimsInScope 用途 用正式发布的归属校验核对窗口主结论和独立发现。
 // 参数 item、sources 为结构化回包条目与本轮发送的原文和定位。
-// 返回值 所有主结论引文和所提独立发现均能由既有证据门禁处理时为真。
+// 返回值 回执全部使用本窗口可用引文且独立发现可由相应规则处理时为真。
 func windowResponseClaimsInScope(item aiItem, sources []preparedSource) bool {
+	if len(item.Findings) > 64 {
+		return false
+	}
 	index := make(map[string]preparedSource, len(sources))
 	for _, source := range sources {
 		index[source.Prompt.ID] = source
 	}
-	validCitations := func(citations []aiCitation) bool {
-		fillGroupShortQuotes(citations, index)
-		return !slices.ContainsFunc(citations, func(citation aiCitation) bool {
-			source, found := index[citation.SourceID]
-			return !found || !modelCitationInRule(item.RuleID, citation, source)
-		})
-	}
-	if len(item.Findings) > 64 || !validCitations(item.Evidence) {
-		return false
-	}
+	routedCitations := make(map[aiCitation]bool)
 	for _, finding := range item.Findings {
-		if !validCitations(finding.Evidence) {
+		fillGroupShortQuotes(finding.Evidence, index)
+		if routed, handled := verifyRoutedAuditFact(item.RuleID, finding, index); handled {
+			if routed.ForRule == "" || !windowFindingCitationsInScope(item.RuleID, routed.ForRule, finding.Evidence, index) {
+				return false
+			}
+			for _, citation := range finding.Evidence {
+				routedCitations[citation] = true
+			}
+			continue
+		}
+		if !windowFindingCitationsInScope(item.RuleID, item.RuleID, finding.Evidence, index) {
 			return false
 		}
 		if _, verified := verifiedFinding(item.RuleID, finding, index); !verified {
 			return false
 		}
 	}
-	return true
+	fillGroupShortQuotes(item.Evidence, index)
+	return !slices.ContainsFunc(item.Evidence, func(citation aiCitation) bool {
+		return !routedCitations[citation] && !modelCitationInRule(item.RuleID, citation, index[citation.SourceID])
+	})
+}
+
+// windowFindingCitationsInScope 用途 排除错引文并允许已归属事项引用其主责提供的同窗口出处。
+// 参数 rule、owner 为回包规则和实际主责，citations、index 为发现引文及本窗送审出处。
+// 返回值 每条引文将在回包规则或其已验证归属内时为真。
+func windowFindingCitationsInScope(rule, owner string, citations []aiCitation,
+	index map[string]preparedSource,
+) bool {
+	return !slices.ContainsFunc(citations, func(citation aiCitation) bool {
+		source, found := index[citation.SourceID]
+		return !found || !modelCitationInRule(rule, citation, source) &&
+			!modelCitationInRule(owner, citation, source)
+	})
 }
 
 // windowVerifiedOutcome 用途 应用窗口证据作用域核查并区分有效业务待核及技术结果缺项。

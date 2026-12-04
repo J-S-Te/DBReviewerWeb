@@ -88,7 +88,11 @@ func assetDataComparisonRepair(raw, wire []byte, sources []preparedSource,
 // 参数 rule、claim 为目标规则与引文有误的跨材料比较。
 // 返回值 唯一可定位字段及是否可安全缩小重试范围。
 func assetDataRepairField(rule string, claim aiItem) (assetDataEvidenceField, bool) {
-	field, ok := matchAssetDataField(rule, claim.Message)
+	fieldID := claim.Message
+	if rule == carriedDataRuleID && carriedDataClaimField(claim.Message, true) == dataStorageField {
+		fieldID = dataStorageField
+	}
+	field, ok := matchAssetDataField(rule, fieldID)
 	if !ok {
 		return assetDataEvidenceField{}, false
 	}
@@ -179,7 +183,7 @@ func validateAssetDataRepair(raw []byte, rule string, field assetDataEvidenceFie
 	}
 	index := assetDataComparisonIndex(sources)
 	if claim.Status != "unresolved" {
-		actual, known := matchAssetDataField(rule, claim.Message)
+		actual, known := assetDataRepairField(rule, claim)
 		if !known || actual.id != field.id || !assetDataRepairCitations(claim, rule, field, index) {
 			return Result{}, modelIncomplete
 		}
@@ -194,13 +198,12 @@ func validateAssetDataRepair(raw []byte, rule string, field assetDataEvidenceFie
 	return checked, nil
 }
 
-// assetDataRepairCitations 用途 核实定向引文确实落在本轮字段，保持两侧存储用途口径一致。
+// assetDataRepairCitations 用途 核实定向引文确实落在本轮字段。
 // 参数 claim、rule、field、index 为模型比较、本轮规则和字段、原件来源索引。
-// 返回值 引文均与字段相关且没有已明确的存储用途冲突时为真。
+// 返回值 引文均与指定字段相关时为真，由普通比较入口集中核对存储口径。
 func assetDataRepairCitations(claim aiItem, rule string, field assetDataEvidenceField,
 	index map[string]preparedSource,
 ) bool {
-	storageRoles := make(map[string]storageUse)
 	for _, citation := range claim.Evidence {
 		source, found := index[citation.SourceID]
 		quote := strings.Join(strings.Fields(citation.Quote), " ")
@@ -211,22 +214,15 @@ func assetDataRepairCitations(claim aiItem, rule string, field assetDataEvidence
 		if !known {
 			actual, known = matchAssetDataField(rule, source.Prompt.Text)
 		}
-		if !known || actual.id != field.id {
+		storageReference := field.id == dataStorageField && explicitStorageUse(source.Prompt.Text) != 0
+		if field.id == dataStorageField && !literalAuditSourceQuote(source, quote) {
 			return false
 		}
-		if field.id == dataStorageField {
-			role := explicitStorageUse(quote)
-			if role == 0 {
-				role = explicitStorageUse(source.Prompt.Text)
-			}
-			category := source.Prompt.Category
-			storageRoles[category] |= role
-			if storageRoles[category] == storagePrimary|storageBackup {
-				return false
-			}
+		if (!known || actual.id != field.id) && !storageReference {
+			return false
 		}
 	}
-	return storageRoles[form] == storageRoles[report]
+	return true
 }
 
 type storageUse uint8
