@@ -50,7 +50,8 @@ func PlanAuditSubchecks(docs []Document, unit Unit) []AuditSubcheck {
 	plan = append(plan, planIdentitySubchecks(original, unit)...)
 	plan = append(plan, planObjectNumberSubchecks(docs)...)
 	plan = append(plan, planFilingDetailSubchecks(docs)...)
-	return append(plan, planFilingBranchSubchecks(docs)...)
+	plan = append(plan, planFilingBranchSubchecks(docs)...)
+	return append(plan, planFilingTableCoverage(docs, unit)...)
 }
 
 // formDateSubcheck 用途 独立核验同一备案表的定级时间和填表日期。

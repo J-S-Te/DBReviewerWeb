@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-const localAuditScopeVersion = "local-filing-field-scope-v2"
+const localAuditScopeVersion = "local-filing-field-scope-v3"
 const localCrossAuditScopeVersion = "local-cross-material-scope-v2"
 
 const serverComparisonPrompt = "\n若有 serverComparisons，所列规则的跨材料比较由服务端完成。" +
@@ -75,7 +75,8 @@ func settledFilingAuditField(check AuditSubcheck) bool {
 // 参数 field 为本地审核回执的字段标识。
 // 返回值 仅完成表内核对、必须保留语义及跨材料任务时为真。
 func isLocalFilingFieldOnly(field string) bool {
-	if strings.HasPrefix(field, filingFormBranchPrefix) {
+	if strings.HasPrefix(field, filingFormBranchPrefix) ||
+		strings.HasPrefix(field, filingTableCountPrefix) {
 		return true
 	}
 	switch field {

@@ -41,7 +41,7 @@ const auditSystemPrompt = `审核范围仅限定级报告和备案表。只依�
 普通业务系统上云以实际提供业务功能的系统为定级对象。按客户角色核对所用平台、本系统在云上的区域及业务边界。云平台的备案信息和等级只对应平台，本系统等级仍按自身业务信息和系统服务确定。
 非云部署按实际机房、托管地点和网络责任审核。明确未采用云计算时，云计算分支不适用，仍核对其他实际采用的技术。仅使用云存储、备份、外部云接口，或材料名称含“云”时，均不足以推定业务系统整体上云或为云服务商。
 确认私有云仅自用时按表四模板核对云服务商和云服务客户两侧职责。按平台与业务系统的实际边界和角色分别比较，不能因单位相同就合并对象。
-场景依据不足时写明需核实的对象、部署区域或责任关系，继续核对其余可见内容。只引用实际证据，不从术语或例子推定必有某个区域、角色或设备。` + structuredFindingsPrompt
+场景依据不足时写明需核实的对象、部署区域或责任关系，继续核对其余可见内容。只引用实际证据，不从术语或例子推定必有某个区域、角色或设备。` + "\n" + filingTableCountPrompt + structuredFindingsPrompt
 
 const maxConcurrentModelRequests = 2
 
@@ -456,6 +456,7 @@ func validateAIItems(raw []byte, sources []preparedSource, allowPartial bool) ([
 // 参数 item、index 为模型的一项输出和对应输入出处。
 // 返回值 保留或降级为待人工核实的结果。
 func verifiedAIItem(item aiItem, index map[string]preparedSource) Result {
+	item = releaseFilingTableCountsToLocal(item)
 	result := verifyBaseAIItem(item, index)
 	var changes []filingAdjustment
 	for _, raw := range item.Findings[:min(64, len(item.Findings))] {
