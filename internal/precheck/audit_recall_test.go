@@ -176,10 +176,19 @@ func TestModelPassCannotCoverLocalDateMismatch(t *testing.T) {
 	if err != nil || result.coverage == nil {
 		t.Fatalf("预审未发布核验结果：%+v，%v", result, err)
 	}
-	if len(result.coverage.Subchecks) != 4 {
-		t.Fatalf("预期三个日期和一个拓扑核验项：%+v", result.coverage.Subchecks)
+	var original []filingaudit.AuditSubcheck
+	var tableCount int
+	for _, check := range result.coverage.Subchecks {
+		if strings.HasPrefix(check.Key, "filing_table_") && strings.HasSuffix(check.Key, "_count") {
+			tableCount++
+		} else {
+			original = append(original, check)
+		}
 	}
-	table, classification, commission := result.coverage.Subchecks[0], result.coverage.Subchecks[1], result.coverage.Subchecks[2]
+	if len(original) != 4 || tableCount != 6 {
+		t.Fatalf("预期三项日期、一项拓扑和六项整表回执：%+v", result.coverage.Subchecks)
+	}
+	table, classification, commission := original[0], original[1], original[2]
 	if table.Status != "checked" || classification.Status != "issue_found" || commission.Status != "checked" {
 		t.Fatalf("三个日期口径应有各自的核验状态：%+v", result.coverage.Subchecks)
 	}

@@ -40,6 +40,19 @@ func TestCoverageSeparatesTableAndCrossMaterialDates(t *testing.T) {
 	if err := json.Unmarshal(raw, &view); err != nil {
 		t.Fatal(err)
 	}
+	var legacyCount, tableCount int
+	for _, check := range view.Subchecks {
+		if strings.HasPrefix(check.Key, filingTableCountPrefix) {
+			tableCount++
+		} else {
+			view.Subchecks[legacyCount] = check
+			legacyCount++
+		}
+	}
+	view.Subchecks = view.Subchecks[:legacyCount]
+	if tableCount != 6 {
+		t.Fatalf("整表范围需要独立的六项回执，实得 %d", tableCount)
+	}
 	if len(view.Subchecks) != 4 {
 		t.Fatalf("表内一项和跨材料两项应独立入账，实得 %d", len(view.Subchecks))
 	}

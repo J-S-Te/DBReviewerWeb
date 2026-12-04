@@ -180,8 +180,12 @@ func recordRequiredFieldGaps(coverage *Coverage) {
 		if location == "" {
 			location = check.Title
 		}
+		reason := check.Title + "待人工核验"
+		if strings.HasPrefix(check.Key, filingTableCountPrefix) {
+			reason = check.Message
+		}
 		coverage.Add(Document{AttachmentID: target.AttachmentID, FileName: target.FileName, ScopeID: target.ScopeID},
-			location, check.Title+"待人工核验")
+			location, reason)
 	}
 }
 

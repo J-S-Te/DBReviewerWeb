@@ -188,6 +188,7 @@ func (d *DeepSeek) AssessWithCheckpoints(ctx context.Context, docs []Document, u
 	progress BatchProgress, store ReviewCheckpoints,
 ) (published BatchResult, modelErr error) {
 	var batch BatchResult
+	scopeDocs := docs
 	docs = slices.DeleteFunc(slices.Clone(docs), func(doc Document) bool {
 		return doc.Kind != form && doc.Kind != report
 	})
@@ -196,7 +197,7 @@ func (d *DeepSeek) AssessWithCheckpoints(ctx context.Context, docs []Document, u
 	}
 	batchModel := *d
 	batchModel.slots = make(chan struct{}, maxConcurrentModelRequests)
-	batchModel.localAuditPlan = localFilingAuditPlan(docs, unit)
+	batchModel.localAuditPlan = localFilingAuditPlan(scopeDocs, unit)
 	docs = suppressIndustryRemarksForModel(docs)
 	d = &batchModel
 	if len(d.localAuditPlan) != 0 {

@@ -56,22 +56,8 @@ var personalCountValue = regexp.MustCompile(`[0-9０-９]+(?:[.．][0-9０-９]+
 // 返回值 无，无法确认属于对应表时仍保留普通文字。
 func attachFilingFormRows(lines []Line, tables []wordtext.Table) {
 	for page, table := range tables {
-		caption := comparable(table.Caption)
-		var number int
-		switch {
-		case strings.HasPrefix(caption, "表一") && strings.Contains(caption, "单位基本情况"):
-			number = 1
-		case strings.HasPrefix(caption, "表二") && strings.Contains(caption, "定级对象情况"):
-			number = 2
-		case strings.HasPrefix(caption, "表三") && strings.Contains(caption, "定级对象定级情况"):
-			number = 3
-		case strings.HasPrefix(caption, "表四") && strings.Contains(caption, "新技术新应用场景"):
-			number = 4
-		case strings.HasPrefix(caption, "表五") && strings.Contains(caption, "定级对象提交材料情况"):
-			number = 5
-		case strings.HasPrefix(caption, "表六") && strings.Contains(caption, "数据摸底调查表"):
-			number = 6
-		default:
+		number := filingTableNumber(comparable(table.Caption))
+		if number == 0 {
 			continue
 		}
 		for _, row := range table.Rows {
@@ -88,6 +74,28 @@ func attachFilingFormRows(lines []Line, tables []wordtext.Table) {
 			}
 			lines[row[0].FirstParagraph].FormRow = &filingFormRow{Table: number, Page: page, Cells: fields}
 		}
+	}
+}
+
+// filingTableNumber 用途 从正式标题识别备案表表号。
+// 参数 caption 为去除排版间隔的已读标题。
+// 返回值 表一至表六的数字序号，无法识别时为零。
+func filingTableNumber(caption string) int {
+	switch {
+	case strings.HasPrefix(caption, "表一") && strings.Contains(caption, "单位基本情况"):
+		return 1
+	case strings.HasPrefix(caption, "表二") && strings.Contains(caption, "定级对象情况"):
+		return 2
+	case strings.HasPrefix(caption, "表三") && strings.Contains(caption, "定级对象定级情况"):
+		return 3
+	case strings.HasPrefix(caption, "表四") && strings.Contains(caption, "新技术新应用场景"):
+		return 4
+	case strings.HasPrefix(caption, "表五") && strings.Contains(caption, "定级对象提交材料情况"):
+		return 5
+	case strings.HasPrefix(caption, "表六") && strings.Contains(caption, "数据摸底调查表"):
+		return 6
+	default:
+		return 0
 	}
 }
 
