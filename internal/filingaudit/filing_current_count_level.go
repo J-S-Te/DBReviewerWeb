@@ -165,11 +165,13 @@ func locatedFilingCountEvidence(ref Evidence) bool {
 	return ref.AttachmentID != "" && ref.Location != "" && ref.Quote != ""
 }
 
-const r14SummaryReport = `(?:(?:定级)?报告(?:r14)?(?:结论表)?|r14(?:结论表)?)`
+const r14SummaryReport = `(?:(?:定级)?报告(?:r14)?(?:结论表)?|r14(?:结论表)?)(?:中|内)?`
 const r14SummaryGrade = `最终(?:安全)?(?:保护)?等级(?:实填值|实填格|实填内容|实填|值)?`
-const r14SummaryMissing = `(?:尚)?(?:未见(?:到)?|未读到|未找到|未定位|未填(?:写)?|缺少|缺失|为空|空白)`
+const r14SummaryMissing = `(?:尚)?(?:未(?:见(?:到)?|读到|找到|定位(?:到)?|填(?:写)?|提供|给出|` +
+	`列(?:明|出|示)|(?:写|载|注)明|记载|记录|显示|标注|明确|录入)|` +
+	`(?:没有|没)(?:给出|提供|填写|列明|记载|写明)|缺少|缺失|为空|空白)`
 const r14SummaryRemedy = `(?:(?:请)?(?:补充或核对|补充并核对|补填|补充|核对)` +
-	r14SummaryReport + r14SummaryGrade + `后?|与表一14(?:实填|所填)?(?:第[一二三四五1-5]级|分项等级)?比对)`
+	r14SummaryReport + r14SummaryGrade + `后?)`
 
 var missingR14Summary = regexp.MustCompile(`^` + r14SummaryReport + `(?:的)?(?:` +
 	r14SummaryMissing + r14SummaryGrade + `|` + r14SummaryGrade + r14SummaryMissing + `)$`)
@@ -178,6 +180,23 @@ var dependentR14Summary = regexp.MustCompile(
 	`^(?:无法(?:判断|核对|比对|确认)` + r14SummaryReport + r14SummaryGrade +
 		`(?:是否(?:同为|为|一致|相符)(?:第[一二三四五1-5]级)?)?|(?:怎么处理|处理建议|建议)?` +
 		r14SummaryRemedy + `)$`)
+
+var sameSentenceR14Comparison = regexp.MustCompile(
+	`^(?:(?:仍)?(?:待|需|请)(?:人工)?(?:核对|核实|确认|比对)(?:二者|两者|双方|两处)是否(?:一致|相符|同级)|` +
+		`(?:二者|两者|双方|两处)是否(?:一致|相符|同级)(?:仍)?待(?:人工)?(?:核实|核对|确认))$`)
+
+const r14SummaryItem = `(?:(?:备案表)?表一14(?:分项等级|实填1的级别|本次唯一对象等级)?与)?` +
+	r14SummaryReport + `(?:的)?` + r14SummaryGrade
+
+var pendingR14Summary = regexp.MustCompile(`^(?:` + r14SummaryItem +
+	`(?:的对应关系)?(?:仍|尚)?待(?:确认|核实|核对|比对)|(?:请|待|需)(?:确认|核实|核对|比对)` +
+	r14SummaryItem + `(?:是否(?:一致|相符|同级))?)$`)
+
+var r14FollowFormComparison = regexp.MustCompile(
+	`^与表一14(?:实填|所填)?(?:第[一二三四五1-5]级|分项等级)?比对$`)
+
+var sameSentenceR14FormLevel = regexp.MustCompile(
+	`^(?:备案表)?表一14(?:中)?(?:本次(?:唯一|同一)(?:定级)?对象|实填1的级别)(?:为|是)(第[一二三四五1-5]级)$`)
 
 // reconcileFilingCurrentReportLevel 用途 对账表一 14 已有的本地 R14 回执和模型摘要。
 // 参数 checks、plan 为待发布规则和从同一原件快照生成的字段回执。
@@ -205,7 +224,7 @@ func reconcileFilingCurrentReportLevel(checks []Result, plan []AuditSubcheck) {
 	if index < 0 || !currentReportLevelSummaryInScope(checks[index].Evidence, receipt.Evidence) {
 		return
 	}
-	clearProvenR14MissingSummary(&checks[index], receipt)
+	clearProvenR14Summary(&checks[index], receipt)
 }
 
 // currentReportLevelSummaryInScope 用途 防止用同一附件的其他范围或另一份报告证据结清摘要。
@@ -219,19 +238,23 @@ func currentReportLevelSummaryInScope(refs, proof []Evidence) bool {
 	})
 }
 
-// clearProvenR14MissingSummary 用途 删除被同一 R14 实填值证伪的缺失说明及其补填建议。
+// clearProvenR14Summary 用途 结清同一 R14 实填回执已覆盖的缺失或待核说明。
 // 参数 check、receipt 为已确认同范围的编号规则和本地等级回执。
 // 返回值 无，独立待核、缺陷和技术占位继续保留。
-func clearProvenR14MissingSummary(check *Result, receipt AuditSubcheck) {
-	message, changed := removeMissingR14Summary(check.Message)
+func clearProvenR14Summary(check *Result, receipt AuditSubcheck) {
+	gradeLabel := comparable(receipt.Evidence[0].Quote)
+	formLevel := levelValue(strings.TrimSuffix(gradeLabel, "定级对象数"))
+	message, changed := removeSettledR14Summary(check.Message, formLevel)
 	findings := make([]reviewFinding, 0, len(check.findings))
 	for _, finding := range check.findings {
-		if finding.ForRule != "" || (finding.Field != "" && finding.Field != filingCurrentReportLevelField) ||
+		levelFinding := finding.Field == "" || finding.Field == filingCurrentReportLevelField ||
+			finding.Field == finalProtectionComparisonField
+		if finding.ForRule != "" || !levelFinding ||
 			(len(finding.Evidence) != 0 && !currentReportLevelSummaryInScope(finding.Evidence, receipt.Evidence)) {
 			findings = append(findings, finding)
 			continue
 		}
-		if text, removed := removeMissingR14Summary(finding.Text); removed {
+		if text, removed := removeSettledR14Summary(finding.Text, formLevel); removed {
 			changed = true
 			finding.Text = text
 		}
@@ -250,30 +273,70 @@ func clearProvenR14MissingSummary(check *Result, receipt AuditSubcheck) {
 	updateR14ReconciledStatus(check)
 }
 
-// removeMissingR14Summary 用途 仅删除明确声称 R14 最终等级缺失的子句及由它引出的固定待核说明。
-// 参数 message 为同一问题卡或规则的说明。
-// 返回值 保留其余可独立判断的说明，以及是否移除了旧缺失结论。
-func removeMissingR14Summary(message string) (string, bool) {
+// removeSettledR14Summary 用途 仅删除明确指向 R14 最终等级的缺失、待核和相应的后续说明。
+// 参数 message、formLevel 为同一规则或问题卡的文字和已由物理表一 14 确认的级别。
+// 返回值 保留其余可独立判断的说明，以及是否移除了已结清的旧结论。
+func removeSettledR14Summary(message, formLevel string) (string, bool) {
 	clauses := strings.FieldsFunc(message, func(r rune) bool { return strings.ContainsRune("，,。；;\n", r) })
 	if !slices.ContainsFunc(clauses, func(clause string) bool {
-		return missingR14Summary.MatchString(comparable(issueStatusPrefix.ReplaceAllString(strings.TrimSpace(clause), "")))
+		return settledR14Claim(plainR14SummaryClause(clause))
 	}) {
 		return message, false
 	}
-	var lines []string
-	for _, line := range protectionMessageLines(message) {
-		parts := strings.FieldsFunc(line, func(r rune) bool { return strings.ContainsRune("，,。", r) })
-		kept := slices.DeleteFunc(slices.Clone(parts), func(clause string) bool {
-			plain := comparable(issueStatusPrefix.ReplaceAllString(strings.TrimSpace(clause), ""))
-			return missingR14Summary.MatchString(plain) || dependentR14Summary.MatchString(plain)
-		})
-		if len(kept) == len(parts) {
-			lines = append(lines, line)
-		} else if len(kept) != 0 {
-			lines = append(lines, strings.Join(kept, "，")+"。")
+	var sentences []string
+	lines := strings.FieldsFunc(message, func(r rune) bool { return strings.ContainsRune("。；;！？\n", r) })
+	for _, line := range lines {
+		next := removeSettledR14SentenceClauses(line, formLevel)
+		if next != "" {
+			sentences = append(sentences, next+"。")
 		}
 	}
-	return strings.Join(lines, "\n"), true
+	return strings.Join(sentences, "\n"), true
+}
+
+// removeSettledR14SentenceClauses 用途 对同一句中的明确等级事实、错误缺项与依赖该缺项的待比对进行归并。
+// 参数 sentence、formLevel 为句子和原件已核的表一 14 级别。
+// 返回值 仍需独立发布的子句，未证实的等级与泛称待核继续保留。
+func removeSettledR14SentenceClauses(sentence, formLevel string) string {
+	parts := strings.FieldsFunc(sentence, func(r rune) bool { return strings.ContainsRune("，,", r) })
+	settled := make([]bool, len(parts))
+	dependent := make([]bool, len(parts))
+	for i, part := range parts {
+		plain := plainR14SummaryClause(part)
+		settled[i] = settledR14Claim(plain)
+		dependent[i] = dependentR14Summary.MatchString(plain)
+	}
+	var kept []string
+	for i, clause := range parts {
+		plain := plainR14SummaryClause(clause)
+		followsLevel := i > 0 && (settled[i-1] || dependent[i-1])
+		if settled[i] || dependent[i] ||
+			(followsLevel && (sameSentenceR14Comparison.MatchString(plain) || r14FollowFormComparison.MatchString(plain))) {
+			continue
+		}
+		if i+1 < len(parts) && settled[i+1] {
+			grade := sameSentenceR14FormLevel.FindStringSubmatch(plain)
+			if len(grade) == 2 && formLevel != "" && levelValue(grade[1]) == formLevel {
+				continue
+			}
+		}
+		kept = append(kept, strings.TrimSpace(clause))
+	}
+	return strings.Join(kept, "，")
+}
+
+// settledR14Claim 用途 识别明确指向最终等级实填值或表一 14 与其核对的结论范围。
+// 参数 plain 为去掉排版和意见前缀后的完整子句。
+// 返回值 仅在子句直接陈述缺失或明确待核时为真。
+func settledR14Claim(plain string) bool {
+	return missingR14Summary.MatchString(plain) || pendingR14Summary.MatchString(plain)
+}
+
+// plainR14SummaryClause 用途 移除意见状态前缀和排版符号，保留原有业务字词。
+// 参数 text 为审核说明中的单个子句。
+// 返回值 可用来比较缺项陈述或同句已核事实的文字。
+func plainR14SummaryClause(text string) string {
+	return comparable(issueStatusPrefix.ReplaceAllString(strings.TrimSpace(text), ""))
 }
 
 // updateR14ReconciledStatus 用途 依据尚存独立问题重新判断编号规则原有的待核或缺陷状态。
