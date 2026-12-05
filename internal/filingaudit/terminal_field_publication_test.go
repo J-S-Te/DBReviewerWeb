@@ -269,3 +269,63 @@ func TestTerminalCreditAcceptsOnlyCurrentObjectSubject(t *testing.T) {
 		})
 	}
 }
+
+// TestTerminalCreditFoldsBoundRemediationOnly 用途 验证同一表一02的差异与补正建议只发布一张。
+// 参数 t 为已核系统与法人、候选代码和独立名录问题的测试上下文。
+// 返回值 无。
+func TestTerminalCreditFoldsBoundRemediationOnly(t *testing.T) {
+	const actual = "913000000000000001"
+	const directory = "913000000000000002"
+	const object = "合成系统"
+	const action = "如名录有误，提交名录更正依据。"
+	doc := identityWordFixture(t, [][]string{
+		{"01", "单位名称", "合成测试单位"},
+		{"02", "统一社会信用代码", actual},
+	}, object)
+	reportDoc, _, _ := reportConclusionNameFixture(t, object)
+	docs := []Document{doc, reportDoc}
+	receipts := planIdentitySubchecks(docs, Unit{Name: "合成测试单位", Code: directory})
+	credit := identityReceipt(t, receipts, unitCreditField, "issue_found")
+	head := terminalCreditHeading(doc, credit.Evidence[0])
+	head.Quote += " " + actual
+	for _, scenario := range []struct {
+		name, subject, tail, standalone string
+		alter                           func(*reviewFinding)
+		merge, keepAction               bool
+	}{
+		{"当案证据及更正说明", object, "，缺少一致来源或更正说明。", "", nil, true, false},
+		{"同法人登记依据", "合成测试单位", "，尚缺有效登记佐证或修改说明。", "", nil, true, false},
+		{"附有独立签章问题", object, "，缺少一致来源。登记证明未盖章。", "", nil, false, true},
+		{"另一法人", "另一法人", "，缺少一致来源。", "", nil, false, true},
+		{"另一物理行", object, "，缺少一致来源。", "", func(f *reviewFinding) {
+			f.Evidence[0].WordAnchor.Row++
+		}, false, true},
+		{"补正建议涉及其他字段", object, "，缺少一致来源。", "名录与表一单位名称不同，需提交登记依据。", nil, true, true},
+		{"同句含独立名录状态", object, "，缺少一致来源或名录已注销。", "", nil, false, true},
+		{"其他代码对", object, "，缺少一致来源。", "", func(f *reviewFinding) {
+			f.Text = strings.ReplaceAll(f.Text, directory, "913000000000000003")
+		}, false, true},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			item := reviewFinding{Source: "deepseek", Kind: "defect", Field: unitCreditField,
+				Subject: scenario.subject, Evidence: []Evidence{head}, Text: "备案表表一02统一社会信用代码实填" + actual +
+					"，与系统名录" + directory + "不一致" + scenario.tail}
+			if scenario.alter != nil {
+				scenario.alter(&item)
+			}
+			message := item.Text + "\n" + action + "\n" + scenario.standalone
+			checks := []Result{{RuleID: UnitInformationRuleID, Status: "fail", Message: message,
+				Evidence: credit.Evidence, findings: []reviewFinding{item}}}
+			for range 2 {
+				ReconcileTerminalAuditSummary(checks, &Coverage{Subchecks: receipts}, docs)
+			}
+			got := checks[0]
+			if (len(got.findings) == 1) != scenario.merge ||
+				strings.Contains(got.Message, action) != scenario.keepAction ||
+				!strings.Contains(got.Message, scenario.standalone) ||
+				(!scenario.merge && !strings.Contains(got.Message, item.Text)) {
+				t.Fatalf("同一物理字段的佐证与补正才归入主卡，独立事项保留: %+v", got)
+			}
+		})
+	}
+}
