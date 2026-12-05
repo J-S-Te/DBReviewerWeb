@@ -160,7 +160,7 @@ func classifyAuditDocument(doc filingaudit.Document) filingaudit.Document {
 // 返回值 可进入预审或覆盖记录的一项，已读且无关的材料返回空。
 func retainedAuditDocument(doc filingaudit.Document) []filingaudit.Document {
 	if doc.Kind == "" && doc.UnreadableReason == "" {
-		if !likelyFilingAuditMaterial(doc.Lines) {
+		if !hasOfficialFilingTitle(doc.Lines) {
 			return nil
 		}
 		doc.UnreadableReason = "材料类别无法识别，未纳入内容审核"
@@ -168,23 +168,23 @@ func retainedAuditDocument(doc filingaudit.Document) []filingaudit.Document {
 	return []filingaudit.Document{doc}
 }
 
-// filingAuditMaterialTerms 是正文中出现即可怀疑该文稿属于备案审核范围的关键词。
-var filingAuditMaterialTerms = []string{"定级报告", "定级对象", "备案表", "安全保护等级", "专家意见", "委托书"}
+// filingOfficialTitles 是 2025 版正式模板的标题，只用于判断无法分类的文稿是否仍应按备案主材料登记缺口。
+var filingOfficialTitles = []string{"网络安全等级保护定级报告", "网络安全等级保护备案表"}
 
-// likelyFilingAuditMaterial 用途 判断无法自动分类的文稿是否仍可能属于本次审核范围。
+// hasOfficialFilingTitle 用途 判断文稿是否带有正式备案模板标题，避免从正文语义猜测材料类别。
 // 参数 lines 为原件正文。
-// 返回值 前 12 个非空、标题样式的段落中出现备案审核术语时为真。
-func likelyFilingAuditMaterial(lines []filingaudit.Line) bool {
+// 返回值 前 12 个非空、标题样式的段落与正式模板标题一致时为真。
+func hasOfficialFilingTitle(lines []filingaudit.Line) bool {
 	checked := 0
 	for _, line := range lines {
 		text := strings.TrimSpace(line.Text)
 		if text == "" {
 			continue
 		}
-		// 只认标题样式的短段落，避免正文提及某个术语就被当成审核材料。
-		if utf8.RuneCountInString(text) <= 72 && !strings.ContainsAny(text, "。；：:、，,") {
-			for _, term := range filingAuditMaterialTerms {
-				if strings.Contains(text, term) {
+		compact := strings.Join(strings.Fields(text), "")
+		if utf8.RuneCountInString(compact) <= 72 && !strings.ContainsAny(compact, "。；：:、，,《》【】") {
+			for _, title := range filingOfficialTitles {
+				if compact == title || strings.HasSuffix(compact, title) || strings.HasPrefix(compact, title) {
 					return true
 				}
 			}
