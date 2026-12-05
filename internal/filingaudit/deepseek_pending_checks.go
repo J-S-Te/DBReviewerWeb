@@ -13,6 +13,7 @@ const pendingAuditPrompt = "\npendingChecks 是本次唯一的待核动作清单
 // ModelPendingCheck 记录一次模型请求负责的字段、检查动作、范围及原文编号。
 type ModelPendingCheck struct {
 	RuleID    string   `json:"ruleId"`
+	CheckKey  string   `json:"checkKey,omitempty"`
 	Field     string   `json:"field,omitempty"`
 	ScopeKey  string   `json:"scopeKey,omitempty"`
 	Title     string   `json:"title"`
@@ -36,12 +37,12 @@ func (d *DeepSeek) pendingAuditChecks(sources []preparedSource, rules []Rule, ph
 	for _, rule := range rules {
 		if !slices.Contains(serverItems, rule.ID) {
 			pending = append(pending, ModelPendingCheck{
-				RuleID: rule.ID, Title: rule.Title, Action: phase,
+				RuleID: rule.ID, CheckKey: rule.ID, Title: rule.Title, Action: phase,
 			})
 		}
 		if phase == pendingComparison && !slices.Contains(serverComparisons, rule.ID) {
 			pending = append(pending, ModelPendingCheck{
-				RuleID: rule.ID, Title: rule.Title, Action: "cross_material",
+				RuleID: rule.ID, CheckKey: rule.ID, Title: rule.Title, Action: "cross_material",
 			})
 		}
 	}
@@ -72,11 +73,22 @@ func (d *DeepSeek) pendingAuditChecks(sources []preparedSource, rules []Rule, ph
 			continue
 		}
 		pending = append(pending, ModelPendingCheck{
-			RuleID: check.RuleID, Field: check.Key, ScopeKey: pendingCheckScope(check),
+			RuleID: check.RuleID, CheckKey: pendingCheckKey(check), Field: check.Key, ScopeKey: pendingCheckScope(check),
 			Title: check.Title, Action: action, SourceIDs: ids,
 		})
 	}
 	return pending
+}
+
+// pendingCheckKey 用途 为规则字段生成稳定且可区分的检查点标识。
+// 参数 check 为核验计划中的字段动作。
+// 返回值 规则、字段及范围后缀组成的检查点。
+func pendingCheckKey(check AuditSubcheck) string {
+	key := check.RuleID + "." + check.Key
+	if scope := pendingCheckScope(check); scope != "" {
+		key += "@" + scope[:min(8, len(scope))]
+	}
+	return key
 }
 
 // pendingCheckAction 用途 区分需要原件核对的字段与双边对照职责。
