@@ -82,9 +82,6 @@ func (d *DeepSeek) pendingAuditChecks(sources []preparedSource, rules []Rule, ph
 ) []ModelPendingCheck {
 	pending := make([]ModelPendingCheck, 0, len(rules))
 	for _, rule := range rules {
-		if !d.ruleRelevantToSources(rule.ID, sources) {
-			continue
-		}
 		if !slices.Contains(serverItems, rule.ID) {
 			pending = append(pending, ModelPendingCheck{
 				RuleID: rule.ID, CheckKey: rule.ID, Title: rule.Title, Action: phase,
