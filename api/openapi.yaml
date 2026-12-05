@@ -3176,6 +3176,24 @@ paths:
                 "$ref": "#/components/schemas/Precheck"
         default:
           "$ref": "#/components/responses/Error"
+  "/filings/{id}/prechecks/{jobId}/stage-detail":
+    parameters:
+    - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    - {name: jobId, in: path, required: true, schema: {type: string}, description: 任务 UUID 或 latest}
+    - name: stage
+      in: query
+      required: true
+      schema: {$ref: "#/components/schemas/PrecheckDetailStage"}
+    get:
+      operationId: getPrecheckStageDetail
+      summary: 读取预审节点的代码检查、模型实发和结构化回执
+      responses:
+        '200':
+          description: 选定预审批次的节点详情
+          content: {application/json: {schema: {$ref: "#/components/schemas/PrecheckStageDetail"}}}
+        '400': {$ref: "#/components/responses/Error"}
+        '404': {$ref: "#/components/responses/Error"}
+        default: {$ref: "#/components/responses/Error"}
   "/filings/{id}/prechecks/{jobId}/cancel":
     parameters:
     - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
@@ -18724,6 +18742,83 @@ components:
       type: string
       enum: [filing_form, classification_report]
       description: 同一合订附件内的材料范围。独立附件及其他未拆分材料省略。
+    PrecheckDetailStage:
+      type: string
+      enum: [queued, materials, deepseek, deepseek_compare, deepseek_summary, deepseek_vision, local_rules, fallback, resume_wait]
+    PrecheckStageDetail:
+      type: object
+      additionalProperties: false
+      required: [stage, requestCount, items, requests]
+      properties:
+        stage: {$ref: "#/components/schemas/PrecheckDetailStage"}
+        requestCount:
+          type: integer
+          minimum: 0
+          description: 当前节点已落库且确认实发的物理请求数，含实际重试。
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/PrecheckStageItem"}
+        requests:
+          type: array
+          items: {$ref: "#/components/schemas/PrecheckStageRequest"}
+        publishedResults:
+          type: array
+          description: 后台证据核验后发布的现有业务结果，原回执另由 requests 提供。
+          items: {$ref: "#/components/schemas/PrecheckStageItem"}
+    PrecheckStageItem:
+      type: object
+      additionalProperties: false
+      required: [id, title, executor]
+      properties:
+        id: {type: string}
+        ruleId: {type: string}
+        field: {type: string}
+        scopeKey: {type: string}
+        action:
+          type: string
+          enum: [independent, comparison, summary, cross_material, field, reused_cross_material]
+        title: {type: string}
+        executor: {type: string, enum: [code, ai, unknown]}
+        status: {type: string}
+        message: {type: string, description: 已发布的脱敏业务说明。}
+        requestCount:
+          type: integer
+          minimum: 0
+          description: 能明确归到该条目的物理请求数，历史来源不足时省略。
+        callIds:
+          type: array
+          items: {type: string}
+    PrecheckStageRequest:
+      type: object
+      additionalProperties: false
+      required: [id, stage, outcome, durationMs]
+      properties:
+        id: {type: string}
+        stage: {$ref: "#/components/schemas/PrecheckDetailStage"}
+        ruleIds:
+          type: array
+          items: {type: string}
+        outcome: {type: string}
+        validation: {type: string}
+        durationMs: {type: integer, format: int64, nullable: true}
+        attempt: {type: integer, minimum: 1}
+        retryReason: {type: string}
+        detailTruncated: {type: boolean, description: 调用的结构化审核条目达到记录上限。}
+        returned:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [ruleId, status]
+            properties:
+              ruleId: {type: string}
+              field: {type: string}
+              status:
+                type: string
+                enum: [pass, fail, manual, not_applicable, observed, partial, unreadable, match, conflict, unresolved]
+              action: {type: string, enum: [cross_material]}
+              kind: {type: string, enum: [defect, cross_defect, pending, compare, checked]}
+              findingCount: {type: integer, minimum: 0}
     Precheck:
       type: object
       additionalProperties: false

@@ -1,17 +1,18 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, shallowRef, useId, watch } from 'vue'
 import { Check, CheckCircle2, Clock3, FileSearch, LoaderCircle } from '@lucide/vue'
 import { api, ApiError, attachmentURL, errorText, isAbort, params } from '../lib/api'
-import { filingAuditScopeLabels } from '../lib/domain'
+import { filingAuditScopeLabels, filingRuleExecutionLabels as ruleExecutionLabels } from '../lib/domain'
 import { issueReviewCitations } from '../lib/filingReviewEvidence'
 import { precheckGapReview } from '../lib/precheckFocus'
-import type { FilingRuleEvidence, Precheck } from '../lib/domain'
+import type { FilingRuleEvidence, Precheck, PrecheckTraceStage } from '../lib/domain'
 import {
   formatPrecheckDuration, precheckFieldProgress, precheckFlowNodes, precheckObservationOffset,
   precheckProgress, precheckTotalDuration, precheckWindowObligationLabel, precheckWindowProgress, visualRecheckTarget,
 } from '../lib/precheckProgress'
 import type { PrecheckCoverageGap } from '../lib/precheckProgress'
 import { hasPermission } from '../lib/session'
+import PrecheckStageDetail from './PrecheckStageDetail.vue'
 
 defineOptions({ inheritAttrs: false })
 const props = defineProps<{ path: string; revision: string; reviewLink?: string }>()
@@ -37,10 +38,6 @@ const reviewStates = {
   pending: '等待审核', reviewing: '独立审核中', retrying: '正在续审',
   reviewed: '已审核', unreadable: '未读取到可审核内容', failed: 'AI 审核失败',
 }
-const ruleExecutionLabels = {
-  checked: '已检查', issue_found: '发现问题', insufficient_evidence: '证据不足',
-  execution_failed: '执行失败', not_applicable: '不适用',
-}
 const isActive = computed(() => !latest.value?.stale && hasActiveJob.value)
 const initialReview = computed(() => isActive.value ? latest.value?.initialReview : undefined)
 const initialUploadedMaterials = computed(() => initialReview.value?.findings?.filter(finding =>
@@ -56,6 +53,9 @@ const progress = computed(() => precheckProgress(latest.value))
 const flowNodes = computed(() => precheckFlowNodes(latest.value, timeSinceObservation.value))
 const flowElement = ref<HTMLOListElement>()
 const currentFlowStage = computed(() => flowNodes.value.find(node => node.status === 'current')?.stage)
+const selectedFlowStage = ref<PrecheckTraceStage>()
+const selectedFlowNode = computed(() => flowNodes.value.find(node => node.stage === selectedFlowStage.value))
+const flowDetailId = useId()
 const fieldProgress = computed(() => precheckFieldProgress(latest.value?.coverage?.subchecks))
 const gapReviews = computed(() => {
   const job = latest.value
@@ -147,6 +147,7 @@ function update(result: Precheck) {
   timeSinceObservation.value = offset
   failure.value = ''
   retryingRead.value = false
+  if (latest.value?.id !== result.id) selectedFlowStage.value = undefined
   latest.value = result
   if (result.status === 'queued' || result.status === 'running') {
     timer = setTimeout(() => void read(result.id, true), 700)
@@ -232,6 +233,7 @@ async function cancel() {
 }
 
 watch(() => [props.path, props.revision], () => {
+  selectedFlowStage.value = undefined
   latest.value = undefined
   starting.value = undefined
   cancelling.value = false
@@ -331,17 +333,25 @@ onBeforeUnmount(() => {
             aria-label="预审流转节点">
             <li v-for="node in flowNodes" :key="node.stage" class="precheck-flow-step"
               :data-stage="node.stage" :data-state="node.status" :aria-current="node.status === 'current' ? 'step' : undefined">
-              <span class="precheck-flow-time">
-                {{ node.duration === undefined ? (node.status === 'pending' ? '未开始' : '计时中')
-                  : formatPrecheckDuration(node.duration) }}
-              </span>
-              <span class="precheck-flow-dot" aria-hidden="true">
-                <Check v-if="node.status === 'complete'" :size="11" :stroke-width="3" />
-              </span>
-              <span class="precheck-flow-label">{{ node.label }}</span>
-              <span v-if="node.status === 'complete'" class="precheck-flow-status">已结束</span>
+              <button type="button" class="precheck-flow-trigger" :aria-controls="flowDetailId"
+                :aria-expanded="selectedFlowNode?.stage === node.stage"
+                @click="selectedFlowStage = selectedFlowStage === node.stage ? undefined : node.stage">
+                <span class="precheck-flow-time">
+                  {{ node.duration === undefined ? (node.status === 'pending' ? '未开始' : '计时中')
+                    : formatPrecheckDuration(node.duration) }}
+                </span>
+                <span class="precheck-flow-dot" aria-hidden="true">
+                  <Check v-if="node.status === 'complete'" :size="11" :stroke-width="3" />
+                </span>
+                <span class="precheck-flow-label">{{ node.label }}</span>
+                <span v-if="node.status === 'complete'" class="precheck-flow-status">已结束</span>
+              </button>
             </li>
           </ol>
+          <div v-if="flowNodes.length" :id="flowDetailId" :hidden="!selectedFlowNode">
+            <PrecheckStageDetail v-if="selectedFlowNode" :key="selectedFlowNode.stage" :path="path"
+              :job-id="latest.id" :stage="selectedFlowNode.stage" :label="selectedFlowNode.label" :active="isActive" />
+          </div>
         </div>
         <p v-if="latest.status === 'failed'" class="form-message error-message" role="alert">
           {{ latest.failure || '本次预审失败，请重新发起。' }}
@@ -640,16 +650,31 @@ onBeforeUnmount(() => {
 }
 .precheck-flow-step {
   position: relative;
-  display: grid;
-  grid-template-rows: 1.35rem 1.4rem auto;
-  justify-items: center;
-  align-items: center;
-  gap: .25rem;
-  padding-inline: .25rem;
-  text-align: center;
   color: var(--muted, #526476);
   font-size: .8125rem;
 }
+.precheck-flow-trigger {
+  position: relative;
+  display: grid;
+  grid-template-rows: 1.35rem 1.4rem auto;
+  align-content: start;
+  justify-items: center;
+  align-items: center;
+  gap: .25rem;
+  inline-size: 100%;
+  block-size: 100%;
+  border: 0;
+  border-radius: .4rem;
+  padding: 0 .25rem;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+.precheck-flow-trigger:is(:hover, [aria-expanded='true']) {
+  background: color-mix(in srgb, var(--primary, #155f9e) 9%, transparent);
+  color: var(--primary, #155f9e);
+}
+.precheck-flow-trigger:focus-visible { outline-offset: -2px; }
 .precheck-flow-step + .precheck-flow-step::before {
   content: '';
   position: absolute;

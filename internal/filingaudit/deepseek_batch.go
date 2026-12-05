@@ -217,7 +217,8 @@ func (d *DeepSeek) AssessWithCheckpoints(ctx context.Context, docs []Document, u
 	batchModel.windowWork = &exactReviewWork[BatchResult]{}
 	batchModel.gradeWork = &exactReviewWork[gradeDependencyDecision]{}
 	batchModel.ocrWork = &exactReviewWork[string]{}
-	batchModel.localAuditPlan = localFilingAuditPlan(scopeDocs, unit)
+	batchModel.auditSubcheckPlan = PlanAuditSubchecks(scopeDocs, unit)
+	batchModel.localAuditPlan = settledLocalAuditPlan(batchModel.auditSubcheckPlan)
 	docs = suppressIndustryRemarksForModel(docs)
 	d = &batchModel
 	ctx = d.providerJobContext(ctx)
@@ -228,10 +229,10 @@ func (d *DeepSeek) AssessWithCheckpoints(ctx context.Context, docs []Document, u
 	}
 	ctx, closeOverlap := d.withComparisonOverlap(ctx, docs)
 	defer closeOverlap()
-	if len(d.localAuditPlan) != 0 {
+	if len(d.auditSubcheckPlan) != 0 {
 		defer func() {
-			ApplyProvenDateSubchecks(published.Checks, d.localAuditPlan, docs)
-			ApplyProvenFieldSubchecks(published.Checks, d.localAuditPlan)
+			ApplyProvenDateSubchecks(published.Checks, d.auditSubcheckPlan, docs)
+			ApplyProvenFieldSubchecks(published.Checks, d.auditSubcheckPlan)
 		}()
 	}
 	store = serializeReviewCheckpoints(store)
@@ -864,12 +865,13 @@ func (d *DeepSeek) requestSummary(ctx context.Context, reviews []summaryFile, so
 	}
 	input := newSummaryInput("", rules, unit, reviews, sources, confirmed)
 	input.LocalChecks = d.localAuditPromptChecks(sources, rules)
+	input.PendingChecks = d.pendingAuditChecks(sources, rules, pendingSummary, nil, nil)
 	if len(input.LocalChecks) != 0 {
 		instructions += localAuditScopePrompt
 	}
 	instructions += summaryAssetContextPrompt(sources, rules) + summaryReportDataContextPrompt(sources, rules)
 	instructions += summaryPromptForRules(rules) + d.terminalSummarySourcePrompt(sources)
-	instructions += d.terminalSummaryObligationsPrompt(rules)
+	instructions += d.terminalSummaryObligationsPrompt(rules) + pendingAuditPrompt
 	original, err := json.Marshal(input)
 	if err != nil {
 		return nil, err

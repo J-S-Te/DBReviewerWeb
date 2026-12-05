@@ -323,6 +323,7 @@ func filingTableCoverageCheck(inventory filingTableInventory, number int,
 	}
 	check := plannedFieldSubcheck(*inventory.primary, "object_number",
 		fmt.Sprintf("%s%d_count", filingTableCountPrefix, number), title, outcome)
+	check.partial = len(req.pending) != 0
 	if location := filingTableCoverageLocation(inventory, sheets); location != "" {
 		setFieldOccurrence(&check, *inventory.primary, location)
 	}

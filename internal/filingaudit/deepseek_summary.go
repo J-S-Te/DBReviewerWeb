@@ -185,6 +185,7 @@ type summaryInput struct {
 	Sources           []promptSource          `json:"sources"`
 	ConfirmedFindings map[string]string       `json:"confirmedFindings,omitempty"`
 	LocalChecks       []localAuditPromptCheck `json:"localChecks,omitempty"`
+	PendingChecks     []ModelPendingCheck     `json:"pendingChecks"`
 }
 
 // validateSummaryItems 用途 在原有引文格式下验证终审结论。
@@ -327,7 +328,8 @@ func newSummaryInput(group string, rules []Rule, unit Unit, reviews []summaryFil
 			}
 		}
 	}
-	return summaryInput{group, rules, maskedUnit(unit), files, sourcePrompts(sources), findings, nil}
+	return summaryInput{Group: group, Rules: rules, Unit: maskedUnit(unit), Files: files,
+		Sources: sourcePrompts(sources), ConfirmedFindings: findings}
 }
 
 // confirmedSummaryFindings 用途为提前收集可复用的矛盾和原件复算结果。

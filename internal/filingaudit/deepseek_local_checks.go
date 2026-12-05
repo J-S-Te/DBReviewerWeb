@@ -6,8 +6,8 @@ import (
 	"strings"
 )
 
-const localAuditScopeVersion = "local-filing-field-scope-v3"
-const localCrossAuditScopeVersion = "local-cross-material-scope-v3"
+const localAuditScopeVersion = "local-filing-field-scope-v4"
+const localCrossAuditScopeVersion = "local-cross-material-scope-v4"
 
 const serverComparisonPrompt = "\n若有 serverComparisons，所列规则的跨材料比较由服务端完成。" +
 	"comparisons 只返回 rules 中其余规则，全部由服务端完成时返回空数组。" +
@@ -33,7 +33,13 @@ type localAuditPromptCheck struct {
 // 参数 docs、unit 为本轮材料和绑定名录。
 // 返回值 仅含可由原件独立判定的核验结果，保留原件位置及独立待核字段。
 func localFilingAuditPlan(docs []Document, unit Unit) []AuditSubcheck {
-	plan := PlanAuditSubchecks(docs, unit)
+	return settledLocalAuditPlan(PlanAuditSubchecks(docs, unit))
+}
+
+// settledLocalAuditPlan 用途 根据同一核验计划筛选已收口的字段动作。
+// 参数 plan 为调用模型前登记的全批核验计划。
+// 返回值 可独立结清并用于保留原结论的动作。
+func settledLocalAuditPlan(plan []AuditSubcheck) []AuditSubcheck {
 	var local []AuditSubcheck
 	for _, item := range plan {
 		if !settledFilingAuditField(item) {
@@ -54,7 +60,13 @@ func localFilingAuditPlan(docs []Document, unit Unit) []AuditSubcheck {
 // 参数 check 为待评估的本地核验回执。
 // 返回值 具备正确出处、可从本轮模型任务移出的字段返回真。
 func settledFilingAuditField(check AuditSubcheck) bool {
-	if len(check.Evidence) == 0 || check.Status != "checked" && check.Status != "issue_found" {
+	if check.partial || len(check.Evidence) == 0 {
+		return false
+	}
+	if check.Status == "not_applicable" {
+		return strings.HasPrefix(check.Key, filingTableCountPrefix)
+	}
+	if check.Status != "checked" && check.Status != "issue_found" {
 		return false
 	}
 	if isLocalFilingFieldOnly(check.Key) {
@@ -80,7 +92,7 @@ func isLocalFilingFieldOnly(field string) bool {
 		return true
 	}
 	switch field {
-	case filingServiceScopeField, filingServiceAudienceField, filingInterconnectionField,
+	case filingUnitNameSpec.key, filingUnitCreditSpec.key, filingServiceScopeField, filingServiceAudienceField, filingInterconnectionField,
 		unitTypeSelection.key, unitIndustrySelection.key, filingIndustryOtherRemarkField, filingInternalFlowField, filingExternalInteractionField, filingDataDepartmentField, filingDataOfficerField:
 		return true
 	}

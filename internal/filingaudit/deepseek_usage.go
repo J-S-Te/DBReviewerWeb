@@ -28,42 +28,45 @@ type Usage struct {
 
 // ModelCallTrace 将审核范围、实际 HTTP 调用和重试关联起来，只保存元数据。
 type ModelCallTrace struct {
-	CallID                string   `json:"callId,omitempty"`
-	ScopeKey              string   `json:"scopeKey,omitempty"`
-	InputDigest           string   `json:"inputDigest,omitempty"`
-	RuleGroup             string   `json:"ruleGroup,omitempty"`
-	Window                int      `json:"window,omitempty"`
-	WindowCount           int      `json:"windowCount,omitempty"`
-	RuleIDs               []string `json:"ruleIds,omitempty"`
-	SubcheckIDs           []string `json:"subcheckIds,omitempty"`
-	FocusField            string   `json:"focusField,omitempty"`
-	Attempt               int      `json:"attempt,omitempty"`
-	RetryReason           string   `json:"retryReason,omitempty"`
-	ValidationReason      string   `json:"validationReason,omitempty"`
-	MaxTokens             int      `json:"maxTokens,omitempty"`
-	SlotWaitMS            int64    `json:"slotWaitMs,omitempty"`
-	StartedUnixMS         int64    `json:"startedUnixMs,omitempty"`
-	RequestSentUnixMS     int64    `json:"requestSentUnixMs,omitempty"`
-	TextInputBytes        *int     `json:"textInputBytes,omitempty"`
-	EvidenceSourceCount   *int     `json:"evidenceSourceCount,omitempty"`
-	ImageCount            int      `json:"imageCount,omitempty"`
-	ReasoningReported     bool     `json:"reasoningReported,omitempty"`
-	GradeDependency       string   `json:"gradeDependency,omitempty"`
-	DependencyDigest      string   `json:"dependencyDigest,omitempty"`
-	LogicalTaskID         string   `json:"logicalTaskId,omitempty"`
-	ReadContextDigest     string   `json:"readContextDigest,omitempty"`
-	ReadyUnixMS           int64    `json:"readyUnixMs,omitempty"`
-	SlotAcquiredUnixMS    int64    `json:"slotAcquiredUnixMs,omitempty"`
-	FirstBodyUnixMS       int64    `json:"firstBodyUnixMs,omitempty"`
-	ResponseEndedUnixMS   int64    `json:"responseEndedUnixMs,omitempty"`
-	ValidationEndedUnixMS int64    `json:"validationEndedUnixMs,omitempty"`
-	TerminalDateRoute     string   `json:"terminalDateRoute,omitempty"`
-	GlobalWaitMS          int64    `json:"globalWaitMs,omitempty"`
-	GlobalAdmissionID     string   `json:"globalAdmissionId,omitempty"`
-	GlobalSlotUnixMS      int64    `json:"globalSlotUnixMs,omitempty"`
-	MaterialDigest        string   `json:"materialDigest,omitempty"`
-	Dependencies          []string `json:"dependencies,omitempty"`
-	EarlyComparison       bool     `json:"earlyComparison,omitempty"`
+	CallID                string               `json:"callId,omitempty"`
+	ScopeKey              string               `json:"scopeKey,omitempty"`
+	InputDigest           string               `json:"inputDigest,omitempty"`
+	RuleGroup             string               `json:"ruleGroup,omitempty"`
+	Window                int                  `json:"window,omitempty"`
+	WindowCount           int                  `json:"windowCount,omitempty"`
+	RuleIDs               []string             `json:"ruleIds,omitempty"`
+	PendingChecks         []ModelPendingCheck  `json:"pendingChecks,omitempty"`
+	Returned              []ModelReviewReceipt `json:"returned,omitempty"`
+	DetailTruncated       bool                 `json:"detailTruncated,omitempty"`
+	SubcheckIDs           []string             `json:"subcheckIds,omitempty"`
+	FocusField            string               `json:"focusField,omitempty"`
+	Attempt               int                  `json:"attempt,omitempty"`
+	RetryReason           string               `json:"retryReason,omitempty"`
+	ValidationReason      string               `json:"validationReason,omitempty"`
+	MaxTokens             int                  `json:"maxTokens,omitempty"`
+	SlotWaitMS            int64                `json:"slotWaitMs,omitempty"`
+	StartedUnixMS         int64                `json:"startedUnixMs,omitempty"`
+	RequestSentUnixMS     int64                `json:"requestSentUnixMs,omitempty"`
+	TextInputBytes        *int                 `json:"textInputBytes,omitempty"`
+	EvidenceSourceCount   *int                 `json:"evidenceSourceCount,omitempty"`
+	ImageCount            int                  `json:"imageCount,omitempty"`
+	ReasoningReported     bool                 `json:"reasoningReported,omitempty"`
+	GradeDependency       string               `json:"gradeDependency,omitempty"`
+	DependencyDigest      string               `json:"dependencyDigest,omitempty"`
+	LogicalTaskID         string               `json:"logicalTaskId,omitempty"`
+	ReadContextDigest     string               `json:"readContextDigest,omitempty"`
+	ReadyUnixMS           int64                `json:"readyUnixMs,omitempty"`
+	SlotAcquiredUnixMS    int64                `json:"slotAcquiredUnixMs,omitempty"`
+	FirstBodyUnixMS       int64                `json:"firstBodyUnixMs,omitempty"`
+	ResponseEndedUnixMS   int64                `json:"responseEndedUnixMs,omitempty"`
+	ValidationEndedUnixMS int64                `json:"validationEndedUnixMs,omitempty"`
+	TerminalDateRoute     string               `json:"terminalDateRoute,omitempty"`
+	GlobalWaitMS          int64                `json:"globalWaitMs,omitempty"`
+	GlobalAdmissionID     string               `json:"globalAdmissionId,omitempty"`
+	GlobalSlotUnixMS      int64                `json:"globalSlotUnixMs,omitempty"`
+	MaterialDigest        string               `json:"materialDigest,omitempty"`
+	Dependencies          []string             `json:"dependencies,omitempty"`
+	EarlyComparison       bool                 `json:"earlyComparison,omitempty"`
 }
 
 // recordVisualValidationReason 用途 记录视觉回包的固定校验分类。
@@ -241,9 +244,10 @@ func readUsageEvidenceScope(userInput string, trace *ModelCallTrace) bool {
 		Rules []struct {
 			ID string `json:"ruleId"`
 		} `json:"rules"`
-		Sources          *[]json.RawMessage `json:"sources"`
-		GradeFacts       []json.RawMessage  `json:"gradeFacts"`
-		GradeObligations []gradeObligation  `json:"gradeObligations"`
+		Sources          *[]json.RawMessage  `json:"sources"`
+		GradeFacts       []json.RawMessage   `json:"gradeFacts"`
+		GradeObligations []gradeObligation   `json:"gradeObligations"`
+		PendingChecks    []ModelPendingCheck `json:"pendingChecks"`
 	}
 	if json.Unmarshal([]byte(userInput), &scope) != nil || scope.Sources == nil && len(scope.Rules) == 0 {
 		return false
@@ -263,6 +267,7 @@ func readUsageEvidenceScope(userInput string, trace *ModelCallTrace) bool {
 			trace.RuleIDs = append(trace.RuleIDs, rule.ID)
 		}
 	}
+	trace.readReviewChecklist(scope.PendingChecks, scope.Sources)
 	for _, obligation := range scope.GradeObligations {
 		if !obligation.ServerChecked && usageRequestID(obligation.ID) == obligation.ID && obligation.ID != "" {
 			trace.SubcheckIDs = append(trace.SubcheckIDs, obligation.ID)

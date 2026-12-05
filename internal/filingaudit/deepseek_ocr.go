@@ -165,6 +165,11 @@ func (d *DeepSeek) requestDeepSeekTopologyOCR(ctx context.Context, png []byte, u
 	}
 	request.Header.Set("Authorization", "Bearer "+d.key)
 	request.Header.Set("Content-Type", form.FormDataContentType())
+	if usage.Trace != nil {
+		var sentAt func() int64
+		request, sentAt = observeModelRequestWrite(request)
+		defer func() { usage.Trace.RequestSentUnixMS = sentAt() }()
+	}
 	return d.readTopologyOCRResponse(request, usage)
 }
 

@@ -36,7 +36,6 @@ var precheckQueue = jobqueue.Table{
 
 var expirePrechecksSQL = precheckQueue.ExpireSQL(`,failure='处理超时，可以重新发起预审',
 	finished_at=clock_timestamp(),progress_stage='',progress_started_at=NULL,progress_observed_at=NULL,
-	initial_review=NULL,
 	resume_wait_started_at=NULL,resume_wait_duration_ms=` + settledResumeWaitSQL + `,
 	stage_durations_ms=` + stageDurationsThroughSQL("progress_observed_at"))
 
@@ -162,6 +161,7 @@ func (s *Service) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/filings/{id}/prechecks/{jobId}/cancel", s.cancelHTTP)
 	mux.HandleFunc("POST /api/v1/filings/{id}/prechecks/{jobId}/visual-recheck", s.visualRecheckHTTP)
 	mux.HandleFunc("GET /api/v1/filings/{id}/prechecks/{jobId}", s.getHTTP)
+	mux.HandleFunc("GET /api/v1/filings/{id}/prechecks/{jobId}/stage-detail", s.stageDetailHTTP)
 }
 
 // Start 将指定备案的当前材料版本提交到预审队列。
@@ -193,6 +193,13 @@ func (s *Service) start(ctx context.Context, id string, force bool) (Job, error)
 // 参数 ctx 控制读写，id 为备案标识，jobID 为空时查最新任务。
 // 返回值 任务公开状态及审核结果，或不存在和查询错误。
 func (s *Service) Get(ctx context.Context, id, jobID string) (Job, error) {
+	return s.get(ctx, id, jobID, false)
+}
+
+// get 用途 加载备案范围内的批次，并按调用需要读取归档的初审记录。
+// 参数 ctx、id、jobID 为授权上下文、备案号和可选任务号，stageDetail 表示查询节点详情。
+// 返回值 同一监察范围内的批次及可公开的审核结果，或读取错误。
+func (s *Service) get(ctx context.Context, id, jobID string, stageDetail bool) (Job, error) {
 	snapshot, err := s.source(ctx, id)
 	if err != nil {
 		return Job{}, err
@@ -216,15 +223,15 @@ func (s *Service) Get(ctx context.Context, id, jobID string) (Job, error) {
       WHEN status='running' AND waiting_since IS NULL THEN progress_started_at END,
  audit_coverage,audit_issues,industry_type,created_at,COALESCE(finished_at,cancelled_at),
  statement_timestamp(),waiting_since,resume_wait_duration_ms,
- CASE WHEN status IN ('queued','running') AND cancelled_at IS NULL THEN initial_review END
+ CASE WHEN $5 OR (status IN ('queued','running') AND cancelled_at IS NULL) THEN initial_review END
  FROM (
    SELECT `+readBatchFields+`,progress_started_at, `+resumeWaitStartSQL+` AS waiting_since,initial_review
    FROM filing_prechecks WHERE filing_id=$1
    UNION ALL
-   SELECT `+readBatchFields+`,NULL::timestamptz,NULL::timestamptz,NULL::jsonb FROM filing_precheck_history WHERE filing_id=$1
+   SELECT `+readBatchFields+`,NULL::timestamptz,NULL::timestamptz,initial_review FROM filing_precheck_history WHERE filing_id=$1
  ) AS batches
  WHERE filing_id=$1 AND ($3::uuid IS NULL OR id=$3::uuid) ORDER BY created_at DESC,id DESC LIMIT 1`,
-		id, snapshot.Revision, wanted, s.profile()).
+		id, snapshot.Revision, wanted, s.profile(), stageDetail).
 		Scan(&job.ID, &job.Status, &job.Stale, &job.Findings, &job.Checks,
 			&job.Source, &job.Fallback, &job.Failure, &job.Stage, &job.MaterialReviews, &job.MaterialReviewTotal,
 			&unitKey, &job.StageDurationsMS, &job.StageStartedAt, &job.Coverage, &job.Issues, &job.IndustryType,
@@ -237,7 +244,7 @@ func (s *Service) Get(ctx context.Context, id, jobID string) (Job, error) {
 		(job.Status == "succeeded" || job.InitialReview != nil && unitKey != "") {
 		job.Stale, err = s.unitChanged(ctx, id, unitKey, job.Source)
 	}
-	if job.Stale {
+	if job.Stale && !stageDetail {
 		job.InitialReview = nil
 	}
 	job.Issues = filingaudit.ConsolidateAuditIssues(job.Issues, nil)
@@ -400,7 +407,7 @@ func (s *Service) completePrecheck(ctx context.Context, run *aiExecution, findin
 	}
 	query := `UPDATE filing_prechecks SET status=$3,finished_at=clock_timestamp(),findings=$4,
 		check_results=$5,check_source=$6,check_profile=$7,failure=$8,fallback_reason=$9,unit_fingerprint=$10,
-		stage_durations_ms=$11,audit_coverage=$12,audit_issues=$13,industry_type=$14,initial_review=NULL,
+		stage_durations_ms=$11,audit_coverage=$12,audit_issues=$13,industry_type=$14,
 		lease_until=NULL,claim_token=NULL,progress_stage='',progress_started_at=NULL,progress_observed_at=NULL
 		` + currentPrecheckClaim
 	args := []any{run.job, run.claim, status, findings, result.checks, result.source,

@@ -113,6 +113,11 @@ export type FilingWindowCoverage = {
 export type FilingRuleExecutionStatus = 'checked' | 'issue_found' | 'insufficient_evidence' |
   'execution_failed' | 'not_applicable'
 
+export const filingRuleExecutionLabels: Record<FilingRuleExecutionStatus, string> = {
+  checked: '已检查', issue_found: '发现问题', insufficient_evidence: '证据不足',
+  execution_failed: '执行失败', not_applicable: '不适用',
+}
+
 export interface FilingAuditSubcheck {
   ruleId: string
   key: string
@@ -195,6 +200,46 @@ export interface Precheck {
     confirmedIssues?: FilingAuditIssue[]
     pendingIssues?: FilingAuditIssue[]
   }
+}
+
+export type PrecheckTraceStage = keyof NonNullable<Precheck['stageDurationsMs']> | 'resume_wait'
+
+export interface PrecheckStageItem {
+  id: string
+  title: string
+  executor: 'code' | 'ai' | 'unknown'
+  ruleId?: string
+  field?: string
+  action?: string
+  status?: string
+  message?: string
+  requestCount?: number
+  callIds?: string[]
+}
+
+export interface PrecheckStageDetail {
+  stage: PrecheckTraceStage
+  requestCount: number
+  items: PrecheckStageItem[]
+  publishedResults?: PrecheckStageItem[]
+  requests: {
+    id: string
+    stage: string
+    ruleIds?: string[]
+    outcome: string
+    validation?: string
+    durationMs: number | null
+    attempt?: number
+    retryReason?: string
+    returned?: {
+      ruleId: string
+      field?: string
+      action?: string
+      status: string
+      kind?: string
+      findingCount?: number
+    }[]
+  }[]
 }
 
 export interface FilingRuleEvidence {

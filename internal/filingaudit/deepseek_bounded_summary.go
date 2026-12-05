@@ -110,6 +110,7 @@ func (d *DeepSeek) summarizeBoundedGroup(ctx context.Context, review boundedSumm
 	}
 	scoped, sources := review.scopedInput(rules)
 	scoped.LocalChecks = d.localAuditPromptChecks(sources, rules)
+	scoped.PendingChecks = d.pendingAuditChecks(sources, rules, pendingSummary, nil, nil)
 	if shouldSeparateSummaryAssetsData(scoped, d.outputBudget(SummarizingReview)) {
 		return d.summarizeSplitGroup(ctx, review, rules, partial, nil, splitKey)
 	}
@@ -225,6 +226,7 @@ func (d *DeepSeek) summarizeMaterialPart(ctx context.Context, part boundedSummar
 ) ([]Result, error) {
 	scoped, sources := part.scopedInput(rules)
 	scoped.LocalChecks = d.localAuditPromptChecks(sources, rules)
+	scoped.PendingChecks = d.pendingAuditChecks(sources, rules, pendingSummary, nil, nil)
 	input, err := marshalSummaryInput(scoped)
 	if err != nil {
 		return nil, err
@@ -248,12 +250,12 @@ func (d *DeepSeek) summarizeMaterialPart(ctx context.Context, part boundedSummar
 func (d *DeepSeek) requestBoundedSummaryGroup(ctx context.Context, input []byte,
 	sources []preparedSource, rules []Rule, scope string, store ReviewCheckpoints,
 ) ([]Result, error) {
-	instructions := groupedSystemPrompt(auditSystemPrompt + summaryPromptForRules(rules))
+	instructions := groupedSystemPrompt(auditSystemPrompt+summaryPromptForRules(rules)) + pendingAuditPrompt
 	if len(d.localAuditPromptChecks(sources, rules)) != 0 {
 		instructions += localAuditScopePrompt
 	}
 	instructions += summaryAssetContextPrompt(sources, rules) + summaryReportDataContextPrompt(sources, rules)
-	instructions += d.terminalSummarySourcePrompt(sources) + d.terminalSummaryObligationsPrompt(rules)
+	instructions += d.terminalSummarySourcePrompt(sources) + d.terminalSummaryObligationsPrompt(rules) + pendingAuditPrompt
 	instructions, budget := d.initialRuleOutput(SummarizingReview, rules, instructions)
 	effort := d.reasoningForRules(SummarizingReview, rules)
 	if len(rules) == 1 && rules[0].ID == "protection_level" && effort == "max" &&
@@ -366,6 +368,7 @@ func (d *DeepSeek) summaryGroupScope(review boundedSummaryGroup) (string, error)
 	rules := review.group.selectedRules()
 	input, sources := review.scopedInput(rules)
 	input.LocalChecks = d.localAuditPromptChecks(sources, rules)
+	input.PendingChecks = d.pendingAuditChecks(sources, rules, pendingSummary, nil, nil)
 	refs := make([]Evidence, 0, len(sources))
 	for _, source := range sources {
 		refs = append(refs, source.Ref)
@@ -408,6 +411,13 @@ func normalizeSummaryScopeSources(input *summaryInput) {
 			}
 		}
 	}
+	for i := range input.PendingChecks {
+		check := &input.PendingChecks[i]
+		check.SourceIDs = slices.Clone(check.SourceIDs)
+		for j := range check.SourceIDs {
+			check.SourceIDs[j] = resolve(check.SourceIDs[j])
+		}
+	}
 	for i := range input.LocalChecks {
 		check := &input.LocalChecks[i]
 		check.SourceIDs = slices.Clone(check.SourceIDs)
@@ -426,4 +436,31 @@ func summaryScopeCitations(citations []aiCitation, resolve func(string) string) 
 		citations[i].SourceID = resolve(citations[i].SourceID)
 	}
 	return citations
+}
+
+// narrowSummaryScope 用途 在检查点只缺部分结论时同步缩小终审实际送审范围。
+// 参数 wire、rules 为原组输入、尚缺结果的规则。
+// 返回值 目标规则、待核动作与前序回执相符的请求，或解码错误。
+func narrowSummaryScope(wire []byte, rules []Rule) ([]byte, error) {
+	var input summaryInput
+	if err := json.Unmarshal(wire, &input); err != nil {
+		return nil, err
+	}
+	if slices.Equal(input.Rules, rules) {
+		return wire, nil
+	}
+	input.Rules = rules
+	input.Files, _ = selectGroupReviews(input.Files, rules)
+	keep := make(map[string]bool, len(rules))
+	for _, rule := range rules {
+		keep[rule.ID] = true
+	}
+	maps.DeleteFunc(input.ConfirmedFindings, func(id, _ string) bool { return !keep[id] })
+	input.LocalChecks = slices.DeleteFunc(input.LocalChecks, func(check localAuditPromptCheck) bool {
+		return !keep[check.RuleID]
+	})
+	input.PendingChecks = slices.DeleteFunc(input.PendingChecks, func(check ModelPendingCheck) bool {
+		return !keep[check.RuleID]
+	})
+	return marshalSummaryInput(input)
 }

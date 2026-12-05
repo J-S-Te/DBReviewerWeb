@@ -21,7 +21,8 @@ func fieldSubcheckScope(doc Document, location string) string {
 // 返回值 可入库的字段回执，证据不足时保持待核。
 func plannedFieldSubcheck(doc Document, ruleID, key, title string, outcome evaluation) AuditSubcheck {
 	check := AuditSubcheck{RuleID: ruleID, Key: key, Title: title,
-		ScopeKey: fieldSubcheckScope(doc, ""), Status: "insufficient_evidence", target: doc.evidenceAt("", "")}
+		ScopeKey: fieldSubcheckScope(doc, ""), Status: "insufficient_evidence", target: doc.evidenceAt("", ""),
+		partial: len(outcome.Manual) != 0}
 	for _, ref := range outcome.Evidence {
 		if ref.AttachmentID != "" && ref.Location != "" && strings.TrimSpace(ref.Quote) != "" &&
 			ref.Kind != "image_location" && !slices.Contains(check.Evidence, ref) {
