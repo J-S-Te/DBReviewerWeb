@@ -16,6 +16,16 @@ var terminalCreditFollowupTerms = regexp.MustCompile(
 		`登记信息|根据|无法|需|需要|请|确认|核实|核对|同一|正确值|正确|真实|待|究竟|哪一方|哪一个|哪一值|为|以|` +
 		`准|法人|信用代码|统一社会信用代码|代码|后|进行|同步|统一|更正|修改|对应|记录|相关|有效|该)+$`)
 
+const terminalCreditEvidence = `(?:(?:有效|可核实|一致|相符|权威)?(?:法人|单位)?(?:登记|名录|代码)?` +
+	`(?:来源|依据|佐证|凭证|证明)|(?:更正|修改|修订)(?:说明|依据|凭证))`
+
+var terminalCreditEvidenceRequest = regexp.MustCompile(
+	`^(?:尚|仍|还|并|且)?(?:缺少?|缺乏|未见|未提供|需(?:要)?(?:核实|补充)|请(?:补充|提供|提交))` +
+		terminalCreditEvidence + `(?:(?:或|及|和|与)` + terminalCreditEvidence + `)*$`)
+var terminalCreditDirectoryAdvice = regexp.MustCompile(
+	`^(?:如|若|如果)(?:本地|当前|单位|系统)?名录(?:有误|错误|不准确)(?:请|需|应)?` +
+		`(?:提交|补充|提供)(?:名录)?(?:更正|修改|修订)(?:说明|依据|凭证)$`)
+
 // reconcileTerminalFilingCredit 用途 用同一实填值格和目录值回执发布唯一的信用代码差异。
 // 参数 check 为单位信息结果，docs 为原件，receipts 为本次审核的确定性字段回执。
 // 返回值 无。其他原件、独立核对事项与人工意见不参与收拢。
@@ -71,30 +81,76 @@ func reconcileTerminalCreditClaims(check *Result, receipt AuditSubcheck, values 
 	name identityFieldReading, object string, heading Evidence,
 ) {
 	proof := receipt.Evidence[0]
-	sameClaim := func(text string, refs []Evidence) bool {
+	verifiedSubject := name.text != "" || object != ""
+	sameClaim := func(text string, refs []Evidence, typed bool) bool {
 		return terminalCreditClaimValues(text, receipt.Evidence) == values &&
-			terminalCreditClaimScope(refs, proof, name, heading) && terminalCreditOnlyMismatch(text)
+			terminalCreditClaimScope(refs, proof, name, heading) &&
+			terminalCreditOnlyMismatch(text, verifiedSubject && typed)
 	}
-	lines := protectionMessageLines(check.Message)
-	remaining := slices.DeleteFunc(slices.Clone(lines), func(line string) bool {
-		return sameClaim(line, issueEvidence(check.Evidence, line, false))
-	})
-	check.Message = strings.Join(remaining, "\n")
+	typedMatch := false
+	var folded []string
 	check.findings = slices.DeleteFunc(slices.Clone(check.findings), func(finding reviewFinding) bool {
-		if finding.Source == "human" || finding.ForRule != "" || finding.TerminalIdentity != "" ||
-			(!terminalUnitSubjectMatches(finding.Subject, name) &&
-				(object == "" || comparable(finding.Subject) != object)) ||
-			(finding.Kind != "defect" && finding.Kind != "pending" && finding.Kind != "compare") ||
-			(finding.Field != "" && finding.Field != receipt.Key) {
+		if !terminalCreditFindingInScope(finding, receipt.Key, name, object) {
 			return false
 		}
+		typed := finding.Field == receipt.Key
 		text := finding.Text
-		if finding.Field == receipt.Key && !strings.Contains(text, "信用代码") {
+		if typed && !strings.Contains(text, "信用代码") {
 			text = "信用代码 " + text
 		}
-		return sameClaim(text, finding.Evidence)
+		redundant := sameClaim(text, finding.Evidence, typed)
+		if redundant {
+			folded = append(folded, auditIssueTextKey(finding.Text))
+			typedMatch = typedMatch || typed
+		}
+		return redundant
+	})
+	reconcileTerminalCreditSummary(check, verifiedSubject, folded, func(line string) bool {
+		return sameClaim(line, issueEvidence(check.Evidence, line, false), typedMatch)
 	})
 	publishTerminalCreditClaim(check, receipt, values)
+}
+
+// terminalCreditFindingInScope 用途 检查当前机器意见是否可归入表一02的本案字段。
+// 参数 finding、field 为候选事项和信用代码字段，name、object 是已核法人和对象。
+// 返回值 仅当前范围、同字段且可参与终态对账的意见返回真。
+func terminalCreditFindingInScope(finding reviewFinding, field string, name identityFieldReading, object string) bool {
+	currentSubject := terminalUnitSubjectMatches(finding.Subject, name) ||
+		(object != "" && comparable(finding.Subject) == object)
+	return currentSubject && finding.Source != "human" && finding.ForRule == "" && finding.TerminalIdentity == "" &&
+		(finding.Kind == "defect" || finding.Kind == "pending" || finding.Kind == "compare") &&
+		(finding.Field == "" || finding.Field == field)
+}
+
+// reconcileTerminalCreditSummary 用途 把同一信用代码差异及无歧义的补正提示收回主卡。
+// 参数 check 为终态单位结果，verifiedSubject 表示有同法人或同对象凭据。
+// folded 为已归并的结构化意见文本，sameClaim 核对摘要是否重复。
+// 返回值 无。保护结构化异议及其他名录事项，不消除有独立事实的摘要。
+func reconcileTerminalCreditSummary(check *Result, verifiedSubject bool, folded []string, sameClaim func(string) bool) {
+	lines := protectionMessageLines(check.Message)
+	competing := slices.ContainsFunc(check.findings, func(finding reviewFinding) bool {
+		return finding.Field == unitCreditField || strings.Contains(finding.Text, "名录")
+	})
+	remaining := slices.DeleteFunc(lines, func(line string) bool {
+		key := auditIssueTextKey(line)
+		if slices.Contains(folded, key) {
+			return true
+		}
+		protected := slices.ContainsFunc(check.findings, func(finding reviewFinding) bool {
+			return auditIssueTextKey(finding.Text) == key
+		})
+		return !protected && sameClaim(line)
+	})
+	competing = competing || slices.ContainsFunc(remaining, func(line string) bool {
+		return !skipIssueLine(line) && strings.Contains(line, "名录") &&
+			!terminalCreditDirectoryAdvice.MatchString(auditIssueTextKey(line))
+	})
+	if verifiedSubject && !competing {
+		remaining = slices.DeleteFunc(remaining, func(line string) bool {
+			return terminalCreditDirectoryAdvice.MatchString(auditIssueTextKey(line))
+		})
+	}
+	check.Message = strings.Join(remaining, "\n")
 }
 
 // publishTerminalCreditClaim 用途 将当前名录的一项确证差异以独立指纹记录。
@@ -150,9 +206,9 @@ func terminalCreditClaimScope(refs []Evidence, proof Evidence, name identityFiel
 }
 
 // terminalCreditOnlyMismatch 用途 保留在代码差异后附带独立事实或规则义务的意见。
-// 参数 text 为同时引用表内及目录代码的一条待发布说明。
+// 参数 text 为同时引用表内及目录代码的说明，allowEvidenceRequest 表示已有匹配的结构化字段及归属。
 // 返回值 仅陈述差异或补充如何核实正确代码时为真。
-func terminalCreditOnlyMismatch(text string) bool {
+func terminalCreditOnlyMismatch(text string, allowEvidenceRequest bool) bool {
 	codes := issueCreditCode.FindAllStringIndex(text, 3)
 	if len(codes) != 2 {
 		return false
@@ -167,5 +223,17 @@ func terminalCreditOnlyMismatch(text string) bool {
 		rest = rest[mismatch[1]:]
 	}
 	tail := comparable(rest)
-	return tail == "" || terminalCreditFollowupTerms.MatchString(tail)
+	if tail == "" || terminalCreditFollowupTerms.MatchString(tail) {
+		return true
+	}
+	if !allowEvidenceRequest {
+		return false
+	}
+	clauses := strings.FieldsFunc(rest, func(r rune) bool {
+		return strings.ContainsRune("，,。；;！？!?", r)
+	})
+	return len(clauses) != 0 && !slices.ContainsFunc(clauses, func(clause string) bool {
+		key := comparable(clause)
+		return key != "" && !terminalCreditEvidenceRequest.MatchString(key)
+	})
 }
