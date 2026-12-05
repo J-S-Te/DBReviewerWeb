@@ -467,9 +467,105 @@ func (s *Service) migrateIssueReviews(ctx context.Context, run *aiExecution, iss
 	}
 	if _, err = s.pool.Exec(ctx, migrateIssueReviewsSQL, run.job, run.filing, run.revision, string(raw)); err != nil {
 		slog.Warn("备案预审人工意见迁移未完成", "filingId", run.filing, "jobId", run.job, "error", err)
+		return
+	}
+	s.migrateStableIssueReviews(ctx, run, issues)
+}
+
+// migrateStableIssueReviews 用途 对精确 ID 未命中的历史意见，按稳定身份迁移到新批次。
+// 参数 ctx、run 为当前批次，issues 为新批次问题。
+// 返回值 无；失败只记录告警，不影响审核结果发布。
+func (s *Service) migrateStableIssueReviews(ctx context.Context, run *aiExecution, issues []filingaudit.Issue) {
+	if run == nil || len(issues) == 0 {
+		return
+	}
+	var priorID string
+	var priorIssues []filingaudit.Issue
+	err := s.pool.QueryRow(ctx, `SELECT id::text,audit_issues FROM filing_precheck_history
+		WHERE filing_id=$1 AND revision=$2 AND status='succeeded'
+		ORDER BY created_at DESC,id DESC LIMIT 1`, run.filing, run.revision).Scan(&priorID, &priorIssues)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return
+	}
+	if err != nil {
+		slog.Warn("备案预审人工意见稳定匹配未完成", "filingId", run.filing, "jobId", run.job, "error", err)
+		return
+	}
+	type priorDecision struct {
+		Version      int64
+		Decision     string
+		Remark       string
+		Issue        *filingaudit.Issue
+		ReviewerID   string
+		ReviewerName string
+		ReviewedAt   time.Time
+	}
+	rows, err := s.pool.Query(ctx, `SELECT DISTINCT ON (issue_id) issue_id,version,decision,remark,issue,
+		reviewer_id::text,reviewer_name,reviewed_at
+		FROM filing_precheck_issue_reviews
+		WHERE filing_id=$1 AND job_id=$2
+		ORDER BY issue_id,version DESC`, run.filing, priorID)
+	if err != nil {
+		slog.Warn("备案预审人工意见稳定匹配未完成", "filingId", run.filing, "jobId", run.job, "error", err)
+		return
+	}
+	defer rows.Close()
+	decisions := make(map[string]priorDecision)
+	var manual []filingaudit.Issue
+	for rows.Next() {
+		var key string
+		var decision priorDecision
+		if err := rows.Scan(&key, &decision.Version, &decision.Decision, &decision.Remark, &decision.Issue,
+			&decision.ReviewerID, &decision.ReviewerName, &decision.ReviewedAt); err != nil {
+			slog.Warn("备案预审人工意见稳定匹配未完成", "filingId", run.filing, "jobId", run.job, "error", err)
+			return
+		}
+		decisions[key] = decision
+		if decision.Issue != nil {
+			manual = append(manual, *decision.Issue)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		slog.Warn("备案预审人工意见稳定匹配未完成", "filingId", run.filing, "jobId", run.job, "error", err)
+		return
+	}
+	decided := make(map[string]bool, len(decisions))
+	for id := range decisions {
+		decided[id] = true
+	}
+	seen := make(map[string]bool, len(priorIssues)+len(manual))
+	oldIssues := make([]filingaudit.Issue, 0, len(priorIssues)+len(manual))
+	for _, issue := range append(append([]filingaudit.Issue{}, priorIssues...), manual...) {
+		if issue.ID == "" || seen[issue.ID] {
+			continue
+		}
+		seen[issue.ID] = true
+		oldIssues = append(oldIssues, issue)
+	}
+	mapping := filingaudit.MatchIssueDecisions(oldIssues, issues, decided)
+	if len(mapping) == 0 {
+		return
+	}
+	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		for oldID, newID := range mapping {
+			decision := decisions[oldID]
+			if _, err := tx.Exec(ctx, insertIssueReviewSQL, run.filing, run.job, newID, run.revision,
+				decision.Version, decision.Decision, decision.Remark, decision.Issue,
+				decision.ReviewerID, decision.ReviewerName, decision.ReviewedAt); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		slog.Warn("备案预审人工意见稳定匹配写入未完成", "filingId", run.filing, "jobId", run.job, "error", err)
 	}
 }
 
+const insertIssueReviewSQL = `INSERT INTO filing_precheck_issue_reviews
+	(filing_id,job_id,issue_id,material_revision,version,decision,remark,issue,reviewer_id,reviewer_name,reviewed_at)
+	VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::uuid,$10,$11)
+	ON CONFLICT DO NOTHING`
 const migrateIssueReviewsSQL = `INSERT INTO filing_precheck_issue_reviews
 	(filing_id,job_id,issue_id,material_revision,version,decision,remark,issue,reviewer_id,reviewer_name,reviewed_at)
 SELECT DISTINCT ON (r.issue_id)
