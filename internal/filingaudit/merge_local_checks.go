@@ -50,64 +50,6 @@ func hasModelRuleDecision(check Result) bool {
 		hasAuditProof(check)
 }
 
-// MergeLocalChecks 用途 按规则补入本地结果并保留已核验的模型结论。
-// 参数 reviewed、local 分别为已通过证据验证的模型结果及缺项的本地核对结果。
-// 返回值 按正式规则目录排列的结果，原图观察及原有待核范围一并保留。
-func MergeLocalChecks(reviewed, local []Result) []Result {
-	if len(reviewed) == 0 {
-		return local
-	}
-	byRule := make(map[string]Result, len(reviewed))
-	for _, check := range reviewed {
-		byRule[check.RuleID] = check
-	}
-	for _, check := range local {
-		model := byRule[check.RuleID]
-		if hasModelRuleDecision(model) {
-			continue
-		}
-		if model.TopologyStatus != "" {
-			// 本地正文不能完成图文核对，保留模型留下的观察位置及待核状态。
-			check.TopologyStatus = model.TopologyStatus
-			preserveMergedTopology(&check, model)
-			if check.Status != "fail" && check.TopologyStatus != topologyObserved {
-				check.Status = "manual"
-			}
-		} else if model.Status == "manual" && slices.Contains(protectionMessageLines(model.Message), incompleteSummaryMessage) {
-			check = preserveIncompleteModelEvidence(check, model)
-		}
-		byRule[check.RuleID] = check
-	}
-	return orderedRules(byRule, catalog)
-}
-
-// preserveIncompleteModelEvidence 用途 保留终审未完成时单件阶段留下的原件和待核发现。
-// 参数 local、model 为本地补审结果及模型终审缺项的部分证据。
-// 返回值 仍按各自证据判定的结果，单件待核事项不随本地判定升级。
-func preserveIncompleteModelEvidence(local, model Result) Result {
-	if local.Status != "manual" && !hasAuditProof(local) {
-		return model
-	}
-	findings := slices.Clone(model.findings)
-	for i := range findings {
-		if findings[i].Kind == "defect" || findings[i].Kind == "cross_defect" {
-			findings[i].Kind = "pending"
-		}
-	}
-	var unassigned []Evidence
-	for _, ref := range model.Evidence {
-		if !slices.ContainsFunc(findings, func(finding reviewFinding) bool { return slices.Contains(finding.Evidence, ref) }) {
-			unassigned = append(unassigned, ref)
-		}
-	}
-	if len(unassigned) > 0 {
-		findings = append(findings, reviewFinding{Kind: "pending", Text: incompleteSummaryMessage, Evidence: unassigned})
-	}
-	// 各事项独立挂载引文，前序查阅依据不会归到本地确认的缺陷下。
-	local.findings = mergeReviewFindings(local.findings, findings)
-	return local
-}
-
 // preserveMergedTopology 用途为保留资产缺陷以外已取得的图文核对及具体待核事项。
 // 参数 merged、model 为最终检查结果和已经过证据门禁的资产结论。
 // 返回值 无。原图和同份报告的关联原文单独保留在最终规则的证据中。

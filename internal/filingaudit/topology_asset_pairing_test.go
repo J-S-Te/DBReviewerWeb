@@ -141,10 +141,6 @@ func TestTopologyAssetFollowupMergeKeepsPairedFinding(t *testing.T) {
 			findings: []reviewFinding{checked, pending}},
 		Result{RuleID: "assets", Status: "fail", Message: "备案表遗漏业务数据资产。", CrossMaterial: true},
 	)
-	result = MergeLocalChecks([]Result{result}, []Result{{
-		RuleID: "assets", Status: "fail", Message: "报告未说明是否采用云计算。",
-		Evidence: []Evidence{doc.evidenceAt("第 7 段", "云计算采用情况：空白。")},
-	}})[0]
 	if result.Status != "fail" || !result.CrossMaterial || len(result.findings) != 2 ||
 		!slices.ContainsFunc(result.findings, func(finding reviewFinding) bool {
 			return finding.Subject == "核心交换机" && finding.Kind == "checked"
