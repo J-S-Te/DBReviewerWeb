@@ -300,6 +300,12 @@ func TestTerminalCreditFoldsBoundRemediationOnly(t *testing.T) {
 		{"另一物理行", object, "，缺少一致来源。", "", func(f *reviewFinding) {
 			f.Evidence[0].WordAnchor.Row++
 		}, false, true},
+		{"另一个题签不能随本行吸收", object, "，缺少一致来源。", "", func(f *reviewFinding) {
+			extra := head
+			extra.Location, extra.Quote = "第 99 段", "02 统一社会信用代码"
+			extra.WordAnchor.Row++
+			f.Evidence = append(f.Evidence, extra)
+		}, false, true},
 		{"补正建议涉及其他字段", object, "，缺少一致来源。", "名录与表一单位名称不同，需提交登记依据。", nil, true, true},
 		{"同句含独立名录状态", object, "，缺少一致来源或名录已注销。", "", nil, false, true},
 		{"其他代码对", object, "，缺少一致来源。", "", func(f *reviewFinding) {
