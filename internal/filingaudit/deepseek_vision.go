@@ -395,15 +395,8 @@ func (d *DeepSeek) refocusTopology(ctx context.Context, image Image, store Revie
 	if err != nil {
 		return prior, err
 	}
-	slotStarted := time.Now()
-	select {
-	case d.slots <- struct{}{}:
-		defer func() { <-d.slots }()
-	case <-ctx.Done():
-		return prior, ctx.Err()
-	}
-	waited := time.Since(slotStarted)
-	if store != nil {
+	waited := time.Duration(0)
+	if d.provider == nil && store != nil {
 		if err := store.BeforeRequest(ctx); err != nil {
 			return prior, err
 		}

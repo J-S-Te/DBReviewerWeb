@@ -46,7 +46,7 @@ const auditSystemPrompt = `审核范围仅限定级报告和备案表。只依�
 确认私有云仅自用时按表四模板核对云服务商和云服务客户两侧职责。按平台与业务系统的实际边界和角色分别比较，不能因单位相同就合并对象。
 场景依据不足时写明需核实的对象、部署区域或责任关系，继续核对其余可见内容。只引用实际证据，不从术语或例子推定必有某个区域、角色或设备。` + "\n" + filingTableCountPrompt + structuredFindingsPrompt
 
-const maxConcurrentModelRequests = 2
+const maxConcurrentSummaryGroups = 2
 
 // DeepSeek 调用官方 Flash API 并将返回的依据校验到原件。
 type DeepSeek struct {
@@ -54,7 +54,6 @@ type DeepSeek struct {
 	key                string
 	endpoint           string
 	client             *http.Client
-	slots              chan struct{}
 	reviewLimit        int
 	provider           *providerAdmission
 	localAuditPlan     []AuditSubcheck
@@ -154,7 +153,7 @@ func newDeepSeek(config DeepSeekConfig, key string) *DeepSeek {
 		provider:      newProviderAdmission(config.GlobalModelConcurrency),
 		parseCache:    parseCache,
 		responseCache: newModelResponseCache(),
-		slots:         make(chan struct{}, maxConcurrentModelRequests), client: &http.Client{
+		client: &http.Client{
 			Transport: transport, Timeout: time.Duration(config.TimeoutSeconds) * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		}}
@@ -292,6 +291,34 @@ func IsRetryableReviewGap(err error) bool {
 		recoverableGroupError(err) || errors.Is(err, modelUnavailable) || errors.Is(err, modelRateLimited))
 }
 
+// modelPostRequest 用途 构造带认证和 JSON 头的模型请求，供首次发送和 429 重试复用。
+// 参数 ctx、body 为请求上下文和完整请求正文。
+// 返回值 可发送的请求或构造错误。
+func (d *DeepSeek) modelPostRequest(ctx context.Context, body []byte) (*http.Request, error) {
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, d.endpoint, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	request.Header.Set("Authorization", "Bearer "+d.key)
+	request.Header.Set("Content-Type", "application/json")
+	return request, nil
+}
+
+// waitModelRateLimit 用途 在 429 后按尝试次数短退避，并响应上下文取消。
+// 参数 ctx 为请求上下文，attempt 为第几次重试。
+// 返回值 继续发送时为真。
+func waitModelRateLimit(ctx context.Context, attempt int) bool {
+	delay := time.Duration(attempt) * 700 * time.Millisecond
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
 // complete 用途 发起模型请求，分别保存供应商结果和业务校验状态。
 // 参数 ctx、body 为请求生命周期和负载，validate 校验模型正文并判断证据是否需复核。
 // 返回值 模型正文和可安全展示的错误，终审截断时校验其中已完整返回的项。
@@ -348,12 +375,10 @@ func (d *DeepSeek) complete(ctx context.Context, body []byte, validate func([]by
 		return nil, err
 	}
 	defer release()
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, d.endpoint, bytes.NewReader(body))
+	request, err := d.modelPostRequest(ctx, body)
 	if err != nil {
 		return nil, err
 	}
-	request.Header.Set("Authorization", "Bearer "+d.key)
-	request.Header.Set("Content-Type", "application/json")
 	usage := Usage{Model: d.config.Model, Stage: stage, Outcome: "transport_error"}
 	var requestSettings struct {
 		ReasoningEffort string `json:"reasoning_effort"`
@@ -375,8 +400,9 @@ func (d *DeepSeek) complete(ctx context.Context, body []byte, validate func([]by
 	if usage.ReasoningEffort == "" {
 		usage.ReasoningEffort = "high" // 未指定档位的请求使用 DeepSeek 的默认思考强度。
 	}
-	if observe, _ := ctx.Value(usageObserverKey).(func(context.Context, Usage)); observe != nil {
-		var sentAt func() int64
+	observe, _ := ctx.Value(usageObserverKey).(func(context.Context, Usage))
+	var sentAt func() int64
+	if observe != nil {
 		request, sentAt = observeModelRequestWrite(request)
 		usage.Trace = modelCallTrace(ctx, body, stage, time.Now())
 		usage.Trace.MaxTokens = requestSettings.MaxTokens
@@ -395,6 +421,20 @@ func (d *DeepSeek) complete(ctx context.Context, body []byte, validate func([]by
 	started := time.Now()
 	request = observeDocumentWindowRequest(ctx, request, body)
 	raw, err := d.readCompletion(request, &usage)
+	for attempt := 1; errors.Is(err, modelRateLimited) && attempt <= 2; attempt++ {
+		if !waitModelRateLimit(ctx, attempt) {
+			return nil, modelTimeout
+		}
+		request, err = d.modelPostRequest(ctx, body)
+		if err != nil {
+			return nil, err
+		}
+		if observe != nil {
+			request, sentAt = observeModelRequestWrite(request)
+		}
+		request = observeDocumentWindowRequest(ctx, request, body)
+		raw, err = d.readCompletion(request, &usage)
+	}
 	cachedRaw = bytes.Clone(raw)
 	if cache != nil && usage.HTTPStatus == http.StatusOK && len(raw) == 0 {
 		cache.markEmpty(cacheKey)

@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"time"
 )
 
 const (
@@ -214,7 +213,6 @@ func (d *DeepSeek) AssessWithCheckpoints(ctx context.Context, docs []Document, u
 	}
 	batchModel := *d
 	batchModel.responseCache = newModelResponseCache()
-	batchModel.slots = make(chan struct{}, maxConcurrentModelRequests)
 	batchModel.windowWork = &exactReviewWork[BatchResult]{}
 	batchModel.gradeWork = &exactReviewWork[gradeDependencyDecision]{}
 	batchModel.ocrWork = &exactReviewWork[string]{}
@@ -414,17 +412,18 @@ func (d *DeepSeek) reviewDocuments(ctx context.Context, docs []Document, unit Un
 		reviewed = verified
 	}()
 	store = serializeReviewCheckpoints(store)
-	if d.config.IndependentReviewConcurrency == 0 {
-		// 未固定名额时按本批材料文字量确定，同批的文档并行数与规则组并行数共用该名额。
-		d.reviewLimit = independentReviewAutoLimit(docs)
+	configuredLimit := d.independentReviewLimit()
+	limit := configuredLimit
+	if limit <= 0 {
+		// 未配置固定名额时，每份材料的全部规则组可同时启动。
+		limit = len(docs)
 	}
-	limit := d.independentReviewLimit()
-	// 已有提前比对仍与独审共用名额，后续阶段使用原批次的名额。
 	independent := *d
-	if limit != cap(d.slots) {
-		independent.slots = make(chan struct{}, limit)
+	if configuredLimit > 0 && (d.config.GlobalModelConcurrency <= 0 || configuredLimit < d.config.GlobalModelConcurrency) {
+		// 显式独审名额同时约束全局供应商并发，避免显式 1–4 被更高全局上限放大。
+		independent.provider = newProviderAdmission(configuredLimit)
 	}
-	events := make(chan documentReviewEvent, limit*2)
+	events := make(chan documentReviewEvent, max(limit*2, 16))
 	queue := make([]int, 0, len(docs))
 	prioritized := make([]bool, len(docs))
 	for i, doc := range docs {
@@ -574,7 +573,7 @@ func (d *DeepSeek) reviewOneDocument(ctx context.Context, index int, doc Documen
 		result, err = d.reviewDocumentGroups(ctx, doc, unit, scope, store, BatchResult{},
 			groupProgressEvent(index, ctx, notify))
 	} else {
-		result, err = d.reviewDocumentWithSlot(ctx, doc, unit, false, store)
+		result, err = d.reviewDocumentDirect(ctx, doc, unit, false, store)
 		var reasoningOnly reasoningOnlyOutputLimit
 		// 定级报告只有推理、没有可审核正文时，直接缩小规则范围。
 		skipWholeReportRetry := doc.Kind == report && errors.As(err, &reasoningOnly)
@@ -582,7 +581,7 @@ func (d *DeepSeek) reviewOneDocument(ctx context.Context, index int, doc Documen
 			if !notify(documentReviewEvent{index: index, status: "retrying"}) {
 				return documentReviewResult{index: index, err: ctx.Err()}
 			}
-			result, err = d.reviewDocumentWithSlot(ctx, doc, unit, true, store)
+			result, err = d.reviewDocumentDirect(ctx, doc, unit, true, store)
 		}
 		if (doc.Kind == form || doc.Kind == report) && (recoverableGroupError(err) || canNarrowModelRequest(err)) {
 			groupedReview = true
@@ -620,21 +619,13 @@ func groupProgressEvent(index int, ctx context.Context,
 	}
 }
 
-// reviewDocumentWithSlot 用途为在每批并发上限内执行一份材料的模型请求。
+// reviewDocumentDirect 用途为直接执行一份材料的模型请求，由全局供应商名额控制实际并发。
 // 参数 ctx、doc、unit、retry、store 为任务、原件、名录、是否增加输出预算和检查点。
 // 返回值 经原文证据校验的单件结果或请求错误。
-func (d *DeepSeek) reviewDocumentWithSlot(ctx context.Context, doc Document, unit Unit,
+func (d *DeepSeek) reviewDocumentDirect(ctx context.Context, doc Document, unit Unit,
 	retry bool, store ReviewCheckpoints,
 ) (BatchResult, error) {
-	waiting := time.Now()
-	select {
-	case d.slots <- struct{}{}:
-		defer func() { <-d.slots }()
-	case <-ctx.Done():
-		return BatchResult{}, ctx.Err()
-	}
-	ctx = withUsageSlot(ctx, waiting, time.Now())
-	if store != nil {
+	if d.provider == nil && store != nil {
 		if err := store.BeforeRequest(ctx); err != nil {
 			return BatchResult{}, err
 		}

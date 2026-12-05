@@ -14,10 +14,10 @@ import (
 	"time"
 )
 
-// TestDocumentGroupsShareTwoRequestSlots 用途 核对单件分组能借用空闲名额且沿用同一并发上限。
+// TestDocumentGroupsUseIndependentConcurrency 用途 核对单件分组并行启动且第二次运行复用缓存。
 // 参数 t 为受控模型服务的测试上下文。
 // 返回值 无。
-func TestDocumentGroupsShareTwoRequestSlots(t *testing.T) {
+func TestDocumentGroupsUseIndependentConcurrency(t *testing.T) {
 	var calls, inFlight, peak atomic.Int32
 	second := make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -50,8 +50,8 @@ func TestDocumentGroupsShareTwoRequestSlots(t *testing.T) {
 			t.Fatalf("应在续审中保留完整规则目录，实际结果 %d，错误 %v", len(result.Checks), err)
 		}
 	}
-	if peak.Load() != 2 || calls.Load() != int32(len(auditRuleGroups)) {
-		t.Fatalf("需使用 2 个共享名额，缓存命中不得再发出，峰值 %d，调用 %d", peak.Load(), calls.Load())
+	if peak.Load() <= 2 || peak.Load() > 6 || calls.Load() != int32(len(auditRuleGroups)) {
+		t.Fatalf("规则组应并行启动且缓存命中不得再发出，峰值 %d，调用 %d", peak.Load(), calls.Load())
 	}
 }
 
@@ -211,44 +211,13 @@ func TestConfiguredIndependentReviewScheduler(t *testing.T) {
 		limit       int32
 		documents   int
 	}{
-		{"默认两路", `{}`, 2, 1},
+		{"默认全部组", `{}`, 5, 1},
 		{"显式三路", `{"independent_review_concurrency":3}`, 3, 1},
-		{"材料较多时自动四路", `{}`, 4, 10},
-		{"固定一路优先于材料量", `{"independent_review_concurrency":1}`, 1, 10},
+		{"显式四路", `{"independent_review_concurrency":4}`, 4, 10},
+		{"固定一路", `{"independent_review_concurrency":1}`, 1, 10},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			verifyIndependentReviewPeak(t, scenario.input, scenario.limit, scenario.documents)
-		})
-	}
-}
-
-// TestIndependentReviewAutoLimitByVolume 用途 验证未配置固定名额时，独审名额随两份主材料的文字量分档。
-// 参数 t 为不同篇幅的合成备案表和定级报告测试上下文。
-// 返回值 无。
-func TestIndependentReviewAutoLimitByVolume(t *testing.T) {
-	line := strings.Repeat("备案材料原文", 64)
-	pack := func(lines int) []Document {
-		texts := make([]string, lines)
-		for index := range texts {
-			texts[index] = line
-		}
-		return []Document{auditFixture(form, "备案表.docx", texts...), auditFixture(report, "定级报告.docx", texts...)}
-	}
-	// 每行 1152 字节，两份材料各 lines 行：21 行共 47 KiB，22 行起超过 48 KiB，57 行起超过 128 KiB。
-	for _, scenario := range []struct {
-		name  string
-		lines int
-		want  int
-	}{
-		{"材料较少保持两路", 21, 2},
-		{"材料中等取三路", 22, 3},
-		{"刚过中线仍为三路", 56, 3},
-		{"材料较多取四路", 57, 4},
-	} {
-		t.Run(scenario.name, func(t *testing.T) {
-			if got := independentReviewAutoLimit(pack(scenario.lines)); got != scenario.want {
-				t.Fatalf("每份 %d 行时应为 %d 路，实际 %d 路", scenario.lines, scenario.want, got)
-			}
 		})
 	}
 }
@@ -306,8 +275,8 @@ func verifyIndependentReviewPeak(t *testing.T, input string, limit int32, docume
 			t.Fatalf("独审未形成完整规则回执，结果数 %d，错误 %v", len(result), err)
 		}
 	}
-	if peak.Load() != limit || calls.Load() != int32(documents*len(auditRuleGroups)) || cap(model.slots) != 2 {
-		t.Fatalf("独审峰值 %d，请求 %d，后续阶段上限 %d", peak.Load(), calls.Load(), cap(model.slots))
+	if peak.Load() != limit || calls.Load() != int32(documents*len(auditRuleGroups)) {
+		t.Fatalf("独审峰值 %d，请求 %d", peak.Load(), calls.Load())
 	}
 }
 
@@ -327,7 +296,7 @@ func TestIndependentReviewConcurrencyValidation(t *testing.T) {
 	four := newDeepSeek(config.DeepSeekConfig, "fixture")
 	config.IndependentReviewConcurrency = 0
 	defaultModel := newDeepSeek(config.DeepSeekConfig, "fixture")
-	if four.independentReviewLimit() != 4 || defaultModel.independentReviewLimit() != 2 ||
+	if four.independentReviewLimit() != 4 || defaultModel.independentReviewLimit() != 0 ||
 		four.Profile() != defaultModel.Profile() {
 		t.Fatal("调度配置应生效且不改变已核验结果的复用条件")
 	}

@@ -481,7 +481,7 @@ func (d *DeepSeek) runSummaryGroups(ctx context.Context, groups []ruleGroup, run
 		}
 	}
 	close(queue)
-	for range min(maxConcurrentModelRequests, len(groups)) {
+	for range min(maxConcurrentSummaryGroups, len(groups)) {
 		workers.Go(func() {
 			for index := range queue {
 				if ctx.Err() != nil {

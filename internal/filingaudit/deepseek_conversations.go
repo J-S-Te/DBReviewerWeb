@@ -1102,17 +1102,8 @@ func (d *DeepSeek) runConversationRequestWithRepair(ctx context.Context, stage s
 		defer cancel()
 	}
 	waiting := time.Now()
-	select {
-	case d.slots <- struct{}{}:
-		defer func() { <-d.slots }()
-	case <-callCtx.Done():
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return modelTimeout
-	}
 	acquired := time.Now()
-	waited := acquired.Sub(waiting)
+	waited := time.Duration(0)
 	callCtx = withAuditConversationTrace(withUsageSlot(callCtx, waiting, acquired))
 	firstWire := wire
 	firstKey, err := comparisonAttemptKey(callCtx, stage, firstWire, store)
@@ -1157,7 +1148,7 @@ func (d *DeepSeek) runConversationRequestWithRepair(ctx context.Context, stage s
 			wire, retryReason = corrected, "evidence_checkpoint"
 			continue
 		}
-		if store != nil {
+		if d.provider == nil && store != nil {
 			if err := store.BeforeRequest(ctx); err != nil {
 				return err
 			}
