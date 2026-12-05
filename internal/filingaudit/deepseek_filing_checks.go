@@ -12,7 +12,7 @@ var filingFactFields = map[string]struct{ rule, success string }{
 	"filing_affiliation":          {UnitInformationRuleID, "备案表隶属关系恰好勾选一项。"},
 	"filing_form_dates":           {"classification_date", "备案表定级时间与填表日期为同一天。"},
 	filingDataCaptionField:        {"carried_data", "已按各张表六的原件顺序核对标题编号。"},
-	"responsibility_contact_name": {"responsible_person", "表一 08 联系人与报告 R05 直接负责的主管人员姓名一致。"},
+	"responsibility_contact_name": {"responsible_person", "定级报告 R05 直接负责的主管人员姓名与备案表表一 06、08、10 中已填的姓名之一一致。"},
 }
 
 // identityProseRule 用途 识别明确只涉及系统名称、单位信息或日期的单条审核意见。
@@ -155,7 +155,9 @@ func verifyFilingFact(rule string, finding reviewFinding, index map[string]prepa
 	} else {
 		evaluateFormFact(&verified, finding.Field, docs)
 	}
-	if !supportsFilingFact(finding.Field, verified.Evidence, finding.Evidence) {
+	if !supportsFilingFact(finding.Field, verified.Evidence, finding.Evidence) &&
+		!(finding.Field == "responsibility_contact_name" &&
+			personnelCitedAnotherCandidate(&verified, docs, finding.Evidence)) {
 		if finding.Kind == "defect" || finding.Kind == "cross_defect" || finding.Kind == "checked" {
 			finding.Kind, finding.Text = "pending", "请核对本项实际字段与原件依据。"
 			finding.Source = "local_rules"
@@ -174,6 +176,9 @@ func verifyFilingFact(rule string, finding reviewFinding, index map[string]prepa
 		finding.Kind, finding.Text = "pending", strings.Join(verified.Manual, "。")+"。"
 	default:
 		finding.Kind, finding.Text = "checked", spec.success
+		if finding.Field == "responsibility_contact_name" && len(verified.Notes) == 1 {
+			finding.Text = verified.Notes[0]
+		}
 	}
 	return finding, true
 }
@@ -332,7 +337,7 @@ func materialChecklistCited(doc Document, table filingSubcheckRows, refs []Evide
 
 // supportsFilingFact 用途 确认证据覆盖被核对字段及必要的对应材料。
 // 参数 field 为稳定字段，actual 和 cited 为核对得到的原文及实际模型引文。
-// 返回值 有可定位的同栏引文，或姓名比对具备双方实际姓名时为真。
+// 返回值 有可定位的同栏引文，或姓名比对具备双方实际姓名时为真。备案表一侧可引用多个候选栏目。
 func supportsFilingFact(field string, actual, cited []Evidence) bool {
 	var covered []Evidence
 	for _, ref := range actual {
@@ -346,7 +351,7 @@ func supportsFilingFact(field string, actual, cited []Evidence) bool {
 		}
 	}
 	if field == "responsibility_contact_name" {
-		return len(covered) == 2
+		return len(covered) >= 2
 	}
 	return len(covered) == 1
 }
@@ -386,7 +391,8 @@ func reviewFilingField(rule, line string) string {
 			return "filing_form_dates"
 		}
 	case "responsible_person":
-		if strings.Contains(line, "姓名") && strings.Contains(line, "联系") &&
+		if strings.Contains(line, "姓名") &&
+			(strings.Contains(line, "联系") || strings.Contains(line, "单位负责人")) &&
 			(strings.Contains(line, "R05") || strings.Contains(line, "主管人员")) {
 			return "responsibility_contact_name"
 		}

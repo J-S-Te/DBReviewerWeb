@@ -42,9 +42,14 @@ func TestBatchRoutesLocallyVerifiedPersonnel(t *testing.T) {
 	}
 	got := batch.Checks[index]
 	if !slices.ContainsFunc(got.findings, func(finding reviewFinding) bool {
-		return finding.Field == personnelContactField && finding.Kind == "cross_defect" &&
-			len(finding.Evidence) == 2 && finding.Evidence[0].AttachmentID == "form" &&
-			finding.Evidence[1].AttachmentID == "report"
+		if finding.Field != personnelContactField || finding.Kind != "cross_defect" || len(finding.Evidence) < 2 ||
+			finding.Evidence[0].AttachmentID != "form" ||
+			finding.Evidence[len(finding.Evidence)-1].AttachmentID != "report" {
+			return false
+		}
+		return !slices.ContainsFunc(finding.Evidence, func(ref Evidence) bool {
+			return ref.AttachmentID != "form" && ref.AttachmentID != "report"
+		})
 	}) {
 		t.Fatalf("姓名缺陷须保留两份原件实填证据：%+v", got)
 	}
@@ -116,7 +121,7 @@ func checkPersonnelRoutingRequest(t *testing.T, w http.ResponseWriter, r *http.R
 		}
 		found := slices.ContainsFunc(input.LocalChecks, func(check localCheck) bool {
 			return check.Field == personnelContactField && check.Status == "issue_found" &&
-				check.CrossMaterial && len(check.SourceIDs) == 2
+				check.CrossMaterial && len(check.SourceIDs) >= 2
 		})
 		if found != (cross || summary) {
 			t.Errorf("姓名差异应只从双边核验事项移出：跨材料=%t 终审=%t 已核=%t", cross, summary, found)
