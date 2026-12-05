@@ -556,6 +556,7 @@ func (d *DeepSeek) reviewOneDocument(ctx context.Context, index int, doc Documen
 	}
 	result := BatchResult{}
 	var err error
+	grouped = grouped || d.groupDenseInitialReview(doc, unit)
 	groupedReview := grouped
 	if grouped {
 		result, err = d.reviewDocumentGroups(ctx, doc, unit, scope, store, BatchResult{},

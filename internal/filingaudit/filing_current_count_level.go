@@ -178,6 +178,12 @@ var missingR14Summary = regexp.MustCompile(`^(?:` + r14SummaryReport + `(?:的)?
 	r14SummaryMissing + r14SummaryGrade + `|` + r14SummaryGrade + r14SummaryMissing + `)|` +
 	r14SummaryMissing + r14SummaryReport + `(?:的)?` + r14SummaryGrade + `)$`)
 
+var r14ExcerptEvidenceGap = regexp.MustCompile(`^` + r14SummaryReport + `(?:的)?` +
+	r14SummaryGrade + `(?:尚)?(?:未|没有)(?:在|从)?(?:本轮|本次|当前)?(?:摘录|引文|材料片段)(?:中|内)?` +
+	`(?:出现|呈现|提供|定位|找到|读到|检出|列出)$`)
+var r14UnableToCompareCountGrade = regexp.MustCompile(
+	`^无法(?:判断|核对|确认|比对)(?:是否)?与(?:备案表)?表一14(?:的|中)?(第[一二三四五1-5]级)(?:=|为)?1(?:个)?(?:是否)?(?:一致|相符)$`)
+
 var dependentR14Summary = regexp.MustCompile(
 	`^(?:无法(?:判断|核对|比对|确认)` + r14SummaryReport + r14SummaryGrade +
 		`(?:是否(?:同为|为|一致|相符)(?:第[一二三四五1-5]级)?)?|(?:怎么处理|处理建议|建议)?` +
@@ -281,9 +287,12 @@ func clearProvenR14Summary(check *Result, receipt AuditSubcheck) {
 // 返回值 同一对象与材料范围内的待核问题为真，已确认问题交给自己的规则。
 func legacyR14FindingInScope(finding reviewFinding, receipt AuditSubcheck) bool {
 	subject := r14NamedSubject(finding.Subject)
-	levelField := finding.Field == "" || finding.Field == filingCurrentReportLevelField ||
-		finding.Field == finalProtectionComparisonField
-	return finding.ForRule == "" && levelField && (finding.Kind == "pending" || finding.Kind == "compare") &&
+	text := comparable(finding.Text)
+	// 旧的误归字段只有明确指向表一14时方可复用本次分项回执。
+	ownCount := finding.Field == finalProtectionComparisonField && strings.Contains(text, "表一14") &&
+		!strings.Contains(text, "表三03")
+	levelField := finding.Field == "" || finding.Field == filingCurrentReportLevelField || ownCount
+	return finding.ForRule == "" && finding.Source != "human" && levelField && (finding.Kind == "pending" || finding.Kind == "compare") &&
 		(subject == "" || subject == dateObjectName(receipt.finding.Subject)) &&
 		(len(finding.Evidence) == 0 || currentReportLevelSummaryInScope(finding.Evidence, receipt.Evidence))
 }
@@ -354,7 +363,8 @@ func removeSettledR14SentenceClauses(sentence, formLevel string) string {
 		followsLevel := i > 0 && (settled[i-1] || dependent[i-1])
 		if settled[i] || dependent[i] ||
 			followsLevel && (sameSentenceR14Comparison.MatchString(plain) || r14FollowFormComparison.MatchString(plain) ||
-				r14ClauseHasLevel(sameSentenceR14UniqueComparison, plain, formLevel)) {
+				r14ClauseHasLevel(sameSentenceR14UniqueComparison, plain, formLevel) ||
+				r14ClauseHasLevel(r14UnableToCompareCountGrade, plain, formLevel)) {
 			continue
 		}
 		if i+1 < len(parts) && settled[i+1] &&
@@ -379,7 +389,8 @@ func r14ClauseHasLevel(pattern *regexp.Regexp, clause, formLevel string) bool {
 // 参数 plain 为去掉排版和意见前缀后的完整子句。
 // 返回值 仅在子句直接陈述缺失或明确待核时为真。
 func settledR14Claim(plain string) bool {
-	return missingR14Summary.MatchString(plain) || pendingR14Summary.MatchString(plain)
+	return missingR14Summary.MatchString(plain) || pendingR14Summary.MatchString(plain) ||
+		r14ExcerptEvidenceGap.MatchString(plain)
 }
 
 // plainR14SummaryClause 用途 移除意见状态前缀和排版符号，保留原有业务字词。

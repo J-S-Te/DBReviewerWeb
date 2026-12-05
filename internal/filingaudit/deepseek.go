@@ -281,8 +281,8 @@ func IsRetryableReviewGap(err error) bool {
 		errors.Is(err, ErrNoEvidence) || errors.Is(err, ErrNoReviewMaterials) || IsReviewTimeout(err) {
 		return false
 	}
-	return errors.Is(err, ErrSummaryIncomplete) || recoverableGroupError(err) ||
-		errors.Is(err, modelUnavailable) || errors.Is(err, modelRateLimited)
+	return comparisonCanStillRetry(err) && (errors.Is(err, ErrSummaryIncomplete) ||
+		recoverableGroupError(err) || errors.Is(err, modelUnavailable) || errors.Is(err, modelRateLimited))
 }
 
 // complete 用途 发起模型请求，分别保存供应商结果和业务校验状态。

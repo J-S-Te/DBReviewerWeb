@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"path"
 	"slices"
 	"strings"
@@ -111,6 +112,9 @@ func assessGroups(ctx context.Context, store ReviewCheckpoints, scope, stage str
 	out := make(map[string]Result, len(catalog))
 	var deferred error
 	groups := selectedAuditRuleGroups(rules)
+	if stage == ReviewingMaterials {
+		return assessDocumentRuleGroups(ctx, serializeReviewCheckpoints(store), scope, groups, progress, assess)
+	}
 	for len(groups) > 0 {
 		if err := ctx.Err(); err != nil {
 			deferred = err
@@ -161,7 +165,7 @@ func selectedAuditRuleGroups(rules []Rule) []ruleGroup {
 // 返回值 可以继续其他组时为真。
 func recoverableGroupError(err error) bool {
 	return errors.Is(err, modelOutputLimit) || errors.Is(err, modelInvalid) ||
-		errors.Is(err, modelIncomplete) || errors.Is(err, modelTimeout)
+		errors.Is(err, modelIncomplete) || errors.Is(err, modelTimeout) || errors.Is(err, errUnchangedComparisonEvidence)
 }
 
 // assessOneGroup 用途为复用本组的已核验项，并将 JSON 缺项限定到下一次请求。
@@ -190,12 +194,14 @@ func assessRuleGroup(ctx context.Context, store ReviewCheckpoints, scope string,
 		rules = groupRules
 	}
 	accepted := make(map[string]Result, len(groupRules))
+	window, _ := ctx.Value(documentWindowCoverageKey{}).(documentWindowCoverage)
 	if store != nil {
 		cached, hit, err := store.Load(ctx, key)
 		if err != nil {
 			return nil, err
 		}
 		if hit {
+			mergeDocumentWindowCoverage(window, cached.WindowCoverage)
 			for _, check := range cached.Checks {
 				if slices.Contains(group.rules, check.RuleID) {
 					putRuleResults(accepted, []Result{check})
@@ -228,7 +234,7 @@ func assessRuleGroup(ctx context.Context, store ReviewCheckpoints, scope string,
 			if len(verified) == len(groupRules) {
 				coverage.Status = "complete"
 			}
-			checkpoint := BatchResult{Checks: verified, Coverage: coverage}
+			checkpoint := BatchResult{Checks: verified, Coverage: coverage, WindowCoverage: maps.Clone(window)}
 			if err := store.Save(ctx, key, checkpoint); err != nil {
 				return nil, err
 			}

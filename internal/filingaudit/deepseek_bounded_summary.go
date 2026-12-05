@@ -6,6 +6,7 @@ import (
 	"errors"
 	"maps"
 	"slices"
+	"strconv"
 	"unicode/utf8"
 )
 
@@ -356,4 +357,73 @@ func mergeSummaryMaterialChecks(checks []Result) Result {
 		result.Message = partialMessage + "\n" + result.Message
 	}
 	return result
+}
+
+// summaryGroupScope 用途 仅按本组终审实际读取的证据和规则记录续审检查点。
+// 参数 review 为该组待汇总的前序回执与原文集合。
+// 返回值 保留原件身份的组指纹及编码错误，其他组的变动不会覆盖本组回执。
+func (d *DeepSeek) summaryGroupScope(review boundedSummaryGroup) (string, error) {
+	rules := review.group.selectedRules()
+	input, sources := review.scopedInput(rules)
+	input.LocalChecks = d.localAuditPromptChecks(sources, rules)
+	refs := make([]Evidence, 0, len(sources))
+	for _, source := range sources {
+		refs = append(refs, source.Ref)
+	}
+	materials := make([]string, 0, len(input.Files))
+	for _, file := range input.Files {
+		materials = append(materials, auditTraceMaterial(Document{
+			AttachmentID: file.attachmentID, FileName: file.Name, ScopeID: file.ScopeID,
+		}))
+	}
+	normalizeSummaryScopeSources(&input)
+	return fingerprint(checkpointProtocol, "summary-group-input-v1", d.Profile(), review.group.id,
+		auditSystemPrompt, summaryPromptForRules(rules), materials, input, refs)
+}
+
+// normalizeSummaryScopeSources 用途 以组内稳定顺序消除全局来源流水号对复用的影响。
+// 参数 input 为只用于计算组指纹的输入副本。
+// 返回值 无。实际出站编号、原文位置和其他组输入保留不变。
+func normalizeSummaryScopeSources(input *summaryInput) {
+	aliases := make(map[string]string, len(input.Sources))
+	for i := range input.Sources {
+		source := &input.Sources[i]
+		id := "local-" + strconv.Itoa(i+1)
+		aliases[source.ID], source.ID = id, id
+	}
+	resolve := func(id string) string {
+		if canonical, ok := aliases[id]; ok {
+			return canonical
+		}
+		return id
+	}
+	for i := range input.Files {
+		for j := range input.Files[i].Checks {
+			item := &input.Files[i].Checks[j]
+			item.Evidence = summaryScopeCitations(item.Evidence, resolve)
+			item.Findings = slices.Clone(item.Findings)
+			for k := range item.Findings {
+				finding := &item.Findings[k]
+				finding.Evidence = summaryScopeCitations(finding.Evidence, resolve)
+			}
+		}
+	}
+	for i := range input.LocalChecks {
+		check := &input.LocalChecks[i]
+		check.SourceIDs = slices.Clone(check.SourceIDs)
+		for j := range check.SourceIDs {
+			check.SourceIDs[j] = resolve(check.SourceIDs[j])
+		}
+	}
+}
+
+// summaryScopeCitations 用途 为组指纹转换引用编号并保持原文对应关系。
+// 参数 citations、resolve 为原引用及当前组编号映射。
+// 返回值 与模型输入隔离的引用副本。
+func summaryScopeCitations(citations []aiCitation, resolve func(string) string) []aiCitation {
+	citations = slices.Clone(citations)
+	for i := range citations {
+		citations[i].SourceID = resolve(citations[i].SourceID)
+	}
+	return citations
 }

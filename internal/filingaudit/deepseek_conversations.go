@@ -64,7 +64,7 @@ const correctiveAuditPrompt = `
 const correctiveVisualFollowupPrompt = correctiveAuditPrompt + `
 本轮只关联当前材料及批准的视觉观察，顶层还须返回空数组 comparisons，不生成跨材料结论。`
 
-const comparisonCheckpointVersion = "cross-material-comparisons-v9"
+const comparisonCheckpointVersion = "cross-material-comparisons-v10"
 
 type reviewedFact struct {
 	Field    string `json:"field"`
@@ -353,6 +353,7 @@ func (d *DeepSeek) continueDocument(ctx context.Context, file reviewedDocument, 
 		return nil, err
 	}
 	if len(forms) > 0 {
+		ctx = withComparisonAttemptMaterials(ctx, file.doc, forms)
 		ctx = context.WithValue(ctx, gradeDependencyScopeKey{}, scope)
 		store = serializeReviewCheckpoints(store)
 		var reportKey string
@@ -1106,7 +1107,18 @@ func (d *DeepSeek) runConversationRequestWithRepair(ctx context.Context, stage s
 	waited := acquired.Sub(waiting)
 	callCtx = withAuditConversationTrace(withUsageSlot(callCtx, waiting, acquired))
 	firstWire := wire
-	var err error
+	firstKey, err := comparisonAttemptKey(callCtx, stage, firstWire, store)
+	if err != nil {
+		return err
+	}
+	exhaustedKey := exhaustedComparisonAttemptKey(firstKey)
+	exhausted, err := loadComparisonAttempt(callCtx, exhaustedKey, store)
+	if err != nil {
+		return err
+	}
+	if exhausted {
+		return errUnchangedComparisonEvidence
+	}
 	var retryReason string
 	for attempt := range 2 {
 		if callCtx.Err() != nil {
@@ -1114,6 +1126,28 @@ func (d *DeepSeek) runConversationRequestWithRepair(ctx context.Context, stage s
 				return ctx.Err()
 			}
 			return modelTimeout
+		}
+		attemptKey, keyErr := comparisonAttemptKey(callCtx, stage, wire, store)
+		if keyErr != nil {
+			return keyErr
+		}
+		alreadyRejected, lookupErr := loadComparisonAttempt(callCtx, attemptKey, store)
+		if lookupErr != nil {
+			return lookupErr
+		}
+		if alreadyRejected {
+			if attempt != 0 {
+				return errUnchangedComparisonEvidence
+			}
+			corrected, correctionErr := correctiveFollowupWire(wire, false)
+			if correctionErr != nil {
+				return correctionErr
+			}
+			if len(corrected) == 0 {
+				return errUnchangedComparisonEvidence
+			}
+			wire, retryReason = corrected, "evidence_checkpoint"
+			continue
 		}
 		if store != nil {
 			if err := store.BeforeRequest(ctx); err != nil {
@@ -1130,6 +1164,16 @@ func (d *DeepSeek) runConversationRequestWithRepair(ctx context.Context, stage s
 			needsEvidence, validationErr = validate(raw)
 			return needsEvidence, validationErr
 		})
+		if err == nil && validationErr == nil && needsEvidence {
+			if saveErr := saveRejectedComparisonAttempt(callCtx, attemptKey, store); saveErr != nil {
+				return saveErr
+			}
+			if attempt != 0 && attemptKey != "" {
+				if saveErr := saveRejectedComparisonAttempt(callCtx, exhaustedKey, store); saveErr != nil {
+					return saveErr
+				}
+			}
+		}
 		if stage == ComparingMaterials && errors.Is(validationErr, modelIncomplete) {
 			// 先由调用方保存已核验配对，再用重新选出的范围发送缺项。
 			return validationErr
