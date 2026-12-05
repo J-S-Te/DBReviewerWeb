@@ -287,17 +287,7 @@ func auditMaterialKind(kind, name string) string {
 		filingpolicy.DirectDocumentKind, filingaudit.ExpertOpinion, filingaudit.AuthorizationLetter:
 		return kind
 	}
-	switch filingPackageCategory(name) {
-	case filingPackageForm:
-		return "filing_form"
-	case filingPackageReport:
-		return "classification_report"
-	}
-	if filingPackageMetadata(name) {
-		return ""
-	}
-	stem := strings.TrimSuffix(path.Base(name), path.Ext(name))
-	return supplementalKind(stem)
+	return materialTitleKind(name)
 }
 
 var supplementalTitlePrefix = regexp.MustCompile(
@@ -309,25 +299,9 @@ var supplementalTitleSuffix = regexp.MustCompile(`(?i)(?:\s*[（(][0-9]+[）)]|[
 // 参数 title 为单独标题或不含扩展名的文件名。
 // 返回值 识别出的辅助材料类别，普通说明返回空。
 func supplementalKind(title string) string {
-	title = strings.TrimSpace(title)
-	for {
-		trimmed := supplementalTitleSuffix.ReplaceAllString(title, "")
-		if trimmed == title {
-			break
-		}
-		title = trimmed
-	}
-	switch {
-	case strings.HasSuffix(title, "专家意见书"), strings.HasSuffix(title, "专家意见表"),
-		strings.HasSuffix(title, "定级专家意见"), strings.HasSuffix(title, "定级评审专家意见"),
-		strings.HasSuffix(title, "专家评审意见"), strings.HasSuffix(title, "专家评审意见书"),
-		strings.HasSuffix(title, "专家评审意见表"), title == "专家意见",
-		strings.EqualFold(title, filingaudit.ExpertOpinion):
-		return filingaudit.ExpertOpinion
-	case strings.HasSuffix(title, "委托书"), strings.HasSuffix(title, "委托授权书"),
-		strings.HasSuffix(title, "备案授权书"), strings.HasSuffix(title, "备案委托函"),
-		strings.EqualFold(title, filingaudit.AuthorizationLetter):
-		return filingaudit.AuthorizationLetter
+	switch kind := materialTitleKind(title); kind {
+	case filingaudit.ExpertOpinion, filingaudit.AuthorizationLetter:
+		return kind
 	}
 	return ""
 }

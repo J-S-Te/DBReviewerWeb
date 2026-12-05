@@ -25,16 +25,28 @@ type Image struct {
 
 const groupedSourceTextBudget = 12 << 10
 
-var personalPhone = regexp.MustCompile(`\b1[3-9][0-9]{9}\b`)
+var (
+	personalPhone    = regexp.MustCompile(`\b1[3-9][0-9]{9}\b`)
+	personalLandline = regexp.MustCompile(`\b(0[0-9]{2,3})[- ]?([0-9]{7,8})\b`)
+	personalEmail    = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
+)
 
-// maskPersonalData 遮盖平台备案编号、身份证号码及手机号中间字段。
+// maskPersonalData 遮盖平台备案编号、身份证号码、手机号、座机和邮箱。
 // 参数 text 为出现在材料、输出或证据内的原文。
 // 返回值 可用于推理和展示的脱敏文字。
 func maskPersonalData(text string) string {
+	text = personalEmail.ReplaceAllString(text, "[邮箱]")
 	text = maskKnownPlatformNumbers(text, platformNumbersInText(text))
 	text = privacy.MaskIdentityNumbers(text)
-	return personalPhone.ReplaceAllStringFunc(text, func(number string) string {
+	text = personalPhone.ReplaceAllStringFunc(text, func(number string) string {
 		return number[:3] + "****" + number[7:]
+	})
+	return personalLandline.ReplaceAllStringFunc(text, func(number string) string {
+		match := personalLandline.FindStringSubmatch(number)
+		if match == nil {
+			return number
+		}
+		return match[1] + "-****"
 	})
 }
 
