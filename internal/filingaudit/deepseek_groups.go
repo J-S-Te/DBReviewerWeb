@@ -400,6 +400,28 @@ func orderedRules(items map[string]Result, rules []Rule) []Result {
 	return result
 }
 
+// mergeCheckKeyResult 用途 将同一规则下不同检查点的结果合并为一条规则结论。
+// 参数 existing、incoming 为同一规则的已有和新增结论。
+// 返回值 状态取最严重、文字和证据去重后的规则结果。
+func mergeCheckKeyResult(existing, incoming Result) Result {
+	rank := map[string]int{"not_applicable": 0, "pass": 1, "manual": 2, "fail": 3}
+	if rank[incoming.Status] > rank[existing.Status] {
+		existing.Status = incoming.Status
+	}
+	if existing.Message == "" {
+		existing.Message = incoming.Message
+	} else if incoming.Message != "" && !strings.Contains(existing.Message, incoming.Message) {
+		existing.Message = strings.TrimRight(existing.Message, "。\n ") + "。\n" + incoming.Message
+	}
+	existing.Evidence = appendUniqueTopologyEvidence(existing.Evidence, incoming.Evidence...)
+	existing.findings = append(existing.findings, incoming.findings...)
+	existing.CrossMaterial = existing.CrossMaterial || incoming.CrossMaterial
+	if existing.TopologyStatus == "" {
+		existing.TopologyStatus = incoming.TopologyStatus
+	}
+	return existing
+}
+
 // validateScopedItems 用途为校验组内每个实际返回的规则，只接受合法、唯一且属于本轮范围的 ID。
 // 参数 raw、sources、rules 为模型 JSON、可引用出处和本轮规则。
 // 返回值 JSON 中唯一且可独立核对的规则结果，以及影响其余条目的结构错误。
@@ -423,7 +445,7 @@ func validatePendingScopedItemProtocol(raw []byte, sources []preparedSource, rul
 	normalize func(*aiItem, map[string]preparedSource) error,
 ) ([]Result, error) {
 	var response struct{ Items *[]json.RawMessage }
-	if json.Unmarshal(raw, &response) != nil || response.Items == nil || len(*response.Items) > 2*len(catalog) {
+	if json.Unmarshal(raw, &response) != nil || response.Items == nil || len(*response.Items) > 8*len(catalog) {
 		return nil, modelInvalid
 	}
 	index := make(map[string]preparedSource, len(sources))
@@ -438,7 +460,8 @@ func validatePendingScopedItemProtocol(raw []byte, sources []preparedSource, rul
 		expected[rule.ID] = true
 	}
 	items := make(map[string]Result, len(rules))
-	seen := make(map[string]bool, len(rules))
+	seenRule := make(map[string]bool, len(rules))
+	seenKey := make(map[string]bool, len(rules))
 	var validationErr error
 	for _, entry := range *response.Items {
 		var item aiItem
@@ -448,15 +471,22 @@ func validatePendingScopedItemProtocol(raw []byte, sources []preparedSource, rul
 		}) {
 			continue
 		}
-		if expected[item.RuleID] && seen[item.RuleID] {
+		if decodeErr != nil || !expected[item.RuleID] {
+			validationErr = errors.Join(validationErr, modelInvalid)
+			continue
+		}
+		checkKey := strings.TrimSpace(item.CheckKey)
+		if checkKey != "" && !validCheckKey(checkKey) {
+			validationErr = errors.Join(validationErr, modelInvalid)
+			continue
+		}
+		if checkKey == "" && seenRule[item.RuleID] {
+			// 兼容旧协议：同一规则重复条目视为整条规则不可信。
 			delete(items, item.RuleID)
 			validationErr = errors.Join(validationErr, modelInvalid)
 			continue
 		}
-		if expected[item.RuleID] {
-			seen[item.RuleID] = true
-		}
-		if decodeErr != nil || !expected[item.RuleID] {
+		if checkKey != "" && seenKey[checkKey] {
 			validationErr = errors.Join(validationErr, modelInvalid)
 			continue
 		}
@@ -471,7 +501,16 @@ func validatePendingScopedItemProtocol(raw []byte, sources []preparedSource, rul
 				fillGroupShortQuotes(item.Findings[i].Evidence, index)
 			}
 		}
-		items[item.RuleID] = verifiedAIItem(item, index)
+		verifiedItem := verifiedAIItem(item, index)
+		if existing, ok := items[item.RuleID]; ok {
+			items[item.RuleID] = mergeCheckKeyResult(existing, verifiedItem)
+		} else {
+			items[item.RuleID] = verifiedItem
+		}
+		seenRule[item.RuleID] = true
+		if checkKey != "" {
+			seenKey[checkKey] = true
+		}
 	}
 	return orderedRules(items, rules), validationErr
 }
