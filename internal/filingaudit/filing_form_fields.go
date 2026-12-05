@@ -67,8 +67,11 @@ func districtCodeCheck(out *evaluation, values []value) {
 		out.addEvidence(item.source)
 		if !filingDistrictCode.MatchString(strings.Join(strings.Fields(item.text), "")) {
 			out.Failed = append(out.Failed, "备案表行政区划代码必须是"+filingDistrictCodeDigits)
-			break
+			return
 		}
+	}
+	if len(values) != 0 {
+		out.Notes = append(out.Notes, "备案表行政区划代码为"+filingDistrictCodeDigits)
 	}
 }
 
@@ -89,6 +92,8 @@ func affiliationCheck(out *evaluation, values []value) {
 			out.Manual = append(out.Manual, "无法确认备案表隶属关系的勾选状态")
 		case checked == 0:
 			out.Failed = append(out.Failed, "备案表隶属关系未勾选，应勾选一项")
+		default:
+			out.Notes = append(out.Notes, "备案表隶属关系只勾选一项，符合单选要求")
 		}
 	}
 }

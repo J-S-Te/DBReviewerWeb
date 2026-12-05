@@ -70,6 +70,9 @@ func readFilingTableInventory(docs []Document, unit Unit) filingTableInventory {
 		groups := filingSubcheckTables(*doc, 1, 2, 3, 4, 5, 6)
 		cover, captions, uncertain := filingInventoryBounds(*doc, groups)
 		blocked = blocked || uncertain
+		if legacyTextFilingForm(*doc) {
+			groups = appendLegacyBodySheets(*doc, groups)
+		}
 		if inventory.cover.Location == "" && cover.Location != "" {
 			inventory.cover, inventory.primary = cover, doc
 			inventory.complete = distinctFilingTableTypes(groups) >= 2
@@ -85,11 +88,13 @@ func readFilingTableInventory(docs []Document, unit Unit) filingTableInventory {
 // filingInventoryBounds 用途 核实清点使用的是可读的正式备案范围和已辨认的物理表。
 // 参数 doc、groups 为同一原件及已识别的物理表。
 // 返回值 正式封面、标题出现次数和可能遗漏的原件范围标记。
+// 旧版 DOC 没有版式结构，只有在找到正式封面且表一至表六标题齐全时才按完整范围清点。
 func filingInventoryBounds(doc Document, groups []filingSubcheckRows) (Evidence, [7]int, bool) {
 	var cover Evidence
 	var captions [7]int
 	docx := strings.EqualFold(path.Ext(doc.FileName), ".docx")
-	uncertain := !docx || doc.UnreadableReason != "" || len(groups) == 0 ||
+	legacy := legacyTextFilingForm(doc)
+	uncertain := !(docx || legacy) || doc.UnreadableReason != "" || len(groups) == 0 ||
 		containsOne(path.Base(doc.FileName), []string{"节选", "摘录", "片段", "部分表"})
 	knownTables := make(map[int]bool, len(groups))
 	firstTable := math.MaxInt
@@ -114,7 +119,78 @@ func filingInventoryBounds(doc Document, groups []filingSubcheckRows) (Evidence,
 			uncertain = true
 		}
 	}
+	if legacy && (cover.Location == "" || slices.Contains(captions[1:], 0)) {
+		uncertain = true
+	}
 	return cover, captions, uncertain
+}
+
+// appendLegacyBodySheets 用途 在没有逻辑行的旧版表三至表五中，以可定位的表体栏目确认存在性。
+// 参数 doc 为旧版备案表，groups 为已识别的逻辑表。
+// 返回值 按标题顺序排列、有表体依据的各张表。未确认表体的标题仍参与范围判断。
+func appendLegacyBodySheets(doc Document, groups []filingSubcheckRows) []filingSubcheckRows {
+	captions := legacyFormCaptions(doc.Lines)
+	for index, caption := range captions {
+		table := filingSubcheckTable{number: caption.number, page: caption.at}
+		if caption.number < 3 || caption.number > 5 || slices.ContainsFunc(groups, func(group filingSubcheckRows) bool {
+			return group.table == table
+		}) {
+			continue
+		}
+		end := len(doc.Lines)
+		if index+1 < len(captions) {
+			end = captions[index+1].at
+		}
+		body := doc.Lines[caption.at+1 : end]
+		if field := legacyInventoryBodyIndex(caption.number, body); field >= 0 {
+			location := body[field].Location
+			groups = append(groups, filingSubcheckRows{table: table, first: location})
+		}
+	}
+	slices.SortFunc(groups, func(left, right filingSubcheckRows) int {
+		return left.table.page - right.table.page
+	})
+	return groups
+}
+
+// legacyInventoryBodyIndex 用途 为旧版表体寻找可在原件打开的专用栏目或表三实填日期。
+// 参数 number、body 为当前表号和标题之间的段落范围。
+// 返回值 证据段落在表体中的下标，无法确认时返回 -1。
+func legacyInventoryBodyIndex(number int, body []Line) int {
+	for i, line := range body {
+		if legacyInventoryBodyLabel(number, fieldText(line.Text)) {
+			return i
+		}
+		if number == 3 {
+			key, raw, _ := fieldAt(body, i, auditFieldLabels)
+			if key == "classification_date" && dateValue(raw) != "" {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+// legacyInventoryBodyLabel 用途 识别表三至表五中可用作表体存在性依据的模板栏目。
+// 参数 number 为当前表号，text 为标题范围内的段落文字。
+// 返回值 原文完整匹配当前表的栏目时为真，普通说明段落不计入。
+func legacyInventoryBodyLabel(number int, text string) bool {
+	switch number {
+	case 3:
+		matched, _, _ := branchLabel(text, "定级对象安全保护等级|定级对象的安全保护等级")
+		return matched
+	case 4:
+		return slices.ContainsFunc(filingBranchTechnology, func(field struct{ key, labels string }) bool {
+			matched, _, _ := branchLabel(text, field.labels)
+			return matched
+		})
+	case 5:
+		return slices.ContainsFunc(filingBranchMaterialRows, func(field filingBranchChecklist) bool {
+			matched, _, _ := branchLabel(text, field.labels)
+			return matched
+		})
+	}
+	return false
 }
 
 // distinctFilingTableTypes 用途 区分完整封面下的可读正文与单张物理表片段。
@@ -148,7 +224,7 @@ func recordInventorySheets(inventory *filingTableInventory, doc *Document, group
 		if number == 1 {
 			field := branchFieldInput(*doc, group.rows, "单位名称|备案单位名称")
 			if field.known && branchActualValue(field.text) {
-				units[comparable(field.text)] = true
+				units[filingInventoryUnitKey(field.text)] = true
 			}
 		}
 		counts[number]++
@@ -164,20 +240,38 @@ func recordInventorySheets(inventory *filingTableInventory, doc *Document, group
 		text := strings.ReplaceAll(fieldText(line.Text), "：", ":")
 		label, value, found := strings.Cut(text, ":")
 		if found && comparable(label) == "备案单位" && branchActualValue(value) {
-			units[comparable(value)] = true
+			units[filingInventoryUnitKey(value)] = true
 		}
 	}
 }
 
+// filingInventoryUnitKey 用途 归一封面和表一 01 的备案单位名称，避免用章标记被当成另一个单位。
+// 参数 text 为封面“备案单位：”或表一 01 的单位名称原文。
+// 返回值 去掉排版空白、标点及末尾“盖章”“公章”等用章标记后的名称。
+func filingInventoryUnitKey(text string) string {
+	key := comparable(text)
+	for _, mark := range []string{"盖章", "公章", "签章", "印章"} {
+		key = strings.TrimSuffix(key, mark)
+	}
+	return key
+}
+
 // inventorySheetEvidence 用途 获取实际表首行或可打开的其他原件单元格位置。
 // 参数 doc、group 为支持结构的原件和当前物理表。
-// 返回值 具有对应原件摘录的表格位置。
+// 返回值 具有对应原件摘录的表格位置；旧版文字表可引用确认表体存在的栏目段。
 func inventorySheetEvidence(doc Document, group filingSubcheckRows) Evidence {
 	for _, row := range group.rows {
 		for _, cell := range row.Cells {
 			if ref := filingCellEvidence(doc, cell); locatedFilingCountEvidence(ref) {
 				return ref
 			}
+		}
+	}
+	if len(group.rows) == 0 {
+		if index := slices.IndexFunc(doc.Lines, func(line Line) bool {
+			return group.first != "" && line.Location == group.first
+		}); index >= 0 {
+			return filingLineEvidence(doc, doc.Lines[index], fieldText(doc.Lines[index].Text))
 		}
 	}
 	return doc.evidenceAt(group.first, "")

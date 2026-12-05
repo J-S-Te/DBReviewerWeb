@@ -26,6 +26,10 @@ const supervisorAppointment = `\s*([^，,。；;（）()：:]{1,80}?)\s*` +
 
 var reportSupervisorClause = regexp.MustCompile(`(?:负责人|责任人)\s*[：:]?` + supervisorAppointment)
 var reportSupervisorByClause = regexp.MustCompile(`(?:^|[，,])\s*由` + supervisorAppointment)
+
+// reportSupervisorNamedClause 匹配不带“由”或“负责人：”的任命句，如“统计数据中心张某（身份证号码：…）为直接负责的主管人员”。
+// 其主语常以部门名开头，姓名边界需要另行确认。
+var reportSupervisorNamedClause = regexp.MustCompile(`(?:^|[，,。；;])\s*` + supervisorAppointment)
 var responsibilityPersonName = regexp.MustCompile(
 	`^(?:\p{Han}(?:[\p{Han}·・]{0,40}\p{Han})?|\p{Latin}[\p{Latin}\p{M}\-’'.·]{0,79})$`)
 
@@ -187,7 +191,13 @@ func evaluateResponsibilityContact(out *evaluation, docs []Document) {
 		_, refs := valuesFor(reading.values, responsibilityNameKey)
 		formRefs = append(formRefs, refs...)
 	}
+	// 待核时仍保留栏目标题和安全责任章节的原文位置，回执不因一侧读不出姓名而消失。
+	anchors := personnelAnchors(formDoc, readings)
 	reportNames, reportRefs := valuesFor(reportValues, responsibilityNameKey)
+	var reportAnchors []Evidence
+	if len(reportNames) == 0 {
+		reportAnchors = reportResponsibilityRefs(reportDoc)
+	}
 	var matched personnelMatch
 	found := false
 	if len(reportNames) == 1 {
@@ -210,18 +220,23 @@ func evaluateResponsibilityContact(out *evaluation, docs []Document) {
 	switch {
 	case len(filled) == 0 && len(reportNames) == 0:
 		out.Manual = append(out.Manual, "缺少备案表表一 06、08、10 栏及定级报告安全责任的可核对姓名")
+		evidence = append(slices.Clone(anchors), reportAnchors...)
 	case len(filled) == 0:
 		out.Manual = append(out.Manual, "备案表表一 06 单位负责人、08 网络安全责任部门联系人、"+
 			"10 数据安全管理部门联系人的姓名均未填写或无法读取")
+		evidence = append(slices.Clone(anchors), reportRefs...)
 	case len(reportNames) == 0:
 		out.Manual = append(out.Manual, "定级报告安全责任中直接负责的主管人员姓名无法确认")
+		evidence = append(slices.Clone(anchors), formRefs...)
+		evidence = append(evidence, reportAnchors...)
 	case !paired:
 		out.Manual = append(out.Manual, "请按同一定级对象核对备案表联系人和定级报告安全责任中的姓名")
+		evidence = append(slices.Clone(formRefs), reportRefs...)
 	case found:
 		evidence = []Evidence{matched.contact.source, reportRefs[0]}
 		out.Notes = append(out.Notes, "已核对"+personnelMatchedNote(matched))
 	default:
-		evidence = append(formRefs, reportRefs...)
+		evidence = append(slices.Clone(formRefs), reportRefs...)
 		problems := make([]string, 0, len(unreadable)+len(ambiguous))
 		for _, reading := range unreadable {
 			problems = append(problems, reading.label()+"姓名无法读取")
@@ -261,26 +276,82 @@ func evaluateResponsibilityContact(out *evaluation, docs []Document) {
 // responsibilityReadings 用途 汇总本批原件中的报告主管人员和备案表各候选栏目姓名。
 // 参数 docs 为本批备案原件。
 // 返回值 与 reportSupervisorCandidates 同序的栏目读数、报告姓名，以及批次内唯一的主材料双方。
+// 报告用“部门加姓名”的任命句时，用同一备案表独立填写的部门确定姓名边界。
 func responsibilityReadings(docs []Document) ([]personnelReading, []value, *Document, *Document) {
 	readings := make([]personnelReading, len(reportSupervisorCandidates))
 	for i, candidate := range reportSupervisorCandidates {
 		readings[i].candidate = candidate
 	}
 	var reportValues []value
-	for _, doc := range docs {
-		switch doc.Kind {
+	for i := range docs {
+		switch docs[i].Kind {
 		case form:
-			for i, reading := range filingPersonnelReadings(doc) {
-				readings[i].values = append(readings[i].values, reading.values...)
-				readings[i].blank = readings[i].blank || reading.blank
-				readings[i].absent = readings[i].absent || reading.absent
+			for j, reading := range filingPersonnelReadings(docs[i]) {
+				readings[j].values = append(readings[j].values, reading.values...)
+				readings[j].blank = readings[j].blank || reading.blank
+				readings[j].absent = readings[j].absent || reading.absent
 			}
 		case report:
-			reportValues = append(reportValues, reportSupervisorNames(doc)...)
+			reportValues = append(reportValues, reportSupervisorNames(docs[i])...)
 		}
 	}
-	formDoc, reportDoc := uniqueFilingReportPair(docs)
-	return readings, reportValues, formDoc, reportDoc
+	formDoc, pairedReport := uniqueFilingReportPair(docs)
+	if len(reportValues) == 0 && formDoc != nil && pairedReport != nil {
+		departments := filingSupervisorDepartments(*formDoc)
+		reportValues = reportSupervisorNamedByForm(*pairedReport, personnelValues(readings), departments)
+	}
+	return readings, reportValues, formDoc, pairedReport
+}
+
+// personnelAnchors 用途 为没有读到姓名的候选栏目保留栏目标题的原文位置。
+// 参数 doc 为备案表，readings 为候选栏目读数。
+// 返回值 未读到姓名的栏目在其标题段落的证据；备案表缺失时为空。
+func personnelAnchors(doc *Document, readings []personnelReading) []Evidence {
+	if doc == nil {
+		return nil
+	}
+	var refs []Evidence
+	for _, reading := range readings {
+		if len(reading.values) != 0 {
+			continue
+		}
+		if index := slices.IndexFunc(doc.Lines, func(line Line) bool {
+			return reading.candidate.heading.MatchString(
+				headingPrefix.ReplaceAllString(fieldText(line.Text), "")) ||
+				strings.Contains(comparable(fieldText(line.Text)), comparable(reading.candidate.keyword))
+		}); index >= 0 {
+			refs = append(refs, filingLineEvidence(*doc, doc.Lines[index], fieldText(doc.Lines[index].Text)))
+		}
+	}
+	return refs
+}
+
+// reportResponsibilityRefs 用途 保留定级报告安全责任章节中与主管人员相关的原文位置。
+// 参数 doc 为定级报告。
+// 返回值 章节标题及章节内提到主管人员、负责人的段落证据；没有该章节时为空。
+func reportResponsibilityRefs(doc *Document) []Evidence {
+	if doc == nil {
+		return nil
+	}
+	var refs []Evidence
+	inSection := !slices.ContainsFunc(doc.Lines, func(line Line) bool {
+		return isSafetyResponsibilitySection(fieldText(line.Text))
+	})
+	for _, line := range doc.Lines {
+		text := fieldText(line.Text)
+		if isSafetyResponsibilitySection(text) {
+			inSection = true
+			refs = append(refs, filingLineEvidence(*doc, line, text))
+			continue
+		}
+		if inSection && headingPrefix.MatchString(text) && len([]rune(comparable(text))) <= 20 {
+			inSection = false
+		}
+		if inSection && containsOne(text, []string{"主管人员", "负责人", "责任人"}) {
+			refs = append(refs, filingLineEvidence(*doc, line, text))
+		}
+	}
+	return refs
 }
 
 // uniqueFilingReportPair 用途 安全地识别批次内唯一的一份备案表和一份定级报告。
@@ -478,13 +549,154 @@ func reportSupervisorNameAt(lines []Line, index int) (string, int, string) {
 		return strings.TrimSpace(name), index, text
 	}
 	for _, pattern := range []*regexp.Regexp{reportSupervisorClause, reportSupervisorByClause} {
-		if match := pattern.FindStringSubmatch(text); match != nil &&
-			!strings.Contains(match[0], "不是直接负责") && !strings.Contains(match[0], "不为直接负责") &&
-			!strings.Contains(match[0], "不担任直接负责") {
+		if match := pattern.FindStringSubmatch(text); match != nil && !supervisorAppointmentNegated(match[0]) {
 			return strings.TrimSpace(match[1]), index, match[0]
 		}
 	}
 	return "", index, ""
+}
+
+// supervisorAppointmentNegated 用途 排除否定句式里的主管人员任命。
+// 参数 clause 为任命句的完整命中原文。
+// 返回值 句中明确写有不是、不为或不担任直接负责的主管人员时为真。
+func supervisorAppointmentNegated(clause string) bool {
+	return strings.Contains(clause, "不是直接负责") || strings.Contains(clause, "不为直接负责") ||
+		strings.Contains(clause, "不担任直接负责")
+}
+
+// reportSupervisorNamedByForm 用途 在不带“由”或“负责人：”的任命句主语里确认报告主管人员。
+// 参数 doc 为定级报告，contacts 为备案表表一 06、08、10 的姓名，departments 为独立实填的部门。
+// 返回值 与候选完整姓名一致的任命原文及定位；部门或姓名无法确认时不用于缺陷判定。
+func reportSupervisorNamedByForm(doc Document, contacts []value, departments []string) []value {
+	lines := actualProtectionLines(doc.Lines)
+	sectionFound := slices.ContainsFunc(lines, func(line Line) bool {
+		return isSafetyResponsibilitySection(fieldText(line.Text))
+	})
+	inSection := !sectionFound
+	var supervisors []value
+	for index, line := range lines {
+		text := fieldText(line.Text)
+		switch {
+		case isSafetyResponsibilitySection(text):
+			inSection = true
+			continue
+		case sectionFound && headingPrefix.MatchString(text) &&
+			!reportSupervisorHeading.MatchString(headingPrefix.ReplaceAllString(text, "")):
+			inSection = false
+		}
+		if !inSection && (doc.Lines[index].Structure == nil || !strings.Contains(doc.Lines[index].Structure.Section, "安全责任")) {
+			continue
+		}
+		for _, match := range reportSupervisorNamedClause.FindAllStringSubmatch(text, -1) {
+			if supervisorAppointmentNegated(match[0]) {
+				continue
+			}
+			name := supervisorSubjectName(match[1], departments)
+			key := responsibilityNameKey(name)
+			if key == "" || !slices.ContainsFunc(contacts, func(contact value) bool {
+				return responsibilityNameKey(contact.text) == key
+			}) {
+				return nil
+			}
+			supervisors = append(supervisors, contactValue(doc, line, name, strings.TrimSpace(match[0])))
+		}
+	}
+	return supervisors
+}
+
+// supervisorSubjectName 用途 在报告任命句主语内按独立的部门全称划定姓名。
+// 参数 subject 为完整主语，departments 为备案表可确认的部门全称。
+// 返回值 独立切出的完整姓名候选。多个部门前缀导致姓名边界冲突时返回空串。
+func supervisorSubjectName(subject string, departments []string) string {
+	subject = strings.Join(strings.Fields(subject), "")
+	var name string
+	matched := false
+	for _, department := range departments {
+		rest, ok := strings.CutPrefix(subject, strings.Join(strings.Fields(department), ""))
+		if !ok {
+			continue
+		}
+		if matched && rest != name {
+			return ""
+		}
+		name, matched = rest, true
+	}
+	if matched {
+		return name
+	}
+	return subject
+}
+
+// filingSupervisorDepartments 用途 读取备案表表一 07、09 独立填写的部门，供报告主语切分。
+// 参数 doc 为与报告配对的备案表原件。
+// 返回值 可确认的部门全称。旧版文字表仅在唯一表一中取对应栏目实填。
+func filingSupervisorDepartments(doc Document) []string {
+	const headings = "网络安全责任部门|数据安全管理部门"
+	if tables := filingSubcheckTables(doc, 1); len(tables) == 1 && !tables[0].rows[0].Legacy {
+		var departments []string
+		for _, heading := range strings.Split(headings, "|") {
+			input := branchFieldInput(doc, tables[0].rows, heading)
+			if input.known && branchActualValue(input.text) {
+				departments = append(departments, input.text)
+			}
+		}
+		return departments
+	}
+	return legacySupervisorDepartments(doc.Lines, headings)
+}
+
+// legacySupervisorDepartments 用途 从唯一旧版表一的逐段正文定位部门实填。
+// 参数 lines 为备案表正文，headings 为可提供部门全称的栏目。
+// 返回值 与部门栏目同段或紧随标签的实填；表一范围不唯一时为空。
+func legacySupervisorDepartments(lines []Line, headings string) []string {
+	captions := legacyFormCaptions(lines)
+	var body []Line
+	for i, caption := range captions {
+		if caption.number != 1 {
+			continue
+		}
+		if body != nil {
+			return nil
+		}
+		end := len(lines)
+		if i+1 < len(captions) {
+			end = captions[i+1].at
+		}
+		body = lines[caption.at+1 : end]
+	}
+	var departments []string
+	for _, heading := range strings.Split(headings, "|") {
+		if name := legacySupervisorDepartment(body, heading); name != "" {
+			departments = append(departments, name)
+		}
+	}
+	return departments
+}
+
+// legacySupervisorDepartment 用途 在表一确认某个部门栏目只有一处可取值的位置。
+// 参数 body 为表一正文，heading 为 07 或 09 的栏目名。
+// 返回值 可辨读的部门全称，重复栏目、空白或缺少栏目时为空。
+func legacySupervisorDepartment(body []Line, heading string) string {
+	var name string
+	found := false
+	for i, line := range body {
+		matched, inline, text := branchLabel(fieldText(line.Text), heading)
+		if !matched {
+			continue
+		}
+		if found {
+			return ""
+		}
+		found = true
+		if !inline && i+1 < len(body) {
+			text = fieldText(body[i+1].Text)
+		}
+		_, isLabel := legacyFormField(legacyFormRowFields[1], legacyFormStopFields[1], text)
+		if !isLabel && !strings.ContainsRune(text, '�') && branchActualValue(text) {
+			name = text
+		}
+	}
+	return name
 }
 
 // contactValue 用途 保留实填姓名、来源位置及已脱敏的原件引文。

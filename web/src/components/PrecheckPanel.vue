@@ -25,6 +25,7 @@ const hasActiveJob = computed(() =>
   latest.value?.status === 'queued' || latest.value?.status === 'running')
 const startDisabled = computed(() => Boolean(starting.value) || cancelling.value || loading.value || hasActiveJob.value)
 const failure = ref('')
+const retryingRead = ref(false)
 const publishedChecks = computed(() => latest.value && !latest.value.stale &&
   (latest.value.status === 'succeeded' || latest.value.status === 'failed') ? latest.value.checks : undefined)
 let timer: ReturnType<typeof setTimeout> | undefined
@@ -41,6 +42,14 @@ const ruleExecutionLabels = {
   execution_failed: '执行失败', not_applicable: '不适用',
 }
 const isActive = computed(() => !latest.value?.stale && hasActiveJob.value)
+const initialReview = computed(() => isActive.value ? latest.value?.initialReview : undefined)
+const initialUploadedMaterials = computed(() => initialReview.value?.findings?.filter(finding =>
+  finding.ruleId.endsWith('.present') && finding.attachmentId) ?? [])
+const initialMissingMaterials = computed(() => initialReview.value?.findings?.filter(finding =>
+  finding.ruleId.endsWith('.missing')) ?? [])
+const initialReceipts = computed(() => initialReview.value?.coverage.subchecks?.filter(item =>
+  (item.status === 'checked' || item.status === 'issue_found' || item.status === 'not_applicable') &&
+  item.evidence?.some(evidence => evidence.attachmentId && evidence.location)) ?? [])
 const activeMaterialCount = computed(() => latest.value?.materialReviews?.filter(item =>
   item.status === 'reviewing' || item.status === 'retrying').length ?? 0)
 const progress = computed(() => precheckProgress(latest.value))
@@ -96,22 +105,31 @@ function renewRequest(): AbortController {
 }
 
 /**
- * 用途 查询预审任务并只在执行中安排下一次刷新。
+ * 用途 查询预审任务并在当前任务遇到临时查询错误时继续刷新。
  * 参数 identifier 为任务标识或 latest，quiet 表示是否为后台刷新。
- * 返回值 查询任务。
+ * 返回值 异步查询任务，更新结果或错误提示。
  */
 async function read(identifier = 'latest', quiet = false) {
   const next = renewRequest()
   const path = props.path
   if (!quiet) loading.value = true
-  failure.value = ''
+  if (!retryingRead.value) failure.value = ''
   try {
     const result = await api<Precheck>(path + '/prechecks/' + encodeURIComponent(identifier), { signal: next.signal })
     if (request === next) update(result)
   } catch (error) {
     if (request !== next || isAbort(error)) return
-    if (identifier === 'latest' && error instanceof ApiError && error.status === 404) latest.value = undefined
-    else failure.value = errorText(error)
+    if (identifier === 'latest' && error instanceof ApiError && error.status === 404) {
+      latest.value = undefined
+      failure.value = ''
+      retryingRead.value = false
+      return
+    }
+    failure.value = errorText(error)
+    const active = latest.value
+    retryingRead.value = Boolean(active && isActive.value &&
+      (!(error instanceof ApiError) || error.status === 408 || error.status === 429 || error.status >= 500))
+    if (retryingRead.value && active) timer = setTimeout(() => void read(active.id, true), 2000)
   } finally {
     if (request === next) loading.value = false
   }
@@ -127,6 +145,8 @@ function update(result: Precheck) {
   const offset = precheckObservationOffset(latest.value, result, receivedAt - observationReceivedAt)
   observationReceivedAt = receivedAt - offset
   timeSinceObservation.value = offset
+  failure.value = ''
+  retryingRead.value = false
   latest.value = result
   if (result.status === 'queued' || result.status === 'running') {
     timer = setTimeout(() => void read(result.id, true), 700)
@@ -193,6 +213,7 @@ async function cancel() {
   const current = renewRequest()
   cancelling.value = true
   failure.value = ''
+  retryingRead.value = false
   try {
     const endpoint = props.path + '/prechecks/' + encodeURIComponent(job.id) + '/cancel'
     const result = await api<Precheck>(endpoint, { method: 'POST', signal: current.signal })
@@ -214,6 +235,7 @@ watch(() => [props.path, props.revision], () => {
   latest.value = undefined
   starting.value = undefined
   cancelling.value = false
+  retryingRead.value = false
   void read()
 }, { immediate: true })
 watch(currentFlowStage, () => {
@@ -259,15 +281,18 @@ onBeforeUnmount(() => {
     <div class="precheck-body">
       <p v-if="failure" class="form-message error-message" role="alert">
         {{ failure }}
-        <button class="text-action" type="button" :disabled="Boolean(starting)" @click="read()">重新查询</button>
+        <template v-if="retryingRead"> 正在自动重新查询。</template>
+        <button class="text-action" type="button" :disabled="Boolean(starting) || loading" @click="read()">
+          重新查询
+        </button>
       </p>
-      <p v-else-if="loading" class="hint-row" role="status">正在读取预审状态…</p>
+      <p v-if="loading && !isActive && !failure" class="hint-row" role="status">正在读取预审状态…</p>
       <p v-else-if="cancelling" class="hint-row" role="status">正在结束本次预审…</p>
       <p v-else-if="starting" class="hint-row" role="status">
         {{ starting === 'visual' ? '正在提交此处图像复核…' : '正在提交预审…' }}
       </p>
-      <p v-else-if="!latest" class="hint-row">预审完成后可查看审核结论、需补正事项和待核实问题。</p>
-      <template v-else>
+      <p v-else-if="!latest && !failure" class="hint-row">提交后可先查看预审首版，审核完成后本页自动更新。</p>
+      <template v-else-if="latest && (!failure || retryingRead)">
         <p v-if="latest.status === 'cancelled'" class="hint-row" role="status">本次预审已结束，可重新发起。</p>
         <p v-else-if="latest.stale" class="form-message warning-message" role="status">材料或规则已更新，请重新预审。</p>
         <p v-if="!latest.stale && latest.fallbackReason" class="form-message warning-message" role="status">
@@ -325,6 +350,74 @@ onBeforeUnmount(() => {
           <dt>总用时</dt>
           <dd>{{ formatPrecheckDuration(totalDuration) }}</dd>
         </dl>
+        <section v-if="initialReview" class="precheck-advice" aria-labelledby="precheck-initial-title">
+          <h3 id="precheck-initial-title">预审首版</h3>
+          <p class="precheck-stage-detail" role="status">
+            <template v-if="totalDuration !== undefined && totalDuration >= 180_000">自提交已满 3 分钟。</template>
+            其余项目继续在后台核验，审核完成后本页自动更新。
+          </p>
+          <details class="material-checklist" open>
+            <summary>已核回执 · {{ initialUploadedMaterials.length + initialReceipts.length }} 项</summary>
+            <ul v-if="initialUploadedMaterials.length || initialReceipts.length" class="finding-list precheck-rule-status">
+              <li v-for="(finding, index) in initialUploadedMaterials" :key="'finding:' + finding.ruleId + ':' + index">
+                <strong>必传材料</strong> · {{ finding.message }}
+                <a v-if="finding.attachmentId" class="text-action"
+                  :href="attachmentURL(path, finding.attachmentId)">查看材料</a>
+              </li>
+              <li v-for="(item, index) in initialReceipts" :key="'receipt:' + index">
+                <strong>{{ item.title }}</strong> · {{ ruleExecutionLabels[item.status] }}
+                <p v-if="item.message">{{ item.message }}</p>
+                <ul v-if="item.evidence?.length" class="precheck-issue-evidence">
+                  <li v-for="(evidence, evidenceIndex) in item.evidence" :key="evidenceIndex">
+                    <a v-if="evidence.attachmentId" class="text-action"
+                      :href="attachmentURL(path, evidence.attachmentId)">{{ evidenceLabel(evidence) }}</a>
+                    <span v-else>{{ evidenceLabel(evidence) }}</span>
+                    <span v-if="evidence.quote"> {{ evidence.quote }}</span>
+                  </li>
+                </ul>
+              </li>
+            </ul>
+            <p v-else class="precheck-stage-detail">暂未取得可定位的核验回执。</p>
+          </details>
+          <details class="material-checklist" open>
+            <summary>已确认缺陷 ·
+              {{ initialMissingMaterials.length + (initialReview.confirmedIssues?.length ?? 0) }} 项
+            </summary>
+            <ul v-if="initialMissingMaterials.length || initialReview.confirmedIssues?.length"
+              class="finding-list precheck-rule-status">
+              <li v-for="(finding, index) in initialMissingMaterials" :key="'finding:' + finding.ruleId + ':' + index">
+                <strong>必传材料</strong> · {{ finding.message }}
+                <a v-if="finding.attachmentId" class="text-action"
+                  :href="attachmentURL(path, finding.attachmentId)">查看材料</a>
+              </li>
+              <li v-for="issue in initialReview.confirmedIssues" :key="'issue:' + issue.issueId">
+                <span>{{ issue.message }}</span>
+                <template v-if="issue.place"> · {{ issue.place }}</template>
+                <ul v-if="issue.evidence?.length" class="precheck-issue-evidence">
+                  <li v-for="(evidence, index) in issue.evidence" :key="index">
+                    <a v-if="evidence.attachmentId" class="text-action"
+                      :href="attachmentURL(path, evidence.attachmentId)">{{ evidenceLabel(evidence) }}</a>
+                    <span v-else>{{ evidenceLabel(evidence) }}</span>
+                    <span v-if="evidence.quote"> {{ evidence.quote }}</span>
+                  </li>
+                </ul>
+              </li>
+            </ul>
+            <p v-else class="precheck-stage-detail">当前暂无已确认缺陷。</p>
+          </details>
+          <details class="material-checklist" open>
+            <summary>待核范围 · {{ initialReview.coverage.gaps?.length ?? 0 }} 处</summary>
+            <ul v-if="initialReview.coverage.gaps?.length" class="finding-list">
+              <li v-for="(gap, index) in initialReview.coverage.gaps" :key="index" class="precheck-gap">
+                <span>{{ [gap.fileName, gap.scopeId && filingAuditScopeLabels[gap.scopeId], gap.location, gap.reason]
+                  .filter(Boolean).join(' · ') }}</span>
+                <a v-if="gap.attachmentId" class="text-action"
+                  :href="attachmentURL(path, gap.attachmentId)">查看材料</a>
+              </li>
+            </ul>
+            <p v-else class="precheck-stage-detail">具体待核范围将随后台审核更新。</p>
+          </details>
+        </section>
         <details v-if="!latest.stale && latest.status !== 'cancelled' && latest.materialReviews?.length"
           class="material-checklist"
           :open="latest.status === 'running' && latest.progressStage === 'deepseek' ? true : undefined">

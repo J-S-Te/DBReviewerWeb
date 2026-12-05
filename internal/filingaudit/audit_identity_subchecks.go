@@ -155,13 +155,15 @@ func filingCreditCodeValue(text string) string {
 
 // compareFilingCreditCode 用途 对明确填写的信用代码比对同一备案绑定的名录。
 // 参数 out 为核验结果，items 为原件实填项，registered 为可信名录值。
-// 返回值 无，差异保留各自来源和实填值，证据只引用原件。
+// 返回值 无。原文缺失与名录未绑定分别说明，差异保留各自来源和实填值，证据只引用原件。
 func compareFilingCreditCode(out *evaluation, items []value, registered string) {
 	candidates := out.read(items, filingCreditCodeValue)
 	known := filingCreditCodeValue(registered)
 	switch {
-	case known == "" || len(candidates) == 0:
-		out.Manual = append(out.Manual, "统一社会信用代码缺少材料或可核验名录值")
+	case len(candidates) == 0:
+		out.Manual = append(out.Manual, "备案表统一社会信用代码缺少可定位的实填原文")
+	case known == "":
+		out.Manual = append(out.Manual, "备案表统一社会信用代码已填写，本备案未绑定单位名录，暂不能比对")
 	case len(candidates) > 1 || candidates[0] != known:
 		actual, refs := valuesFor(items, strings.TrimSpace)
 		message := "统一社会信用代码与本地单位名录不一致（备案表实填 " +
@@ -169,6 +171,8 @@ func compareFilingCreditCode(out *evaluation, items []value, registered string) 
 		out.Failed = append(out.Failed, message)
 		out.findings = append(out.findings, reviewFinding{Kind: "defect", Text: message,
 			Source: "local_rules", Evidence: refs})
+	default:
+		out.Notes = append(out.Notes, "备案表统一社会信用代码与本地单位名录一致")
 	}
 }
 
@@ -260,10 +264,15 @@ func identityInlineReading(doc Document, line Line, spec identityFieldSpec) (ide
 // identityRowReading 用途 读取实际标签右侧值格或同栏连续的隶属关系选项。
 // 参数 doc 为真实备案表，spec 为栏目，cells 从已核对的标签格开始。
 // 返回值 实际字段文字及所用原件段落，空格仅引用其原件标签。
+// 旧版文字层的多段值格逐段引用，保持每条证据对应一个原件段落。
 func identityRowReading(doc Document, spec identityFieldSpec, cells []filingFormCell) identityFieldReading {
 	var reading identityFieldReading
 	if spec.field == "relation" {
 		for _, cell := range cells[1:] {
+			if legacyFormCell(doc, cell) {
+				legacyAffiliationLines(&reading, doc, cell)
+				continue
+			}
 			text, _, boundary := strings.Cut(fieldText(cell.Text), "单位类型")
 			if match := filingAffiliationOption.FindStringIndex(strings.TrimSpace(text)); match == nil || match[0] != 0 {
 				break
@@ -291,6 +300,24 @@ func identityRowReading(doc Document, spec identityFieldSpec, cells []filingForm
 		reading.text = ""
 	}
 	return reading
+}
+
+// legacyAffiliationLines 用途 逐段读取旧版文字层的隶属关系选项，每条证据对应一个原件段落。
+// 参数 reading 为读取结果，doc 为备案表，cell 为逻辑行里合并了多段选项的值格。
+// 返回值 无。遇到不是以选项开头的段落即停止。
+func legacyAffiliationLines(reading *identityFieldReading, doc Document, cell filingFormCell) {
+	if cell.Line < 0 || cell.Line >= cell.End || cell.End > len(doc.Lines) {
+		return
+	}
+	for _, line := range doc.Lines[cell.Line:cell.End] {
+		text := fieldText(line.Text)
+		if match := filingAffiliationOption.FindStringIndex(strings.TrimSpace(text)); match == nil ||
+			match[0] != 0 {
+			return
+		}
+		reading.text = strings.TrimSpace(reading.text + " " + text)
+		reading.evidence = append(reading.evidence, filingLineEvidence(doc, line, text))
+	}
 }
 
 // identityReportForForm 用途 为名称回执关联唯一候选报告，优先使用与名称无关的对象编号。

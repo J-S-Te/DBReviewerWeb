@@ -36,6 +36,7 @@ var precheckQueue = jobqueue.Table{
 
 var expirePrechecksSQL = precheckQueue.ExpireSQL(`,failure='处理超时，可以重新发起预审',
 	finished_at=clock_timestamp(),progress_stage='',progress_started_at=NULL,progress_observed_at=NULL,
+	initial_review=NULL,
 	resume_wait_started_at=NULL,resume_wait_duration_ms=` + settledResumeWaitSQL + `,
 	stage_durations_ms=` + stageDurationsThroughSQL("progress_observed_at"))
 
@@ -104,6 +105,7 @@ type Job struct {
 	MaterialReviews      []filingaudit.MaterialReview `json:"materialReviews,omitempty"`
 	MaterialReviewTotal  int                          `json:"materialReviewTotal,omitempty"`
 	Coverage             *filingaudit.Coverage        `json:"coverage,omitempty"`
+	InitialReview        *InitialReview               `json:"initialReview,omitempty"`
 	Issues               []filingaudit.Issue          `json:"-"`
 	IndustryType         string                       `json:"industryType,omitempty"`
 }
@@ -213,24 +215,30 @@ func (s *Service) Get(ctx context.Context, id, jobID string) (Job, error) {
  CASE WHEN status='queued' THEN created_at
       WHEN status='running' AND waiting_since IS NULL THEN progress_started_at END,
  audit_coverage,audit_issues,industry_type,created_at,COALESCE(finished_at,cancelled_at),
- statement_timestamp(),waiting_since,resume_wait_duration_ms
+ statement_timestamp(),waiting_since,resume_wait_duration_ms,
+ CASE WHEN status IN ('queued','running') AND cancelled_at IS NULL THEN initial_review END
  FROM (
-   SELECT `+readBatchFields+`,progress_started_at, `+resumeWaitStartSQL+` AS waiting_since
+   SELECT `+readBatchFields+`,progress_started_at, `+resumeWaitStartSQL+` AS waiting_since,initial_review
    FROM filing_prechecks WHERE filing_id=$1
    UNION ALL
-   SELECT `+readBatchFields+`,NULL::timestamptz,NULL::timestamptz FROM filing_precheck_history WHERE filing_id=$1
+   SELECT `+readBatchFields+`,NULL::timestamptz,NULL::timestamptz,NULL::jsonb FROM filing_precheck_history WHERE filing_id=$1
  ) AS batches
  WHERE filing_id=$1 AND ($3::uuid IS NULL OR id=$3::uuid) ORDER BY created_at DESC,id DESC LIMIT 1`,
 		id, snapshot.Revision, wanted, s.profile()).
 		Scan(&job.ID, &job.Status, &job.Stale, &job.Findings, &job.Checks,
 			&job.Source, &job.Fallback, &job.Failure, &job.Stage, &job.MaterialReviews, &job.MaterialReviewTotal,
 			&unitKey, &job.StageDurationsMS, &job.StageStartedAt, &job.Coverage, &job.Issues, &job.IndustryType,
-			&job.CreatedAt, &job.FinishedAt, &job.ObservedAt, &job.ResumeWaitStartedAt, &job.ResumeWaitDurationMS)
+			&job.CreatedAt, &job.FinishedAt, &job.ObservedAt, &job.ResumeWaitStartedAt, &job.ResumeWaitDurationMS,
+			&job.InitialReview)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = ErrNotFound
 	}
-	if err == nil && !job.Stale && s.unit != nil && job.Status == "succeeded" {
+	if err == nil && !job.Stale && s.unit != nil &&
+		(job.Status == "succeeded" || job.InitialReview != nil && unitKey != "") {
 		job.Stale, err = s.unitChanged(ctx, id, unitKey, job.Source)
+	}
+	if job.Stale {
+		job.InitialReview = nil
 	}
 	job.Issues = filingaudit.ConsolidateAuditIssues(job.Issues, nil)
 	return job, err
@@ -326,6 +334,7 @@ func (s *Service) runOne(serviceCtx context.Context, filing string) error {
 		defer run.logModelStoreTiming(serviceCtx)
 	}
 	materials, rules, durations := claimed.materials, claimed.rules, claimed.durations
+	run.findings = evaluateWithPolicy(materials, rules)
 	ctx, cancel := context.WithCancel(serviceCtx)
 	signal := &cancellationSignal{cancel: cancel}
 	s.cancellations.Store(run.job, signal)
@@ -370,7 +379,7 @@ func (s *Service) runOne(serviceCtx context.Context, filing string) error {
 		return ctx.Err()
 	}
 	durations[phase] += time.Since(started).Milliseconds()
-	if err := s.completePrecheck(ctx, run, evaluateWithPolicy(materials, rules), result, durations); err != nil {
+	if err := s.completePrecheck(ctx, run, run.findings, result, durations); err != nil {
 		return err
 	}
 	if s.assessor != nil && result.source != "" {
@@ -391,7 +400,7 @@ func (s *Service) completePrecheck(ctx context.Context, run *aiExecution, findin
 	}
 	query := `UPDATE filing_prechecks SET status=$3,finished_at=clock_timestamp(),findings=$4,
 		check_results=$5,check_source=$6,check_profile=$7,failure=$8,fallback_reason=$9,unit_fingerprint=$10,
-		stage_durations_ms=$11,audit_coverage=$12,audit_issues=$13,industry_type=$14,
+		stage_durations_ms=$11,audit_coverage=$12,audit_issues=$13,industry_type=$14,initial_review=NULL,
 		lease_until=NULL,claim_token=NULL,progress_stage='',progress_started_at=NULL,progress_observed_at=NULL
 		` + currentPrecheckClaim
 	args := []any{run.job, run.claim, status, findings, result.checks, result.source,
@@ -569,6 +578,11 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 	}()
 	if run != nil {
 		run.unit, run.unitKey = unit, unitFingerprint(unit)
+		if run.findings != nil {
+			if err := s.saveInitialReview(ctx, run, coverageDocs, subcheckPlan); err != nil {
+				return result, err
+			}
+		}
 	}
 	if s.assessor != nil {
 		var modelErr, progressErr error

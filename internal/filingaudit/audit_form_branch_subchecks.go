@@ -514,11 +514,14 @@ func branchTitle(labels string) string {
 	return first
 }
 
-// branchCellInput 用途 从已定位的 Word 物理格读取真实段落及是否完整可取证。
+// branchCellInput 用途 从已定位的 Word 物理格或旧版逻辑行的值格读取真实段落及是否完整可取证。
 // 参数 doc、cell、label 为原件、值格和可作为插入依据的字段标签。
 // 返回值 可读取实格，或仅保留其定位供复核。
 func branchCellInput(doc Document, cell filingFormCell, label Evidence) filingBranchInput {
 	input := filingBranchInput{label: label, target: doc.evidenceAt(cell.Location, "")}
+	if legacyFormCell(doc, cell) {
+		return legacyFormCellInput(doc, cell, input)
+	}
 	position := branchCellPosition(doc, cell)
 	if position == nil || position.VerticalMerge == "continue" || cell.End <= cell.Line || cell.End > len(doc.Lines) {
 		return input
@@ -535,6 +538,33 @@ func branchCellInput(doc Document, cell filingFormCell, label Evidence) filingBr
 			texts = append(texts, raw)
 			input.evidence = append(input.evidence, filingLineEvidence(doc, line, raw))
 		}
+	}
+	input.text, input.known = strings.Join(texts, " "), true
+	return input
+}
+
+// legacyFormCellInput 用途 读取旧版文字层补出的逻辑行值格。
+// 参数 doc、cell 为备案表及其逻辑行值格，input 为已带标签和位置的结果。
+// 返回值 值格各段的原文及逐段证据；逻辑行的值格范围由栏名划定，
+// 不依赖 Word 单元格坐标，遇到图片承载或不可读字符时保持未知。
+func legacyFormCellInput(doc Document, cell filingFormCell, input filingBranchInput) filingBranchInput {
+	if cell.End <= cell.Line || cell.End > len(doc.Lines) ||
+		doc.Lines[cell.Line].Location != cell.Location {
+		return input
+	}
+	var texts []string
+	for _, line := range doc.Lines[cell.Line:cell.End] {
+		if len(line.WordImages)+len(line.CertificateImages) > 0 ||
+			strings.ContainsRune(line.Text, '�') || strings.Contains(line.Text, "〔Word 符号") {
+			return input
+		}
+		if raw := fieldText(line.Text); raw != "" {
+			texts = append(texts, raw)
+			input.evidence = append(input.evidence, filingLineEvidence(doc, line, raw))
+		}
+	}
+	if len(texts) == 0 {
+		return input
 	}
 	input.text, input.known = strings.Join(texts, " "), true
 	return input

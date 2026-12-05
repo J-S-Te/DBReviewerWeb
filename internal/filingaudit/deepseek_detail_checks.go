@@ -38,6 +38,9 @@ func filingDetailReviewFields(rule, line string) []string {
 		if containsOne(text, []string{"数据管理责任", "数据安全责任部门", "数据安全负责人", "表六04", "表六05"}) {
 			fields = append(fields, filingDataDepartmentField, filingDataOfficerField)
 		}
+		if containsOne(text, []string{"个人信息涉及", "个人信息勾选", "表六06"}) {
+			fields = append(fields, filingPersonalInfoField)
+		}
 	}
 	return fields
 }
@@ -88,6 +91,12 @@ func verifyFilingDetailFact(rule string, finding reviewFinding, index map[string
 	facts := filingDetailFacts(doc)
 	var notes, missing []string
 	var outcome evaluation
+	if slices.Contains(fields, filingPersonalInfoField) {
+		for _, item := range filingPersonalInfoSelection(doc, table) {
+			outcome.addEvidence(item.source)
+			notes = append(notes, "表六 06 个人信息涉及情况实填为「"+item.text+"」")
+		}
+	}
 	for _, spec := range filingDetailLabels {
 		if !slices.Contains(fields, spec.field) {
 			continue

@@ -229,7 +229,8 @@ func findingText(text string, limit int) string {
 
 // mergeReviewFindings 用途 在有共同事项和证据时归并同一发现。
 // 参数 existing、incoming 为此前及本阶段已经核验的发现。
-// 返回值 保持原顺序并保留不同原件范围的独立发现。
+// 返回值 保持原顺序并保留不同原件范围的独立发现。同一范围内的待核事项只要文字相同即合并，
+// 引文取并集，避免不同审核阶段对同一事项留下重复待核。
 func mergeReviewFindings(existing, incoming []reviewFinding) []reviewFinding {
 	merged := slices.Clone(existing)
 	for _, finding := range incoming {
@@ -240,9 +241,13 @@ func mergeReviewFindings(existing, incoming []reviewFinding) []reviewFinding {
 			if finding.TerminalIdentity != "" || other.TerminalIdentity != "" {
 				return finding.TerminalIdentity == other.TerminalIdentity
 			}
-			return finding.AuditScope == other.AuditScope && finding.ForRule == other.ForRule && finding.Kind == other.Kind &&
-				finding.Code == other.Code && finding.Field == other.Field &&
-				finding.Subject == other.Subject && place == normalizeIssuePosition(other.Place) &&
+			sameItem := finding.AuditScope == other.AuditScope && finding.ForRule == other.ForRule &&
+				finding.Kind == other.Kind && finding.Code == other.Code && finding.Field == other.Field &&
+				finding.Subject == other.Subject && place == normalizeIssuePosition(other.Place)
+			if (finding.Kind == "pending" || finding.Kind == "compare") && finding.TerminalIdentity == "" {
+				return sameItem && auditIssueTextKey(finding.Text) == auditIssueTextKey(other.Text)
+			}
+			return sameItem &&
 				((auditIssueTextKey(finding.Text) == auditIssueTextKey(other.Text) &&
 					sameTypedIssueEvidence(finding.Evidence, other.Evidence)) ||
 					(!exactTopologyFinding && hasLocatedDefect && finding.Field != "" && len(finding.Evidence) > 0 &&

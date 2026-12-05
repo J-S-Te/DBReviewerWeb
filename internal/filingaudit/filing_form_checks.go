@@ -15,6 +15,8 @@ type filingFormRow struct {
 	Table int
 	Page  int
 	Cells []filingFormCell
+	// Legacy 标记该行由旧版 DOC 的文字层按栏名补出，没有 Word 物理单元格坐标。
+	Legacy bool
 }
 
 type filingFormCell struct {
@@ -49,7 +51,21 @@ const filingDataCaptionRule = "表六按实际数据分类单元逐张编号，�
 
 var selectedPersonalData = regexp.MustCompile(`[☑☒√✓✔]\s*[0-9０-９]*\s*涉及(?:敏感个人信息|未成年人的?个人信息|一般个人信息)`)
 var personalCountBlank = regexp.MustCompile(`[_＿]{2,}\s*万条`)
-var personalCountValue = regexp.MustCompile(`[0-9０-９]+(?:[.．][0-9０-９]+)?\s*万条`)
+
+// personalCountValue 匹配万条数量，数字写在占位线中间（如“√2__4___万条”）同样算实填。
+var personalCountValue = regexp.MustCompile(`[0-9０-９]+(?:[.．][0-9０-９]+)?[_＿\s]*万条`)
+
+// filingQuantityOrdinal 识别数字前的选项框标记，含勾选和未勾选的框。
+var filingQuantityOrdinal = regexp.MustCompile(`[☑☒✓✔√□☐]$`)
+
+// filingQuantityFilled 用途 确认数量栏在占位线内填有数字，而不是只带有勾选序号。
+// 参数 text 为值格原文，pattern 为匹配“数字加单位”的规则。
+// 返回值 存在不紧随选项框标记的数字及单位时为真。
+func filingQuantityFilled(text string, pattern *regexp.Regexp) bool {
+	return slices.ContainsFunc(pattern.FindAllStringIndex(text, -1), func(position []int) bool {
+		return !filingQuantityOrdinal.MatchString(strings.TrimSpace(text[:position[0]]))
+	})
+}
 
 // attachFilingFormRows 用途 保留可识别的备案表一至表六实际行列。
 // 参数 lines、tables 为从同一 Word 原件解析的段落及顶层表格。

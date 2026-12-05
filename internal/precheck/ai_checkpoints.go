@@ -28,6 +28,7 @@ type aiExecution struct {
 	revision, policy          int64
 	unit                      filingaudit.Unit
 	unitKey                   string
+	findings                  []Finding
 	force                     bool
 	lease                     time.Duration
 	summaryElapsed            time.Duration

@@ -135,12 +135,23 @@ func planDetailTableSubchecks(doc Document, group filingSubcheckRows, texts map[
 			outcome = detailFieldOutcome(spec.field, facts[spec.field], texts)
 		}
 		check := plannedFieldSubcheck(doc, rule, spec.field, spec.name+"实填核对", outcome)
+		check.Message = detailCheckedMessage(check)
 		check.ScopeKey = fieldSubcheckScope(doc, group.first)
 		location := detailSubcheckLocation(doc, group, spec.labels)
 		check.target = doc.evidenceAt(location, "")
 		checks = append(checks, check)
 	}
 	return checks
+}
+
+// detailCheckedMessage 用途 为已核对实填但规则没有附加说明的回执补充实际原文。
+// 参数 check 为已经按本地规则生成的字段回执。
+// 返回值 已核且说明为空时引用首条依据的说明，其余情况保留原说明。
+func detailCheckedMessage(check AuditSubcheck) string {
+	if check.Status != "checked" || check.Message != "" || len(check.Evidence) == 0 {
+		return check.Message
+	}
+	return "已核对实填「" + check.Evidence[0].Quote + "」"
 }
 
 // detailFieldOutcome 用途 从当前物理表的实际段落确认选项或填写内容。

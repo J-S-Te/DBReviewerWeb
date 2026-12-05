@@ -40,13 +40,14 @@ func legacyFinalProtectionReceipt(docs []Document) (AuditSubcheck, bool) {
 	return finalProtectionReceipt(*formDoc, object, formGrade, reportGrade, formRef, reportRef)
 }
 
-// locateLegacyFinalGrade 用途 从无单元格结构的旧 DOC 划定唯一表二、表三的段落范围。
-// 参数 doc 为本批唯一备案表原件。
+// locateLegacyFinalGrade 用途 从无 Word 单元格结构的旧 DOC 划定唯一表二、表三的段落范围。
+// 参数 doc 为本批唯一备案表原件，按栏名补出的旧版逻辑行不影响段落范围。
 // 返回值 两表显式标题和表三截止位置，重复、乱序或存在多对象表次时返回假。
 func locateLegacyFinalGrade(doc Document) (legacyFinalGradeLocation, bool) {
 	scope := legacyFinalGradeLocation{tableTwo: -1, tableThree: -1, tableEnd: len(doc.Lines)}
 	for i, line := range doc.Lines {
-		if line.FormRow != nil || line.Structure != nil && line.Structure.Table != 0 {
+		if line.FormRow != nil && !line.FormRow.Legacy ||
+			line.Structure != nil && line.Structure.Table != 0 {
 			return scope, false
 		}
 		text := fieldText(line.Text)

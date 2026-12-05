@@ -12,7 +12,7 @@ var conditionalSelectedOption = regexp.MustCompile(`[☑☒✓✔√]\s*(?:[0-9�
 var serviceRegionCount = regexp.MustCompile(`[0-9０-９]+\s*(?:个|省|地市)`)
 var conditionalQuantityBlank = regexp.MustCompile(`[_＿]{2,}`)
 var filingBareQuantity = regexp.MustCompile(`^[0-9０-９]+(?:[.．][0-9０-９]+)?$`)
-var filingGrowthQuantity = regexp.MustCompile(`(?i)[0-9０-９]+(?:[.．][0-9０-９]+)?\s*(?:[kmgt]b|字节|万条|条)`)
+var filingGrowthQuantity = regexp.MustCompile(`(?i)[0-9０-９]+(?:[.．][0-9０-９]+)?[_＿\s]*(?:[kmgt]b|字节|万条|条)`)
 
 type filingConditionField struct {
 	key, title string
@@ -213,7 +213,7 @@ func filingMonthlyGrowthReceipt(doc Document, table filingSubcheckRows, cell fil
 	outcome.addEvidence(filingCellEvidence(doc, cell.label), filingCellEvidence(doc, cell.value))
 	text := strings.TrimSpace(cell.value.Text)
 	switch {
-	case filingGrowthQuantity.MatchString(text):
+	case filingQuantityFilled(text, filingGrowthQuantity):
 		outcome.Notes = append(outcome.Notes, spec.title+"已填写")
 	case filingConditionCellReadable(doc, cell.value) &&
 		(strings.Trim(text, " \t　_＿—-") == "" || filingBareQuantity.MatchString(text)):
@@ -222,6 +222,32 @@ func filingMonthlyGrowthReceipt(doc Document, table filingSubcheckRows, cell fil
 		outcome.Manual = append(outcome.Manual, "请核对表六 08 月增长量的实际数值和单位")
 	}
 	return filingConditionReceipt(doc, table, carriedDataRuleID, spec, cell, outcome)
+}
+
+// filingPersonalInfoField 是表六 06 个人信息涉及情况的稳定字段标识。
+const filingPersonalInfoField = "filing_personal_info"
+
+// filingPersonalInfoSelection 用途 读取备案表表六 06 实际勾选的个人信息类别。
+// 参数 doc 为备案表，table 为表六的表号。
+// 返回值 各物理表中已勾选项的原文及位置；没有勾选或未定位到该栏时为空。
+func filingPersonalInfoSelection(doc Document, table int) []value {
+	var selection []value
+	for _, group := range filingSubcheckTables(doc, table) {
+		cell, found := findFilingConditionCell(group, "个人信息涉及情况")
+		if !found || cell.value.Line < 0 || cell.value.End > len(doc.Lines) || cell.value.Line >= cell.value.End {
+			continue
+		}
+		for _, line := range doc.Lines[cell.value.Line:cell.value.End] {
+			text := fieldText(line.Text)
+			for _, mark := range selectedPersonalData.FindAllString(text, -1) {
+				selection = append(selection, value{text: mark, source: filingLineEvidence(doc, line, mark)})
+			}
+			if mark := selectedFilingConditionOption(text, "不涉及"); mark != "" {
+				selection = append(selection, value{text: mark, source: filingLineEvidence(doc, line, mark)})
+			}
+		}
+	}
+	return selection
 }
 
 // planFilingPersonalConditions 用途 在同一张表六核对个人信息勾选冲突和万条实填。
@@ -262,7 +288,7 @@ func filingPersonalCountReceipt(doc Document, table filingSubcheckRows, trigger 
 		outcome.addEvidence(filingCellEvidence(doc, cell.value))
 	}
 	switch {
-	case found && personalCountValue.MatchString(cell.value.Text):
+	case found && filingQuantityFilled(cell.value.Text, personalCountValue):
 		outcome.Notes = append(outcome.Notes, spec.title+"栏已填写")
 	case found && filingConditionCellReadable(doc, cell.value) && personalCountBlank.MatchString(cell.value.Text):
 		outcome.Failed = append(outcome.Failed, "备案表表六勾选了涉及个人信息，数据总量的个人信息万条栏空白")

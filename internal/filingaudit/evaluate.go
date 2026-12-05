@@ -251,21 +251,25 @@ func evaluateUnitInformation(out *evaluation, in auditInput) {
 	affiliationCheck(out, a["relation"])
 }
 
-// matchDirectory 将材料明确值和同一备案所绑定的名录值比较。
+// matchDirectory 用途 将材料明确值和同一备案所绑定的名录值比较。
 // 参数 label、values、registered、normalize 分别为提示、原文、名录值和归一化方法。
-// 返回值 无。
+// 返回值 无。原文缺失与名录未绑定分别说明，两者都有且一致时记录已核对事实。
 func (out *evaluation) matchDirectory(label string, values []value, registered string, normalize func(string) string) {
 	candidates := out.read(values, normalize)
 	known := normalize(registered)
 	switch {
-	case known == "" || len(candidates) == 0:
-		out.Manual = append(out.Manual, label+"缺少材料或可核验名录值")
+	case len(candidates) == 0:
+		out.Manual = append(out.Manual, label+"缺少可定位的实填原文")
+	case known == "":
+		out.Manual = append(out.Manual, "备案表"+label+"已填写，本备案未绑定单位名录，暂不能比对")
 	case len(candidates) > 1 || candidates[0] != known:
 		message := label + "与本地单位名录不一致"
 		out.Failed = append(out.Failed, message)
 		_, refs := valuesFor(values, normalize)
 		out.findings = append(out.findings, reviewFinding{Kind: "defect", Text: message,
 			Source: "local_rules", Evidence: refs})
+	default:
+		out.Notes = append(out.Notes, "备案表"+label+"与本地单位名录一致")
 	}
 }
 

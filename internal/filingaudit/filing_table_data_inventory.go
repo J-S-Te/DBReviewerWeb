@@ -347,7 +347,7 @@ func filingTableSixData(doc Document, table filingSubcheckRows) (value, bool) {
 }
 
 // filingTableSixNameCell 用途 读取同格或紧邻实格中的表六 01 名称。
-// 参数 doc、cells 为原件和从该栏标签开始的原行物理单元格。
+// 参数 doc、cells 为原件和从该栏标签开始的原行物理单元格，或旧版文字层的逻辑行。
 // 返回值 唯一实填名称与所在段落，格不可读、值有歧义或无法定位时为空。
 func filingTableSixNameCell(doc Document, cells []filingFormCell) value {
 	field := branchCellInput(doc, cells[0], Evidence{})
@@ -357,10 +357,13 @@ func filingTableSixNameCell(doc Document, cells []filingFormCell) value {
 	}
 	name := strings.TrimSpace(match[1])
 	if name == "" && len(cells) > 1 {
-		label, next := branchCellPosition(doc, cells[0]), branchCellPosition(doc, cells[1])
-		if next == nil || next.Table != label.Table || next.Row != label.Row ||
-			next.Column != label.Column+max(label.ColumnSpan, 1) {
-			return value{}
+		// 旧版逻辑行的栏名和值格由同一段落范围划定，没有 Word 行列坐标可核对。
+		if !legacyFormAdjacentCells(doc, cells[0], cells[1]) {
+			label, next := branchCellPosition(doc, cells[0]), branchCellPosition(doc, cells[1])
+			if next == nil || next.Table != label.Table || next.Row != label.Row ||
+				next.Column != label.Column+max(label.ColumnSpan, 1) {
+				return value{}
+			}
 		}
 		field = branchCellInput(doc, cells[1], Evidence{})
 		name = field.text

@@ -123,6 +123,28 @@ export interface FilingAuditSubcheck {
   evidence?: FilingRuleEvidence[]
 }
 
+export interface FilingAuditCoverage {
+  status: 'complete' | 'partial' | 'unknown'
+  gaps?: {
+    attachmentId?: string
+    fileName?: string
+    scopeId?: FilingAuditMaterialScope
+    location?: string
+    reason: string
+    subcheckRuleId?: string
+    subcheckKey?: string
+    subcheckScopeKey?: string
+    visualRecheck?: 'topology' | 'unsupported'
+  }[]
+  ruleExecutions?: {
+    ruleId: string
+    title: string
+    status: FilingRuleExecutionStatus
+  }[]
+  subchecks?: FilingAuditSubcheck[]
+  windowLedger?: FilingWindowCoverage[]
+}
+
 export interface Precheck {
   id: string
   status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'
@@ -131,26 +153,11 @@ export interface Precheck {
   checks?: FilingRuleCheck[]
   checkSource?: 'deepseek' | 'local_rules'
   industryType?: string
-  coverage?: {
-    status: 'complete' | 'partial' | 'unknown'
-    gaps?: {
-      attachmentId?: string
-      fileName?: string
-      scopeId?: FilingAuditMaterialScope
-      location?: string
-      reason: string
-      subcheckRuleId?: string
-      subcheckKey?: string
-      subcheckScopeKey?: string
-      visualRecheck?: 'topology' | 'unsupported'
-    }[]
-    ruleExecutions?: {
-      ruleId: string
-      title: string
-      status: FilingRuleExecutionStatus
-    }[]
-    subchecks?: FilingAuditSubcheck[]
-    windowLedger?: FilingWindowCoverage[]
+  coverage?: FilingAuditCoverage
+  initialReview?: {
+    findings?: RuleFinding[]
+    coverage: FilingAuditCoverage & { status: 'partial' }
+    confirmedIssues?: FilingAuditIssue[]
   }
   fallbackReason?: string
   failure?: string
