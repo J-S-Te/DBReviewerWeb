@@ -306,6 +306,21 @@ func materialDigestChanged(stored, current []Material) bool {
 	return false
 }
 
+// filingLevel 用途 读取备案的最终安全保护等级文本。
+// 参数 ctx 为查询上下文，id 为备案标识。
+// 返回值 等级文本；读取失败时返回空字符串，调用方按未知等级处理。
+func (s *Service) filingLevel(ctx context.Context, id string) string {
+	if s.pool == nil {
+		return ""
+	}
+	var level string
+	if err := s.pool.QueryRow(ctx, "SELECT COALESCE(level::text,'') FROM business_cases WHERE id=$1", id).
+		Scan(&level); err != nil {
+		return ""
+	}
+	return level
+}
+
 // startHTTP 用途 受理空请求体的业务预审动作及可选的显式重审。
 // 参数 w 和 r 是响应和携带备案标识的请求。
 // 返回值 无。
@@ -715,6 +730,8 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 	if s.content == nil {
 		return result, nil
 	}
+	// 等级在模型调用前取好，避免延后到已取消的上下文里查询。
+	tableLevel := filingaudit.FilingLevel(s.filingLevel(ctx, id))
 	deadline, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	current, err := s.source(deadline, id)
@@ -774,6 +791,8 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 		filingaudit.RecordUnexecutedModelRules(result.coverage, unexecutedModelRules)
 		filingaudit.ReconcileTerminalAuditSummary(result.checks, result.coverage, docs)
 		result.issues = filingaudit.PublishTerminalAuditIssues(result.checks, result.coverage, docs)
+		// 表五要求三级及以上、表六要求二级及以上，不适用的问题不发布。
+		result.issues = filingaudit.ApplyTableApplicability(result.issues, tableLevel)
 		filingaudit.AttachWordEvidenceAnchors(docs, result.checks, result.coverage, result.issues)
 		// 持久化规则级问题快照，历史批次可据此复核，不再依赖重跑模型。
 		filingaudit.AttachIssueSnapshots(result.checks, result.issues)

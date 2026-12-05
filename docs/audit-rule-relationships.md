@@ -176,5 +176,7 @@ entity -> date   问题归类
 - 单件/跨材料提示词：`internal/filingaudit/deepseek_batch.go`
 - 检查点与调度：`internal/filingaudit/deepseek_pending_checks.go`
 - 终审合并：`internal/filingaudit/deepseek_batch.go`
+- 归属归一与表五/表六适用性过滤：`internal/filingaudit/issue_attribution.go`
+- 归属越界的自动校验：`internal/precheck/verify.go`（`issue_rule_scope_mismatch`）
 
 本文是概念关系说明；真正的执行顺序、窗口切分和模型调度以代码和当前配置为准。
