@@ -26,8 +26,7 @@ type earlyComparison struct {
 // 参数 ctx、docs 为整案上下文及已解析的候选主材料。
 // 返回值 包含交叠状态的上下文和批次结束时的清理函数。
 func (d *DeepSeek) withComparisonOverlap(ctx context.Context, docs []Document) (context.Context, func()) {
-	if !d.config.OverlapReviewStages || d.provider == nil || len(docs) < 3 ||
-		d.config.MaxBatchModelCalls != 0 || d.config.MaxBatchTokens != 0 {
+	if !d.config.OverlapReviewStages || d.provider == nil || len(docs) < 3 || d.batchBudgetConfigured() {
 		return ctx, func() {}
 	}
 	worker, cancel := context.WithCancel(ctx)

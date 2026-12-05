@@ -31,7 +31,7 @@ func TestReplyReportsGapSummary(t *testing.T) {
 	if !body.CompletedWithGaps {
 		t.Fatal("存在缺口时应标记 completedWithGaps")
 	}
-	want := []string{filingaudit.GapKindBudgetSkipped, filingaudit.GapKindVisualUnverified}
+	want := []string{string(filingaudit.GapKindBudgetSkipped), string(filingaudit.GapKindVisualUnverified)}
 	if len(body.GapCodes) != len(want) || body.GapCodes[0] != want[0] || body.GapCodes[1] != want[1] {
 		t.Fatalf("gapCodes = %v，期望 %v", body.GapCodes, want)
 	}

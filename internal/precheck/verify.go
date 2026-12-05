@@ -21,6 +21,7 @@ type PrecheckVerification struct {
 // 参数 job 为从批次表读取或发布前组装的审核快照。
 // 返回值 发现的不一致清单；未完成或已过期的批次不做校验，返回空。
 // 约束 只做结构核对，不判断业务结论对错；历史批次允许缺少新增字段。
+// 建议计数（Recommendation）由同一份结论现算，不属于持久化投影，因此不单独校验。
 func VerifyPrecheck(job Job) []PrecheckVerification {
 	if job.Status != "succeeded" || job.Stale {
 		return nil
@@ -41,7 +42,6 @@ func VerifyPrecheck(job Job) []PrecheckVerification {
 	problems = append(problems, verifyChecks(job, catalog)...)
 	problems = append(problems, verifyIssues(job, catalog)...)
 	problems = append(problems, verifyCoverage(job)...)
-	problems = append(problems, verifyAdvice(job, rules, legacy)...)
 	return problems
 }
 
@@ -49,11 +49,14 @@ func VerifyPrecheck(job Job) []PrecheckVerification {
 // 参数 gaps 为已发布的覆盖缺口。
 // 返回值 去重后的缺口类别，未分类缺口跳过。
 func gapCodes(gaps []filingaudit.CoverageGap) []string {
+	seen := make(map[filingaudit.GapKind]bool, len(gaps))
 	codes := make([]string, 0, len(gaps))
 	for _, gap := range gaps {
-		if gap.Kind != "" && !slices.Contains(codes, gap.Kind) {
-			codes = append(codes, gap.Kind)
+		if gap.Kind == "" || seen[gap.Kind] {
+			continue
 		}
+		seen[gap.Kind] = true
+		codes = append(codes, string(gap.Kind))
 	}
 	return codes
 }
@@ -124,7 +127,7 @@ func verifyChecks(job Job, catalog map[string]bool) []PrecheckVerification {
 		default:
 			continue
 		}
-		if !hasQuotedEvidence(check.Evidence) {
+		if !filingaudit.HasDirectQuote(check.Evidence) {
 			problems = append(problems, PrecheckVerification{Code: "conclusion_without_quote",
 				Message: "确定性结论缺少可直接核对的原件引文", RuleID: check.RuleID})
 		}
@@ -152,7 +155,7 @@ func verifyIssues(job Job, catalog map[string]bool) []PrecheckVerification {
 			problems = append(problems, PrecheckVerification{Code: "issue_rule_unknown",
 				Message: "问题指向的规则不在当前规则目录中", RuleID: issue.RuleID, IssueID: issue.ID})
 		}
-		if issue.Status == "confirmed" && issue.Kind == "defect" && !hasQuotedEvidence(issue.Evidence) {
+		if issue.Status == "confirmed" && issue.Kind == "defect" && !filingaudit.HasDirectQuote(issue.Evidence) {
 			problems = append(problems, PrecheckVerification{Code: "confirmed_issue_without_quote",
 				Message: "已确认的缺陷缺少可直接核对的原件引文", RuleID: issue.RuleID, IssueID: issue.ID})
 		}
@@ -188,32 +191,6 @@ func verifyCoverage(job Job) []PrecheckVerification {
 	return problems
 }
 
-// verifyAdvice 用途 核对建议计数与明细长度是否一致。
-// 参数 job、rules 为审核快照和规则目录。
-// 返回值 规则计数、已确认或待复核数量与明细不符的问题。
-func verifyAdvice(job Job, rules []filingaudit.Rule, legacy bool) []PrecheckVerification {
-	advice := job.Advice
-	if advice == nil {
-		return nil
-	}
-	var problems []PrecheckVerification
-	counts := advice.RuleCounts
-	// 合并规则目录只计一次，计数总和会少一条，这是历史口径而非漂移。
-	if !legacy && counts.Verified+counts.Pending+counts.NotApplicable+counts.WithoutResult != len(rules) {
-		problems = append(problems, PrecheckVerification{Code: "rule_counts_mismatch",
-			Message: "规则计数之和与规则目录长度不一致"})
-	}
-	if advice.ConfirmedIssueCount != len(advice.ConfirmedIssues) {
-		problems = append(problems, PrecheckVerification{Code: "confirmed_count_mismatch",
-			Message: "已确认问题数与明细长度不一致"})
-	}
-	if advice.PendingIssueCount != len(advice.PendingIssues) {
-		problems = append(problems, PrecheckVerification{Code: "pending_count_mismatch",
-			Message: "待复核问题数与明细长度不一致"})
-	}
-	return problems
-}
-
 // legacyCatalog 用途 识别仍使用合并规则目录的历史批次。
 // 参数 job 为审核快照。
 // 返回值 结论或执行记录中出现合并规则标识时为真。
@@ -231,15 +208,6 @@ func legacyCatalog(job Job) bool {
 		}
 	}
 	return false
-}
-
-// hasQuotedEvidence 用途 判断结论是否带有可直接核对的原件引文。
-// 参数 evidence 为该结论或问题的来源清单。
-// 返回值 至少一条非空引文且不是纯图像定位时为真。
-func hasQuotedEvidence(evidence []filingaudit.Evidence) bool {
-	return slices.ContainsFunc(evidence, func(ref filingaudit.Evidence) bool {
-		return strings.TrimSpace(ref.Quote) != "" && ref.Kind != "image_location"
-	})
 }
 
 // validIssueID 用途 判断问题标识是否为已发布的 64 位小写十六进制摘要。
