@@ -301,15 +301,25 @@ func checkFilingDataCaptions(doc Document, out *evaluation) []Evidence {
 		return nil
 	}
 	var refs []Evidence
+	total := len(captions)
 	for index, line := range captions {
 		match := tableSixTitle.FindStringSubmatch(line.Text)
 		number, _ := strconv.Atoi(match[1])
+		denominator, _ := strconv.Atoi(match[2])
 		sheet := index + 1
 		ref := filingLineEvidence(doc, line, line.Text)
-		if number != sheet || match[2] != "1" {
+		switch {
+		case number != sheet || (denominator != 1 && denominator != total):
+			expected := fmt.Sprintf("（%d/1）", sheet)
+			if total > 1 {
+				expected = fmt.Sprintf("（%d/1）或（%d/%d）", sheet, sheet, total)
+			}
 			out.Failed = append(out.Failed,
-				fmt.Sprintf("备案表表六第 %d 张标注（%s/%s），标题应为（%d/1）", sheet, match[1], match[2], sheet))
+				fmt.Sprintf("备案表表六第 %d 张标注（%s/%s），与同批 %d 张的编号不一致，应为%s",
+					sheet, match[1], match[2], total, expected))
 			out.addEvidence(ref)
+		case denominator == total && total > 1:
+			out.Notes = append(out.Notes, fmt.Sprintf("表六按同批总张数标注（%d/%d）", sheet, total))
 		}
 		refs = append(refs, ref)
 	}
