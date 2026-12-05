@@ -388,9 +388,7 @@ func putCorrectedRuleResults(destination map[string]Result, items []Result) {
 // 参数 item 为由本轮证据表校验过的规则结论。
 // 返回值 存在可引用的原件证据时为真，单纯定位标记不构成证据。
 func hasAuditProof(item Result) bool {
-	return slices.ContainsFunc(item.Evidence, func(ref Evidence) bool {
-		return ref.Kind != "image_location" && strings.TrimSpace(ref.Quote) != ""
-	})
+	return HasDirectQuote(item.Evidence)
 }
 
 // orderedRules 用途为按正式规则顺序构造已完成结果。

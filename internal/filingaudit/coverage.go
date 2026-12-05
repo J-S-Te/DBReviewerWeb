@@ -33,9 +33,7 @@ func ruleExecutions(rules []Rule, checks []Result) []RuleExecution {
 	for _, rule := range rules {
 		check := byRule[rule.ID]
 		state := "execution_failed"
-		hasProof := slices.ContainsFunc(check.Evidence, func(ref Evidence) bool {
-			return strings.TrimSpace(ref.Quote) != "" && ref.Kind != "image_location"
-		})
+		hasProof := HasDirectQuote(check.Evidence)
 		switch {
 		case check.Status == "manual" &&
 			(!IsIncompleteRuleMessage(check.Message) || strings.HasPrefix(check.Message, invalidEvidenceMessage)):
@@ -54,29 +52,44 @@ func ruleExecutions(rules []Rule, checks []Result) []RuleExecution {
 	return result
 }
 
-// 缺口类别用于把未完成核验分流成可机器消费的固定枚举。
+// GapKind 是缺口类别的封闭枚举，避免下游靠自由文本分流。
+type GapKind string
+
 const (
-	GapKindUnreadable       = "unreadable"        // 原件无法读取
-	GapKindNoTextLayer      = "no_text_layer"     // 扫描页或没有可读文本层
-	GapKindVisualUnverified = "visual_unverified" // 图像或区域未完成视觉核验
-	GapKindFieldUnverified  = "field_unverified"  // 字段无法由本地证据确认
-	GapKindModelIncomplete  = "model_incomplete"  // 模型未完成规则或材料审核
-	GapKindBudgetSkipped    = "budget_skipped"    // 预算耗尽跳过核验
-	GapKindExecutionFailed  = "execution_failed"  // 审核流程异常中断
+	GapKindUnreadable       GapKind = "unreadable"        // 原件无法读取
+	GapKindNoTextLayer      GapKind = "no_text_layer"     // 扫描页或没有可读文本层
+	GapKindVisualUnverified GapKind = "visual_unverified" // 图像或区域未完成视觉核验
+	GapKindFieldUnverified  GapKind = "field_unverified"  // 字段无法由本地证据确认
+	GapKindModelIncomplete  GapKind = "model_incomplete"  // 模型未完成规则或材料审核
+	GapKindBudgetSkipped    GapKind = "budget_skipped"    // 预算耗尽跳过核验
+	GapKindExecutionFailed  GapKind = "execution_failed"  // 审核流程异常中断
 )
+
+// IsKnownGapKind 用途 判断类别是否属于当前缺口枚举。
+// 参数 kind 为待检查的缺口类别。
+// 返回值 属于已声明枚举时为真。
+func IsKnownGapKind(kind GapKind) bool {
+	switch kind {
+	case GapKindUnreadable, GapKindNoTextLayer, GapKindVisualUnverified, GapKindFieldUnverified,
+		GapKindModelIncomplete, GapKindBudgetSkipped, GapKindExecutionFailed:
+		return true
+	default:
+		return false
+	}
+}
 
 // CoverageGap 指向未完成核验的原件、区域和原因。
 type CoverageGap struct {
-	AttachmentID     string `json:"attachmentId,omitempty"`
-	FileName         string `json:"fileName,omitempty"`
-	ScopeID          string `json:"scopeId,omitempty"`
-	Location         string `json:"location,omitempty"`
-	Kind             string `json:"kind,omitempty"`
-	Reason           string `json:"reason"`
-	VisualRecheck    string `json:"visualRecheck,omitempty"`
-	SubcheckRuleID   string `json:"subcheckRuleId,omitempty"`
-	SubcheckKey      string `json:"subcheckKey,omitempty"`
-	SubcheckScopeKey string `json:"subcheckScopeKey,omitempty"`
+	AttachmentID     string  `json:"attachmentId,omitempty"`
+	FileName         string  `json:"fileName,omitempty"`
+	ScopeID          string  `json:"scopeId,omitempty"`
+	Location         string  `json:"location,omitempty"`
+	Kind             GapKind `json:"kind,omitempty"`
+	Reason           string  `json:"reason"`
+	VisualRecheck    string  `json:"visualRecheck,omitempty"`
+	SubcheckRuleID   string  `json:"subcheckRuleId,omitempty"`
+	SubcheckKey      string  `json:"subcheckKey,omitempty"`
+	SubcheckScopeKey string  `json:"subcheckScopeKey,omitempty"`
 	visualRule       string
 	visualRegion     string
 }
@@ -91,7 +104,7 @@ func (coverage *Coverage) Add(doc Document, location, reason string) {
 // AddKind 用途 记录带固定类别的未完成核验，供下游按类别分流。
 // 参数 kind 为缺口类别，doc 为可选来源文档，location、reason 为范围和原因。
 // 返回值 无。
-func (coverage *Coverage) AddKind(kind string, doc Document, location, reason string) {
+func (coverage *Coverage) AddKind(kind GapKind, doc Document, location, reason string) {
 	coverage.addKind(kind, doc, location, reason, "", "")
 }
 
@@ -105,7 +118,7 @@ func (coverage *Coverage) add(doc Document, location, reason, rule, region strin
 // addKind 用途 在记录缺口时同时保留来源、类别和可选图像规则及裁切版本。
 // 参数 kind 为缺口类别，doc、location、reason 为原件定位和原因，rule、region 为图像规则及版本。
 // 返回值 无。
-func (coverage *Coverage) addKind(kind string, doc Document, location, reason, rule, region string) {
+func (coverage *Coverage) addKind(kind GapKind, doc Document, location, reason, rule, region string) {
 	gap := CoverageGap{Kind: kind, AttachmentID: doc.AttachmentID, FileName: doc.FileName, ScopeID: doc.ScopeID,
 		Location: location, Reason: reason, visualRule: rule, visualRegion: region}
 	if reason == approvedImageCoverageReason {
@@ -121,6 +134,10 @@ func (coverage *Coverage) addKind(kind string, doc Document, location, reason, r
 // 参数 gap 为原件、展示原因及可选的字段回执标识。
 // 返回值 无。更新覆盖状态，重复记录只保留一次。
 func (coverage *Coverage) recordGap(gap CoverageGap) {
+	// 未知类别统一降为未分类，避免拼写错误随结果流出。
+	if gap.Kind != "" && !IsKnownGapKind(gap.Kind) {
+		gap.Kind = ""
+	}
 	coverage.Status = "partial"
 	gap.FileName = maskPersonalData(gap.FileName)
 	gap.Location = maskPersonalData(gap.Location)

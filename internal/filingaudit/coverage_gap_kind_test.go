@@ -29,6 +29,18 @@ func TestCoverageGapKindIsMachineReadable(t *testing.T) {
 	}
 }
 
+// TestRecordGapDropsUnknownKind 验证不在枚举内的类别被归一为空，避免拼写错误流出。
+func TestRecordGapDropsUnknownKind(t *testing.T) {
+	var coverage Coverage
+	coverage.recordGap(CoverageGap{Kind: GapKind("visual_unverifed"), Reason: "拼写错误的类别"})
+	if len(coverage.Gaps) != 1 {
+		t.Fatalf("缺口应被保留，实际 = %d", len(coverage.Gaps))
+	}
+	if coverage.Gaps[0].Kind != "" {
+		t.Fatalf("未知类别应归一为空，实际 = %q", coverage.Gaps[0].Kind)
+	}
+}
+
 // TestCoverageAddLeavesKindUnclassified 验证旧调用点不会凭空产生类别。
 func TestCoverageAddLeavesKindUnclassified(t *testing.T) {
 	var coverage Coverage

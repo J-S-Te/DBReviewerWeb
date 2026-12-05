@@ -44,6 +44,14 @@ const (
 	defaultBatchTokens     int64 = 4_000_000
 )
 
+// batchBudgetConfigured 用途 判断部署是否显式配置了整案模型额度。
+// 参数 无。
+// 返回值 任一额度被显式给出时为真；未配置时由安全上限兜底，仍视为未设预算。
+// 约束 阶段交叠只在未设预算时启用，避免提前比对抢占尚未计入的额度。
+func (d *DeepSeek) batchBudgetConfigured() bool {
+	return d.config.MaxBatchModelCalls != 0 || d.config.MaxBatchTokens != 0
+}
+
 // ModelBatchLimits 用途 读取本次审核客户端配置的整案额度。
 // 参数 无。
 // 返回值 调用次数及 token 上限；配置为 0 时改用安全上限而非不限量。

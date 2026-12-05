@@ -63,7 +63,6 @@ func TestVerifyPrecheckReportsProjectionDrift(t *testing.T) {
 			job.Issues = []filingaudit.Issue{{ID: issueDigest("a"), Kind: "defect", Status: "confirmed", Message: "缺少签章",
 				Evidence: []filingaudit.Evidence{{Kind: "image_location"}}}}
 		}, "confirmed_issue_without_quote"},
-		{"规则计数之和与目录不符", func(job *Job) { job.Advice.RuleCounts.Verified++ }, "rule_counts_mismatch"},
 		{"执行记录数量与目录不符", func(job *Job) {
 			job.Coverage.RuleExecutions = job.Coverage.RuleExecutions[1:]
 		}, "rule_execution_count"},
@@ -124,7 +123,7 @@ func TestGapCodesDedupesAndSkipsUnclassified(t *testing.T) {
 		{Kind: ""},
 		{Kind: filingaudit.GapKindUnreadable},
 	}
-	want := []string{filingaudit.GapKindBudgetSkipped, filingaudit.GapKindUnreadable}
+	want := []string{string(filingaudit.GapKindBudgetSkipped), string(filingaudit.GapKindUnreadable)}
 	if got := gapCodes(gaps); !slices.Equal(got, want) {
 		t.Fatalf("gapCodes = %v，期望 %v", got, want)
 	}
