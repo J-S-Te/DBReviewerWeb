@@ -10,6 +10,11 @@ import (
 	"unicode/utf8"
 )
 
+const singleMaterialStructuredFindingsPrompt = "\n只输出当前 rules 和 pendingChecks 涉及字段的 findings；每条 findings 必须有 checkKey。" +
+	"不要引用或推演其他审核点的字段说明、示例和待核事项。当前材料不承担的检查只写【本件无对应内容】。" +
+	"不一致必须写 expected/actual，错别词写 wrong/correct，缺项写 field/subject/location；" +
+	"跨材料才能判断的事项写【待比对】和所需材料/字段，不得写成 fail。"
+
 const structuredFindingsPrompt = `
 逐条输出发现时，在所属审核项内附加 findings。每条包含 kind（defect、cross_defect、pending、compare 或 checked）、
 type（mismatch、level_mismatch、typo、missing 或 inconsistent）、checkKey（稳定检查点）、field（稳定英文标识）、

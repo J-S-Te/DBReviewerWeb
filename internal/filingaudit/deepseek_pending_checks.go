@@ -30,11 +30,61 @@ const (
 // pendingAuditChecks 用途 生成本轮实际交给 AI 的审查动作，分开原格检查、业务职责和跨材料比较。
 // 参数 sources、rules、phase 为本次送审原文、规则与职责，serverItems、serverComparisons 为已收口的规则级结果。
 // 返回值 剩余审核动作，局部证据、报告职责和未结清比较仍有各自的审核入口。
+// checkTargetsSources 用途 核对字段动作的目标位置是否落在本轮来源。
+// 参数 check 为字段计划，sources 为本次送审原文。
+// 返回值 目标附件与位置均命中，或计划没有目标位置时为真。
+func checkTargetsSources(check AuditSubcheck, sources []preparedSource) bool {
+	refs := slices.Clone(check.Evidence)
+	if check.target.AttachmentID != "" || check.target.Location != "" {
+		refs = append(refs, check.target)
+	}
+	if len(refs) == 0 {
+		return true
+	}
+	for _, source := range sources {
+		for _, ref := range refs {
+			if ref.materialKey() != source.Ref.materialKey() {
+				continue
+			}
+			if ref.Location == "" || ref.Location == source.Ref.Location ||
+				strings.Contains(source.Ref.Location, ref.Location) ||
+				strings.Contains(ref.Location, source.Ref.Location) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// ruleRelevantToSources 用途 判断规则级待核动作是否落在本轮材料范围。
+// 参数 ruleID 为规则，sources 为本次送审原文。
+// 返回值 无字段计划时为真；有计划时至少一个字段目标在本轮来源中。
+func (d *DeepSeek) ruleRelevantToSources(ruleID string, sources []preparedSource) bool {
+	var checks []AuditSubcheck
+	for _, check := range d.auditSubcheckPlan {
+		if check.RuleID == ruleID {
+			checks = append(checks, check)
+		}
+	}
+	if len(checks) == 0 {
+		return true
+	}
+	for _, check := range checks {
+		if checkTargetsSources(check, sources) {
+			return true
+		}
+	}
+	return false
+}
+
 func (d *DeepSeek) pendingAuditChecks(sources []preparedSource, rules []Rule, phase string,
 	serverItems, serverComparisons []string,
 ) []ModelPendingCheck {
 	pending := make([]ModelPendingCheck, 0, len(rules))
 	for _, rule := range rules {
+		if !d.ruleRelevantToSources(rule.ID, sources) {
+			continue
+		}
 		if !slices.Contains(serverItems, rule.ID) {
 			pending = append(pending, ModelPendingCheck{
 				RuleID: rule.ID, CheckKey: rule.ID, Title: rule.Title, Action: phase,

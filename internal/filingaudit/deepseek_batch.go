@@ -776,11 +776,11 @@ func (d *DeepSeek) summarizeReviews(ctx context.Context, files []reviewedDocumen
 	if d.config.OptimizeTerminalSummary {
 		files = identifyPriorTerminalFindings(files)
 	}
+	confirmed := confirmedSummaryFindings(files)
 	if d.config.TerminalCodeMerge {
 		// 纯代码终审：按规则合并逐件与比较结果，不再发起终审模型请求。
-		return retainedTimedOutChecks(files), nil
+		return terminalCodeMerge(files, confirmed), nil
 	}
-	confirmed := confirmedSummaryFindings(files)
 	readable := slices.DeleteFunc(slices.Clone(files), func(item reviewedDocument) bool {
 		return len(item.checks) == 0
 	})
@@ -1048,6 +1048,24 @@ func retainIncompleteSummary(results []Result, files []reviewedDocument) []Resul
 	return orderedRules(items, catalog)
 }
 
+// terminalCodeMerge 用途 在纯代码终审中保留比较阶段已确认的失败项。
+// 参数 files 为逐件/比较结果，confirmed 为已有证据的失败项。
+// 返回值 按目录排列且 confirmed 不丢失的终审结论。
+func terminalCodeMerge(files []reviewedDocument, confirmed map[string]Result) []Result {
+	results := retainedTimedOutChecks(files)
+	items := make(map[string]Result, len(catalog))
+	putRuleResults(items, results)
+	for ruleID, finding := range confirmed {
+		current, known := items[ruleID]
+		if !known || current.Status != "fail" {
+			items[ruleID] = finding
+			continue
+		}
+		items[ruleID] = mergeProvenIssues(current, finding)
+	}
+	return orderedRules(items, catalog)
+}
+
 // retainedTimedOutChecks 用途 在续审次数用尽时保留中断前完成的单件及可独立核实的问题。
 // 参数 files 为截至中断时的原件审核记录。
 // 返回值 仍按规则目录排列并保留实际拓扑观察的逐项结果。
@@ -1090,6 +1108,10 @@ func (d *DeepSeek) completeReview(ctx context.Context, stage string,
 		}), validationErr
 	})
 	if len(results) != 0 && stage == ReviewingMaterials {
+		single := singleMaterialSources(sources)
+		for i := range results {
+			results[i].SingleMaterial = single
+		}
 		recordDocumentWindowCoverage(ctx, sources, results)
 	}
 	return BatchResult{Checks: results, IndustryType: industry}, err

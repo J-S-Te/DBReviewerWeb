@@ -48,6 +48,12 @@ pendingChecks 每项可能带 checkKey；有 checkKey 时每个 checkKey 恰好�
 确认私有云仅自用时按表四模板核对云服务商和云服务客户两侧职责。按平台与业务系统的实际边界和角色分别比较，不能因单位相同就合并对象。
 场景依据不足时写明需核实的对象、部署区域或责任关系，继续核对其余可见内容。只引用实际证据，不从术语或例子推定必有某个区域、角色或设备。` + "\n" + filingTableCountPrompt + structuredFindingsPrompt
 
+const singleMaterialScopePrompt = "\n本轮 scope=single_material，只提取当前材料能确认的事实。" +
+	"需要另一份材料才能判断的事项只写 needs/【待比对】及所需材料、字段，不得写成 fail，也不得作为材料缺失问题。" +
+	"当前材料不承担该项检查时保留【本件无对应内容】，不要推定其他材料缺失。"
+
+var singleMaterialAuditPrompt = strings.Replace(auditSystemPrompt, structuredFindingsPrompt, singleMaterialStructuredFindingsPrompt, 1)
+
 const maxConcurrentSummaryGroups = 2
 
 // DeepSeek 调用官方 Flash API 并将返回的依据校验到原件。

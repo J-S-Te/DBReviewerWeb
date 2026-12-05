@@ -402,6 +402,10 @@ func issuesForCheck(check Result) []Issue {
 	if len(check.Issues) != 0 {
 		return slices.Clone(check.Issues)
 	}
+	// 单件阶段的 manual 只表示还缺另一类材料，不能当成材料缺失问题发布。
+	if check.SingleMaterial && check.Status == "manual" {
+		return nil
+	}
 	lines := protectionMessageLines(check.Message)
 	issues := make([]Issue, 0, len(lines)+len(check.findings))
 	for _, finding := range check.findings {
