@@ -60,13 +60,17 @@ type topologyCountGap struct {
 func publishTopologyCountFindings(check *Result, docs []Document) {
 	check.findings = slices.Clone(check.findings)
 	var changes []filingAdjustment
+	paragraphs := make(map[materialKey][]topologyAssetParagraph)
 	for i, finding := range check.findings {
 		if !isPendingTopologyCount(finding) {
 			continue
 		}
 		refs := pairedTopologyAssetEvidence(finding.Evidence, finding.Subject)
 		if !topologyPendingCountHasSharedScope(finding.Subject, refs) {
-			continue
+			refs = fullReportTopologyCountEvidence(finding, docs, paragraphs)
+			if len(refs) == 0 {
+				continue
+			}
 		}
 		resolved := verifyTopologyAssetCount(finding, refs)
 		if resolved.Kind != "pending" {
@@ -401,21 +405,20 @@ func topologyCountContext(gap topologyCountGap, docs []Document) []Evidence {
 			}
 		}
 	}
-	if gap.textSource == "" {
+	if gap.textSource == "" || slices.ContainsFunc(refs, func(ref Evidence) bool {
+		return ref.Kind == "" && ref.Location == gap.textSource
+	}) {
 		return refs
 	}
 	for _, doc := range docs {
 		if doc.Kind != report || gap.image.materialKey() != doc.materialKey() {
 			continue
 		}
-		for _, source := range topologyAssetTextSources(doc, 0) {
-			if source.Ref.Location != gap.textSource {
+		for _, paragraph := range topologyAssetParagraphs(doc) {
+			if paragraph.location != gap.textSource {
 				continue
 			}
-			refs = slices.DeleteFunc(refs, func(ref Evidence) bool {
-				return typedIssueAnchor(ref) == typedIssueAnchor(source.Ref)
-			})
-			return append(refs, source.Ref)
+			return append(refs, doc.evidenceAt(paragraph.location, findingText(paragraph.text, 360)))
 		}
 	}
 	return refs

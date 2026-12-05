@@ -200,3 +200,96 @@ func TestComparisonTransportFailureCanRetry(t *testing.T) {
 		t.Fatalf("恢复后应发出一次请求并核验，实际 %d 次、%v", calls.Load(), second)
 	}
 }
+
+// TestConfiguredIndependentReviewScheduler 用途 验证独审分组实际使用配置名额且保留已完成检查点。
+// 参数 t 为隔离的本机模拟模型服务测试上下文。
+// 返回值 无。
+func TestConfiguredIndependentReviewScheduler(t *testing.T) {
+	for _, scenario := range []struct {
+		name, input string
+		limit       int32
+	}{
+		{"默认两路", `{}`, 2},
+		{"显式三路", `{"independent_review_concurrency":3}`, 3},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			verifyIndependentReviewPeak(t, scenario.input, scenario.limit)
+		})
+	}
+}
+
+// verifyIndependentReviewPeak 用途 在实际 HTTP 出站边界观察独审并发和续跑复用。
+// 参数 t、input、limit 为测试上下文、JSON 参数和预期最高请求并发。
+// 返回值 无。
+func verifyIndependentReviewPeak(t *testing.T, input string, limit int32) {
+	t.Helper()
+	config, err := readDeepSeekConfig(strings.NewReader(input))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var calls, inFlight, peak atomic.Int32
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		raw, _ := io.ReadAll(req.Body)
+		group, _ := readGroupFixture(t, raw)
+		active := inFlight.Add(1)
+		defer inFlight.Add(-1)
+		for old := peak.Load(); active > old && !peak.CompareAndSwap(old, active); old = peak.Load() {
+		}
+		call := calls.Add(1)
+		if call == limit {
+			close(release)
+		}
+		if call <= limit {
+			select {
+			case <-release:
+			case <-req.Context().Done():
+				return
+			}
+		}
+		writeScopedFixture(w, group.Rules, false)
+	}))
+	t.Cleanup(server.Close)
+	model := newDeepSeek(config.DeepSeekConfig, "fixture")
+	model.endpoint = server.URL
+	lines := make([]string, 64)
+	for index := range lines {
+		lines[index] = strings.Repeat("系统范围和独审证据", 8)
+	}
+	docs := []Document{auditFixture(report, "合成定级报告.docx", lines...)}
+	store := memoryReviewCheckpoints{results: make(map[string]BatchResult)}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	progress := func(string, []MaterialReview, int) error { return nil }
+	for range 2 {
+		result, err := model.reviewDocuments(ctx, docs, Unit{}, progress, &BatchResult{}, store, []string{"document"})
+		if err != nil || len(result) != 1 || !reusableRuleChecks(result[0].checks, Rules()) {
+			t.Fatalf("独审未形成完整规则回执，结果数 %d，错误 %v", len(result), err)
+		}
+	}
+	if peak.Load() != limit || calls.Load() != int32(len(auditRuleGroups)) || cap(model.slots) != 2 {
+		t.Fatalf("独审峰值 %d，请求 %d，后续阶段上限 %d", peak.Load(), calls.Load(), cap(model.slots))
+	}
+}
+
+// TestIndependentReviewConcurrencyValidation 用途 核对配置范围和证据缓存兼容性。
+// 参数 t 为本地配置测试上下文。
+// 返回值 无。
+func TestIndependentReviewConcurrencyValidation(t *testing.T) {
+	for _, input := range []string{`{"independent_review_concurrency":-1}`, `{"independent_review_concurrency":5}`} {
+		if _, err := readDeepSeekConfig(strings.NewReader(input)); err == nil {
+			t.Errorf("并发配置超出范围：%s", input)
+		}
+	}
+	config, err := readDeepSeekConfig(strings.NewReader(`{"independent_review_concurrency":4}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	four := newDeepSeek(config.DeepSeekConfig, "fixture")
+	config.IndependentReviewConcurrency = 0
+	defaultModel := newDeepSeek(config.DeepSeekConfig, "fixture")
+	if four.independentReviewLimit() != 4 || defaultModel.independentReviewLimit() != 2 ||
+		four.Profile() != defaultModel.Profile() {
+		t.Fatal("调度配置应生效且不改变已核验结果的复用条件")
+	}
+}

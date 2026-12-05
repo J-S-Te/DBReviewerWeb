@@ -120,12 +120,12 @@ func reportCountObservation(doc Document, proof []Evidence) Evidence {
 // 返回值 只包含这个报告的数量证据及 R02 正文，排除别的规则或材料引用。
 func reportTopologyCountEvidence(doc Document, image Evidence, candidates []reviewFinding) []Evidence {
 	refs := []Evidence{image}
-	sources := topologyAssetTextSources(doc, 0)
+	paragraphs := topologyAssetParagraphs(doc)
 	for _, candidate := range candidates {
 		for _, ref := range candidate.Evidence {
 			if ref.Kind == "" && ref.materialKey() == doc.materialKey() &&
-				slices.ContainsFunc(sources, func(source preparedSource) bool {
-					return source.Ref.Location == ref.Location
+				slices.ContainsFunc(paragraphs, func(paragraph topologyAssetParagraph) bool {
+					return paragraph.location == ref.Location
 				}) && !slices.ContainsFunc(refs, func(old Evidence) bool {
 				return typedIssueAnchor(ref) == typedIssueAnchor(old)
 			}) {
@@ -133,8 +133,9 @@ func reportTopologyCountEvidence(doc Document, image Evidence, candidates []revi
 			}
 		}
 	}
-	if len(refs) == 1 && len(sources) != 0 {
-		refs = append(refs, sources[0].Ref)
+	if len(refs) == 1 && len(paragraphs) != 0 {
+		first := paragraphs[0]
+		refs = append(refs, doc.evidenceAt(first.location, findingText(first.text, 360)))
 	}
 	return refs
 }

@@ -36,6 +36,7 @@ type DeepSeekConfig struct {
 	OptimizeTerminalSummary           bool           `json:"optimize_terminal_summary,omitempty"`
 	RequireTerminalObligationReceipts bool           `json:"require_terminal_obligation_receipts,omitempty"`
 	GlobalModelConcurrency            int            `json:"global_model_concurrency,omitempty"`
+	IndependentReviewConcurrency      int            `json:"independent_review_concurrency,omitempty"`
 	OverlapReviewStages               bool           `json:"overlap_review_stages,omitempty"`
 	ReuseStableArtifacts              bool           `json:"reuse_stable_artifacts,omitempty"`
 	maxTokensExplicit                 bool
@@ -175,7 +176,20 @@ func readDeepSeekConfig(source io.Reader) (deepSeekFile, error) {
 	if config.GlobalModelConcurrency < 0 {
 		return config, errors.New("DeepSeek 全局并发上限不能为负数")
 	}
+	if config.IndependentReviewConcurrency < 0 || config.IndependentReviewConcurrency > 4 {
+		return config, errors.New("DeepSeek independent_review_concurrency 只接受 0（默认两路）或 1–4")
+	}
 	return config, nil
+}
+
+// independentReviewLimit 用途 读取单批独立审核可并行执行的模型请求数。
+// 参数 无。
+// 返回值 已配置的名额，未配置时为现行默认名额。
+func (d *DeepSeek) independentReviewLimit() int {
+	if d.config.IndependentReviewConcurrency == 0 {
+		return maxConcurrentModelRequests
+	}
+	return d.config.IndependentReviewConcurrency
 }
 
 // validReasoningEffort 用途 检查配置是否使用模型支持的推理档位。
@@ -198,6 +212,7 @@ func (d *DeepSeek) Profile() string {
 	// 调度预算影响允许发出的请求，已核验判断的复用条件不随额度变化。
 	config.MaxBatchModelCalls, config.MaxBatchTokens = 0, 0
 	config.GlobalModelConcurrency = 0
+	config.IndependentReviewConcurrency = 0
 	raw, _ := json.Marshal(config)
 	if d.imageTextVersion != "" {
 		raw = append(raw, '\n')
@@ -206,7 +221,7 @@ func (d *DeepSeek) Profile() string {
 		raw = append(raw, d.imageTextVersion...)
 	}
 	digest := sha256.Sum256(raw)
-	return "deepseek-v51-" + hex.EncodeToString(digest[:])
+	return "deepseek-v52-" + hex.EncodeToString(digest[:])
 }
 
 // Timeout 返回一次 DeepSeek API 调用允许的最长时长。

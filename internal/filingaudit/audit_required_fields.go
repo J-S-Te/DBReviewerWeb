@@ -186,8 +186,9 @@ func recordRequiredFieldGaps(coverage *Coverage) {
 		} else if strings.HasPrefix(check.Key, filingTableCountPrefix) || check.Key == reportConclusionNameField {
 			reason = check.Message
 		}
-		coverage.Add(Document{AttachmentID: target.AttachmentID, FileName: target.FileName, ScopeID: target.ScopeID},
-			location, reason)
+		coverage.recordGap(CoverageGap{AttachmentID: target.AttachmentID, FileName: target.FileName,
+			ScopeID: target.ScopeID, Location: location, Reason: reason, SubcheckRuleID: check.RuleID,
+			SubcheckKey: check.Key, SubcheckScopeKey: check.ScopeKey})
 	}
 }
 

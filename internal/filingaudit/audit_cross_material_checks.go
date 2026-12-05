@@ -1,6 +1,9 @@
 package filingaudit
 
-import "fmt"
+import (
+	"fmt"
+	"slices"
+)
 
 const finalProtectionComparisonField = "form_report_final_level"
 
@@ -37,6 +40,13 @@ func plannedCrossMaterialChecks(docs []Document) []AuditSubcheck {
 			if check, ok := plannedFinalProtectionLevel(formDoc, reportDoc, object); ok {
 				checks = append(checks, check)
 			}
+		}
+	}
+	if !multiple && !slices.ContainsFunc(checks, func(check AuditSubcheck) bool {
+		return check.Key == finalProtectionComparisonField
+	}) {
+		if check, ok := legacyFinalProtectionReceipt(docs); ok {
+			checks = append(checks, check)
 		}
 	}
 	return checks
@@ -101,7 +111,15 @@ func crossDateSubchecks(formDoc, reportDoc Document, scoped bool) []AuditSubchec
 func plannedFinalProtectionLevel(formDoc, reportDoc Document, object string) (AuditSubcheck, bool) {
 	left, formRef := uniqueProtectionGrade(reportedLevelFields(formDoc)["level"])
 	right, reportRef := uniqueProtectionGrade(readReportProtection(reportDoc).grades["level"])
-	if left == "" || right == "" || formRef.Location == "" || reportRef.Location == "" {
+	return finalProtectionReceipt(formDoc, object, left, right, formRef, reportRef)
+}
+
+// finalProtectionReceipt 用途 统一发布已有原件确证的备案表与报告最终等级比较。
+// 参数 formDoc、object 为备案表与已核对象，left、right 和两处 ref 为实填等级及其原文。
+// 返回值 由双方当前实际值证明的核对结果，缺少对象或实填依据时返回假。
+func finalProtectionReceipt(formDoc Document, object, left, right string, formRef, reportRef Evidence) (AuditSubcheck, bool) {
+	if object == "" || left == "" || right == "" ||
+		!locatedFilingCountEvidence(formRef) || !locatedFilingCountEvidence(reportRef) {
 		return AuditSubcheck{}, false
 	}
 	outcome := evaluation{Evidence: []Evidence{formRef, reportRef}}

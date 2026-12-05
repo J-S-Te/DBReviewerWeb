@@ -7,6 +7,7 @@ func reconcileTerminalR14Summary(check *Result, coverage *Coverage, docs []Docum
 	if coverage == nil {
 		return
 	}
+	reconcileTerminalLegacyFinalGrade(check, coverage, docs)
 	actual := filingCurrentCountLevelSubchecks(docs)
 	if len(actual) != 1 || actual[0].Status != "checked" {
 		return

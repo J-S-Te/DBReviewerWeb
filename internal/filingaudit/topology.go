@@ -258,11 +258,20 @@ func AppendLocalTopologyEvidence(results []Result, docs []Document) {
 	}
 }
 
+type topologyComparisonKey struct {
+	field   string
+	subject string
+	place   string
+	status  string
+	message string
+}
+
 // publishTopologyComparisons 用途为在发布资产结论时保留逐项的真实图文引文。
 // 参数 check 为本轮合并后的资产规则及已经验真的结构化事项。
 // 返回值 无。分别保存资产名称和数量核对事项及可追溯的两侧原文。
 func publishTopologyComparisons(check *Result) {
 	check.TopologyComparisons = nil
+	seen := make(map[topologyComparisonKey][][]Evidence)
 	for _, finding := range check.findings {
 		if !isTopologyAssetComparisonField(finding.Field) || finding.Subject == "" {
 			continue
@@ -287,6 +296,15 @@ func publishTopologyComparisons(check *Result) {
 		if comparison.Status == "" || len(comparison.Evidence) == 0 {
 			continue
 		}
+		key := topologyComparisonKey{finding.Field, finding.Subject, finding.Place, comparison.Status, comparison.Message}
+		if slices.ContainsFunc(seen[key], func(prior []Evidence) bool {
+			return len(prior) == len(comparison.Evidence) &&
+				issueEvidenceMatches(prior, comparison.Evidence, true) &&
+				issueEvidenceMatches(comparison.Evidence, prior, true)
+		}) {
+			continue
+		}
+		seen[key] = append(seen[key], comparison.Evidence)
 		check.TopologyComparisons = append(check.TopologyComparisons, comparison)
 		check.Evidence = appendUniqueTopologyEvidence(check.Evidence, comparison.Evidence...)
 	}

@@ -9,8 +9,12 @@ import { issueReviewCitations } from './filingReviewEvidence.ts'
 export function precheckGapReview(job: Precheck, gapIndex: number) {
   const gap = job.coverage?.gaps?.[gapIndex]
   if (!gap?.attachmentId) return
+  const hasFieldReference = Boolean(gap.subcheckRuleId || gap.subcheckKey || gap.subcheckScopeKey)
   const matching = (job.coverage?.subchecks ?? []).flatMap((item, index) => {
-    const relevant = gap.reason === item.message || gap.reason.startsWith(item.title + '待人工核验')
+    const relevant = hasFieldReference
+      ? item.ruleId === gap.subcheckRuleId && item.key === gap.subcheckKey &&
+        Boolean(gap.subcheckScopeKey) && item.scopeKey === gap.subcheckScopeKey
+      : gap.reason === item.message || gap.reason.startsWith(item.title + '待人工核验')
     if (!relevant || item.status !== 'insufficient_evidence') return []
     const citations = (item.evidence ?? []).flatMap((evidence, evidenceIndex) =>
       evidence.attachmentId === gap.attachmentId && evidence.fileName === gap.fileName &&

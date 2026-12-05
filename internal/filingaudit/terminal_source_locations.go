@@ -22,6 +22,7 @@ func PublishTerminalAuditIssues(checks []Result, coverage *Coverage, docs []Docu
 	reportDoc, _ := issueReviewDocument(docs, report)
 	removed := make(map[string]bool)
 	foldTerminalReportCallRecaps(issues, reportDoc, removed)
+	foldTerminalTopologyQuantityRecaps(issues, reportDoc, removed)
 	for i := range issues {
 		issue := &issues[i]
 		switch issue.RuleID {

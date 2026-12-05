@@ -18824,6 +18824,12 @@ components:
                   scopeId: {$ref: "#/components/schemas/FilingAuditMaterialScope"}
                   location: {type: string}
                   reason: {type: string}
+                  subcheckRuleId: {type: string}
+                  subcheckKey: {type: string}
+                  subcheckScopeKey:
+                    type: string
+                    pattern: '^[a-f0-9]{64}$'
+                    description: 与规则和字段组合定位待核回执。无字段归属的缺口省略。
                   visualRecheck: {type: string, enum: [topology, unsupported]}
         fallbackReason:
           type: string
