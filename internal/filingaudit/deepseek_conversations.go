@@ -421,7 +421,7 @@ func (d *DeepSeek) continueDocument(ctx context.Context, file reviewedDocument, 
 	if len(forms) > 0 && len(body) > 24<<10 {
 		return d.continueGroups(ctx, file, forms, unit, observations, stage, scope, store, partial.Checks)
 	}
-	wire, err := d.followupWire(file, nil, rules, unit, own, truncated, body, stage)
+	wire, err := d.followupWire(ctx, file, nil, rules, unit, own, truncated, body, stage)
 	if err != nil {
 		return nil, err
 	}

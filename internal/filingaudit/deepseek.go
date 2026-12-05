@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptrace"
@@ -62,6 +63,7 @@ type DeepSeek struct {
 	gradeWork          *exactReviewWork[gradeDependencyDecision]
 	ocrWork            *exactReviewWork[string]
 	parseCache         *reviewParseCache
+	responseCache      *modelResponseCache
 	imageTextVersion   string
 	recognizeImageText func(context.Context, []byte) (string, error)
 }
@@ -149,9 +151,10 @@ func newDeepSeek(config DeepSeekConfig, key string) *DeepSeek {
 		parseCache = &reviewParseCache{}
 	}
 	return &DeepSeek{config: config, key: key, endpoint: deepSeekEndpoint,
-		provider:   newProviderAdmission(config.GlobalModelConcurrency),
-		parseCache: parseCache,
-		slots:      make(chan struct{}, maxConcurrentModelRequests), client: &http.Client{
+		provider:      newProviderAdmission(config.GlobalModelConcurrency),
+		parseCache:    parseCache,
+		responseCache: newModelResponseCache(),
+		slots:         make(chan struct{}, maxConcurrentModelRequests), client: &http.Client{
 			Transport: transport, Timeout: time.Duration(config.TimeoutSeconds) * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		}}
@@ -293,6 +296,50 @@ func IsRetryableReviewGap(err error) bool {
 // 参数 ctx、body 为请求生命周期和负载，validate 校验模型正文并判断证据是否需复核。
 // 返回值 模型正文和可安全展示的错误，终审截断时校验其中已完整返回的项。
 func (d *DeepSeek) complete(ctx context.Context, body []byte, validate func([]byte) (bool, error)) ([]byte, error) {
+	stage, _ := ctx.Value(usageStageKey).(string)
+	var cache *modelResponseCache
+	var cacheKey string
+	var cachedRaw []byte
+	var cachedValid bool
+	if d.responseCache != nil && validate != nil {
+		cache = d.responseCache
+		cacheKey = usageDigest(body)
+		if callTrace, ok := ctx.Value(usageTraceKey).(ModelCallTrace); ok && callTrace.ScopeKey != "" {
+			cacheKey = usageDigest([]byte(callTrace.ScopeKey + "\x00" + string(body)))
+		}
+		retrying := false
+		if callTrace, ok := ctx.Value(usageTraceKey).(ModelCallTrace); ok {
+			retrying = callTrace.RetryReason != "" || callTrace.Attempt > 1
+		}
+		if !retrying && cache.requestedEmpty(cacheKey) {
+			prefix := cacheKey
+			if len(prefix) > 12 {
+				prefix = prefix[:12]
+			}
+			slog.Info("备案预审空响应请求不再重发", "stage", stage, "inputDigest", prefix)
+			return nil, modelInvalid
+		}
+		for {
+			call, owner := cache.begin(cacheKey)
+			if owner {
+				defer func() {
+					cache.finish(cacheKey, call, cachedModelResponse{raw: cachedRaw, valid: cachedValid})
+				}()
+				break
+			}
+			select {
+			case <-call.done:
+				prefix := cacheKey
+				if len(prefix) > 12 {
+					prefix = prefix[:12]
+				}
+				slog.Info("备案预审并发请求复用", "stage", stage, "inputDigest", prefix, "valid", call.entry.valid)
+				return d.replayCachedResponse(call.entry, validate)
+			case <-ctx.Done():
+				return nil, modelTimeout
+			}
+		}
+	}
 	ctx, release, err := d.providerAdmit(ctx, nil)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
@@ -307,7 +354,6 @@ func (d *DeepSeek) complete(ctx context.Context, body []byte, validate func([]by
 	}
 	request.Header.Set("Authorization", "Bearer "+d.key)
 	request.Header.Set("Content-Type", "application/json")
-	stage, _ := ctx.Value(usageStageKey).(string)
 	usage := Usage{Model: d.config.Model, Stage: stage, Outcome: "transport_error"}
 	var requestSettings struct {
 		ReasoningEffort string `json:"reasoning_effort"`
@@ -349,6 +395,10 @@ func (d *DeepSeek) complete(ctx context.Context, body []byte, validate func([]by
 	started := time.Now()
 	request = observeDocumentWindowRequest(ctx, request, body)
 	raw, err := d.readCompletion(request, &usage)
+	cachedRaw = bytes.Clone(raw)
+	if cache != nil && usage.HTTPStatus == http.StatusOK && len(raw) == 0 {
+		cache.markEmpty(cacheKey)
+	}
 	responseEnded := time.Now()
 	usage.DurationMS = responseEnded.Sub(started).Milliseconds()
 	if usage.Trace != nil {
@@ -366,6 +416,7 @@ func (d *DeepSeek) complete(ctx context.Context, body []byte, validate func([]by
 			usage.Trace.ValidationEndedUnixMS = time.Now().UnixMilli()
 		}
 		if validationErr != nil {
+			cachedValid = false
 			usage.Validation = "invalid"
 			var visualFailure visualValidationFailure
 			if errors.As(validationErr, &visualFailure) {
@@ -382,8 +433,24 @@ func (d *DeepSeek) complete(ctx context.Context, body []byte, validate func([]by
 		if hasInvalidEvidence {
 			usage.Validation = "evidence_needs_review"
 		}
+		cachedValid = true
 	}
 	return raw, err
+}
+
+// replayCachedResponse 用途 校验并复用相同请求已完成的回包。
+// 参数 entry 为缓存回包，validate 为当前调用方的证据校验函数。
+// 返回值 通过校验的原始回包；无效回包返回固定模型错误，不再发送相同请求。
+func (d *DeepSeek) replayCachedResponse(entry cachedModelResponse,
+	validate func([]byte) (bool, error),
+) ([]byte, error) {
+	if !entry.valid || len(entry.raw) == 0 {
+		return nil, modelInvalid
+	}
+	if _, err := validate(entry.raw); err != nil {
+		return nil, modelInvalid
+	}
+	return entry.raw, nil
 }
 
 // readCompletion 用途 读取 HTTP 状态和模型响应，归类网络、超时和格式错误。

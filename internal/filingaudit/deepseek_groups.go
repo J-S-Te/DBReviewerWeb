@@ -168,6 +168,78 @@ func recoverableGroupError(err error) bool {
 		errors.Is(err, modelIncomplete) || errors.Is(err, modelTimeout) || errors.Is(err, errUnchangedComparisonEvidence)
 }
 
+// groupRetryNoteKey 保存当前分组的重试说明，供请求构造时附加到提示。
+type groupRetryNoteKey struct{}
+
+// withGroupRetryNote 用途 为本次重试附加只影响提示的纠正说明。
+// 参数 ctx、note 为任务上下文及说明。
+// 返回值 携带说明的上下文。
+func withGroupRetryNote(ctx context.Context, note string) context.Context {
+	return context.WithValue(ctx, groupRetryNoteKey{}, note)
+}
+
+// groupRetryNote 用途 读取当前分组的重试说明。
+// 参数 ctx 为任务上下文。
+// 返回值 重试说明，非重试请求为空。
+func groupRetryNote(ctx context.Context) string {
+	note, _ := ctx.Value(groupRetryNoteKey{}).(string)
+	return note
+}
+
+// withGroupRetryPrompt 用途 在系统指令末尾附加分组重试说明。
+// 参数 ctx、instructions 为任务上下文和本次指令。
+// 返回值 需要重试时追加固定说明的指令。
+func withGroupRetryPrompt(ctx context.Context, instructions string) string {
+	if note := groupRetryNote(ctx); note != "" {
+		return instructions + "\n【重试】" + note
+	}
+	return instructions
+}
+
+// groupRetryGuidance 用途 按上次失败类型生成只补缺失规则的重试说明。
+// 参数 rules 为本次待核规则，cause 为上次返回错误。
+// 返回值 不含原文的重试说明；没有待核规则时为空。
+func groupRetryGuidance(rules []Rule, cause error) string {
+	ids := make([]string, 0, len(rules))
+	for _, rule := range rules {
+		ids = append(ids, rule.ID)
+	}
+	if len(ids) == 0 {
+		return ""
+	}
+	list := strings.Join(ids, "、")
+	switch {
+	case errors.Is(cause, modelOutputLimit):
+		return "上次输出达到上限。本次只返回规则 " + list + "，每条恰好一项，先保证 JSON 完整，再精简结论和证据。"
+	case errors.Is(cause, modelIncomplete), errors.Is(cause, modelInvalid):
+		return "上次返回缺少规则或格式不完整。本次只返回规则 " + list + "，每条恰好一项，不要重复已核内容。"
+	case cause != nil:
+		return "上次请求未完成。本次只补充规则 " + list + "，不要重复已核内容。"
+	default:
+		return "本次只补充尚未核验的规则 " + list + "，不要重复已核内容。"
+	}
+}
+
+// groupRetryReason 用途 把分组重试原因归一为调用账本可读的分类。
+// 参数 err 为上次返回错误。
+// 返回值 固定的重试原因。
+func groupRetryReason(err error) string {
+	switch {
+	case errors.Is(err, modelOutputLimit):
+		return "output_limit"
+	case errors.Is(err, modelIncomplete):
+		return "incomplete"
+	case errors.Is(err, modelInvalid):
+		return "format"
+	case errors.Is(err, modelTimeout):
+		return "timeout"
+	case errors.Is(err, errUnchangedComparisonEvidence):
+		return "evidence"
+	default:
+		return "retry_error"
+	}
+}
+
 // assessOneGroup 用途为复用本组的已核验项，并将 JSON 缺项限定到下一次请求。
 // 参数 ctx、store、scope、group、done、progress、assess 为任务状态、组配置、先前组完成数和审核器。
 // 返回值 本组已核验结果及仍缺项或请求失败的错误。
@@ -209,6 +281,7 @@ func assessRuleGroup(ctx context.Context, store ReviewCheckpoints, scope string,
 			}
 		}
 	}
+	var lastErr error
 	for attempt := range 2 {
 		missing := slices.DeleteFunc(slices.Clone(rules), func(r Rule) bool { return accepted[r.ID].RuleID != "" })
 		if len(missing) == 0 {
@@ -222,10 +295,19 @@ func assessRuleGroup(ctx context.Context, store ReviewCheckpoints, scope string,
 		reason := ""
 		if attempt != 0 {
 			reason = "missing_rules"
+			if lastErr != nil {
+				reason = groupRetryReason(lastErr)
+			}
 		} else if len(missing) != len(rules) {
 			reason = "checkpoint"
 		}
-		items, err := assess(withUsageScope(ctx, key, reason), group, missing)
+		callCtx := withUsageScope(ctx, key, reason)
+		if attempt != 0 {
+			callCtx = withGroupRetryNote(callCtx, groupRetryGuidance(missing, lastErr))
+			callCtx = withUsageAttempt(callCtx, nil, attempt+1, reason, 0)
+		}
+		items, err := assess(callCtx, group, missing)
+		lastErr = err
 		putRuleResults(accepted, items)
 		if store != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, ErrReviewCheckpoint) {
 			verified := orderedRules(accepted, groupRules)

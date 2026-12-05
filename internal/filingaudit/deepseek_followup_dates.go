@@ -242,7 +242,7 @@ func (d *DeepSeek) requestFocusedDates(ctx context.Context, reportDoc, formDoc D
 	if err != nil {
 		return Result{}, err
 	}
-	wire, err := d.followupWire(reviewedDocument{doc: reportDoc}, &group, rules, Unit{}, nil, false,
+	wire, err := d.followupWire(ctx, reviewedDocument{doc: reportDoc}, &group, rules, Unit{}, nil, false,
 		input, ComparingMaterials)
 	if err != nil {
 		return Result{}, err
