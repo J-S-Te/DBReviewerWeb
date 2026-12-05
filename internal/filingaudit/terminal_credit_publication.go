@@ -197,8 +197,7 @@ func terminalCreditClaimScope(refs []Evidence, proof Evidence, name identityFiel
 			found = true
 			continue
 		}
-		if ref.materialKey() != proof.materialKey() ||
-			(!issueTextCites(name.evidence, ref) && auditFieldLabels[strings.TrimPrefix(comparable(ref.Quote), "02")] != "credit") {
+		if !issueTextCites(name.evidence, ref) {
 			return false
 		}
 	}
