@@ -285,7 +285,9 @@ func (s *Service) writeIssueReview(ctx context.Context, id, job, key string, inp
 	if err != nil {
 		return item, err
 	}
-	if precheckJob.Stale || precheckJob.Status != "succeeded" {
+	// 冻结批次仍允许补录或复核人工意见：意见记录的是对该批次当时结论的审阅，
+	// 规则或材料后续变化不应让历史结论变成不可复核。
+	if precheckJob.Status != "succeeded" {
 		return item, ErrConflict
 	}
 	err = pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
@@ -336,30 +338,34 @@ func reviewableAuditIssues(ctx context.Context, tx pgx.Tx, id, job, key string,
 	return consolidated, nil
 }
 
-// lockIssueBatch 用途 校验辖区、材料版本、任务状态和当前规则版本。
+// lockIssueBatch 用途 校验辖区、批次自身材料版本和任务状态。
 // 参数 ctx、tx、id、job、expected 为事务范围、备案、批次和预期材料版本。
-// 返回值 当前材料版本及机器问题，或冲突与查询错误。
+// 返回值 批次自身材料版本及机器问题，或冲突与查询错误。
+// 约束：规则版本或档案指纹变化不再阻止对冻结批次补录意见；材料版本仍按批次自身核对。
 func lockIssueBatch(ctx context.Context, tx pgx.Tx, id, job string, expected int64) (int64, []filingaudit.Issue, error) {
-	revision, err := materialReviewRevision(ctx, tx, id, true)
+	current, err := materialReviewRevision(ctx, tx, id, true)
+	if err != nil {
+		return 0, nil, err
+	}
+	// 材料版本变化仍需重新预审；规则版本或档案指纹变化不阻止复核冻结批次。
+	if current != expected {
+		return 0, nil, ErrConflict
+	}
+	var revision int64
+	var issues []filingaudit.Issue
+	err = tx.QueryRow(ctx, `SELECT revision,audit_issues FROM filing_prechecks
+		WHERE filing_id=$1 AND id=$2 AND status='succeeded' AND audit_issues IS NOT NULL FOR UPDATE`, id, job).
+		Scan(&revision, &issues)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, nil, ErrConflict
+	}
 	if err != nil {
 		return 0, nil, err
 	}
 	if revision != expected {
 		return 0, nil, ErrConflict
 	}
-	policy, err := filingpolicy.Load(ctx, tx, true)
-	if err != nil {
-		return 0, nil, err
-	}
-	var issues []filingaudit.Issue
-	err = tx.QueryRow(ctx, `SELECT audit_issues FROM filing_prechecks
-		WHERE filing_id=$1 AND revision=$2 AND policy_version=$3 AND id=$4
-		  AND status='succeeded' AND audit_issues IS NOT NULL FOR UPDATE`, id, revision, policy.Version, job).
-		Scan(&issues)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, nil, ErrConflict
-	}
-	return revision, issues, err
+	return revision, issues, nil
 }
 
 // saveIssueDecision 用途 核对问题及意见版本并追加审阅结果，不改动机器快照。
