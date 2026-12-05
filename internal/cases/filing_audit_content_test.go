@@ -7,13 +7,13 @@ import (
 	"grade-business/internal/filingaudit"
 )
 
-// TestRetainedAuditDocumentKeepsSuspectedFilingMaterial 验证疑似备案文稿无法分类时留下覆盖缺口。
-func TestRetainedAuditDocumentKeepsSuspectedFilingMaterial(t *testing.T) {
+// TestRetainedAuditDocumentKeepsOfficialTitle 验证带正式模板标题的文稿无法分类时留下覆盖缺口。
+func TestRetainedAuditDocumentKeepsOfficialTitle(t *testing.T) {
 	doc := filingaudit.Document{AttachmentID: "att-1", FileName: "说明.docx",
 		Lines: []filingaudit.Line{{Location: "第 1 段", Text: "网络安全等级保护定级报告"}}}
 	got := retainedAuditDocument(doc)
 	if len(got) != 1 {
-		t.Fatalf("疑似备案文稿被静默丢弃：%+v", got)
+		t.Fatalf("带正式标题的文稿被静默丢弃：%+v", got)
 	}
 	if !strings.Contains(got[0].UnreadableReason, "类别无法识别") {
 		t.Fatalf("未登记无法分类的原因：%q", got[0].UnreadableReason)
@@ -29,21 +29,21 @@ func TestRetainedAuditDocumentDropsUnrelatedAttachment(t *testing.T) {
 	}
 }
 
-// TestLikelyFilingAuditMaterialChecksBoundedPrefix 验证只检查前 12 个标题样式段落。
-func TestLikelyFilingAuditMaterialChecksBoundedPrefix(t *testing.T) {
+// TestHasOfficialFilingTitleChecksBoundedPrefix 验证只检查前 12 个标题样式段落。
+func TestHasOfficialFilingTitleChecksBoundedPrefix(t *testing.T) {
 	lines := make([]filingaudit.Line, 0, 13)
 	for i := 0; i < 12; i++ {
 		lines = append(lines, filingaudit.Line{Location: "段落", Text: "无关正文"})
 	}
-	lines = append(lines, filingaudit.Line{Location: "段落", Text: "定级对象"})
-	if likelyFilingAuditMaterial(lines) {
+	lines = append(lines, filingaudit.Line{Location: "段落", Text: "网络安全等级保护定级报告"})
+	if hasOfficialFilingTitle(lines) {
 		t.Error("第 13 个非空段落不应参与判断")
 	}
-	lines[11].Text = "定级对象"
-	if !likelyFilingAuditMaterial(lines) {
+	lines[11].Text = "网络安全等级保护定级报告"
+	if !hasOfficialFilingTitle(lines) {
 		t.Error("前 12 个非空段落中的备案标题应被识别")
 	}
-	if likelyFilingAuditMaterial([]filingaudit.Line{{Text: "正文提到定级对象，但不是标题。"}}) {
+	if hasOfficialFilingTitle([]filingaudit.Line{{Text: "正文提到网络安全等级保护定级报告，但不是标题。"}}) {
 		t.Error("带标点的正文不应被当成标题")
 	}
 }
