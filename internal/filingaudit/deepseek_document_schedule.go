@@ -28,10 +28,10 @@ type documentGroupOutcome struct {
 }
 
 // assessDocumentRuleGroups 用途 并行受理同件独立规则组，实际请求共用本批模型名额。
-// 参数 ctx、store、scope 为任务、检查点和材料范围，groups、progress、assess 为规则组、进度和审核器。
+// 参数 ctx、store、scope 为任务、检查点和材料范围，groups、limit、progress、assess 为规则组、独审名额、进度和审核器。
 // 返回值 按规则目录合并的结论及错误，只有通过校验的覆盖会进入下一阶段。
 func assessDocumentRuleGroups(ctx context.Context, store ReviewCheckpoints, scope string,
-	groups []ruleGroup, progress groupProgress, assess groupedAssessment,
+	groups []ruleGroup, limit int, progress groupProgress, assess groupedAssessment,
 ) ([]Result, error) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
@@ -44,7 +44,7 @@ func assessDocumentRuleGroups(ctx context.Context, store ReviewCheckpoints, scop
 	var workers sync.WaitGroup
 	var progressLock sync.Mutex
 	completed := make([]int, len(groups))
-	for range min(maxConcurrentModelRequests, len(groups)) {
+	for range min(limit, len(groups)) {
 		workers.Go(func() {
 			for index := range queue {
 				if ctx.Err() != nil {

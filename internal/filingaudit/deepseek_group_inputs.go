@@ -125,7 +125,7 @@ func (d *DeepSeek) reviewDocumentGroups(ctx context.Context, doc Document, unit 
 	verified := make(map[string]Result, len(rules))
 	putRuleResults(verified, previous.Checks)
 	missing := slices.DeleteFunc(slices.Clone(rules), func(rule Rule) bool { return verified[rule.ID].RuleID != "" })
-	checks, err := assessGroups(ctx, store, scope, ReviewingMaterials, missing, progress,
+	checks, err := d.assessGroups(ctx, store, scope, ReviewingMaterials, missing, progress,
 		func(callCtx context.Context, group ruleGroup, rules []Rule) ([]Result, error) {
 			return assessSplittableGroup(callCtx, group, rules, scope, store, false,
 				func(ctx context.Context, group ruleGroup, rules []Rule) ([]Result, error) {
@@ -614,7 +614,7 @@ func (d *DeepSeek) continueGroups(ctx context.Context, file reviewedDocument, fo
 	if stage == ComparingMaterials {
 		store = serializeReviewCheckpoints(store)
 	}
-	checks, err := assessGroups(ctx, store, scope, stage, remaining, nil,
+	checks, err := d.assessGroups(ctx, store, scope, stage, remaining, nil,
 		func(callCtx context.Context, group ruleGroup, rules []Rule) ([]Result, error) {
 			return assessSplittableGroup(callCtx, group, rules, scope, store, len(forms) > 0,
 				func(ctx context.Context, group ruleGroup, rules []Rule) ([]Result, error) {

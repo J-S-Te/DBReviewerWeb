@@ -26,15 +26,39 @@ func isTopologyAssetComparisonField(field string) bool {
 	return field == topologyAssetIdentityField || field == topologyAssetCountField
 }
 
-// topologyAssetTextSources 用途 为同一报告的图文核对保留可定位的 R02 设备描述。
+const topologyAssetPromptTextLimit = 6
+
+type topologyAssetParagraph struct {
+	location string
+	text     string
+}
+
+// topologyAssetTextSources 用途 为同一报告的图文核对准备有界的 R02 请求摘录。
 // 参数 doc 为来源报告，ordinal 为新证据编号的起点。
-// 返回值 分配独立编号的脱敏原文证据，优先保留明确的网络拓扑描述。
+// 返回值 最多六条优先引用的脱敏文本，完整原件核对另用报告段落索引。
 func topologyAssetTextSources(doc Document, ordinal int) []preparedSource {
+	paragraphs := topologyAssetParagraphs(doc)
+	var sources []preparedSource
+	for i, paragraph := range paragraphs[:min(len(paragraphs), topologyAssetPromptTextLimit)] {
+		source := aiSource(0, doc, paragraph.location)
+		source.Prompt.ID = "TS" + strconv.Itoa(ordinal+i+1)
+		source.Prompt.RuleID = "assets"
+		source.Prompt.Text = findingText(paragraph.text, 360)
+		source.Ref.Quote = source.Prompt.Text
+		sources = append(sources, source)
+	}
+	return sources
+}
+
+// topologyAssetParagraphs 用途 从完整报告识别可核实的 R02 拓扑设备正文。
+// 参数 doc 为带原文位置的定级报告。
+// 返回值 先列明确拓扑段落，再列其他 R02 资产段落，不受送审条数限制。
+func topologyAssetParagraphs(doc Document) []topologyAssetParagraph {
 	if doc.Kind != report {
 		return nil
 	}
 	sections := proofSourceSections(doc)
-	var specific, r02 []preparedSource
+	var specific, r02 []topologyAssetParagraph
 	inTopology := false
 	for i, text := range maskedLineTexts(doc.Lines) {
 		line := doc.Lines[i]
@@ -51,22 +75,14 @@ func topologyAssetTextSources(doc Document, ordinal int) []preparedSource {
 		if line.Location == "" || (!explicit && sections[i] != "02") || !topologyAssetNarrative(text) {
 			continue
 		}
-		// 续审和终审只需实际设备出处，避免重送整个报告。
-		source := aiSource(0, doc, line.Location)
-		source.Prompt.RuleID = "assets"
-		source.Prompt.Text = findingText(text, 360)
-		source.Ref.Quote = source.Prompt.Text
-		if explicit && len(specific) < 6 {
-			specific = append(specific, source)
-		} else if !explicit && len(r02) < 6 {
-			r02 = append(r02, source)
+		paragraph := topologyAssetParagraph{location: line.Location, text: text}
+		if explicit {
+			specific = append(specific, paragraph)
+		} else {
+			r02 = append(r02, paragraph)
 		}
 	}
-	sources := slices.Concat(specific, r02[:min(len(r02), 6-len(specific))])
-	for i := range sources {
-		sources[i].Prompt.ID = "TS" + strconv.Itoa(ordinal+i+1)
-	}
-	return sources
+	return slices.Concat(specific, r02)
 }
 
 var topologyAssetModel = regexp.MustCompile(
@@ -137,7 +153,28 @@ func pairedTopologyAssetEvidence(evidence []Evidence, subject string) []Evidence
 		}
 		return !topologyImageObservation(ref)
 	})
-	return topologyComparisonEvidence(refs)
+	paired := topologyComparisonEvidence(refs)
+	if !oneTopologyDiagram(paired) {
+		return nil
+	}
+	return paired
+}
+
+// oneTopologyDiagram 用途 限定单项资产对照引用同一份报告中的同一图源。
+// 参数 refs 为图文预配对的真实原件引用。
+// 返回值 只有一个明确拓扑图位置与区域时为真，重复的同图摘录可同时保留。
+func oneTopologyDiagram(refs []Evidence) bool {
+	var image Evidence
+	for _, ref := range refs {
+		if ref.Kind != "image" {
+			continue
+		}
+		if image.Location != "" && typedIssueAnchor(image) != typedIssueAnchor(ref) {
+			return false
+		}
+		image = ref
+	}
+	return image.Location != ""
 }
 
 // guardTopologyAssetResult 用途 核对资产名称、数量和本地规则要求的其他 R02 事项的原件引文。

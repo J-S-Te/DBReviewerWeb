@@ -52,7 +52,8 @@ func TestObjectNameReceiptExplainsUnverifiedAssociation(t *testing.T) {
 			}
 			recordRequiredFieldGaps(&coverage)
 			if coverage.Status != "partial" || !slices.ContainsFunc(coverage.Gaps, func(gap CoverageGap) bool {
-				return strings.Contains(gap.Reason, "对象归属待核")
+				return strings.Contains(gap.Reason, "对象归属待核") && gap.SubcheckKey == reportConclusionNameField &&
+					gap.SubcheckScopeKey != "" && gap.SubcheckRuleID == "system_information"
 			}) {
 				t.Fatalf("覆盖提示应公开具体待核原因：%+v", coverage)
 			}

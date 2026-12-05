@@ -56,14 +56,17 @@ func ruleExecutions(rules []Rule, checks []Result) []RuleExecution {
 
 // CoverageGap 指向未完成核验的原件、区域和原因。
 type CoverageGap struct {
-	AttachmentID  string `json:"attachmentId,omitempty"`
-	FileName      string `json:"fileName,omitempty"`
-	ScopeID       string `json:"scopeId,omitempty"`
-	Location      string `json:"location,omitempty"`
-	Reason        string `json:"reason"`
-	VisualRecheck string `json:"visualRecheck,omitempty"`
-	visualRule    string
-	visualRegion  string
+	AttachmentID     string `json:"attachmentId,omitempty"`
+	FileName         string `json:"fileName,omitempty"`
+	ScopeID          string `json:"scopeId,omitempty"`
+	Location         string `json:"location,omitempty"`
+	Reason           string `json:"reason"`
+	VisualRecheck    string `json:"visualRecheck,omitempty"`
+	SubcheckRuleID   string `json:"subcheckRuleId,omitempty"`
+	SubcheckKey      string `json:"subcheckKey,omitempty"`
+	SubcheckScopeKey string `json:"subcheckScopeKey,omitempty"`
+	visualRule       string
+	visualRegion     string
 }
 
 // Add 用途 在发现未完成的核验时记录问题并降低覆盖状态。
@@ -77,16 +80,25 @@ func (coverage *Coverage) Add(doc Document, location, reason string) {
 // 参数 doc、location、reason 为原件定位和原因，rule、region 为可选图像规则及版本。
 // 返回值 无。
 func (coverage *Coverage) add(doc Document, location, reason, rule, region string) {
-	coverage.Status = "partial"
-	gap := CoverageGap{AttachmentID: doc.AttachmentID, FileName: maskPersonalData(doc.FileName),
-		ScopeID: doc.ScopeID, Location: maskPersonalData(location), Reason: maskPersonalData(reason),
-		visualRule: rule, visualRegion: region}
+	gap := CoverageGap{AttachmentID: doc.AttachmentID, FileName: doc.FileName, ScopeID: doc.ScopeID,
+		Location: location, Reason: reason, visualRule: rule, visualRegion: region}
 	if reason == approvedImageCoverageReason {
 		gap.VisualRecheck = "unsupported"
 		if rule == "assets" && region != "" {
 			gap.VisualRecheck = "topology"
 		}
 	}
+	coverage.recordGap(gap)
+}
+
+// recordGap 用途 保存可公开的覆盖缺口，保留同文不同字段或材料范围。
+// 参数 gap 为原件、展示原因及可选的字段回执标识。
+// 返回值 无。更新覆盖状态，重复记录只保留一次。
+func (coverage *Coverage) recordGap(gap CoverageGap) {
+	coverage.Status = "partial"
+	gap.FileName = maskPersonalData(gap.FileName)
+	gap.Location = maskPersonalData(gap.Location)
+	gap.Reason = maskPersonalData(gap.Reason)
 	if !slices.Contains(coverage.Gaps, gap) {
 		coverage.Gaps = append(coverage.Gaps, gap)
 	}

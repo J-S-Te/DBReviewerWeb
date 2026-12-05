@@ -97,7 +97,7 @@ func useGroupedReview(ctx context.Context, store ReviewCheckpoints, scope string
 // 参数 ctx、store、scope、stage 为上下文、检查点、阶段指纹和当前阶段。
 // 参数 rules、progress、assess 为目标规则、可选进度及分组审核器。
 // 返回值 按目录排序的有效规则结果，预算终止后仍保留其余组的检查点结果。
-func assessGroups(ctx context.Context, store ReviewCheckpoints, scope, stage string, rules []Rule,
+func (d *DeepSeek) assessGroups(ctx context.Context, store ReviewCheckpoints, scope, stage string, rules []Rule,
 	progress groupProgress, assess groupedAssessment,
 ) ([]Result, error) {
 	if store != nil {
@@ -113,7 +113,7 @@ func assessGroups(ctx context.Context, store ReviewCheckpoints, scope, stage str
 	var deferred error
 	groups := selectedAuditRuleGroups(rules)
 	if stage == ReviewingMaterials {
-		return assessDocumentRuleGroups(ctx, serializeReviewCheckpoints(store), scope, groups, progress, assess)
+		return assessDocumentRuleGroups(ctx, serializeReviewCheckpoints(store), scope, groups, d.independentReviewLimit(), progress, assess)
 	}
 	for len(groups) > 0 {
 		if err := ctx.Err(); err != nil {

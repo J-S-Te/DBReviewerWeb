@@ -412,7 +412,13 @@ func (d *DeepSeek) reviewDocuments(ctx context.Context, docs []Document, unit Un
 		reviewed = verified
 	}()
 	store = serializeReviewCheckpoints(store)
-	events := make(chan documentReviewEvent, maxConcurrentModelRequests*2)
+	limit := d.independentReviewLimit()
+	// 已有提前比对仍与独审共用名额，后续阶段使用原批次的名额。
+	independent := *d
+	if limit != cap(d.slots) {
+		independent.slots = make(chan struct{}, limit)
+	}
+	events := make(chan documentReviewEvent, limit*2)
 	queue := make([]int, 0, len(docs))
 	prioritized := make([]bool, len(docs))
 	for i, doc := range docs {
@@ -438,7 +444,7 @@ func (d *DeepSeek) reviewDocuments(ctx context.Context, docs []Document, unit Un
 	}
 	var reviewErr error
 	for next, active := 0, 0; next < len(queue) || active > 0; {
-		for next < len(queue) && active < maxConcurrentModelRequests {
+		for next < len(queue) && active < limit {
 			index := queue[next]
 			cached, hit, err := loadDocumentReview(ctx, store, keys, index, docs[index].Kind)
 			if err != nil {
@@ -452,7 +458,7 @@ func (d *DeepSeek) reviewDocuments(ctx context.Context, docs []Document, unit Un
 				}
 				next++
 				if next < len(queue) || active != 0 {
-					d.startEarlyComparison(ctx, docs, verified, unit, store)
+					independent.startEarlyComparison(ctx, docs, verified, unit, store)
 				}
 				continue
 			}
@@ -473,7 +479,7 @@ func (d *DeepSeek) reviewDocuments(ctx context.Context, docs []Document, unit Un
 			next++
 			active++
 			workers.Go(func() {
-				result := d.reviewOneDocument(ctx, index, docs[index], unit, grouped,
+				result := independent.reviewOneDocument(ctx, index, docs[index], unit, grouped,
 					documentScope(keys, index), store, events)
 				workerResults[index] = &result
 				select {
@@ -515,7 +521,7 @@ func (d *DeepSeek) reviewDocuments(ctx context.Context, docs []Document, unit Un
 				return nil, err
 			}
 			if result.err == nil && (next < len(queue) || active != 0) {
-				d.startEarlyComparison(ctx, docs, verified, unit, store)
+				independent.startEarlyComparison(ctx, docs, verified, unit, store)
 			}
 			switch {
 			case errors.Is(result.err, ErrModelBatchBudget):
