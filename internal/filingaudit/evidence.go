@@ -122,14 +122,16 @@ func redactEvidence(ref Evidence) Evidence {
 
 // Result 保存一条规则的独立结论、理由和出处。
 type Result struct {
-	RuleID               string               `json:"ruleId"`
-	Status               string               `json:"status"`
-	Message              string               `json:"message"`
-	Evidence             []Evidence           `json:"evidence,omitempty"`
-	CrossMaterial        bool                 `json:"crossMaterial,omitempty"`
-	TopologyStatus       string               `json:"topologyStatus,omitempty"`
-	TopologyComparisons  []TopologyComparison `json:"topologyComparisons,omitempty"`
-	Industry             *FilingIndustry      `json:"industry,omitempty"`
+	RuleID              string               `json:"ruleId"`
+	Status              string               `json:"status"`
+	Message             string               `json:"message"`
+	Evidence            []Evidence           `json:"evidence,omitempty"`
+	CrossMaterial       bool                 `json:"crossMaterial,omitempty"`
+	TopologyStatus      string               `json:"topologyStatus,omitempty"`
+	TopologyComparisons []TopologyComparison `json:"topologyComparisons,omitempty"`
+	Industry            *FilingIndustry      `json:"industry,omitempty"`
+	// Issues 保存已发布的规则级问题快照，使历史批次无需重跑模型即可复核。
+	Issues               []Issue `json:"issues,omitempty"`
 	findings             []reviewFinding
 	visualRefocus        topologyRefocusState
 	topologyObservations []Evidence

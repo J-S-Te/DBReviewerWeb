@@ -52,9 +52,12 @@ func AuditIssues(checks []Result, coverage *Coverage) []Issue {
 		if unitSelectionNeedsProof(issue) {
 			issue.Kind, issue.Status = "pending", "pending"
 		}
-		if issue.TerminalFinding {
+		switch {
+		case validIssueIdentifier(issue.ID):
+			// 已持久化的问题快照保留原标识，避免复核时因脱敏或措辞变化换 ID。
+		case issue.TerminalFinding:
 			issue.ID, _ = fingerprint(issue.ID, issue.Kind, issue.Status)
-		} else {
+		default:
 			issue = IdentifyIssue(issue)
 		}
 		for prior, exists := seen[issue.ID]; exists; prior, exists = seen[issue.ID] {
@@ -91,6 +94,37 @@ func AuditIssues(checks []Result, coverage *Coverage) []Issue {
 		}
 	}
 	return consolidateAuditIssues(issues, nil, true)
+}
+
+// validIssueIdentifier 用途 判断问题标识是否为已发布的 64 位十六进制摘要。
+// 参数 id 为待检查的问题标识。
+// 返回值 长度和小写十六进制字符均符合时为真。
+func validIssueIdentifier(id string) bool {
+	if len(id) != 64 {
+		return false
+	}
+	for _, ch := range id {
+		if (ch < '0' || ch > '9') && (ch < 'a' || ch > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// AttachIssueSnapshots 用途 把已发布的规则级问题写入结果快照，供历史批次直接复核。
+// 参数 checks 为规则结果，issues 为已归并、已脱敏的发布问题。
+// 返回值 无；覆盖缺口等无规则归属的问题不进入快照。
+func AttachIssueSnapshots(checks []Result, issues []Issue) {
+	byRule := make(map[string][]Issue)
+	for _, issue := range issues {
+		if issue.RuleID == "" || !validIssueIdentifier(issue.ID) {
+			continue
+		}
+		byRule[issue.RuleID] = append(byRule[issue.RuleID], RedactIssue(issue))
+	}
+	for index := range checks {
+		checks[index].Issues = byRule[checks[index].RuleID]
+	}
 }
 
 type topologyIssueOccurrence struct {
@@ -359,6 +393,9 @@ func sameTopologyGapLocation(gap CoverageGap, ref Evidence) bool {
 // 参数 check 为已通过当前规则证据门禁的公开结果。
 // 返回值 该规则下的独立待办，无法独立核实的分项保留为待复核。
 func issuesForCheck(check Result) []Issue {
+	if len(check.Issues) != 0 {
+		return slices.Clone(check.Issues)
+	}
 	lines := protectionMessageLines(check.Message)
 	issues := make([]Issue, 0, len(lines)+len(check.findings))
 	for _, finding := range check.findings {
