@@ -19,7 +19,7 @@ func TestFormFindingsPreserveFixedTextCountsAndPersonalQuantity(t *testing.T) {
 	doc.Lines[14].FormRow = fixtureFormRow(doc, 6, 14, 15)
 	results := []Result{{RuleID: "carried_data", Status: "pass"}, {RuleID: "object_number", Status: "pass"}}
 	preserveFilingFormFindings(results, []Document{doc})
-	for _, expected := range []string{"第二级及以上", "标题应为（1/1）", "万条栏空白"} {
+	for _, expected := range []string{"第二级及以上", "应为（1/1）", "万条栏空白"} {
 		if results[0].Status != "fail" || !strings.Contains(results[0].Message, expected) || len(results[0].Evidence) < 4 {
 			t.Fatalf("未保留 %s 的原文问题：%+v", expected, results[0])
 		}
@@ -57,9 +57,15 @@ func TestFilingDataCaptionUsesOrdinal(t *testing.T) {
 	if got := verifiedAIItem(model, index); got.Status == "fail" || strings.Contains(got.Message, "只应有一张") {
 		t.Fatalf("旧式总张数判断应由原标题复核：%+v", got)
 	}
+	// 同批两张按总张数标注（2/2）是连续口径，不判缺陷。
 	doc.Lines[3].Text = "表六（2/2）数据摸底调查表"
+	if facts = filingFormFinding(doc, "carried_data"); len(facts.Failed) != 0 {
+		t.Fatalf("连续的（2/2）不应判缺陷：%+v", facts.Failed)
+	}
+	// 序号跳号仍要指出实际错误。
+	doc.Lines[3].Text = "表六（3/2）数据摸底调查表"
 	facts = filingFormFinding(doc, "carried_data")
-	if len(facts.Failed) != 1 || !strings.Contains(facts.Failed[0], "标题应为（2/1）") {
+	if len(facts.Failed) != 1 || !strings.Contains(facts.Failed[0], "不一致") {
 		t.Fatalf("第二张的错误编号应明确指出：%+v", facts)
 	}
 }

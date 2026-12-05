@@ -1,6 +1,7 @@
 package filingaudit
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -97,4 +98,54 @@ func TestResponsibleEntityDoesNotInventMaintenance(t *testing.T) {
 	if got.Status != "manual" || !strings.Contains(got.Message, "未提取到可核对的运维主体") {
 		t.Fatalf("短责任主体被误当成运维主体：%s %s", got.Status, got.Message)
 	}
+}
+
+// TestFilingDataCaptionsAcceptsTotalCountConvention 验证按同批总张数标注且序号连续时不判缺陷。
+func TestFilingDataCaptionsAcceptsTotalCountConvention(t *testing.T) {
+	doc := formWithTableSixCaptions(t, []string{"（1/2）", "（2/2）"})
+	var out evaluation
+	if refs := checkFilingDataCaptions(doc, &out); len(refs) != 2 {
+		t.Fatalf("表六标题回执数 %d", len(refs))
+	}
+	if len(out.Failed) != 0 {
+		t.Fatalf("连续的（1/2）（2/2）不应判缺陷：%v", out.Failed)
+	}
+	if len(out.Notes) != 2 {
+		t.Fatalf("应记录总张数标注口径：%v", out.Notes)
+	}
+}
+
+// TestFilingDataCaptionsKeepsFixedOneConvention 验证原有（1/1）（2/1）口径继续通过。
+func TestFilingDataCaptionsKeepsFixedOneConvention(t *testing.T) {
+	doc := formWithTableSixCaptions(t, []string{"（1/1）", "（2/1）"})
+	var out evaluation
+	checkFilingDataCaptions(doc, &out)
+	if len(out.Failed) != 0 || len(out.Notes) != 0 {
+		t.Fatalf("固定分母口径不应产生缺陷或注记：%v %v", out.Failed, out.Notes)
+	}
+}
+
+// TestFilingDataCaptionsRejectsBrokenSequence 验证序号不连续仍判缺陷。
+func TestFilingDataCaptionsRejectsBrokenSequence(t *testing.T) {
+	doc := formWithTableSixCaptions(t, []string{"（1/2）", "（3/2）"})
+	var out evaluation
+	checkFilingDataCaptions(doc, &out)
+	if len(out.Failed) != 1 {
+		t.Fatalf("不连续序号应判缺陷：%v", out.Failed)
+	}
+}
+
+// formWithTableSixCaptions 构造带物理表六张数的备案表。
+func formWithTableSixCaptions(t *testing.T, captions []string) Document {
+	t.Helper()
+	doc := Document{AttachmentID: "att-1", Kind: form, FileName: "备案表.doc"}
+	for index, caption := range captions {
+		location := "第 " + strconv.Itoa(index+1) + " 段"
+		doc.Lines = append(doc.Lines, Line{Location: location,
+			Text: "表六" + caption + "数据摸底调查表",
+			FormRow: &filingFormRow{Table: 6, Page: index + 1, Cells: []filingFormCell{
+				{Text: "数据名称", Location: location},
+			}}})
+	}
+	return doc
 }

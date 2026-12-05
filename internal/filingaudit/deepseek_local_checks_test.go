@@ -157,7 +157,7 @@ func TestLocalAuditReferencesKeepPhysicalScope(t *testing.T) {
 func TestAuditPlanKeepsTableSixCaptionProof(t *testing.T) {
 	doc := Document{Kind: form, AttachmentID: "table-six", FileName: "合成备案表.docx",
 		Lines: wordLines([]string{"表六（1/1）数据摸底调查表", "数据名称", "甲",
-			"表六（2/2）数据摸底调查表", "数据名称", "乙"})}
+			"表六（3/2）数据摸底调查表", "数据名称", "乙"})}
 	doc.Lines[1].FormRow = fixtureFormRow(doc, 6, 1, 2)
 	doc.Lines[4].FormRow = fixtureFormRow(doc, 6, 4, 5)
 	doc.Lines[4].FormRow.Page++
