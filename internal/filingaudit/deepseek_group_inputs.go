@@ -272,13 +272,8 @@ func (d *DeepSeek) requestDocumentGroup(ctx context.Context, doc Document, unit 
 		return !slices.ContainsFunc(rules, func(rule Rule) bool { return rule.ID == id })
 	})
 	sources, truncated := prepareDocumentSources(doc, &group)
-	allRules := slices.Clone(rules)
-	pending := d.pendingAuditChecks(sources, rules, pendingIndependent, nil, nil)
-	rules = rulesForPending(rules, pending)
-	if len(rules) == 0 {
-		return partialRuleResults(allRules), nil
-	}
 	local := d.localAuditPromptChecks(sources, rules)
+	pending := d.pendingAuditChecks(sources, rules, pendingIndependent, nil, nil)
 	payload := struct {
 		Group         string                  `json:"ruleGroup"`
 		Scope         string                  `json:"scope"`
