@@ -1,0 +1,34 @@
+name: Test
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-vm
+    timeout-minutes: 30
+    steps:
+      - name: 单元测试与静态检查
+        shell: bash
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d)
+          trap 'rm -rf -- "$work"' EXIT
+          repository="${GITHUB_SERVER_URL%/}/${GITHUB_REPOSITORY}.git"
+          git init -q "$work/source"
+          git -C "$work/source" fetch -q --depth=1 "$repository" "${GITHUB_REF:-$GITHUB_SHA}"
+          git -C "$work/source" checkout -q --detach FETCH_HEAD
+          cd "$work/source"
+
+          export GOPROXY=https://goproxy.cn,direct
+          export GOTOOLCHAIN=auto
+
+          go vet ./...
+          go test -count=1 ./...
+
+          if command -v python3 >/dev/null 2>&1; then
+            python3 -m unittest discover -s tests -p 'test_filing_audit*.py'
+          else
+            echo 'python3 不可用，跳过备案审核评测单测' >&2
+          fi
