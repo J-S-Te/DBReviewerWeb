@@ -173,3 +173,33 @@ func auditFixture(kind, name string, lines ...string) Document {
 	}
 	return doc
 }
+
+// TestRuleCatalogHasLocalEvaluators 验证每条正式规则都有本地实现，且没有目录外的实现。
+func TestRuleCatalogHasLocalEvaluators(t *testing.T) {
+	for _, rule := range Rules() {
+		if _, ok := ruleEvaluators[rule.ID]; !ok {
+			t.Errorf("正式规则 %s 缺少本地实现", rule.ID)
+		}
+	}
+	for id := range ruleEvaluators {
+		if !HasRule(id) {
+			t.Errorf("本地实现 %s 不在正式规则目录", id)
+		}
+	}
+}
+
+// TestRuleProfileCoversRuleText 验证规则口径变化会改变本地档案指纹。
+func TestRuleProfileCoversRuleText(t *testing.T) {
+	base := RuleProfile()
+	if base == "" {
+		t.Fatal("规则指纹为空")
+	}
+	if RuleProfile() != base {
+		t.Fatal("同一规则目录的指纹不稳定")
+	}
+	changed := slices.Clone(catalog)
+	changed[0].Method += "（测试补充口径）"
+	if ruleProfile(changed) == base {
+		t.Error("规则核对口径变化后指纹未变化")
+	}
+}

@@ -1,6 +1,11 @@
 package filingaudit
 
-import "slices"
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"slices"
+)
 
 // Rule 保存备案内容审核表中的检查主题和可执行的判断要求。
 type Rule struct {
@@ -85,6 +90,23 @@ var catalog = []Rule{
 // 参数 无。
 // 返回值 调用方可安全读取的目录副本。
 func Rules() []Rule { return slices.Clone(catalog) }
+
+// RuleProfile 用途 返回正式规则目录的稳定指纹，供本地审核判断历史结论是否仍按同一口径产生。
+// 参数 无。
+// 返回值 包含规则标识、标题和核对口径的 SHA-256 摘要。
+func RuleProfile() string { return ruleProfile(catalog) }
+
+// ruleProfile 用途 计算给定规则目录的稳定指纹。
+// 参数 rules 为待计算指纹的规则目录。
+// 返回值 规则标识、标题和核对口径的 SHA-256 摘要。
+func ruleProfile(rules []Rule) string {
+	raw, err := json.Marshal(rules)
+	if err != nil {
+		return ""
+	}
+	digest := sha256.Sum256(raw)
+	return "rules-" + hex.EncodeToString(digest[:])
+}
 
 // HasRule 判断提交的规则标识是否属于审核表。
 // 参数 id 为规则标识。

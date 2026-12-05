@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -148,7 +149,7 @@ func (s *Service) profile() string {
 		return s.assessor.Profile()
 	}
 	if s.content != nil {
-		return "local-rules-v29"
+		return filingaudit.RuleProfile()
 	}
 	return ""
 }
@@ -514,9 +515,10 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 	materials []Material, run *aiExecution, progress filingaudit.BatchProgress,
 ) (result contentResult, resultErr error) {
 	defer func() {
-		if recover() != nil {
-			slog.Error("备案材料预审发生内部异常", "filingId", id, "revision", revision)
-			result = contentResult{checks: []filingaudit.Result{}, failure: "材料正文暂时无法检查，请重新发起预审。"}
+		if recovered := recover(); recovered != nil {
+			slog.Error("备案材料预审发生内部异常", "filingId", id, "revision", revision,
+				"panic", recovered, "stack", string(debug.Stack()))
+			result = salvageReviewAfterPanic(result)
 			resultErr = nil
 		}
 	}()
@@ -680,6 +682,25 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 	asOf := time.Now().In(time.FixedZone("UTC+8", 8*60*60))
 	result.checks, result.source = filingaudit.Evaluate(docs, unit, asOf), "local_rules"
 	return result, nil
+}
+
+// salvageReviewAfterPanic 用途 在后处理异常时保留已完成的核验结果，并把技术异常与材料不可读区分开。
+// 参数 result 为异常发生前已填充的内容结论。
+// 返回值 可安全保存的结论；没有已核验结果时仍返回明确的失败原因。
+func salvageReviewAfterPanic(result contentResult) contentResult {
+	if result.checks == nil {
+		result.checks = []filingaudit.Result{}
+	}
+	if len(result.checks) == 0 {
+		result.failure = "材料正文暂时无法检查，请重新发起预审。"
+		return result
+	}
+	if result.coverage == nil {
+		result.coverage = &filingaudit.Coverage{Status: "partial"}
+	}
+	result.coverage.Add(filingaudit.Document{}, "审核后处理", "后处理异常，覆盖与问题发布未完成")
+	result.failure = "审核后处理异常，已保留已完成的核验结果，请按覆盖缺口复核。"
+	return result
 }
 
 // canResumeReview 用途 判断当前批次超时后能否自动重新领取。
