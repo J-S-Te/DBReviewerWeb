@@ -3194,6 +3194,25 @@ paths:
         '400': {$ref: "#/components/responses/Error"}
         '404': {$ref: "#/components/responses/Error"}
         default: {$ref: "#/components/responses/Error"}
+  "/filings/{id}/prechecks/{jobId}/stage-detail/{callId}":
+    parameters:
+    - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    - {name: jobId, in: path, required: true, schema: {type: string}, description: 任务 UUID 或 latest}
+    - {name: callId, in: path, required: true, schema: {type: string}}
+    - name: stage
+      in: query
+      required: true
+      schema: {$ref: "#/components/schemas/PrecheckDetailStage"}
+    get:
+      operationId: getPrecheckCallContent
+      summary: 读取本次实发调用的脱敏文本及校验结果
+      responses:
+        '200':
+          description: 单次调用的实际收发文字
+          content: {application/json: {schema: {$ref: "#/components/schemas/PrecheckCallContent"}}}
+        '400': {$ref: "#/components/responses/Error"}
+        '404': {$ref: "#/components/responses/Error"}
+        default: {$ref: "#/components/responses/Error"}
   "/filings/{id}/prechecks/{jobId}/cancel":
     parameters:
     - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
@@ -18803,6 +18822,7 @@ components:
         durationMs: {type: integer, format: int64, nullable: true}
         attempt: {type: integer, minimum: 1}
         retryReason: {type: string}
+        contentAvailable: {type: boolean, description: 该次调用有已留存的正文。}
         detailTruncated: {type: boolean, description: 调用的结构化审核条目达到记录上限。}
         returned:
           type: array
@@ -18819,6 +18839,30 @@ components:
               action: {type: string, enum: [cross_material]}
               kind: {type: string, enum: [defect, cross_defect, pending, compare, checked]}
               findingCount: {type: integer, minimum: 0}
+    PrecheckCallContent:
+      type: object
+      additionalProperties: false
+      required: [content, validation]
+      properties:
+        validation: {type: string}
+        validationReason: {type: string}
+        content:
+          type: object
+          additionalProperties: false
+          properties:
+            request:
+              type: array
+              items:
+                type: object
+                required: [role, text]
+                additionalProperties: false
+                properties:
+                  role: {type: string}
+                  text: {type: string}
+            response: {type: string}
+            imagesOmitted: {type: boolean}
+            requestTruncated: {type: boolean}
+            responseTruncated: {type: boolean}
     Precheck:
       type: object
       additionalProperties: false

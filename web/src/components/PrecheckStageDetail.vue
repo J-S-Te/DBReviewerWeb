@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, ref, shallowRef, useId, watch } from 'vue'
 import { api, ApiError, errorText, isAbort, params } from '../lib/api'
 import { filingRuleExecutionLabels } from '../lib/domain'
 import type { PrecheckStageDetail, PrecheckTraceStage } from '../lib/domain'
+import PrecheckCallContent from './PrecheckCallContent.vue'
 
 const props = defineProps<{ path: string; jobId: string; stage: PrecheckTraceStage; label: string; active: boolean }>()
 const detail = shallowRef<PrecheckStageDetail>()
@@ -10,6 +11,7 @@ const loading = ref(false)
 const failure = ref('')
 const titleId = useId()
 const requestList = ref<HTMLUListElement>()
+const selectedCall = ref<string>()
 const requestIds = computed(() => new Set(detail.value?.requests?.map(call => call.id)))
 const itemSections = computed(() => detail.value ? [
   { title: '逐项核验', items: detail.value.items },
@@ -62,7 +64,7 @@ function traceLabel(labels: Record<string, string>, value?: string) {
 }
 
 /**
- * 用途 将焦点移到当前节点中编号对应的请求及回执。
+ * 用途 定位编号对应的请求与回执，并展开本次调用正文。
  * 参数 id 为同一节点内已展示的物理请求编号。
  * 返回值 无，浏览器将目标回执滚动到可见位置。
  */
@@ -71,6 +73,7 @@ function focusRequest(id: string) {
   const row = Array.from(requestList.value?.children ?? [])
     .find(item => item.id === anchor) as HTMLLIElement | undefined
   row?.focus()
+  selectedCall.value = id
 }
 
 /**
@@ -173,10 +176,20 @@ onBeforeUnmount(() => {
                 <template v-if="result.action"> · {{ traceLabel(actionLabels, result.action) }}</template>
                 · {{ traceLabel(statusLabels, result.status) }}
                 <template v-if="result.kind"> · {{ traceLabel(kindLabels, result.kind) }}</template>
-                <template v-if="result.findingCount != null"> · 返回记录 {{ result.findingCount }} 条</template>
+                <template v-if="result.findingCount != null"> · 结构化发现 {{ result.findingCount }} 条</template>
               </li>
             </ul>
             <p v-else class="stage-notice">暂无已记录的逐项回执。</p>
+            <button type="button" class="text-action call-content-toggle"
+              :aria-expanded="selectedCall === call.id"
+              @click="selectedCall = selectedCall === call.id ? undefined : call.id">
+              {{ selectedCall === call.id ? '收起调用正文' : '查看调用正文' }}
+            </button>
+            <PrecheckCallContent v-if="selectedCall === call.id" :key="call.id"
+              :endpoint="call.contentAvailable
+                ? path + '/prechecks/' + encodeURIComponent(jobId) + '/stage-detail/' +
+                  encodeURIComponent(call.id) + params({ stage })
+                : undefined" />
           </li>
         </ul>
         <p v-else class="stage-notice">暂无已记录的 AI 请求。</p>
@@ -208,6 +221,7 @@ onBeforeUnmount(() => {
   padding: .45rem 0;
   border-block-start: 1px solid var(--line, #d8e3ed);
 }
+.call-content-toggle { justify-self: start; }
 .stage-item-heading, .stage-request-meta { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .65rem; }
 .stage-request-meta { font-variant-numeric: tabular-nums; }
 .stage-executor {

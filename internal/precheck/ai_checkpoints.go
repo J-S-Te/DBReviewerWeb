@@ -238,8 +238,8 @@ func (run *aiExecution) saveProviderUsage(ctx context.Context, usage filingaudit
 		INSERT INTO filing_precheck_ai_usage
 		(filing_id,job_id,claim_token,stage,model,provider_request_id,outcome,usage_reported,cache_reported,
 		 prompt_tokens,prompt_cache_hit_tokens,prompt_cache_miss_tokens,completion_tokens,reasoning_tokens,
-		 duration_ms,http_status,finish_reason,validation_status,reasoning_effort,call_trace)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,NULLIF($16,0),$17,$18,$19,COALESCE($20::jsonb,'{}'::jsonb))
+		 duration_ms,http_status,finish_reason,validation_status,reasoning_effort,call_trace,call_content)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,NULLIF($16,0),$17,$18,$19,COALESCE($20::jsonb,'{}'::jsonb),$22)
 		RETURNING job_id)
 		UPDATE filing_prechecks SET ai_budget_tokens=ai_budget_tokens+$21
 		WHERE id=$2 AND $21::bigint<>0 AND EXISTS (SELECT 1 FROM recorded)`,
@@ -247,7 +247,7 @@ func (run *aiExecution) saveProviderUsage(ctx context.Context, usage filingaudit
 		usage.Reported, usage.CacheReported, usage.PromptTokens, usage.CacheHitTokens,
 		usage.CacheMissTokens, usage.CompletionTokens, usage.ReasoningTokens,
 		usage.DurationMS, usage.HTTPStatus, usage.FinishReason, usage.Validation,
-		usage.ReasoningEffort, usage.Trace, budgetDelta)
+		usage.ReasoningEffort, usage.Trace, budgetDelta, usage.Content)
 	run.noteModelStoreTime(modelUsageWrite, started)
 	if err != nil {
 		slog.Warn("备案预审模型用量暂时无法写入", "jobId", run.job,

@@ -166,9 +166,15 @@ func (d *DeepSeek) requestDeepSeekTopologyOCR(ctx context.Context, png []byte, u
 	request.Header.Set("Authorization", "Bearer "+d.key)
 	request.Header.Set("Content-Type", form.FormDataContentType())
 	if usage.Trace != nil {
+		usage.Content = &ModelCallContent{ImagesOmitted: true}
 		var sentAt func() int64
 		request, sentAt = observeModelRequestWrite(request)
-		defer func() { usage.Trace.RequestSentUnixMS = sentAt() }()
+		defer func() {
+			usage.Trace.RequestSentUnixMS = sentAt()
+			if usage.Trace.RequestSentUnixMS == 0 && usage.HTTPStatus == 0 {
+				usage.Content = nil
+			}
+		}()
 	}
 	return d.readTopologyOCRResponse(request, usage)
 }
@@ -205,6 +211,7 @@ func (d *DeepSeek) readTopologyOCRResponse(request *http.Request, usage *Usage) 
 		return "", modelInvalid
 	}
 	page := document.Pages[0]
+	usage.captureModelCallResponse(page.Text, d.key)
 	if page.FinishReason != "stop" && page.FinishReason != "length" {
 		return "", modelInvalid
 	}

@@ -66,7 +66,8 @@ func TestStageDetailKeepsPhysicalRequestsAndLocalReceiptsAfterArchive(t *testing
 	if current, err := service.Get(ctx, filing, job.ID); err != nil || current.InitialReview != nil {
 		t.Fatalf("完成批次不应继续在轮询接口展示初审，实际 %+v：%v", current.InitialReview, err)
 	}
-	if fresh, err := service.Start(ctx, filing); err != nil || fresh.ID == job.ID {
+	fresh, err := service.Start(ctx, filing)
+	if err != nil || fresh.ID == job.ID {
 		t.Fatalf("创建新批次应保留此前的归档记录，实际 %s：%v", fresh.ID, err)
 	}
 	mux := http.NewServeMux()
@@ -74,7 +75,8 @@ func TestStageDetailKeepsPhysicalRequestsAndLocalReceiptsAfterArchive(t *testing
 	model := queryTestStage(t, mux, filing, job.ID, "deepseek_summary", http.StatusOK)
 	if model.RequestCount != 2 || len(model.Requests) != 2 || len(model.Items) != 1 ||
 		model.Items[0].RequestCount == nil || *model.Items[0].RequestCount != 2 ||
-		model.Requests[0].Returned[0].Status != "pass" || model.Requests[1].Outcome != "timeout" {
+		model.Requests[0].Returned[0].Status != "pass" || model.Requests[1].Outcome != "timeout" ||
+		!model.Requests[0].ContentAvailable || model.Requests[1].ContentAvailable {
 		t.Fatalf("回包及已实发超时应按原批次统计，实际 %+v", model)
 	}
 	local := queryTestStage(t, mux, filing, job.ID, "materials", http.StatusOK)
@@ -83,6 +85,10 @@ func TestStageDetailKeepsPhysicalRequestsAndLocalReceiptsAfterArchive(t *testing
 		t.Fatalf("归档后仍应保留独立的本地字段证据，实际 %+v", local)
 	}
 	queryTestStage(t, mux, other, job.ID, "deepseek_summary", http.StatusNotFound)
+	checkTestCallContent(t, mux, filing, job.ID, "http", http.StatusOK)
+	checkTestCallContent(t, mux, other, job.ID, "http", http.StatusNotFound)
+	checkTestCallContent(t, mux, filing, fresh.ID, "http", http.StatusNotFound)
+	checkTestCallContent(t, mux, filing, job.ID, "sent", http.StatusNotFound)
 }
 
 // recordStageTestCalls 用途 写入三种独立的合成调用证据和一个其他节点的请求。
@@ -91,7 +97,10 @@ func TestStageDetailKeepsPhysicalRequestsAndLocalReceiptsAfterArchive(t *testing
 func recordStageTestCalls(t *testing.T, run *aiExecution) {
 	ctx := t.Context()
 	const rule = "classification_date"
-	run.recordUsage(ctx, filingaudit.Usage{Stage: filingaudit.SummarizingReview, Outcome: "success", HTTPStatus: 200,
+	run.recordUsage(ctx, filingaudit.Usage{Stage: filingaudit.SummarizingReview, Outcome: "success", HTTPStatus: 200, Validation: "valid",
+		Content: &filingaudit.ModelCallContent{Request: []filingaudit.ModelCallMessage{
+			{Role: "user", Text: "脱敏材料片段"},
+		}, Response: "实际 AI 正文"},
 		Trace: &filingaudit.ModelCallTrace{CallID: "http", RuleIDs: []string{rule},
 			Returned: []filingaudit.ModelReviewReceipt{{RuleID: rule, Status: "pass"}}}})
 	run.recordUsage(ctx, filingaudit.Usage{Stage: filingaudit.SummarizingReview, Outcome: "timeout",
@@ -196,5 +205,30 @@ func TestStageDetailReusesOnlyProvenLocalCrossChecks(t *testing.T) {
 		detail.Items[0].Action != "reused_cross_material" || detail.Items[0].Executor != "code" ||
 		detail.Items[0].RequestCount == nil || *detail.Items[0].RequestCount != 0 {
 		t.Errorf("仅复用有双方原件依据的程序检查，实际 %+v", detail)
+	}
+}
+
+// checkTestCallContent 用途 验证归档批次的单次正文读取和跨备案隔离。
+// 参数 t、mux、filing、job、call、status 为测试上下文、路由、备案、批次、请求与预期状态。
+// 返回值 无。
+func checkTestCallContent(t *testing.T, mux *http.ServeMux, filing, job, call string, status int) {
+	t.Helper()
+	url := "/api/v1/filings/" + filing + "/prechecks/" + job + "/stage-detail/" + call + "?stage=deepseek_summary"
+	recorder := httptest.NewRecorder()
+	mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, url, nil))
+	if recorder.Code != status {
+		t.Fatalf("调用正文应返回 %d，实际 %d", status, recorder.Code)
+	}
+	if status != http.StatusOK {
+		return
+	}
+	var result struct {
+		Content    filingaudit.ModelCallContent
+		Validation string
+	}
+	if json.Unmarshal(recorder.Body.Bytes(), &result) != nil ||
+		len(result.Content.Request) != 1 || result.Content.Request[0].Text != "脱敏材料片段" ||
+		result.Content.Response != "实际 AI 正文" || result.Validation != "valid" {
+		t.Fatalf("未返回正确的收发正文和验证状态：%s", recorder.Body.String())
 	}
 }
