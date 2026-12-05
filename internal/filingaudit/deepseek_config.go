@@ -34,6 +34,7 @@ type DeepSeekConfig struct {
 	TrialWindowOutputBudget           bool           `json:"trial_window_output_budget,omitempty"`
 	TrialWindowRelationships          bool           `json:"trial_window_relationships,omitempty"`
 	OptimizeTerminalSummary           bool           `json:"optimize_terminal_summary,omitempty"`
+	TerminalCodeMerge                 bool           `json:"terminal_code_merge,omitempty"`
 	RequireTerminalObligationReceipts bool           `json:"require_terminal_obligation_receipts,omitempty"`
 	GlobalModelConcurrency            int            `json:"global_model_concurrency,omitempty"`
 	IndependentReviewConcurrency      int            `json:"independent_review_concurrency,omitempty"`

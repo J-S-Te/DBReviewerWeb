@@ -415,6 +415,7 @@ func mergeCheckKeyResult(existing, incoming Result) Result {
 	}
 	existing.Evidence = appendUniqueTopologyEvidence(existing.Evidence, incoming.Evidence...)
 	existing.findings = append(existing.findings, incoming.findings...)
+	existing.CheckKeys = appendUniqueStrings(existing.CheckKeys, incoming.CheckKeys...)
 	existing.CrossMaterial = existing.CrossMaterial || incoming.CrossMaterial
 	if existing.TopologyStatus == "" {
 		existing.TopologyStatus = incoming.TopologyStatus

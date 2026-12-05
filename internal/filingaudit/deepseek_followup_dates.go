@@ -234,10 +234,11 @@ func (d *DeepSeek) requestFocusedDates(ctx context.Context, reportDoc, formDoc D
 		DateFields: fields, Sources: sourcePrompts(sources)}
 	for _, field := range fields {
 		scope.PendingChecks = append(scope.PendingChecks, ModelPendingCheck{
-			RuleID: followupDateRuleID, Field: crossDateFieldPrefix + field,
-			Title: "跨材料核对日期", Action: "cross_material",
+			RuleID: followupDateRuleID, CheckKey: followupDateRuleID + "." + crossDateFieldPrefix + field,
+			Field: crossDateFieldPrefix + field, Title: "跨材料核对日期", Action: "cross_material",
 		})
 	}
+	ctx = withExpectedCheckKeys(ctx, pendingCheckKeys(scope.PendingChecks))
 	input, err := json.Marshal(scope)
 	if err != nil {
 		return Result{}, err
