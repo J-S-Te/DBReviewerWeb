@@ -17,6 +17,7 @@ var protectionMatrix = [3][3]int{{1, 2, 2}, {2, 3, 4}, {4, 5, 5}}
 var degreePhrase = regexp.MustCompile(`特别严重损害|严重损害|一般损害`)
 var degreeDeclaration = regexp.MustCompile(`(?:造成|构成|属于|判定为|确定为|程度为|程度[：:])(?:特别严重损害|严重损害|一般损害)`)
 var nonActualProtectionText = regexp.MustCompile(`示例|样例|例如|填写说明|填表说明|模板|假设|如果|如有|若|[□☐]`)
+var checkedProtectionOption = regexp.MustCompile(`[√☑■▣●◉✓]`)
 var standaloneProtectionExample = regexp.MustCompile(`^(?:填写示例|填表示例|示例|样例|例如)\s*[:：]?$`)
 var protectionFieldDeclaration = regexp.MustCompile(`^(.+?)\s*(?:确定为|定级为|填报为|填写为|评定为|为|[:：\t]| {2,})\s*(.*)$`)
 var narrativeGradeDeclaration = regexp.MustCompile(
@@ -65,7 +66,9 @@ func actualProtectionLines(lines []Line) []Line {
 		for _, sentence := range strings.FieldsFunc(text, func(r rune) bool {
 			return strings.ContainsRune("。；;\n", r)
 		}) {
-			if filled(sentence) && !nonActualProtectionText.MatchString(sentence) {
+			// 同一行既有勾选项又有空白选项时，不能把整行当成预印模板丢弃。
+			if filled(sentence) && (!nonActualProtectionText.MatchString(sentence) ||
+				checkedProtectionOption.MatchString(sentence)) {
 				sentences = append(sentences, sentence)
 			}
 		}
@@ -169,8 +172,74 @@ func protectionFieldsWithFilingChecks(doc Document, out *evaluation) map[string]
 			fields[filingCurrentCount] = counts
 		}
 		applyFilingTableProtectionFields(doc, fields, out)
+		// 旧版 DOC 没有表三物理行时，按矩阵唯一着色格取业务信息和系统服务等级。
+		for index, table := range []int{1, 2} {
+			key := []string{"business_level", "system_level"}[index]
+			if len(fields[key]) != 0 {
+				continue
+			}
+			if grade, ref, ok := filingMatrixSelectedLevel(doc, table); ok {
+				fields[key] = []value{{text: grade, source: ref}}
+			}
+		}
+		// 表三 01、02 在旧版文字层是两段勾选项，按模板顺序取两个唯一勾选等级。
+		if business, system, ok := legacyFilingProtectionLevels(doc); ok {
+			if len(fields["business_level"]) == 0 {
+				fields["business_level"] = []value{business}
+			}
+			if len(fields["system_level"]) == 0 {
+				fields["system_level"] = []value{system}
+			}
+		}
 	}
 	return fields
+}
+
+// legacyFilingProtectionLevels 用途 按 2025 版表三模板顺序读取旧版文字层的业务信息和系统服务等级。
+// 参数 doc 为备案表。
+// 返回值 业务信息等级、系统服务等级及是否恰好读到两个唯一勾选等级。
+func legacyFilingProtectionLevels(doc Document) (value, value, bool) {
+	inTable := false
+	var levels []value
+	for _, line := range doc.Lines {
+		text := comparable(fieldText(line.Text))
+		if !inTable {
+			if filingTableNumber(text) == 3 && strings.Contains(text, "定级对象定级") {
+				inTable = true
+			}
+			continue
+		}
+		if filingTableNumber(text) == 4 || text == "定级对象安全保护等级" {
+			break
+		}
+		if level := checkedLevelValue(line.Text); level != "" {
+			levels = append(levels, value{level,
+				doc.evidenceAt(line.Location, evidenceQuote(strings.TrimSpace(line.Text)))})
+		}
+	}
+	if len(levels) != 2 {
+		return value{}, value{}, false
+	}
+	return levels[0], levels[1], true
+}
+
+// filingMatrixSelectedLevel 用途 从旧版文字层的矩阵底纹取唯一选中等级。
+// 参数 doc 为备案表，table 为 1 或 2 所指的分项矩阵。
+// 返回值 等级名称、原件位置及是否找到唯一选中格。
+func filingMatrixSelectedLevel(doc Document, table int) (string, Evidence, bool) {
+	selection := readMatrixSelection(doc, table)
+	if selection.ambiguous || len(selection.grades) != 1 {
+		return "", Evidence{}, false
+	}
+	line := doc.Lines[selection.grades[0]]
+	if line.Matrix == nil {
+		return "", Evidence{}, false
+	}
+	grade := matrixFixedText(line.Matrix)
+	if grade == "" || line.Location == "" {
+		return "", Evidence{}, false
+	}
+	return grade, doc.evidenceAt(line.Location, evidenceQuote(grade)), true
 }
 
 // compatibleReportedLevelObjects 用途 检查候选双方的对象范围、名称和编号有无冲突。
