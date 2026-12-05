@@ -246,6 +246,22 @@ func assessSeparateRules(ctx context.Context, group ruleGroup, rules []Rule, sco
 	return orderedRules(accepted, rules), deferred
 }
 
+// singleMaterialSources 用途 判断本轮是否只包含一类材料。
+// 参数 sources 为本次送审原文。
+// 返回值 只出现备案表或只出现定级报告时为真。
+func singleMaterialSources(sources []preparedSource) bool {
+	var formSeen, reportSeen bool
+	for _, source := range sources {
+		switch source.Prompt.Category {
+		case form:
+			formSeen = true
+		case report:
+			reportSeen = true
+		}
+	}
+	return formSeen != reportSeen
+}
+
 // requestDocumentGroup 用途 按适用的规则首发额度发送限定证据的单件审核请求。
 // 参数 ctx、doc、unit、group、rules、store 为执行上下文、原件、名录、当前组、待审规则和检查点。
 // 返回值 经原文校验的规则结果及请求错误。
@@ -260,18 +276,20 @@ func (d *DeepSeek) requestDocumentGroup(ctx context.Context, doc Document, unit 
 	pending := d.pendingAuditChecks(sources, rules, pendingIndependent, nil, nil)
 	payload := struct {
 		Group         string                  `json:"ruleGroup"`
+		Scope         string                  `json:"scope"`
+		Material      string                  `json:"material"`
 		Rules         []Rule                  `json:"rules"`
 		Unit          Unit                    `json:"unit"`
 		Sources       []promptSource          `json:"sources"`
 		Truncated     bool                    `json:"textExcerptTruncated,omitempty"`
 		LocalChecks   []localAuditPromptCheck `json:"localChecks,omitempty"`
 		PendingChecks []ModelPendingCheck     `json:"pendingChecks"`
-	}{group.id, rules, maskedUnit(unit), sourcePrompts(sources), truncated, local, pending}
+	}{group.id, "single_material", string(doc.Kind), rules, maskedUnit(unit), sourcePrompts(sources), truncated, local, pending}
 	specialty := documentSpecialtyPrompt(doc.Kind)
 	if doc.Kind == report {
 		specialty = reportPromptForGroup(group)
 	}
-	instructions := groupedSystemPrompt(auditSystemPrompt+documentReviewPrompt+specialty) + pendingAuditPrompt
+	instructions := groupedSystemPrompt(singleMaterialAuditPrompt+documentReviewPrompt+specialty) + pendingAuditPrompt + singleMaterialScopePrompt
 	if len(local) != 0 {
 		instructions += localAuditScopePrompt
 	}
@@ -337,6 +355,10 @@ func (d *DeepSeek) completeScopedReview(ctx context.Context, stage string, wire 
 	})
 	results := orderedRules(verified, rules)
 	if len(results) != 0 && stage == ReviewingMaterials {
+		single := singleMaterialSources(sources)
+		for i := range results {
+			results[i].SingleMaterial = single
+		}
 		recordDocumentWindowCoverage(ctx, sources, results)
 	}
 	// 补审器需要识别无效引文，原文窗口和检查点只使用核验后的结论。

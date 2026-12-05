@@ -127,6 +127,7 @@ type Result struct {
 	Message             string               `json:"message"`
 	Evidence            []Evidence           `json:"evidence,omitempty"`
 	CheckKeys           []string             `json:"checkKeys,omitempty"`
+	SingleMaterial      bool                 `json:"singleMaterial,omitempty"`
 	CrossMaterial       bool                 `json:"crossMaterial,omitempty"`
 	TopologyStatus      string               `json:"topologyStatus,omitempty"`
 	TopologyComparisons []TopologyComparison `json:"topologyComparisons,omitempty"`
