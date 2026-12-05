@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -208,20 +209,54 @@ func TestConfiguredIndependentReviewScheduler(t *testing.T) {
 	for _, scenario := range []struct {
 		name, input string
 		limit       int32
+		documents   int
 	}{
-		{"默认两路", `{}`, 2},
-		{"显式三路", `{"independent_review_concurrency":3}`, 3},
+		{"默认两路", `{}`, 2, 1},
+		{"显式三路", `{"independent_review_concurrency":3}`, 3, 1},
+		{"材料较多时自动四路", `{}`, 4, 10},
+		{"固定一路优先于材料量", `{"independent_review_concurrency":1}`, 1, 10},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
-			verifyIndependentReviewPeak(t, scenario.input, scenario.limit)
+			verifyIndependentReviewPeak(t, scenario.input, scenario.limit, scenario.documents)
+		})
+	}
+}
+
+// TestIndependentReviewAutoLimitByVolume 用途 验证未配置固定名额时，独审名额随两份主材料的文字量分档。
+// 参数 t 为不同篇幅的合成备案表和定级报告测试上下文。
+// 返回值 无。
+func TestIndependentReviewAutoLimitByVolume(t *testing.T) {
+	line := strings.Repeat("备案材料原文", 64)
+	pack := func(lines int) []Document {
+		texts := make([]string, lines)
+		for index := range texts {
+			texts[index] = line
+		}
+		return []Document{auditFixture(form, "备案表.docx", texts...), auditFixture(report, "定级报告.docx", texts...)}
+	}
+	// 每行 1152 字节，两份材料各 lines 行：21 行共 47 KiB，22 行起超过 48 KiB，57 行起超过 128 KiB。
+	for _, scenario := range []struct {
+		name  string
+		lines int
+		want  int
+	}{
+		{"材料较少保持两路", 21, 2},
+		{"材料中等取三路", 22, 3},
+		{"刚过中线仍为三路", 56, 3},
+		{"材料较多取四路", 57, 4},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			if got := independentReviewAutoLimit(pack(scenario.lines)); got != scenario.want {
+				t.Fatalf("每份 %d 行时应为 %d 路，实际 %d 路", scenario.lines, scenario.want, got)
+			}
 		})
 	}
 }
 
 // verifyIndependentReviewPeak 用途 在实际 HTTP 出站边界观察独审并发和续跑复用。
-// 参数 t、input、limit 为测试上下文、JSON 参数和预期最高请求并发。
+// 参数 t、input、limit 为测试上下文、JSON 参数和预期最高请求并发，documents 为同批材料份数。
 // 返回值 无。
-func verifyIndependentReviewPeak(t *testing.T, input string, limit int32) {
+func verifyIndependentReviewPeak(t *testing.T, input string, limit int32, documents int) {
 	t.Helper()
 	config, err := readDeepSeekConfig(strings.NewReader(input))
 	if err != nil {
@@ -256,18 +291,22 @@ func verifyIndependentReviewPeak(t *testing.T, input string, limit int32) {
 	for index := range lines {
 		lines[index] = strings.Repeat("系统范围和独审证据", 8)
 	}
-	docs := []Document{auditFixture(report, "合成定级报告.docx", lines...)}
+	docs, keys := make([]Document, documents), make([]string, documents)
+	for index := range docs {
+		docs[index] = auditFixture(report, "合成定级报告-"+strconv.Itoa(index)+".docx", lines...)
+		keys[index] = "document-" + strconv.Itoa(index)
+	}
 	store := memoryReviewCheckpoints{results: make(map[string]BatchResult)}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	progress := func(string, []MaterialReview, int) error { return nil }
 	for range 2 {
-		result, err := model.reviewDocuments(ctx, docs, Unit{}, progress, &BatchResult{}, store, []string{"document"})
-		if err != nil || len(result) != 1 || !reusableRuleChecks(result[0].checks, Rules()) {
+		result, err := model.reviewDocuments(ctx, docs, Unit{}, progress, &BatchResult{}, store, keys)
+		if err != nil || len(result) != documents || !reusableRuleChecks(result[0].checks, Rules()) {
 			t.Fatalf("独审未形成完整规则回执，结果数 %d，错误 %v", len(result), err)
 		}
 	}
-	if peak.Load() != limit || calls.Load() != int32(len(auditRuleGroups)) || cap(model.slots) != 2 {
+	if peak.Load() != limit || calls.Load() != int32(documents*len(auditRuleGroups)) || cap(model.slots) != 2 {
 		t.Fatalf("独审峰值 %d，请求 %d，后续阶段上限 %d", peak.Load(), calls.Load(), cap(model.slots))
 	}
 }

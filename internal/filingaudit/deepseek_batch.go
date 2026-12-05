@@ -412,6 +412,10 @@ func (d *DeepSeek) reviewDocuments(ctx context.Context, docs []Document, unit Un
 		reviewed = verified
 	}()
 	store = serializeReviewCheckpoints(store)
+	if d.config.IndependentReviewConcurrency == 0 {
+		// 未固定名额时按本批材料文字量确定，同批的文档并行数与规则组并行数共用该名额。
+		d.reviewLimit = independentReviewAutoLimit(docs)
+	}
 	limit := d.independentReviewLimit()
 	// 已有提前比对仍与独审共用名额，后续阶段使用原批次的名额。
 	independent := *d
