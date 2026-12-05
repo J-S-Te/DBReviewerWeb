@@ -11,6 +11,12 @@ import (
 
 // Issue 是可逐条定位、确认或驳回的一项审核记录。
 type Issue struct {
+	CheckKey        string                `json:"checkKey,omitempty"`
+	FindingType     string                `json:"findingType,omitempty"`
+	Expected        string                `json:"expected,omitempty"`
+	Actual          string                `json:"actual,omitempty"`
+	Wrong           string                `json:"wrong,omitempty"`
+	Correct         string                `json:"correct,omitempty"`
 	TerminalFinding bool                  `json:"terminalFinding,omitempty"`
 	ID              string                `json:"issueId"`
 	RuleID          string                `json:"ruleId,omitempty"`
@@ -415,6 +421,8 @@ func issuesForCheck(check Result) []Issue {
 			source = "deepseek"
 		}
 		issue := Issue{RuleID: check.RuleID, Code: finding.Code, Field: finding.Field,
+			CheckKey: finding.CheckKey, FindingType: finding.FindingType, Expected: finding.Expected,
+			Actual: finding.Actual, Wrong: finding.Wrong, Correct: finding.Correct,
 			Subject: finding.Subject, Place: finding.Place, Kind: kind, Status: status, Message: finding.Text,
 			Source: source, Evidence: finding.Evidence}
 		if finding.TerminalIdentity != "" {
@@ -541,7 +549,7 @@ func IsIncompleteRuleMessage(message string) bool {
 // 参数 issue 为待持久化的缺陷或复核事项。
 // 返回值 已设置 ID 的问题，说明与出处不受影响。
 func IdentifyIssue(issue Issue) Issue {
-	parts := []string{issue.RuleID, issue.Code, issue.Field, issue.Subject, issue.Place, issue.Kind, issue.Message}
+	parts := []string{issue.RuleID, issue.CheckKey, issue.Code, issue.Field, issue.Subject, issue.Place, issue.Kind, issue.Message}
 	for _, evidence := range issue.Evidence {
 		parts = append(parts, evidence.AttachmentID, evidence.FileName, evidence.Location, evidence.Quote)
 		if evidence.ScopeID != "" {
