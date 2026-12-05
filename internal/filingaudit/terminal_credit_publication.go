@@ -33,7 +33,8 @@ func reconcileTerminalFilingCredit(check *Result, docs []Document, receipts []Au
 		name = identityFieldReading{}
 	}
 	heading := terminalCreditHeading(doc, receipt.Evidence[0])
-	reconcileTerminalCreditClaims(check, receipt, values, name, heading)
+	object := terminalCreditObjectSubject(doc, docs, receipts)
+	reconcileTerminalCreditClaims(check, receipt, values, name, object, heading)
 }
 
 // currentCreditDiscrepancy 用途 校验审批回执明确引用了本案表一02的真实实填代码。
@@ -63,10 +64,11 @@ func currentCreditDiscrepancy(doc Document, receipts []AuditSubcheck) (AuditSubc
 }
 
 // reconcileTerminalCreditClaims 用途 从说明与结构化结果归并同一已证实的信用代码事实。
-// 参数 check 为单位规则，receipt、values 为本地核对结果和双方值，name、heading 为同表已核名称及同行题签。
+// 参数 check 为单位规则，receipt、values 为本地核对结果和双方值。
+// name、object、heading 为同表已核法人、同一对象名称和同行题签。
 // 返回值 无。只有使用同值格、同名录值的单一差异会被本地回执替代。
 func reconcileTerminalCreditClaims(check *Result, receipt AuditSubcheck, values issueCreditDifference,
-	name identityFieldReading, heading Evidence,
+	name identityFieldReading, object string, heading Evidence,
 ) {
 	proof := receipt.Evidence[0]
 	sameClaim := func(text string, refs []Evidence) bool {
@@ -80,7 +82,8 @@ func reconcileTerminalCreditClaims(check *Result, receipt AuditSubcheck, values 
 	check.Message = strings.Join(remaining, "\n")
 	check.findings = slices.DeleteFunc(slices.Clone(check.findings), func(finding reviewFinding) bool {
 		if finding.Source == "human" || finding.ForRule != "" || finding.TerminalIdentity != "" ||
-			!terminalUnitSubjectMatches(finding.Subject, name) ||
+			(!terminalUnitSubjectMatches(finding.Subject, name) &&
+				(object == "" || comparable(finding.Subject) != object)) ||
 			(finding.Kind != "defect" && finding.Kind != "pending" && finding.Kind != "compare") ||
 			(finding.Field != "" && finding.Field != receipt.Key) {
 			return false

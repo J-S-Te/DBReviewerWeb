@@ -32,11 +32,15 @@ func unitSelectionNeedsProof(issue Issue) bool {
 
 // sameScopedFilingIssue 用途 归并有相同等级差异或存储矛盾出处的机器问题。
 // 参数 first、second 为同一规则及结论下的两条机器事项。
-// 返回值 同一份原件中对应相同的具体原文事实时为真。
+// 返回值 相同的具体原文事实可定位到同一原件或同一对材料时为真。
 func sameScopedFilingIssue(first, second Issue) bool {
-	if first.Status != "confirmed" || !compatibleIssueLabel(first.Code, second.Code) ||
-		!compatibleIssueLabel(first.Place, second.Place) ||
-		!sameIssueMaterial(first.Evidence, second.Evidence) {
+	if !compatibleIssueLabel(first.Code, second.Code) || !compatibleIssueLabel(first.Place, second.Place) {
+		return false
+	}
+	if first.Status == "pending" {
+		return samePendingStorageComparison(first, second)
+	}
+	if first.Status != "confirmed" || !sameIssueMaterial(first.Evidence, second.Evidence) {
 		return false
 	}
 	switch first.RuleID {
@@ -62,6 +66,35 @@ func sameScopedFilingIssue(first, second Issue) bool {
 			})
 	}
 	return false
+}
+
+// samePendingStorageComparison 用途 合并重复发布的同一双侧存储核验缺口。
+// 参数 first、second 为同规则及状态的当前问题。
+// 返回值 完整共用一对原件引文且补充引文不涉及其他材料时为真。
+func samePendingStorageComparison(first, second Issue) bool {
+	text := issueConsolidationText(storageComparisonPending)
+	if first.RuleID != carriedDataRuleID || first.Field != dataStorageField || second.Field != dataStorageField ||
+		issueConsolidationText(first.Message) != text || issueConsolidationText(second.Message) != text {
+		return false
+	}
+	left, right := storageComparisonIssueEvidence(first.Evidence), storageComparisonIssueEvidence(second.Evidence)
+	if len(left) != 2 || len(right) != 2 || left[0].materialKey() == left[1].materialKey() ||
+		!issueEvidenceMatches(left, right, true) || !issueEvidenceMatches(right, left, true) {
+		return false
+	}
+	return !slices.ContainsFunc(slices.Concat(first.Evidence, second.Evidence), func(ref Evidence) bool {
+		return ref.materialKey() != left[0].materialKey() && ref.materialKey() != left[1].materialKey()
+	})
+}
+
+// storageComparisonIssueEvidence 用途 从存储待核引文中分离只说明流转角色的同案背景。
+// 参数 refs 为该张待核中的原始引文。
+// 返回值 用于同一存储缺口核对的引文，展示仍保留全部可定位原文。
+func storageComparisonIssueEvidence(refs []Evidence) []Evidence {
+	return slices.DeleteFunc(slices.Clone(refs), func(ref Evidence) bool {
+		quote := comparable(ref.Quote)
+		return ref.Kind == "" && (strings.HasPrefix(quote, "数据来源单位") || strings.HasPrefix(quote, "数据流出单位"))
+	})
 }
 
 // sameIssueMaterial 用途 排除涉及多个不同附件或合订范围的候选问题。

@@ -50,6 +50,30 @@ func reconcileTerminalUnitProfile(check *Result, docs []Document, receipts []Aud
 			}
 		}
 	}
+	discardUnitDraftMarker(check, doc)
+}
+
+// discardUnitDraftMarker 用途 移除已发布单位规则中的纯填写框架标记。
+// 参数 check 为终态单位信息规则，doc 为本案唯一备案表。
+// 返回值 无。只处理独立标记行，保留具体填写建议、原文和结构化事项。
+func discardUnitDraftMarker(check *Result, doc Document) {
+	const marker = "填写框架，需确认后使用"
+	canonical := slices.ContainsFunc(check.findings, func(finding reviewFinding) bool {
+		return finding.Source == "local_rules" && finding.Field != "" &&
+			slices.ContainsFunc(finding.Evidence, func(ref Evidence) bool {
+				return ref.materialKey() == doc.materialKey() && locatedFilingCountEvidence(ref)
+			})
+	})
+	if !canonical {
+		return
+	}
+	lines := protectionMessageLines(check.Message)
+	keep := slices.DeleteFunc(lines, func(line string) bool {
+		return auditIssueTextKey(line) == auditIssueTextKey(marker)
+	})
+	if len(keep) != len(lines) {
+		check.Message = strings.Join(keep, "\n")
+	}
 }
 
 // hasCurrentUnitProfileReceipt 用途 检查发布实填证据来自当前唯一物理字段核验。

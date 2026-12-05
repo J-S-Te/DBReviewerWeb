@@ -129,3 +129,35 @@ func unitProfileFixture(t *testing.T) Document {
 		{"06", "单位负责人", "姓名", "合成甲", "职务/职称", "党委委员"},
 	}, "合成系统")
 }
+
+// TestUnitPublicationRemovesOnlyStandaloneDraftMarker 用途 验证独立模板标记不混入已发布的业务待核。
+// 参数 t 为带物理依据的单位信息结果及孤立标记边界的测试上下文。
+// 返回值 无。
+func TestUnitPublicationRemovesOnlyStandaloneDraftMarker(t *testing.T) {
+	const marker = "【填写框架，需确认后使用】。"
+	const actual = "913000000000000001"
+	doc := identityWordFixture(t, [][]string{
+		{"01", "单位名称", "合成测试单位"},
+		{"02", "统一社会信用代码", actual},
+	}, "合成系统")
+	docs := []Document{doc}
+	plan := planIdentitySubchecks(docs, Unit{Name: "合成测试单位", Code: "913000000000000002"})
+	const independent = "【填写框架，需确认后使用】法人登记资料盖章页仍待核。"
+	for _, scenario := range []struct {
+		name     string
+		receipts []AuditSubcheck
+		want     int
+	}{
+		{"已有同规则原文发布", plan, 1},
+		{"只有模型摘要", nil, 2},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			checks := []Result{{RuleID: UnitInformationRuleID, Status: "manual", Message: marker + "\n" + independent}}
+			ReconcileTerminalAuditSummary(checks, &Coverage{Subchecks: scenario.receipts}, docs)
+			if got := strings.Count(checks[0].Message, "填写框架"); got != scenario.want ||
+				!strings.Contains(checks[0].Message, independent) {
+				t.Fatalf("只有无独立内容的模板标记可收掉，实际 %q", checks[0].Message)
+			}
+		})
+	}
+}

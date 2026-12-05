@@ -176,3 +176,27 @@ func TestConsolidateAuditIssuesUsesUnmaskedFacts(t *testing.T) {
 		}
 	}
 }
+
+// TestAuditIssuesMergeSamePendingStoragePair 用途 核对同一双边存储引文只发布一个待核事项。
+// 参数 t 为不同证据附件、原文段及归属的测试上下文。
+// 返回值 无。
+func TestAuditIssuesMergeSamePendingStoragePair(t *testing.T) {
+	form := Evidence{AttachmentID: "form", ScopeID: "form", Location: "第 10 段", Quote: "本单位机房"}
+	report := Evidence{AttachmentID: "report", ScopeID: "report", Location: "第 48 段", Quote: "数据存储在云平台"}
+	extra := form
+	extra.Location, extra.Quote = "第 12 段", "数据来源单位为本单位"
+	different := form
+	different.Location = "第 17 段"
+	main := reviewFinding{Field: dataStorageField, Kind: "pending", Code: "R04", Subject: "合成系统",
+		Place: "表六第12项和报告第48段", Text: storageComparisonPending, Evidence: []Evidence{form, report}}
+	alias := pendingCarriedDataPair(dataStorageField, []Evidence{report, form})
+	superset := pendingCarriedDataPair(dataStorageField, []Evidence{extra, report, form})
+	other := pendingCarriedDataPair(dataStorageField, []Evidence{different, report})
+
+	cards := AuditIssues([]Result{{RuleID: carriedDataRuleID, Status: "manual",
+		findings: []reviewFinding{main, alias, superset, other}}}, nil)
+	if len(cards) != 2 || len(cards[0].Evidence) != 3 || cards[0].Subject != main.Subject ||
+		cards[1].Evidence[0].Location != different.Location {
+		t.Fatalf("同一双侧存储待核应归并并保留依据，另一个存储字段保留：%+v", cards)
+	}
+}
