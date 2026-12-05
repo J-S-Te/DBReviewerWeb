@@ -213,6 +213,7 @@ func (d *DeepSeek) AssessWithCheckpoints(ctx context.Context, docs []Document, u
 		return batch, ErrNoReviewMaterials
 	}
 	batchModel := *d
+	batchModel.responseCache = newModelResponseCache()
 	batchModel.slots = make(chan struct{}, maxConcurrentModelRequests)
 	batchModel.windowWork = &exactReviewWork[BatchResult]{}
 	batchModel.gradeWork = &exactReviewWork[gradeDependencyDecision]{}
