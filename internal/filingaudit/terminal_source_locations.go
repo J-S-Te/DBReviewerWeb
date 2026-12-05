@@ -18,6 +18,7 @@ var terminalFlowConditionalAdvice = regexp.MustCompile(`^如存在([^，,。；;
 // 返回值 可持久化的待办，无法确认归属的独立事项保留原样。
 func PublishTerminalAuditIssues(checks []Result, coverage *Coverage, docs []Document) []Issue {
 	issues := AuditIssues(checks, coverage)
+	issues = suppressContradictedIssues(issues, docs)
 	formDoc, _ := issueReviewDocument(docs, form)
 	reportDoc, _ := issueReviewDocument(docs, report)
 	removed := make(map[string]bool)
@@ -48,7 +49,7 @@ func PublishTerminalAuditIssues(checks []Result, coverage *Coverage, docs []Docu
 			foldTerminalCertificateContent(issues, issue, formDoc, removed)
 		}
 	}
-	return slices.DeleteFunc(issues, func(issue Issue) bool { return removed[issue.ID] })
+	return consolidateSimilarAuditIssues(slices.DeleteFunc(issues, func(issue Issue) bool { return removed[issue.ID] }))
 }
 
 // attachTerminalUnitSelectionLocation 用途 为明确指向表一 12 或 13 的未定位复核提供原件入口。

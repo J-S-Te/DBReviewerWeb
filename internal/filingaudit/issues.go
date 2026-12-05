@@ -506,7 +506,21 @@ func skipIssueLine(line string) bool {
 		strings.HasPrefix(line, "怎么处理") ||
 		strings.HasPrefix(line, "【建议") || strings.HasPrefix(line, "【已核对】") ||
 		strings.HasPrefix(line, "建议：") || strings.HasPrefix(line, "已在本机识别拓扑图中的文字标签") ||
-		strings.HasPrefix(line, topologyLocalReadSummary) || topologyStatusLine(line)
+		strings.HasPrefix(line, topologyLocalReadSummary) || topologyStatusLine(line) || passIssueLine(line)
+}
+
+// passIssueLine 用途 识别“通过/一致/已明确”等核对结论，避免把通过项发布成问题。
+// 参数 line 为移除编号后的原始结论行。
+// 返回值 属于通过或一致陈述时为真。
+func passIssueLine(line string) bool {
+	line = strings.TrimSpace(line)
+	if strings.HasPrefix(line, "【已核对】") || strings.HasPrefix(line, "通过：") || strings.HasPrefix(line, "通过:") {
+		return true
+	}
+	if containsOne(line, []string{"不一致", "不符", "缺失", "缺少", "未见", "无法", "待核", "需核", "缺陷", "问题", "填错", "错误", "有误", "多填", "少填", "漏填", "矛盾", "冲突"}) {
+		return false
+	}
+	return containsOne(line, []string{"一致", "符合要求", "已明确", "均已", "无缺陷", "无需补正", "已核对"})
 }
 
 const incompleteSummaryMessage = "该项汇总终审未完成，需人工复核。"
