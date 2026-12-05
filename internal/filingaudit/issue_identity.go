@@ -11,7 +11,7 @@ import (
 // 返回值 由规则、字段、位置、问题类型和原件锚点组成的稳定键。
 // 约束：不包含 message、quote 或文件名；没有原件锚点时退回归一化的问题文本。
 func IssueStableKey(issue Issue) string {
-	parts := []string{issue.RuleID, issue.Code, issue.Field, issue.Subject, issue.Place, issue.Kind}
+	parts := []string{issue.RuleID, issue.CheckKey, issue.Code, issue.Field, issue.Subject, issue.Place, issue.Kind}
 	anchors := make([]string, 0, len(issue.Evidence))
 	for _, ref := range issue.Evidence {
 		anchors = append(anchors, strings.Join([]string{

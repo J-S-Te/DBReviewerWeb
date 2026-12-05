@@ -600,6 +600,31 @@ func verifiedFormFacts(forms []reviewedDocument, sources []preparedSource) []rev
 	return facts
 }
 
+// historyStructuredFindings 用途 将已核验发现转为仅含稳定字段和引用的历史上下文。
+// 参数 findings、sources 为已核验发现和本轮可引用的原件。
+// 返回值 不带自由文本的发现列表，引文只保留能在本轮来源定位的项。
+func historyStructuredFindings(findings []reviewFinding, sources []preparedSource) []aiFinding {
+	out := make([]aiFinding, 0, len(findings))
+	for _, finding := range findings {
+		item := aiFinding{FindingType: finding.FindingType, CheckKey: finding.CheckKey,
+			Kind: finding.Kind, Field: finding.Field, Code: finding.Code, Subject: finding.Subject,
+			Place: finding.Place, Expected: finding.Expected, Actual: finding.Actual,
+			Wrong: finding.Wrong, Correct: finding.Correct, Location: finding.Location}
+		for _, evidence := range finding.Evidence {
+			quote := maskPersonalData(evidence.Quote)
+			index := slices.IndexFunc(sources, func(source preparedSource) bool {
+				return source.Ref.materialKey() == evidence.materialKey() &&
+					source.Ref.Location == evidence.Location && quote != "" && strings.Contains(source.Prompt.Text, quote)
+			})
+			if index >= 0 {
+				item.Evidence = append(item.Evidence, aiCitation{sources[index].Prompt.ID, quote})
+			}
+		}
+		out = append(out, item)
+	}
+	return out
+}
+
 // historyItems 用途为将已校验的上轮结论重建成仅引用原会话来源的 JSON。
 // 参数 checks、sources 为持久化结论及可用于恢复编号的原会话证据。
 // 返回值 适合回传作 assistant 历史的结构化项目。
@@ -607,6 +632,11 @@ func historyItems(checks []Result, sources []preparedSource) []aiItem {
 	items := make([]aiItem, 0, len(checks))
 	for _, check := range checks {
 		item := aiItem{RuleID: check.RuleID, Status: check.Status, Message: maskPersonalData(check.Message)}
+		if len(check.findings) != 0 {
+			// 结构化发现已足够表达历史结论，停止把自由文本 message 原样回传。
+			item.Message = ""
+			item.Findings = historyStructuredFindings(check.findings, sources)
+		}
 		for _, evidence := range check.Evidence {
 			quote := maskPersonalData(evidence.Quote)
 			index := slices.IndexFunc(sources, func(source preparedSource) bool {
