@@ -776,6 +776,10 @@ func (d *DeepSeek) summarizeReviews(ctx context.Context, files []reviewedDocumen
 	if d.config.OptimizeTerminalSummary {
 		files = identifyPriorTerminalFindings(files)
 	}
+	if d.config.TerminalCodeMerge {
+		// 纯代码终审：按规则合并逐件与比较结果，不再发起终审模型请求。
+		return retainedTimedOutChecks(files), nil
+	}
 	confirmed := confirmedSummaryFindings(files)
 	readable := slices.DeleteFunc(slices.Clone(files), func(item reviewedDocument) bool {
 		return len(item.checks) == 0
@@ -858,6 +862,7 @@ func (d *DeepSeek) requestSummary(ctx context.Context, reviews []summaryFile, so
 	input := newSummaryInput("", rules, unit, reviews, sources, confirmed)
 	input.LocalChecks = d.localAuditPromptChecks(sources, rules)
 	input.PendingChecks = d.pendingAuditChecks(sources, rules, pendingSummary, nil, nil)
+	ctx = withExpectedCheckKeys(ctx, pendingCheckKeys(input.PendingChecks))
 	if len(input.LocalChecks) != 0 {
 		instructions += localAuditScopePrompt
 	}

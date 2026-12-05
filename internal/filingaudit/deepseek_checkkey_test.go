@@ -19,3 +19,20 @@ func TestValidateScopedItemsAggregatesCheckKeys(t *testing.T) {
 		t.Fatalf("聚合后丢失检查点：%+v", got[0])
 	}
 }
+
+// TestValidateExpectedCheckKeys 验证缺失、越界和完全一致三种集合结果。
+func TestValidateExpectedCheckKeys(t *testing.T) {
+	expected := []string{"unit_information.a", "unit_information.b"}
+	full := []Result{{RuleID: UnitInformationRuleID, CheckKeys: expected}}
+	if err := validateExpectedCheckKeys(full, expected); err != nil {
+		t.Fatalf("完整集合应通过：%v", err)
+	}
+	missing := []Result{{RuleID: UnitInformationRuleID, CheckKeys: expected[:1]}}
+	if err := validateExpectedCheckKeys(missing, expected); err != modelIncomplete {
+		t.Fatalf("缺项应为 incomplete，实际 %v", err)
+	}
+	extra := []Result{{RuleID: UnitInformationRuleID, CheckKeys: append(expected, "unit_information.c")}}
+	if err := validateExpectedCheckKeys(extra, expected); err != modelInvalid {
+		t.Fatalf("越界应为 invalid，实际 %v", err)
+	}
+}

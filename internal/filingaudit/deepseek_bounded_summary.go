@@ -111,6 +111,7 @@ func (d *DeepSeek) summarizeBoundedGroup(ctx context.Context, review boundedSumm
 	scoped, sources := review.scopedInput(rules)
 	scoped.LocalChecks = d.localAuditPromptChecks(sources, rules)
 	scoped.PendingChecks = d.pendingAuditChecks(sources, rules, pendingSummary, nil, nil)
+	ctx = withExpectedCheckKeys(ctx, pendingCheckKeys(scoped.PendingChecks))
 	if shouldSeparateSummaryAssetsData(scoped, d.outputBudget(SummarizingReview)) {
 		return d.summarizeSplitGroup(ctx, review, rules, partial, nil, splitKey)
 	}
@@ -227,6 +228,7 @@ func (d *DeepSeek) summarizeMaterialPart(ctx context.Context, part boundedSummar
 	scoped, sources := part.scopedInput(rules)
 	scoped.LocalChecks = d.localAuditPromptChecks(sources, rules)
 	scoped.PendingChecks = d.pendingAuditChecks(sources, rules, pendingSummary, nil, nil)
+	ctx = withExpectedCheckKeys(ctx, pendingCheckKeys(scoped.PendingChecks))
 	input, err := marshalSummaryInput(scoped)
 	if err != nil {
 		return nil, err

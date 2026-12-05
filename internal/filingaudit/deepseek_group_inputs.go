@@ -257,6 +257,7 @@ func (d *DeepSeek) requestDocumentGroup(ctx context.Context, doc Document, unit 
 	})
 	sources, truncated := prepareDocumentSources(doc, &group)
 	local := d.localAuditPromptChecks(sources, rules)
+	pending := d.pendingAuditChecks(sources, rules, pendingIndependent, nil, nil)
 	payload := struct {
 		Group         string                  `json:"ruleGroup"`
 		Rules         []Rule                  `json:"rules"`
@@ -265,8 +266,7 @@ func (d *DeepSeek) requestDocumentGroup(ctx context.Context, doc Document, unit 
 		Truncated     bool                    `json:"textExcerptTruncated,omitempty"`
 		LocalChecks   []localAuditPromptCheck `json:"localChecks,omitempty"`
 		PendingChecks []ModelPendingCheck     `json:"pendingChecks"`
-	}{group.id, rules, maskedUnit(unit), sourcePrompts(sources), truncated, local,
-		d.pendingAuditChecks(sources, rules, pendingIndependent, nil, nil)}
+	}{group.id, rules, maskedUnit(unit), sourcePrompts(sources), truncated, local, pending}
 	specialty := documentSpecialtyPrompt(doc.Kind)
 	if doc.Kind == report {
 		specialty = reportPromptForGroup(group)
@@ -287,6 +287,7 @@ func (d *DeepSeek) requestDocumentGroup(ctx context.Context, doc Document, unit 
 	if err != nil {
 		return nil, err
 	}
+	ctx = withExpectedCheckKeys(ctx, pendingCheckKeys(pending))
 	return d.completeScopedReview(ctx, ReviewingMaterials, wire, sources, rules, store)
 }
 
@@ -299,11 +300,14 @@ func (d *DeepSeek) completeScopedReview(ctx context.Context, stage string, wire 
 	verified := make(map[string]Result, len(rules))
 	unverified := make(map[string]Result)
 	err := d.runConversationRequest(ctx, stage, wire, store, func(raw []byte) (bool, error) {
-		validate := validateScopedItems
-		if stage == SummarizingReview {
-			validate = d.validateTerminalSummaryItems
+		expected := expectedCheckKeys(ctx)
+		validate := func(raw []byte) ([]Result, error) {
+			if stage == SummarizingReview {
+				return d.validateTerminalSummaryItemsWithKeys(raw, sources, rules, expected)
+			}
+			return validateScopedItemsWithKeys(raw, sources, rules, expected)
 		}
-		results, validationErr := validate(raw, sources, rules)
+		results, validationErr := validate(raw)
 		evidenceRejected := hasInvalidReviewEvidence(results) || errors.Is(validationErr, errTerminalSummaryReference)
 		if validationErr == nil && stage == ReviewingMaterials {
 			for i := range results {
@@ -691,6 +695,7 @@ func (d *DeepSeek) requestFollowupGroup(ctx context.Context, file reviewedDocume
 		return settled, nil
 	}
 	d.scopePendingFollowup(&last, sources)
+	ctx = withExpectedCheckKeys(ctx, pendingCheckKeys(last.PendingChecks))
 	legacyInput, legacySources := last, sources
 	gradeForms := forms
 	if group.id == "protection" {
