@@ -54,12 +54,24 @@ func ruleExecutions(rules []Rule, checks []Result) []RuleExecution {
 	return result
 }
 
+// 缺口类别用于把未完成核验分流成可机器消费的固定枚举。
+const (
+	GapKindUnreadable       = "unreadable"        // 原件无法读取
+	GapKindNoTextLayer      = "no_text_layer"     // 扫描页或没有可读文本层
+	GapKindVisualUnverified = "visual_unverified" // 图像或区域未完成视觉核验
+	GapKindFieldUnverified  = "field_unverified"  // 字段无法由本地证据确认
+	GapKindModelIncomplete  = "model_incomplete"  // 模型未完成规则或材料审核
+	GapKindBudgetSkipped    = "budget_skipped"    // 预算耗尽跳过核验
+	GapKindExecutionFailed  = "execution_failed"  // 审核流程异常中断
+)
+
 // CoverageGap 指向未完成核验的原件、区域和原因。
 type CoverageGap struct {
 	AttachmentID     string `json:"attachmentId,omitempty"`
 	FileName         string `json:"fileName,omitempty"`
 	ScopeID          string `json:"scopeId,omitempty"`
 	Location         string `json:"location,omitempty"`
+	Kind             string `json:"kind,omitempty"`
 	Reason           string `json:"reason"`
 	VisualRecheck    string `json:"visualRecheck,omitempty"`
 	SubcheckRuleID   string `json:"subcheckRuleId,omitempty"`
@@ -73,14 +85,28 @@ type CoverageGap struct {
 // 参数 doc 为可选的来源文档，location、reason 为范围和原因。
 // 返回值 无。
 func (coverage *Coverage) Add(doc Document, location, reason string) {
-	coverage.add(doc, location, reason, "", "")
+	coverage.addKind("", doc, location, reason, "", "")
+}
+
+// AddKind 用途 记录带固定类别的未完成核验，供下游按类别分流。
+// 参数 kind 为缺口类别，doc 为可选来源文档，location、reason 为范围和原因。
+// 返回值 无。
+func (coverage *Coverage) AddKind(kind string, doc Document, location, reason string) {
+	coverage.addKind(kind, doc, location, reason, "", "")
 }
 
 // add 用途为记录某个已知规则和裁切版本的图像缺口，或普通材料缺口。
 // 参数 doc、location、reason 为原件定位和原因，rule、region 为可选图像规则及版本。
 // 返回值 无。
 func (coverage *Coverage) add(doc Document, location, reason, rule, region string) {
-	gap := CoverageGap{AttachmentID: doc.AttachmentID, FileName: doc.FileName, ScopeID: doc.ScopeID,
+	coverage.addKind("", doc, location, reason, rule, region)
+}
+
+// addKind 用途 在记录缺口时同时保留来源、类别和可选图像规则及裁切版本。
+// 参数 kind 为缺口类别，doc、location、reason 为原件定位和原因，rule、region 为图像规则及版本。
+// 返回值 无。
+func (coverage *Coverage) addKind(kind string, doc Document, location, reason, rule, region string) {
+	gap := CoverageGap{Kind: kind, AttachmentID: doc.AttachmentID, FileName: doc.FileName, ScopeID: doc.ScopeID,
 		Location: location, Reason: reason, visualRule: rule, visualRegion: region}
 	if reason == approvedImageCoverageReason {
 		gap.VisualRecheck = "unsupported"
@@ -122,9 +148,9 @@ func AuditCoverage(docs []Document, batch BatchResult, checks []Result, finished
 	recordRequiredFieldGaps(coverage)
 	if !finished {
 		if batch.comparisonFinished {
-			coverage.Add(Document{}, "汇总终审", "部分模型终审规则未完成")
+			coverage.AddKind(GapKindModelIncomplete, Document{}, "汇总终审", "部分模型终审规则未完成")
 		} else {
-			coverage.Add(Document{}, "跨材料比对", "未完成所有模型跨材料核验")
+			coverage.AddKind(GapKindModelIncomplete, Document{}, "跨材料比对", "未完成所有模型跨材料核验")
 		}
 	}
 	missing := slices.ContainsFunc(coverage.RuleExecutions, func(rule RuleExecution) bool {
@@ -133,7 +159,7 @@ func AuditCoverage(docs []Document, batch BatchResult, checks []Result, finished
 	if missing || len(checks) != len(catalog) || slices.ContainsFunc(checks, func(check Result) bool {
 		return check.Status == "manual" && IsIncompleteRuleMessage(check.Message)
 	}) {
-		coverage.Add(Document{}, "审核规则", "部分规则缺少经核验的结论")
+		coverage.AddKind(GapKindModelIncomplete, Document{}, "审核规则", "部分规则缺少经核验的结论")
 	}
 	for _, doc := range docs {
 		if IsSupplementalMaterial(doc.Kind) || (doc.Kind != form && doc.Kind != report && doc.UnreadableReason == "") {
@@ -162,7 +188,7 @@ func RecordUnexecutedModelRules(coverage *Coverage, missing []Rule) {
 			coverage.RuleExecutions[i].Status = "execution_failed"
 		}
 	}
-	coverage.Add(Document{}, "审核规则", "AI 未完成规则核验："+strings.Join(titles, "、"))
+	coverage.AddKind(GapKindModelIncomplete, Document{}, "审核规则", "AI 未完成规则核验："+strings.Join(titles, "、"))
 }
 
 // recordMaterialCoverage 用途 保留各独立原件无法解析、未审及视觉核验不足的位置。
@@ -170,10 +196,10 @@ func RecordUnexecutedModelRules(coverage *Coverage, missing []Rule) {
 // 返回值 无。
 func recordMaterialCoverage(coverage *Coverage, doc Document, batch BatchResult, checks []Result) {
 	for _, gap := range doc.VisualGaps {
-		coverage.Add(doc, gap.Location, gap.Reason)
+		coverage.AddKind(GapKindVisualUnverified, doc, gap.Location, gap.Reason)
 	}
 	if doc.UnreadableReason != "" {
-		coverage.Add(doc, "", doc.UnreadableReason)
+		coverage.AddKind(GapKindUnreadable, doc, "", doc.UnreadableReason)
 		if len(doc.Lines) == 0 && len(doc.Images) == 0 {
 			return
 		}
@@ -182,7 +208,7 @@ func recordMaterialCoverage(coverage *Coverage, doc Document, batch BatchResult,
 	if slices.ContainsFunc(doc.Lines, func(line Line) bool { return strings.TrimSpace(line.Text) != "" }) {
 		recordDocumentReviewCoverage(coverage, doc, batch.Materials)
 	} else if doc.UnreadableReason == "" && (!pdf || len(doc.Lines) == 0) {
-		coverage.Add(doc, "", "未取得可读取的原件正文")
+		coverage.AddKind(GapKindUnreadable, doc, "", "未取得可读取的原件正文")
 	}
 	if pdf {
 		recordPDFVisualCoverage(coverage, doc, checks)
@@ -207,7 +233,7 @@ func recordMaterialCoverage(coverage *Coverage, doc Document, batch BatchResult,
 				// 已批准区域自己的缺口包含可操作坐标，来源图像的定位不再重复记一次。
 				continue
 			}
-			coverage.add(doc, ref.Location, missingImageCoverageReason(doc, ref.Location, check.RuleID),
+			coverage.addKind(GapKindVisualUnverified, doc, ref.Location, missingImageCoverageReason(doc, ref.Location, check.RuleID),
 				check.RuleID, ref.VisualRegionID)
 		}
 	}
@@ -220,7 +246,7 @@ func recordMaterialCoverage(coverage *Coverage, doc Document, batch BatchResult,
 		if isReportTopology(doc, image) {
 			region = visualRegionID(image)
 		}
-		coverage.add(doc, image.Location, approvedImageCoverageReason, image.RuleID, region)
+		coverage.addKind(GapKindVisualUnverified, doc, image.Location, approvedImageCoverageReason, image.RuleID, region)
 	}
 }
 
@@ -263,13 +289,13 @@ func recordDocumentReviewCoverage(coverage *Coverage, doc Document, reviews []Ma
 		return (materialKey{review.AttachmentID, review.FileName, review.ScopeID}) == doc.materialKey()
 	})
 	if index < 0 {
-		coverage.Add(doc, "", "该份材料未完成模型审核")
+		coverage.AddKind(GapKindModelIncomplete, doc, "", "该份材料未完成模型审核")
 	} else if review := reviews[index]; review.Status != "reviewed" {
 		reason := review.FailureReason
 		if reason == "" {
 			reason = "该份材料未完成模型审核"
 		}
-		coverage.Add(doc, "", reason)
+		coverage.AddKind(GapKindModelIncomplete, doc, "", reason)
 	}
 }
 
@@ -279,14 +305,14 @@ func recordDocumentReviewCoverage(coverage *Coverage, doc Document, reviews []Ma
 func recordPDFVisualCoverage(coverage *Coverage, doc Document, checks []Result) {
 	for _, line := range doc.Lines {
 		if strings.TrimSpace(line.Text) == "" {
-			coverage.Add(doc, line.Location, "该页无可读取文字，局部图像无法覆盖整个扫描页")
+			coverage.AddKind(GapKindNoTextLayer, doc, line.Location, "该页无可读取文字，局部图像无法覆盖整个扫描页")
 			continue
 		}
 		for _, hint := range pageVisualHints {
 			if slices.ContainsFunc(hint.words, func(word string) bool { return strings.Contains(line.Text, word) }) &&
 				!hasVisualEvidence(doc, line.Location, hint.rule, checks) {
 				if hint.rule != "assets" || !hasApprovedTopologyAt(doc, line.Location) {
-					coverage.add(doc, line.Location, hint.reason, hint.rule, "")
+					coverage.addKind(GapKindVisualUnverified, doc, line.Location, hint.reason, hint.rule, "")
 				}
 			}
 		}

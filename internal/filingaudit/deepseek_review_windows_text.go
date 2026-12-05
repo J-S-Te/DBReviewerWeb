@@ -299,9 +299,9 @@ func (d *DeepSeek) reviewFileWindows(ctx context.Context, file *reviewedDocument
 		if slices.ContainsFunc(review.WindowLedger, func(window WindowReviewCoverage) bool {
 			return window.MissingTableRelations != 0
 		}) {
-			batch.Coverage.Add(file.doc, location, "该原文分段的合并单元格关系无法完整核验")
+			batch.Coverage.AddKind(GapKindVisualUnverified, file.doc, location, "该原文分段的合并单元格关系无法完整核验")
 		} else if err != nil || truncated {
-			batch.Coverage.Add(file.doc, location, "该原文分段未完成模型核验")
+			batch.Coverage.AddKind(GapKindModelIncomplete, file.doc, location, "该原文分段未完成模型核验")
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -348,7 +348,7 @@ func (d *DeepSeek) recordUnsentDocumentWindows(ctx context.Context, file Documen
 	if next >= len(windows) {
 		return
 	}
-	batch.Coverage.Add(file, windows[next][0].Location, "后续原文分段尚未送审")
+	batch.Coverage.AddKind(GapKindModelIncomplete, file, windows[next][0].Location, "后续原文分段尚未送审")
 	for index := next; index < len(windows); index++ {
 		lines := windows[index]
 		meta := documentWindowMetadata(lines, index, len(windows), headers)
