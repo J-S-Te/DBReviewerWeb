@@ -238,7 +238,11 @@ func focusedEvidenceRepairWire(wire []byte, sources []preparedSource, prompt, ru
 	}
 	targetRule := Rule{ID: rule, Title: original.Rules[0].Title}
 	scope := reviewFollowup{RuleGroup: original.RuleGroup, Rules: []Rule{targetRule},
-		Stage: original.Stage, FocusField: field, Sources: sourcePrompts(sources)}
+		Stage: original.Stage, FocusField: field, Sources: sourcePrompts(sources),
+		PendingChecks: []ModelPendingCheck{{
+			RuleID: rule, Field: field, Title: targetRule.Title, Action: "cross_material",
+		}},
+	}
 	encoded, err := json.Marshal(scope)
 	if err != nil {
 		return nil

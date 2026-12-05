@@ -258,18 +258,20 @@ func (d *DeepSeek) requestDocumentGroup(ctx context.Context, doc Document, unit 
 	sources, truncated := prepareDocumentSources(doc, &group)
 	local := d.localAuditPromptChecks(sources, rules)
 	payload := struct {
-		Group       string                  `json:"ruleGroup"`
-		Rules       []Rule                  `json:"rules"`
-		Unit        Unit                    `json:"unit"`
-		Sources     []promptSource          `json:"sources"`
-		Truncated   bool                    `json:"textExcerptTruncated,omitempty"`
-		LocalChecks []localAuditPromptCheck `json:"localChecks,omitempty"`
-	}{group.id, rules, maskedUnit(unit), sourcePrompts(sources), truncated, local}
+		Group         string                  `json:"ruleGroup"`
+		Rules         []Rule                  `json:"rules"`
+		Unit          Unit                    `json:"unit"`
+		Sources       []promptSource          `json:"sources"`
+		Truncated     bool                    `json:"textExcerptTruncated,omitempty"`
+		LocalChecks   []localAuditPromptCheck `json:"localChecks,omitempty"`
+		PendingChecks []ModelPendingCheck     `json:"pendingChecks"`
+	}{group.id, rules, maskedUnit(unit), sourcePrompts(sources), truncated, local,
+		d.pendingAuditChecks(sources, rules, pendingIndependent, nil, nil)}
 	specialty := documentSpecialtyPrompt(doc.Kind)
 	if doc.Kind == report {
 		specialty = reportPromptForGroup(group)
 	}
-	instructions := groupedSystemPrompt(auditSystemPrompt + documentReviewPrompt + specialty)
+	instructions := groupedSystemPrompt(auditSystemPrompt+documentReviewPrompt+specialty) + pendingAuditPrompt
 	if len(local) != 0 {
 		instructions += localAuditScopePrompt
 	}
@@ -681,12 +683,13 @@ func (d *DeepSeek) requestFollowupGroup(ctx context.Context, file reviewedDocume
 	last.Sources = sourcePrompts(sources)
 	serverComparisons := d.scopeFollowupLocalChecks(&last, file.doc, forms, sources)
 	serverItems := scopeFollowupVerifiedReportItems(ctx, &last, file.doc, unit, sources)
-	if len(rules) == 1 && rules[0].ID == UnitInformationRuleID && len(serverItems) == 1 && len(serverComparisons) == 1 {
+	if settled := settledFollowupRules(rules, serverItems, serverComparisons); len(settled) != 0 {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		return []Result{mergeFollowupRule(serverItems[0], serverComparisons[0])}, nil
+		return settled, nil
 	}
+	d.scopePendingFollowup(&last, sources)
 	legacyInput, legacySources := last, sources
 	gradeForms := forms
 	if group.id == "protection" {
@@ -732,6 +735,7 @@ func (d *DeepSeek) requestFollowupGroup(ctx context.Context, file reviewedDocume
 					return nil
 				}
 				legacyItems := scopeFollowupReportReuse(ctx, &legacyInput)
+				d.scopePendingFollowup(&legacyInput, legacySources)
 				payload, err := json.Marshal(legacyInput)
 				if err != nil {
 					return nil
@@ -885,7 +889,7 @@ func (d *DeepSeek) followupWire(file reviewedDocument, group *ruleGroup, rules [
 	if group != nil {
 		instructions = groupedSystemPrompt(instructions)
 	}
-	instructions += followupResultPrompt
+	instructions += followupResultPrompt + pendingAuditPrompt + serverComparisonPrompt
 	if stage == ComparingMaterials {
 		instructions += serverItemPrompt
 		if hasVerifiedGradePayload(body) {
@@ -896,7 +900,7 @@ func (d *DeepSeek) followupWire(file reviewedDocument, group *ruleGroup, rules [
 		}
 	}
 	if len(d.localAuditPlan) != 0 {
-		instructions += localAuditScopePrompt + serverComparisonPrompt
+		instructions += localAuditScopePrompt
 	}
 	if slices.ContainsFunc(rules, func(rule Rule) bool { return rule.ID == "filing_certificate" }) {
 		instructions += certificateEvidencePrompt

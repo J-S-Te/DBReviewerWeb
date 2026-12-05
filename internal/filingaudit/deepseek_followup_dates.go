@@ -230,8 +230,15 @@ func (d *DeepSeek) requestFocusedDates(ctx context.Context, reportDoc, formDoc D
 ) (Result, error) {
 	sources, fields := focusedFollowupDateSources(formDoc, reportDoc, focus)
 	group.rules = []string{followupDateRuleID}
-	input, err := json.Marshal(reviewFollowup{RuleGroup: group.id, Rules: rules, Stage: "cross_check",
-		DateFields: fields, Sources: sourcePrompts(sources)})
+	scope := reviewFollowup{RuleGroup: group.id, Rules: rules, Stage: "cross_check",
+		DateFields: fields, Sources: sourcePrompts(sources)}
+	for _, field := range fields {
+		scope.PendingChecks = append(scope.PendingChecks, ModelPendingCheck{
+			RuleID: followupDateRuleID, Field: crossDateFieldPrefix + field,
+			Title: "跨材料核对日期", Action: "cross_material",
+		})
+	}
+	input, err := json.Marshal(scope)
 	if err != nil {
 		return Result{}, err
 	}

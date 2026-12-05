@@ -141,6 +141,9 @@ func repairMissingComparison(ctx context.Context, wire []byte, sources []prepare
 	if len(reused) <= prior {
 		return nil
 	}
+	scope.PendingChecks = slices.DeleteFunc(scope.PendingChecks, func(check ModelPendingCheck) bool {
+		return check.Action != "cross_material" && slices.Contains(scope.ServerItems, check.RuleID)
+	})
 	encoded, err := json.Marshal(scope)
 	if err != nil {
 		return nil

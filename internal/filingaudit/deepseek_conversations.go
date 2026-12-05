@@ -82,6 +82,7 @@ type reviewFollowup struct {
 	FormFacts         []reviewedFact          `json:"formFacts,omitempty"`
 	Sources           []promptSource          `json:"sources"`
 	LocalChecks       []localAuditPromptCheck `json:"localChecks,omitempty"`
+	PendingChecks     []ModelPendingCheck     `json:"pendingChecks"`
 	ServerItems       []string                `json:"serverItems,omitempty"`
 	ServerComparisons []string                `json:"serverComparisons,omitempty"`
 	GradeFacts        []verifiedGradeFact     `json:"gradeFacts,omitempty"`
@@ -406,6 +407,13 @@ func (d *DeepSeek) continueDocument(ctx context.Context, file reviewedDocument, 
 	inputs.Rules = rules
 	serverComparisons := d.scopeFollowupLocalChecks(&inputs, file.doc, forms, sources)
 	serverItems := scopeFollowupVerifiedReportItems(ctx, &inputs, file.doc, unit, sources)
+	if settled := settledFollowupRules(rules, serverItems, serverComparisons); len(settled) != 0 {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return mergePlannedFollowupDates(settled, date, catalog), nil
+	}
+	d.scopePendingFollowup(&inputs, sources)
 	body, err := json.Marshal(inputs)
 	if err != nil {
 		return nil, err

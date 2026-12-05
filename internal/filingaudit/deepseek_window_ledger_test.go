@@ -381,7 +381,8 @@ func TestNarrowWindowResumesWithCheckpointCoverage(t *testing.T) {
 				if err != nil {
 					return nil, err
 				}
-				ctx = withWindowLedgerRequest(ctx, scoped, selected, nil)
+				ctx = withWindowLedgerRequest(ctx, scoped, selected, nil,
+					model.pendingAuditChecks(plan.sources, selected, pendingIndependent, nil, nil))
 				return model.completeScopedReview(ctx, ReviewingMaterials, wire, plan.sources, selected, simulated)
 			})
 		return plan, result, reviewErr

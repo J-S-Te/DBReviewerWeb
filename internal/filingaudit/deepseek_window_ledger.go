@@ -54,6 +54,7 @@ type windowLedgerPayload struct {
 	Sources          []promptSource          `json:"sources"`
 	Window           *reviewWindow           `json:"window"`
 	LocalChecks      []localAuditPromptCheck `json:"localChecks"`
+	PendingChecks    []ModelPendingCheck     `json:"pendingChecks"`
 	GradeObligations []gradeObligation       `json:"gradeObligations"`
 }
 
@@ -75,6 +76,7 @@ type windowLedgerRequest struct {
 	tracker *windowLedgerTracker
 	rules   []Rule
 	local   []localAuditPromptCheck
+	pending []ModelPendingCheck
 }
 
 type windowLedgerHTTP struct {
@@ -132,12 +134,12 @@ func newWindowLedgerTracker(snapshot string, lines []Line, sources []preparedSou
 }
 
 // withWindowLedgerRequest 用途 关联本次首发或补查的独立规则范围和应同时发出的本地职责提示。
-// 参数 ctx、tracker、rules、local 为调用上下文、窗口台账、待审规则及本次本地核验提示。
+// 参数 ctx、tracker、rules、local、pending 为上下文、窗口台账、规则及代码已核和 AI 待核动作。
 // 返回值 可由实际 HTTP 请求和回包更新的调用上下文。
 func withWindowLedgerRequest(ctx context.Context, tracker *windowLedgerTracker, rules []Rule,
-	local []localAuditPromptCheck,
+	local []localAuditPromptCheck, pending []ModelPendingCheck,
 ) context.Context {
-	return context.WithValue(ctx, windowLedgerRequestKey{}, &windowLedgerRequest{tracker: tracker, rules: rules, local: local})
+	return context.WithValue(ctx, windowLedgerRequestKey{}, &windowLedgerRequest{tracker: tracker, rules: rules, local: local, pending: pending})
 }
 
 // observeDocumentWindowRequest 用途 在 HTTP 成功写出请求后登记实际发出的规则、原文和共同阅读语境。
@@ -191,9 +193,10 @@ func (call *windowLedgerRequest) matches(payload windowLedgerPayload) bool {
 	if tracker.truncated || !slices.Equal(call.rules, payload.Rules) {
 		return false
 	}
-	want, _ := fingerprint(tracker.meta, tracker.unit, sourcePrompts(tracker.sources), call.local,
+	want, _ := fingerprint(tracker.meta, tracker.unit, sourcePrompts(tracker.sources), call.local, call.pending,
 		windowGradeSpecs(tracker.grades, call.rules))
-	got, _ := fingerprint(payload.Window, payload.Unit, payload.Sources, payload.LocalChecks, payload.GradeObligations)
+	got, _ := fingerprint(payload.Window, payload.Unit, payload.Sources, payload.LocalChecks,
+		payload.PendingChecks, payload.GradeObligations)
 	return want != "" && want == got
 }
 

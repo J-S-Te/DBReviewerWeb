@@ -518,7 +518,8 @@ func (d *DeepSeek) executeDocumentWindow(ctx context.Context, file Document, uni
 	}
 	var review BatchResult
 	if !grouped {
-		requestCtx := withWindowLedgerRequest(ctx, plan.tracker, rules, d.localAuditPromptChecks(sources, rules))
+		requestCtx := withWindowLedgerRequest(ctx, plan.tracker, rules, d.localAuditPromptChecks(sources, rules),
+			d.pendingAuditChecks(sources, rules, pendingIndependent, nil, nil))
 		review, err = d.requestDocumentWindow(requestCtx, wire, sources, rules, store)
 		if len(rules) < 2 || !canNarrowModelRequest(err) || (store != nil && scope == "") {
 			return review, err
@@ -542,7 +543,8 @@ func (d *DeepSeek) executeDocumentWindow(ctx context.Context, file Document, uni
 					return nil, err
 				}
 			}
-			callCtx = withWindowLedgerRequest(callCtx, plan.tracker, pending, d.localAuditPromptChecks(sources, pending))
+			callCtx = withWindowLedgerRequest(callCtx, plan.tracker, pending, d.localAuditPromptChecks(sources, pending),
+				d.pendingAuditChecks(sources, pending, pendingIndependent, nil, nil))
 			return d.completeScopedReview(callCtx, ReviewingMaterials, request, sources, pending, store)
 		})
 	putRuleResults(accepted, followup.Checks)

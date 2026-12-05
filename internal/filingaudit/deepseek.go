@@ -57,6 +57,7 @@ type DeepSeek struct {
 	reviewLimit        int
 	provider           *providerAdmission
 	localAuditPlan     []AuditSubcheck
+	auditSubcheckPlan  []AuditSubcheck
 	windowWork         *exactReviewWork[BatchResult]
 	gradeWork          *exactReviewWork[gradeDependencyDecision]
 	ocrWork            *exactReviewWork[string]
@@ -201,7 +202,7 @@ func (d *DeepSeek) requestBodyWithWindow(sources []preparedSource, unit Unit, ki
 	for _, source := range sources {
 		catalog = append(catalog, source.Prompt)
 	}
-	instructions := auditSystemPrompt + documentReviewPrompt + documentSpecialtyPrompt(kind)
+	instructions := auditSystemPrompt + documentReviewPrompt + documentSpecialtyPrompt(kind) + pendingAuditPrompt
 	if window != nil {
 		instructions += documentWindowPrompt
 	}
@@ -216,7 +217,9 @@ func (d *DeepSeek) requestBodyWithWindow(sources []preparedSource, unit Unit, ki
 		TextExcerptTruncated bool                    `json:"textExcerptTruncated,omitempty"`
 		Window               *reviewWindow           `json:"window,omitempty"`
 		LocalChecks          []localAuditPromptCheck `json:"localChecks,omitempty"`
-	}{rules, maskedUnit(unit), catalog, truncated, window, local})
+		PendingChecks        []ModelPendingCheck     `json:"pendingChecks"`
+	}{rules, maskedUnit(unit), catalog, truncated, window, local,
+		d.pendingAuditChecks(sources, rules, pendingIndependent, nil, nil)})
 	if err != nil {
 		return nil, err
 	}
@@ -327,20 +330,15 @@ func (d *DeepSeek) complete(ctx context.Context, body []byte, validate func([]by
 		usage.ReasoningEffort = "high" // 未指定档位的请求使用 DeepSeek 的默认思考强度。
 	}
 	if observe, _ := ctx.Value(usageObserverKey).(func(context.Context, Usage)); observe != nil {
-		var sentAt atomic.Int64
-		sentTrace := &httptrace.ClientTrace{WroteRequest: func(info httptrace.WroteRequestInfo) {
-			if info.Err == nil {
-				sentAt.CompareAndSwap(0, time.Now().UnixMilli())
-			}
-		}}
-		request = request.WithContext(httptrace.WithClientTrace(request.Context(), sentTrace))
+		var sentAt func() int64
+		request, sentAt = observeModelRequestWrite(request)
 		usage.Trace = modelCallTrace(ctx, body, stage, time.Now())
 		usage.Trace.MaxTokens = requestSettings.MaxTokens
 		defer func() {
 			if d.key != "" && strings.Contains(usage.RequestID, d.key) {
 				usage.RequestID = ""
 			}
-			usage.Trace.RequestSentUnixMS = sentAt.Load()
+			usage.Trace.RequestSentUnixMS = sentAt()
 			observe(ctx, usage)
 		}()
 	}
@@ -355,6 +353,7 @@ func (d *DeepSeek) complete(ctx context.Context, body []byte, validate func([]by
 	if errors.Is(err, modelOutputLimit) && stage == SummarizingReview {
 		raw = completedSummaryItems(raw)
 	}
+	usage.captureModelReviewResponse(raw)
 	if raw != nil && validate != nil {
 		observeDocumentWindowResponse(request.Context(), raw)
 		usage.Validation = "valid"
@@ -654,4 +653,17 @@ func onlyResponsibilityHeadings(check Result) bool {
 		headingFound = true
 	}
 	return headingFound
+}
+
+// observeModelRequestWrite 用途 记录请求确实写到 HTTP 连接的时间，包括响应头前发生超时的请求。
+// 参数 request 为请求体、认证及上下文均已准备完成的请求。
+// 返回值 添加写入回调的请求，以及读取首次成功写入时间的函数。
+func observeModelRequestWrite(request *http.Request) (*http.Request, func() int64) {
+	var sentAt atomic.Int64
+	trace := &httptrace.ClientTrace{WroteRequest: func(info httptrace.WroteRequestInfo) {
+		if info.Err == nil {
+			sentAt.CompareAndSwap(0, time.Now().UnixMilli())
+		}
+	}}
+	return request.WithContext(httptrace.WithClientTrace(request.Context(), trace)), sentAt.Load
 }

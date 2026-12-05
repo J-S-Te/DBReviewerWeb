@@ -16,6 +16,7 @@ type AuditSubcheck struct {
 	Evidence []Evidence `json:"evidence,omitempty"`
 	target   Evidence
 	finding  reviewFinding
+	partial  bool
 }
 
 // PlanAuditSubchecks 用途 在调用模型前独立登记必核字段、日期及拓扑范围。
@@ -60,7 +61,8 @@ func formDateSubcheck(doc Document) AuditSubcheck {
 	var outcome evaluation
 	evaluateFilingDateFields(&outcome, doc)
 	check := AuditSubcheck{RuleID: "classification_date", Key: "filing_form_dates",
-		Title: "备案表定级时间与填表日期", Status: "insufficient_evidence", Evidence: outcome.Evidence}
+		Title: "备案表定级时间与填表日期", Status: "insufficient_evidence", Evidence: outcome.Evidence,
+		partial: len(outcome.Manual) != 0}
 	switch {
 	case len(outcome.Failed) != 0:
 		check.Status = "issue_found"

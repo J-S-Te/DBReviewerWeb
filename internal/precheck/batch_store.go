@@ -12,7 +12,8 @@ const readBatchFields = `id,filing_id,revision,policy_version,check_profile,crea
 	unit_fingerprint,stage_durations_ms,audit_coverage,audit_issues,industry_type,cancelled_at,
 	finished_at,resume_wait_duration_ms`
 
-const archiveBatchFields = readBatchFields + `,materials,policy_rules,attempt,lease_until,claim_token,force_ai,visual_recheck`
+const archiveBatchFields = readBatchFields +
+	`,materials,policy_rules,attempt,lease_until,claim_token,force_ai,visual_recheck,initial_review`
 
 const insertCurrentBatch = `INSERT INTO filing_prechecks AS current
 	(filing_id,revision,materials,policy_version,policy_rules,check_profile,force_ai,initial_review)
@@ -27,7 +28,8 @@ const insertCurrentBatch = `INSERT INTO filing_prechecks AS current
 		CASE WHEN status='queued' THEN created_at
 			WHEN status='running' AND (` + resumeWaitStartSQL + `) IS NULL THEN progress_started_at END,
 		audit_coverage,created_at,COALESCE(finished_at,cancelled_at),clock_timestamp(),
-		(` + resumeWaitStartSQL + `),resume_wait_duration_ms,initial_review`
+		(` + resumeWaitStartSQL + `),resume_wait_duration_ms,
+		CASE WHEN status IN ('queued','running') AND cancelled_at IS NULL THEN initial_review END`
 
 // startBatch 锁定当前版本的批次，完成或失败后原子归档并创建新批次。
 // 参数 ctx、filing、snapshot、policy 为请求上下文、备案、材料快照与规则版本，force 表示显式重审。
