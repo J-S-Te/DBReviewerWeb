@@ -203,7 +203,7 @@ func filingExternalInteractionParty(selected string) (string, string, bool) {
 
 // addInternalFlowFacts 用途 保留归属明确的内部数据来源和流出方向。
 // 参数 facts、doc 为核验结果和备案表，cells 为表六 10 的起始及续行格。
-// 返回值 有填写但无法确认为本单位内部主体的原文证据。
+// 返回值 有填写但无法确认为本单位内部主体的原文证据。来源或流出栏整体只写“无”时按实填保留。
 func addInternalFlowFacts(facts map[string][]value, doc Document, cells []filingFormCell) []Evidence {
 	if len(cells) < 2 {
 		return nil
@@ -229,18 +229,22 @@ func addInternalFlowFacts(facts map[string][]value, doc Document, cells []filing
 				party = strings.TrimRight(party[:at], "（(")
 			}
 			party = strings.Trim(party, " _＿:：")
-			if !branchActualValue(party) {
-				continue
-			}
 			ref := filingDetailEvidence(doc, cell, raw)
 			ref.Quote = evidenceQuote(raw)
-			if !hasExplicitInternalFlowParty(party) {
-				unresolved = append(unresolved, ref)
-				continue
-			}
 			direction := "数据流出单位"
 			if strings.Contains(raw, "来源") {
 				direction = "数据来源单位"
+			}
+			if !branchActualValue(party) {
+				if slices.Contains([]string{"无", "没有", "暂无"}, comparable(party)) {
+					facts[filingInternalFlowField] = append(facts[filingInternalFlowField],
+						value{text: direction + " " + party, source: ref})
+				}
+				continue
+			}
+			if !hasExplicitInternalFlowParty(party) {
+				unresolved = append(unresolved, ref)
+				continue
 			}
 			facts[filingInternalFlowField] = append(facts[filingInternalFlowField],
 				value{text: direction + " " + party, source: ref})

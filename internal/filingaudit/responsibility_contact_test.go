@@ -11,10 +11,11 @@ const personnelColumnAbsent = "…无此栏"
 
 // personnelCase 用途 描述一次主管人员姓名比对的合成输入。
 type personnelCase struct {
-	name, head, contact, data string // 表一 06、08、10 的姓名
-	reportLine, reportSystem  string
-	want, note                string // 预期状态及结论中应出现的关键词
-	matched, filled           int    // 通过时比对的栏位，判缺陷时已填写的栏数
+	name, head, contact, data   string // 表一 06、08、10 的姓名
+	reportLine, reportSystem    string
+	department, extraDepartment string
+	want, note                  string // 预期状态及结论中应出现的关键词
+	matched, filled             int    // 通过时比对的栏位，判缺陷时已填写的栏数
 }
 
 // personnelDocs 用途 构造表一三栏和报告安全责任均可定位的合成主材料。
@@ -22,6 +23,16 @@ type personnelCase struct {
 // 返回值 备案表、定级报告，以及 06、08、10 姓名行的段号。
 func personnelDocs(tc personnelCase, id string) (Document, Document, [3]string) {
 	formDoc := auditFixture(form, "备案表.doc", "系统名称：同一系统")
+	if tc.department != "" {
+		formDoc.Lines = append(formDoc.Lines,
+			Line{Location: id + "表一标题", Text: "表一 单位基本情况"},
+			Line{Location: id + "部门栏目", Text: "09 数据安全管理部门"},
+			Line{Location: id + "部门名称", Text: tc.department})
+	}
+	if tc.extraDepartment != "" {
+		formDoc.Lines = append(formDoc.Lines,
+			Line{Location: id + "重复部门栏目", Text: "09 数据安全管理部门：" + tc.extraDepartment})
+	}
 	reportDoc := auditFixture(report, "定级报告.doc", "系统名称："+tc.reportSystem, "（五）安全责任",
 		tc.reportLine, "二、安全保护等级确定", "无关说明")
 	reportDoc.Lines[2].Location = id + "报告第 3 段"
@@ -86,6 +97,33 @@ func TestResponsibilityContactComparison(t *testing.T) {
 			reportLine: "直接负责的主管人员：XXX", reportSystem: "同一系统", want: "manual", matched: 1, filled: 1},
 		{name: "不同对象不可比较", head: "另人甲", contact: "李样", data: "张样",
 			reportLine: reportName, reportSystem: "其他系统", want: "manual", note: "同一定级对象", matched: 2, filled: 1},
+		{name: "部门加姓名的任命句可对应 10 栏", head: "另人甲", contact: "李样", data: "张样",
+			department: "统计数据中心",
+			reportLine: "统计数据中心张样（身份证号码：" + idNumber + "）为直接负责的主管人员。", reportSystem: "同一系统",
+			want: "pass", matched: 2, filled: 1},
+		{name: "部门界定完整姓名", head: "另人甲", contact: "欧阳样", data: "阳样",
+			department: "统计数据中心",
+			reportLine: "统计数据中心欧阳样（身份证号码：" + idNumber + "）为直接负责的主管人员。", reportSystem: "同一系统",
+			want: "pass", matched: 1, filled: 1},
+		{name: "候选只与完整姓名后缀相同时待核", head: "另人甲", contact: "阳样", data: "王样",
+			department: "统计数据中心",
+			reportLine: "统计数据中心欧阳样为直接负责的主管人员。", reportSystem: "同一系统",
+			want: "manual", note: "姓名无法确认"},
+		{name: "部门边界无法确认时待核", head: "另人甲", contact: "张样", data: "王样",
+			reportLine: "未知部门张样为直接负责的主管人员。", reportSystem: "同一系统",
+			want: "manual", note: "姓名无法确认"},
+		{name: "同章另有不一致的任命不能被一致姓名掩盖", head: "另人甲", contact: "张样", data: "王样",
+			department: "统计数据中心", reportSystem: "同一系统",
+			reportLine: "统计数据中心张样为直接负责的主管人员。统计数据中心欧阳样为直接负责的主管人员。",
+			want:       "manual"},
+		{name: "同一部门栏目实填冲突时待核", head: "另人甲", contact: "张样", data: "王样",
+			department: "统计数据中心", extraDepartment: "其他部门", reportSystem: "同一系统",
+			reportLine: "统计数据中心张样为直接负责的主管人员。", want: "manual"},
+		{name: "任命句姓名不在候选栏时待核", head: "另人甲", contact: "李样", data: "王样",
+			reportLine: "统计数据中心赵样（身份证号码：" + idNumber + "）为直接负责的主管人员。", reportSystem: "同一系统",
+			want: "manual", note: "姓名无法确认"},
+		{name: "任命句被否定时不算任命", head: "另人甲", contact: "张样", data: "王样",
+			reportLine: "统计数据中心张样不是直接负责的主管人员。", reportSystem: "同一系统", want: "manual"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			formDoc, reportDoc, locations := personnelDocs(test, "甲")
@@ -124,6 +162,37 @@ func TestResponsibilityContactComparison(t *testing.T) {
 				if !slices.Contains(locations[:], ref.Location) {
 					t.Fatalf("备案表证据不在姓名行：%+v", ref)
 				}
+			}
+		})
+	}
+}
+
+// TestResponsibilityPendingKeepsLocatableReceipt 用途 验证报告主管人员读不出或对象不一致时，
+// 姓名回执不会消失，并保留备案表姓名和报告安全责任章节的原文位置。
+// 参数 t 为表一姓名齐全而报告未写明主管人员的合成原件。
+// 返回值 无。
+func TestResponsibilityPendingKeepsLocatableReceipt(t *testing.T) {
+	for _, test := range []struct {
+		name, reportLine, reportSystem, note string
+	}{
+		{"报告未写明主管人员", "安全责任由各部门共同承担。", "同一系统", "姓名无法确认"},
+		{"对象不一致", "直接负责的主管人员：赵样", "其他系统", "同一定级对象"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			formDoc, reportDoc, locations := personnelDocs(personnelCase{head: "另人甲", contact: "李样", data: "王样",
+				reportLine: test.reportLine, reportSystem: test.reportSystem}, "乙")
+			check, ok := plannedPersonnelContact(formDoc, reportDoc)
+			if !ok || check.Status != "insufficient_evidence" || !strings.Contains(check.Message, test.note) {
+				t.Fatalf("待核时仍应生成回执：%+v", check)
+			}
+			formSide := slices.ContainsFunc(check.Evidence, func(ref Evidence) bool {
+				return ref.FileName == "备案表.doc" && ref.Location == locations[1]
+			})
+			reportSide := slices.ContainsFunc(check.Evidence, func(ref Evidence) bool {
+				return ref.FileName == "定级报告.doc" && ref.Quote != ""
+			})
+			if !formSide || !reportSide {
+				t.Fatalf("待核回执应同时保留双方可定位的原文：%+v", check.Evidence)
 			}
 		})
 	}
@@ -171,11 +240,14 @@ func TestPersonnelNamesFromWordRows(t *testing.T) {
 			t.Fatalf("表一 %s 应读到 %s，实际 %+v", reportSupervisorCandidates[i].role, want, readings[i])
 		}
 	}
-	reportDoc := auditFixture(report, "定级报告.doc", "定级对象名称：合成系统", "（五）安全责任", "直接负责的主管人员：合成乙")
-	var verdict evaluation
-	evaluateResponsibilityContact(&verdict, []Document{formDoc, reportDoc})
-	if len(verdict.Notes) != 1 || len(verdict.Manual) != 0 || !strings.Contains(verdict.Notes[0], "08 网络安全责任部门联系人") {
-		t.Fatalf("真实表格中 08 姓名与报告一致应通过：%+v", verdict)
+	for _, appointment := range []string{"直接负责的主管人员：合成乙", "信息中心合成乙为直接负责的主管人员"} {
+		reportDoc := auditFixture(report, "定级报告.doc", "定级对象名称：合成系统", "（五）安全责任", appointment)
+		var verdict evaluation
+		evaluateResponsibilityContact(&verdict, []Document{formDoc, reportDoc})
+		if len(verdict.Notes) != 1 || len(verdict.Manual) != 0 ||
+			!strings.Contains(verdict.Notes[0], "08 网络安全责任部门联系人") {
+			t.Fatalf("真实表格中 08 姓名与报告一致应通过：%+v", verdict)
+		}
 	}
 }
 

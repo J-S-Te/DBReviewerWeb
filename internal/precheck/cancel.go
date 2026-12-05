@@ -15,6 +15,7 @@ var cancelBatchSQL = `WITH selected AS (
 UPDATE filing_prechecks AS batch
 SET status='failed', cancelled_at=clock_timestamp(), finished_at=clock_timestamp(),
 	failure='本次预审已手动结束', claim_token=NULL, lease_until=NULL,
+	initial_review=NULL,
 	progress_stage='', progress_started_at=NULL, progress_observed_at=NULL, fallback_reason='',
 	resume_wait_started_at=NULL, resume_wait_duration_ms=` + settledResumeWaitSQL + `,
 	stage_durations_ms=` + stageDurationsThroughSQL(`CASE WHEN lease_until<=clock_timestamp()

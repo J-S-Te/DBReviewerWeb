@@ -539,7 +539,7 @@ func validateAIItems(raw []byte, sources []preparedSource, allowPartial bool) ([
 // 返回值 保留或降级为待人工核实的结果。
 func verifiedAIItem(item aiItem, index map[string]preparedSource) Result {
 	item = releaseFilingTableCountsToLocal(item)
-	result := verifyBaseAIItem(item, index)
+	result := pendingSingleSidedCrossResult(verifyBaseAIItem(item, index), index)
 	var changes []filingAdjustment
 	var routed []reviewFinding
 	for _, raw := range item.Findings[:min(64, len(item.Findings))] {
@@ -585,11 +585,14 @@ func verifyBaseAIItem(item aiItem, index map[string]preparedSource) Result {
 	var hasProof, hasImage bool
 	for _, citation := range item.Evidence {
 		source, known := index[citation.SourceID]
-		if !known || len(result.Evidence) == 8 || !modelCitationInRule(item.RuleID, citation, source) {
+		quote, located := "", false
+		if known && len(result.Evidence) < 8 {
+			quote, located = modelCitationQuote(citation, source)
+		}
+		if !located || !modelCitationInRule(item.RuleID, citation, source) {
 			continue
 		}
 		ref := source.Ref
-		quote := strings.Join(strings.Fields(citation.Quote), " ")
 		if isTopologyOCRHint(source.Ref) && !strings.HasPrefix(quote, topologyOCRLabelPrefix) {
 			quote = topologyOCRLabelPrefix + quote
 		}
@@ -613,11 +616,10 @@ func verifyBaseAIItem(item aiItem, index map[string]preparedSource) Result {
 
 // modelCitationInRule 用途 核对模型引用的证据同时满足原文和规则归属。
 // 参数 rule 为实际审核项，citation 和 source 为模型引文及本轮发出的原件依据。
-// 返回值 原文连续存在且属于该规则时为真，通用文字仍按已有规则校验。
+// 返回值 原文连续存在（允许空白、全半角和勾选符号的写法差异）且属于该规则时为真，通用文字仍按已有规则校验。
 func modelCitationInRule(rule string, citation aiCitation, source preparedSource) bool {
-	quote := strings.Join(strings.Fields(citation.Quote), " ")
-	if quote == "" || !strings.Contains(source.Prompt.Text, quote) ||
-		source.Prompt.RuleID != "" && !source.Prompt.supportsRule(rule) {
+	quote, located := modelCitationQuote(citation, source)
+	if !located || source.Prompt.RuleID != "" && !source.Prompt.supportsRule(rule) {
 		return false
 	}
 	if rule != SystemInformationRuleID && rule != UnitInformationRuleID && rule != "classification_date" {

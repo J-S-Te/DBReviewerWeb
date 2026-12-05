@@ -15,16 +15,19 @@ const readBatchFields = `id,filing_id,revision,policy_version,check_profile,crea
 const archiveBatchFields = readBatchFields + `,materials,policy_rules,attempt,lease_until,claim_token,force_ai,visual_recheck`
 
 const insertCurrentBatch = `INSERT INTO filing_prechecks AS current
-	(filing_id,revision,materials,policy_version,policy_rules,check_profile,force_ai) VALUES($1,$2,$3,$4,$5,$6,$7)
+	(filing_id,revision,materials,policy_version,policy_rules,check_profile,force_ai,initial_review)
+	VALUES($1,$2,$3,$4,$5,$6,$7,$8)
 	ON CONFLICT (filing_id,revision,policy_version) DO UPDATE SET force_ai=
-		CASE WHEN current.status='queued' AND current.visual_recheck IS NULL THEN current.force_ai OR EXCLUDED.force_ai ELSE current.force_ai END
+		CASE WHEN current.status='queued' AND current.visual_recheck IS NULL THEN current.force_ai OR EXCLUDED.force_ai ELSE current.force_ai END,
+		initial_review=CASE WHEN current.status IN ('queued','running') AND current.visual_recheck IS NULL
+			THEN COALESCE(current.initial_review,EXCLUDED.initial_review) ELSE current.initial_review END
 	RETURNING id::text,status,findings,check_results,check_source,fallback_reason,failure,
 		CASE WHEN (` + resumeWaitStartSQL + `) IS NULL THEN progress_stage ELSE '' END,
 		material_reviews,material_review_total,stage_durations_ms,force_ai,
 		CASE WHEN status='queued' THEN created_at
 			WHEN status='running' AND (` + resumeWaitStartSQL + `) IS NULL THEN progress_started_at END,
 		audit_coverage,created_at,COALESCE(finished_at,cancelled_at),clock_timestamp(),
-		(` + resumeWaitStartSQL + `),resume_wait_duration_ms`
+		(` + resumeWaitStartSQL + `),resume_wait_duration_ms,initial_review`
 
 // startBatch 锁定当前版本的批次，完成或失败后原子归档并创建新批次。
 // 参数 ctx、filing、snapshot、policy 为请求上下文、备案、材料快照与规则版本，force 表示显式重审。
@@ -40,8 +43,9 @@ func (s *Service) startBatch(ctx context.Context, filing string, snapshot Snapsh
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(`+filingLockKey+`)`, filing); err != nil {
 		return Job{}, err
 	}
-	args := []any{filing, snapshot.Revision, snapshot.Materials, policy.Version,
-		policy.For(filingpolicy.Initial), s.profile(), force}
+	rules := policy.For(filingpolicy.Initial)
+	initial := queuedInitialReview(evaluateWithPolicy(snapshot.Materials, rules))
+	args := []any{filing, snapshot.Revision, snapshot.Materials, policy.Version, rules, s.profile(), force, initial}
 	job, activeForce, err := scanBatch(tx.QueryRow(ctx, insertCurrentBatch, args...))
 	if err != nil {
 		return Job{}, err
@@ -80,6 +84,6 @@ func scanBatch(row pgx.Row) (Job, bool, error) {
 	err := row.Scan(&job.ID, &job.Status, &job.Findings, &job.Checks, &job.Source, &job.Fallback,
 		&job.Failure, &job.Stage, &job.MaterialReviews, &job.MaterialReviewTotal, &job.StageDurationsMS, &force,
 		&job.StageStartedAt, &job.Coverage, &job.CreatedAt, &job.FinishedAt, &job.ObservedAt,
-		&job.ResumeWaitStartedAt, &job.ResumeWaitDurationMS)
+		&job.ResumeWaitStartedAt, &job.ResumeWaitDurationMS, &job.InitialReview)
 	return job, force, err
 }

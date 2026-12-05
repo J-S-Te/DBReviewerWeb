@@ -12,6 +12,12 @@ func scopedFilingFinding(rule string, finding reviewFinding, index map[string]pr
 	if isMaterialChecklistDefect(finding) {
 		return guardMaterialChecklistScope(finding, index), true
 	}
+	if verified, ok := verifySubsystemTableClaim(finding, index); ok {
+		return verified, true
+	}
+	if verified, ok := pendingSingleSidedCrossFinding(finding, index); ok {
+		return verified, true
+	}
 	if rule == "business_description" &&
 		(finding.Field == interconnectionConsistencyField || claimsInterconnectionConflict(finding.Text) ||
 			finding.Field == filingInterconnectionField && containsOne(finding.Text, []string{"报告", "R03-05", "拓扑"})) {

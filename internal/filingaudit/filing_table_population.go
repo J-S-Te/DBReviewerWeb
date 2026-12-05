@@ -9,10 +9,14 @@ import (
 const filingTechAdopted = "yes"
 const filingTechNotAdopted = "no"
 
+// reportFilingTechSubject 列出报告中指向当前定级对象的主语写法。
+const reportFilingTechSubject = `(?:本|该|此)(?:定级)?对象|本系统|该系统`
+
 var reportFilingAdoptedTech = regexp.MustCompile(
-	`^(?:R02(?:-08)?[：:、.． ]*)?(?:本(?:定级)?对象|本系统|该系统)?(?:已|明确)?采用(?:云计算|移动互联|物联网|工业控制|工控|大数据)(?:技术)?`)
+	`^(?:R02(?:-08)?[：:、.． ]*)?(?:` + reportFilingTechSubject +
+		`)?(?:已|明确)?(?:采用|使用)(?:了|过)?(?:云计算|移动互联|物联网|工业控制|工控|大数据)(?:技术)?`)
 var reportFilingNoTech = regexp.MustCompile(
-	`^(?:R02(?:-08)?[：:、.． ]*)?(?:本(?:定级)?对象|本系统|该系统)?(?:均未|未|没有)采用(?:新技术新应用|任何新技术|上述新技术)`)
+	`^(?:R02(?:-08)?[：:、.． ]*)?(?:` + reportFilingTechSubject + `)?(?:均未|未|没有)(?:采用|使用)(?:新技术新应用|任何新技术|上述新技术)`)
 
 // readFilingInventoryObjects 用途 用物理表二的实际对象和已关联的表三、表四及报告建立适用条件。
 // 参数 inventory、population、docs 为本批表格、表一声明及材料原件。

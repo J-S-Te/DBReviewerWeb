@@ -18745,6 +18745,17 @@ components:
           - cancelled
         stale:
           type: boolean
+        initialReview:
+          type: object
+          description: 排队及运行中可展示的阶段结果。终态结果通过同一批次接口返回。
+          additionalProperties: false
+          required: [coverage]
+          properties:
+            findings: {$ref: "#/components/schemas/Precheck/properties/findings"}
+            coverage: {$ref: "#/components/schemas/Precheck/properties/coverage"}
+            confirmedIssues:
+              type: array
+              items: {$ref: "#/components/schemas/FilingAuditIssue"}
         findings:
           type: array
           items:
