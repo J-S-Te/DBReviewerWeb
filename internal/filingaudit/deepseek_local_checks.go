@@ -109,10 +109,13 @@ func (d *DeepSeek) localAuditPromptChecks(sources []preparedSource, rules []Rule
 
 // localCrossMaterialCheck 用途 验证本地结果包含可区分的双边原件依据。
 // 参数 check 为已按规则取得的核验回执。
-// 返回值 有双方独立原件依据时为真。表一 14 的级别标签与分项计数分别引用。
+// 返回值 有双方独立原件依据时为真。表一 14 的级别标签与分项计数分别引用，主管人员姓名可引用多个候选栏目。
 func localCrossMaterialCheck(check AuditSubcheck) bool {
 	if check.Key == filingCurrentReportLevelField {
 		return isProvenR14Receipt(check)
+	}
+	if check.Key == personnelContactField {
+		return personnelPairEvidence(check.Evidence)
 	}
 	return len(check.Evidence) == 2 && separateMaterialSources(check.Evidence[0], check.Evidence[1])
 }
@@ -201,8 +204,9 @@ func (d *DeepSeek) localFollowupComparison(rule string, reportDoc Document,
 	var result Result
 	for _, check := range d.localAuditPlan {
 		if check.RuleID != rule || !completesRuleComparison(check.Key) || !localCrossMaterialCheck(check) ||
-			check.Evidence[1].materialKey() != reportDoc.materialKey() ||
-			len(localAuditSourceIDs(check.Evidence, sources)) != 2 {
+			!slices.ContainsFunc(check.Evidence, func(ref Evidence) bool {
+				return ref.materialKey() == reportDoc.materialKey()
+			}) || len(localAuditSourceIDs(check.Evidence, sources)) != len(check.Evidence) {
 			continue
 		}
 		if result.RuleID != "" {
