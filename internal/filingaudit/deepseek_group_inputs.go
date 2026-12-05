@@ -116,6 +116,7 @@ func sourcePrompts(sources []preparedSource) []promptSource {
 func (d *DeepSeek) reviewDocumentGroups(ctx context.Context, doc Document, unit Unit, scope string,
 	store ReviewCheckpoints, previous BatchResult, progress groupProgress,
 ) (BatchResult, error) {
+	store = serializeReviewCheckpoints(store)
 	rules := documentRules(doc.Kind)
 	previous, err := documentGroupSeed(ctx, scope, store, rules, previous)
 	if err != nil {
@@ -426,7 +427,16 @@ func (d *DeepSeek) summarizeGroups(ctx context.Context, reviews []summaryFile, s
 		group := groups[index]
 		partial := make(map[string]Result)
 		review := boundedSummaryGroup{group, reviews, sources, confirmed, unit, scope, store}
-		items, err := assessOneGroup(ctx, store, scope, group, 0, nil,
+		if store != nil {
+			groupScope, scopeErr := d.summaryGroupScope(review)
+			if scopeErr != nil {
+				outcomes[index].err = scopeErr
+				cancel(scopeErr)
+				return
+			}
+			review.scope = groupScope
+		}
+		items, err := assessOneGroup(ctx, store, review.scope, group, 0, nil,
 			func(callCtx context.Context, _ ruleGroup, rules []Rule) ([]Result, error) {
 				return d.summarizeBoundedGroup(callCtx, review, rules, partial)
 			})

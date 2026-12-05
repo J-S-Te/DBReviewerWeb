@@ -12,9 +12,13 @@ type identityFieldSpec struct {
 
 var filingUnitNameSpec = identityFieldSpec{"unit", "01", "filing_unit_name", "表一 01 单位名称与名录"}
 
+const unitCreditField = "filing_unit_credit_code"
+
+var filingUnitCreditSpec = identityFieldSpec{"credit", "02", unitCreditField, "表一 02 统一社会信用代码与名录"}
+
 var identityFieldSpecs = [...]identityFieldSpec{
 	filingUnitNameSpec,
-	{"credit", "02", "filing_unit_credit_code", "表一 02 统一社会信用代码与名录"},
+	filingUnitCreditSpec,
 	{"district_code", "05", "district_code", "表一 05 行政区划代码"},
 	{"relation", "11", "filing_affiliation", "表一 11 隶属关系"},
 }

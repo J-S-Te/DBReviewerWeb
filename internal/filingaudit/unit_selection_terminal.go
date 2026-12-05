@@ -27,7 +27,7 @@ var industryCountRecap = regexp.MustCompile(
 var jointUnitSelectionFields = regexp.MustCompile(
 	`^(?:备案表)?表一12(?:单位类型|单位类别)?(?:实际)?(?:仅勾选|勾选|实填|可见)(☑[1-49][\p{Han}]+?)` +
 		`(?:备案表)?表一13(?:行业类别|行业类型)?(?:实际)?(?:仅勾选|勾选|实填|可见)(☑[0-9]{2,3}[\p{Han}a-z]+?)` +
-		`((?:而|与|但)(?:单位名称(?:为|是)?)?.+|单位名称(?:为|是)?.+)$`)
+		`((?:而|与|但)(?:单位名称(?:为|是)?)?.+|单位名称(?:为|是)?.+|(?:缺少|缺乏|尚缺).+)$`)
 var unitSelectionNameLead = regexp.MustCompile(`^(?:而|与|但)?单位名称(?:为|是)?`)
 var unitSelectionProofLink = regexp.MustCompile(`^(?:而|与|但)`)
 var quotedUnitSelectionName = regexp.MustCompile(`单位名称\s*(?:为|是)?\s*[“"「]([^”"」]+)[”"」]`)
@@ -35,8 +35,8 @@ var unquotedUnitReviewStart = regexp.MustCompile(`三者|的法人登记|的登�
 var unitProofReviewTerms = regexp.MustCompile(
 	`^(?:三者|这两项|两项|的|均|与|和|及|同一备案法人|备案法人|对应|实际所填|实际|是否正确|是否相符|是否一致|` +
 		`法人登记性质|登记性质|登记资料|登记信息|登记依据|法人登记|营业执照等|营业执照|登记|` +
-		`行业分类|行业材料|所属行业|所填行业|实际行业|行业依据|行业关联|行业|资料|性质|依据|信息|` +
-		`缺少|缺乏|不足|未见|尚缺|需|待|请|应|按|依据|进一步|人工|核对|核查|核实|确认|勾选|选项)+$`)
+		`行业分类|行业材料|所属行业|所填行业|实际行业|行业依据|行业关联|行业归属|行业|资料|性质|依据|信息|` +
+		`缺少|缺乏|不足|未见|尚缺|需|待核|待|请|应|按|依据|进一步|人工|核对|核查|核实|确认|勾选|选项)+$`)
 
 // jointUnitSelectionProofParts 用途 按字段、实际选项、法人和待核原因识别双字段复述。
 // 参数 message 为模型单条说明。真实冲突或独立结论不属于缺证复述。
@@ -67,12 +67,20 @@ func jointUnitSelectionProofForName(message, currentName string) []string {
 			name = detail[:boundary[0]]
 		}
 	}
-	reason, found := strings.CutPrefix(detail, name)
-	if name == "" || !found || !unitSelectionReviewReason(reason) {
+	before, after, found := strings.Cut(detail, name)
+	if name == "" || !found || (before != "" && !unitSelectionMissingProofPrefix(before)) ||
+		!unitSelectionReviewReason(before+after) {
 		return nil
 	}
 	parts[3] = name
 	return parts
+}
+
+// unitSelectionMissingProofPrefix 用途 识别先写缺证、后点名法人的复述顺序。
+// 参数 prefix 为同一选项描述与已核法人之间的词。
+// 返回值 只表明缺少依据、不会引入其他主体或事实时为真。
+func unitSelectionMissingProofPrefix(prefix string) bool {
+	return slices.Contains([]string{"缺少", "缺乏", "尚缺"}, prefix)
 }
 
 // unitSelectionReviewReason 用途 只接受登记或行业证明不足及复核动作，排除混写的事实判断。
@@ -198,10 +206,20 @@ func reconcileJointUnitSelectionProof(check *Result, rows [2]unitSelectionRow, n
 		return false
 	}
 	remaining = slices.DeleteFunc(remaining, func(line string) bool {
-		return auditIssueTextKey(line) == "按登记性质和行业重新确认表一1213的勾选"
+		return unitSelectionJointAdvice(auditIssueTextKey(line))
 	})
 	check.Message, check.findings = strings.Join(remaining, "\n"), findings
 	return true
+}
+
+var conditionalUnitSelectionAdvice = regexp.MustCompile(
+	`^(?:如|若)(?:单位)?类型(?:或|和|及)(?:所属)?行业(?:有误|不符)(?:则)?(?:改选|更正)(?:并(?:留存|保留)(?:核实)?依据)?$`)
+
+// unitSelectionJointAdvice 用途 只收拢已由两个同表主卡覆盖的补正动作。
+// 参数 text 为补正说明的归一文字。
+// 返回值 只针对两个已知选项的复查或条件性更正时为真。
+func unitSelectionJointAdvice(text string) bool {
+	return text == "按登记性质和行业重新确认表一1213的勾选" || conditionalUnitSelectionAdvice.MatchString(text)
 }
 
 // reconcileUnitSelectionField 用途 消除已证明的勾选数量复述，保留一张对应证据不足卡。
