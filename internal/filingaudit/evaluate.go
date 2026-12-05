@@ -45,7 +45,7 @@ var ruleEvaluators = map[string]func(*evaluation, auditInput){
 // 参数 docs 为实际备案材料，unit 为关联名录，asOf 为本次执行日期。
 // 返回值 每项的状态、理由及真实原文依据。
 func Evaluate(docs []Document, unit Unit, asOf time.Time) []Result {
-	return evaluateSelectedRules(docs, unit, asOf, catalog)
+	return EnforceEvidenceBoundResults(evaluateSelectedRules(docs, unit, asOf, catalog))
 }
 
 // evaluateSelectedRules 用途 按正式目录顺序运行指定的本地正文规则。

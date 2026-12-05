@@ -572,6 +572,8 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 			modelIndustry = batch.IndustryType
 		}
 		industry := filingaudit.AttachFilingIndustry(result.checks, docs, modelIndustry)
+		// 没有直接原件引文的通过或不通过一律降为待核实，避免启发式结论进入正式结果。
+		result.checks = filingaudit.EnforceEvidenceBoundResults(result.checks)
 		modelCompletedIndustry := result.source == "deepseek" && complete &&
 			(len(unexecutedModelRules) < len(result.checks) || modelIndustry != "")
 		if hasModelEvidence || modelCompletedIndustry {
