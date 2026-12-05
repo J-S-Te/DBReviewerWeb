@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 type evaluation struct {
@@ -488,11 +489,107 @@ func evaluateCarriedData(out *evaluation, in auditInput) {
 // 返回值 无。
 func evaluateResponsibleEntity(out *evaluation, in auditInput) {
 	a, b := in.entries[form], in.entries[report]
-	out.compare("责任主体与备案单位", true, comparable, a["unit"], b["responsible"])
+	responsible := responsibleEntityValues(b["responsible"])
+	out.compare("责任主体与备案单位", true, comparable, a["unit"], responsible)
 	if len(b["commission_date"]) != 0 {
 		out.compare("投入运行时间", true, dateValue, a["commission_date"], b["commission_date"])
 	}
-	out.compare("运维主体与责任单位", false, comparable, b["maintenance"], b["responsible"])
+	// 运维主体可以与定级责任单位不同（委托运维），这里只核对是否唯一、明确。
+	maintenance := maintenanceEntityValues(b["maintenance"], b["responsible"])
+	switch keys := out.read(maintenance, comparable); {
+	case len(keys) == 0:
+		out.Manual = append(out.Manual, "未提取到可核对的运维主体")
+	case len(keys) > 1:
+		out.Manual = append(out.Manual, "运维主体存在多个不同表述，请核对原文")
+	default:
+		out.Notes = append(out.Notes, "已识别运行维护主体")
+	}
+}
+
+// responsibleClauses 按责任主体章节的明确句式取实际单位，不把整段叙述当成单位名称。
+var responsibleClauses = []*regexp.Regexp{
+	regexp.MustCompile(`([^，。；;]{2,60}?)(?:为|是)该?定级对象的?定级责任单位`),
+	regexp.MustCompile(`定级责任单位[：:为]?([^，。；;]{2,60})`),
+	regexp.MustCompile(`系统由([^，。；;]{2,60}?)(?:建设|承建)`),
+}
+
+// responsibleEntityValues 用途 从明确句式提取责任主体，无法提取时保留待核而不是比较整段叙述。
+// 参数 values 为责任主体章节的原文值。
+// 返回值 可比较的单位名称；长段落未命中明确句式时不返回。
+func responsibleEntityValues(values []value) []value {
+	result := make([]value, 0, len(values))
+	for _, item := range values {
+		text := strings.TrimSpace(item.text)
+		if text == "" {
+			continue
+		}
+		if utf8.RuneCountInString(text) <= 40 && !strings.ContainsAny(text, "。；;，,") {
+			result = append(result, item)
+			continue
+		}
+		if entity := responsibleEntityFrom(text); entity != "" {
+			item.text = entity
+			result = append(result, item)
+		}
+	}
+	return result
+}
+
+// maintenanceClauses 按“目前由X负责运行维护”等明确句式取实际运维主体。
+var maintenanceClauses = []*regexp.Regexp{
+	regexp.MustCompile(`目前由([^，。；;]{2,60}?)(?:负责)?(?:运行维护|运维)`),
+	regexp.MustCompile(`(?:运维|运行维护)(?:主体|单位)[：:为]?([^，。；;]{2,60})`),
+}
+
+// maintenanceEntityValues 用途 从明确句式提取运维主体，不把整段叙述当成单位名称。
+// 参数 registered 为已按运维主体登记的短值，paragraphs 为责任主体章节原文。
+// 返回值 可比较的运维主体名称；未命中明确句式时不返回。
+func maintenanceEntityValues(registered, paragraphs []value) []value {
+	var result []value
+	appendValue := func(item value, allowShort bool) {
+		text := strings.TrimSpace(item.text)
+		if text == "" {
+			return
+		}
+		if allowShort && utf8.RuneCountInString(text) <= 40 && !strings.ContainsAny(text, "。；;，,") {
+			result = append(result, item)
+			return
+		}
+		for _, pattern := range maintenanceClauses {
+			match := pattern.FindStringSubmatch(text)
+			if match == nil {
+				continue
+			}
+			entity := strings.TrimSpace(match[1])
+			if filled(entity) {
+				item.text = entity
+				result = append(result, item)
+				break
+			}
+		}
+	}
+	for _, item := range registered {
+		appendValue(item, true)
+	}
+	for _, item := range paragraphs {
+		appendValue(item, false)
+	}
+	return result
+}
+
+// responsibleEntityFrom 用途 按“X为该定级对象的定级责任单位”等明确句式取单位名称。
+// 参数 text 为责任主体章节原文。
+// 返回值 明确写出的责任单位，未命中时为空。
+func responsibleEntityFrom(text string) string {
+	for _, pattern := range responsibleClauses {
+		if match := pattern.FindStringSubmatch(text); match != nil {
+			entity := strings.TrimSpace(strings.TrimPrefix(match[1], "由"))
+			if filled(entity) {
+				return entity
+			}
+		}
+	}
+	return ""
 }
 
 // evaluateCertificate 用途 逐份核对表四采用选项及同栏已附证明的情况。
@@ -546,6 +643,7 @@ func unusedTechnologies(in auditInput) bool {
 
 var knownDate = regexp.MustCompile(`^([0-9]{4})\s*[年./-]\s*([0-9]{1,2})\s*[月./-]\s*([0-9]{1,2})\s*日?$`)
 var knownLevel = regexp.MustCompile(`^(?:第)?([一二三四五1-5])(?:级|等)?$`)
+var checkedLevelOption = regexp.MustCompile(`[√☑■▣●◉✓]\s*(?:第)?([一二三四五1-5])(?:级|等)?`)
 
 // dateValue 用途 将的确存在的日期和原件版式空白统一为年月日格式。
 // 参数 text 为日期字段原文。
@@ -566,14 +664,44 @@ func dateValue(text string) string {
 // 参数 text 为原始等级字段。
 // 返回值 数字等级，不能解析时为空。
 func levelValue(text string) string {
+	// 备案表旧版文字层把五个等级写成一行勾选项，只接受唯一勾选的等级。
+	if level := checkedLevelValue(text); level != "" {
+		return level
+	}
 	match := knownLevel.FindStringSubmatch(comparable(text))
 	if match == nil {
 		return ""
 	}
-	if level := strings.Index("一二三四五", match[1]); level >= 0 {
-		return strconv.Itoa(level/3 + 1)
+	level, _ := levelNumber(match[1])
+	return level
+}
+
+// checkedLevelValue 用途 从一行勾选项中取唯一勾选的等级。
+// 参数 text 为原件中的一行选项。
+// 返回值 唯一勾选的等级数字；没有勾选或多个勾选时为空。
+func checkedLevelValue(text string) string {
+	matches := checkedLevelOption.FindAllStringSubmatch(text, -1)
+	if len(matches) != 1 {
+		return ""
 	}
-	return match[1]
+	level, ok := levelNumber(matches[0][1])
+	if !ok {
+		return ""
+	}
+	return level
+}
+
+// levelNumber 用途 把一二三四五或半角数字等级归一为 1-5。
+// 参数 token 为单个等级字符。
+// 返回值 等级数字及能否识别。
+func levelNumber(token string) (string, bool) {
+	if level := strings.Index("一二三四五", token); level >= 0 {
+		return strconv.Itoa(level/3 + 1), true
+	}
+	if len(token) == 1 && token[0] >= '1' && token[0] <= '5' {
+		return token, true
+	}
+	return "", false
 }
 
 // codeValue 保留编号内部符号，避免将不同编号合并。

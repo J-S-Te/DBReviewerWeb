@@ -209,6 +209,10 @@ func collect(docs []Document) entries {
 		var structured map[string][]value
 		if doc.Kind == form {
 			structured = filingObjectFields(doc)
+			// 表二 01 的实填名称只在结构化行里，普通段落没有“系统名称”标签。
+			if names, known := filingTableTwoNames(doc); known {
+				structured["system"] = append(structured["system"], names...)
+			}
 			for field, values := range structured {
 				group[field] = append(group[field], values...)
 			}
