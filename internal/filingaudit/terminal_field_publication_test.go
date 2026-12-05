@@ -185,3 +185,87 @@ func TestPublishedUnitSelectionAbsorbsOnlyCheckedLegalProofAliases(t *testing.T)
 		t.Fatalf("只有已核本法人类别的单一缺证可以合并：%+v / %+v", withChecks, withoutChecks)
 	}
 }
+
+// TestTerminalCreditAcceptsOnlyCurrentObjectSubject 用途 验证唯一双侧已核对象可作为信用代码意见的范围标签。
+// 参数 t 为原件、已核对象回执及范围错位的测试上下文。
+// 返回值 无。
+func TestTerminalCreditAcceptsOnlyCurrentObjectSubject(t *testing.T) {
+	const actual = "913000000000000001"
+	const directory = "913000000000000002"
+	const object = "合成系统"
+	doc := identityWordFixture(t, [][]string{
+		{"01", "单位名称", "合成测试单位"},
+		{"02", "统一社会信用代码", actual},
+	}, object)
+	reportDoc, _, _ := reportConclusionNameFixture(t, object)
+	docs := []Document{doc, reportDoc}
+	plan := planIdentitySubchecks(docs, Unit{Name: "合成测试单位", Code: directory})
+	credit := identityReceipt(t, plan, unitCreditField, "issue_found")
+	pair := identityReceipt(t, plan, reportConclusionNameField, "checked")
+	heading := terminalCreditHeading(doc, credit.Evidence[0])
+	heading.Quote += " " + actual
+	message := "表一02统一社会信用代码“" + actual + "”与系统名录单位代码“" + directory + "”不一致。"
+	for _, scenario := range []struct {
+		name, subject string
+		change        func([]Document, AuditSubcheck) ([]Document, []AuditSubcheck)
+		merge         bool
+	}{
+		{"双侧已核同一对象", object, func(d []Document, p AuditSubcheck) ([]Document, []AuditSubcheck) {
+			return d, []AuditSubcheck{p}
+		}, true},
+		{"异法人", "另一法人", func(d []Document, p AuditSubcheck) ([]Document, []AuditSubcheck) {
+			return d, []AuditSubcheck{p}
+		}, false},
+		{"缺报告证据", object, func(d []Document, p AuditSubcheck) ([]Document, []AuditSubcheck) {
+			p.Evidence = p.Evidence[:1]
+			return d, []AuditSubcheck{p}
+		}, false},
+		{"同一侧引文重复", object, func(d []Document, p AuditSubcheck) ([]Document, []AuditSubcheck) {
+			p.Evidence = []Evidence{p.Evidence[0], p.Evidence[0]}
+			return d, []AuditSubcheck{p}
+		}, false},
+		{"另一报告位置", object, func(d []Document, p AuditSubcheck) ([]Document, []AuditSubcheck) {
+			p.Evidence = slices.Clone(p.Evidence)
+			p.Evidence[1].Location = "另一段"
+			return d, []AuditSubcheck{p}
+		}, false},
+		{"多份报告", object, func(d []Document, p AuditSubcheck) ([]Document, []AuditSubcheck) {
+			extra := d[1]
+			extra.AttachmentID = "another-report"
+			return append(slices.Clone(d), extra), []AuditSubcheck{p}
+		}, false},
+		{"另一材料范围", object, func(d []Document, p AuditSubcheck) ([]Document, []AuditSubcheck) {
+			p.ScopeKey = "another-scope"
+			return d, []AuditSubcheck{p}
+		}, false},
+		{"另一对名录代码", object, func(d []Document, p AuditSubcheck) ([]Document, []AuditSubcheck) {
+			return d, []AuditSubcheck{p}
+		}, false},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			currentDocs, pairReceipts := scenario.change(docs, pair)
+			receipts := slices.DeleteFunc(slices.Clone(plan), func(receipt AuditSubcheck) bool {
+				return receipt.Key == reportConclusionNameField
+			})
+			receipts = append(receipts, pairReceipts...)
+			text := message
+			if scenario.name == "另一对名录代码" {
+				text = strings.ReplaceAll(text, directory, "913000000000000003")
+			}
+			checks := []Result{{RuleID: UnitInformationRuleID, Status: "fail", findings: []reviewFinding{{
+				Kind: "pending", Field: unitCreditField, Source: "deepseek",
+				Subject: scenario.subject, Evidence: []Evidence{heading}, Text: text,
+			}}}}
+			coverage := &Coverage{Subchecks: receipts}
+			for range 2 {
+				ReconcileTerminalAuditSummary(checks, coverage, currentDocs)
+			}
+			count := len(checks[0].findings)
+			if (count == 1) != scenario.merge || !slices.ContainsFunc(checks[0].findings, func(f reviewFinding) bool {
+				return f.Source == "local_rules" && slices.Contains(f.Evidence, credit.Evidence[0])
+			}) {
+				t.Fatalf("仅同对象且同原件实体行的重复信用差异应合并，实际 %d 张", count)
+			}
+		})
+	}
+}

@@ -58,3 +58,37 @@ func citesTerminalCreditHeading(ref, heading, proof Evidence) bool {
 	title := comparable(heading.Quote)
 	return text == title || text == title+comparable(proof.Quote)
 }
+
+// terminalCreditObjectSubject 用途 核对可用于表一02事项归并的已核对象名称。
+// 参数 doc 为唯一备案表，docs 为本案原件，receipts 为本案已保存的字段回执。
+// 返回值 与表二01和报告R14的实际名称格均相符的唯一名称，范围或回执有歧义时为空。
+func terminalCreditObjectSubject(doc Document, docs []Document, receipts []AuditSubcheck) string {
+	reportDoc, ok := issueReviewDocument(docs, report)
+	if !ok {
+		return ""
+	}
+	var proof AuditSubcheck
+	for _, receipt := range receipts {
+		if receipt.RuleID != SystemInformationRuleID || receipt.Key != reportConclusionNameField {
+			continue
+		}
+		if proof.Key != "" || receipt.Status != "checked" || len(receipt.Evidence) != 2 {
+			return ""
+		}
+		proof = receipt
+	}
+	if proof.Key == "" {
+		return ""
+	}
+	actual := identityNameSubcheck(doc, reportDoc)
+	if actual.Status != "checked" || actual.ScopeKey != proof.ScopeKey || len(actual.Evidence) != 2 ||
+		!issueEvidenceMatches(proof.Evidence, actual.Evidence, true) ||
+		!issueEvidenceMatches(actual.Evidence, proof.Evidence, true) {
+		return ""
+	}
+	name := dateObjectName(proof.Evidence[0].Quote)
+	if name != dateObjectName(proof.Evidence[1].Quote) {
+		return ""
+	}
+	return comparable(name)
+}
