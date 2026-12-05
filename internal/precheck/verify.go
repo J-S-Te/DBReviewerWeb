@@ -42,6 +42,7 @@ func VerifyPrecheck(job Job) []PrecheckVerification {
 	problems = append(problems, verifyChecks(job, catalog)...)
 	problems = append(problems, verifyIssues(job, catalog)...)
 	problems = append(problems, verifyCoverage(job)...)
+	problems = append(problems, verifyResultDigest(job)...)
 	return problems
 }
 
@@ -189,6 +190,20 @@ func verifyCoverage(job Job) []PrecheckVerification {
 		}
 	}
 	return problems
+}
+
+// verifyResultDigest 用途 核对保存的结果摘要与当前结论、覆盖是否一致。
+// 参数 job 为审核快照。
+// 返回值 摘要为空（历史批次）时为空，不一致时返回 result_digest_mismatch。
+func verifyResultDigest(job Job) []PrecheckVerification {
+	if job.ResultSHA256 == "" {
+		return nil
+	}
+	if resultDigest(job.Checks, job.Coverage) == job.ResultSHA256 {
+		return nil
+	}
+	return []PrecheckVerification{{Code: "result_digest_mismatch",
+		Message: "结果摘要与当前规则结论或覆盖范围不一致"}}
 }
 
 // legacyCatalog 用途 识别仍使用合并规则目录的历史批次。

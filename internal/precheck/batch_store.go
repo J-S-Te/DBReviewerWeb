@@ -10,7 +10,7 @@ import (
 const readBatchFields = `id,filing_id,revision,policy_version,check_profile,created_at,status,findings,
 	check_results,check_source,fallback_reason,failure,progress_stage,material_reviews,material_review_total,
 	unit_fingerprint,stage_durations_ms,audit_coverage,audit_issues,industry_type,cancelled_at,
-	finished_at,resume_wait_duration_ms`
+	finished_at,resume_wait_duration_ms,result_sha256`
 
 const archiveBatchFields = readBatchFields +
 	`,materials,policy_rules,attempt,lease_until,claim_token,force_ai,visual_recheck,initial_review`

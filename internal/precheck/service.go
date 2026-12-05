@@ -112,6 +112,7 @@ type Job struct {
 	Integrity            []PrecheckVerification       `json:"integrityProblems,omitempty"`
 	GapCodes             []string                     `json:"gapCodes,omitempty"`
 	CompletedWithGaps    bool                         `json:"completedWithGaps,omitempty"`
+	ResultSHA256         string                       `json:"resultSha256,omitempty"`
 }
 type Service struct {
 	pool          *pgxpool.Pool
@@ -231,7 +232,8 @@ func (s *Service) get(ctx context.Context, id, jobID string, stageDetail bool) (
  audit_coverage,audit_issues,industry_type,created_at,COALESCE(finished_at,cancelled_at),
  statement_timestamp(),waiting_since,resume_wait_duration_ms,
  CASE WHEN $5 OR (status IN ('queued','running') AND cancelled_at IS NULL) THEN initial_review END,
- batches.materials
+ batches.materials,
+ COALESCE(batches.result_sha256,'')
  FROM (
    SELECT `+readBatchFields+`,progress_started_at, `+resumeWaitStartSQL+` AS waiting_since,initial_review,materials
    FROM filing_prechecks WHERE filing_id=$1
@@ -244,7 +246,7 @@ func (s *Service) get(ctx context.Context, id, jobID string, stageDetail bool) (
 			&job.Source, &job.Fallback, &job.Failure, &job.Stage, &job.MaterialReviews, &job.MaterialReviewTotal,
 			&unitKey, &job.StageDurationsMS, &job.StageStartedAt, &job.Coverage, &job.Issues, &job.IndustryType,
 			&job.CreatedAt, &job.FinishedAt, &job.ObservedAt, &job.ResumeWaitStartedAt, &job.ResumeWaitDurationMS,
-			&job.InitialReview, &storedMaterials)
+			&job.InitialReview, &storedMaterials, &job.ResultSHA256)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = ErrNotFound
 	}
@@ -259,6 +261,8 @@ func (s *Service) get(ctx context.Context, id, jobID string, stageDetail bool) (
 		job.InitialReview = nil
 	}
 	job.Issues = filingaudit.ConsolidateAuditIssues(job.Issues, nil)
+	// 读取路径统一做一次只读自洽校验，HTTP 与其他调用方拿到同一份结果。
+	job.Integrity = VerifyPrecheck(job)
 	return job, err
 }
 
@@ -363,8 +367,6 @@ func reply(w http.ResponseWriter, status int, job Job, err error) {
 		job.GapCodes = gapCodes(job.Coverage.Gaps)
 		job.CompletedWithGaps = len(job.Coverage.Gaps) > 0 || job.Coverage.Status != "complete"
 	}
-	// 对外输出前做一次只读自洽校验，让投影漂移在响应里可见而不是靠人工比对。
-	job.Integrity = VerifyPrecheck(job)
 	httpx.JSON(w, status, job)
 }
 
@@ -452,12 +454,12 @@ func (s *Service) completePrecheck(ctx context.Context, run *aiExecution, findin
 	s.verifyBeforePublish(run, status, findings, result)
 	query := `UPDATE filing_prechecks SET status=$3,finished_at=clock_timestamp(),findings=$4,
 		check_results=$5,check_source=$6,check_profile=$7,failure=$8,fallback_reason=$9,unit_fingerprint=$10,
-		stage_durations_ms=$11,audit_coverage=$12,audit_issues=$13,industry_type=$14,
+		stage_durations_ms=$11,audit_coverage=$12,audit_issues=$13,industry_type=$14,result_sha256=$15,
 		lease_until=NULL,claim_token=NULL,progress_stage='',progress_started_at=NULL,progress_observed_at=NULL
 		` + currentPrecheckClaim
 	args := []any{run.job, run.claim, status, findings, result.checks, result.source,
 		s.profile(), result.failure, result.fallback, run.unitKey, durations, result.coverage,
-		result.issues, result.industryType}
+		result.issues, result.industryType, resultDigest(result.checks, result.coverage)}
 
 	industry := strings.TrimSpace(result.industryType)
 	if status != "succeeded" || result.source != "deepseek" || industry == "" || industry == "待核实" {
