@@ -207,16 +207,38 @@ func validReasoningEffort(effort string) bool {
 	}
 }
 
+// reviewProfileInput 汇总会改变审核判断的配置、规则目录和正式提示文本。
+type reviewProfileInput struct {
+	Config  DeepSeekConfig `json:"config"`
+	Rules   []Rule         `json:"rules"`
+	Prompts string         `json:"prompts"`
+}
+
+// reviewPromptMaterial 汇集会改变判断结果的正式提示文本。
+// 参数 无。
+// 返回值 供档案指纹使用的稳定文本。
+func reviewPromptMaterial() string {
+	return strings.Join([]string{
+		auditSystemPrompt, serverComparisonPrompt, localAuditScopePrompt,
+		filingFormReviewPrompt, filingIndustryPrompt, classificationReportReviewPrompt,
+	}, "\x00")
+}
+
 // Profile 用途 生成用于材料预审缓存的参数指纹。
 // 参数 无。
-// 返回值 随模型参数或提示协议变化的标识。
-func (d *DeepSeek) Profile() string {
+// 返回值 随规则目录、提示文本或模型参数变化的标识。
+func (d *DeepSeek) Profile() string { return d.profileWithRules(Rules()) }
+
+// profileWithRules 用途 按给定规则目录生成审核档案指纹。
+// 参数 rules 为本次参与判断的规则目录。
+// 返回值 随规则、提示文本、模型参数和图像协议变化的标识。
+func (d *DeepSeek) profileWithRules(rules []Rule) string {
 	config := d.config
 	// 调度预算影响允许发出的请求，已核验判断的复用条件不随额度变化。
 	config.MaxBatchModelCalls, config.MaxBatchTokens = 0, 0
 	config.GlobalModelConcurrency = 0
 	config.IndependentReviewConcurrency = 0
-	raw, _ := json.Marshal(config)
+	raw, _ := json.Marshal(reviewProfileInput{Config: config, Rules: rules, Prompts: reviewPromptMaterial()})
 	if d.imageTextVersion != "" {
 		raw = append(raw, '\n')
 		raw = append(raw, originalImageTextProtocol...)
@@ -224,7 +246,7 @@ func (d *DeepSeek) Profile() string {
 		raw = append(raw, d.imageTextVersion...)
 	}
 	digest := sha256.Sum256(raw)
-	return "deepseek-v53-" + hex.EncodeToString(digest[:])
+	return "deepseek-" + hex.EncodeToString(digest[:])
 }
 
 // Timeout 返回一次 DeepSeek API 调用允许的最长时长。

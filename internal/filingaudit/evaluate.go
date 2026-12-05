@@ -24,10 +24,21 @@ type auditInput struct {
 	docs []Document
 }
 
-var evaluateRules = [...]func(*evaluation, auditInput){
-	evaluateObjectNumber, evaluateSystemInformation, evaluateUnitInformation, evaluateDates, evaluateSeals,
-	evaluateResponsiblePerson, evaluateLevels, evaluateAssets, evaluateBusiness,
-	evaluateCarriedData, evaluateResponsibleEntity, evaluateCertificate,
+// ruleEvaluators 按稳定规则标识登记本地确定性实现。
+// 目录顺序不再与实现顺序耦合，新增规则时未登记实现会显式降为待核，而不是错配到下一条规则。
+var ruleEvaluators = map[string]func(*evaluation, auditInput){
+	"object_number":         evaluateObjectNumber,
+	SystemInformationRuleID: evaluateSystemInformation,
+	UnitInformationRuleID:   evaluateUnitInformation,
+	"classification_date":   evaluateDates,
+	"seals":                 evaluateSeals,
+	"responsible_person":    evaluateResponsiblePerson,
+	"protection_level":      evaluateLevels,
+	"assets":                evaluateAssets,
+	"business_description":  evaluateBusiness,
+	"carried_data":          evaluateCarriedData,
+	"responsible_entity":    evaluateResponsibleEntity,
+	"filing_certificate":    evaluateCertificate,
 }
 
 // Evaluate 根据正文和可信名录按规则目录顺序返回确定性结论。
@@ -47,7 +58,7 @@ func evaluateSelectedRules(docs []Document, unit Unit, asOf time.Time, rules []R
 	emptyTemplateOnly := len(original) > 0 && len(docs) == 0
 	results := make([]Result, 0, len(rules))
 	ambiguous := hasAmbiguousObjectNumbers(docs)
-	for index, rule := range catalog {
+	for _, rule := range catalog {
 		if !slices.ContainsFunc(rules, func(selected Rule) bool { return selected.ID == rule.ID }) {
 			continue
 		}
@@ -55,8 +66,14 @@ func evaluateSelectedRules(docs []Document, unit Unit, asOf time.Time, rules []R
 			results = append(results, Result{RuleID: rule.ID, Status: "manual", Message: filingEmptyTemplateMessage})
 			continue
 		}
+		evaluate, registered := ruleEvaluators[rule.ID]
+		if !registered {
+			results = append(results, Result{RuleID: rule.ID, Status: "manual",
+				Message: "规则未登记本地核验实现，请人工核实。"})
+			continue
+		}
 		outcome := evaluation{objectAmbiguous: ambiguous}
-		evaluateRules[index](&outcome, data)
+		evaluate(&outcome, data)
 		result := Result{RuleID: rule.ID, Status: "pass", Message: "已核对规则所需字段，未发现不一致。", Evidence: outcome.Evidence}
 		switch {
 		case len(outcome.Failed) > 0:

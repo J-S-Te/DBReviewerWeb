@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"grade-business/internal/filingaudit"
 	"grade-business/internal/filingpolicy"
@@ -159,9 +160,41 @@ func classifyAuditDocument(doc filingaudit.Document) filingaudit.Document {
 // 返回值 可进入预审或覆盖记录的一项，已读且无关的材料返回空。
 func retainedAuditDocument(doc filingaudit.Document) []filingaudit.Document {
 	if doc.Kind == "" && doc.UnreadableReason == "" {
-		return nil
+		if !likelyFilingAuditMaterial(doc.Lines) {
+			return nil
+		}
+		doc.UnreadableReason = "材料类别无法识别，未纳入内容审核"
 	}
 	return []filingaudit.Document{doc}
+}
+
+// filingAuditMaterialTerms 是正文中出现即可怀疑该文稿属于备案审核范围的关键词。
+var filingAuditMaterialTerms = []string{"定级报告", "定级对象", "备案表", "安全保护等级", "专家意见", "委托书"}
+
+// likelyFilingAuditMaterial 用途 判断无法自动分类的文稿是否仍可能属于本次审核范围。
+// 参数 lines 为原件正文。
+// 返回值 前 12 个非空、标题样式的段落中出现备案审核术语时为真。
+func likelyFilingAuditMaterial(lines []filingaudit.Line) bool {
+	checked := 0
+	for _, line := range lines {
+		text := strings.TrimSpace(line.Text)
+		if text == "" {
+			continue
+		}
+		// 只认标题样式的短段落，避免正文提及某个术语就被当成审核材料。
+		if utf8.RuneCountInString(text) <= 72 && !strings.ContainsAny(text, "。；：:、，,") {
+			for _, term := range filingAuditMaterialTerms {
+				if strings.Contains(text, term) {
+					return true
+				}
+			}
+		}
+		checked++
+		if checked == 12 {
+			break
+		}
+	}
+	return false
 }
 
 // auditPackageContent 用途为按安全归档规则读取备案包成员并记录覆盖缺口。
