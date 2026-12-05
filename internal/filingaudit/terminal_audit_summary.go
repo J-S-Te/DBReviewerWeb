@@ -27,6 +27,7 @@ func ReconcileTerminalAuditSummary(checks []Result, coverage *Coverage, docs []D
 		case UnitInformationRuleID:
 			reconcileUnitSelectionTerminalSummary(check, docs, receipts)
 			reconcileTerminalFilingCredit(check, docs, receipts)
+			reconcileTerminalUnitProfile(check, docs, receipts)
 		case "object_number":
 			reconcileTerminalR14Summary(check, coverage, docs)
 		}

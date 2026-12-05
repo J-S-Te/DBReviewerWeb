@@ -49,6 +49,7 @@ func planIdentitySubchecks(docs []Document, unit Unit) []AuditSubcheck {
 		if !identityWordMaterial(doc) {
 			continue
 		}
+		plan = append(plan, planFilingUnitProfileSubchecks(doc)...)
 		recognized := recognizedIdentityForm(doc)
 		if recognized {
 			for _, spec := range identityFieldSpecs {
