@@ -38,16 +38,17 @@ type StageDetailItem struct {
 
 // StageDetailRequest 保存可确认已发出的物理请求及其脱敏回执摘要。
 type StageDetailRequest struct {
-	ID              string                           `json:"id"`
-	Stage           string                           `json:"stage"`
-	RuleIDs         []string                         `json:"ruleIds,omitempty"`
-	Outcome         string                           `json:"outcome"`
-	Validation      string                           `json:"validation,omitempty"`
-	DurationMS      *int64                           `json:"durationMs"`
-	Attempt         int                              `json:"attempt,omitempty"`
-	RetryReason     string                           `json:"retryReason,omitempty"`
-	Returned        []filingaudit.ModelReviewReceipt `json:"returned,omitempty"`
-	DetailTruncated bool                             `json:"detailTruncated,omitempty"`
+	ID               string                           `json:"id"`
+	Stage            string                           `json:"stage"`
+	RuleIDs          []string                         `json:"ruleIds,omitempty"`
+	Outcome          string                           `json:"outcome"`
+	Validation       string                           `json:"validation,omitempty"`
+	DurationMS       *int64                           `json:"durationMs"`
+	Attempt          int                              `json:"attempt,omitempty"`
+	RetryReason      string                           `json:"retryReason,omitempty"`
+	Returned         []filingaudit.ModelReviewReceipt `json:"returned,omitempty"`
+	ContentAvailable bool                             `json:"contentAvailable,omitempty"`
+	DetailTruncated  bool                             `json:"detailTruncated,omitempty"`
 }
 
 type stageDetailCall struct {
@@ -125,7 +126,7 @@ func (s *Service) stageDetail(ctx context.Context, filing, jobID, stage string) 
 // 参数 ctx、filing、jobID、stage 为授权后的备案、批次、节点和查询上下文。
 // 返回值 物理请求及其已确认的归属，或查询错误。
 func (s *Service) stageCalls(ctx context.Context, filing, jobID, stage string) ([]stageDetailCall, error) {
-	rows, err := s.pool.Query(ctx, `SELECT outcome,validation_status,duration_ms,call_trace
+	rows, err := s.pool.Query(ctx, `SELECT outcome,validation_status,duration_ms,call_trace,call_content IS NOT NULL
 		FROM filing_precheck_ai_usage WHERE filing_id=$1 AND job_id=$2 AND stage=$3
 		  AND (http_status IS NOT NULL OR call_trace->>'requestSentUnixMs' ~ '^[1-9][0-9]{0,15}$')
 		ORDER BY id`, filing, jobID, stage)
@@ -137,7 +138,7 @@ func (s *Service) stageCalls(ctx context.Context, filing, jobID, stage string) (
 	for rows.Next() {
 		call := stageDetailCall{StageDetailRequest: StageDetailRequest{Stage: stage}}
 		var trace filingaudit.ModelCallTrace
-		if err := rows.Scan(&call.Outcome, &call.Validation, &call.DurationMS, &trace); err != nil {
+		if err := rows.Scan(&call.Outcome, &call.Validation, &call.DurationMS, &trace, &call.ContentAvailable); err != nil {
 			return nil, err
 		}
 		call.ID = trace.CallID

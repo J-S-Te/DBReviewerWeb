@@ -24,6 +24,7 @@ type Usage struct {
 	CacheMissTokens, CompletionTokens int64
 	ReasoningTokens                   int64
 	Trace                             *ModelCallTrace
+	Content                           *ModelCallContent `json:"-"`
 }
 
 // ModelCallTrace 将审核范围、实际 HTTP 调用和重试关联起来，只保存元数据。

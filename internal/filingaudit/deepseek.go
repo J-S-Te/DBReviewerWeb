@@ -334,11 +334,15 @@ func (d *DeepSeek) complete(ctx context.Context, body []byte, validate func([]by
 		request, sentAt = observeModelRequestWrite(request)
 		usage.Trace = modelCallTrace(ctx, body, stage, time.Now())
 		usage.Trace.MaxTokens = requestSettings.MaxTokens
+		usage.Content = captureModelCallRequest(body, d.key)
 		defer func() {
 			if d.key != "" && strings.Contains(usage.RequestID, d.key) {
 				usage.RequestID = ""
 			}
 			usage.Trace.RequestSentUnixMS = sentAt()
+			if usage.Trace.RequestSentUnixMS == 0 && usage.HTTPStatus == 0 {
+				usage.Content = nil
+			}
 			observe(ctx, usage)
 		}()
 	}
@@ -411,7 +415,7 @@ func (d *DeepSeek) readCompletion(request *http.Request, usage *Usage) ([]byte, 
 	if usage.Trace != nil {
 		body = &firstModelBodyRead{Reader: body, trace: usage.Trace}
 	}
-	return readDeepSeekCompletion(body, usage)
+	return readDeepSeekCompletion(body, usage, d.key)
 }
 
 type firstModelBodyRead struct {
@@ -443,9 +447,9 @@ func classifyModelIOError(err error, usage *Usage, fallback modelFailure) error 
 }
 
 // readDeepSeekCompletion 用途 读取有界响应的已完成正文和独立计量字段。
-// 参数 body 为模型响应流，usage 为本次调用计量的接收对象。
+// 参数 body 为模型响应流，usage 为调用计量，credential 只供留存正文时遮盖。
 // 返回值 正常正文或固定错误，终审截断时同时提供待核验的正文片段。
-func readDeepSeekCompletion(body io.Reader, usage *Usage) ([]byte, error) {
+func readDeepSeekCompletion(body io.Reader, usage *Usage, credential string) ([]byte, error) {
 	const maxBody = 8 << 20
 	raw, err := io.ReadAll(io.LimitReader(body, maxBody+1))
 	var output struct {
@@ -482,6 +486,7 @@ func readDeepSeekCompletion(body io.Reader, usage *Usage) ([]byte, error) {
 		usage.recordVisualValidationReason("response_choice_invalid")
 		return nil, modelInvalid
 	}
+	usage.captureModelCallResponse(choices[0].Message.Content, credential)
 	switch choices[0].FinishReason {
 	case "stop", "length", "content_filter", "tool_calls", "insufficient_system_resource", "function_call":
 		usage.FinishReason = choices[0].FinishReason

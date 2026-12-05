@@ -225,6 +225,7 @@ export interface PrecheckStageDetail {
   requests: {
     id: string
     stage: string
+    contentAvailable?: boolean
     ruleIds?: string[]
     outcome: string
     validation?: string
@@ -240,6 +241,18 @@ export interface PrecheckStageDetail {
       findingCount?: number
     }[]
   }[]
+}
+
+export interface PrecheckCallContent {
+  content: {
+    request?: { role: string; text: string }[]
+    response?: string
+    imagesOmitted?: boolean
+    requestTruncated?: boolean
+    responseTruncated?: boolean
+  }
+  validation: string
+  validationReason?: string
 }
 
 export interface FilingRuleEvidence {

@@ -104,11 +104,11 @@ const deepseek = {
     { id: 'call-first', stage: 'deepseek', ruleIds: ['system_information'], outcome: 'timeout', durationMs: 800,
       attempt: 1, validation: 'absent' },
     { id: 'call-retry', stage: 'deepseek', ruleIds: ['system_information'], outcome: 'success', durationMs: 1250,
-      attempt: 2, retryReason: 'timeout', validation: 'evidence_needs_review',
+      attempt: 2, retryReason: 'timeout', validation: 'evidence_needs_review', contentAvailable: true,
       returned: [{ ruleId: 'system_information', field: 'system_name', status: 'manual', kind: 'pending',
         findingCount: 1 }] },
     { id: 'call-other', stage: 'deepseek', ruleIds: ['system_information'], outcome: 'success', durationMs: null,
-      validation: 'valid', returned: [{ ruleId: 'system_information', status: 'pass' }] },
+      validation: 'valid', returned: [{ ruleId: 'system_information', status: 'pass', findingCount: 0 }] },
   ],
 }
 
@@ -139,6 +139,12 @@ function stageButton(root, stage) {
 test('各时间线节点可展开，逐项只显示服务端归属的请求次数与实际回执', async t => {
   t.mock.method(globalThis, 'fetch', async url => {
     if (url === '/api/v1' + path + '/prechecks/latest') return Response.json(job)
+    if (url === `/api/v1${path}/prechecks/batch%2Ftest/stage-detail/call-retry?stage=deepseek`) {
+      return Response.json({
+        validation: 'evidence_needs_review',
+        content: { request: [{ role: 'user', text: '实际送审材料' }], response: '<script>实际回复</script>' },
+      })
+    }
     const stage = new URL(url, 'https://fixture.invalid').searchParams.get('stage')
     assert.equal(url, `/api/v1${path}/prechecks/batch%2Ftest/stage-detail?stage=${stage}`)
     return Response.json(stage === 'deepseek' ? deepseek : { stage, requestCount: 0, items: [], requests: [] })
@@ -166,12 +172,15 @@ test('各时间线节点可展开，逐项只显示服务端归属的请求次�
     jump.props.onClick()
     const focusedRequest = find(panel, node => node.props.id === jump.props['aria-controls'])
     assert.equal(focusedRequest.focused, true)
+    await setImmediate()
+    assert.match(readableText(focusedRequest), /实际送审材料.*<script>实际回复<\/script>/s)
+    assert.equal(find(focusedRequest, node => node.type === 'script'), undefined)
     assert.match(readableText(focusedRequest), /call-retry.*第 2 次/s)
     assert.match(readableText(panel), /材料对照.*复用代码预核结果/s)
     assert.match(readableText(panel), /文档识别.*代码.*0 次.*AI 请求记录 · 3 次/s)
     assert.match(readableText(panel), /第 2 次.*1\.25 秒.*超时.*证据待复核/s)
-    assert.match(readableText(panel), /system_name.*待人工核验.*待核验.*返回记录 1 条/s)
-    assert.match(readableText(panel), /call-other.*耗时未记录/s)
+    assert.match(readableText(panel), /system_name.*待人工核验.*待核验.*结构化发现 1 条/s)
+    assert.match(readableText(panel), /call-other.*耗时未记录.*结构化发现 0 条/s)
     assert.match(readableText(panel), /旧批次字段.*来源未记录.*次数未记录/s)
     assert.match(readableText(panel), /已发布结论.*系统名称发布结论.*已检查/s)
   }
