@@ -109,6 +109,9 @@ type Job struct {
 	InitialReview        *InitialReview               `json:"initialReview,omitempty"`
 	Issues               []filingaudit.Issue          `json:"-"`
 	IndustryType         string                       `json:"industryType,omitempty"`
+	Integrity            []PrecheckVerification       `json:"integrityProblems,omitempty"`
+	GapCodes             []string                     `json:"gapCodes,omitempty"`
+	CompletedWithGaps    bool                         `json:"completedWithGaps,omitempty"`
 }
 type Service struct {
 	pool          *pgxpool.Pool
@@ -324,6 +327,13 @@ func reply(w http.ResponseWriter, status int, job Job, err error) {
 		job.Coverage = &filingaudit.Coverage{Status: "unknown"}
 	}
 	job.Advice = recommendReview(job)
+	// 带缺口完成是独立状态，避免下游只读 status 把残缺结果当成完整结论。
+	if job.Status == "succeeded" && job.Coverage != nil {
+		job.GapCodes = gapCodes(job.Coverage.Gaps)
+		job.CompletedWithGaps = len(job.Coverage.Gaps) > 0 || job.Coverage.Status != "complete"
+	}
+	// 对外输出前做一次只读自洽校验，让投影漂移在响应里可见而不是靠人工比对。
+	job.Integrity = VerifyPrecheck(job)
 	httpx.JSON(w, status, job)
 }
 
@@ -408,6 +418,7 @@ func (s *Service) completePrecheck(ctx context.Context, run *aiExecution, findin
 	if result.failure != "" {
 		status = "failed"
 	}
+	s.verifyBeforePublish(run, status, findings, result)
 	query := `UPDATE filing_prechecks SET status=$3,finished_at=clock_timestamp(),findings=$4,
 		check_results=$5,check_source=$6,check_profile=$7,failure=$8,fallback_reason=$9,unit_fingerprint=$10,
 		stage_durations_ms=$11,audit_coverage=$12,audit_issues=$13,industry_type=$14,
@@ -780,7 +791,7 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 			case errors.Is(modelErr, filingaudit.ErrModelTokenBudget):
 				reason = "已达到整案模型预算，剩余 Token 不足以发送待核请求"
 			}
-			batch.Coverage.Add(filingaudit.Document{}, "模型请求预算", reason+"。未执行的核验项待复核。")
+			batch.Coverage.AddKind(filingaudit.GapKindBudgetSkipped, filingaudit.Document{}, "模型请求预算", reason+"。未执行的核验项待复核。")
 			return contentResult{checks: batch.Checks, source: "deepseek",
 				fallback: reason + "。已保留核验结果，请复核未完成项。"}, nil
 		}
@@ -801,7 +812,7 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 				if reason == "" {
 					reason = "部分审核规则未获得可核验的模型结果"
 				}
-				batch.Coverage.Add(filingaudit.Document{}, "模型审核", reason)
+				batch.Coverage.AddKind(filingaudit.GapKindModelIncomplete, filingaudit.Document{}, "模型审核", reason)
 			}
 			if errors.Is(modelErr, filingaudit.ErrSummaryBudgetExhausted) {
 				fallback = "汇总终审达到累计时间上限，已保留核验结果。请复核未完成项。"
@@ -847,7 +858,7 @@ func salvageReviewAfterPanic(result contentResult) contentResult {
 	if result.coverage == nil {
 		result.coverage = &filingaudit.Coverage{Status: "partial"}
 	}
-	result.coverage.Add(filingaudit.Document{}, "审核后处理", "后处理异常，覆盖与问题发布未完成")
+	result.coverage.AddKind(filingaudit.GapKindExecutionFailed, filingaudit.Document{}, "审核后处理", "后处理异常，覆盖与问题发布未完成")
 	result.failure = "审核后处理异常，已保留已完成的核验结果，请按覆盖缺口复核。"
 	return result
 }

@@ -124,7 +124,7 @@ func (d *DeepSeek) followupDocuments(ctx context.Context, files []reviewedDocume
 					if batch.Coverage == nil {
 						batch.Coverage = &Coverage{}
 					}
-					batch.Coverage.Add(file.doc, "跨材料比对", gap.Error())
+					batch.Coverage.AddKind(GapKindModelIncomplete, file.doc, "跨材料比对", gap.Error())
 				}
 				if len(checks) != 0 {
 					files[index].checks = checks
@@ -138,7 +138,7 @@ func (d *DeepSeek) followupDocuments(ctx context.Context, files []reviewedDocume
 						if batch.Coverage == nil {
 							batch.Coverage = &Coverage{Status: "complete"}
 						}
-						batch.Coverage.Add(file.doc, "图像关联续审", "已保留视觉观察，相关规则仍需核验")
+						batch.Coverage.AddKind(GapKindModelIncomplete, file.doc, "图像关联续审", "已保留视觉观察，相关规则仍需核验")
 					}
 					continue
 				}
@@ -184,7 +184,7 @@ func recordImageObservationGaps(batch *BatchResult, doc Document, err error) err
 		batch.Coverage = &Coverage{Status: "complete"}
 	}
 	for _, gap := range gaps.failures {
-		batch.Coverage.Add(doc, gap.location, ModelFailureMessage(gap.reason))
+		batch.Coverage.AddKind(GapKindModelIncomplete, doc, gap.location, ModelFailureMessage(gap.reason))
 		if IsRetryableReviewGap(gap.reason) || IsReviewTimeout(gap.reason) {
 			batch.recoverableGap = errors.Join(batch.recoverableGap, modelIncomplete)
 		}

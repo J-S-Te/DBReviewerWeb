@@ -10,10 +10,10 @@ func InitialAuditReview(docs []Document, plan []AuditSubcheck) (*Coverage, []Iss
 	recordRequiredFieldGaps(coverage)
 	for _, doc := range docs {
 		if doc.UnreadableReason != "" {
-			coverage.Add(doc, "", doc.UnreadableReason)
+			coverage.AddKind(GapKindUnreadable, doc, "", doc.UnreadableReason)
 		}
 	}
-	coverage.Add(Document{}, "材料内容与跨材料比对", "未完成的规则由后台继续审核")
+	coverage.AddKind(GapKindModelIncomplete, Document{}, "材料内容与跨材料比对", "未完成的规则由后台继续审核")
 
 	checks := make([]Result, len(catalog))
 	for i, rule := range catalog {

@@ -266,7 +266,8 @@ func verifyIndependentReviewPeak(t *testing.T, input string, limit int32, docume
 		keys[index] = "document-" + strconv.Itoa(index)
 	}
 	store := memoryReviewCheckpoints{results: make(map[string]BatchResult)}
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	// race 检测下串行回环请求会放大耗时，deadline 留出足够余量。
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	progress := func(string, []MaterialReview, int) error { return nil }
 	for range 2 {

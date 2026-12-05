@@ -282,7 +282,7 @@ func (d *DeepSeek) AssessWithCheckpoints(ctx context.Context, docs []Document, u
 			return batch, errors.Join(ErrSummaryIncomplete, err)
 		}
 		batch.Coverage = &Coverage{Status: "complete"}
-		batch.Coverage.Add(Document{}, "主材料及附件独立审核", "部分独立审核规则仍未完成，已保留可核验的材料结论")
+		batch.Coverage.AddKind(GapKindModelIncomplete, Document{}, "主材料及附件独立审核", "部分独立审核规则仍未完成，已保留可核验的材料结论")
 	} else if err != nil && (!errors.Is(err, ErrNoEvidence) || !hasReviewedChecks) {
 		if hasReviewedChecks {
 			batch.Checks = retainedTimedOutChecks(reviewed)

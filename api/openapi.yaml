@@ -18973,6 +18973,10 @@ components:
                   fileName: {type: string}
                   scopeId: {$ref: "#/components/schemas/FilingAuditMaterialScope"}
                   location: {type: string}
+                  kind:
+                    type: string
+                    description: 缺口类别，供下游按类别分流
+                    enum: [unreadable, no_text_layer, visual_unverified, field_unverified, model_incomplete, budget_skipped, execution_failed]
                   reason: {type: string}
                   subcheckRuleId: {type: string}
                   subcheckKey: {type: string}
@@ -18981,6 +18985,27 @@ components:
                     pattern: '^[a-f0-9]{64}$'
                     description: 与规则和字段组合定位待核回执。无字段归属的缺口省略。
                   visualRecheck: {type: string, enum: [topology, unsupported]}
+        completedWithGaps:
+          type: boolean
+          description: 批次已结束但存在未完成核验范围时为真，下游不得当作完整结论
+        gapCodes:
+          type: array
+          description: 本批次实际出现的缺口类别，未分类缺口省略
+          items:
+            type: string
+            enum: [unreadable, no_text_layer, visual_unverified, field_unverified, model_incomplete, budget_skipped, execution_failed]
+        integrityProblems:
+          type: array
+          description: 离线自洽校验发现的投影不一致，正常结果为空
+          items:
+            type: object
+            additionalProperties: false
+            required: [code, message]
+            properties:
+              code: {type: string}
+              message: {type: string}
+              ruleId: {type: string}
+              issueId: {type: string}
         fallbackReason:
           type: string
           description: 等待自动续审、保留部分审核结果或执行本地规则时的说明

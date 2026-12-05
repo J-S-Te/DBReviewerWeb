@@ -38,11 +38,25 @@ const (
 	modelBeforeSendKey
 )
 
+// 未配置整案额度时使用的安全上限，避免一次预审无限外呼耗尽时间与费用。
+const (
+	defaultBatchModelCalls int64 = 96
+	defaultBatchTokens     int64 = 4_000_000
+)
+
 // ModelBatchLimits 用途 读取本次审核客户端配置的整案额度。
 // 参数 无。
-// 返回值 调用次数及 token 上限，零表示对应项目仅观测。
+// 返回值 调用次数及 token 上限；配置为 0 时改用安全上限而非不限量。
+// 约束 显式正数仍按配置执行，超额中断由调用方发布带缺口的结论。
 func (d *DeepSeek) ModelBatchLimits() ModelBatchLimits {
-	return ModelBatchLimits{Calls: d.config.MaxBatchModelCalls, Tokens: d.config.MaxBatchTokens}
+	limits := ModelBatchLimits{Calls: d.config.MaxBatchModelCalls, Tokens: d.config.MaxBatchTokens}
+	if limits.Calls == 0 {
+		limits.Calls = defaultBatchModelCalls
+	}
+	if limits.Tokens == 0 {
+		limits.Tokens = defaultBatchTokens
+	}
+	return limits
 }
 
 // WithModelRequestGate 用途 把一次实际供应商调用接入任务级持久预算。
