@@ -289,7 +289,7 @@ func (d *DeepSeek) requestDocumentGroup(ctx context.Context, doc Document, unit 
 	if doc.Kind == report {
 		specialty = reportPromptForGroup(group)
 	}
-	instructions := groupedSystemPrompt(singleMaterialAuditPrompt+documentReviewPrompt+specialty) + pendingAuditPrompt + singleMaterialScopePrompt
+	instructions := groupedSystemPrompt(auditSystemPrompt+documentReviewPrompt+specialty) + pendingAuditPrompt + singleMaterialScopePrompt
 	if len(local) != 0 {
 		instructions += localAuditScopePrompt
 	}
