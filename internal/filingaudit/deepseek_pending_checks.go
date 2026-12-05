@@ -56,29 +56,6 @@ func checkTargetsSources(check AuditSubcheck, sources []preparedSource) bool {
 	return false
 }
 
-// rulesForPending 用途 只保留本轮确实有待核动作的规则。
-// 参数 rules 为候选规则，pending 为按目标来源过滤后的待核动作。
-// 返回值 与 pending 的 ruleId 集合一致的规则，保持原顺序。
-func rulesForPending(rules []Rule, pending []ModelPendingCheck) []Rule {
-	keep := make(map[string]bool, len(pending))
-	for _, check := range pending {
-		keep[check.RuleID] = true
-	}
-	return slices.DeleteFunc(slices.Clone(rules), func(rule Rule) bool { return !keep[rule.ID] })
-}
-
-// partialRuleResults 用途 在窗口没有任何可核字段时保留明确的阶段待核，避免空 rules 请求。
-// 参数 rules 为当前窗口候选规则。
-// 返回值 单件范围的 manual 结果。
-func partialRuleResults(rules []Rule) []Result {
-	results := make([]Result, 0, len(rules))
-	for _, rule := range rules {
-		results = append(results, Result{RuleID: rule.ID, Status: "manual", SingleMaterial: true,
-			Message: "本轮材料范围不包含该审核点的必需字段，已留待对应材料或窗口。"})
-	}
-	return results
-}
-
 // ruleRelevantToSources 用途 判断规则级待核动作是否落在本轮材料范围。
 // 参数 ruleID 为规则，sources 为本次送审原文。
 // 返回值 无字段计划时为真；有计划时至少一个字段目标在本轮来源中。
@@ -105,9 +82,6 @@ func (d *DeepSeek) pendingAuditChecks(sources []preparedSource, rules []Rule, ph
 ) []ModelPendingCheck {
 	pending := make([]ModelPendingCheck, 0, len(rules))
 	for _, rule := range rules {
-		if !d.ruleRelevantToSources(rule.ID, sources) {
-			continue
-		}
 		if !slices.Contains(serverItems, rule.ID) {
 			pending = append(pending, ModelPendingCheck{
 				RuleID: rule.ID, CheckKey: rule.ID, Title: rule.Title, Action: phase,
