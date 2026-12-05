@@ -19,7 +19,8 @@ func reconcileUnitSelectionPublishedSummary(check *Result, rows [2]unitSelection
 	receipts []AuditSubcheck,
 ) {
 	if unitSelectionHasProofCard(check, rows[0]) && unitSelectionHasProofCard(check, rows[1]) {
-		reconcileJointUnitSelectionProof(check, rows, name, true)
+		checkedMarks := unitSelectionHasCheckedMark(rows[0], receipts) && unitSelectionHasCheckedMark(rows[1], receipts)
+		reconcileJointUnitSelectionProof(check, rows, name, name.text, checkedMarks)
 	}
 	for _, row := range rows {
 		if unitSelectionHasProofCard(check, row) && unitSelectionHasCheckedMark(row, receipts) {

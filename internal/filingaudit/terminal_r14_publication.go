@@ -20,7 +20,8 @@ func reconcileTerminalR14Summary(check *Result, coverage *Coverage, docs []Docum
 		occurrences++
 		matched = receipt.Status == "checked" && receipt.ScopeKey == actual[0].ScopeKey &&
 			len(receipt.Evidence) == len(actual[0].Evidence) &&
-			issueEvidenceMatches(receipt.Evidence, actual[0].Evidence, true)
+			issueEvidenceMatches(receipt.Evidence, actual[0].Evidence, true) &&
+			issueEvidenceMatches(actual[0].Evidence, receipt.Evidence, true)
 	}
 	if occurrences != 1 || !matched || !currentReportLevelSummaryInScope(check.Evidence, actual[0].Evidence) {
 		return

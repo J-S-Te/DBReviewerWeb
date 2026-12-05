@@ -21,6 +21,8 @@ var unitTypeProofRecap = regexp.MustCompile(`^(?:其是否正确)?(?:缺少|缺�
 var unitNamedTypeProofRecap = regexp.MustCompile(
 	`^(?:与)?单位名称(.+?)(?:是否属(?:于)?([\p{Han}]+?)缺少法人登记依据|的法人登记性质缺少对应依据)$`)
 var industryRecapStart = regexp.MustCompile(`^(?:备案表)?表一13(?:行业类别|行业类型)?(?:可见|仅见|勾选|实填)$`)
+var compactIndustryRecapStart = regexp.MustCompile(
+	`^(?:表一)?13(?:行业类别|行业类型)?(?:实际)?(?:仅勾选|勾选|实填|可见|仅见)?$`)
 var industryCountRecap = regexp.MustCompile(
 	`^(?:仅据本轮摘录无法确认是否另有勾选|本轮摘录未见其余选项无法确认是否仅勾选一项|其余分段未见勾选标记待核对是否仅此一项)$`)
 
@@ -119,7 +121,7 @@ func reconcileUnitSelectionTerminalSummary(check *Result, docs []Document, recei
 		readUnitSelectionRow(doc, tables[0], unitIndustrySelection),
 	}
 	joint := name.text != "" && unitSelectionReady(rows[0]) && unitSelectionReady(rows[1]) &&
-		reconcileJointUnitSelectionProof(check, rows, name, false)
+		reconcileJointUnitSelectionProof(check, rows, name, "", false)
 	for _, row := range rows {
 		if !unitSelectionReady(row) {
 			continue
@@ -179,28 +181,33 @@ func unitSelectionNameVerified(name identityFieldReading, receipts []AuditSubche
 }
 
 // reconcileJointUnitSelectionProof 用途 把合写的两个证据不足事项拆回各自物理栏。
-// 参数 check 为单位信息结果，rows 为同表两栏，name 为实际法人，published 为两栏主卡已出现。
+// 参数 check、rows、name 为单位信息结果、同表两栏和实际法人。
+// currentName 为已有主卡时可复用的已核法人，allowCompact 表示两栏另有选项回执。
 // 返回值 同法人两项的纯待核已经归并时为真。
 func reconcileJointUnitSelectionProof(check *Result, rows [2]unitSelectionRow, name identityFieldReading,
-	published bool,
+	currentName string, allowCompact bool,
 ) bool {
 	marks := []Evidence{rows[0].marks[0], rows[1].marks[0]}
 	unit, industry := unitSelectionComparisonText(marks[0].Quote), unitSelectionComparisonText(marks[1].Quote)
-	currentName := ""
-	if published {
-		currentName = name.text
-	}
 	matches := func(text string) bool {
 		parts := jointUnitSelectionProofForName(text, currentName)
-		return len(parts) == 4 && parts[1] == unit && parts[2] == industry && parts[3] == comparable(name.text)
+		if len(parts) == 4 && parts[1] == unit && parts[2] == industry && parts[3] == comparable(name.text) {
+			return true
+		}
+		return allowCompact && compactJointUnitSelectionProof(text, unit, industry, currentName)
 	}
-	lines := protectionMessageLines(check.Message)
-	remaining := slices.DeleteFunc(slices.Clone(lines), matches)
 	findings := slices.DeleteFunc(slices.Clone(check.findings), func(finding reviewFinding) bool {
 		return finding.ForRule == "" && finding.TerminalIdentity == "" && finding.Source != "human" &&
+			terminalUnitSubjectMatches(finding.Subject, name) &&
 			(finding.Field == "" || unitSelectionFieldMatches(finding.Field, rows[0].field) ||
 				unitSelectionFieldMatches(finding.Field, rows[1].field)) &&
 			matches(finding.Text) && unitSelectionProofRefs(finding.Evidence, marks, name)
+	})
+	lines := protectionMessageLines(check.Message)
+	remaining := slices.DeleteFunc(slices.Clone(lines), func(line string) bool {
+		return matches(line) && !slices.ContainsFunc(findings, func(finding reviewFinding) bool {
+			return auditIssueTextKey(finding.Text) == auditIssueTextKey(line)
+		})
 	})
 	if len(remaining) == len(lines) && len(findings) == len(check.findings) {
 		return false
@@ -210,6 +217,29 @@ func reconcileJointUnitSelectionProof(check *Result, rows [2]unitSelectionRow, n
 	})
 	check.Message, check.findings = strings.Join(remaining, "\n"), findings
 	return true
+}
+
+// compactJointUnitSelectionProof 用途 用两个同表勾选识别省略第二个表名的合写复述。
+// 参数 text 为摘要原句，unit、industry、name 为本批已核选项和同表法人。
+// 返回值 字段编号、原件选项、法人和两项缺证原因均对应时为真。
+func compactJointUnitSelectionProof(text, unit, industry, name string) bool {
+	if name == "" || unit == "" || industry == "" {
+		return false
+	}
+	text = unitSelectionComparisonText(auditIssueTextKey(text))
+	unitLead, rest, hasUnit := strings.Cut(text, unit)
+	industryLead, rest, hasIndustry := strings.Cut(rest, industry)
+	if !hasUnit || !unitTypeRecapStart.MatchString(unitLead) ||
+		!hasIndustry || !compactIndustryRecapStart.MatchString(industryLead) {
+		return false
+	}
+	lead, reason, identified := strings.Cut(rest, comparable(name))
+	if lead == "缺" {
+		lead = "缺少"
+	}
+	return identified && unitSelectionMissingProofPrefix(lead) &&
+		strings.Contains(reason, "登记") && strings.Contains(reason, "行业") &&
+		unitSelectionReviewReason(lead+reason)
 }
 
 var conditionalUnitSelectionAdvice = regexp.MustCompile(

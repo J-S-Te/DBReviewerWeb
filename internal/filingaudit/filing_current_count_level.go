@@ -180,7 +180,7 @@ var missingR14Summary = regexp.MustCompile(`^(?:` + r14SummaryReport + `(?:的)?
 
 var r14ExcerptEvidenceGap = regexp.MustCompile(`^` + r14SummaryReport + `(?:的)?` +
 	r14SummaryGrade + `(?:尚)?(?:未|没有)(?:在|从)?(?:本轮|本次|当前)?(?:摘录|引文|材料片段)(?:中|内)?` +
-	`(?:出现|呈现|提供|定位|找到|读到|检出|列出)$`)
+	`(?:出现|呈现|提供|给出|定位|找到|读到|检出|列出)$`)
 var r14UnableToCompareCountGrade = regexp.MustCompile(
 	`^无法(?:判断|核对|确认|比对)(?:是否)?与(?:备案表)?表一14(?:的|中)?(第[一二三四五1-5]级)(?:=|为)?1(?:个)?(?:是否)?(?:一致|相符)$`)
 
@@ -202,6 +202,11 @@ var pendingR14Summary = regexp.MustCompile(`^(?:` + r14SummaryItem +
 
 var r14FollowFormComparison = regexp.MustCompile(
 	`^与表一14(?:实填|所填)?(?:第[一二三四五1-5]级|分项等级)?比对$`)
+
+var sameSentenceR14CountComparison = regexp.MustCompile(
+	`^(?:仍|尚)?(?:待|需|请)(?:人工)?(?:核对|核实|确认|比对)(?:其|该等级|最终等级)?` +
+		`(?:是否)?与(?:备案表)?表一14(?:中)?(?:实填|填写|填|数量为)1(?:个)?(?:的|所对应的)` +
+		`(第[一二三四五1-5]级)(?:是否)?(?:一致|相符|同级)$`)
 
 var sameSentenceR14FormLevel = regexp.MustCompile(
 	`^(?:备案表)?表一14(?:中)?(?:本次(?:唯一|同一)(?:定级)?对象|实填1的级别)(?:为|是)(第[一二三四五1-5]级)$`)
@@ -364,7 +369,8 @@ func removeSettledR14SentenceClauses(sentence, formLevel string) string {
 		if settled[i] || dependent[i] ||
 			followsLevel && (sameSentenceR14Comparison.MatchString(plain) || r14FollowFormComparison.MatchString(plain) ||
 				r14ClauseHasLevel(sameSentenceR14UniqueComparison, plain, formLevel) ||
-				r14ClauseHasLevel(r14UnableToCompareCountGrade, plain, formLevel)) {
+				r14ClauseHasLevel(r14UnableToCompareCountGrade, plain, formLevel) ||
+				r14ClauseHasLevel(sameSentenceR14CountComparison, plain, formLevel)) {
 			continue
 		}
 		if i+1 < len(parts) && settled[i+1] &&
