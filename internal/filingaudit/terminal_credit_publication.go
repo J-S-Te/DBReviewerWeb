@@ -7,14 +7,14 @@ import (
 )
 
 var terminalCreditSubject = regexp.MustCompile(
-	`^(?:(?:备案表)?表一02)?(?:单位)?(?:统一社会)?信用代码(?:实填|填报|填写|填|为)?$|^信用代码表一02(?:实填|填报|填写|填|为)?$`)
+	`^(?:(?:备案表)?表一02)?(?:单位)?(?:统一社会)?信用代码(?:实填|填报|填写|填)?(?:为)?$|^信用代码表一02(?:实填|填报|填写|填)?(?:为)?$`)
 var terminalCreditComparisonHeading = regexp.MustCompile(
 	`^(?:单位)?(?:统一社会)?信用代码(?:与|和)(?:本地)?单位名录不一致备案表实填$`)
 var terminalCreditMismatchTerms = regexp.MustCompile(`(?:逐位)?(?:不一致|不相符|不符|不同)`)
 var terminalCreditFollowupTerms = regexp.MustCompile(
-	`^(?:且|并|两值|代码|现有|差异|较大|材料|提供|未|没有|登记查询值|登记依据|登记结果|` +
-		`登记信息|根据|无法|需|需要|请|确认|核实|核对|同一|正确|真实|究竟|哪一方|哪一个|哪一值|为|以|` +
-		`准|法人|信用代码|统一社会信用代码|代码|后|进行|统一|更正|修改|对应|记录|相关|有效|该)+$`)
+	`^(?:且|并|两值|代码|现有|差异|较大|材料|提供|未|没有|登记查询值|登记查询结果|登记依据|登记结果|外部|缺|` +
+		`登记信息|根据|无法|需|需要|请|确认|核实|核对|同一|正确值|正确|真实|待|究竟|哪一方|哪一个|哪一值|为|以|` +
+		`准|法人|信用代码|统一社会信用代码|代码|后|进行|同步|统一|更正|修改|对应|记录|相关|有效|该)+$`)
 
 // reconcileTerminalFilingCredit 用途 用同一实填值格和目录值回执发布唯一的信用代码差异。
 // 参数 check 为单位信息结果，docs 为原件，receipts 为本次审核的确定性字段回执。
@@ -32,7 +32,8 @@ func reconcileTerminalFilingCredit(check *Result, docs []Document, receipts []Au
 	if !unitSelectionNameVerified(name, receipts) {
 		name = identityFieldReading{}
 	}
-	reconcileTerminalCreditClaims(check, receipt, values, name)
+	heading := terminalCreditHeading(doc, receipt.Evidence[0])
+	reconcileTerminalCreditClaims(check, receipt, values, name, heading)
 }
 
 // currentCreditDiscrepancy 用途 校验审批回执明确引用了本案表一02的真实实填代码。
@@ -62,15 +63,15 @@ func currentCreditDiscrepancy(doc Document, receipts []AuditSubcheck) (AuditSubc
 }
 
 // reconcileTerminalCreditClaims 用途 从说明与结构化结果归并同一已证实的信用代码事实。
-// 参数 check 为单位规则，receipt、values 为本地核对结果和实际值，name 为同表且已核的名称。
+// 参数 check 为单位规则，receipt、values 为本地核对结果和双方值，name、heading 为同表已核名称及同行题签。
 // 返回值 无。只有使用同值格、同名录值的单一差异会被本地回执替代。
 func reconcileTerminalCreditClaims(check *Result, receipt AuditSubcheck, values issueCreditDifference,
-	name identityFieldReading,
+	name identityFieldReading, heading Evidence,
 ) {
 	proof := receipt.Evidence[0]
 	sameClaim := func(text string, refs []Evidence) bool {
 		return terminalCreditClaimValues(text, receipt.Evidence) == values &&
-			terminalCreditClaimScope(refs, proof, name) && terminalCreditOnlyMismatch(text)
+			terminalCreditClaimScope(refs, proof, name, heading) && terminalCreditOnlyMismatch(text)
 	}
 	lines := protectionMessageLines(check.Message)
 	remaining := slices.DeleteFunc(slices.Clone(lines), func(line string) bool {
@@ -79,6 +80,7 @@ func reconcileTerminalCreditClaims(check *Result, receipt AuditSubcheck, values 
 	check.Message = strings.Join(remaining, "\n")
 	check.findings = slices.DeleteFunc(slices.Clone(check.findings), func(finding reviewFinding) bool {
 		if finding.Source == "human" || finding.ForRule != "" || finding.TerminalIdentity != "" ||
+			!terminalUnitSubjectMatches(finding.Subject, name) ||
 			(finding.Kind != "defect" && finding.Kind != "pending" && finding.Kind != "compare") ||
 			(finding.Field != "" && finding.Field != receipt.Key) {
 			return false
@@ -127,12 +129,12 @@ func terminalCreditClaimValues(text string, proof []Evidence) issueCreditDiffere
 }
 
 // terminalCreditClaimScope 用途 校验唯一差异的实际代码格和允许引用的同法人背景。
-// 参数 refs 为事项证据，proof 为表一02真实值格，name 为同份表的一致名称。
+// 参数 refs 为事项证据，proof 为表一02真实值格，name、heading 为同份表已核名称和同行题签。
 // 返回值 证据含代码格且无其他主体或独立原件证据时为真。
-func terminalCreditClaimScope(refs []Evidence, proof Evidence, name identityFieldReading) bool {
+func terminalCreditClaimScope(refs []Evidence, proof Evidence, name identityFieldReading, heading Evidence) bool {
 	found := false
 	for _, ref := range refs {
-		if issueTextCites([]Evidence{ref}, proof) {
+		if issueTextCites([]Evidence{ref}, proof) || citesTerminalCreditHeading(ref, heading, proof) {
 			found = true
 			continue
 		}
