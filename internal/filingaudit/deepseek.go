@@ -54,6 +54,7 @@ type DeepSeek struct {
 	endpoint           string
 	client             *http.Client
 	slots              chan struct{}
+	reviewLimit        int
 	provider           *providerAdmission
 	localAuditPlan     []AuditSubcheck
 	windowWork         *exactReviewWork[BatchResult]

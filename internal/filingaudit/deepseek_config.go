@@ -184,8 +184,11 @@ func readDeepSeekConfig(source io.Reader) (deepSeekFile, error) {
 
 // independentReviewLimit 用途 读取单批独立审核可并行执行的模型请求数。
 // 参数 无。
-// 返回值 已配置的名额，未配置时为现行默认名额。
+// 返回值 本批已按材料量确定的名额；尚未确定时为配置的固定名额，未配置时为现行默认名额。
 func (d *DeepSeek) independentReviewLimit() int {
+	if d.reviewLimit > 0 {
+		return d.reviewLimit
+	}
 	if d.config.IndependentReviewConcurrency == 0 {
 		return maxConcurrentModelRequests
 	}

@@ -189,7 +189,7 @@ PDF 文字提取需要应用进程的 `PATH` 包含 Poppler 的 `pdfinfo`、`pdf
 
 - `model` 使用 `deepseek-flash`，对应 DeepSeek-V4.1-Flash。
 - `reasoning_effort` 是终审使用的推理上限，内置默认 `high`。单件审核和跨材料核对可用 `document_reasoning_effort` 指定上限，省略时沿用前者。简单的单件字段核对可关闭思考，常规比对使用 `low`，复杂语义用 `high`，单独核对安全保护等级时可使用配置允许的 `max`。
-- `independent_review_concurrency` 设置每批独立审核可同时发出的请求数，省略或写 0 时为 2，支持 1–4。 备案表、定级报告及各自分组共享该名额。跨材料比对和终审沿用各自的调度，全局并发上限仍由 `global_model_concurrency` 控制。
+- `independent_review_concurrency` 设置每批独立审核可同时发出的请求数。省略或写 0 时按本批备案表和定级报告的文字量自动确定：两份合计不超过 48 KiB 用 2 路，不超过 128 KiB 用 3 路，更多用 4 路。也可固定为 1–4。 备案表、定级报告及各自分组共享该名额。跨材料比对和终审沿用各自的调度，全局并发上限仍由 `global_model_concurrency` 控制。模型服务返回请求过多时整批会延后续审，调高并发前须确认服务可承受。
 - `max_tokens` 是通用输出额度，默认 16384。可用 `report_max_tokens`、`summary_max_tokens` 覆盖报告和终审额度，适用于分组请求。通用额度为 16384 且未指定 `summary_max_tokens` 时，`max` 档的安全保护等级单项终审首发最多使用 32768 token，并受重试额度限制。输出截断时的默认重试额度为 65536，可配置 `retry_max_tokens`。
 - `max_batch_model_calls` 和 `max_batch_tokens` 分别限制同一次备案任务的实际模型调用次数和 token 预算，省略或写 0 时对应上限不开启。预算跨续审领取保留。聊天请求按请求文本的 Unicode 字符数近似输入量，再加输出上限预留，若供应商提供用量回执则按真实输入与完成用量结算。OCR 只占一次调用额度。达到上限后保留已核验的证据和问题，未完成范围继续显示为待核实。
 - `reuse_verified_grade_evidence` 默认关闭。启用后，跨材料等级组可以使用双方单件已引用、对象相同且口径明确的表三 03 和报告 R14 最终等级。已有本地字段回执继续沿用。等级或对象冲突时走原取证路径，分项、矩阵、论证及独立终审照常执行。

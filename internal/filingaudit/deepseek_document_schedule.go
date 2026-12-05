@@ -27,6 +27,26 @@ type documentGroupOutcome struct {
 	err      error
 }
 
+// independentReviewAutoLimit 用途 未配置固定名额时，按本批主材料的文字量决定单件独立审核的并行请求数。
+// 参数 docs 为本批备案表和定级报告。
+// 返回值 材料越多越高的名额，最高为主线允许配置的四路；调高前须确认模型服务能承受，限流会使整批延后续审。
+func independentReviewAutoLimit(docs []Document) int {
+	volume := 0
+	for _, doc := range docs {
+		for _, line := range doc.Lines {
+			volume += len(line.Text)
+		}
+	}
+	switch {
+	case volume > 128<<10:
+		return 4
+	case volume > 48<<10:
+		return 3
+	default:
+		return maxConcurrentModelRequests
+	}
+}
+
 // assessDocumentRuleGroups 用途 并行受理同件独立规则组，实际请求共用本批模型名额。
 // 参数 ctx、store、scope 为任务、检查点和材料范围，groups、limit、progress、assess 为规则组、独审名额、进度和审核器。
 // 返回值 按规则目录合并的结论及错误，只有通过校验的覆盖会进入下一阶段。
