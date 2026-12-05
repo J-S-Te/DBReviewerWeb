@@ -2,6 +2,7 @@ package precheck
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -418,24 +419,71 @@ func (s *Service) completePrecheck(ctx context.Context, run *aiExecution, findin
 
 	industry := strings.TrimSpace(result.industryType)
 	if status != "succeeded" || result.source != "deepseek" || industry == "" || industry == "待核实" {
-		_, err := s.pool.Exec(ctx, query, args...)
+		tag, err := s.pool.Exec(ctx, query, args...)
+		if err == nil && tag.RowsAffected() > 0 && status == "succeeded" {
+			s.migrateIssueReviews(ctx, run, result.issues)
+		}
 		return err
 	}
-	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+	saved := false
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		var eligible bool
 		err := tx.QueryRow(ctx, filingIndustryCandidate, run.filing, run.revision, run.policy).Scan(&eligible)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
 		tag, err := tx.Exec(ctx, query, args...)
-		if err != nil || !eligible || tag.RowsAffected() == 0 {
+		if err != nil {
 			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return nil
+		}
+		saved = true
+		if !eligible {
+			return nil
 		}
 		_, err = tx.Exec(ctx, `UPDATE business_cases SET industry_type=$2 WHERE id=$1 AND industry_type=''`,
 			run.filing, industry)
 		return err
 	})
+	if err == nil && saved {
+		s.migrateIssueReviews(ctx, run, result.issues)
+	}
+	return err
 }
+
+// migrateIssueReviews 用途 在同一材料版本重审完成后，把上一批次已保存的人工意见迁移到新批次。
+// 参数 ctx、run 为当前批次，issues 为新批次发布的机器问题。
+// 返回值 无；迁移失败只记录告警，不影响审核结果发布。
+func (s *Service) migrateIssueReviews(ctx context.Context, run *aiExecution, issues []filingaudit.Issue) {
+	if run == nil || len(issues) == 0 {
+		return
+	}
+	raw, err := json.Marshal(issues)
+	if err != nil {
+		slog.Warn("备案预审人工意见迁移未完成", "filingId", run.filing, "jobId", run.job, "error", err)
+		return
+	}
+	if _, err = s.pool.Exec(ctx, migrateIssueReviewsSQL, run.job, run.filing, run.revision, string(raw)); err != nil {
+		slog.Warn("备案预审人工意见迁移未完成", "filingId", run.filing, "jobId", run.job, "error", err)
+	}
+}
+
+const migrateIssueReviewsSQL = `INSERT INTO filing_precheck_issue_reviews
+	(filing_id,job_id,issue_id,material_revision,version,decision,remark,issue,reviewer_id,reviewer_name,reviewed_at)
+SELECT DISTINCT ON (r.issue_id)
+	r.filing_id,$1,r.issue_id,r.material_revision,r.version,r.decision,r.remark,r.issue,r.reviewer_id,r.reviewer_name,r.reviewed_at
+FROM filing_precheck_history h
+JOIN filing_precheck_issue_reviews r ON r.filing_id=h.filing_id AND r.job_id=h.id
+WHERE h.filing_id=$2 AND h.revision=$3 AND h.status='succeeded'
+  AND h.id=(SELECT id FROM filing_precheck_history
+	WHERE filing_id=$2 AND revision=$3 AND status='succeeded'
+	ORDER BY created_at DESC,id DESC LIMIT 1)
+  AND EXISTS (SELECT 1 FROM jsonb_array_elements($4::jsonb) AS item
+	WHERE item->>'issueId'=r.issue_id)
+ORDER BY r.issue_id,r.version DESC
+ON CONFLICT DO NOTHING`
 
 // scheduleReviewContinuation 用途 保留同一批次的阶段进度和已有审核检查点，并退避等待续审。
 // 参数 ctx、run、durations 为后台上下文、现有领取凭据及阶段耗时，reason 为续审原因。

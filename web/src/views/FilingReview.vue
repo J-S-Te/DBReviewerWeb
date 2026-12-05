@@ -65,7 +65,7 @@ onBeforeUnmount(() => request?.abort())
       {{ precheck.failure }} <button type="button" class="text-action" @click="precheck.refresh">重试</button>
     </p>
     <p v-else-if="precheck.job?.stale" class="form-message warning-message" role="status">
-      材料或规则已更新，请返回备案详情重新预审。
+      该批次按当时规则冻结；材料未变化时仍可继续保存逐条人工意见，新规则下的结论请重新预审。
     </p>
     <p v-else-if="precheck.loading || precheck.job?.status === 'queued' || precheck.job?.status === 'running'"
       class="hint-row" role="status">正在读取或等待预审结果…</p>
@@ -76,8 +76,8 @@ onBeforeUnmount(() => request?.abort())
     <FilingMaterialReview :path="path" :revision="revision" :attachments="attachments"
       :checks="precheck.checks" :source="precheck.job?.checkSource" :focus-evidence="precheckFocusEvidence(precheck.job, route.query.focus)?.evidence"
       :focus-review-range="precheckFocusEvidence(precheck.job, route.query.focus)?.reviewRange"
-      :job-id="precheck.checks?.length ? precheck.job?.id : undefined"
-      :can-review-issues="precheck.job?.status === 'succeeded' && !precheck.job.stale"
+      :job-id="precheck.job?.status === 'succeeded' ? precheck.job?.id : undefined"
+      :can-review-issues="precheck.job?.status === 'succeeded'"
       @refresh="precheck.refresh(); load()" />
   </PrecheckPanel>
 </template>

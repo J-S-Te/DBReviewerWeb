@@ -251,7 +251,7 @@ func assertFilingContentPrecheck(t *testing.T, db *pgxpool.Pool, hit requestAcce
 	}
 	hit(county, "GET", base+other+"/prechecks/"+job.ID, nil, 404)
 	assertConsolidatedFilingIssueReview(t, db, hit, county, own, job.ID, reviewer)
-	assertFilingIssueReviews(t, hit, county, own, other, job)
+	assertFilingIssueReviews(t, db, hit, county, own, other, job)
 	assertArchivedReportDateReviewLocation(t, db, hit, county, own, job.ID)
 	assertArchivedDOCXIssueReviewLocations(t, db, hit, county, own, job.ID)
 }
@@ -395,9 +395,9 @@ func assertFilingMaterialReview(t *testing.T, hit requestAccess, county, city *h
 }
 
 // assertFilingIssueReviews 用途 验证同一备案的逐条复核及历史归档可从真实接口读取。
-// 参数 t、hit、county、own、other、job 为测试、路由、会话、两个备案及完成任务。
+// 参数 t、db、hit、county、own、other、job 为测试、隔离数据库、路由、会话、两个备案及完成任务。
 // 返回值 无。
-func assertFilingIssueReviews(t *testing.T, hit requestAccess, county *http.Cookie, own, other string, job precheck.Job) {
+func assertFilingIssueReviews(t *testing.T, db *pgxpool.Pool, hit requestAccess, county *http.Cookie, own, other string, job precheck.Job) {
 	t.Helper()
 	base := "/api/v1/filings/" + own + "/prechecks"
 	path := base + "/" + job.ID + "/issues"
@@ -430,6 +430,33 @@ func assertFilingIssueReviews(t *testing.T, hit requestAccess, county *http.Cook
 		"decision": "confirmed", "remark": "逐条核实原件"}
 	hit(county, "PUT", path+"/"+issue+"/review", decision, 200)
 	hit(county, "PUT", path+"/"+issue+"/review", decision, 409)
+	// 规则或档案指纹变化后，冻结批次仍可继续保存人工意见；材料版本未变。
+	var frozenIssue string
+	for _, item := range page.Items {
+		if item.IssueID != issue && item.RuleID != "" && item.Status == "pending" {
+			frozenIssue = item.IssueID
+			break
+		}
+	}
+	if frozenIssue == "" {
+		t.Fatal("没有可复核的第二条机器问题")
+	}
+	var originalProfile string
+	if err := db.QueryRow(t.Context(), `SELECT check_profile FROM filing_prechecks
+		WHERE filing_id=$1 AND id=$2`, own, job.ID).Scan(&originalProfile); err != nil {
+		t.Fatalf("读取批次档案指纹：%v", err)
+	}
+	if _, err := db.Exec(t.Context(), `UPDATE filing_prechecks SET check_profile='frozen-profile'
+		WHERE filing_id=$1 AND id=$2`, own, job.ID); err != nil {
+		t.Fatalf("模拟规则版本变化：%v", err)
+	}
+	frozen := map[string]any{"materialRevision": page.MaterialRevision, "expectedVersion": 0,
+		"decision": "dismissed", "remark": "冻结批次复核"}
+	hit(county, "PUT", path+"/"+frozenIssue+"/review", frozen, 200)
+	if _, err := db.Exec(t.Context(), `UPDATE filing_prechecks SET check_profile=$3
+		WHERE filing_id=$1 AND id=$2`, own, job.ID, originalProfile); err != nil {
+		t.Fatalf("恢复批次档案指纹：%v", err)
+	}
 	manual := map[string]any{"materialRevision": page.MaterialRevision, "ruleId": "carried_data",
 		"attachmentId": attachmentID, "location": "第 2 段", "message": "人工补录的数据口径异常"}
 	hit(county, "POST", path, manual, 201)
