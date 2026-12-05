@@ -7,7 +7,7 @@ import (
 )
 
 var terminalCreditSubject = regexp.MustCompile(
-	`^(?:(?:备案表)?表一02)?(?:单位)?(?:统一社会)?信用代码(?:实填|填报|填写|填)?(?:为)?$|^信用代码表一02(?:实填|填报|填写|填)?(?:为)?$`)
+	`^(?:备案表)?(?:表一(?:02)?)?(?:单位)?(?:统一社会)?信用代码(?:实填|填报|填写|填)?(?:为)?$|^信用代码表一02(?:实填|填报|填写|填)?(?:为)?$`)
 var terminalCreditComparisonHeading = regexp.MustCompile(
 	`^(?:单位)?(?:统一社会)?信用代码(?:与|和)(?:本地)?单位名录不一致备案表实填$`)
 var terminalCreditMismatchTerms = regexp.MustCompile(`(?:逐位)?(?:不一致|不相符|不符|不同)`)
@@ -25,6 +25,8 @@ var terminalCreditEvidenceRequest = regexp.MustCompile(
 var terminalCreditDirectoryAdvice = regexp.MustCompile(
 	`^(?:如|若|如果)(?:本地|当前|单位|系统)?名录(?:有误|错误|不准确)(?:请|需|应)?` +
 		`(?:提交|补充|提供)(?:名录)?(?:更正|修改|修订)(?:说明|依据|凭证)$`)
+
+var terminalCreditNamedDirectory = regexp.MustCompile(`名录[[:space:]]*[“"「『]([^”"」』]+)[”"」』]`)
 
 // reconcileTerminalFilingCredit 用途 用同一实填值格和目录值回执发布唯一的信用代码差异。
 // 参数 check 为单位信息结果，docs 为原件，receipts 为本次审核的确定性字段回执。
@@ -82,12 +84,12 @@ func reconcileTerminalCreditClaims(check *Result, receipt AuditSubcheck, values 
 ) {
 	proof := receipt.Evidence[0]
 	verifiedSubject := name.text != "" || object != ""
-	sameClaim := func(text string, refs []Evidence, typed bool) bool {
+	sameClaim := func(text string, refs []Evidence, allowEvidenceRequest bool) bool {
 		return terminalCreditClaimValues(text, receipt.Evidence) == values &&
 			terminalCreditClaimScope(refs, proof, name, heading) &&
-			terminalCreditOnlyMismatch(text, verifiedSubject && typed)
+			terminalCreditDirectoryInScope(text, name.text, values.directory) &&
+			terminalCreditOnlyMismatch(text, allowEvidenceRequest)
 	}
-	typedMatch := false
 	var folded []string
 	check.findings = slices.DeleteFunc(slices.Clone(check.findings), func(finding reviewFinding) bool {
 		if !terminalCreditFindingInScope(finding, receipt.Key, name, object) {
@@ -98,17 +100,29 @@ func reconcileTerminalCreditClaims(check *Result, receipt AuditSubcheck, values 
 		if typed && !strings.Contains(text, "信用代码") {
 			text = "信用代码 " + text
 		}
-		redundant := sameClaim(text, finding.Evidence, typed)
+		redundant := sameClaim(text, finding.Evidence, verifiedSubject && typed)
 		if redundant {
 			folded = append(folded, auditIssueTextKey(finding.Text))
-			typedMatch = typedMatch || typed
 		}
 		return redundant
 	})
 	reconcileTerminalCreditSummary(check, verifiedSubject, folded, func(line string) bool {
-		return sameClaim(line, issueEvidence(check.Evidence, line, false), typedMatch)
+		return sameClaim(line, issueEvidence(check.Evidence, line, false), verifiedSubject)
 	})
 	publishTerminalCreditClaim(check, receipt, values)
+}
+
+// terminalCreditDirectoryInScope 用途 核对摘要明示的名录主体是否属于本次信用代码差异。
+// 参数 text 为核验说明，name 为已核法人名，directory 为当前名录代码。
+// 返回值 未明示其他名录主体，或所引内容确为当前法人名或名录代码时为真。
+func terminalCreditDirectoryInScope(text, name, directory string) bool {
+	for _, match := range terminalCreditNamedDirectory.FindAllStringSubmatch(text, -1) {
+		label := match[1]
+		if comparable(label) != comparable(name) && filingCreditCodeValue(label) != directory {
+			return false
+		}
+	}
+	return true
 }
 
 // terminalCreditFindingInScope 用途 检查当前机器意见是否可归入表一02的本案字段。
