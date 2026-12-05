@@ -96,3 +96,92 @@ func TestTerminalR14RespectsIndependentEvidenceAndCoverage(t *testing.T) {
 		})
 	}
 }
+
+// TestTerminalCreditHeadingUsesOnlySamePhysicalField 用途 验证题签归并依赖同实填格及同一份物理表。
+// 参数 t 为合成备案表、题签引用和 Word 行列边界测试上下文。
+// 返回值 无。
+func TestTerminalCreditHeadingUsesOnlySamePhysicalField(t *testing.T) {
+	const actual = "913000000000000001"
+	const directory = "913000000000000002"
+	for _, scenario := range []struct {
+		name    string
+		edit    func(*Evidence)
+		subject string
+		want    bool
+	}{
+		{"同一题签并引用实填", func(*Evidence) {}, "", true},
+		{"错误物理行", func(ref *Evidence) { ref.WordAnchor.Row++ }, "", false},
+		{"错误实填摘录", func(ref *Evidence) { ref.Quote += "0" }, "", false},
+		{"错误栏目位置", func(ref *Evidence) { ref.Location = "第 70 段" }, "", false},
+		{"另一材料范围", func(ref *Evidence) { ref.ScopeID = "另一份备案表" }, "", false},
+		{"另一主体", func(*Evidence) {}, "另一法人", false},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			doc := identityWordFixture(t, [][]string{
+				{"01", "单位名称", "合成测试单位"},
+				{"02", "统一社会信用代码", actual},
+			}, "合成系统")
+			plan := planIdentitySubchecks([]Document{doc}, Unit{Name: "合成测试单位", Code: directory})
+			credit := identityReceipt(t, plan, unitCreditField, "issue_found")
+			proof := credit.Evidence[0]
+			heading := terminalCreditHeading(doc, proof)
+			if heading.Location == "" || heading.Location == proof.Location {
+				t.Fatalf("题签必须是同一实体行中的另一位置：%+v", heading)
+			}
+			ref := heading
+			ref.Quote += " " + actual
+			scenario.edit(&ref)
+			checks := []Result{{RuleID: UnitInformationRuleID, Status: "fail", findings: []reviewFinding{{
+				Kind: "defect", Field: unitCreditField, Source: "deepseek", Subject: scenario.subject, Evidence: []Evidence{ref},
+				Text: "表一02填写为" + actual + "，系统名录单位代码为" + directory + "，二者不一致。",
+			}}}}
+			for range 2 {
+				ReconcileTerminalAuditSummary(checks, &Coverage{Subchecks: plan}, []Document{doc})
+			}
+			got := checks[0].findings
+			if (len(got) == 1) != scenario.want || !slices.ContainsFunc(got, func(item reviewFinding) bool {
+				return item.Source == "local_rules" && slices.Contains(item.Evidence, proof)
+			}) {
+				t.Fatalf("独立引文应保留，同一差异仅挂实填：%+v", got)
+			}
+		})
+	}
+}
+
+// TestPublishedUnitSelectionAbsorbsOnlyCheckedLegalProofAliases 用途 验证勾选回执别名可归回登记或行业主卡。
+// 参数 t 为所填勾选、同法人、不同法人及混写独立义务的测试上下文。
+// 返回值 无。
+func TestPublishedUnitSelectionAbsorbsOnlyCheckedLegalProofAliases(t *testing.T) {
+	doc := unitSelectionTestDoc("□")
+	docs := []Document{doc}
+	name := Unit{Name: "某银行"}
+	receipts := append(planIdentitySubchecks(docs, name), planUnitSelectionSubchecks(docs)...)
+	const typeNote = "表一12勾选“☑2政府机关”，缺少某银行法人登记性质依据，无法确认该选项是否正确。"
+	const industryNote = "表一13勾选“☑45卫生”，缺少某银行行业归属依据，无法确认该选项是否正确。"
+	model := []reviewFinding{
+		{Kind: "pending", Field: unitTypeSelection.key, Text: typeNote,
+			Evidence: []Evidence{doc.evidenceAt("第 4 段", "☑2政府机关")}},
+		{Kind: "pending", Field: unitIndustrySelection.key, Text: industryNote,
+			Evidence: []Evidence{doc.evidenceAt("第 7 段", "☑45卫生")}},
+		{Kind: "pending", Field: unitIndustrySelection.key, Text: strings.ReplaceAll(industryNote, "某银行", "另一法人"),
+			Evidence: []Evidence{doc.evidenceAt("第 7 段", "☑45卫生")}},
+		{Kind: "pending", Field: unitTypeSelection.key, Text: typeNote + "法人登记材料未附章。",
+			Evidence: []Evidence{doc.evidenceAt("第 4 段", "☑2政府机关")}},
+		{Kind: "pending", Field: unitIndustrySelection.key, Subject: "另一个单位", Text: industryNote,
+			Evidence: []Evidence{doc.evidenceAt("第 7 段", "☑45卫生")}},
+	}
+	withChecks := []Result{{RuleID: UnitInformationRuleID, Status: "manual", findings: slices.Clone(model)}}
+	withoutChecks := []Result{{RuleID: UnitInformationRuleID, Status: "manual", findings: slices.Clone(model)}}
+	ReconcileTerminalAuditSummary(withChecks, &Coverage{Subchecks: receipts}, docs)
+	ReconcileTerminalAuditSummary(withoutChecks, &Coverage{Subchecks: planIdentitySubchecks(docs, name)}, docs)
+	if len(withChecks[0].findings) != 5 ||
+		!slices.ContainsFunc(withChecks[0].findings, func(finding reviewFinding) bool {
+			return strings.Contains(finding.Text, "另一法人")
+		}) || !slices.ContainsFunc(withChecks[0].findings, func(finding reviewFinding) bool {
+		return strings.Contains(finding.Text, "未附章")
+	}) || !slices.ContainsFunc(withChecks[0].findings, func(finding reviewFinding) bool {
+		return finding.Subject == "另一个单位"
+	}) || len(withoutChecks[0].findings) != 7 {
+		t.Fatalf("只有已核本法人类别的单一缺证可以合并：%+v / %+v", withChecks, withoutChecks)
+	}
+}

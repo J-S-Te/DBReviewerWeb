@@ -16,7 +16,7 @@ const (
 	unitSelectionProofNotice
 )
 
-var unitTypeRecapStart = regexp.MustCompile(`^(?:备案表)?表一12(?:单位类型|单位类别)?(?:仅勾选|仅见|可见|实填)$`)
+var unitTypeRecapStart = regexp.MustCompile(`^(?:备案表)?表一12(?:单位类型|单位类别)?(?:仅勾选|勾选|仅见|可见|实填)$`)
 var unitTypeProofRecap = regexp.MustCompile(`^(?:其是否正确)?(?:缺少|缺乏)(?:可信)?法人登记依据$`)
 var unitNamedTypeProofRecap = regexp.MustCompile(
 	`^(?:与)?单位名称(.+?)(?:是否属(?:于)?([\p{Han}]+?)缺少法人登记依据|的法人登记性质缺少对应依据)$`)
@@ -35,7 +35,7 @@ var unquotedUnitReviewStart = regexp.MustCompile(`三者|的法人登记|的登�
 var unitProofReviewTerms = regexp.MustCompile(
 	`^(?:三者|这两项|两项|的|均|与|和|及|同一备案法人|备案法人|对应|实际所填|实际|是否正确|是否相符|是否一致|` +
 		`法人登记性质|登记性质|登记资料|登记信息|登记依据|法人登记|营业执照等|营业执照|登记|` +
-		`行业分类|行业材料|所属行业|所填行业|实际行业|行业依据|行业关联|行业归属|行业|资料|性质|依据|信息|` +
+		`行业分类|行业材料|所属行业|所填行业|实际行业|行业依据|行业关联|行业归属|行业|资料|性质|依据|信息|无法|该|本次|` +
 		`缺少|缺乏|不足|未见|尚缺|需|待核|待|请|应|按|依据|进一步|人工|核对|核查|核实|确认|勾选|选项)+$`)
 
 // jointUnitSelectionProofParts 用途 按字段、实际选项、法人和待核原因识别双字段复述。
@@ -130,7 +130,7 @@ func reconcileUnitSelectionTerminalSummary(check *Result, docs []Document, recei
 		}
 	}
 	if bound {
-		reconcileUnitSelectionPublishedSummary(check, rows, name)
+		reconcileUnitSelectionPublishedSummary(check, rows, name, receipts)
 	}
 }
 
