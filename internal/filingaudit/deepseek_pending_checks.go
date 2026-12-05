@@ -56,6 +56,15 @@ func checkTargetsSources(check AuditSubcheck, sources []preparedSource) bool {
 	return false
 }
 
+// rulesForPending 用途 只保留本轮确实有待核动作的规则。
+func rulesForPending(rules []Rule, pending []ModelPendingCheck) []Rule {
+	keep := make(map[string]bool, len(pending))
+	for _, check := range pending {
+		keep[check.RuleID] = true
+	}
+	return slices.DeleteFunc(slices.Clone(rules), func(rule Rule) bool { return !keep[rule.ID] })
+}
+
 // ruleRelevantToSources 用途 判断规则级待核动作是否落在本轮材料范围。
 // 参数 ruleID 为规则，sources 为本次送审原文。
 // 返回值 无字段计划时为真；有计划时至少一个字段目标在本轮来源中。

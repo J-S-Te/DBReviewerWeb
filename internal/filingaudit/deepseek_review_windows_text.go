@@ -505,6 +505,15 @@ func (d *DeepSeek) runPreparedDocumentWindow(ctx context.Context, file Document,
 	return review, err
 }
 
+// filterWindowRules 用途 只剔除窗口明确不承担的保护等级检查，避免空窗口或跨窗口误报。
+// 参数 rules 为窗口候选规则，sources 为窗口来源。
+// 返回值 保留其他规则；保护等级仅在目标表位不落在窗口时剔除。
+func (d *DeepSeek) filterWindowRules(rules []Rule, sources []preparedSource) []Rule {
+	return slices.DeleteFunc(slices.Clone(rules), func(rule Rule) bool {
+		return rule.ID == "protection_level" && !d.ruleRelevantToSources(rule.ID, sources)
+	})
+}
+
 // executeDocumentWindow 用途 在实际原文和共同阅读上下文不变时路由窗口请求。
 // 参数 ctx、file、unit、plan、wire、store 为任务、原件、名录、范围、基准请求和检查点。
 // 返回值 窗口内独立获证的结论，以及可能中断核验的错误。
@@ -516,6 +525,12 @@ func (d *DeepSeek) executeDocumentWindow(ctx context.Context, file Document, uni
 	if err != nil {
 		return BatchResult{}, err
 	}
+	rules = d.filterWindowRules(rules, sources)
+	if len(rules) == 0 {
+		// 空窗口不写回任何规则，避免 manual 覆盖前序已证实结论。
+		return BatchResult{}, nil
+	}
+	fullRules := d.filterWindowRules(plan.fullRules, sources)
 	var review BatchResult
 	if !grouped {
 		requestCtx := withWindowLedgerRequest(ctx, plan.tracker, rules, d.localAuditPromptChecks(sources, rules),
@@ -531,7 +546,7 @@ func (d *DeepSeek) executeDocumentWindow(ctx context.Context, file Document, uni
 		return accepted[rule.ID].RuleID != ""
 	})
 	meta.grouped = true
-	followup, err := d.reviewWindowRuleGroups(ctx, scope, plan.fullRules, missing, store, plan.tracker,
+	followup, err := d.reviewWindowRuleGroups(ctx, scope, fullRules, missing, store, plan.tracker,
 		func(callCtx context.Context, pending []Rule, wideFirstRequest bool) ([]Result, error) {
 			request, err := d.requestBodyWithWindowPlan(plan, unit, file.Kind, meta, pending)
 			if err != nil {

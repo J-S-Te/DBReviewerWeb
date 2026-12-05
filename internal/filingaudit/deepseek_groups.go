@@ -351,9 +351,15 @@ func (group ruleGroup) selectedRules() []Rule {
 // 返回值 无，无效证据标记不会被保存为完成项。
 func putRuleResults(destination map[string]Result, items []Result) {
 	for _, item := range items {
-		if item.Message != invalidEvidenceMessage {
-			destination[item.RuleID] = item
+		if item.Message == invalidEvidenceMessage {
+			continue
 		}
+		if previous, found := destination[item.RuleID]; found &&
+			previous.Status == "fail" && hasAuditProof(previous) && item.Status != "fail" {
+			// 已证实失败不能被后续 manual/pass 覆盖。
+			continue
+		}
+		destination[item.RuleID] = item
 	}
 }
 
