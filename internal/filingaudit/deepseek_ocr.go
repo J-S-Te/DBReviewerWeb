@@ -63,18 +63,11 @@ func (d *DeepSeek) readTopologyOCR(ctx context.Context, image Image, store Revie
 func (d *DeepSeek) executeTopologyOCR(ctx context.Context, data []byte, store ReviewCheckpoints,
 	useOriginal bool,
 ) (string, error) {
-	waiting := time.Now()
-	select {
-	case d.slots <- struct{}{}:
-		defer func() { <-d.slots }()
-	case <-ctx.Done():
-		return "", ctx.Err()
-	}
-	waited := time.Since(waiting)
+	waited := time.Duration(0)
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	if store != nil {
+	if d.provider == nil && store != nil {
 		if err := store.BeforeRequest(ctx); err != nil {
 			return "", err
 		}

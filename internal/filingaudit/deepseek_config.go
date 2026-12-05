@@ -115,7 +115,7 @@ func checkDeepSeekConfigPath(path string) error {
 func defaultDeepSeekConfig() DeepSeekConfig {
 	return DeepSeekConfig{
 		Model: "deepseek-flash", ReasoningEffort: "high", DocumentReasoningEffort: "high",
-		TimeoutSeconds: 180, MaxTokens: 16384,
+		TimeoutSeconds: 180, MaxTokens: 16384, GlobalModelConcurrency: 6,
 	}
 }
 
@@ -177,7 +177,7 @@ func readDeepSeekConfig(source io.Reader) (deepSeekFile, error) {
 		return config, errors.New("DeepSeek 全局并发上限不能为负数")
 	}
 	if config.IndependentReviewConcurrency < 0 || config.IndependentReviewConcurrency > 4 {
-		return config, errors.New("DeepSeek independent_review_concurrency 只接受 0（默认两路）或 1–4")
+		return config, errors.New("DeepSeek independent_review_concurrency 只接受 0（全部规则组并发）或 1–4")
 	}
 	return config, nil
 }
@@ -189,9 +189,7 @@ func (d *DeepSeek) independentReviewLimit() int {
 	if d.reviewLimit > 0 {
 		return d.reviewLimit
 	}
-	if d.config.IndependentReviewConcurrency == 0 {
-		return maxConcurrentModelRequests
-	}
+	// 零表示不限制单份材料的规则组并行数，由全局供应商名额控制实际并发。
 	return d.config.IndependentReviewConcurrency
 }
 
