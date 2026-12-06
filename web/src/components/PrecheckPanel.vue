@@ -13,6 +13,7 @@ import {
 import type { PrecheckCoverageGap } from '../lib/precheckProgress'
 import { hasPermission } from '../lib/session'
 import PrecheckStageDetail from './PrecheckStageDetail.vue'
+import V2RouteDialog from './V2RouteDialog.vue'
 
 defineOptions({ inheritAttrs: false })
 const props = defineProps<{ path: string; revision: string; reviewLink?: string }>()
@@ -20,6 +21,7 @@ const latest = shallowRef<Precheck>()
 const loading = ref(false)
 type PrecheckStartMode = 'regular' | 'fresh' | 'visual'
 const starting = ref<PrecheckStartMode>()
+const pendingStart = ref<boolean>()
 const cancelling = ref(false)
 const canRecheckVisual = computed(() => hasPermission('admin.grade.filing.audit'))
 const hasActiveJob = computed(() =>
@@ -178,13 +180,25 @@ async function submit(endpoint: string, mode: PrecheckStartMode, body?: object) 
 }
 
 /**
- * 用途 为当前备案发起普通预审或从头重新预审。
+ * 用途 为当前备案打开普通预审或从头重审的外部处理确认弹窗。
  * 参数 fromScratch 表示是否忽略历史 AI 审核结果。
- * 返回值 提交预审的异步任务。
+ * 返回值 无。
  */
 function start(fromScratch = false) {
+  if (!startDisabled.value) pendingStart.value = fromScratch
+}
+
+/**
+ * 用途 用户确认外部处理后提交当前备案预审。
+ * 参数 无。
+ * 返回值 已确认时的异步提交任务，否则为空。
+ */
+function confirmStart() {
+  const fromScratch = pendingStart.value
+  if (fromScratch === undefined || startDisabled.value) return
+  pendingStart.value = undefined
   const endpoint = props.path + '/prechecks' + params({ force: fromScratch ? 'true' : undefined })
-  return submit(endpoint, fromScratch ? 'fresh' : 'regular')
+  return submit(endpoint, fromScratch ? 'fresh' : 'regular', { authorizeExternalProcessing: true })
 }
 
 /**
@@ -236,6 +250,7 @@ watch(() => [props.path, props.revision], () => {
   selectedFlowStage.value = undefined
   latest.value = undefined
   starting.value = undefined
+  pendingStart.value = undefined
   cancelling.value = false
   retryingRead.value = false
   void read()
@@ -615,6 +630,19 @@ onBeforeUnmount(() => {
     </div>
   </section>
   <slot :job="latest" :checks="publishedChecks" :loading="loading" :failure="failure" :refresh="() => read()" />
+  <V2RouteDialog v-if="pendingStart !== undefined" label="确认备案预审外部处理" :width="460"
+    @close="pendingStart = undefined">
+    <form @submit.prevent="confirmStart">
+      <h2>确认备案预审外部处理</h2>
+      <p>本次预审可能将备案材料中的脱敏文本和获准图像区域发送至外部模型服务。</p>
+      <div class="page-actions">
+        <button class="button neutral" type="button" @click="pendingStart = undefined">取消</button>
+        <button class="button primary" type="submit" :disabled="startDisabled">
+          {{ pendingStart ? '确认并从头重审' : '确认并发起预审' }}
+        </button>
+      </div>
+    </form>
+  </V2RouteDialog>
 </template>
 
 <style scoped>

@@ -10,14 +10,15 @@ import (
 const readBatchFields = `id,filing_id,revision,policy_version,check_profile,created_at,status,findings,
 	check_results,check_source,fallback_reason,failure,progress_stage,material_reviews,material_review_total,
 	unit_fingerprint,stage_durations_ms,audit_coverage,audit_issues,industry_type,cancelled_at,
-	finished_at,resume_wait_duration_ms,result_sha256`
+	finished_at,resume_wait_duration_ms,result_sha256,authorized_by,authorized_at`
 
 const archiveBatchFields = readBatchFields +
 	`,materials,policy_rules,attempt,lease_until,claim_token,force_ai,visual_recheck,initial_review`
 
 const insertCurrentBatch = `INSERT INTO filing_prechecks AS current
-	(filing_id,revision,materials,policy_version,policy_rules,check_profile,force_ai,initial_review)
-	VALUES($1,$2,$3,$4,$5,$6,$7,$8)
+	(filing_id,revision,materials,policy_version,policy_rules,check_profile,force_ai,initial_review,
+	 authorized_by,authorized_at)
+	VALUES($1,$2,$3,$4,$5,$6,$7,$8,NULLIF($9::text,''),CASE WHEN $9::text<>'' THEN clock_timestamp() END)
 	ON CONFLICT (filing_id,revision,policy_version) DO UPDATE SET force_ai=
 		CASE WHEN current.status='queued' AND current.visual_recheck IS NULL THEN current.force_ai OR EXCLUDED.force_ai ELSE current.force_ai END,
 		initial_review=CASE WHEN current.status IN ('queued','running') AND current.visual_recheck IS NULL
@@ -28,14 +29,15 @@ const insertCurrentBatch = `INSERT INTO filing_prechecks AS current
 		CASE WHEN status='queued' THEN created_at
 			WHEN status='running' AND (` + resumeWaitStartSQL + `) IS NULL THEN progress_started_at END,
 		audit_coverage,created_at,COALESCE(finished_at,cancelled_at),clock_timestamp(),
-		(` + resumeWaitStartSQL + `),resume_wait_duration_ms,
+		(` + resumeWaitStartSQL + `),resume_wait_duration_ms,COALESCE(authorized_by,''),authorized_at,
 		CASE WHEN status IN ('queued','running') AND cancelled_at IS NULL THEN initial_review END`
 
 // startBatch 锁定当前版本的批次，完成或失败后原子归档并创建新批次。
-// 参数 ctx、filing、snapshot、policy 为请求上下文、备案、材料快照与规则版本，force 表示显式重审。
+// 参数 ctx、filing、snapshot、policy 为请求上下文、备案、材料快照与规则版本。
+// 参数 force 表示显式重审，authorizedBy 为本次操作确认外部处理的会话账号。
 // 返回值 本版本进行中的批次、刚创建的批次，或数据库错误。
 func (s *Service) startBatch(ctx context.Context, filing string, snapshot Snapshot,
-	policy filingpolicy.Policy, force bool,
+	policy filingpolicy.Policy, force bool, authorizedBy string,
 ) (Job, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -47,7 +49,8 @@ func (s *Service) startBatch(ctx context.Context, filing string, snapshot Snapsh
 	}
 	rules := policy.For(filingpolicy.Initial)
 	initial := queuedInitialReview(evaluateWithPolicy(snapshot.Materials, rules))
-	args := []any{filing, snapshot.Revision, snapshot.Materials, policy.Version, rules, s.profile(), force, initial}
+	args := []any{filing, snapshot.Revision, snapshot.Materials, policy.Version,
+		rules, s.profile(), force, initial, authorizedBy}
 	job, activeForce, err := scanBatch(tx.QueryRow(ctx, insertCurrentBatch, args...))
 	if err != nil {
 		return Job{}, err
@@ -86,6 +89,6 @@ func scanBatch(row pgx.Row) (Job, bool, error) {
 	err := row.Scan(&job.ID, &job.Status, &job.Findings, &job.Checks, &job.Source, &job.Fallback,
 		&job.Failure, &job.Stage, &job.MaterialReviews, &job.MaterialReviewTotal, &job.StageDurationsMS, &force,
 		&job.StageStartedAt, &job.Coverage, &job.CreatedAt, &job.FinishedAt, &job.ObservedAt,
-		&job.ResumeWaitStartedAt, &job.ResumeWaitDurationMS, &job.InitialReview)
+		&job.ResumeWaitStartedAt, &job.ResumeWaitDurationMS, &job.AuthorizedBy, &job.AuthorizedAt, &job.InitialReview)
 	return job, force, err
 }

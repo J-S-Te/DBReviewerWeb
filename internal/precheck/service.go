@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"grade-business/internal/access"
 	"grade-business/internal/filingaudit"
 	"grade-business/internal/filingpolicy"
 	"grade-business/internal/httpx"
@@ -98,6 +99,8 @@ type Job struct {
 	StageDurationsMS     map[string]int64             `json:"stageDurationsMs,omitempty"`
 	StageStartedAt       *time.Time                   `json:"stageStartedAt,omitempty"`
 	CreatedAt            *time.Time                   `json:"createdAt,omitempty"`
+	AuthorizedBy         string                       `json:"authorizedBy,omitempty"`
+	AuthorizedAt         *time.Time                   `json:"authorizedAt,omitempty"`
 	FinishedAt           *time.Time                   `json:"finishedAt,omitempty"`
 	ObservedAt           *time.Time                   `json:"observedAt,omitempty"`
 	ResumeWaitStartedAt  *time.Time                   `json:"resumeWaitStartedAt,omitempty"`
@@ -182,6 +185,15 @@ func (s *Service) Start(ctx context.Context, id string) (Job, error) {
 // 参数 ctx、id 为操作上下文和备案标识，force 表示跳过旧批次的 AI 结果。
 // 返回值 对应版本的任务，或读取与保存错误。
 func (s *Service) start(ctx context.Context, id string, force bool) (Job, error) {
+	return s.startWithAuthorization(ctx, id, force, "")
+}
+
+// startWithAuthorization 用途 按当前材料与政策快照排队，并在新批次记录外部处理授权。
+// 参数 ctx、id 为操作上下文和备案标识，force 表示忽略旧检查点，authorizedBy 为已验证的授权账号。
+// 返回值 对应批次，或读取与保存错误。
+func (s *Service) startWithAuthorization(ctx context.Context, id string, force bool,
+	authorizedBy string,
+) (Job, error) {
 	snapshot, err := s.source(ctx, id)
 	if err != nil {
 		return Job{}, err
@@ -193,7 +205,7 @@ func (s *Service) start(ctx context.Context, id string, force bool) (Job, error)
 	if err != nil {
 		return Job{}, err
 	}
-	return s.startBatch(ctx, id, snapshot, policy, force)
+	return s.startBatch(ctx, id, snapshot, policy, force, authorizedBy)
 }
 
 // Get 用途 读取当前预审结论、汇总重复机器问题并核对材料版本。
@@ -230,7 +242,7 @@ func (s *Service) get(ctx context.Context, id, jobID string, stageDetail bool) (
  CASE WHEN status='queued' THEN created_at
       WHEN status='running' AND waiting_since IS NULL THEN progress_started_at END,
  audit_coverage,audit_issues,industry_type,created_at,COALESCE(finished_at,cancelled_at),
- statement_timestamp(),waiting_since,resume_wait_duration_ms,
+ statement_timestamp(),waiting_since,resume_wait_duration_ms,COALESCE(authorized_by,''),authorized_at,
  CASE WHEN $5 OR (status IN ('queued','running') AND cancelled_at IS NULL) THEN initial_review END,
  batches.materials,
  COALESCE(batches.result_sha256,'')
@@ -246,7 +258,7 @@ func (s *Service) get(ctx context.Context, id, jobID string, stageDetail bool) (
 			&job.Source, &job.Fallback, &job.Failure, &job.Stage, &job.MaterialReviews, &job.MaterialReviewTotal,
 			&unitKey, &job.StageDurationsMS, &job.StageStartedAt, &job.Coverage, &job.Issues, &job.IndustryType,
 			&job.CreatedAt, &job.FinishedAt, &job.ObservedAt, &job.ResumeWaitStartedAt, &job.ResumeWaitDurationMS,
-			&job.InitialReview, &storedMaterials, &job.ResultSHA256)
+			&job.AuthorizedBy, &job.AuthorizedAt, &job.InitialReview, &storedMaterials, &job.ResultSHA256)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = ErrNotFound
 	}
@@ -321,12 +333,13 @@ func (s *Service) filingLevel(ctx context.Context, id string) string {
 	return level
 }
 
-// startHTTP 用途 受理空请求体的业务预审动作及可选的显式重审。
-// 参数 w 和 r 是响应和携带备案标识的请求。
+// startHTTP 用途 受理业务预审、可选的外部处理授权及可选的显式重审。
+// 参数 w 和 r 是响应和携带备案标识及会话的请求。
 // 返回值 无。
 func (s *Service) startHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.ContentLength != 0 {
-		httpx.Error(w, 400, "invalid_input", "发起预审无需额外字段")
+	authorizedBy, valid := precheckAuthorizationActor(w, r)
+	if !valid {
+		httpx.Error(w, 400, "invalid_input", "预审请求须为空或包含布尔类型的 authorizeExternalProcessing")
 		return
 	}
 	var force bool
@@ -337,8 +350,32 @@ func (s *Service) startHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		force = values[0] == "true"
 	}
-	job, err := s.start(r.Context(), r.PathValue("id"), force)
+	job, err := s.startWithAuthorization(r.Context(), r.PathValue("id"), force, authorizedBy)
 	reply(w, 202, job, err)
+}
+
+// precheckAuthorizationActor 用途 从显式确认外部处理的请求中获取可信会话账号。
+// 参数 w 为响应，r 为预审请求。
+// 返回值 已确认且有可信会话的账号 ID，以及请求体是否合法。
+func precheckAuthorizationActor(w http.ResponseWriter, r *http.Request) (string, bool) {
+	if r.ContentLength == 0 {
+		return "", true
+	}
+	var input struct {
+		AuthorizeExternalProcessing json.RawMessage `json:"authorizeExternalProcessing,omitempty"`
+	}
+	if err := httpx.Decode(w, r, &input); err != nil {
+		return "", false
+	}
+	switch string(input.AuthorizeExternalProcessing) {
+	case "", "false":
+		return "", true
+	case "true":
+		actor, _ := access.Current(r.Context())
+		return actor.ID, true
+	default:
+		return "", false
+	}
 }
 
 // getHTTP 返回可用于页面轮询的精简预审数据。
