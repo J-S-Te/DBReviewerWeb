@@ -64,3 +64,20 @@ func TestPublishStrategyRegistry(t *testing.T) {
 		t.Fatalf("无特殊加工的规则应走通用发布：%q", got)
 	}
 }
+
+// TestTerminalSummaryStrategiesRegistered 用途 验证终审摘要策略只引用目录规则，且无专属策略时返回空。
+func TestTerminalSummaryStrategiesRegistered(t *testing.T) {
+	for ruleID := range ruleTerminalSummaryStrategies {
+		if !HasRule(ruleID) {
+			t.Fatalf("终审摘要策略引用目录外规则：%s", ruleID)
+		}
+	}
+	for _, ruleID := range []string{"assets", "classification_date", "business_description", UnitInformationRuleID, "object_number"} {
+		if terminalSummaryStrategyFor(ruleID) == nil {
+			t.Fatalf("规则 %s 缺少终审摘要策略", ruleID)
+		}
+	}
+	if terminalSummaryStrategyFor("seals") != nil {
+		t.Fatal("未登记规则不应有专属策略")
+	}
+}

@@ -16,20 +16,8 @@ func ReconcileTerminalAuditSummary(checks []Result, coverage *Coverage, docs []D
 	for i := range checks {
 		check := &checks[i]
 		var publish []AuditSubcheck
-		switch check.RuleID {
-		case "assets":
-			observed := check.TopologyStatus == topologyObserved && allReportTopologiesObserved(docs, *check)
-			reconcileTopologySourceNotices(check, docs, observed)
-		case "classification_date":
-			publish = reconcileDateTerminalSummary(check, receipts, docs)
-		case "business_description":
-			publish = reconcileInterconnectionTerminalSummary(check, receipts, docs)
-		case UnitInformationRuleID:
-			reconcileUnitSelectionTerminalSummary(check, docs, receipts)
-			reconcileTerminalFilingCredit(check, docs, receipts)
-			reconcileTerminalUnitProfile(check, docs, receipts)
-		case "object_number":
-			reconcileTerminalR14Summary(check, coverage, docs)
+		if strategy := terminalSummaryStrategyFor(check.RuleID); strategy != nil {
+			publish = strategy(check, receipts, coverage, docs)
 		}
 		for _, receipt := range publish {
 			publishTerminalReceipt(check, receipt)
