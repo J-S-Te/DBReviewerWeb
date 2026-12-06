@@ -2,6 +2,7 @@ package filingaudit
 
 import (
 	"path"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -201,7 +202,8 @@ func (doc *evidenceDocumentText) matches(location, quote string) bool {
 	}
 	cell, known := doc.cellAt[location]
 	if !known {
-		return false
+		// 旧版 Word 没有单元格坐标，按相邻段落回查表单标签与取值。
+		return doc.matchesParagraphWindow(location, quote)
 	}
 	if containsEvidenceText(quote, doc.wordCells[cell]) {
 		return true
@@ -224,6 +226,62 @@ func (doc *evidenceDocumentText) matchesRow(anchor WordEvidenceAnchor, quote str
 	}
 	return containsEvidenceText(quote, lines)
 }
+
+// matchesParagraphWindow 用途 在相邻段落范围内回查跨段的表单引文。
+// 参数 location 为引文段落，quote 为已归一化的非空引文。
+// 返回值 相邻两到四段拼合后包含该引文时为真；段落号无法解析或引文过短时不做回退。
+func (doc *evidenceDocumentText) matchesParagraphWindow(location, quote string) bool {
+	number := paragraphNumber(location)
+	if number == 0 || len([]rune(quote)) < 6 {
+		return false
+	}
+	for width := 2; width <= 4; width++ {
+		for start := number - width + 1; start <= number; start++ {
+			if start < 1 {
+				continue
+			}
+			parts := make([][]string, 0, width)
+			complete := true
+			for offset := 0; offset < width; offset++ {
+				lines, exists := doc.locations[paragraphEvidenceLocation(start+offset)]
+				if !exists {
+					complete = false
+					break
+				}
+				parts = append(parts, lines)
+			}
+			if complete && containsEvidenceText(quote, parts...) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// paragraphNumber 用途 读取段落标签中的正整数段号。
+// 参数 location 为段落定位。
+// 返回值 段号；不是单一段落标签时为零。
+func paragraphNumber(location string) int {
+	match := paragraphEvidencePattern.FindStringSubmatch(strings.TrimSpace(location))
+	if len(match) != 2 {
+		return 0
+	}
+	number, err := strconv.Atoi(match[1])
+	if err != nil || number < 1 {
+		return 0
+	}
+	return number
+}
+
+// paragraphEvidenceLocation 用途 生成与 Word 解析输出一致的段定位。
+// 参数 number 为段号。
+// 返回值 可与该段正文关联的标签。
+func paragraphEvidenceLocation(number int) string {
+	return "第 " + strconv.Itoa(number) + " 段"
+}
+
+// paragraphEvidencePattern 匹配 Word 段落定位标签。
+var paragraphEvidencePattern = regexp.MustCompile(`^第\s*([0-9]+)\s*段$`)
 
 // wordRowKey 用途 生成物理表行的稳定索引键。
 // 参数 anchor 为单元格坐标。
