@@ -43,4 +43,16 @@ func init() {
 	for _, entry := range ruleRegistry {
 		ruleEvaluators[entry.ID] = entry.Local
 	}
+	// 规则组归属只由注册表维护，按目录顺序生成，避免两处规则 ID 列表漂移。
+	for _, rule := range catalog {
+		entry, ok := ruleRegistrationFor(rule.ID)
+		if !ok {
+			continue
+		}
+		for index := range auditRuleGroups {
+			if auditRuleGroups[index].id == entry.Group {
+				auditRuleGroups[index].rules = append(auditRuleGroups[index].rules, rule.ID)
+			}
+		}
+	}
 }
