@@ -73,7 +73,7 @@ onBeforeUnmount(() => request?.abort())
     <p v-else-if="route.query.focus && !precheckFocusEvidence(precheck.job, route.query.focus)" class="form-message warning-message" role="status">
       这处证据链接已失效，请从当前预审结果重新打开原文。
     </p>
-    <FilingMaterialReview :path="path" :revision="revision" :attachments="attachments"
+    <FilingMaterialReview :path="path" :revision="revision" :filing-title="record.systemName" :attachments="attachments"
       :checks="precheck.checks" :source="precheck.job?.checkSource" :focus-evidence="precheckFocusEvidence(precheck.job, route.query.focus)?.evidence"
       :focus-review-range="precheckFocusEvidence(precheck.job, route.query.focus)?.reviewRange"
       :job-id="precheck.job?.status === 'succeeded' ? precheck.job?.id : undefined"

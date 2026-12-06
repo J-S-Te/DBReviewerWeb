@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, onScopeDispose, ref, watch } from 'vue'
 import { errorText, isAbort } from '../lib/api'
+import { filingIssueDecisionLabels as decisionLabels, filingIssueSourceLabels as sourceLabels,
+  filingIssueStatusLabels } from '../lib/domain'
 import type { FilingAuditIssue, FilingIssueDecision } from '../lib/domain'
 
 const props = defineProps<{
@@ -8,12 +10,6 @@ const props = defineProps<{
   disabled?: boolean
   review?: (issue: FilingAuditIssue, decision: FilingIssueDecision, remark: string) => Promise<void>
 }>()
-const decisionLabels: Record<FilingIssueDecision, string> = {
-  confirmed: '已确认', dismissed: '未采纳', checked: '已核验范围',
-}
-const sourceLabels: Record<FilingAuditIssue['source'], string> = {
-  local_rules: '本地规则', deepseek: 'AI', summary: '预审摘要', coverage: '覆盖缺口', human: '人工补录',
-}
 const coverage = computed(() => props.issue.kind === 'coverage')
 const position = computed(() => {
   const { code, place } = props.issue
@@ -61,7 +57,7 @@ onScopeDispose(() => { attempt++ })
   <article class="filing-issue-card">
     <header class="issue-header">
       <strong class="issue-status" :data-status="issue.status">
-        {{ issue.status === 'confirmed' ? '发现明确缺陷' : '待核实' }}
+        {{ filingIssueStatusLabels[issue.status] }}
       </strong>
       <small class="muted">{{ sourceLabels[issue.source] }}</small>
       <small v-if="position" class="muted">{{ position }}</small>

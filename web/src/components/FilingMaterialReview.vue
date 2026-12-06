@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
-import { ListChecks, RefreshCw } from '@lucide/vue'
+import { Download, ListChecks, RefreshCw } from '@lucide/vue'
 import { api, ApiError, errorText, isAbort } from '../lib/api'
-import { formatTime } from '../lib/domain'
+import { filingRuleCheckLabels as checkLabels, filingRuleReviewLabels as reviewLabels, formatTime } from '../lib/domain'
 import type { Attachment, FilingAuditIssue, FilingIssueDecision, FilingMaterialReview, FilingReviewItem, FilingReviewStatus,
   FilingRuleCheck, FilingRuleEvidence, FilingRuleReview } from '../lib/domain'
 import { canPreviewWord, groupTopologyCitations, issueInReviewScope, issueReviewCitations, reviewRows, wordEvidenceTarget, wordParagraphKey,
   type WordEvidenceTarget } from '../lib/filingReviewEvidence'
+import { buildFilingReviewDownload } from '../lib/filingReviewExport'
 import { useFilingAuditIssues } from '../lib/useFilingAuditIssues'
 import FilingIssueCard from './FilingIssueCard.vue'
 import FilingReviewCitation from './FilingReviewCitation.vue'
@@ -15,7 +16,7 @@ import FilingReviewDocument from './FilingReviewDocument.vue'
 import FilingReviewMessage from './FilingReviewMessage.vue'
 
 const props = defineProps<{
-  path: string; revision: string; attachments: Attachment[]
+  path: string; revision: string; filingTitle: string; attachments: Attachment[]
   checks?: FilingRuleCheck[]; source?: 'deepseek' | 'local_rules'
   jobId?: string; canReviewIssues?: boolean; focusEvidence?: FilingRuleEvidence; focusReviewRange?: boolean
 }>()
@@ -63,9 +64,13 @@ const saving = computed(() => Boolean(form.value?.items.some(item => item.draft.
 const issueDraftCount = computed(() => Object.values(issueRemarks.value).filter(remark => remark.trim()).length)
 const unsavedCount = computed(() => (form.value?.items.filter(dirty).length ?? 0) + issueDraftCount.value)
 const hasUnsaved = computed(() => unsavedCount.value > 0 || saving.value)
-const checkLabels = { pass: '通过', fail: '不通过', manual: '待人工核实', not_applicable: '不适用' }
+const canDownload = computed(() => !loading.value && !issuesLoading.value && !saving.value &&
+  !failure.value && !issueFailure.value && !pendingMaterial.value && Boolean(
+    unassignedIssues.value.length || rows.value.some(({ item, check, issues }) => item.review || check || issues.length) ||
+    !activeScope.value && form.value?.legacyIdentityReview,
+  ))
+const downloadFailure = ref('')
 const topologyComparisonLabels = { matched: '已核对', different: '不一致', pending: '待核实' }
-const reviewLabels = { pending: '未审核', pass: '通过', fail: '不通过' }
 const reviewedCount = computed(() => form.value?.items.filter(item => item.review && item.review.status !== 'pending').length ?? 0)
 const selection = shallowRef<{ rule: string; index: number; issueId?: string; evidence: FilingRuleEvidence }>()
 const workspace = ref<HTMLElement>()
@@ -75,6 +80,33 @@ const linkedAnchors = shallowRef<ReadonlySet<string>>(new Set())
 const activeIndex = computed(() => form.value?.items.findIndex(item => item.ruleId === selection.value?.rule) ?? -1)
 let frame = 0
 let resize: ResizeObserver | undefined
+
+/**
+ * 用途 下载当前附件或全部审核项的批注及已保存的人工意见。
+ * 参数 无，使用当前材料版本和批注范围。
+ * 返回值 无；无法创建文件时在批注区显示错误。
+ */
+function downloadComments() {
+  const current = form.value
+  if (!current || !canDownload.value) return
+  downloadFailure.value = ''
+  try {
+    const file = buildFilingReviewDownload(rows.value, unassignedIssues.value, {
+      title: props.filingTitle, revision: current.materialRevision, source: props.source,
+      scope: activeScope.value ? '当前附件（' + activeScope.value.fileName + '）' : '全部审核项',
+      legacyReview: activeScope.value ? undefined : current.legacyIdentityReview,
+    })
+    if (!file) return
+    const link = document.createElement('a')
+    const url = URL.createObjectURL(new Blob([file.text], { type: 'text/csv;charset=utf-8' }))
+    link.href = url
+    link.download = file.fileName
+    window.setTimeout(() => URL.revokeObjectURL(url), 30000)
+    link.click()
+  } catch {
+    downloadFailure.value = '批注下载失败，请重试。'
+  }
+}
 
 /**
  * 用途 更新问题说明草稿，使其在切换附件和筛选范围时可恢复。
@@ -468,6 +500,7 @@ watch(hasUnsaved, enabled => {
 
 watch(() => [props.path, props.revision] as const, ([path], before) => {
   clearCitation()
+  downloadFailure.value = ''
   requests.abort()
   requests = new AbortController()
   if (path !== before?.[0]) {
@@ -581,11 +614,20 @@ onBeforeUnmount(() => {
               </p>
             </div>
           </div>
-          <div v-if="form && activeAttachment" class="review-scope" role="group" aria-label="批注范围">
-            <button type="button" :aria-pressed="!showAll" @click="changeScope(false)">当前附件</button>
-            <button type="button" :aria-pressed="showAll" @click="changeScope(true)">全部审核项</button>
+          <div class="review-toolbar-actions">
+            <div v-if="form && activeAttachment" class="review-scope" role="group" aria-label="批注范围">
+              <button type="button" :aria-pressed="!showAll" @click="changeScope(false)">当前附件</button>
+              <button type="button" :aria-pressed="showAll" @click="changeScope(true)">全部审核项</button>
+            </div>
+            <button type="button" class="button neutral small" :disabled="!canDownload"
+              title="下载当前范围的批注和已保存的意见" @click="downloadComments">
+              <Download :size="15" aria-hidden="true" />下载批注
+            </button>
           </div>
         </header>
+        <p v-if="downloadFailure" class="review-empty form-message error-message" role="alert">
+          {{ downloadFailure }}
+        </p>
         <div ref="commentPane" class="review-scroll" data-review-scroll tabindex="0" aria-label="逐项审核批注">
           <p v-if="issuesLoading && !auditIssues.length" class="review-empty muted" role="status">正在读取逐条问题与原件定位…</p>
           <p v-if="issueFailure" class="review-empty muted" role="status">
@@ -767,6 +809,7 @@ onBeforeUnmount(() => {
 .review-toolbar h3, .review-toolbar p { margin: 0; }
 .review-toolbar h3 { font-size: 1rem; }
 .review-toolbar p { margin-block-start: .1rem; font-size: .8rem; }
+.review-toolbar-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .65rem; }
 .review-scope { display: inline-flex; padding: 2px; background: #ecf2fa;
   border: 1px solid var(--review-border); border-radius: 8px; }
 .review-scope button { padding: .32rem .55rem; color: #314a69; border: 0; border-radius: 5px;
