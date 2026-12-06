@@ -81,3 +81,22 @@ func TestTerminalSummaryStrategiesRegistered(t *testing.T) {
 		t.Fatal("未登记规则不应有专属策略")
 	}
 }
+
+// TestIssueScopeResolversRegistered 用途 验证归属解析器只引用目录规则且默认返回空。
+func TestIssueScopeResolversRegistered(t *testing.T) {
+	for ruleID := range ruleIssueScopeResolvers {
+		if !HasRule(ruleID) {
+			t.Fatalf("归属解析器引用目录外规则：%s", ruleID)
+		}
+	}
+	if issueScopeResolverFor("assets") == nil || issueScopeResolverFor("seals") != nil {
+		t.Fatal("归属解析器登记不符合预期")
+	}
+	issues := []Issue{{RuleID: "assets", Message: "表六数据不一致"}, {RuleID: "unknown", Message: "x"}}
+	if got := NormalizeIssueAttribution(issues[0]); got.RuleID != carriedDataRuleID {
+		t.Fatalf("表六事实应改挂承载数据：%+v", got)
+	}
+	if got := NormalizeIssueAttribution(issues[1]); got.RuleID != "unknown" {
+		t.Fatalf("未登记规则不应改挂：%+v", got)
+	}
+}
