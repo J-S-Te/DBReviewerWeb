@@ -41,7 +41,7 @@ const (
 // 未配置整案额度时使用的安全上限，避免一次预审无限外呼耗尽时间与费用。
 const (
 	defaultBatchModelCalls int64 = 96
-	defaultBatchTokens     int64 = 4_000_000
+	defaultBatchTokens     int64 = 2_500_000
 )
 
 // batchBudgetConfigured 用途 判断部署是否显式配置了整案模型额度。
