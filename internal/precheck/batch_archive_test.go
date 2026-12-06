@@ -15,7 +15,7 @@ func TestArchiveKeepsModelBudget(t *testing.T) {
 	service := New(pool, func(context.Context, string) (Snapshot, error) {
 		return Snapshot{Revision: 1}, nil
 	})
-	first, err := service.Start(ctx, filing)
+	first, err := startAuthorized(t, service, filing)
 	if err != nil {
 		t.Fatalf("首次发起预审失败：%v", err)
 	}
@@ -24,7 +24,7 @@ func TestArchiveKeepsModelBudget(t *testing.T) {
 		WHERE id=$1`, first.ID); err != nil {
 		t.Fatalf("准备终态批次失败：%v", err)
 	}
-	if _, err := service.Start(ctx, filing); err != nil {
+	if _, err := startAuthorized(t, service, filing); err != nil {
 		t.Fatalf("重审发起失败：%v", err)
 	}
 	var calls, tokens int64

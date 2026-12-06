@@ -22,7 +22,7 @@ func TestModelBudgetIsAtomicAndSurvivesReclaim(t *testing.T) {
 	service := New(pool, func(context.Context, string) (Snapshot, error) {
 		return Snapshot{Revision: 1}, nil
 	})
-	job, err := service.start(t.Context(), filing, false)
+	job, err := service.startWithAuthorization(t.Context(), filing, false, "test-actor")
 	if err != nil {
 		t.Fatal(err)
 	}

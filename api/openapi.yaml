@@ -18898,7 +18898,7 @@ components:
         authorizedBy:
           type: string
           format: uuid
-          description: 发起本批次时确认外部处理的账号标识，无授权记录时省略。
+          description: 发起本批次时确认外部处理的账号标识，无授权记录时省略；无授权记录的批次不调用模型，仅执行本地规则。
         authorizedAt:
           type: string
           format: date-time

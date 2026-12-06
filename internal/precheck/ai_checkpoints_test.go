@@ -100,7 +100,7 @@ func TestPrecheckAIStoreIntegration(t *testing.T) {
 	model := &checkpointAssessorProbe{}
 	service.WithAssessor(model)
 	run := func(id string, force bool) Job {
-		job, err := service.start(t.Context(), id, force)
+		job, err := service.startWithAuthorization(t.Context(), id, force, "test-actor")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -161,7 +161,7 @@ func assertDirectoryChange(t *testing.T, service *Service, model *checkpointAsse
 	filing string, current *filingaudit.Unit,
 ) {
 	t.Helper()
-	job, err := service.start(t.Context(), filing, true)
+	job, err := service.startWithAuthorization(t.Context(), filing, true, "test-actor")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -181,7 +181,7 @@ func assertDirectoryChange(t *testing.T, service *Service, model *checkpointAsse
 // 返回值 无。
 func resumeAfterWorkerStop(t *testing.T, service *Service, model *checkpointAssessorProbe, filing string) {
 	t.Helper()
-	job, err := service.start(t.Context(), filing, true)
+	job, err := service.startWithAuthorization(t.Context(), filing, true, "test-actor")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -234,11 +234,11 @@ func TestForcePrecheckClaimConflict(t *testing.T) {
 	service := New(pool, func(context.Context, string) (Snapshot, error) { return Snapshot{Revision: 1}, nil })
 	const queued = "00000000-0000-4000-8000-100000000001"
 	const running = "00000000-0000-4000-8000-100000000002"
-	first, err := service.Start(t.Context(), queued)
+	first, err := startAuthorized(t, service, queued)
 	if err != nil {
 		t.Fatal(err)
 	}
-	same, err := service.start(t.Context(), queued, true)
+	same, err := service.startWithAuthorization(t.Context(), queued, true, "test-actor")
 	if err != nil || same.ID != first.ID {
 		t.Fatalf("排队中的任务应原子提升优先复算设置：%+v，%v", same, err)
 	}
@@ -246,7 +246,7 @@ func TestForcePrecheckClaimConflict(t *testing.T) {
 	if err := pool.QueryRow(t.Context(), `SELECT force_ai FROM filing_prechecks WHERE id=$1`, first.ID).Scan(&force); err != nil || !force {
 		t.Fatalf("已排队任务未被标记强制重审：%v", err)
 	}
-	active, err := service.Start(t.Context(), running)
+	active, err := startAuthorized(t, service, running)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -359,7 +359,7 @@ func checkpointTimeoutService(t *testing.T, model *checkpointTimeoutProbe) (*Ser
 func TestCheckpointTimeoutRetriesUntilSuccess(t *testing.T) {
 	model := &checkpointTimeoutProbe{timeouts: []bool{false, false, true, false, false, true, true}}
 	service, filing := checkpointTimeoutService(t, model)
-	job, err := service.Start(t.Context(), filing)
+	job, err := startAuthorized(t, service, filing)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -385,7 +385,7 @@ func TestCheckpointTimeoutRetriesUntilSuccess(t *testing.T) {
 func TestCheckpointTimeoutWithoutProgressPublishesPartial(t *testing.T) {
 	model := &checkpointTimeoutProbe{timeouts: []bool{true, false, false, false}}
 	service, filing := checkpointTimeoutService(t, model)
-	job, err := service.Start(t.Context(), filing)
+	job, err := startAuthorized(t, service, filing)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -431,7 +431,7 @@ func TestCheckpointVisualProgressSurvivesRestart(t *testing.T) {
 	model := &checkpointTimeoutProbe{timeouts: []bool{false, false, false, false, false}}
 	service, filing := checkpointTimeoutService(t, model)
 	ctx := t.Context()
-	job, err := service.Start(ctx, filing)
+	job, err := startAuthorized(t, service, filing)
 	if err != nil {
 		t.Fatal(err)
 	}

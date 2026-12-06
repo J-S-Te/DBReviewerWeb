@@ -40,7 +40,7 @@ func TestGetMarksStaleWhenMaterialDigestChanges(t *testing.T) {
 	service := New(pool, func(context.Context, string) (Snapshot, error) {
 		return Snapshot{Revision: 1, Materials: []Material{current}}, nil
 	})
-	if _, err := service.Start(ctx, filing); err != nil {
+	if _, err := startAuthorized(t, service, filing); err != nil {
 		t.Fatalf("发起预审失败：%v", err)
 	}
 	job, err := service.Get(ctx, filing, "")

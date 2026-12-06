@@ -35,7 +35,7 @@ func TestGetFlagsResultDigestMismatch(t *testing.T) {
 	service := New(pool, func(context.Context, string) (Snapshot, error) {
 		return Snapshot{Revision: 1}, nil
 	})
-	job, err := service.Start(ctx, filing)
+	job, err := startAuthorized(t, service, filing)
 	if err != nil {
 		t.Fatalf("发起预审失败：%v", err)
 	}
