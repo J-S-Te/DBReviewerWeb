@@ -9,8 +9,11 @@ import (
 // IssueStableKey 用途 生成与措辞无关的问题身份，用于跨批次沿用人工决定。
 // 参数 issue 为已发布的问题。
 // 返回值 由规则、字段、位置、问题类型和原件锚点组成的稳定键。
-// 约束：不包含 message、quote 或文件名；没有原件锚点时退回归一化的问题文本。
+// 约束 常规问题不含原始引文，暂无锚点时使用归一化说明。引文复核只按精确标识沿用决定。
 func IssueStableKey(issue Issue) string {
+	if issue.Field == evidenceLocationIssueField && issue.Source == "local_rules" {
+		return evidenceLocationIssueField + "\x00" + issue.ID
+	}
 	parts := []string{issue.RuleID, issue.CheckKey, issue.Code, issue.Field, issue.Subject, issue.Place, issue.Kind}
 	anchors := make([]string, 0, len(issue.Evidence))
 	for _, ref := range issue.Evidence {

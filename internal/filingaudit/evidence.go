@@ -60,8 +60,9 @@ type Evidence struct {
 	Quote        string `json:"quote"`
 	Kind         string `json:"kind,omitempty"`
 	// VisualRegionID 是已批准裁切图像的内容摘要。
-	VisualRegionID string             `json:"visualRegionId,omitempty"`
-	WordAnchor     WordEvidenceAnchor `json:"wordAnchor,omitzero"`
+	VisualRegionID     string             `json:"visualRegionId,omitempty"`
+	WordAnchor         WordEvidenceAnchor `json:"wordAnchor,omitzero"`
+	VerificationStatus string             `json:"verificationStatus,omitempty"`
 }
 
 // WordEvidenceAnchor 标记 Word 原件段落及可用的物理单元格坐标。
