@@ -516,3 +516,10 @@
 - `auditRuleGroups` 不再维护 12 条规则 ID 列表；init 按 catalog 顺序从 ruleRegistry.Group 生成，关键词/标题保持原样。
 - 目录/分组一致性用例、未分组兜底、注册表不变式全部通过；规则组顺序与迁移前一致。
 - 全量 Go/竞态通过；生产行数 47,126→47,138（+12）。
+
+## 46. 第 8 轮目标补充（D1 子项计划注册表首批）
+
+- 新增 `checkpointPlanning`/`checkpointPlanner` 与 `ruleCheckpointPlanners`，首批迁移 classification_date（备案表日期）与 unit_information（表一单位类型/行业勾选）。
+- `PlanAuditSubchecks` 改为按规则读取 planner，子项顺序/内容与迁移前一致；未迁移规则返回空，继续走原显式调用。
+- 用例：`TestCheckpointPlannersCoverRules`；全量 Go/竞态与计划/黄金用例通过。
+- 生产行数 47,138→47,180（+42）。
