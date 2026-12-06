@@ -424,7 +424,7 @@ func (d *DeepSeek) planDocumentWindow(ctx context.Context, file Document, lines 
 		// 保持发送范围为当前分块，服务端仍按完整原件核实实际字段。
 		sources[index].OriginalText = file.Lines
 	}
-	fullRules := documentRules(file.Kind)
+	fullRules := requestedDocumentRules(ctx, file.Kind)
 	grades := planWindowGradeObligations(file, sources, truncated)
 	rules := fullRules
 	if !d.config.ReuseExactWindowWork && !truncated && len(meta.TableContext) == 0 &&
