@@ -5,7 +5,7 @@ import { api, ApiError, attachmentURL, errorText, isAbort, params } from '../lib
 import { filingAuditScopeLabels, filingRuleExecutionLabels as ruleExecutionLabels } from '../lib/domain'
 import { issueReviewCitations } from '../lib/filingReviewEvidence'
 import { precheckGapReview } from '../lib/precheckFocus'
-import type { FilingRuleEvidence, Precheck, PrecheckTraceStage } from '../lib/domain'
+import type { FilingAuditIssue, FilingRuleEvidence, Precheck, PrecheckTraceStage } from '../lib/domain'
 import {
   formatPrecheckDuration, precheckFieldProgress, precheckFlowNodes, precheckObservationOffset,
   precheckProgress, precheckTotalDuration, precheckWindowObligationLabel, precheckWindowProgress, visualRecheckTarget,
@@ -89,11 +89,30 @@ const gapSummary = computed(() => (latest.value?.gapCodes ?? []).map(code => gap
 const integrityProblems = computed(() => latest.value?.integrityProblems ?? [])
 const issueLists = computed(() => {
   const recommendation = latest.value?.recommendation
+  const pending = recommendation?.pendingIssues ?? []
+  // 覆盖缺口与结构性待核单独分组，避免淹没需要人工判断的正式问题。
+  const isGap = (issue: FilingAuditIssue) => issue.kind === 'coverage' || issue.source === 'coverage'
+  const gaps = pending.filter(isGap)
+  const rest = pending.filter(issue => !isGap(issue))
+  const originals = rest.filter(issueNeedsOriginalInspection)
+  const others = rest.filter(issue => !issueNeedsOriginalInspection(issue))
   return [
     { title: '已确认问题', items: recommendation?.confirmedIssues },
-    { title: '待人工核实事项', items: recommendation?.pendingIssues },
+    { title: '待人工核实', items: others },
+    { title: '需查看原件（用章/图像）', items: originals },
+    { title: '审核缺口（未能核验）', items: gaps },
   ].filter(list => list.items?.length)
 })
+
+/**
+ * 用途 判断事项是否必须回看原件：用章规则或仅有图像位置的依据。
+ * 参数 issue 为待人工核实的机器问题。
+ * 返回值 需要人工查看原件时为真。
+ */
+function issueNeedsOriginalInspection(issue: FilingAuditIssue) {
+  if (issue.ruleId === 'seals') return true
+  return issue.evidence?.some(item => item.kind === 'image_location') ?? false
+}
 
 /**
  * 用途 显示具体原件、合订材料范围和证据位置，便于区分同一附件的双方引用。
