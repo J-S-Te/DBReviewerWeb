@@ -540,3 +540,10 @@
 
 - 新增回环用例 `TestPruneLocalRulesReducesRequestBytes`：同一双材料下，剪枝关闭/开启各发 2 次请求，统计请求体字节。
 - 实测 off=117,336 B、on=114,342 B，**降幅 2.55
+## 50. 第 12 轮目标补充（GLOBAL 公共标记落地）
+
+- 公共单位信息字段（单位名称/信用代码/行政区划/隶属关系/单位类型/行业类别）在开启 object_scoped_sources 时标 GLOBAL；其他来源绑定对象编号。
+- 回包校验前 `filterCitationsByObject` 按来源对象过滤原始引文：GLOBAL 与同对象保留，越对象引文丢弃并整体降待核；不修改 Evidence 结构，避免既有断言回归。
+- 终审 findings/问题卡保留公共字段证据，不按对象降级。
+- 用例：`TestGlobalPublicSourceMarked`、`TestFilterCitationsByObject`、`TestGlobalPublicEvidenceKept`；全量 Go/竞态通过。
+- 生产行数 47,227→47,299（+72）。

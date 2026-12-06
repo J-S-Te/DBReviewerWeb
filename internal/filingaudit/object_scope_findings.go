@@ -69,7 +69,7 @@ func enforceObjectScopedFindings(checks []Result, docs []Document) {
 			crossObject := false
 			for _, ref := range finding.Evidence {
 				material := keys[ref.AttachmentID]
-				if material == "" || material == subject {
+				if material == "" || material == subject || globalPublicEvidence(ref) {
 					kept = append(kept, ref)
 					continue
 				}
@@ -154,7 +154,7 @@ func enforceObjectScopedIssues(issues []Issue, docs []Document) []Issue {
 		crossObject := false
 		for _, ref := range issue.Evidence {
 			material := keys[ref.AttachmentID]
-			if material == "" || material == subject {
+			if material == "" || material == subject || globalPublicEvidence(ref) {
 				kept = append(kept, ref)
 				continue
 			}

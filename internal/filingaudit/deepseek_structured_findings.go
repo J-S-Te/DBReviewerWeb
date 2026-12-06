@@ -231,8 +231,15 @@ func verifiedFinding(rule string, raw aiFinding, index map[string]preparedSource
 			message = finding.Code + " " + message
 		}
 	}
-	proof := verifyBaseAIItem(aiItem{RuleID: rule, Status: status, Message: message, Evidence: raw.Evidence}, index)
+	citations, crossObject := filterCitationsByObject(finding.Subject, raw.Evidence, index)
+	proof := verifyBaseAIItem(aiItem{RuleID: rule, Status: status, Message: message, Evidence: citations}, index)
 	finding.Evidence = proof.Evidence
+	if crossObject {
+		// 任意越对象引用即判违约：丢弃证据并整体降为业务待核。
+		finding.Kind = "pending"
+		finding.Text = strings.TrimRight(strings.TrimSpace(finding.Text), "。") +
+			"；引用包含其他定级对象材料，已丢弃并转人工复核。"
+	}
 	if filtered, dropped := scopeEvidenceByObject(finding.Subject, finding.Evidence, index); dropped {
 		// 任意越对象引用即判违约：丢弃证据并降为业务待核。
 		finding.Evidence = filtered

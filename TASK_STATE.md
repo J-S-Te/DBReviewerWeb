@@ -1053,3 +1053,4 @@
 - D1 子项计划族全部入表：identity/filing_detail/filing_branch/filing_table 经注册表分派，行为不变。生产代码 47,227。
 
 - 剪枝请求体对照：同一双材料 off 117,336 B → on 114,342 B（-2.55
+- C GLOBAL 落地：公共单位字段标 GLOBAL，回包引文按来源对象过滤；不新增 Evidence 字段。生产代码 47,299。
