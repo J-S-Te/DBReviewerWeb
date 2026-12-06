@@ -2,15 +2,20 @@
 -- 用法：psql "$GRADE_BUSINESS_DSN" -f deploy/filing-audit-metrics.sql
 -- 约束：仅执行 SELECT；建议连接只读账号或设置 default_transaction_read_only=on。
 
-\echo '== 1. 引文核验状态（按周）=='
+\echo '== 1. 引文核验状态（按周，含已归档批次）=='
 -- 统计 locate_evidence 启用后写入的 verificationStatus，观察 verified/unverifiable 比例。
+with all_batches as (
+  select id, created_at, check_results from filing_prechecks
+  union all
+  select id, created_at, check_results from filing_precheck_history
+)
 select date_trunc('week', p.created_at)::date as week,
        count(distinct p.id) as batches,
        count(*) as evidence,
        count(*) filter (where e->>'verificationStatus'='verified') as verified,
        count(*) filter (where e->>'verificationStatus'='unverifiable') as unverifiable,
        round(100.0*count(*) filter (where e->>'verificationStatus'='unverifiable')/nullif(count(*),0),1) as unverifiable_pct
-from filing_prechecks p,
+from all_batches p,
      jsonb_array_elements(coalesce(p.check_results,'[]'::jsonb)) c,
      jsonb_array_elements(coalesce(c->'evidence','[]'::jsonb)) e
 where e ? 'verificationStatus'
@@ -45,10 +50,19 @@ select date_trunc('week', recorded_at)::date as week,
 from filing_precheck_ai_usage
 group by 1 order by 1 desc;
 
-\echo '== 4. 最近批次 =='
-select left(id::text,8) as job, to_char(created_at,'MM-DD HH24:MI') as created, status,
-       ai_budget_calls as calls,
-       coalesce(audit_coverage->>'status','-') as coverage,
-       jsonb_array_length(coalesce(audit_issues,'[]'::jsonb)) as issues
-from filing_prechecks where check_source='deepseek'
-order by created_at desc limit 8;
+\echo '== 4. 最近批次（含归档）=='
+select source, job, created, status, calls, coverage, issues from (
+  select 'active' as source, left(id::text,8) as job, created_at,
+         to_char(created_at,'MM-DD HH24:MI') as created, status,
+         ai_budget_calls as calls,
+         coalesce(audit_coverage->>'status','-') as coverage,
+         jsonb_array_length(coalesce(audit_issues,'[]'::jsonb)) as issues
+  from filing_prechecks where check_source='deepseek'
+  union all
+  select 'archived', left(id::text,8), created_at,
+         to_char(created_at,'MM-DD HH24:MI'), status,
+         0, coalesce(audit_coverage->>'status','-'),
+         jsonb_array_length(coalesce(audit_issues,'[]'::jsonb))
+  from filing_precheck_history where check_source='deepseek'
+) recent
+order by created_at desc limit 10;
