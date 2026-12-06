@@ -61,7 +61,7 @@ select source, job, created, status, calls, coverage, issues from (
   union all
   select 'archived', left(id::text,8), created_at,
          to_char(created_at,'MM-DD HH24:MI'), status,
-         0, coalesce(audit_coverage->>'status','-'),
+         ai_budget_calls, coalesce(audit_coverage->>'status','-'),
          jsonb_array_length(coalesce(audit_issues,'[]'::jsonb))
   from filing_precheck_history where check_source='deepseek'
 ) recent
