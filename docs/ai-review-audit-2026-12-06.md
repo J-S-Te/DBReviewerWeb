@@ -577,3 +577,9 @@
 - enforceObjectScopedIssues 对 Subject 为空的异常问题卡统计证据对象：超过一个对象即丢弃非公共证据并整体降 pending。
 - Subject 非空但无法识别时保持原样，避免把未知主体误判为多对象。
 - 用例 TestEnforceObjectScopedIssuesBlocksSubjectlessCrossObject；全量 Go/竞态通过；生产行数 47,331→47,357（+26）。
+
+## 56. 第 19 轮目标补充（主体缺失的发现硬拦截）
+
+- enforceObjectScopedFindings 对 Subject 为空的发现统计证据对象：跨多个对象即丢弃非公共证据并整体降 pending。
+- Subject 非空但无法识别时保持原样；补专用用例。
+- 全量 Go/竞态通过；生产行数 47,357→47,383（+26）。
