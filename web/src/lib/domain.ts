@@ -168,6 +168,8 @@ export interface Precheck {
   failure?: string
   progressStage?: 'materials' | 'deepseek' | 'deepseek_compare' | 'deepseek_vision' | 'deepseek_summary' | 'local_rules' | 'fallback'
   createdAt?: string
+  authorizedBy?: string
+  authorizedAt?: string
   finishedAt?: string
   observedAt?: string
   resumeWaitStartedAt?: string
