@@ -69,3 +69,23 @@ func TestEnforceObjectScopedIssuesDowngradesCrossObject(t *testing.T) {
 		t.Fatalf("主体无法识别时不应改写：%+v", got[1])
 	}
 }
+
+// TestEnforceObjectScopedIssuesBlocksSubjectlessCrossObject 用途 主体缺失时也不得用多对象证据支撑问题卡。
+func TestEnforceObjectScopedIssuesBlocksSubjectlessCrossObject(t *testing.T) {
+	formA := goldenForm("26001", "甲业务系统", "第二级", [4]string{"1个", "0个", "0个", "0个"})
+	reportB := goldenReport("26002", "乙业务系统", "第二级", "第四级", true)
+	issues := []Issue{
+		{RuleID: "protection_level", Status: "confirmed", Kind: "cross_defect", Subject: "",
+			Message: "对象不明", Evidence: []Evidence{{AttachmentID: formA.AttachmentID},
+				{AttachmentID: reportB.AttachmentID}}},
+		{RuleID: "protection_level", Status: "confirmed", Kind: "cross_defect", Subject: "",
+			Message: "单对象", Evidence: []Evidence{{AttachmentID: formA.AttachmentID}}},
+	}
+	got := enforceObjectScopedIssues(issues, []Document{formA, reportB})
+	if got[0].Kind != "pending" || got[0].Status != "pending" || len(got[0].Evidence) != 0 {
+		t.Fatalf("多对象证据且主体缺失应整体降待核：%+v", got[0])
+	}
+	if got[1].Kind != "cross_defect" || got[1].Status != "confirmed" {
+		t.Fatalf("单对象证据不应改写：%+v", got[1])
+	}
+}
