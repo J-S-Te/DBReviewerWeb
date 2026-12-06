@@ -67,6 +67,7 @@ func TestVerifyPrecheckReportsProjectionDrift(t *testing.T) {
 			job.Coverage.RuleExecutions = job.Coverage.RuleExecutions[1:]
 		}, "rule_execution_count"},
 		{"问题归属越界", func(job *Job) {
+			job.ResultSHA256 = issueDigest("c")
 			job.Issues = []filingaudit.Issue{{ID: issueDigest("b"), Kind: "pending", Status: "pending", RuleID: "assets",
 				Message: "表五01附件名称空白", Evidence: []filingaudit.Evidence{{Quote: "表五", Kind: "text"}}}}
 		}, "issue_rule_scope_mismatch"},
@@ -83,6 +84,18 @@ func TestVerifyPrecheckReportsProjectionDrift(t *testing.T) {
 				t.Fatalf("期望包含 %s，实际 = %v", test.want, codes)
 			}
 		})
+	}
+}
+
+// TestVerifyPrecheckSkipsScopeCheckForLegacyBatch 验证没有结果摘要的历史批次不报归属越界。
+func TestVerifyPrecheckSkipsScopeCheckForLegacyBatch(t *testing.T) {
+	job := cleanPrecheckJob()
+	job.Issues = []filingaudit.Issue{{ID: issueDigest("d"), Kind: "pending", Status: "pending", RuleID: "assets",
+		Message: "表五01附件名称空白", Evidence: []filingaudit.Evidence{{Quote: "表五", Kind: "text"}}}}
+	for _, problem := range VerifyPrecheck(job) {
+		if problem.Code == "issue_rule_scope_mismatch" {
+			t.Fatal("历史批次不应报问题归属越界")
+		}
 	}
 }
 

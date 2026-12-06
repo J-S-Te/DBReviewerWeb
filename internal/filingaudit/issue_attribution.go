@@ -64,11 +64,14 @@ func ApplyTableApplicability(issues []Issue, level int) []Issue {
 	}
 	out := make([]Issue, 0, len(issues))
 	for _, issue := range issues {
-		if level < 3 && strings.Contains(issue.Message, "表五") {
-			continue
-		}
-		if level < 2 && strings.Contains(issue.Message, "表六") {
-			continue
+		// 已确认的缺陷不随等级适用性丢弃，只有待核事项按"不适用"收掉。
+		if issue.Status != "confirmed" {
+			if level < 3 && strings.Contains(issue.Message, "表五") {
+				continue
+			}
+			if level < 2 && strings.Contains(issue.Message, "表六") {
+				continue
+			}
 		}
 		out = append(out, issue)
 	}

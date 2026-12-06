@@ -211,6 +211,10 @@ func verifyResultDigest(job Job) []PrecheckVerification {
 // 参数 job 为审核快照。
 // 返回值 越界问题的 issue_rule_scope_mismatch 清单。
 func verifyIssueScope(job Job) []PrecheckVerification {
+	// 归属归一随结果摘要一起发布：没有摘要的历史批次已人工复核过，不再重复报。
+	if job.ResultSHA256 == "" {
+		return nil
+	}
 	var problems []PrecheckVerification
 	for _, issue := range job.Issues {
 		if issue.Kind == "coverage" {
