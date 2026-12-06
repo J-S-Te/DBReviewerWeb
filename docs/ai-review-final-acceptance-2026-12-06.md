@@ -172,3 +172,9 @@ PostgreSQL 验证：`docs/ai-review-postgres-verification-2026-12-06.log`（临�
 - 回归：Go 全量/竞态通过；Python **44 项通过**；原测试零修改；本次无新增业务规则。
 - 真实基准仍为 p50 **3m43.7s**、p95 **3m54.5s**；回环 p50 **45 ms**、8.61 案/秒；剪枝请求体代理 **−2.55%**。
 - 100× 与净减 50% 未达成，继续如实报告。
+
+## 收口审计与后续里程碑（2026-12-07）
+
+- PR #257–#264 全部 merged；原测试差异仅 40 个新增文件、0 修改/删除。
+- 可选开关 prune_local_rules、object_scoped_sources 决策为**保持关闭**，启用条件/回退见 docs/ai-review-closeout-audit-2026-12-07.md。
+- 真实 token 对照与净减 50% 另列里程碑：docs/ai-review-token-slimming-milestones-2026-12-07.md；M1 尚无稳定真实结果，不认领 token 收益。
