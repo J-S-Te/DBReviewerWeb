@@ -63,3 +63,36 @@ func planAssetCheckpoints(input checkpointPlanning) []AuditSubcheck {
 	}
 	return plan
 }
+
+// checkpointFamilyPlanners 登记尚未按单规则拆分、但已统一走注册表的子项计划族。
+var checkpointFamilyPlanners = map[string]checkpointPlanner{
+	"identity":      planIdentityFamily,
+	"filing_detail": planFilingDetailFamily,
+	"filing_branch": planFilingBranchFamily,
+	"filing_table":  planFilingTableFamily,
+}
+
+func planIdentityFamily(input checkpointPlanning) []AuditSubcheck {
+	return planIdentitySubchecks(input.original, input.unit)
+}
+
+func planFilingDetailFamily(input checkpointPlanning) []AuditSubcheck {
+	return planFilingDetailSubchecks(input.docs)
+}
+
+func planFilingBranchFamily(input checkpointPlanning) []AuditSubcheck {
+	return planFilingBranchSubchecks(input.docs)
+}
+
+func planFilingTableFamily(input checkpointPlanning) []AuditSubcheck {
+	return planFilingTableCoverage(input.docs, input.unit)
+}
+
+// planCheckpointFamily 用途 按名称读取计划族；未知名称返回空。
+func planCheckpointFamily(name string, input checkpointPlanning) []AuditSubcheck {
+	planner, ok := checkpointFamilyPlanners[name]
+	if !ok {
+		return nil
+	}
+	return planner(input)
+}

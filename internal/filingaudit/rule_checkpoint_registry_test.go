@@ -25,3 +25,20 @@ func TestCheckpointPlannersCoverRules(t *testing.T) {
 		t.Fatalf("未迁移规则不应生成子项：%+v", unknown)
 	}
 }
+
+// TestCheckpointFamilyPlannersRegistered 用途 验证 identity/filing 计划族均已登记且未知名称返回空。
+func TestCheckpointFamilyPlannersRegistered(t *testing.T) {
+	for _, name := range []string{"identity", "filing_detail", "filing_branch", "filing_table"} {
+		if _, ok := checkpointFamilyPlanners[name]; !ok {
+			t.Fatalf("计划族 %s 未登记", name)
+		}
+	}
+	doc := goldenForm("26001", "甲业务系统", "第二级", [4]string{"1个", "0个", "0个", "0个"})
+	input := checkpointPlanning{docs: []Document{doc}, original: []Document{doc}, unit: Unit{}, hasMain: true, hasForm: true}
+	if got := planCheckpointFamily("unknown", input); len(got) != 0 {
+		t.Fatalf("未知计划族不应生成子项：%+v", got)
+	}
+	if got, want := planCheckpointFamily("filing_detail", input), planFilingDetailSubchecks([]Document{doc}); len(got) != len(want) {
+		t.Fatalf("filing_detail 注册表分派应与直接调用一致：%d vs %d", len(got), len(want))
+	}
+}
