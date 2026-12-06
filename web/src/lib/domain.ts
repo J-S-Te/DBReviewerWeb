@@ -305,6 +305,14 @@ export interface FilingRuleCheck {
 
 export type FilingReviewStatus = 'pending' | 'pass' | 'fail'
 
+export const filingRuleCheckLabels = {
+  pass: '通过', fail: '不通过', manual: '待人工核实', not_applicable: '不适用',
+} satisfies Record<FilingRuleCheck['status'], string>
+
+export const filingRuleReviewLabels = {
+  pending: '未审核', pass: '通过', fail: '不通过',
+} satisfies Record<FilingReviewStatus, string>
+
 export interface FilingRuleReview {
   ruleId: string
   status: FilingReviewStatus
@@ -342,6 +350,18 @@ export interface FilingAuditIssue {
   reviewLocations?: (FilingRuleEvidence & { label: string })[]
   review?: { decision: FilingIssueDecision; remark: string; version: number; reviewer: string; reviewedAt: string }
 }
+
+export const filingIssueDecisionLabels = {
+  confirmed: '已确认', dismissed: '未采纳', checked: '已核验范围',
+} satisfies Record<FilingIssueDecision, string>
+
+export const filingIssueSourceLabels = {
+  local_rules: '本地规则', deepseek: 'AI', summary: '预审摘要', coverage: '覆盖缺口', human: '人工补录',
+} satisfies Record<FilingAuditIssue['source'], string>
+
+export const filingIssueStatusLabels = {
+  confirmed: '发现明确缺陷', pending: '待核实',
+} satisfies Record<FilingAuditIssue['status'], string>
 
 export interface FilingAuditIssuePage {
   materialRevision: number
