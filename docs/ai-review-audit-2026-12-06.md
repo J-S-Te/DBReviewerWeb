@@ -510,3 +510,9 @@
 - `PublishTerminalAuditIssues` 在抑制/发布前调用 `enforceObjectScopedIssues`：Subject 可识别时丢弃其他对象证据，任意越对象引用即整体降 pending。
 - 用例：`TestEnforceObjectScopedIssuesDowngradesCrossObject`（乙对象问题卡引用甲备案表→丢弃并降级；主体不可识别不改写）。
 - 全量 Go/竞态通过；生产行数 47,089→47,126（+37）。
+
+## 45. 第 6 轮目标补充（规则组由注册表生成）
+
+- `auditRuleGroups` 不再维护 12 条规则 ID 列表；init 按 catalog 顺序从 ruleRegistry.Group 生成，关键词/标题保持原样。
+- 目录/分组一致性用例、未分组兜底、注册表不变式全部通过；规则组顺序与迁移前一致。
+- 全量 Go/竞态通过；生产行数 47,126→47,138（+12）。
