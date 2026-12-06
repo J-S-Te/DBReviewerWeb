@@ -589,3 +589,9 @@
 - ReconcileTerminalAuditSummary 的规则 switch 改为 terminalSummaryStrategyFor 分派，五类摘要/回执加工集中登记。
 - 加工顺序、回执发布与结论不变；未登记规则直接跳过。
 - 全量 Go/竞态通过；生产行数 47,383→47,405（+22）。
+
+## 58. 第 21 轮目标补充（问题归属解析器注册表）
+
+- IssueScopeViolation 的规则 switch 改为 issueScopeResolverFor 分派；归属约定解析器集中到 ruleIssueScopeResolvers。
+- 五类归属行为、顺序与 NormalizeIssueAttribution 不变；未知规则返回空。
+- 全量 Go/竞态通过；生产行数 47,405→47,437（+32）。
