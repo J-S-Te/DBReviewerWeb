@@ -1,0 +1,46 @@
+-- 备案预审周度观测查询（只读）
+-- 用法：psql "$GRADE_BUSINESS_DSN" -f deploy/filing-audit-metrics.sql
+-- 约束：仅执行 SELECT；建议连接只读账号或设置 default_transaction_read_only=on。
+
+\echo '== 1. 引文核验状态（按周）=='
+-- 统计 locate_evidence 启用后写入的 verificationStatus，观察 verified/unverifiable 比例。
+select date_trunc('week', p.created_at)::date as week,
+       count(distinct p.id) as batches,
+       count(*) as evidence,
+       count(*) filter (where e->>'verificationStatus'='verified') as verified,
+       count(*) filter (where e->>'verificationStatus'='unverifiable') as unverifiable,
+       round(100.0*count(*) filter (where e->>'verificationStatus'='unverifiable')/nullif(count(*),0),1) as unverifiable_pct
+from filing_prechecks p,
+     jsonb_array_elements(coalesce(p.check_results,'[]'::jsonb)) c,
+     jsonb_array_elements(coalesce(c->'evidence','[]'::jsonb)) e
+where e ? 'verificationStatus'
+group by 1 order by 1 desc;
+
+\echo '== 2. 调用次数与用量分布（按周）=='
+-- high_call_batches 对应运行日志里的“单批模型调用次数偏高”告警（阈值 50）。
+select date_trunc('week', created_at)::date as week,
+       count(*) as batches,
+       count(*) filter (where ai_budget_calls > 50) as high_call_batches,
+       round(percentile_cont(0.95) within group (order by ai_budget_calls)) as p95_calls,
+       max(ai_budget_calls) as max_calls,
+       round(max(ai_budget_tokens)/1000) as max_tokens_k
+from filing_prechecks where check_source='deepseek'
+group by 1 order by 1 desc;
+
+\echo '== 3. 输出截断与响应质量（按周）=='
+-- truncations 高说明 max_tokens 可能不足；incomplete/invalid 反映模型回包质量问题。
+select date_trunc('week', recorded_at)::date as week,
+       count(*) as calls,
+       count(*) filter (where finish_reason='length') as truncations,
+       count(*) filter (where outcome='incomplete_response') as incomplete,
+       count(*) filter (where validation_status='invalid') as invalid
+from filing_precheck_ai_usage
+group by 1 order by 1 desc;
+
+\echo '== 4. 最近批次 =='
+select left(id::text,8) as job, to_char(created_at,'MM-DD HH24:MI') as created, status,
+       ai_budget_calls as calls,
+       coalesce(audit_coverage->>'status','-') as coverage,
+       jsonb_array_length(coalesce(audit_issues,'[]'::jsonb)) as issues
+from filing_prechecks where check_source='deepseek'
+order by created_at desc limit 8;
