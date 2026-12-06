@@ -314,12 +314,25 @@ const evidenceIgnoredPunctuation = `：:，,；;、（）()【】[]{}“”‘�
 // 返回值 保留小数点、连字符和字母大小写的紧凑文本。
 func compactEvidenceText(text string) string {
 	return strings.Map(func(char rune) rune {
-		if strings.ContainsRune(evidenceIgnoredPunctuation, char) {
+		switch {
+		case strings.ContainsRune(evidenceIgnoredPunctuation, char):
 			return -1
+		case strings.ContainsRune(evidenceCheckedMarker, char):
+			return '√'
+		case strings.ContainsRune(evidenceUncheckedMarker, char):
+			return '□'
+		default:
+			return char
 		}
-		return char
 	}, text)
 }
+
+// evidenceCheckedMarker 是表单中的已勾选标记，比较时统一为 √。
+const evidenceCheckedMarker = "☑✓✔√■☒⊠"
+
+// evidenceUncheckedMarker 是表单中的未勾选方框，比较时统一为 □。
+// 勾选与未勾选保持区分，避免把未选中的选项当成已选中的证据。
+const evidenceUncheckedMarker = "□☐▢"
 
 // normalizedEvidenceText 用途 复用送审脱敏和全半角转换，统一引用符号和排版空白。
 // 参数 text 为原文或公开引文。
