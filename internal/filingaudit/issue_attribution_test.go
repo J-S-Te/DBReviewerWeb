@@ -1,6 +1,9 @@
 package filingaudit
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 // TestNormalizeIssueAttribution 验证越界问题按规则关系约定改挂。
 func TestNormalizeIssueAttribution(t *testing.T) {
@@ -34,17 +37,22 @@ func TestNormalizeIssueAttribution(t *testing.T) {
 // TestApplyTableApplicability 验证按等级过滤不适用的表五和表六问题。
 func TestApplyTableApplicability(t *testing.T) {
 	issues := []Issue{
-		{RuleID: "filing_certificate", Message: "表五01附件名称空白"},
-		{RuleID: "carried_data", Message: "表六12未填写存储位置"},
-		{RuleID: "assets", Message: "拓扑图缺少图框"},
+		{RuleID: "filing_certificate", Message: "表五01附件名称空白", Status: "pending"},
+		{RuleID: "filing_certificate", Message: "表五03未勾选且已确认", Status: "confirmed"},
+		{RuleID: "carried_data", Message: "表六12未填写存储位置", Status: "pending"},
+		{RuleID: "assets", Message: "拓扑图缺少图框", Status: "pending"},
 	}
-	if got := ApplyTableApplicability(issues, 2); len(got) != 2 || got[0].Message == issues[0].Message {
-		t.Fatalf("二级应过滤表五，实际 = %+v", got)
+	got := ApplyTableApplicability(issues, 2)
+	if len(got) != 3 {
+		t.Fatalf("二级应过滤未确认的表五、保留已确认缺陷，实际 = %+v", got)
 	}
-	if got := ApplyTableApplicability(issues, 3); len(got) != 3 {
+	if !slices.ContainsFunc(got, func(issue Issue) bool { return issue.Status == "confirmed" }) {
+		t.Fatal("已确认的表五缺陷不应被等级过滤丢弃")
+	}
+	if got := ApplyTableApplicability(issues, 3); len(got) != len(issues) {
 		t.Fatalf("三级应保留全部，实际 = %d", len(got))
 	}
-	if got := ApplyTableApplicability(issues, 0); len(got) != 3 {
+	if got := ApplyTableApplicability(issues, 0); len(got) != len(issues) {
 		t.Fatalf("等级未知时应原样返回，实际 = %d", len(got))
 	}
 }
