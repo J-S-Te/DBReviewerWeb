@@ -547,3 +547,9 @@
 - 终审 findings/问题卡保留公共字段证据，不按对象降级。
 - 用例：`TestGlobalPublicSourceMarked`、`TestFilterCitationsByObject`、`TestGlobalPublicEvidenceKept`；全量 Go/竞态通过。
 - 生产行数 47,227→47,299（+72）。
+
+## 51. 第 13 轮目标补充（终审策略注册表）
+
+- ruleRegistry 增加 Terminal 字段：日期规则 local_date，其余 semantic；terminalStrategyFor 读取。
+- planTerminalSummary 改为按注册表识别本地日期复用规则；日期复用逻辑/语义不变。
+- 用例 TestTerminalStrategyRegistry；全量 Go/竞态通过；生产行数 47,299→47,315（+16）。
