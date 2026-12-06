@@ -481,3 +481,8 @@
 - 第 36 节曾记录“本地配置无 API Key”；用户授权后直接读取本地 `config/filing-audit.deepseek.local.json` 的 `api_key`（未记录、未提交密钥）完成最小真实调用。
 - 结果：`deepseek-flash`，HTTP 200，finish=stop，延迟 **126.5 ms**，输出“好的”，usage 0/0/0（供应商未返回）。日志见 `docs/ai-review-real-model-2026-12-06.log`。
 - 边界：只验证连通性，不代表整案审核质量、token 成本或首引成功率；完整真实基准仍需逐案执行。
+
+## 40. 第 36 轮补充（C 第二批：越对象即时降级；D 计划冻结）
+
+- 越对象引用从“丢弃证据、保留剩余单边证据”收紧为“任意越对象引用即整体降为 pending”，终审 enforceObjectScopedFindings 与回包 verifiedFinding 两条路径一致；测试同步断言降级与提示语。
+- D 瘦身专项计划：docs/ai-review-slimming-plan-2026-12-06.md。侦察结论：死代码 0、逐字重复上限约 0.7

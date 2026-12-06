@@ -145,3 +145,7 @@ PostgreSQL 验证：`docs/ai-review-postgres-verification-2026-12-06.log`（临�
 
 - 2026-12-06 经本地配置最小调用 `deepseek-flash`：HTTP 200、126.5 ms、finish=stop。日志：`docs/ai-review-real-model-2026-12-06.log`。
 - 仅连通性验证；整案真实质量/成本仍待完整运行。
+
+## 附：D 瘦身专项
+
+- 计划与基线：docs/ai-review-slimming-plan-2026-12-06.md；逐字重复上限约 0.7

@@ -23,11 +23,11 @@ func TestEnforceObjectScopedFindingsDropsOtherObjectEvidence(t *testing.T) {
 	}}}
 	enforceObjectScopedFindings(checks, docs)
 	multi := checks[0].findings[0]
-	if len(multi.Evidence) != 1 || multi.Evidence[0].AttachmentID != reportBRef.AttachmentID {
-		t.Fatalf("应丢弃甲对象证据并保留乙报告：%+v", multi.Evidence)
+	if multi.Kind != "pending" || len(multi.Evidence) != 1 || multi.Evidence[0].AttachmentID != reportBRef.AttachmentID {
+		t.Fatalf("越对象引用应丢弃证据并整体降待核：%+v", multi)
 	}
 	single := checks[0].findings[1]
-	if single.Kind != "pending" || len(single.Evidence) != 0 || !strings.Contains(single.Text, "缺少该对象") {
+	if single.Kind != "pending" || len(single.Evidence) != 0 || !strings.Contains(single.Text, "引用包含其他定级对象") {
 		t.Fatalf("单边引用甲材料时应降为待核：%+v", single)
 	}
 }

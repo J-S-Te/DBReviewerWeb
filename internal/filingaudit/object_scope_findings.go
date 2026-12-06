@@ -79,11 +79,10 @@ func enforceObjectScopedFindings(checks []Result, docs []Document) {
 				continue
 			}
 			finding.Evidence = kept
-			if len(kept) == 0 {
-				finding.Kind = "pending"
-				finding.Text = strings.TrimRight(strings.TrimSpace(finding.Text), "。") +
-					"；缺少该对象的可核对原件依据，转人工复核。"
-			}
+			// 任意越对象引用即视为违约：丢弃该证据并整体降为业务待核，不能凭剩余单边证据继续确证。
+			finding.Kind = "pending"
+			finding.Text = strings.TrimRight(strings.TrimSpace(finding.Text), "。") +
+				"；引用包含其他定级对象材料，已丢弃并转人工复核。"
 		}
 	}
 }

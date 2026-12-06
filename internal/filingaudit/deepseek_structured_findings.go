@@ -234,12 +234,11 @@ func verifiedFinding(rule string, raw aiFinding, index map[string]preparedSource
 	proof := verifyBaseAIItem(aiItem{RuleID: rule, Status: status, Message: message, Evidence: raw.Evidence}, index)
 	finding.Evidence = proof.Evidence
 	if filtered, dropped := scopeEvidenceByObject(finding.Subject, finding.Evidence, index); dropped {
+		// 任意越对象引用即判违约：丢弃证据并降为业务待核。
 		finding.Evidence = filtered
-		if len(filtered) == 0 {
-			finding.Kind = "pending"
-			finding.Text = strings.TrimRight(strings.TrimSpace(finding.Text), "。") +
-				"；缺少该对象的可核对原件依据，转人工复核。"
-		}
+		finding.Kind = "pending"
+		finding.Text = strings.TrimRight(strings.TrimSpace(finding.Text), "。") +
+			"；引用包含其他定级对象材料，已丢弃并转人工复核。"
 	}
 	if rule == carriedDataRuleID && isCarriedDataPairField(finding.Field) {
 		return verifyCarriedDataPairFinding(finding, index), true
