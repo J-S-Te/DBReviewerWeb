@@ -1045,3 +1045,5 @@
 - C 第四批：问题卡发布前增加对象作用域，越对象引用丢弃并整体降待核。生产代码 47,126。
 
 - D1 第三阶段：auditRuleGroups 规则 ID 改由 ruleRegistry 生成，消除两处映射漂移。生产代码 47,138。
+
+- D1 子项计划注册表首批：classification_date 与 unit_information 计划器入表，行为不变。生产代码 47,180。

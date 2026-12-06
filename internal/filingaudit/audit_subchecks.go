@@ -33,18 +33,13 @@ func PlanAuditSubchecks(docs []Document, unit Unit) []AuditSubcheck {
 	for index := range original {
 		original[index].proof = &proofSections{doc: original[index]}
 	}
-	plan := make([]AuditSubcheck, 0)
 	hasMain, hasForm := false, false
 	for _, doc := range docs {
 		hasMain = hasMain || doc.Kind == form || doc.Kind == report
-		if doc.Kind == form {
-			hasForm = true
-			plan = append(plan, formDateSubcheck(doc))
-		}
+		hasForm = hasForm || doc.Kind == form
 	}
-	if hasMain && !hasForm {
-		plan = append(plan, formDateSubcheck(Document{}))
-	}
+	input := checkpointPlanning{docs: docs, original: original, unit: unit, hasMain: hasMain, hasForm: hasForm}
+	plan := planRuleCheckpoints("classification_date", input)
 	if hasMain {
 		plan = append(plan, plannedCrossMaterialChecks(docs)...)
 	}
@@ -54,7 +49,7 @@ func PlanAuditSubchecks(docs []Document, unit Unit) []AuditSubcheck {
 		}
 	}
 	plan = append(plan, planIdentitySubchecks(original, unit)...)
-	plan = append(plan, planUnitSelectionSubchecks(original)...)
+	plan = append(plan, planRuleCheckpoints(UnitInformationRuleID, input)...)
 	plan = append(plan, planObjectNumberSubchecks(docs)...)
 	plan = append(plan, planFilingDetailSubchecks(docs)...)
 	plan = append(plan, planFilingBranchSubchecks(docs)...)
