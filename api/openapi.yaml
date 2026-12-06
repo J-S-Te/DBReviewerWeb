@@ -18985,6 +18985,9 @@ components:
                     pattern: '^[a-f0-9]{64}$'
                     description: 与规则和字段组合定位待核回执。无字段归属的缺口省略。
                   visualRecheck: {type: string, enum: [topology, unsupported]}
+        resultSha256:
+          type: string
+          description: 终态结果摘要，对规则结论与覆盖范围取 SHA-256；历史批次省略
         completedWithGaps:
           type: boolean
           description: 批次已结束但存在未完成核验范围时为真，下游不得当作完整结论

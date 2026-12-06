@@ -17,5 +17,5 @@
   "overlap_review_stages": false,
   "reuse_stable_artifacts": false,
   "max_batch_model_calls": 96,
-  "max_batch_tokens": 4000000
+  "max_batch_tokens": 2500000
 }
