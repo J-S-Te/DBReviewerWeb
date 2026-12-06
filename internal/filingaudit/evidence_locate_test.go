@@ -30,6 +30,7 @@ func TestLocateEvidenceOriginalScope(t *testing.T) {
 		{Location: "第 7 段", Text: "2个", Structure: &wordLocation{Table: 2, Row: 1, Column: 2}},
 		{Location: "第 8 段", Text: "第二级定级对象数", Structure: &wordLocation{Table: 2, Row: 1, Column: 3}},
 		{Location: "第 9 段", Text: "2个", Structure: &wordLocation{Table: 2, Row: 1, Column: 4}},
+		{Location: "第 10 段", Text: "网络互联情况 ☑2与本行业其他单位系统连接", Structure: &wordLocation{Table: 3, Row: 1, Column: 1}},
 	}}
 	for _, sample := range []struct {
 		name, want string
@@ -51,6 +52,8 @@ func TestLocateEvidenceOriginalScope(t *testing.T) {
 		{"表格行跨列字段", "verified", cells.evidenceAt("第 6 段", "本次备案的定级对象数量 2个 第二级定级对象数 2个")},
 		{"跨行排除", "unverifiable", cells.evidenceAt("第 3 段", "另一单元格下一行单元格")},
 		{"省略标点可定位", "verified", cells.evidenceAt("第 5 段", "定级时间 2026 年 7 月 2 日")},
+		{"勾选符号等价", "verified", cells.evidenceAt("第 10 段", "网络互联情况 √2与本行业其他单位系统连接")},
+		{"勾选状态不混用", "unverifiable", cells.evidenceAt("第 10 段", "网络互联情况 □2与本行业其他单位系统连接")},
 		{"小数点仍保留", "unverifiable", cells.evidenceAt("第 5 段", "定级时间 2026 年 7 月 2 日 1.5")},
 		{"空引文", "not_checked", doc.evidenceAt("第 1 页", "")},
 		{"纯图像定位", "not_checked", Evidence{AttachmentID: "pdf", FileName: "归档.pdf", ScopeID: "report",
