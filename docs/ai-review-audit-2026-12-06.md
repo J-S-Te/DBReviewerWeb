@@ -565,3 +565,9 @@
 - 刷新验证日志：全量 Go、竞态、Python 44、基准与行数；当前 p50 45 ms、32.0 MB、8.61 案/秒、PlanAuditSubchecks 77.8 ms。
 - 最终报告增加“当前状态刷新”：部署版本 a5cc970、生产代码 47,314（+2.29%）、D1/C 上线清单、真实基准与未达标声明。
 - 生产代码不变；仅文档。
+
+## 54. 第 17 轮目标补充（问题卡发布策略注册表）
+
+- 问题卡发布 switch 改为 publishStrategyFor(ruleID)：unit_selection/topology/matrix/flow/certificate 五类策略集中在 rulePublishStrategies。
+- 发布加工位置、顺序与行为不变；未登记规则走通用发布。
+- 用例 TestPublishStrategyRegistry；全量 Go/竞态通过；生产行数 47,314→47,331（+17）。
