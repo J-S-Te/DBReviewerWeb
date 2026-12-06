@@ -76,7 +76,7 @@ func TestIncompleteReviewReclaimsSameBatch(t *testing.T) {
 			service, filing := checkpointTimeoutService(t, &checkpointTimeoutProbe{})
 			model := &incompleteReviewProbe{gap: scenario.gap, until: scenario.until}
 			service.WithAssessor(model)
-			job, err := service.Start(t.Context(), filing)
+			job, err := startAuthorized(t, service, filing)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -142,7 +142,7 @@ func TestMaterialReadTimeoutIsBounded(t *testing.T) {
 			return source(ctx, id, materials)
 		}
 		service.WithAssessor(&incompleteReviewProbe{})
-		job, err := service.Start(t.Context(), filing)
+		job, err := startAuthorized(t, service, filing)
 		if err != nil {
 			t.Fatal(err)
 		}

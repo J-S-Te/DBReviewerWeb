@@ -44,7 +44,7 @@ func TestStageDetailKeepsPhysicalRequestsAndLocalReceiptsAfterArchive(t *testing
 		}
 		return Snapshot{Revision: 1}, nil
 	})
-	job, err := service.Start(ctx, filing)
+	job, err := startAuthorized(t, service, filing)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,7 +66,7 @@ func TestStageDetailKeepsPhysicalRequestsAndLocalReceiptsAfterArchive(t *testing
 	if current, err := service.Get(ctx, filing, job.ID); err != nil || current.InitialReview != nil {
 		t.Fatalf("完成批次不应继续在轮询接口展示初审，实际 %+v：%v", current.InitialReview, err)
 	}
-	fresh, err := service.Start(ctx, filing)
+	fresh, err := startAuthorized(t, service, filing)
 	if err != nil || fresh.ID == job.ID {
 		t.Fatalf("创建新批次应保留此前的归档记录，实际 %s：%v", fresh.ID, err)
 	}

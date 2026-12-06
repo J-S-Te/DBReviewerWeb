@@ -36,8 +36,10 @@ type aiExecution struct {
 	savedRuleProgress         bool
 	aiTimeoutsWithoutProgress int
 	attempt                   int
-	modelStoreTimings         *[modelStoreOperationCount]modelStoreTiming
-	err                       error
+	// authorized 表示本批次已在发起时确认过外部模型处理。
+	authorized        bool
+	modelStoreTimings *[modelStoreOperationCount]modelStoreTiming
+	err               error
 }
 
 type checkpointProgress struct {

@@ -87,7 +87,7 @@ func TestTerminalEvidenceLocationReadback(t *testing.T) {
 		t.Fatal(err)
 	}
 	service := evidenceLocationService(pool, true)
-	started, err := service.Start(t.Context(), filing)
+	started, err := startAuthorized(t, service, filing)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +114,7 @@ func TestTerminalEvidenceLocationReadback(t *testing.T) {
 	if job.ResultSHA256 == "" || job.ResultSHA256 != resultDigest(job.Checks, job.Coverage) {
 		t.Fatal("终态摘要必须覆盖已持久化的引文标注")
 	}
-	if _, err := service.Start(t.Context(), filing); err != nil {
+	if _, err := startAuthorized(t, service, filing); err != nil {
 		t.Fatal(err)
 	}
 	archived, err := service.Get(t.Context(), filing, started.ID)

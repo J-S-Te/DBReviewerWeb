@@ -124,7 +124,7 @@ func assertSelectedOtherIndustryStored(t *testing.T, doc filingaudit.Document, o
 		desiredCanonical, source = "其他", "deepseek"
 	}
 	first := assertQueuedResult(t, service, id, source)
-	if _, err := service.Start(t.Context(), id); err != nil {
+	if _, err := startAuthorized(t, service, id); err != nil {
 		t.Fatal(err)
 	}
 	archived, err := service.Get(t.Context(), id, first.ID)
@@ -219,7 +219,7 @@ func TestPrecheckStoresFilingIndustry(t *testing.T) {
 	})
 	assessor := &industryAssessor{assessmentStub: assessmentStub{profile: "industry-fixture"}, industry: "银行"}
 	service.WithAssessor(assessor)
-	first, err := service.Start(t.Context(), id)
+	first, err := startAuthorized(t, service, id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -246,7 +246,7 @@ func TestPrecheckStoresFilingIndustry(t *testing.T) {
 	}
 	assertIndustry(first.ID, "银行")
 	assessor.industry = "卫生"
-	next, err := service.Start(t.Context(), id)
+	next, err := startAuthorized(t, service, id)
 	if err != nil {
 		t.Fatal(err)
 	}

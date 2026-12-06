@@ -48,7 +48,8 @@ var claimPrecheckSQL = precheckQueue.ClaimSQL(`,progress_stage='materials',
 	resume_wait_started_at=NULL,resume_wait_duration_ms=`+settledResumeWaitSQL+`,
 	stage_durations_ms=`+stageDurationsThroughSQL("progress_observed_at")+` || `+firstQueueDurationSQL,
 	`j.id::text,j.filing_id::text,j.revision,j.claim_token::text,j.materials,j.policy_rules,
-	 j.policy_version,j.force_ai,j.stage_durations_ms,j.ai_timeouts_without_progress,j.visual_recheck,j.unit_fingerprint,j.attempt`)
+	 j.policy_version,j.force_ai,j.stage_durations_ms,j.ai_timeouts_without_progress,j.visual_recheck,j.unit_fingerprint,j.attempt,
+	 COALESCE(j.authorized_by,'')<>''`)
 
 const currentPrecheckClaim = `WHERE id=$1 AND claim_token=$2 AND ` + jobqueue.ActiveLeaseSQL
 
@@ -843,7 +844,7 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 			}
 		}
 	}
-	if s.assessor != nil {
+	if modelReviewAllowed(s.assessor, run) {
 		var modelErr, progressErr error
 		batch, modelErr, progressErr = s.assessContents(ctx, docs, materials, unit, run, progress)
 		if errors.Is(progressErr, errAIInputSuperseded) || errors.Is(modelErr, errAIInputSuperseded) {
@@ -926,12 +927,26 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 		result.checks, result.source = batch.Checks, "deepseek"
 		return result, nil
 	}
+	if s.assessor != nil {
+		// 阶段 2：未在发起时确认外部处理的批次只跑本地规则。
+		result.fallback = "未授权外部处理，本次仅执行本地规则。"
+	}
 	if err := progress("local_rules", nil, 0); err != nil {
 		return result, err
 	}
 	asOf := time.Now().In(time.FixedZone("UTC+8", 8*60*60))
 	result.checks, result.source = filingaudit.Evaluate(docs, unit, asOf), "local_rules"
 	return result, nil
+}
+
+// modelReviewAllowed 用途 判断本批次是否允许调用外部模型。
+// 参数 assessor 为已配置的模型接口，run 为可选的领取记录。
+// 返回值 已配置模型且批次确认过外部处理时为真；无领取记录的内部调用保持原行为。
+func modelReviewAllowed(assessor Assessor, run *aiExecution) bool {
+	if assessor == nil {
+		return false
+	}
+	return run == nil || run.authorized
 }
 
 // salvageReviewAfterPanic 用途 在后处理异常时保留已完成的核验结果，并把技术异常与材料不可读区分开。

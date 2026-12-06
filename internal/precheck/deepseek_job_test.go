@@ -61,7 +61,7 @@ func TestPrecheckReportsRunningProgress(t *testing.T) {
 		profile: "deepseek-high",
 		observe: func() { assertProgressStage(t, service, id, "running", "deepseek") },
 	})
-	if _, err := service.Start(t.Context(), id); err != nil {
+	if _, err := startAuthorized(t, service, id); err != nil {
 		t.Fatal(err)
 	}
 	assertProgressStage(t, service, id, "queued", "")
@@ -148,7 +148,7 @@ func TestDeepSeekJobProfileAndRetry(t *testing.T) {
 // 返回值 已持久化的完成任务。
 func assertQueuedResult(t *testing.T, service *Service, id, source string) Job {
 	t.Helper()
-	job, err := service.Start(t.Context(), id)
+	job, err := startAuthorized(t, service, id)
 	if err != nil || job.Status != "queued" {
 		t.Fatalf("应排队处理得到 %s，错误 %v", job.Status, err)
 	}
