@@ -24,6 +24,12 @@ func TestLocateEvidenceOriginalScope(t *testing.T) {
 		{Location: "第 1 段", Text: "同一单元格首段", Structure: &wordLocation{Table: 1, Row: 2, Column: 1}},
 		{Location: "第 2 段", Text: "同一单元格次段", Structure: &wordLocation{Table: 1, Row: 2, Column: 1}},
 		{Location: "第 3 段", Text: "另一单元格", Structure: &wordLocation{Table: 1, Row: 2, Column: 2}},
+		{Location: "第 4 段", Text: "下一行单元格", Structure: &wordLocation{Table: 1, Row: 3, Column: 1}},
+		{Location: "第 5 段", Text: "定级时间：2026 年 7 月 2 日", Structure: &wordLocation{Table: 1, Row: 4, Column: 1}},
+		{Location: "第 6 段", Text: "本次备案的定级对象数量", Structure: &wordLocation{Table: 2, Row: 1, Column: 1}},
+		{Location: "第 7 段", Text: "2个", Structure: &wordLocation{Table: 2, Row: 1, Column: 2}},
+		{Location: "第 8 段", Text: "第二级定级对象数", Structure: &wordLocation{Table: 2, Row: 1, Column: 3}},
+		{Location: "第 9 段", Text: "2个", Structure: &wordLocation{Table: 2, Row: 1, Column: 4}},
 	}}
 	for _, sample := range []struct {
 		name, want string
@@ -41,7 +47,11 @@ func TestLocateEvidenceOriginalScope(t *testing.T) {
 		{"其他归档成员", "unverifiable", doc.evidenceAt("第 1 页", "仅在备案表分件出现")},
 		{"不存在的来源页", "unverifiable", doc.evidenceAt("第 5 页", "原文收尾")},
 		{"跨段同格", "verified", cells.evidenceAt("第 1 段", "同一单元格首段同一单元格次段")},
-		{"跨格排除", "unverifiable", cells.evidenceAt("第 2 段", "同一单元格次段另一单元格")},
+		{"同行跨格可定位", "verified", cells.evidenceAt("第 2 段", "同一单元格次段另一单元格")},
+		{"表格行跨列字段", "verified", cells.evidenceAt("第 6 段", "本次备案的定级对象数量 2个 第二级定级对象数 2个")},
+		{"跨行排除", "unverifiable", cells.evidenceAt("第 3 段", "另一单元格下一行单元格")},
+		{"省略标点可定位", "verified", cells.evidenceAt("第 5 段", "定级时间 2026 年 7 月 2 日")},
+		{"小数点仍保留", "unverifiable", cells.evidenceAt("第 5 段", "定级时间 2026 年 7 月 2 日 1.5")},
 		{"空引文", "not_checked", doc.evidenceAt("第 1 页", "")},
 		{"纯图像定位", "not_checked", Evidence{AttachmentID: "pdf", FileName: "归档.pdf", ScopeID: "report",
 			Location: "第 1 页", Kind: "image_location", Quote: "管理区"}},
