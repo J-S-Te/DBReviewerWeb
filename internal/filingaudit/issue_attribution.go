@@ -23,7 +23,10 @@ func IssueScopeViolation(issue Issue) string {
 	switch issue.RuleID {
 	case "assets":
 		switch {
+		case gradeFactPattern.MatchString(message):
+			return "protection_level"
 		case strings.Contains(message, "表五"):
+			// 表五材料清单归备案证明；资产规则只在消息明确指向表五时让位。
 			return "filing_certificate"
 		case strings.Contains(message, "表六"):
 			return "carried_data"
@@ -32,12 +35,19 @@ func IssueScopeViolation(issue Issue) string {
 		if strings.Contains(message, "表六") {
 			return "carried_data"
 		}
-	case "responsible_entity":
+	case "responsible_entity", UnitInformationRuleID:
 		switch {
 		case unitScopePattern.MatchString(message):
 			return UnitInformationRuleID
 		case dateScopePattern.MatchString(message):
 			return "classification_date"
+		case personFactPattern.MatchString(message):
+			return "responsible_person"
+		}
+	case "carried_data", "business_description", "filing_certificate":
+		// 等级比对事实只归安全保护等级。
+		if gradeFactPattern.MatchString(message) {
+			return "protection_level"
 		}
 	}
 	return ""
