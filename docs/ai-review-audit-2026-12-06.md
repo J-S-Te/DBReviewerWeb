@@ -535,3 +535,8 @@
 - identity/filing_detail/filing_branch/filing_table 四个计划族迁入 checkpointFamilyPlanners；PlanAuditSubchecks 全部经由注册表分派。
 - 调用位置与子项顺序不变；TestCheckpointFamilyPlannersRegistered 对照直接调用一致性。
 - 全量 Go/竞态通过；生产行数 47,194→47,227（+33）。
+
+## 49. 第 11 轮目标补充（剪枝请求体字节对照）
+
+- 新增回环用例 `TestPruneLocalRulesReducesRequestBytes`：同一双材料下，剪枝关闭/开启各发 2 次请求，统计请求体字节。
+- 实测 off=117,336 B、on=114,342 B，**降幅 2.55
