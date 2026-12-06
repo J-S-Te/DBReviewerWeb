@@ -13,7 +13,8 @@ const readBatchFields = `id,filing_id,revision,policy_version,check_profile,crea
 	finished_at,resume_wait_duration_ms,result_sha256,authorized_by,authorized_at`
 
 const archiveBatchFields = readBatchFields +
-	`,materials,policy_rules,attempt,lease_until,claim_token,force_ai,visual_recheck,initial_review`
+	`,materials,policy_rules,attempt,lease_until,claim_token,force_ai,visual_recheck,initial_review,
+	ai_budget_calls,ai_budget_tokens`
 
 const insertCurrentBatch = `INSERT INTO filing_prechecks AS current
 	(filing_id,revision,materials,policy_version,policy_rules,check_profile,force_ai,initial_review,

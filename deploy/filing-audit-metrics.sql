@@ -16,15 +16,23 @@ from filing_prechecks p,
 where e ? 'verificationStatus'
 group by 1 order by 1 desc;
 
-\echo '== 2. 调用次数与用量分布（按周）=='
--- high_call_batches 对应运行日志里的“单批模型调用次数偏高”告警（阈值 50）。
-select date_trunc('week', created_at)::date as week,
-       count(*) as batches,
-       count(*) filter (where ai_budget_calls > 50) as high_call_batches,
-       round(percentile_cont(0.95) within group (order by ai_budget_calls)) as p95_calls,
-       max(ai_budget_calls) as max_calls,
-       round(max(ai_budget_tokens)/1000) as max_tokens_k
-from filing_prechecks where check_source='deepseek'
+\echo '== 2. 调用次数与用量分布（按周，含已归档批次）=='
+-- 以用量明细按任务聚合，取消和重跑归档的批次也会计入；阈值 50 对应运行日志告警。
+with per_job as (
+  select job_id,
+         min(recorded_at) as started,
+         count(*) as calls,
+         sum(prompt_tokens + completion_tokens) as tokens
+  from filing_precheck_ai_usage
+  group by job_id
+)
+select date_trunc('week', started)::date as week,
+       count(*) as jobs,
+       count(*) filter (where calls > 50) as high_call_jobs,
+       round(percentile_cont(0.95) within group (order by calls)) as p95_calls,
+       max(calls) as max_calls,
+       round(max(tokens)/1000) as max_tokens_k
+from per_job
 group by 1 order by 1 desc;
 
 \echo '== 3. 输出截断与响应质量（按周）=='
