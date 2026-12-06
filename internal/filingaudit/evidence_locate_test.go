@@ -32,6 +32,16 @@ func TestLocateEvidenceOriginalScope(t *testing.T) {
 		{Location: "第 9 段", Text: "2个", Structure: &wordLocation{Table: 2, Row: 1, Column: 4}},
 		{Location: "第 10 段", Text: "网络互联情况 ☑2与本行业其他单位系统连接", Structure: &wordLocation{Table: 3, Row: 1, Column: 1}},
 	}}
+	form := Document{AttachmentID: "formdoc", FileName: "备案表.doc", ScopeID: "form", Lines: []Line{
+		{Location: "第 258 段", Text: "网络互联情况"},
+		{Location: "第 259 段", Text: "☑2与本行业其他单位系统连接"},
+		{Location: "第 90 段", Text: "行政区划代码"},
+		{Location: "第 91 段", Text: "0576"},
+		{Location: "第 179 段", Text: "本次备案的定级对象数量"},
+		{Location: "第 180 段", Text: "1个"},
+		{Location: "第 181 段", Text: "第二级定级对象数"},
+		{Location: "第 182 段", Text: "1个"},
+	}}
 	for _, sample := range []struct {
 		name, want string
 		ref        Evidence
@@ -54,6 +64,10 @@ func TestLocateEvidenceOriginalScope(t *testing.T) {
 		{"省略标点可定位", "verified", cells.evidenceAt("第 5 段", "定级时间 2026 年 7 月 2 日")},
 		{"勾选符号等价", "verified", cells.evidenceAt("第 10 段", "网络互联情况 √2与本行业其他单位系统连接")},
 		{"勾选状态不混用", "unverifiable", cells.evidenceAt("第 10 段", "网络互联情况 □2与本行业其他单位系统连接")},
+		{"旧版Word跨段字段", "verified", form.evidenceAt("第 258 段", "网络互联情况 ☑2与本行业其他单位系统连接")},
+		{"旧版Word编号字段", "verified", form.evidenceAt("第 90 段", "行政区划代码 0576")},
+		{"旧版Word四段字段", "verified", form.evidenceAt("第 179 段", "本次备案的定级对象数量 1个 第二级定级对象数 1个")},
+		{"跨段不相邻排除", "unverifiable", form.evidenceAt("第 258 段", "网络互联情况 0576")},
 		{"小数点仍保留", "unverifiable", cells.evidenceAt("第 5 段", "定级时间 2026 年 7 月 2 日 1.5")},
 		{"空引文", "not_checked", doc.evidenceAt("第 1 页", "")},
 		{"纯图像定位", "not_checked", Evidence{AttachmentID: "pdf", FileName: "归档.pdf", ScopeID: "report",
@@ -64,7 +78,7 @@ func TestLocateEvidenceOriginalScope(t *testing.T) {
 		t.Run(sample.name, func(t *testing.T) {
 			input := []Result{{RuleID: "assets", Status: "fail", Message: "保留原结论",
 				Evidence: []Evidence{sample.ref}}}
-			got := LocateEvidence([]Document{doc, other, cells}, input)[0]
+			got := LocateEvidence([]Document{doc, other, cells, form}, input)[0]
 			if got.Evidence[0].VerificationStatus != sample.want || got.Status != "fail" || got.Message != input[0].Message {
 				t.Fatalf("标注应为 %s，且保留原结论：%+v", sample.want, got)
 			}
