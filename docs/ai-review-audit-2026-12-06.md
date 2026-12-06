@@ -4,6 +4,7 @@
 - 审查对象：`grade-business` 内网主线工作树，`internal/filingaudit`（备案材料 AI 预审）、`internal/precheck`（批次、租约、调度、发布）
 - 最终 7 部分汇总：`docs/ai-review-final-acceptance-2026-12-06.md`
 - 验证日志：`docs/ai-review-verification-2026-12-06.log`
+- PostgreSQL 验证：`docs/ai-review-postgres-verification-2026-12-06.log`
 - 端到端架构：`docs/ai-review-architecture-2026-12-06.md`
 - 代码基线：`grade-business` HEAD **`a3c1472`**（第 17 轮从 `8be7c47` 迁移，内网 main 最新）；外层 GitHub 工作区 HEAD `0ebe5e33`。历史性能/行数数据保留 `8be7c47` 口径，并在第 23 节给出 `a3c1472` 复测。
 - 参考提交 `f6bc7b7`：本仓库不存在该对象（`git cat-file` 失败），无法核对，按未知处理
@@ -460,3 +461,11 @@
 - 修复：两侧 fail 时用 `mergeProvenIssues` 合并证据与说明；本地 fail 覆盖模型通过、模型 fail 不被本地通过掩盖的逻辑不变。
 - 用例：`TestMergeSettledRuleChecksKeepsBothFailEvidence`（两条证据均保留）。
 - 行数：46,983→**46,988**（+5）；相对 a3c1472 +733（+1.59%）。
+
+## 36. 第 33 轮补充（真实 PostgreSQL 隔离库验证）
+
+- 环境：本机临时 `postgres:16-alpine` 容器，独立 schema + 全量迁移，测试后容器销毁。
+- 命令：`GRADE_BUSINESS_TEST_DSN=... go test ./internal/precheck/ -run <claim/reclaim/resume/wallclock> -v`。
+- 结果：12 项 PASS（claim 冲突、授权读取、未完成回收、材料范围续审、预算跨回收、终审检查点续跑、墙钟跨回收/终态）。全量 `./internal/precheck/` 在隔离库 42.8s 通过。
+- 日志：`docs/ai-review-postgres-verification-2026-12-06.log`。
+- 真实 DeepSeek：本地配置存在但未含 API Key（环境亦未提供），最小真实调用按 skip 处理，未产生费用；需提供 `DEEPSEEK_API_KEY` 或运行环境密钥后再验证。

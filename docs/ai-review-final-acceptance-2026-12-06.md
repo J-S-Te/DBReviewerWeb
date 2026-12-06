@@ -4,6 +4,7 @@
 代码基线：`grade-business` HEAD **`a3c1472`**（内网 main 最新；第 17 轮由 `8be7c47` 迁移）
 工作区：未提交改动，按文件/批次可独立回退
 验证日志：`docs/ai-review-verification-2026-12-06.log`（构建/全量测试/竞态/Python/基准/行数）
+PostgreSQL 验证：`docs/ai-review-postgres-verification-2026-12-06.log`（临时 postgres:16 容器 + 独立 schema 迁移）
 架构：`docs/ai-review-architecture-2026-12-06.md`（端到端分层、契约、门禁、降级）
 
 ---
@@ -120,8 +121,8 @@
 | 纯代码终审不跳部分结论 | [已修复] | 安全门用例 |
 | `sourceId` 强制 ObjectID/GLOBAL、越对象即降级 | [待验证] | 需协议版本化与真实回包 |
 | 客观字段 AI 提取 + Go 裁决全量覆盖 | [待验证] | 现有局部校验未覆盖全部字段 |
-| PostgreSQL claim 令牌竞争 | [受外部条件阻塞] | 本机无生产库；claim 守卫为单测模拟 |
-| 跨 job 端到端不重复派发 | [受外部条件阻塞] | 需服务与数据库 |
+| PostgreSQL claim/回收/续审/墙钟 | [已验证] | 12 项隔离库用例通过（`docs/ai-review-postgres-verification-2026-12-06.log`） |
+| 跨 job 端到端不重复派发 | [待验证] | claim/reclaim 已在隔离库验证；跨 job 全链路仍未覆盖 |
 | 真实供应商迟到回包/截断统计 | [受外部条件阻塞] | 未获准真实模型 |
 | 真实 DOCX 跨页续表解析 | [已验证] | 两张矩阵表 + 建议等级干扰用例 |
 | 10 万行长文窗口/成本 | [待验证] | 合成基准，未接真实文档 |
