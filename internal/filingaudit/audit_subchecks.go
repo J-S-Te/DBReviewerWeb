@@ -43,14 +43,10 @@ func PlanAuditSubchecks(docs []Document, unit Unit) []AuditSubcheck {
 	if hasMain {
 		plan = append(plan, plannedCrossMaterialChecks(docs)...)
 	}
-	for _, doc := range docs {
-		if doc.Kind == report {
-			plan = append(plan, plannedTopologyCounts(doc)...)
-		}
-	}
+	plan = append(plan, planRuleCheckpoints("assets", input)...)
 	plan = append(plan, planIdentitySubchecks(original, unit)...)
 	plan = append(plan, planRuleCheckpoints(UnitInformationRuleID, input)...)
-	plan = append(plan, planObjectNumberSubchecks(docs)...)
+	plan = append(plan, planRuleCheckpoints("object_number", input)...)
 	plan = append(plan, planFilingDetailSubchecks(docs)...)
 	plan = append(plan, planFilingBranchSubchecks(docs)...)
 	return append(plan, planFilingTableCoverage(docs, unit)...)

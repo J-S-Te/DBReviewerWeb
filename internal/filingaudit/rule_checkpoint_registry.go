@@ -16,6 +16,8 @@ type checkpointPlanner func(checkpointPlanning) []AuditSubcheck
 var ruleCheckpointPlanners = map[string]checkpointPlanner{
 	"classification_date": planDateCheckpoints,
 	UnitInformationRuleID: planUnitSelectionCheckpoints,
+	"object_number":       planObjectNumberCheckpoints,
+	"assets":              planAssetCheckpoints,
 }
 
 // planDateCheckpoints 用途 为每份备案表登记表内日期核验，缺备案表时保留缺件回执。
@@ -44,4 +46,20 @@ func planRuleCheckpoints(ruleID string, input checkpointPlanning) []AuditSubchec
 		return nil
 	}
 	return planner(input)
+}
+
+// planObjectNumberCheckpoints 用途 登记编号格式、表一 14/15 数量与 R14 等级核对子项。
+func planObjectNumberCheckpoints(input checkpointPlanning) []AuditSubcheck {
+	return planObjectNumberSubchecks(input.docs)
+}
+
+// planAssetCheckpoints 用途 为每份定级报告登记拓扑数量核验子项。
+func planAssetCheckpoints(input checkpointPlanning) []AuditSubcheck {
+	var plan []AuditSubcheck
+	for _, doc := range input.docs {
+		if doc.Kind == report {
+			plan = append(plan, plannedTopologyCounts(doc)...)
+		}
+	}
+	return plan
 }

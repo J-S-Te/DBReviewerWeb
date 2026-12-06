@@ -523,3 +523,9 @@
 - `PlanAuditSubchecks` 改为按规则读取 planner，子项顺序/内容与迁移前一致；未迁移规则返回空，继续走原显式调用。
 - 用例：`TestCheckpointPlannersCoverRules`；全量 Go/竞态与计划/黄金用例通过。
 - 生产行数 47,138→47,180（+42）。
+
+## 47. 第 9 轮目标补充（子项计划注册表扩展）
+
+- object_number 与 assets 计划器迁入 ruleCheckpointPlanners；PlanAuditSubchecks 对应调用改为按规则读取。
+- 子项顺序/内容不变；TestCheckpointPlannersCoverRules 扩展为四条规则；全量 Go/竞态通过。
+- 生产行数 47,180→47,194（+14）。
