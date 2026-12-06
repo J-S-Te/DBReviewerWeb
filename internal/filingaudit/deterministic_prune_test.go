@@ -59,3 +59,19 @@ func TestPruneCandidatesSkipsCrossMaterialRules(t *testing.T) {
 		}
 	}
 }
+
+// TestDeterminedRules 验证只统计带证据的明确结论。
+func TestDeterminedRules(t *testing.T) {
+	doc := auditFixture(form, "备案表.doc", "单位名称：台州市统计局", "统一社会信用代码：91330000000000000A")
+	unit := Unit{Name: "台州市统计局", Code: "91330000000000000B"}
+	determined := DeterminedRules([]Document{doc}, unit, time.Date(2026, 12, 6, 0, 0, 0, 0, time.UTC))
+	found := false
+	for _, rule := range determined {
+		if rule == UnitInformationRuleID {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("单位信息应算本地结清：%v", determined)
+	}
+}

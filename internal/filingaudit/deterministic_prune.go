@@ -35,6 +35,20 @@ func PruneCandidates(docs []Document, unit Unit, asOf time.Time) []PruneCandidat
 	return candidates
 }
 
+// DeterminedRules 用途 列出本批全部已由本地确定性规则带证据结清的规则。
+// 参数 docs、unit、asOf 与 PruneCandidates 相同。
+// 返回值 按目录顺序排列的规则标识；用于评估哪些规则真正具备剪枝条件。
+func DeterminedRules(docs []Document, unit Unit, asOf time.Time) []string {
+	results := Evaluate(docs, unit, asOf)
+	determined := make([]string, 0, len(results))
+	for _, result := range results {
+		if locallyDetermined(result) {
+			determined = append(determined, result.RuleID)
+		}
+	}
+	return determined
+}
+
 // locallyDetermined 用途 判断本地结论是否已带原件证据地结清。
 // 参数 result 为本地规则结论。
 // 返回值 结论为通过或缺陷且至少有一条证据时为真；待核实不算结清。
