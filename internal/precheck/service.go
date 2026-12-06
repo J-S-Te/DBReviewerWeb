@@ -820,8 +820,12 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 		result.checks = filingaudit.EnforceEvidenceBoundResults(result.checks)
 		// 阶段 1 前哨：只记录可本地结清的规则与候选，不改变模型调用，用于评估剪枝收益。
 		if result.source == "deepseek" {
-			if determined := filingaudit.DeterminedRules(coverageDocs, unit, time.Now()); len(determined) > 0 {
-				slog.Info("备案预审本地已结清规则", "filingId", id, "rules", determined)
+			if determined := filingaudit.DeterminedCandidates(coverageDocs, unit, time.Now()); len(determined) > 0 {
+				rules := make([]string, 0, len(determined))
+				for _, candidate := range determined {
+					rules = append(rules, candidate.RuleID+":"+candidate.Result.Status)
+				}
+				slog.Info("备案预审本地已结清规则", "filingId", id, "rules", rules)
 			}
 			if candidates := filingaudit.PruneCandidates(coverageDocs, unit, time.Now()); len(candidates) > 0 {
 				rules := make([]string, 0, len(candidates))

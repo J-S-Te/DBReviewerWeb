@@ -49,6 +49,20 @@ func DeterminedRules(docs []Document, unit Unit, asOf time.Time) []string {
 	return determined
 }
 
+// DeterminedCandidates 用途 列出本批全部带证据结清的规则及其结论状态。
+// 参数 docs、unit、asOf 与 PruneCandidates 相同。
+// 返回值 用于区分「明确结论」与兜底结论的候选清单。
+func DeterminedCandidates(docs []Document, unit Unit, asOf time.Time) []PruneCandidate {
+	results := Evaluate(docs, unit, asOf)
+	candidates := make([]PruneCandidate, 0, len(results))
+	for _, result := range results {
+		if locallyDetermined(result) {
+			candidates = append(candidates, PruneCandidate{RuleID: result.RuleID, Result: result})
+		}
+	}
+	return candidates
+}
+
 // locallyDetermined 用途 判断本地结论是否已带原件证据地结清。
 // 参数 result 为本地规则结论。
 // 返回值 结论为通过或缺陷且至少有一条证据时为真；待核实不算结清。

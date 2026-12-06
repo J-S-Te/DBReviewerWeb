@@ -75,3 +75,18 @@ func TestDeterminedRules(t *testing.T) {
 		t.Fatalf("单位信息应算本地结清：%v", determined)
 	}
 }
+
+// TestDeterminedCandidatesKeepsStatus 验证观测清单带出结论状态与证据。
+func TestDeterminedCandidatesKeepsStatus(t *testing.T) {
+	doc := auditFixture(form, "备案表.doc", "单位名称：台州市统计局", "统一社会信用代码：91330000000000000A")
+	unit := Unit{Name: "台州市统计局", Code: "91330000000000000B"}
+	for _, candidate := range DeterminedCandidates([]Document{doc}, unit, time.Date(2026, 12, 6, 0, 0, 0, 0, time.UTC)) {
+		if candidate.RuleID == UnitInformationRuleID {
+			if candidate.Result.Status != "fail" || len(candidate.Result.Evidence) == 0 {
+				t.Fatalf("候选应带明确状态与证据：%+v", candidate.Result)
+			}
+			return
+		}
+	}
+	t.Fatal("单位信息应出现在结清清单")
+}
