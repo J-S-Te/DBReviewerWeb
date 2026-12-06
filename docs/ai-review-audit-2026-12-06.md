@@ -583,3 +583,9 @@
 - enforceObjectScopedFindings 对 Subject 为空的发现统计证据对象：跨多个对象即丢弃非公共证据并整体降 pending。
 - Subject 非空但无法识别时保持原样；补专用用例。
 - 全量 Go/竞态通过；生产行数 47,357→47,383（+26）。
+
+## 57. 第 20 轮目标补充（终审摘要策略注册表）
+
+- ReconcileTerminalAuditSummary 的规则 switch 改为 terminalSummaryStrategyFor 分派，五类摘要/回执加工集中登记。
+- 加工顺序、回执发布与结论不变；未登记规则直接跳过。
+- 全量 Go/竞态通过；生产行数 47,383→47,405（+22）。
