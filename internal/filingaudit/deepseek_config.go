@@ -36,6 +36,7 @@ type DeepSeekConfig struct {
 	OptimizeTerminalSummary           bool           `json:"optimize_terminal_summary,omitempty"`
 	TerminalCodeMerge                 bool           `json:"terminal_code_merge,omitempty"`
 	PruneLocalRules                   bool           `json:"prune_local_rules,omitempty"`
+	ObjectScopedSources               bool           `json:"object_scoped_sources,omitempty"`
 	RequireTerminalObligationReceipts bool           `json:"require_terminal_obligation_receipts,omitempty"`
 	GlobalModelConcurrency            int            `json:"global_model_concurrency,omitempty"`
 	CaseModelConcurrency              int            `json:"case_model_concurrency,omitempty"`

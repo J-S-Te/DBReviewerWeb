@@ -174,6 +174,7 @@ func prepareDocumentSources(doc Document, group *ruleGroup) ([]preparedSource, b
 	sources = append(sources, derived...)
 	for index := range sources {
 		sources[index].proof = proof
+		sources[index].Prompt.ObjectID = doc.objectID
 	}
 	maskProofSourceNumbers(sources, proof.loadPlatformNumbers())
 	return sources, truncated

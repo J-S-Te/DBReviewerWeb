@@ -233,6 +233,14 @@ func verifiedFinding(rule string, raw aiFinding, index map[string]preparedSource
 	}
 	proof := verifyBaseAIItem(aiItem{RuleID: rule, Status: status, Message: message, Evidence: raw.Evidence}, index)
 	finding.Evidence = proof.Evidence
+	if filtered, dropped := scopeEvidenceByObject(finding.Subject, finding.Evidence, index); dropped {
+		finding.Evidence = filtered
+		if len(filtered) == 0 {
+			finding.Kind = "pending"
+			finding.Text = strings.TrimRight(strings.TrimSpace(finding.Text), "。") +
+				"；缺少该对象的可核对原件依据，转人工复核。"
+		}
+	}
 	if rule == carriedDataRuleID && isCarriedDataPairField(finding.Field) {
 		return verifyCarriedDataPairFinding(finding, index), true
 	}

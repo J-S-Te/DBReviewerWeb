@@ -25,6 +25,8 @@ type Document struct {
 	UnreadableReason  string         `json:",omitempty"`
 	// proof 由请求内来源共享，缓存同一材料快照的分节结果；不参与序列化和指纹。
 	proof *proofSections
+	// objectID 仅在协议级对象作用域开启时携带本材料的定级对象标识，不进入 JSON/检查点。
+	objectID string
 }
 
 // TopologyText 保存本机图像读取结果及其原件位置。

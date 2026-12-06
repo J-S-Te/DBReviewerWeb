@@ -398,6 +398,11 @@ func (d *DeepSeek) reviewDocuments(ctx context.Context, docs []Document, unit Un
 	progress BatchProgress, batch *BatchResult, store ReviewCheckpoints, keys []string,
 ) (reviewed []reviewedDocument, resultErr error) {
 	docs = slices.Clone(docs)
+	if d.config.ObjectScopedSources {
+		for index := range docs {
+			docs[index].objectID = documentObjectID(docs[index])
+		}
+	}
 	ctx = withPrunedRules(ctx, d.prunedCandidateResults(docs, unit))
 	for index := range docs {
 		if docs[index].proof == nil {

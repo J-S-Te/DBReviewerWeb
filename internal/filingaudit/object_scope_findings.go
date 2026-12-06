@@ -87,3 +87,52 @@ func enforceObjectScopedFindings(checks []Result, docs []Document) {
 		}
 	}
 }
+
+// documentObjectID 用途 读取材料的定级对象编号（缺失时对象名称），作为协议级对象标识。
+// 参数 doc 为已解析材料。
+// 返回值 规范化对象键；无法识别时为空。
+func documentObjectID(doc Document) string {
+	fields := doc.proof.loadFields()
+	if fields == nil {
+		fields = reportedLevelFields(doc)
+	}
+	if values := fields["object"]; len(values) != 0 {
+		if key := comparable(values[0].text); key != "" {
+			return key
+		}
+	}
+	if values := fields["system"]; len(values) != 0 {
+		return comparable(values[0].text)
+	}
+	return ""
+}
+
+// scopeEvidenceByObject 用途 按发现对象丢弃来自其他对象来源的引文。
+// 参数 subject 为发现对象标识，evidence 为已校验证据，index 为请求来源表。
+// 返回值 过滤后的证据及是否发生丢弃；对象无法唯一识别时原样返回。
+func scopeEvidenceByObject(subject string, evidence []Evidence, index map[string]preparedSource) ([]Evidence, bool) {
+	keys := make(map[string]string, len(index))
+	for _, source := range index {
+		if source.Prompt.ObjectID != "" && source.Ref.AttachmentID != "" {
+			keys[source.Ref.AttachmentID] = source.Prompt.ObjectID
+		}
+	}
+	if len(keys) == 0 {
+		return evidence, false
+	}
+	subjectKey := objectKeyForSubject(subject, keys)
+	if subjectKey == "" {
+		return evidence, false
+	}
+	kept := make([]Evidence, 0, len(evidence))
+	dropped := false
+	for _, ref := range evidence {
+		key := keys[ref.AttachmentID]
+		if key == "" || key == subjectKey {
+			kept = append(kept, ref)
+			continue
+		}
+		dropped = true
+	}
+	return kept, dropped
+}

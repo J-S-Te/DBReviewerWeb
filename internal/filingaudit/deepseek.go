@@ -80,6 +80,7 @@ type promptSource struct {
 	Kind                  string        `json:"kind,omitempty"`
 	RuleID                string        `json:"ruleId,omitempty"`
 	ID                    string        `json:"sourceId"`
+	ObjectID              string        `json:"objectId,omitempty"`
 	Category              string        `json:"category"`
 	File                  string        `json:"fileName"`
 	Location              string        `json:"location"`
