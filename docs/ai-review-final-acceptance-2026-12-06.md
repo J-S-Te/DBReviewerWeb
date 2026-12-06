@@ -178,3 +178,11 @@ PostgreSQL 验证：`docs/ai-review-postgres-verification-2026-12-06.log`（临�
 - PR #257–#264 全部 merged；原测试差异仅 40 个新增文件、0 修改/删除。
 - 可选开关 prune_local_rules、object_scoped_sources 决策为**保持关闭**，启用条件/回退见 docs/ai-review-closeout-audit-2026-12-07.md。
 - 真实 token 对照与净减 50% 另列里程碑：docs/ai-review-token-slimming-milestones-2026-12-07.md；M1 尚无稳定真实结果，不认领 token 收益。
+
+## 真实剪枝 Token 对照（2026-12-07）
+
+- 稳定最小双材料、unit_information 本地结清；deepseek-flash low reasoning：
+  - 剪枝开启：4 调用、58,867 prompt、22,168 completion、1m08.84s；
+  - 剪枝关闭：14 调用、146,623 prompt、45,068 completion、2m13.54s；
+  - 调用 −71.43%、prompt −59.85%、completion −50.81%、耗时 −48.45%，12 条结论一致。
+- 仍是单样本，不据此直接全量开启开关；进入多对象 canary 候选。
