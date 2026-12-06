@@ -300,10 +300,7 @@ func windowResponseClaimsInScope(item aiItem, sources []preparedSource) bool {
 	if len(item.Findings) > 64 {
 		return false
 	}
-	index := make(map[string]preparedSource, len(sources))
-	for _, source := range sources {
-		index[source.Prompt.ID] = source
-	}
+	index := indexPreparedSources(sources)
 	routedCitations := make(map[aiCitation]bool)
 	for _, finding := range item.Findings {
 		fillGroupShortQuotes(finding.Evidence, index)

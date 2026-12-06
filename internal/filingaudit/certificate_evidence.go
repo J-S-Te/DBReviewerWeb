@@ -173,10 +173,10 @@ func proofSourceSections(doc Document) []string {
 // 参数 doc 为带来源范围的主材料。
 // 返回值 原件行上可引用的实填证据，不拼接相邻位置。
 func certificateContextEvidence(doc Document) []Evidence {
-	masked := maskedLineTexts(doc.Lines)
+	masked := maskedLinesFor(doc)
 	counts := make(map[string]int)
 	var refs []Evidence
-	for i, section := range proofSourceSections(doc) {
+	for i, section := range proofSectionsFor(doc) {
 		line, text := doc.Lines[i], masked[i]
 		if line.Location == "" || !filled(text) || line.Matrix != nil || counts[section] >= 6 {
 			continue
@@ -217,8 +217,8 @@ var certificateFieldLabels = map[string]string{
 // 返回值 按技术与字段分组的本地端实填值，号码只在本地保留。
 func certificatePlatformFields(doc Document) map[string][]value {
 	fields := make(map[string][]value)
-	masked := maskedLineTexts(doc.Lines)
-	for i, section := range proofSourceSections(doc) {
+	masked := maskedLinesFor(doc)
+	for i, section := range proofSectionsFor(doc) {
 		if section != "form4" && section != "02" && section != "10" {
 			continue
 		}
@@ -289,7 +289,7 @@ func compareCertificateNumbers(finding reviewFinding, index map[string]preparedS
 // 返回值 已识别的选项原文，以及是否定位到表四。
 func anchoredTechnologyFields(doc Document, technology string) ([]value, bool) {
 	var choices []value
-	sections := proofSourceSections(doc)
+	sections := proofSectionsFor(doc)
 	for i, section := range sections {
 		if section != "form4" {
 			continue

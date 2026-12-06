@@ -57,7 +57,7 @@ func topologyAssetParagraphs(doc Document) []topologyAssetParagraph {
 	if doc.Kind != report {
 		return nil
 	}
-	sections := proofSourceSections(doc)
+	sections := proofSectionsFor(doc)
 	var specific, r02 []topologyAssetParagraph
 	inTopology := false
 	for i, text := range maskedLineTexts(doc.Lines) {

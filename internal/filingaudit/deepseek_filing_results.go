@@ -97,10 +97,7 @@ func deduplicateAuditLines(lines []string) []string {
 // 参数 results、sources 为已合并的审核结论及本备案的可定位证据。
 // 返回值 无，确认的缺陷和各自出处随核对结果保留。
 func finalizeFilingResults(results []Result, sources []preparedSource) {
-	index := make(map[string]preparedSource, len(sources))
-	for _, source := range sources {
-		index[source.Prompt.ID] = source
-	}
+	index := indexPreparedSources(sources)
 	for i, result := range results {
 		var changes []filingAdjustment
 		var findings []reviewFinding

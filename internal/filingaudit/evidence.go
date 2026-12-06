@@ -23,6 +23,10 @@ type Document struct {
 	LocalTopologyText []TopologyText `json:"-"`
 	VisualGaps        []CoverageGap  `json:"-"`
 	UnreadableReason  string         `json:",omitempty"`
+	// proof 由请求内来源共享，缓存同一材料快照的分节结果；不参与序列化和指纹。
+	proof *proofSections
+	// objectID 仅在协议级对象作用域开启时携带本材料的定级对象标识，不进入 JSON/检查点。
+	objectID string
 }
 
 // TopologyText 保存本机图像读取结果及其原件位置。
@@ -389,4 +393,19 @@ func valuesFor(values []value, normalize func(string) string) ([]string, []Evide
 		evidence = append(evidence, item.source)
 	}
 	return matched, evidence
+}
+
+// splitFormReports 用途 按材料类别拆分备案表和定级报告，保持各自原始顺序。
+// 参数 docs 为本轮已解析的原件。
+// 返回值 备案表与定级报告，其他类型材料不在返回值中。
+func splitFormReports(docs []Document) (forms, reports []Document) {
+	for _, doc := range docs {
+		switch doc.Kind {
+		case form:
+			forms = append(forms, doc)
+		case report:
+			reports = append(reports, doc)
+		}
+	}
+	return forms, reports
 }

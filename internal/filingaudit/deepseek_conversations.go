@@ -103,9 +103,9 @@ func (d *DeepSeek) followupDocuments(ctx context.Context, files []reviewedDocume
 			if file.doc.Kind != kind {
 				continue
 			}
-			forms := slices.DeleteFunc(slices.Clone(files), func(item reviewedDocument) bool { return item.doc.Kind != form })
-			if kind == form {
-				forms = nil
+			var forms []reviewedDocument
+			if kind == report {
+				forms = pairedFollowupForms(file.doc, files)
 			}
 			checks, err, reused := consumeEarlyComparison(ctx, file, forms)
 			if !reused {
@@ -190,6 +190,38 @@ func recordImageObservationGaps(batch *BatchResult, doc Document, err error) err
 		}
 	}
 	return gaps.followup
+}
+
+// pairedFollowupForms 用途 多份备案表并存时只送入与本报告同对象的备案表，避免跨对象比较。
+// 参数 reportDoc 为当前定级报告，files 为本批已核验材料。
+// 返回值 可确定同一对象时仅返回该备案表；无法确定或材料不足时保留全部，维持原取证路径。
+func pairedFollowupForms(reportDoc Document, files []reviewedDocument) []reviewedDocument {
+	var forms []reviewedDocument
+	var formDocs, reportDocs []Document
+	for _, file := range files {
+		switch file.doc.Kind {
+		case form:
+			forms = append(forms, file)
+			formDocs = append(formDocs, file.doc)
+		case report:
+			reportDocs = append(reportDocs, file.doc)
+		}
+	}
+	if len(forms) < 2 {
+		return forms
+	}
+	var matched []reviewedDocument
+	for index, candidate := range formDocs {
+		paired := identityReportForForm(candidate, formDocs, reportDocs)
+		if paired.Kind == report && paired.materialKey() == reportDoc.materialKey() {
+			matched = append(matched, forms[index])
+		}
+	}
+	if len(matched) != 1 {
+		// 对象编号缺失或歧义时保留原范围，由跨材料校验与人工复核兜底。
+		return forms
+	}
+	return matched
 }
 
 // followupDocument 用途为从已保存的单件结论继续定级报告或视觉核验会话。
@@ -731,10 +763,7 @@ func validateFollowupWithServerResults(ctx context.Context, raw []byte, sources 
 // 参数 entries、sources、rules 为原始比较条目、已发送的原文出处及本轮目标规则。
 // 返回值 按规则索引的可核验比较，以及影响其他条目的格式错误。
 func validateComparisons(entries []json.RawMessage, sources []preparedSource, rules []Rule) (map[string]Result, error) {
-	index := make(map[string]preparedSource, len(sources))
-	for _, source := range sources {
-		index[source.Prompt.ID] = source
-	}
+	index := indexPreparedSources(sources)
 	seen := make(map[string]bool, len(rules))
 	comparisons := make(map[string]Result, len(rules))
 	var validationErr error

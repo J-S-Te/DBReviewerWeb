@@ -164,10 +164,7 @@ func narrowAssetDataComparisonSources(sources []preparedSource, rule string,
 // 参数 sources 为本次请求允许的原件来源。
 // 返回值 供通用跨材料校验使用的来源表。
 func assetDataComparisonIndex(sources []preparedSource) map[string]preparedSource {
-	index := make(map[string]preparedSource, len(sources))
-	for _, source := range sources {
-		index[source.Prompt.ID] = source
-	}
+	index := indexPreparedSources(sources)
 	return index
 }
 

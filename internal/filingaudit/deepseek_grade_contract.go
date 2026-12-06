@@ -229,10 +229,7 @@ func verifiedGradeObligations(raw []byte, sources []preparedSource, plan []grade
 		}
 		byID[receipt.ID] = receipt
 	}
-	index := make(map[string]preparedSource, len(sources))
-	for _, source := range sources {
-		index[source.Prompt.ID] = source
-	}
+	index := indexPreparedSources(sources)
 	var findings []reviewFinding
 	var invalid bool
 	for _, item := range plan {

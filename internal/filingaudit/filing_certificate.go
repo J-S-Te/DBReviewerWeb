@@ -50,7 +50,7 @@ func certificateImageEvidence(doc Document, technology string) []Evidence {
 			continue
 		}
 		if sections == nil {
-			sections = proofSourceSections(doc)
+			sections = proofSectionsFor(doc)
 		}
 		if filingCertificateSlotNotApplicable(doc, sections, i) {
 			continue

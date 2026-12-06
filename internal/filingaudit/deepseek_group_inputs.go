@@ -117,7 +117,7 @@ func (d *DeepSeek) reviewDocumentGroups(ctx context.Context, doc Document, unit 
 	store ReviewCheckpoints, previous BatchResult, progress groupProgress,
 ) (BatchResult, error) {
 	store = serializeReviewCheckpoints(store)
-	rules := documentRules(doc.Kind)
+	rules := requestedDocumentRules(ctx, doc.Kind)
 	previous, err := documentGroupSeed(ctx, scope, store, rules, previous)
 	if err != nil {
 		return BatchResult{}, err

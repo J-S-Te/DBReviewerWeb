@@ -32,15 +32,7 @@ type identityFieldReading struct {
 // 参数 docs 为本批原件及材料范围，unit 为本批绑定的可信单位名录。
 // 返回值 字段级已核、缺陷或待取证回执。
 func planIdentitySubchecks(docs []Document, unit Unit) []AuditSubcheck {
-	var forms, reports []Document
-	for _, doc := range docs {
-		switch doc.Kind {
-		case form:
-			forms = append(forms, doc)
-		case report:
-			reports = append(reports, doc)
-		}
-	}
+	forms, reports := splitFormReports(docs)
 	var plan []AuditSubcheck
 	pairedReports := make(map[materialKey]bool)
 	for _, doc := range forms {

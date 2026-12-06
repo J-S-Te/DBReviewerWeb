@@ -10,11 +10,6 @@ import (
 	"unicode/utf8"
 )
 
-const singleMaterialStructuredFindingsPrompt = "\n只输出当前 rules 和 pendingChecks 涉及字段的 findings；每条 findings 必须有 checkKey。" +
-	"不要引用或推演其他审核点的字段说明、示例和待核事项。当前材料不承担的检查只写【本件无对应内容】。" +
-	"不一致必须写 expected/actual，错别词写 wrong/correct，缺项写 field/subject/location；" +
-	"跨材料才能判断的事项写【待比对】和所需材料/字段，不得写成 fail。"
-
 const structuredFindingsPrompt = `
 逐条输出发现时，在所属审核项内附加 findings。每条包含 kind（defect、cross_defect、pending、compare 或 checked）、
 type（mismatch、level_mismatch、typo、missing 或 inconsistent）、checkKey（稳定检查点）、field（稳定英文标识）、
@@ -91,11 +86,14 @@ var reportFindingRules = map[string]string{
 	"R13": "protection_level", "R14": "protection_level",
 }
 
+// validCheckKeyPattern 是检查点标识的固定格式，避免每个模型条目重复编译正则。
+var validCheckKeyPattern = regexp.MustCompile(`^[a-z][a-z0-9_.:-]{0,80}$`)
+
 // validCheckKey 用途 校验检查点标识只含小写字段式字符，便于稳定归并。
 // 参数 key 为模型返回的检查点标识。
 // 返回值 格式合法时为真。
 func validCheckKey(key string) bool {
-	return regexp.MustCompile("^[a-z][a-z0-9_.:-]{0,80}$").MatchString(key)
+	return validCheckKeyPattern.MatchString(key)
 }
 
 // normalizeStructuredFinding 用途 校验结构化发现的类型和必填值，并生成确定性文字。
@@ -235,6 +233,13 @@ func verifiedFinding(rule string, raw aiFinding, index map[string]preparedSource
 	}
 	proof := verifyBaseAIItem(aiItem{RuleID: rule, Status: status, Message: message, Evidence: raw.Evidence}, index)
 	finding.Evidence = proof.Evidence
+	if filtered, dropped := scopeEvidenceByObject(finding.Subject, finding.Evidence, index); dropped {
+		// 任意越对象引用即判违约：丢弃证据并降为业务待核。
+		finding.Evidence = filtered
+		finding.Kind = "pending"
+		finding.Text = strings.TrimRight(strings.TrimSpace(finding.Text), "。") +
+			"；引用包含其他定级对象材料，已丢弃并转人工复核。"
+	}
 	if rule == carriedDataRuleID && isCarriedDataPairField(finding.Field) {
 		return verifyCarriedDataPairFinding(finding, index), true
 	}

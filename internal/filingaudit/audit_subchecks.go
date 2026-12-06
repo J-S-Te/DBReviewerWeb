@@ -24,8 +24,15 @@ type AuditSubcheck struct {
 // 返回值 本批待核清单，同时保留本地完成的核对。
 func PlanAuditSubchecks(docs []Document, unit Unit) []AuditSubcheck {
 	docs = slices.DeleteFunc(slices.Clone(docs), filingFormIsEmptyTemplate)
-	original := docs
+	original := slices.Clone(docs)
 	docs = suppressIndustryRemarksForModel(docs)
+	for index := range docs {
+		// 同一材料在规划中会被多个规则读取字段视图，绑定本次调用的共享缓存。
+		docs[index].proof = &proofSections{doc: docs[index]}
+	}
+	for index := range original {
+		original[index].proof = &proofSections{doc: original[index]}
+	}
 	plan := make([]AuditSubcheck, 0)
 	hasMain, hasForm := false, false
 	for _, doc := range docs {

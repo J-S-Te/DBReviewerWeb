@@ -33,7 +33,7 @@ func filingCertificateVisualNotApplicable(doc Document, image Image) bool {
 	if position < 0 {
 		return false
 	}
-	return filingCertificateSlotNotApplicable(doc, proofSourceSections(doc), position)
+	return filingCertificateSlotNotApplicable(doc, proofSectionsFor(doc), position)
 }
 
 // filingCertificateSlotNotApplicable 用途 用同一张表四的明确采用栏核对已定位的原件证明栏。

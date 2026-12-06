@@ -168,7 +168,7 @@ func filingTechnologyChoice(index map[string]preparedSource, technology string, 
 		if !sameFilingEvidenceDocument(identity, source.Ref) || len(source.OriginalText) == 0 {
 			continue
 		}
-		doc := Document{Kind: form, AttachmentID: identity.AttachmentID,
+		doc := Document{Kind: form, AttachmentID: identity.AttachmentID, proof: source.proof,
 			FileName: identity.FileName, ScopeID: identity.ScopeID, Lines: source.OriginalText}
 		choices, evidence := recordedFilingTechnology(doc, technology)
 		if len(choices) == 1 && len(evidence) != 0 {
@@ -184,7 +184,7 @@ func filingTechnologyChoice(index map[string]preparedSource, technology string, 
 func recordedFilingTechnology(doc Document, technology string) ([]string, []Evidence) {
 	fields, anchored := anchoredTechnologyFields(doc, technology)
 	if !anchored {
-		fields = collect([]Document{doc})[form][technology]
+		fields = collectedFields(doc)[form][technology]
 	}
 	return valuesFor(fields, technologyChoice)
 }
@@ -573,7 +573,7 @@ func confirmsCertificateAdoptionPair(refs []Evidence, index map[string]preparedS
 // 参数 doc、refs、technology 为报告、双边原文和对应技术。
 // 返回值 同一报告中的明确采用值，无法定位、含混或有多种值时为空。
 func reportCertificateAdoption(doc Document, refs []Evidence, technology string) string {
-	sections := proofSourceSections(doc)
+	sections := proofSectionsFor(doc)
 	var choice string
 	for i, line := range doc.Lines {
 		if sections[i] != "02" && !strings.HasPrefix(comparable(line.Text), "r02") {

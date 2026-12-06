@@ -30,6 +30,12 @@ func (d *DeepSeek) checkpointKeys(docs []Document, unit Unit) (string, []string,
 	if err == nil && d.config.maxTokensExplicit && d.config.MaxTokens == defaultDeepSeekConfig().MaxTokens {
 		common, err = fingerprint(common, "explicit-output-budget")
 	}
+	if err == nil && d.config.PruneLocalRules {
+		common, err = fingerprint(common, "prune-local-rules")
+	}
+	if err == nil && d.config.ObjectScopedSources {
+		common, err = fingerprint(common, "object-scoped-sources-v1")
+	}
 	if err != nil {
 		return "", nil, err
 	}

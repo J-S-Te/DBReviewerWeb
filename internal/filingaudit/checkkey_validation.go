@@ -101,12 +101,20 @@ func validateScopedItemsWithKeys(raw []byte, sources []preparedSource, rules []R
 	if err != nil {
 		return results, err
 	}
-	if resultsUseCheckKeys(results) {
-		if err := validateExpectedCheckKeys(results, expected); err != nil {
-			return results, err
-		}
+	if err := validateUsedCheckKeys(results, expected); err != nil {
+		return results, err
 	}
 	return results, nil
+}
+
+// validateUsedCheckKeys 用途 只在模型实际使用检查点协议时核对集合是否完全一致。
+// 参数 results、expected 为已校验结果和本轮发送的检查点。
+// 返回值 未使用协议时为空，否则为缺项或越界错误。
+func validateUsedCheckKeys(results []Result, expected []string) error {
+	if !resultsUseCheckKeys(results) {
+		return nil
+	}
+	return validateExpectedCheckKeys(results, expected)
 }
 
 // validateTerminalSummaryItemsWithKeys 用途 终审协议校验后再核对精确 checkKey 集合。
@@ -119,10 +127,8 @@ func (d *DeepSeek) validateTerminalSummaryItemsWithKeys(raw []byte, sources []pr
 	if err != nil {
 		return results, err
 	}
-	if resultsUseCheckKeys(results) {
-		if err := validateExpectedCheckKeys(results, expected); err != nil {
-			return results, err
-		}
+	if err := validateUsedCheckKeys(results, expected); err != nil {
+		return results, err
 	}
 	return results, nil
 }

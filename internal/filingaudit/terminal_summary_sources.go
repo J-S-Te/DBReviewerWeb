@@ -130,7 +130,7 @@ func foldTerminalCertificateContent(issues []Issue, notice Issue, doc Document, 
 // 返回值 只有表四当前唯一平台名称出现在核验说明中时为真。
 func terminalCertificatePlatformMentioned(doc Document, message string) bool {
 	var names []string
-	for index, section := range proofSourceSections(doc) {
+	for index, section := range proofSectionsFor(doc) {
 		if section != "form4" {
 			continue
 		}

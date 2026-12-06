@@ -396,6 +396,41 @@ func sameTopologyGapLocation(gap CoverageGap, ref Evidence) bool {
 		gap.ScopeID == ref.ScopeID && gap.Location == ref.Location
 }
 
+// bilateralCrossProof 用途 确认跨材料确定性缺陷至少有两侧可核对的原件引文。
+// 参数 evidence 为问题或规则结论的全部出处。
+// 返回值 存在两条来自不同材料且可直接核对的引文时为真。
+func bilateralCrossProof(evidence []Evidence) bool {
+	for first := range evidence {
+		if !evidence[first].HasDirectQuote() {
+			continue
+		}
+		for second := first + 1; second < len(evidence); second++ {
+			if evidence[second].HasDirectQuote() && separateMaterialSources(evidence[first], evidence[second]) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// requireBilateralCrossIssue 用途 把缺少另一侧原件的跨材料缺陷降为业务待核，避免单边确证。
+// 参数 issue 为待发布问题。
+// 返回值 两证齐全的跨材料缺陷原样保留；否则改为待核并说明缺少的内容。
+func requireBilateralCrossIssue(issue Issue) Issue {
+	if issue.Kind != "cross_defect" || issue.Status != "confirmed" || bilateralCrossProof(issue.Evidence) {
+		return issue
+	}
+	issue.Kind, issue.Status = "pending", "pending"
+	message := strings.TrimSpace(strings.TrimRight(issue.Message, "。"))
+	const missing = "缺少另一侧材料的可核对原件依据，需补齐双方证据后确认"
+	if message == "" {
+		issue.Message = missing + "。"
+	} else {
+		issue.Message = message + "；" + missing + "。"
+	}
+	return issue
+}
+
 // issuesForCheck 用途 按主线的逐条结论格式展开失败与待复核事项。
 // 参数 check 为已通过当前规则证据门禁的公开结果。
 // 返回值 该规则下的独立待办，无法独立核实的分项保留为待复核。
@@ -434,7 +469,7 @@ func issuesForCheck(check Result) []Issue {
 			issue.ID = finding.TerminalIdentity
 			issue.TerminalFinding = true
 		}
-		issues = append(issues, issue)
+		issues = append(issues, requireBilateralCrossIssue(issue))
 	}
 	if check.Status != "fail" && check.Status != "manual" {
 		return issues
@@ -464,8 +499,8 @@ func issuesForCheck(check Result) []Issue {
 				kind = "cross_defect"
 			}
 		}
-		issues = append(issues, Issue{RuleID: check.RuleID, Code: issueCode.FindString(line),
-			Kind: kind, Status: status, Message: line, Source: "summary", Evidence: refs})
+		issues = append(issues, requireBilateralCrossIssue(Issue{RuleID: check.RuleID, Code: issueCode.FindString(line),
+			Kind: kind, Status: status, Message: line, Source: "summary", Evidence: refs}))
 	}
 	if check.RuleID == "classification_date" {
 		return filterDateSummaryIssues(issues)

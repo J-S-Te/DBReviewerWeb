@@ -238,7 +238,7 @@ func filingSheetTechUse(sheet filingTableSheet) (string, []Evidence) {
 func reportInventoryTechUse(doc Document) (string, []Evidence) {
 	var known string
 	var refs []Evidence
-	for index, section := range proofSourceSections(doc) {
+	for index, section := range proofSectionsFor(doc) {
 		line := doc.Lines[index]
 		text := fieldText(line.Text)
 		if section != "02" || nonActualProtectionText.MatchString(text) ||

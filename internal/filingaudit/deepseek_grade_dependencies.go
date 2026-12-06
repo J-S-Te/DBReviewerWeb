@@ -47,15 +47,7 @@ type verifiedGradeFact struct {
 // 参数 ctx、docs 为共享任务上下文和已经按原件身份解析的主材料。
 // 返回值 仅供等级义务使用的对象配对。候选歧义时保持该对象待核。
 func withGradePairing(ctx context.Context, docs []Document) context.Context {
-	var forms, reports []Document
-	for _, doc := range docs {
-		switch doc.Kind {
-		case form:
-			forms = append(forms, doc)
-		case report:
-			reports = append(reports, doc)
-		}
-	}
+	forms, reports := splitFormReports(docs)
 	pairs := make(map[materialKey]materialKey, len(forms))
 	for _, candidate := range forms {
 		matched := identityReportForForm(candidate, forms, reports)
