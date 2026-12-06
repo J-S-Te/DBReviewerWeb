@@ -90,3 +90,26 @@ func TestDeterminedCandidatesKeepsStatus(t *testing.T) {
 	}
 	t.Fatal("单位信息应出现在结清清单")
 }
+
+// TestStrictlyPrunable 验证单边通过不达门槛、双边通过与有证据缺陷可达门槛。
+func TestStrictlyPrunable(t *testing.T) {
+	form := Evidence{AttachmentID: "form", Location: "第 1 段", Quote: "系统名称：甲"}
+	report := Evidence{AttachmentID: "report", Location: "第 9 段", Quote: "定级对象名称：甲"}
+	cases := []struct {
+		name string
+		in   Result
+		want bool
+	}{
+		{"双边通过", Result{RuleID: "system_information", Status: "pass", Evidence: []Evidence{form, report}}, true},
+		{"单边通过", Result{RuleID: "system_information", Status: "pass", Evidence: []Evidence{form}}, false},
+		{"有证据缺陷", Result{RuleID: "responsible_person", Status: "fail", Evidence: []Evidence{form}}, true},
+		{"无证据缺陷", Result{RuleID: "responsible_person", Status: "fail"}, false},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			if got := strictlyPrunable(test.in); got != test.want {
+				t.Fatalf("strictlyPrunable = %v，期望 %v", got, test.want)
+			}
+		})
+	}
+}

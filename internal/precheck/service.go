@@ -826,6 +826,12 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 					rules = append(rules, candidate.RuleID+":"+candidate.Result.Status)
 				}
 				slog.Info("备案预审本地已结清规则", "filingId", id, "rules", rules)
+				strict := filingaudit.StrictPruneCandidates(coverageDocs, unit, time.Now())
+				prunable := make([]string, 0, len(strict))
+				for _, candidate := range strict {
+					prunable = append(prunable, candidate.RuleID+":"+candidate.Result.Status)
+				}
+				slog.Info("备案预审可剪枝规则", "filingId", id, "rules", prunable)
 			}
 			if candidates := filingaudit.PruneCandidates(coverageDocs, unit, time.Now()); len(candidates) > 0 {
 				rules := make([]string, 0, len(candidates))
