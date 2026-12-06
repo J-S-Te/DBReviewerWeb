@@ -1,7 +1,7 @@
 package filingaudit
 
 // ruleRegistration 是 D1 注册表的单条声明：规则、分组、适用材料与本地确定性实现。
-// 目录文本仍由 rules.go 的 catalog 提供；注册表只集中运行时映射，避免多处 switch/if 分派。
+// 目录文本仍由 rules.go 的 catalog 提供；注册表集中运行时映射，避免多处 switch/if 分派。
 type ruleRegistration struct {
 	ID        string
 	Group     string
@@ -9,10 +9,21 @@ type ruleRegistration struct {
 	Local     func(*evaluation, auditInput)
 }
 
-// ruleRegistry 先纳入 unit_information 与 object_number 两条低耦合规则，后续逐条迁移。
+// ruleRegistry 登记全部 12 条正式规则的运行时映射。
+// 后续 D1 阶段可继续把子项计划、终审/归并策略纳入这里；当前只收拢规则组与本地求值。
 var ruleRegistry = []ruleRegistration{
 	{ID: "object_number", Group: "identity", Materials: []string{form, report}, Local: evaluateObjectNumber},
+	{ID: SystemInformationRuleID, Group: "identity", Materials: []string{form, report}, Local: evaluateSystemInformation},
 	{ID: UnitInformationRuleID, Group: "identity", Materials: []string{form, report}, Local: evaluateUnitInformation},
+	{ID: "classification_date", Group: "identity", Materials: []string{form, report}, Local: evaluateDates},
+	{ID: "seals", Group: "filing_materials", Materials: []string{form, report}, Local: evaluateSeals},
+	{ID: "responsible_person", Group: "identity", Materials: []string{form, report}, Local: evaluateResponsiblePerson},
+	{ID: "protection_level", Group: "protection", Materials: []string{form, report}, Local: evaluateLevels},
+	{ID: "assets", Group: "assets_data", Materials: []string{form, report}, Local: evaluateAssets},
+	{ID: "business_description", Group: "business", Materials: []string{form, report}, Local: evaluateBusiness},
+	{ID: "carried_data", Group: "assets_data", Materials: []string{form, report}, Local: evaluateCarriedData},
+	{ID: "responsible_entity", Group: "identity", Materials: []string{form, report}, Local: evaluateResponsibleEntity},
+	{ID: "filing_certificate", Group: "filing_materials", Materials: []string{form, report}, Local: evaluateCertificate},
 }
 
 // ruleRegistrationFor 用途 按规则标识读取注册表条目。
@@ -27,7 +38,7 @@ func ruleRegistrationFor(id string) (ruleRegistration, bool) {
 	return ruleRegistration{}, false
 }
 
-// init 把注册表条目接入本地求值分派；未迁移的规则继续使用 evaluate.go 中的显式登记。
+// init 把注册表条目接入本地求值分派；目录中未登记实现的规则仍会显式降为待核。
 func init() {
 	for _, entry := range ruleRegistry {
 		ruleEvaluators[entry.ID] = entry.Local

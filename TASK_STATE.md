@@ -1035,3 +1035,5 @@
 
 旧 `admin-platform` 与旧实施计划已移出工作区，恢复位置为 `~/.Trash/Ai_Agent-old-admin-20261123-171344/`。旧测试容器已停止，原数据卷保留以便恢复。新业务数据库和附件目录独立于旧环境。
 - 真实 DeepSeek 连通性已验证：本地配置最小请求 HTTP 200、126.5 ms（docs/ai-review-real-model-2026-12-06.log）；整案真实基准仍待执行。
+
+- D1 本地求值层完成：12 条规则全部进入 ruleRegistry，evaluate.go 显式 map 清空；全量/竞态通过，原测试零修改，行数 47,089。

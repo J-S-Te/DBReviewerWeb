@@ -27,18 +27,7 @@ type auditInput struct {
 
 // ruleEvaluators 按稳定规则标识登记本地确定性实现。
 // 目录顺序不再与实现顺序耦合，新增规则时未登记实现会显式降为待核，而不是错配到下一条规则。
-var ruleEvaluators = map[string]func(*evaluation, auditInput){
-	SystemInformationRuleID: evaluateSystemInformation,
-	"classification_date":   evaluateDates,
-	"seals":                 evaluateSeals,
-	"responsible_person":    evaluateResponsiblePerson,
-	"protection_level":      evaluateLevels,
-	"assets":                evaluateAssets,
-	"business_description":  evaluateBusiness,
-	"carried_data":          evaluateCarriedData,
-	"responsible_entity":    evaluateResponsibleEntity,
-	"filing_certificate":    evaluateCertificate,
-}
+var ruleEvaluators = map[string]func(*evaluation, auditInput){}
 
 // Evaluate 根据正文和可信名录按规则目录顺序返回确定性结论。
 // 参数 docs 为实际备案材料，unit 为关联名录，asOf 为本次执行日期。
