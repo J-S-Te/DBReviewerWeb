@@ -1054,3 +1054,5 @@
 
 - 剪枝请求体对照：同一双材料 off 117,336 B → on 114,342 B（-2.55
 - C GLOBAL 落地：公共单位字段标 GLOBAL，回包引文按来源对象过滤；不新增 Evidence 字段。生产代码 47,299。
+
+- D1 终审策略入表：日期 local_date、其余 semantic；planTerminalSummary 按注册表识别。生产代码 47,315。

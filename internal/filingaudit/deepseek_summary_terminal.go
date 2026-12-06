@@ -23,7 +23,14 @@ type terminalSummaryPlan struct {
 // 返回值 已有业务规则可以完整确定的结果，其余规则继续独立终审。
 func (d *DeepSeek) planTerminalSummary(files []reviewedDocument, rules []Rule) terminalSummaryPlan {
 	plan := terminalSummaryPlan{semantic: rules, dateRoute: "semantic_unresolved"}
-	if !slices.ContainsFunc(rules, func(rule Rule) bool { return rule.ID == "classification_date" }) {
+	localDateRule := ""
+	for _, rule := range rules {
+		if terminalStrategyFor(rule.ID) == "local_date" {
+			localDateRule = rule.ID
+			break
+		}
+	}
+	if localDateRule == "" {
 		return plan
 	}
 	if d.config.OptimizeTerminalSummary && terminalDateNeedsReview(files) {

@@ -45,3 +45,21 @@ func TestRuleRegistryEntriesAreConsistent(t *testing.T) {
 		}
 	}
 }
+
+// TestTerminalStrategyRegistry 用途 验证每条规则都有终审策略，日期规则为本地复用。
+func TestTerminalStrategyRegistry(t *testing.T) {
+	for _, entry := range ruleRegistry {
+		if entry.Terminal == "" {
+			t.Fatalf("规则 %s 缺少终审策略", entry.ID)
+		}
+	}
+	if got := terminalStrategyFor("classification_date"); got != "local_date" {
+		t.Fatalf("日期规则终审策略 = %q", got)
+	}
+	if got := terminalStrategyFor("protection_level"); got != "semantic" {
+		t.Fatalf("保护等级规则终审策略 = %q", got)
+	}
+	if got := terminalStrategyFor("unknown_rule"); got != "semantic" {
+		t.Fatalf("未登记规则应按语义终审：%q", got)
+	}
+}

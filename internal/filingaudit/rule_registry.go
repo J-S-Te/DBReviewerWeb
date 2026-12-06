@@ -7,23 +7,24 @@ type ruleRegistration struct {
 	Group     string
 	Materials []string
 	Local     func(*evaluation, auditInput)
+	Terminal  string
 }
 
 // ruleRegistry 登记全部 12 条正式规则的运行时映射。
 // 后续 D1 阶段可继续把子项计划、终审/归并策略纳入这里；当前只收拢规则组与本地求值。
 var ruleRegistry = []ruleRegistration{
-	{ID: "object_number", Group: "identity", Materials: []string{form, report}, Local: evaluateObjectNumber},
-	{ID: SystemInformationRuleID, Group: "identity", Materials: []string{form, report}, Local: evaluateSystemInformation},
-	{ID: UnitInformationRuleID, Group: "identity", Materials: []string{form, report}, Local: evaluateUnitInformation},
-	{ID: "classification_date", Group: "identity", Materials: []string{form, report}, Local: evaluateDates},
-	{ID: "seals", Group: "filing_materials", Materials: []string{form, report}, Local: evaluateSeals},
-	{ID: "responsible_person", Group: "identity", Materials: []string{form, report}, Local: evaluateResponsiblePerson},
-	{ID: "protection_level", Group: "protection", Materials: []string{form, report}, Local: evaluateLevels},
-	{ID: "assets", Group: "assets_data", Materials: []string{form, report}, Local: evaluateAssets},
-	{ID: "business_description", Group: "business", Materials: []string{form, report}, Local: evaluateBusiness},
-	{ID: "carried_data", Group: "assets_data", Materials: []string{form, report}, Local: evaluateCarriedData},
-	{ID: "responsible_entity", Group: "identity", Materials: []string{form, report}, Local: evaluateResponsibleEntity},
-	{ID: "filing_certificate", Group: "filing_materials", Materials: []string{form, report}, Local: evaluateCertificate},
+	{ID: "object_number", Group: "identity", Materials: []string{form, report}, Local: evaluateObjectNumber, Terminal: "semantic"},
+	{ID: SystemInformationRuleID, Group: "identity", Materials: []string{form, report}, Local: evaluateSystemInformation, Terminal: "semantic"},
+	{ID: UnitInformationRuleID, Group: "identity", Materials: []string{form, report}, Local: evaluateUnitInformation, Terminal: "semantic"},
+	{ID: "classification_date", Group: "identity", Materials: []string{form, report}, Local: evaluateDates, Terminal: "local_date"},
+	{ID: "seals", Group: "filing_materials", Materials: []string{form, report}, Local: evaluateSeals, Terminal: "semantic"},
+	{ID: "responsible_person", Group: "identity", Materials: []string{form, report}, Local: evaluateResponsiblePerson, Terminal: "semantic"},
+	{ID: "protection_level", Group: "protection", Materials: []string{form, report}, Local: evaluateLevels, Terminal: "semantic"},
+	{ID: "assets", Group: "assets_data", Materials: []string{form, report}, Local: evaluateAssets, Terminal: "semantic"},
+	{ID: "business_description", Group: "business", Materials: []string{form, report}, Local: evaluateBusiness, Terminal: "semantic"},
+	{ID: "carried_data", Group: "assets_data", Materials: []string{form, report}, Local: evaluateCarriedData, Terminal: "semantic"},
+	{ID: "responsible_entity", Group: "identity", Materials: []string{form, report}, Local: evaluateResponsibleEntity, Terminal: "semantic"},
+	{ID: "filing_certificate", Group: "filing_materials", Materials: []string{form, report}, Local: evaluateCertificate, Terminal: "semantic"},
 }
 
 // ruleRegistrationFor 用途 按规则标识读取注册表条目。
@@ -55,4 +56,12 @@ func init() {
 			}
 		}
 	}
+}
+
+// terminalStrategyFor 用途 读取规则的终审策略；未登记时按语义终审处理。
+func terminalStrategyFor(ruleID string) string {
+	if entry, ok := ruleRegistrationFor(ruleID); ok && entry.Terminal != "" {
+		return entry.Terminal
+	}
+	return "semantic"
 }
