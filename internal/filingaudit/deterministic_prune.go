@@ -49,6 +49,46 @@ func DeterminedRules(docs []Document, unit Unit, asOf time.Time) []string {
 	return determined
 }
 
+// StrictPruneCandidates 用途 列出同时满足「本地明确结论」与「双边证据」的规则。
+// 参数 docs、unit、asOf 与 PruneCandidates 相同。
+// 返回值 可进入调用前剪枝评估的规则；通过结论必须有两份材料各自的证据。
+func StrictPruneCandidates(docs []Document, unit Unit, asOf time.Time) []PruneCandidate {
+	results := Evaluate(docs, unit, asOf)
+	candidates := make([]PruneCandidate, 0, len(results))
+	for _, result := range results {
+		if strictlyPrunable(result) {
+			candidates = append(candidates, PruneCandidate{RuleID: result.RuleID, Result: result})
+		}
+	}
+	return candidates
+}
+
+// strictlyPrunable 用途 判断结论是否达到剪枝门槛。
+// 参数 result 为本地规则结论。
+// 返回值 缺陷需有原件证据；通过需两份材料各自留下证据，避免单边兜底被误判为已核。
+func strictlyPrunable(result Result) bool {
+	if !locallyDetermined(result) {
+		return false
+	}
+	if result.Status == "fail" {
+		return true
+	}
+	return evidenceMaterialSides(result) >= 2
+}
+
+// evidenceMaterialSides 用途 统计结论证据覆盖的材料份数。
+// 参数 result 为本地规则结论。
+// 返回值 不同附件的证据数量。
+func evidenceMaterialSides(result Result) int {
+	sides := make(map[string]bool, len(result.Evidence))
+	for _, ref := range result.Evidence {
+		if ref.AttachmentID != "" {
+			sides[ref.AttachmentID] = true
+		}
+	}
+	return len(sides)
+}
+
 // DeterminedCandidates 用途 列出本批全部带证据结清的规则及其结论状态。
 // 参数 docs、unit、asOf 与 PruneCandidates 相同。
 // 返回值 用于区分「明确结论」与兜底结论的候选清单。
