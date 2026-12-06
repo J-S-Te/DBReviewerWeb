@@ -43,6 +43,7 @@ func VerifyPrecheck(job Job) []PrecheckVerification {
 	problems = append(problems, verifyIssues(job, catalog)...)
 	problems = append(problems, verifyCoverage(job)...)
 	problems = append(problems, verifyResultDigest(job)...)
+	problems = append(problems, verifyIssueScope(job)...)
 	return problems
 }
 
@@ -204,6 +205,26 @@ func verifyResultDigest(job Job) []PrecheckVerification {
 	}
 	return []PrecheckVerification{{Code: "result_digest_mismatch",
 		Message: "结果摘要与当前规则结论或覆盖范围不一致"}}
+}
+
+// verifyIssueScope 用途 核对问题归属是否符合规则关系约定。
+// 参数 job 为审核快照。
+// 返回值 越界问题的 issue_rule_scope_mismatch 清单。
+func verifyIssueScope(job Job) []PrecheckVerification {
+	var problems []PrecheckVerification
+	for _, issue := range job.Issues {
+		if issue.Kind == "coverage" {
+			continue
+		}
+		expected := filingaudit.IssueScopeViolation(issue)
+		if expected == "" {
+			continue
+		}
+		problems = append(problems, PrecheckVerification{Code: "issue_rule_scope_mismatch",
+			Message: "问题归属与规则关系约定不一致，应归 " + expected,
+			RuleID:  issue.RuleID, IssueID: issue.ID})
+	}
+	return problems
 }
 
 // legacyCatalog 用途 识别仍使用合并规则目录的历史批次。

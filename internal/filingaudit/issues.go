@@ -80,7 +80,8 @@ func AuditIssues(checks []Result, coverage *Coverage) []Issue {
 	}
 	for _, check := range checks {
 		for _, issue := range issuesForCheck(check) {
-			appendIssue(issue)
+			// 归属约定先于标识生成，避免改挂后历史复核对不上。
+			appendIssue(NormalizeIssueAttribution(issue))
 		}
 	}
 	issues = coalesceConfirmedTopologyIssues(issues, seen)

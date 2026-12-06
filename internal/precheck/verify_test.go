@@ -66,6 +66,10 @@ func TestVerifyPrecheckReportsProjectionDrift(t *testing.T) {
 		{"执行记录数量与目录不符", func(job *Job) {
 			job.Coverage.RuleExecutions = job.Coverage.RuleExecutions[1:]
 		}, "rule_execution_count"},
+		{"问题归属越界", func(job *Job) {
+			job.Issues = []filingaudit.Issue{{ID: issueDigest("b"), Kind: "pending", Status: "pending", RuleID: "assets",
+				Message: "表五01附件名称空白", Evidence: []filingaudit.Evidence{{Quote: "表五", Kind: "text"}}}}
+		}, "issue_rule_scope_mismatch"},
 		{"执行记录出现未知规则", func(job *Job) {
 			job.Coverage.RuleExecutions[0].RuleID = "not_a_rule"
 		}, "rule_execution_unknown"},
