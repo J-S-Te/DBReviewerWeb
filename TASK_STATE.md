@@ -1051,3 +1051,5 @@
 - D1 子项计划注册表扩展：object_number/assets 入表，行为不变。生产代码 47,194。
 
 - D1 子项计划族全部入表：identity/filing_detail/filing_branch/filing_table 经注册表分派，行为不变。生产代码 47,227。
+
+- 剪枝请求体对照：同一双材料 off 117,336 B → on 114,342 B（-2.55

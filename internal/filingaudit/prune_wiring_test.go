@@ -2,6 +2,7 @@ package filingaudit
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -158,4 +159,70 @@ func writePruneFixture(w http.ResponseWriter, items []aiItem) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{
 		"finish_reason": "stop", "message": map[string]any{"content": string(content)},
 	}}})
+}
+
+// TestPruneLocalRulesReducesRequestBytes 用途 用回环请求体字节数对比剪枝关闭/开启的上下文规模。
+func TestPruneLocalRulesReducesRequestBytes(t *testing.T) {
+	var mu sync.Mutex
+	var sizes []int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		sizes = append(sizes, len(raw))
+		mu.Unlock()
+		var input struct {
+			Messages []struct{ Content json.RawMessage }
+		}
+		if err := json.Unmarshal(raw, &input); err != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		var parts []aiContent
+		if err := json.Unmarshal(input.Messages[len(input.Messages)-1].Content, &parts); err != nil || len(parts) == 0 {
+			http.Error(w, "bad content", http.StatusBadRequest)
+			return
+		}
+		var payload reviewFollowup
+		if err := json.Unmarshal([]byte(parts[0].Text), &payload); err != nil {
+			http.Error(w, "bad payload", http.StatusBadRequest)
+			return
+		}
+		items := make([]aiItem, 0, len(payload.Rules))
+		for _, rule := range payload.Rules {
+			items = append(items, aiItem{RuleID: rule.ID, Status: "manual", Message: "模型待核"})
+		}
+		writePruneFixture(w, items)
+	}))
+	t.Cleanup(server.Close)
+	docs := []Document{
+		auditFixture(form, "合成备案表.docx", "定级对象编号：26001", "单位名称：错误单位", "统一社会信用代码：WRONG-CODE-0001"),
+		auditFixture(report, "合成定级报告.docx", "定级对象编号：26001", "定级对象名称：甲业务系统"),
+	}
+	unit := Unit{Name: "正确单位", Code: "RIGHT-CODE-0001"}
+	run := func(prune bool) int {
+		config := defaultDeepSeekConfig()
+		config.PruneLocalRules = prune
+		model := newDeepSeek(config, "fixture")
+		model.endpoint = server.URL
+		mu.Lock()
+		sizes = nil
+		mu.Unlock()
+		batch := BatchResult{}
+		if _, err := model.reviewDocuments(t.Context(), docs, unit, func(string, []MaterialReview, int) error { return nil }, &batch, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		total := 0
+		for _, size := range sizes {
+			total += size
+		}
+		return total
+	}
+	offBytes := run(false)
+	onBytes := run(true)
+	if onBytes <= 0 || offBytes <= onBytes {
+		t.Fatalf("剪枝应缩小请求体：off=%d on=%d", offBytes, onBytes)
+	}
+	t.Logf("请求体字节 off=%d on=%d 降幅=%.2f%%", offBytes, onBytes, 100*float64(offBytes-onBytes)/float64(offBytes))
 }
