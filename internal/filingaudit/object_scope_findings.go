@@ -63,6 +63,32 @@ func enforceObjectScopedFindings(checks []Result, docs []Document) {
 			finding := &checks[index].findings[findingIndex]
 			subject := objectKeyForSubject(finding.Subject, keys)
 			if subject == "" {
+				if strings.TrimSpace(finding.Subject) != "" {
+					continue
+				}
+				// 主体缺失时仍禁止跨对象证据；仅保留公共单位信息。
+				distinct := make(map[string]bool, len(finding.Evidence))
+				for _, ref := range finding.Evidence {
+					if globalPublicEvidence(ref) {
+						continue
+					}
+					if key := keys[ref.AttachmentID]; key != "" {
+						distinct[key] = true
+					}
+				}
+				if len(distinct) <= 1 {
+					continue
+				}
+				kept := make([]Evidence, 0, len(finding.Evidence))
+				for _, ref := range finding.Evidence {
+					if globalPublicEvidence(ref) {
+						kept = append(kept, ref)
+					}
+				}
+				finding.Evidence = kept
+				finding.Kind = "pending"
+				finding.Text = strings.TrimRight(strings.TrimSpace(finding.Text), "。") +
+					"；引用包含多个定级对象材料，已丢弃并转人工复核。"
 				continue
 			}
 			kept := make([]Evidence, 0, len(finding.Evidence))

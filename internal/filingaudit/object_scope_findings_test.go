@@ -89,3 +89,20 @@ func TestEnforceObjectScopedIssuesBlocksSubjectlessCrossObject(t *testing.T) {
 		t.Fatalf("单对象证据不应改写：%+v", got[1])
 	}
 }
+
+// TestEnforceObjectScopedFindingsBlocksSubjectlessCrossObject 用途 主体缺失的发现也不得由多对象证据支撑。
+func TestEnforceObjectScopedFindingsBlocksSubjectlessCrossObject(t *testing.T) {
+	formA := goldenForm("26001", "甲业务系统", "第二级", [4]string{"1个", "0个", "0个", "0个"})
+	reportB := goldenReport("26002", "乙业务系统", "第二级", "第四级", true)
+	checks := []Result{{findings: []reviewFinding{
+		{Subject: "", Kind: "defect", Text: "对象不明", Evidence: []Evidence{{AttachmentID: formA.AttachmentID}, {AttachmentID: reportB.AttachmentID}}},
+		{Subject: "未知", Kind: "defect", Text: "主体未知", Evidence: []Evidence{{AttachmentID: formA.AttachmentID}, {AttachmentID: reportB.AttachmentID}}},
+	}}}
+	enforceObjectScopedFindings(checks, []Document{formA, reportB})
+	if got := checks[0].findings[0]; got.Kind != "pending" || len(got.Evidence) != 0 {
+		t.Fatalf("跨对象且主体缺失应整体降待核：%+v", got)
+	}
+	if got := checks[0].findings[1]; got.Kind != "defect" {
+		t.Fatalf("未知非空主体不应改写：%+v", got)
+	}
+}
