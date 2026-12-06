@@ -76,6 +76,17 @@ const ruleCounts = computed(() => latest.value?.recommendation?.ruleCounts)
 const ruleTotal = computed(() => Object.values(ruleCounts.value ?? {}).reduce((sum, count) => sum + count, 0))
 const ruleTitles = computed(() => new Map(latest.value?.coverage?.ruleExecutions?.map(rule => [rule.ruleId, rule.title])))
 const adviceTitles = { correct: '建议补正', manual_review: '建议人工复核', pass: '建议通过材料审核' }
+const gapCodeLabels: Record<string, string> = {
+  model_incomplete: '模型未完成规则',
+  field_unverified: '字段未核验',
+  visual_unverified: '图像未核验',
+  budget_skipped: '预算耗尽跳过',
+  unreadable: '原件不可读',
+  no_text_layer: '无可读文本层',
+  execution_failed: '执行中断',
+}
+const gapSummary = computed(() => (latest.value?.gapCodes ?? []).map(code => gapCodeLabels[code] ?? code))
+const integrityProblems = computed(() => latest.value?.integrityProblems ?? [])
 const issueLists = computed(() => {
   const recommendation = latest.value?.recommendation
   return [
@@ -90,8 +101,10 @@ const issueLists = computed(() => {
  * 返回值 证据链接文字，缺少可展示描述时使用查看材料。
  */
 function evidenceLabel(evidence: FilingRuleEvidence) {
-  return [evidence.fileName, evidence.scopeId && filingAuditScopeLabels[evidence.scopeId], evidence.location]
+  const label = [evidence.fileName, evidence.scopeId && filingAuditScopeLabels[evidence.scopeId], evidence.location]
     .filter(Boolean).join(' · ') || '查看材料'
+  // 引文回查开启后，未能在原件中定位的依据需要提示复核。
+  return evidence.verificationStatus === 'unverifiable' ? `${label} · 未能定位` : label
 }
 
 /**
@@ -571,6 +584,18 @@ onBeforeUnmount(() => {
             <strong>{{ adviceTitles[latest.recommendation.action] }}</strong>
             <p v-if="latest.recommendation.summary">{{ latest.recommendation.summary }}</p>
             <p v-else-if="latest.recommendation.action === 'pass'">必传材料齐全，适用的审核项均通过。</p>
+            <p v-if="latest.completedWithGaps" class="precheck-progress-count">
+              带缺口完成<template v-if="gapSummary.length">：{{ gapSummary.join('、') }}</template>
+            </p>
+            <details v-if="integrityProblems.length" class="material-checklist">
+              <summary>自洽校验提示 · {{ integrityProblems.length }} 项</summary>
+              <ul class="finding-list">
+                <li v-for="(problem, index) in integrityProblems" :key="problem.code + ':' + index">
+                  {{ problem.message }}
+                  <template v-if="problem.code">（{{ problem.code }}）</template>
+                </li>
+              </ul>
+            </details>
             <p v-if="latest.recommendation.confirmedIssueCount || latest.recommendation.pendingIssueCount"
               class="precheck-progress-count">
               已确认 {{ latest.recommendation.confirmedIssueCount ?? 0 }} 个问题
