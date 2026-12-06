@@ -51,7 +51,9 @@ func PublishTerminalAuditIssues(checks []Result, coverage *Coverage, docs []Docu
 	}
 	issues = consolidateSimilarAuditIssues(slices.DeleteFunc(issues, func(issue Issue) bool { return removed[issue.ID] }))
 	// 同一事实在逐窗口、终审摘要和补正建议中只保留一条。
-	return refineTerminalIssues(issues)
+	issues = refineTerminalIssues(issues)
+	// 已由本地回执证实的事项不再以待核重复发布。
+	return suppressCheckedPendingIssues(issues, coverage)
 }
 
 // attachTerminalUnitSelectionLocation 用途 为明确指向表一 12 或 13 的未定位复核提供原件入口。
