@@ -112,3 +112,43 @@ func TestFilingIssueComparatorsRegistered(t *testing.T) {
 		t.Fatal("事实比较器登记不符合预期")
 	}
 }
+
+// TestRuleDependencyGraph 用途 验证依赖图只引用目录规则、无自依赖且无环。
+func TestRuleDependencyGraph(t *testing.T) {
+	for ruleID, deps := range ruleDependencyGraph {
+		if !HasRule(ruleID) {
+			t.Fatalf("依赖图引用目录外规则：%s", ruleID)
+		}
+		for _, dep := range deps {
+			if dep == ruleID {
+				t.Fatalf("规则 %s 自依赖", ruleID)
+			}
+			if !HasRule(dep) {
+				t.Fatalf("规则 %s 依赖目录外规则：%s", ruleID, dep)
+			}
+		}
+	}
+	state := make(map[string]int, len(ruleDependencyGraph))
+	var visit func(string) bool
+	visit = func(ruleID string) bool {
+		switch state[ruleID] {
+		case 1:
+			return false
+		case 2:
+			return true
+		}
+		state[ruleID] = 1
+		for _, dep := range ruleDependenciesFor(ruleID) {
+			if !visit(dep) {
+				return false
+			}
+		}
+		state[ruleID] = 2
+		return true
+	}
+	for ruleID := range ruleDependencyGraph {
+		if !visit(ruleID) {
+			t.Fatalf("依赖图存在环：%s", ruleID)
+		}
+	}
+}
