@@ -149,3 +149,7 @@ PostgreSQL 验证：`docs/ai-review-postgres-verification-2026-12-06.log`（临�
 ## 附：D 瘦身专项
 
 - 计划与基线：docs/ai-review-slimming-plan-2026-12-06.md；逐字重复上限约 0.7
+## 附：真实整案基准
+
+- 单案两件、deepseek-flash、并发 2、3 次：p50 3m43.7s，p95 3m54.5s；调用 14–17 次，prompt 15.2–17.8 万 token。
+- 明细：docs/ai-review-real-case-benchmark-2026-12-06.md。
