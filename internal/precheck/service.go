@@ -220,6 +220,7 @@ func (s *Service) get(ctx context.Context, id, jobID string, stageDetail bool) (
 	}
 	var job Job
 	var unitKey string
+	var storedMaterials []Material
 	err = s.pool.QueryRow(ctx, `SELECT id::text,CASE WHEN cancelled_at IS NOT NULL THEN 'cancelled' ELSE status END,
  revision<>$2 OR policy_version<>(SELECT version FROM filing_material_policy WHERE singleton) OR check_profile<>$4,
  findings,check_results,check_source,fallback_reason,failure,
@@ -229,12 +230,13 @@ func (s *Service) get(ctx context.Context, id, jobID string, stageDetail bool) (
       WHEN status='running' AND waiting_since IS NULL THEN progress_started_at END,
  audit_coverage,audit_issues,industry_type,created_at,COALESCE(finished_at,cancelled_at),
  statement_timestamp(),waiting_since,resume_wait_duration_ms,
- CASE WHEN $5 OR (status IN ('queued','running') AND cancelled_at IS NULL) THEN initial_review END
+ CASE WHEN $5 OR (status IN ('queued','running') AND cancelled_at IS NULL) THEN initial_review END,
+ batches.materials
  FROM (
-   SELECT `+readBatchFields+`,progress_started_at, `+resumeWaitStartSQL+` AS waiting_since,initial_review
+   SELECT `+readBatchFields+`,progress_started_at, `+resumeWaitStartSQL+` AS waiting_since,initial_review,materials
    FROM filing_prechecks WHERE filing_id=$1
    UNION ALL
-   SELECT `+readBatchFields+`,NULL::timestamptz,NULL::timestamptz,initial_review FROM filing_precheck_history WHERE filing_id=$1
+   SELECT `+readBatchFields+`,NULL::timestamptz,NULL::timestamptz,initial_review,materials FROM filing_precheck_history WHERE filing_id=$1
  ) AS batches
  WHERE filing_id=$1 AND ($3::uuid IS NULL OR id=$3::uuid) ORDER BY created_at DESC,id DESC LIMIT 1`,
 		id, snapshot.Revision, wanted, s.profile(), stageDetail).
@@ -242,9 +244,12 @@ func (s *Service) get(ctx context.Context, id, jobID string, stageDetail bool) (
 			&job.Source, &job.Fallback, &job.Failure, &job.Stage, &job.MaterialReviews, &job.MaterialReviewTotal,
 			&unitKey, &job.StageDurationsMS, &job.StageStartedAt, &job.Coverage, &job.Issues, &job.IndustryType,
 			&job.CreatedAt, &job.FinishedAt, &job.ObservedAt, &job.ResumeWaitStartedAt, &job.ResumeWaitDurationMS,
-			&job.InitialReview)
+			&job.InitialReview, &storedMaterials)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = ErrNotFound
+	}
+	if err == nil && !job.Stale && materialDigestChanged(storedMaterials, snapshot.Materials) {
+		job.Stale = true
 	}
 	if err == nil && !job.Stale && s.unit != nil &&
 		(job.Status == "succeeded" || job.InitialReview != nil && unitKey != "") {
@@ -269,6 +274,32 @@ func (s *Service) unitChanged(ctx context.Context, id, key, source string) (bool
 		return true, nil
 	}
 	return unitFingerprint(unit) != key, err
+}
+
+// materialDigestChanged 用途 判断批次快照记录的材料摘要与当前附件是否一致。
+// 参数 stored 为批次创建时的材料快照，current 为当前附件清单。
+// 返回值 任一有摘要的材料被替换或删除时为真；缺少摘要的历史快照不参与比较。
+func materialDigestChanged(stored, current []Material) bool {
+	if len(stored) == 0 {
+		return false
+	}
+	byID := make(map[string]Material, len(current))
+	for _, material := range current {
+		byID[material.ID] = material
+	}
+	for _, material := range stored {
+		if material.Digest == "" {
+			continue
+		}
+		now, ok := byID[material.ID]
+		if !ok {
+			return true
+		}
+		if now.Digest != "" && now.Digest != material.Digest {
+			return true
+		}
+	}
+	return false
 }
 
 // startHTTP 用途 受理空请求体的业务预审动作及可选的显式重审。

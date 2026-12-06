@@ -423,7 +423,7 @@ func materialSource(records *cases.Service) precheck.Source {
 		}
 		materials := make([]precheck.Material, 0, len(snapshot.Attachments))
 		for _, file := range snapshot.Attachments {
-			materials = append(materials, precheck.Material{ID: file.ID, Kind: file.Kind, FileName: file.FileName})
+			materials = append(materials, precheck.Material{ID: file.ID, Kind: file.Kind, FileName: file.FileName, Digest: file.Digest})
 		}
 		return precheck.Snapshot{Revision: snapshot.Revision, Materials: materials}, nil
 	}
