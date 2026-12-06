@@ -26,21 +26,21 @@ func PublishTerminalAuditIssues(checks []Result, coverage *Coverage, docs []Docu
 	foldTerminalTopologyQuantityRecaps(issues, reportDoc, removed)
 	for i := range issues {
 		issue := &issues[i]
-		switch issue.RuleID {
-		case UnitInformationRuleID:
+		switch publishStrategyFor(issue.RuleID) {
+		case "unit_selection":
 			attachTerminalUnitSelectionLocation(issue, formDoc)
-		case "assets":
+		case "topology":
 			foldTerminalTopologyLocationRecap(issues, *issue, reportDoc, removed)
-		case "protection_level":
+		case "matrix":
 			foldTerminalMatrixAdvice(issues, *issue, reportDoc, removed)
-		case carriedDataRuleID:
+		case "flow":
 			foldTerminalFlowAdvice(issues, *issue, reportDoc, removed)
 			foldTerminalFilingAdvice(issues, *issue, formDoc, removed)
 			attachTerminalFlowLocation(issue, coverage, formDoc)
 			attachTerminalReportFlowLocation(issue, reportDoc)
 			attachTerminalReportSummaryLocations(issue, reportDoc)
 			repairTerminalDataReportScope(issue, formDoc, reportDoc)
-		case "filing_certificate":
+		case "certificate":
 			publishCertificateSource(issue, formDoc, removed)
 		}
 	}

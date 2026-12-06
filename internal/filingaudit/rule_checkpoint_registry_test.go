@@ -42,3 +42,25 @@ func TestCheckpointFamilyPlannersRegistered(t *testing.T) {
 		t.Fatalf("filing_detail 注册表分派应与直接调用一致：%d vs %d", len(got), len(want))
 	}
 }
+
+// TestPublishStrategyRegistry 用途 验证问题卡发布策略只引用目录规则且默认走通用发布。
+func TestPublishStrategyRegistry(t *testing.T) {
+	want := map[string]string{
+		UnitInformationRuleID: "unit_selection",
+		"assets":              "topology",
+		"protection_level":    "matrix",
+		carriedDataRuleID:     "flow",
+		"filing_certificate":  "certificate",
+	}
+	for ruleID, strategy := range want {
+		if !HasRule(ruleID) {
+			t.Fatalf("发布策略引用目录外规则：%s", ruleID)
+		}
+		if got := publishStrategyFor(ruleID); got != strategy {
+			t.Fatalf("规则 %s 发布策略 = %q，期望 %q", ruleID, got, strategy)
+		}
+	}
+	if got := publishStrategyFor("object_number"); got != "" {
+		t.Fatalf("无特殊加工的规则应走通用发布：%q", got)
+	}
+}
