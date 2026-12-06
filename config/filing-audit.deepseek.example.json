@@ -11,6 +11,7 @@
   "trial_window_output_budget": false,
   "trial_window_relationships": false,
   "optimize_terminal_summary": false,
+  "locate_evidence": false,
   "require_terminal_obligation_receipts": false,
   "global_model_concurrency": 0,
   "independent_review_concurrency": 2,

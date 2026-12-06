@@ -830,6 +830,7 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 		result.issues = filingaudit.PublishTerminalAuditIssues(result.checks, result.coverage, docs)
 		// 表五要求三级及以上、表六要求二级及以上，不适用的问题不发布。
 		result.issues = filingaudit.ApplyTableApplicability(result.issues, tableLevel)
+		s.locatePublishedEvidence(run, docs, &result)
 		filingaudit.AttachWordEvidenceAnchors(docs, result.checks, result.coverage, result.issues)
 		// 持久化规则级问题快照，历史批次可据此复核，不再依赖重跑模型。
 		filingaudit.AttachIssueSnapshots(result.checks, result.issues)

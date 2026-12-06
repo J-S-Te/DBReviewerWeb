@@ -265,6 +265,7 @@ export interface FilingRuleEvidence {
   quote: string
   kind?: 'image' | 'image_location' | 'embedded_certificate_image_cloud' | 'embedded_certificate_image_bigdata'
   visualRegionId?: string
+  verificationStatus?: 'verified' | 'unverifiable' | 'not_checked'
   wordAnchor?: { paragraph: number; table?: number; row?: number; column?: number }
 }
 

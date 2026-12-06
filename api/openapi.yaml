@@ -19153,6 +19153,7 @@ components:
               location: {type: string}
               quote: {type: string}
               kind: {type: string}
+              verificationStatus: {$ref: "#/components/schemas/EvidenceVerificationStatus"}
         reviewLocations:
           type: array
           description: 可查阅的待核原件范围，与已验证原文引用独立。
@@ -19228,9 +19229,14 @@ components:
                 scopeId: {$ref: "#/components/schemas/FilingAuditMaterialScope"}
                 location: {type: string}
                 quote: {type: string}
+                verificationStatus: {$ref: "#/components/schemas/EvidenceVerificationStatus"}
         evidence:
           type: array
           items: {$ref: "#/components/schemas/FilingMaterialEvidence"}
+    EvidenceVerificationStatus:
+      type: string
+      enum: [verified, unverifiable, not_checked]
+      description: 异步终审的文本引文定位状态。默认关闭时省略，不改变规则结论。
     FilingMaterialEvidence:
       type: object
       required: [attachmentId, fileName, location, quote]
@@ -19242,6 +19248,7 @@ components:
         quote: {type: string}
         kind: {type: string, enum: [image, image_location, embedded_certificate_image_cloud, embedded_certificate_image_bigdata]}
         visualRegionId: {type: string}
+        verificationStatus: {$ref: "#/components/schemas/EvidenceVerificationStatus"}
         wordAnchor:
           type: object
           description: Word 原件解析器的段落和可选的物理单元格坐标。

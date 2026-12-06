@@ -40,6 +40,7 @@ type DeepSeekConfig struct {
 	IndependentReviewConcurrency      int            `json:"independent_review_concurrency,omitempty"`
 	OverlapReviewStages               bool           `json:"overlap_review_stages,omitempty"`
 	ReuseStableArtifacts              bool           `json:"reuse_stable_artifacts,omitempty"`
+	LocateEvidence                    bool           `json:"locate_evidence,omitempty"`
 	maxTokensExplicit                 bool
 }
 
@@ -237,6 +238,8 @@ func (d *DeepSeek) profileWithRules(rules []Rule) string {
 	config.MaxBatchModelCalls, config.MaxBatchTokens = 0, 0
 	config.GlobalModelConcurrency = 0
 	config.IndependentReviewConcurrency = 0
+	// 引文回查仅标注终审输出，保留旧批次及模型检查点的档案指纹。
+	config.LocateEvidence = false
 	raw, _ := json.Marshal(reviewProfileInput{Config: config, Rules: rules, Prompts: reviewPromptMaterial()})
 	if d.imageTextVersion != "" {
 		raw = append(raw, '\n')
@@ -247,6 +250,11 @@ func (d *DeepSeek) profileWithRules(rules []Rule) string {
 	digest := sha256.Sum256(raw)
 	return "deepseek-" + hex.EncodeToString(digest[:])
 }
+
+// EvidenceLocationEnabled 用途 报告当前预审是否显式开启终审引文回查。
+// 参数 无。
+// 返回值 启用终审引文标注时为真。
+func (d *DeepSeek) EvidenceLocationEnabled() bool { return d.config.LocateEvidence }
 
 // Timeout 返回一次 DeepSeek API 调用允许的最长时长。
 // 参数 无。

@@ -167,12 +167,38 @@ func specificTopologyReview(field, line string) bool {
 
 // appendUniqueTopologyEvidence 用途为合并图文核对出处并保留原先的显示顺序。
 // 参数 existing、incoming 分别为已保留的引用与追加的引文。
-// 返回值 保留原引文，只有未出现过的精确引用会追加。
+// 返回值 保留原引文及已有定位标注，只追加尚未出现的精确引用。
 func appendUniqueTopologyEvidence(existing []Evidence, incoming ...Evidence) []Evidence {
 	for _, ref := range incoming {
-		if !slices.Contains(existing, ref) {
+		index := slices.IndexFunc(existing, func(prior Evidence) bool {
+			return sameEvidenceReference(prior, ref)
+		})
+		if index < 0 {
 			existing = append(existing, ref)
+			continue
+		}
+		if existing[index].VerificationStatus == "" && ref.VerificationStatus != "" {
+			existing = slices.Clone(existing)
+			existing[index].VerificationStatus = ref.VerificationStatus
+			if existing[index].WordAnchor.Paragraph == 0 {
+				existing[index].WordAnchor = ref.WordAnchor
+			}
 		}
 	}
 	return existing
+}
+
+// sameEvidenceReference 用途 判断两条引文是否指向相同的原件文字或图像。
+// 参数 first、second 为待合并的引用。
+// 返回值 引用相同时为真；已标注引文允许本轮新证据尚未补齐 Word 锚点。
+func sameEvidenceReference(first, second Evidence) bool {
+	if first.VerificationStatus == "" && second.VerificationStatus == "" {
+		return first == second
+	}
+	if first.WordAnchor.Paragraph == 0 || second.WordAnchor.Paragraph == 0 {
+		// 单图补审会在合并完成后附锚点，继承已标注引文时保留父批次的锚点。
+		first.WordAnchor, second.WordAnchor = WordEvidenceAnchor{}, WordEvidenceAnchor{}
+	}
+	first.VerificationStatus, second.VerificationStatus = "", ""
+	return first == second
 }
