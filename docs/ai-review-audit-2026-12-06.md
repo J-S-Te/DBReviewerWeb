@@ -504,3 +504,9 @@
 - 长文窗口 `planDocumentWindow` 改用 `requestedDocumentRules(ctx, kind)`，剪枝规则不再从窗口请求回流。
 - 用例：`TestPrunedCandidatesAllowLongDocuments`（1000+ 行仍产生 unit_information 候选；含图像仍排除）。
 - 全量 Go/竞态通过；生产行数 47,089 不变；默认关闭，开启后长文也走本地剪枝。
+
+## 44. 第 5 轮目标补充（问题卡对象作用域）
+
+- `PublishTerminalAuditIssues` 在抑制/发布前调用 `enforceObjectScopedIssues`：Subject 可识别时丢弃其他对象证据，任意越对象引用即整体降 pending。
+- 用例：`TestEnforceObjectScopedIssuesDowngradesCrossObject`（乙对象问题卡引用甲备案表→丢弃并降级；主体不可识别不改写）。
+- 全量 Go/竞态通过；生产行数 47,089→47,126（+37）。

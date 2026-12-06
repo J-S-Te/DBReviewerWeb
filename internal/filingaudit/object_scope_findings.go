@@ -135,3 +135,38 @@ func scopeEvidenceByObject(subject string, evidence []Evidence, index map[string
 	}
 	return kept, dropped
 }
+
+// enforceObjectScopedIssues 用途 在问题卡发布前丢弃来自其他定级对象的证据，越引用即整体降待核。
+// 参数 issues 为已归并问题，docs 为同批材料。
+// 返回值 对象可识别且存在跨对象引用的已被降级；其他问题原样保留。
+func enforceObjectScopedIssues(issues []Issue, docs []Document) []Issue {
+	keys := materialObjectKeys(docs)
+	if len(keys) == 0 {
+		return issues
+	}
+	for index := range issues {
+		issue := &issues[index]
+		subject := objectKeyForSubject(issue.Subject, keys)
+		if subject == "" {
+			continue
+		}
+		kept := make([]Evidence, 0, len(issue.Evidence))
+		crossObject := false
+		for _, ref := range issue.Evidence {
+			material := keys[ref.AttachmentID]
+			if material == "" || material == subject {
+				kept = append(kept, ref)
+				continue
+			}
+			crossObject = true
+		}
+		if !crossObject {
+			continue
+		}
+		issue.Evidence = kept
+		issue.Kind, issue.Status = "pending", "pending"
+		issue.Message = strings.TrimRight(strings.TrimSpace(issue.Message), "。") +
+			"；引用包含其他定级对象材料，已丢弃并转人工复核。"
+	}
+	return issues
+}
