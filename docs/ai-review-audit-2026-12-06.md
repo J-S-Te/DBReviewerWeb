@@ -475,3 +475,9 @@
 - `object_scoped_sources` 开启后 promptSource 携带 objectId；reviewDocuments 按材料对象编号绑定，prepareDocumentSources 写入全部来源。
 - verifiedFinding 用 scopeEvidenceByObject 丢弃 Subject 不匹配的证据，全丢降待核；开启时检查点指纹加入 object-scoped-sources-v1。
 - 用例：populate、documentObjectID、scopeEvidenceByObject、checkpoint key；默认关闭，现有请求与指纹不变。
+
+## 39. 第 35 轮修正（真实 DeepSeek 已验证）
+
+- 第 36 节曾记录“本地配置无 API Key”；用户授权后直接读取本地 `config/filing-audit.deepseek.local.json` 的 `api_key`（未记录、未提交密钥）完成最小真实调用。
+- 结果：`deepseek-flash`，HTTP 200，finish=stop，延迟 **126.5 ms**，输出“好的”，usage 0/0/0（供应商未返回）。日志见 `docs/ai-review-real-model-2026-12-06.log`。
+- 边界：只验证连通性，不代表整案审核质量、token 成本或首引成功率；完整真实基准仍需逐案执行。
