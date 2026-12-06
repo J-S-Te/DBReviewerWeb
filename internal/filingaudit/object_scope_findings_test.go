@@ -46,3 +46,26 @@ func TestEnforceObjectScopedFindingsKeepsUnknownSubject(t *testing.T) {
 		t.Fatalf("主体无法识别时不应改写证据：%+v", checks[0].findings[0])
 	}
 }
+
+// TestEnforceObjectScopedIssuesDowngradesCrossObject 用途 验证问题卡越对象引用被丢弃并整体降待核。
+func TestEnforceObjectScopedIssuesDowngradesCrossObject(t *testing.T) {
+	formA := goldenForm("26001", "甲业务系统", "第二级", [4]string{"1个", "0个", "0个", "0个"})
+	reportB := goldenReport("26002", "乙业务系统", "第二级", "第四级", true)
+	formRef := formA.evidenceAt(formA.Lines[0].Location, formA.Lines[0].Text)
+	reportRef := reportB.evidenceAt(reportB.Lines[0].Location, reportB.Lines[0].Text)
+	docs := []Document{formA, reportB}
+	issues := []Issue{
+		{RuleID: "protection_level", Status: "confirmed", Kind: "cross_defect", Subject: "26002",
+			Message: "乙对象最终等级冲突", Evidence: []Evidence{formRef, reportRef}},
+		{RuleID: "protection_level", Status: "confirmed", Kind: "cross_defect", Subject: "未知",
+			Message: "主体不明", Evidence: []Evidence{formRef, reportRef}},
+	}
+	got := enforceObjectScopedIssues(issues, docs)
+	if got[0].Kind != "pending" || got[0].Status != "pending" || len(got[0].Evidence) != 1 ||
+		got[0].Evidence[0].AttachmentID != reportRef.AttachmentID {
+		t.Fatalf("越对象问题卡应丢弃甲证据并整体降待核：%+v", got[0])
+	}
+	if got[1].Kind != "cross_defect" || got[1].Status != "confirmed" {
+		t.Fatalf("主体无法识别时不应改写：%+v", got[1])
+	}
+}
