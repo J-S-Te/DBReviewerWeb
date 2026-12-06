@@ -170,6 +170,14 @@ export interface Precheck {
   createdAt?: string
   authorizedBy?: string
   authorizedAt?: string
+  completedWithGaps?: boolean
+  gapCodes?: string[]
+  integrityProblems?: {
+    code: string
+    message: string
+    ruleId?: string
+    issueId?: string
+  }[]
   finishedAt?: string
   observedAt?: string
   resumeWaitStartedAt?: string
