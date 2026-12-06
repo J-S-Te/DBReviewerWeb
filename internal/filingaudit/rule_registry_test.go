@@ -2,12 +2,12 @@ package filingaudit
 
 import "testing"
 
-// TestRuleRegistryEntriesAreConsistent 用途 验证注册表条目与规则目录、规则组、材料范围及求值分派一致。
+// TestRuleRegistryEntriesAreConsistent 用途 验证注册表覆盖全部目录规则且与分组、材料范围及求值分派一致。
 // 参数 t 为规则注册表测试上下文。
 // 返回值 无。
 func TestRuleRegistryEntriesAreConsistent(t *testing.T) {
-	if len(ruleRegistry) == 0 {
-		t.Fatal("注册表不应为空")
+	if len(ruleRegistry) != len(catalog) {
+		t.Fatalf("注册表应覆盖 %d 条规则，实际 %d", len(catalog), len(ruleRegistry))
 	}
 	seen := make(map[string]bool, len(ruleRegistry))
 	for _, entry := range ruleRegistry {
@@ -36,9 +36,12 @@ func TestRuleRegistryEntriesAreConsistent(t *testing.T) {
 			}
 		}
 	}
-	for _, id := range []string{"object_number", UnitInformationRuleID} {
-		if !seen[id] {
-			t.Fatalf("首个原型应包含规则 %s", id)
+	for _, rule := range catalog {
+		if !seen[rule.ID] {
+			t.Fatalf("规则 %s 未登记注册表", rule.ID)
+		}
+		if _, ok := ruleRegistrationFor(rule.ID); !ok {
+			t.Fatalf("规则 %s 无法按标识读取", rule.ID)
 		}
 	}
 }
