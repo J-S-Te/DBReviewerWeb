@@ -529,3 +529,9 @@
 - object_number 与 assets 计划器迁入 ruleCheckpointPlanners；PlanAuditSubchecks 对应调用改为按规则读取。
 - 子项顺序/内容不变；TestCheckpointPlannersCoverRules 扩展为四条规则；全量 Go/竞态通过。
 - 生产行数 47,180→47,194（+14）。
+
+## 48. 第 10 轮目标补充（子项计划族全部入表）
+
+- identity/filing_detail/filing_branch/filing_table 四个计划族迁入 checkpointFamilyPlanners；PlanAuditSubchecks 全部经由注册表分派。
+- 调用位置与子项顺序不变；TestCheckpointFamilyPlannersRegistered 对照直接调用一致性。
+- 全量 Go/竞态通过；生产行数 47,194→47,227（+33）。

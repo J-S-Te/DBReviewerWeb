@@ -1049,3 +1049,5 @@
 - D1 子项计划注册表首批：classification_date 与 unit_information 计划器入表，行为不变。生产代码 47,180。
 
 - D1 子项计划注册表扩展：object_number/assets 入表，行为不变。生产代码 47,194。
+
+- D1 子项计划族全部入表：identity/filing_detail/filing_branch/filing_table 经注册表分派，行为不变。生产代码 47,227。
