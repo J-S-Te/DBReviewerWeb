@@ -571,3 +571,9 @@
 - 问题卡发布 switch 改为 publishStrategyFor(ruleID)：unit_selection/topology/matrix/flow/certificate 五类策略集中在 rulePublishStrategies。
 - 发布加工位置、顺序与行为不变；未登记规则走通用发布。
 - 用例 TestPublishStrategyRegistry；全量 Go/竞态通过；生产行数 47,314→47,331（+17）。
+
+## 55. 第 18 轮目标补充（主体缺失的跨对象硬拦截）
+
+- enforceObjectScopedIssues 对 Subject 为空的异常问题卡统计证据对象：超过一个对象即丢弃非公共证据并整体降 pending。
+- Subject 非空但无法识别时保持原样，避免把未知主体误判为多对象。
+- 用例 TestEnforceObjectScopedIssuesBlocksSubjectlessCrossObject；全量 Go/竞态通过；生产行数 47,331→47,357（+26）。
