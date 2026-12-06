@@ -44,7 +44,7 @@ func (d *DeepSeek) prunedCandidateResults(docs []Document, unit Unit) map[string
 	}
 	for _, doc := range docs {
 		if (doc.Kind != form && doc.Kind != report) || doc.UnreadableReason != "" ||
-			len(doc.Images) != 0 || len(doc.Lines) > 400 || d.groupDenseInitialReview(doc, unit) {
+			len(doc.Images) != 0 {
 			return nil
 		}
 	}

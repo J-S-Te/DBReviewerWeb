@@ -497,3 +497,10 @@
 - deepseek-flash、单案两件、单案并发 2，独立 3 次：p50 **3m43.7s**、p95 **3m54.5s**；调用 14–17 次；prompt 15.2–17.8 万、completion 7.4–8.3 万、reasoning 5.5–6.0 万；均返回 12 条结论、无错误。
 - 同一路径后端回环 44 ms，真实耗时由供应商调用主导；不据此认领 100×。
 - 明细与复现：docs/ai-review-real-case-benchmark-2026-12-06.md；测试默认跳过，需 REAL_BENCH=1。
+
+## 43. 第 4 轮目标补充（长文/分组剪枝）
+
+- `prunedCandidateResults` 不再按 400 行/分组门槛排除；仅保留 form/report、可读、无图像三项安全条件。
+- 长文窗口 `planDocumentWindow` 改用 `requestedDocumentRules(ctx, kind)`，剪枝规则不再从窗口请求回流。
+- 用例：`TestPrunedCandidatesAllowLongDocuments`（1000+ 行仍产生 unit_information 候选；含图像仍排除）。
+- 全量 Go/竞态通过；生产行数 47,089 不变；默认关闭，开启后长文也走本地剪枝。
