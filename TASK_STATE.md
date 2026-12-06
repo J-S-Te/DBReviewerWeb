@@ -1047,3 +1047,5 @@
 - D1 第三阶段：auditRuleGroups 规则 ID 改由 ruleRegistry 生成，消除两处映射漂移。生产代码 47,138。
 
 - D1 子项计划注册表首批：classification_date 与 unit_information 计划器入表，行为不变。生产代码 47,180。
+
+- D1 子项计划注册表扩展：object_number/assets 入表，行为不变。生产代码 47,194。

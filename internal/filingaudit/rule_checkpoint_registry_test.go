@@ -9,7 +9,7 @@ func TestCheckpointPlannersCoverRules(t *testing.T) {
 			t.Fatalf("子项计划引用目录外规则：%s", ruleID)
 		}
 	}
-	for _, ruleID := range []string{"classification_date", UnitInformationRuleID} {
+	for _, ruleID := range []string{"classification_date", UnitInformationRuleID, "object_number", "assets"} {
 		if _, ok := ruleCheckpointPlanners[ruleID]; !ok {
 			t.Fatalf("首批迁移规则 %s 缺少计划器", ruleID)
 		}
