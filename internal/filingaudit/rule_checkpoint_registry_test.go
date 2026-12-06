@@ -100,3 +100,15 @@ func TestIssueScopeResolversRegistered(t *testing.T) {
 		t.Fatalf("未登记规则不应改挂：%+v", got)
 	}
 }
+
+// TestFilingIssueComparatorsRegistered 用途 验证事实比较器只引用目录规则且未登记规则返回空。
+func TestFilingIssueComparatorsRegistered(t *testing.T) {
+	for ruleID := range ruleFilingIssueComparators {
+		if !HasRule(ruleID) {
+			t.Fatalf("事实比较器引用目录外规则：%s", ruleID)
+		}
+	}
+	if filingIssueComparatorFor("protection_level") == nil || filingIssueComparatorFor("seals") != nil {
+		t.Fatal("事实比较器登记不符合预期")
+	}
+}

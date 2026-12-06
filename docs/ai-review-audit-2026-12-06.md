@@ -595,3 +595,9 @@
 - IssueScopeViolation 的规则 switch 改为 issueScopeResolverFor 分派；归属约定解析器集中到 ruleIssueScopeResolvers。
 - 五类归属行为、顺序与 NormalizeIssueAttribution 不变；未知规则返回空。
 - 全量 Go/竞态通过；生产行数 47,405→47,437（+32）。
+
+## 59. 第 22 轮目标补充（问题事实比较器注册表）
+
+- sameScopedFilingIssue 的规则 switch 改为 filingIssueComparatorFor 分派；protection_level 与 carried_data 的事实比较器集中登记。
+- 合并判定条件、顺序不变；未登记规则不合并。
+- 全量 Go/竞态通过；生产行数 47,437→47,457（+20）。
