@@ -1037,3 +1037,5 @@
 - 真实 DeepSeek 连通性已验证：本地配置最小请求 HTTP 200、126.5 ms（docs/ai-review-real-model-2026-12-06.log）；整案真实基准仍待执行。
 
 - D1 本地求值层完成：12 条规则全部进入 ruleRegistry，evaluate.go 显式 map 清空；全量/竞态通过，原测试零修改，行数 47,089。
+
+- 真实整案基准完成：单案两件、deepseek-flash、3 次，p50 3m43.7s / p95 3m54.5s，调用 14–17 次，prompt 15.2–17.8 万；明细 docs/ai-review-real-case-benchmark-2026-12-06.md。
