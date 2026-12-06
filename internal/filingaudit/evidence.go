@@ -225,7 +225,12 @@ func collect(docs []Document) entries {
 			group["system"] = append(group["system"], reportConclusionNames(doc)...)
 		}
 		for i, line := range doc.Lines {
-			key, text, quote := fieldAt(doc.Lines, i, auditFieldLabels)
+			lookahead := 1
+			if doc.Kind == form {
+				// 旧版 Word 备案表的标签与取值分段，允许跳过空行与版式标记。
+				lookahead = 3
+			}
+			key, text, quote := fieldAtLookahead(doc.Lines, i, auditFieldLabels, lookahead)
 			if _, found := structured[key]; found || key == "" || strings.TrimSpace(text) == "" ||
 				(key != "relation" && !filled(text)) {
 				continue
@@ -251,6 +256,13 @@ var auditFieldLabels = func() map[string]string {
 // 参数 lines、i 为原文和行位置，fields 为支持的标签。
 // 返回值 字段标识、值和带上下文的原文引证。
 func fieldAt(lines []Line, i int, fields map[string]string) (string, string, string) {
+	return fieldAtLookahead(lines, i, fields, 1)
+}
+
+// fieldAtLookahead 用途 识别字段标签，并在限定行数内寻找分离填写的取值。
+// 参数 lines、i 为原文和行位置，fields 为支持的标签，lookahead 为向后查找行数。
+// 返回值 字段标识、值和带上下文的原文引证。
+func fieldAtLookahead(lines []Line, i int, fields map[string]string, lookahead int) (string, string, string) {
 	text := fieldText(lines[i].Text)
 	field := headingPrefix.ReplaceAllString(text, "")
 	if label := filingAffiliationLabel.FindString(field); label != "" && fields["隶属关系"] == "relation" {
@@ -283,18 +295,25 @@ func fieldAt(lines []Line, i int, fields map[string]string) (string, string, str
 		field = field[:separator]
 	}
 	key := fields[strings.TrimSpace(field)]
-	if key == "" || i+1 >= len(lines) {
+	if key == "" {
 		return "", "", ""
 	}
-	next := fieldText(lines[i+1].Text)
-	nextLabel, _, _ := strings.Cut(headingPrefix.ReplaceAllString(next, ""), "：")
-	if fields[nextLabel] != "" || fields[strings.SplitN(next, ":", 2)[0]] != "" ||
-		filingFormFieldLabel.MatchString(next) || filingAffiliationLabel.MatchString(next) ||
-		filingTechnologyLabel.MatchString(next) || (key == "district_code" && filingCodeNextHeading.MatchString(next)) ||
-		!filled(next) || strings.HasPrefix(next, "表") {
-		return "", "", ""
+	// 旧版 Word 的标签与取值之间可能夹着空行或版式标记；其他材料只看紧邻一行。
+	for offset := 1; offset <= lookahead && i+offset < len(lines); offset++ {
+		next := fieldText(lines[i+offset].Text)
+		if !filled(next) {
+			continue
+		}
+		nextLabel, _, _ := strings.Cut(headingPrefix.ReplaceAllString(next, ""), "：")
+		if fields[nextLabel] != "" || fields[strings.SplitN(next, ":", 2)[0]] != "" ||
+			filingFormFieldLabel.MatchString(next) || filingAffiliationLabel.MatchString(next) ||
+			filingTechnologyLabel.MatchString(next) || (key == "district_code" && filingCodeNextHeading.MatchString(next)) ||
+			strings.HasPrefix(next, "表") || (offset > 1 && len([]rune(next)) > 40) {
+			return "", "", ""
+		}
+		return key, next, text + " " + next
 	}
-	return key, next, text + " " + next
+	return "", "", ""
 }
 
 // fieldText 用途 从原件文字剥离可选的格式证据后缀。
