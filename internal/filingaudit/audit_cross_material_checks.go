@@ -11,15 +11,7 @@ const finalProtectionComparisonField = "form_report_final_level"
 // 参数 docs 为本轮已解析的原件，包含所有候选主件。
 // 返回值 每个可定位对象独立登记的跨材料回执，配对不明时保留待核。
 func plannedCrossMaterialChecks(docs []Document) []AuditSubcheck {
-	var forms, reports []Document
-	for _, doc := range docs {
-		switch doc.Kind {
-		case form:
-			forms = append(forms, doc)
-		case report:
-			reports = append(reports, doc)
-		}
-	}
+	forms, reports := splitFormReports(docs)
 	if len(forms) == 0 {
 		return crossDateSubchecks(Document{}, Document{}, false)
 	}

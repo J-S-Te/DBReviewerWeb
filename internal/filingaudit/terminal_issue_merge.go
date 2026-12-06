@@ -49,12 +49,21 @@ func refineTerminalIssues(issues []Issue) []Issue {
 
 // issueFactTopic 用途 提取可归并的事实主题，没有稳定主题时返回空。
 // 参数 issue 为终审问题。
-// 返回值 规则与事实主题组成的归并键。
+// 返回值 规则、事实主题及可识别定级对象组成的归并键。
 func issueFactTopic(issue Issue) string {
 	message := issue.Message
 	for _, topic := range factTopicKeywords {
 		if strings.Contains(message, topic) {
-			return issue.RuleID + "|" + topic
+			key := issue.RuleID + "|" + topic
+			// 多对象材料中，同一规则同一事实主题仍属于不同定级对象，不能合并成一条。
+			if subject := comparable(strings.TrimSpace(issue.Subject)); subject != "" {
+				key += "|" + subject
+			}
+			// 同对象的独立字段缺陷分别保留，不能因共用事实主题被互相掩盖。
+			if field := normalizeIssuePosition(issue.Field); field != "" {
+				key += "|" + field
+			}
+			return key
 		}
 	}
 	return ""

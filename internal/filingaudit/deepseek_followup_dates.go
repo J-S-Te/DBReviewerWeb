@@ -248,10 +248,7 @@ func (d *DeepSeek) requestFocusedDates(ctx context.Context, reportDoc, formDoc D
 	if err != nil {
 		return Result{}, err
 	}
-	index := make(map[string]preparedSource, len(sources))
-	for _, source := range sources {
-		index[source.Prompt.ID] = source
-	}
+	index := indexPreparedSources(sources)
 	result := prior
 	err = d.runConversationRequestWithCorrection(ctx, ComparingMaterials, wire, store, func(raw []byte) (bool, error) {
 		var validateErr error

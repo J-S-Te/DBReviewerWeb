@@ -29,15 +29,7 @@ func claimsInterconnectionConflict(line string) bool {
 // 参数 docs 为本批原件，observations 为视觉阶段直接返回的完整拓扑观察。
 // 返回值 属于现有业务描述规则的证实矛盾或需要补核的回执。
 func PlanInterconnectionSubchecks(docs []Document, observations []Evidence) []AuditSubcheck {
-	var forms, reports []Document
-	for _, doc := range docs {
-		switch doc.Kind {
-		case form:
-			forms = append(forms, doc)
-		case report:
-			reports = append(reports, doc)
-		}
-	}
+	forms, reports := splitFormReports(docs)
 	var plan []AuditSubcheck
 	paired := make(map[materialKey]bool)
 	for _, doc := range forms {

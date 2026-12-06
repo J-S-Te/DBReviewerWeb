@@ -171,15 +171,21 @@ func issueMessageSimilarity(first, second string) float64 {
 	return 2 * float64(common) / float64(len(left)+len(right))
 }
 
+// 问题说明规范化使用的固定正则，避免每条问题都重新编译。
+var (
+	issueParagraphLocation = regexp.MustCompile("第\\s*[0-9一二三四五六七八九十]+\\s*[—\\-至]?\\s*[0-9一二三四五六七八九十]*\\s*段")
+	issueTextPunctuation   = regexp.MustCompile("[\\s，。；：、（）()“”'、,.!?;:]+")
+)
+
 // issueTextBigrams 用途 规范化问题说明并生成字符二元组集合。
 // 参数 message 为问题说明。
 // 返回值 去掉状态、编号、段落位置和标点后的二元组。
 func issueTextBigrams(message string) map[string]bool {
 	message = issueStatusPrefix.ReplaceAllString(message, "")
 	message = issueNumber.ReplaceAllString(message, "")
-	message = regexp.MustCompile("第\\s*[0-9一二三四五六七八九十]+\\s*[—\\-至]?\\s*[0-9一二三四五六七八九十]*\\s*段").ReplaceAllString(message, "")
+	message = issueParagraphLocation.ReplaceAllString(message, "")
 	message = strings.NewReplacer("定级报告", "", "备案表", "", "服务端已保留", "", "怎么处理：", "").Replace(message)
-	message = regexp.MustCompile("[\\s，。；：、（）()“”'、,.!?;:]+").ReplaceAllString(message, "")
+	message = issueTextPunctuation.ReplaceAllString(message, "")
 	runes := []rune(strings.ToLower(message))
 	if len(runes) < 8 {
 		return map[string]bool{string(runes): true}

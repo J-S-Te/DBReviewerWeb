@@ -52,8 +52,6 @@ const singleMaterialScopePrompt = "\n本轮 scope=single_material，只提取当
 	"需要另一份材料才能判断的事项只写 needs/【待比对】及所需材料、字段，不得写成 fail，也不得作为材料缺失问题。" +
 	"当前材料不承担该项检查时保留【本件无对应内容】，不要推定其他材料缺失。"
 
-var singleMaterialAuditPrompt = strings.Replace(auditSystemPrompt, structuredFindingsPrompt, singleMaterialStructuredFindingsPrompt, 1)
-
 const maxConcurrentSummaryGroups = 2
 
 // DeepSeek 调用官方 Flash API 并将返回的依据校验到原件。
@@ -62,7 +60,6 @@ type DeepSeek struct {
 	key                string
 	endpoint           string
 	client             *http.Client
-	reviewLimit        int
 	provider           *providerAdmission
 	localAuditPlan     []AuditSubcheck
 	auditSubcheckPlan  []AuditSubcheck
@@ -109,6 +106,8 @@ type preparedSource struct {
 	OriginalText    []Line `json:"-"`
 	CertificateSlot string `json:"-"`
 	ocrFallback     bool
+	// proof 由同一请求的来源共享，避免重复扫描同一材料快照的分节。
+	proof *proofSections
 }
 
 type aiContent struct {
@@ -159,13 +158,26 @@ func newDeepSeek(config DeepSeekConfig, key string) *DeepSeek {
 		parseCache = &reviewParseCache{}
 	}
 	return &DeepSeek{config: config, key: key, endpoint: deepSeekEndpoint,
-		provider:      newProviderAdmission(config.GlobalModelConcurrency),
+		provider:      newProviderAdmissionForCase(config.GlobalModelConcurrency, config.CaseModelConcurrency),
 		parseCache:    parseCache,
 		responseCache: newModelResponseCache(),
 		client: &http.Client{
 			Transport: transport, Timeout: time.Duration(config.TimeoutSeconds) * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		}}
+}
+
+// WithDefaultCaseConcurrency 用途 为未显式配置单案并发的生产客户端设置保守默认值。
+// 参数 limit 为单案在途请求上限，仅对未在配置文件中出现的字段生效。
+// 返回值 已应用默认值的客户端副本；已显式配置或客户端为空时保持原值。
+func (d *DeepSeek) WithDefaultCaseConcurrency(limit int) *DeepSeek {
+	if d == nil || limit <= 0 || d.config.caseConcurrencyExplicit {
+		return d
+	}
+	configured := *d
+	configured.config.CaseModelConcurrency = limit
+	configured.provider = newProviderAdmissionForCase(configured.config.GlobalModelConcurrency, limit)
+	return &configured
 }
 
 // Assess 调用 DeepSeek，并只返回能关联到此次原件的公开结论。
@@ -192,6 +204,15 @@ func documentSpecialtyPrompt(kind string) string {
 	default:
 		return ""
 	}
+}
+
+// requestBodyForRules 用途 按指定规则集构造单材料请求，供调用前剪枝排除已本地结清的规则。
+// 参数 sources、unit、kind、truncated 与原请求一致，rules 为本轮仍需模型核对的规则。
+// 返回值 请求体或构造错误。
+func (d *DeepSeek) requestBodyForRules(sources []preparedSource, unit Unit, kind string,
+	truncated bool, rules []Rule,
+) ([]byte, error) {
+	return d.requestBodyWithWindow(sources, unit, kind, truncated, nil, rules)
 }
 
 // requestBody 用途 以独立消息发送适合当前材料类别的指令及原件依据。
@@ -640,10 +661,7 @@ func validateAIItems(raw []byte, sources []preparedSource, allowPartial bool) ([
 		len(*response.Items) > 8*len(catalog) || (!allowPartial && len(*response.Items) < len(catalog)) {
 		return nil, errors.New("DeepSeek 返回的检查项数不正确")
 	}
-	index := make(map[string]preparedSource, len(sources))
-	for _, source := range sources {
-		index[source.Prompt.ID] = source
-	}
+	index := indexPreparedSources(sources)
 	items := make(map[string]Result, len(catalog))
 	seenRule := make(map[string]bool, len(catalog))
 	seenKey := make(map[string]bool, len(catalog))
@@ -658,12 +676,7 @@ func validateAIItems(raw []byte, sources []preparedSource, allowPartial bool) ([
 		if checkKey == "" && seenRule[item.RuleID] || checkKey != "" && seenKey[checkKey] {
 			return nil, errors.New("DeepSeek 返回重复的检查项")
 		}
-		verifiedItem := verifiedAIItem(item, index)
-		if existing, ok := items[item.RuleID]; ok {
-			items[item.RuleID] = mergeCheckKeyResult(existing, verifiedItem)
-		} else {
-			items[item.RuleID] = verifiedItem
-		}
+		mergeVerifiedAIItem(items, item, index)
 		seenRule[item.RuleID] = true
 		if checkKey != "" {
 			seenKey[checkKey] = true

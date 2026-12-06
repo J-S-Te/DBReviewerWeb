@@ -17,17 +17,30 @@ var (
 // suppressCheckedPendingIssues 用途 丢弃已被本地已检查子项证实、却仍以待核发布的重复事项。
 // 参数 issues 为归并后的终审问题，coverage 为同批子项回执。
 // 返回值 不再包含与已检查回执矛盾的事项；明确缺陷与人工意见保持不变。
+// suppressCheckedPendingIssues 用途 丢弃已被本地已检查子项证实、却仍以待核发布的重复事项。
+// 参数 issues 为归并后的终审问题，coverage 为同批子项回执。
+// 返回值 不再包含与已检查回执矛盾的事项；不同对象的待核、明确缺陷与人工意见保持不变。
 func suppressCheckedPendingIssues(issues []Issue, coverage *Coverage) []Issue {
 	if coverage == nil || len(coverage.Subchecks) == 0 {
 		return issues
 	}
-	checked := make(map[string]bool)
+	checked := make(map[string]map[string]bool)
 	for _, subcheck := range coverage.Subchecks {
 		if subcheck.Status != "checked" {
 			continue
 		}
-		if topic := checkedSubcheckTopic(subcheck); topic != "" {
-			checked[topic] = true
+		topic := checkedSubcheckTopic(subcheck)
+		if topic == "" {
+			continue
+		}
+		key := suppressionTopicKey(subcheck.RuleID, topic)
+		if _, exists := checked[key]; !exists {
+			checked[key] = make(map[string]bool)
+		}
+		for _, ref := range subcheck.Evidence {
+			if ref.AttachmentID != "" {
+				checked[key][ref.AttachmentID] = true
+			}
 		}
 	}
 	if len(checked) == 0 {
@@ -38,7 +51,31 @@ func suppressCheckedPendingIssues(issues []Issue, coverage *Coverage) []Issue {
 			return false
 		}
 		topic := pendingIssueTopic(issue)
-		return topic != "" && checked[topic]
+		refs, covered := checked[suppressionTopicKey(issue.RuleID, topic)]
+		if topic == "" || !covered {
+			return false
+		}
+		// 已检查回执没有材料身份时维持原抑制口径。
+		if len(refs) == 0 {
+			return true
+		}
+		// 回执有材料身份、待核没有任何材料线索时无法证明同对象，保留待核，宁可重复也不跨对象漏审。
+		if len(issue.Evidence) == 0 {
+			return false
+		}
+		// 只有待核的全部可识别材料都已被同一回执覆盖时才可按重复抑制；
+		// 混入另一对象材料时保留待核，避免把跨对象缺口当作重复事项丢弃。
+		matched := false
+		for _, ref := range issue.Evidence {
+			if ref.AttachmentID == "" {
+				continue
+			}
+			if !refs[ref.AttachmentID] {
+				return false
+			}
+			matched = true
+		}
+		return matched
 	})
 }
 
@@ -76,4 +113,12 @@ func pendingIssueTopic(issue Issue) string {
 		return "object_name"
 	}
 	return ""
+}
+
+// suppressionTopicKey 用途 把规则与事实主题组合成抑制键，避免不同规则的相同主题互相覆盖。
+func suppressionTopicKey(ruleID, topic string) string {
+	if ruleID == "" {
+		return topic
+	}
+	return ruleID + "|" + topic
 }

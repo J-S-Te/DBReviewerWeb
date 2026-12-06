@@ -147,15 +147,33 @@ func (d *DeepSeek) assessGroups(ctx context.Context, store ReviewCheckpoints, sc
 // 返回值 只包含本阶段待核规则的组，沿用对应的取证设置。
 func selectedAuditRuleGroups(rules []Rule) []ruleGroup {
 	groups := make([]ruleGroup, 0, len(auditRuleGroups))
+	covered := make(map[string]bool, len(catalog))
 	for _, group := range auditRuleGroups {
 		if rules != nil {
 			group.rules = slices.DeleteFunc(slices.Clone(group.rules), func(id string) bool {
 				return !slices.ContainsFunc(rules, func(rule Rule) bool { return rule.ID == id })
 			})
 		}
+		for _, id := range group.rules {
+			covered[id] = true
+		}
 		if len(group.rules) > 0 {
 			groups = append(groups, group)
 		}
+	}
+	// 目录新增但尚未登记分组时保留兜底组，避免分组审核静默漏审；正常目录不会产生该组。
+	target := rules
+	if target == nil {
+		target = catalog
+	}
+	var unassigned []string
+	for _, rule := range target {
+		if !covered[rule.ID] {
+			unassigned = append(unassigned, rule.ID)
+		}
+	}
+	if len(unassigned) != 0 {
+		groups = append(groups, ruleGroup{id: "unassigned", label: "未分组规则", rules: unassigned})
 	}
 	return groups
 }
@@ -346,6 +364,18 @@ func (group ruleGroup) selectedRules() []Rule {
 	return slices.DeleteFunc(Rules(), func(r Rule) bool { return !slices.Contains(group.rules, r.ID) })
 }
 
+// mergeVerifiedAIItem 用途 校验一项模型回包并按同一规则合并，供独立审核与分组审核共用。
+// 参数 items 为按规则索引的已验结果，item、index 为当前回包及本轮来源。
+// 返回值 无；无效证据由 verifiedAIItem 降级，不覆盖已证实失败。
+func mergeVerifiedAIItem(items map[string]Result, item aiItem, index map[string]preparedSource) {
+	verifiedItem := verifiedAIItem(item, index)
+	if existing, ok := items[item.RuleID]; ok {
+		items[item.RuleID] = mergeCheckKeyResult(existing, verifiedItem)
+		return
+	}
+	items[item.RuleID] = verifiedItem
+}
+
 // putRuleResults 用途为归并已确认为有效的规则结果。
 // 参数 destination、items 为按规则索引的已验结果及本次响应。
 // 返回值 无，无效证据标记不会被保存为完成项。
@@ -506,12 +536,7 @@ func validatePendingScopedItemProtocol(raw []byte, sources []preparedSource, rul
 				fillGroupShortQuotes(item.Findings[i].Evidence, index)
 			}
 		}
-		verifiedItem := verifiedAIItem(item, index)
-		if existing, ok := items[item.RuleID]; ok {
-			items[item.RuleID] = mergeCheckKeyResult(existing, verifiedItem)
-		} else {
-			items[item.RuleID] = verifiedItem
-		}
+		mergeVerifiedAIItem(items, item, index)
 		seenRule[item.RuleID] = true
 		if checkKey != "" {
 			seenKey[checkKey] = true

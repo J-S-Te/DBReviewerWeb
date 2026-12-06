@@ -820,22 +820,24 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 		result.checks = filingaudit.EnforceEvidenceBoundResults(result.checks)
 		// 阶段 1 前哨：只记录可本地结清的规则与候选，不改变模型调用，用于评估剪枝收益。
 		if result.source == "deepseek" {
-			if determined := filingaudit.DeterminedCandidates(coverageDocs, unit, time.Now()); len(determined) > 0 {
-				rules := make([]string, 0, len(determined))
-				for _, candidate := range determined {
+			observation := filingaudit.ObservePruneCandidates(coverageDocs, unit, time.Now())
+			if len(observation.Determined) > 0 {
+				rules := make([]string, 0, len(observation.Determined))
+				for _, candidate := range observation.Determined {
 					rules = append(rules, candidate.RuleID+":"+candidate.Result.Status)
 				}
 				slog.Info("备案预审本地已结清规则", "filingId", id, "rules", rules)
-				strict := filingaudit.StrictPruneCandidates(coverageDocs, unit, time.Now())
-				prunable := make([]string, 0, len(strict))
-				for _, candidate := range strict {
-					prunable = append(prunable, candidate.RuleID+":"+candidate.Result.Status)
+				if len(observation.Strict) > 0 {
+					prunable := make([]string, 0, len(observation.Strict))
+					for _, candidate := range observation.Strict {
+						prunable = append(prunable, candidate.RuleID+":"+candidate.Result.Status)
+					}
+					slog.Info("备案预审可剪枝规则", "filingId", id, "rules", prunable)
 				}
-				slog.Info("备案预审可剪枝规则", "filingId", id, "rules", prunable)
 			}
-			if candidates := filingaudit.PruneCandidates(coverageDocs, unit, time.Now()); len(candidates) > 0 {
-				rules := make([]string, 0, len(candidates))
-				for _, candidate := range candidates {
+			if len(observation.Candidates) > 0 {
+				rules := make([]string, 0, len(observation.Candidates))
+				for _, candidate := range observation.Candidates {
 					rules = append(rules, candidate.RuleID)
 				}
 				slog.Info("备案预审可本地结清规则", "filingId", id, "rules", rules)

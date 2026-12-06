@@ -35,13 +35,17 @@ type DeepSeekConfig struct {
 	TrialWindowRelationships          bool           `json:"trial_window_relationships,omitempty"`
 	OptimizeTerminalSummary           bool           `json:"optimize_terminal_summary,omitempty"`
 	TerminalCodeMerge                 bool           `json:"terminal_code_merge,omitempty"`
+	PruneLocalRules                   bool           `json:"prune_local_rules,omitempty"`
 	RequireTerminalObligationReceipts bool           `json:"require_terminal_obligation_receipts,omitempty"`
 	GlobalModelConcurrency            int            `json:"global_model_concurrency,omitempty"`
-	IndependentReviewConcurrency      int            `json:"independent_review_concurrency,omitempty"`
-	OverlapReviewStages               bool           `json:"overlap_review_stages,omitempty"`
-	ReuseStableArtifacts              bool           `json:"reuse_stable_artifacts,omitempty"`
-	LocateEvidence                    bool           `json:"locate_evidence,omitempty"`
-	maxTokensExplicit                 bool
+	CaseModelConcurrency              int            `json:"case_model_concurrency,omitempty"`
+	// caseConcurrencyExplicit 记录部署方是否显式给出单案并发，供生产默认值判断。
+	caseConcurrencyExplicit      bool
+	IndependentReviewConcurrency int  `json:"independent_review_concurrency,omitempty"`
+	OverlapReviewStages          bool `json:"overlap_review_stages,omitempty"`
+	ReuseStableArtifacts         bool `json:"reuse_stable_artifacts,omitempty"`
+	LocateEvidence               bool `json:"locate_evidence,omitempty"`
+	maxTokensExplicit            bool
 }
 
 type deepSeekFile struct {
@@ -139,13 +143,15 @@ func readDeepSeekConfig(source io.Reader) (deepSeekFile, error) {
 		return config, errors.New("DeepSeek 预审配置必须是一个 JSON 对象")
 	}
 	var output struct {
-		MaxTokens *int `json:"max_tokens"`
+		MaxTokens            *int `json:"max_tokens"`
+		CaseModelConcurrency *int `json:"case_model_concurrency"`
 	}
 	// 严格解析已完成。独立识别字段是否显式给出，保留相同数值时的部署语义。
 	if err := json.Unmarshal(data, &output); err != nil {
 		return config, errors.New("DeepSeek 预审输出配置无法读取")
 	}
 	config.maxTokensExplicit = output.MaxTokens != nil
+	config.caseConcurrencyExplicit = output.CaseModelConcurrency != nil
 	if err := validateVisionRegions(config.VisionRegions); err != nil {
 		return config, err
 	}
@@ -181,6 +187,9 @@ func readDeepSeekConfig(source io.Reader) (deepSeekFile, error) {
 	if config.IndependentReviewConcurrency < 0 || config.IndependentReviewConcurrency > 4 {
 		return config, errors.New("DeepSeek independent_review_concurrency 只接受 0（全部规则组并发）或 1–4")
 	}
+	if config.CaseModelConcurrency < 0 || config.CaseModelConcurrency > 4 {
+		return config, errors.New("DeepSeek case_model_concurrency 只接受 0（不限制单案）或 1–4")
+	}
 	return config, nil
 }
 
@@ -188,9 +197,6 @@ func readDeepSeekConfig(source io.Reader) (deepSeekFile, error) {
 // 参数 无。
 // 返回值 本批已按材料量确定的名额；尚未确定时为配置的固定名额，未配置时为现行默认名额。
 func (d *DeepSeek) independentReviewLimit() int {
-	if d.reviewLimit > 0 {
-		return d.reviewLimit
-	}
 	// 零表示不限制单份材料的规则组并行数，由全局供应商名额控制实际并发。
 	return d.config.IndependentReviewConcurrency
 }
@@ -237,6 +243,7 @@ func (d *DeepSeek) profileWithRules(rules []Rule) string {
 	// 调度预算影响允许发出的请求，已核验判断的复用条件不随额度变化。
 	config.MaxBatchModelCalls, config.MaxBatchTokens = 0, 0
 	config.GlobalModelConcurrency = 0
+	config.CaseModelConcurrency = 0
 	config.IndependentReviewConcurrency = 0
 	// 引文回查仅标注终审输出，保留旧批次及模型检查点的档案指纹。
 	config.LocateEvidence = false

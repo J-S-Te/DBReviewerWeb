@@ -1,0 +1,89 @@
+package filingaudit
+
+import "strings"
+
+// materialObjectKeys 用途 建立附件到定级对象编号（缺失时对象名称）的映射。
+// 参数 docs 为同批材料。
+// 返回值 可识别对象的附件键表；公共或无法识别的材料不进入映射。
+func materialObjectKeys(docs []Document) map[string]string {
+	keys := make(map[string]string, len(docs))
+	for _, doc := range docs {
+		fields := reportedLevelFields(doc)
+		key := ""
+		if values := fields["object"]; len(values) != 0 {
+			key = comparable(values[0].text)
+		}
+		if key == "" {
+			if values := fields["system"]; len(values) != 0 {
+				key = comparable(values[0].text)
+			}
+		}
+		if key != "" && doc.AttachmentID != "" {
+			keys[doc.AttachmentID] = key
+		}
+	}
+	return keys
+}
+
+// objectKeyForSubject 用途 把发现的对象标识匹配到本批唯一的定级对象键。
+// 参数 subject 为发现文本，keys 为本批对象键表。
+// 返回值 唯一匹配的对象键；空、未知或歧义时返回空字符串。
+func objectKeyForSubject(subject string, keys map[string]string) string {
+	normalized := comparable(strings.TrimSpace(subject))
+	if normalized == "" {
+		return ""
+	}
+	matched := ""
+	seen := make(map[string]bool, len(keys))
+	for _, key := range keys {
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		if normalized == key || strings.Contains(normalized, key) || strings.Contains(key, normalized) {
+			if matched != "" && matched != key {
+				return ""
+			}
+			matched = key
+		}
+	}
+	return matched
+}
+
+// enforceObjectScopedFindings 用途 丢弃发现中来自其他定级对象的证据，缺证时降为待核。
+// 参数 checks 为终审规则结论，docs 为同批材料。
+// 返回值 无；只修改对象可识别且证据跨对象的发现。
+func enforceObjectScopedFindings(checks []Result, docs []Document) {
+	keys := materialObjectKeys(docs)
+	if len(keys) == 0 {
+		return
+	}
+	for index := range checks {
+		for findingIndex := range checks[index].findings {
+			finding := &checks[index].findings[findingIndex]
+			subject := objectKeyForSubject(finding.Subject, keys)
+			if subject == "" {
+				continue
+			}
+			kept := make([]Evidence, 0, len(finding.Evidence))
+			crossObject := false
+			for _, ref := range finding.Evidence {
+				material := keys[ref.AttachmentID]
+				if material == "" || material == subject {
+					kept = append(kept, ref)
+					continue
+				}
+				crossObject = true
+			}
+			if !crossObject {
+				continue
+			}
+			finding.Evidence = kept
+			if len(kept) == 0 {
+				finding.Kind = "pending"
+				finding.Text = strings.TrimRight(strings.TrimSpace(finding.Text), "。") +
+					"；缺少该对象的可核对原件依据，转人工复核。"
+			}
+		}
+	}
+}

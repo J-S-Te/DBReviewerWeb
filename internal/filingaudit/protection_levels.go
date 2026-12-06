@@ -147,6 +147,9 @@ func protectionFieldValue(clause string) (string, string) {
 // 参数 doc 为本次待核验的单份原件。
 // 返回值 按字段分组的对象标识、实填等级和实际引文。
 func reportedLevelFields(doc Document) map[string][]value {
+	if doc.proof != nil {
+		return cloneProtectionFields(doc.proof.loadFields())
+	}
 	return protectionFieldsWithFilingChecks(doc, nil)
 }
 

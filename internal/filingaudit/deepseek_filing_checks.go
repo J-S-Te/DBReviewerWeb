@@ -213,7 +213,7 @@ func citedFilingDocuments(index map[string]preparedSource, refs []Evidence) []Do
 				len(source.OriginalText) == 0 || !strings.Contains(source.Prompt.Text, ref.Quote) {
 				continue
 			}
-			doc := Document{Kind: source.Prompt.Category, AttachmentID: ref.AttachmentID,
+			doc := Document{Kind: source.Prompt.Category, AttachmentID: ref.AttachmentID, proof: source.proof,
 				FileName: ref.FileName, ScopeID: ref.ScopeID, Lines: source.OriginalText}
 			if !slices.ContainsFunc(docs, func(prior Document) bool {
 				return prior.materialKey() == doc.materialKey()

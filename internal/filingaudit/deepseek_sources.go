@@ -57,17 +57,35 @@ func prepareAISources(doc Document) ([]preparedSource, bool) {
 	return prepareDocumentSources(doc, nil)
 }
 
+// indexPreparedSources 用途 按请求出处编号建立来源索引，供回包核验统一查证。
+// 参数 sources 为本次请求允许的原件来源。
+// 返回值 以 sourceId 为键的来源表。
+func indexPreparedSources(sources []preparedSource) map[string]preparedSource {
+	index := make(map[string]preparedSource, len(sources))
+	for _, source := range sources {
+		index[source.Prompt.ID] = source
+	}
+	return index
+}
+
 // prepareDocumentSources 用途为按规则范围选出脱敏原文，优先保留结构化依据和相邻字段值。
 // 参数 doc 为原件，group 为空时保留常规整件读取方式。
 // 返回值 本轮可引用的段落及范围内的字节截取标记。
 func prepareDocumentSources(doc Document, group *ruleGroup) ([]preparedSource, bool) {
 	doc = suppressIndustryRemarkForModel(doc)
+	// 同一材料的请求内（或同批次）分节、脱敏行和来源共享缓存，避免逐组重复扫描。
+	proof := doc.proof
+	if proof == nil {
+		proof = &proofSections{doc: doc}
+		proof.doc.proof = proof
+	}
+	doc.proof = proof
 	var sources, derived []preparedSource
 	remaining := 24 << 10
 	if group != nil {
 		remaining = groupedSourceTextBudget
 	}
-	refs := filingSourceReferences(doc)
+	refs := proof.loadRefs()
 	for _, ref := range refs {
 		entry := filingReferenceSource(doc, ref)
 		if group != nil && !sourceMatchesGroup(entry.Prompt, *group) {
@@ -78,18 +96,18 @@ func prepareDocumentSources(doc Document, group *ruleGroup) ([]preparedSource, b
 		derived = append(derived, entry)
 	}
 	truncated := false
-	lines := maskedLineTexts(doc.Lines)
+	lines := maskedLinesFor(doc)
 	var matrixLines, gradeLines, businessLines, otherLines []int
 	var rationaleLines [2][]int
 	business := make(map[int]string)
-	for _, passage := range businessPassages(doc) {
+	for _, passage := range proof.loadBusinessPassages() {
 		business[passage.line] = passage.section
 	}
 	var grades map[int]bool
 	var flowContext map[int]string
 	var rationale map[int]int
 	if doc.Kind == report {
-		grades = reportLevelLines(doc)
+		grades = proof.loadReportLevels()
 		if group == nil || slices.Contains(group.rules, carriedDataRuleID) {
 			flowContext = reportCarriedDataFlowContext(doc)
 		}
@@ -154,7 +172,10 @@ func prepareDocumentSources(doc Document, group *ruleGroup) ([]preparedSource, b
 		remaining -= len(text)
 	}
 	sources = append(sources, derived...)
-	maskProofSourceNumbers(sources, documentPlatformNumbers(doc))
+	for index := range sources {
+		sources[index].proof = proof
+	}
+	maskProofSourceNumbers(sources, proof.loadPlatformNumbers())
 	return sources, truncated
 }
 

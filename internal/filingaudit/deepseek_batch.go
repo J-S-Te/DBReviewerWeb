@@ -312,6 +312,12 @@ func (d *DeepSeek) AssessWithCheckpoints(ctx context.Context, docs []Document, u
 	}
 	summaryCtx := withAuditBarrier(ctx, []string{ReviewingMaterials, ObservingImages, ComparingMaterials})
 	batch.Checks, err = d.summarizeWithBudget(summaryCtx, reviewed, unit, store)
+	if settled := prunedRuleResults(ctx); len(settled) != 0 {
+		// 本地结清结论不因终审模型覆盖而丢失，缺陷优先保留。
+		batch.Checks = mergeSettledRuleChecks(batch.Checks, settled)
+	}
+	// 对象可识别的发现只保留该对象的证据，避免终审引用另一对象的材料。
+	enforceObjectScopedFindings(batch.Checks, docs)
 	if err != nil && len(batch.Checks) == 0 &&
 		(hasModelTopologyObservation(reviewed) || errors.Is(err, ErrModelBatchBudget)) {
 		batch.Checks = retainedTimedOutChecks(reviewed)
@@ -391,6 +397,16 @@ type documentReviewEvent struct {
 func (d *DeepSeek) reviewDocuments(ctx context.Context, docs []Document, unit Unit,
 	progress BatchProgress, batch *BatchResult, store ReviewCheckpoints, keys []string,
 ) (reviewed []reviewedDocument, resultErr error) {
+	docs = slices.Clone(docs)
+	ctx = withPrunedRules(ctx, d.prunedCandidateResults(docs, unit))
+	for index := range docs {
+		if docs[index].proof == nil {
+			// 同批次的完整材料共享扫描缓存；快照使用去除行业备注后的同一内容。
+			proof := &proofSections{doc: suppressIndustryRemarkForModel(docs[index])}
+			proof.doc.proof = proof
+			docs[index].proof = proof
+		}
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	var workers sync.WaitGroup
 	states := make([]MaterialReview, len(docs))
@@ -419,9 +435,19 @@ func (d *DeepSeek) reviewDocuments(ctx context.Context, docs []Document, unit Un
 		limit = len(docs)
 	}
 	independent := *d
-	if configuredLimit > 0 && (d.config.GlobalModelConcurrency <= 0 || configuredLimit < d.config.GlobalModelConcurrency) {
-		// 显式独审名额同时约束全局供应商并发，避免显式 1–4 被更高全局上限放大。
-		independent.provider = newProviderAdmission(configuredLimit)
+	if configuredLimit > 0 {
+		// 独审名额作为本阶段的单案上限叠加在共享名额之上，不能替换共享名额，
+		// 否则多个案件各自持有一份较小的名额会突破全局并发上限。
+		ctx = withProviderRequestLimit(ctx, configuredLimit)
+		if independent.provider == nil {
+			independent.provider = newProviderAdmissionForCase(configuredLimit, d.config.CaseModelConcurrency)
+		}
+	}
+	if independent.provider != nil {
+		if _, bound := ctx.Value(providerJobKey{}).(uint64); !bound {
+			// 直接进入本函数（测试或旧调用方）时补绑批次身份，避免逐请求各自占用单案名额。
+			ctx = (&independent).providerJobContext(ctx)
+		}
 	}
 	events := make(chan documentReviewEvent, max(limit*2, 16))
 	queue := make([]int, 0, len(docs))
@@ -600,6 +626,7 @@ func (d *DeepSeek) reviewOneDocument(ctx context.Context, index int, doc Documen
 	if groupedReview {
 		totalRules = len(catalog)
 	}
+	result.Checks = mergePrunedRuleChecks(ctx, doc.Kind, result.Checks)
 	return documentReviewResult{index: index, checks: result.Checks, industryType: result.IndustryType,
 		windowCoverage: windowCoverage, totalRules: totalRules, err: err}
 }
@@ -637,7 +664,7 @@ func (d *DeepSeek) reviewDocumentDirect(ctx context.Context, doc Document, unit 
 // 参数 keys、index 为可选材料指纹列表和当前下标。
 // 返回值 存储可用时返回真实材料指纹，纯内存审核时返回空。
 func documentScope(keys []string, index int) string {
-	if len(keys) == 0 {
+	if index < 0 || index >= len(keys) {
 		return ""
 	}
 	return keys[index]
@@ -650,6 +677,10 @@ func loadDocumentReview(ctx context.Context, store ReviewCheckpoints, keys []str
 	index int, kind string,
 ) (BatchResult, bool, error) {
 	if store == nil {
+		return BatchResult{}, false, ctx.Err()
+	}
+	if index < 0 || index >= len(keys) {
+		// 缺少该材料的检查点指纹时按未命中处理，避免调用方长度不匹配导致批次中断。
 		return BatchResult{}, false, ctx.Err()
 	}
 	cached, hit, err := store.Load(ctx, keys[index])
@@ -668,7 +699,8 @@ func recordDocumentReview(ctx context.Context, result documentReviewResult, docs
 	store ReviewCheckpoints, keys []string, progress BatchProgress,
 ) error {
 	index, checks := result.index, result.checks
-	if result.err == nil && store != nil && reusableRuleChecks(checks, documentRules(docs[index].Kind)) {
+	if result.err == nil && store != nil && index >= 0 && index < len(keys) &&
+		reusableRuleChecks(checks, documentRules(docs[index].Kind)) {
 		checkpoint := BatchResult{Checks: checks, IndustryType: result.industryType,
 			WindowCoverage: result.windowCoverage, WindowCoverageVersion: windowCoverageVersion}
 		if err := store.Save(ctx, keys[index], checkpoint); err != nil {
@@ -713,7 +745,8 @@ func (d *DeepSeek) reviewDocument(ctx context.Context, doc Document, unit Unit, 
 		checks, err := unreadableTextChecks(doc)
 		return BatchResult{Checks: checks}, err
 	}
-	input, err := d.requestBody(sources, unit, doc.Kind, truncated)
+	rules := requestedDocumentRules(ctx, doc.Kind)
+	input, err := d.requestBodyForRules(sources, unit, doc.Kind, truncated, rules)
 	if err != nil {
 		return BatchResult{}, err
 	}
@@ -726,7 +759,7 @@ func (d *DeepSeek) reviewDocument(ctx context.Context, doc Document, unit Unit, 
 	if err != nil {
 		return BatchResult{}, err
 	}
-	return d.completeReview(ctx, ReviewingMaterials, input, sources, documentRules(doc.Kind))
+	return d.completeReview(ctx, ReviewingMaterials, input, sources, rules)
 }
 
 // materialOutcome 记录单件处理状态，避免向列表接口输出原始模型响应。
@@ -778,8 +811,10 @@ func (d *DeepSeek) summarizeReviews(ctx context.Context, files []reviewedDocumen
 	}
 	confirmed := confirmedSummaryFindings(files)
 	if d.config.TerminalCodeMerge {
-		// 纯代码终审：按规则合并逐件与比较结果，不再发起终审模型请求。
-		return terminalCodeMerge(files, confirmed), nil
+		// 纯代码终审：只在前序结论完整且可复核时跳过模型，否则回退模型路径。
+		if merged, ready := terminalCodeMergeSafe(files, confirmed); ready {
+			return merged, nil
+		}
 	}
 	readable := slices.DeleteFunc(slices.Clone(files), func(item reviewedDocument) bool {
 		return len(item.checks) == 0
@@ -791,7 +826,12 @@ func (d *DeepSeek) summarizeReviews(ctx context.Context, files []reviewedDocumen
 	plan := d.planTerminalSummary(files, Rules())
 	rules, reused := plan.semantic, plan.deterministic
 	ctx = withTerminalSummaryRoute(ctx, plan.dateRoute)
-	results, err := d.requestSummary(ctx, reviews, sources, rules, requestFindings, unit, store)
+	rules, reused = settledTerminalRules(ctx, rules, reused)
+	var results []Result
+	var err error
+	if len(rules) != 0 {
+		results, err = d.requestSummary(ctx, reviews, sources, rules, requestFindings, unit, store)
+	}
 	providerUnavailable := (errors.Is(err, modelUnavailable) || errors.Is(err, modelRateLimited)) &&
 		ctx.Err() == nil && !errors.Is(err, ErrReviewCheckpoint)
 	retainForProviderFailure := providerUnavailable &&
@@ -1046,6 +1086,63 @@ func retainIncompleteSummary(results []Result, files []reviewedDocument) []Resul
 		items[rule.ID] = retained
 	}
 	return orderedRules(items, catalog)
+}
+
+// terminalCodeMergeSafe 用途 在纯代码终审前确认前序结论足以替代模型终审，否则回退模型路径。
+// 参数 files 为逐件与比较后的材料，confirmed 为比较阶段已证实的失败项。
+// 返回值 可安全发布的确定性终审结果；任一材料存在缺项、无据结论或待核图像时为假。
+func terminalCodeMergeSafe(files []reviewedDocument, confirmed map[string]Result) ([]Result, bool) {
+	var readable []reviewedDocument
+	for _, file := range files {
+		if file.doc.Kind != form && file.doc.Kind != report {
+			continue
+		}
+		if file.doc.UnreadableReason != "" || len(file.doc.VisualGaps) != 0 ||
+			len(pendingVisualImages(file)) != 0 {
+			return nil, false
+		}
+		// 完全没有逐件结论时沿用原纯代码终审的待核占位；只有部分规则回执时回退模型补齐。
+		if len(file.checks) != 0 && !reusableRuleChecks(file.checks, documentRules(file.doc.Kind)) {
+			return nil, false
+		}
+		for _, check := range file.checks {
+			switch check.Status {
+			case "pass", "fail", "not_applicable":
+				if !hasAuditProof(check) {
+					return nil, false
+				}
+			case "manual":
+				if strings.TrimSpace(check.Message) == "" {
+					return nil, false
+				}
+			default:
+				return nil, false
+			}
+		}
+		readable = append(readable, file)
+	}
+	if len(readable) == 0 {
+		return nil, false
+	}
+	for ruleID, finding := range confirmed {
+		if ruleID == "" || finding.RuleID == "" || !hasAuditProof(finding) {
+			return nil, false
+		}
+	}
+	merged := terminalCodeMerge(files, confirmed)
+	if len(merged) != len(catalog) {
+		return nil, false
+	}
+	for _, check := range merged {
+		if hasAuditProof(check) {
+			continue
+		}
+		if check.Status == "manual" && strings.TrimSpace(check.Message) != "" {
+			continue
+		}
+		return nil, false
+	}
+	return merged, true
 }
 
 // terminalCodeMerge 用途 在纯代码终审中保留比较阶段已确认的失败项。
