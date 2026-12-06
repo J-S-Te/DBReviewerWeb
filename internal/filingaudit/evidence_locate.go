@@ -3,6 +3,7 @@ package filingaudit
 import (
 	"path"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"unicode"
@@ -34,6 +35,8 @@ type evidenceDocumentText struct {
 	locations map[string][]string
 	wordCells map[WordEvidenceAnchor][]string
 	cellAt    map[string]WordEvidenceAnchor
+	// rowCells 保存同一物理表行的单元格顺序，用于回查跨列的表格引文。
+	rowCells map[string][]WordEvidenceAnchor
 }
 
 // LocateEvidence 用途 在已解析的同一材料范围内回查已发布规则的引文。
@@ -98,6 +101,7 @@ func indexEvidenceDocumentText(doc Document) *evidenceDocumentText {
 		locations: make(map[string][]string),
 		wordCells: make(map[WordEvidenceAnchor][]string),
 		cellAt:    make(map[string]WordEvidenceAnchor),
+		rowCells:  make(map[string][]WordEvidenceAnchor),
 	}
 	for _, line := range doc.Lines {
 		location := line.Location
@@ -110,6 +114,10 @@ func indexEvidenceDocumentText(doc Document) *evidenceDocumentText {
 			anchor := WordEvidenceAnchor{Table: cell.Table, Row: cell.Row, Column: cell.Column}
 			index.cellAt[location] = anchor
 			index.wordCells[anchor] = append(index.wordCells[anchor], line.Text)
+			key := wordRowKey(anchor)
+			if !slices.Contains(index.rowCells[key], anchor) {
+				index.rowCells[key] = append(index.rowCells[key], anchor)
+			}
 		}
 	}
 	return index
@@ -191,7 +199,37 @@ func (doc *evidenceDocumentText) matches(location, quote string) bool {
 	if containsEvidenceText(quote, doc.locations[location]) {
 		return true
 	}
-	return containsEvidenceText(quote, doc.wordCells[doc.cellAt[location]])
+	cell, known := doc.cellAt[location]
+	if !known {
+		return false
+	}
+	if containsEvidenceText(quote, doc.wordCells[cell]) {
+		return true
+	}
+	return doc.matchesRow(cell, quote)
+}
+
+// matchesRow 用途 在同一物理表行内按列顺序回查跨列的表格字段引文。
+// 参数 anchor 为引文所在单元格，quote 为已归一化的非空引文。
+// 返回值 同一行相邻列拼合后包含该引文时为真；不同行仍不匹配。
+func (doc *evidenceDocumentText) matchesRow(anchor WordEvidenceAnchor, quote string) bool {
+	anchors := slices.Clone(doc.rowCells[wordRowKey(anchor)])
+	if len(anchors) < 2 {
+		return false
+	}
+	sort.Slice(anchors, func(i, j int) bool { return anchors[i].Column < anchors[j].Column })
+	var lines []string
+	for _, item := range anchors {
+		lines = append(lines, doc.wordCells[item]...)
+	}
+	return containsEvidenceText(quote, lines)
+}
+
+// wordRowKey 用途 生成物理表行的稳定索引键。
+// 参数 anchor 为单元格坐标。
+// 返回值 可区分不同表格和行号的键。
+func wordRowKey(anchor WordEvidenceAnchor) string {
+	return strconv.Itoa(anchor.Table) + ":" + strconv.Itoa(anchor.Row)
 }
 
 // matchesPDF 用途 在实际页及其前后各一页回查，允许引文跨一个页界。
@@ -256,7 +294,31 @@ func containsEvidenceText(quote string, parts ...[]string) bool {
 			text.WriteByte('\n')
 		}
 	}
-	return strings.Contains(normalizedEvidenceText(text.String()), quote)
+	joined := normalizedEvidenceText(text.String())
+	if strings.Contains(joined, quote) {
+		return true
+	}
+	// 表单引文常省略冒号、顿号等标点，按去标点文本再比一次。
+	compact := compactEvidenceText(quote)
+	if len([]rune(compact)) < 4 {
+		return false
+	}
+	return strings.Contains(compactEvidenceText(joined), compact)
+}
+
+// evidenceIgnoredPunctuation 是不会改变字段含义的标点，小数点、连字符和标识大小写不在此列。
+const evidenceIgnoredPunctuation = `：:，,；;、（）()【】[]{}“”‘’"'`
+
+// compactEvidenceText 用途 去掉可忽略标点，便于匹配省略标点的表单引文。
+// 参数 text 为已归一化的原文或引文。
+// 返回值 保留小数点、连字符和字母大小写的紧凑文本。
+func compactEvidenceText(text string) string {
+	return strings.Map(func(char rune) rune {
+		if strings.ContainsRune(evidenceIgnoredPunctuation, char) {
+			return -1
+		}
+		return char
+	}, text)
 }
 
 // normalizedEvidenceText 用途 复用送审脱敏和全半角转换，统一引用符号和排版空白。
