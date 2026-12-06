@@ -43,8 +43,7 @@ func (d *DeepSeek) prunedCandidateResults(docs []Document, unit Unit) map[string
 		return nil
 	}
 	for _, doc := range docs {
-		if (doc.Kind != form && doc.Kind != report) || doc.UnreadableReason != "" ||
-			len(doc.Images) != 0 {
+		if (doc.Kind != form && doc.Kind != report) || doc.UnreadableReason != "" {
 			return nil
 		}
 	}

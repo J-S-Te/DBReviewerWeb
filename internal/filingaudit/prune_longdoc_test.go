@@ -24,7 +24,7 @@ func TestPrunedCandidatesAllowLongDocuments(t *testing.T) {
 	withImage := form
 	withImage.Images = append(withImage.Images, Image{})
 	got = model.prunedCandidateResults([]Document{withImage, report}, unit)
-	if len(got) != 0 {
-		t.Fatalf("含图像材料仍不得自动剪枝：%+v", got)
+	if _, ok := got[UnitInformationRuleID]; !ok {
+		t.Fatalf("图像材料中的单位信息仍应本地结清：%+v", got)
 	}
 }

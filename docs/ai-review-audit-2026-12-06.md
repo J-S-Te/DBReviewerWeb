@@ -553,3 +553,9 @@
 - ruleRegistry 增加 Terminal 字段：日期规则 local_date，其余 semantic；terminalStrategyFor 读取。
 - planTerminalSummary 改为按注册表识别本地日期复用规则；日期复用逻辑/语义不变。
 - 用例 TestTerminalStrategyRegistry；全量 Go/竞态通过；生产行数 47,299→47,315（+16）。
+
+## 52. 第 14 轮目标补充（图像材料剪枝）
+
+- 移除 prunedCandidateResults 的“含图像不剪”门槛：只要主材料可读且本地严格结清，单位信息规则即可移出文本审核；图像规则（用章/备案证明）不受影响。
+- 长文用例改为：含图像材料仍应产生 unit_information 候选。
+- 全量 Go/竞态、视觉/黄金/双对象用例通过；生产行数 47,315→47,314（-1）。
