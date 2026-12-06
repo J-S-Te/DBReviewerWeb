@@ -43,27 +43,8 @@ func sameScopedFilingIssue(first, second Issue) bool {
 	if first.Status != "confirmed" || !sameIssueMaterial(first.Evidence, second.Evidence) {
 		return false
 	}
-	switch first.RuleID {
-	case "protection_level":
-		grades := businessMatrixIssueGrades(first.Message)
-		if grades == [2]string{} || grades != businessMatrixIssueGrades(second.Message) {
-			return false
-		}
-		return sameFilingFactQuotes(first, second, func(quote string) bool {
-			return levelValue(quote) == grades[0]
-		})
-	case "carried_data":
-		for _, issue := range []Issue{first, second} {
-			if !storageExclusion(issue.Message) ||
-				!containsOne(issue.Message, []string{"不一致", "矛盾", "冲突"}) {
-				return false
-			}
-		}
-		return sameFilingFactQuotes(first, second, storageExclusion) &&
-			sameFilingFactQuotes(first, second, func(quote string) bool {
-				return !storageExclusion(quote) &&
-					containsOne(quote, []string{"存储量", "存储在", "保存于", "保存了", "修改记录"})
-			})
+	if compare := filingIssueComparatorFor(first.RuleID); compare != nil {
+		return compare(first, second)
 	}
 	return false
 }
