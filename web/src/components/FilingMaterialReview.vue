@@ -4,8 +4,8 @@ import { onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import { Download, ListChecks, RefreshCw } from '@lucide/vue'
 import { api, ApiError, errorText, isAbort } from '../lib/api'
 import { filingRuleCheckLabels as checkLabels, filingRuleReviewLabels as reviewLabels, formatTime } from '../lib/domain'
-import type { Attachment, FilingAuditIssue, FilingIssueDecision, FilingMaterialReview, FilingReviewItem, FilingReviewStatus,
-  FilingRuleCheck, FilingRuleEvidence, FilingRuleReview } from '../lib/domain'
+import type { Attachment, FilingAuditCoverage, FilingAuditIssue, FilingIssueDecision, FilingMaterialReview, FilingReviewItem,
+  FilingReviewStatus, FilingRuleCheck, FilingRuleEvidence, FilingRuleReview } from '../lib/domain'
 import { canPreviewWord, groupTopologyCitations, issueInReviewScope, issueReviewCitations, reviewRows, wordEvidenceTarget, wordParagraphKey,
   type WordEvidenceTarget } from '../lib/filingReviewEvidence'
 import { buildFilingReviewDownload } from '../lib/filingReviewExport'
@@ -19,6 +19,7 @@ const props = defineProps<{
   path: string; revision: string; filingTitle: string; attachments: Attachment[]
   checks?: FilingRuleCheck[]; source?: 'deepseek' | 'local_rules'
   jobId?: string; canReviewIssues?: boolean; focusEvidence?: FilingRuleEvidence; focusReviewRange?: boolean
+  coverage?: FilingAuditCoverage
 }>()
 const emit = defineEmits<{ refresh: [] }>()
 type Draft = { status: FilingReviewStatus; remark: string; baseVersion: number; saving: boolean; failure: string }
@@ -95,6 +96,7 @@ function downloadComments() {
       title: props.filingTitle, revision: current.materialRevision, source: props.source,
       scope: activeScope.value ? '当前附件（' + activeScope.value.fileName + '）' : '全部审核项',
       legacyReview: activeScope.value ? undefined : current.legacyIdentityReview,
+      coverage: activeScope.value ? undefined : props.coverage,
     })
     if (!file) return
     const link = document.createElement('a')

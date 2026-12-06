@@ -53,3 +53,23 @@ test('没有批注时不生成空文件，逐条待核保留引号、换行并�
   assert.match(text, /"未归属到具体规则的事项","逐条问题","待核实","覆盖缺口","'  =1\+2"/)
   assert.match(text, /核对备案表 · 备案表\.docx · 第 12 段 · 先看""名称""\n再看编号/)
 })
+
+test('子项回执与覆盖缺口和页面共用同一份结果', () => {
+  const rows = reviewRows([{ ruleId: 'classification_date', title: '定级时间' }], new Map(), form, undefined, [])
+  const coverage = {
+    status: 'partial',
+    subchecks: [
+      { ruleId: 'classification_date', key: 'filing_form_dates', title: '备案表定级时间与填表日期',
+        status: 'checked', message: '按公历日期核对，表内两项一致', evidence: [formProof] },
+      { ruleId: 'responsible_person', key: 'cross_person', title: '主管人员姓名比对',
+        status: 'insufficient_evidence', message: '报告 R05 姓名缺失' },
+    ],
+    gaps: [{ fileName: '备案表.doc', location: '第 487-593 段', reason: '该范围未完成模型核验' }],
+  }
+  const { text } = buildFilingReviewDownload(rows, [], { ...filing, scope: '全部审核项', coverage })
+
+  assert.match(text, /"定级时间","子项回执","已检查","本地核验","备案表定级时间与填表日期 · 按公历日期核对，表内两项一致"/)
+  assert.match(text, /"主管人员姓名比对","子项回执","证据不足","本地核验","主管人员姓名比对 · 报告 R05 姓名缺失"/)
+  assert.match(text, /"未归属到具体规则的事项","覆盖缺口","未完成","覆盖缺口","该范围未完成模型核验","备案表\.doc · 第 487-593 段"/)
+})
+

@@ -1,8 +1,10 @@
 import {
   filingAuditScopeLabels, filingIssueDecisionLabels, filingIssueSourceLabels, filingIssueStatusLabels,
-  filingRuleCheckLabels, filingRuleReviewLabels, formatTime,
+  filingRuleCheckLabels, filingRuleExecutionLabels, filingRuleReviewLabels, formatTime,
 } from './domain.ts'
-import type { FilingAuditIssue, FilingRuleEvidence, FilingRuleReview } from './domain.ts'
+import type {
+  FilingAuditCoverage, FilingAuditIssue, FilingRuleEvidence, FilingRuleReview,
+} from './domain.ts'
 import { issueReviewCitations } from './filingReviewEvidence.ts'
 import type { reviewRows } from './filingReviewEvidence.ts'
 
@@ -13,6 +15,7 @@ type ExportContext = {
   revision: number
   source?: 'deepseek' | 'local_rules'
   legacyReview?: FilingRuleReview
+  coverage?: FilingAuditCoverage
 }
 
 const header = [
@@ -40,7 +43,25 @@ export function buildFilingReviewDownload(rows: readonly ExportRow[], unassigned
     }
     for (const issue of issues) records.push(issueCells(item.title, issue))
   }
+  const titles = new Map(rows.map(({ item }) => [item.ruleId, item.title]))
+  for (const subcheck of context.coverage?.subchecks ?? []) {
+    records.push([
+      titles.get(subcheck.ruleId) ?? subcheck.title, '子项回执',
+      filingRuleExecutionLabels[subcheck.status] ?? subcheck.status, '本地核验',
+      [subcheck.title, subcheck.message].filter(Boolean).join(' · '),
+      (subcheck.evidence ?? []).map(evidence => formatCitation({ evidence })).join('\n'),
+      '', '', '', '',
+    ])
+  }
   for (const issue of unassigned) records.push(issueCells('未归属到具体规则的事项', issue))
+  for (const gap of context.coverage?.gaps ?? []) {
+    records.push([
+      titles.get(gap.subcheckRuleId ?? '') ?? '未归属到具体规则的事项', '覆盖缺口', '未完成', '覆盖缺口',
+      gap.reason,
+      [gap.fileName, gap.scopeId && filingAuditScopeLabels[gap.scopeId], gap.location].filter(Boolean).join(' · '),
+      '', '', '', '',
+    ])
+  }
   if (context.legacyReview) {
     records.push(['系统信息和单位信息', '历史人工审核', '', '', '', '', ...savedRuleReview(context.legacyReview)])
   }
