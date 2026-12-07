@@ -280,27 +280,28 @@ func (d *DeepSeek) AssessWithCheckpoints(ctx context.Context, docs []Document, u
 		return batch, errors.Join(ErrSummaryIncomplete, err)
 	}
 	hasReviewedChecks := slices.ContainsFunc(reviewed, func(item reviewedDocument) bool { return len(item.checks) != 0 })
-	partialFormat := hasReviewedChecks && ctx.Err() == nil && !errors.Is(err, ErrReviewCheckpoint) &&
-		(recoverableGroupError(err) || canNarrowModelRequest(err))
+	hasWindowFallback := err != nil && !hasReviewedChecks && slices.ContainsFunc(docs, needsDocumentWindowReview)
+	partialFormat := (hasReviewedChecks || hasWindowFallback) && ctx.Err() == nil &&
+		!errors.Is(err, ErrReviewCheckpoint) && (recoverableGroupError(err) || canNarrowModelRequest(err))
 	if partialFormat {
 		batch.recoverableGap = err
-		if !hasVerifiedMaterialEvidence(reviewed) {
-			batch.Checks = retainedTimedOutChecks(reviewed)
-			return batch, errors.Join(ErrSummaryIncomplete, err)
-		}
 		batch.Coverage = &Coverage{Status: "complete"}
 		batch.Coverage.AddKind(GapKindModelIncomplete, Document{}, "主材料及附件独立审核", "部分独立审核规则仍未完成，已保留可核验的材料结论")
-	} else if err != nil && (!errors.Is(err, ErrNoEvidence) || !hasReviewedChecks) {
+	} else if err != nil && (!errors.Is(err, ErrNoEvidence) || !hasReviewedChecks && !hasWindowFallback) {
 		if hasReviewedChecks {
 			batch.Checks = retainedTimedOutChecks(reviewed)
 		}
 		return batch, err
 	}
-	windowErr := d.reviewDocumentWindows(ctx, reviewed, unit, progress, &batch, store)
+	windowErr := d.reviewDocumentWindows(ctx, reviewed, docs, unit, progress, &batch, store)
 	batch.IndustryType = reviewedFilingIndustry(reviewed)
 	if windowErr != nil {
 		batch.Checks = retainedTimedOutChecks(reviewed)
 		return batch, errors.Join(ErrSummaryIncomplete, windowErr)
+	}
+	if (partialFormat || err != nil && !hasReviewedChecks) && !hasVerifiedMaterialEvidence(reviewed) {
+		batch.Checks = retainedTimedOutChecks(reviewed)
+		return batch, errors.Join(ErrSummaryIncomplete, err)
 	}
 	followupErr := d.followupDocuments(ctx, reviewed, unit, progress, &batch, store)
 	for _, file := range reviewed {

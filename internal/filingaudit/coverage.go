@@ -163,6 +163,7 @@ func AuditCoverage(docs []Document, batch BatchResult, checks []Result, finished
 		coverage.Status, coverage.Gaps = batch.Coverage.Status, slices.Clone(batch.Coverage.Gaps)
 	}
 	recordRequiredFieldGaps(coverage)
+	recordWindowDutyGaps(coverage, coverage.WindowLedger)
 	if !finished {
 		if batch.comparisonFinished {
 			coverage.AddKind(GapKindModelIncomplete, Document{}, "汇总终审", "部分模型终审规则未完成")
