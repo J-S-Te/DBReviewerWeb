@@ -186,9 +186,11 @@ function onWordLocated(url: string, found: boolean) {
  */
 async function onPDFPageRendered(url: string, renderedPage: number, anchor: Element) {
   const citation = activeTarget.value
-  if (!citation || citation === revealedPDF || url !== layoutURL.value || renderedPage !== evidencePage.value) return
+  if (!citation || citation === revealedPDF || url !== layoutURL.value ||
+    renderedPage !== evidencePage.value || renderedPage !== page.value) return
   await nextTick()
-  if (citation !== activeTarget.value || url !== layoutURL.value || !anchor.isConnected) return
+  if (citation !== activeTarget.value || url !== layoutURL.value || renderedPage !== page.value ||
+    renderedPage !== evidencePage.value || !anchor.isConnected) return
   revealedPDF = citation
   anchor.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' })
   emit('geometry')

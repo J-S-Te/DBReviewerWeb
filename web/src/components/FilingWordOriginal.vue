@@ -2,7 +2,7 @@
 import type { Options } from 'docx-preview'
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { wordCitationPictureIndex, wordLayoutParagraphIndex, wordParagraphKey, type FilingTextDocument } from '../lib/filingReviewEvidence'
-import { wordLayoutParagraphText, wordLayoutRenderElement } from '../lib/filingWordLayout'
+import { wordLayoutGridCell, wordLayoutParagraphText, wordLayoutRenderElement } from '../lib/filingWordLayout'
 import { fitWordCellPictures, markWordCitationPictures, prepareWordCellPictures,
   wordCitationPicturePlan } from '../lib/filingWordPictures'
 
@@ -155,12 +155,12 @@ function layoutCitationElement(content: Document, citation: LayoutCitation) {
   const number = String(citation.paragraph)
   const cell = citation.wordCell
   const table = cell ? content.querySelectorAll<HTMLTableElement>('section.docx > article table')[cell.table - 1] : undefined
-  const cellNode = cell ? table?.rows[cell.row - 1]?.cells[cell.column - 1] : undefined
+  const cellNode = cell && table ? wordLayoutGridCell(table.rows, cell.row, cell.column) : undefined
   const exact = paragraphs.flatMap((paragraph, index) =>
     paragraph.dataset.paragraphIndex === number ? [index] : [])
   const cellIndexes = cellNode
     ? paragraphs.flatMap((paragraph, index) => paragraph.closest('td,th') === cellNode ? [index] : []) : []
-  const anchorIndexes = exact.length && !citation.quote ? exact : [...new Set([...exact, ...cellIndexes])]
+  const anchorIndexes = cellIndexes.length ? cellIndexes : exact
 
   const match = wordLayoutParagraphIndex(citation.document ?? { fileName: '', sections: [], category: '' }, citation.paragraph,
     paragraphs.map(wordLayoutParagraphText), {

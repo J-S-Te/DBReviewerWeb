@@ -19157,6 +19157,7 @@ components:
       required: [issueId, kind, status, message, source]
       properties:
         issueId: {type: string, pattern: '^[a-f0-9]{64}$'}
+        occurrenceKey: {type: string, pattern: '^[a-f0-9]{64}$'}
         ruleId: {type: string}
         code: {type: string}
         field: {type: string}
@@ -19179,6 +19180,9 @@ components:
               quote: {type: string}
               kind: {type: string}
               verificationStatus: {$ref: "#/components/schemas/EvidenceVerificationStatus"}
+              visualRegionId: {type: string}
+              wordAnchor: {$ref: "#/components/schemas/FilingMaterialEvidence/properties/wordAnchor"}
+              pdfAnchor: {$ref: "#/components/schemas/FilingMaterialEvidence/properties/pdfAnchor"}
         reviewLocations:
           type: array
           description: 可查阅的待核原件范围，与已验证原文引用独立。

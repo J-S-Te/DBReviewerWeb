@@ -134,9 +134,34 @@ export function groupTopologyCitations(citations: IndexedCitation[],
  * 返回值 引用可共用跳转索引时为真。
  */
 function sameCitation(first: FilingRuleEvidence, second: FilingRuleEvidence) {
-  return first.attachmentId === second.attachmentId && first.fileName === second.fileName &&
-    first.scopeId === second.scopeId && first.location === second.location && first.quote === second.quote &&
+  return sameFilingCitationPosition(first, second) && first.quote === second.quote &&
     first.kind === second.kind && first.visualRegionId === second.visualRegionId
+}
+
+/**
+ * 用途 核对两条引文是否位于同一材料及实际原文位置。
+ * 参数 first、second 为两个原件引用，可能来自旧批次且没有精确坐标。
+ * 返回值 来源一致且已有的精确格位或页框相容时为真。
+ */
+export function sameFilingCitationPosition(first: FilingRuleEvidence, second: FilingRuleEvidence) {
+  if (first.attachmentId !== second.attachmentId || first.fileName !== second.fileName ||
+    (first.scopeId ?? '') !== (second.scopeId ?? '') || first.location !== second.location) return false
+  const left = first.wordAnchor
+  const right = second.wordAnchor
+  if (left?.table && right?.table) {
+    return left.table === right.table && left.row === right.row && left.column === right.column
+  }
+  if (left && right && left.paragraph !== right.paragraph) return false
+  const firstPDF = first.pdfAnchor
+  const secondPDF = second.pdfAnchor
+  if (!firstPDF || !secondPDF) return true
+  if (firstPDF.page !== secondPDF.page) return false
+  if (firstPDF.normalized && secondPDF.normalized) {
+    const bounds = secondPDF.normalized
+    return firstPDF.normalized.page_num === bounds.page_num &&
+      firstPDF.normalized.bbox.every((value, index) => value === bounds.bbox[index])
+  }
+  return firstPDF.bbox.every((value, index) => value === secondPDF.bbox[index])
 }
 
 /**
@@ -162,9 +187,9 @@ export function wordEvidenceTarget(evidence: FilingRuleEvidence, attachments: At
   const prefix = attachment.fileName + ' / '
   const member = attachment.kind === 'filing_package' && evidence.fileName.startsWith(prefix)
     ? evidence.fileName.slice(prefix.length) || undefined : undefined
-  const imagePosition = /^第\s*([1-9]\d*)\s*段 · (?:内嵌图像 |旧版内嵌图像(?:$| · ))/u
+  const imagePosition = /^第\s*([1-9]\d*)\s*段\s*[·・]\s*(?:内嵌图像\s*|旧版内嵌图像(?:$|\s*[·・]\s*))/u
   const explicitImageRegion = !evidence.kind && Boolean(evidence.visualRegionId) &&
-    imagePosition.test(evidence.location) && / · [a-z_]+ 图像区域 \(\d+,\d+ [1-9]\d*×[1-9]\d*\)$/u.test(evidence.location)
+    imagePosition.test(evidence.location) && /\s*[·・]\s*[a-z_]+\s+图像区域 \(\d+,\d+ [1-9]\d*×[1-9]\d*\)$/u.test(evidence.location)
   const image = evidence.kind === 'image' || evidence.kind === 'image_location' || explicitImageRegion
   const embeddedProof = evidence.kind === 'embedded_certificate_image_cloud' ||
     evidence.kind === 'embedded_certificate_image_bigdata'
@@ -175,8 +200,8 @@ export function wordEvidenceTarget(evidence: FilingRuleEvidence, attachments: At
   const word = (attachment.kind !== 'filing_package' || member) && canPreviewWord(attachment, member)
   const paragraph = found > 0 && word && (!evidence.kind || image || embeddedProof) ? found : undefined
   const pictureName = image && word
-    ? /^第\s*[1-9]\d*\s*段 · 内嵌图像 (.+)$/u.exec(evidence.location)?.[1]
-      ?.replace(/ · [a-z_]+ 图像区域 \(\d+,\d+ \d+×\d+\)$/u, '') : undefined
+    ? /^第\s*[1-9]\d*\s*段\s*[·・]\s*内嵌图像\s*(.+)$/u.exec(evidence.location)?.[1]
+      ?.replace(/\s*[·・]\s*[a-z_]+\s+图像区域 \(\d+,\d+ \d+×\d+\)$/u, '') : undefined
   const pdf = /\.pdf$/i.test(member ?? attachment.fileName)
   const anchor = pdf ? evidence.pdfAnchor : undefined
   const box = anchor?.bbox

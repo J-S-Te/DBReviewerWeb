@@ -77,7 +77,8 @@ func compactSemanticPass(spec checkpointRegistration, job semanticJob, index map
 			continue
 		}
 		ref := aiCitation{SourceID: src.Prompt.ID, Quote: src.Prompt.Text}
-		if _, _, ok := semanticJobCitation(job, spec.RuleID, ref, index); !ok {
+		if _, quote, ok := semanticJobCitation(job, spec.RuleID, ref, index); !ok ||
+			!semanticEvidenceSupports(spec, src, quote) {
 			continue
 		}
 		item.Evidence = append(item.Evidence, ref)

@@ -458,11 +458,11 @@ func (d *DeepSeek) requestSemanticJob(ctx context.Context, job semanticJob, unit
 			return false, modelInvalid
 		}
 		outcome.receipts = semanticJobReceipts(pending, reply)
-		// 合法回包里的待核是检查项状态。仅整个回包无法读取时才触发格式纠错。
+		// 紧凑协议只发送一次。缺少回执的职责单独保留待核。
 		return !job.compact && slices.ContainsFunc(outcome.receipts, func(receipt semanticReceipt) bool {
 			return receipt.absent || receipt.result.Status == "manual"
 		}), nil
-	}, "按系统给定协议返回 JSON，逐一处理给定检查点。", !job.compact, nil)
+	}, "按系统给定协议返回 JSON，逐一处理给定检查点。", !job.compact, job.compact, nil)
 	if job.compact && len(outcome.receipts) == 0 && errors.Is(outcome.err, modelInvalid) {
 		// 模型报文不可读时仍保留能由本轮原件独立核验的结果。
 		outcome.receipts = semanticJobReceipts(pending, semanticReply{})
@@ -541,7 +541,7 @@ func (d *DeepSeek) loadSemanticJob(ctx context.Context, job semanticJob, wire []
 	}
 	protocol := "semantic-section-bundle-v1"
 	if job.compact {
-		protocol = "semantic-section-bundle-item-v2"
+		protocol = "semantic-section-bundle-item-v3"
 	}
 	key, err := fingerprint(protocol, d.Profile(), job.docs, wire)
 	if err != nil {
@@ -663,7 +663,10 @@ func semanticJobReceipts(job semanticJob, reply semanticReply) []semanticReceipt
 				continue
 			}
 			receipt, _ := semanticFactReceipt(spec, reply.Facts[spec.CheckpointID], job, index)
-			if job.compact && receipt.result.Status == "manual" {
+			if job.compact && receipt.result.Status == "manual" &&
+				!slices.ContainsFunc(receipt.result.findings, func(finding reviewFinding) bool {
+					return finding.FindingType == contradictoryEvidenceFinding
+				}) {
 				if result, ok := mergedReportReceipt(spec, job); ok {
 					receipt = semanticReceipt{spec, result, false}
 				}
@@ -746,7 +749,8 @@ func reconcileSemanticJobs(jobs []semanticJob, outcomes []semanticOutcome,
 					continue
 				}
 				if !receipt.absent {
-					recordSemanticGap(coverage, job, spec, GapKindFieldUnverified, receipt.result.Message)
+					recordSemanticGap(coverage, job, spec, GapKindFieldUnverified, receipt.result.Message,
+						receipt.result.findings...)
 					continue
 				}
 			}
@@ -805,14 +809,24 @@ func recordSemanticPass(coverage *Coverage, job semanticJob, receipt semanticRec
 // recordSemanticGap 用途 发布可定位的原子检查缺项，区分技术缺项与待核的材料证据。
 // 参数 coverage、job、spec、kind、reason 为覆盖记录、所属对象、检查点、分类和说明。
 // 返回值 无。
-func recordSemanticGap(coverage *Coverage, job semanticJob, spec checkpointRegistration, kind GapKind, reason string) {
+func recordSemanticGap(coverage *Coverage, job semanticJob, spec checkpointRegistration,
+	kind GapKind, reason string, findings ...reviewFinding,
+) {
 	doc := job.docs[0]
 	if spec.ReportCheck != "" && job.docs[len(job.docs)-1].Kind == report {
 		doc = job.docs[len(job.docs)-1]
 	}
-	coverage.recordGap(CoverageGap{AttachmentID: doc.AttachmentID, FileName: doc.FileName, ScopeID: doc.ScopeID,
+	gap := CoverageGap{AttachmentID: doc.AttachmentID, FileName: doc.FileName, ScopeID: doc.ScopeID,
 		Location: spec.ReportCheck, Kind: kind, Reason: reason, SubcheckRuleID: spec.RuleID,
-		SubcheckKey: spec.CheckpointID, SubcheckScopeKey: fieldSubcheckScope(doc, "")})
+		SubcheckKey: spec.CheckpointID, SubcheckScopeKey: fieldSubcheckScope(doc, "")}
+	for _, finding := range findings {
+		if finding.FindingType == contradictoryEvidenceFinding && len(finding.Evidence) > 0 {
+			ref := finding.Evidence[0]
+			gap.AttachmentID, gap.FileName, gap.ScopeID, gap.Location = ref.AttachmentID, ref.FileName, ref.ScopeID, ref.Location
+			break
+		}
+	}
+	coverage.recordGap(gap)
 }
 
 // mergeSemanticResult 用途 按缺陷、待核和已核实状态保留同一规则内全部有效的独立证据。
@@ -936,7 +950,7 @@ block_id 对应 sources 内的 sourceId。只引用逐字一致的实际原文�
 			}
 		}
 		return false, nil
-	}, "只返回指定的客观候选与逐字原文 JSON。", true, nil)
+	}, "只返回指定的客观候选与逐字原文 JSON。", true, false, nil)
 }
 
 // enforceSemanticCoverage 用途 阻止其他已核字段和本地补充结果覆盖未结清的原子职责。
