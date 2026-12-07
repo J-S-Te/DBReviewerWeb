@@ -48,6 +48,7 @@ type DeepSeekConfig struct {
 	ReuseStableArtifacts         bool `json:"reuse_stable_artifacts,omitempty"`
 	LocateEvidence               bool `json:"locate_evidence,omitempty"`
 	maxTokensExplicit            bool
+	semanticBundlesExplicit      bool
 }
 
 type deepSeekFile struct {
@@ -145,8 +146,9 @@ func readDeepSeekConfig(source io.Reader) (deepSeekFile, error) {
 		return config, errors.New("DeepSeek 预审配置必须是一个 JSON 对象")
 	}
 	var output struct {
-		MaxTokens            *int `json:"max_tokens"`
-		CaseModelConcurrency *int `json:"case_model_concurrency"`
+		MaxTokens              *int  `json:"max_tokens"`
+		CaseModelConcurrency   *int  `json:"case_model_concurrency"`
+		SemanticSectionBundles *bool `json:"semantic_section_bundles"`
 	}
 	// 严格解析已完成。独立识别字段是否显式给出，保留相同数值时的部署语义。
 	if err := json.Unmarshal(data, &output); err != nil {
@@ -154,6 +156,7 @@ func readDeepSeekConfig(source io.Reader) (deepSeekFile, error) {
 	}
 	config.maxTokensExplicit = output.MaxTokens != nil
 	config.caseConcurrencyExplicit = output.CaseModelConcurrency != nil
+	config.semanticBundlesExplicit = output.SemanticSectionBundles != nil
 	if err := validateVisionRegions(config.VisionRegions); err != nil {
 		return config, err
 	}
@@ -273,6 +276,9 @@ func (d *DeepSeek) EvidenceLocationEnabled() bool { return d.config.LocateEviden
 // 参数 无。
 // 返回值 配置中已校验的调用期限。
 func (d *DeepSeek) Timeout() time.Duration {
+	if d.productionSemantic {
+		return semanticRequestTimeout
+	}
 	return time.Duration(d.config.TimeoutSeconds) * time.Second
 }
 
@@ -281,4 +287,23 @@ func (d *DeepSeek) Timeout() time.Duration {
 // 返回值 只有启用语义包的有效模型配置才返回真。
 func (d *DeepSeek) SemanticBundlesEnabled() bool {
 	return d != nil && d.config.SemanticSectionBundles
+}
+
+// WithDefaultSemanticBundles 用途 配置管理服务的严格语义审核及生产模型预算。
+// 参数 无，使用配置中明确关闭语义包的值及进程级模型名额。
+// 返回值 严格通道的客户端副本，或已关闭语义包的原客户端。
+func (d *DeepSeek) WithDefaultSemanticBundles() *DeepSeek {
+	if d == nil || d.productionSemantic ||
+		(d.config.semanticBundlesExplicit && !d.config.SemanticSectionBundles) {
+		return d
+	}
+	configured := *d
+	configured.productionSemantic = true
+	configured.config.SemanticSectionBundles = true
+	configured.config.CaseModelConcurrency = semanticBundleConcurrency
+	configured.provider = newProviderAdmissionForCase(d.config.GlobalModelConcurrency, semanticBundleConcurrency)
+	client := *d.client
+	client.Timeout = semanticRequestTimeout
+	configured.client = &client
+	return &configured
 }

@@ -240,8 +240,8 @@ func loadSettings() (settings, error) {
 	if err != nil {
 		return cfg, err
 	}
-	// 未显式配置时按评测协议把单案在途请求限制为两路；显式 case_model_concurrency 仍优先。
-	cfg.filingAI = cfg.filingAI.WithDefaultCaseConcurrency(2)
+	// 兼容通道默认两路。严格通道采用生产语义包的独立名额和单请求期限。
+	cfg.filingAI = cfg.filingAI.WithDefaultCaseConcurrency(2).WithDefaultSemanticBundles()
 	cfg.reviewRoot = env("GRADE_BUSINESS_AI_REVIEW_DIR", filepath.Join(cfg.attachments, ".ai-review"))
 	cfg.reportAI, err = aireview.LoadEngine(os.Getenv("GRADE_BUSINESS_AI_REVIEW_CONFIG"))
 	return cfg, err

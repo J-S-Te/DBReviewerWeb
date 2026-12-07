@@ -233,7 +233,7 @@ func (d *DeepSeek) AssessWithCheckpoints(ctx context.Context, docs []Document, u
 	}
 	ctx = d.providerJobContext(ctx)
 	if d.board != nil {
-		ctx = withProviderRequestLimit(ctx, 2)
+		ctx = withProviderRequestLimit(ctx, d.semanticSlots())
 	}
 	ctx = serializedModelUsage(ctx)
 	ctx = withAuditDependencyCapture(ctx)

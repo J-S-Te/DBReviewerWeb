@@ -26,7 +26,8 @@ const cancelling = ref(false)
 const canRecheckVisual = computed(() => hasPermission('admin.grade.filing.audit'))
 const hasActiveJob = computed(() =>
   latest.value?.status === 'queued' || latest.value?.status === 'running')
-const startDisabled = computed(() => Boolean(starting.value) || cancelling.value || loading.value || hasActiveJob.value)
+const startDisabled = computed(() =>
+  Boolean(starting.value) || cancelling.value || loading.value || isActive.value)
 const failure = ref('')
 const retryingRead = ref(false)
 const publishedChecks = computed(() => latest.value && !latest.value.stale &&
@@ -183,7 +184,7 @@ function update(result: Precheck) {
   retryingRead.value = false
   if (latest.value?.id !== result.id) selectedFlowStage.value = undefined
   latest.value = result
-  if (result.status === 'queued' || result.status === 'running') {
+  if (!result.stale && (result.status === 'queued' || result.status === 'running')) {
     timer = setTimeout(() => void read(result.id, true), 700)
   }
 }
@@ -411,10 +412,11 @@ onBeforeUnmount(() => {
           <dd>{{ formatPrecheckDuration(totalDuration) }}</dd>
         </dl>
         <section v-if="initialReview" class="precheck-advice" aria-labelledby="precheck-initial-title">
-          <h3 id="precheck-initial-title">预审首版</h3>
+          <h3 id="precheck-initial-title">本地核验首版</h3>
           <p class="precheck-stage-detail" role="status">
             <template v-if="totalDuration !== undefined && totalDuration >= 180_000">自提交已满 3 分钟。</template>
-            其余项目继续在后台核验，审核完成后本页自动更新。
+            <template v-if="latest?.preparingMaterials">材料就绪后将补齐正文核验结果。</template>
+            <template v-else>其余项目在后台核验，完成后本页自动更新。</template>
           </p>
           <details class="material-checklist" open>
             <summary>已核回执 · {{ initialUploadedMaterials.length + initialReceipts.length }} 项</summary>

@@ -16,24 +16,23 @@ import (
 
 const preparedContentProtocol = "filing-prepared-content-v3"
 const preparedContentDomain = "filing-audit-prepared-content"
-const maxPreparedContentBytes = 64 << 20
 
 var errPreparedContentNotReady = errors.New("本版备案材料尚无可用的预提取特征")
 
 const eligiblePreparedFilingsSQL = " AND (pending.visual_recheck IS NOT NULL OR EXISTS (" +
 	"SELECT 1 FROM filing_audit_preparations p WHERE p.filing_id=pending.filing_id " +
-	"AND p.revision=pending.revision AND p.check_profile=pending.check_profile " +
+	"AND p.revision=pending.revision AND p.check_profile=$2 " +
 	"AND p.materials=pending.materials AND p.protocol=$1 AND p.prepared_at IS NOT NULL))"
 
 const claimPreparationSQL = `
 WITH candidate AS (
-    SELECT j.filing_id,j.revision,j.check_profile,j.materials
+    SELECT j.filing_id,j.revision,$1::text AS check_profile,j.materials
     FROM filing_prechecks j
     JOIN business_cases c ON c.id=j.filing_id AND c.material_revision=j.revision AND c.discarded_at IS NULL
     LEFT JOIN filing_audit_preparations p ON p.filing_id=j.filing_id
     WHERE j.status IN ('queued','running') AND j.cancelled_at IS NULL
-        AND j.visual_recheck IS NULL AND j.check_profile=$1
-        AND (p.filing_id IS NULL OR p.revision<>j.revision OR p.check_profile<>j.check_profile
+        AND j.visual_recheck IS NULL
+        AND (p.filing_id IS NULL OR p.revision<>j.revision OR p.check_profile<>$1
              OR p.materials<>j.materials OR p.protocol<>$2 OR p.lease_until<=statement_timestamp())
     ORDER BY j.created_at,j.id LIMIT 1
 )
@@ -108,7 +107,43 @@ func (s *Service) prepareOnce(ctx context.Context) error {
 	}
 	bounded, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
-	return s.prepareClaimedContent(bounded, claim)
+	if err := s.prepareClaimedContent(bounded, claim); err != nil {
+		if ctx.Err() == nil && errors.Is(bounded.Err(), context.DeadlineExceeded) {
+			return s.finishTimedOutPreparation(ctx, claim)
+		}
+		return err
+	}
+	return nil
+}
+
+// finishTimedOutPreparation 用途 结束确定已超过材料准备期限的当前任务，允许再次提交。
+// 参数 ctx 为仍有效的 Worker 上下文，claim 为超时的准备租约。
+// 返回值 批次收口的数据库错误。
+func (s *Service) finishTimedOutPreparation(ctx context.Context, claim preparationClaim) error {
+	bounded, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	_, err := s.pool.Exec(bounded, `WITH expired AS (
+		UPDATE filing_audit_preparations
+		SET lease_until=statement_timestamp()
+		WHERE filing_id=$1 AND revision=$2 AND claim_token=$3
+			AND prepared_at IS NULL AND lease_until>statement_timestamp()
+		RETURNING filing_id,revision,materials
+	)
+	UPDATE filing_prechecks j SET status='failed',finished_at=clock_timestamp(),
+		failure='材料准备超时，请重新发起预审。',
+		check_profile=$4,claim_token=NULL,lease_until=NULL,progress_stage='',progress_started_at=NULL
+	FROM expired e
+	WHERE j.filing_id=e.filing_id AND j.revision=e.revision AND j.materials=e.materials
+		AND (j.status='queued' OR
+			(j.status='running' AND (j.lease_until IS NULL OR j.lease_until<=statement_timestamp())))
+		AND j.cancelled_at IS NULL AND j.visual_recheck IS NULL
+		AND EXISTS (SELECT 1 FROM business_cases c WHERE c.id=e.filing_id AND
+			c.material_revision=e.revision AND c.discarded_at IS NULL)`,
+		claim.filing, claim.revision, claim.token, s.profile())
+	if err != nil {
+		return fmt.Errorf("结算预审材料准备超时: %w", err)
+	}
+	return nil
 }
 
 // prepareClaimedContent 用途 在审核 Worker 之外解析原件并密封特征。
@@ -137,7 +172,7 @@ func (s *Service) prepareClaimedContent(ctx context.Context, claim preparationCl
 	if err != nil {
 		return fmt.Errorf("编码备案材料特征: %w", err)
 	}
-	if len(raw) > maxPreparedContentBytes {
+	if len(raw) > privacy.MaxPlaintextBytes {
 		payload.Documents = nil
 		for _, doc := range docs {
 			missing := filingaudit.Document{AttachmentID: doc.AttachmentID, FileName: doc.FileName,
@@ -171,11 +206,20 @@ func (s *Service) prepareClaimedContent(ctx context.Context, claim preparationCl
 func (s *Service) readPreparedContent(ctx context.Context, id string, materials []Material) (
 	[]filingaudit.Document, filingaudit.Unit, error,
 ) {
+	return s.readPreparedSnapshot(ctx, id, materials, nil)
+}
+
+// readPreparedSnapshot 用途 读取持久化特征，必要时锁定提交方观察到的材料版本。
+// 参数 ctx、id、materials 为请求上下文与材料快照，revision 为空时使用案件当前版本。
+// 返回值 已保存的特征、审核单位和读取错误。
+func (s *Service) readPreparedSnapshot(ctx context.Context, id string, materials []Material, revision *int64,
+) ([]filingaudit.Document, filingaudit.Unit, error) {
 	var stored string
 	err := s.pool.QueryRow(ctx, `SELECT p.sealed_content FROM filing_audit_preparations p
 		JOIN business_cases c ON c.id=p.filing_id AND c.material_revision=p.revision AND c.discarded_at IS NULL
 		WHERE p.filing_id=$1 AND p.materials=$2::jsonb AND p.check_profile=$3 AND p.protocol=$4
-		AND p.prepared_at IS NOT NULL`, id, materials, s.profile(), preparedContentProtocol).Scan(&stored)
+		AND p.prepared_at IS NOT NULL AND ($5::bigint IS NULL OR p.revision=$5)`,
+		id, materials, s.profile(), preparedContentProtocol, revision).Scan(&stored)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, filingaudit.Unit{}, errPreparedContentNotReady
 	}
@@ -210,4 +254,26 @@ func (s *Service) readPreparedContent(ctx context.Context, id string, materials 
 		docs = append(docs, item.Document)
 	}
 	return docs, saved.Unit, nil
+}
+
+// setPreparationStatus 用途 为当前可接续的排队任务显示预提取等待，已就绪和人工图像复核维持各自阶段。
+// 参数 ctx、query、job 为请求上下文、数据库查询入口与待返回任务。
+// 返回值 读取当前材料准备状态的数据库错误。
+func (s *Service) setPreparationStatus(ctx context.Context,
+	query func(context.Context, string, ...any) pgx.Row, job *Job,
+) error {
+	if s.prepareContent == nil || job.Status != "queued" || job.Stale {
+		return nil
+	}
+	err := query(ctx, `SELECT EXISTS (
+        SELECT 1 FROM filing_prechecks j
+        WHERE j.id=$1 AND j.status='queued' AND j.cancelled_at IS NULL AND j.visual_recheck IS NULL
+        AND NOT EXISTS (SELECT 1 FROM filing_audit_preparations p WHERE p.filing_id=j.filing_id
+            AND p.revision=j.revision AND p.materials=j.materials AND p.protocol=$2
+            AND p.check_profile=$3 AND p.prepared_at IS NOT NULL))`,
+		job.ID, preparedContentProtocol, s.profile()).Scan(&job.PreparingMaterials)
+	if err != nil {
+		return fmt.Errorf("读取预审材料准备状态: %w", err)
+	}
+	return nil
 }

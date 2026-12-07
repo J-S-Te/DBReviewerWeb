@@ -56,6 +56,7 @@ const maxConcurrentSummaryGroups = 2
 
 // DeepSeek 调用官方 Flash API 并将返回的依据校验到原件。
 type DeepSeek struct {
+	productionSemantic bool
 	config             DeepSeekConfig
 	key                string
 	endpoint           string
@@ -274,6 +275,7 @@ const (
 	modelInvalid     modelFailure = "模型返回格式无效"
 	modelIncomplete  modelFailure = "模型未返回完整审核结果"
 	modelUnavailable modelFailure = "模型服务暂时不可用"
+	modelQuota       modelFailure = "模型服务额度不足"
 	modelRateLimited modelFailure = "模型服务请求过多，请稍后重试"
 )
 
@@ -457,7 +459,8 @@ func (d *DeepSeek) complete(ctx context.Context, body []byte, validate func([]by
 	started := time.Now()
 	request = observeDocumentWindowRequest(ctx, request, body)
 	raw, err := d.readCompletion(request, &usage)
-	for attempt := 1; errors.Is(err, modelRateLimited) && attempt <= 2; attempt++ {
+	// 严格通道的限流回执直接登记为待核，避免绕过物理请求预算及新租约。
+	for attempt := 1; !d.productionSemantic && errors.Is(err, modelRateLimited) && attempt <= 2; attempt++ {
 		if !waitModelRateLimit(ctx, attempt) {
 			return nil, modelTimeout
 		}
@@ -545,6 +548,9 @@ func (d *DeepSeek) readCompletion(request *http.Request, usage *Usage) ([]byte, 
 		if response.StatusCode == http.StatusRequestTimeout || response.StatusCode == http.StatusGatewayTimeout {
 			usage.Outcome = "timeout"
 			return nil, modelTimeout
+		}
+		if response.StatusCode == http.StatusPaymentRequired {
+			return nil, modelQuota
 		}
 		if response.StatusCode == http.StatusTooManyRequests {
 			return nil, modelRateLimited

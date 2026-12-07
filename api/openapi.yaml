@@ -3097,6 +3097,8 @@ paths:
             application/json:
               schema:
                 "$ref": "#/components/schemas/Precheck"
+        '409':
+          "$ref": "#/components/responses/Error"
         default:
           "$ref": "#/components/responses/Error"
   "/filings/{id}/prechecks/{jobId}/issues":
@@ -19051,6 +19053,9 @@ components:
         fallbackReason:
           type: string
           description: 等待自动续审、保留部分审核结果或执行本地规则时的说明
+        preparingMaterials:
+          type: boolean
+          description: 当前排队批次仍在等待同版材料预提取特征，特征就绪后自动转入严格审核。
         progressStage:
           type: string
           description: 预审执行中的当前阶段，等待自动续审时省略

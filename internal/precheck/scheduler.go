@@ -66,7 +66,7 @@ func (s *Service) dispatchReadyFilings(ctx context.Context, active *sync.Map, wo
 	var args []any
 	if s.prepareContent != nil {
 		query += eligiblePreparedFilingsSQL
-		args = append(args, preparedContentProtocol)
+		args = append(args, preparedContentProtocol, s.profile())
 	}
 	rows, err := s.pool.Query(ctx, query, args...)
 	if err != nil {
