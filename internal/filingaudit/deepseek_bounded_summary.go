@@ -440,30 +440,3 @@ func summaryScopeCitations(citations []aiCitation, resolve func(string) string) 
 	}
 	return citations
 }
-
-// narrowSummaryScope 用途 在检查点只缺部分结论时同步缩小终审实际送审范围。
-// 参数 wire、rules 为原组输入、尚缺结果的规则。
-// 返回值 目标规则、待核动作与前序回执相符的请求，或解码错误。
-func narrowSummaryScope(wire []byte, rules []Rule) ([]byte, error) {
-	var input summaryInput
-	if err := json.Unmarshal(wire, &input); err != nil {
-		return nil, err
-	}
-	if slices.Equal(input.Rules, rules) {
-		return wire, nil
-	}
-	input.Rules = rules
-	input.Files, _ = selectGroupReviews(input.Files, rules)
-	keep := make(map[string]bool, len(rules))
-	for _, rule := range rules {
-		keep[rule.ID] = true
-	}
-	maps.DeleteFunc(input.ConfirmedFindings, func(id, _ string) bool { return !keep[id] })
-	input.LocalChecks = slices.DeleteFunc(input.LocalChecks, func(check localAuditPromptCheck) bool {
-		return !keep[check.RuleID]
-	})
-	input.PendingChecks = slices.DeleteFunc(input.PendingChecks, func(check ModelPendingCheck) bool {
-		return !keep[check.RuleID]
-	})
-	return marshalSummaryInput(input)
-}

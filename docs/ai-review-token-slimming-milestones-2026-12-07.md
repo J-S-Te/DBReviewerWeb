@@ -53,3 +53,10 @@
 - 两次均 err=nil、12 条结论；开启组 unit_information 由本地严格结清，未进入模型；
 - 复现：internal/filingaudit/stable_token_round_test.go，设置 REAL_STABLE_TOKEN=1（默认跳过）；
 - 口径限制：单样本、单次运行、最小材料；不能外推为全部生产材料收益，但已满足“可验证的一轮”。
+
+## 4. 减码第一批（2026-12-07）
+
+- 工具：deadcode + staticcheck U1000（均使用可写缓存）。
+- 删除 4 个不可达符号：newProviderAdmission（已无引用）、narrowSummaryScope、personnelLabels、WordImages，以及未使用的 materialListPattern。
+- 生产代码 47,480→**47,401（−79）**；deadcode/staticcheck 在 filingaudit 无残留；全量 Go/竞态/Python 通过。
+- 距 5%（45,167）仍有约 2,234 行；距 50%（23,128）仍远，继续按里程碑推进，不以删规则/缩上下文换取。

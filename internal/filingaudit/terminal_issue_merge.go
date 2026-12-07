@@ -13,7 +13,6 @@ var (
 	// personFactPattern 匹配主管人员姓名比对事实。
 	personFactPattern = regexp.MustCompile("(R05|直接负责的主管人员).*(姓名|比对|一致)|姓名.*(R05|主管人员)")
 	// materialListPattern 匹配表五材料清单事实。
-	materialListPattern = regexp.MustCompile("(建设或整改设计方案|专用产品清单|安全服务清单|指导定级文件|材料清单|附件名称|□有|√有)")
 	// factTopicKeywords 是需要按事实归并的稳定主题词。
 	factTopicKeywords = []string{"建设年月", "投入运行", "定级对象名称", "系统名称", "存储位置"}
 )
