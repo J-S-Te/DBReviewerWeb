@@ -46,13 +46,6 @@ type providerAdmission struct {
 	serial    atomic.Uint64
 }
 
-// newProviderAdmission 用途 建立同一供应商客户端内共享的请求名额。
-// 参数 limit 为同一应用进程中的全局并发上限，零表示沿用旧调度。
-// 返回值 可按案件公平领取的容量限制器。
-func newProviderAdmission(limit int) *providerAdmission {
-	return newProviderAdmissionForCase(limit, 0)
-}
-
 // newProviderAdmissionForCase 用途 建立同时限制全局与单案在途请求的容量限制器。
 // 参数 limit 为进程全局上限，caseLimit 为单笔备案上限，零表示该层不限制。
 // 返回值 可按案件公平领取的容量限制器；两层都未启用时为空。

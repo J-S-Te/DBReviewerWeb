@@ -186,3 +186,8 @@ PostgreSQL 验证：`docs/ai-review-postgres-verification-2026-12-06.log`（临�
   - 剪枝关闭：14 调用、146,623 prompt、45,068 completion、2m13.54s；
   - 调用 −71.43%、prompt −59.85%、completion −50.81%、耗时 −48.45%，12 条结论一致。
 - 仍是单样本，不据此直接全量开启开关；进入多对象 canary 候选。
+
+## 多对象 canary 与减码第一批（2026-12-07）
+
+- 真实多对象/图像 canary：11 调用、prompt 126,414、completion 51,444、2m36.61s、12 条结论、无错误；开关仍默认关闭。
+- 减码第一批：删除 4 个不可达符号与 1 个未使用变量，生产代码 47,480→47,401（−79）；deadcode/staticcheck 无残留。

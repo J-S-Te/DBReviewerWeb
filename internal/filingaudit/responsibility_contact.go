@@ -67,17 +67,6 @@ func (reading personnelReading) names() []string {
 	return keys
 }
 
-// personnelLabels 用途 按栏号顺序列出栏目名称。
-// 参数 readings 为候选栏目的读数。
-// 返回值 以顿号连接的栏目名称。
-func personnelLabels(readings []personnelReading) string {
-	labels := make([]string, 0, len(readings))
-	for _, reading := range readings {
-		labels = append(labels, reading.label())
-	}
-	return strings.Join(labels, "、")
-}
-
 // personnelQuoted 用途 按栏号顺序列出栏目及其实读姓名。
 // 参数 readings 为已读到姓名的候选栏目。
 // 返回值 形如“表一 08 网络安全责任部门联系人“李某””的连接结果。

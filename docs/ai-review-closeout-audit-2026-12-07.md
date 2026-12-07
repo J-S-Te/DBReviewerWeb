@@ -44,3 +44,9 @@
 - 稳定样本真实对照：剪枝开启 4 调用 / 58,867 prompt / 1m08.84s；关闭 14 / 146,623 / 2m13.54s；12 条结论一致。
 - 决策仍为**默认关闭**：单样本证据足以进入灰度候选，但不足以直接全量开启；开启前需再多对象/含图像材料的 canary，并观察待核率与证据争议。
 - 回退仍为配置改回 false 后重启。
+
+## 6. 多对象/图像材料 canary（2026-12-07）
+
+- 功能 canary：`TestPruneCanaryTwoObjectsWithImages`，4 份材料/2 个定级对象，含图像条目；开启 prune_local_rules + object_scoped_sources。回环验证：请求中无 unit_information，图像/资产规则不进入剪枝，来源含 26001/26002/GLOBAL。
+- 真实模型 canary：`TestRealMultiObjectImageCanary`（默认跳过），deepseek-flash low reasoning：11 次调用、prompt 126,414、completion 51,444、**2m36.61s**、12 条结论、err=nil。
+- 结论：canary 通过，可进入“受控生产 canary”候选；仍**保持默认关闭**，因为单次 canary 不代表全量材料，且尚未验证真实业务流量下的待核率。回退仍为配置改回 false 后重启。
