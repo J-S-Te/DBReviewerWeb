@@ -103,14 +103,14 @@ func filingInventoryBounds(doc Document, groups []filingSubcheckRows) (Evidence,
 		knownTables[physical] = true
 		firstTable = min(firstTable, physical)
 	}
+	for _, caption := range filingFormCaptions(doc.Lines) {
+		captions[caption.number]++
+	}
 	for _, line := range doc.Lines {
 		text := fieldText(line.Text)
 		if line.Structure == nil || line.Structure.Table == 0 {
 			if formalFilingInventoryTitle.MatchString(comparable(text)) && cover.Location == "" {
 				cover = filingLineEvidence(doc, line, text)
-			}
-			if number := filingTableNumber(comparable(text)); number != 0 {
-				captions[number]++
 			}
 			uncertain = uncertain || partialFilingInventoryTitle.MatchString(text)
 			continue
@@ -129,7 +129,7 @@ func filingInventoryBounds(doc Document, groups []filingSubcheckRows) (Evidence,
 // 参数 doc 为旧版备案表，groups 为已识别的逻辑表。
 // 返回值 按标题顺序排列、有表体依据的各张表。未确认表体的标题仍参与范围判断。
 func appendLegacyBodySheets(doc Document, groups []filingSubcheckRows) []filingSubcheckRows {
-	captions := legacyFormCaptions(doc.Lines)
+	captions := filingFormCaptions(doc.Lines)
 	for index, caption := range captions {
 		table := filingSubcheckTable{number: caption.number, page: caption.at}
 		if caption.number < 3 || caption.number > 5 || slices.ContainsFunc(groups, func(group filingSubcheckRows) bool {
@@ -141,7 +141,7 @@ func appendLegacyBodySheets(doc Document, groups []filingSubcheckRows) []filingS
 		if index+1 < len(captions) {
 			end = captions[index+1].at
 		}
-		body := doc.Lines[caption.at+1 : end]
+		body := doc.Lines[caption.end+1 : end]
 		if field := legacyInventoryBodyIndex(caption.number, body); field >= 0 {
 			location := body[field].Location
 			groups = append(groups, filingSubcheckRows{table: table, first: location})

@@ -44,8 +44,6 @@ func scopedFilingFormRow(row *filingFormRow, locations map[string]int, lineCount
 	return &scoped
 }
 
-var tableSixTitle = regexp.MustCompile(`^\s*表六\s*[(（]\s*([0-9]+)\s*[/／]\s*([0-9]+)\s*[)）]\s*数据摸底调查表`)
-
 const filingDataCaptionField = "filing_data_caption"
 const filingDataCaptionRule = "表六按实际数据分类单元逐张编号，第一张（1/1）、第二张（2/1），以此类推。斜杠前是表六顺序号，斜杠后固定是 1，不表示总张数。不能从斜杠后的数字推断缺张。"
 
@@ -71,8 +69,25 @@ func filingQuantityFilled(text string, pattern *regexp.Regexp) bool {
 // 参数 lines、tables 为从同一 Word 原件解析的段落及顶层表格。
 // 返回值 无，无法确认属于对应表时仍保留普通文字。
 func attachFilingFormRows(lines []Line, tables []wordtext.Table) {
+	captions := make(map[int]int)
+	for _, caption := range filingFormCaptions(lines) {
+		captions[caption.end] = caption.number
+	}
 	for page, table := range tables {
-		number := filingTableNumber(comparable(table.Caption))
+		if len(table.Rows) == 0 || len(table.Rows[0]) == 0 {
+			continue
+		}
+		number := 0
+		for index := table.Rows[0][0].FirstParagraph - 1; index >= 0; index-- {
+			line := lines[index]
+			if line.Structure != nil && line.Structure.Table != 0 {
+				break
+			}
+			if fieldText(line.Text) != "" {
+				number = captions[index]
+				break
+			}
+		}
 		if number == 0 {
 			continue
 		}
@@ -90,28 +105,6 @@ func attachFilingFormRows(lines []Line, tables []wordtext.Table) {
 			}
 			lines[row[0].FirstParagraph].FormRow = &filingFormRow{Table: number, Page: page, Cells: fields}
 		}
-	}
-}
-
-// filingTableNumber 用途 从正式标题识别备案表表号。
-// 参数 caption 为去除排版间隔的已读标题。
-// 返回值 表一至表六的数字序号，无法识别时为零。
-func filingTableNumber(caption string) int {
-	switch {
-	case strings.HasPrefix(caption, "表一") && strings.Contains(caption, "单位基本情况"):
-		return 1
-	case strings.HasPrefix(caption, "表二") && strings.Contains(caption, "定级对象情况"):
-		return 2
-	case strings.HasPrefix(caption, "表三") && strings.Contains(caption, "定级对象定级情况"):
-		return 3
-	case strings.HasPrefix(caption, "表四") && strings.Contains(caption, "新技术新应用场景"):
-		return 4
-	case strings.HasPrefix(caption, "表五") && strings.Contains(caption, "定级对象提交材料情况"):
-		return 5
-	case strings.HasPrefix(caption, "表六") && strings.Contains(caption, "数据摸底调查表"):
-		return 6
-	default:
-		return 0
 	}
 }
 
@@ -283,47 +276,62 @@ func inspectFilingDataTables(doc Document, out *evaluation) {
 	}
 }
 
-// checkFilingDataCaptions 用途 按实际表六先后顺序核对每张标题的 n/1 编号。
+// checkFilingDataCaptions 用途 按实际表六顺序核对每张标题的编号，未填写号码单独待核。
 // 参数 doc、out 为备案表完整原件和承载数据核对结果。
 // 返回值 检出的标题证据，表格与标题无法一一对应时为空。
 func checkFilingDataCaptions(doc Document, out *evaluation) []Evidence {
 	var pages []int
-	var captions []Line
 	for _, line := range doc.Lines {
-		if tableSixTitle.MatchString(line.Text) {
-			captions = append(captions, line)
-		}
 		if row := line.FormRow; row != nil && row.Table == 6 && !slices.Contains(pages, row.Page) {
 			pages = append(pages, row.Page)
+		}
+	}
+	var captions []filingFormCaption
+	for _, caption := range filingFormCaptions(doc.Lines) {
+		if caption.number == 6 {
+			captions = append(captions, caption)
 		}
 	}
 	if len(pages) == 0 || len(captions) != len(pages) {
 		return nil
 	}
 	var refs []Evidence
-	total := len(captions)
-	for index, line := range captions {
-		match := tableSixTitle.FindStringSubmatch(line.Text)
-		number, _ := strconv.Atoi(match[1])
-		denominator, _ := strconv.Atoi(match[2])
-		sheet := index + 1
-		ref := filingLineEvidence(doc, line, line.Text)
-		switch {
-		case number != sheet || (denominator != 1 && denominator != total):
-			expected := fmt.Sprintf("（%d/1）", sheet)
-			if total > 1 {
-				expected = fmt.Sprintf("（%d/1）或（%d/%d）", sheet, sheet, total)
-			}
-			out.Failed = append(out.Failed,
-				fmt.Sprintf("备案表表六第 %d 张标注（%s/%s），与同批 %d 张的编号不一致，应为%s",
-					sheet, match[1], match[2], total, expected))
-			out.addEvidence(ref)
-		case denominator == total && total > 1:
-			out.Notes = append(out.Notes, fmt.Sprintf("表六按同批总张数标注（%d/%d）", sheet, total))
+	for index, caption := range captions {
+		if ref := checkFilingDataCaption(doc, caption, index+1, len(captions), out); ref.Location != "" {
+			refs = append(refs, ref)
 		}
-		refs = append(refs, ref)
 	}
 	return refs
+}
+
+// checkFilingDataCaption 用途 核对一张表六已填的页码分量并分别记录空白项。
+// 参数 doc、caption 为原件和当前题签，sheet、total 为实际张次和张数，out 为核对结果。
+// 返回值 对应号码原文的证据，无法识别题签的页码格式时为空。
+func checkFilingDataCaption(doc Document, caption filingFormCaption, sheet, total int, out *evaluation) Evidence {
+	match := filingCaptionPage.FindStringSubmatch(caption.text)
+	if len(match) != 3 {
+		return Evidence{}
+	}
+	ref := caption.pageEvidence(doc)
+	number, _ := strconv.Atoi(comparable(match[1]))
+	denominator, _ := strconv.Atoi(comparable(match[2]))
+	if match[1] == "" || match[2] == "" {
+		out.Manual = append(out.Manual, fmt.Sprintf("备案表表六第 %d 张标题页码未填完整", sheet))
+	}
+	switch {
+	case match[1] != "" && number != sheet || match[2] != "" && denominator != 1 && denominator != total:
+		expected := fmt.Sprintf("（%d/1）", sheet)
+		if total > 1 {
+			expected = fmt.Sprintf("（%d/1）或（%d/%d）", sheet, sheet, total)
+		}
+		out.Failed = append(out.Failed,
+			fmt.Sprintf("备案表表六第 %d 张标注（%s/%s），与同批 %d 张的编号不一致，应为%s",
+				sheet, match[1], match[2], total, expected))
+		out.addEvidence(ref)
+	case number == sheet && denominator == total && total > 1:
+		out.Notes = append(out.Notes, fmt.Sprintf("表六按同批总张数标注（%d/%d）", sheet, total))
+	}
+	return ref
 }
 
 // textFromTableSix 提取长段落中表六适用规则的可引用原文。

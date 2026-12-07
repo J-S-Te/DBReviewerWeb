@@ -204,15 +204,16 @@ func protectionFieldsWithFilingChecks(doc Document, out *evaluation) map[string]
 func legacyFilingProtectionLevels(doc Document) (value, value, bool) {
 	inTable := false
 	var levels []value
-	for _, line := range doc.Lines {
+	tables := filingCaptionNumbers(doc.Lines)
+	for index, line := range doc.Lines {
 		text := comparable(fieldText(line.Text))
 		if !inTable {
-			if filingTableNumber(text) == 3 && strings.Contains(text, "定级对象定级") {
+			if tables[index] == 3 {
 				inTable = true
 			}
 			continue
 		}
-		if filingTableNumber(text) == 4 || text == "定级对象安全保护等级" {
+		if tables[index] != 0 || text == "定级对象安全保护等级" {
 			break
 		}
 		if level := checkedLevelValue(line.Text); level != "" {

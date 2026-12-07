@@ -66,12 +66,6 @@ var legacyFormStopFields = map[int][]string{
 	6: {"拟定数据级别", "数据类别", "机房归属"},
 }
 
-// legacyFormCaption 保存文字层中一处备案表标题的表号和段落位置。
-type legacyFormCaption struct {
-	number int
-	at     int
-}
-
 // attachLegacyFilingFormRows 用途 为没有表格行列的旧版 DOC 备案表补出表一、表二、表六的逻辑行。
 // 参数 lines 为按正文顺序读取的段落，每段原本对应一个单元格或一个正文段落。
 // 返回值 无。已有 Word 表格结构或未识别到备案表标题时不做任何改动，段落位置保持不变。
@@ -81,27 +75,14 @@ func attachLegacyFilingFormRows(lines []Line) {
 	}) {
 		return
 	}
-	captions := legacyFormCaptions(lines)
+	captions := filingFormCaptions(lines)
 	for index, caption := range captions {
 		end := len(lines)
 		if index+1 < len(captions) {
 			end = captions[index+1].at
 		}
-		attachLegacyFormTableRows(lines, caption.number, caption.at, end)
+		attachLegacyFormTableRows(lines, caption.number, caption.end, end)
 	}
-}
-
-// legacyFormCaptions 用途 找出文字层中表一至表六的正式标题。
-// 参数 lines 为按正文顺序读取的段落。
-// 返回值 按原件顺序排列的标题，填表说明中提到的表号不算标题。
-func legacyFormCaptions(lines []Line) []legacyFormCaption {
-	var captions []legacyFormCaption
-	for index, line := range lines {
-		if number := filingTableNumber(comparable(fieldText(line.Text))); number != 0 {
-			captions = append(captions, legacyFormCaption{number: number, at: index})
-		}
-	}
-	return captions
 }
 
 // attachLegacyFormTableRows 用途 在一张表的段落范围内按栏名生成“栏名 + 实填”的逻辑行。

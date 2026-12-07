@@ -45,29 +45,30 @@ func legacyFinalProtectionReceipt(docs []Document) (AuditSubcheck, bool) {
 // 返回值 两表显式标题和表三截止位置，重复、乱序或存在多对象表次时返回假。
 func locateLegacyFinalGrade(doc Document) (legacyFinalGradeLocation, bool) {
 	scope := legacyFinalGradeLocation{tableTwo: -1, tableThree: -1, tableEnd: len(doc.Lines)}
-	for i, line := range doc.Lines {
+	for _, line := range doc.Lines {
 		if line.FormRow != nil && !line.FormRow.Legacy ||
 			line.Structure != nil && line.Structure.Table != 0 {
 			return scope, false
 		}
-		text := fieldText(line.Text)
-		switch number := filingTableNumber(comparable(text)); number {
+	}
+	for _, heading := range filingFormCaptions(doc.Lines) {
+		switch heading.number {
 		case 2, 3:
-			caption := legacyGradeTableCaption.FindStringSubmatch(text)
+			caption := legacyGradeTableCaption.FindStringSubmatch(heading.text)
 			if len(caption) != 3 || caption[1] != "" && comparable(caption[1]) != "1" ||
-				comparable(caption[1]) != comparable(caption[2]) {
+				caption[2] != "" && comparable(caption[2]) != "1" {
 				return scope, false
 			}
-			if number == 2 && scope.tableTwo == -1 {
-				scope.tableTwo = i
-			} else if number == 3 && scope.tableThree == -1 {
-				scope.tableThree = i
+			if heading.number == 2 && scope.tableTwo == -1 {
+				scope.tableTwo = heading.end
+			} else if heading.number == 3 && scope.tableThree == -1 {
+				scope.tableThree = heading.end
 			} else {
 				return scope, false
 			}
 		case 4, 5, 6:
 			if scope.tableThree >= 0 && scope.tableEnd == len(doc.Lines) {
-				scope.tableEnd = i
+				scope.tableEnd = heading.at
 			}
 		}
 	}

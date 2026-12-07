@@ -34,9 +34,9 @@ func Parse(ctx context.Context, name string, source io.ReaderAt, size int64, pdf
 		text, tables, pictures, structure, err := wordtext.DOCXWithTablesAndPictures(source, size)
 		lines := wordLines(text)
 		attachMatrixCells(lines, tables)
-		attachFilingFormRows(lines, tables)
 		attachTopologyPictures(lines, pictures)
 		attachWordStructure(lines, tables, structure)
+		attachFilingFormRows(lines, tables)
 		var locations []int
 		for _, picture := range pictures {
 			if !picture.VerifiedImage || picture.Paragraph < 0 || picture.Paragraph >= len(lines) {
