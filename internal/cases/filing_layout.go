@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -86,6 +87,15 @@ func filingLayoutInput(source io.ReaderAt, item Attachment, packaged bool, membe
 	if !packaged {
 		return filingLayoutDocument{source, item.Size, item.FileName}, nil
 	}
+	return filingArchivePreviewInput(source, item, member, ".docx", ".doc")
+}
+
+// filingArchivePreviewInput 用途 按精确归档路径提取大小受控的可预览附件。
+// 参数 source、item、member、extensions 为授权附件、外层元数据、成员路径及受支持扩展名。
+// 返回值 归档成员的原始字节和大小，或归档校验错误。
+func filingArchivePreviewInput(source io.ReaderAt, item Attachment, member string,
+	extensions ...string,
+) (filingLayoutDocument, error) {
 	if member == "" {
 		return filingLayoutDocument{}, ErrInvalid
 	}
@@ -102,7 +112,7 @@ func filingLayoutInput(source io.ReaderAt, item Attachment, packaged bool, membe
 			continue
 		}
 		extension := strings.ToLower(path.Ext(entry.Name))
-		if extension != ".docx" && extension != ".doc" {
+		if !slices.Contains(extensions, extension) {
 			return filingLayoutDocument{}, ErrFileType
 		}
 		if entry.UncompressedSize64 > maxDocumentSize {
@@ -115,6 +125,33 @@ func filingLayoutInput(source io.ReaderAt, item Attachment, packaged bool, membe
 		return filingLayoutDocument{bytes.NewReader(content.Bytes()), int64(content.Len()), entry.Name}, nil
 	}
 	return filingLayoutDocument{}, ErrNotFound
+}
+
+// writeFilingPDFMember 用途 为有权限的监管预览请求返回备案包中已核验的 PDF 原件。
+// 参数 w、r、source、item、member 为响应、请求、已授权附件及精确归档路径。
+// 返回值 无，成功时可按字节范围读取原件，成员无效时返回业务错误。
+func writeFilingPDFMember(w http.ResponseWriter, r *http.Request, source io.ReaderAt, item Attachment,
+	member string,
+) {
+	input, err := filingArchivePreviewInput(source, item, member, ".pdf")
+	if err != nil {
+		respondError(w, err)
+		return
+	}
+	if input.size < 9 {
+		respondError(w, ErrFileType)
+		return
+	}
+	raw, err := io.ReadAll(io.NewSectionReader(input, 0, input.size))
+	if err != nil || !validFilingPackagePDF(raw) {
+		respondError(w, ErrFileType)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Type", "application/pdf")
+	w.Header().Set("Content-Disposition", "inline")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	http.ServeContent(w, r, path.Base(input.name), item.UploadedAt, bytes.NewReader(raw))
 }
 
 // validateFilingLayout 用途 限制浏览器预览的原件体积并校验 DOCX 结构。

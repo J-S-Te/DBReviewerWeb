@@ -89,6 +89,8 @@ type promptSource struct {
 	Matrix                *matrixCell   `json:"matrixCell,omitempty"`
 	CertificateTechnology string        `json:"certificateImageFor,omitempty"`
 	Structure             *wordLocation `json:"wordStructure,omitempty"`
+
+	Metadata *sourceMetadata `json:"metadata,omitempty"`
 }
 
 // supportsRule 用途 判断原文是否已被服务端明确分配给当前规则。

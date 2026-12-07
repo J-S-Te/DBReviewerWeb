@@ -339,6 +339,9 @@ func serve(ctx context.Context, cfg settings) error {
 	checks.WithUnitSource(records.FilingAuditUnit)
 	if cfg.filingAI != nil {
 		checks.WithAssessor(cfg.filingAI)
+		if cfg.filingAI.SemanticBundlesEnabled() {
+			checks.UsePreparedContent()
+		}
 	}
 	runtime := runtimeServices{
 		extractor: reportextract.New(pool, records, cfg.operator), observer: operability.New(), protector: protector,
@@ -352,6 +355,7 @@ func serve(ctx context.Context, cfg settings) error {
 		workers.Wait()
 	}()
 	workers.Go(func() { checks.Run(worker) })
+	workers.Go(func() { checks.RunPreparation(worker) })
 	workers.Go(func() { runtime.extractor.Run(worker) })
 	workers.Go(func() { reportReview.Run(worker) })
 	workers.Go(func() { runtime.observer.Run(worker, pool) })
@@ -444,6 +448,12 @@ func materialContent(records *cases.Service, model *filingaudit.DeepSeek) preche
 		) (filingaudit.Document, error) {
 			originals = nil
 			lines, err := model.ParseReviewMaterial(ctx, id, name, source, size, reportextract.FilingPDFText)
+			if err == nil && model.SemanticBundlesEnabled() && strings.EqualFold(filepath.Ext(name), ".pdf") {
+				// 坐标读取发生于预提取，文字可读但坐标缺失时仍可交人工复核。
+				if anchorErr := reportextract.AttachFilingPDFBoxes(ctx, io.NewSectionReader(source, 0, size), lines); anchorErr != nil {
+					slog.Warn("备案 PDF 坐标暂不可用", "error_type", fmt.Sprintf("%T", anchorErr))
+				}
+			}
 			doc.Lines = lines
 			if err == nil && doc.Kind == filingpolicy.DirectDocumentKind {
 				originals = lines

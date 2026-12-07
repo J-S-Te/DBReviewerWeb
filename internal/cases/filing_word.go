@@ -68,8 +68,9 @@ func (h endpoint) filingMaterialText(w http.ResponseWriter, r *http.Request) {
 // 参数 w 和 r 为响应及请求，institution 为调用方选定的测评机构范围。
 // 返回值 无，成功返回文字分节或 DOCX，失败返回可展示的静态错误。
 func (h endpoint) filingMaterialTextFromScope(w http.ResponseWriter, r *http.Request, institution string) {
-	layout := r.URL.Query().Get("layout") == "word"
-	review := layout || r.URL.Query().Get("review") == "1"
+	layout := r.URL.Query().Get("layout")
+	wordLayout, pdfLayout := layout == "word", layout == "pdf"
+	review := wordLayout || pdfLayout || r.URL.Query().Get("review") == "1"
 	var member string
 	if review {
 		actor, ok := access.Current(r.Context())
@@ -86,6 +87,10 @@ func (h endpoint) filingMaterialTextFromScope(w http.ResponseWriter, r *http.Req
 	}
 	extension := strings.ToLower(path.Ext(item.FileName))
 	isPackage := item.Kind == "filing_package" && extension == ".zip"
+	if pdfLayout && (!isPackage || member == "") {
+		respondError(w, ErrInvalid)
+		return
+	}
 	isWord := extension == ".doc" || extension == ".docx"
 	if !isPackage && (member != "" || !isWord || !review && !isFilingWordKind(item.Kind)) {
 		httpx.Error(w, 415, "unsupported_filing_word", "请选择 DOC、DOCX 格式的备案表、定级报告或备案文档，也可选择备案材料包。")
@@ -100,7 +105,11 @@ func (h endpoint) filingMaterialTextFromScope(w http.ResponseWriter, r *http.Req
 		return
 	}
 	defer file.Close()
-	if layout {
+	if pdfLayout {
+		writeFilingPDFMember(w, r, file, item.Attachment, member)
+		return
+	}
+	if wordLayout {
 		writeFilingLayout(r.Context(), w, file, item.Attachment, isPackage, member, r.URL.Query().Get("anchors") == "1")
 		return
 	}

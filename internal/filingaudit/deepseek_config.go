@@ -35,6 +35,7 @@ type DeepSeekConfig struct {
 	TrialWindowRelationships          bool           `json:"trial_window_relationships,omitempty"`
 	OptimizeTerminalSummary           bool           `json:"optimize_terminal_summary,omitempty"`
 	TerminalCodeMerge                 bool           `json:"terminal_code_merge,omitempty"`
+	SemanticSectionBundles            bool           `json:"semantic_section_bundles,omitempty"`
 	PruneLocalRules                   bool           `json:"prune_local_rules,omitempty"`
 	ObjectScopedSources               bool           `json:"object_scoped_sources,omitempty"`
 	RequireTerminalObligationReceipts bool           `json:"require_terminal_obligation_receipts,omitempty"`
@@ -248,7 +249,11 @@ func (d *DeepSeek) profileWithRules(rules []Rule) string {
 	config.IndependentReviewConcurrency = 0
 	// 引文回查仅标注终审输出，保留旧批次及模型检查点的档案指纹。
 	config.LocateEvidence = false
-	raw, _ := json.Marshal(reviewProfileInput{Config: config, Rules: rules, Prompts: reviewPromptMaterial()})
+	prompts := reviewPromptMaterial()
+	if config.SemanticSectionBundles {
+		prompts += "\x00" + semanticBundlePrompt
+	}
+	raw, _ := json.Marshal(reviewProfileInput{Config: config, Rules: rules, Prompts: prompts})
 	if d.imageTextVersion != "" {
 		raw = append(raw, '\n')
 		raw = append(raw, originalImageTextProtocol...)
@@ -269,4 +274,11 @@ func (d *DeepSeek) EvidenceLocationEnabled() bool { return d.config.LocateEviden
 // 返回值 配置中已校验的调用期限。
 func (d *DeepSeek) Timeout() time.Duration {
 	return time.Duration(d.config.TimeoutSeconds) * time.Second
+}
+
+// SemanticBundlesEnabled 用途 告知服务器是否需要为当前审核协议预提取材料。
+// 参数 无。
+// 返回值 只有启用语义包的有效模型配置才返回真。
+func (d *DeepSeek) SemanticBundlesEnabled() bool {
+	return d != nil && d.config.SemanticSectionBundles
 }

@@ -20,6 +20,7 @@ export interface WordEvidenceTarget {
   member?: string
   paragraph?: number
   page?: number
+  pdfBBox?: [number, number, number, number]
   quote?: string
   pictureName?: string
   reviewRange?: boolean
@@ -174,11 +175,16 @@ export function wordEvidenceTarget(evidence: FilingRuleEvidence, attachments: At
   const pictureName = image && paragraph
     ? /^第\s*[1-9]\d*\s*段 · 内嵌图像 (.+)$/u.exec(evidence.location)?.[1]
       ?.replace(/ · [a-z_]+ 图像区域 \(\d+,\d+ \d+×\d+\)$/u, '') : undefined
-  const page = !member && /\.pdf$/i.test(attachment.fileName)
-    ? Number(/^第\s*([1-9]\d*)\s*页$/u.exec(evidence.location)?.[1]) : NaN
+  const pdf = /\.pdf$/i.test(member ?? attachment.fileName)
+  const anchor = pdf ? evidence.pdfAnchor : undefined
+  const box = anchor?.bbox
+  const hasBox = !!anchor && Number.isSafeInteger(anchor.page) && anchor.page > 0 &&
+    Array.isArray(box) && box.length === 4 && box.every(Number.isFinite) && box[2] > box[0] && box[3] > box[1]
+  const page = hasBox ? anchor.page : pdf ? Number(/^第\s*([1-9]\d*)\s*页$/u.exec(evidence.location)?.[1]) : NaN
   return {
     attachment, member, paragraph, quote: paragraph && !image && !embeddedProof ? evidence.quote : undefined,
     ...(Number.isSafeInteger(page) && page > 0 ? { page } : {}),
+    ...(hasBox ? { pdfBBox: box } : {}),
     ...(pictureName ? { pictureName } : {}),
     ...(reviewRange ? { reviewRange: true } : {}),
   }

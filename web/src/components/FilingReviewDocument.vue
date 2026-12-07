@@ -38,13 +38,14 @@ const pageCount = ref(0)
 const layoutChoices = computed(() => documents.value.filter(document => document.member &&
   /\.docx?$/i.test(document.fileName)))
 const originalURL = computed(() => attachmentId.value ? attachmentURL(props.path, attachmentId.value) : '')
-const isPDF = computed(() => /\.pdf$/i.test(props.attachment?.fileName ?? ''))
+const isPDF = computed(() => /\.pdf$/i.test(member.value ?? props.attachment?.fileName ?? ''))
 const evidencePage = computed(() => isPDF.value && props.target?.attachment.id === attachmentId.value
   ? props.target.page : undefined)
 const layoutURL = computed(() => {
   const attachment = props.attachment
   if (!attachment) return ''
-  if (isPDF.value) return originalURL.value
+  if (isPDF.value) return member.value
+    ? originalURL.value + '/text' + params({ layout: 'pdf', member: member.value }) : originalURL.value
   if (attachment.kind === 'filing_package') {
     const selected = member.value ?? (layoutMember.value || layoutChoices.value[0]?.member)
     return selected && /\.docx?$/i.test(selected)
@@ -250,6 +251,7 @@ onBeforeUnmount(() => {
               : `依据位于第 ${evidencePage} 页，可结合右侧摘录核对。` }}
         </p>
         <PdfPageCanvasViewer :key="layoutURL" :url="layoutURL" :page="page" :zoom="0" :rotation="0"
+          :highlight="evidencePage === page ? target?.pdfBBox : undefined"
           @update:page="page = $event" @update:total="pageCount = $event" @failed="layoutFailure = true" />
       </template>
       <div v-for="url in wordLayouts" v-show="url === activeWordLayout" :key="url">

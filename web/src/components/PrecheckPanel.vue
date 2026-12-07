@@ -71,7 +71,7 @@ const windowProgress = computed(() => precheckWindowProgress(windowRows.value.fl
 const windowSubcheckTitles: Record<string, string> = {
   business_matrix: '业务信息等级矩阵', service_matrix: '系统服务等级矩阵',
 }
-const totalDuration = computed(() => precheckTotalDuration(latest.value, timeSinceObservation.value))
+const totalDuration = computed(() => latest.value?.elapsed_ms ?? precheckTotalDuration(latest.value, timeSinceObservation.value))
 const ruleCounts = computed(() => latest.value?.recommendation?.ruleCounts)
 const ruleTotal = computed(() => Object.values(ruleCounts.value ?? {}).reduce((sum, count) => sum + count, 0))
 const ruleTitles = computed(() => new Map(latest.value?.coverage?.ruleExecutions?.map(rule => [rule.ruleId, rule.title])))
@@ -353,7 +353,10 @@ onBeforeUnmount(() => {
               <CheckCircle2 v-if="'complete' in progress && progress.complete" :size="17" aria-hidden="true" />
               <Clock3 v-else :size="17" aria-hidden="true" />{{ progress.message }}
             </span>
-            <span v-if="ruleCounts" class="precheck-progress-count">
+            <span v-if="latest.checked_rule_count !== undefined" class="precheck-progress-count">
+              已核 {{ latest.checked_rule_count }} 条 · 通过 {{ latest.passed_rules?.length ?? 0 }} 条
+            </span>
+            <span v-else-if="ruleCounts" class="precheck-progress-count">
               共 {{ ruleTotal }} 项 · 已判定 {{ ruleCounts.verified }} 项
               · 待人工复核 {{ ruleCounts.pending }} 项
               <template v-if="ruleCounts.notApplicable">

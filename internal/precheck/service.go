@@ -116,15 +116,19 @@ type Job struct {
 	Integrity            []PrecheckVerification       `json:"integrityProblems,omitempty"`
 	GapCodes             []string                     `json:"gapCodes,omitempty"`
 	CompletedWithGaps    bool                         `json:"completedWithGaps,omitempty"`
+	CheckedRuleCount     *int                         `json:"checked_rule_count,omitempty"`
+	PassedRules          *[]string                    `json:"passed_rules,omitempty"`
+	ElapsedMS            *int64                       `json:"elapsed_ms,omitempty"`
 	ResultSHA256         string                       `json:"resultSha256,omitempty"`
 }
 type Service struct {
-	pool          *pgxpool.Pool
-	source        Source
-	content       ContentSource
-	unit          func(context.Context, string) (filingaudit.Unit, error)
-	assessor      Assessor
-	cancellations sync.Map
+	pool           *pgxpool.Pool
+	source         Source
+	content        ContentSource
+	prepareContent ContentSource
+	unit           func(context.Context, string) (filingaudit.Unit, error)
+	assessor       Assessor
+	cancellations  sync.Map
 }
 
 // New 创建负责持久化备案预审任务的服务。
@@ -276,6 +280,7 @@ func (s *Service) get(ctx context.Context, id, jobID string, stageDetail bool) (
 	job.Issues = filingaudit.ConsolidateAuditIssues(job.Issues, nil)
 	// 读取路径统一做一次只读自洽校验，HTTP 与其他调用方拿到同一份结果。
 	job.Integrity = VerifyPrecheck(job)
+	job.setAuditReport()
 	return job, err
 }
 
@@ -853,6 +858,9 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 			result.checks, complete && result.source == "deepseek")
 		filingaudit.RecordUnexecutedModelRules(result.coverage, unexecutedModelRules)
 		filingaudit.ReconcileTerminalAuditSummary(result.checks, result.coverage, docs)
+		if s.prepareContent != nil {
+			filingaudit.EnforcePreparedCrossAnchors(result.checks, result.coverage, docs)
+		}
 		result.issues = filingaudit.PublishTerminalAuditIssues(result.checks, result.coverage, docs)
 		// 表五要求三级及以上、表六要求二级及以上，不适用的问题不发布。
 		result.issues = filingaudit.ApplyTableApplicability(result.issues, tableLevel)
@@ -1063,4 +1071,26 @@ func evaluate(materials []Material) []Finding {
 		results = append(results, result)
 	}
 	return results
+}
+
+// setAuditReport 用途 发布已核覆盖、通过规则及从入队到最终落库的实际耗时。
+// 参数 无，接收者为当前可读取的已完成批次。
+// 返回值 无，尚在处理的任务不输出终态指标。
+func (job *Job) setAuditReport() {
+	if job.FinishedAt == nil || job.CreatedAt == nil || job.Status != "succeeded" || job.Coverage == nil {
+		return
+	}
+	checked := 0
+	passed := []string{}
+	for _, rule := range job.Coverage.RuleExecutions {
+		if rule.Status != "checked" && rule.Status != "issue_found" && rule.Status != "not_applicable" {
+			continue
+		}
+		checked++
+		if rule.Status == "checked" {
+			passed = append(passed, rule.RuleID)
+		}
+	}
+	elapsed := max(int64(0), job.FinishedAt.Sub(*job.CreatedAt).Milliseconds())
+	job.CheckedRuleCount, job.PassedRules, job.ElapsedMS = &checked, &passed, &elapsed
 }

@@ -39,6 +39,7 @@ type TopologyText struct {
 // Line 指向原件的物理页、文档段落或表格行。
 type Line struct {
 	Location              string
+	PDFAnchor             PDFEvidenceAnchor `json:"pdfAnchor,omitzero"`
 	Text                  string
 	Matrix                *matrixCell
 	FormRow               *filingFormRow
@@ -66,6 +67,7 @@ type Evidence struct {
 	// VisualRegionID 是已批准裁切图像的内容摘要。
 	VisualRegionID     string             `json:"visualRegionId,omitempty"`
 	WordAnchor         WordEvidenceAnchor `json:"wordAnchor,omitzero"`
+	PDFAnchor          PDFEvidenceAnchor  `json:"pdfAnchor,omitzero"`
 	VerificationStatus string             `json:"verificationStatus,omitempty"`
 }
 
@@ -75,6 +77,12 @@ type WordEvidenceAnchor struct {
 	Table     int `json:"table,omitempty"`
 	Row       int `json:"row,omitempty"`
 	Column    int `json:"column,omitempty"`
+}
+
+// PDFEvidenceAnchor 是同版本原件的物理页和 PDF 用户坐标矩形。
+type PDFEvidenceAnchor struct {
+	Page int        `json:"page"`
+	BBox [4]float64 `json:"bbox"`
 }
 
 type materialKey struct {

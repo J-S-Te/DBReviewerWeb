@@ -171,6 +171,7 @@ func (batch BatchResult) RecoverableReviewGap() error { return batch.recoverable
 type BatchProgress func(stage string, reviews []MaterialReview, total int) error
 
 type reviewedDocument struct {
+	semanticOwner    string
 	doc              Document
 	checks           []Result
 	industryType     string
@@ -217,7 +218,7 @@ func (d *DeepSeek) AssessWithCheckpoints(ctx context.Context, docs []Document, u
 	batchModel.gradeWork = &exactReviewWork[gradeDependencyDecision]{}
 	batchModel.ocrWork = &exactReviewWork[string]{}
 	batchModel.auditSubcheckPlan = PlanAuditSubchecks(scopeDocs, unit)
-	if d.config.PruneLocalRules {
+	if d.config.PruneLocalRules || d.config.SemanticSectionBundles {
 		batchModel.auditSubcheckPlan = phase2LocalPlan(docs, batchModel.auditSubcheckPlan)
 		batchModel.board = newCheckpointBoard(batchModel.auditSubcheckPlan, docs)
 		if batchModel.provider == nil {
@@ -239,8 +240,6 @@ func (d *DeepSeek) AssessWithCheckpoints(ctx context.Context, docs []Document, u
 	if d.config.ReuseVerifiedGradeEvidence || d.config.RequireGradeObligationReceipts {
 		ctx = withGradePairing(ctx, docs)
 	}
-	ctx, closeOverlap := d.withComparisonOverlap(ctx, docs)
-	defer closeOverlap()
 	// 超时和直接复用检查点时也须使用当前来源范围复核。
 	objectScopeChecked := false
 	defer func() {
@@ -255,12 +254,20 @@ func (d *DeepSeek) AssessWithCheckpoints(ctx context.Context, docs []Document, u
 			if d.board != nil {
 				publishCheckpointPending(published.Checks, d.auditSubcheckPlan, d.board)
 			}
+			if d.config.SemanticSectionBundles {
+				enforceSemanticCoverage(published.Checks, published.Coverage, docs)
+			}
 		}()
 	}
 	store = serializeReviewCheckpoints(store)
 	if progress == nil {
 		progress = func(string, []MaterialReview, int) error { return nil }
 	}
+	if d.config.SemanticSectionBundles {
+		return d.assessSemanticBundles(ctx, docs, unit, progress, store)
+	}
+	ctx, closeOverlap := d.withComparisonOverlap(ctx, docs)
+	defer closeOverlap()
 	var batchKey string
 	var docKeys []string
 	if store != nil {
@@ -1331,7 +1338,8 @@ func summarySources(files []reviewedDocument) ([]summaryFile, []preparedSource) 
 	sources = appendBusinessSources(files, sources, index)
 	sources = appendDateSources(files, sources, index)
 	sources = appendReportGradeSources(files, sources, index)
-	return reports, appendSummaryReportDataSources(files, sources, index)
+	sources = appendSummaryReportDataSources(files, sources, index)
+	return reports, bindSemanticSummarySources(files, sources)
 }
 
 // appendDateSources 补充定位明确的日期，供终审核对同一对象及表内日期顺序。
