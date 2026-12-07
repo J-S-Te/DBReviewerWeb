@@ -112,6 +112,15 @@ func (coverage documentWindowCoverage) record(sources []preparedSource, checks [
 		var added []string
 		for _, check := range checked[source.Ref.materialKey()][source.Ref.Location] {
 			id := check.RuleID
+			if id == "business_description" && source.subsystemCell &&
+				!slices.ContainsFunc(check.findings, func(finding reviewFinding) bool {
+					return finding.Source == subsystemRowReviewSource &&
+						slices.ContainsFunc(finding.Evidence, func(ref Evidence) bool {
+							return comparisonSourceContains(ref)(source)
+						})
+				}) {
+				continue
+			}
 			if (source.Prompt.RuleID == "" || source.Prompt.RuleID == id) &&
 				!slices.Contains(coverage[key], id) && !slices.Contains(added, id) &&
 				slices.ContainsFunc(check.Evidence, func(ref Evidence) bool {
@@ -438,7 +447,14 @@ func (d *DeepSeek) planDocumentWindow(ctx context.Context, file Document, lines 
 		}
 		includeWindowTableRelations(&meta, lines, sources, links)
 	}
+	var subsystemTables map[int]subsystemTableHeader
+	if file.Kind == report {
+		subsystemTables, _ = subsystemTableRows(file.Lines)
+	}
 	for index := range sources {
+		if cell := sources[index].Prompt.Structure; cell != nil {
+			_, sources[index].subsystemCell = subsystemTables[cell.Table]
+		}
 		// 保持发送范围为当前分块，服务端仍按完整原件核实实际字段。
 		sources[index].OriginalText = file.Lines
 	}

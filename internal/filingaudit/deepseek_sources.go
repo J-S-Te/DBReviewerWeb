@@ -97,7 +97,8 @@ func prepareDocumentSources(doc Document, group *ruleGroup) ([]preparedSource, b
 	}
 	truncated := false
 	lines := maskedLinesFor(doc)
-	var matrixLines, gradeLines, businessLines, otherLines []int
+	var matrixLines, gradeLines, businessLines, subsystemLines, otherLines []int
+	subsystem := subsystemSourceLines(doc, group)
 	var rationaleLines [2][]int
 	business := make(map[int]string)
 	for _, passage := range proof.loadBusinessPassages() {
@@ -117,6 +118,8 @@ func prepareDocumentSources(doc Document, group *ruleGroup) ([]preparedSource, b
 	}
 	for index, line := range doc.Lines {
 		switch {
+		case subsystem[index]:
+			subsystemLines = append(subsystemLines, index)
 		case doc.Kind == report && line.Matrix != nil:
 			matrixLines = append(matrixLines, index)
 		case flowContext[index] != "" || business[index] != "" && rationale[index] == 0:
@@ -131,7 +134,7 @@ func prepareDocumentSources(doc Document, group *ruleGroup) ([]preparedSource, b
 		}
 	}
 	for _, index := range slices.Concat(matrixLines, gradeLines, balancedProtectionRationale(rationaleLines),
-		businessLines, otherLines) {
+		businessLines, subsystemLines, otherLines) {
 		if remaining < 120 || len(sources)+len(derived) >= 480 {
 			truncated = true
 			break
@@ -141,6 +144,10 @@ func prepareDocumentSources(doc Document, group *ruleGroup) ([]preparedSource, b
 		entry := aiSource(len(sources)+1, doc, line.Location)
 		entry.Prompt.Text = text
 		entry.Prompt.BusinessSection = business[index]
+		if subsystem[index] {
+			entry.Prompt.BusinessSection = carriedBusiness
+			entry.subsystemCell = true
+		}
 		entry.Prompt.DataSection = flowContext[index]
 		if entry.Prompt.DataSection == reportDataCall {
 			entry.Prompt.BusinessSection = carriedBusiness

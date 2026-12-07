@@ -141,13 +141,15 @@ func evaluateFilingDateFields(out *evaluation, doc Document) {
 	var classification *value
 	withinDateScope, seenDateScope, pending := true, false, false
 	actual := actualProtectionLines(doc.Lines)
+	tables := filingCaptionNumbers(doc.Lines)
 	for index, line := range doc.Lines {
 		if actual[index].Text == "" {
 			continue
 		}
 		heading := fieldText(line.Text)
-		tableThree := filingDateSection.MatchString(heading)
-		if tableThree || otherFilingDateSection.MatchString(heading) {
+		number := tables[index]
+		tableThree := number == 3 || filingDateSection.MatchString(heading)
+		if number != 0 || tableThree || otherFilingDateSection.MatchString(heading) {
 			if pending {
 				checkFilingDatePair(out, classification, nil)
 			}

@@ -45,23 +45,12 @@ func verifySubsystemTableClaim(finding reviewFinding, index map[string]preparedS
 // 参数 doc 为保留 Word 表格坐标的报告原件。
 // 返回值 表头“子系统名称”正下方各数据行的名称及原文位置；表头未定位或没有坐标时为空。
 func reportSubsystemRows(doc Document) []value {
-	var rows []value
-	header, table, column := -1, 0, 0
-	for _, line := range doc.Lines {
-		cell := line.Structure
-		if cell == nil || cell.Table == 0 {
-			continue
-		}
-		if header < 0 {
-			if comparable(fieldText(line.Text)) == "子系统名称" {
-				header, table, column = cell.Row, cell.Table, cell.Column
-			}
-			continue
-		}
-		if cell.Table != table || cell.Row <= header || cell.Column != column {
-			continue
-		}
-		if text := fieldText(line.Text); filled(text) {
+	_, data := subsystemTableRows(doc.Lines)
+	rows := make([]value, 0, len(data))
+	for _, row := range data {
+		if len(row.name) != 0 {
+			line := doc.Lines[row.name[0]]
+			text := fieldText(line.Text)
 			rows = append(rows, value{text: text, source: filingLineEvidence(doc, line, text)})
 		}
 	}

@@ -638,7 +638,7 @@ func filingSupervisorDepartments(doc Document) []string {
 // 参数 lines 为备案表正文，headings 为可提供部门全称的栏目。
 // 返回值 与部门栏目同段或紧随标签的实填；表一范围不唯一时为空。
 func legacySupervisorDepartments(lines []Line, headings string) []string {
-	captions := legacyFormCaptions(lines)
+	captions := filingFormCaptions(lines)
 	var body []Line
 	for i, caption := range captions {
 		if caption.number != 1 {
@@ -651,7 +651,7 @@ func legacySupervisorDepartments(lines []Line, headings string) []string {
 		if i+1 < len(captions) {
 			end = captions[i+1].at
 		}
-		body = lines[caption.at+1 : end]
+		body = lines[caption.end+1 : end]
 	}
 	var departments []string
 	for _, heading := range strings.Split(headings, "|") {

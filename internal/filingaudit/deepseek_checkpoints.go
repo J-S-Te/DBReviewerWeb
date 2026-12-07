@@ -36,6 +36,11 @@ func (d *DeepSeek) checkpointKeys(docs []Document, unit Unit) (string, []string,
 	if err == nil && d.config.ObjectScopedSources {
 		common, err = fingerprint(common, "object-scoped-sources-v1")
 	}
+	if err == nil && slices.ContainsFunc(docs, func(doc Document) bool {
+		return doc.Kind == report && len(reportSubsystemRows(doc)) != 0
+	}) {
+		common, err = fingerprint(common, "r03-subsystem-row-receipts-v1")
+	}
 	if err != nil {
 		return "", nil, err
 	}
