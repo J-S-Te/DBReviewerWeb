@@ -164,6 +164,7 @@ func AuditCoverage(docs []Document, batch BatchResult, checks []Result, finished
 		coverage.Subchecks = append(coverage.Subchecks, batch.Coverage.Subchecks...)
 	}
 	coverage.Subchecks = append(coverage.Subchecks, subsystemRowCoverage(docs, checks)...)
+	coalesceSemanticDateCoverage(coverage, docs)
 	recordRequiredFieldGaps(coverage)
 	recordWindowDutyGaps(coverage, coverage.WindowLedger)
 	if !finished {

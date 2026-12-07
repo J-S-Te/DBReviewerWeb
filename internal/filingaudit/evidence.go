@@ -54,6 +54,17 @@ type Line struct {
 // Unit 是业务名录中的在册责任单位。
 type Unit struct {
 	Name, Code, District string
+	DirectoryUnbound     bool `json:"directoryUnbound,omitempty"`
+}
+
+// directoryName 用途 只返回已绑定的审核名录名称。
+// 参数 无，接收者为当前办件的单位上下文。
+// 返回值 已绑定名称；只有案卷登记名称时为空。
+func (u Unit) directoryName() string {
+	if u.DirectoryUnbound {
+		return ""
+	}
+	return u.Name
 }
 
 // Evidence 返回可打开原件的定位和实际命中的文字。
@@ -135,7 +146,7 @@ func redactEvidence(ref Evidence) Evidence {
 
 // Result 保存一条规则的独立结论、理由和出处。
 type Result struct {
-	structuredOnly bool
+	structuredOnly      bool
 	RuleID              string               `json:"ruleId"`
 	Status              string               `json:"status"`
 	Message             string               `json:"message"`

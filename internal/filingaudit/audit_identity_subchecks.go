@@ -116,7 +116,7 @@ func evaluateIdentityField(doc Document, spec identityFieldSpec, unit Unit) eval
 	items := []value{{text: readings[0].text, source: outcome.Evidence[0]}}
 	switch spec.field {
 	case "unit":
-		outcome.matchDirectory("单位名称", items, unit.Name, comparable)
+		outcome.matchDirectory("单位名称", items, unit.directoryName(), comparable)
 	case "credit":
 		compareFilingCreditCode(&outcome, items, unit.Code)
 	case "district_code":

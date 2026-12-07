@@ -82,10 +82,10 @@ func (s *Service) FilingAuditUnit(ctx context.Context, id string) (filingaudit.U
 	err := s.db.QueryRow(ctx, `SELECT COALESCE(NULLIF(u.name,''), NULLIF(c.directory_snapshot#>>'{unit,name}',''),
 			NULLIF(c.organization_name,''),''),
 		COALESCE(NULLIF(u.code,''), c.directory_snapshot#>>'{unit,code}',''),
-		COALESCE(u.district,'')
+		COALESCE(u.district,''), u.id IS NULL AND COALESCE(c.directory_snapshot#>>'{unit,id}','')=''
 		FROM business_cases c LEFT JOIN directory_parties u ON u.id=c.directory_unit_id AND u.kind='unit'
 		WHERE c.id=$1 AND c.kind='filing' AND c.discarded_at IS NULL`, id).
-		Scan(&unit.Name, &unit.Code, &unit.District)
+		Scan(&unit.Name, &unit.Code, &unit.District, &unit.DirectoryUnbound)
 	return unit, err
 }
 

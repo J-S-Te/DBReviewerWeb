@@ -338,8 +338,11 @@ func semanticJudgment(spec checkpointRegistration, item aiItem, job semanticJob,
 		raw.Text = "已定位原件法定要素的实填空格"
 	}
 	item.Message = "已核对本检查点的原件依据"
-	if item.Status == "fail" {
+	switch item.Status {
+	case "fail":
 		item.Message = "缺失法定要素，已定位实填空格"
+	case "manual":
+		item.Message = "已返回检查回执，原文或适用性仍需复核"
 	}
 	if job.compact {
 		for i := range item.Evidence {
@@ -353,6 +356,9 @@ func semanticJudgment(spec checkpointRegistration, item aiItem, job semanticJob,
 		}
 	}
 	result := verifiedAIItem(item, index)
+	if job.compact && result.Status == "manual" && result.Message == "已核对本检查点的原件依据" {
+		result.Message = "已返回检查回执，原文或适用性仍需复核"
+	}
 	if result.Status == "fail" && !slices.ContainsFunc(result.findings, func(finding reviewFinding) bool {
 		return finding.Kind == "defect" || finding.Kind == "cross_defect"
 	}) {
