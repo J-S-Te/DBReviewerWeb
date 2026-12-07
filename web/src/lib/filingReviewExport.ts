@@ -6,7 +6,7 @@ import {
 import type {
   FilingAuditCoverage, FilingAuditIssue, FilingRuleEvidence, FilingRuleReview,
 } from './domain.ts'
-import { issueReviewCitations } from './filingReviewEvidence.ts'
+import { issueReviewCitations, sameFilingCitationPosition } from './filingReviewEvidence.ts'
 import type { reviewRows } from './filingReviewEvidence.ts'
 
 type ExportRow = ReturnType<typeof reviewRows>[number]
@@ -40,7 +40,7 @@ export function buildFilingReviewDownload(rows: readonly ExportRow[], unassigned
   const compact = subchecks.some(item => item.key.startsWith('core_')) ||
     gaps.some(gap => gap.subcheckKey && gap.subcheckScopeKey)
   const passed = subchecks.filter(item => item.status === 'checked')
-  const issues = [...rows.flatMap(row => row.issues), ...unassigned].filter(issue =>
+  const issues = mergeExportIssues([...rows.flatMap(row => row.issues), ...unassigned]).filter(issue =>
     issue.review || !matchesDateSubcheck(issue, subchecks) &&
       (issue.source !== 'summary' || !passed.some(item =>
         item.ruleId === issue.ruleId && item.message && equalNote(item.message, issue.message))))
@@ -180,8 +180,36 @@ function matchesGapIssue(gap: ExportGap, issue: FilingAuditIssue) {
  * 返回值 可以由同一原件位置代表时为真。
  */
 function sameEvidenceRange(left: readonly FilingRuleEvidence[] = [], right: readonly FilingRuleEvidence[] = []) {
-  return !left.length && !right.length || left.some(a => right.some(b => a.attachmentId === b.attachmentId &&
-    a.fileName === b.fileName && a.scopeId === b.scopeId && a.location === b.location))
+  return !left.length && !right.length || left.length > 0 && right.length > 0 &&
+    left.every(a => right.some(b => sameFilingCitationPosition(a, b))) &&
+    right.every(b => left.some(a => sameFilingCitationPosition(a, b)))
+}
+
+/**
+ * 用途 合并同一事实的重复机器批注并保留各处引文。
+ * 参数 issues 为规则和未归属区域中可见的问题。
+ * 返回值 按原顺序输出的问题。已有人工意见的记录独立保留。
+ */
+function mergeExportIssues(issues: readonly FilingAuditIssue[]) {
+  const positions = new Map<string, number>()
+  const merged: FilingAuditIssue[] = []
+  for (const issue of issues) {
+    const key = issue.review || issue.source === 'human' ? undefined : issue.occurrenceKey
+    const position = key ? positions.get(key) : undefined
+    const prior = position === undefined ? undefined : merged[position]
+    if (prior && position !== undefined) {
+      const main = issue.status === 'confirmed' && prior.status !== 'confirmed' ? issue : prior
+      merged[position] = {
+        ...main,
+        evidence: [...(prior.evidence ?? []), ...(issue.evidence ?? [])],
+        reviewLocations: [...(prior.reviewLocations ?? []), ...(issue.reviewLocations ?? [])],
+      }
+    } else {
+      if (key) positions.set(key, merged.length)
+      merged.push(issue)
+    }
+  }
+  return merged
 }
 
 /**

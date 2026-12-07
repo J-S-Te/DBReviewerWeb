@@ -69,3 +69,79 @@ func representedDateIssue(issue Issue, coverage *Coverage) bool {
 	}
 	return false
 }
+
+// reconcileSettledDateSummary 用途 纠正日期已核而旧规则摘要仍显示待核的结论。
+// 参数 check、coverage、docs 为当前规则、权威原子回执和同版原件。
+// 返回值 无。仅以同对象、有双边原据的回执替换旧待核结论。
+func reconcileSettledDateSummary(check *Result, coverage *Coverage, docs []Document) {
+	if check.RuleID != "classification_date" || check.Status != "manual" || coverage == nil {
+		return
+	}
+	objects := semanticObjects(docs)
+	if len(objects) == 0 {
+		return
+	}
+	isLegacy := func(line string) bool {
+		for _, field := range comparedDateFields {
+			if auditIssueTextKey(line) == auditIssueTextKey(
+				"已定位备案表实填"+field.label+"，报告的同对象、同口径日期仍待核对。") {
+				return true
+			}
+		}
+		return false
+	}
+	lines := protectionMessageLines(check.Message)
+	if !slices.ContainsFunc(lines, isLegacy) {
+		return
+	}
+	for _, object := range objects {
+		if !settledDateObject(object, coverage.Subchecks) {
+			return
+		}
+	}
+	check.Message = strings.Join(slices.DeleteFunc(lines, isLegacy), "\n")
+	if check.Message != "" || slices.ContainsFunc(check.findings, func(finding reviewFinding) bool {
+		return finding.Kind != "checked"
+	}) || slices.ContainsFunc(coverage.Subchecks, func(receipt AuditSubcheck) bool {
+		return receipt.RuleID == check.RuleID && receipt.Status != "checked" && receipt.Status != "not_applicable"
+	}) || slices.ContainsFunc(coverage.Gaps, func(gap CoverageGap) bool {
+		return gap.SubcheckRuleID == check.RuleID
+	}) {
+		return
+	}
+	check.Status, check.Message = "pass", "备案表与定级报告的定级时间和投入运行时间已核对。"
+	for _, receipt := range coverage.Subchecks {
+		if receipt.RuleID == check.RuleID && strings.HasPrefix(receipt.Key, "core_") {
+			check.Evidence = appendUniqueTopologyEvidence(check.Evidence, receipt.Evidence...)
+		}
+	}
+}
+
+// settledDateObject 用途 确认同一定级对象的两个日期职责都有双边原文回执。
+// 参数 object、receipts 为成对材料和本批日期回执。
+// 返回值 定级日期和投入运行日期均已核对且对应这两份附件时为真。
+func settledDateObject(object semanticObject, receipts []AuditSubcheck) bool {
+	if object.unresolved || len(object.documents) != 2 {
+		return false
+	}
+	filing, design := object.documents[0], object.documents[1]
+	for _, field := range comparedDateFields {
+		verified := slices.ContainsFunc(receipts, func(receipt AuditSubcheck) bool {
+			if receipt.Key != "core_"+field.id || receipt.Status != "checked" {
+				return false
+			}
+			var left, right bool
+			for _, ref := range receipt.Evidence {
+				if strings.TrimSpace(ref.Quote) != "" && ref.Location != "" {
+					left = left || ref.materialKey() == filing.materialKey()
+					right = right || ref.materialKey() == design.materialKey()
+				}
+			}
+			return left && right
+		})
+		if !verified {
+			return false
+		}
+	}
+	return true
+}

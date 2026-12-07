@@ -822,7 +822,7 @@ func (d *DeepSeek) requestFollowupGroup(ctx context.Context, file reviewedDocume
 			nameEvidenceReply = raw
 		}
 		return missing || invalidEvidence, validationErr
-	}, correctiveVisualFollowupPrompt, splitOnLength, repair)
+	}, correctiveVisualFollowupPrompt, splitOnLength, false, repair)
 	if err == nil && len(nameEvidenceReply) != 0 && hasInvalidReviewEvidence(results) {
 		if pending, ok := unpairedObjectNameComparison(nameEvidenceReply, sources,
 			forms[0].doc, file.doc, serverItems); ok {

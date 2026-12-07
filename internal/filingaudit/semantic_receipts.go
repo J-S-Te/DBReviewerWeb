@@ -174,7 +174,8 @@ func readSemanticFact(raw json.RawMessage, spec checkpointRegistration, job sema
 	}
 	citation := aiCitation{SourceID: fact.SourceID, Quote: fact.Quote}
 	src, quote, ok := semanticJobCitation(job, spec.RuleID, citation, index)
-	if !ok || !semanticFactSection(spec, src, job.sources, job.compact) {
+	if !ok || !semanticFactSection(spec, src, job.sources, job.compact) ||
+		job.compact && !semanticEvidenceSupports(spec, src, quote) {
 		return value{}, false
 	}
 	fact.Value = fieldText(fact.Value)
@@ -264,13 +265,27 @@ func semanticFactReceipt(spec checkpointRegistration, raw []json.RawMessage, job
 		return semanticReceipt{spec, result, true}, nil
 	}
 	var facts []value
+	invalid := false
 	for _, part := range raw {
 		fact, valid := readSemanticFact(part, spec, job, index)
 		if !valid {
-			return semanticReceipt{spec, result, false}, nil
+			invalid = true
+			continue
 		}
 		facts = append(facts, fact)
 		result.Evidence = append(result.Evidence, fact.source)
+	}
+	if refs := conflictingSemanticFacts(spec.CheckpointID, facts); len(refs) != 0 {
+		result.Message = contradictoryEvidenceMessage
+		result.findings = []reviewFinding{{
+			Kind: "pending", FindingType: contradictoryEvidenceFinding,
+			Field: spec.CheckpointID, CheckKey: spec.CheckpointID,
+			Text: result.Message, Evidence: refs,
+		}}
+		return semanticReceipt{spec, result, false}, facts
+	}
+	if invalid {
+		return semanticReceipt{spec, result, false}, facts
 	}
 	result.Status, result.Message = "pass", "已从本对象的实际原文核对字段"
 	if spec.CheckpointID == reportSubsystemRowField {
@@ -521,8 +536,8 @@ func semanticCitationsAllowed(spec checkpointRegistration, job semanticJob, cita
 ) bool {
 	kinds := make(map[string]bool)
 	for _, citation := range citations {
-		src, _, ok := semanticJobCitation(job, spec.RuleID, citation, index)
-		if !ok {
+		src, quote, ok := semanticJobCitation(job, spec.RuleID, citation, index)
+		if !ok || job.compact && !semanticEvidenceSupports(spec, src, quote) {
 			return false
 		}
 		if !isGlobalObjectID(src.Prompt.Metadata.ObjectID) {
