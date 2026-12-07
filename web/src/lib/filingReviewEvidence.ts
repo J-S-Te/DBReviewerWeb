@@ -213,17 +213,46 @@ export function wordPreviewParagraph(document: FilingTextDocument, number: numbe
 }
 
 /**
+ * 用途 为文字预览核实批注段落，转换旧 DOC 后以唯一原文引文修正历史段号。
+ * 参数 document、number、quote 为当前文字预览、批注原段号和引文。
+ * 返回值 可靠的当前段号，无法证明匹配时为空。
+ */
+export function wordTextCitationParagraph(document: FilingTextDocument, number: number, quote?: string) {
+  if (!/\.doc$/i.test(document.fileName)) return wordPreviewParagraph(document, number) === undefined ? undefined : number
+  const wanted = normalizeWordLayoutText(quote ?? '').replace(/…$/u, '')
+  if (!wanted) return
+  const matches = new Set<number>()
+  for (const section of document.sections) {
+    if (section.titleParagraph !== undefined && normalizeWordLayoutText(section.title).includes(wanted)) {
+      matches.add(section.titleParagraph)
+    }
+    section.paragraphs.forEach((paragraph, index) => {
+      const position = section.paragraphNumbers?.[index]
+      if (position !== undefined && normalizeWordLayoutText(paragraph).includes(wanted)) matches.add(position)
+    })
+  }
+  return matches.size === 1 ? matches.values().next().value : undefined
+}
+
+/**
  * 用途 将解析段号对应到 DOCX 正文章节或表格单元的渲染段落。
  * 参数 document 为带原始段号的文字，number 为批注段号，rendered 为版式中的段落文字。
  * 参数 options 提供实际渲染页、原文依据摘录和当前原件版本的书签位置。
  * 返回值 可可靠定位的版式段落索引，内容缺失或有歧义时为空。
  */
 export function wordLayoutParagraphIndex(document: FilingTextDocument, number: number, rendered: readonly string[],
-  options: { pages?: readonly (number | undefined)[]; quote?: string; anchorIndexes?: readonly number[] } = {},
+  options: { pages?: readonly (number | undefined)[]; quote?: string; anchorIndexes?: readonly number[]; convertedLegacy?: boolean } = {},
 ) {
   const anchors = options.anchorIndexes?.filter(index => index >= 0 && index < rendered.length) ?? []
   const wanted = normalizeWordLayoutText(options.quote ?? '').replace(/…$/u, '')
   const anchoredQuotes = wanted ? anchors.filter(index => normalizeWordLayoutText(rendered[index]!).includes(wanted)) : []
+  if (options.convertedLegacy) {
+    // 已发布的旧段号可能来自转换前，先用原文确认实际的版式段落。
+    if (!wanted) return
+    const matches = rendered.flatMap((text, index) =>
+      normalizeWordLayoutText(text).includes(wanted) ? [index] : [])
+    return matches.length === 1 ? matches[0] : undefined
+  }
   if (anchoredQuotes.length === 1) return anchoredQuotes[0]
   if (anchors.length > 1) return
   const anchor = anchors[0]

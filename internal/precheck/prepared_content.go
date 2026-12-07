@@ -14,7 +14,7 @@ import (
 	"grade-business/internal/privacy"
 )
 
-const preparedContentProtocol = "filing-prepared-content-v1"
+const preparedContentProtocol = "filing-prepared-content-v3"
 const preparedContentDomain = "filing-audit-prepared-content"
 const maxPreparedContentBytes = 64 << 20
 
@@ -51,8 +51,10 @@ RETURNING filing_id::text,revision,claim_token::text,materials
 `
 
 type preparedDocument struct {
-	Document filingaudit.Document
-	OCR      []filingaudit.TopologyText
+	Document   filingaudit.Document
+	OCR        []filingaudit.TopologyText
+	VisualGaps []filingaudit.CoverageGap `json:",omitempty"`
+	WordImages map[int][]string          `json:",omitempty"`
 }
 
 type preparedContent struct {
@@ -119,7 +121,17 @@ func (s *Service) prepareClaimedContent(ctx context.Context, claim preparationCl
 	}
 	payload := preparedContent{Unit: unit, Documents: make([]preparedDocument, 0, len(docs))}
 	for _, doc := range docs {
-		payload.Documents = append(payload.Documents, preparedDocument{Document: doc, OCR: doc.LocalTopologyText})
+		item := preparedDocument{Document: doc, OCR: doc.LocalTopologyText, VisualGaps: doc.VisualGaps}
+		for i, line := range doc.Lines {
+			if len(line.WordImages) == 0 {
+				continue
+			}
+			if item.WordImages == nil {
+				item.WordImages = make(map[int][]string)
+			}
+			item.WordImages[i] = line.WordImages
+		}
+		payload.Documents = append(payload.Documents, item)
 	}
 	raw, err := json.Marshal(payload)
 	if err != nil {
@@ -188,6 +200,13 @@ func (s *Service) readPreparedContent(ctx context.Context, id string, materials 
 	docs := make([]filingaudit.Document, 0, len(saved.Documents))
 	for _, item := range saved.Documents {
 		item.Document.LocalTopologyText = item.OCR
+		item.Document.VisualGaps = item.VisualGaps
+		for i, refs := range item.WordImages {
+			if i < 0 || i >= len(item.Document.Lines) {
+				return nil, filingaudit.Unit{}, errors.New("预提取图像位置与文档行不一致")
+			}
+			item.Document.Lines[i].WordImages = refs
+		}
 		docs = append(docs, item.Document)
 	}
 	return docs, saved.Unit, nil

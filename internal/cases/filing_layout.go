@@ -35,38 +35,27 @@ func writeFilingLayout(ctx context.Context, w http.ResponseWriter, source io.Rea
 		return
 	}
 	legacy := strings.EqualFold(path.Ext(input.name), ".doc")
-	var paragraphs []string
-	if legacy {
-		input, paragraphs, err = prepareLegacyFilingLayout(ctx, input)
-		if errors.Is(err, errFilingDOCUnavailable) {
-			httpx.Error(w, 503, "filing_layout_converter_unavailable", "当前服务未配置旧版 DOC 版式转换，请查看文字定位或下载原件。")
-			return
-		}
-	}
-	if err != nil || validateFilingLayout(input) != nil {
-		httpx.Error(w, 422, "filing_layout_unreadable", "无法读取 Word 版式，请查看文字定位或下载原件。")
+	normalized, size, cleanup, err := wordtext.OpenWordDOCX(ctx, input.name, input, input.size)
+	if errors.Is(err, wordtext.ErrDOCConverterUnavailable) {
+		httpx.Error(w, 503, "filing_layout_converter_unavailable", "当前服务未配置旧版 DOC 版式转换，请下载原件核对。")
 		return
 	}
-	if legacy || anchored {
-		var preview []byte
-		var prefix string
-		if legacy {
-			if !anchored {
-				paragraphs = nil
-			}
-			preview, prefix, err = wordtext.LegacyDOCXPreview(input, input.size, paragraphs)
-		} else {
-			preview, prefix, err = wordtext.AnchoredDOCX(input, input.size)
-		}
-		if legacy && err != nil {
-			httpx.Error(w, 422, "filing_layout_unreadable", "无法读取转换后的 Word 版式，请查看文字定位或下载原件。")
-			return
-		}
+	if err != nil {
+		httpx.Error(w, 422, "filing_layout_unreadable", "无法读取 Word 版式，请下载原件核对。")
+		return
+	}
+	defer cleanup()
+	input.ReaderAt, input.size = normalized, size
+	input.name = strings.TrimSuffix(input.name, path.Ext(input.name)) + ".docx"
+	if validateFilingLayout(input) != nil {
+		httpx.Error(w, 422, "filing_layout_unreadable", "无法读取 Word 版式，请下载原件核对。")
+		return
+	}
+	if anchored {
+		preview, prefix, err := wordtext.AnchoredDOCX(input, input.size)
 		if err == nil {
 			input.ReaderAt, input.size = bytes.NewReader(preview), int64(len(preview))
-			if prefix != "" {
-				w.Header().Set("X-Filing-Word-Anchor-Prefix", prefix)
-			}
+			w.Header().Set("X-Filing-Word-Anchor-Prefix", prefix)
 		}
 	}
 	if legacy {
