@@ -135,6 +135,7 @@ func redactEvidence(ref Evidence) Evidence {
 
 // Result 保存一条规则的独立结论、理由和出处。
 type Result struct {
+	structuredOnly bool
 	RuleID              string               `json:"ruleId"`
 	Status              string               `json:"status"`
 	Message             string               `json:"message"`

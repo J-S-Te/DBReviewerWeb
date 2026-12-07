@@ -79,7 +79,10 @@ func (s *Service) FilingAuditContent(ctx context.Context, id string, materials [
 // 返回值 审核输入中的单位名称、信用代码、行政区划及查询错误。
 func (s *Service) FilingAuditUnit(ctx context.Context, id string) (filingaudit.Unit, error) {
 	var unit filingaudit.Unit
-	err := s.db.QueryRow(ctx, `SELECT COALESCE(u.name,''),COALESCE(u.code,''),COALESCE(u.district,'')
+	err := s.db.QueryRow(ctx, `SELECT COALESCE(NULLIF(u.name,''), NULLIF(c.directory_snapshot#>>'{unit,name}',''),
+			NULLIF(c.organization_name,''),''),
+		COALESCE(NULLIF(u.code,''), c.directory_snapshot#>>'{unit,code}',''),
+		COALESCE(u.district,'')
 		FROM business_cases c LEFT JOIN directory_parties u ON u.id=c.directory_unit_id AND u.kind='unit'
 		WHERE c.id=$1 AND c.kind='filing' AND c.discarded_at IS NULL`, id).
 		Scan(&unit.Name, &unit.Code, &unit.District)

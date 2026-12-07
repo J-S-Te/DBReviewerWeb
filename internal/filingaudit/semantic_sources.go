@@ -20,7 +20,7 @@ type semanticObject struct {
 	unresolved bool
 }
 
-// semanticObjects 用途 按确定的编号或唯一名称配对已拆分的备案表和定级报告。
+// semanticObjects 用途 按唯一编号或名称与责任单位配对已拆分的备案表和定级报告。
 // 参数 docs 为当前快照中的独立物理材料范围。
 // 返回值 每个可确认对象或无法配对的独立材料范围。
 func semanticObjects(docs []Document) []semanticObject {
@@ -49,9 +49,9 @@ func semanticObjects(docs []Document) []semanticObject {
 // 返回值 带对象标识的材料组，歧义材料不可送模型。
 func semanticSingleObject(doc Document) semanticObject {
 	object := documentObjectIdentity(doc)
-	names, _ := valuesFor(reportedLevelFields(doc)["system"], comparable)
+	names, _ := valuesFor(coreObjectNames(doc), comparable)
 	ambiguous := hasAmbiguousObjectNumbers([]Document{doc}) || len(names) > 1 ||
-		object.id == "" || isGlobalObjectID(object.id)
+		(object.id == "" && len(names) != 1) || isGlobalObjectID(object.id)
 	digest := sha256.Sum256([]byte(fmt.Sprintf("%q/%q/%q", doc.AttachmentID, doc.FileName, doc.ScopeID)))
 	id := fmt.Sprintf("O%x", digest[:8])
 	return semanticObject{id: id, documents: []Document{doc}, unresolved: ambiguous}
@@ -86,19 +86,30 @@ func semanticPairedReport(doc Document, forms, reports []Document) Document {
 	return Document{}
 }
 
-// semanticSameObject 用途 用编号优先并检查唯一名称，避免单案的默认匹配推断。
-// 参数 first、second 为需要验证归属的两个原件范围。
-// 返回值 同一对象已由两侧内容验证时为真。
+// semanticSameObject 用途 以唯一编号或真实名称及责任单位确认同一对象。
+// 参数 first、second 为备案表与报告的不同物理材料。
+// 返回值 在材料不存在歧义且身份具备正面依据时为真。
 func semanticSameObject(first, second Document) bool {
 	if semanticSingleObject(first).unresolved || semanticSingleObject(second).unresolved {
 		return false
 	}
-	left, right := identityObjectNumber(first), identityObjectNumber(second)
-	if left != "" && right != "" {
-		return left == right
+	left, _ := valuesFor(reportedLevelFields(first)["object"], codeValue)
+	right, _ := valuesFor(reportedLevelFields(second)["object"], codeValue)
+	return len(left) == 1 && len(right) == 1 && left[0] == right[0] || semanticSameNamedUnit(first, second)
+}
+
+// semanticSameNamedUnit 用途 以两侧独立的名称与责任单位确认对象，编号差异留给字段核验。
+// 参数 first、second 为已经按物理范围拆分的双边材料。
+// 返回值 两个身份字段均唯一、有原文锚点且字面一致时为真。
+func semanticSameNamedUnit(first, second Document) bool {
+	leftName, _ := uniqueSemanticCoreValue(first, coreObjectNames(first), comparable)
+	rightName, _ := uniqueSemanticCoreValue(second, coreObjectNames(second), comparable)
+	if leftName == "" || leftName != rightName {
+		return false
 	}
-	leftName, rightName := documentObjectIdentity(first).name, documentObjectIdentity(second).name
-	return leftName != "" && leftName == rightName
+	leftUnit, _ := uniqueSemanticCoreValue(first, unitComparisonReadings(first), unitComparisonNameKey)
+	rightUnit, _ := uniqueSemanticCoreValue(second, unitComparisonReadings(second), unitComparisonNameKey)
+	return leftUnit != "" && leftUnit == rightUnit
 }
 
 var semanticReportHeadings = []string{
@@ -163,6 +174,9 @@ func semanticSectionCodes(doc Document) []string {
 			}
 			if n != 0 {
 				section = fmt.Sprintf("F%02d", n)
+			} else if title := comparable(line.Text); section == "COVER" &&
+				(title == "填表说明" || title == "填写说明") {
+				section = "INSTRUCTIONS"
 			}
 		} else if line.Structure == nil || line.Structure.Table == 0 {
 			if heading := semanticReportHeading(line.Text); heading != "" {
