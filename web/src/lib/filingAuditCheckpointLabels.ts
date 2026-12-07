@@ -208,7 +208,7 @@ const checkpointLabels: Readonly<Record<string, string>> = {
   filing_form_branch_materials_06_status: '表五第六项材料提交情况',
   filing_form_branch_materials_06_attachment: '表五第六项材料附件',
   core_object_name: '双边定级对象名称',
-  core_object_number: '双边定级对象编号',
+  core_object_number: '备案表表二 02 定级对象编号',
   core_classifying_unit: '双边定级责任单位',
   core_classification_date: '双边定级日期',
   core_commission_date: '双边投入运行时序',

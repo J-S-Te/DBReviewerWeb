@@ -188,6 +188,7 @@ func AuditCoverage(docs []Document, batch BatchResult, checks []Result, finished
 			continue
 		}
 		recordMaterialCoverage(coverage, doc, batch, checks)
+		consolidateTopologyTextAttention(coverage, doc)
 	}
 	return coverage
 }

@@ -79,6 +79,9 @@ func semanticCoreMatrix(object semanticObject) []AuditSubcheck {
 	out := make([]AuditSubcheck, 0, len(semanticCoreFields)+2)
 	scope := object.documents[0]
 	for _, field := range semanticCoreFields {
+		if field.key == "core_object_number" && scope.Kind != form {
+			continue
+		}
 		item := AuditSubcheck{RuleID: field.rule, Key: field.key, Title: field.title,
 			Status: "insufficient_evidence", Message: "待核实该字段的同对象双边原件及坐标"}
 		setFieldOccurrence(&item, scope, "")
@@ -338,6 +341,8 @@ func applySemanticCoreMatrix(checks []Result, matrix []AuditSubcheck, coverage *
 			result.Status = "fail"
 			result.CrossMaterial = entry.finding.Kind == "cross_defect"
 			result.findings = []reviewFinding{entry.finding}
+		case "not_applicable":
+			continue
 		case "insufficient_evidence":
 			result.Status = "manual"
 			coverage.recordGap(CoverageGap{AttachmentID: entry.target.AttachmentID, ScopeID: entry.target.ScopeID,

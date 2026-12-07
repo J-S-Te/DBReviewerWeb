@@ -143,8 +143,14 @@ func (d *DeepSeek) assessSemanticObject(ctx context.Context, object semanticObje
 					semanticCertificateSourceReady(*job, spec) {
 					return false
 				}
-				const reason = "证明附件内容需查看可读原件或已批准核验区域"
-				recordSemanticGap(batch.Coverage, *job, spec, GapKindVisualUnverified, reason)
+				reason := "请查看大数据平台备案证明原件，核对平台名称、保护等级和备案编号。"
+				if spec.CheckpointID == "cloud_certificate_content" {
+					gap := semanticCloudCertificateGap(*job, spec, batch.Materials)
+					batch.Coverage.recordGap(gap)
+					reason = gap.Reason
+				} else {
+					recordSemanticGap(batch.Coverage, *job, spec, GapKindVisualUnverified, reason)
+				}
 				job.local = append(job.local, semanticReceipt{spec: spec, result: Result{
 					RuleID: spec.RuleID, Status: "manual", Message: reason, structuredOnly: true,
 					CheckKeys: []string{spec.CheckpointID},
@@ -216,6 +222,15 @@ func (d *DeepSeek) planSemanticJobs(object semanticObject, sources []preparedSou
 				continue
 			}
 			if job.compact {
+				if spec.Trigger == onReportNumber {
+					continue
+				}
+				if spec.Trigger == onSupportPlatform {
+					if check, ok := independentSupportExemption(object, spec); ok {
+						job.localChecks = append(job.localChecks, check)
+						continue
+					}
+				}
 				if spec.CheckpointID == "report_construction_month" && !object.unresolved {
 					reportDoc := object.documents[len(object.documents)-1]
 					if check, missing := semanticConstructionMissing(reportDoc); missing {
