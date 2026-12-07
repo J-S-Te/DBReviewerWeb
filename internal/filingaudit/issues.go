@@ -480,7 +480,8 @@ func issuesForCheck(check Result) []Issue {
 		key := auditIssueTextKey(line)
 		if line == "" || skipIssueLine(line) || settledFilingCountLine(check.RuleID, line) ||
 			slices.ContainsFunc(check.findings, func(finding reviewFinding) bool {
-				return strings.Contains(line, finding.Text) || key == auditIssueTextKey(finding.Text)
+				original := strings.TrimSuffix(finding.Text, "；"+crossObjectReviewNote)
+				return strings.Contains(line, original) || key == auditIssueTextKey(original)
 			}) || seen[key] {
 			continue
 		}

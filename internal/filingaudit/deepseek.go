@@ -725,6 +725,7 @@ func verifiedAIItem(item aiItem, index map[string]preparedSource) Result {
 	result = guardAuditReviewScope(result)
 	result = guardTopologyAssetResult(result)
 	result = guardFilingCertificateStatus(guardUnusedBigData(result, index), index)
+	reconcileRejectedObjectSummary(&result)
 	if item.CheckKey != "" {
 		result.CheckKeys = []string{item.CheckKey}
 	} else {

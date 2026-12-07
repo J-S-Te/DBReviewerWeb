@@ -1,224 +1,309 @@
 package filingaudit
 
-import "strings"
+import (
+	"iter"
+	"maps"
+	"slices"
+	"strings"
+)
 
-// materialObjectKeys 用途 建立附件到定级对象编号（缺失时对象名称）的映射。
-// 参数 docs 为同批材料。
-// 返回值 可识别对象的附件键表；公共或无法识别的材料不进入映射。
-func materialObjectKeys(docs []Document) map[string]string {
-	keys := make(map[string]string, len(docs))
-	for _, doc := range docs {
-		fields := reportedLevelFields(doc)
-		key := ""
-		if values := fields["object"]; len(values) != 0 {
-			key = comparable(values[0].text)
-		}
-		if key == "" {
-			if values := fields["system"]; len(values) != 0 {
-				key = comparable(values[0].text)
-			}
-		}
-		if key != "" && doc.AttachmentID != "" {
-			keys[doc.AttachmentID] = key
-		}
+const ambiguousObjectOwner = "\x00"
+const crossObjectReviewNote = "引用包含其他定级对象材料或对象归属无法确认，已转人工复核。"
+
+type objectEvidenceIndex struct {
+	byMaterial   map[materialKey]string
+	byAttachment map[string]string
+	byName       map[string]string
+}
+
+type documentAuditObject struct{ id, name string }
+
+// materialObjectKeys 用途 按附件、成员和合订范围索引已识别的对象。
+// 参数 docs 为同版本批次已经解析的原件。
+// 返回值 对象索引，同附件有多对象时禁用仅附件标识的回退。
+func materialObjectKeys(docs []Document) objectEvidenceIndex {
+	keys := objectEvidenceIndex{byMaterial: make(map[materialKey]string, len(docs)),
+		byAttachment: make(map[string]string, len(docs)), byName: make(map[string]string, len(docs))}
+	objects := make([]documentAuditObject, len(docs))
+	for i, doc := range docs {
+		object := documentObjectIdentity(doc)
+		objects[i] = object
+		addObjectName(keys.byName, object)
+	}
+	for i, doc := range docs {
+		keys.add(doc.materialKey(), canonicalObjectOwner(objects[i].id, keys.byName))
 	}
 	return keys
 }
 
-// objectKeyForSubject 用途 把发现的对象标识匹配到本批唯一的定级对象键。
-// 参数 subject 为发现文本，keys 为本批对象键表。
-// 返回值 唯一匹配的对象键；空、未知或歧义时返回空字符串。
-func objectKeyForSubject(subject string, keys map[string]string) string {
-	normalized := comparable(strings.TrimSpace(subject))
-	if normalized == "" {
-		return ""
-	}
-	matched := ""
-	seen := make(map[string]bool, len(keys))
-	for _, key := range keys {
-		if seen[key] {
-			continue
-		}
-		seen[key] = true
-		if normalized == key || strings.Contains(normalized, key) || strings.Contains(key, normalized) {
-			if matched != "" && matched != key {
-				return ""
-			}
-			matched = key
-		}
-	}
-	return matched
-}
-
-// enforceObjectScopedFindings 用途 丢弃发现中来自其他定级对象的证据，缺证时降为待核。
-// 参数 checks 为终审规则结论，docs 为同批材料。
-// 返回值 无；只修改对象可识别且证据跨对象的发现。
-func enforceObjectScopedFindings(checks []Result, docs []Document) {
-	keys := materialObjectKeys(docs)
-	if len(keys) == 0 {
+// addObjectName 用途 记录对象名称与唯一对象标识的对应关系。
+// 参数 names 为同批名称索引，object 为已从原件读取的对象身份。
+// 返回值 无，同一名称有冲突时标为不可推断。
+func addObjectName(names map[string]string, object documentAuditObject) {
+	if object.name == "" || object.id == "" {
 		return
 	}
-	for index := range checks {
-		for findingIndex := range checks[index].findings {
-			finding := &checks[index].findings[findingIndex]
-			subject := objectKeyForSubject(finding.Subject, keys)
-			if subject == "" {
-				if strings.TrimSpace(finding.Subject) != "" {
-					continue
+	old := names[object.name]
+	switch {
+	case old == "" || old == object.name:
+		names[object.name] = object.id
+	case object.id != object.name && old != object.id:
+		names[object.name] = ambiguousObjectOwner
+	}
+}
+
+// canonicalObjectOwner 用途 用同名唯一编号统一有编号和仅有名称的同对象来源。
+// 参数 owner 为直接读取的身份，names 为同批名称索引。
+// 返回值 可以唯一对应的正式身份，或原身份、歧义标记。
+func canonicalObjectOwner(owner string, names map[string]string) string {
+	if matched := names[owner]; matched != "" {
+		return matched
+	}
+	return owner
+}
+
+// add 用途 登记来源归属并记录同一附件中的不同对象。
+// 参数 key 为原件范围，owner 为从该范围读取的对象标识。
+// 返回值 无。
+func (keys objectEvidenceIndex) add(key materialKey, owner string) {
+	if key.attachmentID == "" || isGlobalObjectID(owner) {
+		return
+	}
+	if old, exists := keys.byMaterial[key]; exists && old != owner {
+		if old != "" && owner != "" {
+			owner = ambiguousObjectOwner
+		}
+		if owner == "" {
+			owner = old
+		}
+	}
+	keys.byMaterial[key] = owner
+	if old, exists := keys.byAttachment[key.attachmentID]; exists && old != owner {
+		owner = ambiguousObjectOwner
+	}
+	keys.byAttachment[key.attachmentID] = owner
+}
+
+// evidenceOwner 用途 读取已核验引文的对象归属，优先使用完整材料范围。
+// 参数 ref 为已绑定原件的引文。
+// 返回值 对象标识、公共标识、存在歧义的标记或空值。
+func (keys objectEvidenceIndex) evidenceOwner(ref Evidence) string {
+	if globalPublicEvidence(ref) {
+		return "GLOBAL"
+	}
+	if owner, ok := keys.byMaterial[ref.materialKey()]; ok {
+		if owner == "" && keys.byAttachment[ref.AttachmentID] == ambiguousObjectOwner {
+			return ambiguousObjectOwner
+		}
+		return owner
+	}
+	owner, known := keys.byAttachment[ref.AttachmentID]
+	if known && (ref.ScopeID != "" || strings.Contains(ref.FileName, " / ")) {
+		return ambiguousObjectOwner
+	}
+	return owner
+}
+
+// objectKeyForSubject 用途 把发现的对象标识匹配到本批唯一对象。
+// 参数 subject 为返回的对象说明，owners 和 names 为已核的对象键和名称索引。
+// 返回值 唯一匹配的对象键，缺失或歧义时为空。
+func objectKeyForSubject(subject string, owners iter.Seq[string], names map[string]string) string {
+	text := comparable(subject)
+	if text == "" {
+		return ""
+	}
+	match := ""
+	conflict := false
+	for owner := range owners {
+		if owner == "" || owner == ambiguousObjectOwner || isGlobalObjectID(owner) {
+			continue
+		}
+		if text == owner {
+			return owner
+		}
+		if !strings.Contains(text, owner) && !strings.Contains(owner, text) {
+			continue
+		}
+		conflict = conflict || match != "" && match != owner
+		match = owner
+	}
+	if owner := names[text]; owner != "" {
+		if owner == ambiguousObjectOwner {
+			return ""
+		}
+		return owner
+	}
+	if conflict {
+		return ""
+	}
+	return match
+}
+
+// filterObjectReferences 用途 在有越对象或歧义出处时移除不能支持当前对象的证据。
+// 参数 refs 为待核对引用，ownerOf 读取单条来源归属，subject 为已匹配的目标对象，rejectMixed 表示未知主体是否拦截混合归属。
+// 返回值 可保留引用和是否发生对象范围冲突。
+func filterObjectReferences[T any](refs []T, ownerOf func(T) string, subject string, rejectMixed bool) ([]T, bool) {
+	first := subject
+	for _, ref := range refs {
+		owner := ownerOf(ref)
+		switch {
+		case owner == "" || isGlobalObjectID(owner):
+			continue
+		case subject == "" && !rejectMixed:
+			return refs, false
+		case owner == ambiguousObjectOwner || first != "" && first != owner:
+			kept := make([]T, 0, len(refs)-1)
+			for _, candidate := range refs {
+				key := ownerOf(candidate)
+				if isGlobalObjectID(key) || subject != "" && (key == subject || key == "") {
+					kept = append(kept, candidate)
 				}
-				// 主体缺失时仍禁止跨对象证据；仅保留公共单位信息。
-				distinct := make(map[string]bool, len(finding.Evidence))
-				for _, ref := range finding.Evidence {
-					if globalPublicEvidence(ref) {
-						continue
-					}
-					if key := keys[ref.AttachmentID]; key != "" {
-						distinct[key] = true
-					}
-				}
-				if len(distinct) <= 1 {
-					continue
-				}
-				kept := make([]Evidence, 0, len(finding.Evidence))
-				for _, ref := range finding.Evidence {
-					if globalPublicEvidence(ref) {
-						kept = append(kept, ref)
-					}
-				}
-				finding.Evidence = kept
-				finding.Kind = "pending"
-				finding.Text = strings.TrimRight(strings.TrimSpace(finding.Text), "。") +
-					"；引用包含多个定级对象材料，已丢弃并转人工复核。"
-				continue
 			}
-			kept := make([]Evidence, 0, len(finding.Evidence))
-			crossObject := false
-			for _, ref := range finding.Evidence {
-				material := keys[ref.AttachmentID]
-				if material == "" || material == subject || globalPublicEvidence(ref) {
-					kept = append(kept, ref)
-					continue
-				}
-				crossObject = true
+			return kept, true
+		default:
+			first = owner
+		}
+	}
+	return refs, false
+}
+
+// guardObjectFindings 用途 在终审发布链中限制结构化发现引用到自身对象范围。
+// 参数 checks 为本批规则结论，docs 为原件，strict 为是否拦截未知主体的混合引文。
+// 返回值 无，越界发现转为待核并保留可信原文。
+func guardObjectFindings(checks []Result, docs []Document, strict bool) {
+	keys := materialObjectKeys(docs)
+	for i := range checks {
+		for j := range checks[i].findings {
+			finding := &checks[i].findings[j]
+			subject := objectKeyForSubject(finding.Subject, maps.Values(keys.byMaterial), keys.byName)
+			keep, crossing := filterObjectReferences(finding.Evidence, keys.evidenceOwner, subject,
+				strict || strings.TrimSpace(finding.Subject) == "")
+			if crossing {
+				finding.Kind, finding.Evidence = "pending", keep
+				finding.Text = objectReviewMessage(finding.Text, crossObjectReviewNote)
 			}
-			if !crossObject {
-				continue
-			}
-			finding.Evidence = kept
-			// 任意越对象引用即视为违约：丢弃该证据并整体降为业务待核，不能凭剩余单边证据继续确证。
-			finding.Kind = "pending"
-			finding.Text = strings.TrimRight(strings.TrimSpace(finding.Text), "。") +
-				"；引用包含其他定级对象材料，已丢弃并转人工复核。"
+		}
+		reconcileRejectedObjectSummary(&checks[i])
+	}
+}
+
+// reconcileRejectedObjectSummary 用途 防止唯一的规则结论在对应的串台发现降级后继续显示通过或缺陷。
+// 参数 check 为包含独立发现的模型规则结果。
+// 返回值 无，独立缺陷或其他事项仍随原结果保留。
+func reconcileRejectedObjectSummary(check *Result) {
+	if check.Status != "fail" && check.Status != "pass" {
+		return
+	}
+	lines := protectionMessageLines(check.Message)
+	if len(lines) != 1 || slices.ContainsFunc(check.findings, func(finding reviewFinding) bool {
+		return finding.Kind == "defect" || finding.Kind == "cross_defect"
+	}) {
+		return
+	}
+	for _, finding := range check.findings {
+		original, rejected := strings.CutSuffix(finding.Text, "；"+crossObjectReviewNote)
+		if rejected && auditIssueTextKey(original) == auditIssueTextKey(lines[0]) {
+			check.Status, check.Message, check.Evidence = "manual", finding.Text, finding.Evidence
+			return
 		}
 	}
 }
 
-// documentObjectID 用途 读取材料的定级对象编号（缺失时对象名称），作为协议级对象标识。
-// 参数 doc 为已解析材料。
-// 返回值 规范化对象键；无法识别时为空。
+// enforceObjectScopedFindings 用途 为兼容的中间发现检查校验有已知对象或缺省主体的证据。
+// 参数 checks 为中间结论，docs 为同批原件。
+// 返回值 无，识别出的串台转待核。
+func enforceObjectScopedFindings(checks []Result, docs []Document) {
+	guardObjectFindings(checks, docs, false)
+}
+
+// documentObjectID 用途 读取材料的定级对象编号，缺失时以对象名称作为来源标识。
+// 参数 doc 为已解析且具备原件范围的材料。
+// 返回值 规范化对象键，无法识别时为空。
 func documentObjectID(doc Document) string {
+	return documentObjectIdentity(doc).id
+}
+
+// documentObjectIdentity 用途 从同一原件范围读取对象编号和无歧义的对象名称。
+// 参数 doc 为已解析且带范围标记的原件。
+// 返回值 对象身份，编号缺失时以唯一名称作为键。
+func documentObjectIdentity(doc Document) documentAuditObject {
 	fields := doc.proof.loadFields()
 	if fields == nil {
 		fields = reportedLevelFields(doc)
 	}
+	var object documentAuditObject
+	for _, value := range fields["system"] {
+		name := comparable(value.text)
+		if name == "" {
+			continue
+		}
+		if object.name != "" && object.name != name {
+			object.name = ""
+			break
+		}
+		object.name = name
+	}
+	object.id = object.name
 	if values := fields["object"]; len(values) != 0 {
 		if key := comparable(values[0].text); key != "" {
-			return key
+			object.id = key
 		}
 	}
-	if values := fields["system"]; len(values) != 0 {
-		return comparable(values[0].text)
-	}
-	return ""
+	return object
 }
 
-// scopeEvidenceByObject 用途 按发现对象丢弃来自其他对象来源的引文。
-// 参数 subject 为发现对象标识，evidence 为已校验证据，index 为请求来源表。
-// 返回值 过滤后的证据及是否发生丢弃；对象无法唯一识别时原样返回。
+// scopeEvidenceByObject 用途 兼容地按已知对象过滤已经核验、或由规则补入的原文。
+// 参数 subject 为发现主体，evidence 为已核验引文，index 为请求来源索引。
+// 返回值 仍可用的引文及是否丢弃了越界引用。
 func scopeEvidenceByObject(subject string, evidence []Evidence, index map[string]preparedSource) ([]Evidence, bool) {
-	keys := make(map[string]string, len(index))
+	keys := objectEvidenceIndex{byMaterial: make(map[materialKey]string), byAttachment: make(map[string]string)}
 	for _, source := range index {
-		if source.Prompt.ObjectID != "" && source.Ref.AttachmentID != "" {
-			keys[source.Ref.AttachmentID] = source.Prompt.ObjectID
-		}
+		keys.add(source.Ref.materialKey(), source.Prompt.ObjectID)
 	}
-	if len(keys) == 0 {
-		return evidence, false
-	}
-	subjectKey := objectKeyForSubject(subject, keys)
-	if subjectKey == "" {
-		return evidence, false
-	}
-	kept := make([]Evidence, 0, len(evidence))
-	dropped := false
-	for _, ref := range evidence {
-		key := keys[ref.AttachmentID]
-		if key == "" || key == subjectKey {
-			kept = append(kept, ref)
-			continue
-		}
-		dropped = true
-	}
-	return kept, dropped
+	target := objectKeyForSubject(subject, maps.Values(keys.byMaterial), nil)
+	return filterObjectReferences(evidence, keys.evidenceOwner, target, false)
 }
 
-// enforceObjectScopedIssues 用途 在问题卡发布前丢弃来自其他定级对象的证据，越引用即整体降待核。
-// 参数 issues 为已归并问题，docs 为同批材料。
-// 返回值 对象可识别且存在跨对象引用的已被降级；其他问题原样保留。
-func enforceObjectScopedIssues(issues []Issue, docs []Document) []Issue {
+// guardObjectIssues 用途 在问题发布时拦截串台证据并标注需要复核的事项。
+// 参数 issues 为本次生成的问题，docs 为同版本原件，strict 为是否拒绝未知主体的混合引文。
+// 返回值 合法证据已保留、越界问题已降级的问题列表。
+func guardObjectIssues(issues []Issue, docs []Document, strict bool) []Issue {
 	keys := materialObjectKeys(docs)
-	if len(keys) == 0 {
-		return issues
-	}
-	for index := range issues {
-		issue := &issues[index]
-		subject := objectKeyForSubject(issue.Subject, keys)
-		if subject == "" {
-			if strings.TrimSpace(issue.Subject) != "" {
-				continue
-			}
-			// 主体缺失时仍禁止跨对象证据；仅保留公共单位信息。
-			distinct := make(map[string]bool, len(issue.Evidence))
-			for _, ref := range issue.Evidence {
-				if globalPublicEvidence(ref) {
-					continue
-				}
-				if key := keys[ref.AttachmentID]; key != "" {
-					distinct[key] = true
-				}
-			}
-			if len(distinct) <= 1 {
-				continue
-			}
-			kept := make([]Evidence, 0, len(issue.Evidence))
-			for _, ref := range issue.Evidence {
-				if globalPublicEvidence(ref) {
-					kept = append(kept, ref)
-				}
-			}
-			issue.Evidence = kept
-			issue.Kind, issue.Status = "pending", "pending"
-			issue.Message = strings.TrimRight(strings.TrimSpace(issue.Message), "。") +
-				"；引用包含多个定级对象材料，已丢弃并转人工复核。"
-			continue
+	for i := range issues {
+		issue := &issues[i]
+		subject := objectKeyForSubject(issue.Subject, maps.Values(keys.byMaterial), keys.byName)
+		keep, crossing := filterObjectReferences(issue.Evidence, keys.evidenceOwner, subject,
+			strict || strings.TrimSpace(issue.Subject) == "")
+		if crossing {
+			issue.Kind, issue.Status, issue.Evidence = "pending", "pending", keep
+			issue.Message = objectReviewMessage(issue.Message, crossObjectReviewNote)
 		}
-		kept := make([]Evidence, 0, len(issue.Evidence))
-		crossObject := false
-		for _, ref := range issue.Evidence {
-			material := keys[ref.AttachmentID]
-			if material == "" || material == subject || globalPublicEvidence(ref) {
-				kept = append(kept, ref)
-				continue
+		if strict && len(issue.ReviewLocations) != 0 {
+			if crossing && subject == "" {
+				// 复核入口也不能把已拒绝的对象证据带回问题卡。
+				issue.ReviewLocations = nil
+			} else if subject != "" {
+				issue.ReviewLocations, _ = filterObjectReferences(issue.ReviewLocations,
+					func(ref IssueReviewLocation) string { return keys.evidenceOwner(ref.Evidence) }, subject, true)
 			}
-			crossObject = true
 		}
-		if !crossObject {
-			continue
-		}
-		issue.Evidence = kept
-		issue.Kind, issue.Status = "pending", "pending"
-		issue.Message = strings.TrimRight(strings.TrimSpace(issue.Message), "。") +
-			"；引用包含其他定级对象材料，已丢弃并转人工复核。"
 	}
 	return issues
+}
+
+// enforceObjectScopedIssues 用途 为兼容的中间问题检查保留未能匹配的旧主体说明。
+// 参数 issues 为中间问题，docs 为同批材料。
+// 返回值 已降级可识别越界问题的列表。
+func enforceObjectScopedIssues(issues []Issue, docs []Document) []Issue {
+	return guardObjectIssues(issues, docs, false)
+}
+
+// objectReviewMessage 用途 在保留原发现内容时补充一次对象歧义说明。
+// 参数 message 为原说明，reason 为应追加的具体原因。
+// 返回值 带复核原因的说明。
+func objectReviewMessage(message, reason string) string {
+	if strings.Contains(message, reason) {
+		return message
+	}
+	return strings.TrimRight(strings.TrimSpace(message), "。") + "；" + reason
 }
