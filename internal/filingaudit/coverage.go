@@ -164,6 +164,7 @@ func AuditCoverage(docs []Document, batch BatchResult, checks []Result, finished
 		coverage.Subchecks = append(coverage.Subchecks, batch.Coverage.Subchecks...)
 	}
 	coverage.Subchecks = append(coverage.Subchecks, subsystemRowCoverage(docs, checks)...)
+	coverage.Subchecks = coalesceCheckedInterconnection(coverage.Subchecks)
 	coalesceSemanticDateCoverage(coverage, docs)
 	recordRequiredFieldGaps(coverage)
 	recordWindowDutyGaps(coverage, coverage.WindowLedger)
@@ -254,6 +255,9 @@ func recordMaterialCoverage(coverage *Coverage, doc Document, batch BatchResult,
 				// 已批准区域自己的缺口包含可操作坐标，来源图像的定位不再重复记一次。
 				continue
 			}
+			if check.RuleID == "assets" && topologyTextGapRepresented(coverage, doc, ref.Location) {
+				continue
+			}
 			coverage.addKind(GapKindVisualUnverified, doc, ref.Location, missingImageCoverageReason(doc, ref.Location, check.RuleID),
 				check.RuleID, ref.VisualRegionID)
 		}
@@ -269,6 +273,20 @@ func recordMaterialCoverage(coverage *Coverage, doc Document, batch BatchResult,
 		}
 		coverage.addKind(GapKindVisualUnverified, doc, image.Location, approvedImageCoverageReason, image.RuleID, region)
 	}
+}
+
+// topologyTextGapRepresented 用途 避免已核图中文字重复生成通用待核；真正的视觉职责由报告专属子项承接。
+// 参数 coverage、doc、location 为同一批次、同一报告和图像位置。
+// 返回值 只有当前图已通过文字核对且仍有本报告的拓扑范围待核时为真。
+func topologyTextGapRepresented(coverage *Coverage, doc Document, location string) bool {
+	return slices.ContainsFunc(coverage.Subchecks, func(item AuditSubcheck) bool {
+		return item.Key == topologyOCRCheck && item.Status == "checked" &&
+			slices.ContainsFunc(item.Evidence, func(ref Evidence) bool {
+				return ref.materialKey() == doc.materialKey() && ref.Location == location && isTopologyOCRHint(ref)
+			})
+	}) && slices.ContainsFunc(coverage.Gaps, func(gap CoverageGap) bool {
+		return gap.SubcheckKey == "report_topology_scope" && gap.SubcheckScopeKey == fieldSubcheckScope(doc, "")
+	})
 }
 
 const (

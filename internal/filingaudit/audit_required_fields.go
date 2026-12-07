@@ -192,7 +192,7 @@ func recordRequiredFieldGaps(coverage *Coverage) {
 		if check.Status == "execution_failed" && check.Message != "" {
 			reason = check.Title + "：" + check.Message
 		} else if strings.HasPrefix(check.Key, filingTableCountPrefix) || check.Key == reportConclusionNameField ||
-			check.Key == filingUnitNameSpec.key {
+			check.Key == filingUnitNameSpec.key || check.Key == filingBranchPrefix+"grading_09_status" {
 			reason = check.Message
 		}
 		coverage.recordGap(CoverageGap{Kind: GapKindFieldUnverified, AttachmentID: target.AttachmentID, FileName: target.FileName,

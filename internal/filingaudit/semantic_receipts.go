@@ -26,6 +26,26 @@ type semanticReply struct {
 type semanticQuote struct {
 	BlockID    string `json:"block_id"`
 	ExactQuote string `json:"exact_quote"`
+	SourceID   string `json:"sourceId"`
+	Quote      string `json:"quote"`
+}
+
+// citation 用途 接受严格协议和旧回包中的等价引文字段。
+// 参数 无，接收者为一条模型引文。
+// 返回值 供统一原文验证的引文；两套字段冲突时返回空引用。
+func (ref semanticQuote) citation() aiCitation {
+	if ref.BlockID != "" && ref.SourceID != "" && ref.BlockID != ref.SourceID ||
+		ref.ExactQuote != "" && ref.Quote != "" && ref.ExactQuote != ref.Quote {
+		return aiCitation{}
+	}
+	id, text := ref.BlockID, ref.ExactQuote
+	if id == "" {
+		id = ref.SourceID
+	}
+	if text == "" {
+		text = ref.Quote
+	}
+	return aiCitation{SourceID: id, Quote: text}
 }
 
 type semanticModelFinding struct {
@@ -45,12 +65,12 @@ type semanticModelItem struct {
 func (item semanticModelItem) legacyItem() aiItem {
 	result := item.aiItem
 	for _, ref := range item.Evidence {
-		result.Evidence = append(result.Evidence, aiCitation{SourceID: ref.BlockID, Quote: ref.ExactQuote})
+		result.Evidence = append(result.Evidence, ref.citation())
 	}
 	for _, candidate := range item.Findings {
 		finding := candidate.aiFinding
 		for _, ref := range candidate.Evidence {
-			finding.Evidence = append(finding.Evidence, aiCitation{SourceID: ref.BlockID, Quote: ref.ExactQuote})
+			finding.Evidence = append(finding.Evidence, ref.citation())
 		}
 		result.Findings = append(result.Findings, finding)
 	}
@@ -295,14 +315,26 @@ func semanticHasFact(facts []value, refs []Evidence) bool {
 func semanticJudgment(spec checkpointRegistration, item aiItem, job semanticJob,
 	index map[string]preparedSource,
 ) Result {
-	manual := Result{RuleID: spec.RuleID, Status: "manual", Message: "缺少符合本对象和本检查点的模型回执",
+	manual := Result{RuleID: spec.RuleID, Status: "manual", Message: "请核对原件是否明确记载本检查项所需内容。",
 		CheckKeys: []string{spec.CheckpointID}}
+	if job.compact && spec.CheckpointID == "report_topology_scope" {
+		manual.Message = "请查看拓扑原图，核对设备连线与网络边界。"
+	}
 	if item.RuleID != spec.RuleID || item.CheckKey != spec.CheckpointID {
 		return manual
 	}
 	if spec.RuleID == "classification_date" || spec.RuleID == "responsible_person" ||
 		spec.RuleID == "object_number" {
 		return manual
+	}
+	if job.compact {
+		switch strings.ToLower(strings.TrimSpace(item.Status)) {
+		case "pass", "passed", "checked", "no_conflict", "通过", "无冲突", "一致":
+			item.Status = "pass"
+		}
+		if item.Status == "pass" && !compatiblePositiveEvidence(spec, job, &item, index) {
+			return manual
+		}
 	}
 	for _, finding := range item.Findings {
 		if finding.Field != spec.CheckpointID || finding.CheckKey != spec.CheckpointID ||
@@ -342,7 +374,7 @@ func semanticJudgment(spec checkpointRegistration, item aiItem, job semanticJob,
 	case "fail":
 		item.Message = "缺失法定要素，已定位实填空格"
 	case "manual":
-		item.Message = "已返回检查回执，原文或适用性仍需复核"
+		item.Message = manual.Message
 	}
 	if job.compact {
 		for i := range item.Evidence {
@@ -357,7 +389,7 @@ func semanticJudgment(spec checkpointRegistration, item aiItem, job semanticJob,
 	}
 	result := verifiedAIItem(item, index)
 	if job.compact && result.Status == "manual" && result.Message == "已核对本检查点的原件依据" {
-		result.Message = "已返回检查回执，原文或适用性仍需复核"
+		result.Message = manual.Message
 	}
 	if result.Status == "fail" && !slices.ContainsFunc(result.findings, func(finding reviewFinding) bool {
 		return finding.Kind == "defect" || finding.Kind == "cross_defect"
@@ -375,6 +407,29 @@ func semanticJudgment(spec checkpointRegistration, item aiItem, job semanticJob,
 		}
 	}
 	return result
+}
+
+// compatiblePositiveEvidence 用途 兼容旧通过回包把正面引文放在检查发现中。
+// 参数 spec、job、item、index 为当前职责、原件范围、回包及已发送出处。
+// 返回值 显式通过且未夹带负面发现时为真；原文、对象及文种由统一验证继续核验。
+func compatiblePositiveEvidence(spec checkpointRegistration, job semanticJob, item *aiItem,
+	index map[string]preparedSource,
+) bool {
+	for _, finding := range item.Findings {
+		if finding.Kind != "checked" || (finding.Field != "" && finding.Field != spec.CheckpointID) ||
+			(finding.CheckKey != "" && finding.CheckKey != spec.CheckpointID) ||
+			!semanticCitationsAllowed(spec, job, finding.Evidence, index) {
+			return false
+		}
+		item.Evidence = append(item.Evidence, finding.Evidence...)
+	}
+	item.Findings = nil
+	if spec.CheckpointID == "report_topology_scope" {
+		return slices.ContainsFunc(item.Evidence, func(cite aiCitation) bool {
+			return topologyImageObservation(index[cite.SourceID].Ref)
+		})
+	}
+	return true
 }
 
 // semanticEmptyField 用途 只允许完整原件结构中确有空值的候选形成缺项。

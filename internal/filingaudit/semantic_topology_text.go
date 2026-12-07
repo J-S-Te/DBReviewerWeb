@@ -15,7 +15,7 @@ func semanticTopologyTextReceipt(spec checkpointRegistration, job semanticJob, i
 		Message: "拓扑图 OCR 标签与报告正文暂未找到同名对应，需核对原件"}
 	var preferred []preparedSource
 	for _, ref := range item.Evidence {
-		cite := aiCitation{SourceID: ref.BlockID, Quote: ref.ExactQuote}
+		cite := ref.citation()
 		if source, _, ok := semanticJobCitation(job, spec.RuleID, cite, index); ok {
 			preferred = append(preferred, source)
 		}
