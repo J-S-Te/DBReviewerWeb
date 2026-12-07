@@ -260,7 +260,7 @@ func evaluateUnitInformation(out *evaluation, in auditInput) {
 		names = a["unit"]
 	}
 	out.matchDirectory("单位名称", names, in.unit.directoryName(), comparable)
-	compareFilingCreditCode(out, a["credit"], in.unit.Code)
+	compareFilingCreditCode(out, a["credit"], in.unit)
 	districtCodeCheck(out, a["district_code"])
 	affiliationCheck(out, a["relation"])
 }

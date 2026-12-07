@@ -92,7 +92,14 @@ type WordEvidenceAnchor struct {
 
 // PDFEvidenceAnchor 是同版本原件的物理页和 PDF 用户坐标矩形。
 type PDFEvidenceAnchor struct {
-	Page int        `json:"page"`
+	Page       int                         `json:"page"`
+	BBox       [4]float64                  `json:"bbox"`
+	Normalized PDFNormalizedEvidenceAnchor `json:"normalized,omitzero"`
+}
+
+// PDFNormalizedEvidenceAnchor 使用左上角为原点，按页宽高归一为 [ymin,xmin,ymax,xmax]。
+type PDFNormalizedEvidenceAnchor struct {
+	Page int        `json:"page_num"`
 	BBox [4]float64 `json:"bbox"`
 }
 

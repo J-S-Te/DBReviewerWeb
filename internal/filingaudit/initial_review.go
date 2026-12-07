@@ -23,7 +23,7 @@ func initialAuditReview(docs []Document, plan []AuditSubcheck, prepared bool) (*
 	var matrix []AuditSubcheck
 	if prepared {
 		for _, object := range semanticObjects(docs) {
-			matrix = append(matrix, semanticCoreMatrix(object)...)
+			matrix = append(matrix, semanticCoreMatrixWithDatePolicy(object, true)...)
 		}
 		for _, doc := range docs {
 			if doc.Kind == form || doc.Kind == report {

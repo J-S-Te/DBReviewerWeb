@@ -3,6 +3,8 @@ package filingaudit
 import (
 	"slices"
 	"strings"
+
+	"grade-business/internal/creditcode"
 )
 
 type checkpointState string
@@ -152,8 +154,7 @@ func finishCreditCodeFormat(check *AuditSubcheck, raw string) {
 	if !filled(code) {
 		return
 	}
-	const alphabet = "0123456789ABCDEFGHJKLMNPQRTUWXY"
-	if len(code) == 18 && strings.IndexFunc(code, func(r rune) bool { return !strings.ContainsRune(alphabet, r) }) == -1 {
+	if creditcode.ValidCharacters(code) {
 		return
 	}
 	const message = "表一 02 统一社会信用代码应为 18 位规定字符"

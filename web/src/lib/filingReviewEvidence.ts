@@ -21,6 +21,8 @@ export interface WordEvidenceTarget {
   paragraph?: number
   page?: number
   pdfBBox?: [number, number, number, number]
+  pdfNormalizedBBox?: [number, number, number, number]
+  wordCell?: { table: number; row: number; column: number }
   quote?: string
   pictureName?: string
   reviewRange?: boolean
@@ -170,9 +172,9 @@ export function wordEvidenceTarget(evidence: FilingRuleEvidence, attachments: At
   const anchored = evidence.wordAnchor?.paragraph
   const found = anchored !== undefined && Number.isSafeInteger(anchored) && anchored > 0
     ? anchored : Number(position.exec(evidence.location)?.[1])
-  const paragraph = found > 0 && (!evidence.kind || image || embeddedProof) &&
-    (attachment.kind !== 'filing_package' || member) && canPreviewWord(attachment, member) ? found : undefined
-  const pictureName = image && paragraph
+  const word = (attachment.kind !== 'filing_package' || member) && canPreviewWord(attachment, member)
+  const paragraph = found > 0 && word && (!evidence.kind || image || embeddedProof) ? found : undefined
+  const pictureName = image && word
     ? /^第\s*[1-9]\d*\s*段 · 内嵌图像 (.+)$/u.exec(evidence.location)?.[1]
       ?.replace(/ · [a-z_]+ 图像区域 \(\d+,\d+ \d+×\d+\)$/u, '') : undefined
   const pdf = /\.pdf$/i.test(member ?? attachment.fileName)
@@ -180,14 +182,55 @@ export function wordEvidenceTarget(evidence: FilingRuleEvidence, attachments: At
   const box = anchor?.bbox
   const hasBox = !!anchor && Number.isSafeInteger(anchor.page) && anchor.page > 0 &&
     Array.isArray(box) && box.length === 4 && box.every(Number.isFinite) && box[2] > box[0] && box[3] > box[1]
-  const page = hasBox ? anchor.page : pdf ? Number(/^第\s*([1-9]\d*)\s*页$/u.exec(evidence.location)?.[1]) : NaN
+  const normalized = anchor?.normalized
+  const ratios = normalized?.bbox
+  const hasNormalized = !!normalized && Number.isSafeInteger(normalized.page_num) && normalized.page_num > 0 &&
+    (!anchor?.page || normalized.page_num === anchor.page) && ratios?.length === 4 &&
+    ratios.every(value => Number.isFinite(value) && value >= 0 && value <= 1) &&
+    ratios[2] > ratios[0] && ratios[3] > ratios[1]
+  const knownPage = anchor?.page && Number.isSafeInteger(anchor.page) && anchor.page > 0 ? anchor.page : undefined
+  const page = hasNormalized ? normalized.page_num : knownPage ?? (
+    pdf ? Number(/^第\s*([1-9]\d*)\s*页$/u.exec(evidence.location)?.[1]) : NaN)
+  const { table = 0, row = 0, column = 0 } = evidence.wordAnchor ?? {}
+  const wordCell = paragraph && [table, row, column].every(value => Number.isSafeInteger(value) && value > 0)
+    ? { table, row, column } : undefined
   return {
-    attachment, member, paragraph, quote: paragraph && !image && !embeddedProof ? evidence.quote : undefined,
+    attachment, member, paragraph, quote: word && !image && !embeddedProof && evidence.quote?.trim() ? evidence.quote : undefined,
     ...(Number.isSafeInteger(page) && page > 0 ? { page } : {}),
     ...(hasBox ? { pdfBBox: box } : {}),
+    ...(hasNormalized ? { pdfNormalizedBBox: ratios } : {}),
+    ...(wordCell ? { wordCell } : {}),
     ...(pictureName ? { pictureName } : {}),
     ...(reviewRange ? { reviewRange: true } : {}),
   }
+}
+
+/**
+ * 用途 切换引文所属附件并等待挂载，同时阻止旧点击覆盖新目标。
+ * 参数 target、active、switchTo、mounted、current 为目标、当前附件、切换、挂载等待和点击有效性。
+ * 返回值 可以交给对应预览器的目标。旧点击或未切换成功时为空。
+ */
+export async function activateFilingEvidence(target: WordEvidenceTarget, active: () => string | undefined,
+  switchTo: (id: string) => void, mounted: () => Promise<unknown>, current: () => boolean,
+) {
+  if (target.attachment.id !== active()) switchTo(target.attachment.id)
+  await mounted()
+  return current() && target.attachment.id === active() ? target : undefined
+}
+
+/**
+ * 用途 在同份 Word 原件内定位图片，允许 OCR 虚拟段号回查至实际正文媒体。
+ * 参数 pictures、paragraph、name 为已验证的媒体关系、声明段号及原件媒体名。
+ * 返回值 唯一对应的图片索引。同名图片无法消歧时为空。
+ */
+export function wordCitationPictureIndex(pictures: readonly { name: string; paragraph: number }[],
+  paragraph?: number, name?: string,
+) {
+  if (!name) return
+  const candidates = pictures.flatMap((picture, index) => picture.name === name ? [index] : [])
+  const exact = candidates.filter(index => pictures[index]?.paragraph === paragraph)
+  if (exact.length === 1) return exact[0]
+  if (candidates.length === 1) return candidates[0]
 }
 
 /**
@@ -214,10 +257,19 @@ export function wordPreviewParagraph(document: FilingTextDocument, number: numbe
 
 /**
  * 用途 为文字预览核实批注段落，转换旧 DOC 后以唯一原文引文修正历史段号。
- * 参数 document、number、quote 为当前文字预览、批注原段号和引文。
+ * 参数 document、number、quote 为文字预览、段号及引文，recover 表示校验并恢复新定位的偏移。
  * 返回值 可靠的当前段号，无法证明匹配时为空。
  */
-export function wordTextCitationParagraph(document: FilingTextDocument, number: number, quote?: string) {
+export function wordTextCitationParagraph(document: FilingTextDocument, number: number, quote?: string, recover = false) {
+  if (recover && quote?.trim()) {
+    const entries = document.sections.flatMap(section => [
+      { number: section.titleParagraph, text: section.title },
+      ...section.paragraphs.map((text, index) => ({ number: section.paragraphNumbers?.[index], text })),
+    ]).filter(entry => entry.number !== undefined)
+    const exact = entries.flatMap((entry, index) => entry.number === number ? [index] : [])
+    const position = recoverWordQuoteIndex(entries.map(entry => entry.text), quote, exact)
+    return position === undefined ? undefined : entries[position]?.number
+  }
   if (!/\.doc$/i.test(document.fileName)) return wordPreviewParagraph(document, number) === undefined ? undefined : number
   const wanted = normalizeWordLayoutText(quote ?? '').replace(/…$/u, '')
   if (!wanted) return
@@ -241,9 +293,22 @@ export function wordTextCitationParagraph(document: FilingTextDocument, number: 
  * 返回值 可可靠定位的版式段落索引，内容缺失或有歧义时为空。
  */
 export function wordLayoutParagraphIndex(document: FilingTextDocument, number: number, rendered: readonly string[],
-  options: { pages?: readonly (number | undefined)[]; quote?: string; anchorIndexes?: readonly number[]; convertedLegacy?: boolean } = {},
-) {
+  options: {
+    pages?: readonly (number | undefined)[]; quote?: string; anchorIndexes?: readonly number[]
+    convertedLegacy?: boolean; recoverOffset?: boolean
+  } = {},
+): number | undefined {
   const anchors = options.anchorIndexes?.filter(index => index >= 0 && index < rendered.length) ?? []
+  if (options.recoverOffset && options.quote?.trim()) {
+    const recovered = recoverWordQuoteIndex(rendered, options.quote, anchors)
+    if (recovered !== undefined) return recovered
+    const original = wordPreviewParagraph(document, number)
+    if (!original || !containsWordQuote(original, options.quote)) return
+    // 保留已核实的跨页原段拼接，普通错段不能仅凭书签跳转。
+    const exact = wordLayoutParagraphIndex(document, number, rendered, { ...options, recoverOffset: false })
+    if (exact !== undefined && containsWordQuote(rendered[exact] ?? '', options.quote)) return exact
+    return
+  }
   const wanted = normalizeWordLayoutText(options.quote ?? '').replace(/…$/u, '')
   const anchoredQuotes = wanted ? anchors.filter(index => normalizeWordLayoutText(rendered[index]!).includes(wanted)) : []
   if (options.convertedLegacy) {
@@ -295,6 +360,43 @@ export function wordLayoutParagraphIndex(document: FilingTextDocument, number: n
     sharedSource.every((entry, index) => entry.text === sharedLayout[index]?.text)) {
     return sharedLayout[sharedSource.indexOf(target)]?.index
   }
+}
+
+/**
+ * 用途 先查可靠段号，再在同一已挂载文档中查唯一的引文。
+ * 参数 rendered、quote、exact 为同册正文、审核引文和实际可用坐标。
+ * 返回值 可唯一确认的原文段落索引。
+ */
+function recoverWordQuoteIndex(rendered: readonly string[], quote: string, exact: readonly number[]) {
+  const matches = rendered.flatMap((part, index) => containsWordQuote(part, quote) ? [index] : [])
+  const located = matches.filter(index => exact.includes(index))
+  if (located.length === 1) return located[0]
+  if (matches.length === 1) return matches[0]
+}
+
+/**
+ * 用途 用于定位的归一化比对，忽略排版差异并按同一规则遮盖联系方式。
+ * 参数 text、quote 为原文字面与页面已获准显示的引文。
+ * 返回值 可定位的非空字符序列在正文中出现时为真。
+ */
+function containsWordQuote(text: string, quote: string) {
+  const wanted = normalizeWordCitation(quote)
+  return wanted.length > 0 && normalizeWordCitation(text).includes(wanted)
+}
+
+/**
+ * 用途 统一复制、排版与脱敏带来的引文差异。
+ * 参数 value 为原件文字或引文。
+ * 返回值 仅用于浏览器定位匹配的文字，不改展示内容。
+ */
+function normalizeWordCitation(value: string) {
+  return value.normalize('NFKC')
+    .replace(/\b(1[3-9]\d)\d{4}(\d{4})\b/gu, '$1****$2')
+    .replace(/\b(0\d{2,3})[- ]?\d{7,8}\b/gu, '$1-****')
+    .replace(/[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}/gu, '[邮箱]')
+    .replace(/((?:公民身份号码|身份证(?:件)?(?:号码|编号|号)?)[\s:为]*)(?:\d{17}[\dXx]|\d{15})(?![\dXx])/gu,
+      '$1【身份证号已脱敏】')
+    .replace(/[\p{P}\p{Cf}\s]+/gu, '')
 }
 
 type WordLayoutText = { text: string }

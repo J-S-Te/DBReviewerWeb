@@ -279,7 +279,11 @@ export interface FilingRuleEvidence {
   visualRegionId?: string
   verificationStatus?: 'verified' | 'unverifiable' | 'not_checked'
   wordAnchor?: { paragraph: number; table?: number; row?: number; column?: number }
-  pdfAnchor?: { page: number; bbox: [number, number, number, number] }
+  pdfAnchor?: {
+    page: number
+    bbox: [number, number, number, number]
+    normalized?: { page_num: number; bbox: [number, number, number, number] }
+  }
 }
 
 export interface FilingTopologyComparison {

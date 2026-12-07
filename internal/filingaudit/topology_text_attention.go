@@ -19,7 +19,14 @@ func consolidateTopologyTextAttention(coverage *Coverage, doc Document) {
 		return
 	}
 	target := targets[0].target
-	if !slices.ContainsFunc(coverage.Subchecks, func(item AuditSubcheck) bool {
+	var labelAttention string
+	for _, gap := range coverage.Gaps {
+		if gap.SubcheckKey == topologyOCRCheck && sameTopologyGapLocation(gap, redactEvidence(target)) {
+			labelAttention = gap.Reason
+			break
+		}
+	}
+	if labelAttention == "" && !slices.ContainsFunc(coverage.Subchecks, func(item AuditSubcheck) bool {
 		return item.Key == topologyOCRCheck && item.Status == "checked" &&
 			slices.ContainsFunc(item.Evidence, func(ref Evidence) bool {
 				return ref.materialKey() == doc.materialKey() && ref.Location == target.Location && isTopologyOCRHint(ref)
@@ -41,8 +48,12 @@ func consolidateTopologyTextAttention(coverage *Coverage, doc Document) {
 	if len(coverage.Gaps) == gaps && len(coverage.Subchecks) == checks {
 		return
 	}
+	reason := topologyTextAttentionMessage
+	if labelAttention != "" {
+		reason += labelAttention
+	}
 	coverage.recordGap(CoverageGap{AttachmentID: doc.AttachmentID, FileName: doc.FileName, ScopeID: doc.ScopeID,
-		Location: target.Location, Kind: GapKindVisualUnverified, Reason: topologyTextAttentionMessage, visualRule: "assets",
+		Location: target.Location, Kind: GapKindVisualUnverified, Reason: reason, visualRule: "assets",
 		SubcheckRuleID: "assets", SubcheckKey: "report_topology_scope", SubcheckScopeKey: fieldSubcheckScope(doc, target.Location)})
 }
 
@@ -56,6 +67,9 @@ func sameTopologyTextGap(gap CoverageGap, doc Document, location string) bool {
 	}
 	if gap.Location == location && strings.HasSuffix(gap.Reason, unapprovedTopologyReason) {
 		return true
+	}
+	if gap.SubcheckKey == topologyOCRCheck {
+		return gap.Location == location
 	}
 	return gap.SubcheckRuleID == "assets" && sameTopologyTextTask(gap.SubcheckKey) &&
 		(gap.Location == location || gap.Location == "R02-07" || gap.Location == "")
@@ -77,6 +91,6 @@ func representedTopologyTextIssue(issue Issue, coverage *Coverage) bool {
 	}
 	ref, action := topologyIssueRepair(issue)
 	return action != "" && slices.ContainsFunc(coverage.Gaps, func(gap CoverageGap) bool {
-		return gap.Reason == topologyTextAttentionMessage && sameTopologyGapLocation(gap, ref)
+		return strings.HasPrefix(gap.Reason, topologyTextAttentionMessage) && sameTopologyGapLocation(gap, ref)
 	})
 }

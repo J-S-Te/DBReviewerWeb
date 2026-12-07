@@ -23,6 +23,65 @@ type semanticReply struct {
 	SubsystemRows [][]string                   `json:"subsystem_rows"`
 }
 
+// readSemanticReply 用途 独立解码生产回包中的每个检查点，避免坏项使整个包失效。
+// 参数 raw、compact 为模型正文和当前协议模式。
+// 返回值 保留格式正确的原子回执及外层协议是否可读。
+func readSemanticReply(raw []byte, compact bool) (semanticReply, bool) {
+	var reply semanticReply
+	if !compact {
+		err := json.Unmarshal(raw, &reply)
+		return reply, err == nil && (reply.Facts != nil || reply.Checks != nil ||
+			reply.PassedCodes != nil || reply.SubsystemRows != nil)
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(raw, &fields) != nil {
+		return reply, false
+	}
+	reply.Facts = semanticReplyItems[[]json.RawMessage](fields["facts"])
+	reply.Checks = semanticReplyItems[semanticModelItem](fields["checks"])
+	var codes []json.RawMessage
+	if json.Unmarshal(fields["passed_codes"], &codes) == nil && codes != nil {
+		reply.PassedCodes = make([]string, 0, len(codes))
+		for _, part := range codes {
+			var code string
+			if json.Unmarshal(part, &code) == nil && code != "" {
+				reply.PassedCodes = append(reply.PassedCodes, code)
+			}
+		}
+	}
+	var rows []json.RawMessage
+	if json.Unmarshal(fields["subsystem_rows"], &rows) == nil && rows != nil {
+		reply.SubsystemRows = make([][]string, 0, len(rows))
+		for _, part := range rows {
+			var pair []string
+			if json.Unmarshal(part, &pair) == nil && len(pair) == 2 {
+				reply.SubsystemRows = append(reply.SubsystemRows, pair)
+			}
+		}
+	}
+	return reply, reply.Facts != nil || reply.Checks != nil || reply.PassedCodes != nil || reply.SubsystemRows != nil
+}
+
+// semanticReplyItems 用途 逐项解码同类检查点，格式无效时保留该项的零值作为待核记录。
+// 参数 raw 为模型回包中单个检查点映射。
+// 返回值 已解码的原子映射。外层类型不合时返回 nil。
+func semanticReplyItems[T any](raw json.RawMessage) map[string]T {
+	var input map[string]json.RawMessage
+	if json.Unmarshal(raw, &input) != nil || input == nil {
+		return nil
+	}
+	decoded := make(map[string]T, len(input))
+	for id, part := range input {
+		var item T
+		if json.Unmarshal(part, &item) != nil {
+			var zero T
+			item = zero
+		}
+		decoded[id] = item
+	}
+	return decoded
+}
+
 type semanticQuote struct {
 	BlockID    string `json:"block_id"`
 	ExactQuote string `json:"exact_quote"`
@@ -115,7 +174,7 @@ func readSemanticFact(raw json.RawMessage, spec checkpointRegistration, job sema
 	}
 	citation := aiCitation{SourceID: fact.SourceID, Quote: fact.Quote}
 	src, quote, ok := semanticJobCitation(job, spec.RuleID, citation, index)
-	if !ok || !semanticFactSection(spec, src, job.sources) {
+	if !ok || !semanticFactSection(spec, src, job.sources, job.compact) {
 		return value{}, false
 	}
 	fact.Value = fieldText(fact.Value)
@@ -124,16 +183,16 @@ func readSemanticFact(raw json.RawMessage, spec checkpointRegistration, job sema
 	}
 	ref := src.Ref
 	ref.Quote = evidenceQuote(quote)
-	if !semanticFactRole(spec.CheckpointID, fact.Value, ref, src) {
+	if !semanticFactRole(spec.CheckpointID, fact.Value, ref, src, job.compact) {
 		return value{}, false
 	}
 	return value{fact.Value, ref}, true
 }
 
 // semanticFactSection 用途 锁定客观值的模板章节和材料方向。
-// 参数 spec、src、sources 为预期字段、原文出处及本包材料。
+// 参数 spec、src、sources 为字段、出处及本包原件，compact 表示允许已声明的跨节来源。
 // 返回值 当前原件章节能提供该字段时为真。
-func semanticFactSection(spec checkpointRegistration, src preparedSource, sources []preparedSource) bool {
+func semanticFactSection(spec checkpointRegistration, src preparedSource, sources []preparedSource, compact bool) bool {
 	meta := src.Prompt.Metadata
 	if spec.CheckpointID == "filing_cover_seal" {
 		return meta.DocType == form && meta.SectionCode == "COVER"
@@ -142,13 +201,14 @@ func semanticFactSection(spec checkpointRegistration, src preparedSource, source
 		return meta.DocType == form && (meta.SectionCode == "F04" || meta.SectionCode == "F05") ||
 			meta.DocType == report && meta.SectionCode == "R02"
 	}
-	return meta.SectionCode != "COVER" && !isTopologyOCRHint(src.Ref) && semanticTargetSource(spec, src, sources)
+	return meta.SectionCode != "COVER" && !isTopologyOCRHint(src.Ref) &&
+		(semanticTargetSource(spec, src, sources) || compact && semanticCrossSectionSource(spec, src))
 }
 
 // semanticFactRole 用途 验证角色关联及客观字段的实际填写口径。
-// 参数 field、raw、ref、src 为字段、提取值、原文证据及其材料。
+// 参数 field、raw、ref、src 为字段、提取值、证据及其材料，useSignature 表示可采用报告落款。
 // 返回值 该值可使用时为真，建议等级、错误角色、模板例句和未批准的视觉不成立。
-func semanticFactRole(field, raw string, ref Evidence, src preparedSource) bool {
+func semanticFactRole(field, raw string, ref Evidence, src preparedSource, useSignature bool) bool {
 	if src.proof == nil {
 		return false
 	}
@@ -160,6 +220,9 @@ func semanticFactRole(field, raw string, ref Evidence, src preparedSource) bool 
 		candidates, normalize = reportSupervisorNames(doc), responsibilityNameKey
 	case "report_classification_date", "report_commission_date":
 		candidates, normalize = crossMaterialDateFields(doc)[strings.TrimPrefix(field, "report_")], dateValue
+		if field == "report_classification_date" && useSignature && len(candidates) == 0 {
+			candidates = semanticReportSignatureDates(doc)
+		}
 	case "report_actual_final_grade", "business_report_grade", "service_report_grade":
 		key := map[string]string{"report_actual_final_grade": "level", "business_report_grade": "business_level", "service_report_grade": "system_level"}[field]
 		candidates, normalize = readReportProtection(doc).grades[key], levelValue
@@ -171,6 +234,11 @@ func semanticFactRole(field, raw string, ref Evidence, src preparedSource) bool 
 			key, normalize = "object", objectNumberValue
 		}
 		candidates = reportedLevelFields(doc)[key]
+	case "report_data_storage_location":
+		if src.Prompt.Metadata.SectionCode == "R02" {
+			return containsOne(raw, []string{"平台", "云", "机房", "中心", "园区", "机柜", "服务器区"})
+		}
+		return filled(fieldText(ref.Quote))
 	case "filing_cover_seal", "report_seal", topologyAssetCountField, "cloud_certificate_content", "bigdata_certificate_content":
 		return ref.Kind == "image" && src.VisualStatus == topologyObserved && src.Prompt.RuleID != ""
 	default:
@@ -191,7 +259,7 @@ func semanticFactReceipt(spec checkpointRegistration, raw []json.RawMessage, job
 	index map[string]preparedSource,
 ) (semanticReceipt, []value) {
 	result := Result{RuleID: spec.RuleID, Status: "manual", CheckKeys: []string{spec.CheckpointID},
-		Message: "缺少本对象同口径的实填值、正确角色或可回查的原文"}
+		Message: "请核对原件中本项的实填内容；目前无法确认引用位置或字段对应关系。"}
 	if len(raw) == 0 {
 		return semanticReceipt{spec, result, true}, nil
 	}
@@ -356,7 +424,8 @@ func semanticJudgment(spec checkpointRegistration, item aiItem, job semanticJob,
 		}
 		if !slices.ContainsFunc(citations, func(citation aiCitation) bool {
 			source := index[citation.SourceID]
-			return !isTopologyOCRHint(source.Ref) && semanticTargetSource(spec, source, job.sources)
+			return !isTopologyOCRHint(source.Ref) && (semanticTargetSource(spec, source, job.sources) ||
+				job.compact && item.Status == "pass" && semanticCrossSectionSource(spec, source))
 		}) {
 			return manual
 		}

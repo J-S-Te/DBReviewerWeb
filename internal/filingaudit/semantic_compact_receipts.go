@@ -29,14 +29,21 @@ func semanticJobCitation(job semanticJob, rule string, citation aiCitation,
 // 参数 text、quote 为已送审原文及模型引文。
 // 返回值 可回查的原句；归一结果为空或内容不同则返回假。
 func semanticQuoteSpan(text, quote string) (string, bool) {
-	target := []rune(normalizedEvidenceText(quote))
+	return semanticQuoteSpanWith(text, quote, normalizedEvidenceText)
+}
+
+// semanticQuoteSpanWith 用途 按指定比对口径定位原文中的真实连续片段。
+// 参数 text、quote 为原文和待定位片段，normalize 为按字符及全文一致的归一方法。
+// 返回值 原文字面片段与是否定位成功。
+func semanticQuoteSpanWith(text, quote string, normalize func(string) string) (string, bool) {
+	target := []rune(normalize(quote))
 	if len(target) == 0 {
 		return "", false
 	}
 	var key []rune
 	var offsets []int
 	for index, char := range text {
-		for _, folded := range normalizedEvidenceText(string(char)) {
+		for _, folded := range normalize(string(char)) {
 			key = append(key, folded)
 			offsets = append(offsets, index)
 		}

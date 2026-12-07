@@ -9,12 +9,15 @@ const props = defineProps<{
   rotation: number
   fill?: boolean
   highlight?: [number, number, number, number]
+  normalizedHighlight?: [number, number, number, number]
+  citationKey?: object
 }>()
 const emit = defineEmits<{
   'update:page': [page: number]
   'update:total': [total: number]
   'update:scale': [scale: number]
   failed: [message: string, error?: unknown]
+  pageRendered: [url: string, page: number, anchor: Element]
 }>()
 
 const paper = ref<HTMLElement>()
@@ -65,10 +68,14 @@ async function draw() {
     renderTask = source.render({ canvas, viewport, transform: [pixelRatio, 0, 0, pixelRatio, 0, 0] })
     await renderTask.promise
     if (own !== frame) return
-    drawCitationBox(canvas, viewport, pixelRatio)
-    canvasHost.replaceChildren(canvas)
+    const sheet = canvasHost.ownerDocument.createElement('div')
+    sheet.className = 'ar-canvas-page'
+    sheet.append(canvas)
+    const anchor = page === props.page ? drawCitationBox(sheet, viewport) : undefined
+    canvasHost.replaceChildren(sheet)
     rendered.value = true
     status.value = ''
+    emit('pageRendered', props.url, page, anchor ?? sheet)
     if (page < pdfDocument.numPages) {
       prefetchFrame = requestAnimationFrame(() => {
         if (own === frame) void pdfDocument?.getPage(page + 1).catch(() => {})
@@ -84,33 +91,61 @@ async function draw() {
 }
 
 /**
- * 用途 在当前原件页上标出后端已核验的 PDF 文字坐标。
- * 参数 canvas 为已渲染画布，viewport 为本页视图变换，pixelRatio 为画布像素倍率。
- * 返回值 无。没有可信坐标时保留正常预览。
+ * 用途 用 SVG 在当前物理页上标出已核验原文。
+ * 参数 sheet、viewport 分别为画布容器及对应页的视图坐标系。
+ * 返回值 已插入的矩形元素。不合法的定位不绘制高亮。
  */
-function drawCitationBox(canvas: HTMLCanvasElement, viewport: {
+function drawCitationBox(sheet: HTMLElement, viewport: {
   width: number
   height: number
   convertToViewportPoint: (x: number, y: number) => number[]
-}, pixelRatio: number) {
-  const box = props.highlight
-  const context = canvas.getContext('2d')
-  if (!box || !context) return
-  const [x1 = NaN, y1 = NaN] = viewport.convertToViewportPoint(box[0], box[1])
-  const [x2 = NaN, y2 = NaN] = viewport.convertToViewportPoint(box[2], box[3])
+}) {
+  const box = props.normalizedHighlight
+    ? normalizedBoxPoints(props.normalizedHighlight, viewport)
+    : props.highlight
+      ? [...viewport.convertToViewportPoint(props.highlight[0], props.highlight[1]),
+          ...viewport.convertToViewportPoint(props.highlight[2], props.highlight[3])]
+      : undefined
+  if (!box || box.length !== 4 || !box.every(Number.isFinite)) return
+  const [x1 = 0, y1 = 0, x2 = 0, y2 = 0] = box
   const left = Math.max(0, Math.min(x1, x2))
   const top = Math.max(0, Math.min(y1, y2))
   const width = Math.min(viewport.width, Math.max(x1, x2)) - left
   const height = Math.min(viewport.height, Math.max(y1, y2)) - top
-  if (![left, top, width, height].every(Number.isFinite) || width <= 0 || height <= 0) return
-  context.save()
-  context.scale(pixelRatio, pixelRatio)
-  context.fillStyle = 'rgba(245, 158, 11, .23)'
-  context.strokeStyle = '#b45309'
-  context.lineWidth = 1.5
-  context.fillRect(left, top, width, height)
-  context.strokeRect(left, top, width, height)
-  context.restore()
+  if (width <= 0 || height <= 0) return
+  const ns = 'http://www.w3.org/2000/svg'
+  const overlay = sheet.ownerDocument.createElementNS(ns, 'svg')
+  overlay.setAttribute('class', 'ar-pdf-overlay')
+  overlay.setAttribute('viewBox', `0 0 ${viewport.width} ${viewport.height}`)
+  overlay.setAttribute('aria-hidden', 'true')
+  const region = sheet.ownerDocument.createElementNS(ns, 'rect')
+  for (const [name, value] of Object.entries({ x: left, y: top, width, height })) {
+    region.setAttribute(name, String(value))
+  }
+  overlay.append(region)
+  sheet.append(overlay)
+  return region
+}
+
+/**
+ * 用途 将原件左上角坐标转换到当前缩放、旋转后的画面。
+ * 参数 box、viewport 分别为归一化矩形及实际视图尺寸。
+ * 返回值 两个角的画面坐标 [x1,y1,x2,y2]；尺寸不合时为空。
+ */
+function normalizedBoxPoints(box: NonNullable<typeof props.normalizedHighlight>, viewport: {
+  width: number
+  height: number
+}) {
+  if (!box.every(value => Number.isFinite(value) && value >= 0 && value <= 1) ||
+    box[2] <= box[0] || box[3] <= box[1]) return
+  const rotation = (props.rotation % 360 + 360) % 360
+  const points = [[box[1], box[0]], [box[3], box[2]]] as const
+  return points.flatMap(([x, y]) => {
+    if (rotation === 90) return [(1 - y) * viewport.width, x * viewport.height]
+    if (rotation === 180) return [(1 - x) * viewport.width, (1 - y) * viewport.height]
+    if (rotation === 270) return [y * viewport.width, (1 - x) * viewport.height]
+    return [x * viewport.width, y * viewport.height]
+  })
 }
 
 /**
@@ -210,8 +245,12 @@ function observeResize() {
 }
 
 watch(() => props.url, () => void open(), { immediate: true })
-watch(() => [props.page, props.zoom, props.rotation, props.highlight], () => void draw())
-onMounted(observeResize)
+watch(() => [props.page, props.zoom, props.rotation, props.highlight, props.normalizedHighlight, props.citationKey],
+  () => void draw(), { flush: 'post' })
+onMounted(() => {
+  observeResize()
+  if (pdfDocument && !rendered.value) void draw()
+})
 onBeforeUnmount(() => {
   cancelAnimationFrame(resizeFrame)
   resizeObserver?.disconnect()
@@ -230,6 +269,12 @@ onBeforeUnmount(() => {
 <style scoped>
 .ar-page-canvas { position: relative; background: #eef3f9; border-radius: 0 0 8px 8px; }
 .ar-canvas-paper { overflow: auto; min-height: 240px; max-height: calc(100vh - 245px); padding: 4px; box-sizing: border-box; }
+.ar-canvas-paper :deep(.ar-canvas-page) { position: relative; width: max-content; margin-inline: auto; flex: none; }
+.ar-canvas-paper :deep(.ar-pdf-overlay) { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; }
+.ar-canvas-paper :deep(.ar-pdf-overlay rect) { fill: #ffd87555; stroke: #a65712; stroke-width: 2; vector-effect: non-scaling-stroke;
+  animation: pdf-citation-pulse 1.4s ease-out; }
+@keyframes pdf-citation-pulse { 0%, 45% { fill: #ffc665a0; stroke-width: 4; } 100% { fill: #ffd87555; stroke-width: 2; } }
+@media (prefers-reduced-motion: reduce) { .ar-canvas-paper :deep(.ar-pdf-overlay rect) { animation: none; } }
 .ar-canvas-paper :deep(canvas) { display: block; margin-inline: auto; background: white; }
 .ar-canvas-state { margin: 0; padding: 10px; color: #526780; }
 .ar-page-fill { display: flex; flex: 1; flex-direction: column; min-height: 0; background: #e9eff6; }

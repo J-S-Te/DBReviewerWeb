@@ -35,6 +35,16 @@ func localSemanticReceipt(spec checkpointRegistration, object semanticObject) (s
 	case "business_report_grade":
 		refs = reportBusinessGradeLocalEvidence(doc)
 		message = "已核对定级报告的实填业务信息安全保护等级"
+	case "report_classification_date":
+		candidates := coreClassificationDates(doc)
+		message = "已核对报告实填定级日期"
+		if len(candidates) == 0 {
+			candidates = semanticReportSignatureDates(doc)
+			message = "已核对报告末尾的实际落款日期"
+		}
+		if date, ref := uniqueSemanticCoreValue(doc, candidates, dateValue); date != "" {
+			refs = []Evidence{ref}
+		}
 	case "report_commission_date":
 		if len(object.documents) != 2 || object.documents[0].Kind != form {
 			return semanticReceipt{}, false
