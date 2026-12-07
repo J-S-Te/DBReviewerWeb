@@ -76,6 +76,13 @@ func coreFinalLevels(doc Document) []value {
 // 参数 object 为本机划定的单件范围或已唯一配对的材料。
 // 返回值 八个独立回执；原件、角色或坐标不足时仍保留待核。
 func semanticCoreMatrix(object semanticObject) []AuditSubcheck {
+	return semanticCoreMatrixWithDatePolicy(object, false)
+}
+
+// semanticCoreMatrixWithDatePolicy 用途 为同对象的材料生成字段矩阵和独立的落款时序。
+// 参数 object 为原件范围，useSignature 表示报告无独立定级日期时允许采用实际落款。
+// 返回值 逐项核验结果，保留双方实际原文与定位。
+func semanticCoreMatrixWithDatePolicy(object semanticObject, useSignature bool) []AuditSubcheck {
 	out := make([]AuditSubcheck, 0, len(semanticCoreFields)+2)
 	scope := object.documents[0]
 	for _, field := range semanticCoreFields {
@@ -88,7 +95,7 @@ func semanticCoreMatrix(object semanticObject) []AuditSubcheck {
 		if field.key == "core_object_number" && scope.Kind == form {
 			item = semanticFilingNumber(scope)
 		} else if !object.unresolved && len(object.documents) == 2 {
-			compareCoreField(&item, field, object.documents[0], object.documents[1])
+			compareCoreField(&item, field, object.documents[0], object.documents[1], useSignature)
 		}
 		out = append(out, item)
 	}
@@ -108,17 +115,23 @@ func semanticCoreMatrix(object semanticObject) []AuditSubcheck {
 }
 
 // compareCoreField 用途 只比较同一对象的双方唯一原件值及可跳转位置。
-// 参数 item、field、formDoc、reportDoc 为待写回执、字段定义和两个原件范围。
+// 参数 item、field、formDoc、reportDoc 为回执、字段和两个原件，useSignature 控制报告日期回退。
 // 返回值 无，缺一侧依据保持待核。
-func compareCoreField(item *AuditSubcheck, field semanticCoreField, formDoc, reportDoc Document) {
-	if field.key == "core_classification_date" {
+func compareCoreField(item *AuditSubcheck, field semanticCoreField, formDoc, reportDoc Document, useSignature bool) {
+	reportValues := field.read(reportDoc)
+	signedDate := field.key == "core_classification_date" && useSignature && len(reportValues) == 0
+	if signedDate {
+		reportValues = semanticReportSignatureDates(reportDoc)
+		signedDate = len(reportValues) > 0
+	}
+	if field.key == "core_classification_date" && !signedDate {
 		if check, missing := semanticMissingReportDates(reportDoc); missing {
 			*item = check
 			return
 		}
 	}
 	left, leftRef := uniqueSemanticCoreValue(formDoc, field.read(formDoc), field.normalize)
-	right, rightRef := uniqueSemanticCoreValue(reportDoc, field.read(reportDoc), field.normalize)
+	right, rightRef := uniqueSemanticCoreValue(reportDoc, reportValues, field.normalize)
 	for _, ref := range []Evidence{leftRef, rightRef} {
 		if ref.Quote != "" {
 			item.Evidence = append(item.Evidence, ref)
@@ -144,9 +157,15 @@ func compareCoreField(item *AuditSubcheck, field semanticCoreField, formDoc, rep
 	}
 	item.Status = "checked"
 	item.Message = "已核对双方实填" + field.title + "及原件坐标"
+	if signedDate {
+		item.Message = "备案表定级日期与报告实际落款日期一致（" + left + "）"
+	}
 	if left != right {
 		item.Status = "issue_found"
 		item.Message = fmt.Sprintf("跨文件客观事实冲突，备案表实填%s为%s，定级报告实填为%s", field.title, left, right)
+		if signedDate {
+			item.Message = fmt.Sprintf("备案表定级日期为%s，定级报告落款日期为%s，请核对日期差异", left, right)
+		}
 		item.finding = reviewFinding{Kind: "cross_defect", Field: field.key, CheckKey: field.key, Text: item.Message,
 			Source: "local_rules", Evidence: item.Evidence}
 	}

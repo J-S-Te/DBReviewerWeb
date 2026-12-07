@@ -243,7 +243,7 @@ func (d *DeepSeek) semanticSources(doc Document, owner string) []preparedSource 
 			continue
 		}
 		src := aiSource(i+1, doc, line.Location)
-		src.Ref.WordAnchor = originalWordAnchor(line)
+		src.Ref.WordAnchor, src.Ref.PDFAnchor = originalWordAnchor(line), line.PDFAnchor
 		src.Prompt.Text, src.Prompt.Structure, src.Prompt.Matrix = texts[i], line.Structure, line.Matrix
 		src.Prompt.BusinessSection = business[i]
 		src.Prompt.DataSection = flow[i]

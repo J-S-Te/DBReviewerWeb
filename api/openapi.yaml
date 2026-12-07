@@ -19285,7 +19285,19 @@ components:
               minItems: 4
               maxItems: 4
               items: {type: number}
-              description: PDF 用户坐标 [x1,y1,x2,y2]
+              description: PDF 用户坐标 [x1,y1,x2,y2]，用于兼容历史审核批次。
+            normalized:
+              type: object
+              additionalProperties: false
+              required: [page_num, bbox]
+              properties:
+                page_num: {type: integer, minimum: 1, description: PDF 原件物理页，从 1 开始。}
+                bbox:
+                  type: array
+                  minItems: 4
+                  maxItems: 4
+                  items: {type: number, minimum: 0, maximum: 1}
+                  description: 以页面左上角为原点的归一化坐标 [ymin,xmin,ymax,xmax]。
         wordAnchor:
           type: object
           description: Word 原件解析器的段落和可选的物理单元格坐标。

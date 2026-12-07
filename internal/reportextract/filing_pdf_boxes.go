@@ -61,7 +61,10 @@ func stampUniquePDFBoxes(lines []filingaudit.Line, pages []filingPDFBoxPage) {
 				continue
 			}
 			index[k] = filingaudit.PDFEvidenceAnchor{Page: i + 1,
-				BBox: [4]float64{line.XMin, page.Height - line.YMax, line.XMax, page.Height - line.YMin}}
+				BBox: [4]float64{line.XMin, page.Height - line.YMax, line.XMax, page.Height - line.YMin},
+				Normalized: filingaudit.PDFNormalizedEvidenceAnchor{Page: i + 1, BBox: [4]float64{
+					line.YMin / page.Height, line.XMin / page.Width, line.YMax / page.Height, line.XMax / page.Width,
+				}}}
 		}
 	}
 	for i := range lines {

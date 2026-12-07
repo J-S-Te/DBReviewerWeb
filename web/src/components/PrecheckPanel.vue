@@ -548,7 +548,7 @@ onBeforeUnmount(() => {
                       <p v-if="item.message">{{ localizeAuditCheckpointText(item.message) }}</p>
                       <ul v-if="item.evidence?.length" class="precheck-issue-evidence">
                         <li v-for="(evidence, evidenceIndex) in item.evidence" :key="evidenceIndex">
-                          <RouterLink v-if="reviewLink && evidence.wordAnchor && evidence.attachmentId" class="text-action"
+                          <RouterLink v-if="reviewLink && evidence.attachmentId" class="text-action"
                             :to="{ path: reviewLink, query: { focus: [latest.id, subcheckIndex, evidenceIndex].join(':') } }">
                             {{ evidenceLabel(evidence) }}
                           </RouterLink>
@@ -637,7 +637,7 @@ onBeforeUnmount(() => {
                   <template v-if="issue.place"> · {{ localizeAuditCheckpointText(issue.place) }}</template>
                   <ul v-if="issue.evidence?.length || issue.reviewLocations?.length" class="precheck-issue-evidence">
                     <li v-for="({ evidence, label, reviewRange }, index) in issueReviewCitations(issue)" :key="index">
-                      <RouterLink v-if="reviewLink && evidence.wordAnchor?.paragraph && evidence.attachmentId"
+                      <RouterLink v-if="reviewLink && evidence.attachmentId"
                         class="text-action"
                         :to="{ path: reviewLink, query: { focus: [latest.id, 'issue', issue.issueId, index].join(':') } }">
                         {{ label ?? evidenceLabel(evidence) }}

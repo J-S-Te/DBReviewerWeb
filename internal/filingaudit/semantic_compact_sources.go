@@ -1,6 +1,7 @@
 package filingaudit
 
 import (
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -17,7 +18,7 @@ func semanticReportDependency(spec checkpointRegistration, src preparedSource, s
 		// 两条等级论证和最终结论必须同包完整联读。
 		return slices.Contains(checkpointBundleReportSections[bundleD], section)
 	}
-	if semanticTargetSource(spec, src, sources) {
+	if semanticTargetSource(spec, src, sources) || semanticCrossSectionSource(spec, src) {
 		return true
 	}
 	switch spec.CheckpointID {
@@ -27,6 +28,32 @@ func semanticReportDependency(spec checkpointRegistration, src preparedSource, s
 		return section == "R01"
 	case "report_business_data_volume", "filing_report_data_pair":
 		return section == "R04" || section == "R06"
+	default:
+		return false
+	}
+}
+
+var semanticScaleQuantity = regexp.MustCompile(`(?i)[0-9０-９]+(?:\.[0-9０-９]+)?\s*(?:万条|万件|万笔|条|GB|TB|MB|人次|笔|件)`)
+
+// semanticCrossSectionSource 用途 选出三个检查点可用的跨章节原件事实。
+// 参数 spec、src 为当前检查点和原件片段。
+// 返回值 同一报告相关章节含实际规模、流转或存储部署描述时为真。
+func semanticCrossSectionSource(spec checkpointRegistration, src preparedSource) bool {
+	meta := src.Prompt.Metadata
+	if meta == nil || meta.DocType != report || src.Ref.Kind != "" {
+		return false
+	}
+	text := src.Prompt.Text
+	switch spec.CheckpointID {
+	case "report_business_scale":
+		return meta.SectionCode == "R06" && semanticScaleQuantity.MatchString(text)
+	case "report_system_data_call":
+		return meta.SectionCode == "R04" && containsOne(text,
+			[]string{"数据流转", "数据调用", "数据交换", "数据交互", "数据共享", "数据接口"})
+	case "report_data_storage_location":
+		return meta.SectionCode == "R02" && (containsOne(text, []string{"数据库", "存储"}) &&
+			containsOne(text, []string{"部署", "存放", "位于"}) || strings.Contains(text, "部署在") &&
+			containsOne(text, []string{"云平台", "数据中心", "机房"}))
 	default:
 		return false
 	}
