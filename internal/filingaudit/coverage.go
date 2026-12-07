@@ -167,6 +167,7 @@ func AuditCoverage(docs []Document, batch BatchResult, checks []Result, finished
 	coverage.Subchecks = coalesceCheckedInterconnection(coverage.Subchecks)
 	coalesceSemanticDateCoverage(coverage, docs)
 	recordRequiredFieldGaps(coverage)
+	removeSettledFieldPlaceholders(coverage)
 	recordWindowDutyGaps(coverage, coverage.WindowLedger)
 	if !finished {
 		if batch.comparisonFinished {
