@@ -455,7 +455,7 @@ onBeforeUnmount(() => {
               </li>
               <li v-for="issue in initialReview.confirmedIssues" :key="'issue:' + issue.issueId">
                 <span>{{ localizeAuditCheckpointText(issue.message) }}</span>
-                <template v-if="issue.place"> · {{ issue.place }}</template>
+                <template v-if="issue.place"> · {{ localizeAuditCheckpointText(issue.place) }}</template>
                 <ul v-if="issue.evidence?.length" class="precheck-issue-evidence">
                   <li v-for="(evidence, index) in issue.evidence" :key="index">
                     <a v-if="evidence.attachmentId" class="text-action"
@@ -472,7 +472,7 @@ onBeforeUnmount(() => {
             <summary>待核范围 · {{ initialReview.coverage.gaps?.length ?? 0 }} 处</summary>
             <ul v-if="initialReview.coverage.gaps?.length" class="finding-list">
               <li v-for="(gap, index) in initialReview.coverage.gaps" :key="index" class="precheck-gap">
-                <span>{{ [gap.fileName, gap.scopeId && filingAuditScopeLabels[gap.scopeId], gap.location,
+                <span>{{ [gap.fileName, gap.scopeId && filingAuditScopeLabels[gap.scopeId], gap.location && localizeAuditCheckpointText(gap.location),
                   gap.subcheckKey && auditCheckpointLabel(gap.subcheckKey), localizeAuditCheckpointText(gap.reason)]
                   .filter(Boolean).join(' · ') }}</span>
                 <a v-if="gap.attachmentId" class="text-action"
@@ -511,7 +511,7 @@ onBeforeUnmount(() => {
             <summary>待核验范围 · {{ latest.coverage.gaps.length }} 处</summary>
             <ul class="finding-list">
               <li v-for="({ gap, review }, index) in gapReviews" :key="index" class="precheck-gap">
-                <span>{{ [gap.fileName, gap.scopeId && filingAuditScopeLabels[gap.scopeId], gap.location,
+                <span>{{ [gap.fileName, gap.scopeId && filingAuditScopeLabels[gap.scopeId], gap.location && localizeAuditCheckpointText(gap.location),
                   gap.subcheckKey && auditCheckpointLabel(gap.subcheckKey), localizeAuditCheckpointText(gap.reason)]
                   .filter(Boolean).join(' · ') }}</span>
                 <span v-if="gap.attachmentId" class="precheck-gap-actions">
@@ -521,7 +521,7 @@ onBeforeUnmount(() => {
                   </RouterLink>
                   <a v-else class="text-action" :href="attachmentURL(path, gap.attachmentId)">查看材料</a>
                   <button v-if="canRecheckVisual && visualRecheckTarget(latest, gap)" class="button neutral small"
-                    type="button" :disabled="startDisabled" :aria-label="'复核此处图像 ' + gap.location"
+                    type="button" :disabled="startDisabled" :aria-label="'复核此处图像 ' + localizeAuditCheckpointText(gap.location ?? '')"
                     @click="recheckVisual(gap)">复核此处图像</button>
                 </span>
                 <p v-if="review?.message && review.message !== gap.reason" class="precheck-gap-reason muted">{{ localizeAuditCheckpointText(review.message) }}</p>
@@ -634,7 +634,7 @@ onBeforeUnmount(() => {
                 <li v-for="issue in list.items" :key="issue.issueId">
                   <strong v-if="issue.ruleId && ruleTitles.get(issue.ruleId)">{{ ruleTitles.get(issue.ruleId) }} · </strong>
                   <span>{{ localizeAuditCheckpointText(issue.message) }}</span>
-                  <template v-if="issue.place"> · {{ issue.place }}</template>
+                  <template v-if="issue.place"> · {{ localizeAuditCheckpointText(issue.place) }}</template>
                   <ul v-if="issue.evidence?.length || issue.reviewLocations?.length" class="precheck-issue-evidence">
                     <li v-for="({ evidence, label, reviewRange }, index) in issueReviewCitations(issue)" :key="index">
                       <RouterLink v-if="reviewLink && evidence.wordAnchor?.paragraph && evidence.attachmentId"

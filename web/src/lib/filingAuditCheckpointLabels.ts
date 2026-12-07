@@ -51,7 +51,7 @@ const checkpointLabels: Readonly<Record<string, string>> = {
   report_duty_unit: '报告保护义务落实单位',
   report_duty_division: '报告安全责任人员及分工',
   report_duty_consistency: '报告责任主体前后对应',
-  filing_cover_seal: '备案表封面签章',
+  filing_cover_seal: '备案表封面用章',
   report_seal: '定级报告签章',
   filing_object_type: '备案表定级对象类型',
   filing_network_deploy_scope: '备案表网络部署范围',
@@ -64,7 +64,8 @@ const checkpointLabels: Readonly<Record<string, string>> = {
   report_network_boundary: '网络边界',
   report_security_measures: '安全防护措施',
   report_equipment_deployment: '设备部署和位置',
-  report_topology_scope: '拓扑图与定级范围',
+  topology_ocr_labels: '拓扑图与正文的设备及分区名称',
+  report_topology_scope: '拓扑图定级范围',
   topology_asset_count: '拓扑图资产数量',
   topology_vs_text_count: '拓扑图与正文资产数量比对',
   report_technology_usage: '报告新技术新应用采用情况',
@@ -74,7 +75,7 @@ const checkpointLabels: Readonly<Record<string, string>> = {
   bigdata_certificate_applicability: '大数据平台备案证明适用性',
   cloud_certificate_provided: '是否已提供云平台备案证明',
   bigdata_certificate_provided: '是否已提供大数据平台备案证明',
-  cloud_certificate_content: '云平台备案证明附件内容',
+  cloud_certificate_content: '云平台备案证明内容',
   bigdata_certificate_content: '大数据平台备案证明附件内容',
   cloud_certificate_identity_pair: '云平台备案证明与平台身份比对',
   bigdata_certificate_identity_pair: '大数据备案证明与平台身份比对',
@@ -85,7 +86,7 @@ const checkpointLabels: Readonly<Record<string, string>> = {
   report_business_boundary: '报告业务边界',
   report_business_functions: '报告业务功能',
   report_service_audience: '报告业务服务对象',
-  report_business_scale: '报告业务规模',
+  report_business_scale: '业务规模描述',
   report_interconnection: '报告互联情况',
   filing_interconnection_consistency: '双边互联情况比对',
   report_system_data_call: '报告系统和数据调用',
@@ -223,8 +224,8 @@ const checkpointLabels: Readonly<Record<string, string>> = {
  * 返回值 保留正式模板编号和原始用词的中文说明。
  */
 export function localizeAuditCheckpointText(text: string) {
-  return text.replace(/\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b/gu, key =>
-    Object.hasOwn(checkpointLabels, key) ? checkpointLabels[key] ?? key : key)
+  return text.replace(/\\r\\n|\\n/gu, '\n').replace(/\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b/gu, key =>
+    Object.hasOwn(checkpointLabels, key) ? checkpointLabels[key] ?? '审核检查项' : '审核检查项')
 }
 
 /**

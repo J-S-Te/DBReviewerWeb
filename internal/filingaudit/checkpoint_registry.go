@@ -148,6 +148,7 @@ var checkpointRegistry = append([]checkpointRegistration{
 	{"assets", "report_network_boundary", aiSemantic, bundleB, onReport, "R02-04"},
 	{"assets", "report_security_measures", aiSemantic, bundleB, onReport, "R02-05"},
 	{"assets", "report_equipment_deployment", aiSemantic, bundleB, onReport, "R02-06"},
+	{"assets", topologyOCRCheck, aiSemantic, bundleB, onReport, "R02"},
 	{"assets", "report_topology_scope", aiSemantic, bundleB, onReport, "R02-07"},
 	{"assets", topologyAssetCountField, aiExtract, bundleB, onReport, "R02-07"},
 	{"assets", "topology_vs_text_count", codeOnly, bundleB, onReport, "R02-07"},

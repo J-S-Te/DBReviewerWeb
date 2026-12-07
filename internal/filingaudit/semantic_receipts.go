@@ -95,7 +95,7 @@ func readSemanticFact(raw json.RawMessage, spec checkpointRegistration, job sema
 	}
 	citation := aiCitation{SourceID: fact.SourceID, Quote: fact.Quote}
 	src, quote, ok := semanticJobCitation(job, spec.RuleID, citation, index)
-	if !ok || !semanticFactSection(spec, src.Prompt.Metadata) {
+	if !ok || !semanticFactSection(spec, src, job.sources) {
 		return value{}, false
 	}
 	fact.Value = fieldText(fact.Value)
@@ -111,9 +111,10 @@ func readSemanticFact(raw json.RawMessage, spec checkpointRegistration, job sema
 }
 
 // semanticFactSection 用途 锁定客观值的模板章节和材料方向。
-// 参数 spec、meta 为预期字段及服务端标注的原件范围。
+// 参数 spec、src、sources 为预期字段、原文出处及本包材料。
 // 返回值 当前原件章节能提供该字段时为真。
-func semanticFactSection(spec checkpointRegistration, meta *sourceMetadata) bool {
+func semanticFactSection(spec checkpointRegistration, src preparedSource, sources []preparedSource) bool {
+	meta := src.Prompt.Metadata
 	if spec.CheckpointID == "filing_cover_seal" {
 		return meta.DocType == form && meta.SectionCode == "COVER"
 	}
@@ -121,8 +122,7 @@ func semanticFactSection(spec checkpointRegistration, meta *sourceMetadata) bool
 		return meta.DocType == form && (meta.SectionCode == "F04" || meta.SectionCode == "F05") ||
 			meta.DocType == report && meta.SectionCode == "R02"
 	}
-	return meta.DocType == report && strings.HasPrefix(spec.ReportCheck, meta.SectionCode) &&
-		meta.SectionCode != "COVER"
+	return meta.SectionCode != "COVER" && !isTopologyOCRHint(src.Ref) && semanticTargetSource(spec, src, sources)
 }
 
 // semanticFactRole 用途 验证角色关联及客观字段的实际填写口径。
@@ -323,8 +323,8 @@ func semanticJudgment(spec checkpointRegistration, item aiItem, job semanticJob,
 			citations = append(citations, finding.Evidence...)
 		}
 		if !slices.ContainsFunc(citations, func(citation aiCitation) bool {
-			meta := index[citation.SourceID].Prompt.Metadata
-			return meta != nil && meta.DocType == report && strings.HasPrefix(spec.ReportCheck, meta.SectionCode)
+			source := index[citation.SourceID]
+			return !isTopologyOCRHint(source.Ref) && semanticTargetSource(spec, source, job.sources)
 		}) {
 			return manual
 		}

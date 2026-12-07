@@ -59,7 +59,7 @@ func compactSemanticPass(spec checkpointRegistration, job semanticJob, index map
 	for _, src := range job.sources {
 		meta := src.Prompt.Metadata
 		if meta == nil || used[meta.DocType] || src.Ref.Kind == "image_location" ||
-			(meta.DocType == report && spec.ReportCheck != "" && !strings.HasPrefix(spec.ReportCheck, meta.SectionCode)) ||
+			(meta.DocType == report && spec.ReportCheck != "" && !semanticTargetSource(spec, src, job.sources)) ||
 			(meta.DocType == form && spec.Trigger != onPairedObject && spec.ReportCheck != "") ||
 			(meta.DocType == report && (spec.Trigger == onForm || spec.Trigger == onBoundUnit)) ||
 			strings.TrimSpace(src.Prompt.Text) == "" ||
