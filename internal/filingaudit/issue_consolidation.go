@@ -68,7 +68,9 @@ func sameAuditIssueFact(first, second Issue, fresh bool) bool {
 		second.Source == "human" || first.Kind == "coverage" || len(first.Evidence) == 0 {
 		return false
 	}
-	if !compatibleIssueLabel(first.Field, second.Field) || !compatibleIssueLabel(first.Subject, second.Subject) {
+	if !compatibleIssueLabel(first.CheckKey, second.CheckKey) ||
+		!compatibleIssueLabel(first.Field, second.Field) ||
+		!compatibleIssueLabel(first.Subject, second.Subject) {
 		return false
 	}
 	if fresh && sameScopedFilingIssue(first, second) {
@@ -123,9 +125,8 @@ func issueEvidenceMatches(first, second []Evidence, exactQuote bool) bool {
 			if anchor != typedIssueAnchor(other) {
 				continue
 			}
-			if ref.WordAnchor != (WordEvidenceAnchor{}) && other.WordAnchor != (WordEvidenceAnchor{}) &&
-				ref.WordAnchor != other.WordAnchor {
-				return false
+			if !compatibleIssueWordAnchor(ref.WordAnchor, other.WordAnchor) {
+				continue
 			}
 			matched = matched || !exactQuote || quote == normalizeIssuePosition(other.Quote)
 		}
@@ -134,6 +135,13 @@ func issueEvidenceMatches(first, second []Evidence, exactQuote bool) bool {
 		}
 	}
 	return true
+}
+
+// compatibleIssueWordAnchor 用途 核对同一展示位置的实际 Word 段落与单元格坐标。
+// 参数 first、second 为两侧存在时可信的 Word 坐标。
+// 返回值 一侧没有细粒度坐标或双方指向同一原文位置时为真。
+func compatibleIssueWordAnchor(first, second WordEvidenceAnchor) bool {
+	return first == second || first == (WordEvidenceAnchor{}) || second == (WordEvidenceAnchor{})
 }
 
 type issueCreditDifference struct {
@@ -212,6 +220,9 @@ func mergeAuditIssueCards(first, second Issue) Issue {
 	if first.Source == "summary" && second.Source != "summary" {
 		first.Source, first.Message = second.Source, second.Message
 	}
+	if first.CheckKey == "" {
+		first.CheckKey = second.CheckKey
+	}
 	if first.Code == "" {
 		first.Code = second.Code
 	}
@@ -230,7 +241,21 @@ func mergeAuditIssueCards(first, second Issue) Issue {
 		first.Evidence, second.Evidence = firstValues, secondValues
 	}
 	first.Evidence = mergeAuditIssueCitations(first.Evidence, second.Evidence, isCredit)
+	first.ReviewLocations = mergeIssueReviewLocations(first.ReviewLocations, second.ReviewLocations)
 	return first
+}
+
+// mergeIssueReviewLocations 用途 合并同一事实的原件导航并保留已有顺序。
+// 参数 first、second 为已确认对应同一事实的两组导航。
+// 返回值 保留标注的无重复导航列表。
+func mergeIssueReviewLocations(first, second []IssueReviewLocation) []IssueReviewLocation {
+	merged := slices.Clone(first)
+	for _, ref := range second {
+		if !slices.Contains(merged, ref) {
+			merged = append(merged, ref)
+		}
+	}
+	return merged
 }
 
 // mergeAuditIssueCitations 用途 保留每条必要引文并优先选用带有精确 Word 坐标的定位。
@@ -242,12 +267,19 @@ func mergeAuditIssueCitations(first, second []Evidence, sameCredit bool) []Evide
 		for _, ref := range refs {
 			position := slices.IndexFunc(merged, func(prior Evidence) bool {
 				return typedIssueAnchor(ref) == typedIssueAnchor(prior) &&
+					compatibleIssueWordAnchor(ref.WordAnchor, prior.WordAnchor) &&
 					(sameCredit || normalizeIssuePosition(ref.Quote) == normalizeIssuePosition(prior.Quote))
 			})
 			if position < 0 {
 				merged = append(merged, ref)
-			} else if merged[position].WordAnchor == (WordEvidenceAnchor{}) {
-				merged[position].WordAnchor = ref.WordAnchor
+				continue
+			}
+			prior := &merged[position]
+			if prior.WordAnchor == (WordEvidenceAnchor{}) {
+				prior.WordAnchor = ref.WordAnchor
+			}
+			if prior.VerificationStatus == "" {
+				prior.VerificationStatus = ref.VerificationStatus
 			}
 		}
 	}

@@ -33,7 +33,7 @@ func consolidateSimilarAuditIssues(issues []Issue) []Issue {
 
 // similarAuditIssue 用途 判断两张卡片是否属于同一规则下的同一事实。
 // 参数 first、second 为候选问题卡片。
-// 返回值 同规则、没有明确表项冲突且文字高度相似时为真。
+// 返回值 同规则、同处实际缺陷且字段一致或文字高度相似时为真。
 func similarAuditIssue(first, second Issue) bool {
 	if first.TerminalFinding || second.TerminalFinding || first.Source == "human" || second.Source == "human" {
 		return false
@@ -44,38 +44,13 @@ func similarAuditIssue(first, second Issue) bool {
 	if first.RuleID == "" || first.RuleID != second.RuleID || issueDetailConflict(first.Message, second.Message) {
 		return false
 	}
-	if (len(first.Evidence) == 0) != (len(second.Evidence) == 0) {
-		return false
-	}
-	if len(first.Evidence) != 0 && !sameIssueAttachments(first.Evidence, second.Evidence) {
-		return false
-	}
-	if first.Code != "" && second.Code != "" && first.Code != second.Code {
+	if !sameTerminalIssueOccurrence(first, second) {
 		return false
 	}
 	if first.Field != "" && first.Field == second.Field {
 		return true
 	}
 	return issueMessageSimilarity(first.Message, second.Message) >= 0.55
-}
-
-// sameIssueAttachments 用途 判断两张卡片是否引用同一原件，避免跨材料合并。
-// 参数 first、second 为两侧证据。
-// 返回值 至少一侧为空或附件集合完全一致时为真。
-func sameIssueAttachments(first, second []Evidence) bool {
-	if len(first) == 0 || len(second) == 0 {
-		return true
-	}
-	ids := make(map[string]bool, len(first))
-	for _, ref := range first {
-		ids[ref.AttachmentID] = true
-	}
-	for _, ref := range second {
-		if !ids[ref.AttachmentID] {
-			return false
-		}
-	}
-	return true
 }
 
 // issueDetailConflict 用途 防止把同规则但不同表项、不同等级条款或不同印章位置的问题合并。
@@ -124,27 +99,14 @@ func refsConflict(first, second []string) bool {
 	return uniqueFirst && uniqueSecond
 }
 
-// mergeSimilarAuditIssue 用途 合并同一事实，优先保留已确认或缺陷结论及更多证据。
+// mergeSimilarAuditIssue 用途 合并真实重复的问题卡片，优先采用确认的详细结论。
 // 参数 first、second 为同一事实的两张卡片。
-// 返回值 合并后的卡片。
+// 返回值 保留首条标识及双方原件和建议的卡片。
 func mergeSimilarAuditIssue(first, second Issue) Issue {
-	preferred, other := first, second
-	if !issueConfirmed(first) && issueConfirmed(second) {
-		preferred, other = second, first
-	} else if len([]rune(second.Message)) > len([]rune(first.Message)) && issueConfirmed(first) == issueConfirmed(second) {
-		preferred = second
-	}
-	if preferred.Field == "" {
-		preferred.Field = other.Field
-	}
-	if preferred.Subject == "" {
-		preferred.Subject = other.Subject
-	}
-	if preferred.Place == "" {
-		preferred.Place = other.Place
-	}
-	preferred.Evidence = appendUniqueTopologyEvidence(preferred.Evidence, other.Evidence...)
-	return preferred
+	firstConfirmed, secondConfirmed := issueConfirmed(first), issueConfirmed(second)
+	preferSecond := !firstConfirmed && secondConfirmed ||
+		firstConfirmed == secondConfirmed && len([]rune(second.Message)) > len([]rune(first.Message))
+	return mergeTerminalIssue(first, second, preferSecond)
 }
 
 // issueConfirmed 用途 判断卡片是否已确认或属于明确缺陷。

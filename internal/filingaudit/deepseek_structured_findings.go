@@ -341,8 +341,7 @@ func findingText(text string, limit int) string {
 
 // mergeReviewFindings 用途 在有共同事项和证据时归并同一发现。
 // 参数 existing、incoming 为此前及本阶段已经核验的发现。
-// 返回值 保持原顺序并保留不同原件范围的独立发现。同一范围内的待核事项只要文字相同即合并，
-// 引文取并集，避免不同审核阶段对同一事项留下重复待核。
+// 返回值 保持原顺序及不同核验点或原件坐标的独立发现，重复待核合并原文引文。
 func mergeReviewFindings(existing, incoming []reviewFinding) []reviewFinding {
 	merged := slices.Clone(existing)
 	for _, finding := range incoming {
@@ -355,18 +354,24 @@ func mergeReviewFindings(existing, incoming []reviewFinding) []reviewFinding {
 			}
 			sameItem := finding.AuditScope == other.AuditScope && finding.ForRule == other.ForRule &&
 				finding.Kind == other.Kind && finding.Code == other.Code && finding.Field == other.Field &&
-				finding.Subject == other.Subject && place == normalizeIssuePosition(other.Place)
-			if (finding.Kind == "pending" || finding.Kind == "compare") && finding.TerminalIdentity == "" {
-				return sameItem && auditIssueTextKey(finding.Text) == auditIssueTextKey(other.Text)
+				finding.Subject == other.Subject && place == normalizeIssuePosition(other.Place) &&
+				compatibleIssueLabel(finding.CheckKey, other.CheckKey)
+			if !sameItem {
+				return false
 			}
-			return sameItem &&
-				((auditIssueTextKey(finding.Text) == auditIssueTextKey(other.Text) &&
-					sameTypedIssueEvidence(finding.Evidence, other.Evidence)) ||
-					(!exactTopologyFinding && hasLocatedDefect && finding.Field != "" && len(finding.Evidence) > 0 &&
-						len(finding.Evidence) == len(other.Evidence) &&
-						!slices.ContainsFunc(finding.Evidence, func(ref Evidence) bool {
-							return !slices.Contains(other.Evidence, ref)
-						})))
+			sameText := auditIssueTextKey(finding.Text) == auditIssueTextKey(other.Text)
+			if finding.Kind == "pending" || finding.Kind == "compare" {
+				return sameText && (!sameTypedIssueEvidence(finding.Evidence, other.Evidence, false) ||
+					sameTypedIssueEvidence(finding.Evidence, other.Evidence, true))
+			}
+			if sameText && sameTypedIssueEvidence(finding.Evidence, other.Evidence, true) {
+				return true
+			}
+			return !exactTopologyFinding && hasLocatedDefect && finding.Field != "" &&
+				len(finding.Evidence) > 0 && len(finding.Evidence) == len(other.Evidence) &&
+				!slices.ContainsFunc(finding.Evidence, func(ref Evidence) bool {
+					return !slices.Contains(other.Evidence, ref)
+				})
 		})
 		if position < 0 {
 			merged = append(merged, finding)
@@ -375,6 +380,9 @@ func mergeReviewFindings(existing, incoming []reviewFinding) []reviewFinding {
 		evidence := evaluation{Evidence: slices.Clone(merged[position].Evidence)}
 		evidence.addEvidence(finding.Evidence...)
 		merged[position].Evidence = evidence.Evidence
+		if merged[position].CheckKey == "" {
+			merged[position].CheckKey = finding.CheckKey
+		}
 		if len([]rune(finding.Text)) < len([]rune(merged[position].Text)) {
 			merged[position].Text = finding.Text
 		}
