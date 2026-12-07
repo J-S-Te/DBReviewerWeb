@@ -38,6 +38,7 @@ jobs:
 
           if command -v python3 >/dev/null 2>&1; then
             python3 -m unittest discover -s tests -p 'test_filing_audit*.py'
+            python3 -m unittest discover -s tests -p 'test_repository_preflight.py'
           else
-            echo 'python3 不可用，跳过备案审核评测单测' >&2
+            echo 'python3 不可用，跳过备案审核评测和仓库预检单测' >&2
           fi
