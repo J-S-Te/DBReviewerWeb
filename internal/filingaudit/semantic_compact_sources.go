@@ -6,14 +6,18 @@ import (
 )
 
 // semanticReportDependency 用途 确定某个待审原子项可读取的报告章节。
-// 参数 spec、section 为计划项和原文章节号。
+// 参数 spec、src、sources 为计划项、原文出处和同包可用出处。
 // 返回值 该章是本项直接证据或明确的联读依赖时为真。
-func semanticReportDependency(spec checkpointRegistration, section string) bool {
+func semanticReportDependency(spec checkpointRegistration, src preparedSource, sources []preparedSource) bool {
+	if isTopologyOCRHint(src.Ref) {
+		return spec.CheckpointID == topologyOCRCheck
+	}
+	section := src.Prompt.Metadata.SectionCode
 	if spec.Bundle == bundleD {
 		// 两条等级论证和最终结论必须同包完整联读。
 		return slices.Contains(checkpointBundleReportSections[bundleD], section)
 	}
-	if section != "" && strings.HasPrefix(spec.ReportCheck, section) {
+	if semanticTargetSource(spec, src, sources) {
 		return true
 	}
 	switch spec.CheckpointID {
@@ -26,6 +30,24 @@ func semanticReportDependency(spec checkpointRegistration, section string) bool 
 	default:
 		return false
 	}
+}
+
+// semanticTargetSource 用途 优先取同份报告的实际子节，缺失时采用父节全文。
+// 参数 spec、src、sources 为预期检查点、目标出处和一轮同对象可用来源。
+// 返回值 出处属于本检查点的报告证据范围时为真。
+func semanticTargetSource(spec checkpointRegistration, src preparedSource, sources []preparedSource) bool {
+	meta := src.Prompt.Metadata
+	if meta == nil || meta.DocType != report || meta.SectionCode == "" ||
+		!strings.HasPrefix(spec.ReportCheck, meta.SectionCode) {
+		return false
+	}
+	if meta.SubsectionCode == spec.ReportCheck || !strings.Contains(spec.ReportCheck, "-") {
+		return true
+	}
+	return !slices.ContainsFunc(sources, func(other preparedSource) bool {
+		return other.Prompt.Metadata != nil && other.Prompt.Metadata.SubsectionCode == spec.ReportCheck &&
+			other.Ref.materialKey() == src.Ref.materialKey()
+	})
 }
 
 // semanticFormDependency 用途 选择实际待审检查点依赖的备案表范围。
@@ -76,7 +98,7 @@ func compactSemanticSources(sources []preparedSource, job semanticJob) []prepare
 		}
 		if slices.ContainsFunc(job.checks, func(spec checkpointRegistration) bool {
 			if meta.DocType == report {
-				return semanticReportDependency(spec, meta.SectionCode)
+				return semanticReportDependency(spec, src, sources)
 			}
 			if meta.DocType != form || !semanticFormDependency(spec, meta.SectionCode) {
 				return false

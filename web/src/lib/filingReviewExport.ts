@@ -190,7 +190,7 @@ function sameEvidenceRange(left: readonly FilingRuleEvidence[] = [], right: read
  * 返回值 CSV 原件出处列的文本。
  */
 function gapAnchor(gap: ExportGap) {
-  return [gap.fileName, gap.scopeId && filingAuditScopeLabels[gap.scopeId], gap.location].filter(Boolean).join(' · ')
+  return [gap.fileName, gap.scopeId && filingAuditScopeLabels[gap.scopeId], gap.location && localizeAuditCheckpointText(gap.location)].filter(Boolean).join(' · ')
 }
 
 /**
@@ -200,7 +200,7 @@ function gapAnchor(gap: ExportGap) {
  */
 function issueCells(title: string, issue: FilingAuditIssue) {
   const { code, place, review } = issue
-  const position = [...new Set([code, place].filter(Boolean))].join(' · ')
+  const position = [...new Set([code && localizeAuditCheckpointText(code), place && localizeAuditCheckpointText(place)].filter(Boolean))].join(' · ')
   const references = issueReviewCitations(issue).map(formatCitation)
   return [
     title, '逐条问题', filingIssueStatusLabels[issue.status], filingIssueSourceLabels[issue.source], localizeAuditCheckpointText(issue.message),

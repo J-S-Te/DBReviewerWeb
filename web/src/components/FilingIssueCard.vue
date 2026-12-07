@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onScopeDispose, ref, watch } from 'vue'
 import { errorText, isAbort } from '../lib/api'
+import { localizeAuditCheckpointText } from '../lib/filingAuditCheckpointLabels'
 import { filingIssueDecisionLabels as decisionLabels, filingIssueSourceLabels as sourceLabels,
   filingIssueStatusLabels } from '../lib/domain'
 import type { FilingAuditIssue, FilingIssueDecision } from '../lib/domain'
@@ -13,7 +14,7 @@ const props = defineProps<{
 const coverage = computed(() => props.issue.kind === 'coverage')
 const position = computed(() => {
   const { code, place } = props.issue
-  return code && place && code !== place ? `${code} · ${place}` : place || code
+  return [...new Set([code, place].flatMap(value => value ? [localizeAuditCheckpointText(value)] : []))].join(' · ')
 })
 const remark = defineModel<string>('remark', { default: '' })
 const status = ref<'idle' | 'saving' | 'saved'>('idle')
@@ -62,7 +63,7 @@ onScopeDispose(() => { attempt++ })
       <small class="muted">{{ sourceLabels[issue.source] }}</small>
       <small v-if="position" class="muted">{{ position }}</small>
     </header>
-    <p class="issue-message">{{ issue.message }}</p>
+    <p class="issue-message">{{ localizeAuditCheckpointText(issue.message) }}</p>
     <slot name="evidence" />
     <p v-if="issue.review" class="issue-review-record">
       <strong>{{ decisionLabels[issue.review.decision] }}</strong>

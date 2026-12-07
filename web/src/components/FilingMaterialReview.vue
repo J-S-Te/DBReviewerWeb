@@ -8,6 +8,7 @@ import type { Attachment, FilingAuditCoverage, FilingAuditIssue, FilingIssueDeci
   FilingReviewStatus, FilingRuleCheck, FilingRuleEvidence, FilingRuleReview } from '../lib/domain'
 import { canPreviewWord, groupTopologyCitations, issueInReviewScope, issueReviewCitations, reviewRows, wordEvidenceTarget, wordParagraphKey,
   type WordEvidenceTarget } from '../lib/filingReviewEvidence'
+import { localizeAuditCheckpointText } from '../lib/filingAuditCheckpointLabels'
 import { buildFilingReviewDownload } from '../lib/filingReviewExport'
 import { useFilingAuditIssues } from '../lib/useFilingAuditIssues'
 import FilingIssueCard from './FilingIssueCard.vue'
@@ -688,9 +689,9 @@ onBeforeUnmount(() => {
                     </ol>
                     <details v-if="check && issues.length" class="review-rule-details">
                       <summary>查看原审核说明</summary>
-                      <p class="review-original-message">{{ check.message }}</p>
+                      <p class="review-original-message">{{ localizeAuditCheckpointText(check.message) }}</p>
                     </details>
-                    <FilingReviewMessage v-else-if="check" :message="check.message" :status="check.status" />
+                    <FilingReviewMessage v-else-if="check" :message="localizeAuditCheckpointText(check.message)" :status="check.status" />
                     <details v-if="evidenceGroups.length" class="review-rule-details" :open="!issues.length">
                       <summary>本规则参考原文</summary>
                       <div v-for="({ comparison, citations }, groupIndex) in evidenceGroups" :key="groupIndex">

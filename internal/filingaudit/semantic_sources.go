@@ -3,15 +3,17 @@ package filingaudit
 import (
 	"crypto/sha256"
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 )
 
 type sourceMetadata struct {
-	ObjectID    string `json:"objectId"`
-	DocType     string `json:"docType"`
-	SectionCode string `json:"sectionCode"`
+	ObjectID       string `json:"objectId"`
+	DocType        string `json:"docType"`
+	SectionCode    string `json:"sectionCode"`
+	SubsectionCode string `json:"subsectionCode,omitempty"`
 }
 
 type semanticObject struct {
@@ -191,6 +193,31 @@ func semanticSectionCodes(doc Document) []string {
 	return sections
 }
 
+var explicitSemanticSubheading = regexp.MustCompile(`^(R[0-9]{2}-[0-9]{2})(?:[[:space:]　：:]|$)`)
+
+// semanticReportSubsections 用途 记录原件实际存在的子标题而保留父章节归属。
+// 参数 doc、sections 为原件及各行已确认的父章节。
+// 返回值 已声明小节的行号索引；合写而无子标题的行保留空值。
+func semanticReportSubsections(doc Document, sections []string) []string {
+	result := make([]string, len(sections))
+	active, parent := "", ""
+	for i, line := range doc.Lines {
+		if sections[i] != parent {
+			active, parent = "", sections[i]
+		}
+		if line.Structure == nil || line.Structure.Table == 0 {
+			if match := explicitSemanticSubheading.FindStringSubmatch(strings.TrimSpace(line.Text)); len(match) == 2 &&
+				strings.HasPrefix(match[1], parent+"-") {
+				active = match[1]
+			} else if semanticReportHeading(line.Text) == parent {
+				active = ""
+			}
+		}
+		result[i] = active
+	}
+	return result
+}
+
 // semanticSources 用途 为整章取证建立脱敏原文、结构坐标和可信来源编号。
 // 参数 doc、owner 为已拆分材料及本机创建的对象标识。
 // 返回值 未按长度截断的出处，后续按注册表分包并继续应用本地剪枝。
@@ -199,6 +226,10 @@ func (d *DeepSeek) semanticSources(doc Document, owner string) []preparedSource 
 	proof.doc.proof = proof
 	doc.proof = proof
 	sections, texts := semanticSectionCodes(doc), maskedLinesFor(doc)
+	var subsections []string
+	if doc.Kind == report && d.productionSemantic {
+		subsections = semanticReportSubsections(doc, sections)
+	}
 	subsystem := subsystemSourceLines(doc, nil)
 	business := make(map[int]string)
 	for _, passage := range proof.loadBusinessPassages() {
@@ -222,7 +253,16 @@ func (d *DeepSeek) semanticSources(doc Document, owner string) []preparedSource 
 			src.Prompt.BusinessSection = carriedBusiness
 		}
 		bindSemanticSource(&src, owner, sections[i], i+1)
+		if len(subsections) != 0 {
+			src.Prompt.Metadata.SubsectionCode = subsections[i]
+		}
 		sources = append(sources, src)
+	}
+	if d.productionSemantic {
+		for i, source := range topologyOCRSources(doc, nil) {
+			bindSemanticSource(&source, owner, "R02", len(doc.Lines)+i+1)
+			sources = append(sources, source)
+		}
 	}
 	maskProofSourceNumbers(sources, proof.loadPlatformNumbers())
 	return d.phase2Sources(sources)
@@ -240,7 +280,7 @@ func bindSemanticSource(src *preparedSource, owner, section string, ordinal int)
 		!containsOne(src.Prompt.Text, []string{"系统名称", "定级对象", "网络名称", "负责人"}) {
 		src.Prompt.ObjectID = "GLOBAL"
 	}
-	src.Prompt.Metadata = &sourceMetadata{src.Prompt.ObjectID, src.Prompt.Category, section}
+	src.Prompt.Metadata = &sourceMetadata{ObjectID: src.Prompt.ObjectID, DocType: src.Prompt.Category, SectionCode: section}
 }
 
 var semanticFormSections = map[checkpointBundle][]string{
