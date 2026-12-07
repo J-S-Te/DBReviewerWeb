@@ -1,7 +1,9 @@
 package filingaudit
 
 import (
+	"cmp"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -20,88 +22,172 @@ var (
 // genericSummaryIssues 是没有具体核对内容的摘要复述。
 var genericSummaryIssues = []string{"原件内有独立事项需继续核实。", "原件内有独立事项需继续核实"}
 
-// refineTerminalIssues 用途 归并同一事实的重复发布并丢弃无内容的摘要复述。
+var issueAdviceMarker = regexp.MustCompile("补正建议[：:]|怎么处理[：:]|建议")
+
+type terminalIssueGroup struct {
+	issue Issue
+	index int
+}
+
+// refineTerminalIssues 用途 按事实和原件位置合并终审复述，去掉无内容的摘要。
 // 参数 issues 为已归属并合并相似项的终审问题。
-// 返回值 每类事实至多一条、并保留补正建议的问题列表。
+// 返回值 保留独立缺陷、补正建议和原出现顺序的问题列表。
 func refineTerminalIssues(issues []Issue) []Issue {
-	kept := make([]Issue, 0, len(issues))
-	index := make(map[string]int, len(issues))
-	for _, issue := range issues {
+	groups := make([]terminalIssueGroup, 0, len(issues))
+	topics := make(map[string][]int)
+	var summaries []int
+	for index, issue := range issues {
 		if isGenericSummaryIssue(issue) {
 			continue
 		}
 		key := issueFactTopic(issue)
-		if key == "" {
-			kept = append(kept, issue)
+		if key == "" || issue.Source == "human" {
+			groups = append(groups, terminalIssueGroup{issue: issue, index: index})
 			continue
 		}
-		slot, exists := index[key]
-		if !exists {
-			index[key] = len(kept)
-			kept = append(kept, issue)
+		if terminalSummaryNotice(issue) {
+			summaries = append(summaries, index)
 			continue
 		}
-		kept[slot] = mergeIssueFacts(kept[slot], issue)
+		positions := topics[key]
+		match := slices.IndexFunc(positions, func(position int) bool {
+			return sameTerminalIssueOccurrence(groups[position].issue, issue)
+		})
+		if match >= 0 {
+			group := &groups[positions[match]]
+			group.issue = mergeIssueFacts(group.issue, issue)
+			continue
+		}
+		topics[key] = append(positions, len(groups))
+		groups = append(groups, terminalIssueGroup{issue: issue, index: index})
+	}
+	for _, index := range summaries {
+		issue := issues[index]
+		groups = foldUnlocatedIssueSummary(groups, topics[issueFactTopic(issue)], issue, index)
+	}
+	slices.SortFunc(groups, func(first, second terminalIssueGroup) int {
+		return cmp.Compare(first.index, second.index)
+	})
+	kept := make([]Issue, 0, len(groups))
+	for _, group := range groups {
+		kept = append(kept, group.issue)
 	}
 	return kept
 }
 
-// issueFactTopic 用途 提取可归并的事实主题，没有稳定主题时返回空。
+// foldUnlocatedIssueSummary 用途 仅把无独立引文的摘要归入同主题的唯一有证据事项。
+// 参数 groups、positions 为已定位事项组及同主题下标，summary、index 为摘要及原顺序。
+// 返回值 已归并或独立保留本条摘要的问题组。
+func foldUnlocatedIssueSummary(groups []terminalIssueGroup, positions []int, summary Issue, index int) []terminalIssueGroup {
+	match := -1
+	for _, position := range positions {
+		issue := groups[position].issue
+		if !compatibleTerminalIssueLabels(issue, summary) ||
+			normalizeIssuePosition(issue.Field) != normalizeIssuePosition(summary.Field) ||
+			comparable(issue.Subject) != comparable(summary.Subject) ||
+			len(issue.Evidence) == 0 ||
+			!issueEvidenceMatches(issue.Evidence, issue.Evidence, false) {
+			continue
+		}
+		if match >= 0 {
+			return append(groups, terminalIssueGroup{issue: summary, index: index})
+		}
+		match = position
+	}
+	if match < 0 {
+		return append(groups, terminalIssueGroup{issue: summary, index: index})
+	}
+	group := &groups[match]
+	if index < group.index {
+		group.issue = mergeIssueFacts(summary, group.issue)
+		group.index = index
+	} else {
+		group.issue = mergeIssueFacts(group.issue, summary)
+	}
+	return groups
+}
+
+// issueFactTopic 用途 提取归并候选的规则和事实主题。
 // 参数 issue 为终审问题。
-// 返回值 规则、事实主题及可识别定级对象组成的归并键。
+// 返回值 规则及主题组成的候选键，未识别主题时为空。
 func issueFactTopic(issue Issue) string {
-	message := issue.Message
 	for _, topic := range factTopicKeywords {
-		if strings.Contains(message, topic) {
-			key := issue.RuleID + "|" + topic
-			// 多对象材料中，同一规则同一事实主题仍属于不同定级对象，不能合并成一条。
-			if subject := comparable(strings.TrimSpace(issue.Subject)); subject != "" {
-				key += "|" + subject
-			}
-			// 同对象的独立字段缺陷分别保留，不能因共用事实主题被互相掩盖。
-			if field := normalizeIssuePosition(issue.Field); field != "" {
-				key += "|" + field
-			}
-			return key
+		if strings.Contains(issue.Message, topic) {
+			return issue.RuleID + "|" + topic
 		}
 	}
 	return ""
 }
 
-// mergeIssueFacts 用途 合并同一事实的重复问题，保留更确定的结论并补足出处。
-// 参数 current 为已保留的问题，incoming 为重复发布。
-// 返回值 合并后的问题，补正建议追加在说明末尾。
-func mergeIssueFacts(current, incoming Issue) Issue {
-	if incoming.Status == "confirmed" && current.Status != "confirmed" {
-		current.Status = "confirmed"
-		current.Kind = "defect"
-		current.Message = incoming.Message
-	} else if incoming.Status == current.Status && len(incoming.Message) < len(current.Message) {
-		current.Message = incoming.Message
-	}
-	for _, ref := range incoming.Evidence {
-		if !containsEvidenceRef(current.Evidence, ref) {
-			current.Evidence = append(current.Evidence, ref)
-		}
-	}
-	if advice := issueAdvice(incoming.Message); advice != "" && !strings.Contains(current.Message, advice) {
-		current.Message = strings.TrimRight(current.Message, "。") + "；" + advice
-	}
-	return current
+// compatibleTerminalIssueLabels 用途 排除检查点、实体、字段或位置有冲突的问题。
+// 参数 first、second 为候选的两张终审卡片。
+// 返回值 双方已知的结构化标识相容时为真。
+func compatibleTerminalIssueLabels(first, second Issue) bool {
+	return compatibleIssueLabel(first.CheckKey, second.CheckKey) &&
+		compatibleIssueLabel(first.Code, second.Code) &&
+		compatibleIssueLabel(first.Field, second.Field) &&
+		compatibleIssueLabel(first.Subject, second.Subject) &&
+		compatibleIssueLabel(first.Place, second.Place)
 }
 
-// issueAdvice 用途 从摘要复述中提取补正建议。
+// sameTerminalIssueOccurrence 用途 判断相同字段或主题的候选是否指向同一处独立缺陷。
+// 参数 first、second 为同规则的终审候选问题。
+// 返回值 结构化标识相容且双方原件引文的实际位置对应时为真。
+func sameTerminalIssueOccurrence(first, second Issue) bool {
+	if !compatibleTerminalIssueLabels(first, second) {
+		return false
+	}
+	if len(first.Evidence) == 0 || len(second.Evidence) == 0 {
+		return len(first.Evidence) == 0 && len(second.Evidence) == 0
+	}
+	return issueEvidenceMatches(first.Evidence, second.Evidence, false) &&
+		issueEvidenceMatches(second.Evidence, first.Evidence, false)
+}
+
+// mergeIssueFacts 用途 合并同一终审主题的复述，优先采用确认结论和简明说明。
+// 参数 first、second 为已判断指向同一事实的终审问题。
+// 返回值 保留首条标识及双方补正建议、来源的问题。
+func mergeIssueFacts(first, second Issue) Issue {
+	preferSecond := second.Status == "confirmed" && first.Status != "confirmed" ||
+		second.Status == first.Status && len(second.Message) < len(first.Message)
+	return mergeTerminalIssue(first, second, preferSecond)
+}
+
+// mergeTerminalIssue 用途 合并同一处缺陷的结论、标识、原件引用和建议。
+// 参数 first、second 为同一处缺陷的两张卡片，preferSecond 表示选用第二张的结论。
+// 返回值 使用首条标识且兼有双方来源和建议的卡片。
+func mergeTerminalIssue(first, second Issue, preferSecond bool) Issue {
+	preferred, other := first, second
+	if preferSecond {
+		preferred, other = second, first
+	}
+	preferred.ID = first.ID
+	preferred.TerminalFinding = first.TerminalFinding || second.TerminalFinding
+	preferred.CheckKey = cmp.Or(preferred.CheckKey, other.CheckKey)
+	preferred.Code = cmp.Or(preferred.Code, other.Code)
+	preferred.Field = cmp.Or(preferred.Field, other.Field)
+	preferred.Subject = cmp.Or(preferred.Subject, other.Subject)
+	preferred.Place = cmp.Or(preferred.Place, other.Place)
+	preferred.FindingType = cmp.Or(preferred.FindingType, other.FindingType)
+	preferred.Expected = cmp.Or(preferred.Expected, other.Expected)
+	preferred.Actual = cmp.Or(preferred.Actual, other.Actual)
+	preferred.Wrong = cmp.Or(preferred.Wrong, other.Wrong)
+	preferred.Correct = cmp.Or(preferred.Correct, other.Correct)
+	preferred.Evidence = mergeAuditIssueCitations(preferred.Evidence, other.Evidence, false)
+	preferred.ReviewLocations = mergeIssueReviewLocations(first.ReviewLocations, second.ReviewLocations)
+	if advice := issueAdvice(other.Message); advice != "" && !strings.Contains(preferred.Message, advice) {
+		addTerminalIssueAdvice(&preferred, advice)
+	}
+	return preferred
+}
+
+// issueAdvice 用途 从问题复述中提取补正建议。
 // 参数 message 为问题原文。
 // 返回值 含补正措辞的建议文本，没有时为空。
 func issueAdvice(message string) string {
-	if !strings.Contains(message, "补充") && !strings.Contains(message, "建议") {
-		return ""
-	}
-	if index := strings.Index(message, "怎么处理："); index >= 0 {
-		return strings.TrimSpace(message[index+len("怎么处理："):])
-	}
-	if index := strings.Index(message, "建议"); index >= 0 {
-		return strings.TrimSpace(message[index:])
+	if marker := issueAdviceMarker.FindStringIndex(message); marker != nil {
+		// 从首处建议读取，以保留此前归并后追加在它之后的补正说明。
+		return strings.TrimSpace(message[marker[1]:])
 	}
 	return ""
 }
@@ -115,16 +201,6 @@ func isGenericSummaryIssue(issue Issue) bool {
 	}
 	message := strings.TrimSpace(issue.Message)
 	return slicesContainsString(genericSummaryIssues, message)
-}
-
-// containsEvidenceRef 用途 判断证据是否已经存在。
-func containsEvidenceRef(refs []Evidence, target Evidence) bool {
-	for _, ref := range refs {
-		if ref.AttachmentID == target.AttachmentID && ref.Location == target.Location && ref.Quote == target.Quote {
-			return true
-		}
-	}
-	return false
 }
 
 // slicesContainsString 用途 判断字符串是否在列表中。

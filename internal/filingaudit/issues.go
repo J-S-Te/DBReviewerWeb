@@ -3,7 +3,6 @@ package filingaudit
 import (
 	"crypto/sha256"
 	"fmt"
-	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -67,12 +66,27 @@ func AuditIssues(checks []Result, coverage *Coverage) []Issue {
 			issue = IdentifyIssue(issue)
 		}
 		for prior, exists := seen[issue.ID]; exists; prior, exists = seen[issue.ID] {
-			if !sameIssueEvidenceLocations(prior.Evidence, issue.Evidence) {
+			switch {
+			case !sameIssueEvidenceLocations(prior.Evidence, issue.Evidence):
 				issue.ID = versionedIssueID(issue)
-			} else if sameTypedIssueEvidence(prior.Evidence, issue.Evidence) {
-				return
-			} else {
+			case !sameTypedIssueEvidence(prior.Evidence, issue.Evidence, false):
 				issue.ID = typedEvidenceIssueID(issue)
+			case !sameTypedIssueEvidence(prior.Evidence, issue.Evidence, true):
+				issue.ID = wordAnchorIssueID(issue)
+			default:
+				// 有精确格位的重复发现应补齐旧引用，避免粗略位置继续吸收其他格位。
+				evidence := mergeAuditIssueCitations(prior.Evidence, issue.Evidence, false)
+				locations := mergeIssueReviewLocations(prior.ReviewLocations, issue.ReviewLocations)
+				if !slices.Equal(evidence, prior.Evidence) || !slices.Equal(locations, prior.ReviewLocations) {
+					prior.Evidence, prior.ReviewLocations = evidence, locations
+					seen[prior.ID] = prior
+					if position := slices.IndexFunc(issues, func(item Issue) bool {
+						return item.ID == prior.ID
+					}); position >= 0 {
+						issues[position] = RedactIssue(prior)
+					}
+				}
+				return
 			}
 		}
 		seen[issue.ID] = issue
@@ -154,7 +168,7 @@ func coalesceConfirmedTopologyIssues(issues []Issue, originals map[string]Issue)
 		}
 		priorPositions := positions[key]
 		match := slices.IndexFunc(priorPositions, func(position int) bool {
-			return sameTypedIssueEvidence(originals[merged[position].ID].Evidence, issue.Evidence)
+			return sameTypedIssueEvidence(originals[merged[position].ID].Evidence, issue.Evidence, true)
 		})
 		if match < 0 {
 			positions[key] = append(priorPositions, len(merged))
@@ -236,50 +250,47 @@ func preferConfirmedIssues(issues []Issue, originals map[string]Issue) []Issue {
 		}
 		confirmed := issues[j]
 		replaced[confirmed.ID] = true
-		confirmed.ID = issues[i].ID
-		issues[i] = confirmed
+		issues[i] = mergeTerminalIssue(issues[i], confirmed, true)
 	}
 	return slices.DeleteFunc(issues, func(issue Issue) bool { return replaced[issue.ID] })
 }
 
 // sameLocatedIssue 用途 判断待核与确认记录是否指向同一明确的原件问题。
 // 参数 pending、confirmed 为未脱敏的待核及已确认记录。
-// 返回值 规则、字段、对象、问题位置及原件依据均能对应时为真。
+// 返回值 规则、检查点、字段、对象和原件实际坐标相容时为真。
 func sameLocatedIssue(pending, confirmed Issue) bool {
 	subject := normalizeIssuePosition(pending.Subject)
 	place := normalizeIssuePosition(pending.Place)
 	if pending.TerminalFinding || confirmed.TerminalFinding || pending.RuleID == "" ||
 		pending.RuleID != confirmed.RuleID || pending.Code != confirmed.Code ||
+		!compatibleIssueLabel(pending.CheckKey, confirmed.CheckKey) ||
 		pending.Field == "" || pending.Field != confirmed.Field || subject == "" ||
 		subject != normalizeIssuePosition(confirmed.Subject) || place == "" ||
 		place != normalizeIssuePosition(confirmed.Place) || len(pending.Evidence) == 0 {
 		return false
 	}
 	// 确认跨材料差异可能比旧待核记录多一侧引文，已有的位置和证据类型都须一致。
-	for _, ref := range pending.Evidence {
-		anchor := typedIssueAnchor(ref)
-		if ref.AttachmentID == "" || anchor.location == "" ||
-			!slices.ContainsFunc(confirmed.Evidence, func(proof Evidence) bool {
-				return anchor == typedIssueAnchor(proof)
-			}) {
-			return false
-		}
-	}
-	return true
+	return issueEvidenceMatches(pending.Evidence, confirmed.Evidence, false)
 }
 
-// sameTypedIssueEvidence 用途 判断两组引文是否对应相同位置和证据类型。
-// 参数 first、second 为候选问题各自的引文。
-// 返回值 两组引文对应的原件范围、位置和类型一致时为真。
-func sameTypedIssueEvidence(first, second []Evidence) bool {
-	anchors := func(evidence []Evidence) map[issueEvidenceAnchor]bool {
-		found := make(map[issueEvidenceAnchor]bool, len(evidence))
-		for _, ref := range evidence {
-			found[typedIssueAnchor(ref)] = true
+// sameTypedIssueEvidence 用途 判断两组引文是否对应相同原件位置和证据类型。
+// 参数 first、second 为候选引文，matchWord 表示两侧已知的 Word 坐标也须吻合。
+// 返回值 两侧各处证据都有对应引用时为真。
+func sameTypedIssueEvidence(first, second []Evidence, matchWord bool) bool {
+	allMatched := func(refs, candidates []Evidence) bool {
+		for _, ref := range refs {
+			anchor := typedIssueAnchor(ref)
+			matched := slices.ContainsFunc(candidates, func(candidate Evidence) bool {
+				return typedIssueAnchor(candidate) == anchor &&
+					(!matchWord || compatibleIssueWordAnchor(ref.WordAnchor, candidate.WordAnchor))
+			})
+			if !matched {
+				return false
+			}
 		}
-		return found
+		return true
 	}
-	return maps.Equal(anchors(first), anchors(second))
+	return allMatched(first, second) && allMatched(second, first)
 }
 
 type issueEvidenceAnchor struct {
@@ -305,6 +316,21 @@ func typedEvidenceIssueID(issue Issue) string {
 		parts = append(parts, ref.Kind)
 	}
 	return usageDigest([]byte(strings.Join(parts, "\x00")))
+}
+
+// wordAnchorIssueID 用途 为同一旧标识下实际 Word 位置不同的问题生成独立标识。
+// 参数 issue 为具有旧标识和实际 Word 引文坐标的后续问题。
+// 返回值 固定原件和坐标组合下可重复生成的独立摘要。
+func wordAnchorIssueID(issue Issue) string {
+	proofs := make([]string, 0, len(issue.Evidence))
+	for _, ref := range issue.Evidence {
+		proof, _ := fingerprint(ref.AttachmentID, ref.FileName, ref.ScopeID, ref.Location,
+			ref.Kind, ref.VisualRegionID, ref.WordAnchor)
+		proofs = append(proofs, proof)
+	}
+	slices.Sort(proofs)
+	id, _ := fingerprint(issue.ID, "word_anchor", slices.Compact(proofs))
+	return id
 }
 
 // normalizeIssuePosition 用途 统一描述中的空白并保留有定位含义的标点。
