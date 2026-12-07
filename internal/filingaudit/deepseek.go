@@ -63,6 +63,7 @@ type DeepSeek struct {
 	provider           *providerAdmission
 	localAuditPlan     []AuditSubcheck
 	auditSubcheckPlan  []AuditSubcheck
+	board              *checkpointBoard
 	windowWork         *exactReviewWork[BatchResult]
 	gradeWork          *exactReviewWork[gradeDependencyDecision]
 	ocrWork            *exactReviewWork[string]
@@ -101,13 +102,14 @@ func (source promptSource) supportsRule(rule string) bool {
 }
 
 type preparedSource struct {
-	Prompt          promptSource
-	Ref             Evidence
-	VisualStatus    string
-	OriginalText    []Line `json:"-"`
-	CertificateSlot string `json:"-"`
-	ocrFallback     bool
-	subsystemCell   bool
+	Prompt           promptSource
+	Ref              Evidence
+	VisualStatus     string
+	OriginalText     []Line `json:"-"`
+	CertificateSlot  string `json:"-"`
+	ocrFallback      bool
+	subsystemCell    bool
+	checkpointScoped bool
 	// proof 由同一请求的来源共享，避免重复扫描同一材料快照的分节。
 	proof *proofSections
 }
@@ -240,7 +242,7 @@ func (d *DeepSeek) requestBodyWithWindow(sources []preparedSource, unit Unit, ki
 	if window != nil {
 		instructions += documentWindowPrompt
 	}
-	local := d.localAuditPromptChecks(sources, rules)
+	local := d.phase2PromptLocalChecks(sources, rules)
 	if len(local) != 0 {
 		instructions += localAuditScopePrompt
 	}
@@ -252,14 +254,14 @@ func (d *DeepSeek) requestBodyWithWindow(sources []preparedSource, unit Unit, ki
 		Window               *reviewWindow           `json:"window,omitempty"`
 		LocalChecks          []localAuditPromptCheck `json:"localChecks,omitempty"`
 		PendingChecks        []ModelPendingCheck     `json:"pendingChecks"`
-	}{rules, maskedUnit(unit), catalog, truncated, window, local,
+	}{d.phase2PromptRules(rules), maskedUnit(d.phase2ModelUnit(unit)), catalog, truncated, window, local,
 		d.pendingAuditChecks(sources, rules, pendingIndependent, nil, nil)})
 	if err != nil {
 		return nil, err
 	}
 	parts := []aiContent{{Type: "text", Text: string(text)}}
 	return json.Marshal(completionInput{d.config.Model, d.reasoningForRules(ReviewingMaterials, documentRules(kind)), d.outputBudget(kind),
-		[]aiMessage{{"system", instructions}, {"user", parts}}, map[string]string{"type": "json_object"}})
+		[]aiMessage{{"system", d.phase2ModelPrompt(instructions)}, {"user", parts}}, map[string]string{"type": "json_object"}})
 }
 
 type modelFailure string
@@ -691,7 +693,7 @@ func validateAIItems(raw []byte, sources []preparedSource, allowPartial bool) ([
 // 参数 item、index 为模型的一项输出和对应输入出处。
 // 返回值 保留或降级为待人工核实的结果。
 func verifiedAIItem(item aiItem, index map[string]preparedSource) Result {
-	item = releaseFilingTableCountsToLocal(item)
+	item = scopeFilingTableReply(item, index)
 	result := pendingSingleSidedCrossResult(verifyBaseAIItem(item, index), index)
 	var changes []filingAdjustment
 	var routed []reviewFinding
