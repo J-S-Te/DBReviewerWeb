@@ -1,6 +1,9 @@
 package filingaudit
 
-import "slices"
+import (
+	"slices"
+	"strings"
+)
 
 // coalesceSemanticDateCoverage 用途 由同对象矩阵承载日期结论，移除同工序的重复回执和缺口。
 // 参数 coverage、docs 为本轮带原件依据的结果和已分隔定级对象的材料。
@@ -19,7 +22,9 @@ func coalesceSemanticDateCoverage(coverage *Coverage, docs []Document) {
 		for _, field := range comparedDateFields {
 			scope := fieldSubcheckScope(filing, "")
 			if !slices.ContainsFunc(coverage.Subchecks, func(check AuditSubcheck) bool {
-				return check.Key == "core_"+field.id && check.ScopeKey == scope
+				return check.Key == "core_"+field.id && (check.ScopeKey == scope ||
+					field.id == "classification_date" && (check.Message == missingReportDatesMessage || strings.HasPrefix(check.Message, missingClassificationDatePrefix)) &&
+						check.target.materialKey() == reportDoc.materialKey())
 			}) {
 				continue
 			}

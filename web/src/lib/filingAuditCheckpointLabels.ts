@@ -224,7 +224,7 @@ const checkpointLabels: Readonly<Record<string, string>> = {
  * 返回值 保留正式模板编号和原始用词的中文说明。
  */
 export function localizeAuditCheckpointText(text: string) {
-  return text.replace(/\\r\\n|\\n/gu, '\n').replace(/\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b/gu, key =>
+  return text.replace(/已返回检查回执[，,]原文或适用性仍需复核/gu, '请核对原件中本检查项的填写情况。').replace(/\\r\\n|\\n/gu, '\n').replace(/\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b/gu, key =>
     Object.hasOwn(checkpointLabels, key) ? checkpointLabels[key] ?? '审核检查项' : '审核检查项')
 }
 

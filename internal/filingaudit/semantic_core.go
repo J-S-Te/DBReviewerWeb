@@ -19,7 +19,7 @@ var semanticSignatureDateLabels = map[string]string{
 
 var semanticCoreFields = []semanticCoreField{
 	{"core_object_name", SystemInformationRuleID, "定级对象名称", coreObjectNames, comparable},
-	{"core_object_number", "object_number", "对象编号", coreObjectNumbers, objectNumberValue},
+	{"core_object_number", "object_number", "表二 02 对象编号", coreObjectNumbers, objectNumberValue},
 	{"core_classifying_unit", UnitInformationRuleID, "定级责任单位", unitComparisonReadings, unitComparisonNameKey},
 	{"core_classification_date", "classification_date", "定级日期", coreClassificationDates, dateValue},
 	{"core_commission_date", "classification_date", "投入运行日期", coreCommissionDates, dateValue},
@@ -82,7 +82,9 @@ func semanticCoreMatrix(object semanticObject) []AuditSubcheck {
 		item := AuditSubcheck{RuleID: field.rule, Key: field.key, Title: field.title,
 			Status: "insufficient_evidence", Message: "待核实该字段的同对象双边原件及坐标"}
 		setFieldOccurrence(&item, scope, "")
-		if !object.unresolved && len(object.documents) == 2 {
+		if field.key == "core_object_number" && scope.Kind == form {
+			item = semanticFilingNumber(scope)
+		} else if !object.unresolved && len(object.documents) == 2 {
 			compareCoreField(&item, field, object.documents[0], object.documents[1])
 		}
 		out = append(out, item)
@@ -106,6 +108,12 @@ func semanticCoreMatrix(object semanticObject) []AuditSubcheck {
 // 参数 item、field、formDoc、reportDoc 为待写回执、字段定义和两个原件范围。
 // 返回值 无，缺一侧依据保持待核。
 func compareCoreField(item *AuditSubcheck, field semanticCoreField, formDoc, reportDoc Document) {
+	if field.key == "core_classification_date" {
+		if check, missing := semanticMissingReportDates(reportDoc); missing {
+			*item = check
+			return
+		}
+	}
 	left, leftRef := uniqueSemanticCoreValue(formDoc, field.read(formDoc), field.normalize)
 	right, rightRef := uniqueSemanticCoreValue(reportDoc, field.read(reportDoc), field.normalize)
 	for _, ref := range []Evidence{leftRef, rightRef} {
@@ -224,6 +232,11 @@ func semanticSignatureOrder(filing, reportDoc Document, unresolved bool) AuditSu
 	if unresolved || filing.Kind != form || reportDoc.Kind != report {
 		return item
 	}
+	if check, missing := semanticMissingReportDates(reportDoc); missing && check.Message == missingReportDatesMessage {
+		setFieldOccurrence(&item, reportDoc, "")
+		item.Status = "not_applicable"
+		return item
+	}
 	classified, formRef := uniqueSemanticCoreValue(filing, coreClassificationDates(filing), dateValue)
 	signed, reportRef := uniqueSemanticCoreValue(reportDoc, semanticReportSignatureDates(reportDoc), dateValue)
 	for _, ref := range []Evidence{formRef, reportRef} {
@@ -269,7 +282,37 @@ func semanticReportSignatureDates(doc Document) []value {
 		}
 		dates = append(dates, value{day, doc.evidenceAt(line.Location, evidenceQuote(fieldText(line.Text)))})
 	}
+	if len(dates) == 0 {
+		if date, found := semanticTrailingSignatureDate(doc, sections); found {
+			return []value{date}
+		}
+	}
 	return dates
+}
+
+// semanticTrailingSignatureDate 用途 识别 Word 报告结尾盖章署名后独立成段的日期。
+// 参数 doc、sections 为报告原件及各段的章节编号。
+// 返回值 同在 R14 且紧随具名盖章行的真实落款日期。
+func semanticTrailingSignatureDate(doc Document, sections []string) (value, bool) {
+	for i := len(doc.Lines) - 1; i > 0; i-- {
+		line := doc.Lines[i]
+		text := strings.TrimSpace(line.Text)
+		if text == "" {
+			continue
+		}
+		prior := doc.Lines[i-1]
+		seal := strings.TrimSpace(prior.Text)
+		if sections[i] != "R14" || sections[i-1] != "R14" || !reportStandaloneDate.MatchString(text) ||
+			!slices.ContainsFunc([]string{"（盖章）", "(盖章)", "（签章）", "(签章)"}, func(suffix string) bool {
+				return strings.HasSuffix(seal, suffix) && len([]rune(strings.TrimSuffix(seal, suffix))) >= 2
+			}) || originalWordAnchor(line).Table != 0 {
+			return value{}, false
+		}
+		day := dateValue(text)
+		ref, ok := semanticOriginalAnchor(doc, doc.evidenceAt(line.Location, text))
+		return value{day, ref}, ok && day != ""
+	}
+	return value{}, false
 }
 
 // applySemanticCoreMatrix 用途 将固定矩阵及公式的原件结论纳入本批审核及缺口。
@@ -280,8 +323,14 @@ func applySemanticCoreMatrix(checks []Result, matrix []AuditSubcheck, coverage *
 	for _, rule := range checks {
 		byRule[rule.RuleID] = rule
 	}
-	coverage.Subchecks = append(coverage.Subchecks, matrix...)
 	for _, entry := range matrix {
+		if entry.Key == "core_signature_order" && slices.ContainsFunc(matrix, func(other AuditSubcheck) bool {
+			return other.Key == "core_classification_date" && other.Message == missingReportDatesMessage &&
+				other.target.materialKey() == entry.target.materialKey()
+		}) {
+			continue
+		}
+		coverage.Subchecks = append(coverage.Subchecks, entry)
 		result := Result{RuleID: entry.RuleID, Status: "pass", Message: entry.Message, Evidence: entry.Evidence,
 			CheckKeys: []string{entry.Key}, structuredOnly: true}
 		switch entry.Status {
