@@ -276,14 +276,15 @@ PDF 文字提取需要应用进程的 `PATH` 包含 Poppler 的 `pdfinfo`、`pdf
 
 ## 执行验收
 
+在业务仓库根目录执行。先运行 `python3 tests/repository_preflight.py` 核对内网主线与工作区状态。
+
 ```sh
-GRADE_BUSINESS_TEST_DSN="$GRADE_BUSINESS_DSN" go test -race -count=1 ./...
+go test -race -count=1 ./...
 go vet ./...
 pnpm --dir web typecheck
 pnpm --dir web test
 grade_business_verify_dir=$(mktemp -d "${TMPDIR:-/tmp}/grade-business-verify.XXXXXXXX")
 pnpm --dir web exec vite build --outDir "$grade_business_verify_dir"
-GRADE_ACCEPTANCE_PORT=18444 python3 tests/acceptance.py
 ```
 
-集成测试在名称为 `grade_business_test` 的专用 PostgreSQL 库创建独立 schema，完成后清理该测试 schema。接口验收脚本访问已运行的应用，创建可识别的 `QA-` 业务记录用于核对持久化和附件下载。
+路由权限和四角色业务链的验收见上文「角色与权限底座」。集成测试只向独立的 `grade_business_test` 库显式配置 `GRADE_BUSINESS_TEST_DSN` 或 `GRADE_ACCESS_TEST_DSN`，测试结束后清理专用 schema。
