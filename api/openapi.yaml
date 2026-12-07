@@ -3090,6 +3090,9 @@ paths:
                 authorizeExternalProcessing:
                   type: boolean
                   description: 确认外部模型处理。在新批次记录当前会话账号及时间，初始阶段缺省时仍按现有方式执行。
+                authorizeTargetImages:
+                  type: boolean
+                  description: 同意本次将当前材料中已定位的网络拓扑图和表四云平台证明整图发送至同一模型。必须同时确认外部处理，旧批次默认不授权。
       responses:
         '202':
           description: 业务操作结果

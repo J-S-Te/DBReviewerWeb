@@ -22,6 +22,7 @@ const latest = shallowRef<Precheck>()
 const loading = ref(false)
 type PrecheckStartMode = 'regular' | 'fresh' | 'visual'
 const starting = ref<PrecheckStartMode>()
+const authorizeTargetImages = ref(false)
 const pendingStart = ref<boolean>()
 const cancelling = ref(false)
 const canRecheckVisual = computed(() => hasPermission('admin.grade.filing.audit'))
@@ -219,7 +220,9 @@ async function submit(endpoint: string, mode: PrecheckStartMode, body?: object) 
  * 返回值 无。
  */
 function start(fromScratch = false) {
-  if (!startDisabled.value) pendingStart.value = fromScratch
+  if (startDisabled.value) return
+  authorizeTargetImages.value = false
+  pendingStart.value = fromScratch
 }
 
 /**
@@ -232,7 +235,10 @@ function confirmStart() {
   if (fromScratch === undefined || startDisabled.value) return
   pendingStart.value = undefined
   const endpoint = props.path + '/prechecks' + params({ force: fromScratch ? 'true' : undefined })
-  return submit(endpoint, fromScratch ? 'fresh' : 'regular', { authorizeExternalProcessing: true })
+  return submit(endpoint, fromScratch ? 'fresh' : 'regular', {
+    authorizeExternalProcessing: true,
+    ...(authorizeTargetImages.value ? { authorizeTargetImages: true } : {}),
+  })
 }
 
 /**
@@ -687,6 +693,10 @@ onBeforeUnmount(() => {
     <form @submit.prevent="confirmStart">
       <h2>确认备案预审外部处理</h2>
       <p>本次预审可能将备案材料中的脱敏文本和获准图像区域发送至外部模型服务。</p>
+      <label>
+        <input v-model="authorizeTargetImages" type="checkbox">
+        同意本次将定级报告中的网络拓扑图和备案表表四中的云平台备案证明完整图像发送至外部模型核验。
+      </label>
       <div class="page-actions">
         <button class="button neutral" type="button" @click="pendingStart = undefined">取消</button>
         <button class="button primary" type="submit" :disabled="startDisabled">

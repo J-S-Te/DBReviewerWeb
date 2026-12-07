@@ -20,6 +20,7 @@ type Document struct {
 	ScopeID           string `json:"scopeId,omitempty"`
 	Lines             []Line
 	Images            []Image
+	TargetImages      []Image        `json:"-"`
 	LocalTopologyText []TopologyText `json:"-"`
 	VisualGaps        []CoverageGap  `json:"-"`
 	UnreadableReason  string         `json:",omitempty"`

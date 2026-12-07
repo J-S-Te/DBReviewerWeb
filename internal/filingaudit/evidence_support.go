@@ -1,7 +1,9 @@
 package filingaudit
 
 import (
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -189,4 +191,153 @@ func settleTypedReportGrade(coverage *Coverage, doc Document, field, section str
 		coverage.Subchecks = append(coverage.Subchecks, entry)
 	}
 	coverage.Gaps = slices.DeleteFunc(coverage.Gaps, matches)
+}
+
+var matrixDateMention = regexp.MustCompile(`[0-9]{4}\s*[年./-]\s*[0-9]{1,2}\s*[月./-]\s*[0-9]{1,2}\s*日?`)
+var matrixLevelMention = regexp.MustCompile(`第?[一二三四五1-5](?:级|等)`)
+var matrixCountMention = regexp.MustCompile(`([0-9]+)\s*(?:台|个|组|套|条|张)`)
+
+// typedEvidenceValue 用途 从值或短引文中提取唯一、有效的数值或日期。
+// 参数 kind、text 为审核矩阵声明的类型及原件摘录。
+// 返回值 可比较的值，多候选、日期非法或纯模板时为空。
+func typedEvidenceValue(kind, text string) string {
+	text = strings.TrimSpace(text)
+	var candidates []string
+	switch kind {
+	case "date":
+		candidates = matrixDateMention.FindAllString(text, 2)
+		if len(candidates) == 1 {
+			return dateValue(candidates[0])
+		}
+	case "level":
+		if direct := levelValue(text); direct != "" {
+			return direct
+		}
+		candidates = matrixLevelMention.FindAllString(text, 2)
+		if len(candidates) == 1 {
+			return levelValue(candidates[0])
+		}
+	case "count":
+		if count, err := strconv.ParseUint(text, 10, 32); err == nil {
+			return strconv.FormatUint(count, 10)
+		}
+		matches := matrixCountMention.FindAllStringSubmatch(text, 2)
+		if len(matches) == 1 {
+			return typedEvidenceValue(kind, matches[0][1])
+		}
+	}
+	return ""
+}
+
+// typedComparisonEvidence 用途 核实模型填报的预期和实填分别得到实际原件的值支持。
+// 参数 kind、expected、actual、refs 为类型、双边值及已核验引文。
+// 返回值 两个可比值不同且能在不同物理引用中复核时为真。
+func typedComparisonEvidence(kind, expected, actual string, refs []Evidence) bool {
+	left, right := typedEvidenceValue(kind, expected), typedEvidenceValue(kind, actual)
+	if left == "" || right == "" || left == right {
+		return false
+	}
+	for _, a := range refs {
+		if typedEvidenceValue(kind, a.Quote) != left || !hasPhysicalReviewLocation(a) {
+			continue
+		}
+		for _, b := range refs {
+			separate := a.materialKey() != b.materialKey() || a.Location != b.Location
+			if separate && hasPhysicalReviewLocation(b) && typedEvidenceValue(kind, b.Quote) == right {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+var causalSubjectText = regexp.MustCompile(`国家安全|社会秩序|公共利益|合法权益|公民|法人|其他组织`)
+var causalDegreeText = regexp.MustCompile(`(?:(?:特别)?严重|一般|轻微|重大)(?:的)?(?:损害|影响|后果)`)
+var causalConsequenceText = regexp.MustCompile(`导致|造成|引发|中断|停摆|泄露|无法|不能|停止|妨碍|瘫痪`)
+
+type causalEvidenceSlots struct {
+	Subject     aiCitation `json:"subject"`
+	Degree      aiCitation `json:"degree"`
+	Consequence aiCitation `json:"consequence"`
+}
+
+// causalEvidenceFor 用途 核验因果论证三个槽位均来自当前对象的正式报告。
+// 参数 spec、job、item、index 为声明、材料范围、回执及其已发来源。
+// 返回值 作为裁决依据的确切引文和三个槽位是否均可复核。
+func causalEvidenceFor(spec checkpointRegistration, job semanticJob, item aiItem,
+	index map[string]preparedSource,
+) ([]aiCitation, bool) {
+	if item.Causal == nil {
+		return nil, false
+	}
+	roles := []aiCitation{item.Causal.Subject, item.Causal.Degree, item.Causal.Consequence}
+	patterns := []*regexp.Regexp{causalSubjectText, causalDegreeText, causalConsequenceText}
+	parent, allowed := causalReportSections(spec)
+	hasTarget := false
+	for i, ref := range roles {
+		src, quote, ok := semanticJobCitation(job, spec.RuleID, ref, index)
+		if !ok || src.Prompt.Metadata == nil || src.Prompt.Metadata.DocType != report ||
+			!slices.Contains(allowed, src.Prompt.Metadata.SectionCode) || !patterns[i].MatchString(quote) {
+			return nil, false
+		}
+		roles[i].Quote = quote
+		hasTarget = hasTarget || src.Prompt.Metadata.SectionCode == parent
+	}
+	return roles, hasTarget
+}
+
+// causalReportSections 用途 确定受损论证前后的客体与程度所在报告章。
+// 参数 spec 为已登记因果类型的检查点。
+// 返回值 程度所在章节和可为同一论证提供证据的章节集合。
+func causalReportSections(spec checkpointRegistration) (string, []string) {
+	parent, _, _ := strings.Cut(spec.ReportCheck, "-")
+	switch parent {
+	case "R08":
+		return parent, []string{"R07", "R08"}
+	case "R12":
+		return parent, []string{"R11", "R12"}
+	default:
+		return parent, []string{parent}
+	}
+}
+
+var causalReportedSubject = regexp.MustCompile(`(?:所侵害的客体是|侵害客体为|侵害客体是|所侵害的客体为|侵害的客体是)[^。；]+[。；]?`)
+var causalExampleText = regexp.MustCompile(`填表说明|填写说明|例文|例如以下|示例|模板示范`)
+var causalConcreteEffect = regexp.MustCompile(`(?:无法|不能|中断|停摆|泄露|停止|妨碍|瘫痪)[^。；！？]{5,}`)
+
+// localCausalEvidence 用途 以实际原文核对报告是否分别写明客体、程度与可识别后果。
+// 参数 doc、spec 为同一份定级报告及其当前因果义务。
+// 返回值 三处可定位的真实依据。有矛盾、只有空泛后果或角色不明时返回空。
+func localCausalEvidence(doc Document, spec checkpointRegistration) []Evidence {
+	parent, allowed := causalReportSections(spec)
+	sections := semanticSectionCodes(doc)
+	var refs [3]Evidence
+	var degree string
+	for i, line := range doc.Lines {
+		if !slices.Contains(allowed, sections[i]) ||
+			line.Structure != nil && line.Structure.Table != 0 || causalExampleText.MatchString(line.Text) {
+			continue
+		}
+		if levels := causalDegreeText.FindAllString(line.Text, -1); sections[i] == parent && len(levels) != 0 {
+			for _, next := range levels {
+				if degree != "" && comparable(degree) != comparable(next) {
+					return nil
+				}
+				degree, refs[1] = next, anchoredFilingLine(doc, line)
+			}
+		}
+		if subject := causalReportedSubject.FindString(line.Text); refs[0].Location == "" &&
+			causalSubjectText.MatchString(subject) {
+			refs[0] = anchoredFilingLine(doc, line)
+		}
+		if refs[2].Location == "" && causalConcreteEffect.MatchString(line.Text) {
+			refs[2] = anchoredFilingLine(doc, line)
+		}
+	}
+	for _, ref := range refs {
+		if !hasPhysicalReviewLocation(ref) || ref.Quote == "" {
+			return nil
+		}
+	}
+	return refs[:]
 }

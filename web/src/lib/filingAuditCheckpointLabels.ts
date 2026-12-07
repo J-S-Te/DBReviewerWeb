@@ -66,6 +66,8 @@ const checkpointLabels: Readonly<Record<string, string>> = {
   report_equipment_deployment: '设备部署和位置',
   topology_ocr_labels: '拓扑图与正文的设备及分区名称',
   report_topology_scope: '拓扑图定级范围',
+  topology_asset_identity: '拓扑图与正文设备名称',
+  topology_asset_location: '拓扑图与正文设备部署位置',
   topology_asset_count: '拓扑图资产数量',
   topology_vs_text_count: '拓扑图与正文资产数量比对',
   report_technology_usage: '报告新技术新应用采用情况',

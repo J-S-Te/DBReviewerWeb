@@ -61,15 +61,25 @@ export function buildFilingReviewDownload(rows: readonly ExportRow[], unassigned
     pending.set(key, entry)
   }
 
+  const tableSixNotes = [
+    ...issues.filter(issue => exportRuleId(issue.ruleId, issue.checkKey || issue.field) === 'carried_data' &&
+      (issue.checkKey || issue.field) === 'filing_table_6_count').map(issue => issue.message),
+    ...subchecks.filter(item => item.key === 'filing_table_6_count').map(item => item.message ?? ''),
+    ...gaps.filter(gap => gap.subcheckKey === 'filing_table_6_count').map(gap => gap.reason),
+  ].map(ruleSummaryLineKey).filter(Boolean)
   for (const { item, check, citations } of rows) {
+    const represented = passed.filter(subcheck => exportRuleId(subcheck.ruleId, subcheck.key) === item.ruleId)
+      .map(subcheck => ruleSummaryLineKey(subcheck.message ?? '')).filter(Boolean)
+    if (item.ruleId === 'object_number') represented.push(...tableSixNotes)
+    const message = filingRuleSummaryText(check?.message ?? '', represented)
     const detail = visibleIssues.some(issue => exportRuleId(issue.ruleId, issue.checkKey || issue.field) === item.ruleId) ||
       subchecks.some(subcheck => exportRuleId(subcheck.ruleId, subcheck.key) === item.ruleId && subcheck.status !== 'checked') ||
       gaps.some(gap => exportRuleId(gap.subcheckRuleId, gap.subcheckKey) === item.ruleId)
-    if (item.review || check && (check.status === 'pass' ? !compact : !detail)) {
+    if (item.review || check && message && (check.status === 'pass' ? !compact : !detail)) {
       records.push([
         item.title, '规则结论', check ? filingRuleCheckLabels[check.status] : '',
         check ? ruleSource : '',
-        detail && compact ? '' : localizeAuditCheckpointText(check?.message ?? ''),
+        detail && compact ? '' : message,
         citations.map(formatCitation).join('\n'), ...savedRuleReview(item.review),
       ])
     }
@@ -138,6 +148,32 @@ function exportRuleId(ruleId?: string, key?: string) {
 }
 
 /**
+ * 用途 归一摘要行的排版标记，便于识别已发布的同一句结论。
+ * 参数 line 为原有规则说明或已归属的子项结论。
+ * 返回值 忽略分行序号、状态标记及末尾标点的比较键。
+ */
+function ruleSummaryLineKey(line: string) {
+  return line.normalize('NFKC').replace(/^\s*(?:\d+[.、)]\s*)?(?:【[^】]+】\s*)?/u, '')
+    .replace(/\s+/gu, '').replace(/[。.!！]+$/u, '')
+}
+
+/**
+ * 用途 清理正式摘要中的占位说明和已有独立归属的同一句结论。
+ * 参数 message 为原有说明，represented 为另有明确归属的结论比较键。
+ * 返回值 保持顺序的实际业务结论。
+ */
+function filingRuleSummaryText(message: string, represented: readonly string[]) {
+  const seen = new Set(represented)
+  const lines = message.split(/\r?\n/u).flatMap(line => {
+    const key = ruleSummaryLineKey(line)
+    if (!key || key === '已核对本检查点的原件依据' || seen.has(key)) return []
+    seen.add(key)
+    return [line.trim()]
+  })
+  return localizeAuditCheckpointText(lines.join('\n'))
+}
+
+/**
  * 用途 将已通过的规则和子项按审核大类汇总并合并同职责的复述。
  * 参数 rows、passed 为可见规则及已核验的子项，title 为规则业务名称查询。
  * 返回值 每个有通过项的审核大类一条 CSV 记录，原件出处只进入所属大类。
@@ -154,8 +190,9 @@ function passedCategoryRecords(rows: readonly ExportRow[],
   }
   for (const check of passed) {
     const key = exportRuleId(check.ruleId, check.key) ?? ''
-    const label = passedCheckpointLabel(check.key, check.title)
-    addPassedCategoryItem(groups, key, label, localizeAuditCheckpointText(check.message ?? ''),
+    const label = /^(设备名称|设备数量|设备部署位置) · /u.test(check.title)
+      ? check.title : passedCheckpointLabel(check.key, check.title)
+    addPassedCategoryItem(groups, key, label, filingRuleSummaryText(check.message ?? '', []),
       (check.evidence ?? []).map(evidence => formatCitation({ evidence })))
   }
   return [...groups].map(([ruleId, group]) => {
