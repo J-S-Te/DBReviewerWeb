@@ -53,7 +53,7 @@ func PublishTerminalAuditIssues(checks []Result, coverage *Coverage, docs []Docu
 	// 同一事实在逐窗口、终审摘要和补正建议中只保留一条。
 	issues = refineTerminalIssues(issues)
 	// 问题卡同样受对象作用域约束：越对象引用整体降待核。
-	issues = enforceObjectScopedIssues(issues, docs)
+	issues = guardObjectIssues(issues, docs, true)
 	// 已由本地回执证实的事项不再以待核重复发布。
 	return suppressCheckedPendingIssues(issues, coverage)
 }

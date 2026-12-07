@@ -39,7 +39,7 @@ func AttachIssueReviewLocations(docs []Document, issues []Issue, load func(Docum
 	loaded := make(map[materialKey][]Line)
 	for i := range issues {
 		issue := &issues[i]
-		if issue.Status != "pending" || issue.Source == "human" {
+		if issue.Status != "pending" || issue.Source == "human" || strings.Contains(issue.Message, crossObjectReviewNote) {
 			continue
 		}
 		for _, target := range issueReviewTargets(*issue) {

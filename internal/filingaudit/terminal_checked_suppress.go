@@ -24,7 +24,7 @@ func suppressCheckedPendingIssues(issues []Issue, coverage *Coverage) []Issue {
 	if coverage == nil || len(coverage.Subchecks) == 0 {
 		return issues
 	}
-	checked := make(map[string]map[string]bool)
+	checked := make(map[string]map[materialKey]bool)
 	for _, subcheck := range coverage.Subchecks {
 		if subcheck.Status != "checked" {
 			continue
@@ -35,11 +35,11 @@ func suppressCheckedPendingIssues(issues []Issue, coverage *Coverage) []Issue {
 		}
 		key := suppressionTopicKey(subcheck.RuleID, topic)
 		if _, exists := checked[key]; !exists {
-			checked[key] = make(map[string]bool)
+			checked[key] = make(map[materialKey]bool)
 		}
 		for _, ref := range subcheck.Evidence {
 			if ref.AttachmentID != "" {
-				checked[key][ref.AttachmentID] = true
+				checked[key][ref.materialKey()] = true
 			}
 		}
 	}
@@ -70,7 +70,7 @@ func suppressCheckedPendingIssues(issues []Issue, coverage *Coverage) []Issue {
 			if ref.AttachmentID == "" {
 				continue
 			}
-			if !refs[ref.AttachmentID] {
+			if !refs[ref.materialKey()] {
 				return false
 			}
 			matched = true

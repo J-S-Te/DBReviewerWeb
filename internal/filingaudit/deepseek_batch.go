@@ -228,6 +228,13 @@ func (d *DeepSeek) AssessWithCheckpoints(ctx context.Context, docs []Document, u
 	}
 	ctx, closeOverlap := d.withComparisonOverlap(ctx, docs)
 	defer closeOverlap()
+	// 超时和直接复用检查点时也须使用当前来源范围复核。
+	objectScopeChecked := false
+	defer func() {
+		if !objectScopeChecked {
+			guardObjectFindings(published.Checks, docs, true)
+		}
+	}()
 	if len(d.auditSubcheckPlan) != 0 {
 		defer func() {
 			ApplyProvenDateSubchecks(published.Checks, d.auditSubcheckPlan, docs)
@@ -316,8 +323,6 @@ func (d *DeepSeek) AssessWithCheckpoints(ctx context.Context, docs []Document, u
 		// 本地结清结论不因终审模型覆盖而丢失，缺陷优先保留。
 		batch.Checks = mergeSettledRuleChecks(batch.Checks, settled)
 	}
-	// 对象可识别的发现只保留该对象的证据，避免终审引用另一对象的材料。
-	enforceObjectScopedFindings(batch.Checks, docs)
 	if err != nil && len(batch.Checks) == 0 &&
 		(hasModelTopologyObservation(reviewed) || errors.Is(err, ErrModelBatchBudget)) {
 		batch.Checks = retainedTimedOutChecks(reviewed)
@@ -325,6 +330,8 @@ func (d *DeepSeek) AssessWithCheckpoints(ctx context.Context, docs []Document, u
 	if followupErr != nil && (err == nil || errors.Is(err, ErrSummaryIncomplete)) {
 		return batch, errors.Join(ErrSummaryIncomplete, followupErr, err)
 	}
+	guardObjectFindings(batch.Checks, docs, true)
+	objectScopeChecked = true
 	if err == nil && store != nil && (batch.Coverage == nil || batch.Coverage.Status == "complete") && reusableBatch(batch, reviewed) {
 		if d.config.RequireGradeObligationReceipts {
 			batch.GradeSubchecks = collectGradeCoverage(gradePlan, reviewed)
