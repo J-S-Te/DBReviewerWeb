@@ -29,6 +29,9 @@ func localSemanticReceipt(spec checkpointRegistration, object semanticObject) (s
 	case "report_system_name":
 		refs = reportNameLocalEvidence(doc)
 		message = "已核对定级对象构成章节名称与定级结论所载对象"
+	case "report_duty_consistency":
+		refs = reportDutyAgreement(doc)
+		message = "定级报告 R01 的定级责任单位与 R05 承担网络安全保护义务的单位一致"
 	case "business_report_grade":
 		refs = reportBusinessGradeLocalEvidence(doc)
 		message = "已核对定级报告的实填业务信息安全保护等级"
