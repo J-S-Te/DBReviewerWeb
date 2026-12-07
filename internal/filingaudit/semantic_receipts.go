@@ -180,6 +180,12 @@ func readSemanticFact(raw json.RawMessage, spec checkpointRegistration, job sema
 		return value{}, false
 	}
 	fact.Value = fieldText(fact.Value)
+	if kind := checkpointEvidenceKinds[spec.CheckpointID]; job.compact && kind != "" {
+		if normalized := typedEvidenceValue(kind, fact.Value); normalized == "" ||
+			typedEvidenceValue(kind, quote) != normalized {
+			return value{}, false
+		}
+	}
 	if !strings.Contains(comparable(quote), comparable(fact.Value)) {
 		return value{}, false
 	}
@@ -438,6 +444,13 @@ func semanticJudgment(spec checkpointRegistration, item aiItem, job semanticJob,
 		if !semanticCitationsAllowed(spec, job, finding.Evidence, index) {
 			return manual
 		}
+	}
+	if job.compact && item.Status == "pass" && checkpointEvidenceKinds[spec.CheckpointID] == "causal" {
+		roles, valid := causalEvidenceFor(spec, job, item, index)
+		if !valid {
+			return manual
+		}
+		item.Evidence = roles
 	}
 	if !semanticCitationsAllowed(spec, job, item.Evidence, index) {
 		return manual

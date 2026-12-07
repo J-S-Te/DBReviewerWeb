@@ -54,7 +54,10 @@ func localSemanticReceipt(spec checkpointRegistration, object semanticObject) (s
 			refs, message = found.finding.Evidence, found.statement
 		}
 	default:
-		return semanticReceipt{}, false
+		if checkpointEvidenceKinds[spec.CheckpointID] == "causal" {
+			refs = localCausalEvidence(doc, spec)
+			message = "定级报告已载明侵害客体、侵害程度和具体后果。"
+		}
 	}
 	if len(refs) == 0 {
 		return semanticReceipt{}, false

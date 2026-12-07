@@ -190,6 +190,7 @@ func AuditCoverage(docs []Document, batch BatchResult, checks []Result, finished
 		}
 		recordMaterialCoverage(coverage, doc, batch, checks)
 		consolidateTopologyTextAttention(coverage, doc)
+		settleTargetVisionCoverage(coverage, doc)
 	}
 	return coverage
 }
@@ -425,6 +426,12 @@ func hasVisualEvidenceMatching(doc Document, rule string, checks []Result, match
 // 返回值 带摘要出处必须命中当前裁切，旧出处要求同坐标没有其他裁切版本。
 func currentVisualRegion(doc Document, rule string, ref Evidence) bool {
 	if doc.Kind != report || rule != "assets" {
+		return true
+	}
+	if ref.VisualRegionID != "" && slices.ContainsFunc(doc.TargetImages, func(image Image) bool {
+		return isReportTopology(doc, image) && image.Location == ref.Location &&
+			visualRegionID(image) == ref.VisualRegionID
+	}) {
 		return true
 	}
 	var versions []string
