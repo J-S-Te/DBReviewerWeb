@@ -5,7 +5,7 @@ import { api, attachmentURL, errorText, isAbort, params } from '../lib/api'
 import type { Attachment } from '../lib/domain'
 import PdfPageCanvasViewer from './aireview/PdfPageCanvasViewer.vue'
 import FilingWordOriginal from './FilingWordOriginal.vue'
-import { canPreviewWord, wordParagraphKey, wordPreviewParagraph,
+import { canPreviewWord, wordParagraphKey, wordTextCitationParagraph,
   type FilingTextDocument, type WordEvidenceTarget } from '../lib/filingReviewEvidence'
 
 const props = defineProps<{
@@ -38,13 +38,14 @@ const pageCount = ref(0)
 const layoutChoices = computed(() => documents.value.filter(document => document.member &&
   /\.docx?$/i.test(document.fileName)))
 const originalURL = computed(() => attachmentId.value ? attachmentURL(props.path, attachmentId.value) : '')
-const isPDF = computed(() => /\.pdf$/i.test(props.attachment?.fileName ?? ''))
+const isPDF = computed(() => /\.pdf$/i.test(member.value ?? props.attachment?.fileName ?? ''))
 const evidencePage = computed(() => isPDF.value && props.target?.attachment.id === attachmentId.value
   ? props.target.page : undefined)
 const layoutURL = computed(() => {
   const attachment = props.attachment
   if (!attachment) return ''
-  if (isPDF.value) return originalURL.value
+  if (isPDF.value) return member.value
+    ? originalURL.value + '/text' + params({ layout: 'pdf', member: member.value }) : originalURL.value
   if (attachment.kind === 'filing_package') {
     const selected = member.value ?? (layoutMember.value || layoutChoices.value[0]?.member)
     return selected && /\.docx?$/i.test(selected)
@@ -61,9 +62,12 @@ const layoutCitation = computed(() => {
   return target?.paragraph && document
     ? { document, paragraph: target.paragraph, quote: target.quote, pictureName: target.pictureName } : undefined
 })
-const located = computed(() => props.target?.attachment.id === attachmentId.value &&
-  props.target?.paragraph && targetDocument.value &&
-  wordPreviewParagraph(targetDocument.value, props.target.paragraph) !== undefined)
+const locatedParagraph = computed(() => {
+  const target = props.target?.attachment.id === attachmentId.value ? props.target : undefined
+  const document = targetDocument.value
+  return target?.paragraph && document ? wordTextCitationParagraph(document, target.paragraph, target.quote) : undefined
+})
+const located = computed(() => locatedParagraph.value !== undefined)
 
 /**
  * 用途 读取并复用当前审阅页的文字预览和进行中的请求。
@@ -128,7 +132,7 @@ function onWordFailed(url: string) {
  * 返回值 该段可以当作连线锚点时为真。
  */
 function isAnchor(document: FilingTextDocument, paragraph?: number) {
-  return Boolean(located.value && document === targetDocument.value && paragraph === props.target?.paragraph)
+  return Boolean(located.value && document === targetDocument.value && paragraph === locatedParagraph.value)
 }
 
 /**
@@ -137,6 +141,7 @@ function isAnchor(document: FilingTextDocument, paragraph?: number) {
  * 返回值 段落被可见批注引用时为真。
  */
 function isLinked(document: FilingTextDocument, paragraph?: number) {
+  if (/\.doc$/i.test(document.fileName)) return isAnchor(document, paragraph)
   const key = wordParagraphKey(document.member, paragraph)
   return key !== undefined && props.linkedAnchors.has(key)
 }
@@ -220,7 +225,7 @@ onBeforeUnmount(() => {
       <button type="button" class="text-action" :aria-pressed="!showLayout"
         @click="format = 'text'">文字定位</button>
       <span v-if="!loading && target?.paragraph && layoutUnlocated && !showLayout"
-        class="muted" role="status">已跳转到文字出处。</span>
+        class="muted" role="status">{{ located ? '已跳转到文字出处。' : '原文已打开，未能可靠定位该批注。' }}</span>
       <span v-else-if="showLayout && !loading && target?.paragraph && (!layoutCitation || layoutUnlocated)"
         class="muted" role="status">原文版式中未能可靠定位此段。</span>
       <select v-if="showLayout && !member && layoutChoices.length > 1" aria-label="预览归档成员"
@@ -250,6 +255,7 @@ onBeforeUnmount(() => {
               : `依据位于第 ${evidencePage} 页，可结合右侧摘录核对。` }}
         </p>
         <PdfPageCanvasViewer :key="layoutURL" :url="layoutURL" :page="page" :zoom="0" :rotation="0"
+          :highlight="evidencePage === page ? target?.pdfBBox : undefined"
           @update:page="page = $event" @update:total="pageCount = $event" @failed="layoutFailure = true" />
       </template>
       <div v-for="url in wordLayouts" v-show="url === activeWordLayout" :key="url">

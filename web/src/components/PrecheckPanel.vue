@@ -26,7 +26,8 @@ const cancelling = ref(false)
 const canRecheckVisual = computed(() => hasPermission('admin.grade.filing.audit'))
 const hasActiveJob = computed(() =>
   latest.value?.status === 'queued' || latest.value?.status === 'running')
-const startDisabled = computed(() => Boolean(starting.value) || cancelling.value || loading.value || hasActiveJob.value)
+const startDisabled = computed(() =>
+  Boolean(starting.value) || cancelling.value || loading.value || isActive.value)
 const failure = ref('')
 const retryingRead = ref(false)
 const publishedChecks = computed(() => latest.value && !latest.value.stale &&
@@ -71,7 +72,7 @@ const windowProgress = computed(() => precheckWindowProgress(windowRows.value.fl
 const windowSubcheckTitles: Record<string, string> = {
   business_matrix: '业务信息等级矩阵', service_matrix: '系统服务等级矩阵',
 }
-const totalDuration = computed(() => precheckTotalDuration(latest.value, timeSinceObservation.value))
+const totalDuration = computed(() => latest.value?.elapsed_ms ?? precheckTotalDuration(latest.value, timeSinceObservation.value))
 const ruleCounts = computed(() => latest.value?.recommendation?.ruleCounts)
 const ruleTotal = computed(() => Object.values(ruleCounts.value ?? {}).reduce((sum, count) => sum + count, 0))
 const ruleTitles = computed(() => new Map(latest.value?.coverage?.ruleExecutions?.map(rule => [rule.ruleId, rule.title])))
@@ -183,7 +184,7 @@ function update(result: Precheck) {
   retryingRead.value = false
   if (latest.value?.id !== result.id) selectedFlowStage.value = undefined
   latest.value = result
-  if (result.status === 'queued' || result.status === 'running') {
+  if (!result.stale && (result.status === 'queued' || result.status === 'running')) {
     timer = setTimeout(() => void read(result.id, true), 700)
   }
 }
@@ -353,7 +354,10 @@ onBeforeUnmount(() => {
               <CheckCircle2 v-if="'complete' in progress && progress.complete" :size="17" aria-hidden="true" />
               <Clock3 v-else :size="17" aria-hidden="true" />{{ progress.message }}
             </span>
-            <span v-if="ruleCounts" class="precheck-progress-count">
+            <span v-if="latest.checked_rule_count !== undefined" class="precheck-progress-count">
+              已核 {{ latest.checked_rule_count }} 条 · 通过 {{ latest.passed_rules?.length ?? 0 }} 条
+            </span>
+            <span v-else-if="ruleCounts" class="precheck-progress-count">
               共 {{ ruleTotal }} 项 · 已判定 {{ ruleCounts.verified }} 项
               · 待人工复核 {{ ruleCounts.pending }} 项
               <template v-if="ruleCounts.notApplicable">
@@ -408,10 +412,11 @@ onBeforeUnmount(() => {
           <dd>{{ formatPrecheckDuration(totalDuration) }}</dd>
         </dl>
         <section v-if="initialReview" class="precheck-advice" aria-labelledby="precheck-initial-title">
-          <h3 id="precheck-initial-title">预审首版</h3>
+          <h3 id="precheck-initial-title">本地核验首版</h3>
           <p class="precheck-stage-detail" role="status">
             <template v-if="totalDuration !== undefined && totalDuration >= 180_000">自提交已满 3 分钟。</template>
-            其余项目继续在后台核验，审核完成后本页自动更新。
+            <template v-if="latest?.preparingMaterials">材料就绪后将补齐正文核验结果。</template>
+            <template v-else>其余项目在后台核验，完成后本页自动更新。</template>
           </p>
           <details class="material-checklist" open>
             <summary>已核回执 · {{ initialUploadedMaterials.length + initialReceipts.length }} 项</summary>

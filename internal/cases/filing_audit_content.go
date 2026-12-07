@@ -15,6 +15,7 @@ import (
 
 	"grade-business/internal/filingaudit"
 	"grade-business/internal/filingpolicy"
+	"grade-business/internal/wordtext"
 )
 
 const maxAuditDocuments, maxAuditInputBytes = 32, 80 << 20
@@ -118,7 +119,25 @@ func (s *Service) readAuditAttachment(ctx context.Context, item attachmentRow,
 func readAuditSource(ctx context.Context, doc filingaudit.Document, name string, source io.ReaderAt,
 	size int64, remaining int, parseFailure string, read AuditDocumentReader, evidence AuditEvidenceReader,
 ) []filingaudit.Document {
-	parsed, err := read(ctx, doc, name, source, size)
+	parsed := doc
+	var err error
+	canReadEvidence := true
+	if strings.EqualFold(path.Ext(name), ".doc") {
+		var cleanup func()
+		source, size, cleanup, err = wordtext.OpenWordDOCX(ctx, name, source, size)
+		if err == nil {
+			defer cleanup()
+			name = strings.TrimSuffix(name, path.Ext(name)) + ".docx"
+		} else {
+			canReadEvidence = false
+			if errors.Is(err, wordtext.ErrDOCConverterUnavailable) {
+				parseFailure = "旧版 DOC 缺少 LibreOffice Writer，待人工核对原件正文"
+			}
+		}
+	}
+	if err == nil {
+		parsed, err = read(ctx, doc, name, source, size)
+	}
 	parsed.AttachmentID, parsed.FileName, parsed.Kind = doc.AttachmentID, doc.FileName, doc.Kind
 	parsed.ScopeID = doc.ScopeID
 	if err != nil {
@@ -133,7 +152,7 @@ func readAuditSource(ctx context.Context, doc filingaudit.Document, name string,
 	} else {
 		docs = retainedAuditDocument(classifyAuditDocument(parsed))
 	}
-	if evidence != nil && len(docs) != 0 && ctx.Err() == nil &&
+	if canReadEvidence && evidence != nil && len(docs) != 0 && ctx.Err() == nil &&
 		docs[0].Kind != "" && docs[0].Kind != filingpolicy.DirectDocumentKind {
 		evidence(ctx, docs, name, source, size)
 	}

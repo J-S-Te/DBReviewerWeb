@@ -18,6 +18,7 @@ const documentHTML = ref('')
 const frame = ref<HTMLIFrameElement>()
 let request: AbortController | undefined
 let anchorPrefix = ''
+let convertedLegacy = false
 
 /**
  * 用途 在隔离的页面中显示原始 DOCX 的版式，禁止文档脚本及外部资源加载。
@@ -30,6 +31,7 @@ async function read() {
   request = current
   documentHTML.value = ''
   anchorPrefix = ''
+  convertedLegacy = false
   try {
     const [response, { defaultOptions, parseAsync, renderDocument }] = await Promise.all([
       fetch(props.url, { signal: current.signal, redirect: 'error' }),
@@ -64,6 +66,7 @@ async function read() {
       style.textContent = (style.textContent ?? '').replaceAll('<', '\\3c ')
     }
     const policy = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'"
+    convertedLegacy = legacy
     documentHTML.value = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
       <meta http-equiv="Content-Security-Policy" content="${policy}">
       <style>body{margin:0;background:#e9f0f8}.docx-wrapper{min-width:max-content}
@@ -143,6 +146,7 @@ function layoutCitationElement(content: Document, citation: LayoutCitation) {
       pages: paragraphs.map(paragraph => pageNumbers.get(paragraph.closest('section.docx'))),
       quote: citation.quote,
       anchorIndexes,
+      convertedLegacy,
     })
   return match === undefined ? undefined : paragraphs[match]
 }

@@ -445,6 +445,8 @@ func (d *DeepSeek) continueDocument(ctx context.Context, file reviewedDocument, 
 		}
 		return mergePlannedFollowupDates(settled, date, catalog), nil
 	}
+	sources = d.phase2FollowupSources(&inputs, sources)
+	own = d.phase2Sources(own)
 	d.scopePendingFollowup(&inputs, sources)
 	body, err := json.Marshal(inputs)
 	if err != nil {

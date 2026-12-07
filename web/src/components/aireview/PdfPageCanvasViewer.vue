@@ -8,6 +8,7 @@ const props = defineProps<{
   zoom: number
   rotation: number
   fill?: boolean
+  highlight?: [number, number, number, number]
 }>()
 const emit = defineEmits<{
   'update:page': [page: number]
@@ -64,6 +65,7 @@ async function draw() {
     renderTask = source.render({ canvas, viewport, transform: [pixelRatio, 0, 0, pixelRatio, 0, 0] })
     await renderTask.promise
     if (own !== frame) return
+    drawCitationBox(canvas, viewport, pixelRatio)
     canvasHost.replaceChildren(canvas)
     rendered.value = true
     status.value = ''
@@ -79,6 +81,36 @@ async function draw() {
       emit('failed', failure.value, error)
     }
   }
+}
+
+/**
+ * 用途 在当前原件页上标出后端已核验的 PDF 文字坐标。
+ * 参数 canvas 为已渲染画布，viewport 为本页视图变换，pixelRatio 为画布像素倍率。
+ * 返回值 无。没有可信坐标时保留正常预览。
+ */
+function drawCitationBox(canvas: HTMLCanvasElement, viewport: {
+  width: number
+  height: number
+  convertToViewportPoint: (x: number, y: number) => number[]
+}, pixelRatio: number) {
+  const box = props.highlight
+  const context = canvas.getContext('2d')
+  if (!box || !context) return
+  const [x1 = NaN, y1 = NaN] = viewport.convertToViewportPoint(box[0], box[1])
+  const [x2 = NaN, y2 = NaN] = viewport.convertToViewportPoint(box[2], box[3])
+  const left = Math.max(0, Math.min(x1, x2))
+  const top = Math.max(0, Math.min(y1, y2))
+  const width = Math.min(viewport.width, Math.max(x1, x2)) - left
+  const height = Math.min(viewport.height, Math.max(y1, y2)) - top
+  if (![left, top, width, height].every(Number.isFinite) || width <= 0 || height <= 0) return
+  context.save()
+  context.scale(pixelRatio, pixelRatio)
+  context.fillStyle = 'rgba(245, 158, 11, .23)'
+  context.strokeStyle = '#b45309'
+  context.lineWidth = 1.5
+  context.fillRect(left, top, width, height)
+  context.strokeRect(left, top, width, height)
+  context.restore()
 }
 
 /**
@@ -178,7 +210,7 @@ function observeResize() {
 }
 
 watch(() => props.url, () => void open(), { immediate: true })
-watch(() => [props.page, props.zoom, props.rotation], () => void draw())
+watch(() => [props.page, props.zoom, props.rotation, props.highlight], () => void draw())
 onMounted(observeResize)
 onBeforeUnmount(() => {
   cancelAnimationFrame(resizeFrame)

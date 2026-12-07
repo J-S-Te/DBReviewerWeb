@@ -161,6 +161,7 @@ func AuditCoverage(docs []Document, batch BatchResult, checks []Result, finished
 		WindowLedger: slices.Clone(batch.WindowLedger)}
 	if batch.Coverage != nil {
 		coverage.Status, coverage.Gaps = batch.Coverage.Status, slices.Clone(batch.Coverage.Gaps)
+		coverage.Subchecks = append(coverage.Subchecks, batch.Coverage.Subchecks...)
 	}
 	coverage.Subchecks = append(coverage.Subchecks, subsystemRowCoverage(docs, checks)...)
 	recordRequiredFieldGaps(coverage)

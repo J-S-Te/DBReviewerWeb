@@ -154,6 +154,7 @@ export interface Precheck {
   id: string
   status: 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled'
   stale: boolean
+  preparingMaterials?: boolean
   findings?: RuleFinding[]
   checks?: FilingRuleCheck[]
   checkSource?: 'deepseek' | 'local_rules'
@@ -183,6 +184,9 @@ export interface Precheck {
   resumeWaitStartedAt?: string
   resumeWaitDurationMs?: number
   stageStartedAt?: string
+  checked_rule_count?: number
+  passed_rules?: string[]
+  elapsed_ms?: number
   stageDurationsMs?: Partial<Record<NonNullable<Precheck['progressStage']> | 'queued', number>>
   materialReviewTotal?: number
   materialReviews?: {
@@ -275,6 +279,7 @@ export interface FilingRuleEvidence {
   visualRegionId?: string
   verificationStatus?: 'verified' | 'unverifiable' | 'not_checked'
   wordAnchor?: { paragraph: number; table?: number; row?: number; column?: number }
+  pdfAnchor?: { page: number; bbox: [number, number, number, number] }
 }
 
 export interface FilingTopologyComparison {
