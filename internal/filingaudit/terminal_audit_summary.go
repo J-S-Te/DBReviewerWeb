@@ -23,6 +23,7 @@ func ReconcileTerminalAuditSummary(checks []Result, coverage *Coverage, docs []D
 			publishTerminalReceipt(check, receipt)
 		}
 	}
+	blockUncoveredRulePasses(checks, coverage)
 }
 
 // publishTerminalReceipt 用途 让已定位的业务待核字段以同一原文回执进入待办和规则摘要。

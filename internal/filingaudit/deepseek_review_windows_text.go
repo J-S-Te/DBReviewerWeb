@@ -215,23 +215,37 @@ func businessWindowRuleMatches(text, ruleID string) bool {
 	return containsOne(text, followupRuleKeywords(ruleID, nil))
 }
 
-// reviewDocumentWindows 用途 为有界摘录裁剪过的原件补查各分块，保留前序单件审核及续审语义。
-// 参数 ctx、files、unit、progress、batch、store 分别为批次、已审原件、名录、进度、覆盖和检查点。
+// needsDocumentWindowReview 用途 识别需要通过分段核对的可读主材料。
+// 参数 doc 为当前批次已经解析的原件。
+// 返回值 原文需要分段且具有可审核文字时为真。
+func needsDocumentWindowReview(doc Document) bool {
+	if doc.Kind != form && doc.Kind != report || filingFormIsEmptyTemplate(doc) {
+		return false
+	}
+	sources, truncated := prepareAISources(doc)
+	return len(sources) != 0 && (truncated || isLongReviewText(doc))
+}
+
+// reviewDocumentWindows 用途 为长材料补齐尚未覆盖的原文，即使首轮没有返回有效结果。
+// 参数 ctx、files、docs、unit 为任务、逐件结果、同序原件及名录，progress、batch、store 用于进度和续审。
 // 返回值 必须由任务处理的超时、租约或存储错误，其他分块漏审单独记录。
-func (d *DeepSeek) reviewDocumentWindows(ctx context.Context, files []reviewedDocument, unit Unit,
+func (d *DeepSeek) reviewDocumentWindows(ctx context.Context, files []reviewedDocument, docs []Document, unit Unit,
 	progress BatchProgress, batch *BatchResult, store ReviewCheckpoints,
 ) error {
 	for index := range files {
 		file := &files[index]
-		if len(file.checks) == 0 {
+		candidate := *file
+		if candidate.doc.Kind == "" {
+			candidate.doc = docs[index]
+		}
+		if !needsDocumentWindowReview(candidate.doc) {
 			continue
 		}
-		_, truncated := prepareAISources(file.doc)
-		long := (file.doc.Kind == form || file.doc.Kind == report) && isLongReviewText(file.doc)
-		if !truncated && !long {
-			continue
+		err := d.reviewFileWindows(ctx, &candidate, index, unit, progress, batch, store)
+		if file.doc.Kind != "" || len(candidate.checks) != 0 {
+			*file = candidate
 		}
-		if err := d.reviewFileWindows(ctx, file, index, unit, progress, batch, store); err != nil {
+		if err != nil {
 			if canNarrowModelRequest(err) && !IsReviewTimeout(err) {
 				batch.recoverableGap = errors.Join(batch.recoverableGap, err)
 				continue
@@ -296,11 +310,12 @@ func (d *DeepSeek) reviewFileWindows(ctx context.Context, file *reviewedDocument
 		if meta.Last != meta.First {
 			location += " 至 " + meta.Last
 		}
+		missingDuty := recordWindowDutyGaps(batch.Coverage, review.WindowLedger)
 		if slices.ContainsFunc(review.WindowLedger, func(window WindowReviewCoverage) bool {
 			return window.MissingTableRelations != 0
 		}) {
 			batch.Coverage.AddKind(GapKindVisualUnverified, file.doc, location, "该原文分段的合并单元格关系无法完整核验")
-		} else if err != nil || truncated {
+		} else if !missingDuty && (err != nil || truncated) {
 			batch.Coverage.AddKind(GapKindModelIncomplete, file.doc, location, "该原文分段未完成模型核验")
 		}
 		if ctx.Err() != nil {
@@ -348,7 +363,7 @@ func (d *DeepSeek) recordUnsentDocumentWindows(ctx context.Context, file Documen
 	if next >= len(windows) {
 		return
 	}
-	batch.Coverage.AddKind(GapKindModelIncomplete, file, windows[next][0].Location, "后续原文分段尚未送审")
+	first := len(batch.WindowLedger)
 	for index := next; index < len(windows); index++ {
 		lines := windows[index]
 		meta := documentWindowMetadata(lines, index, len(windows), headers)
@@ -356,6 +371,9 @@ func (d *DeepSeek) recordUnsentDocumentWindows(ctx context.Context, file Documen
 		if err == nil {
 			batch.WindowLedger = append(batch.WindowLedger, plan.tracker.receipts(nil)...)
 		}
+	}
+	if !recordWindowDutyGaps(batch.Coverage, batch.WindowLedger[first:]) && len(batch.WindowLedger) == first {
+		batch.Coverage.AddKind(GapKindModelIncomplete, file, windows[next][0].Location, "后续原文分段尚未送审")
 	}
 }
 
@@ -386,8 +404,8 @@ func (d *DeepSeek) assessDocumentWindow(ctx context.Context, file Document, line
 		return BatchResult{}, true, nil
 	}
 	review, err = d.runPreparedDocumentWindow(ctx, file, unit, store, plan, wire)
-	if plan.meta.MissingTableRelations == 0 {
-		coverage.record(plan.sources, review.Checks)
+	if coverage != nil {
+		coverage.record(plan.sources, plan.tracker.verifiedRuleCoverage(review.Checks))
 	}
 	return review, !plan.tracker.complete() || !reusableRuleChecks(review.Checks, plan.rules), err
 }
@@ -424,8 +442,12 @@ func (d *DeepSeek) planDocumentWindow(ctx context.Context, file Document, lines 
 		// 保持发送范围为当前分块，服务端仍按完整原件核实实际字段。
 		sources[index].OriginalText = file.Lines
 	}
-	fullRules := requestedDocumentRules(ctx, file.Kind)
 	grades := planWindowGradeObligations(file, sources, truncated)
+	fullRules := requestedDocumentRules(ctx, file.Kind)
+	// 同窗可核的矩阵有自己的义务，不能由 R14 等其他字段的位置决定是否送审。
+	if len(grades) == 0 {
+		fullRules = d.filterWindowRules(fullRules, sources)
+	}
 	rules := fullRules
 	if !d.config.ReuseExactWindowWork && !truncated && len(meta.TableContext) == 0 &&
 		!meta.hasTableRelationships() && len(sources) != 0 {
@@ -525,12 +547,7 @@ func (d *DeepSeek) executeDocumentWindow(ctx context.Context, file Document, uni
 	if err != nil {
 		return BatchResult{}, err
 	}
-	rules = d.filterWindowRules(rules, sources)
-	if len(rules) == 0 {
-		// 空窗口不写回任何规则，避免 manual 覆盖前序已证实结论。
-		return BatchResult{}, nil
-	}
-	fullRules := d.filterWindowRules(plan.fullRules, sources)
+	fullRules := plan.fullRules
 	var review BatchResult
 	if !grouped {
 		requestCtx := withWindowLedgerRequest(ctx, plan.tracker, rules, d.localAuditPromptChecks(sources, rules),

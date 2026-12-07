@@ -398,6 +398,25 @@ func (tracker *windowLedgerTracker) complete() bool {
 		})
 }
 
+// verifiedRuleCoverage 用途 只将本窗已完整校验的规则记入下一窗的复用范围。
+// 参数 checks 为窗口合并的规则结果，可能包含已验证项和局部结论。
+// 返回值 可复用的原文结论。某条规则的缺项不影响其他规则。
+func (tracker *windowLedgerTracker) verifiedRuleCoverage(checks []Result) []Result {
+	tracker.mu.Lock()
+	defer tracker.mu.Unlock()
+	verified := make(map[string]bool, len(checks))
+	for _, entry := range tracker.coverage.Obligations {
+		if windowDutyGap(entry) != "" {
+			verified[entry.RuleID] = false
+		} else if _, exists := verified[entry.RuleID]; !exists {
+			verified[entry.RuleID] = true
+		}
+	}
+	return slices.DeleteFunc(slices.Clone(checks), func(check Result) bool {
+		return !verified[check.RuleID]
+	})
+}
+
 // restore 用途 核对同一窗口的检查点来源和有效结果，并恢复历史已实际发送状态。
 // 参数 saved、rules 为检查点及其预期规则，历史检查点无台账时只接受同窗口可重新核验的结论。
 // 返回值 可以继续沿用的规则结论及与当前窗口是否匹配。
