@@ -12,6 +12,7 @@ func ReconcileTerminalAuditSummary(checks []Result, coverage *Coverage, docs []D
 	var receipts []AuditSubcheck
 	if coverage != nil {
 		reconcileTypedReportGrades(coverage, docs)
+		removeSettledFieldPlaceholders(coverage)
 		receipts = coverage.Subchecks
 	}
 	for i := range checks {

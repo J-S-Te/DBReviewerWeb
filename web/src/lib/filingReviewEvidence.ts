@@ -89,7 +89,7 @@ export function issueInReviewScope(issue: FilingAuditIssue, attachment?: Attachm
 }
 
 /**
- * 用途 依次展示已验证引用和供人工查阅的原件范围，保留两者的来源区别。
+ * 用途 优先展示可以在原件中准确跳转的引用，保留证据与查阅范围的来源区别。
  * 参数 issue 为某项审核问题及可选导航位置。
  * 返回值 可独立点击的原件引用与人工复核范围。
  */
@@ -98,7 +98,19 @@ export function issueReviewCitations(issue: FilingAuditIssue) {
     (issue.evidence ?? []).map(evidence => ({ evidence, reviewRange: false }))
   return proof.concat((issue.reviewLocations ?? []).map(evidence => ({
     evidence, label: evidence.label, reviewRange: true,
-  })))
+  }))).sort((left, right) => Number(hasPhysicalFilingLocation(right.evidence)) -
+    Number(hasPhysicalFilingLocation(left.evidence)))
+}
+
+/**
+ * 用途 判断引用是否带有 Word 段号、表格坐标或 PDF 页码。
+ * 参数 evidence 为证据或可供人工查阅的原件范围。
+ * 返回值 原件预览具有实际跳转位置时为真。
+ */
+function hasPhysicalFilingLocation(evidence: FilingRuleEvidence) {
+  return (evidence.wordAnchor?.paragraph ?? 0) > 0 ||
+    (evidence.pdfAnchor?.page ?? 0) > 0 || (evidence.pdfAnchor?.normalized?.page_num ?? 0) > 0 ||
+    /^第\s*[1-9]\d*\s*(?:段(?:$|\s*[·・])|页$)/u.test(evidence.location)
 }
 
 type IndexedCitation = { evidence: FilingRuleEvidence; index: number }

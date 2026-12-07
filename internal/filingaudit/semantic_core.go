@@ -323,11 +323,8 @@ func semanticTrailingSignatureDate(doc Document, sections []string) (value, bool
 			continue
 		}
 		prior := doc.Lines[i-1]
-		seal := strings.TrimSpace(prior.Text)
 		if sections[i] != "R14" || sections[i-1] != "R14" || !reportStandaloneDate.MatchString(text) ||
-			!slices.ContainsFunc([]string{"（盖章）", "(盖章)", "（签章）", "(签章)"}, func(suffix string) bool {
-				return strings.HasSuffix(seal, suffix) && len([]rune(strings.TrimSuffix(seal, suffix))) >= 2
-			}) || originalWordAnchor(line).Table != 0 {
+			!hasNamedSealText(prior.Text) || originalWordAnchor(line).Table != 0 {
 			return value{}, false
 		}
 		day := dateValue(text)

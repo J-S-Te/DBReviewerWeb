@@ -123,13 +123,34 @@ func AuditIssues(checks []Result, coverage *Coverage) []Issue {
 				issue.Place = gap.Location
 			}
 			if gap.AttachmentID != "" {
-				issue.Evidence = []Evidence{{AttachmentID: gap.AttachmentID, FileName: gap.FileName,
-					ScopeID: gap.ScopeID, Location: gap.Location, VisualRegionID: gap.visualRegion}}
+				issue.Evidence = []Evidence{coverageGapEvidence(gap, coverage.Subchecks)}
 			}
 			appendIssue(issue)
 		}
 	}
 	return consolidateAuditIssues(issues, nil, true)
+}
+
+// coverageGapEvidence 用途 为覆盖待核复用同一字段和原件位置已保存的导航证据。
+// 参数 gap、subchecks 为已发布的缺口和当批子项回执。
+// 返回值 该处实际摘录与结构坐标，缺少摘录时保留原覆盖范围。
+func coverageGapEvidence(gap CoverageGap, subchecks []AuditSubcheck) Evidence {
+	target := Evidence{AttachmentID: gap.AttachmentID, FileName: gap.FileName,
+		ScopeID: gap.ScopeID, Location: gap.Location, VisualRegionID: gap.visualRegion}
+	if gap.SubcheckScopeKey == "" || target.VisualRegionID != "" || !hasPhysicalReviewLocation(target) {
+		return target
+	}
+	for _, check := range subchecks {
+		if check.RuleID != gap.SubcheckRuleID || check.Key != gap.SubcheckKey || check.ScopeKey != gap.SubcheckScopeKey {
+			continue
+		}
+		for _, ref := range check.Evidence {
+			if ref.materialKey() == target.materialKey() && ref.Location == target.Location && ref.Quote != "" {
+				return ref
+			}
+		}
+	}
+	return target
 }
 
 // validIssueIdentifier 用途 判断问题标识是否为已发布的 64 位十六进制摘要。

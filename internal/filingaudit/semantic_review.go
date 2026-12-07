@@ -850,6 +850,9 @@ func recordSemanticGap(coverage *Coverage, job semanticJob, spec checkpointRegis
 	gap := CoverageGap{AttachmentID: doc.AttachmentID, FileName: doc.FileName, ScopeID: doc.ScopeID,
 		Location: spec.ReportCheck, Kind: kind, Reason: reason, SubcheckRuleID: spec.RuleID,
 		SubcheckKey: spec.CheckpointID, SubcheckScopeKey: fieldSubcheckScope(doc, "")}
+	if job.compact {
+		bindSemanticGapAnchor(coverage, doc, job, spec, &gap)
+	}
 	for _, finding := range findings {
 		if finding.FindingType == contradictoryEvidenceFinding && len(finding.Evidence) > 0 {
 			ref := finding.Evidence[0]
