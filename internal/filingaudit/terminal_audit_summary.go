@@ -15,6 +15,7 @@ func ReconcileTerminalAuditSummary(checks []Result, coverage *Coverage, docs []D
 	}
 	for i := range checks {
 		check := &checks[i]
+		removeFalseSubsystemClaims(check, docs)
 		var publish []AuditSubcheck
 		if strategy := terminalSummaryStrategyFor(check.RuleID); strategy != nil {
 			publish = strategy(check, receipts, coverage, docs)

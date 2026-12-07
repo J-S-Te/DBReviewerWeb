@@ -333,7 +333,9 @@ func (d *DeepSeek) AssessWithCheckpoints(ctx context.Context, docs []Document, u
 	}
 	guardObjectFindings(batch.Checks, docs, true)
 	objectScopeChecked = true
-	if err == nil && store != nil && (batch.Coverage == nil || batch.Coverage.Status == "complete") && reusableBatch(batch, reviewed) {
+	if err == nil && store != nil && (batch.Coverage == nil || batch.Coverage.Status == "complete") &&
+		reusableBatch(batch, reviewed) && !slices.ContainsFunc(subsystemRowCoverage(docs, batch.Checks),
+		func(item AuditSubcheck) bool { return item.Status == "execution_failed" }) {
 		if d.config.RequireGradeObligationReceipts {
 			batch.GradeSubchecks = collectGradeCoverage(gradePlan, reviewed)
 		}

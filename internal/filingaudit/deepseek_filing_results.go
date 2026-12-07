@@ -112,7 +112,8 @@ func finalizeFilingResults(results []Result, sources []preparedSource) {
 					finding = verified
 				}
 			}
-			if finding.Kind != "checked" || result.RuleID == "assets" && topologyCheckedFinding(finding) ||
+			if finding.Kind != "checked" || finding.Source == subsystemRowReviewSource ||
+				result.RuleID == "assets" && topologyCheckedFinding(finding) ||
 				result.RuleID == "classification_date" && verifiedCrossDateFinding(finding) {
 				findings = append(findings, finding)
 			}
