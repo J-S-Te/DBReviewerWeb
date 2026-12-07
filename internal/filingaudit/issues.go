@@ -107,6 +107,10 @@ func AuditIssues(checks []Result, coverage *Coverage) []Issue {
 				continue
 			}
 			issue := Issue{Kind: "coverage", Status: "pending", Source: "coverage", Message: gap.Reason}
+			if gap.SubcheckRuleID != "" && gap.SubcheckKey != "" {
+				issue.RuleID, issue.CheckKey = gap.SubcheckRuleID, gap.SubcheckKey
+				issue.Place = gap.Location
+			}
 			if gap.AttachmentID != "" {
 				issue.Evidence = []Evidence{{AttachmentID: gap.AttachmentID, FileName: gap.FileName,
 					ScopeID: gap.ScopeID, Location: gap.Location, VisualRegionID: gap.visualRegion}}
@@ -497,7 +501,7 @@ func issuesForCheck(check Result) []Issue {
 		}
 		issues = append(issues, requireBilateralCrossIssue(issue))
 	}
-	if check.Status != "fail" && check.Status != "manual" {
+	if check.structuredOnly || check.Status != "fail" && check.Status != "manual" {
 		return issues
 	}
 	seen := make(map[string]bool)

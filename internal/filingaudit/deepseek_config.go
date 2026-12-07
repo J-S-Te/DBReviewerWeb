@@ -255,6 +255,9 @@ func (d *DeepSeek) profileWithRules(rules []Rule) string {
 	prompts := reviewPromptMaterial()
 	if config.SemanticSectionBundles {
 		prompts += "\x00" + semanticBundlePrompt
+		if d.productionSemantic {
+			prompts += "\x00" + semanticCompactPrompt
+		}
 	}
 	raw, _ := json.Marshal(reviewProfileInput{Config: config, Rules: rules, Prompts: prompts})
 	if d.imageTextVersion != "" {

@@ -344,6 +344,8 @@ export type FilingIssueDecision = 'confirmed' | 'dismissed' | 'checked'
 
 export interface FilingAuditIssue {
   issueId: string
+  checkKey?: string
+  field?: string
   ruleId?: string
   code?: string
   place?: string

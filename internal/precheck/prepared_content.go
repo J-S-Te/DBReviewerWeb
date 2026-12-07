@@ -150,6 +150,7 @@ func (s *Service) finishTimedOutPreparation(ctx context.Context, claim preparati
 // 参数 ctx、claim 为有界解析上下文和已领取材料快照。
 // 返回值 无法读取、编码或持久化时的原始错误。
 func (s *Service) prepareClaimedContent(ctx context.Context, claim preparationClaim) error {
+	started := time.Now()
 	docs, unit, err := s.prepareContent(ctx, claim.filing, claim.materials)
 	if err != nil {
 		return fmt.Errorf("解析备案材料特征: %w", err)
@@ -197,6 +198,8 @@ func (s *Service) prepareClaimedContent(ctx context.Context, claim preparationCl
 	if err != nil {
 		return fmt.Errorf("保存备案材料特征: %w", err)
 	}
+	slog.InfoContext(ctx, "备案材料预提取耗时", "filing_id", claim.filing,
+		"elapsed_ms", time.Since(started).Milliseconds())
 	return nil
 }
 

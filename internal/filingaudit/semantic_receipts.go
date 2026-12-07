@@ -17,8 +17,10 @@ type semanticFact struct {
 }
 
 type semanticReply struct {
-	Facts  map[string][]json.RawMessage `json:"facts"`
-	Checks map[string]semanticModelItem `json:"checks"`
+	Facts         map[string][]json.RawMessage `json:"facts"`
+	Checks        map[string]semanticModelItem `json:"checks"`
+	PassedCodes   []string                     `json:"passed_codes"`
+	SubsystemRows [][]string                   `json:"subsystem_rows"`
 }
 
 type semanticQuote struct {
@@ -92,11 +94,10 @@ func readSemanticFact(raw json.RawMessage, spec checkpointRegistration, job sema
 		return value{}, false
 	}
 	citation := aiCitation{SourceID: fact.SourceID, Quote: fact.Quote}
-	src, ok := semanticFindSource(job.owner, spec.RuleID, citation, index)
+	src, quote, ok := semanticJobCitation(job, spec.RuleID, citation, index)
 	if !ok || !semanticFactSection(spec, src.Prompt.Metadata) {
 		return value{}, false
 	}
-	quote := citation.Quote
 	fact.Value = fieldText(fact.Value)
 	if !strings.Contains(comparable(quote), comparable(fact.Value)) {
 		return value{}, false
@@ -340,6 +341,17 @@ func semanticJudgment(spec checkpointRegistration, item aiItem, job semanticJob,
 	if item.Status == "fail" {
 		item.Message = "缺失法定要素，已定位实填空格"
 	}
+	if job.compact {
+		for i := range item.Evidence {
+			_, item.Evidence[i].Quote, _ = semanticJobCitation(job, spec.RuleID, item.Evidence[i], index)
+		}
+		for i := range item.Findings {
+			for j := range item.Findings[i].Evidence {
+				ref := &item.Findings[i].Evidence[j]
+				_, ref.Quote, _ = semanticJobCitation(job, spec.RuleID, *ref, index)
+			}
+		}
+	}
 	result := verifiedAIItem(item, index)
 	if result.Status == "fail" && !slices.ContainsFunc(result.findings, func(finding reviewFinding) bool {
 		return finding.Kind == "defect" || finding.Kind == "cross_defect"
@@ -379,7 +391,7 @@ func semanticCitationsAllowed(spec checkpointRegistration, job semanticJob, cita
 ) bool {
 	kinds := make(map[string]bool)
 	for _, citation := range citations {
-		src, ok := semanticFindSource(job.owner, spec.RuleID, citation, index)
+		src, _, ok := semanticJobCitation(job, spec.RuleID, citation, index)
 		if !ok {
 			return false
 		}

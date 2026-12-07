@@ -80,7 +80,7 @@ func semanticCoreMatrix(object semanticObject) []AuditSubcheck {
 	scope := object.documents[0]
 	for _, field := range semanticCoreFields {
 		item := AuditSubcheck{RuleID: field.rule, Key: field.key, Title: field.title,
-			Status: "insufficient_evidence", Message: "待人工复核同一对象的双边原件实填值及坐标"}
+			Status: "insufficient_evidence", Message: "待核实该字段的同对象双边原件及坐标"}
 		setFieldOccurrence(&item, scope, "")
 		if !object.unresolved && len(object.documents) == 2 {
 			compareCoreField(&item, field, object.documents[0], object.documents[1])
@@ -114,6 +114,14 @@ func compareCoreField(item *AuditSubcheck, field semanticCoreField, formDoc, rep
 		}
 	}
 	if left == "" || right == "" || !separateMaterialSources(leftRef, rightRef) {
+		switch {
+		case left == "" && right != "":
+			item.Message = "待核实备案表的实填" + field.title + "及原件坐标"
+		case right == "" && left != "":
+			item.Message = "待核实定级报告的实填" + field.title + "及原件坐标"
+		default:
+			item.Message = "待核实两份原件的实填" + field.title + "及坐标"
+		}
 		return
 	}
 	item.Status = "checked"
@@ -121,7 +129,7 @@ func compareCoreField(item *AuditSubcheck, field semanticCoreField, formDoc, rep
 	if left != right {
 		item.Status = "issue_found"
 		item.Message = fmt.Sprintf("跨文件客观事实冲突，备案表实填%s为%s，定级报告实填为%s", field.title, left, right)
-		item.finding = reviewFinding{Kind: "cross_defect", Field: field.key, Text: item.Message,
+		item.finding = reviewFinding{Kind: "cross_defect", Field: field.key, CheckKey: field.key, Text: item.Message,
 			Source: "local_rules", Evidence: item.Evidence}
 	}
 }
@@ -268,7 +276,7 @@ func applySemanticCoreMatrix(checks []Result, matrix []AuditSubcheck, coverage *
 	coverage.Subchecks = append(coverage.Subchecks, matrix...)
 	for _, entry := range matrix {
 		result := Result{RuleID: entry.RuleID, Status: "pass", Message: entry.Message, Evidence: entry.Evidence,
-			CheckKeys: []string{entry.Key}}
+			CheckKeys: []string{entry.Key}, structuredOnly: true}
 		switch entry.Status {
 		case "issue_found":
 			result.Status = "fail"
