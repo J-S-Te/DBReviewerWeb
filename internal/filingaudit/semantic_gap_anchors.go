@@ -1,6 +1,7 @@
 package filingaudit
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 )
@@ -22,14 +23,20 @@ func bindSemanticGapAnchor(coverage *Coverage, doc Document, job semanticJob,
 		})
 		return
 	}
+	location := ""
 	for _, source := range job.sources {
 		ref := source.Ref
-		if ref.materialKey() == doc.materialKey() && hasPhysicalReviewLocation(ref) &&
-			semanticTargetSource(spec, source, job.sources) {
-			gap.Location = ref.Location
-			return
+		if ref.materialKey() != doc.materialKey() || !hasPhysicalReviewLocation(ref) ||
+			!semanticTargetSource(spec, source, job.sources) {
+			continue
 		}
+		if source.Prompt.Metadata.SubsectionCode == spec.ReportCheck {
+			location = ref.Location
+			break
+		}
+		location = cmp.Or(location, ref.Location)
 	}
+	gap.Location = cmp.Or(location, gap.Location)
 }
 
 // semanticSealTextAnchor 用途 查找封面或末尾落款处唯一的具名盖章文字。
