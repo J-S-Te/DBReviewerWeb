@@ -175,6 +175,7 @@ func (d *DeepSeek) assessSemanticObject(ctx context.Context, object semanticObje
 	}
 	modelFinished := time.Now()
 	restoreCloudVisionFallbacks(jobs, batch.Coverage, visuals, cloudFallbacks)
+	visuals = reconcileTopologyOCRWithVision(jobs, sources, visuals)
 	results, err := reconcileSemanticJobs(jobs, outcomes, batch.Coverage, d.productionSemantic && ctx.Err() == nil)
 	results = mergeTargetVisionReceipts(results, batch.Coverage, visuals)
 	results = applySemanticCoreMatrix(results, semanticCoreMatrixWithDatePolicy(object, d.productionSemantic), batch.Coverage)

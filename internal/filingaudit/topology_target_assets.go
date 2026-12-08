@@ -36,7 +36,56 @@ func targetTopologyAssets(job targetVisionJob, assets []topologyVisionAsset) []A
 			}
 		}
 	}
-	return checks
+	return consolidateTargetAssetReviews(job.doc, checks, job.doc.evidenceAt(job.image.Location, ""))
+}
+
+// consolidateTargetAssetReviews 用途 将同一原图中无法可靠对应正文的设备集中为一次核对。
+// 参数 doc、checks、image 分别为所属报告、视觉及 OCR 待核回执、同一原图的定位。
+// 返回值 合并后的同图待核及所有独立检查结果。
+func consolidateTargetAssetReviews(doc Document, checks []AuditSubcheck, image Evidence) []AuditSubcheck {
+	var unmatched []AuditSubcheck
+	for _, check := range checks {
+		if targetUnmatchedAssetReview(check, image) {
+			unmatched = append(unmatched, check)
+		}
+	}
+	if len(unmatched) < 2 {
+		return checks
+	}
+	checks = slices.DeleteFunc(checks, func(check AuditSubcheck) bool {
+		return targetUnmatchedAssetReview(check, image)
+	})
+	var labels []string
+	finding := reviewFinding{Kind: "pending", Source: "local_rules", Field: topologyAssetIdentityField,
+		Subject: "图中未匹配设备", Place: image.Location}
+	for _, item := range unmatched {
+		for _, label := range strings.Split(item.finding.DiagramAssetName, "、") {
+			if !slices.Contains(labels, label) {
+				labels = append(labels, label)
+			}
+		}
+		finding.Evidence = appendUniqueTopologyEvidence(finding.Evidence, item.Evidence...)
+	}
+	finding.DiagramAssetName = strings.Join(labels, "、")
+	finding.Text = topologyUnmatchedReviewText(finding.DiagramAssetName)
+	return append(checks, targetAssetSubcheck(doc, "同图设备名称待核", finding))
+}
+
+// targetUnmatchedAssetReview 用途 限定可合并的同图设备名称缺口，保留数量、位置和明确缺陷。
+// 参数 check、image 为候选子项和本次归并的图像出处。
+// 返回值 仅有未配正文设备标签且确属同一图时为真。
+func targetUnmatchedAssetReview(check AuditSubcheck, image Evidence) bool {
+	return check.Key == topologyAssetIdentityField && check.Status == "insufficient_evidence" &&
+		check.finding.DiagramAssetName != "" && check.finding.DescriptionAssetName == "" &&
+		check.target.materialKey() == image.materialKey() && check.target.Location == image.Location &&
+		(image.VisualRegionID == "" || check.target.VisualRegionID == image.VisualRegionID)
+}
+
+// topologyUnmatchedReviewText 用途 为读取到但缺少正文匹配的标签提供可执行的复核动作。
+// 参数 labels 为同图待核设备及区域的原样标签列表。
+// 返回值 一条指向原图及报告 R02 的待核说明。
+func topologyUnmatchedReviewText(labels string) string {
+	return "请对照拓扑原图与报告 R02，核对尚未匹配的设备或分区：" + labels + "。"
 }
 
 // compareTargetTopologyAsset 用途 从图像转录与真实正文建立一对同设备原件依据。
@@ -55,11 +104,12 @@ func compareTargetTopologyAsset(job targetVisionJob, asset topologyVisionAsset,
 	source, ok := index[asset.Report.SourceID]
 	quote, exact := semanticQuoteSpan(source.Prompt.Text, asset.Report.Quote)
 	subject, sameID := targetAssetIdentity(asset, quote)
+	var nameOnly bool
 	if (!ok || !exact || subject == "") && asset.DeviceID == "" {
-		if seat, found := targetSeatReport(job, asset.DiagramName); found {
-			asset.ReportName, quote = seat.Quote, seat.Quote
-			source.Ref, ok, exact = seat, true, true
-			subject = seat.Quote
+		if ref, found := targetAliasReport(job, diagramName); found {
+			asset.ReportName, quote = ref.Quote, ref.Quote
+			source.Ref, ok, exact = ref, true, true
+			subject, nameOnly = ref.Quote, true
 		}
 	}
 	if !ok || !exact || source.Ref.Kind != "" || source.Ref.materialKey() != job.doc.materialKey() || subject == "" {
@@ -76,7 +126,7 @@ func compareTargetTopologyAsset(job targetVisionJob, asset topologyVisionAsset,
 		targetAssetNameKey(asset.DiagramName) != targetAssetNameKey(asset.ReportName) {
 		return nil
 	}
-	return targetAssetChecks(job.doc, asset, subject, sameID, refs)
+	return targetAssetChecks(job.doc, asset, subject, sameID, nameOnly, refs)
 }
 
 // targetAssetIdentity 用途 确认设备在双方具有同一型号编号或可核对的同类名称。
@@ -98,23 +148,13 @@ func targetAssetIdentity(asset topologyVisionAsset, quote string) (string, bool)
 	return "", false
 }
 
-// targetAssetNameKey 用途 统一已知设备简称与表述差异。
-// 参数 name 为图像的实际标签或报告中的设备名称。
-// 返回值 保留设备型号的比较键，坐席设备采用同一业务名。
-func targetAssetNameKey(name string) string {
-	key := topologyLabelKey(topologyLabelText(name))
-	if key == "坐席设备" {
-		return "坐席"
-	}
-	return key
-}
-
-// targetSeatReport 用途 在模型省略坐席出处时，从同一报告 R02 取得唯一实际设备原句。
-// 参数 job、label 为同原件视觉任务和图中的短标签。
-// 返回值 精确匹配的坐席设备引用。不同原文段落均出现时留待核对。
-func targetSeatReport(job targetVisionJob, label string) (Evidence, bool) {
+// targetAliasReport 用途 在视觉省略设备出处时，从同报告 R02 定位唯一的名称对应。
+// 参数 job、label 为当前原件的视觉任务及原图所见设备名。
+// 返回值 精确匹配的设备名称引文。存在不同正文位置时仍交人工对照。
+func targetAliasReport(job targetVisionJob, label string) (Evidence, bool) {
 	var ref Evidence
-	if targetAssetNameKey(label) != "坐席" {
+	key := topologyLabelKey(label)
+	if len(topologyNameSynonyms(key)) == 0 && !topologyServerOrdinal.MatchString(key) {
 		return ref, false
 	}
 	for _, source := range job.sources {
@@ -122,7 +162,7 @@ func targetSeatReport(job targetVisionJob, label string) (Evidence, bool) {
 			source.Ref.Location == "" {
 			continue
 		}
-		quote, found := topologyLabelQuote(source.Prompt.Text, "坐席设备")
+		quote, found := topologyLabelQuote(source.Prompt.Text, label)
 		if !found {
 			continue
 		}
@@ -139,22 +179,28 @@ func targetSeatReport(job targetVisionJob, label string) (Evidence, bool) {
 // 返回值 可用作设备资产的具体名称时为真。
 func specificTargetAssetName(name string) bool {
 	return len([]rune(name)) >= 2 && len([]rune(name)) <= 48 &&
-		!slices.Contains([]string{"设备", "设备组", "网络设备", "服务器", "节点", "网络", "资产", "拓扑"}, comparable(name))
+		!slices.Contains([]string{"设备", "设备组", "网络设备", "节点", "网络", "资产", "拓扑"}, comparable(name))
 }
 
 // targetAssetChecks 用途 分别对同一设备的名称、台数及部署位置作出独立结论。
-// 参数 doc、asset、subject、sameID、refs 为原件、转录、设备标识、编号是否同一及双边出处。
+// 参数 doc、asset、subject、sameID、nameOnly、refs 为原件、转录、标识、同编号、仅核名称及出处。
 // 返回值 每项独立的已核值、差异或部分范围待核。
-func targetAssetChecks(doc Document, asset topologyVisionAsset, subject string, sameID bool,
+func targetAssetChecks(doc Document, asset topologyVisionAsset, subject string, sameID, nameOnly bool,
 	refs []Evidence,
 ) []AuditSubcheck {
 	name := reviewFinding{Kind: "checked", Source: "local_rules", Field: topologyAssetIdentityField,
 		Subject: subject, DiagramAssetName: asset.DiagramName, DescriptionAssetName: asset.ReportName, Evidence: refs,
 		Text: "拓扑图和 R02 均记载设备「" + asset.ReportName + "」。"}
-	if targetAssetNameKey(asset.DiagramName) != targetAssetNameKey(asset.ReportName) {
-		name = verifyTopologyAssetName(name, pairedTopologyAssetEvidence(refs, subject))
+	if comparable(asset.DiagramName) != comparable(asset.ReportName) {
+		name = verifyTopologyAssetName(name, topologyAssetFindingEvidence(name))
 	}
 	checks := []AuditSubcheck{targetAssetSubcheck(doc, "设备名称 · "+subject, name)}
+	strippedServerOrdinal := comparable(asset.DiagramName) != comparable(asset.ReportName) &&
+		(topologyServerOrdinal.MatchString(topologyLabelKey(asset.DiagramName)) ||
+			topologyServerOrdinal.MatchString(topologyLabelKey(asset.ReportName)))
+	if nameOnly || !sameID && strippedServerOrdinal {
+		return checks
+	}
 	count := reviewFinding{Field: topologyAssetCountField, Subject: asset.ReportName, Evidence: refs}
 	if diagramOK, reportOK := targetAssetHasNumber(refs[0], asset.ReportName), targetAssetHasNumber(refs[1], asset.ReportName); diagramOK || reportOK {
 		count = verifyTopologyAssetCount(count, refs)
