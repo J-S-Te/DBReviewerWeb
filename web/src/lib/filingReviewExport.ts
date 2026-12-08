@@ -6,7 +6,7 @@ import {
 import type {
   FilingAuditCoverage, FilingAuditIssue, FilingAuditSubcheck, FilingRuleEvidence, FilingRuleReview,
 } from './domain.ts'
-import { filingReviewRuleId, issueReviewCitations, sameFilingCitationPosition } from './filingReviewEvidence.ts'
+import { filingReviewRuleId, hasPhysicalFilingLocation, issueReviewCitations, sameFilingCitationPosition } from './filingReviewEvidence.ts'
 import type { reviewRows } from './filingReviewEvidence.ts'
 
 type ExportRow = ReturnType<typeof reviewRows>[number]
@@ -42,7 +42,7 @@ type PassedEntry = { label: string; details: Set<string>; evidence: FilingRuleEv
  * compact 为整批结果的展示口径，缩小附件范围时沿用。
  * 返回值 按业务规则归属并保留同一回执原件依据的展示数据。
  */
-export function filingReviewPublication(rows: readonly ExportRow[], unassigned: readonly FilingAuditIssue[],
+export function filingReviewPublication<Row extends ExportRow>(rows: readonly Row[], unassigned: readonly FilingAuditIssue[],
   coverage?: FilingAuditCoverage,
   compact = Boolean(coverage?.subchecks?.some(item => item.key.startsWith('core_')) ||
     coverage?.gaps?.some(gap => gap.subcheckKey && gap.subcheckScopeKey)),
@@ -53,7 +53,7 @@ export function filingReviewPublication(rows: readonly ExportRow[], unassigned: 
   const gaps = coverage?.gaps ?? []
   const passed = subchecks.filter(item => item.status === 'checked')
   const issues = mergeExportIssues([...rows.flatMap(row => row.issues), ...unassigned]).filter(issue =>
-    issue.review || !matchesDateSubcheck(issue, subchecks) &&
+    issue.review || !isUnlocatedSummaryPlaceholder(issue) && !matchesDateSubcheck(issue, subchecks) &&
       (issue.source !== 'summary' || !passed.some(item => filingReviewRuleId(item.ruleId, item.key) ===
         filingReviewRuleId(issue.ruleId, issue.checkKey || issue.field) && item.message && equalNote(item.message, issue.message))))
   const visibleIssues = issues.filter(issue => issue.review || issue.source !== 'coverage' ||
@@ -99,14 +99,44 @@ export function filingReviewPublication(rows: readonly ExportRow[], unassigned: 
     const represented = passed.filter(subcheck => filingReviewRuleId(subcheck.ruleId, subcheck.key) === item.ruleId)
       .map(subcheck => ruleSummaryLineKey(subcheck.message ?? '')).filter(Boolean)
     if (item.ruleId === 'object_number') represented.push(...tableSixNotes)
-    const message = filingRuleSummaryText(check?.message ?? '', represented)
+    const message = filingRuleSummaryText(check?.message ?? '', represented, check?.status === 'manual')
     const detail = visibleIssues.some(issue => filingReviewRuleId(issue.ruleId, issue.checkKey || issue.field) === item.ruleId) ||
       attention.some(entry => entry.ruleId === item.ruleId && entry.status !== 'checked')
     const show = Boolean(check && message && (check.status === 'pass' ? !compact : !detail))
     summaries.set(item.ruleId, { message, show, detail })
   }
-  return { compact, visibleIssues, attention, titles, ruleTitle, summaries,
-    passedGroups: filingReviewPassedGroups(rows, passed, ruleTitle) }
+  const passedGroups = filingReviewPassedGroups(rows, passed, ruleTitle)
+  const cards = filingReviewCards(rows, visibleIssues, attention, summaries, passedGroups, ruleTitle)
+  return { compact, visibleIssues, attention, titles, ruleTitle, summaries, passedGroups, cards }
+}
+
+/**
+ * 用途 用已发布的逐条问题和待核回执补全大类卡片，并识别已收入通过汇总的空卡。
+ * 参数 rows、issues、attention 为当前范围的规则与已发布事项，summaries、passedGroups、title 为规则摘要、通过汇总及标题查询。
+ * 返回值 带原规则审核记录和原件引用的卡片；历史结果可以独立于当前规则清单显示。
+ */
+function filingReviewCards<Row extends ExportRow>(rows: readonly Row[], issues: readonly FilingAuditIssue[],
+  attention: readonly ReviewAttention[], summaries: ReadonlyMap<string, { show: boolean; message: string }>,
+  passedGroups: readonly { ruleId: string }[], title: (ruleId?: string) => string,
+) {
+  const rowsByRule = new Map(rows.map(row => [row.item.ruleId, row]))
+  const pending = attention.filter(entry => entry.status !== 'checked')
+  const issueRuleIds = issues.map(issue => filingReviewRuleId(issue.ruleId, issue.checkKey || issue.field))
+  const passed = new Set(passedGroups.map(group => group.ruleId))
+  const ruleIds = new Set([...rowsByRule.keys(), ...issueRuleIds, ...pending.map(entry => entry.ruleId)])
+  return [...ruleIds].map(ruleId => {
+    const row = ruleId === undefined ? undefined : rowsByRule.get(ruleId)
+    const ruleIssues = issues.filter((_, index) => issueRuleIds[index] === ruleId)
+    const ruleAttention = pending.filter(entry => entry.ruleId === ruleId)
+    const summary = ruleId === undefined ? undefined : summaries.get(ruleId)
+    const review = row?.item.review
+    const substantiveReview = review && (review.status !== 'pending' || review.remark?.trim())
+    const emptyManualSummary = row?.check?.status === 'manual' && !summary?.message
+    const passedOnly = Boolean(row && (passed.has(row.item.ruleId) || emptyManualSummary) && !substantiveReview &&
+      !ruleIssues.length && !ruleAttention.some(entry => entry.status !== 'not_applicable') && !summary?.show &&
+      !row.check?.topologyComparisons?.some(comparison => comparison.status !== 'matched'))
+    return { ruleId, title: title(ruleId), row, issues: ruleIssues, attention: ruleAttention, passedOnly }
+  })
 }
 
 /**
@@ -123,11 +153,14 @@ export function buildFilingReviewDownload(rows: readonly ExportRow[], unassigned
   const { compact, visibleIssues, titles, ruleTitle } = model
   for (const { item, check, citations } of rows) {
     const summary = model.summaries.get(item.ruleId)
-    if (item.review || summary?.show) {
+    const saved = item.review
+    const showSummary = Boolean(check && summary?.message &&
+      (compact ? summary.show && !summary.detail : summary.show || saved))
+    if (showSummary || saved) {
       records.push([
-        item.title, '规则结论', check ? filingRuleCheckLabels[check.status] : '',
-        check ? ruleSource : '', summary?.detail && compact ? '' : (summary?.message ?? ''),
-        citations.map(formatCitation).join('\n'), ...savedRuleReview(item.review),
+        item.title, '规则结论', showSummary && check ? filingRuleCheckLabels[check.status] : '',
+        showSummary ? ruleSource : '', showSummary ? (summary?.message ?? '') : '',
+        showSummary ? citations.map(formatCitation).join('\n') : '', ...savedRuleReview(saved),
       ])
     }
   }
@@ -186,16 +219,39 @@ function ruleSummaryLineKey(line: string) {
     .replace(/\s+/gu, '').replace(/[。.!！]+$/u, '')
 }
 
+// 历史接口仍会返回已入库的旧摘要，使用相同的模板判定清理页面和下载。
+const summaryPlaceholders = new Set([
+  '原件内有独立事项需继续核实',
+  '请核对原件中本项的实填内容',
+  '目前无法确认引用位置或字段对应关系',
+  '请核对原件中本项的实填内容;目前无法确认引用位置或字段对应关系',
+  '请核对原件是否明确记载本检查项所需内容',
+  '请核对原件中承担本系统数据安全管理职责的部门及分工',
+])
+
+/**
+ * 用途 滤除历史批次中没有检查点及可定位原件的预审摘要占位。
+ * 参数 issue 为存量的自动审核问题。
+ * 返回值 无可核对内容的预审摘要待核为真。
+ */
+function isUnlocatedSummaryPlaceholder(issue: FilingAuditIssue) {
+  return issue.source === 'summary' && issue.status === 'pending' && !issue.terminalFinding &&
+    !issue.checkKey && !issue.field && !issue.code &&
+    (!ruleSummaryLineKey(issue.message) || summaryPlaceholders.has(ruleSummaryLineKey(issue.message))) &&
+    !issueReviewCitations(issue).some(({ evidence }) => evidence.attachmentId && hasPhysicalFilingLocation(evidence))
+}
+
 /**
  * 用途 清理正式摘要中的占位说明和已有独立归属的同一句结论。
- * 参数 message 为原有说明，represented 为另有明确归属的结论比较键。
+ * 参数 message 为原有说明，represented 为已有结论比较键，removePlaceholders 表示待核摘要。
  * 返回值 保持顺序的实际业务结论。
  */
-function filingRuleSummaryText(message: string, represented: readonly string[]) {
+function filingRuleSummaryText(message: string, represented: readonly string[], removePlaceholders = false) {
   const seen = new Set(represented)
   const lines = message.split(/\r?\n/u).flatMap(line => {
     const key = ruleSummaryLineKey(line)
-    if (!key || key === '已核对本检查点的原件依据' || seen.has(key)) return []
+    if (!key || key === '已核对本检查点的原件依据' || seen.has(key) ||
+      removePlaceholders && summaryPlaceholders.has(key)) return []
     seen.add(key)
     return [line.trim()]
   })

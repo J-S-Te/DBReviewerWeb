@@ -20,7 +20,14 @@ var (
 )
 
 // genericSummaryIssues 是没有具体核对内容的摘要复述。
-var genericSummaryIssues = []string{"原件内有独立事项需继续核实。", "原件内有独立事项需继续核实"}
+var genericSummaryIssues = []string{
+	"原件内有独立事项需继续核实",
+	"请核对原件中本项的实填内容",
+	"目前无法确认引用位置或字段对应关系",
+	"请核对原件中本项的实填内容；目前无法确认引用位置或字段对应关系",
+	"请核对原件是否明确记载本检查项所需内容",
+	strings.TrimSuffix(compactReviewMessage("report_data_responsibility", ""), "。"),
+}
 
 var issueAdviceMarker = regexp.MustCompile("补正建议[：:]|怎么处理[：:]|建议")
 
@@ -199,13 +206,30 @@ func issueAdvice(message string) string {
 
 // isGenericSummaryIssue 用途 判断是否为没有具体核对内容的摘要复述。
 // 参数 issue 为终审问题。
-// 返回值 无来源依据且只有通用措辞时为真。
+// 返回值 该项只复述模板、没有检查点及真实出处时为真。
 func isGenericSummaryIssue(issue Issue) bool {
-	if issue.Source != "summary" || len(issue.Evidence) != 0 {
+	if issue.Source != "summary" || issue.Status != "pending" || issue.TerminalFinding ||
+		issue.CheckKey != "" || issue.Field != "" || issue.Code != "" {
 		return false
 	}
-	message := strings.TrimSpace(issue.Message)
-	return slicesContainsString(genericSummaryIssues, message)
+	if slices.ContainsFunc(issue.Evidence, hasPlaceholderSourceLocation) ||
+		slices.ContainsFunc(issue.ReviewLocations, func(ref IssueReviewLocation) bool {
+			return hasPlaceholderSourceLocation(ref.Evidence)
+		}) {
+		return false
+	}
+	message := strings.TrimRight(strings.TrimSpace(issue.Message), "。；;")
+	return message == "" || slices.Contains(genericSummaryIssues, message)
+}
+
+// hasPlaceholderSourceLocation 用途 核对历史摘要是否有可打开的段页、格位或图像范围。
+// 参数 ref 为摘要引用或已补齐的人工复核位置。
+// 返回值 附件与原件位置都明确时为真。
+func hasPlaceholderSourceLocation(ref Evidence) bool {
+	cell := ref.WordAnchor
+	return ref.AttachmentID != "" && (hasPhysicalReviewLocation(ref) ||
+		cell.Table > 0 && cell.Row > 0 && cell.Column > 0 || ref.PDFAnchor.Normalized.Page > 0 ||
+		ref.VisualRegionID != "")
 }
 
 // slicesContainsString 用途 判断字符串是否在列表中。

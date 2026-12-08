@@ -94,7 +94,7 @@ func conflictingSemanticFacts(checkpoint string, facts []value) []Evidence {
 	var norm func(string) string
 	switch checkpoint {
 	case "report_classification_date", "report_commission_date":
-		norm = dateValue
+		norm = crossComparableDate
 	case "report_actual_final_grade", "business_report_grade", "service_report_grade":
 		norm = levelValue
 	case "report_direct_supervisor":
@@ -104,7 +104,7 @@ func conflictingSemanticFacts(checkpoint string, facts []value) []Evidence {
 	case "report_object_number":
 		norm = objectNumberValue
 	case "report_system_name":
-		norm = comparable
+		norm = dateObjectName
 	default:
 		return nil
 	}
@@ -261,29 +261,62 @@ type causalEvidenceSlots struct {
 	Consequence aiCitation `json:"consequence"`
 }
 
-// causalEvidenceFor 用途 核验因果论证三个槽位均来自当前对象的正式报告。
+// causalEvidenceFor 用途 核验同一报告三个独立原文槽位，允许客体与后果两端对调。
 // 参数 spec、job、item、index 为声明、材料范围、回执及其已发来源。
-// 返回值 作为裁决依据的确切引文和三个槽位是否均可复核。
+// 返回值 按客体、程度、后果排列的原文和三个槽位是否均可复核。
 func causalEvidenceFor(spec checkpointRegistration, job semanticJob, item aiItem,
 	index map[string]preparedSource,
 ) ([]aiCitation, bool) {
 	if item.Causal == nil {
 		return nil, false
 	}
-	roles := []aiCitation{item.Causal.Subject, item.Causal.Degree, item.Causal.Consequence}
-	patterns := []*regexp.Regexp{causalSubjectText, causalDegreeText, causalConsequenceText}
+	subject, degree, effect := item.Causal.Subject, item.Causal.Degree, item.Causal.Consequence
+	if subject.SourceID == degree.SourceID || subject.SourceID == effect.SourceID || degree.SourceID == effect.SourceID {
+		return nil, false
+	}
+	roles := []aiCitation{subject, degree, effect}
 	parent, allowed := causalReportSections(spec)
-	hasTarget := false
-	for i, ref := range roles {
-		src, quote, ok := semanticJobCitation(job, spec.RuleID, ref, index)
-		if !ok || src.Prompt.Metadata == nil || src.Prompt.Metadata.DocType != report ||
-			!slices.Contains(allowed, src.Prompt.Metadata.SectionCode) || !patterns[i].MatchString(quote) {
+	var sources []Evidence
+	for i, citation := range roles {
+		src, quote, ok := semanticJobCitation(job, spec.RuleID, citation, index)
+		meta := src.Prompt.Metadata
+		if !ok || meta == nil || meta.DocType != report || !slices.Contains(allowed, meta.SectionCode) ||
+			src.Ref.Kind != "" || src.Ref.AttachmentID == "" || !hasPhysicalReviewLocation(src.Ref) ||
+			causalExampleText.MatchString(src.Prompt.Text) ||
+			i == 1 && (meta.SectionCode != parent || !causalDegreeText.MatchString(quote)) {
 			return nil, false
 		}
+		ref := src.Ref
+		ref.Quote = src.Prompt.Text
+		if slices.ContainsFunc(sources, func(prior Evidence) bool {
+			return prior.materialKey() != ref.materialKey() || sameCausalLocation(prior, ref)
+		}) {
+			return nil, false
+		}
+		sources = append(sources, ref)
 		roles[i].Quote = quote
-		hasTarget = hasTarget || src.Prompt.Metadata.SectionCode == parent
 	}
-	return roles, hasTarget
+	if !causalSubjectText.MatchString(roles[0].Quote) || !causalConsequenceText.MatchString(roles[2].Quote) {
+		roles[0], roles[2] = roles[2], roles[0]
+	}
+	return roles, causalSubjectText.MatchString(roles[0].Quote) && causalConsequenceText.MatchString(roles[2].Quote)
+}
+
+// sameCausalLocation 用途 检查不同引用是否实际上指向同一份原文。
+// 参数 left、right 为同一报告的两个待核原文出处。
+// 返回值 Word 原件段落相同，或同一 PDF 位置的证据区域、原文重复时为真。
+func sameCausalLocation(left, right Evidence) bool {
+	if left.WordAnchor.Paragraph > 0 && right.WordAnchor.Paragraph > 0 {
+		return left.WordAnchor == right.WordAnchor
+	}
+	if left.Location != right.Location {
+		return false
+	}
+	if left.PDFAnchor.Page > 0 || right.PDFAnchor.Page > 0 ||
+		left.WordAnchor.Paragraph == 0 && right.WordAnchor.Paragraph == 0 && issuePageLocation.MatchString(left.Location) {
+		return left.Quote == right.Quote || left.PDFAnchor.Page > 0 && left.PDFAnchor == right.PDFAnchor
+	}
+	return true
 }
 
 // causalReportSections 用途 确定受损论证前后的客体与程度所在报告章。
@@ -334,8 +367,10 @@ func localCausalEvidence(doc Document, spec checkpointRegistration) []Evidence {
 			refs[2] = anchoredFilingLine(doc, line)
 		}
 	}
-	for _, ref := range refs {
-		if !hasPhysicalReviewLocation(ref) || ref.Quote == "" {
+	for i, ref := range refs {
+		if !hasPhysicalReviewLocation(ref) || ref.Quote == "" || slices.ContainsFunc(refs[:i], func(prior Evidence) bool {
+			return sameCausalLocation(prior, ref)
+		}) {
 			return nil
 		}
 	}

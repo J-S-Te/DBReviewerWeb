@@ -257,7 +257,7 @@ func compatibleReportedLevelObjects(formDoc, reportDoc Document) bool {
 			return false
 		}
 	}
-	for field, normalize := range map[string]func(string) string{"system": comparable, "object": codeValue} {
+	for field, normalize := range map[string]func(string) string{"system": dateObjectName, "object": codeValue} {
 		first, _ := valuesFor(left[field], normalize)
 		second, _ := valuesFor(right[field], normalize)
 		if len(first) > 1 || len(second) > 1 || len(first) == 1 && len(second) == 1 && first[0] != second[0] {

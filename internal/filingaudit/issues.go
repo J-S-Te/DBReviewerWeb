@@ -56,6 +56,9 @@ func AuditIssues(checks []Result, coverage *Coverage) []Issue {
 	issues := make([]Issue, 0)
 	seen := make(map[string]Issue)
 	appendIssue := func(issue Issue) {
+		if isGenericSummaryIssue(issue) {
+			return
+		}
 		if unitSelectionNeedsProof(issue) {
 			issue.Kind, issue.Status = "pending", "pending"
 		}

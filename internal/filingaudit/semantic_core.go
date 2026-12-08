@@ -18,11 +18,11 @@ var semanticSignatureDateLabels = map[string]string{
 }
 
 var semanticCoreFields = []semanticCoreField{
-	{"core_object_name", SystemInformationRuleID, "定级对象名称", coreObjectNames, comparable},
+	{"core_object_name", SystemInformationRuleID, "定级对象名称", coreObjectNames, dateObjectName},
 	{"core_object_number", "object_number", "表二 02 对象编号", coreObjectNumbers, objectNumberValue},
 	{"core_classifying_unit", UnitInformationRuleID, "定级责任单位", unitComparisonReadings, unitComparisonNameKey},
-	{"core_classification_date", "classification_date", "定级日期", coreClassificationDates, dateValue},
-	{"core_commission_date", "classification_date", "投入运行日期", coreCommissionDates, dateValue},
+	{"core_classification_date", "classification_date", "定级日期", coreClassificationDates, crossComparableDate},
+	{"core_commission_date", "classification_date", "投入运行日期", coreCommissionDates, crossComparableDate},
 	{"core_final_level", "protection_level", "最终保护等级", coreFinalLevels, levelValue},
 }
 
@@ -138,7 +138,7 @@ func compareCoreField(item *AuditSubcheck, field semanticCoreField, formDoc, rep
 		}
 	}
 	if field.key == "core_commission_date" && right == "" {
-		name, _ := uniqueSemanticCoreValue(formDoc, coreObjectNames(formDoc), comparable)
+		name, _ := uniqueSemanticCoreValue(formDoc, coreObjectNames(formDoc), dateObjectName)
 		if planned, ok := matchingPlannedCommission(formDoc, reportDoc, name); ok {
 			item.Status, item.Message, item.Evidence = "checked", planned.statement, planned.finding.Evidence
 			return
@@ -153,6 +153,10 @@ func compareCoreField(item *AuditSubcheck, field semanticCoreField, formDoc, rep
 		default:
 			item.Message = "待核实两份原件的实填" + field.title + "及坐标"
 		}
+		return
+	}
+	if field.rule == followupDateRuleID && !crossDatesComparable(left, right) {
+		item.Message = "报告实填" + field.title + "仅精确到月，请核对具体日期"
 		return
 	}
 	item.Status = "checked"

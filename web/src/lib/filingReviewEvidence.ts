@@ -25,7 +25,6 @@ export interface WordEvidenceTarget {
   wordCell?: { table: number; row: number; column: number }
   quote?: string
   pictureName?: string
-  wordText?: boolean
   reviewRange?: boolean
 }
 
@@ -135,8 +134,10 @@ export function issueReviewCitations(issue: FilingAuditIssue) {
  * 参数 evidence 为证据或可供人工查阅的原件范围。
  * 返回值 原件预览具有实际跳转位置时为真。
  */
-function hasPhysicalFilingLocation(evidence: FilingRuleEvidence) {
-  return (evidence.wordAnchor?.paragraph ?? 0) > 0 ||
+export function hasPhysicalFilingLocation(evidence: FilingRuleEvidence) {
+  const word = evidence.wordAnchor
+  const hasCell = (word?.table ?? 0) > 0 && (word?.row ?? 0) > 0 && (word?.column ?? 0) > 0
+  return (word?.paragraph ?? 0) > 0 || hasCell || Boolean(evidence.visualRegionId) ||
     (evidence.pdfAnchor?.page ?? 0) > 0 || (evidence.pdfAnchor?.normalized?.page_num ?? 0) > 0 ||
     /^第\s*[1-9]\d*\s*(?:段(?:$|\s*[·・])|页$)/u.test(evidence.location)
 }
@@ -257,7 +258,8 @@ export function wordEvidenceTarget(evidence: FilingRuleEvidence, attachments: At
   const page = hasNormalized ? normalized.page_num : knownPage ?? (
     pdf ? Number(/^第\s*([1-9]\d*)\s*页$/u.exec(evidence.location)?.[1]) : NaN)
   const { table = 0, row = 0, column = 0 } = evidence.wordAnchor ?? {}
-  const wordCell = paragraph && [table, row, column].every(value => Number.isSafeInteger(value) && value > 0)
+  const wordCell = word && !image && !embeddedProof &&
+    [table, row, column].every(value => Number.isSafeInteger(value) && value > 0)
     ? { table, row, column } : undefined
   return {
     attachment, member, paragraph, quote: (word || pdf) && !image && !embeddedProof && evidence.quote?.trim() ? evidence.quote : undefined,
@@ -266,19 +268,8 @@ export function wordEvidenceTarget(evidence: FilingRuleEvidence, attachments: At
     ...(hasNormalized ? { pdfNormalizedBBox: ratios } : {}),
     ...(wordCell ? { wordCell } : {}),
     ...(pictureName ? { pictureName } : {}),
-    ...(paragraph && !image && !embeddedProof && !evidence.quote?.trim() ? { wordText: true } : {}),
     ...(reviewRange ? { reviewRange: true } : {}),
   }
-}
-
-/**
- * 用途 为新点击的证据选择能够直接定位的原件视图。
- * 参数 target 为已经确认附件归属的引用。
- * 返回值 Word 段落或文字引文优先使用文字定位，PDF 和图片使用版式。
- */
-export function filingCitationView(target?: WordEvidenceTarget): 'layout' | 'text' {
-  return target && !target.pdfBBox && !target.pdfNormalizedBBox && !target.pictureName &&
-    (target.wordText || target.quote || target.wordCell) && canPreviewWord(target.attachment, target.member) ? 'text' : 'layout'
 }
 
 type FilingPdfText = { str: string; transform: number[]; width: number; height: number }
@@ -512,9 +503,10 @@ function recoverWordQuoteIndex(rendered: readonly string[], quote: string, exact
  * 参数 text、quote 为原文字面与页面已获准显示的引文。
  * 返回值 可定位的非空字符序列在正文中出现时为真。
  */
-function containsWordQuote(text: string, quote: string) {
-  const wanted = normalizeWordCitation(quote)
-  return wanted.length > 0 && normalizeWordCitation(text).includes(wanted)
+export function containsWordQuote(text: string, quote: string) {
+  const marks = /[√✓✔□☑☐]/gu
+  const wanted = normalizeWordCitation(quote.replace(marks, ''))
+  return wanted.length > 0 && normalizeWordCitation(text.replace(marks, '')).includes(wanted)
 }
 
 /**
