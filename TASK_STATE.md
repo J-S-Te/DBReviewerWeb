@@ -1133,3 +1133,4 @@
 - 旧版 DOC 表六 08 模板占位修复：无 Line/End 的旧版格按 Location 判读，GB/TB/下划线无数字判未填写。全量/竞态/Python 通过。
 - 合同判定顺序修复：移到 batch.Coverage 合并后；protection_level 的 core 子项可满足合同。全量/竞态/Python 通过。
 - 新增 independent 语义质量审核：文字质量/业务描述/系统描述/定级准确性，coverage.quality，默认 advisory；配置 semantic_quality 开启。全量/竞态/Python 通过。
+- 语义质量运行态：独立 90 秒上下文；失败写 partial 并告警，避免 quality 静默为空。全量/竞态/Python 通过。
