@@ -10,12 +10,14 @@ import (
 // 返回值 去除包装的正文，结构性缺失继续由 JSON 解码器拒绝。
 func compactReplyJSON(raw []byte) []byte {
 	raw = bytes.TrimSpace(bytes.TrimPrefix(bytes.TrimSpace(raw), []byte{0xef, 0xbb, 0xbf}))
-	if bytes.HasPrefix(raw, []byte("```")) && bytes.HasSuffix(raw, []byte("```")) {
-		line, content, found := bytes.Cut(raw, []byte{'\n'})
-		tag := strings.TrimSpace(string(line))
-		if found && (tag == "```" || strings.EqualFold(tag, "```json")) {
-			raw = bytes.TrimSpace(bytes.TrimSuffix(content, []byte("```")))
-		}
+	parts := bytes.SplitN(raw, []byte("```"), 4)
+	if len(parts) != 3 || bytes.ContainsAny(parts[0], "{}") || bytes.ContainsAny(parts[2], "{}") {
+		return raw
+	}
+	line, content, found := bytes.Cut(parts[1], []byte{'\n'})
+	tag := strings.TrimSpace(string(line))
+	if found && (tag == "" || strings.EqualFold(tag, "json")) {
+		return bytes.TrimSpace(content)
 	}
 	return raw
 }

@@ -33,8 +33,17 @@ func localSemanticReceipt(spec checkpointRegistration, object semanticObject) (s
 		refs = reportDutyAgreement(doc)
 		message = "定级报告 R01 的定级责任单位与 R05 承担网络安全保护义务的单位一致"
 	case "business_report_grade":
-		refs = reportBusinessGradeLocalEvidence(doc)
+		refs = reportGradeLocalEvidence(doc, "business_level", "R09")
 		message = "已核对定级报告的实填业务信息安全保护等级"
+	case "service_report_grade":
+		refs = reportGradeLocalEvidence(doc, "system_level", "R13")
+		message = "已核对定级报告的实填系统服务安全保护等级"
+	case "report_actual_final_grade":
+		refs = reportGradeLocalEvidence(doc, "level", "R14")
+		message = "已核对定级报告的实填最终安全保护等级"
+	case "report_technology_usage":
+		refs = reportTechnologyLocalEvidence(doc)
+		message = "报告 R02 已说明实际采用的新技术及其应用场景"
 	case "report_classification_date":
 		candidates := coreClassificationDates(doc)
 		message = "已核对报告实填定级日期"
@@ -94,11 +103,11 @@ func reportNameLocalEvidence(doc Document) []Evidence {
 	return nil
 }
 
-// reportBusinessGradeLocalEvidence 用途 选出 R09 正文中的实际业务信息等级。
-// 参数 doc 为当前定级报告。
-// 返回值 与 R09 原文坐标相符且全报告同口径无歧义的证据。
-func reportBusinessGradeLocalEvidence(doc Document) []Evidence {
-	items := readReportProtection(doc).grades["business_level"]
+// reportGradeLocalEvidence 用途 选出报告指定章节的实填保护等级。
+// 参数 doc、field、section 为定级报告、等级角色和必须命中的原文章节。
+// 返回值 与指定章节的原文坐标相符且全报告同口径无歧义的证据。
+func reportGradeLocalEvidence(doc Document, field, section string) []Evidence {
+	items := readReportProtection(doc).grades[field]
 	values, refs := valuesFor(items, levelValue)
 	if len(values) != 1 {
 		return nil
@@ -106,7 +115,7 @@ func reportBusinessGradeLocalEvidence(doc Document) []Evidence {
 	sections := semanticSectionCodes(doc)
 	for _, ref := range refs {
 		i := slices.IndexFunc(doc.Lines, func(line Line) bool { return line.Location == ref.Location })
-		if i < 0 || sections[i] != "R09" {
+		if i < 0 || sections[i] != section {
 			continue
 		}
 		if anchored, ok := semanticOriginalAnchor(doc, ref); ok {
@@ -114,6 +123,32 @@ func reportBusinessGradeLocalEvidence(doc Document) []Evidence {
 		}
 	}
 	return nil
+}
+
+// reportTechnologyLocalEvidence 用途 以报告自身的实填技术与用途结清报告单边字段。
+// 参数 doc 为当前定级对象的完整报告。
+// 返回值 已定位的正文出处；仅有采用字样、缺少实际用法或相反声明并存时为空。
+func reportTechnologyLocalEvidence(doc Document) []Evidence {
+	var refs []Evidence
+	for _, tech := range filingBranchTechnology {
+		choice, ref, ambiguous := semanticReportTechnology(doc, tech.key)
+		if ambiguous {
+			return nil
+		}
+		if choice != "yes" {
+			continue
+		}
+		if tech.key != "cloud" {
+			return nil
+		}
+		details, ok := reportCloudPlatformReceipt(doc)
+		if !ok {
+			return nil
+		}
+		ref.Quote = maskKnownPlatformNumbers(ref.Quote, platformNumbersInText(ref.Quote))
+		refs = appendUniqueTopologyEvidence(refs, ref, details.Evidence[0])
+	}
+	return refs
 }
 
 // reportCloudPlatformReceipt 用途 登记 R02 云平台名称、等级和编号的正文读取回执。
