@@ -656,3 +656,9 @@
 - AuditSubcheck 增加 readMode；PlanAuditSubchecks 计划子项标记 local，RequiredRead 比较只接受 model；空位置不再登记必读键。
 - 本地子项仍保留 RequiredRead 供人工核对，但不再进入 ReadGaps；模型 checkpoint 级映射作为下一步。
 - 用例：本地子项不产生 readGaps；model 子项仍可观测；内部全量/竞态/Python 通过。
+
+## 68. 第 31 轮目标补充（protection_level 合同键校正）
+
+- 真实数据只剩 1 个 contractGap：protection_level。核查发现计划实际使用 core_final_level/core_grade_formula，而合同只登记 form_report_final_level。
+- 合同改为接受 form_report_final_level 或 core_final_level、core_grade_formula 任一；完整计划用例改为验证任一合同键命中，避免把版本差异误报为漏项。
+- 全量/竞态/Python 通过；这是观测口径校正，不改变审核结论。

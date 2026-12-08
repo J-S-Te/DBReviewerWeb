@@ -1,6 +1,9 @@
 package filingaudit
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 // TestRuleSubcheckContractCoversCatalog 用途 验证 12 条正式规则都有子项合同或明确的模型回执声明。
 func TestRuleSubcheckContractCoversCatalog(t *testing.T) {
@@ -35,17 +38,18 @@ func TestRuleSubcheckContractFullFormPlan(t *testing.T) {
 		if contract.ModelOnly {
 			continue
 		}
-		for _, key := range contract.Keys {
-			found := false
-			for _, check := range plan {
-				if check.RuleID == contract.RuleID && check.Key == key {
-					found = true
-					break
-				}
+		found := false
+		for _, check := range plan {
+			if check.RuleID != contract.RuleID {
+				continue
 			}
-			if !found {
-				t.Fatalf("计划缺少合同子项：%s/%s", contract.RuleID, key)
+			if slices.Contains(contract.Keys, check.Key) {
+				found = true
+				break
 			}
+		}
+		if !found {
+			t.Fatalf("计划缺少合同子项：%s（任一 %v）", contract.RuleID, contract.Keys)
 		}
 	}
 }

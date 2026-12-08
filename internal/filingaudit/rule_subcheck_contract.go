@@ -19,7 +19,7 @@ var ruleSubcheckContracts = map[string]ruleSubcheckContract{
 	},
 	"protection_level": {
 		RuleID: "protection_level", Materials: []string{report},
-		Keys: []string{"form_report_final_level"},
+		Keys: []string{"form_report_final_level", "core_final_level", "core_grade_formula"},
 	},
 	"assets": {
 		RuleID: "assets", Materials: []string{report},
