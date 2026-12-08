@@ -71,12 +71,12 @@ func readSemanticReply(raw []byte, compact bool) (semanticReply, bool) {
 	return reply, true
 }
 
-// readSemanticBundleReply 用途 验收语义回包并恢复业务包唯一缺少的根对象封口。
+// readSemanticBundleReply 用途 验收语义回包并恢复已完整返回检查点的根对象封口。
 // 参数 raw、job 为供应商正文和当前已登记语义包。
-// 返回值 已解码回执及格式是否可核验，损坏的子项不补造。
+// 返回值 已解码回执及格式是否可核验，检查点内部截断时返回假。
 func readSemanticBundleReply(raw []byte, job semanticJob) (semanticReply, bool) {
 	reply, valid := readSemanticReply(raw, job.compact)
-	if valid || !job.compact || job.bundle != bundleC {
+	if valid || !job.compact {
 		return reply, valid
 	}
 	raw = compactReplyJSON(raw)
@@ -84,7 +84,19 @@ func readSemanticBundleReply(raw []byte, job semanticJob) (semanticReply, bool) 
 		return semanticReply{}, false
 	}
 	reply, valid = readSemanticReply(append(bytes.Clone(raw), '}'), true)
-	return reply, valid && reply.SubsystemRows != nil
+	if !valid {
+		return semanticReply{}, false
+	}
+	if job.bundle == bundleC && reply.SubsystemRows != nil {
+		return reply, true
+	}
+	for _, spec := range job.checks {
+		id := spec.CheckpointID
+		if reply.Checks[id].Status != "" || len(reply.Facts[id]) != 0 || slices.Contains(reply.PassedCodes, id) {
+			return reply, true
+		}
+	}
+	return semanticReply{}, false
 }
 
 // semanticReplyItems 用途 逐项解码同类检查点，格式无效时保留该项的零值作为待核记录。
@@ -144,6 +156,73 @@ type semanticModelItem struct {
 	Findings []semanticModelFinding `json:"findings"`
 }
 
+// UnmarshalJSON 用途 逐条解码检查点的证据和发现，隔离坏条目。
+// 参数 raw 为本检查点回包。
+// 返回值 检查点外层格式错误，内部坏条目保留零值以阻止错误确认。
+func (item *semanticModelItem) UnmarshalJSON(raw []byte) error {
+	fields := struct {
+		*aiItem
+		Status   json.RawMessage `json:"status"`
+		Evidence json.RawMessage `json:"evidence"`
+		Findings json.RawMessage `json:"findings"`
+	}{aiItem: &item.aiItem}
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return err
+	}
+	var status string
+	_ = json.Unmarshal(fields.Status, &status)
+	item.Status = status
+	item.Evidence = semanticReplyList[semanticQuote](fields.Evidence)
+	item.Findings = semanticReplyList[semanticModelFinding](fields.Findings)
+	return nil
+}
+
+// UnmarshalJSON 用途 兼容两种发现类型字段并逐条解码引文。
+// 参数 raw 为模型返回的一条发现。
+// 返回值 发现外层格式错误，两种类型字段冲突时保留为待核候选。
+func (finding *semanticModelFinding) UnmarshalJSON(raw []byte) error {
+	fields := struct {
+		*aiFinding
+		Evidence    json.RawMessage `json:"evidence"`
+		Description json.RawMessage `json:"description"`
+		FindingType string          `json:"findingType"`
+	}{aiFinding: &finding.aiFinding}
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return err
+	}
+	if fields.FindingType != "" {
+		if finding.FindingType != "" && finding.FindingType != fields.FindingType {
+			finding.FindingType = "unknown"
+		} else {
+			finding.FindingType = fields.FindingType
+		}
+	}
+	finding.Description = fields.Description
+	finding.Evidence = semanticReplyList[semanticQuote](fields.Evidence)
+	return nil
+}
+
+// semanticReplyList 用途 在同一检查点内保留独立且可解码的子项。
+// 参数 raw 为检查点的一组引文或发现。
+// 返回值 按原顺序保留子项，坏条目返回零值，缺字段返回空。
+func semanticReplyList[T any](raw json.RawMessage) []T {
+	if len(raw) == 0 {
+		return nil
+	}
+	var entries []json.RawMessage
+	if json.Unmarshal(raw, &entries) != nil {
+		return make([]T, 1)
+	}
+	decoded := make([]T, len(entries))
+	for i, entry := range entries {
+		var item T
+		if json.Unmarshal(entry, &item) == nil {
+			decoded[i] = item
+		}
+	}
+	return decoded
+}
+
 // legacyItem 用途 把新协议的原文引文交给现有结构化发现校验。
 // 参数 无，接收者为模型返回的语义审核项。
 // 返回值 同一审核项的内部表现，出处仍由本机核验。
@@ -154,11 +233,9 @@ func (item semanticModelItem) legacyItem() aiItem {
 	}
 	for _, candidate := range item.Findings {
 		finding := candidate.aiFinding
-		if strings.EqualFold(strings.TrimSpace(result.Status), "manual") {
-			var description string
-			if json.Unmarshal(candidate.Description, &description) == nil && description != "" {
-				finding.Text = description
-			}
+		var description string
+		if json.Unmarshal(candidate.Description, &description) == nil && description != "" {
+			finding.Text = description
 		}
 		for _, ref := range candidate.Evidence {
 			finding.Evidence = append(finding.Evidence, ref.citation())
@@ -460,16 +537,18 @@ func semanticJudgment(spec checkpointRegistration, item aiItem, job semanticJob,
 		spec.RuleID == "object_number" {
 		return manual
 	}
+	item.Status = strings.ToLower(strings.TrimSpace(item.Status))
 	if job.compact {
-		switch strings.ToLower(strings.TrimSpace(item.Status)) {
+		switch item.Status {
 		case "pass", "passed", "checked", "no_conflict", "通过", "无冲突", "一致":
 			item.Status = "pass"
-		case "manual":
-			return semanticManualJudgment(manual, spec, item, job, index)
 		}
-		if item.Status == "pass" && !compatiblePositiveEvidence(spec, job, &item, index) {
-			return manual
-		}
+	}
+	if semanticJudgmentNeedsReview(item, job.compact) {
+		return semanticManualJudgment(manual, spec, item, job, index)
+	}
+	if job.compact && item.Status == "pass" && !compatiblePositiveEvidence(spec, job, &item, index) {
+		return manual
 	}
 	for _, finding := range item.Findings {
 		if finding.Field != spec.CheckpointID || finding.CheckKey != spec.CheckpointID ||
@@ -560,12 +639,31 @@ func semanticJudgment(spec checkpointRegistration, item aiItem, job semanticJob,
 	return result
 }
 
+// semanticJudgmentNeedsReview 用途 隔离陌生枚举和不能与结论同时成立的发现。
+// 参数 item、compact 为本检查回执及紧凑协议标记。
+// 返回值 只能作为待核提示时为真。
+func semanticJudgmentNeedsReview(item aiItem, compact bool) bool {
+	switch item.Status {
+	case "pass", "fail", "not_applicable":
+	default:
+		return true
+	}
+	return slices.ContainsFunc(item.Findings, func(finding aiFinding) bool {
+		positive := compact && item.Status == "pass" && finding.Kind == "checked" && finding.FindingType == ""
+		missing := item.Status == "fail" && finding.Kind == "defect" && finding.FindingType == "missing"
+		return !positive && !missing
+	})
+}
+
 // semanticManualJudgment 用途 将有真实原件支持的模型提示登记为当前检查点待核。
 // 参数 result、spec、item、job、index 分别为待核结果、检查点、回执、语义包与已发送出处。
 // 返回值 带来源的待核提示；缺少可核引文时使用本地提示。
 func semanticManualJudgment(result Result, spec checkpointRegistration, item aiItem, job semanticJob,
 	index map[string]preparedSource,
 ) Result {
+	if item.RuleID != spec.RuleID || item.CheckKey != spec.CheckpointID {
+		return result
+	}
 	for _, finding := range item.Findings[:min(64, len(item.Findings))] {
 		if finding.Field != "" && finding.Field != spec.CheckpointID ||
 			finding.CheckKey != "" && finding.CheckKey != spec.CheckpointID {

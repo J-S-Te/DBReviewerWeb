@@ -63,7 +63,10 @@ func dateComparisonObject(formDoc, reportDoc Document) string {
 	for _, fields := range []map[string][]value{left, right} {
 		counts, _ := valuesFor(fields["current_count"], objectCountValue)
 		if len(counts) > 1 || len(counts) == 1 && counts[0] != "1" {
-			return ""
+			// 表一的应交数量不否定按表二、表三和报告原件核实的实交对象。
+			if matched == "" || !sameSubmittedFilingObject(formDoc, reportDoc) {
+				return ""
+			}
 		}
 	}
 	return matched
@@ -316,7 +319,7 @@ func localDateResolutions(formDoc, reportDoc Document) []crossDateResolution {
 		first, leftRefs := valuesFor(left[field.id], strings.TrimSpace)
 		second, rightRefs := valuesFor(right[field.id], strings.TrimSpace)
 		if field.id == "commission_date" && len(second) == 0 {
-			if planned, ok := matchingPlannedCommission(formDoc, reportDoc, object); ok {
+			if planned, ok := matchingCommissionWindow(formDoc, reportDoc, object); ok {
 				resolved = append(resolved, planned)
 				continue
 			}

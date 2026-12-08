@@ -135,7 +135,7 @@ export function filingReviewPublication<Row extends ExportRow>(rows: readonly Ro
 /**
  * 用途 用已发布的逐条问题和待核回执补全大类卡片，并识别已收入通过汇总的空卡。
  * 参数 rows、issues、attention 为当前范围的规则与已发布事项，summaries、passedGroups、title 为规则摘要、通过汇总及标题查询。
- * 返回值 带原规则审核记录和原件引用的卡片；历史结果可以独立于当前规则清单显示。
+ * 返回值 带分组、处理优先级和原件引用的卡片。历史事项可以独立显示。
  */
 function filingReviewCards<Row extends ExportRow>(rows: readonly Row[], issues: readonly FilingAuditIssue[],
   attention: readonly ReviewAttention[], summaries: ReadonlyMap<string, { show: boolean; message: string }>,
@@ -151,16 +151,41 @@ function filingReviewCards<Row extends ExportRow>(rows: readonly Row[], issues: 
     const ruleIssues = issues.filter((_, index) => issueRuleIds[index] === ruleId)
     const ruleAttention = pending.filter(entry => entry.ruleId === ruleId)
     const summary = ruleId === undefined ? undefined : summaries.get(ruleId)
-    const review = row?.item.review
-    const substantiveReview = hasSavedFilingRuleReview(review)
-    const emptySummary = row?.check && !summary?.message
-    if (emptySummary && !substantiveReview && !ruleIssues.length && !ruleAttention.length &&
-      !passed.has(ruleId ?? '') && !row.check?.topologyComparisons?.length) return []
-    const passedOnly = Boolean(row && (passed.has(row.item.ruleId) || emptySummary) && !substantiveReview &&
-      !ruleIssues.length && !ruleAttention.some(entry => entry.status !== 'not_applicable') && !summary?.show &&
-      !row.check?.topologyComparisons?.some(comparison => comparison.status !== 'matched'))
-    return [{ ruleId, title: title(ruleId), row, issues: ruleIssues, attention: ruleAttention, passedOnly }]
+    const check = row?.check
+    const substantiveReview = hasSavedFilingRuleReview(row?.item.review)
+    const hasPassed = passed.has(ruleId ?? '')
+    const topologyWork = check?.topologyComparisons?.some(comparison => comparison.status !== 'matched')
+    const actionableReceipt = ruleAttention.some(entry => entry.status !== 'not_applicable')
+    const hasNoWork = !substantiveReview && !ruleIssues.length && !actionableReceipt && !topologyWork
+    const notApplicableOnly = hasNoWork && !hasPassed &&
+      (check?.status === 'not_applicable' || !check && ruleAttention.length > 0)
+    const emptySummary = check && !summary?.message
+    if (emptySummary && !notApplicableOnly && !substantiveReview && !ruleIssues.length &&
+      !ruleAttention.length && !hasPassed && !check.topologyComparisons?.length) return []
+    const passedOnly = Boolean(row && (hasPassed || emptySummary) && hasNoWork && !notApplicableOnly && !summary?.show)
+    const priority = filingReviewCardPriority(row, ruleIssues, ruleAttention, Boolean(summary?.show))
+    return [{ ruleId, title: title(ruleId), row, issues: ruleIssues, attention: ruleAttention,
+      passedOnly, notApplicableOnly, priority }]
   })
+}
+
+/**
+ * 用途 决定工作台优先处理明确缺陷、待核事项或其他人工记录的次序。
+ * 参数 row 为原规则及已保存意见，issues、attention 为公开事项，hasSummary 表示规则结论可见。
+ * 返回值 从 0 开始的展示优先级，数值越小越优先。
+ */
+function filingReviewCardPriority(row: ExportRow | undefined, issues: readonly FilingAuditIssue[],
+  attention: readonly ReviewAttention[], hasSummary: boolean,
+) {
+  const check = row?.check
+  if (row?.item.review?.status === 'fail' || hasSummary && check?.status === 'fail' ||
+    issues.some(issue => issue.review ? issue.review.decision === 'confirmed' : issue.status === 'confirmed') ||
+    attention.some(entry => entry.status === 'issue_found') ||
+    check?.topologyComparisons?.some(comparison => comparison.status === 'different')) return 0
+  if (hasSummary && check?.status === 'manual' || issues.some(issue => !issue.review && issue.status === 'pending') ||
+    attention.some(entry => entry.status !== 'not_applicable') ||
+    check?.topologyComparisons?.some(comparison => comparison.status === 'pending')) return 1
+  return 2
 }
 
 /**

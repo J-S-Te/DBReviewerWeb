@@ -82,7 +82,7 @@ func repairCompactStrings(raw []byte) []byte {
 // 返回值 字段可包含逐字引用或说明性文字时为真。
 func compactFreeTextField(name string) bool {
 	switch name {
-	case "exact_quote", "quote", "extracted_value", "message", "text":
+	case "exact_quote", "quote", "extracted_value", "message", "text", "description":
 		return true
 	default:
 		return false
