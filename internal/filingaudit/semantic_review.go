@@ -136,6 +136,7 @@ func (d *DeepSeek) assessSemanticObject(ctx context.Context, object semanticObje
 		}
 	}
 	modelStarted := time.Now()
+	var cloudFallbacks []cloudVisionFallback
 	if d.productionSemantic {
 		for i := range jobs {
 			job := &jobs[i]
@@ -147,8 +148,8 @@ func (d *DeepSeek) assessSemanticObject(ctx context.Context, object semanticObje
 				reason := "请查看大数据平台备案证明原件，核对平台名称、保护等级和备案编号。"
 				if spec.CheckpointID == "cloud_certificate_content" {
 					gap := semanticCloudCertificateGap(*job, spec, batch.Materials)
-					batch.Coverage.recordGap(gap)
-					reason = gap.Reason
+					cloudFallbacks = append(cloudFallbacks, cloudVisionFallback{job: i, spec: spec, gap: gap})
+					return true
 				} else {
 					recordSemanticGap(batch.Coverage, *job, spec, GapKindVisualUnverified, reason)
 				}
@@ -173,6 +174,7 @@ func (d *DeepSeek) assessSemanticObject(ctx context.Context, object semanticObje
 		return nil, visionErr
 	}
 	modelFinished := time.Now()
+	restoreCloudVisionFallbacks(jobs, batch.Coverage, visuals, cloudFallbacks)
 	results, err := reconcileSemanticJobs(jobs, outcomes, batch.Coverage, d.productionSemantic && ctx.Err() == nil)
 	results = mergeTargetVisionReceipts(results, batch.Coverage, visuals)
 	results = applySemanticCoreMatrix(results, semanticCoreMatrixWithDatePolicy(object, d.productionSemantic), batch.Coverage)
@@ -436,7 +438,7 @@ func (d *DeepSeek) runSemanticJobs(ctx context.Context, jobs []semanticJob, visi
 	var checked []AuditSubcheck
 	for _, receipt := range visuals {
 		checked = append(checked, receipt.AuditSubcheck)
-		checked = append(checked, receipt.assets...)
+		checked = append(checked, receipt.details...)
 	}
 	return outcomes, checked, errors.Join(visualErrors...)
 }
