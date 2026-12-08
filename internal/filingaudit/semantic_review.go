@@ -657,6 +657,12 @@ func (d *DeepSeek) semanticJobWire(job semanticJob, unit Unit) ([]byte, error) {
 			instructions += compactSubsystemPrompt
 		}
 		switch job.bundle {
+		case bundleC:
+			if slices.ContainsFunc(payload.Checkpoints, func(spec checkpointRegistration) bool {
+				return pairedSemanticBusinessSummary(spec, job)
+			}) {
+				instructions += compactBusinessSummaryPrompt
+			}
 		case bundleD:
 			instructions += compactImpactPrompt
 		case bundleE:

@@ -151,6 +151,8 @@ checkpoints:
   - {rule: protection_level, id: report_final_grade_table, mode: CODE_ONLY, bundle: D, when: classification_report, report: R14-03}
   - {rule: protection_level, id: compare_business_grade, mode: CODE_ONLY, bundle: D, when: same_object_form_and_report, report: R09}
   - {rule: protection_level, id: compare_service_grade, mode: CODE_ONLY, bundle: D, when: same_object_form_and_report, report: R13}
+  - {rule: protection_level, id: compare_business_matrix_selection, mode: CODE_ONLY, bundle: D, when: same_object_form_and_report, report: R09}
+  - {rule: protection_level, id: compare_service_matrix_selection, mode: CODE_ONLY, bundle: D, when: same_object_form_and_report, report: R13}
   - {rule: protection_level, id: form_report_final_level, mode: CODE_ONLY, bundle: D, when: same_object_form_and_report, report: R14}
   - {rule: carried_data, id: filing_data_caption, mode: CODE_ONLY, bundle: E, when: level_2_or_above_data_unit}
   - {rule: carried_data, id: filing_data_name, mode: CODE_ONLY, bundle: E, when: level_2_or_above_data_unit}

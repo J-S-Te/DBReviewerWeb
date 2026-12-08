@@ -15,14 +15,15 @@ type filingEvidenceField struct {
 // 每个模型参与的表内比较只承认对应题签的实填值。表三、表五等
 // 确定性字段由本地结构化读取，未进入语义请求。
 var filingEvidenceFields = map[string][]filingEvidenceField{
-	"filing_industry_identity": {{1, []string{"所属行业", "行业类别"}}},
-	"filing_business_description": {{2, []string{"业务描述", "业务情况", "业务功能", "业务类型",
-		"地理服务范围", "服务范围", "服务对象"}}},
+	"filing_industry_identity":           {{1, []string{"所属行业", "行业类别"}}},
+	filingBusinessSummaryCheckpoint:      {{2, []string{"业务描述", "业务情况"}}},
 	"filing_interconnection_consistency": {{2, []string{"网络互联情况"}}},
 	"form_report_technology_usage": {
 		{2, []string{"采用新技术新应用情况", "新技术新应用", "采用技术情况"}},
 		{4, []string{"云计算", "移动互联", "物联网", "工业控制", "大数据"}},
 	},
+	dataCallFlowField:      {{6, []string{"单位间数据流转情况", "与其他数据处理者的交互情况", "与其他数据处理者交互情况"}}},
+	"report_data_exchange": {{6, []string{"与其他数据处理者的交互情况", "与其他数据处理者交互情况"}}},
 	"filing_report_data_pair": {{6, []string{
 		"数据名称", "数据类别", "拟定数据级别", "数据级别", "数据存储位置", "存储位置",
 		"单位间数据流转情况", "与其他数据处理者的交互情况", "与其他数据处理者交互情况",
@@ -36,6 +37,8 @@ func semanticEvidenceSupports(spec checkpointRegistration, src preparedSource, q
 	meta := src.Prompt.Metadata
 	if meta.DocType == report {
 		switch spec.CheckpointID {
+		case filingBusinessSummaryCheckpoint:
+			return semanticBusinessSummarySource(src)
 		case "report_actual_final_grade", "business_report_grade", "service_report_grade":
 			return semanticFactRole(spec.CheckpointID, quote, src.Ref, src, true)
 		default:
@@ -253,7 +256,6 @@ func typedComparisonEvidence(kind, expected, actual string, refs []Evidence) boo
 
 var causalSubjectText = regexp.MustCompile(`国家安全|社会秩序|公共利益|合法权益|公民|法人|其他组织`)
 var causalDegreeText = regexp.MustCompile(`(?:(?:特别)?严重|一般|轻微|重大)(?:的)?(?:损害|影响|后果)`)
-var causalConsequenceText = regexp.MustCompile(`导致|造成|引发|中断|停摆|泄露|无法|不能|停止|妨碍|瘫痪`)
 
 type causalEvidenceSlots struct {
 	Subject     aiCitation `json:"subject"`
@@ -296,10 +298,25 @@ func causalEvidenceFor(spec checkpointRegistration, job semanticJob, item aiItem
 		sources = append(sources, ref)
 		roles[i].Quote = quote
 	}
-	if !causalSubjectText.MatchString(roles[0].Quote) || !causalConsequenceText.MatchString(roles[2].Quote) {
+	if !causalSubjectText.MatchString(roles[0].Quote) || !concreteCausalQuote(roles[2].Quote) {
 		roles[0], roles[2] = roles[2], roles[0]
 	}
-	return roles, causalSubjectText.MatchString(roles[0].Quote) && causalConsequenceText.MatchString(roles[2].Quote)
+	return roles, causalSubjectText.MatchString(roles[0].Quote) && concreteCausalQuote(roles[2].Quote)
+}
+
+// concreteCausalQuote 用途 核对模型所引后果是否包含实际受损业务或服务表现。
+// 参数 quote 为已定位的报告连续原文。
+// 返回值 写明可辨认的具体后果时为真。
+func concreteCausalQuote(quote string) bool {
+	if localCausalEffect(quote, true) != "" {
+		return true
+	}
+	for _, clause := range auditFactClauses(quote) {
+		if causalShortEffect.MatchString(strings.Trim(clause, " 。；！？")) {
+			return true
+		}
+	}
+	return false
 }
 
 // sameCausalLocation 用途 检查不同引用是否实际上指向同一份原文。

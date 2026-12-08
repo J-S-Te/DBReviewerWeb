@@ -33,6 +33,28 @@ func semanticReportDependency(spec checkpointRegistration, src preparedSource, s
 	}
 }
 
+const filingBusinessSummaryCheckpoint = "filing_business_description"
+
+// pairedSemanticBusinessSummary 用途 确认本轮能联读同一定级对象的备案表与报告。
+// 参数 spec、job 为检查点和已经按对象划分的语义任务。
+// 返回值 双边业务摘要检查成立时为真。
+func pairedSemanticBusinessSummary(spec checkpointRegistration, job semanticJob) bool {
+	return spec.CheckpointID == filingBusinessSummaryCheckpoint &&
+		len(job.docs) == 2 && job.docs[0].Kind == form && job.docs[1].Kind == report
+}
+
+// semanticBusinessSummarySource 用途 区分报告的业务信息、系统服务正文及其章节标题。
+// 参数 src 为服务端定位的同对象来源。
+// 返回值 来源是 R06 或 R10 的非空正文时为真。
+func semanticBusinessSummarySource(src preparedSource) bool {
+	meta := src.Prompt.Metadata
+	text := strings.TrimSpace(src.Prompt.Text)
+	return meta != nil && meta.DocType == report &&
+		(meta.SectionCode == "R06" || meta.SectionCode == "R10") &&
+		src.Ref.Kind == "" && text != "" && semanticReportHeading(text) == "" &&
+		!causalExampleText.MatchString(text)
+}
+
 var semanticScaleQuantity = regexp.MustCompile(`(?i)[0-9０-９]+(?:\.[0-9０-９]+)?\s*(?:万条|万件|万笔|条|GB|TB|MB|人次|笔|件)`)
 
 // semanticCrossSectionSource 用途 选出三个检查点可用的跨章节原件事实。
@@ -45,6 +67,11 @@ func semanticCrossSectionSource(spec checkpointRegistration, src preparedSource)
 	}
 	text := src.Prompt.Text
 	switch spec.CheckpointID {
+	case filingBusinessSummaryCheckpoint:
+		return semanticBusinessSummarySource(src)
+	case dataCallFlowField:
+		return meta.SectionCode == "R04" && (meta.SubsectionCode == "R04-06" ||
+			containsOne(text, []string{"流转", "交换", "共享", "交互", "调用", "调取"}))
 	case "business_impact_subject":
 		return (meta.SectionCode == "R07" || meta.SectionCode == "R08") && semanticImpactStatement(text)
 	case "service_impact_subject":
@@ -120,11 +147,11 @@ func semanticFormDependency(spec checkpointRegistration, section string) bool {
 		return section == "COVER"
 	case unitLeadResponsibilityField, "filing_industry_identity":
 		return section == "F01"
-	case "filing_business_description", "filing_interconnection_consistency":
+	case filingBusinessSummaryCheckpoint, "filing_interconnection_consistency":
 		return section == "F02"
 	case "form_report_technology_usage":
 		return section == "F02" || section == "F04"
-	case "filing_report_data_pair":
+	case "filing_report_data_pair", dataCallFlowField, "report_data_exchange":
 		return section == "F06"
 	}
 	switch spec.Trigger {
@@ -159,6 +186,9 @@ func compactSemanticSources(sources []preparedSource, job semanticJob) []prepare
 		}
 		if slices.ContainsFunc(job.checks, func(spec checkpointRegistration) bool {
 			if meta.DocType == report {
+				if spec.CheckpointID == filingBusinessSummaryCheckpoint {
+					return pairedSemanticBusinessSummary(spec, job) && semanticBusinessSummarySource(src)
+				}
 				return semanticReportDependency(spec, src, sources)
 			}
 			if meta.DocType != form || !semanticFormDependency(spec, meta.SectionCode) {

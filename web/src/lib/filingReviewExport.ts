@@ -65,15 +65,12 @@ export function filingReviewPublication<Row extends ExportRow>(rows: readonly Ro
     if (compact && item.status === 'checked') continue
     const ruleId = filingReviewRuleId(item.ruleId, item.key)
     const location = locationOf(item)
-    const owners = visibleIssues.filter(issue => {
-      if (location && locationOf(issue) === location) {
-        return issue.status === 'confirmed' || item.status !== 'issue_found'
-      }
-      return !issueCheckpointId(issue) && issue.ruleId === ruleId && !!item.message &&
+    const located = visibleIssues.filter(issue => location && locationOf(issue) === location)
+    const owner = item.status === 'issue_found' ? confirmedReceiptOwner(item, located, visibleIssues, location) :
+      located.find(issue => item.message && equalNote(issue.message, item.message)) ?? located[0] ??
+      visibleIssues.find(issue => !issueCheckpointId(issue) && issue.ruleId === ruleId && !!item.message &&
         equalNote(issue.message, item.message) && Boolean(item.evidence?.length) &&
-        sameEvidenceRange(issue.evidence, item.evidence)
-    })
-    const owner = owners.find(issue => item.message && equalNote(issue.message, item.message)) ?? owners[0]
+        sameEvidenceRange(issue.evidence, item.evidence))
     if (owner) {
       const refs = additionalEvidence.get(owner) ?? [...(owner.evidence ?? [])]
       for (const ref of item.evidence ?? []) {
@@ -114,7 +111,7 @@ export function filingReviewPublication<Row extends ExportRow>(rows: readonly Ro
     ...subchecks.filter(item => item.key === 'filing_table_6_count').map(item => item.message ?? ''),
     ...gaps.filter(gap => gap.subcheckKey === 'filing_table_6_count').map(gap => gap.reason),
   ].map(ruleSummaryLineKey).filter(Boolean)
-  const summaries = new Map<string, { message: string; show: boolean; detail: boolean }>()
+  const summaries = new Map<string, { message: string; show: boolean }>()
   for (const { item, check } of rows) {
     const represented = passed.filter(subcheck => filingReviewRuleId(subcheck.ruleId, subcheck.key) === item.ruleId)
       .map(subcheck => ruleSummaryLineKey(subcheck.message ?? '')).filter(Boolean)
@@ -122,8 +119,9 @@ export function filingReviewPublication<Row extends ExportRow>(rows: readonly Ro
     const message = filingRuleSummaryText(check?.message ?? '', represented, check?.status === 'manual')
     const detail = visibleIssues.some(issue => filingReviewRuleId(issue.ruleId, issue.checkKey || issue.field) === item.ruleId) ||
       attention.some(entry => entry.ruleId === item.ruleId && entry.status !== 'checked')
-    const show = Boolean(check && message && (check.status === 'pass' ? !compact : !detail))
-    summaries.set(item.ruleId, { message, show, detail })
+    const savedLegacySummary = !compact && check?.status !== 'manual' && hasSavedFilingRuleReview(item.review)
+    const show = Boolean(check && message && (check.status === 'pass' ? !compact : !detail || savedLegacySummary))
+    summaries.set(item.ruleId, { message, show })
   }
   const passedGroups = filingReviewPassedGroups(rows, passed, ruleTitle)
   const publishedIssues = visibleIssues.map(issue => {
@@ -180,8 +178,7 @@ export function buildFilingReviewDownload(rows: readonly ExportRow[], unassigned
   for (const { item, check, citations } of rows) {
     const summary = model.summaries.get(item.ruleId)
     const saved = hasSavedFilingRuleReview(item.review) ? item.review : undefined
-    const showSummary = Boolean(check && summary?.message &&
-      (compact ? summary.show && !summary.detail : summary.show || saved))
+    const showSummary = Boolean(check && summary?.show)
     if (showSummary || saved) {
       records.push([
         item.title, '规则结论', showSummary && check ? filingRuleCheckLabels[check.status] : '',
@@ -378,8 +375,7 @@ function sameReviewCheckpoint(left: ReviewCheckpoint, right: ReviewCheckpoint) {
   if (!left.evidence.length || !right.evidence.length) return false
   if (left.scope && right.scope && left.scope !== right.scope) return false
   if (left.evidence.every(hasPhysicalFilingLocation) && right.evidence.every(hasPhysicalFilingLocation)) {
-    return left.evidence.every(ref => right.evidence.some(other => samePublicationEvidence(ref, other))) &&
-      right.evidence.every(ref => left.evidence.some(other => samePublicationEvidence(ref, other)))
+    return samePublicationEvidenceSet(left.evidence, right.evidence)
   }
   return Boolean(left.scope && left.scope === right.scope &&
     left.evidence.some(ref => right.evidence.some(other => ref.attachmentId && ref.attachmentId === other.attachmentId &&
@@ -392,8 +388,47 @@ function sameReviewCheckpoint(left: ReviewCheckpoint, right: ReviewCheckpoint) {
  * 返回值 原件、物理锚点和全部已知区域一致时为真。
  */
 function samePublicationEvidence(left: FilingRuleEvidence, right: FilingRuleEvidence) {
-  return Boolean(left.attachmentId && sameFilingCitationPosition(left, right) &&
-    (left.kind ?? '') === (right.kind ?? '') && (left.visualRegionId ?? '') === (right.visualRegionId ?? ''))
+  if (!left.attachmentId || (left.kind ?? '') !== (right.kind ?? '') ||
+    (left.visualRegionId ?? '') !== (right.visualRegionId ?? '')) return false
+  const a = left.wordAnchor
+  const b = right.wordAnchor
+  // 同一单元格可以有多个段落。两边格位齐全时由格位判定，而非段落标签。
+  const cellCoordinates = a?.table && a.row && a.column && b?.table && b.row && b.column
+  return sameFilingCitationPosition(cellCoordinates ? { ...left, location: right.location } : left, right)
+}
+
+/**
+ * 用途 比较同一事项的原件位置集合，允许双边引用顺序不同。
+ * 参数 left、right 为两条记录各自的原件引用。
+ * 返回值 两组引用都能对齐到相同的物理位置时为真。
+ */
+function samePublicationEvidenceSet(left: readonly FilingRuleEvidence[], right: readonly FilingRuleEvidence[]) {
+  return left.every(ref => right.some(other => samePublicationEvidence(ref, other))) &&
+    right.every(ref => left.some(other => samePublicationEvidence(ref, other)))
+}
+
+/**
+ * 用途 找到已发布的同一事实，使问题回执仅提供原件出处。
+ * 参数 item 为失败回执，located 为同位置问题，issues 为可见问题，group 为登记位置和回执。
+ * 返回值 可以代表当前失败回执的唯一明确问题，独立事实不合并。
+ */
+function confirmedReceiptOwner(item: FilingAuditSubcheck, located: readonly FilingAuditIssue[],
+  issues: readonly FilingAuditIssue[], group?: ReviewCheckpointGroup,
+) {
+  const note = item.message
+  const evidence = item.evidence ?? []
+  const confirmed = located.filter(issue => issue.status === 'confirmed')
+  const sameFact = note ? confirmed.filter(issue => equalNote(issue.message, note)) : []
+  if (sameFact.length === 1) return sameFact[0]
+  if (note && evidence.length && evidence.every(hasPhysicalFilingLocation)) {
+    const anchored = issues.filter(issue => issue.status === 'confirmed' && issue.ruleId === item.ruleId &&
+      (!issueCheckpointId(issue) || issueCheckpointId(issue) === item.key) && equalNote(issue.message, note) &&
+      issue.evidence?.every(hasPhysicalFilingLocation) && samePublicationEvidenceSet(issue.evidence, evidence))
+    if (anchored.length === 1) return anchored[0]
+  }
+  // 旧批次以不同文字描述同一无键缺陷，只有唯一对账候选时沿用历史口径。
+  if (!item.publicationKey && confirmed.length === 1 && !confirmed[0]?.publicationKey && !confirmed[0]?.occurrenceKey &&
+    group?.subchecks.filter(entry => entry.status === 'issue_found').length === 1) return confirmed[0]
 }
 
 /**
