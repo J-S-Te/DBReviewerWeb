@@ -43,21 +43,15 @@ test('页面和 CSV 共享子项原文，报告用章保留第 13 段的实际�
   assert.match(csv, /"安全保护等级","已通过汇总"/u)
 })
 
-test('第 13 段和第 258 段从原文版式跳到文字坐标，旧 DOC 按引文恢复物理段号', () => {
+test('手动使用文字定位时，旧 DOC 按第 13 段和第 258 段的引文恢复物理段号', () => {
   const doc = { fileName: form.fileName, category: '备案表', sections: [{
     title: '正文', paragraphs: [caption.quote, '备案单位: 台州市统计局(盖章)', level.quote],
     paragraphNumbers: [13, 39, 258],
   }] }
   for (const [evidence, paragraph] of [[seal, 39], [level, 258]]) {
     const target = review.wordEvidenceTarget(evidence, [form, report])
-    assert.equal(review.filingCitationView(target), 'text')
     assert.equal(review.wordTextCitationParagraph(doc, target.paragraph, target.quote, true), paragraph)
   }
-  const paragraphOnly = review.wordEvidenceTarget({ ...seal, quote: '' }, [form])
-  assert.equal(review.filingCitationView(paragraphOnly), 'text')
-  const photo = review.wordEvidenceTarget({ ...seal, kind: 'image', location: '第 13 段 · 旧版内嵌图像' }, [form])
-  assert.equal(review.filingCitationView(photo), 'layout')
-  assert.equal(review.filingCitationView({ attachment: form, page: 2, pdfNormalizedBBox: [.1, .2, .3, .4] }), 'layout')
 })
 
 test('当前附件过滤保留双边引用和同一批次的汇总口径', () => {
