@@ -157,6 +157,7 @@ type BatchResult struct {
 	GradeSubchecks        []AuditSubcheck        `json:"gradeSubchecks,omitempty"`
 	SubcheckPlan          []AuditSubcheck        `json:"-"`
 	ActualRead            []string               `json:"actualRead,omitempty"`
+	Quality               *QualityReview         `json:"quality,omitempty"`
 	TopologyObservations  []Evidence             `json:"topologyObservations,omitempty"`
 	ocrText               string
 	comparisonFinished    bool

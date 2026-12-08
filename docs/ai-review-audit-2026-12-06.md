@@ -724,3 +724,10 @@
 - 根因：recordRuleContractGaps 在 batch.Coverage.Subchecks 合并前执行，合同只看早期子项；#302 虽检查 coverage.Subchecks，但那时后追加的 grade 子项尚不存在。
 - 修复：把合同判定移到 batch.Coverage、子系统行合并之后；新增用例验证后追加的 grade 子项可满足 protection_level 合同。
 - 全量/竞态/Python 通过；该修复只影响观测合同缺口，不改变审核结论。
+## 78. 第 41 轮目标补充（独立语义质量审核）
+
+- 新增 semantic_quality 开关；开启后每个含定级报告的批次追加一次语义质量审核。
+- 四类：文字质量、业务描述合理性、系统描述合理性、定级准确性；输出 coverage.quality。
+- 文字质量和描述性意见默认 advisory；仅明确的定级数值/矩阵/结论冲突可标 defect；不改变 12 条合规规则结论。
+- 每条质量意见必须带文件名、位置和逐字原文；模型引用无法在原件定位时丢弃。
+- 单测覆盖有效回查保留、无效引用丢弃、关闭时不发请求；全量/竞态/Python 通过。

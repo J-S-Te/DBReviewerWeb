@@ -43,6 +43,7 @@ type DeepSeekConfig struct {
 	PruneLocalRules                   bool           `json:"prune_local_rules,omitempty"`
 	ObjectScopedSources               bool           `json:"object_scoped_sources,omitempty"`
 	ObserveSourceReads                bool           `json:"observe_source_reads,omitempty"`
+	SemanticQuality                   bool           `json:"semantic_quality,omitempty"`
 	RequireTerminalObligationReceipts bool           `json:"require_terminal_obligation_receipts,omitempty"`
 	GlobalModelConcurrency            int            `json:"global_model_concurrency,omitempty"`
 	CaseModelConcurrency              int            `json:"case_model_concurrency,omitempty"`
