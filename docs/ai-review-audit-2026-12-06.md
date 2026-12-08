@@ -635,3 +635,10 @@
 - 记录器按批次上下文并发安全；检查点保存实际来源，避免复用后丢失。
 - 用例：请求来源解析、必读未发送观测、完整计划/必读范围；开关关闭时原行为与检查点等价性不变。
 - 下一步：默认关闭的强制门禁与真实材料误报率评估。
+
+## 65. 第 28 轮目标补充（ActualRead 持久化）
+
+- Coverage 增加 actualRead：AuditCoverage 将 BatchResult.ActualRead 复制到预审 audit_coverage JSON。
+- 开启 observe_source_reads 后，可在预审结果中直接核对“计划必读”和“实际发送来源”。
+- 开关关闭时 actualRead 为空，原有 Gaps/Status/结论不变；用例验证覆盖结果保留实际来源。
+- 下一步：真实审核后按规则/材料统计 ReadGaps 与误报率，再加默认关闭门禁。

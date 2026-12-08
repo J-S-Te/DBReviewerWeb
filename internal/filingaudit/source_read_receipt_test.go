@@ -3,6 +3,7 @@ package filingaudit
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"testing"
 )
 
@@ -41,5 +42,16 @@ func TestRecordRequiredReadGapsIsObservational(t *testing.T) {
 	recordRequiredReadGaps(coverage, plan, []string{sourceReadKey("备案表.docx", "第 2 段")})
 	if len(coverage.ReadGaps) != 0 {
 		t.Fatalf("已发送来源不应产生缺口：%+v", coverage.ReadGaps)
+	}
+}
+
+// TestAuditCoveragePersistsActualRead 用途 验证实际来源列表随覆盖结果持久化。
+func TestAuditCoveragePersistsActualRead(t *testing.T) {
+	formDoc := goldenForm("26001", "甲业务系统", "第二级", [4]string{"1个", "0个", "0个", "0个"})
+	reportDoc := goldenReport("26001", "甲业务系统", "第二级", "", false)
+	actual := []string{sourceReadKey("备案表.docx", "第 2 段")}
+	coverage := AuditCoverage([]Document{formDoc, reportDoc}, BatchResult{ActualRead: actual}, nil, true)
+	if !slices.Equal(coverage.ActualRead, actual) {
+		t.Fatalf("覆盖结果应保留实际来源：%v", coverage.ActualRead)
 	}
 }

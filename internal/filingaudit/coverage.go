@@ -13,6 +13,7 @@ type Coverage struct {
 	Subchecks      []AuditSubcheck        `json:"subchecks,omitempty"`
 	ContractGaps   []CoverageGap          `json:"contractGaps,omitempty"`
 	ReadGaps       []CoverageGap          `json:"readGaps,omitempty"`
+	ActualRead     []string               `json:"actualRead,omitempty"`
 	WindowLedger   []WindowReviewCoverage `json:"windowLedger,omitempty"`
 }
 
@@ -163,6 +164,7 @@ func AuditCoverage(docs []Document, batch BatchResult, checks []Result, finished
 		Subchecks:    publishGradeCoverage(resolveAuditSubchecks(plan, checks), batch.GradeSubchecks, docs),
 		WindowLedger: slices.Clone(batch.WindowLedger)}
 	recordRuleContractGaps(coverage, plan, docs)
+	coverage.ActualRead = slices.Clone(batch.ActualRead)
 	recordRequiredReadGaps(coverage, plan, batch.ActualRead)
 	if batch.Coverage != nil {
 		coverage.Status, coverage.Gaps = batch.Coverage.Status, slices.Clone(batch.Coverage.Gaps)
