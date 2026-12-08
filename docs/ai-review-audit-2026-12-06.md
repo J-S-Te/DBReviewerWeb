@@ -620,3 +620,10 @@
 - AuditCoverage 新增 ContractGaps（只增 JSON 字段）：有适用材料但计划完全没有该规则子项时记录缺口，不改变 Gaps/Status/结论。
 - 用例：合同覆盖目录、完整备案表+报告计划包含全部合同 key、空计划登记缺口。
 - 这是“先观测、后门禁”的第一步；requiredRead/actualRead 与默认关闭的强制门禁留到下一批。
+
+## 63. 第 26 轮目标补充（必读范围观测）
+
+- AuditSubcheck 增加 RequiredRead（JSON 只增字段）：从子项目标/已有证据登记可定位的附件+范围+位置。
+- attachRequiredReads 只使用计划自身提供的来源，不推断未读材料；计划对模型/结论不变。
+- 用例：完整备案表+报告计划存在可定位必读范围，且同一子项不重复。
+- 下一步：接入实际发送来源与实际回执，区分 requiredRead=planned 与 actualRead=observed，再接默认关闭门禁。
