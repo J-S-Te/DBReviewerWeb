@@ -349,6 +349,7 @@ export type FilingIssueDecision = 'confirmed' | 'dismissed' | 'checked'
 export interface FilingAuditIssue {
   issueId: string
   occurrenceKey?: string
+  terminalFinding?: boolean
   checkKey?: string
   field?: string
   ruleId?: string

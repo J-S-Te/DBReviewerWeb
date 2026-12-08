@@ -73,7 +73,7 @@ const cards = computed(() => publication.value.cards.map(card => {
   const { row } = card
   const ruleId = card.ruleId ?? unassignedKey
   const summary = publication.value.summaries.get(ruleId)
-  const showSummary = !publication.value.compact || Boolean(summary?.show)
+  const showSummary = Boolean(summary?.show || !publication.value.compact && summary?.message)
   const evidenceGroups = row ? groupTopologyCitations(row.scopeCitations, row.check?.topologyComparisons)
     .flatMap(group => {
       const references = group.citations.filter(citation => row.citations.includes(citation))
@@ -725,8 +725,8 @@ onBeforeUnmount(() => {
           </p>
           <p v-else-if="form && jobId && rows.length && !issuesLoading && !issuesAvailable && !auditIssues.length"
             class="review-empty muted" role="status">该历史批次仅有规则级结论与参考原文。</p>
-          <details v-if="passedCount" class="review-item review-passed">
-            <summary>已通过项 · {{ passedCount }} 项</summary>
+          <details v-if="passedCount || hiddenPassedCount" class="review-item review-passed">
+            <summary>{{ passedCount ? '已通过项 · ' + passedCount + ' 项' : '补充规则人工审核' }}</summary>
             <details v-for="group in publication.passedGroups" :key="group.ruleId" class="review-rule-details">
               <summary>{{ group.title }} · {{ group.entries.length }} 项</summary>
               <ul class="review-evidence">

@@ -144,6 +144,7 @@ const checkpointLabels: Readonly<Record<string, string>> = {
   report_data_storage_location: '报告数据存储地点',
   report_data_responsibility: '报告数据安全责任',
   report_data_classification: '报告数据分类分级',
+  final_protection_data_floor: '重要和核心数据的最终保护等级下限',
   report_data_exchange: '报告数据交换与流转',
   report_data_processing: '报告数据处理活动',
   data_call_flow_consistency: '系统数据调用与流转对应',

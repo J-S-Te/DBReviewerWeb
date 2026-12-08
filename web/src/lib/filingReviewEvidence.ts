@@ -134,8 +134,10 @@ export function issueReviewCitations(issue: FilingAuditIssue) {
  * 参数 evidence 为证据或可供人工查阅的原件范围。
  * 返回值 原件预览具有实际跳转位置时为真。
  */
-function hasPhysicalFilingLocation(evidence: FilingRuleEvidence) {
-  return (evidence.wordAnchor?.paragraph ?? 0) > 0 ||
+export function hasPhysicalFilingLocation(evidence: FilingRuleEvidence) {
+  const word = evidence.wordAnchor
+  const hasCell = (word?.table ?? 0) > 0 && (word?.row ?? 0) > 0 && (word?.column ?? 0) > 0
+  return (word?.paragraph ?? 0) > 0 || hasCell || Boolean(evidence.visualRegionId) ||
     (evidence.pdfAnchor?.page ?? 0) > 0 || (evidence.pdfAnchor?.normalized?.page_num ?? 0) > 0 ||
     /^第\s*[1-9]\d*\s*(?:段(?:$|\s*[·・])|页$)/u.test(evidence.location)
 }
