@@ -1123,3 +1123,4 @@
 - 章节包 ActualRead 修复：observe_source_reads 开启时 compact 来源携带 fileName/location；关闭时协议不变。
 - ReadGaps 口径修复：本地计划子项标记 local，不再与模型 ActualRead 对比；空位置过滤；真实假缺口消除。
 - 必审合同键校正：protection_level 接受 core_final_level/core_grade_formula；最后 1 个 contractGap 为合同键版本差异，已修正。
+- 必审合同判定同时检查 coverage.subchecks；protection_level 的覆盖子项不再误报缺失。

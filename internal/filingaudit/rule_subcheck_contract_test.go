@@ -70,3 +70,17 @@ func TestRuleSubcheckContractGapWhenPlanEmpty(t *testing.T) {
 		t.Fatalf("完整计划不应产生合同缺口：%+v", coverage.ContractGaps)
 	}
 }
+
+// TestContractAcceptsCoverageSubcheck 用途 验证 grade 覆盖子项可满足规则合同，避免计划/覆盖双来源误报。
+func TestContractAcceptsCoverageSubcheck(t *testing.T) {
+	contract, ok := ruleSubcheckContractFor("protection_level")
+	if !ok {
+		t.Fatal("缺少 protection_level 合同")
+	}
+	if !planSatisfiesContract(contract, nil, []AuditSubcheck{{RuleID: "protection_level", Key: "core_final_level"}}) {
+		t.Fatal("覆盖子项 core_final_level 应满足 protection_level 合同")
+	}
+	if planSatisfiesContract(contract, nil, nil) {
+		t.Fatal("空计划与空覆盖不应满足合同")
+	}
+}

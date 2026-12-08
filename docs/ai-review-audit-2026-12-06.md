@@ -662,3 +662,9 @@
 - 真实数据只剩 1 个 contractGap：protection_level。核查发现计划实际使用 core_final_level/core_grade_formula，而合同只登记 form_report_final_level。
 - 合同改为接受 form_report_final_level 或 core_final_level、core_grade_formula 任一；完整计划用例改为验证任一合同键命中，避免把版本差异误报为漏项。
 - 全量/竞态/Python 通过；这是观测口径校正，不改变审核结论。
+
+## 69. 第 32 轮目标补充（合同覆盖来源校正）
+
+- protection_level 的合同键实际出现在 grade 覆盖子项而非 PlanAuditSubchecks 计划；只在计划中查找仍误报漏洞。
+- 合同判定同时检查计划与 coverage.subchecks；core_final_level 等覆盖子项可满足合同。
+- 用例：覆盖子项满足 protection_level 合同，空计划+空覆盖不满足；全量/竞态/Python 通过。
