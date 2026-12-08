@@ -3,6 +3,7 @@ package precheck
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"slices"
 	"time"
 
@@ -124,8 +125,15 @@ func (s *Service) attachSemanticQuality(ctx context.Context, result *filingaudit
 	if !ok {
 		return
 	}
-	review, err := quality.ReviewQuality(ctx, docs)
-	if err != nil || review.Status == "" || review.Status == "disabled" {
+	qualityCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 90*time.Second)
+	defer cancel()
+	review, err := quality.ReviewQuality(qualityCtx, docs)
+	if err != nil {
+		slog.Warn("语义质量审核未完成", "err", err)
+		result.Quality = &filingaudit.QualityReview{Status: "partial"}
+		return
+	}
+	if review.Status == "" || review.Status == "disabled" {
 		return
 	}
 	result.Quality = &review
