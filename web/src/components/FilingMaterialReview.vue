@@ -3,13 +3,12 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch 
 import { onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import { Download, ListChecks, RefreshCw } from '@lucide/vue'
 import { api, ApiError, errorText, isAbort } from '../lib/api'
-import { filingRuleCheckLabels as checkLabels, filingRuleReviewLabels as reviewLabels, formatTime } from '../lib/domain'
+import { filingRuleCheckLabels as checkLabels, filingRuleExecutionLabels as executionLabels, filingRuleReviewLabels as reviewLabels, formatTime } from '../lib/domain'
 import type { Attachment, FilingAuditCoverage, FilingAuditIssue, FilingIssueDecision, FilingMaterialReview, FilingReviewItem,
   FilingReviewStatus, FilingRuleCheck, FilingRuleEvidence, FilingRuleReview } from '../lib/domain'
-import { activateFilingEvidence, canPreviewWord, groupTopologyCitations, issueInReviewScope, issueReviewCitations, reviewRows, wordEvidenceTarget, wordParagraphKey,
-  type WordEvidenceTarget } from '../lib/filingReviewEvidence'
-import { localizeAuditCheckpointText } from '../lib/filingAuditCheckpointLabels'
-import { buildFilingReviewDownload } from '../lib/filingReviewExport'
+import { activateFilingEvidence, canPreviewWord, filingReviewRuleId, groupTopologyCitations, issueInReviewScope,
+  issueReviewCitations, reviewRows, sameFilingCitationPosition, scopedFilingReviewCoverage, wordEvidenceTarget, wordParagraphKey, type WordEvidenceTarget } from '../lib/filingReviewEvidence'
+import { buildFilingReviewDownload, filingReviewPublication } from '../lib/filingReviewExport'
 import { useFilingAuditIssues } from '../lib/useFilingAuditIssues'
 import FilingIssueCard from './FilingIssueCard.vue'
 import FilingReviewCitation from './FilingReviewCitation.vue'
@@ -42,19 +41,55 @@ const checks = computed(() => new Map(props.checks?.map(check => [check.ruleId, 
 const { items: auditIssues, loading: issuesLoading, available: issuesAvailable, failure: issueFailure,
   reload: reloadIssues, review: persistIssueReview } = useFilingAuditIssues(() => props.path, () => props.jobId)
 const activeScope = computed(() => showAll.value ? undefined : activeAttachment.value)
-const rows = computed(() => reviewRows(form.value?.items ?? [], checks.value,
-  activeScope.value, undefined, auditIssues.value).map(row => ({
-  ...row, evidenceGroups: groupTopologyCitations(row.scopeCitations, row.check?.topologyComparisons).flatMap(group => {
-    const references = group.citations.filter(citation => row.citations.includes(citation))
-    if (!references.length) return []
-    return [group.comparison ? group : { citations: references }]
-  }),
-})))
-const unassignedIssues = computed(() => {
+const scopedCoverage = computed(() => scopedFilingReviewCoverage(props.coverage, activeScope.value))
+const allRows = computed(() => reviewRows(form.value?.items ?? [], checks.value, undefined, undefined, auditIssues.value))
+const allUnassignedIssues = computed(() => {
   if (!form.value) return []
   const rules = new Set(form.value.items.map(item => item.ruleId))
-  return auditIssues.value.filter(issue => (!issue.ruleId || !rules.has(issue.ruleId)) &&
-    issueInReviewScope(issue, activeScope.value))
+  return auditIssues.value.filter(issue => !rules.has(filingReviewRuleId(issue.ruleId, issue.checkKey || issue.field) ?? ''))
+})
+const scopedRows = computed(() => activeScope.value
+  ? reviewRows(form.value?.items ?? [], checks.value, activeScope.value, undefined, auditIssues.value, scopedCoverage.value)
+  : allRows.value)
+const scopedUnassigned = computed(() => allUnassignedIssues.value.filter(issue => issueInReviewScope(issue, activeScope.value)))
+const allPublication = computed(() => filingReviewPublication(allRows.value, allUnassignedIssues.value, props.coverage))
+const publication = computed(() => activeScope.value
+  ? filingReviewPublication(scopedRows.value, scopedUnassigned.value, scopedCoverage.value, allPublication.value.compact)
+  : allPublication.value)
+const passedCount = computed(() => publication.value.passedGroups.reduce((count, group) => count + group.entries.length, 0))
+const outsideCount = computed(() => {
+  const attachment = activeScope.value
+  if (!attachment) return 0
+  const issues = allPublication.value.visibleIssues.filter(issue =>
+    issueReviewCitations(issue).some(({ evidence }) => evidence.attachmentId) && !issueInReviewScope(issue, attachment))
+  const attention = allPublication.value.attention.filter(entry => entry.status !== 'checked' &&
+    entry.status !== 'not_applicable' && entry.evidence.some(evidence => evidence.attachmentId) &&
+    !entry.evidence.some(evidence => evidence.attachmentId === attachment.id))
+  return issues.length + attention.length
+})
+const rows = computed(() => scopedRows.value.map(row => {
+  const ruleId = row.item.ruleId
+  const issues = publication.value.visibleIssues.filter(issue =>
+    filingReviewRuleId(issue.ruleId, issue.checkKey || issue.field) === ruleId)
+  const attention = publication.value.attention.filter(entry => entry.ruleId === ruleId && entry.status !== 'checked')
+  const summary = publication.value.summaries.get(ruleId)
+  const showSummary = !publication.value.compact || Boolean(summary?.show)
+  return {
+    ...row, issues, attention, showSummary, summaryMessage: summary?.message ?? '',
+    evidenceGroups: groupTopologyCitations(row.scopeCitations, row.check?.topologyComparisons).flatMap(group => {
+      const references = group.citations.filter(citation => row.citations.includes(citation))
+      if (!references.length || (!showSummary && !group.comparison)) return []
+      return [group.comparison ? group : { citations: references }]
+    }),
+  }
+}))
+const unassignedIssues = computed(() => {
+  const rules = new Set(rows.value.map(row => row.item.ruleId))
+  return publication.value.visibleIssues.filter(issue => !rules.has(filingReviewRuleId(issue.ruleId, issue.checkKey || issue.field) ?? ''))
+})
+const unassignedAttention = computed(() => {
+  const rules = new Set(rows.value.map(row => row.item.ruleId))
+  return publication.value.attention.filter(entry => entry.status !== 'checked' && !rules.has(entry.ruleId ?? ''))
 })
 const unassignedKey = 'unassigned-issues'
 const scopeKey = computed(() => showAll.value ? 'all' : 'attachment:' + (activeAttachment.value?.id ?? ''))
@@ -68,8 +103,8 @@ const unsavedCount = computed(() => (form.value?.items.filter(dirty).length ?? 0
 const hasUnsaved = computed(() => unsavedCount.value > 0 || saving.value)
 const canDownload = computed(() => !loading.value && !issuesLoading.value && !saving.value &&
   !failure.value && !issueFailure.value && !pendingMaterial.value && Boolean(
-    unassignedIssues.value.length || rows.value.some(({ item, check, issues }) => item.review || check || issues.length) ||
-    !activeScope.value && form.value?.legacyIdentityReview,
+    publication.value.visibleIssues.length || publication.value.attention.length || passedCount.value ||
+    rows.value.some(({ item, check }) => item.review || check) || !activeScope.value && form.value?.legacyIdentityReview,
   ))
 const downloadFailure = ref('')
 const topologyComparisonLabels = { matched: '已核对', different: '不一致', pending: '待核实' }
@@ -94,11 +129,11 @@ function downloadComments() {
   if (!current || !canDownload.value) return
   downloadFailure.value = ''
   try {
-    const file = buildFilingReviewDownload(rows.value, unassignedIssues.value, {
+    const file = buildFilingReviewDownload(scopedRows.value, scopedUnassigned.value, {
       title: props.filingTitle, revision: current.materialRevision, source: props.source,
       scope: activeScope.value ? '当前附件（' + activeScope.value.fileName + '）' : '全部审核项',
       legacyReview: activeScope.value ? undefined : current.legacyIdentityReview,
-      coverage: activeScope.value ? undefined : props.coverage,
+      coverage: scopedCoverage.value, compact: publication.value.compact,
     })
     if (!file) return
     const link = document.createElement('a')
@@ -574,9 +609,20 @@ watch(commentList, (list, previous) => {
   if (previous) resize?.unobserve(previous)
   if (list) resize?.observe(list)
 })
-watch([() => props.checks, auditIssues], () => {
+watch([() => props.checks, () => props.coverage, auditIssues], () => {
   const chosen = selection.value
   if (!chosen) return
+  if (chosen.issueId?.startsWith('passed:') || chosen.issueId?.startsWith('attention:')) {
+    const { passedGroups, attention } = allPublication.value
+    const entries = chosen.issueId.startsWith('passed:')
+      ? passedGroups.find(group => group.ruleId === chosen.rule)?.entries ?? []
+      : attention.filter(entry => (entry.ruleId ?? unassignedKey) === chosen.rule)
+    if (!entries.some(entry => entry.evidence.some(evidence =>
+      evidence.quote === chosen.evidence.quote && sameFilingCitationPosition(evidence, chosen.evidence)))) {
+      clearCitation()
+    }
+    return
+  }
   const issue = chosen.issueId ? auditIssues.value.find(item => item.issueId === chosen.issueId) : undefined
   const current = chosen.issueId
     ? issue && issueReviewCitations(issue)[chosen.index]?.evidence
@@ -666,6 +712,12 @@ onBeforeUnmount(() => {
             </button>
           </div>
         </header>
+        <p v-if="form && activeScope" class="review-scope-notice muted" aria-live="polite">
+          当前仅显示本附件相关批注。
+          <button v-if="outsideCount" type="button" class="text-action" @click="changeScope(true)">
+            另有 {{ outsideCount }} 项跨附件或其他附件批注，查看全部
+          </button>
+        </p>
         <p v-if="downloadFailure" class="review-empty form-message error-message" role="alert">
           {{ downloadFailure }}
         </p>
@@ -677,10 +729,31 @@ onBeforeUnmount(() => {
           </p>
           <p v-else-if="form && jobId && rows.length && !issuesLoading && !issuesAvailable && !auditIssues.length"
             class="review-empty muted" role="status">该历史批次仅有规则级结论与参考原文。</p>
-          <p v-if="form && !rows.length && !unassignedIssues.length && !issuesLoading" class="review-empty muted"
-            role="status">当前附件暂无关联的审核批注。</p>
+          <details v-if="passedCount" class="review-item review-passed">
+            <summary>已通过项 · {{ passedCount }} 项</summary>
+            <details v-for="group in publication.passedGroups" :key="group.ruleId" class="review-rule-details">
+              <summary>{{ group.title }} · {{ group.entries.length }} 项</summary>
+              <ul class="review-evidence">
+                <li v-for="entry in group.entries" :key="entry.label">
+                  <strong>{{ entry.label }}</strong>
+                  <p v-if="entry.details.size">{{ [...entry.details].join(' · ') }}</p>
+                  <ul v-if="entry.evidence.length" class="review-evidence">
+                    <li v-for="(evidence, index) in entry.evidence" :key="index">
+                      <FilingReviewCitation :evidence="evidence" :paragraph="citationParagraph(evidence)"
+                        :accessible="attachments.some(file => file.id === evidence.attachmentId)"
+                        :active="selection?.issueId === 'passed:' + group.ruleId + ':' + entry.label && selection?.index === index"
+                        :unavailable="!target"
+                        @select="selectEvidence(group.ruleId, index, evidence, 'passed:' + group.ruleId + ':' + entry.label)" />
+                    </li>
+                  </ul>
+                </li>
+              </ul>
+            </details>
+          </details>
+          <p v-if="form && !rows.length && !unassignedIssues.length && !unassignedAttention.length && !passedCount && !issuesLoading"
+            class="review-empty muted" role="status">当前附件暂无关联的审核批注。</p>
           <ol v-if="rows.length" ref="commentList" class="review-items">
-            <li v-for="{ item, check, evidenceGroups, issues } in rows" :key="item.ruleId" class="review-item"
+            <li v-for="{ item, check, evidenceGroups, issues, attention, showSummary, summaryMessage } in rows" :key="item.ruleId" class="review-item"
               :data-review-item="item.ruleId">
               <div class="review-row">
                 <div class="review-main">
@@ -699,10 +772,10 @@ onBeforeUnmount(() => {
                     </details>
                   </div>
                   <div class="review-rule-result">
-                    <strong v-if="check" class="review-status" :data-status="check.status">
+                    <strong v-if="check && showSummary" class="review-status" :data-status="check.status">
                       {{ source === 'deepseek' ? 'AI 规则级预审' : '规则预审' }} · {{ checkLabels[check.status] }}
                     </strong>
-                    <strong v-else-if="!issues.length" class="review-status muted">待预审</strong>
+                    <strong v-else-if="!check && !issues.length && !attention.length" class="review-status muted">待预审</strong>
                     <ol v-if="issues.length" class="review-issue-cards" aria-label="本规则逐条复核事项">
                       <li v-for="issue in issues" :key="issue.issueId">
                         <FilingIssueCard :issue="issue" :review="reviewIssue" :remark="issueRemarks[issue.issueId] ?? ''"
@@ -726,11 +799,26 @@ onBeforeUnmount(() => {
                         </FilingIssueCard>
                       </li>
                     </ol>
-                    <details v-if="check && issues.length" class="review-rule-details">
+                    <ul v-if="attention.length" class="review-evidence" aria-label="待核及其他子项回执">
+                      <li v-for="(entry, entryIndex) in attention" :key="entryIndex">
+                        <strong>{{ [entry.label, entry.status ? executionLabels[entry.status] : '待核实'].filter(Boolean).join(' · ') }}</strong>
+                        <p v-if="entry.message">{{ entry.message }}</p>
+                        <ul v-if="entry.evidence.length" class="review-evidence">
+                          <li v-for="(evidence, index) in entry.evidence" :key="index">
+                            <FilingReviewCitation :evidence="evidence" :paragraph="citationParagraph(evidence)"
+                              :accessible="attachments.some(file => file.id === evidence.attachmentId)"
+                              :active="selection?.issueId === 'attention:' + item.ruleId + ':' + entryIndex && selection?.index === index"
+                              :unavailable="!target" :review-range="!evidence.quote"
+                              @select="selectEvidence(item.ruleId, index, evidence, 'attention:' + item.ruleId + ':' + entryIndex, !evidence.quote)" />
+                          </li>
+                        </ul>
+                      </li>
+                    </ul>
+                    <details v-if="check && showSummary && issues.length" class="review-rule-details">
                       <summary>查看原审核说明</summary>
-                      <p class="review-original-message">{{ localizeAuditCheckpointText(check.message) }}</p>
+                      <p class="review-original-message">{{ summaryMessage }}</p>
                     </details>
-                    <FilingReviewMessage v-else-if="check" :message="localizeAuditCheckpointText(check.message)" :status="check.status" />
+                    <FilingReviewMessage v-else-if="check && showSummary" :message="summaryMessage" :status="check.status" />
                     <details v-if="evidenceGroups.length" class="review-rule-details" :open="!issues.length">
                       <summary>本规则参考原文</summary>
                       <div v-for="({ comparison, citations }, groupIndex) in evidenceGroups" :key="groupIndex">
@@ -793,6 +881,21 @@ onBeforeUnmount(() => {
               </div>
             </li>
           </ol>
+          <details v-if="unassignedAttention.length" class="review-item review-unassigned">
+            <summary>其他审核缺口 · {{ unassignedAttention.length }} 项</summary>
+            <ul class="review-evidence">
+              <li v-for="(entry, entryIndex) in unassignedAttention" :key="entryIndex">
+                <strong v-if="entry.label">{{ entry.label }}</strong>
+                <p>{{ entry.message }}</p>
+                <FilingReviewCitation v-for="(evidence, index) in entry.evidence" :key="index"
+                  :evidence="evidence" :paragraph="citationParagraph(evidence)" :review-range="!evidence.quote"
+                  :accessible="attachments.some(file => file.id === evidence.attachmentId)"
+                  :active="selection?.issueId === 'unassigned:' + entryIndex && selection?.index === index"
+                  :unavailable="!target"
+                  @select="selectEvidence(unassignedKey, index, evidence, 'unassigned:' + entryIndex, !evidence.quote)" />
+              </li>
+            </ul>
+          </details>
           <details v-if="unassignedIssues.length" class="review-item review-unassigned" :data-review-item="unassignedKey">
             <summary>未归属到具体规则的事项 · {{ unassignedIssues.length }} 项</summary>
             <ol class="review-issue-cards" aria-label="未归属到具体规则的事项">
@@ -864,6 +967,9 @@ onBeforeUnmount(() => {
 .review-items { display: grid; gap: .7rem; list-style: none; margin: 0; padding: .8rem; }
 .review-item { min-width: 0; padding: .9rem 1rem; background: var(--surface, #fff);
   border: 1px solid var(--review-border); border-radius: 11px; box-shadow: 0 2px 7px #1734590b; }
+.review-scope-notice { margin: 0; padding: .55rem .85rem; border-bottom: 1px solid var(--review-border); }
+.review-passed > summary { padding: .65rem .8rem; font-weight: 600; }
+.review-passed > details { margin: .45rem .8rem; }
 .review-item:has([data-current-citation]) { border-color: #80a7e4; box-shadow: inset 3px 0 #3771cd, 0 3px 12px #254b8720; }
 .review-row { display: grid; gap: .8rem; }
 .review-rule, .review-rule-result { min-width: 0; overflow-wrap: anywhere; }
