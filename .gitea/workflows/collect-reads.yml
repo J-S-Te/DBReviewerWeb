@@ -12,41 +12,53 @@ jobs:
           set -euo pipefail
           pid=$(sudo -n systemctl show grade-business.service -p MainPID --value)
           dsn=$(sudo -n sh -c "tr '\\0' '\\n' < /proc/${pid}/environ | sed -n 's/^GRADE_BUSINESS_DSN=//p'")
-          echo "=== REQUIRED SAMPLE B ==="
+          echo "=== SUMMARY ==="
           sudo -n psql "${dsn}" -At -F $'\t' -c "
-            SELECT s->>'ruleId', s->>'key',
-              array_to_string(ARRAY(
-                SELECT replace(value, chr(31), '|')
-                FROM jsonb_array_elements_text(s->'requiredRead')
-              ), ' ; ')
-            FROM filing_prechecks p,
-              jsonb_array_elements(p.audit_coverage->'subchecks') AS s
-            WHERE p.id = '70a0b8d9-df85-462f-9aa8-3e6351853b74'
-              AND s->>'ruleId' IN ('unit_information','classification_date')
-            LIMIT 12;"
-          echo "=== ACTUAL SAMPLE B ==="
+            SELECT p.id, c.system_name, c.number, p.revision, p.status, p.created_at,
+              coalesce(jsonb_array_length(p.audit_coverage->'actualRead'), 0) AS actual_read,
+              coalesce(jsonb_array_length(p.audit_coverage->'readGaps'), 0) AS read_gaps,
+              coalesce(jsonb_array_length(p.audit_coverage->'contractGaps'), 0) AS contract_gaps
+            FROM filing_prechecks p
+            JOIN business_cases c ON c.id = p.filing_id
+            WHERE c.system_name ILIKE '%TEST_20261127_JVS%'
+               OR c.system_name ILIKE '%馆室一体%'
+               OR c.system_name = '1'
+            ORDER BY p.created_at DESC
+            LIMIT 20;"
+          echo "=== READ GAPS ==="
           sudo -n psql "${dsn}" -At -F $'\t' -c "
-            SELECT replace(value, chr(31), '|')
-            FROM filing_prechecks p,
-              jsonb_array_elements_text(p.audit_coverage->'actualRead')
-            WHERE p.id = '70a0b8d9-df85-462f-9aa8-3e6351853b74'
-            LIMIT 15;"
-          echo "=== REQUIRED SAMPLE GUANSHI ==="
+            SELECT p.id, c.system_name, p.status,
+              g.elem->>'subcheckRuleId', g.elem->>'subcheckKey',
+              left(coalesce(g.elem->>'reason',''), 200)
+            FROM filing_prechecks p
+            JOIN business_cases c ON c.id = p.filing_id
+            CROSS JOIN LATERAL jsonb_array_elements(coalesce(p.audit_coverage->'readGaps','[]'::jsonb)) AS g(elem)
+            WHERE c.system_name ILIKE '%TEST_20261127_JVS%'
+               OR c.system_name ILIKE '%馆室一体%'
+               OR c.system_name = '1'
+            ORDER BY p.created_at DESC
+            LIMIT 100;"
+          echo "=== CONTRACT GAPS ==="
           sudo -n psql "${dsn}" -At -F $'\t' -c "
-            SELECT s->>'ruleId', s->>'key',
-              array_to_string(ARRAY(
-                SELECT replace(value, chr(31), '|')
-                FROM jsonb_array_elements_text(s->'requiredRead')
-              ), ' ; ')
-            FROM filing_prechecks p,
-              jsonb_array_elements(p.audit_coverage->'subchecks') AS s
-            WHERE p.id = '78664277-d866-443c-b135-ed96eca1b2e0'
-              AND s->>'ruleId' IN ('carried_data','classification_date')
-            LIMIT 12;"
-          echo "=== ACTUAL SAMPLE GUANSHI ==="
+            SELECT p.id, c.system_name, p.status,
+              g.elem->>'subcheckRuleId', left(coalesce(g.elem->>'reason',''), 200)
+            FROM filing_prechecks p
+            JOIN business_cases c ON c.id = p.filing_id
+            CROSS JOIN LATERAL jsonb_array_elements(coalesce(p.audit_coverage->'contractGaps','[]'::jsonb)) AS g(elem)
+            WHERE c.system_name ILIKE '%TEST_20261127_JVS%'
+               OR c.system_name ILIKE '%馆室一体%'
+               OR c.system_name = '1'
+            ORDER BY p.created_at DESC
+            LIMIT 100;"
+          echo "=== USAGE ==="
           sudo -n psql "${dsn}" -At -F $'\t' -c "
-            SELECT replace(value, chr(31), '|')
-            FROM filing_prechecks p,
-              jsonb_array_elements_text(p.audit_coverage->'actualRead')
-            WHERE p.id = '78664277-d866-443c-b135-ed96eca1b2e0'
-            LIMIT 15;"
+            SELECT p.id, c.system_name, count(u.*) AS calls
+            FROM filing_prechecks p
+            JOIN business_cases c ON c.id = p.filing_id
+            LEFT JOIN filing_precheck_ai_usage u ON u.job_id = p.id
+            WHERE (c.system_name ILIKE '%TEST_20261127_JVS%'
+               OR c.system_name ILIKE '%馆室一体%'
+               OR c.system_name = '1')
+              AND p.created_at > now() - interval '2 days'
+            GROUP BY p.id, c.system_name
+            ORDER BY p.created_at DESC;"
