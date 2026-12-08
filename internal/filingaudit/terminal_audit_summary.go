@@ -28,6 +28,7 @@ func ReconcileTerminalAuditSummary(checks []Result, coverage *Coverage, docs []D
 		for _, receipt := range publish {
 			publishTerminalReceipt(check, receipt)
 		}
+		settleTopologyVisualWarnings(check, coverage)
 	}
 	settleCoverageCheckpoints(coverage, materialObjectKeys(docs))
 	blockUncoveredRulePasses(checks, coverage)

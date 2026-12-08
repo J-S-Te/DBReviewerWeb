@@ -26,7 +26,7 @@ func semanticReportDependency(spec checkpointRegistration, src preparedSource, s
 		return section == "COVER" || section == "R14"
 	case "report_duty_consistency":
 		return section == "R01"
-	case "report_business_data_volume", "filing_report_data_pair":
+	case "filing_report_data_pair":
 		return section == "R04" || section == "R06"
 	default:
 		return false
@@ -62,10 +62,13 @@ func semanticCrossSectionSource(spec checkpointRegistration, src preparedSource)
 	case "report_system_data_call":
 		return meta.SectionCode == "R04" && containsOne(text,
 			[]string{"数据流转", "数据调用", "数据交换", "数据交互", "数据共享", "数据接口"})
+	case "report_business_data_volume":
+		return (meta.SectionCode == "R04" || meta.SectionCode == "R06") && reportDataVolumeClause(text) != ""
 	case "report_data_storage_location":
-		return meta.SectionCode == "R02" && (containsOne(text, []string{"数据库", "存储"}) &&
-			containsOne(text, []string{"部署", "存放", "位于"}) || strings.Contains(text, "部署在") &&
-			containsOne(text, []string{"云平台", "数据中心", "机房"}))
+		return meta.SectionCode == "R04" && reportStorageClause(text) != "" ||
+			meta.SectionCode == "R02" && (containsOne(text, []string{"数据库", "存储"}) &&
+				containsOne(text, []string{"部署", "存放", "位于"}) || strings.Contains(text, "部署在") &&
+				containsOne(text, []string{"云平台", "数据中心", "机房"}))
 	default:
 		return false
 	}

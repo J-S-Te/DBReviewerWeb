@@ -174,9 +174,9 @@ func matchingTechnologyUse(filing, reportDoc Document) []Evidence {
 				return nil
 			}
 			for _, ref := range item.Evidence {
-				selected := branchSelectedOptions(ref.Quote, "是|否")
-				if len(selected) == 1 {
-					formChoice, first = technologyChoice(selected[0]), ref
+				if choice := branchMarkedTechnologyOption([]Evidence{ref}); len(choice) == 1 {
+					formChoice, first = technologyChoice(choice[0]), ref
+					break
 				}
 			}
 		}

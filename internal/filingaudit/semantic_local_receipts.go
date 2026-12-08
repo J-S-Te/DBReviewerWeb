@@ -29,9 +29,21 @@ func localSemanticReceipt(spec checkpointRegistration, object semanticObject) (s
 	case "report_system_name":
 		refs = reportNameLocalEvidence(doc)
 		message = "已核对定级对象构成章节名称与定级结论所载对象"
+		if len(refs) == 0 && len(object.documents) == 2 && object.documents[0].Kind == form {
+			filing := object.documents[0]
+			expected, first := uniqueSemanticCoreValue(filing, coreObjectNames(filing), dateObjectName)
+			actual, second := uniqueSemanticCoreValue(doc, reportConclusionNames(doc), dateObjectName)
+			if expected != "" && expected == actual && separateMaterialSources(first, second) {
+				refs = []Evidence{first, second}
+				message = "备案表的定级对象名称与报告定级结论一致"
+			}
+		}
 	case "report_duty_consistency":
 		refs = reportDutyAgreement(doc)
 		message = "定级报告 R01 的定级责任单位与 R05 承担网络安全保护义务的单位一致"
+	case "business_subject", "service_subject":
+		refs = reportDeclaredImpactSubject(doc, spec)
+		message = "已核对报告明确记载的侵害客体。"
 	case "business_report_grade":
 		refs = reportGradeLocalEvidence(doc, "business_level", "R09")
 		message = "已核对定级报告的实填业务信息安全保护等级"
@@ -80,7 +92,7 @@ func localSemanticReceipt(spec checkpointRegistration, object semanticObject) (s
 // 返回值 R02 名称所在原文和定级结论出处，不能同时确认时为空。
 func reportNameLocalEvidence(doc Document) []Evidence {
 	names := reportConclusionNames(doc)
-	name, conclusion := uniqueSemanticCoreValue(doc, names, comparable)
+	name, conclusion := uniqueSemanticCoreValue(doc, names, dateObjectName)
 	if name == "" {
 		return nil
 	}
@@ -89,18 +101,52 @@ func reportNameLocalEvidence(doc Document) []Evidence {
 		if sections[i] != "R02" {
 			continue
 		}
-		head, _, _ := strings.Cut(line.Text, "，")
-		if comparable(head) != name && !strings.HasPrefix(comparable(head), name+"部署在") {
-			key, raw, _ := labeledCitation(head)
-			if !slices.Contains(labels["system"], key) || comparable(raw) != name {
+		head := line.Text
+		if end := strings.IndexAny(head, "，,"); end >= 0 {
+			head = head[:end]
+		}
+		candidate := head
+		if named, _, ok := strings.Cut(head, "部署在"); ok {
+			candidate = named
+		}
+		if dateObjectName(candidate) != name {
+			key, raw, _ := labeledCitation(candidate)
+			if !slices.Contains(labels["system"], key) || dateObjectName(raw) != name {
 				continue
 			}
 		}
-		if ref, ok := semanticOriginalAnchor(doc, doc.evidenceAt(line.Location, evidenceQuote(head))); ok {
+		if ref, ok := semanticOriginalAnchor(doc, doc.evidenceAt(line.Location, evidenceQuote(candidate))); ok {
 			return []Evidence{ref, conclusion}
 		}
 	}
 	return nil
+}
+
+// reportDeclaredImpactSubject 用途 提取客体章节中明确写出的受侵害对象原句。
+// 参数 doc、spec 为定级报告与 R07 或 R11 的客观提取检查点。
+// 返回值 唯一可定位的客体声明。多处有差异的实填留给独立核验。
+func reportDeclaredImpactSubject(doc Document, spec checkpointRegistration) []Evidence {
+	parent, _, _ := strings.Cut(spec.ReportCheck, "-")
+	var refs []Evidence
+	for i, section := range semanticSectionCodes(doc) {
+		line := doc.Lines[i]
+		if section != parent || causalExampleText.MatchString(line.Text) {
+			continue
+		}
+		quote := causalReportedSubject.FindString(line.Text)
+		if !causalSubjectText.MatchString(quote) {
+			continue
+		}
+		ref := causalLineQuote(doc, line, quote)
+		if !hasPhysicalReviewLocation(ref) {
+			continue
+		}
+		if len(refs) > 0 && comparable(refs[0].Quote) != comparable(ref.Quote) {
+			return nil
+		}
+		refs = appendUniqueTopologyEvidence(refs, ref)
+	}
+	return refs
 }
 
 // reportGradeLocalEvidence 用途 选出报告指定章节的实填保护等级。
