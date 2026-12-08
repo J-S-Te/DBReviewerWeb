@@ -11,14 +11,25 @@ jobs:
         run: |
           set -euo pipefail
           pid=$(sudo -n systemctl show grade-business.service -p MainPID --value)
-          if [ -z "${pid}" ] || [ "${pid}" = "0" ]; then
-            echo "服务未运行" >&2
-            exit 1
-          fi
           dsn=$(sudo -n sh -c "tr '\\0' '\\n' < /proc/${pid}/environ | sed -n 's/^GRADE_BUSINESS_DSN=//p'")
-          if ! command -v psql >/dev/null; then
-            echo "宿主机未安装 psql" >&2
-            exit 1
+          echo "=== CONFIG ==="
+          config_path=$(sudo -n sh -c "tr '\\0' '\\n' < /proc/${pid}/environ | sed -n 's/^GRADE_BUSINESS_FILING_AI_CONFIG=//p'")
+          if [ -z "${config_path}" ]; then
+            config_path=/opt/grade-business/config/filing-audit.deepseek.local.json
+          fi
+          echo "config_path=${config_path}"
+          if [ -f "${config_path}" ]; then
+            sudo -n python3 - "${config_path}" <<'PY'
+          import json
+          import sys
+          path = sys.argv[1]
+          with open(path, encoding="utf-8") as handle:
+              data = json.load(handle)
+          for key in ("model", "observe_source_reads", "prune_local_rules", "object_scoped_sources"):
+              print(f"{key}={data.get(key)!r}")
+          PY
+          else
+            echo "config_missing"
           fi
           echo "=== SUMMARY ==="
           sudo -n psql "${dsn}" -At -F $'\t' -c "
@@ -33,6 +44,19 @@ jobs:
                OR c.system_name = '1'
             ORDER BY p.created_at DESC
             LIMIT 30;"
+          echo "=== USAGE ==="
+          sudo -n psql "${dsn}" -At -F $'\t' -c "
+            SELECT job_id, count(*) AS calls,
+              coalesce(sum(prompt_tokens),0) AS prompt_tokens,
+              coalesce(sum(completion_tokens),0) AS completion_tokens
+            FROM filing_precheck_ai_usage
+            WHERE job_id IN (
+              '900ce446-cf59-4d31-97aa-14cd7d7c077a',
+              'e7734374-617e-40f5-a247-c232c0d08312',
+              '63153a92-8372-4775-a5cd-151d8fbf0086',
+              'a8448bcc-3d02-491c-85c4-39d34c20cc5e'
+            )
+            GROUP BY job_id ORDER BY job_id;"
           echo "=== READ GAPS ==="
           sudo -n psql "${dsn}" -At -F $'\t' -c "
             SELECT p.id, c.system_name, p.status,
@@ -41,18 +65,6 @@ jobs:
             FROM filing_prechecks p
             JOIN business_cases c ON c.id = p.filing_id
             CROSS JOIN LATERAL jsonb_array_elements(coalesce(p.audit_coverage->'readGaps','[]'::jsonb)) AS g(elem)
-            WHERE c.system_name ILIKE '%TEST_20261127_JVS%'
-               OR c.system_name ILIKE '%馆室一体%'
-               OR c.system_name = '1'
-            ORDER BY p.created_at DESC
-            LIMIT 100;"
-          echo "=== CONTRACT GAPS ==="
-          sudo -n psql "${dsn}" -At -F $'\t' -c "
-            SELECT p.id, c.system_name, p.status,
-              g.elem->>'subcheckRuleId', left(coalesce(g.elem->>'reason',''), 300)
-            FROM filing_prechecks p
-            JOIN business_cases c ON c.id = p.filing_id
-            CROSS JOIN LATERAL jsonb_array_elements(coalesce(p.audit_coverage->'contractGaps','[]'::jsonb)) AS g(elem)
             WHERE c.system_name ILIKE '%TEST_20261127_JVS%'
                OR c.system_name ILIKE '%馆室一体%'
                OR c.system_name = '1'
