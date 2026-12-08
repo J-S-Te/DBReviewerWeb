@@ -193,7 +193,64 @@ func crossMaterialDateFields(doc Document) map[string][]value {
 			fields[key] = append(fields[key], value{day, doc.evidenceAt(line.Location, evidenceQuote(quote))})
 		}
 	}
+	if doc.Kind == form {
+		if dates, known := filingStructuredCommissionDates(doc); known {
+			fields["commission_date"] = dates
+		}
+	}
 	return fields
+}
+
+// filingStructuredCommissionDates 用途 从表二的实填投运栏读取实际日期。
+// 参数 doc 为带正式题签与物理行列的备案表。
+// 返回值 可核实日期和是否已识别出物理表二，空栏不回退到其他表或段落。
+func filingStructuredCommissionDates(doc Document) (dates []value, known bool) {
+	for i, line := range doc.Lines {
+		row := line.FormRow
+		if row == nil || row.Table != 2 || row.Legacy || originalWordAnchor(line).Table == 0 {
+			continue
+		}
+		known = true
+		end := i + 1
+		for end < len(doc.Lines) && sameWordTableRow(line.Structure, doc.Lines[end].Structure) {
+			end++
+		}
+		dates = append(dates, filingCommissionRowDates(doc, doc.Lines[i:end])...)
+	}
+	return dates, known
+}
+
+// filingCommissionRowDates 用途 查找投运题干同一物理行的实填日期及原件段落。
+// 参数 doc、row 为备案表原件和逻辑表二中的单个物理行。
+// 返回值 真实日精度的实填候选及值所在段落，越过其他题干前结束当前栏。
+func filingCommissionRowDates(doc Document, row []Line) []value {
+	var dates []value
+	headingFound := false
+	terms := strings.Join(labels["commission_date"], "|")
+	for _, line := range row {
+		text := fieldText(line.Text)
+		match, inline, raw := branchLabel(text, terms)
+		if match {
+			headingFound = true
+			if !inline || raw == "" {
+				continue
+			}
+		} else if !headingFound || branchBlank(text) {
+			continue
+		} else {
+			raw = text
+		}
+		day := dateValue(raw)
+		if day == "" {
+			break
+		}
+		ref := doc.evidenceAt(line.Location, text)
+		ref.WordAnchor = originalWordAnchor(line)
+		if ref.WordAnchor.Paragraph > 0 {
+			dates = append(dates, value{day, ref})
+		}
+	}
+	return dates
 }
 
 type crossDateResolution struct {

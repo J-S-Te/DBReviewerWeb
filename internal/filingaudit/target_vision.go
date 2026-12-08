@@ -62,12 +62,14 @@ func (d *DeepSeek) planTargetVision(ctx context.Context, object semanticObject, 
 	}
 	var jobs []targetVisionJob
 	for _, doc := range object.documents {
-		// 同一文件中多个可能的整图需要明确配对，禁止任选一张代替全部。
-		if len(doc.TargetImages) != 1 {
-			continue
-		}
-		if job, ok := prepareTargetVisionJob(doc, doc.TargetImages[0], sources); ok {
-			jobs = append(jobs, job)
+		for _, image := range doc.TargetImages {
+			// 拓扑仅核对可唯一定位的原图，表四证明则可包含同一栏的多页。
+			if image.Topology && len(doc.TargetImages) != 1 {
+				continue
+			}
+			if job, ok := prepareTargetVisionJob(doc, image, sources); ok {
+				jobs = append(jobs, job)
+			}
 		}
 	}
 	return jobs
@@ -94,35 +96,40 @@ func prepareTargetVisionJob(doc Document, image Image, sources []preparedSource)
 	if doc.Kind != form || image.RuleID != "filing_certificate" || image.CertificateTechnology != "cloud" {
 		return job, false
 	}
-	job.expected, job.textEvidence = targetCertificateFields(doc, image)
-	return job, len(job.textEvidence) != 0
+	fields, evidence, applicable := targetCertificateFields(doc, image)
+	job.expected, job.textEvidence = fields, evidence
+	return job, applicable
 }
 
 // targetCertificateFields 用途 从图像所在同一物理表四的云服务客户实填值生成比对输入。
 // 参数 doc、image 为备案原件及与证明栏绑定的图片。
-// 返回值 名称、等级和编号及对应原文；任一值无证据时返回空依据。
-func targetCertificateFields(doc Document, image Image) ([3]string, []Evidence) {
+// 返回值 名称、等级、编号及对应原文，第三项表示图片属于可审核的证明栏。
+func targetCertificateFields(doc Document, image Image) ([3]string, []Evidence, bool) {
 	var fields [3]string
-	var evidence []Evidence
 	placement, _, _ := strings.Cut(image.Location, " · ")
+	photo := slices.IndexFunc(doc.Lines, func(line Line) bool {
+		return line.Location == placement && line.CertificateTechnology == "cloud" && line.CertificateSlot != ""
+	})
+	if photo < 0 {
+		return fields, nil, false
+	}
+	imageLine := doc.Lines[photo]
+	heading := slices.IndexFunc(doc.Lines, func(line Line) bool { return line.Location == imageLine.CertificateSlot })
+	if heading < 0 || !sameWordTableRow(doc.Lines[heading].Structure, imageLine.Structure) {
+		return fields, nil, false
+	}
 	for _, table := range filingSubcheckTables(doc, 4) {
-		for _, row := range table.rows {
-			if slices.ContainsFunc(row.Cells, func(cell filingFormCell) bool {
-				return cell.Line >= 0 && cell.Line < min(cell.End, len(doc.Lines)) &&
-					slices.ContainsFunc(doc.Lines[cell.Line:min(cell.End, len(doc.Lines))],
-						func(line Line) bool { return line.Location == placement })
-			}) {
-				return compareCloudFormCells(doc, table.rows)
-			}
+		if table.table.page+1 == imageLine.Structure.Table {
+			return compareCloudFormCells(doc, table.rows)
 		}
 	}
-	return fields, evidence
+	return fields, nil, false
 }
 
 // compareCloudFormCells 用途 按实际已选云服务客户分支读取单格和合并格实填。
 // 参数 doc、rows 为同一备案表和图像所在物理表四的行。
-// 返回值 可在本地与图片转录比较的三项值及脱敏出处。
-func compareCloudFormCells(doc Document, rows []*filingFormRow) ([3]string, []Evidence) {
+// 返回值 可比对的实填与出处，另返回当前表四是否仍须读取证明图。
+func compareCloudFormCells(doc Document, rows []*filingFormRow) ([3]string, []Evidence, bool) {
 	var fields [3]string
 	var refs []Evidence
 	roles := filingBranchCommonFields["cloud"][0]
@@ -130,7 +137,7 @@ func compareCloudFormCells(doc Document, rows []*filingFormRow) ([3]string, []Ev
 	adoption := branchFieldInput(doc, rows, filingBranchTechnology[0].labels)
 	if adoption.known && technologyChoice(adoption.text) == "no" ||
 		slices.Contains(choice, "云服务商") && !slices.Contains(choice, "云服务客户") {
-		return fields, nil
+		return fields, nil, false
 	}
 	for index, field := range filingBranchRoleFields[1].fields[1:4] {
 		input := branchFieldInput(doc, rows, field.labels)
@@ -139,7 +146,7 @@ func compareCloudFormCells(doc Document, rows []*filingFormRow) ([3]string, []Ev
 		}
 		fields[index] = strings.TrimSpace(input.text)
 		if !input.known || !branchActualValue(fields[index]) || len(input.evidence) == 0 {
-			return fields, nil
+			return fields, nil, true
 		}
 		for _, ref := range input.evidence {
 			if ref.Quote != "" {
@@ -151,12 +158,12 @@ func compareCloudFormCells(doc Document, rows []*filingFormRow) ([3]string, []Ev
 	rawNumber := fields[2]
 	fields[2] = normalizedCertificateNumber(rawNumber)
 	if fields[1] == "" || fields[2] == "" {
-		return fields, nil
+		return fields, nil, true
 	}
 	for i := range refs {
 		refs[i].Quote = maskKnownPlatformNumbers(refs[i].Quote, []string{rawNumber})
 	}
-	return fields, slices.Compact(refs)
+	return fields, slices.Compact(refs), true
 }
 
 // runTargetVision 用途 使用现有供应商和单案名额完成一次完整目标图核验。
@@ -274,28 +281,39 @@ func decodeTargetVision(raw []byte, result any) bool {
 
 // verifyCertificateVision 用途 将图片三要素与本机已读表四实填逐项比对。
 // 参数 job、raw 为同图预期值、原件位置与模型转录。
-// 返回值 三项均可读时发布一致或指出差异，保留原件证据且隐藏编号。
+// 返回值 三项均可读时保留图像出处，实填完整才发布一致或差异，编号不进入文案。
 func verifyCertificateVision(job targetVisionJob, raw []byte) AuditSubcheck {
 	var seen struct{ Name, Level, Number string }
-	if !decodeTargetVision(raw, &seen) || len(job.textEvidence) == 0 {
+	if !decodeTargetVision(raw, &seen) {
 		return AuditSubcheck{}
 	}
 	actual := [3]string{comparable(seen.Name), levelValue(seen.Level), normalizedCertificateNumber(seen.Number)}
-	expected := [3]string{comparable(job.expected[0]), job.expected[1], normalizedCertificateNumber(job.expected[2])}
-	var differences []string
-	for i, field := range []string{"平台名称", "保护等级", "备案编号"} {
-		if actual[i] == "" || expected[i] == "" {
-			return AuditSubcheck{}
-		}
-		if actual[i] != expected[i] {
-			differences = append(differences, field)
-		}
+	if slices.Contains(actual[:], "") {
+		return AuditSubcheck{}
 	}
 	quote := "图中平台名称：" + seen.Name + "；保护等级：" + seen.Level + "；备案编号已脱敏"
 	quote = maskKnownPlatformNumbers(quote, []string{seen.Number})
+	expected := [3]string{comparable(job.expected[0]), job.expected[1], normalizedCertificateNumber(job.expected[2])}
+	var differences []string
+	canCompare := len(job.textEvidence) != 0 && !slices.Contains(expected[:], "")
+	if canCompare {
+		for i, field := range []string{"平台名称", "保护等级", "备案编号"} {
+			if actual[i] != expected[i] {
+				differences = append(differences, field)
+			}
+		}
+	}
 	out := targetImageReceipt(job, "cloud_certificate_content", "云平台备案证明内容", quote,
 		"证明图中的平台名称、保护等级和备案编号与表四实填一致。",
 		"证明图与表四实填不一致的项目："+strings.Join(differences, "、")+"。", differences, job.textEvidence)
+	out.certificateReading = usageDigest([]byte(strings.Join(actual[:], "\x00")))
+	if !canCompare {
+		out.Status = "insufficient_evidence"
+		out.Message = "已读取云平台备案证明图片，表四的平台名称、保护等级或备案编号无法完成比对，请核对实填。"
+		out.finding = reviewFinding{Kind: "pending", Source: "local_rules", Field: out.Key,
+			CheckKey: out.Key, Text: out.Message, Evidence: out.Evidence}
+		return out
+	}
 	if slices.Equal(differences, []string{"平台名称"}) && singleMissingNameRune(actual[0], expected[0]) {
 		out.Status = "insufficient_evidence"
 		out.Message = "云平台备案编号和保护等级与表四一致，图片中的平台名称疑有单字漏读，请查验原图上的平台全称。"
@@ -458,7 +476,19 @@ func targetImageReceipt(job targetVisionJob, key, title, quote, pass, fail strin
 	ref.Kind, ref.VisualRegionID = "image", visualRegionID(job.image)
 	out := AuditSubcheck{RuleID: job.image.RuleID, Key: key, Title: title, Status: "checked", Message: pass,
 		Evidence: append([]Evidence{ref}, refs...)}
-	setFieldOccurrence(&out, job.doc, "")
+	location := ""
+	if key == "cloud_certificate_content" {
+		location = job.image.Location
+		paragraph, _, _ := strings.Cut(location, " · ")
+		for _, line := range job.doc.Lines {
+			if line.Location == paragraph {
+				ref.WordAnchor = originalWordAnchor(line)
+				out.Evidence[0] = ref
+				break
+			}
+		}
+	}
+	setFieldOccurrence(&out, job.doc, location)
 	out.target = ref
 	if len(differences) != 0 {
 		out.Status, out.Message = "issue_found", evidenceQuote(fail)

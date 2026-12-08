@@ -446,7 +446,7 @@ func (d *DeepSeek) runSemanticJobs(ctx context.Context, jobs []semanticJob, visi
 
 // requestSemanticJob 用途 向模型发送一个完整章节包，并按检查点接受原件回执。
 // 参数 ctx、job、unit、store 为当前审核预算、章节包、单位与租约。
-// 返回值 逐检查点已核结果，遇到截断时登记缺项。
+// 返回值 逐检查点已核结果和请求错误，可核验的原件回执可独立保存。
 func (d *DeepSeek) requestSemanticJob(ctx context.Context, job semanticJob, unit Unit, store ReviewCheckpoints) semanticOutcome {
 	if len(job.checks) == 0 {
 		return semanticOutcome{}
@@ -467,7 +467,9 @@ func (d *DeepSeek) requestSemanticJob(ctx context.Context, job semanticJob, unit
 		pending.checks = slices.DeleteFunc(slices.Clone(job.checks), func(spec checkpointRegistration) bool {
 			return slices.ContainsFunc(cached, func(receipt semanticReceipt) bool { return receipt.spec == spec })
 		})
-		pending.sources = compactSemanticSources(job.sources, pending)
+		if job.compact {
+			pending.sources = compactSemanticSources(job.sources, pending)
+		}
 		wire, err = d.semanticJobWire(pending, unit)
 		if err != nil {
 			return semanticOutcome{receipts: orderedSemanticReceipts(job, cached), err: err}
@@ -508,7 +510,7 @@ func (d *DeepSeek) requestSemanticJob(ctx context.Context, job semanticJob, unit
 	}
 	if key != "" {
 		saved := semanticReusableResults(outcome.receipts)
-		if len(saved) > len(cached) && (job.compact || outcome.err == nil && len(saved) == len(job.checks)) {
+		if len(saved) > len(cached) {
 			if err := store.Save(ctx, key, BatchResult{Checks: saved}); err != nil {
 				outcome.err = errors.Join(outcome.err, fmt.Errorf("%w: 保存语义包检查点: %w", ErrReviewCheckpoint, err))
 			}
@@ -588,9 +590,6 @@ func (d *DeepSeek) loadSemanticJob(ctx context.Context, job semanticJob, wire []
 			result.RuleID = spec.RuleID
 			receipts = append(receipts, semanticReceipt{spec, result, false})
 		}
-	}
-	if !job.compact && len(receipts) != len(job.checks) {
-		return key, nil, nil
 	}
 	return key, receipts, nil
 }

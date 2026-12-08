@@ -80,6 +80,7 @@ func IsKnownGapKind(kind GapKind) bool {
 
 // CoverageGap 指向未完成核验的原件、区域和原因。
 type CoverageGap struct {
+	PublicationKey   string  `json:"publicationKey,omitempty"`
 	AttachmentID     string  `json:"attachmentId,omitempty"`
 	FileName         string  `json:"fileName,omitempty"`
 	ScopeID          string  `json:"scopeId,omitempty"`
