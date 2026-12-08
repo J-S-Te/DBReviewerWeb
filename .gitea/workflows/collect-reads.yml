@@ -16,21 +16,45 @@ jobs:
             exit 1
           fi
           dsn=$(sudo -n sh -c "tr '\\0' '\\n' < /proc/${pid}/environ | sed -n 's/^GRADE_BUSINESS_DSN=//p'")
-          if [ -z "${dsn}" ]; then
-            echo "未从服务环境找到数据库连接" >&2
-            exit 1
-          fi
           if ! command -v psql >/dev/null; then
-            echo "宿主机未安装 psql；当前容器：" >&2
-            sudo -n docker ps -a --format '{{.Names}}' >&2 || true
+            echo "宿主机未安装 psql" >&2
             exit 1
           fi
+          echo "=== SUMMARY ==="
           sudo -n psql "${dsn}" -At -F $'\t' -c "
-            SELECT id, status, created_at,
-              coalesce(jsonb_array_length(audit_coverage->'readGaps'), 0) AS read_gaps,
-              coalesce(jsonb_array_length(audit_coverage->'contractGaps'), 0) AS contract_gaps,
-              coalesce(jsonb_array_length(audit_coverage->'actualRead'), 0) AS actual_read
-            FROM filing_prechecks
-            WHERE created_at > now() - interval '3 days'
-            ORDER BY created_at DESC
+            SELECT p.id, c.system_name, c.number, p.revision, p.status, p.created_at,
+              coalesce(jsonb_array_length(p.audit_coverage->'actualRead'), 0) AS actual_read,
+              coalesce(jsonb_array_length(p.audit_coverage->'readGaps'), 0) AS read_gaps,
+              coalesce(jsonb_array_length(p.audit_coverage->'contractGaps'), 0) AS contract_gaps
+            FROM filing_prechecks p
+            JOIN business_cases c ON c.id = p.filing_id
+            WHERE c.system_name ILIKE '%TEST_20261127_JVS%'
+               OR c.system_name ILIKE '%馆室一体%'
+               OR c.system_name = '1'
+            ORDER BY p.created_at DESC
             LIMIT 30;"
+          echo "=== READ GAPS ==="
+          sudo -n psql "${dsn}" -At -F $'\t' -c "
+            SELECT p.id, c.system_name, p.status,
+              g.elem->>'subcheckRuleId', g.elem->>'subcheckKey',
+              left(coalesce(g.elem->>'reason',''), 300)
+            FROM filing_prechecks p
+            JOIN business_cases c ON c.id = p.filing_id
+            CROSS JOIN LATERAL jsonb_array_elements(coalesce(p.audit_coverage->'readGaps','[]'::jsonb)) AS g(elem)
+            WHERE c.system_name ILIKE '%TEST_20261127_JVS%'
+               OR c.system_name ILIKE '%馆室一体%'
+               OR c.system_name = '1'
+            ORDER BY p.created_at DESC
+            LIMIT 100;"
+          echo "=== CONTRACT GAPS ==="
+          sudo -n psql "${dsn}" -At -F $'\t' -c "
+            SELECT p.id, c.system_name, p.status,
+              g.elem->>'subcheckRuleId', left(coalesce(g.elem->>'reason',''), 300)
+            FROM filing_prechecks p
+            JOIN business_cases c ON c.id = p.filing_id
+            CROSS JOIN LATERAL jsonb_array_elements(coalesce(p.audit_coverage->'contractGaps','[]'::jsonb)) AS g(elem)
+            WHERE c.system_name ILIKE '%TEST_20261127_JVS%'
+               OR c.system_name ILIKE '%馆室一体%'
+               OR c.system_name = '1'
+            ORDER BY p.created_at DESC
+            LIMIT 100;"
