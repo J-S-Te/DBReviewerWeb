@@ -391,12 +391,12 @@ func evaluateResponsiblePerson(out *evaluation, in auditInput) {
 func evaluateLevels(out *evaluation, in auditInput) {
 	formGrades, reportGrades := make(map[string][]value), make(map[string][]value)
 	var forms, reports []Document
+	for _, defect := range carriedFinalGradeFindings(in.docs) {
+		out.Failed = append(out.Failed, defect.Text)
+		out.findings = append(out.findings, defect)
+		out.addEvidence(defect.Evidence...)
+	}
 	for _, doc := range in.docs {
-		if defect := carriedFinalGradeFinding(doc); defect.Kind != "" {
-			out.Failed = append(out.Failed, defect.Text)
-			out.findings = append(out.findings, defect)
-			out.addEvidence(defect.Evidence...)
-		}
 		switch doc.Kind {
 		case form:
 			forms = append(forms, doc)

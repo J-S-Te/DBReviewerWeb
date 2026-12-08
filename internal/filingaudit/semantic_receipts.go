@@ -23,25 +23,32 @@ type semanticReply struct {
 	SubsystemRows [][]string                   `json:"subsystem_rows"`
 }
 
-// readSemanticReply 用途 独立解码生产回包中的每个检查点，避免坏项使整个包失效。
+// readSemanticReply 用途 独立解码各协议中的每个检查点，区分 JSON 语法错误和回执缺失。
 // 参数 raw、compact 为模型正文和当前协议模式。
-// 返回值 保留格式正确的原子回执及外层协议是否可读。
+// 返回值 可独立核验的原子回执及正文是否为可读取的 JSON。
 func readSemanticReply(raw []byte, compact bool) (semanticReply, bool) {
 	var reply semanticReply
-	if !compact {
-		err := json.Unmarshal(raw, &reply)
-		return reply, err == nil && (reply.Facts != nil || reply.Checks != nil ||
-			reply.PassedCodes != nil || reply.SubsystemRows != nil)
+	if compact {
+		raw = compactReplyJSON(raw)
 	}
-	raw = compactReplyJSON(raw)
-	var fields map[string]json.RawMessage
-	if json.Unmarshal(raw, &fields) != nil && json.Unmarshal(repairCompactStrings(raw), &fields) != nil {
+	var fields struct {
+		Facts         json.RawMessage `json:"facts"`
+		Checks        json.RawMessage `json:"checks"`
+		PassedCodes   json.RawMessage `json:"passed_codes"`
+		SubsystemRows json.RawMessage `json:"subsystem_rows"`
+	}
+	err := json.Unmarshal(raw, &fields)
+	if _, malformed := err.(*json.SyntaxError); malformed && compact {
+		err = json.Unmarshal(repairCompactStrings(raw), &fields)
+	}
+	if _, malformed := err.(*json.SyntaxError); malformed {
 		return reply, false
 	}
-	reply.Facts = semanticReplyItems[[]json.RawMessage](fields["facts"])
-	reply.Checks = semanticReplyItems[semanticModelItem](fields["checks"])
+	// 合法 JSON 的外层类型不合时，fields 为空，各检查点按缺少回执处理。
+	reply.Facts = semanticReplyItems[[]json.RawMessage](fields.Facts)
+	reply.Checks = semanticReplyItems[semanticModelItem](fields.Checks)
 	var codes []json.RawMessage
-	if json.Unmarshal(fields["passed_codes"], &codes) == nil && codes != nil {
+	if json.Unmarshal(fields.PassedCodes, &codes) == nil && codes != nil {
 		reply.PassedCodes = make([]string, 0, len(codes))
 		for _, part := range codes {
 			var code string
@@ -51,7 +58,7 @@ func readSemanticReply(raw []byte, compact bool) (semanticReply, bool) {
 		}
 	}
 	var rows []json.RawMessage
-	if json.Unmarshal(fields["subsystem_rows"], &rows) == nil && rows != nil {
+	if json.Unmarshal(fields.SubsystemRows, &rows) == nil && rows != nil {
 		reply.SubsystemRows = make([][]string, 0, len(rows))
 		for _, part := range rows {
 			var pair []string
@@ -60,7 +67,7 @@ func readSemanticReply(raw []byte, compact bool) (semanticReply, bool) {
 			}
 		}
 	}
-	return reply, reply.Facts != nil || reply.Checks != nil || reply.PassedCodes != nil || reply.SubsystemRows != nil
+	return reply, true
 }
 
 // semanticReplyItems 用途 逐项解码同类检查点，格式无效时保留该项的零值作为待核记录。
@@ -279,15 +286,16 @@ func semanticFactReceipt(spec checkpointRegistration, raw []json.RawMessage, job
 		return semanticReceipt{spec, result, true}, nil
 	}
 	var facts []value
-	invalid := false
 	for _, part := range raw {
 		fact, valid := readSemanticFact(part, spec, job, index)
 		if !valid {
-			invalid = true
 			continue
 		}
 		facts = append(facts, fact)
 		result.Evidence = append(result.Evidence, fact.source)
+	}
+	if len(facts) == 0 {
+		return semanticReceipt{spec, result, false}, nil
 	}
 	if refs := conflictingSemanticFacts(spec.CheckpointID, facts); len(refs) != 0 {
 		result.Message = contradictoryEvidenceMessage
@@ -296,9 +304,6 @@ func semanticFactReceipt(spec checkpointRegistration, raw []json.RawMessage, job
 			Field: spec.CheckpointID, CheckKey: spec.CheckpointID,
 			Text: result.Message, Evidence: refs,
 		}}
-		return semanticReceipt{spec, result, false}, facts
-	}
-	if invalid {
 		return semanticReceipt{spec, result, false}, facts
 	}
 	result.Status, result.Message = "pass", "已从本对象的实际原文核对字段"

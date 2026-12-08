@@ -11,26 +11,28 @@ import (
 
 // Issue 是可逐条定位、确认或驳回的一项审核记录。
 type Issue struct {
-	OccurrenceKey   string                `json:"occurrenceKey,omitempty"`
-	CheckKey        string                `json:"checkKey,omitempty"`
-	FindingType     string                `json:"findingType,omitempty"`
-	Expected        string                `json:"expected,omitempty"`
-	Actual          string                `json:"actual,omitempty"`
-	Wrong           string                `json:"wrong,omitempty"`
-	Correct         string                `json:"correct,omitempty"`
-	TerminalFinding bool                  `json:"terminalFinding,omitempty"`
-	ID              string                `json:"issueId"`
-	RuleID          string                `json:"ruleId,omitempty"`
-	Code            string                `json:"code,omitempty"`
-	Field           string                `json:"field,omitempty"`
-	Subject         string                `json:"subject,omitempty"`
-	Place           string                `json:"place,omitempty"`
-	Kind            string                `json:"kind"`
-	Status          string                `json:"status"`
-	Message         string                `json:"message"`
-	Source          string                `json:"source"`
-	Evidence        []Evidence            `json:"evidence,omitempty"`
-	ReviewLocations []IssueReviewLocation `json:"reviewLocations,omitempty"`
+	PublicationKey   string `json:"publicationKey,omitempty"`
+	publicationScope string
+	OccurrenceKey    string                `json:"occurrenceKey,omitempty"`
+	CheckKey         string                `json:"checkKey,omitempty"`
+	FindingType      string                `json:"findingType,omitempty"`
+	Expected         string                `json:"expected,omitempty"`
+	Actual           string                `json:"actual,omitempty"`
+	Wrong            string                `json:"wrong,omitempty"`
+	Correct          string                `json:"correct,omitempty"`
+	TerminalFinding  bool                  `json:"terminalFinding,omitempty"`
+	ID               string                `json:"issueId"`
+	RuleID           string                `json:"ruleId,omitempty"`
+	Code             string                `json:"code,omitempty"`
+	Field            string                `json:"field,omitempty"`
+	Subject          string                `json:"subject,omitempty"`
+	Place            string                `json:"place,omitempty"`
+	Kind             string                `json:"kind"`
+	Status           string                `json:"status"`
+	Message          string                `json:"message"`
+	Source           string                `json:"source"`
+	Evidence         []Evidence            `json:"evidence,omitempty"`
+	ReviewLocations  []IssueReviewLocation `json:"reviewLocations,omitempty"`
 }
 
 var issueNumber = regexp.MustCompile(`^(?:[0-9]+[、.)．]|[（(][0-9]+[）)])\s*`)
@@ -120,7 +122,7 @@ func AuditIssues(checks []Result, coverage *Coverage) []Issue {
 			if topologyGapRepresented(gap, coverage.Gaps, issues) {
 				continue
 			}
-			issue := Issue{Kind: "coverage", Status: "pending", Source: "coverage", Message: gap.Reason}
+			issue := Issue{publicationScope: gap.SubcheckScopeKey, Kind: "coverage", Status: "pending", Source: "coverage", Message: gap.Reason}
 			if gap.SubcheckRuleID != "" && gap.SubcheckKey != "" {
 				issue.RuleID, issue.CheckKey = gap.SubcheckRuleID, gap.SubcheckKey
 				issue.Place = gap.Location
@@ -532,7 +534,7 @@ func issuesForCheck(check Result) []Issue {
 			source = "deepseek"
 		}
 		issue := Issue{RuleID: check.RuleID, Code: finding.Code, Field: finding.Field,
-			CheckKey: finding.CheckKey, FindingType: finding.FindingType, Expected: finding.Expected,
+			CheckKey: finding.CheckKey, publicationScope: finding.AuditScope, FindingType: finding.FindingType, Expected: finding.Expected,
 			Actual: finding.Actual, Wrong: finding.Wrong, Correct: finding.Correct,
 			Subject: finding.Subject, Place: finding.Place, Kind: kind, Status: status, Message: finding.Text,
 			Source: source, Evidence: finding.Evidence}

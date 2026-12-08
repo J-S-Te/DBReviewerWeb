@@ -148,11 +148,42 @@ func sameTerminalIssueOccurrence(first, second Issue) bool {
 	if !compatibleTerminalIssueLabels(first, second) {
 		return false
 	}
+	if first.Status == "pending" && second.Status == "pending" &&
+		!compatibleIssueLabel(issuePublicationCheckpointID(first), issuePublicationCheckpointID(second)) {
+		return false
+	}
+	if first.Status == "confirmed" && second.Status == "confirmed" &&
+		cmp.Or(first.Field, first.CheckKey) != "" && cmp.Or(second.Field, second.CheckKey) != "" {
+		// 同格可以支持格式、实值冲突等多个互不相同的失败事实。
+		if sameAuditIssueFact(first, second, true) {
+			return true
+		}
+		if !sameTerminalStorageLocation(first, second) {
+			return false
+		}
+	}
 	if len(first.Evidence) == 0 || len(second.Evidence) == 0 {
 		return len(first.Evidence) == 0 && len(second.Evidence) == 0
 	}
 	return issueEvidenceMatches(first.Evidence, second.Evidence, false) &&
 		issueEvidenceMatches(second.Evidence, first.Evidence, false)
+}
+
+// sameTerminalStorageLocation 用途 识别终审对存储位置说明缺失的既有跨阶段复述。
+// 参数 first、second 为同字段的两条已确认结论。
+// 返回值 两条均只把未明确存储位置作为主核验事项时为真，实际范围仍由调用方核对。
+func sameTerminalStorageLocation(first, second Issue) bool {
+	for _, issue := range []Issue{first, second} {
+		if issue.RuleID != carriedDataRuleID || issue.Field != dataStorageField ||
+			issue.FindingType != "" || strings.Contains(issue.Message, "不一致") {
+			return false
+		}
+		message, _, _ := strings.Cut(issue.Message, "。")
+		if !strings.Contains(message, "存储位置") || !containsOne(message, []string{"不明确", "未明确"}) {
+			return false
+		}
+	}
+	return true
 }
 
 // mergeIssueFacts 用途 合并同一终审主题的复述，优先采用确认结论和简明说明。

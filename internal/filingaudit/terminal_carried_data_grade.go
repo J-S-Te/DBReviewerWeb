@@ -21,11 +21,7 @@ func reconcileTerminalCarriedDataGrades(check *Result, docs []Document) {
 	if check.RuleID == carriedDataRuleID {
 		proven = localCarriedGradeConflicts(docs)
 	} else {
-		for _, doc := range docs {
-			if finding := carriedFinalGradeFinding(doc); finding.Kind != "" {
-				proven = append(proven, finding)
-			}
-		}
+		proven = carriedFinalGradeFindings(docs)
 	}
 	clearTerminalCarriedGradeClaims(check)
 	if len(proven) == 0 {

@@ -8,7 +8,7 @@ import type { Attachment, FilingAuditCoverage, FilingAuditIssue, FilingIssueDeci
   FilingReviewStatus, FilingRuleCheck, FilingRuleEvidence, FilingRuleReview } from '../lib/domain'
 import { activateFilingEvidence, canPreviewWord, filingReviewRuleId, groupTopologyCitations, issueInReviewScope,
   issueReviewCitations, reviewRows, sameFilingCitationPosition, scopedFilingReviewCoverage, wordEvidenceTarget, wordParagraphKey, type WordEvidenceTarget } from '../lib/filingReviewEvidence'
-import { buildFilingReviewDownload, filingReviewPublication } from '../lib/filingReviewExport'
+import { buildFilingReviewDownload, filingReviewPublication, hasSavedFilingRuleReview } from '../lib/filingReviewExport'
 import { useFilingAuditIssues } from '../lib/useFilingAuditIssues'
 import FilingIssueCard from './FilingIssueCard.vue'
 import FilingReviewCitation from './FilingReviewCitation.vue'
@@ -100,7 +100,9 @@ const hasUnsaved = computed(() => unsavedCount.value > 0 || saving.value)
 const canDownload = computed(() => !loading.value && !issuesLoading.value && !saving.value &&
   !failure.value && !issueFailure.value && !pendingMaterial.value && Boolean(
     publication.value.visibleIssues.length || publication.value.attention.length || passedCount.value ||
-    scopedRows.value.some(({ item, check }) => item.review || check) || !activeScope.value && form.value?.legacyIdentityReview,
+    publication.value.cards.some(({ row }) => hasSavedFilingRuleReview(row?.item.review)) ||
+    [...publication.value.summaries.values()].some(summary => summary.show) ||
+    !activeScope.value && form.value?.legacyIdentityReview,
   ))
 const downloadFailure = ref('')
 const topologyComparisonLabels = { matched: '已核对', different: '不一致', pending: '待核实' }
@@ -762,7 +764,7 @@ onBeforeUnmount(() => {
                       <h4>{{ title }}</h4>
                       <span v-if="item && dirty(item)" class="review-unsaved">{{ item.draft.saving ? '保存中' : '未保存' }}</span>
                     </div>
-                    <div v-if="item?.review" class="review-record">
+                    <div v-if="item?.review && hasSavedFilingRuleReview(item.review)" class="review-record">
                       <strong>已保存 · {{ reviewLabels[item.review.status] }}</strong>
                       <span>{{ item.review.reviewer }} · {{ formatTime(item.review.reviewedAt) }}</span>
                     </div>

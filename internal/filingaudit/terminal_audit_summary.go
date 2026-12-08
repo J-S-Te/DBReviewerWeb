@@ -29,6 +29,7 @@ func ReconcileTerminalAuditSummary(checks []Result, coverage *Coverage, docs []D
 			publishTerminalReceipt(check, receipt)
 		}
 	}
+	settleCoverageCheckpoints(coverage, materialObjectKeys(docs))
 	blockUncoveredRulePasses(checks, coverage)
 }
 

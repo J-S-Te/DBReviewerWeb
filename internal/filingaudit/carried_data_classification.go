@@ -234,39 +234,100 @@ func localCarriedGradeConflicts(docs []Document) []reviewFinding {
 	return findings
 }
 
-// carriedFinalGradeFinding 用途 按本项目预审规则核对同件实际数据分级和实填最终保护等级。
-// 参数 doc 为具有唯一对象范围的备案表或定级报告。
-// 返回值 有可核原文的最终等级下限缺陷，证据不足或达到下限时为空。
-func carriedFinalGradeFinding(doc Document) reviewFinding {
+type carriedFloorMaterial struct {
+	level    int
+	grade    Evidence
+	readings []carriedGradeReading
+}
+
+// carriedFinalGradeFindings 用途 根据同对象一侧确认的数据分类及任一侧的实填最终等级核对预审下限。
+// 参数 docs 为本次审核读取的附件及其物理拆分范围。
+// 返回值 有可核原文的等级下限缺陷，跨材料证据只允许来自已配对的同一个对象。
+func carriedFinalGradeFindings(docs []Document) []reviewFinding {
+	forms, reports := splitFormReports(docs)
+	materials := make(map[materialKey]carriedFloorMaterial)
+	for _, doc := range docs {
+		materials[doc.materialKey()] = readCarriedFloorMaterial(doc)
+	}
+	peers := make(map[materialKey]Document)
+	for _, filing := range forms {
+		design := semanticPairedReport(filing, forms, reports)
+		if len(forms) == 1 && len(reports) == 1 && sameDateComparisonObject(filing, reports[0]) &&
+			separateMaterialSources(filing.evidenceAt("", ""), reports[0].evidenceAt("", "")) {
+			design = reports[0]
+		}
+		if design.Kind == report {
+			peers[filing.materialKey()] = design
+			peers[design.materialKey()] = filing
+		}
+	}
+
+	var findings []reviewFinding
+	for _, doc := range docs {
+		material := materials[doc.materialKey()]
+		peer := peers[doc.materialKey()]
+		other := materials[peer.materialKey()]
+		if item := carriedFloorFindingFor(doc.Kind, doc.Kind, material, material); item.Kind != "" {
+			findings = append(findings, item)
+		} else if item := carriedFloorFindingFor(doc.Kind, peer.Kind, material, other); item.Kind != "" {
+			findings = append(findings, item)
+		}
+	}
+	return findings
+}
+
+// readCarriedFloorMaterial 用途 提取单一对象范围内，能回到原件的数据分级和最终等级。
+// 参数 doc 为一份备案表或报告的已解析范围。
+// 返回值 可用于确定性等级下限计算的实填值及坐标。
+func readCarriedFloorMaterial(doc Document) carriedFloorMaterial {
 	if doc.UnreadableReason != "" || semanticSingleObject(doc).unresolved {
-		return reviewFinding{}
+		return carriedFloorMaterial{}
 	}
-	counts, _ := valuesFor(reportedLevelFields(doc)["current_count"], objectCountValue)
+	fields := reportedLevelFields(doc)
+	counts, _ := valuesFor(fields["current_count"], objectCountValue)
 	if len(counts) > 1 || len(counts) == 1 && counts[0] != "1" {
-		return reviewFinding{}
+		return carriedFloorMaterial{}
 	}
-	var grade, dataSource, gradeSource, code string
+	var result carriedFloorMaterial
+	var grade string
 	var gradeRef Evidence
-	var readings []carriedGradeReading
 	switch doc.Kind {
 	case form:
 		if len(filingSubcheckTables(doc, 2)) > 1 {
-			return reviewFinding{}
+			return result
 		}
-		grade, gradeRef = uniqueProtectionGrade(reportedLevelFields(doc)["level"])
-		readings = formCarriedGradeReadings(doc)
-		dataSource, gradeSource, code = "备案表表六 02", "备案表表三 03", "表三"
+		grade, gradeRef = uniqueProtectionGrade(fields["level"])
+		result.readings = formCarriedGradeReadings(doc)
 	case report:
 		grade, gradeRef = carriedReportFinalGrade(doc)
-		readings = reportCarriedGradeReadings(doc)
-		dataSource, gradeSource, code = "定级报告 R04", "定级报告 R14", "R14"
+		result.readings = reportCarriedGradeReadings(doc)
 	}
-	level, _ := strconv.Atoi(grade)
-	end, anchored := semanticOriginalAnchor(doc, gradeRef)
-	if level == 0 || !anchored {
+	if anchor, ok := semanticOriginalAnchor(doc, gradeRef); ok {
+		result.level, _ = strconv.Atoi(grade)
+		result.grade = anchor
+	}
+	return result
+}
+
+// carriedFloorFindingFor 用途 用两处实际原文构造等级下限结论。
+// 参数 dataKind、gradeKind 为来源类型，data、grade 分别提供分类数据及实填等级。
+// 返回值 有证据表明等级低于下限时的明确缺陷。
+func carriedFloorFindingFor(dataKind, gradeKind string, data, grade carriedFloorMaterial) reviewFinding {
+	if grade.level == 0 || len(data.readings) == 0 {
 		return reviewFinding{}
 	}
-	return carriedFloorDefect(level, end, dataSource, gradeSource, code, readings)
+	dataSource, gradeSource, code := "定级报告 R04", "定级报告 R14", "R14"
+	if dataKind == form {
+		dataSource = "备案表表六 02"
+	}
+	if gradeKind == form {
+		gradeSource, code = "备案表表三 03", "表三"
+	}
+	item := carriedFloorDefect(grade.level, grade.grade, dataSource, gradeSource, code, data.readings)
+	if item.Kind != "" && dataKind != gradeKind {
+		item.Kind = "cross_defect"
+	}
+	return item
 }
 
 // carriedReportFinalGrade 用途 从已识别的 R14 结论取得唯一的实际最终等级。
