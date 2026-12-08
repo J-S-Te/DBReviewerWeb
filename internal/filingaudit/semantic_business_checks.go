@@ -64,20 +64,25 @@ func semanticMissingReportDates(doc Document) (AuditSubcheck, bool) {
 	return AuditSubcheck{}, false
 }
 
-// semanticConstructionMissing 用途 在完整 R01 只有预计上线记载时判定建设年月缺项。
+// semanticConstructionMissing 用途 在完整 R01 只记载预计或实际上线时间时确认建设年月缺项。
 // 参数 doc 为当前对象的完整报告。
-// 返回值 预计上线原句和模板缺项回执，其他时间说法不够明确时交原流程核查。
+// 返回值 上线原句和带证据的缺项回执，存疑时交原流程核查。
 func semanticConstructionMissing(doc Document) (AuditSubcheck, bool) {
 	if !completeWordAuditReport(doc) || !slices.Contains(semanticSectionCodes(doc), "R02") ||
 		slices.ContainsFunc(doc.Lines, func(line Line) bool { return reportConstructionMention.MatchString(line.Text) }) {
 		return AuditSubcheck{}, false
 	}
 	_, _, ref, ok := reportCommissionWindow(doc)
+	timeKind := "预计上线时间"
+	if !ok {
+		_, ref, ok = reportRecordedCommissionMonth(doc)
+		timeKind = "实际上线时间"
+	}
 	if !ok {
 		return AuditSubcheck{}, false
 	}
 	return semanticReportMissing(doc, "responsible_entity", "report_construction_month", "报告建设年月", "R01-01",
-		"定级报告 R01 仅写明预计上线时间，缺失系统建设年月，请补充。", ref), true
+		"定级报告 R01 仅写明"+timeKind+"，缺失系统建设年月，请补充。", ref), true
 }
 
 // completeWordAuditReport 用途 确认可以判断 Word 报告的正文缺项。

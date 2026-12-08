@@ -139,7 +139,7 @@ func compareCoreField(item *AuditSubcheck, field semanticCoreField, formDoc, rep
 	}
 	if field.key == "core_commission_date" && right == "" {
 		name, _ := uniqueSemanticCoreValue(formDoc, coreObjectNames(formDoc), dateObjectName)
-		if planned, ok := matchingPlannedCommission(formDoc, reportDoc, name); ok {
+		if planned, ok := matchingCommissionWindow(formDoc, reportDoc, name); ok {
 			item.Status, item.Message, item.Evidence = "checked", planned.statement, planned.finding.Evidence
 			return
 		}

@@ -71,7 +71,7 @@ func localSemanticReceipt(spec checkpointRegistration, object semanticObject) (s
 			return semanticReceipt{}, false
 		}
 		name, _ := uniqueSemanticCoreValue(object.documents[0], coreObjectNames(object.documents[0]), comparable)
-		if found, ok := matchingPlannedCommission(object.documents[0], doc, name); ok {
+		if found, ok := matchingCommissionWindow(object.documents[0], doc, name); ok {
 			refs, message = found.finding.Evidence, found.statement
 		}
 	default:

@@ -34,6 +34,7 @@ let requests = new AbortController()
 const attachmentId = ref('')
 const showAll = ref(false)
 const showPassedReview = ref(false)
+const showNotApplicableReview = ref(false)
 const target = shallowRef<WordEvidenceTarget>()
 const focusedSource = computed(() => props.focusEvidence && wordEvidenceTarget(props.focusEvidence, props.attachments, props.focusReviewRange))
 const activeAttachment = computed(() => props.attachments.find(file => file.id === attachmentId.value) ??
@@ -86,8 +87,19 @@ const cards = computed(() => publication.value.cards.map(card => {
   }
 }))
 const hiddenPassedCount = computed(() => cards.value.filter(({ passedOnly }) => passedOnly).length)
-const rows = computed(() => cards.value.filter(({ passedOnly, item }) =>
-  !passedOnly || showPassedReview.value || item && (dirty(item) || item.draft.saving || item.draft.failure)))
+const visibleCards = computed(() => cards.value.filter(({ passedOnly, item }) =>
+  !passedOnly || showPassedReview.value || item && hasRuleDraft(item)))
+const notApplicableRows = computed(() => visibleCards.value.filter(({ notApplicableOnly, item }) =>
+  notApplicableOnly && (showNotApplicableReview.value || !item || !hasRuleDraft(item))))
+const rows = computed(() => {
+  const collapsed = new Set(notApplicableRows.value)
+  return visibleCards.value.filter(card => !collapsed.has(card))
+    .sort((left, right) => left.priority - right.priority)
+})
+const cardGroups = computed(() => [
+  { tag: 'div', cards: rows.value, disclosure: false },
+  { tag: 'details', cards: notApplicableRows.value, disclosure: true },
+].filter(group => group.cards.length))
 const scopeKey = computed(() => showAll.value ? 'all' : 'attachment:' + (activeAttachment.value?.id ?? ''))
 const positions = new Map<string, ReviewPosition>()
 const issueRemarks = ref<Record<string, string>>({})
@@ -110,7 +122,7 @@ const reviewedCount = computed(() => form.value?.items.filter(item => item.revie
 const selection = shallowRef<{ rule: string; index: number; issueId?: string; evidence: FilingRuleEvidence }>()
 const workspace = ref<HTMLElement>()
 const commentPane = ref<HTMLElement>()
-const commentList = ref<HTMLOListElement>()
+const commentList = ref<HTMLElement>()
 const linkedAnchors = shallowRef<ReadonlySet<string>>(new Set())
 const activeIndex = computed(() => form.value?.items.findIndex(item => item.ruleId === selection.value?.rule) ?? -1)
 let frame = 0
@@ -330,9 +342,14 @@ function restorePosition(preferred?: ReviewPosition, fallback?: ReviewPosition) 
 /**
  * 用途 在窄屏上从文档回到正在核对的审核项依据。
  * 参数 无。
- * 返回值 无。
+ * 返回值 必要时展开折叠区域后定位引文的异步任务。
  */
-function returnToCitation() {
+async function returnToCitation() {
+  const rule = selection.value?.rule
+  if (!showNotApplicableReview.value && notApplicableRows.value.some(card => card.ruleId === rule)) {
+    showNotApplicableReview.value = true
+    await nextTick()
+  }
   const button = workspace.value?.querySelector<HTMLElement>('[data-current-citation]')
   button?.focus({ preventScroll: true })
   button?.scrollIntoView({ block: 'center' })
@@ -479,6 +496,25 @@ function matchesReview(draft: Draft, review?: FilingRuleReview) {
 }
 
 /**
+ * 用途 保持正在编辑、保存或需重试的人工意见可见。
+ * 参数 item 为绑定人工审核草稿的规则。
+ * 返回值 当前项还有需继续处理的人工修改时为真。
+ */
+function hasRuleDraft(item: Row) {
+  return Boolean(dirty(item) || item.draft.saving || item.draft.failure)
+}
+
+/**
+ * 用途 同步不适用项折叠状态，收起时把尚未办结的人工草稿留在主列表。
+ * 参数 event 为不适用项原生折叠区域发出的切换事件。
+ * 返回值 无。
+ */
+function toggleNotApplicable(event: Event) {
+  const details = event.currentTarget as HTMLDetailsElement
+  showNotApplicableReview.value = details.open
+}
+
+/**
  * 用途 判断当前项是否有待保存的审核修改。
  * 参数 item 是服务端当前保存的审核。
  * 返回值 结论或备注与保存值不同时为真。
@@ -580,7 +616,7 @@ watch(() => [props.path, props.revision] as const, ([path], before) => {
   if (path !== before?.[0]) {
     form.value = pendingMaterial.value = undefined
     attachmentId.value = ''
-    showAll.value = showPassedReview.value = false
+    showAll.value = showPassedReview.value = showNotApplicableReview.value = false
     positions.clear()
     if (commentPane.value) commentPane.value.scrollTop = 0
   }
@@ -602,7 +638,7 @@ watch(focusedSource, (source, previous) => {
   clearCitation()
   void openEvidence(source)
 }, { immediate: true })
-watch(rows, queueHighlights, { flush: 'post' })
+watch(cardGroups, queueHighlights, { flush: 'post' })
 watch(commentList, (list, previous) => {
   if (previous) resize?.unobserve(previous)
   if (list) resize?.observe(list)
@@ -725,8 +761,149 @@ onBeforeUnmount(() => {
             逐条问题暂未载入，当前保留规则级原文。
             <button type="button" class="text-action" :disabled="issuesLoading" @click="reloadIssues">重试</button>
           </p>
-          <p v-else-if="form && jobId && rows.length && !issuesLoading && !issuesAvailable && !auditIssues.length"
+          <p v-else-if="form && jobId && cardGroups.length && !issuesLoading && !issuesAvailable && !auditIssues.length"
             class="review-empty muted" role="status">该历史批次仅有规则级结论与参考原文。</p>
+          <p v-if="form && !cardGroups.length && !passedCount && !issuesLoading"
+            class="review-empty muted" role="status">当前附件暂无关联的审核批注。</p>
+          <div v-if="cardGroups.length" ref="commentList">
+            <component v-for="group in cardGroups" :is="group.tag" :key="group.tag"
+              :class="{ 'review-item review-not-applicable': group.disclosure }"
+              :open="group.disclosure ? showNotApplicableReview : undefined" @toggle.self="toggleNotApplicable">
+              <summary v-if="group.disclosure">不适用项 · {{ group.cards.length }} 项</summary>
+              <ol class="review-items">
+                <li v-for="{
+                  ruleId, title, item, check, evidenceGroups, issues, attention, showSummary, summaryMessage, notApplicableOnly,
+                } in group.cards" :key="ruleId" class="review-item" :data-review-item="ruleId">
+                  <div class="review-row">
+                    <div class="review-main">
+                      <div class="review-rule">
+                        <div class="review-card-heading">
+                          <h4>{{ title }}</h4>
+                          <span v-if="item && dirty(item)" class="review-unsaved">{{ item.draft.saving ? '保存中' : '未保存' }}</span>
+                        </div>
+                        <div v-if="item?.review && hasSavedFilingRuleReview(item.review)" class="review-record">
+                          <strong>已保存 · {{ reviewLabels[item.review.status] }}</strong>
+                          <span>{{ item.review.reviewer }} · {{ formatTime(item.review.reviewedAt) }}</span>
+                        </div>
+                        <details v-if="item" class="review-rule-details">
+                          <summary>查看审核规则</summary>
+                          <p class="muted">{{ item.method }}</p>
+                        </details>
+                      </div>
+                      <div class="review-rule-result">
+                        <strong v-if="check && (showSummary || notApplicableOnly && !attention.length)"
+                          class="review-status" :data-status="check.status">
+                          {{ source === 'deepseek' ? 'AI 规则级预审' : '规则预审' }} · {{ checkLabels[check.status] }}
+                        </strong>
+                        <strong v-else-if="!check && !issues.length && !attention.length" class="review-status muted">待预审</strong>
+                        <ol v-if="issues.length" class="review-issue-cards" aria-label="本规则逐条复核事项">
+                          <li v-for="issue in issues" :key="issue.issueId">
+                            <FilingIssueCard :issue="issue" :review="reviewIssue" :remark="issueRemarks[issue.issueId] ?? ''"
+                              :locate="canLocateIssue(issue) ? () => locateIssue(ruleId, issue) : undefined"
+                              :disabled="!canReviewIssues || loading || issuesLoading || Boolean(pendingMaterial) || issueSaves.has(issue.issueId)"
+                              @update:remark="editIssueRemark(issue.issueId, $event)">
+                              <template #evidence>
+                                <ul v-if="issue.evidence?.length || issue.reviewLocations?.length" class="review-evidence" aria-label="本条原文定位">
+                                  <li v-for="({ evidence, label, reviewRange }, index) in issueReviewCitations(issue)" :key="index">
+                                    <FilingReviewCitation :evidence="evidence" :paragraph="citationParagraph(evidence)"
+                                      :label="label" :review-range="reviewRange"
+                                      :accessible="attachments.some(file => file.id === evidence.attachmentId)"
+                                      :active="selection?.issueId === issue.issueId && selection?.index === index"
+                                      :unavailable="!target" @select="selectEvidence(ruleId, index, evidence, issue.issueId, reviewRange)" />
+                                  </li>
+                                </ul>
+                                <p v-else class="review-no-anchor muted">
+                                  {{ evidenceGroups.length ? '原件位置待确认，可查看本规则参考原文。' : '原件位置待确认。' }}
+                                </p>
+                              </template>
+                            </FilingIssueCard>
+                          </li>
+                        </ol>
+                        <ul v-if="attention.length" class="review-evidence" aria-label="待核及其他子项回执">
+                          <li v-for="(entry, entryIndex) in attention" :key="entryIndex">
+                            <strong>{{ [entry.label, entry.status ? executionLabels[entry.status] : '待核实'].filter(Boolean).join(' · ') }}</strong>
+                            <p v-if="entry.message">{{ entry.message }}</p>
+                            <ul v-if="entry.evidence.length" class="review-evidence">
+                              <li v-for="(evidence, index) in entry.evidence" :key="index">
+                                <FilingReviewCitation :evidence="evidence" :paragraph="citationParagraph(evidence)"
+                                  :accessible="attachments.some(file => file.id === evidence.attachmentId)"
+                                  :active="selection?.issueId === 'attention:' + ruleId + ':' + entryIndex && selection?.index === index"
+                                  :unavailable="!target" :review-range="!evidence.quote"
+                                  @select="selectEvidence(ruleId, index, evidence, 'attention:' + ruleId + ':' + entryIndex, !evidence.quote)" />
+                              </li>
+                            </ul>
+                          </li>
+                        </ul>
+                        <details v-if="check && showSummary && issues.length" class="review-rule-details">
+                          <summary>查看原审核说明</summary>
+                          <p class="review-original-message">{{ summaryMessage }}</p>
+                        </details>
+                        <FilingReviewMessage v-else-if="check && showSummary" :message="summaryMessage" :status="check.status" />
+                        <details v-if="evidenceGroups.length" class="review-rule-details" :open="!issues.length">
+                          <summary>本规则参考原文</summary>
+                          <div v-for="({ comparison, citations }, groupIndex) in evidenceGroups" :key="groupIndex">
+                            <p v-if="comparison">
+                              <strong>{{ topologyComparisonLabels[comparison.status] }} · {{ comparison.subject }}</strong>
+                              <span> {{ comparison.message }}</span>
+                            </p>
+                            <ul class="review-evidence" :aria-label="comparison ? comparison.subject + '图文依据' : '规则参考原文'">
+                              <li v-for="{ evidence, index } in citations" :key="index">
+                                <FilingReviewCitation :evidence="evidence" :paragraph="citationParagraph(evidence)"
+                                  :label="comparison && (evidence.kind === 'image' ? '拓扑图' : '报告正文')"
+                                  :accessible="attachments.some(file => file.id === evidence.attachmentId)"
+                                  :active="!selection?.issueId && selection?.rule === ruleId && selection?.index === index"
+                                  :unavailable="!target" @select="selectEvidence(ruleId, index, evidence)" />
+                              </li>
+                            </ul>
+                          </div>
+                        </details>
+                      </div>
+                    </div>
+                    <div v-if="item" class="review-input">
+                      <div v-if="reviewConflict(item) && !pendingMaterial" class="review-conflict">
+                        <p role="alert">该项审核意见已更新。请核对最新意见与你的草稿。</p>
+                        <div class="review-conflict-comparison">
+                          <div>
+                            <strong>最新已保存 · {{ reviewLabels[item.review?.status ?? 'pending'] }}</strong>
+                            <p>{{ item.review?.remark || '无备注' }}</p>
+                          </div>
+                          <div>
+                            <strong>我的草稿 · {{ reviewLabels[item.draft.status] }}</strong>
+                            <p>{{ item.draft.remark || '无备注' }}</p>
+                          </div>
+                        </div>
+                        <div class="review-save">
+                          <button type="button" class="button neutral small" :disabled="loading"
+                            @click="resolveReviewConflict(item, false)">采用已保存意见</button>
+                          <button type="button" class="button neutral small" :disabled="loading"
+                            @click="resolveReviewConflict(item, true)">保留我的草稿</button>
+                        </div>
+                      </div>
+                      <label>
+                        <span>人工审核</span>
+                        <select v-model="item.draft.status" :disabled="item.draft.saving || !!pendingMaterial">
+                          <option value="pending">未审核</option>
+                          <option value="pass">通过</option>
+                          <option value="fail">不通过</option>
+                        </select>
+                      </label>
+                      <label>
+                        <span>人工备注</span>
+                        <textarea v-model="item.draft.remark" rows="2" maxlength="2000"
+                          :disabled="item.draft.saving" :readonly="!!pendingMaterial" />
+                      </label>
+                      <div class="review-save">
+                        <button type="button" class="button neutral small"
+                          :disabled="loading || !!pendingMaterial || item.draft.saving || !dirty(item) || reviewConflict(item)"
+                          @click="save(item)">{{ item.draft.saving ? '保存中' : '保存本项' }}</button>
+                      </div>
+                      <p v-if="item.draft.failure" class="form-message error-message" role="alert">{{ item.draft.failure }}</p>
+                    </div>
+                  </div>
+                </li>
+              </ol>
+            </component>
+          </div>
           <details v-if="passedCount || hiddenPassedCount" class="review-item review-passed">
             <summary>{{ passedCount ? '已通过项 · ' + passedCount + ' 项' : '补充规则人工审核' }}</summary>
             <details v-for="group in publication.passedGroups" :key="group.ruleId" class="review-rule-details">
@@ -752,138 +929,6 @@ onBeforeUnmount(() => {
               {{ showPassedReview ? '隐藏已通过项的人工审核' : '补充已通过项的人工审核' }}
             </button>
           </details>
-          <p v-if="form && !rows.length && !passedCount && !issuesLoading"
-            class="review-empty muted" role="status">当前附件暂无关联的审核批注。</p>
-          <ol v-if="rows.length" ref="commentList" class="review-items">
-            <li v-for="{ ruleId, title, item, check, evidenceGroups, issues, attention, showSummary, summaryMessage } in rows"
-              :key="ruleId" class="review-item" :data-review-item="ruleId">
-              <div class="review-row">
-                <div class="review-main">
-                  <div class="review-rule">
-                    <div class="review-card-heading">
-                      <h4>{{ title }}</h4>
-                      <span v-if="item && dirty(item)" class="review-unsaved">{{ item.draft.saving ? '保存中' : '未保存' }}</span>
-                    </div>
-                    <div v-if="item?.review && hasSavedFilingRuleReview(item.review)" class="review-record">
-                      <strong>已保存 · {{ reviewLabels[item.review.status] }}</strong>
-                      <span>{{ item.review.reviewer }} · {{ formatTime(item.review.reviewedAt) }}</span>
-                    </div>
-                    <details v-if="item" class="review-rule-details">
-                      <summary>查看审核规则</summary>
-                      <p class="muted">{{ item.method }}</p>
-                    </details>
-                  </div>
-                  <div class="review-rule-result">
-                    <strong v-if="check && showSummary" class="review-status" :data-status="check.status">
-                      {{ source === 'deepseek' ? 'AI 规则级预审' : '规则预审' }} · {{ checkLabels[check.status] }}
-                    </strong>
-                    <strong v-else-if="!check && !issues.length && !attention.length" class="review-status muted">待预审</strong>
-                    <ol v-if="issues.length" class="review-issue-cards" aria-label="本规则逐条复核事项">
-                      <li v-for="issue in issues" :key="issue.issueId">
-                        <FilingIssueCard :issue="issue" :review="reviewIssue" :remark="issueRemarks[issue.issueId] ?? ''"
-                          :locate="canLocateIssue(issue) ? () => locateIssue(ruleId, issue) : undefined"
-                          :disabled="!canReviewIssues || loading || issuesLoading || Boolean(pendingMaterial) || issueSaves.has(issue.issueId)"
-                          @update:remark="editIssueRemark(issue.issueId, $event)">
-                          <template #evidence>
-                            <ul v-if="issue.evidence?.length || issue.reviewLocations?.length" class="review-evidence" aria-label="本条原文定位">
-                              <li v-for="({ evidence, label, reviewRange }, index) in issueReviewCitations(issue)" :key="index">
-                                <FilingReviewCitation :evidence="evidence" :paragraph="citationParagraph(evidence)"
-                                  :label="label" :review-range="reviewRange"
-                                  :accessible="attachments.some(file => file.id === evidence.attachmentId)"
-                                  :active="selection?.issueId === issue.issueId && selection?.index === index"
-                                  :unavailable="!target" @select="selectEvidence(ruleId, index, evidence, issue.issueId, reviewRange)" />
-                              </li>
-                            </ul>
-                            <p v-else class="review-no-anchor muted">
-                              {{ evidenceGroups.length ? '原件位置待确认，可查看本规则参考原文。' : '原件位置待确认。' }}
-                            </p>
-                          </template>
-                        </FilingIssueCard>
-                      </li>
-                    </ol>
-                    <ul v-if="attention.length" class="review-evidence" aria-label="待核及其他子项回执">
-                      <li v-for="(entry, entryIndex) in attention" :key="entryIndex">
-                        <strong>{{ [entry.label, entry.status ? executionLabels[entry.status] : '待核实'].filter(Boolean).join(' · ') }}</strong>
-                        <p v-if="entry.message">{{ entry.message }}</p>
-                        <ul v-if="entry.evidence.length" class="review-evidence">
-                          <li v-for="(evidence, index) in entry.evidence" :key="index">
-                            <FilingReviewCitation :evidence="evidence" :paragraph="citationParagraph(evidence)"
-                              :accessible="attachments.some(file => file.id === evidence.attachmentId)"
-                              :active="selection?.issueId === 'attention:' + ruleId + ':' + entryIndex && selection?.index === index"
-                              :unavailable="!target" :review-range="!evidence.quote"
-                              @select="selectEvidence(ruleId, index, evidence, 'attention:' + ruleId + ':' + entryIndex, !evidence.quote)" />
-                          </li>
-                        </ul>
-                      </li>
-                    </ul>
-                    <details v-if="check && showSummary && issues.length" class="review-rule-details">
-                      <summary>查看原审核说明</summary>
-                      <p class="review-original-message">{{ summaryMessage }}</p>
-                    </details>
-                    <FilingReviewMessage v-else-if="check && showSummary" :message="summaryMessage" :status="check.status" />
-                    <details v-if="evidenceGroups.length" class="review-rule-details" :open="!issues.length">
-                      <summary>本规则参考原文</summary>
-                      <div v-for="({ comparison, citations }, groupIndex) in evidenceGroups" :key="groupIndex">
-                        <p v-if="comparison">
-                          <strong>{{ topologyComparisonLabels[comparison.status] }} · {{ comparison.subject }}</strong>
-                          <span> {{ comparison.message }}</span>
-                        </p>
-                        <ul class="review-evidence" :aria-label="comparison ? comparison.subject + '图文依据' : '规则参考原文'">
-                          <li v-for="{ evidence, index } in citations" :key="index">
-                            <FilingReviewCitation :evidence="evidence" :paragraph="citationParagraph(evidence)"
-                              :label="comparison && (evidence.kind === 'image' ? '拓扑图' : '报告正文')"
-                              :accessible="attachments.some(file => file.id === evidence.attachmentId)"
-                              :active="!selection?.issueId && selection?.rule === ruleId && selection?.index === index"
-                              :unavailable="!target" @select="selectEvidence(ruleId, index, evidence)" />
-                          </li>
-                        </ul>
-                      </div>
-                    </details>
-                  </div>
-                </div>
-                <div v-if="item" class="review-input">
-                  <div v-if="reviewConflict(item) && !pendingMaterial" class="review-conflict">
-                    <p role="alert">该项审核意见已更新。请核对最新意见与你的草稿。</p>
-                    <div class="review-conflict-comparison">
-                      <div>
-                        <strong>最新已保存 · {{ reviewLabels[item.review?.status ?? 'pending'] }}</strong>
-                        <p>{{ item.review?.remark || '无备注' }}</p>
-                      </div>
-                      <div>
-                        <strong>我的草稿 · {{ reviewLabels[item.draft.status] }}</strong>
-                        <p>{{ item.draft.remark || '无备注' }}</p>
-                      </div>
-                    </div>
-                    <div class="review-save">
-                      <button type="button" class="button neutral small" :disabled="loading"
-                        @click="resolveReviewConflict(item, false)">采用已保存意见</button>
-                      <button type="button" class="button neutral small" :disabled="loading"
-                        @click="resolveReviewConflict(item, true)">保留我的草稿</button>
-                    </div>
-                  </div>
-                  <label>
-                    <span>人工审核</span>
-                    <select v-model="item.draft.status" :disabled="item.draft.saving || !!pendingMaterial">
-                      <option value="pending">未审核</option>
-                      <option value="pass">通过</option>
-                      <option value="fail">不通过</option>
-                    </select>
-                  </label>
-                  <label>
-                    <span>人工备注</span>
-                    <textarea v-model="item.draft.remark" rows="2" maxlength="2000"
-                      :disabled="item.draft.saving" :readonly="!!pendingMaterial" />
-                  </label>
-                  <div class="review-save">
-                    <button type="button" class="button neutral small"
-                      :disabled="loading || !!pendingMaterial || item.draft.saving || !dirty(item) || reviewConflict(item)"
-                      @click="save(item)">{{ item.draft.saving ? '保存中' : '保存本项' }}</button>
-                  </div>
-                  <p v-if="item.draft.failure" class="form-message error-message" role="alert">{{ item.draft.failure }}</p>
-                </div>
-              </div>
-            </li>
-          </ol>
         </div>
       </section>
     </div>
@@ -932,7 +977,7 @@ onBeforeUnmount(() => {
 .review-item { min-width: 0; padding: .9rem 1rem; background: var(--surface, #fff);
   border: 1px solid var(--review-border); border-radius: 11px; box-shadow: 0 2px 7px #1734590b; }
 .review-scope-notice { margin: 0; padding: .55rem .85rem; border-bottom: 1px solid var(--review-border); }
-.review-passed > summary { padding: .65rem .8rem; font-weight: 600; }
+.review-passed > summary, .review-not-applicable > summary { padding: .65rem .8rem; font-weight: 600; cursor: pointer; }
 .review-passed > details, .review-passed-action { margin: .45rem .8rem; }
 .review-item:has([data-current-citation]) { border-color: #80a7e4; box-shadow: inset 3px 0 #3771cd, 0 3px 12px #254b8720; }
 .review-row { display: grid; gap: .8rem; }

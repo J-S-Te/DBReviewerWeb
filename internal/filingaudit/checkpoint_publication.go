@@ -129,8 +129,16 @@ func settleCoverageCheckpoints(coverage *Coverage, owners objectEvidenceIndex) {
 			settled = append(settled, item)
 		}
 	}
+	interconnection := pairedInterconnectionScopes(settled, owners)
 	// 独立失败可以共用检查点，仍须拥有各自的事实和原件引文。
-	coverage.Subchecks = settled
+	coverage.Subchecks = slices.DeleteFunc(settled, func(item AuditSubcheck) bool {
+		return item.Status == "insufficient_evidence" && item.RuleID == "business_description" &&
+			item.Key == interconnectionConsistencyField && isFieldReceiptPlaceholder(item.Key, item.Message) &&
+			interconnection[item.target.materialKey()][item.ScopeKey] &&
+			!slices.ContainsFunc(item.Evidence, func(ref Evidence) bool {
+				return !interconnection[ref.materialKey()][item.ScopeKey]
+			})
+	})
 	priorities := make(map[string]int, len(settled))
 	for _, item := range settled {
 		if item.PublicationKey != "" && !item.partial {
@@ -148,8 +156,15 @@ func settlePublicationGaps(coverage *Coverage, owners objectEvidenceIndex, prior
 		return
 	}
 	original := len(coverage.Gaps)
+	interconnection := pairedInterconnectionScopes(coverage.Subchecks, owners)
 	coverage.Gaps = slices.DeleteFunc(coverage.Gaps, func(gap CoverageGap) bool {
-		return priorities[coveragePublicationKey(owners, gap)] > 0
+		if priorities[coveragePublicationKey(owners, gap)] > 0 {
+			return true
+		}
+		material := materialKey{gap.AttachmentID, gap.FileName, gap.ScopeID}
+		return gap.Kind == GapKindFieldUnverified && gap.SubcheckRuleID == "business_description" &&
+			gap.SubcheckKey == interconnectionConsistencyField && isFieldReceiptPlaceholder(gap.SubcheckKey, gap.Reason) &&
+			interconnection[material][gap.SubcheckScopeKey]
 	})
 	unexecuted := slices.ContainsFunc(coverage.RuleExecutions, func(item RuleExecution) bool {
 		return item.Status == "execution_failed"
