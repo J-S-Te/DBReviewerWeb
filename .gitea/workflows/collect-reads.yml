@@ -6,29 +6,50 @@ jobs:
   collect:
     runs-on: ubuntu-vm
     steps:
-      - name: Inspect direct-determinable pending evidence
+      - name: Analyze rerun after direct pending fixes
         shell: bash
         run: |
           set -euo pipefail
           pid=$(sudo -n systemctl show grade-business.service -p MainPID --value)
           dsn=$(sudo -n sh -c "tr '\\0' '\\n' < /proc/${pid}/environ | sed -n 's/^GRADE_BUSINESS_DSN=//p'")
-          echo "=== FLOW / CAPTION / DATES EVIDENCE ==="
+          echo "=== LATEST JOBS ==="
+          sudo -n psql "${dsn}" -At -F $'\t' -c "
+            SELECT p.id, c.system_name, p.status, p.created_at,
+              coalesce(jsonb_array_length(p.audit_coverage->'readGaps'),0),
+              coalesce(jsonb_array_length(p.audit_coverage->'contractGaps'),0)
+            FROM filing_prechecks p JOIN business_cases c ON c.id=p.filing_id
+            WHERE p.created_at > now() - interval '1 day'
+            ORDER BY p.created_at DESC LIMIT 8;"
+          echo "=== PENDING GROUPS ==="
+          sudo -n psql "${dsn}" -At -F $'\t' -c "
+            SELECT s->>'ruleId', s->>'key', count(*),
+              left(min(replace(s->>'message', E'\n', ' / ')),170),
+              max(jsonb_array_length(coalesce(s->'evidence','[]'::jsonb)))
+            FROM filing_prechecks p
+            CROSS JOIN LATERAL jsonb_array_elements(p.audit_coverage->'subchecks') AS s
+            WHERE p.created_at > now() - interval '1 day'
+              AND s->>'status'='insufficient_evidence'
+            GROUP BY 1,2 ORDER BY count(*) DESC LIMIT 40;"
+          echo "=== TARGET KEYS ==="
           sudo -n psql "${dsn}" -At -F $'\t' -c "
             SELECT p.id, c.system_name, s->>'key', s->>'status',
-              coalesce(e->>'location',''), left(coalesce(e->>'quote',''),160)
+              left(replace(s->>'message', E'\n', ' / '),180),
+              jsonb_array_length(coalesce(s->'evidence','[]'::jsonb))
             FROM filing_prechecks p
             JOIN business_cases c ON c.id=p.filing_id
             CROSS JOIN LATERAL jsonb_array_elements(p.audit_coverage->'subchecks') AS s
-            CROSS JOIN LATERAL jsonb_array_elements(coalesce(s->'evidence','[]'::jsonb)) AS e
-            WHERE p.created_at > now() - interval '2 days'
-              AND s->>'status'='insufficient_evidence'
-              AND s->>'key' IN ('filing_internal_data_flow','filing_data_caption','filing_form_dates','filing_interconnection','personal_count')
-            ORDER BY p.created_at DESC, s->>'key', e->>'location' LIMIT 200;"
-          echo "=== FLOW MESSAGE ==="
+            WHERE p.created_at > now() - interval '1 day'
+              AND s->>'key' IN ('filing_form_branch_monthly_growth','filing_form_branch_personal_count',
+                'filing_form_dates','filing_internal_data_flow','filing_data_caption',
+                'filing_interconnection','filing_form_branch_grading_09_status',
+                'core_commission_date','core_classification_date','core_signature_order')
+            ORDER BY p.created_at DESC, s->>'key' LIMIT 100;"
+          echo "=== POSITIVE ISSUES ==="
           sudo -n psql "${dsn}" -At -F $'\t' -c "
-            SELECT p.id, c.system_name, s->>'key', left(replace(s->>'message', E'\n', ' / '),300)
-            FROM filing_prechecks p JOIN business_cases c ON c.id=p.filing_id
-            CROSS JOIN LATERAL jsonb_array_elements(p.audit_coverage->'subchecks') AS s
-            WHERE p.created_at > now() - interval '2 days'
-              AND s->>'key'='filing_internal_data_flow'
-            ORDER BY p.created_at DESC LIMIT 30;"
+            SELECT p.id, r->>'ruleId', left(replace(i->>'message', E'\n', ' / '),160)
+            FROM filing_prechecks p
+            CROSS JOIN LATERAL jsonb_array_elements(p.check_results) AS r
+            CROSS JOIN LATERAL jsonb_array_elements(coalesce(r->'issues','[]'::jsonb)) AS i
+            WHERE p.created_at > now() - interval '1 day'
+              AND i->>'message' LIKE '已从本对象的实际原文核对字段%'
+            LIMIT 20;"
