@@ -10,14 +10,22 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          container=$(sudo -n docker ps --format '{{.Names}}' | grep -m1 'grade-business-release-postgres' || true)
-          if [ -z "${container}" ]; then
-            echo "找不到发布数据库容器" >&2
-            sudo -n docker ps --format '{{.Names}}' >&2
+          pid=$(sudo -n systemctl show grade-business.service -p MainPID --value)
+          if [ -z "${pid}" ] || [ "${pid}" = "0" ]; then
+            echo "服务未运行" >&2
             exit 1
           fi
-          echo "container=${container}"
-          sudo -n docker exec "${container}" psql -U grade_business -d grade_business -At -F $'\t' -c "
+          dsn=$(sudo -n sh -c "tr '\\0' '\\n' < /proc/${pid}/environ | sed -n 's/^GRADE_BUSINESS_DSN=//p'")
+          if [ -z "${dsn}" ]; then
+            echo "未从服务环境找到数据库连接" >&2
+            exit 1
+          fi
+          if ! command -v psql >/dev/null; then
+            echo "宿主机未安装 psql；当前容器：" >&2
+            sudo -n docker ps -a --format '{{.Names}}' >&2 || true
+            exit 1
+          fi
+          sudo -n psql "${dsn}" -At -F $'\t' -c "
             SELECT id, status, created_at,
               coalesce(jsonb_array_length(audit_coverage->'readGaps'), 0) AS read_gaps,
               coalesce(jsonb_array_length(audit_coverage->'contractGaps'), 0) AS contract_gaps,
