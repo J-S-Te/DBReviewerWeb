@@ -1,0 +1,28 @@
+name: Collect read receipts
+on:
+  push:
+    branches: [ops/collect-reads]
+jobs:
+  collect:
+    runs-on: ubuntu-vm
+    steps:
+      - name: Query recent precheck coverage
+        shell: bash
+        run: |
+          set -euo pipefail
+          container=$(sudo -n docker ps --format '{{.Names}}' | grep -m1 'grade-business-release-postgres' || true)
+          if [ -z "${container}" ]; then
+            echo "找不到发布数据库容器" >&2
+            sudo -n docker ps --format '{{.Names}}' >&2
+            exit 1
+          fi
+          echo "container=${container}"
+          sudo -n docker exec "${container}" psql -U grade_business -d grade_business -At -F $'\t' -c "
+            SELECT id, status, created_at,
+              coalesce(jsonb_array_length(audit_coverage->'readGaps'), 0) AS read_gaps,
+              coalesce(jsonb_array_length(audit_coverage->'contractGaps'), 0) AS contract_gaps,
+              coalesce(jsonb_array_length(audit_coverage->'actualRead'), 0) AS actual_read
+            FROM filing_prechecks
+            WHERE created_at > now() - interval '3 days'
+            ORDER BY created_at DESC
+            LIMIT 30;"
