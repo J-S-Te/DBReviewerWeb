@@ -6,25 +6,38 @@ jobs:
   collect:
     runs-on: ubuntu-vm
     steps:
-      - name: Inspect materials and object identity
+      - name: Inspect classification_date after pairing fix
         shell: bash
         run: |
           set -euo pipefail
           pid=$(sudo -n systemctl show grade-business.service -p MainPID --value)
           dsn=$(sudo -n sh -c "tr '\\0' '\\n' < /proc/${pid}/environ | sed -n 's/^GRADE_BUSINESS_DSN=//p'")
-          echo "=== MATERIALS ==="
+          echo "=== JOBS ==="
           sudo -n psql "${dsn}" -At -F $'\t' -c "
-            SELECT p.id, c.system_name, m->>'kind', m->>'fileName', m->>'attachmentId'
+            SELECT p.id, c.system_name, p.created_at
+            FROM filing_prechecks p JOIN business_cases c ON c.id=p.filing_id
+            WHERE (c.system_name ILIKE '%TEST_20261127_JVS%' OR c.system_name ILIKE '%馆室一体%' OR c.system_name='1')
+              AND p.created_at > now() - interval '1 day'
+            ORDER BY p.created_at DESC LIMIT 6;"
+          echo "=== CHECK RESULTS ==="
+          sudo -n psql "${dsn}" -At -F $'\t' -c "
+            SELECT p.id, c.system_name, r->>'status', left(replace(r->>'message', E'\n', ' / '),220),
+              jsonb_array_length(coalesce(r->'evidence','[]'::jsonb))
             FROM filing_prechecks p
             JOIN business_cases c ON c.id=p.filing_id
-            CROSS JOIN LATERAL jsonb_array_elements(p.materials) AS m
-            WHERE p.id IN ('ed51737e-a29e-4f57-a558-b2d35f98a394','12e25a79-fc15-4c63-b870-1ab8cf8e6bc4')
-            ORDER BY p.id, m->>'kind', m->>'fileName';"
-          echo "=== RULE RESULTS ==="
-          sudo -n psql "${dsn}" -At -F $'\t' -c "
-            SELECT p.id, r->>'ruleId', r->>'status', left(r->>'message',160)
-            FROM filing_prechecks p
             CROSS JOIN LATERAL jsonb_array_elements(p.check_results) AS r
-            WHERE p.id IN ('ed51737e-a29e-4f57-a558-b2d35f98a394','12e25a79-fc15-4c63-b870-1ab8cf8e6bc4')
-              AND r->>'ruleId' IN ('object_number','system_information','classification_date')
-            ORDER BY p.id, r->>'ruleId';"
+            WHERE (c.system_name ILIKE '%TEST_20261127_JVS%' OR c.system_name ILIKE '%馆室一体%' OR c.system_name='1')
+              AND p.created_at > now() - interval '1 day'
+              AND r->>'ruleId'='classification_date'
+            ORDER BY p.created_at DESC;"
+          echo "=== SUBCHECKS ==="
+          sudo -n psql "${dsn}" -At -F $'\t' -c "
+            SELECT p.id, c.system_name, s->>'key', s->>'status', left(replace(s->>'message', E'\n', ' / '),180),
+              jsonb_array_length(coalesce(s->'evidence','[]'::jsonb))
+            FROM filing_prechecks p
+            JOIN business_cases c ON c.id=p.filing_id
+            CROSS JOIN LATERAL jsonb_array_elements(p.audit_coverage->'subchecks') AS s
+            WHERE (c.system_name ILIKE '%TEST_20261127_JVS%' OR c.system_name ILIKE '%馆室一体%' OR c.system_name='1')
+              AND p.created_at > now() - interval '1 day'
+              AND s->>'ruleId'='classification_date'
+            ORDER BY p.created_at DESC, s->>'key';"
