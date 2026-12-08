@@ -6,20 +6,44 @@ jobs:
   collect:
     runs-on: ubuntu-vm
     steps:
-      - name: Inspect protection contract gap
+      - name: Query recent precheck coverage
         shell: bash
         run: |
           set -euo pipefail
           pid=$(sudo -n systemctl show grade-business.service -p MainPID --value)
           dsn=$(sudo -n sh -c "tr '\\0' '\\n' < /proc/${pid}/environ | sed -n 's/^GRADE_BUSINESS_DSN=//p'")
-          echo "=== PROTECTION SUBS ==="
+          echo "=== SUMMARY ==="
           sudo -n psql "${dsn}" -At -F $'\t' -c "
-            SELECT s->>'ruleId', s->>'key', s->>'status', left(s->>'message',120)
-            FROM filing_prechecks p,
-              jsonb_array_elements(p.audit_coverage->'subchecks') AS s
-            WHERE p.id = '4633f701-04b7-4a58-a789-509698585986'
-              AND s->>'ruleId' = 'protection_level';"
-          echo "=== DOCS ==="
+            SELECT p.id, c.system_name, c.number, p.revision, p.status, p.created_at,
+              coalesce(jsonb_array_length(p.audit_coverage->'actualRead'), 0) AS actual_read,
+              coalesce(jsonb_array_length(p.audit_coverage->'readGaps'), 0) AS read_gaps,
+              coalesce(jsonb_array_length(p.audit_coverage->'contractGaps'), 0) AS contract_gaps
+            FROM filing_prechecks p
+            JOIN business_cases c ON c.id = p.filing_id
+            WHERE c.system_name ILIKE '%TEST_20261127_JVS%'
+               OR c.system_name ILIKE '%馆室一体%'
+               OR c.system_name = '1'
+            ORDER BY p.created_at DESC
+            LIMIT 15;"
+          echo "=== READ GAPS ==="
           sudo -n psql "${dsn}" -At -F $'\t' -c "
-            SELECT jsonb_array_length(p.materials), p.status
-            FROM filing_prechecks p WHERE p.id='4633f701-04b7-4a58-a789-509698585986';"
+            SELECT p.id, c.system_name, g.elem->>'subcheckRuleId', g.elem->>'subcheckKey'
+            FROM filing_prechecks p
+            JOIN business_cases c ON c.id = p.filing_id
+            CROSS JOIN LATERAL jsonb_array_elements(coalesce(p.audit_coverage->'readGaps','[]'::jsonb)) AS g(elem)
+            WHERE c.system_name ILIKE '%TEST_20261127_JVS%'
+               OR c.system_name ILIKE '%馆室一体%'
+               OR c.system_name = '1'
+            ORDER BY p.created_at DESC
+            LIMIT 50;"
+          echo "=== CONTRACT GAPS ==="
+          sudo -n psql "${dsn}" -At -F $'\t' -c "
+            SELECT p.id, c.system_name, g.elem->>'subcheckRuleId', left(coalesce(g.elem->>'reason',''),200)
+            FROM filing_prechecks p
+            JOIN business_cases c ON c.id = p.filing_id
+            CROSS JOIN LATERAL jsonb_array_elements(coalesce(p.audit_coverage->'contractGaps','[]'::jsonb)) AS g(elem)
+            WHERE c.system_name ILIKE '%TEST_20261127_JVS%'
+               OR c.system_name ILIKE '%馆室一体%'
+               OR c.system_name = '1'
+            ORDER BY p.created_at DESC
+            LIMIT 50;"
