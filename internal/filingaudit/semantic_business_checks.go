@@ -111,7 +111,7 @@ func semanticReportMissing(doc Document, rule, key, title, code, message string,
 
 // semanticPairReceipt 用途 用已复核的双方实填事实结清同一职责，不重复依赖模型。
 // 参数 spec、object 为检查点和唯一配对的备案表、报告。
-// 返回值 同对象双边通过回执，只有单侧信息或存在冲突时保留原核验流程。
+// 返回值 同对象双边回执，数据分级有确定冲突时附原文缺陷，其他证据不足项保留核验流程。
 func semanticPairReceipt(spec checkpointRegistration, object semanticObject) (semanticReceipt, bool) {
 	if object.unresolved || len(object.documents) != 2 {
 		return semanticReceipt{}, false
@@ -127,6 +127,17 @@ func semanticPairReceipt(spec checkpointRegistration, object semanticObject) (se
 			}
 		}
 	case "filing_report_data_pair":
+		if defects := carriedGradeCrossFindings(left, right); len(defects) != 0 {
+			result := Result{RuleID: spec.RuleID, Status: "fail", CheckKeys: []string{spec.CheckpointID},
+				CrossMaterial: true, findings: defects, structuredOnly: true}
+			var lines []string
+			for _, finding := range defects {
+				lines = append(lines, finding.Text)
+				result.Evidence = append(result.Evidence, finding.Evidence...)
+			}
+			result.Message = strings.Join(lines, "\n")
+			return semanticReceipt{spec: spec, result: result}, true
+		}
 		refs = matchingCarriedDataDeclaration(left, right)
 		message = "已核对表六与报告 R04 所载数据名称、一般数据级别和无对外交互的声明"
 	case "form_report_technology_usage":

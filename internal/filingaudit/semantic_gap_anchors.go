@@ -70,21 +70,29 @@ func semanticSealTextAnchor(doc Document, checkpoint string) (Evidence, string) 
 	return match, title
 }
 
-// hasNamedSealText 用途 识别实际署名后附带的印章题签。
+// hasNamedSealText 用途 识别印章题签前的署名或单位盖章栏后的实填署名。
 // 参数 text 为同一原件段落的文字。
-// 返回值 存在非空署名和常见括号印章标记时为真。
+// 返回值 能区分实填单位与空白印章题签时为真。
 func hasNamedSealText(text string) bool {
-	text = strings.TrimSpace(text)
-	return slices.ContainsFunc([]string{"（盖章）", "(盖章)", "（签章）", "(签章)"}, func(suffix string) bool {
-		name, found := strings.CutSuffix(text, suffix)
-		name = strings.TrimSpace(name)
-		if _, value, labeled := strings.Cut(name, "："); labeled {
-			name = value
-		} else if _, value, labeled := strings.Cut(name, ":"); labeled {
+	unitLabels := []string{"单位", "单位名称", "备案单位", "备案单位名称", "受理备案单位",
+		"定级单位", "定级责任单位", "定级责任单位名称", "责任单位", "填报单位", "报告单位"}
+	return slices.ContainsFunc([]string{"（盖章）", "(盖章)", "（签章）", "(签章)"}, func(marker string) bool {
+		before, after, found := strings.Cut(fieldText(text), marker)
+		if !found {
+			return false
+		}
+		name := before
+		if after = strings.TrimSpace(after); after != "" {
+			if !slices.Contains(unitLabels, comparable(before)) {
+				return false
+			}
+			name = strings.TrimLeft(after, "：: ")
+		} else if _, value, labeled := strings.Cut(strings.ReplaceAll(before, "：", ":"), ":"); labeled {
 			name = value
 		}
-		return found && len([]rune(strings.TrimSpace(name))) >= 2 &&
-			!strings.Contains(name, "示例") && !strings.Contains(name, "说明")
+		name = dateObjectName(name)
+		return len([]rune(name)) >= 2 && !slices.Contains(unitLabels, name) &&
+			!containsOne(name, []string{"示例", "说明"})
 	})
 }
 

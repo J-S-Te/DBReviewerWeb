@@ -232,7 +232,7 @@ func checkCumulativeObjectCount(out *evaluation, current, total []string) {
 // 参数 out、in 为结论及材料事实。
 // 返回值 无。
 func evaluateSystemInformation(out *evaluation, in auditInput) {
-	out.compare("系统名称", true, comparable, in.entries[form]["system"], in.entries[report]["system"])
+	out.compare("系统名称", true, dateObjectName, in.entries[form]["system"], in.entries[report]["system"])
 	for _, doc := range in.docs {
 		if doc.Kind != report {
 			continue
@@ -392,6 +392,11 @@ func evaluateLevels(out *evaluation, in auditInput) {
 	formGrades, reportGrades := make(map[string][]value), make(map[string][]value)
 	var forms, reports []Document
 	for _, doc := range in.docs {
+		if defect := carriedFinalGradeFinding(doc); defect.Kind != "" {
+			out.Failed = append(out.Failed, defect.Text)
+			out.findings = append(out.findings, defect)
+			out.addEvidence(defect.Evidence...)
+		}
 		switch doc.Kind {
 		case form:
 			forms = append(forms, doc)
@@ -448,10 +453,15 @@ func evaluateAssets(out *evaluation, in auditInput) {
 	out.Manual = append(out.Manual, "请核对网络拓扑图与同对象的网络拓扑描述中的资产名称和数量")
 }
 
-// evaluateCarriedData 用途 对齐数据类型并分别核对表六外部单位流转与外部处理者交互。
+// evaluateCarriedData 用途 对照实填数据级别与类型，并分别核对表六单位间流转及处理者交互。
 // 参数 out、in 为结论及材料事实。
 // 返回值 无。
 func evaluateCarriedData(out *evaluation, in auditInput) {
+	for _, defect := range localCarriedGradeConflicts(in.docs) {
+		out.Failed = append(out.Failed, defect.Text)
+		out.findings = append(out.findings, defect)
+		out.addEvidence(defect.Evidence...)
+	}
 	a, b := in.entries[report], in.entries[form]
 	out.require("定级报告承载数据", a["data"])
 	var formDetails []map[string][]value

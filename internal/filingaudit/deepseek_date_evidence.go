@@ -2,8 +2,11 @@ package filingaudit
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
+	"time"
+	"unicode"
 )
 
 const dateComparisonPending = "请按同一定级对象核对备案表与定级报告中同口径的实填定级日期或投入运行日期。"
@@ -66,20 +69,90 @@ func dateComparisonObject(formDoc, reportDoc Document) string {
 	return matched
 }
 
-// dateObjectName 用途 排除空栏说明及保留实际名称用于对象关联。
-// 参数 text 为原件中名称栏的原始值。
-// 返回值 可比较的实际名称，预留或缺失时返回空。
+// dateObjectName 用途 归一定级对象名称的排版，保留内部括号与实际业务限定词。
+// 参数 text 为原件名称格的实填文字。
+// 返回值 可比较的实际名称，空白、未填说明和占位符返回空。
 func dateObjectName(text string) string {
-	name := comparable(text)
-	if !filled(text) || slices.Contains([]string{"未填", "未填写", "未填报", "无", "待填", "不适用", "na"}, name) {
+	if !filled(text) {
+		return ""
+	}
+	name := strings.Map(func(char rune) rune {
+		switch {
+		case unicode.IsSpace(char) || unicode.Is(unicode.Cf, char):
+			return -1
+		case char == '（':
+			return '('
+		case char == '）':
+			return ')'
+		case char >= '０' && char <= '９':
+			return char - '０' + '0'
+		default:
+			return unicode.ToLower(char)
+		}
+	}, text)
+	for strings.HasPrefix(name, "(") && outerObjectNameParens(name) {
+		name = name[1 : len(name)-1]
+	}
+	if !filled(name) || slices.Contains([]string{"未填", "未填写", "未填报", "无", "待填", "不适用", "na"}, comparable(name)) {
 		return ""
 	}
 	return name
 }
 
+// outerObjectNameParens 用途 判断开头括号是否与名称最后一个字符配对。
+// 参数 name 为已统一括号全半角的非空字段。
+// 返回值 括号完整包裹整个名称时为真。
+func outerObjectNameParens(name string) bool {
+	depth := 0
+	for i, char := range name {
+		switch char {
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 {
+				return i == len(name)-1
+			}
+		}
+	}
+	return false
+}
+
+var reportComparisonMonth = regexp.MustCompile(`^([0-9]{4})\s*[年./-]\s*([0-9]{1,2})\s*月?$`)
+
+// crossComparableDate 用途 归一明确同口径的报告日期，保留原件的日或月精度。
+// 参数 text 为已确定日期角色的原文值。
+// 返回值 ISO 日或月，非法及只有年份时返回空。
+func crossComparableDate(text string) string {
+	if day := dateValue(text); day != "" {
+		return day
+	}
+	match := reportComparisonMonth.FindStringSubmatch(strings.TrimSpace(text))
+	if match == nil {
+		return ""
+	}
+	month, err := time.Parse("2006-1", strings.Join(match[1:], "-"))
+	if err != nil {
+		return ""
+	}
+	return month.Format("2006-01")
+}
+
+// crossDatesComparable 用途 判断两侧日期精度能否支撑一致或差异裁决。
+// 参数 first、second 为归一的日或月。
+// 返回值 有实填值且日与月范围没有重叠时，或两个值都是完整日时为真。
+func crossDatesComparable(first, second string) bool {
+	if first == "" || second == "" {
+		return false
+	}
+	const monthLength = len("2006-01")
+	return !(len(first) == monthLength && strings.HasPrefix(second, first) ||
+		len(second) == monthLength && strings.HasPrefix(first, second))
+}
+
 // crossMaterialDateFields 用途 读取双边日期核对所需的实填原文、口径和物理位置。
 // 参数 doc 为带原始段落及表格结构的单份主材料。
-// 返回值 按日期字段分组的完整公历日期及其原件引文。
+// 返回值 按日期字段分组的原件引文及实填日期。报告明确字段允许保留月精度。
 func crossMaterialDateFields(doc Document) map[string][]value {
 	fields := make(map[string][]value)
 	actual := actualProtectionLines(doc.Lines)
@@ -94,6 +167,9 @@ func crossMaterialDateFields(doc Document) map[string][]value {
 		quote := fieldText(line.Text)
 		key, raw, parsed := fieldAt(doc.Lines, i, labels)
 		day := dateValue(raw)
+		if doc.Kind == report && (key == "classification_date" || key == "commission_date") {
+			day = crossComparableDate(raw)
+		}
 		if key == "" {
 			key, day = comparableReviewField("classification_date", quote)
 		}
@@ -160,7 +236,7 @@ func verifiedDatePair(formDoc, reportDoc Document, refs []Evidence, conflict boo
 	for _, field := range comparedDateFields {
 		first, leftRef := citedDateValue(left[field.id], refs)
 		second, rightRef := citedDateValue(right[field.id], refs)
-		if first == "" || second == "" || (first != second) != conflict ||
+		if !crossDatesComparable(first, second) || (first != second) != conflict ||
 			!separateMaterialSources(leftRef, rightRef) {
 			continue
 		}
@@ -188,7 +264,8 @@ func localDateResolutions(formDoc, reportDoc Document) []crossDateResolution {
 				continue
 			}
 		}
-		if len(first) != 1 || len(second) != 1 || !separateMaterialSources(leftRefs[0], rightRefs[0]) {
+		if len(first) != 1 || len(second) != 1 || !crossDatesComparable(first[0], second[0]) ||
+			!separateMaterialSources(leftRefs[0], rightRefs[0]) {
 			continue
 		}
 		resolved = append(resolved, resolvedDateField(field.id, field.label, object, first[0], second[0],
@@ -355,7 +432,7 @@ func pendingDateCovered(pending, proof reviewFinding) bool {
 	})
 }
 
-// citedDateValue 用途 核实引文确实来自唯一、完整日期的实际原件位置。
+// citedDateValue 用途 核实引文确实来自唯一实填日期的原件位置。
 // 参数 candidates 为同一材料同一字段的实际日期，refs 为模型引用的原文。
 // 返回值 已引用的日期及原件位置，字段多义或未引时返回空。
 func citedDateValue(candidates []value, refs []Evidence) (string, Evidence) {
@@ -367,7 +444,7 @@ func citedDateValue(candidates []value, refs []Evidence) (string, Evidence) {
 		if slices.ContainsFunc(refs, func(citation Evidence) bool {
 			return citation == ref || (citation.Kind == "" && ref.Kind == "" &&
 				citation.materialKey() == ref.materialKey() && citation.Location == ref.Location &&
-				dateValue(citation.Quote) == days[0] && strings.Contains(ref.Quote, citation.Quote))
+				crossComparableDate(citation.Quote) == days[0] && strings.Contains(ref.Quote, citation.Quote))
 		}) {
 			return days[0], ref
 		}
@@ -405,7 +482,7 @@ func hasUnsentDateEvidence(index map[string]preparedSource) bool {
 	for _, field := range comparedDateFields {
 		a, _ := valuesFor(left[field.id], strings.TrimSpace)
 		b, _ := valuesFor(right[field.id], strings.TrimSpace)
-		if len(a) != 1 || len(b) != 1 {
+		if len(a) != 1 || len(b) != 1 || !crossDatesComparable(a[0], b[0]) {
 			continue
 		}
 		first, _ := citedDateValue(left[field.id], refs)

@@ -230,7 +230,7 @@ func semanticFactRole(field, raw string, ref Evidence, src preparedSource, useSi
 	case "report_direct_supervisor":
 		candidates, normalize = reportSupervisorNames(doc), responsibilityNameKey
 	case "report_classification_date", "report_commission_date":
-		candidates, normalize = crossMaterialDateFields(doc)[strings.TrimPrefix(field, "report_")], dateValue
+		candidates, normalize = crossMaterialDateFields(doc)[strings.TrimPrefix(field, "report_")], crossComparableDate
 		if field == "report_classification_date" && useSignature && len(candidates) == 0 {
 			candidates = semanticReportSignatureDates(doc)
 		}
@@ -241,6 +241,7 @@ func semanticFactRole(field, raw string, ref Evidence, src preparedSource, useSi
 		candidates, normalize = unitComparisonReadings(doc), unitComparisonNameKey
 	case "report_system_name", "report_object_number":
 		key := "system"
+		normalize = dateObjectName
 		if field == "report_object_number" {
 			key, normalize = "object", objectNumberValue
 		}
@@ -406,7 +407,7 @@ func semanticHasFact(facts []value, refs []Evidence) bool {
 }
 
 // semanticJudgment 用途 核验语义检查的原件引文与语义归属。
-// 参数 spec、item、job、index 为预期检查点、模型判断、对象包与本轮原件。
+// 参数 spec、item、job、index 分别为预期检查点、模型判断、对象包与本轮原件。
 // 返回值 保留独立缺陷及双边证据，越界、缺失和伪装的客观结论一律待核。
 func semanticJudgment(spec checkpointRegistration, item aiItem, job semanticJob,
 	index map[string]preparedSource,
@@ -445,7 +446,8 @@ func semanticJudgment(spec checkpointRegistration, item aiItem, job semanticJob,
 			return manual
 		}
 	}
-	if job.compact && item.Status == "pass" && checkpointEvidenceKinds[spec.CheckpointID] == "causal" {
+	causalPass := job.compact && item.Status == "pass" && checkpointEvidenceKinds[spec.CheckpointID] == "causal"
+	if causalPass {
 		roles, valid := causalEvidenceFor(spec, job, item, index)
 		if !valid {
 			return manual
@@ -455,7 +457,7 @@ func semanticJudgment(spec checkpointRegistration, item aiItem, job semanticJob,
 	if !semanticCitationsAllowed(spec, job, item.Evidence, index) {
 		return manual
 	}
-	if item.Status != "manual" && spec.ReportCheck != "" {
+	if !causalPass && item.Status != "manual" && spec.ReportCheck != "" {
 		citations := slices.Clone(item.Evidence)
 		for _, finding := range item.Findings {
 			citations = append(citations, finding.Evidence...)
