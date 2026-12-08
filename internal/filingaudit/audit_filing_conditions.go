@@ -66,6 +66,14 @@ func selectedFilingConditionOption(text, name string) string {
 // filingConditionCellReadable 用途 在判空前核实有可定位且没有图片替代正文的物理单元格。
 // 参数 doc、cell 为实际备案表和已经识别的值格。
 // 返回值 能够按该格本身判断实填时为真。
+func filingConditionBlankReadable(doc Document, cell filingConditionCell, text string) bool {
+	if filingConditionCellReadable(doc, cell.value) {
+		return true
+	}
+	// 空值格没有独立正文行时，标签格存在即证明模板字段实际存在，空白应按缺项处理。
+	return strings.Trim(text, " \t　_＿—-") == "" && filingConditionCellReadable(doc, cell.label)
+}
+
 func filingConditionCellReadable(doc Document, cell filingFormCell) bool {
 	if cell.Line < 0 || cell.End > len(doc.Lines) || cell.Line >= cell.End ||
 		filingCellEvidence(doc, cell).Location == "" {
@@ -106,11 +114,13 @@ func checkConditionalFilingPresence(doc Document, table filingSubcheckRows, rule
 	var outcome evaluation
 	outcome.addEvidence(trigger)
 	switch {
-	case !found || !filingConditionCellReadable(doc, cell.value):
+	case !found:
 		outcome.Manual = append(outcome.Manual, "未唯一定位可核对的"+spec.title+"值格")
-	case !filled(cell.value.Text) && strings.Trim(cell.value.Text, " \t　_＿—-") == "":
+	case strings.Trim(cell.value.Text, " \t　_＿—-") == "" && filingConditionBlankReadable(doc, cell, cell.value.Text):
 		outcome.addEvidence(filingCellEvidence(doc, cell.label))
 		outcome.Failed = append(outcome.Failed, spec.title+"未填写")
+	case !filingConditionCellReadable(doc, cell.value):
+		outcome.Manual = append(outcome.Manual, "未唯一定位可核对的"+spec.title+"值格")
 	case !filled(cell.value.Text):
 		outcome.Manual = append(outcome.Manual, spec.title+"实填内容无法确认")
 	default:
@@ -215,7 +225,7 @@ func filingMonthlyGrowthReceipt(doc Document, table filingSubcheckRows, cell fil
 	switch {
 	case filingQuantityFilled(text, filingGrowthQuantity):
 		outcome.Notes = append(outcome.Notes, spec.title+"已填写")
-	case filingConditionCellReadable(doc, cell.value) &&
+	case filingConditionBlankReadable(doc, cell, text) &&
 		(strings.Trim(text, " \t　_＿—-") == "" || filingBareQuantity.MatchString(text)):
 		outcome.Failed = append(outcome.Failed, spec.title+"未完整填写")
 	default:
@@ -290,7 +300,7 @@ func filingPersonalCountReceipt(doc Document, table filingSubcheckRows, trigger 
 	switch {
 	case found && filingQuantityFilled(cell.value.Text, personalCountValue):
 		outcome.Notes = append(outcome.Notes, spec.title+"栏已填写")
-	case found && filingConditionCellReadable(doc, cell.value) && personalCountBlank.MatchString(cell.value.Text):
+	case found && filingConditionBlankReadable(doc, cell, cell.value.Text) && personalCountBlank.MatchString(cell.value.Text):
 		outcome.Failed = append(outcome.Failed, "备案表表六勾选了涉及个人信息，数据总量的个人信息万条栏空白")
 	default:
 		outcome.Manual = append(outcome.Manual, "请核对同一表六的个人信息万条实填栏")
