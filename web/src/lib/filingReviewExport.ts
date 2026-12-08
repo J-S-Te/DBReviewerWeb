@@ -42,7 +42,7 @@ type PassedEntry = { label: string; details: Set<string>; evidence: FilingRuleEv
  * compact 为整批结果的展示口径，缩小附件范围时沿用。
  * 返回值 按业务规则归属并保留同一回执原件依据的展示数据。
  */
-export function filingReviewPublication(rows: readonly ExportRow[], unassigned: readonly FilingAuditIssue[],
+export function filingReviewPublication<Row extends ExportRow>(rows: readonly Row[], unassigned: readonly FilingAuditIssue[],
   coverage?: FilingAuditCoverage,
   compact = Boolean(coverage?.subchecks?.some(item => item.key.startsWith('core_')) ||
     coverage?.gaps?.some(gap => gap.subcheckKey && gap.subcheckScopeKey)),
@@ -105,8 +105,34 @@ export function filingReviewPublication(rows: readonly ExportRow[], unassigned: 
     const show = Boolean(check && message && (check.status === 'pass' ? !compact : !detail))
     summaries.set(item.ruleId, { message, show, detail })
   }
-  return { compact, visibleIssues, attention, titles, ruleTitle, summaries,
-    passedGroups: filingReviewPassedGroups(rows, passed, ruleTitle) }
+  const passedGroups = filingReviewPassedGroups(rows, passed, ruleTitle)
+  const cards = filingReviewCards(rows, visibleIssues, attention, summaries, passedGroups, ruleTitle)
+  return { compact, visibleIssues, attention, titles, ruleTitle, summaries, passedGroups, cards }
+}
+
+/**
+ * 用途 用已发布的逐条问题和待核回执补全大类卡片，并识别已收入通过汇总的空卡。
+ * 参数 rows、issues、attention 为当前范围的规则与已发布事项，summaries、passedGroups、title 为规则摘要、通过汇总及标题查询。
+ * 返回值 带原规则审核记录和原件引用的卡片；历史结果可以独立于当前规则清单显示。
+ */
+function filingReviewCards<Row extends ExportRow>(rows: readonly Row[], issues: readonly FilingAuditIssue[],
+  attention: readonly ReviewAttention[], summaries: ReadonlyMap<string, { show: boolean }>,
+  passedGroups: readonly { ruleId: string }[], title: (ruleId?: string) => string,
+) {
+  const rowsByRule = new Map(rows.map(row => [row.item.ruleId, row]))
+  const pending = attention.filter(entry => entry.status !== 'checked')
+  const issueRuleIds = issues.map(issue => filingReviewRuleId(issue.ruleId, issue.checkKey || issue.field))
+  const passed = new Set(passedGroups.map(group => group.ruleId))
+  const ruleIds = new Set([...rowsByRule.keys(), ...issueRuleIds, ...pending.map(entry => entry.ruleId)])
+  return [...ruleIds].map(ruleId => {
+    const row = ruleId === undefined ? undefined : rowsByRule.get(ruleId)
+    const ruleIssues = issues.filter((_, index) => issueRuleIds[index] === ruleId)
+    const ruleAttention = pending.filter(entry => entry.ruleId === ruleId)
+    const passedOnly = Boolean(row && passed.has(row.item.ruleId) && !row.item.review &&
+      !ruleIssues.length && !ruleAttention.length && !summaries.get(row.item.ruleId)?.show &&
+      !row.check?.topologyComparisons?.some(comparison => comparison.status !== 'matched'))
+    return { ruleId, title: title(ruleId), row, issues: ruleIssues, attention: ruleAttention, passedOnly }
+  })
 }
 
 /**

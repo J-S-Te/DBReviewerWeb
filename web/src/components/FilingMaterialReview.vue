@@ -33,6 +33,7 @@ const previewRefresh = ref(0)
 let requests = new AbortController()
 const attachmentId = ref('')
 const showAll = ref(false)
+const showPassedReview = ref(false)
 const target = shallowRef<WordEvidenceTarget>()
 const focusedSource = computed(() => props.focusEvidence && wordEvidenceTarget(props.focusEvidence, props.attachments, props.focusReviewRange))
 const activeAttachment = computed(() => props.attachments.find(file => file.id === attachmentId.value) ??
@@ -67,31 +68,26 @@ const outsideCount = computed(() => {
     !entry.evidence.some(evidence => evidence.attachmentId === attachment.id))
   return issues.length + attention.length
 })
-const rows = computed(() => scopedRows.value.map(row => {
-  const ruleId = row.item.ruleId
-  const issues = publication.value.visibleIssues.filter(issue =>
-    filingReviewRuleId(issue.ruleId, issue.checkKey || issue.field) === ruleId)
-  const attention = publication.value.attention.filter(entry => entry.ruleId === ruleId && entry.status !== 'checked')
+const unassignedKey = 'unassigned-issues'
+const cards = computed(() => publication.value.cards.map(card => {
+  const { row } = card
+  const ruleId = card.ruleId ?? unassignedKey
   const summary = publication.value.summaries.get(ruleId)
   const showSummary = !publication.value.compact || Boolean(summary?.show)
-  return {
-    ...row, issues, attention, showSummary, summaryMessage: summary?.message ?? '',
-    evidenceGroups: groupTopologyCitations(row.scopeCitations, row.check?.topologyComparisons).flatMap(group => {
+  const evidenceGroups = row ? groupTopologyCitations(row.scopeCitations, row.check?.topologyComparisons)
+    .flatMap(group => {
       const references = group.citations.filter(citation => row.citations.includes(citation))
       if (!references.length || (!showSummary && !group.comparison)) return []
       return [group.comparison ? group : { citations: references }]
-    }),
+    }) : []
+  return {
+    ...card, ruleId, item: row?.item, check: row?.check, evidenceGroups, showSummary,
+    summaryMessage: summary?.message ?? '',
   }
 }))
-const unassignedIssues = computed(() => {
-  const rules = new Set(rows.value.map(row => row.item.ruleId))
-  return publication.value.visibleIssues.filter(issue => !rules.has(filingReviewRuleId(issue.ruleId, issue.checkKey || issue.field) ?? ''))
-})
-const unassignedAttention = computed(() => {
-  const rules = new Set(rows.value.map(row => row.item.ruleId))
-  return publication.value.attention.filter(entry => entry.status !== 'checked' && !rules.has(entry.ruleId ?? ''))
-})
-const unassignedKey = 'unassigned-issues'
+const hiddenPassedCount = computed(() => cards.value.filter(({ passedOnly }) => passedOnly).length)
+const rows = computed(() => cards.value.filter(({ passedOnly, item }) =>
+  !passedOnly || showPassedReview.value || item && (dirty(item) || item.draft.saving || item.draft.failure)))
 const scopeKey = computed(() => showAll.value ? 'all' : 'attachment:' + (activeAttachment.value?.id ?? ''))
 const positions = new Map<string, ReviewPosition>()
 const issueRemarks = ref<Record<string, string>>({})
@@ -104,7 +100,7 @@ const hasUnsaved = computed(() => unsavedCount.value > 0 || saving.value)
 const canDownload = computed(() => !loading.value && !issuesLoading.value && !saving.value &&
   !failure.value && !issueFailure.value && !pendingMaterial.value && Boolean(
     publication.value.visibleIssues.length || publication.value.attention.length || passedCount.value ||
-    rows.value.some(({ item, check }) => item.review || check) || !activeScope.value && form.value?.legacyIdentityReview,
+    scopedRows.value.some(({ item, check }) => item.review || check) || !activeScope.value && form.value?.legacyIdentityReview,
   ))
 const downloadFailure = ref('')
 const topologyComparisonLabels = { matched: '已核对', different: '不一致', pending: '待核实' }
@@ -582,7 +578,7 @@ watch(() => [props.path, props.revision] as const, ([path], before) => {
   if (path !== before?.[0]) {
     form.value = pendingMaterial.value = undefined
     attachmentId.value = ''
-    showAll.value = false
+    showAll.value = showPassedReview.value = false
     positions.clear()
     if (commentPane.value) commentPane.value.scrollTop = 0
   }
@@ -749,24 +745,28 @@ onBeforeUnmount(() => {
                 </li>
               </ul>
             </details>
+            <button v-if="hiddenPassedCount" type="button" class="text-action review-passed-action"
+              :aria-pressed="showPassedReview" @click="showPassedReview = !showPassedReview">
+              {{ showPassedReview ? '隐藏已通过项的人工审核' : '补充已通过项的人工审核' }}
+            </button>
           </details>
-          <p v-if="form && !rows.length && !unassignedIssues.length && !unassignedAttention.length && !passedCount && !issuesLoading"
+          <p v-if="form && !rows.length && !passedCount && !issuesLoading"
             class="review-empty muted" role="status">当前附件暂无关联的审核批注。</p>
           <ol v-if="rows.length" ref="commentList" class="review-items">
-            <li v-for="{ item, check, evidenceGroups, issues, attention, showSummary, summaryMessage } in rows" :key="item.ruleId" class="review-item"
-              :data-review-item="item.ruleId">
+            <li v-for="{ ruleId, title, item, check, evidenceGroups, issues, attention, showSummary, summaryMessage } in rows"
+              :key="ruleId" class="review-item" :data-review-item="ruleId">
               <div class="review-row">
                 <div class="review-main">
                   <div class="review-rule">
                     <div class="review-card-heading">
-                      <h4>{{ item.title }}</h4>
-                      <span v-if="dirty(item)" class="review-unsaved">{{ item.draft.saving ? '保存中' : '未保存' }}</span>
+                      <h4>{{ title }}</h4>
+                      <span v-if="item && dirty(item)" class="review-unsaved">{{ item.draft.saving ? '保存中' : '未保存' }}</span>
                     </div>
-                    <div v-if="item.review" class="review-record">
+                    <div v-if="item?.review" class="review-record">
                       <strong>已保存 · {{ reviewLabels[item.review.status] }}</strong>
                       <span>{{ item.review.reviewer }} · {{ formatTime(item.review.reviewedAt) }}</span>
                     </div>
-                    <details class="review-rule-details">
+                    <details v-if="item" class="review-rule-details">
                       <summary>查看审核规则</summary>
                       <p class="muted">{{ item.method }}</p>
                     </details>
@@ -779,9 +779,9 @@ onBeforeUnmount(() => {
                     <ol v-if="issues.length" class="review-issue-cards" aria-label="本规则逐条复核事项">
                       <li v-for="issue in issues" :key="issue.issueId">
                         <FilingIssueCard :issue="issue" :review="reviewIssue" :remark="issueRemarks[issue.issueId] ?? ''"
-                          :locate="canLocateIssue(issue) ? () => locateIssue(item.ruleId, issue) : undefined"
+                          :locate="canLocateIssue(issue) ? () => locateIssue(ruleId, issue) : undefined"
                           :disabled="!canReviewIssues || loading || issuesLoading || Boolean(pendingMaterial) || issueSaves.has(issue.issueId)"
-                  @update:remark="editIssueRemark(issue.issueId, $event)">
+                          @update:remark="editIssueRemark(issue.issueId, $event)">
                           <template #evidence>
                             <ul v-if="issue.evidence?.length || issue.reviewLocations?.length" class="review-evidence" aria-label="本条原文定位">
                               <li v-for="({ evidence, label, reviewRange }, index) in issueReviewCitations(issue)" :key="index">
@@ -789,7 +789,7 @@ onBeforeUnmount(() => {
                                   :label="label" :review-range="reviewRange"
                                   :accessible="attachments.some(file => file.id === evidence.attachmentId)"
                                   :active="selection?.issueId === issue.issueId && selection?.index === index"
-                                  :unavailable="!target" @select="selectEvidence(item.ruleId, index, evidence, issue.issueId, reviewRange)" />
+                                  :unavailable="!target" @select="selectEvidence(ruleId, index, evidence, issue.issueId, reviewRange)" />
                               </li>
                             </ul>
                             <p v-else class="review-no-anchor muted">
@@ -807,9 +807,9 @@ onBeforeUnmount(() => {
                           <li v-for="(evidence, index) in entry.evidence" :key="index">
                             <FilingReviewCitation :evidence="evidence" :paragraph="citationParagraph(evidence)"
                               :accessible="attachments.some(file => file.id === evidence.attachmentId)"
-                              :active="selection?.issueId === 'attention:' + item.ruleId + ':' + entryIndex && selection?.index === index"
+                              :active="selection?.issueId === 'attention:' + ruleId + ':' + entryIndex && selection?.index === index"
                               :unavailable="!target" :review-range="!evidence.quote"
-                              @select="selectEvidence(item.ruleId, index, evidence, 'attention:' + item.ruleId + ':' + entryIndex, !evidence.quote)" />
+                              @select="selectEvidence(ruleId, index, evidence, 'attention:' + ruleId + ':' + entryIndex, !evidence.quote)" />
                           </li>
                         </ul>
                       </li>
@@ -830,15 +830,16 @@ onBeforeUnmount(() => {
                           <li v-for="{ evidence, index } in citations" :key="index">
                             <FilingReviewCitation :evidence="evidence" :paragraph="citationParagraph(evidence)"
                               :label="comparison && (evidence.kind === 'image' ? '拓扑图' : '报告正文')"
-                              :active="!selection?.issueId && selection?.rule === item.ruleId && selection?.index === index"
-                              :unavailable="!target" @select="selectEvidence(item.ruleId, index, evidence)" />
+                              :accessible="attachments.some(file => file.id === evidence.attachmentId)"
+                              :active="!selection?.issueId && selection?.rule === ruleId && selection?.index === index"
+                              :unavailable="!target" @select="selectEvidence(ruleId, index, evidence)" />
                           </li>
                         </ul>
                       </div>
                     </details>
                   </div>
                 </div>
-                <div class="review-input">
+                <div v-if="item" class="review-input">
                   <div v-if="reviewConflict(item) && !pendingMaterial" class="review-conflict">
                     <p role="alert">该项审核意见已更新。请核对最新意见与你的草稿。</p>
                     <div class="review-conflict-comparison">
@@ -881,45 +882,6 @@ onBeforeUnmount(() => {
               </div>
             </li>
           </ol>
-          <details v-if="unassignedAttention.length" class="review-item review-unassigned">
-            <summary>其他审核缺口 · {{ unassignedAttention.length }} 项</summary>
-            <ul class="review-evidence">
-              <li v-for="(entry, entryIndex) in unassignedAttention" :key="entryIndex">
-                <strong v-if="entry.label">{{ entry.label }}</strong>
-                <p>{{ entry.message }}</p>
-                <FilingReviewCitation v-for="(evidence, index) in entry.evidence" :key="index"
-                  :evidence="evidence" :paragraph="citationParagraph(evidence)" :review-range="!evidence.quote"
-                  :accessible="attachments.some(file => file.id === evidence.attachmentId)"
-                  :active="selection?.issueId === 'unassigned:' + entryIndex && selection?.index === index"
-                  :unavailable="!target"
-                  @select="selectEvidence(unassignedKey, index, evidence, 'unassigned:' + entryIndex, !evidence.quote)" />
-              </li>
-            </ul>
-          </details>
-          <details v-if="unassignedIssues.length" class="review-item review-unassigned" :data-review-item="unassignedKey">
-            <summary>未归属到具体规则的事项 · {{ unassignedIssues.length }} 项</summary>
-            <ol class="review-issue-cards" aria-label="未归属到具体规则的事项">
-              <li v-for="issue in unassignedIssues" :key="issue.issueId">
-                <FilingIssueCard :issue="issue" :review="reviewIssue" :remark="issueRemarks[issue.issueId] ?? ''"
-                  :locate="canLocateIssue(issue) ? () => locateIssue(unassignedKey, issue) : undefined"
-                  :disabled="!canReviewIssues || loading || issuesLoading || Boolean(pendingMaterial) || issueSaves.has(issue.issueId)"
-                  @update:remark="editIssueRemark(issue.issueId, $event)">
-                  <template #evidence>
-                    <ul v-if="issue.evidence?.length || issue.reviewLocations?.length" class="review-evidence" aria-label="本条原文定位">
-                      <li v-for="({ evidence, label, reviewRange }, index) in issueReviewCitations(issue)" :key="index">
-                        <FilingReviewCitation :evidence="evidence" :paragraph="citationParagraph(evidence)"
-                          :label="label" :review-range="reviewRange"
-                          :accessible="attachments.some(file => file.id === evidence.attachmentId)"
-                          :active="selection?.issueId === issue.issueId && selection?.index === index"
-                          :unavailable="!target" @select="selectEvidence(unassignedKey, index, evidence, issue.issueId, reviewRange)" />
-                      </li>
-                    </ul>
-                    <p v-else class="review-no-anchor muted">原件位置待确认。</p>
-                  </template>
-                </FilingIssueCard>
-              </li>
-            </ol>
-          </details>
         </div>
       </section>
     </div>
@@ -969,7 +931,7 @@ onBeforeUnmount(() => {
   border: 1px solid var(--review-border); border-radius: 11px; box-shadow: 0 2px 7px #1734590b; }
 .review-scope-notice { margin: 0; padding: .55rem .85rem; border-bottom: 1px solid var(--review-border); }
 .review-passed > summary { padding: .65rem .8rem; font-weight: 600; }
-.review-passed > details { margin: .45rem .8rem; }
+.review-passed > details, .review-passed-action { margin: .45rem .8rem; }
 .review-item:has([data-current-citation]) { border-color: #80a7e4; box-shadow: inset 3px 0 #3771cd, 0 3px 12px #254b8720; }
 .review-row { display: grid; gap: .8rem; }
 .review-rule, .review-rule-result { min-width: 0; overflow-wrap: anywhere; }
@@ -998,11 +960,10 @@ onBeforeUnmount(() => {
   display: grid; list-style: none; gap: .45rem; margin: .55rem 0 0; padding: 0;
 }
 .review-rule-details { margin-block-start: .55rem; font-size: .875rem; }
-.review-rule-details summary, .review-unassigned summary { cursor: pointer; color: #274b79; }
+.review-rule-details summary { cursor: pointer; color: #274b79; }
 .review-rule-details p { margin-block: .35rem; }
 .review-original-message { white-space: pre-wrap; overflow-wrap: anywhere; }
 .review-no-anchor { font-size: .8rem; margin-block-start: .4rem; }
-.review-unassigned { margin: .8rem; }
 @media (min-width: 861px) {
   .review-workspace { grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr); }
 }
