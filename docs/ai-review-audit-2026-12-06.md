@@ -649,3 +649,10 @@
 - 修复：observe_source_reads 开启时，semanticPromptSource 额外携带 fileName/location；关闭时不增加请求字段。
 - 用例：开启观测时精简来源保留读取字段，关闭时保持原协议。
 - 内部全量/竞态/Python 通过；下一步重新发起真实审核并采集。
+
+## 67. 第 30 轮目标补充（区分本地/模型必读）
+
+- 真实数据发现：RequiredRead 挂在本地计划子项上，却被当作模型必读，产生大量假缺口（B 20、1 35、馆室 47）。
+- AuditSubcheck 增加 readMode；PlanAuditSubchecks 计划子项标记 local，RequiredRead 比较只接受 model；空位置不再登记必读键。
+- 本地子项仍保留 RequiredRead 供人工核对，但不再进入 ReadGaps；模型 checkpoint 级映射作为下一步。
+- 用例：本地子项不产生 readGaps；model 子项仍可观测；内部全量/竞态/Python 通过。

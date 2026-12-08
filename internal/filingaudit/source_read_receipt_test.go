@@ -27,7 +27,7 @@ func TestSourceReadRecorderCapturesWireSources(t *testing.T) {
 // TestRecordRequiredReadGapsIsObservational 用途 验证只记录必读未发送，不改 Gaps/Status。
 func TestRecordRequiredReadGapsIsObservational(t *testing.T) {
 	plan := []AuditSubcheck{{
-		RuleID: "unit_information", Key: "filing_unit_name",
+		RuleID: "unit_information", Key: "filing_unit_name", ReadMode: "model",
 		RequiredRead: []string{sourceReadKey("备案表.docx", "第 2 段")},
 	}}
 	coverage := &Coverage{Status: "complete"}
@@ -66,5 +66,18 @@ func TestCompactSemanticSourcesCarryReadFieldsWhenObserved(t *testing.T) {
 	plain := compactSemanticWireSources([]preparedSource{source}, false)
 	if len(plain) != 1 || plain[0].FileName != "" || plain[0].Location != "" {
 		t.Fatalf("关闭观测时不应增加发送字段：%+v", plain)
+	}
+}
+
+// TestLocalReadModeDoesNotProduceReadGap 用途 验证本地子项不参与模型实际读取对比。
+func TestLocalReadModeDoesNotProduceReadGap(t *testing.T) {
+	plan := []AuditSubcheck{{
+		RuleID: "unit_information", Key: "filing_unit_name", ReadMode: "local",
+		RequiredRead: []string{sourceReadKey("备案表.docx", "第 2 段")},
+	}}
+	coverage := &Coverage{Status: "complete"}
+	recordRequiredReadGaps(coverage, plan, []string{sourceReadKey("报告.docx", "第 3 段")})
+	if len(coverage.ReadGaps) != 0 {
+		t.Fatalf("本地子项不应产生模型读取缺口：%+v", coverage.ReadGaps)
 	}
 }
