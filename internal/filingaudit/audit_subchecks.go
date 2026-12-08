@@ -16,6 +16,7 @@ type AuditSubcheck struct {
 	Message            string     `json:"message,omitempty"`
 	Evidence           []Evidence `json:"evidence,omitempty"`
 	RequiredRead       []string   `json:"requiredRead,omitempty"`
+	ReadMode           string     `json:"readMode,omitempty"`
 	target             Evidence
 	finding            reviewFinding
 	partial            bool
@@ -62,6 +63,7 @@ func PlanAuditSubchecks(docs []Document, unit Unit) []AuditSubcheck {
 // 返回值 无；仅使用子项目标或已有证据，不推断未提供的来源。
 func attachRequiredReads(plan []AuditSubcheck) {
 	for index := range plan {
+		plan[index].ReadMode = "local"
 		if len(plan[index].RequiredRead) != 0 {
 			continue
 		}
@@ -76,6 +78,9 @@ func attachRequiredReads(plan []AuditSubcheck) {
 		}
 		seen := make(map[string]bool, len(refs))
 		for _, ref := range refs {
+			if strings.TrimSpace(ref.Location) == "" {
+				continue
+			}
 			file := strings.TrimSpace(ref.FileName)
 			if file == "" {
 				file = ref.AttachmentID

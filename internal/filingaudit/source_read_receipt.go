@@ -112,7 +112,7 @@ func recordRequiredReadGaps(coverage *Coverage, plan []AuditSubcheck, actual []s
 		actualSet[key] = true
 	}
 	for _, check := range plan {
-		if len(check.RequiredRead) == 0 {
+		if check.ReadMode != "model" || len(check.RequiredRead) == 0 {
 			continue
 		}
 		if slices.ContainsFunc(check.RequiredRead, func(key string) bool { return actualSet[key] }) {
