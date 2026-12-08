@@ -56,11 +56,13 @@ func ruleSubcheckContractFor(ruleID string) (ruleSubcheckContract, bool) {
 // planSatisfiesContract 用途 判断计划中是否已出现该合同要求的任一定位子项。
 // 参数 contract 为规则合同，plan 为本批计划。
 // 返回值 至少一个合同 key 命中时为真；ModelOnly 规则不参与该判断。
-func planSatisfiesContract(contract ruleSubcheckContract, plan []AuditSubcheck) bool {
-	for _, check := range plan {
-		for _, key := range contract.Keys {
-			if check.RuleID == contract.RuleID && check.Key == key {
-				return true
+func planSatisfiesContract(contract ruleSubcheckContract, plan, coverageSubchecks []AuditSubcheck) bool {
+	for _, checks := range [][]AuditSubcheck{plan, coverageSubchecks} {
+		for _, check := range checks {
+			for _, key := range contract.Keys {
+				if check.RuleID == contract.RuleID && check.Key == key {
+					return true
+				}
 			}
 		}
 	}
@@ -90,7 +92,7 @@ func recordRuleContractGaps(coverage *Coverage, plan []AuditSubcheck, docs []Doc
 		if contract.ModelOnly || !contractAppliesToDocuments(contract, docs) {
 			continue
 		}
-		if planSatisfiesContract(contract, plan) {
+		if planSatisfiesContract(contract, plan, coverage.Subchecks) {
 			continue
 		}
 		coverage.ContractGaps = append(coverage.ContractGaps, CoverageGap{
