@@ -6,35 +6,31 @@ jobs:
   collect:
     runs-on: ubuntu-vm
     steps:
-      - name: Check semantic rule attribution
+      - name: Check positive lines published as issues
         shell: bash
         run: |
           set -euo pipefail
           pid=$(sudo -n systemctl show grade-business.service -p MainPID --value)
           dsn=$(sudo -n sh -c "tr '\\0' '\\n' < /proc/${pid}/environ | sed -n 's/^GRADE_BUSINESS_DSN=//p'")
-          echo "=== SUSPICIOUS CROSS-TOPIC ISSUES ==="
+          echo "=== POSITIVE ISSUES ==="
           sudo -n psql "${dsn}" -At -F $'\t' -c "
-            SELECT p.id, c.system_name, r->>'ruleId', coalesce(i->>'checkKey',''),
-              left(replace(i->>'message', E'\n', ' / '),240)
+            SELECT p.id, c.system_name, r->>'ruleId', i->>'status', i->>'kind',
+              coalesce(i->>'checkKey',''), left(replace(i->>'message', E'\n', ' / '),200)
             FROM filing_prechecks p
             JOIN business_cases c ON c.id=p.filing_id
             CROSS JOIN LATERAL jsonb_array_elements(p.check_results) AS r
             CROSS JOIN LATERAL jsonb_array_elements(coalesce(r->'issues','[]'::jsonb)) AS i
             WHERE p.created_at > now() - interval '3 days'
-              AND (
-                (r->>'ruleId'='protection_level' AND (i->>'message' LIKE '%表六%' OR i->>'message' LIKE '%数据存储%')) OR
-                (r->>'ruleId'='assets' AND (i->>'message' LIKE '%表五%' OR i->>'message' LIKE '%表六%')) OR
-                (r->>'ruleId'='responsible_entity' AND (i->>'message' LIKE '%定级时间%' OR i->>'message' LIKE '%投入运行日期%' OR i->>'message' LIKE '%单位名称%' OR i->>'message' LIKE '%信用代码%')) OR
-                (r->>'ruleId'='classification_date' AND i->>'message' LIKE '%单位名称%') OR
-                (r->>'ruleId'='carried_data' AND i->>'message' LIKE '%安全保护等级%')
-              )
-            ORDER BY p.created_at DESC LIMIT 100;"
-          echo "=== SAMPLE ISSUE MESSAGES ==="
+              AND (i->>'message' LIKE '已从本对象的实际原文核对字段%'
+                OR i->>'message' LIKE '已核对%'
+                OR i->>'message' LIKE '已从%核对%')
+            ORDER BY p.created_at DESC LIMIT 50;"
+          echo "=== EMPTY RULE GAPS ==="
           sudo -n psql "${dsn}" -At -F $'\t' -c "
-            SELECT r->>'ruleId', left(replace(i->>'message', E'\n', ' / '),180)
+            SELECT p.id, c.system_name, coalesce(i->>'subcheckRuleId',''), left(replace(i->>'reason', E'\n', ' / '),220)
             FROM filing_prechecks p
-            CROSS JOIN LATERAL jsonb_array_elements(p.check_results) AS r
-            CROSS JOIN LATERAL jsonb_array_elements(coalesce(r->'issues','[]'::jsonb)) AS i
+            JOIN business_cases c ON c.id=p.filing_id
+            CROSS JOIN LATERAL jsonb_array_elements(p.audit_coverage->'gaps') AS i
             WHERE p.created_at > now() - interval '3 days'
-              AND r->>'ruleId' IN ('assets','protection_level','carried_data','classification_date','responsible_entity')
-            ORDER BY p.created_at DESC LIMIT 40;"
+              AND (i->>'subcheckRuleId' IS NULL OR i->>'subcheckRuleId'='')
+            ORDER BY p.created_at DESC LIMIT 20;"
