@@ -1124,3 +1124,4 @@
 - ReadGaps 口径修复：本地计划子项标记 local，不再与模型 ActualRead 对比；空位置过滤；真实假缺口消除。
 - 必审合同键校正：protection_level 接受 core_final_level/core_grade_formula；最后 1 个 contractGap 为合同键版本差异，已修正。
 - 必审合同判定同时检查 coverage.subchecks；protection_level 的覆盖子项不再误报缺失。
+- 材料归属口径：唯一备案表+唯一无身份报告时，以备案表对象为主；冲突报告不继承。内部全量/竞态/Python 通过。

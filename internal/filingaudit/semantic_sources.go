@@ -85,7 +85,24 @@ func semanticPairedReport(doc Document, forms, reports []Document) Document {
 	if len(matches) == 1 {
 		return matches[0]
 	}
+	// 已备案材料为主：唯一备案表与唯一报告时，报告没有任何对象身份时继承备案表对象。
+	if len(matches) == 0 && len(forms) == 1 && len(reports) == 1 {
+		candidate := reports[0]
+		if separateMaterialSources(doc.evidenceAt("", ""), candidate.evidenceAt("", "")) &&
+			semanticIdentityAbsent(candidate) {
+			return candidate
+		}
+	}
 	return Document{}
+}
+
+// semanticIdentityAbsent 用途 判断材料是否完全没有对象编号、名称或歧义身份。
+// 参数 doc 为待判断报告或附件。
+// 返回值 无任何对象身份、且不存在多对象编号时为真。
+func semanticIdentityAbsent(doc Document) bool {
+	identity := documentObjectIdentity(doc)
+	names, _ := valuesFor(coreObjectNames(doc), dateObjectName)
+	return identity.id == "" && len(names) == 0 && !hasAmbiguousObjectNumbers([]Document{doc})
 }
 
 // semanticSameObject 用途 以唯一编号或真实名称及责任单位确认同一对象。
