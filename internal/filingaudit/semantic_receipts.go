@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode"
 )
 
 // semanticFact 仅传递模型读出的原件事实，最终判定由本机生成。
@@ -70,6 +71,22 @@ func readSemanticReply(raw []byte, compact bool) (semanticReply, bool) {
 	return reply, true
 }
 
+// readSemanticBundleReply 用途 验收语义回包并恢复业务包唯一缺少的根对象封口。
+// 参数 raw、job 为供应商正文和当前已登记语义包。
+// 返回值 已解码回执及格式是否可核验，损坏的子项不补造。
+func readSemanticBundleReply(raw []byte, job semanticJob) (semanticReply, bool) {
+	reply, valid := readSemanticReply(raw, job.compact)
+	if valid || !job.compact || job.bundle != bundleC {
+		return reply, valid
+	}
+	raw = compactReplyJSON(raw)
+	if len(raw) < 2 || raw[0] != '{' || raw[len(raw)-1] != '}' && raw[len(raw)-1] != ']' {
+		return semanticReply{}, false
+	}
+	reply, valid = readSemanticReply(append(bytes.Clone(raw), '}'), true)
+	return reply, valid && reply.SubsystemRows != nil
+}
+
 // semanticReplyItems 用途 逐项解码同类检查点，格式无效时保留该项的零值作为待核记录。
 // 参数 raw 为模型回包中单个检查点映射。
 // 返回值 已解码的原子映射。外层类型不合时返回 nil。
@@ -117,7 +134,8 @@ func (ref semanticQuote) citation() aiCitation {
 
 type semanticModelFinding struct {
 	aiFinding
-	Evidence []semanticQuote `json:"evidence"`
+	Evidence    []semanticQuote `json:"evidence"`
+	Description json.RawMessage `json:"description"`
 }
 
 type semanticModelItem struct {
@@ -136,6 +154,12 @@ func (item semanticModelItem) legacyItem() aiItem {
 	}
 	for _, candidate := range item.Findings {
 		finding := candidate.aiFinding
+		if strings.EqualFold(strings.TrimSpace(result.Status), "manual") {
+			var description string
+			if json.Unmarshal(candidate.Description, &description) == nil && description != "" {
+				finding.Text = description
+			}
+		}
 		for _, ref := range candidate.Evidence {
 			finding.Evidence = append(finding.Evidence, ref.citation())
 		}
@@ -257,7 +281,11 @@ func semanticFactRole(field, raw string, ref Evidence, src preparedSource, useSi
 		if src.Prompt.Metadata.SectionCode == "R02" {
 			return containsOne(raw, []string{"平台", "云", "机房", "中心", "园区", "机柜", "服务器区"})
 		}
-		return filled(fieldText(ref.Quote))
+		return reportStoragePlace.MatchString(raw) &&
+			(reportStorageClause(src.Prompt.Text) != "" || src.Prompt.Metadata.SubsectionCode == "R04-03")
+	case "report_business_data_volume":
+		return src.Prompt.Metadata.SectionCode == "R06" ||
+			reportDataVolumeClause(ref.Quote) != "" && semanticScaleQuantity.MatchString(raw)
 	case "filing_cover_seal", "report_seal", topologyAssetCountField, "cloud_certificate_content", "bigdata_certificate_content":
 		return ref.Kind == "image" && src.VisualStatus == topologyObserved && src.Prompt.RuleID != ""
 	default:
@@ -436,6 +464,8 @@ func semanticJudgment(spec checkpointRegistration, item aiItem, job semanticJob,
 		switch strings.ToLower(strings.TrimSpace(item.Status)) {
 		case "pass", "passed", "checked", "no_conflict", "通过", "无冲突", "一致":
 			item.Status = "pass"
+		case "manual":
+			return semanticManualJudgment(manual, spec, item, job, index)
 		}
 		if item.Status == "pass" && !compatiblePositiveEvidence(spec, job, &item, index) {
 			return manual
@@ -524,6 +554,74 @@ func semanticJudgment(spec checkpointRegistration, item aiItem, job semanticJob,
 		}
 	}
 	return result
+}
+
+// semanticManualJudgment 用途 将有真实原件支持的模型提示登记为当前检查点待核。
+// 参数 result、spec、item、job、index 分别为待核结果、检查点、回执、语义包与已发送出处。
+// 返回值 带来源的待核提示；缺少可核引文时使用本地提示。
+func semanticManualJudgment(result Result, spec checkpointRegistration, item aiItem, job semanticJob,
+	index map[string]preparedSource,
+) Result {
+	for _, finding := range item.Findings[:min(64, len(item.Findings))] {
+		if finding.Field != "" && finding.Field != spec.CheckpointID ||
+			finding.CheckKey != "" && finding.CheckKey != spec.CheckpointID {
+			continue
+		}
+		citations := finding.Evidence
+		if len(citations) == 0 {
+			citations = item.Evidence
+		}
+		var refs []Evidence
+		for _, citation := range citations {
+			if ref, ok := semanticManualEvidence(spec, job, citation, index); ok && !slices.Contains(refs, ref) {
+				refs = append(refs, ref)
+				if len(refs) == 8 {
+					break
+				}
+			}
+		}
+		if len(refs) == 0 {
+			continue
+		}
+		text := strings.Map(func(char rune) rune {
+			if unicode.Is(unicode.Cf, char) || unicode.IsControl(char) && !unicode.IsSpace(char) {
+				return -1
+			}
+			return char
+		}, finding.Text)
+		text, _ = boundedModelCallText(text, "", 2048)
+		if text = findingText(text, 200); text != "" {
+			result.Message = "模型提示（待人工核对）：" + text
+			result.Evidence = refs
+			return result
+		}
+	}
+	return result
+}
+
+// semanticManualEvidence 用途 将待核模型引文映射到所属检查点内的真实原件正文。
+// 参数 spec、job、citation、index 为检查点、对象包、引文和已发送出处。
+// 返回值 可直接定位的摘录，以及是否通过原文和职责范围核验。
+func semanticManualEvidence(spec checkpointRegistration, job semanticJob, citation aiCitation,
+	index map[string]preparedSource,
+) (Evidence, bool) {
+	src, quote, ok := semanticJobCitation(job, spec.RuleID, citation, index)
+	if !ok || src.Ref.Kind != "" || !hasPhysicalReviewLocation(src.Ref) ||
+		!semanticEvidenceSupports(spec, src, quote) {
+		return Evidence{}, false
+	}
+	meta := src.Prompt.Metadata
+	if meta.DocType == report && !semanticTargetSource(spec, src, job.sources) &&
+		!semanticCrossSectionSource(spec, src) {
+		_, causalSections := causalReportSections(spec)
+		if checkpointEvidenceKinds[spec.CheckpointID] != "causal" ||
+			!slices.Contains(causalSections, meta.SectionCode) {
+			return Evidence{}, false
+		}
+	}
+	ref := src.Ref
+	ref.Quote = evidenceQuote(quote)
+	return ref, true
 }
 
 // compatiblePositiveEvidence 用途 兼容旧通过回包把正面引文放在检查发现中。

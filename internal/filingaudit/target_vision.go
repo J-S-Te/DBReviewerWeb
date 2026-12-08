@@ -149,21 +149,49 @@ func compareCloudFormCells(doc Document, rows []*filingFormRow) ([3]string, []Ev
 			return fields, nil, true
 		}
 		for _, ref := range input.evidence {
-			if ref.Quote != "" {
+			if ref.Quote != "" && !slices.Contains(refs, ref) {
 				refs = append(refs, ref)
 			}
 		}
 	}
 	fields[1] = levelValue(fields[1])
-	rawNumber := fields[2]
+	rawNumber := cloudFormCertificateNumber(fields[2])
 	fields[2] = normalizedCertificateNumber(rawNumber)
 	if fields[1] == "" || fields[2] == "" {
 		return fields, nil, true
 	}
-	for i := range refs {
-		refs[i].Quote = maskKnownPlatformNumbers(refs[i].Quote, []string{rawNumber})
+	return fields, cloudCertificateTextEvidence(doc, refs, rawNumber), true
+}
+
+// cloudFormCertificateNumber 用途 去掉云服务客户实填编号外围的 Word 填写横线。
+// 参数 text 为表四编号槽位的未脱敏实填。
+// 返回值 保留编号内部字符和紧邻末尾的编号字符，模板横线仅在独立出现时移除。
+func cloudFormCertificateNumber(text string) string {
+	text = strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(text), "_＿"))
+	parts := strings.Fields(text)
+	if len(parts) == 2 && strings.Trim(parts[1], "_＿") == "" {
+		return parts[0]
 	}
-	return fields, slices.Compact(refs), true
+	return text
+}
+
+// cloudCertificateTextEvidence 用途 在生成有长度上限的摘录前先从原段落遮盖完整号码。
+// 参数 doc、refs、number 为原件、已核对字段的原段落出处和仅供本次遮盖的完整编号。
+// 返回值 同一位置的脱敏证据，原件文字仍由 doc 保留。
+func cloudCertificateTextEvidence(doc Document, refs []Evidence, number string) []Evidence {
+	lines := make(map[string]string, len(refs))
+	for _, ref := range refs {
+		lines[ref.Location] = ""
+	}
+	for _, line := range doc.Lines {
+		if _, found := lines[line.Location]; found {
+			lines[line.Location] = fieldText(line.Text)
+		}
+	}
+	for i, ref := range refs {
+		refs[i].Quote = evidenceQuote(maskKnownPlatformNumbers(lines[ref.Location], []string{number}))
+	}
+	return refs
 }
 
 // runTargetVision 用途 使用现有供应商和单案名额完成一次完整目标图核验。
@@ -292,7 +320,7 @@ func verifyCertificateVision(job targetVisionJob, raw []byte) AuditSubcheck {
 		return AuditSubcheck{}
 	}
 	quote := "图中平台名称：" + seen.Name + "；保护等级：" + seen.Level + "；备案编号已脱敏"
-	quote = maskKnownPlatformNumbers(quote, []string{seen.Number})
+	quote = maskKnownPlatformNumbers(quote, []string{seen.Number, actual[2], job.expected[2]})
 	expected := [3]string{comparable(job.expected[0]), job.expected[1], normalizedCertificateNumber(job.expected[2])}
 	var differences []string
 	canCompare := len(job.textEvidence) != 0 && !slices.Contains(expected[:], "")

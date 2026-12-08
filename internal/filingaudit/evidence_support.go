@@ -334,45 +334,130 @@ func causalReportSections(spec checkpointRegistration) (string, []string) {
 	}
 }
 
-var causalReportedSubject = regexp.MustCompile(`(?:所侵害的客体是|侵害客体为|侵害客体是|所侵害的客体为|侵害的客体是)[^。；]+[。；]?`)
+var causalReportedSubject = regexp.MustCompile(
+	`(?:所)?侵害(?:的)?客体(?:是|为|[：:])[^。；：:]+[。；]?`)
+var causalDeclaredEffect = regexp.MustCompile(
+	`(?:表现[为是]|(?:侵害|损害)结果[为是]|(?:实际|具体)后果[为是])[：:]`)
+var causalEffectFragment = regexp.MustCompile(`^[^。；！？：:\n]{4,100}`)
+var causalShortEffect = regexp.MustCompile(
+	`[^，,：:；。\s]{2,}(?:泄露|丢失|中断|停摆|停止|瘫痪)$|(?:无法|不能)[^。；！？]{2,}`)
 var causalExampleText = regexp.MustCompile(`填表说明|填写说明|例文|例如以下|示例|模板示范`)
 var causalConcreteEffect = regexp.MustCompile(`(?:无法|不能|中断|停摆|泄露|停止|妨碍|瘫痪)[^。；！？]{5,}`)
 
-// localCausalEvidence 用途 以实际原文核对报告是否分别写明客体、程度与可识别后果。
+// localCausalEvidence 用途 以真实原文和已读取的矩阵核对因果论证。
 // 参数 doc、spec 为同一份定级报告及其当前因果义务。
-// 返回值 三处可定位的真实依据。有矛盾、只有空泛后果或角色不明时返回空。
+// 返回值 可定位的客体、程度、后果。有矛盾或角色不明时返回空。
 func localCausalEvidence(doc Document, spec checkpointRegistration) []Evidence {
 	parent, allowed := causalReportSections(spec)
+	hasMatrix, matrixAgrees := causalMatrixAgreement(doc, parent)
+	if hasMatrix && !matrixAgrees {
+		return nil
+	}
 	sections := semanticSectionCodes(doc)
 	var refs [3]Evidence
 	var degree string
 	for i, line := range doc.Lines {
-		if !slices.Contains(allowed, sections[i]) ||
+		if !slices.Contains(allowed, sections[i]) || line.Matrix != nil ||
 			line.Structure != nil && line.Structure.Table != 0 || causalExampleText.MatchString(line.Text) {
 			continue
 		}
-		if levels := causalDegreeText.FindAllString(line.Text, -1); sections[i] == parent && len(levels) != 0 {
-			for _, next := range levels {
+		if sections[i] == parent {
+			for _, next := range causalDegreeText.FindAllString(line.Text, -1) {
 				if degree != "" && comparable(degree) != comparable(next) {
 					return nil
 				}
-				degree, refs[1] = next, anchoredFilingLine(doc, line)
+				degree, refs[1] = next, causalLineQuote(doc, line, next)
 			}
 		}
 		if subject := causalReportedSubject.FindString(line.Text); refs[0].Location == "" &&
 			causalSubjectText.MatchString(subject) {
-			refs[0] = anchoredFilingLine(doc, line)
+			refs[0] = causalLineQuote(doc, line, subject)
 		}
-		if refs[2].Location == "" && causalConcreteEffect.MatchString(line.Text) {
-			refs[2] = anchoredFilingLine(doc, line)
+		if effect := localCausalEffect(line.Text, matrixAgrees); refs[2].Location == "" && effect != "" {
+			refs[2] = causalLineQuote(doc, line, effect)
 		}
 	}
-	for i, ref := range refs {
-		if !hasPhysicalReviewLocation(ref) || ref.Quote == "" || slices.ContainsFunc(refs[:i], func(prior Evidence) bool {
-			return sameCausalLocation(prior, ref)
-		}) {
-			return nil
-		}
+	if !distinctLocalCausalEvidence(refs, matrixAgrees) {
+		return nil
 	}
 	return refs[:]
+}
+
+// causalLineQuote 用途 从已识别的独立论证片段生成真实原件坐标。
+// 参数 doc、line、quote 为报告、物理原段及该段内的连续文字。
+// 返回值 脱敏且保留原段定位的引文。
+func causalLineQuote(doc Document, line Line, quote string) Evidence {
+	ref := anchoredFilingLine(doc, line)
+	ref.Quote = evidenceQuote(maskPersonalData(quote))
+	return ref
+}
+
+// localCausalEffect 用途 识别具体后果，实读矩阵相符时也接受有明确论证用语的完整短句。
+// 参数 text、matrixAgrees 为原段文字与对应分项矩阵是否相符。
+// 返回值 后果的实际原句，只有空泛程度或题签时为空。
+func localCausalEffect(text string, matrixAgrees bool) string {
+	if matrixAgrees {
+		for _, marker := range slices.Backward(causalDeclaredEffect.FindAllStringIndex(text, -1)) {
+			fragment := strings.TrimSpace(text[marker[1]:])
+			if effect := causalEffectFragment.FindString(fragment); causalShortEffect.MatchString(effect) {
+				return effect
+			}
+		}
+	}
+	if causalConcreteEffect.MatchString(text) {
+		return text
+	}
+	return ""
+}
+
+// distinctLocalCausalEvidence 用途 校验三种论证证据均真实且互相独立。
+// 参数 refs、matrixAgrees 为按客体、程度、后果排列的引文与实读矩阵结论。
+// 返回值 三处不同论证成立时为真。同段时仅允许两个互不重叠的客体及后果片段。
+func distinctLocalCausalEvidence(refs [3]Evidence, matrixAgrees bool) bool {
+	for _, ref := range refs {
+		if !hasPhysicalReviewLocation(ref) || ref.Quote == "" {
+			return false
+		}
+	}
+	subject, degree, effect := refs[0], refs[1], refs[2]
+	if sameCausalLocation(subject, degree) || sameCausalLocation(effect, degree) {
+		return false
+	}
+	if !sameCausalLocation(subject, effect) {
+		return true
+	}
+	return matrixAgrees && !strings.Contains(subject.Quote, effect.Quote) &&
+		!strings.Contains(effect.Quote, subject.Quote)
+}
+
+// causalMatrixAgreement 用途 用报告分项矩阵的实际着色核实客体、程度和交叉等级。
+// 参数 doc、parent 为报告和程度所在章节。
+// 返回值 是否读到分项矩阵、其三个实际着色格是否与唯一正文结论吻合。
+func causalMatrixAgreement(doc Document, parent string) (bool, bool) {
+	table := 1
+	if parent == "R12" {
+		table = 2
+	}
+	if !slices.ContainsFunc(doc.Lines, func(line Line) bool { return line.Matrix != nil && line.Matrix.Table == table }) {
+		return false, false
+	}
+	selected := readMatrixSelection(doc, table)
+	if selected.ambiguous || len(selected.rows) != 1 || len(selected.columns) != 1 || len(selected.grades) != 1 {
+		return true, false
+	}
+	facts := readReportProtection(doc)
+	subject, degree, subjectOK, degreeOK := protectionPartCriteria(doc, facts.parts[table-1])
+	if !subjectOK || !degreeOK {
+		return true, false
+	}
+	x, y := degree.index+1, subject.index+1
+	for i, line := range []int{selected.rows[0], selected.columns[0], selected.grades[0]} {
+		cell := doc.Lines[line].Matrix
+		positions := [3][2]int{{0, y}, {x, 0}, {x, y}}
+		if [2]int{cell.X, cell.Y} != positions[i] ||
+			strings.Join(strings.Fields(cell.ActualText), "") != matrixFixedText(cell) {
+			return true, false
+		}
+	}
+	return true, true
 }

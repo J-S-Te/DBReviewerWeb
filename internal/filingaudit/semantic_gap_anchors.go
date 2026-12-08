@@ -8,6 +8,30 @@ import (
 
 const locatedSealMessage = "已定位落款单位及（盖章）字样，需人工查验原件印章图像"
 
+// recordSemanticManualGap 用途 保留模型已定位的待核说明及原件出处。
+// 参数 coverage、job、receipt 为覆盖账本、对象包与原子回执。
+// 返回值 无，未取得实际证据时沿用常规待核来源。
+func recordSemanticManualGap(coverage *Coverage, job semanticJob, receipt semanticReceipt) {
+	spec, result := receipt.spec, receipt.result
+	if !job.compact || len(result.Evidence) == 0 || len(result.findings) != 0 {
+		recordSemanticGap(coverage, job, spec, GapKindFieldUnverified, result.Message, result.findings...)
+		return
+	}
+	ref := result.Evidence[0]
+	doc := Document{AttachmentID: ref.AttachmentID, FileName: ref.FileName, ScopeID: ref.ScopeID}
+	scope := fieldSubcheckScope(doc, "")
+	coverage.recordGap(CoverageGap{
+		AttachmentID: ref.AttachmentID, FileName: ref.FileName, ScopeID: ref.ScopeID,
+		Location: ref.Location, Kind: GapKindFieldUnverified, Reason: result.Message,
+		SubcheckRuleID: spec.RuleID, SubcheckKey: spec.CheckpointID, SubcheckScopeKey: scope,
+	})
+	coverage.Subchecks = append(coverage.Subchecks, AuditSubcheck{
+		RuleID: spec.RuleID, Key: spec.CheckpointID, ScopeKey: scope,
+		Title: cmp.Or(spec.ReportCheck, "备案材料核验"), Status: "insufficient_evidence", Message: result.Message,
+		Evidence: result.Evidence, target: ref,
+	})
+}
+
 // bindSemanticGapAnchor 用途 将待核事项定位到所属材料的已读原文。
 // 参数 coverage、doc、job、spec、gap 为覆盖记录、目标原件、已投喂范围、检查职责和缺口。
 // 返回值 无。签章文字只提供原件导航，仍须查看印章图像。

@@ -19,7 +19,7 @@ var topologyOCRLabel = regexp.MustCompile(`(?i)` +
 	`防火墙|交换机|路由器|网关|堡垒机|服务器|网闸|负载均衡|无线控制器|接入点`)
 
 var topologyOCRAbbreviation = regexp.MustCompile(`^[A-Z]{2,6}$`)
-var topologyOCRShortNoise = regexp.MustCompile(`^[A-Z]{2,5}$`)
+var topologyOCRShortNoise = regexp.MustCompile(`(?i)^(?:[a-z]{2,5}|[a-z]{1,3}[0-9]{1,2}[/._-]?)$`)
 
 // topologyOCRSources 用途 为拓扑续审提取本机识别且同一图的有效视觉观察尚未提供的标签。
 // 参数 doc 为当前定级报告，observations 为本轮已取得的视觉依据。

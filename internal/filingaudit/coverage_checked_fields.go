@@ -16,13 +16,18 @@ type checkedFieldScope struct {
 func removeSettledFieldPlaceholders(coverage *Coverage) {
 	settled := make(map[checkedFieldScope]bool)
 	for _, check := range coverage.Subchecks {
-		if check.Status != "checked" || check.Key == "" || check.ScopeKey == "" {
+		if check.partial || publicationPriority(check.Status) == 0 || check.Key == "" || check.ScopeKey == "" {
 			continue
 		}
+		proven := false
 		for _, ref := range check.Evidence {
 			if ref.AttachmentID != "" && hasPhysicalReviewLocation(ref) && strings.TrimSpace(ref.Quote) != "" {
 				settled[checkedFieldScope{check.RuleID, check.Key, check.ScopeKey, ref.materialKey()}] = true
+				proven = true
 			}
+		}
+		if proven && check.target.AttachmentID != "" {
+			settled[checkedFieldScope{check.RuleID, check.Key, check.ScopeKey, check.target.materialKey()}] = true
 		}
 	}
 	if len(settled) == 0 {
