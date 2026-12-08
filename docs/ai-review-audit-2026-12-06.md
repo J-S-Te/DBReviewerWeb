@@ -613,3 +613,10 @@
 - 新增 ruleDependencyGraph：12 条规则的对象/事实最小依赖显式登记，配套 ruleDependenciesFor。
 - 依赖只用于排序与影响分析，不改变审核结论或模型范围；用例验证无目录外依赖、无自依赖、无环。
 - 全量 Go/竞态通过；生产行数 47,457→47,480（+23）。
+
+## 62. 第 25 轮目标补充（必审子项合同观测）
+
+- 新增 ruleSubcheckContracts：12 条规则逐条登记最低子项合同；6 条本地计划规则登记具体 key，6 条模型回执规则标记 ModelOnly。
+- AuditCoverage 新增 ContractGaps（只增 JSON 字段）：有适用材料但计划完全没有该规则子项时记录缺口，不改变 Gaps/Status/结论。
+- 用例：合同覆盖目录、完整备案表+报告计划包含全部合同 key、空计划登记缺口。
+- 这是“先观测、后门禁”的第一步；requiredRead/actualRead 与默认关闭的强制门禁留到下一批。
