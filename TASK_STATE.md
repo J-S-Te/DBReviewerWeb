@@ -1125,3 +1125,4 @@
 - 必审合同键校正：protection_level 接受 core_final_level/core_grade_formula；最后 1 个 contractGap 为合同键版本差异，已修正。
 - 必审合同判定同时检查 coverage.subchecks；protection_level 的覆盖子项不再误报缺失。
 - 材料归属口径：唯一备案表+唯一无身份报告时，以备案表对象为主；冲突报告不继承。内部全量/竞态/Python 通过。
+- 定级时间证据不足修复：括号排版但同单位、无编号报告按备案表配对；不同编号仍拒绝。全量/竞态/Python 通过。

@@ -89,7 +89,8 @@ func semanticPairedReport(doc Document, forms, reports []Document) Document {
 	if len(matches) == 0 && len(forms) == 1 && len(reports) == 1 {
 		candidate := reports[0]
 		if separateMaterialSources(doc.evidenceAt("", ""), candidate.evidenceAt("", "")) &&
-			semanticIdentityAbsent(candidate) {
+			(semanticIdentityAbsent(candidate) ||
+				semanticObjectNumberAbsent(candidate) && semanticParenthesizedSameName(doc, candidate)) {
 			return candidate
 		}
 	}
@@ -103,6 +104,29 @@ func semanticIdentityAbsent(doc Document) bool {
 	identity := documentObjectIdentity(doc)
 	names, _ := valuesFor(coreObjectNames(doc), dateObjectName)
 	return identity.id == "" && len(names) == 0 && !hasAmbiguousObjectNumbers([]Document{doc})
+}
+
+// semanticObjectNumberAbsent 用途 判断材料是否缺少对象编号；名称差异留给身份规则核验。
+// 参数 doc 为待判断报告。
+// 返回值 报告没有对象编号时为真。
+func semanticObjectNumberAbsent(doc Document) bool {
+	values, _ := valuesFor(reportedLevelFields(doc)["object"], codeValue)
+	return len(values) == 0
+}
+
+// semanticParenthesizedSameName 用途 允许仅括号排版不同的报告继承备案表对象。
+// 参数 first、second 为备案表与报告。
+// 返回值 名称去括号后一致且责任单位一致时为真；内部限定词不会被视为排版差异。
+func semanticParenthesizedSameName(first, second Document) bool {
+	leftName, _ := uniqueSemanticCoreValue(first, coreObjectNames(first), dateObjectName)
+	rightName, _ := uniqueSemanticCoreValue(second, coreObjectNames(second), dateObjectName)
+	strip := strings.NewReplacer("（", "", "）", "", "(", "", ")", "", " ", "", "　", "").Replace
+	if leftName == "" || strip(leftName) != strip(rightName) {
+		return false
+	}
+	leftUnit, _ := uniqueSemanticCoreValue(first, unitComparisonReadings(first), unitComparisonNameKey)
+	rightUnit, _ := uniqueSemanticCoreValue(second, unitComparisonReadings(second), unitComparisonNameKey)
+	return leftUnit != "" && leftUnit == rightUnit
 }
 
 // semanticSameObject 用途 以唯一编号或真实名称及责任单位确认同一对象。
