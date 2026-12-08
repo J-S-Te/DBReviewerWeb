@@ -6,27 +6,30 @@ jobs:
   collect:
     runs-on: ubuntu-vm
     steps:
-      - name: Inspect remaining pairing failure
+      - name: Inspect monthly growth subchecks
         shell: bash
         run: |
           set -euo pipefail
           pid=$(sudo -n systemctl show grade-business.service -p MainPID --value)
           dsn=$(sudo -n sh -c "tr '\\0' '\\n' < /proc/${pid}/environ | sed -n 's/^GRADE_BUSINESS_DSN=//p'")
-          echo "=== RULES ==="
+          echo "=== MONTHLY ==="
           sudo -n psql "${dsn}" -At -F $'\t' -c "
-            SELECT r->>'ruleId', r->>'status', left(replace(r->>'message', E'\n', ' / '),500)
-            FROM filing_prechecks p CROSS JOIN LATERAL jsonb_array_elements(p.check_results) AS r
-            WHERE p.id='f07b935c-3ba7-4d8e-924a-d0ec560c2682'
-              AND r->>'ruleId' IN ('object_number','system_information','classification_date');"
-          echo "=== MATERIALS ==="
+            SELECT p.id, c.system_name, s->>'key', s->>'status', s->>'title',
+              left(replace(s->>'message', E'\n', ' / '),180),
+              jsonb_array_length(coalesce(s->'evidence','[]'::jsonb)),
+              coalesce(s->'target'->>'fileName',''), coalesce(s->'target'->>'location','')
+            FROM filing_prechecks p
+            JOIN business_cases c ON c.id=p.filing_id
+            CROSS JOIN LATERAL jsonb_array_elements(p.audit_coverage->'subchecks') AS s
+            WHERE p.created_at > now() - interval '1 day'
+              AND (s->>'key' LIKE '%monthly%' OR s->>'title' ILIKE '%月增长%')
+            ORDER BY p.created_at DESC, s->>'key';"
+          echo "=== CARRIED RESULTS ==="
           sudo -n psql "${dsn}" -At -F $'\t' -c "
-            SELECT m->>'kind', m->>'fileName'
-            FROM filing_prechecks p CROSS JOIN LATERAL jsonb_array_elements(p.materials) AS m
-            WHERE p.id='f07b935c-3ba7-4d8e-924a-d0ec560c2682';"
-          echo "=== CORE ==="
-          sudo -n psql "${dsn}" -At -F $'\t' -c "
-            SELECT s->>'ruleId', s->>'key', s->>'status', left(replace(s->>'message', E'\n', ' / '),300), coalesce(s->'target'->>'fileName',''), coalesce(s->'target'->>'location','')
-            FROM filing_prechecks p CROSS JOIN LATERAL jsonb_array_elements(p.audit_coverage->'subchecks') AS s
-            WHERE p.id='f07b935c-3ba7-4d8e-924a-d0ec560c2682'
-              AND s->>'ruleId' IN ('object_number','system_information','classification_date')
-            ORDER BY s->>'ruleId', s->>'key';"
+            SELECT p.id, c.system_name, r->>'status', left(replace(r->>'message', E'\n', ' / '),300)
+            FROM filing_prechecks p
+            JOIN business_cases c ON c.id=p.filing_id
+            CROSS JOIN LATERAL jsonb_array_elements(p.check_results) AS r
+            WHERE p.created_at > now() - interval '1 day'
+              AND r->>'ruleId'='carried_data'
+            ORDER BY p.created_at DESC;"
