@@ -89,7 +89,7 @@ func semanticImpactStatement(text string) bool {
 		containsOne(text, []string{"侵害", "损害", "影响", "后果", "造成", "导致", "危害"})
 }
 
-// semanticTargetSource 用途 优先取同份报告的实际子节，缺失时采用父节全文。
+// semanticTargetSource 用途 允许同份报告的目标小节和父章节正文，缺少目标小节时采用整章。
 // 参数 spec、src、sources 为预期检查点、目标出处和一轮同对象可用来源。
 // 返回值 出处属于本检查点的报告证据范围时为真。
 func semanticTargetSource(spec checkpointRegistration, src preparedSource, sources []preparedSource) bool {
@@ -98,7 +98,8 @@ func semanticTargetSource(spec checkpointRegistration, src preparedSource, sourc
 		!strings.HasPrefix(spec.ReportCheck, meta.SectionCode) {
 		return false
 	}
-	if meta.SubsectionCode == spec.ReportCheck || !strings.Contains(spec.ReportCheck, "-") {
+	if meta.SubsectionCode == "" || meta.SubsectionCode == spec.ReportCheck ||
+		!strings.Contains(spec.ReportCheck, "-") {
 		return true
 	}
 	return !slices.ContainsFunc(sources, func(other preparedSource) bool {
