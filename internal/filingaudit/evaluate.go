@@ -385,7 +385,7 @@ func evaluateResponsiblePerson(out *evaluation, in auditInput) {
 	evaluateResponsibilityContact(out, in.docs)
 }
 
-// evaluateLevels 核对两份材料的三项保护等级以及报告中的受侵害客体说明。
+// evaluateLevels 用途 核对两份材料的保护等级、报告矩阵选中格及备案表实际勾选。
 // 参数 out、in 为结论及材料事实。
 // 返回值 无。
 func evaluateLevels(out *evaluation, in auditInput) {
@@ -410,9 +410,21 @@ func evaluateLevels(out *evaluation, in auditInput) {
 			}
 		}
 	}
-	comparablePair := len(forms) == 1 && len(reports) == 1 &&
-		sameDateComparisonObject(forms[0], reports[0]) &&
-		separateMaterialSources(forms[0].evidenceAt("", ""), reports[0].evidenceAt("", ""))
+	var object string
+	if len(forms) == 1 && len(reports) == 1 &&
+		separateMaterialSources(forms[0].evidenceAt("", ""), reports[0].evidenceAt("", "")) {
+		object = dateComparisonObject(forms[0], reports[0])
+		if protectionMatrixAlignmentApplicable(forms[0], reports[0]) {
+			for _, outcome := range protectionMatrixPairOutcomes(forms[0], reports[0], object) {
+				out.addEvidence(outcome.Evidence...)
+				out.Failed = append(out.Failed, outcome.Failed...)
+				out.Manual = append(out.Manual, outcome.Manual...)
+				out.Notes = append(out.Notes, outcome.Notes...)
+				out.findings = append(out.findings, outcome.findings...)
+			}
+		}
+	}
+	comparablePair := object != ""
 	if !comparablePair && len(forms) > 0 && len(reports) > 0 {
 		out.Manual = append(out.Manual, "请按同一定级对象配对备案表与定级报告后核对各项等级")
 	}

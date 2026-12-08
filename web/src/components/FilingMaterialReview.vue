@@ -73,7 +73,7 @@ const cards = computed(() => publication.value.cards.map(card => {
   const { row } = card
   const ruleId = card.ruleId ?? unassignedKey
   const summary = publication.value.summaries.get(ruleId)
-  const showSummary = Boolean(summary?.show || !publication.value.compact && summary?.message)
+  const showSummary = Boolean(summary?.show)
   const evidenceGroups = row ? groupTopologyCitations(row.scopeCitations, row.check?.topologyComparisons)
     .flatMap(group => {
       const references = group.citations.filter(citation => row.citations.includes(citation))

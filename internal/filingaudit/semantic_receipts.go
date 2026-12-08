@@ -492,6 +492,10 @@ func semanticJudgment(spec checkpointRegistration, item aiItem, job semanticJob,
 	if !semanticCitationsAllowed(spec, job, item.Evidence, index) {
 		return manual
 	}
+	if job.compact && item.Status == "pass" && pairedSemanticBusinessSummary(spec, job) &&
+		!completeBusinessSummaryCitations(item.Evidence, index) {
+		return manual
+	}
 	if !causalPass && item.Status != "manual" && spec.ReportCheck != "" {
 		citations := slices.Clone(item.Evidence)
 		for _, finding := range item.Findings {
@@ -676,4 +680,23 @@ func semanticCitationsAllowed(spec checkpointRegistration, job semanticJob, cita
 		}
 	}
 	return spec.Trigger != onPairedObject || kinds[form] && kinds[report]
+}
+
+// completeBusinessSummaryCitations 用途 确认通过回执确实引用了业务摘要和两节报告正文。
+// 参数 citations、index 为已验真且归属当前对象的回执引文及其原文索引。
+// 返回值 三个不同职责的来源均被引用时为真。
+func completeBusinessSummaryCitations(citations []aiCitation, index map[string]preparedSource) bool {
+	var filing, business, service bool
+	for _, citation := range citations {
+		src := index[citation.SourceID]
+		switch src.Prompt.Metadata.SectionCode {
+		case "F02":
+			filing = true
+		case "R06":
+			business = true
+		case "R10":
+			service = true
+		}
+	}
+	return filing && business && service
 }

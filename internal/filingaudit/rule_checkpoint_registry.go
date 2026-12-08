@@ -75,8 +75,17 @@ var checkpointFamilyPlanners = map[string]checkpointPlanner{
 	"filing_table":  planFilingTableFamily,
 }
 
+// planIdentityFamily 用途 登记备案身份字段与报告各处对象名称的本地核验。
+// 参数 input 为同批原件、既有字段解析及绑定单位名录。
+// 返回值 保留物理出处的身份子项及报告内部名称缺陷。
 func planIdentityFamily(input checkpointPlanning) []AuditSubcheck {
-	return planIdentitySubchecks(input.original, input.unit)
+	plan := planIdentitySubchecks(input.original, input.unit)
+	for _, doc := range input.original {
+		if doc.Kind == report {
+			plan = append(plan, planReportInternalNames(doc)...)
+		}
+	}
+	return plan
 }
 
 func planFilingDetailFamily(input checkpointPlanning) []AuditSubcheck {
