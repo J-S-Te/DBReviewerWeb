@@ -163,7 +163,6 @@ func AuditCoverage(docs []Document, batch BatchResult, checks []Result, finished
 	coverage := &Coverage{Status: "complete", RuleExecutions: ruleExecutions(catalog, checks),
 		Subchecks:    publishGradeCoverage(resolveAuditSubchecks(plan, checks), batch.GradeSubchecks, docs),
 		WindowLedger: slices.Clone(batch.WindowLedger)}
-	recordRuleContractGaps(coverage, plan, docs)
 	coverage.ActualRead = slices.Clone(batch.ActualRead)
 	recordRequiredReadGaps(coverage, plan, batch.ActualRead)
 	if batch.Coverage != nil {
@@ -172,6 +171,7 @@ func AuditCoverage(docs []Document, batch BatchResult, checks []Result, finished
 	}
 	coverage.Subchecks = append(coverage.Subchecks, subsystemRowCoverage(docs, checks)...)
 	coverage.Subchecks = coalesceCheckedInterconnection(coverage.Subchecks)
+	recordRuleContractGaps(coverage, plan, docs)
 	coalesceSemanticDateCoverage(coverage, docs)
 	recordRequiredFieldGaps(coverage)
 	removeSettledFieldPlaceholders(coverage)

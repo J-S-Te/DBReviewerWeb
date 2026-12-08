@@ -2,6 +2,7 @@ package filingaudit
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -82,5 +83,20 @@ func TestContractAcceptsCoverageSubcheck(t *testing.T) {
 	}
 	if planSatisfiesContract(contract, nil, nil) {
 		t.Fatal("空计划与空覆盖不应满足合同")
+	}
+}
+
+// TestContractSeesBatchGradeCoverage 用途 验证合同判定能看到后追加的 grade 覆盖子项。
+func TestContractSeesBatchGradeCoverage(t *testing.T) {
+	form := goldenForm("26001", "甲业务系统", "第二级", [4]string{"1个", "0个", "0个", "0个"})
+	report := goldenReport("26001", "甲业务系统", "第二级", "", false)
+	batch := BatchResult{Coverage: &Coverage{Status: "complete", Subchecks: []AuditSubcheck{{
+		RuleID: "protection_level", Key: "core_final_level",
+	}}}}
+	coverage := AuditCoverage([]Document{form, report}, batch, nil, true)
+	for _, gap := range coverage.ContractGaps {
+		if strings.Contains(gap.Reason, "protection_level") {
+			t.Fatalf("后追加的 grade 覆盖子项应满足 protection_level 合同：%+v", gap)
+		}
 	}
 }
