@@ -114,6 +114,12 @@ export function reportOperations(actor, report) {
 export function canUploadReport(actor) {
   return Boolean(actor?.pages?.includes('/reports') && actor.permissions?.includes(caseEditPermission));
 }
+// 用途 根据已验证的平台权限在报告审核中提供备案材料审阅入口。
+// 参数 actor 为同源会话校验后的用户权限。
+// 返回值 可进入的监管备案列表路径，无相应权限时为空。
+export function filingWorkbenchPath(actor) {
+  if (actor?.pages?.includes('/filings') && actor.permissions?.includes('admin.grade.filing.audit')) return '/filings';
+}
 export function readAttachments(value) {
   const page = readPage(value);
   for (const item of page.items) {
@@ -622,6 +628,10 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
     for (const [id, names] of navigationGroups) {
       const items = names.map(name => navigation.find(item => item[0] === name));
       el(id).innerHTML = items.map(([name, title, symbol]) => `<a class="nav-item ${route.name === name ? 'active' : ''}" href="${href(name)}" title="${title}" ${route.name === name ? 'aria-current="page"' : ''}>${icon(symbol)}<span class="nav-text">${title}</span></a>`).join('');
+    }
+    const filingPath = filingWorkbenchPath(state.actor);
+    if (filingPath) {
+      el('main-nav').insertAdjacentHTML('beforeend', `<a class="nav-item" href="${filingPath}" title="备案材料审阅">${icon('file')}<span class="nav-text">备案材料审阅</span></a>`);
     }
     el('crumb').textContent = navigation.find(item => item[0] === route.name)?.[1] || '工作台';
     el('content').setAttribute('aria-busy', String(state.loading));
