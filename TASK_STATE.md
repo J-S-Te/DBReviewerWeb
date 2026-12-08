@@ -1120,3 +1120,4 @@
 - 必读范围观测落地：子项 RequiredRead 从目标/证据登记，完整计划用例通过；全量 Go/竞态/Python 通过。
 - ActualRead 观测落地：observe_source_reads 默认关闭；实际来源写入 BatchResult，ReadGaps 只读记录；全量内部 Go/竞态/Python 通过。
 - ActualRead 持久化：audit_coverage 增加 actualRead，观测开关开启后可查；内部全量/竞态/Python 通过。
+- 章节包 ActualRead 修复：observe_source_reads 开启时 compact 来源携带 fileName/location；关闭时协议不变。
