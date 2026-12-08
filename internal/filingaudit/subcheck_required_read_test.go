@@ -23,7 +23,7 @@ func TestPlanAuditSubchecksAttachesRequiredRead(t *testing.T) {
 			}
 			seen[key] = true
 			parts := strings.Split(key, "\x1f")
-			if len(parts) != 3 || (parts[0] == "" && parts[2] == "") {
+			if len(parts) != 2 || (strings.TrimSpace(parts[0]) == "" && strings.TrimSpace(parts[1]) == "") {
 				t.Fatalf("子项 %s/%s 的必读范围缺少附件或位置：%q", check.RuleID, check.Key, key)
 			}
 		}

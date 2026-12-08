@@ -627,3 +627,11 @@
 - attachRequiredReads 只使用计划自身提供的来源，不推断未读材料；计划对模型/结论不变。
 - 用例：完整备案表+报告计划存在可定位必读范围，且同一子项不重复。
 - 下一步：接入实际发送来源与实际回执，区分 requiredRead=planned 与 actualRead=observed，再接默认关闭门禁。
+
+## 64. 第 27 轮目标补充（ActualRead 观测）
+
+- 新增 observe_source_reads（默认 false）：开启后从实际 HTTP 请求的 sources 记录文件名+原件位置，写入 BatchResult.ActualRead。
+- Coverage 新增 ReadGaps：只统计“子项要求读、本批实际请求未发送该来源”，不改变 Gaps/Status/结论。
+- 记录器按批次上下文并发安全；检查点保存实际来源，避免复用后丢失。
+- 用例：请求来源解析、必读未发送观测、完整计划/必读范围；开关关闭时原行为与检查点等价性不变。
+- 下一步：默认关闭的强制门禁与真实材料误报率评估。

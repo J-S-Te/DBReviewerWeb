@@ -156,6 +156,7 @@ type BatchResult struct {
 	WindowLedger          []WindowReviewCoverage `json:"windowLedger,omitempty"`
 	GradeSubchecks        []AuditSubcheck        `json:"gradeSubchecks,omitempty"`
 	SubcheckPlan          []AuditSubcheck        `json:"-"`
+	ActualRead            []string               `json:"actualRead,omitempty"`
 	TopologyObservations  []Evidence             `json:"topologyObservations,omitempty"`
 	ocrText               string
 	comparisonFinished    bool
@@ -211,6 +212,15 @@ func (d *DeepSeek) AssessWithCheckpoints(ctx context.Context, docs []Document, u
 	})
 	if len(docs) == 0 {
 		return batch, ErrNoReviewMaterials
+	}
+	var sourceReads *sourceReadRecorder
+	if d.config.ObserveSourceReads {
+		ctx, sourceReads = withSourceReadRecorder(ctx)
+		defer func() {
+			if len(published.ActualRead) == 0 {
+				published.ActualRead = sourceReads.Keys()
+			}
+		}()
 	}
 	batchModel := *d
 	batchModel.responseCache = newModelResponseCache()
@@ -367,6 +377,9 @@ func (d *DeepSeek) AssessWithCheckpoints(ctx context.Context, docs []Document, u
 		func(item AuditSubcheck) bool { return item.Status == "execution_failed" }) {
 		if d.config.RequireGradeObligationReceipts {
 			batch.GradeSubchecks = collectGradeCoverage(gradePlan, reviewed)
+		}
+		if sourceReads != nil {
+			batch.ActualRead = sourceReads.Keys()
 		}
 		err = store.Save(ctx, batchKey, batch)
 	}
