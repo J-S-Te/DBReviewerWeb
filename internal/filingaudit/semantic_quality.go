@@ -69,7 +69,8 @@ func (d *DeepSeek) ReviewQuality(ctx context.Context, docs []Document) (QualityR
 	if err != nil {
 		return QualityReview{Status: "partial"}, err
 	}
-	raw, err := d.complete(withUsageStage(ctx, "quality"), wire, nil)
+	// 质量调用复用 deepseek 阶段，避免写入仅允许两种阶段的使用台账。
+	raw, err := d.complete(withUsageStage(ctx, "deepseek"), wire, nil)
 	if err != nil {
 		return QualityReview{Status: "partial"}, err
 	}
