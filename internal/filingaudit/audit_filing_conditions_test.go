@@ -91,3 +91,27 @@ func conditionalFilingFixture(t *testing.T) Document {
 	xml.WriteString("</w:body></w:document>")
 	return parseSyntheticFilingDocx(t, xml.String())
 }
+
+// TestBlankMonthlyGrowthIsIssueFound 用途 验证表六 08 月增长量明确空白按缺项而非证据不足处理。
+func TestBlankMonthlyGrowthIsIssueFound(t *testing.T) {
+	var xml strings.Builder
+	xml.WriteString("<w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body>")
+	xml.WriteString("<w:p><w:r><w:t>表六（1/1）数据摸底调查表</w:t></w:r></w:p><w:tbl>")
+	writeObjectFieldRows(&xml, [][]string{{"08 月增长量", ""}})
+	xml.WriteString("</w:tbl></w:body></w:document>")
+	doc := parseSyntheticFilingDocx(t, xml.String())
+	plan := PlanAuditSubchecks([]Document{doc}, Unit{})
+	at := slices.IndexFunc(plan, func(check AuditSubcheck) bool {
+		return check.Key == "filing_form_branch_monthly_growth"
+	})
+	if at < 0 {
+		t.Fatal("未生成表六 08 月增长量回执")
+	}
+	check := plan[at]
+	if check.Status != "issue_found" || !strings.Contains(check.Message, "未完整填写") {
+		t.Fatalf("明确空白应判缺项，实际 %+v", check)
+	}
+	if len(check.Evidence) == 0 {
+		t.Fatal("缺项回执应保留标签位置")
+	}
+}
