@@ -1117,3 +1117,4 @@
 - 多对象/图像 canary 通过（真实 11 调用/2m36.61s/12 条）；剪枝仍默认关闭，进入受控 canary 候选。
 - 减码第一批：47,480→47,401（−79），deadcode/staticcheck 清理完成。
 - 必审子项合同观测落地：12 条规则合同、6 条本地 key 校验、ContractGaps 只读记录；全量 Go/竞态/Python 通过。
+- 必读范围观测落地：子项 RequiredRead 从目标/证据登记，完整计划用例通过；全量 Go/竞态/Python 通过。
