@@ -118,15 +118,26 @@ func semanticObjectNumberAbsent(doc Document) bool {
 // 参数 first、second 为备案表与报告。
 // 返回值 名称去括号后一致且责任单位一致时为真；内部限定词不会被视为排版差异。
 func semanticParenthesizedSameName(first, second Document) bool {
-	leftName, _ := uniqueSemanticCoreValue(first, coreObjectNames(first), dateObjectName)
-	rightName, _ := uniqueSemanticCoreValue(second, coreObjectNames(second), dateObjectName)
 	strip := strings.NewReplacer("（", "", "）", "", "(", "", ")", "", " ", "", "　", "").Replace
-	if leftName == "" || strip(leftName) != strip(rightName) {
+	leftNames, _ := valuesFor(coreObjectNames(first), dateObjectName)
+	rightNames, _ := valuesFor(coreObjectNames(second), dateObjectName)
+	matched := false
+	for _, left := range leftNames {
+		if left == "" {
+			continue
+		}
+		for _, right := range rightNames {
+			if right != "" && strip(left) == strip(right) {
+				matched = true
+			}
+		}
+	}
+	if !matched {
 		return false
 	}
 	leftUnit, _ := uniqueSemanticCoreValue(first, unitComparisonReadings(first), unitComparisonNameKey)
 	rightUnit, _ := uniqueSemanticCoreValue(second, unitComparisonReadings(second), unitComparisonNameKey)
-	return leftUnit != "" && leftUnit == rightUnit
+	return leftUnit == "" || rightUnit == "" || leftUnit == rightUnit
 }
 
 // semanticSameObject 用途 以唯一编号或真实名称及责任单位确认同一对象。
