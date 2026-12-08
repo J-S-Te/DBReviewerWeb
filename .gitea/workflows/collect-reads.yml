@@ -6,31 +6,33 @@ jobs:
   collect:
     runs-on: ubuntu-vm
     steps:
-      - name: Check positive lines published as issues
+      - name: Analyze pending subchecks
         shell: bash
         run: |
           set -euo pipefail
           pid=$(sudo -n systemctl show grade-business.service -p MainPID --value)
           dsn=$(sudo -n sh -c "tr '\\0' '\\n' < /proc/${pid}/environ | sed -n 's/^GRADE_BUSINESS_DSN=//p'")
-          echo "=== POSITIVE ISSUES ==="
+          echo "=== PENDING GROUPS ==="
           sudo -n psql "${dsn}" -At -F $'\t' -c "
-            SELECT p.id, c.system_name, r->>'ruleId', i->>'status', i->>'kind',
-              coalesce(i->>'checkKey',''), left(replace(i->>'message', E'\n', ' / '),200)
+            SELECT s->>'ruleId', s->>'key', s->>'status', count(*),
+              left(min(replace(s->>'message', E'\n', ' / ')),180),
+              max(jsonb_array_length(coalesce(s->'evidence','[]'::jsonb)))
+            FROM filing_prechecks p
+            CROSS JOIN LATERAL jsonb_array_elements(p.audit_coverage->'subchecks') AS s
+            WHERE p.created_at > now() - interval '2 days'
+              AND s->>'status' IN ('insufficient_evidence','manual')
+            GROUP BY 1,2,3
+            ORDER BY count(*) DESC, 1, 2
+            LIMIT 80;"
+          echo "=== TABLE SIX 10 / DEPT ==="
+          sudo -n psql "${dsn}" -At -F $'\t' -c "
+            SELECT p.id, c.system_name, s->>'ruleId', s->>'key', s->>'status',
+              left(replace(s->>'message', E'\n', ' / '),220),
+              jsonb_array_length(coalesce(s->'evidence','[]'::jsonb))
             FROM filing_prechecks p
             JOIN business_cases c ON c.id=p.filing_id
-            CROSS JOIN LATERAL jsonb_array_elements(p.check_results) AS r
-            CROSS JOIN LATERAL jsonb_array_elements(coalesce(r->'issues','[]'::jsonb)) AS i
-            WHERE p.created_at > now() - interval '3 days'
-              AND (i->>'message' LIKE '已从本对象的实际原文核对字段%'
-                OR i->>'message' LIKE '已核对%'
-                OR i->>'message' LIKE '已从%核对%')
-            ORDER BY p.created_at DESC LIMIT 50;"
-          echo "=== EMPTY RULE GAPS ==="
-          sudo -n psql "${dsn}" -At -F $'\t' -c "
-            SELECT p.id, c.system_name, coalesce(i->>'subcheckRuleId',''), left(replace(i->>'reason', E'\n', ' / '),220)
-            FROM filing_prechecks p
-            JOIN business_cases c ON c.id=p.filing_id
-            CROSS JOIN LATERAL jsonb_array_elements(p.audit_coverage->'gaps') AS i
-            WHERE p.created_at > now() - interval '3 days'
-              AND (i->>'subcheckRuleId' IS NULL OR i->>'subcheckRuleId'='')
-            ORDER BY p.created_at DESC LIMIT 20;"
+            CROSS JOIN LATERAL jsonb_array_elements(p.audit_coverage->'subchecks') AS s
+            WHERE p.created_at > now() - interval '2 days'
+              AND (s->>'key' LIKE '%data_flow%' OR s->>'key' LIKE '%department%'
+                   OR s->>'title' ILIKE '%数据流转%' OR s->>'title' ILIKE '%责任部门%')
+            ORDER BY p.created_at DESC LIMIT 40;"
