@@ -642,3 +642,10 @@
 - 开启 observe_source_reads 后，可在预审结果中直接核对“计划必读”和“实际发送来源”。
 - 开关关闭时 actualRead 为空，原有 Gaps/Status/结论不变；用例验证覆盖结果保留实际来源。
 - 下一步：真实审核后按规则/材料统计 ReadGaps 与误报率，再加默认关闭门禁。
+
+## 66. 第 29 轮目标补充（章节包 ActualRead 字段）
+
+- 问题：semantic_section_bundles 的 compact 来源只带 sourceId/text，实际请求解析不到文件名/位置，导致 ActualRead 为空。
+- 修复：observe_source_reads 开启时，semanticPromptSource 额外携带 fileName/location；关闭时不增加请求字段。
+- 用例：开启观测时精简来源保留读取字段，关闭时保持原协议。
+- 内部全量/竞态/Python 通过；下一步重新发起真实审核并采集。

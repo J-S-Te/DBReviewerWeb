@@ -55,3 +55,16 @@ func TestAuditCoveragePersistsActualRead(t *testing.T) {
 		t.Fatalf("覆盖结果应保留实际来源：%v", coverage.ActualRead)
 	}
 }
+
+// TestCompactSemanticSourcesCarryReadFieldsWhenObserved 用途 验证观测开启时精简来源保留文件名和位置。
+func TestCompactSemanticSourcesCarryReadFieldsWhenObserved(t *testing.T) {
+	source := preparedSource{Prompt: promptSource{ID: "S1", File: "备案表.docx", Location: "第 1 段", Text: "原文"}}
+	observed := compactSemanticWireSources([]preparedSource{source}, true)
+	if len(observed) != 1 || observed[0].FileName != "备案表.docx" || observed[0].Location != "第 1 段" {
+		t.Fatalf("观测来源应保留读取字段：%+v", observed)
+	}
+	plain := compactSemanticWireSources([]preparedSource{source}, false)
+	if len(plain) != 1 || plain[0].FileName != "" || plain[0].Location != "" {
+		t.Fatalf("关闭观测时不应增加发送字段：%+v", plain)
+	}
+}
