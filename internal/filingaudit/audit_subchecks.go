@@ -76,7 +76,11 @@ func attachRequiredReads(plan []AuditSubcheck) {
 		}
 		seen := make(map[string]bool, len(refs))
 		for _, ref := range refs {
-			key := strings.Join([]string{ref.AttachmentID, ref.ScopeID, ref.Location}, "\x1f")
+			file := strings.TrimSpace(ref.FileName)
+			if file == "" {
+				file = ref.AttachmentID
+			}
+			key := sourceReadKey(file, ref.Location)
 			if key == "\x1f\x1f" || seen[key] {
 				continue
 			}

@@ -201,6 +201,7 @@ func modelCallTrace(ctx context.Context, wire []byte, stage string, started time
 	}
 	if stage != ObservingImages {
 		readUsageRuleScope(wire, &trace)
+		recordWireSourceReads(ctx, wire)
 	}
 	trace.LogicalTaskID, _ = fingerprint(stage, trace.ScopeKey, trace.RuleGroup, trace.RuleIDs,
 		trace.SubcheckIDs, trace.Window, trace.FocusField, trace.DependencyDigest)

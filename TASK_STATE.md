@@ -1118,3 +1118,4 @@
 - 减码第一批：47,480→47,401（−79），deadcode/staticcheck 清理完成。
 - 必审子项合同观测落地：12 条规则合同、6 条本地 key 校验、ContractGaps 只读记录；全量 Go/竞态/Python 通过。
 - 必读范围观测落地：子项 RequiredRead 从目标/证据登记，完整计划用例通过；全量 Go/竞态/Python 通过。
+- ActualRead 观测落地：observe_source_reads 默认关闭；实际来源写入 BatchResult，ReadGaps 只读记录；全量内部 Go/竞态/Python 通过。
