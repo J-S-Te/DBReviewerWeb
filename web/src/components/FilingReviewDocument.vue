@@ -5,7 +5,7 @@ import { api, attachmentURL, errorText, isAbort, params } from '../lib/api'
 import type { Attachment } from '../lib/domain'
 import PdfPageCanvasViewer from './aireview/PdfPageCanvasViewer.vue'
 import FilingWordOriginal from './FilingWordOriginal.vue'
-import { canPreviewWord, wordParagraphKey, wordTextCitationParagraph,
+import { canPreviewWord, filingCitationView, wordParagraphKey, wordTextCitationParagraph,
   type FilingTextDocument, type WordEvidenceTarget } from '../lib/filingReviewEvidence'
 
 const props = defineProps<{
@@ -41,6 +41,9 @@ const layoutChoices = computed(() => documents.value.filter(document => document
 const originalURL = computed(() => attachmentId.value ? attachmentURL(props.path, attachmentId.value) : '')
 const isPDF = computed(() => /\.pdf$/i.test(member.value ?? props.attachment?.fileName ?? ''))
 const evidencePage = computed(() => isPDF.value ? activeTarget.value?.page : undefined)
+const searchedPage = ref<number>()
+const pdfQuote = computed(() => isPDF.value && !activeTarget.value?.pdfBBox && !activeTarget.value?.pdfNormalizedBBox
+  ? activeTarget.value?.quote : undefined)
 let revealedPDF: WordEvidenceTarget | undefined
 const layoutURL = computed(() => {
   const attachment = props.attachment
@@ -187,10 +190,10 @@ function onWordLocated(url: string, found: boolean) {
 async function onPDFPageRendered(url: string, renderedPage: number, anchor: Element) {
   const citation = activeTarget.value
   if (!citation || citation === revealedPDF || url !== layoutURL.value ||
-    renderedPage !== evidencePage.value || renderedPage !== page.value) return
+    renderedPage !== (searchedPage.value ?? evidencePage.value) || renderedPage !== page.value) return
   await nextTick()
   if (citation !== activeTarget.value || url !== layoutURL.value || renderedPage !== page.value ||
-    renderedPage !== evidencePage.value || !anchor.isConnected) return
+    renderedPage !== (searchedPage.value ?? evidencePage.value) || !anchor.isConnected) return
   revealedPDF = citation
   anchor.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' })
   emit('geometry')
@@ -198,8 +201,9 @@ async function onPDFPageRendered(url: string, renderedPage: number, anchor: Elem
 
 watch([() => props.path, attachmentId], () => { layoutMember.value = '' })
 watch([() => props.path, attachmentId, () => props.target], () => {
-  format.value = 'layout'
+  format.value = filingCitationView(activeTarget.value)
   layoutRequested.value = false
+  searchedPage.value = undefined
 }, { immediate: true })
 watch([() => props.target, layoutURL], () => { layoutUnlocated.value = false })
 watch(layoutURL, () => {
@@ -270,15 +274,16 @@ onBeforeUnmount(() => {
           <span aria-live="polite">第 {{ page }} / {{ pageCount }} 页</span>
           <button type="button" class="button neutral small" :disabled="page >= pageCount" @click="page++">下一页</button>
         </div>
-        <p v-if="evidencePage && pageCount" class="muted" role="status">
-          {{ evidencePage > pageCount ? '依据所指页码超出当前原件范围，请核对原件。'
+        <p v-if="(searchedPage || evidencePage) && pageCount" class="muted" role="status">
+          {{ (evidencePage ?? 0) > pageCount ? '依据所指页码超出当前原件范围，请核对原件。'
             : target?.reviewRange ? `复核范围位于第 ${evidencePage} 页。`
-              : `依据位于第 ${evidencePage} 页，可结合右侧摘录核对。` }}
+              : `依据位于第 ${searchedPage ?? evidencePage} 页，可结合右侧摘录核对。` }}
         </p>
         <PdfPageCanvasViewer :key="layoutURL" :url="layoutURL" :page="page" :zoom="0" :rotation="0"
           :highlight="evidencePage === page ? activeTarget?.pdfBBox : undefined"
           :normalized-highlight="evidencePage === page ? activeTarget?.pdfNormalizedBBox : undefined"
-          :citation-key="activeTarget" @page-rendered="onPDFPageRendered"
+          :citation-key="activeTarget" :quote="pdfQuote" :quote-page="evidencePage"
+          @quote-located="searchedPage = $event" @page-rendered="onPDFPageRendered"
           @update:page="page = $event" @update:total="pageCount = $event" @failed="layoutFailure = true" />
       </template>
       <div v-for="url in wordLayouts" v-show="url === activeWordLayout" :key="url">
@@ -310,13 +315,14 @@ onBeforeUnmount(() => {
             <p v-if="document.message" class="muted">{{ document.message }}</p>
             <p v-if="document.truncated" class="muted">当前展示部分文字，完整内容请查看原件。</p>
             <section v-for="(section, index) in document.sections" :key="index" class="word-section">
-              <h5 :data-review-paragraph="wordParagraphKey(document.member, section.titleParagraph)"
+              <h5 :data-paragraph-index="section.titleParagraph"
+                :data-review-paragraph="wordParagraphKey(document.member, section.titleParagraph)"
                 :class="{ 'citation-linked': isLinked(document, section.titleParagraph) }"
                 :data-review-anchor="isAnchor(document, section.titleParagraph) ? '' : undefined">
                 {{ section.title }}
               </h5>
               <p v-for="(paragraph, number) in section.paragraphs" :key="number"
-                :data-review-paragraph="wordParagraphKey(document.member, section.paragraphNumbers?.[number])"
+                :data-paragraph-index="section.paragraphNumbers?.[number]" :data-review-paragraph="wordParagraphKey(document.member, section.paragraphNumbers?.[number])"
                 :class="{ 'citation-linked': isLinked(document, section.paragraphNumbers?.[number]) }"
                 :data-review-anchor="isAnchor(document, section.paragraphNumbers?.[number]) ? '' : undefined">
                 {{ paragraph }}
