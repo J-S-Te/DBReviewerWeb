@@ -70,3 +70,5 @@ jobs:
                OR c.system_name = '1'
             ORDER BY p.created_at DESC
             LIMIT 100;"
+
+# collection trigger 1796719900
