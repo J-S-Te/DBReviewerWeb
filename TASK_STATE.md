@@ -1132,3 +1132,4 @@
 - 待核实直接判定：表六 10 无流转/本单位系统生成已核；表三日期仅模板占位判未填写；外部单位名称仍待核。全量/竞态/Python 通过。
 - 旧版 DOC 表六 08 模板占位修复：无 Line/End 的旧版格按 Location 判读，GB/TB/下划线无数字判未填写。全量/竞态/Python 通过。
 - 合同判定顺序修复：移到 batch.Coverage 合并后；protection_level 的 core 子项可满足合同。全量/竞态/Python 通过。
+- 新增 independent 语义质量审核：文字质量/业务描述/系统描述/定级准确性，coverage.quality，默认 advisory；配置 semantic_quality 开启。全量/竞态/Python 通过。
