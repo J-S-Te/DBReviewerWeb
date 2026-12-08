@@ -717,3 +717,10 @@
 - 原因：旧版单元格没有有效 Line/End，filingConditionCellReadable 直接返回 false；且模板占位不是纯空白，未命中缺项分支。
 - 修复：旧版单元格按实际 Location 判断可读性（排除图片替代）；表六月增长量识别 GB/TB/下划线占位且无数字为未填写。
 - 用例：旧版空白月增长量判缺项；全量/竞态/Python 通过。
+
+## 77. 第 40 轮目标补充（合同判定晚于 grade 覆盖合并）
+
+- 最新馆室一体第仍报 protection_level contractGap，但同批 coverage 已含 core_final_level/core_grade_formula。
+- 根因：recordRuleContractGaps 在 batch.Coverage.Subchecks 合并前执行，合同只看早期子项；#302 虽检查 coverage.Subchecks，但那时后追加的 grade 子项尚不存在。
+- 修复：把合同判定移到 batch.Coverage、子系统行合并之后；新增用例验证后追加的 grade 子项可满足 protection_level 合同。
+- 全量/竞态/Python 通过；该修复只影响观测合同缺口，不改变审核结论。
