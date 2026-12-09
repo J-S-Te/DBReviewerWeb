@@ -751,3 +751,10 @@
 - 质量调用 max_tokens 从固定 4096 提升到不低于 16384，避免推理占满后无法输出完整 JSON。
 - 重跑后应看到 quality.status=complete；若仍为 length，再拆分为文字质量与定级准确性两次独立调用。
 - 全量/竞态/Python 通过。
+
+## 82. 第 45 轮目标补充（语义质量拆分两次调用）
+
+- 质量输出上限提升后 latest quality.status=complete，但 findings=0，不能区分“模型无发现”与“回包被证据校验丢弃”。
+- 按计划拆成两次调用：文字质量（max 8192）与业务/系统/定级质量（max 16384），分别聚焦输出。
+- 增加 quality.dropped 与回包日志 rawFindings/kept/dropped；任一调用失败时 status=partial，保留另一次成功结果。
+- 用例/全量/竞态/Python 通过；重跑后按 dropped 和日志判断空结果原因。
