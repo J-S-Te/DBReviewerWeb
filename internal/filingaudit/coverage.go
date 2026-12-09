@@ -15,6 +15,7 @@ type Coverage struct {
 	ReadGaps       []CoverageGap          `json:"readGaps,omitempty"`
 	ActualRead     []string               `json:"actualRead,omitempty"`
 	Quality        *QualityReview         `json:"quality,omitempty"`
+	Conclusions    []AuditConclusion      `json:"conclusions,omitempty"`
 	WindowLedger   []WindowReviewCoverage `json:"windowLedger,omitempty"`
 }
 

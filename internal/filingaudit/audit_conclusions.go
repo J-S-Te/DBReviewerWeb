@@ -1,0 +1,225 @@
+package filingaudit
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"slices"
+	"sort"
+	"strings"
+)
+
+// AuditConclusion 保存跨规则、子项、覆盖缺口和质量意见的只读统一结论。
+type AuditConclusion struct {
+	ID          string     `json:"id"`
+	Domain      string     `json:"domain"`
+	DomainLabel string     `json:"domainLabel"`
+	Title       string     `json:"title"`
+	Conclusion  string     `json:"conclusion"`
+	Reason      string     `json:"reason"`
+	Evidence    []Evidence `json:"evidence,omitempty"`
+	Sources     []string   `json:"sources,omitempty"`
+	RuleIDs     []string   `json:"ruleIds,omitempty"`
+	Quality     bool       `json:"quality,omitempty"`
+}
+
+var auditConclusionRuleTitles = map[string]string{
+	"unit_information": "单位信息", "system_information": "系统信息", "business_description": "业务描述",
+	"protection_level": "安全保护等级", "classification_date": "定级时间", "responsible_person": "主管人员",
+	"responsible_entity": "责任主体", "seals": "报告用章", "assets": "被测对象资产",
+	"carried_data": "承载数据准确性", "filing_certificate": "备案证明", "object_number": "定级对象编号",
+}
+
+var auditConclusionQualityTitles = map[string]string{
+	"text": "文字质量", "business_description": "业务描述", "system_description": "系统描述", "classification": "定级准确性",
+}
+
+// BuildAuditConclusions 用途 把已发布问题、子项回执、覆盖缺口和质量意见归并为统一结论。
+// 参数 coverage 为覆盖结果，issues 为已发布问题。
+// 返回值 去重并按审核域排序的只读结论。
+func BuildAuditConclusions(coverage *Coverage, issues []Issue) []AuditConclusion {
+	if coverage == nil {
+		return nil
+	}
+	var result []AuditConclusion
+	add := func(item AuditConclusion) {
+		for index := range result {
+			prior := &result[index]
+			if prior.Domain != item.Domain {
+				// 质量意见只是同一事实的另一视角，证据和结论相近时归入已有审核域。
+				if !item.Quality && !prior.Quality {
+					continue
+				}
+			} else if auditConclusionTextKey(prior.Reason) != auditConclusionTextKey(item.Reason) {
+				continue
+			}
+			if !auditConclusionEvidenceOverlap(prior.Evidence, item.Evidence) && len(prior.Evidence) > 0 && len(item.Evidence) > 0 {
+				continue
+			}
+			prior.Quality = prior.Quality || item.Quality
+			for _, source := range item.Sources {
+				if !slices.Contains(prior.Sources, source) {
+					prior.Sources = append(prior.Sources, source)
+				}
+			}
+			for _, ref := range item.Evidence {
+				if !auditConclusionEvidenceOverlap(prior.Evidence, []Evidence{ref}) {
+					prior.Evidence = append(prior.Evidence, ref)
+				}
+			}
+			if auditConclusionRank(item.Conclusion) < auditConclusionRank(prior.Conclusion) {
+				prior.Conclusion = item.Conclusion
+			}
+			return
+		}
+		result = append(result, item)
+	}
+	for _, issue := range issues {
+		if issue.Status != "confirmed" && issue.Status != "pending" {
+			continue
+		}
+		conclusion := "pending"
+		if issue.Status == "confirmed" {
+			conclusion = "defect"
+		}
+		domain, label := auditConclusionDomain(issue.RuleID)
+		title := auditConclusionRuleTitles[issue.RuleID]
+		if title == "" {
+			title = auditConclusionQualityTitles[issue.RuleID]
+		}
+		if title == "" {
+			title = issue.RuleID
+		}
+		add(AuditConclusion{ID: "issue:" + issue.ID, Domain: domain, DomainLabel: label, Title: title,
+			Conclusion: conclusion, Reason: issue.Message, Evidence: issue.Evidence,
+			Sources: []string{auditConclusionSource(issue.Source)}, RuleIDs: []string{issue.RuleID}})
+	}
+	for _, item := range coverage.Subchecks {
+		if item.Status == "checked" || item.Status == "not_applicable" {
+			continue
+		}
+		conclusion := "pending"
+		if item.Status == "issue_found" || item.Status == "fail" {
+			conclusion = "defect"
+		}
+		domain, label := auditConclusionDomain(item.RuleID)
+		reason := item.Message
+		if reason == "" {
+			reason = item.Title
+		}
+		add(AuditConclusion{ID: "subcheck:" + item.RuleID + ":" + item.Key + ":" + item.ScopeKey,
+			Domain: domain, DomainLabel: label, Title: item.Title, Conclusion: conclusion,
+			Reason: reason, Evidence: item.Evidence, Sources: []string{"子项回执"}, RuleIDs: []string{item.RuleID}})
+	}
+	for _, gap := range coverage.Gaps {
+		domain, label := auditConclusionDomain(gap.SubcheckRuleID)
+		add(AuditConclusion{ID: "gap:" + gap.SubcheckRuleID + ":" + gap.SubcheckKey + ":" + gap.Location,
+			Domain: domain, DomainLabel: label, Title: gap.SubcheckKey, Conclusion: "pending",
+			Reason: gap.Reason, Evidence: []Evidence{{AttachmentID: gap.AttachmentID, FileName: gap.FileName,
+				ScopeID: gap.ScopeID, Location: gap.Location, Quote: gap.Reason}}, Sources: []string{"覆盖缺口"},
+			RuleIDs: []string{gap.SubcheckRuleID}})
+	}
+	if coverage.Quality != nil {
+		for _, finding := range coverage.Quality.Findings {
+			domain, label := auditConclusionQualityDomain(finding.Category)
+			title := auditConclusionQualityTitles[finding.Category]
+			if title == "" {
+				title = "语义质量"
+			}
+			conclusion := "attention"
+			if finding.Severity == "defect" {
+				conclusion = "defect"
+			}
+			add(AuditConclusion{ID: auditConclusionQualityID(finding), Domain: domain, DomainLabel: label,
+				Title: title, Conclusion: conclusion, Reason: finding.Message, Evidence: finding.Evidence,
+				Sources: []string{"语义质量"}, Quality: true})
+		}
+	}
+	sort.SliceStable(result, func(left, right int) bool {
+		if result[left].Domain != result[right].Domain {
+			return result[left].Domain < result[right].Domain
+		}
+		return auditConclusionRank(result[left].Conclusion) < auditConclusionRank(result[right].Conclusion)
+	})
+	return result
+}
+
+func auditConclusionRank(kind string) int {
+	switch kind {
+	case "conflict":
+		return 0
+	case "defect":
+		return 1
+	case "pending":
+		return 2
+	default:
+		return 3
+	}
+}
+
+func auditConclusionDomain(ruleID string) (string, string) {
+	switch ruleID {
+	case "unit_information":
+		return "unit", "单位信息"
+	case "system_information", "protection_level", "classification_date", "assets":
+		return "system", "系统信息与定级"
+	case "business_description", "carried_data":
+		return "business", "业务与数据"
+	case "responsible_person", "responsible_entity", "seals":
+		return "responsibility", "责任与签章"
+	case "filing_certificate":
+		return "material", "备案材料"
+	default:
+		return "other", "其他事项"
+	}
+}
+
+func auditConclusionQualityDomain(category string) (string, string) {
+	switch category {
+	case "business_description":
+		return "business", "业务与数据"
+	case "system_description":
+		return "system", "系统信息与定级"
+	case "classification":
+		return "system", "系统信息与定级"
+	default:
+		return "other", "材料质量"
+	}
+}
+
+func auditConclusionSource(source string) string {
+	switch source {
+	case "deepseek":
+		return "AI"
+	case "local_rules":
+		return "本地规则"
+	case "coverage":
+		return "覆盖回执"
+	default:
+		if source == "" {
+			return "审核"
+		}
+		return source
+	}
+}
+
+func auditConclusionTextKey(text string) string {
+	return comparable(strings.TrimSpace(text))
+}
+
+func auditConclusionEvidenceOverlap(left, right []Evidence) bool {
+	for _, first := range left {
+		for _, second := range right {
+			if first.AttachmentID == second.AttachmentID &&
+				(auditConclusionTextKey(first.Quote) == auditConclusionTextKey(second.Quote) ||
+					auditConclusionTextKey(first.Quote) != "" && strings.Contains(auditConclusionTextKey(first.Quote), auditConclusionTextKey(second.Quote))) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func auditConclusionQualityID(finding QualityFinding) string {
+	sum := sha256.Sum256([]byte(finding.Category + "\x00" + finding.Message))
+	return "quality:" + hex.EncodeToString(sum[:8])
+}

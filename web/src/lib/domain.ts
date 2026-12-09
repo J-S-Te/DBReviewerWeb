@@ -146,6 +146,19 @@ export interface FilingAuditQuality {
   dropped?: number
 }
 
+export interface FilingAuditConclusion {
+  id: string
+  domain: string
+  domainLabel: string
+  title: string
+  conclusion: string
+  reason: string
+  evidence?: FilingRuleEvidence[]
+  sources?: string[]
+  ruleIds?: string[]
+  quality?: boolean
+}
+
 export interface FilingAuditCoverage {
   status: 'complete' | 'partial' | 'unknown'
   gaps?: {
@@ -167,6 +180,7 @@ export interface FilingAuditCoverage {
   }[]
   subchecks?: FilingAuditSubcheck[]
   quality?: FilingAuditQuality
+  conclusions?: FilingAuditConclusion[]
   windowLedger?: FilingWindowCoverage[]
 }
 

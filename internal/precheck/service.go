@@ -942,6 +942,9 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 		filingaudit.AttachWordEvidenceAnchors(docs, result.checks, result.coverage, result.issues)
 		// 持久化规则级问题快照，历史批次可据此复核，不再依赖重跑模型。
 		filingaudit.AttachIssueSnapshots(result.checks, result.issues)
+		if result.coverage != nil {
+			result.coverage.Conclusions = filingaudit.BuildAuditConclusions(result.coverage, result.issues)
+		}
 	}()
 	if run != nil {
 		run.unit, run.unitKey = unit, unitFingerprint(unit)

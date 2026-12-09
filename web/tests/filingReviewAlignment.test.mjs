@@ -136,3 +136,14 @@ test('统一结论 CSV 一行一个事项并保留来源', () => {
   assert.match(csv, /"业务与数据","业务描述准确性","明确缺陷","业务类型与描述不一致。","AI"/u)
   assert.match(csv, /"已通过项","已通过"/u)
 })
+test('存在服务端统一结论时直接消费服务端结果', () => {
+  const rows = review.reviewRows([{ ruleId: 'unit_information', title: '单位信息' }], new Map())
+  const result = output.filingAuditConclusions(rows, [], { subchecks: [], conclusions: [{
+    id: 'server-1', domain: 'unit', domainLabel: '单位信息', title: '服务端结论',
+    conclusion: 'defect', reason: '服务端已完成归并。', sources: ['AI', '语义质量'], ruleIds: ['unit_information'],
+    quality: true, evidence: [level],
+  }] })
+  assert.equal(result.conclusionList.length, 1)
+  assert.equal(result.conclusionList[0].title, '服务端结论')
+  assert.deepEqual(result.conclusionCounts, { defect: 1, pending: 0, attention: 0, conflict: 0 })
+})
