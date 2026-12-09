@@ -932,14 +932,31 @@ export function filingAuditConclusions<Row extends ExportRow>(rows: readonly Row
       quality: true,
     })
   }
+  const merged: AuditConclusion[] = []
+  for (const finding of conclusions) {
+    const prior = merged.find(item => item.domain === finding.domain &&
+      qualityTextsOverlap(item.reason, finding.reason) &&
+      (item.evidence.length === 0 && finding.evidence.length === 0 ||
+        item.evidence.some(ref => finding.evidence.some(other => qualityEvidenceOverlap(ref, other)))))
+    if (!prior) {
+      merged.push(finding)
+      continue
+    }
+    prior.quality = prior.quality || finding.quality
+    for (const source of finding.sources) if (!prior.sources.includes(source)) prior.sources.push(source)
+    for (const ref of finding.evidence) {
+      if (!prior.evidence.some(other => qualityEvidenceOverlap(ref, other))) prior.evidence.push(ref)
+    }
+    if (conclusionRank[finding.conclusion] < conclusionRank[prior.conclusion]) prior.conclusion = finding.conclusion
+  }
   const order = new Map(auditDomainRules.map(([domain], index) => [domain, index]))
-  conclusions.sort((left, right) => (order.get(left.domain) ?? 99) - (order.get(right.domain) ?? 99) ||
+  merged.sort((left, right) => (order.get(left.domain) ?? 99) - (order.get(right.domain) ?? 99) ||
     conclusionRank[left.conclusion] - conclusionRank[right.conclusion])
   return {
-    conclusionList: conclusions,
-    conclusionGroups: [...new Map(conclusions.map(item => [item.domain, item.domainLabel]))]
-      .map(([domain, domainLabel]) => ({ domain, domainLabel, items: conclusions.filter(item => item.domain === domain) })),
-    conclusionCounts: conclusions.reduce((counts, item) => {
+    conclusionList: merged,
+    conclusionGroups: [...new Map(merged.map(item => [item.domain, item.domainLabel]))]
+      .map(([domain, domainLabel]) => ({ domain, domainLabel, items: merged.filter(item => item.domain === domain) })),
+    conclusionCounts: merged.reduce((counts, item) => {
       counts[item.conclusion]++
       return counts
     }, { defect: 0, pending: 0, attention: 0, conflict: 0 }),
