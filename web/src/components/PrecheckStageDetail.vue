@@ -221,6 +221,7 @@ onBeforeUnmount(() => {
             tabindex="-1" :aria-label="`AI 请求 ${call.id}`">
             <p class="stage-identifiers">请求编号 <code>{{ call.id }}</code></p>
             <div class="stage-request-meta">
+              <span v-if="call.kind === 'quality'" class="stage-executor">语义质量</span>
               <span>{{ traceLabel(outcomeLabels, call.outcome) }}</span>
               <span>{{ call.attempt != null ? `第 ${call.attempt} 次` : '尝试序号未记录' }}</span>
               <span v-if="call.durationMs != null">{{ seconds.format(call.durationMs / 1000) }} 秒</span>

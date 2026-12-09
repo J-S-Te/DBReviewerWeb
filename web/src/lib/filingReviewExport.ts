@@ -40,6 +40,10 @@ type PassedEntry = { label: string; details: Set<string>; evidence: FilingRuleEv
 export const filingReviewRiskLabels = {
   defect: '明确缺陷', pending: '待核实', passed: '已通过', not_applicable: '不适用',
 }
+
+export const filingQualityCategoryLabels = {
+  text: '文字质量', business_description: '业务描述', system_description: '系统描述', classification: '定级准确性',
+} as const
 export type FilingReviewRisk = keyof typeof filingReviewRiskLabels
 
 /**
@@ -170,7 +174,8 @@ export function filingReviewPublication<Row extends ExportRow>(rows: readonly Ro
       if (risk) riskCounts[risk]++
     }
   }
-  return { compact, visibleIssues: publishedIssues, attention, titles, ruleTitle, summaries, passedGroups, cards, riskCounts }
+  const quality = coverage?.quality?.findings ?? []
+  return { compact, visibleIssues: publishedIssues, attention, titles, ruleTitle, summaries, passedGroups, cards, riskCounts, quality }
 }
 
 /**
@@ -295,6 +300,14 @@ export function buildFilingReviewDownload(rows: readonly ExportRow[], unassigned
       records.push([ruleTitle(entry.ruleId), '待核事项', '待核实', '覆盖回执', note, anchor, '', '', '', ''])
     }
   }
+  for (const finding of model.quality) {
+    const anchor = (finding.evidence ?? []).map(evidence => formatCitation({ evidence })).join('\n')
+    records.push([
+      filingQualityCategoryLabels[finding.category], '语义质量',
+      finding.severity === 'defect' ? '发现明确缺陷' : '建议关注', 'AI 语义质量',
+      finding.message, anchor, '', '', '', '',
+    ])
+  }
   if (context.legacyReview) {
     records.push(['系统信息和单位信息', '历史人工审核', '', '', '', '', ...savedRuleReview(context.legacyReview)])
   }
@@ -325,6 +338,7 @@ const summaryPlaceholders = new Set([
   '请核对原件中本项的实填内容;目前无法确认引用位置或字段对应关系',
   '请核对原件是否明确记载本检查项所需内容',
   '请核对原件中承担本系统数据安全管理职责的部门及分工',
+  '已从本对象的实际原文核对字段',
 ])
 
 /**
@@ -344,12 +358,21 @@ function isUnlocatedSummaryPlaceholder(issue: FilingAuditIssue) {
  * 参数 message 为原有说明，represented 为已有结论比较键，removePlaceholders 表示待核摘要。
  * 返回值 保持顺序的实际业务结论。
  */
+// checkpointLabelOnly 用途 过滤只有检查点编号和名称、没有实际结论的摘要行。
+// 参数 line 为规则摘要的一行。
+// 返回值 仅标签且不含结论词时为真。
+function checkpointLabelOnly(line: string) {
+  const text = line.trim()
+  return /^R\d{2}(?:-\d{2})?\s+/u.test(text) &&
+    !/一致|符合|不符合|已|核对|填写|缺失|不一致|待|应|为|是|否|通过|不通过|需|请|建议|等级|日期|得分/u.test(text)
+}
+
 function filingRuleSummaryText(message: string, represented: readonly string[], removePlaceholders = false) {
   const seen = new Set(represented)
   const lines = message.split(/\r?\n/u).flatMap(line => {
     const key = ruleSummaryLineKey(line)
     if (!key || key === '已核对本检查点的原件依据' || seen.has(key) ||
-      removePlaceholders && summaryPlaceholders.has(key)) return []
+      removePlaceholders && summaryPlaceholders.has(key) || checkpointLabelOnly(line)) return []
     seen.add(key)
     return [line.trim()]
   })
@@ -390,7 +413,10 @@ function addPassedEntry(groups: Map<string, Map<string, PassedEntry>>, ruleId: s
 ) {
   const group = groups.get(ruleId) ?? new Map<string, PassedEntry>()
   const entry = group.get(label) ?? { label, details: new Set<string>(), evidence: [] }
-  if (note && note !== label) entry.details.add(note)
+  for (const line of note.split(/\r?\n/u)) {
+    const detail = line.trim()
+    if (detail && detail !== label && !summaryPlaceholders.has(detail)) entry.details.add(detail)
+  }
   for (const ref of evidence) {
     if (!entry.evidence.some(prior => sameFilingCitationPosition(prior, ref) && prior.quote === ref.quote)) entry.evidence.push(ref)
   }

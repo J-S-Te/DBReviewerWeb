@@ -8,7 +8,7 @@ import type { Attachment, FilingAuditCoverage, FilingAuditIssue, FilingIssueDeci
   FilingReviewStatus, FilingRuleCheck, FilingRuleEvidence, FilingRuleReview } from '../lib/domain'
 import { activateFilingEvidence, canPreviewWord, filingReviewRuleId, groupTopologyCitations, issueInReviewScope,
   issueReviewCitations, reviewRows, sameFilingCitationPosition, scopedFilingReviewCoverage, wordEvidenceTarget, wordParagraphKey, type WordEvidenceTarget } from '../lib/filingReviewEvidence'
-import { buildFilingReviewDownload, filingAttentionRisk, filingIssueRisk, filingReviewPublication,
+import { buildFilingReviewDownload, filingAttentionRisk, filingIssueRisk, filingQualityCategoryLabels, filingReviewPublication,
   filingReviewRiskLabels, hasSavedFilingRuleReview, type FilingReviewRisk } from '../lib/filingReviewExport'
 import { useFilingAuditIssues } from '../lib/useFilingAuditIssues'
 import FilingCorrectionNotice from './FilingCorrectionNotice.vue'
@@ -96,6 +96,9 @@ const passedGroups = computed(() => publication.value.passedGroups.flatMap(group
   return entries.length ? [{ ...group, entries }] : []
 }))
 const visiblePassedCount = computed(() => passedGroups.value.reduce((total, group) => total + group.entries.length, 0))
+const qualityFindings = computed(() => (publication.value.quality ?? []).filter(finding =>
+  matchesSearch(filingQualityCategoryLabels[finding.category], finding.message, finding.location,
+    finding.wrong, finding.correct, ...(finding.evidence ?? []).flatMap(evidenceSearchText))))
 const hiddenPassedCount = computed(() => cards.value.filter(({ passedOnly }) => passedOnly).length)
 const cardGroups = computed(() => {
   const editedRules = new Set<string>()
@@ -974,6 +977,34 @@ onBeforeUnmount(() => {
                   {{ showPassedReview ? '隐藏已通过项的人工审核' : '补充已通过项的人工审核' }}
                 </button>
               </details>
+            <details v-if="qualityFindings.length" class="review-item review-quality"
+              data-review-group="quality" :open="qualityFindings.length > 0">
+              <summary>语义质量 · {{ qualityFindings.length }} 条</summary>
+              <ul class="review-quality-list">
+                <li v-for="(finding, findingIndex) in qualityFindings" :key="findingIndex" class="review-quality-entry">
+                  <div class="review-quality-heading">
+                    <strong>{{ filingQualityCategoryLabels[finding.category] }}</strong>
+                    <span class="review-status" :data-status="finding.severity === 'defect' ? 'fail' : 'manual'">
+                      {{ finding.severity === 'defect' ? '明确缺陷' : '建议关注' }}
+                    </span>
+                  </div>
+                  <p>{{ finding.message }}</p>
+                  <p v-if="finding.wrong || finding.correct" class="muted">
+                    <template v-if="finding.wrong">错词「{{ finding.wrong }}」</template>
+                    <template v-if="finding.correct">应为「{{ finding.correct }}」</template>
+                  </p>
+                  <ul v-if="finding.evidence?.length" class="review-evidence">
+                    <li v-for="(evidence, index) in finding.evidence" :key="index">
+                      <FilingReviewCitation :evidence="evidence" :paragraph="citationParagraph(evidence)"
+                        :accessible="attachments.some(file => file.id === evidence.attachmentId)"
+                        :active="selection?.issueId === 'quality:' + findingIndex && selection?.index === index"
+                        :unavailable="!target"
+                        @select="selectEvidence('', index, evidence, 'quality:' + findingIndex)" />
+                    </li>
+                  </ul>
+                </li>
+              </ul>
+            </details>
             <component v-if="group.cards.length" :is="group.risk === 'not_applicable' ? 'details' : 'section'"
               :data-review-group="group.risk === 'passed' ? undefined : group.risk"
               :class="{ 'review-item review-not-applicable': group.risk === 'not_applicable' }"
@@ -1190,6 +1221,10 @@ onBeforeUnmount(() => {
 .review-passed-reason { margin: .4rem 0 0; font-size: .87rem; line-height: 1.55; }
 .review-passed-reason-label { margin-inline-end: .4rem; color: #176346; font-weight: 600; }
 .review-passed-evidence { margin-block-start: .5rem; }
+.review-quality-list { display: grid; gap: .55rem; margin: .65rem .8rem .8rem; padding: 0; list-style: none; }
+.review-quality-entry { padding: .7rem .8rem; border: 1px solid #e4d9c5; border-radius: 8px; background: #fffbf3; }
+.review-quality-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; }
+.review-quality-entry > p { margin: .4rem 0 0; font-size: .88rem; line-height: 1.55; }
 .review-item:has([data-current-citation]) { border-color: #80a7e4; box-shadow: inset 3px 0 #3771cd, 0 3px 12px #254b8720; }
 .review-row { display: grid; gap: .8rem; }
 .review-rule, .review-rule-result { min-width: 0; overflow-wrap: anywhere; }
