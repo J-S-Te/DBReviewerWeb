@@ -57,15 +57,26 @@
 
 @media (min-width: 861px) and (min-height: 560px) {
   .v2-shell.review-shell .v2-content {
-    display: flex; flex-direction: column; overflow: clip;
+    display: flex; flex-direction: column; overflow: clip; padding-block: .65rem .55rem;
   }
   .v2-shell.review-shell .v2-content > :not(.material-review) { flex: none; }
+  .v2-shell.review-shell .review-page-heading { align-items: center; gap: .35rem .8rem; }
+  .v2-shell.review-shell .review-page-heading > div {
+    display: flex; flex-wrap: wrap; align-items: baseline; gap: .2rem .75rem; min-width: 0;
+  }
+  .v2-shell.review-shell .review-page-heading h1 { font-size: 1.4rem; line-height: 1.25; }
+  .v2-shell.review-shell .review-page-heading p { margin: 0; font-size: .875rem; }
   .v2-shell.review-shell .material-review {
-    display: flex; flex: 1; min-height: 0; flex-direction: column;
+    display: flex; flex: 1; min-height: 0; flex-direction: column; margin-block-start: .4rem;
+    --review-toolbar-height: 2.7rem;
   }
+  .v2-shell.review-shell .review-heading { min-height: 0; margin-block-end: .4rem; }
   .v2-shell.review-shell .review-correction-tools {
-    max-height: 26dvh; overflow-y: auto; overscroll-behavior-y: contain;
+    grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .45rem;
+    margin-block-end: .45rem; max-height: 26dvh; overflow-y: auto; overscroll-behavior-y: contain;
   }
+  .v2-shell.review-shell .review-correction-tools > details { padding: .32rem .7rem; }
+  .v2-shell.review-shell .review-correction-tools > details[open] { grid-column: 1 / -1; }
   .v2-shell.review-shell .review-workspace {
     flex: 1; min-height: 0; grid-template-rows: minmax(0, 1fr); align-items: stretch;
   }
@@ -75,6 +86,13 @@
   .v2-shell.review-shell :is(.word-review, .review-comments) > :not(.word-review-scroll, .review-conclusions) {
     flex: none;
   }
+  .v2-shell.review-shell :is(.word-review-toolbar, .review-toolbar) { padding: .35rem .7rem; }
+  .v2-shell.review-shell .review-toolbar-title > div {
+    display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 .55rem;
+  }
+  .v2-shell.review-shell .review-toolbar-title p { margin: 0; }
+  .v2-shell.review-shell .word-preview-controls { padding: .25rem .7rem; }
+  .v2-shell.review-shell :is(.review-scope-tabs, .review-conclusion-search) { margin: .3rem .7rem; }
   .v2-shell.review-shell :is(.word-review-scroll, .review-conclusions) {
     flex: 1; min-height: 0; max-height: none; overscroll-behavior-y: contain;
   }
