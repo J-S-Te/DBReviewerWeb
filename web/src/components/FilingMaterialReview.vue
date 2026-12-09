@@ -77,6 +77,8 @@ const pendingBlocker = ref('')
 const showObjectChildren = ref(false)
 const objectPendingFindings = computed(() => conclusions.value.conclusionList.filter(finding =>
   finding.conclusion === 'pending' && auditFindingBlocker(finding) === 'object'))
+const objectPendingCount = computed(() => objectPendingFindings.value.reduce((total, finding) =>
+  total + (finding.relatedCount ?? 1), 0))
 const pendingBlockerCounts = computed(() => {
   const counts: Record<string, number> = {}
   for (const finding of conclusions.value.conclusionList) {
@@ -1064,8 +1066,11 @@ onBeforeUnmount(() => {
             </button>
           </div>
           <details v-if="objectPendingFindings.length && pendingBlocker !== 'object'" class="review-object-parent">
-            <summary>对象未确认 · {{ objectPendingFindings.length }} 项</summary>
-            <p class="muted">备案表与报告的对象名称/归属尚未确认，相关跨材料核对被上游阻断，以下是关联待核计数。</p>
+            <summary>对象未确认 · {{ objectPendingCount }} 项</summary>
+            <p class="muted">备案表与报告的对象名称/归属尚未确认，相关跨材料核对被上游阻断。</p>
+            <p v-if="objectPendingFindings[0]?.blockedChecks?.length" class="muted">
+              涉及：{{ objectPendingFindings[0].blockedChecks.join('、') }}
+            </p>
             <button type="button" class="text-action" @click="showObjectChildren = true; pendingBlocker = 'object'">查看关联待核</button>
           </details>
           <div v-if="conclusions.diff?.previousTotal" class="review-diff">

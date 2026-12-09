@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -27,6 +28,8 @@ type AuditConclusion struct {
 	ScopeKey           string     `json:"scopeKey,omitempty"`
 	Quality            bool       `json:"quality,omitempty"`
 	CarriedOver        bool       `json:"carriedOver,omitempty"`
+	RelatedCount       int        `json:"relatedCount,omitempty"`
+	BlockedChecks      []string   `json:"blockedChecks,omitempty"`
 }
 
 var auditConclusionRuleTitles = map[string]string{
@@ -186,6 +189,7 @@ func BuildAuditConclusions(coverage *Coverage, issues []Issue) []AuditConclusion
 			add(item)
 		}
 	}
+	result = consolidateObjectBlockers(result)
 	sort.SliceStable(result, func(left, right int) bool {
 		if result[left].Domain != result[right].Domain {
 			return result[left].Domain < result[right].Domain
@@ -310,4 +314,58 @@ func containsAny(text string, values ...string) bool {
 		}
 	}
 	return false
+}
+
+func consolidateObjectBlockers(items []AuditConclusion) []AuditConclusion {
+	if !hasObjectIdentityConflict(items) {
+		return items
+	}
+	var parent AuditConclusion
+	var kept []AuditConclusion
+	for _, item := range items {
+		if item.Conclusion != "pending" || !downstreamObjectCheck(item) {
+			kept = append(kept, item)
+			continue
+		}
+		if parent.ID == "" {
+			parent = AuditConclusion{ID: "object-blocked:parent", Domain: "object", DomainLabel: "对象确认",
+				Title: "对象未确认（上游阻断）", Conclusion: "pending", Blocker: "object",
+				Sources: []string{"对象配对"}}
+		}
+		parent.RelatedCount++
+		if !slices.Contains(parent.BlockedChecks, item.Title) {
+			parent.BlockedChecks = append(parent.BlockedChecks, item.Title)
+		}
+		parent.Evidence = append(parent.Evidence, item.Evidence...)
+		for _, source := range item.Sources {
+			if !slices.Contains(parent.Sources, source) {
+				parent.Sources = append(parent.Sources, source)
+			}
+		}
+	}
+	if parent.ID == "" {
+		return items
+	}
+	parent.Reason = "备案表与报告的对象名称或归属未确认，已阻断 " + strconv.Itoa(parent.RelatedCount) +
+		" 项跨材料核对；请先确认对象名称和归属。"
+	return append(kept, parent)
+}
+
+func hasObjectIdentityConflict(items []AuditConclusion) bool {
+	for _, item := range items {
+		if containsAny(item.Reason, "对象名称", "对象归属", "同一定级对象", "实填名称不同") &&
+			containsAny(item.Reason, "不一致", "不同", "冲突", "未确认", "待核") {
+			return true
+		}
+	}
+	return false
+}
+
+func downstreamObjectCheck(item AuditConclusion) bool {
+	switch item.CheckKey {
+	case "core_object_name", "core_classifying_unit", "core_classification_date", "core_commission_date", "core_final_level",
+		"filing_interconnection_consistency", "form_report_technology_usage", "filing_report_data_pair":
+		return true
+	}
+	return containsAny(item.Reason, "同一定级对象", "同对象双边原件", "对象归属")
 }

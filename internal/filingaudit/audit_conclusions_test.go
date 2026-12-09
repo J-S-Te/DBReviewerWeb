@@ -146,3 +146,26 @@ func TestCompareAuditConclusionsMatchesQualityByLocation(t *testing.T) {
 		t.Fatalf("同位置质量意见应保留：got=%+v fixed=%+v diff=%+v", got, fixed, diff)
 	}
 }
+
+// TestBuildAuditConclusionsConsolidatesObjectBlockers 用途 验证上游对象名称冲突时下游待核收敛为一个父问题。
+func TestBuildAuditConclusionsConsolidatesObjectBlockers(t *testing.T) {
+	ref := Evidence{AttachmentID: "form", Location: "第 1 段", Quote: "名称"}
+	issues := []Issue{
+		{ID: "name", RuleID: "system_information", Status: "confirmed", Source: "local_rules",
+			Message: "定级对象名称不一致", Evidence: []Evidence{ref}, CheckKey: "report_system_name_consistency"},
+		{ID: "obj", RuleID: "system_information", Status: "pending", Source: "coverage",
+			Message: "待核实该字段的同对象双边原件及坐标", Evidence: []Evidence{ref}, CheckKey: "core_object_name"},
+		{ID: "tech", RuleID: "assets", Status: "pending", Source: "coverage",
+			Message: "暂未确认同一定级对象的双边材料", Evidence: []Evidence{ref}, CheckKey: "form_report_technology_usage"},
+	}
+	got := BuildAuditConclusions(&Coverage{Subchecks: []AuditSubcheck{}}, issues)
+	var parent *AuditConclusion
+	for index := range got {
+		if got[index].ID == "object-blocked:parent" {
+			parent = &got[index]
+		}
+	}
+	if len(got) != 2 || parent == nil || parent.RelatedCount != 2 || len(parent.BlockedChecks) != 2 {
+		t.Fatalf("对象阻断应收敛为一个父问题：%+v", got)
+	}
+}

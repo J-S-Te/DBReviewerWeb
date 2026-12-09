@@ -981,3 +981,10 @@
 - 页面将“对象未确认”13 项收敛为一个父卡片，显示关联数量；默认不在各审核域平铺，点“查看关联待核”才展开。
 - 待核 72 的分布保持 manual29/evidence22/object13/other6/material2。
 - Go 全量、Web 235 测试/构建通过。
+
+## 113. 第 76 轮目标补充（对象未确认父问题收敛）
+
+- 最新对象未确认 13 项来自同一上游冲突：备案表与报告对象名称/归属未确认；下游 core_object_name、core_classifying_unit、core_classification_date、core_commission_date、core_final_level、网络互联、表四技术、表六数据配对全部被阻断。
+- BuildAuditConclusions 在检测到对象名称/归属冲突时，将上述下游 pending 合并为一个“对象未确认（上游阻断）”父问题，记录 relatedCount 和 blockedChecks；原始对象名称冲突缺陷仍单独保留。
+- 页面父卡片显示合并后的实际关联数，并可展开查看关联待核。
+- Go 全量、Web 235 测试/构建通过。
