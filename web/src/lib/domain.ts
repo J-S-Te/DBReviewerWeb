@@ -154,6 +154,7 @@ export interface FilingAuditConclusion {
   conclusion: string
   reason: string
   conflict?: string
+  blocker?: string
   change?: 'new' | 'changed' | 'existing' | 'fixed'
   previousConclusion?: string
   evidence?: FilingRuleEvidence[]

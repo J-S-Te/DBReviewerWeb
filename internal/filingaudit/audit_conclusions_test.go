@@ -104,3 +104,18 @@ func TestBuildAuditConclusionsDoesNotConflictAcrossScopes(t *testing.T) {
 		t.Fatalf("不同表页不应判冲突：%+v", got)
 	}
 }
+
+// TestAuditConclusionBlocker 用途 验证待核原因分为材料、证据、人工和执行四类。
+func TestAuditConclusionBlocker(t *testing.T) {
+	cases := map[string]string{
+		"暂未确认同一定级对象的双边材料": "material",
+		"请核对原件中本项的实填内容":   "manual",
+		"目前无法确认引用位置或坐标":   "evidence",
+		"模型执行超时，未完成":      "execution",
+	}
+	for reason, want := range cases {
+		if got := auditConclusionBlocker(reason); got != want {
+			t.Errorf("%q 应归为 %s，实际 %s", reason, want, got)
+		}
+	}
+}
