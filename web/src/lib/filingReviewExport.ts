@@ -1072,21 +1072,33 @@ function summarizeAuditConclusions(list: AuditConclusion[], passedCount: number,
 
 export interface BenchmarkReviewDecision {
   decision: 'confirmed' | 'dismissed' | 'checked'
+  remark?: string
+  reviewer?: string
+  reviewedAt?: string
 }
 
 /** 用途 将人工确认的结论导出为绝对召回基准标注，供 filing-audit-benchmark 使用。 */
 export function buildAuditBenchmarkLabels(list: AuditConclusion[], reviews: Record<string, BenchmarkReviewDecision>) {
-  const labels = list.filter(finding => reviews[finding.id]?.decision === 'confirmed').map(finding => ({
-    id: finding.id,
-    domain: finding.domain,
-    domainLabel: finding.domainLabel,
-    title: finding.title,
-    conclusion: 'defect',
-    reason: finding.reason,
-    evidence: finding.evidence,
-    checkKey: finding.checkKey,
-    scopeKey: finding.scopeKey,
-  }))
+  const labels = list.filter(finding => reviews[finding.id]?.decision === 'confirmed').map(finding => {
+    const review = reviews[finding.id]
+    return {
+      id: finding.id,
+      domain: finding.domain,
+      domainLabel: finding.domainLabel,
+      title: finding.title,
+      sourceConclusion: finding.conclusion,
+      effectiveConclusion: 'defect',
+      conclusion: 'defect',
+      reason: finding.reason,
+      evidence: finding.evidence,
+      checkKey: finding.checkKey,
+      scopeKey: finding.scopeKey,
+      humanDecision: review?.decision ?? '',
+      humanRemark: review?.remark ?? '',
+      reviewer: review?.reviewer ?? '',
+      reviewedAt: review?.reviewedAt ?? '',
+    }
+  })
   return {
     text: JSON.stringify(labels, null, 2) + '\n',
     fileName: '审核结论-绝对召回基准标注.json',
