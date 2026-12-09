@@ -1194,3 +1194,4 @@
 - 条件缓存允许 coverage partial（quality 必须 complete），并提示覆盖不完整。
 - 条件缓存允许 quality partial，并提示不完整。Web 240 通过。
 - 基准标注 JSON 包含人工决定、备注、审核人、时间。Web 240 通过。
+- 暂时关闭材料审阅导出和预审节点明细/调用正文入口。Web 238 通过/2 skip。
