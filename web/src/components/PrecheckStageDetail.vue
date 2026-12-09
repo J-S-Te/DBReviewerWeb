@@ -241,12 +241,16 @@ onBeforeUnmount(() => {
               </li>
             </ul>
             <p v-else class="stage-notice">暂无已记录的逐项回执。</p>
-            <button type="button" class="text-action call-content-toggle"
+            <p v-if="!call.contentAvailable" class="stage-notice">
+              正文未留存；请求结果：{{ traceLabel(outcomeLabels, call.outcome) }}。
+              <template v-if="stage === 'deepseek_vision'">图像原图不进入调用台账，避免实填信息泄露。</template>
+            </p>
+            <button v-else type="button" class="text-action call-content-toggle"
               :aria-expanded="selectedCall === call.id"
               @click="selectedCall = selectedCall === call.id ? undefined : call.id">
               {{ selectedCall === call.id ? '收起调用正文' : '查看调用正文' }}
             </button>
-            <PrecheckCallContent v-if="selectedCall === call.id" :key="call.id"
+            <PrecheckCallContent v-if="call.contentAvailable && selectedCall === call.id" :key="call.id"
               :call-id="call.id" :stage="stage"
               :endpoint="call.contentAvailable
                 ? path + '/prechecks/' + encodeURIComponent(jobId) + '/stage-detail/' +
