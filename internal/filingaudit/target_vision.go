@@ -67,12 +67,16 @@ func (d *DeepSeek) FilingVisionEnabled() bool {
 // 参数 ctx、object、sources 为本批授权、对象边界和脱敏原文。
 // 返回值 明确获准的原图与原件比对输入，歧义或缺证时交由原流程。
 func (d *DeepSeek) planTargetVision(ctx context.Context, object semanticObject, sources []preparedSource) []targetVisionJob {
-	if !d.TargetVisionEnabled() || !TargetImagesAuthorized(ctx) || object.unresolved {
+	if !d.TargetVisionEnabled() || !TargetImagesAuthorized(ctx) {
 		return nil
 	}
 	var jobs []targetVisionJob
 	for _, doc := range object.documents {
 		for _, image := range doc.TargetImages {
+			// 报告拓扑图可先独立观察；对象归属未定时仍保留图内事实，供后续关联。
+			if !targetVisionAllowedForObject(object, doc, image) {
+				continue
+			}
 			if slices.ContainsFunc(doc.Images, func(approved Image) bool {
 				return approved.Approved && approved.RuleID == image.RuleID &&
 					(image.Topology && approved.Topology || image.CertificateTechnology != "" &&
@@ -546,4 +550,8 @@ func targetImageReceipt(job targetVisionJob, key, title, quote, pass, fail strin
 			Text: out.Message, Evidence: out.Evidence}
 	}
 	return out
+}
+
+func targetVisionAllowedForObject(object semanticObject, doc Document, image Image) bool {
+	return !object.unresolved || isReportTopology(doc, image)
 }
