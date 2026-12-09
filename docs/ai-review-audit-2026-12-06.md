@@ -1130,3 +1130,10 @@
 - 改为：材料未过期且 quality complete 时，coverage complete/partial 都可复用；partial 必须提示“覆盖不完整，建议从头重审”。
 - 强制从头重审仍全量执行；quality partial 不复用。
 - Web 240 测试/构建通过。
+
+## 136. 第 99 轮目标补充（质量 partial 也允许条件复用）
+
+- 实际批次 quality 常见 partial，严格 complete 条件缓存永远无法命中。
+- 条件复用改为 coverage/quality complete 或 partial，材料未过期即可复用；页面明确提示覆盖或质量不完整，建议从头重审。
+- quality unknown、材料 stale、强制重审仍不复用。
+- Web 240 测试/构建通过。

@@ -1095,7 +1095,7 @@ export function buildAuditBenchmarkLabels(list: AuditConclusion[], reviews: Reco
 
 /** 用途 判断当前完整审核结果能否作为未变化材料的条件缓存直接复用。 */
 export function canReuseCompletedAudit(stale: boolean | undefined, coverage: { status?: string; quality?: { status?: string } } | undefined) {
-  // 覆盖 partial 也可复用，页面必须保留缺口提示；质量必须完整且材料未过期。
+  // 覆盖或质量 partial 也可复用，页面必须保留提示；材料过期则不得复用。
   return !stale && (coverage?.status === 'complete' || coverage?.status === 'partial') &&
-    coverage.quality?.status === 'complete'
+    (coverage.quality?.status === 'complete' || coverage.quality?.status === 'partial')
 }
