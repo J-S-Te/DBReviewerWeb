@@ -23,6 +23,7 @@ type AuditConclusion struct {
 	Sources            []string   `json:"sources,omitempty"`
 	RuleIDs            []string   `json:"ruleIds,omitempty"`
 	CheckKey           string     `json:"checkKey,omitempty"`
+	ScopeKey           string     `json:"scopeKey,omitempty"`
 	Quality            bool       `json:"quality,omitempty"`
 }
 
@@ -56,7 +57,8 @@ func BuildAuditConclusions(coverage *Coverage, issues []Issue) []AuditConclusion
 			reason = "已核对本检查点"
 		}
 		passes = append(passes, AuditConclusion{Domain: domain, DomainLabel: label, Title: item.Title,
-			Conclusion: "pass", Reason: reason, Evidence: item.Evidence, RuleIDs: []string{item.RuleID}, CheckKey: item.Key})
+			Conclusion: "pass", Reason: reason, Evidence: item.Evidence, RuleIDs: []string{item.RuleID}, CheckKey: item.Key,
+			ScopeKey: item.ScopeKey})
 	}
 	markConflict := func(item *AuditConclusion) {
 		for _, pass := range passes {
@@ -64,7 +66,8 @@ func BuildAuditConclusions(coverage *Coverage, issues []Issue) []AuditConclusion
 				continue
 			}
 			// 只有同一检查点才能判冲突；同一规则下的勾选、说明、数量等是不同事实。
-			if item.CheckKey == "" || pass.CheckKey == "" || item.CheckKey != pass.CheckKey {
+			if item.CheckKey == "" || pass.CheckKey == "" || item.CheckKey != pass.CheckKey ||
+				item.ScopeKey == "" || pass.ScopeKey == "" || item.ScopeKey != pass.ScopeKey {
 				continue
 			}
 			item.Conclusion = "conflict"
@@ -86,6 +89,9 @@ func BuildAuditConclusions(coverage *Coverage, issues []Issue) []AuditConclusion
 			}
 			if !auditConclusionEvidenceOverlap(prior.Evidence, item.Evidence) && len(prior.Evidence) > 0 && len(item.Evidence) > 0 {
 				continue
+			}
+			if prior.ScopeKey == "" {
+				prior.ScopeKey = item.ScopeKey
 			}
 			prior.Quality = prior.Quality || item.Quality
 			for _, source := range item.Sources {
@@ -124,7 +130,7 @@ func BuildAuditConclusions(coverage *Coverage, issues []Issue) []AuditConclusion
 		item := AuditConclusion{ID: "issue:" + issue.ID, Domain: domain, DomainLabel: label, Title: title,
 			Conclusion: conclusion, Reason: issue.Message, Evidence: issue.Evidence,
 			Sources: []string{auditConclusionSource(issue.Source)}, RuleIDs: []string{issue.RuleID},
-			CheckKey: firstNonEmpty(issue.CheckKey, issue.Field)}
+			CheckKey: firstNonEmpty(issue.CheckKey, issue.Field), ScopeKey: issue.OccurrenceKey}
 		markConflict(&item)
 		add(item)
 	}
@@ -144,7 +150,7 @@ func BuildAuditConclusions(coverage *Coverage, issues []Issue) []AuditConclusion
 		finding := AuditConclusion{ID: "subcheck:" + item.RuleID + ":" + item.Key + ":" + item.ScopeKey,
 			Domain: domain, DomainLabel: label, Title: item.Title, Conclusion: conclusion,
 			Reason: reason, Evidence: item.Evidence, Sources: []string{"子项回执"}, RuleIDs: []string{item.RuleID},
-			CheckKey: item.Key}
+			CheckKey: item.Key, ScopeKey: item.ScopeKey}
 		markConflict(&finding)
 		add(finding)
 	}
@@ -154,7 +160,7 @@ func BuildAuditConclusions(coverage *Coverage, issues []Issue) []AuditConclusion
 			Domain: domain, DomainLabel: label, Title: gap.SubcheckKey, Conclusion: "pending",
 			Reason: gap.Reason, Evidence: []Evidence{{AttachmentID: gap.AttachmentID, FileName: gap.FileName,
 				ScopeID: gap.ScopeID, Location: gap.Location, Quote: gap.Reason}}, Sources: []string{"覆盖缺口"},
-			RuleIDs: []string{gap.SubcheckRuleID}, CheckKey: gap.SubcheckKey})
+			RuleIDs: []string{gap.SubcheckRuleID}, CheckKey: gap.SubcheckKey, ScopeKey: gap.SubcheckScopeKey})
 	}
 	if coverage.Quality != nil {
 		for _, finding := range coverage.Quality.Findings {

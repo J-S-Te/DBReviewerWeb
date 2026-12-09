@@ -27,9 +27,9 @@ func TestBuildAuditConclusionsMergesSameFact(t *testing.T) {
 func TestBuildAuditConclusionsMarksPassConflict(t *testing.T) {
 	ref := Evidence{AttachmentID: "report", FileName: "报告.docx", Location: "第 9 段", Quote: "部署模式为政务云"}
 	issue := Issue{ID: "issue-conflict", RuleID: "assets", Status: "pending", Source: "deepseek",
-		Message: "部署模式与报告不一致。", Evidence: []Evidence{ref}, CheckKey: "cloud_deployment"}
+		Message: "部署模式与报告不一致。", Evidence: []Evidence{ref}, CheckKey: "cloud_deployment", OccurrenceKey: "scope-1"}
 	coverage := &Coverage{Subchecks: []AuditSubcheck{{RuleID: "assets", Key: "cloud_deployment", Title: "云部署模式",
-		Status: "checked", Message: "已核对云部署模式", Evidence: []Evidence{ref}}}}
+		Status: "checked", Message: "已核对云部署模式", Evidence: []Evidence{ref}, ScopeKey: "scope-1"}}}
 	got := BuildAuditConclusions(coverage, []Issue{issue})
 	if len(got) != 1 || got[0].Conclusion != "conflict" || got[0].Conflict == "" ||
 		!slices.Contains(got[0].Sources, "通过回执") {
@@ -89,5 +89,18 @@ func TestBuildAuditConclusionsDoesNotConflictAcrossCheckpoints(t *testing.T) {
 	got := BuildAuditConclusions(coverage, []Issue{issue})
 	if len(got) != 1 || got[0].Conclusion != "defect" || got[0].Conflict != "" {
 		t.Fatalf("不同检查点不应判冲突：%+v", got)
+	}
+}
+
+// TestBuildAuditConclusionsDoesNotConflictAcrossScopes 用途 验证同检查点但不同表页不判冲突。
+func TestBuildAuditConclusionsDoesNotConflictAcrossScopes(t *testing.T) {
+	ref := Evidence{AttachmentID: "form", Location: "第 495 段", Quote: "☑3涉及一般个人信息"}
+	issue := Issue{ID: "issue-personal", RuleID: "carried_data", Status: "confirmed", Source: "local_rules",
+		Message: "个人信息万条栏空白", Evidence: []Evidence{ref}, CheckKey: "personal_count", OccurrenceKey: "scope-2"}
+	coverage := &Coverage{Subchecks: []AuditSubcheck{{RuleID: "carried_data", Key: "personal_count", Status: "checked",
+		Message: "万条栏已填写", Evidence: []Evidence{ref}, ScopeKey: "scope-1"}}}
+	got := BuildAuditConclusions(coverage, []Issue{issue})
+	if len(got) != 1 || got[0].Conclusion != "defect" || got[0].Conflict != "" {
+		t.Fatalf("不同表页不应判冲突：%+v", got)
 	}
 }
