@@ -1135,3 +1135,4 @@
 - 新增 independent 语义质量审核：文字质量/业务描述/系统描述/定级准确性，coverage.quality，默认 advisory；配置 semantic_quality 开启。全量/竞态/Python 通过。
 - 语义质量运行态：独立 90 秒上下文；失败写 partial 并告警，避免 quality 静默为空。全量/竞态/Python 通过。
 - 语义质量调用改用 deepseek 阶段，避免使用台账阶段约束导致质量调用失败。全量/竞态/Python 通过。
+- 语义质量输出上限提升至 16384；解决 finish_reason=length 导致 quality partial 无 findings。全量/竞态/Python 通过。

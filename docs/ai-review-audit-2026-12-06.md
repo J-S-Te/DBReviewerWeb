@@ -744,3 +744,10 @@
 - 语义质量调用使用自定义 stage=quality，但预审使用台账只允许 deepseek/deepseek_summary；可能造成质量调用失败或无法记录。
 - 质量调用改为复用 deepseek 阶段，仍记录实际模型调用，不扩展数据库约束。
 - 单测/全量/竞态/Python 通过；下一步重跑确认 quality 是否落库。
+
+## 81. 第 44 轮目标补充（语义质量输出上限）
+
+- 运行日志显示质量调用 finish_reason=length、completionTokens=4096，质量回包不完整，quality 变为 partial 且无 findings。
+- 质量调用 max_tokens 从固定 4096 提升到不低于 16384，避免推理占满后无法输出完整 JSON。
+- 重跑后应看到 quality.status=complete；若仍为 length，再拆分为文字质量与定级准确性两次独立调用。
+- 全量/竞态/Python 通过。
