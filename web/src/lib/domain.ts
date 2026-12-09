@@ -204,7 +204,13 @@ export interface FilingAuditCoverage {
   quality?: FilingAuditQuality
   conclusions?: FilingAuditConclusion[]
   fixedConclusions?: FilingAuditConclusion[]
-  conclusionDiff?: { new: number; changed: number; existing: number; fixed: number; recallExpected?: number; recallMatched?: number; recallRate?: number }
+  conclusionDiff?: {
+    new: number; changed: number; existing: number; fixed: number
+    previousTotal?: number; currentTotal?: number; matched?: number; consistencyRate?: number
+    previousCounts?: Record<string, number>; currentCounts?: Record<string, number>
+    recalls?: Record<string, { expected: number; matched: number; rate: number }>
+    recallExpected?: number; recallMatched?: number; recallRate?: number
+  }
   windowLedger?: FilingWindowCoverage[]
 }
 
