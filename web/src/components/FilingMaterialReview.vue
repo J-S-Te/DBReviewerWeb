@@ -74,6 +74,9 @@ const conclusions = computed(() => selectedScope.value
     allPublication.value.compact)
   : filingAuditConclusions(allRows.value, allUnassignedIssues.value, props.coverage, allPublication.value.compact))
 const pendingBlocker = ref('')
+const showObjectChildren = ref(false)
+const objectPendingFindings = computed(() => conclusions.value.conclusionList.filter(finding =>
+  finding.conclusion === 'pending' && auditFindingBlocker(finding) === 'object'))
 const pendingBlockerCounts = computed(() => {
   const counts: Record<string, number> = {}
   for (const finding of conclusions.value.conclusionList) {
@@ -87,6 +90,7 @@ const visibleConclusionGroups = computed(() => conclusions.value.conclusionGroup
 
   const items = group.items.filter(finding =>
     (!pendingBlocker.value || finding.conclusion === 'pending' && auditFindingBlocker(finding) === pendingBlocker.value) &&
+    (!objectPendingFindings.value.includes(finding) || showObjectChildren.value || pendingBlocker.value === 'object') &&
     matchesSearch(group.domainLabel, finding.title, finding.reason,
       finding.conflict, ...finding.sources, ...finding.evidence.flatMap(evidenceSearchText)))
   return items.length ? [{ ...group, items }] : []
@@ -1059,6 +1063,11 @@ onBeforeUnmount(() => {
               {{ label }} <span>{{ pendingBlockerCounts[blocker] ?? 0 }}</span>
             </button>
           </div>
+          <details v-if="objectPendingFindings.length && pendingBlocker !== 'object'" class="review-object-parent">
+            <summary>对象未确认 · {{ objectPendingFindings.length }} 项</summary>
+            <p class="muted">备案表与报告的对象名称/归属尚未确认，相关跨材料核对被上游阻断，以下是关联待核计数。</p>
+            <button type="button" class="text-action" @click="showObjectChildren = true; pendingBlocker = 'object'">查看关联待核</button>
+          </details>
           <div v-if="conclusions.diff?.previousTotal" class="review-diff">
             <div class="review-diff-heading">
               <strong>批次对比</strong>
@@ -1230,6 +1239,10 @@ onBeforeUnmount(() => {
 .review-blocker-filters { display: flex; flex-wrap: wrap; gap: .3rem; margin-block: .5rem; }
 .review-blocker-filters button { padding: .22rem .5rem; border: 1px solid #dbe7f3; border-radius: 5px; background: #fff; color: #315b86; font-size: .78rem; cursor: pointer; }
 .review-blocker-filters button[aria-pressed="true"] { background: #e8f1fb; border-color: #9bb9d8; font-weight: 600; }
+.review-object-parent { margin-block: .5rem; padding: .55rem .65rem; border: 1px solid #d8c9a8; border-radius: 8px; background: #fffbf1; }
+.review-object-parent > summary { cursor: pointer; color: #6b4f1b; font-weight: 600; }
+.review-object-parent > p { margin: .35rem 0; font-size: .82rem; }
+.review-object-parent .text-action { font-size: .8rem; }
 .review-source-details { margin: .65rem .8rem; }
 .review-source-details > summary { cursor: pointer; color: #315b86; font-weight: 600; }
 .review-quality-list { display: grid; gap: .55rem; margin: .65rem .8rem .8rem; padding: 0; list-style: none; }

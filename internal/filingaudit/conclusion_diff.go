@@ -117,6 +117,13 @@ func conclusionCounts(items []AuditConclusion) map[string]int {
 func auditConclusionMatchScore(current, previous AuditConclusion) int {
 	evidence := auditConclusionEvidenceOverlap(current.Evidence, previous.Evidence)
 	text := auditConclusionTextsOverlap(current.Reason, previous.Reason)
+	// 质量意见的同一原件位置可能只改写了措辞；先按位置和类型认作同一事项。
+	if current.Quality && previous.Quality && auditConclusionSameLocation(current.Evidence, previous.Evidence) {
+		if current.Title == previous.Title {
+			return 5
+		}
+		return 4
+	}
 	if current.CheckKey != "" && current.CheckKey == previous.CheckKey {
 		if current.ScopeKey != "" && current.ScopeKey == previous.ScopeKey {
 			return 7
@@ -139,4 +146,15 @@ func auditConclusionMatchScore(current, previous AuditConclusion) int {
 		return 2
 	}
 	return 0
+}
+
+func auditConclusionSameLocation(left, right []Evidence) bool {
+	for _, first := range left {
+		for _, second := range right {
+			if first.AttachmentID == second.AttachmentID && first.Location != "" && first.Location == second.Location {
+				return true
+			}
+		}
+	}
+	return false
 }

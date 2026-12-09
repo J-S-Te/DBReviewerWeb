@@ -134,3 +134,15 @@ func TestCompareAuditConclusionsMatchesCheckpointWhenWordingMoves(t *testing.T) 
 		t.Fatalf("同检查点同范围应算保留并标记变化：got=%+v fixed=%+v diff=%+v", got, fixed, diff)
 	}
 }
+
+// TestCompareAuditConclusionsMatchesQualityByLocation 用途 验证质量意见改写但位置不变时仍算保留。
+func TestCompareAuditConclusionsMatchesQualityByLocation(t *testing.T) {
+	previous := []AuditConclusion{{Domain: "other", Title: "文字质量", Quality: true, Conclusion: "attention",
+		Reason: "“系统”重复。", Evidence: []Evidence{{AttachmentID: "doc", Location: "第 95 段", Quote: "系统系统"}}}}
+	current := []AuditConclusion{{Domain: "other", Title: "文字质量", Quality: true, Conclusion: "attention",
+		Reason: "“系统”连续重复，应删除一处。", Evidence: []Evidence{{AttachmentID: "doc", Location: "第 95 段", Quote: "系统系统系统"}}}}
+	got, fixed, diff := CompareAuditConclusions(current, previous)
+	if len(fixed) != 0 || diff.Matched != 1 || got[0].Change != "changed" {
+		t.Fatalf("同位置质量意见应保留：got=%+v fixed=%+v diff=%+v", got, fixed, diff)
+	}
+}
