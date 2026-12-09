@@ -28,7 +28,8 @@ type conclusionReview struct {
 
 type conclusionItem struct {
 	filingaudit.AuditConclusion
-	Review *conclusionReview `json:"review,omitempty"`
+	EffectiveConclusion string            `json:"effectiveConclusion,omitempty"`
+	Review              *conclusionReview `json:"review,omitempty"`
 }
 
 type conclusionPage struct {
@@ -92,7 +93,9 @@ func (s *Service) listConclusionReviews(w http.ResponseWriter, r *http.Request) 
 	page := conclusionPage{MaterialRevision: revision, Available: coverage.Conclusions != nil,
 		Items: make([]conclusionItem, 0, len(coverage.Conclusions))}
 	for _, conclusion := range coverage.Conclusions {
-		page.Items = append(page.Items, conclusionItem{AuditConclusion: conclusion, Review: reviews[conclusion.ID]})
+		item := conclusionItem{AuditConclusion: conclusion, Review: reviews[conclusion.ID]}
+		item.EffectiveConclusion = effectiveConclusion(conclusion.Conclusion, item.Review)
+		page.Items = append(page.Items, item)
 	}
 	httpx.JSON(w, http.StatusOK, page)
 }
@@ -191,5 +194,24 @@ func (s *Service) writeConclusionReview(ctx context.Context, id, job, conclusion
 		item.Review = &review
 		return nil
 	})
+	if err == nil {
+		item.EffectiveConclusion = effectiveConclusion(item.Conclusion, item.Review)
+	}
 	return item, err
+}
+
+func effectiveConclusion(kind string, review *conclusionReview) string {
+	if review == nil {
+		return kind
+	}
+	switch review.Decision {
+	case "confirmed":
+		return "defect"
+	case "dismissed":
+		return "dismissed"
+	case "checked":
+		return "checked"
+	default:
+		return kind
+	}
 }

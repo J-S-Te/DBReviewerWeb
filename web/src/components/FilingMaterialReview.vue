@@ -143,6 +143,7 @@ const qualityFindings = computed(() => (publication.value.quality ?? []).filter(
   matchesSearch(filingQualityCategoryLabels[finding.category], finding.message, finding.location,
     finding.wrong, finding.correct, ...(finding.evidence ?? []).flatMap(evidenceSearchText))))
 const conclusionReviews = ref<Record<string, FilingConclusionReview>>({})
+const conclusionEffective = ref<Record<string, string>>({})
 const conclusionDrafts = ref<Record<string, { decision: 'confirmed' | 'dismissed' | 'checked'; remark: string; saving: boolean; failure: string }>>({})
 const conclusionReviewFailure = ref('')
 const conclusionReviewLabels = { confirmed: '确认缺陷', dismissed: '不采纳', checked: '已核对' } as const
@@ -164,11 +165,14 @@ async function loadConclusionReviews() {
     const page = await api<FilingConclusionReviewPage>(props.path + '/prechecks/' + encodeURIComponent(job) + '/conclusions')
     const reviews: Record<string, FilingConclusionReview> = {}
     const drafts: Record<string, { decision: 'confirmed' | 'dismissed' | 'checked'; remark: string; saving: boolean; failure: string }> = {}
+    const effective: Record<string, string> = {}
     for (const item of page.items) {
       if (item.review) reviews[item.id] = item.review
+      if (item.effectiveConclusion) effective[item.id] = item.effectiveConclusion
       drafts[item.id] = { decision: item.review?.decision ?? 'confirmed', remark: item.review?.remark ?? '', saving: false, failure: '' }
     }
     conclusionReviews.value = reviews
+    conclusionEffective.value = effective
     conclusionDrafts.value = { ...conclusionDrafts.value, ...drafts }
     conclusionReviewFailure.value = ''
   } catch (error) {
@@ -1182,6 +1186,7 @@ onBeforeUnmount(() => {
                   <span v-if="auditAttentionGrade(finding)" class="review-grade-chip" :class="`is-${auditAttentionGrade(finding)}`">
                     {{ attentionGradeLabels[auditAttentionGrade(finding) as AttentionGrade] }}
                   </span>
+                  <span v-if="conclusionEffective[finding.id] === 'defect' && finding.conclusion !== 'defect'" class="review-change-chip">人工确认缺陷</span>
                   <span v-if="finding.carriedOver" class="review-change-chip">上次已确认</span>
                   <span v-if="finding.quality" class="review-source-chip">语义质量</span>
                   <span v-for="source in finding.sources.filter(source => source !== '语义质量')" :key="source"

@@ -1,5 +1,7 @@
 package filingaudit
 
+import "slices"
+
 // BenchmarkTypeStat 保存某一结论类型的标注召回和精确率。
 type BenchmarkTypeStat struct {
 	Expected, Matched, Actual, Correct int
@@ -87,4 +89,34 @@ func bestMatch(actual []AuditConclusion, used []bool, want AuditConclusion, kind
 		}
 	}
 	return match
+}
+
+// ReviewDecision 保存一条结论的人工复核决定。
+type ReviewDecision struct {
+	ConclusionID string `json:"conclusionId"`
+	Decision     string `json:"decision"`
+}
+
+// ApplyConclusionReviews 用途 把人工复核叠加为有效结论：确认升级缺陷，不采纳/已核对从问题集中移除。
+// 参数 actual 为系统原始结论，reviews 为最新人工复核。
+// 返回值 不修改原始结论的有效结论副本。
+func ApplyConclusionReviews(actual []AuditConclusion, reviews []ReviewDecision) []AuditConclusion {
+	decisions := make(map[string]string, len(reviews))
+	for _, review := range reviews {
+		decisions[review.ConclusionID] = review.Decision
+	}
+	result := make([]AuditConclusion, 0, len(actual))
+	for _, item := range actual {
+		switch decisions[item.ID] {
+		case "dismissed", "checked":
+			continue
+		case "confirmed":
+			item.Conclusion = "defect"
+			if !slices.Contains(item.Sources, "人工确认") {
+				item.Sources = append(item.Sources, "人工确认")
+			}
+		}
+		result = append(result, item)
+	}
+	return result
 }

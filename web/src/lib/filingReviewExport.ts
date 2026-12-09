@@ -1030,9 +1030,13 @@ export function buildAuditConclusionDownload(
     '人工结论', '人工备注', '审核人', '审核时间']
   const rows = result.conclusionList.map(finding => {
     const review = reviews[finding.id]
+    const rawLabel = auditConclusionLabels[finding.conclusion]
+    const effectiveLabel = review?.decision === 'confirmed'
+      ? (finding.conclusion === 'defect' ? rawLabel : '明确缺陷（人工确认）')
+      : review?.decision === 'dismissed' ? '人工不采纳' : review?.decision === 'checked' ? '人工已核对' : rawLabel
     return [
       context.title, context.scope, String(context.revision), finding.domainLabel, finding.title,
-      auditConclusionLabels[finding.conclusion], [finding.reason, finding.conflict].filter(Boolean).join('；'), [...new Set(finding.sources)].join(' / '),
+      effectiveLabel, [finding.reason, finding.conflict].filter(Boolean).join('；'), [...new Set(finding.sources)].join(' / '),
       finding.evidence.map(evidence => formatCitation({ evidence })).join('\n'),
       review ? { confirmed: '确认缺陷', dismissed: '不采纳', checked: '已核对' }[review.decision] : '',
       review?.remark ?? '', review?.reviewer ?? '', review?.reviewedAt ? formatTime(review.reviewedAt) : '',
