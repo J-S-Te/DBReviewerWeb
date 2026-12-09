@@ -38,6 +38,7 @@ const qualitySemanticPrompt = `你是网络安全等级保护定级报告和备�
 1. business_description：业务描述是否说明业务类型、服务对象、业务范围、承载数据、责任主体，是否与备案表及报告其他章节一致。
 2. system_description：系统组成、边界、部署方式、网络结构、数据流、云平台或支撑系统关系是否自洽，是否与 R02/R03/R04/R06/R07 等章节一致。
 3. classification：业务信息、系统服务等级的确定是否有依据，最终等级是否为分项较高值，R09/R13/R14 与表三 01/02 是否一致。
+云口径：表四“部署模式”的“公有云”包含政务云、行业云等由第三方云平台提供的部署方式；报告写“政务云部署”而表四勾选“公有云”不构成矛盾。表六“数据存储位置（名称）”指数据存放位置，不是部署模式，不得仅凭它与表四部署模式不同就判不一致；只有同一数据、同一口径的明确原文互相排斥时才提示。
 只输出 JSON：{"findings":[{"category":"business_description|system_description|classification","type":"missing|unclear|inconsistent|grade_unsupported","severity":"advisory|defect","message":"一句话结论","location":"表栏或段落","evidence":[{"fileName":"文件名","location":"段落位置","quote":"原文连续片段"}]}]}。
 每条必须引用输入中逐字存在的短原文和位置；找不到原文时不要输出。没有发现就输出 {"findings":[]}。只有明确的定级数值/矩阵/结论冲突才用 defect，其余 advisory。不要把通过项或模板占位当作问题。`
 
