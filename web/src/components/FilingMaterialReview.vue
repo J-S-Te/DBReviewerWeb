@@ -942,24 +942,33 @@ onBeforeUnmount(() => {
                 class="review-item review-passed" :open="passedOpen"
                 @toggle.self="passedOpen = ($event.currentTarget as HTMLDetailsElement).open">
                 <summary>{{ visiblePassedCount ? '已通过项 · ' + visiblePassedCount + ' 项' : '补充规则人工审核' }}</summary>
-                <details v-for="group in passedGroups" :key="group.ruleId" class="review-rule-details">
-                  <summary>{{ group.title }} · {{ group.entries.length }} 项</summary>
-                  <ul class="review-evidence">
-                    <li v-for="entry in group.entries" :key="entry.label">
-                      <strong>{{ entry.label }}</strong>
-                      <p v-if="entry.details.size">{{ [...entry.details].join(' · ') }}</p>
-                      <ul v-if="entry.evidence.length" class="review-evidence">
-                        <li v-for="(evidence, index) in entry.evidence" :key="index">
-                          <FilingReviewCitation :evidence="evidence" :paragraph="citationParagraph(evidence)"
-                            :accessible="attachments.some(file => file.id === evidence.attachmentId)"
-                            :active="selection?.issueId === 'passed:' + group.ruleId + ':' + entry.label && selection?.index === index"
-                            :unavailable="!target"
-                            @select="selectEvidence(group.ruleId, index, evidence, 'passed:' + group.ruleId + ':' + entry.label)" />
-                        </li>
-                      </ul>
-                    </li>
-                  </ul>
-                </details>
+                <div class="review-passed-body">
+                  <details v-for="group in passedGroups" :key="group.ruleId" class="review-rule-details">
+                    <summary>{{ group.title }} · {{ group.entries.length }} 项</summary>
+                    <ul class="review-passed-list">
+                      <li v-for="entry in group.entries" :key="entry.label" class="review-passed-entry">
+                        <div class="review-passed-heading">
+                          <strong>{{ entry.label }}</strong>
+                          <span class="review-status" data-status="pass">通过</span>
+                        </div>
+                        <p v-if="entry.details.size" class="review-passed-reason">
+                          <span class="review-passed-reason-label">通过原因</span>
+                          <span>{{ [...entry.details].join(' · ') }}</span>
+                        </p>
+                        <p v-else class="review-passed-reason muted">审核通过，已核对原件；详细依据见下方引文。</p>
+                        <ul v-if="entry.evidence.length" class="review-evidence review-passed-evidence">
+                          <li v-for="(evidence, index) in entry.evidence" :key="index">
+                            <FilingReviewCitation :evidence="evidence" :paragraph="citationParagraph(evidence)"
+                              :accessible="attachments.some(file => file.id === evidence.attachmentId)"
+                              :active="selection?.issueId === 'passed:' + group.ruleId + ':' + entry.label && selection?.index === index"
+                              :unavailable="!target"
+                              @select="selectEvidence(group.ruleId, index, evidence, 'passed:' + group.ruleId + ':' + entry.label)" />
+                          </li>
+                        </ul>
+                      </li>
+                    </ul>
+                  </details>
+                </div>
                 <button v-if="hiddenPassedCount" type="button" class="text-action review-passed-action"
                   :aria-pressed="showPassedReview" @click="showPassedReview = !showPassedReview">
                   {{ showPassedReview ? '隐藏已通过项的人工审核' : '补充已通过项的人工审核' }}
@@ -1173,6 +1182,14 @@ onBeforeUnmount(() => {
   border: 1px solid var(--review-border); border-radius: 11px; box-shadow: 0 2px 7px #1734590b; }
 .review-passed > summary, .review-not-applicable > summary { padding: .65rem .8rem; font-weight: 600; cursor: pointer; }
 .review-passed > details, .review-passed-action { margin: .45rem .8rem; }
+.review-passed-body { display: grid; gap: .5rem; margin: .45rem .8rem .8rem; }
+.review-passed-body .review-rule-details { margin: 0; }
+.review-passed-list { display: grid; gap: .5rem; margin: .45rem 0 0; padding: 0; list-style: none; }
+.review-passed-entry { padding: .65rem .75rem; border: 1px solid #d7eadf; border-radius: 8px; background: #f7fcf9; }
+.review-passed-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; }
+.review-passed-reason { margin: .4rem 0 0; font-size: .87rem; line-height: 1.55; }
+.review-passed-reason-label { margin-inline-end: .4rem; color: #176346; font-weight: 600; }
+.review-passed-evidence { margin-block-start: .5rem; }
 .review-item:has([data-current-citation]) { border-color: #80a7e4; box-shadow: inset 3px 0 #3771cd, 0 3px 12px #254b8720; }
 .review-row { display: grid; gap: .8rem; }
 .review-rule, .review-rule-result { min-width: 0; overflow-wrap: anywhere; }
