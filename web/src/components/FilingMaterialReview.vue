@@ -979,6 +979,7 @@ onBeforeUnmount(() => {
                     class="review-source-chip">{{ source }}</span>
                 </div>
                 <p>{{ finding.reason }}</p>
+                <p v-if="finding.conflict" class="review-conclusion-conflict">结论冲突：{{ finding.conflict }}</p>
                 <ul v-if="finding.evidence.length" class="review-evidence review-conclusion-evidence">
                   <li v-for="(evidence, index) in finding.evidence" :key="index">
                     <FilingReviewCitation :evidence="evidence" :paragraph="citationParagraph(evidence)"
@@ -1316,6 +1317,7 @@ onBeforeUnmount(() => {
 .review-conclusion { padding: .6rem .7rem; border: 1px solid #dbe7f3; border-radius: 8px; background: #fff; }
 .review-conclusion-title { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
 .review-conclusion > p { margin: .35rem 0 0; font-size: .87rem; line-height: 1.5; }
+.review-conclusion-conflict { padding: .4rem .5rem; border-left: 3px solid #b42318; border-radius: 4px; color: #7a1d16; background: #fff1ef; }
 .review-conclusion-evidence { margin-block-start: .4rem; }
 .review-source-chip { padding: .1rem .38rem; border-radius: 4px; color: #315b86; background: #edf4fb; font-size: .75rem; }
 .review-source-details { margin: .65rem .8rem; }
