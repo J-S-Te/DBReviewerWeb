@@ -833,3 +833,145 @@ function qualityEvidenceOverlap(first: FilingRuleEvidence, second: FilingRuleEvi
   const a = qualityTextKey(first.quote ?? ''), b = qualityTextKey(second.quote ?? '')
   return Boolean(a && b && (a.includes(b) || b.includes(a)))
 }
+
+export type AuditConclusionKind = 'defect' | 'pending' | 'attention' | 'conflict'
+export interface AuditConclusion {
+  id: string
+  domain: string
+  domainLabel: string
+  title: string
+  conclusion: AuditConclusionKind
+  reason: string
+  evidence: FilingRuleEvidence[]
+  sources: string[]
+  ruleIds: string[]
+  quality: boolean
+}
+
+export const auditConclusionLabels: Record<AuditConclusionKind, string> = {
+  defect: '明确缺陷', pending: '待核实', attention: '建议关注', conflict: '结论冲突',
+}
+
+const auditDomainRules: ReadonlyArray<readonly [string, readonly string[]]> = [
+  ['unit', ['unit_information']],
+  ['system', ['system_information', 'protection_level', 'classification_date', 'assets']],
+  ['business', ['business_description', 'carried_data']],
+  ['responsibility', ['responsible_person', 'responsible_entity', 'seals']],
+  ['material', ['filing_certificate']],
+]
+
+/**
+ * 用途 把规则问题、子项回执、语义质量和覆盖缺口归并成按审核域组织的统一结论。
+ * 参数 rows、unassigned、coverage 与发布口径一致；compact 为是否使用整批范围。
+ * 返回值 不含已通过明细的只读结论列表和按审核域分组。
+ */
+export function filingAuditConclusions<Row extends ExportRow>(rows: readonly Row[], unassigned: readonly FilingAuditIssue[],
+  coverage?: FilingAuditCoverage, compact = false,
+) {
+  const model = filingReviewPublication(rows, unassigned, coverage, compact)
+  const conclusions: AuditConclusion[] = []
+  const seen = new Set<string>()
+  const add = (finding: AuditConclusion) => {
+    const key = finding.domain + '\x00' + finding.reason + '\x00' + finding.evidence.map(item => item.quote).join('|')
+    if (seen.has(key)) return
+    seen.add(key)
+    conclusions.push(finding)
+  }
+  for (const issue of model.visibleIssues) {
+    const risk = filingIssueRisk(issue)
+    if (!risk) continue
+    const ruleId = filingReviewRuleId(issue.ruleId, issue.checkKey || issue.field) ?? ''
+    add({
+      id: issue.issueId,
+      ...conclusionDomain(ruleId),
+      title: model.ruleTitle(ruleId),
+      conclusion: risk === 'defect' ? 'defect' : 'pending',
+      reason: localizeAuditCheckpointText(issue.message),
+      evidence: issueReviewCitations(issue).map(citation => citation.evidence),
+      sources: [filingIssueSourceLabels[issue.source]],
+      ruleIds: [ruleId],
+      quality: false,
+    })
+  }
+  for (const entry of model.attention) {
+    const risk = filingAttentionRisk(entry)
+    if (risk === 'passed' || risk === 'not_applicable') continue
+    const ruleId = entry.ruleId ?? ''
+    add({
+      id: 'attention:' + (entry.publicationKey ?? ruleId + ':' + entry.message),
+      ...conclusionDomain(ruleId),
+      title: model.ruleTitle(ruleId),
+      conclusion: risk === 'defect' ? 'defect' : 'pending',
+      reason: localizeAuditCheckpointText(entry.message || entry.label || '待核事项'),
+      evidence: entry.evidence,
+      sources: [entry.kind === 'gap' ? '覆盖缺口' : '覆盖回执'],
+      ruleIds: [ruleId],
+      quality: false,
+    })
+  }
+  for (const finding of model.quality) {
+    const duplicate = conclusions.find(item => qualityFindingRepeatsAudit(finding,
+      [{ message: item.reason, evidence: item.evidence }]))
+    if (duplicate) {
+      duplicate.quality = true
+      if (!duplicate.sources.includes('语义质量')) duplicate.sources.push('语义质量')
+      continue
+    }
+    const domain = finding.category === 'business_description' ? conclusionDomain('business_description')
+      : finding.category === 'system_description' ? conclusionDomain('system_information')
+        : finding.category === 'classification' ? conclusionDomain('protection_level') : conclusionDomain('')
+    add({
+      id: 'quality:' + finding.category + ':' + finding.message,
+      ...domain,
+      title: filingQualityCategoryLabels[finding.category],
+      conclusion: finding.severity === 'defect' ? 'defect' : 'attention',
+      reason: finding.message,
+      evidence: finding.evidence ?? [],
+      sources: ['语义质量'],
+      ruleIds: [],
+      quality: true,
+    })
+  }
+  const order = new Map(auditDomainRules.map(([domain], index) => [domain, index]))
+  conclusions.sort((left, right) => (order.get(left.domain) ?? 99) - (order.get(right.domain) ?? 99) ||
+    conclusionRank[left.conclusion] - conclusionRank[right.conclusion])
+  return {
+    conclusionList: conclusions,
+    conclusionGroups: [...new Map(conclusions.map(item => [item.domain, item.domainLabel]))]
+      .map(([domain, domainLabel]) => ({ domain, domainLabel, items: conclusions.filter(item => item.domain === domain) })),
+    conclusionCounts: conclusions.reduce((counts, item) => {
+      counts[item.conclusion]++
+      return counts
+    }, { defect: 0, pending: 0, attention: 0, conflict: 0 }),
+    passedCount: model.riskCounts.passed,
+  }
+}
+
+const conclusionRank: Record<AuditConclusionKind, number> = { conflict: 0, defect: 1, pending: 2, attention: 3 }
+
+function conclusionDomain(ruleId: string) {
+  const domain = auditDomainRules.find(([, rules]) => rules.includes(ruleId))?.[0] ?? 'other'
+  return { domain, domainLabel: ({ unit: '单位信息', system: '系统信息与定级', business: '业务与数据', responsibility: '责任与签章', material: '备案材料', other: '其他事项' } as Record<string, string>)[domain] ?? '其他事项' }
+}
+
+/**
+ * 用途 把统一审核结论导出为一行一个结论的 CSV，供业务复核使用。
+ * 参数 result 为统一结论结果，context 提供备案对象、范围和版本。
+ * 返回值 带 BOM 的 CSV 文本和建议文件名。
+ */
+export function buildAuditConclusionDownload(
+  result: ReturnType<typeof filingAuditConclusions>,
+  context: { title: string; scope: string; revision: number },
+) {
+  const columns = ['备案对象', '批注范围', '材料版本', '审核域', '审核项', '结论', '原因', '来源', '原件出处']
+  const rows = result.conclusionList.map(finding => [
+    context.title, context.scope, String(context.revision), finding.domainLabel, finding.title,
+    auditConclusionLabels[finding.conclusion], finding.reason, [...new Set(finding.sources)].join(' / '),
+    finding.evidence.map(evidence => formatCitation({ evidence })).join('\n'),
+  ])
+  rows.push([context.title, context.scope, String(context.revision), '全部', '已通过项',
+    '已通过', String(result.passedCount), '原件核验', ''])
+  const base = [context.title, context.scope].filter(Boolean).join('-').replace(/[<>:"/\\|?*\u0000-\u001f]/gu, '-')
+  return { text: '\ufeff' + [csvRow(columns), ...rows.map(csvRow)].join('\r\n') + '\r\n',
+    fileName: [...base].slice(0, 58).join('') + '-审核结论.csv' }
+}

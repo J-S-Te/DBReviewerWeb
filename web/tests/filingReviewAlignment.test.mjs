@@ -112,3 +112,27 @@ test('语义质量与审核问题证据和结论重复时不再重复展示', ()
       quality: { status: 'complete', findings: [finding] } } }).text
   assert.ok(!csv.includes('语义质量'))
 })
+test('统一审核结论按域合并质量意见与审核问题', () => {
+  const rows = review.reviewRows([{ ruleId: 'business_description', title: '业务描述准确性' }], new Map())
+  const issue = { issueId: 'issue-1', ruleId: 'business_description', checkKey: 'business_description',
+    status: 'pending', source: 'deepseek', message: '定级报告互联情况与备案表不一致。', evidence: [level] }
+  const quality = { category: 'system_description', type: 'inconsistent', severity: 'advisory',
+    message: '定级报告互联情况与备案表不一致。', evidence: [level] }
+  const result = output.filingAuditConclusions(rows, [issue], {
+    subchecks: [], quality: { status: 'complete', findings: [quality] },
+  })
+  assert.equal(result.conclusionList.length, 1)
+  assert.equal(result.conclusionList[0].conclusion, 'pending')
+  assert.deepEqual(result.conclusionList[0].sources, ['AI', '语义质量'])
+  assert.equal(result.conclusionGroups[0].domainLabel, '业务与数据')
+})
+test('统一结论 CSV 一行一个事项并保留来源', () => {
+  const rows = review.reviewRows([{ ruleId: 'business_description', title: '业务描述准确性' }], new Map())
+  const issue = { issueId: 'issue-2', ruleId: 'business_description', checkKey: 'business_description',
+    status: 'confirmed', source: 'deepseek', message: '业务类型与描述不一致。', evidence: [level] }
+  const result = output.filingAuditConclusions(rows, [issue], { subchecks: [] })
+  const csv = output.buildAuditConclusionDownload(result, { title: '馆室', scope: '全部审核项', revision: 2 }).text
+  assert.match(csv, /"审核域","审核项","结论","原因","来源"/u)
+  assert.match(csv, /"业务与数据","业务描述准确性","明确缺陷","业务类型与描述不一致。","AI"/u)
+  assert.match(csv, /"已通过项","已通过"/u)
+})
