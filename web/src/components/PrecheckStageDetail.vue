@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef, useId, watch } from 'vue'
 import { api, ApiError, errorText, isAbort, params } from '../lib/api'
+import { downloadText, safeDownloadPart } from '../lib/download'
 import { filingRuleExecutionLabels } from '../lib/domain'
 import type { PrecheckStageDetail, PrecheckTraceStage } from '../lib/domain'
 import PrecheckCallContent from './PrecheckCallContent.vue'
@@ -68,6 +69,20 @@ function traceLabel(labels: Record<string, string>, value?: string) {
  * 参数 id 为同一节点内已展示的物理请求编号。
  * 返回值 无，浏览器将目标回执滚动到可见位置。
  */
+/**
+ * 用途 下载当前节点的完整明细 JSON，包含逐项结果和请求元数据。
+ * 参数 无。
+ * 返回值 无。
+ */
+function downloadDetail() {
+  if (!detail.value) return
+  const payload = { ...detail.value, jobId: props.jobId, label: props.label }
+  downloadText(
+    `precheck-${safeDownloadPart(props.jobId)}-${safeDownloadPart(props.stage)}-detail.json`,
+    JSON.stringify(payload, null, 2),
+  )
+}
+
 function focusRequest(id: string) {
   const anchor = `${titleId}-request-${id}`
   const row = Array.from(requestList.value?.children ?? [])
@@ -117,7 +132,10 @@ onBeforeUnmount(() => {
 
 <template>
   <section class="stage-detail" :aria-labelledby="titleId">
-    <h3 :id="titleId">{{ label }}明细</h3>
+    <div class="stage-detail-heading">
+      <h3 :id="titleId">{{ label }}明细</h3>
+      <button v-if="detail" type="button" class="text-action" @click="downloadDetail">下载节点明细</button>
+    </div>
     <p v-if="failure" class="stage-notice" role="alert">
       {{ failure }}
       <button type="button" class="text-action" :disabled="loading" @click="read">重新查询明细</button>
@@ -186,6 +204,7 @@ onBeforeUnmount(() => {
               {{ selectedCall === call.id ? '收起调用正文' : '查看调用正文' }}
             </button>
             <PrecheckCallContent v-if="selectedCall === call.id" :key="call.id"
+              :call-id="call.id" :stage="stage"
               :endpoint="call.contentAvailable
                 ? path + '/prechecks/' + encodeURIComponent(jobId) + '/stage-detail/' +
                   encodeURIComponent(call.id) + params({ stage })
@@ -211,6 +230,7 @@ onBeforeUnmount(() => {
   overflow-wrap: anywhere;
 }
 .stage-detail :is(h3, h4, p) { margin: 0; }
+.stage-detail-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; }
 .stage-detail h3 { color: var(--primary, #155f9e); font-size: 1rem; }
 .stage-detail h4 { margin-block-end: .35rem; font-size: .9rem; }
 .stage-detail-group { min-inline-size: 0; }

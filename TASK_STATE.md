@@ -1138,3 +1138,4 @@
 - 语义质量输出上限提升至 16384；解决 finish_reason=length 导致 quality partial 无 findings。全量/竞态/Python 通过。
 - 语义质量拆分为文字质量与业务定级两次调用；增加 dropped/回包计数；部分失败仍保留成功结果。全量/竞态/Python 通过。
 - 质量解析器引用匹配支持空白/标点归一，减少有效 findings 被 dropped；单测/全量/竞态/Python 通过。
+- 预审节点明细和 AI 调用正文增加下载按钮；JSON 导出含元数据/脱敏正文。web typecheck/229 测试/构建通过。
