@@ -9,7 +9,7 @@ import type { Attachment, FilingAuditCoverage, FilingAuditIssue, FilingIssueDeci
 import { activateFilingEvidence, canPreviewWord, filingReviewRuleId, groupTopologyCitations, issueInReviewScope,
   issueReviewCitations, reviewRows, sameFilingCitationPosition, scopedFilingReviewCoverage, wordEvidenceTarget, wordParagraphKey, type WordEvidenceTarget } from '../lib/filingReviewEvidence'
 import { buildFilingReviewDownload, filingAttentionRisk, filingIssueRisk, filingQualityCategoryLabels, filingReviewPublication,
-  filingReviewRiskLabels, hasSavedFilingRuleReview, type FilingReviewRisk } from '../lib/filingReviewExport'
+  filingReviewRiskLabels, hasSavedFilingRuleReview, qualityFindingRepeatsAudit, type FilingReviewRisk } from '../lib/filingReviewExport'
 import { useFilingAuditIssues } from '../lib/useFilingAuditIssues'
 import FilingCorrectionNotice from './FilingCorrectionNotice.vue'
 import FilingIssueCard from './FilingIssueCard.vue'
@@ -96,9 +96,15 @@ const passedGroups = computed(() => publication.value.passedGroups.flatMap(group
   return entries.length ? [{ ...group, entries }] : []
 }))
 const visiblePassedCount = computed(() => passedGroups.value.reduce((total, group) => total + group.entries.length, 0))
+const qualitySources = computed(() => [...publication.value.visibleIssues, ...publication.value.attention])
 const qualityFindings = computed(() => (publication.value.quality ?? []).filter(finding =>
+  !qualityFindingRepeatsAudit(finding, qualitySources.value) &&
   matchesSearch(filingQualityCategoryLabels[finding.category], finding.message, finding.location,
     finding.wrong, finding.correct, ...(finding.evidence ?? []).flatMap(evidenceSearchText))))
+const duplicateQualityCount = computed(() => (publication.value.quality ?? []).filter(finding =>
+  qualityFindingRepeatsAudit(finding, qualitySources.value) &&
+  matchesSearch(filingQualityCategoryLabels[finding.category], finding.message, finding.location,
+    finding.wrong, finding.correct, ...(finding.evidence ?? []).flatMap(evidenceSearchText))).length)
 const hiddenPassedCount = computed(() => cards.value.filter(({ passedOnly }) => passedOnly).length)
 const cardGroups = computed(() => {
   const editedRules = new Set<string>()
@@ -977,9 +983,9 @@ onBeforeUnmount(() => {
                   {{ showPassedReview ? '隐藏已通过项的人工审核' : '补充已通过项的人工审核' }}
                 </button>
               </details>
-            <details v-if="qualityFindings.length" class="review-item review-quality"
+            <details v-if="qualityFindings.length || duplicateQualityCount" class="review-item review-quality"
               data-review-group="quality">
-              <summary>语义质量 · {{ qualityFindings.length }} 条</summary>
+              <summary>语义质量 · {{ qualityFindings.length }} 条<template v-if="duplicateQualityCount">，已合并 {{ duplicateQualityCount }} 条与审核问题重复的意见</template></summary>
               <ul class="review-quality-list">
                 <li v-for="(finding, findingIndex) in qualityFindings" :key="findingIndex" class="review-quality-entry">
                   <div class="review-quality-heading">

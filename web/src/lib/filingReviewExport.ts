@@ -4,7 +4,7 @@ import {
   filingRuleCheckLabels, filingRuleExecutionLabels, filingRuleReviewLabels, formatTime,
 } from './domain.ts'
 import type {
-  FilingAuditCoverage, FilingAuditIssue, FilingAuditSubcheck, FilingRuleEvidence, FilingRuleReview,
+  FilingAuditCoverage, FilingAuditIssue, FilingAuditQualityFinding, FilingAuditSubcheck, FilingRuleEvidence, FilingRuleReview,
 } from './domain.ts'
 import { filingReviewRuleId, hasPhysicalFilingLocation, issueReviewCitations, sameFilingCitationPosition } from './filingReviewEvidence.ts'
 import type { reviewRows } from './filingReviewEvidence.ts'
@@ -300,7 +300,9 @@ export function buildFilingReviewDownload(rows: readonly ExportRow[], unassigned
       records.push([ruleTitle(entry.ruleId), '待核事项', '待核实', '覆盖回执', note, anchor, '', '', '', ''])
     }
   }
+  const qualitySources = [...model.visibleIssues, ...model.attention]
   for (const finding of model.quality) {
+    if (qualityFindingRepeatsAudit(finding, qualitySources)) continue
     const anchor = (finding.evidence ?? []).map(evidence => formatCitation({ evidence })).join('\n')
     records.push([
       filingQualityCategoryLabels[finding.category], '语义质量',
@@ -782,4 +784,52 @@ function csvRow(cells: readonly string[]) {
     const safe = /^(?:[\t\r\n]|\s*[=+@-])/u.test(value) ? "'" + value : value
     return '"' + safe.replaceAll('"', '""') + '"'
   }).join(',')
+}
+export type QualityAuditSource = { message: string; evidence?: readonly FilingRuleEvidence[] }
+
+/**
+ * 用途 判断质量意见是否已由同一批次的审核问题覆盖，避免页面和 CSV 重复展示。
+ * 参数 finding 为质量意见，sources 为当前批次的已发布问题和待核回执。
+ * 返回值 原件引用重叠且结论文字相近时为真。
+ */
+export function qualityFindingRepeatsAudit(
+  finding: FilingAuditQualityFinding,
+  sources: readonly QualityAuditSource[],
+) {
+  const refs = finding.evidence ?? []
+  if (!refs.length) return false
+  return sources.some(source => {
+    if (!qualityTextsOverlap(finding.message, source.message)) return false
+    return refs.some(ref => (source.evidence ?? []).some(other => qualityEvidenceOverlap(ref, other)))
+  })
+}
+
+/** 用途 归一质量意见与审核结论的文字，忽略排版和标点。 */
+function qualityTextKey(text: string) {
+  return text.normalize('NFKC').replace(/[\s\p{P}\p{S}]+/gu, '')
+}
+
+/** 用途 用包含关系或二元组重合度判断两条结论是否在说同一件事。 */
+function qualityTextsOverlap(first: string, second: string) {
+  const a = qualityTextKey(first), b = qualityTextKey(second)
+  if (!a || !b) return false
+  if (a === b || a.includes(b) || b.includes(a)) return true
+  if (a.length < 8 || b.length < 8) return false
+  const grams = (text: string) => {
+    const set = new Set<string>()
+    for (let index = 0; index < text.length - 1; index++) set.add(text.slice(index, index + 2))
+    return set
+  }
+  const left = grams(a), right = grams(b)
+  let common = 0
+  for (const gram of left) if (right.has(gram)) common++
+  return common * 2 / (left.size + right.size) >= 0.55
+}
+
+/** 用途 判断两条证据是否指向同一原件片段，允许段落写法有空格差异。 */
+function qualityEvidenceOverlap(first: FilingRuleEvidence, second: FilingRuleEvidence) {
+  if (first.attachmentId !== second.attachmentId) return false
+  if (sameFilingCitationPosition(first, second)) return true
+  const a = qualityTextKey(first.quote ?? ''), b = qualityTextKey(second.quote ?? '')
+  return Boolean(a && b && (a.includes(b) || b.includes(a)))
 }

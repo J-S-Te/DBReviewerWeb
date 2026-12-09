@@ -99,3 +99,16 @@ test('语义质量意见进入审核批注 CSV', () => {
   assert.match(csv, /语义质量/u)
   assert.match(csv, /定级报告互联情况与备案表不一致/u)
 })
+test('语义质量与审核问题证据和结论重复时不再重复展示', () => {
+  const finding = { category: 'system_description', type: 'inconsistent', severity: 'advisory',
+    message: '定级报告互联情况与备案表不一致。', evidence: [level] }
+  const issue = { ruleId: 'business_description', checkKey: 'business_description', status: 'pending', source: 'deepseek',
+    message: '定级报告互联情况与备案表不一致。', evidence: [level] }
+  assert.equal(output.qualityFindingRepeatsAudit(finding, [issue]), true)
+  assert.equal(output.qualityFindingRepeatsAudit({ ...finding, message: '定级报告建设时间与投运时间不一致。' }, [issue]), false)
+  const csv = output.buildFilingReviewDownload(
+    review.reviewRows([{ ruleId: 'business_description', title: '业务描述准确性' }], new Map()),
+    [issue], { title: '馆室', scope: '全部审核项', revision: 2, coverage: { subchecks: [],
+      quality: { status: 'complete', findings: [finding] } } }).text
+  assert.ok(!csv.includes('语义质量'))
+})
