@@ -149,6 +149,11 @@ const conclusionReviewLabels = { confirmed: '确认缺陷', dismissed: '不采�
 const conclusionChangeLabels = { new: '新增', changed: '已变化', existing: '仍存在', fixed: '已修复' } as const
 const conclusionKinds = ['defect', 'pending', 'attention', 'conflict'] as const
 const qualityIncomplete = computed(() => props.coverage?.quality?.status === 'partial')
+const batchPendingSaving = ref(false)
+const batchPendingFailure = ref('')
+const batchPendingFindings = computed(() => visibleConclusionGroups.value.flatMap(group =>
+  group.items.filter(finding => finding.conclusion === 'pending')))
+
 
 function conclusionRate(rate?: number) { return Math.round((rate ?? 0) * 100) }
 
@@ -203,6 +208,34 @@ async function saveConclusionReview(finding: AuditConclusion) {
     draft.failure = isAbort(error) ? '' : errorText(error)
   } finally {
     draft.saving = false
+  }
+}
+
+async function batchMarkPendingChecked() {
+  const job = props.jobId
+  const current = form.value
+  if (!job || !current || !props.canReviewIssues || batchPendingSaving.value) return
+  const targets = batchPendingFindings.value.filter(finding => conclusionDrafts.value[finding.id])
+  if (!targets.length || !window.confirm(`将 ${targets.length} 条当前筛选的待核标记为已核对？`)) return
+  batchPendingSaving.value = true
+  batchPendingFailure.value = ''
+  try {
+    for (const finding of targets) {
+      const draft = conclusionDrafts.value[finding.id]
+      if (!draft) continue
+      const review = conclusionReviews.value[finding.id]
+      const saved = await api<FilingConclusionReviewItem>(props.path + '/prechecks/' + encodeURIComponent(job) +
+        '/conclusions/' + encodeURIComponent(finding.id) + '/review', {
+        method: 'PUT',
+        body: { materialRevision: current.materialRevision, expectedVersion: review?.version ?? 0,
+          decision: 'checked', remark: '批量标记：同类待核已核对' },
+      })
+      if (saved.review) conclusionReviews.value = { ...conclusionReviews.value, [finding.id]: saved.review }
+    }
+  } catch (error) {
+    batchPendingFailure.value = isAbort(error) ? '' : errorText(error)
+  } finally {
+    batchPendingSaving.value = false
   }
 }
 
@@ -1077,6 +1110,12 @@ onBeforeUnmount(() => {
               {{ label }} <span>{{ pendingBlockerCounts[blocker] ?? 0 }}</span>
             </button>
           </div>
+          <div v-if="batchPendingFindings.length" class="review-batch-actions">
+            <button type="button" class="button neutral small" :disabled="batchPendingSaving" @click="batchMarkPendingChecked">
+              {{ batchPendingSaving ? '正在批量标记…' : `批量标记已核对（${batchPendingFindings.length}）` }}
+            </button>
+            <span v-if="batchPendingFailure" class="form-message error-message" role="alert">{{ batchPendingFailure }}</span>
+          </div>
           <div v-if="attentionGradeCounts.check || attentionGradeCounts.text || attentionGradeCounts.hint"
             class="review-grade-filters" role="group" aria-label="建议关注分级筛选">
             <button type="button" :aria-pressed="!attentionFilter" @click="attentionFilter = ''">全部关注</button>
@@ -1271,6 +1310,7 @@ onBeforeUnmount(() => {
 .review-blocker-filters, .review-grade-filters { display: flex; flex-wrap: wrap; gap: .3rem; margin-block: .5rem; }
 .review-grade-filters button { padding: .22rem .5rem; border: 1px solid #e2e8ef; border-radius: 5px; background: #fff; color: #47627d; font-size: .78rem; cursor: pointer; }
 .review-grade-filters button[aria-pressed="true"] { background: #eef4fa; border-color: #9bb9d8; font-weight: 600; }
+.review-batch-actions { display: flex; align-items: center; gap: .5rem; margin-block: .4rem; flex-wrap: wrap; }
 .review-blocker-filters button { padding: .22rem .5rem; border: 1px solid #dbe7f3; border-radius: 5px; background: #fff; color: #315b86; font-size: .78rem; cursor: pointer; }
 .review-blocker-filters button[aria-pressed="true"] { background: #e8f1fb; border-color: #9bb9d8; font-weight: 600; }
 .review-object-parent { margin-block: .5rem; padding: .55rem .65rem; border: 1px solid #d8c9a8; border-radius: 8px; background: #fffbf1; }
