@@ -119,3 +119,15 @@ func TestAuditConclusionBlocker(t *testing.T) {
 		}
 	}
 }
+
+// TestCompareAuditConclusionsMatchesCheckpointWhenWordingMoves 用途 验证同检查点同范围下文字或位置变化仍算保留而不是修复。
+func TestCompareAuditConclusionsMatchesCheckpointWhenWordingMoves(t *testing.T) {
+	previous := []AuditConclusion{{Domain: "unit", CheckKey: "unit_code", ScopeKey: "table-1", Reason: "旧表述",
+		Evidence: []Evidence{{AttachmentID: "form", Location: "第 1 段", Quote: "旧原文"}}, Conclusion: "pending"}}
+	current := []AuditConclusion{{Domain: "unit", CheckKey: "unit_code", ScopeKey: "table-1", Reason: "新表述",
+		Evidence: []Evidence{{AttachmentID: "form", Location: "第 2 段", Quote: "新原文"}}, Conclusion: "pending"}}
+	got, fixed, diff := CompareAuditConclusions(current, previous)
+	if len(fixed) != 0 || diff.Changed != 1 || got[0].Change != "changed" {
+		t.Fatalf("同检查点同范围应算保留并标记变化：got=%+v fixed=%+v diff=%+v", got, fixed, diff)
+	}
+}

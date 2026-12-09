@@ -43,17 +43,14 @@ func CompareAuditConclusions(current, previous []AuditConclusion) ([]AuditConclu
 	for index := range current {
 		item := &current[index]
 		match := -1
+		best := 0
 		for priorIndex, prior := range previous {
 			if used[priorIndex] || prior.Domain != item.Domain {
 				continue
 			}
-			matched := auditConclusionEvidenceOverlap(item.Evidence, prior.Evidence)
-			if !matched && len(item.Evidence) == 0 && len(prior.Evidence) == 0 {
-				matched = auditConclusionTextsOverlap(item.Reason, prior.Reason)
-			}
-			if matched {
-				match = priorIndex
-				break
+			score := auditConclusionMatchScore(*item, prior)
+			if score > best {
+				best, match = score, priorIndex
 			}
 		}
 		if match < 0 {
@@ -114,4 +111,32 @@ func conclusionCounts(items []AuditConclusion) map[string]int {
 		counts[item.Conclusion]++
 	}
 	return counts
+}
+
+// auditConclusionMatchScore 用途 优先按检查点和范围匹配跨批次同一事实，文字或位置变化不算修复。
+func auditConclusionMatchScore(current, previous AuditConclusion) int {
+	evidence := auditConclusionEvidenceOverlap(current.Evidence, previous.Evidence)
+	text := auditConclusionTextsOverlap(current.Reason, previous.Reason)
+	if current.CheckKey != "" && current.CheckKey == previous.CheckKey {
+		if current.ScopeKey != "" && current.ScopeKey == previous.ScopeKey {
+			return 7
+		}
+		if evidence {
+			return 6
+		}
+		if text {
+			return 5
+		}
+		return 0
+	}
+	if evidence {
+		if text {
+			return 4
+		}
+		return 3
+	}
+	if len(current.Evidence) == 0 && len(previous.Evidence) == 0 && text {
+		return 2
+	}
+	return 0
 }
