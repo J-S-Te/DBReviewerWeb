@@ -10,6 +10,7 @@ import { activateFilingEvidence, canPreviewWord, filingReviewRuleId, groupTopolo
   issueReviewCitations, reviewRows, sameFilingCitationPosition, scopedFilingReviewCoverage, wordEvidenceTarget, wordParagraphKey, type WordEvidenceTarget } from '../lib/filingReviewEvidence'
 import { auditConclusionLabels, buildAuditConclusionDownload, buildFilingReviewDownload, filingAttentionRisk, filingAuditConclusions, filingIssueRisk, filingQualityCategoryLabels, filingReviewPublication,
   filingReviewRiskLabels, hasSavedFilingRuleReview, qualityFindingRepeatsAudit, auditBlockerLabels, auditFindingBlocker,
+  attentionGradeLabels, auditAttentionGrade, type AttentionGrade,
   type AuditConclusion, type FilingReviewRisk } from '../lib/filingReviewExport'
 import { useFilingAuditIssues } from '../lib/useFilingAuditIssues'
 import FilingCorrectionNotice from './FilingCorrectionNotice.vue'
@@ -1102,6 +1103,9 @@ onBeforeUnmount(() => {
                   <strong>{{ finding.title }}</strong>
                   <span v-if="finding.change" class="review-change-chip">{{ conclusionChangeLabels[finding.change] }}</span>
                   <span v-if="finding.conclusion === 'pending'" class="review-blocker-chip">{{ auditBlockerLabels[auditFindingBlocker(finding)] }}</span>
+                  <span v-if="auditAttentionGrade(finding)" class="review-grade-chip" :class="`is-${auditAttentionGrade(finding)}`">
+                    {{ attentionGradeLabels[auditAttentionGrade(finding) as AttentionGrade] }}
+                  </span>
                   <span v-if="finding.carriedOver" class="review-change-chip">上次已确认</span>
                   <span v-if="finding.quality" class="review-source-chip">语义质量</span>
                   <span v-for="source in finding.sources.filter(source => source !== '语义质量')" :key="source"
@@ -1241,6 +1245,10 @@ onBeforeUnmount(() => {
 .review-source-chip { padding: .1rem .38rem; border-radius: 4px; color: #315b86; background: #edf4fb; font-size: .75rem; }
 .review-change-chip { padding: .1rem .38rem; border-radius: 4px; color: #7f5319; background: #fdf3da; font-size: .75rem; }
 .review-blocker-chip { padding: .1rem .38rem; border-radius: 4px; color: #5b4a1b; background: #f4eedc; font-size: .75rem; }
+.review-grade-chip { padding: .1rem .38rem; border-radius: 4px; font-size: .75rem; }
+.review-grade-chip.is-check { color: #8a3a1b; background: #fdeae2; }
+.review-grade-chip.is-text { color: #5b4a1b; background: #f4eedc; }
+.review-grade-chip.is-hint { color: #47627d; background: #eef4fa; }
 .review-blocker-filters { display: flex; flex-wrap: wrap; gap: .3rem; margin-block: .5rem; }
 .review-blocker-filters button { padding: .22rem .5rem; border: 1px solid #dbe7f3; border-radius: 5px; background: #fff; color: #315b86; font-size: .78rem; cursor: pointer; }
 .review-blocker-filters button[aria-pressed="true"] { background: #e8f1fb; border-color: #9bb9d8; font-weight: 600; }

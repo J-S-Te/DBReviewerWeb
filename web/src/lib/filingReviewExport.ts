@@ -865,6 +865,23 @@ export const auditBlockerLabels: Record<string, string> = {
 }
 
 /** 用途 为历史批次前端回退结论补上待核阻塞类型。 */
+export type AttentionGrade = 'check' | 'text' | 'hint'
+
+export const attentionGradeLabels: Record<AttentionGrade, string> = {
+  check: '需核对',
+  text: '文字修改',
+  hint: '提示',
+}
+
+/** 用途 将建议关注分为需核对、文字修改和一般提示，避免文字类质量意见淹没业务问题。 */
+export function auditAttentionGrade(finding: AuditConclusion): AttentionGrade | '' {
+  if (finding.conclusion !== 'attention' || !finding.quality) return ''
+  const text = finding.reason.replace(/\s/gu, '')
+  if (/错别字|重复|语病|用词|标点|空格|语句|表述|缩写|大小写|连写|格式/u.test(text)) return 'text'
+  if (/不一致|矛盾|冲突|不符|缺少|未说明|未填写|依据不足|无法确认|待核对/u.test(text)) return 'check'
+  return 'hint'
+}
+
 export function auditFindingBlocker(finding: AuditConclusion) {
   if (finding.blocker && finding.blocker !== 'material') return finding.blocker
   const text = finding.reason.replace(/\s/gu, '')

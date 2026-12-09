@@ -147,3 +147,12 @@ test('存在服务端统一结论时直接消费服务端结果', () => {
   assert.equal(result.conclusionList[0].title, '服务端结论')
   assert.deepEqual(result.conclusionCounts, { defect: 1, pending: 0, attention: 0, conflict: 0 })
 })
+
+test('质量建议关注按需核对、文字修改和提示分级', () => {
+  const base = { id: 'q', domain: 'other', domainLabel: '质量', title: '文字质量', conclusion: 'attention',
+    quality: true, reason: '', evidence: [] }
+  assert.equal(output.auditAttentionGrade({ ...base, reason: '“系统”重复出现' }), 'text')
+  assert.equal(output.auditAttentionGrade({ ...base, reason: '定级对象名称不一致' }), 'check')
+  assert.equal(output.auditAttentionGrade({ ...base, reason: '建议进一步说明' }), 'hint')
+  assert.equal(output.auditAttentionGrade({ ...base, conclusion: 'defect', reason: '名称不一致' }), '')
+})
