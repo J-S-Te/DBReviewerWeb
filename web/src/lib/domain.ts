@@ -179,6 +179,7 @@ export interface FilingConclusionReview {
 }
 
 export interface FilingConclusionReviewItem extends FilingAuditConclusion {
+  effectiveConclusion?: string
   review?: FilingConclusionReview
 }
 

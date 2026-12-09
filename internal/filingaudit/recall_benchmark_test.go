@@ -1,6 +1,9 @@
 package filingaudit
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 // TestEvaluateConclusionBenchmark 用途 验证绝对召回、精确率和漏报/误报明细。
 func TestEvaluateConclusionBenchmark(t *testing.T) {
@@ -25,5 +28,18 @@ func TestEvaluateConclusionBenchmark(t *testing.T) {
 	}
 	if report.ByType["defect"].Expected != 1 || report.ByType["defect"].Actual != 2 || report.ByType["defect"].Precision != 0.5 {
 		t.Fatalf("分类型统计错误：%+v", report.ByType["defect"])
+	}
+}
+
+// TestApplyConclusionReviews 用途 验证人工确认升级缺陷、不采纳和已核对从有效问题集移除。
+func TestApplyConclusionReviews(t *testing.T) {
+	actual := []AuditConclusion{{ID: "a", Conclusion: "pending"}, {ID: "b", Conclusion: "defect"}, {ID: "c", Conclusion: "pending"}}
+	got := ApplyConclusionReviews(actual, []ReviewDecision{
+		{ConclusionID: "a", Decision: "confirmed"},
+		{ConclusionID: "b", Decision: "dismissed"},
+		{ConclusionID: "c", Decision: "checked"},
+	})
+	if len(got) != 1 || got[0].Conclusion != "defect" || !slices.Contains(got[0].Sources, "人工确认") {
+		t.Fatalf("人工复核叠加错误：%+v", got)
 	}
 }

@@ -12,6 +12,7 @@ import (
 func main() {
 	expectedPath := flag.String("expected", "", "人工标注结论 JSON 文件")
 	actualPath := flag.String("actual", "", "实际审核结论 JSON 文件")
+	reviewsPath := flag.String("reviews", "", "可选的人工复核 JSON 文件")
 	flag.Parse()
 	if *expectedPath == "" || *actualPath == "" {
 		fmt.Fprintln(os.Stderr, "用法: filing-audit-benchmark -expected labels.json -actual conclusions.json")
@@ -25,6 +26,14 @@ func main() {
 	if err := read(*actualPath, &actual); err != nil {
 		fmt.Fprintln(os.Stderr, "读取实际结论失败:", err)
 		os.Exit(1)
+	}
+	if *reviewsPath != "" {
+		var reviews []filingaudit.ReviewDecision
+		if err := read(*reviewsPath, &reviews); err != nil {
+			fmt.Fprintln(os.Stderr, "读取人工复核失败:", err)
+			os.Exit(1)
+		}
+		actual = filingaudit.ApplyConclusionReviews(actual, reviews)
 	}
 	report := filingaudit.EvaluateConclusionBenchmark(expected, actual)
 	encoder := json.NewEncoder(os.Stdout)
