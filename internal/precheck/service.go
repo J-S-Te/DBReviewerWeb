@@ -1184,7 +1184,7 @@ func (s *Service) attachConclusionDiff(ctx context.Context, run *aiExecution, co
 // 参数 ctx、run、coverage 为会话、当前领取凭据和本次覆盖结果。
 // 返回值 无；读取历史失败只记录告警。
 func (s *Service) carryForwardQualityDefects(ctx context.Context, run *aiExecution, coverage *filingaudit.Coverage) {
-	if run == nil || coverage == nil || coverage.Quality == nil || coverage.Quality.Status != "partial" {
+	if run == nil || coverage == nil || coverage.Quality == nil {
 		return
 	}
 	var raw []byte
@@ -1213,6 +1213,11 @@ func (s *Service) carryForwardQualityDefects(ctx context.Context, run *aiExecuti
 			continue
 		}
 		finding.CarriedOver = true
+		if coverage.Quality.Status == "complete" {
+			// 质量完整但上次确认缺陷未复现时，不直接判修复，转为待复查。
+			finding.Severity = "review"
+			finding.Message = "上次已确认缺陷本次未复现，待复查：" + finding.Message
+		}
 		coverage.Quality.Findings = append(coverage.Quality.Findings, finding)
 	}
 }

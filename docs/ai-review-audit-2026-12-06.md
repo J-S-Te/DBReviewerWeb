@@ -1008,3 +1008,9 @@
 - completeSummaryRules 在 rules 为空但 reused 少于完整目录时补齐缺失规则，强制终审；完整复用才允许跳过。
 - 强制重审 checkpoint 隔离已有 ai_checkpoints 测试；新增终审补齐回归测试。
 - Go 全量通过。
+
+## 117. 第 80 轮目标补充（quality complete 也保护上次确认缺陷）
+
+- carryForwardQualityDefects 不再只在 partial 时执行；quality complete 但上次确认缺陷未复现时，也追加为 severity=review。
+- BuildAuditConclusions 将 review 转成 pending「上次已确认缺陷待复查」，blocker=manual，保留证据和已确认来源；不直接算修复，也不冒充新缺陷。
+- 页面显示“上次已确认”标识。新增回归测试；Go 全量通过。

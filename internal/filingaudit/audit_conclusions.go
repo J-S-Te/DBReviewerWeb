@@ -181,10 +181,19 @@ func BuildAuditConclusions(coverage *Coverage, issues []Issue) []AuditConclusion
 			conclusion := "attention"
 			if finding.Severity == "defect" {
 				conclusion = "defect"
+			} else if finding.Severity == "review" {
+				conclusion, title = "pending", "上次已确认缺陷待复查"
+			}
+			sources := []string{"语义质量"}
+			if finding.CarriedOver {
+				sources = append(sources, "上次已确认")
 			}
 			item := AuditConclusion{ID: auditConclusionQualityID(finding), Domain: domain, DomainLabel: label,
 				Title: title, Conclusion: conclusion, Reason: finding.Message, Evidence: finding.Evidence,
-				Sources: []string{"语义质量"}, Quality: true, CarriedOver: finding.CarriedOver}
+				Sources: sources, Quality: true, CarriedOver: finding.CarriedOver}
+			if conclusion == "pending" {
+				item.Blocker = "manual"
+			}
 			markConflict(&item)
 			add(item)
 		}
