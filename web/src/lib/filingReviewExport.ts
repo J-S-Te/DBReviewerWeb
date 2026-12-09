@@ -1024,15 +1024,22 @@ function conclusionDomain(ruleId: string) {
 export function buildAuditConclusionDownload(
   result: ReturnType<typeof filingAuditConclusions>,
   context: { title: string; scope: string; revision: number },
+  reviews: Record<string, { decision: 'confirmed' | 'dismissed' | 'checked'; remark: string; reviewer: string; reviewedAt: string }> = {},
 ) {
-  const columns = ['备案对象', '批注范围', '材料版本', '审核域', '审核项', '结论', '原因', '来源', '原件出处']
-  const rows = result.conclusionList.map(finding => [
-    context.title, context.scope, String(context.revision), finding.domainLabel, finding.title,
-    auditConclusionLabels[finding.conclusion], [finding.reason, finding.conflict].filter(Boolean).join('；'), [...new Set(finding.sources)].join(' / '),
-    finding.evidence.map(evidence => formatCitation({ evidence })).join('\n'),
-  ])
+  const columns = ['备案对象', '批注范围', '材料版本', '审核域', '审核项', '结论', '原因', '来源', '原件出处',
+    '人工结论', '人工备注', '审核人', '审核时间']
+  const rows = result.conclusionList.map(finding => {
+    const review = reviews[finding.id]
+    return [
+      context.title, context.scope, String(context.revision), finding.domainLabel, finding.title,
+      auditConclusionLabels[finding.conclusion], [finding.reason, finding.conflict].filter(Boolean).join('；'), [...new Set(finding.sources)].join(' / '),
+      finding.evidence.map(evidence => formatCitation({ evidence })).join('\n'),
+      review ? { confirmed: '确认缺陷', dismissed: '不采纳', checked: '已核对' }[review.decision] : '',
+      review?.remark ?? '', review?.reviewer ?? '', review?.reviewedAt ? formatTime(review.reviewedAt) : '',
+    ]
+  })
   rows.push([context.title, context.scope, String(context.revision), '全部', '已通过项',
-    '已通过', String(result.passedCount), '原件核验', ''])
+    '已通过', String(result.passedCount), '原件核验', '', '', '', '', ''])
   const base = [context.title, context.scope].filter(Boolean).join('-').replace(/[<>:"/\\|?*\u0000-\u001f]/gu, '-')
   return { text: '\ufeff' + [csvRow(columns), ...rows.map(csvRow)].join('\r\n') + '\r\n',
     fileName: [...base].slice(0, 58).join('') + '-审核结论.csv' }
