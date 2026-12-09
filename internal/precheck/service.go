@@ -1213,13 +1213,21 @@ func (s *Service) carryForwardQualityDefects(ctx context.Context, run *aiExecuti
 			continue
 		}
 		finding.CarriedOver = true
-		if coverage.Quality.Status == "complete" {
-			// 质量完整但上次确认缺陷未复现时，不直接判修复，转为待复查。
+		if coverage.Quality.Status == "complete" || weakCarriedQualityEvidence(finding) {
+			// 质量完整或原缺陷本身只有泛化坐标时，不直接判缺陷，转为待复查。
 			finding.Severity = "review"
 			finding.Message = "上次已确认缺陷本次未复现，待复查：" + finding.Message
 		}
 		coverage.Quality.Findings = append(coverage.Quality.Findings, finding)
 	}
+}
+
+func weakCarriedQualityEvidence(finding filingaudit.QualityFinding) bool {
+	message := finding.Message
+	return strings.Contains(message, "无法确认引用位置") ||
+		strings.Contains(message, "已定位原件候选位置") ||
+		strings.Contains(message, "无法确认字段对应关系") ||
+		len(finding.Evidence) == 0
 }
 
 // setAuditReport 用途 发布已核覆盖、通过规则及从入队到最终落库的实际耗时。
