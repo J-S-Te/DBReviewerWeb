@@ -1001,3 +1001,10 @@
 - 32KB 提前分组在真实批次触发 grouped 路径但未发起完整终审，最新两次刷新分别 44.4s/38.4s，结论 53/50，汇总终审 0.0s，覆盖不完整。
 - 回退 earlySummaryGroupBytes 到 64KB，恢复原有单次终审路径；分片优化需先修 grouped 恢复逻辑，不能以覆盖率换速度。
 - 其它缺证据去重、对象父问题清理保留。
+
+## 116. 第 79 轮目标补充（终审跳过防护）
+
+- 复现：历史检查点复用后 settledTerminalRules 返回空规则、reused 只有部分规则，summarizeReviews 直接跳过终审，覆盖不完整。
+- completeSummaryRules 在 rules 为空但 reused 少于完整目录时补齐缺失规则，强制终审；完整复用才允许跳过。
+- 强制重审 checkpoint 隔离已有 ai_checkpoints 测试；新增终审补齐回归测试。
+- Go 全量通过。
