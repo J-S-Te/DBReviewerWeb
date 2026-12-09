@@ -5,11 +5,11 @@ import { Download, ListChecks, RefreshCw } from '@lucide/vue'
 import { api, ApiError, errorText, isAbort } from '../lib/api'
 import { filingRuleCheckLabels as checkLabels, filingRuleExecutionLabels as executionLabels, filingRuleReviewLabels as reviewLabels, formatTime } from '../lib/domain'
 import type { Attachment, FilingAuditCoverage, FilingAuditIssue, FilingIssueDecision, FilingMaterialReview, FilingReviewItem,
-  FilingReviewStatus, FilingRuleCheck, FilingRuleEvidence, FilingRuleReview } from '../lib/domain'
+  FilingConclusionReview, FilingConclusionReviewItem, FilingConclusionReviewPage, FilingReviewStatus, FilingRuleCheck, FilingRuleEvidence, FilingRuleReview } from '../lib/domain'
 import { activateFilingEvidence, canPreviewWord, filingReviewRuleId, groupTopologyCitations, issueInReviewScope,
   issueReviewCitations, reviewRows, sameFilingCitationPosition, scopedFilingReviewCoverage, wordEvidenceTarget, wordParagraphKey, type WordEvidenceTarget } from '../lib/filingReviewEvidence'
 import { auditConclusionLabels, buildAuditConclusionDownload, buildFilingReviewDownload, filingAttentionRisk, filingAuditConclusions, filingIssueRisk, filingQualityCategoryLabels, filingReviewPublication,
-  filingReviewRiskLabels, hasSavedFilingRuleReview, qualityFindingRepeatsAudit, type FilingReviewRisk } from '../lib/filingReviewExport'
+  filingReviewRiskLabels, hasSavedFilingRuleReview, qualityFindingRepeatsAudit, type AuditConclusion, type FilingReviewRisk } from '../lib/filingReviewExport'
 import { useFilingAuditIssues } from '../lib/useFilingAuditIssues'
 import FilingCorrectionNotice from './FilingCorrectionNotice.vue'
 import FilingIssueCard from './FilingIssueCard.vue'
@@ -105,6 +105,67 @@ const qualityFindings = computed(() => (publication.value.quality ?? []).filter(
   !qualityFindingRepeatsAudit(finding, qualitySources.value) &&
   matchesSearch(filingQualityCategoryLabels[finding.category], finding.message, finding.location,
     finding.wrong, finding.correct, ...(finding.evidence ?? []).flatMap(evidenceSearchText))))
+const conclusionReviews = ref<Record<string, FilingConclusionReview>>({})
+const conclusionDrafts = ref<Record<string, { decision: 'confirmed' | 'dismissed' | 'checked'; remark: string; saving: boolean; failure: string }>>({})
+const conclusionReviewFailure = ref('')
+const conclusionReviewLabels = { confirmed: '确认缺陷', dismissed: '不采纳', checked: '已核对' } as const
+
+async function loadConclusionReviews() {
+  const job = props.jobId
+  if (!job) return
+  try {
+    const page = await api<FilingConclusionReviewPage>(props.path + '/prechecks/' + encodeURIComponent(job) + '/conclusions')
+    const reviews: Record<string, FilingConclusionReview> = {}
+    const drafts: Record<string, { decision: 'confirmed' | 'dismissed' | 'checked'; remark: string; saving: boolean; failure: string }> = {}
+    for (const item of page.items) {
+      if (item.review) reviews[item.id] = item.review
+      drafts[item.id] = { decision: item.review?.decision ?? 'confirmed', remark: item.review?.remark ?? '', saving: false, failure: '' }
+    }
+    conclusionReviews.value = reviews
+    conclusionDrafts.value = { ...conclusionDrafts.value, ...drafts }
+    conclusionReviewFailure.value = ''
+  } catch (error) {
+    if (isAbort(error) || error instanceof ApiError && error.status === 404) return
+    conclusionReviewFailure.value = errorText(error)
+  }
+}
+
+function conclusionReviewSummary(id: string) {
+  const review = conclusionReviews.value[id]
+  return review ? '已复核 · ' + conclusionReviewLabels[review.decision] + ' · ' + review.reviewer +
+    ' · ' + formatTime(review.reviewedAt) : ''
+}
+
+function updateConclusionDraft(id: string, patch: Partial<{ decision: 'confirmed' | 'dismissed' | 'checked'; remark: string }>) {
+  const draft = conclusionDrafts.value[id]
+  if (draft) Object.assign(draft, patch)
+}
+
+async function saveConclusionReview(finding: AuditConclusion) {
+  const job = props.jobId
+  const current = form.value
+  const draft = conclusionDrafts.value[finding.id]
+  if (!job || !current || !draft || !props.canReviewIssues || draft.saving) return
+  draft.saving = true
+  draft.failure = ''
+  try {
+    const review = conclusionReviews.value[finding.id]
+    const saved = await api<FilingConclusionReviewItem>(props.path + '/prechecks/' + encodeURIComponent(job) +
+      '/conclusions/' + encodeURIComponent(finding.id) + '/review', {
+      method: 'PUT',
+      body: { materialRevision: current.materialRevision, expectedVersion: review?.version ?? 0,
+        decision: draft.decision, remark: draft.remark },
+    })
+    if (saved.review) conclusionReviews.value = { ...conclusionReviews.value, [finding.id]: saved.review }
+  } catch (error) {
+    draft.failure = isAbort(error) ? '' : errorText(error)
+  } finally {
+    draft.saving = false
+  }
+}
+
+watch([() => props.jobId, () => props.revision], () => { void loadConclusionReviews() }, { immediate: true })
+
 const duplicateQualityCount = computed(() => (publication.value.quality ?? []).filter(finding =>
   qualityFindingRepeatsAudit(finding, qualitySources.value) &&
   matchesSearch(filingQualityCategoryLabels[finding.category], finding.message, finding.location,
@@ -965,6 +1026,7 @@ onBeforeUnmount(() => {
             <span v-if="conclusions.conclusionCounts.conflict" data-conclusion="conflict">结论冲突 {{ conclusions.conclusionCounts.conflict }}</span>
           </div>
           <p v-if="!conclusions.conclusionList.length" class="review-empty muted">当前范围没有需要处理的审核结论。</p>
+          <p v-if="conclusionReviewFailure" class="form-message error-message" role="status">{{ conclusionReviewFailure }}</p>
           <section v-for="group in conclusions.conclusionGroups" :key="group.domain" class="review-conclusion-group">
             <h5>{{ group.domainLabel }} <span class="muted">{{ group.items.length }}</span></h5>
             <ol class="review-conclusion-list">
@@ -989,6 +1051,26 @@ onBeforeUnmount(() => {
                       @select="selectEvidence(finding.ruleIds[0] ?? '', index, evidence, finding.id)" />
                   </li>
                 </ul>
+                <div v-if="canReviewIssues && jobId && conclusionDrafts[finding.id]" class="review-conclusion-review">
+                  <p v-if="conclusionReviews[finding.id]" class="review-conclusion-review-record">
+                    {{ conclusionReviewSummary(finding.id) }}
+                  </p>
+                  <select :value="conclusionDrafts[finding.id]?.decision ?? 'confirmed'"
+                    aria-label="统一结论复核决定"
+                    @change="updateConclusionDraft(finding.id, { decision: ($event.target as HTMLSelectElement).value as 'confirmed' | 'dismissed' | 'checked' })">
+                    <option value="confirmed">确认缺陷</option>
+                    <option value="dismissed">不采纳</option>
+                    <option value="checked">已核对</option>
+                  </select>
+                  <textarea :value="conclusionDrafts[finding.id]?.remark ?? ''" rows="2" maxlength="2000"
+                    aria-label="统一结论复核备注" placeholder="复核说明，选择结论保存"
+                    @input="updateConclusionDraft(finding.id, { remark: ($event.target as HTMLTextAreaElement).value })" />
+                  <button type="button" class="button neutral small" :disabled="conclusionDrafts[finding.id]?.saving"
+                    @click="saveConclusionReview(finding)">{{ conclusionDrafts[finding.id]?.saving ? '保存中' : '保存复核' }}</button>
+                  <p v-if="conclusionDrafts[finding.id]?.failure" class="form-message error-message" role="alert">
+                    {{ conclusionDrafts[finding.id]?.failure }}
+                  </p>
+                </div>
               </li>
             </ol>
           </section>
@@ -1318,6 +1400,10 @@ onBeforeUnmount(() => {
 .review-conclusion-title { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
 .review-conclusion > p { margin: .35rem 0 0; font-size: .87rem; line-height: 1.5; }
 .review-conclusion-conflict { padding: .4rem .5rem; border-left: 3px solid #b42318; border-radius: 4px; color: #7a1d16; background: #fff1ef; }
+.review-conclusion-review { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; margin-block-start: .55rem; padding-block-start: .55rem; border-top: 1px solid #e2eaf3; }
+.review-conclusion-review select { min-height: 2rem; }
+.review-conclusion-review textarea { flex: 1 1 16rem; min-height: 2.5rem; }
+.review-conclusion-review-record { flex-basis: 100%; margin: 0; color: #315b86; font-size: .8rem; }
 .review-conclusion-evidence { margin-block-start: .4rem; }
 .review-source-chip { padding: .1rem .38rem; border-radius: 4px; color: #315b86; background: #edf4fb; font-size: .75rem; }
 .review-source-details { margin: .65rem .8rem; }

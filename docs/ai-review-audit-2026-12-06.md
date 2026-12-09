@@ -865,3 +865,11 @@
 - 前端结论状态支持“结论冲突”，显示冲突说明，CSV 原因列同时保留双方说明。
 - 质量意见与通过回执同证据时也会标冲突，便于人工判断是误报还是漏审。
 - Go 全量/竞态/Python、Web 235 测试/构建通过。
+
+## 97. 第 60 轮目标补充（统一结论人工复核）
+
+- 新增 filing_precheck_conclusion_reviews：按 filing/job/conclusion/version 保存统一结论的确认缺陷、不采纳、已核对及备注。
+- 新增 GET/PUT `/filings/{id}/prechecks/{jobId}/conclusions[/{conclusionId}/review]`，复用材料审阅权限和材料版本/版本号并发校验。
+- 审核结论卡片增加复核选择、备注和保存；已复核记录显示决定、审核人和时间。
+- 历史批次无 conclusions 时不显示复核控件；404 静默处理，不阻断页面。
+- Go 全量/竞态/Python、Web 235 测试/构建通过。

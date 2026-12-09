@@ -122,6 +122,7 @@ func regulatorAllowed(method, path string) bool {
 	switch method + " " + strings.TrimPrefix(path, "/api/v1") {
 	case "PUT /filings/{id}/prechecks/review/{ruleId}",
 		"PUT /filings/{id}/prechecks/{jobId}/issues/{issueId}/review",
+		"PUT /filings/{id}/prechecks/{jobId}/conclusions/{conclusionId}/review",
 		"POST /filings/{id}/prechecks/{jobId}/issues",
 		"POST /filings/{id}/review-actions",
 		"POST /filings/{id}/prechecks",
@@ -150,6 +151,7 @@ func regulatorAllowed(method, path string) bool {
 		"GET /filings/{id}/prechecks/{jobId}/stage-detail",
 		"GET /filings/{id}/prechecks/{jobId}/stage-detail/{callId}",
 		"GET /filings/{id}/prechecks/{jobId}/issues",
+		"GET /filings/{id}/prechecks/{jobId}/conclusions",
 		"GET /filings/{id}/prechecks/{jobId}/material-comparison",
 		"GET /filings/{id}/withdrawal",
 		"GET /reports", "GET /reports/{id}", "GET /reports/{id}/review-history",
