@@ -137,6 +137,7 @@ export interface FilingAuditQualityFinding {
   wrong?: string
   correct?: string
   location?: string
+  carriedOver?: boolean
   evidence?: FilingRuleEvidence[]
 }
 
@@ -155,6 +156,7 @@ export interface FilingAuditConclusion {
   reason: string
   conflict?: string
   blocker?: string
+  carriedOver?: boolean
   change?: 'new' | 'changed' | 'existing' | 'fixed'
   previousConclusion?: string
   evidence?: FilingRuleEvidence[]

@@ -19,14 +19,15 @@ type QualityReview struct {
 
 // QualityFinding 是一条可回查的语义质量问题。
 type QualityFinding struct {
-	Category string     `json:"category"`
-	Type     string     `json:"type"`
-	Severity string     `json:"severity"`
-	Message  string     `json:"message"`
-	Wrong    string     `json:"wrong,omitempty"`
-	Correct  string     `json:"correct,omitempty"`
-	Location string     `json:"location,omitempty"`
-	Evidence []Evidence `json:"evidence,omitempty"`
+	Category    string     `json:"category"`
+	Type        string     `json:"type"`
+	Severity    string     `json:"severity"`
+	Message     string     `json:"message"`
+	Wrong       string     `json:"wrong,omitempty"`
+	Correct     string     `json:"correct,omitempty"`
+	Location    string     `json:"location,omitempty"`
+	CarriedOver bool       `json:"carriedOver,omitempty"`
+	Evidence    []Evidence `json:"evidence,omitempty"`
 }
 
 const qualityTextPrompt = `你是网络安全等级保护定级报告和备案表的文字质量审核员。只审核输入材料，不补充材料中没有的事实。
@@ -68,33 +69,56 @@ func (d *DeepSeek) ReviewQuality(ctx context.Context, docs []Document) (QualityR
 	if truncated {
 		user += "\n[来源已截断：只审核以上可见范围]"
 	}
-	var (
-		textFindings, semanticFindings []QualityFinding
-		textDropped, semanticDropped   int
-		textErr, semanticErr           error
-	)
+	type qualityCall struct {
+		prompt   string
+		maxToken int
+		allowed  map[string]bool
+	}
+	calls := []qualityCall{
+		{qualityTextPrompt, 16384, map[string]bool{"text": true}},
+		{qualitySemanticPromptFor("business_description"), 8192, map[string]bool{"business_description": true}},
+		{qualitySemanticPromptFor("system_description"), 8192, map[string]bool{"system_description": true}},
+		{qualitySemanticPromptFor("classification"), 8192, map[string]bool{"classification": true}},
+	}
+	results := make([]qualityCallResult, len(calls))
 	var wait sync.WaitGroup
-	wait.Add(2)
-	go func() {
-		defer wait.Done()
-		textFindings, textDropped, textErr = d.reviewQualityCall(ctx, qualityTextPrompt, user, 16384, docs,
-			map[string]bool{"text": true})
-	}()
-	go func() {
-		defer wait.Done()
-		semanticFindings, semanticDropped, semanticErr = d.reviewQualityCall(ctx, qualitySemanticPrompt, user, 16384, docs,
-			map[string]bool{"business_description": true, "system_description": true, "classification": true})
-	}()
+	for index := range calls {
+		index := index
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			results[index].findings, results[index].dropped, results[index].err =
+				d.reviewQualityCall(ctx, calls[index].prompt, user, calls[index].maxToken, docs, calls[index].allowed)
+		}()
+	}
 	wait.Wait()
 	status := "complete"
-	if textErr != nil || semanticErr != nil {
-		status = "partial"
+	var findings []QualityFinding
+	var errs []error
+	dropped := 0
+	for _, result := range results {
+		dropped += result.dropped
+		if result.err != nil {
+			status = "partial"
+			errs = append(errs, result.err)
+			continue
+		}
+		findings = append(findings, result.findings...)
 	}
-	if textErr != nil && semanticErr != nil {
-		return QualityReview{Status: status, Dropped: textDropped + semanticDropped}, errors.Join(textErr, semanticErr)
+	if len(errs) == len(results) {
+		return QualityReview{Status: status, Dropped: dropped}, errors.Join(errs...)
 	}
-	findings := mergeQualityFindings(textFindings, semanticFindings)
-	return QualityReview{Status: status, Findings: findings, Dropped: textDropped + semanticDropped}, nil
+	return QualityReview{Status: status, Findings: mergeQualityFindings(findings), Dropped: dropped}, errors.Join(errs...)
+}
+
+type qualityCallResult struct {
+	findings []QualityFinding
+	dropped  int
+	err      error
+}
+
+func qualitySemanticPromptFor(category string) string {
+	return qualitySemanticPrompt + "\n本次只审核 " + category + "，只输出该 category 的意见；其他维度一律不要输出。"
 }
 
 // reviewQualityCall 用途 执行一次限定类别的质量模型调用。

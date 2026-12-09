@@ -944,6 +944,7 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 		// 持久化规则级问题快照，历史批次可据此复核，不再依赖重跑模型。
 		filingaudit.AttachIssueSnapshots(result.checks, result.issues)
 		if result.coverage != nil {
+			s.carryForwardQualityDefects(ctx, run, result.coverage)
 			result.coverage.Conclusions = filingaudit.BuildAuditConclusions(result.coverage, result.issues)
 		}
 	}()
@@ -1177,6 +1178,43 @@ func (s *Service) attachConclusionDiff(ctx context.Context, run *aiExecution, co
 	coverage.Conclusions = current
 	coverage.FixedConclusions = fixed
 	coverage.ConclusionDiff = &diff
+}
+
+// carryForwardQualityDefects 用途 本次质量审核不完整时，保留上一批次已确认的质量缺陷供复查。
+// 参数 ctx、run、coverage 为会话、当前领取凭据和本次覆盖结果。
+// 返回值 无；读取历史失败只记录告警。
+func (s *Service) carryForwardQualityDefects(ctx context.Context, run *aiExecution, coverage *filingaudit.Coverage) {
+	if run == nil || coverage == nil || coverage.Quality == nil || coverage.Quality.Status != "partial" {
+		return
+	}
+	var raw []byte
+	err := s.pool.QueryRow(ctx, "SELECT audit_coverage FROM filing_precheck_history WHERE filing_id=$1 AND revision=$2 AND status='succeeded' ORDER BY created_at DESC,id DESC LIMIT 1", run.filing, run.revision).Scan(&raw)
+	if errors.Is(err, pgx.ErrNoRows) || err != nil || len(raw) == 0 {
+		return
+	}
+	var previous filingaudit.Coverage
+	if json.Unmarshal(raw, &previous) != nil || previous.Quality == nil {
+		return
+	}
+	for _, finding := range previous.Quality.Findings {
+		if finding.Severity != "defect" {
+			continue
+		}
+		duplicate := false
+		for _, current := range coverage.Quality.Findings {
+			if current.Message == finding.Message && len(current.Evidence) > 0 && len(finding.Evidence) > 0 &&
+				current.Evidence[0].AttachmentID == finding.Evidence[0].AttachmentID &&
+				current.Evidence[0].Quote == finding.Evidence[0].Quote {
+				duplicate = true
+				break
+			}
+		}
+		if duplicate {
+			continue
+		}
+		finding.CarriedOver = true
+		coverage.Quality.Findings = append(coverage.Quality.Findings, finding)
+	}
 }
 
 // setAuditReport 用途 发布已核覆盖、通过规则及从入队到最终落库的实际耗时。
