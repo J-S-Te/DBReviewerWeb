@@ -80,10 +80,22 @@ test('PDF 文本层按连续引文定位实际页和对应文字矩形', async (
   assert.equal(await review.findFilingPdfQuote(2, seal.quote, async () => pages[1]), undefined)
 })
 test('已通过规则保留服务端通过原因', () => {
-  const pass = { ruleId: 'unit_information', status: 'pass', message: '单位名称与备案表一致，已核对原件。', evidence: [level] }
+  const pass = { ruleId: 'unit_information', status: 'pass', message: '已从本对象的实际原文核对字段\n单位名称与备案表一致，已核对原件。', evidence: [level] }
   const rows = review.reviewRows([{ ruleId: 'unit_information', title: '单位信息' }],
     new Map([['unit_information', pass]]))
   const model = output.filingReviewPublication(rows, [], { subchecks: [] })
   const entry = model.passedGroups.find(group => group.ruleId === 'unit_information')?.entries[0]
   assert.ok(entry?.details.has('单位名称与备案表一致，已核对原件。'))
+  assert.ok(![...(entry?.details ?? [])].some(line => line.includes('已从本对象的实际原文核对字段')))
+})
+
+test('语义质量意见进入审核批注 CSV', () => {
+  const rows = review.reviewRows([{ ruleId: 'business_description', title: '业务描述准确性' }], new Map())
+  const coverage = { subchecks: [], quality: { status: 'complete', findings: [{
+    category: 'system_description', type: 'inconsistent', severity: 'advisory',
+    message: '定级报告互联情况与备案表不一致。', location: '报告第 14 段', evidence: [level],
+  }] } }
+  const csv = output.buildFilingReviewDownload(rows, [], { title: '馆室', scope: '全部审核项', revision: 2, coverage }).text
+  assert.match(csv, /语义质量/u)
+  assert.match(csv, /定级报告互联情况与备案表不一致/u)
 })

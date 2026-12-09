@@ -129,6 +129,23 @@ export interface FilingAuditSubcheck {
   evidence?: FilingRuleEvidence[]
 }
 
+export interface FilingAuditQualityFinding {
+  category: 'text' | 'business_description' | 'system_description' | 'classification'
+  type?: string
+  severity: 'advisory' | 'defect'
+  message: string
+  wrong?: string
+  correct?: string
+  location?: string
+  evidence?: FilingRuleEvidence[]
+}
+
+export interface FilingAuditQuality {
+  status: 'complete' | 'partial' | 'skipped' | 'disabled' | string
+  findings?: FilingAuditQualityFinding[]
+  dropped?: number
+}
+
 export interface FilingAuditCoverage {
   status: 'complete' | 'partial' | 'unknown'
   gaps?: {
@@ -149,6 +166,7 @@ export interface FilingAuditCoverage {
     status: FilingRuleExecutionStatus
   }[]
   subchecks?: FilingAuditSubcheck[]
+  quality?: FilingAuditQuality
   windowLedger?: FilingWindowCoverage[]
 }
 
@@ -251,6 +269,7 @@ export interface PrecheckStageDetail {
   requests: {
     id: string
     stage: string
+    kind?: string
     contentAvailable?: boolean
     ruleIds?: string[]
     outcome: string

@@ -96,7 +96,7 @@ func (d *DeepSeek) reviewQualityCall(ctx context.Context, prompt, source string,
 	if err != nil {
 		return nil, 0, err
 	}
-	raw, err := d.complete(withUsageStage(ctx, "deepseek"), wire, nil)
+	raw, err := d.complete(withUsageCallKind(withUsageStage(ctx, "deepseek"), "quality"), wire, nil)
 	if err != nil {
 		return nil, 0, err
 	}
