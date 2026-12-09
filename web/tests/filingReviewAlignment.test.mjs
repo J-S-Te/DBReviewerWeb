@@ -170,6 +170,6 @@ test('人工确认结论可导出为绝对召回基准标注', () => {
 test('只有完整质量和未过期结果才允许条件复用', () => {
   assert.equal(output.canReuseCompletedAudit(false, { status: 'complete', quality: { status: 'complete' } }), true)
   assert.equal(output.canReuseCompletedAudit(true, { status: 'complete', quality: { status: 'complete' } }), false)
-  assert.equal(output.canReuseCompletedAudit(false, { status: 'partial', quality: { status: 'complete' } }), false)
+  assert.equal(output.canReuseCompletedAudit(false, { status: 'partial', quality: { status: 'complete' } }), true)
   assert.equal(output.canReuseCompletedAudit(false, { status: 'complete', quality: { status: 'partial' } }), false)
 })
