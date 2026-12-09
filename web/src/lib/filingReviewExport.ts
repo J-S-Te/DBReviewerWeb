@@ -1092,3 +1092,8 @@ export function buildAuditBenchmarkLabels(list: AuditConclusion[], reviews: Reco
     fileName: '审核结论-绝对召回基准标注.json',
   }
 }
+
+/** 用途 判断当前完整审核结果能否作为未变化材料的条件缓存直接复用。 */
+export function canReuseCompletedAudit(stale: boolean | undefined, coverage: { status?: string; quality?: { status?: string } } | undefined) {
+  return !stale && coverage?.status === 'complete' && coverage.quality?.status === 'complete'
+}
