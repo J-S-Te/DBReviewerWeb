@@ -978,7 +978,7 @@ onBeforeUnmount(() => {
                 </button>
               </details>
             <details v-if="qualityFindings.length" class="review-item review-quality"
-              data-review-group="quality" :open="qualityFindings.length > 0">
+              data-review-group="quality">
               <summary>语义质量 · {{ qualityFindings.length }} 条</summary>
               <ul class="review-quality-list">
                 <li v-for="(finding, findingIndex) in qualityFindings" :key="findingIndex" class="review-quality-entry">
@@ -1176,7 +1176,7 @@ onBeforeUnmount(() => {
 .legacy-identity-review summary { cursor: pointer; }
 .review-correction-tools { display: grid; gap: .55rem; margin-block-end: .85rem; }
 .review-workspace { position: relative; display: grid; align-items: start; gap: 1.35rem; }
-.review-comments { min-width: 0; border: 1px solid var(--review-border); border-radius: 14px;
+.review-comments { min-width: 0; align-self: start; border: 1px solid var(--review-border); border-radius: 14px;
   background: #eef4fb; overflow: clip; box-shadow: 0 6px 18px #1734590d; }
 .review-toolbar, .review-toolbar-title { display: flex; align-items: center; gap: .65rem; }
 .review-toolbar { justify-content: space-between; flex-wrap: wrap; min-height: var(--review-toolbar-height);
@@ -1205,7 +1205,7 @@ onBeforeUnmount(() => {
 .review-risk-filters [data-review-risk="passed"] span { color: #176346; }
 .review-search { margin: .5rem .9rem; }
 .review-search input { box-sizing: border-box; width: 100%; min-height: 2rem; }
-.review-scroll { height: var(--review-pane-height); overflow: auto; scrollbar-gutter: stable; }
+.review-scroll { max-height: var(--review-pane-height); min-height: 12rem; overflow: auto; scrollbar-gutter: stable; }
 .review-empty { margin: .85rem; padding: 1rem; border: 1px dashed var(--review-border); border-radius: 9px; }
 .review-risk-title { margin: .65rem .8rem 0; font-size: .95rem; }
 .review-items { display: grid; gap: .7rem; list-style: none; margin: 0; padding: .8rem; }
