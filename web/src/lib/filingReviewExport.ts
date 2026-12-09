@@ -848,6 +848,8 @@ export interface AuditConclusion {
   carriedOver?: boolean
   relatedCount?: number
   blockedChecks?: string[]
+  checkKey?: string
+  scopeKey?: string
   change?: DesignationChange
   previousConclusion?: string
   evidence: FilingRuleEvidence[]
@@ -916,7 +918,7 @@ export function filingAuditConclusions<Row extends ExportRow>(rows: readonly Row
       id: item.id, domain: item.domain, domainLabel: item.domainLabel, title: item.title,
       conclusion: item.conclusion as AuditConclusionKind, reason: item.reason, conflict: item.conflict,
       blocker: item.blocker, carriedOver: item.carriedOver, relatedCount: item.relatedCount,
-      blockedChecks: item.blockedChecks, change: item.change,
+      blockedChecks: item.blockedChecks, checkKey: item.checkKey, scopeKey: item.scopeKey, change: item.change,
       previousConclusion: item.previousConclusion, evidence: item.evidence ?? [],
       sources: item.sources ?? [], ruleIds: item.ruleIds ?? [], quality: Boolean(item.quality),
     })), model.riskCounts.passed, coverage.conclusionDiff)
@@ -1054,5 +1056,28 @@ function summarizeAuditConclusions(list: AuditConclusion[], passedCount: number,
     }, { defect: 0, pending: 0, attention: 0, conflict: 0 }),
     passedCount,
     diff,
+  }
+}
+
+export interface BenchmarkReviewDecision {
+  decision: 'confirmed' | 'dismissed' | 'checked'
+}
+
+/** 用途 将人工确认的结论导出为绝对召回基准标注，供 filing-audit-benchmark 使用。 */
+export function buildAuditBenchmarkLabels(list: AuditConclusion[], reviews: Record<string, BenchmarkReviewDecision>) {
+  const labels = list.filter(finding => reviews[finding.id]?.decision === 'confirmed').map(finding => ({
+    id: finding.id,
+    domain: finding.domain,
+    domainLabel: finding.domainLabel,
+    title: finding.title,
+    conclusion: 'defect',
+    reason: finding.reason,
+    evidence: finding.evidence,
+    checkKey: finding.checkKey,
+    scopeKey: finding.scopeKey,
+  }))
+  return {
+    text: JSON.stringify(labels, null, 2) + '\n',
+    fileName: '审核结论-绝对召回基准标注.json',
   }
 }

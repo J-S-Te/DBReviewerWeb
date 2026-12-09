@@ -159,6 +159,8 @@ export interface FilingAuditConclusion {
   carriedOver?: boolean
   relatedCount?: number
   blockedChecks?: string[]
+  checkKey?: string
+  scopeKey?: string
   change?: 'new' | 'changed' | 'existing' | 'fixed'
   previousConclusion?: string
   evidence?: FilingRuleEvidence[]
