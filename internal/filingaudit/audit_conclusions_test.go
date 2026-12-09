@@ -27,7 +27,7 @@ func TestBuildAuditConclusionsMergesSameFact(t *testing.T) {
 func TestBuildAuditConclusionsMarksPassConflict(t *testing.T) {
 	ref := Evidence{AttachmentID: "report", FileName: "报告.docx", Location: "第 9 段", Quote: "部署模式为政务云"}
 	issue := Issue{ID: "issue-conflict", RuleID: "assets", Status: "pending", Source: "deepseek",
-		Message: "部署模式与报告不一致。", Evidence: []Evidence{ref}}
+		Message: "部署模式与报告不一致。", Evidence: []Evidence{ref}, CheckKey: "cloud_deployment"}
 	coverage := &Coverage{Subchecks: []AuditSubcheck{{RuleID: "assets", Key: "cloud_deployment", Title: "云部署模式",
 		Status: "checked", Message: "已核对云部署模式", Evidence: []Evidence{ref}}}}
 	got := BuildAuditConclusions(coverage, []Issue{issue})
@@ -71,5 +71,18 @@ func TestCompareAuditConclusionsRecall(t *testing.T) {
 	_, _, diff := CompareAuditConclusions(current, previous)
 	if diff.RecallExpected != 2 || diff.RecallMatched != 1 || diff.RecallRate != 0.5 || diff.Fixed != 1 {
 		t.Fatalf("召回率统计不符：%+v", diff)
+	}
+}
+
+// TestBuildAuditConclusionsDoesNotConflictAcrossCheckpoints 用途 验证同规则但不同检查点不判冲突。
+func TestBuildAuditConclusionsDoesNotConflictAcrossCheckpoints(t *testing.T) {
+	ref := Evidence{AttachmentID: "form", FileName: "备案表.docx", Location: "第 157 段", Quote: "☑99其他"}
+	issue := Issue{ID: "issue-industry-remark", RuleID: "unit_information", Status: "confirmed", Source: "local_rules",
+		Message: "行业类别其他说明未填写", Evidence: []Evidence{ref}, CheckKey: "filing_industry_other_remark"}
+	coverage := &Coverage{Subchecks: []AuditSubcheck{{RuleID: "unit_information", Key: "filing_industry", Title: "行业类别",
+		Status: "checked", Message: "已核对完整选项，实际勾选1项", Evidence: []Evidence{ref}}}}
+	got := BuildAuditConclusions(coverage, []Issue{issue})
+	if len(got) != 1 || got[0].Conclusion != "defect" || got[0].Conflict != "" {
+		t.Fatalf("不同检查点不应判冲突：%+v", got)
 	}
 }
