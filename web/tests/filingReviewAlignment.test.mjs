@@ -79,3 +79,11 @@ test('PDF 文本层按连续引文定位实际页和对应文字矩形', async (
   assert.equal(await review.findFilingPdfQuote(2, '正文不存在', read), undefined)
   assert.equal(await review.findFilingPdfQuote(2, seal.quote, async () => pages[1]), undefined)
 })
+test('已通过规则保留服务端通过原因', () => {
+  const pass = { ruleId: 'unit_information', status: 'pass', message: '单位名称与备案表一致，已核对原件。', evidence: [level] }
+  const rows = review.reviewRows([{ ruleId: 'unit_information', title: '单位信息' }],
+    new Map([['unit_information', pass]]))
+  const model = output.filingReviewPublication(rows, [], { subchecks: [] })
+  const entry = model.passedGroups.find(group => group.ruleId === 'unit_information')?.entries[0]
+  assert.ok(entry?.details.has('单位名称与备案表一致，已核对原件。'))
+})

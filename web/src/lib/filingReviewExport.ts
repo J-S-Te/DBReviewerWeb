@@ -367,7 +367,8 @@ function filingReviewPassedGroups(rows: readonly ExportRow[], passed: readonly F
   const groups = new Map<string, Map<string, PassedEntry>>()
   for (const { item, check, citations } of rows) {
     if (check?.status === 'pass') {
-      addPassedEntry(groups, item.ruleId, item.title, '', citations.map(citation => citation.evidence))
+      addPassedEntry(groups, item.ruleId, item.title,
+        filingRuleSummaryText(check.message ?? '', []), citations.map(citation => citation.evidence))
     }
   }
   for (const item of passed) {
