@@ -419,7 +419,9 @@ function downloadConclusions() {
     const file = buildAuditConclusionDownload(conclusions.value, {
       title: props.filingTitle, revision: current.materialRevision,
       scope: activeScope.value ? '当前附件（' + activeScope.value.fileName + '）' : '全部审核项',
-    })
+    }, Object.fromEntries(Object.entries(conclusionReviews.value).map(([id, review]) => [id, {
+      decision: review.decision, remark: review.remark, reviewer: review.reviewer, reviewedAt: review.reviewedAt,
+    }])))
     const link = document.createElement('a')
     const url = URL.createObjectURL(new Blob([file.text], { type: 'text/csv;charset=utf-8' }))
     link.href = url
