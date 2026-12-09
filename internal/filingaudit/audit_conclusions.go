@@ -288,6 +288,8 @@ func auditConclusionBlocker(reason string) string {
 	switch {
 	case containsAny(text, "超时", "执行失败", "模型未完成", "未完成", "中断", "失败"):
 		return "execution"
+	case containsAny(text, "同一定级对象", "对象归属", "对象名称", "名称不同", "实填名称不同"):
+		return "object"
 	case containsAny(text, "暂未确认", "双边材料", "未提供", "未上传", "缺少材料", "未取得", "材料缺失"):
 		return "material"
 	case containsAny(text, "引用位置", "坐标", "定位", "不可读", "无法确认", "空白", "未填写"):
