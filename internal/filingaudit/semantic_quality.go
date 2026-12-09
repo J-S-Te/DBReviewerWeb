@@ -60,8 +60,12 @@ func (d *DeepSeek) ReviewQuality(ctx context.Context, docs []Document) (QualityR
 	if truncated {
 		user += "\n[来源已截断：只审核以上可见范围]"
 	}
+	maxTokens := d.config.MaxTokens
+	if maxTokens < 16384 {
+		maxTokens = 16384
+	}
 	input := completionInput{
-		Model: d.config.Model, ReasoningEffort: "low", MaxTokens: 4096,
+		Model: d.config.Model, ReasoningEffort: "low", MaxTokens: maxTokens,
 		Messages:       []aiMessage{{Role: "system", Content: qualitySystemPrompt}, {Role: "user", Content: user}},
 		ResponseFormat: map[string]string{"type": "json_object"},
 	}
