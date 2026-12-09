@@ -234,9 +234,9 @@ function start(fromScratch = false) {
   reuseNotice.value = ''
   if (!fromScratch && latest.value?.status === 'succeeded' &&
     canReuseCompletedAudit(latest.value.stale, latest.value.coverage)) {
-    const incomplete = latest.value.coverage?.status !== 'complete'
+    const incomplete = latest.value.coverage?.status !== 'complete' || latest.value.coverage.quality?.status !== 'complete'
     reuseNotice.value = incomplete
-      ? '材料与规则未变化，已复用上次审核结果；该结果覆盖不完整，建议从头重审。'
+      ? '材料与规则未变化，已复用上次审核结果；覆盖或质量不完整，建议从头重审。'
       : '材料与规则未变化，已复用上次完整审核结果；如需重新生成，请点“从头重新预审”。'
     return
   }

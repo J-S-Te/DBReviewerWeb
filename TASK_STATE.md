@@ -1192,3 +1192,4 @@
 - 人工确认结论升级为有效缺陷；benchmark 支持复核叠加。全量/Web 239 通过。
 - 条件复用上次完整审核；行业其他不再强制说明。Web 240/全量通过。
 - 条件缓存允许 coverage partial（quality 必须 complete），并提示覆盖不完整。
+- 条件缓存允许 quality partial，并提示不完整。Web 240 通过。
