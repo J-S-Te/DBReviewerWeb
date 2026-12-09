@@ -3,6 +3,7 @@ package filingaudit
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -68,5 +69,14 @@ func TestReviewQualityFallsBackToActualLine(t *testing.T) {
 	if err != nil || review.Status != "complete" || len(review.Findings) != 1 ||
 		review.Findings[0].Evidence[0].Location != "正文段落" {
 		t.Fatalf("错误位置应回落到实际原文行：%+v，%v", review, err)
+	}
+}
+
+// TestQualityPromptUsesPublicCloudScope 用途 固定公有云包含政务云、表六位置不等于部署模式的口径。
+func TestQualityPromptUsesPublicCloudScope(t *testing.T) {
+	for _, want := range []string{"公有云", "包含政务云", "表六", "不是部署模式"} {
+		if !strings.Contains(qualitySemanticPrompt, want) {
+			t.Fatalf("质量提示词缺少云口径 %q", want)
+		}
 	}
 }
