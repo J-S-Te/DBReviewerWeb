@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 )
 
 // QualityReview 是独立于合规规则的语义质量审核结果。
@@ -67,10 +68,24 @@ func (d *DeepSeek) ReviewQuality(ctx context.Context, docs []Document) (QualityR
 	if truncated {
 		user += "\n[来源已截断：只审核以上可见范围]"
 	}
-	textFindings, textDropped, textErr := d.reviewQualityCall(ctx, qualityTextPrompt, user, 8192, docs,
-		map[string]bool{"text": true})
-	semanticFindings, semanticDropped, semanticErr := d.reviewQualityCall(ctx, qualitySemanticPrompt, user, 16384, docs,
-		map[string]bool{"business_description": true, "system_description": true, "classification": true})
+	var (
+		textFindings, semanticFindings []QualityFinding
+		textDropped, semanticDropped   int
+		textErr, semanticErr           error
+	)
+	var wait sync.WaitGroup
+	wait.Add(2)
+	go func() {
+		defer wait.Done()
+		textFindings, textDropped, textErr = d.reviewQualityCall(ctx, qualityTextPrompt, user, 8192, docs,
+			map[string]bool{"text": true})
+	}()
+	go func() {
+		defer wait.Done()
+		semanticFindings, semanticDropped, semanticErr = d.reviewQualityCall(ctx, qualitySemanticPrompt, user, 16384, docs,
+			map[string]bool{"business_description": true, "system_description": true, "classification": true})
+	}()
+	wait.Wait()
 	status := "complete"
 	if textErr != nil || semanticErr != nil {
 		status = "partial"
