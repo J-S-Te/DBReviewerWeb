@@ -1150,3 +1150,9 @@
 - 预审时间线节点暂时禁用展开，节点明细和调用正文入口关闭；后端和组件实现保留。
 - 相关节点明细 DOM 测试暂时 skip，导出 DOM 测试改为断言入口不存在。
 - Web 238 通过、2 skip、构建通过。
+
+## 139. 第 102 轮目标补充（快照复跑测试稳定化）
+
+- 统一结论新增 change/previousConclusion/conclusionDiff 后，复跑测试不应再要求整个 coverage 逐字节相等。
+- 快照测试改为比较稳定的 checks，并保留 model.calls 缓存复用断言；强制刷新只断言重新调用次数。
+- 本地 PostgreSQL 连续 5 次通过，GitHub CI 不再因跨批次差异字段误报。
