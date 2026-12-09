@@ -75,6 +75,16 @@ const conclusions = computed(() => selectedScope.value
     allPublication.value.compact)
   : filingAuditConclusions(allRows.value, allUnassignedIssues.value, props.coverage, allPublication.value.compact))
 const pendingBlocker = ref('')
+const attentionFilter = ref<AttentionGrade | ''>('')
+const attentionGradeCounts = computed(() => {
+  const counts: Record<string, number> = {}
+  for (const finding of conclusions.value.conclusionList) {
+    const grade = auditAttentionGrade(finding)
+    if (grade) counts[grade] = (counts[grade] ?? 0) + 1
+  }
+  return counts
+})
+
 const showObjectChildren = ref(false)
 const objectPendingFindings = computed(() => conclusions.value.conclusionList.filter(finding =>
   finding.conclusion === 'pending' && auditFindingBlocker(finding) === 'object'))
@@ -93,6 +103,7 @@ const visibleConclusionGroups = computed(() => conclusions.value.conclusionGroup
 
   const items = group.items.filter(finding =>
     (!pendingBlocker.value || finding.conclusion === 'pending' && auditFindingBlocker(finding) === pendingBlocker.value) &&
+    (!attentionFilter.value || auditAttentionGrade(finding) === attentionFilter.value) &&
     (!objectPendingFindings.value.includes(finding) || showObjectChildren.value || pendingBlocker.value === 'object') &&
     matchesSearch(group.domainLabel, finding.title, finding.reason,
       finding.conflict, ...finding.sources, ...finding.evidence.flatMap(evidenceSearchText)))
@@ -1066,6 +1077,14 @@ onBeforeUnmount(() => {
               {{ label }} <span>{{ pendingBlockerCounts[blocker] ?? 0 }}</span>
             </button>
           </div>
+          <div v-if="attentionGradeCounts.check || attentionGradeCounts.text || attentionGradeCounts.hint"
+            class="review-grade-filters" role="group" aria-label="建议关注分级筛选">
+            <button type="button" :aria-pressed="!attentionFilter" @click="attentionFilter = ''">全部关注</button>
+            <button v-for="(label, grade) in attentionGradeLabels" :key="grade" type="button"
+              :aria-pressed="attentionFilter === grade" @click="attentionFilter = attentionFilter === grade ? '' : grade">
+              {{ label }} <span>{{ attentionGradeCounts[grade] ?? 0 }}</span>
+            </button>
+          </div>
           <details v-if="objectPendingFindings.length && pendingBlocker !== 'object'" class="review-object-parent">
             <summary>对象未确认 · {{ objectPendingCount }} 项</summary>
             <p class="muted">备案表与报告的对象名称/归属尚未确认，相关跨材料核对被上游阻断。</p>
@@ -1249,7 +1268,9 @@ onBeforeUnmount(() => {
 .review-grade-chip.is-check { color: #8a3a1b; background: #fdeae2; }
 .review-grade-chip.is-text { color: #5b4a1b; background: #f4eedc; }
 .review-grade-chip.is-hint { color: #47627d; background: #eef4fa; }
-.review-blocker-filters { display: flex; flex-wrap: wrap; gap: .3rem; margin-block: .5rem; }
+.review-blocker-filters, .review-grade-filters { display: flex; flex-wrap: wrap; gap: .3rem; margin-block: .5rem; }
+.review-grade-filters button { padding: .22rem .5rem; border: 1px solid #e2e8ef; border-radius: 5px; background: #fff; color: #47627d; font-size: .78rem; cursor: pointer; }
+.review-grade-filters button[aria-pressed="true"] { background: #eef4fa; border-color: #9bb9d8; font-weight: 600; }
 .review-blocker-filters button { padding: .22rem .5rem; border: 1px solid #dbe7f3; border-radius: 5px; background: #fff; color: #315b86; font-size: .78rem; cursor: pointer; }
 .review-blocker-filters button[aria-pressed="true"] { background: #e8f1fb; border-color: #9bb9d8; font-weight: 600; }
 .review-object-parent { margin-block: .5rem; padding: .55rem .65rem; border: 1px solid #d8c9a8; border-radius: 8px; background: #fffbf1; }
