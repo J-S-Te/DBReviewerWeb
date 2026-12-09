@@ -77,7 +77,7 @@ func (d *DeepSeek) ReviewQuality(ctx context.Context, docs []Document) (QualityR
 	wait.Add(2)
 	go func() {
 		defer wait.Done()
-		textFindings, textDropped, textErr = d.reviewQualityCall(ctx, qualityTextPrompt, user, 8192, docs,
+		textFindings, textDropped, textErr = d.reviewQualityCall(ctx, qualityTextPrompt, user, 16384, docs,
 			map[string]bool{"text": true})
 	}()
 	go func() {
