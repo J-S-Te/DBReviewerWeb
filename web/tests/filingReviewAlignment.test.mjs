@@ -160,10 +160,14 @@ test('质量建议关注按需核对、文字修改和提示分级', () => {
 test('人工确认结论可导出为绝对召回基准标注', () => {
   const finding = { id: 'q1', domain: 'unit', domainLabel: '单位信息', title: '单位名称', conclusion: 'defect',
     reason: '名称不一致', evidence: [], sources: [], ruleIds: [], quality: false, checkKey: 'unit_name' }
-  const file = output.buildAuditBenchmarkLabels([finding], { q1: { decision: 'confirmed' } })
+  const file = output.buildAuditBenchmarkLabels([finding], { q1: { decision: 'confirmed', remark: '人工确认', reviewer: '审核员', reviewedAt: '2026-12-09T08:00:00Z' } })
   const labels = JSON.parse(file.text)
   assert.equal(labels.length, 1)
   assert.equal(labels[0].checkKey, 'unit_name')
+  assert.equal(labels[0].humanDecision, 'confirmed')
+  assert.equal(labels[0].humanRemark, '人工确认')
+  assert.equal(labels[0].reviewer, '审核员')
+  assert.equal(labels[0].reviewedAt, '2026-12-09T08:00:00Z')
   assert.equal(output.buildAuditBenchmarkLabels([finding], { q1: { decision: 'dismissed' } }).text.trim(), '[]')
 })
 

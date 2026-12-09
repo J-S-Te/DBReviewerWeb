@@ -405,7 +405,9 @@ function downloadComments() {
 function downloadBenchmarkLabels() {
   if (!conclusions.value.conclusionList.length) return
   const file = buildAuditBenchmarkLabels(conclusions.value.conclusionList,
-    Object.fromEntries(Object.entries(conclusionReviews.value).map(([id, review]) => [id, { decision: review.decision }])))
+    Object.fromEntries(Object.entries(conclusionReviews.value).map(([id, review]) => [id, {
+      decision: review.decision, remark: review.remark, reviewer: review.reviewer, reviewedAt: review.reviewedAt,
+    }])))
   const blob = new Blob([file.text], { type: 'application/json;charset=utf-8' })
   const link = document.createElement('a')
   link.href = URL.createObjectURL(blob)

@@ -1137,3 +1137,9 @@
 - 条件复用改为 coverage/quality complete 或 partial，材料未过期即可复用；页面明确提示覆盖或质量不完整，建议从头重审。
 - quality unknown、材料 stale、强制重审仍不复用。
 - Web 240 测试/构建通过。
+
+## 137. 第 100 轮目标补充（基准标注包含人工字段）
+
+- 下载基准标注新增 sourceConclusion、effectiveConclusion、humanDecision、humanRemark、reviewer、reviewedAt。
+- 页面传递完整结论级复核，不再只传 decision；确认标注可直接追溯审核人、时间和备注。
+- 新增字段回归测试；Web 240 测试/构建通过。
