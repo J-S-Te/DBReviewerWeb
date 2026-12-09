@@ -918,3 +918,10 @@
 - 新增个人信息万条空白回归用例：GB/TB 容量已填但未勾选万条时，本地回执仍判缺项；本地 parser 对用户样例是正确的。
 - 剩余 1 条冲突来自通过回执与问题回执的页码/表页范围差异，不能靠改本地 parser 静默消除，需按表页范围继续收敛。
 - 语义质量文字调用输出上限从 8192 提到 16384，减少 quality=partial；Go 全量/竞态/Python 通过。
+
+## 104. 第 67 轮目标补充（全类型批次对照与召回）
+
+- conclusionDiff 增加 previousTotal/currentTotal/matched/consistencyRate、previousCounts/currentCounts、recalls。
+- 召回按明确缺陷、待核实、建议关注、结论冲突分别统计，并提供 all 总召回；原有缺陷召回字段保留兼容。
+- 页面“批次对比”显示上次/本次各类数量、M/N 召回和保留率；不再只看缺陷召回。
+- Go 全量/竞态/Python、Web 235 测试/构建通过。

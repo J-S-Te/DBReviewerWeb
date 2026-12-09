@@ -997,7 +997,13 @@ export function buildAuditConclusionDownload(
 }
 
 function summarizeAuditConclusions(list: AuditConclusion[], passedCount: number,
-  diff?: { new: number; changed: number; existing: number; fixed: number; recallExpected?: number; recallMatched?: number; recallRate?: number }) {
+  diff?: {
+    new: number; changed: number; existing: number; fixed: number
+    previousTotal?: number; currentTotal?: number; matched?: number; consistencyRate?: number
+    previousCounts?: Record<string, number>; currentCounts?: Record<string, number>
+    recalls?: Record<string, { expected: number; matched: number; rate: number }>
+    recallExpected?: number; recallMatched?: number; recallRate?: number
+  }) {
   return {
     conclusionList: list,
     conclusionGroups: [...new Map(list.map(item => [item.domain, item.domainLabel]))]

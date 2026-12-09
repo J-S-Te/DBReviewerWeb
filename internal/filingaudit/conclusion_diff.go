@@ -2,15 +2,29 @@ package filingaudit
 
 import "strings"
 
+// ConclusionRecall 保存一个结论类别的跨批次召回统计。
+type ConclusionRecall struct {
+	Expected int     `json:"expected"`
+	Matched  int     `json:"matched"`
+	Rate     float64 `json:"rate"`
+}
+
 // ConclusionDiff 汇总本次与上一批次的统一结论变化。
 type ConclusionDiff struct {
-	New            int     `json:"new"`
-	Changed        int     `json:"changed"`
-	Existing       int     `json:"existing"`
-	Fixed          int     `json:"fixed"`
-	RecallExpected int     `json:"recallExpected"`
-	RecallMatched  int     `json:"recallMatched"`
-	RecallRate     float64 `json:"recallRate"`
+	New             int                         `json:"new"`
+	Changed         int                         `json:"changed"`
+	Existing        int                         `json:"existing"`
+	Fixed           int                         `json:"fixed"`
+	PreviousTotal   int                         `json:"previousTotal"`
+	CurrentTotal    int                         `json:"currentTotal"`
+	Matched         int                         `json:"matched"`
+	ConsistencyRate float64                     `json:"consistencyRate"`
+	PreviousCounts  map[string]int              `json:"previousCounts"`
+	CurrentCounts   map[string]int              `json:"currentCounts"`
+	Recalls         map[string]ConclusionRecall `json:"recalls"`
+	RecallExpected  int                         `json:"recallExpected"`
+	RecallMatched   int                         `json:"recallMatched"`
+	RecallRate      float64                     `json:"recallRate"`
 }
 
 // CompareAuditConclusions 用途 将本次统一结论与上一批次对照，标记新增、变化、仍存在和已修复。
@@ -18,7 +32,14 @@ type ConclusionDiff struct {
 // 返回值 更新后的本次结论、已修复结论及汇总。
 func CompareAuditConclusions(current, previous []AuditConclusion) ([]AuditConclusion, []AuditConclusion, ConclusionDiff) {
 	used := make([]bool, len(previous))
-	diff := ConclusionDiff{}
+	diff := ConclusionDiff{PreviousTotal: len(previous), CurrentTotal: len(current),
+		PreviousCounts: conclusionCounts(previous), CurrentCounts: conclusionCounts(current),
+		Recalls: make(map[string]ConclusionRecall)}
+	expected := make(map[string]int)
+	matchedByType := make(map[string]int)
+	for _, prior := range previous {
+		expected[prior.Conclusion]++
+	}
 	for index := range current {
 		item := &current[index]
 		match := -1
@@ -42,10 +63,8 @@ func CompareAuditConclusions(current, previous []AuditConclusion) ([]AuditConclu
 		}
 		used[match] = true
 		prior := previous[match]
-		if prior.Conclusion == "defect" {
-			diff.RecallExpected++
-			diff.RecallMatched++
-		}
+		diff.Matched++
+		matchedByType[prior.Conclusion]++
 		item.PreviousConclusion = prior.Conclusion
 		if item.Conclusion != prior.Conclusion || auditConclusionTextKey(item.Reason) != auditConclusionTextKey(prior.Reason) {
 			item.Change = "changed"
@@ -58,16 +77,28 @@ func CompareAuditConclusions(current, previous []AuditConclusion) ([]AuditConclu
 	var fixed []AuditConclusion
 	for index, prior := range previous {
 		if !used[index] {
-			if prior.Conclusion == "defect" {
-				diff.RecallExpected++
-			}
 			prior.Change = "fixed"
 			fixed = append(fixed, prior)
 			diff.Fixed++
 		}
 	}
-	if diff.RecallExpected > 0 {
-		diff.RecallRate = float64(diff.RecallMatched) / float64(diff.RecallExpected)
+	for kind, total := range expected {
+		recall := ConclusionRecall{Expected: total, Matched: matchedByType[kind]}
+		if total > 0 {
+			recall.Rate = float64(recall.Matched) / float64(total)
+		}
+		diff.Recalls[kind] = recall
+	}
+	allRecall := ConclusionRecall{Expected: len(previous), Matched: diff.Matched}
+	if allRecall.Expected > 0 {
+		allRecall.Rate = float64(allRecall.Matched) / float64(allRecall.Expected)
+	}
+	diff.Recalls["all"] = allRecall
+	if diff.PreviousTotal > 0 {
+		diff.ConsistencyRate = float64(diff.Matched) / float64(diff.PreviousTotal)
+	}
+	if defect := diff.Recalls["defect"]; defect.Expected > 0 {
+		diff.RecallExpected, diff.RecallMatched, diff.RecallRate = defect.Expected, defect.Matched, defect.Rate
 	}
 	return current, fixed, diff
 }
@@ -75,4 +106,12 @@ func CompareAuditConclusions(current, previous []AuditConclusion) ([]AuditConclu
 func auditConclusionTextsOverlap(first, second string) bool {
 	a, b := auditConclusionTextKey(first), auditConclusionTextKey(second)
 	return a != "" && b != "" && (a == b || strings.Contains(a, b) || strings.Contains(b, a))
+}
+
+func conclusionCounts(items []AuditConclusion) map[string]int {
+	counts := map[string]int{"defect": 0, "pending": 0, "attention": 0, "conflict": 0}
+	for _, item := range items {
+		counts[item.Conclusion]++
+	}
+	return counts
 }

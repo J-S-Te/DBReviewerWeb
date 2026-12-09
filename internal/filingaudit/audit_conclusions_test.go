@@ -72,6 +72,11 @@ func TestCompareAuditConclusionsRecall(t *testing.T) {
 	if diff.RecallExpected != 2 || diff.RecallMatched != 1 || diff.RecallRate != 0.5 || diff.Fixed != 1 {
 		t.Fatalf("召回率统计不符：%+v", diff)
 	}
+	if diff.PreviousTotal != 2 || diff.CurrentTotal != 1 || diff.Matched != 1 || diff.ConsistencyRate != 0.5 ||
+		diff.Recalls["all"].Expected != 2 || diff.Recalls["all"].Matched != 1 || diff.Recalls["all"].Rate != 0.5 ||
+		diff.PreviousCounts["defect"] != 2 || diff.CurrentCounts["defect"] != 1 {
+		t.Fatalf("全量对照统计不符：%+v", diff)
+	}
 }
 
 // TestBuildAuditConclusionsDoesNotConflictAcrossCheckpoints 用途 验证同规则但不同检查点不判冲突。

@@ -115,6 +115,9 @@ const conclusionDrafts = ref<Record<string, { decision: 'confirmed' | 'dismissed
 const conclusionReviewFailure = ref('')
 const conclusionReviewLabels = { confirmed: '确认缺陷', dismissed: '不采纳', checked: '已核对' } as const
 const conclusionChangeLabels = { new: '新增', changed: '已变化', existing: '仍存在', fixed: '已修复' } as const
+const conclusionKinds = ['defect', 'pending', 'attention', 'conflict'] as const
+
+function conclusionRate(rate?: number) { return Math.round((rate ?? 0) * 100) }
 
 async function loadConclusionReviews() {
   const job = props.jobId
@@ -1026,13 +1029,28 @@ onBeforeUnmount(() => {
               <h4 id="audit-conclusions-title">审核结论</h4>
               <p class="muted">按审核域归并规则、子项、覆盖缺口和语义质量；已通过项默认收起。</p>
             </div>
-            <span class="muted">已通过 {{ conclusions.passedCount }} 项<template v-if="conclusions.diff"> · 新增 {{ conclusions.diff.new }} · 变化 {{ conclusions.diff.changed }} · 修复 {{ conclusions.diff.fixed }}<template v-if="conclusions.diff.recallExpected"> · 历史缺陷召回 {{ Math.round((conclusions.diff.recallRate ?? 0) * 100) }}%（{{ conclusions.diff.recallMatched }}/{{ conclusions.diff.recallExpected }}）</template><template v-else> · 召回基准不足</template></template></span>
+            <span class="muted">已通过 {{ conclusions.passedCount }} 项<template v-if="conclusions.diff"> · 新增 {{ conclusions.diff.new }} · 变化 {{ conclusions.diff.changed }} · 修复 {{ conclusions.diff.fixed }}<template v-if="conclusions.diff.recalls?.all"> · 历史结论召回 {{ conclusionRate(conclusions.diff.recalls.all.rate) }}%（{{ conclusions.diff.recalls.all.matched }}/{{ conclusions.diff.recalls.all.expected }}）</template><template v-else> · 召回基准不足</template></template></span>
           </header>
           <div class="review-conclusion-counts" aria-label="审核结论统计">
             <span data-conclusion="defect">明确缺陷 {{ conclusions.conclusionCounts.defect }}</span>
             <span data-conclusion="pending">待核实 {{ conclusions.conclusionCounts.pending }}</span>
             <span data-conclusion="attention">建议关注 {{ conclusions.conclusionCounts.attention }}</span>
             <span v-if="conclusions.conclusionCounts.conflict" data-conclusion="conflict">结论冲突 {{ conclusions.conclusionCounts.conflict }}</span>
+          </div>
+          <div v-if="conclusions.diff?.previousTotal" class="review-diff">
+            <div class="review-diff-heading">
+              <strong>批次对比</strong>
+              <span>上次 {{ conclusions.diff.previousTotal }} 项 → 本次 {{ conclusions.diff.currentTotal }} 项</span>
+              <span>保留 {{ conclusions.diff.matched }} 项（{{ conclusionRate(conclusions.diff.consistencyRate) }}%）</span>
+            </div>
+            <ul class="review-diff-list">
+              <li v-for="kind in conclusionKinds" :key="kind">
+                <span>{{ auditConclusionLabels[kind] }}</span>
+                <span>{{ conclusions.diff.previousCounts?.[kind] ?? 0 }} → {{ conclusions.diff.currentCounts?.[kind] ?? 0 }}</span>
+                <span v-if="conclusions.diff.recalls?.[kind]">召回 {{ conclusionRate(conclusions.diff.recalls[kind].rate) }}%（{{ conclusions.diff.recalls[kind].matched }}/{{ conclusions.diff.recalls[kind].expected }}）</span>
+                <span v-else class="muted">无基准</span>
+              </li>
+            </ul>
           </div>
           <p v-if="!conclusions.conclusionList.length" class="review-empty muted">当前范围没有需要处理的审核结论。</p>
           <p v-if="conclusionReviewFailure" class="form-message error-message" role="status">{{ conclusionReviewFailure }}</p>
@@ -1166,6 +1184,10 @@ onBeforeUnmount(() => {
 .review-conclusion-counts [data-conclusion="defect"] { color: #9b2437; background: #fff0f0; }
 .review-conclusion-counts [data-conclusion="pending"] { color: #7f5319; background: #fdf3da; }
 .review-conclusion-counts [data-conclusion="attention"] { color: #315b86; background: #eaf2fb; }
+.review-diff { margin-block: .55rem; padding: .55rem .65rem; border: 1px solid #dbe7f3; border-radius: 8px; background: #fff; }
+.review-diff-heading { display: flex; flex-wrap: wrap; gap: .4rem .8rem; font-size: .82rem; }
+.review-diff-list { display: grid; gap: .25rem; margin: .4rem 0 0; padding: 0; list-style: none; font-size: .8rem; }
+.review-diff-list li { display: grid; grid-template-columns: 5rem 4rem 1fr; gap: .5rem; align-items: baseline; }
 .review-conclusion-group { margin-block-start: .65rem; }
 .review-conclusion-group h5 { margin: 0 0 .4rem; font-size: .86rem; color: #315b86; }
 .review-conclusion-list { display: grid; gap: .45rem; margin: 0; padding: 0; list-style: none; }
