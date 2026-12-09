@@ -58,3 +58,18 @@ func TestCompareAuditConclusionsClassifiesChanges(t *testing.T) {
 		t.Fatalf("结论变化标记不符：%+v", got)
 	}
 }
+
+// TestCompareAuditConclusionsRecall 用途 验证历史缺陷召回率按上一批次缺陷中被本次保留的比例计算。
+func TestCompareAuditConclusionsRecall(t *testing.T) {
+	a := Evidence{AttachmentID: "form", Location: "第 1 段", Quote: "A"}
+	b := Evidence{AttachmentID: "form", Location: "第 2 段", Quote: "B"}
+	previous := []AuditConclusion{
+		{Domain: "unit", Reason: "问题 A", Evidence: []Evidence{a}, Conclusion: "defect"},
+		{Domain: "unit", Reason: "问题 B", Evidence: []Evidence{b}, Conclusion: "defect"},
+	}
+	current := []AuditConclusion{{Domain: "unit", Reason: "问题 A", Evidence: []Evidence{a}, Conclusion: "defect"}}
+	_, _, diff := CompareAuditConclusions(current, previous)
+	if diff.RecallExpected != 2 || diff.RecallMatched != 1 || diff.RecallRate != 0.5 || diff.Fixed != 1 {
+		t.Fatalf("召回率统计不符：%+v", diff)
+	}
+}

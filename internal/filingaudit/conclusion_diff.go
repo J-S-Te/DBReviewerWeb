@@ -4,10 +4,13 @@ import "strings"
 
 // ConclusionDiff 汇总本次与上一批次的统一结论变化。
 type ConclusionDiff struct {
-	New      int `json:"new"`
-	Changed  int `json:"changed"`
-	Existing int `json:"existing"`
-	Fixed    int `json:"fixed"`
+	New            int     `json:"new"`
+	Changed        int     `json:"changed"`
+	Existing       int     `json:"existing"`
+	Fixed          int     `json:"fixed"`
+	RecallExpected int     `json:"recallExpected"`
+	RecallMatched  int     `json:"recallMatched"`
+	RecallRate     float64 `json:"recallRate"`
 }
 
 // CompareAuditConclusions 用途 将本次统一结论与上一批次对照，标记新增、变化、仍存在和已修复。
@@ -39,6 +42,10 @@ func CompareAuditConclusions(current, previous []AuditConclusion) ([]AuditConclu
 		}
 		used[match] = true
 		prior := previous[match]
+		if prior.Conclusion == "defect" {
+			diff.RecallExpected++
+			diff.RecallMatched++
+		}
 		item.PreviousConclusion = prior.Conclusion
 		if item.Conclusion != prior.Conclusion || auditConclusionTextKey(item.Reason) != auditConclusionTextKey(prior.Reason) {
 			item.Change = "changed"
@@ -51,10 +58,16 @@ func CompareAuditConclusions(current, previous []AuditConclusion) ([]AuditConclu
 	var fixed []AuditConclusion
 	for index, prior := range previous {
 		if !used[index] {
+			if prior.Conclusion == "defect" {
+				diff.RecallExpected++
+			}
 			prior.Change = "fixed"
 			fixed = append(fixed, prior)
 			diff.Fixed++
 		}
+	}
+	if diff.RecallExpected > 0 {
+		diff.RecallRate = float64(diff.RecallMatched) / float64(diff.RecallExpected)
 	}
 	return current, fixed, diff
 }
