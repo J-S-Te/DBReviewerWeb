@@ -1020,7 +1020,7 @@ func (d *DeepSeek) requestSummary(ctx context.Context, reviews []summaryFile, so
 			results = orderedRules(accepted, rules)
 		}
 	}
-	const earlySummaryGroupBytes = 32 << 10
+	const earlySummaryGroupBytes = 64 << 10
 	plannedGroups := resumeGroups || len(payload) > summaryInputLimit ||
 		(len(rules) > 3 && (len(payload) >= earlySummaryGroupBytes || complexSummaryMaterials(reviews))) ||
 		shouldSeparateSummaryAssetsData(input, inputSpec.MaxTokens)
