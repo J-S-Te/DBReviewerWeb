@@ -10,7 +10,7 @@ import { activateFilingEvidence, canPreviewWord, filingReviewRuleId, groupTopolo
   issueReviewCitations, reviewRows, sameFilingCitationPosition, scopedFilingReviewCoverage, wordEvidenceTarget, wordParagraphKey, type WordEvidenceTarget } from '../lib/filingReviewEvidence'
 import { auditConclusionLabels, buildAuditConclusionDownload, buildFilingReviewDownload, filingAttentionRisk, filingAuditConclusions, filingIssueRisk, filingQualityCategoryLabels, filingReviewPublication,
   filingReviewRiskLabels, hasSavedFilingRuleReview, qualityFindingRepeatsAudit, auditBlockerLabels, auditFindingBlocker,
-  attentionGradeLabels, auditAttentionGrade, type AttentionGrade,
+  attentionGradeLabels, auditAttentionGrade, buildAuditBenchmarkLabels, type AttentionGrade,
   type AuditConclusion, type FilingReviewRisk } from '../lib/filingReviewExport'
 import { useFilingAuditIssues } from '../lib/useFilingAuditIssues'
 import FilingCorrectionNotice from './FilingCorrectionNotice.vue'
@@ -398,6 +398,18 @@ function downloadComments() {
  * 参数 key、text 为当前批次的事项标识以及用户输入的说明。
  * 返回值 无。
  */
+function downloadBenchmarkLabels() {
+  if (!conclusions.value.conclusionList.length) return
+  const file = buildAuditBenchmarkLabels(conclusions.value.conclusionList,
+    Object.fromEntries(Object.entries(conclusionReviews.value).map(([id, review]) => [id, { decision: review.decision }])))
+  const blob = new Blob([file.text], { type: 'application/json;charset=utf-8' })
+  const link = document.createElement('a')
+  link.href = URL.createObjectURL(blob)
+  link.download = file.fileName
+  link.click()
+  URL.revokeObjectURL(link.href)
+}
+
 function downloadConclusions() {
   const current = form.value
   if (!current || !canDownload.value) return
@@ -1066,6 +1078,10 @@ onBeforeUnmount(() => {
             <button type="button" class="button neutral small" :disabled="!canDownload"
               title="按统一结论下载一行一个事项" @click="downloadConclusions">
               <Download :size="15" aria-hidden="true" />下载结论清单
+            </button>
+            <button type="button" class="button neutral small" :disabled="!Object.keys(conclusionReviews).length"
+              title="仅导出人工确认的结论作为绝对召回基准" @click="downloadBenchmarkLabels">
+              <Download :size="15" aria-hidden="true" />下载基准标注
             </button>
           </div>
         </header>

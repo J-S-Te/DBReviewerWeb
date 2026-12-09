@@ -1077,3 +1077,9 @@
 - 新增 cmd/filing-audit-benchmark：输入人工标注 expected 和实际结论 actual，输出召回、精确率、分类型指标、漏报和误报 JSON。
 - 新增 Web 布局回归测试：材料审阅桌面端工作区/结论区弹性填充、页脚固定、内部滚动。
 - Go 全量、Web 237 测试通过。
+
+## 128. 第 91 轮目标补充（人工确认导出基准标注）
+
+- 页面新增“下载基准标注”：只导出人工确认的结论，字段包含 checkKey/scopeKey/证据，可直接交给 filing-audit-benchmark。
+- 前端结论类型补齐 checkKey/scopeKey，人工标注可与实际结论按检查点匹配。
+- 新增导出回归测试；Web 238 测试/构建通过。
