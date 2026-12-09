@@ -52,3 +52,21 @@ func TestReviewQualityNormalizesQuoteWhitespace(t *testing.T) {
 		t.Fatalf("标点差异引用应回查成功：%+v，%v", review, err)
 	}
 }
+
+// TestReviewQualityFallsBackToActualLine 用途 验证模型给错位置时仍按原文回查并保留意见。
+func TestReviewQualityFallsBackToActualLine(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(visualCompletionFixture(`{"findings":[{"category":"text","type":"typo","severity":"advisory","message":"错别字","location":"错误位置","evidence":[{"fileName":"报告.docx","location":"错误位置","quote":"挡案业务描述"}]}]}`)))
+	}))
+	defer server.Close()
+	config := defaultDeepSeekConfig()
+	config.SemanticQuality = true
+	model := newDeepSeek(config, "fixture-key")
+	model.endpoint = server.URL
+	report := auditFixture(report, "报告.docx", "挡案业务描述")
+	review, err := model.ReviewQuality(t.Context(), []Document{report})
+	if err != nil || review.Status != "complete" || len(review.Findings) != 1 ||
+		review.Findings[0].Evidence[0].Location != "正文段落" {
+		t.Fatalf("错误位置应回落到实际原文行：%+v，%v", review, err)
+	}
+}
