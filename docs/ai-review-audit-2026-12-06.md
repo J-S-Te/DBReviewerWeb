@@ -1123,3 +1123,10 @@
 - 新增 canReuseCompletedAudit 纯函数与回归测试。
 - 业务确认：表一 13 勾选“其他”不再强制填写自由说明；规则改为 checked，并更新本地回归测试。
 - Go 全量、Web 240 测试/构建通过。
+
+## 135. 第 98 轮目标补充（条件缓存允许覆盖 partial）
+
+- 实际数据中几乎没有 coverage+quality 同时 complete 的批次，严格缓存无法命中。
+- 改为：材料未过期且 quality complete 时，coverage complete/partial 都可复用；partial 必须提示“覆盖不完整，建议从头重审”。
+- 强制从头重审仍全量执行；quality partial 不复用。
+- Web 240 测试/构建通过。
