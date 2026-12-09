@@ -1301,7 +1301,7 @@ onBeforeUnmount(() => {
 .review-passed-reason { margin: .4rem 0 0; font-size: .87rem; line-height: 1.55; }
 .review-passed-reason-label { margin-inline-end: .4rem; color: #176346; font-weight: 600; }
 .review-passed-evidence { margin-block-start: .5rem; }
-.review-conclusions { padding: .8rem; border-bottom: 1px solid var(--review-border); background: #f8fbff; }
+.review-conclusions { max-height: calc(var(--review-pane-height) - 8rem); overflow: auto; padding: .8rem; border-bottom: 1px solid var(--review-border); background: #f8fbff; }
 .review-conclusions-heading { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: .5rem; }
 .review-conclusions-heading h4 { margin: 0; font-size: 1rem; }
 .review-conclusions-heading p { margin: .2rem 0 0; font-size: .8rem; }
