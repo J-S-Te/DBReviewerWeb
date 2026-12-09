@@ -1168,3 +1168,4 @@
 - 召回低定位为匹配口径而非解析/截断：无 length，改按 checkKey+scope 优先匹配。Go 全量通过。
 - 待核新增 object 归因，对象名称冲突不再算材料缺失；material 10/evidence22/manual31/other15 已归因。全量/Web 235 通过。
 - 质量四调用并行；partial 时继承上次确认缺陷并标记 carriedOver，页面提示质量不完整。全量/Web 235 通过。
+- 质量按位置匹配；object 13 收敛为父卡片。Go 全量/Web 235 通过。
