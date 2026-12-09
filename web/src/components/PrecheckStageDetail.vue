@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, ref, shallowRef, useId, watch } from 'vue'
 import { api, ApiError, errorText, isAbort, params } from '../lib/api'
 import { downloadText, safeDownloadPart } from '../lib/download'
 import { filingRuleExecutionLabels } from '../lib/domain'
-import type { PrecheckStageDetail, PrecheckTraceStage } from '../lib/domain'
+import type { PrecheckCallContent as PrecheckCallContentData, PrecheckStageDetail, PrecheckStageItem, PrecheckTraceStage } from '../lib/domain'
 import PrecheckCallContent from './PrecheckCallContent.vue'
 
 const props = defineProps<{ path: string; jobId: string; stage: PrecheckTraceStage; label: string; active: boolean }>()
@@ -13,6 +13,8 @@ const failure = ref('')
 const titleId = useId()
 const requestList = ref<HTMLUListElement>()
 const selectedCall = ref<string>()
+const itemDownloading = ref<string>()
+const itemDownloadFailure = ref('')
 const requestIds = computed(() => new Set(detail.value?.requests?.map(call => call.id)))
 const itemSections = computed(() => detail.value ? [
   { title: '逐项核验', items: detail.value.items },
@@ -81,6 +83,40 @@ function downloadDetail() {
     `precheck-${safeDownloadPart(props.jobId)}-${safeDownloadPart(props.stage)}-detail.json`,
     JSON.stringify(payload, null, 2),
   )
+}
+
+/**
+ * 用途 下载一条逐项核验记录及其关联的全部 AI 调用正文。
+ * 参数 item 为当前逐项记录。
+ * 返回值 无；读取调用正文失败时显示错误。
+ */
+async function downloadItem(item: PrecheckStageItem) {
+  if (!detail.value || itemDownloading.value) return
+  itemDownloading.value = item.id
+  itemDownloadFailure.value = ''
+  try {
+    const ids = new Set(item.callIds ?? [])
+    const calls = (detail.value.requests ?? []).filter(call => ids.has(call.id))
+    const contents = await Promise.all(calls.map(async call => {
+      if (!call.contentAvailable) return { ...call, content: null }
+      const endpoint = `${props.path}/prechecks/${encodeURIComponent(props.jobId)}/stage-detail/` +
+        `${encodeURIComponent(call.id)}` + params({ stage: props.stage })
+      const content = await api<PrecheckCallContentData>(endpoint)
+      return { ...call, content }
+    }))
+    const payload = {
+      jobId: props.jobId, stage: props.stage, label: props.label,
+      item, calls: contents,
+    }
+    downloadText(
+      `precheck-${safeDownloadPart(props.jobId)}-${safeDownloadPart(props.stage)}-item-${safeDownloadPart(item.id)}.json`,
+      JSON.stringify(payload, null, 2),
+    )
+  } catch (error) {
+    itemDownloadFailure.value = errorText(error)
+  } finally {
+    itemDownloading.value = undefined
+  }
 }
 
 function focusRequest(id: string) {
@@ -158,6 +194,13 @@ onBeforeUnmount(() => {
               {{ [item.ruleId, item.field].filter(Boolean).join(' · ') }}
             </p>
             <p v-if="item.message">{{ item.message }}</p>
+            <div class="stage-item-actions">
+              <button type="button" class="text-action" :disabled="itemDownloading === item.id"
+                @click="downloadItem(item)">
+                {{ itemDownloading === item.id ? '正在整理…' : '下载该条记录' }}
+              </button>
+              <span v-if="itemDownloadFailure" role="alert">{{ itemDownloadFailure }}</span>
+            </div>
             <p v-if="item.callIds?.length" class="stage-identifiers">
               请求编号
               <template v-for="id in item.callIds" :key="id">
@@ -241,7 +284,9 @@ onBeforeUnmount(() => {
   padding: .45rem 0;
   border-block-start: 1px solid var(--line, #d8e3ed);
 }
-.call-content-toggle { justify-self: start; }
+.call-content-toggle, .stage-item-actions { justify-self: start; }
+.stage-item-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.stage-item-actions [role='alert'] { color: var(--danger, #a02b2b); }
 .stage-item-heading, .stage-request-meta { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .65rem; }
 .stage-request-meta { font-variant-numeric: tabular-nums; }
 .stage-executor {
