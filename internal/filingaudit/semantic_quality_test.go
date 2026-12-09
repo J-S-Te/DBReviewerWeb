@@ -35,3 +35,20 @@ func TestReviewQualityDisabledDoesNotCall(t *testing.T) {
 		t.Fatalf("未启用时应跳过质量审核：%+v，%v", review, err)
 	}
 }
+
+// TestReviewQualityNormalizesQuoteWhitespace 用途 验证引用存在标点/空白差异时仍能回查。
+func TestReviewQualityNormalizesQuoteWhitespace(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(visualCompletionFixture(`{"findings":[{"category":"text","type":"duplicate","severity":"advisory","message":"重复文字","location":"正文段落","evidence":[{"fileName":"报告.docx","location":"正文段落","quote":"挡案业务描述"}]}]}`)))
+	}))
+	defer server.Close()
+	config := defaultDeepSeekConfig()
+	config.SemanticQuality = true
+	model := newDeepSeek(config, "fixture-key")
+	model.endpoint = server.URL
+	report := auditFixture(report, "报告.docx", "挡案，业务描述")
+	review, err := model.ReviewQuality(t.Context(), []Document{report})
+	if err != nil || review.Status != "complete" || len(review.Findings) != 1 {
+		t.Fatalf("标点差异引用应回查成功：%+v，%v", review, err)
+	}
+}

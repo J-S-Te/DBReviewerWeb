@@ -240,12 +240,22 @@ func qualityEvidence(ref Evidence, docs []Document) (Evidence, bool) {
 				continue
 			}
 			text := maskPersonalData(fieldText(line.Text))
-			if !strings.Contains(text, quote) {
-				continue
+			if qualityQuoteMatches(text, quote) {
+				return Evidence{AttachmentID: doc.AttachmentID, FileName: doc.FileName,
+					ScopeID: doc.ScopeID, Location: line.Location, Quote: quote, Kind: "text"}, true
 			}
-			return Evidence{AttachmentID: doc.AttachmentID, FileName: doc.FileName,
-				ScopeID: doc.ScopeID, Location: line.Location, Quote: quote, Kind: "text"}, true
 		}
 	}
 	return Evidence{}, false
+}
+
+// qualityQuoteMatches 用途 允许模型引用与原文存在空白、标点或全半角差异。
+// 参数 text、quote 为原件脱敏文字和模型引用。
+// 返回值 原样包含或忽略排版差异后包含时为真。
+func qualityQuoteMatches(text, quote string) bool {
+	if strings.Contains(text, quote) {
+		return true
+	}
+	normalized := comparable(quote)
+	return len([]rune(normalized)) >= 2 && strings.Contains(comparable(text), normalized)
 }
