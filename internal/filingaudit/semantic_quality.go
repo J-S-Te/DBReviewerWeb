@@ -231,20 +231,50 @@ func qualityEvidence(ref Evidence, docs []Document) (Evidence, bool) {
 	if quote == "" {
 		return Evidence{}, false
 	}
-	for _, doc := range docs {
-		if ref.FileName != "" && doc.FileName != ref.FileName {
-			continue
-		}
-		for _, line := range doc.Lines {
-			if ref.Location != "" && line.Location != ref.Location {
+	find := func(requireFile, requireLocation bool) (Evidence, bool) {
+		for _, doc := range docs {
+			if requireFile && ref.FileName != "" && doc.FileName != ref.FileName {
 				continue
 			}
-			text := maskPersonalData(fieldText(line.Text))
-			if qualityQuoteMatches(text, quote) {
-				return Evidence{AttachmentID: doc.AttachmentID, FileName: doc.FileName,
-					ScopeID: doc.ScopeID, Location: line.Location, Quote: quote, Kind: "text"}, true
+			for _, line := range doc.Lines {
+				if requireLocation && ref.Location != "" && line.Location != ref.Location {
+					continue
+				}
+				text := maskPersonalData(fieldText(line.Text))
+				if qualityQuoteMatches(text, quote) {
+					return Evidence{AttachmentID: doc.AttachmentID, FileName: doc.FileName,
+						ScopeID: doc.ScopeID, Location: line.Location, Quote: quote, Kind: "text"}, true
+				}
 			}
 		}
+		return Evidence{}, false
+	}
+	// 优先使用模型给的文件和位置；模型常把章节位置写成表栏或跨行，逐级放宽但仍要求原文命中。
+	if valid, ok := find(true, true); ok {
+		return valid, true
+	}
+	if valid, ok := find(true, false); ok {
+		return valid, true
+	}
+	if valid, ok := find(false, false); ok {
+		return valid, true
+	}
+	// 引文跨行时按整份原件的连续文字回查，位置落到引用首段。
+	for _, doc := range docs {
+		var text strings.Builder
+		for _, line := range doc.Lines {
+			text.WriteString(maskPersonalData(fieldText(line.Text)))
+			text.WriteByte('\n')
+		}
+		if !qualityQuoteMatches(text.String(), quote) {
+			continue
+		}
+		location := ref.Location
+		if location == "" && len(doc.Lines) != 0 {
+			location = doc.Lines[0].Location
+		}
+		return Evidence{AttachmentID: doc.AttachmentID, FileName: doc.FileName,
+			ScopeID: doc.ScopeID, Location: location, Quote: quote, Kind: "text"}, true
 	}
 	return Evidence{}, false
 }
