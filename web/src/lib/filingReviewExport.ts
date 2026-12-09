@@ -844,6 +844,7 @@ export interface AuditConclusion {
   conclusion: AuditConclusionKind
   reason: string
   conflict?: string
+  blocker?: string
   change?: DesignationChange
   previousConclusion?: string
   evidence: FilingRuleEvidence[]
@@ -854,6 +855,21 @@ export interface AuditConclusion {
 
 export const auditConclusionLabels: Record<AuditConclusionKind, string> = {
   defect: '明确缺陷', pending: '待核实', attention: '建议关注', conflict: '结论冲突',
+}
+
+export const auditBlockerLabels: Record<string, string> = {
+  material: '材料未配对', evidence: '缺证据/位置', manual: '需人工核对', execution: '执行未完成', other: '其他待核',
+}
+
+/** 用途 为历史批次前端回退结论补上待核阻塞类型。 */
+export function auditFindingBlocker(finding: AuditConclusion) {
+  if (finding.blocker) return finding.blocker
+  const text = finding.reason.replace(/\s/gu, '')
+  if (/超时|执行失败|模型未完成|未完成|中断|失败/u.test(text)) return 'execution'
+  if (/暂未确认|双边材料|未提供|未上传|缺少材料|未取得|材料缺失/u.test(text)) return 'material'
+  if (/引用位置|坐标|定位|不可读|无法确认|空白|未填写/u.test(text)) return 'evidence'
+  if (/待人工|请核对|需人工|人工核验|人工复核|待确认/u.test(text)) return 'manual'
+  return 'other'
 }
 
 const auditDomainRules: ReadonlyArray<readonly [string, readonly string[]]> = [
@@ -877,7 +893,7 @@ export function filingAuditConclusions<Row extends ExportRow>(rows: readonly Row
     return summarizeAuditConclusions(coverage.conclusions.map(item => ({
       id: item.id, domain: item.domain, domainLabel: item.domainLabel, title: item.title,
       conclusion: item.conclusion as AuditConclusionKind, reason: item.reason, conflict: item.conflict,
-      change: item.change, previousConclusion: item.previousConclusion, evidence: item.evidence ?? [],
+      blocker: item.blocker, change: item.change, previousConclusion: item.previousConclusion, evidence: item.evidence ?? [],
       sources: item.sources ?? [], ruleIds: item.ruleIds ?? [], quality: Boolean(item.quality),
     })), model.riskCounts.passed, coverage.conclusionDiff)
   }

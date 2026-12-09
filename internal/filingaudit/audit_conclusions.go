@@ -19,6 +19,7 @@ type AuditConclusion struct {
 	PreviousConclusion string     `json:"previousConclusion,omitempty"`
 	Reason             string     `json:"reason"`
 	Conflict           string     `json:"conflict,omitempty"`
+	Blocker            string     `json:"blocker,omitempty"`
 	Evidence           []Evidence `json:"evidence,omitempty"`
 	Sources            []string   `json:"sources,omitempty"`
 	RuleIDs            []string   `json:"ruleIds,omitempty"`
@@ -77,6 +78,9 @@ func BuildAuditConclusions(coverage *Coverage, issues []Issue) []AuditConclusion
 		}
 	}
 	add := func(item AuditConclusion) {
+		if item.Conclusion == "pending" && item.Blocker == "" {
+			item.Blocker = auditConclusionBlocker(item.Reason)
+		}
 		for index := range result {
 			prior := &result[index]
 			if prior.Domain != item.Domain {
@@ -277,4 +281,29 @@ func firstNonEmpty(values ...string) string {
 func auditConclusionQualityID(finding QualityFinding) string {
 	sum := sha256.Sum256([]byte(finding.Category + "\x00" + finding.Message))
 	return "quality:" + hex.EncodeToString(sum[:8])
+}
+
+func auditConclusionBlocker(reason string) string {
+	text := auditConclusionTextKey(reason)
+	switch {
+	case containsAny(text, "超时", "执行失败", "模型未完成", "未完成", "中断", "失败"):
+		return "execution"
+	case containsAny(text, "暂未确认", "双边材料", "未提供", "未上传", "缺少材料", "未取得", "材料缺失"):
+		return "material"
+	case containsAny(text, "引用位置", "坐标", "定位", "不可读", "无法确认", "空白", "未填写"):
+		return "evidence"
+	case containsAny(text, "待人工", "请核对", "需人工", "人工核验", "人工复核", "待确认"):
+		return "manual"
+	default:
+		return "other"
+	}
+}
+
+func containsAny(text string, values ...string) bool {
+	for _, value := range values {
+		if strings.Contains(text, value) {
+			return true
+		}
+	}
+	return false
 }
