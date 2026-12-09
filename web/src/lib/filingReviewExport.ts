@@ -845,6 +845,7 @@ export interface AuditConclusion {
   reason: string
   conflict?: string
   blocker?: string
+  carriedOver?: boolean
   change?: DesignationChange
   previousConclusion?: string
   evidence: FilingRuleEvidence[]
@@ -895,7 +896,8 @@ export function filingAuditConclusions<Row extends ExportRow>(rows: readonly Row
     return summarizeAuditConclusions(coverage.conclusions.map(item => ({
       id: item.id, domain: item.domain, domainLabel: item.domainLabel, title: item.title,
       conclusion: item.conclusion as AuditConclusionKind, reason: item.reason, conflict: item.conflict,
-      blocker: item.blocker, change: item.change, previousConclusion: item.previousConclusion, evidence: item.evidence ?? [],
+      blocker: item.blocker, carriedOver: item.carriedOver, change: item.change,
+      previousConclusion: item.previousConclusion, evidence: item.evidence ?? [],
       sources: item.sources ?? [], ruleIds: item.ruleIds ?? [], quality: Boolean(item.quality),
     })), model.riskCounts.passed, coverage.conclusionDiff)
   }

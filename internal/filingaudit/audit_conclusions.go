@@ -26,6 +26,7 @@ type AuditConclusion struct {
 	CheckKey           string     `json:"checkKey,omitempty"`
 	ScopeKey           string     `json:"scopeKey,omitempty"`
 	Quality            bool       `json:"quality,omitempty"`
+	CarriedOver        bool       `json:"carriedOver,omitempty"`
 }
 
 var auditConclusionRuleTitles = map[string]string{
@@ -98,6 +99,7 @@ func BuildAuditConclusions(coverage *Coverage, issues []Issue) []AuditConclusion
 				prior.ScopeKey = item.ScopeKey
 			}
 			prior.Quality = prior.Quality || item.Quality
+			prior.CarriedOver = prior.CarriedOver || item.CarriedOver
 			for _, source := range item.Sources {
 				if !slices.Contains(prior.Sources, source) {
 					prior.Sources = append(prior.Sources, source)
@@ -179,7 +181,7 @@ func BuildAuditConclusions(coverage *Coverage, issues []Issue) []AuditConclusion
 			}
 			item := AuditConclusion{ID: auditConclusionQualityID(finding), Domain: domain, DomainLabel: label,
 				Title: title, Conclusion: conclusion, Reason: finding.Message, Evidence: finding.Evidence,
-				Sources: []string{"语义质量"}, Quality: true}
+				Sources: []string{"语义质量"}, Quality: true, CarriedOver: finding.CarriedOver}
 			markConflict(&item)
 			add(item)
 		}

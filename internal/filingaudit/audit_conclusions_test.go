@@ -13,10 +13,13 @@ func TestBuildAuditConclusionsMergesSameFact(t *testing.T) {
 	coverage := &Coverage{Subchecks: []AuditSubcheck{{RuleID: "unit_information", Key: "unit_code", Title: "信用代码",
 		Status: "issue_found", Message: "统一社会信用代码与名录不一致。", Evidence: []Evidence{ref}}},
 		Quality: &QualityReview{Status: "complete", Findings: []QualityFinding{{Category: "business_description",
-			Severity: "advisory", Message: "统一社会信用代码与名录不一致。", Evidence: []Evidence{ref}}}}}
+			Severity: "advisory", Message: "统一社会信用代码与名录不一致。", CarriedOver: true, Evidence: []Evidence{ref}}}}}
 	got := BuildAuditConclusions(coverage, []Issue{issue})
 	if len(got) != 1 || got[0].Domain != "unit" || got[0].Conclusion != "defect" || !got[0].Quality {
 		t.Fatalf("同事实应合并为一个单位信息缺陷：%+v", got)
+	}
+	if !got[0].CarriedOver {
+		t.Fatalf("上次确认缺陷应保留 carriedOver：%+v", got[0])
 	}
 	if len(got[0].Sources) != 3 || got[0].Sources[0] != "AI" || got[0].Sources[1] != "子项回执" || got[0].Sources[2] != "语义质量" {
 		t.Fatalf("来源应保留 AI、子项回执和语义质量：%+v", got[0].Sources)

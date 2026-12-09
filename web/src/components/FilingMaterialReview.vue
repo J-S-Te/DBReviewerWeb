@@ -130,6 +130,7 @@ const conclusionReviewFailure = ref('')
 const conclusionReviewLabels = { confirmed: '确认缺陷', dismissed: '不采纳', checked: '已核对' } as const
 const conclusionChangeLabels = { new: '新增', changed: '已变化', existing: '仍存在', fixed: '已修复' } as const
 const conclusionKinds = ['defect', 'pending', 'attention', 'conflict'] as const
+const qualityIncomplete = computed(() => props.coverage?.quality?.status === 'partial')
 
 function conclusionRate(rate?: number) { return Math.round((rate ?? 0) * 100) }
 
@@ -1041,6 +1042,9 @@ onBeforeUnmount(() => {
             </div>
             <span class="muted">已通过 {{ conclusions.passedCount }} 项<template v-if="conclusions.diff"> · 新增 {{ conclusions.diff.new }} · 变化 {{ conclusions.diff.changed }} · 修复 {{ conclusions.diff.fixed }}<template v-if="conclusions.diff.recalls?.all"> · 历史结论召回 {{ conclusionRate(conclusions.diff.recalls.all.rate) }}%（{{ conclusions.diff.recalls.all.matched }}/{{ conclusions.diff.recalls.all.expected }}）</template><template v-else> · 召回基准不足</template></template></span>
           </header>
+          <p v-if="qualityIncomplete" class="form-message warning-message" role="status">
+            语义质量本次未完整完成；已保留上次明确缺陷，当前召回率仅供参考。
+          </p>
           <div class="review-conclusion-counts" aria-label="审核结论统计">
             <span data-conclusion="defect">明确缺陷 {{ conclusions.conclusionCounts.defect }}</span>
             <span data-conclusion="pending">待核实 {{ conclusions.conclusionCounts.pending }}</span>
@@ -1084,6 +1088,7 @@ onBeforeUnmount(() => {
                   <strong>{{ finding.title }}</strong>
                   <span v-if="finding.change" class="review-change-chip">{{ conclusionChangeLabels[finding.change] }}</span>
                   <span v-if="finding.conclusion === 'pending'" class="review-blocker-chip">{{ auditBlockerLabels[auditFindingBlocker(finding)] }}</span>
+                  <span v-if="finding.carriedOver" class="review-change-chip">上次已确认</span>
                   <span v-if="finding.quality" class="review-source-chip">语义质量</span>
                   <span v-for="source in finding.sources.filter(source => source !== '语义质量')" :key="source"
                     class="review-source-chip">{{ source }}</span>
