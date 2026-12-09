@@ -109,6 +109,7 @@ const conclusionReviews = ref<Record<string, FilingConclusionReview>>({})
 const conclusionDrafts = ref<Record<string, { decision: 'confirmed' | 'dismissed' | 'checked'; remark: string; saving: boolean; failure: string }>>({})
 const conclusionReviewFailure = ref('')
 const conclusionReviewLabels = { confirmed: '确认缺陷', dismissed: '不采纳', checked: '已核对' } as const
+const conclusionChangeLabels = { new: '新增', changed: '已变化', existing: '仍存在', fixed: '已修复' } as const
 
 async function loadConclusionReviews() {
   const job = props.jobId
@@ -1017,7 +1018,7 @@ onBeforeUnmount(() => {
               <h4 id="audit-conclusions-title">审核结论</h4>
               <p class="muted">按审核域归并规则、子项、覆盖缺口和语义质量；已通过项默认收起。</p>
             </div>
-            <span class="muted">已通过 {{ conclusions.passedCount }} 项</span>
+            <span class="muted">已通过 {{ conclusions.passedCount }} 项<template v-if="conclusions.diff"> · 新增 {{ conclusions.diff.new }} · 变化 {{ conclusions.diff.changed }} · 修复 {{ conclusions.diff.fixed }}</template></span>
           </header>
           <div class="review-conclusion-counts" aria-label="审核结论统计">
             <span data-conclusion="defect">明确缺陷 {{ conclusions.conclusionCounts.defect }}</span>
@@ -1036,6 +1037,7 @@ onBeforeUnmount(() => {
                     {{ auditConclusionLabels[finding.conclusion] }}
                   </span>
                   <strong>{{ finding.title }}</strong>
+                  <span v-if="finding.change" class="review-change-chip">{{ conclusionChangeLabels[finding.change] }}</span>
                   <span v-if="finding.quality" class="review-source-chip">语义质量</span>
                   <span v-for="source in finding.sources.filter(source => source !== '语义质量')" :key="source"
                     class="review-source-chip">{{ source }}</span>
@@ -1406,6 +1408,7 @@ onBeforeUnmount(() => {
 .review-conclusion-review-record { flex-basis: 100%; margin: 0; color: #315b86; font-size: .8rem; }
 .review-conclusion-evidence { margin-block-start: .4rem; }
 .review-source-chip { padding: .1rem .38rem; border-radius: 4px; color: #315b86; background: #edf4fb; font-size: .75rem; }
+.review-change-chip { padding: .1rem .38rem; border-radius: 4px; color: #7f5319; background: #fdf3da; font-size: .75rem; }
 .review-source-details { margin: .65rem .8rem; }
 .review-source-details > summary { cursor: pointer; color: #315b86; font-weight: 600; }
 .review-quality-list { display: grid; gap: .55rem; margin: .65rem .8rem .8rem; padding: 0; list-style: none; }

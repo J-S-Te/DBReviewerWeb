@@ -154,6 +154,8 @@ export interface FilingAuditConclusion {
   conclusion: string
   reason: string
   conflict?: string
+  change?: 'new' | 'changed' | 'existing' | 'fixed'
+  previousConclusion?: string
   evidence?: FilingRuleEvidence[]
   sources?: string[]
   ruleIds?: string[]
@@ -201,6 +203,8 @@ export interface FilingAuditCoverage {
   subchecks?: FilingAuditSubcheck[]
   quality?: FilingAuditQuality
   conclusions?: FilingAuditConclusion[]
+  fixedConclusions?: FilingAuditConclusion[]
+  conclusionDiff?: { new: number; changed: number; existing: number; fixed: number }
   windowLedger?: FilingWindowCoverage[]
 }
 

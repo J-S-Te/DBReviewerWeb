@@ -835,6 +835,7 @@ function qualityEvidenceOverlap(first: FilingRuleEvidence, second: FilingRuleEvi
 }
 
 export type AuditConclusionKind = 'defect' | 'pending' | 'attention' | 'conflict'
+export type DesignationChange = 'new' | 'changed' | 'existing' | 'fixed'
 export interface AuditConclusion {
   id: string
   domain: string
@@ -843,6 +844,8 @@ export interface AuditConclusion {
   conclusion: AuditConclusionKind
   reason: string
   conflict?: string
+  change?: DesignationChange
+  previousConclusion?: string
   evidence: FilingRuleEvidence[]
   sources: string[]
   ruleIds: string[]
@@ -874,9 +877,9 @@ export function filingAuditConclusions<Row extends ExportRow>(rows: readonly Row
     return summarizeAuditConclusions(coverage.conclusions.map(item => ({
       id: item.id, domain: item.domain, domainLabel: item.domainLabel, title: item.title,
       conclusion: item.conclusion as AuditConclusionKind, reason: item.reason, conflict: item.conflict,
-      evidence: item.evidence ?? [],
+      change: item.change, previousConclusion: item.previousConclusion, evidence: item.evidence ?? [],
       sources: item.sources ?? [], ruleIds: item.ruleIds ?? [], quality: Boolean(item.quality),
-    })), model.riskCounts.passed)
+    })), model.riskCounts.passed, coverage.conclusionDiff)
   }
   const conclusions: AuditConclusion[] = []
   const seen = new Set<string>()
@@ -961,7 +964,7 @@ export function filingAuditConclusions<Row extends ExportRow>(rows: readonly Row
   const order = new Map(auditDomainRules.map(([domain], index) => [domain, index]))
   merged.sort((left, right) => (order.get(left.domain) ?? 99) - (order.get(right.domain) ?? 99) ||
     conclusionRank[left.conclusion] - conclusionRank[right.conclusion])
-  return summarizeAuditConclusions(merged, model.riskCounts.passed)
+  return summarizeAuditConclusions(merged, model.riskCounts.passed, coverage?.conclusionDiff)
 }
 
 const conclusionRank: Record<AuditConclusionKind, number> = { conflict: 0, defect: 1, pending: 2, attention: 3 }
@@ -993,7 +996,8 @@ export function buildAuditConclusionDownload(
     fileName: [...base].slice(0, 58).join('') + '-审核结论.csv' }
 }
 
-function summarizeAuditConclusions(list: AuditConclusion[], passedCount: number) {
+function summarizeAuditConclusions(list: AuditConclusion[], passedCount: number,
+  diff?: { new: number; changed: number; existing: number; fixed: number }) {
   return {
     conclusionList: list,
     conclusionGroups: [...new Map(list.map(item => [item.domain, item.domainLabel]))]
@@ -1003,5 +1007,6 @@ function summarizeAuditConclusions(list: AuditConclusion[], passedCount: number)
       return counts
     }, { defect: 0, pending: 0, attention: 0, conflict: 0 }),
     passedCount,
+    diff,
   }
 }

@@ -10,17 +10,19 @@ import (
 
 // AuditConclusion 保存跨规则、子项、覆盖缺口和质量意见的只读统一结论。
 type AuditConclusion struct {
-	ID          string     `json:"id"`
-	Domain      string     `json:"domain"`
-	DomainLabel string     `json:"domainLabel"`
-	Title       string     `json:"title"`
-	Conclusion  string     `json:"conclusion"`
-	Reason      string     `json:"reason"`
-	Conflict    string     `json:"conflict,omitempty"`
-	Evidence    []Evidence `json:"evidence,omitempty"`
-	Sources     []string   `json:"sources,omitempty"`
-	RuleIDs     []string   `json:"ruleIds,omitempty"`
-	Quality     bool       `json:"quality,omitempty"`
+	ID                 string     `json:"id"`
+	Domain             string     `json:"domain"`
+	DomainLabel        string     `json:"domainLabel"`
+	Title              string     `json:"title"`
+	Conclusion         string     `json:"conclusion"`
+	Change             string     `json:"change,omitempty"`
+	PreviousConclusion string     `json:"previousConclusion,omitempty"`
+	Reason             string     `json:"reason"`
+	Conflict           string     `json:"conflict,omitempty"`
+	Evidence           []Evidence `json:"evidence,omitempty"`
+	Sources            []string   `json:"sources,omitempty"`
+	RuleIDs            []string   `json:"ruleIds,omitempty"`
+	Quality            bool       `json:"quality,omitempty"`
 }
 
 var auditConclusionRuleTitles = map[string]string{

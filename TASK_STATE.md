@@ -1154,3 +1154,4 @@
 - P1：后端统一结论写入 audit_coverage.conclusions，前端优先消费，历史批次回退；全量/竞态/Python/Web 235 通过。
 - P2 冲突检测：同规则/证据的通过回执与问题/质量意见标为结论冲突，保留双方说明；全量/竞态/Python/Web 235 通过。
 - P2 结论级人工复核：新增结论复核表/API/UI，支持确认缺陷、不采纳、已核对和备注。全量/竞态/Python/Web 235 通过。
+- P2 跨批次结论对照：new/changed/existing/fixed，写入 conclusionDiff/fixedConclusions 并在页面标记。全量/竞态/Python/Web 235 通过。
