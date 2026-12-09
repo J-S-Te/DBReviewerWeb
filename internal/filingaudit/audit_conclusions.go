@@ -457,12 +457,16 @@ func hasObjectIdentityConflict(items []AuditConclusion) bool {
 }
 
 func downstreamObjectCheck(item AuditConclusion) bool {
+	if item.CheckKey == "" {
+		// 无检查点的重复缺口可能来自任意域，不能仅凭一句对象描述并入父问题。
+		return false
+	}
 	switch item.CheckKey {
 	case "core_object_name", "core_classifying_unit", "core_classification_date", "core_commission_date", "core_final_level",
 		"filing_interconnection_consistency", "form_report_technology_usage", "filing_report_data_pair":
 		return true
 	}
-	return containsAny(item.Reason, "同一定级对象", "同对象双边原件", "对象归属")
+	return false
 }
 
 func genericPendingTitle(value string) bool {

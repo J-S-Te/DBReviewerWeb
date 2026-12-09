@@ -1014,3 +1014,9 @@
 - carryForwardQualityDefects 不再只在 partial 时执行；quality complete 但上次确认缺陷未复现时，也追加为 severity=review。
 - BuildAuditConclusions 将 review 转成 pending「上次已确认缺陷待复查」，blocker=manual，保留证据和已确认来源；不直接算修复，也不冒充新缺陷。
 - 页面显示“上次已确认”标识。新增回归测试；Go 全量通过。
+
+## 118. 第 81 轮目标补充（对象父问题收窄）
+
+- downstreamObjectCheck 只吸收有明确检查点的 core_* 与三类跨材料检查；无检查点泛化缺口不再并入。
+- 表三矩阵、报告对象名称等独立检查不再被对象父问题吞并；仍保留自身待核。
+- 新增矩阵不并入父问题的回归测试；Go 全量通过。

@@ -183,3 +183,32 @@ func TestDeduplicateConclusionsByCheckKey(t *testing.T) {
 		t.Fatalf("同检查点同证据应去重：%+v", got)
 	}
 }
+
+// TestBuildAuditConclusionsKeepsMatrixOutOfObjectParent 用途 验证表三矩阵检查不被对象父问题吞并。
+func TestBuildAuditConclusionsKeepsMatrixOutOfObjectParent(t *testing.T) {
+	ref := Evidence{AttachmentID: "form", Location: "第 1 段", Quote: "名称"}
+	issues := []Issue{
+		{ID: "name", RuleID: "system_information", Status: "confirmed", Source: "local_rules",
+			Message: "定级对象名称不一致", Evidence: []Evidence{ref}, CheckKey: "report_system_name_consistency"},
+		{ID: "matrix", RuleID: "protection_level", Status: "pending", Source: "coverage",
+			Message: "对象归属待核，需核对矩阵", Evidence: []Evidence{ref}, CheckKey: "compare_business_matrix_selection"},
+		{ID: "core", RuleID: "system_information", Status: "pending", Source: "coverage",
+			Message: "待核实同对象双边原件", Evidence: []Evidence{ref}, CheckKey: "core_object_name"},
+	}
+	got := BuildAuditConclusions(&Coverage{}, issues)
+	parentFound, matrixFound := false, false
+	for _, item := range got {
+		if item.ID == "object-blocked:parent" {
+			parentFound = true
+			if item.RelatedCount != 1 {
+				t.Fatalf("父问题只应包含 core_object_name：%+v", item)
+			}
+		}
+		if item.CheckKey == "compare_business_matrix_selection" {
+			matrixFound = true
+		}
+	}
+	if !parentFound || !matrixFound {
+		t.Fatalf("矩阵检查不应并入对象父问题：%+v", got)
+	}
+}
