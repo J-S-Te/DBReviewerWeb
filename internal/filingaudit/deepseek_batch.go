@@ -891,6 +891,8 @@ func (d *DeepSeek) summarizeReviews(ctx context.Context, files []reviewedDocumen
 	rules, reused := plan.semantic, plan.deterministic
 	ctx = withTerminalSummaryRoute(ctx, plan.dateRoute)
 	rules, reused = settledTerminalRules(ctx, rules, reused)
+	// 本地复用不足以覆盖完整目录时，不能把“无需终审”误判为已完成。
+	rules = completeSummaryRules(rules, reused)
 	var results []Result
 	var err error
 	if len(rules) != 0 {
@@ -1616,4 +1618,20 @@ func preserveReportGradeConflicts(results []Result, files []reviewedDocument) {
 	}
 	confirmed.Status = "fail"
 	results[levelIndex] = confirmed
+}
+
+func completeSummaryRules(rules []Rule, reused []Result) []Rule {
+	if len(rules) != 0 || len(reused) >= len(catalog) {
+		return rules
+	}
+	covered := make(map[string]bool, len(reused))
+	for _, item := range reused {
+		covered[item.RuleID] = true
+	}
+	for _, rule := range catalog {
+		if !covered[rule.ID] {
+			rules = append(rules, rule)
+		}
+	}
+	return rules
 }
