@@ -36,3 +36,25 @@ func TestBuildAuditConclusionsMarksPassConflict(t *testing.T) {
 		t.Fatalf("同证据通过与问题应标为冲突：%+v", got)
 	}
 }
+
+// TestCompareAuditConclusionsClassifiesChanges 用途 验证统一结论跨批次新增、变化、仍存在和已修复。
+func TestCompareAuditConclusionsClassifiesChanges(t *testing.T) {
+	ref := Evidence{AttachmentID: "form", FileName: "备案表.docx", Location: "第 1 段", Quote: "原文"}
+	previous := []AuditConclusion{
+		{Domain: "unit", Reason: "仍然存在", Evidence: []Evidence{ref}, Conclusion: "pending"},
+		{Domain: "unit", Reason: "发生变化", Evidence: []Evidence{{AttachmentID: "form", Location: "第 2 段", Quote: "旧"}}, Conclusion: "pending"},
+		{Domain: "unit", Reason: "已经修复", Evidence: []Evidence{{AttachmentID: "form", Location: "第 3 段", Quote: "修复"}}, Conclusion: "defect"},
+	}
+	current := []AuditConclusion{
+		{Domain: "unit", Reason: "仍然存在", Evidence: []Evidence{ref}, Conclusion: "pending"},
+		{Domain: "unit", Reason: "发生变化", Evidence: []Evidence{{AttachmentID: "form", Location: "第 2 段", Quote: "旧"}}, Conclusion: "defect"},
+		{Domain: "business", Reason: "新增事项", Evidence: []Evidence{{AttachmentID: "form", Location: "第 4 段", Quote: "新"}}, Conclusion: "pending"},
+	}
+	got, fixed, diff := CompareAuditConclusions(current, previous)
+	if len(got) != 3 || len(fixed) != 1 || diff.New != 1 || diff.Changed != 1 || diff.Existing != 1 || diff.Fixed != 1 {
+		t.Fatalf("结论变化统计不符：got=%+v fixed=%+v diff=%+v", got, fixed, diff)
+	}
+	if got[0].Change != "existing" || got[1].Change != "changed" || got[2].Change != "new" || fixed[0].Change != "fixed" {
+		t.Fatalf("结论变化标记不符：%+v", got)
+	}
+}

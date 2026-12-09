@@ -572,6 +572,7 @@ func (s *Service) completePrecheck(ctx context.Context, run *aiExecution, findin
 		status = "failed"
 	}
 	s.verifyBeforePublish(run, status, findings, result)
+	s.attachConclusionDiff(ctx, run, result.coverage)
 	query := `UPDATE filing_prechecks SET status=$3,finished_at=clock_timestamp(),findings=$4,
 		check_results=$5,check_source=$6,check_profile=$7,failure=$8,fallback_reason=$9,unit_fingerprint=$10,
 		stage_durations_ms=$11,audit_coverage=$12,audit_issues=$13,industry_type=$14,result_sha256=$15,
@@ -1148,6 +1149,34 @@ func evaluate(materials []Material) []Finding {
 		results = append(results, result)
 	}
 	return results
+}
+
+// attachConclusionDiff 用途 将本次统一结论与同材料版本上一成功批次对照，记录新增、变化、仍存在和已修复。
+// 参数 ctx、run、coverage 为会话、当前领取凭据和本次覆盖结果。
+// 返回值 无；读取历史失败只记录告警，不影响本次发布。
+func (s *Service) attachConclusionDiff(ctx context.Context, run *aiExecution, coverage *filingaudit.Coverage) {
+	if run == nil || coverage == nil || len(coverage.Conclusions) == 0 {
+		return
+	}
+	var raw []byte
+	err := s.pool.QueryRow(ctx, "SELECT audit_coverage FROM filing_precheck_history WHERE filing_id=$1 AND revision=$2 AND status='succeeded' ORDER BY created_at DESC,id DESC LIMIT 1", run.filing, run.revision).Scan(&raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return
+	}
+	if err != nil || len(raw) == 0 {
+		if err != nil {
+			slog.Warn("统一结论批次对比未完成", "filingId", run.filing, "jobId", run.job, "error", err)
+		}
+		return
+	}
+	var previous filingaudit.Coverage
+	if err := json.Unmarshal(raw, &previous); err != nil || len(previous.Conclusions) == 0 {
+		return
+	}
+	current, fixed, diff := filingaudit.CompareAuditConclusions(coverage.Conclusions, previous.Conclusions)
+	coverage.Conclusions = current
+	coverage.FixedConclusions = fixed
+	coverage.ConclusionDiff = &diff
 }
 
 // setAuditReport 用途 发布已核覆盖、通过规则及从入队到最终落库的实际耗时。

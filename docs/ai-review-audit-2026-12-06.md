@@ -873,3 +873,11 @@
 - 审核结论卡片增加复核选择、备注和保存；已复核记录显示决定、审核人和时间。
 - 历史批次无 conclusions 时不显示复核控件；404 静默处理，不阻断页面。
 - Go 全量/竞态/Python、Web 235 测试/构建通过。
+
+## 98. 第 61 轮目标补充（跨批次结论变化）
+
+- 统一结论新增 change：new / changed / existing / fixed，保留 previousConclusion 和冲突信息。
+- 完成批次时读取同材料版本上一成功批次的 audit_coverage.conclusions，自动对照并写入 conclusionDiff 与 fixedConclusions。
+- 页面结论卡片显示新增、已变化、仍存在；顶部显示新增/变化/修复计数。
+- 历史批次无前一版或旧 conclusions 时跳过，不影响发布。
+- Go 全量/竞态/Python、Web 235 测试/构建通过。
