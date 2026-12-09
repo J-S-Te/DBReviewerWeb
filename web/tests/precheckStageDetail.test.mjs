@@ -166,6 +166,7 @@ test('各时间线节点可展开，逐项只显示服务端归属的请求次�
 
     const aiRow = find(panel, node => node.type === 'li' && readableText(node).includes('系统名称'))
     assert.match(readableText(aiRow), /系统名称.*逐字段审核.*AI.*已发送.*2 次.*call-first.*call-retry/s)
+    assert.ok(find(aiRow, node => node.type === 'button' && readableText(node) === '下载该条记录'), '逐项记录应提供合并下载按钮')
     assert.doesNotMatch(readableText(aiRow), /call-other/)
     assert.ok(find(panel, node => node.type === 'button' && readableText(node) === '下载节点明细'), '阶段明细应提供下载按钮')
     const jump = find(aiRow, node => node.type === 'button' && readableText(node) === 'call-retry')
