@@ -389,17 +389,13 @@ async function reviewIssue(issue: FilingAuditIssue, decision: FilingIssueDecisio
 }
 
 /**
- * 用途 激活某条审核依据，并将相应附件交给原文预览。
+ * 用途 激活某条审核依据并跳转原文，保留右侧批注当前的滚动位置。
  * 参数 rule、index、evidence、issueId 为规则、位置、出处和事项标识，reviewRange 表示查阅线索。
  * 返回值 无。
  */
 async function selectEvidence(rule: string, index: number, evidence: FilingRuleEvidence, issueId?: string, reviewRange = false) {
   selection.value = { rule, index, evidence, issueId }
-  const chosen = selection.value
   await openEvidence(wordEvidenceTarget(evidence, props.attachments, reviewRange))
-  await nextTick()
-  if (selection.value !== chosen) return
-  workspace.value?.querySelector<HTMLElement>('[data-current-citation]')?.scrollIntoView({ block: 'nearest' })
   queueHighlights()
 }
 

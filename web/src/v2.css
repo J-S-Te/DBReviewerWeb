@@ -54,13 +54,37 @@
 .v2-shell.review-shell .workspace-main { height: 100dvh; min-height: 0; overflow: hidden; }
 .v2-shell.review-shell .v2-content { flex: 1; min-height: 0; overflow-y: auto; }
 .v2-shell.review-shell .system-copyright { margin-top: 0; }
-.v2-shell.review-shell .v2-content { display: flex; flex-direction: column; }
-.v2-shell.review-shell .v2-content > .material-review, .v2-shell.review-shell .v2-content .material-review {
-  display: flex; flex: 1; min-height: calc(100dvh - 20rem); flex-direction: column;
+
+@media (min-width: 861px) and (min-height: 560px) {
+  .v2-shell.review-shell .v2-content {
+    display: flex; flex-direction: column; overflow: clip;
+  }
+  .v2-shell.review-shell .v2-content > :not(.material-review) { flex: none; }
+  .v2-shell.review-shell .material-review {
+    display: flex; flex: 1; min-height: 0; flex-direction: column;
+  }
+  .v2-shell.review-shell .review-correction-tools {
+    max-height: 26dvh; overflow-y: auto; overscroll-behavior-y: contain;
+  }
+  .v2-shell.review-shell .review-workspace {
+    flex: 1; min-height: 0; grid-template-rows: minmax(0, 1fr); align-items: stretch;
+  }
+  .v2-shell.review-shell :is(.word-review, .review-comments) {
+    display: flex; min-height: 0; align-self: stretch; flex-direction: column; overflow: clip;
+  }
+  .v2-shell.review-shell :is(.word-review, .review-comments) > :not(.word-review-scroll, .review-conclusions) {
+    flex: none;
+  }
+  .v2-shell.review-shell :is(.word-review-scroll, .review-conclusions) {
+    flex: 1; min-height: 0; max-height: none; overscroll-behavior-y: contain;
+  }
+  .v2-shell.review-shell :is(.word-review-scroll-docx, .word-review-layout) {
+    display: flex; flex-direction: column;
+  }
+  .v2-shell.review-shell :is(.word-review-layout, .filing-word-frame) {
+    flex: 1; min-height: 0; height: auto;
+  }
 }
-.v2-shell.review-shell .material-review > .review-workspace { flex: 1; min-height: 0; }
-.v2-shell.review-shell .review-comments { align-self: stretch; height: 100%; min-height: 0; display: flex; flex-direction: column; }
-.v2-shell.review-shell .review-conclusions { flex: 1; min-height: 0; max-height: none; }
 
 .v2-shell .workspace-main > .v2-content { flex: 1; width: 100%; }
 .v2-sidebar {
