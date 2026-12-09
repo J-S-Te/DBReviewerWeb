@@ -869,6 +869,13 @@ export function filingAuditConclusions<Row extends ExportRow>(rows: readonly Row
   coverage?: FilingAuditCoverage, compact = false,
 ) {
   const model = filingReviewPublication(rows, unassigned, coverage, compact)
+  if (coverage?.conclusions?.length) {
+    return summarizeAuditConclusions(coverage.conclusions.map(item => ({
+      id: item.id, domain: item.domain, domainLabel: item.domainLabel, title: item.title,
+      conclusion: item.conclusion as AuditConclusionKind, reason: item.reason, evidence: item.evidence ?? [],
+      sources: item.sources ?? [], ruleIds: item.ruleIds ?? [], quality: Boolean(item.quality),
+    })), model.riskCounts.passed)
+  }
   const conclusions: AuditConclusion[] = []
   const seen = new Set<string>()
   const add = (finding: AuditConclusion) => {
@@ -952,16 +959,7 @@ export function filingAuditConclusions<Row extends ExportRow>(rows: readonly Row
   const order = new Map(auditDomainRules.map(([domain], index) => [domain, index]))
   merged.sort((left, right) => (order.get(left.domain) ?? 99) - (order.get(right.domain) ?? 99) ||
     conclusionRank[left.conclusion] - conclusionRank[right.conclusion])
-  return {
-    conclusionList: merged,
-    conclusionGroups: [...new Map(merged.map(item => [item.domain, item.domainLabel]))]
-      .map(([domain, domainLabel]) => ({ domain, domainLabel, items: merged.filter(item => item.domain === domain) })),
-    conclusionCounts: merged.reduce((counts, item) => {
-      counts[item.conclusion]++
-      return counts
-    }, { defect: 0, pending: 0, attention: 0, conflict: 0 }),
-    passedCount: model.riskCounts.passed,
-  }
+  return summarizeAuditConclusions(merged, model.riskCounts.passed)
 }
 
 const conclusionRank: Record<AuditConclusionKind, number> = { conflict: 0, defect: 1, pending: 2, attention: 3 }
@@ -991,4 +989,17 @@ export function buildAuditConclusionDownload(
   const base = [context.title, context.scope].filter(Boolean).join('-').replace(/[<>:"/\\|?*\u0000-\u001f]/gu, '-')
   return { text: '\ufeff' + [csvRow(columns), ...rows.map(csvRow)].join('\r\n') + '\r\n',
     fileName: [...base].slice(0, 58).join('') + '-审核结论.csv' }
+}
+
+function summarizeAuditConclusions(list: AuditConclusion[], passedCount: number) {
+  return {
+    conclusionList: list,
+    conclusionGroups: [...new Map(list.map(item => [item.domain, item.domainLabel]))]
+      .map(([domain, domainLabel]) => ({ domain, domainLabel, items: list.filter(item => item.domain === domain) })),
+    conclusionCounts: list.reduce((counts, item) => {
+      counts[item.conclusion]++
+      return counts
+    }, { defect: 0, pending: 0, attention: 0, conflict: 0 }),
+    passedCount,
+  }
 }
