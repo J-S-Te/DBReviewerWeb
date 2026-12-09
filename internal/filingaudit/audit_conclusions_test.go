@@ -108,7 +108,7 @@ func TestBuildAuditConclusionsDoesNotConflictAcrossScopes(t *testing.T) {
 // TestAuditConclusionBlocker 用途 验证待核原因分为材料、证据、人工和执行四类。
 func TestAuditConclusionBlocker(t *testing.T) {
 	cases := map[string]string{
-		"暂未确认同一定级对象的双边材料": "material",
+		"暂未确认同一定级对象的双边材料": "object",
 		"请核对原件中本项的实填内容":   "manual",
 		"目前无法确认引用位置或坐标":   "evidence",
 		"模型执行超时，未完成":      "execution",

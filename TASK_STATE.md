@@ -1166,3 +1166,4 @@
 - 材料审阅增加最小高度兜底，防止 flex 未传递时工作区提前结束。Web 235 测试/构建通过。
 - 待核分组：material/evidence/manual/execution/other，页面按原因筛选并显示数量。Go 全量/Web 235 通过。
 - 召回低定位为匹配口径而非解析/截断：无 length，改按 checkKey+scope 优先匹配。Go 全量通过。
+- 待核新增 object 归因，对象名称冲突不再算材料缺失；material 10/evidence22/manual31/other15 已归因。全量/Web 235 通过。
