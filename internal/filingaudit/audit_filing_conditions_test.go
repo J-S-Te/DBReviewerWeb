@@ -101,6 +101,11 @@ func TestBlankMonthlyGrowthIsIssueFound(t *testing.T) {
 	xml.WriteString("</w:tbl></w:body></w:document>")
 	doc := parseSyntheticFilingDocx(t, xml.String())
 	plan := PlanAuditSubchecks([]Document{doc}, Unit{})
+	for _, item := range plan {
+		if item.Key == "filing_form_branch_personal_count" {
+			t.Logf("PERSONAL COUNT: %#v", item)
+		}
+	}
 	at := slices.IndexFunc(plan, func(check AuditSubcheck) bool {
 		return check.Key == "filing_form_branch_monthly_growth"
 	})
@@ -113,5 +118,24 @@ func TestBlankMonthlyGrowthIsIssueFound(t *testing.T) {
 	}
 	if len(check.Evidence) == 0 {
 		t.Fatal("缺项回执应保留标签位置")
+	}
+}
+
+// TestBlankPersonalCountIsIssueFound 用途 验证 GB/TB 容量已填但未勾选万条时仍判个人信息条数缺项。
+func TestBlankPersonalCountIsIssueFound(t *testing.T) {
+	var xml strings.Builder
+	xml.WriteString(`<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>`)
+	xml.WriteString(`<w:p><w:r><w:t>表六（1/3）数据摸底调查表</w:t></w:r></w:p><w:tbl>`)
+	writeObjectFieldRows(&xml, [][]string{
+		{"06 个人信息涉及情况", "☑3涉及一般个人信息 □4不涉及"},
+		{"07 数据总量", "☑_ _GB/___3__TB（根据数据量级在适合的量级处填写） □___万条（若为个人信息，填写该数据涉及的个人信息条数）"},
+	})
+	xml.WriteString(`</w:tbl></w:body></w:document>`)
+	doc := parseSyntheticFilingDocx(t, xml.String())
+	plan := PlanAuditSubchecks([]Document{doc}, Unit{})
+	if !slices.ContainsFunc(plan, func(item AuditSubcheck) bool {
+		return item.Key == "filing_form_branch_personal_count" && item.Status == "issue_found"
+	}) {
+		t.Fatalf("未勾选万条应判个人信息条数缺项：%+v", plan)
 	}
 }
