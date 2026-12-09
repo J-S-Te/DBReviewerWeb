@@ -160,6 +160,25 @@ export interface FilingAuditConclusion {
   quality?: boolean
 }
 
+export interface FilingConclusionReview {
+  conclusionId: string
+  decision: 'confirmed' | 'dismissed' | 'checked'
+  remark: string
+  version: number
+  reviewer: string
+  reviewedAt: string
+}
+
+export interface FilingConclusionReviewItem extends FilingAuditConclusion {
+  review?: FilingConclusionReview
+}
+
+export interface FilingConclusionReviewPage {
+  materialRevision: number
+  available: boolean
+  items: FilingConclusionReviewItem[]
+}
+
 export interface FilingAuditCoverage {
   status: 'complete' | 'partial' | 'unknown'
   gaps?: {
