@@ -133,6 +133,7 @@ const authLayout = computed(() => route.meta.authLayout === true)
 const scopedUnread = ref(0)
 let scopedUnreadRequest: AbortController | undefined
 const fullscreenLayout = computed(() => route.meta.fullscreenLayout === true)
+const reviewLayout = computed(() => route.path.endsWith('/material-review'))
 const regulatoryShell = computed(() => session.value?.roleCode === 'ROLE_SYS_ADMIN' && !fullscreenLayout.value && !authLayout.value)
 const scopedNavigation = {
   institution: {
@@ -339,7 +340,7 @@ onBeforeUnmount(() => {
 <template>
   <RouterView v-if="authLayout || fullscreenLayout" />
   <div v-else-if="scopedAudience && activeScopedNavigation" class="workspace v2-shell role-shell"
-    :class="scopedAudience === 'institution' ? 'assessment-shell' : 'operator-shell'">
+    :class="[scopedAudience === 'institution' ? 'assessment-shell' : 'operator-shell', { 'review-shell': reviewLayout }]">
     <a class="skip-link" href="#scoped-content">跳至主要内容</a>
     <aside id="scoped-sidebar" class="v2-sidebar" :class="{ 'v2-sidebar-open': sidebarOpen }">
       <RouterLink class="v2-brand" :to="scopedHome(scopedAudience)" :aria-label="activeScopedNavigation.name + '工作台'">
@@ -396,7 +397,7 @@ onBeforeUnmount(() => {
       <CopyrightFooter />
     </div>
   </div>
-  <div v-else-if="session" class="workspace v2-shell regulator-shell">
+  <div v-else-if="session" class="workspace v2-shell regulator-shell" :class="{ 'review-shell': reviewLayout }">
     <a class="skip-link" href="#workspace-content">跳至主要内容</a>
     <aside id="v2-sidebar" class="v2-sidebar" :class="{ 'v2-sidebar-open': sidebarOpen }">
       <RouterLink class="v2-brand" :to="session.home" aria-label="网络安全等级保护平台首页">

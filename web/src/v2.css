@@ -50,6 +50,10 @@
   min-height: 100dvh;
 }
 .v2-shell .workspace-main > .system-copyright { margin-top: auto; flex: none; }
+.v2-shell.review-shell { height: 100dvh; min-height: 0; overflow: hidden; }
+.v2-shell.review-shell .workspace-main { height: 100dvh; min-height: 0; overflow: hidden; }
+.v2-shell.review-shell .v2-content { flex: 1; min-height: 0; overflow-y: auto; }
+.v2-shell.review-shell .system-copyright { margin-top: 0; }
 .v2-shell .workspace-main > .v2-content { flex: 1; width: 100%; }
 .v2-sidebar {
   width: var(--sidebar-w); background: var(--rail); color: #c7d4e2; position: fixed; inset: 0 auto 0 0;
