@@ -842,6 +842,7 @@ export interface AuditConclusion {
   title: string
   conclusion: AuditConclusionKind
   reason: string
+  conflict?: string
   evidence: FilingRuleEvidence[]
   sources: string[]
   ruleIds: string[]
@@ -872,7 +873,8 @@ export function filingAuditConclusions<Row extends ExportRow>(rows: readonly Row
   if (coverage?.conclusions?.length) {
     return summarizeAuditConclusions(coverage.conclusions.map(item => ({
       id: item.id, domain: item.domain, domainLabel: item.domainLabel, title: item.title,
-      conclusion: item.conclusion as AuditConclusionKind, reason: item.reason, evidence: item.evidence ?? [],
+      conclusion: item.conclusion as AuditConclusionKind, reason: item.reason, conflict: item.conflict,
+      evidence: item.evidence ?? [],
       sources: item.sources ?? [], ruleIds: item.ruleIds ?? [], quality: Boolean(item.quality),
     })), model.riskCounts.passed)
   }
@@ -981,7 +983,7 @@ export function buildAuditConclusionDownload(
   const columns = ['备案对象', '批注范围', '材料版本', '审核域', '审核项', '结论', '原因', '来源', '原件出处']
   const rows = result.conclusionList.map(finding => [
     context.title, context.scope, String(context.revision), finding.domainLabel, finding.title,
-    auditConclusionLabels[finding.conclusion], finding.reason, [...new Set(finding.sources)].join(' / '),
+    auditConclusionLabels[finding.conclusion], [finding.reason, finding.conflict].filter(Boolean).join('；'), [...new Set(finding.sources)].join(' / '),
     finding.evidence.map(evidence => formatCitation({ evidence })).join('\n'),
   ])
   rows.push([context.title, context.scope, String(context.revision), '全部', '已通过项',

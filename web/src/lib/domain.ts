@@ -153,6 +153,7 @@ export interface FilingAuditConclusion {
   title: string
   conclusion: string
   reason: string
+  conflict?: string
   evidence?: FilingRuleEvidence[]
   sources?: string[]
   ruleIds?: string[]

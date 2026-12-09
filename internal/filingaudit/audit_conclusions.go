@@ -16,6 +16,7 @@ type AuditConclusion struct {
 	Title       string     `json:"title"`
 	Conclusion  string     `json:"conclusion"`
 	Reason      string     `json:"reason"`
+	Conflict    string     `json:"conflict,omitempty"`
 	Evidence    []Evidence `json:"evidence,omitempty"`
 	Sources     []string   `json:"sources,omitempty"`
 	RuleIDs     []string   `json:"ruleIds,omitempty"`
@@ -41,6 +42,33 @@ func BuildAuditConclusions(coverage *Coverage, issues []Issue) []AuditConclusion
 		return nil
 	}
 	var result []AuditConclusion
+	var passes []AuditConclusion
+	for _, item := range coverage.Subchecks {
+		if item.Status != "checked" {
+			continue
+		}
+		domain, label := auditConclusionDomain(item.RuleID)
+		reason := item.Message
+		if reason == "" {
+			reason = "已核对本检查点"
+		}
+		passes = append(passes, AuditConclusion{Domain: domain, DomainLabel: label, Title: item.Title,
+			Conclusion: "pass", Reason: reason, Evidence: item.Evidence, RuleIDs: []string{item.RuleID}})
+	}
+	markConflict := func(item *AuditConclusion) {
+		for _, pass := range passes {
+			if len(item.Evidence) == 0 || !auditConclusionEvidenceOverlap(item.Evidence, pass.Evidence) {
+				continue
+			}
+			if !item.Quality && !slices.Contains(item.RuleIDs, pass.RuleIDs[0]) {
+				continue
+			}
+			item.Conclusion = "conflict"
+			item.Conflict = "通过记录：" + pass.Reason + "；待处理结论：" + item.Reason
+			item.Sources = append(item.Sources, "通过回执")
+			return
+		}
+	}
 	add := func(item AuditConclusion) {
 		for index := range result {
 			prior := &result[index]
@@ -89,9 +117,11 @@ func BuildAuditConclusions(coverage *Coverage, issues []Issue) []AuditConclusion
 		if title == "" {
 			title = issue.RuleID
 		}
-		add(AuditConclusion{ID: "issue:" + issue.ID, Domain: domain, DomainLabel: label, Title: title,
+		item := AuditConclusion{ID: "issue:" + issue.ID, Domain: domain, DomainLabel: label, Title: title,
 			Conclusion: conclusion, Reason: issue.Message, Evidence: issue.Evidence,
-			Sources: []string{auditConclusionSource(issue.Source)}, RuleIDs: []string{issue.RuleID}})
+			Sources: []string{auditConclusionSource(issue.Source)}, RuleIDs: []string{issue.RuleID}}
+		markConflict(&item)
+		add(item)
 	}
 	for _, item := range coverage.Subchecks {
 		if item.Status == "checked" || item.Status == "not_applicable" {
@@ -106,9 +136,11 @@ func BuildAuditConclusions(coverage *Coverage, issues []Issue) []AuditConclusion
 		if reason == "" {
 			reason = item.Title
 		}
-		add(AuditConclusion{ID: "subcheck:" + item.RuleID + ":" + item.Key + ":" + item.ScopeKey,
+		finding := AuditConclusion{ID: "subcheck:" + item.RuleID + ":" + item.Key + ":" + item.ScopeKey,
 			Domain: domain, DomainLabel: label, Title: item.Title, Conclusion: conclusion,
-			Reason: reason, Evidence: item.Evidence, Sources: []string{"子项回执"}, RuleIDs: []string{item.RuleID}})
+			Reason: reason, Evidence: item.Evidence, Sources: []string{"子项回执"}, RuleIDs: []string{item.RuleID}}
+		markConflict(&finding)
+		add(finding)
 	}
 	for _, gap := range coverage.Gaps {
 		domain, label := auditConclusionDomain(gap.SubcheckRuleID)
@@ -129,9 +161,11 @@ func BuildAuditConclusions(coverage *Coverage, issues []Issue) []AuditConclusion
 			if finding.Severity == "defect" {
 				conclusion = "defect"
 			}
-			add(AuditConclusion{ID: auditConclusionQualityID(finding), Domain: domain, DomainLabel: label,
+			item := AuditConclusion{ID: auditConclusionQualityID(finding), Domain: domain, DomainLabel: label,
 				Title: title, Conclusion: conclusion, Reason: finding.Message, Evidence: finding.Evidence,
-				Sources: []string{"语义质量"}, Quality: true})
+				Sources: []string{"语义质量"}, Quality: true}
+			markConflict(&item)
+			add(item)
 		}
 	}
 	sort.SliceStable(result, func(left, right int) bool {
