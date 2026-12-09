@@ -1170,3 +1170,4 @@
 - 质量四调用并行；partial 时继承上次确认缺陷并标记 carriedOver，页面提示质量不完整。全量/Web 235 通过。
 - 质量按位置匹配；object 13 收敛为父卡片。Go 全量/Web 235 通过。
 - 对象未确认 13 项收敛为父问题，带 relatedCount/blockedChecks；原对象冲突缺陷保留。全量/Web 235 通过。
+- 缺证据按 checkKey 去重；对象父问题标题清理；终审 32KB 提前分片。全量/Web 235 通过。

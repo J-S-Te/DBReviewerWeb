@@ -189,6 +189,7 @@ func BuildAuditConclusions(coverage *Coverage, issues []Issue) []AuditConclusion
 			add(item)
 		}
 	}
+	result = deduplicateConclusionsByCheckKey(result)
 	result = consolidateObjectBlockers(result)
 	sort.SliceStable(result, func(left, right int) bool {
 		if result[left].Domain != result[right].Domain {
@@ -316,6 +317,87 @@ func containsAny(text string, values ...string) bool {
 	return false
 }
 
+func deduplicateConclusionsByCheckKey(items []AuditConclusion) []AuditConclusion {
+	result := make([]AuditConclusion, 0, len(items))
+	for _, item := range items {
+		if item.CheckKey == "" {
+			result = append(result, item)
+			continue
+		}
+		match := -1
+		for index := range result {
+			prior := &result[index]
+			if prior.CheckKey != item.CheckKey {
+				continue
+			}
+			if prior.ScopeKey != "" && item.ScopeKey != "" && prior.ScopeKey != item.ScopeKey {
+				continue
+			}
+			if auditConclusionEvidenceOverlap(item.Evidence, prior.Evidence) || auditConclusionSameLocation(item.Evidence, prior.Evidence) ||
+				len(item.Evidence) == 0 && len(prior.Evidence) == 0 {
+				match = index
+				break
+			}
+		}
+		if match < 0 {
+			result = append(result, item)
+			continue
+		}
+		prior := &result[match]
+		if conclusionRank(item.Conclusion) > conclusionRank(prior.Conclusion) {
+			prior.Conclusion = item.Conclusion
+		}
+		if prior.Blocker == "" {
+			prior.Blocker = item.Blocker
+		}
+		if prior.Reason == "" || len(item.Reason) > len(prior.Reason) {
+			prior.Reason = item.Reason
+		}
+		if len(item.Title) > len(prior.Title) {
+			prior.Title = item.Title
+		}
+		prior.Evidence = appendUniqueEvidence(prior.Evidence, item.Evidence...)
+		for _, source := range item.Sources {
+			if !slices.Contains(prior.Sources, source) {
+				prior.Sources = append(prior.Sources, source)
+			}
+		}
+		for _, rule := range item.RuleIDs {
+			if !slices.Contains(prior.RuleIDs, rule) {
+				prior.RuleIDs = append(prior.RuleIDs, rule)
+			}
+		}
+	}
+	return result
+}
+
+func conclusionRank(value string) int {
+	switch value {
+	case "defect":
+		return 4
+	case "conflict":
+		return 3
+	case "attention":
+		return 2
+	case "pending":
+		return 1
+	default:
+		return 0
+	}
+}
+
+func appendUniqueEvidence(target []Evidence, values ...Evidence) []Evidence {
+	for _, value := range values {
+		found := slices.ContainsFunc(target, func(item Evidence) bool {
+			return item.AttachmentID == value.AttachmentID && item.Location == value.Location && item.Quote == value.Quote
+		})
+		if !found {
+			target = append(target, value)
+		}
+	}
+	return target
+}
+
 func consolidateObjectBlockers(items []AuditConclusion) []AuditConclusion {
 	if !hasObjectIdentityConflict(items) {
 		return items
@@ -333,8 +415,12 @@ func consolidateObjectBlockers(items []AuditConclusion) []AuditConclusion {
 				Sources: []string{"对象配对"}}
 		}
 		parent.RelatedCount++
-		if !slices.Contains(parent.BlockedChecks, item.Title) {
-			parent.BlockedChecks = append(parent.BlockedChecks, item.Title)
+		label := item.Title
+		if label == "" || label == item.DomainLabel || genericPendingTitle(label) {
+			label = item.CheckKey
+		}
+		if label != "" && !slices.Contains(parent.BlockedChecks, label) {
+			parent.BlockedChecks = append(parent.BlockedChecks, label)
 		}
 		parent.Evidence = append(parent.Evidence, item.Evidence...)
 		for _, source := range item.Sources {
@@ -368,4 +454,13 @@ func downstreamObjectCheck(item AuditConclusion) bool {
 		return true
 	}
 	return containsAny(item.Reason, "同一定级对象", "同对象双边原件", "对象归属")
+}
+
+func genericPendingTitle(value string) bool {
+	switch value {
+	case "单位信息", "安全保护等级", "承载数据准确性", "被测对象资产", "业务描述", "系统信息",
+		"定级时间", "表一 02 统一社会信用代码与名录", "报告用章", "定级对象编号":
+		return true
+	}
+	return false
 }

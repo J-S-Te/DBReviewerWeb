@@ -169,3 +169,16 @@ func TestBuildAuditConclusionsConsolidatesObjectBlockers(t *testing.T) {
 		t.Fatalf("对象阻断应收敛为一个父问题：%+v", got)
 	}
 }
+
+// TestDeduplicateConclusionsByCheckKey 用途 验证同一检查点在不同审核域重复出现时只保留一条。
+func TestDeduplicateConclusionsByCheckKey(t *testing.T) {
+	ref := Evidence{AttachmentID: "form", Location: "第 1 段", Quote: "同一原文"}
+	items := []AuditConclusion{
+		{ID: "a", Domain: "system", Title: "单位信息", Conclusion: "pending", CheckKey: "report_data_classification", Evidence: []Evidence{ref}},
+		{ID: "b", Domain: "carried_data", Title: "承载数据准确性", Conclusion: "pending", CheckKey: "report_data_classification", Evidence: []Evidence{ref}},
+	}
+	got := deduplicateConclusionsByCheckKey(items)
+	if len(got) != 1 {
+		t.Fatalf("同检查点同证据应去重：%+v", got)
+	}
+}
