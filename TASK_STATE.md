@@ -1156,3 +1156,4 @@
 - P2 结论级人工复核：新增结论复核表/API/UI，支持确认缺陷、不采纳、已核对和备注。全量/竞态/Python/Web 235 通过。
 - P2 跨批次结论对照：new/changed/existing/fixed，写入 conclusionDiff/fixedConclusions 并在页面标记。全量/竞态/Python/Web 235 通过。
 - 材料审阅只保留审核结论一个列表，移除原始底稿折叠区；结论搜索和标题同步。Web 235 测试/构建通过。
+- 历史缺陷召回率：以上一批缺陷为基准统计本次保留比例，页面显示 M/N；无基准时明确提示。全量/竞态/Python/Web 235 通过。

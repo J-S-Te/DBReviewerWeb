@@ -1026,7 +1026,7 @@ onBeforeUnmount(() => {
               <h4 id="audit-conclusions-title">审核结论</h4>
               <p class="muted">按审核域归并规则、子项、覆盖缺口和语义质量；已通过项默认收起。</p>
             </div>
-            <span class="muted">已通过 {{ conclusions.passedCount }} 项<template v-if="conclusions.diff"> · 新增 {{ conclusions.diff.new }} · 变化 {{ conclusions.diff.changed }} · 修复 {{ conclusions.diff.fixed }}</template></span>
+            <span class="muted">已通过 {{ conclusions.passedCount }} 项<template v-if="conclusions.diff"> · 新增 {{ conclusions.diff.new }} · 变化 {{ conclusions.diff.changed }} · 修复 {{ conclusions.diff.fixed }}<template v-if="conclusions.diff.recallExpected"> · 历史缺陷召回 {{ Math.round((conclusions.diff.recallRate ?? 0) * 100) }}%（{{ conclusions.diff.recallMatched }}/{{ conclusions.diff.recallExpected }}）</template><template v-else> · 召回基准不足</template></template></span>
           </header>
           <div class="review-conclusion-counts" aria-label="审核结论统计">
             <span data-conclusion="defect">明确缺陷 {{ conclusions.conclusionCounts.defect }}</span>
