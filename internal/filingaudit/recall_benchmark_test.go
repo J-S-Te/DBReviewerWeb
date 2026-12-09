@@ -16,7 +16,8 @@ func TestEvaluateConclusionBenchmark(t *testing.T) {
 		{ID: "x", Domain: "unit", CheckKey: "extra", Conclusion: "defect", Evidence: []Evidence{ref}},
 	}
 	report := EvaluateConclusionBenchmark(expected, actual)
-	if report.Matched != 2 || report.Correct != 2 || len(report.Missing) != 1 || len(report.FalsePositive) != 1 {
+	if report.Matched != 2 || report.Correct != 2 || report.Detected != 3 || len(report.Missing) != 0 ||
+		len(report.FalsePositive) != 0 || report.DetectionRecall != 1 {
 		t.Fatalf("召回/误报统计错误：%+v", report)
 	}
 	if report.Recall < 0.66 || report.Recall > 0.67 || report.Precision < 0.66 || report.Precision > 0.67 {
