@@ -6,6 +6,7 @@ import "testing"
 func TestMathPrefilterBaseConflictPrunesAndCounts(t *testing.T) {
 	doc := Document{AttachmentID: "obj-a", FileName: "甲.docx"}
 	extra := []AuditSubcheck{{RuleID: "object_number", Key: "math_entity_object_number", Status: "issue_found",
+		Message:  "表二缺少定级对象编号。",
 		Evidence: []Evidence{{AttachmentID: doc.AttachmentID, FileName: doc.FileName, Location: "表二 02", Quote: "260001"}}}}
 	blocked := ruleDAGBlocked([]Document{doc}, nil, extra)
 	if len(blocked) == 0 {
@@ -26,6 +27,7 @@ func TestRuleDAGBlockedIsObjectScoped(t *testing.T) {
 	a := Document{AttachmentID: "obj-a", FileName: "甲.docx"}
 	b := Document{AttachmentID: "obj-b", FileName: "乙.docx"}
 	plan := []AuditSubcheck{{RuleID: "object_number", Key: "object_number", Status: "issue_found",
+		Message:  "表二缺少定级对象编号。",
 		Evidence: []Evidence{{AttachmentID: a.AttachmentID, FileName: a.FileName, Location: "表二 02", Quote: "260001"}}}}
 	blockedA := ruleDAGBlocked([]Document{a}, nil, plan)
 	if blockedA["system_information"] == "" || blockedA["protection_level"] == "" {
@@ -38,5 +40,37 @@ func TestRuleDAGBlockedIsObjectScoped(t *testing.T) {
 	AttachSkippedRuleExecutions(coverage, blockedA)
 	if coverage.RuleExecutions[0].Status != string(DAGStatusSkipped) {
 		t.Fatalf("跳过规则应写入覆盖执行记录：%+v", coverage.RuleExecutions)
+	}
+}
+
+// TestAuditMatrixKeepsOnlyObjectNumberBlocking 用途 验证名称/等级缺陷不再阻断后续语义包，材料编号仍保留阻断。
+func TestAuditMatrixKeepsOnlyObjectNumberBlocking(t *testing.T) {
+	specs, err := ruleDAGSpecifications()
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocking := make(map[string]bool)
+	for _, spec := range specs {
+		blocking[spec.ID] = spec.Blocking
+	}
+	if !blocking["object_number"] || blocking["system_information"] || blocking["protection_level"] {
+		t.Fatalf("DAG blocking 策略错误：%+v", blocking)
+	}
+}
+
+// TestObjectNumberMismatchDoesNotSkipDownstream 用途 验证名称/编号写错只报缺陷，不阻断后续语义审核。
+func TestObjectNumberMismatchDoesNotSkipDownstream(t *testing.T) {
+	doc := Document{AttachmentID: "obj-a", FileName: "甲.docx"}
+	mismatch := []AuditSubcheck{{RuleID: "object_number", Key: "object_number", Status: "issue_found",
+		Message:  "表二编号与报告编号不一致。",
+		Evidence: []Evidence{{AttachmentID: doc.AttachmentID, Location: "表二 02", Quote: "260001"}}}}
+	if blocked := ruleDAGBlocked([]Document{doc}, nil, mismatch); len(blocked) != 0 {
+		t.Fatalf("编号不一致不应阻断下游：%+v", blocked)
+	}
+	missing := []AuditSubcheck{{RuleID: "object_number", Key: "object_number", Status: "issue_found",
+		Message:  "表二缺少定级对象编号。",
+		Evidence: []Evidence{{AttachmentID: doc.AttachmentID, Location: "表二 02", Quote: ""}}}}
+	if blocked := ruleDAGBlocked([]Document{doc}, nil, missing); len(blocked) == 0 {
+		t.Fatal("材料缺编号时应保留阻断")
 	}
 }

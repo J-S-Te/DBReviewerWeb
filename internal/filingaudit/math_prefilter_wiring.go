@@ -2,6 +2,7 @@ package filingaudit
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"time"
 )
@@ -93,11 +94,9 @@ func BuildMathPrefilter(docs []Document, plan []AuditSubcheck) MathPrefilterResu
 		}
 	}
 	constraints := []TimeConstraint{}
-	if hasTimeNode(nodes, "定级") && hasTimeNode(nodes, "填表") {
-		constraints = append(constraints, TimeConstraint{FromEvent: "定级", ToEvent: "填表", MinDays: 0, MaxDays: 0, RuleDesc: "填表日期应当等于定级日期"})
-	}
 	if hasTimeNode(nodes, "投运") && hasTimeNode(nodes, "填表") {
-		constraints = append(constraints, TimeConstraint{FromEvent: "投运", ToEvent: "填表", MinDays: -36500, MaxDays: 0, RuleDesc: "投运日期不得晚于填表日期"})
+		// Diff = 填表 - 投运，合法范围为 0 到 36500 天。
+		constraints = append(constraints, TimeConstraint{FromEvent: "投运", ToEvent: "填表", MinDays: 0, MaxDays: 36500, RuleDesc: "投运日期不得晚于填表日期"})
 	}
 	if len(nodes) != 0 {
 		for _, issue := range EvaluateTimeGraph(nodes, constraints) {
@@ -133,7 +132,11 @@ func mathSubcheck(issue Issue, ruleID, key string) AuditSubcheck {
 	if len(issue.Evidence) != 0 {
 		target = issue.Evidence[0]
 	}
-	return AuditSubcheck{RuleID: ruleID, Key: key, Title: "本地数学前置核查", Status: "issue_found",
+	status := "issue_found"
+	if issue.Status == "pending" {
+		status = "insufficient_evidence"
+	}
+	return AuditSubcheck{RuleID: ruleID, Key: key, Title: "本地数学前置核查", Status: status,
 		Message: issue.Message, Evidence: issue.Evidence, target: target, partial: false}
 }
 
@@ -194,15 +197,28 @@ func mathComplianceIssues(docs []Document, plan []AuditSubcheck) []Issue {
 func mathMatrixIssues(docs []Document) []Issue {
 	var issues []Issue
 	for _, doc := range docs {
-		level := mathDeclaredLevel(doc)
-		if level == 0 {
+		hasMatrix := slices.ContainsFunc(doc.Lines, func(line Line) bool { return line.Matrix != nil })
+		if !hasMatrix {
 			continue
 		}
-		for _, line := range doc.Lines {
-			if line.Matrix == nil {
+		level := mathDeclaredLevel(doc)
+		selected := false
+		for table := 1; table <= 2; table++ {
+			selection := reportGrayMatrixSelection(doc, table)
+			if selection.grade == "" {
 				continue
 			}
-			issues = append(issues, EvaluateGradingMatrix(line.Matrix.X+1, line.Matrix.Y+1, level)...)
+			selected = true
+			if level == 0 {
+				continue
+			}
+			issues = append(issues, EvaluateGradingMatrix(selection.x, selection.y, level)...)
+		}
+		if !selected {
+			issue := mathIssue("math_matrix", "matrix_no_selected_shading", "", "定级矩阵",
+				"未检测到矩阵选中底纹（待人工核验）", nil)
+			issue.Kind, issue.Status, issue.TerminalFinding = "pending", "pending", false
+			issues = append(issues, issue)
 		}
 	}
 	return issues
