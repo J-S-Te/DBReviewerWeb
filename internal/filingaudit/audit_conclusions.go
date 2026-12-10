@@ -50,6 +50,14 @@ func BuildAuditConclusions(coverage *Coverage, issues []Issue) []AuditConclusion
 	if coverage == nil {
 		return nil
 	}
+	// 发布前最后再结清一次：后续的规则执行缺口、窗口缺口可能晚于语义回执生成。
+	removeSemanticPassedFieldPlaceholders(coverage)
+	passed := make(map[semanticPassKey]bool)
+	for _, item := range coverage.Subchecks {
+		if item.Status == "checked" && item.Key != "" {
+			passed[semanticPassKey{item.RuleID, item.Key}] = true
+		}
+	}
 	var result []AuditConclusion
 	var passes []AuditConclusion
 	for _, item := range coverage.Subchecks {
@@ -122,6 +130,9 @@ func BuildAuditConclusions(coverage *Coverage, issues []Issue) []AuditConclusion
 	}
 	for _, issue := range issues {
 		if issue.Status != "confirmed" && issue.Status != "pending" {
+			continue
+		}
+		if issue.Status == "pending" && semanticPlaceholderIssue(issue, passed) {
 			continue
 		}
 		conclusion := "pending"
@@ -361,6 +372,16 @@ func suppressQualityShadowedPending(items []AuditConclusion) []AuditConclusion {
 	})
 }
 
+type semanticPassKey struct{ rule, key string }
+
+func semanticPlaceholderIssue(issue Issue, passed map[semanticPassKey]bool) bool {
+	key := firstNonEmpty(issue.CheckKey, issue.Field)
+	if key == "" || !passed[semanticPassKey{issue.RuleID, key}] {
+		return false
+	}
+	return isFieldReceiptPlaceholder(key, issue.Message) || strings.Contains(issue.Message, "请核对原件是否明确记载本检查项所需内容")
+}
+
 func issueNeedsManual(issue Issue) bool {
 	return issue.Kind == "coverage" ||
 		strings.Contains(issue.Message, fieldRelationUnverifiedMessage) ||
@@ -411,9 +432,6 @@ func consolidateDirectoryUnboundPending(items []AuditConclusion) []AuditConclusi
 		}
 		if target < 0 {
 			target = i
-			continue
-		}
-		if items[target].ScopeKey != "" && item.ScopeKey != "" && items[target].ScopeKey != item.ScopeKey {
 			continue
 		}
 		mergeConclusionFacts(&items[target], item)
