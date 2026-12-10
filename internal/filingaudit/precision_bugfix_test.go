@@ -173,3 +173,49 @@ func TestTargetVisionFailureReasonEntersCoverage(t *testing.T) {
 		t.Fatalf("视觉失败应记录模型和 HTTP 原因：%+v", coverage.Gaps)
 	}
 }
+
+// TestCanonicalConclusionFingerprintMergesGlobalSources 用途 验证同对象同坐标同冲突域只输出一条并合并来源。
+func TestCanonicalConclusionFingerprintMergesGlobalSources(t *testing.T) {
+	refs := []Evidence{{AttachmentID: "report", FileName: "报告.docx", Location: "R03"}}
+	items := []AuditConclusion{
+		{ID: "local", Domain: "business", ScopeKey: "object-1", Conclusion: "pending",
+			Reason: "网络互联情况待核实。", Sources: []string{"覆盖缺口"}, RuleIDs: []string{"business_description"}, Evidence: refs},
+		{ID: "quality", Domain: "business", ScopeKey: "object-1", Conclusion: "attention", Quality: true,
+			Reason: "网络互联情况建议补充说明。", Sources: []string{"语义质量"}, RuleIDs: []string{"business_description"}, Evidence: refs},
+	}
+	got := deduplicateConclusionsByCanonicalFingerprint(items)
+	if len(got) != 1 || got[0].Conclusion != "attention" || len(got[0].Sources) != 2 {
+		t.Fatalf("同指纹结论应合并来源并取更高级别：%+v", got)
+	}
+}
+
+// TestCoverageGapLocksFailToManual 用途 验证执行缺口命中同源缺陷时强制待核。
+func TestCoverageGapLocksFailToManual(t *testing.T) {
+	checks := []Result{{RuleID: "assets", Status: "fail", CheckKeys: []string{"topology_asset_count"},
+		Message:  "拓扑图设备数量不一致。",
+		Evidence: []Evidence{{AttachmentID: "report", Location: "第 10 段", Quote: "拓扑图"}}}}
+	coverage := &Coverage{Gaps: []CoverageGap{{
+		Kind: GapKindVisualUnverified, SubcheckRuleID: "assets", SubcheckKey: "topology_asset_count",
+		Location: "第 10 段"}}}
+	got := EnforceCoverageGapState(checks, coverage)
+	if got[0].Status != "manual" {
+		t.Fatalf("执行缺口命中后不得保持 fail：%+v", got[0])
+	}
+}
+
+// TestInferImageRoleByAdjacentHeading 用途 验证图片角色按相邻标题和表四证明栏路由，不依赖静态白名单。
+func TestInferImageRoleByAdjacentHeading(t *testing.T) {
+	report := Document{Kind: report, Lines: []Line{
+		{Location: "第 10 段", Text: "网络拓扑图"},
+		{Location: "第 11 段", Text: ""},
+	}}
+	if rule, _ := InferImageRole(report, report.Lines[1]); rule != "assets" {
+		t.Fatalf("拓扑标题附近图片应路由为 assets：%q", rule)
+	}
+	form := Document{Kind: form, Lines: []Line{
+		{Location: "表四 云服务客户", Text: "云平台备案证明图片"},
+	}}
+	if rule, technology := InferImageRole(form, form.Lines[0]); rule != "filing_certificate" || technology != "cloud" {
+		t.Fatalf("表四证明图片应路由为 certificate/cloud：%q %q", rule, technology)
+	}
+}

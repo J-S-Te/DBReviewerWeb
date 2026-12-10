@@ -937,6 +937,8 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 		result.coverage = filingaudit.AuditCoverage(coverageDocs, batch,
 			result.checks, complete && result.source == "deepseek")
 		filingaudit.AttachSkippedRuleExecutions(result.coverage, mathResults.BlockedRules)
+		// 执行缺口与证据不足只能进入待核，严禁保持明确缺陷状态。
+		result.checks = filingaudit.EnforceCoverageGapState(result.checks, result.coverage)
 		// 模型明确缺陷即使引文无法精确定位，也必须保留在结果和待核范围中。
 		filingaudit.AttachUnlocatedDefectGaps(result.checks, result.coverage)
 		filingaudit.RecordUnexecutedModelRules(result.coverage, unexecutedModelRules)

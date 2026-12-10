@@ -41,6 +41,9 @@ func readTargetVisionImage(doc filingaudit.Document, line filingaudit.Line, name
 		(line.CertificateTechnology == "cloud" || line.CertificateTechnology == "bigdata") &&
 		line.CertificateSlot != "" && slices.Contains(line.CertificateImages, name):
 		rule, tech = "filing_certificate", line.CertificateTechnology
+	default:
+		// 通用角色路由：不依赖静态 vision_regions，按图片相邻标题判断。
+		rule, tech = filingaudit.InferImageRole(doc, line)
 	}
 	if rule == "" || line.Location == "" {
 		return filingaudit.Image{}, false
