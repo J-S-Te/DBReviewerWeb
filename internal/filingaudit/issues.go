@@ -522,6 +522,9 @@ func issuesForCheck(check Result) []Issue {
 			continue
 		}
 		kind, status := finding.Kind, "pending"
+		if kind == "pending" && IsAdvisoryText(finding.Text) {
+			kind = "advisory"
+		}
 		if kind == "defect" || kind == "cross_defect" {
 			if check.Status == "fail" {
 				status = "confirmed"

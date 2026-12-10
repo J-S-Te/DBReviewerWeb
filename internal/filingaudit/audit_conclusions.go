@@ -125,7 +125,9 @@ func BuildAuditConclusions(coverage *Coverage, issues []Issue) []AuditConclusion
 			continue
 		}
 		conclusion := "pending"
-		if issue.Status == "confirmed" {
+		if issue.Kind == "advisory" {
+			conclusion = "attention"
+		} else if issue.Status == "confirmed" {
 			conclusion = "defect"
 		}
 		domain, label := auditConclusionDomain(issue.RuleID)
@@ -139,7 +141,8 @@ func BuildAuditConclusions(coverage *Coverage, issues []Issue) []AuditConclusion
 		item := AuditConclusion{ID: "issue:" + issue.ID, Domain: domain, DomainLabel: label, Title: title,
 			Conclusion: conclusion, Reason: issue.Message, Evidence: issue.Evidence,
 			Sources: []string{auditConclusionSource(issue.Source)}, RuleIDs: []string{issue.RuleID},
-			CheckKey: firstNonEmpty(issue.CheckKey, issue.Field), ScopeKey: issue.OccurrenceKey}
+			CheckKey: firstNonEmpty(issue.CheckKey, issue.Field), ScopeKey: issue.OccurrenceKey,
+			Quality: issue.Kind == "advisory"}
 		markConflict(&item)
 		add(item)
 	}
@@ -150,6 +153,9 @@ func BuildAuditConclusions(coverage *Coverage, issues []Issue) []AuditConclusion
 		conclusion := "pending"
 		if item.Status == "issue_found" || item.Status == "fail" {
 			conclusion = "defect"
+			if IsAdvisoryText(item.Message) {
+				conclusion = "attention"
+			}
 		}
 		domain, label := auditConclusionDomain(item.RuleID)
 		reason := item.Message

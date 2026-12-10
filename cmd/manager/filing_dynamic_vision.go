@@ -37,7 +37,12 @@ func prepareFilingImageEvidence(ctx context.Context, doc *filingaudit.Document, 
 	if pdf != nil {
 		doc.SealObservations = readFilingSealPages(ctx, pdf, doc.Kind == "filing_form")
 	}
-	if !dynamic || !filingaudit.TargetImagesAuthorized(ctx) {
+	if !dynamic {
+		slog.Info("备案动态视觉跳过", "attachmentId", doc.AttachmentID, "reason", "视觉开关或视觉模型未启用")
+		return
+	}
+	if !filingaudit.TargetImagesAuthorized(ctx) {
+		slog.Info("备案动态视觉跳过", "attachmentId", doc.AttachmentID, "reason", "缺少用户整图外发授权")
 		return
 	}
 	if format == ".docx" {
@@ -46,6 +51,8 @@ func prepareFilingImageEvidence(ctx context.Context, doc *filingaudit.Document, 
 	if len(doc.TargetImages) == 0 && pdf != nil && doc.Kind == "classification_report" {
 		doc.TargetImages = filingTopologyPDFImage(ctx, pdf, format == ".pdf", *doc)
 	}
+	slog.Info("备案动态视觉任务", "attachmentId", doc.AttachmentID, "format", format,
+		"extracted", len(doc.TargetImages), "includeImages", dynamic)
 	var safe []filingaudit.Image
 	for _, candidate := range doc.TargetImages {
 		original := sha256.Sum256(candidate.Data)
@@ -61,6 +68,7 @@ func prepareFilingImageEvidence(ctx context.Context, doc *filingaudit.Document, 
 		safe = append(safe, candidate)
 	}
 	doc.TargetImages = safe
+	slog.Info("备案动态视觉完成", "attachmentId", doc.AttachmentID, "ready", len(safe))
 }
 
 // filingSealPageCandidate 用途 判断 Word 文档是否有明确的用章题签或落款需本机渲染。

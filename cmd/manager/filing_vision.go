@@ -92,6 +92,14 @@ type filingVisualTarget struct {
 	reason   string
 }
 
+// effectiveWordFormat 用途 区分原始附件扩展名与转换后可实际解析的 Word 格式。
+func effectiveWordFormat(format string, converted bool) string {
+	if converted {
+		return ".docx"
+	}
+	return strings.ToLower(format)
+}
+
 // readFilingEvidence 用途为在原件仍打开时按已分类范围补充本机标签和已批准的视觉区域。
 // 参数 ctx、docs、originalLines、name、source、size、model、remaining 为任务、审核范围、
 // 划分前原件锚点、文件名、原件、大小、批准配置和本批 OCR 剩余额度。
@@ -105,16 +113,17 @@ func readFilingEvidence(ctx context.Context, docs []filingaudit.Document, origin
 	original, originalSize, converted := wordtext.OriginalWordSource(source, size)
 	restricted := filingEvidenceNeedsAnchors(docs)
 	format := strings.ToLower(filepath.Ext(name))
+	wordFormat := effectiveWordFormat(format, converted)
 	for index := range docs {
 		doc := &docs[index]
-		if restricted && format == ".docx" {
+		if restricted && wordFormat == ".docx" {
 			if converted {
 				filingaudit.LimitConvertedWordEvidenceToScope(doc.Lines)
 			} else {
 				filingaudit.LimitWordEvidenceToScope(doc.Lines)
 			}
 		}
-		if doc.Kind == "classification_report" && format == ".docx" {
+		if doc.Kind == "classification_report" && wordFormat == ".docx" {
 			doc.LocalTopologyText = readLocalTopologyText(ctx, doc.Lines, source, size, remaining)
 			if converted {
 				doc.VisualGaps = append(doc.VisualGaps, filingaudit.WordTopologyGaps(doc.Lines)...)
@@ -146,10 +155,10 @@ func readFilingEvidence(ctx context.Context, docs []filingaudit.Document, origin
 			recordFilingApprovedRegion(docs, target, image, ok)
 		})
 	if !restricted {
-		prepareFilingImageEvidence(ctx, &docs[0], format, source, size, model.TargetVisionEnabled(), true)
-	} else if format == ".docx" && model.TargetVisionEnabled() {
+		prepareFilingImageEvidence(ctx, &docs[0], wordFormat, source, size, model.TargetVisionEnabled(), true)
+	} else if wordFormat == ".docx" && model.TargetVisionEnabled() {
 		for i := range docs {
-			prepareFilingImageEvidence(ctx, &docs[i], format, source, size, true, false)
+			prepareFilingImageEvidence(ctx, &docs[i], wordFormat, source, size, true, false)
 		}
 	}
 }
