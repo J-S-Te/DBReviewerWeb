@@ -262,6 +262,12 @@ func (d *DeepSeek) planSemanticJobs(object semanticObject, sources []preparedSou
 			if spec.Bundle != bundle || spec.Mode == codeOnly || !semanticApplicable(spec, object, unit) {
 				continue
 			}
+			if spec.Trigger == onSupportPlatform {
+				if check, ok := localSupportSystemCheck(object, spec); ok {
+					job.localChecks = append(job.localChecks, check)
+					continue
+				}
+			}
 			if reason, skipped := blocked[spec.RuleID]; skipped && d.config.EnableMathPrefilter {
 				job.local = append(job.local, semanticReceipt{spec: spec, result: Result{
 					RuleID: spec.RuleID, Status: "manual", CheckKeys: []string{spec.CheckpointID}, structuredOnly: true,
@@ -284,12 +290,6 @@ func (d *DeepSeek) planSemanticJobs(object semanticObject, sources []preparedSou
 			if job.compact {
 				if spec.Trigger == onReportNumber {
 					continue
-				}
-				if spec.Trigger == onSupportPlatform {
-					if check, ok := independentSupportExemption(object, spec); ok {
-						job.localChecks = append(job.localChecks, check)
-						continue
-					}
 				}
 				if spec.CheckpointID == "report_construction_month" && !object.unresolved {
 					reportDoc := object.documents[len(object.documents)-1]

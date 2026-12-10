@@ -36,7 +36,7 @@ var (
 		`(?:开展|进行|发生|存在|实现|已启用)(?:了)?(?:数据交换|数据共享|数据传输|数据同步|数据交互))`)
 )
 
-// planBatchCrossChecks 用途 对每个匹配一份报告的备案对象分别核对两条交叉规则。
+// planBatchCrossChecks 用途 对每个匹配一份报告的备案对象分别核对新技术、移动应用和数据流转。
 // 参数 objects 为能追溯到物理表二、关联表及报告的批次对象。
 // 返回值 独立的对象检查点，未能唯一关联的报告不会形成跨材料结论。
 func planBatchCrossChecks(objects []filingBatchObject) []AuditSubcheck {
@@ -47,6 +47,9 @@ func planBatchCrossChecks(objects []filingBatchObject) []AuditSubcheck {
 		}
 		clauses := batchReportClauses(object.reports[0])
 		plan = append(plan, planBatchNewTechnology(object, clauses), planBatchDataFlow(object, clauses))
+		if check, ok := planBatchMobileApplication(object); ok {
+			plan = append(plan, check)
+		}
 	}
 	return plan
 }

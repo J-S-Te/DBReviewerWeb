@@ -171,6 +171,7 @@ const checkpointLabels: Readonly<Record<string, string>> = {
   filing_form_branch_cloud_deployment_mode: '表四云部署模式',
   filing_form_branch_mobile_adoption: '表四移动互联采用情况',
   filing_form_branch_mobile_application: '表四移动应用',
+  form_report_mobile_application: '表四与报告移动应用或小程序名称',
   filing_form_branch_mobile_wireless_channel: '表四无线传输通道',
   filing_form_branch_mobile_terminal: '表四移动终端',
   filing_form_branch_iot_adoption: '表四物联网采用情况',

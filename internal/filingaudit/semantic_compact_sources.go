@@ -84,6 +84,9 @@ func semanticCrossSectionSource(spec checkpointRegistration, src preparedSource)
 		return (meta.SectionCode == "R04" || meta.SectionCode == "R01" || meta.SectionCode == "R05") &&
 			containsOne(text, []string{"数据安全", "数据管理", "数据保护", "数据处理"}) &&
 			containsOne(text, []string{"负责", "职责", "承担", "责任部门", "主管"})
+	case "report_support_system_levels":
+		return (meta.SectionCode == "R01" || meta.SectionCode == "R02" || meta.SectionCode == "R03") &&
+			supportRoleClaim(text)
 	case "report_business_scale":
 		return meta.SectionCode == "R06" && semanticScaleQuantity.MatchString(text)
 	case "report_system_data_call":
