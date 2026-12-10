@@ -60,9 +60,10 @@ const activeWordLayout = computed(() => showLayout.value && !isPDF.value && !lay
 const targetDocument = computed(() => documents.value.find(document => document.member === member.value))
 const layoutCitation = computed(() => {
   const target = activeTarget.value
-  return target && (target.paragraph || target.quote || target.pictureName || target.wordCell)
+  return target && (target.paragraph || target.quote || target.pictureName || target.wordCell || target.rawWordCell)
     ? { document: targetDocument.value, paragraph: target.paragraph ?? 0, quote: target.quote,
-        pictureName: target.pictureName, wordCell: target.wordCell }
+        pictureName: target.pictureName, wordCell: target.wordCell, rawWordCell: target.rawWordCell,
+        highlightSnippet: target.highlightSnippet }
     : undefined
 })
 const locatedParagraph = computed(() => {

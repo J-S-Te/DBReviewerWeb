@@ -36,34 +36,119 @@ func SectionHeadingLevel(text string) int {
 	return 1 + strings.Count(match[3], ".")
 }
 
-// OrderedEvidence 用途 在证据进入前端序列化前按材料坐标严格去重并排序。
+type evidenceDisplayPosition struct {
+	document                      materialKey
+	location, kind, region, quote string
+	table, row, column            int
+	pdf                           PDFEvidenceAnchor
+}
+
+// DeduplicateAndSortEvidence 用途 以材料身份和原件位置收口并按阅读顺序排列证据。
 // 参数 refs 为当前问题或子项的引文。
-// 返回值 同 DocID+定位只保留一条，不同原件双边证据完整保留。
+// 返回值 同一原始定位仅保留一条，不同单元格或图像区域可逐个打开。
 func DeduplicateAndSortEvidence(refs []Evidence) []Evidence {
-	seen := make(map[string]bool, len(refs))
-	out := make([]Evidence, 0, len(refs))
+	if len(refs) == 0 {
+		return nil
+	}
+	seen := make(map[evidenceDisplayPosition]int, len(refs))
+	unique := make([]Evidence, 0, len(refs))
 	for _, ref := range refs {
-		key := ref.materialKey().attachmentID + ":" + ref.Location
-		if ref.Location == "" {
-			key += ":" + ref.Quote
-		}
-		if seen[key] {
+		position := evidencePosition(ref)
+		if i, found := seen[position]; found {
+			prior := &unique[i]
+			if preferEvidenceDisplay(ref, *prior) {
+				*prior = ref
+			}
 			continue
 		}
-		seen[key] = true
-		out = append(out, ref)
+		seen[position] = len(unique)
+		unique = append(unique, ref)
 	}
-	sort.SliceStable(out, func(i, j int) bool {
-		if out[i].FileName != out[j].FileName {
-			return out[i].FileName < out[j].FileName
+	sort.SliceStable(unique, func(i, j int) bool { return evidenceReadingOrder(unique[i], unique[j]) })
+	return unique
+}
+
+// preferEvidenceDisplay 用途 为同一原始格位选择更可核实且可标黄的展示引用。
+// 参数 candidate、prior 为同一原始位置的两条证据。
+// 返回值 候选应替代当前证据时为真。
+func preferEvidenceDisplay(candidate, prior Evidence) bool {
+	checked, priorChecked := candidate.VerificationStatus == evidenceVerified, prior.VerificationStatus == evidenceVerified
+	if checked != priorChecked {
+		return checked
+	}
+	if (candidate.HighlightSnippet != "") != (prior.HighlightSnippet != "") {
+		return candidate.HighlightSnippet != ""
+	}
+	return evidenceReadingOrder(candidate, prior)
+}
+
+// evidencePosition 用途 使用稳定原件坐标标识一个可独立打开的证据位置。
+// 参数 ref 为已核验的公开引用。
+// 返回值 物理格位优先的去重键，无格位时使用段、页或图像位置。
+func evidencePosition(ref Evidence) evidenceDisplayPosition {
+	key := evidenceDisplayPosition{document: ref.materialKey(), location: ref.Location, kind: ref.Kind,
+		region: ref.VisualRegionID, pdf: ref.PDFAnchor}
+	if ref.Kind == "" || ref.Kind == "text" {
+		key.kind = ""
+		anchor := ref.WordAnchor
+		switch {
+		case anchor.TableIndex > 0 && anchor.RawRow > 0 && anchor.RawCol > 0:
+			key.table, key.row, key.column, key.location = anchor.TableIndex, anchor.RawRow, anchor.RawCol, ""
+		case anchor.Table > 0 && anchor.Row > 0 && anchor.Column > 0:
+			key.table, key.row, key.column, key.location = anchor.Table, anchor.Row, anchor.Column, ""
 		}
-		left, right := paragraphNumber(out[i].Location), paragraphNumber(out[j].Location)
-		if left != right {
-			return left < right
+	}
+	if key.location == "" && key.table == 0 && key.pdf.Page == 0 {
+		key.quote = ref.Quote
+	}
+	return key
+}
+
+// evidenceReadingOrder 用途 将备案表依据排在报告对照之前，按各材料的段页顺序排列。
+// 参数 left、right 为准备展示的两个原件引用。
+// 返回值 左侧应排在前面时为真。
+func evidenceReadingOrder(left, right Evidence) bool {
+	if left.AnchorRole != right.AnchorRole {
+		if left.AnchorRole == "source" || right.AnchorRole == "" {
+			return true
 		}
-		return out[i].Location < out[j].Location
-	})
-	return out
+		if right.AnchorRole == "source" || left.AnchorRole == "" {
+			return false
+		}
+	}
+	if left.FileName != right.FileName {
+		return left.FileName < right.FileName
+	}
+	if left.AttachmentID != right.AttachmentID {
+		return left.AttachmentID < right.AttachmentID
+	}
+	if a, b := evidenceReadingPosition(left), evidenceReadingPosition(right); a != b {
+		return a < b
+	}
+	if left.Location != right.Location {
+		return left.Location < right.Location
+	}
+	a, b := left.PDFAnchor.Normalized.BBox, right.PDFAnchor.Normalized.BBox
+	if a[0] != b[0] {
+		return a[0] < b[0]
+	}
+	return a[1] < b[1]
+}
+
+// evidenceReadingPosition 用途 取得可按数值比较的原件段号或页码。
+// 参数 ref 为一个原件引用。
+// 返回值 从一开始的段页位置，未定位时为零。
+func evidenceReadingPosition(ref Evidence) int {
+	if ref.WordAnchor.Paragraph > 0 {
+		return ref.WordAnchor.Paragraph
+	}
+	if ref.PDFAnchor.Page > 0 {
+		return ref.PDFAnchor.Page
+	}
+	if paragraph := paragraphNumber(ref.Location); paragraph > 0 {
+		return paragraph
+	}
+	return evidencePageNumber(ref.Location)
 }
 
 // RollDownSectionTitle 用途 标题证据自动下钻到同章节正文，空白章节停止不越界。
@@ -145,6 +230,7 @@ func (locator *evidenceLocator) rollAndFallback(ref Evidence) (Evidence, bool) {
 			if next == 0 {
 				ref.Location = doc.ordered[i].location
 				ref.Quote = evidenceQuote(fieldText(text))
+				ref.HighlightSnippet = ""
 				if cell, ok := doc.cellAt[ref.Location]; ok {
 					ref.WordAnchor = cell
 				}
@@ -169,6 +255,7 @@ func (locator *evidenceLocator) rollAndFallback(ref Evidence) (Evidence, bool) {
 		return ref, false
 	}
 	ref.Location = best
+	ref.HighlightSnippet = ""
 	if cell, ok := doc.cellAt[best]; ok {
 		ref.WordAnchor = cell
 	}

@@ -83,14 +83,19 @@ type Evidence struct {
 	WordAnchor         WordEvidenceAnchor `json:"wordAnchor,omitzero"`
 	PDFAnchor          PDFEvidenceAnchor  `json:"pdfAnchor,omitzero"`
 	VerificationStatus string             `json:"verificationStatus,omitempty"`
+	HighlightSnippet   string             `json:"highlightSnippet,omitempty"`
+	AnchorRole         string             `json:"anchorRole,omitempty"`
 }
 
-// WordEvidenceAnchor 标记 Word 原件段落及可用的物理单元格坐标。
+// WordEvidenceAnchor 保留 Word 原件段落、展开后的业务格位和未展开的原始单元格。
 type WordEvidenceAnchor struct {
-	Paragraph int `json:"paragraph"`
-	Table     int `json:"table,omitempty"`
-	Row       int `json:"row,omitempty"`
-	Column    int `json:"column,omitempty"`
+	Paragraph  int `json:"paragraph"`
+	Table      int `json:"table,omitempty"`
+	Row        int `json:"row,omitempty"`
+	Column     int `json:"column,omitempty"`
+	TableIndex int `json:"tableIndex,omitempty"`
+	RawRow     int `json:"rawRow,omitempty"`
+	RawCol     int `json:"rawCol,omitempty"`
 }
 
 // PDFEvidenceAnchor 是同版本原件的物理页和 PDF 用户坐标矩形。
@@ -151,6 +156,7 @@ func redactEvidence(ref Evidence) Evidence {
 	ref.FileName = maskPersonalData(ref.FileName)
 	ref.Location = maskPersonalData(ref.Location)
 	ref.Quote = maskPersonalData(ref.Quote)
+	ref.HighlightSnippet = maskPersonalData(ref.HighlightSnippet)
 	return ref
 }
 

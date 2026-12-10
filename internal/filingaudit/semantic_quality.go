@@ -247,12 +247,16 @@ func validateQualityResponse(raw []byte, docs []Document, allowed map[string]boo
 			strings.Contains(strings.ToLower(rawFinding.Severity), "defect") {
 			severity = "defect"
 		}
+		wrong := strings.TrimSpace(rawFinding.Wrong)
 		evidence := make([]Evidence, 0, len(rawFinding.Evidence))
 		for _, ref := range rawFinding.Evidence {
 			if strings.TrimSpace(ref.Location) == "文件名" {
 				continue
 			}
 			if valid, ok := bindQualityEvidence(ref, docs, kind); ok {
+				if kind == "typo" || kind == "spelling_error" {
+					valid.HighlightSnippet = qualityWrongHighlight(valid.Quote, wrong)
+				}
 				evidence = append(evidence, valid)
 			}
 		}
@@ -262,7 +266,7 @@ func validateQualityResponse(raw []byte, docs []Document, allowed map[string]boo
 		}
 		out.Findings = append(out.Findings, QualityFinding{
 			Category: category, Type: kind, Severity: severity,
-			Message: message, Wrong: strings.TrimSpace(rawFinding.Wrong), Correct: strings.TrimSpace(rawFinding.Correct),
+			Message: message, Wrong: wrong, Correct: strings.TrimSpace(rawFinding.Correct),
 			Alternative: strings.TrimSpace(rawFinding.Alternative),
 			Location:    strings.TrimSpace(rawFinding.Location), Evidence: evidence,
 		})

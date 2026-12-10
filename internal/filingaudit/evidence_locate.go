@@ -37,6 +37,7 @@ type evidenceDocumentText struct {
 	locations map[string][]string
 	wordCells map[WordEvidenceAnchor][]string
 	cellAt    map[string]WordEvidenceAnchor
+	wordAt    map[string]WordEvidenceAnchor
 	// rowCells 保存同一物理表行的单元格顺序，用于回查跨列的表格引文。
 	rowCells map[string][]WordEvidenceAnchor
 }
@@ -103,6 +104,7 @@ func indexEvidenceDocumentText(doc Document) *evidenceDocumentText {
 		locations: make(map[string][]string),
 		wordCells: make(map[WordEvidenceAnchor][]string),
 		cellAt:    make(map[string]WordEvidenceAnchor),
+		wordAt:    make(map[string]WordEvidenceAnchor),
 		rowCells:  make(map[string][]WordEvidenceAnchor),
 	}
 	for _, line := range doc.Lines {
@@ -112,7 +114,11 @@ func indexEvidenceDocumentText(doc Document) *evidenceDocumentText {
 		}
 		index.ordered = append(index.ordered, orderedEvidenceLine{location: location, text: line.Text})
 		index.locations[location] = append(index.locations[location], line.Text)
-		if cell := line.Structure; (extension == ".docx" || extension == ".doc") && cell != nil &&
+		word := extension == ".docx" || extension == ".doc"
+		if word {
+			index.wordAt[location] = displayWordAnchor(line)
+		}
+		if cell := line.Structure; word && cell != nil &&
 			cell.Table > 0 && cell.Row > 0 && cell.Column > 0 {
 			anchor := WordEvidenceAnchor{Table: cell.Table, Row: cell.Row, Column: cell.Column}
 			index.cellAt[location] = anchor
@@ -165,6 +171,7 @@ func (locator *evidenceLocator) locate(refs []Evidence) []Evidence {
 		}
 		key := redactEvidence(ref)
 		key.WordAnchor = WordEvidenceAnchor{}
+		key.HighlightSnippet, key.AnchorRole = "", ""
 		key.VerificationStatus = ""
 		status, known := locator.statuses[key]
 		if !known {
@@ -174,7 +181,19 @@ func (locator *evidenceLocator) locate(refs []Evidence) []Evidence {
 		if sectionEmpty {
 			status = evidenceUnverifiable
 		}
-		located[i].VerificationStatus = status
+		result := &located[i]
+		result.VerificationStatus = status
+		if doc := locator.documents[key.materialKey()]; doc != nil {
+			if anchor := doc.wordAt[ref.Location]; anchor.Paragraph > 0 {
+				result.WordAnchor = anchor
+				if status == evidenceVerified {
+					result.HighlightSnippet = wordHighlightSnippet(ref, doc.locations[ref.Location])
+					if result.HighlightSnippet == "" {
+						result.HighlightSnippet = wordHighlightSnippet(ref, doc.wordCells[doc.cellAt[ref.Location]])
+					}
+				}
+			}
+		}
 	}
 	return located
 }

@@ -7,8 +7,9 @@ import (
 
 // Table 保存顶层 Word 表格及其前方最近的非空段落。
 type Table struct {
-	Caption string
-	Rows    [][]TableCell
+	Caption         string
+	Rows            [][]TableCell
+	RepeatedHeaders []bool
 	// Grid 是展开 gridSpan/vMerge 后的矩形逻辑网格，供标签相对定位使用。
 	Grid [][]GridCell
 }
@@ -42,35 +43,43 @@ type TableCell struct {
 }
 
 type tableReader struct {
-	tables []Table
-	table  *Table
-	cell   *TableCell
+	tables     []Table
+	table      *Table
+	cell       *TableCell
+	headerRows []bool
 }
 
 // start 用途 在正文的顶层表格中记录物理单元格及其直接背景色。
 // 参数 node 为当前 XML 元素，state 提供正文层级和已读段落。
 // 返回值 无。
 func (r *tableReader) start(node xml.StartElement, state *paragraphReader) {
-	if !isWordName(node.Name) || state.body == 0 {
+	if !isWordName(node.Name) || len(state.tablePositions) != 1 {
 		return
 	}
-	depth := len(state.stack) - state.body
+	depth := len(state.stack)
+	position := state.tablePositions[0]
 	switch {
-	case depth == 1 && node.Name.Local == "tbl":
+	case depth == position.depth:
 		r.table = &Table{}
+		r.headerRows = nil
 		for i := len(state.paragraphs) - 1; i >= 0; i-- {
 			if state.paragraphs[i] != "" {
 				r.table.Caption = state.paragraphs[i]
 				break
 			}
 		}
-	case r.table != nil && depth == 2 && node.Name.Local == "tr":
+	case r.table != nil && depth == position.rowDepth:
 		r.table.Rows = append(r.table.Rows, nil)
-	case r.table != nil && depth == 3 && node.Name.Local == "tc" && len(r.table.Rows) > 0:
+		r.headerRows = append(r.headerRows, false)
+	case r.table != nil && node.Name.Local == "tblHeader" && depth == position.rowDepth+2 &&
+		state.wordAncestors("trPr", "tr"):
+		value := wordAttribute(node, "val")
+		r.headerRows[len(r.headerRows)-1] = value == "" || value == "1" || value == "on" || value == "true"
+	case r.table != nil && depth == position.cellDepth && len(r.table.Rows) > 0:
 		last := &r.table.Rows[len(r.table.Rows)-1]
 		*last = append(*last, TableCell{Paragraph: len(state.paragraphs), FirstParagraph: len(state.paragraphs), ColumnSpan: 1})
 		r.cell = &(*last)[len(*last)-1]
-	case r.cell != nil && depth == 5:
+	case r.cell != nil && depth == position.cellDepth+2:
 		parent := state.stack[len(state.stack)-2]
 		if isWordName(parent) && parent.Local == "tcPr" {
 			r.cell.captureProperties(node)
@@ -82,12 +91,13 @@ func (r *tableReader) start(node xml.StartElement, state *paragraphReader) {
 // 参数 name 为结束元素，state 提供更新后的 XML 层级和段落。
 // 返回值 无。
 func (r *tableReader) end(name xml.Name, state *paragraphReader) {
-	if r.table == nil || !isWordName(name) {
+	if r.table == nil || !isWordName(name) || len(state.tablePositions) != 1 {
 		return
 	}
-	depth := len(state.stack) + 1 - state.body
+	depth := len(state.stack) + 1
+	position := state.tablePositions[0]
 	switch {
-	case depth == 3 && name.Local == "tc" && r.cell != nil:
+	case depth == position.cellDepth && r.cell != nil:
 		r.cell.End = len(state.paragraphs)
 		paragraphs := state.paragraphs[r.cell.Paragraph:]
 		r.cell.Text = strings.TrimSpace(strings.Join(paragraphs, " "))
@@ -98,7 +108,8 @@ func (r *tableReader) end(name xml.Name, state *paragraphReader) {
 			}
 		}
 		r.cell = nil
-	case depth == 1 && name.Local == "tbl":
+	case depth == position.depth:
+		r.table.RepeatedHeaders = repeatedTableHeaders(r.table.Rows, r.headerRows)
 		r.table.Grid = expandTableGrid(r.table.Rows)
 		r.tables = append(r.tables, *r.table)
 		r.table = nil
