@@ -81,12 +81,15 @@ func BuildAuditConclusions(coverage *Coverage, issues []Issue, docs ...Document)
 	}
 	markConflict := func(item *AuditConclusion) {
 		for _, pass := range passes {
-			if pass.Conclusion != "pass" || item.placeholder || len(item.Evidence) == 0 || !auditConclusionEvidenceOverlap(item.Evidence, pass.Evidence) {
+			if pass.Conclusion != "pass" || item.placeholder || conclusionScopesConflict(*item, pass) ||
+				len(item.Evidence) == 0 || !auditConclusionEvidenceOverlap(item.Evidence, pass.Evidence) {
 				continue
 			}
 			// 只有同一检查点才能判冲突；同一规则下的勾选、说明、数量等是不同事实。
-			if item.CheckKey == "" || pass.CheckKey == "" || item.CheckKey != pass.CheckKey ||
-				item.ScopeKey == "" || pass.ScopeKey == "" || item.ScopeKey != pass.ScopeKey {
+			scope := firstNonEmpty(item.checkpointScope, item.ScopeKey)
+			passScope := firstNonEmpty(pass.checkpointScope, pass.ScopeKey)
+			if item.CheckKey == "" || item.CheckKey != pass.CheckKey || scope == "" || scope != passScope ||
+				auditConclusionRule(*item) != auditConclusionRule(pass) {
 				continue
 			}
 			item.Conclusion = "conflict"
@@ -105,7 +108,8 @@ func BuildAuditConclusions(coverage *Coverage, issues []Issue, docs ...Document)
 		for index := range result {
 			prior := &result[index]
 			// 质量意见只能并入同一个事实。共用位置或一侧缺证据不代表结论相同。
-			if auditConclusionTextKey(prior.Reason) != auditConclusionTextKey(item.Reason) ||
+			if conclusionScopesConflict(*prior, item) ||
+				auditConclusionTextKey(prior.Reason) != auditConclusionTextKey(item.Reason) ||
 				(prior.Domain != item.Domain && !item.Quality && !prior.Quality) {
 				continue
 			}
@@ -406,7 +410,8 @@ func suppressQualityShadowedPending(items []AuditConclusion) []AuditConclusion {
 			return false
 		}
 		return slices.ContainsFunc(quality, func(candidate AuditConclusion) bool {
-			return qualityShadowsCheckpoint(candidate, item)
+			return (item.checkpointScope == "" || item.checkpointScope == candidate.checkpointScope) &&
+				qualityShadowsCheckpoint(candidate, item)
 		})
 	})
 }
@@ -458,7 +463,8 @@ func suppressDefectShadowedPending(items []AuditConclusion, multipleObjects ...b
 			return false
 		}
 		return slices.ContainsFunc(defects, func(defect AuditConclusion) bool {
-			if auditConclusionRule(defect) == "" || auditConclusionRule(defect) != auditConclusionRule(item) {
+			if conclusionScopesConflict(defect, item) || auditConclusionRule(defect) == "" ||
+				auditConclusionRule(defect) != auditConclusionRule(item) {
 				return false
 			}
 			if !auditConclusionSameLocation(defect.Evidence, item.Evidence) &&
@@ -483,7 +489,8 @@ func unlocatedCrossConclusionDuplicate(item AuditConclusion, defects []AuditConc
 	}
 	matched := 0
 	for _, defect := range defects {
-		if defect.CheckKey == item.CheckKey && auditConclusionRule(defect) == auditConclusionRule(item) &&
+		if !conclusionScopesConflict(defect, item) && defect.CheckKey == item.CheckKey &&
+			auditConclusionRule(defect) == auditConclusionRule(item) &&
 			len(defect.Evidence) >= 2 && slices.ContainsFunc(defect.Evidence, func(ref Evidence) bool {
 			return ref.HasDirectQuote() && hasPhysicalReviewLocation(ref) &&
 				slices.ContainsFunc(defect.Evidence, func(other Evidence) bool {
@@ -575,6 +582,9 @@ func qualityShadowsCheckpoint(quality, pending AuditConclusion) bool {
 	}
 }
 
+// deduplicateConclusionsByCheckKey 用途 在同一已登记范围内合并同一检查点的重复结论。
+// 参数 items 为已经绑定原件物理坐标的候选结论。
+// 返回值 保留不同对象及不同检查位置的结论。
 func deduplicateConclusionsByCheckKey(items []AuditConclusion) []AuditConclusion {
 	result := make([]AuditConclusion, 0, len(items))
 	for _, item := range items {
@@ -585,7 +595,7 @@ func deduplicateConclusionsByCheckKey(items []AuditConclusion) []AuditConclusion
 		match := -1
 		for index := range result {
 			prior := &result[index]
-			if prior.CheckKey != item.CheckKey {
+			if prior.CheckKey != item.CheckKey || conclusionScopesConflict(*prior, item) {
 				continue
 			}
 			if prior.ScopeKey != "" && item.ScopeKey != "" && prior.ScopeKey != item.ScopeKey {
@@ -657,7 +667,7 @@ func deduplicateConclusionsByFact(items []AuditConclusion) []AuditConclusion {
 // 参数 prior、item 为按物理出处和规则字段比对的结论。
 // 返回值 允许合并而不改变原文归属时为真。
 func sameConclusionFact(prior, item AuditConclusion) bool {
-	if auditConclusionRule(prior) == "" || auditConclusionRule(item) == "" {
+	if conclusionScopesConflict(prior, item) || auditConclusionRule(prior) == "" || auditConclusionRule(item) == "" {
 		return false
 	}
 	// 报告内部名称和跨材料名称核对只有整组原件出处相同才可能是同一件事。
@@ -670,9 +680,6 @@ func sameConclusionFact(prior, item AuditConclusion) bool {
 		auditConclusionRule(prior) != auditConclusionRule(item) {
 		return sameEvidenceLocationSet(prior.Evidence, item.Evidence) &&
 			auditConclusionReasonsSimilar(prior.Reason, item.Reason)
-	}
-	if prior.checkpointScope != "" && item.checkpointScope != "" && prior.checkpointScope != item.checkpointScope {
-		return false
 	}
 	if auditConclusionCoreField(prior) == "" || auditConclusionCoreField(prior) != auditConclusionCoreField(item) {
 		return false
@@ -822,7 +829,7 @@ func deduplicateConclusionsByCanonicalFingerprint(items []AuditConclusion) []Aud
 // 参数 item 为含检查点、对象范围和证据的发布结论。
 // 返回值 同一检查点物理位置的键，无位置时为空。
 func canonicalConclusionFingerprint(item AuditConclusion) string {
-	object := strings.TrimSpace(item.ScopeKey)
+	object := strings.TrimSpace(firstNonEmpty(item.checkpointScope, item.ScopeKey))
 	locations := make([]string, 0, len(item.Evidence))
 	scopes := make([]string, 0, len(item.Evidence))
 	for _, ref := range item.Evidence {
