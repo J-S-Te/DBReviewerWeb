@@ -88,7 +88,9 @@ func (d *DeepSeek) ReviewQuality(ctx context.Context, docs []Document) (QualityR
 	}
 	results := make([]qualityCallResult, len(tasks))
 	var wait sync.WaitGroup
-	semaphore := make(chan struct{}, min(4, len(tasks)))
+	// 质量审核在语义主审之后执行，此时单案名额已空闲；沿用同一并发槽位，
+	// 避免把多个 14 段批次压成 4 路串行而耗尽 90 秒质量窗口。
+	semaphore := make(chan struct{}, min(max(4, d.semanticSlots()), len(tasks)))
 	for index := range tasks {
 		index := index
 		wait.Add(1)
