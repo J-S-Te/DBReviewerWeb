@@ -9,6 +9,24 @@ import (
 type Table struct {
 	Caption string
 	Rows    [][]TableCell
+	// Grid 是展开 gridSpan/vMerge 后的矩形逻辑网格，供标签相对定位使用。
+	Grid [][]GridCell
+}
+
+// GridCell 保存逻辑网格位置及原物理单元格的文本、底纹和段落定位。
+type GridCell struct {
+	Text           string
+	Shading        string
+	ShadingPattern string
+	Paragraph      int
+	End            int
+	Row            int
+	Column         int
+	RowSpan        int
+	ColumnSpan     int
+	OriginRow      int
+	OriginColumn   int
+	Continuation   bool
 }
 
 // TableCell 保存单元格文字、首个有效段落的零基索引及直接底纹。
@@ -81,9 +99,68 @@ func (r *tableReader) end(name xml.Name, state *paragraphReader) {
 		}
 		r.cell = nil
 	case depth == 1 && name.Local == "tbl":
+		r.table.Grid = expandTableGrid(r.table.Rows)
 		r.tables = append(r.tables, *r.table)
 		r.table = nil
 	}
+}
+
+func expandTableGrid(rows [][]TableCell) [][]GridCell {
+	if len(rows) == 0 {
+		return nil
+	}
+	grid := make([][]GridCell, len(rows))
+	width := 0
+	for rowIndex, row := range rows {
+		col := 0
+		for _, cell := range row {
+			span := max(cell.ColumnSpan, 1)
+			originRow, originCol := rowIndex, col
+			continuation := cell.VerticalMerge == "continue"
+			if continuation && rowIndex > 0 && col < len(grid[rowIndex-1]) {
+				above := grid[rowIndex-1][col]
+				originRow, originCol = above.OriginRow-1, above.OriginColumn-1
+			}
+			if continuation {
+				for offset := 0; offset < span; offset++ {
+					grid[rowIndex] = append(grid[rowIndex], GridCell{Row: rowIndex + 1, Column: col + offset + 1,
+						RowSpan: 1, ColumnSpan: 1, OriginRow: originRow + 1,
+						OriginColumn: originCol + offset + 1, Continuation: true})
+				}
+				col += span
+				continue
+			}
+			for offset := 0; offset < span; offset++ {
+				item := GridCell{Text: cell.Text, Shading: cell.DirectFill, ShadingPattern: cell.ShadingPattern,
+					Paragraph: cell.Paragraph, End: cell.End, Row: rowIndex + 1, Column: col + offset + 1,
+					RowSpan: 1, ColumnSpan: span, OriginRow: rowIndex + 1, OriginColumn: col + 1}
+				if offset != 0 {
+					item.Text, item.Paragraph, item.End = "", 0, 0
+					item.Continuation = true
+				}
+				grid[rowIndex] = append(grid[rowIndex], item)
+			}
+			col += span
+		}
+		width = max(width, len(grid[rowIndex]))
+	}
+	for i := range grid {
+		for len(grid[i]) < width {
+			grid[i] = append(grid[i], GridCell{Row: i + 1, Column: len(grid[i]) + 1, OriginRow: i + 1,
+				OriginColumn: len(grid[i]) + 1, Continuation: true})
+		}
+	}
+	for _, row := range grid {
+		for _, cell := range row {
+			if !cell.Continuation || cell.OriginRow <= 0 || cell.OriginRow > len(grid) ||
+				cell.OriginColumn <= 0 || cell.OriginColumn > len(grid[cell.OriginRow-1]) {
+				continue
+			}
+			origin := &grid[cell.OriginRow-1][cell.OriginColumn-1]
+			origin.RowSpan = max(origin.RowSpan, cell.Row-cell.OriginRow+1)
+		}
+	}
+	return grid
 }
 
 // directCellFill 用途 读取 Word 保存的单元格纯色底纹，使用正文预览所读取的 RGB。
