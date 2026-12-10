@@ -169,7 +169,35 @@ func (d *DeepSeek) assessSemanticObject(ctx context.Context, object semanticObje
 			}
 		}
 	}
+	if d.config.IncludeImages {
+		for _, doc := range object.documents {
+			if len(doc.TargetImages) != 0 && !TargetImagesAuthorized(ctx) {
+				for _, image := range doc.TargetImages {
+					batch.Coverage.recordGap(CoverageGap{AttachmentID: doc.AttachmentID, FileName: doc.FileName,
+						ScopeID: doc.ScopeID, Location: image.Location, Kind: GapKindVisualUnverified,
+						Reason:         "已定位内嵌图像，但本批未获得整图外发授权，未发送视觉模型",
+						SubcheckRuleID: image.RuleID, SubcheckKey: "image_authorization"})
+				}
+			}
+			if len(doc.TargetImages) == 0 {
+				for _, line := range doc.Lines {
+					if len(line.WordImages) != 0 {
+						batch.Coverage.recordGap(CoverageGap{AttachmentID: doc.AttachmentID, FileName: doc.FileName,
+							ScopeID: doc.ScopeID, Location: line.Location, Kind: GapKindVisualUnverified,
+							Reason: "已定位内嵌图片，但未提取到可发送的脱敏图像", SubcheckRuleID: "assets",
+							SubcheckKey: "image_extraction"})
+						break
+					}
+				}
+			}
+		}
+	}
 	vision := d.planTargetVision(ctx, object, sources)
+	if len(vision) > 0 {
+		if err := progress(ObservingImages, nil, 0); err != nil {
+			return nil, err
+		}
+	}
 	if len(vision) == 0 && d.config.IncludeImages && TargetImagesAuthorized(ctx) {
 		slog.Info("备案动态视觉无任务", "objectId", object.id,
 			"reason", "当前对象未提取到拓扑图或表四云证明图")

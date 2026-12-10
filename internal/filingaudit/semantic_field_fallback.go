@@ -16,7 +16,7 @@ func fallbackFieldEvidence(field string, docs []Document) Evidence {
 		}
 		for _, line := range doc.Lines {
 			text := strings.TrimSpace(line.Text)
-			if text == "" || line.Location == "" {
+			if text == "" || line.Location == "" || templateInstructionText(text) {
 				continue
 			}
 			for _, keyword := range keywords {
@@ -28,6 +28,15 @@ func fallbackFieldEvidence(field string, docs []Document) Evidence {
 		}
 	}
 	return Evidence{}
+}
+
+// templateInstructionText 用途 排除模板说明、示例和填报提示，避免把说明段落实填值候选。
+func templateInstructionText(text string) bool {
+	return containsOne(text, []string{
+		"填写说明", "填表说明", "根据数据量级在适合的量级处填写",
+		"模板", "示例", "样例", "请填写", "若为个人信息",
+		"注：", "注:", "请根据", "按照模板", "本栏填写",
+	})
 }
 
 var fallbackFieldKeywords = map[string][]string{

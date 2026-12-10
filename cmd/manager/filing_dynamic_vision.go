@@ -41,9 +41,12 @@ func prepareFilingImageEvidence(ctx context.Context, doc *filingaudit.Document, 
 		slog.Info("备案动态视觉跳过", "attachmentId", doc.AttachmentID, "reason", "视觉开关或视觉模型未启用")
 		return
 	}
-	if !filingaudit.TargetImagesAuthorized(ctx) {
-		slog.Info("备案动态视觉跳过", "attachmentId", doc.AttachmentID, "reason", "缺少用户整图外发授权")
-		return
+	// 先在本机完成图片提取与脱敏，解决预提取阶段尚无用户授权时图片丢失；
+	// 是否外发仍由 runTargetVision 的 TargetImagesAuthorized 严格决定。
+	authorized := filingaudit.TargetImagesAuthorized(ctx)
+	if !authorized {
+		slog.Info("备案动态视觉仅本地提取", "attachmentId", doc.AttachmentID,
+			"reason", "缺少用户整图外发授权，保留本机脱敏结果不发送")
 	}
 	if format == ".docx" {
 		doc.TargetImages = readTargetVisionImages(*doc, source, size)

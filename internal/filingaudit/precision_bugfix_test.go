@@ -219,3 +219,27 @@ func TestInferImageRoleByAdjacentHeading(t *testing.T) {
 		t.Fatalf("表四证明图片应路由为 certificate/cloud：%q %q", rule, technology)
 	}
 }
+
+// TestVisionDiagnosticNamesMissingModel 用途 验证主模型为纯文本且未配置视觉模型时返回明确原因。
+func TestVisionDiagnosticNamesMissingModel(t *testing.T) {
+	model := &DeepSeek{config: defaultDeepSeekConfig(), key: "fixture-key"}
+	if reason := model.VisionDiagnostic(); !strings.Contains(reason, "DEEPSEEK_VISION_MODEL") {
+		t.Fatalf("视觉配置缺失原因不明确：%q", reason)
+	}
+	model.config.VisionModel = "fixture-vision"
+	if reason := model.VisionDiagnostic(); reason != "" {
+		t.Fatalf("已配置视觉模型不应报缺失：%q", reason)
+	}
+}
+
+// TestTemplateInstructionExcludedFromFieldFallback 用途 验证模板填写说明不会被当成实填字段依据。
+func TestTemplateInstructionExcludedFromFieldFallback(t *testing.T) {
+	doc := Document{Kind: report, AttachmentID: "report", FileName: "报告.docx", Lines: []Line{
+		{Location: "第 70 段", Text: "填写说明：根据数据量级在适合的量级处填写。"},
+		{Location: "第 71 段", Text: "定级对象名称：合成系统"},
+	}}
+	ref := fallbackFieldEvidence("report_system_name", []Document{doc})
+	if ref.Location != "第 71 段" {
+		t.Fatalf("模板说明不应作为字段候选：%+v", ref)
+	}
+}

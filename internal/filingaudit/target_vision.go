@@ -59,6 +59,26 @@ func (d *DeepSeek) TargetVisionEnabled() bool {
 		!strings.EqualFold(d.config.VisionModel, "off")
 }
 
+// VisionDiagnostic 用途 给预审流程返回当前图像核验不可用的具体配置原因。
+func (d *DeepSeek) VisionDiagnostic() string {
+	if d == nil {
+		return "视觉模型未配置"
+	}
+	if !d.config.IncludeImages {
+		return "视觉核验未开启（include_images=false）"
+	}
+	if strings.EqualFold(d.config.VisionModel, "off") {
+		return "视觉模型已禁用（vision_model=off）"
+	}
+	if d.key == "" {
+		return "视觉模型 API 密钥未配置"
+	}
+	if d.config.VisionModel == "" && strings.EqualFold(d.config.Model, "deepseek-flash") {
+		return "当前未配置支持图像识别的视觉模型（DEEPSEEK_VISION_MODEL 未设置）"
+	}
+	return ""
+}
+
 // FilingVisionEnabled 用途 报告已批准裁切或目标图的视觉核验开关。
 // 参数 无。
 // 返回值 至少一种备案视觉核验已配置时为真。
