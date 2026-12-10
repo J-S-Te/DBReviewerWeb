@@ -187,6 +187,24 @@ func semanticSameObject(first, second Document) bool {
 	return len(left) == 1 && len(right) == 1 && left[0] == right[0] || semanticSameNamedUnit(first, second)
 }
 
+// semanticSinglePairName 用途 在单位一致时允许同批次单对象的核心系统名高度重合。
+func semanticSinglePairName(first, second Document) bool {
+	leftName, _ := uniqueSemanticCoreValue(first, coreObjectNames(first), dateObjectName)
+	rightName, _ := uniqueSemanticCoreValue(second, coreObjectNames(second), dateObjectName)
+	return leftName != "" && rightName != "" && semanticUnitsCompatible(first, second) &&
+		!internalNameQualifier(rightName) && ObjectNameSimilarity(leftName, rightName) >= 0.65
+}
+
+// semanticUnitsCompatible 用途 单对象兜底时允许一侧单位未解析，但两侧均有值时仍要求一致。
+func semanticUnitsCompatible(first, second Document) bool {
+	left, _ := uniqueSemanticCoreValue(first, unitComparisonReadings(first), unitComparisonNameKey)
+	right, _ := uniqueSemanticCoreValue(second, unitComparisonReadings(second), unitComparisonNameKey)
+	if left == "" || right == "" {
+		return true
+	}
+	return NormalizeObjectCoreName(left) == NormalizeObjectCoreName(right)
+}
+
 // semanticSameNamedUnit 用途 以两侧独立的名称与责任单位确认对象，编号差异留给字段核验。
 // 参数 first、second 为已经按物理范围拆分的双边材料。
 // 返回值 两个身份字段均唯一、有原文锚点且字面一致时为真。

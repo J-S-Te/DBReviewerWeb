@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -85,8 +86,10 @@ func (d *DeepSeek) planTargetVision(ctx context.Context, object semanticObject, 
 			}) {
 				continue // 已批准的静态范围优先，避免同图重复送审。
 			}
-			// 拓扑仅核对可唯一定位的原图，表四证明则可包含同一栏的多页。
-			if image.Topology && len(doc.TargetImages) != 1 {
+			// 拓扑只要求目标图中恰好一张拓扑图；其他表四证明图不应挤掉它。
+			if image.Topology && len(slices.DeleteFunc(slices.Clone(doc.TargetImages), func(item Image) bool {
+				return !item.Topology
+			})) != 1 {
 				continue
 			}
 			if job, ok := prepareTargetVisionJob(doc, image, sources); ok {
@@ -222,21 +225,31 @@ func cloudCertificateTextEvidence(doc Document, refs []Evidence, number string) 
 func (d *DeepSeek) runTargetVision(ctx context.Context, job targetVisionJob, store ReviewCheckpoints) (targetVisionOutcome, error) {
 	if !TargetImagesAuthorized(ctx) || strings.EqualFold(d.config.VisionModel, "off") ||
 		len(job.image.Data) == 0 || len(job.image.Data) > maxVisionImageBytes {
+		slog.Info("目标视觉跳过", "rule", job.image.RuleID, "location", job.image.Location,
+			"authorized", TargetImagesAuthorized(ctx), "visionModel", d.config.VisionModel,
+			"imageBytes", len(job.image.Data))
 		return targetVisionOutcome{}, nil
 	}
 	safe, err := d.sealVisualInput(ctx, job.image)
 	if err != nil {
+		slog.Warn("目标视觉脱敏失败", "rule", job.image.RuleID, "location", job.image.Location, "err", err)
 		return targetVisionOutcome{}, nil
 	}
 	job.image = safe
 	client := *d
 	if d.config.VisionModel != "" {
 		client.config.Model = d.config.VisionModel
+	} else {
+		slog.Info("目标视觉回退主模型", "model", client.config.Model,
+			"reason", "DEEPSEEK_VISION_MODEL 未配置")
 	}
 	wire, err := client.targetVisionWire(job)
 	if err != nil {
 		return targetVisionOutcome{}, err
 	}
+	slog.Info("目标视觉请求构造", "model", client.config.Model, "rule", job.image.RuleID,
+		"location", job.image.Location, "imageBytes", len(job.image.Data), "requestBytes", len(wire),
+		"mime", job.image.MIME)
 	receipt := targetVisionOutcome{}
 	call := withUsageImage(withUsageStage(ctx, ObservingImages), job.image, targetVisionGroup)
 	if client.provider == nil && store != nil {
@@ -251,6 +264,8 @@ func (d *DeepSeek) runTargetVision(ctx context.Context, job targetVisionJob, sto
 	if errors.Is(err, ErrReviewCheckpoint) {
 		return targetVisionOutcome{}, err
 	}
+	slog.Info("目标视觉响应", "model", client.config.Model, "rule", job.image.RuleID,
+		"response", err == nil, "error", err)
 	if err != nil {
 		return targetVisionOutcome{}, nil
 	}

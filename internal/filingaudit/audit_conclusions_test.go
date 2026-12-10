@@ -153,7 +153,7 @@ func TestBuildAuditConclusionsConsolidatesObjectBlockers(t *testing.T) {
 	ref := Evidence{AttachmentID: "form", Location: "第 1 段", Quote: "名称"}
 	issues := []Issue{
 		{ID: "name", RuleID: "system_information", Status: "confirmed", Source: "local_rules",
-			Message: "定级对象名称不一致", Evidence: []Evidence{ref}, CheckKey: "report_system_name_consistency"},
+			Message: "对象未确认：材料未配对", Evidence: []Evidence{ref}, CheckKey: "report_system_name_consistency"},
 		{ID: "obj", RuleID: "system_information", Status: "pending", Source: "coverage",
 			Message: "待核实该字段的同对象双边原件及坐标", Evidence: []Evidence{ref}, CheckKey: "core_object_name"},
 		{ID: "tech", RuleID: "assets", Status: "pending", Source: "coverage",
@@ -189,7 +189,7 @@ func TestBuildAuditConclusionsKeepsMatrixOutOfObjectParent(t *testing.T) {
 	ref := Evidence{AttachmentID: "form", Location: "第 1 段", Quote: "名称"}
 	issues := []Issue{
 		{ID: "name", RuleID: "system_information", Status: "confirmed", Source: "local_rules",
-			Message: "定级对象名称不一致", Evidence: []Evidence{ref}, CheckKey: "report_system_name_consistency"},
+			Message: "对象未确认：材料未配对", Evidence: []Evidence{ref}, CheckKey: "report_system_name_consistency"},
 		{ID: "matrix", RuleID: "protection_level", Status: "pending", Source: "coverage",
 			Message: "对象归属待核，需核对矩阵", Evidence: []Evidence{ref}, CheckKey: "compare_business_matrix_selection"},
 		{ID: "core", RuleID: "system_information", Status: "pending", Source: "coverage",
