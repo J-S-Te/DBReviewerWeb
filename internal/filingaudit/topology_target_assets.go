@@ -10,6 +10,7 @@ const topologyAssetLocationField = "topology_asset_location"
 
 type topologyVisionAsset struct {
 	DeviceID      string     `json:"device_id"`
+	Name          string     `json:"name"`
 	DiagramName   string     `json:"diagram_name"`
 	DiagramQuote  string     `json:"diagram_quote"`
 	DiagramZone   string     `json:"diagram_zone"`
@@ -30,6 +31,15 @@ func targetTopologyAssets(job targetVisionJob, assets []topologyVisionAsset) []A
 	index := indexPreparedSources(job.sources)
 	var checks []AuditSubcheck
 	for _, asset := range assets {
+		if asset.DiagramName == "" {
+			asset.DiagramName = asset.Name
+		}
+		if asset.DiagramQuote == "" {
+			asset.DiagramQuote = asset.DiagramName
+		}
+		if asset.ReportName == "" {
+			asset.ReportName = asset.Name
+		}
 		for _, check := range compareTargetTopologyAsset(job, asset, index) {
 			if !slices.ContainsFunc(checks, func(old AuditSubcheck) bool {
 				return old.Key == check.Key && old.ScopeKey == check.ScopeKey && old.Message == check.Message

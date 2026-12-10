@@ -64,7 +64,6 @@ const checkpointLabels: Readonly<Record<string, string>> = {
   report_network_boundary: '网络边界',
   report_security_measures: '安全防护措施',
   report_equipment_deployment: '设备部署和位置',
-  topology_ocr_labels: '拓扑图与正文的设备及分区名称',
   report_topology_scope: '拓扑图定级范围',
   topology_visual_zones: '拓扑图安全域分区',
   topology_visual_links: '拓扑图设备连线',
