@@ -127,7 +127,8 @@ func BuildAuditConclusions(coverage *Coverage, issues []Issue) []AuditConclusion
 		conclusion := "pending"
 		if issue.Kind == "advisory" {
 			conclusion = "attention"
-		} else if issue.Status == "confirmed" {
+		} else if issue.Status == "confirmed" && issue.Kind != "coverage" &&
+			!issueNeedsManual(issue) {
 			conclusion = "defect"
 		}
 		domain, label := auditConclusionDomain(issue.RuleID)
@@ -205,6 +206,7 @@ func BuildAuditConclusions(coverage *Coverage, issues []Issue) []AuditConclusion
 		}
 	}
 	result = suppressQualityShadowedPending(result)
+	result = suppressDefectShadowedPending(result)
 	result = deduplicateConclusionsByCheckKey(result)
 	result = deduplicateConclusionsByFact(result)
 	result = deduplicateConclusionsByCanonicalFingerprint(result)
@@ -349,13 +351,62 @@ func suppressQualityShadowedPending(items []AuditConclusion) []AuditConclusion {
 		return items
 	}
 	return slices.DeleteFunc(items, func(item AuditConclusion) bool {
-		if item.Conclusion != "pending" || item.Quality || !coveragePendingConclusion(item) {
+		if item.Conclusion != "pending" || item.Quality || !shadowablePending(item) {
 			return false
 		}
 		return slices.ContainsFunc(quality, func(candidate AuditConclusion) bool {
 			return qualityShadowsCheckpoint(candidate, item)
 		})
 	})
+}
+
+func issueNeedsManual(issue Issue) bool {
+	return issue.Kind == "coverage" ||
+		strings.Contains(issue.Message, fieldRelationUnverifiedMessage) ||
+		strings.Contains(issue.Message, unlocatedDefectMessage)
+}
+
+// suppressDefectShadowedPending 用途 同一规则同一原件的确定性缺陷吞并同语义的覆盖/摘要待核。
+// 参数 items 为质量收敛后的统一结论。
+// 返回值 保留缺陷，删除同位置的重复待核。
+func suppressDefectShadowedPending(items []AuditConclusion) []AuditConclusion {
+	var defects []AuditConclusion
+	for _, item := range items {
+		if item.Conclusion == "defect" || item.Conclusion == "conflict" {
+			defects = append(defects, item)
+		}
+	}
+	if len(defects) == 0 {
+		return items
+	}
+	return slices.DeleteFunc(items, func(item AuditConclusion) bool {
+		if item.Conclusion != "pending" || !shadowablePending(item) {
+			return false
+		}
+		return slices.ContainsFunc(defects, func(defect AuditConclusion) bool {
+			if auditConclusionRule(defect) == "" || auditConclusionRule(defect) != auditConclusionRule(item) {
+				return false
+			}
+			if !auditConclusionSameLocation(defect.Evidence, item.Evidence) &&
+				!auditConclusionEvidenceOverlap(defect.Evidence, item.Evidence) {
+				return false
+			}
+			if conclusionConflictDomain(defect) == conclusionConflictDomain(item) {
+				return true
+			}
+			return containsOne(item.Reason, []string{"对象归属", "对象名称", "系统名称", "引文位置待人工核对"})
+		})
+	})
+}
+
+func shadowablePending(item AuditConclusion) bool {
+	if coveragePendingConclusion(item) {
+		return true
+	}
+	if slices.ContainsFunc(item.Sources, func(source string) bool { return source == "摘要" || source == "summary" }) {
+		return len(item.Evidence) == 0 || strings.Contains(item.Reason, "引文位置待人工核对")
+	}
+	return strings.Contains(item.Reason, "引文位置待人工核对")
 }
 
 func coveragePendingConclusion(item AuditConclusion) bool {

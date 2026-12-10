@@ -1,6 +1,7 @@
 package filingaudit
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -241,5 +242,60 @@ func TestTemplateInstructionExcludedFromFieldFallback(t *testing.T) {
 	ref := fallbackFieldEvidence("report_system_name", []Document{doc})
 	if ref.Location != "第 71 段" {
 		t.Fatalf("模板说明不应作为字段候选：%+v", ref)
+	}
+}
+
+// TestCoverageIssueNeverBecomesDefect 用途 验证 summary/coverage 状态即使被上游标为 confirmed 也只能发布待核。
+func TestCoverageIssueNeverBecomesDefect(t *testing.T) {
+	issue := Issue{ID: "coverage", RuleID: "unit_information", Kind: "coverage", Status: "confirmed",
+		Source: "summary", Message: "模型未返回可核验的字段对应关系：表一 01",
+		Evidence: []Evidence{{AttachmentID: "form", Location: "第 70 段", Quote: "填写说明"}}}
+	got := BuildAuditConclusions(&Coverage{}, []Issue{issue})
+	if len(got) != 1 || got[0].Conclusion != "pending" {
+		t.Fatalf("coverage 不得继承 defect：%+v", got)
+	}
+}
+
+// TestQualitySuppressesGhostUnlocatedPending 用途 验证质量意见已有完整引文时删除同域空壳引文待核。
+func TestQualitySuppressesGhostUnlocatedPending(t *testing.T) {
+	items := []AuditConclusion{
+		{ID: "quality", Domain: "system", DomainLabel: "系统信息与定级", Title: "系统描述",
+			Conclusion: "attention", Quality: true, Reason: "错别字。",
+			Evidence: []Evidence{{AttachmentID: "report", Location: "第 9 段", Quote: "业务系统"}},
+			Sources:  []string{"语义质量"}},
+		{ID: "ghost", Domain: "system", DomainLabel: "系统信息与定级", Title: "系统信息",
+			Conclusion: "pending", CheckKey: "core_system_information",
+			Reason: "引文位置待人工核对。", Sources: []string{"摘要"}},
+	}
+	got := suppressQualityShadowedPending(items)
+	if len(got) != 1 || got[0].ID != "quality" {
+		t.Fatalf("质量结论应吞并空壳待核：%+v", got)
+	}
+}
+
+// TestDefectSuppressesSameLocationCoveragePending 用途 验证明确缺陷优先吞并同规则同位置覆盖待核。
+func TestDefectSuppressesSameLocationCoveragePending(t *testing.T) {
+	ref := Evidence{AttachmentID: "form", Location: "表一 01", Quote: "91330000000000000A"}
+	items := []AuditConclusion{
+		{ID: "defect", Domain: "unit", RuleIDs: []string{"unit_information"}, Conclusion: "defect",
+			Reason: "统一社会信用代码与单位名录不一致。", Evidence: []Evidence{ref}},
+		{ID: "pending", Domain: "unit", RuleIDs: []string{"unit_information"}, Conclusion: "pending",
+			Reason: "未找到与实填信用代码完全匹配的有效单位档案。", Sources: []string{"覆盖缺口"}, Evidence: []Evidence{ref}},
+	}
+	got := suppressDefectShadowedPending(items)
+	if len(got) != 1 || got[0].ID != "defect" {
+		t.Fatalf("确定缺陷应吞并同位置待核：%+v", got)
+	}
+}
+
+// TestQualitySourceChunksLimitParagraphs 用途 验证质量长文按段落窗口切分。
+func TestQualitySourceChunksLimitParagraphs(t *testing.T) {
+	lines := make([]Line, 0, 30)
+	for i := 0; i < 30; i++ {
+		lines = append(lines, Line{Location: fmt.Sprintf("第 %d 段", i+1), Text: fmt.Sprintf("第%d段有效实填内容", i+1)})
+	}
+	chunks := qualitySourceChunks([]Document{{Kind: report, FileName: "报告.docx", Lines: lines}}, 14)
+	if len(chunks) != 3 || strings.Count(chunks[0], "\n") != 13 {
+		t.Fatalf("质量正文应切分为 14 段批次：%d", len(chunks))
 	}
 }

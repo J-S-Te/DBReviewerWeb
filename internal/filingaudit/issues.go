@@ -554,7 +554,10 @@ func issuesForCheck(check Result) []Issue {
 	for _, line := range lines {
 		line = strings.TrimSpace(issueNumber.ReplaceAllString(line, ""))
 		key := auditIssueTextKey(line)
-		if line == "" || skipIssueLine(line) || settledFilingCountLine(check.RuleID, line) ||
+		if line == "" || skipIssueLine(line) ||
+			strings.Contains(line, unlocatedDefectMessage) ||
+			strings.Contains(line, fieldRelationUnverifiedMessage) ||
+			settledFilingCountLine(check.RuleID, line) ||
 			slices.ContainsFunc(check.findings, func(finding reviewFinding) bool {
 				original := strings.TrimSuffix(finding.Text, "；"+crossObjectReviewNote)
 				return strings.Contains(line, original) || key == auditIssueTextKey(original)
