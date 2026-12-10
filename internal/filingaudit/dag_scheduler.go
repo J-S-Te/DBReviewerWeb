@@ -47,7 +47,7 @@ type DAGScheduleResult struct {
 	AICalls   int
 }
 
-// DAGScheduler 按 ObjectID 之外的单案规则 DAG 拓扑执行节点。
+// DAGScheduler 按单案规则 DAG 拓扑执行节点。
 // 调度器不直接持有模型客户端；AI 节点只有在实际执行时才会调用 Execute。
 type DAGScheduler struct {
 	nodes          map[string]DAGNode
