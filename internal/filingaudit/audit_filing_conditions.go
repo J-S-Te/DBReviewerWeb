@@ -182,11 +182,14 @@ func checkConditionalFilingPresence(doc Document, table filingSubcheckRows, rule
 	return filingConditionReceipt(doc, table, rule, spec, cell, outcome)
 }
 
-// planNetworkFilingConditions 用途 核对表二的实际网络选型与分系统的条件必填字段。
+// planNetworkFilingConditions 用途 核对表二部署范围、实际网络选型与分系统条件。
 // 参数 doc、table 为原件和当前一张表二。
-// 返回值 只对已经触发的分支登记条件核验。
+// 返回值 当前表已证实的部署范围矛盾及触发的分支核验。
 func planNetworkFilingConditions(doc Document, table filingSubcheckRows) []AuditSubcheck {
 	checks := planFilingServiceQuantities(doc, table)
+	if conflict, found := filingNetworkScopeConflict(doc, table); found {
+		checks = append(checks, conflict)
+	}
 	if cell, found := findFilingConditionCell(table, "网络性质"); found &&
 		selectedFilingConditionOption(cell.value.Text, "互联网") != "" {
 		ref := filingCellEvidence(doc, cell.value)
