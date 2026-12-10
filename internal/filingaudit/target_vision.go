@@ -90,9 +90,6 @@ func (d *DeepSeek) VisionDiagnostic() string {
 		strings.EqualFold(d.config.Model, "deepseek-flash")) {
 		return "当前未配置支持图像识别的视觉模型（DEEPSEEK_VISION_MODEL 未设置）"
 	}
-	if strings.EqualFold(d.config.VisionModel, "deepseek-flash") {
-		return "配置的 deepseek-flash 仅处理文本，请设置支持图像的 DEEPSEEK_VISION_MODEL"
-	}
 	return ""
 }
 

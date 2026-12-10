@@ -14,6 +14,9 @@ const unlocatedDefectMessage = "引文位置待人工核对。"
 // fieldRelationUnverifiedMessage 表示模型没有给出可核验的字段对应关系。
 const fieldRelationUnverifiedMessage = "未返回可核验的字段对应关系"
 
+const unlocatedFieldGapReason = "模型未返回可核验的字段对应关系，需人工核对原件字段。"
+const unlocatedDefectGapReason = "模型明确给出缺陷，但引文未能在原件范围内精确定位，需人工核对。"
+
 // AttachUnlocatedDefectGaps 用途 为保留的模型缺陷补可见的人工定位缺口。
 // 参数 checks、coverage 为已合并规则结果和本次覆盖账本。
 // 返回值 无；只在 coverage 上追加带规则归属的 field_unverified 缺口。
@@ -29,7 +32,7 @@ func AttachUnlocatedDefectGaps(checks []Result, coverage *Coverage) {
 				key = check.CheckKeys[0]
 			}
 			coverage.recordGap(CoverageGap{Kind: GapKindFieldUnverified,
-				Reason:         "模型未返回可核验的字段对应关系，需人工核对原件字段。",
+				Reason:         unlocatedFieldGapReason,
 				SubcheckRuleID: check.RuleID, SubcheckKey: key})
 			continue
 		}
@@ -54,7 +57,7 @@ func AttachUnlocatedDefectGaps(checks []Result, coverage *Coverage) {
 		if len(check.CheckKeys) != 0 {
 			key = check.CheckKeys[0]
 		}
-		coverage.recordGap(CoverageGap{Kind: GapKindFieldUnverified, Reason: "模型明确给出缺陷，但引文未能在原件范围内精确定位，需人工核对。",
+		coverage.recordGap(CoverageGap{Kind: GapKindFieldUnverified, Reason: unlocatedDefectGapReason,
 			SubcheckRuleID: check.RuleID, SubcheckKey: key})
 	}
 }

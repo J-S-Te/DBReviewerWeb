@@ -7,10 +7,12 @@ import (
 )
 
 const mobileApplicationPairKey = "form_report_mobile_application"
+const mobileApplicationValueLabels = filingMobileApplicationLabels + "|APP名称|APP"
 
 var reportMobileApplicationLabel = regexp.MustCompile(
 	`^(?:(?:本|该)(?:系统|定级对象)(?:配套的?|的)?)?(?:移动应用软件(?:或小程序)?|移动应用|小程序|(?i:APP))[ 　]*(?:名称[ 　]*(?:[:：]|为|是)|[:：])[ 　]*(.+)$`)
-var reportContextualMobileName = regexp.MustCompile(`[，,][ 　]*应用名称[ 　]*(?:[:：]|为|是)[ 　]*(.+)$`)
+var reportContextualMobileName = regexp.MustCompile(
+	`[，,][ 　]*(?:应用|移动应用(?:软件(?:或小程序)?)?|小程序|(?i:APP))[ 　]*名称[ 　]*(?:[:：]|为|是)[ 　]*([^，,。；;]+)`)
 var reportMobileApplicationExample = regexp.MustCompile(`例如|比如|诸如|包括但不限于|部分(?:应用|小程序)|(?:等|等多个)(?:应用|小程序)`)
 var reportMobileApplicationQuote = regexp.MustCompile(
 	`(?:[“"「《]([^”"」》]{1,48})[”"」》][ 　]*(?:移动应用软件|移动应用|小程序|(?i:APP))|(?:移动应用软件|移动应用|小程序|(?i:APP))[ 　]*[“"「《]([^”"」》]{1,48})[”"」》])`)
@@ -49,6 +51,7 @@ func mobileApplicationField(doc Document, rows []*filingFormRow) filingBranchInp
 					input = nearby
 				}
 			}
+			break // 右侧带填写前缀的实格是本行的值，不再作为第二个待找字段。
 		}
 	}
 	return input
@@ -75,15 +78,16 @@ func mobileApplicationNearbyValue(doc Document, label Evidence, pureLabel bool) 
 		if text == "" {
 			continue
 		}
-		if branchKnownTechnologyLabel(text) {
+		value := mobileApplicationValueText(text)
+		if value == text && branchKnownTechnologyLabel(text) {
 			break
 		}
-		if strings.Contains(text, "移动应用") || strings.Contains(text, "小程序") {
+		if branchBlank(value) {
 			continue
 		}
 		ref := filingLineEvidence(doc, line, text)
 		ref.WordAnchor, ref.PDFAnchor = originalWordAnchor(line), line.PDFAnchor
-		return filingBranchInput{text: text, known: true, label: label, target: ref, evidence: []Evidence{ref}}
+		return filingBranchInput{text: value, known: true, label: label, target: ref, evidence: []Evidence{ref}}
 	}
 	return filingBranchInput{}
 }
@@ -100,7 +104,7 @@ func mobileApplicationRowValue(doc Document, cells []filingFormCell, label Evide
 		input.text, input.evidence, input.target = "", nil, label
 	}
 	for _, cell := range cells[1:] {
-		if branchKnownTechnologyLabel(cell.Text) {
+		if branchKnownTechnologyLabel(cell.Text) && mobileApplicationValueText(cell.Text) == cell.Text {
 			break
 		}
 		right := mobileApplicationValueInput(doc, cell, label, "")
@@ -128,7 +132,8 @@ func mobileApplicationValueInput(doc Document, cell filingFormCell, label Eviden
 	var values []string
 	input.evidence = nil
 	for _, line := range doc.Lines[cell.Line:cell.End] {
-		value := fieldText(line.Text)
+		quote := fieldText(line.Text)
+		value := mobileApplicationValueText(quote)
 		if line.Location == label.Location {
 			value = inline
 		}
@@ -136,7 +141,7 @@ func mobileApplicationValueInput(doc Document, cell filingFormCell, label Eviden
 			continue
 		}
 		values = append(values, value)
-		ref := filingLineEvidence(doc, line, value)
+		ref := filingLineEvidence(doc, line, quote)
 		ref.WordAnchor, ref.PDFAnchor = originalWordAnchor(line), line.PDFAnchor
 		input.evidence = append(input.evidence, ref)
 	}
@@ -145,6 +150,16 @@ func mobileApplicationValueInput(doc Document, cell filingFormCell, label Eviden
 		input.target = input.evidence[0]
 	}
 	return input
+}
+
+// mobileApplicationValueText 用途 去掉值格中用于引出实际名称的形如“小程序名称：”的题签。
+// 参数 raw 为值格或实填段原文。
+// 返回值 供比对的名称文字。没有已知前缀时保留输入。
+func mobileApplicationValueText(raw string) string {
+	if matched, inline, value := branchLabel(raw, mobileApplicationValueLabels); matched && inline {
+		return value
+	}
+	return raw
 }
 
 // planBatchMobileApplication 用途 按已绑定对象对照表四名称与报告 R02-08 明示的名称。
@@ -232,10 +247,13 @@ func reportMobileApplicationValues(clause string) []string {
 	if !batchTechUse["mobile"].MatchString(clause) {
 		return nil
 	}
-	if match := reportContextualMobileName.FindStringSubmatch(clause); match != nil {
-		return match[1:]
-	}
 	var names []string
+	for _, match := range reportContextualMobileName.FindAllStringSubmatch(clause, -1) {
+		names = append(names, match[1])
+	}
+	if len(names) != 0 {
+		return names
+	}
 	for _, match := range reportMobileApplicationQuote.FindAllStringSubmatch(clause, -1) {
 		names = append(names, match[1]+match[2])
 	}
