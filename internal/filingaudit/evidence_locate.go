@@ -33,6 +33,7 @@ type evidenceLocator struct {
 
 type evidenceDocumentText struct {
 	pdf       bool
+	ordered   []orderedEvidenceLine
 	locations map[string][]string
 	wordCells map[WordEvidenceAnchor][]string
 	cellAt    map[string]WordEvidenceAnchor
@@ -59,12 +60,12 @@ func PublishEvidenceLocations(docs []Document, checks []Result, coverage *Covera
 	locator := newEvidenceLocator(docs)
 	locator.locateResults(checks)
 	for i := range issues {
-		issues[i].Evidence = locator.locate(issues[i].Evidence)
+		issues[i].Evidence = DeduplicateAndSortEvidence(locator.locate(issues[i].Evidence))
 	}
 	if coverage != nil {
 		for i := range coverage.Subchecks {
 			item := &coverage.Subchecks[i]
-			item.Evidence = locator.locate(item.Evidence)
+			item.Evidence = DeduplicateAndSortEvidence(locator.locate(item.Evidence))
 		}
 	}
 	return appendUnlocatedEvidenceIssues(issues, checks), locator.counts()
@@ -109,6 +110,7 @@ func indexEvidenceDocumentText(doc Document) *evidenceDocumentText {
 		if index.pdf {
 			location = normalizedPageLocation(location)
 		}
+		index.ordered = append(index.ordered, orderedEvidenceLine{location: location, text: line.Text})
 		index.locations[location] = append(index.locations[location], line.Text)
 		if cell := line.Structure; (extension == ".docx" || extension == ".doc") && cell != nil &&
 			cell.Table > 0 && cell.Row > 0 && cell.Column > 0 {
@@ -130,7 +132,7 @@ func indexEvidenceDocumentText(doc Document) *evidenceDocumentText {
 func (locator *evidenceLocator) locateResults(checks []Result) {
 	for i := range checks {
 		check := &checks[i]
-		check.Evidence = locator.locate(check.Evidence)
+		check.Evidence = DeduplicateAndSortEvidence(locator.locate(check.Evidence))
 		check.TopologyComparisons = slices.Clone(check.TopologyComparisons)
 		for j := range check.TopologyComparisons {
 			comparison := &check.TopologyComparisons[j]
@@ -155,6 +157,12 @@ func (locator *evidenceLocator) locateResults(checks []Result) {
 func (locator *evidenceLocator) locate(refs []Evidence) []Evidence {
 	located := slices.Clone(refs)
 	for i, ref := range located {
+		sectionEmpty := false
+		if refined, ok := locator.rollAndFallback(ref); ok {
+			located[i] = refined
+			ref = refined
+			sectionEmpty = refined.VerificationStatus == evidenceUnverifiable
+		}
 		key := redactEvidence(ref)
 		key.WordAnchor = WordEvidenceAnchor{}
 		key.VerificationStatus = ""
@@ -162,6 +170,9 @@ func (locator *evidenceLocator) locate(refs []Evidence) []Evidence {
 		if !known {
 			status = locator.verificationStatus(key)
 			locator.statuses[key] = status
+		}
+		if sectionEmpty {
+			status = evidenceUnverifiable
 		}
 		located[i].VerificationStatus = status
 	}
