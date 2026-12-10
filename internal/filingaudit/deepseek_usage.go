@@ -11,6 +11,22 @@ import (
 	"time"
 )
 
+// usageMetricsKey 保存本轮前置剪枝与预筛的累计估算。
+type usageMetricsKey struct{}
+
+// WithUsageMetrics 用途 把本批次的剪枝规则数和预筛节省 Token 注入模型用量记录。
+func WithUsageMetrics(ctx context.Context, prunedRules, savedTokens int64) context.Context {
+	return context.WithValue(ctx, usageMetricsKey{}, [2]int64{prunedRules, savedTokens})
+}
+
+func applyUsageMetrics(ctx context.Context, usage *Usage) {
+	metrics, _ := ctx.Value(usageMetricsKey{}).([2]int64)
+	if usage == nil || metrics == [2]int64{} {
+		return
+	}
+	usage.PrunedRulesCount, usage.SavedTokensEst = metrics[0], metrics[1]
+}
+
 // Usage 保存一次模型 HTTP 调用的状态和可核验计量。
 // Reported 指供应商给出了可信的输入与输出总量，CacheReported 表示缓存细分也可用。
 type Usage struct {

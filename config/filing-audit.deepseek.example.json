@@ -3,7 +3,7 @@
   "semantic_section_bundles": true,
   "max_batch_concurrency": 4,
   "reasoning_effort": "max",
-  "include_images": false,
+  "include_images": true,
   "vision_regions": [],
   "timeout_seconds": 75,
   "max_tokens": 32768,

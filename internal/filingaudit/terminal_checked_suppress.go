@@ -37,7 +37,8 @@ func suppressCheckedPendingIssues(issues []Issue, coverage *Coverage) []Issue {
 		return issues
 	}
 	return slices.DeleteFunc(issues, func(issue Issue) bool {
-		if issue.Status != "pending" || issue.Source == "human" {
+		// 明确缺陷和人工意见永远不能被“已检查”兜底回执吞掉。
+		if issue.Status != "pending" || issue.Source == "human" || issue.Kind == "defect" {
 			return false
 		}
 		topic := pendingIssueTopic(issue)
