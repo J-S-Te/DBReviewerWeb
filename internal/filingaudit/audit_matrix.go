@@ -101,6 +101,26 @@ func parseAuditMatrix(raw []byte) (auditMatrix, error) {
 	return matrix, validateMatrixCheckpoints(matrix)
 }
 
+// ruleDAGSpecification 是调度器使用的规则依赖声明。
+type ruleDAGSpecification struct {
+	ID        string
+	DependsOn []string
+	Blocking  bool
+}
+
+// ruleDAGSpecifications 用途 读取随程序发布的顶层规则依赖图。
+func ruleDAGSpecifications() ([]ruleDAGSpecification, error) {
+	matrix, err := parseAuditMatrix(embeddedAuditMatrix)
+	if err != nil {
+		return nil, err
+	}
+	specs := make([]ruleDAGSpecification, 0, len(matrix.Rules))
+	for _, rule := range matrix.Rules {
+		specs = append(specs, ruleDAGSpecification{ID: rule.ID, DependsOn: rule.DependsOn, Blocking: rule.Blocking})
+	}
+	return specs, nil
+}
+
 // validateRuleDAG 用途 校验顶层规则依赖存在、无自依赖，并在服务启动时拒绝环。
 // 参数 rules 为 YAML 中声明的规则及前置依赖。
 // 返回值 依赖缺失、重复或存在环时的配置错误。

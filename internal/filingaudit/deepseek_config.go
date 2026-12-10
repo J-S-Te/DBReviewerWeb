@@ -331,6 +331,9 @@ func (d *DeepSeek) profileWithRules(rules []Rule) string {
 	return "deepseek-" + hex.EncodeToString(digest[:])
 }
 
+// MathPrefilterEnabled 用途 返回数学前置总开关，供预审服务在模型调用前接线。
+func (d *DeepSeek) MathPrefilterEnabled() bool { return d != nil && d.config.EnableMathPrefilter }
+
 // EvidenceLocationEnabled 用途 报告当前预审是否显式开启终审引文回查。
 // 参数 无。
 // 返回值 启用终审引文标注时为真。

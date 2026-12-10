@@ -879,6 +879,7 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 		}
 		subcheckPlan = append(subcheckPlan, directoryPlan...)
 	}
+	var mathResults filingaudit.MathPrefilterResults
 	defer func() {
 		if resultErr != nil || result.source == "" || result.failure != "" {
 			return
@@ -935,6 +936,7 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 		batch.SubcheckPlan = subcheckPlan
 		result.coverage = filingaudit.AuditCoverage(coverageDocs, batch,
 			result.checks, complete && result.source == "deepseek")
+		filingaudit.AttachSkippedRuleExecutions(result.coverage, mathResults.BlockedRules)
 		// 模型明确缺陷即使引文无法精确定位，也必须保留在结果和待核范围中。
 		filingaudit.AttachUnlocatedDefectGaps(result.checks, result.coverage)
 		filingaudit.RecordUnexecutedModelRules(result.coverage, unexecutedModelRules)
@@ -955,6 +957,14 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 			result.coverage.Conclusions = filingaudit.BuildAuditConclusions(result.coverage, result.issues)
 		}
 	}()
+	if mathPrefilterEnabled(s.assessor) {
+		math := filingaudit.BuildMathPrefilter(docs, subcheckPlan)
+		mathResults = math
+		if len(math.Subchecks) != 0 {
+			subcheckPlan = append(subcheckPlan, math.Subchecks...)
+			ctx = filingaudit.WithMathPrefilterResults(ctx, math)
+		}
+	}
 	if run != nil {
 		run.unit, run.unitKey = unit, unitFingerprint(unit)
 		if run.findings != nil {
@@ -1056,6 +1066,13 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 	asOf := time.Now().In(time.FixedZone("UTC+8", 8*60*60))
 	result.checks, result.source = filingaudit.Evaluate(docs, unit, asOf), "local_rules"
 	return result, nil
+}
+
+// mathPrefilterEnabled 用途 读取模型客户端的数学前置总开关。
+func mathPrefilterEnabled(assessor Assessor) bool {
+	type enabled interface{ MathPrefilterEnabled() bool }
+	config, ok := assessor.(enabled)
+	return ok && config.MathPrefilterEnabled()
 }
 
 // modelReviewAllowed 用途 判断本批次是否允许调用外部模型。

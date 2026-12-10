@@ -216,6 +216,10 @@ func (d *DeepSeek) assessSemanticObject(ctx context.Context, object semanticObje
 // 返回值 每个包一项工作，条件未明时仍保留已登记责任。
 func (d *DeepSeek) planSemanticJobs(object semanticObject, sources []preparedSource, unit Unit) []semanticJob {
 	var jobs []semanticJob
+	blocked := d.ruleBlocked
+	if d.config.EnableMathPrefilter {
+		blocked = ruleDAGBlocked(object.documents, nil, d.mathSubchecks)
+	}
 	prune := *d
 	prune.config.PruneLocalRules = true
 	settled := prune.prunedCandidateResults(object.documents, unit)
@@ -225,6 +229,19 @@ func (d *DeepSeek) planSemanticJobs(object semanticObject, sources []preparedSou
 		for _, spec := range checkpointRegistry {
 			if spec.Bundle != bundle || spec.Mode == codeOnly || !semanticApplicable(spec, object, unit) {
 				continue
+			}
+			if reason, skipped := blocked[spec.RuleID]; skipped && d.config.EnableMathPrefilter {
+				job.local = append(job.local, semanticReceipt{spec: spec, result: Result{
+					RuleID: spec.RuleID, Status: "manual", CheckKeys: []string{spec.CheckpointID}, structuredOnly: true,
+					Message: string(DAGStatusSkipped) + "：因前置规则未通过而跳过深度语义比对：" + reason,
+				}})
+				continue
+			}
+			if d.config.EnableMathPrefilter && spec.CheckpointID == filingBusinessSummaryCheckpoint {
+				if receipt, ok := d.prefilteredBusinessReceipt(spec, object); ok {
+					job.local = append(job.local, receipt)
+					continue
+				}
 			}
 			if spec.CheckpointID == topologyOCRCheck {
 				if job.compact {

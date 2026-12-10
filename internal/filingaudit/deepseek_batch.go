@@ -229,6 +229,16 @@ func (d *DeepSeek) AssessWithCheckpoints(ctx context.Context, docs []Document, u
 	batchModel.gradeWork = &exactReviewWork[gradeDependencyDecision]{}
 	batchModel.ocrWork = &exactReviewWork[string]{}
 	batchModel.auditSubcheckPlan = PlanAuditSubchecks(scopeDocs, unit)
+	if d.config.EnableMathPrefilter {
+		if math := MathPrefilterFromContext(ctx); len(math.Subchecks) != 0 {
+			batchModel.mathSubchecks = math.Subchecks
+			batchModel.ruleBlocked = math.BlockedRules
+			batchModel.prunedRulesCount = int64(math.PrunedRulesCount)
+			batchModel.savedTokensEst = int64(math.SavedTokensEst)
+			batchModel.auditSubcheckPlan = append(batchModel.auditSubcheckPlan, math.Subchecks...)
+			ctx = WithUsageMetrics(ctx, batchModel.prunedRulesCount, batchModel.savedTokensEst)
+		}
+	}
 	if d.config.PruneLocalRules || d.config.SemanticSectionBundles {
 		batchModel.auditSubcheckPlan = phase2LocalPlan(docs, batchModel.auditSubcheckPlan)
 		batchModel.board = newCheckpointBoard(batchModel.auditSubcheckPlan, docs)

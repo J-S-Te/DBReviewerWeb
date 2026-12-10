@@ -64,6 +64,10 @@ type DeepSeek struct {
 	provider           *providerAdmission
 	localAuditPlan     []AuditSubcheck
 	auditSubcheckPlan  []AuditSubcheck
+	mathSubchecks      []AuditSubcheck
+	ruleBlocked        map[string]string
+	prunedRulesCount   int64
+	savedTokensEst     int64
 	board              *checkpointBoard
 	windowWork         *exactReviewWork[BatchResult]
 	gradeWork          *exactReviewWork[gradeDependencyDecision]
@@ -444,6 +448,7 @@ func (d *DeepSeek) complete(ctx context.Context, body []byte, validate func([]by
 		return nil, err
 	}
 	usage := Usage{Model: d.config.Model, Stage: stage, Outcome: "transport_error"}
+	applyUsageMetrics(ctx, &usage)
 	var requestSettings struct {
 		ReasoningEffort string `json:"reasoning_effort"`
 		MaxTokens       int    `json:"max_tokens"`
