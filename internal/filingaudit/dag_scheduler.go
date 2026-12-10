@@ -13,9 +13,9 @@ const DAGStatusSkipped = "SKIPPED_BY_PRECONDITION"
 // DAGResult 是一个规则节点的执行结果。
 // Defect 为 true 时，只有节点声明 Blocking 才会剪枝下游。
 type DAGResult struct {
-	Status  string
-	Defect  bool
-	Message string
+	Status  string `json:"status"`
+	Defect  bool   `json:"defect,omitempty"`
+	Message string `json:"message,omitempty"`
 }
 
 // DAGNode 是 DAG 调度器可执行的最小规则节点。
@@ -40,11 +40,11 @@ type DAGSchedulerOptions struct {
 
 // DAGScheduleResult 是调度后的可持久化检查点快照。
 type DAGScheduleResult struct {
-	Completed map[string]DAGResult
-	Skipped   map[string]string
-	Failures  map[string]string
-	Order     []string
-	AICalls   int
+	Completed map[string]DAGResult `json:"completed"`
+	Skipped   map[string]string    `json:"skipped,omitempty"`
+	Failures  map[string]string    `json:"failures,omitempty"`
+	Order     []string             `json:"order,omitempty"`
+	AICalls   int                  `json:"aiCalls"`
 }
 
 // DAGScheduler 按单案规则 DAG 拓扑执行节点。
