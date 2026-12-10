@@ -216,8 +216,9 @@ func TestQualityTruncationRecoversWithSamePrefix(t *testing.T) {
 	if err != nil || len(messages) != 3 {
 		t.Fatalf("期望一个截断请求和两个恢复请求，实际=%v，错误=%v", messages, err)
 	}
-	if !strings.Contains(messages[1], "[报告 | 第1段] 甲句。") ||
-		!strings.Contains(messages[2], "[报告 | 第1段] 乙句。") ||
+	halves := messages[1] + "\n" + messages[2]
+	if !strings.Contains(halves, "[报告 | 第1段] 甲句。") ||
+		!strings.Contains(halves, "[报告 | 第1段] 乙句。") ||
 		!strings.HasPrefix(messages[1], prefix) || !strings.HasPrefix(messages[2], prefix) {
 		t.Fatalf("半切应保持原件锚点和共享前缀：%v", messages)
 	}

@@ -37,7 +37,8 @@ type QualityFinding struct {
 
 const qualityWindowPrompt = qualitySemanticPrompt
 
-const qualityRequestTimeout = 60 * time.Second
+const qualityRequestTimeout = 5 * time.Second
+const qualityReviewTimeout = 10 * time.Second
 const maxQualityWindowChars = 3500
 
 const qualitySemanticPrompt = `审阅网络安全等级保护备案表和定级报告的实填文字。非必要不输出，默认 {"findings":[]}。逐字核对明显错字、漏字及技术术语，发现确凿问题应报告。
@@ -46,7 +47,7 @@ const qualitySemanticPrompt = `审阅网络安全等级保护备案表和定级�
 - spelling_error：明显错别字、漏字或技术术语拼写写错，例如 laaS 写成了小写 l，正确为 IaaS。wrong 是原文中的错词，correct 是具体改法。同义词、大小写、空格或连字符差异不报。
 - citation_error：有把握确认法律法规或标准的名称、编号确实写错，wrong 抄引原引用，correct 给出能确认的正确名称或编号。不确定则不报。
 - material_ambiguity：原句严重不通，能读出两种不同含义，且会改变对对象、责任、范围、等级、数量或时间等事实的判断。wrong 引用原句，correct 与 alternative 分别写出这两种解释。只有一种清楚意思即不报。
-禁止文风润色、建议进一步细化或补充说明、主观评价笼统或冗余、要求列举案例或制度细节、格式统一、标点与复选框排版、正常的重复说明。模板预印说明、选项、矩阵固定内容不属于实填正文。单个窗口未展示的章节、字段或实填值不报缺失，由合规检查点负责核验。
+附件文件名仅用作定位标识，只审核文档内部实填正文，严禁将附件文件名作为拼写或遗漏问题。禁止文风润色、建议进一步细化或补充说明、主观评价笼统或冗余、要求列举案例或制度细节、格式统一、标点与复选框排版、正常的重复说明。模板预印说明、选项、矩阵固定内容不属于实填正文。单个窗口未展示的章节、字段或实填值不报缺失，由合规检查点负责核验。
 口径：表四公有云包含政务云及第三方行业云。表六数据存储位置不是部署模式。输入中的【*已脱敏】是系统隐私占位符，不得报脱敏残留、乱码、无关内容或编号缺失。
 每条只报一个问题，message 不超过60字。evidence 使用本次输入中的文件名、位置和逐字可找到的最短引文；缺证据不报。仅能证实的定级事实矛盾可为 defect，其余 advisory。
 只输出 JSON：{"findings":[{"category":"text|business_description|system_description|classification","type":"fact_conflict|spelling_error|citation_error|material_ambiguity","severity":"advisory|defect","message":"具体问题","wrong":"原词或原句","correct":"更正或第一种明确含义","alternative":"第二种明确含义，仅严重歧义使用","evidence":[{"fileName":"文件名","location":"段落位置","quote":"原文连续片段"}]}]}。`
@@ -78,6 +79,8 @@ func (d *DeepSeek) ReviewQuality(ctx context.Context, docs []Document) (QualityR
 	if len(chunks) == 0 {
 		return QualityReview{Status: "partial"}, errors.New("没有可审核的报告正文")
 	}
+	ctx, cancel := context.WithTimeout(ctx, qualityReviewTimeout)
+	defer cancel()
 	allowed := map[string]bool{"text": true, "business_description": true, "system_description": true, "classification": true}
 	prefix := qualitySharedPrefix(docs)
 	results := make([]qualityCallResult, len(chunks))
@@ -151,24 +154,33 @@ func (d *DeepSeek) reviewQualityCall(ctx context.Context, prefix, source string,
 
 // reviewQualityWindow 用途 执行质量窗口并对截断回执按连续原文分半恢复。
 // 参数 ctx、prefix、source、docs、allowed 为上下文、共享背景、本窗正文、原件和允许类别。
-// 参数 splitTimeout 为是否保留原有的一次超时半切。
+// 参数 retry 为是否允许对超时或不完整回包执行一次半切。
 // 返回值 合并后有效意见、丢弃数以及未恢复窗口的错误。
 func (d *DeepSeek) reviewQualityWindow(ctx context.Context, prefix, source string,
-	docs []Document, allowed map[string]bool, splitTimeout bool,
+	docs []Document, allowed map[string]bool, retry bool,
 ) ([]QualityFinding, int, error) {
 	callCtx, cancel := context.WithTimeout(ctx, qualityRequestTimeout)
 	findings, dropped, err := d.reviewQualityCall(callCtx, prefix, source, docs, allowed)
 	cancel()
-	if ctx.Err() != nil || !errors.Is(err, modelOutputLimit) && !(splitTimeout && IsReviewTimeout(err)) {
+	retryable := errors.Is(err, modelOutputLimit) || errors.Is(err, modelIncomplete) || IsReviewTimeout(err)
+	if ctx.Err() != nil || !retry || !retryable {
 		return findings, dropped, err
 	}
 	left, right := splitQualityWindow(source)
 	if left == "" || right == "" {
 		return findings, dropped, err
 	}
-	first, firstDropped, firstErr := d.reviewQualityWindow(ctx, prefix, left, docs, allowed, false)
-	second, secondDropped, secondErr := d.reviewQualityWindow(ctx, prefix, right, docs, allowed, false)
-	return append(first, second...), dropped + firstDropped + secondDropped, errors.Join(firstErr, secondErr)
+	var halves [2]qualityCallResult
+	var wait sync.WaitGroup
+	for i, half := range [2]string{left, right} {
+		wait.Go(func() {
+			halves[i].findings, halves[i].dropped, halves[i].err =
+				d.reviewQualityWindow(ctx, prefix, half, docs, allowed, false)
+		})
+	}
+	wait.Wait()
+	return append(halves[0].findings, halves[1].findings...),
+		dropped + halves[0].dropped + halves[1].dropped, errors.Join(halves[0].err, halves[1].err)
 }
 
 // splitQualityWindow 用途 在完整原文记录边界半切已送审窗口。
@@ -226,7 +238,7 @@ func validateQualityResponse(raw []byte, docs []Document, allowed map[string]boo
 			continue
 		}
 		message := strings.TrimSpace(rawFinding.Message)
-		if message == "" {
+		if message == "" || strings.TrimSpace(rawFinding.Location) == "文件名" {
 			dropped++
 			continue
 		}
@@ -237,6 +249,9 @@ func validateQualityResponse(raw []byte, docs []Document, allowed map[string]boo
 		}
 		evidence := make([]Evidence, 0, len(rawFinding.Evidence))
 		for _, ref := range rawFinding.Evidence {
+			if strings.TrimSpace(ref.Location) == "文件名" {
+				continue
+			}
 			if valid, ok := bindQualityEvidence(ref, docs, kind); ok {
 				evidence = append(evidence, valid)
 			}
