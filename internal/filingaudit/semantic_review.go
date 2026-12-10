@@ -170,7 +170,8 @@ func (d *DeepSeek) assessSemanticObject(ctx context.Context, object semanticObje
 		}
 	}
 	vision := d.planTargetVision(ctx, object, sources)
-	outcomes, visuals, visionErr := d.runSemanticJobs(ctx, jobs, vision, unit, store)
+	outcomes, visuals, visionOutcomes, visionErr := d.runSemanticJobs(ctx, jobs, vision, unit, store)
+	d.recordTargetVisionGaps(batch.Coverage, vision, visionOutcomes)
 	if visionErr != nil && ctx.Err() == nil {
 		return nil, visionErr
 	}
@@ -399,12 +400,36 @@ func (d *DeepSeek) attachSemanticObservations(ctx context.Context, files []revie
 	return nil
 }
 
+// recordTargetVisionGaps 用途 将未取得可用回执的已计划目标图保留为可视待核。
+// 参数 coverage、jobs、visuals 为批次覆盖账本、计划图和实际回执。
+// 返回值 无；仅状态为空的计划图新增 visual_unverified 缺口。
+func (d *DeepSeek) recordTargetVisionGaps(coverage *Coverage, jobs []targetVisionJob, visuals []targetVisionOutcome) {
+	if coverage == nil {
+		return
+	}
+	for index, job := range jobs {
+		if index < len(visuals) && visuals[index].Status != "" {
+			continue
+		}
+		key, reason := "report_topology_scope", "视觉模型未返回可用的拓扑图核验结果，请人工查看原图。"
+		if !job.image.Topology {
+			key, reason = "cloud_certificate_content", "视觉模型未返回可用的云平台备案证明结果，请人工查看原图。"
+		}
+		coverage.recordGap(CoverageGap{AttachmentID: job.doc.AttachmentID, FileName: job.doc.FileName,
+			ScopeID: job.doc.ScopeID, Location: job.image.Location, Kind: GapKindVisualUnverified,
+			Reason: reason, SubcheckRuleID: job.image.RuleID, SubcheckKey: key})
+	}
+}
+
 // semanticSlots 用途 返回本通道单案可使用的并发槽位。
 // 参数 无。
 // 返回值 生产严格通道与请求准入共用的单案名额，内部兼容通道保持两路。
 func (d *DeepSeek) semanticSlots() int {
 	if d.productionSemantic {
-		return d.config.CaseModelConcurrency
+		if d.config.CaseModelConcurrency > 0 {
+			return d.config.CaseModelConcurrency
+		}
+		return semanticBundleConcurrency
 	}
 	return 2
 }
@@ -414,7 +439,7 @@ func (d *DeepSeek) semanticSlots() int {
 // 返回值 两类按原计划顺序保存的回执，以及视觉步骤的租约或内部错误。
 func (d *DeepSeek) runSemanticJobs(ctx context.Context, jobs []semanticJob, vision []targetVisionJob,
 	unit Unit, store ReviewCheckpoints,
-) ([]semanticOutcome, []AuditSubcheck, error) {
+) ([]semanticOutcome, []AuditSubcheck, []targetVisionOutcome, error) {
 	outcomes := make([]semanticOutcome, len(jobs))
 	visuals := make([]targetVisionOutcome, len(vision))
 	visualErrors := make([]error, len(vision))
@@ -442,7 +467,7 @@ func (d *DeepSeek) runSemanticJobs(ctx context.Context, jobs []semanticJob, visi
 		checked = append(checked, receipt.AuditSubcheck)
 		checked = append(checked, receipt.details...)
 	}
-	return outcomes, checked, errors.Join(visualErrors...)
+	return outcomes, checked, visuals, errors.Join(visualErrors...)
 }
 
 // requestSemanticJob 用途 向模型发送一个完整章节包，并按检查点接受原件回执。

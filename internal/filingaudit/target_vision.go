@@ -53,7 +53,8 @@ type topologyVisionItem struct {
 // 参数 无。
 // 返回值 当前客户端已启用生产语义包和目标视觉时为真。
 func (d *DeepSeek) TargetVisionEnabled() bool {
-	return d != nil && d.productionSemantic && d.key != "" && !strings.EqualFold(d.config.VisionModel, "off")
+	return d != nil && d.productionSemantic && d.key != "" && d.config.IncludeImages &&
+		!strings.EqualFold(d.config.VisionModel, "off")
 }
 
 // FilingVisionEnabled 用途 报告已批准裁切或目标图的视觉核验开关。

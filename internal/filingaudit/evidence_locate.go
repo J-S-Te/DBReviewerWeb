@@ -424,9 +424,13 @@ func appendUnlocatedEvidenceIssues(issues []Issue, checks []Result) []Issue {
 		if len(missing) == 0 {
 			continue
 		}
+		message := "有引文未在对应原件范围内定位，请人工核对引文出处。"
+		if check.Status == "fail" {
+			message = "模型明确给出缺陷，但引文未在对应原件范围内定位；请人工核对后方可结清。"
+		}
 		issue := IdentifyIssue(RedactIssue(Issue{RuleID: check.RuleID, Field: evidenceLocationIssueField,
 			Kind: "pending", Status: "pending", Source: "local_rules", Evidence: missing,
-			Message: "有引文未在对应原件范围内定位，请人工核对引文出处。"}))
+			Message: message}))
 		if !slices.ContainsFunc(issues, func(existing Issue) bool { return existing.ID == issue.ID }) {
 			issues = append(issues, issue)
 		}

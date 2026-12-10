@@ -18,7 +18,7 @@ import (
 type DeepSeekConfig struct {
 	SupportsSeed                      bool           `json:"supports_seed,omitempty"`
 	BaseURL                           string         `json:"-"`
-	VisionModel                       string         `json:"-"`
+	VisionModel                       string         `json:"vision_model,omitempty"`
 	Model                             string         `json:"model"`
 	ReasoningEffort                   string         `json:"reasoning_effort"`
 	DocumentReasoningEffort           string         `json:"document_reasoning_effort"`
@@ -115,7 +115,9 @@ func LoadDeepSeek(path, key string) (*DeepSeek, error) {
 		return nil, err
 	}
 	config.BaseURL = endpoint
-	config.VisionModel = strings.TrimSpace(os.Getenv("DEEPSEEK_VISION_MODEL"))
+	if vision := strings.TrimSpace(os.Getenv("DEEPSEEK_VISION_MODEL")); vision != "" {
+		config.VisionModel = vision
+	}
 	if strings.ContainsAny(config.VisionModel, "\r\n\x00") {
 		return nil, errors.New("DEEPSEEK_VISION_MODEL 包含非法字符")
 	}
@@ -166,7 +168,7 @@ func defaultDeepSeekConfig() DeepSeekConfig {
 	return DeepSeekConfig{
 		Model: "deepseek-flash", ReasoningEffort: "high", DocumentReasoningEffort: "high",
 		TimeoutSeconds: 180, MaxTokens: 16384, GlobalModelConcurrency: 6,
-		EnableMathPrefilter: true,
+		IncludeImages: true, EnableMathPrefilter: true,
 	}
 }
 

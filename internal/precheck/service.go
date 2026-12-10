@@ -852,7 +852,12 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 		result.failure = "材料版本暂时无法读取，请重新发起预审。"
 		return result, nil
 	}
-	docs, unit, err := s.content(deadline, id, materials)
+	contentCtx := deadline
+	if run != nil && run.authorized && run.targetImages {
+		// 解析阶段必须与模型阶段共用本次目标图授权，否则 TargetImages 会在预提取时被丢弃。
+		contentCtx = filingaudit.WithTargetImageAuthorization(contentCtx)
+	}
+	docs, unit, err := s.content(contentCtx, id, materials)
 	if err != nil {
 		if canResumeReview(ctx, err, run) && run.attempt < maxPrecheckAttempts {
 			return result, errResumeTimedOutReview
@@ -930,6 +935,8 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 		batch.SubcheckPlan = subcheckPlan
 		result.coverage = filingaudit.AuditCoverage(coverageDocs, batch,
 			result.checks, complete && result.source == "deepseek")
+		// 模型明确缺陷即使引文无法精确定位，也必须保留在结果和待核范围中。
+		filingaudit.AttachUnlocatedDefectGaps(result.checks, result.coverage)
 		filingaudit.RecordUnexecutedModelRules(result.coverage, unexecutedModelRules)
 		filingaudit.PublishLocalSealChecks(result.checks, result.coverage, docs)
 		filingaudit.ReconcileTerminalAuditSummary(result.checks, result.coverage, docs)
