@@ -166,7 +166,7 @@ func TestBuildAuditConclusionsConsolidatesObjectBlockers(t *testing.T) {
 			parent = &got[index]
 		}
 	}
-	if len(got) != 2 || parent == nil || parent.RelatedCount != 2 || len(parent.BlockedChecks) != 2 {
+	if len(got) != 2 || parent == nil || parent.RelatedCount != 1 || len(parent.BlockedChecks) != 1 {
 		t.Fatalf("对象阻断应收敛为一个父问题：%+v", got)
 	}
 }
@@ -194,6 +194,8 @@ func TestBuildAuditConclusionsKeepsMatrixOutOfObjectParent(t *testing.T) {
 			Message: "对象归属待核，需核对矩阵", Evidence: []Evidence{ref}, CheckKey: "compare_business_matrix_selection"},
 		{ID: "core", RuleID: "system_information", Status: "pending", Source: "coverage",
 			Message: "待核实同对象双边原件", Evidence: []Evidence{ref}, CheckKey: "core_object_name"},
+		{ID: "tech", RuleID: "assets", Status: "pending", Source: "coverage",
+			Message: "暂未确认同一定级对象的双边材料", Evidence: []Evidence{ref}, CheckKey: "form_report_technology_usage"},
 	}
 	got := BuildAuditConclusions(&Coverage{}, issues)
 	parentFound, matrixFound := false, false

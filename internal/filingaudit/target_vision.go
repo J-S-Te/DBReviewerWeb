@@ -158,15 +158,28 @@ func targetCertificateFields(doc Document, image Image) ([3]string, []Evidence, 
 		return line.Location == placement && line.CertificateTechnology == image.CertificateTechnology && line.CertificateSlot != ""
 	})
 	if photo < 0 {
+		photo = slices.IndexFunc(doc.Lines, func(line Line) bool {
+			return line.Location == placement && line.FormRow != nil && line.FormRow.Table == 4 &&
+				certificateRowText(line)
+		})
+	}
+	if photo < 0 {
 		return fields, nil, false
 	}
 	imageLine := doc.Lines[photo]
 	heading := slices.IndexFunc(doc.Lines, func(line Line) bool { return line.Location == imageLine.CertificateSlot })
-	if heading < 0 || !sameWordTableRow(doc.Lines[heading].Structure, imageLine.Structure) {
+	if imageLine.CertificateSlot != "" &&
+		(heading < 0 || !sameWordTableRow(doc.Lines[heading].Structure, imageLine.Structure)) {
 		return fields, nil, false
 	}
+	physicalTable := 0
+	if imageLine.Structure != nil {
+		physicalTable = imageLine.Structure.Table
+	} else if imageLine.FormRow != nil {
+		physicalTable = imageLine.FormRow.Table
+	}
 	for _, table := range filingSubcheckTables(doc, 4) {
-		if table.table.page+1 == imageLine.Structure.Table {
+		if table.table.page+1 == physicalTable {
 			if image.CertificateTechnology == "bigdata" {
 				return compareBigdataFormCells(doc, table.rows)
 			}

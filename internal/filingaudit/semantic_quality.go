@@ -61,34 +61,43 @@ func (d *DeepSeek) ReviewQuality(ctx context.Context, docs []Document) (QualityR
 	if !hasReport {
 		return QualityReview{Status: "skipped"}, nil
 	}
-	source, truncated := qualitySourceText(docs)
-	if strings.TrimSpace(source) == "" {
+	chunks := qualitySourceChunks(docs, 14)
+	if len(chunks) == 0 {
 		return QualityReview{Status: "partial"}, errors.New("没有可审核的报告正文")
-	}
-	user := source
-	if truncated {
-		user += "\n[来源已截断：只审核以上可见范围]"
 	}
 	type qualityCall struct {
 		prompt   string
 		maxToken int
 		allowed  map[string]bool
 	}
-	calls := []qualityCall{
+	categories := []qualityCall{
 		{qualityTextPrompt, 16384, map[string]bool{"text": true}},
 		{qualitySemanticPromptFor("business_description"), 8192, map[string]bool{"business_description": true}},
 		{qualitySemanticPromptFor("system_description"), 8192, map[string]bool{"system_description": true}},
 		{qualitySemanticPromptFor("classification"), 8192, map[string]bool{"classification": true}},
 	}
-	results := make([]qualityCallResult, len(calls))
+	type qualityTask struct {
+		call   qualityCall
+		source string
+	}
+	tasks := make([]qualityTask, 0, len(categories)*len(chunks))
+	for _, call := range categories {
+		for _, chunk := range chunks {
+			tasks = append(tasks, qualityTask{call: call, source: chunk})
+		}
+	}
+	results := make([]qualityCallResult, len(tasks))
 	var wait sync.WaitGroup
-	for index := range calls {
+	semaphore := make(chan struct{}, min(4, len(tasks)))
+	for index := range tasks {
 		index := index
 		wait.Add(1)
 		go func() {
 			defer wait.Done()
+			semaphore <- struct{}{}
+			defer func() { <-semaphore }()
 			results[index].findings, results[index].dropped, results[index].err =
-				d.reviewQualityCall(ctx, calls[index].prompt, user, calls[index].maxToken, docs, calls[index].allowed)
+				d.reviewQualityCall(ctx, tasks[index].call.prompt, tasks[index].source, tasks[index].call.maxToken, docs, tasks[index].call.allowed)
 		}()
 	}
 	wait.Wait()
@@ -231,6 +240,40 @@ type qualityWireFinding struct {
 
 type qualityWireResponse struct {
 	Findings []qualityWireFinding `json:"findings"`
+}
+
+// qualitySourceChunks 用途 将长文按有效段落切成小批次，降低单次质量请求长尾。
+// 参数 docs 为原件，maxLines 为每批有效段落上限（建议 12–15）。
+// 返回值 带文件名和物理位置的正文块。
+func qualitySourceChunks(docs []Document, maxLines int) []string {
+	if maxLines < 1 {
+		maxLines = 14
+	}
+	var chunks []string
+	var current []string
+	flush := func() {
+		if len(current) != 0 {
+			chunks = append(chunks, strings.Join(current, "\n"))
+			current = nil
+		}
+	}
+	for _, doc := range docs {
+		if doc.Kind != form && doc.Kind != report {
+			continue
+		}
+		for _, line := range doc.Lines {
+			text := strings.TrimSpace(maskPersonalData(fieldText(line.Text)))
+			if text == "" || (doc.Kind == form && templateInstructionText(text)) {
+				continue
+			}
+			current = append(current, fmt.Sprintf("[%s | %s] %s", doc.FileName, line.Location, text))
+			if len(current) >= maxLines {
+				flush()
+			}
+		}
+	}
+	flush()
+	return chunks
 }
 
 // qualitySourceText 用途 为质量审核拼接带文件及位置的脱敏正文。

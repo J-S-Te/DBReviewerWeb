@@ -33,7 +33,7 @@ func fallbackFieldEvidence(field string, docs []Document) Evidence {
 // templateInstructionText 用途 排除模板说明、示例和填报提示，避免把说明段落实填值候选。
 func templateInstructionText(text string) bool {
 	return containsOne(text, []string{
-		"填写说明", "填表说明", "根据数据量级在适合的量级处填写",
+		"填写说明", "填表说明", "根据数据量级在适合的量级处填写", "按照运营使用单位数据分类", "数据分类的最小单元",
 		"模板", "示例", "样例", "请填写", "若为个人信息",
 		"注：", "注:", "请根据", "按照模板", "本栏填写",
 	})

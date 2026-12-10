@@ -262,6 +262,9 @@ func collect(docs []Document) entries {
 			group["system"] = append(group["system"], reportConclusionNames(doc)...)
 		}
 		for i, line := range doc.Lines {
+			if doc.Kind == form && templateInstructionText(fieldText(line.Text)) {
+				continue
+			}
 			lookahead := 1
 			if doc.Kind == form {
 				// 旧版 Word 备案表的标签与取值分段，允许跳过空行与版式标记。
