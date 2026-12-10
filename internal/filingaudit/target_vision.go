@@ -246,7 +246,7 @@ func compareBigdataFormCells(doc Document, rows []*filingFormRow) ([3]string, []
 	}
 	for index, field := range filingBranchRoleFields[3].fields[1:4] {
 		input := branchFieldInput(doc, rows, field.labels)
-		if input.target.Location == "" {
+		if !input.known {
 			input = filingCompositeTechnologyInput(doc, rows, field.key)
 		}
 		fields[index] = strings.TrimSpace(input.text)
@@ -283,7 +283,7 @@ func compareCloudFormCells(doc Document, rows []*filingFormRow) ([3]string, []Ev
 	}
 	for index, field := range filingBranchRoleFields[1].fields[1:4] {
 		input := branchFieldInput(doc, rows, field.labels)
-		if input.target.Location == "" {
+		if !input.known {
 			input = filingCompositeTechnologyInput(doc, rows, field.key)
 		}
 		fields[index] = strings.TrimSpace(input.text)
@@ -507,9 +507,27 @@ func verifyCertificateVision(job targetVisionJob, raw []byte) AuditSubcheck {
 	if job.image.CertificateTechnology == "bigdata" {
 		key, title = "bigdata_certificate_content", "大数据平台备案证明内容"
 	}
+	textEvidence := job.textEvidence
+	if slices.Equal(differences, []string{"平台名称"}) {
+		nameEvidence := slices.DeleteFunc(slices.Clone(textEvidence), func(ref Evidence) bool {
+			return !strings.Contains(comparable(ref.Quote), expected[0])
+		})
+		// 先给出平台名称实填，再附独立的佐证，不让同格首段顶替名称。
+		if len(nameEvidence) > 0 {
+			otherEvidence := slices.DeleteFunc(slices.Clone(textEvidence), func(ref Evidence) bool {
+				return !containsOne(ref.Quote, []string{platformNumberMask, "平台安全等级", "平台保护等级"}) ||
+					slices.ContainsFunc(nameEvidence, func(name Evidence) bool {
+						return ref.Location == name.Location
+					})
+			})
+			textEvidence = append(nameEvidence, otherEvidence...)
+		} else {
+			textEvidence = nil
+		}
+	}
 	out := targetImageReceipt(job, key, title, quote,
 		"证明图中的平台名称、保护等级和备案编号与表四实填一致。",
-		"证明图与表四实填不一致的项目："+strings.Join(differences, "、")+"。", differences, job.textEvidence)
+		"证明图与表四实填不一致的项目："+strings.Join(differences, "、")+"。", differences, textEvidence)
 	out.certificateReading = usageDigest([]byte(strings.Join(actual[:], "\x00")))
 	if !canCompare {
 		out.Status = "insufficient_evidence"
@@ -518,12 +536,31 @@ func verifyCertificateVision(job targetVisionJob, raw []byte) AuditSubcheck {
 			CheckKey: out.Key, Text: out.Message, Evidence: out.Evidence}
 		return out
 	}
-	if slices.Equal(differences, []string{"平台名称"}) && singleMissingNameRune(actual[0], expected[0]) {
+	if slices.Equal(differences, []string{"平台名称"}) {
+		switch {
+		case singleMissingNameRune(actual[0], expected[0]):
+			out.Message = "备案编号和保护等级与表四一致，图片中的平台名称疑有单字漏读，请查验原图上的平台全称。"
+		case len(textEvidence) == 0 || similarCertificateName(actual[0], expected[0]):
+			out.Message = "备案编号和保护等级与表四一致，图片转录的平台名称有差异，请对照原图核实平台全称。"
+		default:
+			return out
+		}
 		out.Status = "insufficient_evidence"
-		out.Message = "云平台备案编号和保护等级与表四一致，图片中的平台名称疑有单字漏读，请查验原图上的平台全称。"
 		out.finding.Kind, out.finding.Text = "pending", out.Message
 	}
 	return out
+}
+
+// similarCertificateName 用途 保留编号和等级一致时疑似图中文字转录偏差的候选。
+// 参数 first、second 为归一后的图片转录和表四实填平台名称。
+// 返回值 两个名称拥有足够长的共同前缀时为真。
+func similarCertificateName(first, second string) bool {
+	a, b := []rune(first), []rune(second)
+	count := 0
+	for count < min(len(a), len(b)) && a[count] == b[count] {
+		count++
+	}
+	return count >= 4 && count*2 >= min(len(a), len(b))
 }
 
 // singleMissingNameRune 用途 识别平台名称的短距离漏字，避免将不稳定的图像读取当成明确缺陷。

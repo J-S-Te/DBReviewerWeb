@@ -212,6 +212,25 @@ export function sameFilingCitationPosition(first: FilingRuleEvidence, second: Fi
 }
 
 /**
+ * 用途 数据刷新后按真实出处恢复已选引文，允许引文排序改变。
+ * 参数 anchors 为该事项的现有引文，selected 为此前选中的引文。
+ * 返回值 当前引文索引，原出处已移除时为 -1。
+ */
+export function findFilingCitationIndex(anchors: readonly FilingRuleEvidence[], selected: FilingRuleEvidence) {
+  return anchors.findIndex(evidence => sameCitation(evidence, selected))
+}
+
+/**
+ * 用途 判断统一结论是否有可以交给预览器定位的原文依据。
+ * 参数 target 为权限及附件校验后的原文位置。
+ * 返回值 具备段、格、页、图片或原文摘录时为真。
+ */
+export function hasFilingEvidenceAnchor(target?: WordEvidenceTarget) {
+  return Boolean(target && (target.paragraph || target.page || target.wordCell || target.rawWordCell ||
+    target.pictureName || target.quote))
+}
+
+/**
  * 用途 判断所选材料是否支持现有 Word 文字预览。
  * 参数 attachment 为备案附件，member 为可选的备案包成员路径。
  * 返回值 可尝试解析时为真。
@@ -237,7 +256,10 @@ export function wordEvidenceTarget(evidence: FilingRuleEvidence, attachments: At
   const imagePosition = /^第\s*([1-9]\d*)\s*段\s*[·・]\s*(?:内嵌图像\s*|旧版内嵌图像(?:$|\s*[·・]\s*))/u
   const explicitImageRegion = !evidence.kind && Boolean(evidence.visualRegionId) &&
     imagePosition.test(evidence.location) && /\s*[·・]\s*[a-z_]+\s+图像区域 \(\d+,\d+ [1-9]\d*×[1-9]\d*\)$/u.test(evidence.location)
-  const image = evidence.kind === 'image' || evidence.kind === 'image_location' || explicitImageRegion
+  const legacyEmbeddedImage = !evidence.kind &&
+    /^第\s*[1-9]\d*\s*段\s*[·・]\s*内嵌图像\s+[^\s·・]+$/u.test(evidence.location)
+  const image = evidence.kind === 'image' || evidence.kind === 'image_location' ||
+    explicitImageRegion || legacyEmbeddedImage
   const embeddedProof = evidence.kind === 'embedded_certificate_image_cloud' ||
     evidence.kind === 'embedded_certificate_image_bigdata'
   const position = image ? imagePosition : /^第\s*([1-9]\d*)\s*段$/u

@@ -7,7 +7,7 @@ import { filingRuleCheckLabels as checkLabels, filingRuleExecutionLabels as exec
 import type { Attachment, FilingAuditCoverage, FilingAuditIssue, FilingIssueDecision, FilingMaterialReview, FilingReviewItem,
   FilingConclusionReview, FilingConclusionReviewItem, FilingConclusionReviewPage, FilingReviewStatus, FilingRuleCheck, FilingRuleEvidence, FilingRuleReview,
   PrecheckCallContent, PrecheckStageDetail } from '../lib/domain'
-import { activateFilingEvidence, canPreviewWord, filingReviewRuleId, groupTopologyCitations, issueInReviewScope,
+import { activateFilingEvidence, canPreviewWord, filingReviewRuleId, findFilingCitationIndex, groupTopologyCitations, hasFilingEvidenceAnchor, issueInReviewScope,
   issueReviewCitations, reviewRows, sameFilingCitationPosition, scopedFilingReviewCoverage, wordEvidenceTarget, wordParagraphKey, type WordEvidenceTarget } from '../lib/filingReviewEvidence'
 import { createAuditBundleZip } from '../lib/auditBundle'
 import { safeDownloadPart } from '../lib/download'
@@ -64,20 +64,19 @@ const allUnassignedIssues = computed(() => {
   return auditIssues.value.filter(issue => !rules.has(filingReviewRuleId(issue.ruleId, issue.checkKey || issue.field) ?? ''))
 })
 const allPublication = computed(() => filingReviewPublication(allRows.value, allUnassignedIssues.value, props.coverage))
+const allConclusions = computed(() =>
+  filingAuditConclusions(allRows.value, allUnassignedIssues.value, props.coverage, allPublication.value.compact))
 const attachmentScopes = computed(() => form.value ? props.attachments.map(file => {
   const coverage = scopedFilingReviewCoverage(props.coverage, file)
   const rows = reviewRows(form.value?.items ?? [], checks.value, file, undefined, auditIssues.value, coverage)
   const unassigned = allUnassignedIssues.value.filter(issue => issueInReviewScope(issue, file))
   const publication = filingReviewPublication(rows, unassigned, coverage, allPublication.value.compact)
-  return { file, coverage, rows, unassigned, publication, count: countReviewRisks(publication),
-    risks: { defect: publication.riskCounts.defect ?? 0, pending: publication.riskCounts.pending ?? 0 } }
+  const conclusions = filingAuditConclusions(rows, unassigned, coverage, allPublication.value.compact)
+  return { file, coverage, rows, unassigned, publication, conclusions }
 }) : [])
 const selectedScope = computed(() => attachmentScopes.value.find(scope => scope.file.id === scopeAttachmentId.value))
 const publication = computed(() => selectedScope.value?.publication ?? allPublication.value)
-const conclusions = computed(() => selectedScope.value
-  ? filingAuditConclusions(selectedScope.value.rows, selectedScope.value.unassigned, selectedScope.value.coverage,
-    allPublication.value.compact)
-  : filingAuditConclusions(allRows.value, allUnassignedIssues.value, props.coverage, allPublication.value.compact))
+const conclusions = computed(() => selectedScope.value?.conclusions ?? allConclusions.value)
 const pendingBlocker = ref('')
 const attentionFilter = ref<AttentionGrade | ''>('')
 const attentionGradeCounts = computed(() => {
@@ -315,7 +314,7 @@ const canShowCorrection = computed(() => Boolean(props.currentJob && props.jobId
   issueMaterialRevision.value === form.value.materialRevision))
 const topologyComparisonLabels = { matched: '已核对', different: '不一致', pending: '待核实' }
 const reviewedCount = computed(() => form.value?.items.filter(item => item.review && item.review.status !== 'pending').length ?? 0)
-const selection = shallowRef<{ rule: string; index: number; issueId?: string; evidence: FilingRuleEvidence }>()
+const selection = shallowRef<{ rule: string; index: number; issueId?: string; evidence: FilingRuleEvidence; unified?: boolean }>()
 const workspace = ref<HTMLElement>()
 const commentPane = ref<HTMLElement>()
 const commentList = ref<HTMLElement>()
@@ -326,15 +325,6 @@ const activeIndex = computed(() => form.value?.items.findIndex(item => item.rule
 let frame = 0
 let evidenceRevision = 0
 let resize: ResizeObserver | undefined
-
-/**
- * 用途 汇总当前材料范围内已发布的四类审核结论。
- * 参数 model 为该范围的已发布审核批注。
- * 返回值 标签页上显示的结论总数。
- */
-function countReviewRisks(model: ReturnType<typeof filingReviewPublication>) {
-  return Object.values(model.riskCounts).reduce((total, count) => total + count, 0)
-}
 
 /**
  * 用途 搜索审核事项、结论及可见的原件信息。
@@ -468,7 +458,7 @@ async function downloadAuditBundle() {
       ? buildAuditBenchmarkLabels(conclusions.value.conclusionList, reviewSnapshot)
       : undefined
     const trace = { stages: [] as unknown[], callContents: [] as unknown[], errors: [] as unknown[], job: null as unknown }
-    const stages = ['materials', 'deepseek', 'deepseek_vision', 'deepseek_summary', 'cross_check'] as const
+    const stages = ['materials', 'deepseek', 'deepseek_vision', 'deepseek_summary', 'deepseek_compare'] as const
     if (props.jobId) {
       try {
         trace.job = await api<unknown>(`${props.path}/prechecks/${encodeURIComponent(props.jobId)}`)
@@ -602,11 +592,12 @@ async function reviewIssue(issue: FilingAuditIssue, decision: FilingIssueDecisio
 
 /**
  * 用途 激活某条审核依据并跳转原文，保留右侧批注当前的滚动位置。
- * 参数 rule、index、evidence、issueId 为规则、位置、出处和事项标识，reviewRange 表示查阅线索。
+ * 参数 rule、index、evidence、issueId 为规则、位置、出处和事项标识，reviewRange 表示查阅线索，unified 表示引用来自统一结论。
  * 返回值 无。
  */
-async function selectEvidence(rule: string, index: number, evidence: FilingRuleEvidence, issueId?: string, reviewRange = false) {
-  selection.value = { rule, index, evidence, issueId }
+async function selectEvidence(rule: string, index: number, evidence: FilingRuleEvidence, issueId?: string,
+  reviewRange = false, unified = false) {
+  selection.value = { rule, index, evidence, issueId, unified }
   await openEvidence(wordEvidenceTarget(evidence, props.attachments, reviewRange))
   queueHighlights()
 }
@@ -689,6 +680,15 @@ function citationParagraph(evidence: FilingRuleEvidence) {
   if (!attachment || attachment.id !== evidence.attachmentId) return
   const source = wordEvidenceTarget(evidence, [attachment])
   return wordParagraphKey(source?.member, source?.paragraph)
+}
+
+/**
+ * 用途 判断统一结论的原件出处是否能定位。
+ * 参数 evidence 为这条结论提供的附件与原文位置。
+ * 返回值 出处可作为定位操作时为真。
+ */
+function canLocateConclusionEvidence(evidence: FilingRuleEvidence) {
+  return hasFilingEvidenceAnchor(wordEvidenceTarget(evidence, props.attachments))
 }
 
 /**
@@ -1108,6 +1108,13 @@ watch(commentList, (list, previous) => {
 watch([() => props.checks, () => props.coverage, auditIssues], () => {
   const chosen = selection.value
   if (!chosen) return
+  if (chosen.unified) {
+    const finding = allConclusions.value.conclusionList.find(item => item.id === chosen.issueId)
+    const index = findFilingCitationIndex(finding?.evidence ?? [], chosen.evidence)
+    if (index < 0) clearCitation()
+    else if (chosen.index !== index) selection.value = { ...chosen, index }
+    return
+  }
   if (chosen.issueId?.startsWith('passed:') || chosen.issueId?.startsWith('attention:')) {
     const { passedGroups, attention } = allPublication.value
     const entries = chosen.issueId.startsWith('passed:')
@@ -1227,17 +1234,17 @@ onBeforeUnmount(() => {
         <div v-if="form" ref="scopeTabs" class="review-scope review-scope-tabs" role="tablist"
           aria-label="按材料筛选审核批注" @keydown="navigateAttachmentScopes">
           <button type="button" role="tab" :aria-controls="commentPanelId" :aria-selected="!activeScope"
-            :tabindex="activeScope ? -1 : 0" :data-count="countReviewRisks(allPublication)"
-            :aria-label="'全部审核项 · ' + countReviewRisks(allPublication) + ' 项'" @click="changeScope()">
+            :tabindex="activeScope ? -1 : 0" :data-count="allConclusions.conclusionList.length"
+            :aria-label="'全部审核项 · ' + allConclusions.conclusionList.length + ' 项'" @click="changeScope()">
             <span>全部审核项</span>
-            <span class="review-scope-count" aria-hidden="true"><b class="is-defect">{{ allPublication.riskCounts.defect ?? 0 }}</b> · <b class="is-pending">{{ allPublication.riskCounts.pending ?? 0 }}</b></span>
+            <span class="review-scope-count" aria-hidden="true"><b class="is-defect">{{ allConclusions.conclusionCounts.defect + allConclusions.conclusionCounts.conflict }}</b> · <b class="is-pending">{{ allConclusions.conclusionCounts.pending }}</b></span>
           </button>
           <button v-for="scope in attachmentScopes" :key="scope.file.id" type="button" role="tab"
             :data-attachment-scope="scope.file.id" :aria-controls="commentPanelId" :aria-selected="activeScope?.id === scope.file.id"
-            :tabindex="activeScope?.id === scope.file.id ? 0 : -1" :data-count="scope.count"
-            :aria-label="scope.file.fileName + ' · ' + scope.count + ' 项'" :title="scope.file.fileName"
+            :tabindex="activeScope?.id === scope.file.id ? 0 : -1" :data-count="scope.conclusions.conclusionList.length"
+            :aria-label="scope.file.fileName + ' · ' + scope.conclusions.conclusionList.length + ' 项'" :title="scope.file.fileName"
             @click="changeScope(scope.file.id)"><span>{{ scope.file.fileName }}</span>
-            <span class="review-scope-count" aria-hidden="true"><b class="is-defect">{{ scope.risks.defect }}</b> · <b class="is-pending">{{ scope.risks.pending }}</b></span></button>
+            <span class="review-scope-count" aria-hidden="true"><b class="is-defect">{{ scope.conclusions.conclusionCounts.defect + scope.conclusions.conclusionCounts.conflict }}</b> · <b class="is-pending">{{ scope.conclusions.conclusionCounts.pending }}</b></span></button>
         </div>
         <div v-if="form" class="review-search review-conclusion-search">
           <input v-model="search" type="search" aria-label="搜索审核结论" placeholder="搜索结论、原文或材料名称" />
@@ -1251,7 +1258,7 @@ onBeforeUnmount(() => {
             <span class="muted">已通过 {{ conclusions.passedCount }} 项<template v-if="conclusions.diff"> · 新增 {{ conclusions.diff.new }} · 变化 {{ conclusions.diff.changed }} · 修复 {{ conclusions.diff.fixed }}<template v-if="conclusions.diff.recalls?.all"> · 历史结论召回 {{ conclusionRate(conclusions.diff.recalls.all.rate) }}%（{{ conclusions.diff.recalls.all.matched }}/{{ conclusions.diff.recalls.all.expected }}）</template><template v-else> · 召回基准不足</template></template></span>
           </header>
           <p v-if="qualityIncomplete" class="form-message warning-message" role="status">
-            语义质量本次未完整完成；已保留上次明确缺陷，当前召回率仅供参考。
+            语义质量本次未完整完成；已保留历史审核发现供复查，当前召回率仅供参考。
           </p>
           <div class="review-conclusion-counts" aria-label="审核结论统计">
             <span data-conclusion="defect">明确缺陷 {{ conclusions.conclusionCounts.defect }}</span>
@@ -1325,22 +1332,24 @@ onBeforeUnmount(() => {
                     {{ attentionGradeLabels[auditAttentionGrade(finding) as AttentionGrade] }}
                   </span>
                   <span v-if="conclusionEffective[finding.id] === 'defect' && finding.conclusion !== 'defect'" class="review-change-chip">人工确认缺陷</span>
-                  <span v-if="finding.carriedOver" class="review-change-chip">上次已确认</span>
+                  <span v-if="finding.carriedOver" class="review-change-chip">历史待复查</span>
                   <span v-if="finding.quality" class="review-source-chip">语义质量</span>
                   <span v-for="source in finding.sources.filter(source => source !== '语义质量')" :key="source"
                     class="review-source-chip">{{ source }}</span>
                 </div>
                 <p>{{ finding.reason }}</p>
                 <p v-if="finding.conflict" class="review-conclusion-conflict">结论冲突：{{ finding.conflict }}</p>
-                <ul v-if="finding.evidence.length" class="review-evidence review-conclusion-evidence">
-                  <li v-for="(evidence, index) in finding.evidence" :key="index">
-                    <FilingReviewCitation :evidence="evidence" :paragraph="citationParagraph(evidence)"
-                      :accessible="attachments.some(file => file.id === evidence.attachmentId)"
-                      :active="selection?.issueId === finding.id && selection?.index === index"
-                      :unavailable="!target"
-                      @select="selectEvidence(finding.ruleIds[0] ?? '', index, evidence, finding.id)" />
-                  </li>
+                <ul v-if="finding.evidence.some(canLocateConclusionEvidence)" class="review-evidence review-conclusion-evidence">
+                  <template v-for="(evidence, index) in finding.evidence" :key="index">
+                    <li v-if="canLocateConclusionEvidence(evidence)">
+                      <FilingReviewCitation :evidence="evidence" :paragraph="citationParagraph(evidence)" :accessible="true"
+                        :active="selection?.issueId === finding.id && selection?.index === index"
+                        :unavailable="!target"
+                        @select="selectEvidence(finding.ruleIds[0] ?? '', index, evidence, finding.id, false, true)" />
+                    </li>
+                  </template>
                 </ul>
+                <p v-else class="muted">暂无可定位的原件出处。</p>
                 <div v-if="canReviewIssues && jobId && conclusionDrafts[finding.id]" class="review-conclusion-review">
                   <p v-if="conclusionReviews[finding.id]" class="review-conclusion-review-record">
                     {{ conclusionReviewSummary(finding.id) }}
