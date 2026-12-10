@@ -71,6 +71,8 @@ func checkedSubcheckTopic(subcheck AuditSubcheck) string {
 		return "form_dates"
 	case strings.Contains(title, "定级对象名称"):
 		return "object_name"
+	case strings.Contains(title, "表五") && (strings.Contains(title, "不适用") || strings.Contains(title, "适用性")):
+		return "table5_applicability"
 	}
 	return ""
 }
@@ -89,6 +91,8 @@ func pendingIssueTopic(issue Issue) string {
 		return "form_dates"
 	case objectNamePendingPattern.MatchString(message):
 		return "object_name"
+	case strings.Contains(message, "表五") && strings.Contains(message, "不适用"):
+		return "table5_applicability"
 	}
 	return ""
 }

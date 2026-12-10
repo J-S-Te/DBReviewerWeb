@@ -71,6 +71,7 @@ type ModelCallTrace struct {
 	MaterialDigest        string               `json:"materialDigest,omitempty"`
 	Dependencies          []string             `json:"dependencies,omitempty"`
 	EarlyComparison       bool                 `json:"earlyComparison,omitempty"`
+	VisualSources         []ModelVisualSource  `json:"visualSources,omitempty"`
 	semanticSourceIDs     map[string]bool
 }
 
@@ -81,6 +82,16 @@ func (usage *Usage) recordVisualValidationReason(reason string) {
 	if usage.Stage == ObservingImages && usage.Trace != nil {
 		usage.Trace.ValidationReason = reason
 	}
+}
+
+// ModelVisualSource 记录动态视觉裁切及本地脱敏结果，不保存图像或原文。
+type ModelVisualSource struct {
+	RuleID         string `json:"ruleId,omitempty"`
+	Location       string `json:"location,omitempty"`
+	OriginalDigest string `json:"originalDigest,omitempty"`
+	Dynamic        bool   `json:"dynamic,omitempty"`
+	PixelRedacted  bool   `json:"pixelRedacted,omitempty"`
+	MaskedRegions  int    `json:"maskedRegions,omitempty"`
 }
 
 type usageContextKey uint8
@@ -181,6 +192,11 @@ func withUsageImage(ctx context.Context, image Image, group string) context.Cont
 	trace.RuleGroup = group
 	trace.RuleIDs = []string{image.RuleID}
 	trace.ImageCount = 1
+	if image.Dynamic || image.PixelRedacted {
+		trace.VisualSources = append(trace.VisualSources, ModelVisualSource{RuleID: image.RuleID,
+			Location: image.Location, OriginalDigest: image.OCRImageDigest, Dynamic: image.Dynamic,
+			PixelRedacted: image.PixelRedacted, MaskedRegions: image.MaskedRegions})
+	}
 	return context.WithValue(ctx, usageTraceKey, trace)
 }
 

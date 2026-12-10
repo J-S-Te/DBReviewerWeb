@@ -123,7 +123,7 @@ test('实际工作台组件按 CSV 渲染四类待核和缺陷，隐藏无事项
   await router.isReady()
   app.mount(root)
   await setImmediate()
-  const [all] = hostFind(root, node => node.tag === 'button' && node.textContent === '全部审核项')
+  const [all] = hostFind(root, node => node.tag === 'button' && node.textContent.startsWith('全部审核项'))
   assert.ok(all)
   await all.props.onClick()
   await setImmediate()

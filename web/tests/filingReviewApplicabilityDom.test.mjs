@@ -131,7 +131,7 @@ test('实际工作台优先展示缺陷和待核，折叠不适用规则但保�
   await router.isReady()
   app.mount(root)
   await setImmediate()
-  const [all] = hostFind(root, node => node.tag === 'button' && node.textContent === '全部审核项')
+  const [all] = hostFind(root, node => node.tag === 'button' && node.textContent.startsWith('全部审核项'))
   assert.ok(all)
   await all.props.onClick()
   await setImmediate()
