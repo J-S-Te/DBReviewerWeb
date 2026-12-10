@@ -427,7 +427,8 @@ function downloadComments() {
  * 返回值 无。
  */
 function downloadBenchmarkLabels() {
-  if (!conclusions.value.conclusionList.length) return
+  if (!conclusions.value.conclusionList.length ||
+    !Object.values(conclusionReviews.value).some(review => review.decision === 'confirmed')) return
   const file = buildAuditBenchmarkLabels(conclusions.value.conclusionList,
     Object.fromEntries(Object.entries(conclusionReviews.value).map(([id, review]) => [id, {
       decision: review.decision, remark: review.remark, reviewer: review.reviewer, reviewedAt: review.reviewedAt,
@@ -460,7 +461,10 @@ async function downloadAuditBundle() {
       title: props.filingTitle, revision: current.materialRevision,
       scope: activeScope.value ? '当前附件（' + activeScope.value.fileName + '）' : '全部审核项',
     }, reviewSnapshot)
-    const benchmark = conclusions.value.conclusionList.length
+    const confirmedReviewCount = Object.values(conclusionReviews.value)
+      .filter(review => review.decision === 'confirmed').length
+    // 基准标注只包含人工确认的明确缺陷；没有确认项时不生成空数组文件。
+    const benchmark = confirmedReviewCount
       ? buildAuditBenchmarkLabels(conclusions.value.conclusionList, reviewSnapshot)
       : undefined
     const trace = { stages: [] as unknown[], callContents: [] as unknown[], errors: [] as unknown[], job: null as unknown }
@@ -515,8 +519,9 @@ async function downloadAuditBundle() {
         schema: 'filing-audit-trace-v1', generatedAt: frontendState.generatedAt,
         jobId: props.jobId ?? null, revision: props.revision, filingTitle: props.filingTitle,
         selectedScope: activeScope.value?.fileName ?? '全部审核项',
-        files: ['frontend-state.json', 'annotations.csv', 'conclusions.csv', 'precheck-trace.json'
-          + (benchmark ? ', benchmark-labels.json' : '')],
+        files: ['frontend-state.json', 'annotations.csv', 'conclusions.csv', 'precheck-trace.json',
+          ...(benchmark ? ['benchmark-labels.json'] : [])],
+        benchmarkNote: benchmark ? undefined : '当前批次没有人工确认的明确缺陷，未生成基准标注。',
       }, null, 2) },
       { name: 'frontend-state.json', content: JSON.stringify(frontendState, null, 2) },
       { name: 'precheck-trace.json', content: JSON.stringify(trace, null, 2) },
@@ -1208,7 +1213,8 @@ onBeforeUnmount(() => {
               title="按统一结论下载一行一个事项" @click="downloadConclusions">
               <Download :size="15" aria-hidden="true" />下载结论清单
             </button>
-            <button v-if="reviewExportsEnabled" type="button" class="button neutral small" :disabled="!Object.keys(conclusionReviews).length"
+            <button v-if="reviewExportsEnabled" type="button" class="button neutral small"
+              :disabled="!Object.values(conclusionReviews).some(review => review.decision === 'confirmed')"
               title="仅导出人工确认的结论作为绝对召回基准" @click="downloadBenchmarkLabels">
               <Download :size="15" aria-hidden="true" />下载基准标注
             </button>
