@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -43,6 +45,7 @@ const qualitySemanticPrompt = `你是网络安全等级保护定级报告和备�
 2. system_description：系统组成、边界、部署方式、网络结构、数据流、云平台或支撑系统关系是否自洽，是否与 R02/R03/R04/R06/R07 等章节一致。
 3. classification：业务信息、系统服务等级的确定是否有依据，最终等级是否为分项较高值，R09/R13/R14 与表三 01/02 是否一致。
 云口径：表四“部署模式”的“公有云”包含政务云、行业云等由第三方云平台提供的部署方式；报告写“政务云部署”而表四勾选“公有云”不构成矛盾。表六“数据存储位置（名称）”指数据存放位置，不是部署模式，不得仅凭它与表四部署模式不同就判不一致；只有同一数据、同一口径的明确原文互相排斥时才提示。
+隐私口径：输入中的【*已脱敏】是系统生成的隐私保护占位符。即使占位符旁有数字，也不得据此报告脱敏残留、乱码、无关内容或编号缺失。
 只输出 JSON：{"findings":[{"category":"business_description|system_description|classification","type":"missing|unclear|inconsistent|grade_unsupported","severity":"advisory|defect","message":"一句话结论","location":"表栏或段落","evidence":[{"fileName":"文件名","location":"段落位置","quote":"原文连续片段"}]}]}。
 每条必须引用输入中逐字存在的短原文和位置；找不到原文时不要输出。没有发现就输出 {"findings":[]}。只有明确的定级数值/矩阵/结论冲突才用 defect，其余 advisory。不要把通过项或模板占位当作问题。`
 
@@ -62,6 +65,12 @@ func (d *DeepSeek) ReviewQuality(ctx context.Context, docs []Document) (QualityR
 	}
 	if !hasReport {
 		return QualityReview{Status: "skipped"}, nil
+	}
+	docs = slices.Clone(docs)
+	for index := range docs {
+		if docs[index].proof == nil {
+			docs[index].proof = &proofSections{doc: docs[index]}
+		}
 	}
 	chunks := qualitySourceChunks(docs, 50)
 	if len(chunks) == 0 {
@@ -171,7 +180,7 @@ func validateQualityResponse(raw []byte, docs []Document, allowed map[string]boo
 				evidence = append(evidence, valid)
 			}
 		}
-		if len(evidence) == 0 {
+		if len(evidence) == 0 || qualityPlaceholderComplaint(rawFinding, evidence) {
 			dropped++
 			continue
 		}
@@ -184,6 +193,22 @@ func validateQualityResponse(raw []byte, docs []Document, allowed map[string]boo
 	out.Dropped = dropped
 	slog.Info("语义质量回包", "rawFindings", len(response.Findings), "kept", len(out.Findings), "dropped", dropped)
 	return out, dropped, nil
+}
+
+var qualityPrivacyPlaceholder = regexp.MustCompile(`【[^【】\r\n]{1,20}已脱敏】`)
+
+// qualityPlaceholderComplaint 用途 排除仅把系统隐私占位符误判为原文质量问题的意见。
+// 参数 finding 为回包意见，evidence 为已定位的原件引文。
+// 返回值 意见针对脱敏标记且缺乏独立原文依据时为真。
+func qualityPlaceholderComplaint(finding qualityWireFinding, evidence []Evidence) bool {
+	text := finding.Message + " " + finding.Wrong
+	if !qualityPrivacyPlaceholder.MatchString(text) ||
+		!containsOne(text, []string{"脱敏残留", "乱码", "无关内容", "编号缺失"}) {
+		return false
+	}
+	return !slices.ContainsFunc(evidence, func(ref Evidence) bool {
+		return !qualityPrivacyPlaceholder.MatchString(ref.Quote)
+	})
 }
 
 // mergeQualityFindings 用途 合并两次质量调用并按事实去重。
@@ -238,8 +263,8 @@ func qualitySourceChunks(docs []Document, maxLines int) []string {
 		if doc.Kind != form && doc.Kind != report {
 			continue
 		}
-		for _, line := range doc.Lines {
-			text := strings.TrimSpace(maskPersonalData(fieldText(line.Text)))
+		for i, masked := range maskedLinesFor(doc) {
+			line, text := doc.Lines[i], fieldText(masked)
 			if text == "" || (doc.Kind == form && templateInstructionText(text)) {
 				continue
 			}
@@ -278,8 +303,8 @@ func qualitySourceText(docs []Document) (string, bool) {
 		if doc.Kind != form && doc.Kind != report {
 			continue
 		}
-		for _, line := range doc.Lines {
-			text := strings.TrimSpace(maskPersonalData(fieldText(line.Text)))
+		for i, masked := range maskedLinesFor(doc) {
+			line, text := doc.Lines[i], fieldText(masked)
 			if text == "" {
 				continue
 			}
@@ -310,12 +335,12 @@ func qualityEvidence(ref Evidence, docs []Document) (Evidence, bool) {
 			if requireFile && ref.FileName != "" && doc.FileName != ref.FileName {
 				continue
 			}
-			for _, line := range doc.Lines {
+			for i, masked := range maskedLinesFor(doc) {
+				line := doc.Lines[i]
 				if requireLocation && ref.Location != "" && line.Location != ref.Location {
 					continue
 				}
-				text := maskPersonalData(fieldText(line.Text))
-				if qualityQuoteMatches(text, quote) {
+				if qualityQuoteMatches(fieldText(masked), quote) {
 					return Evidence{AttachmentID: doc.AttachmentID, FileName: doc.FileName,
 						ScopeID: doc.ScopeID, Location: line.Location, Quote: quote, Kind: "text"}, true
 				}
@@ -336,8 +361,8 @@ func qualityEvidence(ref Evidence, docs []Document) (Evidence, bool) {
 	// 引文跨行时按整份原件的连续文字回查，位置落到引用首段。
 	for _, doc := range docs {
 		var text strings.Builder
-		for _, line := range doc.Lines {
-			text.WriteString(maskPersonalData(fieldText(line.Text)))
+		for _, masked := range maskedLinesFor(doc) {
+			text.WriteString(fieldText(masked))
 			text.WriteByte('\n')
 		}
 		if !qualityQuoteMatches(text.String(), quote) {
