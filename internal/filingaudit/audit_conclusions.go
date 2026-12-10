@@ -204,6 +204,7 @@ func BuildAuditConclusions(coverage *Coverage, issues []Issue) []AuditConclusion
 			add(item)
 		}
 	}
+	result = suppressQualityShadowedPending(result)
 	result = deduplicateConclusionsByCheckKey(result)
 	result = deduplicateConclusionsByFact(result)
 	result = consolidateObjectBlockers(result)
@@ -331,6 +332,53 @@ func containsAny(text string, values ...string) bool {
 		}
 	}
 	return false
+}
+
+// suppressQualityShadowedPending 用途 语义质量已给出带完整引文结论时，收敛同源覆盖待核占位。
+// 参数 items 为已归并待发布的统一结论。
+// 返回值 删除被质量结论覆盖的纯覆盖待核，保留质量结论本身。
+func suppressQualityShadowedPending(items []AuditConclusion) []AuditConclusion {
+	var quality []AuditConclusion
+	for _, item := range items {
+		if item.Quality && (item.Conclusion == "attention" || item.Conclusion == "defect") && len(item.Evidence) != 0 {
+			quality = append(quality, item)
+		}
+	}
+	if len(quality) == 0 {
+		return items
+	}
+	return slices.DeleteFunc(items, func(item AuditConclusion) bool {
+		if item.Conclusion != "pending" || item.Quality || !coveragePendingConclusion(item) {
+			return false
+		}
+		return slices.ContainsFunc(quality, func(candidate AuditConclusion) bool {
+			return qualityShadowsCheckpoint(candidate, item)
+		})
+	})
+}
+
+func coveragePendingConclusion(item AuditConclusion) bool {
+	return slices.ContainsFunc(item.Sources, func(source string) bool {
+		return strings.Contains(source, "覆盖")
+	})
+}
+
+func qualityShadowsCheckpoint(quality, pending AuditConclusion) bool {
+	switch quality.Title {
+	case "业务描述":
+		return pending.Domain == "business" ||
+			strings.Contains(pending.CheckKey, "business_description") ||
+			strings.Contains(pending.CheckKey, "interconnection")
+	case "系统描述":
+		return pending.Domain == "system" || strings.Contains(pending.CheckKey, "system")
+	case "定级准确性":
+		return pending.Domain == "protection" || pending.Domain == "system" ||
+			strings.Contains(pending.CheckKey, "protection") || strings.Contains(pending.CheckKey, "matrix")
+	case "文字质量":
+		return pending.Domain == "other" || strings.Contains(pending.CheckKey, "text")
+	default:
+		return false
+	}
 }
 
 func deduplicateConclusionsByCheckKey(items []AuditConclusion) []AuditConclusion {

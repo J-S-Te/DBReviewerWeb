@@ -37,9 +37,10 @@ func readTargetVisionImage(doc filingaudit.Document, line filingaudit.Line, name
 	case doc.Kind == "classification_report" && slices.Contains(line.TopologyImages, name) &&
 		filingaudit.FilingTopologyImageLocation(doc.Lines, name) == line.Location:
 		rule = "assets"
-	case doc.Kind == "filing_form" && line.CertificateTechnology == "cloud" &&
+	case doc.Kind == "filing_form" &&
+		(line.CertificateTechnology == "cloud" || line.CertificateTechnology == "bigdata") &&
 		line.CertificateSlot != "" && slices.Contains(line.CertificateImages, name):
-		rule, tech = "filing_certificate", "cloud"
+		rule, tech = "filing_certificate", line.CertificateTechnology
 	}
 	if rule == "" || line.Location == "" {
 		return filingaudit.Image{}, false

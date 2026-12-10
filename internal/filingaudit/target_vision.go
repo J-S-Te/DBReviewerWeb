@@ -41,6 +41,7 @@ type topologyVisionReceipt struct {
 type targetVisionOutcome struct {
 	AuditSubcheck
 	details []AuditSubcheck
+	failure string
 }
 
 type topologyVisionItem struct {
@@ -118,7 +119,8 @@ func prepareTargetVisionJob(doc Document, image Image, sources []preparedSource)
 		}
 		return job, len(job.sources) != 0
 	}
-	if doc.Kind != form || image.RuleID != "filing_certificate" || image.CertificateTechnology != "cloud" {
+	if doc.Kind != form || image.RuleID != "filing_certificate" ||
+		(image.CertificateTechnology != "cloud" && image.CertificateTechnology != "bigdata") {
 		return job, false
 	}
 	fields, evidence, applicable := targetCertificateFields(doc, image)
@@ -133,7 +135,7 @@ func targetCertificateFields(doc Document, image Image) ([3]string, []Evidence, 
 	var fields [3]string
 	placement, _, _ := strings.Cut(image.Location, " · ")
 	photo := slices.IndexFunc(doc.Lines, func(line Line) bool {
-		return line.Location == placement && line.CertificateTechnology == "cloud" && line.CertificateSlot != ""
+		return line.Location == placement && line.CertificateTechnology == image.CertificateTechnology && line.CertificateSlot != ""
 	})
 	if photo < 0 {
 		return fields, nil, false
@@ -145,10 +147,49 @@ func targetCertificateFields(doc Document, image Image) ([3]string, []Evidence, 
 	}
 	for _, table := range filingSubcheckTables(doc, 4) {
 		if table.table.page+1 == imageLine.Structure.Table {
+			if image.CertificateTechnology == "bigdata" {
+				return compareBigdataFormCells(doc, table.rows)
+			}
 			return compareCloudFormCells(doc, table.rows)
 		}
 	}
 	return fields, nil, false
+}
+
+// compareBigdataFormCells 用途 按大数据应用/资源分支读取表四平台名称、等级和备案编号。
+func compareBigdataFormCells(doc Document, rows []*filingFormRow) ([3]string, []Evidence, bool) {
+	var fields [3]string
+	var refs []Evidence
+	roles := filingBranchCommonFields["bigdata"][0]
+	choice := branchSelectedOptions(branchFieldInput(doc, rows, roles.labels).text, roles.options)
+	adoption := branchFieldInput(doc, rows, filingBranchTechnology[4].labels)
+	if adoption.known && technologyChoice(adoption.text) == "no" ||
+		!slices.Contains(choice, "大数据应用") && !slices.Contains(choice, "大数据资源") &&
+			!slices.Contains(choice, "应用") && !slices.Contains(choice, "资源") {
+		return fields, nil, false
+	}
+	for index, field := range filingBranchRoleFields[3].fields[1:4] {
+		input := branchFieldInput(doc, rows, field.labels)
+		if input.target.Location == "" {
+			input = filingCompositeTechnologyInput(doc, rows, field.key)
+		}
+		fields[index] = strings.TrimSpace(input.text)
+		if !input.known || !branchActualValue(fields[index]) || len(input.evidence) == 0 {
+			return fields, nil, true
+		}
+		for _, ref := range input.evidence {
+			if ref.Quote != "" && !slices.Contains(refs, ref) {
+				refs = append(refs, ref)
+			}
+		}
+	}
+	fields[1] = levelValue(fields[1])
+	rawNumber := cloudFormCertificateNumber(fields[2])
+	fields[2] = normalizedCertificateNumber(rawNumber)
+	if fields[1] == "" || fields[2] == "" {
+		return fields, nil, true
+	}
+	return fields, cloudCertificateTextEvidence(doc, refs, rawNumber), true
 }
 
 // compareCloudFormCells 用途 按实际已选云服务客户分支读取单格和合并格实填。
@@ -225,15 +266,23 @@ func cloudCertificateTextEvidence(doc Document, refs []Evidence, number string) 
 func (d *DeepSeek) runTargetVision(ctx context.Context, job targetVisionJob, store ReviewCheckpoints) (targetVisionOutcome, error) {
 	if !TargetImagesAuthorized(ctx) || strings.EqualFold(d.config.VisionModel, "off") ||
 		len(job.image.Data) == 0 || len(job.image.Data) > maxVisionImageBytes {
+		reason := "未获得整图外发授权"
+		if strings.EqualFold(d.config.VisionModel, "off") {
+			reason = "视觉模型配置为 off"
+		} else if len(job.image.Data) == 0 {
+			reason = "未提取到可用图像数据"
+		} else if len(job.image.Data) > maxVisionImageBytes {
+			reason = "图像超过视觉请求大小限制"
+		}
 		slog.Info("目标视觉跳过", "rule", job.image.RuleID, "location", job.image.Location,
 			"authorized", TargetImagesAuthorized(ctx), "visionModel", d.config.VisionModel,
-			"imageBytes", len(job.image.Data))
-		return targetVisionOutcome{}, nil
+			"imageBytes", len(job.image.Data), "reason", reason)
+		return targetVisionOutcome{failure: reason}, nil
 	}
 	safe, err := d.sealVisualInput(ctx, job.image)
 	if err != nil {
 		slog.Warn("目标视觉脱敏失败", "rule", job.image.RuleID, "location", job.image.Location, "err", err)
-		return targetVisionOutcome{}, nil
+		return targetVisionOutcome{failure: "本机图像脱敏失败：" + err.Error()}, nil
 	}
 	job.image = safe
 	client := *d
@@ -267,7 +316,10 @@ func (d *DeepSeek) runTargetVision(ctx context.Context, job targetVisionJob, sto
 	slog.Info("目标视觉响应", "model", client.config.Model, "rule", job.image.RuleID,
 		"response", err == nil, "error", err)
 	if err != nil {
-		return targetVisionOutcome{}, nil
+		return targetVisionOutcome{failure: "视觉模型 " + client.config.Model + " 调用失败：" + err.Error()}, nil
+	}
+	if receipt.Status == "" {
+		return targetVisionOutcome{failure: "视觉模型 " + client.config.Model + " 未返回可核验的识别结果"}, nil
 	}
 	return receipt, nil
 }
@@ -372,7 +424,11 @@ func verifyCertificateVision(job targetVisionJob, raw []byte) AuditSubcheck {
 			}
 		}
 	}
-	out := targetImageReceipt(job, "cloud_certificate_content", "云平台备案证明内容", quote,
+	key, title := "cloud_certificate_content", "云平台备案证明内容"
+	if job.image.CertificateTechnology == "bigdata" {
+		key, title = "bigdata_certificate_content", "大数据平台备案证明内容"
+	}
+	out := targetImageReceipt(job, key, title, quote,
 		"证明图中的平台名称、保护等级和备案编号与表四实填一致。",
 		"证明图与表四实填不一致的项目："+strings.Join(differences, "、")+"。", differences, job.textEvidence)
 	out.certificateReading = usageDigest([]byte(strings.Join(actual[:], "\x00")))
@@ -547,7 +603,7 @@ func targetImageReceipt(job targetVisionJob, key, title, quote, pass, fail strin
 	out := AuditSubcheck{RuleID: job.image.RuleID, Key: key, Title: title, Status: "checked", Message: pass,
 		Evidence: append([]Evidence{ref}, refs...)}
 	location := ""
-	if key == "cloud_certificate_content" {
+	if key == "cloud_certificate_content" || key == "bigdata_certificate_content" {
 		location = job.image.Location
 		paragraph, _, _ := strings.Cut(location, " · ")
 		for _, line := range job.doc.Lines {

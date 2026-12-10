@@ -435,6 +435,12 @@ func (d *DeepSeek) recordTargetVisionGaps(coverage *Coverage, jobs []targetVisio
 		key, reason := "report_topology_scope", "视觉模型未返回可用的拓扑图核验结果，请人工查看原图。"
 		if !job.image.Topology {
 			key, reason = "cloud_certificate_content", "视觉模型未返回可用的云平台备案证明结果，请人工查看原图。"
+			if job.image.CertificateTechnology == "bigdata" {
+				key, reason = "bigdata_certificate_content", "视觉模型未返回可用的大数据平台备案证明结果，请人工查看原图。"
+			}
+		}
+		if index < len(visuals) && strings.TrimSpace(visuals[index].failure) != "" {
+			reason = visuals[index].failure
 		}
 		coverage.recordGap(CoverageGap{AttachmentID: job.doc.AttachmentID, FileName: job.doc.FileName,
 			ScopeID: job.doc.ScopeID, Location: job.image.Location, Kind: GapKindVisualUnverified,

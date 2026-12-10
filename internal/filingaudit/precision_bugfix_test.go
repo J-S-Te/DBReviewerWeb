@@ -143,3 +143,33 @@ func TestDateComparisonObjectBindsCrossCitySinglePair(t *testing.T) {
 		t.Fatal("单对象跨地市名称应允许后续跨材料日期核对")
 	}
 }
+
+// TestQualityConclusionSuppressesCoveragePending 用途 验证已有语义质量结论时收敛同源覆盖待核占位。
+func TestQualityConclusionSuppressesCoveragePending(t *testing.T) {
+	items := []AuditConclusion{
+		{ID: "quality", Domain: "business", DomainLabel: "业务与数据", Title: "业务描述",
+			Conclusion: "attention", Quality: true, Reason: "业务描述服务对象不一致。",
+			Evidence: []Evidence{{AttachmentID: "report", Location: "R03", Quote: "面向企业提供服务"}},
+			Sources:  []string{"语义质量"}},
+		{ID: "pending", Domain: "business", DomainLabel: "业务与数据", Title: "业务描述",
+			Conclusion: "pending", CheckKey: "filing_interconnection_consistency",
+			Reason: "网络互联情况待核实。", Sources: []string{"覆盖缺口"}},
+	}
+	got := suppressQualityShadowedPending(items)
+	if len(got) != 1 || got[0].ID != "quality" {
+		t.Fatalf("质量结论应保留且收敛覆盖待核：%+v", got)
+	}
+}
+
+// TestTargetVisionFailureReasonEntersCoverage 用途 验证视觉失败原因带模型信息进入 CoverageGap。
+func TestTargetVisionFailureReasonEntersCoverage(t *testing.T) {
+	coverage := &Coverage{}
+	job := targetVisionJob{doc: Document{AttachmentID: "report", FileName: "报告.docx"},
+		image: Image{Topology: true, RuleID: "assets", Location: "第 10 段 · 内嵌图像 image1.png"}}
+	(&DeepSeek{}).recordTargetVisionGaps(coverage, []targetVisionJob{job},
+		[]targetVisionOutcome{{failure: "视觉模型 deepseek-vl 调用失败：HTTP 400 model not support image"}})
+	if len(coverage.Gaps) != 1 || !strings.Contains(coverage.Gaps[0].Reason, "deepseek-vl") ||
+		!strings.Contains(coverage.Gaps[0].Reason, "HTTP 400") {
+		t.Fatalf("视觉失败应记录模型和 HTTP 原因：%+v", coverage.Gaps)
+	}
+}
