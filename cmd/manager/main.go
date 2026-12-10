@@ -240,8 +240,8 @@ func loadSettings() (settings, error) {
 	if err != nil {
 		return cfg, err
 	}
-	// 兼容通道默认两路。严格通道采用生产语义包的独立名额和单请求期限。
-	cfg.filingAI = cfg.filingAI.WithDefaultCaseConcurrency(2).WithDefaultSemanticBundles().
+	// 生产默认单案四路；严格通道使用生产语义包的独立名额和单请求期限。
+	cfg.filingAI = cfg.filingAI.WithDefaultCaseConcurrency(filingaudit.DefaultCaseModelConcurrency).WithDefaultSemanticBundles().
 		WithImageRedaction(reportextract.RedactFilingImage)
 	cfg.reviewRoot = env("GRADE_BUSINESS_AI_REVIEW_DIR", filepath.Join(cfg.attachments, ".ai-review"))
 	cfg.reportAI, err = aireview.LoadEngine(os.Getenv("GRADE_BUSINESS_AI_REVIEW_CONFIG"))

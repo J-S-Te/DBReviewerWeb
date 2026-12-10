@@ -66,7 +66,8 @@ const attachmentScopes = computed(() => form.value ? props.attachments.map(file 
   const rows = reviewRows(form.value?.items ?? [], checks.value, file, undefined, auditIssues.value, coverage)
   const unassigned = allUnassignedIssues.value.filter(issue => issueInReviewScope(issue, file))
   const publication = filingReviewPublication(rows, unassigned, coverage, allPublication.value.compact)
-  return { file, coverage, rows, unassigned, publication, count: countReviewRisks(publication) }
+  return { file, coverage, rows, unassigned, publication, count: countReviewRisks(publication),
+    risks: { defect: publication.riskCounts.defect ?? 0, pending: publication.riskCounts.pending ?? 0 } }
 }) : [])
 const selectedScope = computed(() => attachmentScopes.value.find(scope => scope.file.id === scopeAttachmentId.value))
 const publication = computed(() => selectedScope.value?.publication ?? allPublication.value)
@@ -110,6 +111,23 @@ const visibleConclusionGroups = computed(() => conclusions.value.conclusionGroup
   return items.length ? [{ ...group, items }] : []
 }))
 const passedCount = computed(() => publication.value.riskCounts.passed)
+const conclusionRiskLabels = { defect: '发现明确缺陷', pending: '待核实', attention: '建议关注', not_applicable: '不适用' } as const
+const conclusionRiskOrder = ['defect', 'pending', 'attention', 'not_applicable'] as const
+function conclusionRisk(finding: AuditConclusion): typeof conclusionRiskOrder[number] {
+  if (conclusionEffective.value[finding.id] === 'defect' || finding.conclusion === 'defect' || finding.conclusion === 'conflict') return 'defect'
+  if (finding.conclusion === 'pending') return 'pending'
+  if (finding.conclusion === 'attention') return 'attention'
+  return 'not_applicable'
+}
+const conclusionRiskGroups = computed(() => {
+  const items = visibleConclusionGroups.value.flatMap(group => group.items.map(finding => ({ finding, domainLabel: group.domainLabel })))
+  return conclusionRiskOrder.flatMap(risk => {
+    const matches = items.filter(item => conclusionRisk(item.finding) === risk)
+    return matches.length ? [{ risk, label: conclusionRiskLabels[risk], items: matches }] : []
+  })
+})
+function passedDetails(entry: { details: Set<string> }) { return [...entry.details] }
+
 const unassignedKey = 'unassigned-issues'
 const cards = computed(() => publication.value.cards.map(card => {
   const { row } = card
@@ -1101,12 +1119,14 @@ onBeforeUnmount(() => {
             :tabindex="activeScope ? -1 : 0" :data-count="countReviewRisks(allPublication)"
             :aria-label="'全部审核项 · ' + countReviewRisks(allPublication) + ' 项'" @click="changeScope()">
             <span>全部审核项</span>
+            <span class="review-scope-count" aria-hidden="true"><b class="is-defect">{{ allPublication.riskCounts.defect ?? 0 }}</b> · <b class="is-pending">{{ allPublication.riskCounts.pending ?? 0 }}</b></span>
           </button>
           <button v-for="scope in attachmentScopes" :key="scope.file.id" type="button" role="tab"
             :data-attachment-scope="scope.file.id" :aria-controls="commentPanelId" :aria-selected="activeScope?.id === scope.file.id"
             :tabindex="activeScope?.id === scope.file.id ? 0 : -1" :data-count="scope.count"
             :aria-label="scope.file.fileName + ' · ' + scope.count + ' 项'" :title="scope.file.fileName"
-            @click="changeScope(scope.file.id)"><span>{{ scope.file.fileName }}</span></button>
+            @click="changeScope(scope.file.id)"><span>{{ scope.file.fileName }}</span>
+            <span class="review-scope-count" aria-hidden="true"><b class="is-defect">{{ scope.risks.defect }}</b> · <b class="is-pending">{{ scope.risks.pending }}</b></span></button>
         </div>
         <div v-if="form" class="review-search review-conclusion-search">
           <input v-model="search" type="search" aria-label="搜索审核结论" placeholder="搜索结论、原文或材料名称" />
@@ -1175,16 +1195,19 @@ onBeforeUnmount(() => {
           </div>
           <p v-if="!conclusions.conclusionList.length" class="review-empty muted">当前范围没有需要处理的审核结论。</p>
           <p v-if="conclusionReviewFailure" class="form-message error-message" role="status">{{ conclusionReviewFailure }}</p>
-          <section v-for="group in visibleConclusionGroups" :key="group.domain" class="review-conclusion-group">
-            <h5>{{ group.domainLabel }} <span class="muted">{{ group.items.length }}</span></h5>
+          <section v-for="risk in conclusionRiskGroups" :key="risk.risk" class="review-conclusion-group"
+            :data-conclusion-risk="risk.risk">
+            <h5><span class="review-risk-mark" :class="`is-${risk.risk}`">{{ risk.label }}</span>
+              <span class="muted">{{ risk.items.length }}</span></h5>
             <ol class="review-conclusion-list">
-              <li v-for="finding in group.items" :key="finding.id" class="review-conclusion"
+              <li v-for="{ finding, domainLabel } in risk.items" :key="finding.id" class="review-conclusion"
                 :data-audit-conclusion="finding.id" :data-audit-rule="finding.ruleIds[0] ?? finding.domain">
                 <div class="review-conclusion-title">
                   <span class="review-status" :data-status="finding.conclusion === 'defect' || finding.conclusion === 'conflict' ? 'fail' : 'manual'">
                     {{ auditConclusionLabels[finding.conclusion] }}
                   </span>
                   <strong>{{ finding.title }}</strong>
+                  <span class="review-domain-chip">{{ domainLabel }}</span>
                   <span v-if="finding.change" class="review-change-chip">{{ conclusionChangeLabels[finding.change] }}</span>
                   <span v-if="finding.conclusion === 'pending'" class="review-blocker-chip">{{ auditBlockerLabels[auditFindingBlocker(finding)] }}</span>
                   <span v-if="auditAttentionGrade(finding)" class="review-grade-chip" :class="`is-${auditAttentionGrade(finding)}`">
@@ -1230,6 +1253,19 @@ onBeforeUnmount(() => {
               </li>
             </ol>
           </section>
+          <details v-if="conclusions.passedCount" class="review-passed-summary">
+            <summary>已通过汇总 · {{ conclusions.passedCount }} 项（默认收起，点击展开）</summary>
+            <p v-if="!passedGroups.length" class="muted">已通过项已纳入汇总，无单独逐项明细。</p>
+            <section v-for="group in passedGroups" :key="group.ruleId" class="review-passed-group">
+              <h6>{{ group.title }}</h6>
+              <ul>
+                <li v-for="entry in group.entries" :key="entry.label">
+                  <span>{{ entry.label }}</span>
+                  <small v-if="passedDetails(entry).length">{{ passedDetails(entry).join('；') }}</small>
+                </li>
+              </ul>
+            </section>
+          </details>
         </section>
       </section>
     </div>
@@ -1390,4 +1426,21 @@ onBeforeUnmount(() => {
 @media (max-width: 860px) {
   .material-review { --review-pane-height: 55dvh; }
 }
+.review-scope-count { display: inline-flex; gap: .15rem; margin-inline-start: .35rem; font-size: .78rem; }
+.review-scope-count b { font-weight: 700; }
+.review-scope-count .is-defect { color: #a52336; }
+.review-scope-count .is-pending { color: #8a5a16; }
+.review-risk-mark { display: inline-block; padding: .05rem .4rem; border-radius: 999px; font-size: .8rem; }
+.review-risk-mark.is-defect { color: #8d1f32; background: #fdecef; }
+.review-risk-mark.is-pending { color: #7b5118; background: #fff4dc; }
+.review-risk-mark.is-attention { color: #285b86; background: #eaf3fb; }
+.review-risk-mark.is-not_applicable { color: #526273; background: #eef1f5; }
+.review-domain-chip { color: #526273; background: #f0f4f8; border-radius: 999px; padding: .05rem .38rem; font-size: .76rem; }
+.review-passed-summary { margin-block-start: .8rem; border: 1px solid #cfe6d9; border-radius: 10px; background: #f7fcf9; }
+.review-passed-summary > summary { padding: .55rem .75rem; cursor: pointer; color: #176346; font-weight: 600; }
+.review-passed-group { padding: .2rem .75rem .55rem; }
+.review-passed-group h6 { margin: .25rem 0; font-size: .84rem; }
+.review-passed-group ul { margin: .2rem 0; padding-inline-start: 1.2rem; }
+.review-passed-group li { font-size: .82rem; line-height: 1.5; }
+.review-passed-group small { display: block; color: #526273; }
 </style>

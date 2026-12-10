@@ -66,6 +66,9 @@ type deepSeekFile struct {
 
 const LocalDeepSeekConfig = "./config/filing-audit.deepseek.local.json"
 
+// DefaultCaseModelConcurrency 是生产装配未显式配置单案并发时的默认值。
+const DefaultCaseModelConcurrency = 4
+
 // LoadDeepSeek 读取指定配置并用运行时凭据构造客户端。
 // 参数 path 为可选配置文件位置，key 为进程环境中的 DeepSeek API 密钥，
 // 显式路径经 checkDeepSeekConfigPath 校验为不含 .. 分量的 JSON 文件。

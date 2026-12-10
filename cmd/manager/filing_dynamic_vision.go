@@ -37,7 +37,7 @@ func prepareFilingImageEvidence(ctx context.Context, doc *filingaudit.Document, 
 	if pdf != nil {
 		doc.SealObservations = readFilingSealPages(ctx, pdf, doc.Kind == "filing_form")
 	}
-	if !dynamic {
+	if !dynamic || !filingaudit.TargetImagesAuthorized(ctx) {
 		return
 	}
 	if format == ".docx" {
@@ -57,6 +57,7 @@ func prepareFilingImageEvidence(ctx context.Context, doc *filingaudit.Document, 
 		}
 		candidate.OCRImageDigest = fmt.Sprintf("%x", original)
 		candidate.MIME, candidate.Data, candidate.PixelRedacted = "image/png", raster, true
+		candidate.Dynamic, candidate.MaskedRegions = true, masked
 		safe = append(safe, candidate)
 	}
 	doc.TargetImages = safe
