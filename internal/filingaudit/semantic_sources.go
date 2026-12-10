@@ -122,6 +122,9 @@ func internalNameQualifier(raw string) bool {
 		}
 		qualifier := NormalizeObjectCoreName(raw[start+len(pair[0]) : start+len(pair[0])+end])
 		base := NormalizeObjectCoreName(raw[:start] + raw[start+len(pair[0])+end+len(pair[1]):])
+		if base == "" {
+			continue // 整个名称被括号包住是排版，不是内部限定词。
+		}
 		if qualifier != "" && qualifier != base {
 			return true
 		}

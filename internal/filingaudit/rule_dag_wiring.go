@@ -3,6 +3,7 @@ package filingaudit
 import (
 	"context"
 	"slices"
+	"strings"
 )
 
 // ruleDAGBlocked 用途 按 audit_matrix 的规则依赖和 blocking 标记计算本对象下游阻断规则。
@@ -57,10 +58,23 @@ func ruleHasDefect(ruleID string, checks []AuditSubcheck, docs []Document) bool 
 		if check.RuleID != ruleID || check.Status != "issue_found" || check.partial {
 			continue
 		}
+		// object_number 只在材料缺失/无法解析时阻断；编号或名称写错本身不应阻断后续语义审核。
+		if ruleID == "object_number" && !objectNumberMaterialBlocked(check.Message) {
+			continue
+		}
 		if len(check.Evidence) == 0 && check.target.AttachmentID == "" {
 			continue // 无原件归属的本地回执不能阻断其他对象或造成误剪。
 		}
 		if len(check.Evidence) == 0 || evidenceBelongsToDocuments(check.Evidence, docs) {
+			return true
+		}
+	}
+	return false
+}
+
+func objectNumberMaterialBlocked(message string) bool {
+	for _, cue := range []string{"缺少", "缺失", "无法解析", "未提供", "未能读取", "未上传", "未提交"} {
+		if strings.Contains(message, cue) {
 			return true
 		}
 	}

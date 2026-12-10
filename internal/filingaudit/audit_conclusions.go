@@ -205,6 +205,7 @@ func BuildAuditConclusions(coverage *Coverage, issues []Issue) []AuditConclusion
 		}
 	}
 	result = deduplicateConclusionsByCheckKey(result)
+	result = deduplicateConclusionsByFact(result)
 	result = consolidateObjectBlockers(result)
 	sort.SliceStable(result, func(left, right int) bool {
 		if result[left].Domain != result[right].Domain {
@@ -384,6 +385,101 @@ func deduplicateConclusionsByCheckKey(items []AuditConclusion) []AuditConclusion
 		}
 	}
 	return result
+}
+
+// deduplicateConclusionsByFact 用途 合并同一规则、同一原件位置、同一核心冲突字段的重复结论。
+// 参数 items 为已按检查点去重的统一结论。
+// 返回值 保留最精准一条并合并来源、证据和规则编号。
+func deduplicateConclusionsByFact(items []AuditConclusion) []AuditConclusion {
+	result := make([]AuditConclusion, 0, len(items))
+	for _, item := range items {
+		match := -1
+		for index := range result {
+			prior := &result[index]
+			if !sameConclusionFact(*prior, item) {
+				continue
+			}
+			match = index
+			break
+		}
+		if match < 0 {
+			result = append(result, item)
+			continue
+		}
+		mergeConclusionFacts(&result[match], item)
+	}
+	return result
+}
+
+func sameConclusionFact(prior, item AuditConclusion) bool {
+	if auditConclusionRule(prior) == "" || auditConclusionRule(prior) != auditConclusionRule(item) {
+		return false
+	}
+	if auditConclusionCoreField(prior) == "" || auditConclusionCoreField(prior) != auditConclusionCoreField(item) {
+		return false
+	}
+	if auditConclusionSameLocation(prior.Evidence, item.Evidence) ||
+		auditConclusionEvidenceOverlap(prior.Evidence, item.Evidence) {
+		return true
+	}
+	return len(prior.Evidence) == 0 && len(item.Evidence) == 0 &&
+		auditConclusionTextKey(prior.Reason) == auditConclusionTextKey(item.Reason)
+}
+
+func auditConclusionRule(item AuditConclusion) string {
+	if len(item.RuleIDs) != 0 {
+		return item.RuleIDs[0]
+	}
+	return ""
+}
+
+// auditConclusionCoreField 用途 从检查点、标题和原因中提取可比对的核心冲突字段。
+func auditConclusionCoreField(item AuditConclusion) string {
+	raw := strings.ToLower(item.CheckKey + " " + item.Title)
+	text := comparable(raw)
+	for _, field := range []struct{ token, key string }{
+		{"system_name", "system_name"}, {"systemname", "system_name"},
+		{"unit_name", "unit_name"}, {"unitname", "unit_name"},
+		{"object_number", "object_number"}, {"objectnumber", "object_number"},
+		{"protection_level", "protection_level"}, {"protectionlevel", "protection_level"},
+		{"classification_date", "classification_date"}, {"classificationdate", "classification_date"},
+		{"monthly_growth", "monthly_growth"}, {"monthlygrowth", "monthly_growth"},
+		{"carried_data", "carried_data"}, {"carrieddata", "carried_data"},
+		{"personal", "personal"}, {"topology", "topology"}, {"matrix", "matrix"},
+		{"seal", "seal"}, {"business_description", "business_description"},
+		{"businessdescription", "business_description"},
+	} {
+		if strings.Contains(raw, field.token) || strings.Contains(text, field.token) {
+			return field.key
+		}
+	}
+	return comparable(item.CheckKey)
+}
+
+func mergeConclusionFacts(prior *AuditConclusion, item AuditConclusion) {
+	if conclusionRank(item.Conclusion) > conclusionRank(prior.Conclusion) {
+		prior.Conclusion = item.Conclusion
+	}
+	if prior.Blocker == "" {
+		prior.Blocker = item.Blocker
+	}
+	if prior.Reason == "" || len([]rune(item.Reason)) > len([]rune(prior.Reason)) {
+		prior.Reason = item.Reason
+	}
+	if len([]rune(item.Title)) > len([]rune(prior.Title)) {
+		prior.Title = item.Title
+	}
+	prior.Evidence = appendUniqueEvidence(prior.Evidence, item.Evidence...)
+	for _, source := range item.Sources {
+		if !slices.Contains(prior.Sources, source) {
+			prior.Sources = append(prior.Sources, source)
+		}
+	}
+	for _, rule := range item.RuleIDs {
+		if !slices.Contains(prior.RuleIDs, rule) {
+			prior.RuleIDs = append(prior.RuleIDs, rule)
+		}
+	}
 }
 
 func conclusionRank(value string) int {

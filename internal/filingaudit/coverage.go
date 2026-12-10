@@ -331,8 +331,14 @@ func missingImageCoverageReason(doc Document, location, rule string) string {
 // 参数 doc、location 分别为原件和待核位置。
 // 返回值 该原图位置有当前批准拓扑区域时为真。
 func hasApprovedTopologyAt(doc Document, location string) bool {
-	return slices.ContainsFunc(doc.Images, func(image Image) bool {
+	if slices.ContainsFunc(doc.Images, func(image Image) bool {
 		return image.Approved && isReportTopology(doc, image) && visualLocationIncludes(location, image.Location)
+	}) {
+		return true
+	}
+	// 动态目标图是本次已授权并已脱敏的内嵌拓扑图，与静态批准区域同等有效。
+	return slices.ContainsFunc(doc.TargetImages, func(image Image) bool {
+		return image.Topology && visualLocationIncludes(location, image.Location)
 	})
 }
 

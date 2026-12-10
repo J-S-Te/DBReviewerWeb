@@ -3,12 +3,12 @@ version: 1
 rules:
   # 依赖链示例：材料/对象编号 -> 实体与定级校验 -> 语义包 A-E / 视觉局部核验。
   - {id: object_number, group: identity, terminal: semantic, blocking: true}
-  - {id: system_information, group: identity, terminal: semantic, depends_on: [object_number], blocking: true}
+  - {id: system_information, group: identity, terminal: semantic, depends_on: [object_number], blocking: false}
   - {id: unit_information, group: identity, terminal: semantic, depends_on: [object_number]}
   - {id: classification_date, group: identity, terminal: local_date, depends_on: [object_number]}
   - {id: seals, group: filing_materials, terminal: semantic, depends_on: [object_number]}
   - {id: responsible_person, group: identity, terminal: semantic, depends_on: [system_information]}
-  - {id: protection_level, group: protection, terminal: semantic, depends_on: [object_number, system_information], blocking: true}
+  - {id: protection_level, group: protection, terminal: semantic, depends_on: [object_number, system_information], blocking: false}
   - {id: assets, group: assets_data, terminal: semantic, depends_on: [system_information]}
   - {id: business_description, group: business, terminal: semantic, depends_on: [system_information]}
   - {id: carried_data, group: assets_data, terminal: semantic, depends_on: [business_description]}
