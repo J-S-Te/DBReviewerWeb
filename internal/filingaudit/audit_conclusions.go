@@ -223,6 +223,7 @@ func BuildAuditConclusions(coverage *Coverage, issues []Issue) []AuditConclusion
 	result = deduplicateConclusionsByFact(result)
 	result = deduplicateConclusionsByCanonicalFingerprint(result)
 	result = consolidateObjectBlockers(result)
+	result = DeduplicateConclusionEvidence(result)
 	sort.SliceStable(result, func(left, right int) bool {
 		if result[left].Domain != result[right].Domain {
 			return result[left].Domain < result[right].Domain
