@@ -105,7 +105,7 @@ func effectiveWordFormat(format string, converted bool) string {
 // 划分前原件锚点、文件名、原件、大小、批准配置和本批 OCR 剩余额度。
 // 返回值 无，更新对应报告和可确认归属的视觉区域及覆盖缺口。
 func readFilingEvidence(ctx context.Context, docs []filingaudit.Document, originalLines []filingaudit.Line,
-	name string, source io.ReaderAt, size int64, model *filingaudit.DeepSeek, remaining *int,
+	name string, source io.ReaderAt, size int64, model *filingaudit.DeepSeek, _ *int,
 ) {
 	if len(docs) == 0 {
 		return
@@ -123,12 +123,8 @@ func readFilingEvidence(ctx context.Context, docs []filingaudit.Document, origin
 				filingaudit.LimitWordEvidenceToScope(doc.Lines)
 			}
 		}
-		if doc.Kind == "classification_report" && wordFormat == ".docx" {
-			doc.LocalTopologyText = readLocalTopologyText(ctx, doc.Lines, source, size, remaining)
-			if converted {
-				doc.VisualGaps = append(doc.VisualGaps, filingaudit.WordTopologyGaps(doc.Lines)...)
-			}
-		}
+		// 拓扑图不再做本地 OCR 识字；图像由动态视觉任务直接读取。
+		// 这里只保留目标图提取及后续整图核验。
 	}
 	// 每个回调串行处理同一批准区域，裁切完成后只写回读取时已核实的范围。
 	var target filingVisualTarget

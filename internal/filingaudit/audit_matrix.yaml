@@ -92,15 +92,13 @@ checkpoints:
   - {rule: assets, id: report_network_boundary, mode: AI_SEMANTIC, bundle: B, when: classification_report, report: R02-04}
   - {rule: assets, id: report_security_measures, mode: AI_SEMANTIC, bundle: B, when: classification_report, report: R02-05}
   - {rule: assets, id: report_equipment_deployment, mode: AI_SEMANTIC, bundle: B, when: classification_report, report: R02-06}
-  - {rule: assets, id: topology_ocr_labels, mode: AI_SEMANTIC, bundle: B, when: classification_report, report: R02}
-  - {rule: assets, id: report_topology_scope, mode: AI_SEMANTIC, bundle: B, when: classification_report, report: R02-07}
   - {rule: assets, id: topology_visual_zones, mode: CODE_ONLY, bundle: B, when: classification_report, report: R02-07}
   - {rule: assets, id: topology_visual_links, mode: CODE_ONLY, bundle: B, when: classification_report, report: R02-07}
   - {rule: assets, id: topology_visual_boundary, mode: CODE_ONLY, bundle: B, when: classification_report, report: R02-07}
   - {rule: assets, id: topology_visual_deployment, mode: CODE_ONLY, bundle: B, when: classification_report, report: R02-07}
   - {rule: assets, id: topology_asset_identity, mode: CODE_ONLY, bundle: B, when: classification_report, report: R02-07}
   - {rule: assets, id: topology_asset_location, mode: CODE_ONLY, bundle: B, when: classification_report, report: R02-07}
-  - {rule: assets, id: topology_asset_count, mode: AI_EXTRACT, bundle: B, when: classification_report, report: R02-07}
+  - {rule: assets, id: topology_asset_count, mode: CODE_ONLY, bundle: B, when: classification_report, report: R02-07}
   - {rule: assets, id: topology_vs_text_count, mode: CODE_ONLY, bundle: B, when: classification_report, report: R02-07}
   - {rule: assets, id: report_technology_usage, mode: AI_SEMANTIC, bundle: B, when: classification_report, report: R02-08}
   - {rule: assets, id: form_report_technology_usage, mode: AI_SEMANTIC, bundle: B, when: same_object_form_and_report, report: R02-08}
