@@ -170,6 +170,10 @@ func (d *DeepSeek) assessSemanticObject(ctx context.Context, object semanticObje
 		}
 	}
 	vision := d.planTargetVision(ctx, object, sources)
+	if len(vision) == 0 && d.config.IncludeImages && TargetImagesAuthorized(ctx) {
+		slog.Info("备案动态视觉无任务", "objectId", object.id,
+			"reason", "当前对象未提取到拓扑图或表四云证明图")
+	}
 	outcomes, visuals, visionOutcomes, visionErr := d.runSemanticJobs(ctx, jobs, vision, unit, store)
 	d.recordTargetVisionGaps(batch.Coverage, vision, visionOutcomes)
 	if visionErr != nil && ctx.Err() == nil {

@@ -94,7 +94,39 @@ func semanticPairedReport(doc Document, forms, reports []Document) Document {
 			return candidate
 		}
 	}
+	// 单对象批次兜底：唯一备案表与唯一报告，单位一致且核心系统名相似度达到门槛。
+	if len(forms) == 1 && len(reports) == 1 &&
+		separateMaterialSources(doc.evidenceAt("", ""), reports[0].evidenceAt("", "")) {
+		candidate := reports[0]
+		leftName, _ := uniqueSemanticCoreValue(doc, coreObjectNames(doc), dateObjectName)
+		rightName, _ := uniqueSemanticCoreValue(candidate, coreObjectNames(candidate), dateObjectName)
+		if leftName != "" && rightName != "" && semanticSameUnit(doc, candidate) &&
+			!internalNameQualifier(rightName) && ObjectNameSimilarity(leftName, rightName) >= 0.65 {
+			return candidate
+		}
+	}
 	return Document{}
+}
+
+// internalNameQualifier 用途 判断系统名括号内是否为区别于主体的业务限定词。
+// 参数 raw 为系统名；返回值仅在括号内容不是名称本体、空白或纯排版标点时为其。
+func internalNameQualifier(raw string) bool {
+	for _, pair := range [][2]string{{"（", "）"}, {"(", ")"}} {
+		start := strings.Index(raw, pair[0])
+		if start < 0 {
+			continue
+		}
+		end := strings.Index(raw[start+len(pair[0]):], pair[1])
+		if end < 0 {
+			continue
+		}
+		qualifier := NormalizeObjectCoreName(raw[start+len(pair[0]) : start+len(pair[0])+end])
+		base := NormalizeObjectCoreName(raw[:start] + raw[start+len(pair[0])+end+len(pair[1]):])
+		if qualifier != "" && qualifier != base {
+			return true
+		}
+	}
+	return false
 }
 
 // semanticIdentityAbsent 用途 判断材料是否完全没有对象编号、名称或歧义身份。
@@ -158,12 +190,18 @@ func semanticSameObject(first, second Document) bool {
 func semanticSameNamedUnit(first, second Document) bool {
 	leftName, _ := uniqueSemanticCoreValue(first, coreObjectNames(first), dateObjectName)
 	rightName, _ := uniqueSemanticCoreValue(second, coreObjectNames(second), dateObjectName)
-	if leftName == "" || leftName != rightName {
+	if leftName == "" || rightName == "" || NormalizeObjectCoreName(leftName) != NormalizeObjectCoreName(rightName) {
 		return false
 	}
+	return semanticSameUnit(first, second)
+}
+
+// semanticSameUnit 用途 只比较两侧责任单位，供单对象低相似度名称兜底使用。
+func semanticSameUnit(first, second Document) bool {
 	leftUnit, _ := uniqueSemanticCoreValue(first, unitComparisonReadings(first), unitComparisonNameKey)
 	rightUnit, _ := uniqueSemanticCoreValue(second, unitComparisonReadings(second), unitComparisonNameKey)
-	return leftUnit != "" && leftUnit == rightUnit
+	return leftUnit != "" && rightUnit != "" &&
+		NormalizeObjectCoreName(leftUnit) == NormalizeObjectCoreName(rightUnit)
 }
 
 var semanticReportHeadings = []string{

@@ -6,6 +6,8 @@ import (
 	"sort"
 	"strings"
 	"unicode"
+
+	"golang.org/x/text/width"
 )
 
 // EntityKey 是实体对齐矩阵中的稳定字段键。
@@ -42,6 +44,59 @@ func NormalizeEntityText(raw string) string {
 		}
 	}
 	return strings.TrimSpace(b.String())
+}
+
+var objectCoreNameSuffixes = []string{"信息系统", "业务系统", "管理系统", "应用系统", "系统", "平台"}
+
+// NormalizeObjectCoreName 用途 归一化系统名中的全半角括号、引号、空白和泛化后缀。
+// 参数 raw 为原件系统名；返回值仅用于对象配对和相似度，不替代证据原文。
+func NormalizeObjectCoreName(raw string) string {
+	value := width.Fold.String(strings.TrimSpace(raw))
+	value = strings.Map(func(r rune) rune {
+		switch r {
+		case '（', '）', '(', ')', '[', ']', '【', '】', '《', '》', '“', '”', '‘', '’', '「', '」', '『', '』', '\'', '"':
+			return -1
+		case ' ', '\t', '\n', '\r', '　':
+			return -1
+		default:
+			return r
+		}
+	}, value)
+	for {
+		trimmed := false
+		for _, suffix := range objectCoreNameSuffixes {
+			if strings.HasSuffix(value, suffix) && len([]rune(value)) > len([]rune(suffix)) {
+				value = strings.TrimSpace(strings.TrimSuffix(value, suffix))
+				trimmed = true
+			}
+		}
+		if !trimmed {
+			break
+		}
+	}
+	return strings.TrimSpace(value)
+}
+
+// ObjectNameSimilarity 用途 计算两个系统核心名的 2-Gram Jaccard/Overlap 混合相似度。
+// 参数 left、right 为原始系统名；返回值范围为 0–1。
+func ObjectNameSimilarity(left, right string) float64 {
+	a, b := CharacterNGrams(NormalizeObjectCoreName(left)), CharacterNGrams(NormalizeObjectCoreName(right))
+	if len(a) == 0 || len(b) == 0 {
+		if NormalizeObjectCoreName(left) == NormalizeObjectCoreName(right) {
+			return 1
+		}
+		return 0
+	}
+	intersection := 0
+	for gram := range a {
+		if _, ok := b[gram]; ok {
+			intersection++
+		}
+	}
+	union := len(a) + len(b) - intersection
+	jaccard := float64(intersection) / float64(union)
+	overlap := float64(intersection) / float64(min(len(a), len(b)))
+	return max(jaccard, 0.8*overlap)
 }
 
 // NormalizeEntityValue 按实体字段归一化原件值。
