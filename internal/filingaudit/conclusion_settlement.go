@@ -87,6 +87,14 @@ func conclusionCheckpointScope(item AuditConclusion) checkedConclusionScope {
 	return checkedConclusionScope{auditConclusionRule(item), settledSemanticCheckKey(item.CheckKey), item.checkpointScope}
 }
 
+// conclusionScopesConflict 用途 阻止共享原件位置覆盖另一个已经登记的检查范围。
+// 参数 first、second 为进入同批终审的候选结论。
+// 返回值 两个范围均已登记且互不相同时为真。
+func conclusionScopesConflict(first, second AuditConclusion) bool {
+	return first.checkpointScope != "" && second.checkpointScope != "" &&
+		first.checkpointScope != second.checkpointScope
+}
+
 // conclusionResolvesPlaceholder 用途 判断真实回执能否解释同一检查范围内的占位。
 // 参数 candidate 为具体回执，item 为同范围的未核占位。
 // 返回值 结清或已有足够具体的同源回执时为真。

@@ -183,6 +183,7 @@ func auditGapConclusionID(gap CoverageGap) string {
 // 参数 prior 为合并后的结论，item 为同一事实的另一条记录。
 // 返回值 无。
 func mergeConclusionSources(prior *AuditConclusion, item AuditConclusion) {
+	prior.checkpointScope = firstNonEmpty(prior.checkpointScope, item.checkpointScope)
 	prior.Evidence = appendUniqueEvidence(prior.Evidence, item.Evidence...)
 	prior.ReviewLocations = mergeIssueReviewLocations(prior.ReviewLocations, item.ReviewLocations)
 }
