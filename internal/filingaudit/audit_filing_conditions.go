@@ -40,7 +40,42 @@ func findFilingConditionCell(table filingSubcheckRows, labels ...string) (cell f
 			cell, found = filingConditionCell{entry, row.Cells[i+1]}, true
 		}
 	}
-	return cell, found
+	if found {
+		return cell, true
+	}
+	// 旧版转档或合并单元格可能把多个标签和值放在同一格。
+	return mergedFilingConditionCell(table, labels)
+}
+
+var mergedConditionLabels = []string{"源站ip地址范围", "源站ip范围", "域名", "源站域名", "主要协议端口",
+	"主要协议及端口", "协议及端口", "主要协议／端口", "主要协议/端口", "网络性质", "地理服务范围", "是否分系统",
+	"是否为分系统", "上级系统名称", "上级系统所属单位"}
+
+// mergedFilingConditionCell 用途 从合并单元格按标签切出当前条件字段的实际值。
+// 参数 table、labels 为表格和当前字段候选标签。
+// 返回值 保留原单元格物理位置的合成值格；不把整格文字误当作单一字段。
+func mergedFilingConditionCell(table filingSubcheckRows, labels []string) (filingConditionCell, bool) {
+	for _, row := range table.rows {
+		for _, entry := range row.Cells {
+			raw, lower := entry.Text, strings.ToLower(entry.Text)
+			for _, label := range labels {
+				index := strings.Index(lower, strings.ToLower(label))
+				if index < 0 {
+					continue
+				}
+				tail := raw[index+len(label):]
+				for _, boundary := range mergedConditionLabels {
+					if next := strings.Index(strings.ToLower(tail), strings.ToLower(boundary)); next >= 0 {
+						tail = tail[:next]
+					}
+				}
+				value := entry
+				value.Text = strings.Trim(tail, " ：:，,；;、\t\r\n")
+				return filingConditionCell{entry, value}, true
+			}
+		}
+	}
+	return filingConditionCell{}, false
 }
 
 // filingSelectionHeading 用途 规范化表内栏名以识别原模板的多选说明。

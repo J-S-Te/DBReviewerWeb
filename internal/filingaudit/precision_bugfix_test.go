@@ -290,12 +290,61 @@ func TestDefectSuppressesSameLocationCoveragePending(t *testing.T) {
 
 // TestQualitySourceChunksLimitParagraphs 用途 验证质量长文按段落窗口切分。
 func TestQualitySourceChunksLimitParagraphs(t *testing.T) {
-	lines := make([]Line, 0, 30)
-	for i := 0; i < 30; i++ {
+	lines := make([]Line, 0, 160)
+	for i := 0; i < 160; i++ {
 		lines = append(lines, Line{Location: fmt.Sprintf("第 %d 段", i+1), Text: fmt.Sprintf("第%d段有效实填内容", i+1)})
 	}
-	chunks := qualitySourceChunks([]Document{{Kind: report, FileName: "报告.docx", Lines: lines}}, 14)
-	if len(chunks) != 3 || strings.Count(chunks[0], "\n") != 13 {
-		t.Fatalf("质量正文应切分为 14 段批次：%d", len(chunks))
+	chunks := qualitySourceChunks([]Document{{Kind: report, FileName: "报告.docx", Lines: lines}}, 50)
+	if len(chunks) != 4 || strings.Count(chunks[0], "\n") != 39 {
+		t.Fatalf("质量正文应切分为 4 个 40 段窗口：%d", len(chunks))
+	}
+}
+
+// TestSemanticPassClearsLocalPlaceholder 用途 验证语义通过回执清除同检查点的章节锚点待核。
+func TestSemanticPassClearsLocalPlaceholder(t *testing.T) {
+	doc := auditFixture(report, "报告.docx", "业务描述")
+	ref := doc.evidenceAt("第 1 段", "业务描述")
+	coverage := &Coverage{
+		Gaps: []CoverageGap{{Kind: GapKindFieldUnverified, AttachmentID: doc.AttachmentID, FileName: doc.FileName,
+			Location: "第 1 段", Reason: "请核对原件是否明确记载本检查项所需内容。", SubcheckRuleID: "business_description", SubcheckKey: "business_impact_reason"}},
+		Subchecks: []AuditSubcheck{{RuleID: "business_description", Key: "business_impact_reason", Status: "insufficient_evidence",
+			Message: "请核对原件是否明确记载本检查项所需内容。", target: ref}},
+	}
+	spec := checkpointRegistration{RuleID: "business_description", CheckpointID: "business_impact_reason", ReportCheck: "R07"}
+	job := semanticJob{docs: []Document{doc}, compact: true}
+	receipt := semanticReceipt{spec: spec, result: Result{RuleID: spec.RuleID, Status: "pass", Evidence: []Evidence{ref}}}
+	recordSemanticPass(coverage, job, receipt)
+	if len(coverage.Gaps) != 0 || len(coverage.Subchecks) != 1 || coverage.Subchecks[0].Status != "checked" {
+		t.Fatalf("通过回执应结清本地占位：gaps=%+v subchecks=%+v", coverage.Gaps, coverage.Subchecks)
+	}
+}
+
+// TestIncompleteSemanticDateExplainsMissingDay 用途 验证月精度日期明确提示缺少具体日。
+func TestIncompleteSemanticDateExplainsMissingDay(t *testing.T) {
+	result := compareSemanticFact(checkpointRegistration{RuleID: "classification_date", CheckpointID: "report_classification_date"},
+		Result{Status: "pass"}, []value{{text: "2026年11月 日"}}, Document{}, Document{})
+	if result.Status != "manual" || !strings.Contains(result.Message, "缺少具体日") {
+		t.Fatalf("不完整日期应明确提示：%+v", result)
+	}
+}
+
+// TestMergedInternetConditionCellSplitsByLabel 用途 验证合并单元格按标签切出互联网栏位。
+func TestMergedInternetConditionCellSplitsByLabel(t *testing.T) {
+	table := filingSubcheckRows{rows: []*filingFormRow{{Table: 2, Cells: []filingFormCell{{Text: "源站IP地址范围1.1.1.1域名example.gov.cn主要协议/端口TCP443", Line: 1, End: 2, Location: "第 2 段"}}}}}
+	cell, ok := findFilingConditionCell(table, "域名")
+	if !ok || cell.value.Text != "example.gov.cn" {
+		t.Fatalf("合并格域名应独立切出：%+v ok=%v", cell, ok)
+	}
+}
+
+// TestDirectoryUnboundPendingConsolidated 用途 验证未绑定名录的名称和信用代码提示合并为一条。
+func TestDirectoryUnboundPendingConsolidated(t *testing.T) {
+	items := []AuditConclusion{
+		{ID: "name", Domain: "unit", RuleIDs: []string{UnitInformationRuleID}, Conclusion: "pending", Reason: "本备案未绑定单位名录，单位名称待核", Sources: []string{"覆盖回执"}},
+		{ID: "credit", Domain: "unit", RuleIDs: []string{UnitInformationRuleID}, Conclusion: "pending", Reason: "本案件授权范围内未找到与表一 02 实填信用代码完全匹配的有效单位档案", Sources: []string{"覆盖回执"}},
+	}
+	got := consolidateDirectoryUnboundPending(items)
+	if len(got) != 1 || !strings.Contains(got[0].Reason, "信用代码") {
+		t.Fatalf("未绑定名录提示应合并：%+v", got)
 	}
 }

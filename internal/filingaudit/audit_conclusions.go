@@ -206,6 +206,7 @@ func BuildAuditConclusions(coverage *Coverage, issues []Issue) []AuditConclusion
 		}
 	}
 	result = suppressQualityShadowedPending(result)
+	result = consolidateDirectoryUnboundPending(result)
 	result = suppressDefectShadowedPending(result)
 	result = deduplicateConclusionsByCheckKey(result)
 	result = deduplicateConclusionsByFact(result)
@@ -397,6 +398,37 @@ func suppressDefectShadowedPending(items []AuditConclusion) []AuditConclusion {
 			return containsOne(item.Reason, []string{"对象归属", "对象名称", "系统名称", "引文位置待人工核对"})
 		})
 	})
+}
+
+// consolidateDirectoryUnboundPending 用途 合并未绑定单位名录产生的名称/信用代码重复待核。
+// 参数 items 为统一结论。
+// 返回值 只保留一条同对象的名录未绑定提示；真实代码冲突不合并。
+func consolidateDirectoryUnboundPending(items []AuditConclusion) []AuditConclusion {
+	var target int = -1
+	for i, item := range items {
+		if item.Conclusion != "pending" || auditConclusionRule(item) != UnitInformationRuleID || !directoryUnboundReason(item.Reason) {
+			continue
+		}
+		if target < 0 {
+			target = i
+			continue
+		}
+		if items[target].ScopeKey != "" && item.ScopeKey != "" && items[target].ScopeKey != item.ScopeKey {
+			continue
+		}
+		mergeConclusionFacts(&items[target], item)
+		if !strings.Contains(items[target].Reason, item.Reason) {
+			items[target].Reason = strings.TrimRight(items[target].Reason, "。；; ") + "；" + strings.TrimSpace(item.Reason)
+		}
+		items = slices.Delete(items, i, i+1)
+		i--
+	}
+	return items
+}
+
+func directoryUnboundReason(reason string) bool {
+	return containsOne(reason, []string{"本备案未绑定单位名录", "未找到与表一 02 实填信用代码完全匹配",
+		"本地名录暂未收录", "单位名称和信用代码均未绑定单位名录"})
 }
 
 func shadowablePending(item AuditConclusion) bool {

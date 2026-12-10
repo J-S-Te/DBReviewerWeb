@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode"
 )
+
+var semanticMonthOnlyDate = regexp.MustCompile(`(?:19|20)\d{2}\s*[年./-]\s*\d{1,2}\s*月?`)
 
 // semanticFact 仅传递模型读出的原件事实，最终判定由本机生成。
 type semanticFact struct {
@@ -371,7 +374,8 @@ func semanticFactRole(field, raw string, ref Evidence, src preparedSource, useSi
 	}
 	normalized := normalize(raw)
 	return normalized != "" && slices.ContainsFunc(candidates, func(candidate value) bool {
-		return candidate.source.materialKey() == ref.materialKey() && candidate.source.Location == ref.Location &&
+		return candidate.source.materialKey() == ref.materialKey() &&
+			(candidate.source.Location == ref.Location || strings.Contains(comparable(ref.Quote), comparable(candidate.text))) &&
 			normalize(candidate.text) == normalized
 	})
 }
@@ -466,6 +470,16 @@ func semanticSubsystemReceipt(spec checkpointRegistration, result Result, facts 
 // 参数 spec、result、facts、left、right 为检查点、当前结论、报告实填回执和安全配对原件。
 // 返回值 具备双方证据的核对，单边或歧义时只保留待核。
 func compareSemanticFact(spec checkpointRegistration, result Result, facts []value, left, right Document) Result {
+	if spec.CheckpointID == "report_classification_date" || spec.CheckpointID == "report_commission_date" {
+		for _, fact := range facts {
+			if dateValue(fact.text) == "" && semanticMonthOnlyDate.MatchString(fact.text) {
+				result.Status = "manual"
+				result.Message = "日期填写不完整，缺少具体日：" + strings.TrimSpace(fact.text)
+				result.Evidence = []Evidence{fact.source}
+				return result
+			}
+		}
+	}
 	switch spec.CheckpointID {
 	case "report_classification_date", "report_commission_date":
 		for _, resolved := range localDateResolutions(left, right) {

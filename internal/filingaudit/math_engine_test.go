@@ -17,6 +17,10 @@ func TestMathEngineNormalization(t *testing.T) {
 		{name: "中文等级", key: EntityProtectionLevel, raw: "第三级", want: "LEVEL_3"},
 		{name: "简写等级", key: EntityProtectionLevel, raw: "三级", want: "LEVEL_3"},
 		{name: "英文等级", key: EntityProtectionLevel, raw: "level_4", want: "LEVEL_4"},
+		{name: "表头不是等级", key: EntityProtectionLevel, raw: "业务信息", want: ""},
+		{name: "系统名不是等级", key: EntityProtectionLevel, raw: "零售终端推广运营管理系统", want: ""},
+		{name: "多选仅取勾选", key: EntityProtectionLevel, raw: "√第二级 □第三级 □第四级 □第五级", want: "LEVEL_2"},
+		{name: "多级无勾选不猜测", key: EntityProtectionLevel, raw: "第二级/第三级", want: ""},
 		{name: "全角空格", key: EntitySystemName, raw: "合成　甲系统", want: "合成甲系统"},
 		{name: "信用代码大写", key: EntityCreditCode, raw: "9133 0000abc", want: "91330000ABC"},
 	}
