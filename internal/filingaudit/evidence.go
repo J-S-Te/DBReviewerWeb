@@ -84,6 +84,7 @@ type Evidence struct {
 	PDFAnchor          PDFEvidenceAnchor  `json:"pdfAnchor,omitzero"`
 	VerificationStatus string             `json:"verificationStatus,omitempty"`
 	HighlightSnippet   string             `json:"highlightSnippet,omitempty"`
+	PreviewText        string             `json:"previewText,omitempty"`
 	AnchorRole         string             `json:"anchorRole,omitempty"`
 }
 
@@ -157,6 +158,7 @@ func redactEvidence(ref Evidence) Evidence {
 	ref.Location = maskPersonalData(ref.Location)
 	ref.Quote = maskPersonalData(ref.Quote)
 	ref.HighlightSnippet = maskPersonalData(ref.HighlightSnippet)
+	ref.PreviewText = maskPersonalData(ref.PreviewText)
 	return ref
 }
 
@@ -182,6 +184,7 @@ type Result struct {
 
 // TopologyComparison 保存同一设备的一项图文比对与独立可定位的引文。
 type TopologyComparison struct {
+	Field    string     `json:"field,omitempty"`
 	Subject  string     `json:"subject"`
 	Status   string     `json:"status"`
 	Message  string     `json:"message"`

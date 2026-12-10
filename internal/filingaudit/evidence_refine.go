@@ -54,10 +54,18 @@ func DeduplicateAndSortEvidence(refs []Evidence) []Evidence {
 	unique := make([]Evidence, 0, len(refs))
 	for _, ref := range refs {
 		position := evidencePosition(ref)
-		if i, found := seen[position]; found {
+		i, found := seen[position]
+		if !found && (ref.Kind == "image_location" || ref.Kind == "image") {
+			i = slices.IndexFunc(unique, func(other Evidence) bool {
+				return comparableImageReference(ref, other)
+			})
+			found = i >= 0
+		}
+		if found {
 			prior := &unique[i]
 			if preferEvidenceDisplay(ref, *prior) {
 				*prior = ref
+				seen[position] = i
 			}
 			continue
 		}
@@ -68,6 +76,18 @@ func DeduplicateAndSortEvidence(refs []Evidence) []Evidence {
 	return unique
 }
 
+// comparableImageReference 用途 合并同张原图的纯定位入口和图像引文。
+// 参数 first、second 为两个原图引用。
+// 返回值 可确认指向同一图且至少一项只是定位时为真。
+func comparableImageReference(first, second Evidence) bool {
+	if !(first.Kind == "image_location" && second.Kind == "image" ||
+		first.Kind == "image" && second.Kind == "image_location") {
+		return false
+	}
+	return first.materialKey() == second.materialKey() && first.Location != "" && first.Location == second.Location &&
+		(first.VisualRegionID == second.VisualRegionID || first.VisualRegionID == "" || second.VisualRegionID == "")
+}
+
 // preferEvidenceDisplay 用途 为同一原始格位选择更可核实且可标黄的展示引用。
 // 参数 candidate、prior 为同一原始位置的两条证据。
 // 返回值 候选应替代当前证据时为真。
@@ -75,6 +95,9 @@ func preferEvidenceDisplay(candidate, prior Evidence) bool {
 	checked, priorChecked := candidate.VerificationStatus == evidenceVerified, prior.VerificationStatus == evidenceVerified
 	if checked != priorChecked {
 		return checked
+	}
+	if candidate.HasDirectQuote() != prior.HasDirectQuote() {
+		return candidate.HasDirectQuote()
 	}
 	if (candidate.HighlightSnippet != "") != (prior.HighlightSnippet != "") {
 		return candidate.HighlightSnippet != ""

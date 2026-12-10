@@ -649,7 +649,7 @@ func passIssueLine(line string) bool {
 	if containsOne(line, []string{"不一致", "不符", "缺失", "缺少", "未见", "无法", "待核", "需核", "缺陷", "问题", "填错", "错误", "有误", "多填", "少填", "漏填", "矛盾", "冲突"}) {
 		return false
 	}
-	return containsOne(line, []string{"一致", "符合要求", "已明确", "均已", "无缺陷", "无需补正", "已核对"})
+	return containsOne(line, []string{"一致", "符合要求", "已明确", "均已", "无缺陷", "无需补正", "已核对", "已载明"})
 }
 
 const incompleteSummaryMessage = "该项汇总终审未完成，需人工复核。"

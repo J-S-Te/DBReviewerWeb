@@ -70,6 +70,7 @@ const checkpointLabels: Readonly<Record<string, string>> = {
   topology_visual_boundary: '拓扑图安全域边界',
   topology_visual_deployment: '拓扑图设备部署',
   topology_asset_identity: '拓扑图与正文设备名称',
+  topology_visual_wording: '拓扑图与 R02 图文差异',
   topology_asset_location: '拓扑图与正文设备部署位置',
   topology_asset_count: '拓扑图资产数量',
   topology_vs_text_count: '拓扑图与正文资产数量比对',
