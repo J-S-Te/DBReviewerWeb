@@ -166,8 +166,7 @@ func targetAssetIdentity(asset topologyVisionAsset, quote string) (string, bool)
 // 返回值 精确匹配的设备名称引文。存在不同正文位置时仍交人工对照。
 func targetAliasReport(job targetVisionJob, label string) (Evidence, bool) {
 	var ref Evidence
-	key := topologyLabelKey(label)
-	if len(topologyNameSynonyms(key)) == 0 && !topologyServerOrdinal.MatchString(key) {
+	if !specificTargetAssetName(label) {
 		return ref, false
 	}
 	for _, source := range job.sources {
@@ -175,14 +174,19 @@ func targetAliasReport(job targetVisionJob, label string) (Evidence, bool) {
 			source.Ref.Location == "" {
 			continue
 		}
-		quote, found := topologyLabelQuote(source.Prompt.Text, label)
-		if !found {
-			continue
+		for _, clause := range topologyQuantityClauses(source.Prompt.Text) {
+			if containsOne(clause, []string{"未部署", "不部署", "未配置", "不配置", "未设置", "不设置", "不涉及"}) {
+				continue
+			}
+			quote, found := topologyLabelQuote(clause, label)
+			if !found {
+				continue
+			}
+			if ref.Location != "" && ref.Location != source.Ref.Location {
+				return Evidence{}, false
+			}
+			ref, ref.Quote = source.Ref, quote
 		}
-		if ref.Location != "" && ref.Location != source.Ref.Location {
-			return Evidence{}, false
-		}
-		ref, ref.Quote = source.Ref, quote
 	}
 	return ref, ref.Location != ""
 }
