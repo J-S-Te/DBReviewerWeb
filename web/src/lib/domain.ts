@@ -164,6 +164,7 @@ export interface FilingAuditConclusion {
   change?: 'new' | 'changed' | 'existing' | 'fixed'
   previousConclusion?: string
   evidence?: FilingRuleEvidence[]
+  reviewLocations?: FilingAuditIssue["reviewLocations"]
   sources?: string[]
   ruleIds?: string[]
   quality?: boolean
@@ -362,6 +363,7 @@ export interface FilingRuleEvidence {
   visualRegionId?: string
   verificationStatus?: 'verified' | 'unverifiable' | 'not_checked'
   highlightSnippet?: string
+  previewText?: string
   anchorRole?: 'source' | 'target'
   wordAnchor?: {
     paragraph: number
@@ -380,6 +382,7 @@ export interface FilingRuleEvidence {
 }
 
 export interface FilingTopologyComparison {
+  field?: string
   subject: string
   status: 'matched' | 'different' | 'pending'
   message: string

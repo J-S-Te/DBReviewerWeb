@@ -7,7 +7,7 @@ import { filingRuleCheckLabels as checkLabels, filingRuleExecutionLabels as exec
 import type { Attachment, FilingAuditCoverage, FilingAuditIssue, FilingIssueDecision, FilingMaterialReview, FilingReviewItem,
   FilingConclusionReview, FilingConclusionReviewItem, FilingConclusionReviewPage, FilingReviewStatus, FilingRuleCheck, FilingRuleEvidence, FilingRuleReview,
   PrecheckCallContent, PrecheckStageDetail } from '../lib/domain'
-import { activateFilingEvidence, canPreviewWord, filingReviewRuleId, findFilingCitationIndex, groupTopologyCitations, hasFilingEvidenceAnchor, issueInReviewScope,
+import { activateFilingEvidence, canPreviewWord, filingReviewRuleId, filingTopologyInventory, findFilingCitationIndex, groupTopologyCitations, hasFilingEvidenceAnchor, issueInReviewScope,
   issueReviewCitations, reviewRows, sameFilingCitationPosition, scopedFilingReviewCoverage, wordEvidenceTarget, wordParagraphKey, type WordEvidenceTarget } from '../lib/filingReviewEvidence'
 import { createAuditBundleZip } from '../lib/auditBundle'
 import { safeDownloadPart } from '../lib/download'
@@ -57,6 +57,15 @@ const { items: auditIssues, loading: issuesLoading, available: issuesAvailable, 
   materialRevision: issueMaterialRevision, reload: reloadIssues, review: persistIssueReview,
 } = useFilingAuditIssues(() => props.path, () => props.jobId)
 const activeScope = computed(() => props.attachments.find(file => file.id === scopeAttachmentId.value))
+const topologyInventory = computed(() => filingTopologyInventory(
+  checks.value.get('assets')?.topologyComparisons ?? [], activeScope.value)
+  .filter(row => matchesSearch(row.subject, row.message, ...row.evidence.flatMap(evidenceSearchText))))
+const topologyInventoryLabels = { matched: '已核对一致', different: '存在差异', pending: '待核实' } as const
+const topologyFieldLabels: Record<string, string> = {
+  topology_asset_identity: '设备名称',
+  topology_asset_count: '设备数量',
+  topology_asset_location: '部署位置',
+}
 const allRows = computed(() => reviewRows(form.value?.items ?? [], checks.value, undefined, undefined, auditIssues.value))
 const allUnassignedIssues = computed(() => {
   if (!form.value) return []
@@ -109,7 +118,7 @@ const visibleConclusionGroups = computed(() => conclusions.value.conclusionGroup
     (!attentionFilter.value || auditAttentionGrade(finding) === attentionFilter.value) &&
     (!objectPendingFindings.value.includes(finding) || showObjectChildren.value || pendingBlocker.value === 'object') &&
     matchesSearch(group.domainLabel, finding.title, finding.reason,
-      finding.conflict, ...finding.sources, ...finding.evidence.flatMap(evidenceSearchText)))
+      finding.conflict, ...finding.sources, ...issueReviewCitations(finding).flatMap(({ evidence }) => evidenceSearchText(evidence))))
   return items.length ? [{ ...group, items }] : []
 }))
 const passedCount = computed(() => publication.value.riskCounts.passed)
@@ -122,7 +131,11 @@ function conclusionRisk(finding: AuditConclusion): typeof conclusionRiskOrder[nu
   return 'not_applicable'
 }
 const conclusionRiskGroups = computed(() => {
-  const items = visibleConclusionGroups.value.flatMap(group => group.items.map(finding => ({ finding, domainLabel: group.domainLabel })))
+  const items = visibleConclusionGroups.value.flatMap(group => group.items.map(finding => ({
+    finding, domainLabel: group.domainLabel,
+    citations: issueReviewCitations(finding).filter(({ evidence, reviewRange }) =>
+      canLocateConclusionEvidence(evidence, reviewRange)),
+  })))
   return conclusionRiskOrder.flatMap(risk => {
     const matches = items.filter(item => conclusionRisk(item.finding) === risk)
     return matches.length ? [{ risk, label: conclusionRiskLabels[risk], items: matches }] : []
@@ -343,7 +356,7 @@ function matchesSearch(...fields: (string | undefined)[]) {
  * 返回值 原件名称、位置及实际引文。
  */
 function evidenceSearchText(evidence: FilingRuleEvidence) {
-  return [evidence.fileName, evidence.location, evidence.quote]
+  return [evidence.fileName, evidence.location, evidence.quote, evidence.previewText]
 }
 
 /**
@@ -398,6 +411,7 @@ function downloadComments() {
       scope: activeScope.value ? '当前附件（' + activeScope.value.fileName + '）' : '全部审核项',
       legacyReview: activeScope.value ? undefined : current.legacyIdentityReview,
       coverage: scope ? scope.coverage : props.coverage, compact: publication.value.compact,
+      conclusionReviews: conclusionReviews.value,
     })
     if (!file) return
     const link = document.createElement('a')
@@ -446,6 +460,7 @@ async function downloadAuditBundle() {
       scope: activeScope.value ? '当前附件（' + activeScope.value.fileName + '）' : '全部审核项',
       legacyReview: activeScope.value ? undefined : current.legacyIdentityReview,
       coverage: scope ? scope.coverage : props.coverage, compact: publication.value.compact,
+      conclusionReviews: conclusionReviews.value,
     })
     const conclusionFile = buildAuditConclusionDownload(conclusions.value, {
       title: props.filingTitle, revision: current.materialRevision,
@@ -603,6 +618,26 @@ async function selectEvidence(rule: string, index: number, evidence: FilingRuleE
 }
 
 /**
+ * 用途 通过逐设备清单打开原图或 R02 段落，沿用原有的预览和高亮逻辑。
+ * 参数 evidence 为相应一侧的实际原件出处。
+ * 返回值 完成预览切换的异步任务。
+ */
+function selectTopologyEvidence(evidence: FilingRuleEvidence) {
+  const index = findFilingCitationIndex(checks.value.get('assets')?.evidence ?? [], evidence)
+  return selectEvidence('assets', index, evidence)
+}
+
+/**
+ * 用途 判断某一侧证据是否为用户当前选中的原件位置。
+ * 参数 evidence 为设备清单中的候选出处。
+ * 返回值 位置和摘录均与当前点击一致时为真。
+ */
+function isSelectedTopologyEvidence(evidence: FilingRuleEvidence) {
+  const current = selection.value?.evidence
+  return Boolean(current && findFilingCitationIndex([evidence], current) === 0)
+}
+
+/**
  * 用途 等附件状态生效后再给当前预览器交付引文。
  * 参数 source 为当前引用对应的附件、归档成员及物理位置。
  * 返回值 完成附件切换及视图更新的异步任务。
@@ -684,11 +719,12 @@ function citationParagraph(evidence: FilingRuleEvidence) {
 
 /**
  * 用途 判断统一结论的原件出处是否能定位。
- * 参数 evidence 为这条结论提供的附件与原文位置。
+ * 参数 evidence 为结论的附件与原文位置，reviewRange 表示允许打开原件查阅。
  * 返回值 出处可作为定位操作时为真。
  */
-function canLocateConclusionEvidence(evidence: FilingRuleEvidence) {
-  return hasFilingEvidenceAnchor(wordEvidenceTarget(evidence, props.attachments))
+function canLocateConclusionEvidence(evidence: FilingRuleEvidence, reviewRange = false) {
+  const anchor = wordEvidenceTarget(evidence, props.attachments, reviewRange)
+  return hasFilingEvidenceAnchor(anchor) || Boolean(reviewRange && anchor)
 }
 
 /**
@@ -1110,7 +1146,9 @@ watch([() => props.checks, () => props.coverage, auditIssues], () => {
   if (!chosen) return
   if (chosen.unified) {
     const finding = allConclusions.value.conclusionList.find(item => item.id === chosen.issueId)
-    const index = findFilingCitationIndex(finding?.evidence ?? [], chosen.evidence)
+    const refs = finding ? issueReviewCitations(finding).filter(({ evidence, reviewRange }) =>
+      canLocateConclusionEvidence(evidence, reviewRange)).map(citation => citation.evidence) : []
+    const index = findFilingCitationIndex(refs, chosen.evidence)
     if (index < 0) clearCitation()
     else if (chosen.index !== index) selection.value = { ...chosen, index }
     return
@@ -1313,12 +1351,39 @@ onBeforeUnmount(() => {
           </div>
           <p v-if="!conclusions.conclusionList.length" class="review-empty muted">当前范围没有需要处理的审核结论。</p>
           <p v-if="conclusionReviewFailure" class="form-message error-message" role="status">{{ conclusionReviewFailure }}</p>
+          <details v-if="topologyInventory.length" class="review-passed-summary review-topology-inventory">
+            <summary>拓扑资产与 R02 对照 · {{ topologyInventory.length }} 项</summary>
+            <table aria-label="拓扑资产与报告 R02 对照">
+              <thead>
+                <tr><th scope="col">设备 / 核验项</th><th scope="col">图中记录</th><th scope="col">R02 正文</th></tr>
+              </thead>
+              <tbody>
+                <tr v-for="row in topologyInventory" :key="row.index">
+                  <th scope="row">
+                    <strong>{{ row.subject }}</strong>
+                    <small>{{ topologyFieldLabels[row.field ?? ''] || '图文对照' }} · {{ topologyInventoryLabels[row.status] }}</small>
+                    <small>{{ row.message }}</small>
+                  </th>
+                  <td v-for="(sources, side) in [row.diagram, row.report]" :key="side">
+                    <span v-if="!sources.length" class="muted">暂无对应引文</span>
+                    <div v-for="(evidence, index) in sources" :key="index" class="review-topology-source">
+                      <span v-if="evidence.quote">{{ evidence.quote }}</span>
+                      <FilingReviewCitation v-if="canLocateConclusionEvidence(evidence)" :evidence="evidence"
+                        :paragraph="citationParagraph(evidence)" :accessible="true"
+                        :active="isSelectedTopologyEvidence(evidence)" :unavailable="!target"
+                        @select="selectTopologyEvidence(evidence)" />
+                    </div>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </details>
           <section v-for="risk in conclusionRiskGroups" :key="risk.risk" class="review-conclusion-group"
             :data-conclusion-risk="risk.risk">
             <h5><span class="review-risk-mark" :class="`is-${risk.risk}`">{{ risk.label }}</span>
               <span class="muted">{{ risk.items.length }}</span></h5>
             <ol class="review-conclusion-list">
-              <li v-for="{ finding, domainLabel } in risk.items" :key="finding.id" class="review-conclusion"
+              <li v-for="{ finding, domainLabel, citations } in risk.items" :key="finding.id" class="review-conclusion"
                 :data-audit-conclusion="finding.id" :data-audit-rule="finding.ruleIds[0] ?? finding.domain">
                 <div class="review-conclusion-title">
                   <span class="review-status" :data-status="finding.conclusion === 'defect' || finding.conclusion === 'conflict' ? 'fail' : 'manual'">
@@ -1339,15 +1404,14 @@ onBeforeUnmount(() => {
                 </div>
                 <p>{{ finding.reason }}</p>
                 <p v-if="finding.conflict" class="review-conclusion-conflict">结论冲突：{{ finding.conflict }}</p>
-                <ul v-if="finding.evidence.some(canLocateConclusionEvidence)" class="review-evidence review-conclusion-evidence">
-                  <template v-for="(evidence, index) in finding.evidence" :key="index">
-                    <li v-if="canLocateConclusionEvidence(evidence)">
-                      <FilingReviewCitation :evidence="evidence" :paragraph="citationParagraph(evidence)" :accessible="true"
-                        :active="selection?.issueId === finding.id && selection?.index === index"
-                        :unavailable="!target"
-                        @select="selectEvidence(finding.ruleIds[0] ?? '', index, evidence, finding.id, false, true)" />
-                    </li>
-                  </template>
+                <ul v-if="citations.length" class="review-evidence review-conclusion-evidence">
+                  <li v-for="({ evidence, label, reviewRange }, index) in citations" :key="index">
+                    <FilingReviewCitation :evidence="evidence" :paragraph="citationParagraph(evidence)"
+                      :accessible="true" :label="label" :review-range="reviewRange" show-excerpt
+                      :active="selection?.issueId === finding.id && selection?.index === index"
+                      :unavailable="!target"
+                      @select="selectEvidence(finding.ruleIds[0] ?? '', index, evidence, finding.id, reviewRange, true)" />
+                  </li>
                 </ul>
                 <p v-else class="muted">暂无可定位的原件出处。</p>
                 <div v-if="canReviewIssues && jobId && conclusionDrafts[finding.id]" class="review-conclusion-review">
@@ -1546,6 +1610,14 @@ onBeforeUnmount(() => {
 @media (max-width: 860px) {
   .material-review { --review-pane-height: 55dvh; }
 }
+.review-topology-inventory table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: .82rem; }
+.review-topology-inventory th, .review-topology-inventory td {
+  padding: .45rem; border-block-start: 1px solid var(--review-border); text-align: start; vertical-align: top;
+  overflow-wrap: anywhere;
+}
+.review-topology-inventory th[scope='row'] { font-weight: normal; }
+.review-topology-inventory small, .review-topology-source > span { display: block; margin-block-end: .2rem; }
+.review-topology-source + .review-topology-source { margin-block-start: .35rem; }
 .review-scope-count { display: inline-flex; gap: .15rem; margin-inline-start: .35rem; font-size: .78rem; }
 .review-scope-count b { font-weight: 700; }
 .review-scope-count .is-defect { color: #a52336; }

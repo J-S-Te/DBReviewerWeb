@@ -108,8 +108,10 @@ export function scopedFilingReviewCoverage(coverage?: FilingAuditCoverage, attac
     item.evidence?.some(evidence => evidenceInReviewScope(evidence, attachment)) ||
     gaps?.some(gap => gap.subcheckRuleId === item.ruleId && gap.subcheckKey === item.key &&
       gap.subcheckScopeKey === item.scopeKey)),
-  conclusions: coverage.conclusions?.filter(item => !item.evidence?.length ||
-    item.evidence.some(evidence => evidenceInReviewScope(evidence, attachment))) }
+  conclusions: coverage.conclusions?.filter(item => {
+    const citations = issueReviewCitations(item)
+    return !citations.length || citations.some(({ evidence }) => evidenceInReviewScope(evidence, attachment))
+  }) }
 }
 
 /**
@@ -126,7 +128,7 @@ export function issueInReviewScope(issue: FilingAuditIssue, attachment?: Attachm
  * 参数 issue 为某项审核问题及可选导航位置。
  * 返回值 可独立点击的原件引用与人工复核范围。
  */
-export function issueReviewCitations(issue: FilingAuditIssue) {
+export function issueReviewCitations(issue: Pick<FilingAuditIssue, "evidence" | "reviewLocations">) {
   const proof: { evidence: FilingRuleEvidence; label?: string; reviewRange: boolean }[] =
     (issue.evidence ?? []).map(evidence => ({ evidence, reviewRange: false }))
   return proof.concat((issue.reviewLocations ?? []).map(evidence => ({
@@ -150,6 +152,22 @@ export function hasPhysicalFilingLocation(evidence: FilingRuleEvidence) {
 
 type IndexedCitation = { evidence: FilingRuleEvidence; index: number }
 type CitationGroup = { comparison?: FilingTopologyComparison; citations: IndexedCitation[] }
+
+/**
+ * 用途 把正式逐设备回执按来源分到拓扑原图和 R02 正文两列。
+ * 参数 comparisons 为已发布资产回执，attachment 为当前批注附件范围。
+ * 返回值 当前范围内的设备及两侧原件出处，缺少的一侧为空。
+ */
+export function filingTopologyInventory(comparisons: readonly FilingTopologyComparison[], attachment?: Attachment) {
+  return comparisons.flatMap((item, index) => {
+    if (!item.evidence.some(ref => evidenceInReviewScope(ref, attachment))) return []
+    return [{
+      ...item, index,
+      diagram: item.evidence.filter(ref => ref.kind === 'image' || ref.kind === 'image_location'),
+      report: item.evidence.filter(ref => !ref.kind || ref.kind === 'text'),
+    }]
+  })
+}
 
 /**
  * 用途 将同一设备的图像和正文出处放在一起，沿用原有的跳转索引。
