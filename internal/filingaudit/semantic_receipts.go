@@ -12,6 +12,10 @@ import (
 
 var semanticMonthOnlyDate = regexp.MustCompile(`(?:19|20)\d{2}\s*[年./-]\s*\d{1,2}\s*月?`)
 
+func semanticDateCheckpoint(checkpoint string) bool {
+	return checkpoint == "report_classification_date" || checkpoint == "report_commission_date"
+}
+
 // semanticFact 仅传递模型读出的原件事实，最终判定由本机生成。
 type semanticFact struct {
 	Value        string `json:"extracted_value"`
@@ -302,6 +306,12 @@ func readSemanticFact(raw json.RawMessage, spec checkpointRegistration, job sema
 	}
 	ref := src.Ref
 	ref.Quote = evidenceQuote(quote)
+	// 月精度日期是有效的“填写不完整”事实，先保留给跨表裁决器输出明确说明，
+	// 不能因 typedEvidenceValue 无法归一成完整日期而退化为“未返回字段对应关系”。
+	if semanticDateCheckpoint(spec.CheckpointID) && dateValue(fact.Value) == "" &&
+		semanticMonthOnlyDate.MatchString(fact.Value) {
+		return value{fact.Value, ref}, true
+	}
 	if !semanticFactRole(spec.CheckpointID, fact.Value, ref, src, job.compact) {
 		return value{}, false
 	}
@@ -409,6 +419,15 @@ func semanticFactReceipt(spec checkpointRegistration, raw []json.RawMessage, job
 			result.Message = "已定位原件候选位置，但模型未返回可核验的字段对应关系，请核对：" + ref.Location
 		}
 		return semanticReceipt{spec, result, false}, nil
+	}
+	for _, fact := range facts {
+		if semanticDateCheckpoint(spec.CheckpointID) && dateValue(fact.text) == "" &&
+			semanticMonthOnlyDate.MatchString(fact.text) {
+			result.Status = "manual"
+			result.Message = "日期填写不完整（仅填至年月，缺少具体日）：" + strings.TrimSpace(fact.text)
+			result.Evidence = []Evidence{fact.source}
+			return semanticReceipt{spec, result, false}, facts
+		}
 	}
 	if refs := conflictingSemanticFacts(spec.CheckpointID, facts); len(refs) != 0 {
 		result.Message = contradictoryEvidenceMessage

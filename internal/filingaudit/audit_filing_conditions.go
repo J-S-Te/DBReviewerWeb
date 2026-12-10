@@ -193,7 +193,7 @@ func planNetworkFilingConditions(doc Document, table filingSubcheckRows) []Audit
 		for _, spec := range []filingConditionField{
 			{"internet_source_ip", "表二互联网源站 IP 范围", []string{"源站ip地址范围", "源站ip范围"}},
 			{"internet_domain", "表二互联网域名", []string{"域名", "源站域名"}},
-			{"internet_protocol_port", "表二互联网主要协议和端口", []string{"主要协议端口", "协议及端口", "主要协议及端口"}},
+			{"internet_protocol_port", "表二互联网主要协议和端口", []string{"主要协议端口", "主要协议/端口", "主要协议／端口", "主要协议、端口", "协议及端口", "主要协议及端口"}},
 		} {
 			checks = append(checks, checkConditionalFilingPresence(doc, table, "assets", spec, ref))
 		}
