@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 
 	"grade-business/internal/filingaudit"
 )
@@ -28,7 +29,7 @@ var fixedReviewStages = [...]ReviewStage{
 // reviewStages 用途 将实际任务状态和视觉核验计量投影到恒定的五段流程。
 // 参数 job、vision、images、imageDuration 为本批进度、视觉开关、已核图数及实测耗时。
 // 返回值 顺序固定的任务阶段。仅对已经结束的未执行节点标记跳过。
-func reviewStages(job Job, vision bool, images, imageDuration int64) []ReviewStage {
+func reviewStages(job Job, vision bool, images, imageDuration int64, diagnostics ...string) []ReviewStage {
 	nodes := append([]ReviewStage(nil), fixedReviewStages[:]...)
 	terminal := job.Status == "succeeded" || job.Status == "failed" || job.Status == "cancelled"
 	active := job.Stage
@@ -64,6 +65,9 @@ func reviewStages(job Job, vision bool, images, imageDuration int64) []ReviewSta
 				} else if job.Status != "succeeded" {
 					node.Reason = "本批任务未执行图像核验"
 				}
+				if len(diagnostics) != 0 && strings.TrimSpace(diagnostics[0]) != "" {
+					node.Reason = diagnostics[0]
+				}
 			}
 		case reached:
 			node.Status, node.DurationMS = "completed", &duration
@@ -90,6 +94,20 @@ func (s *Service) setReviewStages(ctx context.Context, job *Job) error {
 			return err
 		}
 	}
+	diagnostic := ""
+	if job.Coverage != nil {
+		for _, gap := range job.Coverage.Gaps {
+			if gap.Kind == filingaudit.GapKindVisualUnverified && strings.TrimSpace(gap.Reason) != "" {
+				diagnostic = gap.Reason
+				break
+			}
+		}
+	}
+	if diagnostic == "" {
+		if reporter, ok := s.assessor.(interface{ VisionDiagnostic() string }); ok {
+			diagnostic = reporter.VisionDiagnostic()
+		}
+	}
 	if job.Coverage != nil {
 		var seals []filingaudit.Evidence
 		for _, item := range job.Coverage.Subchecks {
@@ -104,6 +122,6 @@ func (s *Service) setReviewStages(ctx context.Context, job *Job) error {
 		}
 		images += int64(len(seals))
 	}
-	job.ReviewStages = reviewStages(*job, ok && vision.FilingVisionEnabled(), images, duration)
+	job.ReviewStages = reviewStages(*job, ok && vision.FilingVisionEnabled(), images, duration, diagnostic)
 	return nil
 }
