@@ -73,6 +73,63 @@ func HasDirectQuote(evidence []Evidence) bool {
 	return slices.ContainsFunc(evidence, Evidence.HasDirectQuote)
 }
 
+// EnforceCoverageGapState 用途 在结论发布前把命中执行缺口的 fail 锁回 manual。
+// 参数 checks、coverage 为已合并规则结果和本批覆盖账本。
+// 返回值 同一批结果；任何命中 field/model/visual 缺口的同源缺陷均不得保持 fail。
+func EnforceCoverageGapState(checks []Result, coverage *Coverage) []Result {
+	if coverage == nil {
+		return checks
+	}
+	for index := range checks {
+		check := &checks[index]
+		if check.Status != "fail" && !strings.Contains(check.Message, fieldRelationUnverifiedMessage) &&
+			!strings.Contains(check.Message, unlocatedDefectMessage) {
+			continue
+		}
+		if mustRemainManual(*check, coverage) {
+			check.Status = "manual"
+		}
+	}
+	return checks
+}
+
+func mustRemainManual(check Result, coverage *Coverage) bool {
+	if strings.Contains(check.Message, fieldRelationUnverifiedMessage) ||
+		strings.Contains(check.Message, unlocatedDefectMessage) {
+		return true
+	}
+	for _, gap := range coverage.Gaps {
+		switch gap.Kind {
+		case GapKindFieldUnverified, GapKindModelIncomplete, GapKindVisualUnverified:
+		default:
+			continue
+		}
+		if gap.SubcheckRuleID != "" && gap.SubcheckRuleID != check.RuleID {
+			continue
+		}
+		if gap.SubcheckKey != "" {
+			if len(check.CheckKeys) == 0 || !slices.Contains(check.CheckKeys, gap.SubcheckKey) {
+				continue
+			}
+		}
+		if gap.Location == "" {
+			if len(check.CheckKeys) != 0 && gap.SubcheckKey != "" {
+				return true
+			}
+			continue
+		}
+		if len(check.Evidence) == 0 {
+			continue
+		}
+		if slices.ContainsFunc(check.Evidence, func(ref Evidence) bool {
+			return ref.Location == gap.Location || visualLocationIncludes(gap.Location, ref.Location)
+		}) {
+			return true
+		}
+	}
+	return false
+}
+
 // EnforceEvidenceBoundResults 用途 对通过类结论执行证据门槛；模型明确缺陷不得被静默降为通过。
 // 参数 results 为已合并本地与模型结论的规则结果。
 // 返回值 同一批结果；无引文的通过/不适用改为 manual，无引文的 fail 保留并注明位置待核。

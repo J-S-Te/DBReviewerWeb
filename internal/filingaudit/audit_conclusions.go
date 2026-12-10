@@ -207,6 +207,7 @@ func BuildAuditConclusions(coverage *Coverage, issues []Issue) []AuditConclusion
 	result = suppressQualityShadowedPending(result)
 	result = deduplicateConclusionsByCheckKey(result)
 	result = deduplicateConclusionsByFact(result)
+	result = deduplicateConclusionsByCanonicalFingerprint(result)
 	result = consolidateObjectBlockers(result)
 	sort.SliceStable(result, func(left, right int) bool {
 		if result[left].Domain != result[right].Domain {
@@ -575,6 +576,129 @@ func mergeConclusionFacts(prior *AuditConclusion, item AuditConclusion) {
 		if !slices.Contains(prior.RuleIDs, rule) {
 			prior.RuleIDs = append(prior.RuleIDs, rule)
 		}
+	}
+}
+
+// deduplicateConclusionsByCanonicalFingerprint 用途 按对象、原件坐标集合和冲突域做最终全局去重。
+// 参数 items 为已完成检查点和事实去重的统一结论。
+// 返回值 同指纹只保留一条最完整结论，并合并来源、规则及证据。
+func deduplicateConclusionsByCanonicalFingerprint(items []AuditConclusion) []AuditConclusion {
+	result := make([]AuditConclusion, 0, len(items))
+	index := make(map[string]int, len(items))
+	for _, item := range items {
+		key := canonicalConclusionFingerprint(item)
+		if key == "" {
+			result = append(result, item)
+			continue
+		}
+		if position, ok := index[key]; ok {
+			mergeCanonicalConclusion(&result[position], item)
+			continue
+		}
+		index[key] = len(result)
+		result = append(result, item)
+	}
+	return result
+}
+
+func canonicalConclusionFingerprint(item AuditConclusion) string {
+	object := strings.TrimSpace(item.ScopeKey)
+	locations := make([]string, 0, len(item.Evidence))
+	scopes := make([]string, 0, len(item.Evidence))
+	for _, ref := range item.Evidence {
+		location := strings.TrimSpace(ref.FileName) + "\x00" + strings.TrimSpace(ref.Location)
+		if strings.TrimSpace(ref.Location) == "" {
+			continue
+		}
+		if !slices.Contains(locations, location) {
+			locations = append(locations, location)
+		}
+		if ref.ScopeID != "" && !slices.Contains(scopes, ref.ScopeID) {
+			scopes = append(scopes, ref.ScopeID)
+		}
+	}
+	if object == "" && len(scopes) == 1 {
+		object = scopes[0]
+	}
+	if object == "" && len(scopes) > 1 {
+		sort.Strings(scopes)
+		object = "multi:" + strings.Join(scopes, "\x00")
+	}
+	if len(locations) == 0 {
+		return ""
+	}
+	sort.Strings(locations)
+	return object + "\x00" + strings.Join(locations, "\x01") + "\x00" +
+		conclusionConflictDomain(item) + "\x00" + canonicalConclusionCheckKey(item)
+}
+
+func canonicalConclusionCheckKey(item AuditConclusion) string {
+	key := strings.TrimPrefix(strings.TrimSpace(item.CheckKey), "math_")
+	return comparable(key)
+}
+
+func conclusionConflictDomain(item AuditConclusion) string {
+	text := comparable(item.CheckKey + " " + item.Title + " " + item.Reason)
+	for _, group := range []struct {
+		name   string
+		tokens []string
+	}{
+		{"number", []string{"编号", "number"}},
+		{"name", []string{"名称", "name"}},
+		{"level", []string{"等级", "level", "矩阵", "matrix", "定级"}},
+		{"data", []string{"数据", "data", "分类", "个人信息", "承载"}},
+		{"date", []string{"日期", "date", "时间", "投运"}},
+		{"unit", []string{"单位", "unit"}},
+	} {
+		for _, token := range group.tokens {
+			if strings.Contains(text, token) {
+				return group.name
+			}
+		}
+	}
+	return item.Domain
+}
+
+func mergeCanonicalConclusion(prior *AuditConclusion, item AuditConclusion) {
+	if canonicalConclusionRank(item.Conclusion) > canonicalConclusionRank(prior.Conclusion) {
+		prior.Conclusion = item.Conclusion
+	}
+	if prior.Blocker == "" {
+		prior.Blocker = item.Blocker
+	}
+	if len([]rune(item.Reason)) > len([]rune(prior.Reason)) {
+		prior.Reason = item.Reason
+	}
+	if len([]rune(item.Title)) > len([]rune(prior.Title)) {
+		prior.Title = item.Title
+	}
+	prior.Quality = prior.Quality || item.Quality
+	prior.CarriedOver = prior.CarriedOver || item.CarriedOver
+	prior.Evidence = appendUniqueEvidence(prior.Evidence, item.Evidence...)
+	for _, source := range item.Sources {
+		if !slices.Contains(prior.Sources, source) {
+			prior.Sources = append(prior.Sources, source)
+		}
+	}
+	for _, rule := range item.RuleIDs {
+		if !slices.Contains(prior.RuleIDs, rule) {
+			prior.RuleIDs = append(prior.RuleIDs, rule)
+		}
+	}
+}
+
+func canonicalConclusionRank(value string) int {
+	switch value {
+	case "defect", "conflict":
+		return 4
+	case "attention":
+		return 3
+	case "pending":
+		return 2
+	case "pass":
+		return 1
+	default:
+		return 0
 	}
 }
 

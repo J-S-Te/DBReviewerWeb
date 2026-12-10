@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -29,14 +30,27 @@ func semanticObjects(docs []Document) []semanticObject {
 	forms, reports := splitFormReports(docs)
 	used := make(map[materialKey]bool)
 	var objects []semanticObject
-	for _, doc := range forms {
-		match := semanticPairedReport(doc, forms, reports)
-		object := semanticSingleObject(doc)
-		if match.Kind == report && !used[match.materialKey()] {
-			object.documents = append(object.documents, match)
-			used[match.materialKey()] = true
+	if len(forms) > 1 && len(reports) > 1 {
+		pairs := semanticMaxObjectPairs(forms, reports)
+		for formIndex, doc := range forms {
+			object := semanticSingleObject(doc)
+			if reportIndex, ok := pairs[formIndex]; ok && reportIndex < len(reports) &&
+				!used[reports[reportIndex].materialKey()] {
+				object.documents = append(object.documents, reports[reportIndex])
+				used[reports[reportIndex].materialKey()] = true
+			}
+			objects = append(objects, object)
 		}
-		objects = append(objects, object)
+	} else {
+		for _, doc := range forms {
+			match := semanticPairedReport(doc, forms, reports)
+			object := semanticSingleObject(doc)
+			if match.Kind == report && !used[match.materialKey()] {
+				object.documents = append(object.documents, match)
+				used[match.materialKey()] = true
+			}
+			objects = append(objects, object)
+		}
 	}
 	for _, doc := range reports {
 		if !used[doc.materialKey()] {
@@ -44,6 +58,67 @@ func semanticObjects(docs []Document) []semanticObject {
 		}
 	}
 	return objects
+}
+
+// semanticMaxObjectPairs 用途 在多对象批次上按编号、单位和名称相似度做一对一匹配。
+// 参数 forms、reports 为同批备案表与报告；返回值 备案表下标到报告下标的贪心最大权匹配。
+func semanticMaxObjectPairs(forms, reports []Document) map[int]int {
+	type edge struct {
+		form, report int
+		score        float64
+	}
+	var edges []edge
+	for formIndex, form := range forms {
+		for reportIndex, report := range reports {
+			if score := semanticObjectPairScore(form, report); score > 0 {
+				edges = append(edges, edge{formIndex, reportIndex, score})
+			}
+		}
+	}
+	sort.SliceStable(edges, func(i, j int) bool { return edges[i].score > edges[j].score })
+	usedForms, usedReports := make(map[int]bool), make(map[int]bool)
+	pairs := make(map[int]int)
+	for _, edge := range edges {
+		if usedForms[edge.form] || usedReports[edge.report] {
+			continue
+		}
+		usedForms[edge.form], usedReports[edge.report] = true, true
+		pairs[edge.form] = edge.report
+	}
+	return pairs
+}
+
+func semanticObjectPairScore(form, report Document) float64 {
+	if !separateMaterialSources(form.evidenceAt("", ""), report.evidenceAt("", "")) {
+		return 0
+	}
+	leftNumbers, _ := valuesFor(reportedLevelFields(form)["object"], codeValue)
+	rightNumbers, _ := valuesFor(reportedLevelFields(report)["object"], codeValue)
+	if len(leftNumbers) == 1 && len(rightNumbers) == 1 && leftNumbers[0] != rightNumbers[0] {
+		return 0
+	}
+	leftUnit, _ := uniqueSemanticCoreValue(form, unitComparisonReadings(form), unitComparisonNameKey)
+	rightUnit, _ := uniqueSemanticCoreValue(report, unitComparisonReadings(report), unitComparisonNameKey)
+	if leftUnit != "" && rightUnit != "" &&
+		NormalizeObjectCoreName(leftUnit) != NormalizeObjectCoreName(rightUnit) {
+		return 0
+	}
+	leftName, _ := uniqueSemanticCoreValue(form, coreObjectNames(form), dateObjectName)
+	rightName, _ := uniqueSemanticCoreValue(report, coreObjectNames(report), dateObjectName)
+	score := 1.0
+	if len(leftNumbers) == 1 && leftNumbers[0] == rightNumbers[0] {
+		score += 4
+	}
+	if leftUnit != "" && rightUnit != "" {
+		score += 2
+	}
+	if leftName != "" && rightName != "" {
+		score += 4 * ObjectNameSimilarity(leftName, rightName)
+	}
+	if score < 3 {
+		return 0
+	}
+	return score
 }
 
 // semanticSingleObject 用途 锁定单份材料的范围并隔离归属无法确认的原件。
