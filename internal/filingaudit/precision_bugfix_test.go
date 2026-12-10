@@ -290,13 +290,13 @@ func TestDefectSuppressesSameLocationCoveragePending(t *testing.T) {
 
 // TestQualitySourceChunksLimitParagraphs 用途 验证质量长文按段落窗口切分。
 func TestQualitySourceChunksLimitParagraphs(t *testing.T) {
-	lines := make([]Line, 0, 160)
-	for i := 0; i < 160; i++ {
+	lines := make([]Line, 0, 352)
+	for i := 0; i < 352; i++ {
 		lines = append(lines, Line{Location: fmt.Sprintf("第 %d 段", i+1), Text: fmt.Sprintf("第%d段有效实填内容", i+1)})
 	}
-	chunks := qualitySourceChunks([]Document{{Kind: report, FileName: "报告.docx", Lines: lines}}, 50)
-	if len(chunks) != 4 || strings.Count(chunks[0], "\n") != 39 {
-		t.Fatalf("质量正文应切分为 4 个 40 段窗口：%d", len(chunks))
+	chunks := qualitySourceChunks([]Document{{Kind: report, FileName: "报告.docx", Lines: lines}}, 22)
+	if len(chunks) != 16 || strings.Count(chunks[0], "\n") != 21 {
+		t.Fatalf("质量正文应切分为 16 个约 22 段窗口：%d", len(chunks))
 	}
 }
 
@@ -362,5 +362,25 @@ func TestSemanticPassClearsDifferentChapterScope(t *testing.T) {
 	removeSemanticPassedFieldPlaceholders(coverage)
 	if len(coverage.Gaps) != 0 {
 		t.Fatalf("同材料语义通过应清除章节占位：%+v", coverage.Gaps)
+	}
+}
+
+// TestExplicitTopologyAssetCount 用途 验证仅显式数量参与图文数量比对。
+func TestExplicitTopologyAssetCount(t *testing.T) {
+	refs := []Evidence{{AttachmentID: "report", Location: "第 1 段", Quote: "服务器2台"},
+		{AttachmentID: "report", Location: "第 2 段", Quote: "服务器2台"}}
+	asset := topologyVisionAsset{ReportName: "服务器", Count: 2, ExplicitCount: true}
+	finding, ok := explicitTopologyAssetCount(asset, refs)
+	if !ok || finding.Kind != "checked" {
+		t.Fatalf("明确数量应一致：%+v ok=%v", finding, ok)
+	}
+	asset.Count = 3
+	finding, ok = explicitTopologyAssetCount(asset, refs)
+	if !ok || finding.Kind != "defect" {
+		t.Fatalf("明确数量差异应判定缺陷：%+v ok=%v", finding, ok)
+	}
+	asset.ExplicitCount = false
+	if _, ok := explicitTopologyAssetCount(asset, refs); ok {
+		t.Fatal("未显式标注数量不应进入数量比对")
 	}
 }

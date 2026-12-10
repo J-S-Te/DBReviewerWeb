@@ -9,13 +9,15 @@ import (
 const topologyAssetLocationField = "topology_asset_location"
 
 type topologyVisionAsset struct {
-	DeviceID     string     `json:"device_id"`
-	DiagramName  string     `json:"diagram_name"`
-	DiagramQuote string     `json:"diagram_quote"`
-	DiagramZone  string     `json:"diagram_zone"`
-	ReportName   string     `json:"report_name"`
-	ReportZone   string     `json:"report_zone"`
-	Report       aiCitation `json:"report"`
+	DeviceID      string     `json:"device_id"`
+	DiagramName   string     `json:"diagram_name"`
+	DiagramQuote  string     `json:"diagram_quote"`
+	DiagramZone   string     `json:"diagram_zone"`
+	ReportName    string     `json:"report_name"`
+	ReportZone    string     `json:"report_zone"`
+	Count         int        `json:"count"`
+	ExplicitCount bool       `json:"explicit_count"`
+	Report        aiCitation `json:"report"`
 }
 
 // targetTopologyAssets 用途 对视觉转录中的具体设备逐项执行名称、数量和部署区域比对。
@@ -203,7 +205,12 @@ func targetAssetChecks(doc Document, asset topologyVisionAsset, subject string, 
 		return checks
 	}
 	count := reviewFinding{Field: topologyAssetCountField, Subject: asset.ReportName, Evidence: refs}
-	if diagramOK, reportOK := targetAssetHasNumber(refs[0], asset.ReportName), targetAssetHasNumber(refs[1], asset.ReportName); diagramOK || reportOK {
+	if asset.ExplicitCount && asset.Count > 0 {
+		if explicit, ok := explicitTopologyAssetCount(asset, refs); ok {
+			checks = append(checks, targetAssetSubcheck(doc, "设备数量 · "+subject, explicit))
+		}
+	} else if diagramOK, reportOK := targetAssetHasNumber(refs[0], asset.ReportName), targetAssetHasNumber(refs[1], asset.ReportName); diagramOK || reportOK {
+		// 兼容旧版视觉回执：只有图中确有可解析数量时才进入旧口径的数量比对。
 		count = verifyTopologyAssetCount(count, refs)
 		checks = append(checks, targetAssetSubcheck(doc, "设备数量 · "+subject, count))
 	}
@@ -211,6 +218,29 @@ func targetAssetChecks(doc Document, asset topologyVisionAsset, subject string, 
 		checks = append(checks, targetAssetSubcheck(doc, "设备部署位置 · "+subject, position))
 	}
 	return checks
+}
+
+// explicitTopologyAssetCount 用途 仅在视觉模型明确读到图中数量时与 R02 明确数量比对。
+// 参数 asset、refs 为视觉设备回执和图文双方出处。
+// 返回值 可核对的数量结论；R02 未写数量或未给同一设备范围时不下结论。
+func explicitTopologyAssetCount(asset topologyVisionAsset, refs []Evidence) (reviewFinding, bool) {
+	if len(refs) < 2 || !asset.ExplicitCount || asset.Count <= 0 {
+		return reviewFinding{}, false
+	}
+	report, ok := topologyAmountFromQuote(refs[1].Quote, asset.ReportName)
+	if !ok || report.count <= 0 {
+		return reviewFinding{}, false
+	}
+	finding := reviewFinding{Field: topologyAssetCountField, Subject: asset.ReportName, Evidence: refs}
+	if report.count != asset.Count {
+		finding.Kind = "defect"
+		finding.Text = fmt.Sprintf("拓扑图与 R02 的设备数量不一致，图中为 %d %s，正文为 %d %s。",
+			asset.Count, report.unit, report.count, report.unit)
+		return finding, true
+	}
+	finding.Kind = "checked"
+	finding.Text = fmt.Sprintf("拓扑图与 R02 均明确记载设备数量为 %d %s。", asset.Count, report.unit)
+	return finding, true
 }
 
 // targetAssetHasNumber 用途 识别确有一侧原文写明设备数量的资产。
