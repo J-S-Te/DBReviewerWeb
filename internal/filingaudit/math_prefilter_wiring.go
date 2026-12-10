@@ -67,6 +67,14 @@ func BuildMathPrefilter(docs []Document, plan []AuditSubcheck) MathPrefilterResu
 		results.Issues = append(results.Issues, issue)
 		results.Subchecks = append(results.Subchecks, mathSubcheck(issue, mathRuleForField(issue.Field), "math_"+issue.CheckKey))
 	}
+	for _, issue := range mathComplianceIssues(docs, plan) {
+		results.Issues = append(results.Issues, issue)
+		results.Subchecks = append(results.Subchecks, mathSubcheck(issue, mathRuleForCheckKey(issue.CheckKey), "math_"+issue.CheckKey))
+	}
+	for _, issue := range mathMatrixIssues(docs) {
+		results.Issues = append(results.Issues, issue)
+		results.Subchecks = append(results.Subchecks, mathSubcheck(issue, "protection_level", "math_"+issue.CheckKey))
+	}
 	// 时间图只使用原件中可解析的真实日期；缺失事件不会伪造日期。
 	var nodes []TimeNode
 	for _, doc := range docs {
@@ -148,4 +156,75 @@ func hasTimeNode(nodes []TimeNode, event string) bool {
 		}
 	}
 	return false
+}
+
+func mathComplianceIssues(docs []Document, plan []AuditSubcheck) []Issue {
+	mask := uint32(FlagOrgTypeValid)
+	for _, doc := range docs {
+		switch mathDeclaredLevel(doc) {
+		case 2:
+			mask |= FlagLevel2
+		case 3, 4:
+			mask |= FlagLevel3Plus
+		}
+		for _, line := range doc.Lines {
+			text := fieldText(line.Text)
+			if strings.Contains(text, "个人信息") && !strings.Contains(text, "不涉及") {
+				mask |= FlagHasPersonalInfo
+			}
+		}
+	}
+	for _, check := range plan {
+		switch check.Key {
+		case "filing_table_5_count":
+			mask |= FlagHasForm5
+		case "filing_table_6_count":
+			mask |= FlagHasForm6
+		}
+	}
+	var kept []Issue
+	for _, issue := range EvaluateComplianceMask(mask) {
+		if issue.CheckKey != "org_type_missing" {
+			kept = append(kept, issue)
+		}
+	}
+	return kept
+}
+
+func mathMatrixIssues(docs []Document) []Issue {
+	var issues []Issue
+	for _, doc := range docs {
+		level := mathDeclaredLevel(doc)
+		if level == 0 {
+			continue
+		}
+		for _, line := range doc.Lines {
+			if line.Matrix == nil {
+				continue
+			}
+			issues = append(issues, EvaluateGradingMatrix(line.Matrix.X+1, line.Matrix.Y+1, level)...)
+		}
+	}
+	return issues
+}
+
+func mathDeclaredLevel(doc Document) int {
+	level, _ := filingCurrentReportGrade(doc)
+	if level == "" {
+		return 0
+	}
+	return int(level[0] - '0')
+}
+
+func mathRuleForCheckKey(key string) string {
+	switch key {
+	case "personal_missing_form6":
+		return "carried_data"
+	case "level3_missing_form5", "level_flags_conflict":
+		return "protection_level"
+	case "org_type_missing", "org_type_multiple":
+		return "unit_information"
+	default:
+		return "protection_level"
+	}
 }
