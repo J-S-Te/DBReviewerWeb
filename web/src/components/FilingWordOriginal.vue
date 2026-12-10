@@ -12,7 +12,7 @@ const props = defineProps<{
   citation?: WordLayoutCitation
   reviewAtStart?: boolean
 }>()
-const emit = defineEmits<{ failed: []; geometry: [] }>()
+const emit = defineEmits<{ failed: []; geometry: []; citationResolved: [citation: WordLayoutCitation, found: boolean] }>()
 const documentHTML = ref('')
 const frame = ref<HTMLIFrameElement>()
 let request: AbortController | undefined
@@ -104,6 +104,7 @@ function revealCitation() {
   const view = frame.value?.contentWindow
   if (!content || content !== loadedContent || !view) return
   const anchor = revealWordLayoutCitation(content, props.citation, convertedLegacy)
+  if (props.citation) emit('citationResolved', props.citation, Boolean(anchor))
   if (!props.citation && props.reviewAtStart) view.scrollTo({ top: 0, left: 0 })
   if (anchor && matchMedia('(max-width: 860px)').matches) frame.value.scrollIntoView({ block: 'nearest' })
   emit('geometry')

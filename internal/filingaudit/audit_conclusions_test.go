@@ -19,11 +19,11 @@ func TestBuildAuditConclusionsMergesSameFact(t *testing.T) {
 		t.Fatalf("同事实应合并为一个单位信息缺陷：%+v", got)
 	}
 	if !got[0].CarriedOver {
-		t.Fatalf("上次确认缺陷应保留 carriedOver：%+v", got[0])
+		t.Fatalf("历史审核发现应保留 carriedOver：%+v", got[0])
 	}
 	if len(got[0].Sources) != 4 || got[0].Sources[0] != "AI" || got[0].Sources[1] != "子项回执" ||
-		got[0].Sources[2] != "语义质量" || got[0].Sources[3] != "上次已确认" {
-		t.Fatalf("来源应保留 AI、子项回执、语义质量和已确认来源：%+v", got[0].Sources)
+		got[0].Sources[2] != "语义质量" || got[0].Sources[3] != "历史审核" {
+		t.Fatalf("来源应保留 AI、子项回执、语义质量和历史来源：%+v", got[0].Sources)
 	}
 }
 

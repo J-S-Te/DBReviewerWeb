@@ -1243,7 +1243,7 @@ func (s *Service) carryForwardQualityDefects(ctx context.Context, run *aiExecuti
 		if coverage.Quality.Status == "complete" || weakCarriedQualityEvidence(finding) {
 			// 质量完整或原缺陷本身只有泛化坐标时，不直接判缺陷，转为待复查。
 			finding.Severity = "review"
-			finding.Message = "上次已确认缺陷本次未复现，待复查：" + finding.Message
+			finding.Message = "历史审核发现本次未复现，待复查：" + finding.Message
 		}
 		coverage.Quality.Findings = append(coverage.Quality.Findings, finding)
 	}

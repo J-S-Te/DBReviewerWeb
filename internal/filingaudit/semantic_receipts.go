@@ -376,6 +376,8 @@ func semanticFactRole(field, raw string, ref Evidence, src preparedSource, useSi
 			key, normalize = "object", objectNumberValue
 		}
 		candidates = reportedLevelFields(doc)[key]
+	case "report_data_responsibility":
+		return reportDataRoleQuoted(raw, ref.Quote)
 	case "report_data_storage_location":
 		if src.Prompt.Metadata.SectionCode == "R02" {
 			return containsOne(raw, []string{"平台", "云", "机房", "中心", "园区", "机柜", "服务器区"})
@@ -397,6 +399,26 @@ func semanticFactRole(field, raw string, ref Evidence, src preparedSource, useSi
 			(candidate.source.Location == ref.Location || strings.Contains(comparable(ref.Quote), comparable(candidate.text))) &&
 			normalize(candidate.text) == normalized
 	})
+}
+
+// reportDataRoleQuoted 用途 确认被提取主体和数据责任出现在同一真实分句。
+// 参数 name、quote 为实填部门和经回查的模型引文。
+// 返回值 主体具备明确数据职责时为真。
+func reportDataRoleQuoted(name, quote string) bool {
+	name = comparable(name)
+	if name == "" {
+		return false
+	}
+	for _, clause := range strings.FieldsFunc(quote, func(r rune) bool {
+		return strings.ContainsRune("，,；;。\n", r)
+	}) {
+		if strings.Contains(comparable(clause), name) &&
+			containsOne(clause, []string{"数据安全", "数据管理", "数据保护", "数据处理"}) &&
+			containsOne(clause, []string{"负责", "职责", "承担", "责任部门", "主管"}) {
+			return true
+		}
+	}
+	return false
 }
 
 // semanticFactReceipt 用途 对模型事实逐条取证，证据不足时保留待核且不构造单边冲突。

@@ -53,8 +53,9 @@ func filterQualityPublicationFindings(review *QualityReview, passedGroups []Audi
 			return true
 		}
 		fields := missingQualityReportFields(finding)
-		matrixClaim := finding.Category == "classification" && finding.Severity == "defect" &&
-			!finding.CarriedOver && strings.Contains(finding.Message, "列")
+		matrixClaim := finding.Category == "classification" &&
+			(finding.Severity == "defect" || finding.CarriedOver && finding.Severity == "review") &&
+			strings.Contains(finding.Message, "列")
 		if len(fields) == 0 && !matrixClaim {
 			return false
 		}
@@ -140,32 +141,69 @@ func repeatsLocalDataFloor(finding QualityFinding, issues []Issue) bool {
 func qualityMatrixClaimDisproved(finding QualityFinding, doc Document) bool {
 	claim, suggested, ok := strings.Cut(finding.Message, "应为")
 	suggested = strings.Trim(suggested, " 。.！!")
+	for _, suffix := range []string{"不符", "不一致", "相冲突"} {
+		suggested = strings.TrimSpace(strings.TrimSuffix(suggested, suffix))
+	}
 	if !ok || suggested == "" || matrixLevelMention.FindString(suggested) != suggested ||
 		!strings.Contains(claim, "行") || strings.ContainsAny(claim, "；;。") {
 		return false
 	}
-	// 必须从“列”前的完整损害程度取值，避免把“特别严重”误识别为“严重”。
+	compact := comparable(claim)
 	degree := slices.IndexFunc(protectionDegrees[:], func(degree string) bool {
-		return degreePhrase.FindString(claim) == degree && strings.Contains(claim, degree+"列")
+		return degreePhrase.FindString(compact) == degree && strings.Contains(compact, degree+"列")
 	})
 	if degree < 0 {
 		return false
 	}
+	var axes []Line
 	for _, line := range doc.Lines {
 		cell := line.Matrix
-		if cell == nil || cell.X != 0 || cell.Y < 1 || matrixPhysicalTable(line) == 0 ||
-			(strings.Contains(claim, "表一") && cell.Table != 1) ||
-			(strings.Contains(claim, "表二") && cell.Table != 2) {
+		if cell != nil && cell.X == 0 && cell.Y >= 1 && matrixPhysicalTable(line) > 0 {
+			axes = append(axes, line)
+		}
+	}
+	for _, axis := range axes {
+		if !slices.ContainsFunc(finding.Evidence, func(ref Evidence) bool {
+			return ref.Location == axis.Location && strings.TrimSpace(ref.Quote) != "" &&
+				qualityQuoteMatches(axis.Text, ref.Quote)
+		}) {
 			continue
 		}
-		if slices.ContainsFunc(finding.Evidence, func(ref Evidence) bool {
-			return ref.Location == line.Location && strings.TrimSpace(ref.Quote) != "" &&
-				qualityQuoteMatches(line.Text, ref.Quote)
-		}) && verifiedMatrixFixedCell(doc.Lines, line, degree+1, suggested) {
+		if matrixClaimTablesDisproved(doc.Lines, axes, axis, degree+1, claim, suggested) {
 			return true
 		}
 	}
+
 	return false
+}
+
+// matrixClaimTablesDisproved 用途 核对声明涉及的全部矩阵，而不是用其中一张替代另一张。
+// 参数 lines、axes、anchor 为报告行、候选行标题和已回查行标题，column、claim、suggested 为列和模型陈述。
+// 返回值 无一声明矩阵支持所声称的等级、且能逐一确认原格符合模板时为真。
+func matrixClaimTablesDisproved(lines, axes []Line, anchor Line, column int, claim, suggested string) bool {
+	var tables []int
+	if strings.Contains(claim, "表一") {
+		tables = append(tables, 1)
+	}
+	if strings.Contains(claim, "表二") {
+		tables = append(tables, 2)
+	}
+	if len(tables) == 0 {
+		return verifiedMatrixFixedCell(lines, anchor, column, suggested)
+	}
+	for _, table := range tables {
+		var matching []Line
+		for _, axis := range axes {
+			if axis.Matrix.Table == table && axis.Matrix.Y == anchor.Matrix.Y &&
+				comparable(axis.Text) == comparable(anchor.Text) {
+				matching = append(matching, axis)
+			}
+		}
+		if len(matching) != 1 || !verifiedMatrixFixedCell(lines, matching[0], column, suggested) {
+			return false
+		}
+	}
+	return true
 }
 
 // verifiedMatrixFixedCell 用途 查验同一物理矩阵中客体行与损害程度列的真实文字。

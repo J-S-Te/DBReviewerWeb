@@ -915,12 +915,19 @@ export function filingAuditConclusions<Row extends ExportRow>(rows: readonly Row
   const model = filingReviewPublication(rows, unassigned, coverage, compact)
   if (coverage?.conclusions?.length) {
     return summarizeAuditConclusions(coverage.conclusions.map(item => ({
-      id: item.id, domain: item.domain, domainLabel: item.domainLabel, title: item.title,
-      conclusion: item.conclusion as AuditConclusionKind, reason: item.reason, conflict: item.conflict,
+      id: item.id, domain: item.domain, domainLabel: item.domainLabel,
+      title: item.carriedOver && item.title === '上次已确认缺陷待复查'
+        ? '历史审核发现待复查' : auditCheckpointLabel(item.checkKey, item.title),
+      conclusion: item.conclusion as AuditConclusionKind,
+      reason: item.carriedOver ? item.reason.replace(/^上次已确认(?:的)?缺陷/u, '历史审核发现') : item.reason,
+      conflict: item.conflict,
       blocker: item.blocker, carriedOver: item.carriedOver, relatedCount: item.relatedCount,
       blockedChecks: item.blockedChecks, checkKey: item.checkKey, scopeKey: item.scopeKey, change: item.change,
-      previousConclusion: item.previousConclusion, evidence: item.evidence ?? [],
-      sources: item.sources ?? [], ruleIds: item.ruleIds ?? [], quality: Boolean(item.quality),
+      previousConclusion: item.previousConclusion,
+      evidence: (item.evidence ?? []).map(ref => item.sources?.includes('覆盖缺口') &&
+        ref.quote?.trim() === item.reason.trim() ? { ...ref, quote: '' } : ref),
+      sources: item.sources?.map(source => item.carriedOver && source === '上次已确认' ? '历史审核' : source) ?? [],
+      ruleIds: item.ruleIds ?? [], quality: Boolean(item.quality),
     })), model.riskCounts.passed, coverage.conclusionDiff)
   }
   const conclusions: AuditConclusion[] = []

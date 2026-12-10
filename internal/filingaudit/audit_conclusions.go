@@ -97,7 +97,14 @@ func BuildAuditConclusions(coverage *Coverage, issues []Issue, docs ...Document)
 				(prior.Domain != item.Domain && !item.Quality && !prior.Quality) {
 				continue
 			}
-			if !auditConclusionEvidenceOverlap(prior.Evidence, item.Evidence) && len(prior.Evidence) > 0 && len(item.Evidence) > 0 {
+			sameLocation := auditConclusionSameLocation(prior.Evidence, item.Evidence)
+			if len(prior.Evidence) > 0 && len(item.Evidence) > 0 && !sameLocation {
+				continue
+			}
+			if prior.CheckKey != "" && item.CheckKey != "" && prior.CheckKey != item.CheckKey {
+				continue
+			}
+			if !sameLocation && prior.ScopeKey != "" && item.ScopeKey != "" && prior.ScopeKey != item.ScopeKey {
 				continue
 			}
 			if prior.ScopeKey == "" {
@@ -110,11 +117,7 @@ func BuildAuditConclusions(coverage *Coverage, issues []Issue, docs ...Document)
 					prior.Sources = append(prior.Sources, source)
 				}
 			}
-			for _, ref := range item.Evidence {
-				if !auditConclusionEvidenceOverlap(prior.Evidence, []Evidence{ref}) {
-					prior.Evidence = append(prior.Evidence, ref)
-				}
-			}
+			prior.Evidence = appendUniqueEvidence(prior.Evidence, item.Evidence...)
 			if auditConclusionRank(item.Conclusion) < auditConclusionRank(prior.Conclusion) {
 				prior.Conclusion = item.Conclusion
 			}
@@ -179,8 +182,7 @@ func BuildAuditConclusions(coverage *Coverage, issues []Issue, docs ...Document)
 		domain, label := auditConclusionDomain(gap.SubcheckRuleID)
 		add(AuditConclusion{ID: "gap:" + gap.SubcheckRuleID + ":" + gap.SubcheckKey + ":" + gap.Location,
 			Domain: domain, DomainLabel: label, Title: gap.SubcheckKey, Conclusion: "pending",
-			Reason: gap.Reason, Evidence: []Evidence{{AttachmentID: gap.AttachmentID, FileName: gap.FileName,
-				ScopeID: gap.ScopeID, Location: gap.Location, Quote: gap.Reason}}, Sources: []string{"覆盖缺口"},
+			Reason: gap.Reason, Evidence: auditGapEvidence(gap), Sources: []string{"覆盖缺口"},
 			RuleIDs: []string{gap.SubcheckRuleID}, CheckKey: gap.SubcheckKey, ScopeKey: gap.SubcheckScopeKey})
 	}
 	if coverage.Quality != nil {
@@ -194,11 +196,11 @@ func BuildAuditConclusions(coverage *Coverage, issues []Issue, docs ...Document)
 			if finding.Severity == "defect" {
 				conclusion = "defect"
 			} else if finding.Severity == "review" {
-				conclusion, title = "pending", "上次已确认缺陷待复查"
+				conclusion, title = "pending", "历史审核发现待复查"
 			}
 			sources := []string{"语义质量"}
 			if finding.CarriedOver {
-				sources = append(sources, "上次已确认")
+				sources = append(sources, "历史审核")
 			}
 			item := AuditConclusion{ID: auditConclusionQualityID(finding), Domain: domain, DomainLabel: label,
 				Title: title, Conclusion: conclusion, Reason: finding.Message, Evidence: finding.Evidence,
@@ -212,7 +214,9 @@ func BuildAuditConclusions(coverage *Coverage, issues []Issue, docs ...Document)
 	}
 	result = suppressQualityShadowedPending(result)
 	result = consolidateDirectoryUnboundPending(result)
-	result = suppressDefectShadowedPending(result)
+	forms, reports := splitFormReports(docs)
+	result = suppressDefectShadowedPending(result, len(forms) > 1 || len(reports) > 1 ||
+		hasAmbiguousObjectNumbers(docs))
 	result = deduplicateConclusionsByCheckKey(result)
 	result = deduplicateConclusionsByFact(result)
 	result = deduplicateConclusionsByCanonicalFingerprint(result)
@@ -295,12 +299,15 @@ func auditConclusionTextKey(text string) string {
 	return comparable(strings.TrimSpace(text))
 }
 
+// auditConclusionEvidenceOverlap 用途 比较同一原件位置上的两段有效引文。
+// 参数 left、right 为待合并结论的证据集合。
+// 返回值 存在同格位或同段页上的相同或互含引文时为真。
 func auditConclusionEvidenceOverlap(left, right []Evidence) bool {
 	for _, first := range left {
 		for _, second := range right {
-			if first.AttachmentID == second.AttachmentID &&
-				(auditConclusionTextKey(first.Quote) == auditConclusionTextKey(second.Quote) ||
-					auditConclusionTextKey(first.Quote) != "" && strings.Contains(auditConclusionTextKey(first.Quote), auditConclusionTextKey(second.Quote))) {
+			a, b := auditConclusionTextKey(first.Quote), auditConclusionTextKey(second.Quote)
+			if a != "" && b != "" && sameConclusionEvidencePosition(first, second) &&
+				(strings.Contains(a, b) || strings.Contains(b, a)) {
 				return true
 			}
 		}
@@ -395,9 +402,9 @@ func issueNeedsManual(issue Issue) bool {
 }
 
 // suppressDefectShadowedPending 用途 同一规则同一原件的确定性缺陷吞并同语义的覆盖/摘要待核。
-// 参数 items 为质量收敛后的统一结论。
+// 参数 items 为质量收敛后的统一结论，multipleObjects 表示该批含多个对象。
 // 返回值 保留缺陷，删除同位置的重复待核。
-func suppressDefectShadowedPending(items []AuditConclusion) []AuditConclusion {
+func suppressDefectShadowedPending(items []AuditConclusion, multipleObjects ...bool) []AuditConclusion {
 	var defects []AuditConclusion
 	for _, item := range items {
 		if item.Conclusion == "defect" || item.Conclusion == "conflict" {
@@ -408,7 +415,14 @@ func suppressDefectShadowedPending(items []AuditConclusion) []AuditConclusion {
 		return items
 	}
 	return slices.DeleteFunc(items, func(item AuditConclusion) bool {
-		if item.Conclusion != "pending" || !shadowablePending(item) {
+		if item.Conclusion != "pending" || item.Blocker == "object" {
+			return false
+		}
+		if (len(multipleObjects) == 0 || !multipleObjects[0]) &&
+			unlocatedCrossConclusionDuplicate(item, defects) {
+			return true
+		}
+		if !shadowablePending(item) {
 			return false
 		}
 		return slices.ContainsFunc(defects, func(defect AuditConclusion) bool {
@@ -425,6 +439,46 @@ func suppressDefectShadowedPending(items []AuditConclusion) []AuditConclusion {
 			return containsOne(item.Reason, []string{"对象归属", "对象名称", "系统名称", "引文位置待人工核对"})
 		})
 	})
+}
+
+// unlocatedCrossConclusionDuplicate 用途 核销已证实同一检查点后留下的无坐标技术缺口。
+// 参数 item 为单对象待核，defects 为已经确认的结论。
+// 返回值 只有可唯一对应一项有双边物理证据的缺陷时为真。
+func unlocatedCrossConclusionDuplicate(item AuditConclusion, defects []AuditConclusion) bool {
+	if item.CheckKey == "" || slices.ContainsFunc(item.Evidence, hasPhysicalReviewLocation) ||
+		!strings.Contains(item.Reason, "缺少双方可定位的原件锚点") {
+		return false
+	}
+	matched := 0
+	for _, defect := range defects {
+		if defect.CheckKey == item.CheckKey && auditConclusionRule(defect) == auditConclusionRule(item) &&
+			len(defect.Evidence) >= 2 && slices.ContainsFunc(defect.Evidence, func(ref Evidence) bool {
+			return ref.HasDirectQuote() && hasPhysicalReviewLocation(ref) &&
+				slices.ContainsFunc(defect.Evidence, func(other Evidence) bool {
+					return other.HasDirectQuote() && hasPhysicalReviewLocation(other) &&
+						separateMaterialSources(ref, other)
+				})
+		}) {
+			matched++
+		}
+	}
+	return matched == 1
+}
+
+// auditGapEvidence 用途 将可打开的段、页或原图作为待核查阅位置。
+// 参数 gap 为本批某检查点的覆盖缺口。
+// 返回值 只有物理位置可定位时才附证据，不复制缺口说明作为原文。
+func auditGapEvidence(gap CoverageGap) []Evidence {
+	ref := Evidence{AttachmentID: gap.AttachmentID, FileName: gap.FileName,
+		ScopeID: gap.ScopeID, Location: gap.Location}
+	if ref.AttachmentID == "" || !hasPhysicalReviewLocation(ref) {
+		return nil
+	}
+	if gap.Kind == GapKindVisualUnverified &&
+		containsOne(gap.Location, []string{" · 内嵌图像 ", " · 旧版内嵌图像"}) {
+		ref.Kind = "image_location"
+	}
+	return []Evidence{ref}
 }
 
 // consolidateDirectoryUnboundPending 用途 合并未绑定单位名录产生的名称/信用代码重复待核。
@@ -567,13 +621,17 @@ func deduplicateConclusionsByFact(items []AuditConclusion) []AuditConclusion {
 	return result
 }
 
+// sameConclusionFact 用途 判断两个规则输出是否描述同一处事实。
+// 参数 prior、item 为按物理出处和规则字段比对的结论。
+// 返回值 允许合并而不改变原文归属时为真。
 func sameConclusionFact(prior, item AuditConclusion) bool {
 	if auditConclusionRule(prior) == "" || auditConclusionRule(item) == "" {
 		return false
 	}
-	// 同一事实可能由“承载数据准确性”和“定级准确性”两个规则同时输出；
-	// 只有双方证据位置集合一致且冲突文字高度一致时才跨规则合并。
-	if auditConclusionRule(prior) != auditConclusionRule(item) {
+	// 报告内部名称和跨材料名称核对只有整组原件出处相同才可能是同一件事。
+	reportName := prior.CheckKey == reportInternalNameKey || item.CheckKey == reportInternalNameKey
+	if (reportName && prior.CheckKey != item.CheckKey) ||
+		auditConclusionRule(prior) != auditConclusionRule(item) {
 		return sameEvidenceLocationSet(prior.Evidence, item.Evidence) &&
 			auditConclusionReasonsSimilar(prior.Reason, item.Reason)
 	}
@@ -588,22 +646,24 @@ func sameConclusionFact(prior, item AuditConclusion) bool {
 		auditConclusionTextKey(prior.Reason) == auditConclusionTextKey(item.Reason)
 }
 
+// sameEvidenceLocationSet 用途 比较两组引文的物理位置集合。
+// 参数 left、right 为两组引文，排列次序可以不同。
+// 返回值 两组引文逐一定位到相同范围时为真。
 func sameEvidenceLocationSet(left, right []Evidence) bool {
 	if len(left) == 0 || len(right) == 0 {
 		return false
 	}
-	keys := func(refs []Evidence) []string {
-		var out []string
-		for _, ref := range refs {
-			location := strings.TrimSpace(ref.Location)
-			if location != "" && !slices.Contains(out, location) {
-				out = append(out, location)
+	matches := func(first, second []Evidence) bool {
+		for _, ref := range first {
+			if !slices.ContainsFunc(second, func(candidate Evidence) bool {
+				return sameConclusionEvidencePosition(ref, candidate)
+			}) {
+				return false
 			}
 		}
-		sort.Strings(out)
-		return out
+		return true
 	}
-	return slices.Equal(keys(left), keys(right))
+	return matches(left, right) && matches(right, left)
 }
 
 func auditConclusionReasonsSimilar(left, right string) bool {
@@ -708,15 +768,32 @@ func deduplicateConclusionsByCanonicalFingerprint(items []AuditConclusion) []Aud
 	return result
 }
 
+// canonicalConclusionFingerprint 用途 生成不随引文排序变化的物理结论键。
+// 参数 item 为含检查点、对象范围和证据的发布结论。
+// 返回值 同一检查点物理位置的键，无位置时为空。
 func canonicalConclusionFingerprint(item AuditConclusion) string {
 	object := strings.TrimSpace(item.ScopeKey)
 	locations := make([]string, 0, len(item.Evidence))
 	scopes := make([]string, 0, len(item.Evidence))
 	for _, ref := range item.Evidence {
-		location := strings.TrimSpace(ref.FileName) + "\x00" + strings.TrimSpace(ref.Location)
-		if strings.TrimSpace(ref.Location) == "" {
+		position := evidencePosition(ref)
+		coordinate := strings.TrimSpace(ref.Location)
+		switch {
+		case position.table > 0:
+			coordinate = "格:" + strconv.Itoa(position.table) + ":" + strconv.Itoa(position.row) + ":" + strconv.Itoa(position.column)
+		case position.pdf.Page > 0:
+			coordinate = "页:" + strconv.Itoa(position.pdf.Page) + ":" + coordinate
+			for _, n := range position.pdf.BBox {
+				coordinate += ":" + strconv.FormatFloat(n, 'g', -1, 64)
+			}
+			for _, n := range position.pdf.Normalized.BBox {
+				coordinate += ":" + strconv.FormatFloat(n, 'g', -1, 64)
+			}
+		}
+		if coordinate == "" {
 			continue
 		}
+		location := strings.Join([]string{ref.AttachmentID, ref.FileName, ref.ScopeID, coordinate}, "\x00")
 		if !slices.Contains(locations, location) {
 			locations = append(locations, location)
 		}
@@ -824,10 +901,14 @@ func conclusionRank(value string) int {
 	}
 }
 
+// appendUniqueEvidence 用途 合并来源并保留每个独立位置的摘录。
+// 参数 target 为现有引文，values 为新引文。
+// 返回值 同一位置的同一摘录仅保留一次的列表。
 func appendUniqueEvidence(target []Evidence, values ...Evidence) []Evidence {
 	for _, value := range values {
 		found := slices.ContainsFunc(target, func(item Evidence) bool {
-			return item.AttachmentID == value.AttachmentID && item.Location == value.Location && item.Quote == value.Quote
+			return item.Quote == value.Quote &&
+				sameConclusionEvidencePosition(item, value)
 		})
 		if !found {
 			target = append(target, value)
