@@ -132,7 +132,7 @@ func TestTraceTargetVisionRequiresCapableModel(t *testing.T) {
 	d := newDeepSeek(defaultDeepSeekConfig(), "fixture-key")
 	d.productionSemantic = true
 	if d.TargetVisionEnabled() || !strings.Contains(d.VisionDiagnostic(), "DEEPSEEK_VISION_MODEL") {
-		t.Fatalf("默认纯文本模型不应走动态视觉：%q", d.VisionDiagnostic())
+		t.Fatalf("未指定视觉模型时不应走动态视觉：%q", d.VisionDiagnostic())
 	}
 	d.config.VisionModel = "fixture-vision"
 	if !d.TargetVisionEnabled() || d.VisionDiagnostic() != "" {
