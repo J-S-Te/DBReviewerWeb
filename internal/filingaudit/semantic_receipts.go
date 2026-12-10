@@ -528,8 +528,8 @@ func compareSemanticFact(spec checkpointRegistration, result Result, facts []val
 func semanticHasFact(facts []value, refs []Evidence) bool {
 	return slices.ContainsFunc(facts, func(fact value) bool {
 		return slices.ContainsFunc(refs, func(ref Evidence) bool {
-			return fact.source.materialKey() == ref.materialKey() && fact.source.Location == ref.Location &&
-				strings.Contains(comparable(ref.Quote), comparable(fact.text))
+			return fact.source.materialKey() == ref.materialKey() &&
+				(strings.Contains(comparable(ref.Quote), comparable(fact.text)) || fact.source.Location == ref.Location)
 		})
 	})
 }

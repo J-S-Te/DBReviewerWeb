@@ -48,6 +48,65 @@ func removeSettledFieldPlaceholders(coverage *Coverage) {
 // settledFieldPlaceholder 用途 核实待核子项涉及的材料都已经由同检查点结清。
 // 参数 check、settled 为待核子项和可信回执的范围索引。
 // 返回值 待核只是旧占位且各材料范围都得到覆盖时为真。
+// removeSemanticPassedFieldPlaceholders 用途 清除同材料上已被语义 pass 回执覆盖的章节锚点占位。
+// 参数 coverage 为本批覆盖账本。
+// 返回值 无；只处理 field_unverified/model_incomplete 的模板占位，保留真实矛盾。
+func removeSemanticPassedFieldPlaceholders(coverage *Coverage) {
+	type passKey struct{ rule, check string }
+	passed := make(map[passKey]map[materialKey]bool)
+	for _, check := range coverage.Subchecks {
+		if check.Status != "checked" || check.partial || check.Key == "" {
+			continue
+		}
+		proven := false
+		for _, ref := range check.Evidence {
+			if ref.AttachmentID != "" && hasPhysicalReviewLocation(ref) && strings.TrimSpace(ref.Quote) != "" {
+				key := passKey{check.RuleID, check.Key}
+				if passed[key] == nil {
+					passed[key] = make(map[materialKey]bool)
+				}
+				passed[key][ref.materialKey()] = true
+				proven = true
+			}
+		}
+		if proven {
+			key := passKey{check.RuleID, check.Key}
+			if passed[key] == nil {
+				passed[key] = make(map[materialKey]bool)
+			}
+			if check.target.AttachmentID != "" {
+				passed[key][check.target.materialKey()] = true
+			}
+		}
+	}
+	if len(passed) == 0 {
+		return
+	}
+	coverage.Gaps = slices.DeleteFunc(coverage.Gaps, func(gap CoverageGap) bool {
+		if (gap.Kind != GapKindFieldUnverified && gap.Kind != GapKindModelIncomplete) ||
+			!isFieldReceiptPlaceholder(gap.SubcheckKey, gap.Reason) {
+			return false
+		}
+		return passed[passKey{gap.SubcheckRuleID, gap.SubcheckKey}][materialKey{gap.AttachmentID, gap.FileName, gap.ScopeID}]
+	})
+	coverage.Subchecks = slices.DeleteFunc(coverage.Subchecks, func(check AuditSubcheck) bool {
+		if check.Status == "checked" || check.Status == "issue_found" || check.Status == "not_applicable" ||
+			!isFieldReceiptPlaceholder(check.Key, check.Message) {
+			return false
+		}
+		materials := passed[passKey{check.RuleID, check.Key}]
+		if materials == nil {
+			return false
+		}
+		if check.target.AttachmentID != "" && materials[check.target.materialKey()] {
+			return true
+		}
+		return slices.ContainsFunc(check.Evidence, func(ref Evidence) bool {
+			return materials[ref.materialKey()]
+		})
+	})
+}
+
 func settledFieldPlaceholder(check AuditSubcheck, settled map[checkedFieldScope]bool) bool {
 	if check.Status != "insufficient_evidence" || !isFieldReceiptPlaceholder(check.Key, check.Message) {
 		return false
