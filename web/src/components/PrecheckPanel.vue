@@ -24,8 +24,8 @@ const loading = ref(false)
 type PrecheckStartMode = 'regular' | 'fresh' | 'visual'
 const starting = ref<PrecheckStartMode>()
 const reuseNotice = ref('')
-// 暂时关闭节点明细和调用正文入口，保留后端与组件实现。
-const reviewInternalsEnabled = false
+// 节点明细和调用正文入口当前开启。
+const reviewInternalsEnabled = true
 const authorizeTargetImages = ref(false)
 const pendingStart = ref<boolean>()
 const cancelling = ref(false)
