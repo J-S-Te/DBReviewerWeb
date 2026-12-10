@@ -5,9 +5,12 @@ import { Download, ListChecks, RefreshCw } from '@lucide/vue'
 import { api, ApiError, errorText, isAbort } from '../lib/api'
 import { filingRuleCheckLabels as checkLabels, filingRuleExecutionLabels as executionLabels, filingRuleReviewLabels as reviewLabels, formatTime } from '../lib/domain'
 import type { Attachment, FilingAuditCoverage, FilingAuditIssue, FilingIssueDecision, FilingMaterialReview, FilingReviewItem,
-  FilingConclusionReview, FilingConclusionReviewItem, FilingConclusionReviewPage, FilingReviewStatus, FilingRuleCheck, FilingRuleEvidence, FilingRuleReview } from '../lib/domain'
+  FilingConclusionReview, FilingConclusionReviewItem, FilingConclusionReviewPage, FilingReviewStatus, FilingRuleCheck, FilingRuleEvidence, FilingRuleReview,
+  PrecheckCallContent, PrecheckStageDetail } from '../lib/domain'
 import { activateFilingEvidence, canPreviewWord, filingReviewRuleId, groupTopologyCitations, issueInReviewScope,
   issueReviewCitations, reviewRows, sameFilingCitationPosition, scopedFilingReviewCoverage, wordEvidenceTarget, wordParagraphKey, type WordEvidenceTarget } from '../lib/filingReviewEvidence'
+import { createAuditBundleZip } from '../lib/auditBundle'
+import { safeDownloadPart } from '../lib/download'
 import { auditConclusionLabels, buildAuditConclusionDownload, buildFilingReviewDownload, filingAttentionRisk, filingAuditConclusions, filingIssueRisk, filingQualityCategoryLabels, filingReviewPublication,
   filingReviewRiskLabels, hasSavedFilingRuleReview, qualityFindingRepeatsAudit, auditBlockerLabels, auditFindingBlocker,
   attentionGradeLabels, auditAttentionGrade, buildAuditBenchmarkLabels, type AttentionGrade,
@@ -305,6 +308,7 @@ const canDownload = computed(() => !loading.value && !issuesLoading.value && !sa
     !activeScope.value && form.value?.legacyIdentityReview,
   ))
 const downloadFailure = ref('')
+const auditBundleBusy = ref(false)
 const correctionDisabled = computed(() => loading.value || issuesLoading.value || saving.value ||
   Boolean(failure.value || issueFailure.value || pendingMaterial.value || hasUnsaved.value))
 const canShowCorrection = computed(() => Boolean(props.currentJob && props.jobId && form.value && !pendingMaterial.value &&
@@ -434,6 +438,103 @@ function downloadBenchmarkLabels() {
   link.download = file.fileName
   link.click()
   URL.revokeObjectURL(link.href)
+}
+
+async function downloadAuditBundle() {
+  const current = form.value
+  if (!current || auditBundleBusy.value) return
+  auditBundleBusy.value = true
+  downloadFailure.value = ''
+  try {
+    const scope = selectedScope.value
+    const reviewSnapshot = Object.fromEntries(Object.entries(conclusionReviews.value).map(([id, review]) => [id, {
+      decision: review.decision, remark: review.remark, reviewer: review.reviewer, reviewedAt: review.reviewedAt,
+    }]))
+    const annotations = buildFilingReviewDownload(scope?.rows ?? allRows.value, scope?.unassigned ?? allUnassignedIssues.value, {
+      title: props.filingTitle, revision: current.materialRevision, source: props.source,
+      scope: activeScope.value ? '当前附件（' + activeScope.value.fileName + '）' : '全部审核项',
+      legacyReview: activeScope.value ? undefined : current.legacyIdentityReview,
+      coverage: scope ? scope.coverage : props.coverage, compact: publication.value.compact,
+    })
+    const conclusionFile = buildAuditConclusionDownload(conclusions.value, {
+      title: props.filingTitle, revision: current.materialRevision,
+      scope: activeScope.value ? '当前附件（' + activeScope.value.fileName + '）' : '全部审核项',
+    }, reviewSnapshot)
+    const benchmark = conclusions.value.conclusionList.length
+      ? buildAuditBenchmarkLabels(conclusions.value.conclusionList, reviewSnapshot)
+      : undefined
+    const trace = { stages: [] as unknown[], callContents: [] as unknown[], errors: [] as unknown[], job: null as unknown }
+    const stages = ['materials', 'deepseek', 'deepseek_vision', 'deepseek_summary', 'cross_check'] as const
+    if (props.jobId) {
+      try {
+        trace.job = await api<unknown>(`${props.path}/prechecks/${encodeURIComponent(props.jobId)}`)
+      } catch (error) {
+        trace.errors.push({ stage: 'precheck-job', error: errorText(error) })
+      }
+      for (const stage of stages) {
+        try {
+          const detail = await api<PrecheckStageDetail>(
+            `${props.path}/prechecks/${encodeURIComponent(props.jobId)}/stage-detail?stage=${encodeURIComponent(stage)}`)
+          trace.stages.push({ stage, detail })
+          for (const call of detail.requests ?? []) {
+            if (!call.contentAvailable) continue
+            try {
+              const content = await api<PrecheckCallContent>(
+                `${props.path}/prechecks/${encodeURIComponent(props.jobId)}/stage-detail/` +
+                `${encodeURIComponent(call.id)}?stage=${encodeURIComponent(stage)}`)
+              trace.callContents.push({ stage, callId: call.id, content })
+            } catch (error) {
+              trace.errors.push({ stage, callId: call.id, error: errorText(error) })
+            }
+          }
+        } catch (error) {
+          trace.errors.push({ stage, error: errorText(error) })
+        }
+      }
+    }
+    const frontendState = {
+      schema: 'filing-audit-trace-v1',
+      generatedAt: new Date().toISOString(),
+      jobId: props.jobId ?? null,
+      revision: props.revision,
+      filingTitle: props.filingTitle,
+      selectedScope: activeScope.value?.id ?? null,
+      form: current,
+      rows: allRows.value,
+      unassignedIssues: allUnassignedIssues.value,
+      conclusions: conclusions.value,
+      publication: publication.value,
+      conclusionReviews: conclusionReviews.value,
+      issueRemarks: issueRemarks.value,
+      checks: props.checks ?? [],
+      coverage: props.coverage ?? null,
+      issues: auditIssues.value,
+    }
+    const files = [
+      { name: 'manifest.json', content: JSON.stringify({
+        schema: 'filing-audit-trace-v1', generatedAt: frontendState.generatedAt,
+        jobId: props.jobId ?? null, revision: props.revision, filingTitle: props.filingTitle,
+        selectedScope: activeScope.value?.fileName ?? '全部审核项',
+        files: ['frontend-state.json', 'annotations.csv', 'conclusions.csv', 'precheck-trace.json'
+          + (benchmark ? ', benchmark-labels.json' : '')],
+      }, null, 2) },
+      { name: 'frontend-state.json', content: JSON.stringify(frontendState, null, 2) },
+      { name: 'precheck-trace.json', content: JSON.stringify(trace, null, 2) },
+    ]
+    if (annotations) files.push({ name: 'annotations.csv', content: annotations.text })
+    if (conclusionFile) files.push({ name: 'conclusions.csv', content: conclusionFile.text })
+    if (benchmark) files.push({ name: 'benchmark-labels.json', content: benchmark.text })
+    const blob = createAuditBundleZip(files)
+    const link = document.createElement('a')
+    link.href = URL.createObjectURL(blob)
+    link.download = `audit-trace-${safeDownloadPart(props.jobId ?? props.revision)}-${Date.now()}.zip`
+    link.click()
+    window.setTimeout(() => URL.revokeObjectURL(link.href), 30000)
+  } catch {
+    downloadFailure.value = '审计溯源包下载失败，请重试。'
+  } finally {
+    auditBundleBusy.value = false
+  }
 }
 
 function downloadConclusions() {
@@ -1110,6 +1211,10 @@ onBeforeUnmount(() => {
             <button v-if="reviewExportsEnabled" type="button" class="button neutral small" :disabled="!Object.keys(conclusionReviews).length"
               title="仅导出人工确认的结论作为绝对召回基准" @click="downloadBenchmarkLabels">
               <Download :size="15" aria-hidden="true" />下载基准标注
+            </button>
+            <button type="button" class="button neutral small" :disabled="auditBundleBusy"
+              title="一键下载全部审核记录、节点明细、调用正文、批注、结论及前端真实结论数据" @click="downloadAuditBundle">
+              <Download :size="15" aria-hidden="true" />{{ auditBundleBusy ? '正在打包…' : '下载审计溯源包' }}
             </button>
           </div>
         </header>
