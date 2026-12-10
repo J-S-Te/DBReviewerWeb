@@ -348,3 +348,19 @@ func TestDirectoryUnboundPendingConsolidated(t *testing.T) {
 		t.Fatalf("未绑定名录提示应合并：%+v", got)
 	}
 }
+
+// TestSemanticPassClearsDifferentChapterScope 用途 验证通过回执按材料结清不同章节坐标的本地占位。
+func TestSemanticPassClearsDifferentChapterScope(t *testing.T) {
+	doc := auditFixture(report, "报告.docx", "业务描述")
+	ref := doc.evidenceAt("第 1 段", "业务描述")
+	coverage := &Coverage{
+		Gaps: []CoverageGap{{Kind: GapKindFieldUnverified, AttachmentID: doc.AttachmentID, FileName: doc.FileName,
+			Location: "第 9 段", Reason: "请核对原件是否明确记载本检查项所需内容。", SubcheckRuleID: "business_description", SubcheckKey: "business_impact_reason"}},
+		Subchecks: []AuditSubcheck{{RuleID: "business_description", Key: "business_impact_reason", Status: "checked",
+			Evidence: []Evidence{ref}}},
+	}
+	removeSemanticPassedFieldPlaceholders(coverage)
+	if len(coverage.Gaps) != 0 {
+		t.Fatalf("同材料语义通过应清除章节占位：%+v", coverage.Gaps)
+	}
+}

@@ -179,6 +179,7 @@ func AuditCoverage(docs []Document, batch BatchResult, checks []Result, finished
 	recordRuleContractGaps(coverage, plan, docs)
 	coalesceSemanticDateCoverage(coverage, docs)
 	recordRequiredFieldGaps(coverage)
+	removeSemanticPassedFieldPlaceholders(coverage)
 	removeSettledFieldPlaceholders(coverage)
 	recordWindowDutyGaps(coverage, coverage.WindowLedger)
 	if !finished {
