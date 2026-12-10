@@ -42,6 +42,7 @@ type DeepSeekConfig struct {
 	TerminalCodeMerge                 bool           `json:"terminal_code_merge,omitempty"`
 	SemanticSectionBundles            bool           `json:"semantic_section_bundles,omitempty"`
 	PruneLocalRules                   bool           `json:"prune_local_rules,omitempty"`
+	EnableMathPrefilter               bool           `json:"enable_math_prefilter,omitempty"`
 	ObjectScopedSources               bool           `json:"object_scoped_sources,omitempty"`
 	ObserveSourceReads                bool           `json:"observe_source_reads,omitempty"`
 	SemanticQuality                   bool           `json:"semantic_quality,omitempty"`
@@ -56,6 +57,7 @@ type DeepSeekConfig struct {
 	LocateEvidence               bool `json:"locate_evidence,omitempty"`
 	maxTokensExplicit            bool
 	semanticBundlesExplicit      bool
+	mathPrefilterExplicit        bool
 }
 
 type deepSeekFile struct {
@@ -165,6 +167,7 @@ func defaultDeepSeekConfig() DeepSeekConfig {
 	return DeepSeekConfig{
 		Model: "deepseek-flash", ReasoningEffort: "high", DocumentReasoningEffort: "high",
 		TimeoutSeconds: 180, MaxTokens: 16384, GlobalModelConcurrency: 6,
+		EnableMathPrefilter: true,
 	}
 }
 
@@ -189,6 +192,7 @@ func readDeepSeekConfig(source io.Reader) (deepSeekFile, error) {
 		MaxTokens              *int  `json:"max_tokens"`
 		CaseModelConcurrency   *int  `json:"case_model_concurrency"`
 		SemanticSectionBundles *bool `json:"semantic_section_bundles"`
+		EnableMathPrefilter    *bool `json:"enable_math_prefilter"`
 	}
 	// 严格解析已完成。独立识别字段是否显式给出，保留相同数值时的部署语义。
 	if err := json.Unmarshal(data, &output); err != nil {
@@ -197,6 +201,10 @@ func readDeepSeekConfig(source io.Reader) (deepSeekFile, error) {
 	config.maxTokensExplicit = output.MaxTokens != nil
 	config.caseConcurrencyExplicit = output.CaseModelConcurrency != nil
 	config.semanticBundlesExplicit = output.SemanticSectionBundles != nil
+	config.mathPrefilterExplicit = output.EnableMathPrefilter != nil
+	if output.EnableMathPrefilter != nil {
+		config.EnableMathPrefilter = *output.EnableMathPrefilter
+	}
 	if err := validateVisionRegions(config.VisionRegions); err != nil {
 		return config, err
 	}
@@ -301,6 +309,7 @@ func (d *DeepSeek) profileWithRules(rules []Rule) string {
 	config.GlobalModelConcurrency = 0
 	config.CaseModelConcurrency = 0
 	config.IndependentReviewConcurrency = 0
+	config.EnableMathPrefilter = false
 	// 引文回查仅标注终审输出，保留旧批次及模型检查点的档案指纹。
 	config.LocateEvidence = false
 	prompts := reviewPromptMaterial() + "\x00" + checkpointProtocol

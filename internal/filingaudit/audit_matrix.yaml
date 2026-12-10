@@ -1,18 +1,19 @@
 # 官方审核规则、语义章节包、检查点与适用条件。
 version: 1
 rules:
-  - {id: object_number, group: identity, terminal: semantic}
-  - {id: system_information, group: identity, terminal: semantic}
-  - {id: unit_information, group: identity, terminal: semantic}
-  - {id: classification_date, group: identity, terminal: local_date}
-  - {id: seals, group: filing_materials, terminal: semantic}
-  - {id: responsible_person, group: identity, terminal: semantic}
-  - {id: protection_level, group: protection, terminal: semantic}
-  - {id: assets, group: assets_data, terminal: semantic}
-  - {id: business_description, group: business, terminal: semantic}
-  - {id: carried_data, group: assets_data, terminal: semantic}
-  - {id: responsible_entity, group: identity, terminal: semantic}
-  - {id: filing_certificate, group: filing_materials, terminal: semantic}
+  # 依赖链示例：材料/对象编号 -> 实体与定级校验 -> 语义包 A-E / 视觉局部核验。
+  - {id: object_number, group: identity, terminal: semantic, blocking: true}
+  - {id: system_information, group: identity, terminal: semantic, depends_on: [object_number], blocking: true}
+  - {id: unit_information, group: identity, terminal: semantic, depends_on: [object_number]}
+  - {id: classification_date, group: identity, terminal: local_date, depends_on: [object_number]}
+  - {id: seals, group: filing_materials, terminal: semantic, depends_on: [object_number]}
+  - {id: responsible_person, group: identity, terminal: semantic, depends_on: [system_information]}
+  - {id: protection_level, group: protection, terminal: semantic, depends_on: [object_number, system_information], blocking: true}
+  - {id: assets, group: assets_data, terminal: semantic, depends_on: [system_information]}
+  - {id: business_description, group: business, terminal: semantic, depends_on: [system_information]}
+  - {id: carried_data, group: assets_data, terminal: semantic, depends_on: [business_description]}
+  - {id: responsible_entity, group: identity, terminal: semantic, depends_on: [unit_information]}
+  - {id: filing_certificate, group: filing_materials, terminal: semantic, depends_on: [assets]}
 bundles:
   A: [R01, R02, R05, R14]
   B: [R02, R14]
@@ -21,6 +22,8 @@ bundles:
   E: [R03, R04, R06, R08, R09]
 # 新增地方子项时复用现有执行模式、章节包和适用条件。
 checkpoints:
+  # math_engine：本地实体对齐/CROSS_NEW_TECH_CONFLICT/CROSS_DATA_FLOW_CONFLICT。
+  # DeepSeek A-E 与视觉局部核验依赖上述规则通过后再执行。
   - {rule: object_number, id: filing_batch_object_count, mode: CODE_ONLY, bundle: A, when: filing_form}
   - {rule: assets, id: CROSS_NEW_TECH_CONFLICT, mode: CODE_ONLY, bundle: B, when: same_object_form_and_report, report: R02}
   - {rule: carried_data, id: CROSS_DATA_FLOW_CONFLICT, mode: CODE_ONLY, bundle: E, when: same_object_form_and_report, report: R04}
