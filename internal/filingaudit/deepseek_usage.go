@@ -23,6 +23,8 @@ type Usage struct {
 	PromptTokens, CacheHitTokens      int64
 	CacheMissTokens, CompletionTokens int64
 	ReasoningTokens                   int64
+	PrunedRulesCount                  int64
+	SavedTokensEst                    int64
 	Trace                             *ModelCallTrace
 	Content                           *ModelCallContent `json:"-"`
 }
@@ -72,6 +74,8 @@ type ModelCallTrace struct {
 	Dependencies          []string             `json:"dependencies,omitempty"`
 	EarlyComparison       bool                 `json:"earlyComparison,omitempty"`
 	VisualSources         []ModelVisualSource  `json:"visualSources,omitempty"`
+	PrunedRulesCount      int64                `json:"prunedRulesCount,omitempty"`
+	SavedTokensEst        int64                `json:"savedTokensEst,omitempty"`
 	semanticSourceIDs     map[string]bool
 }
 
