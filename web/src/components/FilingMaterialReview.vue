@@ -168,8 +168,8 @@ const conclusionReviewLabels = { confirmed: '确认缺陷', dismissed: '不采�
 const conclusionChangeLabels = { new: '新增', changed: '已变化', existing: '仍存在', fixed: '已修复' } as const
 const conclusionKinds = ['defect', 'pending', 'attention', 'conflict'] as const
 const qualityIncomplete = computed(() => props.coverage?.quality?.status === 'partial')
-// 暂时关闭材料审阅导出，保留实现以便后续恢复。
-const reviewExportsEnabled = false
+// 材料审阅导出入口当前开启。
+const reviewExportsEnabled = true
 const batchPendingSaving = ref(false)
 const batchPendingFailure = ref('')
 const batchPendingFindings = computed(() => visibleConclusionGroups.value.flatMap(group =>
