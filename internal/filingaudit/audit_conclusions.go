@@ -44,14 +44,15 @@ var auditConclusionQualityTitles = map[string]string{
 }
 
 // BuildAuditConclusions 用途 把已发布问题、子项回执、覆盖缺口和质量意见归并为统一结论。
-// 参数 coverage 为覆盖结果，issues 为已发布问题。
+// 参数 coverage 为覆盖结果，issues 为已发布问题，docs 为本次审核的完整原件。
 // 返回值 去重并按审核域排序的只读结论。
-func BuildAuditConclusions(coverage *Coverage, issues []Issue) []AuditConclusion {
+func BuildAuditConclusions(coverage *Coverage, issues []Issue, docs ...Document) []AuditConclusion {
 	if coverage == nil {
 		return nil
 	}
 	// 发布前最后再结清一次：后续的规则执行缺口、窗口缺口可能晚于语义回执生成。
 	removeSemanticPassedFieldPlaceholders(coverage)
+	coverage.Quality = filterQualityPublicationFindings(coverage.Quality, coverage.Subchecks, docs, issues)
 	passed := make(map[semanticPassKey]bool)
 	for _, item := range coverage.Subchecks {
 		if item.Status == "checked" && item.Key != "" {
@@ -95,12 +96,9 @@ func BuildAuditConclusions(coverage *Coverage, issues []Issue) []AuditConclusion
 		}
 		for index := range result {
 			prior := &result[index]
-			if prior.Domain != item.Domain {
-				// 质量意见只是同一事实的另一视角，证据和结论相近时归入已有审核域。
-				if !item.Quality && !prior.Quality {
-					continue
-				}
-			} else if auditConclusionTextKey(prior.Reason) != auditConclusionTextKey(item.Reason) {
+			// 质量意见只能并入同一个事实。共用位置或一侧缺证据不代表结论相同。
+			if auditConclusionTextKey(prior.Reason) != auditConclusionTextKey(item.Reason) ||
+				(prior.Domain != item.Domain && !item.Quality && !prior.Quality) {
 				continue
 			}
 			if !auditConclusionEvidenceOverlap(prior.Evidence, item.Evidence) && len(prior.Evidence) > 0 && len(item.Evidence) > 0 {
