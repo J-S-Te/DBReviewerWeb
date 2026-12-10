@@ -57,7 +57,6 @@ type DeepSeekConfig struct {
 	LocateEvidence               bool `json:"locate_evidence,omitempty"`
 	maxTokensExplicit            bool
 	semanticBundlesExplicit      bool
-	mathPrefilterExplicit        bool
 }
 
 type deepSeekFile struct {
@@ -201,7 +200,6 @@ func readDeepSeekConfig(source io.Reader) (deepSeekFile, error) {
 	config.maxTokensExplicit = output.MaxTokens != nil
 	config.caseConcurrencyExplicit = output.CaseModelConcurrency != nil
 	config.semanticBundlesExplicit = output.SemanticSectionBundles != nil
-	config.mathPrefilterExplicit = output.EnableMathPrefilter != nil
 	if output.EnableMathPrefilter != nil {
 		config.EnableMathPrefilter = *output.EnableMathPrefilter
 	}

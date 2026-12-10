@@ -116,6 +116,19 @@ func (s *DAGScheduler) SetMathPrefilter(enabled bool) *DAGScheduler {
 	return s
 }
 
+// NewRuleDAGScheduler 用途 用当前 DeepSeek 总控开关和单案并发创建规则 DAG。
+// 参数 nodes 为规则节点。
+// 返回值 已按 enable_math_prefilter 配置的调度器。
+func (d *DeepSeek) NewRuleDAGScheduler(nodes []DAGNode) (*DAGScheduler, error) {
+	limit := 4
+	if d != nil && d.config.CaseModelConcurrency > 0 {
+		limit = d.config.CaseModelConcurrency
+	}
+	return NewDAGSchedulerWithOptions(nodes, DAGSchedulerOptions{
+		MaxConcurrency: limit, EnableMathPrefilter: d != nil && d.config.EnableMathPrefilter,
+	})
+}
+
 // Run 按拓扑层级并行执行节点。
 // 返回结果中的 Skipped 明确列出未执行节点及原因；AI 跳过节点不会调用 Execute。
 func (s *DAGScheduler) Run(ctx context.Context) (DAGScheduleResult, error) {
