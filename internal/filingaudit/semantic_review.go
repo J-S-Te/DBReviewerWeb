@@ -960,8 +960,57 @@ func recordSemanticPass(coverage *Coverage, job semanticJob, receipt semanticRec
 		spec.ReportCheck != "" && spec.Trigger != onPairedObject) {
 		doc = reportDoc
 	}
+	// 通过回执的证据可能落在另一份原件；字段占位必须跟随实际证据材料，
+	// 否则同检查点的章节标题占位会因 ScopeKey 不同而继续发布待核。
+	if len(receipt.result.Evidence) != 0 {
+		first := receipt.result.Evidence[0]
+		if matched := slices.IndexFunc(job.docs, func(candidate Document) bool {
+			return candidate.AttachmentID == first.AttachmentID
+		}); matched >= 0 {
+			doc = job.docs[matched]
+		}
+	}
 	setFieldOccurrence(&entry, doc, "")
 	coverage.Subchecks = append(coverage.Subchecks, entry)
+	settleSemanticPassPlaceholders(coverage, entry)
+}
+
+// settleSemanticPassPlaceholders 用途 用已取证通过的检查点结清本地章节锚点占位。
+// 参数 coverage、pass 为公开覆盖记录及刚登记的通过回执。
+// 返回值 无；只删除同规则、同检查点、同材料且仍是模板占位的待核项和缺口。
+func settleSemanticPassPlaceholders(coverage *Coverage, pass AuditSubcheck) {
+	if coverage == nil || pass.Key == "" || len(pass.Evidence) == 0 {
+		return
+	}
+	materials := make(map[materialKey]bool, len(pass.Evidence)+1)
+	if pass.target.AttachmentID != "" {
+		materials[pass.target.materialKey()] = true
+	}
+	for _, ref := range pass.Evidence {
+		if ref.AttachmentID != "" {
+			materials[ref.materialKey()] = true
+		}
+	}
+	coverage.Gaps = slices.DeleteFunc(coverage.Gaps, func(gap CoverageGap) bool {
+		if gap.SubcheckRuleID != pass.RuleID || gap.SubcheckKey != pass.Key ||
+			!isFieldReceiptPlaceholder(gap.SubcheckKey, gap.Reason) {
+			return false
+		}
+		return materials[materialKey{gap.AttachmentID, gap.FileName, gap.ScopeID}]
+	})
+	coverage.Subchecks = slices.DeleteFunc(coverage.Subchecks, func(check AuditSubcheck) bool {
+		if check.RuleID != pass.RuleID || check.Key != pass.Key ||
+			check.Status == "checked" || check.Status == "issue_found" ||
+			check.Status == "not_applicable" || !isFieldReceiptPlaceholder(check.Key, check.Message) {
+			return false
+		}
+		if check.target.AttachmentID != "" && materials[check.target.materialKey()] {
+			return true
+		}
+		return slices.ContainsFunc(check.Evidence, func(ref Evidence) bool {
+			return materials[ref.materialKey()]
+		})
+	})
 }
 
 // recordSemanticGap 用途 发布可定位的原子检查缺项，区分技术缺项与待核的材料证据。

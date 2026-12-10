@@ -3,6 +3,8 @@ package filingaudit
 import (
 	"crypto/sha256"
 	"fmt"
+	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -126,18 +128,61 @@ func NormalizeEntityValue(key EntityKey, raw string) string {
 	}
 }
 
+var (
+	protectionLevelChecked = regexp.MustCompile(`[√☑✓✔]\s*(?:第\s*)?([一二三四五1-5])\s*级`)
+	protectionLevelToken   = regexp.MustCompile(`(?i)(?:LEVEL[\s_-]*([1-5]))|(?:(?:第\s*)?([一二三四五1-5])\s*级)`)
+)
+
+// normalizeProtectionLevel 用途 只从带明确等级词的文本提取保护级别。
+// 参数 raw 为原件或模型回执中的片段；表头、系统名称等不含等级词的文本返回空。
+// 返回值 LEVEL_1..LEVEL_5；多选文本只采用唯一勾选项，无法唯一确定时返回空。
 func normalizeProtectionLevel(raw string) string {
-	value := strings.ToUpper(NormalizeEntityText(raw))
-	value = strings.TrimPrefix(value, "LEVEL_")
-	value = strings.TrimPrefix(value, "LEVEL")
-	value = strings.TrimPrefix(value, "第")
-	value = strings.TrimSuffix(value, "级")
-	replacer := strings.NewReplacer("一", "1", "二", "2", "三", "3", "四", "4", "五", "5")
-	value = replacer.Replace(value)
-	if len(value) == 1 && value[0] >= '1' && value[0] <= '5' {
-		return "LEVEL_" + value
+	value := NormalizeEntityText(raw)
+	if value == "" {
+		return ""
 	}
-	return "LEVEL_" + value
+	toLevel := func(token string) string {
+		switch token {
+		case "一", "1":
+			return "LEVEL_1"
+		case "二", "2":
+			return "LEVEL_2"
+		case "三", "3":
+			return "LEVEL_3"
+		case "四", "4":
+			return "LEVEL_4"
+		case "五", "5":
+			return "LEVEL_5"
+		}
+		return ""
+	}
+	// 多选组合：仅取带 √/☑ 的项；多项勾选无法唯一确定时留空。
+	var checked []string
+	for _, match := range protectionLevelChecked.FindAllStringSubmatch(value, -1) {
+		if level := toLevel(match[1]); level != "" && !slices.Contains(checked, level) {
+			checked = append(checked, level)
+		}
+	}
+	if len(checked) == 1 {
+		return checked[0]
+	}
+	if len(checked) > 1 {
+		return ""
+	}
+	var levels []string
+	for _, match := range protectionLevelToken.FindAllStringSubmatch(value, -1) {
+		token := match[1]
+		if token == "" {
+			token = match[2]
+		}
+		if level := toLevel(token); level != "" && !slices.Contains(levels, level) {
+			levels = append(levels, level)
+		}
+	}
+	if len(levels) == 1 {
+		return levels[0]
+	}
+	return ""
 }
 
 // EvaluateAlignment 对每个 ObjectID 的每个实体列去空后求等价类。

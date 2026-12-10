@@ -35,6 +35,8 @@ const qualityTextPrompt = `你是网络安全等级保护定级报告和备案�
 只输出 JSON：{"findings":[{"category":"text","type":"typo|duplicate|grammar|unclear","severity":"advisory","message":"一句话结论","wrong":"错词","correct":"正确词","location":"表栏或段落","evidence":[{"fileName":"文件名","location":"段落位置","quote":"原文连续片段"}]}]}。
 每条必须引用输入中逐字存在的短原文和位置；找不到原文时不要输出。没有发现就输出 {"findings":[]}。不要把通过项、建议性表述或模板占位当作问题。`
 
+const qualityWindowPrompt = qualityTextPrompt + "\n" + qualitySemanticPrompt + "\n本次一次返回以上四类意见；每条仍必须引用输入中逐字存在的短原文和位置。"
+
 const qualitySemanticPrompt = `你是网络安全等级保护定级报告和备案表的业务与定级质量审核员。只审核输入材料，不补充材料中没有的事实。
 审核三个维度：
 1. business_description：业务描述是否说明业务类型、服务对象、业务范围、承载数据、责任主体，是否与备案表及报告其他章节一致。
@@ -61,37 +63,17 @@ func (d *DeepSeek) ReviewQuality(ctx context.Context, docs []Document) (QualityR
 	if !hasReport {
 		return QualityReview{Status: "skipped"}, nil
 	}
-	chunks := qualitySourceChunks(docs, 14)
+	chunks := qualitySourceChunks(docs, 50)
 	if len(chunks) == 0 {
 		return QualityReview{Status: "partial"}, errors.New("没有可审核的报告正文")
 	}
-	type qualityCall struct {
-		prompt   string
-		maxToken int
-		allowed  map[string]bool
-	}
-	categories := []qualityCall{
-		{qualityTextPrompt, 16384, map[string]bool{"text": true}},
-		{qualitySemanticPromptFor("business_description"), 8192, map[string]bool{"business_description": true}},
-		{qualitySemanticPromptFor("system_description"), 8192, map[string]bool{"system_description": true}},
-		{qualitySemanticPromptFor("classification"), 8192, map[string]bool{"classification": true}},
-	}
-	type qualityTask struct {
-		call   qualityCall
-		source string
-	}
-	tasks := make([]qualityTask, 0, len(categories)*len(chunks))
-	for _, call := range categories {
-		for _, chunk := range chunks {
-			tasks = append(tasks, qualityTask{call: call, source: chunk})
-		}
-	}
-	results := make([]qualityCallResult, len(tasks))
+	allowed := map[string]bool{"text": true, "business_description": true, "system_description": true, "classification": true}
+	results := make([]qualityCallResult, len(chunks))
 	var wait sync.WaitGroup
-	// 质量审核在语义主审之后执行，此时单案名额已空闲；沿用同一并发槽位，
-	// 避免把多个 14 段批次压成 4 路串行而耗尽 90 秒质量窗口。
-	semaphore := make(chan struct{}, min(max(4, d.semanticSlots()), len(tasks)))
-	for index := range tasks {
+	// 每个窗口一次调用同时覆盖四类质量维度，窗口数由 qualitySourceChunks 限制在 4~8 个；
+	// 不复用语义主审的 30+ 槽位，避免再次切出 50+ 个碎片请求。
+	semaphore := make(chan struct{}, min(max(4, min(8, len(chunks))), len(chunks)))
+	for index := range chunks {
 		index := index
 		wait.Add(1)
 		go func() {
@@ -99,7 +81,7 @@ func (d *DeepSeek) ReviewQuality(ctx context.Context, docs []Document) (QualityR
 			semaphore <- struct{}{}
 			defer func() { <-semaphore }()
 			results[index].findings, results[index].dropped, results[index].err =
-				d.reviewQualityCall(ctx, tasks[index].call.prompt, tasks[index].source, tasks[index].call.maxToken, docs, tasks[index].call.allowed)
+				d.reviewQualityCall(ctx, qualityWindowPrompt, chunks[index], 12288, docs, allowed)
 		}()
 	}
 	wait.Wait()
@@ -249,16 +231,9 @@ type qualityWireResponse struct {
 // 返回值 带文件名和物理位置的正文块。
 func qualitySourceChunks(docs []Document, maxLines int) []string {
 	if maxLines < 1 {
-		maxLines = 14
+		maxLines = 50
 	}
-	var chunks []string
-	var current []string
-	flush := func() {
-		if len(current) != 0 {
-			chunks = append(chunks, strings.Join(current, "\n"))
-			current = nil
-		}
-	}
+	var entries []string
 	for _, doc := range docs {
 		if doc.Kind != form && doc.Kind != report {
 			continue
@@ -268,13 +243,27 @@ func qualitySourceChunks(docs []Document, maxLines int) []string {
 			if text == "" || (doc.Kind == form && templateInstructionText(text)) {
 				continue
 			}
-			current = append(current, fmt.Sprintf("[%s | %s] %s", doc.FileName, line.Location, text))
-			if len(current) >= maxLines {
-				flush()
-			}
+			entries = append(entries, fmt.Sprintf("[%s | %s] %s", doc.FileName, line.Location, text))
 		}
 	}
-	flush()
+	if len(entries) == 0 {
+		return nil
+	}
+	// 单案质量窗口优先 40~60 段；超过 8 个窗口时合并为 8 个，
+	// 避免 4 类 × 多个小批次的 50+ 请求把并发池和超时窗口一起打满。
+	windows := (len(entries) + maxLines - 1) / maxLines
+	if windows > 8 {
+		windows = 8
+	}
+	if windows < 1 {
+		windows = 1
+	}
+	size := (len(entries) + windows - 1) / windows
+	chunks := make([]string, 0, windows)
+	for start := 0; start < len(entries); start += size {
+		end := min(start+size, len(entries))
+		chunks = append(chunks, strings.Join(entries[start:end], "\n"))
+	}
 	return chunks
 }
 
