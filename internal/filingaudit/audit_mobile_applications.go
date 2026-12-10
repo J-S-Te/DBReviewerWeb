@@ -44,9 +44,48 @@ func mobileApplicationField(doc Document, rows []*filingFormRow) filingBranchInp
 				inline = strings.TrimSpace(strings.TrimLeft(heading[strings.IndexAny(heading, ":："):], ":："))
 			}
 			input = mobileApplicationRowValue(doc, row.Cells[i:], label, inline, pureLabel)
+			if input.known && branchBlank(input.text) {
+				if nearby := mobileApplicationNearbyValue(doc, label, pureLabel); nearby.known {
+					input = nearby
+				}
+			}
 		}
 	}
 	return input
+}
+
+// mobileApplicationNearbyValue 用途 补齐转档或纵向合并导致值格未出现在同一物理行的表四名称。
+// 参数 doc、label、pureLabel 为备案表、名称标签及标签格是否只有标签。
+// 返回值 标签后、下一技术栏前唯一可定位的实填段；其他栏文字不借用。
+func mobileApplicationNearbyValue(doc Document, label Evidence, pureLabel bool) filingBranchInput {
+	if !pureLabel || label.Location == "" {
+		return filingBranchInput{}
+	}
+	start := slices.IndexFunc(doc.Lines, func(line Line) bool { return line.Location == label.Location })
+	if start < 0 {
+		return filingBranchInput{}
+	}
+	startStructure := doc.Lines[start].Structure
+	for i := start + 1; i < len(doc.Lines) && i <= start+5; i++ {
+		line := doc.Lines[i]
+		if startStructure != nil && (line.Structure == nil || line.Structure.Table != startStructure.Table || line.Structure.Row != startStructure.Row) {
+			break
+		}
+		text := strings.TrimSpace(fieldText(line.Text))
+		if text == "" {
+			continue
+		}
+		if branchKnownTechnologyLabel(text) {
+			break
+		}
+		if strings.Contains(text, "移动应用") || strings.Contains(text, "小程序") {
+			continue
+		}
+		ref := filingLineEvidence(doc, line, text)
+		ref.WordAnchor, ref.PDFAnchor = originalWordAnchor(line), line.PDFAnchor
+		return filingBranchInput{text: text, known: true, label: label, target: ref, evidence: []Evidence{ref}}
+	}
+	return filingBranchInput{}
 }
 
 // mobileApplicationRowValue 用途 在标签所在合并格或同一物理行右侧定位实际填写段。

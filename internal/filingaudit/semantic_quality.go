@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 )
 
 // QualityReview 是独立于合规规则的语义质量审核结果。
@@ -37,7 +38,9 @@ const qualityTextPrompt = `你是网络安全等级保护定级报告和备案�
 只输出 JSON：{"findings":[{"category":"text","type":"typo|duplicate|grammar|unclear","severity":"advisory","message":"一句话结论","wrong":"错词","correct":"正确词","location":"表栏或段落","evidence":[{"fileName":"文件名","location":"段落位置","quote":"原文连续片段"}]}]}。
 每条必须引用输入中逐字存在的短原文和位置；找不到原文时不要输出。没有发现就输出 {"findings":[]}。不要把通过项、建议性表述或模板占位当作问题。`
 
-const qualityWindowPrompt = qualityTextPrompt + "\n" + qualitySemanticPrompt + "\n本次一次返回以上四类意见；每条仍必须引用输入中逐字存在的短原文和位置。"
+const qualityWindowPrompt = qualityTextPrompt + "\n" + qualitySemanticPrompt + "\n本次一次返回以上四类意见；每条 message 不超过60字，wrong/correct 不超过20字，evidence 只保留1条最短原文；每条仍必须引用输入中逐字存在的短原文和位置。"
+
+const qualityRequestTimeout = 60 * time.Second
 
 const qualitySemanticPrompt = `你是网络安全等级保护定级报告和备案表的业务与定级质量审核员。只审核输入材料，不补充材料中没有的事实。
 审核三个维度：
@@ -72,15 +75,15 @@ func (d *DeepSeek) ReviewQuality(ctx context.Context, docs []Document) (QualityR
 			docs[index].proof = &proofSections{doc: docs[index]}
 		}
 	}
-	chunks := qualitySourceChunks(docs, 50)
+	chunks := qualitySourceChunks(docs, 22)
 	if len(chunks) == 0 {
 		return QualityReview{Status: "partial"}, errors.New("没有可审核的报告正文")
 	}
 	allowed := map[string]bool{"text": true, "business_description": true, "system_description": true, "classification": true}
 	results := make([]qualityCallResult, len(chunks))
 	var wait sync.WaitGroup
-	// 每个窗口一次调用同时覆盖四类质量维度，窗口数由 qualitySourceChunks 限制在 4~8 个；
-	// 不复用语义主审的 30+ 槽位，避免再次切出 50+ 个碎片请求。
+	// 每个窗口一次调用同时覆盖四类质量维度；20~25 段/窗，最多 16 窗，
+	// 并发只保留 4~8 路，避免碎片请求打满上游队列。
 	semaphore := make(chan struct{}, min(max(4, min(8, len(chunks))), len(chunks)))
 	for index := range chunks {
 		index := index
@@ -90,7 +93,7 @@ func (d *DeepSeek) ReviewQuality(ctx context.Context, docs []Document) (QualityR
 			semaphore <- struct{}{}
 			defer func() { <-semaphore }()
 			results[index].findings, results[index].dropped, results[index].err =
-				d.reviewQualityCall(ctx, qualityWindowPrompt, chunks[index], 12288, docs, allowed)
+				d.reviewQualityWindow(ctx, chunks[index], 12288, docs, allowed)
 		}()
 	}
 	wait.Wait()
@@ -147,6 +150,41 @@ func (d *DeepSeek) reviewQualityCall(ctx context.Context, prompt, source string,
 		return nil, dropped, err
 	}
 	return review.Findings, dropped, nil
+}
+
+// reviewQualityWindow 用途 执行一次质量窗口；超时后自动半切重试，避免整窗 attention 丢失。
+// 参数 ctx、source、maxTokens、docs、allowed 为任务上下文、当前窗口正文、输出额度、原件和允许类别。
+// 返回值 至少一窗成功的合并意见、丢弃数及最终错误。
+func (d *DeepSeek) reviewQualityWindow(ctx context.Context, source string, maxTokens int,
+	docs []Document, allowed map[string]bool,
+) ([]QualityFinding, int, error) {
+	callCtx, cancel := context.WithTimeout(ctx, qualityRequestTimeout)
+	findings, dropped, err := d.reviewQualityCall(callCtx, qualityWindowPrompt, source, maxTokens, docs, allowed)
+	cancel()
+	if err == nil || !IsReviewTimeout(err) || ctx.Err() != nil {
+		return findings, dropped, err
+	}
+	left, right := splitQualityWindow(source)
+	if left == "" || right == "" {
+		return findings, dropped, err
+	}
+	first, firstDropped, firstErr := d.reviewQualityCall(ctx, qualityWindowPrompt, left, maxTokens, docs, allowed)
+	second, secondDropped, secondErr := d.reviewQualityCall(ctx, qualityWindowPrompt, right, maxTokens, docs, allowed)
+	combined := append(append([]QualityFinding{}, first...), second...)
+	totalDropped := dropped + firstDropped + secondDropped
+	if firstErr != nil && secondErr != nil {
+		return combined, totalDropped, errors.Join(firstErr, secondErr)
+	}
+	return combined, totalDropped, nil
+}
+
+func splitQualityWindow(source string) (string, string) {
+	lines := strings.Split(strings.TrimSpace(source), "\n")
+	if len(lines) < 2 {
+		return "", ""
+	}
+	mid := len(lines) / 2
+	return strings.Join(lines[:mid], "\n"), strings.Join(lines[mid:], "\n")
 }
 
 // validateQualityResponse 用途 校验一次质量回包，只保留能在原件中逐字定位的允许类别意见。
@@ -252,7 +290,7 @@ type qualityWireResponse struct {
 }
 
 // qualitySourceChunks 用途 将长文按有效段落切成小批次，降低单次质量请求长尾。
-// 参数 docs 为原件，maxLines 为每批有效段落上限（建议 12–15）。
+// 参数 docs 为原件，maxLines 为每批有效段落上限（建议 20–25）。
 // 返回值 带文件名和物理位置的正文块。
 func qualitySourceChunks(docs []Document, maxLines int) []string {
 	if maxLines < 1 {
@@ -274,11 +312,11 @@ func qualitySourceChunks(docs []Document, maxLines int) []string {
 	if len(entries) == 0 {
 		return nil
 	}
-	// 单案质量窗口优先 40~60 段；超过 8 个窗口时合并为 8 个，
-	// 避免 4 类 × 多个小批次的 50+ 请求把并发池和超时窗口一起打满。
+	// 单案质量窗口优先 20~25 段；最多 16 个窗口。长文超过 16 窗时
+	// 才扩大单窗，避免退回 50+ 个碎片请求。
 	windows := (len(entries) + maxLines - 1) / maxLines
-	if windows > 8 {
-		windows = 8
+	if windows > 16 {
+		windows = 16
 	}
 	if windows < 1 {
 		windows = 1
