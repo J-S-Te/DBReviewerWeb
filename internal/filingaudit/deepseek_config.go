@@ -362,6 +362,10 @@ func (d *DeepSeek) profileWithRules(rules []Rule) string {
 				d.config.BaseURL + "\x00" + d.config.VisionModel
 		}
 	}
+	if d.TargetVisionEnabled() {
+		// 目标图提示词参与指纹，旧版视觉缺口不能覆盖新契约的核验结果。
+		prompts += "\x00" + topologyVisionInstructions
+	}
 	if config.SemanticQuality {
 		prompts += "\x00" + qualityWindowPrompt + "\x00" + qualityDefaultReasoningEffort
 	}
