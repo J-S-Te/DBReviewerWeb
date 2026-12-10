@@ -48,20 +48,23 @@ func removeSettledFieldPlaceholders(coverage *Coverage) {
 // settledFieldPlaceholder 用途 核实待核子项涉及的材料都已经由同检查点结清。
 // 参数 check、settled 为待核子项和可信回执的范围索引。
 // 返回值 待核只是旧占位且各材料范围都得到覆盖时为真。
-// removeSemanticPassedFieldPlaceholders 用途 清除同材料上已被语义 pass 回执覆盖的章节锚点占位。
-// 参数 coverage 为本批覆盖账本。
-// 返回值 无；只处理 field_unverified/model_incomplete 的模板占位，保留真实矛盾。
-func removeSemanticPassedFieldPlaceholders(coverage *Coverage) {
-	type passKey struct{ rule, check string }
-	passed := make(map[passKey]map[materialKey]bool)
+// semanticSettlements 用途 建立已核对检查点和实际取证材料的索引。
+// 参数 coverage 为含本地及语义回执的批次记录。
+// 返回值 已验收同材料的检查点，用于核销未取证占位。
+// 同一附件中的归档成员及拆分对象各有独立范围。
+func semanticSettlements(coverage *Coverage) map[semanticPassKey]map[materialKey]bool {
+	passed := make(map[semanticPassKey]map[materialKey]bool)
 	for _, check := range coverage.Subchecks {
-		if check.Status != "checked" || check.partial || check.Key == "" {
+		if check.partial || check.Key == "" ||
+			(check.Status != "checked" && !(check.RuleID == "responsible_person" &&
+				check.Key == reportSupervisorCheckpoint && check.Status == "issue_found" &&
+				personnelPairEvidence(check.Evidence))) {
 			continue
 		}
 		proven := false
 		for _, ref := range check.Evidence {
 			if ref.AttachmentID != "" && hasPhysicalReviewLocation(ref) && strings.TrimSpace(ref.Quote) != "" {
-				key := passKey{check.RuleID, check.Key}
+				key := semanticPassKey{check.RuleID, settledSemanticCheckKey(check.Key)}
 				if passed[key] == nil {
 					passed[key] = make(map[materialKey]bool)
 				}
@@ -70,7 +73,7 @@ func removeSemanticPassedFieldPlaceholders(coverage *Coverage) {
 			}
 		}
 		if proven {
-			key := passKey{check.RuleID, check.Key}
+			key := semanticPassKey{check.RuleID, settledSemanticCheckKey(check.Key)}
 			if passed[key] == nil {
 				passed[key] = make(map[materialKey]bool)
 			}
@@ -79,6 +82,24 @@ func removeSemanticPassedFieldPlaceholders(coverage *Coverage) {
 			}
 		}
 	}
+	return passed
+}
+
+// settledSemanticCheckKey 用途 统一主管人员提取与同一姓名双边比对的占位归属。
+// 参数 key 为审核检查点。
+// 返回值 用于关联同材料的核销键。
+func settledSemanticCheckKey(key string) string {
+	if key == personnelContactField {
+		return reportSupervisorCheckpoint
+	}
+	return key
+}
+
+// removeSemanticPassedFieldPlaceholders 用途 清除已由实际原文结清的旧章节锚点占位。
+// 参数 coverage 为本批覆盖账本。
+// 返回值 无，故障、矛盾或其他材料的待核继续保留。
+func removeSemanticPassedFieldPlaceholders(coverage *Coverage) {
+	passed := semanticSettlements(coverage)
 	if len(passed) == 0 {
 		return
 	}
@@ -87,14 +108,14 @@ func removeSemanticPassedFieldPlaceholders(coverage *Coverage) {
 			!isFieldReceiptPlaceholder(gap.SubcheckKey, gap.Reason) {
 			return false
 		}
-		return passed[passKey{gap.SubcheckRuleID, gap.SubcheckKey}][materialKey{gap.AttachmentID, gap.FileName, gap.ScopeID}]
+		return passed[semanticPassKey{gap.SubcheckRuleID, settledSemanticCheckKey(gap.SubcheckKey)}][materialKey{gap.AttachmentID, gap.FileName, gap.ScopeID}]
 	})
 	coverage.Subchecks = slices.DeleteFunc(coverage.Subchecks, func(check AuditSubcheck) bool {
 		if check.Status == "checked" || check.Status == "issue_found" || check.Status == "not_applicable" ||
 			!isFieldReceiptPlaceholder(check.Key, check.Message) {
 			return false
 		}
-		materials := passed[passKey{check.RuleID, check.Key}]
+		materials := passed[semanticPassKey{check.RuleID, settledSemanticCheckKey(check.Key)}]
 		if materials == nil {
 			return false
 		}
@@ -127,6 +148,20 @@ func settledFieldPlaceholder(check AuditSubcheck, settled map[checkedFieldScope]
 // 参数 check、message 为子项编号及待核说明。
 // 返回值 为可被同范围已核回执覆盖的系统占位时为真。
 func isFieldReceiptPlaceholder(check, message string) bool {
+	if check == personnelContactField || check == reportSupervisorCheckpoint {
+		switch strings.TrimSpace(message) {
+		case "定级报告安全责任中直接负责的主管人员姓名无法确认",
+			"表一 06、08、10 联系人与报告 R05 主管人员姓名待人工核验":
+			return true
+		}
+	}
+	if check == "filing_interconnection_consistency" {
+		switch strings.TrimSpace(message) {
+		case "网络互联情况一致性待人工核验",
+			"备案表明确勾选互联，报告中缺少可对照的当前连接依据，请核对对应链路":
+			return true
+		}
+	}
 	switch strings.TrimSpace(message) {
 	case "请核对原件是否明确记载本检查项所需内容。",
 		"请查验原件中本检查项的填写情况。",

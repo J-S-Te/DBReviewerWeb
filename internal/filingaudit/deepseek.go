@@ -18,7 +18,7 @@ import (
 
 const deepSeekEndpoint = "https://api.deepseek.com/chat/completions"
 const semanticDefaultReasoningEffort = "none"
-const qualityDefaultReasoningEffort = "low"
+const qualityDefaultReasoningEffort = "none"
 const invalidEvidenceMessage = "模型结论缺少可核对的原件依据，请人工核实。"
 const conciseAuditFindingRule = "每个独立问题只写一句，先给材料及具体表栏或段落位置，再写缺什么、哪里错或哪两处不一致。待核事项指出具体要确认的事实。相同对象、字段、位置和问题只保留一次，无论来自逐件、续审或终审。原文摘录放 evidence，不独立列成问题，不重复写小结和原句。"
 

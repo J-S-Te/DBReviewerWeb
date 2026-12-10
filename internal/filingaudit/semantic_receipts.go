@@ -172,6 +172,7 @@ func (item *semanticModelItem) UnmarshalJSON(raw []byte) error {
 		Status   json.RawMessage `json:"status"`
 		Evidence json.RawMessage `json:"evidence"`
 		Findings json.RawMessage `json:"findings"`
+		Causal   json.RawMessage `json:"causal"`
 	}{aiItem: &item.aiItem}
 	if err := json.Unmarshal(raw, &fields); err != nil {
 		return err
@@ -179,6 +180,10 @@ func (item *semanticModelItem) UnmarshalJSON(raw []byte) error {
 	var status string
 	_ = json.Unmarshal(fields.Status, &status)
 	item.Status = status
+	var causal *causalEvidenceSlots
+	if json.Unmarshal(fields.Causal, &causal) == nil {
+		item.Causal = causal
+	}
 	item.Evidence = semanticReplyList[semanticQuote](fields.Evidence)
 	item.Findings = semanticReplyList[semanticModelFinding](fields.Findings)
 	return nil
@@ -350,6 +355,10 @@ func semanticFactRole(field, raw string, ref Evidence, src preparedSource, useSi
 	switch field {
 	case "report_direct_supervisor":
 		candidates, normalize = reportSupervisorNames(doc), responsibilityNameKey
+		if src.Prompt.Metadata.SectionCode == "R05" && hasPhysicalReviewLocation(ref) &&
+			reportSupervisorQuoteMatches(raw, ref.Quote, src.Prompt.Text) {
+			return true
+		}
 	case "report_classification_date", "report_commission_date":
 		candidates, normalize = crossMaterialDateFields(doc)[strings.TrimPrefix(field, "report_")], crossComparableDate
 		if field == "report_classification_date" && useSignature && len(candidates) == 0 {
@@ -520,7 +529,7 @@ func compareSemanticFact(spec checkpointRegistration, result Result, facts []val
 		if spec.CheckpointID == "report_actual_final_grade" {
 			local, ok = plannedFinalProtectionLevel(left, right, dateComparisonObject(left, right))
 		} else {
-			local, ok = plannedPersonnelContact(left, right)
+			local, ok = plannedPersonnelContact(left, right, facts...)
 		}
 		if ok && !local.partial && semanticHasFact(facts, local.Evidence) &&
 			(local.Status == "checked" || local.Status == "issue_found") &&
@@ -599,6 +608,12 @@ func semanticJudgment(spec checkpointRegistration, item aiItem, job semanticJob,
 	}
 	causalPass := job.compact && item.Status == "pass" && checkpointEvidenceKinds[spec.CheckpointID] == "causal"
 	if causalPass {
+		if item.Causal == nil && len(item.Evidence) > 0 {
+			if evidence := recoverLocalCausalReceipt(spec, job, item.Evidence, index); len(evidence) != 0 {
+				return Result{RuleID: spec.RuleID, CheckKeys: []string{spec.CheckpointID},
+					Status: "pass", Message: "已核对报告原文所载侵害客体、程度和具体后果", Evidence: evidence}
+			}
+		}
 		roles, valid := causalEvidenceFor(spec, job, item, index)
 		if !valid {
 			return manual

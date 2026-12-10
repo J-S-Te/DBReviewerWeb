@@ -67,11 +67,12 @@ type topologyVisionItem struct {
 // 参数 无。
 // 返回值 当前客户端已启用生产语义包和目标视觉时为真。
 func (d *DeepSeek) TargetVisionEnabled() bool {
-	return d != nil && d.productionSemantic && d.key != "" && d.config.IncludeImages &&
-		!strings.EqualFold(d.config.VisionModel, "off")
+	return d != nil && d.productionSemantic && d.VisionDiagnostic() == ""
 }
 
 // VisionDiagnostic 用途 给预审流程返回当前图像核验不可用的具体配置原因。
+// 参数 无。
+// 返回值 视觉配置不可用时的原因，配置可用时为空。
 func (d *DeepSeek) VisionDiagnostic() string {
 	if d == nil {
 		return "视觉模型未配置"
@@ -85,8 +86,12 @@ func (d *DeepSeek) VisionDiagnostic() string {
 	if d.key == "" {
 		return "视觉模型 API 密钥未配置"
 	}
-	if d.config.VisionModel == "" && strings.EqualFold(d.config.Model, "deepseek-flash") {
+	if d.config.VisionModel == "" && (strings.TrimSpace(d.config.Model) == "" ||
+		strings.EqualFold(d.config.Model, "deepseek-flash")) {
 		return "当前未配置支持图像识别的视觉模型（DEEPSEEK_VISION_MODEL 未设置）"
+	}
+	if strings.EqualFold(d.config.VisionModel, "deepseek-flash") {
+		return "配置的 deepseek-flash 仅处理文本，请设置支持图像的 DEEPSEEK_VISION_MODEL"
 	}
 	return ""
 }
@@ -95,7 +100,36 @@ func (d *DeepSeek) VisionDiagnostic() string {
 // 参数 无。
 // 返回值 至少一种备案视觉核验已配置时为真。
 func (d *DeepSeek) FilingVisionEnabled() bool {
-	return d != nil && d.key != "" && (len(d.config.VisionRegions) != 0 || d.TargetVisionEnabled())
+	return d != nil && d.VisionDiagnostic() == "" && (len(d.config.VisionRegions) != 0 || d.TargetVisionEnabled())
+}
+
+// targetVisionSkipReason 用途 说明已经定位到目标图却未安排视觉请求的原因。
+// 参数 ctx 为批次授权上下文，object 为拥有对应原件的定级对象。
+// 返回值 配置、授权、预提取或图文配对的实际阻塞原因。没有识别到目标图时为空。
+func (d *DeepSeek) targetVisionSkipReason(ctx context.Context, object semanticObject) string {
+	for _, doc := range object.documents {
+		found := len(doc.TargetImages) > 0 || slices.ContainsFunc(doc.Lines, func(line Line) bool {
+			if len(line.WordImages) == 0 {
+				return false
+			}
+			rule, _ := InferImageRole(doc, line)
+			return rule != ""
+		})
+		if !found {
+			continue
+		}
+		if reason := d.VisionDiagnostic(); reason != "" {
+			return reason
+		}
+		if !TargetImagesAuthorized(ctx) {
+			return "图像已定位，本批未授权外发目标图"
+		}
+		if len(doc.TargetImages) == 0 {
+			return "图像已定位，本机未取得可送审的脱敏图像"
+		}
+		return "图像已提取，但未取得唯一的目标图或对应的实填文字"
+	}
+	return ""
 }
 
 // planTargetVision 用途 准备可在文本包之外独立执行的同对象视觉微任务。

@@ -49,8 +49,8 @@ func TestDeepSeekProductionStageDefaults(t *testing.T) {
 		}
 	}
 	first, second := <-wires, <-wires
-	if first.Thinking.Type != "enabled" || first.Effort != "low" {
-		t.Errorf("质量复核应开启 low 思考，收到 %+v", first)
+	if first.Thinking.Type != "disabled" || first.Effort != "none" {
+		t.Errorf("质量复核应显式关闭思考，收到 %+v", first)
 	}
 	if first.Messages[0].Content != second.Messages[0].Content ||
 		!strings.HasPrefix(first.Messages[1].Content.(string), "甲对象摘要") ||

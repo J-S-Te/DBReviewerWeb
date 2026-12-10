@@ -14,6 +14,7 @@ type Coverage struct {
 	ContractGaps     []CoverageGap          `json:"contractGaps,omitempty"`
 	ReadGaps         []CoverageGap          `json:"readGaps,omitempty"`
 	ActualRead       []string               `json:"actualRead,omitempty"`
+	VisionSkipReason string                 `json:"visionSkipReason,omitempty"`
 	Quality          *QualityReview         `json:"quality,omitempty"`
 	Conclusions      []AuditConclusion      `json:"conclusions,omitempty"`
 	FixedConclusions []AuditConclusion      `json:"fixedConclusions,omitempty"`
@@ -172,6 +173,7 @@ func AuditCoverage(docs []Document, batch BatchResult, checks []Result, finished
 	recordRequiredReadGaps(coverage, plan, batch.ActualRead)
 	if batch.Coverage != nil {
 		coverage.Status, coverage.Gaps = batch.Coverage.Status, slices.Clone(batch.Coverage.Gaps)
+		coverage.VisionSkipReason = batch.Coverage.VisionSkipReason
 		coverage.Subchecks = append(coverage.Subchecks, batch.Coverage.Subchecks...)
 	}
 	coverage.Subchecks = append(coverage.Subchecks, subsystemRowCoverage(docs, checks)...)

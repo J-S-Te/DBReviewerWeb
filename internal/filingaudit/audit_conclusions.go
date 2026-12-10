@@ -53,12 +53,7 @@ func BuildAuditConclusions(coverage *Coverage, issues []Issue, docs ...Document)
 	// 发布前最后再结清一次：后续的规则执行缺口、窗口缺口可能晚于语义回执生成。
 	removeSemanticPassedFieldPlaceholders(coverage)
 	coverage.Quality = filterQualityPublicationFindings(coverage.Quality, coverage.Subchecks, docs, issues)
-	passed := make(map[semanticPassKey]bool)
-	for _, item := range coverage.Subchecks {
-		if item.Status == "checked" && item.Key != "" {
-			passed[semanticPassKey{item.RuleID, item.Key}] = true
-		}
-	}
+	settled := semanticSettlements(coverage)
 	var result []AuditConclusion
 	var passes []AuditConclusion
 	for _, item := range coverage.Subchecks {
@@ -130,7 +125,7 @@ func BuildAuditConclusions(coverage *Coverage, issues []Issue, docs ...Document)
 		if issue.Status != "confirmed" && issue.Status != "pending" {
 			continue
 		}
-		if issue.Status == "pending" && semanticPlaceholderIssue(issue, passed) {
+		if issue.Status == "pending" && semanticPlaceholderIssue(issue, settled) {
 			continue
 		}
 		conclusion := "pending"
@@ -373,12 +368,18 @@ func suppressQualityShadowedPending(items []AuditConclusion) []AuditConclusion {
 
 type semanticPassKey struct{ rule, key string }
 
-func semanticPlaceholderIssue(issue Issue, passed map[semanticPassKey]bool) bool {
+// semanticPlaceholderIssue 用途 按已验收的材料范围核销最终问题流中的旧占位。
+// 参数 issue 为待发布问题，settled 为同物理材料的确证范围。
+// 返回值 只在所有出处均属已结清检查点时返回真。
+func semanticPlaceholderIssue(issue Issue, settled map[semanticPassKey]map[materialKey]bool) bool {
 	key := firstNonEmpty(issue.CheckKey, issue.Field)
-	if key == "" || !passed[semanticPassKey{issue.RuleID, key}] {
+	if !isFieldReceiptPlaceholder(key, issue.Message) {
 		return false
 	}
-	return isFieldReceiptPlaceholder(key, issue.Message) || strings.Contains(issue.Message, "请核对原件是否明确记载本检查项所需内容")
+	materials := settled[semanticPassKey{issue.RuleID, settledSemanticCheckKey(key)}]
+	return len(issue.Evidence) > 0 && !slices.ContainsFunc(issue.Evidence, func(ref Evidence) bool {
+		return !materials[ref.materialKey()]
+	})
 }
 
 func issueNeedsManual(issue Issue) bool {

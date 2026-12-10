@@ -80,6 +80,16 @@ func reviewStages(job Job, vision bool, images, imageDuration int64, diagnostics
 	return nodes
 }
 
+// visionStageDiagnostic 用途 从独立的运行状态选取图像核验跳过原因。
+// 参数 coverage 为批次覆盖记录，configuredReason 为当前部署的技术配置诊断。
+// 返回值 优先使用当次批次已记下的原因，旧批次回退至部署诊断。
+func visionStageDiagnostic(coverage *filingaudit.Coverage, configuredReason string) string {
+	if coverage != nil && strings.TrimSpace(coverage.VisionSkipReason) != "" {
+		return coverage.VisionSkipReason
+	}
+	return configuredReason
+}
+
 // setReviewStages 用途 读取本批视觉实发记录并设置公开流程节点。
 // 参数 ctx、job 为已鉴权的读取上下文及本次预审批次。
 // 返回值 读取模型图像计量的数据库错误。
@@ -94,20 +104,11 @@ func (s *Service) setReviewStages(ctx context.Context, job *Job) error {
 			return err
 		}
 	}
-	diagnostic := ""
-	if job.Coverage != nil {
-		for _, gap := range job.Coverage.Gaps {
-			if gap.Kind == filingaudit.GapKindVisualUnverified && strings.TrimSpace(gap.Reason) != "" {
-				diagnostic = gap.Reason
-				break
-			}
-		}
+	configuredReason := ""
+	if reporter, ok := s.assessor.(interface{ VisionDiagnostic() string }); ok {
+		configuredReason = reporter.VisionDiagnostic()
 	}
-	if diagnostic == "" {
-		if reporter, ok := s.assessor.(interface{ VisionDiagnostic() string }); ok {
-			diagnostic = reporter.VisionDiagnostic()
-		}
-	}
+	diagnostic := visionStageDiagnostic(job.Coverage, configuredReason)
 	if job.Coverage != nil {
 		var seals []filingaudit.Evidence
 		for _, item := range job.Coverage.Subchecks {
