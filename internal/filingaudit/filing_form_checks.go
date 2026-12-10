@@ -91,8 +91,9 @@ func attachFilingFormRows(lines []Line, tables []wordtext.Table) {
 		if number == 0 {
 			continue
 		}
-		for _, row := range table.Rows {
-			if len(row) == 0 || row[0].FirstParagraph >= len(lines) {
+		for index, row := range table.Rows {
+			if len(table.RepeatedHeaders) > 0 && table.RepeatedHeaders[index] ||
+				len(row) == 0 || row[0].FirstParagraph >= len(lines) {
 				continue
 			}
 			fields := make([]filingFormCell, 0, len(row))

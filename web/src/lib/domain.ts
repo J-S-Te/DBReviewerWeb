@@ -358,10 +358,20 @@ export interface FilingRuleEvidence {
   scopeId?: FilingAuditMaterialScope
   location: string
   quote: string
-  kind?: 'image' | 'image_location' | 'embedded_certificate_image_cloud' | 'embedded_certificate_image_bigdata'
+  kind?: 'text' | 'image' | 'image_location' | 'embedded_certificate_image_cloud' | 'embedded_certificate_image_bigdata'
   visualRegionId?: string
   verificationStatus?: 'verified' | 'unverifiable' | 'not_checked'
-  wordAnchor?: { paragraph: number; table?: number; row?: number; column?: number }
+  highlightSnippet?: string
+  anchorRole?: 'source' | 'target'
+  wordAnchor?: {
+    paragraph: number
+    table?: number
+    row?: number
+    column?: number
+    tableIndex?: number
+    rawRow?: number
+    rawCol?: number
+  }
   pdfAnchor?: {
     page: number
     bbox: [number, number, number, number]

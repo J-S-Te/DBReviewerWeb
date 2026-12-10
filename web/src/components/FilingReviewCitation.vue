@@ -17,13 +17,15 @@ const attachment = computed(() => props.evidence.fileName ||
   (props.evidence.scopeId && filingAuditScopeLabels[props.evidence.scopeId]) || props.label || '备案原件')
 const position = computed(() => {
   const { location, kind, wordAnchor, pdfAnchor } = props.evidence
-  if (kind) return location || '图像'
+  if (kind && kind !== 'text') return location || '图像'
   const paragraph = wordAnchor?.paragraph ?? location.match(/^第\s*(\d+)\s*段/)?.[1]
   if (paragraph) return `第${paragraph}段`
   if (pdfAnchor?.page) return `第${pdfAnchor.page}页`
   return location || (props.reviewRange ? '打开原件' : '位置待确认')
 })
-const tooltip = computed(() => [...new Set([attachment.value, props.label, props.evidence.location || position.value,
+const anchorRole = computed(() => props.evidence.anchorRole === 'source' ? '备案表依据' :
+  props.evidence.anchorRole === 'target' ? '定级报告对照依据' : '')
+const tooltip = computed(() => [...new Set([attachment.value, anchorRole.value, props.label, props.evidence.location || position.value,
   props.evidence.quote].filter(Boolean))].join('\n'))
 </script>
 
@@ -32,6 +34,7 @@ const tooltip = computed(() => [...new Set([attachment.value, props.label, props
     :data-current-citation="active ? '' : undefined" :disabled="!evidence.attachmentId || accessible === false"
     :title="tooltip" @click="emit('select')">
     <span class="citation-label">{{ attachment }} · {{ position }}</span>
+    <span v-if="anchorRole" class="citation-quote">{{ anchorRole }}</span>
     <span v-if="evidence.quote && !reviewRange" class="citation-quote">{{ evidence.quote }}</span>
   </button>
   <small v-if="active && unavailable" class="muted" role="status">这处原文暂时无法定位，请核对预审记录。</small>

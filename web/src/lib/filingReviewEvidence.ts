@@ -15,6 +15,8 @@ export interface FilingTextDocument {
   message?: string
 }
 
+export type WordCell = { table: number; row: number; column: number }
+
 export interface WordEvidenceTarget {
   attachment: Attachment
   member?: string
@@ -22,7 +24,9 @@ export interface WordEvidenceTarget {
   page?: number
   pdfBBox?: [number, number, number, number]
   pdfNormalizedBBox?: [number, number, number, number]
-  wordCell?: { table: number; row: number; column: number }
+  wordCell?: WordCell
+  rawWordCell?: WordCell
+  highlightSnippet?: string
   quote?: string
   pictureName?: string
   reviewRange?: boolean
@@ -241,7 +245,7 @@ export function wordEvidenceTarget(evidence: FilingRuleEvidence, attachments: At
   const found = anchored !== undefined && Number.isSafeInteger(anchored) && anchored > 0
     ? anchored : Number(position.exec(evidence.location)?.[1])
   const word = (attachment.kind !== 'filing_package' || member) && canPreviewWord(attachment, member)
-  const paragraph = found > 0 && word && (!evidence.kind || image || embeddedProof) ? found : undefined
+  const paragraph = found > 0 && word && (!evidence.kind || evidence.kind === 'text' || image || embeddedProof) ? found : undefined
   const pictureName = image && word
     ? /^第\s*[1-9]\d*\s*段\s*[·・]\s*内嵌图像\s*(.+)$/u.exec(evidence.location)?.[1]
       ?.replace(/\s*[·・]\s*[a-z_]+\s+图像区域 \(\d+,\d+ \d+×\d+\)$/u, '') : undefined
@@ -259,16 +263,21 @@ export function wordEvidenceTarget(evidence: FilingRuleEvidence, attachments: At
   const knownPage = anchor?.page && Number.isSafeInteger(anchor.page) && anchor.page > 0 ? anchor.page : undefined
   const page = hasNormalized ? normalized.page_num : knownPage ?? (
     pdf ? Number(/^第\s*([1-9]\d*)\s*页$/u.exec(evidence.location)?.[1]) : NaN)
-  const { table = 0, row = 0, column = 0 } = evidence.wordAnchor ?? {}
-  const wordCell = word && !image && !embeddedProof &&
-    [table, row, column].every(value => Number.isSafeInteger(value) && value > 0)
+  const { table = 0, row = 0, column = 0, tableIndex = 0, rawRow = 0, rawCol = 0 } = evidence.wordAnchor ?? {}
+  const wordText = word && !image && !embeddedProof
+  const wordCell = wordText && [table, row, column].every(value => Number.isSafeInteger(value) && value > 0)
     ? { table, row, column } : undefined
+  const rawWordCell = wordText && [tableIndex, rawRow, rawCol].every(value => Number.isSafeInteger(value) && value > 0)
+    ? { table: tableIndex, row: rawRow, column: rawCol } : undefined
+  const highlightSnippet = wordText && evidence.highlightSnippet?.trim()
   return {
     attachment, member, paragraph, quote: (word || pdf) && !image && !embeddedProof && evidence.quote?.trim() ? evidence.quote : undefined,
     ...(Number.isSafeInteger(page) && page > 0 ? { page } : {}),
     ...(hasBox ? { pdfBBox: box } : {}),
     ...(hasNormalized ? { pdfNormalizedBBox: ratios } : {}),
     ...(wordCell ? { wordCell } : {}),
+    ...(rawWordCell ? { rawWordCell } : {}),
+    ...(highlightSnippet ? { highlightSnippet } : {}),
     ...(pictureName ? { pictureName } : {}),
     ...(reviewRange ? { reviewRange: true } : {}),
   }

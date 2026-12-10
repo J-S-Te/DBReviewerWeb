@@ -217,6 +217,11 @@ func BuildAuditConclusions(coverage *Coverage, issues []Issue, docs ...Document)
 	result = deduplicateConclusionsByFact(result)
 	result = deduplicateConclusionsByCanonicalFingerprint(result)
 	result = consolidateObjectBlockers(result)
+	roles := newEvidenceMaterialKinds(docs)
+	word := newWordEvidenceIndex(docs)
+	for i := range result {
+		result[i].Evidence = roles.markBilateral(word.anchor(result[i].Evidence))
+	}
 	result = DeduplicateConclusionEvidence(result)
 	sort.SliceStable(result, func(left, right int) bool {
 		if result[left].Domain != result[right].Domain {
