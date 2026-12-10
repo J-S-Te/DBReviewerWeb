@@ -11,6 +11,9 @@ const unsupportedConclusionMessage = "缺少可直接核对的原件依据，请
 // unlocatedDefectMessage 说明模型明确给出的缺陷缺少可精确定位的引文，仍须暴露给审核员。
 const unlocatedDefectMessage = "引文位置待人工核对。"
 
+// fieldRelationUnverifiedMessage 表示模型没有给出可核验的字段对应关系。
+const fieldRelationUnverifiedMessage = "未返回可核验的字段对应关系"
+
 // AttachUnlocatedDefectGaps 用途 为保留的模型缺陷补可见的人工定位缺口。
 // 参数 checks、coverage 为已合并规则结果和本次覆盖账本。
 // 返回值 无；只在 coverage 上追加带规则归属的 field_unverified 缺口。
@@ -20,6 +23,16 @@ func AttachUnlocatedDefectGaps(checks []Result, coverage *Coverage) {
 	}
 	for index := range checks {
 		check := &checks[index]
+		if check.Status == "manual" && strings.Contains(check.Message, fieldRelationUnverifiedMessage) {
+			key := ""
+			if len(check.CheckKeys) != 0 {
+				key = check.CheckKeys[0]
+			}
+			coverage.recordGap(CoverageGap{Kind: GapKindFieldUnverified,
+				Reason:         "模型未返回可核验的字段对应关系，需人工核对原件字段。",
+				SubcheckRuleID: check.RuleID, SubcheckKey: key})
+			continue
+		}
 		if check.Status != "fail" {
 			continue
 		}
@@ -70,6 +83,10 @@ func EnforceEvidenceBoundResults(results []Result) []Result {
 		switch check.Status {
 		case "pass", "not_applicable", "fail":
 		default:
+			continue
+		}
+		if strings.Contains(check.Message, fieldRelationUnverifiedMessage) {
+			check.Status = "manual"
 			continue
 		}
 		if hasAuditProof(*check) {

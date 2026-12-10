@@ -94,9 +94,7 @@ func ObjectNameSimilarity(left, right string) float64 {
 		}
 	}
 	union := len(a) + len(b) - intersection
-	jaccard := float64(intersection) / float64(union)
-	overlap := float64(intersection) / float64(min(len(a), len(b)))
-	return max(jaccard, 0.8*overlap)
+	return float64(intersection) / float64(union)
 }
 
 // NormalizeEntityValue 按实体字段归一化原件值。

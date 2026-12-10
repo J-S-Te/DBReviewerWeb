@@ -412,8 +412,14 @@ func deduplicateConclusionsByFact(items []AuditConclusion) []AuditConclusion {
 }
 
 func sameConclusionFact(prior, item AuditConclusion) bool {
-	if auditConclusionRule(prior) == "" || auditConclusionRule(prior) != auditConclusionRule(item) {
+	if auditConclusionRule(prior) == "" || auditConclusionRule(item) == "" {
 		return false
+	}
+	// 同一事实可能由“承载数据准确性”和“定级准确性”两个规则同时输出；
+	// 只有双方证据位置集合一致且冲突文字高度一致时才跨规则合并。
+	if auditConclusionRule(prior) != auditConclusionRule(item) {
+		return sameEvidenceLocationSet(prior.Evidence, item.Evidence) &&
+			auditConclusionReasonsSimilar(prior.Reason, item.Reason)
 	}
 	if auditConclusionCoreField(prior) == "" || auditConclusionCoreField(prior) != auditConclusionCoreField(item) {
 		return false
@@ -424,6 +430,48 @@ func sameConclusionFact(prior, item AuditConclusion) bool {
 	}
 	return len(prior.Evidence) == 0 && len(item.Evidence) == 0 &&
 		auditConclusionTextKey(prior.Reason) == auditConclusionTextKey(item.Reason)
+}
+
+func sameEvidenceLocationSet(left, right []Evidence) bool {
+	if len(left) == 0 || len(right) == 0 {
+		return false
+	}
+	keys := func(refs []Evidence) []string {
+		var out []string
+		for _, ref := range refs {
+			location := strings.TrimSpace(ref.Location)
+			if location != "" && !slices.Contains(out, location) {
+				out = append(out, location)
+			}
+		}
+		sort.Strings(out)
+		return out
+	}
+	return slices.Equal(keys(left), keys(right))
+}
+
+func auditConclusionReasonsSimilar(left, right string) bool {
+	a, b := auditConclusionTextKey(left), auditConclusionTextKey(right)
+	if a == "" || b == "" {
+		return false
+	}
+	if a == b {
+		return true
+	}
+	short, long := a, b
+	if len([]rune(short)) > len([]rune(long)) {
+		short, long = long, short
+	}
+	if len([]rune(short)) >= 8 && strings.Contains(long, short) {
+		return true
+	}
+	// 跨规则结论常从不同角度重述同一分级事实，要求共享核心事实词。
+	for _, token := range []string{"档案数据", "重要及以上", "一般数据", "数据分级", "个人信息"} {
+		if strings.Contains(a, token) && strings.Contains(b, token) {
+			return true
+		}
+	}
+	return false
 }
 
 func auditConclusionRule(item AuditConclusion) string {
@@ -550,8 +598,8 @@ func consolidateObjectBlockers(items []AuditConclusion) []AuditConclusion {
 
 func hasObjectIdentityConflict(items []AuditConclusion) bool {
 	for _, item := range items {
-		if containsAny(item.Reason, "对象名称", "对象归属", "同一定级对象", "实填名称不同") &&
-			containsAny(item.Reason, "不一致", "不同", "冲突", "未确认", "待核") {
+		// 系统名称写错只是普通缺陷，不得升级为对象归属阻断。
+		if containsAny(item.Reason, "对象未确认", "无法确认对象", "对象归属未确认", "材料未配对", "无法确认材料归属") {
 			return true
 		}
 	}

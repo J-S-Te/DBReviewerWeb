@@ -81,3 +81,65 @@ func TestBuildMathPrefilterTimeDirection(t *testing.T) {
 		}
 	}
 }
+
+// TestMissingFieldRelationIsManualGap 用途 验证模型未返回字段对应关系时降为 manual 并生成 field_unverified 缺口。
+func TestMissingFieldRelationIsManualGap(t *testing.T) {
+	checks := []Result{{RuleID: "system_information", Status: "fail", CheckKeys: []string{"core_system_information"},
+		Message:  "已定位原件候选位置，但模型未返回可核验的字段对应关系，请核对：第 229 段（上级系统名称）",
+		Evidence: []Evidence{{AttachmentID: "report", Location: "第 229 段", Quote: "上级系统名称"}}}}
+	checks = EnforceEvidenceBoundResults(checks)
+	if checks[0].Status != "manual" {
+		t.Fatalf("字段对应关系缺失应为 manual：%+v", checks[0])
+	}
+	coverage := &Coverage{}
+	AttachUnlocatedDefectGaps(checks, coverage)
+	if len(coverage.Gaps) != 1 || coverage.Gaps[0].Kind != GapKindFieldUnverified {
+		t.Fatalf("应生成 field_unverified 缺口：%+v", coverage.Gaps)
+	}
+}
+
+// TestCrossRuleSameDataGradeMerges 用途 验证承载数据与定级准确性对同一分级事实只保留一条结论。
+func TestCrossRuleSameDataGradeMerges(t *testing.T) {
+	refs := []Evidence{{Location: "报告第29段", Quote: "档案数据为重要及以上数据"},
+		{Location: "备案表第432段", Quote: "一般数据"}}
+	items := []AuditConclusion{
+		{RuleIDs: []string{"carried_data"}, CheckKey: "carried_data_grade", Title: "承载数据准确性",
+			Conclusion: "defect", Reason: "定级报告将档案数据定为重要及以上数据，备案表勾选一般数据。",
+			Sources: []string{"子项回执"}, Evidence: refs},
+		{RuleIDs: []string{"protection_level"}, CheckKey: "protection_level_grade", Title: "定级准确性",
+			Conclusion: "defect", Reason: "档案数据分级不一致：报告为重要及以上数据，备案表为一般数据。",
+			Sources: []string{"语义质量"}, Evidence: refs},
+	}
+	got := deduplicateConclusionsByFact(items)
+	if len(got) != 1 || len(got[0].RuleIDs) != 2 {
+		t.Fatalf("跨规则同一分级事实应合并：%+v", got)
+	}
+}
+
+// TestSingleObjectNameMismatchDoesNotCreateObjectBlocker 用途 验证地名差异只作为普通缺陷，不阻断跨材料核对。
+func TestSingleObjectNameMismatchDoesNotCreateObjectBlocker(t *testing.T) {
+	items := []AuditConclusion{
+		{RuleIDs: []string{"system_information"}, Conclusion: "defect",
+			Reason: "定级对象名称不一致：备案表为衢州市柯城区馆室一体化系统，报告为台州市柯城区馆室一体化系统。"},
+		{RuleIDs: []string{"classification_date"}, CheckKey: "core_commission_date", Conclusion: "pending",
+			Reason: "请核对双边投运日期。"},
+	}
+	got := consolidateObjectBlockers(items)
+	for _, item := range got {
+		if item.ID == "object-blocked:parent" {
+			t.Fatalf("系统名称差异不得生成对象未确认父问题：%+v", item)
+		}
+	}
+}
+
+// TestDateComparisonObjectBindsCrossCitySinglePair 用途 验证单对象跨地市名称仍可计算跨材料日期对象。
+func TestDateComparisonObjectBindsCrossCitySinglePair(t *testing.T) {
+	tables := inventoryFixtureTables("第二级")
+	tables[1].rows[0][1] = "台州市合成甲系统"
+	form := inventoryWordFixture(t, "", tables)
+	report := batchCrossFixtureReport("report", "（衢州市合成甲系统）", "260001",
+		"", "", "", "")
+	if got := dateComparisonObject(form, report); got == "" {
+		t.Fatal("单对象跨地市名称应允许后续跨材料日期核对")
+	}
+}
