@@ -1,6 +1,7 @@
 package app
 
 import (
+	"mime"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -34,6 +35,15 @@ func TestAIReviewAssets(t *testing.T) {
 		}
 		if item.status == 200 && (w.Header().Get("Cache-Control") != "no-store" || strings.Contains(w.Header().Get("Content-Security-Policy"), "unsafe-inline")) {
 			t.Error("静态策略未收紧")
+		}
+		if item.path == "/review/review-evidence.mjs" {
+			mediaType, _, err := mime.ParseMediaType(w.Header().Get("Content-Type"))
+			if err != nil || (mediaType != "text/javascript" && mediaType != "application/javascript") {
+				t.Errorf("证据模块需要以 JavaScript 响应，实际为 %q", w.Header().Get("Content-Type"))
+			}
+			if w.Body.String() != "export const evidence=true" {
+				t.Error("证据模块响应体不是静态文件内容")
+			}
 		}
 	}
 }
