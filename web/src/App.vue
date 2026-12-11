@@ -132,7 +132,7 @@ const noticeScopeKey = computed(() => scopedAudience.value ? businessScopes[scop
 const noticeScope = computed(() => scopedAudience.value ? queryValue(route.query[noticeScopeKey.value]).trim() : '')
 const authFailure = ref('')
 const authLayout = computed(() => route.meta.authLayout === true)
-const watermarkURL = '/assets/screen-watermark-v2.mjs'
+const watermarkURL = '/assets/screen-watermark-v3.mjs'
 const watermarkAccount = computed(() => authLayout.value || session.value?.mustChangePassword
   ? null : session.value)
 let watermark: { update(actor: typeof session.value): void; destroy(): void } | undefined
