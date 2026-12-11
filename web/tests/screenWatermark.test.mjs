@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { createScreenWatermark } from '../public/assets/screen-watermark-v2.mjs'
+import { createScreenWatermark } from '../public/assets/screen-watermark-v3.mjs'
 
 /**
  * 用途 提供可检查的 Canvas 与 DOM 替身，记录实际水印文字和挂载状态。
@@ -57,11 +57,12 @@ function fixture() {
         }
       }
       const text = []
+      const context = {
+        scale: () => {}, translate: () => {}, rotate: () => {}, fillText: label => text.push(label),
+      }
       const tile = {
         text,
-        getContext: () => ({
-          scale: () => {}, translate: () => {}, rotate: () => {}, fillText: label => text.push(label),
-        }),
+        getContext: () => context,
         toDataURL: () => 'data:image/png;base64,AAAA',
       }
       tiles.push(tile)
@@ -81,8 +82,13 @@ test('登录账号从 Canvas 纯文本绘制，重复更新不重画，退出后
   watermark.update({ name: 'A021' })
   assert.equal(tiles.length, 1)
   assert.deepEqual(tiles[0].text, ['仅供内部使用', '账号 A021'])
+  assert.equal(tiles[0].getContext('2d').fillStyle, 'rgba(35, 67, 102, 0.12)')
   assert.equal(tiles[0].width, 496)
-  assert.equal(doc.body.children[0].style.pointerEvents, 'none')
+  const style = doc.body.children[0].style
+  assert.equal(style.pointerEvents, 'none')
+  assert.equal(style.backgroundRepeat, 'space')
+  assert.equal(style.backgroundPosition, 'center')
+  assert.equal(style.backgroundSize, 'min(248px, 100%) min(154px, 100%)')
   assert.match(css.get('--screen-watermark-image'), /data:image\/png/)
 
   watermark.update({ name: '', id: 'sample-account-a022' })

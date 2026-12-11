@@ -24,7 +24,7 @@ function drawTile(doc, title, account) {
   ctx.rotate(-Math.PI / 7)
   ctx.textAlign = 'center'
   ctx.textBaseline = 'middle'
-  ctx.fillStyle = 'rgba(35, 67, 102, 0.22)'
+  ctx.fillStyle = 'rgba(35, 67, 102, 0.12)'
   const font = '-apple-system, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif'
   ctx.font = '600 16px ' + font
   ctx.fillText(title, 0, -11, width - 40)
@@ -60,7 +60,8 @@ export function createScreenWatermark(doc = document) {
     Object.assign(layer.style, {
       position: 'fixed', inset: '0', display: 'block', visibility: 'visible', opacity: '1',
       zIndex: '2147483647', pointerEvents: 'none', backgroundImage,
-      backgroundRepeat: 'repeat', backgroundSize: width + 'px ' + height + 'px',
+      backgroundRepeat: 'space', backgroundPosition: 'center',
+      backgroundSize: `min(${width}px, 100%) min(${height}px, 100%)`,
     })
     if (layer.parentNode !== parent) parent.append(layer)
     observer?.observe(parent, { childList: true })
@@ -121,7 +122,7 @@ export function createScreenWatermark(doc = document) {
         const stylesheet = doc.createElement('link')
         stylesheet.id = modalStyleId
         stylesheet.rel = 'stylesheet'
-        stylesheet.href = new URL('./screen-watermark-v1.css', import.meta.url).href
+        stylesheet.href = new URL('./screen-watermark-v2.css', import.meta.url).href
         doc.head.append(stylesheet)
       }
     }

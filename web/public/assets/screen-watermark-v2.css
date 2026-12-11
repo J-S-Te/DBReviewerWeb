@@ -6,6 +6,7 @@ dialog:modal::after {
   z-index: 2147483647;
   pointer-events: none;
   background-image: var(--screen-watermark-image);
-  background-repeat: repeat;
-  background-size: 248px 154px;
+  background-repeat: space;
+  background-position: center;
+  background-size: min(248px, 100%) min(154px, 100%);
 }

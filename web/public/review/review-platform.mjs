@@ -1,6 +1,6 @@
 // 正式 M8 页面复用监管平台的会话和真实只读接口，批注示例独立显示。
 import { mountEvidenceWorkspace, readRun as parseRun, reportPDFs } from './review-evidence.mjs';
-import { createScreenWatermark } from '../assets/screen-watermark-v2.mjs';
+import { createScreenWatermark } from '../assets/screen-watermark-v3.mjs';
 
 const uuid = /^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i;
 const isRecord = value => typeof value === 'object' && value !== null && !Array.isArray(value);
