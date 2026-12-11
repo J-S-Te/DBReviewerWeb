@@ -107,3 +107,90 @@ func TestQualityPublicationPreservesIndependentSpellingFinding(t *testing.T) {
 		t.Fatalf("错字与单位类型待核应独立发布：%+v", result)
 	}
 }
+
+// TestQualityPublishesLocatedWireFindings 用途 校验模型回包中的事实冲突与错字经原件回查后发布关注。
+// 参数 t 为含合成备案表、定级报告及回包的测试上下文。
+// 返回值 无。
+func TestQualityPublishesLocatedWireFindings(t *testing.T) {
+	formDoc := Document{AttachmentID: "form", FileName: "备案表.docx", Kind: form,
+		Lines: []Line{
+			{Location: "第 17 段", Text: "☑3与本单位其他系统连接（业务管理系统）"},
+			{Location: "第 18 段", Text: "地理服务范围：省内"},
+			{Location: "第 19 段", Text: "地理服务范围：省内"},
+		}}
+	reportDoc := Document{AttachmentID: "report", FileName: "定级报告.docx", Kind: report,
+		Lines: []Line{
+			{Location: "第 5 段", Text: "本系统与其他信息系统无网络互联。"},
+			{Location: "第 6 段", Text: "本系统于2024年5月正式投运，2025年7月才开始建设。"},
+			{Location: "第 7 段", Text: "本系统提供用户限管理和信息查询功能。"},
+			{Location: "第 8 段", Text: "本系统部署数据库服物器，通过 HTPPS 接入，提供 IaaS 服务。"},
+			{Location: "第 9 段", Text: "系统使用有线网络（不使用 WIFI）。"},
+			{Location: "第 10 段", Text: "云平台备案编号：3123456199001021234"},
+		}}
+	docs := []Document{formDoc, reportDoc}
+	raw := []byte(`{"findings":[
+		{"category":"system_description","type":"fact_conflict","severity":"advisory","message":"备案表勾选与本单位其他系统连接，报告称无网络互联",
+		 "evidence":[{"fileName":"备案表.docx","location":"表二 07","quote":"☑3与本单位其他系统连接（业务管理系统）"},{"fileName":"定级报告.docx","location":"第 5 段","quote":"本系统与其他信息系统无网络互联"}]},
+		{"category":"system_description","type":"fact_conflict","severity":"advisory","message":"报告所载投运时间早于开始建设时间",
+		 "evidence":[{"fileName":"定级报告.docx","location":"第 6 段","quote":"2024年5月正式投运"},{"fileName":"定级报告.docx","location":"第 6 段","quote":"2025年7月才开始建设"}]},
+		{"category":"business_description","type":"spelling_error","severity":"advisory","message":"用户限管理漏了权字","wrong":"用户限管理","correct":"用户权限管理",
+		 "evidence":[{"fileName":"定级报告.docx","location":"第 7 段","quote":"限管理和信息查询"}]},
+		{"category":"system_description","type":"spelling_error","severity":"advisory","message":"服物器应为服务器","wrong":"服物器","correct":"服务器",
+		 "evidence":[{"fileName":"定级报告.docx","location":"第 8 段","quote":"部署数据库服物器"}]},
+		{"category":"text","type":"spelling_error","severity":"advisory","message":"接入协议 HTPPS 应为 HTTPS","wrong":"HTPPS","correct":"HTTPS",
+		 "evidence":[{"fileName":"定级报告.docx","location":"第 8 段","quote":"通过 HTPPS 接入提供 IaaS"}]},
+		{"category":"business_description","type":"unclear","severity":"advisory","message":"业务描述略显笼统，建议进一步细化",
+		 "evidence":[{"fileName":"定级报告.docx","location":"第 7 段","quote":"本系统提供用户限管理和信息查询功能"}]},
+		{"category":"system_description","type":"fact_conflict","severity":"advisory","message":"说法缺另一侧",
+		 "evidence":[{"fileName":"定级报告.docx","location":"第 5 段","quote":"本系统与其他信息系统无网络互联"},{"fileName":"备案表.docx","location":"第 17 段","quote":"☑9与其他机构互联"}]},
+		{"category":"system_description","type":"fact_conflict","severity":"advisory","message":"不得猜测重复引文的位置",
+		 "evidence":[{"fileName":"备案表.docx","location":"地理服务范围栏","quote":"地理服务范围：省内"},{"fileName":"定级报告.docx","location":"第 5 段","quote":"本系统与其他信息系统无网络互联"}]},
+		{"category":"system_description","type":"fact_conflict","severity":"advisory","message":"不得借用其他材料的原文",
+		 "evidence":[{"fileName":"备案表.docx","location":"第 5 段","quote":"本系统与其他信息系统无网络互联"},{"fileName":"定级报告.docx","location":"第 6 段","quote":"2024年5月正式投运"}]},
+		{"category":"text","type":"spelling_error","severity":"advisory","message":"资本化和连字符无需修改","wrong":"WIFI","correct":"Wi-Fi",
+		 "evidence":[{"fileName":"定级报告.docx","location":"第 9 段","quote":"不使用 WIFI"}]},
+		{"category":"text","type":"spelling_error","severity":"advisory","message":"模型写法与实际原文不同","wrong":"iaaS","correct":"PaaS",
+		 "evidence":[{"fileName":"定级报告.docx","location":"第 8 段","quote":"提供 iaaS 服务"}]},
+		{"category":"text","type":"spelling_error","severity":"advisory","message":"脱敏标记误认为错词","wrong":"【平台备案编号已脱敏】","correct":"已提供",
+		 "evidence":[{"fileName":"定级报告.docx","location":"第 10 段","quote":"云平台备案编号：【平台备案编号已脱敏】"}]}
+	]}`)
+	review, _, err := validateQualityResponse(raw, docs,
+		map[string]bool{"text": true, "business_description": true, "system_description": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	coverage := &Coverage{Quality: &review}
+	got := BuildAuditConclusions(coverage, nil, docs...)
+	want := map[string][]string{
+		"备案表勾选与本单位其他系统连接，报告称无网络互联": {"☑3与本单位其他系统连接（业务管理系统）",
+			"本系统与其他信息系统无网络互联"},
+		"报告所载投运时间早于开始建设时间":    {"2024年5月正式投运", "2025年7月才开始建设"},
+		"用户限管理漏了权字":           {"用户限管理"},
+		"接入协议 HTPPS 应为 HTTPS": {"HTPPS"},
+		"服物器应为服务器":            {"部署数据库服物器"},
+	}
+	for _, item := range got {
+		quotes, exists := want[item.Reason]
+		if !exists {
+			t.Errorf("无实质依据的质量意见被发布：%+v", item)
+			continue
+		}
+		delete(want, item.Reason)
+		if item.Conclusion != "attention" || !item.Quality || len(item.Evidence) != len(quotes) {
+			t.Errorf("质量关注及其证据数不符：%+v", item)
+		}
+		for _, quote := range quotes {
+			if !slices.ContainsFunc(item.Evidence, func(ref Evidence) bool { return ref.Quote == quote }) {
+				t.Errorf("缺少原文 %q：%+v", quote, item.Evidence)
+			}
+		}
+		if item.Reason == "备案表勾选与本单位其他系统连接，报告称无网络互联" && len(item.Evidence) == 2 &&
+			(item.Evidence[0].Location != "第 17 段" || item.Evidence[0].AnchorRole != "source" ||
+				item.Evidence[1].Location != "第 5 段" || item.Evidence[1].AnchorRole != "target") {
+			t.Errorf("双边出处未绑定到原件：%+v", item.Evidence)
+		}
+	}
+	if len(want) != 0 {
+		t.Errorf("实质质量意见未发布：%+v", want)
+	}
+}

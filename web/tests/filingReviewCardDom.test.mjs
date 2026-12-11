@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
 import { setImmediate } from 'node:timers/promises'
 import test from 'node:test'
-import { createRenderer, h } from 'vue'
+import { createRenderer, h, reactive } from 'vue'
 import { createMemoryHistory, createRouter, RouterView } from 'vue-router'
 import { build } from 'vite'
 import vue from '@vitejs/plugin-vue'
@@ -28,7 +28,14 @@ function hostNode(tag, text = '') {
     querySelector() { return null },
     querySelectorAll() { return [] },
     getBoundingClientRect() { return { top: 0, bottom: 500 } },
-    addEventListener() {}, removeEventListener() {},
+    listeners: {},
+    /**
+     * 用途 捕获 Vue 表单指令绑定的输入事件。
+     * 参数 name、callback 为事件名称和处理函数。
+     * 返回值 无。
+     */
+    addEventListener(name, callback) { this.listeners[name] = callback },
+    removeEventListener() {},
   }
 }
 
@@ -64,7 +71,7 @@ async function workbench() {
   return (await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'))).default
 }
 
-test('实际工作台组件按 CSV 渲染四类待核和缺陷，隐藏无事项的主管人员卡片', async context => {
+test('备案审查工作台保留历史批次展示，并按原图、引文和人审操作呈现紧凑结论', async context => {
   const Review = await workbench()
   const form = { id: 'form', fileName: '辅助原件.txt', kind: 'filing_document' }
   const receipt = { ruleId: 'responsible_person', key: 'core_person', status: 'checked', title: '已核对负责人' }
@@ -77,15 +84,36 @@ test('实际工作台组件按 CSV 渲染四类待核和缺陷，隐藏无事项
   }
   const issues = [{ issueId: 'unit', ruleId: 'unit_information', status: 'confirmed',
     source: 'local_rules', message: cases[1][2] }]
-  context.mock.method(globalThis, 'fetch', async url => {
+  const writes = []
+  const opinions = new Map()
+  context.mock.method(globalThis, 'fetch', async (url, options) => {
     const path = new URL(url, 'http://fixture.test').pathname
     if (path.endsWith('/prechecks/review')) return Response.json({ items: catalog, materialRevision: 1 })
     if (path.endsWith('/issues')) return Response.json({ items: issues, available: true, materialRevision: 1 })
-    if (path.includes('/conclusions')) return Response.json({ items: [], available: false, materialRevision: 1 })
+    if (path.endsWith('/text')) return Response.json({ items: [] })
+    if (path.endsWith('/conclusions')) {
+      return Response.json({ items: (coverage.conclusions ?? []).map(item => ({
+        ...item, ...opinions.get(item.id),
+      })), available: Boolean(coverage.conclusions), materialRevision: 1 })
+    }
+    if (path.endsWith('/review') && path.includes('/conclusions/')) {
+      const id = decodeURIComponent(path.split('/').at(-2))
+      const body = JSON.parse(options.body)
+      writes.push({ id, ...body })
+      if (body.remark === '模拟保存失败') return Response.json({ message: '写入失败' }, { status: 409 })
+      if (body.expectedVersion !== (opinions.get(id)?.review.version ?? 0)) {
+        return Response.json({ code: 'filing_conclusion_review_conflict', message: '复核版本已更新' }, { status: 409 })
+      }
+      const record = { review: { conclusionId: id, reviewer: '合成审核员', reviewedAt: '2026-01-01T12:00:00Z',
+        decision: body.decision, remark: body.remark, version: body.expectedVersion + 1 },
+      effectiveConclusion: body.decision === 'confirmed' ? 'defect' : body.decision }
+      opinions.set(id, record)
+      return Response.json(record)
+    }
     throw Error('Unexpected fetch ' + url)
   })
   const globals = {
-    window: { setTimeout() {}, addEventListener() {}, removeEventListener() {} },
+    window: { confirm: () => true, setTimeout() {}, addEventListener() {}, removeEventListener() {} },
     document: { createElement: () => ({ click() {} }) },
     ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
     requestAnimationFrame: () => 1, cancelAnimationFrame() {},
@@ -99,7 +127,10 @@ test('实际工作台组件按 CSV 渲染四类待核和缺陷，隐藏无事项
     createComment: () => hostNode('#comment'),
     setText(node, text) { node.text = text },
     setElementText(node, text) { node.children = []; node.text = text },
-    patchProp(node, key, _old, value) { node.props[key] = value },
+    patchProp(node, key, _old, value) {
+      node.props[key] = value
+      if (key === 'value') node._value = node.value = value
+    },
     parentNode: node => node.parent,
     nextSibling: node => node.parent?.children[node.parent.children.indexOf(node) + 1],
     insert(node, parent, before) {
@@ -119,11 +150,11 @@ test('实际工作台组件按 CSV 渲染四类待核和缺陷，隐藏无事项
         location: '第 11 段 · 内嵌图像 image1.png', quote: '原图 协议转换器' },
     ] },
   ]
-  const props = { path: '/filings/synthetic', revision: '1', filingTitle: '合成备案', attachments: [form],
+  const props = reactive({ path: '/filings/synthetic', revision: '1', filingTitle: '合成备案', attachments: [form],
     coverage, checks: [
       { ruleId: 'responsible_person', status: 'manual', message: '' },
       { ruleId: 'assets', status: 'manual', message: '', topologyComparisons },
-    ], jobId: 'job' }
+    ], jobId: 'job', canReviewIssues: true })
   const router = createRouter({ history: createMemoryHistory(), routes: [
     { path: '/', component: { render: () => h(Review, props) } },
   ] })
@@ -157,4 +188,165 @@ test('实际工作台组件按 CSV 渲染四类待核和缺陷，隐藏无事项
   assert.match(adapter.textContent, /原图 协议转换器.*暂无对应引文/u)
   const [download] = hostFind(root, node => node.tag === 'button' && node.props.title === '下载当前范围的批注和已保存的意见')
   assert.equal(download, undefined)
+
+  const report = { id: 'report', fileName: '合成定级报告.doc', kind: 'classification_report' }
+  const cover = { id: 'cover', fileName: '合成备案表.doc', kind: 'filing_form' }
+  const supplement = { id: 'supplement', fileName: '合成补充材料.doc', kind: 'filing_form' }
+  const diagramA = { ...topologyComparisons[0].evidence[0], visualRegionId: 'chart-a' }
+  const diagramB = { ...diagramA, quote: '原图 协议转换器', visualRegionId: 'chart-b', location: '第 11 段 · 内嵌图像 image10.png' }
+  const diagramC = { ...diagramA, visualRegionId: 'chart-c', location: '第 25 段 · 内嵌图像 image2.png' }
+  const otherDiagram = { ...diagramC, location: '第 26 段 · 内嵌图像 image3.png', visualRegionId: 'chart-d' }
+  const proof = Array.from({ length: 6 }, (_, index) => {
+    const file = index === 0 ? cover : index === 5 ? supplement : report
+    return { attachmentId: file.id, fileName: file.fileName, scopeId: file.kind,
+      location: '第 ' + (index + 1) + ' 段', quote: '独立证据 ' + (index + 1) }
+  })
+  const published = { domain: 'system', domainLabel: '系统与资产', ruleIds: ['assets'], sources: ['覆盖回执'],
+    conclusion: 'pending', checkKey: 'topology_asset_count', title: '拓扑资产数量的核验范围' }
+  coverage.conclusions = [
+    { ...published, id: 'chart-a', reason: '图甲数量待核', evidence: [diagramA] },
+    { ...published, id: 'chart-b', reason: '图乙数量待核', evidence: [diagramB] },
+    { ...published, id: 'mixed', reason: '两处图源同时待核', evidence: [diagramC, otherDiagram] },
+    { ...published, id: 'object', blocker: 'object', title: '对象待人工核对', checkKey: 'topology_ocr_labels',
+      evidence: [], reason: '对象归属待确认' },
+    { ...published, id: 'normal', title: '常规待核测试项', checkKey: 'topology_ocr_labels', reason: '需核对长证据',
+      evidence: [...proof, { ...proof[0], quote: '同址对照摘录' }], citationPreview: { evidence: [proof[0], proof[1], proof[4], proof[2]] } },
+    { ...published, id: 'seal', title: '报告用章', ruleIds: ['seals'], checkKey: 'report_seal',
+      reason: '报告盖章页需人工查验', evidence: [] },
+    { ...published, id: 'total', title: '历史累计待核', ruleIds: ['object_number'], checkKey: 'total_count',
+      reason: '累计总数待人工核实', evidence: [] },
+    { ...published, id: 'defect', title: '合成明确缺陷', conclusion: 'defect', checkKey: 'topology_ocr_labels',
+      reason: '原件设备明确不一致', evidence: [] },
+  ]
+  props.coverage = { ...coverage }
+  props.attachments = [form, cover, report, supplement]
+  props.checks = [{ ruleId: 'assets', status: 'manual', message: '', topologyComparisons: [
+    { ...topologyComparisons[0], evidence: [diagramA, topologyComparisons[0].evidence[1]] },
+    { ...topologyComparisons[1], evidence: [diagramB] },
+    { ...topologyComparisons[0], subject: '暂无范围卡的交换机', evidence: [diagramC] },
+  ] }]
+  opinions.set('object', { effectiveConclusion: 'defect', review: { conclusionId: 'object',
+    reviewer: '合成审核员', reviewedAt: '2026-01-01T12:00:00Z', decision: 'confirmed', version: 1, remark: '' } })
+  props.jobId = 'job-compact'
+  await setImmediate()
+  const card = id => hostFind(root, node => node.props['data-audit-conclusion'] === id)[0]
+  const button = (scope, label) => hostFind(scope, node => node.tag === 'button' &&
+    node.textContent.trim() === label)[0]
+  assert.match(card('chart-a').textContent, /访问网关/u)
+  assert.doesNotMatch(card('chart-a').textContent, /协议转换器/u)
+  assert.match(card('chart-b').textContent, /协议转换器/u)
+  assert.doesNotMatch(card('chart-b').textContent, /访问网关/u)
+  assert.match(root.textContent, /暂无范围卡的交换机/u)
+  assert.doesNotMatch(card('mixed').textContent, /暂无范围卡的交换机/u)
+  assert.match(card('object').textContent, /明确缺陷/u)
+  const [defectFilter] = hostFind(root, node => node.props['data-conclusion'] === 'defect')
+  assert.equal(defectFilter.textContent.trim(), '明确缺陷 2')
+  await defectFilter.props.onClick()
+  await setImmediate()
+  assert.ok(card('object'))
+  assert.equal(card('normal'), undefined)
+  await defectFilter.props.onClick()
+  await setImmediate()
+  const [search] = hostFind(root, node => node.props['aria-label'] === '搜索审核结论')
+  search.value = '暂无范围卡的交换机'
+  search.listeners.input({ target: search })
+  await setImmediate()
+  assert.match(root.textContent, /暂无范围卡的交换机/u)
+  search.value = ''
+  search.listeners.input({ target: search })
+  await setImmediate()
+
+  const header = hostFind(card('normal'), node => node.tag === 'header')[0]
+  assert.match(header.textContent.trim(), /^待核实\s*常规待核测试项$/u)
+  const chips = hostFind(card('normal'), node => node.tag === 'button' && node.props.title?.includes('独立证据'))
+  assert.equal(chips.length, 4)
+  assert.match(chips[0].props.title, /同址对照摘录/u)
+  assert.match(chips[0].textContent, /同址对照摘录/u)
+  assert.ok(chips.every(chip => chip.props['aria-pressed'] === false))
+  assert.ok(chips[2].props.title.includes('独立证据 5'), '发布的引文预览优先于完整证据顺序')
+  const [attachmentPicker] = hostFind(root, node => node.props['aria-label'] === '附件')
+  await chips[0].props.onClick()
+  await setImmediate()
+  assert.equal(attachmentPicker.props.value, 'cover')
+  assert.equal(chips[0].props['aria-pressed'], true)
+  await chips[1].props.onClick()
+  await setImmediate()
+  assert.equal(attachmentPicker.props.value, 'report')
+  assert.equal(chips[0].props['aria-pressed'], false)
+  assert.equal(chips[1].props['aria-pressed'], true)
+  const [supplementScope] = hostFind(root, node => node.props['data-attachment-scope'] === 'supplement')
+  await supplementScope.props.onClick()
+  await setImmediate()
+  const supplementChips = hostFind(card('normal'), node => node.tag === 'button' && node.props.title?.includes('独立证据'))
+  assert.equal(supplementChips.length, 4)
+  assert.ok(supplementChips.some(chip => chip.props.title.includes('独立证据 6')),
+    '附件范围可定位不在整案预览中的本附件原文')
+  await all.props.onClick()
+  await setImmediate()
+  assert.equal(card('seal'), undefined)
+  assert.equal(card('total'), undefined)
+  search.value = '盖章页'
+  search.listeners.input({ target: search })
+  await setImmediate()
+  assert.ok(card('seal'), '搜索时应直接呈现命中的折叠常规项')
+  assert.equal(hostFind(root, node => node.tag === 'button' && node.textContent.includes('批量标记已核对')).length, 0)
+  search.value = ''
+  search.listeners.input({ target: search })
+  await setImmediate()
+
+  await button(card('normal'), '备注').props.onClick()
+  const [remark] = hostFind(card('normal'), node => node.props['aria-label'] === '统一结论复核备注')
+  await remark.props.onInput({ target: { value: '模拟保存失败' } })
+  await button(card('normal'), '标记已核对').props.onClick()
+  assert.match(card('normal').textContent, /写入失败/u)
+  assert.equal(remark.props.value, '模拟保存失败')
+  const [bulk] = hostFind(root, node => node.tag === 'button' && node.textContent.includes('批量标记已核对'))
+  assert.match(bulk.textContent, /（3）/u, '批量动作排除草稿和折叠常规项')
+  await remark.props.onInput({ target: { value: '原件已核对' } })
+  await button(card('normal'), '标记已核对').props.onClick()
+  assert.deepEqual(writes.at(-1), { id: 'normal', materialRevision: 1, expectedVersion: 0,
+    decision: 'checked', remark: '原件已核对' })
+  assert.match(card('normal').textContent, /已核对/u)
+  assert.equal(remark.props.value, '原件已核对')
+  await button(card('defect'), '不采纳').props.onClick()
+  assert.equal(writes.at(-1).decision, 'dismissed')
+  assert.match(card('defect').textContent, /不采纳/u)
+  await button(card('normal'), '确认缺陷').props.onClick()
+  assert.deepEqual(writes.at(-1), { id: 'normal', materialRevision: 1, expectedVersion: 1,
+    decision: 'confirmed', remark: '' })
+  assert.match(hostFind(card('normal'), node => node.tag === 'header')[0].textContent.trim(), /^明确缺陷\s*常规待核测试项$/u)
+  const currentCard = card('normal')
+  const [currentRemark] = hostFind(currentCard, node => node.props['aria-label'] === '统一结论复核备注')
+  await currentRemark.props.onInput({ target: { value: '再次核对原件' } })
+  const reload = hostFind(root, node => node.tag === 'button' && node.textContent.includes('重新读取'))[0]
+  await reload.props.onClick()
+  await setImmediate()
+  assert.equal(currentRemark.props.value, '再次核对原件')
+  opinions.set('normal', { effectiveConclusion: 'defect', review: { ...opinions.get('normal').review,
+    reviewer: '另一审核员', version: 3, remark: '另一份已保存的备注' } })
+  await button(currentCard, '保存备注').props.onClick()
+  assert.deepEqual(writes.at(-1), { id: 'normal', materialRevision: 1, expectedVersion: 2,
+    decision: 'confirmed', remark: '再次核对原件' })
+  assert.match(currentCard.textContent, /复核版本已更新/u)
+  await reload.props.onClick()
+  await setImmediate()
+  assert.equal(currentRemark.props.value, '再次核对原件')
+  assert.match(currentCard.textContent, /另一份已保存的备注/u)
+  const beforeRebase = writes.length
+  assert.equal(button(currentCard, '保存备注').props.disabled, true)
+  await button(currentCard, '保存备注').props.onClick()
+  assert.equal(writes.length, beforeRebase)
+  await button(currentCard, '使用新版本').props.onClick()
+  await setImmediate()
+  assert.equal(writes.length, beforeRebase)
+  await button(currentCard, '保存备注').props.onClick()
+  assert.deepEqual(writes.at(-1), { id: 'normal', materialRevision: 1, expectedVersion: 3,
+    decision: 'confirmed', remark: '再次核对原件' })
+  await button(currentCard, '不采纳').props.onClick()
+  assert.deepEqual(writes.at(-1), { id: 'normal', materialRevision: 1, expectedVersion: 4,
+    decision: 'dismissed', remark: '' })
+  const defect = card('defect')
+  await button(defect, '备注').props.onClick()
+  await button(defect, '标记已核对').props.onClick()
+  assert.equal(writes.at(-1).decision, 'checked')
 })

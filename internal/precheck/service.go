@@ -956,8 +956,8 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 		filingaudit.AttachIssueSnapshots(result.checks, result.issues)
 		if result.coverage != nil {
 			s.carryForwardQualityDefects(ctx, run, result.coverage)
-			result.coverage.Conclusions = filingaudit.BuildAuditConclusions(
-				result.coverage, result.issues, coverageDocs...)
+			result.coverage.Conclusions = filingaudit.BuildAuditConclusionsWithResults(
+				result.coverage, result.issues, result.checks, coverageDocs...)
 		}
 	}()
 	if mathPrefilterEnabled(s.assessor) {
