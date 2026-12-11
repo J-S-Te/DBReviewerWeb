@@ -19,7 +19,9 @@ var terminalFlowConditionalAdvice = regexp.MustCompile(`^如存在([^，,。；;
 func PublishTerminalAuditIssues(checks []Result, coverage *Coverage, docs []Document) []Issue {
 	owners := materialObjectKeys(docs)
 	settleCoverageCheckpoints(coverage, owners)
-	issues := AuditIssues(checks, coverage)
+	issues := slices.DeleteFunc(AuditIssues(checks, coverage), func(issue Issue) bool {
+		return issue.RuleID == "seals" && !sealEvidenceApplies(docs, issue.Evidence)
+	})
 	issues = suppressContradictedIssues(issues, docs)
 	formDoc, _ := issueReviewDocument(docs, form)
 	reportDoc, _ := issueReviewDocument(docs, report)

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -24,17 +25,9 @@ func prepareFilingImageEvidence(ctx context.Context, doc *filingaudit.Document, 
 	if doc.Kind != "filing_form" && doc.Kind != "classification_report" {
 		return
 	}
-	_, _, legacy := wordtext.OriginalWordSource(source, size)
 	var pdf io.ReadSeeker
-	if whole && format == ".pdf" {
+	if whole && filingaudit.IsPDFSealMaterial(doc.FileName) && format == ".pdf" {
 		pdf = io.NewSectionReader(source, 0, size)
-	} else if whole && format == ".docx" && (legacy || filingSealPageCandidate(doc.Lines)) {
-		if file, cleanup, err := wordtext.RenderWordPDF(ctx, source, size); err == nil {
-			defer cleanup()
-			pdf = file
-		}
-	}
-	if pdf != nil {
 		doc.SealObservations = readFilingSealPages(ctx, pdf, doc.Kind == "filing_form")
 	}
 	if !dynamic {
@@ -50,6 +43,15 @@ func prepareFilingImageEvidence(ctx context.Context, doc *filingaudit.Document, 
 	}
 	if format == ".docx" {
 		doc.TargetImages = readTargetVisionImages(*doc, source, size)
+	}
+	if len(doc.TargetImages) == 0 && whole && format == ".docx" && doc.Kind == "classification_report" {
+		_, _, legacy := wordtext.OriginalWordSource(source, size)
+		if legacy || slices.ContainsFunc(doc.Lines, func(line filingaudit.Line) bool { return filingTopologyCaption(line.Text) }) {
+			if file, cleanup, err := wordtext.RenderWordPDF(ctx, source, size); err == nil {
+				defer cleanup()
+				pdf = file
+			}
+		}
 	}
 	if len(doc.TargetImages) == 0 && pdf != nil && doc.Kind == "classification_report" {
 		doc.TargetImages = filingTopologyPDFImage(ctx, pdf, format == ".pdf", *doc)
@@ -72,19 +74,6 @@ func prepareFilingImageEvidence(ctx context.Context, doc *filingaudit.Document, 
 	}
 	doc.TargetImages = safe
 	slog.Info("备案动态视觉完成", "attachmentId", doc.AttachmentID, "ready", len(safe))
-}
-
-// filingSealPageCandidate 用途 判断 Word 文档是否有明确的用章题签或落款需本机渲染。
-// 参数 lines 为 Word 正文及表格段落。
-// 返回值 含明确用章题签时为真。
-func filingSealPageCandidate(lines []filingaudit.Line) bool {
-	for _, line := range lines {
-		if strings.Contains(line.Text, "（盖章）") || strings.Contains(line.Text, "(盖章)") ||
-			strings.Contains(line.Text, "（签章）") || strings.Contains(line.Text, "用章") {
-			return true
-		}
-	}
-	return false
 }
 
 // readFilingSealPages 用途 在备案表封面或报告末尾的有限物理页做本机红章核验。

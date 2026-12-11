@@ -129,7 +129,7 @@ func verifyChecks(job Job, catalog map[string]bool) []PrecheckVerification {
 		default:
 			continue
 		}
-		if !filingaudit.HasDirectQuote(check.Evidence) {
+		if !filingaudit.HasDirectQuote(check.Evidence) && !filingaudit.HasSealFormatProof(check) {
 			problems = append(problems, PrecheckVerification{Code: "conclusion_without_quote",
 				Message: "确定性结论缺少可直接核对的原件引文", RuleID: check.RuleID})
 		}

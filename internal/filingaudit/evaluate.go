@@ -50,6 +50,12 @@ func evaluateSelectedRules(docs []Document, unit Unit, asOf time.Time, rules []R
 		if !slices.ContainsFunc(rules, func(selected Rule) bool { return selected.ID == rule.ID }) {
 			continue
 		}
+		if rule.ID == "seals" {
+			if skipped, ok := sealFormatResult(original); ok {
+				results = append(results, skipped)
+				continue
+			}
+		}
 		if emptyTemplateOnly {
 			results = append(results, Result{RuleID: rule.ID, Status: "manual", Message: filingEmptyTemplateMessage})
 			continue
@@ -364,12 +370,15 @@ func dateFieldEvidence(fields map[string][]value) []Evidence {
 	return refs
 }
 
-// evaluateSeals 捕获写明的缺章结论，纸质或图片章印交由人工。
+// evaluateSeals 用途 捕获 PDF 明确记载的缺章结论。
 // 参数 out、in 为结论及材料事实。
 // 返回值 无。
 func evaluateSeals(out *evaluation, in auditInput) {
 	for _, kind := range []string{form, report} {
-		values := out.read(in.entries[kind]["seal"], comparable)
+		pdfValues := slices.DeleteFunc(slices.Clone(in.entries[kind]["seal"]), func(item value) bool {
+			return !IsPDFSealMaterial(item.source.FileName)
+		})
+		values := out.read(pdfValues, comparable)
 		if slices.Contains(values, "未盖章") || slices.Contains(values, "未用章") || slices.Contains(values, "缺章") {
 			out.Failed = append(out.Failed, "原件明确记载存在未盖章材料")
 			return

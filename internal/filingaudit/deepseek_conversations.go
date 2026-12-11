@@ -27,6 +27,7 @@ func (gap *comparisonRuleGap) Error() string {
 }
 
 const followupPrompt = `
+` + sealScopePrompt + `
 继续同一材料的审核会话。上一轮 assistant 是服务端核验并整理过的本材料结论。
 第二轮 sources 只含本材料依据、已批准的视觉观察和备案表已核验的依据。图像观察只说明可见状态，真实性须人工确认。
 items 按 rules 列出的检查项给出本材料结论。另输出 comparisons 数组，记录不同材料之间的逐规则比较。非跨材料阶段输出空数组。

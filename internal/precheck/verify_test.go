@@ -3,6 +3,7 @@ package precheck
 import (
 	"slices"
 	"testing"
+	"time"
 
 	"grade-business/internal/filingaudit"
 )
@@ -147,4 +148,23 @@ func TestGapCodesDedupesAndSkipsUnclassified(t *testing.T) {
 	if got := gapCodes(nil); len(got) != 0 {
 		t.Fatalf("无缺口时应为空，实际 = %v", got)
 	}
+}
+
+// TestVerifyAcceptsElectronicSealFormat 用途 验证电子稿签章不适用可以由原始文件格式证明。
+// 参数 t 为本地生成的 DOCX 签章规则回执测试上下文。
+// 返回值 无，格式正确却被提示缺少正文引文时失败。
+func TestVerifyAcceptsElectronicSealFormat(t *testing.T) {
+	doc := filingaudit.Document{AttachmentID: "word", FileName: "合成报告.docx", Kind: "classification_report"}
+	checks := filingaudit.Evaluate([]filingaudit.Document{doc}, filingaudit.Unit{}, time.Now())
+	for _, check := range checks {
+		if check.RuleID != "seals" {
+			continue
+		}
+		problems := verifyChecks(Job{Checks: []filingaudit.Result{check}}, map[string]bool{"seals": true})
+		if check.Status != "not_applicable" || len(problems) != 0 {
+			t.Fatalf("电子稿格式依据未通过批次自洽核验：%+v", problems)
+		}
+		return
+	}
+	t.Fatal("未生成独立签章规则回执")
 }

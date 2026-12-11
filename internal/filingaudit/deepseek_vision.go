@@ -99,8 +99,11 @@ func pendingVisualImages(file reviewedDocument) []Image {
 
 // needsVisualFollowup 用途 检查批准图适用性及当前事项是否仍需要图像证据。
 // 参数 file、check、image 为所属原件、对应规则和批准的图像。
-// 返回值 图像符合读取范围且具有待补事项时为真。
+// 返回值 图像符合原件格式及读取范围且具有待补事项时为真。
 func needsVisualFollowup(file reviewedDocument, check Result, image Image) bool {
+	if image.RuleID == "seals" && !IsPDFSealMaterial(file.doc.FileName) {
+		return false
+	}
 	topology := isReportTopology(file.doc, image)
 	hasImage := len(image.Data) > 0 && len(image.Data) <= maxVisionImageBytes ||
 		topology && len(image.originalOCRImage) != 0

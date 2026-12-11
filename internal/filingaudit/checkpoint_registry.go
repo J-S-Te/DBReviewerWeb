@@ -50,7 +50,7 @@ const (
 	onSubsystemRows     checkpointTrigger = "report_has_subsystem_table"
 	onSupportPlatform   checkpointTrigger = "actual_infrastructure_or_independent_system_support"
 	onDataFlow          checkpointTrigger = "same_object_data_and_flow_direction"
-	onSignRequired      checkpointTrigger = "material_seal_required"
+	onSignRequired      checkpointTrigger = "pdf_material_seal_required"
 	onCloudCustomer     checkpointTrigger = "cloud_customer_platform_proof_required"
 	onBigDataUser       checkpointTrigger = "big_data_application_or_resource_proof_required"
 )

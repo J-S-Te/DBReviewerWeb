@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -55,5 +57,37 @@ printf '5\t1\t1\t1\t1\t1\t2\t2\t12\t8\t90\t13800138000\n'
 	if !image.Dynamic || !image.PixelRedacted || image.MaskedRegions == 0 || len(image.Data) == 0 ||
 		!strings.HasPrefix(image.MIME, "image/png") {
 		t.Fatalf("动态图未完成本机遮盖：%+v", image)
+	}
+}
+
+// TestFilingSealPageScanUsesPDFOriginal 用途 验证只有原始 PDF 进入章印页渲染流程。
+// 参数 t 为合成 Word、PDF 和外部工具替身的测试上下文。
+// 返回值 无，电子稿启动转档或 PDF 未启动定位时失败。
+func TestFilingSealPageScanUsesPDFOriginal(t *testing.T) {
+	for _, kind := range []string{"filing_form", "classification_report"} {
+		for _, format := range []string{".pdf", ".docx"} {
+			t.Run(kind+format, func(t *testing.T) {
+				root := t.TempDir()
+				marker := filepath.Join(root, "pdfinfo.called")
+				t.Setenv("PATH", root)
+				visionTestExecutable(t, root, "pdfinfo", `printf pdfinfo > "$0.called"`)
+				visionTestExecutable(t, root, "soffice", `printf soffice > "$0.called"`)
+				payload := []byte("%PDF-1.7")
+				if format == ".docx" {
+					payload = filingWordFixture(t, `<w:p><w:r><w:t>备案单位（盖章）</w:t></w:r></w:p>`)
+				}
+				doc := filingaudit.Document{Kind: kind, FileName: "材料" + format,
+					Lines: []filingaudit.Line{{Text: "备案单位（盖章）"}}}
+				prepareFilingImageEvidence(t.Context(), &doc, format, bytes.NewReader(payload), int64(len(payload)), false, true)
+				observed, err := os.ReadFile(marker)
+				if format == ".pdf" && (err != nil || string(observed) != "pdfinfo") {
+					t.Fatalf("PDF 应调用章印页读取，调用记录 %q，错误 %v", observed, err)
+				}
+				_, writerErr := os.Stat(filepath.Join(root, "soffice.called"))
+				if format == ".docx" && (!os.IsNotExist(err) || !os.IsNotExist(writerErr)) {
+					t.Fatalf("Word 跳过签章时不应调用本机工具，调用记录 %q，错误 %v", observed, err)
+				}
+			})
+		}
 	}
 }

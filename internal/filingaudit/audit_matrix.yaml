@@ -79,8 +79,8 @@ checkpoints:
   - {rule: responsible_entity, id: report_duty_unit, mode: AI_SEMANTIC, bundle: A, when: classification_report, report: R05-01}
   - {rule: responsible_entity, id: report_duty_division, mode: AI_SEMANTIC, bundle: A, when: classification_report, report: R05-02}
   - {rule: responsible_entity, id: report_duty_consistency, mode: AI_SEMANTIC, bundle: A, when: classification_report, report: R05-03}
-  - {rule: seals, id: filing_cover_seal, mode: AI_EXTRACT, bundle: B, when: material_seal_required}
-  - {rule: seals, id: report_seal, mode: AI_EXTRACT, bundle: B, when: material_seal_required, report: R14}
+  - {rule: seals, id: filing_cover_seal, mode: AI_EXTRACT, bundle: B, when: pdf_material_seal_required}
+  - {rule: seals, id: report_seal, mode: AI_EXTRACT, bundle: B, when: pdf_material_seal_required, report: R14}
   - {rule: assets, id: filing_object_type, mode: CODE_ONLY, bundle: B, when: filing_form}
   - {rule: assets, id: filing_network_deploy_scope, mode: CODE_ONLY, bundle: B, when: filing_form}
   - {rule: assets, id: filing_network_nature, mode: CODE_ONLY, bundle: B, when: filing_form}

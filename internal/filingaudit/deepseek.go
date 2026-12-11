@@ -871,8 +871,11 @@ func verifyBaseAIItem(item aiItem, index map[string]preparedSource) Result {
 
 // modelCitationInRule 用途 核对模型引用的证据同时满足原文和规则归属。
 // 参数 rule 为实际审核项，citation 和 source 为模型引文及本轮发出的原件依据。
-// 返回值 原文连续存在（允许空白、全半角和勾选符号的写法差异）且属于该规则时为真，通用文字仍按已有规则校验。
+// 返回值 连续原文属于该规则时为真。签章依据必须来自 PDF 原件。
 func modelCitationInRule(rule string, citation aiCitation, source preparedSource) bool {
+	if rule == "seals" && !IsPDFSealMaterial(source.Ref.FileName) {
+		return false
+	}
 	quote, located := modelCitationQuote(citation, source)
 	if !located || source.Prompt.RuleID != "" && !source.Prompt.supportsRule(rule) {
 		return false
