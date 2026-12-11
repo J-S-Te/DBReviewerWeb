@@ -253,7 +253,7 @@ func validateQualityResponse(raw []byte, docs []Document, allowed map[string]boo
 			if strings.TrimSpace(ref.Location) == "文件名" {
 				continue
 			}
-			if valid, ok := bindQualityEvidence(ref, docs, kind); ok {
+			if valid, ok := bindQualityEvidence(ref, docs, kind, wrong); ok {
 				if kind == "typo" || kind == "spelling_error" {
 					valid.HighlightSnippet = qualityWrongHighlight(valid.Quote, wrong)
 				}

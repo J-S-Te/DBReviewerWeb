@@ -17,35 +17,61 @@ func materialQualityKind(kind string) bool {
 	return false
 }
 
-// bindQualityEvidence 用途 绑定回包引文，事实冲突的两边须在各自明确的位置核实。
-// 参数 ref、docs、kind 分别为模型出处、审核材料和问题类型。
-// 返回值 同一实际材料的引文及定位是否成功。
-func bindQualityEvidence(ref Evidence, docs []Document, kind string) (Evidence, bool) {
-	if kind != "fact_conflict" {
+// bindQualityEvidence 用途 将实质冲突和错词绑定到指明文件内的脱敏原文。
+// 参数 ref、docs、kind、wrong 为模型出处、审核材料、问题类型及所称错词。
+// 返回值 实际文字及位置。位置有误且无法唯一确定时为假。
+func bindQualityEvidence(ref Evidence, docs []Document, kind, wrong string) (Evidence, bool) {
+	spelling := kind == "spelling_error" || kind == "typo"
+	if kind != "fact_conflict" && !spelling {
 		return qualityEvidence(ref, docs)
 	}
-	quote := strings.TrimSpace(ref.Quote)
-	if ref.FileName == "" || ref.Location == "" || quote == "" {
+	quote, location := strings.TrimSpace(ref.Quote), strings.TrimSpace(ref.Location)
+	if ref.FileName == "" || quote == "" {
 		return Evidence{}, false
 	}
-	var result Evidence
+
+	var atLocation, unique Evidence
+	ambiguous := false
 	for _, doc := range docs {
-		if doc.FileName != ref.FileName {
+		if doc.FileName != ref.FileName || (doc.Kind != form && doc.Kind != report) {
 			continue
 		}
 		for i, masked := range maskedLinesFor(doc) {
-			line := doc.Lines[i]
-			if line.Location != ref.Location || !strings.Contains(fieldText(masked), quote) {
+			line, text := doc.Lines[i], fieldText(masked)
+			if line.Location == "" || line.Matrix != nil ||
+				doc.Kind == form && templateInstructionText(text) {
 				continue
 			}
-			if result.Location != "" && result.materialKey() != doc.materialKey() {
-				return Evidence{}, false
+			exactQuote := strings.Contains(text, quote)
+			if !exactQuote && (!spelling || wrong == "" || !qualityQuoteMatches(text, quote)) {
+				continue
 			}
-			result = doc.evidenceAt(line.Location, quote)
-			result.Kind = "text"
+			excerpt := quote
+			if spelling {
+				if !strings.Contains(text, wrong) {
+					continue
+				}
+				if !exactQuote || !strings.Contains(quote, wrong) {
+					excerpt = wrong
+				}
+			}
+			match := doc.evidenceAt(line.Location, excerpt)
+			match.Kind = "text"
+			if line.Location == location {
+				if atLocation.Location != "" && atLocation.materialKey() != match.materialKey() {
+					return Evidence{}, false
+				}
+				atLocation = match
+			}
+			ambiguous = ambiguous || unique.Location != "" &&
+				(unique.materialKey() != match.materialKey() || unique.Location != match.Location)
+			unique = match
 		}
 	}
-	return result, result.Location != ""
+	if atLocation.Location != "" {
+		return atLocation, true
+	}
+	return unique, !ambiguous && unique.Location != ""
 }
 
 // keepQualityAtPublication 用途 在发布端拒绝缺少实质论据的回包和旧版润色建议。
@@ -60,7 +86,8 @@ func keepQualityAtPublication(finding QualityFinding) bool {
 		return hasQualityEvidencePair(finding.Evidence)
 	case "spelling_error", "typo":
 		wrong, correct := qualitySpellingValue(finding.Wrong), qualitySpellingValue(finding.Correct)
-		return wrong != "" && correct != "" && wrong != correct && quotesQualityWrongText(finding)
+		return wrong != "" && correct != "" && wrong != correct &&
+			!qualityPrivacyPlaceholder.MatchString(finding.Wrong) && quotesQualityWrongText(finding)
 	case "citation_error":
 		return finding.Correct != "" && !strings.EqualFold(finding.Wrong, finding.Correct) &&
 			quotesQualityWrongText(finding)

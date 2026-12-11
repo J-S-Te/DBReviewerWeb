@@ -11,8 +11,14 @@ import (
 
 // AuditConclusion 保存跨规则、子项、覆盖缺口和质量意见的只读统一结论。
 type AuditConclusion struct {
-	checkpointScope    string
-	placeholder        bool
+	checkpointScope     string
+	owner               string
+	unlocated           bool
+	dataSheet           physicalDataSheet
+	tableFact           conclusionTableFact
+	qualityFactConflict bool
+	placeholder         bool
+
 	ID                 string                `json:"id"`
 	Domain             string                `json:"domain"`
 	DomainLabel        string                `json:"domainLabel"`
@@ -33,6 +39,9 @@ type AuditConclusion struct {
 	CarriedOver        bool                  `json:"carriedOver,omitempty"`
 	RelatedCount       int                   `json:"relatedCount,omitempty"`
 	BlockedChecks      []string              `json:"blockedChecks,omitempty"`
+
+	CitationPreview *AuditConclusionCitationPreview `json:"citationPreview,omitempty"`
+	DataSheets      []AuditConclusionDataSheet      `json:"dataSheets,omitempty"`
 }
 
 var auditConclusionRuleTitles = map[string]string{
@@ -50,6 +59,13 @@ var auditConclusionQualityTitles = map[string]string{
 // 参数 coverage 为覆盖结果，issues 为已发布问题，docs 为本次审核的完整原件。
 // 返回值 去重并按审核域排序的只读结论。
 func BuildAuditConclusions(coverage *Coverage, issues []Issue, docs ...Document) []AuditConclusion {
+	return buildAuditConclusions(coverage, issues, nil, docs)
+}
+
+// buildAuditConclusions 用途 生成审核卡片及原件查阅入口。
+// 参数 coverage、issues、checks 为终审覆盖、问题和规则回执，docs 为本批原件。
+// 返回值 按规则顺序发布的统一结论。
+func buildAuditConclusions(coverage *Coverage, issues []Issue, checks []Result, docs []Document) []AuditConclusion {
 	if coverage == nil {
 		return nil
 	}
@@ -61,6 +77,7 @@ func BuildAuditConclusions(coverage *Coverage, issues []Issue, docs ...Document)
 	result := make([]AuditConclusion, 0)
 	var passes []AuditConclusion
 	anchors := newConclusionSourceIndex(docs)
+	owners := newConclusionCardOwners(docs, coverage.Subchecks)
 	scopes := conclusionPublicationScopes(coverage)
 	for _, item := range coverage.Subchecks {
 		if item.Status != "checked" && item.Status != "not_applicable" {
@@ -102,13 +119,14 @@ func BuildAuditConclusions(coverage *Coverage, issues []Issue, docs ...Document)
 		if strings.TrimSpace(item.Reason) == "" {
 			return
 		}
+		item.dataSheet = anchors.physicalDataSheet(item.Evidence, item.ReviewLocations)
 		if item.Conclusion == "pending" && item.Blocker == "" {
 			item.Blocker = auditConclusionBlocker(item.Reason)
 		}
 		for index := range result {
 			prior := &result[index]
 			// 质量意见只能并入同一个事实。共用位置或一侧缺证据不代表结论相同。
-			if conclusionScopesConflict(*prior, item) ||
+			if conclusionScopesConflict(*prior, item) || differentConclusionCardFacts(*prior, item) ||
 				auditConclusionTextKey(prior.Reason) != auditConclusionTextKey(item.Reason) ||
 				(prior.Domain != item.Domain && !item.Quality && !prior.Quality) {
 				continue
@@ -177,7 +195,16 @@ func BuildAuditConclusions(coverage *Coverage, issues []Issue, docs ...Document)
 				issueNeedsManual(issue) && !slices.ContainsFunc(issue.Evidence, Evidence.HasDirectQuote)),
 			Sources: []string{auditConclusionSource(issue.Source)}, RuleIDs: []string{issue.RuleID},
 			CheckKey: checkKey, ScopeKey: issue.OccurrenceKey,
-			Quality: issue.Kind == "advisory"}
+			Quality: issue.Kind == "advisory",
+			tableFact: conclusionTableFact{kind: firstNonEmpty(issue.FindingType, issue.Kind),
+				actual:   normalizedEvidenceText(firstNonEmpty(issue.Actual, issue.Wrong)),
+				expected: normalizedEvidenceText(firstNonEmpty(issue.Expected, issue.Correct))}}
+		ownerRefs := anchors.bind(issue.Evidence)
+		for _, ref := range item.ReviewLocations {
+			ownerRefs = append(ownerRefs, ref.Evidence)
+		}
+		item.owner = owners.owner(ownerRefs, item.checkpointScope, issue.Subject)
+		item.unlocated = unlocatedConclusionIssue(issue, item)
 		markConflict(&item)
 		add(item)
 	}
@@ -202,7 +229,13 @@ func BuildAuditConclusions(coverage *Coverage, issues []Issue, docs ...Document)
 			Reason: reason, Evidence: anchors.bindEvidence(item.Evidence), Sources: []string{"子项回执"},
 			checkpointScope: item.ScopeKey,
 			placeholder:     conclusion == "pending" && isFieldReceiptPlaceholder(item.Key, reason), RuleIDs: []string{item.RuleID},
-			CheckKey: item.Key, ScopeKey: item.ScopeKey}
+			CheckKey: item.Key, ScopeKey: item.ScopeKey,
+			tableFact: conclusionTableFact{kind: firstNonEmpty(item.finding.FindingType, item.finding.Kind),
+				actual:   normalizedEvidenceText(firstNonEmpty(item.finding.Actual, item.finding.Wrong)),
+				expected: normalizedEvidenceText(firstNonEmpty(item.finding.Expected, item.finding.Correct))}}
+		finding.owner = owners.owner(append(slices.Clone(finding.Evidence), item.target), finding.checkpointScope, "")
+		finding.unlocated = finding.Conclusion == "pending" && unlocatedConclusionReason(reason) &&
+			!slices.ContainsFunc(finding.Evidence, hasPlaceholderSourceLocation)
 		markConflict(&finding)
 		add(finding)
 	}
@@ -214,7 +247,10 @@ func BuildAuditConclusions(coverage *Coverage, issues []Issue, docs ...Document)
 			Reason: gap.Reason, Evidence: anchors.bindEvidence(ref), Sources: []string{"覆盖缺口"},
 			RuleIDs: []string{gap.SubcheckRuleID}, CheckKey: gap.SubcheckKey, ScopeKey: gap.SubcheckScopeKey,
 			checkpointScope: gap.SubcheckScopeKey,
-			placeholder:     gap.Kind == GapKindFieldUnverified || gap.Kind == GapKindModelIncomplete})
+			placeholder:     gap.Kind == GapKindFieldUnverified || gap.Kind == GapKindModelIncomplete,
+			unlocated:       gap.Kind == GapKindFieldUnverified && gap.Reason == unlocatedDefectGapReason && len(ref) == 0,
+			owner: owners.owner(anchors.bind([]Evidence{{AttachmentID: gap.AttachmentID,
+				FileName: gap.FileName, ScopeID: gap.ScopeID}}), gap.SubcheckScopeKey, "")})
 	}
 	if coverage.Quality != nil {
 		for _, finding := range coverage.Quality.Findings {
@@ -235,7 +271,8 @@ func BuildAuditConclusions(coverage *Coverage, issues []Issue, docs ...Document)
 			}
 			item := AuditConclusion{ID: auditConclusionQualityID(finding), Domain: domain, DomainLabel: label,
 				Title: title, Conclusion: conclusion, Reason: finding.Message, Evidence: anchors.bindEvidence(finding.Evidence),
-				Sources: sources, Quality: true, CarriedOver: finding.CarriedOver}
+				Sources: sources, Quality: true, CarriedOver: finding.CarriedOver,
+				qualityFactConflict: finding.Type == "fact_conflict"}
 			if conclusion == "pending" {
 				item.Blocker = "manual"
 			}
@@ -244,6 +281,7 @@ func BuildAuditConclusions(coverage *Coverage, issues []Issue, docs ...Document)
 		}
 	}
 	result = settleConclusionPlaceholders(result, passes)
+	result = absorbUnlocatedConclusionCards(result, docs)
 	result = suppressQualityShadowedPending(result)
 	result = consolidateDirectoryUnboundPending(result)
 	forms, reports := splitFormReports(docs)
@@ -255,6 +293,8 @@ func BuildAuditConclusions(coverage *Coverage, issues []Issue, docs ...Document)
 	result = consolidateObjectBlockers(result)
 	roles := newEvidenceMaterialKinds(docs)
 	addConclusionNavigation(result, docs, anchors)
+	result = consolidateTopologyConclusionCards(result, checks)
+	result = consolidateDataSheetCards(result, anchors)
 	for i := range result {
 		item := &result[i]
 		item.Evidence = roles.markBilateral(item.Evidence)
@@ -263,6 +303,9 @@ func BuildAuditConclusions(coverage *Coverage, issues []Issue, docs ...Document)
 		}
 	}
 	result = DeduplicateConclusionEvidence(result)
+	for i := range result {
+		result[i].CitationPreview = buildConclusionCitationPreview(result[i], anchors)
+	}
 	sort.SliceStable(result, func(left, right int) bool {
 		if result[left].Domain != result[right].Domain {
 			return result[left].Domain < result[right].Domain
@@ -595,7 +638,8 @@ func deduplicateConclusionsByCheckKey(items []AuditConclusion) []AuditConclusion
 		match := -1
 		for index := range result {
 			prior := &result[index]
-			if prior.CheckKey != item.CheckKey || conclusionScopesConflict(*prior, item) {
+			if prior.CheckKey != item.CheckKey || conclusionScopesConflict(*prior, item) ||
+				differentConclusionCardFacts(*prior, item) {
 				continue
 			}
 			if prior.ScopeKey != "" && item.ScopeKey != "" && prior.ScopeKey != item.ScopeKey {
@@ -667,7 +711,8 @@ func deduplicateConclusionsByFact(items []AuditConclusion) []AuditConclusion {
 // 参数 prior、item 为按物理出处和规则字段比对的结论。
 // 返回值 允许合并而不改变原文归属时为真。
 func sameConclusionFact(prior, item AuditConclusion) bool {
-	if conclusionScopesConflict(prior, item) || auditConclusionRule(prior) == "" || auditConclusionRule(item) == "" {
+	if conclusionScopesConflict(prior, item) || differentConclusionCardFacts(prior, item) ||
+		auditConclusionRule(prior) == "" || auditConclusionRule(item) == "" {
 		return false
 	}
 	// 报告内部名称和跨材料名称核对只有整组原件出处相同才可能是同一件事。
@@ -808,18 +853,22 @@ func mergeConclusionFacts(prior *AuditConclusion, item AuditConclusion) {
 // 返回值 同指纹只保留一条最完整结论，并合并来源、规则及证据。
 func deduplicateConclusionsByCanonicalFingerprint(items []AuditConclusion) []AuditConclusion {
 	result := make([]AuditConclusion, 0, len(items))
-	index := make(map[string]int, len(items))
+	index := make(map[string][]int, len(items))
 	for _, item := range items {
 		key := canonicalConclusionFingerprint(item)
 		if key == "" {
 			result = append(result, item)
 			continue
 		}
-		if position, ok := index[key]; ok {
-			mergeCanonicalConclusion(&result[position], item)
+		bucket := index[key]
+		match := slices.IndexFunc(bucket, func(position int) bool {
+			return !differentConclusionCardFacts(result[position], item)
+		})
+		if match >= 0 {
+			mergeCanonicalConclusion(&result[bucket[match]], item)
 			continue
 		}
-		index[key] = len(result)
+		index[key] = append(bucket, len(result))
 		result = append(result, item)
 	}
 	return result
@@ -869,8 +918,12 @@ func canonicalConclusionFingerprint(item AuditConclusion) string {
 		return ""
 	}
 	sort.Strings(locations)
-	return object + "\x00" + strings.Join(locations, "\x01") + "\x00" +
+	key := object + "\x00" + strings.Join(locations, "\x01") + "\x00" +
 		conclusionConflictDomain(item) + "\x00" + canonicalConclusionCheckKey(item)
+	if item.Quality && item.CheckKey == "" && len(item.RuleIDs) == 0 {
+		key += "\x00" + auditConclusionTextKey(item.Reason)
+	}
+	return key
 }
 
 func canonicalConclusionCheckKey(item AuditConclusion) string {

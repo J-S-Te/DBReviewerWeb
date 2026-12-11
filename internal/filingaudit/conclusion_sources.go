@@ -11,7 +11,7 @@ type conclusionSourceIndex struct {
 	materials  map[string][]materialKey
 	word       wordEvidenceIndex
 	pdf        pdfEvidenceIndex
-	dataSheets map[materialKey]map[string]int
+	dataSheets map[materialKey]conclusionDataSheets
 }
 
 // newConclusionSourceIndex 用途 索引终审快照中可独立打开的原件。
@@ -20,64 +20,129 @@ type conclusionSourceIndex struct {
 func newConclusionSourceIndex(docs []Document) conclusionSourceIndex {
 	index := conclusionSourceIndex{materials: make(map[string][]materialKey),
 		word: newWordEvidenceIndex(docs), pdf: newPDFEvidenceIndex(docs),
-		dataSheets: make(map[materialKey]map[string]int)}
+		dataSheets: make(map[materialKey]conclusionDataSheets)}
 	for _, doc := range docs {
 		keys := index.materials[doc.AttachmentID]
 		if !slices.Contains(keys, doc.materialKey()) {
 			index.materials[doc.AttachmentID] = append(keys, doc.materialKey())
 		}
-		if sheets := conclusionDataSheetLocations(doc); len(sheets) > 0 {
-			index.dataSheets[doc.materialKey()] = sheets
+		if sheets := conclusionDataSheetLocations(doc); len(sheets.positions) > 0 {
+			index.dataSheets[redactEvidence(doc.evidenceAt("", "")).materialKey()] = sheets
 		}
 	}
 	return index
 }
 
-// conclusionDataSheetLocations 用途 按解析器识别的物理表六顺序标记各张表的值格。
-// 参数 doc 为原始备案表，包含按表格行绑定的实际坐标。
-// 返回值 同一原件存在多张表六时的段落与顺序，单张表无需额外标签。
-func conclusionDataSheetLocations(doc Document) map[string]int {
+type conclusionDataSheets struct {
+	positions map[string]int
+	cells     map[WordEvidenceAnchor]int
+}
+
+// conclusionDataSheetLocations 用途 按解析器识别的物理表六顺序标记各张表的实填段格。
+// 参数 doc 为原始备案表，包含按各表格行绑定的实际坐标。
+// 返回值 同一原件存在多张表六时，返回实际段格与张次索引。
+func conclusionDataSheetLocations(doc Document) conclusionDataSheets {
 	if doc.Kind != form {
-		return nil
+		return conclusionDataSheets{}
 	}
 	sheets := filingSubcheckTables(doc, 6)
-	if len(sheets) < 2 {
-		return nil
+	if len(sheets) < 2 || hasAmbiguousObjectNumbers([]Document{doc}) {
+		return conclusionDataSheets{}
 	}
-	locations := make(map[string]int)
+	index := conclusionDataSheets{positions: make(map[string]int), cells: make(map[WordEvidenceAnchor]int)}
+	add := func(location string, sheet int) {
+		if prior := index.positions[location]; prior != 0 && prior != sheet {
+			sheet = -1
+		}
+		index.positions[location] = sheet
+	}
 	for i, sheet := range sheets {
 		for _, row := range sheet.rows {
 			for _, cell := range row.Cells {
-				if cell.Location != "" {
-					locations[cell.Location] = i + 1
+				if cell.Location == "" {
+					continue
+				}
+				add(cell.Location, i+1)
+				if cell.Line >= 0 && cell.Line < len(doc.Lines) &&
+					doc.Lines[cell.Line].Location == cell.Location {
+					for line := cell.Line + 1; line < cell.End && line < len(doc.Lines); line++ {
+						add(doc.Lines[line].Location, i+1)
+					}
 				}
 			}
 		}
 	}
-	return locations
-}
-
-// dataSheetLabel 用途 让相同字段在不同数据摸底分表上可直接区分。
-// 参数 refs 为这一条结论的全部真实出处。
-// 返回值 唯一对应一张表时的显示标记，跨表比较保持原说明。
-func (index conclusionSourceIndex) dataSheetLabel(refs []Evidence) string {
-	var number int
-	var material materialKey
-	for _, ref := range refs {
-		key := ref.materialKey()
-		sheet := index.dataSheets[key][ref.Location]
-		if sheet == 0 {
+	for _, line := range doc.Lines {
+		sheet, anchor := index.positions[line.Location], originalWordAnchor(line)
+		if sheet == 0 || anchor.Table == 0 || anchor.Row == 0 || anchor.Column == 0 {
 			continue
 		}
-		if number != 0 && (number != sheet || material != key) {
-			return ""
+		anchor.Paragraph = 0
+		if prior := index.cells[anchor]; prior != 0 && prior != sheet {
+			sheet = -1
 		}
-		number, material = sheet, key
+		index.cells[anchor] = sheet
+	}
+	return index
+}
+
+// dataSheetAt 用途 按原件实填段落或格位读取表六顺序，并拦截坐标歧义。
+// 参数 ref 为权威原件出处。
+// 返回值 已绑定的物理表六；顺序为负数时表示同出处属于多个候选。
+func (index conclusionSourceIndex) dataSheetAt(ref Evidence) physicalDataSheet {
+	key := ref.materialKey()
+	sheets := index.dataSheets[key]
+	number := sheets.positions[ref.Location]
+	anchor := ref.WordAnchor
+	if number == 0 && anchor.Paragraph > 0 {
+		number = sheets.positions[fmt.Sprintf("第 %d 段", anchor.Paragraph)]
 	}
 	if number == 0 {
-		return ""
+		number = sheets.cells[WordEvidenceAnchor{Table: anchor.Table, Row: anchor.Row, Column: anchor.Column}]
 	}
-	return fmt.Sprintf("[表六第%d张] ", number)
+	return physicalDataSheet{key, number}
+}
+
+// physicalDataSheet 用途 确定这一条事实的唯一实际表六，拒绝跨张或有歧义的组合。
+// 参数 refs 为证据，locations 为人工已登记的范围。
+// 返回值 唯一归属的已定位表六。无法唯一按原件定位时返回零值。
+func (index conclusionSourceIndex) physicalDataSheet(refs []Evidence, locations []IssueReviewLocation) physicalDataSheet {
+	var found physicalDataSheet
+	add := func(ref Evidence) bool {
+		sheet := index.dataSheetAt(ref)
+		if sheet.number == 0 {
+			return true
+		}
+		if sheet.number < 0 || found.number > 0 && found != sheet {
+			return false
+		}
+		found = sheet
+		return true
+	}
+	for _, ref := range refs {
+		if !add(ref) {
+			return physicalDataSheet{}
+		}
+	}
+	if found.number > 0 {
+		return found
+	}
+	for _, ref := range locations {
+		if !add(ref.Evidence) {
+			return physicalDataSheet{}
+		}
+	}
+	return found
+}
+
+// dataSheetLabel 用途 让仍独立显示的单张表六问题可按物理张次直接区分。
+// 参数 refs 为这一条结论的全部真实出处。
+// 返回值 唯一对应一张表时的显示标记。
+func (index conclusionSourceIndex) dataSheetLabel(refs []Evidence) string {
+	if sheet := index.physicalDataSheet(refs, nil); sheet.number > 0 {
+		return fmt.Sprintf("[表六第%d张] ", sheet.number)
+	}
+	return ""
 }
 
 // bind 用途 在比较结论前统一原件身份并补齐可复现的段格与页坐标。
@@ -184,6 +249,11 @@ func auditGapConclusionID(gap CoverageGap) string {
 // 返回值 无。
 func mergeConclusionSources(prior *AuditConclusion, item AuditConclusion) {
 	prior.checkpointScope = firstNonEmpty(prior.checkpointScope, item.checkpointScope)
+	prior.owner = firstNonEmpty(prior.owner, item.owner)
+	prior.qualityFactConflict = prior.qualityFactConflict || item.qualityFactConflict
+	if prior.tableFact == (conclusionTableFact{}) {
+		prior.tableFact = item.tableFact
+	}
 	prior.Evidence = appendUniqueEvidence(prior.Evidence, item.Evidence...)
 	prior.ReviewLocations = mergeIssueReviewLocations(prior.ReviewLocations, item.ReviewLocations)
 }

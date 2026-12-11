@@ -163,10 +163,68 @@ export function filingTopologyInventory(comparisons: readonly FilingTopologyComp
     if (!item.evidence.some(ref => evidenceInReviewScope(ref, attachment))) return []
     return [{
       ...item, index,
-      diagram: item.evidence.filter(ref => ref.kind === 'image' || ref.kind === 'image_location'),
-      report: item.evidence.filter(ref => !ref.kind || ref.kind === 'text'),
+      diagram: item.evidence.filter(isFilingImageEvidence),
+      report: item.evidence.filter(ref => (!ref.kind || ref.kind === 'text') && !isFilingImageEvidence(ref)),
     }]
   })
+}
+
+export type FilingTopologyRow = ReturnType<typeof filingTopologyInventory>[number]
+export type FilingTopologyGroup = { image?: FilingRuleEvidence; rows: FilingTopologyRow[] }
+
+/**
+ * 用途 核对两条依据是否指向同一张拓扑图。
+ * 参数 first、second 为图片或图片区域的依据。
+ * 返回值 附件、材料范围和图片位置相容时为真，整页或整份附件不能代替图像标识。
+ */
+function sameFilingTopologyImage(first: FilingRuleEvidence, second: FilingRuleEvidence) {
+  if (!isFilingImageEvidence(first) || !isFilingImageEvidence(second) ||
+    !first.attachmentId || first.attachmentId !== second.attachmentId ||
+    first.fileName !== second.fileName || (first.scopeId ?? '') !== (second.scopeId ?? '')) return false
+  if (first.visualRegionId && second.visualRegionId && first.visualRegionId !== second.visualRegionId) return false
+  if (sameFilingCitationPosition(first, second)) {
+    return Boolean(first.visualRegionId || second.visualRegionId || embeddedImagePosition.test(first.location) ||
+      first.pdfAnchor && second.pdfAnchor)
+  }
+  return embeddedImagePosition.test(first.location) && second.location.startsWith(first.location + ' · ') ||
+    embeddedImagePosition.test(second.location) && first.location.startsWith(second.location + ' · ')
+}
+
+/**
+ * 用途 将设备清单按原图组织，保留无法定位或跨多个图源的历史记录。
+ * 参数 rows 为当前材料范围内已发布的设备图文对照。
+ * 返回值 按原图分组的设备行及没有唯一图源的设备组。
+ */
+export function groupFilingTopologyInventory(rows: FilingTopologyRow[]) {
+  const groupedRows = rows.map(row => {
+    const candidate = row.diagram.find(ref => ref.visualRegionId) ?? row.diagram[0]
+    const image = candidate && row.diagram.every(ref => ref === candidate || sameFilingTopologyImage(candidate, ref))
+      ? candidate : undefined
+    return { row, image }
+  }).sort((left, right) => Number(Boolean(right.image?.visualRegionId)) - Number(Boolean(left.image?.visualRegionId)))
+
+  const groups: FilingTopologyGroup[] = []
+  for (const { row, image } of groupedRows) {
+    const matches = groups.filter(group => image && group.image ? sameFilingTopologyImage(group.image, image)
+      : !group.image && !image)
+    const [match] = matches
+    if (matches.length === 1 && match) match.rows.push(row)
+    else groups.push({ image: matches.length > 1 ? undefined : image, rows: [row] })
+  }
+  for (const group of groups) group.rows.sort((left, right) => left.index - right.index)
+  return groups.sort((left, right) => (left.rows[0]?.index ?? 0) - (right.rows[0]?.index ?? 0))
+}
+
+/**
+ * 用途 识别可挂在核验范围卡上的唯一原图，供旧版及精确图像依据共用。
+ * 参数 groups 为设备对照分组，evidence 为核验范围卡的已发布依据。
+ * 返回值 卡片的全部图片依据明确指向同一个分组时返回该组。
+ */
+export function matchFilingTopologyGroup(groups: FilingTopologyGroup[], evidence: FilingRuleEvidence[]) {
+  const images = evidence.filter(isFilingImageEvidence)
+  if (!images.length) return
+  const matches = groups.filter(({ image }) => image && images.every(ref => sameFilingTopologyImage(image, ref)))
+  if (matches.length === 1) return matches[0]
 }
 
 /**
@@ -258,6 +316,21 @@ export function canPreviewWord(attachment: Attachment, member?: string) {
     attachment.kind === 'filing_package' && /\.zip$/i.test(attachment.fileName)
 }
 
+const embeddedImagePosition = /^第\s*([1-9]\d*)\s*段\s*[·・]\s*(?:内嵌图像\s*|旧版内嵌图像(?:$|\s*[·・]\s*))/u
+
+/**
+ * 用途 识别含旧版格式在内的原件图像位置。
+ * 参数 evidence 为审核原件依据。
+ * 返回值 出处为图片或图片区域时为真。
+ */
+function isFilingImageEvidence(evidence: FilingRuleEvidence) {
+  if (evidence.kind) return evidence.kind === 'image' || evidence.kind === 'image_location'
+  const explicitImageRegion = Boolean(evidence.visualRegionId) && embeddedImagePosition.test(evidence.location) &&
+    /\s*[·・]\s*[a-z_]+\s+图像区域 \(\d+,\d+ [1-9]\d*×[1-9]\d*\)$/u.test(evidence.location)
+  const legacyEmbeddedImage = /^第\s*[1-9]\d*\s*段\s*[·・]\s*内嵌图像\s+[^\s·・]+$/u.test(evidence.location)
+  return explicitImageRegion || legacyEmbeddedImage
+}
+
 /**
  * 用途 将已有审核依据映射到准确的附件、归档成员及原文段号或 PDF 页码。
  * 参数 evidence、attachments 为审核依据与有权读取的附件，reviewRange 表示人工查阅线索。
@@ -271,16 +344,10 @@ export function wordEvidenceTarget(evidence: FilingRuleEvidence, attachments: At
   const prefix = attachment.fileName + ' / '
   const member = attachment.kind === 'filing_package' && evidence.fileName.startsWith(prefix)
     ? evidence.fileName.slice(prefix.length) || undefined : undefined
-  const imagePosition = /^第\s*([1-9]\d*)\s*段\s*[·・]\s*(?:内嵌图像\s*|旧版内嵌图像(?:$|\s*[·・]\s*))/u
-  const explicitImageRegion = !evidence.kind && Boolean(evidence.visualRegionId) &&
-    imagePosition.test(evidence.location) && /\s*[·・]\s*[a-z_]+\s+图像区域 \(\d+,\d+ [1-9]\d*×[1-9]\d*\)$/u.test(evidence.location)
-  const legacyEmbeddedImage = !evidence.kind &&
-    /^第\s*[1-9]\d*\s*段\s*[·・]\s*内嵌图像\s+[^\s·・]+$/u.test(evidence.location)
-  const image = evidence.kind === 'image' || evidence.kind === 'image_location' ||
-    explicitImageRegion || legacyEmbeddedImage
+  const image = isFilingImageEvidence(evidence)
   const embeddedProof = evidence.kind === 'embedded_certificate_image_cloud' ||
     evidence.kind === 'embedded_certificate_image_bigdata'
-  const position = image ? imagePosition : /^第\s*([1-9]\d*)\s*段$/u
+  const position = image ? embeddedImagePosition : /^第\s*([1-9]\d*)\s*段$/u
   const anchored = evidence.wordAnchor?.paragraph
   const found = anchored !== undefined && Number.isSafeInteger(anchored) && anchored > 0
     ? anchored : Number(position.exec(evidence.location)?.[1])

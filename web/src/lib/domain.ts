@@ -165,6 +165,7 @@ export interface FilingAuditConclusion {
   previousConclusion?: string
   evidence?: FilingRuleEvidence[]
   reviewLocations?: FilingAuditIssue["reviewLocations"]
+  citationPreview?: Pick<FilingAuditIssue, 'evidence' | 'reviewLocations'>
   sources?: string[]
   ruleIds?: string[]
   quality?: boolean
