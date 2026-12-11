@@ -47,10 +47,10 @@ func sealFormatResult(docs []Document) (Result, bool) {
 	return result, len(result.Evidence) > 0
 }
 
-// sealFormatProof 用途 验收由材料格式本身证明的不适用结论。
+// HasSealFormatProof 用途 验收由材料格式本身证明的不适用结论。
 // 参数 result 为带有已识别原件的签章规则回执。
 // 返回值 所有依据均为已知非 PDF 原件时为真。
-func sealFormatProof(result Result) bool {
+func HasSealFormatProof(result Result) bool {
 	return result.RuleID == "seals" && result.Status == "not_applicable" &&
 		result.Message == electronicSealMessage && len(result.Evidence) > 0 &&
 		!slices.ContainsFunc(result.Evidence, func(ref Evidence) bool {

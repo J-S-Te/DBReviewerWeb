@@ -149,7 +149,7 @@ func EnforceEvidenceBoundResults(results []Result) []Result {
 			check.Status = "manual"
 			continue
 		}
-		if hasAuditProof(*check) || sealFormatProof(*check) {
+		if hasAuditProof(*check) || HasSealFormatProof(*check) {
 			continue
 		}
 		if check.Status == "fail" {

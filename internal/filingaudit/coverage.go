@@ -41,7 +41,7 @@ func ruleExecutions(rules []Rule, checks []Result) []RuleExecution {
 	for _, rule := range rules {
 		check := byRule[rule.ID]
 		state := "execution_failed"
-		hasProof := HasDirectQuote(check.Evidence) || sealFormatProof(check)
+		hasProof := HasDirectQuote(check.Evidence) || HasSealFormatProof(check)
 		switch {
 		case check.Status == "manual" &&
 			(!IsIncompleteRuleMessage(check.Message) || strings.HasPrefix(check.Message, invalidEvidenceMessage)):

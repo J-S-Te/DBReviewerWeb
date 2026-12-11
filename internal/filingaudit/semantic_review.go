@@ -1242,7 +1242,7 @@ func retainSemanticLocalChecks(docs []Document, unit Unit, results []Result) []R
 	for _, local := range Evaluate(docs, unit, time.Now()) {
 		_, hasModelDuties := merged[local.RuleID]
 		if local.Status == "fail" && hasAuditProof(local) ||
-			!hasModelDuties && (strictlyPrunable(local) || sealFormatProof(local) ||
+			!hasModelDuties && (strictlyPrunable(local) || HasSealFormatProof(local) ||
 				local.Status == "not_applicable" && hasAuditProof(local)) {
 			mergeSemanticResult(merged, local)
 		}
