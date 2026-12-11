@@ -6,6 +6,7 @@ import FilingReviewCitation from './FilingReviewCitation.vue'
 
 const props = defineProps<{
   groups: FilingTopologyGroup[]
+  scopeReason?: string
   canLocate: (evidence: FilingRuleEvidence) => boolean
   paragraph: (evidence: FilingRuleEvidence) => string | undefined
   selected: (evidence: FilingRuleEvidence) => boolean
@@ -13,6 +14,32 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ select: [evidence: FilingRuleEvidence] }>()
 const count = computed(() => props.groups.reduce((total, group) => total + group.rows.length, 0))
+const names = computed(() => props.groups.flatMap(({ rows }) =>
+  rows.filter(row => row.field === 'topology_asset_identity')))
+const matched = computed(() => [...new Set(names.value.filter(row => row.status === 'matched').map(row => row.subject))])
+const pendingNames = computed(() => [...new Set(names.value.filter(row => row.status === 'pending').map(row => row.subject))])
+const notes = computed(() => {
+  const namesOnly = /^(?:同图设备名称待核(?:待人工核验)?|拓扑图与报告 R02 的图文表述需核对[：:]设备名称[。.]请对照同图与报告正文确认[。.]?)$/u
+  const missingCount = /(?:暂无|缺少|未给出|无法确认).*(?:数量|台数)|(?:数量|台数).*(?:待核|缺证|不足|仍需核对)/u
+  const quantity = new Set(props.groups.flatMap(({ rows }) => rows
+    .filter(row => row.field === 'topology_asset_count' && row.status === 'pending')
+    .map(row => row.subject + ' · ' + row.message)))
+  const nameNotes: string[] = []
+  const other: string[] = []
+  for (const raw of props.scopeReason?.split('\n') ?? []) {
+    const line = raw.trim()
+    if (!line) continue
+    if (namesOnly.test(line)) {
+      // 有逐设备回执时直接列出对应设备，避免沿用没有说明对象的旧批次提示。
+      if (!pendingNames.value.length) nameNotes.push(line)
+    } else if (missingCount.test(line)) {
+      quantity.add(line)
+    } else {
+      other.push(line)
+    }
+  }
+  return { quantity: [...quantity], nameNotes, other }
+})
 const statuses = { matched: '已核对一致', different: '存在差异', pending: '待核实' } as const
 const fields: Record<string, string> = {
   topology_asset_identity: '设备名称',
@@ -22,6 +49,22 @@ const fields: Record<string, string> = {
 </script>
 
 <template>
+  <dl v-if="matched.length || pendingNames.length || notes.nameNotes.length || notes.quantity.length"
+    class="topology-overview">
+    <div v-if="matched.length">
+      <dt class="topology-overview-checked">已核对设备</dt>
+      <dd>{{ matched.join('、') }}</dd>
+    </div>
+    <div v-if="pendingNames.length || notes.nameNotes.length">
+      <dt>设备名称待核</dt>
+      <dd>{{ (pendingNames.length ? pendingNames : notes.nameNotes).join('、') }}</dd>
+    </div>
+    <div v-if="notes.quantity.length">
+      <dt>数量缺证</dt>
+      <dd>{{ notes.quantity.join('；') }}</dd>
+    </div>
+  </dl>
+  <p v-for="(note, index) in notes.other" :key="index">{{ note }}</p>
   <details v-if="count" class="review-topology-inventory">
     <summary>拓扑资产与 R02 对照 · {{ count }} 项</summary>
     <table aria-label="拓扑资产与报告 R02 对照">
@@ -63,6 +106,17 @@ const fields: Record<string, string> = {
 </template>
 
 <style scoped>
+.topology-overview { display: grid; gap: .3rem; margin: .4rem 0; font-size: .85rem; }
+.topology-overview > div {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: baseline;
+  column-gap: .55rem;
+}
+.topology-overview dt { color: #875400; font-weight: 600; }
+.topology-overview dt.topology-overview-checked { color: #167045; }
+.topology-overview dd { margin: 0; overflow-wrap: anywhere; }
+
 .review-topology-inventory {
   margin-block-start: .45rem;
   border: 1px solid #dbe7f3;

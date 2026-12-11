@@ -70,6 +70,7 @@ func buildAuditConclusions(coverage *Coverage, issues []Issue, checks []Result, 
 		return nil
 	}
 	// 发布前最后再结清一次：后续的规则执行缺口、窗口缺口可能晚于语义回执生成。
+	settleTerminalCoverage(coverage, checks, docs)
 	removeSemanticPassedFieldPlaceholders(coverage)
 	issues = suppressUnlocatedCoverage(coverage, issues, docs, objectEvidenceIndex{})
 	coverage.Quality = filterQualityPublicationFindings(coverage.Quality, coverage.Subchecks, docs, issues)

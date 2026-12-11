@@ -213,6 +213,7 @@ function conclusionCitations(finding: AuditConclusion) {
 const conclusionRiskGroups = computed(() => {
   const items = visibleConclusionGroups.value.flatMap(group => group.items.map(finding => ({
     finding, domainLabel: group.domainLabel, citations: conclusionCitations(finding),
+    topology: topologyAssignments.value.assigned.get(finding.id),
   })))
   return conclusionRiskOrder.flatMap(risk => {
     const matches = items.filter(item => conclusionRisk(item.finding) === risk)
@@ -1622,15 +1623,19 @@ onBeforeUnmount(() => {
                 常规待核（用章、历史累计） · {{ partition.items.length }} 项
               </summary>
               <ol v-if="!partition.routine || routinePendingOpen || searchTerms.length" class="review-conclusion-list">
-                <li v-for="{ finding, domainLabel, citations } in partition.items" :key="finding.id" class="review-conclusion"
+                <li v-for="{ finding, domainLabel, citations, topology } in partition.items" :key="finding.id" class="review-conclusion"
                   :data-audit-conclusion="finding.id" :data-audit-rule="finding.ruleIds[0] ?? finding.domain">
                   <header class="review-conclusion-title">
                     <span class="review-status" :data-status="risk.risk">
-                      {{ risk.risk === 'not_applicable' ? risk.label : auditConclusionLabels[risk.risk] }}
+                      {{ risk.risk === 'pending' && topology?.some(group => group.rows.some(row => row.status === 'matched'))
+                        ? '部分待核' : risk.risk === 'not_applicable' ? risk.label : auditConclusionLabels[risk.risk] }}
                     </span>
-                    <strong>{{ finding.title }}</strong>
+                    <strong>{{ topology ? '拓扑资产图文核验' : finding.title }}</strong>
                   </header>
-                  <p>{{ finding.reason }}</p>
+                  <FilingReviewTopologyInventory v-if="topology" :groups="topology" :scope-reason="finding.reason"
+                    :can-locate="canLocateConclusionEvidence" :paragraph="citationParagraph"
+                    :selected="isSelectedTopologyEvidence" :unavailable="!target" @select="selectTopologyEvidence" />
+                  <p v-else>{{ finding.reason }}</p>
                   <p v-if="finding.conflict" class="review-conclusion-conflict">结论冲突：{{ finding.conflict }}</p>
                   <p class="review-conclusion-meta muted">
                     {{ [domainLabel, finding.change && conclusionChangeLabels[finding.change],
@@ -1648,10 +1653,6 @@ onBeforeUnmount(() => {
                         @select="selectEvidence(finding.ruleIds[0] ?? '', index, $event, finding.id, reviewRange, true)" />
                     </li>
                   </ul>
-                  <FilingReviewTopologyInventory v-if="topologyAssignments.assigned.has(finding.id)"
-                    :groups="topologyAssignments.assigned.get(finding.id) ?? []" :can-locate="canLocateConclusionEvidence"
-                    :paragraph="citationParagraph" :selected="isSelectedTopologyEvidence" :unavailable="!target"
-                    @select="selectTopologyEvidence" />
                   <div v-if="conclusionReviewPage?.ids.has(finding.id) || conclusionReviews[finding.id]"
                     class="review-conclusion-review" aria-label="人工复核">
                     <span class="review-human-status" :data-decision="conclusionReviews[finding.id]?.decision"
