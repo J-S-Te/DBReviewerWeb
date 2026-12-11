@@ -51,7 +51,8 @@ func bindSemanticGapAnchor(coverage *Coverage, doc Document, job semanticJob,
 	for _, source := range job.sources {
 		ref := source.Ref
 		if ref.materialKey() != doc.materialKey() || !hasPhysicalReviewLocation(ref) ||
-			!semanticTargetSource(spec, source, job.sources) {
+			!semanticTargetSource(spec, source, job.sources) ||
+			spec.CheckpointID == filingReportDataPair && semanticReportHeading(source.Prompt.Text) != "" {
 			continue
 		}
 		if source.Prompt.Metadata.SubsectionCode == spec.ReportCheck {

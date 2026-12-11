@@ -112,6 +112,8 @@ func semanticCrossSectionSource(spec checkpointRegistration, src preparedSource)
 	switch spec.CheckpointID {
 	case filingBusinessSummaryCheckpoint:
 		return semanticBusinessSummarySource(src)
+	case filingReportDataPair:
+		return meta.SectionCode == "R02" && len(carriedPairCloudDeployment(text)) != 0
 	case dataCallFlowField:
 		return meta.SectionCode == "R04" && (meta.SubsectionCode == "R04-06" ||
 			containsOne(text, []string{"流转", "交换", "共享", "交互", "调用", "调取"}))

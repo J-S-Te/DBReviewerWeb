@@ -38,11 +38,12 @@ type certificateVisionReceipt struct {
 }
 
 type targetVisionJob struct {
-	doc          Document
-	image        Image
-	sources      []preparedSource
-	expected     [3]string
-	textEvidence []Evidence
+	doc           Document
+	image         Image
+	sources       []preparedSource
+	expected      [3]string
+	textEvidence  []Evidence
+	cloudExpected []cloudCertificateExpected
 }
 
 type topologyVisionReceipt struct {
@@ -191,15 +192,15 @@ func prepareTargetVisionJob(doc Document, image Image, sources []preparedSource)
 		(image.CertificateTechnology != "cloud" && image.CertificateTechnology != "bigdata") {
 		return job, false
 	}
-	fields, evidence, applicable := targetCertificateFields(doc, image)
-	job.expected, job.textEvidence = fields, evidence
+	fields, evidence, platforms, applicable := targetCertificateFields(doc, image)
+	job.expected, job.textEvidence, job.cloudExpected = fields, evidence, platforms
 	return job, applicable
 }
 
-// targetCertificateFields 用途 从图像所在同一物理表四的云服务客户实填值生成比对输入。
+// targetCertificateFields 用途 从图像所属物理表四的实际证明栏生成比对输入。
 // 参数 doc、image 为备案原件及与证明栏绑定的图片。
-// 返回值 名称、等级、编号及对应原文，第三项表示图片属于可审核的证明栏。
-func targetCertificateFields(doc Document, image Image) ([3]string, []Evidence, bool) {
+// 返回值 单一平台三项实填及出处、多平台待核实填，以及图片是否属于可审核的证明栏。
+func targetCertificateFields(doc Document, image Image) ([3]string, []Evidence, []cloudCertificateExpected, bool) {
 	var fields [3]string
 	placement, _, _ := strings.Cut(image.Location, " · ")
 	photo := slices.IndexFunc(doc.Lines, func(line Line) bool {
@@ -212,13 +213,13 @@ func targetCertificateFields(doc Document, image Image) ([3]string, []Evidence, 
 		})
 	}
 	if photo < 0 {
-		return fields, nil, false
+		return fields, nil, nil, false
 	}
 	imageLine := doc.Lines[photo]
 	heading := slices.IndexFunc(doc.Lines, func(line Line) bool { return line.Location == imageLine.CertificateSlot })
 	if imageLine.CertificateSlot != "" &&
 		(heading < 0 || !sameWordTableRow(doc.Lines[heading].Structure, imageLine.Structure)) {
-		return fields, nil, false
+		return fields, nil, nil, false
 	}
 	physicalTable := 0
 	if imageLine.Structure != nil {
@@ -229,12 +230,21 @@ func targetCertificateFields(doc Document, image Image) ([3]string, []Evidence, 
 	for _, table := range filingSubcheckTables(doc, 4) {
 		if table.table.page+1 == physicalTable {
 			if image.CertificateTechnology == "bigdata" {
-				return compareBigdataFormCells(doc, table.rows)
+				fields, refs, applicable := compareBigdataFormCells(doc, table.rows)
+				return fields, refs, nil, applicable
 			}
-			return compareCloudFormCells(doc, table.rows)
+			proofLine := photo
+			if heading >= 0 {
+				proofLine = heading
+			}
+			platforms, applicable := compareCloudFormCells(doc, cloudCertificateSourceRows(table.rows, proofLine))
+			if len(platforms) == 1 {
+				return platforms[0].fields, platforms[0].evidence, nil, applicable
+			}
+			return fields, nil, platforms, applicable
 		}
 	}
-	return fields, nil, false
+	return fields, nil, nil, false
 }
 
 // compareBigdataFormCells 用途 按大数据应用/资源分支读取表四平台名称、等级和备案编号。
@@ -270,44 +280,7 @@ func compareBigdataFormCells(doc Document, rows []*filingFormRow) ([3]string, []
 	if fields[1] == "" || fields[2] == "" {
 		return fields, nil, true
 	}
-	return fields, cloudCertificateTextEvidence(doc, refs, rawNumber), true
-}
-
-// compareCloudFormCells 用途 按实际已选云服务客户分支读取单格和合并格实填。
-// 参数 doc、rows 为同一备案表和图像所在物理表四的行。
-// 返回值 可比对的实填与出处，另返回当前表四是否仍须读取证明图。
-func compareCloudFormCells(doc Document, rows []*filingFormRow) ([3]string, []Evidence, bool) {
-	var fields [3]string
-	var refs []Evidence
-	roles := filingBranchCommonFields["cloud"][0]
-	choice := branchSelectedOptions(branchFieldInput(doc, rows, roles.labels).text, roles.options)
-	adoption := branchFieldInput(doc, rows, filingBranchTechnology[0].labels)
-	if adoption.known && technologyChoice(adoption.text) == "no" ||
-		slices.Contains(choice, "云服务商") && !slices.Contains(choice, "云服务客户") {
-		return fields, nil, false
-	}
-	for index, field := range filingBranchRoleFields[1].fields[1:4] {
-		input := branchFieldInput(doc, rows, field.labels)
-		if !input.known {
-			input = filingCompositeTechnologyInput(doc, rows, field.key)
-		}
-		fields[index] = strings.TrimSpace(input.text)
-		if !input.known || !branchActualValue(fields[index]) || len(input.evidence) == 0 {
-			return fields, nil, true
-		}
-		for _, ref := range input.evidence {
-			if ref.Quote != "" && !slices.Contains(refs, ref) {
-				refs = append(refs, ref)
-			}
-		}
-	}
-	fields[1] = levelValue(fields[1])
-	rawNumber := cloudFormCertificateNumber(fields[2])
-	fields[2] = normalizedCertificateNumber(rawNumber)
-	if fields[1] == "" || fields[2] == "" {
-		return fields, nil, true
-	}
-	return fields, cloudCertificateTextEvidence(doc, refs, rawNumber), true
+	return fields, cloudCertificateTextEvidence(doc, refs, []string{rawNumber}), true
 }
 
 // cloudFormCertificateNumber 用途 去掉云服务客户实填编号外围的 Word 填写横线。
@@ -323,9 +296,9 @@ func cloudFormCertificateNumber(text string) string {
 }
 
 // cloudCertificateTextEvidence 用途 在生成有长度上限的摘录前先从原段落遮盖完整号码。
-// 参数 doc、refs、number 为原件、已核对字段的原段落出处和仅供本次遮盖的完整编号。
+// 参数 doc、refs、numbers 为原件、已核对字段的原段落出处和仅供本次遮盖的完整编号。
 // 返回值 同一位置的脱敏证据，原件文字仍由 doc 保留。
-func cloudCertificateTextEvidence(doc Document, refs []Evidence, number string) []Evidence {
+func cloudCertificateTextEvidence(doc Document, refs []Evidence, numbers []string) []Evidence {
 	lines := make(map[string]string, len(refs))
 	for _, ref := range refs {
 		lines[ref.Location] = ""
@@ -336,7 +309,7 @@ func cloudCertificateTextEvidence(doc Document, refs []Evidence, number string) 
 		}
 	}
 	for i, ref := range refs {
-		refs[i].Quote = evidenceQuote(maskKnownPlatformNumbers(lines[ref.Location], []string{number}))
+		refs[i].Quote = evidenceQuote(maskKnownPlatformNumbers(lines[ref.Location], numbers))
 	}
 	return refs
 }
@@ -502,11 +475,29 @@ func verifyCertificateVision(job targetVisionJob, raw []byte) AuditSubcheck {
 	if slices.Contains(actual[:], "") {
 		return AuditSubcheck{}
 	}
+	expected, refs, assignment := expectedCertificateObservation(job, actual)
 	quote := "图中平台名称：" + seenName + "；保护等级：" + seenLevel + "；备案编号已脱敏"
-	quote = maskKnownPlatformNumbers(quote, []string{seenNumber, actual[2], job.expected[2]})
-	expected := [3]string{comparable(job.expected[0]), job.expected[1], normalizedCertificateNumber(job.expected[2])}
+	quote = maskKnownPlatformNumbers(quote, []string{seenNumber, actual[2], expected[2]})
+	key, title := "cloud_certificate_content", "云平台备案证明内容"
+	if job.image.CertificateTechnology == "bigdata" {
+		key, title = "bigdata_certificate_content", "大数据平台备案证明内容"
+	}
+	out := compareCertificateVisionFields(job, key, title, quote, actual, expected, refs)
+	out.certificateReading = usageDigest([]byte(strings.Join(actual[:], "\x00")))
+	if job.image.CertificateTechnology == "cloud" {
+		out.cloudProof = assignment
+	}
+	return out
+}
+
+// compareCertificateVisionFields 用途 发布已定位的单个平台三项比较结果。
+// 参数 job、key、title、quote、actual、expected、refs 为图像、检查点、图像引文和独立比对值及出处。
+// 返回值 含真实图像位置及相应实填证据的核验回执。
+func compareCertificateVisionFields(job targetVisionJob, key, title, quote string,
+	actual, expected [3]string, refs []Evidence,
+) AuditSubcheck {
 	var differences []string
-	canCompare := len(job.textEvidence) != 0 && !slices.Contains(expected[:], "")
+	canCompare := len(refs) != 0 && !slices.Contains(expected[:], "")
 	if canCompare {
 		for i, field := range []string{"平台名称", "保护等级", "备案编号"} {
 			if actual[i] != expected[i] {
@@ -514,52 +505,51 @@ func verifyCertificateVision(job targetVisionJob, raw []byte) AuditSubcheck {
 			}
 		}
 	}
-	key, title := "cloud_certificate_content", "云平台备案证明内容"
-	if job.image.CertificateTechnology == "bigdata" {
-		key, title = "bigdata_certificate_content", "大数据平台备案证明内容"
-	}
-	textEvidence := job.textEvidence
-	if slices.Equal(differences, []string{"平台名称"}) {
-		nameEvidence := slices.DeleteFunc(slices.Clone(textEvidence), func(ref Evidence) bool {
-			return !strings.Contains(comparable(ref.Quote), expected[0])
-		})
-		// 先给出平台名称实填，再附独立的佐证，不让同格首段顶替名称。
-		if len(nameEvidence) > 0 {
-			otherEvidence := slices.DeleteFunc(slices.Clone(textEvidence), func(ref Evidence) bool {
-				return !containsOne(ref.Quote, []string{platformNumberMask, "平台安全等级", "平台保护等级"}) ||
-					slices.ContainsFunc(nameEvidence, func(name Evidence) bool {
-						return ref.Location == name.Location
-					})
-			})
-			textEvidence = append(nameEvidence, otherEvidence...)
-		} else {
-			textEvidence = nil
-		}
+	nameOnly := slices.Equal(differences, []string{"平台名称"})
+	if nameOnly {
+		refs = certificateNameEvidence(refs, expected[0])
 	}
 	out := targetImageReceipt(job, key, title, quote,
 		"证明图中的平台名称、保护等级和备案编号与表四实填一致。",
-		"证明图与表四实填不一致的项目："+strings.Join(differences, "、")+"。", differences, textEvidence)
-	out.certificateReading = usageDigest([]byte(strings.Join(actual[:], "\x00")))
+		"证明图与表四实填不一致的项目："+strings.Join(differences, "、")+"。", differences, refs)
 	if !canCompare {
-		out.Status = "insufficient_evidence"
-		out.Message = "已读取云平台备案证明图片，表四的平台名称、保护等级或备案编号无法完成比对，请核对实填。"
-		out.finding = reviewFinding{Kind: "pending", Source: "local_rules", Field: out.Key,
-			CheckKey: out.Key, Text: out.Message, Evidence: out.Evidence}
-		return out
+		message := "已读取云平台备案证明图片，表四的平台名称、保护等级或备案编号无法完成比对，请核对实填。"
+		if len(job.cloudExpected) > 1 {
+			message = "已读取云平台备案证明图片，但无法唯一对应表四所填平台，请核对原件。"
+		}
+		return pendingCloudCertificate(out, message, out.Evidence)
 	}
-	if slices.Equal(differences, []string{"平台名称"}) {
+	if nameOnly {
 		switch {
 		case singleMissingNameRune(actual[0], expected[0]):
-			out.Message = "备案编号和保护等级与表四一致，图片中的平台名称疑有单字漏读，请查验原图上的平台全称。"
-		case len(textEvidence) == 0 || similarCertificateName(actual[0], expected[0]):
-			out.Message = "备案编号和保护等级与表四一致，图片转录的平台名称有差异，请对照原图核实平台全称。"
-		default:
-			return out
+			return pendingCloudCertificate(out, "备案编号和保护等级与表四一致，图片中的平台名称疑有单字漏读，请查验原图上的平台全称。", out.Evidence)
+		case len(refs) == 0 || similarCertificateName(actual[0], expected[0]):
+			return pendingCloudCertificate(out, "备案编号和保护等级与表四一致，图片转录的平台名称有差异，请对照原图核实平台全称。", out.Evidence)
 		}
-		out.Status = "insufficient_evidence"
-		out.finding.Kind, out.finding.Text = "pending", out.Message
 	}
 	return out
+}
+
+// certificateNameEvidence 用途 在唯一差异为名称时优先展示可读的名称实填所在原段落。
+// 参数 textEvidence、name 为原始出处列表及归一后的实填名称。
+// 返回值 名称原段与独立佐证，找不到实际名称原文时为空。
+func certificateNameEvidence(textEvidence []Evidence, name string) []Evidence {
+	nameEvidence := slices.DeleteFunc(slices.Clone(textEvidence), func(ref Evidence) bool {
+		return !strings.Contains(comparable(ref.Quote), name)
+	})
+	// 先给出平台名称实填，再附独立的佐证，不让同格首段顶替名称。
+	if len(nameEvidence) > 0 {
+		otherEvidence := slices.DeleteFunc(slices.Clone(textEvidence), func(ref Evidence) bool {
+			return !containsOne(ref.Quote, []string{platformNumberMask, "平台安全等级", "平台保护等级"}) ||
+				slices.ContainsFunc(nameEvidence, func(name Evidence) bool {
+					return ref.Location == name.Location
+				})
+		})
+		textEvidence = append(nameEvidence, otherEvidence...)
+	} else {
+		textEvidence = nil
+	}
+	return textEvidence
 }
 
 // similarCertificateName 用途 保留编号和等级一致时疑似图中文字转录偏差的候选。

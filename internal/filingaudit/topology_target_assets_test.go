@@ -71,3 +71,70 @@ func TestTargetTopologyLocatesSeatEquipmentFromActualR02(t *testing.T) {
 		t.Fatal("正文多个同名设备不能自动关联到其中一个")
 	}
 }
+
+// TestTargetTopologyLocatesCompleteDeviceNames 用途 核对正文并列设备名及相邻的设备边界。
+// 参数 t 为同报告中设备正文及视觉回执的测试上下文。
+// 返回值 无。完整字面被别名挤掉或误认不同设备时失败。
+func TestTargetTopologyLocatesCompleteDeviceNames(t *testing.T) {
+	for _, tc := range []struct {
+		name, label, first, second, want string
+	}{
+		{"完整字面优先", "防火墙", "业务区设有边界防火墙", "部署了Nginx和防火墙", "第 9 段"},
+		{"同级多处仍待核", "防火墙", "业务区设置了防火墙", "部署了Nginx与防火墙", ""},
+		{"同段精确片段", "防火墙", "部署了云防火墙，另部署了Nginx和防火墙", "", "第 8 段"},
+		{"较长前缀", "防火墙", "部署了Nginx和云防火墙", "", ""},
+		{"较长后缀", "防火墙", "部署了Nginx和防火墙管理平台", "", ""},
+		{"较长编号", "边界防火墙01", "部署了边界防火墙010和堡垒机", "", ""},
+		{"括号编号", "防火墙", "部署了防火墙（01）", "", ""},
+		{"括号数量", "防火墙", "部署了防火墙（2台）", "", "第 8 段"},
+		{"明确不同编号", "边界防火墙01", "部署了边界防火墙02和堡垒机", "", ""},
+		{"型号前缀", "FW01", "部署了备用-FW01", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc, image := topologyRefocusInput()
+			job := targetVisionJob{doc: doc, image: image, sources: []preparedSource{
+				{Prompt: promptSource{ID: "R02-08", Text: tc.first}, Ref: doc.evidenceAt("第 8 段", tc.first)},
+				{Prompt: promptSource{ID: "R02-09", Text: tc.second}, Ref: doc.evidenceAt("第 9 段", tc.second)},
+			}}
+			got := targetTopologyAssets(job, []topologyVisionAsset{{DiagramName: tc.label, DiagramQuote: tc.label}})
+			if tc.want == "" {
+				if len(got) != 1 || got[0].Status != "insufficient_evidence" {
+					t.Fatalf("设备名或位置不唯一，请保留待核，实际结果 %+v", got)
+				}
+				return
+			}
+			if len(got) != 1 || got[0].Status != "checked" || len(got[0].Evidence) != 2 ||
+				got[0].Evidence[1].Location != tc.want || got[0].Evidence[1].Quote != tc.label {
+				t.Fatalf("应核对到 %s 的完整设备名 %q，实际结果 %+v", tc.want, tc.label, got)
+			}
+		})
+	}
+}
+
+// TestTargetTopologyRejectsTruncatedOrDifferentNumberedNames 用途 拒绝将被截短名称和不同编号当成同名设备。
+// 参数 t 为带模型原文引用的图文设备测试上下文。
+// 返回值 无。引用中的名称截断或设备编号不同时匹配成功会失败。
+func TestTargetTopologyRejectsTruncatedOrDifferentNumberedNames(t *testing.T) {
+	for _, tc := range []struct{ diagram, reported, text, quote string }{
+		{"防火墙", "防火墙", "部署了防火墙管理平台", "防火墙"},
+		{"应用服务器-01", "应用服务器-02", "业务区部署了应用服务器-02", "应用服务器-02"},
+	} {
+		job := topologyReceiptFixture(tc.text)
+		got := targetTopologyAssets(job, []topologyVisionAsset{{DiagramName: tc.diagram, DiagramQuote: tc.diagram,
+			ReportName: tc.reported, Report: aiCitation{SourceID: job.sources[0].Prompt.ID, Quote: tc.quote}}})
+		if len(got) != 1 || got[0].Status != "insufficient_evidence" {
+			t.Errorf("设备 %q 和正文 %q 应保留待核，实际结果 %+v", tc.diagram, tc.text, got)
+		}
+	}
+}
+
+// TestTargetTopologyRejectsTruncatedDiagramName 用途 拒绝将图上更长标签的子串作为单独设备。
+// 参数 t 为包含视觉原句和同一报告正文的测试上下文。
+// 返回值 无。图上实际标签被截断时仍通过会失败。
+func TestTargetTopologyRejectsTruncatedDiagramName(t *testing.T) {
+	job := topologyReceiptFixture("业务区部署了防火墙")
+	got := targetTopologyAssets(job, []topologyVisionAsset{{DiagramName: "防火墙", DiagramQuote: "云防火墙"}})
+	if slices.ContainsFunc(got, func(check AuditSubcheck) bool { return check.Status == "checked" }) {
+		t.Fatal("图上只有更长的设备标签时，子串不能成为已读到的独立设备")
+	}
+}

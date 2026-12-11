@@ -65,7 +65,7 @@ func semanticQuoteSpanWith(text, quote string, normalize func(string) string) (s
 // 返回值 可定位的已核回执；专用字段证据不足时仍待核。
 func compactSemanticPass(spec checkpointRegistration, job semanticJob, index map[string]preparedSource) Result {
 	item := aiItem{RuleID: spec.RuleID, CheckKey: spec.CheckpointID, Status: "pass"}
-	if pairedSemanticBusinessSummary(spec, job) {
+	if pairedSemanticBusinessSummary(spec, job) || spec.CheckpointID == filingReportDataPair {
 		// 通过码只表示模型自报通过，双边联读须提供实际引用。
 		return semanticJudgment(spec, item, job, index)
 	}

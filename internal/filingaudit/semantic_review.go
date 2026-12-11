@@ -921,6 +921,9 @@ func semanticJobReceipts(job semanticJob, reply semanticReply) []semanticReceipt
 				result, exists = proven, true
 			}
 		}
+		if job.compact && spec.CheckpointID == filingReportDataPair && result.Status == "manual" {
+			result, exists = carriedDataPairPending(job, result), true
+		}
 		receipts = append(receipts, semanticReceipt{spec, result, !exists})
 	}
 	return receipts

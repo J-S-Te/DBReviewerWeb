@@ -640,15 +640,19 @@ func semanticJudgment(spec checkpointRegistration, item aiItem, job semanticJob,
 	}
 	causalPass := job.compact && item.Status == "pass" && checkpointEvidenceKinds[spec.CheckpointID] == "causal"
 	if causalPass {
-		if item.Causal == nil && len(item.Evidence) > 0 {
-			if evidence := recoverLocalCausalReceipt(spec, job, item.Evidence, index); len(evidence) != 0 {
-				return Result{RuleID: spec.RuleID, CheckKeys: []string{spec.CheckpointID},
-					Status: "pass", Message: "已核对报告原文所载侵害客体、程度和具体后果", Evidence: evidence}
-			}
-		}
 		roles, valid := causalEvidenceFor(spec, job, item, index)
 		if !valid {
-			return manual
+			citations := item.Evidence
+			if item.Causal != nil {
+				citations = []aiCitation{item.Causal.Subject, item.Causal.Degree, item.Causal.Consequence}
+			}
+			if len(citations) > 0 {
+				if evidence := recoverLocalCausalReceipt(spec, job, citations, index); len(evidence) != 0 {
+					return Result{RuleID: spec.RuleID, CheckKeys: []string{spec.CheckpointID},
+						Status: "pass", Message: "已核对报告原文所载侵害客体、程度和具体后果", Evidence: evidence}
+				}
+			}
+			return causalManualMatrixEvidence(spec, job, manual)
 		}
 		item.Evidence = roles
 	}
@@ -658,6 +662,17 @@ func semanticJudgment(spec checkpointRegistration, item aiItem, job semanticJob,
 	if job.compact && item.Status == "pass" && pairedSemanticBusinessSummary(spec, job) &&
 		!completeBusinessSummaryCitations(item.Evidence, index) {
 		return manual
+	}
+	if job.compact && spec.CheckpointID == filingReportDataPair && item.Status == "pass" {
+		hasR04 := slices.ContainsFunc(item.Evidence, func(citation aiCitation) bool {
+			src := index[citation.SourceID]
+			meta := src.Prompt.Metadata
+			return meta != nil && meta.DocType == report && meta.SectionCode == "R04" &&
+				semanticReportHeading(src.Prompt.Text) == ""
+		})
+		if !hasR04 {
+			return manual
+		}
 	}
 	if !causalPass && item.Status != "manual" && spec.ReportCheck != "" {
 		citations := slices.Clone(item.Evidence)

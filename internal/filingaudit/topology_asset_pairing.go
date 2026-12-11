@@ -232,7 +232,7 @@ func verifyTopologyAssetName(finding reviewFinding, refs []Evidence) reviewFindi
 		if len(paired) == 2 {
 			finding.Kind, finding.Source, finding.Evidence = "checked", "local_rules", paired
 			relation := "一致"
-			if targetAssetNameKey(imageName) != targetAssetNameKey(textName) {
+			if !targetAssetNamesMatch(imageName, textName) {
 				finding.Kind, relation = "defect", "不一致"
 			} else if strings.TrimSpace(imageName) != strings.TrimSpace(textName) {
 				relation = "按同义词归一后一致"

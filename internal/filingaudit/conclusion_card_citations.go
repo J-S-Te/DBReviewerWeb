@@ -1,6 +1,9 @@
 package filingaudit
 
-import "slices"
+import (
+	"slices"
+	"strings"
+)
 
 const maxConclusionCardCitations = 4
 
@@ -40,8 +43,9 @@ func buildConclusionCitationPreview(item AuditConclusion, source conclusionSourc
 		candidates = append(candidates, conclusionCardCitation{ref.Evidence, i, true,
 			hasPlaceholderSourceLocation(ref.Evidence)})
 	}
-	if len(candidates) <= maxConclusionCardCitations {
-		return nil
+	if item.CheckKey == "filing_table_6_count" {
+		// 张数依据优先展示表六标题和表一计数栏，完整底稿仍保留每张实填格。
+		return tableSixCountCitationPreview(item, candidates)
 	}
 	keepEvidence := make([]bool, len(item.Evidence))
 	keepReviews := make([]bool, len(item.ReviewLocations))
@@ -127,4 +131,40 @@ func keepConclusionCitations[T any](refs []T, keep []bool) []T {
 		}
 	}
 	return result
+}
+
+// tableSixCountCitationPreview 用途 让表六张数卡优先展示计数依据，避免把逐张明细折叠进卡片。
+// 参数 item、candidates 为带完整原件的发布卡和可定位的候选。
+// 返回值 优先选中表六题签和表一数量字段的卡片预览。
+func tableSixCountCitationPreview(item AuditConclusion, candidates []conclusionCardCitation) *AuditConclusionCitationPreview {
+	preview := &AuditConclusionCitationPreview{}
+	var caption, count, location *conclusionCardCitation
+	for i := range candidates {
+		candidate := &candidates[i]
+		ref := candidate.ref
+		word := comparable(ref.Quote + ref.PreviewText)
+		switch {
+		case caption == nil && (filingTableNumber(word) == 6 || strings.HasPrefix(word, "表六")):
+			caption = candidate
+		case count == nil && containsOne(word, []string{"本次备案定级对象数量", "本次备案定级对象数", "定级对象总数"}):
+			count = candidate
+		}
+		if location == nil && candidate.position {
+			location = candidate
+		}
+	}
+	if caption == nil && count == nil {
+		caption = location
+	}
+	for _, candidate := range []*conclusionCardCitation{count, caption} {
+		if candidate == nil {
+			continue
+		}
+		if candidate.review {
+			preview.ReviewLocations = append(preview.ReviewLocations, item.ReviewLocations[candidate.index])
+		} else {
+			preview.Evidence = append(preview.Evidence, candidate.ref)
+		}
+	}
+	return preview
 }
