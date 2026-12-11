@@ -152,6 +152,7 @@ func TestAssetAndRouteFallback(t *testing.T) {
 		{"/audit", "no-cache", 200},
 		{"/flow", "no-cache", 200},
 		{"/tag-catalog", "no-cache", 200},
+		{"/screen-watermark", "no-cache", 200},
 		{"/archives/units/abc", "no-cache", 200}, {"/archives/systems/abc", "no-cache", 200},
 		{"/archives/directory?tab=institutions", "no-cache", 200},
 		{"/archives/directory/unknown", "no-store", 404},

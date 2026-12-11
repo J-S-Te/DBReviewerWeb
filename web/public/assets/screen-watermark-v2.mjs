@@ -3,13 +3,15 @@ const height = 154
 const modalStyleId = 'screen-watermark-style'
 const imageProperty = '--screen-watermark-image'
 const dialogProperty = '--screen-watermark-dialog'
+const defaultTitle = '仅供内部使用'
+const titleChangedEvent = 'grade-business-watermark-changed'
 
 /**
  * 用途 把当前账号绘制成可重复平铺的小 PNG，沿用现有 CSP 的 data: 图片规则。
- * 参数 doc 为当前页面文档，account 为已验证账号的显示标识。
+ * 参数 doc 为当前页面文档，title 为第一行文案，account 为已验证账号的显示标识。
  * 返回值 PNG data URL，Canvas 不可用时返回空字符串。
  */
-function drawTile(doc, account) {
+function drawTile(doc, title, account) {
   const scale = Math.min(doc.defaultView?.devicePixelRatio || 1, 2)
   const tile = doc.createElement('canvas')
   tile.width = Math.round(width * scale)
@@ -25,7 +27,7 @@ function drawTile(doc, account) {
   ctx.fillStyle = 'rgba(35, 67, 102, 0.22)'
   const font = '-apple-system, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif'
   ctx.font = '600 16px ' + font
-  ctx.fillText('仅供内部使用', 0, -11)
+  ctx.fillText(title, 0, -11, width - 40)
   ctx.font = '500 13px ' + font
   ctx.fillText('账号 ' + account, 0, 11, width - 40)
   return tile.toDataURL('image/png')
@@ -40,6 +42,8 @@ export function createScreenWatermark(doc = document) {
   const view = doc.defaultView
   let layer
   let account = ''
+  let title = defaultTitle
+  let settingsRequest
   let backgroundImage = ''
   let repairFrame
 
@@ -82,35 +86,29 @@ export function createScreenWatermark(doc = document) {
     if (repairFrame !== undefined) view.cancelAnimationFrame(repairFrame)
     repairFrame = undefined
     doc.removeEventListener('fullscreenchange', placeLayer)
+    view?.removeEventListener?.(titleChangedEvent, applySavedTitle)
+    settingsRequest?.abort()
+    settingsRequest = undefined
     doc.documentElement.style.removeProperty(imageProperty)
     doc.documentElement.style.removeProperty(dialogProperty)
     layer?.remove()
     layer = undefined
     account = ''
+    title = defaultTitle
     backgroundImage = ''
   }
 
   /**
-   * 用途 仅在账号变化时重画瓦片，账号为空时彻底清除水印。
-   * 参数 actor 为当前已验证的账号，空值表示当前没有账号。
+   * 用途 把当前文案和会话账号绘制成一块水印并挂载。
+   * 参数 无，读取覆盖层持有的文案与账号。
    * 返回值 无。
    */
-  function update(actor) {
-    const name = typeof actor?.name === 'string' ? actor.name.trim().replace(/\s+/gu, ' ') : ''
-    const suffix = typeof actor?.id === 'string' ? actor.id.slice(-8).toUpperCase() : ''
-    const next = name || suffix
-    if (next === account) return
-    if (!next) {
-      destroy()
-      return
-    }
-
-    const tile = drawTile(doc, next)
+  function render() {
+    const tile = drawTile(doc, title, account)
     if (!tile) {
       destroy()
       return
     }
-    account = next
     backgroundImage = 'url("' + tile + '")'
     doc.documentElement.style.setProperty(imageProperty, backgroundImage)
     doc.documentElement.style.setProperty(dialogProperty, '""')
@@ -128,6 +126,67 @@ export function createScreenWatermark(doc = document) {
       }
     }
     placeLayer()
+  }
+
+  /**
+   * 用途 修改第一行后重绘水印，保持账号从当前认证会话取得。
+   * 参数 text 为后台提供的水印文案。
+   * 返回值 无。
+   */
+  function applyTitle(text) {
+    if (!account || typeof text !== 'string' || !text || text === title) return
+    title = text
+    render()
+  }
+
+  /**
+   * 用途 应用本页刚保存的文案，并防止较早的读取覆盖它。
+   * 参数 event 为设置页保存成功后发送的文案变更事件。
+   * 返回值 无。
+   */
+  function applySavedTitle(event) {
+    settingsRequest?.abort()
+    applyTitle(event.detail)
+  }
+
+  /**
+   * 用途 首次登录时后台读取文案，加载期间保留默认水印。
+   * 参数 无。
+   * 返回值 文案加载任务，失败时保留默认文案并记录错误。
+   */
+  async function loadTitle() {
+    const request = new AbortController()
+    settingsRequest = request
+    try {
+      const response = await view.fetch('/api/v1/screen-watermark', { signal: request.signal })
+      if (!response.ok) throw new Error('HTTP ' + response.status)
+      const settings = await response.json()
+      if (!request.signal.aborted) applyTitle(settings.text)
+    } catch (error) {
+      if (!request.signal.aborted) console.warn('读取屏幕水印文案失败', error)
+    }
+  }
+
+  /**
+   * 用途 登录后显示账号，退出时清除瓦片、请求与事件监听。
+   * 参数 actor 为当前已验证的账号，空值表示当前没有账号。
+   * 返回值 无。
+   */
+  function update(actor) {
+    const name = typeof actor?.name === 'string' ? actor.name.trim().replace(/\s+/gu, ' ') : ''
+    const suffix = typeof actor?.id === 'string' ? actor.id.slice(-8).toUpperCase() : ''
+    const next = name || suffix
+    if (next === account) return
+    if (!next) {
+      destroy()
+      return
+    }
+    account = next
+    render()
+    if (account && view?.fetch && !settingsRequest) {
+      view.addEventListener(titleChangedEvent, applySavedTitle)
+      void loadTitle()
+    }
   }
 
   return { update, destroy }

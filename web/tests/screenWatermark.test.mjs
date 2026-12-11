@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { createScreenWatermark } from '../public/assets/screen-watermark-v1.mjs'
+import { createScreenWatermark } from '../public/assets/screen-watermark-v2.mjs'
 
 /**
  * 用途 提供可检查的 Canvas 与 DOM 替身，记录实际水印文字和挂载状态。
@@ -108,4 +108,24 @@ test('全屏进入和退出保持同一块水印，清理时撤销监听', () =>
   assert.equal(tiles.length, 1)
   watermark.destroy()
   assert.equal(listeners.size, 0)
+})
+
+test('共享水印异步读取后台文案，修改第一行时保留当前账号', async () => {
+  const { doc, tiles } = fixture()
+  const events = new Map()
+  doc.defaultView.addEventListener = (type, listener) => events.set(type, listener)
+  doc.defaultView.removeEventListener = type => events.delete(type)
+  doc.defaultView.fetch = async path => {
+    assert.equal(path, '/api/v1/screen-watermark')
+    return { ok: true, json: async () => ({ text: '仅供备案审核' }) }
+  }
+  const watermark = createScreenWatermark(doc)
+  watermark.update({ name: 'A021' })
+  assert.deepEqual(tiles[0].text, ['仅供内部使用', '账号 A021'])
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(tiles.at(-1).text, ['仅供备案审核', '账号 A021'])
+  events.get('grade-business-watermark-changed')({ detail: '内部审核 <文本>' })
+  assert.deepEqual(tiles.at(-1).text, ['内部审核 <文本>', '账号 A021'])
+  watermark.destroy()
+  assert.equal(events.size, 0)
 })

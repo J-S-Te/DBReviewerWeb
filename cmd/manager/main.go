@@ -535,6 +535,7 @@ func routes(cfg settings, pool *pgxpool.Pool, records *cases.Service,
 	workflowreminders.Register(mux, pool)
 	app.RegisterWorkbenchOverview(mux, pool, cfg.reviewWindows)
 	app.RegisterWorkdayCalendar(mux, pool, cfg.operator)
+	app.RegisterScreenWatermark(mux, pool)
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) { ready(w, r, pool) })
 	app.RegisterAIReview(mux, os.DirFS(filepath.Join(cfg.assets, "review")))
 	mux.Handle("/", pages)
