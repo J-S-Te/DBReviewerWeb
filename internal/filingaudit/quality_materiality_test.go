@@ -194,3 +194,79 @@ func TestQualityPublishesLocatedWireFindings(t *testing.T) {
 		t.Errorf("实质质量意见未发布：%+v", want)
 	}
 }
+
+// TestQualityPublishesEllipticalFactConflict 用途 验证同一原件段落内的省略引文可回查和发布。
+// 参数 t 为 Go 测试上下文。
+// 返回值 无。
+func TestQualityPublishesEllipticalFactConflict(t *testing.T) {
+	formDoc := Document{AttachmentID: "form", FileName: "备案表.docx", Kind: form,
+		Lines: []Line{
+			{Location: "第 2 段", Text: "本对象为第二级"},
+			{Location: "第 9 段", Text: "材料摘要载明本对象为第二级"},
+		}}
+	reportDoc := Document{AttachmentID: "report", FileName: "定级报告.docx", Kind: report,
+		Lines: []Line{{Location: "第 3 段", Text: "经评审，本对象在各业务场景下均适用，确定为第三级。"}}}
+	raw := []byte(`{"findings":[
+		{"category":"classification","type":"fact_conflict","severity":"defect","message":"定级结果分别为第二级和第三级",
+		 "evidence":[{"fileName":"备案表.docx","location":"第2段","quote":"本对象为第二级"},
+		             {"fileName":"定级报告.docx","location":"报告结论","quote":"本对象……确定为第三级"}]},
+		{"category":"classification","type":"fact_conflict","severity":"defect","message":"错误地把同一声明当作两边",
+		 "evidence":[{"fileName":"定级报告.docx","location":"第 3 段","quote":"本对象...确定为第三级"},
+		             {"fileName":"定级报告.docx","location":"第 3 段","quote":"本对象在各业务场景下均适用，确定为第三级"}]}
+	]}`)
+	docs := []Document{formDoc, reportDoc}
+	review, _, err := validateQualityResponse(raw, docs, map[string]bool{"classification": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conclusions := BuildAuditConclusions(&Coverage{Quality: &review}, nil, docs...)
+	if len(conclusions) != 1 || !conclusions[0].Quality || conclusions[0].Conclusion != "defect" ||
+		len(conclusions[0].Evidence) != 2 {
+		t.Fatalf("仅真实定级冲突应带双边证据发布：%+v", conclusions)
+	}
+	target := conclusions[0].Evidence[1]
+	if target.AttachmentID != "report" || target.Location != "第 3 段" || target.AnchorRole != "target" ||
+		target.Quote != "本对象在各业务场景下均适用，确定为第三级" {
+		t.Fatalf("目标证据应绑定到实际原件和完整原文：%+v", target)
+	}
+}
+
+// TestQualityBindsEllipticalQuoteInOneParagraph 用途 验证省略片段必须唯一、有序地落到同一原件段落。
+// 参数 t 为 Go 测试上下文。
+// 返回值 无。
+func TestQualityBindsEllipticalQuoteInOneParagraph(t *testing.T) {
+	reportDoc := Document{AttachmentID: "report", FileName: "报告.docx", Kind: report, Lines: []Line{
+		{Location: "第 1 段", Text: "对象固定；经现场评审，已经明确确定为第三级。"},
+		{Location: "第 2 段", Text: "对象固定，根据现场评审确定为第三级。"},
+		{Location: "第 3 段", Text: "建设日期为2024年4月。"},
+		{Location: "第 4 段", Text: "投运日期为2025年5月。"},
+		{Location: "第 5 段", Text: "云平台部署服物器，同时提供技术支撑，设备服物范围涵盖业务网络。"},
+		{Location: "第 6 段", Text: "对象暂定，计划升级至第三级，核实后再升级至第三级。"},
+	}}
+	otherDoc := Document{AttachmentID: "other", FileName: "其他报告.docx", Kind: report, Lines: []Line{
+		{Location: "第 1 段", Text: "材料经评审确认仅用于培训。"},
+	}}
+	tests := []struct{ name, kind, wrong, location, quote, want string }{
+		{"同段多个省略", "fact_conflict", "", "第 1 段",
+			"对象固定...现场评审……确定为第三级", "对象固定；经现场评审，已经明确确定为第三级"},
+		{"缺片段", "fact_conflict", "", "第 1 段", "对象固定……确定为第二级", ""},
+		{"倒序", "fact_conflict", "", "第 1 段", "确定为第三级……对象固定", ""},
+		{"跨段", "fact_conflict", "", "第 3 段", "建设日期为2024年4月……投运日期为2025年5月", ""},
+		{"跨原件", "fact_conflict", "", "第 1 段", "对象固定……仅用于培训", ""},
+		{"相同引文的错报位置不可猜测", "fact_conflict", "", "报告结论", "对象固定……确定为第三级", ""},
+		{"同一段落有两个可能的省略范围", "fact_conflict", "", "第 6 段", "对象暂定……升级至第三级", ""},
+		{"正文错字仍可定位", "spelling_error", "服物器", "第 5 段",
+			"部署服物器……涵盖业务网络", "部署服物器，同时提供技术支撑，设备服物范围涵盖业务网络"},
+		{"省略不容许误拼", "spelling_error", "服物器", "第 5 段", "部署服物器……覆盖业务网络", ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ref := Evidence{FileName: reportDoc.FileName, Location: tc.location, Quote: tc.quote}
+			got, ok := bindQualityEvidence(ref, []Document{reportDoc, otherDoc}, tc.kind, tc.wrong)
+			if ok != (tc.want != "") || (ok && (got.Quote != tc.want ||
+				got.AttachmentID != reportDoc.AttachmentID || got.Location != tc.location)) {
+				t.Fatalf("引文期望 %q，实际 %t %+v", tc.want, ok, got)
+			}
+		})
+	}
+}

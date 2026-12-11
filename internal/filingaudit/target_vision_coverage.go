@@ -63,47 +63,102 @@ func mergeTargetVisionReceipts(checks []Result, coverage *Coverage, visuals []Au
 	return orderedRules(results, catalog)
 }
 
-// reconcileCloudVisionPages 用途 核对同一原件同一证明行的多页读数是否互相支持。
+// reconcileCloudVisionPages 用途 以同一原件、物理证明行和对应平台为范围归并各图证据。
 // 参数 visuals 为各图独立生成的核验回执，证号仅以本机摘要参与比较。
-// 返回值 保留各图的实际回执，读数互斥时共同转为同一可定位的人工核验。
+// 返回值 保留原图回执，对同一平台读数的真实冲突和证明缺项生成待核。
 func reconcileCloudVisionPages(visuals []AuditSubcheck) []AuditSubcheck {
 	type proofRow struct {
 		materialKey
 		table, row int
 	}
-	groups := make(map[proofRow][]int)
+	indexes := make(map[proofRow]int)
+	var groups [][]int
 	for i, item := range visuals {
 		anchor := item.target.WordAnchor
-		if item.certificateReading != "" && anchor.Table > 0 && anchor.Row > 0 {
-			key := proofRow{item.target.materialKey(), anchor.Table, anchor.Row}
-			groups[key] = append(groups[key], i)
+		if item.Key != "cloud_certificate_content" || item.certificateReading == "" ||
+			anchor.Table == 0 || anchor.Row == 0 {
+			continue
 		}
+		key := proofRow{item.target.materialKey(), anchor.Table, anchor.Row}
+		if index, found := indexes[key]; found {
+			groups[index] = append(groups[index], i)
+			continue
+		}
+		indexes[key] = len(groups)
+		groups = append(groups, []int{i})
 	}
 	visuals = slices.Clone(visuals)
 	for _, group := range groups {
-		reading := visuals[group[0]].certificateReading
-		if slices.ContainsFunc(group[1:], func(i int) bool { return visuals[i].certificateReading != reading }) {
-			markConflictingCloudPages(visuals, group)
-		}
+		visuals = reconcileCloudCertificateRow(visuals, group)
 	}
 	return visuals
 }
 
-// markConflictingCloudPages 用途 以同栏各页的实际图像出处保留一项多图互相矛盾的待核事项。
-// 参数 visuals 为回执副本，positions 为相互冲突的各页回执位置。
-// 返回值 无，各页的图像位置保留为独立覆盖依据。
-func markConflictingCloudPages(visuals []AuditSubcheck, positions []int) {
+// reconcileCloudCertificateRow 用途 识别同一证明栏内的同平台读数冲突、未对应页和缺项。
+// 参数 visuals、positions 为所有当前图像回执及本证明栏的回执下标。
+// 返回值 同一栏经过汇总、可分别定位到各图像的回执。
+func reconcileCloudCertificateRow(visuals []AuditSubcheck, positions []int) []AuditSubcheck {
+	total := visuals[positions[0]].cloudProof.total
+	byPlatform := make([][]int, total+1)
+	for _, i := range positions {
+		observation := visuals[i].cloudProof
+		if observation.total != total || observation.platform < 0 || observation.platform > total {
+			return visuals
+		}
+		byPlatform[observation.platform] = append(byPlatform[observation.platform], i)
+	}
+	missing := false
+	for _, pages := range byPlatform[1:] {
+		if len(pages) == 0 {
+			missing = true
+			continue
+		}
+		reading := visuals[pages[0]].certificateReading
+		if slices.ContainsFunc(pages[1:], func(i int) bool { return visuals[i].certificateReading != reading }) {
+			markCloudProofPagesPending(visuals, pages,
+				"表四同一云平台备案证明栏的各页图像读数不一致，请对照原件核实平台名称、保护等级和备案编号。")
+		}
+	}
+	if unknown := byPlatform[0]; len(unknown) > 1 {
+		markCloudProofPagesPending(visuals, unknown, visuals[unknown[0]].Message)
+	}
+	if missing && len(byPlatform[0]) == 0 {
+		item := visuals[positions[0]]
+		message := "表四部分云平台缺少对应证明，请核对本栏已附图片是否覆盖全部实填平台。"
+		item.Evidence = cloudProofPageEvidence(visuals, positions)
+		return append(visuals, pendingCloudCertificate(item, message, item.Evidence))
+	}
+	return visuals
+}
+
+// markCloudProofPagesPending 用途 保留多张图共同支撑的一项原件待核。
+// 参数 visuals、positions、message 为回执副本、相关图像下标及实际待核原因。
+// 返回值 无，单张图像的覆盖位置保持独立。
+func markCloudProofPagesPending(visuals []AuditSubcheck, positions []int, message string) {
+	refs := cloudProofPageEvidence(visuals, positions)
+	for _, i := range positions {
+		visuals[i] = pendingCloudCertificate(visuals[i], message, refs)
+	}
+}
+
+// cloudProofPageEvidence 用途 合并同一证明栏的原图及支持结论的实填证据。
+// 参数 visuals、positions 为图像回执和当前待核范围的下标。
+// 返回值 原图在前且相同来源只保留一次的依据列表。
+func cloudProofPageEvidence(visuals []AuditSubcheck, positions []int) []Evidence {
 	var refs []Evidence
 	for _, i := range positions {
-		refs = append(refs, visuals[i].Evidence[0])
+		if evidence := visuals[i].Evidence; len(evidence) > 0 && !slices.Contains(refs, evidence[0]) {
+			refs = append(refs, evidence[0])
+		}
 	}
-	const message = "表四同一云平台备案证明栏的各页图像读数不一致，请对照原件核实平台名称、保护等级和备案编号。"
-	key := visuals[positions[0]].Key
-	finding := reviewFinding{Kind: "pending", Source: "local_rules",
-		Field: key, CheckKey: key, Text: message, Evidence: refs}
 	for _, i := range positions {
-		visuals[i].Status, visuals[i].Message, visuals[i].finding = "insufficient_evidence", message, finding
+		for _, ref := range visuals[i].Evidence {
+			if !slices.Contains(refs, ref) {
+				refs = append(refs, ref)
+			}
+		}
 	}
+	return refs
 }
 
 // completeCloudVisionReceipts 用途 核对指定证明栏的全部内嵌媒体是否已有独立视觉回执。
@@ -165,8 +220,12 @@ func settleTargetVisionCoverage(coverage *Coverage, doc Document) bool {
 	const key = "cloud_certificate_content"
 	coverage.Gaps = slices.DeleteFunc(coverage.Gaps, func(gap CoverageGap) bool {
 		return slices.ContainsFunc(doc.TargetImages, func(image Image) bool {
-			return targetVisionSupersedesGap(gap, doc, image)
-		}) && completeCloudVisionReceipts(doc, gap.Location, coverage.Subchecks)
+			if cloudProofReplacesFieldPlaceholder(gap, doc, image, coverage.Subchecks) {
+				return true
+			}
+			return targetVisionSupersedesGap(gap, doc, image) &&
+				completeCloudVisionReceipts(doc, gap.Location, coverage.Subchecks)
+		})
 	})
 	receipts := coverage.Subchecks
 	coverage.Subchecks = slices.DeleteFunc(slices.Clone(receipts), func(prior AuditSubcheck) bool {
@@ -175,6 +234,26 @@ func settleTargetVisionCoverage(coverage *Coverage, doc Document) bool {
 			completeCloudVisionReceipts(doc, prior.target.Location, receipts)
 	})
 	return false
+}
+
+// cloudProofReplacesFieldPlaceholder 用途 以同图有原件依据的具体待核替代逐图生成的通用提示。
+// 参数 gap、doc、image、receipts 为覆盖提醒、原件、同栏图像和本批视觉回执。
+// 返回值 当前通用提醒已被同一材料同一张图的正式待核发现覆盖时为真。
+func cloudProofReplacesFieldPlaceholder(gap CoverageGap, doc Document, image Image, receipts []AuditSubcheck) bool {
+	const key, title = "cloud_certificate_content", "云平台备案证明内容"
+	if gap.Kind != GapKindFieldUnverified || gap.SubcheckRuleID != "filing_certificate" ||
+		gap.SubcheckKey != key || gap.Reason != title+"待人工核验" ||
+		gap.AttachmentID != doc.AttachmentID || gap.FileName != maskPersonalData(doc.FileName) ||
+		gap.ScopeID != doc.ScopeID || gap.Location != maskPersonalData(image.Location) ||
+		gap.VisualRecheck != "" || gap.visualRegion != "" ||
+		!cloudImageWithinSlot(doc, image, "", "") {
+		return false
+	}
+	return slices.ContainsFunc(receipts, func(item AuditSubcheck) bool {
+		return item.Key == key && item.ScopeKey == gap.SubcheckScopeKey &&
+			item.finding.Kind == "pending" && HasDirectQuote(item.finding.Evidence) &&
+			isTargetImageReceipt(item, doc, image)
+	})
 }
 
 // settleTopologyImageCoverage 用途 以同图已查证的维度更新人工查验范围。

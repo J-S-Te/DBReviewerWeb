@@ -1,6 +1,7 @@
 package filingaudit
 
 import (
+	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -17,17 +18,23 @@ func materialQualityKind(kind string) bool {
 	return false
 }
 
-// bindQualityEvidence 用途 将实质冲突和错词绑定到指明文件内的脱敏原文。
+var qualityEllipsis = regexp.MustCompile(`…+|\.{3,}|．{3,}`)
+
+// bindQualityEvidence 用途 将实质冲突、错词和省略引文绑定到指明文件内的脱敏原文。
 // 参数 ref、docs、kind、wrong 为模型出处、审核材料、问题类型及所称错词。
 // 返回值 实际文字及位置。位置有误且无法唯一确定时为假。
 func bindQualityEvidence(ref Evidence, docs []Document, kind, wrong string) (Evidence, bool) {
+	quote, location := strings.TrimSpace(ref.Quote), strings.TrimSpace(ref.Location)
+	fragments := qualityQuoteFragments(quote)
 	spelling := kind == "spelling_error" || kind == "typo"
-	if kind != "fact_conflict" && !spelling {
+	if kind != "fact_conflict" && !spelling && (fragments == nil || !materialQualityKind(kind)) {
 		return qualityEvidence(ref, docs)
 	}
-	quote, location := strings.TrimSpace(ref.Quote), strings.TrimSpace(ref.Location)
-	if ref.FileName == "" || quote == "" {
+	if ref.FileName == "" || quote == "" || (fragments != nil && len(fragments) == 0) {
 		return Evidence{}, false
+	}
+	if paragraph := paragraphNumber(location); paragraph > 0 {
+		location = paragraphEvidenceLocation(paragraph)
 	}
 
 	var atLocation, unique Evidence
@@ -42,29 +49,26 @@ func bindQualityEvidence(ref Evidence, docs []Document, kind, wrong string) (Evi
 				doc.Kind == form && templateInstructionText(text) {
 				continue
 			}
-			exactQuote := strings.Contains(text, quote)
-			if !exactQuote && (!spelling || wrong == "" || !qualityQuoteMatches(text, quote)) {
-				continue
+			excerpt, ambiguousSpan := qualityMaterialExcerpt(text, quote, wrong, fragments, spelling)
+			ambiguous = ambiguous || ambiguousSpan
+			if line.Location == location && ambiguousSpan {
+				return Evidence{}, false
 			}
-			excerpt := quote
-			if spelling {
-				if !strings.Contains(text, wrong) {
-					continue
-				}
-				if !exactQuote || !strings.Contains(quote, wrong) {
-					excerpt = wrong
-				}
+			if excerpt == "" {
+				continue
 			}
 			match := doc.evidenceAt(line.Location, excerpt)
 			match.Kind = "text"
 			if line.Location == location {
-				if atLocation.Location != "" && atLocation.materialKey() != match.materialKey() {
+				if atLocation.Location != "" && (fragments != nil ||
+					atLocation.materialKey() != match.materialKey()) {
 					return Evidence{}, false
 				}
 				atLocation = match
 			}
 			ambiguous = ambiguous || unique.Location != "" &&
-				(unique.materialKey() != match.materialKey() || unique.Location != match.Location)
+				(fragments != nil || unique.materialKey() != match.materialKey() ||
+					unique.Location != match.Location)
 			unique = match
 		}
 	}
@@ -72,6 +76,76 @@ func bindQualityEvidence(ref Evidence, docs []Document, kind, wrong string) (Evi
 		return atLocation, true
 	}
 	return unique, !ambiguous && unique.Location != ""
+}
+
+// qualityQuoteFragments 用途 识别省略符并拆出仍需逐字回查的引文片段。
+// 参数 quote 为模型引用的脱敏原句或省略式引文。
+// 返回值 省略号之外的非空片段。普通引文返回 nil。
+func qualityQuoteFragments(quote string) []string {
+	fragments := qualityEllipsis.Split(quote, -1)
+	if len(fragments) == 1 {
+		return nil
+	}
+	for i, fragment := range fragments {
+		fragments[i] = strings.TrimSpace(fragment)
+	}
+	return slices.DeleteFunc(fragments, func(fragment string) bool { return fragment == "" })
+}
+
+// qualityMaterialExcerpt 用途 从候选段落取得可展示的实质质量原文。
+// 参数 text、quote、wrong、fragments、spelling 为脱敏段落、模型引文、错词、片段和拼写标志。
+// 返回值 核验后的实际原文及是否存在多种省略匹配。
+func qualityMaterialExcerpt(text, quote, wrong string, fragments []string, spelling bool) (string, bool) {
+	excerpt := quote
+	if !strings.Contains(text, quote) {
+		switch {
+		case fragments != nil:
+			var ambiguous bool
+			excerpt, ambiguous = qualityEllipticalExcerpt(text, fragments)
+			if excerpt == "" {
+				return "", ambiguous
+			}
+		case spelling && wrong != "" && qualityQuoteMatches(text, quote):
+			excerpt = wrong
+		default:
+			return "", false
+		}
+	}
+	if spelling {
+		if !strings.Contains(text, wrong) || (fragments != nil && !strings.Contains(excerpt, wrong)) {
+			return "", false
+		}
+		if !strings.Contains(excerpt, wrong) {
+			excerpt = wrong
+		}
+	}
+	return excerpt, false
+}
+
+// qualityEllipticalExcerpt 用途 把按顺序逐字命中的片段还原为同一段落内的连续原文。
+// 参数 text、fragments 为脱敏后的单段文字和省略号之外的非空片段。
+// 返回值 唯一匹配时返回实际原文。存在多种片段排列时第二个值为真。
+func qualityEllipticalExcerpt(text string, fragments []string) (string, bool) {
+	starts := make([]int, len(fragments))
+	end := 0
+	for i, fragment := range fragments {
+		start := strings.Index(text[end:], fragment)
+		if start < 0 {
+			return "", false
+		}
+		starts[i] = end + start
+		end = starts[i] + len(fragment)
+	}
+
+	// 最靠前和最靠后的逐字匹配须重合，避免在重复字句间任意拼接证据。
+	limit := len(text)
+	for i := len(fragments) - 1; i >= 0; i-- {
+		limit = strings.LastIndex(text[:limit], fragments[i])
+		if limit != starts[i] {
+			return "", true
+		}
+	}
+	return text[starts[0]:end], false
 }
 
 // repeatsVerifiedFilingArithmetic 用途 过滤对表一数量验算的重复模型判断。

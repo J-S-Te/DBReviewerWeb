@@ -117,6 +117,12 @@ func buildAuditConclusions(coverage *Coverage, issues []Issue, checks []Result, 
 		}
 	}
 	add := func(item AuditConclusion) {
+		switch item.CheckKey {
+		case reportDataResponsibilityField:
+			item.Title = "数据安全管理部门及分工"
+		case filingReportDataPair:
+			item.Title = "表六与报告 R04 数据填报一致性"
+		}
 		if strings.TrimSpace(item.Reason) == "" {
 			return
 		}

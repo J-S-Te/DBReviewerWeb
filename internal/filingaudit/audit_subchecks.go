@@ -21,6 +21,7 @@ type AuditSubcheck struct {
 	finding            reviewFinding
 	partial            bool
 	certificateReading string
+	cloudProof         cloudCertificateObservation
 }
 
 // PlanAuditSubchecks 用途 在调用模型前独立登记必核字段、日期及拓扑范围。

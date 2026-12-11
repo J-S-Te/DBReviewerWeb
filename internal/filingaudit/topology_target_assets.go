@@ -116,7 +116,10 @@ func compareTargetTopologyAsset(job targetVisionJob, asset topologyVisionAsset,
 	image.PDFAnchor = job.image.PDFAnchor
 	source, ok := index[asset.Report.SourceID]
 	quote, exact := semanticQuoteSpan(source.Prompt.Text, asset.Report.Quote)
-	subject, sameID := targetAssetIdentity(asset, quote)
+	subject, sameID := targetAssetIdentity(asset, source.Prompt.Text, quote)
+	if _, complete := topologyExactLabelQuote(asset.DiagramQuote, diagramName); !complete && !sameID {
+		return nil
+	}
 	var nameOnly bool
 	if (!ok || !exact || subject == "") && asset.DeviceID == "" {
 		if ref, found := targetAliasReport(job, diagramName); found {
@@ -136,16 +139,16 @@ func compareTargetTopologyAsset(job targetVisionJob, asset topologyVisionAsset,
 	prose.Quote = evidenceQuote(quote)
 	refs := []Evidence{image, prose}
 	if len(pairedTopologyAssetEvidence(refs, subject)) != 2 &&
-		targetAssetNameKey(asset.DiagramName) != targetAssetNameKey(asset.ReportName) {
+		!targetAssetNamesMatch(asset.DiagramName, asset.ReportName) {
 		return nil
 	}
 	return targetAssetChecks(job.doc, asset, subject, sameID, nameOnly, refs)
 }
 
 // targetAssetIdentity 用途 确认设备在双方具有同一型号编号或可核对的同类名称。
-// 参数 asset、quote 为原图读取和已经校验到 R02 的连续引文。
+// 参数 asset 为原图读取，text 为 R02 正文，quote 为已校验到正文的连续引文。
 // 返回值 设备标识及是否有同一明确编号，缺少绑定时标识为空。
-func targetAssetIdentity(asset topologyVisionAsset, quote string) (string, bool) {
+func targetAssetIdentity(asset topologyVisionAsset, text, quote string) (string, bool) {
 	diagramName, reportName := strings.TrimSpace(asset.DiagramName), strings.TrimSpace(asset.ReportName)
 	if !specificTargetAssetName(reportName) || !containsTopologyAssetSubject(quote, reportName) {
 		return "", false
@@ -155,17 +158,25 @@ func targetAssetIdentity(asset topologyVisionAsset, quote string) (string, bool)
 		containsTopologyAssetSubject(asset.DiagramQuote, id) && containsTopologyAssetSubject(quote, id) {
 		return id, true
 	}
-	if targetAssetNameKey(diagramName) == targetAssetNameKey(reportName) {
-		return reportName, false
+	if !targetAssetNamesMatch(diagramName, reportName) {
+		return "", false
 	}
-	return "", false
+	_, quoted := topologyExactLabelQuote(quote, reportName)
+	_, complete := topologyExactLabelQuote(text, reportName)
+	if !quoted || !complete {
+		return "", false
+	}
+	return reportName, false
 }
 
-// targetAliasReport 用途 在视觉省略设备出处时，从同报告 R02 定位唯一的名称对应。
+// targetAliasReport 用途 在视觉省略设备出处时，从同报告 R02 按完整字面、同义名的顺序定位。
 // 参数 job、label 为当前原件的视觉任务及原图所见设备名。
-// 返回值 精确匹配的设备名称引文。存在不同正文位置时仍交人工对照。
+// 返回值 精确匹配的设备名称引文。同一匹配级别出现多个位置时交人工对照。
 func targetAliasReport(job targetVisionJob, label string) (Evidence, bool) {
 	var ref Evidence
+	bestRank := -1
+	var ambiguous bool
+	labelKey := topologyLabelKey(label)
 	if !specificTargetAssetName(label) {
 		return ref, false
 	}
@@ -182,13 +193,19 @@ func targetAliasReport(job targetVisionJob, label string) (Evidence, bool) {
 			if !found {
 				continue
 			}
-			if ref.Location != "" && ref.Location != source.Ref.Location {
-				return Evidence{}, false
+			rank := 0
+			if topologyLabelKey(quote) == labelKey {
+				rank = 1
 			}
-			ref, ref.Quote = source.Ref, quote
+			if rank > bestRank {
+				bestRank, ambiguous = rank, false
+				ref, ref.Quote = source.Ref, quote
+			} else if rank == bestRank && ref.Location != source.Ref.Location {
+				ambiguous = true
+			}
 		}
 	}
-	return ref, ref.Location != ""
+	return ref, ref.Location != "" && !ambiguous
 }
 
 // specificTargetAssetName 用途 拒绝使用空名称、通用图例或过长叙述作为具体设备。
@@ -212,10 +229,7 @@ func targetAssetChecks(doc Document, asset topologyVisionAsset, subject string, 
 		name = verifyTopologyAssetName(name, topologyAssetFindingEvidence(name))
 	}
 	checks := []AuditSubcheck{targetAssetSubcheck(doc, "设备名称 · "+subject, name)}
-	strippedServerOrdinal := comparable(asset.DiagramName) != comparable(asset.ReportName) &&
-		(topologyServerOrdinal.MatchString(topologyLabelKey(asset.DiagramName)) ||
-			topologyServerOrdinal.MatchString(topologyLabelKey(asset.ReportName)))
-	if nameOnly || !sameID && strippedServerOrdinal {
+	if nameOnly {
 		return checks
 	}
 	count := reviewFinding{Field: topologyAssetCountField, Subject: asset.ReportName, Evidence: refs}
