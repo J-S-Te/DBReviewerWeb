@@ -86,6 +86,9 @@ const attachmentScopes = computed(() => form.value ? props.attachments.map(file 
 const selectedScope = computed(() => attachmentScopes.value.find(scope => scope.file.id === scopeAttachmentId.value))
 const publication = computed(() => selectedScope.value?.publication ?? allPublication.value)
 const conclusions = computed(() => selectedScope.value?.conclusions ?? allConclusions.value)
+// 资产数量核验范围是拓扑资产对照的汇总入口；有该结论时把对照表放进该卡片。
+const topologyScopeFinding = computed(() => conclusions.value.conclusionList.find(finding =>
+  finding.checkKey === 'topology_asset_count' && /核验范围/u.test(finding.title)))
 const pendingBlocker = ref('')
 const attentionFilter = ref<AttentionGrade | ''>('')
 const attentionGradeCounts = computed(() => {
@@ -1353,7 +1356,7 @@ onBeforeUnmount(() => {
           </div>
           <p v-if="!conclusions.conclusionList.length" class="review-empty muted">当前范围没有需要处理的审核结论。</p>
           <p v-if="conclusionReviewFailure" class="form-message error-message" role="status">{{ conclusionReviewFailure }}</p>
-          <details v-if="topologyInventory.length" class="review-passed-summary review-topology-inventory">
+          <details v-if="topologyInventory.length && !topologyScopeFinding" class="review-passed-summary review-topology-inventory">
             <summary>拓扑资产与 R02 对照 · {{ topologyInventory.length }} 项</summary>
             <table aria-label="拓扑资产与报告 R02 对照">
               <thead>
@@ -1405,6 +1408,34 @@ onBeforeUnmount(() => {
                     class="review-source-chip">{{ source }}</span>
                 </div>
                 <p>{{ finding.reason }}</p>
+                <details v-if="topologyInventory.length && finding.id === topologyScopeFinding?.id"
+                  class="review-passed-summary review-topology-inventory review-topology-inventory-inline">
+                  <summary>拓扑资产与 R02 对照 · {{ topologyInventory.length }} 项</summary>
+                  <table aria-label="拓扑资产与报告 R02 对照">
+                    <thead>
+                      <tr><th scope="col">设备 / 核验项</th><th scope="col">图中记录</th><th scope="col">R02 正文</th></tr>
+                    </thead>
+                    <tbody>
+                      <tr v-for="row in topologyInventory" :key="row.index">
+                        <th scope="row">
+                          <strong>{{ row.subject }}</strong>
+                          <small>{{ topologyFieldLabels[row.field ?? ''] || '图文对照' }} · {{ topologyInventoryLabels[row.status] }}</small>
+                          <small>{{ row.message }}</small>
+                        </th>
+                        <td v-for="(sources, side) in [row.diagram, row.report]" :key="side">
+                          <span v-if="!sources.length" class="muted">暂无对应引文</span>
+                          <div v-for="(evidence, index) in sources" :key="index" class="review-topology-source">
+                            <span v-if="evidence.quote">{{ evidence.quote }}</span>
+                            <FilingReviewCitation v-if="canLocateConclusionEvidence(evidence)" :evidence="evidence"
+                              :paragraph="citationParagraph(evidence)" :accessible="true"
+                              :active="isSelectedTopologyEvidence(evidence)" :unavailable="!target"
+                              @select="selectTopologyEvidence(evidence)" />
+                          </div>
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </details>
                 <p v-if="finding.conflict" class="review-conclusion-conflict">结论冲突：{{ finding.conflict }}</p>
                 <ul v-if="citations.length" class="review-evidence review-conclusion-evidence">
                   <li v-for="({ evidence, label, reviewRange }, index) in citations" :key="index">
@@ -1619,6 +1650,7 @@ onBeforeUnmount(() => {
 }
 .review-topology-inventory th[scope='row'] { font-weight: normal; }
 .review-topology-inventory small, .review-topology-source > span { display: block; margin-block-end: .2rem; }
+.review-topology-inventory-inline { margin-block: .6rem .8rem; background: #fff; }
 .review-topology-source + .review-topology-source { margin-block-start: .35rem; }
 .review-scope-count { display: inline-flex; gap: .15rem; margin-inline-start: .35rem; font-size: .78rem; }
 .review-scope-count b { font-weight: 700; }
