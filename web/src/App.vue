@@ -110,13 +110,15 @@ const modules = [
     key: 'system',
     title: '系统管理',
     subtitle: '基础配置 · 运维审计',
-    selected: ['tag-catalog', 'workday-calendar', 'audit', 'institution-accounts', 'operator-registrations'],
+    selected: ['tag-catalog', 'workday-calendar', 'audit', 'institution-accounts',
+      'operator-registrations', 'screen-watermark'],
     tabs: [
       { key: 'tag-catalog', name: '标签管理', path: '/tag-catalog' },
       { key: 'workday-calendar', name: '工作日历', path: '/workday-calendar' },
       { key: 'audit', name: '操作日志', path: '/audit' },
       { key: 'institution-accounts', name: '机构用户', path: '/institution-accounts' },
       { key: 'operator-registrations', name: '注册审核', path: '/operator-registrations' },
+      { key: 'screen-watermark', name: '屏幕水印', path: '/screen-watermark' },
     ],
   },
 ]
@@ -130,7 +132,7 @@ const noticeScopeKey = computed(() => scopedAudience.value ? businessScopes[scop
 const noticeScope = computed(() => scopedAudience.value ? queryValue(route.query[noticeScopeKey.value]).trim() : '')
 const authFailure = ref('')
 const authLayout = computed(() => route.meta.authLayout === true)
-const watermarkURL = '/assets/screen-watermark-v1.mjs'
+const watermarkURL = '/assets/screen-watermark-v2.mjs'
 const watermarkAccount = computed(() => authLayout.value || session.value?.mustChangePassword
   ? null : session.value)
 let watermark: { update(actor: typeof session.value): void; destroy(): void } | undefined
