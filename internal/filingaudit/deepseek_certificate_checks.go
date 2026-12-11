@@ -9,7 +9,7 @@ import (
 // 参数 rule、finding、index 为规则、单条发现及本轮证据。
 // 返回值 校正后的发现及是否已经核对。
 func scopedFilingFinding(rule string, finding reviewFinding, index map[string]preparedSource) (reviewFinding, bool) {
-	if isMaterialChecklistDefect(finding) {
+	if isMaterialChecklistFinding(finding) {
 		return guardMaterialChecklistScope(finding, index), true
 	}
 	if verified, ok := verifySubsystemTableClaim(finding, index); ok {
@@ -365,7 +365,7 @@ func cloudImageClaim(text string) string {
 // 参数 rule、field、text 为审核项、字段及意见文字。
 // 返回值 仅涉及大数据专属分支时为真。
 func isUnusedBigDataIssue(rule, field, text string) bool {
-	if rule == "assets" && (field == bigDataAdoptionField ||
+	if rule == "assets" && (field == bigDataAdoptionField || field == filingBranchPrefix+"bigdata_adoption" ||
 		field == "" && strings.Contains(text, "大数据") && auditFactOwner("", text) == "assets") {
 		// 表四明确选否仍需核对采用状态与 R02 是否矛盾，只有专属后续字段跳过。
 		return false

@@ -90,6 +90,103 @@ func TestFilingBranchChecksMaterialStatusAndNameSeparately(t *testing.T) {
 	}
 }
 
+// TestTableFiveChecksEachRowUnlessExplicitlyDeclined 用途 验证表五的否选项和附件实填分别就地核验。
+// 参数 t 为六行不同勾选及附件填报状态的合成测试环境。
+// 返回值 无。否选项仅检查同一行有无相反的实际填报。
+func TestTableFiveChecksEachRowUnlessExplicitlyDeclined(t *testing.T) {
+	doc := gradedBranchMaterialsFixture(t, [][]string{
+		{"序号", "材料名称", "有／无", "附件名称"},
+		{"01", "拓扑及说明", "□是 ☑否", "附件名称：合成拓扑文件"},
+		{"02", "安全组织架构及制度清单", "☑有 □无", ""},
+		{"03", "建设或整改方案", "□有 □无", "合成整改方案"},
+		{"04", "专用产品清单", "□是 □否", ""},
+		{"05", "安全服务清单", "□有 ☑无"},
+		{"06", "行业主管部门指导定级文件", "☑是 ☑否", "合成指导意见"},
+	})
+	checks := planFilingBranchSubchecks([]Document{doc})
+	for _, item := range []struct{ key, status string }{
+		{"01_status", "checked"}, {"01_attachment", "issue_found"},
+		{"02_attachment", "issue_found"}, {"03_status", "insufficient_evidence"}, {"03_attachment", "checked"},
+		{"04_attachment", "insufficient_evidence"}, {"05_attachment", "not_applicable"},
+		{"06_status", "insufficient_evidence"}, {"06_attachment", "checked"},
+	} {
+		got := branchTestCheck(t, checks, "materials_"+item.key)
+		if got.Status != item.status {
+			t.Errorf("表五 %s 应为 %s，实际 %s (%s)", item.key, item.status, got.Status, got.Message)
+		}
+		if item.status == "not_applicable" && slices.ContainsFunc(got.Evidence, func(ref Evidence) bool {
+			return strings.Contains(ref.Quote, "合成拓扑文件")
+		}) {
+			t.Errorf("标为不适用的附件不应作为已核正文：%+v", got)
+		}
+	}
+}
+
+// TestTableFiveDeclinedRowsReconcileModelPending 用途 验证模型回执沿用同一物理行的本地核验结果。
+// 参数 t 为带两种勾否情况的同对象三级备案表测试环境。
+// 返回值 无。空行的待核被结清，另一行的实际矛盾仍精确定位。
+func TestTableFiveDeclinedRowsReconcileModelPending(t *testing.T) {
+	doc := gradedBranchMaterialsFixture(t, [][]string{
+		{"01", "拓扑及说明", "□有 ☑无", "附件名称", ""},
+		{"05", "安全服务清单", "□是 ☑否", "附件名称：合成服务记录"},
+	})
+	for _, sample := range []struct{ code, quote, want string }{
+		{"01", "□有 ☑无", "checked"}, {"05", "附件名称：合成服务记录", "defect"},
+	} {
+		for _, line := range doc.Lines {
+			if line.Text != sample.quote {
+				continue
+			}
+			source := aiSource(1, doc, line.Location)
+			source.Prompt.Text = line.Text
+			got, ok := scopedFilingFinding("assets", reviewFinding{Kind: "pending",
+				Field: filingBranchPrefix + "materials_" + sample.code + "_attachment",
+				Text:  "表五 " + sample.code + "附件名称待核", Evidence: []Evidence{source.Ref}},
+				map[string]preparedSource{source.Prompt.ID: source})
+			if !ok || got.Kind != sample.want || len(got.Evidence) == 0 {
+				t.Errorf("表五 %s 应发布 %s，实际 %+v", sample.code, sample.want, got)
+			}
+			break
+		}
+	}
+}
+
+// TestTableFourDefersOnlyExplicitlyDeclinedSection 用途 验证明示否只关闭当前技术补充信息。
+// 参数 t 为五个连续技术分段及不同采用标记的测试环境。
+// 返回值 无。否与实填同时出现时需要引用双方依据，条件不清不能直接确认空白缺项。
+func TestTableFourDefersOnlyExplicitlyDeclinedSection(t *testing.T) {
+	doc := branchWordFixture(t, "表四 新技术新应用场景", [][]string{
+		{"01是否采用云计算技术", "□是 ☑否"}, {"云平台名称", "合成平台"},
+		{"01是否采用移动互联技术", "☑是 □否"}, {"02移动应用软件或小程序名称", ""},
+		{"01是否采用物联网技术", "□是 ☑否"}, {"系统感知层", ""},
+		{"01是否采用工业控制技术", "□是 □否"}, {"实际系统组成", "☑集中监控"},
+		{"01是否采用大数据技术", "□是 ☑否"}, {"系统组成", "☑大数据应用"}, {"大数据平台名称", ""},
+	})
+	checks := planFilingBranchSubchecks([]Document{doc})
+	for _, item := range []struct{ key, status string }{
+		{"cloud_adoption", "issue_found"}, {"mobile_application", "issue_found"},
+		{"iot_adoption", "checked"}, {"industrial_adoption", "insufficient_evidence"},
+		{"industrial_components", "checked"}, {"bigdata_adoption", "issue_found"},
+	} {
+		got := branchTestCheck(t, checks, item.key)
+		if got.Status != item.status {
+			t.Errorf("表四 %s 应为 %s，实际 %+v", item.key, item.status, got)
+		}
+		if got.Status == "issue_found" && item.key != "mobile_application" &&
+			(!strings.Contains(got.Message, "勾选") || len(got.Evidence) < 2) {
+			t.Errorf("状态冲突需保留否和实填两侧原文：%+v", got)
+		}
+	}
+	for _, check := range checks {
+		key := strings.TrimPrefix(check.Key, filingBranchPrefix)
+		for _, tech := range []string{"cloud", "iot", "bigdata"} {
+			if strings.HasPrefix(key, tech+"_") && key != tech+"_adoption" {
+				t.Errorf("明确否的 %s 不应生成补充信息审核：%+v", tech, check)
+			}
+		}
+	}
+}
+
 // TestFilingBranchSkipsUnknownLayoutAndUnrelatedValues 用途 验证物理列缺失或无标签时保留待核。
 // 参数 t 为缺少表头、缺少值格及同名重复字段的合成测试上下文。
 // 返回值 无。

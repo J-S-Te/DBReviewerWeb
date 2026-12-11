@@ -162,20 +162,23 @@ func planFilingTechnologyBranches(doc Document, group filingSubcheckRows) []Audi
 	return plan
 }
 
-// planFilingTechnologyBranch 用途 仅用当前技术段的明确勾选核对通用字段与已选角色。
+// planFilingTechnologyBranch 用途 按各技术的采用栏核对该分区的实际适用性和填报。
 // 参数 doc、group、rows、adoption、tech 为原件、表四、当前段、采用字段及技术标识。
-// 返回值 可独立定位的技术回执及已启用的分支回执。
+// 返回值 可定位的采用结论及应核字段。明确未采用时只检查有无相反的实填。
 func planFilingTechnologyBranch(doc Document, group filingSubcheckRows, rows []*filingFormRow,
 	adoption filingBranchField, tech string,
 ) []AuditSubcheck {
 	check, selected := planFilingTechnologyField(doc, group, rows, adoption, nil)
-	plan := []AuditSubcheck{check}
-	if !slices.Contains(selected, "是") {
-		return plan
+	if slices.Equal(selected, []string{"否"}) {
+		return []AuditSubcheck{declinedFilingTechnology(doc, group, rows, adoption, tech, check)}
 	}
+	adopted := slices.Contains(selected, "是")
+	plan := []AuditSubcheck{check}
 	for _, field := range filingBranchCommonFields[tech] {
 		check, selected := planFilingTechnologyField(doc, group, rows, field, plan[0].Evidence)
-		plan = append(plan, check)
+		if adopted || check.Status == "checked" {
+			plan = append(plan, check)
+		}
 		for _, branch := range filingBranchRoleFields {
 			if branch.control != field.key || !slices.ContainsFunc(branch.choices, func(choice string) bool {
 				return slices.Contains(selected, choice)
@@ -183,8 +186,10 @@ func planFilingTechnologyBranch(doc Document, group filingSubcheckRows, rows []*
 				continue
 			}
 			for _, requirement := range branch.fields {
-				check, _ := planFilingTechnologyField(doc, group, rows, requirement, check.Evidence)
-				plan = append(plan, check)
+				detail, _ := planFilingTechnologyField(doc, group, rows, requirement, check.Evidence)
+				if adopted || detail.Status == "checked" {
+					plan = append(plan, detail)
+				}
 			}
 		}
 	}
@@ -197,10 +202,7 @@ func planFilingTechnologyBranch(doc Document, group filingSubcheckRows, rows []*
 func planFilingTechnologyField(doc Document, group filingSubcheckRows, rows []*filingFormRow,
 	field filingBranchField, refs []Evidence,
 ) (AuditSubcheck, []string) {
-	input := branchFieldInput(doc, rows, field.labels)
-	if input.target.Location == "" {
-		input = filingCompositeTechnologyInput(doc, rows, field.key)
-	}
+	input := filingTechnologyFieldInput(doc, rows, field)
 	outcome := evaluation{Evidence: slices.Clone(refs)}
 	outcome.addEvidence(input.label)
 	outcome.addEvidence(input.evidence...)
@@ -364,11 +366,15 @@ func branchChecklistChoice(input filingBranchInput, spec filingBranchChecklist) 
 	if !input.known {
 		return ""
 	}
-	selected := branchSelectedOptions(input.text, spec.yes+"|"+spec.no)
+	yes, no := spec.yes, spec.no
+	if strings.HasPrefix(spec.key, "materials_") {
+		yes, no = yes+"|是", no+"|否"
+	}
+	selected := branchSelectedOptions(input.text, yes+"|"+no)
 	if len(selected) != 1 {
 		return ""
 	}
-	if slices.Contains(strings.Split(spec.yes, "|"), selected[0]) {
+	if slices.Contains(strings.Split(yes, "|"), selected[0]) {
 		return "yes"
 	}
 	return "no"
@@ -437,7 +443,7 @@ func branchAttachmentColumn(doc Document, group filingSubcheckRows, row *filingF
 }
 
 // branchAttachmentOutcome 用途 用本行的条件和读得到的原件附件格判断填写状态。
-// 参数 input、refs、choice、title、checkConflict 为附件格、触发依据、实际状态、栏名及是否检查反向冲突。
+// 参数 input、refs、choice、title、checkConflict 为附件格、触发依据、实际状态、栏名及是否按表五口径核对。
 // 返回值 有原文定位的已核、明确缺项或待核状态。
 func branchAttachmentOutcome(input filingBranchInput, refs []Evidence, choice, title string,
 	checkConflict bool,
@@ -451,9 +457,13 @@ func branchAttachmentOutcome(input filingBranchInput, refs []Evidence, choice, t
 	case choice == "yes" && input.known && branchActualValue(input.text):
 		outcome.Notes = []string{title + "已填写"}
 	case choice == "no" && checkConflict && input.known && branchActualValue(input.text):
-		outcome.Failed = []string{title + "已有填写，与同栏选择的“无”冲突，请核对后修正"}
-	case choice == "no" && (!checkConflict || input.known):
+		outcome.Failed = []string{title + "已有实填内容，与本行勾选“无”或“否”冲突，请核实后修正"}
+	case choice == "no":
 		outcome.Notes = []string{title + "随该行声明不适用"}
+	case checkConflict && input.known && branchActualValue(input.text):
+		outcome.Notes = []string{title + "已填写，勾选状态另行核对"}
+	case checkConflict && input.known && branchBlank(input.text):
+		outcome.Manual = []string{title + "实填格为空，请核实本行勾选状态及是否应补填"}
 	default:
 		outcome.Manual = []string{title + "的适用状态或实际填写格待核"}
 	}
