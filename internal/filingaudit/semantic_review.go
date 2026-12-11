@@ -409,6 +409,14 @@ func semanticApplicable(spec checkpointRegistration, object semanticObject, unit
 	switch spec.Trigger {
 	case onForm:
 		return has(form)
+	case onSignRequired:
+		kind := form
+		if spec.CheckpointID == "report_seal" {
+			kind = report
+		}
+		return slices.ContainsFunc(object.documents, func(doc Document) bool {
+			return doc.Kind == kind && IsPDFSealMaterial(doc.FileName)
+		})
 	case onPairedObject:
 		return has(report) || has(form)
 	case onBoundUnit:
@@ -440,12 +448,6 @@ func semanticApplicable(spec checkpointRegistration, object semanticObject, unit
 			selected, _ := valuesFor(choices, technologyChoice)
 			return !slices.Equal(selected, []string{"no"})
 		})
-	}
-	if spec.CheckpointID == "filing_cover_seal" {
-		return has(form)
-	}
-	if spec.CheckpointID == "report_seal" {
-		return has(report)
 	}
 	return true
 }
@@ -1240,7 +1242,8 @@ func retainSemanticLocalChecks(docs []Document, unit Unit, results []Result) []R
 	for _, local := range Evaluate(docs, unit, time.Now()) {
 		_, hasModelDuties := merged[local.RuleID]
 		if local.Status == "fail" && hasAuditProof(local) ||
-			!hasModelDuties && (strictlyPrunable(local) || local.Status == "not_applicable" && hasAuditProof(local)) {
+			!hasModelDuties && (strictlyPrunable(local) || sealFormatProof(local) ||
+				local.Status == "not_applicable" && hasAuditProof(local)) {
 			mergeSemanticResult(merged, local)
 		}
 	}

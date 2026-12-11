@@ -18,6 +18,7 @@ const (
 const documentReviewPrompt = `
 
 【逐份审核】
+` + sealScopePrompt + `
 本轮只审核当前文件。区分本件可确认的事实、本件已证实的问题和需要其他材料才能判断的事项。
 本件有原件证据支持的明确缺陷时使用 fail，待跨材料确认不抵消已证实的缺陷。当前材料不承担该项检查时用 manual 并写【本件无对应内容】。
 只有本件可承担且已有充分证据、无需跨材料确认时，才给该规则 pass。主管人员姓名及职责使用文字证据。
@@ -39,6 +40,7 @@ textExcerptTruncated 为 true 时，按实际可见范围审查并指出未覆�
 仅当本件原文足以判断云计算和大数据均未采用时，备案证明规则才可给 not_applicable。`
 
 const summaryReviewPrompt = `
+` + sealScopePrompt + `
 本轮终审汇总定级报告和备案表，按 rules 输出列明的结论。fileReviews 是单件和跨材料核对结果，sources 是本轮可引用的已脱敏摘录及结构证据。
 kind=image 是经过批准的图像区域的可见观察，只能用于其 ruleId 对应的核对，图像真实性继续交人工确认。
 fileReviews 的 topologyStatus 是系统记录的图像核验状态。image_location 仅说明本地发现了内嵌图。certificateImageFor 标记原件证明栏内已附图片，只用于证明提供情况，图片内容另按经过批准的图像观察或对应独立证明核对。OCR 补读标签只说明文字线索，图文结论引用实际图像观察及报告原文。
@@ -203,7 +205,7 @@ func (d *DeepSeek) AssessBatch(ctx context.Context, docs []Document, unit Unit,
 // AssessWithCheckpoints 用途 用本批次的独立请求名额逐件审核、续审和汇总。
 // 参数 ctx、docs、unit 为批次上下文、原件与单位名录，progress 记录进度，
 // store 为本备案的可选检查点存储。
-// 返回值 本次材料状态、终审结论及任何中断原因。
+// 返回值 本次材料状态、终审结论及中断原因，电子稿签章使用本地格式结论。
 func (d *DeepSeek) AssessWithCheckpoints(ctx context.Context, docs []Document, unit Unit,
 	progress BatchProgress, store ReviewCheckpoints,
 ) (published BatchResult, modelErr error) {
@@ -214,6 +216,15 @@ func (d *DeepSeek) AssessWithCheckpoints(ctx context.Context, docs []Document, u
 	})
 	if len(docs) == 0 {
 		return batch, ErrNoReviewMaterials
+	}
+	if skipped, ok := sealFormatResult(docs); ok {
+		defer func() {
+			for i := range published.Checks {
+				if published.Checks[i].RuleID == "seals" {
+					published.Checks[i] = skipped
+				}
+			}
+		}()
 	}
 	var sourceReads *sourceReadRecorder
 	if d.config.ObserveSourceReads {

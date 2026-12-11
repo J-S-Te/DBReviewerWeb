@@ -109,8 +109,8 @@ func TestPartialSealObservationLeavesCoverageGap(t *testing.T) {
 func TestImageLocationAloneCannotProveDefect(t *testing.T) {
 	index := map[string]preparedSource{
 		"location": {Prompt: promptSource{Text: "仅看到印章边缘", RuleID: "seals"},
-			Ref: Evidence{Kind: "image_location"}},
-		"text": {Prompt: promptSource{Text: "报告声明用章无效", RuleID: "seals"}},
+			Ref: Evidence{FileName: "报告.pdf", Kind: "image_location"}},
+		"text": {Prompt: promptSource{Text: "报告声明用章无效", RuleID: "seals"}, Ref: Evidence{FileName: "报告.pdf"}},
 	}
 	item := aiItem{RuleID: "seals", Status: "fail", Message: "报告用章无效",
 		Evidence: []aiCitation{{SourceID: "location", Quote: "仅看到印章边缘"}}}

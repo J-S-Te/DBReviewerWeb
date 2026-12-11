@@ -41,7 +41,7 @@ func ruleExecutions(rules []Rule, checks []Result) []RuleExecution {
 	for _, rule := range rules {
 		check := byRule[rule.ID]
 		state := "execution_failed"
-		hasProof := HasDirectQuote(check.Evidence)
+		hasProof := HasDirectQuote(check.Evidence) || sealFormatProof(check)
 		switch {
 		case check.Status == "manual" &&
 			(!IsIncompleteRuleMessage(check.Message) || strings.HasPrefix(check.Message, invalidEvidenceMessage)):
@@ -234,7 +234,7 @@ func RecordUnexecutedModelRules(coverage *Coverage, missing []Rule) {
 
 // recordMaterialCoverage 用途 保留各独立原件无法解析、未审及视觉核验不足的位置。
 // 参数 coverage、doc、batch、checks 为覆盖记录、原件、逐件过程及终审结论。
-// 返回值 无。
+// 返回值 无，非 PDF 的签章图像不登记覆盖缺口。
 func recordMaterialCoverage(coverage *Coverage, doc Document, batch BatchResult, checks []Result) {
 	for _, gap := range doc.VisualGaps {
 		coverage.AddKind(GapKindVisualUnverified, doc, gap.Location, gap.Reason)
@@ -261,6 +261,9 @@ func recordMaterialCoverage(coverage *Coverage, doc Document, batch BatchResult,
 		}
 	}
 	for _, check := range checks {
+		if check.RuleID == "seals" && !pdf {
+			continue
+		}
 		for _, ref := range check.Evidence {
 			if ref.materialKey() != doc.materialKey() || ref.Kind != "image_location" ||
 				hasVisualEvidence(doc, ref.Location, check.RuleID, checks) {
@@ -282,7 +285,7 @@ func recordMaterialCoverage(coverage *Coverage, doc Document, batch BatchResult,
 		}
 	}
 	for _, image := range doc.Images {
-		if !image.Approved || filingCertificateVisualTarget(image) && certificateRegions[image.Location] ||
+		if !image.Approved || image.RuleID == "seals" && !pdf || filingCertificateVisualTarget(image) && certificateRegions[image.Location] ||
 			hasApprovedImageEvidence(doc, image, checks) {
 			continue
 		}

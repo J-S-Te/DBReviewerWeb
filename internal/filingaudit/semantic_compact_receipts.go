@@ -8,11 +8,14 @@ import (
 
 // semanticJobCitation 用途 在已送审的同对象原文中定位连续引文。
 // 参数 job、rule、citation、index 为章节计划、规则、模型引文和服务端出处。
-// 返回值 出处、实际原文和匹配状态，兼容模式沿用原逐字校验。
+// 返回值 出处、实际原文和匹配状态。签章证据限定在 PDF 原件。
 func semanticJobCitation(job semanticJob, rule string, citation aiCitation,
 	index map[string]preparedSource,
 ) (preparedSource, string, bool) {
 	src := index[citation.SourceID]
+	if rule == "seals" && !IsPDFSealMaterial(src.Ref.FileName) {
+		return preparedSource{}, "", false
+	}
 	quote := citation.Quote
 	if job.compact && !strings.Contains(src.Prompt.Text, quote) {
 		var found bool

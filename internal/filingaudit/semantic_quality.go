@@ -48,6 +48,7 @@ const qualitySemanticPrompt = `审阅网络安全等级保护备案表和定级�
 - citation_error：有把握确认法律法规或标准的名称、编号确实写错，wrong 抄引原引用，correct 给出能确认的正确名称或编号。不确定则不报。
 - material_ambiguity：原句严重不通，能读出两种不同含义，且会改变对对象、责任、范围、等级、数量或时间等事实的判断。wrong 引用原句，correct 与 alternative 分别写出这两种解释。只有一种清楚意思即不报。
 附件文件名仅用作定位标识，只审核文档内部实填正文，严禁将附件文件名作为拼写或遗漏问题。禁止文风润色、建议进一步细化或补充说明、主观评价笼统或冗余、要求列举案例或制度细节、格式统一、标点与复选框排版、正常的重复说明。模板预印说明、选项、矩阵固定内容不属于实填正文。单个窗口未展示的章节、字段或实填值不报缺失，由合规检查点负责核验。
+实体印章是否加盖和签章真伪由签章规则处理，文字复核不生成这两类意见。
 口径：表四公有云包含政务云及第三方行业云。表六数据存储位置不是部署模式。输入中的【*已脱敏】是系统隐私占位符，不得报脱敏残留、乱码、无关内容或编号缺失。
 每条只报一个问题，message 不超过60字。evidence 使用本次输入中的文件名、位置和逐字可找到的最短引文；缺证据不报。仅能证实的定级事实矛盾可为 defect，其余 advisory。
 只输出 JSON：{"findings":[{"category":"text|business_description|system_description|classification","type":"fact_conflict|spelling_error|citation_error|material_ambiguity","severity":"advisory|defect","message":"具体问题","wrong":"原词或原句","correct":"更正或第一种明确含义","alternative":"第二种明确含义，仅严重歧义使用","evidence":[{"fileName":"文件名","location":"段落位置","quote":"原文连续片段"}]}]}。`

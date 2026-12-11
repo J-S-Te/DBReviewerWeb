@@ -163,6 +163,9 @@ func buildAuditConclusions(coverage *Coverage, issues []Issue, checks []Result, 
 		if issue.Status != "confirmed" && issue.Status != "pending" {
 			continue
 		}
+		if issue.RuleID == "seals" && !sealEvidenceApplies(docs, issue.Evidence) {
+			continue
+		}
 		if issue.Status == "pending" && (semanticPlaceholderIssue(issue, settled) ||
 			issue.Source == "summary" && issue.CheckKey == "" && passIssueLine(summaryIssueContent(issue.Message))) {
 			continue
@@ -209,7 +212,8 @@ func buildAuditConclusions(coverage *Coverage, issues []Issue, checks []Result, 
 		add(item)
 	}
 	for _, item := range coverage.Subchecks {
-		if item.Status == "checked" || item.Status == "not_applicable" {
+		if item.Status == "checked" || item.Status == "not_applicable" ||
+			item.RuleID == "seals" && !sealEvidenceApplies(docs, append(slices.Clone(item.Evidence), item.target)) {
 			continue
 		}
 		conclusion := "pending"
@@ -240,6 +244,9 @@ func buildAuditConclusions(coverage *Coverage, issues []Issue, checks []Result, 
 		add(finding)
 	}
 	for _, gap := range coverage.Gaps {
+		if !sealFormatGapApplies(gap, docs) {
+			continue
+		}
 		domain, label := auditConclusionDomain(gap.SubcheckRuleID)
 		ref := auditGapEvidence(gap)
 		add(AuditConclusion{ID: auditGapConclusionID(gap),

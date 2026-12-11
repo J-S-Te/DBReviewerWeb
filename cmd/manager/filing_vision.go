@@ -130,6 +130,9 @@ func readFilingEvidence(ctx context.Context, docs []filingaudit.Document, origin
 	var target filingVisualTarget
 	model.VisitApprovedVisualImages(ctx, original, originalSize,
 		func(ctx context.Context, region filingaudit.VisionRegion) (filingaudit.Image, bool) {
+			if region.RuleID == "seals" && !filingaudit.IsPDFSealMaterial(name) {
+				return filingaudit.Image{}, false
+			}
 			if region.DOCParagraph != 0 {
 				target = filingVisualTarget{index: -1,
 					location: fmt.Sprintf("旧版 Word 第 %d 段", region.DOCParagraph),
@@ -145,6 +148,9 @@ func readFilingEvidence(ctx context.Context, docs []filingaudit.Document, origin
 			}
 			return readFilingApprovedRegion(ctx, source, size, region, docs[target.index], &target)
 		}, func(region filingaudit.VisionRegion, image filingaudit.Image, ok bool) {
+			if region.RuleID == "seals" && !filingaudit.IsPDFSealMaterial(name) {
+				return
+			}
 			if !ok && target.reason == "" && region.OCROriginalImage && region.Crop == (filingaudit.VisionRect{}) {
 				target.reason = "批准用于 OCR 的原图无法核实为当前报告的可用拓扑图"
 			}

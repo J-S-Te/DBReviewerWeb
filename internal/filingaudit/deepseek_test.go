@@ -81,7 +81,7 @@ func TestDeepSeekAssessment(t *testing.T) {
 	}, "fixture-key")
 	model.endpoint = server.URL + "/chat/completions"
 	result, err := model.Assess(t.Context(), []Document{
-		auditFixture("classification_report", "定级报告.docx", "盖章状态：未盖章", "主管人员：合成主管"),
+		auditFixture("classification_report", "定级报告.pdf", "盖章状态：未盖章", "主管人员：合成主管"),
 	}, Unit{})
 	if err != nil || len(result) != len(Rules()) {
 		t.Fatalf("逐项结论未返回: %v", err)
@@ -92,7 +92,7 @@ func TestDeepSeekAssessment(t *testing.T) {
 	}
 	numberCheck, sealCheck := checks["object_number"], checks["seals"]
 	if numberCheck.Status != "manual" || len(numberCheck.Evidence) != 0 || sealCheck.Status != "fail" ||
-		len(sealCheck.Evidence) != 1 || sealCheck.Evidence[0].FileName != "定级报告.docx" {
+		len(sealCheck.Evidence) != 1 || sealCheck.Evidence[0].FileName != "定级报告.pdf" {
 		t.Fatalf("未正确区分虚构证据和原文引用: %+v %+v", numberCheck, sealCheck)
 	}
 	if check := checks["responsible_person"]; check.Status != "pass" || len(check.Evidence) != 1 {
