@@ -2,8 +2,64 @@ package filingaudit
 
 import (
 	"slices"
+	"strings"
 	"testing"
 )
+
+// TestTargetTopologyRejectsReuseOfUnnumberedServer 用途 验证同一处服务器泛称不能充当多台图中设备的逐台证据。
+// 参数 t 为拓扑图中的四个设备标签及一个正文泛称的合成场景。
+// 返回值 无。只允许发布同图待核，清单的各编号不得指向同一个无编号正文引用。
+func TestTargetTopologyRejectsReuseOfUnnumberedServer(t *testing.T) {
+	job := topologyReceiptFixture("服务器区部署了服务器。")
+	var assets []topologyVisionAsset
+	for _, name := range []string{"服务器1", "服务器2", "服务器3", "服务器4"} {
+		assets = append(assets, topologyVisionAsset{
+			DiagramName: name, DiagramQuote: name, ReportName: "服务器",
+			Report: aiCitation{SourceID: job.sources[0].Prompt.ID, Quote: "服务器"},
+		})
+	}
+	checks := targetTopologyAssets(job, assets)
+	if len(checks) != 1 || checks[0].Status != "insufficient_evidence" {
+		t.Fatalf("同图四项应合并为一次待核，实际检查数量 %d，回执 %+v", len(checks), checks)
+	}
+	if !strings.Contains(checks[0].Message, "服务器1、服务器2、服务器3、服务器4") {
+		t.Fatalf("同图待核应保留所有原图标签：%s", checks[0].Message)
+	}
+	results := mergeTargetVisionReceipts(nil, &Coverage{}, checks)
+	AppendLocalTopologyEvidence(results, []Document{job.doc})
+	if len(results[0].TopologyComparisons) != 4 {
+		t.Fatalf("设备清单应保留每个原图标签：%+v", results)
+	}
+	for _, row := range results[0].TopologyComparisons {
+		if row.Status != "pending" || len(row.Evidence) != 1 || !topologyImageObservation(row.Evidence[0]) {
+			t.Fatalf("未编号正文不可作为逐台匹配出处：%+v", row)
+		}
+	}
+}
+
+// TestTargetTopologyUsesDistinctServerLabelsInSameParagraph 用途 验证同段出现的不同编号可以独立核验。
+// 参数 t 为同段两台服务器及模型错误回引的合成场景。
+// 返回值 无。实际编号明确时以原文的完整标签而非模型泛称为准。
+func TestTargetTopologyUsesDistinctServerLabelsInSameParagraph(t *testing.T) {
+	job := topologyReceiptFixture("服务器区部署了服务器；另部署了服务器1和服务器2。")
+	var assets []topologyVisionAsset
+	for _, name := range []string{"服务器1", "服务器2"} {
+		assets = append(assets, topologyVisionAsset{
+			DiagramName: name, DiagramQuote: name, ReportName: "服务器",
+			Report: aiCitation{SourceID: job.sources[0].Prompt.ID, Quote: "服务器"},
+		})
+	}
+	checks := targetTopologyAssets(job, assets)
+	if len(checks) != len(assets) {
+		t.Fatalf("同段两个编号清楚的设备均须独立核验：%+v", checks)
+	}
+	for i, check := range checks {
+		if check.Status != "checked" || len(check.Evidence) != 2 ||
+			check.Evidence[1].Quote != assets[i].DiagramName {
+			t.Fatalf("应高亮同段中设备 %q 的独立原文：%+v", assets[i].DiagramName, check)
+		}
+	}
+}
 
 // TestTargetTopologyChecksNamedDevicesIndependently 用途 核对设备名称、数量和部署位置按同设备独立裁决。
 // 参数 t 为图像转录和定级报告 R02 的合成引用。

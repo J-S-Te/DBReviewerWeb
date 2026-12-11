@@ -6,14 +6,14 @@ import (
 	"testing"
 )
 
-// TestTopologyDeviceAliasesAndNumberedServerNames 用途 验证常见网络设备写法归一后可核对名称。
+// TestTopologyDeviceAliasesAndNumberedServerNames 用途 验证有真实同义关系或双方明确编号时的名称核对。
 // 参数 t 为每组可定位图文设备名称的测试上下文。
 // 返回值 无。别名或服务器编号被误报为差异、数量或位置时失败。
 func TestTopologyDeviceAliasesAndNumberedServerNames(t *testing.T) {
 	for _, names := range [][2]string{
 		{"下一代防火墙", "边界防火墙"}, {"运维堡垒机", "堡垒机"},
 		{"日志审计", "日志审计系统"}, {"Web应用防护", "WAF"}, {"WAF", "漏洞防护"},
-		{"应用服务器-01", "应用服务器"},
+		{"应用服务器-01", "应用服务器-01"},
 	} {
 		t.Run(names[0]+"/"+names[1], func(t *testing.T) {
 			doc, image := topologyRefocusInput()

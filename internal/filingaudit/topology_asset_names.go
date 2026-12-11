@@ -42,17 +42,29 @@ func targetAssetNameKey(name string) string {
 	return topologyServerOrdinal.ReplaceAllString(key, "$1")
 }
 
-// targetAssetNamesMatch 用途 核对设备名称同义关系并区分两侧已明确标注的服务器编号。
+// targetAssetNamesMatch 用途 核对设备名称同义关系并核实服务器编号是否对应。
 // 参数 first、second 为图中和正文已经定位到的设备名称。
-// 返回值 同字面、同义名或一侧未编号时为真，两侧编号不同时为假。
+// 返回值 同字面、同义名或双方编号一致时为真。
 func targetAssetNamesMatch(first, second string) bool {
 	if targetAssetNameKey(first) != targetAssetNameKey(second) {
 		return false
 	}
-	left := topologyServerOrdinal.FindStringSubmatch(topologyLabelKey(first))
-	right := topologyServerOrdinal.FindStringSubmatch(topologyLabelKey(second))
-	return left == nil || right == nil ||
-		strings.TrimLeft(left[2]+left[3], "0") == strings.TrimLeft(right[2]+right[3], "0")
+	return topologyServerNumber(first) == topologyServerNumber(second)
+}
+
+// topologyServerNumber 用途 从带编号的完整服务器名称读取实例标记。
+// 参数 name 为图中或报告中已经定位的设备名。
+// 返回值 忽略版式和前导零后的编号；没有编号时为空。
+func topologyServerNumber(name string) string {
+	match := topologyServerOrdinal.FindStringSubmatch(topologyLabelKey(width.Narrow.String(name)))
+	if match == nil {
+		return ""
+	}
+	number := strings.TrimLeft(match[2]+match[3], "0")
+	if number == "" {
+		return "0"
+	}
+	return number
 }
 
 // topologyNameSynonyms 用途 获取一个名称在本业务口径中的完整同义词组。
@@ -77,9 +89,6 @@ func topologyLabelQuote(text, label string) (string, bool) {
 	}
 	key := topologyLabelKey(label)
 	candidates := slices.Clone(topologyNameSynonyms(key))
-	if normalized := targetAssetNameKey(label); normalized != key && strings.Contains(key, "服务器") {
-		candidates = append(candidates, normalized)
-	}
 	slices.SortStableFunc(candidates, func(first, second string) int { return len(second) - len(first) })
 	for _, candidate := range candidates {
 		if topologyLabelKey(candidate) != key {

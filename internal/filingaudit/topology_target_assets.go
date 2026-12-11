@@ -229,10 +229,7 @@ func targetAssetChecks(doc Document, asset topologyVisionAsset, subject string, 
 		name = verifyTopologyAssetName(name, topologyAssetFindingEvidence(name))
 	}
 	checks := []AuditSubcheck{targetAssetSubcheck(doc, "设备名称 · "+subject, name)}
-	strippedServerOrdinal := comparable(asset.DiagramName) != comparable(asset.ReportName) &&
-		(topologyServerOrdinal.MatchString(topologyLabelKey(asset.DiagramName)) ||
-			topologyServerOrdinal.MatchString(topologyLabelKey(asset.ReportName)))
-	if nameOnly || !sameID && strippedServerOrdinal {
+	if nameOnly {
 		return checks
 	}
 	count := reviewFinding{Field: topologyAssetCountField, Subject: asset.ReportName, Evidence: refs}
