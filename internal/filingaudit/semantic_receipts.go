@@ -335,7 +335,7 @@ func semanticFactSection(spec checkpointRegistration, src preparedSource, source
 		return meta.DocType == form && (meta.SectionCode == "F04" || meta.SectionCode == "F05") ||
 			meta.DocType == report && meta.SectionCode == "R02"
 	}
-	if compact && spec.CheckpointID == "report_data_responsibility" {
+	if spec.CheckpointID == reportDataResponsibilityField {
 		return semanticCrossSectionSource(spec, src)
 	}
 	return meta.SectionCode != "COVER" && !isTopologyOCRHint(src.Ref) &&
@@ -376,8 +376,10 @@ func semanticFactRole(field, raw string, ref Evidence, src preparedSource, useSi
 			key, normalize = "object", objectNumberValue
 		}
 		candidates = reportedLevelFields(doc)[key]
-	case "report_data_responsibility":
-		return reportDataRoleQuoted(raw, ref.Quote)
+	case reportDataResponsibilityField:
+		// 单位承担保护责任是背景事实，不能用它代替所问的执行部门及职责。
+		unit, _ := uniqueSemanticCoreValue(doc, unitComparisonReadings(doc), unitComparisonNameKey)
+		return (unit == "" || unitComparisonNameKey(raw) != unit) && reportDataRoleQuoted(raw, ref.Quote)
 	case "report_data_storage_location":
 		if src.Prompt.Metadata.SectionCode == "R02" {
 			return containsOne(raw, []string{"平台", "云", "机房", "中心", "园区", "机柜", "服务器区"})
@@ -432,9 +434,6 @@ func semanticFactReceipt(spec checkpointRegistration, raw []json.RawMessage, job
 	if job.compact {
 		result.Message = compactReviewMessage(spec.CheckpointID, result.Message)
 	}
-	if len(raw) == 0 {
-		return semanticReceipt{spec, result, true}, nil
-	}
 	var facts []value
 	for _, part := range raw {
 		fact, valid := readSemanticFact(part, spec, job, index)
@@ -445,6 +444,17 @@ func semanticFactReceipt(spec checkpointRegistration, raw []json.RawMessage, job
 		result.Evidence = append(result.Evidence, fact.source)
 	}
 	if len(facts) == 0 {
+		if spec.CheckpointID == reportDataResponsibilityField {
+			if proof := reportDataUnitProof(job); proof.source.AttachmentID != "" {
+				result.Evidence = []Evidence{proof.source}
+				result.Message = "报告已明确「" + proof.text +
+					"」承担本对象的数据安全责任。请核实具体负责数据安全管理的部门及分工。"
+				return semanticReceipt{spec, result, false}, nil
+			}
+		}
+		if len(raw) == 0 {
+			return semanticReceipt{spec, result, true}, nil
+		}
 		if ref := fallbackFieldEvidence(spec.CheckpointID, job.docs); ref.AttachmentID != "" {
 			result.Evidence = []Evidence{ref}
 			result.Message = "已定位原件候选位置，但模型未返回可核验的字段对应关系，请核对：" + ref.Location

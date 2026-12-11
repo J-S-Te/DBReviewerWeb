@@ -215,6 +215,7 @@ func (d *DeepSeek) assessSemanticObject(ctx context.Context, object semanticObje
 	modelFinished := time.Now()
 	restoreCloudVisionFallbacks(jobs, batch.Coverage, visuals, cloudFallbacks)
 	visuals = reconcileTopologyOCRWithVision(jobs, sources, visuals)
+	reconcileTopologyCaptionReceipts(outcomes, vision, visuals)
 	results, err := reconcileSemanticJobs(jobs, outcomes, batch.Coverage, d.productionSemantic && ctx.Err() == nil)
 	results = mergeTargetVisionReceipts(results, batch.Coverage, visuals)
 	results = applySemanticCoreMatrix(results, semanticCoreMatrixWithDatePolicy(object, d.productionSemantic), batch.Coverage)
@@ -813,6 +814,8 @@ func (d *DeepSeek) semanticJobWire(job semanticJob, unit Unit) ([]byte, error) {
 			instructions += compactSubsystemPrompt
 		}
 		switch job.bundle {
+		case bundleB:
+			instructions += compactTopologyTextPrompt
 		case bundleC:
 			if slices.ContainsFunc(payload.Checkpoints, func(spec checkpointRegistration) bool {
 				return pairedSemanticBusinessSummary(spec, job)
