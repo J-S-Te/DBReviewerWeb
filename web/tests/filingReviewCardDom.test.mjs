@@ -218,7 +218,11 @@ test('备案审查工作台保留历史批次展示，并按原图、引文和�
   const published = { domain: 'system', domainLabel: '系统与资产', ruleIds: ['assets'], sources: ['覆盖回执'],
     conclusion: 'pending', checkKey: 'topology_asset_count', title: '拓扑资产数量的核验范围' }
   coverage.conclusions = [
-    { ...published, id: 'chart-a', reason: '图甲数量待核', evidence: [diagramA] },
+    { ...published, id: 'chart-a', evidence: [diagramA], reason: [
+      '暂无可复核的同设备、同范围图文数量证据',
+      '拓扑图与报告 R02 的图文表述需核对：设备名称。请对照同图与报告正文确认。',
+      '同图设备名称待核待人工核验',
+    ].join('\n') },
     { ...published, id: 'chart-b', reason: '图乙数量待核', evidence: [diagramB] },
     { ...published, id: 'mixed', reason: '两处图源同时待核', evidence: [diagramC, otherDiagram] },
     { ...published, id: 'object', blocker: 'object', title: '对象待人工核对', checkKey: 'topology_ocr_labels',
@@ -236,6 +240,7 @@ test('备案审查工作台保留历史批次展示，并按原图、引文和�
   props.attachments = [form, cover, report, supplement]
   props.checks = [{ ruleId: 'assets', status: 'manual', message: '', topologyComparisons: [
     { ...topologyComparisons[0], evidence: [diagramA, topologyComparisons[0].evidence[1]] },
+    { ...topologyComparisons[1], subject: '待匹配终端', evidence: [{ ...diagramA, quote: '待匹配终端' }] },
     { ...topologyComparisons[1], evidence: [diagramB] },
     { ...topologyComparisons[0], subject: '暂无范围卡的交换机', evidence: [diagramC] },
   ] }]
@@ -247,6 +252,17 @@ test('备案审查工作台保留历史批次展示，并按原图、引文和�
   const button = (scope, label) => hostFind(scope, node => node.tag === 'button' &&
     node.textContent.trim() === label)[0]
   assert.match(card('chart-a').textContent, /访问网关/u)
+  const [topologyHeader] = hostFind(card('chart-a'), node => node.tag === 'header')
+  assert.match(topologyHeader.textContent, /部分待核.*拓扑资产图文核验/u)
+  const [summary] = hostFind(card('chart-a'), node => node.tag === 'dl')
+  assert.deepEqual(hostFind(summary, node => node.tag === 'dt').map(node => node.textContent),
+    ['已核对设备', '设备名称待核', '数量缺证'])
+  assert.deepEqual(hostFind(summary, node => node.tag === 'dd').map(node => node.textContent),
+    ['访问网关', '待匹配终端', '暂无可复核的同设备、同范围图文数量证据'])
+  assert.doesNotMatch(card('chart-a').textContent, /同图设备名称待核待人工核验/u)
+  const [topologyDetails] = hostFind(card('chart-a'), node => node.tag === 'details')
+  assert.equal(topologyDetails.props.open, undefined, '逐条引文仍折叠，概要默认可见')
+
   assert.doesNotMatch(card('chart-a').textContent, /协议转换器/u)
   assert.match(card('chart-b').textContent, /协议转换器/u)
   assert.doesNotMatch(card('chart-b').textContent, /访问网关/u)

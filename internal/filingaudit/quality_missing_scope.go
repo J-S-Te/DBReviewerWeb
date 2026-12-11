@@ -49,7 +49,8 @@ func filterQualityPublicationFindings(review *QualityReview, passedGroups []Audi
 	}
 	sections := make(map[int][]string)
 	findings := slices.DeleteFunc(slices.Clone(review.Findings), func(finding QualityFinding) bool {
-		if !keepQualityAtPublication(finding) || repeatsLocalDataFloor(finding, issues) {
+		if !keepQualityAtPublication(finding) || repeatsLocalDataFloor(finding, issues) ||
+			repeatsVerifiedFilingArithmetic(finding, docs, passed) {
 			return true
 		}
 		fields := missingQualityReportFields(finding)

@@ -46,8 +46,8 @@ func hasModelRuleDecision(check Result) bool {
 		return strings.TrimSpace(check.Message) != "" &&
 			!slices.ContainsFunc(protectionMessageLines(check.Message), IsIncompleteRuleMessage)
 	}
-	return (check.Status == "pass" || check.Status == "fail" || check.Status == "not_applicable") &&
-		hasAuditProof(check)
+	return HasSealFormatProof(check) ||
+		(check.Status == "pass" || check.Status == "fail" || check.Status == "not_applicable") && hasAuditProof(check)
 }
 
 // preserveMergedTopology 用途为保留资产缺陷以外已取得的图文核对及具体待核事项。

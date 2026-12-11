@@ -74,6 +74,84 @@ func bindQualityEvidence(ref Evidence, docs []Document, kind, wrong string) (Evi
 	return unique, !ambiguous && unique.Location != ""
 }
 
+// repeatsVerifiedFilingArithmetic 用途 过滤对表一数量验算的重复模型判断。
+// 参数 finding、docs、passed 为质量意见、原件和已验收的字段引用。
+// 返回值 所有引文及必要数量回执都属于同一张已复算的表一时为真。
+func repeatsVerifiedFilingArithmetic(finding QualityFinding, docs []Document, passed map[string][]Evidence) bool {
+	messageText := strings.TrimPrefix(finding.Message, "历史审核发现本次未复现，待复查：")
+	message := comparable(messageText)
+	if finding.Type != "fact_conflict" || strings.ContainsAny(messageText, "；;") ||
+		!containsOne(message, []string{"数量", "个数", "总数", "合计", "加总", "之和"}) ||
+		containsOne(message, []string{"历史", "台账", "定级报告", "表二", "表三", "定级对象编号"}) ||
+		len(finding.Evidence) < 2 {
+		return false
+	}
+	for _, doc := range docs {
+		if doc.Kind != form || doc.materialKey() != finding.Evidence[0].materialKey() {
+			continue
+		}
+		blocks := filingCountBlocks(doc)
+		field := filingObjectReviewField(messageText)
+		for _, table := range filingSubcheckTables(doc, 1) {
+			if filingArithmeticProven(finding.Evidence, doc, countBlocksOnPage(blocks, table.table.page), passed, field) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// filingArithmeticProven 用途 把质量引文和已通过的实填值定位到同一物理表的数量块。
+// 参数 refs、doc、blocks、passed 为争议引文、备案表、当前表的数量栏、已通过引用及说明中明确提到的字段。
+// 返回值 所有被引用的栏均已通过，跨栏判断还要求同表总数关系已通过。
+func filingArithmeticProven(refs []Evidence, doc Document, blocks []filingCountBlock,
+	passed map[string][]Evidence, field string,
+) bool {
+	locations := make(map[string]string)
+	for _, block := range blocks {
+		for _, cell := range block.cells {
+			// 质量窗口有时只引用栏标题。映射时包含该栏的标题和全部实填段。
+			locations[filingCellEvidence(doc, cell).Location] = block.key
+			for i := max(cell.Line, 0); i < min(cell.End, len(doc.Lines)); i++ {
+				locations[doc.Lines[i].Location] = block.key
+			}
+		}
+	}
+	required := make(map[string]bool, 2)
+	switch field {
+	case filingCurrentCount, filingTotalCount:
+		required[field] = true
+	case filingCountRelation:
+		required[filingCurrentCount], required[filingTotalCount] = true, true
+	}
+	for _, ref := range refs {
+		key := locations[ref.Location]
+		if ref.materialKey() != doc.materialKey() || ref.Location == "" || key == "" {
+			return false
+		}
+		required[key] = true
+	}
+	for key := range required {
+		if !slices.ContainsFunc(passed[key], func(ref Evidence) bool {
+			return ref.materialKey() == doc.materialKey() && locations[ref.Location] == key &&
+				hasPhysicalReviewLocation(ref) && strings.TrimSpace(ref.Quote) != ""
+		}) {
+			return false
+		}
+	}
+	if len(required) == 1 {
+		return true
+	}
+	confirmed := make(map[string]bool, 2)
+	for _, ref := range passed[filingCountRelation] {
+		if key := locations[ref.Location]; required[key] && ref.materialKey() == doc.materialKey() &&
+			hasPhysicalReviewLocation(ref) && strings.TrimSpace(ref.Quote) != "" {
+			confirmed[key] = true
+		}
+	}
+	return len(confirmed) == len(required)
+}
+
 // keepQualityAtPublication 用途 在发布端拒绝缺少实质论据的回包和旧版润色建议。
 // 参数 finding 为质量意见及其已回查引文。
 // 返回值 允许保留该意见时为真，历史已确认项按既有流程复核。

@@ -197,7 +197,7 @@ func AuditCoverage(docs []Document, batch BatchResult, checks []Result, finished
 	if missing || len(checks) != len(catalog) || slices.ContainsFunc(checks, func(check Result) bool {
 		return check.Status == "manual" && IsIncompleteRuleMessage(check.Message)
 	}) {
-		coverage.AddKind(GapKindModelIncomplete, Document{}, "审核规则", "部分规则缺少经核验的结论")
+		coverage.AddKind(GapKindModelIncomplete, Document{}, ruleCoverageLocation, incompleteRulesNotice)
 	}
 	for _, doc := range docs {
 		if IsSupplementalMaterial(doc.Kind) || (doc.Kind != form && doc.Kind != report && doc.UnreadableReason == "") {
@@ -221,6 +221,11 @@ func RecordUnexecutedModelRules(coverage *Coverage, missing []Rule) {
 	titles := make([]string, 0, len(missing))
 	keys := make(map[string]bool, len(missing))
 	for _, rule := range missing {
+		if slices.ContainsFunc(coverage.RuleExecutions, func(entry RuleExecution) bool {
+			return entry.RuleID == rule.ID && entry.Status == "not_applicable"
+		}) {
+			continue
+		}
 		keys[rule.ID] = true
 		titles = append(titles, rule.Title)
 	}
@@ -229,7 +234,9 @@ func RecordUnexecutedModelRules(coverage *Coverage, missing []Rule) {
 			coverage.RuleExecutions[i].Status = "execution_failed"
 		}
 	}
-	coverage.AddKind(GapKindModelIncomplete, Document{}, "审核规则", "AI 未完成规则核验："+strings.Join(titles, "、"))
+	if len(titles) != 0 {
+		coverage.AddKind(GapKindModelIncomplete, Document{}, ruleCoverageLocation, unexecutedRulesPrefix+strings.Join(titles, "、"))
+	}
 }
 
 // recordMaterialCoverage 用途 保留各独立原件无法解析、未审及视觉核验不足的位置。

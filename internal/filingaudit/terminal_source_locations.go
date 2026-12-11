@@ -18,6 +18,7 @@ var terminalFlowConditionalAdvice = regexp.MustCompile(`^如存在([^，,。；;
 // 返回值 可持久化的待办，无法确认归属的独立事项保留原样。
 func PublishTerminalAuditIssues(checks []Result, coverage *Coverage, docs []Document) []Issue {
 	owners := materialObjectKeys(docs)
+	settleTerminalCoverage(coverage, checks, docs)
 	settleCoverageCheckpoints(coverage, owners)
 	issues := slices.DeleteFunc(AuditIssues(checks, coverage), func(issue Issue) bool {
 		return issue.RuleID == "seals" && !sealEvidenceApplies(docs, issue.Evidence)
