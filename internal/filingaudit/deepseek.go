@@ -39,7 +39,7 @@ pendingChecks 每项可能带 checkKey；有 checkKey 时每个 checkKey 恰好�
 缺少对比材料不能证明矛盾，单件自洽也不能证明跨材料一致。
 仅引用实填值或原件结构证据，填表说明不得作为实填值。
 ` + filingDistrictCodeRule + filingAffiliationRule + filingDatesRule + filingCoverDatesRule + filingServicePresenceRule +
-	filingCheckboxRule + filingCertificateRule + filingUnusedBigDataRule + `
+	filingCheckboxRule + filingCertificateRule + filingDeclinedTechnologyRule + `
 ` + filingResponsibilityContactRule + `
 
 【云场景分流】

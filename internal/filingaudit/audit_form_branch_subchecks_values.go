@@ -21,6 +21,50 @@ var filingCompositeTechnologyLayouts = []struct {
 		[]string{"bigdata_application_provider", "bigdata_application_level", "bigdata_application_platform", "bigdata_application_number"}},
 }
 
+// filingTechnologyFieldInput 用途 从表四的独立值格或原版合并栏读取同一字段。
+// 参数 doc、rows、field 为原件、当前技术区的行及字段声明。
+// 返回值 已定位的实填值与证据，字段布局不明确时保留未知。
+func filingTechnologyFieldInput(doc Document, rows []*filingFormRow, field filingBranchField) filingBranchInput {
+	input := branchFieldInput(doc, rows, field.labels)
+	if input.target.Location == "" {
+		return filingCompositeTechnologyInput(doc, rows, field.key)
+	}
+	return input
+}
+
+// declinedFilingTechnology 用途 核对表四 01 勾否后同区是否仍有实际填写。
+// 参数 doc、group、rows、adoption、tech、check 为原件、表四、技术区的行、采用字段、技术类型及采用回执。
+// 返回值 空分区保留原勾选回执；有实填时只生成一个带双方依据的矛盾。
+func declinedFilingTechnology(doc Document, group filingSubcheckRows, rows []*filingFormRow,
+	adoption filingBranchField, tech string, check AuditSubcheck,
+) AuditSubcheck {
+	common := filingBranchCommonFields[tech]
+	fields := slices.Clone(common)
+	for _, branch := range filingBranchRoleFields {
+		if slices.ContainsFunc(common, func(field filingBranchField) bool { return field.key == branch.control }) {
+			fields = append(fields, branch.fields...)
+		}
+	}
+	outcome := evaluation{Evidence: slices.Clone(check.Evidence)}
+	var filledFields []string
+	for _, field := range fields {
+		input := filingTechnologyFieldInput(doc, rows, field)
+		if !input.known || len(input.evidence) == 0 ||
+			(!branchActualValue(input.text) && len(branchSelectedOptions(input.text, field.options)) == 0) {
+			continue
+		}
+		filledFields = append(filledFields, branchTitle(field.labels))
+		outcome.addEvidence(input.evidence...)
+	}
+	if len(filledFields) == 0 {
+		return check
+	}
+	outcome.Failed = []string{check.Title + "已勾选“否”，但同一应用场景的补充信息仍实填了" +
+		strings.Join(filledFields, "、") + "，请核实采用状态及补充信息。"}
+	return filingBranchCheck(doc, group, "assets", adoption.key, check.Title,
+		filingBranchInput{target: check.target}, outcome)
+}
+
 // filingCompositeTechnologyInput 用途 按原版表四固定格内的标签顺序核对独立填写槽位。
 // 参数 doc、rows、key 为备案表原件、本技术区物理行与所需字段标识。
 // 返回值 所在真实格和独立槽位文本。不能完整定位原版标签时保留待核。
