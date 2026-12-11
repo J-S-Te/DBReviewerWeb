@@ -271,10 +271,13 @@ export function sameFilingCitationPosition(first: FilingRuleEvidence, second: Fi
     (first.scopeId ?? '') !== (second.scopeId ?? '') || first.location !== second.location) return false
   const left = first.wordAnchor
   const right = second.wordAnchor
+  if (left?.tableIndex && left.rawRow && left.rawCol && right?.tableIndex && right.rawRow && right.rawCol) {
+    if (left.tableIndex !== right.tableIndex || left.rawRow !== right.rawRow || left.rawCol !== right.rawCol) return false
+  }
   if (left?.table && right?.table) {
     return left.table === right.table && left.row === right.row && left.column === right.column
   }
-  if (left && right && left.paragraph !== right.paragraph) return false
+  if (left?.paragraph && right?.paragraph && left.paragraph !== right.paragraph) return false
   const firstPDF = first.pdfAnchor
   const secondPDF = second.pdfAnchor
   if (!firstPDF || !secondPDF) return true
@@ -303,7 +306,7 @@ export function findFilingCitationIndex(anchors: readonly FilingRuleEvidence[], 
  */
 export function hasFilingEvidenceAnchor(target?: WordEvidenceTarget) {
   return Boolean(target && (target.paragraph || target.page || target.wordCell || target.rawWordCell ||
-    target.pictureName || target.quote))
+    target.pictureName || target.quote || target.highlightSnippet))
 }
 
 /**
@@ -347,7 +350,8 @@ export function wordEvidenceTarget(evidence: FilingRuleEvidence, attachments: At
   const image = isFilingImageEvidence(evidence)
   const embeddedProof = evidence.kind === 'embedded_certificate_image_cloud' ||
     evidence.kind === 'embedded_certificate_image_bigdata'
-  const position = image ? embeddedImagePosition : /^第\s*([1-9]\d*)\s*段$/u
+  const position = image ? embeddedImagePosition
+    : evidence.visualRegionId && !evidence.kind ? /^第\s*([1-9]\d*)\s*段$/u : /^第\s*([1-9]\d*)\s*段(?:$|\s*[·・])/u
   const anchored = evidence.wordAnchor?.paragraph
   const found = anchored !== undefined && Number.isSafeInteger(anchored) && anchored > 0
     ? anchored : Number(position.exec(evidence.location)?.[1])
@@ -376,7 +380,7 @@ export function wordEvidenceTarget(evidence: FilingRuleEvidence, attachments: At
     ? { table, row, column } : undefined
   const rawWordCell = wordText && [tableIndex, rawRow, rawCol].every(value => Number.isSafeInteger(value) && value > 0)
     ? { table: tableIndex, row: rawRow, column: rawCol } : undefined
-  const highlightSnippet = wordText && evidence.highlightSnippet?.trim()
+  const highlightSnippet = (wordText || pdf && !image) && evidence.highlightSnippet?.trim()
   return {
     attachment, member, paragraph, quote: (word || pdf) && !image && !embeddedProof && evidence.quote?.trim() ? evidence.quote : undefined,
     ...(Number.isSafeInteger(page) && page > 0 ? { page } : {}),

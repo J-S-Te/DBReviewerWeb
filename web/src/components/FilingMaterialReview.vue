@@ -179,7 +179,17 @@ function routinePending(finding: AuditConclusion) {
 function conclusionCitations(finding: AuditConclusion) {
   const full = issueReviewCitations(finding)
   const preview = citationPreviews.value.get(finding.id)
-  const candidates = preview ? [...issueReviewCitations(preview), ...full] : full
+  // 预览仅决定展示顺序。定位必须用已发布的原始出处，保留经归一化的引文和完整坐标。
+  const preferred = preview ? issueReviewCitations(preview).map(entry => {
+    const matching = full.filter(other => entry.reviewRange === other.reviewRange &&
+      entry.evidence.visualRegionId === other.evidence.visualRegionId &&
+      sameFilingCitationPosition(entry.evidence, other.evidence))
+    const first = matching[0]
+    return matching.find(other => other.evidence.quote && other.evidence.quote === entry.evidence.quote) ??
+      (first && matching.every(other => sameFilingCitationPosition(first.evidence, other.evidence))
+        ? matching.find(other => other.evidence.quote) ?? first : undefined)
+  }).filter(entry => entry !== undefined) : []
+  const candidates = [...preferred, ...full]
   const citations: (typeof full[number] & { excerpts: string[] })[] = []
   for (const citation of candidates) {
     const { evidence, reviewRange } = citation
@@ -1637,7 +1647,7 @@ onBeforeUnmount(() => {
                         :label="label" :review-range="reviewRange" :excerpts="excerpts" compact
                         :active="selection?.issueId === finding.id && selection?.index === index"
                         :unavailable="!target"
-                        @select="selectEvidence(finding.ruleIds[0] ?? '', index, evidence, finding.id, reviewRange, true)" />
+                        @select="selectEvidence(finding.ruleIds[0] ?? '', index, $event, finding.id, reviewRange, true)" />
                     </li>
                   </ul>
                   <FilingReviewTopologyInventory v-if="topologyAssignments.assigned.has(finding.id)"

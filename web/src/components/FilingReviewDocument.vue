@@ -41,9 +41,10 @@ const originalURL = computed(() => attachmentId.value ? attachmentURL(props.path
 const isPDF = computed(() => /\.pdf$/i.test(member.value ?? props.attachment?.fileName ?? ''))
 const evidencePage = computed(() => isPDF.value ? activeTarget.value?.page : undefined)
 const searchedPage = ref<number>()
-const pdfQuote = computed(() => isPDF.value && !activeTarget.value?.pdfBBox && !activeTarget.value?.pdfNormalizedBBox
-  ? activeTarget.value?.quote : undefined)
-let revealedPDF: WordEvidenceTarget | undefined
+const searchesPDFText = computed(() => isPDF.value && !activeTarget.value?.pdfBBox && !activeTarget.value?.pdfNormalizedBBox)
+const pdfQuote = computed(() => searchesPDFText.value ? activeTarget.value?.quote : undefined)
+const pdfSnippet = computed(() => searchesPDFText.value ? activeTarget.value?.highlightSnippet : undefined)
+let revealedPDF: { target: WordEvidenceTarget; precise: boolean } | undefined
 const layoutURL = computed(() => {
   const attachment = props.attachment
   if (!attachment) return ''
@@ -62,7 +63,7 @@ const unlocatedWordCitation = shallowRef<WordLayoutCitation>()
 const targetDocument = computed(() => documents.value.find(document => document.member === member.value))
 const layoutCitation = computed(() => {
   const target = activeTarget.value
-  return target && (target.paragraph || target.quote || target.pictureName || target.wordCell || target.rawWordCell)
+  return target && (target.paragraph || target.quote || target.highlightSnippet || target.pictureName || target.wordCell || target.rawWordCell)
     ? { document: targetDocument.value, paragraph: target.paragraph ?? 0, quote: target.quote,
         pictureName: target.pictureName, wordCell: target.wordCell, rawWordCell: target.rawWordCell,
         highlightSnippet: target.highlightSnippet }
@@ -71,8 +72,11 @@ const layoutCitation = computed(() => {
 const locatedParagraph = computed(() => {
   const target = activeTarget.value
   const document = targetDocument.value
-  return target && (target.paragraph || target.quote) && document
-    ? wordTextCitationParagraph(document, target.paragraph ?? 0, target.quote, true) : undefined
+  if (!target || !document) return
+  const { paragraph, quote, highlightSnippet } = target
+  if (!paragraph && !quote && !highlightSnippet) return
+  return wordTextCitationParagraph(document, paragraph ?? 0, quote || highlightSnippet, true) ??
+    (quote && highlightSnippet ? wordTextCitationParagraph(document, paragraph ?? 0, highlightSnippet, true) : undefined)
 })
 const located = computed(() => locatedParagraph.value !== undefined)
 
@@ -184,17 +188,18 @@ async function revealAnchor() {
 
 /**
  * 用途 仅在当前 PDF 所需页渲染完毕后滚动至对应框或页。
- * 参数 url、renderedPage、anchor 为实际挂载的原件、物理页及高亮元素。
+ * 参数 url、renderedPage、anchor 为已挂载的原件、页码和定位元素，key 为本次渲染的引用，precise 标记证据框。
  * 返回值 DOM 更新后的滚动和定位连接线刷新任务。
  */
-async function onPDFPageRendered(url: string, renderedPage: number, anchor: Element) {
+async function onPDFPageRendered(url: string, renderedPage: number, anchor: Element, key?: object, precise = false) {
   const citation = activeTarget.value
-  if (!citation || citation === revealedPDF || url !== layoutURL.value ||
+  if (!citation || key !== citation || url !== layoutURL.value ||
     renderedPage !== (searchedPage.value ?? evidencePage.value) || renderedPage !== page.value) return
+  if (revealedPDF?.target === citation && (revealedPDF.precise || !precise)) return
   await nextTick()
   if (citation !== activeTarget.value || url !== layoutURL.value || renderedPage !== page.value ||
     renderedPage !== (searchedPage.value ?? evidencePage.value) || !anchor.isConnected) return
-  revealedPDF = citation
+  revealedPDF = { target: citation, precise }
   anchor.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' })
   emit('geometry')
 }
@@ -273,7 +278,7 @@ onBeforeUnmount(() => {
         <PdfPageCanvasViewer :key="layoutURL" :url="layoutURL" :page="page" :zoom="0" :rotation="0"
           :highlight="evidencePage === page ? activeTarget?.pdfBBox : undefined"
           :normalized-highlight="evidencePage === page ? activeTarget?.pdfNormalizedBBox : undefined"
-          :citation-key="activeTarget" :quote="pdfQuote" :quote-page="evidencePage"
+          :citation-key="activeTarget" :quote="pdfQuote" :quote-snippet="pdfSnippet" :quote-page="evidencePage"
           @quote-located="searchedPage = $event" @page-rendered="onPDFPageRendered"
           @update:page="page = $event" @update:total="pageCount = $event" @failed="layoutFailure = true" />
       </template>

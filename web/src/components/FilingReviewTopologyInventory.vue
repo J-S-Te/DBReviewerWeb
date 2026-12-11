@@ -52,7 +52,7 @@ const fields: Record<string, string> = {
             <div v-for="(evidence, index) in sources" :key="index" class="topology-source">
               <span v-if="evidence.quote" class="topology-text" :title="evidence.quote">{{ evidence.quote }}</span>
               <FilingReviewCitation v-if="canLocate(evidence)" :evidence="evidence" :paragraph="paragraph(evidence)"
-                :active="selected(evidence)" :unavailable="unavailable" compact @select="emit('select', evidence)" />
+                :active="selected(evidence)" :unavailable="unavailable" compact @select="emit('select', $event)" />
               <span v-else-if="!evidence.quote" class="muted">{{ evidence.location || '暂无对应引文' }}</span>
             </div>
           </td>

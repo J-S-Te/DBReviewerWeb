@@ -84,13 +84,21 @@ test('备案审查工作台保留历史批次展示，并按原图、引文和�
   }
   const issues = [{ issueId: 'unit', ruleId: 'unit_information', status: 'confirmed',
     source: 'local_rules', message: cases[1][2] }]
+  const reportText = Promise.withResolvers()
   const writes = []
   const opinions = new Map()
   context.mock.method(globalThis, 'fetch', async (url, options) => {
     const path = new URL(url, 'http://fixture.test').pathname
     if (path.endsWith('/prechecks/review')) return Response.json({ items: catalog, materialRevision: 1 })
     if (path.endsWith('/issues')) return Response.json({ items: issues, available: true, materialRevision: 1 })
-    if (path.endsWith('/text')) return Response.json({ items: [] })
+    if (path.endsWith('/text')) {
+      if (path.includes('/attachments/report/') && !new URL(url, 'http://fixture.test').searchParams.has('layout')) return reportText.promise
+      if (path.includes('/attachments/cover/')) return Response.json({ items: [{
+        fileName: '合成备案表.doc', category: 'filing_form',
+        sections: [{ title: '材料正文', paragraphs: ['其他段落', '独立证据 1'], paragraphNumbers: [1, 446] }],
+      }] })
+      return Response.json({ items: [] })
+    }
     if (path.endsWith('/conclusions')) {
       return Response.json({ items: (coverage.conclusions ?? []).map(item => ({
         ...item, ...opinions.get(item.id),
@@ -210,7 +218,7 @@ test('备案审查工作台保留历史批次展示，并按原图、引文和�
     { ...published, id: 'object', blocker: 'object', title: '对象待人工核对', checkKey: 'topology_ocr_labels',
       evidence: [], reason: '对象归属待确认' },
     { ...published, id: 'normal', title: '常规待核测试项', checkKey: 'topology_ocr_labels', reason: '需核对长证据',
-      evidence: [...proof, { ...proof[0], quote: '同址对照摘录' }], citationPreview: { evidence: [proof[0], proof[1], proof[4], proof[2]] } },
+      evidence: [...proof, { ...proof[0], quote: '同址对照摘录' }], citationPreview: { evidence: [{ ...proof[0], quote: '', previewText: proof[0].quote }, proof[1], proof[4], proof[2]] } },
     { ...published, id: 'seal', title: '报告用章', ruleIds: ['seals'], checkKey: 'report_seal',
       reason: '报告盖章页需人工查验', evidence: [] },
     { ...published, id: 'total', title: '历史累计待核', ruleIds: ['object_number'], checkKey: 'total_count',
@@ -263,17 +271,32 @@ test('备案审查工作台保留历史批次展示，并按原图、引文和�
   assert.match(chips[0].props.title, /同址对照摘录/u)
   assert.match(chips[0].textContent, /同址对照摘录/u)
   assert.ok(chips.every(chip => chip.props['aria-pressed'] === false))
+  assert.ok(chips.every(chip => chip.props.disabled === false), '紧凑胶囊在真实浏览器中必须可点击')
   assert.ok(chips[2].props.title.includes('独立证据 5'), '发布的引文预览优先于完整证据顺序')
   const [attachmentPicker] = hostFind(root, node => node.props['aria-label'] === '附件')
   await chips[0].props.onClick()
   await setImmediate()
   assert.equal(attachmentPicker.props.value, 'cover')
   assert.equal(chips[0].props['aria-pressed'], true)
+  const [textMode] = hostFind(root, node => node.tag === 'button' && node.textContent.trim() === '文字定位')
+  await textMode.props.onClick()
+  await setImmediate()
+  const [highlighted] = hostFind(root, node => node.props['data-review-anchor'] === '')
+  assert.equal(highlighted?.props['data-paragraph-index'], 446, '展示预览不得替代完整原文引文本身')
   await chips[1].props.onClick()
   await setImmediate()
   assert.equal(attachmentPicker.props.value, 'report')
   assert.equal(chips[0].props['aria-pressed'], false)
   assert.equal(chips[1].props['aria-pressed'], true)
+  assert.equal(hostFind(root, node => node.props['data-review-anchor'] === '').length, 0,
+    '新附件未就绪时不高亮上一份材料')
+  reportText.resolve(Response.json({ items: [{
+    fileName: '合成定级报告.doc', category: 'classification_report',
+    sections: [{ title: 'R02', paragraphs: ['独立证据 2'], paragraphNumbers: [258] }],
+  }] }))
+  await setImmediate()
+  const [delayedHighlight] = hostFind(root, node => node.props['data-review-anchor'] === '')
+  assert.equal(delayedHighlight?.props['data-paragraph-index'], 258, '首击须在新附件异步渲染后定位')
   const [supplementScope] = hostFind(root, node => node.props['data-attachment-scope'] === 'supplement')
   await supplementScope.props.onClick()
   await setImmediate()
