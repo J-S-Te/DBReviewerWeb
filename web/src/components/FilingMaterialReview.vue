@@ -1502,7 +1502,6 @@ onBeforeUnmount(() => {
               </p>
             </div>
           </div>
-          <!-- 暂时关闭全部审核导出/下载入口
           <div class="review-toolbar-actions">
             <button v-if="reviewExportsEnabled" type="button" class="button neutral small" :disabled="!canDownload"
               title="下载当前范围的批注和已保存的意见" @click="downloadComments">
@@ -1522,7 +1521,6 @@ onBeforeUnmount(() => {
               <Download :size="15" aria-hidden="true" />{{ auditBundleBusy ? '正在打包…' : '下载审计溯源包' }}
             </button>
           </div>
-          -->
         </header>
         <div v-if="form" ref="scopeTabs" class="review-scope review-scope-tabs" role="tablist"
           aria-label="按材料筛选审核批注" @keydown="navigateAttachmentScopes">
