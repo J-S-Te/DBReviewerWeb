@@ -1,5 +1,6 @@
 // 正式 M8 页面复用监管平台的会话和真实只读接口，批注示例独立显示。
 import { mountEvidenceWorkspace, readRun as parseRun, reportPDFs } from './review-evidence.mjs';
+import { createScreenWatermark } from '../assets/screen-watermark-v1.mjs';
 
 const uuid = /^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i;
 const isRecord = value => typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -238,6 +239,7 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
     localStorage.setItem(railKey, next ? '1' : '0');
   }
   const compactReports = window.matchMedia('(max-width:1050px)');
+  const watermark = createScreenWatermark();
   const state = { actor: null, reports: null, report: null, files: null, events: null, knowledge: null, entry: null, run: null, runNotice: '', errors: {}, loading: true, cursor: '', previous: [], next: '', filters: { keyword: '', status: '' }, kbCursor: '', kbPrevious: [], kbNext: '', kbFilters: { keyword: '', category: '' }, entryID: '', detailTab: 'overview', resultTab: 'ai', route: { name: 'dashboard', reportID: '' } };
   let generation = 0, controller, timer, checked = '', active = false;
   let reportListScroll = 0, compactListScroll = 0, reportFocus = null;
@@ -683,11 +685,15 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
     el('m8-dialog-content').replaceChildren();
     el('m8-dialog-title').textContent = '材料信息';
   }
+  // 用途 清除无法继续验证的审核会话、页面数据和账号水印。
+  // 参数 error 为导致审核入口失效的鉴权或会话错误。
+  // 返回值 无。未登录和首登改密时按现有入口跳转。
   function fatal(error) {
     generation++;
     controller?.abort();
     clearData();
     state.actor = null;
+    watermark.destroy();
     state.loading = false;
     el('session-name').textContent = '平台身份未验证';
     el('session-avatar').textContent = '·';
@@ -720,6 +726,7 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
       const actor = readActor(await request('/ai-review/context', signal));
       if (own !== generation) return;
       state.actor = actor;
+      watermark.update(actor);
       if (actor.dataScope === 'AREA' && state.filters.status === 'draft') {
         state.filters.status = '';
         state.cursor = '';
@@ -906,7 +913,17 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
   window.addEventListener('storage', event => { if (event.key === 'grade-business.auth-change') refresh(); });
   document.addEventListener('visibilitychange', () => { if (!document.hidden && active) refresh(); });
   const start = () => { active = true; clearInterval(timer); timer = setInterval(() => { if (!document.hidden) refresh(); }, 60000); };
-  window.addEventListener('pagehide', () => { active = false; generation++; controller?.abort(); clearInterval(timer); clearData(); state.actor = null; state.loading = false; render(); });
+  window.addEventListener('pagehide', () => {
+    active = false;
+    generation++;
+    controller?.abort();
+    clearInterval(timer);
+    clearData();
+    state.actor = null;
+    watermark.destroy();
+    state.loading = false;
+    render();
+  });
   window.addEventListener('pageshow', event => { if (event.persisted) { start(); navigate(); } });
   applyRail();
   start();
