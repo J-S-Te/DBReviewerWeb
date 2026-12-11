@@ -90,6 +90,7 @@ const conclusions = computed(() => selectedScope.value?.conclusions ?? allConclu
 const topologyScopeFinding = computed(() => conclusions.value.conclusionList.find(finding =>
   finding.checkKey === 'topology_asset_count' && /核验范围/u.test(finding.title)))
 const pendingBlocker = ref('')
+const conclusionRiskFilter = ref<'' | 'defect' | 'pending' | 'attention'>('')
 const attentionFilter = ref<AttentionGrade | ''>('')
 const attentionGradeCounts = computed(() => {
   const counts: Record<string, number> = {}
@@ -117,6 +118,7 @@ const pendingBlockerCounts = computed(() => {
 const visibleConclusionGroups = computed(() => conclusions.value.conclusionGroups.flatMap(group => {
 
   const items = group.items.filter(finding =>
+    (!conclusionRiskFilter.value || conclusionRisk(finding) === conclusionRiskFilter.value) &&
     (!pendingBlocker.value || finding.conclusion === 'pending' && auditFindingBlocker(finding) === pendingBlocker.value) &&
     (!attentionFilter.value || auditAttentionGrade(finding) === attentionFilter.value) &&
     (!objectPendingFindings.value.includes(finding) || showObjectChildren.value || pendingBlocker.value === 'object') &&
@@ -1303,11 +1305,16 @@ onBeforeUnmount(() => {
           <p v-if="qualityIncomplete" class="form-message warning-message" role="status">
             语义质量本次未完整完成；已保留历史审核发现供复查，当前召回率仅供参考。
           </p>
-          <div class="review-conclusion-counts" aria-label="审核结论统计">
-            <span data-conclusion="defect">明确缺陷 {{ conclusions.conclusionCounts.defect }}</span>
-            <span data-conclusion="pending">待核实 {{ conclusions.conclusionCounts.pending }}</span>
-            <span data-conclusion="attention">建议关注 {{ conclusions.conclusionCounts.attention }}</span>
-            <span v-if="conclusions.conclusionCounts.conflict" data-conclusion="conflict">结论冲突 {{ conclusions.conclusionCounts.conflict }}</span>
+          <div class="review-conclusion-counts" aria-label="审核结论统计与筛选">
+            <button type="button" :aria-pressed="!conclusionRiskFilter" @click="conclusionRiskFilter = ''">全部 {{ conclusions.conclusionList.length }}</button>
+            <button type="button" data-conclusion="defect" :aria-pressed="conclusionRiskFilter === 'defect'"
+              @click="conclusionRiskFilter = conclusionRiskFilter === 'defect' ? '' : 'defect'">明确缺陷 {{ conclusions.conclusionCounts.defect }}</button>
+            <button type="button" data-conclusion="pending" :aria-pressed="conclusionRiskFilter === 'pending'"
+              @click="conclusionRiskFilter = conclusionRiskFilter === 'pending' ? '' : 'pending'">待核实 {{ conclusions.conclusionCounts.pending }}</button>
+            <button type="button" data-conclusion="attention" :aria-pressed="conclusionRiskFilter === 'attention'"
+              @click="conclusionRiskFilter = conclusionRiskFilter === 'attention' ? '' : 'attention'">建议关注 {{ conclusions.conclusionCounts.attention }}</button>
+            <button v-if="conclusions.conclusionCounts.conflict" type="button" data-conclusion="conflict"
+              :aria-pressed="conclusionRiskFilter === 'defect'" @click="conclusionRiskFilter = 'defect'">结论冲突 {{ conclusions.conclusionCounts.conflict }}</button>
           </div>
           <div v-if="pendingBlockerCounts.material || pendingBlockerCounts.evidence || pendingBlockerCounts.manual || pendingBlockerCounts.execution || pendingBlockerCounts.other"
             class="review-blocker-filters" role="group" aria-label="待核原因筛选">
@@ -1339,12 +1346,12 @@ onBeforeUnmount(() => {
             </p>
             <button type="button" class="text-action" @click="showObjectChildren = true; pendingBlocker = 'object'">查看关联待核</button>
           </details>
-          <div v-if="conclusions.diff?.previousTotal" class="review-diff">
-            <div class="review-diff-heading">
+          <details v-if="conclusions.diff?.previousTotal" class="review-diff">
+            <summary class="review-diff-heading">
               <strong>批次对比</strong>
               <span>上次 {{ conclusions.diff.previousTotal }} 项 → 本次 {{ conclusions.diff.currentTotal }} 项</span>
               <span>保留 {{ conclusions.diff.matched }} 项（{{ conclusionRate(conclusions.diff.consistencyRate) }}%）</span>
-            </div>
+            </summary>
             <ul class="review-diff-list">
               <li v-for="kind in conclusionKinds" :key="kind">
                 <span>{{ auditConclusionLabels[kind] }}</span>
@@ -1353,7 +1360,7 @@ onBeforeUnmount(() => {
                 <span v-else class="muted">无基准</span>
               </li>
             </ul>
-          </div>
+          </details>
           <p v-if="!conclusions.conclusionList.length" class="review-empty muted">当前范围没有需要处理的审核结论。</p>
           <p v-if="conclusionReviewFailure" class="form-message error-message" role="status">{{ conclusionReviewFailure }}</p>
           <details v-if="topologyInventory.length && !topologyScopeFinding" class="review-passed-summary review-topology-inventory">
@@ -1560,7 +1567,8 @@ onBeforeUnmount(() => {
 .review-conclusions-heading h4 { margin: 0; font-size: 1rem; }
 .review-conclusions-heading p { margin: .2rem 0 0; font-size: .8rem; }
 .review-conclusion-counts { display: flex; flex-wrap: wrap; gap: .4rem; margin-block: .55rem; }
-.review-conclusion-counts span { padding: .2rem .5rem; border-radius: 5px; background: #edf2f8; font-size: .8rem; }
+.review-conclusion-counts button { padding: .22rem .55rem; border: 1px solid transparent; border-radius: 5px; background: #edf2f8; color: #314a69; font-size: .8rem; cursor: pointer; }
+.review-conclusion-counts button[aria-pressed="true"] { border-color: #285bb5; background: #fff; font-weight: 700; box-shadow: 0 1px 3px #17345926; }
 .review-conclusion-counts [data-conclusion="defect"] { color: #9b2437; background: #fff0f0; }
 .review-conclusion-counts [data-conclusion="pending"] { color: #7f5319; background: #fdf3da; }
 .review-conclusion-counts [data-conclusion="attention"] { color: #315b86; background: #eaf2fb; }
