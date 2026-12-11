@@ -177,14 +177,13 @@ function wordLayoutCitationElement(content: Document, citation: WordLayoutCitati
 
   const cell = citation.wordCell
   const raw = citation.rawWordCell
-  const quote = citation.quote?.trim()
-  const snippet = citation.highlightSnippet
+  const excerpts = [...new Set([citation.quote?.trim(), citation.highlightSnippet?.trim()])]
+    .filter((value): value is string => Boolean(value))
   const rawCell = raw ? content.querySelector<HTMLTableCellElement>(
     `[data-raw-table="${raw.table}"][data-raw-row="${raw.row}"][data-raw-column="${raw.column}"]`,
   ) : undefined
-  const expectedText = snippet || quote
   if (rawCell && rawCell.style.display !== 'none' &&
-    (!expectedText || containsWordQuote(wordLayoutParagraphText(rawCell), expectedText))) return rawCell
+    (!excerpts.length || excerpts.some(quote => containsWordQuote(wordLayoutParagraphText(rawCell), quote)))) return rawCell
   const physicalCell = cell ? content.querySelector<HTMLTableCellElement>(
     `[data-table="${cell.table}"][data-row="${cell.row}"][data-column="${cell.column}"]`,
   ) : undefined
@@ -194,7 +193,8 @@ function wordLayoutCitationElement(content: Document, citation: WordLayoutCitati
         cells: Array.from(row.cells).filter(item => item.dataset.column && item.style.display !== 'none'),
       })), cell.row, cell.column)
     : physicalCell
-  if (cellNode && cellNode.style.display !== 'none' && (!quote || containsWordQuote(wordLayoutParagraphText(cellNode), quote))) return cellNode
+  if (cellNode && cellNode.style.display !== 'none' &&
+    (!excerpts.length || excerpts.some(quote => containsWordQuote(wordLayoutParagraphText(cellNode), quote)))) return cellNode
 
   const paragraphs = [...content.querySelectorAll<HTMLElement>('section.docx > article p')]
     .filter(paragraph => paragraph.closest<HTMLElement>('td,th')?.style.display !== 'none')
@@ -202,12 +202,17 @@ function wordLayoutCitationElement(content: Document, citation: WordLayoutCitati
     paragraph.dataset.paragraphIndex === String(citation.paragraph) ? [index] : [])
   const pages = new Map<Element | null, number>([...content.querySelectorAll('section.docx')]
     .map((page, index) => [page, index]))
-  const index = !quote && exact.length === 1 ? exact[0] : wordLayoutParagraphIndex(
-    citation.document ?? { fileName: '', sections: [], category: '' }, citation.paragraph,
-    paragraphs.map(wordLayoutParagraphText), {
-      quote, anchorIndexes: exact, convertedLegacy, recoverOffset: true,
-      pages: paragraphs.map(paragraph => pages.get(paragraph.closest('section.docx'))),
-    })
+  const matchedBookmarks = exact.filter(index => !excerpts.length ||
+    excerpts.some(quote => containsWordQuote(wordLayoutParagraphText(paragraphs[index]!), quote)))
+  let index = matchedBookmarks.length === 1 ? matchedBookmarks[0] : undefined
+  const rendered = paragraphs.map(wordLayoutParagraphText)
+  const pageNumbers = paragraphs.map(paragraph => pages.get(paragraph.closest('section.docx')))
+  for (const quote of excerpts.length ? excerpts : [undefined]) {
+    if (index !== undefined) break
+    index = wordLayoutParagraphIndex(
+      citation.document ?? { fileName: '', sections: [], category: '' }, citation.paragraph,
+      rendered, { quote, anchorIndexes: exact, convertedLegacy, recoverOffset: true, pages: pageNumbers })
+  }
   const paragraph = index === undefined ? undefined : paragraphs[index]
   return ((cell || raw) && paragraph?.closest<HTMLElement>('td,th')) || paragraph
 }

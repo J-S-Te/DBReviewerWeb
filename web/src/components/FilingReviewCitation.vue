@@ -3,7 +3,7 @@ import { computed } from 'vue'
 import { filingAuditScopeLabels } from '../lib/domain'
 import type { FilingRuleEvidence } from '../lib/domain'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   evidence: FilingRuleEvidence
   paragraph?: string
   active?: boolean
@@ -14,14 +14,14 @@ const props = defineProps<{
   showExcerpt?: boolean
   compact?: boolean
   excerpts?: string[]
-}>()
-const emit = defineEmits<{ select: [] }>()
+}>(), { accessible: true })
+const emit = defineEmits<{ select: [evidence: FilingRuleEvidence] }>()
 const attachment = computed(() => props.evidence.fileName ||
   (props.evidence.scopeId && filingAuditScopeLabels[props.evidence.scopeId]) || props.label || '备案原件')
 const position = computed(() => {
   const { location, kind, wordAnchor, pdfAnchor } = props.evidence
   if (kind && kind !== 'text') return location || '图像'
-  const paragraph = wordAnchor?.paragraph ?? location.match(/^第\s*(\d+)\s*段/)?.[1]
+  const paragraph = wordAnchor?.paragraph || location.match(/^第\s*(\d+)\s*段/)?.[1]
   if (paragraph) return `第${paragraph}段`
   if (pdfAnchor?.page) return `第${pdfAnchor.page}页`
   return location || (props.reviewRange ? '打开原件' : '位置待确认')
@@ -40,7 +40,7 @@ const tooltip = computed(() => [...new Set([attachment.value, anchorRole.value, 
 <template>
   <button type="button" class="evidence-button" :class="{ compact }" :data-review-citation="paragraph" :aria-pressed="Boolean(active)"
     :data-current-citation="active ? '' : undefined" :disabled="!evidence.attachmentId || accessible === false"
-    :title="tooltip" @click="emit('select')">
+    :title="tooltip" @click="emit('select', evidence)">
     <span v-if="compact" class="citation-label">
       <span v-if="compactRole" class="citation-role">{{ compactRole }}</span>
       <span class="citation-file">{{ shortAttachment }}</span>
