@@ -156,11 +156,5 @@ test('实际工作台组件按 CSV 渲染四类待核和缺陷，隐藏无事项
   assert.match(gateway.textContent, /原图 访问网关.*R02 安全区部署访问网关/u)
   assert.match(adapter.textContent, /原图 协议转换器.*暂无对应引文/u)
   const [download] = hostFind(root, node => node.tag === 'button' && node.props.title === '下载当前范围的批注和已保存的意见')
-  assert.ok(download)
-  download.props.onClick()
-  const text = await csv
-  assert.ok(text)
-  for (const [, title, message] of cases) {
-    assert.ok(text.split('\r\n').some(line => line.includes(title) && line.includes(message)), title)
-  }
+  assert.equal(download, undefined)
 })
