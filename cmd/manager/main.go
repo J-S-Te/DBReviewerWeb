@@ -82,7 +82,7 @@ func main() {
 	}
 }
 
-// runManager 分派常规业务服务、独立迁移及发布探针。
+// runManager 用途 分派常规业务服务、独立迁移及发布探针。
 // 参数 ctx 用于终止命令，args 是程序名后面的可选子命令。
 // 返回值 命令失败的安全摘要，成功时为 nil。
 func runManager(ctx context.Context, args []string) error {
@@ -110,6 +110,16 @@ func runManager(ctx context.Context, args []string) error {
 		return nil
 	case "encrypt-personal-data":
 		return encryptPersonalData(ctx)
+	case "filing-topology-vision-smoke":
+		cfg, err := loadSettings()
+		if err != nil {
+			return err
+		}
+		if err := cfg.filingAI.VerifySyntheticTopologyVision(ctx); err != nil {
+			return err
+		}
+		slog.Info("合成拓扑视觉验收通过", "checked", "图中设备编号和 R02 原文")
+		return nil
 	case "smoke", "smoke-config":
 		cfg, err := loadSmokeConfig()
 		if err != nil || args[0] == "smoke-config" {
@@ -245,7 +255,24 @@ func loadSettings() (settings, error) {
 		WithImageRedaction(reportextract.RedactFilingImage)
 	cfg.reviewRoot = env("GRADE_BUSINESS_AI_REVIEW_DIR", filepath.Join(cfg.attachments, ".ai-review"))
 	cfg.reportAI, err = aireview.LoadEngine(os.Getenv("GRADE_BUSINESS_AI_REVIEW_CONFIG"))
-	return cfg, err
+	if err != nil {
+		slog.Warn("报告审核运行器不可用，平台保留历史审核查询", "reason", err)
+	}
+	return cfg, nil
+}
+
+// newPlatformReportReview 用途 接入维护方提供的运行器，并将目录异常限制在报告审核功能内。
+// 参数 pool、records 为平台数据库和材料服务，engine、root 为审核执行器和工件目录。
+// 返回值 正常审核服务，或保留数据库查询的只读服务及其初始化错误。
+func newPlatformReportReview(pool *pgxpool.Pool, records *cases.Service, engine aireview.Engine,
+	root string,
+) (*aireview.Service, error) {
+	review, err := aireview.New(pool, records, engine, root)
+	if err == nil {
+		return review, nil
+	}
+	slog.Warn("报告审核工件目录不可用，平台保留历史审核查询", "reason", err)
+	return aireview.New(pool, records, nil, "")
 }
 
 // privateIPv4Subnet 校验部署网段完全包含在 IPv4 私网地址段中。
@@ -295,7 +322,7 @@ func env(key, fallback string) string {
 	return fallback
 }
 
-// serve 迁移业务库，挂载业务接口并启动 HTTP 服务。
+// serve 用途 迁移业务库，挂载业务接口并启动 HTTP 服务。
 // 参数 ctx 控制应用生命周期，cfg 为本地业务配置。
 // 返回值 数据库、存储、构建产物或监听错误。
 func serve(ctx context.Context, cfg settings) error {
@@ -331,7 +358,7 @@ func serve(ctx context.Context, cfg settings) error {
 	if cfg.reportAI != nil {
 		reportEngine = cfg.reportAI
 	}
-	reportReview, err := aireview.New(pool, records, reportEngine, cfg.reviewRoot)
+	reportReview, err := newPlatformReportReview(pool, records, reportEngine, cfg.reviewRoot)
 	if err != nil {
 		return errors.New("报告审核存储初始化失败")
 	}
