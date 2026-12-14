@@ -28,13 +28,15 @@ type carriedGradeReading struct {
 	ref   Evidence
 }
 
+var carriedGradeBasis = regexp.MustCompile(`^(?:根据|依照|按照)《[^》]+》\s*`)
 var carriedGradeDeclaration = regexp.MustCompile(
 	`^(.{1,130}?)(?:的?数据(?:级别|等级|分级)(?:为|[：:])|均(?:属于|划分为|划为|为)|` +
 		`属于|属|归为|被划分为|划分为|被划为|划为|列为|定为|[：:]|为)\s*(一般数据|重要及以上数据|重要数据|核心数据)$`)
 var carriedGradeField = regexp.MustCompile(`^数据(?:级别|等级|分级)\s*[：:]\s*(.+)$`)
+var carriedGradeBrackets = strings.NewReplacer("（", "(", "）", ")")
 var carriedGradeSubjectPrefix = regexp.MustCompile(
 	`^(?:(?:本|该)?系统(?:实际)?(?:承载|处理|产生|管理)?的|所(?:承载|处理)的)\s*`)
-var carriedGradeDescriptiveQualifier = regexp.MustCompile(`[（(](?:含|包含|包括|例如)[^（）()]+[）)]`)
+var carriedGradeDescriptiveQualifier = regexp.MustCompile(`[（(](?:含|包含|包括|例如)[^（）()、，,；;]+[）)]`)
 var nonCurrentCarriedGrade = regexp.MustCompile(
 	`(?:曾|以前|以往|历史|原先|此前|目前尚|拟将|拟认定|拟定为|未|不|无|仅举例|可能|建议|应当|或)` +
 		`(?:含有|认定|涉及|作为|属于|属|划分为|划为|列为|为|有|[，,：:]|$)|` +
@@ -84,17 +86,44 @@ func carriedGradeScope(raw string) string {
 	raw = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), "其中"))
 	raw = strings.Trim(carriedGradeSubjectPrefix.ReplaceAllString(raw, ""), " \t“”\"")
 	raw = carriedGradeDescriptiveQualifier.ReplaceAllString(raw, "")
-	if strings.ContainsAny(raw, "（）()") {
-		return ""
+	names := splitDataList(raw, "、，,；;\n")
+	for i, name := range names {
+		names[i] = carriedGradeName(strings.TrimSpace(name))
+		if names[i] == "" {
+			return ""
+		}
 	}
-	names := carriedDataNames(raw)
-	if len(names) == 0 || slices.ContainsFunc(names, func(name string) bool {
-		return !filingInventoryName(name) || strings.HasSuffix(name, "等数据") ||
-			slices.Contains([]string{"数据", "本系统数据", "全部数据", "上述数据", "所有数据", "承载数据", "业务数据"}, name)
-	}) {
+	slices.Sort(names)
+	if len(slices.Compact(names)) != len(names) {
 		return ""
 	}
 	return strings.Join(names, "、")
+}
+
+// carriedGradeName 用途 保留具名字段清单参与比较，不把不同口径的子集归为同名。
+// 参数 raw 为按外层分隔符取得的一个名称，括号已检查配对。
+// 返回值 带规范化字段的名称，单一限定语、开放范围或不明字段返回空。
+func carriedGradeName(raw string) string {
+	base, detail, qualified := strings.Cut(carriedGradeBrackets.Replace(raw), "(")
+	name := comparable(base)
+	if !filingInventoryName(base) || strings.HasSuffix(name, "等数据") ||
+		slices.Contains([]string{"数据", "本系统数据", "全部数据", "上述数据", "所有数据", "承载数据", "业务数据"}, name) {
+		return ""
+	}
+	if !qualified {
+		return name
+	}
+	fields := splitDataList(strings.TrimSuffix(detail, ")"), "、，,")
+	if len(fields) < 2 || !strings.HasSuffix(detail, ")") {
+		return ""
+	}
+	for i, field := range fields {
+		if !filingInventoryName(field) || strings.ContainsAny(field, "()") {
+			return ""
+		}
+		fields[i] = comparable(field)
+	}
+	return name + "（" + strings.Join(fields, "、") + "）"
 }
 
 // reportCarriedGradeReadings 用途 在 R04 实际段落中提取当前正向承载数据分级及原文。
@@ -112,7 +141,8 @@ func reportCarriedGradeReadings(doc Document) []carriedGradeReading {
 			body = inline
 		}
 		body = strings.TrimLeft(strings.TrimPrefix(body, "R04-05"), " \t　：:")
-		for _, clause := range auditFactClauses(body) {
+		for _, clause := range splitDataList(body, "；;，,。\n") {
+			clause = strings.TrimSpace(headingPrefix.ReplaceAllString(strings.TrimSpace(clause), ""))
 			if item, ok := reportCarriedGradeClause(doc, line, clause); ok {
 				result = append(result, item)
 			}
@@ -129,9 +159,10 @@ func reportCarriedGradeClause(doc Document, line Line, clause string) (carriedGr
 		return carriedGradeReading{}, false
 	}
 	var name, label string
-	if field := carriedGradeField.FindStringSubmatch(clause); field != nil {
+	statement := carriedGradeBasis.ReplaceAllString(clause, "")
+	if field := carriedGradeField.FindStringSubmatch(statement); field != nil {
 		label = field[1]
-	} else if match := carriedGradeDeclaration.FindStringSubmatch(clause); match != nil {
+	} else if match := carriedGradeDeclaration.FindStringSubmatch(statement); match != nil {
 		name, label = carriedGradeScope(strings.TrimSpace(match[1])), match[2]
 	}
 	class := dataClass(label)

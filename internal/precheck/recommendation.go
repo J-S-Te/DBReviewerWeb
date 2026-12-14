@@ -1,6 +1,8 @@
 package precheck
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -56,7 +58,7 @@ func recommendReview(job Job) *Recommendation {
 	if job.Coverage != nil {
 		executions = job.Coverage.RuleExecutions
 	}
-	legacy := job.Issues == nil
+	legacy := job.Issues == nil && (job.Coverage == nil || len(job.Coverage.Conclusions) == 0)
 	recommendation.countRules(job.Checks, executions)
 	switch {
 	case len(recommendation.MissingMaterials) > 0 || recommendation.ConfirmedIssueCount > 0 ||
@@ -103,6 +105,8 @@ func (recommendation *Recommendation) countRules(results []filingaudit.Result, e
 		check := checks[rule.ID]
 		state := states[rule.ID]
 		switch {
+		case state == "issue_found":
+			check.Status = "fail"
 		case check.Status == "" || state == "execution_failed",
 			check.Status == "manual" && filingaudit.IsIncompleteRuleMessage(check.Message):
 			check.Status = ""
@@ -146,27 +150,39 @@ func hasOnlyLegacyIdentityRule(checks map[string]filingaudit.Result, states map[
 	return true
 }
 
-// recommendationInputs 用途 将仅在统一结论发布的全面审核发现纳入建议，避免重新计入原有问题。
-// 参数 job 为当前批次的持久化问题与卡片。
-// 返回值 用于汇总的快照，不改写任务或原问题。
+// recommendationInputs 用途 用终审唯一卡片生成建议，保留历史无卡片批次的兼容入口。
+// 参数 job 为预审任务和已发布的覆盖记录。
+// 返回值 只读的建议输入，关注项不作为补正依据，冲突转人工复核。
 func recommendationInputs(job Job) []filingaudit.Issue {
-	if job.Coverage == nil {
+	if job.Coverage == nil || len(job.Coverage.Conclusions) == 0 {
 		return job.Issues
 	}
-	issues := slices.Clone(job.Issues)
+	var issues []filingaudit.Issue
 	for _, card := range job.Coverage.Conclusions {
-		// 原文跳转使用冒号分隔批次、来源、问题摘要和序号，卡片前缀只用于复核接口。
-		id, ok := strings.CutPrefix(card.ID, "comprehensive:")
-		if !ok || len(card.RuleIDs) == 0 {
+		status := "pending"
+		switch card.Conclusion {
+		case "defect":
+			status = "confirmed"
+		case "pending", "conflict":
+		default:
 			continue
 		}
-		status := "pending"
-		if card.Conclusion == "defect" {
-			status = "confirmed"
+		var rule string
+		if len(card.RuleIDs) > 0 {
+			rule = card.RuleIDs[0]
 		}
-		issues = append(issues, filingaudit.Issue{ID: id, RuleID: card.RuleIDs[0], CheckKey: card.CheckKey,
+		// 跳转链接以冒号分隔。原问题沿用已有身份，复合卡片按完整标识取摘要。
+		id, original := strings.CutPrefix(card.ID, "issue:")
+		if !original {
+			id = strings.TrimPrefix(card.ID, "comprehensive:")
+			if !validIssueID(id) {
+				id = fmt.Sprintf("%x", sha256.Sum256([]byte(card.ID)))
+			}
+		}
+		message := strings.Trim(strings.TrimSpace(card.Title)+" · "+strings.TrimSpace(card.Reason), " ·")
+		issues = append(issues, filingaudit.Issue{ID: id, RuleID: rule, CheckKey: card.CheckKey,
 			Subject: card.Title, Status: status, Kind: status, Source: "summary",
-			Message: card.Title + " · " + card.Reason, Evidence: card.Evidence, ReviewLocations: card.ReviewLocations})
+			Message: message, Evidence: card.Evidence, ReviewLocations: card.ReviewLocations})
 	}
 	return issues
 }

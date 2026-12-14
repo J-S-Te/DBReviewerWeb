@@ -219,6 +219,8 @@ func compactOriginalSubsystemReceipt(spec checkpointRegistration, job semanticJo
 // 返回值 可直接提交人工复核的具体提示。
 func compactReviewMessage(checkpoint, fallback string) string {
 	switch checkpoint {
+	case "report_commission_date":
+		return "定级报告中的实际投入运行日期尚未核实，请核对本系统正式上线或投运的原文。"
 	case "business_impact_subject":
 		return "请核对报告 R07/R08 中业务信息受损时影响的对象和后果。"
 	case "service_impact_subject":

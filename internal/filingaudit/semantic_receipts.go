@@ -440,7 +440,7 @@ func semanticFactReceipt(spec checkpointRegistration, raw []json.RawMessage, job
 ) (semanticReceipt, []value) {
 	result := Result{RuleID: spec.RuleID, Status: "manual", CheckKeys: []string{spec.CheckpointID},
 		Message: "请核对原件中本项的实填内容；目前无法确认引用位置或字段对应关系。"}
-	if job.compact {
+	if job.compact || spec.CheckpointID == "report_commission_date" {
 		result.Message = compactReviewMessage(spec.CheckpointID, result.Message)
 	}
 	var facts []value
@@ -770,6 +770,10 @@ func semanticManualJudgment(result Result, spec checkpointRegistration, item aiI
 	index map[string]preparedSource,
 ) Result {
 	if item.RuleID != spec.RuleID || item.CheckKey != spec.CheckpointID {
+		return result
+	}
+	// 投运日期的角色和原文只能由事实校验确认，不能让自由说明重新绑定其他日期。
+	if spec.CheckpointID == "report_commission_date" {
 		return result
 	}
 	for _, finding := range item.Findings[:min(64, len(item.Findings))] {

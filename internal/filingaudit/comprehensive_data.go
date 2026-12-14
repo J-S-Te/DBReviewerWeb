@@ -7,6 +7,8 @@ import (
 	"strings"
 )
 
+const detailedGradeMatch = "数据级别相符"
+
 type detailedDataReading struct {
 	name, grade, storage Evidence
 	class                carriedDataClass
@@ -28,7 +30,7 @@ func comprehensiveData(filing, doc Document) []ComprehensiveItem {
 	count := map[string]int{}
 	for sheet, table := range filingSubcheckTables(filing, 6) {
 		label, row := detailedFormData(filing, table)
-		names := strings.Split(label, "、")
+		names := splitDataList(label, "、")
 		if len(names) > 1 && !slices.ContainsFunc(names, func(key string) bool { return index[key].name.HasDirectQuote() }) {
 			category := branchFieldInput(filing, table.rows, "数据类别")
 			key := carriedGradeScope(category.text)
@@ -112,6 +114,9 @@ func detailedFormData(filing Document, table filingSubcheckRows) (string, detail
 			if row.place == "" && len(conditionalSelectedOption.FindAllString(storage.text, 2)) == 1 {
 				if match := detailedSite.FindStringSubmatch(ref.Quote); match != nil {
 					row.place = comparable(match[1])
+				} else if match := detailedCloudSite.FindStringSubmatch(ref.Quote); match != nil &&
+					branchActualValue(match[1]) && !containsOne(match[1], []string{"或", "以及", "待填", "不明", "待核"}) {
+					row.place = comparable(match[1])
 				}
 			}
 		}
@@ -149,7 +154,7 @@ func detailedReportData(doc Document) ([]string, map[string]detailedDataReading)
 		}
 		if ref, ok := semanticOriginalAnchor(doc, part.ref); ok {
 			names := carriedGradeScope(filingDataCount.FindStringSubmatch(part.text)[4])
-			for _, name := range strings.Split(names, "、") {
+			for _, name := range splitDataList(names, "、") {
 				add(name, ref)
 			}
 		}
@@ -165,10 +170,11 @@ func detailedReportData(doc Document) ([]string, map[string]detailedDataReading)
 			}
 			continue
 		}
-		if grade.name == "" || strings.Contains(grade.name, "、") && !strings.Contains(grade.ref.Quote, "均") {
+		names := splitDataList(grade.name, "、")
+		if grade.name == "" || len(names) > 1 && !strings.Contains(grade.ref.Quote, "均") {
 			continue
 		}
-		for _, name := range strings.Split(grade.name, "、") {
+		for _, name := range names {
 			add(name, grade.ref)
 			grades = append(grades, carriedGradeReading{name, grade.class, grade.ref})
 		}
@@ -208,6 +214,9 @@ func readDetailedStorage(doc Document, index map[string]detailedDataReading) {
 }
 
 var detailedSite = regexp.MustCompile(`^[√✓✔☒☑]\s*[0-9０-９]*\s*非云计算平台[：:\s]*([^□☐√✓✔☒☑]+(?:机房|数据中心|机柜|服务器区|[0-9]+室|[0-9]+房间))$`)
+
+var detailedCloudSite = regexp.MustCompile(
+	`^[√✓✔☒☑]\s*[0-9０-９]*\s*` + carriedCloudMode.String() + `[：:]\s*([^□☐√✓✔☒☑、，,；;]+)$`)
 
 var detailedStorageSubject = regexp.MustCompile(`^(.{1,80}?)(?:实际|均|主要)?(?:存储|存放|保存)`)
 
@@ -271,7 +280,7 @@ func compareDetailedData(subject string, left, right detailedDataReading) Compre
 		}
 		return row
 	}
-	grade := "数据级别相符"
+	grade := detailedGradeMatch
 	storage := "主存储位置相符"
 	row.Status = "checked"
 	if left.place == "" || right.place == "" || left.place != right.place {
@@ -289,7 +298,16 @@ func compareDetailedData(subject string, left, right detailedDataReading) Compre
 		grade = "表六为" + left.class.label() + "，R04 为" + right.class.label() + "，级别不一致"
 	}
 	row.Message = grade + "，" + storage + "。"
-	for _, ref := range []Evidence{left.grade, right.grade, left.storage, right.storage, left.name, right.name} {
+	refs := []Evidence{left.grade, right.grade, left.storage, right.storage, left.name, right.name}
+	if row.Status == "pending" && left.class&right.class != 0 {
+		// 共同地点待核时，两侧清单和地点优先，报告分级原句包含名单时可同时举证。
+		reportName := right.name
+		if strings.Contains(right.grade.Quote, subject) {
+			reportName = right.grade
+		}
+		refs = []Evidence{left.name, reportName, left.storage, right.storage, left.grade, right.grade}
+	}
+	for _, ref := range refs {
 		if ref.HasDirectQuote() && len(row.Evidence) < 4 {
 			row.Evidence = appendUniqueEvidence(row.Evidence, ref)
 		}
@@ -327,8 +345,9 @@ func detailedGroupGrades(doc Document) []carriedGradeReading {
 				batchSpeculation.MatchString(sentence) {
 				continue
 			}
-			match := namedGroupGrade.FindStringSubmatch(strings.TrimSpace(sentence))
-			if match == nil {
+			statement := carriedGradeBasis.ReplaceAllString(strings.TrimSpace(sentence), "")
+			match := namedGroupGrade.FindStringSubmatch(strings.TrimLeft(statement, "，, "))
+			if match == nil || len(splitDataList(match[1], "，,")) != 1 {
 				continue
 			}
 			scope := carriedGradeScope(match[1])
@@ -340,7 +359,7 @@ func detailedGroupGrades(doc Document) []carriedGradeReading {
 			if !ok {
 				continue
 			}
-			for _, name := range strings.Split(scope, "、") {
+			for _, name := range splitDataList(scope, "、") {
 				result = append(result, carriedGradeReading{name, dataClass(match[3]), ref})
 			}
 		}
@@ -349,4 +368,4 @@ func detailedGroupGrades(doc Document) []carriedGradeReading {
 }
 
 var namedGroupGrade = regexp.MustCompile(
-	`^(?:(?:根据|依照|按照)《[^》]+》[，,\s]*)?([^，,：:。]{1,130})([，,]\s*均(?:为|属于|划分为|划为)\s*(一般数据|重要及以上数据|重要数据|核心数据))(?:[，,]|$)`)
+	`^([^：:。]{1,130})([，,]\s*均(?:为|属于|划分为|划为)\s*(一般数据|重要及以上数据|重要数据|核心数据))(?:[，,]|$)`)

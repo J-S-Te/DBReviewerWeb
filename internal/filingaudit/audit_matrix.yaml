@@ -58,7 +58,8 @@ checkpoints:
   - {rule: classification_date, id: filing_cover_dates, mode: CODE_ONLY, bundle: A, when: filing_form}
   - {rule: classification_date, id: filing_form_dates, mode: CODE_ONLY, bundle: A, when: filing_form}
   - {rule: classification_date, id: report_classification_date, mode: AI_EXTRACT, bundle: A, when: classification_report, report: R14, evidence: date}
-  - {rule: classification_date, id: report_commission_date, mode: AI_EXTRACT, bundle: A, when: classification_report, report: R01}
+  - {rule: classification_date, id: report_commission_date, mode: AI_EXTRACT, bundle: A, when: classification_report, report: R01,
+     instruction: "仅核对本对象实际投入运行日期（正式上线、投运日期）。不得当作委托日期、建设日期或计划上线日期。只引用明确表述实际投运的报告原文，无此依据时保留待核。"}
   - {rule: classification_date, id: form_report_classification_date, mode: CODE_ONLY, bundle: A, when: same_object_form_and_report, report: R14}
   - {rule: classification_date, id: form_report_commission_date, mode: CODE_ONLY, bundle: A, when: same_object_form_and_report, report: R01}
   - {rule: responsible_person, id: report_direct_supervisor, mode: AI_EXTRACT, bundle: A, when: classification_report, report: R05-02}

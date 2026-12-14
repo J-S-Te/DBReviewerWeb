@@ -1,6 +1,7 @@
 package filingaudit
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 )
@@ -14,7 +15,7 @@ func (r *ComprehensiveReview) publishComprehensive(cards []AuditConclusion, inde
 	}
 	r.Published = true
 	seen := make(map[string]bool)
-	for _, row := range r.Items {
+	for _, row := range groupedDataPublications(r.Items) {
 		if row.Status != "pending" && row.Status != "defect" {
 			continue
 		}
@@ -44,6 +45,44 @@ func (r *ComprehensiveReview) publishComprehensive(cards []AuditConclusion, inde
 		}
 	}
 	return cards
+}
+
+// groupedDataPublications 用途 将同表、同清单、同一地点缺口合为一个复核任务，保留逐类明细。
+// 参数 items 为所有对象尚未发布的原始核对结果。
+// 返回值 独立的发卡列表，不修改原始核对内容。
+func groupedDataPublications(items []ComprehensiveItem) []ComprehensiveItem {
+	result := make([]ComprehensiveItem, 0, len(items))
+	groups := make(map[string]int)
+	names := make(map[int][]string)
+	for _, row := range items {
+		if row.Domain != "data" || row.Key != filingReportDataPair || row.Status != "pending" ||
+			!strings.HasPrefix(row.Message, detailedGradeMatch+"，") || len(row.Evidence) < 2 ||
+			row.Evidence[0].WordAnchor.Table == 0 || !separateMaterialSources(row.Evidence[0], row.Evidence[1]) {
+			result = append(result, row)
+			continue
+		}
+		// 忽略类别名后，同对象、同表且全部证据和核对结果一致才属于共同地点缺口。
+		common := row
+		common.Subject = ""
+		key := common.publicationID(row.Evidence)
+		if index, ok := groups[key]; ok {
+			if !slices.Contains(names[index], row.Subject) {
+				names[index] = append(names[index], row.Subject)
+			}
+			continue
+		}
+		groups[key] = len(result)
+		names[len(result)] = []string{row.Subject}
+		result = append(result, row)
+	}
+	for index, subjects := range names {
+		if len(subjects) > 1 {
+			result[index].Subject = fmt.Sprintf("%d 类数据的主存储位置", len(subjects))
+			message := strings.Replace(result[index].Message, "该类数据", "这些数据", 1)
+			result[index].Message = strings.Join(subjects, "、") + "。" + message
+		}
+	}
+	return result
 }
 
 // publicationTarget 用途 只发布独立复核维度，不重复发布首轮子项和论证摘录。

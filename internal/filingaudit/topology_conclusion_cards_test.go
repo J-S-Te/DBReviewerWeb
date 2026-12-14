@@ -125,3 +125,46 @@ func TestBuildAuditConclusionsWithResultsPublishesTopologyScope(t *testing.T) {
 		t.Fatal("发布归并不应移除逐项核验回执")
 	}
 }
+
+// TestFailedImageAbsorbsOnlyDependentCount 用途 同图失败收拢数量占位，保留独立证据及其他图。
+// 参数 t 为合成批次的测试上下文。
+// 返回值 无，丢失失败原因、跨图合并或吞掉业务差异时失败。
+func TestFailedImageAbsorbsOnlyDependentCount(t *testing.T) {
+	ref := Evidence{AttachmentID: "a", Kind: "image_location", Location: "第 5 段 · 内嵌图像 a.png"}
+	failure := AuditConclusion{ID: "vision", Conclusion: "pending", CheckKey: "report_topology_scope", RuleIDs: []string{"assets"}, Evidence: []Evidence{ref}, Reason: "视觉模型调用失败，输出截断"}
+	count := AuditConclusion{ID: "count", Conclusion: "pending", CheckKey: topologyAssetCountField, Title: topologyScopeCardTitle, RuleIDs: []string{"assets"}, Evidence: []Evidence{ref}, Reason: "暂无可复核的同设备、同范围图文数量证据"}
+	count.Evidence = slices.Clone(count.Evidence)
+	count.Evidence[0].VisualRegionID = "unique-crop"
+	other := count
+	ref.AttachmentID = "b"
+	other.ID, other.Evidence = "other", []Evidence{ref}
+	got := consolidateTopologyConclusionCards([]AuditConclusion{count, other, failure}, nil)
+	if len(got) != 2 || got[0].ID != "other" || got[1].ID != "vision" || !strings.Contains(got[1].Reason, "截断") || !strings.Contains(got[1].Reason, "数量") {
+		t.Fatalf("同图失败与缺证应合并 %+v", got)
+	}
+	count.Conclusion = "defect"
+	if len(consolidateTopologyConclusionCards([]AuditConclusion{count, failure}, nil)) != 2 {
+		t.Fatal("独立缺陷被合并")
+	}
+}
+
+// TestCombinedOperationDatesKeepBothSides 用途 同对象投运待核只发一张卡且不能覆盖定级日期或其他对象。
+// 参数 t 为测试上下文。
+// 返回值 无，丢失定位、跨对象误并或仍有重复时失败。
+func TestCombinedOperationDatesKeepBothSides(t *testing.T) {
+	a := AuditConclusion{owner: "A", Conclusion: "pending", RuleIDs: []string{"classification_date"},
+		ID: "a", CheckKey: "core_commission_date", Reason: "待核实定级报告的实填投入运行日期及原件坐标",
+		Evidence: []Evidence{{AttachmentID: "form", Location: "第 12 段", Quote: "2024年1月1日"}}}
+	b := a
+	b.ID, b.CheckKey = "b", "report_commission_date"
+	b.Reason = "定级报告中的实际投入运行日期尚未核实"
+	b.Evidence = []Evidence{{AttachmentID: "report", Location: "第 5 段", Quote: "本年完成建设"}}
+	other := b
+	other.ID, other.owner = "c", "B"
+	defect := a
+	defect.ID, defect.Conclusion, defect.CheckKey = "d", "defect", "core_classification_date"
+	got := deduplicateConclusionsByFact([]AuditConclusion{a, b, other, defect})
+	if len(got) != 3 || len(got[0].Evidence) != 2 || got[1].owner != "B" || got[2].Conclusion != "defect" {
+		t.Fatalf("同对象双边投运日期未正确归并 %+v", got)
+	}
+}

@@ -177,7 +177,7 @@ func plannedTopologyCounts(doc Document) []AuditSubcheck {
 	checks := make([]AuditSubcheck, 0, len(targets))
 	for _, ref := range targets {
 		check := AuditSubcheck{RuleID: "assets", Key: topologyAssetCountField, Title: topologyScopeCardTitle,
-			Status: "insufficient_evidence", Message: "暂无可复核的同设备、同范围图文数量证据", target: ref}
+			Status: "insufficient_evidence", Message: topologyCountUnavailable, target: ref}
 		if ref.Location != "" {
 			check.Evidence = []Evidence{ref}
 		}

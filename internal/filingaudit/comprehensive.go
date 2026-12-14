@@ -19,13 +19,16 @@ type ComprehensiveItem struct {
 
 // ComprehensiveReview 保存全面审核明细。查验范围与最终问题数量分别统计。
 type ComprehensiveReview struct {
-	Published      bool                `json:"published,omitempty"`
-	Status         string              `json:"status"`
-	Items          []ComprehensiveItem `json:"items"`
-	Reviewed       int                 `json:"reviewed"`
-	Unresolved     int                 `json:"unresolved"`
-	SecondaryCalls int64               `json:"secondaryCalls"`
-	Limitations    []string            `json:"limitations,omitempty"`
+	RelationTotal   int                 `json:"relationTotal,omitempty"`
+	RelationChecked int                 `json:"relationChecked,omitempty"`
+	RelationPending int                 `json:"relationPending,omitempty"`
+	Published       bool                `json:"published,omitempty"`
+	Status          string              `json:"status"`
+	Items           []ComprehensiveItem `json:"items"`
+	Reviewed        int                 `json:"reviewed"`
+	Unresolved      int                 `json:"unresolved"`
+	SecondaryCalls  int64               `json:"secondaryCalls"`
+	Limitations     []string            `json:"limitations,omitempty"`
 }
 
 // limit 用途 区分查验未执行与已核对后仍存疑。
@@ -88,6 +91,15 @@ func PlanComprehensive(docs []Document, batch BatchResult) (*ComprehensiveReview
 	if batch.Relations != nil {
 		if batch.Relations.Status == "partial" && len(batch.Relations.Limitations) == 0 {
 			out.limit("跨章复核未完整执行，未返回具体原因。")
+		}
+		out.RelationTotal = batch.Relations.RelationTotal
+		for _, item := range batch.Relations.Items {
+			switch item.Status {
+			case "checked":
+				out.RelationChecked++
+			case "pending":
+				out.RelationPending++
+			}
 		}
 		out.Items = append(out.Items, batch.Relations.Items...)
 		for _, reason := range batch.Relations.Limitations {

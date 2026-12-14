@@ -11,6 +11,7 @@
     "model": "vision-model"
   },
   "include_images": true,
+  "topology_max_tokens": 4096,
   "semantic_section_bundles": true,
   "semantic_quality": true,
   "semantic_request": { "max_tokens": 8192 },
