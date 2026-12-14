@@ -11,22 +11,44 @@ jobs:
     steps:
       - name: 单元测试与静态检查
         shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
           work=$(mktemp -d)
           trap 'rm -rf -- "$work"' EXIT
           repository="${GITHUB_SERVER_URL%/}/${GITHUB_REPOSITORY}.git"
           git init -q "$work/source"
-          git -C "$work/source" fetch -q --depth=1 "$repository" "${GITHUB_REF:-$GITHUB_SHA}"
+          git -C "$work/source" fetch -q --depth=1 "$repository" "$GITHUB_SHA"
           git -C "$work/source" checkout -q --detach FETCH_HEAD
           cd "$work/source"
 
           export GOPROXY=https://goproxy.cn,direct
           export GOTOOLCHAIN=auto
 
+          # 仅静态页面、文档和测试文件变更允许 Go 按输入复用成功结果。
+          # 不裁包，无法取得基线、手动运行和业务代码变更均强制全量重测。
+          count=(-count=1)
+          if [[ "${BASE_SHA:-}" =~ ^[a-f0-9]{40}$ ]] &&
+            git fetch -q --depth=1 "$repository" "$BASE_SHA" &&
+            git diff --no-renames --name-only -z "$BASE_SHA" HEAD > "$work/paths" &&
+            [[ -s "$work/paths" ]]; then
+            count=()
+            while IFS= read -r -d '' path; do
+              case "$path" in
+                *.md|*_test.go|web/src/*.vue|web/src/*.css|web/src/*.ts) ;;
+                *) count=(-count=1); break ;;
+              esac
+            done < "$work/paths"
+          fi
+          if (( ${#count[@]} == 0 )); then
+            echo '允许按 Go 测试输入复用，预审竞态仍独立执行'
+          else
+            echo '强制全量重测'
+          fi
           go build ./...
           go vet ./...
-          go test -count=1 ./...
+          go test "${count[@]}" ./...
 
           # 预审包的调度、租约和队列是并发最重的地方，先在这里跑竞态检测。
           # filingaudit 还有依赖墙钟的用例，-race 下会因机器负载波动，待其改为确定性同步后再纳入。
