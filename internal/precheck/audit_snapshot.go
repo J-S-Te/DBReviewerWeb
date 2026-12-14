@@ -28,7 +28,7 @@ func auditSnapshotKey(materials []Material, unit filingaudit.Unit, profile strin
 			return ""
 		}
 	}
-	input, _ := json.Marshal([]any{"llm_deterministic_cache_v1", ordered, filingaudit.AuditMatrixDigest(),
+	input, _ := json.Marshal([]any{"llm_deterministic_cache_v2", ordered, filingaudit.AuditMatrixDigest(),
 		unitFingerprint(unit), profile, targetImages})
 	digest := sha256.Sum256(input)
 	return hex.EncodeToString(digest[:])
@@ -41,22 +41,38 @@ func (run *aiExecution) assessAuditSnapshot(ctx context.Context, model checkpoin
 	docs []filingaudit.Document, materials []Material, unit filingaudit.Unit, progress filingaudit.BatchProgress,
 ) (filingaudit.BatchResult, error) {
 	key := auditSnapshotKey(materials, unit, run.service.profile(), run.targetImages)
-	if key == "" {
-		return model.AssessWithCheckpoints(ctx, docs, unit, progress, run)
-	}
-	cached, hit, err := run.Load(ctx, key)
-	if err != nil {
-		return cached, err
+	var result filingaudit.BatchResult
+	var hit bool
+	var err error
+	if key != "" {
+		result, hit, err = run.Load(ctx, key)
+		if err != nil {
+			return result, err
+		}
 	}
 	if hit {
-		return cached, progress(filingaudit.ReviewingMaterials, cached.Materials, len(docs))
+		err = progress(filingaudit.ReviewingMaterials, result.Materials, len(docs))
+		if err != nil || result.Quality == nil || result.Quality.Status != "partial" {
+			return result, err
+		}
+	} else {
+		result, err = model.AssessWithCheckpoints(ctx, docs, unit, progress, run)
 	}
-	result, err := model.AssessWithCheckpoints(ctx, docs, unit, progress, run)
-	if err != nil || result.RecoverableReviewGap() != nil || len(result.Checks) == 0 {
-		return result, err
+	cacheable := key != "" && err == nil && result.RecoverableReviewGap() == nil && len(result.Checks) > 0
+	if cacheable && !hit {
+		if err := run.BeforeRequest(ctx); err != nil {
+			return result, err
+		}
 	}
-	if err := run.BeforeRequest(ctx); err != nil {
-		return result, err
+	if run.err == nil && ctx.Err() == nil {
+		run.service.attachSemanticQuality(ctx, &result, docs)
 	}
-	return result, run.Save(ctx, key, result)
+	// 成功窗口仅供同版续审，发布层只需要合并后的问题清单。
+	if cacheable && run.err == nil && (ctx.Err() == nil || ctx.Err() == context.DeadlineExceeded && result.Quality != nil) {
+		err = run.Save(ctx, key, result)
+	}
+	if result.Quality != nil {
+		result.Quality.CompletedWindows = nil
+	}
+	return result, err
 }

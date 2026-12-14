@@ -11,7 +11,31 @@ import (
 	"grade-business/internal/filingaudit"
 )
 
-type varyingSnapshotModel struct{ checkpointAssessorProbe }
+type varyingSnapshotModel struct {
+	checkpointAssessorProbe
+	qualityCalls     int
+	partial, resumed bool
+}
+
+// ReviewQuality 用途 模拟每次耗费一次调用的质量审核。
+// 参数 ctx、docs 为任务上下文和合成原件。
+// 返回值 质量回执及模拟的窗口超时错误。
+func (m *varyingSnapshotModel) ReviewQuality(_ context.Context, _ []filingaudit.Document) (filingaudit.QualityReview, error) {
+	m.qualityCalls++
+	if m.partial {
+		return filingaudit.QualityReview{Status: "partial", CompletedWindows: map[string]filingaudit.QualityWindowReceipt{"successful": {}}}, context.DeadlineExceeded
+	}
+	return filingaudit.QualityReview{Status: "complete"}, nil
+}
+
+// ReviewQualityResuming 用途 验证由数据库恢复的成功窗口可进入增量质量复核。
+// 参数 ctx、docs、prior 为运行上下文、原件和上轮质量回执。
+// 返回值 补审完成的质量回执及空错误。
+func (m *varyingSnapshotModel) ReviewQualityResuming(_ context.Context, _ []filingaudit.Document, prior *filingaudit.QualityReview) (filingaudit.QualityReview, error) {
+	m.qualityCalls++
+	_, m.resumed = prior.CompletedWindows["successful"]
+	return filingaudit.QualityReview{Status: "complete"}, nil
+}
 
 // AssessWithCheckpoints 用途 模拟独立模型每次调用产生不同措辞且不保存单包缓存。
 // 参数 ctx、docs、unit、progress、store 为本轮审核和已有检查点接口。
@@ -94,7 +118,15 @@ func TestIdenticalAuditSnapshotsReplay(t *testing.T) {
 	}
 	_ = run(true)
 	_ = run(false)
-	if model.calls != 4 {
+	if model.calls != 4 || model.qualityCalls != 4 {
 		t.Fatal("显式刷新应重新调用并更新同案缓存")
+	}
+	model.partial = true
+	_ = run(true)
+	model.partial = false
+	_ = run(false)
+	_ = run(false)
+	if !model.resumed || model.calls != 5 || model.qualityCalls != 6 {
+		t.Fatalf("部分回执未正确接续，主审 %d 次、质量 %d 次、恢复 %t", model.calls, model.qualityCalls, model.resumed)
 	}
 }

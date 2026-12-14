@@ -47,21 +47,33 @@ func bindSemanticGapAnchor(coverage *Coverage, doc Document, job semanticJob,
 		})
 		return
 	}
-	location := ""
+	var section, body, linked, subsection string
 	for _, source := range job.sources {
 		ref := source.Ref
 		if ref.materialKey() != doc.materialKey() || !hasPhysicalReviewLocation(ref) ||
-			!semanticTargetSource(spec, source, job.sources) ||
-			spec.CheckpointID == filingReportDataPair && semanticReportHeading(source.Prompt.Text) != "" {
+			!semanticTargetSource(spec, source, job.sources) || strings.TrimSpace(source.Prompt.Text) == "" {
 			continue
 		}
-		if source.Prompt.Metadata.SubsectionCode == spec.ReportCheck {
-			location = ref.Location
-			break
+		target := source.Prompt.Metadata.SubsectionCode != "" && source.Prompt.Metadata.SubsectionCode == spec.ReportCheck
+		if semanticReportHeading(source.Prompt.Text) != "" {
+			if spec.CheckpointID != filingReportDataPair {
+				if target {
+					subsection = cmp.Or(subsection, ref.Location)
+				}
+				section = cmp.Or(section, ref.Location)
+			}
+			continue
 		}
-		location = cmp.Or(location, ref.Location)
+		if target {
+			gap.Location = ref.Location
+			return
+		}
+		if semanticCrossSectionSource(spec, source) {
+			linked = cmp.Or(linked, ref.Location)
+		}
+		body = cmp.Or(body, ref.Location)
 	}
-	gap.Location = cmp.Or(location, gap.Location)
+	gap.Location = cmp.Or(subsection, linked, body, section, gap.Location)
 }
 
 // semanticSealTextAnchor 用途 查找封面或末尾落款处唯一的具名盖章文字。

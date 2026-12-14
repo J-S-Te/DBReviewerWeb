@@ -46,10 +46,15 @@ func declinedFilingTechnology(doc Document, group filingSubcheckRows, rows []*fi
 		}
 	}
 	outcome := evaluation{Evidence: slices.Clone(check.Evidence)}
-	var filledFields []string
+	var filledFields, unreadable []string
 	for _, field := range fields {
 		input := filingTechnologyFieldInput(doc, rows, field)
-		if !input.known || len(input.evidence) == 0 ||
+		if !input.known && input.target.Location != "" {
+			unreadable = append(unreadable, branchTitle(field.labels))
+			outcome.addEvidence(input.target)
+			continue
+		}
+		if len(input.evidence) == 0 ||
 			(!branchActualValue(input.text) && len(branchSelectedOptions(input.text, field.options)) == 0) {
 			continue
 		}
@@ -57,7 +62,11 @@ func declinedFilingTechnology(doc Document, group filingSubcheckRows, rows []*fi
 		outcome.addEvidence(input.evidence...)
 	}
 	if len(filledFields) == 0 {
-		return check
+		if len(unreadable) == 0 {
+			return check
+		}
+		outcome.Manual = []string{check.Title + "已勾选“否”，但" + strings.Join(unreadable, "、") + "所在格无法可靠读取，请核对是否有补充内容"}
+		return filingBranchCheck(doc, group, "assets", adoption.key, check.Title, filingBranchInput{target: check.target}, outcome)
 	}
 	outcome.Failed = []string{check.Title + "已勾选“否”，但同一应用场景的补充信息仍实填了" +
 		strings.Join(filledFields, "、") + "，请核实采用状态及补充信息。"}
@@ -75,8 +84,11 @@ func filingCompositeTechnologyInput(doc Document, rows []*filingFormRow, key str
 			continue
 		}
 		input := branchFieldInput(doc, rows, layout.label)
+		if !input.known || branchBlank(input.text) {
+			return input
+		}
 		values := layout.format.FindStringSubmatch(input.text)
-		if !input.known || len(values) != len(layout.keys)+1 {
+		if len(values) != len(layout.keys)+1 {
 			input.known = false
 			return input
 		}
@@ -127,4 +139,37 @@ func filingSelectedOtherExplanation(text string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+var mobilePrintedOptions = map[string]string{
+	"mobile_terminal":         "通用终端|专用终端",
+	"mobile_wireless_channel": "公共WIFI|专用WIFI|移动通信网",
+}
+
+// printedMarkedOptions 用途 在空框未进入文字层时只接受可完整分词的已知选项。
+// 参数 raw 为状态值格，options 是该栏允许的选项名。
+// 返回值 勾选项列表，存在额外文字、未知符号或重复选项时为空。
+func printedMarkedOptions(raw, options string) []string {
+	words := strings.Fields(filingBranchBox.ReplaceAllStringFunc(raw, func(mark string) string { return " " + strings.TrimSpace(mark) }))
+	var selected []string
+	seen := map[string]bool{}
+	for _, word := range words {
+		wordsign := word
+		mark := filingBranchBox.FindStringIndex(word)
+		if mark != nil {
+			if mark[0] != 0 {
+				return nil
+			}
+			word = word[mark[1]:]
+		}
+		option := normalizedBranchChoice(word)
+		if option == "" || seen[option] || !strings.Contains("|"+comparable(options)+"|", "|"+option+"|") {
+			return nil
+		}
+		seen[option] = true
+		if mark != nil && strings.ContainsAny(wordsign, "☑☒✓✔√") {
+			selected = append(selected, option)
+		}
+	}
+	return selected
 }

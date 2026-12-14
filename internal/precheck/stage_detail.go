@@ -14,6 +14,7 @@ import (
 
 // StageDetail 保存阶段条目、实发请求和已发布的审核结果。
 type StageDetail struct {
+	KindSpanMS       map[string]int64     `json:"kindSpanMs,omitempty"`
 	Stage            string               `json:"stage"`
 	RequestCount     int                  `json:"requestCount"`
 	Items            []StageDetailItem    `json:"items"`
@@ -38,6 +39,13 @@ type StageDetailItem struct {
 
 // StageDetailRequest 保存可确认已发出的物理请求及其脱敏回执摘要。
 type StageDetailRequest struct {
+	RequestSentUnixMS    int64                            `json:"requestSentUnixMs,omitempty"`
+	ResponseEndedUnixMS  int64                            `json:"responseEndedUnixMs,omitempty"`
+	SlotWaitMS           int64                            `json:"slotWaitMs,omitempty"`
+	PromptTokens         *int64                           `json:"promptTokens,omitempty"`
+	CompletionTokens     *int64                           `json:"completionTokens,omitempty"`
+	CacheHitTokens       *int64                           `json:"cacheHitTokens,omitempty"`
+	CacheMissTokens      *int64                           `json:"cacheMissTokens,omitempty"`
 	ID                   string                           `json:"id"`
 	Stage                string                           `json:"stage"`
 	Kind                 string                           `json:"kind,omitempty"`
@@ -135,7 +143,11 @@ func (s *Service) stageCalls(ctx context.Context, filing, jobID, stage string) (
 		CASE WHEN $3='deepseek' AND COALESCE(call_trace->>'semanticBundle','')=''
 			AND NOT (call_trace ? 'pendingChecks' OR call_trace ? 'returned')
 			AND (call_content->>'requestTruncated') IS DISTINCT FROM 'true'
-			THEN call_content END
+			THEN call_content END,
+		CASE WHEN usage_reported THEN prompt_tokens END,
+		CASE WHEN usage_reported THEN completion_tokens END,
+		CASE WHEN cache_reported THEN prompt_cache_hit_tokens END,
+		CASE WHEN cache_reported THEN prompt_cache_miss_tokens END
 		FROM filing_precheck_ai_usage WHERE filing_id=$1 AND job_id=$2 AND stage=$3
 		  AND (http_status IS NOT NULL OR call_trace->>'requestSentUnixMs' ~ '^[1-9][0-9]{0,15}$')
 		ORDER BY id`, filing, jobID, stage)
@@ -149,11 +161,24 @@ func (s *Service) stageCalls(ctx context.Context, filing, jobID, stage string) (
 		var trace filingaudit.ModelCallTrace
 		var savedContent *filingaudit.ModelCallContent
 		if err := rows.Scan(&call.Outcome, &call.Validation, &call.DurationMS, &trace,
-			&call.ContentAvailable, &savedContent); err != nil {
+			&call.ContentAvailable, &savedContent, &call.PromptTokens, &call.CompletionTokens,
+			&call.CacheHitTokens, &call.CacheMissTokens); err != nil {
 			return nil, err
 		}
 		call.RecoveredFromContent = trace.RestoreSemanticContent(savedContent)
 		call.Kind = trace.CallKind
+		if call.Kind == "" {
+			switch {
+			case trace.SemanticBundle != "":
+				call.Kind = "semantic"
+			case stage == filingaudit.ObservingImages:
+				call.Kind = "vision"
+			default:
+				call.Kind = stage
+			}
+		}
+		call.RequestSentUnixMS, call.ResponseEndedUnixMS = trace.RequestSentUnixMS, trace.ResponseEndedUnixMS
+		call.SlotWaitMS = trace.SlotWaitMS
 		call.ID = trace.CallID
 		if call.ID == "" {
 			call.ID = "request-" + strconv.Itoa(len(calls)+1)
@@ -186,11 +211,43 @@ func detailFocus(trace filingaudit.ModelCallTrace) bool {
 		})
 }
 
+// modelCallSpans 用途 区分并行请求的实际首发至末次响应跨度与累计调用耗时。
+// 参数 calls 为已按阶段过滤的实发请求。
+// 返回值 按请求类型计算的毫秒跨度，缺任一端点时该类不估算。
+func modelCallSpans(calls []stageDetailCall) map[string]int64 {
+	type interval struct {
+		start, end int64
+		missing    bool
+	}
+	byKind := make(map[string]interval)
+	for _, call := range calls {
+		if call.Kind == "" {
+			continue
+		}
+		span := byKind[call.Kind]
+		if call.RequestSentUnixMS <= 0 || call.ResponseEndedUnixMS < call.RequestSentUnixMS {
+			span.missing = true
+		}
+		if span.start == 0 || call.RequestSentUnixMS < span.start {
+			span.start = call.RequestSentUnixMS
+		}
+		span.end = max(span.end, call.ResponseEndedUnixMS)
+		byKind[call.Kind] = span
+	}
+	result := make(map[string]int64)
+	for kind, span := range byKind {
+		if !span.missing {
+			result[kind] = span.end - span.start
+		}
+	}
+	return result
+}
+
 // buildStageDetail 用途 组合本节点的实际工作、请求摘要和独立的业务发布结果。
 // 参数 stage、job、calls 分别为节点、选中批次和该节点有实发证据的模型请求。
 // 返回值 无证据时保留空列表，跨节点和跨字段的结论无需归到该调用。
 func buildStageDetail(stage string, job Job, calls []stageDetailCall) StageDetail {
-	detail := StageDetail{Stage: stage, RequestCount: len(calls), Items: []StageDetailItem{},
+	detail := StageDetail{Stage: stage, RequestCount: len(calls), KindSpanMS: modelCallSpans(calls), Items: []StageDetailItem{},
 		Requests: make([]StageDetailRequest, 0, len(calls))}
 	for _, call := range calls {
 		detail.Requests = append(detail.Requests, call.StageDetailRequest)

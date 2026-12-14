@@ -12,7 +12,10 @@ const filingCloudAdoptionLabels = "是否采用云计算技术|是否采用云�
 const filingMobileAdoptionLabels = "是否采用移动互联技术|是否采用移动互联|是否采用移动互联网技术"
 const filingMobileApplicationLabels = "移动应用软件或小程序名称|移动应用软件名称|移动应用名称|小程序名称|移动应用软件名称、小程序名称等"
 
-var filingBranchBox = regexp.MustCompile(`[☑☒✓✔√□☐]\s*(?:[0-9０-９]{1,2}[\s.．、]*)?`)
+// Word 的空框字形与手填勾可能共占同一选项；只合并相邻符号，不能跨过选项文字。
+const filingOptionMark = `(?:[□☐][✓✔√]|[✓✔√][□☐]|[☑☒✓✔√□☐])`
+
+var filingBranchBox = regexp.MustCompile(filingOptionMark + `\s*(?:[0-9０-９]{1,2}[\s.．、]*)?`)
 var filingBranchOrdinal = regexp.MustCompile(`^[0０][1-9１-９][\s.．、]*`)
 var filingBranchAttachment = regexp.MustCompile(`(?:^|\s)附件(?:文件)?名称(?:\s*[：:]|\s+|$)`)
 
@@ -210,6 +213,11 @@ func planFilingTechnologyField(doc Document, group filingSubcheckRows, rows []*f
 	var selected []string
 	if input.known && field.options != "" {
 		selected = branchSelectedOptions(input.text, field.options)
+		if choices := mobilePrintedOptions[field.key]; choices != "" && !strings.ContainsAny(input.text, "□☐") {
+			if marked := printedMarkedOptions(input.text, choices); len(marked) > 0 {
+				selected = marked
+			}
+		}
 		if field.key != "cloud_role" && field.key != "cloud_service_mode" && field.key != "bigdata_components" &&
 			field.options != "*" && len(selected) != 1 {
 			selected = nil
@@ -318,9 +326,7 @@ func filingChecklistInputs(doc Document, group filingSubcheckRows, spec filingBr
 	if len(cells) > 1 {
 		status = branchCellInput(doc, cells[1], status.label)
 		attachment = branchChecklistAttachment(doc, group, row, cells, status)
-		if loc := filingBranchAttachment.FindStringIndex(status.text); loc != nil {
-			status.text = status.text[:loc[0]]
-		}
+
 	}
 	choice := branchChecklistChoice(status, spec)
 	title := branchChecklistTitle(group, spec)
@@ -370,7 +376,14 @@ func branchChecklistChoice(input filingBranchInput, spec filingBranchChecklist) 
 	if strings.HasPrefix(spec.key, "materials_") {
 		yes, no = yes+"|是", no+"|否"
 	}
-	selected := branchSelectedOptions(input.text, yes+"|"+no)
+	raw := input.text
+	if loc := filingBranchAttachment.FindStringIndex(raw); loc != nil {
+		raw = raw[:loc[0]]
+	}
+	selected := branchSelectedOptions(raw, yes+"|"+no)
+	if len(selected) == 0 && strings.HasPrefix(spec.key, "grading_") {
+		selected = printedMarkedOptions(raw, yes+"|"+no)
+	}
 	if len(selected) != 1 {
 		return ""
 	}
@@ -386,7 +399,7 @@ func branchChecklistChoice(input filingBranchInput, spec filingBranchChecklist) 
 func branchChecklistAttachment(doc Document, group filingSubcheckRows, row *filingFormRow,
 	cells []filingFormCell, status filingBranchInput,
 ) filingBranchInput {
-	input := filingBranchInput{label: status.label, target: status.target}
+	input := filingBranchInput{label: status.label}
 	if loc := filingBranchAttachment.FindStringIndex(status.text); loc != nil && len(cells) == 2 {
 		status.text = strings.TrimSpace(status.text[loc[1]:])
 		return status
@@ -408,6 +421,7 @@ func branchChecklistAttachment(doc Document, group filingSubcheckRows, row *fili
 			return attachment
 		}
 	}
+	input.target = attachment.target
 	return input
 }
 
@@ -458,6 +472,9 @@ func branchAttachmentOutcome(input filingBranchInput, refs []Evidence, choice, t
 		outcome.Notes = []string{title + "已填写"}
 	case choice == "no" && checkConflict && input.known && branchActualValue(input.text):
 		outcome.Failed = []string{title + "已有实填内容，与本行勾选“无”或“否”冲突，请核实后修正"}
+	case choice == "no" && checkConflict && !input.known && input.target.Location != "":
+		outcome.Manual = []string{title + "所在格无法可靠读取，请核对是否与本行勾选冲突"}
+		outcome.addEvidence(input.target)
 	case choice == "no":
 		outcome.Notes = []string{title + "随该行声明不适用"}
 	case checkConflict && input.known && branchActualValue(input.text):
@@ -666,7 +683,7 @@ func branchSelectedOptions(text, options string) []string {
 			return nil
 		}
 		seen[option] = true
-		if strings.HasPrefix(text[mark[0]:], "□") || strings.HasPrefix(text[mark[0]:], "☐") {
+		if !strings.ContainsAny(text[mark[0]:mark[1]], "☑☒✓✔√") {
 			continue
 		}
 		selected = append(selected, option)

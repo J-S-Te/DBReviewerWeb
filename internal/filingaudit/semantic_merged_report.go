@@ -42,7 +42,15 @@ func mergedReportReceipt(spec checkpointRegistration, job semanticJob) (Result, 
 				source.Prompt.Metadata.ObjectID != job.owner || nonActualProtectionText.MatchString(source.Prompt.Text) {
 				continue
 			}
-			for _, quote := range pattern.FindAllString(source.Prompt.Text, -1) {
+			quotes := pattern.FindAllString(source.Prompt.Text, -1)
+			if spec.CheckpointID == "report_data_system_scope" || spec.CheckpointID == "report_data_categories" {
+				for _, statement := range countedDataLists(source.Prompt.Text) {
+					if spec.CheckpointID == "report_data_categories" || systemDataList(statement) {
+						quotes = append(quotes, statement)
+					}
+				}
+			}
+			for _, quote := range quotes {
 				if ref.Quote != "" && comparable(ref.Quote) != comparable(quote) {
 					return Result{}, false
 				}
@@ -67,6 +75,13 @@ func mergedReportReceipt(spec checkpointRegistration, job semanticJob) (Result, 
 		CheckKeys: []string{spec.CheckpointID}, Evidence: []Evidence{ref}}, true
 }
 
+// systemDataList 用途 区分本对象数据归属声明与没有主体的分类名单。
+// 参数 statement 为已核实名单和数量的报告语句。
+// 返回值 明确属于当前系统或对象时为真。
+func systemDataList(statement string) bool {
+	return strings.HasPrefix(statement, "本系统") || strings.HasPrefix(statement, "本次定级对象") || strings.HasPrefix(statement, "本定级对象")
+}
+
 var reportCloudDeployment = regexp.MustCompile(
 	`(?:^|[，,。；;\n])\s*((?:本系统|该系统|系统)?部署在[^，,。；;\n]{1,90}(?:云平台|云环境))`)
 var reportDatabaseDeployment = regexp.MustCompile(
@@ -74,10 +89,12 @@ var reportDatabaseDeployment = regexp.MustCompile(
 var reportPersistentDatabase = regexp.MustCompile(
 	`持久层(?:位于|部署于|部署在)[^，,。；;]{1,40}[，,]\s*(?:提供|承载|部署)[^，,。；;]{0,30}数据库`)
 var reportSeparateStorage = regexp.MustCompile(
-	`(?:数据(?:库)?(?:备份)?(?:存储|存放)(?:在|于|位置|地点)|(?:主库|备份库)(?:设在|位于|存放|存储))`)
+	`(?:数据(?:库)?(?:备份)?(?:存储|存放|保存)(?:在|于|位置|地点)|(?:主库|备份库)(?:设在|位于|存放|存储))`)
 
+var nonPrimaryStorage = regexp.MustCompile(
+	`测试(?:环境|数据|用|库|机房|服务器|系统|阶段|平台|场景|区)|用于测试|仅供测试|待定|演练|非生产|不存储|未存储|未使用|不使用|暂未|将来|迁移前|曾经|历史上`)
 var reportActualStorage = regexp.MustCompile(
-	`^(?:[^：:，,；;。]{0,24})数据(?:实际|均|主要)?(?:存储|存放)[于在][^：:，,；;。]{2,100}$`)
+	`^(?:[^：:，,；;。]{0,24})数据(?:实际|均|主要)?(?:存储|存放|保存)(?:[于在]|(?:位置|地点)(?:为|是|[：:]))\s*([^：:，,；;。]{2,100})$`)
 var reportStoragePlace = regexp.MustCompile(`云平台|云环境|政务云|私有云|公有云|数据中心|机房|机柜|服务器区`)
 var reportDataVolumeContext = regexp.MustCompile(`数据(?:存储)?(?:总量|容量|体量|规模|增长量|量)`)
 
@@ -87,9 +104,10 @@ var reportDataVolumeContext = regexp.MustCompile(`数据(?:存储)?(?:总量|容
 func reportStorageClause(text string) string {
 	var location string
 	for _, clause := range auditFactClauses(text) {
-		if !reportActualStorage.MatchString(clause) || !reportStoragePlace.MatchString(clause) ||
-			containsOne(clause, []string{"测试", "备份", "计划", "拟", "预计", "应当", "可存", "示例", "例如",
-				"如果", "填写说明", "缺少", "未明确", "未说明", "是否", "尚未", "待核"}) {
+		match := reportActualStorage.FindStringSubmatch(clause)
+		if match == nil || !reportStoragePlace.MatchString(match[1]) ||
+			nonPrimaryStorage.MatchString(clause) || containsOne(clause, []string{"备份", "计划", "拟", "预计", "应当", "可存", "示例", "例如",
+			"如果", "填写说明", "缺少", "未明确", "未说明", "是否", "尚未", "待核"}) {
 			continue
 		}
 		if location != "" && location != clause {
@@ -180,7 +198,7 @@ func mergedReportStorageDeployment(spec checkpointRegistration, job semanticJob)
 			continue
 		}
 		line := src.Prompt.Text
-		if meta.SectionCode != "R02" || !semanticCrossSectionSource(spec, src) || src.Ref.WordAnchor.Paragraph == 0 ||
+		if meta.SectionCode != "R02" || nonPrimaryStorage.MatchString(line) || !semanticCrossSectionSource(spec, src) || src.Ref.WordAnchor.Paragraph == 0 ||
 			src.Ref.WordAnchor.Table != 0 || nonActualProtectionText.MatchString(line) {
 			continue
 		}

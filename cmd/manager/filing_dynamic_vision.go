@@ -28,7 +28,7 @@ func prepareFilingImageEvidence(ctx context.Context, doc *filingaudit.Document, 
 	var pdf io.ReadSeeker
 	if whole && filingaudit.IsPDFSealMaterial(doc.FileName) && format == ".pdf" {
 		pdf = io.NewSectionReader(source, 0, size)
-		doc.SealObservations = readFilingSealPages(ctx, pdf, doc.Kind == "filing_form")
+		doc.SealObservations = readFilingSealPages(ctx, pdf, filingaudit.SealTargetPage(*doc))
 	}
 	if !dynamic {
 		slog.Info("备案动态视觉跳过", "attachmentId", doc.AttachmentID, "reason", "视觉开关或视觉模型未启用")
@@ -60,11 +60,18 @@ func prepareFilingImageEvidence(ctx context.Context, doc *filingaudit.Document, 
 		"extracted", len(doc.TargetImages), "includeImages", dynamic)
 	var safe []filingaudit.Image
 	for _, candidate := range doc.TargetImages {
+		if doc.HasApprovedImageRegion(candidate) {
+			continue
+		}
 		original := sha256.Sum256(candidate.Data)
 		raster, masked, err := reportextract.RedactFilingImage(ctx, candidate.Data)
 		slog.Info("备案动态视觉取证", "attachmentId", doc.AttachmentID,
 			"rule", candidate.RuleID, "location", candidate.Location, "maskedRegions", masked, "ready", err == nil)
 		if err != nil {
+			doc.VisualGaps = append(doc.VisualGaps, filingaudit.CoverageGap{
+				Location: candidate.Location, SubcheckRuleID: candidate.RuleID, SubcheckKey: "image_extraction",
+				Reason: "本机未能完成图像脱敏，未发送视觉模型，请核对原图。",
+			})
 			continue
 		}
 		candidate.OCRImageDigest = fmt.Sprintf("%x", original)
@@ -76,16 +83,13 @@ func prepareFilingImageEvidence(ctx context.Context, doc *filingaudit.Document, 
 	slog.Info("备案动态视觉完成", "attachmentId", doc.AttachmentID, "ready", len(safe))
 }
 
-// readFilingSealPages 用途 在备案表封面或报告末尾的有限物理页做本机红章核验。
-// 参数 ctx、pdf、cover 为读取任务、受控版式与是否只查封面。
+// readFilingSealPages 用途 在封面、报告落款页或末尾的有限物理页做本机红章核验。
+// 参数 ctx、pdf、target 为读取任务、受控版式与已定位的签章页。
 // 返回值 真实页码、坐标及印文识别信息。
-func readFilingSealPages(ctx context.Context, pdf io.ReadSeeker, cover bool) []filingaudit.SealObservation {
+func readFilingSealPages(ctx context.Context, pdf io.ReadSeeker, target int) []filingaudit.SealObservation {
 	var observations []filingaudit.SealObservation
-	for i, picture := range reportextract.FilingPDFImages(ctx, pdf) {
+	for _, picture := range reportextract.FilingPDFImages(ctx, pdf, target) {
 		page := filingImagePage(picture.Location)
-		if page == 0 || cover && page != 1 || !cover && i != 0 && page == 1 {
-			continue
-		}
 		started := time.Now()
 		text, box, ok := reportextract.FilingRedSeal(ctx, picture.Data)
 		if ok {
@@ -108,48 +112,67 @@ func filingImagePage(location string) int {
 	return page
 }
 
-// filingTopologyPDFImage 用途 只渲染可唯一证明含拓扑图题的 PDF 页。
+// filingTopologyPDFImage 用途 在取证额度内逐页提取有明确图题的 PDF 拓扑图。
 // 参数 ctx、pdf、nativePDF、doc 为任务、PDF 内容、是否为真正的 PDF 附件及已解析报告。
-// 返回值 含物理页、Word 图题段落或单独图像坐标的动态目标图。
+// 返回值 含物理页或唯一 Word 图题段落的动态目标图。
 func filingTopologyPDFImage(ctx context.Context, pdf io.ReadSeeker, nativePDF bool, doc filingaudit.Document) []filingaudit.Image {
 	pages, err := reportextract.FilingPDFText(ctx, pdf)
 	if err != nil {
 		return nil
 	}
-	page := 0
+	// 同名图题在 Word 中多次出现时不能猜测物理段落。
+	anchors := make(map[string]string)
+	if !nativePDF {
+		for _, line := range doc.Lines {
+			if !filingTopologyCaption(line.Text) {
+				continue
+			}
+			title := strings.Join(strings.Fields(line.Text), "")
+			if _, repeated := anchors[title]; repeated {
+				anchors[title] = ""
+			} else {
+				anchors[title] = line.Location
+			}
+		}
+	}
+	var images []filingaudit.Image
+	remaining := filingaudit.TopologyEvidenceLimit
 	for i, text := range pages {
+		if remaining == 0 || ctx.Err() != nil {
+			break
+		}
 		if !filingTopologyCaption(text) {
 			continue
 		}
-		if page != 0 {
-			return nil
-		}
-		page = i + 1
-	}
-	picture, ok := reportextract.FilingPDFPageImage(ctx, pdf, page)
-	if !ok {
-		return nil
-	}
-	picture.Topology, picture.RuleID = true, "assets"
-	if nativePDF {
-		picture.PDFAnchor.Page = page
-	}
-	if !nativePDF {
 		location := ""
-		for _, line := range doc.Lines {
-			if filingTopologyCaption(line.Text) {
-				if location != "" {
-					return nil
+		if !nativePDF {
+			for _, line := range strings.Split(text, "\n") {
+				if anchor := anchors[strings.Join(strings.Fields(line), "")]; anchor != "" {
+					if location != "" {
+						location = ""
+						break
+					}
+					location = anchor
 				}
-				location = line.Location
+			}
+			if location == "" {
+				continue
 			}
 		}
-		if location == "" {
-			return nil
+		remaining--
+		picture, ok := reportextract.FilingPDFPageImage(ctx, pdf, i+1)
+		if !ok {
+			continue
 		}
-		picture.Location = location + " · 拓扑图版式页"
+		picture.Topology, picture.RuleID = true, "assets"
+		if nativePDF {
+			picture.PDFAnchor.Page = i + 1
+		} else {
+			picture.Location = location + " · 拓扑图版式页"
+		}
+		images = append(images, picture)
 	}
-	return []filingaudit.Image{picture}
+	return images
 }
 
 // filingTopologyCaption 用途 在 PDF 文字中识别实际图题，排除正文中描述图纸的长句。

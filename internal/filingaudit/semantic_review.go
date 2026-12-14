@@ -185,12 +185,15 @@ func (d *DeepSeek) assessSemanticObject(ctx context.Context, object semanticObje
 						SubcheckRuleID: image.RuleID, SubcheckKey: "image_authorization"})
 				}
 			}
-			if len(doc.TargetImages) == 0 {
+			if len(doc.TargetImages) == 0 && len(doc.Images) == 0 && len(doc.VisualGaps) == 0 {
 				for _, line := range doc.Lines {
-					if len(line.WordImages) != 0 {
+					if len(line.WordImages) == 0 {
+						continue
+					}
+					if rule, _ := InferImageRole(doc, line); rule != "" {
 						batch.Coverage.recordGap(CoverageGap{AttachmentID: doc.AttachmentID, FileName: doc.FileName,
 							ScopeID: doc.ScopeID, Location: line.Location, Kind: GapKindVisualUnverified,
-							Reason: "已定位内嵌图片，但未提取到可发送的脱敏图像", SubcheckRuleID: "assets",
+							Reason: "已定位内嵌图片，但未提取到可发送的脱敏图像", SubcheckRuleID: rule,
 							SubcheckKey: "image_extraction"})
 						break
 					}
@@ -214,7 +217,6 @@ func (d *DeepSeek) assessSemanticObject(ctx context.Context, object semanticObje
 	}
 	modelFinished := time.Now()
 	restoreCloudVisionFallbacks(jobs, batch.Coverage, visuals, cloudFallbacks)
-	visuals = reconcileTopologyOCRWithVision(jobs, sources, visuals)
 	reconcileTopologyCaptionReceipts(outcomes, vision, visuals)
 	results, err := reconcileSemanticJobs(jobs, outcomes, batch.Coverage, d.productionSemantic && ctx.Err() == nil)
 	results = mergeTargetVisionReceipts(results, batch.Coverage, visuals)
@@ -553,11 +555,14 @@ func (d *DeepSeek) runSemanticJobs(ctx context.Context, jobs []semanticJob, visi
 	targetCtx, cancel := context.WithTimeout(ctx, targetVisionDeadline)
 	defer cancel()
 	work := make(chan func(), len(jobs)+len(vision))
-	for i, target := range vision {
-		work <- func() { visuals[i], visualErrors[i] = d.runTargetVision(targetCtx, target, store) }
-	}
-	for i, job := range jobs {
-		work <- func() { outcomes[i] = d.requestSemanticJob(ctx, job, unit, store) }
+	// 图文交替入队，避免多图报告占满同一批次的全部并发槽位。
+	for i := range max(len(vision), len(jobs)) {
+		if i < len(vision) {
+			work <- func() { visuals[i], visualErrors[i] = d.runTargetVision(targetCtx, vision[i], store) }
+		}
+		if i < len(jobs) {
+			work <- func() { outcomes[i] = d.requestSemanticJob(ctx, jobs[i], unit, store) }
+		}
 	}
 	close(work)
 	for range min(d.semanticSlots(), cap(work)) {

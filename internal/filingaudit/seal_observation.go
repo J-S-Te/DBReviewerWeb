@@ -79,6 +79,26 @@ func sealEvidenceApplies(docs []Document, refs []Evidence) bool {
 	})
 }
 
+// SealTargetPage 用途 优先选取备案表封面或报告结论中的实际署名页，排除附件印章。
+// 参数 doc 为原始材料，只有 PDF 参与印章查验。
+// 返回值 从 1 起的物理页；无法定位时返回 0，由报告末页策略处理。
+func SealTargetPage(doc Document) int {
+	if !IsPDFSealMaterial(doc.FileName) {
+		return 0
+	}
+	if doc.Kind == form {
+		return 1
+	}
+	ref, _ := semanticSealTextAnchor(doc, "report_seal")
+	if ref.PDFAnchor.Normalized.Page > 0 {
+		return ref.PDFAnchor.Normalized.Page
+	}
+	if ref.PDFAnchor.Page > 0 {
+		return ref.PDFAnchor.Page
+	}
+	return evidencePageNumber(ref.Location)
+}
+
 // PlanLocalSealChecks 用途 在确认证据与单位一致时发布可定位的签章回执。
 // 参数 docs、unit 为当前对象的 PDF 原件和可信备案单位。
 // 返回值 仅包含获得红章和属名双重依据的确定性回执。
@@ -96,18 +116,16 @@ func PlanLocalSealChecks(docs []Document, unit Unit) []AuditSubcheck {
 		if check.Status == "issue_found" {
 			continue
 		}
+		page := SealTargetPage(doc)
 		index := slices.IndexFunc(doc.SealObservations, func(stamp SealObservation) bool {
-			return stamp.Page > 0 && strings.Contains(comparable(stamp.Text), name)
+			return stamp.Page > 0 && (page == 0 || stamp.Page == page) && strings.Contains(comparable(stamp.Text), name)
 		})
 		if index < 0 {
 			continue
 		}
 		stamp := doc.SealObservations[index]
-		ref := check.target
-		if ref.AttachmentID == "" {
-			ref = doc.evidenceAt(fmt.Sprintf("第 %d 页", stamp.Page), "")
-		}
-		ref.Kind, ref.Quote = "image", unit.Name
+		ref := doc.evidenceAt(fmt.Sprintf("第 %d 页", stamp.Page), unit.Name)
+		ref.Kind = "image"
 		ref.PDFAnchor.Normalized = PDFNormalizedEvidenceAnchor{Page: stamp.Page, BBox: stamp.BBox}
 		check.Status, check.Message = "checked", "已定位红色印章，印文与备案单位一致"
 		check.target, check.Evidence = ref, []Evidence{ref}

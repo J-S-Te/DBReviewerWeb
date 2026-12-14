@@ -244,7 +244,9 @@ func RecordUnexecutedModelRules(coverage *Coverage, missing []Rule) {
 // 返回值 无，非 PDF 的签章图像不登记覆盖缺口。
 func recordMaterialCoverage(coverage *Coverage, doc Document, batch BatchResult, checks []Result) {
 	for _, gap := range doc.VisualGaps {
-		coverage.AddKind(GapKindVisualUnverified, doc, gap.Location, gap.Reason)
+		gap.Kind = GapKindVisualUnverified
+		gap.AttachmentID, gap.FileName, gap.ScopeID = doc.AttachmentID, doc.FileName, doc.ScopeID
+		coverage.recordGap(gap)
 	}
 	if doc.UnreadableReason != "" {
 		coverage.AddKind(GapKindUnreadable, doc, "", doc.UnreadableReason)
@@ -273,7 +275,11 @@ func recordMaterialCoverage(coverage *Coverage, doc Document, batch BatchResult,
 		}
 		for _, ref := range check.Evidence {
 			if ref.materialKey() != doc.materialKey() || ref.Kind != "image_location" ||
-				hasVisualEvidence(doc, ref.Location, check.RuleID, checks) {
+				hasVisualEvidence(doc, ref.Location, check.RuleID, checks) ||
+				slices.ContainsFunc(doc.VisualGaps, func(gap CoverageGap) bool {
+					return gap.SubcheckKey == "image_extraction" && gap.SubcheckRuleID == check.RuleID &&
+						gap.Location == ref.Location
+				}) {
 				continue
 			}
 			if _, approved := certificateRegions[ref.Location]; check.RuleID == "filing_certificate" && approved {

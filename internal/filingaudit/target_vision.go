@@ -130,9 +130,21 @@ func (d *DeepSeek) targetVisionSkipReason(ctx context.Context, object semanticOb
 		if len(doc.TargetImages) == 0 {
 			return "图像已定位，本机未取得可送审的脱敏图像"
 		}
-		return "图像已提取，但未取得唯一的目标图或对应的实填文字"
+		return "图像已提取，但未取得对应的实填文字或已由静态区域覆盖"
 	}
 	return ""
+}
+
+// HasApprovedImageRegion 用途 判断候选图是否已经由该图的静态审批区域负责核验。
+// 参数 image 为当前材料中尚未送审的动态图。
+// 返回值 同原图同核验职责有批准区域时为真，其他图不受影响。
+func (doc Document) HasApprovedImageRegion(image Image) bool {
+	return slices.ContainsFunc(doc.Images, func(approved Image) bool {
+		return approved.Approved && approved.RuleID == image.RuleID &&
+			visualLocationIncludes(image.Location, approved.Location) &&
+			(image.Topology && approved.Topology || image.CertificateTechnology != "" &&
+				approved.CertificateTechnology == image.CertificateTechnology)
+	})
 }
 
 // planTargetVision 用途 准备可在文本包之外独立执行的同对象视觉微任务。
@@ -144,23 +156,14 @@ func (d *DeepSeek) planTargetVision(ctx context.Context, object semanticObject, 
 	}
 	var jobs []targetVisionJob
 	for _, doc := range object.documents {
+		seen := make(map[string]bool)
 		for _, image := range doc.TargetImages {
-			// 报告拓扑图可先独立观察；对象归属未定时仍保留图内事实，供后续关联。
-			if !targetVisionAllowedForObject(object, doc, image) {
+			if image.Location == "" || seen[image.Location] || !targetVisionAllowedForObject(object, doc, image) {
 				continue
 			}
-			if slices.ContainsFunc(doc.Images, func(approved Image) bool {
-				return approved.Approved && approved.RuleID == image.RuleID &&
-					(image.Topology && approved.Topology || image.CertificateTechnology != "" &&
-						approved.CertificateTechnology == image.CertificateTechnology)
-			}) {
-				continue // 已批准的静态范围优先，避免同图重复送审。
-			}
-			// 拓扑只要求目标图中恰好一张拓扑图；其他表四证明图不应挤掉它。
-			if image.Topology && len(slices.DeleteFunc(slices.Clone(doc.TargetImages), func(item Image) bool {
-				return !item.Topology
-			})) != 1 {
-				continue
+			seen[image.Location] = true
+			if doc.HasApprovedImageRegion(image) {
+				continue // 静态审批只替代同一原图，其他图继续独立核验。
 			}
 			if job, ok := prepareTargetVisionJob(doc, image, sources); ok {
 				jobs = append(jobs, job)
@@ -719,9 +722,8 @@ func targetImageReceipt(job targetVisionJob, key, title, quote, pass, fail strin
 	ref.PDFAnchor = job.image.PDFAnchor
 	out := AuditSubcheck{RuleID: job.image.RuleID, Key: key, Title: title, Status: "checked", Message: pass,
 		Evidence: append([]Evidence{ref}, refs...)}
-	location := ""
+	location := job.image.Location
 	if key == "cloud_certificate_content" || key == "bigdata_certificate_content" {
-		location = job.image.Location
 		paragraph, _, _ := strings.Cut(location, " · ")
 		for _, line := range job.doc.Lines {
 			if line.Location == paragraph {

@@ -105,7 +105,7 @@ func topologyPendingAlias(item AuditConclusion) bool {
 		return false
 	}
 	switch item.CheckKey {
-	case topologyVisualWordingField, topologyAssetCountField:
+	case topologyVisualWordingField, topologyAssetCountField, "report_topology_scope":
 		return true
 	case topologyAssetIdentityField:
 		return item.placeholder || item.Title == "同图设备名称待核" ||
