@@ -82,7 +82,7 @@ func main() {
 	}
 }
 
-// runManager 分派常规业务服务、独立迁移及发布探针。
+// runManager 用途 分派常规业务服务、独立迁移及发布探针。
 // 参数 ctx 用于终止命令，args 是程序名后面的可选子命令。
 // 返回值 命令失败的安全摘要，成功时为 nil。
 func runManager(ctx context.Context, args []string) error {
@@ -110,6 +110,16 @@ func runManager(ctx context.Context, args []string) error {
 		return nil
 	case "encrypt-personal-data":
 		return encryptPersonalData(ctx)
+	case "filing-topology-vision-smoke":
+		cfg, err := loadSettings()
+		if err != nil {
+			return err
+		}
+		if err := cfg.filingAI.VerifySyntheticTopologyVision(ctx); err != nil {
+			return err
+		}
+		slog.Info("合成拓扑视觉验收通过", "checked", "图中设备编号和 R02 原文")
+		return nil
 	case "smoke", "smoke-config":
 		cfg, err := loadSmokeConfig()
 		if err != nil || args[0] == "smoke-config" {
