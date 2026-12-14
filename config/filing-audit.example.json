@@ -1,0 +1,24 @@
+{
+  "text": {
+    "provider": "openai-compatible",
+    "base_url": "https://text.example.invalid/v1",
+    "model": "text-model",
+    "json_mode": true
+  },
+  "vision": {
+    "provider": "openai-compatible",
+    "base_url": "https://vision.example.invalid/v1",
+    "model": "vision-model"
+  },
+  "include_images": true,
+  "semantic_section_bundles": true,
+  "semantic_quality": true,
+  "semantic_request": { "max_tokens": 8192 },
+  "quality_request": { "max_tokens": 8192 },
+  "max_tokens": 16384,
+  "max_batch_concurrency": 4,
+  "global_model_concurrency": 6,
+  "max_batch_model_calls": 96,
+  "max_batch_tokens": 2500000,
+  "timeout_seconds": 75
+}

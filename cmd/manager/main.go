@@ -56,7 +56,7 @@ type settings struct {
 	tlsCert, tlsKey                             string
 	reviewWindows                               app.ReviewWindows
 	lan                                         netip.Prefix
-	filingAI                                    *filingaudit.DeepSeek
+	filingAI                                    *filingaudit.ModelClient
 	accessOptions                               access.Options
 	skipMigrations                              bool
 	reportAI                                    *aireview.CLIEngine
@@ -181,7 +181,7 @@ func migrateDatabase(ctx context.Context) error {
 	return nil
 }
 
-// loadSettings 读取部署所需的应用、数据库、材料和内网配置。
+// loadSettings 用途 读取部署所需的应用、数据库、材料和内网配置。
 // 参数 无。
 // 返回值 已校验的配置或缺少必要地址的提示。
 func loadSettings() (settings, error) {
@@ -235,7 +235,7 @@ func loadSettings() (settings, error) {
 	if err != nil {
 		return settings{}, err
 	}
-	cfg.filingAI, err = filingaudit.LoadDeepSeek(os.Getenv("GRADE_BUSINESS_FILING_AI_CONFIG"),
+	cfg.filingAI, err = filingaudit.LoadModel(os.Getenv("GRADE_BUSINESS_FILING_AI_CONFIG"),
 		os.Getenv("DEEPSEEK_API_KEY"))
 	if err != nil {
 		return cfg, err
@@ -449,7 +449,7 @@ func materialSource(records *cases.Service) precheck.Source {
 // materialContent 用途为组装备案例后台预审的正文、拓扑文字和授权视觉区域。
 // 参数 records 为按快照读取附件的服务，model 为可选的视觉配置。
 // 返回值 原件文本、本机拓扑文字及与批准原件摘要匹配的脱敏图像来源。
-func materialContent(records *cases.Service, model *filingaudit.DeepSeek) precheck.ContentSource {
+func materialContent(records *cases.Service, model *filingaudit.ModelClient) precheck.ContentSource {
 	return func(ctx context.Context, id string, materials []precheck.Material) ([]filingaudit.Document, filingaudit.Unit, error) {
 		topologyBudget := 3
 		// 每次解析后可能立即对同一原件取证；下一个原件始终替换前次锚点。

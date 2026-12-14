@@ -183,12 +183,23 @@ PDF 文字提取需要应用进程的 `PATH` 包含 Poppler 的 `pdfinfo`、`pdf
 - 整改方案、责任分工表和实施计划表可从当前范围的规划下载本地参考模板。监管受理实施报备时自动核对报备字段、日期、关联备案信息、名录和变更额度，发现明确不一致时退回补正并记录未通过项。监管在知识条目中维护法规和标准条款。测评合规根据明确题名和条款号列候选，也可人工选条款。登记保留证据、知识及条款版本。[办理规则及验收](BUSINESS_DAILY_OPERATIONS.md)
 - 业务 API 通过账号会话及角色校验，登录和运营单位注册入口可匿名访问。本机模式限制回环地址。部署启用内网模式时，服务使用配置地址和网段检查连接。两种模式都限制 Host 和请求来源。业务接口采用专用 DTO，附件返回业务地址和文件字段，未知写入字段被拒绝。
 
-## 备案详情的 DeepSeek 预审
+## 备案详情的 AI 预审
+
+本平台直接在管理服务中加载 DBFilingReviewer 的通用模型调用逻辑，继续由平台负责账号、案件、任务队列、外发授权、回执持久化和审阅页面。部署时不启动独立 HTTP 服务。只使用原来的 DeepSeek 配置时，无需更改运行环境。
+
+### 按文本和视觉分别选模型
+
+1. 复制 `config/filing-audit.example.json` 为私有的 `config/filing-audit.local.json`，将 `GRADE_BUSINESS_FILING_AI_CONFIG` 指向其绝对路径。示例地址不可用，需换成获准的网关和实际模型名。仅配置了环境密钥不会自动开启新通道。
+2. `text` 和 `vision` 分别设置 `provider`、`base_url`、`model`。协议可选 `openai-compatible` 或 `deepseek`，使用 Chat Completions 接口。基址须含所需版本路径，程序自动补全 `/chat/completions`。除回环 IP 测试外须使用 HTTPS，禁止地址内携带凭据、查询参数及片段。
+3. 由服务运行环境分别注入 `REVIEW_TEXT_API_KEY` 和 `REVIEW_VISION_API_KEY`。仅需文本时，移除 `vision` 并设置 `include_images` 为 false。开启视觉必须配置独立通道和密钥，仍须取得案件图像授权并完成脱敏。不要混入旧版顶层 model、vision_model 或 api_key。
+4. 按通道能力选用 `json_mode`、`supports_seed`、`omit_sampling` 和 `token_field`（默认 max_tokens，也支持 max_completion_tokens）。通用接口不携带 DeepSeek 的思考选项。更换端点或模型后重新启动服务，旧模型回执按配置指纹隔离。历史阶段标识保持兼容。
+
+### 兼容原有 DeepSeek 配置
 
 同一备案的原件摘要、规则矩阵、单位名录、模型配置和整图授权均相同时，重新预审复用已核验的模型回执，并重新运行本地规则和展示归并。显式使用 `force=true` 可重新请求模型。尚未记录原件摘要的历史附件沿用原有检查点机制。文本与视觉请求统一使用 `temperature=0` 和 `top_p=1`，确认兼容端点支持 `seed` 后可在自定义配置中使用 `"supports_seed": true` 固定为 `42`。
 
 服务从运行环境的 `DEEPSEEK_API_KEY` 读取密钥，默认使用内置模型参数。如需调整参数，可复制 `config/filing-audit.deepseek.example.json` 为 `config/filing-audit.deepseek.local.json`，或用 `GRADE_BUSINESS_FILING_AI_CONFIG` 指定自定义参数文件的绝对路径。GitHub 测试部署通过同名仓库 Actions Secret 注入密钥。
-同一账号的视觉核验沿用当前 DeepSeek 端点，可通过 `DEEPSEEK_BASE_URL` 指定 HTTPS 兼容基址。视觉型号默认使用主模型，可用 `DEEPSEEK_VISION_MODEL` 覆盖，设为 `off` 关闭完整目标图核验。预审弹窗单独征得本次授权后，后台只发送本机 OCR 与像素脱敏成功的已定位拓扑图（或对应图题页）和备案表表四备案证明；无法读取、缺少双边依据或服务不支持视觉时保留待核。当前批次授权随任务存档。
+同一账号的视觉核验沿用当前 DeepSeek 端点，可通过 `DEEPSEEK_BASE_URL` 指定 HTTPS 兼容基址。使用默认 deepseek-flash 时须显式指定支持图像的 `DEEPSEEK_VISION_MODEL` 或 vision_model，设为 `off` 关闭完整目标图核验。预审弹窗单独征得本次授权后，后台只发送本机 OCR 与像素脱敏成功的已定位拓扑图（或对应图题页）和备案表表四备案证明；无法读取、缺少双边依据或服务不支持视觉时保留待核。当前批次授权随任务存档。
 
 审核检查点、章节包、适用条件与证据类型由 `internal/filingaudit/audit_matrix.yaml` 登记，启动时校验与 12 项规则及报告目录的覆盖关系。地方子项可以在所属规则内复用已登记的执行方式、适用条件和可选取证说明。
 
