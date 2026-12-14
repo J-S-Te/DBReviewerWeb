@@ -130,6 +130,10 @@ const noticeScopeKey = computed(() => scopedAudience.value ? businessScopes[scop
 const noticeScope = computed(() => scopedAudience.value ? queryValue(route.query[noticeScopeKey.value]).trim() : '')
 const authFailure = ref('')
 const authLayout = computed(() => route.meta.authLayout === true)
+const watermarkURL = '/assets/screen-watermark-v1.mjs'
+const watermarkAccount = computed(() => authLayout.value || session.value?.mustChangePassword
+  ? null : session.value)
+let watermark: { update(actor: typeof session.value): void; destroy(): void } | undefined
 const scopedUnread = ref(0)
 let scopedUnreadRequest: AbortController | undefined
 const fullscreenLayout = computed(() => route.meta.fullscreenLayout === true)
@@ -306,6 +310,23 @@ watch(() => route.fullPath, () => {
   sidebarOpen.value = false
   closeReminders()
 })
+watch(watermarkAccount, async (actor, _, onCleanup) => {
+  if (watermark || !actor) {
+    watermark?.update(actor)
+    return
+  }
+  let current = true
+  onCleanup(() => { current = false })
+  try {
+    const { createScreenWatermark } = await import(/* @vite-ignore */ watermarkURL)
+    if (current) {
+      watermark = createScreenWatermark()
+      watermark?.update(actor)
+    }
+  } catch (error) {
+    if (current) console.error('屏幕水印加载失败', error)
+  }
+}, { immediate: true, flush: 'post' })
 watch([scopedAudience, noticeScope], ([audience, scope]) => {
   scopedUnreadRequest?.abort()
   scopedUnreadRequest = undefined
@@ -328,6 +349,7 @@ onMounted(() => {
   window.addEventListener('focus', refreshVisibleReminders)
 })
 onBeforeUnmount(() => {
+  watermark?.destroy()
   scopedUnreadRequest?.abort()
   void refreshPublicationUnread()
   cancelWorkbenchRefresh()
