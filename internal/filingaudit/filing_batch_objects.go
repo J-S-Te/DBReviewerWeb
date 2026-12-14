@@ -308,7 +308,7 @@ func batchReportCategories(doc Document) []value {
 		if len(match) != 3 {
 			continue
 		}
-		for _, raw := range strings.FieldsFunc(match[1]+match[2], func(ch rune) bool { return strings.ContainsRune("、，,", ch) }) {
+		for _, raw := range splitDataList(match[1]+match[2], "、，,") {
 			name := strings.Trim(strings.TrimSpace(raw), "“”\"")
 			if filingInventoryName(name) && strings.Contains(clause.ref.Quote, name) {
 				items = appendFilingDataNames(items, value{name, clause.ref})
@@ -328,7 +328,7 @@ func batchFilingDataCategories(sheet filingTableSheet) []value {
 	}
 	if c, ok := findFilingConditionCell(sheet.group, "数据类别", "数据分类", "数据类型"); ok {
 		ref := filingCellEvidence(*sheet.doc, c.value)
-		for _, raw := range strings.FieldsFunc(c.value.Text, func(ch rune) bool { return strings.ContainsRune("、，,；;", ch) }) {
+		for _, raw := range splitDataList(c.value.Text, "、，,；;") {
 			if name := strings.TrimSpace(raw); filingInventoryName(name) && strings.Contains(ref.Quote, name) {
 				names = appendFilingDataNames(names, value{name, ref})
 			}

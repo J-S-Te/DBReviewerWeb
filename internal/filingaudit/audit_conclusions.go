@@ -731,23 +731,38 @@ func deduplicateConclusionsByCheckKey(items []AuditConclusion) []AuditConclusion
 // 返回值 保留最精准一条并合并来源、证据和规则编号。
 func deduplicateConclusionsByFact(items []AuditConclusion) []AuditConclusion {
 	result := make([]AuditConclusion, 0, len(items))
+outer:
 	for _, item := range items {
-		match := -1
 		for index := range result {
 			prior := &result[index]
-			if !sameConclusionFact(*prior, item) {
+			operation := samePendingOperationDate(*prior, item)
+			if !operation && !sameConclusionFact(*prior, item) {
 				continue
 			}
-			match = index
-			break
+			mergeConclusionFacts(prior, item)
+			if operation {
+				prior.Title = "投入运行日期"
+				prior.Reason = "请核对报告中本系统正式上线或实际投入运行的日期，与备案表表二 08 对照。建设或委托日期不能代替投运日期。"
+			}
+			continue outer
 		}
-		if match < 0 {
-			result = append(result, item)
-			continue
-		}
-		mergeConclusionFacts(&result[match], item)
+		result = append(result, item)
 	}
 	return result
+}
+
+// samePendingOperationDate 用途 仅对已配对对象的报告缺少投运实填依据和双边缺证合并提示。
+// 参数 a、b 为终审候选卡，具有相同对象和各自原件坐标。
+// 返回值 两卡代表同一待确认日期且没有实质冲突时为真。
+func samePendingOperationDate(a, b AuditConclusion) bool {
+	if a.CheckKey == "report_commission_date" {
+		a, b = b, a
+	}
+	return a.CheckKey == "core_commission_date" && b.CheckKey == "report_commission_date" &&
+		a.Conclusion == "pending" && b.Conclusion == "pending" && a.owner != "" &&
+		a.owner != ambiguousObjectOwner && a.owner == b.owner &&
+		strings.Contains(a.Reason, "待核实定级报告的实填投入运行日期") &&
+		!containsAny(b.Reason, "不一致", "冲突", "矛盾", "多个日期")
 }
 
 // sameConclusionFact 用途 判断两个规则输出是否描述同一处事实。

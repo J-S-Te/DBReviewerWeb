@@ -12,7 +12,7 @@ import { precheckGapReview } from '../lib/precheckFocus'
 import type { FilingAuditIssue, FilingRuleEvidence, Precheck, PrecheckTraceStage } from '../lib/domain'
 import {
   formatPrecheckDuration, precheckFieldProgress, precheckFlowNodes, precheckObservationOffset,
-  auditScopeLimitations, precheckProgress, precheckTotalDuration, precheckWindowObligationLabel, precheckWindowProgress, visualRecheckTarget,
+  auditRuleSummary, auditScopeLimitations, precheckProgress, precheckTotalDuration, precheckWindowObligationLabel, precheckWindowProgress, visualRecheckTarget,
 } from '../lib/precheckProgress'
 import type { PrecheckCoverageGap } from '../lib/precheckProgress'
 import { hasPermission } from '../lib/session'
@@ -81,6 +81,7 @@ const windowSubcheckTitles: Record<string, string> = {
   business_matrix: '业务信息等级矩阵', service_matrix: '系统服务等级矩阵',
 }
 const totalDuration = computed(() => latest.value?.elapsed_ms ?? precheckTotalDuration(latest.value, timeSinceObservation.value))
+const executionSummary = computed(() => auditRuleSummary(latest.value?.coverage))
 const ruleCounts = computed(() => latest.value?.recommendation?.ruleCounts)
 const ruleTotal = computed(() => Object.values(ruleCounts.value ?? {}).reduce((sum, count) => sum + count, 0))
 const ruleTitles = computed(() => new Map(latest.value?.coverage?.ruleExecutions?.map(rule => [rule.ruleId, rule.title])))
@@ -377,7 +378,7 @@ onBeforeUnmount(() => {
       </p>
       <p v-if="reuseNotice" class="hint-row" role="status">{{ reuseNotice }}</p>
       <p v-else-if="!latest && !failure" class="hint-row">提交后可先查看预审首版，审核完成后本页自动更新。</p>
-      <template v-else-if="latest && (!failure || retryingRead)">
+      <template v-else-if="latest && (!failure || retryingRead)" :key="latest.id">
         <p v-if="latest.status === 'cancelled'" class="hint-row" role="status">本次预审已结束，可重新发起。</p>
         <p v-else-if="latest.stale" class="form-message warning-message" role="status">材料或规则已更新，请重新预审。</p>
         <p v-if="!latest.stale && latest.fallbackReason" class="form-message warning-message" role="status">
@@ -389,7 +390,8 @@ onBeforeUnmount(() => {
               <CheckCircle2 v-if="'complete' in progress && progress.complete" :size="17" aria-hidden="true" />
               <Clock3 v-else :size="17" aria-hidden="true" />{{ progress.message }}
             </span>
-            <span v-if="latest.checked_rule_count !== undefined" class="precheck-progress-count">
+            <span v-if="executionSummary" class="precheck-progress-count">{{ executionSummary }}</span>
+            <span v-else-if="latest.checked_rule_count !== undefined" class="precheck-progress-count">
               已核 {{ latest.checked_rule_count }} 条 · 通过 {{ latest.passed_rules?.length ?? 0 }} 条
             </span>
             <span v-else-if="ruleCounts" class="precheck-progress-count">
@@ -429,10 +431,11 @@ onBeforeUnmount(() => {
                 </span>
                 <span class="precheck-flow-dot" aria-hidden="true">
                   <Check v-if="node.status === 'complete'" :size="11" :stroke-width="3" />
+                  <strong v-else-if="node.status === 'partial'">!</strong>
                 </span>
                 <span class="precheck-flow-label">{{ node.label }}</span>
                 <small v-if="node.status === 'skipped'">{{ node.reason || '已跳过' }}</small>
-                <small v-else-if="node.stage === 'queued' && node.status === 'current' && node.reason">
+                <small v-else-if="node.status === 'partial' || (node.stage === 'queued' && node.status === 'current' && node.reason)">
                   {{ node.reason }}
                 </small>
                 <small v-else-if="node.status === 'complete' && node.imageCount !== undefined">{{ node.imageCount }} 张图像</small>
@@ -462,7 +465,7 @@ onBeforeUnmount(() => {
             <template v-if="latest?.preparingMaterials">材料就绪后将补齐正文核验结果。</template>
             <template v-else>其余项目在后台核验，完成后本页自动更新。</template>
           </p>
-          <details class="material-checklist" open>
+          <details class="material-checklist">
             <summary>已核回执 · {{ initialUploadedMaterials.length + initialReceipts.length }} 项</summary>
             <ul v-if="initialUploadedMaterials.length || initialReceipts.length" class="finding-list precheck-rule-status">
               <li v-for="(finding, index) in initialUploadedMaterials" :key="'finding:' + finding.ruleId + ':' + index">
@@ -485,7 +488,7 @@ onBeforeUnmount(() => {
             </ul>
             <p v-else class="precheck-stage-detail">暂未取得可定位的核验回执。</p>
           </details>
-          <details class="material-checklist" open>
+          <details class="material-checklist">
             <summary>已确认缺陷 ·
               {{ initialMissingMaterials.length + (initialReview.confirmedIssues?.length ?? 0) }} 项
             </summary>
@@ -511,7 +514,7 @@ onBeforeUnmount(() => {
             </ul>
             <p v-else class="precheck-stage-detail">当前暂无已确认缺陷。</p>
           </details>
-          <details class="material-checklist" open>
+          <details class="material-checklist">
             <summary>待核范围 · {{ initialReview.coverage.gaps?.length ?? 0 }} 处</summary>
             <ul v-if="initialReview.coverage.gaps?.length" class="finding-list">
               <li v-for="(gap, index) in initialReview.coverage.gaps" :key="index" class="precheck-gap">
@@ -526,8 +529,7 @@ onBeforeUnmount(() => {
           </details>
         </section>
         <details v-if="!latest.stale && latest.status !== 'cancelled' && latest.materialReviews?.length"
-          class="material-checklist"
-          :open="latest.status === 'running' && latest.progressStage === 'deepseek' ? true : undefined">
+          :key="latest.id + (isActive ? '-active' : '-finished')" class="material-checklist">
           <summary>
             逐份审核记录
             <span v-if="!progress && latest.materialReviewTotal">
@@ -551,7 +553,7 @@ onBeforeUnmount(() => {
         <template v-if="!latest.stale &&
           (latest.status === 'succeeded' || latest.status === 'failed' && latest.checkSource === 'local_rules')">
           <FilingComprehensiveScope :coverage="latest.coverage" />
-          <details v-if="latest.coverage?.gaps?.length" class="material-checklist" open>
+          <details v-if="latest.coverage?.gaps?.length" class="material-checklist">
             <summary>待核验范围 · {{ latest.coverage.gaps.length }} 处</summary>
             <ul class="finding-list">
               <li v-for="({ gap, review }, index) in gapReviews" :key="index" class="precheck-gap">
@@ -700,7 +702,7 @@ onBeforeUnmount(() => {
             <details v-if="latest.recommendation.action !== 'pass' &&
               (latest.recommendation.missingMaterials?.length || latest.recommendation.failedChecks?.length ||
                 latest.recommendation.manualChecks?.length || latest.recommendation.incomplete)"
-              class="material-checklist" :open="!latest.recommendation.summary">
+              class="material-checklist">
               <summary>查看涉及的规则和必传材料</summary>
               <ul>
                 <li v-if="latest.recommendation.missingMaterials?.length">
@@ -832,6 +834,12 @@ onBeforeUnmount(() => {
   background: var(--primary, #155f9e);
   color: white;
 }
+.precheck-flow-step[data-state='partial'] .precheck-flow-dot {
+  background: #9a5600;
+  color: white;
+  border-color: #9a5600;
+}
+.precheck-flow-step[data-state='partial'] small { color: #804900; white-space: normal; }
 .precheck-flow-step[data-state='skipped'] .precheck-flow-dot { border-style: dashed; }
 .precheck-flow-step[data-state='current'] { color: var(--primary, #155f9e); font-weight: 700; }
 .precheck-flow-step[data-state='current'] .precheck-flow-dot {

@@ -29,7 +29,9 @@ const { default: PrecheckPanel } = await import('data:text/javascript;base64,' +
  * 返回值 带可更新父节点和子节点记录的渲染节点。
  */
 function element(type, text = '') {
-  const node = { type, text, props: {}, children: [], parent: null }
+  const node = { type, text, props: {}, children: [], parent: null, scrollWidth: 800, clientWidth: 800 }
+  node.querySelector = selector => selector === '[aria-current="step"]'
+    ? find(node, child => child.props['aria-current'] === 'step') : null
   node.focus = () => { node.focused = true }
   return node
 }
@@ -248,3 +250,27 @@ test('补正首句不重复列举，不把数量超额、未确认事项写成�
     assert.equal(readableText(find(panel, node => node.type === 'p')), expected)
   }
 })
+
+for (const status of ['running', 'succeeded']) {
+  test(`预审 ${status} 保留数量和明细入口，首次渲染全部折叠`, async t => {
+    const coverage = { status: 'partial', gaps: [{ reason: '缺少原文' }],
+      comprehensive: { status: 'partial', reviewed: 3, unresolved: 1, published: true } }
+    const data = { ...job, status, progressStage: 'deepseek', coverage,
+      initialReview: { coverage, confirmedIssues: [{ issueId: '1', message: '日期不符' }] },
+      materialReviews: [{ attachmentId: 'a', fileName: '报告.docx', status: 'reviewed' }],
+      materialReviewTotal: 1, recommendation: { action: 'manual_review', incomplete: true } }
+    t.mock.method(globalThis, 'fetch', async () => Response.json(data))
+    const root = mountPanel(t)
+    await setImmediate()
+    const titles = status === 'running'
+      ? ['已核回执', '已确认缺陷', '待核范围', '逐份审核记录']
+      : ['逐份审核记录', '本批审核范围不完整', '待核验范围', '查看涉及的规则和必传材料']
+    for (const title of titles) {
+      const summary = find(root, n => n.type === 'summary' && readableText(n).includes(title))
+      assert.ok(summary, title)
+      assert.equal(summary.parent.type, 'details')
+      assert.ok(summary.parent.props.open == null || summary.parent.props.open === false, title)
+    }
+    assert.match(readableText(root), status === 'running' ? /待核范围 · 1 处/ : /待核验范围 · 1 处/)
+  })
+}

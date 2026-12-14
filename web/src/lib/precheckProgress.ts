@@ -43,7 +43,7 @@ type FlowStage = typeof flowStages[number][0] | 'resume_wait'
 type FlowNode = {
   stage: FlowStage
   label: string
-  status: 'complete' | 'current' | 'pending' | 'skipped'
+  status: 'complete' | 'current' | 'pending' | 'skipped' | 'partial'
   duration?: number
   reason?: string
   imageCount?: number
@@ -228,12 +228,20 @@ function precheckQueueHint(job: Precheck) {
 export function precheckFlowNodes(job?: Precheck, elapsedSinceObservation = 0): FlowNode[] {
   if (!job || job.stale) return []
   const queueHint = precheckQueueHint(job)
-  if (job.reviewStages) return job.reviewStages.map(({ stage, label, status, durationMs, reason, imageCount }) => ({
-    stage, label, status: status === 'completed' ? 'complete' : status, imageCount,
-    reason: stage === 'queued' && status === 'current' ? queueHint ?? reason : reason,
-    duration: status === 'skipped' ? 0 : status === 'current' && durationMs !== undefined
-      ? durationMs + Math.max(0, elapsedSinceObservation) : durationMs,
-  }))
+  if (job.reviewStages) return job.reviewStages.map(node => {
+    const { stage, label, status, durationMs, reason, imageCount, failedImageCount = 0 } = node
+    if (stage === 'deepseek_vision' && status === 'completed' && failedImageCount > 0) {
+      const success = imageCount ?? 0
+      return { stage, label, status: 'partial', duration: durationMs, imageCount,
+        reason: `共 ${success + failedImageCount} 张，成功 ${success} 张，失败 ${failedImageCount} 张` }
+    }
+    return {
+      stage, label, status: status === 'completed' ? 'complete' : status, imageCount,
+      reason: stage === 'queued' && status === 'current' ? queueHint ?? reason : reason,
+      duration: status === 'skipped' ? 0 : status === 'current' && durationMs !== undefined
+        ? durationMs + Math.max(0, elapsedSinceObservation) : durationMs,
+    }
+  })
   const queued = job.status === 'queued'
   const running = job.status === 'running'
   const waiting = waitingForPrecheckResume(job)
@@ -352,4 +360,30 @@ export function auditScopeLimitations(coverage?: Precheck['coverage']) {
 export function needsReviewPublication(detail?: NonNullable<Precheck['coverage']>['comprehensive']) {
   return !detail?.published && Boolean(detail?.items?.some(item => item.status === 'pending' &&
     ['data', 'reasoning', 'consistency', 'topology'].includes(item.domain) && !item.key.startsWith('core_')))
+}
+
+/**
+ * 用途 分列一级规则执行状态，避免把不适用或已发现缺陷计为通过。
+ * 参数 coverage 为当前批次覆盖记录。
+ * 返回值 规则状态摘要，无逐项执行记录的旧批次返回空串。
+ */
+export function auditRuleSummary(coverage?: Precheck['coverage']) {
+  const rules = coverage?.ruleExecutions
+  if (!rules?.length) return ''
+  const counts = { checked: 0, issue_found: 0, insufficient_evidence: 0, execution_failed: 0, not_applicable: 0 }
+  for (const rule of rules) counts[rule.status]++
+  return [`${rules.length} 项规则`, `通过 ${counts.checked}`, `发现缺陷 ${counts.issue_found}`,
+    `待核 ${counts.insufficient_evidence}`, `未完成 ${counts.execution_failed}`, `不适用 ${counts.not_applicable}`].join(' · ')
+}
+
+/**
+ * 用途 将缺少正文或回执的跨章关系与有双边证据的存疑项分开。
+ * 参数 detail 为服务端保存的全面审核记录。
+ * 返回值 跨章关系明细，历史批次未记录计划数量时不推算。
+ */
+export function auditRelationSummary(detail?: NonNullable<Precheck['coverage']>['comprehensive']) {
+  if (!detail?.relationTotal) return ''
+  const { relationTotal, relationChecked = 0, relationPending = 0 } = detail
+  const missing = Math.max(0, relationTotal - relationChecked - relationPending)
+  return `跨章复核 ${relationTotal} 组 · 一致 ${relationChecked} · 存疑 ${relationPending} · 未完成 ${missing}`
 }

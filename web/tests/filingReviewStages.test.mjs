@@ -50,3 +50,31 @@ test('历史批次仅存跨章疑点时提醒再发布，已发布同版批次�
   assert.equal(canReuseCompletedAudit(false, coverage), true)
   assert.deepEqual(auditScopeLimitations(coverage), [])
 })
+
+test('部分识图失败区别于全部成功，重试次数不当作图像数', () => {
+  const job = { status: 'succeeded', reviewStages: [{
+    stage: 'deepseek_vision', label: '图像核验', status: 'completed',
+    imageCount: 2, failedImageCount: 1, durationMs: 3560,
+  }] }
+  const [node] = precheckFlowNodes(job)
+  assert.equal(node.status, 'partial')
+  assert.match(node.reason, /3 张.*成功 2.*失败 1/)
+  assert.equal(node.duration, 3560)
+  job.reviewStages[0].imageCount = 0
+  assert.match(precheckFlowNodes(job)[0].reason, /1 张.*成功 0.*失败 1/)
+})
+
+test('一级规则的通过、缺陷、不适用和证据不足互不混计', async () => {
+  const { auditRuleSummary } = await import('../src/lib/precheckProgress.ts')
+  const rules = ['checked', 'issue_found', 'not_applicable', 'insufficient_evidence', 'execution_failed']
+  assert.equal(auditRuleSummary({ ruleExecutions: rules.map(status => ({ status })) }),
+    '5 项规则 · 通过 1 · 发现缺陷 1 · 待核 1 · 未完成 1 · 不适用 1')
+  assert.equal(auditRuleSummary({}), '')
+})
+
+test('跨章统计将未验收引文排除在已核对和存疑之外', async () => {
+  const { auditRelationSummary } = await import('../src/lib/precheckProgress.ts')
+  assert.equal(auditRelationSummary({ relationTotal: 3, relationChecked: 1, relationPending: 1 }),
+    '跨章复核 3 组 · 一致 1 · 存疑 1 · 未完成 1')
+  assert.equal(auditRelationSummary({}), '')
+})

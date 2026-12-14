@@ -34,6 +34,7 @@ type ModelConfig struct {
 	SummaryTimeoutSeconds             int                 `json:"summary_timeout_seconds,omitempty"`
 	MaxTokens                         int                 `json:"max_tokens"`
 	ReportMaxTokens                   int                 `json:"report_max_tokens,omitempty"`
+	TopologyMaxTokens                 int                 `json:"topology_max_tokens,omitempty"`
 	SummaryMaxTokens                  int                 `json:"summary_max_tokens,omitempty"`
 	RetryMaxTokens                    int                 `json:"retry_max_tokens,omitempty"`
 	MaxBatchModelCalls                int64               `json:"max_batch_model_calls,omitempty"`
@@ -267,6 +268,10 @@ func readDeepSeekConfig(source io.Reader) (deepSeekFile, error) {
 	}
 	if config.SummaryTimeoutSeconds != 0 && (config.SummaryTimeoutSeconds < 15 || config.SummaryTimeoutSeconds > 900) {
 		return config, errors.New("DeepSeek summary_timeout_seconds 须为 0 或 15–900")
+	}
+	if config.TopologyMaxTokens != 0 &&
+		(config.TopologyMaxTokens < 2048 || config.TopologyMaxTokens > topologyTokenLimit) {
+		return config, errors.New("topology_max_tokens 须为 2048–8192，省略或为 0 时使用默认值")
 	}
 	for _, budget := range []int{config.ReportMaxTokens, config.SummaryMaxTokens, config.RetryMaxTokens} {
 		if budget != 0 && (budget < 2048 || budget > 393216) {

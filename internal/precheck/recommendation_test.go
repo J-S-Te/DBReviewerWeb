@@ -300,3 +300,31 @@ func TestRecommendationKeepsInvalidModelEvidenceOutOfHumanCount(t *testing.T) {
 		t.Fatalf("技术缺项与人工证据待核应分别统计：%+v", got)
 	}
 }
+
+// TestAdviceUsesPublishedCards 用途 验证子项明确缺陷不会被同规则待核或重复来源遮蔽。
+// 参数 t 为测试上下文。
+// 返回值 无，补正建议与发布结果不一致时失败。
+func TestAdviceUsesPublishedCards(t *testing.T) {
+	const rule = "classification_date"
+	job := Job{Status: "succeeded", Source: "deepseek",
+		Checks: []filingaudit.Result{{RuleID: rule, Status: "manual"}},
+		Issues: []filingaudit.Issue{{ID: "same", RuleID: rule, Status: "pending", Message: "投运日期待核"}},
+		Coverage: &filingaudit.Coverage{Status: "partial",
+			RuleExecutions: []filingaudit.RuleExecution{{RuleID: rule, Status: "issue_found"}},
+			Conclusions: []filingaudit.AuditConclusion{
+				{ID: "subcheck:classification_date:core_classification_date:scope",
+					RuleIDs: []string{rule}, Conclusion: "defect", Title: "定级报告日期", Reason: "报告未载明定级日期",
+					Evidence: []filingaudit.Evidence{{Location: "第 22 段"}}},
+				{ID: "issue:same", RuleIDs: []string{rule}, Conclusion: "pending", Reason: "投运日期待核"},
+				{ID: "quality:word", Conclusion: "attention", Reason: "请核对术语"},
+			}}}
+	rec := recommendReview(job)
+	if rec.Action != "correct" || rec.ConfirmedIssueCount != 1 || rec.PendingIssueCount != 1 ||
+		rec.RuleCounts.Verified != 1 || !strings.Contains(rec.Summary, "未载明定级日期") {
+		t.Fatalf("补正建议遗漏已发布结论 %+v", rec)
+	}
+	got := rec.ConfirmedIssues[0]
+	if got.ID == "" || strings.Contains(got.ID, ":") || len(got.Evidence) != 1 || rec.PendingIssues[0].ID != "same" {
+		t.Fatalf("原件跳转身份丢失 %+v", rec)
+	}
+}

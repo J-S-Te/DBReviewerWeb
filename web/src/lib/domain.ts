@@ -194,6 +194,9 @@ export interface FilingConclusionReviewPage {
 export interface FilingAuditCoverage {
   comprehensive?: {
     published?: boolean
+    relationTotal?: number
+    relationChecked?: number
+    relationPending?: number
     items?: { domain: string; key: string; status: string }[]
     status: 'partial' | 'complete'
     reviewed: number
@@ -280,6 +283,7 @@ export interface Precheck {
     durationMs?: number
     reason?: string
     imageCount?: number
+    failedImageCount?: number
   }[]
   materialReviewTotal?: number
   materialReviews?: {
