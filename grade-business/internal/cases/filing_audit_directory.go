@@ -35,13 +35,25 @@ type filingDirectoryScope struct {
 func (s *Service) FilingAuditDirectoryChecks(ctx context.Context, id string,
 	docs []filingaudit.Document,
 ) ([]filingaudit.AuditSubcheck, error) {
+	registry, err := s.FilingAuditDirectory(ctx, id, docs)
+	if err != nil {
+		return nil, err
+	}
+	return filingaudit.PlanDirectoryAuditChecks(docs, registry), nil
+}
+
+// FilingAuditDirectory 用途 为内置规则和独立审核服务读取完全相同的授权名录与历史。
+// 参数 ctx 为审核上下文，id 为备案标识，docs 为该备案的原件。
+// 返回值 仅本次命中且有权读取的名录条目，或查询错误。
+func (s *Service) FilingAuditDirectory(ctx context.Context, id string, docs []filingaudit.Document,
+) (map[string]filingaudit.DirectoryAuditRecord, error) {
 	codes := filingaudit.FilingDirectoryCreditCodes(docs)
 	scope, err := s.filingAuditDirectoryScope(ctx, id, codes)
 	if err != nil {
 		return nil, err
 	}
 	if scope.code == "" {
-		return filingaudit.PlanDirectoryAuditChecks(docs, nil), nil
+		return nil, nil
 	}
 	registry := map[string]filingaudit.DirectoryAuditRecord{scope.code: scope.record}
 	if len(scope.history) != 0 {
@@ -58,7 +70,7 @@ func (s *Service) FilingAuditDirectoryChecks(ctx context.Context, id string,
 			}
 		}
 	}
-	return filingaudit.PlanDirectoryAuditChecks(docs, registry), nil
+	return registry, nil
 }
 
 const directoryValidHistory = `f.kind='filing' AND f.status='approved' AND f.discarded_at IS NULL

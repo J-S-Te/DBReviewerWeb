@@ -23,6 +23,7 @@ type checkpointedAssessor interface {
 }
 
 type aiExecution struct {
+	route                     reviewerRoute
 	service                   *Service
 	job, filing, claim        string
 	revision, policy          int64
@@ -48,14 +49,27 @@ type checkpointProgress struct {
 	verified int
 }
 
+const loadAuditCheckpointSQL = `SELECT result FROM filing_precheck_ai_checkpoints
+		WHERE filing_id=$1 AND policy_version=$2 AND input_key=$3 AND (NOT $4 OR job_id=$5)`
+
+const saveAuditCheckpointSQL = `WITH saved AS (
+		INSERT INTO filing_precheck_ai_checkpoints (filing_id,policy_version,input_key,job_id,result)
+		SELECT filing_id,policy_version,$3,id,$4 FROM filing_prechecks
+		` + currentPrecheckClaim + ` FOR UPDATE
+		ON CONFLICT (filing_id,policy_version,input_key)
+		DO UPDATE SET job_id=EXCLUDED.job_id,result=EXCLUDED.result RETURNING job_id
+	), reset_timeout AS (
+		UPDATE filing_prechecks SET ai_timeouts_without_progress=0
+		WHERE id=(SELECT job_id FROM saved) AND $5::boolean AND ai_timeouts_without_progress>0
+	) SELECT EXISTS (SELECT 1 FROM saved)`
+
 // Load 用途 读取同一备案和规则下已核验的输入结果。
 // 参数 ctx 为当前执行上下文，key 为材料或批次指纹。
 // 返回值 已保存的结论、是否命中及查询错误。
 func (run *aiExecution) Load(ctx context.Context, key string) (filingaudit.BatchResult, bool, error) {
 	var result filingaudit.BatchResult
 	started := time.Now()
-	err := run.service.pool.QueryRow(ctx, `SELECT result FROM filing_precheck_ai_checkpoints
-		WHERE filing_id=$1 AND policy_version=$2 AND input_key=$3 AND (NOT $4 OR job_id=$5)`,
+	err := run.service.pool.QueryRow(ctx, loadAuditCheckpointSQL,
 		run.filing, run.policy, key, run.force, run.job).Scan(&result)
 	run.noteModelStoreTime(modelCheckpointRead, started)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -90,16 +104,7 @@ func (run *aiExecution) Save(ctx context.Context, key string, result filingaudit
 	// 与检查点同时清零，避免写入后进程中断时，新进展丢失在超时计数中。
 	var saved bool
 	started := time.Now()
-	err := run.service.pool.QueryRow(saveCtx, `WITH saved AS (
-		INSERT INTO filing_precheck_ai_checkpoints (filing_id,policy_version,input_key,job_id,result)
-		SELECT filing_id,policy_version,$3,id,$4 FROM filing_prechecks
-		`+currentPrecheckClaim+` FOR UPDATE
-		ON CONFLICT (filing_id,policy_version,input_key)
-		DO UPDATE SET job_id=EXCLUDED.job_id,result=EXCLUDED.result RETURNING job_id
-	), reset_timeout AS (
-		UPDATE filing_prechecks SET ai_timeouts_without_progress=0
-		WHERE id=(SELECT job_id FROM saved) AND $5::boolean AND ai_timeouts_without_progress>0
-	) SELECT EXISTS (SELECT 1 FROM saved)`, run.job, run.claim, key, result, hasNewProgress).Scan(&saved)
+	err := run.service.pool.QueryRow(saveCtx, saveAuditCheckpointSQL, run.job, run.claim, key, result, hasNewProgress).Scan(&saved)
 	run.noteModelStoreTime(modelCheckpointWrite, started)
 	if err == nil && !saved {
 		err = errAILeaseLost

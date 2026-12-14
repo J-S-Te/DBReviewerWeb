@@ -351,7 +351,7 @@ func env(key, fallback string) string {
 	return fallback
 }
 
-// serve 迁移业务库，挂载业务接口并启动 HTTP 服务。
+// serve 用途 迁移业务库，挂载业务接口并启动 HTTP 服务。
 // 参数 ctx 控制应用生命周期，cfg 为本地业务配置。
 // 返回值 数据库、存储、构建产物或监听错误。
 func serve(ctx context.Context, cfg settings) error {
@@ -401,6 +401,17 @@ func serve(ctx context.Context, cfg settings) error {
 	checks := precheck.New(pool, materialSource(records), materialContent(records, cfg.filingAI))
 	checks.WithUnitSource(records.FilingAuditUnit)
 	checks.WithDirectoryAudit(records.FilingAuditDirectoryChecks)
+	if raw := os.Getenv("FILING_REVIEWER_ENABLED"); raw != "" {
+		enabled, err := strconv.ParseBool(raw)
+		if err != nil {
+			return errors.New("FILING_REVIEWER_ENABLED 配置无效")
+		}
+		if enabled {
+			if err := checks.WithReviewer(os.Getenv("FILING_REVIEWER_ROUTE"), os.Getenv("REVIEW_SERVICE_TOKEN"), records); err != nil {
+				return err
+			}
+		}
+	}
 	strictFilingAudit := cfg.filingAI.SemanticBundlesEnabled()
 	if cfg.filingAI != nil {
 		checks.WithAssessor(cfg.filingAI)

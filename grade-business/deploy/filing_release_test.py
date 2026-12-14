@@ -1,0 +1,144 @@
+import copy
+import io
+import unittest
+import urllib.error
+from unittest.mock import Mock, patch
+
+import filing_release as gate
+
+WEB_SHA = "a" * 40
+REVIEW_SHA = "b" * 40
+
+
+class ReleaseTest(unittest.TestCase):
+    # 用途 构造两仓最新 main、发布任务和审核任务的只读快照。
+    # 参数 self 为当前测试实例。
+    # 返回值 无。
+    def setUp(self):
+        self.runs = {}
+        self.jobs = {}
+        for repo, sha, path, jobs in (
+            (gate.WEB, WEB_SHA, "ci-cd.yml", ["image", "deploy"]),
+            (gate.REVIEW, REVIEW_SHA, "ci.yml", ["verify"]),
+        ):
+            self.runs[repo] = dict(id=19, event="push", head_branch="main",
+                                   head_sha=sha, head_repository={"full_name": repo},
+                                   path=".github/workflows/" + path, status="completed",
+                                   conclusion="success")
+            self.jobs[repo] = [{"name": name, "conclusion": "success"} for name in jobs]
+
+    # 用途 在不联网的环境验证发布顺序。
+    # 参数 self 为当前测试实例，web 和 reviewer 为待部署的两个不可变版本。
+    # 返回值 门禁授权的审核版本，等待时为 None。
+    def select(self, web=WEB_SHA, reviewer=None):
+        return gate.select(web, reviewer, self.read)
+
+    # 用途 提供 GitHub main、工作流与作业响应。
+    # 参数 self 为测试实例，repo 为仓库，path 为查询路径。
+    # 返回值 对应响应副本，意外请求导致测试失败。
+    def read(self, repo, path):
+        if path == "commits/main":
+            return {"sha": WEB_SHA if repo == gate.WEB else REVIEW_SHA}
+        if path.startswith("actions/workflows/"):
+            return {"workflow_runs": [copy.deepcopy(self.runs[repo])]}
+        if path.startswith("actions/runs/19/jobs"):
+            return {"jobs": copy.deepcopy(self.jobs[repo])}
+        self.fail(path)
+
+    # 用途 验证平台先就绪或引擎先就绪最终只能部署双通过的最新版本。
+    # 参数 self 为发布测试上下文。
+    # 返回值 无。
+    def test_either_order(self):
+        for repo in self.runs:
+            self.runs[repo]["status"] = "in_progress"
+            self.assertIsNone(self.select())
+            self.runs[repo]["status"] = "completed"
+            self.assertEqual(self.select(), (WEB_SHA, REVIEW_SHA))
+
+    # 用途 拒绝过期运行、非主线来源、失败重跑和其他工作流。
+    # 参数 self 为发布测试上下文。
+    # 返回值 无。
+    def test_stale_or_untrusted(self):
+        self.assertIsNone(self.select(web="e" * 40))
+        self.assertIsNone(self.select(reviewer="c" * 40))
+        for repo, run in self.runs.items():
+            for key, value in dict(conclusion="failure", event="pull_request", head_branch="topic",
+                                   head_sha="d"*40, path="other.yml",
+                                   head_repository={"full_name":"other/fork"}).items():
+                with self.subTest(repo=repo, key=key):
+                    original, run[key] = run[key], value
+                    self.assertIsNone(self.select())
+                    run[key] = original
+
+    # 用途 仅当整次平台发布被明确略过时，才采用上次成功的运行版本。
+    # 参数 self 为发布测试上下文。
+    # 返回值 无。
+    def test_report_only(self):
+        previous = dict(self.runs[gate.WEB], id=18, head_sha="c"*40)
+        original = self.read
+
+        # 用途 构造报告独立发布及前次平台上线记录。
+        # 参数 repo 为目标仓库，path 为查询路径。
+        # 返回值 额外包含上一版的运行数据。
+        def history(repo, path):
+            if path.startswith("actions/runs/18/"):
+                return {"jobs": self.jobs[gate.WEB]}
+            if repo == gate.WEB and path.startswith("actions/runs/19/"):
+                return {"jobs": [dict(job, conclusion="skipped") for job in self.jobs[repo]]}
+            result = original(repo, path)
+            if repo == gate.WEB and "workflow_runs" in result:
+                result["workflow_runs"].append(previous)
+            return result
+
+        self.assertEqual(gate.select(WEB_SHA, read=history), ("c"*40, REVIEW_SHA))
+        self.runs[gate.WEB]["conclusion"] = "failure"
+        self.assertIsNone(gate.select(WEB_SHA, read=history))
+
+    # 用途 验证平台先合入时等待审核仓首次发布，其他 API 异常仍需报告。
+    # 参数 self 为发布测试上下文。
+    # 返回值 无。
+    def test_first_release(self):
+        for code in (404, 503):
+            read = Mock(side_effect=[
+                {"sha": WEB_SHA}, {"workflow_runs": [self.runs[gate.WEB]]},
+                {"jobs": self.jobs[gate.WEB]}, {"sha": REVIEW_SHA},
+                urllib.error.HTTPError("ci.yml", code, "unavailable", {}, None),
+            ])
+            if code == 404:
+                self.assertIsNone(gate.select(WEB_SHA, read=read))
+            else:
+                with self.assertRaises(urllib.error.HTTPError):
+                    gate.select(WEB_SHA, read=read)
+
+    # 用途 核对平台自带令牌无法访问另一公开仓时只退回公开读取。
+    # 参数 self 为隔离测试上下文。
+    # 返回值 无。
+    def test_public_read(self):
+        auth = []
+
+        # 用途 模拟跨仓访问被拒和只读查询。
+        # 参数 request 为 GitHub 请求，timeout 为访问时限。
+        # 返回值 首次拒绝，第二次返回公开主线响应。
+        def open_api(request, timeout):
+            auth.append(request.has_header("Authorization"))
+            if len(auth) == 1:
+                raise urllib.error.HTTPError(request.full_url, 403, "denied", {}, None)
+            return io.BytesIO(b'{"sha":"public"}')
+
+        with patch.dict(gate.os.environ, GH_TOKEN="fixture"), patch.object(
+                gate.urllib.request, "urlopen", side_effect=open_api):
+            self.assertEqual(gate.read_api(gate.REVIEW, "commits/main")["sha"], "public")
+            self.assertEqual(auth, [True, False])
+
+    # 用途 防止跳过部署或未实际验收的绿色工作流放行。
+    # 参数 self 为发布测试上下文。
+    # 返回值 无。
+    def test_skipped_job(self):
+        for jobs in self.jobs.values():
+            jobs[-1]["conclusion"] = "skipped"
+            self.assertIsNone(self.select())
+            jobs[-1]["conclusion"] = "success"
+
+
+if __name__ == "__main__":
+    unittest.main()

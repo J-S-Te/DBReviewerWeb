@@ -25,6 +25,9 @@ services:
       GRADE_BUSINESS_COOKIE_SECURE: "true"
       GRADE_BUSINESS_AUTH_TRUSTED_PROXY: 127.0.0.1
       GRADE_BUSINESS_RUN_MIGRATIONS: "false"
+      FILING_REVIEWER_ENABLED: ${FILING_REVIEWER_ENABLED:-false}
+      FILING_REVIEWER_ROUTE: /run/filing-reviewer/current
+      REVIEW_SERVICE_TOKEN: ${REVIEW_SERVICE_TOKEN:-}
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
       DEEPSEEK_BASE_URL: ${DEEPSEEK_BASE_URL:-}
       DEEPSEEK_VISION_MODEL: ${DEEPSEEK_VISION_MODEL:-}
@@ -39,6 +42,7 @@ services:
         max-size: "20m"
         max-file: "5"
     volumes:
+      - /opt/db-assessment-filing-and-supervision-system/filing-route:/run/filing-reviewer:ro
       - attachments:/var/lib/grade-business/attachments
 
 volumes:

@@ -134,6 +134,7 @@ type Job struct {
 	ResultSHA256         string                       `json:"resultSha256,omitempty"`
 }
 type Service struct {
+	reviewer        *independentReviewer
 	pool            *pgxpool.Pool
 	source          Source
 	content         ContentSource
@@ -285,7 +286,7 @@ func (s *Service) get(ctx context.Context, id, jobID string, stageDetail bool) (
    SELECT `+readBatchFields+`,NULL::timestamptz,NULL::timestamptz,initial_review,materials FROM filing_precheck_history WHERE filing_id=$1
  ) AS batches
  WHERE filing_id=$1 AND ($3::uuid IS NULL OR id=$3::uuid) ORDER BY created_at DESC,id DESC LIMIT 1`,
-		id, snapshot.Revision, wanted, s.profile(), stageDetail, s.prepareContent != nil).
+		id, snapshot.Revision, wanted, s.auditProfile(), stageDetail, s.prepareContent != nil).
 		Scan(&job.ID, &job.Status, &job.Stale, &job.Findings, &job.Checks,
 			&job.Source, &job.Fallback, &job.Failure, &job.Stage, &job.MaterialReviews, &job.MaterialReviewTotal,
 			&unitKey, &job.StageDurationsMS, &job.StageStartedAt, &job.Coverage, &job.Issues, &job.IndustryType,
@@ -535,7 +536,12 @@ func (s *Service) runOneWithClaimSignal(serviceCtx context.Context, filing strin
 		return s.advanceProgress(ctx, run.job, run.claim, stage, reviews, total, run.lease, durations)
 	}
 	var result contentResult
-	if claimed.visual != nil {
+	run.route, err = s.reviewer.route()
+	if err != nil {
+		result.failure = errReviewerRoute.Error()
+		result.checks = []filingaudit.Result{}
+		err = nil
+	} else if claimed.visual != nil {
 		result, err = s.checkVisualRecheck(ctx, &claimed, recordProgress)
 	} else {
 		result, err = s.checkContents(ctx, run.filing, run.revision, materials, run, recordProgress)
@@ -579,7 +585,7 @@ func (s *Service) completePrecheck(ctx context.Context, run *aiExecution, findin
 		lease_until=NULL,claim_token=NULL,progress_stage='',progress_started_at=NULL,progress_observed_at=NULL
 		` + currentPrecheckClaim
 	args := []any{run.job, run.claim, status, findings, result.checks, result.source,
-		s.profile(), result.failure, result.fallback, run.unitKey, durations, result.coverage,
+		run.route.profile(s.profile()), result.failure, result.fallback, run.unitKey, durations, result.coverage,
 		result.issues, result.industryType, resultDigest(result.checks, result.coverage)}
 
 	industry := strings.TrimSpace(result.industryType)
@@ -864,6 +870,10 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 		}
 		result.failure = "材料正文暂时无法检查，请重新发起预审。"
 		return result, nil
+	}
+	if run != nil && run.route.revision != "" {
+		run.unit, run.unitKey = unit, unitFingerprint(unit)
+		return run.checkRemote(ctx, materials, docs, tableLevel, progress)
 	}
 	docs = filingaudit.FilingReviewMaterials(docs)
 	var batch filingaudit.BatchResult

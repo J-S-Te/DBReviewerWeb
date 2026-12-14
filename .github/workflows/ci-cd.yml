@@ -122,6 +122,9 @@ jobs:
           persist-credentials: false
       - name: Test release gates with isolated fixtures
         run: |
+          python3 -B grade-business/deploy/filing_release_test.py
+          bash grade-business/deploy/filing-remote_test.sh
+          bash -n grade-business/deploy/filing-ssh.sh
           bash grade-business/deploy/github-test_test.sh
           bash grade-business/deploy/github-test-registry_test.sh
           python3 grade-business/deploy/github-test-registry-catalog_test.py
@@ -401,6 +404,8 @@ jobs:
       - name: Deploy ACR image to test
         shell: bash
         env:
+          FILING_REVIEWER_ENABLED: ${{ vars.FILING_REVIEWER_ENABLED || 'false' }}
+          REVIEW_SERVICE_TOKEN: ${{ secrets.REVIEW_SERVICE_TOKEN }}
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
           DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
@@ -450,6 +455,12 @@ jobs:
             printf -v vision_command 'bash -s -- probe-filing-topology-vision %q %q' "$DEPLOY_PATH" "$GITHUB_SHA"
             ssh "${ssh_options[@]}" -- "$target" "$vision_command" < grade-business/deploy/github-test.sh
             exit
+          fi
+          if [[ "$FILING_REVIEWER_ENABLED" == true ]]; then
+            [[ ${#REVIEW_SERVICE_TOKEN} -ge 32 ]] || exit 1
+          else
+            [[ "$FILING_REVIEWER_ENABLED" == false ]] || exit 1
+            unset REVIEW_SERVICE_TOKEN
           fi
           : "${DEEPSEEK_API_KEY:?missing DEEPSEEK_API_KEY repository secret}"
           [[ "$DEEPSEEK_API_KEY" != *$'\r'* && "$DEEPSEEK_API_KEY" != *$'\n'* ]]
@@ -527,6 +538,8 @@ jobs:
           fi
           # 密钥只经受信 SSH 标准输入进入部署进程，避免进入命令参数或配置文件。
           {
+            printf 'export FILING_REVIEWER_ENABLED=%q REVIEW_SERVICE_TOKEN=%q\n' \
+              "$FILING_REVIEWER_ENABLED" "${REVIEW_SERVICE_TOKEN:-}"
             for name in DEEPSEEK_API_KEY DEEPSEEK_VISION_MODEL GRADE_SMOKE_BASE_URL GRADE_SMOKE_USERNAME \
               GRADE_SMOKE_PASSWORD GRADE_SMOKE_AREA_CODE GRADE_SMOKE_REPORT_ID \
               GRADE_SMOKE_ATTACHMENT_ID; do

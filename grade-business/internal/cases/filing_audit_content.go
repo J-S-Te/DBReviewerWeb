@@ -389,3 +389,17 @@ func auditMaterialPriority(kind string) int {
 	}
 	return 3
 }
+
+// OpenReviewFile 用途 按本案有效附件重新鉴权，向受信的独立审核服务提供原件流。
+// 参数 ctx 为审核任务，id 为案件号，item 为本批附件清单项。
+// 返回值 由调用方关闭的只读文件流，或材料变更、权限及读取错误。
+func (s *Service) OpenReviewFile(ctx context.Context, id string, item filingpolicy.Material) (io.ReadCloser, error) {
+	row, err := s.readAttachment(ctx, filing, id, item.ID, "")
+	if err != nil {
+		return nil, err
+	}
+	if row.FileName != item.FileName || row.Size <= 0 || row.Size > maxAuditInputBytes {
+		return nil, ErrNotFound
+	}
+	return openAttachment(s.attachmentDir, row.fileKey)
+}

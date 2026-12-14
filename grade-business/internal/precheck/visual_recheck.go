@@ -94,7 +94,7 @@ func (s *Service) startVisualRecheck(ctx context.Context, filing, jobID string,
 			return err
 		}
 		var err error
-		child, err = lockAndQueueVisualRecheck(ctx, tx, filing, recheck, s.profile())
+		child, err = lockAndQueueVisualRecheck(ctx, tx, filing, recheck, s.auditProfile())
 		if err != nil {
 			return err
 		}
@@ -228,15 +228,17 @@ func (s *Service) checkVisualRecheck(ctx context.Context, claim *filingClaim,
 	result := contentResult{checks: base.Checks, source: base.Source,
 		coverage: base.Coverage, issues: base.Issues, industryType: base.IndustryType}
 	var wasVisualRecheck bool
-	if err := s.pool.QueryRow(ctx, `SELECT fallback_reason,visual_recheck IS NOT NULL FROM filing_precheck_history
+	var parentProfile string
+	if err := s.pool.QueryRow(ctx, `SELECT fallback_reason,visual_recheck IS NOT NULL,check_profile FROM filing_precheck_history
 		WHERE filing_id=$1 AND id=$2`, run.filing, claim.visual.BaseJobID).
-		Scan(&result.fallback, &wasVisualRecheck); err != nil {
+		Scan(&result.fallback, &wasVisualRecheck, &parentProfile); err != nil {
 		return result, err
 	}
 	if wasVisualRecheck {
 		result.fallback = inheritedVisualRecheckFallback(result.fallback)
 	}
-	if base.Stale || result.coverage == nil || !slices.ContainsFunc(result.coverage.Gaps, target.MatchesGap) {
+	profileChanged := s.reviewer != nil && parentProfile != run.route.profile(s.profile())
+	if base.Stale || profileChanged || result.coverage == nil || !slices.ContainsFunc(result.coverage.Gaps, target.MatchesGap) {
 		result.failure = errVisualRecheckConflict.Error()
 		return result, nil
 	}
