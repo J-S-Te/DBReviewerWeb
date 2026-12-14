@@ -897,6 +897,8 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 		// 本机原件证据只在发布时补入，避免进入模型请求和检查点。
 		filingaudit.AppendLocalTopologyEvidence(result.checks, docs)
 		subcheckPlan = append(subcheckPlan, filingaudit.PlanInterconnectionSubchecks(coverageDocs, batch.TopologyObservations)...)
+		detail, extra := filingaudit.PlanComprehensive(coverageDocs, batch)
+		subcheckPlan = append(subcheckPlan, extra...)
 		filingaudit.ApplyProvenDateSubchecks(result.checks, subcheckPlan, docs)
 		filingaudit.PublishVerifiedPersonnel(result.checks, docs)
 		filingaudit.ApplyProvenFieldSubchecks(result.checks, subcheckPlan)
@@ -965,6 +967,8 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 			}
 			result.coverage.Conclusions = filingaudit.BuildAuditConclusionsWithResults(
 				result.coverage, result.issues, result.checks, coverageDocs...)
+			detail.Finalize(coverageDocs, result.coverage, detail.SecondaryCalls)
+			result.coverage.Comprehensive = detail
 		}
 	}()
 	if mathPrefilterEnabled(s.assessor) {

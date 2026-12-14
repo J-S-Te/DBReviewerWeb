@@ -14,7 +14,8 @@ var topologyAssetNameSynonyms = [][]string{
 	{"防火墙", "下一代防火墙", "边界防火墙"},
 	{"堡垒机", "运维堡垒机"},
 	{"日志审计", "日志审计系统"},
-	{"Web应用防护", "WAF", "漏洞防护"},
+	{"Web应用防护", "WAF", "漏洞防护", "Web应用防火墙", "Web防火墙"},
+	{"态势感知", "态势感知平台"},
 	{"坐席", "坐席设备", "座席", "座席设备"},
 }
 
@@ -24,7 +25,7 @@ var topologyDeviceNameBefore = regexp.MustCompile(`(?:部署(?:了|有)?|配置(
 	`安装(?:了|有)?|设有|标注(?:了|为)?|采用|使用|通过|包含|包括|属于|连接到?|接入|访问|为|有|` +
 	`图中|图上|图示|` +
 	`和|与|及|网段|机房|区|` + topologyCountValue + `)\s*$`)
-var topologyDeviceNameAfter = regexp.MustCompile(`^\s*(?:和|与|及|通过|连接|接入|位于|` +
+var topologyDeviceNameAfter = regexp.MustCompile(`^\s*(?:和|与|及|通过|连接|接入|位于|对[^，。；、,;]{1,24}进行|` +
 	`(?:并且?|同时)(?:收集|采集|记录|负责|进行|提供|实现|接入|连接|部署|配置|用于|监控|管理|承担)|` +
 	`部署[于在]|进行|提供|用于|作为|互通|互联|负责|等(?:设备|组件|节点|应用|系统)?(?:$|[\p{P}\s])|` +
 	topologyCountValue + `)`)
@@ -32,11 +33,14 @@ var topologyDeviceNameOrdinal = regexp.MustCompile(`^\s*(?:第?[0-9]+|\(\s*[0-9]
 var topologyZoneNameBefore = regexp.MustCompile(`(?:在|于)\s*$`)
 var topologyZoneNameAfter = regexp.MustCompile(`^\s*(?:[内外]?(?:部署|设置|配置|安装|划分|设有)|之间)`)
 
-// targetAssetNameKey 用途 统一已知设备同义名并仅在名称比对中忽略服务器序号。
+// targetAssetNameKey 用途 统一同义名和设备通用后缀，仅在类别比较时忽略服务器序号。
 // 参数 name 为图像或报告中实际记载的完整设备名。
 // 返回值 局部比对键，保留未登记的设备类型、型号及普通编号。
 func targetAssetNameKey(name string) string {
 	key := topologyLabelKey(width.Narrow.String(name))
+	if base, ok := strings.CutSuffix(key, "设备"); ok && specificTargetAssetName(base) {
+		key = base
+	}
 	if aliases := topologyNameSynonyms(key); len(aliases) != 0 {
 		return topologyLabelKey(aliases[0])
 	}
@@ -50,7 +54,7 @@ func targetAssetNamesMatch(first, second string) bool {
 	if targetAssetNameKey(first) != targetAssetNameKey(second) {
 		return false
 	}
-	return topologyServerNumber(first) == topologyServerNumber(second)
+	return topologyServerNumber(strings.TrimSuffix(first, "设备")) == topologyServerNumber(strings.TrimSuffix(second, "设备"))
 }
 
 // topologyServerNumber 用途 从带编号的完整服务器名称读取实例标记。
@@ -90,6 +94,10 @@ func topologyLabelQuote(text, label string) (string, bool) {
 	}
 	key := topologyLabelKey(label)
 	candidates := slices.Clone(topologyNameSynonyms(key))
+	// 正文可在图中简称后补充通用名词，仍须核实整个设备名称及后续编号边界。
+	if specificTargetAssetName(label) && !strings.HasSuffix(label, "设备") {
+		candidates = append(candidates, label+"设备")
+	}
 	slices.SortStableFunc(candidates, func(first, second string) int { return len(second) - len(first) })
 	for _, candidate := range candidates {
 		if topologyLabelKey(candidate) != key {
@@ -119,6 +127,7 @@ func topologyExactLabelQuote(text, label string) (string, bool) {
 		leftBoundary := before == "" || topologyDeviceNameSeparator(left) ||
 			topologyDeviceNameBefore.MatchString(before) || zone && topologyZoneNameBefore.MatchString(before)
 		rightBoundary := after == "" || topologyDeviceNameAfter.MatchString(after) ||
+			strings.HasSuffix(quote, "设备") && strings.HasPrefix(after, "供") && !strings.HasPrefix(after, "供应") && !strings.HasPrefix(after, "供电") ||
 			topologyCountMarked.MatchString(after) || zone && topologyZoneNameAfter.MatchString(after) ||
 			topologyDeviceNameSeparator(right) && !topologyDeviceNameOrdinal.MatchString(after)
 		if leftBoundary && rightBoundary {
