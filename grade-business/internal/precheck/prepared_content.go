@@ -159,7 +159,7 @@ func (s *Service) finishTimedOutPreparation(ctx context.Context, claim preparati
 		AND j.cancelled_at IS NULL AND j.visual_recheck IS NULL
 		AND EXISTS (SELECT 1 FROM business_cases c WHERE c.id=e.filing_id AND
 			c.material_revision=e.revision AND c.discarded_at IS NULL)`,
-		claim.filing, claim.revision, claim.token, s.profile())
+		claim.filing, claim.revision, claim.token, s.auditProfile())
 	if err != nil {
 		return fmt.Errorf("结算预审材料准备超时: %w", err)
 	}

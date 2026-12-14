@@ -1,6 +1,7 @@
 """仅复用 GitHub 记录的、已验证当前源码树的 PR 检查。"""
 
 import json
+import re
 import subprocess
 import sys
 
@@ -22,7 +23,7 @@ def matching_run(query, repository, revision, tree, scope):
           tree 为当前源码树哈希，scope 为当前推送要求的 Go 测试范围。
     返回值：可复用的运行 ID，无匹配时为 None。
     """
-    if scope not in {"full", "none"}:
+    if not re.fullmatch(r"full|none|plan-[0-9a-f]{64}", scope):
         return None
     repo = f"repos/{repository}"
     pull_requests = query(f"{repo}/commits/{revision}/pulls")
@@ -39,8 +40,8 @@ def matching_run(query, repository, revision, tree, scope):
     if not head_repo:
         return None
     names = {f"CI gate PR #{pr['number']} tree {tree} scope full"}
-    if scope == "none":
-        names.add(f"CI gate PR #{pr['number']} tree {tree} scope none")
+    if scope != "full":
+        names.add(f"CI gate PR #{pr['number']} tree {tree} scope {scope}")
 
     endpoint = f"{repo}/actions/workflows/ci-cd.yml/runs"
     runs = query(f"{endpoint}?event=pull_request&status=success&head_sha={head}&per_page=20")

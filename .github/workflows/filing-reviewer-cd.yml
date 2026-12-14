@@ -1,0 +1,161 @@
+name: Filing reviewer test CD
+on:
+  workflow_run:
+    workflows: [grade-business-ci-cd]
+    branches: [main]
+    types: [completed]
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+# 避免与平台已有的 main 发布队列共用 pending 名额。服务器切换再共用文件锁。
+concurrency:
+  group: filing-reviewer-test
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    if: >-
+      github.repository == 'J-S-Te/DBReviewerWeb' && github.ref == 'refs/heads/main' &&
+      vars.FILING_REVIEWER_CD == 'true' &&
+      (github.event_name != 'workflow_run' ||
+       (github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_sha == github.sha))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      platform: ${{ steps.select.outputs.platform }}
+      sha: ${{ steps.select.outputs.sha }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - id: select
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 grade-business/deploy/filing_release.py >> "$GITHUB_OUTPUT"
+
+  release:
+    needs: resolve
+    if: needs.resolve.outputs.sha != ''
+    environment: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      PLATFORM_SHA: ${{ needs.resolve.outputs.platform }}
+      REVIEW_SHA: ${{ needs.resolve.outputs.sha }}
+      DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+      DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+      DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+      DEPLOY_PATH: ${{ vars.DEPLOY_PATH }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - name: 核对运行平台并跳过已发布版本
+        id: state
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          REVIEW_SERVICE_TOKEN: ${{ secrets.REVIEW_SERVICE_TOKEN }}
+        run: |
+          current=$(bash grade-business/deploy/filing-ssh.sh probe)
+          [[ "$current" == none || "$current" =~ ^[a-f0-9]{40}\ (18446|18447)$ ]]
+          if [[ "${current% *}" == "$REVIEW_SHA" ]]; then
+            echo "已核验 $REVIEW_SHA，无需发布。" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "expected=$current" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        if: steps.state.outputs.expected != ''
+        with:
+          repository: J-S-Te/DBFilingReviewer
+          ref: ${{ env.REVIEW_SHA }}
+          path: engine
+          fetch-depth: 0
+          persist-credentials: false
+      - name: 按审核仓的已验证 SHA 构建候选镜像
+        if: steps.state.outputs.expected != ''
+        id: build
+        env:
+          EXPECTED: ${{ steps.state.outputs.expected }}
+          PUSH: ${{ vars.ACR_PUSH_REGISTRY }}
+          PULL: ${{ vars.ACR_PULL_REGISTRY }}
+          NAMESPACE: ${{ vars.ACR_NAMESPACE }}
+          REPOSITORY: ${{ vars.FILING_REVIEWER_ACR_REPOSITORY }}
+          PLATFORM: ${{ vars.ACR_REPOSITORY }}
+        run: |
+          test "$(git -C engine rev-parse HEAD)" = "$REVIEW_SHA"
+          if [[ "$EXPECTED" != none ]]; then
+            git -C engine merge-base --is-ancestor "${EXPECTED% *}" "$REVIEW_SHA"
+          fi
+          : "${PUSH:?}" "${PULL:?}" "${NAMESPACE:?}" "${REPOSITORY:?}" "${PLATFORM:?}"
+          [[ "$REPOSITORY" != "$PLATFORM" && "$REPOSITORY" =~ ^[a-z0-9_-]+$ ]]
+          tag="$PUSH/$NAMESPACE/$REPOSITORY:$REVIEW_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          docker build --platform linux/amd64 --build-arg REVISION="$REVIEW_SHA" -t "$tag" engine
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "pull=$PULL/$NAMESPACE/$REPOSITORY" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        if: steps.state.outputs.expected != ''
+        with:
+          go-version-file: grade-business/go.mod
+          cache: false
+      - name: 用平台实际调用端验证镜像，仅发送未授权外发的合成文档
+        if: steps.state.outputs.expected != ''
+        working-directory: grade-business
+        env:
+          TAG: ${{ steps.build.outputs.tag }}
+        run: |
+          export REVIEW_SERVICE_TOKEN=$(openssl rand -hex 32)
+          id=$(docker run -d -p 127.0.0.1::18446 -e REVIEW_SERVICE_TOKEN "$TAG")
+          trap 'docker rm -f "$id"' EXIT
+          port=$(docker port "$id" 18446/tcp | cut -d: -f2)
+          curl --retry-all-errors --retry-delay 1 --retry 5 -fsS "http://127.0.0.1:$port/readyz"
+          REVIEWER_TEST_PORT="$port" REVIEWER_TEST_TOKEN="$REVIEW_SERVICE_TOKEN" \
+            REVIEWER_TEST_REVISION="$REVIEW_SHA" \
+            go test -count=1 ./internal/precheck -run '^TestReviewerOfflinePair$'
+      - name: 推送独立 ACR 仓库并固定摘要
+        if: steps.state.outputs.expected != ''
+        id: push
+        env:
+          PUSH: ${{ vars.ACR_PUSH_REGISTRY }}
+          ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
+          ACR_PASSWORD: ${{ secrets.ACR_PASSWORD }}
+          TAG: ${{ steps.build.outputs.tag }}
+          PULL: ${{ steps.build.outputs.pull }}
+        run: |
+          printf '%s' "$ACR_PASSWORD" | docker login "$PUSH" -u "$ACR_USERNAME" --password-stdin
+          trap 'docker logout "$PUSH"' EXIT
+          set -o pipefail
+          docker push "$TAG" | tee "$RUNNER_TEMP/push.log"
+          digest=$(sed -nE 's/^.*digest: (sha256:[0-9a-f]{64}) size:.*$/\1/p' "$RUNNER_TEMP/push.log")
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "ref=$PULL@$digest" >> "$GITHUB_OUTPUT"
+      - name: 验收备用槽并再次核实双仓版本后切换
+        if: steps.state.outputs.expected != ''
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          REVIEW_SERVICE_TOKEN: ${{ secrets.REVIEW_SERVICE_TOKEN }}
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          DEEPSEEK_VISION_MODEL: ${{ secrets.DEEPSEEK_VISION_MODEL }}
+          DEEPSEEK_BASE_URL: ${{ vars.DEEPSEEK_BASE_URL }}
+          EXPECTED: ${{ steps.state.outputs.expected }}
+          IMAGE_REF: ${{ steps.push.outputs.ref }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd grade-business/deploy
+          for phase in stage activate; do
+            code=0
+            python3 filing_release.py --expect "$REVIEW_SHA" || code=$?
+            if [[ "$code" == 3 ]]; then exit 0; fi
+            if [[ "$code" != 0 ]]; then exit "$code"; fi
+            bash filing-ssh.sh "$phase"
+          done
+          echo "平台 $PLATFORM_SHA，审核 $REVIEW_SHA，镜像 $IMAGE_REF" >> "$GITHUB_STEP_SUMMARY"

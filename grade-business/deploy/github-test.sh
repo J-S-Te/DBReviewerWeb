@@ -759,6 +759,11 @@ deploy_test() (
     echo '线上修订已变化，发布必须重新核对提交历史。' >&2
     return 1
   fi
+  # 挂目录以便运行中的平台立即看到原子替换后的路由。只存版本和端口。
+  [[ ! -L "$deploy_dir/filing-route" ]] || return 1
+  mkdir -p -- "$deploy_dir/filing-route"
+  [[ -O "$deploy_dir/filing-route" ]] || return 1
+  chmod 755 "$deploy_dir/filing-route"
   mkdir -p -- "$deploy_dir/releases" "$deploy_dir/backups"
   if [[ "$runtime_mode" == recover ]]; then
     if [[ "$running_reference" != needs-cache || "$running_revision" != "$approved_revision" ||

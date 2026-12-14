@@ -4,6 +4,9 @@ on:
   pull_request:
   push:
     branches: [main]
+  schedule:
+    # 北京时间周日凌晨，全量验收不发布。
+    - cron: '23 19 * * 6'
   workflow_dispatch:
     inputs:
       test_filing_topology_vision:
@@ -19,7 +22,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: grade-business-${{ github.ref }}
+  group: grade-business-${{ github.event_name == 'schedule' && 'weekly' || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -33,7 +36,10 @@ jobs:
       pull-requests: read
     outputs:
       go_scope: ${{ steps.scope.outputs.go_scope }}
-      report_review_only: ${{ steps.scope.outputs.report_review_only }}
+      run_web: ${{ steps.scope.outputs.run_web }}
+      run_go: ${{ steps.scope.outputs.run_go }}
+      matrix: ${{ steps.scope.outputs.matrix }}
+      publish: ${{ steps.scope.outputs.publish }}
       tested_tree: ${{ steps.scope.outputs.tested_tree }}
       reuse_run_id: ${{ steps.reuse.outputs.run_id }}
     steps:
@@ -41,7 +47,11 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: 识别本次变更是否需要全量 Go 测试
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version-file: grade-business/go.mod
+          cache-dependency-path: grade-business/go.sum
+      - name: 计算当前源码树和 Go 反向依赖测试清单
         id: scope
         shell: bash
         env:
@@ -51,46 +61,14 @@ jobs:
         run: |
           set -euo pipefail
           echo "tested_tree=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
-          if [[ "$EVENT_NAME" == "workflow_dispatch" || -z "$BASE_SHA" || "$BASE_SHA" =~ ^0+$ ]]; then
-            echo "go_scope=full" >> "$GITHUB_OUTPUT"
-            echo "变更范围：全量（事件=${EVENT_NAME}）" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
+          if [[ "$EVENT_NAME" =~ ^(push|pull_request)$ && -n "$BASE_SHA" ]] &&
+              git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            git diff --no-renames --name-only -z "$BASE_SHA" "$HEAD_SHA" > "$RUNNER_TEMP/paths"
+          else
+            : > "$RUNNER_TEMP/paths"
           fi
-          if ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
-            echo "go_scope=full" >> "$GITHUB_OUTPUT"
-            echo "变更范围：全量（基线提交不可见）" >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          mapfile -t changed < <(git diff --name-only "${BASE_SHA}" "${HEAD_SHA}")
-          if (( ${#changed[@]} == 0 )); then
-            echo "go_scope=full" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          scope="none"
-          report_review_only=true
-          for file in "${changed[@]}"; do
-            case "$file" in
-              grade-business/internal/aireview/*|grade-business/cmd/manager/report_review_serve*|\
-              grade-business/cmd/report-review-edge/*|grade-business/Dockerfile.report-review|\
-              grade-business/deploy/*report-review*|grade-business/web/public/review/*|\
-              grade-business/web/src/components/aireview/*|grade-business/web/src/views/ReportAiReview.vue|\
-              grade-business/web/src/views/ReviewUpload.vue|grade-business/web/src/lib/reportAiReview.ts|\
-              .github/workflows/report-review-test.yml)
-                continue ;;
-            esac
-            report_review_only=false
-            case "$file" in
-              grade-business/web/*|*.md|grade-business/*.md|grade-business/docs/*)
-                ;;
-              *)
-                scope="full"
-                break
-                ;;
-            esac
-          done
-          echo "go_scope=${scope}" >> "$GITHUB_OUTPUT"
-          echo "report_review_only=${report_review_only}" >> "$GITHUB_OUTPUT"
-          printf '变更范围：`go_scope=%s`（共 %d 个文件）\n' "$scope" "${#changed[@]}" >> "$GITHUB_STEP_SUMMARY"
+          python3 -B grade-business/deploy/ci_scope.py < "$RUNNER_TEMP/paths" |
+            tee -a "$GITHUB_OUTPUT"
       - name: 查找待发布源码树对应的 PR CI 验收
         id: reuse
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -122,15 +100,24 @@ jobs:
           persist-credentials: false
       - name: Test release gates with isolated fixtures
         run: |
+          python3 -B grade-business/deploy/ci_scope_test.py
+          python3 -B grade-business/deploy/github-ci-reuse_test.py
+      - name: Validate deployment scripts and rollback scenarios
+        if: needs.detect-scope.outputs.publish == 'true'
+        run: |
+          for file in grade-business/deploy/*.sh; do bash -n "$file"; done
+          python3 -B grade-business/deploy/filing_release_test.py
+          bash grade-business/deploy/filing-remote_test.sh
           bash grade-business/deploy/github-test_test.sh
           bash grade-business/deploy/github-test-registry_test.sh
           python3 grade-business/deploy/github-test-registry-catalog_test.py
-          python3 grade-business/deploy/github-ci-reuse_test.py
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
+        if: needs.detect-scope.outputs.run_web == 'true'
         with:
           node-version: '24.18.0'
           package-manager-cache: false
       - name: Test and build Vue
+        if: needs.detect-scope.outputs.run_web == 'true'
         working-directory: grade-business/web
         run: |
           corepack pnpm install --frozen-lockfile
@@ -141,56 +128,13 @@ jobs:
 
   test-go:
     needs: detect-scope
-    if: needs.detect-scope.outputs.reuse_run_id == '' && needs.detect-scope.outputs.go_scope == 'full'
+    if: needs.detect-scope.outputs.reuse_run_id == '' && needs.detect-scope.outputs.run_go == 'true'
     name: test-go (${{ matrix.name }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - name: access-pbkdf2
-            scope: ./internal/access
-            shard: 0
-            total: 1
-            fasttest: false
-            tools: false
-          - name: other-1/2
-            scope: other
-            shard: 0
-            total: 2
-            fasttest: true
-            tools: true
-          - name: other-2/2
-            scope: other
-            shard: 1
-            total: 2
-            fasttest: true
-            tools: true
-          - name: cases-1/2
-            scope: ./internal/cases
-            shard: 0
-            total: 2
-            fasttest: true
-            tools: true
-          - name: cases-2/2
-            scope: ./internal/cases
-            shard: 1
-            total: 2
-            fasttest: true
-            tools: true
-          - name: manager-1/2
-            scope: ./cmd/manager
-            shard: 0
-            total: 2
-            fasttest: true
-            tools: true
-          - name: manager-2/2
-            scope: ./cmd/manager
-            shard: 1
-            total: 2
-            fasttest: true
-            tools: true
+      matrix: ${{ fromJSON(needs.detect-scope.outputs.matrix) }}
     services:
       postgres:
         image: postgres:16-alpine
@@ -213,6 +157,13 @@ jobs:
         with:
           go-version-file: grade-business/go.mod
           cache-dependency-path: grade-business/go.sum
+      - name: Reuse document tool downloads
+        if: matrix.tools
+        id: tools
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: ${{ runner.temp }}/ci-debs/*.deb
+          key: ubuntu-docs-${{ runner.arch }}-${{ hashFiles('.github/workflows/ci-cd.yml') }}
       - name: Install document preview and OCR tools
         if: matrix.tools
         run: |
@@ -222,46 +173,47 @@ jobs:
             printf '%s\n' 'https://archive.ubuntu.com/ubuntu/' | sudo tee "$ubuntu_mirrors" >/dev/null
           fi
           apt_options=(-o Acquire::Retries=1 -o Acquire::http::Timeout=25 -o Acquire::https::Timeout=25)
+          mkdir -p "$RUNNER_TEMP/ci-debs"
+          apt_options+=(-o "Dir::Cache::archives=$RUNNER_TEMP/ci-debs")
           sudo apt-get "${apt_options[@]}" update
           sudo apt-get "${apt_options[@]}" install -y --no-install-recommends \
             fonts-noto-cjk libreoffice-writer poppler-utils poppler-data \
             tesseract-ocr tesseract-ocr-chi-sim tesseract-ocr-eng
+      - name: Save document tools once per full run
+        if: matrix.name == 'manager-1/2' && steps.tools.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: ${{ runner.temp }}/ci-debs/*.deb
+          key: ${{ steps.tools.outputs.cache-primary-key }}
       - name: Test Go with isolated PostgreSQL (${{ matrix.name }})
         working-directory: grade-business
         env:
           GRADE_ACCESS_TEST_DSN: postgres://ci:ci@127.0.0.1:15444/grade_business_test?sslmode=disable
           GRADE_BUSINESS_TEST_DSN: postgres://ci:ci@127.0.0.1:15444/grade_business_test?sslmode=disable
           FILING_WORD_TEST_DOC: ${{ github.workspace }}/定级材料模版/附件2 网络安全等级保护备案表（2025版）.doc
-          TEST_SCOPE: ${{ matrix.scope }}
+          TEST_PACKAGES: ${{ matrix.packages }}
           TEST_SHARD: ${{ matrix.shard }}
-          TEST_TOTAL: ${{ matrix.total }}
-          TEST_FAST: ${{ matrix.fasttest }}
         run: |
           set -euo pipefail
+          read -ra pkgs <<< "$TEST_PACKAGES"
+          [[ ${#pkgs[@]} -gt 0 ]]
           extra_flags=()
-          if [[ "$TEST_FAST" == "true" ]]; then
+          if [[ "$TEST_PACKAGES" != internal/access ]]; then
             extra_flags=(-tags fasttest)
           fi
-          if [[ "$TEST_SCOPE" == "./cmd/manager" ]]; then
-            # 登录、权限和入口测试仍由平台执行，审核处理全链路归模块维护方。
+          if [[ "$TEST_PACKAGES" == cmd/manager ]]; then
+            # 专属报告审核流程仍由对应工作流运行。
             extra_flags+=(-skip '^(TestStandaloneReportUpload|TestReportAIReviewLifecycle)$')
           fi
-          if [[ "$TEST_SCOPE" == "other" ]]; then
-            mapfile -t pkgs < <(go list ./... \
-              | grep -v -E '/(cmd/manager|internal/cases|internal/access|internal/aireview(/.*)?)$' \
-              | awk -v s="$TEST_SHARD" -v n="$TEST_TOTAL" '(NR - 1) % n == s')
-            [[ "${#pkgs[@]}" -gt 0 ]]
-            go test -race -count=1 -p 4 -timeout 15m "${extra_flags[@]}" "${pkgs[@]}"
-          elif [[ "$TEST_TOTAL" -eq 1 ]]; then
-            go test -race -count=1 -timeout 15m "${extra_flags[@]}" "$TEST_SCOPE"
-          else
-            pattern=$(go test -list '^Test' "${extra_flags[@]}" "$TEST_SCOPE" \
-              | grep '^Test' \
-              | awk -v s="$TEST_SHARD" -v n="$TEST_TOTAL" '(NR - 1) % n == s' \
-              | paste -sd'|' -)
+          if [[ -n "$TEST_SHARD" ]]; then
+            [[ "$TEST_SHARD" =~ ^[12]$ && ${#pkgs[@]} == 1 ]]
+            pattern=$(go test -list '^Test' "${extra_flags[@]}" "./$TEST_PACKAGES" |
+              grep '^Test' | awk -v s="$TEST_SHARD" '(NR - 1) % 2 == s - 1' | paste -sd'|' -)
             [[ -n "$pattern" ]]
-            go test -race -count=1 -timeout 15m "${extra_flags[@]}" -run "^(${pattern})$" "$TEST_SCOPE"
+            extra_flags+=(-run "^(${pattern})$")
           fi
+          for i in "${!pkgs[@]}"; do pkgs[i]="./${pkgs[i]}"; done
+          go test -race -count=1 -p 4 -timeout 15m "${extra_flags[@]}" "${pkgs[@]}"
 
   verify-tests:
     name: >-
@@ -279,7 +231,7 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           REUSE_RUN_ID: ${{ needs.detect-scope.outputs.reuse_run_id }}
-          GO_SCOPE: ${{ needs.detect-scope.outputs.go_scope }}
+          RUN_GO: ${{ needs.detect-scope.outputs.run_go }}
           WEB_RESULT: ${{ needs.test-web-and-gates.result }}
           GO_RESULT: ${{ needs.test-go.result }}
         run: |
@@ -288,8 +240,8 @@ jobs:
                 "$WEB_RESULT" == skipped && "$GO_RESULT" == skipped ]]; then
             printf '已通过相同源码树的 PR CI，运行编号 %s。\n' "$REUSE_RUN_ID" >> "$GITHUB_STEP_SUMMARY"
           elif [[ "$WEB_RESULT" == success ]] &&
-               { [[ "$GO_SCOPE" == full && "$GO_RESULT" == success ]] ||
-                 [[ "$GO_SCOPE" == none && "$GO_RESULT" == skipped ]]; }; then
+               { [[ "$RUN_GO" == true && "$GO_RESULT" == success ]] ||
+                 [[ "$RUN_GO" == false && "$GO_RESULT" == skipped ]]; }; then
             echo '当前源码树的必需测试已通过。' >> "$GITHUB_STEP_SUMMARY"
           else
             echo '平台测试门禁未通过，不能构建发布镜像。' >&2
@@ -303,7 +255,8 @@ jobs:
       github.event_name != 'pull_request' &&
       github.ref == 'refs/heads/main' &&
       needs.detect-scope.result == 'success' &&
-      needs.detect-scope.outputs.report_review_only != 'true' &&
+      github.event_name != 'schedule' &&
+      needs.detect-scope.outputs.publish == 'true' &&
       needs.verify-tests.result == 'success'
     needs: [detect-scope, verify-tests]
     runs-on: ubuntu-latest
@@ -401,6 +354,8 @@ jobs:
       - name: Deploy ACR image to test
         shell: bash
         env:
+          FILING_REVIEWER_ENABLED: ${{ vars.FILING_REVIEWER_ENABLED || 'false' }}
+          REVIEW_SERVICE_TOKEN: ${{ secrets.REVIEW_SERVICE_TOKEN }}
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
           DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
@@ -450,6 +405,12 @@ jobs:
             printf -v vision_command 'bash -s -- probe-filing-topology-vision %q %q' "$DEPLOY_PATH" "$GITHUB_SHA"
             ssh "${ssh_options[@]}" -- "$target" "$vision_command" < grade-business/deploy/github-test.sh
             exit
+          fi
+          if [[ "$FILING_REVIEWER_ENABLED" == true ]]; then
+            [[ ${#REVIEW_SERVICE_TOKEN} -ge 32 ]] || exit 1
+          else
+            [[ "$FILING_REVIEWER_ENABLED" == false ]] || exit 1
+            unset REVIEW_SERVICE_TOKEN
           fi
           : "${DEEPSEEK_API_KEY:?missing DEEPSEEK_API_KEY repository secret}"
           [[ "$DEEPSEEK_API_KEY" != *$'\r'* && "$DEEPSEEK_API_KEY" != *$'\n'* ]]
@@ -527,6 +488,8 @@ jobs:
           fi
           # 密钥只经受信 SSH 标准输入进入部署进程，避免进入命令参数或配置文件。
           {
+            printf 'export FILING_REVIEWER_ENABLED=%q REVIEW_SERVICE_TOKEN=%q\n' \
+              "$FILING_REVIEWER_ENABLED" "${REVIEW_SERVICE_TOKEN:-}"
             for name in DEEPSEEK_API_KEY DEEPSEEK_VISION_MODEL GRADE_SMOKE_BASE_URL GRADE_SMOKE_USERNAME \
               GRADE_SMOKE_PASSWORD GRADE_SMOKE_AREA_CODE GRADE_SMOKE_REPORT_ID \
               GRADE_SMOKE_ATTACHMENT_ID; do
