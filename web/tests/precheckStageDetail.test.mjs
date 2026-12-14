@@ -190,3 +190,61 @@ test('各时间线节点可展开，逐项只显示服务端归属的请求次�
 })
 
 
+
+test('建议补正用一句话概括主要缺件，保留其他缺陷和待核明细', async t => {
+  const confirmedIssues = [
+    { issueId: 'a', status: 'confirmed', message: '表二缺少1张' },
+    { issueId: 'b', status: 'confirmed', message: '表三缺少1张' },
+    { issueId: 'c', status: 'confirmed', ruleId: 'object_number',
+      message: '本批表一声明3个定级对象，实际定位表二2张、表三2张、定级报告1份，实际数量和本次声明不符' },
+    { issueId: 'd', status: 'confirmed', message: '定级日期前后不一致' },
+  ]
+  const recommendation = {
+    action: 'correct', summary: '已确认表二缺少1张、表三缺少1张，需人工核实名录，材料审核覆盖情况待核实。',
+    confirmedIssues, confirmedIssueCount: 4, pendingIssueCount: 1,
+    pendingIssues: [{ issueId: 'e', status: 'pending', message: '单位名录待核实' }],
+  }
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ ...job, recommendation }))
+  const root = mountPanel(t)
+  await setImmediate()
+  const panel = find(root, node => node.props['aria-labelledby'] === 'precheck-advice-title')
+  assert.equal(readableText(find(panel, node => node.type === 'p')),
+    '本次申报 3 个定级对象，请补齐表二 1 张、表三 1 张、定级报告 2 份。')
+  assert.match(readableText(panel), /定级日期前后不一致/)
+  assert.match(readableText(panel), /单位名录待核实/)
+  assert.match(readableText(panel), /已确认 4 个问题.*待核实 1 个事项/)
+})
+
+test('补正首句不重复列举，不把数量超额、未确认事项写成缺件', async t => {
+  const cases = [
+    {
+      problems: ['本批表一声明2个定级对象，实际定位表二1张、表三1张、定级报告1份，实际数量和本次声明不符'],
+      expected: '本次申报 2 个定级对象，请补齐表二 1 张、表三 1 张、定级报告 1 份。',
+    },
+    {
+      problems: ['本批表一声明2个定级对象，实际定位表二3张、表三2张、定级报告2份，实际数量和本次声明不符'],
+      expected: '表二、表三或定级报告的数量与申报对象数不符，请核对申报数量和材料归属。',
+    },
+    {
+      problems: ['表六月增长量未填写。请核对附件。', '表六月增长量未填写', '定级日期不一致'],
+      expected: '表六月增长量未填写，定级日期不一致，请核对并更正。',
+    },
+    {
+      problems: [], missingMaterials: ['定级报告', '定级报告'],
+      expected: '备案材料不齐，请补交定级报告。',
+    },
+  ]
+  let recommendation
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ ...job, recommendation }))
+  for (const { problems, missingMaterials, expected } of cases) {
+    recommendation = {
+      action: 'correct', missingMaterials,
+      confirmedIssues: problems.map((message, i) => ({ status: 'confirmed', issueId: String(i), message })),
+      pendingIssues: [{ status: 'pending', issueId: 'p', message: '拓扑设备名称待核实' }],
+    }
+    const root = mountPanel(t)
+    await setImmediate()
+    const panel = find(root, node => node.props['aria-labelledby'] === 'precheck-advice-title')
+    assert.equal(readableText(find(panel, node => node.type === 'p')), expected)
+  }
+})

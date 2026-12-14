@@ -318,3 +318,50 @@ func gradedBranchMaterialsFixture(t *testing.T, rows [][]string) Document {
 		originalBranchTable{"表五 定级对象提交材料情况", append([][]string{{"定级对象名称", "合成系统"}}, rows...)},
 	)
 }
+
+// TestSupervisorReviewAttachmentGate 用途 验证表三 09 仅在明确已审核时要求附件名称。
+// 参数 t 为合成 Word 原件与终审回执的测试上下文。
+// 返回值 无。
+func TestSupervisorReviewAttachmentGate(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		cells              []string
+		status, attachment string
+	}{
+		{"未审核同格空白", []string{"□已审核 √未审核 附件名称"}, "checked", "not_applicable"},
+		{"未审核同格留空", []string{"□已审核 √未审核 附件名称____"}, "checked", "not_applicable"},
+		{"未审核分格留空", []string{"□已审核 ☑未审核", "附件名称："}, "checked", "not_applicable"},
+		{"未审核无附件栏", []string{"已审核 √未审核"}, "checked", "not_applicable"},
+		{"未审核已有名称", []string{"□已审核 ☑未审核", "附件名称：说明"}, "checked", "not_applicable"},
+		{"已审核同格空白", []string{"√已审核 □未审核 附件名称＿＿＿"}, "checked", "issue_found"},
+		{"已审核缺名称", []string{"☑已审核 □未审核", "附件名称："}, "checked", "issue_found"},
+		{"已审核有名称", []string{"☑已审核 □未审核", "附件名称：审核意见"}, "checked", "checked"},
+		{"选项不明", []string{"□已审核 □未审核", "附件名称："}, "insufficient_evidence", "insufficient_evidence"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := branchWordFixture(t, "表三 定级对象定级情况", [][]string{
+				{"07", "是否有上级行业主管部门", "√有 □无"},
+				{"08", "上级行业主管部门名称", "行业管理委员会"},
+				append([]string{"09", "上级行业主管部门审核定级情况"}, tc.cells...),
+			})
+			coverage := Coverage{Subchecks: planFilingBranchSubchecks([]Document{doc})}
+			status := branchTestCheck(t, coverage.Subchecks, "grading_09_status")
+			if status.Status != tc.status {
+				t.Fatalf("审核状态应为 %s，实际 %s %s", tc.status, status.Status, status.Message)
+			}
+			attachment := branchTestCheck(t, coverage.Subchecks, "grading_09_attachment")
+			if attachment.Status != tc.attachment {
+				t.Fatalf("附件应为 %s，实际 %s %s", tc.attachment, attachment.Status, attachment.Message)
+			}
+			if tc.attachment != "not_applicable" {
+				return
+			}
+			recordRequiredFieldGaps(&coverage)
+			for _, row := range BuildAuditConclusions(&coverage, nil, doc) {
+				if row.CheckKey == status.Key || row.CheckKey == attachment.Key {
+					t.Errorf("未审核不应产生问题卡 %s", row.Reason)
+				}
+			}
+		})
+	}
+}
