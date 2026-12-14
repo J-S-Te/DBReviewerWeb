@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import FilingComprehensiveScope from './FilingComprehensiveScope.vue'
 import { auditCheckpointLabel, localizeAuditCheckpointText } from '../lib/filingAuditCheckpointLabels'
 import { computed, onBeforeUnmount, ref, shallowRef, useId, watch } from 'vue'
 import { Check, CheckCircle2, Clock3, FileSearch, LoaderCircle } from '@lucide/vue'
@@ -11,7 +12,7 @@ import { precheckGapReview } from '../lib/precheckFocus'
 import type { FilingAuditIssue, FilingRuleEvidence, Precheck, PrecheckTraceStage } from '../lib/domain'
 import {
   formatPrecheckDuration, precheckFieldProgress, precheckFlowNodes, precheckObservationOffset,
-  precheckProgress, precheckTotalDuration, precheckWindowObligationLabel, precheckWindowProgress, visualRecheckTarget,
+  auditScopeLimitations, precheckProgress, precheckTotalDuration, precheckWindowObligationLabel, precheckWindowProgress, visualRecheckTarget,
 } from '../lib/precheckProgress'
 import type { PrecheckCoverageGap } from '../lib/precheckProgress'
 import { hasPermission } from '../lib/session'
@@ -95,6 +96,9 @@ const ruleReceipts = computed(() => {
 const adviceTitles = { correct: '建议补正', manual_review: '建议人工复核', pass: '建议通过材料审核' }
 const gapCodeLabels: Record<string, string> = {
   model_incomplete: '模型未完成规则',
+  comprehensive_incomplete: '全面审核范围不完整',
+  quality_incomplete: '文字质量复核未完成',
+  publication_incomplete: '历史疑点需重新发布',
   field_unverified: '字段未核验',
   visual_unverified: '图像未核验',
   budget_skipped: '预算耗尽跳过',
@@ -238,7 +242,7 @@ function start(fromScratch = false) {
   reuseNotice.value = ''
   if (!fromScratch && latest.value?.status === 'succeeded' &&
     canReuseCompletedAudit(latest.value.stale, latest.value.coverage)) {
-    const incomplete = latest.value.coverage?.status !== 'complete' || latest.value.coverage.quality?.status !== 'complete'
+    const incomplete = auditScopeLimitations(latest.value.coverage).length > 0 || latest.value.coverage?.quality?.status !== 'complete'
     reuseNotice.value = incomplete
       ? '材料与规则未变化，已复用上次审核结果；覆盖或质量不完整，建议从头重审。'
       : '材料与规则未变化，已复用上次完整审核结果；如需重新生成，请点“从头重新预审”。'
@@ -546,6 +550,7 @@ onBeforeUnmount(() => {
         </details>
         <template v-if="!latest.stale &&
           (latest.status === 'succeeded' || latest.status === 'failed' && latest.checkSource === 'local_rules')">
+          <FilingComprehensiveScope :coverage="latest.coverage" />
           <details v-if="latest.coverage?.gaps?.length" class="material-checklist" open>
             <summary>待核验范围 · {{ latest.coverage.gaps.length }} 处</summary>
             <ul class="finding-list">

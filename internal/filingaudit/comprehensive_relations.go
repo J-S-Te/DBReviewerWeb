@@ -102,7 +102,7 @@ func (d *ModelClient) relationWindows(object semanticObject, out *ComprehensiveR
 				for _, src := range sections[section] {
 					n := utf8.RuneCountInString(src.Text)
 					if used+n > maxQualityWindowChars/2 {
-						out.limit("跨章复核有超出窗口的原文，未对截断内容作判断。")
+						out.limit(pair.Subject + "的" + section + "有正文超出窗口，该部分未复核。")
 						continue
 					}
 					chosen = append(chosen, src)
@@ -168,21 +168,22 @@ func (d *ModelClient) reviewRelations(ctx context.Context, objects []semanticObj
 			continue
 		}
 		for _, window := range d.relationWindows(obj, out, focus) {
+			scope := window.subjects() + " · "
 			if remaining == 0 || ctx.Err() != nil {
-				out.limit("跨章复核达到请求或时间上限，仍有关系未查。")
-				return
+				out.limit(scope + "跨章复核达到请求或时间上限，本组未查。")
+				continue
 			}
 			remaining--
 			payload, err := json.Marshal(window)
 			if err != nil {
-				out.limit("跨章证据无法编码。")
+				out.limit(scope + "跨章证据无法编码。")
 				continue
 			}
 			wire, err := stageCompletion(completionInput{Model: d.config.Model, ReasoningEffort: qualityDefaultReasoningEffort, MaxTokens: 4096,
 				Messages:       []aiMessage{{Role: "system", Content: relationPrompt}, {Role: "user", Content: string(payload)}},
 				ResponseFormat: map[string]string{"type": "json_object"}}, d.config.QualityRequest)
 			if err != nil {
-				out.limit("无法构造二次核验请求。")
+				out.limit(scope + "无法构造二次核验请求。")
 				continue
 			}
 			call, stop := context.WithTimeout(ctx, 12*time.Second)
@@ -198,7 +199,7 @@ func (d *ModelClient) reviewRelations(ctx context.Context, objects []semanticObj
 				case reason == "":
 					reason = "未取得有效回执"
 				}
-				out.limit("跨章复核未完成，" + reason + "。")
+				out.limit(scope + "跨章复核未完成，" + reason + "。")
 				continue
 			}
 			window.verify(obj.id, raw, out)
@@ -236,7 +237,7 @@ func (w relationWindow) verify(owner string, raw []byte, out *ComprehensiveRevie
 		}
 	}
 	if json.Unmarshal(raw, &reply) != nil {
-		out.limit("跨章复核响应无法解析。")
+		out.limit(w.subjects() + " · 跨章复核响应无法解析。")
 		return
 	}
 	messages := map[string]string{
@@ -275,4 +276,15 @@ func (w relationWindow) verify(owner string, raw []byte, out *ComprehensiveRevie
 		}
 		out.Items = append(out.Items, ComprehensiveItem{ObjectID: owner, Key: pair.Key, Domain: domain, Subject: pair.Subject, Status: status, Message: messages[r.Result] + pair.Left + "「" + left.Quote + "」与" + pair.Right + "「" + right.Quote + "」", Evidence: []Evidence{left, right}})
 	}
+}
+
+// subjects 用途 列明未取得有效回执的实际检查范围。
+// 参数 无。
+// 返回值 本窗业务检查项名称，不含材料正文。
+func (w relationWindow) subjects() string {
+	names := make([]string, 0, len(w.Pairs))
+	for _, pair := range w.Pairs {
+		names = append(names, pair.Subject)
+	}
+	return strings.Join(names, "、")
 }

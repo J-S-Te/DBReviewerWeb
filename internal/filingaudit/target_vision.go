@@ -106,19 +106,25 @@ func (d *DeepSeek) FilingVisionEnabled() bool {
 	return d != nil && d.VisionDiagnostic() == "" && (len(d.config.VisionRegions) != 0 || d.TargetVisionEnabled())
 }
 
+// hasTargetVisionMaterial 用途 统一识别可触发视觉复核的材料，避免对无图材料提示漏审。
+// 参数 doc 为本次文档。
+// 返回值 有目标图片或可识别的内嵌审核图时为真。
+func hasTargetVisionMaterial(doc Document) bool {
+	return len(doc.TargetImages) > 0 || slices.ContainsFunc(doc.Lines, func(line Line) bool {
+		if len(line.WordImages) == 0 {
+			return false
+		}
+		rule, _ := InferImageRole(doc, line)
+		return rule != ""
+	})
+}
+
 // targetVisionSkipReason 用途 说明已经定位到目标图却未安排视觉请求的原因。
 // 参数 ctx 为批次授权上下文，object 为拥有对应原件的定级对象。
 // 返回值 配置、授权、预提取或图文配对的实际阻塞原因。没有识别到目标图时为空。
 func (d *DeepSeek) targetVisionSkipReason(ctx context.Context, object semanticObject) string {
 	for _, doc := range object.documents {
-		found := len(doc.TargetImages) > 0 || slices.ContainsFunc(doc.Lines, func(line Line) bool {
-			if len(line.WordImages) == 0 {
-				return false
-			}
-			rule, _ := InferImageRole(doc, line)
-			return rule != ""
-		})
-		if !found {
+		if !hasTargetVisionMaterial(doc) {
 			continue
 		}
 		if reason := d.VisionDiagnostic(); reason != "" {

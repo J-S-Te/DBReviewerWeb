@@ -236,7 +236,11 @@ test('备案审查工作台保留历史批次展示，并按原图、引文和�
     { ...published, id: 'defect', title: '合成明确缺陷', conclusion: 'defect', checkKey: 'topology_ocr_labels',
       reason: '原件设备明确不一致', evidence: [] },
   ]
-  props.coverage = { ...coverage }
+  coverage.conclusions.push({ id: 'comprehensive:review', domain: 'system', domainLabel: '系统信息与定级',
+    ruleIds: ['protection_level'], sources: ['全面审核'], conclusion: 'pending', checkKey: 'business_grade',
+    title: '业务信息等级与最终结论', reason: '两处表述可能相互矛盾，请对照原句复核。', evidence: [proof[1], proof[2]] })
+  props.coverage = { ...coverage, comprehensive: { status: 'partial', reviewed: 5, unresolved: 1,
+    limitations: ['服务中断后果缺少双边引文。'] } }
   props.attachments = [form, cover, report, supplement]
   props.checks = [{ ruleId: 'assets', status: 'manual', message: '', topologyComparisons: [
     { ...topologyComparisons[0], evidence: [diagramA, topologyComparisons[0].evidence[1]] },
@@ -339,6 +343,15 @@ test('备案审查工作台保留历史批次展示，并按原图、引文和�
   search.listeners.input({ target: search })
   await setImmediate()
 
+  assert.match(root.textContent, /服务中断后果缺少双边引文/u)
+  const pending = card('comprehensive:review')
+  assert.match(pending.textContent, /业务信息等级与最终结论/u)
+  assert.equal(hostFind(pending, node => node.tag === 'button' && node.props.title?.includes('独立证据')).length, 2)
+  await button(pending, '标记已核对').props.onClick()
+  assert.deepEqual(writes.at(-1), { id: 'comprehensive:review', materialRevision: 1, expectedVersion: 0,
+    decision: 'checked', remark: '' })
+  await setImmediate()
+
   await button(card('normal'), '备注').props.onClick()
   const [remark] = hostFind(card('normal'), node => node.props['aria-label'] === '统一结论复核备注')
   await remark.props.onInput({ target: { value: '模拟保存失败' } })
@@ -394,4 +407,5 @@ test('备案审查工作台保留历史批次展示，并按原图、引文和�
   await button(defect, '备注').props.onClick()
   await button(defect, '标记已核对').props.onClick()
   assert.equal(writes.at(-1).decision, 'checked')
+
 })

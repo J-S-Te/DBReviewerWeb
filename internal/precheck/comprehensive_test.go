@@ -74,3 +74,15 @@ func TestEmbeddedLocalReviewScope(t *testing.T) {
 		t.Fatalf("本地复核范围不完整 %+v，执行异常 %s", saved, result.failure)
 	}
 }
+
+// TestPartialComprehensiveRecommendation 用途 验证基础覆盖完整也必须披露跨章复核遗漏。
+// 参数 t 为测试上下文。
+// 返回值 无。
+func TestPartialComprehensiveRecommendation(t *testing.T) {
+	coverage := &filingaudit.Coverage{Status: "complete", Comprehensive: &filingaudit.ComprehensiveReview{Status: "partial", Limitations: []string{"未执行跨章复核"}}}
+	coverage.Conclusions = []filingaudit.AuditConclusion{{ID: "comprehensive:123", Title: "业务等级", Conclusion: "pending", RuleIDs: []string{"protection_level"}, Reason: "双边表述不一致", Sources: []string{"comprehensive"}}}
+	rec := recommendReview(Job{Status: "succeeded", Coverage: coverage})
+	if !rec.Incomplete || rec.PendingIssueCount != 1 || rec.Action != "manual_review" {
+		t.Fatalf("missing review: %+v", rec)
+	}
+}

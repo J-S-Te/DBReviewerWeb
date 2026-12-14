@@ -1,3 +1,4 @@
+import { auditScopeLimitations, needsReviewPublication } from './precheckProgress.ts'
 import { auditCheckpointLabel, localizeAuditCheckpointText } from './filingAuditCheckpointLabels.ts'
 import {
   filingAuditScopeLabels, filingIssueDecisionLabels, filingIssueSourceLabels, filingIssueStatusLabels,
@@ -328,6 +329,9 @@ export function buildFilingReviewDownload(rows: readonly ExportRow[], unassigned
       finding.severity === 'defect' ? '发现明确缺陷' : '建议关注', 'AI 语义质量',
       finding.message, anchor, '', '', '', '',
     ])
+  }
+  for (const reason of context.coverage?.comprehensive ? auditScopeLimitations(context.coverage) : []) {
+    records.push(['整批审核范围', '范围说明', '未完整核验', '审核记录', reason, '', '', '', '', ''])
   }
   if (context.legacyReview) {
     records.push(['系统信息和单位信息', '历史人工审核', '', '', '', '', ...savedRuleReview(context.legacyReview)])
@@ -1062,7 +1066,7 @@ const conclusionReviewExportLabels = { confirmed: '确认缺陷', dismissed: '�
  */
 export function buildAuditConclusionDownload(
   result: ReturnType<typeof filingAuditConclusions>,
-  context: { title: string; scope: string; revision: number },
+  context: { title: string; scope: string; revision: number; coverage?: FilingAuditCoverage },
   reviews: Record<string, ConclusionReviewExport> = {},
 ) {
   const columns = ['备案对象', '批注范围', '材料版本', '审核域', '审核项', '结论', '原因', '来源', '原件出处',
@@ -1081,6 +1085,10 @@ export function buildAuditConclusionDownload(
       review?.remark ?? '', review?.reviewer ?? '', review?.reviewedAt ? formatTime(review.reviewedAt) : '',
     ]
   })
+  for (const reason of context.coverage?.comprehensive ? auditScopeLimitations(context.coverage) : []) {
+    rows.push([context.title, context.scope, String(context.revision), '整批审核范围', '范围说明',
+      '未完整核验', reason, '审核记录', '', '', '', '', ''])
+  }
   rows.push([context.title, context.scope, String(context.revision), '全部', '已通过项',
     '已通过', String(result.passedCount), '原件核验', '', '', '', '', ''])
   const base = [context.title, context.scope].filter(Boolean).join('-').replace(/[<>:"/\\|?*\u0000-\u001f]/gu, '-')
@@ -1144,9 +1152,13 @@ export function buildAuditBenchmarkLabels(list: AuditConclusion[], reviews: Reco
   }
 }
 
-/** 用途 判断当前完整审核结果能否作为未变化材料的条件缓存直接复用。 */
-export function canReuseCompletedAudit(stale: boolean | undefined, coverage: { status?: string; quality?: { status?: string } } | undefined) {
+/**
+ * 用途 判断当前审核结果能否直接复用，旧版未发布的疑点需要重新生成卡片。
+ * 参数 stale 为任务过期标志，coverage 为本批覆盖情况。
+ * 返回值 可直接沿用已有卡片时为真。
+ */
+export function canReuseCompletedAudit(stale: boolean | undefined, coverage?: FilingAuditCoverage) {
   // 覆盖或质量 partial 也可复用，页面必须保留提示；材料过期则不得复用。
-  return !stale && (coverage?.status === 'complete' || coverage?.status === 'partial') &&
+  return !stale && !needsReviewPublication(coverage?.comprehensive) && (coverage?.status === 'complete' || coverage?.status === 'partial') &&
     (coverage.quality?.status === 'complete' || coverage.quality?.status === 'partial')
 }

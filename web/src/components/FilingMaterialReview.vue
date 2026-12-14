@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { auditScopeLimitations } from '../lib/precheckProgress'
+import FilingComprehensiveScope from './FilingComprehensiveScope.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useId, watch } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import { Download, ListChecks, RefreshCw } from '@lucide/vue'
@@ -297,7 +299,7 @@ const conclusionReviewFailure = ref('')
 const conclusionReviewLabels = { confirmed: '确认缺陷', dismissed: '不采纳', checked: '已核对', none: '未复核' } as const
 const conclusionChangeLabels = { new: '新增', changed: '已变化', existing: '仍存在', fixed: '已修复' } as const
 const conclusionKinds = ['defect', 'pending', 'attention', 'conflict'] as const
-const qualityIncomplete = computed(() => props.coverage?.quality?.status === 'partial')
+const scopeIncomplete = computed(() => auditScopeLimitations(props.coverage).length > 0)
 const reviewExportsEnabled = true
 const batchPendingSaving = ref(false)
 const batchPendingFailure = ref('')
@@ -697,6 +699,7 @@ async function downloadAuditBundle() {
       conclusionReviews: conclusionReviews.value,
     })
     const conclusionFile = buildAuditConclusionDownload(conclusions.value, {
+      coverage: props.coverage,
       title: props.filingTitle, revision: current.materialRevision,
       scope: activeScope.value ? '当前附件（' + activeScope.value.fileName + '）' : '全部审核项',
     }, reviewSnapshot)
@@ -788,6 +791,7 @@ function downloadConclusions() {
   try {
     const scope = selectedScope.value
     const file = buildAuditConclusionDownload(conclusions.value, {
+      coverage: props.coverage,
       title: props.filingTitle, revision: current.materialRevision,
       scope: activeScope.value ? '当前附件（' + activeScope.value.fileName + '）' : '全部审核项',
     }, Object.fromEntries(Object.entries(conclusionReviews.value).map(([id, review]) => [id, {
@@ -1556,9 +1560,7 @@ onBeforeUnmount(() => {
             </div>
             <span class="muted">已通过 {{ conclusions.passedCount }} 项<template v-if="conclusions.diff"> · 新增 {{ conclusions.diff.new }} · 变化 {{ conclusions.diff.changed }} · 修复 {{ conclusions.diff.fixed }}<template v-if="conclusions.diff.recalls?.all"> · 历史结论召回 {{ conclusionRate(conclusions.diff.recalls.all.rate) }}%（{{ conclusions.diff.recalls.all.matched }}/{{ conclusions.diff.recalls.all.expected }}）</template><template v-else> · 召回基准不足</template></template></span>
           </header>
-          <p v-if="qualityIncomplete" class="form-message warning-message" role="status">
-            语义质量本次未完整完成；已保留历史审核发现供复查，当前召回率仅供参考。
-          </p>
+          <FilingComprehensiveScope :coverage="coverage" include-gaps />
           <div class="review-conclusion-counts" aria-label="审核结论统计与筛选">
             <button type="button" :aria-pressed="!conclusionRiskFilter" @click="conclusionRiskFilter = ''">全部 {{ conclusions.conclusionList.length }}</button>
             <button type="button" data-conclusion="defect" :aria-pressed="conclusionRiskFilter === 'defect'"
@@ -1615,7 +1617,9 @@ onBeforeUnmount(() => {
               </li>
             </ul>
           </details>
-          <p v-if="!conclusions.conclusionList.length" class="review-empty muted">当前范围没有需要处理的审核结论。</p>
+          <p v-if="!conclusions.conclusionList.length" class="review-empty muted">
+            {{ scopeIncomplete ? '当前范围暂无已发布问题，仍有内容未核验。' : '当前范围没有需要处理的审核结论。' }}
+          </p>
           <p v-if="conclusionReviewFailure" class="form-message error-message" role="status">{{ conclusionReviewFailure }}</p>
           <FilingReviewTopologyInventory :groups="topologyAssignments.standalone" :can-locate="canLocateConclusionEvidence"
             :paragraph="citationParagraph" :selected="isSelectedTopologyEvidence" :unavailable="!target"

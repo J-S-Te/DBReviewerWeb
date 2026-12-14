@@ -370,6 +370,8 @@ func publishAudit(docs []filingaudit.Document, plan []filingaudit.AuditSubcheck,
 	}
 	filingaudit.AppendLocalTopologyEvidence(checks, docs)
 	plan = append(plan, filingaudit.PlanInterconnectionSubchecks(docs, batch.TopologyObservations)...)
+	detail, extra := filingaudit.PlanComprehensive(docs, batch)
+	plan = append(plan, extra...)
 	filingaudit.ApplyProvenDateSubchecks(checks, plan, docs)
 	filingaudit.PublishVerifiedPersonnel(checks, docs)
 	filingaudit.ApplyProvenFieldSubchecks(checks, plan)
@@ -392,7 +394,7 @@ func publishAudit(docs []filingaudit.Document, plan []filingaudit.AuditSubcheck,
 	}
 	filingaudit.AttachWordEvidenceAnchors(docs, checks, coverage, issues)
 	filingaudit.AttachIssueSnapshots(checks, issues)
-	coverage.Conclusions = filingaudit.BuildAuditConclusionsWithResults(coverage, issues, checks, docs...)
+	detail.Publish(docs, coverage, issues, checks, level)
 	return coverage
 }
 

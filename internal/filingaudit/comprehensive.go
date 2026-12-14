@@ -19,6 +19,7 @@ type ComprehensiveItem struct {
 
 // ComprehensiveReview 保存全面审核明细。查验范围与最终问题数量分别统计。
 type ComprehensiveReview struct {
+	Published      bool                `json:"published,omitempty"`
 	Status         string              `json:"status"`
 	Items          []ComprehensiveItem `json:"items"`
 	Reviewed       int                 `json:"reviewed"`
@@ -81,9 +82,12 @@ func PlanComprehensive(docs []Document, batch BatchResult) (*ComprehensiveReview
 	if batch.Coverage != nil {
 		out.Items = append(out.Items, comprehensiveTopology(batch.Coverage.Subchecks)...)
 	}
+	if batch.Quality == nil || batch.Quality.Status != "complete" {
+		out.limit("文字质量复核未完整执行。")
+	}
 	if batch.Relations != nil {
-		if batch.Quality == nil || batch.Quality.Status != "complete" {
-			out.limit("文字质量复核未完整执行。")
+		if batch.Relations.Status == "partial" && len(batch.Relations.Limitations) == 0 {
+			out.limit("跨章复核未完整执行，未返回具体原因。")
 		}
 		out.Items = append(out.Items, batch.Relations.Items...)
 		for _, reason := range batch.Relations.Limitations {
@@ -101,7 +105,7 @@ func PlanComprehensive(docs []Document, batch BatchResult) (*ComprehensiveReview
 // 返回值 已绑定证据的跨章关系和未能执行的原因。
 func (d *ModelClient) ReviewRelations(ctx context.Context, docs []Document, first *Coverage) *ComprehensiveReview {
 	out := &ComprehensiveReview{Status: "complete"}
-	if !TargetImagesAuthorized(ctx) {
+	if !TargetImagesAuthorized(ctx) && slices.ContainsFunc(docs, hasTargetVisionMaterial) && (first == nil || first.VisionSkipReason == "") {
 		out.limit("未授权目标图像外发，未执行模型识图。")
 	}
 	d.reviewRelations(ctx, semanticObjects(docs), out, first)
@@ -221,4 +225,19 @@ func (r *ComprehensiveReview) addCausalFacts(doc Document, owner string) {
 				Subject: title + " · " + role, Status: "checked", Message: ref.Quote, Evidence: []Evidence{ref}})
 		}
 	}
+}
+
+// Publish 用途 在基础规则结算前接入独立审核事实，并以最终覆盖状态汇总明细。
+// 参数 docs 为主材，coverage 为覆盖账本，issues 和 checks 为既有问题和规则回执，level 为申报等级。
+// 返回值 无，写入同批次待复核卡片和全面审核范围。
+func (r *ComprehensiveReview) Publish(docs []Document, coverage *Coverage, issues []Issue, checks []Result, level int) {
+	if level == 1 {
+		// 与表六适用性保持一致，明确缺陷不能因申报等级被隐藏。
+		r.Items = slices.DeleteFunc(r.Items, func(item ComprehensiveItem) bool {
+			return item.Domain == "data" && item.Status == "pending"
+		})
+	}
+	coverage.Comprehensive = r
+	coverage.Conclusions = BuildAuditConclusionsWithResults(coverage, issues, checks, docs...)
+	r.Finalize(docs, coverage, r.SecondaryCalls)
 }
