@@ -5,6 +5,19 @@ import ci_scope as ci
 
 
 class ScopeTest(unittest.TestCase):
+    def test_places_long_tests_in_different_shards(self):
+        """用途：验证重用例分开调度，所有候选（含无历史耗时项）恰好执行一次。
+        参数 self 为单测上下文。
+        返回值：无。
+        """
+        candidates = ["LongA", "ShortA", "LongB", "ShortB", "New"]
+        seconds = {"LongA": 12, "LongB": 10, "ShortA": 1, "ShortB": 2}
+        groups = ci.partition(candidates, seconds, 2)
+
+        self.assertCountEqual([item for group in groups for item in group], candidates)
+        self.assertFalse(any({"LongA", "LongB"} <= set(group) for group in groups))
+        self.assertEqual(groups, ci.partition(reversed(candidates), seconds, 2))
+
     # 用途 验证各类变更只选择相应作业，未知目录和核心变更保留全量。
     # 参数 self 为范围测试实例。
     # 返回值 无，误跳测试或误触发发布时失败。
