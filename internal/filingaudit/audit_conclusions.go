@@ -155,7 +155,8 @@ func buildAuditConclusions(coverage *Coverage, issues []Issue, checks []Result, 
 			if len(prior.Evidence) > 0 && len(item.Evidence) > 0 && !sameLocation {
 				continue
 			}
-			if prior.CheckKey != "" && item.CheckKey != "" && prior.CheckKey != item.CheckKey {
+			if prior.CheckKey != "" && item.CheckKey != "" && prior.CheckKey != item.CheckKey &&
+				!sameIndustryProofRequest(*prior, item) {
 				continue
 			}
 			if !sameLocation && prior.ScopeKey != "" && item.ScopeKey != "" && prior.ScopeKey != item.ScopeKey {

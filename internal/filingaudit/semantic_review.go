@@ -987,6 +987,7 @@ func reconcileSemanticJobs(jobs []semanticJob, outcomes []semanticOutcome,
 			if j < len(outcome.receipts) {
 				receipt := outcome.receipts[j]
 				if !receipt.absent {
+					bindUnverifiedField(&receipt, job.docs)
 					closedSupervisor := spec.CheckpointID == reportSupervisorCheckpoint &&
 						receipt.result.Status == "fail" && receipt.result.CrossMaterial
 					if (receipt.result.Status == "pass" || closedSupervisor) && spec.CheckpointID != reportSubsystemRowField {

@@ -296,18 +296,43 @@ func settleTopologyImageCoverage(coverage *Coverage, doc Document, image Image) 
 	if len(remaining) == 0 {
 		key = topologyAssetCountField
 	}
-	if !allTopologyCountsVerified(coverage.Subchecks, doc, image) {
+	countsVerified := allTopologyCountsVerified(coverage.Subchecks, doc, image)
+	quantityReason := ""
+	coverage.Subchecks = slices.DeleteFunc(coverage.Subchecks, func(item AuditSubcheck) bool {
+		if !topologyCountPlanForImage(item, doc, image) {
+			return false
+		}
+		quantityReason = item.Message
+		return countsVerified
+	})
+	if !countsVerified && quantityReason == "" {
 		remaining = append(remaining, "设备数量")
 	}
-	if len(remaining) == 0 {
+	if len(remaining) == 0 && countsVerified {
 		return true
+	}
+	// 保留视觉缺口统计。已有数量范围卡时不向其他维度重复追加数量。
+	reason := quantityReason
+	if len(remaining) > 0 {
+		reason = "请对照拓扑原图与报告 R02，核实" + strings.Join(remaining, "、") + "。"
 	}
 	coverage.recordGap(CoverageGap{AttachmentID: doc.AttachmentID, FileName: doc.FileName, ScopeID: doc.ScopeID,
 		Location: image.Location, Kind: GapKindVisualUnverified,
-		Reason:         "请对照拓扑原图与报告 R02，核实" + strings.Join(remaining, "、") + "。",
+		Reason:         reason,
 		SubcheckRuleID: "assets", SubcheckKey: key,
 		SubcheckScopeKey: fieldSubcheckScope(doc, image.Location)})
 	return true
+}
+
+// topologyCountPlanForImage 用途 识别视觉回包前登记的同图核数任务。
+// 参数 item 为候选子项，doc 为报告，image 为本次核验的原图。
+// 返回值 仅匹配同一材料、位置与图像的预登记范围，不含任何设备实测回执。
+func topologyCountPlanForImage(item AuditSubcheck, doc Document, image Image) bool {
+	ref := item.target
+	return item.RuleID == image.RuleID && item.Key == topologyAssetCountField &&
+		item.Status == "insufficient_evidence" && item.Title == topologyScopeCardTitle &&
+		ref.Kind == "image_location" && ref.materialKey() == doc.materialKey() &&
+		ref.Location == image.Location && ref.VisualRegionID == visualRegionID(image)
 }
 
 // allTopologyCountsVerified 用途 仅在同一原图的所有具名设备都有数量结论时关闭数量缺口。
@@ -317,7 +342,8 @@ func allTopologyCountsVerified(checks []AuditSubcheck, doc Document, image Image
 	names := map[string]bool{}
 	counts := map[string]bool{}
 	for _, item := range checks {
-		if item.Key != topologyAssetIdentityField && item.Key != topologyAssetCountField || len(item.Evidence) == 0 {
+		if item.Key != topologyAssetIdentityField && item.Key != topologyAssetCountField ||
+			len(item.Evidence) == 0 || topologyCountPlanForImage(item, doc, image) {
 			continue
 		}
 		first := item.Evidence[0]

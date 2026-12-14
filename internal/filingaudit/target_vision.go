@@ -57,8 +57,9 @@ type topologyVisionReceipt struct {
 
 type targetVisionOutcome struct {
 	AuditSubcheck
-	details []AuditSubcheck
-	failure string
+	details            []AuditSubcheck
+	failure            string
+	dimensionsReported bool
 }
 
 type topologyVisionItem struct {
@@ -364,7 +365,7 @@ func (d *DeepSeek) runTargetVision(ctx context.Context, job targetVisionJob, sto
 	}
 	_, err = client.complete(client.withProviderLease(call, store), wire, func(raw []byte) (bool, error) {
 		receipt = verifyTargetVision(job, raw)
-		return job.image.Topology && receipt.Status == "", nil
+		return job.image.Topology && receipt.Status == "" && !receipt.dimensionsReported, nil
 	})
 	if errors.Is(err, ErrReviewCheckpoint) {
 		return targetVisionOutcome{}, err
@@ -422,7 +423,10 @@ func verifyTargetVision(job targetVisionJob, raw []byte) targetVisionOutcome {
 		details: compareStructuredTopology(job, receipt)}
 	if outcome.Status == "" || outcome.partial {
 		outcome.AuditSubcheck = AuditSubcheck{}
-		outcome.details = append(outcome.details, verifyTopologyDimensions(job, items)...)
+		dimensions := verifyTopologyDimensions(job, items)
+		outcome.details = append(outcome.details, dimensions...)
+		// 协议允许明确申报不可读。回执有效与整图通过分别记账。
+		outcome.dimensionsReported = topologyDimensionsReported(items, dimensions)
 		outcome.failure = "拓扑图视觉回执缺少可与 R02 对应的图文依据，请查看原图核对。"
 		if len(outcome.details) > 0 {
 			outcome.failure = "已读取拓扑图中的部分信息，请对照原图与 R02 核对其余图文关系。"
@@ -629,6 +633,28 @@ func verifyTopologyVision(job targetVisionJob, items []topologyVisionItem) Audit
 	// 全图数量另由定点设备回执核验，网络关系结论不替代设备盘点。
 	receipt.partial = !(valid["zones"] && valid["links"] && valid["boundary"] && valid["deployment"])
 	return receipt
+}
+
+// topologyDimensionsReported 用途 区分有效的部分回执与漏报、重复或引文无效的维度。
+// 参数 items 为原图维度声明，verified 为通过原文校验的维度。
+// 返回值 四项各报一次、至少一项有实证且其余明确不可读时为真。
+func topologyDimensionsReported(items []topologyVisionItem, verified []AuditSubcheck) bool {
+	if len(items) != 4 || len(verified) == 0 {
+		return false
+	}
+	seen := make(map[string]bool)
+	for _, item := range items {
+		if topologyVisionDimension(item.Dimension) == "" || seen[item.Dimension] {
+			return false
+		}
+		seen[item.Dimension] = true
+		if item.Status != "unreadable" && !slices.ContainsFunc(verified, func(check AuditSubcheck) bool {
+			return check.Key == topologyDimensionKey(item.Dimension)
+		}) {
+			return false
+		}
+	}
+	return true
 }
 
 // verifyTopologyDimensions 用途 在原图只有部分维度可核验时发布各自有依据的结论。
