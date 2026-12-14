@@ -13,8 +13,8 @@ import (
 
 type varyingSnapshotModel struct {
 	checkpointAssessorProbe
-	qualityCalls     int
-	partial, resumed bool
+	qualityCalls, relationCalls int
+	partial, resumed            bool
 }
 
 // ReviewQuality 用途 模拟每次耗费一次调用的质量审核。
@@ -53,6 +53,17 @@ func (m *varyingSnapshotModel) AssessWithCheckpoints(_ context.Context, docs []f
 			FileName: doc.FileName, Status: "reviewed"})
 	}
 	return batch, progress(filingaudit.ReviewingMaterials, batch.Materials, len(docs))
+}
+
+// ReviewRelations 用途 模拟带有稳定引用的跨章回执，核验快照恢复不再请求。
+// 参数 ctx 为任务上下文，docs 为合成材料，first 为首轮审核记录。
+// 返回值 带可定位事实的测试回执。
+func (m *varyingSnapshotModel) ReviewRelations(_ context.Context, _ []filingaudit.Document, _ *filingaudit.Coverage) *filingaudit.ComprehensiveReview {
+	m.relationCalls++
+	return &filingaudit.ComprehensiveReview{Status: "complete", Items: []filingaudit.ComprehensiveItem{{
+		Domain: "relation", Key: "business_grade", Subject: "业务等级与最终结论", Status: "checked",
+		Evidence: []filingaudit.Evidence{{AttachmentID: "report", FileName: "报告.docx", Location: "第 2 段", Quote: "第二级"}},
+	}}}
 }
 
 // TestIdenticalAuditSnapshotsReplay 用途 用真实存储和完整后台链路验证同案同材料复跑的发布字节。
@@ -95,6 +106,18 @@ func TestIdenticalAuditSnapshotsReplay(t *testing.T) {
 		if err != nil || job.Status != "succeeded" || job.Source != "deepseek" {
 			t.Fatalf("复跑未完成：status=%s source=%s err=%v", job.Status, job.Source, err)
 		}
+		if job.Coverage == nil || job.Coverage.Comprehensive == nil {
+			t.Fatal("未发布跨章审核结果")
+		}
+		found := false
+		for _, item := range job.Coverage.Comprehensive.Items {
+			if item.Domain == "relation" && item.Key == "business_grade" && len(item.Evidence) == 1 {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatal("跨章证据未随快照保留")
+		}
 		payload, err := json.Marshal(job.Checks)
 		if err != nil {
 			t.Fatal(err)
@@ -126,6 +149,9 @@ func TestIdenticalAuditSnapshotsReplay(t *testing.T) {
 	model.partial = false
 	_ = run(false)
 	_ = run(false)
+	if model.relationCalls != 5 {
+		t.Fatalf("跨章复核应只随新快照调用，共调用 %d 次", model.relationCalls)
+	}
 	if !model.resumed || model.calls != 5 || model.qualityCalls != 6 {
 		t.Fatalf("部分回执未正确接续，主审 %d 次、质量 %d 次、恢复 %t", model.calls, model.qualityCalls, model.resumed)
 	}

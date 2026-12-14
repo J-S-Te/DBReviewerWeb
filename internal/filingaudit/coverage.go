@@ -7,6 +7,7 @@ import (
 
 // Coverage 记录实际审核的覆盖状态及未完成的核验范围。
 type Coverage struct {
+	Comprehensive    *ComprehensiveReview   `json:"comprehensive,omitempty"`
 	Status           string                 `json:"status"`
 	Gaps             []CoverageGap          `json:"gaps,omitempty"`
 	RuleExecutions   []RuleExecution        `json:"ruleExecutions,omitempty"`

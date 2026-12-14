@@ -150,6 +150,7 @@ type MaterialReview struct {
 
 // BatchResult 承载同一次审核的原件处理记录和终审结论。
 type BatchResult struct {
+	Relations             *ComprehensiveReview `json:"relations,omitempty"`
 	Materials             []MaterialReview
 	Checks                []Result
 	Coverage              *Coverage

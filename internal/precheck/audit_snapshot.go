@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"slices"
+	"sync/atomic"
 
 	"grade-business/internal/filingaudit"
 )
@@ -51,6 +52,9 @@ func (run *aiExecution) assessAuditSnapshot(ctx context.Context, model checkpoin
 		}
 	}
 	if hit {
+		if result.Relations != nil {
+			result.Relations.SecondaryCalls = 0
+		}
 		err = progress(filingaudit.ReviewingMaterials, result.Materials, len(docs))
 		if err != nil || result.Quality == nil || result.Quality.Status != "partial" {
 			return result, err
@@ -66,6 +70,22 @@ func (run *aiExecution) assessAuditSnapshot(ctx context.Context, model checkpoin
 	}
 	if run.err == nil && ctx.Err() == nil {
 		run.service.attachSemanticQuality(ctx, &result, docs)
+		client, supported := model.(interface {
+			ReviewRelations(context.Context, []filingaudit.Document, *filingaudit.Coverage) *filingaudit.ComprehensiveReview
+		})
+		if supported && run.authorized && err == nil && result.Relations == nil && ctx.Err() == nil {
+			var calls atomic.Int64
+			measured := filingaudit.WithUsageObserver(ctx, func(callCtx context.Context, usage filingaudit.Usage) {
+				if usage.HTTPStatus != 0 || usage.Trace != nil && usage.Trace.RequestSentUnixMS != 0 {
+					calls.Add(1)
+				}
+				run.recordUsage(callCtx, usage)
+			})
+			result.Relations = client.ReviewRelations(measured, docs, result.Coverage)
+			if result.Relations != nil {
+				result.Relations.SecondaryCalls = calls.Load()
+			}
+		}
 	}
 	// 成功窗口仅供同版续审，发布层只需要合并后的问题清单。
 	if cacheable && run.err == nil && (ctx.Err() == nil || ctx.Err() == context.DeadlineExceeded && result.Quality != nil) {

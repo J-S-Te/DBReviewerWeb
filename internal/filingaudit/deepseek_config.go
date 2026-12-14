@@ -383,7 +383,7 @@ func (d *DeepSeek) profileWithRules(rules []Rule) string {
 	config.EnableMathPrefilter = false
 	// 引文回查仅标注终审输出，保留旧批次及模型检查点的档案指纹。
 	config.LocateEvidence = false
-	prompts := reviewPromptMaterial() + "\x00" + checkpointProtocol
+	prompts := reviewPromptMaterial() + "\x00" + checkpointProtocol + "\x00" + relationPrompt
 	if config.SemanticSectionBundles {
 		prompts += "\x00" + semanticBundlePrompt + "\x00" + semanticDefaultReasoningEffort
 		if d.productionSemantic {
