@@ -3,7 +3,6 @@ package filingaudit
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -381,7 +380,7 @@ func (d *DeepSeek) runTargetVision(ctx context.Context, job targetVisionJob, sto
 	return receipt, nil
 }
 
-// targetVisionWire 用途 发送最小化的图像请求，同一密钥、端点和已有用量审计负责传输。
+// targetVisionWire 用途 构造最小化的目标图请求，传输时由视觉通道选择端点和密钥。
 // 参数 job 为已绑定物理位置的目标图、可公开给模型的脱敏上下文。
 // 返回值 OpenAI 兼容多模态消息或编码错误。
 func (d *DeepSeek) targetVisionWire(job targetVisionJob) ([]byte, error) {
@@ -400,10 +399,7 @@ func (d *DeepSeek) targetVisionWire(job targetVisionJob) ([]byte, error) {
 		}
 		text = string(raw)
 	}
-	parts := []visualContent{{Type: "text", Text: text}, {Type: "image_url", ImageURL: map[string]string{
-		"url":    "data:" + job.image.MIME + ";base64," + base64.StdEncoding.EncodeToString(job.image.Data),
-		"detail": "original",
-	}}}
+	parts := []visualContent{{Type: "text", Text: text}, {Type: "image_url", ImageURL: d.visualURL(job.image)}}
 	return json.Marshal(completionInput{d.config.Model, "none", maxTokens, []aiMessage{
 		{"system", instruction}, {"user", parts},
 	}, map[string]string{"type": "json_object"}})

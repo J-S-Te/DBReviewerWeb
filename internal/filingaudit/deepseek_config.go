@@ -14,8 +14,13 @@ import (
 	"time"
 )
 
-// DeepSeekConfig 承载可调整的 DeepSeek 预审参数，不含凭据。
-type DeepSeekConfig struct {
+// DeepSeekConfig 兼容既有配置构造方。
+type DeepSeekConfig = ModelConfig
+
+// ModelConfig 定义预审预算与可选的独立文本、视觉端点。
+type ModelConfig struct {
+	Text                              *ModelEndpoint      `json:"text,omitempty"`
+	Vision                            *ModelEndpoint      `json:"vision,omitempty"`
 	SupportsSeed                      bool                `json:"supports_seed,omitempty"`
 	BaseURL                           string              `json:"-"`
 	VisionModel                       string              `json:"vision_model,omitempty"`
@@ -86,6 +91,13 @@ const DefaultCaseModelConcurrency = 4
 // 显式路径经 checkDeepSeekConfigPath 校验为不含 .. 分量的 JSON 文件。
 // 返回值 已配置的客户端，未启用时为空，配置异常时为错误。
 func LoadDeepSeek(path, key string) (*DeepSeek, error) {
+	return LoadModel(path, key)
+}
+
+// LoadModel 用途 按部署配置启用独立模型通道或兼容旧版单通道配置。
+// 参数 path 为配置文件，key 仅供旧 DeepSeek 配置使用。
+// 返回值 模型客户端、未提供旧版密钥时的空值或安全配置错误。
+func LoadModel(path, key string) (*ModelClient, error) {
 	if strings.TrimSpace(path) == "" {
 		path = LocalDeepSeekConfig
 	}
@@ -96,7 +108,7 @@ func LoadDeepSeek(path, key string) (*DeepSeek, error) {
 	root, rootErr := os.OpenRoot(filepath.Dir(path))
 	if rootErr != nil {
 		if !errors.Is(rootErr, os.ErrNotExist) || path != LocalDeepSeekConfig {
-			return nil, errors.New("无法读取 DeepSeek 预审配置文件")
+			return nil, errors.New("无法读取模型预审配置文件")
 		}
 	} else {
 		defer root.Close()
@@ -108,8 +120,11 @@ func LoadDeepSeek(path, key string) (*DeepSeek, error) {
 				return nil, err
 			}
 		} else if !errors.Is(err, os.ErrNotExist) || path != LocalDeepSeekConfig {
-			return nil, errors.New("无法读取 DeepSeek 预审配置文件")
+			return nil, errors.New("无法读取模型预审配置文件")
 		}
+	}
+	if config.Text != nil || config.Vision != nil {
+		return routedModel(config)
 	}
 	key = strings.TrimSpace(key)
 	if key == "" {
@@ -183,7 +198,7 @@ func defaultDeepSeekConfig() DeepSeekConfig {
 	}
 }
 
-// readDeepSeekConfig 用途 校验可在官方请求中生效的模型和思考档位。
+// readDeepSeekConfig 用途 校验模型通道、采样参数和请求预算。
 // 参数 source 为 JSON 配置文件内容。
 // 返回值 补齐默认值的配置，或静态配置错误。
 func readDeepSeekConfig(source io.Reader) (deepSeekFile, error) {
@@ -192,13 +207,13 @@ func readDeepSeekConfig(source io.Reader) (deepSeekFile, error) {
 	const maxConfigBytes = 64 << 10
 	data, err := io.ReadAll(io.LimitReader(source, maxConfigBytes+1))
 	if err != nil || len(data) > maxConfigBytes {
-		return config, errors.New("DeepSeek 预审配置读取失败或超过 64 KiB")
+		return config, errors.New("模型配置读取失败或超过 64 KiB")
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	var extra json.RawMessage
-	if err := decoder.Decode(&config); err != nil || decoder.Decode(&extra) != io.EOF {
-		return config, errors.New("DeepSeek 预审配置必须是一个 JSON 对象")
+	if err := decoder.Decode(&config); err != nil || decoder.Decode(&extra) != io.EOF || bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		return config, errors.New("模型配置必须是一个 JSON 对象")
 	}
 	var output struct {
 		MaxTokens              *int  `json:"max_tokens"`
@@ -219,7 +234,21 @@ func readDeepSeekConfig(source io.Reader) (deepSeekFile, error) {
 	if err := validateVisionRegions(config.VisionRegions); err != nil {
 		return config, err
 	}
-	if config.Model != "deepseek-flash" {
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(data, &keys); err != nil {
+		return config, err
+	}
+	if keys["text"] != nil || keys["vision"] != nil {
+		if config.Text == nil {
+			return config, errors.New("模型配置缺少 text 端点")
+		}
+		if keys["model"] != nil || keys["api_key"] != nil || keys["vision_model"] != nil {
+			return config, errors.New("请勿混用旧配置和双通道模型配置")
+		}
+		if keys["include_images"] == nil {
+			config.IncludeImages = false
+		}
+	} else if config.Model != "deepseek-flash" {
 		return config, errors.New("DeepSeek-V4.1-Flash 的 API 模型标识是 deepseek-flash")
 	}
 	config.ReasoningEffort = strings.ToLower(strings.TrimSpace(config.ReasoningEffort))

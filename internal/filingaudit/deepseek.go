@@ -56,8 +56,12 @@ const singleMaterialScopePrompt = "\n本轮 scope=single_material，只提取当
 
 const maxConcurrentSummaryGroups = 2
 
-// DeepSeek 调用官方 Flash API 并将返回的依据校验到原件。
-type DeepSeek struct {
+// DeepSeek 保留原审核调用方的类型兼容性。
+type DeepSeek = ModelClient
+
+// ModelClient 按阶段调用模型并将返回的依据校验到原件。
+type ModelClient struct {
+	route, visionRoute *modelRoute
 	productionSemantic bool
 	config             DeepSeekConfig
 	key                string
@@ -427,7 +431,12 @@ func waitModelRateLimit(ctx context.Context, attempt int) bool {
 // 参数 ctx、body 为请求生命周期和负载，validate 校验模型正文并判断证据是否需复核。
 // 返回值 模型正文和可安全展示的错误，终审截断时校验其中已完整返回的项。
 func (d *DeepSeek) complete(ctx context.Context, body []byte, validate func([]byte) (bool, error)) ([]byte, error) {
-	if d.config.SupportsSeed {
+	stage, _ := ctx.Value(usageStageKey).(string)
+	d, body, routeErr := d.requestClient(stage, body)
+	if routeErr != nil {
+		return nil, routeErr
+	}
+	if d.route == nil && d.config.SupportsSeed {
 		var request map[string]json.RawMessage
 		if err := json.Unmarshal(body, &request); err != nil {
 			return nil, err
@@ -435,7 +444,6 @@ func (d *DeepSeek) complete(ctx context.Context, body []byte, validate func([]by
 		request["seed"] = json.RawMessage("42")
 		body, _ = json.Marshal(request)
 	}
-	stage, _ := ctx.Value(usageStageKey).(string)
 	var cache *modelResponseCache
 	var cacheKey string
 	var cachedRaw []byte
@@ -445,6 +453,9 @@ func (d *DeepSeek) complete(ctx context.Context, body []byte, validate func([]by
 		cacheKey = usageDigest(body)
 		if callTrace, ok := ctx.Value(usageTraceKey).(ModelCallTrace); ok && callTrace.ScopeKey != "" {
 			cacheKey = usageDigest([]byte(callTrace.ScopeKey + "\x00" + string(body)))
+		}
+		if d.route != nil {
+			cacheKey = usageDigest([]byte(d.route.endpoint.Provider + "\x00" + d.endpoint + "\x00" + cacheKey))
 		}
 		retrying := false
 		if callTrace, ok := ctx.Value(usageTraceKey).(ModelCallTrace); ok {
@@ -494,10 +505,12 @@ func (d *DeepSeek) complete(ctx context.Context, body []byte, validate func([]by
 	usage := Usage{Model: d.config.Model, Stage: stage, Outcome: "transport_error"}
 	applyUsageMetrics(ctx, &usage)
 	var requestSettings struct {
-		ReasoningEffort string `json:"reasoning_effort"`
-		MaxTokens       int    `json:"max_tokens"`
+		MaxCompletionTokens int    `json:"max_completion_tokens"`
+		ReasoningEffort     string `json:"reasoning_effort"`
+		MaxTokens           int    `json:"max_tokens"`
 	}
 	_ = json.Unmarshal(body, &requestSettings)
+	requestSettings.MaxTokens = max(requestSettings.MaxTokens, requestSettings.MaxCompletionTokens)
 	// 输入按 Unicode 字符近似，避免中文的编码字节数放大预留，回执仍按真实 token 结算。
 	ctx, err = reserveModelRequest(ctx, int64(utf8.RuneCount(body))+int64(requestSettings.MaxTokens))
 	if err != nil {
@@ -510,7 +523,7 @@ func (d *DeepSeek) complete(ctx context.Context, body []byte, validate func([]by
 		}
 	}
 	usage.ReasoningEffort = requestSettings.ReasoningEffort
-	if usage.ReasoningEffort == "" {
+	if usage.ReasoningEffort == "" && d.route == nil {
 		usage.ReasoningEffort = "high" // 未指定档位的请求使用 DeepSeek 的默认思考强度。
 	}
 	observe, _ := ctx.Value(usageObserverKey).(func(context.Context, Usage))
@@ -642,7 +655,11 @@ func (d *DeepSeek) readCompletion(request *http.Request, usage *Usage) ([]byte, 
 	if usage.Trace != nil {
 		body = &firstModelBodyRead{Reader: body, trace: usage.Trace}
 	}
-	return readDeepSeekCompletion(body, usage, d.key)
+	var protocol modelProtocol = chatCompletions{}
+	if d.route != nil {
+		protocol = d.route.protocol
+	}
+	return protocol.decode(body, usage, d.key)
 }
 
 type firstModelBodyRead struct {
