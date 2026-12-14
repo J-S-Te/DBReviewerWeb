@@ -29,7 +29,12 @@ class ReuseTest(unittest.TestCase):
         参数：无，使用三种 GitHub API 响应夹具。
         返回值：无，身份、源码树、范围或成功状态处理错误时失败。
         """
+        selected = "plan-" + "a" * 64
+        other = "plan-" + "b" * 64
         cases = [
+            (MERGE, "main", 10, TREE, selected, "success", "success", selected, 71),
+            (MERGE, "main", 10, TREE, other, "success", "success", selected, None),
+            (MERGE, "main", 10, TREE, selected, "success", "success", "full", None),
             (MERGE, "main", 10, TREE, "full", "success", "success", "full", 71),
             (MERGE, "main", 10, TREE, "none", "success", "success", "none", 71),
             (MERGE, "main", 10, TREE, "full", "success", "success", "none", 71),
