@@ -6,6 +6,7 @@ import { api, ApiError, attachmentURL, errorText, isAbort, params } from '../lib
 import { filingAuditScopeLabels, filingRuleExecutionLabels as ruleExecutionLabels } from '../lib/domain'
 import { canReuseCompletedAudit } from '../lib/filingReviewExport'
 import { filingReviewRuleId, issueReviewCitations } from '../lib/filingReviewEvidence'
+import { precheckAdviceText } from '../lib/precheckAdvice'
 import { precheckGapReview } from '../lib/precheckFocus'
 import type { FilingAuditIssue, FilingRuleEvidence, Precheck, PrecheckTraceStage } from '../lib/domain'
 import {
@@ -82,6 +83,7 @@ const totalDuration = computed(() => latest.value?.elapsed_ms ?? precheckTotalDu
 const ruleCounts = computed(() => latest.value?.recommendation?.ruleCounts)
 const ruleTotal = computed(() => Object.values(ruleCounts.value ?? {}).reduce((sum, count) => sum + count, 0))
 const ruleTitles = computed(() => new Map(latest.value?.coverage?.ruleExecutions?.map(rule => [rule.ruleId, rule.title])))
+const adviceText = computed(() => precheckAdviceText(latest.value?.recommendation, ruleTitles.value))
 const ruleReceipts = computed(() => {
   const coverage = latest.value?.coverage
   return (coverage?.ruleExecutions ?? []).map(rule => ({
@@ -644,7 +646,7 @@ onBeforeUnmount(() => {
           <section v-if="latest.recommendation" class="precheck-advice" aria-labelledby="precheck-advice-title">
             <h3 id="precheck-advice-title">{{ latest.checkSource === 'deepseek' ? 'AI 审核结论' : '预审结论' }}</h3>
             <strong>{{ adviceTitles[latest.recommendation.action] }}</strong>
-            <p v-if="latest.recommendation.summary">{{ latest.recommendation.summary }}</p>
+            <p v-if="adviceText">{{ adviceText }}</p>
             <p v-else-if="latest.recommendation.action === 'pass'">必传材料齐全，适用的审核项均通过。</p>
             <p v-if="latest.completedWithGaps" class="precheck-progress-count">
               带缺口完成<template v-if="gapSummary.length">：{{ gapSummary.join('、') }}</template>
