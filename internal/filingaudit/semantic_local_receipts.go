@@ -67,6 +67,13 @@ func localSemanticReceipt(spec checkpointRegistration, object semanticObject) (s
 			refs = []Evidence{ref}
 		}
 	case "report_commission_date":
+		// 先按原始精度消歧，不能先丢掉月份再把剩下的日期视为唯一。
+		date, ref := uniqueSemanticCoreValue(doc, coreCommissionDates(doc), crossComparableDate)
+		if dateValue(date) != "" {
+			refs = []Evidence{ref}
+			message = "已核对报告实填投入运行日期"
+			break
+		}
 		if len(object.documents) != 2 || object.documents[0].Kind != form {
 			return semanticReceipt{}, false
 		}

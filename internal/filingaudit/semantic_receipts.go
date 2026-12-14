@@ -311,12 +311,7 @@ func readSemanticFact(raw json.RawMessage, spec checkpointRegistration, job sema
 	}
 	ref := src.Ref
 	ref.Quote = evidenceQuote(quote)
-	// 月精度日期是有效的“填写不完整”事实，先保留给跨表裁决器输出明确说明，
-	// 不能因 typedEvidenceValue 无法归一成完整日期而退化为“未返回字段对应关系”。
-	if semanticDateCheckpoint(spec.CheckpointID) && dateValue(fact.Value) == "" &&
-		semanticMonthOnlyDate.MatchString(fact.Value) {
-		return value{fact.Value, ref}, true
-	}
+	// 月份也必须匹配真实字段角色，建设月不能替代投运或定级日期。
 	if !semanticFactRole(spec.CheckpointID, fact.Value, ref, src, job.compact) {
 		return value{}, false
 	}
@@ -403,6 +398,14 @@ func semanticFactRole(field, raw string, ref Evidence, src preparedSource, useSi
 	}
 	normalized := normalize(raw)
 	return normalized != "" && slices.ContainsFunc(candidates, func(candidate value) bool {
+		if semanticDateCheckpoint(field) {
+			// 一个段落可含多个日期，要求引文与相应角色的原句重叠。
+			a, b := comparable(candidate.source.Quote), comparable(ref.Quote)
+			if candidate.source.Location != ref.Location || a == "" || b == "" ||
+				!strings.Contains(a, b) && !strings.Contains(b, a) {
+				return false
+			}
+		}
 		return candidate.source.materialKey() == ref.materialKey() &&
 			(candidate.source.Location == ref.Location || strings.Contains(comparable(ref.Quote), comparable(candidate.text))) &&
 			normalize(candidate.text) == normalized
