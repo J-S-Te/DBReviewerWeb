@@ -25,6 +25,7 @@ var topologyDeviceNameBefore = regexp.MustCompile(`(?:部署(?:了|有)?|配置(
 	`图中|图上|图示|` +
 	`和|与|及|网段|机房|区|` + topologyCountValue + `)\s*$`)
 var topologyDeviceNameAfter = regexp.MustCompile(`^\s*(?:和|与|及|通过|连接|接入|位于|` +
+	`(?:并且?|同时)(?:收集|采集|记录|负责|进行|提供|实现|接入|连接|部署|配置|用于|监控|管理|承担)|` +
 	`部署[于在]|进行|提供|用于|作为|互通|互联|负责|等(?:设备|组件|节点|应用|系统)?(?:$|[\p{P}\s])|` +
 	topologyCountValue + `)`)
 var topologyDeviceNameOrdinal = regexp.MustCompile(`^\s*(?:第?[0-9]+|\(\s*[0-9]+\s*\))`)

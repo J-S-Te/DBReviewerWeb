@@ -61,13 +61,14 @@ func bindBatchReports(objects []filingBatchObject, identities []filingInventoryO
 		id := filingInventoryReportObject(doc)
 		index := inventoryObjectIndex(identities, id)
 		if index < 0 || len(id.evidence) == 0 ||
+			objects[index].primary.doc != nil && !semanticUnitsCompatible(*objects[index].primary.doc, doc) ||
 			!separateMaterialSources(objects[index].primary.ref, id.evidence[0]) {
 			continue
 		}
 		objects[index].reports = append(objects[index].reports, doc)
 	}
 	// 单对象兜底：表二唯一、报告唯一且单位一致时，允许核心名称达到 2-Gram 门槛。
-	if len(objects) == 1 && len(objects[0].reports) == 0 && objects[0].primary.doc != nil {
+	if len(objects) == 1 && len(seen) == 1 && len(objects[0].reports) == 0 && objects[0].primary.doc != nil {
 		for _, doc := range docs {
 			if doc.Kind != report || doc.UnreadableReason != "" {
 				continue

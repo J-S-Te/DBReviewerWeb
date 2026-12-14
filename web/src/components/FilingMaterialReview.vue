@@ -1488,6 +1488,14 @@ onBeforeUnmount(() => {
         :publication="allPublication" :disabled="correctionDisabled" :can-prepare="Boolean(canPrepareCorrection)"
         @prepare="emit('prepareCorrection', $event)" />
     </div>
+    <details v-if="coverage?.conclusionDiff?.unverified?.length" class="material-review-update">
+      <summary>同版上批事项 · 本次未核验 {{ coverage.conclusionDiff.unverified.length }} 项</summary>
+      <ul>
+        <li v-for="(item, index) in coverage.conclusionDiff.unverified" :key="index">
+          {{ item.title }} · {{ item.reason }}
+        </li>
+      </ul>
+    </details>
     <div ref="workspace" class="review-workspace" @scroll.capture="queueHighlights">
       <FilingReviewDocument :key="`${path}:${revision}:${previewRefresh}`" :path="path" :attachments="attachments"
         :attachment="activeAttachment" :target="target" :linked-anchors="linkedAnchors"
@@ -1752,6 +1760,9 @@ onBeforeUnmount(() => {
 .review-material-update p { margin: 0; }
 .legacy-identity-review { margin-block-end: .65rem; overflow-wrap: anywhere; }
 .legacy-identity-review summary { cursor: pointer; }
+.material-review-update { margin-block: .35rem; font-size: .85rem; }
+.material-review-update summary { cursor: pointer; }
+.material-review-update ul { max-height: 20dvh; overflow: auto; margin-block: .35rem; }
 .review-correction-tools { display: grid; gap: .55rem; margin-block-end: .85rem; }
 .review-workspace { position: relative; display: grid; align-items: start; gap: 1.35rem; }
 .review-comments { min-width: 0; align-self: start; border: 1px solid var(--review-border); border-radius: 14px;

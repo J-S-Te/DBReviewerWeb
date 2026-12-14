@@ -21,8 +21,8 @@ var unitIndustrySelection = unitSelectionField{"13", []string{"行业类别", "�
 	"filing_industry_selection", "industry_category", "表一 13 行业类别"}
 
 var unitSelectionMark = regexp.MustCompile(`[☑☒✓✔√□☐]`)
-var unitTypeOption = regexp.MustCompile(`^([☑☒✓✔√□☐])\s*([1-49１-４９])\s*(党委机关|政府机关|事业单位|企业|其他)`)
-var unitIndustryOption = regexp.MustCompile(`^([☑☒✓✔√□☐])\s*([0-9０-９]{2,3})\s*([\p{Han}A-Za-z（）()·]+)`)
+var unitTypeOption = regexp.MustCompile(`^(` + filingOptionMark + `?)\s*([1-49１-４９])\s*(党委机关|政府机关|事业单位|企业|其他)`)
+var unitIndustryOption = regexp.MustCompile(`^(` + filingOptionMark + `?)\s*([0-9０-９]{2,3})\s*([\p{Han}A-Za-z（）()·]+)`)
 
 type unitSelectionRow struct {
 	field      unitSelectionField
@@ -63,6 +63,14 @@ func unitSelectionSubcheck(doc Document, row unitSelectionRow) AuditSubcheck {
 	if row.complete && len(row.marks) > 0 {
 		outcome.Notes = []string{fmt.Sprintf("%s已核对完整选项，实际勾选%d项", row.field.title, len(row.marks))}
 	} else {
+		if len(row.marks) == 0 && row.heading != "" {
+			for _, line := range doc.Lines {
+				if line.Location == row.heading {
+					outcome.addEvidence(filingLineEvidence(doc, line, line.Text))
+					break
+				}
+			}
+		}
 		outcome.Manual = []string{row.field.title + "的实际勾选无法确认，请核对完整栏位"}
 	}
 	check := plannedFieldSubcheck(doc, UnitInformationRuleID, row.field.key, title, outcome)
@@ -175,7 +183,7 @@ func parseUnitSelectionOptions(doc Document, field unitSelectionField, lines []L
 			other := strings.HasPrefix(match[3], "其他") &&
 				(field.ordinal == "12" && comparable(match[2]) == "9" ||
 					field.ordinal == "13" && strings.TrimLeft(comparable(match[2]), "0") == "99")
-			if match[1] != "□" && match[1] != "☐" {
+			if strings.ContainsAny(match[1], "☑☒✓✔√") {
 				quote := match[0]
 				if other {
 					quote = strings.TrimSuffix(quote, match[3]) + "其他"

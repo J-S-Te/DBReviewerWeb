@@ -122,6 +122,9 @@ func semanticCrossSectionSource(spec checkpointRegistration, src preparedSource)
 	case "service_impact_subject":
 		return (meta.SectionCode == "R11" || meta.SectionCode == "R12") && semanticImpactStatement(text)
 	case "report_data_system_scope":
+		if meta.SectionCode == "R04" && slices.ContainsFunc(countedDataLists(text), systemDataList) {
+			return true
+		}
 		return (meta.SectionCode == "R04" || meta.SectionCode == "R01" || meta.SectionCode == "R05") &&
 			containsOne(text, []string{"本系统", "该系统", "业务数据", "承载的数据"}) &&
 			containsOne(text, []string{"承载", "处理", "归属", "产生", "数据包括", "数据包含", "数据流转"})

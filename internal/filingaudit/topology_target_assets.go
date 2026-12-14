@@ -155,7 +155,8 @@ func targetAssetIdentity(asset topologyVisionAsset, text, quote string) (string,
 	}
 	id := strings.TrimSpace(asset.DeviceID)
 	if topologyAssetIdentifier.MatchString(strings.ToLower(id)) && len([]rune(id)) <= 40 &&
-		containsTopologyAssetSubject(asset.DiagramQuote, id) && containsTopologyAssetSubject(quote, id) {
+		containsTopologyAssetSubject(asset.DiagramQuote, id) && containsTopologyAssetSubject(quote, id) &&
+		positiveDeviceQuote(text, quote, id) {
 		return id, true
 	}
 	if !targetAssetNamesMatch(diagramName, reportName) {
@@ -163,10 +164,32 @@ func targetAssetIdentity(asset topologyVisionAsset, text, quote string) (string,
 	}
 	_, quoted := topologyExactLabelQuote(quote, reportName)
 	_, complete := topologyExactLabelQuote(text, reportName)
-	if !quoted || !complete {
+	if !quoted || !complete || !positiveDeviceQuote(text, quote, reportName) {
 		return "", false
 	}
 	return reportName, false
+}
+
+var negativeDeployment = []string{"未部署", "不部署", "未配置", "不配置", "未设置", "不设置", "不涉及", "未安装", "未启用", "计划部署", "拟部署"}
+
+// positiveDeviceQuote 用途 回到短引文所在分句，核对已匹配的编号或名称是否被否定。
+// 参数 text 为完整段落，quote 为回查过的连续引文，label 是被审设备名。
+// 返回值 有同一处真实部署依据且不存在含混的否定指代时为真。
+func positiveDeviceQuote(text, quote, label string) bool {
+	positive := false
+	for _, clause := range topologyQuantityClauses(text) {
+		if !strings.Contains(quote, clause) && !strings.Contains(clause, quote) {
+			continue
+		}
+		if !containsTopologyAssetSubject(clause, label) {
+			continue
+		}
+		if containsOne(clause, negativeDeployment) {
+			return false
+		}
+		positive = true
+	}
+	return positive
 }
 
 // targetAliasReport 用途 在视觉省略设备出处时，从同报告 R02 按完整字面、同义名的顺序定位。
@@ -186,7 +209,7 @@ func targetAliasReport(job targetVisionJob, label string) (Evidence, bool) {
 			continue
 		}
 		for _, clause := range topologyQuantityClauses(source.Prompt.Text) {
-			if containsOne(clause, []string{"未部署", "不部署", "未配置", "不配置", "未设置", "不设置", "不涉及"}) {
+			if containsOne(clause, negativeDeployment) {
 				continue
 			}
 			quote, found := topologyLabelQuote(clause, label)

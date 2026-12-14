@@ -13,6 +13,7 @@ import (
 const materialComparisonPath = "/api/v1/filings/{id}/prechecks/{jobId}/material-comparison"
 
 type materialComparison struct {
+	UnverifiedIDs    []string            `json:"unverifiedIds,omitempty"`
 	PreviousRevision int64               `json:"previousRevision,omitempty"`
 	Fixed            []filingaudit.Issue `json:"fixed"`
 	Open             []filingaudit.Issue `json:"open"`
@@ -101,10 +102,16 @@ func compareMaterialVersions(old, current []filingaudit.Issue, coverage *filinga
 		if matched[i] || issue.Status != "confirmed" && issue.Status != "pending" {
 			continue
 		}
-		if materialComparisonSettled(issue, coverage) {
+		key := issue.CheckKey
+		if key == "" {
+			key = issue.Field
+		}
+		if coverage.CheckpointVerified(issue.RuleID, key, issue.Evidence, false) {
 			result.Fixed = append(result.Fixed, issue)
 		} else {
+			// 保留旧客户端的未结清集合，新客户端按标识单列未核验事项。
 			result.Open = append(result.Open, issue)
+			result.UnverifiedIDs = append(result.UnverifiedIDs, issue.ID)
 		}
 	}
 	return result
@@ -127,32 +134,4 @@ func materialComparisonKey(issue filingaudit.Issue) string {
 		}
 	}
 	return filingaudit.IssueStableKey(issue)
-}
-
-// materialComparisonSettled 用途 核实旧事项所在检查点已在当前版本得到唯一有效裁决。
-// 参数 issue、coverage 为旧问题及新版本回执。
-// 返回值 同一职责不存在其他未核或同名对象歧义时为真。
-func materialComparisonSettled(issue filingaudit.Issue, coverage *filingaudit.Coverage) bool {
-	if coverage == nil {
-		return false
-	}
-	key := issue.CheckKey
-	if key == "" {
-		key = issue.Field
-	}
-	if key == "" {
-		return false
-	}
-	count := 0
-	for _, item := range coverage.Subchecks {
-		if item.RuleID == issue.RuleID && item.Key == key {
-			if item.Status != "checked" && item.Status != "not_applicable" {
-				return false
-			}
-			count++
-		}
-	}
-	return count == 1 && !slices.ContainsFunc(coverage.Gaps, func(gap filingaudit.CoverageGap) bool {
-		return gap.SubcheckRuleID == issue.RuleID && (gap.SubcheckKey == "" || gap.SubcheckKey == key)
-	})
 }

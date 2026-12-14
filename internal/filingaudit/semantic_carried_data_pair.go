@@ -15,48 +15,122 @@ var contraryCarriedData = regexp.MustCompile(
 	`(?:与|同)(?:其他|其它)系统(?:存在|开展|发生|进行)数据(?:流转|交换)|(?:均为|均属于|均划分为)(?:重要数据|核心数据)`)
 var carriedDataQualifier = regexp.MustCompile(`[（(][^（）()]*[）)]`)
 
-// matchingCarriedDataDeclaration 用途 比对可明确对应的表六与 R04 的实填数据。
+// countedDataLists 用途 复用清单张数口径，定位名称与声明数量相符的连续原句。
+// 参数 text 为报告正文，可能包含多条分级和存储说明。
+// 返回值 可逐字回引的名单语句，排除开放清单及数量不符的陈述。
+func countedDataLists(text string) []string {
+	var lists []string
+	for _, raw := range strings.Split(text, "。") {
+		raw = strings.TrimSpace(raw)
+		m := filingDataCount.FindStringSubmatch(raw)
+		if m == nil || m[1]+m[3] == "" || m[4] == "" || filingDataOpenScope.MatchString(raw) || nonActualProtectionText.MatchString(raw) {
+			continue
+		}
+		count, ok := topologyPrintedCount(comparable(m[2]))
+		if ok && count > 0 && len(carriedDataNames(m[4])) == count {
+			lists = append(lists, raw)
+		}
+	}
+	return lists
+}
+
+// matchingCarriedDataDeclaration 用途 逐张比对同对象表六具名清单与报告中的逐项或集体声明。
 // 参数 filing、doc 为经同对象配对的备案表和定级报告。
-// 返回值 数据名称、级别及无对外交互声明均可核验时的双侧证据，其他独立职责继续核验。
+// 返回值 具名数据、分级及无对外交互均已证实的双侧证据；多张还要求同一实际存储地。
 func matchingCarriedDataDeclaration(filing, doc Document) []Evidence {
 	groups := filingSubcheckTables(filing, 6)
-	if len(groups) != 1 {
-		return nil
-	}
-	name := carriedDataNameInput(filing, groups[0])
-	grade := branchFieldInput(filing, groups[0].rows, "拟定数据级别|数据级别")
-	interaction := branchFieldInput(filing, groups[0].rows, "与其他数据处理者的交互情况|与其他数据处理者交互情况")
-	selectedGrade := branchSelectedOptions(grade.text, "一般数据|重要及以上数据")
-	selectedInteraction := markedFilingOption.FindAllString(interaction.text, -1)
-	if !name.known || !grade.known || !interaction.known || !slices.Equal(selectedGrade, []string{"一般数据"}) ||
-		len(selectedInteraction) != 1 {
-		return nil
-	}
-	choice, _, recognized := filingExternalInteractionParty(selectedInteraction[0])
-	if !recognized || choice != "无交互" {
-		return nil
-	}
-	names := carriedDataNames(name.text)
-	if len(names) == 0 {
-		return nil
-	}
-	refs := carriedDataReportAgreement(doc, names)
-	if len(refs) == 0 {
-		return nil
-	}
-	for _, input := range []filingBranchInput{name, grade, interaction} {
-		var found bool
-		for _, candidate := range input.evidence {
-			if ref, ok := semanticOriginalAnchor(filing, candidate); ok {
-				refs, found = append(refs, ref), true
-				break
-			}
-		}
-		if !found {
+	var names []string
+	var refs []Evidence
+	var place string
+	for _, group := range groups {
+		name := carriedDataNameInput(filing, group)
+		grade := branchFieldInput(filing, group.rows, "拟定数据级别|数据级别")
+		interaction := branchFieldInput(filing, group.rows, "与其他数据处理者的交互情况|与其他数据处理者交互情况")
+		inputs := []filingBranchInput{name, grade, interaction}
+		entries := carriedDataNames(name.text)
+		if len(entries) == 0 || !generalAndInternal(grade.text, interaction.text) {
 			return nil
 		}
+		names = append(names, entries...)
+		storage := branchFieldInput(filing, group.rows, strings.Join(carriedPairFields[2].labels, "|"))
+		if len(groups) > 1 || storage.target.Location != "" {
+			actual := carriedStorageName(storage.text)
+			if actual == "" || place != "" && place != actual {
+				return nil
+			}
+			place = actual
+			inputs = append(inputs, storage)
+		}
+		for _, input := range inputs {
+			anchor, ok := carriedInputAnchor(filing, input)
+			if !ok {
+				return nil
+			}
+			refs = append(refs, anchor)
+		}
 	}
-	return refs
+	slices.Sort(names)
+	if len(names) == 0 || len(slices.Compact(names)) != len(names) {
+		return nil
+	}
+	reportRefs := carriedDataReportAgreement(doc, names, place)
+	if len(reportRefs) == 0 {
+		return nil
+	}
+	return append(reportRefs, refs...)
+}
+
+// generalAndInternal 用途 确认当前值格只选一般数据和无交互。
+// 参数 grade、interaction 为同张表六的级别与对外交互原文。
+// 返回值 两项均有明确且唯一的选择时为真。
+func generalAndInternal(grade, interaction string) bool {
+	selected := markedFilingOption.FindAllString(interaction, -1)
+	if len(selected) != 1 {
+		return false
+	}
+	choice, _, ok := filingExternalInteractionParty(selected[0])
+	return ok && choice == "无交互" && slices.Equal(branchSelectedOptions(grade, "一般数据|重要及以上数据"), []string{"一般数据"})
+}
+
+// carriedInputAnchor 用途 只回引实际勾选的值段，不把同格首行未选项当证据。
+// 参数 filing 为备案表，input 为同一格的全部可见段落。
+// 返回值 实填值的物理来源和定位状态。
+func carriedInputAnchor(filing Document, input filingBranchInput) (Evidence, bool) {
+	if input.known {
+		marked := filingBranchBox.MatchString(input.text)
+		for _, candidate := range input.evidence {
+			if marked && !strings.ContainsAny(candidate.Quote, "√✓✔☒☑") {
+				continue
+			}
+			if ref, ok := semanticOriginalAnchor(filing, candidate); ok {
+				return ref, true
+			}
+		}
+	}
+	return Evidence{}, false
+}
+
+var storageSelection = regexp.MustCompile(`^[☑☒✓✔√]\s*[0-9０-９]*\s*非云计算平台[：:]\s*(.+)$`)
+
+// carriedStorageName 用途 读取表六明确勾选地点，保留平台类型差异。
+// 参数 text 为存储位置物理格原文。
+// 返回值 可与报告直接比对的地点全称，选项不明确时为空。
+func carriedStorageName(text string) string {
+	if strings.ContainsAny(text, "√✓✔☒☑") {
+		options := markedFilingOption.FindAllString(text, -1)
+		if len(options) != 1 {
+			return ""
+		}
+		match := storageSelection.FindStringSubmatch(options[0])
+		if match == nil {
+			return ""
+		}
+		text = match[1]
+	}
+	if !reportStoragePlace.MatchString(text) || strings.ContainsAny(text, "□☐") {
+		return ""
+	}
+	return comparable(text)
 }
 
 // carriedDataNameInput 用途 读取同一物理行中数据名称之后、数据级别之前的实际格。
@@ -77,11 +151,34 @@ func carriedDataNameInput(filing Document, group filingSubcheckRows) filingBranc
 	return answer
 }
 
-// carriedDataReportAgreement 用途 从 R04 的实填段落确认对应名单、集体分级及明确无对外流转。
-// 参数 doc、names 为定级报告和备案表实填名单。
-// 返回值 三个事实的原文出处，找不到唯一整组名单及级别时返回空。
-func carriedDataReportAgreement(doc Document, names []string) []Evidence {
-	var refs [3]Evidence
+var internalDataOnly = regexp.MustCompile(`^(?:全部数据|所有数据|上述数据|本系统数据|数据)?(?:均)?(?:不向外部(?:传输|共享|提供)|无对外(?:交互|交换|流转)|不对外(?:传输|共享|提供))$`)
+
+var groupedStorage = regexp.MustCompile(`^([0-9０-９零〇一二两三四五六七八九十]+)类数据均`)
+
+// collectiveStorage 用途 确认共同地点声明覆盖全部数据，不能用单类存储位置核销其余类。
+// 参数 clause 为存储原句，total 为实际数据类别数。
+// 返回值 明确指向全量集合或声明件数相同时为真。
+func collectiveStorage(clause string, total int) bool {
+	if m := groupedStorage.FindStringSubmatch(clause); m != nil {
+		count, ok := topologyPrintedCount(comparable(m[1]))
+		return ok && count == total
+	}
+	return strings.HasPrefix(clause, "全部数据") || strings.HasPrefix(clause, "所有数据") ||
+		strings.HasPrefix(clause, "上述数据均") || strings.HasPrefix(clause, "以上数据均")
+}
+
+type carriedAgreement struct {
+	names, grades            []string
+	place                    string
+	listed, internal, stored bool
+	refs                     []Evidence
+}
+
+// carriedDataReportAgreement 用途 核对 R04 实填名单、每项分级、对外交互及共同存储地点。
+// 参数 doc 为同对象报告，names 为排序后的实填全称，place 为需要比对的共同地点。
+// 返回值 全部事实均有原件支持时返回引文，部分覆盖或有反证时为空。
+func carriedDataReportAgreement(doc Document, names []string, place string) []Evidence {
+	a := carriedAgreement{names: names, place: place, stored: place == ""}
 	for i, section := range semanticSectionCodes(doc) {
 		line := doc.Lines[i]
 		if section != "R04" || nonActualProtectionText.MatchString(line.Text) {
@@ -90,28 +187,94 @@ func carriedDataReportAgreement(doc Document, names []string) []Evidence {
 		if contraryCarriedData.MatchString(line.Text) {
 			return nil
 		}
-		for slot, expression := range []*regexp.Regexp{carriedDataNameList, carriedDataGeneralList, mergedReportFacts["report_data_exchange"]} {
-			for _, match := range expression.FindAllStringSubmatch(line.Text, -1) {
-				if slot < 2 {
-					scope := match[1]
-					if _, after, found := strings.Cut(scope, "其中"); found {
-						scope = after
-					}
-					if !slices.Equal(names, carriedDataNames(scope)) {
-						return nil
-					}
-				}
-				quote := evidenceQuote(maskPersonalData(match[0]))
-				if ref, ok := semanticOriginalAnchor(doc, doc.evidenceAt(line.Location, quote)); ok {
-					refs[slot] = ref
-				}
+		for _, raw := range strings.FieldsFunc(line.Text, func(r rune) bool { return strings.ContainsRune("。；;\n", r) }) {
+			if !a.readStatement(doc, line, strings.TrimSpace(raw)) {
+				return nil
 			}
 		}
 	}
-	if slices.ContainsFunc(refs[:], func(ref Evidence) bool { return ref.Quote == "" }) {
+	slices.Sort(a.grades)
+	if !a.listed || !a.internal || !a.stored || !slices.Equal(names, slices.Compact(a.grades)) {
 		return nil
 	}
-	return refs[:]
+	return a.refs
+}
+
+// readStatement 用途 先核对完整列举句，再按短句核对逐类分级、共同地点及流转。
+// 参数 doc、line、text 为报告、物理段和当前句。
+// 返回值 发现相反声明、清单不等或所用证据无法定位时为假。
+func (a *carriedAgreement) readStatement(doc Document, line Line, text string) bool {
+	if text == "" {
+		return true
+	}
+	if m := carriedDataNameList.FindStringSubmatch(text); m != nil {
+		if !slices.Equal(a.names, carriedDataNames(m[1])) {
+			return false
+		}
+		a.listed = true
+	} else if m := filingDataCount.FindStringSubmatch(text); m != nil && m[1]+m[3] != "" {
+		if len(countedDataLists(text)) != 1 || !slices.Equal(a.names, carriedDataNames(m[4])) {
+			return false
+		}
+		a.listed = true
+	} else if m := carriedDataGeneralList.FindStringSubmatch(text); m != nil && m[0] == text {
+		if !slices.Equal(a.names, carriedDataNames(strings.TrimPrefix(m[1], "其中"))) {
+			return false
+		}
+		a.grades = append(a.grades, a.names...)
+	} else if mergedReportFacts["report_data_exchange"].FindString(text) == text {
+		a.internal = true
+	} else {
+		for _, clause := range auditFactClauses(text) {
+			if !a.readClause(doc, line, clause) {
+				return false
+			}
+		}
+		return true
+	}
+	return a.addQuote(doc, line, text)
+}
+
+// readClause 用途 识别当前短句所声明的字段，拒绝以部分数据的专属地点代表全量。
+// 参数 doc、line、clause 为报告、物理段和连续原句。
+// 返回值 声明不冲突且已取证，或该短句与待核事实无关时为真。
+func (a *carriedAgreement) readClause(doc Document, line Line, clause string) bool {
+	switch {
+	case internalDataOnly.MatchString(clause):
+		a.internal = true
+	case namedBusinessDataGrade.MatchString(clause):
+		m := namedBusinessDataGrade.FindStringSubmatch(clause)
+		if m[2] != "一般" || nonCurrentBusinessDataGrade.MatchString(clause) {
+			return false
+		}
+		a.grades = append(a.grades, comparable(m[1]))
+	case a.place != "" && reportStorageClause(clause) != "":
+		if len(a.names) > 1 && !collectiveStorage(clause, len(a.names)) {
+			return false
+		}
+		match := reportActualStorage.FindStringSubmatch(clause)
+		if match == nil || comparable(strings.TrimSuffix(match[1], "的数据库")) != a.place {
+			return false
+		}
+		a.stored = true
+	case containsOne(clause, []string{"对接", "交换", "交互", "流转", "传输", "共享", "对外提供", "上报", "推送", "重要数据", "核心数据"}):
+		return false
+	default:
+		return true
+	}
+	return a.addQuote(doc, line, clause)
+}
+
+// addQuote 用途 将核对过的声明绑定到同一原件物理段。
+// 参数 doc、line、text 分别为报告、段落及用于认定的完整短句。
+// 返回值 只有能完整回查的原件声明才允许自动核销。
+func (a *carriedAgreement) addQuote(doc Document, line Line, text string) bool {
+	ref, ok := carriedPairReportAnchor(doc, line, text)
+	if !ok || ref.Quote != maskPersonalData(text) {
+		return false
+	}
+	a.refs = append(a.refs, ref)
+	return true
 }
 
 // carriedDataNames 用途 比较明确列举的数据全称，忽略括号内示例和排版差异。
@@ -143,7 +306,9 @@ type carriedPairField struct {
 
 var carriedPairFields = []carriedPairField{
 	{"数据名称", []string{"数据名称", "数据类别"},
-		carriedDataNameList.MatchString},
+		func(text string) bool {
+			return carriedDataNameList.MatchString(text) || len(countedDataLists(text)) != 0
+		}},
 	{"拟定数据级别", []string{"拟定数据级别", "数据级别"},
 		func(text string) bool {
 			return containsOne(text, []string{"一般数据", "重要数据", "核心数据"})
@@ -286,6 +451,9 @@ func carriedPairReportEvidence(doc Document) ([4]Evidence, Evidence, []string) {
 func carriedPairReportPhrase(index int, field carriedPairField, text string) string {
 	switch index {
 	case 0:
+		if lists := countedDataLists(text); len(lists) > 0 {
+			return lists[0]
+		}
 		return carriedDataNameList.FindString(text)
 	case 2:
 		return reportStorageClause(text)

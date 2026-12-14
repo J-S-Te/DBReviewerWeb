@@ -75,8 +75,10 @@ func buildAuditConclusions(coverage *Coverage, issues []Issue, checks []Result, 
 	issues = suppressUnlocatedCoverage(coverage, issues, docs, objectEvidenceIndex{})
 	coverage.Quality = filterQualityPublicationFindings(coverage.Quality, coverage.Subchecks, docs, issues)
 	settled := semanticSettlements(coverage)
+	issues = resolveSummaryCopies(issues, coverage.Subchecks, docs)
 	result := make([]AuditConclusion, 0)
-	var passes []AuditConclusion
+	passes := make(map[checkedConclusionScope][]AuditConclusion)
+	byReason := make(map[string][]int)
 	anchors := newConclusionSourceIndex(docs)
 	owners := newConclusionCardOwners(docs, coverage.Subchecks)
 	scopes := conclusionPublicationScopes(coverage)
@@ -93,21 +95,24 @@ func buildAuditConclusions(coverage *Coverage, issues []Issue, checks []Result, 
 		if item.Status == "not_applicable" {
 			status = "not_applicable"
 		}
-		passes = append(passes, AuditConclusion{Domain: domain, DomainLabel: label, Title: item.Title,
+		pass := AuditConclusion{Domain: domain, DomainLabel: label, Title: item.Title,
 			Conclusion: status, Reason: reason, Evidence: anchors.bindEvidence(item.Evidence), RuleIDs: []string{item.RuleID}, CheckKey: item.Key,
-			ScopeKey: item.ScopeKey, checkpointScope: item.ScopeKey})
+			ScopeKey: item.ScopeKey, checkpointScope: item.ScopeKey}
+		key := conclusionCheckpointScope(pass)
+		if key.scope != "" && key.check != "" {
+			passes[key] = append(passes[key], pass)
+		}
 	}
 	markConflict := func(item *AuditConclusion) {
-		for _, pass := range passes {
-			if pass.Conclusion != "pass" || item.placeholder || conclusionScopesConflict(*item, pass) ||
-				len(item.Evidence) == 0 || !auditConclusionEvidenceOverlap(item.Evidence, pass.Evidence) {
-				continue
-			}
-			// 只有同一检查点才能判冲突；同一规则下的勾选、说明、数量等是不同事实。
-			scope := firstNonEmpty(item.checkpointScope, item.ScopeKey)
-			passScope := firstNonEmpty(pass.checkpointScope, pass.ScopeKey)
-			if item.CheckKey == "" || item.CheckKey != pass.CheckKey || scope == "" || scope != passScope ||
-				auditConclusionRule(*item) != auditConclusionRule(pass) {
+		if item.placeholder || item.CheckKey == "" || len(item.Evidence) == 0 {
+			return
+		}
+		key := conclusionCheckpointScope(*item)
+		key.scope = firstNonEmpty(key.scope, item.ScopeKey)
+		for _, pass := range passes[key] {
+			// 别名可以核销空占位，但不能把不同检查点直接判为冲突。
+			if pass.Conclusion != "pass" || item.CheckKey != pass.CheckKey ||
+				!auditConclusionEvidenceOverlap(item.Evidence, pass.Evidence) {
 				continue
 			}
 			item.Conclusion = "conflict"
@@ -118,6 +123,10 @@ func buildAuditConclusions(coverage *Coverage, issues []Issue, checks []Result, 
 	}
 	add := func(item AuditConclusion) {
 		switch item.CheckKey {
+		case "report_data_system_scope":
+			item.Title = "承载数据的系统范围"
+		case "report_data_storage_location":
+			item.Title = "数据实际存储位置"
 		case reportDataResponsibilityField:
 			item.Title = "数据安全管理部门及分工"
 		case filingReportDataPair:
@@ -130,11 +139,15 @@ func buildAuditConclusions(coverage *Coverage, issues []Issue, checks []Result, 
 		if item.Conclusion == "pending" && item.Blocker == "" {
 			item.Blocker = auditConclusionBlocker(item.Reason)
 		}
-		for index := range result {
+		reasonKey := auditConclusionTextKey(item.Reason)
+		for _, index := range byReason[reasonKey] {
 			prior := &result[index]
-			// 质量意见只能并入同一个事实。共用位置或一侧缺证据不代表结论相同。
+			// 同段可有多个错词，独立质量意见以已验收的具体问题区分。
+			if prior.Quality && item.Quality && len(prior.RuleIDs) == 0 && len(item.RuleIDs) == 0 &&
+				prior.ID != item.ID {
+				continue
+			}
 			if conclusionScopesConflict(*prior, item) || differentConclusionCardFacts(*prior, item) ||
-				auditConclusionTextKey(prior.Reason) != auditConclusionTextKey(item.Reason) ||
 				(prior.Domain != item.Domain && !item.Quality && !prior.Quality) {
 				continue
 			}
@@ -164,6 +177,7 @@ func buildAuditConclusions(coverage *Coverage, issues []Issue, checks []Result, 
 			}
 			return
 		}
+		byReason[reasonKey] = append(byReason[reasonKey], len(result))
 		result = append(result, item)
 	}
 	for _, issue := range issues {
@@ -283,7 +297,7 @@ func buildAuditConclusions(coverage *Coverage, issues []Issue, checks []Result, 
 			if finding.CarriedOver {
 				sources = append(sources, "历史审核")
 			}
-			item := AuditConclusion{ID: auditConclusionQualityID(finding), Domain: domain, DomainLabel: label,
+			item := AuditConclusion{ID: finding.ConclusionID(), Domain: domain, DomainLabel: label,
 				Title: title, Conclusion: conclusion, Reason: finding.Message, Evidence: anchors.bindEvidence(finding.Evidence),
 				Sources: sources, Quality: true, CarriedOver: finding.CarriedOver,
 				qualityFactConflict: finding.Type == "fact_conflict"}
@@ -417,8 +431,21 @@ func firstNonEmpty(values ...string) string {
 	return ""
 }
 
-func auditConclusionQualityID(finding QualityFinding) string {
-	sum := sha256.Sum256([]byte(finding.Category + "\x00" + finding.Message))
+// ConclusionID 用途 按物理出处和实际问题去重并绑定人工意见，避免同文案串卡。
+// 参数 无，接收者为经原件回查的质量意见。
+// 返回值 不依赖意见措辞或引文顺序的质量卡标识，旧回执缺少依据时保留文案区分。
+func (finding QualityFinding) ConclusionID() string {
+	anchors := make([]string, 0, len(finding.Evidence))
+	for _, ref := range finding.Evidence {
+		anchors = append(anchors, strings.Join([]string{ref.AttachmentID, ref.FileName, ref.ScopeID, ref.Location, ref.Quote}, "\x00"))
+	}
+	slices.Sort(anchors)
+	parts := []string{finding.Category, finding.Type, finding.Wrong, finding.Correct, finding.Alternative}
+	if len(anchors) == 0 || !materialQualityKind(finding.Type) && finding.Type != "typo" {
+		parts = append(parts, finding.Message)
+	}
+	parts = append(parts, slices.Compact(anchors)...)
+	sum := sha256.Sum256([]byte(strings.Join(parts, "\x01")))
 	return "quality:" + hex.EncodeToString(sum[:8])
 }
 
@@ -935,7 +962,7 @@ func canonicalConclusionFingerprint(item AuditConclusion) string {
 	key := object + "\x00" + strings.Join(locations, "\x01") + "\x00" +
 		conclusionConflictDomain(item) + "\x00" + canonicalConclusionCheckKey(item)
 	if item.Quality && item.CheckKey == "" && len(item.RuleIDs) == 0 {
-		key += "\x00" + auditConclusionTextKey(item.Reason)
+		key += "\x00" + firstNonEmpty(item.ID, auditConclusionTextKey(item.Reason))
 	}
 	return key
 }

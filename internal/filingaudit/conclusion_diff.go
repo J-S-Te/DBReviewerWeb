@@ -15,6 +15,7 @@ type ConclusionRecall struct {
 
 // ConclusionDiff 汇总本次与上一批次的统一结论变化。
 type ConclusionDiff struct {
+	Unverified      []AuditConclusion           `json:"unverified,omitempty"`
 	New             int                         `json:"new"`
 	Changed         int                         `json:"changed"`
 	Existing        int                         `json:"existing"`
@@ -31,7 +32,78 @@ type ConclusionDiff struct {
 	RecallRate      float64                     `json:"recallRate"`
 }
 
-// CompareAuditConclusions 用途 将本次统一结论与上一批次对照，标记新增、变化、仍存在和已修复。
+// ComparePreviousConclusions 用途 发布同版本差异，将消失但未获同范围通过回执的问题单列。
+// 参数 previous 为上一成功批次的结论。
+// 返回值 无，写回当前批次的结论变化与两组历史事项。
+func (c *Coverage) ComparePreviousConclusions(previous []AuditConclusion) {
+	current, missing, diff := CompareAuditConclusions(c.Conclusions, previous)
+	c.Conclusions = current
+	c.FixedConclusions = nil
+	for _, item := range missing {
+		if c.CheckpointVerified(auditConclusionRule(item), item.CheckKey, item.Evidence, true) {
+			c.FixedConclusions = append(c.FixedConclusions, item)
+		} else {
+			item.Change = ""
+			diff.Unverified = append(diff.Unverified, item)
+		}
+	}
+	diff.Fixed = len(c.FixedConclusions)
+	c.ConclusionDiff = &diff
+}
+
+// CheckpointVerified 用途 在重审和材料补正中共用同一范围的结清条件。
+// 参数 rule、key 是原规则与检查点，prior 为旧出处，sameRevision 表示附件身份是否保持不变。
+// 返回值 唯一通过且没有对应缺口时为真。不同版本只允许相同文件名与子范围接续。
+func (c *Coverage) CheckpointVerified(rule, key string, prior []Evidence, sameRevision bool) bool {
+	if c == nil || rule == "" || key == "" {
+		return false
+	}
+	var matched *AuditSubcheck
+	for i := range c.Subchecks {
+		check := &c.Subchecks[i]
+		if check.RuleID != rule || check.Key != key {
+			continue
+		}
+		if len(prior) != 0 && !sameDiffMaterial(prior, check.Evidence, sameRevision) {
+			continue
+		}
+		// 仅旧版补正允许无范围的唯一回执接续无出处事项。
+		if len(prior) == 0 && (sameRevision || len(check.Evidence) != 0 || check.ScopeKey != "") {
+			return false
+		}
+		if matched != nil || check.Status != "checked" || check.partial {
+			return false
+		}
+		matched = check
+	}
+	return matched != nil && !slices.ContainsFunc(c.Gaps, func(gap CoverageGap) bool {
+		return gap.SubcheckRuleID == rule && (gap.SubcheckKey == "" || gap.SubcheckKey == key) &&
+			(gap.SubcheckScopeKey == "" || matched.ScopeKey == "" || gap.SubcheckScopeKey == matched.ScopeKey)
+	})
+}
+
+// sameDiffMaterial 用途 对齐旧问题的全部原件范围，防止一份共享材料掩盖另一侧对象变化。
+// 参数 prior、current 是先后两批证据，sameRevision 表示是否还要匹配原附件 ID。
+// 返回值 旧证据的每个文件和子范围均有对应时为真。
+func sameDiffMaterial(prior, current []Evidence, sameRevision bool) bool {
+	for _, left := range prior {
+		if !slices.ContainsFunc(current, func(right Evidence) bool {
+			if left.ScopeID != right.ScopeID {
+				return false
+			}
+			if !sameRevision {
+				return left.FileName != "" && left.FileName == right.FileName
+			}
+			return left.AttachmentID != "" && left.AttachmentID == right.AttachmentID &&
+				(left.FileName == "" || right.FileName == "" || left.FileName == right.FileName)
+		}) {
+			return false
+		}
+	}
+	return true
+}
+
+// CompareAuditConclusions 用途 计算原始集合差异，保留旧接口的消失项统计。正式发布须用 ComparePreviousConclusions。
 // 参数 current、previous 为本次和上一批次结论。
 // 返回值 更新后的本次结论、已修复结论及汇总。
 func CompareAuditConclusions(current, previous []AuditConclusion) ([]AuditConclusion, []AuditConclusion, ConclusionDiff) {
@@ -198,6 +270,13 @@ func conclusionDiffSheetNumber(item AuditConclusion) int {
 // 参数 current、previous 为本次和上次的可单独核对事实。
 // 返回值 可匹配时为优先分，不同张的表六问题不得通过同文案匹配。
 func auditConclusionMatchScore(current, previous AuditConclusion) int {
+	if current.CheckKey != "" && previous.CheckKey != "" && current.CheckKey != previous.CheckKey {
+		return 0
+	}
+	if len(current.Evidence) > 0 && len(previous.Evidence) > 0 &&
+		!sameDiffMaterial(previous.Evidence, current.Evidence, true) {
+		return 0
+	}
 	sameScope := current.ScopeKey != "" && current.ScopeKey == previous.ScopeKey
 	left, right := conclusionDiffSheetNumber(current), conclusionDiffSheetNumber(previous)
 	if left > 0 && right > 0 &&

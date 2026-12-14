@@ -61,10 +61,10 @@ func FilingPDFText(ctx context.Context, file io.ReadSeeker) ([]string, error) {
 	return text, nil
 }
 
-// FilingPDFImages 渲染首尾页和相邻的签章页，保留可复查的物理页码。
-// 参数 ctx、file 为限定执行上下文和可重复读的有效 PDF 材料。
-// 返回值 能在资源边界内生成的原件页面图像。
-func FilingPDFImages(ctx context.Context, file io.ReadSeeker) []filingaudit.Image {
+// FilingPDFImages 用途 渲染指定签章页，无法定位署名时取报告末尾两页。
+// 参数 ctx 是任务上下文，file 是可重复读取的 PDF，target 是可选的签章页。
+// 返回值 成功渲染的候选页，避免将多页报告的封面当作落款。
+func FilingPDFImages(ctx context.Context, file io.ReadSeeker, target ...int) []filingaudit.Image {
 	metadata, err := runPDFTool(ctx, "pdfinfo", file, 64<<10, errPDFUnavailable, "-")
 	if err != nil {
 		return nil
@@ -74,20 +74,18 @@ func FilingPDFImages(ctx context.Context, file io.ReadSeeker) []filingaudit.Imag
 		return nil
 	}
 	pages := []int{last}
-	if last > 1 {
-		pages = append(pages, 1)
-	}
-	if last > 2 {
+	if len(target) > 0 && target[0] > 0 {
+		if target[0] > last {
+			return nil
+		}
+		pages[0] = target[0]
+	} else if last > 2 {
 		pages = append(pages, last-1)
 	}
 	images := make([]filingaudit.Image, 0, len(pages))
 	for _, page := range pages {
-		n := strconv.Itoa(page)
-		data, err := runPDFTool(ctx, "pdftoppm", file, 2<<20, errPDFUnavailable,
-			"-jpeg", "-f", n, "-l", n, "-singlefile", "-scale-to", "1600", "-")
-		if err == nil && bytes.HasPrefix(data, []byte{0xff, 0xd8, 0xff}) {
-			images = append(images, filingaudit.Image{Location: "第 " + n + " 页",
-				MIME: "image/jpeg", Data: data})
+		if picture, ok := FilingPDFPageImage(ctx, file, page); ok {
+			images = append(images, picture)
 		}
 	}
 	return images

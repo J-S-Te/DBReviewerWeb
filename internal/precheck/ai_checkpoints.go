@@ -23,6 +23,7 @@ type checkpointedAssessor interface {
 }
 
 type aiExecution struct {
+	previous                  *filingaudit.Coverage
 	service                   *Service
 	job, filing, claim        string
 	revision, policy          int64

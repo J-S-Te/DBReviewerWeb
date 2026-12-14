@@ -382,10 +382,16 @@ func semanticFactRole(field, raw string, ref Evidence, src preparedSource, useSi
 		return (unit == "" || unitComparisonNameKey(raw) != unit) && reportDataRoleQuoted(raw, ref.Quote)
 	case "report_data_storage_location":
 		if src.Prompt.Metadata.SectionCode == "R02" {
-			return containsOne(raw, []string{"平台", "云", "机房", "中心", "园区", "机柜", "服务器区"})
+			return !nonPrimaryStorage.MatchString(ref.Quote) && containsOne(raw, []string{"平台", "云", "机房", "中心", "园区", "机柜", "服务器区"})
 		}
-		return reportStoragePlace.MatchString(raw) &&
-			(reportStorageClause(src.Prompt.Text) != "" || src.Prompt.Metadata.SubsectionCode == "R04-03")
+		if !reportStoragePlace.MatchString(raw) || nonPrimaryStorage.MatchString(raw) {
+			return false
+		}
+		if clause := reportStorageClause(src.Prompt.Text); clause != "" {
+			return strings.Contains(comparable(clause), comparable(raw))
+		}
+		return src.Prompt.Metadata.SubsectionCode == "R04-03" && !nonPrimaryStorage.MatchString(ref.Quote) &&
+			!containsOne(ref.Quote, []string{"计划", "备份", "预计", "拟将", "示例", "待核"})
 	case "report_business_data_volume":
 		return src.Prompt.Metadata.SectionCode == "R06" ||
 			reportDataVolumeClause(ref.Quote) != "" && semanticScaleQuantity.MatchString(raw)

@@ -139,11 +139,26 @@ func filingInventorySubheading(raw string) bool {
 // 参数 doc、line 为报告和原件段落，raw 为该段位于本小节的内容。
 // 返回值 若该行明确限定紧随其后的全量分类表，返回实际标题出处。
 func (section *filingReportDataSection) addLine(doc Document, line Line, raw string) Evidence {
-	if line.Location == "" || line.Matrix != nil || nonActualProtectionText.MatchString(raw) ||
-		filingDataOpenScope.MatchString(raw) {
+	if line.Location == "" || line.Matrix != nil || nonActualProtectionText.MatchString(raw) {
 		return Evidence{}
 	}
-	ref := filingLineEvidence(doc, line, line.Text)
+	var heading Evidence
+	for _, sentence := range strings.Split(raw, "。") {
+		if sentence = strings.TrimSpace(sentence); sentence != "" {
+			heading = section.addStatement(doc, line, sentence)
+		}
+	}
+	return heading
+}
+
+// addStatement 用途 在句号边界内识别名单，避免后续分级、地点或处理活动混入数据名。
+// 参数 doc、line 提供原件和物理段落，raw 是该段内的连续语句。
+// 返回值 指向后续全量表格的标题证据，否则为空。
+func (section *filingReportDataSection) addStatement(doc Document, line Line, raw string) Evidence {
+	if filingDataOpenScope.MatchString(raw) {
+		return Evidence{}
+	}
+	ref := filingLineEvidence(doc, line, raw)
 	raw = strings.TrimRight(raw, "。；; ")
 	if match := filingDataCount.FindStringSubmatch(raw); match != nil &&
 		(match[1] != "" || match[3] != "") {

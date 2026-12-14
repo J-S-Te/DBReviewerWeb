@@ -6,21 +6,14 @@ import (
 )
 
 // settleConclusionPlaceholders 用途 以已完成或已定位的同范围回执收口覆盖占位。
-// 参数 items 为候选结论，settled 为已通过与不适用的检查点。
+// 参数 items 为候选结论，passed 为已通过与不适用的检查点索引。
 // 返回值 保留具体待核和独立位置，去掉已被同一事实解释的占位。
-func settleConclusionPlaceholders(items, settled []AuditConclusion) []AuditConclusion {
+func settleConclusionPlaceholders(items []AuditConclusion, passed map[checkedConclusionScope][]AuditConclusion) []AuditConclusion {
 	byScope := make(map[checkedConclusionScope][]int)
-	passed := make(map[checkedConclusionScope][]AuditConclusion)
 	for i, item := range items {
 		key := conclusionCheckpointScope(item)
 		if key.scope != "" && key.check != "" && !item.placeholder {
 			byScope[key] = append(byScope[key], i)
-		}
-	}
-	for _, item := range settled {
-		key := conclusionCheckpointScope(item)
-		if key.scope != "" && key.check != "" {
-			passed[key] = append(passed[key], item)
 		}
 	}
 	hidden := make([]bool, len(items))
@@ -159,4 +152,33 @@ func summaryIssueContent(message string) string {
 		}
 	}
 	return message
+}
+
+// resolveSummaryCopies 用途 避免无出处摘要把已核字段降级或复制有坐标的同一待核。
+// 参数 issues、checks 为本轮问题和原始子项，docs 用于排除多对象归属歧义。
+// 返回值 去掉单对象、唯一同规则同内容实证副本后的问题，不改变原切片。
+func resolveSummaryCopies(issues []Issue, checks []AuditSubcheck, docs []Document) []Issue {
+	forms, reports := splitFormReports(docs)
+	if len(docs) == 0 || len(forms) > 1 || len(reports) > 1 || hasAmbiguousObjectNumbers(docs) {
+		return issues
+	}
+	type fact struct{ rule, reason string }
+	seen := map[fact]string{}
+	for _, check := range checks {
+		if check.Key == "" || check.Message == "" || !slices.ContainsFunc(check.Evidence, func(ref Evidence) bool { return hasPhysicalReviewLocation(ref) && ref.HasDirectQuote() }) {
+			continue
+		}
+		key := fact{check.RuleID, strings.TrimSpace(check.Message)}
+		id := check.Key + "|" + check.ScopeKey
+		if prior, ok := seen[key]; ok && prior != id {
+			id = ""
+		}
+		seen[key] = id
+	}
+	return slices.DeleteFunc(slices.Clone(issues), func(issue Issue) bool {
+		if issue.Source != "summary" || issue.Status != "pending" || issue.TerminalFinding || issue.CheckKey != "" || issue.Field != "" || HasDirectQuote(issue.Evidence) {
+			return false
+		}
+		return seen[fact{issue.RuleID, strings.TrimSpace(summaryIssueContent(issue.Message))}] != ""
+	})
 }

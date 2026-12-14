@@ -11,7 +11,7 @@ import (
 	"grade-business/internal/filingpolicy"
 )
 
-// assessContents 使用独立批次模型并区分进度写入失败与模型回退。
+// assessContents 用途 使用独立批次模型并区分进度写入失败与模型回退。
 // 参数 ctx、docs、materials、unit 为任务、已解析材料、材料快照及名录，
 // run、progress 为可选执行记录及进度回调。
 // 返回值 内容结论、模型错误、进度写入错误。
@@ -66,7 +66,6 @@ func (s *Service) assessContents(ctx context.Context, docs []filingaudit.Documen
 			modelContext = filingaudit.WithPriorSummaryDuration(modelContext, run.summaryElapsed)
 			modelContext = filingaudit.WithSummaryOutputResumeJob(modelContext, run.job)
 			result, err = run.assessAuditSnapshot(modelContext, resumable, docs, materials, unit, recordProgress)
-			s.attachSemanticQuality(modelContext, &result, docs)
 		}
 		if run.err != nil {
 			if errors.Is(run.err, context.DeadlineExceeded) &&
@@ -125,7 +124,15 @@ func (s *Service) attachSemanticQuality(ctx context.Context, result *filingaudit
 	if !ok {
 		return
 	}
-	review, err := quality.ReviewQuality(ctx, docs)
+	var review filingaudit.QualityReview
+	var err error
+	if resume, ok := quality.(interface {
+		ReviewQualityResuming(context.Context, []filingaudit.Document, *filingaudit.QualityReview) (filingaudit.QualityReview, error)
+	}); ok && result.Quality != nil {
+		review, err = resume.ReviewQualityResuming(ctx, docs, result.Quality)
+	} else {
+		review, err = quality.ReviewQuality(ctx, docs)
+	}
 	if err != nil {
 		slog.Warn("语义质量审核未完成", "err", err)
 		review.Status = "partial"

@@ -215,6 +215,7 @@ export interface FilingAuditCoverage {
   conclusions?: FilingAuditConclusion[]
   fixedConclusions?: FilingAuditConclusion[]
   conclusionDiff?: {
+    unverified?: FilingAuditConclusion[]
     new: number; changed: number; existing: number; fixed: number
     previousTotal?: number; currentTotal?: number; matched?: number; consistencyRate?: number
     previousCounts?: Record<string, number>; currentCounts?: Record<string, number>
@@ -316,6 +317,7 @@ export interface PrecheckStageItem {
 }
 
 export interface PrecheckStageDetail {
+  kindSpanMs?: Record<string, number>
   stage: PrecheckTraceStage
   requestCount: number
   items: PrecheckStageItem[]
@@ -328,6 +330,13 @@ export interface PrecheckStageDetail {
     ruleIds?: string[]
     outcome: string
     validation?: string
+    requestSentUnixMs?: number
+    responseEndedUnixMs?: number
+    slotWaitMs?: number
+    promptTokens?: number
+    completionTokens?: number
+    cacheHitTokens?: number
+    cacheMissTokens?: number
     durationMs: number | null
     attempt?: number
     retryReason?: string

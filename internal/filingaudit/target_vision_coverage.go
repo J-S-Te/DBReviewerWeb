@@ -211,8 +211,14 @@ func cloudImageWithinSlot(doc Document, image Image, location, slot string) bool
 // 参数 coverage、doc 为终态核验台账和相应原件。
 // 返回值 当前报告的拓扑待核范围是否已由原图回执重算。
 func settleTargetVisionCoverage(coverage *Coverage, doc Document) bool {
-	if len(doc.TargetImages) == 1 && doc.TargetImages[0].Topology {
-		return settleTopologyImageCoverage(coverage, doc, doc.TargetImages[0])
+	if doc.Kind == report {
+		settled := false
+		for _, image := range doc.TargetImages {
+			if isReportTopology(doc, image) && settleTopologyImageCoverage(coverage, doc, image) {
+				settled = true
+			}
+		}
+		return settled
 	}
 	if doc.Kind != form || len(doc.TargetImages) == 0 {
 		return false
@@ -290,13 +296,49 @@ func settleTopologyImageCoverage(coverage *Coverage, doc Document, image Image) 
 	if len(remaining) == 0 {
 		key = topologyAssetCountField
 	}
-	remaining = append(remaining, "设备数量")
+	if !allTopologyCountsVerified(coverage.Subchecks, doc, image) {
+		remaining = append(remaining, "设备数量")
+	}
+	if len(remaining) == 0 {
+		return true
+	}
 	coverage.recordGap(CoverageGap{AttachmentID: doc.AttachmentID, FileName: doc.FileName, ScopeID: doc.ScopeID,
 		Location: image.Location, Kind: GapKindVisualUnverified,
 		Reason:         "请对照拓扑原图与报告 R02，核实" + strings.Join(remaining, "、") + "。",
 		SubcheckRuleID: "assets", SubcheckKey: key,
 		SubcheckScopeKey: fieldSubcheckScope(doc, image.Location)})
 	return true
+}
+
+// allTopologyCountsVerified 用途 仅在同一原图的所有具名设备都有数量结论时关闭数量缺口。
+// 参数 checks、doc、image 为逐设备回执、当前报告和目标原图。
+// 返回值 每个已识别设备都已核数且无未匹配设备时为真；名称通过不代表数量通过。
+func allTopologyCountsVerified(checks []AuditSubcheck, doc Document, image Image) bool {
+	names := map[string]bool{}
+	counts := map[string]bool{}
+	for _, item := range checks {
+		if item.Key != topologyAssetIdentityField && item.Key != topologyAssetCountField || len(item.Evidence) == 0 {
+			continue
+		}
+		first := item.Evidence[0]
+		if first.materialKey() != doc.materialKey() || first.Location != image.Location || first.VisualRegionID != visualRegionID(image) {
+			continue
+		}
+		if !isTargetImageReceipt(item, doc, image) || item.ScopeKey == "" || item.partial {
+			return false
+		}
+		if item.Key == topologyAssetIdentityField {
+			names[item.ScopeKey] = true
+		} else {
+			counts[item.ScopeKey] = true
+		}
+	}
+	for scope := range names {
+		if !counts[scope] {
+			return false
+		}
+	}
+	return len(names) > 0
 }
 
 // isTargetImageReceipt 用途 验证回执属于同一物理原件、图像位置与本轮图像内容。
@@ -327,7 +369,8 @@ func targetVisionSupersedesGap(gap CoverageGap, doc Document, image Image) bool 
 		return gap.Kind == GapKindVisualUnverified && gap.SubcheckKey == "cloud_certificate_content" &&
 			(gap.Location == image.Location || gap.Location == paragraph)
 	}
-	if gap.SubcheckKey == topologyOCRCheck {
+	if gap.SubcheckKey == topologyOCRCheck || len(doc.TargetImages) > 1 &&
+		gap.Location != "" && gap.Location != image.Location && gap.Location != "R02-07" {
 		return false
 	}
 	if sameTopologyTextTask(gap.SubcheckKey) && isFieldReceiptPlaceholder(gap.SubcheckKey, gap.Reason) {

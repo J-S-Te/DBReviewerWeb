@@ -20,6 +20,15 @@ func materialQualityKind(kind string) bool {
 
 var qualityEllipsis = regexp.MustCompile(`…+|\.{3,}|．{3,}`)
 
+// qualityEvidenceSource 用途 限定质量意见可回查的原件，连续行和跨行采用相同归属条件。
+// 参数 doc 为候选材料，ref 为待核引文，附件和对象范围可选。
+// 返回值 文件名匹配且所有已提供的归属字段都一致时为真。
+func qualityEvidenceSource(doc Document, ref Evidence) bool {
+	return (doc.Kind == form || doc.Kind == report) && doc.FileName == ref.FileName &&
+		(ref.AttachmentID == "" || ref.AttachmentID == doc.AttachmentID) &&
+		(ref.ScopeID == "" || ref.ScopeID == doc.ScopeID)
+}
+
 // bindQualityEvidence 用途 将实质冲突、错词和省略引文绑定到指明文件内的脱敏原文。
 // 参数 ref、docs、kind、wrong 为模型出处、审核材料、问题类型及所称错词。
 // 返回值 实际文字及位置。位置有误且无法唯一确定时为假。
@@ -27,9 +36,7 @@ func bindQualityEvidence(ref Evidence, docs []Document, kind, wrong string) (Evi
 	quote, location := strings.TrimSpace(ref.Quote), strings.TrimSpace(ref.Location)
 	fragments := qualityQuoteFragments(quote)
 	spelling := kind == "spelling_error" || kind == "typo"
-	if kind != "fact_conflict" && !spelling && (fragments == nil || !materialQualityKind(kind)) {
-		return qualityEvidence(ref, docs)
-	}
+	flexible := kind != "fact_conflict" && !spelling && fragments == nil
 	if ref.FileName == "" || quote == "" || (fragments != nil && len(fragments) == 0) {
 		return Evidence{}, false
 	}
@@ -40,7 +47,7 @@ func bindQualityEvidence(ref Evidence, docs []Document, kind, wrong string) (Evi
 	var atLocation, unique Evidence
 	ambiguous := false
 	for _, doc := range docs {
-		if doc.FileName != ref.FileName || (doc.Kind != form && doc.Kind != report) {
+		if !qualityEvidenceSource(doc, ref) {
 			continue
 		}
 		for i, masked := range maskedLinesFor(doc) {
@@ -50,6 +57,9 @@ func bindQualityEvidence(ref Evidence, docs []Document, kind, wrong string) (Evi
 				continue
 			}
 			excerpt, ambiguousSpan := qualityMaterialExcerpt(text, quote, wrong, fragments, spelling)
+			if flexible && excerpt == "" && qualityQuoteMatches(text, quote) {
+				excerpt = quote
+			}
 			ambiguous = ambiguous || ambiguousSpan
 			if line.Location == location && ambiguousSpan {
 				return Evidence{}, false
@@ -74,6 +84,9 @@ func bindQualityEvidence(ref Evidence, docs []Document, kind, wrong string) (Evi
 	}
 	if atLocation.Location != "" {
 		return atLocation, true
+	}
+	if flexible && !ambiguous && unique.Location == "" {
+		return qualitySpanningEvidence(ref, docs)
 	}
 	return unique, !ambiguous && unique.Location != ""
 }
@@ -235,7 +248,7 @@ func keepQualityAtPublication(finding QualityFinding) bool {
 	}
 	switch finding.Type {
 	case "fact_conflict":
-		return hasQualityEvidencePair(finding.Evidence)
+		return hasQualityEvidencePair(finding.Evidence) && !privateWirelessOnly(finding)
 	case "spelling_error", "typo":
 		wrong, correct := qualitySpellingValue(finding.Wrong), qualitySpellingValue(finding.Correct)
 		return wrong != "" && correct != "" && wrong != correct &&
@@ -304,4 +317,34 @@ func hasQualityEvidencePair(refs []Evidence) bool {
 		}
 	}
 	return false
+}
+
+// privateWirelessOnly 用途 排除把专用无线接入或通用终端直接等同于公网开放的误判。
+// 参数 finding 为双边引文经过回查的事实冲突。
+// 返回值 同一原件仅陈述专网使用和不开放公网时为真，出现明确公网服务仍保留。
+func privateWirelessOnly(finding QualityFinding) bool {
+	if len(finding.Evidence) != 2 || !strings.Contains(finding.Message, "互联网") ||
+		!containsOne(finding.Message, []string{"移动互联", "通用终端", "无线接入"}) {
+		return false
+	}
+	a, b := finding.Evidence[0], finding.Evidence[1]
+	if a.materialKey() != b.materialKey() || a.AttachmentID == "" {
+		return false
+	}
+	local, closed := false, false
+	for _, ref := range finding.Evidence {
+		phrase := comparable(ref.Quote)
+		if containsOne(phrase, []string{"公网", "外网", "公众访问", "对外开放"}) {
+			return false
+		}
+		if strings.Contains(phrase, "互联网") {
+			if strings.Count(phrase, "互联网") != 1 || !containsOne(phrase, []string{"不开放互联网访问", "不接入互联网", "未开放互联网访问"}) {
+				return false
+			}
+			closed = true
+		} else if containsOne(phrase, []string{"专用wifi", "内部wifi", "专用无线网"}) && containsOne(phrase, []string{"只使用", "仅使用", "仅限"}) {
+			local = true
+		}
+	}
+	return local && closed
 }

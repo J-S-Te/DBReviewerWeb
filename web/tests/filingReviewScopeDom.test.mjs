@@ -76,7 +76,10 @@ test('渲染整案默认范围、四类计数和筛选且保留原文引用', as
     { issueId: 'pending', ruleId: 'unit_information', status: 'pending', kind: 'pending',
       source: 'deepseek', message: '核查联系人电话', evidence: [form] },
   ]
-  const coverage = { status: 'complete', subchecks: [
+  const coverage = { status: 'complete', conclusionDiff: {
+    new: 0, changed: 0, fixed: 0, existing: 0,
+    unverified: [{ id: 'previous', title: '拓扑核对', reason: '上批拓扑证据不足' }],
+  }, subchecks: [
     { ruleId: 'assets', key: 'device_number', status: 'checked', title: '设备数量', evidence: [report] },
     { ruleId: 'filing_certificate', key: 'cloud_certificate', status: 'not_applicable', title: '云计算证明',
       message: '本案未采用云服务', evidence: [form] },
@@ -86,7 +89,7 @@ test('渲染整案默认范围、四类计数和筛选且保留原文引用', as
     if (path.endsWith('/prechecks/review')) return Response.json({ items: catalog, materialRevision: 2 })
     if (path.endsWith('/issues')) return Response.json({ items: issues, available: true, materialRevision: 2 })
     if (path.endsWith('/material-comparison')) return Response.json({ previousRevision: 1,
-      fixed: [{ ...issues[0], issueId: 'old', message: '旧报告编号已修复' }], open: [issues[0]], introduced: [] })
+      fixed: [{ ...issues[0], issueId: 'old', message: '旧报告编号已修复' }], open: [issues[0], issues[1]], unverifiedIds: ['pending'], introduced: [] })
     throw Error('Unexpected fetch ' + url)
   })
   const globals = {
@@ -155,6 +158,10 @@ test('渲染整案默认范围、四类计数和筛选且保留原文引用', as
   assert.doesNotMatch(conclusionsPanel.textContent, /核查联系人电话/u)
 
   assert.match(root.textContent, /已修复 1 \/ 仍未修复 1 \/ 新增事项 0/u)
+  assert.match(root.textContent, /上批拓扑证据不足/u)
+  const unverified = hostFind(root, node => node.props['data-comparison-group'] === 'unverified')[0]
+  assert.match(unverified.textContent, /本次未核验.*核查联系人电话/u)
+  assert.equal(hostFind(unverified, node => node.tag === 'button').length, 0)
   const fixed = hostFind(root, node => node.props['data-comparison-group'] === 'fixed')[0]
   assert.match(fixed.textContent, /旧报告编号已修复/u)
 

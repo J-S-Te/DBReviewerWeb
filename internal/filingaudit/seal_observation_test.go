@@ -129,3 +129,29 @@ func TestMixedSealPublicationPreservesPDFReview(t *testing.T) {
 		t.Fatal("唯一的电子稿签章缺口核销后应恢复完整覆盖")
 	}
 }
+
+// TestSealOnOtherPageDoesNotCloseSignature 用途 确认封面与报告落款不会被附件上的同名印章核销。
+// 参数 t 为包含落款页和附件页的测试上下文。
+// 返回值 无，误通过时失败。
+func TestSealOnOtherPageDoesNotCloseSignature(t *testing.T) {
+	unit := Unit{Name: "合成市数据中心"}
+	doc := Document{AttachmentID: "file", FileName: "材料.pdf", Kind: report, Lines: []Line{
+		{Location: "第 4 页", Text: "R14 最终安全保护等级"},
+		{Location: "第 5 页", Text: unit.Name + "（盖章）"},
+		{Location: "第 8 页", Text: "附录"},
+	}, SealObservations: []SealObservation{{Page: 8, Text: unit.Name}}}
+	if SealTargetPage(doc) != 5 {
+		t.Fatal("应识别中间页的有效署名")
+	}
+	if len(PlanLocalSealChecks([]Document{doc}, unit)) != 0 {
+		t.Error("附件印章核销了报告")
+	}
+	doc.SealObservations[0].Page = 5
+	if len(PlanLocalSealChecks([]Document{doc}, unit)) != 1 {
+		t.Error("落款页印文未核销")
+	}
+	doc.Kind = form
+	if len(PlanLocalSealChecks([]Document{doc}, unit)) != 0 {
+		t.Error("内页印章核销了封面")
+	}
+}
