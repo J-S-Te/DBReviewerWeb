@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
-import { copyFile, mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
 import test from 'node:test'
@@ -40,10 +40,16 @@ test('工作台入口可以仅凭服务端开放的静态文件启动', async t 
   const directory = await mkdtemp(join(tmpdir(), 'review-entry-'))
   t.after(() => rm(directory, { recursive: true, force: true }))
 
-  // 仅复制管理端 RegisterAIReview 实际对外提供的文件，模拟浏览器能请求到的目录。
-  for (const name of ['integrated.html', 'review-platform.mjs', 'styles.css']) {
-    await copyFile(new URL(name, reviewDirectory), join(directory, name))
+  // 审阅入口在 /review/，账号水印由平台 /assets/ 提供。
+  const page = join(directory, 'review')
+  await mkdir(page)
+  await mkdir(join(directory, 'assets'))
+  for (const name of ['screen-watermark-v1.mjs', 'screen-watermark-v1.css']) {
+    await copyFile(new URL('../assets/' + name, reviewDirectory), join(directory, 'assets', name))
   }
-  const entry = await import(pathToFileURL(join(directory, 'review-platform.mjs')).href)
+  for (const name of ['integrated.html', 'review-platform.mjs', 'styles.css']) {
+    await copyFile(new URL(name, reviewDirectory), join(page, name))
+  }
+  const entry = await import(pathToFileURL(join(page, 'review-platform.mjs')).href)
   assert.deepEqual(entry.parseRoute(''), { name: 'dashboard', reportID: '' })
 })

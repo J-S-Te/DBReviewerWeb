@@ -203,12 +203,19 @@ jobs:
           fi
           if [[ "$TEST_PACKAGES" == cmd/manager ]]; then
             # 专属报告审核流程仍由对应工作流运行。
-            extra_flags+=(-skip '^(TestStandaloneReportUpload|TestReportAIReviewLifecycle)$')
+            manager_skip='^(TestStandaloneReportUpload|TestReportAIReviewLifecycle)$'
+            extra_flags+=(-skip "$manager_skip")
           fi
           if [[ -n "$TEST_SHARD" ]]; then
             [[ "$TEST_SHARD" =~ ^[12]$ && ${#pkgs[@]} == 1 ]]
-            pattern=$(go test -list '^Test' "${extra_flags[@]}" "./$TEST_PACKAGES" |
-              grep '^Test' | awk -v s="$TEST_SHARD" '(NR - 1) % 2 == s - 1' | paste -sd'|' -)
+            tests=$(go test -list '^Test' "${extra_flags[@]}" "./$TEST_PACKAGES" | grep '^Test')
+            if [[ "$TEST_PACKAGES" == cmd/manager ]]; then
+              tests=$(grep -v -E "$manager_skip" <<< "$tests" |
+                python3 -B deploy/ci_scope.py manager "$TEST_SHARD")
+            else
+              tests=$(awk -v s="$TEST_SHARD" '(NR - 1) % 2 == s - 1' <<< "$tests")
+            fi
+            pattern=$(paste -sd'|' - <<< "$tests")
             [[ -n "$pattern" ]]
             extra_flags+=(-run "^(${pattern})$")
           fi

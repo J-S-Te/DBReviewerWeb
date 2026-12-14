@@ -1,5 +1,7 @@
 // 审核工作台复用监管平台的会话，报告原件和审核结果在智能对照审阅页展示。
 
+import { createScreenWatermark } from '../assets/screen-watermark-v1.mjs';
+
 const uuid = /^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i;
 const isRecord = value => typeof value === 'object' && value !== null && !Array.isArray(value);
 export const statusNames = Object.freeze({ draft: '草稿', pending_initial: '待初审', pending_final: '待终审', approved: '已通过', returned: '退回补正', withdrawn: '已撤回' });
@@ -239,6 +241,7 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
     localStorage.setItem(railKey, next ? '1' : '0');
   }
   const compactReports = window.matchMedia('(max-width:1050px)');
+  const watermark = createScreenWatermark();
   const state = { actor: null, reports: null, report: null, files: null, events: null, knowledge: null, entry: null, errors: {}, loading: true, cursor: '', previous: [], next: '', filters: { keyword: '', status: '' }, kbCursor: '', kbPrevious: [], kbNext: '', kbFilters: { keyword: '', category: '' }, entryID: '', detailTab: 'overview', resultTab: 'ai', route: { name: 'dashboard', reportID: '' } };
   let generation = 0, controller, timer, checked = '', active = false;
   let reportListScroll = 0, compactListScroll = 0, reportFocus = null;
@@ -608,7 +611,11 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
     el('m8-dialog-content').replaceChildren();
     el('m8-dialog-title').textContent = '材料信息';
   }
+  // 用途 清除失效的会话及该账号的屏幕水印。
+  // 参数 error 为登录或鉴权异常。
+  // 返回值 无，沿用登录跳转逻辑。
   function fatal(error) {
+    watermark.destroy();
     generation++;
     controller?.abort();
     clearData();
@@ -645,6 +652,7 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
       const actor = readActor(await request('/ai-review/context', signal));
       if (own !== generation) return;
       state.actor = actor;
+      watermark.update(actor);
       if (actor.dataScope === 'AREA' && state.filters.status === 'draft') {
         state.filters.status = '';
         state.cursor = '';
@@ -830,7 +838,17 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
   window.addEventListener('storage', event => { if (event.key === 'grade-business.auth-change') refresh(); });
   document.addEventListener('visibilitychange', () => { if (!document.hidden && active) refresh(); });
   const start = () => { active = true; clearInterval(timer); timer = setInterval(() => { if (!document.hidden) refresh(); }, 60000); };
-  window.addEventListener('pagehide', () => { active = false; generation++; controller?.abort(); clearInterval(timer); clearData(); state.actor = null; state.loading = false; render(); });
+  window.addEventListener('pagehide', () => {
+    active = false;
+    generation++;
+    controller?.abort();
+    clearInterval(timer);
+    clearData();
+    state.actor = null;
+    watermark.destroy();
+    state.loading = false;
+    render();
+  });
   window.addEventListener('pageshow', event => { if (event.persisted) { start(); navigate(); } });
   applyRail();
   start();

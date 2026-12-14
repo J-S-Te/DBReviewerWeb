@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from statistics import median
 
 ROOT = Path(__file__).resolve().parents[1]
 REPORT = (
@@ -15,14 +16,25 @@ REPORT = (
 )
 CORE = ("internal/access/", "internal/privacy/", "internal/httpx/", "internal/app/")
 SHARDS = {"internal/cases": "cases", "cmd/manager": "manager"}
-# 依据平台全量回归的包耗时（秒）分配长任务。未知包保留执行机会。
-SECONDS = {
-    "implementations": 211, "precheck": 200, "filingaudit": 147, "hazards": 144,
-    "alerts": 115, "directory": 104, "publications": 84, "dashboard": 84,
-    "remediations": 80, "reporthistory": 63, "app": 42, "supervision": 31,
-}
+TIMINGS = json.loads(Path(__file__).with_name("go-test-timings.json").read_text(encoding="utf-8"))
 TOOLS = {"internal/filingaudit", "internal/wordtext", "internal/reportextract",
          "internal/publications", "internal/cases", "cmd/manager", "internal/reporthistory"}
+
+
+def partition(candidates, seconds, total):
+    """用途：按历史耗时均衡分配 Go 测试包或用例。
+    参数：candidates 为本次 Go 枚举结果，seconds 为历史秒数，total 为分片数。
+    返回值：每个分片的有序候选列表，每个候选只出现一次。
+    """
+    default_seconds = median(seconds.values()) if seconds else 1
+    costs = {item: seconds.get(item, default_seconds) for item in candidates}
+    groups = [[] for _ in range(total)]
+    loads = [0] * total
+    for item in sorted(costs, key=lambda name: (-costs[name], name)):
+        shard = min(range(total), key=loads.__getitem__)
+        groups[shard].append(item)
+        loads[shard] += costs[item]
+    return groups
 
 
 # 用途 读取 Linux 测试构建的包、直接依赖及包内外测试依赖。
@@ -55,15 +67,9 @@ def matrix(selected):
         if pkg in selected:
             for shard in (1, 2):
                 jobs.append(dict(name=f"{name}-{shard}/2", packages=pkg, shard=shard, tools=True))
-    groups = [[], []]
-    costs = [0, 0]
     rest = selected.difference(SHARDS, {"internal/access"})
-    weighted = [(SECONDS.get(pkg.split("/")[-1], 10), pkg) for pkg in rest]
-    for seconds, pkg in sorted(weighted, reverse=True):
-        index = costs.index(min(costs))
-        groups[index].append(pkg)
-        costs[index] += seconds
-    for n, group in enumerate(groups, 1):
+    seconds = {path.removeprefix("grade-business/"): cost for path, cost in TIMINGS["other"].items()}
+    for n, group in enumerate(partition(rest, seconds, 2), 1):
         if group:
             jobs.append(dict(name=f"other-{n}/2", packages=" ".join(group),
                              tools=bool(TOOLS.intersection(group))))
@@ -120,6 +126,16 @@ def plan(files, deps):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) > 1:
+        scope, shard = sys.argv[1:]
+        candidates = (line.strip() for line in sys.stdin if line.strip())
+        if scope != "manager" or shard not in ("1", "2"):
+            raise SystemExit("测试分片参数无效")
+        members = partition(candidates, TIMINGS[scope], 2)[int(shard) - 1]
+        if not members:
+            raise SystemExit("测试分片为空")
+        print("\n".join(members))
+        sys.exit(0)
     paths = sys.stdin.buffer.read().decode().rstrip("\0").split("\0")
     result = plan(paths, graph())
     print("go_scope=" + result["go_scope"])
