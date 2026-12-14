@@ -192,6 +192,14 @@ export interface FilingConclusionReviewPage {
 }
 
 export interface FilingAuditCoverage {
+  comprehensive?: {
+    published?: boolean
+    items?: { domain: string; key: string; status: string }[]
+    status: 'partial' | 'complete'
+    reviewed: number
+    unresolved: number
+    limitations?: string[]
+  }
   status: 'complete' | 'partial' | 'unknown'
   gaps?: {
     publicationKey?: string

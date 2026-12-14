@@ -445,7 +445,7 @@ func (s *Service) getHTTP(w http.ResponseWriter, r *http.Request) {
 	reply(w, 200, job, err)
 }
 
-// reply 输出任务公开状态或短错误提示。
+// reply 用途 输出任务公开状态或短错误提示。
 // 参数 w 为响应对象，status 为成功状态，job 和 err 是查询结果。
 // 返回值 无。
 func reply(w http.ResponseWriter, status int, job Job, err error) {
@@ -475,8 +475,7 @@ func reply(w http.ResponseWriter, status int, job Job, err error) {
 	job.Advice = recommendReview(job)
 	// 带缺口完成是独立状态，避免下游只读 status 把残缺结果当成完整结论。
 	if job.Status == "succeeded" && job.Coverage != nil {
-		job.GapCodes = gapCodes(job.Coverage.Gaps)
-		job.CompletedWithGaps = len(job.Coverage.Gaps) > 0 || job.Coverage.Status != "complete"
+		job.GapCodes, job.CompletedWithGaps = auditCoverageGaps(job.Coverage)
 	}
 	httpx.JSON(w, status, job)
 }
@@ -965,10 +964,7 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 			if result.coverage.Quality != nil && run != nil {
 				carryForwardQualityDefects(result.coverage.Quality, s.previousAudit(ctx, run).Quality)
 			}
-			result.coverage.Conclusions = filingaudit.BuildAuditConclusionsWithResults(
-				result.coverage, result.issues, result.checks, coverageDocs...)
-			detail.Finalize(coverageDocs, result.coverage, detail.SecondaryCalls)
-			result.coverage.Comprehensive = detail
+			detail.Publish(coverageDocs, result.coverage, result.issues, result.checks, tableLevel)
 		}
 	}()
 	if mathPrefilterEnabled(s.assessor) {

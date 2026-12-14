@@ -126,7 +126,7 @@ func TestComprehensiveDataPublication(t *testing.T) {
 	}
 	detailed, extra := PlanComprehensive(docs, BatchResult{})
 	checks := []Result{{RuleID: carriedDataRuleID, Status: "pass"}}
-	coverage := &Coverage{Subchecks: extra}
+	coverage := &Coverage{Subchecks: extra, Comprehensive: detailed}
 	ReconcileTerminalAuditSummary(checks, coverage, docs)
 	issues := PublishTerminalAuditIssues(checks, coverage, docs)
 	cards := BuildAuditConclusionsWithResults(coverage, issues, checks, docs...)

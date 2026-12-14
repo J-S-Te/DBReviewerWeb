@@ -38,8 +38,7 @@ func recommendReview(job Job) *Recommendation {
 		return nil
 	}
 	recommendation := &Recommendation{Action: "pass"}
-	coverageUncertain := job.Coverage == nil ||
-		job.Coverage.Status != "complete" || len(job.Coverage.Gaps) != 0
+	_, coverageUncertain := auditCoverageGaps(job.Coverage)
 	recommendation.Incomplete = coverageUncertain || (job.Source == "deepseek" && job.Fallback != "") ||
 		slices.ContainsFunc(job.MaterialReviews, func(material filingaudit.MaterialReview) bool {
 			return material.Status == "unreadable" || material.Status == "failed"
@@ -50,7 +49,7 @@ func recommendReview(job Job) *Recommendation {
 			recommendation.MissingMaterials = append(recommendation.MissingMaterials, material)
 		}
 	}
-	recommendation.ConfirmedIssues, recommendation.PendingIssues = recommendationIssues(job.Issues)
+	recommendation.ConfirmedIssues, recommendation.PendingIssues = recommendationIssues(recommendationInputs(job))
 	recommendation.ConfirmedIssueCount = len(recommendation.ConfirmedIssues)
 	recommendation.PendingIssueCount = len(recommendation.PendingIssues)
 	var executions []filingaudit.RuleExecution
@@ -145,4 +144,29 @@ func hasOnlyLegacyIdentityRule(checks map[string]filingaudit.Result, states map[
 		}
 	}
 	return true
+}
+
+// recommendationInputs 用途 将仅在统一结论发布的全面审核发现纳入建议，避免重新计入原有问题。
+// 参数 job 为当前批次的持久化问题与卡片。
+// 返回值 用于汇总的快照，不改写任务或原问题。
+func recommendationInputs(job Job) []filingaudit.Issue {
+	if job.Coverage == nil {
+		return job.Issues
+	}
+	issues := slices.Clone(job.Issues)
+	for _, card := range job.Coverage.Conclusions {
+		// 原文跳转使用冒号分隔批次、来源、问题摘要和序号，卡片前缀只用于复核接口。
+		id, ok := strings.CutPrefix(card.ID, "comprehensive:")
+		if !ok || len(card.RuleIDs) == 0 {
+			continue
+		}
+		status := "pending"
+		if card.Conclusion == "defect" {
+			status = "confirmed"
+		}
+		issues = append(issues, filingaudit.Issue{ID: id, RuleID: card.RuleIDs[0], CheckKey: card.CheckKey,
+			Subject: card.Title, Status: status, Kind: status, Source: "summary",
+			Message: card.Title + " · " + card.Reason, Evidence: card.Evidence, ReviewLocations: card.ReviewLocations})
+	}
+	return issues
 }

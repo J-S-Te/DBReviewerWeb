@@ -63,6 +63,12 @@ func (m *varyingSnapshotModel) ReviewRelations(_ context.Context, _ []filingaudi
 	return &filingaudit.ComprehensiveReview{Status: "complete", Items: []filingaudit.ComprehensiveItem{{
 		Domain: "relation", Key: "business_grade", Subject: "业务等级与最终结论", Status: "checked",
 		Evidence: []filingaudit.Evidence{{AttachmentID: "report", FileName: "报告.docx", Location: "第 2 段", Quote: "第二级"}},
+	}, {
+		Domain: "reasoning", Key: "business_grade", Subject: "业务等级与最终结论", Status: "pending", Message: "两处级别需核对。",
+		Evidence: []filingaudit.Evidence{
+			{AttachmentID: "report", FileName: "报告.docx", Location: "第 2 段", Quote: "第二级"},
+			{AttachmentID: "report", FileName: "报告.docx", Location: "第 3 段", Quote: "第三级"},
+		},
 	}}}
 }
 
@@ -89,10 +95,11 @@ func TestIdenticalAuditSnapshotsReplay(t *testing.T) {
 	}, func(context.Context, string, []Material) ([]filingaudit.Document, filingaudit.Unit, error) {
 		return []filingaudit.Document{
 			{AttachmentID: "form", FileName: "备案表.docx", Kind: "filing_form", Lines: []filingaudit.Line{{Location: "第 2 段", Text: "备案表 第二级"}}},
-			{AttachmentID: "report", FileName: "报告.docx", Kind: "classification_report", Lines: []filingaudit.Line{{Location: "第 2 段", Text: "第二级"}}},
+			{AttachmentID: "report", FileName: "报告.docx", Kind: "classification_report", Lines: []filingaudit.Line{{Location: "第 2 段", Text: "第二级"}, {Location: "第 3 段", Text: "第三级"}}},
 		}, unit, nil
 	})
 	service.WithAssessor(model)
+	var saved [][]filingaudit.AuditConclusion
 	run := func(force bool) []byte {
 		t.Helper()
 		job, err := service.startWithAuthorization(ctx, filing, force, "test-actor")
@@ -118,6 +125,16 @@ func TestIdenticalAuditSnapshotsReplay(t *testing.T) {
 		if !found {
 			t.Fatal("跨章证据未随快照保留")
 		}
+		published := 0
+		for _, card := range job.Coverage.Conclusions {
+			if card.CheckKey == "business_grade" && card.Conclusion == "pending" && len(card.Evidence) == 2 && card.ID != "" {
+				published++
+			}
+		}
+		if published != 1 {
+			t.Fatalf("跨章疑点应在落库并回读后保留一张双边卡，实际 %d", published)
+		}
+		saved = append(saved, job.Coverage.Conclusions)
 		payload, err := json.Marshal(job.Checks)
 		if err != nil {
 			t.Fatal(err)
@@ -128,6 +145,27 @@ func TestIdenticalAuditSnapshotsReplay(t *testing.T) {
 	materials[0], materials[1] = materials[1], materials[0]
 	if second := run(false); model.calls != 1 || !bytes.Equal(first, second) {
 		t.Fatal("相同材料（不同附件顺序）应复用整案回执并逐字节发布相同记录")
+	}
+	// 首批无对比标签，第二批必须明确标注仍存在且前次状态正确。两个实际回读值均保留原样。
+	expectedReplay := make([]filingaudit.AuditConclusion, len(saved[0]))
+	for i, firstCard := range saved[0] {
+		if firstCard.Change != "" || firstCard.PreviousConclusion != "" {
+			t.Fatal("首轮不应具有历史结论")
+		}
+		expectedReplay[i] = firstCard
+		expectedReplay[i].Change = "existing"
+		expectedReplay[i].PreviousConclusion = firstCard.Conclusion
+	}
+	expected, err := json.Marshal(expectedReplay)
+	if err != nil {
+		t.Fatal(err)
+	}
+	actual, err := json.Marshal(saved[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(expected, actual) {
+		t.Fatalf("复跑的结论、证据或对比状态与预期不一致，首轮 %d 张，复跑 %d 张", len(expectedReplay), len(saved[1]))
 	}
 	unit.Name = "新单位名录"
 	_ = run(false)

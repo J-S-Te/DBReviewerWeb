@@ -324,6 +324,7 @@ func buildAuditConclusions(coverage *Coverage, issues []Issue, checks []Result, 
 	addConclusionNavigation(result, docs, anchors)
 	result = consolidateTopologyConclusionCards(result, checks)
 	result = consolidateDataSheetCards(result, anchors)
+	result = coverage.Comprehensive.publishComprehensive(result, anchors)
 	for i := range result {
 		item := &result[i]
 		item.Evidence = roles.markBilateral(item.Evidence)

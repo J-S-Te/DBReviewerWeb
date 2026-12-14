@@ -38,3 +38,22 @@ test('export preserves separate defects on different objects even when their mes
   assert.match(result.text, /a\.docx/u)
   assert.match(result.text, /b\.docx/u)
 })
+
+test('全面审核跨章疑点及未核验范围分行导出，范围不进入问题数', async () => {
+  const { filingAuditConclusions, buildAuditConclusionDownload } = await import('../src/lib/filingReviewExport.ts')
+  const coverage = { status: 'complete', comprehensive: { status: 'partial', reviewed: 2, unresolved: 1,
+    limitations: ['服务中断缺少原句。', '服务中断缺少原句。'] },
+  conclusions: [{ id: 'comprehensive:one', domain: 'system', domainLabel: '系统信息与定级',
+    title: '业务信息等级与最终结论', reason: '请核对两处等级', checkKey: 'business_grade',
+    ruleIds: ['protection_level'], sources: ['全面审核'], conclusion: 'pending',
+    evidence: [8, 20].map(n => ({ attachmentId: 'a', fileName: '报告.docx', location: '第 ' + n + ' 段', quote: '核对原句' + n })) }] }
+  const context = { title: '合成测试', scope: '全部审核项', revision: 1, coverage }
+  const result = filingAuditConclusions([], [], coverage)
+  assert.equal(result.conclusionList.length, 1)
+  for (const csv of [buildFilingReviewDownload([], [], context), buildAuditConclusionDownload(result, context)]) {
+    assert.equal(csv.text.match(/服务中断缺少原句/g)?.length, 1)
+    assert.equal(csv.text.match(/请核对两处等级/g)?.length, 1)
+    assert.match(csv.text, /第 8 段/u)
+    assert.match(csv.text, /第 20 段/u)
+  }
+})

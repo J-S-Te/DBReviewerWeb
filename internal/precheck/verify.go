@@ -264,3 +264,25 @@ func validIssueID(id string) bool {
 	}
 	return true
 }
+
+// auditCoverageGaps 用途 按相同范围计算公开缺口与建议，已核对后存疑不代表漏审。
+// 参数 coverage 为批次最终覆盖记录，历史批次可能为空。
+// 返回值 缺口种类及是否未完整覆盖。
+func auditCoverageGaps(coverage *filingaudit.Coverage) ([]string, bool) {
+	if coverage == nil {
+		return nil, true
+	}
+	codes := gapCodes(coverage.Gaps)
+	if coverage.Quality != nil && coverage.Quality.Status != "complete" {
+		codes = append(codes, "quality_incomplete")
+	}
+	if detail := coverage.Comprehensive; detail != nil {
+		if detail.Status == "partial" || len(detail.Limitations) > 0 {
+			codes = append(codes, "comprehensive_incomplete")
+		}
+		if detail.NeedsPublication() {
+			codes = append(codes, "publication_incomplete")
+		}
+	}
+	return codes, coverage.Status != "complete" || len(coverage.Gaps) > 0 || len(codes) > 0
+}

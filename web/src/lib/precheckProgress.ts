@@ -312,7 +312,7 @@ function completedPrecheck(job: Precheck) {
   if (job.coverage?.status === 'unknown') {
     return { message: `${label}已返回结论，覆盖范围待确认`, complete: false }
   }
-  if (job.coverage?.status === 'partial' || job.coverage?.gaps?.length) {
+  if (auditScopeLimitations(job.coverage).length) {
     return { message: `${label}已返回结论，覆盖不完整`, complete: false }
   }
   if (job.recommendation?.ruleCounts?.withoutResult) {
@@ -326,4 +326,30 @@ function completedPrecheck(job: Precheck) {
     return { message: `${label}已汇总，部分事项待人工复核`, complete: true }
   }
   return { message: `${label}已完成`, complete: true }
+}
+
+/**
+ * 用途 为审核进度、审阅页和下载文件统一未核验范围，已核实后存疑的记录不计为漏审。
+ * 参数 coverage 为批次覆盖记录，历史批次可能没有全面复核明细。
+ * 返回值 去重后的实际限制原因，无缺口时为空。
+ */
+export function auditScopeLimitations(coverage?: Precheck['coverage']) {
+  const detail = coverage?.comprehensive
+  const reasons = new Set(detail?.limitations?.filter(reason => reason.trim()))
+  if (needsReviewPublication(detail)) reasons.add('旧批次有全面审核疑点，可能未生成可处理的卡片，请重新发起审核。')
+  if (detail?.status === 'partial' && !reasons.size) reasons.add('全面审核未完整执行，未返回详细原因。')
+  if (coverage?.quality && coverage.quality.status !== 'complete') reasons.add('文字质量复核未完整执行。')
+  if (coverage?.status === 'partial' || coverage?.gaps?.length) reasons.add('基础审核尚有未覆盖项，详见审核缺口。')
+  if (coverage?.status === 'unknown') reasons.add('本次审核覆盖范围待确认。')
+  return [...reasons]
+}
+
+/**
+ * 用途 识别旧版保存了独立疑点却没有执行卡片汇总的批次。
+ * 参数 detail 为当时的全面审核记录。
+ * 返回值 需重新发布为真，仅有首轮字段记录的历史版本不受影响。
+ */
+export function needsReviewPublication(detail?: NonNullable<Precheck['coverage']>['comprehensive']) {
+  return !detail?.published && Boolean(detail?.items?.some(item => item.status === 'pending' &&
+    ['data', 'reasoning', 'consistency', 'topology'].includes(item.domain) && !item.key.startsWith('core_')))
 }

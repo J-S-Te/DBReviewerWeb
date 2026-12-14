@@ -1,0 +1,165 @@
+package filingaudit
+
+import (
+	"slices"
+	"strings"
+)
+
+// publishComprehensive 用途 将新增的实质疑点纳入可复核结论，字段回执仍由原管线发布。
+// 参数 cards 是已归并的主审卡，index 为当前批次的原件索引。
+// 返回值 保留既有复核标识并补齐跨章、逐类数据及同图疑点的卡片。
+func (r *ComprehensiveReview) publishComprehensive(cards []AuditConclusion, index conclusionSourceIndex) []AuditConclusion {
+	if r == nil {
+		return cards
+	}
+	r.Published = true
+	seen := make(map[string]bool)
+	for _, row := range r.Items {
+		if row.Status != "pending" && row.Status != "defect" {
+			continue
+		}
+		rule, title := row.publicationTarget()
+		if rule == "" {
+			continue
+		}
+		refs := index.bindEvidence(row.Evidence)
+		if !row.reviewable(refs) || strings.TrimSpace(row.Message) == "" {
+			r.limit(maskPersonalData(title) + "缺少可定位的核对依据，未形成可复核结论。")
+			continue
+		}
+		id := row.publicationID(refs)
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		domain, label := auditConclusionDomain(rule)
+		card := AuditConclusion{ID: id, Domain: domain, DomainLabel: label, Title: maskPersonalData(title),
+			CheckKey: row.Key, RuleIDs: []string{rule}, Sources: []string{"全面审核"}, Conclusion: row.Status,
+			ScopeKey: row.ObjectID, Reason: maskPersonalData(row.Message), Evidence: refs, qualityFactConflict: true}
+		if row.Domain == "topology" {
+			card.Reason = maskPersonalData(row.Subject) + " · " + card.Reason
+		}
+		if !row.mergeExisting(cards, card) {
+			cards = append(cards, card)
+		}
+	}
+	return cards
+}
+
+// publicationTarget 用途 只发布独立复核维度，不重复发布首轮子项和论证摘录。
+// 参数 无。
+// 返回值 所属业务规则和具体标题，已有主审路径的项返回空值。
+func (row ComprehensiveItem) publicationTarget() (string, string) {
+	switch row.Domain {
+	case "data":
+		return carriedDataRuleID, "表六与报告 R04 · " + row.Subject
+	case "topology":
+		return "assets", "拓扑资产与 R02 对照"
+	case "consistency", "reasoning":
+		if !slices.ContainsFunc(reviewRelations, func(pair reviewRelation) bool { return pair.Key == row.Key }) {
+			return "", ""
+		}
+		switch row.Key {
+		case "business_data", "deployment_storage":
+			return carriedDataRuleID, row.Subject
+		case "responsibility":
+			return "responsible_entity", row.Subject
+		case "service_boundary":
+			return "business_description", row.Subject
+		default:
+			return "protection_level", row.Subject
+		}
+	}
+	return "", ""
+}
+
+// reviewable 用途 检查绑定原件后是否仍能回查该类核对的必要依据。
+// 参数 refs 为绑定后的证据。单侧缺项允许定位已有的一侧。
+// 返回值 可回查为真，跨章关系必须有同份报告中的两个独立原句。
+func (row ComprehensiveItem) reviewable(refs []Evidence) bool {
+	if len(refs) == 0 {
+		return false
+	}
+	if row.Domain == "topology" {
+		ref := refs[0]
+		return ref.AttachmentID != "" && ref.Location != "" && (ref.Kind == "image" || ref.Kind == "image_location")
+	}
+	for _, ref := range refs {
+		if ref.AttachmentID == "" || !ref.HasDirectQuote() || !hasPhysicalReviewLocation(ref) {
+			return false
+		}
+	}
+	if row.Domain == "data" {
+		return row.Status == "pending" || len(refs) >= 2 && separateMaterialSources(refs[0], refs[1])
+	}
+	return len(refs) == 2 && refs[0].materialKey() == refs[1].materialKey() &&
+		(refs[0].Location != refs[1].Location || refs[0].Quote != refs[1].Quote)
+}
+
+// publicationID 用途 隔离不同对象、同段不同数据和不同图像的复核决定。
+// 参数 refs 为按原始对照顺序绑定的证据。
+// 返回值 不含业务原文的稳定批注标识。
+func (row ComprehensiveItem) publicationID(refs []Evidence) string {
+	parts := []string{row.ObjectID, row.Domain, row.Key, row.Subject, row.Status, row.Message}
+	for _, ref := range refs {
+		parts = append(parts, ref.AttachmentID, ref.FileName, ref.ScopeID, ref.Location, ref.VisualRegionID, ref.Quote)
+	}
+	return "comprehensive:" + usageDigest([]byte(strings.Join(parts, "\x00")))
+}
+
+// mergeExisting 用途 保留同图一张待核卡，复用已有同类别、同位置的确定性结论。
+// 参数 cards 为已发布卡片，next 为本条明细生成的候选卡。
+// 返回值 已有卡片接收该条事实时为真。
+func (row ComprehensiveItem) mergeExisting(cards []AuditConclusion, next AuditConclusion) bool {
+	if row.Domain != "topology" && row.Domain != "data" {
+		return false
+	}
+	for i := range cards {
+		prior := &cards[i]
+		if prior.Conclusion != next.Conclusion || !slices.Contains(prior.RuleIDs, next.RuleIDs[0]) {
+			continue
+		}
+		if strings.HasPrefix(prior.ID, "comprehensive:") && (row.Domain == "data" || prior.ScopeKey != row.ObjectID) {
+			continue
+		}
+		if row.Domain == "topology" {
+			image := next.Evidence[0]
+			key := topologyWarningKey{image.materialKey(), image.Location, image.VisualRegionID}
+			if topologyConclusionImage(*prior, map[topologyWarningKey]bool{key: true}) != key {
+				continue
+			}
+			if next.Conclusion == "defect" && !strings.Contains(prior.Reason, row.Subject) {
+				continue
+			}
+			if !strings.Contains(prior.Reason, next.Reason) {
+				mergeTopologyCardNotice(prior, next)
+			}
+			return true
+		}
+		if prior.CheckKey != next.CheckKey || !(strings.HasSuffix(prior.Title, " · "+row.Subject) ||
+			strings.Contains(prior.Reason, "“"+row.Subject+"”") || strings.HasPrefix(prior.Reason, row.Subject+"：")) {
+			continue
+		}
+		if !sameEvidenceLocationSet(prior.Evidence, next.Evidence) &&
+			!(row.Status == "defect" && len(next.Evidence) >= 2 && sameEvidenceLocationSet(prior.Evidence, next.Evidence[:2])) {
+			continue
+		}
+		if strings.TrimPrefix(prior.Reason, row.Subject+"：") == next.Reason || row.Status == "defect" {
+			return true
+		}
+	}
+	return false
+}
+
+// NeedsPublication 用途 识别历史批次中留在明细、尚未进入统一发布的独立待核。
+// 参数 无。
+// 返回值 有待重新发布的疑点时为真，不回写历史快照。
+func (r *ComprehensiveReview) NeedsPublication() bool {
+	return r != nil && !r.Published && slices.ContainsFunc(r.Items, func(row ComprehensiveItem) bool {
+		if row.Status != "pending" {
+			return false
+		}
+		rule, _ := row.publicationTarget()
+		return rule != ""
+	})
+}
