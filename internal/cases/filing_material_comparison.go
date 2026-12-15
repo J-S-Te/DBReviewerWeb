@@ -7,7 +7,7 @@ import (
 	"slices"
 
 	"github.com/jackc/pgx/v5"
-	"grade-business/internal/filingaudit"
+	"grade-business/internal/filingcontract"
 )
 
 const materialComparisonPath = "/api/v1/filings/{id}/prechecks/{jobId}/material-comparison"
@@ -15,9 +15,9 @@ const materialComparisonPath = "/api/v1/filings/{id}/prechecks/{jobId}/material-
 type materialComparison struct {
 	UnverifiedIDs    []string            `json:"unverifiedIds,omitempty"`
 	PreviousRevision int64               `json:"previousRevision,omitempty"`
-	Fixed            []filingaudit.Issue `json:"fixed"`
-	Open             []filingaudit.Issue `json:"open"`
-	Introduced       []filingaudit.Issue `json:"introduced"`
+	Fixed            []filingcontract.Issue `json:"fixed"`
+	Open             []filingcontract.Issue `json:"open"`
+	Introduced       []filingcontract.Issue `json:"introduced"`
 	Unavailable      string              `json:"unavailable,omitempty"`
 }
 
@@ -47,8 +47,8 @@ func (s *Service) compareFilingMaterialsHTTP(w http.ResponseWriter, r *http.Requ
 // 返回值 可比问题集合、可解释的缺失状态或数据库错误。
 func (s *Service) filingMaterialComparison(ctx context.Context, filing, job string) (materialComparison, error) {
 	var previous *int64
-	var old, current []filingaudit.Issue
-	var coverage *filingaudit.Coverage
+	var old, current []filingcontract.Issue
+	var coverage *filingcontract.Coverage
 	err := s.db.QueryRow(ctx, `WITH batches AS (
 		SELECT id,revision,audit_issues,audit_coverage,finished_at,status,cancelled_at FROM filing_prechecks WHERE filing_id=$1
 		UNION ALL
@@ -78,8 +78,8 @@ func (s *Service) filingMaterialComparison(ctx context.Context, filing, job stri
 // compareMaterialVersions 用途 比较两个已审核材料版本，对旧问题的消失要求新版本核验佐证。
 // 参数 old、current、coverage 为旧版问题、新版问题和新版核验回执。
 // 返回值 已修复、未解决及新增的问题，保持原来的发布顺序。
-func compareMaterialVersions(old, current []filingaudit.Issue, coverage *filingaudit.Coverage) materialComparison {
-	result := materialComparison{Fixed: []filingaudit.Issue{}, Open: []filingaudit.Issue{}, Introduced: []filingaudit.Issue{}}
+func compareMaterialVersions(old, current []filingcontract.Issue, coverage *filingcontract.Coverage) materialComparison {
+	result := materialComparison{Fixed: []filingcontract.Issue{}, Open: []filingcontract.Issue{}, Introduced: []filingcontract.Issue{}}
 	byKey := make(map[string][]int)
 	for i, issue := range old {
 		key := materialComparisonKey(issue)
@@ -120,7 +120,7 @@ func compareMaterialVersions(old, current []filingaudit.Issue, coverage *filinga
 // materialComparisonKey 用途 用跨版本仍可辨识的物理范围对齐同一审核职责。
 // 参数 issue 为已发布的问题和原件依据。
 // 返回值 忽略上传 ID 的比较身份，保留文件、对象及原件位置。
-func materialComparisonKey(issue filingaudit.Issue) string {
+func materialComparisonKey(issue filingcontract.Issue) string {
 	if issue.CheckKey != "" || issue.Field != "" {
 		issue.Kind = "" // 待核在新版确认为缺陷仍是同一待整改检查点。
 	}
@@ -133,5 +133,5 @@ func materialComparisonKey(issue filingaudit.Issue) string {
 			ref.Location, ref.WordAnchor.Paragraph = "", 0
 		}
 	}
-	return filingaudit.IssueStableKey(issue)
+	return filingcontract.IssueStableKey(issue)
 }

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -30,8 +29,6 @@ import (
 	"grade-business/internal/compliance"
 	"grade-business/internal/dashboard"
 	"grade-business/internal/directory"
-	"grade-business/internal/filingaudit"
-	"grade-business/internal/filingpolicy"
 	"grade-business/internal/hazards"
 	"grade-business/internal/httpx"
 	"grade-business/internal/implementations"
@@ -56,7 +53,7 @@ type settings struct {
 	tlsCert, tlsKey                             string
 	reviewWindows                               app.ReviewWindows
 	lan                                         netip.Prefix
-	filingAI                                    *filingaudit.ModelClient
+	reviewerURL, reviewerToken                  string
 	accessOptions                               access.Options
 	skipMigrations                              bool
 	reportAI                                    *aireview.CLIEngine
@@ -97,6 +94,8 @@ func runManager(ctx context.Context, args []string) error {
 		return errors.New("管理端只接受一个子命令")
 	}
 	switch args[0] {
+	case "filing-reviewer-ready":
+		return precheck.CheckReviewer(ctx, strings.TrimSpace(os.Getenv("REVIEW_SERVICE_URL")), strings.TrimSpace(os.Getenv("REVIEW_SERVICE_TOKEN")))
 	case "migrate":
 		return migrateDatabase(ctx)
 	case "report-review-config":
@@ -110,22 +109,6 @@ func runManager(ctx context.Context, args []string) error {
 		return nil
 	case "encrypt-personal-data":
 		return encryptPersonalData(ctx)
-	case "filing-model-smoke":
-		model, err := filingaudit.LoadModel(os.Getenv("GRADE_BUSINESS_FILING_AI_CONFIG"), os.Getenv("DEEPSEEK_API_KEY"))
-		if err != nil {
-			return err
-		}
-		return model.WithDefaultSemanticBundles().VerifyFilingModelChannels(ctx)
-	case "filing-topology-vision-smoke":
-		cfg, err := loadSettings()
-		if err != nil {
-			return err
-		}
-		if err := cfg.filingAI.VerifySyntheticTopologyVision(ctx); err != nil {
-			return err
-		}
-		slog.Info("合成拓扑视觉验收通过", "checked", "图中设备编号和 R02 原文")
-		return nil
 	case "smoke", "smoke-config":
 		cfg, err := loadSmokeConfig()
 		if err != nil || args[0] == "smoke-config" {
@@ -251,14 +234,11 @@ func loadSettings() (settings, error) {
 	if err != nil {
 		return settings{}, err
 	}
-	cfg.filingAI, err = filingaudit.LoadModel(os.Getenv("GRADE_BUSINESS_FILING_AI_CONFIG"),
-		os.Getenv("DEEPSEEK_API_KEY"))
-	if err != nil {
-		return cfg, err
+	cfg.reviewerURL = strings.TrimSpace(os.Getenv("REVIEW_SERVICE_URL"))
+	cfg.reviewerToken = strings.TrimSpace(os.Getenv("REVIEW_SERVICE_TOKEN"))
+	if (cfg.reviewerURL == "") != (cfg.reviewerToken == "") {
+		return settings{}, errors.New("请同时配置独立备案审核服务 REVIEW_SERVICE_URL 和 REVIEW_SERVICE_TOKEN")
 	}
-	// 生产默认单案四路；严格通道使用生产语义包的独立名额和单请求期限。
-	cfg.filingAI = cfg.filingAI.WithDefaultCaseConcurrency(filingaudit.DefaultCaseModelConcurrency).WithDefaultSemanticBundles().
-		WithImageRedaction(reportextract.RedactFilingImage)
 	cfg.reviewRoot = env("GRADE_BUSINESS_AI_REVIEW_DIR", filepath.Join(cfg.attachments, ".ai-review"))
 	cfg.reportAI, err = aireview.LoadEngine(os.Getenv("GRADE_BUSINESS_AI_REVIEW_CONFIG"))
 	if err != nil {
@@ -372,16 +352,9 @@ func serve(ctx context.Context, cfg settings) error {
 	if err != nil {
 		return errors.New("请先构建前端产物，确认 GRADE_BUSINESS_WEB_DIR")
 	}
-	checks := precheck.New(pool, materialSource(records), materialContent(records, cfg.filingAI))
-	checks.WithUnitSource(records.FilingAuditUnit)
-	checks.WithDirectoryAudit(records.FilingAuditDirectoryChecks)
-	strictFilingAudit := cfg.filingAI.SemanticBundlesEnabled()
-	if cfg.filingAI != nil {
-		checks.WithAssessor(cfg.filingAI)
-	}
-	if strictFilingAudit {
-		checks.UsePreparedContent()
-		records.WithFilingWarmNotification(checks.NotifyPreparation)
+	checks, err := newFilingPrecheck(pool, records, cfg)
+	if err != nil {
+		return err
 	}
 	runtime := runtimeServices{
 		extractor: reportextract.New(pool, records, cfg.operator), observer: operability.New(), protector: protector,
@@ -395,10 +368,10 @@ func serve(ctx context.Context, cfg settings) error {
 		workers.Wait()
 	}()
 	workers.Go(func() { checks.Run(worker) })
-	workers.Go(func() { checks.RunPreparation(worker) })
-	if !strictFilingAudit {
-		workers.Go(func() { records.RunFilingWordConversions(worker) })
+	if cfg.reviewerURL != "" {
+		workers.Go(func() { checks.RunPreparation(worker) })
 	}
+	workers.Go(func() { records.RunFilingWordConversions(worker) })
 	workers.Go(func() { records.RunFilingWordCacheCleanup(worker) })
 	workers.Go(func() { runtime.extractor.Run(worker) })
 	workers.Go(func() { reportReview.Run(worker) })
@@ -479,36 +452,20 @@ func materialSource(records *cases.Service) precheck.Source {
 	}
 }
 
-// materialContent 用途为组装备案例后台预审的正文、拓扑文字和授权视觉区域。
-// 参数 records 为按快照读取附件的服务，model 为可选的视觉配置。
-// 返回值 原件文本、本机拓扑文字及与批准原件摘要匹配的脱敏图像来源。
-func materialContent(records *cases.Service, model *filingaudit.ModelClient) precheck.ContentSource {
-	return func(ctx context.Context, id string, materials []precheck.Material) ([]filingaudit.Document, filingaudit.Unit, error) {
-		topologyBudget := 3
-		// 每次解析后可能立即对同一原件取证；下一个原件始终替换前次锚点。
-		var originals []filingaudit.Line
-		return records.FilingAuditContent(ctx, id, materials, func(ctx context.Context,
-			doc filingaudit.Document, name string, source io.ReaderAt, size int64,
-		) (filingaudit.Document, error) {
-			originals = nil
-			var lines []filingaudit.Line
-			var err error
-			if model.SemanticBundlesEnabled() {
-				lines, err = model.ParsePreparedReviewMaterial(ctx, name, source, size,
-					reportextract.FilingPDFText, reportextract.AttachFilingPDFBoxes)
-			} else {
-				lines, err = model.ParseReviewMaterial(ctx, id, name, source, size, reportextract.FilingPDFText)
-			}
-			doc.Lines = lines
-			if err == nil && doc.Kind == filingpolicy.DirectDocumentKind {
-				originals = lines
-			}
-			return doc, err
-		}, func(ctx context.Context, docs []filingaudit.Document, name string, source io.ReaderAt, size int64) {
-			readFilingEvidence(ctx, docs, originals, name, source, size, model, &topologyBudget)
-			originals = nil
-		})
+// newFilingPrecheck 用途 连接独立备案审核服务，平台只授权提供原件和单位名录。
+// 参数 pool 为平台数据库，records 管理原件权限，cfg 提供服务地址和认证令牌。
+// 返回值 平台预审任务服务或配置错误，未配置时保留历史查询。
+func newFilingPrecheck(pool *pgxpool.Pool, records *cases.Service, cfg settings) (*precheck.Service, error) {
+	checks := precheck.New(pool, materialSource(records))
+	checks.WithUnitSource(records.FilingAuditUnit)
+	if err := checks.WithReviewer(cfg.reviewerURL, cfg.reviewerToken, records); err != nil {
+		return nil, err
 	}
+	if cfg.reviewerURL != "" {
+		records.WithDirectoryHistory(checks.ReviewDirectoryHistory)
+		records.WithFilingWarmNotification(checks.NotifyPreparation)
+	}
+	return checks, nil
 }
 
 // routes 装配同源页面、业务路由和就绪检查。

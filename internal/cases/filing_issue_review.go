@@ -12,7 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"grade-business/internal/access"
-	"grade-business/internal/filingaudit"
+	"grade-business/internal/filingcontract"
 	"grade-business/internal/filingpolicy"
 	"grade-business/internal/httpx"
 	"grade-business/internal/precheck"
@@ -32,7 +32,7 @@ type issueDecision struct {
 }
 
 type issueItem struct {
-	filingaudit.Issue
+	filingcontract.Issue
 	Review *issueDecision `json:"review,omitempty"`
 }
 
@@ -117,14 +117,14 @@ type auditIssuePage struct {
 	NextOffset       *int        `json:"nextOffset,omitempty"`
 }
 
-// issuePage 用途 以稳定次序分页返回归并后的逐条问题及最新人工意见。
+// issuePage 用途 按批次快照恢复原件导航，分页返回归并后的问题和最新人工意见。
 // 参数 ctx、id、job、offset 为会话、已鉴权备案及批次、分页位置。
 // 返回值 可读取的问题页，或查询错误。
 func (s *Service) issuePage(ctx context.Context, id, job string, offset int) (auditIssuePage, error) {
 	var page auditIssuePage
-	var issues []filingaudit.Issue
+	var issues []filingcontract.Issue
 	var materials []filingpolicy.Material
-	var reviews []filingaudit.MaterialReview
+	var reviews []filingcontract.MaterialReview
 	err := s.db.QueryRow(ctx, `SELECT revision,audit_issues,materials,material_reviews
 		FROM filing_prechecks WHERE filing_id=$1 AND id=$2
 		UNION ALL SELECT revision,audit_issues,materials,material_reviews
@@ -143,8 +143,8 @@ func (s *Service) issuePage(ctx context.Context, id, job string, offset int) (au
 	}
 	issues = append(consolidateReviewedIssues(issues, opinions), manual...)
 	start, end := min(offset, len(issues)), min(min(offset, len(issues))+50, len(issues))
-	filingaudit.AttachIssueReviewLocations(issueReviewDocuments(materials, reviews), issues[start:end],
-		func(doc filingaudit.Document) []filingaudit.Line { return s.issueReviewWordLines(ctx, id, doc) })
+	filingcontract.AttachIssueReviewLocations(issueReviewDocuments(materials, reviews), issues[start:end],
+		func(doc filingcontract.Document) []filingcontract.Line { return s.issueReviewWordLines(ctx, id, doc, issues) })
 	page.Items = make([]issueItem, 0, end-start)
 	for _, issue := range issues[start:end] {
 		page.Items = append(page.Items, issueItem{Issue: issue, Review: opinions[issue.ID]})
@@ -162,14 +162,14 @@ type issueOpinionQuery interface {
 // consolidateReviewedIssues 用途 为历史问题提供统一卡片并沿用已保存意见的版本。
 // 参数 issues 为机器快照，opinions 为按问题标识关联的最后一份意见。
 // 返回值 可读取或逐条复核的机器问题。
-func consolidateReviewedIssues(issues []filingaudit.Issue, opinions map[string]*issueDecision) []filingaudit.Issue {
-	return filingaudit.ConsolidateAuditIssues(issues, func(id string) bool { return opinions[id] != nil })
+func consolidateReviewedIssues(issues []filingcontract.Issue, opinions map[string]*issueDecision) []filingcontract.Issue {
+	return filingcontract.ConsolidateAuditIssues(issues, func(id string) bool { return opinions[id] != nil })
 }
 
 // issueOpinions 用途 取得每条问题最后一次意见以及人工补录的原始问题。
 // 参数 ctx、db、id、job 为会话、查询环境及已鉴权的备案、批次。
 // 返回值 审核状态、人工问题及数据库错误。
-func issueOpinions(ctx context.Context, db issueOpinionQuery, id, job string) (map[string]*issueDecision, []filingaudit.Issue, error) {
+func issueOpinions(ctx context.Context, db issueOpinionQuery, id, job string) (map[string]*issueDecision, []filingcontract.Issue, error) {
 	rows, err := db.Query(ctx, `SELECT DISTINCT ON (issue_id) issue_id,decision,remark,version,
 		reviewer_name,reviewed_at,issue FROM filing_precheck_issue_reviews
 		WHERE filing_id=$1 AND job_id=$2 ORDER BY issue_id,version DESC`, id, job)
@@ -178,11 +178,11 @@ func issueOpinions(ctx context.Context, db issueOpinionQuery, id, job string) (m
 	}
 	defer rows.Close()
 	decisions := make(map[string]*issueDecision)
-	var manual []filingaudit.Issue
+	var manual []filingcontract.Issue
 	for rows.Next() {
 		var key string
 		var decision issueDecision
-		var issue *filingaudit.Issue
+		var issue *filingcontract.Issue
 		if err := rows.Scan(&key, &decision.Decision, &decision.Remark, &decision.Version, &decision.Reviewer,
 			&decision.ReviewedAt, &issue); err != nil {
 			return nil, nil, err
@@ -231,10 +231,10 @@ func (s *Service) postManualIssue(w http.ResponseWriter, r *http.Request, readBa
 		respondError(w, ErrInvalid)
 		return
 	}
-	issue := filingaudit.Issue{RuleID: input.RuleID, Field: strings.TrimSpace(input.Field),
+	issue := filingcontract.Issue{RuleID: input.RuleID, Field: strings.TrimSpace(input.Field),
 		Subject: strings.TrimSpace(input.Subject), Message: strings.TrimSpace(input.Message),
 		Kind: "defect", Status: "confirmed", Source: "human",
-		Evidence: []filingaudit.Evidence{{AttachmentID: input.AttachmentID, Location: strings.TrimSpace(input.Location)}}}
+		Evidence: []filingcontract.Evidence{{AttachmentID: input.AttachmentID, Location: strings.TrimSpace(input.Location)}}}
 	var first int64
 	result, err := s.writeIssueReview(r.Context(), r.PathValue("id"), r.PathValue("jobId"), "",
 		issueReviewInput{MaterialRevision: input.MaterialRevision, ExpectedVersion: &first, Decision: "confirmed"},
@@ -246,7 +246,7 @@ func (s *Service) postManualIssue(w http.ResponseWriter, r *http.Request, readBa
 // 参数 无。
 // 返回值 入参完整且符合存储边界时为真。
 func (input manualIssueInput) valid() bool {
-	return input.MaterialRevision != nil && *input.MaterialRevision >= 0 && filingaudit.HasRule(input.RuleID) &&
+	return input.MaterialRevision != nil && *input.MaterialRevision >= 0 && filingcontract.HasRule(input.RuleID) &&
 		validID(input.AttachmentID) && strings.TrimSpace(input.Location) != "" && strings.TrimSpace(input.Message) != "" &&
 		validIssueText(input.Location, 300) && validIssueText(input.Message, 2000) &&
 		validIssueText(input.Field, 100) && validIssueText(input.Subject, 240)
@@ -262,7 +262,7 @@ func validIssueText(text string, limit int) bool {
 // validIssueDecision 用途 区分缺陷判定和覆盖范围核验，后者必须保留复核说明。
 // 参数 issue、decision、remark 为问题、结论及复核说明。
 // 返回值 此结论适用于当前问题时为真。
-func validIssueDecision(issue filingaudit.Issue, decision, remark string) bool {
+func validIssueDecision(issue filingcontract.Issue, decision, remark string) bool {
 	if issue.Kind == "coverage" {
 		return decision == "checked" && strings.TrimSpace(remark) != ""
 	}
@@ -274,7 +274,7 @@ func validIssueDecision(issue filingaudit.Issue, decision, remark string) bool {
 // readBatch 复用预审配置和名录有效性判断。
 // 返回值 保存后的问题及意见，或权限、版本与数据库错误。
 func (s *Service) writeIssueReview(ctx context.Context, id, job, key string, input issueReviewInput,
-	actor access.Principal, manual *filingaudit.Issue, readBatch issueBatchReader,
+	actor access.Principal, manual *filingcontract.Issue, readBatch issueBatchReader,
 ) (issueItem, error) {
 	var item issueItem
 	if !validID(job) {
@@ -305,7 +305,7 @@ func (s *Service) writeIssueReview(ctx context.Context, id, job, key string, inp
 				}
 				return err
 			}
-			*manual = filingaudit.RedactIssue(filingaudit.IdentifyIssue(*manual))
+			*manual = filingcontract.RedactIssue(filingcontract.IdentifyIssue(*manual))
 			key = manual.ID
 		} else {
 			issues, err = reviewableAuditIssues(ctx, tx, id, job, key, issues)
@@ -323,9 +323,9 @@ func (s *Service) writeIssueReview(ctx context.Context, id, job, key string, inp
 // 参数 ctx、tx、id、job、key 为事务范围、备案、批次和问题，issues 为已锁定的机器快照。
 // 返回值 可审阅的问题，旧页面尝试提交已归并的问题时返回版本冲突。
 func reviewableAuditIssues(ctx context.Context, tx pgx.Tx, id, job, key string,
-	issues []filingaudit.Issue,
-) ([]filingaudit.Issue, error) {
-	if len(filingaudit.ConsolidateAuditIssues(issues, nil)) == len(issues) {
+	issues []filingcontract.Issue,
+) ([]filingcontract.Issue, error) {
+	if len(filingcontract.ConsolidateAuditIssues(issues, nil)) == len(issues) {
 		return issues, nil
 	}
 	opinions, _, err := issueOpinions(ctx, tx, id, job)
@@ -333,7 +333,7 @@ func reviewableAuditIssues(ctx context.Context, tx pgx.Tx, id, job, key string,
 		return nil, err
 	}
 	consolidated := consolidateReviewedIssues(issues, opinions)
-	isTarget := func(issue filingaudit.Issue) bool { return issue.ID == key }
+	isTarget := func(issue filingcontract.Issue) bool { return issue.ID == key }
 	if !slices.ContainsFunc(consolidated, isTarget) && slices.ContainsFunc(issues, isTarget) {
 		return nil, ErrConflict
 	}
@@ -344,7 +344,7 @@ func reviewableAuditIssues(ctx context.Context, tx pgx.Tx, id, job, key string,
 // 参数 ctx、tx、id、job、expected 为事务范围、备案、批次和预期材料版本。
 // 返回值 批次自身材料版本及机器问题，或冲突与查询错误。
 // 约束：规则版本或档案指纹变化不再阻止对冻结批次补录意见；材料版本仍按批次自身核对。
-func lockIssueBatch(ctx context.Context, tx pgx.Tx, id, job string, expected int64) (int64, []filingaudit.Issue, error) {
+func lockIssueBatch(ctx context.Context, tx pgx.Tx, id, job string, expected int64) (int64, []filingcontract.Issue, error) {
 	current, err := materialReviewRevision(ctx, tx, id, true)
 	if err != nil {
 		return 0, nil, err
@@ -354,7 +354,7 @@ func lockIssueBatch(ctx context.Context, tx pgx.Tx, id, job string, expected int
 		return 0, nil, ErrConflict
 	}
 	var revision int64
-	var issues []filingaudit.Issue
+	var issues []filingcontract.Issue
 	err = tx.QueryRow(ctx, `SELECT revision,audit_issues FROM filing_prechecks
 		WHERE filing_id=$1 AND id=$2 AND status='succeeded' AND audit_issues IS NOT NULL FOR UPDATE`, id, job).
 		Scan(&revision, &issues)
@@ -373,18 +373,18 @@ func lockIssueBatch(ctx context.Context, tx pgx.Tx, id, job string, expected int
 // saveIssueDecision 用途 核对问题及意见版本并追加审阅结果，不改动机器快照。
 // 参数 ctx、tx、id、job、key、revision、issues、input、actor、manual 为已锁定批次和本次意见信息。
 // 返回值 新版本意见及问题，或冲突、找不到、查询错误。
-func saveIssueDecision(ctx context.Context, tx pgx.Tx, id, job, key string, revision int64, issues []filingaudit.Issue,
-	input issueReviewInput, actor access.Principal, manual *filingaudit.Issue,
+func saveIssueDecision(ctx context.Context, tx pgx.Tx, id, job, key string, revision int64, issues []filingcontract.Issue,
+	input issueReviewInput, actor access.Principal, manual *filingcontract.Issue,
 ) (issueItem, error) {
 	var item issueItem
 	var head int64
-	var stored *filingaudit.Issue
+	var stored *filingcontract.Issue
 	err := tx.QueryRow(ctx, `SELECT version,issue FROM filing_precheck_issue_reviews
 		WHERE filing_id=$1 AND job_id=$2 AND issue_id=$3 ORDER BY version DESC LIMIT 1`, id, job, key).Scan(&head, &stored)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return item, err
 	}
-	machine := slices.IndexFunc(issues, func(issue filingaudit.Issue) bool { return issue.ID == key })
+	machine := slices.IndexFunc(issues, func(issue filingcontract.Issue) bool { return issue.ID == key })
 	if head != *input.ExpectedVersion || (manual != nil && machine >= 0) {
 		return item, ErrConflict
 	}

@@ -3,25 +3,25 @@ package cases
 import (
 	"testing"
 
-	"grade-business/internal/filingaudit"
+	"grade-business/internal/filingcontract"
 )
 
 // TestFilingMaterialComparisonUsesCoverage 用途 核对修复、持续和新增以及尚未重新核验的状态。
 // 参数 t 为独立的合成版本上下文。
 // 返回值 无，状态或附件换版对应错误时失败。
 func TestFilingMaterialComparisonUsesCoverage(t *testing.T) {
-	old := []filingaudit.Issue{
+	old := []filingcontract.Issue{
 		{ID: "old-open", RuleID: "assets", CheckKey: "topology_labels", Status: "pending", Message: "原待核",
-			Evidence: []filingaudit.Evidence{{AttachmentID: "a", FileName: "报告.docx", ScopeID: "object-a", Location: "第 10 段"}}},
+			Evidence: []filingcontract.Evidence{{AttachmentID: "a", FileName: "报告.docx", ScopeID: "object-a", Location: "第 10 段"}}},
 		{ID: "old-fixed", RuleID: "protection_level", CheckKey: "matrix", Status: "confirmed", Message: "矩阵冲突"},
 		{ID: "old-unverified", RuleID: "responsible_person", CheckKey: "lead", Status: "pending", Message: "核对主管"},
 	}
 	next := old[0]
 	next.ID, next.Message = "new-open", "换版后措辞不同"
-	next.Evidence = append([]filingaudit.Evidence(nil), next.Evidence...)
+	next.Evidence = append([]filingcontract.Evidence(nil), next.Evidence...)
 	next.Evidence[0].AttachmentID = "b"
-	current := []filingaudit.Issue{next, {ID: "introduced", RuleID: "seals", CheckKey: "stamp", Status: "pending", Message: "确认用章"}}
-	coverage := &filingaudit.Coverage{Subchecks: []filingaudit.AuditSubcheck{{RuleID: "protection_level", Key: "matrix", Status: "checked"}}}
+	current := []filingcontract.Issue{next, {ID: "introduced", RuleID: "seals", CheckKey: "stamp", Status: "pending", Message: "确认用章"}}
+	coverage := &filingcontract.Coverage{Subchecks: []filingcontract.AuditSubcheck{{RuleID: "protection_level", Key: "matrix", Status: "checked"}}}
 	result := compareMaterialVersions(old, current, coverage)
 	if len(result.Fixed) != 1 || result.Fixed[0].ID != "old-fixed" || len(result.Open) != 2 ||
 		result.Open[0].ID != "new-open" || result.Open[1].ID != "old-unverified" ||
@@ -37,8 +37,8 @@ func TestFilingMaterialComparisonUsesPriorCompletedVersion(t *testing.T) {
 	service, handler := fixtureService(t)
 	filing := createFiling(t, handler, "QA-MATERIAL-DIFF")
 	ctx := t.Context()
-	old := []filingaudit.Issue{{ID: "old", RuleID: "protection_level", CheckKey: "matrix", Status: "confirmed", Message: "保护等级矩阵填报差异"}}
-	coverage := &filingaudit.Coverage{Subchecks: []filingaudit.AuditSubcheck{{RuleID: "protection_level", Key: "matrix", Status: "checked"}}}
+	old := []filingcontract.Issue{{ID: "old", RuleID: "protection_level", CheckKey: "matrix", Status: "confirmed", Message: "保护等级矩阵填报差异"}}
+	coverage := &filingcontract.Coverage{Subchecks: []filingcontract.AuditSubcheck{{RuleID: "protection_level", Key: "matrix", Status: "checked"}}}
 	for _, revision := range []int{1, 2} {
 		state := "succeeded"
 		if revision == 2 {

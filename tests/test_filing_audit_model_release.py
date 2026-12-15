@@ -1,112 +1,112 @@
-import json
+"""平台发布只负责已批准的审核服务接入，模型和计费操作留在独立服务。"""
+
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from deploy import lan_filing_model as release
+from deploy import lan_reviewer as release
 
 
-class FilingModelRelease(unittest.TestCase):
-    def test_migrate_and_restore(self):
-        """用途 验证模型迁移仅更改目标字段，能够按原字节和权限恢复。
+ROOT = Path(__file__).resolve().parents[1]
+TEST_ENV = {
+    "REVIEW_SERVICE_URL": "http://127.0.0.1:18446",
+    "REVIEW_SERVICE_TOKEN": "t" * 48,
+}
+
+
+class FilingServiceRelease(unittest.TestCase):
+    def test_private_credentials(self):
+        """用途 验证发布只接受私有配置中的两项服务变量。
         参数 无。
-        返回值 无。
+        返回值 无，泄漏配置、密钥不完整或混入模型凭据时失败。
         """
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            config = root / "config"
-            config.mkdir()
-            txn = root / "txn"
-            txn.mkdir()
-            path = config / "filing-audit.deepseek.local.json"
-            old = {"api_key": "fixture", "model": "previous", "vision_model": "previous",
-                   "include_images": True, "max_tokens": 12000}
-            before = json.dumps(old).encode()
-            path.write_bytes(before)
-            path.chmod(0o640)
-            release.prepare(root, txn, path, {"DEEPSEEK_VISION_MODEL": "previous"})
-            self.assertEqual(path.read_bytes(), before)
-            self.assertEqual((txn / "vision.env").read_text().strip(),
-                             "DEEPSEEK_VISION_MODEL=DeepSeek-V4.1-Flash")
-            release.switch(root, txn)
-            self.assertEqual(json.loads(path.read_text()), dict(
-                old, model="DeepSeek-V4.1-Flash", vision_model="DeepSeek-V4.1-Flash"))
-            self.assertEqual(path.stat().st_mode & 0o777, 0o640)
-            release.restore(root, txn)
-            self.assertEqual(path.read_bytes(), before)
-
-    def test_foreign_config(self):
-        """用途 确认自定义模型端点和非发布目录不被覆写。
-        参数 无。
-        返回值 无。
-        """
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            txn = root / "txn"
-            txn.mkdir()
-            (root / "config").mkdir()
-            custom = root / "config" / "custom.json"
-            custom.write_text('{"text":{"provider":"openai-compatible"}}')
-            release.prepare(root, txn, custom, {})
-            self.assertFalse((txn / "next-model").exists())
-            release.prepare(root, txn, custom, {"DEEPSEEK_BASE_URL": "https://example.invalid"})
-            self.assertFalse((txn / "next-model").exists())
+            path = Path(tmp) / "reviewer.env"
+            text = "".join(f"{key}={value}\n" for key, value in TEST_ENV.items())
+            path.write_text(text)
+            path.chmod(0o600)
+            self.assertEqual(release.settings(path), TEST_ENV)
+            link = path.with_suffix(".link")
+            link.symlink_to(path)
+            with self.assertRaises((OSError, ValueError)):
+                release.settings(link)
+            path.chmod(0o644)
             with self.assertRaises(ValueError):
-                release.prepare(root, txn, root / "outside.json", {})
-
-    def test_concurrent_edit(self):
-        """用途 确认准备后其他人更新配置时发布中止，不覆盖新内容。
-        参数 无。
-        返回值 无。
-        """
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            txn = root / "txn"
-            txn.mkdir()
-            (root / "config").mkdir()
-            path = root / "config" / "active.json"
-            path.write_text('{"model":"old","vision_model":"old"}')
-            release.prepare(root, txn, path, {})
-            path.write_text('{"model":"other"}')
-            with self.assertRaises(ValueError):
-                release.switch(root, txn)
-            release.restore(root, txn)
-            self.assertEqual(json.loads(path.read_text())["model"], "other")
-
-    def test_no_implicit_vision(self):
-        """用途 保持显式关闭、仅文本及已经迁移的配置语义。
-        参数 无。
-        返回值 无。
-        """
-        for setting in ({}, {"vision_model": "off"}, {"include_images": False}):
-            with self.subTest(setting=setting), tempfile.TemporaryDirectory() as tmp:
-                root = Path(tmp)
-                txn = root / "txn"
-                txn.mkdir()
-                (root / "config").mkdir()
-                path = root / "config" / "model.json"
-                path.write_text(json.dumps(dict(setting, model="previous")))
-                release.prepare(root, txn, path, {})
-                release.switch(root, txn)
-                self.assertEqual(json.loads(path.read_text()), dict(setting, model=release.MODEL))
-                again = root / "again"
-                again.mkdir()
-                release.prepare(root, again, path, {})
-                self.assertFalse((again / "next-model").exists())
-
-    def test_smoke_rejects_wrong_release(self):
-        """用途 保证手动验收仅限已部署版本且重复操作不消耗计费次数。
-        参数 无。
-        返回值 无。
-        """
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            sha = "a" * 40
-            web = root / "web-releases" / (sha + ".123456")
-            with patch.object(release, "service", return_value=(root, {}, None, web)):
+                release.settings(path)
+            path.chmod(0o600)
+            for extra in ("DEEPSEEK_API_KEY=blocked", "REVIEW_SERVICE_TOKEN=again",
+                          "GRADE_BUSINESS_DSN=blocked", "REVIEW_MODEL_CONFIG=/foreign"):
+                path.write_text(text + extra)
                 with self.assertRaises(ValueError):
-                    release.smoke(root, "b" * 40)
-                (root / (".filing-probe-" + sha)).touch()
-                with self.assertRaises(FileExistsError):
-                    release.smoke(root, sha)
+                    release.settings(path)
+            for value in ("", "REVIEW_SERVICE_TOKEN=short", "REVIEW_SERVICE_URL=https://host"):
+                path.write_text(value)
+                with self.assertRaises(ValueError):
+                    release.settings(path)
+
+    def test_probe_uses_filtered_environment(self):
+        """用途 验证探针复用平台客户端，只向子进程传服务配置并传播失败。
+        参数 无。
+        返回值 无，偷传凭据、用旧模型命令或忽略非零退出时失败。
+        """
+        binary = Path("/fixture/grade-business")
+        with patch.object(release.subprocess, "run") as run:
+            release.probe(binary, TEST_ENV)
+            args, kwargs = run.call_args
+            self.assertEqual(args[0], [binary, "filing-reviewer-ready"])
+            self.assertEqual(kwargs["env"], TEST_ENV)
+            self.assertTrue(kwargs["check"])
+            self.assertNotIn(TEST_ENV["REVIEW_SERVICE_TOKEN"], str(args))
+            run.side_effect = subprocess.CalledProcessError(1, "fixture")
+            with self.assertRaises(subprocess.CalledProcessError):
+                release.probe(binary, TEST_ENV)
+
+    def test_running_version_and_secrets(self):
+        """用途 验证生效进程的版本、服务凭据和无旧模型密钥要求。
+        参数 无。
+        返回值 无，过期版本、并发修改或旧密钥留在平台进程中时失败。
+        """
+        root = Path("/fixture")
+        revision = "a" * 40
+        web = root / "web-releases" / (revision + ".ABCDEF")
+        actual = dict(TEST_ENV, GRADE_BUSINESS_WEB_DIR=str(web), GRADE_BUSINESS_DSN="omit")
+        with patch.object(release, "service_environment", return_value=actual), \
+                patch.object(release, "probe") as probe:
+            release.verify(root, revision, TEST_ENV)
+            probe.assert_called_once_with(root / "grade-business", TEST_ENV)
+            for changes in (
+                {"GRADE_BUSINESS_WEB_DIR": str(root / "other" / web.name)},
+                {"GRADE_BUSINESS_WEB_DIR": str(web.parent / ("b" * 40 + ".ABCDEF"))},
+                {"REVIEW_SERVICE_TOKEN": "v" * 48},
+                {"DEEPSEEK_API_KEY": "blocked"},
+                {"REVIEW_TEXT_API_KEY": "blocked"},
+            ):
+                with patch.object(release, "service_environment", return_value=dict(actual, **changes)):
+                    with self.assertRaises(ValueError):
+                        release.verify(root, revision, TEST_ENV)
+            self.assertEqual(probe.call_count, 1)
+
+    def test_deploy_boundary(self):
+        """用途 确认内网、容器和手工探针均已停止旧版模型配置迁移与计费命令。
+        参数 无。
+        返回值 无，新平台遗漏检查、携带模型凭据或绕开回滚时失败。
+        """
+        lan = (ROOT / "deploy/ubuntu.sh").read_text()
+        self.assertLess(lan.index("lan_reviewer.py\" check"), lan.index("start_database\n"))
+        self.assertLess(lan.index("if check_release;"), lan.index("lan_reviewer.py\" verify"))
+        self.assertIn("UnsetEnvironment=GRADE_BUSINESS_FILING_AI_CONFIG", lan)
+        self.assertIn("EnvironmentFile=%s/reviewer.env", lan)
+        self.assertNotIn("lan_filing_model.py", lan)
+        compose = (ROOT / "deploy/compose.github-test.yaml").read_text()
+        for key in TEST_ENV:
+            self.assertIn(key, compose)
+        self.assertNotIn("DEEPSEEK_", compose)
+        cloud = (ROOT / "deploy/github-test.sh").read_text()
+        self.assertIn("filing-reviewer-ready", cloud)
+        self.assertNotIn("verify_deepseek_key", cloud)
+        workflows = "\n".join(p.read_text() for p in (ROOT / ".gitea/workflows").glob("*.yml"))
+        self.assertIn("lan_reviewer.py", workflows)
+        self.assertNotIn("lan_filing_model.py", workflows)
+        self.assertNotIn("observe_source_reads", workflows)

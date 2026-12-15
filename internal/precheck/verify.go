@@ -5,7 +5,7 @@ import (
 	"slices"
 	"strings"
 
-	"grade-business/internal/filingaudit"
+	"grade-business/internal/filingcontract"
 )
 
 // PrecheckVerification 描述离线自洽校验发现的一处不一致。
@@ -30,13 +30,13 @@ func VerifyPrecheck(job Job) []PrecheckVerification {
 	if job.Coverage == nil || job.Coverage.Status == "unknown" {
 		return []PrecheckVerification{{Code: "coverage_missing", Message: "批次没有记录可核对的覆盖范围"}}
 	}
-	rules := filingaudit.Rules()
+	rules := filingcontract.Rules()
 	catalog := make(map[string]bool, len(rules)+1)
 	for _, rule := range rules {
 		catalog[rule.ID] = true
 	}
 	// 合并规则是历史目录中的合法标识，仍可能出现在归档批次里。
-	catalog[filingaudit.LegacyIdentityRuleID] = true
+	catalog[filingcontract.LegacyIdentityRuleID] = true
 	legacy := legacyCatalog(job)
 	problems := verifyRuleExecutions(job, rules, catalog, legacy)
 	problems = append(problems, verifyChecks(job, catalog)...)
@@ -50,8 +50,8 @@ func VerifyPrecheck(job Job) []PrecheckVerification {
 // gapCodes 用途 汇总缺口类别，保持出现顺序便于前端展示与断言。
 // 参数 gaps 为已发布的覆盖缺口。
 // 返回值 去重后的缺口类别，未分类缺口跳过。
-func gapCodes(gaps []filingaudit.CoverageGap) []string {
-	seen := make(map[filingaudit.GapKind]bool, len(gaps))
+func gapCodes(gaps []filingcontract.CoverageGap) []string {
+	seen := make(map[filingcontract.GapKind]bool, len(gaps))
 	codes := make([]string, 0, len(gaps))
 	for _, gap := range gaps {
 		if gap.Kind == "" || seen[gap.Kind] {
@@ -82,7 +82,7 @@ func (s *Service) verifyBeforePublish(run *aiExecution, status string, findings 
 // verifyRuleExecutions 用途 核对每条规则有且仅有一条执行记录。
 // 参数 job、rules、catalog 为审核快照、规则目录和合法规则标识集。
 // 返回值 规则执行记录缺失、重复、未知或数量不符的问题。
-func verifyRuleExecutions(job Job, rules []filingaudit.Rule, catalog map[string]bool, legacy bool) []PrecheckVerification {
+func verifyRuleExecutions(job Job, rules []filingcontract.Rule, catalog map[string]bool, legacy bool) []PrecheckVerification {
 	var problems []PrecheckVerification
 	executions := job.Coverage.RuleExecutions
 	seen := make(map[string]bool, len(executions))
@@ -129,7 +129,7 @@ func verifyChecks(job Job, catalog map[string]bool) []PrecheckVerification {
 		default:
 			continue
 		}
-		if !filingaudit.HasDirectQuote(check.Evidence) && !filingaudit.HasSealFormatProof(check) {
+		if !filingcontract.HasDirectQuote(check.Evidence) && !filingcontract.HasSealFormatProof(check) {
 			problems = append(problems, PrecheckVerification{Code: "conclusion_without_quote",
 				Message: "确定性结论缺少可直接核对的原件引文", RuleID: check.RuleID})
 		}
@@ -157,7 +157,7 @@ func verifyIssues(job Job, catalog map[string]bool) []PrecheckVerification {
 			problems = append(problems, PrecheckVerification{Code: "issue_rule_unknown",
 				Message: "问题指向的规则不在当前规则目录中", RuleID: issue.RuleID, IssueID: issue.ID})
 		}
-		if issue.Status == "confirmed" && issue.Kind == "defect" && !filingaudit.HasDirectQuote(issue.Evidence) {
+		if issue.Status == "confirmed" && issue.Kind == "defect" && !filingcontract.HasDirectQuote(issue.Evidence) {
 			problems = append(problems, PrecheckVerification{Code: "confirmed_issue_without_quote",
 				Message: "已确认的缺陷缺少可直接核对的原件引文", RuleID: issue.RuleID, IssueID: issue.ID})
 		}
@@ -181,7 +181,7 @@ func verifyCoverage(job Job) []PrecheckVerification {
 		if issue.Kind != "coverage" {
 			continue
 		}
-		if !slices.ContainsFunc(job.Coverage.Gaps, func(gap filingaudit.CoverageGap) bool {
+		if !slices.ContainsFunc(job.Coverage.Gaps, func(gap filingcontract.CoverageGap) bool {
 			// 问题合并可能给缺口说明追加后缀，按包含关系容忍措辞变化。
 			return gap.Reason == issue.Message || strings.Contains(issue.Message, gap.Reason) ||
 				strings.Contains(gap.Reason, issue.Message)
@@ -220,7 +220,7 @@ func verifyIssueScope(job Job) []PrecheckVerification {
 		if issue.Kind == "coverage" {
 			continue
 		}
-		expected := filingaudit.IssueScopeViolation(issue)
+		expected := filingcontract.IssueScopeViolation(issue)
 		if expected == "" {
 			continue
 		}
@@ -237,13 +237,13 @@ func verifyIssueScope(job Job) []PrecheckVerification {
 func legacyCatalog(job Job) bool {
 	if job.Coverage != nil {
 		for _, execution := range job.Coverage.RuleExecutions {
-			if execution.RuleID == filingaudit.LegacyIdentityRuleID {
+			if execution.RuleID == filingcontract.LegacyIdentityRuleID {
 				return true
 			}
 		}
 	}
 	for _, check := range job.Checks {
-		if check.RuleID == filingaudit.LegacyIdentityRuleID {
+		if check.RuleID == filingcontract.LegacyIdentityRuleID {
 			return true
 		}
 	}
@@ -268,7 +268,7 @@ func validIssueID(id string) bool {
 // auditCoverageGaps 用途 按相同范围计算公开缺口与建议，已核对后存疑不代表漏审。
 // 参数 coverage 为批次最终覆盖记录，历史批次可能为空。
 // 返回值 缺口种类及是否未完整覆盖。
-func auditCoverageGaps(coverage *filingaudit.Coverage) ([]string, bool) {
+func auditCoverageGaps(coverage *filingcontract.Coverage) ([]string, bool) {
 	if coverage == nil {
 		return nil, true
 	}

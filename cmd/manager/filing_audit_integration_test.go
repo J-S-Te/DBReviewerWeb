@@ -11,13 +11,13 @@ import (
 	"time"
 
 	"grade-business/internal/cases"
-	"grade-business/internal/filingaudit"
+	"grade-business/internal/filingcontract"
 	"grade-business/internal/filingpolicy"
 	"grade-business/internal/precheck"
 	"grade-business/migrations"
 )
 
-// TestCombinedDirectFilingPersistsBothScopes 验证合订原件经真实任务保存两类异常及原件范围。
+// TestCombinedDirectFilingPersistsBothScopes 用途 验证合订原件经真实任务保存两类异常及原件范围。
 // 参数 t 为使用合成 Word 原件和隔离 PostgreSQL 的测试上下文。
 // 返回值 无。
 func TestCombinedDirectFilingPersistsBothScopes(t *testing.T) {
@@ -54,7 +54,7 @@ func TestCombinedDirectFilingPersistsBothScopes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	checks := precheck.New(db, materialSource(records), materialContent(records, nil))
+	checks := testFilingPrecheck(t, db, records)
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	go func() {
@@ -70,7 +70,7 @@ func TestCombinedDirectFilingPersistsBothScopes(t *testing.T) {
 		t.Fatal(err)
 	}
 	job := waitForCombinedFilingReview(t, checks, filing, started.ID)
-	if job.Status != "succeeded" || len(job.Checks) != len(filingaudit.Rules()) || len(job.Findings) != 1 ||
+	if job.Status != "succeeded" || len(job.Checks) != len(filingcontract.Rules()) || len(job.Findings) != 1 ||
 		job.Findings[0].RuleID != "filing_document.present" ||
 		job.Findings[0].AttachmentID != attachmentID {
 		t.Fatalf("合订直传预审应完成当前目录并登记原件，实际为 %s，%d 项规则，材料记录 %+v",
@@ -94,14 +94,14 @@ func assertCombinedFilingEvidence(t *testing.T, job precheck.Job, attachmentID, 
 ) {
 	t.Helper()
 	want := map[string]struct{ scope, value string }{
-		filingaudit.UnitInformationRuleID: {"filing_form", formValue},
+		filingcontract.UnitInformationRuleID: {"filing_form", formValue},
 	}
 	var systemMatch, sealSkipped bool
 	for _, check := range job.Checks {
 		if check.RuleID == "seals" && check.Status == "not_applicable" {
 			sealSkipped = true
 		}
-		if check.RuleID == filingaudit.SystemInformationRuleID {
+		if check.RuleID == filingcontract.SystemInformationRuleID {
 			matchingScopes := make(map[string]bool)
 			for _, ref := range check.Evidence {
 				if ref.AttachmentID == attachmentID && ref.Location != "" && strings.Contains(ref.Quote, systemName) {
@@ -125,7 +125,7 @@ func assertCombinedFilingEvidence(t *testing.T, job precheck.Job, attachmentID, 
 	if len(want) > 0 {
 		t.Fatalf("已完成批次缺少合订材料对应范围的异常证据：%v", want)
 	}
-	if !sealSkipped || slices.ContainsFunc(job.Issues, func(issue filingaudit.Issue) bool { return issue.RuleID == "seals" }) {
+	if !sealSkipped || slices.ContainsFunc(job.Issues, func(issue filingcontract.Issue) bool { return issue.RuleID == "seals" }) {
 		t.Fatal("合订 Word 应跳过实体签章并且不发布签章问题")
 	}
 	if !systemMatch {

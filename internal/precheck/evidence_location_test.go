@@ -1,42 +1,29 @@
 package precheck
 
 import (
-	"context"
 	"os"
 	"slices"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgxpool"
 	"gopkg.in/yaml.v3"
-	"grade-business/internal/filingaudit"
+	"grade-business/internal/filingcontract"
 )
-
-type evidenceCheckingAssessor struct {
-	passingReview
-	enabled bool
-}
-
-// EvidenceLocationEnabled 用途 为合成模型结果模拟引文回查配置。
-// 参数 无。
-// 返回值 测试选定的开关状态。
-func (a *evidenceCheckingAssessor) EvidenceLocationEnabled() bool { return a.enabled }
 
 // TestTerminalEvidenceLocationOptIn 用途 验证正常发布链路保留原判定，按开关附带且仅附带一条待核。
 // 参数 t 为单元测试上下文；材料与模型结果为合成测试替身。
 // 返回值 无；关闭时新增字段或待核、开启时降级或缺少待核则失败。
 func TestTerminalEvidenceLocationOptIn(t *testing.T) {
 	for _, enabled := range []bool{false, true} {
-		service := evidenceLocationService(nil, enabled)
-		result, err := service.checkContents(t.Context(), "fixture", 1, nil, nil,
-			func(string, []filingaudit.MaterialReview, int) error { return nil })
-		if err != nil {
-			t.Fatal(err)
+		name := "withoutLocation"
+		if enabled {
+			name = "location"
 		}
-		index := slices.IndexFunc(result.checks, func(check filingaudit.Result) bool { return check.RuleID == "business_description" })
-		if index < 0 || result.checks[index].Status != "pass" {
-			t.Fatalf("开关为 %t 时应保留通过结论：%+v", enabled, result.checks)
+		result := legacyReply(t, name, "")
+		index := slices.IndexFunc(result.Checks, func(check filingcontract.Result) bool { return check.RuleID == "business_description" })
+		if index < 0 || result.Checks[index].Status != "pass" {
+			t.Fatalf("开关为 %t 时应保留通过结论：%+v", enabled, result.Checks)
 		}
-		check := result.checks[index]
+		check := result.Checks[index]
 		pending := 0
 		for _, issue := range check.Issues {
 			if issue.Field == "evidence_location" && issue.Status == "pending" && len(issue.ID) == 64 {
@@ -53,27 +40,6 @@ func TestTerminalEvidenceLocationOptIn(t *testing.T) {
 	}
 }
 
-// evidenceLocationService 用途 建立使用合成原件和无网络模型的预审服务。
-// 参数 pool 为可选测试数据库连接池，enabled 为引文回查配置。
-// 返回值 通过正常预审入口可使用的测试服务。
-func evidenceLocationService(pool *pgxpool.Pool, enabled bool) *Service {
-	doc := filingaudit.Document{AttachmentID: "report", Kind: "classification_report", FileName: "报告.docx",
-		Lines: []filingaudit.Line{{Location: "第 1 段", Text: "承载业务为财务管理。"}}}
-	ref := filingaudit.Evidence{AttachmentID: doc.AttachmentID, FileName: doc.FileName,
-		Location: "第 1 段", Quote: "承载业务为不存在的内容"}
-	item := filingaudit.Result{RuleID: "business_description", Status: "pass", Message: "原结论",
-		Evidence: []filingaudit.Evidence{ref}}
-	service := New(pool, func(context.Context, string) (Snapshot, error) {
-		return Snapshot{Revision: 1}, nil
-	}, func(context.Context, string, []Material) ([]filingaudit.Document, filingaudit.Unit, error) {
-		return []filingaudit.Document{doc}, filingaudit.Unit{}, nil
-	})
-	service.WithAssessor(&evidenceCheckingAssessor{
-		passingReview: passingReview{checks: []filingaudit.Result{item}}, enabled: enabled,
-	})
-	return service
-}
-
 // TestTerminalEvidenceLocationReadback 用途 验证终态和归档都保留引文标注及结果摘要。
 // 参数 t 为隔离 PostgreSQL 测试上下文，模型和材料均为合成数据。
 // 返回值 无；规则结论、待核问题或结果摘要不一致时失败。
@@ -81,12 +47,13 @@ func TestTerminalEvidenceLocationReadback(t *testing.T) {
 	pool := isolatedPool(t)
 	var filing string
 	err := pool.QueryRow(t.Context(), `INSERT INTO business_cases
-		(kind,number,system_name,organization_name,assessment_org,level)
-		VALUES('filing','EVIDENCE-LOCATE','测试系统','测试单位','测试机构','2') RETURNING id::text`).Scan(&filing)
+		(kind,number,system_name,organization_name,assessment_org,level,material_revision)
+		VALUES('filing','EVIDENCE-LOCATE','测试系统','测试单位','测试机构' ,'2',1) RETURNING id::text`).Scan(&filing)
 	if err != nil {
 		t.Fatal(err)
 	}
-	service := evidenceLocationService(pool, true)
+	service := New(pool, testSnapshot)
+	replayReview(t, service, "location", filing)
 	started, err := startAuthorized(t, service, filing)
 	if err != nil {
 		t.Fatal(err)
@@ -98,15 +65,15 @@ func TestTerminalEvidenceLocationReadback(t *testing.T) {
 	if err != nil || job.Status != "succeeded" {
 		t.Fatalf("应读回已完成的批次：%+v，%v", job, err)
 	}
-	index := slices.IndexFunc(job.Checks, func(check filingaudit.Result) bool { return check.RuleID == "business_description" })
+	index := slices.IndexFunc(job.Checks, func(check filingcontract.Result) bool { return check.RuleID == "business_description" })
 	if index < 0 || job.Checks[index].Status != "pass" ||
 		len(job.Checks[index].Evidence) != 1 || job.Checks[index].Evidence[0].VerificationStatus != "unverifiable" {
 		t.Fatalf("应保存原通过结论和引文标注：%+v", job.Checks)
 	}
-	pending := slices.IndexFunc(job.Issues, func(issue filingaudit.Issue) bool {
+	pending := slices.IndexFunc(job.Issues, func(issue filingcontract.Issue) bool {
 		return issue.RuleID == "business_description" && issue.Field == "evidence_location" && issue.Status == "pending"
 	})
-	if pending < 0 || !slices.ContainsFunc(job.Checks[index].Issues, func(issue filingaudit.Issue) bool {
+	if pending < 0 || !slices.ContainsFunc(job.Checks[index].Issues, func(issue filingcontract.Issue) bool {
 		return issue.ID == job.Issues[pending].ID
 	}) {
 		t.Fatalf("终态问题和规则快照应持有同一条待核：%+v", job.Issues)

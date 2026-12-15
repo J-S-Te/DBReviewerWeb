@@ -11,7 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"grade-business/internal/access"
-	"grade-business/internal/filingaudit"
+	"grade-business/internal/filingcontract"
 	"grade-business/internal/httpx"
 )
 
@@ -27,7 +27,7 @@ type conclusionReview struct {
 }
 
 type conclusionItem struct {
-	filingaudit.AuditConclusion
+	filingcontract.AuditConclusion
 	EffectiveConclusion string            `json:"effectiveConclusion,omitempty"`
 	Review              *conclusionReview `json:"review,omitempty"`
 }
@@ -77,7 +77,7 @@ func (s *Service) listConclusionReviews(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	var coverage struct {
-		Conclusions []filingaudit.AuditConclusion `json:"conclusions"`
+		Conclusions []filingcontract.AuditConclusion `json:"conclusions"`
 	}
 	if len(raw) != 0 {
 		if err := json.Unmarshal(raw, &coverage); err != nil {
@@ -162,7 +162,7 @@ func (s *Service) writeConclusionReview(ctx context.Context, id, job, conclusion
 			return ErrConflict
 		}
 		var coverage struct {
-			Conclusions []filingaudit.AuditConclusion `json:"conclusions"`
+			Conclusions []filingcontract.AuditConclusion `json:"conclusions"`
 		}
 		if err := json.Unmarshal(raw, &coverage); err != nil {
 			return err

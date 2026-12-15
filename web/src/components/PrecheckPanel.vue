@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { reviewInternalsEnabled } from '../lib/filingReviewVisibility'
 import FilingComprehensiveScope from './FilingComprehensiveScope.vue'
 import { auditCheckpointLabel, localizeAuditCheckpointText } from '../lib/filingAuditCheckpointLabels'
 import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useId, watch } from 'vue'
@@ -29,8 +30,6 @@ const loading = ref(false)
 type PrecheckStartMode = 'regular' | 'fresh' | 'visual'
 const starting = ref<PrecheckStartMode>()
 const reuseNotice = ref('')
-// 节点明细和调用正文入口开启；流程节点可展开查看阶段明细。
-const reviewInternalsEnabled = true
 const authorizeTargetImages = ref(false)
 const pendingStart = ref<boolean>()
 const resumable = computed(() => canResumePrecheck(latest.value))
@@ -74,6 +73,24 @@ const currentFlowStage = computed(() => flowNodes.value.find(node => node.status
 const selectedFlowStage = ref<PrecheckTraceStage>()
 const selectedFlowNode = computed(() => flowNodes.value.find(node => node.stage === selectedFlowStage.value))
 const flowDetailId = useId()
+
+/**
+ * 用途 仅在开放节点明细时绑定展开操作和面板关联，默认节点只展示进度。
+ * 参数 stage 为当前节点对应的核验阶段。
+ * 返回值 展开按钮的属性和事件，静态节点返回空对象。
+ */
+function flowTriggerProps(stage: PrecheckTraceStage) {
+  if (!reviewInternalsEnabled) return {}
+  return {
+    type: 'button',
+    'aria-controls': flowDetailId,
+    'aria-expanded': selectedFlowNode.value?.stage === stage,
+    onClick: () => {
+      selectedFlowStage.value = selectedFlowStage.value === stage ? undefined : stage
+    },
+  }
+}
+
 const fieldProgress = computed(() => precheckFieldProgress(latest.value?.coverage?.subchecks))
 const gapReviews = computed(() => {
   const job = latest.value
@@ -466,11 +483,9 @@ onBeforeUnmount(() => {
             aria-label="预审流转节点">
             <li v-for="node in flowNodes" :key="node.stage" class="precheck-flow-step"
               :data-stage="node.stage" :data-state="node.status" :aria-current="node.status === 'current' ? 'step' : undefined">
-              <button type="button" class="precheck-flow-trigger" :aria-controls="flowDetailId"
-                :aria-expanded="reviewInternalsEnabled && selectedFlowNode?.stage === node.stage"
-                :title="node.imageCount && node.status === 'complete' ? '已处理图像，证据状态见核验结果' : node.reason"
-                :disabled="!reviewInternalsEnabled"
-                @click="reviewInternalsEnabled && (selectedFlowStage = selectedFlowStage === node.stage ? undefined : node.stage)">
+              <component :is="reviewInternalsEnabled ? 'button' : 'div'" class="precheck-flow-trigger"
+                v-bind="flowTriggerProps(node.stage)"
+                :title="node.imageCount && node.status === 'complete' ? '已处理图像，证据状态见核验结果' : node.reason">
                 <span class="precheck-flow-time">
                   {{ node.status === 'skipped' ? '0.0 秒' : node.duration !== undefined ? formatPrecheckDuration(node.duration)
                     : node.status === 'pending' ? '未开始' : node.status === 'current' ? '计时中' : '—' }}
@@ -486,7 +501,7 @@ onBeforeUnmount(() => {
                 </small>
                 <small v-else-if="node.status === 'complete' && node.imageCount !== undefined">{{ node.imageCount }} 张图像</small>
                 <span v-if="node.status === 'complete'" class="precheck-flow-status">已结束</span>
-              </button>
+              </component>
             </li>
           </ol>
           <div v-if="reviewInternalsEnabled && flowNodes.length" :id="flowDetailId" :hidden="!selectedFlowNode">
@@ -501,7 +516,7 @@ onBeforeUnmount(() => {
           {{ latest.failure || '本次预审失败，请重新发起。' }}
         </p>
         <p v-if="flowNodes.some(node => node.stage.startsWith('deepseek'))" class="precheck-stage-detail">
-          阶段用时包含等待时间。模型请求可并行执行，各类调用跨度见节点明细。
+          阶段用时包含等待时间。模型请求可并行执行。
           <template v-if="flowNodes.some(node => node.imageCount)">
             图像张数表示处理进度，证据是否充分请查看核验结果。
           </template>
@@ -874,7 +889,7 @@ onBeforeUnmount(() => {
   color: inherit;
   font: inherit;
 }
-.precheck-flow-trigger:is(:hover, [aria-expanded='true']) {
+button.precheck-flow-trigger:is(:hover, [aria-expanded='true']) {
   background: color-mix(in srgb, var(--primary, #155f9e) 9%, transparent);
   color: var(--primary, #155f9e);
 }

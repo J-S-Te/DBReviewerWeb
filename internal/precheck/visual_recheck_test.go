@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"grade-business/internal/filingaudit"
+	"grade-business/internal/filingcontract"
 )
 
 // TestVisualRecheckOnlyQueuesSelectedGap 用途 验证单图入口只创建目标裁切的子批次并保留原结论。
@@ -27,33 +27,37 @@ func TestVisualRecheckOnlyQueuesSelectedGap(t *testing.T) {
 	materials := []Material{{ID: filing, Kind: "classification_report", FileName: "合成报告.docx"}}
 	svc := New(pool, func(context.Context, string) (Snapshot, error) {
 		return Snapshot{Revision: 1, Materials: materials}, nil
-	}, func(context.Context, string, []Material) ([]filingaudit.Document, filingaudit.Unit, error) {
-		return nil, filingaudit.Unit{}, nil
 	})
 	location := "第 11 段 · 内嵌图像 image1.png · assets 图像区域 (0,0 1620×1080)"
-	model := &singleGapReview{
-		passingReview: &passingReview{},
-		image: filingaudit.Evidence{AttachmentID: filing, FileName: "合成报告.docx", ScopeID: "classification_report",
-			Location: location, Kind: "image", Quote: "原图中见到核心交换机和出口边界", VisualRegionID: "image-digest"},
-	}
-	svc.WithAssessor(model)
-	coverage := filingaudit.Coverage{Status: "partial", Gaps: []filingaudit.CoverageGap{
+	calls := 0
+	reply := legacyReply(t, "visual", filing)
+	serveTestReviewer(t, svc, func(w http.ResponseWriter, r *http.Request, m reviewerManifest) {
+		calls++
+		if !m.AuthorizeImages || !m.AuthorizeText || len(m.Attachments) != 1 || m.VisualRecheck == nil || m.VisualRecheck.Location != location || m.VisualRecheck.AttachmentID != filing || len(r.MultipartForm.File["prior"]) != 1 {
+			t.Error("未按原授权和缺口范围补审")
+		}
+		json.NewEncoder(w).Encode(reviewerEvent{Version: 1, Type: "progress", Stage: "materials", Total: 1})
+		json.NewEncoder(w).Encode(reviewerEvent{Version: 1, Type: "progress", Stage: filingcontract.ObservingImages, Total: 1})
+		writeTestResult(w, m, reply)
+	})
+	coverage := filingcontract.Coverage{Status: "partial", Gaps: []filingcontract.CoverageGap{
 		{AttachmentID: filing, FileName: "合成报告.docx", ScopeID: "classification_report",
 			Location: location, Reason: "该处批准的图像区域缺少可复核的结论", VisualRecheck: "topology"},
 	}}
-	coverage.Gaps = append(coverage.Gaps, filingaudit.CoverageGap{
+	coverage.Gaps = append(coverage.Gaps, filingcontract.CoverageGap{
 		AttachmentID: filing, FileName: "合成报告.docx", Location: "第 6 段", Reason: "其他原始缺口",
 	})
-	checks := []filingaudit.Result{
+	checks := []filingcontract.Result{
 		{RuleID: "assets", Status: "fail", Message: "独立确认的存储问题"},
 		{RuleID: "classification_date", Status: "manual", Message: "已登记的日期待核"},
 	}
 	var base string
 	err = pool.QueryRow(t.Context(), `INSERT INTO filing_prechecks
 		(filing_id,revision,materials,policy_version,policy_rules,check_profile,status,
-		check_source,check_results,audit_coverage,finished_at,fallback_reason)
+		check_source,check_results,audit_coverage,finished_at,fallback_reason,authorized_by,authorized_at,target_images_authorized,material_reviews,material_review_total)
 		VALUES($1,1,$2,(SELECT version FROM filing_material_policy WHERE singleton),'[]',$3,'succeeded',
-		'deepseek',$4,$5,clock_timestamp(),'原有跨材料待核说明') RETURNING id::text`,
+		'deepseek',$4,$5,clock_timestamp(),'原有跨材料待核说明','test',clock_timestamp(),true,
+ '[{"attachmentId":"parent-a","status":"reviewed"},{"attachmentId":"parent-b","status":"reviewed"}]',2) RETURNING id::text`,
 		filing, materials, svc.profile(), checks, coverage).Scan(&base)
 	if err != nil {
 		t.Fatal(err)
@@ -125,7 +129,8 @@ func TestVisualRecheckOnlyQueuesSelectedGap(t *testing.T) {
 	completed, err := svc.Get(t.Context(), filing, queued.ID)
 	if err != nil || completed.Status != "succeeded" || completed.Coverage == nil ||
 		len(completed.Coverage.Gaps) != 1 || completed.Coverage.Gaps[0].Reason != "其他原始缺口" ||
-		model.calls != 1 || completed.Checks[1].Message != checks[1].Message ||
+		len(completed.MaterialReviews) != 2 || completed.MaterialReviewTotal != 2 || completed.MaterialReviews[1].AttachmentID != "parent-b" ||
+		calls != 1 || completed.Checks[1].Message != checks[1].Message ||
 		completed.Checks[0].Status != "fail" || completed.Checks[0].Message != checks[0].Message ||
 		!strings.Contains(completed.Fallback, "原有跨材料待核说明") {
 		t.Fatalf("只应执行一次单图补审，其他确认、待核和覆盖均保留：%+v，%v", completed, err)
@@ -136,33 +141,12 @@ func TestVisualRecheckOnlyQueuesSelectedGap(t *testing.T) {
 	}
 }
 
-type singleGapReview struct {
-	*passingReview
-	image filingaudit.Evidence
-	calls int
-}
-
-// RecheckVisualGap 用途 按选中的合成裁切返回一条已查证图像。
-// 参数 target 为收到的补审范围，其余参数为测试替身忽略的通用执行上下文和输入。
-// 返回值 对象不匹配时返回无证据，匹配时返回合成图像回执。
-func (model *singleGapReview) RecheckVisualGap(_ context.Context, _ []filingaudit.Document,
-	_ filingaudit.Unit, target filingaudit.VisualRecheckTarget, _ string,
-	_ filingaudit.ReviewCheckpoints,
-) (filingaudit.VisualRecheckResult, error) {
-	model.calls++
-	if target.Location != model.image.Location || target.AttachmentID != model.image.AttachmentID {
-		return filingaudit.VisualRecheckResult{}, nil
-	}
-	return filingaudit.VisualRecheckResult{Observation: model.image}, nil
-}
-
 // TestVisualRecheckFallbackCanClose 用途 验证同一图像第一次失败后的提示可在下一轮闭合。
 // 参数 t 为补审成功、失败和全案既有提示的合成上下文。
 // 返回值 无，若陈旧提示残留或丢了其他业务提示则失败。
 func TestVisualRecheckFallbackCanClose(t *testing.T) {
 	const base = "其他规则仍有待核内容"
-	failed := finishVisualRecheck(contentResult{fallback: base}, nil, filingaudit.VisualRecheckTarget{},
-		filingaudit.VisualRecheckResult{}, nil)
+	failed := contentResult{fallback: addVisualRecheckNotice(base, visualRecheckNoEvidence)}
 	if !strings.Contains(failed.fallback, visualRecheckNoEvidence) {
 		t.Fatalf("第一次失败应有明确提示：%q", failed.fallback)
 	}

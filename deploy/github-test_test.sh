@@ -102,6 +102,12 @@ case "$command" in
           esac
         fi
         echo "$phase-app" ;;
+      'run --rm -T --no-deps --pull never app filing-reviewer-ready')
+        echo reviewer-preflight >> "$TRACE"
+        [[ "$FAIL_GATE" != reviewer_preflight ]] || exit 17 ;;
+      'exec -T app /usr/local/bin/grade-business filing-reviewer-ready')
+        echo reviewer-online >> "$TRACE"
+        [[ "$FAIL_GATE" != reviewer_online ]] || exit 17 ;;
       'run --rm -T --no-deps --pull never app report-review-config')
         echo 'report-review-config' >> "$TRACE"
         [[ "$FAIL_GATE" == review_ready ]] || exit 17 ;;
@@ -468,14 +474,16 @@ run_scenario() {
   bash -s -- "${args[@]}" < "$deploy_dir/script" > "$deploy_dir/output" 2>&1 || status=$?
   current=$(readlink "$deploy_dir/current" || true)
   local before_public first_public expected_current previous_problem=''
-  before_public=$'smoke-config\nrestore-db\nmigrate-clone\nserve-previous\nsmoke-previous'
+  before_public=$'smoke-config\nreviewer-preflight\nrestore-db\nmigrate-clone\nserve-previous\nsmoke-previous'
   before_public+=$'\ncleanup-previous-container\ncleanup-scratch-db'
-  first_public=$'smoke-config\nstart-db\nrestore-db\nmigrate-clone\ncleanup-scratch-db'
-  first_public+=$'\nmigrate-live\nstart-candidate\nsmoke-public'
+  first_public=$'smoke-config\nreviewer-preflight\nstart-db\nrestore-db\nmigrate-clone\ncleanup-scratch-db'
+  first_public+=$'\nmigrate-live\nstart-candidate\nreviewer-online\nsmoke-public'
   expected_current="$deploy_dir/releases/previous"
   case "$scenario" in
     stale|runtime_changed|wrong_image) expected='' ;;
-    review_missing) expected=$'smoke-config\nreport-review-config' ;;
+    reviewer_preflight) expected=$'smoke-config\nreviewer-preflight' ;;
+    reviewer_online) expected="$before_public"$'\nmigrate-live\nstart-candidate\nreviewer-online\nstart-previous' ;;
+    review_missing) expected=$'smoke-config\nreviewer-preflight\nreport-review-config' ;;
     config) expected='smoke-config' ;;
     previous|cleanup) expected=$before_public ;;
     change_after_backup)
@@ -483,7 +491,7 @@ run_scenario() {
       previous_problem='备份后实际运行版本或当前容器已变化'
       ;;
     migrate) expected="$before_public"$'\nmigrate-live' ;;
-    public) expected="$before_public"$'\nmigrate-live\nstart-candidate\nsmoke-public\nstart-previous' ;;
+    public) expected="$before_public"$'\nmigrate-live\nstart-candidate\nreviewer-online\nsmoke-public\nstart-previous' ;;
     no_previous_app)
       expected=''
       previous_problem='当前发布的 Compose app 容器不存在'
@@ -554,14 +562,14 @@ run_scenario() {
       previous_problem='实际容器镜像的 OCI 修订与其发布记录不对应'
       ;;
     legacy_unknown_rollback)
-      expected="$before_public"$'\nmigrate-live\nstart-candidate\nsmoke-public\nrollback-pinned\nstart-incumbent'
+      expected="$before_public"$'\nmigrate-live\nstart-candidate\nreviewer-online\nsmoke-public\nrollback-pinned\nstart-incumbent'
       ;;
     legacy_unknown_cache_repair)
       publishes=true
-      expected=$'pull-recovery\npull-candidate\n'"$before_public"$'\nmigrate-live\nstart-candidate\nsmoke-public'
+      expected=$'pull-recovery\npull-candidate\n'"$before_public"$'\nmigrate-live\nstart-candidate\nreviewer-online\nsmoke-public'
       ;;
     legacy_unknown_cache_rollback)
-      expected=$'pull-recovery\npull-candidate\n'"$before_public"$'\nmigrate-live\nstart-candidate\nsmoke-public'
+      expected=$'pull-recovery\npull-candidate\n'"$before_public"$'\nmigrate-live\nstart-candidate\nreviewer-online\nsmoke-public'
       expected+=$'\nrollback-pinned\nstart-incumbent'
       ;;
     legacy_unknown_cache_wrong_pulled_id)
@@ -580,18 +588,18 @@ run_scenario() {
       expected=''
       ;;
     mutable_previous_rollback|tag_digest_rollback)
-      expected="$before_public"$'\nmigrate-live\nstart-candidate\nsmoke-public\nrollback-pinned\nstart-previous'
+      expected="$before_public"$'\nmigrate-live\nstart-candidate\nreviewer-online\nsmoke-public\nrollback-pinned\nstart-previous'
       ;;
     verified_drift_rollback)
-      expected="$before_public"$'\nmigrate-live\nstart-candidate\nsmoke-public\nstart-incumbent'
+      expected="$before_public"$'\nmigrate-live\nstart-candidate\nreviewer-online\nsmoke-public\nstart-incumbent'
       ;;
     success|review_ready|previous_alias|verified_drift|verified_drift_alias|root_owned_release|\
     previous_mutable_tag|previous_public_digest|quoted_previous_digest|previous_tag_with_digest|missing_tag_alias|\
     legacy_unknown_verified)
       publishes=true
-      expected="$before_public"$'\nmigrate-live\nstart-candidate\nsmoke-public'
+      expected="$before_public"$'\nmigrate-live\nstart-candidate\nreviewer-online\nsmoke-public'
       if [[ "$scenario" == review_ready ]]; then
-        expected=${expected/$'smoke-config\n'/$'smoke-config\nreport-review-config\n'}
+        expected=${expected/$'reviewer-preflight\n'/$'reviewer-preflight\nreport-review-config\n'}
       fi ;;
     first) publishes=true; expected=$first_public ;;
     first_public)
@@ -627,7 +635,7 @@ for scenario in previous_alias no_previous_app two_previous_apps previous_stoppe
   legacy_unknown_direct_path legacy_unknown_no_digest legacy_unknown_wrong_oci legacy_unknown_wrong_digest_id \
   legacy_unknown_cache_repair legacy_unknown_cache_rollback legacy_unknown_cache_identity_mismatch \
   legacy_unknown_cache_wrong_pulled_id legacy_unknown_cache_without_proof legacy_unknown_cache_untrusted_pin \
-  stale wrong_image review_missing review_ready config previous cleanup migrate public success first first_public; do
+  stale wrong_image reviewer_preflight reviewer_online review_missing review_ready config previous cleanup migrate public success first first_public; do
   run_scenario "$scenario"
 done
 printf '发布门禁顺序、失败中止与应用回滚测试通过。\n'

@@ -7,7 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"grade-business/internal/filingaudit"
+	"grade-business/internal/filingcontract"
 )
 
 // TestStageDetailRegistrationRejectsUnknownStage 验证详情路由校验阶段后才读取业务数据。
@@ -52,14 +52,14 @@ func TestStageDetailKeepsPhysicalRequestsAndLocalReceiptsAfterArchive(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	plan := []filingaudit.AuditSubcheck{
+	plan := []filingcontract.AuditSubcheck{
 		{RuleID: "classification_date", Key: "local_field", Title: "本地可判断的字段", Status: "checked"},
 	}
-	if err := service.saveInitialReview(ctx, &claimed.run, nil, plan); err != nil {
+	if err := service.saveInitialReview(ctx, &claimed.run, InitialReview{Coverage: &filingcontract.Coverage{Status: "partial", Subchecks: plan}}); err != nil {
 		t.Fatal(err)
 	}
 	recordStageTestCalls(t, &claimed.run)
-	result := contentResult{checks: []filingaudit.Result{}}
+	result := contentResult{checks: []filingcontract.Result{}}
 	if err := service.completePrecheck(ctx, &claimed.run, []Finding{}, result, map[string]int64{}); err != nil {
 		t.Fatal(err)
 	}
@@ -103,18 +103,18 @@ func TestStageDetailKeepsPhysicalRequestsAndLocalReceiptsAfterArchive(t *testing
 func recordStageTestCalls(t *testing.T, run *aiExecution) {
 	ctx := t.Context()
 	const rule = "classification_date"
-	run.recordUsage(ctx, filingaudit.Usage{Stage: filingaudit.SummarizingReview, Outcome: "success", HTTPStatus: 200, Validation: "valid",
-		Content: &filingaudit.ModelCallContent{Request: []filingaudit.ModelCallMessage{
+	run.recordUsage(ctx, filingcontract.Usage{Stage: filingcontract.SummarizingReview, Outcome: "success", HTTPStatus: 200, Validation: "valid",
+		Content: &filingcontract.ModelCallContent{Request: []filingcontract.ModelCallMessage{
 			{Role: "user", Text: "脱敏材料片段"},
 		}, Response: "实际 AI 正文"},
 		Reported: true, PromptTokens: 500, CompletionTokens: 50, CacheReported: true, CacheHitTokens: 400, CacheMissTokens: 100,
-		Trace: &filingaudit.ModelCallTrace{CallID: "http", CallKind: "quality", RequestSentUnixMS: 1000, ResponseEndedUnixMS: 1600, SlotWaitMS: 25, RuleIDs: []string{rule},
-			Returned: []filingaudit.ModelReviewReceipt{{RuleID: rule, Status: "pass"}}}})
-	run.recordUsage(ctx, filingaudit.Usage{Stage: filingaudit.SummarizingReview, Outcome: "timeout",
-		Trace: &filingaudit.ModelCallTrace{CallID: "sent", CallKind: "quality", ResponseEndedUnixMS: 1900, RuleIDs: []string{rule}, RequestSentUnixMS: 1234}})
-	run.recordUsage(ctx, filingaudit.Usage{Stage: filingaudit.SummarizingReview, Outcome: "transport_error",
-		Trace: &filingaudit.ModelCallTrace{CallID: "unsent", RuleIDs: []string{rule}}})
-	run.recordUsage(ctx, filingaudit.Usage{Stage: filingaudit.ReviewingMaterials, Outcome: "success", HTTPStatus: 200})
+		Trace: &filingcontract.ModelCallTrace{CallID: "http", CallKind: "quality", RequestSentUnixMS: 1000, ResponseEndedUnixMS: 1600, SlotWaitMS: 25, RuleIDs: []string{rule},
+			Returned: []filingcontract.ModelReviewReceipt{{RuleID: rule, Status: "pass"}}}})
+	run.recordUsage(ctx, filingcontract.Usage{Stage: filingcontract.SummarizingReview, Outcome: "timeout",
+		Trace: &filingcontract.ModelCallTrace{CallID: "sent", CallKind: "quality", ResponseEndedUnixMS: 1900, RuleIDs: []string{rule}, RequestSentUnixMS: 1234}})
+	run.recordUsage(ctx, filingcontract.Usage{Stage: filingcontract.SummarizingReview, Outcome: "transport_error",
+		Trace: &filingcontract.ModelCallTrace{CallID: "unsent", RuleIDs: []string{rule}}})
+	run.recordUsage(ctx, filingcontract.Usage{Stage: filingcontract.ReviewingMaterials, Outcome: "success", HTTPStatus: 200})
 }
 
 // queryTestStage 用途 从实际 ServeMux 请求节点详情，验证边界和返回体。
@@ -144,16 +144,16 @@ func TestStageDetailsCountExactScopeAndKeepGenericRequestsSeparate(t *testing.T)
 	const rule = "classification_date"
 	requests := []stageDetailCall{
 		{StageDetailRequest: StageDetailRequest{ID: "first", RuleIDs: []string{rule}, Outcome: "success"},
-			PendingChecks: []filingaudit.ModelPendingCheck{{RuleID: rule, Field: "filing_form_dates", ScopeKey: "document1", Title: "备案表日期"}}},
+			PendingChecks: []filingcontract.ModelPendingCheck{{RuleID: rule, Field: "filing_form_dates", ScopeKey: "document1", Title: "备案表日期"}}},
 		{StageDetailRequest: StageDetailRequest{ID: "retry", RuleIDs: []string{rule}, Outcome: "timeout"},
-			PendingChecks: []filingaudit.ModelPendingCheck{{RuleID: rule, Field: "filing_form_dates", ScopeKey: "document1", Title: "备案表日期"}}},
+			PendingChecks: []filingcontract.ModelPendingCheck{{RuleID: rule, Field: "filing_form_dates", ScopeKey: "document1", Title: "备案表日期"}}},
 		{StageDetailRequest: StageDetailRequest{ID: "generic", RuleIDs: []string{rule}, Outcome: "success"}},
 	}
-	job := Job{Coverage: &filingaudit.Coverage{Subchecks: []filingaudit.AuditSubcheck{
+	job := Job{Coverage: &filingcontract.Coverage{Subchecks: []filingcontract.AuditSubcheck{
 		{RuleID: rule, Key: "filing_form_dates", ScopeKey: "document1", Status: "checked"},
 		{RuleID: rule, Key: "different_field", ScopeKey: "document1", Status: "checked"},
 	}}}
-	got := buildStageDetail(filingaudit.ReviewingMaterials, job, requests)
+	got := buildStageDetail(filingcontract.ReviewingMaterials, job, requests)
 	if got.RequestCount != 3 || len(got.Items) != 2 {
 		t.Fatalf("阶段应包含三次实发以及两种归因，实际 %+v", got)
 	}
@@ -171,24 +171,24 @@ func TestStageDetailsCountExactScopeAndKeepGenericRequestsSeparate(t *testing.T)
 // 返回值 无。
 func TestStageDetailLinksPublishedMessageOnlyToExactValidatedReturn(t *testing.T) {
 	const rule, field = "classification_date", "same_field"
-	evidence := filingaudit.Evidence{AttachmentID: "a1", Location: "表三", Quote: "2025 年"}
+	evidence := filingcontract.Evidence{AttachmentID: "a1", Location: "表三", Quote: "2025 年"}
 	job := Job{
-		Coverage: &filingaudit.Coverage{Subchecks: []filingaudit.AuditSubcheck{
-			{RuleID: rule, Key: field, ScopeKey: "material-one", Evidence: []filingaudit.Evidence{evidence}},
-			{RuleID: rule, Key: field, ScopeKey: "material-two", Evidence: []filingaudit.Evidence{
+		Coverage: &filingcontract.Coverage{Subchecks: []filingcontract.AuditSubcheck{
+			{RuleID: rule, Key: field, ScopeKey: "material-one", Evidence: []filingcontract.Evidence{evidence}},
+			{RuleID: rule, Key: field, ScopeKey: "material-two", Evidence: []filingcontract.Evidence{
 				{AttachmentID: "a2", Location: evidence.Location, Quote: evidence.Quote}}},
 		}},
-		Issues: []filingaudit.Issue{{RuleID: rule, Field: field, Source: "deepseek", Kind: "defect",
-			Message: "证据核验后发布的说明", Evidence: []filingaudit.Evidence{evidence}}},
+		Issues: []filingcontract.Issue{{RuleID: rule, Field: field, Source: "deepseek", Kind: "defect",
+			Message: "证据核验后发布的说明", Evidence: []filingcontract.Evidence{evidence}}},
 	}
-	returned := []filingaudit.ModelReviewReceipt{{RuleID: rule, Field: field, Status: "fail", Kind: "defect"}}
+	returned := []filingcontract.ModelReviewReceipt{{RuleID: rule, Field: field, Status: "fail", Kind: "defect"}}
 	calls := []stageDetailCall{
 		{StageDetailRequest: StageDetailRequest{ID: "one", Validation: "valid", Returned: returned},
-			PendingChecks: []filingaudit.ModelPendingCheck{{RuleID: rule, Field: field, ScopeKey: "material-one"}}},
+			PendingChecks: []filingcontract.ModelPendingCheck{{RuleID: rule, Field: field, ScopeKey: "material-one"}}},
 		{StageDetailRequest: StageDetailRequest{ID: "two", Validation: "valid", Returned: returned},
-			PendingChecks: []filingaudit.ModelPendingCheck{{RuleID: rule, Field: field, ScopeKey: "material-two"}}},
+			PendingChecks: []filingcontract.ModelPendingCheck{{RuleID: rule, Field: field, ScopeKey: "material-two"}}},
 	}
-	detail := buildStageDetail(filingaudit.SummarizingReview, job, calls)
+	detail := buildStageDetail(filingcontract.SummarizingReview, job, calls)
 	if detail.Items[0].Message != "证据核验后发布的说明" || detail.Items[1].Message != "" {
 		t.Errorf("应只给同原件范围的有效已发布结果显示说明，实际 %+v", detail.Items)
 	}
@@ -199,15 +199,15 @@ func TestStageDetailLinksPublishedMessageOnlyToExactValidatedReturn(t *testing.T
 // 返回值 无。
 func TestStageDetailReusesOnlyProvenLocalCrossChecks(t *testing.T) {
 	const field = "form_report_classification_date"
-	ref := filingaudit.Evidence{AttachmentID: "form", Location: "表三", Quote: "2025 年"}
-	job := Job{Stage: filingaudit.ComparingMaterials,
-		InitialReview: &InitialReview{Coverage: &filingaudit.Coverage{Subchecks: []filingaudit.AuditSubcheck{
+	ref := filingcontract.Evidence{AttachmentID: "form", Location: "表三", Quote: "2025 年"}
+	job := Job{Stage: filingcontract.ComparingMaterials,
+		InitialReview: &InitialReview{Coverage: &filingcontract.Coverage{Subchecks: []filingcontract.AuditSubcheck{
 			{RuleID: "classification_date", Key: field, Title: "定级日期", Status: "checked",
-				Evidence: []filingaudit.Evidence{ref, {AttachmentID: "report", Location: "定级报告", Quote: "2025 年"}}},
+				Evidence: []filingcontract.Evidence{ref, {AttachmentID: "report", Location: "定级报告", Quote: "2025 年"}}},
 			{RuleID: "classification_date", Key: "form_report_commission_date", Status: "checked",
-				Evidence: []filingaudit.Evidence{ref}},
+				Evidence: []filingcontract.Evidence{ref}},
 		}}}}
-	detail := buildStageDetail(filingaudit.ComparingMaterials, job, nil)
+	detail := buildStageDetail(filingcontract.ComparingMaterials, job, nil)
 	if len(detail.Items) != 1 || detail.Items[0].Field != field ||
 		detail.Items[0].Action != "reused_cross_material" || detail.Items[0].Executor != "code" ||
 		detail.Items[0].RequestCount == nil || *detail.Items[0].RequestCount != 0 {
@@ -230,7 +230,7 @@ func checkTestCallContent(t *testing.T, mux *http.ServeMux, filing, job, call st
 		return
 	}
 	var result struct {
-		Content    filingaudit.ModelCallContent
+		Content    filingcontract.ModelCallContent
 		Validation string
 	}
 	if json.Unmarshal(recorder.Body.Bytes(), &result) != nil ||

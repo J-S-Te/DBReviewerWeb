@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -224,6 +225,21 @@ func openAttachment(directory, key string) (*os.File, error) {
 	}
 	defer root.Close()
 	return root.Open(key)
+}
+
+// attachmentDigest 用途 对已确认长度的原件分段计算上传摘要，不改变读取游标。
+// 参数 source 为获准读取的附件内容，size 为经过业务限额检查的长度。
+// 返回值 小写十六进制 SHA-256 摘要或文件长度不足及读取错误。
+func attachmentDigest(source io.ReaderAt, size int64) (string, error) {
+	hash := sha256.New()
+	read, err := io.Copy(hash, io.NewSectionReader(source, 0, size))
+	if err != nil {
+		return "", err
+	}
+	if read != size {
+		return "", io.ErrUnexpectedEOF
+	}
+	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
 // discardUnreferenced 清理已判定未登记的上传文件，保留提交状态不明的文件。

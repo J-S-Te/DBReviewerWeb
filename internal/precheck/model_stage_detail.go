@@ -4,7 +4,7 @@ import (
 	"slices"
 	"strings"
 
-	"grade-business/internal/filingaudit"
+	"grade-business/internal/filingcontract"
 )
 
 // modelStageItems 用途 按实际发出的规则、动作、字段及原件范围累计物理请求。
@@ -21,7 +21,7 @@ func modelStageItems(calls []stageDetailCall) []StageDetailItem {
 		}
 		for _, rule := range call.RuleIDs {
 			if !exact[rule] {
-				appendModelStageItem(&items, index, call, filingaudit.ModelPendingCheck{RuleID: rule})
+				appendModelStageItem(&items, index, call, filingcontract.ModelPendingCheck{RuleID: rule})
 			}
 		}
 	}
@@ -32,7 +32,7 @@ func modelStageItems(calls []stageDetailCall) []StageDetailItem {
 // 参数 items、index 为结果及索引，call、check 为可复核的调用和该调用的一项动作。
 // 返回值 无。同一物理请求的重复动作只计一次。
 func appendModelStageItem(items *[]StageDetailItem, index map[string]int,
-	call stageDetailCall, check filingaudit.ModelPendingCheck,
+	call stageDetailCall, check filingcontract.ModelPendingCheck,
 ) {
 	id := strings.Join([]string{"ai", check.RuleID, check.Field, check.ScopeKey, check.Action}, "/")
 	i, exists := index[id]
@@ -117,11 +117,11 @@ func linkPublishedStageMessages(items []StageDetailItem, calls []stageDetailCall
 // matchesPublishedScope 用途 借助字段的正式原件依据匹配唯一已发布范围。
 // 参数 item、issue、checks 为已发送的字段、已发布问题及发布时的逐字段证据。
 // 返回值 问题只能对应到当前字段的同一原件范围时为真。
-func matchesPublishedScope(item StageDetailItem, issue filingaudit.Issue, checks []filingaudit.AuditSubcheck) bool {
+func matchesPublishedScope(item StageDetailItem, issue filingcontract.Issue, checks []filingcontract.AuditSubcheck) bool {
 	found := false
 	for _, check := range checks {
 		if check.RuleID != item.RuleID || check.Key != item.Field ||
-			!slices.ContainsFunc(check.Evidence, func(ref filingaudit.Evidence) bool {
+			!slices.ContainsFunc(check.Evidence, func(ref filingcontract.Evidence) bool {
 				return ref.AttachmentID != "" && ref.Location != "" && ref.Quote != "" &&
 					slices.Contains(issue.Evidence, ref)
 			}) {
@@ -142,12 +142,12 @@ func hasValidatedStageReceipt(call stageDetailCall, item StageDetailItem, kind s
 	if call.Validation != "valid" || !slices.Contains(item.CallIDs, call.ID) {
 		return false
 	}
-	if slices.ContainsFunc(call.PendingChecks, func(check filingaudit.ModelPendingCheck) bool {
+	if slices.ContainsFunc(call.PendingChecks, func(check filingcontract.ModelPendingCheck) bool {
 		return check.RuleID == item.RuleID && check.Field == item.Field && check.ScopeKey != item.ScopeKey
 	}) {
 		return false
 	}
-	return slices.ContainsFunc(call.Returned, func(receipt filingaudit.ModelReviewReceipt) bool {
+	return slices.ContainsFunc(call.Returned, func(receipt filingcontract.ModelReviewReceipt) bool {
 		return receipt.RuleID == item.RuleID && receipt.Field == item.Field && receipt.Kind == kind
 	})
 }
@@ -159,10 +159,10 @@ func detailRuleTitle(rule, field string) string {
 	if field != "" {
 		return field
 	}
-	if rule == filingaudit.LegacyIdentityRuleID {
-		return filingaudit.LegacyIdentityRuleTitle
+	if rule == filingcontract.LegacyIdentityRuleID {
+		return filingcontract.LegacyIdentityRuleTitle
 	}
-	for _, entry := range filingaudit.Rules() {
+	for _, entry := range filingcontract.Rules() {
 		if entry.ID == rule {
 			return entry.Title
 		}
@@ -177,5 +177,5 @@ func detailRuleTitle(rule, field string) string {
 // 参数 value 为已经通过业务发布或本地审核形成的文本。
 // 返回值 适合现有备案审核界面展示的文字。
 func publicDetailMessage(value string) string {
-	return filingaudit.RedactIssue(filingaudit.Issue{Message: value}).Message
+	return filingcontract.RedactIssue(filingcontract.Issue{Message: value}).Message
 }

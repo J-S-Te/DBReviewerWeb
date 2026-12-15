@@ -1,81 +1,58 @@
 package precheck
 
 import (
-	"context"
-	"fmt"
+	"net/http"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
-	"grade-business/internal/filingaudit"
+	"grade-business/internal/filingcontract"
 )
-
-type incompleteReviewProbe struct {
-	checkpointAssessorProbe
-	gap                                        error
-	until                                      int
-	claims, originalReviews, supplementReviews int
-}
-
-// AssessWithCheckpoints 用途 模拟在同一批次恢复原件结果后只补查遗漏项。
-// 参数 ctx、docs、progress、store 为审核上下文、合成原件、进度回调和实际检查点。
-// 返回值 已有结论及本轮模拟审核缺项。
-func (model *incompleteReviewProbe) AssessWithCheckpoints(ctx context.Context, docs []filingaudit.Document,
-	_ filingaudit.Unit, progress filingaudit.BatchProgress, store filingaudit.ReviewCheckpoints,
-) (filingaudit.BatchResult, error) {
-	const stage = filingaudit.ComparingMaterials
-	model.claims++
-	key := strings.Repeat("c", 64)
-	batch, hit, err := store.Load(ctx, key)
-	if err != nil {
-		return batch, err
-	}
-	if !hit {
-		model.originalReviews++
-		batch.Checks = []filingaudit.Result{timeoutCheckpointCheck(docs[1], 0)}
-		if err := store.Save(ctx, key, batch); err != nil {
-			return batch, err
-		}
-	}
-	model.supplementReviews++
-	if err := progress(stage, nil, len(docs)); err != nil {
-		return batch, err
-	}
-	if model.claims <= model.until {
-		batch.Coverage = &filingaudit.Coverage{Status: "partial"}
-		batch.Coverage.Add(docs[1], "跨材料比对", "系统信息缺少有原件引用的结果")
-		return batch, model.gap
-	}
-	for _, rule := range filingaudit.Rules() {
-		if rule.ID != "assets" {
-			batch.Checks = append(batch.Checks, filingaudit.Result{RuleID: rule.ID, Status: "manual",
-				Message: "合成原件明确缺少用于下结论的业务证据"})
-		}
-	}
-	return batch, nil
-}
 
 // TestIncompleteReviewReclaimsSameBatch 用途 验证技术缺项续审、累计预算和补查未成功时的终态。
 // 参数 t 提供隔离数据库和合成预审资料。
 // 返回值 无。
 func TestIncompleteReviewReclaimsSameBatch(t *testing.T) {
 	for _, scenario := range []struct {
-		name    string
-		gap     error
-		until   int
-		claims  int
-		message string
+		name      string
+		retryable bool
+		until     int
+		claims    int
+		message   string
 	}{
-		{"缺项后恢复", filingaudit.ErrSummaryIncomplete, 1, 2, ""},
-		{"持续缺项", filingaudit.ErrSummaryIncomplete, 10, maxPrecheckAttempts, "自动补审"},
-		{"累计终审预算耗尽", fmt.Errorf("%w: %w: %w", filingaudit.ErrSummaryIncomplete,
-			filingaudit.ErrSummaryBudgetExhausted, context.DeadlineExceeded), 10, 1, "累计时间上限"},
-		{"整案请求预算耗尽", fmt.Errorf("%w: %w", filingaudit.ErrModelBatchBudget, context.DeadlineExceeded),
-			10, 1, "整案模型预算"},
+		{"缺项后恢复", true, 1, 2, ""},
+		{"持续缺项", true, 10, maxPrecheckAttempts, "自动补审"},
+		{"累计终审预算耗尽", false, 10, 1, "累计时间上限"},
+		{"整案请求预算耗尽", false, 10, 1, "整案模型预算"},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
-			service, filing := checkpointTimeoutService(t, &checkpointTimeoutProbe{})
-			model := &incompleteReviewProbe{gap: scenario.gap, until: scenario.until}
-			service.WithAssessor(model)
+			service, filing := newTimeoutBatch(t)
+			var claims, originalReviews, supplementReviews atomic.Int32
+			var recovered sync.Map
+			serveTestReviewer(t, service, func(w http.ResponseWriter, r *http.Request, m reviewerManifest) {
+				if len(m.ResumeKey) != 64 || !m.AuthorizeText || len(m.Attachments) != 2 {
+					t.Error("补审必须使用本批次原件、授权与固定续审标识")
+				}
+				claim := int(claims.Add(1))
+				if _, hit := recovered.LoadOrStore(m.ResumeKey, true); !hit {
+					originalReviews.Add(1)
+				}
+				supplementReviews.Add(1)
+				sendTestProgress(t, service, filing, w, filingcontract.ComparingMaterials, nil, len(m.Attachments))
+				out := reviewerReply{}
+				out.Checks = checkpointEvidence(1)
+				if claim <= scenario.until {
+					out.Mode, out.Retryable = "partial", scenario.retryable
+					gap := filingcontract.CoverageGap{Kind: filingcontract.GapKindModelIncomplete,
+						AttachmentID: "report", Reason: "系统信息缺少有原件引用的结果"}
+					if !scenario.retryable {
+						gap.Kind, gap.Reason = filingcontract.GapKindBudgetSkipped, scenario.message
+					}
+					out.Coverage = &filingcontract.Coverage{Status: "partial", Gaps: []filingcontract.CoverageGap{gap}}
+				}
+				writeTestResult(w, m, out)
+			})
 			job, err := startAuthorized(t, service, filing)
 			if err != nil {
 				t.Fatal(err)
@@ -89,14 +66,12 @@ func TestIncompleteReviewReclaimsSameBatch(t *testing.T) {
 					t.Fatal(err)
 				}
 				if claim == scenario.claims {
-					if result.Status != "succeeded" || result.FinishedAt == nil ||
+					if result.ID != job.ID || result.Status != "succeeded" || result.FinishedAt == nil ||
 						(scenario.message == "" && result.Fallback != "") ||
 						!strings.Contains(result.Fallback, scenario.message) {
 						t.Fatalf("预审未在本批次正确结案：状态 %s，说明 %q", result.Status, result.Fallback)
 					}
-					if scenario.message != "" {
-						assertTimeoutPublishedEvidence(t, result)
-					}
+					assertTimeoutPublishedEvidence(t, result)
 					continue
 				}
 				if result.Status != "running" || result.ResumeWaitStartedAt == nil ||
@@ -105,10 +80,10 @@ func TestIncompleteReviewReclaimsSameBatch(t *testing.T) {
 				}
 				advanceIncompleteTestLease(t, service, job.ID, claim)
 			}
-			if model.claims != scenario.claims || model.originalReviews != 1 ||
-				model.supplementReviews != scenario.claims {
+			if int(claims.Load()) != scenario.claims || int(originalReviews.Load()) != 1 ||
+				int(supplementReviews.Load()) != scenario.claims {
 				t.Fatalf("应仅补查缺项：领取 %d，独立审查 %d，补审 %d",
-					model.claims, model.originalReviews, model.supplementReviews)
+					int(claims.Load()), int(originalReviews.Load()), int(supplementReviews.Load()))
 			}
 		})
 	}
@@ -131,17 +106,17 @@ func advanceIncompleteTestLease(t *testing.T, service *Service, job string, atte
 // 返回值 无。
 func TestMaterialReadTimeoutIsBounded(t *testing.T) {
 	for _, until := range []int{1, maxPrecheckAttempts} {
-		service, filing := checkpointTimeoutService(t, &checkpointTimeoutProbe{})
-		source := service.content
-		reads := 0
-		service.content = func(ctx context.Context, id string, materials []Material) ([]filingaudit.Document, filingaudit.Unit, error) {
-			reads++
-			if reads <= until {
-				return nil, filingaudit.Unit{}, context.DeadlineExceeded
+		service, filing := newTimeoutBatch(t)
+		var reads atomic.Int32
+		serveTestReviewer(t, service, func(w http.ResponseWriter, r *http.Request, m reviewerManifest) {
+			if int(reads.Add(1)) <= until {
+				http.Error(w, "读取原件超时", http.StatusGatewayTimeout)
+				return
 			}
-			return source(ctx, id, materials)
-		}
-		service.WithAssessor(&incompleteReviewProbe{})
+			out := reviewerReply{}
+			out.Checks = checkpointEvidence(1)
+			writeTestResult(w, m, out)
+		})
 		job, err := startAuthorized(t, service, filing)
 		if err != nil {
 			t.Fatal(err)
@@ -165,7 +140,7 @@ func TestMaterialReadTimeoutIsBounded(t *testing.T) {
 			if until == maxPrecheckAttempts {
 				want = "failed"
 			}
-			if result.Status != want || result.FinishedAt == nil ||
+			if result.Status != want || result.FinishedAt == nil || int(reads.Load()) != claim ||
 				(want == "failed" && !strings.Contains(result.Failure, "材料正文")) {
 				t.Fatalf("材料超时终态有误：状态 %s，详情 %q", result.Status, result.Failure)
 			}

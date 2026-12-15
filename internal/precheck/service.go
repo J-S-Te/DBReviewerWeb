@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
@@ -16,8 +15,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
+
 	"grade-business/internal/access"
-	"grade-business/internal/filingaudit"
+	"grade-business/internal/filingcontract"
 	"grade-business/internal/filingpolicy"
 	"grade-business/internal/httpx"
 	"grade-business/internal/jobqueue"
@@ -51,14 +51,9 @@ var claimPrecheckUpdate = `,progress_stage='materials',
 
 const claimPrecheckFields = `j.id::text,j.filing_id::text,j.revision,j.claim_token::text,j.materials,j.policy_rules,
 	 j.policy_version,j.force_ai,j.stage_durations_ms,j.ai_timeouts_without_progress,j.visual_recheck,j.unit_fingerprint,j.attempt,
-	 COALESCE(j.authorized_by,'')<>'',j.target_images_authorized`
+	 COALESCE(j.authorized_by,'')<>'',j.target_images_authorized,j.check_profile`
 
 var claimPrecheckSQL = precheckQueue.ClaimSQL(claimPrecheckUpdate, claimPrecheckFields)
-var claimPreparedPrecheckSQL = jobqueue.Table{
-	Name: precheckQueue.Name, Key: precheckQueue.Key, EnqueuedAt: precheckQueue.EnqueuedAt,
-	Partition:          precheckQueue.Partition,
-	CandidatePredicate: preparedFilingsPredicate("$4", "$5"),
-}.ClaimSQL(claimPrecheckUpdate, claimPrecheckFields)
 
 const currentPrecheckClaim = `WHERE id=$1 AND claim_token=$2 AND ` + jobqueue.ActiveLeaseSQL
 
@@ -76,117 +71,83 @@ type Snapshot struct {
 }
 type Source func(context.Context, string) (Snapshot, error)
 
-// ContentSource 读取预审快照中已经登记的原件和所关联的单位。
-type ContentSource func(context.Context, string, []Material) ([]filingaudit.Document, filingaudit.Unit, error)
-
-// Assessor 为备案原件生成有出处的模型结论并描述当前配置。
-type Assessor interface {
-	Assess(context.Context, []filingaudit.Document, filingaudit.Unit) ([]filingaudit.Result, error)
-	Profile() string
-	Timeout() time.Duration
-}
-
-// batchAssessor 支持逐件结果和终审阶段的持久化回调。
-type batchAssessor interface {
-	AssessBatch(context.Context, []filingaudit.Document, filingaudit.Unit, filingaudit.BatchProgress) (filingaudit.BatchResult, error)
-}
-
 type Finding struct {
 	RuleID       string `json:"ruleId"`
 	Message      string `json:"message"`
 	AttachmentID string `json:"attachmentId,omitempty"`
 }
 type Job struct {
-	ID                   string                       `json:"id"`
-	Status               string                       `json:"status"`
-	Stale                bool                         `json:"stale"`
-	Findings             []Finding                    `json:"findings,omitempty"`
-	Checks               []filingaudit.Result         `json:"checks,omitempty"`
-	Source               string                       `json:"checkSource,omitempty"`
-	Fallback             string                       `json:"fallbackReason,omitempty"`
-	Failure              string                       `json:"failure,omitempty"`
-	Stage                string                       `json:"progressStage,omitempty"`
-	PreparingMaterials   bool                         `json:"preparingMaterials,omitempty"`
-	QueueReason          string                       `json:"queueReason,omitempty"`
-	QueueAhead           *int                         `json:"queueAhead,omitempty"`
-	ReviewStages         []ReviewStage                `json:"reviewStages,omitempty"`
-	StageDurationsMS     map[string]int64             `json:"stageDurationsMs,omitempty"`
-	StageStartedAt       *time.Time                   `json:"stageStartedAt,omitempty"`
-	CreatedAt            *time.Time                   `json:"createdAt,omitempty"`
-	AuthorizedBy         string                       `json:"authorizedBy,omitempty"`
-	AuthorizedAt         *time.Time                   `json:"authorizedAt,omitempty"`
-	FinishedAt           *time.Time                   `json:"finishedAt,omitempty"`
-	ObservedAt           *time.Time                   `json:"observedAt,omitempty"`
-	ResumeWaitStartedAt  *time.Time                   `json:"resumeWaitStartedAt,omitempty"`
-	ResumeWaitDurationMS *int64                       `json:"resumeWaitDurationMs,omitempty"`
-	Advice               *Recommendation              `json:"recommendation,omitempty"`
-	MaterialReviews      []filingaudit.MaterialReview `json:"materialReviews,omitempty"`
-	MaterialReviewTotal  int                          `json:"materialReviewTotal,omitempty"`
-	Coverage             *filingaudit.Coverage        `json:"coverage,omitempty"`
-	InitialReview        *InitialReview               `json:"initialReview,omitempty"`
-	Issues               []filingaudit.Issue          `json:"-"`
-	IndustryType         string                       `json:"industryType,omitempty"`
-	Integrity            []PrecheckVerification       `json:"integrityProblems,omitempty"`
-	GapCodes             []string                     `json:"gapCodes,omitempty"`
-	CompletedWithGaps    bool                         `json:"completedWithGaps,omitempty"`
-	CheckedRuleCount     *int                         `json:"checked_rule_count,omitempty"`
-	PassedRules          *[]string                    `json:"passed_rules,omitempty"`
-	ElapsedMS            *int64                       `json:"elapsed_ms,omitempty"`
-	ResultSHA256         string                       `json:"resultSha256,omitempty"`
+	ID                   string                          `json:"id"`
+	Status               string                          `json:"status"`
+	Stale                bool                            `json:"stale"`
+	Findings             []Finding                       `json:"findings,omitempty"`
+	Checks               []filingcontract.Result         `json:"checks,omitempty"`
+	Source               string                          `json:"checkSource,omitempty"`
+	Fallback             string                          `json:"fallbackReason,omitempty"`
+	Failure              string                          `json:"failure,omitempty"`
+	Stage                string                          `json:"progressStage,omitempty"`
+	PreparingMaterials   bool                            `json:"preparingMaterials,omitempty"`
+	QueueReason          string                          `json:"queueReason,omitempty"`
+	QueueAhead           *int                            `json:"queueAhead,omitempty"`
+	ReviewStages         []ReviewStage                   `json:"reviewStages,omitempty"`
+	StageDurationsMS     map[string]int64                `json:"stageDurationsMs,omitempty"`
+	StageStartedAt       *time.Time                      `json:"stageStartedAt,omitempty"`
+	CreatedAt            *time.Time                      `json:"createdAt,omitempty"`
+	AuthorizedBy         string                          `json:"authorizedBy,omitempty"`
+	AuthorizedAt         *time.Time                      `json:"authorizedAt,omitempty"`
+	FinishedAt           *time.Time                      `json:"finishedAt,omitempty"`
+	ObservedAt           *time.Time                      `json:"observedAt,omitempty"`
+	ResumeWaitStartedAt  *time.Time                      `json:"resumeWaitStartedAt,omitempty"`
+	ResumeWaitDurationMS *int64                          `json:"resumeWaitDurationMs,omitempty"`
+	Advice               *Recommendation                 `json:"recommendation,omitempty"`
+	MaterialReviews      []filingcontract.MaterialReview `json:"materialReviews,omitempty"`
+	MaterialReviewTotal  int                             `json:"materialReviewTotal,omitempty"`
+	Coverage             *filingcontract.Coverage        `json:"coverage,omitempty"`
+	InitialReview        *InitialReview                  `json:"initialReview,omitempty"`
+	Issues               []filingcontract.Issue          `json:"-"`
+	IndustryType         string                          `json:"industryType,omitempty"`
+	Integrity            []PrecheckVerification          `json:"integrityProblems,omitempty"`
+	GapCodes             []string                        `json:"gapCodes,omitempty"`
+	CompletedWithGaps    bool                            `json:"completedWithGaps,omitempty"`
+	CheckedRuleCount     *int                            `json:"checked_rule_count,omitempty"`
+	PassedRules          *[]string                       `json:"passed_rules,omitempty"`
+	ElapsedMS            *int64                          `json:"elapsed_ms,omitempty"`
+	ResultSHA256         string                          `json:"resultSha256,omitempty"`
 }
 type Service struct {
-	pool            *pgxpool.Pool
-	source          Source
-	content         ContentSource
-	prepareContent  ContentSource
-	unit            func(context.Context, string) (filingaudit.Unit, error)
-	directoryAudit  func(context.Context, string, []filingaudit.Document) ([]filingaudit.AuditSubcheck, error)
-	assessor        Assessor
-	cancellations   sync.Map
-	reviewWake      chan struct{}
-	preparationWake chan struct{}
+	reviewer         *independentReviewer
+	pool             *pgxpool.Pool
+	source           Source
+	reviewerRequired bool
+	unit             func(context.Context, string) (filingcontract.Unit, error)
+	cancellations    sync.Map
+	reviewWake       chan struct{}
+	preparationWake  chan struct{}
 }
 
-// New 创建负责持久化备案预审任务的服务。
-// 参数 pool、source 为业务库和材料快照，content 可提供实际材料正文。
+// New 用途 创建平台备案队列，实际审核由独立服务完成。
+// 参数 pool 为业务库，source 读取授权的材料快照。
 // 返回值 可注册业务接口和运行异步任务的预审服务。
-func New(pool *pgxpool.Pool, source Source, content ...ContentSource) *Service {
-	service := &Service{pool: pool, source: source,
-		reviewWake: make(chan struct{}, 1), preparationWake: make(chan struct{}, preparationWorkers)}
-	if len(content) > 0 {
-		service.content = content[0]
-	}
-	return service
+func New(pool *pgxpool.Pool, source Source) *Service {
+	return &Service{pool: pool, source: source, reviewWake: make(chan struct{}, 1), preparationWake: make(chan struct{}, preparationWorkers)}
 }
-
-// WithAssessor 在启动后台任务前选择实际模型接口。
-// 参数 assessor 为配置好的模型实现。
-// 返回值 无。
-func (s *Service) WithAssessor(assessor Assessor) { s.assessor = assessor }
 
 // WithUnitSource 用途 在运行任务和读取结果时检查当前备案的单位名录。
 // 参数 source 为不读取原件、只查询当前名录事实的函数。
 // 返回值 无。
-func (s *Service) WithUnitSource(source func(context.Context, string) (filingaudit.Unit, error)) {
+func (s *Service) WithUnitSource(source func(context.Context, string) (filingcontract.Unit, error)) {
 	s.unit = source
-}
-
-// WithDirectoryAudit 用途 配置审核后台使用的本地单位名录和历史台账查询。
-// 参数 audit 根据已加载原件查询同案名录并返回可发布的本地回执。
-// 返回值 无。
-func (s *Service) WithDirectoryAudit(audit func(context.Context, string, []filingaudit.Document) ([]filingaudit.AuditSubcheck, error)) {
-	s.directoryAudit = audit
 }
 
 // profile 用途 返回结果应使用的模型或本地规则版本。
 // 参数 无。
 // 返回值 可判断历史结果是否仍可复用的版本标识。
 func (s *Service) profile() string {
-	if s.assessor != nil {
-		return s.assessor.Profile()
-	}
-	if s.content != nil {
-		return filingaudit.RuleProfile()
+	if s.reviewer != nil {
+		if p := s.reviewer.current.Load(); p != nil {
+			return p.stamp()
+		}
+		return "reviewer-unavailable"
 	}
 	return ""
 }
@@ -227,6 +188,13 @@ func (s *Service) startWithAuthorization(ctx context.Context, id string, force b
 	if err != nil {
 		return Job{}, err
 	}
+	if s.reviewer != nil {
+		if _, err := s.reviewer.inspect(ctx); err != nil {
+			return Job{}, err
+		}
+	} else if s.reviewerRequired {
+		return Job{}, errReviewerUnavailable
+	}
 	if snapshot.Materials == nil {
 		snapshot.Materials = []Material{}
 	}
@@ -256,6 +224,9 @@ func (s *Service) get(ctx context.Context, id, jobID string, stageDetail bool) (
 	if err != nil {
 		return Job{}, err
 	}
+	if s.reviewer != nil {
+		s.reviewer.refresh(ctx)
+	}
 	var wanted any
 	if jobID != "" {
 		var parsed pgtype.UUID
@@ -268,7 +239,7 @@ func (s *Service) get(ctx context.Context, id, jobID string, stageDetail bool) (
 	var unitKey string
 	var storedMaterials []Material
 	err = s.pool.QueryRow(ctx, `SELECT id::text,CASE WHEN cancelled_at IS NOT NULL THEN 'cancelled' ELSE status END,
- revision<>$2 OR policy_version<>(SELECT version FROM filing_material_policy WHERE singleton) OR (check_profile<>$4 AND NOT ($6 AND status IN ('queued','running') AND cancelled_at IS NULL)),
+ revision<>$2 OR policy_version<>(SELECT version FROM filing_material_policy WHERE singleton) OR (check_profile<>$4 AND status<>'queued'),
  findings,check_results,check_source,fallback_reason,failure,
  CASE WHEN waiting_since IS NULL THEN progress_stage ELSE '' END,material_reviews,material_review_total,
  unit_fingerprint,stage_durations_ms,
@@ -286,7 +257,7 @@ func (s *Service) get(ctx context.Context, id, jobID string, stageDetail bool) (
    SELECT `+readBatchFields+`,NULL::timestamptz,NULL::timestamptz,initial_review,materials FROM filing_precheck_history WHERE filing_id=$1
  ) AS batches
  WHERE filing_id=$1 AND ($3::uuid IS NULL OR id=$3::uuid) ORDER BY created_at DESC,id DESC LIMIT 1`,
-		id, snapshot.Revision, wanted, s.profile(), stageDetail, s.prepareContent != nil).
+		id, snapshot.Revision, wanted, s.profile(), stageDetail).
 		Scan(&job.ID, &job.Status, &job.Stale, &job.Findings, &job.Checks,
 			&job.Source, &job.Fallback, &job.Failure, &job.Stage, &job.MaterialReviews, &job.MaterialReviewTotal,
 			&unitKey, &job.StageDurationsMS, &job.StageStartedAt, &job.Coverage, &job.Issues, &job.IndustryType,
@@ -299,13 +270,13 @@ func (s *Service) get(ctx context.Context, id, jobID string, stageDetail bool) (
 		job.Stale = true
 	}
 	if err == nil && !job.Stale && s.unit != nil &&
-		(job.Status == "succeeded" || job.InitialReview != nil && unitKey != "") {
+		(job.Status == "succeeded" || (job.Status == "failed" || job.InitialReview != nil) && unitKey != "") {
 		job.Stale, err = s.unitChanged(ctx, id, unitKey, job.Source)
 	}
 	if job.Stale && !stageDetail {
 		job.InitialReview = nil
 	}
-	job.Issues = filingaudit.ConsolidateAuditIssues(job.Issues, nil)
+	job.Issues = filingcontract.ConsolidateAuditIssues(job.Issues, nil)
 	// 读取路径统一做一次只读自洽校验，HTTP 与其他调用方拿到同一份结果。
 	job.Integrity = VerifyPrecheck(job)
 	job.setAuditReport()
@@ -394,7 +365,7 @@ func (s *Service) startHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	if images && authorizedBy != "" {
-		ctx = filingaudit.WithTargetImageAuthorization(ctx)
+		ctx = filingcontract.WithTargetImageAuthorization(ctx)
 	}
 	job, err := s.startWithAuthorization(ctx, r.PathValue("id"), force, authorizedBy)
 	reply(w, 202, job, err)
@@ -449,6 +420,10 @@ func (s *Service) getHTTP(w http.ResponseWriter, r *http.Request) {
 // 参数 w 为响应对象，status 为成功状态，job 和 err 是查询结果。
 // 返回值 无。
 func reply(w http.ResponseWriter, status int, job Job, err error) {
+	if errors.Is(err, errReviewerUnavailable) {
+		httpx.Error(w, 503, "reviewer_unavailable", errReviewerUnavailable.Error())
+		return
+	}
 	if errors.Is(err, errPrecheckEnded) {
 		httpx.Error(w, http.StatusConflict, "precheck_already_ended", "本次预审已结束，请查看最新状态")
 		return
@@ -470,7 +445,7 @@ func reply(w http.ResponseWriter, status int, job Job, err error) {
 		return
 	}
 	if job.Status == "succeeded" && job.Coverage == nil {
-		job.Coverage = &filingaudit.Coverage{Status: "unknown"}
+		job.Coverage = &filingcontract.Coverage{Status: "unknown"}
 	}
 	job.Advice = recommendReview(job)
 	// 带缺口完成是独立状态，避免下游只读 status 把残缺结果当成完整结论。
@@ -502,7 +477,7 @@ func (s *Service) runOneWithClaimSignal(serviceCtx context.Context, filing strin
 		onClaim()
 	}
 	run := &claimed.run
-	if s.assessor != nil {
+	if s.reviewer != nil {
 		run.modelStoreTimings = new([modelStoreOperationCount]modelStoreTiming)
 		defer run.logModelStoreTiming(serviceCtx)
 	}
@@ -524,9 +499,9 @@ func (s *Service) runOneWithClaimSignal(serviceCtx context.Context, filing strin
 			s.releaseStoppedReview(serviceCtx, run)
 		}
 	}()
-	run.summaryElapsed = time.Duration(durations[filingaudit.SummarizingReview]) * time.Millisecond
+	run.summaryElapsed = time.Duration(durations[filingcontract.SummarizingReview]) * time.Millisecond
 	phase, started := "materials", time.Now()
-	recordProgress := func(stage string, reviews []filingaudit.MaterialReview, total int) error {
+	recordProgress := func(stage string, reviews []filingcontract.MaterialReview, total int) error {
 		if stage != phase {
 			now := time.Now()
 			durations[phase] += now.Sub(started).Milliseconds()
@@ -535,10 +510,12 @@ func (s *Service) runOneWithClaimSignal(serviceCtx context.Context, filing strin
 		return s.advanceProgress(ctx, run.job, run.claim, stage, reviews, total, run.lease, durations)
 	}
 	var result contentResult
-	if claimed.visual != nil {
-		result, err = s.checkVisualRecheck(ctx, &claimed, recordProgress)
+	if s.reviewer != nil {
+		result, err = s.checkRemote(ctx, &claimed, recordProgress)
+	} else if s.reviewerRequired {
+		result.failure = errReviewerUnavailable.Error()
 	} else {
-		result, err = s.checkContents(ctx, run.filing, run.revision, materials, run, recordProgress)
+		result.checks = []filingcontract.Result{}
 	}
 	aiTimeout := errors.Is(err, errResumeTimedOutAIReview)
 	if aiTimeout || errors.Is(err, errResumeTimedOutReview) || errors.Is(err, errResumeIncompleteReview) {
@@ -555,7 +532,7 @@ func (s *Service) runOneWithClaimSignal(serviceCtx context.Context, filing strin
 	if err := s.completePrecheck(ctx, run, run.findings, result, durations); err != nil {
 		return err
 	}
-	if s.assessor != nil && result.source != "" {
+	if s.reviewer != nil && result.source != "" {
 		run.logModelUsageSummary(ctx)
 	}
 	return nil
@@ -567,23 +544,21 @@ func (s *Service) runOneWithClaimSignal(serviceCtx context.Context, filing strin
 func (s *Service) completePrecheck(ctx context.Context, run *aiExecution, findings []Finding,
 	result contentResult, durations map[string]int64,
 ) error {
+	if result.checks == nil {
+		result.checks = []filingcontract.Result{}
+	}
 	status := "succeeded"
 	if result.failure != "" {
 		status = "failed"
 	}
 	s.verifyBeforePublish(run, status, findings, result)
-	if result.coverage != nil {
-		if previous := s.previousAudit(ctx, run); len(previous.Conclusions) > 0 {
-			result.coverage.ComparePreviousConclusions(previous.Conclusions)
-		}
-	}
 	query := `UPDATE filing_prechecks SET status=$3,finished_at=clock_timestamp(),findings=$4,
 		check_results=$5,check_source=$6,check_profile=$7,failure=$8,fallback_reason=$9,unit_fingerprint=$10,
 		stage_durations_ms=$11,audit_coverage=$12,audit_issues=$13,industry_type=$14,result_sha256=$15,
 		lease_until=NULL,claim_token=NULL,progress_stage='',progress_started_at=NULL,progress_observed_at=NULL
 		` + currentPrecheckClaim
 	args := []any{run.job, run.claim, status, findings, result.checks, result.source,
-		s.profile(), result.failure, result.fallback, run.unitKey, durations, result.coverage,
+		run.profile, result.failure, result.fallback, run.unitKey, durations, result.coverage,
 		result.issues, result.industryType, resultDigest(result.checks, result.coverage)}
 
 	industry := strings.TrimSpace(result.industryType)
@@ -625,7 +600,7 @@ func (s *Service) completePrecheck(ctx context.Context, run *aiExecution, findin
 // migrateIssueReviews 用途 在同一材料版本重审完成后，把上一批次已保存的人工意见迁移到新批次。
 // 参数 ctx、run 为当前批次，issues 为新批次发布的机器问题。
 // 返回值 无；迁移失败只记录告警，不影响审核结果发布。
-func (s *Service) migrateIssueReviews(ctx context.Context, run *aiExecution, issues []filingaudit.Issue) {
+func (s *Service) migrateIssueReviews(ctx context.Context, run *aiExecution, issues []filingcontract.Issue) {
 	if run == nil || len(issues) == 0 {
 		return
 	}
@@ -644,12 +619,12 @@ func (s *Service) migrateIssueReviews(ctx context.Context, run *aiExecution, iss
 // migrateStableIssueReviews 用途 对精确 ID 未命中的历史意见，按稳定身份迁移到新批次。
 // 参数 ctx、run 为当前批次，issues 为新批次问题。
 // 返回值 无；失败只记录告警，不影响审核结果发布。
-func (s *Service) migrateStableIssueReviews(ctx context.Context, run *aiExecution, issues []filingaudit.Issue) {
+func (s *Service) migrateStableIssueReviews(ctx context.Context, run *aiExecution, issues []filingcontract.Issue) {
 	if run == nil || len(issues) == 0 {
 		return
 	}
 	var priorID string
-	var priorIssues []filingaudit.Issue
+	var priorIssues []filingcontract.Issue
 	err := s.pool.QueryRow(ctx, `SELECT id::text,audit_issues FROM filing_precheck_history
 		WHERE filing_id=$1 AND revision=$2 AND status='succeeded'
 		ORDER BY created_at DESC,id DESC LIMIT 1`, run.filing, run.revision).Scan(&priorID, &priorIssues)
@@ -664,7 +639,7 @@ func (s *Service) migrateStableIssueReviews(ctx context.Context, run *aiExecutio
 		Version      int64
 		Decision     string
 		Remark       string
-		Issue        *filingaudit.Issue
+		Issue        *filingcontract.Issue
 		ReviewerID   string
 		ReviewerName string
 		ReviewedAt   time.Time
@@ -680,7 +655,7 @@ func (s *Service) migrateStableIssueReviews(ctx context.Context, run *aiExecutio
 	}
 	defer rows.Close()
 	decisions := make(map[string]priorDecision)
-	var manual []filingaudit.Issue
+	var manual []filingcontract.Issue
 	for rows.Next() {
 		var key string
 		var decision priorDecision
@@ -703,15 +678,15 @@ func (s *Service) migrateStableIssueReviews(ctx context.Context, run *aiExecutio
 		decided[id] = true
 	}
 	seen := make(map[string]bool, len(priorIssues)+len(manual))
-	oldIssues := make([]filingaudit.Issue, 0, len(priorIssues)+len(manual))
-	for _, issue := range append(append([]filingaudit.Issue{}, priorIssues...), manual...) {
+	oldIssues := make([]filingcontract.Issue, 0, len(priorIssues)+len(manual))
+	for _, issue := range append(append([]filingcontract.Issue{}, priorIssues...), manual...) {
 		if issue.ID == "" || seen[issue.ID] {
 			continue
 		}
 		seen[issue.ID] = true
 		oldIssues = append(oldIssues, issue)
 	}
-	mapping := filingaudit.MatchIssueDecisions(oldIssues, issues, decided)
+	mapping := filingcontract.MatchIssueDecisions(oldIssues, issues, decided)
 	if len(mapping) == 0 {
 		return
 	}
@@ -769,8 +744,7 @@ func (s *Service) scheduleReviewContinuation(ctx context.Context, run *aiExecuti
 		resume_wait_started_at=clock_timestamp(),lease_until=clock_timestamp()+$3::integer*
 			(1 << CASE WHEN $6::boolean THEN 0 ELSE LEAST(timeout_retry_streak,3) END)*interval '1 second',
 		timeout_retry_streak=CASE WHEN $6::boolean THEN 1 ELSE LEAST(timeout_retry_streak+1,4) END,
-		ai_timeouts_without_progress=ai_timeouts_without_progress+
-			CASE WHEN $7::boolean AND NOT $6::boolean THEN 1 ELSE 0 END
+		ai_timeouts_without_progress=CASE WHEN $6::boolean THEN 0 WHEN $7::boolean THEN ai_timeouts_without_progress+1 ELSE ai_timeouts_without_progress END
 		`+currentPrecheckClaim,
 		run.job, run.claim, int(modelTimeoutRetryDelay.Seconds()), durations, message,
 		run.savedRuleProgress, aiTimeout)
@@ -782,10 +756,10 @@ func (s *Service) scheduleReviewContinuation(ctx context.Context, run *aiExecuti
 // reviews、total、lease、durations 分别为逐件记录、总数、租期和已结束阶段的耗时。
 // 返回值 阶段、已累计耗时和观测写入错误，或租约失效错误。
 func (s *Service) advanceProgress(ctx context.Context, id, claim, stage string,
-	reviews []filingaudit.MaterialReview, total int, lease time.Duration, durations map[string]int64,
+	reviews []filingcontract.MaterialReview, total int, lease time.Duration, durations map[string]int64,
 ) error {
 	if reviews == nil {
-		reviews = []filingaudit.MaterialReview{}
+		reviews = []filingcontract.MaterialReview{}
 	}
 	tag, err := s.pool.Exec(ctx, `UPDATE filing_prechecks SET progress_stage=$3,
 		progress_started_at=CASE WHEN progress_stage=$3 AND progress_started_at IS NOT NULL
@@ -814,339 +788,11 @@ func (s *Service) advanceProgress(ctx context.Context, id, claim, stage string,
 }
 
 type contentResult struct {
-	checks                    []filingaudit.Result
+	checks                    []filingcontract.Result
 	source, fallback, failure string
-	coverage                  *filingaudit.Coverage
-	issues                    []filingaudit.Issue
+	coverage                  *filingcontract.Coverage
+	issues                    []filingcontract.Issue
 	industryType              string
-}
-
-// checkContents 用途 发布本轮模型审核回执和独立确定性校验，仅在本地模式下执行全量正文规则。
-// 参数 ctx、id、revision、materials 为执行上下文、备案、版本和快照，
-// run 记录本次领取，progress 记录阶段。
-// 返回值 内容结论、AI 核对的行业、回退或失败原因，以及任务状态更新错误。
-func (s *Service) checkContents(ctx context.Context, id string, revision int64,
-	materials []Material, run *aiExecution, progress filingaudit.BatchProgress,
-) (result contentResult, resultErr error) {
-	defer func() {
-		if recovered := recover(); recovered != nil {
-			slog.Error("备案材料预审发生内部异常", "filingId", id, "revision", revision,
-				"panic", recovered, "stack", string(debug.Stack()))
-			result = salvageReviewAfterPanic(result)
-			resultErr = nil
-		}
-	}()
-	result = contentResult{checks: []filingaudit.Result{}}
-	if s.content == nil {
-		return result, nil
-	}
-	// 等级在模型调用前取好，避免延后到已取消的上下文里查询。
-	tableLevel := filingaudit.FilingLevel(s.filingLevel(ctx, id))
-	deadline, cancel := context.WithTimeout(ctx, 45*time.Second)
-	defer cancel()
-	current, err := s.source(deadline, id)
-	if errors.Is(err, ErrNotFound) || (err == nil &&
-		(current.Revision != revision || materialDigestChanged(materials, current.Materials))) {
-		return result, nil
-	}
-	if err != nil {
-		if canResumeReview(ctx, err, run) && run.attempt < maxPrecheckAttempts {
-			return result, errResumeTimedOutReview
-		}
-		result.failure = "材料版本暂时无法读取，请重新发起预审。"
-		return result, nil
-	}
-	contentCtx := deadline
-	if run != nil && run.authorized && run.targetImages {
-		// 解析阶段必须与模型阶段共用本次目标图授权，否则 TargetImages 会在预提取时被丢弃。
-		contentCtx = filingaudit.WithTargetImageAuthorization(contentCtx)
-	}
-	docs, unit, err := s.content(contentCtx, id, materials)
-	if err != nil {
-		if canResumeReview(ctx, err, run) && run.attempt < maxPrecheckAttempts {
-			return result, errResumeTimedOutReview
-		}
-		result.failure = "材料正文暂时无法检查，请重新发起预审。"
-		return result, nil
-	}
-	docs = filingaudit.FilingReviewMaterials(docs)
-	var batch filingaudit.BatchResult
-	var complete bool
-	coverageDocs := includeUnreadableMaterials(docs, materials)
-	subcheckPlan := filingaudit.PlanAuditSubchecks(coverageDocs, unit)
-	subcheckPlan = append(subcheckPlan, filingaudit.PlanLocalSealChecks(coverageDocs, unit)...)
-	var directoryPlan []filingaudit.AuditSubcheck
-	if s.directoryAudit != nil {
-		directoryPlan, err = s.directoryAudit(deadline, id, coverageDocs)
-		if err != nil {
-			return result, err
-		}
-		subcheckPlan = append(subcheckPlan, directoryPlan...)
-	}
-	var mathResults filingaudit.MathPrefilterResults
-	defer func() {
-		if resultErr != nil || result.source == "" || result.failure != "" {
-			return
-		}
-		var unexecutedModelRules []filingaudit.Rule
-		var hasModelEvidence bool
-		if result.source == "deepseek" {
-			result.checks, unexecutedModelRules, hasModelEvidence = filingaudit.ModelRuleReceipts(result.checks)
-		}
-		// 本机原件证据只在发布时补入，避免进入模型请求和检查点。
-		filingaudit.AppendLocalTopologyEvidence(result.checks, docs)
-		subcheckPlan = append(subcheckPlan, filingaudit.PlanInterconnectionSubchecks(coverageDocs, batch.TopologyObservations)...)
-		detail, extra := filingaudit.PlanComprehensive(coverageDocs, batch)
-		subcheckPlan = append(subcheckPlan, extra...)
-		filingaudit.ApplyProvenDateSubchecks(result.checks, subcheckPlan, docs)
-		filingaudit.PublishVerifiedPersonnel(result.checks, docs)
-		filingaudit.ApplyProvenFieldSubchecks(result.checks, subcheckPlan)
-		filingaudit.ApplyDirectoryAuditReceipts(result.checks, directoryPlan)
-		var modelIndustry string
-		if result.source == "deepseek" {
-			modelIndustry = batch.IndustryType
-		}
-		industry := filingaudit.AttachFilingIndustry(result.checks, docs, modelIndustry)
-		// 没有直接原件引文的通过或不通过一律降为待核实，避免启发式结论进入正式结果。
-		result.checks = filingaudit.EnforceEvidenceBoundResults(result.checks)
-		// 阶段 1 前哨：只记录可本地结清的规则与候选，不改变模型调用，用于评估剪枝收益。
-		if result.source == "deepseek" {
-			observation := filingaudit.ObservePruneCandidates(coverageDocs, unit, time.Now())
-			if len(observation.Determined) > 0 {
-				rules := make([]string, 0, len(observation.Determined))
-				for _, candidate := range observation.Determined {
-					rules = append(rules, candidate.RuleID+":"+candidate.Result.Status)
-				}
-				slog.Info("备案预审本地已结清规则", "filingId", id, "rules", rules)
-				if len(observation.Strict) > 0 {
-					prunable := make([]string, 0, len(observation.Strict))
-					for _, candidate := range observation.Strict {
-						prunable = append(prunable, candidate.RuleID+":"+candidate.Result.Status)
-					}
-					slog.Info("备案预审可剪枝规则", "filingId", id, "rules", prunable)
-				}
-			}
-			if len(observation.Candidates) > 0 {
-				rules := make([]string, 0, len(observation.Candidates))
-				for _, candidate := range observation.Candidates {
-					rules = append(rules, candidate.RuleID)
-				}
-				slog.Info("备案预审可本地结清规则", "filingId", id, "rules", rules)
-			}
-		}
-		modelCompletedIndustry := result.source == "deepseek" && complete &&
-			(len(unexecutedModelRules) < len(result.checks) || modelIndustry != "")
-		if hasModelEvidence || modelCompletedIndustry {
-			result.industryType = industry
-		}
-		batch.SubcheckPlan = subcheckPlan
-		result.coverage = filingaudit.AuditCoverage(coverageDocs, batch,
-			result.checks, complete && result.source == "deepseek")
-		filingaudit.AttachSkippedRuleExecutions(result.coverage, mathResults.BlockedRules)
-		// 执行缺口与证据不足只能进入待核，严禁保持明确缺陷状态。
-		result.checks = filingaudit.EnforceCoverageGapState(result.checks, result.coverage)
-		// 模型明确缺陷即使引文无法精确定位，也必须保留在结果和待核范围中。
-		filingaudit.AttachUnlocatedDefectGaps(result.checks, result.coverage, docs...)
-		filingaudit.RecordUnexecutedModelRules(result.coverage, unexecutedModelRules)
-		filingaudit.PublishLocalSealChecks(result.checks, result.coverage, docs)
-		filingaudit.ReconcileTerminalAuditSummary(result.checks, result.coverage, docs)
-		if s.prepareContent != nil {
-			filingaudit.EnforcePreparedCrossAnchors(result.checks, result.coverage, docs)
-		}
-		result.issues = filingaudit.PublishTerminalAuditIssues(result.checks, result.coverage, docs)
-		// 表五要求三级及以上、表六要求二级及以上，不适用的问题不发布。
-		result.issues = filingaudit.ApplyTableApplicability(result.issues, tableLevel)
-		s.locatePublishedEvidence(run, docs, &result)
-		filingaudit.AttachWordEvidenceAnchors(docs, result.checks, result.coverage, result.issues)
-		// 持久化规则级问题快照，历史批次可据此复核，不再依赖重跑模型。
-		filingaudit.AttachIssueSnapshots(result.checks, result.issues)
-		if result.coverage != nil {
-			if result.coverage.Quality != nil && run != nil {
-				carryForwardQualityDefects(result.coverage.Quality, s.previousAudit(ctx, run).Quality)
-			}
-			detail.Publish(coverageDocs, result.coverage, result.issues, result.checks, tableLevel)
-		}
-	}()
-	if mathPrefilterEnabled(s.assessor) {
-		math := filingaudit.BuildMathPrefilter(docs, subcheckPlan)
-		mathResults = math
-		if len(math.Subchecks) != 0 {
-			subcheckPlan = append(subcheckPlan, math.Subchecks...)
-			ctx = filingaudit.WithMathPrefilterResults(ctx, math)
-		}
-	}
-	if run != nil {
-		run.unit, run.unitKey = unit, unitFingerprint(unit)
-		if run.findings != nil {
-			if err := s.saveInitialReview(ctx, run, coverageDocs, subcheckPlan); err != nil {
-				return result, err
-			}
-		}
-	}
-	if modelReviewAllowed(s.assessor, run) {
-		var modelErr, progressErr error
-		batch, modelErr, progressErr = s.assessContents(ctx, docs, materials, unit, run, progress)
-		if errors.Is(progressErr, errAIInputSuperseded) || errors.Is(modelErr, errAIInputSuperseded) {
-			return result, nil
-		}
-		if progressErr != nil {
-			return result, progressErr
-		}
-		if ctx.Err() != nil {
-			return result, ctx.Err()
-		}
-		if modelErr == nil {
-			complete = true
-			modelErr = batch.RecoverableReviewGap()
-		}
-		if modelErr == nil {
-			return contentResult{checks: batch.Checks, source: "deepseek"}, nil
-		}
-		budgetExhausted := errors.Is(modelErr, filingaudit.ErrModelBatchBudget) ||
-			errors.Is(modelErr, filingaudit.ErrSummaryBudgetExhausted)
-		if !budgetExhausted && canResumeReview(ctx, modelErr, run) {
-			return finishTimedOutModelReview(ctx, run, batch)
-		}
-		if errors.Is(modelErr, filingaudit.ErrReviewCheckpoint) {
-			return result, modelErr
-		}
-		if errors.Is(modelErr, filingaudit.ErrModelBatchBudget) {
-			if batch.Coverage == nil {
-				batch.Coverage = &filingaudit.Coverage{Status: "complete"}
-			}
-			reason := "已达到整案模型预算"
-			switch {
-			case errors.Is(modelErr, filingaudit.ErrModelCallBudget):
-				reason = "已达到整案模型预算，调用次数已用完"
-			case errors.Is(modelErr, filingaudit.ErrModelTokenBudget):
-				reason = "已达到整案模型预算，剩余 Token 不足以发送待核请求"
-			}
-			batch.Coverage.AddKind(filingaudit.GapKindBudgetSkipped, filingaudit.Document{}, "模型请求预算", reason+"。未执行的核验项待复核。")
-			return contentResult{checks: batch.Checks, source: "deepseek",
-				fallback: reason + "。已保留核验结果，请复核未完成项。"}, nil
-		}
-		retryableGap := filingaudit.IsRetryableReviewGap(modelErr)
-		if retryableGap && run != nil && run.attempt < maxPrecheckAttempts {
-			return result, errResumeIncompleteReview
-		}
-		if retryableGap || errors.Is(modelErr, filingaudit.ErrSummaryIncomplete) {
-			fallback := "有审核规则暂时无法核验，已保留可核验结果。请按待核位置复核。"
-			if retryableGap && run != nil && run.attempt == maxPrecheckAttempts {
-				fallback = "自动补审后仍有技术缺项，已保留核验结果。请按待核位置复核。"
-			}
-			if retryableGap && (batch.Coverage == nil || len(batch.Coverage.Gaps) == 0) {
-				if batch.Coverage == nil {
-					batch.Coverage = &filingaudit.Coverage{Status: "complete"}
-				}
-				reason := filingaudit.ModelFailureMessage(modelErr)
-				if reason == "" {
-					reason = "部分审核规则未获得可核验的模型结果"
-				}
-				batch.Coverage.AddKind(filingaudit.GapKindModelIncomplete, filingaudit.Document{}, "模型审核", reason)
-			}
-			if errors.Is(modelErr, filingaudit.ErrSummaryBudgetExhausted) {
-				fallback = "汇总终审达到累计时间上限，已保留核验结果。请复核未完成项。"
-			}
-			return contentResult{checks: batch.Checks, source: "deepseek",
-				fallback: fallback}, nil
-		}
-		switch {
-		case errors.Is(modelErr, filingaudit.ErrNoReviewMaterials):
-			result.fallback = "本批次没有可供 AI 审核的备案材料。"
-		case errors.Is(modelErr, filingaudit.ErrNoEvidence):
-			result.fallback = "有材料缺少可核对的原件依据。"
-		default:
-			reason := filingaudit.ModelFailureMessage(modelErr)
-			if reason == "" {
-				reason = "AI 未完成逐件审核或终审"
-			}
-			slog.Warn("DeepSeek 备案预审调用未完成", "reason", reason)
-			result.fallback = strings.TrimRight(reason, "。") + "。"
-		}
-		result.checks, result.source = batch.Checks, "deepseek"
-		return result, nil
-	}
-	if s.assessor != nil {
-		// 阶段 2：未在发起时确认外部处理的批次只跑本地规则。
-		result.fallback = "未授权外部处理，本次仅执行本地规则。"
-	}
-	if err := progress("local_rules", nil, 0); err != nil {
-		return result, err
-	}
-	asOf := time.Now().In(time.FixedZone("UTC+8", 8*60*60))
-	result.checks, result.source = filingaudit.Evaluate(docs, unit, asOf), "local_rules"
-	return result, nil
-}
-
-// mathPrefilterEnabled 用途 读取模型客户端的数学前置总开关。
-func mathPrefilterEnabled(assessor Assessor) bool {
-	type enabled interface{ MathPrefilterEnabled() bool }
-	config, ok := assessor.(enabled)
-	return ok && config.MathPrefilterEnabled()
-}
-
-// modelReviewAllowed 用途 判断本批次是否允许调用外部模型。
-// 参数 assessor 为已配置的模型接口，run 为可选的领取记录。
-// 返回值 已配置模型且批次确认过外部处理时为真；无领取记录的内部调用保持原行为。
-func modelReviewAllowed(assessor Assessor, run *aiExecution) bool {
-	if assessor == nil {
-		return false
-	}
-	return run == nil || run.authorized
-}
-
-// salvageReviewAfterPanic 用途 在后处理异常时保留已完成的核验结果，并把技术异常与材料不可读区分开。
-// 参数 result 为异常发生前已填充的内容结论。
-// 返回值 可安全保存的结论；没有已核验结果时仍返回明确的失败原因。
-func salvageReviewAfterPanic(result contentResult) contentResult {
-	if result.checks == nil {
-		result.checks = []filingaudit.Result{}
-	}
-	if len(result.checks) == 0 {
-		result.failure = "材料正文暂时无法检查，请重新发起预审。"
-		return result
-	}
-	if result.coverage == nil {
-		result.coverage = &filingaudit.Coverage{Status: "partial"}
-	}
-	result.coverage.AddKind(filingaudit.GapKindExecutionFailed, filingaudit.Document{}, "审核后处理", "后处理异常，覆盖与问题发布未完成")
-	result.failure = "审核后处理异常，已保留已完成的核验结果，请按覆盖缺口复核。"
-	return result
-}
-
-// canResumeReview 用途 判断当前批次超时后能否自动重新领取。
-// 参数 ctx、err、run 为后台生命周期、实际超时错误及可持久化的领取记录。
-// 返回值 同一批次可安全移交时为真。
-func canResumeReview(ctx context.Context, err error, run *aiExecution) bool {
-	return run != nil && ctx.Err() == nil && filingaudit.IsReviewTimeout(err)
-}
-
-// finishTimedOutModelReview 用途 决定模型超时后续审或发布已核验结果及剩余缺项。
-// 参数 ctx 为当前任务上下文，run 为有效领取，batch 为模型已返回的审核结果。
-// 返回值 可发布的部分结果及续审、版本或存储错误。
-func finishTimedOutModelReview(ctx context.Context, run *aiExecution,
-	batch filingaudit.BatchResult,
-) (contentResult, error) {
-	empty := contentResult{checks: []filingaudit.Result{}}
-	// 模型批次截止时中断的检查点操作也属于该次模型超时。
-	if run.err != nil && !errors.Is(run.err, context.DeadlineExceeded) {
-		if run.attempt < maxPrecheckAttempts {
-			return empty, errResumeTimedOutReview
-		}
-		return empty, run.err
-	}
-	if run.aiTimeoutsWithoutProgress < maxAITimeoutsWithoutProgress-1 {
-		return empty, errResumeTimedOutAIReview
-	}
-	if err := run.BeforeRequest(ctx); err != nil {
-		if errors.Is(err, errAIInputSuperseded) {
-			return empty, nil
-		}
-		return empty, err
-	}
-
-	return contentResult{checks: batch.Checks, source: "deepseek",
-		fallback: "AI 连续超时且未新增核验结果。请复核未完成项。"}, nil
 }
 
 // evaluateWithPolicy 用途 核对直传文档，或按已锁定版本检查其他备案的基础和附加规则。
@@ -1189,58 +835,20 @@ func evaluate(materials []Material) []Finding {
 // previousAudit 用途 只读取一次同版历史结论和质量意见，让结转与版本对比使用同一批次。
 // 参数 ctx、run 分别为发布上下文和本次审核执行记录。
 // 返回值 本轮只读历史摘要，无历史或读取失败时返回空摘要。
-func (s *Service) previousAudit(ctx context.Context, run *aiExecution) *filingaudit.Coverage {
+func (s *Service) previousAudit(ctx context.Context, run *aiExecution) *filingcontract.Coverage {
 	if run.previous != nil {
 		return run.previous
 	}
-	run.previous = &filingaudit.Coverage{}
+	run.previous = &filingcontract.Coverage{}
 	err := s.pool.QueryRow(ctx, `SELECT audit_coverage->'conclusions', audit_coverage->'quality'
 		FROM filing_precheck_history WHERE filing_id=$1 AND revision=$2 AND status='succeeded'
 		ORDER BY created_at DESC,id DESC LIMIT 1`, run.filing, run.revision).
 		Scan(&run.previous.Conclusions, &run.previous.Quality)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		slog.Warn("历史审核读取失败", "jobId", run.job, "error_type", fmt.Sprintf("%T", err))
-		run.previous = &filingaudit.Coverage{}
+		run.previous = &filingcontract.Coverage{}
 	}
 	return run.previous
-}
-
-// carryForwardQualityDefects 用途 按与审批卡一致的原件身份结转未复现的质量缺陷。
-// 参数 current、previous 为本次与上次同版质量回执。
-// 返回值 无，旧问题仅在原件与核验内容均一致时合并。
-func carryForwardQualityDefects(current, previous *filingaudit.QualityReview) {
-	if previous == nil {
-		return
-	}
-	seen := make(map[string]bool, len(current.Findings))
-	for _, finding := range current.Findings {
-		seen[finding.ConclusionID()] = true
-	}
-	for _, finding := range previous.Findings {
-		if finding.Severity != "defect" {
-			continue
-		}
-		id := finding.ConclusionID()
-		if seen[id] {
-			continue
-		}
-		seen[id] = true
-		finding.CarriedOver = true
-		if current.Status == "complete" || weakCarriedQualityEvidence(finding) {
-			// 质量完整或原缺陷本身只有泛化坐标时，不直接判缺陷，转为待复查。
-			finding.Severity = "review"
-			finding.Message = "历史审核发现本次未复现，待复查：" + finding.Message
-		}
-		current.Findings = append(current.Findings, finding)
-	}
-}
-
-func weakCarriedQualityEvidence(finding filingaudit.QualityFinding) bool {
-	message := finding.Message
-	return strings.Contains(message, "无法确认引用位置") ||
-		strings.Contains(message, "已定位原件候选位置") ||
-		strings.Contains(message, "无法确认字段对应关系") ||
-		len(finding.Evidence) == 0
 }
 
 // setAuditReport 用途 发布已核覆盖、通过规则及从入队到最终落库的实际耗时。

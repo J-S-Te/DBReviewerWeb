@@ -6,22 +6,22 @@ import (
 	"slices"
 	"strings"
 
-	"grade-business/internal/filingaudit"
+	"grade-business/internal/filingcontract"
 )
 
 // Recommendation 汇总当前预审的审核建议及可核对的待办项。
 type Recommendation struct {
-	Action              string              `json:"action"`
-	Summary             string              `json:"summary"`
-	MissingMaterials    []string            `json:"missingMaterials,omitempty"`
-	FailedChecks        []string            `json:"failedChecks,omitempty"`
-	ManualChecks        []string            `json:"manualChecks,omitempty"`
-	Incomplete          bool                `json:"incomplete,omitempty"`
-	RuleCounts          RuleCounts          `json:"ruleCounts"`
-	ConfirmedIssueCount int                 `json:"confirmedIssueCount"`
-	PendingIssueCount   int                 `json:"pendingIssueCount"`
-	ConfirmedIssues     []filingaudit.Issue `json:"confirmedIssues,omitempty"`
-	PendingIssues       []filingaudit.Issue `json:"pendingIssues,omitempty"`
+	Action              string                 `json:"action"`
+	Summary             string                 `json:"summary"`
+	MissingMaterials    []string               `json:"missingMaterials,omitempty"`
+	FailedChecks        []string               `json:"failedChecks,omitempty"`
+	ManualChecks        []string               `json:"manualChecks,omitempty"`
+	Incomplete          bool                   `json:"incomplete,omitempty"`
+	RuleCounts          RuleCounts             `json:"ruleCounts"`
+	ConfirmedIssueCount int                    `json:"confirmedIssueCount"`
+	PendingIssueCount   int                    `json:"pendingIssueCount"`
+	ConfirmedIssues     []filingcontract.Issue `json:"confirmedIssues,omitempty"`
+	PendingIssues       []filingcontract.Issue `json:"pendingIssues,omitempty"`
 }
 
 // RuleCounts 分别记录有确定结论、待复核、不适用及缺少结论的规则数量。
@@ -42,7 +42,7 @@ func recommendReview(job Job) *Recommendation {
 	recommendation := &Recommendation{Action: "pass"}
 	_, coverageUncertain := auditCoverageGaps(job.Coverage)
 	recommendation.Incomplete = coverageUncertain || (job.Source == "deepseek" && job.Fallback != "") ||
-		slices.ContainsFunc(job.MaterialReviews, func(material filingaudit.MaterialReview) bool {
+		slices.ContainsFunc(job.MaterialReviews, func(material filingcontract.MaterialReview) bool {
 			return material.Status == "unreadable" || material.Status == "failed"
 		})
 	for _, finding := range job.Findings {
@@ -54,7 +54,7 @@ func recommendReview(job Job) *Recommendation {
 	recommendation.ConfirmedIssues, recommendation.PendingIssues = recommendationIssues(recommendationInputs(job))
 	recommendation.ConfirmedIssueCount = len(recommendation.ConfirmedIssues)
 	recommendation.PendingIssueCount = len(recommendation.PendingIssues)
-	var executions []filingaudit.RuleExecution
+	var executions []filingcontract.RuleExecution
 	if job.Coverage != nil {
 		executions = job.Coverage.RuleExecutions
 	}
@@ -76,8 +76,8 @@ func recommendReview(job Job) *Recommendation {
 // countRules 用途 按规则目录统计结论并保留需查阅的规则标题。
 // 参数 results 为批次规则结果，executions 为核验后的执行状态。
 // 返回值 无。
-func (recommendation *Recommendation) countRules(results []filingaudit.Result, executions []filingaudit.RuleExecution) {
-	checks := make(map[string]filingaudit.Result, len(results))
+func (recommendation *Recommendation) countRules(results []filingcontract.Result, executions []filingcontract.RuleExecution) {
+	checks := make(map[string]filingcontract.Result, len(results))
 	for _, check := range results {
 		if previous, exists := checks[check.RuleID]; exists {
 			recommendation.Incomplete = true
@@ -93,12 +93,12 @@ func (recommendation *Recommendation) countRules(results []filingaudit.Result, e
 	}
 	// 已保存的合并规则只在历史目录中计一次，保留其原始整体判定。
 	legacyIdentity := hasOnlyLegacyIdentityRule(checks, states)
-	for _, rule := range filingaudit.Rules() {
+	for _, rule := range filingcontract.Rules() {
 		if legacyIdentity {
 			switch rule.ID {
-			case filingaudit.SystemInformationRuleID:
-				rule.ID, rule.Title = filingaudit.LegacyIdentityRuleID, filingaudit.LegacyIdentityRuleTitle
-			case filingaudit.UnitInformationRuleID:
+			case filingcontract.SystemInformationRuleID:
+				rule.ID, rule.Title = filingcontract.LegacyIdentityRuleID, filingcontract.LegacyIdentityRuleTitle
+			case filingcontract.UnitInformationRuleID:
 				continue
 			}
 		}
@@ -108,7 +108,7 @@ func (recommendation *Recommendation) countRules(results []filingaudit.Result, e
 		case state == "issue_found":
 			check.Status = "fail"
 		case check.Status == "" || state == "execution_failed",
-			check.Status == "manual" && filingaudit.IsIncompleteRuleMessage(check.Message):
+			check.Status == "manual" && filingcontract.IsIncompleteRuleMessage(check.Message):
 			check.Status = ""
 		case state == "insufficient_evidence" && check.Status != "manual":
 			check.Status = "manual"
@@ -134,13 +134,13 @@ func (recommendation *Recommendation) countRules(results []filingaudit.Result, e
 // hasOnlyLegacyIdentityRule 用途 识别仍使用合并目录的审核批次。
 // 参数 checks 为保存的结论，states 为核验后的执行状态。
 // 返回值 有合并规则记录且没有拆分规则记录时为真。
-func hasOnlyLegacyIdentityRule(checks map[string]filingaudit.Result, states map[string]string) bool {
-	_, legacyCheck := checks[filingaudit.LegacyIdentityRuleID]
-	_, legacyState := states[filingaudit.LegacyIdentityRuleID]
+func hasOnlyLegacyIdentityRule(checks map[string]filingcontract.Result, states map[string]string) bool {
+	_, legacyCheck := checks[filingcontract.LegacyIdentityRuleID]
+	_, legacyState := states[filingcontract.LegacyIdentityRuleID]
 	if !legacyCheck && !legacyState {
 		return false
 	}
-	for _, id := range []string{filingaudit.SystemInformationRuleID, filingaudit.UnitInformationRuleID} {
+	for _, id := range []string{filingcontract.SystemInformationRuleID, filingcontract.UnitInformationRuleID} {
 		_, hasCheck := checks[id]
 		_, hasState := states[id]
 		if hasCheck || hasState {
@@ -153,11 +153,11 @@ func hasOnlyLegacyIdentityRule(checks map[string]filingaudit.Result, states map[
 // recommendationInputs 用途 用终审唯一卡片生成建议，保留历史无卡片批次的兼容入口。
 // 参数 job 为预审任务和已发布的覆盖记录。
 // 返回值 只读的建议输入，关注项不作为补正依据，冲突转人工复核。
-func recommendationInputs(job Job) []filingaudit.Issue {
+func recommendationInputs(job Job) []filingcontract.Issue {
 	if job.Coverage == nil || len(job.Coverage.Conclusions) == 0 {
 		return job.Issues
 	}
-	var issues []filingaudit.Issue
+	var issues []filingcontract.Issue
 	for _, card := range job.Coverage.Conclusions {
 		status := "pending"
 		switch card.Conclusion {
@@ -180,7 +180,7 @@ func recommendationInputs(job Job) []filingaudit.Issue {
 			}
 		}
 		message := strings.Trim(strings.TrimSpace(card.Title)+" · "+strings.TrimSpace(card.Reason), " ·")
-		issues = append(issues, filingaudit.Issue{ID: id, RuleID: rule, CheckKey: card.CheckKey,
+		issues = append(issues, filingcontract.Issue{ID: id, RuleID: rule, CheckKey: card.CheckKey,
 			Subject: card.Title, Status: status, Kind: status, Source: "summary",
 			Message: message, Evidence: card.Evidence, ReviewLocations: card.ReviewLocations})
 	}

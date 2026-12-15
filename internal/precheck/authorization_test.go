@@ -9,18 +9,14 @@ import (
 // 参数 t 为单元测试上下文。
 // 返回值 无。
 func TestModelReviewAllowed(t *testing.T) {
-	assessor := &passingReview{}
-	if modelReviewAllowed(nil, &aiExecution{authorized: true}) {
-		t.Fatal("未配置模型时不应允许模型审核")
-	}
-	if !modelReviewAllowed(assessor, nil) {
-		t.Fatal("无领取记录的内部调用应保持原行为")
-	}
-	if modelReviewAllowed(assessor, &aiExecution{authorized: false}) {
-		t.Fatal("未授权批次不应调用模型")
-	}
-	if !modelReviewAllowed(assessor, &aiExecution{authorized: true}) {
-		t.Fatal("已授权批次应调用模型")
+	for _, tc := range []struct{ text, images, enabled, wantText, wantImages bool }{
+		{true, true, false, false, false}, {false, true, true, false, false}, {true, false, true, true, false}, {true, true, true, true, true},
+	} {
+		m := reviewerManifest{Attachments: []reviewerFile{{ID: "test"}}}
+		m.authorize(&aiExecution{authorized: tc.text, targetImages: tc.images}, reviewerProfile{TextEnabled: tc.enabled, ImagesEnabled: true})
+		if m.AuthorizeText != tc.wantText || m.AuthorizeImages != tc.wantImages {
+			t.Errorf("授权范围异常 %v", tc)
+		}
 	}
 }
 

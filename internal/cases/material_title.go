@@ -2,9 +2,8 @@ package cases
 
 import (
 	"path"
+	"regexp"
 	"strings"
-
-	"grade-business/internal/filingaudit"
 )
 
 const (
@@ -12,9 +11,14 @@ const (
 	materialKindReport = "classification_report"
 )
 
-// materialTitleKind 用途 统一按标题或文件名识别备案材料类别。
+var supplementalTitlePrefix = regexp.MustCompile(
+	`^附件[\t 　]*[0-9一二三四五六七八九十]+[\t 　]*[.．_、：:－-][\t 　]*`,
+)
+var supplementalTitleSuffix = regexp.MustCompile(`(?i)(?:\s*[（(][0-9]+[）)]|[_ .-]*(?:修订|签章|扫描|正式|盖章|签字)(?:版|件)?)$`)
+
+// materialTitleKind 用途 仅识别材料包上传校验和原件导航所需的主件。
 // 参数 name 为标题或文件名，可含附件前缀、版本、模板和用章后缀。
-// 返回值 filing_form、classification_report、expert_opinion、authorization_letter 或空。
+// 返回值 备案表或定级报告类别，其他成员为空，辅助材料归类由审核服务执行。
 func materialTitleKind(name string) string {
 	if filingPackageMetadata(name) {
 		return ""
@@ -30,18 +34,6 @@ func materialTitleKind(name string) string {
 		"等级保护定级报告", "等保定级报告",
 		"信息系统安全等级保护定级报告", "网络安全等级保护定级报告":
 		return materialKindReport
-	}
-	switch {
-	case strings.HasSuffix(stem, "专家意见书"), strings.HasSuffix(stem, "专家意见表"),
-		strings.HasSuffix(stem, "定级专家意见"), strings.HasSuffix(stem, "定级评审专家意见"),
-		strings.HasSuffix(stem, "专家评审意见"), strings.HasSuffix(stem, "专家评审意见书"),
-		strings.HasSuffix(stem, "专家评审意见表"), stem == "专家意见",
-		strings.EqualFold(stem, filingaudit.ExpertOpinion):
-		return filingaudit.ExpertOpinion
-	case strings.HasSuffix(stem, "委托书"), strings.HasSuffix(stem, "委托授权书"),
-		strings.HasSuffix(stem, "备案授权书"), strings.HasSuffix(stem, "备案委托函"),
-		strings.EqualFold(stem, filingaudit.AuthorizationLetter):
-		return filingaudit.AuthorizationLetter
 	}
 	return ""
 }
