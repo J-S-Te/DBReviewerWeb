@@ -86,27 +86,27 @@ jobs:
           path: engine
           fetch-depth: 0
           persist-credentials: false
+      - name: 解析审核镜像的共享仓库地址和专属标签
+        if: steps.state.outputs.expected != ''
+        id: refs
+        env:
+          ACR_PUSH_REGISTRY: ${{ vars.ACR_PUSH_REGISTRY }}
+          ACR_PULL_REGISTRY: ${{ vars.ACR_PULL_REGISTRY }}
+          ACR_NAMESPACE: ${{ vars.ACR_NAMESPACE }}
+          ACR_REPOSITORY: ${{ vars.ACR_REPOSITORY }}
+        run: python3 -B grade-business/deploy/github_test_images.py reviewer >> "$GITHUB_OUTPUT"
       - name: 按审核仓的已验证 SHA 构建候选镜像
         if: steps.state.outputs.expected != ''
-        id: build
         env:
           EXPECTED: ${{ steps.state.outputs.expected }}
-          PUSH: ${{ vars.ACR_PUSH_REGISTRY }}
-          PULL: ${{ vars.ACR_PULL_REGISTRY }}
-          NAMESPACE: ${{ vars.ACR_NAMESPACE }}
-          REPOSITORY: ${{ vars.FILING_REVIEWER_ACR_REPOSITORY }}
-          PLATFORM: ${{ vars.ACR_REPOSITORY }}
+          TAG: ${{ steps.refs.outputs.push_tag }}
         run: |
           test "$(git -C engine rev-parse HEAD)" = "$REVIEW_SHA"
           if [[ "$EXPECTED" != none ]]; then
             git -C engine merge-base --is-ancestor "${EXPECTED% *}" "$REVIEW_SHA"
           fi
-          : "${PUSH:?}" "${PULL:?}" "${NAMESPACE:?}" "${REPOSITORY:?}" "${PLATFORM:?}"
-          [[ "$REPOSITORY" != "$PLATFORM" && "$REPOSITORY" =~ ^[a-z0-9_-]+$ ]]
-          tag="$PUSH/$NAMESPACE/$REPOSITORY:$REVIEW_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          docker build --platform linux/amd64 --build-arg REVISION="$REVIEW_SHA" -t "$tag" engine
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          echo "pull=$PULL/$NAMESPACE/$REPOSITORY" >> "$GITHUB_OUTPUT"
+          docker build --platform linux/amd64 --build-arg REVISION="$REVIEW_SHA" \
+            --label org.opencontainers.image.title=DBFilingReviewer -t "$TAG" engine
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
         if: steps.state.outputs.expected != ''
         with:
@@ -116,7 +116,7 @@ jobs:
         if: steps.state.outputs.expected != ''
         working-directory: grade-business
         env:
-          TAG: ${{ steps.build.outputs.tag }}
+          TAG: ${{ steps.refs.outputs.push_tag }}
         run: |
           export REVIEW_SERVICE_TOKEN=$(openssl rand -hex 32)
           id=$(docker run -d -p 127.0.0.1::18446 -e REVIEW_SERVICE_TOKEN "$TAG")
@@ -126,15 +126,15 @@ jobs:
           REVIEWER_TEST_PORT="$port" REVIEWER_TEST_TOKEN="$REVIEW_SERVICE_TOKEN" \
             REVIEWER_TEST_REVISION="$REVIEW_SHA" \
             go test -count=1 ./internal/precheck -run '^TestReviewerOfflinePair$'
-      - name: 推送独立 ACR 仓库并固定摘要
+      - name: 按审核专属标签推送共享 ACR 仓库并固定摘要
         if: steps.state.outputs.expected != ''
         id: push
         env:
           PUSH: ${{ vars.ACR_PUSH_REGISTRY }}
           ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
           ACR_PASSWORD: ${{ secrets.ACR_PASSWORD }}
-          TAG: ${{ steps.build.outputs.tag }}
-          PULL: ${{ steps.build.outputs.pull }}
+          TAG: ${{ steps.refs.outputs.push_tag }}
+          PULL: ${{ steps.refs.outputs.pull_image }}
         run: |
           printf '%s' "$ACR_PASSWORD" | docker login "$PUSH" -u "$ACR_USERNAME" --password-stdin
           trap 'docker logout "$PUSH"' EXIT

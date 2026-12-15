@@ -6,8 +6,8 @@ DBFilingReviewer 负责审核 API 和 CI。DBReviewerWeb 负责账号、案件�
 
 ## 首次接入
 
-1. 在平台已有 ACR 命名空间准备独立镜像库，给现有 runner 账号推送权限，
-   确认 test 部署账号可从拉取地址读取该库。不要与平台镜像库重名。
+1. 复用平台的 ACR 仓库，沿用现有 runner 推送权限和 test 部署账号的 VPC 拉取权限。
+   检查仓库保留策略，确保平台与审核服务当前版本、备用版本的镜像都在保留范围。
 2. 在 DBReviewerWeb 配置下列 Actions 项。开关默认关闭，草稿 PR 和普通 PR 均不部署。
    先设置密钥，启用平台调用前先让旧版已排队的审核任务执行完毕，
    因为旧记录可能没有区分单独授权文本与同时授权图片。
@@ -21,13 +21,24 @@ DBFilingReviewer 负责审核 API 和 CI。DBReviewerWeb 负责账号、案件�
 | --- | --- | --- |
 | 仓库变量 | FILING_REVIEWER_CD | 设为 true 启动平台侧调度 |
 | 仓库变量 | FILING_REVIEWER_ENABLED | 设为 true 让平台整案预审读取独立服务路由 |
-| 仓库变量 | FILING_REVIEWER_ACR_REPOSITORY | 独立镜像库名，例如 db-filing-reviewer |
+| 仓库变量 | ACR_NAMESPACE、ACR_REPOSITORY | 平台和审核服务共用的命名空间与镜像库 |
 | test 环境密钥 | REVIEW_SERVICE_TOKEN | 由密钥管理器生成的随机服务令牌，至少 32 个字符、单行，平台与服务共用 |
 
 复用平台的 SSH、ACR、DEPLOY_PATH 和 DEEPSEEK_API_KEY 配置。
 可沿用 DEEPSEEK_VISION_MODEL 密钥与受信的 DEEPSEEK_BASE_URL 变量。
 模型配置在新审核容器启动时加载。独立服务仅绑定回环地址的 18446、18447 端口。
 test 宿主需要 Bash、Docker、Python 3、curl、flock 和 GNU coreutils。
+
+## 共享仓库的镜像区分
+
+两条工作流通过 `github_test_images.py` 生成镜像引用，使用同一对公网推送和 VPC 拉取地址。
+平台保留 `<平台提交>-<运行编号>-<尝试次数>`，审核使用
+`filing-reviewer-<审核提交>-<运行编号>-<尝试次数>`。旧审核专用仓库变量不再参与选库。
+两项服务均以不可变摘要部署，禁止按仓库中的最新标签切换。
+
+平台回滚只按平台构建记录定位镜像，目录补查排除审核专属标签，再核对运行镜像的配置摘要。
+审核备用槽只接收与平台同仓且摘要不同的镜像，拉取后核对服务标识与审核提交再启动。
+发布日志可分别查看平台和审核服务的提交及摘要。
 
 ## 发布顺序和失败处理
 

@@ -199,7 +199,7 @@ case "$command" in
             printf 'true %s sha256:%064d\n' "$OTHER_PREVIOUS_TAG" 3 ;;
           previous_missing_pin_other_digest)
             printf 'true %s sha256:%064d\n' "$WRONG_PREVIOUS_REF" 3 ;;
-          previous_mutable_tag|mutable_previous_rollback|previous_tag_moved|missing_trusted_digest|historical_literal_tag|\
+          previous_reviewer_tag|previous_mutable_tag|mutable_previous_rollback|previous_tag_moved|missing_trusted_digest|historical_literal_tag|\
           previous_incorrect_tag_digest|missing_tag_alias|previous_registry_unavailable)
             previous_ref=$PREVIOUS_TAG
             if grep -qx 'rollback-pinned' "$TRACE"; then
@@ -455,6 +455,9 @@ export GRADE_SMOKE_ATTACHMENT_ID=00000000-0000-4000-8000-000000000002
 # 返回值 实际发布退出状态、操作顺序及当前版本与预期一致时成功。
 run_scenario() {
   local scenario=$1 expected deploy_dir="$scratch/$1" status=0 current
+  if [[ "$scenario" == previous_reviewer_tag ]]; then
+    local -x PREVIOUS_TAG="$repository:filing-reviewer-$PREVIOUS_REVISION-42-1"
+  fi
   local expected_runtime='none none none' publishes=false cache_reference=''
   mkdir "$deploy_dir"
   if [[ "$scenario" == owner_override || "$scenario" == override_changes_image ]]; then
@@ -479,7 +482,7 @@ YAML
         printf 'GRADE_TEST_APP_IMAGE=unrecognized.example/service:mutable\n' > "$previous_record" ;;
       legacy_unknown_*)
         printf 'GRADE_TEST_APP_IMAGE=%s\n' "$PREVIOUS_LEGACY_REF" > "$previous_record" ;;
-      previous_mutable_tag|mutable_previous_rollback|previous_tag_moved|missing_trusted_digest|historical_literal_tag|\
+      previous_reviewer_tag|previous_mutable_tag|mutable_previous_rollback|previous_tag_moved|missing_trusted_digest|historical_literal_tag|\
       missing_tag_alias|missing_tag_different_container|previous_registry_unavailable)
         printf 'GRADE_TEST_APP_IMAGE=%s\n' "$PREVIOUS_TAG" > "$previous_record" ;;
       previous_tag_with_digest|tag_digest_rollback)
@@ -656,7 +659,7 @@ YAML
       expected=''
       previous_problem='当前发布的 Compose app 容器未运行'
       ;;
-    previous_drift|invalid_runtime_revision|invalid_recorded_reference)
+    previous_reviewer_tag|previous_drift|invalid_runtime_revision|invalid_recorded_reference)
       expected=''
       previous_problem='运行容器的镜像 ID 与发布记录不一致'
       ;;
@@ -802,7 +805,7 @@ YAML
   fi
 }
 
-for scenario in previous_alias no_previous_app two_previous_apps previous_stopped previous_drift change_after_backup \
+for scenario in previous_reviewer_tag previous_alias no_previous_app two_previous_apps previous_stopped previous_drift change_after_backup \
   verified_drift verified_drift_alias verified_drift_rollback runtime_changed invalid_runtime_revision missing_current \
   root_owned_release untrusted_release_owner invalid_recorded_reference invalid_recorded_revision \
   previous_mutable_tag previous_public_digest quoted_previous_digest previous_tag_moved previous_public_tag_moved \
