@@ -122,7 +122,7 @@ const deepseek = {
 function mountPanel(t, component = PrecheckPanel) {
   const root = element('root')
   const app = renderer.createApp(component, { path, revision: '1' })
-  app.component('RouterLink', { render: () => null })
+  app.component('RouterLink', ({ to }) => h('a', { to }))
   app.mount(root)
   t.after(() => app.unmount())
   return root
@@ -342,4 +342,88 @@ test('节点回执分清模型提取和本地验收，格式修复不显示为�
   assert.match(readableText(rows), /模型判断.*部署.*一致/u)
   assert.match(readableText(rows), /本地验收.*连线.*证据不足.*5 条/u)
   assert.doesNotMatch(readableText(rows), /结构化发现|topology_visual_/u)
+})
+
+test('预审页展示可核对的短批次和完整任务号', async t => {
+  const id = 'batch-id-for-verification'
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ ...job, id }))
+  const root = mountPanel(t)
+  await setImmediate()
+  const batch = find(root, node => node.type === 'summary' && node.props.title === id)
+  assert.ok(batch)
+  assert.match(readableText(batch), /审核批次 batch-id/u)
+  assert.match(readableText(batch.parent), /batch-id-for-verification/u)
+})
+
+test('同次请求的图示元素折叠展示，分清本地处理结果和模型回执', async t => {
+  const elements = [
+    { status: 'ambiguous', kind: 'directed', observationIndex: 3 },
+    { status: 'unconfirmed', kind: 'via', observationIndex: 4 },
+    { status: 'duplicate', kind: 'mutual', observationIndex: 5 },
+    { status: 'checked', kind: 'undirected', observationIndex: 6 },
+    { status: 'frame', kind: 'region', field: 'topology_visual_zones', observationIndex: 1 },
+    { status: 'retained', kind: 'device', field: 'topology_asset_identity' },
+  ]
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (url.endsWith('/latest')) return Response.json(job)
+    return Response.json({ ...deepseek, requests: [{
+      id: 'trace', stage: 'deepseek', outcome: 'success', durationMs: 100,
+      returned: [
+        { receiptType: 'vision_extraction', status: 'observed', ruleId: 'assets',
+          field: 'topology_visual_links', findingCount: 4 },
+        ...elements.map(row => ({
+          receiptType: 'vision_element', ruleId: 'assets', field: 'topology_visual_links', ...row,
+        })),
+      ],
+    }] })
+  })
+  const root = mountPanel(t)
+  await setImmediate()
+  stageButton(root, 'deepseek').props.onClick()
+  await setImmediate()
+  const summary = find(root, node => node.props['aria-label'] === '实际返回的核验结果')
+  assert.match(readableText(summary), /模型提取.*连线.*4 条/u)
+  assert.doesNotMatch(readableText(summary), /ambiguous|topology_visual_|定向|端点/u)
+  const details = find(root, node => node.type === 'details' && readableText(node).includes('图示元素处理记录'))
+  assert.ok(details)
+  assert.equal(details.props.open, undefined)
+  assert.match(readableText(find(details, node => node.type === 'summary')), /图示元素处理记录.*6 条/u)
+  assert.match(readableText(details), /连线.*第 3 条.*有向.*实例或落点不明/u)
+  assert.match(readableText(details), /第 4 条.*经由.*缺连线依据/u)
+  assert.match(readableText(details), /第 5 条.*双向.*重复/u)
+  assert.match(readableText(details), /第 6 条.*无向.*已检查/u)
+  assert.match(readableText(details), /安全域分区.*第 1 条.*已按外框定位/u)
+  assert.match(readableText(details), /设备名称.*已解析/u)
+  assert.doesNotMatch(readableText(details), /topology_|undefined|第 0 条/u)
+})
+
+test('复用部分结果时保留待核提示和节点明细，切换备案后清除旧的复用提示', async t => {
+  const current = ref(path)
+  const coverage = {
+    status: 'partial', quality: { status: 'partial' },
+    gaps: [{ reason: '部分图示缺少正文依据', kind: 'visual_unverified' }],
+  }
+  t.mock.method(globalThis, 'fetch', async url => Response.json(
+    url.startsWith('/api/v1' + path + '/') ? { ...job, coverage } : { ...job, id: 'other' },
+  ))
+  const root = mountPanel(t, () => h(PrecheckPanel, { path: current.value, revision: '1' }))
+  await setImmediate()
+  const start = find(root, node => node.type === 'button' && readableText(node).trim() === '发起预审')
+  start.props.onClick()
+  await setImmediate()
+  assert.match(readableText(root), /已复用上次审核结果/u)
+  assert.match(readableText(root), /部分图示缺少正文依据/u)
+  assert.ok(stageButton(root, 'deepseek'))
+  current.value = '/filings/other'
+  await setImmediate()
+  assert.doesNotMatch(readableText(root), /已复用上次审核结果|部分图示缺少正文依据/u)
+})
+
+test('预审到审阅的普通入口携带来源批次供核对', async t => {
+  const reviewLink = path + '/material-review'
+  t.mock.method(globalThis, 'fetch', async () => Response.json(job))
+  const root = mountPanel(t, () => h(PrecheckPanel, { path, revision: '1', reviewLink }))
+  await setImmediate()
+  const link = find(root, node => node.type === 'a' && node.props.to)
+  assert.deepEqual(link.props.to, { path: reviewLink, query: { batch: job.id } })
 })

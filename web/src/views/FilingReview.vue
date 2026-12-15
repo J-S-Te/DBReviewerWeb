@@ -7,6 +7,7 @@ import { precheckFocusEvidence } from '../lib/precheckFocus'
 import { stageFilingCorrectionDraft } from '../lib/filingCorrectionDraft'
 import { hasPermission } from '../lib/session'
 import FilingMaterialReview from '../components/FilingMaterialReview.vue'
+import PrecheckBatch from '../components/PrecheckBatch.vue'
 import PrecheckPanel from '../components/PrecheckPanel.vue'
 
 const props = defineProps<{ id: string }>()
@@ -89,6 +90,12 @@ onBeforeUnmount(() => request?.abort())
   <p v-else-if="!record" class="hint-row" role="status">正在读取备案材料…</p>
   <p v-if="correctionFailure" class="form-message error-message" role="alert">{{ correctionFailure }}</p>
   <PrecheckPanel v-if="record" :path="path" :revision="revision" v-slot="precheck">
+    <PrecheckBatch v-if="precheck.job?.id && precheck.job.status !== 'succeeded'"
+      :key="precheck.job.id" :job-id="precheck.job.id" />
+    <p v-if="typeof route.query.batch === 'string' && precheck.job && route.query.batch !== precheck.job.id"
+      class="form-message warning-message" role="status">
+      预审批次已更新，当前展示最新批次。请核对任务号后再复核。
+    </p>
     <p v-if="precheck.failure" class="form-message error-message" role="alert">
       {{ precheck.failure }} <button type="button" class="text-action" @click="precheck.refresh">重试</button>
     </p>

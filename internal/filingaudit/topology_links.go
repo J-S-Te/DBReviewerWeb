@@ -115,9 +115,12 @@ var topologyConnectionVerb = regexp.MustCompile(
 const topologyMutualVerb = `(?:之间)?` + interconnectionActual +
 	`(?:直接)?(?:相连|互联(?:互通)?|互通|连通|联通|直连|连接)`
 
-var topologyMutualLink = regexp.MustCompile(`^` + topologyMutualVerb + `$`)
+var topologyLocalVia = regexp.MustCompile(
+	`^(?:本|该)(?:系统|平台|应用)` + interconnectionActual + `(?:通过|经由|经)`)
+
 var topologyJoinedPeers = regexp.MustCompile(
-	`^(?:还|也|同时)?` + interconnectionJoin + `(?:分别)?(.+?)(?:均|分别)?` + topologyMutualVerb + `$`)
+	`^([^,、与和]{2,48}?),?(?:还|也|同时)?` + interconnectionJoin +
+		`(?:分别)?([^,]+?),?(?:均|分别)?` + topologyMutualVerb + `$`)
 
 // 区分额外的经由关系和目的地名称本身含有“接入”等字样。
 var topologyIndirectPeers = regexp.MustCompile(`通过|经由|[^、]经[^、]{2,}|(?:分别|均|再)(?:连接|接入|访问)`)
@@ -130,32 +133,52 @@ var topologyLinkUnconfirmed = regexp.MustCompile(
 type topologyLinkText struct {
 	clauses []interconnectionClause
 	paths   []topologyAccessPath
+	peers   []topologyPeerGroup
 }
 
 type topologyAccessPath struct{ actor, relay, target, quote string }
+
+type topologyPeerGroup struct {
+	actor, quote string
+	others       []string
+}
+
+// peerQuote 用途 限定每一条并列关系都包含原句主语，不把两个宾语互相连线。
+// 参数 first、second 为两个归一后的端点，mutual 指示是否必须明确双向互通。
+// 返回值 支持本对端点的完整原句，没有对应关系时为空。
+func (links topologyLinkText) peerQuote(first, second string, mutual bool) string {
+	for _, group := range links.peers {
+		if mutual && !containsOne(group.quote, []string{"互通", "互联", "双向", "↔"}) {
+			continue
+		}
+		if group.actor == first && slices.Contains(group.others, second) ||
+			group.actor == second && slices.Contains(group.others, first) {
+			return group.quote
+		}
+	}
+	return ""
+}
 
 // 中文原文常在“通过设备”和“访问目标”前后停顿，允许逗号，但不跨越另一个主语或句号。
 var topologyAccessRoute = regexp.MustCompile(
 	`(?:^|[，,])([^，,]{2,48}?)[，,]?\s*(?:通过|经由|经)([^，,]{2,48}?)[，,]?\s*` +
 		`(?:访问|登录|接入|连接到?)([^，,]{2,48})(?:[，,]|$)`)
 
-// parseTopologyLinks 用途 在完整上下文过滤历史、计划和否定后，按段提取直接连接及经由路径。
+// parseTopologyLinks 用途 在完整上下文过滤历史、计划和否定后，分别提取互通对象与访问路径。
 // 参数 text 为同一报告的可引用原段。
 // 返回值 可复用的声明及访问路径，不含跨段拼接或推断连线。
 func parseTopologyLinks(text string) topologyLinkText {
 	var links topologyLinkText
-	for _, clause := range interconnectionClauses(text, "") {
-		if clause.online && !topologyLinkUnconfirmed.MatchString(clause.quote) {
-			links.clauses = append(links.clauses, clause)
-		}
-	}
-	if len(links.clauses) == 0 || !containsOne(text, []string{"通过", "经"}) {
+	if interconnectionOffline.MatchString(normalizeInterconnectionText(text)) {
 		return links
 	}
-	for _, sentence := range interconnectionSentence.FindAllString(fieldText(text), -1) {
-		if strings.HasSuffix(sentence, "？") || strings.HasSuffix(sentence, "?") ||
-			topologyLinkUnconfirmed.MatchString(sentence) {
-			continue
+	for _, sentence := range topologyCurrentSentences(text) {
+		for _, clause := range interconnectionClauses(sentence, "") {
+			links.clauses = append(links.clauses, clause)
+			links.addPeers(clause.quote)
+		}
+		if strings.ContainsAny(sentence, "，,") {
+			links.addPeers(sentence)
 		}
 		for _, route := range topologyAccessRoute.FindAllStringSubmatch(sentence, -1) {
 			links.paths = append(links.paths, topologyAccessPath{
@@ -167,6 +190,20 @@ func parseTopologyLinks(text string) topologyLinkText {
 	return links
 }
 
+// addPeers 用途 保留并列宾语的共同主语、互通关系与原有停顿。
+// 参数 quote 为未经改写的连续句子或独立分句。
+// 返回值 无，含额外中继或另一连接谓语的句子不写入。
+func (links *topologyLinkText) addPeers(quote string) {
+	body := topologyRelationSubject.ReplaceAllString(topologyLabelKey(quote), "")
+	group := topologyJoinedPeers.FindStringSubmatch(body)
+	if group == nil || topologyIndirectPeers.MatchString(group[2]) {
+		return
+	}
+	links.peers = append(links.peers, topologyPeerGroup{
+		actor: topologyLocalVia.ReplaceAllString(group[1], ""), quote: quote, others: topologyMemberSeparator.Split(group[2], -1),
+	})
+}
+
 // topologyConnectionClause 用途 核实原句明确描述了图示两端当前的连接，排除历史、意向和转述。
 // 参数 text 为同一报告来源，from 和 to 为图中两端节点。
 // 返回值 可定位的正向连接原句，证据不足时为空。
@@ -174,12 +211,15 @@ func topologyConnectionClause(text, from, to string) string {
 	return parseTopologyLinks(text).quote(from, to)
 }
 
-// quote 用途 为指定连线查找直接声明或完整访问路径，禁止跳过中间节点推断直连。
+// quote 用途 为旧式连线查找明确连接、共同主语互通或完整路径中的相邻两端。
 // 参数 from 和 to 为从图中读取的起点和终点。
 // 返回值 保留原始标点的可定位引文，无充分依据时为空。
 func (links topologyLinkText) quote(from, to string) string {
 	if !specificTargetAssetName(from) || !specificTargetAssetName(to) || comparable(from) == comparable(to) {
 		return ""
+	}
+	if quote := links.peerQuote(topologyLabelKey(from), topologyLabelKey(to), false); quote != "" {
+		return quote
 	}
 	for _, clause := range links.clauses {
 		if topologyNamesConnected(clause, from, to) {
@@ -197,37 +237,25 @@ func (links topologyLinkText) quote(from, to string) string {
 	return ""
 }
 
-// topologyNamesConnected 用途 核对明确的连接动词与同一主体指向的并列互通对象。
+// topologyNamesConnected 用途 核对单个谓语两侧的完整名称，不截取较长的设备名。
 // 参数 clause 为排除非当前事实的原句，from 和 to 为已核验的图示端点。
 // 返回值 关系只绑定这两个节点时为真，共同接入第三方或设备清单为假。
 func topologyNamesConnected(clause interconnectionClause, from, to string) bool {
 	if !containsTopologyAssetSubject(clause.quote, from) || !containsTopologyAssetSubject(clause.quote, to) {
 		return false
 	}
-	text, first, second := topologyLabelKey(clause.quote), topologyLabelKey(from), topologyLabelKey(to)
+	text := topologyRelationSubject.ReplaceAllString(topologyLabelKey(clause.quote), "")
+	first, second := topologyLabelKey(from), topologyLabelKey(to)
 	if strings.Index(text, first) > strings.Index(text, second) {
 		first, second = second, first
 	}
-	// 主体只与各个宾语相连，并列客体之间不能推断为直连。
-	if strings.Contains(text, "、") {
-		if rest, ok := strings.CutPrefix(interconnectionNow.ReplaceAllString(text, ""), first); ok {
-			if peers := topologyJoinedPeers.FindStringSubmatch(rest); peers != nil {
-				return !topologyIndirectPeers.MatchString(peers[1]) &&
-					slices.Contains(strings.Split(peers[1], "、"), second)
-			}
-		}
-	}
-	_, rest, _ := strings.Cut(text, first)
-	middle, after, found := strings.Cut(rest, second)
-	if !found || topologyDeviceNameOrdinal.MatchString(after) ||
-		len(after) > 0 && topologyIdentifierByte(after[0]) {
+	rest, start := strings.CutPrefix(text, first)
+	middle, end := strings.CutSuffix(rest, second)
+	if !start || !end {
 		return false
 	}
 	if slices.Contains([]string{"访问", "读取", "调取"}, middle) && strings.HasSuffix(second, "数据库") {
 		return directsToSystemDatabase(clause, "")
-	}
-	if middle == "与" || middle == "和" || middle == "同" {
-		return topologyMutualLink.MatchString(after)
 	}
 	return topologyConnectionVerb.MatchString(middle) || topologyViaConnection.MatchString(middle)
 }

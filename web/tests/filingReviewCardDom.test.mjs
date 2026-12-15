@@ -85,6 +85,9 @@ test('备案审查工作台保留历史批次展示，并按原图、引文和�
   const issues = [{ issueId: 'unit', ruleId: 'unit_information', status: 'confirmed',
     source: 'local_rules', message: cases[1][2] }]
   const reportText = Promise.withResolvers()
+  const traceJob = Promise.withResolvers()
+  const nextTrace = Promise.withResolvers()
+  const traceRequests = []
   const writes = []
   const opinions = new Map()
   context.mock.method(globalThis, 'fetch', async (url, options) => {
@@ -117,6 +120,12 @@ test('备案审查工作台保留历史批次展示，并按原图、引文和�
       effectiveConclusion: body.decision === 'confirmed' ? 'defect' : body.decision }
       opinions.set(id, record)
       return Response.json(record)
+    }
+    if (path.endsWith('/prechecks/job-compact')) return traceJob.promise
+    if (path.endsWith('/prechecks/another-batch')) return nextTrace.promise
+    if (path.endsWith('/stage-detail')) {
+      traceRequests.push(path)
+      return Response.json({ stage: new URL(url, 'http://fixture.test').searchParams.get('stage') })
     }
     throw Error('Unexpected fetch ' + url)
   })
@@ -304,6 +313,59 @@ test('备案审查工作台保留历史批次展示，并按原图、引文和�
   assert.equal(factCitations[2].props['aria-pressed'], true)
   assert.equal(factCitations[1].props['aria-pressed'], false)
 
+  await context.test('图文统计按原图隔离，保留差异与缺证提示，长说明可展开', async () => {
+    props.coverage.comprehensive.items.push({
+      domain: 'topology', key: 'topology_visual_zones', status: 'defect', subject: '边缘区',
+      message: '所属区域不符', evidence: [diagramA, chartText],
+    })
+    const chart = props.coverage.conclusions[0]
+    const original = chart.reason
+    chart.reason = [original, '连线端点待复核', '需确认图示范围', '需确认图示范围',
+      ...Array.from({ length: 12 }, (_, index) => '补充核对说明第' + index + '条')].join('\n')
+    await setImmediate()
+    const [stats] = hostFind(card('chart-a'), node => node.props['aria-label'] === '图文对照统计')
+    assert.ok(stats)
+    assert.match(stats.textContent, /已核 2 项.*待核 2 项.*差异 1 项/u)
+    assert.match(stats.textContent, /设备名称 1.*连线 1/u)
+    assert.match(stats.textContent, /安全域分区 1/u)
+    assert.match(card('chart-a').textContent, /数量缺证/u)
+    const [extra] = hostFind(card('chart-a'), node => node.tag === 'details' && node.textContent.includes('补充核对说明第11条'))
+    assert.ok(extra)
+    assert.equal(extra.props.open, undefined)
+    assert.doesNotMatch(extra.textContent, /连线端点待复核/u)
+    assert.equal(card('chart-a').textContent.match(/需确认图示范围/gu)?.length, 1)
+    const [different] = hostFind(card('chart-a'), node => node.tag === 'tr' && node.props.class === 'topology-row')
+    assert.match(different.textContent, /所属区域不符/u)
+    const [other] = hostFind(card('chart-b'), node => node.props['aria-label'] === '图文对照统计')
+    assert.match(other.textContent, /已核 1 项.*待核 1 项.*差异 0 项/u)
+    assert.doesNotMatch(other.textContent, /连线|安全域分区/u)
+    chart.reason = original
+    props.coverage.comprehensive.items.pop()
+    await setImmediate()
+  })
+  await context.test('旧范围卡的中文展示标题变化不影响原图归属，跨图长说明单独收折', async () => {
+    const [chart, , mixed] = props.coverage.conclusions
+    const previousChart = chart.reason
+    const previousMixed = mixed.reason
+    chart.reason = '拓扑图与报告 R02 的图文表述需核对：设备名称。请对照同图与报告正文确认。'
+    mixed.reason = ['多处原图无法唯一归属', '请核验第一处图示', '请核验第二处图示'].join('\n')
+    await setImmediate()
+    assert.match(card('chart-a').textContent, /拓扑资产图文核验.*待匹配终端/u)
+    const [extra] = hostFind(card('mixed'), node => node.tag === 'details' && node.textContent.includes('请核验第二处图示'))
+    assert.ok(extra)
+    assert.equal(extra.props.open, undefined)
+    assert.equal(hostFind(card('mixed'), node => node.tag === 'table').length, 0)
+    chart.reason = previousChart
+    mixed.reason = previousMixed
+    await setImmediate()
+  })
+  await context.test('同一批次刷新覆盖回执后仍选中同段的准确图文引文', async () => {
+    props.coverage = { ...props.coverage }
+    await setImmediate()
+    assert.equal(factCitations[2].props['aria-pressed'], true)
+    assert.equal(factCitations[1].props['aria-pressed'], false)
+  })
+
   assert.match(card('object').textContent, /明确缺陷/u)
   const [defectFilter] = hostFind(root, node => node.props['data-conclusion'] === 'defect')
   assert.equal(defectFilter.textContent.trim(), '明确缺陷 2')
@@ -439,5 +501,38 @@ test('备案审查工作台保留历史批次展示，并按原图、引文和�
   await button(defect, '备注').props.onClick()
   await button(defect, '标记已核对').props.onClick()
   assert.equal(writes.at(-1).decision, 'checked')
+
+  await context.test('审阅标题可核对完整预审批次', () => {
+    const [batch] = hostFind(root, node => node.tag === 'summary' && node.props.title === 'job-compact')
+    assert.ok(batch)
+    assert.match(batch.textContent, /审核批次 job-comp/u)
+    assert.match(batch.parent.textContent, /job-compact/u)
+  })
+  await context.test('下载期间切换批次不会读取新批次节点或生成混合溯源包', async () => {
+    const before = csv
+    const download = button(root, '下载审计溯源包').props.onClick()
+    props.jobId = 'another-batch'
+    await setImmediate()
+    traceJob.resolve(Response.json({ id: 'job-compact' }))
+    await download
+    await setImmediate()
+    assert.deepEqual(traceRequests, [])
+    assert.equal(csv, before)
+    assert.match(root.textContent, /批次.*已切换.*重新下载/u)
+  })
+  await context.test('同次下载只采集点击时的材料范围，后续筛选不改变审计包', async () => {
+    const download = button(root, '下载审计溯源包').props.onClick()
+    await supplementScope.props.onClick()
+    await setImmediate()
+    nextTrace.resolve(Response.json({ id: 'another-batch' }))
+    await download
+    const contents = await csv
+    assert.match(contents, /"jobId": "another-batch"/u)
+    assert.match(contents, /"selectedScope": "全部审核项"/u)
+    assert.match(contents, /"selectedScope": null/u)
+    assert.doesNotMatch(contents, /"selectedScope": "supplement"/u)
+    assert.equal(traceRequests.length, 5)
+    assert.ok(traceRequests.every(path => path.endsWith('/prechecks/another-batch/stage-detail')))
+  })
 
 })

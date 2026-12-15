@@ -21,17 +21,17 @@ func topologyFact(job targetVisionJob, dimension, title, label, reason string, r
 	return check
 }
 
-// topologyObservationSupported 用途 要求整条图示陈述在原文中有对应依据，不能只命中维度关键词。
+// topologyObservationSupported 用途 逐项核对图示陈述与原文上下文，部署和边界不依赖字面语序。
 // 参数 item 为图中陈述，source 为未截句的正文，quote 为已回查的连续引文。
 // 返回值 同一条完整陈述有正向支持时为真，复杂转述另由节点明细核实。
 func topologyObservationSupported(item topologyVisionItem, source, quote string) bool {
 	observation := strings.TrimPrefix(comparable(item.Observed), "图中")
 	prose := comparable(quote)
-	if observation == "" || containsOne(quote, negativeDeployment) || topologyLinkUnconfirmed.MatchString(quote) {
+	if observation == "" || len(topologyCurrentSentences(quote)) == 0 || len(topologyCurrentSentences(source)) == 0 {
 		return false
 	}
-	for _, sentence := range strings.FieldsFunc(source, func(r rune) bool { return strings.ContainsRune("。；;\n", r) }) {
-		if strings.Contains(sentence, quote) && (containsOne(sentence, negativeDeployment) || topologyLinkUnconfirmed.MatchString(sentence)) {
+	for _, sentence := range interconnectionSentence.FindAllString(source, -1) {
+		if strings.Contains(sentence, quote) && len(topologyCurrentSentences(sentence)) == 0 {
 			return false
 		}
 	}
@@ -41,6 +41,9 @@ func topologyObservationSupported(item topologyVisionItem, source, quote string)
 		observation = strings.TrimPrefix(observation, "分为")
 		return strings.Contains(prose, observation) && strings.ContainsAny(observation, "区域网")
 	case "boundary":
+		if strings.Contains(observation, "之间") || topologyBoundaryPair.MatchString(topologyLabelKey(item.Observed)) {
+			return topologyBoundaryMatches(item.Observed, quote) && topologyBoundaryMatches(item.Observed, source)
+		}
 		// 允许“两区由边界防火墙隔离”与“边界防火墙隔离甲区和乙区”这种语序差异。
 		if name, ok := strings.CutPrefix(observation, "两区由"); ok && strings.HasSuffix(name, "隔离") {
 			return strings.Contains(prose, name) && strings.Count(prose, "区") >= 2
@@ -48,12 +51,19 @@ func topologyObservationSupported(item topologyVisionItem, source, quote string)
 		return containsOne(observation, []string{"边界", "隔离", "访问控制", "之间"}) &&
 			strings.Contains(prose, observation)
 	case "deployment":
-		return validTopologyDimensionEvidence("deployment", observation) && strings.Contains(prose, observation)
+		want := topologyPlacementList(item.Observed, true)
+		cited, full := topologyPlacementList(quote, false), topologyPlacementList(source, false)
+		for _, fact := range want {
+			if !slices.Contains(cited, fact) || !slices.Contains(full, fact) {
+				return false
+			}
+		}
+		return len(want) > 0
 	}
 	return false
 }
 
-// topologyZoneEvidence 用途 补充自然语言列举的分区，避免仅因区域前后是分区动词而漏配。
+// topologyZoneEvidence 用途 在当前报告肯定语境下识别分区，保留部署或列举原句。
 // 参数 job 为已选中的报告原图，name 为图上独立区域名。
 // 返回值 可回查的区域原文及是否找到。
 func topologyZoneEvidence(job targetVisionJob, name string) (Evidence, bool) {
@@ -62,17 +72,17 @@ func topologyZoneEvidence(job targetVisionJob, name string) (Evidence, bool) {
 	}
 	for _, source := range job.sources {
 		ref := source.Ref
-		if ref.materialKey() != job.doc.materialKey() || ref.Location == "" || ref.Kind != "" {
+		if !topologyReportSource(job, source) {
 			continue
 		}
-		for _, clause := range topologyQuantityClauses(source.Prompt.Text) {
-			before, after, found := strings.Cut(clause, name)
-			if !found || containsOne(clause, negativeDeployment) || topologyLinkUnconfirmed.MatchString(clause) {
-				continue
-			}
-			if (before == "" || topologyZonePrefix.MatchString(before)) && (after == "" || topologyZoneSuffix.MatchString(after)) {
-				ref.Quote = evidenceQuote(clause)
-				return ref, true
+		for _, sentence := range topologyCurrentSentences(source.Prompt.Text) {
+			for _, clause := range topologyQuantityClauses(sentence) {
+				before, after, found := strings.Cut(topologyLabelKey(clause), topologyLabelKey(name))
+				if found && (before == "" || topologyZonePrefix.MatchString(before)) &&
+					(after == "" || topologyZoneSuffix.MatchString(after)) {
+					ref.Quote = evidenceQuote(sentence)
+					return ref, true
+				}
 			}
 		}
 	}
@@ -175,11 +185,10 @@ func topologyNodeName(node topologyVisionAsset) string {
 // 参数 job 为原件，node 为同名图符，name 为原名，ordinal 为本图顺序号。
 // 返回值 不认定物理设备数量的实例核对项。
 func topologyInstance(job targetVisionJob, node topologyVisionAsset, name string, ordinal int) AuditSubcheck {
-	id := node.Instance
-	if id == "" || len([]rune(id)) > 32 {
-		id = fmt.Sprintf("图符%d", ordinal)
+	label := fmt.Sprintf("%s（图符%d）", name, ordinal)
+	if node.Position == "boundary" {
+		label += " · 区域边界"
 	}
-	label := name + " · " + id
 	zone := node.DiagramZone
 	if zone == "" {
 		zone = node.Parent
@@ -192,35 +201,31 @@ func topologyInstance(job targetVisionJob, node topologyVisionAsset, name string
 
 var topologyContainsVerb = regexp.MustCompile(`^(?:内|中)?(?:[，,])?(?:包含|包括|部署|装有|设置|设有|运行)(?:了|有)?`)
 
-// topologyContainment 用途 通过明确的归属句核对框内成员，互通和同段共现不能证明包含。
+// topologyContainment 用途 用明确归属核对框内成员，仅有互通时附原句并保留待核。
 // 参数 job 为当前原图证据，parent 为区域或组合框，name 为成员名称。
 // 返回值 有完整父子关系引文的已核项或保留图中两端的待核项。
 func topologyContainment(job targetVisionJob, parent, name string) AuditSubcheck {
 	label := parent + " 包含 " + name
-	var refs []Evidence
+	key := topologyLabelKey(name)
+	refs := topologyPlacementEvidence(job, []topologyPlacement{{topologyLabelKey(parent), key}})
+	check := topologyFact(job, "containment", "拓扑图归属关系", label,
+		"请核实「"+name+"」是否属于「"+parent+"」。", refs)
+	if len(refs) != 0 {
+		return check
+	}
 	for _, source := range job.sources {
-		ref := source.Ref
-		if ref.materialKey() != job.doc.materialKey() || ref.Location == "" || ref.Kind != "" {
+		if !topologyReportSource(job, source) {
 			continue
 		}
-		for _, clause := range strings.FieldsFunc(source.Prompt.Text, func(r rune) bool { return strings.ContainsRune("；;。\n", r) }) {
-			if containsOne(clause, negativeDeployment) || topologyLinkUnconfirmed.MatchString(clause) {
-				continue
-			}
-			_, rest, ok := strings.Cut(clause, parent)
-			if !ok {
-				continue
-			}
-			verb := topologyContainsVerb.FindString(rest)
-			if verb == "" {
-				continue
-			}
-			list, _, _ := strings.Cut(strings.TrimPrefix(rest, verb), "，")
-			if _, ok := topologyExactLabelQuote(list, name); ok {
-				ref.Quote = evidenceQuote(clause)
-				refs = appendUniqueTopologyEvidence(refs, ref)
+		for _, group := range parseTopologyLinks(source.Prompt.Text).peers {
+			if (group.actor == key || slices.Contains(group.others, key)) && containsOne(group.quote, []string{"互通", "互联"}) {
+				ref := source.Ref
+				ref.Quote = evidenceQuote(group.quote)
+				check.Evidence = append(check.Evidence, ref)
+				check.Message = "正文提及「" + name + "」的互通关系，仍需核实其是否属于「" + parent + "」。"
+				return check
 			}
 		}
 	}
-	return topologyFact(job, "containment", "拓扑图归属关系", label, "请核实「"+name+"」是否属于「"+parent+"」。", refs)
+	return check
 }

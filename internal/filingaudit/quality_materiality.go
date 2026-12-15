@@ -258,6 +258,8 @@ func unsupportedPrivacyGrade(finding QualityFinding) bool {
 	return true
 }
 
+var qualitySpellingAlternatives = regexp.MustCompile(`^([^（）()]+)[（(]\s*或者?([^（）()]+)[）)]$`)
+
 // keepQualityAtPublication 用途 在发布端排除无依据的个人信息升档、无实质论据的回包和润色建议。
 // 参数 finding 为质量意见及其已回查引文。
 // 返回值 允许保留该意见时为真，历史已确认项按既有流程复核。
@@ -270,6 +272,12 @@ func keepQualityAtPublication(finding QualityFinding) bool {
 		return hasQualityEvidencePair(finding.Evidence) && !privateWirelessOnly(finding) && !unsupportedPrivacyGrade(finding)
 	case "spelling_error", "typo":
 		wrong, correct := qualitySpellingValue(finding.Wrong), qualitySpellingValue(finding.Correct)
+		// 括号内外均与原词等价才排除，避免忽略备选词中的实际改字。
+		options := qualitySpellingAlternatives.FindStringSubmatch(strings.TrimSpace(finding.Correct))
+		if options != nil && qualitySpellingValue(options[1]) == wrong &&
+			qualitySpellingValue(options[2]) == wrong {
+			return false
+		}
 		return wrong != "" && correct != "" && wrong != correct &&
 			!qualityPrivacyPlaceholder.MatchString(finding.Wrong) && quotesQualityWrongText(finding)
 	case "citation_error":

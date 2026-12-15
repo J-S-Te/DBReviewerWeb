@@ -363,6 +363,7 @@ export interface PrecheckStageDetail {
     retryReason?: string
     returned?: {
       receiptType?: string
+      observationIndex?: number
       reportedStatus?: string
       ruleId: string
       field?: string

@@ -8,7 +8,7 @@ import { api, ApiError, errorText, isAbort } from '../lib/api'
 import { filingRuleCheckLabels as checkLabels, filingRuleExecutionLabels as executionLabels, filingRuleReviewLabels as reviewLabels, formatTime } from '../lib/domain'
 import type { Attachment, FilingAuditCoverage, FilingAuditIssue, FilingIssueDecision, FilingMaterialReview, FilingReviewItem,
   FilingConclusionReview, FilingConclusionReviewItem, FilingConclusionReviewPage, FilingReviewStatus, FilingRuleCheck, FilingRuleEvidence, FilingRuleReview,
-  PrecheckCallContent, PrecheckStageDetail } from '../lib/domain'
+  Precheck, PrecheckCallContent, PrecheckStageDetail } from '../lib/domain'
 import { activateFilingEvidence, canPreviewWord, filingIdentityDifference, filingReviewRuleId, filingTopologyInventory, findFilingCitationIndex, groupFilingTopologyInventory, groupTopologyCitations, hasFilingEvidenceAnchor, issueInReviewScope,
   issueReviewCitations, matchFilingTopologyGroup, reviewRows, sameFilingCitationPosition, scopedFilingReviewCoverage, wordEvidenceTarget, wordParagraphKey, type WordEvidenceTarget } from '../lib/filingReviewEvidence'
 import { createAuditBundleZip } from '../lib/auditBundle'
@@ -24,6 +24,7 @@ import FilingMaterialVersionComparison from './FilingMaterialVersionComparison.v
 import FilingReviewCitation from './FilingReviewCitation.vue'
 import FilingReviewDocument from './FilingReviewDocument.vue'
 import FilingReviewMessage from './FilingReviewMessage.vue'
+import PrecheckBatch from './PrecheckBatch.vue'
 import FilingReviewTopologyInventory from './FilingReviewTopologyInventory.vue'
 
 const props = defineProps<{
@@ -87,7 +88,7 @@ const publication = computed(() => selectedScope.value?.publication ?? allPublic
 const conclusions = computed(() => selectedScope.value?.conclusions ?? allConclusions.value)
 const allConclusionCounts = computed(() => conclusionDisplayCounts(allConclusions.value.conclusionList))
 const conclusionCounts = computed(() => selectedScope.value?.counts ?? allConclusionCounts.value)
-const citationPreviews = computed(() => new Map(props.coverage?.conclusions?.map(item => [item.id, item.citationPreview])))
+const publishedFindings = computed(() => new Map(props.coverage?.conclusions?.map(item => [item.id, item])))
 const pendingBlocker = ref('')
 const conclusionRiskFilter = ref<'' | 'defect' | 'pending' | 'attention'>('')
 const attentionFilter = ref<AttentionGrade | ''>('')
@@ -182,7 +183,7 @@ function routinePending(finding: AuditConclusion) {
  */
 function conclusionCitations(finding: AuditConclusion) {
   const full = issueReviewCitations(finding)
-  const preview = citationPreviews.value.get(finding.id)
+  const preview = publishedFindings.value.get(finding.id)?.citationPreview
   // 预览仅决定展示顺序。定位必须用已发布的原始出处，保留经归一化的引文和完整坐标。
   const preferred = preview ? issueReviewCitations(preview).map(entry => {
     const matching = full.filter(other => entry.reviewRange === other.reviewRange &&
@@ -229,17 +230,27 @@ const conclusionRiskGroups = computed(() => {
   })
 })
 
+/**
+ * 用途 依据原始发布标题识别核验范围卡，旧批次标题在展示时可能已转为图文差异。
+ * 参数 finding 为当前可见的统一结论。
+ * 返回值 允许承接拓扑核验说明时为真，具体设备的数量结论仍单独展示。
+ */
+function isTopologyScope(finding: AuditConclusion) {
+  const title = publishedFindings.value.get(finding.id)?.title ?? finding.title
+  return finding.checkKey === 'report_topology_scope' ||
+    finding.checkKey === 'topology_asset_count' && /核验范围/u.test(title)
+}
+
 const topologyAssignments = computed(() => {
-  const assigned = new Map<string, typeof topologyInventory.value>()
+  const assigned = new Map<string, (typeof topologyInventory.value)[number]>()
   const placed = new Set<(typeof topologyInventory.value)[number]>()
   for (const { items } of visibleConclusionGroups.value) {
     for (const finding of items) {
-      const inventoryScope = finding.checkKey === 'topology_asset_count' && /核验范围/u.test(finding.title)
-      if (!inventoryScope && finding.checkKey !== 'report_topology_scope') continue
+      if (!isTopologyScope(finding)) continue
       const group = matchFilingTopologyGroup(topologyInventory.value, finding.evidence)
       if (!group || placed.has(group)) continue
       placed.add(group)
-      assigned.set(finding.id, [group])
+      assigned.set(finding.id, group)
     }
   }
   const standalone = topologyInventory.value.filter(group => !placed.has(group)).flatMap(group => {
@@ -508,7 +519,9 @@ function discardOtherConclusionDrafts() {
   conclusionDraftBatches.value = { [conclusionContext.value]: conclusionDrafts.value }
 }
 
+let auditRequest: AbortController | undefined
 watch(conclusionContext, () => {
+  auditRequest?.abort()
   conclusionReviewPage.value = undefined
   conclusionReviewFailure.value = ''
   conclusionReviews.value = {}
@@ -684,9 +697,65 @@ function downloadBenchmarkLabels() {
   URL.revokeObjectURL(link.href)
 }
 
+/**
+ * 用途 沿固定批次地址采集审计记录，避免切换批次时继续读取旧任务。
+ * 参数 path 为备案接口路径，jobId 为点击时的预审批次，signal 为当前打包的取消信号。
+ * 返回值 同一批次的任务、阶段、正文与失败记录，取消时终止采集。
+ */
+async function readAuditTrace(path: string, jobId: string | undefined, signal: AbortSignal) {
+  const trace = {
+    stages: [] as unknown[], callContents: [] as unknown[], errors: [] as unknown[], job: null as Precheck | null,
+  }
+  if (!jobId) return trace
+  const endpoint = path + '/prechecks/' + encodeURIComponent(jobId)
+  try {
+    const job = await api<Precheck>(endpoint, { signal })
+    if (job.id === jobId) trace.job = job
+    else trace.errors.push({ stage: 'precheck-job', error: '返回任务的批次不符。' })
+  } catch (error) {
+    trace.errors.push({ stage: 'precheck-job', error: errorText(error) })
+  }
+  const detailPath = endpoint + '/stage-detail'
+  const stages = ['materials', 'deepseek', 'deepseek_vision', 'deepseek_summary', 'deepseek_compare']
+  for (const stage of stages) {
+    signal.throwIfAborted()
+    const query = '?stage=' + stage
+    try {
+      const detail = await api<PrecheckStageDetail>(detailPath + query, { signal })
+      if (detail.stage !== stage) {
+        trace.errors.push({ stage, error: '返回明细的审核阶段不符。' })
+        continue
+      }
+      trace.stages.push({ stage, detail })
+      for (const call of detail.requests ?? []) {
+        if (!call.contentAvailable) continue
+        signal.throwIfAborted()
+        try {
+          const callPath = detailPath + '/' + encodeURIComponent(call.id) + query
+          const content = await api<PrecheckCallContent>(callPath, { signal })
+          trace.callContents.push({ stage, callId: call.id, content })
+        } catch (error) {
+          trace.errors.push({ stage, callId: call.id, error: errorText(error) })
+        }
+      }
+    } catch (error) {
+      trace.errors.push({ stage, error: errorText(error) })
+    }
+  }
+  signal.throwIfAborted()
+  return trace
+}
+
+/**
+ * 用途 在首个异步请求前固定批次和前端快照，下载同一时点所选范围的审计包。
+ * 参数 无。
+ * 返回值 打包任务，切换批次时取消并提示重新下载。
+ */
 async function downloadAuditBundle() {
   const current = form.value
   if (!current || auditBundleBusy.value) return
+  const operation = new AbortController()
+  auditRequest = operation
   auditBundleBusy.value = true
   downloadFailure.value = ''
   try {
@@ -712,35 +781,6 @@ async function downloadAuditBundle() {
     const benchmark = confirmedReviewCount
       ? buildAuditBenchmarkLabels(conclusions.value.conclusionList, reviewSnapshot)
       : undefined
-    const trace = { stages: [] as unknown[], callContents: [] as unknown[], errors: [] as unknown[], job: null as unknown }
-    const stages = ['materials', 'deepseek', 'deepseek_vision', 'deepseek_summary', 'deepseek_compare'] as const
-    if (props.jobId) {
-      try {
-        trace.job = await api<unknown>(`${props.path}/prechecks/${encodeURIComponent(props.jobId)}`)
-      } catch (error) {
-        trace.errors.push({ stage: 'precheck-job', error: errorText(error) })
-      }
-      for (const stage of stages) {
-        try {
-          const detail = await api<PrecheckStageDetail>(
-            `${props.path}/prechecks/${encodeURIComponent(props.jobId)}/stage-detail?stage=${encodeURIComponent(stage)}`)
-          trace.stages.push({ stage, detail })
-          for (const call of detail.requests ?? []) {
-            if (!call.contentAvailable) continue
-            try {
-              const content = await api<PrecheckCallContent>(
-                `${props.path}/prechecks/${encodeURIComponent(props.jobId)}/stage-detail/` +
-                `${encodeURIComponent(call.id)}?stage=${encodeURIComponent(stage)}`)
-              trace.callContents.push({ stage, callId: call.id, content })
-            } catch (error) {
-              trace.errors.push({ stage, callId: call.id, error: errorText(error) })
-            }
-          }
-        } catch (error) {
-          trace.errors.push({ stage, error: errorText(error) })
-        }
-      }
-    }
     const frontendState = {
       schema: 'filing-audit-trace-v1',
       generatedAt: new Date().toISOString(),
@@ -769,20 +809,24 @@ async function downloadAuditBundle() {
         benchmarkNote: benchmark ? undefined : '当前批次没有人工确认的明确缺陷，未生成基准标注。',
       }, null, 2) },
       { name: 'frontend-state.json', content: JSON.stringify(frontendState, null, 2) },
-      { name: 'precheck-trace.json', content: JSON.stringify(trace, null, 2) },
     ]
+    const trace = await readAuditTrace(props.path, props.jobId, operation.signal)
+    operation.signal.throwIfAborted()
+    files.push({ name: 'precheck-trace.json', content: JSON.stringify(trace, null, 2) })
     if (annotations) files.push({ name: 'annotations.csv', content: annotations.text })
     if (conclusionFile) files.push({ name: 'conclusions.csv', content: conclusionFile.text })
     if (benchmark) files.push({ name: 'benchmark-labels.json', content: benchmark.text })
     const blob = createAuditBundleZip(files)
     const link = document.createElement('a')
     link.href = URL.createObjectURL(blob)
-    link.download = `audit-trace-${safeDownloadPart(props.jobId ?? props.revision)}-${Date.now()}.zip`
+    link.download = `audit-trace-${safeDownloadPart(frontendState.jobId ?? frontendState.revision)}-${Date.now()}.zip`
     link.click()
     window.setTimeout(() => URL.revokeObjectURL(link.href), 30000)
   } catch {
-    downloadFailure.value = '审计溯源包下载失败，请重试。'
+    downloadFailure.value = operation.signal.aborted
+      ? '审核批次或材料已切换，请重新下载审计溯源包。' : '审计溯源包下载失败，请重试。'
   } finally {
+    auditRequest = undefined
     auditBundleBusy.value = false
   }
 }
@@ -1394,7 +1438,7 @@ watch([() => props.checks, () => props.coverage, auditIssues], () => {
   const chosen = selection.value
   if (!chosen) return
   if (chosen.topology) {
-    const refs = checks.value.get('assets')?.topologyComparisons?.flatMap(row => row.evidence) ?? []
+    const refs = topologyInventory.value.flatMap(group => group.rows.flatMap(row => row.evidence))
     if (findFilingCitationIndex(refs, chosen.evidence) < 0) clearCitation()
     return
   }
@@ -1432,6 +1476,7 @@ onMounted(() => {
   if (commentList.value) resize.observe(commentList.value)
 })
 onBeforeUnmount(() => {
+  auditRequest?.abort()
   conclusionRequest?.abort()
   requests.abort()
   resize?.disconnect()
@@ -1444,6 +1489,7 @@ onBeforeUnmount(() => {
   <div class="material-review">
     <div class="review-heading">
       <h3>逐项审核</h3>
+      <PrecheckBatch v-if="jobId" :key="jobId" :job-id="jobId" />
       <template v-if="form">
         <span class="muted">已保存审核 {{ reviewedCount }} / {{ form.items.length }} 项</span>
         <div class="review-progress" aria-hidden="true">
@@ -1457,6 +1503,7 @@ onBeforeUnmount(() => {
         @click="refresh"><RefreshCw :size="15" aria-hidden="true" />重新读取</button>
     </div>
     <p v-if="failure" class="form-message error-message" role="alert">{{ failure }}</p>
+    <p v-if="downloadFailure" class="form-message error-message" role="alert">{{ downloadFailure }}</p>
     <p v-if="focusEvidence && !focusedSource?.paragraph && !focusedSource?.page && !focusedSource?.quote"
       class="form-message warning-message" role="status">
       这处证据暂时无法定位原文，请从材料列表查看原件。
@@ -1631,7 +1678,8 @@ onBeforeUnmount(() => {
             {{ scopeIncomplete ? '当前范围暂无已发布问题，仍有内容未核验。' : '当前范围没有需要处理的审核结论。' }}
           </p>
           <p v-if="conclusionReviewFailure" class="form-message error-message" role="status">{{ conclusionReviewFailure }}</p>
-          <FilingReviewTopologyInventory :groups="topologyAssignments.standalone" :can-locate="canLocateConclusionEvidence"
+          <FilingReviewTopologyInventory v-for="group in topologyAssignments.standalone"
+            :key="group.rows[0]?.index" :group="group" :can-locate="canLocateConclusionEvidence"
             :paragraph="citationParagraph" :selected="isSelectedTopologyEvidence" :unavailable="!target"
             @select="selectTopologyEvidence" />
           <section v-for="risk in conclusionRiskGroups" :key="risk.risk" class="review-conclusion-group"
@@ -1649,12 +1697,13 @@ onBeforeUnmount(() => {
                   :data-audit-conclusion="finding.id" :data-audit-rule="finding.ruleIds[0] ?? finding.domain">
                   <header class="review-conclusion-title">
                     <span class="review-status" :data-status="risk.risk">
-                      {{ risk.risk === 'pending' && topology?.some(group => group.rows.some(row => row.status === 'matched'))
+                      {{ risk.risk === 'pending' && topology?.rows.some(row => row.status === 'matched')
                         ? '部分待核' : risk.risk === 'not_applicable' ? risk.label : auditConclusionLabels[risk.risk] }}
                     </span>
                     <strong>{{ topology ? '拓扑资产图文核验' : finding.title }}</strong>
                   </header>
-                  <FilingReviewTopologyInventory v-if="topology" :groups="topology" :scope-reason="finding.reason"
+                  <FilingReviewTopologyInventory v-if="isTopologyScope(finding)" :group="topology"
+                    :scope-reason="finding.reason"
                     :can-locate="canLocateConclusionEvidence" :paragraph="citationParagraph"
                     :selected="isSelectedTopologyEvidence" :unavailable="!target" @select="selectTopologyEvidence" />
                   <p v-else>{{ finding.reason }}</p>

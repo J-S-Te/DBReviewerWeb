@@ -195,7 +195,8 @@ func compareConclusionOccurrences(current, previous []AuditConclusion) ([]AuditC
 		diff.Matched++
 		matchedByType[prior.Conclusion]++
 		item.PreviousConclusion = prior.Conclusion
-		if item.Conclusion != prior.Conclusion || conclusionDiffReason(*item) != conclusionDiffReason(prior) {
+		if item.Conclusion != prior.Conclusion || conclusionDiffReason(*item) != conclusionDiffReason(prior) ||
+			!sameDiffMaterial(prior.Evidence, item.Evidence, true) || !sameDiffMaterial(item.Evidence, prior.Evidence, true) {
 			item.Change = "changed"
 			diff.Changed++
 		} else {
@@ -266,6 +267,23 @@ func conclusionDiffSheetNumber(item AuditConclusion) int {
 	return 0
 }
 
+// samePrimaryFinding 用途 只用同一原件、同一字段位置和稳定标识接续问题，辅助报告增减另记变化。
+// 参数 current 和 previous 为本批与上批仍然存在的问题，证据首项为主证据。
+// 返回值 主证据完整重合且其余材料仅有增减时为真，不用于结清消失项。
+func samePrimaryFinding(current, previous AuditConclusion) bool {
+	if current.ID == "" || current.ID != previous.ID || current.ScopeKey == "" ||
+		current.ScopeKey != previous.ScopeKey || current.CheckKey == "" || current.CheckKey != previous.CheckKey ||
+		len(current.Evidence) == 0 || len(previous.Evidence) == 0 || current.Quality || previous.Quality {
+		return false
+	}
+	a, b := current.Evidence[0], previous.Evidence[0]
+	if a.AttachmentID == "" || a.materialKey() != b.materialKey() || a.AnchorRole == "target" || b.AnchorRole == "target" ||
+		!a.HasDirectQuote() || !b.HasDirectQuote() || !sameConclusionEvidencePosition(a, b) {
+		return false
+	}
+	return sameDiffMaterial(current.Evidence, previous.Evidence, true)
+}
+
 // auditConclusionMatchScore 用途 优先按检查点和范围对照跨批次事实。
 // 参数 current、previous 为本次和上次的可单独核对事实。
 // 返回值 可匹配时为优先分，不同张的表六问题不得通过同文案匹配。
@@ -274,7 +292,7 @@ func auditConclusionMatchScore(current, previous AuditConclusion) int {
 		return 0
 	}
 	if len(current.Evidence) > 0 && len(previous.Evidence) > 0 &&
-		!sameDiffMaterial(previous.Evidence, current.Evidence, true) {
+		!sameDiffMaterial(previous.Evidence, current.Evidence, true) && !samePrimaryFinding(current, previous) {
 		return 0
 	}
 	sameScope := current.ScopeKey != "" && current.ScopeKey == previous.ScopeKey
