@@ -114,7 +114,7 @@ func (row ComprehensiveItem) publicationTarget() (string, string) {
 
 // reviewable 用途 检查绑定原件后是否仍能回查该类核对的必要依据。
 // 参数 refs 为绑定后的证据。单侧缺项允许定位已有的一侧。
-// 返回值 可回查为真，跨章关系必须有同份报告中的两个独立原句。
+// 返回值 可回查为真，跨章至少有同报告的两处独立引文，因果链可额外携带中间论据。
 func (row ComprehensiveItem) reviewable(refs []Evidence) bool {
 	if len(refs) == 0 {
 		return false
@@ -131,8 +131,32 @@ func (row ComprehensiveItem) reviewable(refs []Evidence) bool {
 	if row.Domain == "data" {
 		return row.Status == "pending" || len(refs) >= 2 && separateMaterialSources(refs[0], refs[1])
 	}
-	return len(refs) == 2 && refs[0].materialKey() == refs[1].materialKey() &&
-		(refs[0].Location != refs[1].Location || refs[0].Quote != refs[1].Quote)
+	if len(refs) != 2 {
+		switch row.Key {
+		case "business_consequence", "service_consequence", "business_interest", "service_interest":
+			if len(refs) < 3 || len(refs) > 4 {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	for i, ref := range refs {
+		if ref.materialKey() != refs[0].materialKey() {
+			// 仅服务对象存疑允许在报告的两处证据后补入已配对表二的内部人员选项。
+			if row.Key == "service_consequence" && row.Status == "pending" &&
+				i == 2 && len(refs) == 3 && internalAudienceSelection(ref.Quote) != "" {
+				continue
+			}
+			return false
+		}
+		for _, prior := range refs[:i] {
+			if prior.Location == ref.Location && prior.Quote == ref.Quote {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // publicationID 用途 隔离不同对象、同段不同数据和不同图像的复核决定。

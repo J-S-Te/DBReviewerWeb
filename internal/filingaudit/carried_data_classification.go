@@ -107,7 +107,7 @@ func carriedGradeName(raw string) string {
 	base, detail, qualified := strings.Cut(carriedGradeBrackets.Replace(raw), "(")
 	name := comparable(base)
 	if !filingInventoryName(base) || strings.HasSuffix(name, "等数据") ||
-		slices.Contains([]string{"数据", "本系统数据", "全部数据", "上述数据", "所有数据", "承载数据", "业务数据"}, name) {
+		!qualified && slices.Contains([]string{"数据", "本系统数据", "全部数据", "上述数据", "所有数据", "承载数据", "业务数据"}, name) {
 		return ""
 	}
 	if !qualified {
@@ -155,7 +155,8 @@ func reportCarriedGradeReadings(doc Document) []carriedGradeReading {
 // 参数 doc、line 为原件与段落，clause 为其可连续引用的实填分句。
 // 返回值 数据分级及坐标，缺少实际分级时为假。
 func reportCarriedGradeClause(doc Document, line Line, clause string) (carriedGradeReading, bool) {
-	if nonActualProtectionText.MatchString(clause) || nonCurrentCarriedGrade.MatchString(clause) {
+	if nonActualProtectionText.MatchString(clause) || nonCurrentCarriedGrade.MatchString(clause) ||
+		batchSpeculation.MatchString(clause) {
 		return carriedGradeReading{}, false
 	}
 	var name, label string
@@ -222,6 +223,50 @@ func uniqueCarriedGradeScopes(items []carriedGradeReading) map[string]carriedGra
 	return grades
 }
 
+var carriedParentGrade = regexp.MustCompile(
+	`[）)]\s*[，,]?\s*均(?:为|属于|划分为|划为)\s*(?:一般数据|重要及以上数据|重要数据|核心数据)$`)
+
+// carriedParentList 用途 只把括号后明确共同分级的封闭名单作为同表比对候选。
+// 参数 grade 为 R04 中已定位的正向分级原句及规范化主语。
+// 返回值 排序后的唯一子项集合，普通字段说明、重复项及开放范围返回空。
+func carriedParentList(grade carriedGradeReading) string {
+	if !carriedParentGrade.MatchString(grade.ref.Quote) || len(splitDataList(grade.name, "、")) != 1 {
+		return ""
+	}
+	_, fields, ok := strings.Cut(grade.name, "（")
+	if !ok || !strings.HasSuffix(fields, "）") {
+		return ""
+	}
+	return carriedGradeScope(strings.TrimSuffix(fields, "）"))
+}
+
+// pairedCarriedGrades 用途 仅在单张表六的完整名单与报告子项集合唯一相同时按子项核对。
+// 参数 filing、doc 分别为同对象的备案表和报告。
+// 返回值 保留实际等级及原文的报告分级，无法唯一对应时保留原父类及字段限定。
+func pairedCarriedGrades(filing, doc Document) []carriedGradeReading {
+	grades := append(reportCarriedGradeReadings(doc), detailedGroupGrades(doc)...)
+	var sheets map[string]int
+	for i, grade := range grades {
+		scope := carriedParentList(grade)
+		if scope == "" {
+			continue
+		}
+		if sheets == nil {
+			sheets = make(map[string]int)
+			for _, table := range filingSubcheckTables(filing, 6) {
+				input := carriedDataNameInput(filing, table)
+				if ref, ok := carriedInputAnchor(filing, input); ok && strings.Contains(ref.Quote, input.text) {
+					sheets[carriedGradeScope(input.text)]++
+				}
+			}
+		}
+		if sheets[scope] == 1 && sheets[grade.name] == 0 {
+			grades[i].name = scope
+		}
+	}
+	return grades
+}
+
 // carriedGradeCrossFindings 用途 复算同对象同数据口径下两份材料的实填级别冲突。
 // 参数 filing、doc 为当前备案表和定级报告原件。
 // 返回值 依据两侧实际类别重建的双边缺陷，不具备对应关系时返回空。
@@ -232,7 +277,7 @@ func carriedGradeCrossFindings(filing, doc Document) []reviewFinding {
 	}
 	first := formCarriedGradeReadings(filing)
 	left := uniqueCarriedGradeScopes(first)
-	right := uniqueCarriedGradeScopes(reportCarriedGradeReadings(doc))
+	right := uniqueCarriedGradeScopes(pairedCarriedGrades(filing, doc))
 	var findings []reviewFinding
 	for _, reading := range first {
 		a, b := left[reading.name], right[reading.name]

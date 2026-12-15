@@ -5,12 +5,13 @@ import (
 	"testing"
 )
 
-// TestFormFindingsPreserveFixedTextCountsAndPersonalQuantity 验证原文证据明晰时合并规则冲突。
+// TestFormFindingsPreserveFixedTextCountsAndPersonalQuantity 用途 验证原文证据明晰时合并规则冲突。
 // 参数 t 为合成备案表结构的测试上下文。
 // 返回值 无。
 func TestFormFindingsPreserveFixedTextCountsAndPersonalQuantity(t *testing.T) {
 	const altered = "填表范围；表六为数据摸底调查表，由第三级及以上网络运营使用单位填写。"
-	doc := auditFixture(form, "合成备案表.docx", altered, "表六（1/2）数据摸底调查表",
+	// 首张序号写为 2 是明确错误，仅标注总数较大由 TestCaptionUncertain 单独验证。
+	doc := auditFixture(form, "合成备案表.docx", altered, "表六（2/2）数据摸底调查表",
 		"本次备案的定级对象数量", "1个", "第二级定级对象数", "0个", "第三级定级对象数", "0个",
 		"第四级定级对象数", "0个", "第五级定级对象数", "0个",
 		"个人信息涉及情况", "☑1涉及敏感个人信息", "数据总量", "1.5GB  ___万条")
@@ -137,5 +138,18 @@ func TestFilingCurrentCountFindingOwnsDeclaredTotal(t *testing.T) {
 		if got := filingObjectReviewField(message); got != want {
 			t.Errorf("%q 归入 %s，预期 %s", message, got, want)
 		}
+	}
+}
+
+// TestCaptionUncertain 用途 区分标题总数与实际张数不符和已证实的次序错误。
+// 参数 t 为表六编号测试上下文。
+// 返回值 无。
+func TestCaptionUncertain(t *testing.T) {
+	doc := formWithTableSixCaptions(t, []string{"（1/2）"})
+	var out evaluation
+	refs := checkFilingDataCaptions(doc, &out)
+	if len(out.Failed) != 0 || len(refs) != 1 || len(out.Manual) != 1 ||
+		!strings.Contains(out.Manual[0], "1/2") || !strings.Contains(out.Manual[0], "漏") {
+		t.Fatalf("缺少总张数依据时应核实漏交或编号，实际为 %+v", out)
 	}
 }

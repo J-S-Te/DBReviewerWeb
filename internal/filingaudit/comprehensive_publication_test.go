@@ -122,3 +122,36 @@ func TestPublishDetailedDataScope(t *testing.T) {
 		}
 	}
 }
+
+// TestReasoningEvidenceChain 用途 核对跨章完整因果证据的可追溯性和同源约束。
+// 参数 t 为合成三段论证与异材料证据的测试上下文。
+// 返回值 无。
+func TestReasoningEvidenceChain(t *testing.T) {
+	refs := []Evidence{
+		{AttachmentID: "r", Location: "第 1 段", Quote: "服务对象为职工"},
+		{AttachmentID: "r", Location: "第 2 段", Quote: "中断导致无法办理业务"},
+		{AttachmentID: "r", Location: "第 3 段", Quote: "造成严重损害"},
+	}
+	row := ComprehensiveItem{Domain: "reasoning", Key: "service_consequence", Status: "pending",
+		Subject: "服务中断", Message: "请核实业务停止的影响范围", Evidence: refs}
+	cards := BuildAuditConclusions(&Coverage{Comprehensive: &ComprehensiveReview{Items: []ComprehensiveItem{row}}}, nil)
+	if len(cards) != 1 || len(cards[0].Evidence) != 3 {
+		t.Fatalf("完整的因果链未发布 %v", cards)
+	}
+	if row.reviewable(append(refs, refs[1])) {
+		t.Fatal("重复引文不可补足链条")
+	}
+	withForm := append([]Evidence(nil), refs...)
+	withForm[2] = Evidence{AttachmentID: "form", Location: "第 4 段", Quote: "☑1单位内部人员"}
+	if !row.reviewable(withForm) {
+		t.Fatal("服务对象矛盾缺少表二实勾证据")
+	}
+	withForm[2].Quote = "☑2社会公众人员"
+	if row.reviewable(withForm) {
+		t.Fatal("不得接受与内部服务范围无关的跨材料证据")
+	}
+	refs[1].AttachmentID = "another"
+	if row.reviewable(refs) {
+		t.Fatal("不能跨报告拼接论证")
+	}
+}

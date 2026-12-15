@@ -36,8 +36,11 @@ func countedDataLists(text string) []string {
 
 // matchingCarriedDataDeclaration 用途 逐张比对同对象表六具名清单与报告中的逐项或集体声明。
 // 参数 filing、doc 为经同对象配对的备案表和定级报告。
-// 返回值 具名数据、分级及无对外交互均已证实的双侧证据；多张还要求同一实际存储地。
+// 返回值 具名数据、分级、无对外交互及共同存储地点均已证实的双侧证据。
 func matchingCarriedDataDeclaration(filing, doc Document) []Evidence {
+	if !sameDateComparisonObject(filing, doc) || !separateMaterialSources(filing.evidenceAt("", ""), doc.evidenceAt("", "")) {
+		return nil
+	}
 	groups := filingSubcheckTables(filing, 6)
 	var names []string
 	var refs []Evidence
@@ -45,22 +48,20 @@ func matchingCarriedDataDeclaration(filing, doc Document) []Evidence {
 	for _, group := range groups {
 		name := carriedDataNameInput(filing, group)
 		grade := branchFieldInput(filing, group.rows, "拟定数据级别|数据级别")
-		interaction := branchFieldInput(filing, group.rows, "与其他数据处理者的交互情况|与其他数据处理者交互情况")
+		interaction := carriedPairInput(filing, group, 3)
 		inputs := []filingBranchInput{name, grade, interaction}
-		entries := carriedDataNames(name.text)
-		if len(entries) == 0 || !generalAndInternal(grade.text, interaction.text) {
+		scope := carriedGradeScope(name.text)
+		entries := splitDataList(scope, "、")
+		if scope == "" || !generalAndInternal(grade.text, interaction.text) {
 			return nil
 		}
 		names = append(names, entries...)
-		storage := branchFieldInput(filing, group.rows, strings.Join(carriedPairFields[2].labels, "|"))
-		if len(groups) > 1 || storage.target.Location != "" {
-			actual := carriedStorageName(storage.text)
-			if actual == "" || place != "" && place != actual {
-				return nil
-			}
-			place = actual
-			inputs = append(inputs, storage)
+		actual, storage := carriedStorageValue(filing, group)
+		if actual == "" || place != "" && place != actual {
+			return nil
 		}
+		place = actual
+		refs = append(refs, storage)
 		for _, input := range inputs {
 			anchor, ok := carriedInputAnchor(filing, input)
 			if !ok {
@@ -73,7 +74,7 @@ func matchingCarriedDataDeclaration(filing, doc Document) []Evidence {
 	if len(names) == 0 || len(slices.Compact(names)) != len(names) {
 		return nil
 	}
-	reportRefs := carriedDataReportAgreement(doc, names, place)
+	reportRefs := carriedDataReportAgreement(doc, names, place, pairedCarriedGrades(filing, doc)...)
 	if len(reportRefs) == 0 {
 		return nil
 	}
@@ -105,32 +106,79 @@ func carriedInputAnchor(filing Document, input filingBranchInput) (Evidence, boo
 			if ref, ok := semanticOriginalAnchor(filing, candidate); ok {
 				return ref, true
 			}
+			// 填空线之间常有连续空格，展示摘录已折叠空格时仍须逐字回引同一原段。
+			for _, line := range filing.Lines {
+				if line.Location != candidate.Location {
+					continue
+				}
+				raw := maskPersonalData(fieldText(line.Text))
+				if strings.Join(strings.Fields(raw), " ") == candidate.Quote {
+					candidate.Quote = raw
+					return semanticOriginalAnchor(filing, candidate)
+				}
+			}
 		}
 	}
 	return Evidence{}, false
 }
 
-var storageSelection = regexp.MustCompile(`^[☑☒✓✔√]\s*[0-9０-９]*\s*非云计算平台[：:]\s*(.+)$`)
-
-// carriedStorageName 用途 读取表六明确勾选地点，保留平台类型差异。
-// 参数 text 为存储位置物理格原文。
-// 返回值 可与报告直接比对的地点全称，选项不明确时为空。
-func carriedStorageName(text string) string {
-	if strings.ContainsAny(text, "√✓✔☒☑") {
-		options := markedFilingOption.FindAllString(text, -1)
-		if len(options) != 1 {
-			return ""
-		}
-		match := storageSelection.FindStringSubmatch(options[0])
-		if match == nil {
-			return ""
-		}
-		text = match[1]
+// carriedPairInput 用途 按实际表六值格取证，兼容独立栏号、同格两位栏号及旧版文字层。
+// 参数 filing、group 为备案原件和单张表六，index 为核对字段序号。
+// 返回值 仅含本栏各段的输入，栏名或取值范围不唯一时不推断邻格内容。
+func carriedPairInput(filing Document, group filingSubcheckRows, index int) filingBranchInput {
+	if index == 0 {
+		return carriedDataNameInput(filing, group)
 	}
-	if !reportStoragePlace.MatchString(text) || strings.ContainsAny(text, "□☐") {
+	labels := carriedPairFields[index].labels
+	if cell, ok := findFilingConditionCell(group, labels...); ok && cell.label.Line != cell.value.Line {
+		return branchCellInput(filing, cell.value, branchLabelEvidence(filing, cell.label))
+	}
+	return branchFieldInput(filing, group.rows, strings.Join(labels, "|"))
+}
+
+var selectedStorageSite = regexp.MustCompile(
+	`^[√✓✔☒☑]\s*[0-9０-９]*\s*(?:非云计算平台[：:\s_＿]*|` +
+		carriedCloudMode.String() + `[：:\s_＿]+)([^□☐√✓✔☒☑、，,；;]+)$`)
+
+// carriedStorageValue 用途 定位表六唯一实填的主存储地点与选中段，排除模板、备份和多选。
+// 参数 filing、group 为原件及当前物理表六。
+// 返回值 用于同名比较的地点和原文，无法唯一读取时返回空。
+func carriedStorageValue(filing Document, group filingSubcheckRows) (string, Evidence) {
+	input := carriedPairInput(filing, group, 2)
+	ref, ok := carriedInputAnchor(filing, input)
+	if !ok || strings.Contains(input.text, "备份") || nonPrimaryStorage.MatchString(input.text) {
+		return "", Evidence{}
+	}
+	site := input.text
+	if filingBranchBox.MatchString(site) {
+		if len(conditionalSelectedOption.FindAllString(site, 2)) != 1 {
+			return "", Evidence{}
+		}
+		option := strings.TrimSpace(conditionalSelectedOption.FindString(ref.Quote))
+		match := selectedStorageSite.FindStringSubmatch(option)
+		if match == nil {
+			return "", Evidence{}
+		}
+		site = strings.Trim(match[1], " \t　_＿")
+		ref.Quote = option
+	} else if !reportStoragePlace.MatchString(site) || !strings.Contains(ref.Quote, site) {
+		return "", Evidence{}
+	}
+	if !branchActualValue(site) || containsOne(site, []string{"或", "以及", "待填", "不明", "待核"}) {
+		return "", Evidence{}
+	}
+	return comparable(site), ref
+}
+
+// carriedReportStoragePlace 用途 去除地点后的数据库描述，区分云环境说明和实际平台名。
+// 参数 site 为报告主存储语句中的地点部分。
+// 返回值 具体地点的比较值，只说明云类型时返回空。
+func carriedReportStoragePlace(site string) string {
+	name := comparable(strings.TrimSuffix(strings.TrimSuffix(site, "的数据库中"), "的数据库"))
+	if name == "云平台" || name == "云环境" || carriedCloudMode.FindString(name) == name {
 		return ""
 	}
-	return comparable(text)
+	return name
 }
 
 // carriedDataNameInput 用途 读取同一物理行中数据名称之后、数据级别之前的实际格。
@@ -163,22 +211,24 @@ func collectiveStorage(clause string, total int) bool {
 		count, ok := topologyPrintedCount(comparable(m[1]))
 		return ok && count == total
 	}
-	return strings.HasPrefix(clause, "全部数据") || strings.HasPrefix(clause, "所有数据") ||
+	return strings.HasPrefix(clause, "以上所有数据") || strings.HasPrefix(clause, "全部数据") ||
+		strings.HasPrefix(clause, "所有数据") ||
 		strings.HasPrefix(clause, "上述数据均") || strings.HasPrefix(clause, "以上数据均")
 }
 
 type carriedAgreement struct {
 	names, grades            []string
+	paired                   []carriedGradeReading
 	place                    string
 	listed, internal, stored bool
 	refs                     []Evidence
 }
 
 // carriedDataReportAgreement 用途 核对 R04 实填名单、每项分级、对外交互及共同存储地点。
-// 参数 doc 为同对象报告，names 为排序后的实填全称，place 为需要比对的共同地点。
+// 参数 doc 为同对象报告，names 为实填全称，place 为共同地点，paired 为已对齐表六的分级。
 // 返回值 全部事实均有原件支持时返回引文，部分覆盖或有反证时为空。
-func carriedDataReportAgreement(doc Document, names []string, place string) []Evidence {
-	a := carriedAgreement{names: names, place: place, stored: place == ""}
+func carriedDataReportAgreement(doc Document, names []string, place string, paired ...carriedGradeReading) []Evidence {
+	a := carriedAgreement{names: names, place: place, paired: paired}
 	for i, section := range semanticSectionCodes(doc) {
 		line := doc.Lines[i]
 		if section != "R04" || nonActualProtectionText.MatchString(line.Text) {
@@ -217,6 +267,16 @@ func (a *carriedAgreement) readStatement(doc Document, line Line, text string) b
 			return false
 		}
 		a.listed = true
+	} else if carriedParentGrade.MatchString(text) {
+		// 仅接受与同张表六完整对应的共同分级，不剥掉括号后只比较父类。
+		if !slices.ContainsFunc(a.paired, func(grade carriedGradeReading) bool {
+			return grade.ref.Location == line.Location && strings.HasSuffix(text, grade.ref.Quote) &&
+				grade.class == carriedGeneral && grade.name == strings.Join(a.names, "、")
+		}) {
+			return false
+		}
+		a.listed = true
+		a.grades = append(a.grades, a.names...)
 	} else if m := carriedDataGeneralList.FindStringSubmatch(text); m != nil && m[0] == text {
 		if !slices.Equal(a.names, carriedDataNames(strings.TrimPrefix(m[1], "其中"))) {
 			return false
@@ -253,7 +313,7 @@ func (a *carriedAgreement) readClause(doc Document, line Line, clause string) bo
 			return false
 		}
 		match := reportActualStorage.FindStringSubmatch(clause)
-		if match == nil || comparable(strings.TrimSuffix(match[1], "的数据库")) != a.place {
+		if match == nil || carriedReportStoragePlace(match[1]) != a.place {
 			return false
 		}
 		a.stored = true
@@ -357,6 +417,14 @@ func carriedDataPairPending(job semanticJob, result Result) Result {
 	var related []Evidence
 	for i, field := range carriedPairFields {
 		if body[i].HasDirectQuote() {
+			if i == 2 {
+				if match := reportActualStorage.FindStringSubmatch(body[i].Quote); match != nil &&
+					carriedReportStoragePlace(match[1]) == "" {
+					issues = append(issues, "报告 R04 仅说明云环境，未能唯一确认具体存储平台")
+					result.Evidence = appendUniqueEvidence(result.Evidence, formRefs[i]...)
+					result.Evidence = appendUniqueEvidence(result.Evidence, body[i])
+				}
+			}
 			related = appendUniqueEvidence(related, body[i])
 		} else {
 			issues = append(issues, "报告 R04 缺少可定位的"+field.name)
@@ -389,11 +457,14 @@ func carriedDataPairPending(job semanticJob, result Result) Result {
 func carriedPairFormEvidence(filing Document) [4][]Evidence {
 	var refs [4][]Evidence
 	for _, group := range filingSubcheckTables(filing, 6) {
-		for i, field := range carriedPairFields {
-			input := branchFieldInput(filing, group.rows, strings.Join(field.labels, "|"))
-			if i == 0 {
-				input = carriedDataNameInput(filing, group)
+		for i := range carriedPairFields {
+			if i == 2 {
+				if place, ref := carriedStorageValue(filing, group); place != "" {
+					refs[i] = appendUniqueEvidence(refs[i], ref)
+				}
+				continue
 			}
+			input := carriedPairInput(filing, group, i)
 			if !input.known || !filled(input.text) {
 				continue
 			}
@@ -439,6 +510,14 @@ func carriedPairReportEvidence(doc Document) ([4]Evidence, Evidence, []string) {
 			phrase := carriedPairReportPhrase(n, field, line.Text)
 			if phrase != "" {
 				refs[n], _ = carriedPairReportAnchor(doc, line, phrase)
+			}
+		}
+	}
+	if !refs[0].HasDirectQuote() {
+		for _, grade := range append(reportCarriedGradeReadings(doc), detailedGroupGrades(doc)...) {
+			if grade.name != "" {
+				refs[0] = grade.ref
+				break
 			}
 		}
 	}

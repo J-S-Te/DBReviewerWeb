@@ -154,6 +154,14 @@ func summaryIssueContent(message string) string {
 	return message
 }
 
+// summaryClauseKey 用途 去掉平台添加的状态和尾部句号，保留小数点、标识符和否定词。
+// 参数 text 为规则回执或待核摘要中的完整分句。
+// 返回值 同规则内用于精确匹配的文本。
+func summaryClauseKey(text string) string {
+	text = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(text), "【待核实】"))
+	return strings.TrimSuffix(text, "。")
+}
+
 // resolveSummaryCopies 用途 避免无出处摘要把已核字段降级或复制有坐标的同一待核。
 // 参数 issues、checks 为本轮问题和原始子项，docs 用于排除多对象归属歧义。
 // 返回值 去掉单对象、唯一同规则同内容实证副本后的问题，不改变原切片。
@@ -168,17 +176,23 @@ func resolveSummaryCopies(issues []Issue, checks []AuditSubcheck, docs []Documen
 		if check.Key == "" || check.Message == "" || !slices.ContainsFunc(check.Evidence, func(ref Evidence) bool { return hasPhysicalReviewLocation(ref) && ref.HasDirectQuote() }) {
 			continue
 		}
-		key := fact{check.RuleID, strings.TrimSpace(check.Message)}
-		id := check.Key + "|" + check.ScopeKey
-		if prior, ok := seen[key]; ok && prior != id {
-			id = ""
+		// 摘要生成时按分号、换行拆分，回执同时登记完整内容和独立分句。
+		for _, line := range append(protectionMessageLines(check.Message), check.Message) {
+			key := fact{check.RuleID, summaryClauseKey(line)}
+			if key.reason == "" {
+				continue
+			}
+			id := check.Key + "|" + check.ScopeKey
+			if prior, ok := seen[key]; ok && prior != id {
+				id = ""
+			}
+			seen[key] = id
 		}
-		seen[key] = id
 	}
 	return slices.DeleteFunc(slices.Clone(issues), func(issue Issue) bool {
 		if issue.Source != "summary" || issue.Status != "pending" || issue.TerminalFinding || issue.CheckKey != "" || issue.Field != "" || HasDirectQuote(issue.Evidence) {
 			return false
 		}
-		return seen[fact{issue.RuleID, strings.TrimSpace(summaryIssueContent(issue.Message))}] != ""
+		return seen[fact{issue.RuleID, summaryClauseKey(summaryIssueContent(issue.Message))}] != ""
 	})
 }

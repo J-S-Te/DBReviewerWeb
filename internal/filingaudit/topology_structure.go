@@ -2,6 +2,7 @@ package filingaudit
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 )
 
@@ -69,15 +70,45 @@ func appendVisionStringReceipts(job targetVisionJob, names []string, dimension, 
 	return checks
 }
 
+// topologyPeerSources 用途 从已脱敏的同一报告提取当前对象的实际互联短句。
+// 参数 doc、sources 为图像原件和本对象已有的送审来源。
+// 返回值 仅供连线核验的补充原句，排除历史、规划、异件及无关段落。
+func topologyPeerSources(doc Document, sources []preparedSource) []preparedSource {
+	claims := reportInterconnectionClaims(doc)
+	refs := slices.Concat(claims.present, claims.related)
+	var peers []preparedSource
+	for _, src := range sources {
+		if src.Ref.materialKey() != doc.materialKey() || src.Ref.Kind != "" || src.Prompt.Metadata == nil ||
+			src.Prompt.Metadata.SectionCode == "R02" || src.Prompt.ID == "" {
+			continue
+		}
+		for _, ref := range refs {
+			if ref.Location != src.Ref.Location || ref.Quote == "" || !strings.Contains(src.Prompt.Text, ref.Quote) {
+				continue
+			}
+			src.Prompt.Text = ref.Quote
+			peers = append(peers, src)
+			break
+		}
+		if len(peers) >= topologyAssetPromptTextLimit {
+			break
+		}
+	}
+	return peers
+}
+
+// topologyStringReceipt 用途 生成图中结构标签和同报告原文的比对回执。
+// 参数 job、dimension、title、observed、refs 为图像任务、维度、标题、图示与报告依据。
+// 返回值 已核结构项及是否有可发布证据。
 func topologyStringReceipt(job targetVisionJob, dimension, title, observed string, refs []Evidence) (AuditSubcheck, bool) {
 	if len(refs) == 0 || strings.TrimSpace(observed) == "" {
 		return AuditSubcheck{}, false
 	}
 	return targetImageReceipt(job, topologyDimensionKey(dimension), title, observed,
-		"拓扑图与 R02 均明确记载「"+observed+"」。", "", nil, refs), true
+		"拓扑图与报告正文均明确记载「"+observed+"」。", "", nil, refs), true
 }
 
-// compareStructuredTopology 用途 以同报告 R02 做结构化分区、设备和外部连接的逐项互证。
+// compareStructuredTopology 用途 以同报告原文做结构化分区、设备和外部连接的逐项互证。
 // 参数 job、reply 为同一本报告、其图像和模型转录。
 // 返回值 原件引文及图像双边均得到确认的检查点。设备差异仍走既有预警收口。
 func compareStructuredTopology(job targetVisionJob, reply topologyVisionReceipt) []AuditSubcheck {
@@ -88,13 +119,14 @@ func compareStructuredTopology(job targetVisionJob, reply topologyVisionReceipt)
 	checks := targetTopologyAssets(job, devices)
 	extra := appendVisionStringReceipts(job, decodeVisionStrings(reply.Boundaries), "boundary", "拓扑图边界设备")
 	extra = append(extra, appendVisionStringReceipts(job, decodeVisionStrings(reply.Zones), "zones", "拓扑图安全域")...)
+	linksText := slices.Concat(job.sources, job.linkSources)
 	for _, connection := range decodeVisionStrings(reply.Connections) {
 		from, to, ok := strings.Cut(connection, "->")
 		if !ok {
 			continue
 		}
 		from, to = strings.TrimSpace(from), strings.TrimSpace(to)
-		for _, source := range job.sources {
+		for _, source := range linksText {
 			if source.Ref.materialKey() != job.doc.materialKey() || source.Ref.Kind != "" || source.Ref.Location == "" {
 				continue
 			}
@@ -143,13 +175,13 @@ func compareStructuredTopology(job targetVisionJob, reply topologyVisionReceipt)
 		}
 		ref.Quote = evidenceQuote(quote)
 		checks = append(checks, targetImageReceipt(job, topologyDimensionKey("links"), "拓扑图外部连线",
-			observed, "拓扑图与 R02 均载明「"+observed+"」。", "", nil, []Evidence{ref}))
+			observed, "拓扑图与报告正文均载明「"+observed+"」。", "", nil, []Evidence{ref}))
 	}
 	return checks
 }
 
 // topologyConnectionClause 用途 核实同一段真实正文确实描述了一对节点的连接。
-// 参数 text、from、to 为 R02 原文和图中两端的设备或区域。
+// 参数 text、from、to 为报告原文和图中两端的节点。
 // 返回值 两端同时出现且满足正向连接的原句，证据不足时为空。
 func topologyConnectionClause(text, from, to string) string {
 	if !specificTargetAssetName(from) || !specificTargetAssetName(to) || comparable(from) == comparable(to) {
@@ -183,6 +215,13 @@ func topologyNamesConnected(clause, from, to string) bool {
 	}
 	if validTopologyDimensionEvidence("links", middle) && !containsOne(middle, []string{"及", "和", "且", "同时", "分别"}) {
 		return true
+	}
+	if slices.Contains([]string{"访问", "读取", "调取"}, middle) && strings.HasSuffix(second, "数据库") {
+		for _, part := range interconnectionClauses(clause, "") {
+			if directsToSystemDatabase(part, "") {
+				return true
+			}
+		}
 	}
 	if middle == "与" || middle == "和" || middle == "同" {
 		return strings.HasPrefix(after, "相连") || strings.HasPrefix(after, "互联") ||
