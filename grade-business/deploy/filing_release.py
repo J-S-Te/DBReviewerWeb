@@ -3,9 +3,12 @@ import argparse
 import json
 import os
 import re
+import subprocess
 import sys
 import urllib.error
 import urllib.request
+
+from github_test_images import REVIEWER_PREFIX
 
 WEB = "J-S-Te/DBReviewerWeb"
 REVIEW = "J-S-Te/DBFilingReviewer"
@@ -29,6 +32,55 @@ def read_api(repo, path):
     request.remove_header("Authorization")
     with urllib.request.urlopen(request, timeout=15) as response:
         return json.load(response)
+
+
+# 用途 由 GitHub CLI 读取当前仓库指定作业的日志，仅在内存内提取推送凭据以外的摘要。
+# 参数 job 为已验证的主线发布作业编号。
+# 返回值 作业文本，日志过期或不可用时返回空串，走正常构建流程。
+def job_output(job):
+    try:
+        result = subprocess.run(
+            ["gh", "run", "view", "--repo", WEB, "--job", str(int(job)), "--log"],
+            capture_output=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        return ""
+    if result.returncode != 0:
+        print("历史作业日志不可用，重新构建审核镜像", file=sys.stderr)
+        return ""
+    return result.stdout.decode("utf-8", errors="replace")
+
+
+# 用途 从上一次发布失败的主线工作流中复核已成功推送的同版镜像。
+# 参数 reviewer 为通过 CI 的审核提交，read 查询运行元数据，logs 按作业编号读取日志。
+# 返回值 只返回推送时段内唯一的不可变摘要，不能证明同版时返回空串。
+def recovery_digest(reviewer, read=read_api, logs=job_output):
+    if not re.fullmatch("[a-f0-9]{40}", reviewer):
+        return ""
+    path = "actions/workflows/filing-reviewer-cd.yml/runs?branch=main&status=failure&per_page=1"
+    runs = read(WEB, path)["workflow_runs"]
+    if not runs:
+        return ""
+    run = runs[0]
+    if (run["head_repository"]["full_name"] != WEB or run["head_branch"] != "main"
+            or run["event"] not in ("workflow_run", "schedule", "workflow_dispatch")
+            or run["path"] != ".github/workflows/filing-reviewer-cd.yml"
+            or run["status"] != "completed" or run["conclusion"] != "failure"):
+        return ""
+    run_id, attempt = int(run["id"]), int(run["run_attempt"])
+    jobs = read(WEB, f"actions/runs/{run_id}/attempts/{attempt}/jobs")["jobs"]
+    pushes = [(job["id"], step) for job in jobs if job["name"] == "release"
+              and job["run_id"] == run_id and job["run_attempt"] == attempt
+              for step in job["steps"] if step["name"] == "按审核专属标签推送共享 ACR 仓库并固定摘要"
+              and step["conclusion"] == "success"]
+    if len(pushes) != 1:
+        return ""
+    job_id, push = pushes[0]
+    tag = f"{REVIEWER_PREFIX}{reviewer}-{run_id}-{attempt}"
+    line = (r"^release\t[^\t\n]+\t(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)\.\d+Z "
+            + tag + r": digest: (sha256:[a-f0-9]{64}) size: \d+\r?$")
+    matches = {digest for stamp, digest in re.findall(line, logs(job_id), re.MULTILINE)
+               if push["started_at"][:19] <= stamp <= push["completed_at"][:19]}
+    return matches.pop() if len(matches) == 1 else ""
 
 
 # 用途 验证主线来源和实际作业，区分失败与主动跳过。
@@ -90,7 +142,11 @@ def select(web, reviewer=None, read=read_api):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--expect")
+    parser.add_argument("--receipt", action="store_true")
     args = parser.parse_args()
+    if args.receipt:
+        print("digest=" + recovery_digest(os.environ["REVIEW_SHA"]))
+        sys.exit(0)
     # 直接通知限定到原提交。平台发布后和定时补查仍可选择最新已通过的版本。
     requested = os.environ.get("REQUESTED_REVIEW_SHA")
     if requested and not re.fullmatch("[0-9a-f]{40}", requested):

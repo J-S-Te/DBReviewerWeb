@@ -95,16 +95,51 @@ jobs:
           ACR_NAMESPACE: ${{ vars.ACR_NAMESPACE }}
           ACR_REPOSITORY: ${{ vars.ACR_REPOSITORY }}
         run: python3 -B grade-business/deploy/github_test_images.py reviewer >> "$GITHUB_OUTPUT"
-      - name: 按审核仓的已验证 SHA 构建候选镜像
+      - name: 核对审核提交与历史推送回执
         if: steps.state.outputs.expected != ''
+        id: receipt
         env:
           EXPECTED: ${{ steps.state.outputs.expected }}
-          TAG: ${{ steps.refs.outputs.push_tag }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           test "$(git -C engine rev-parse HEAD)" = "$REVIEW_SHA"
           if [[ "$EXPECTED" != none ]]; then
             git -C engine merge-base --is-ancestor "${EXPECTED% *}" "$REVIEW_SHA"
           fi
+          python3 -B grade-business/deploy/filing_release.py --receipt >> "$GITHUB_OUTPUT"
+      - name: 按已核实的同版摘要取回待验收镜像
+        if: steps.receipt.outputs.digest != ''
+        id: restore
+        env:
+          DIGEST: ${{ steps.receipt.outputs.digest }}
+          PUSH: ${{ vars.ACR_PUSH_REGISTRY }}
+          ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
+          ACR_PASSWORD: ${{ secrets.ACR_PASSWORD }}
+          TAG: ${{ steps.refs.outputs.push_tag }}
+          PULL: ${{ steps.refs.outputs.pull_image }}
+        run: |
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 1
+          ref="${TAG%:*}@$DIGEST"
+          printf '%s' "$ACR_PASSWORD" | docker login "$PUSH" -u "$ACR_USERNAME" --password-stdin
+          trap 'docker logout "$PUSH"' EXIT
+          if ! docker pull --platform linux/amd64 "$ref" 2>"$RUNNER_TEMP/pull.log"; then
+            if grep -qi 'manifest unknown' "$RUNNER_TEMP/pull.log"; then
+              echo '已归档的镜像已清理，重新构建'
+              exit 0
+            fi
+            echo '取回同版审核镜像失败，停止切换' >&2
+            exit 1
+          fi
+          title=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.title"}}' "$ref")
+          revision=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$ref")
+          [[ "$title" == DBFilingReviewer && "$revision" == "$REVIEW_SHA" ]] || exit 1
+          docker tag "$ref" "$TAG"
+          echo "ref=$PULL@$DIGEST" >> "$GITHUB_OUTPUT"
+      - name: 按审核仓的已验证 SHA 构建候选镜像
+        if: steps.state.outputs.expected != '' && steps.restore.outputs.ref == ''
+        env:
+          TAG: ${{ steps.refs.outputs.push_tag }}
+        run: |
           docker build --platform linux/amd64 --build-arg REVISION="$REVIEW_SHA" \
             --label org.opencontainers.image.title=DBFilingReviewer -t "$TAG" engine
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
@@ -130,7 +165,7 @@ jobs:
             REVIEWER_TEST_REVISION="$REVIEW_SHA" \
             go test -count=1 ./internal/precheck -run '^TestReviewerOfflinePair$'
       - name: 按审核专属标签推送共享 ACR 仓库并固定摘要
-        if: steps.state.outputs.expected != ''
+        if: steps.state.outputs.expected != '' && steps.restore.outputs.ref == ''
         id: push
         env:
           PUSH: ${{ vars.ACR_PUSH_REGISTRY }}
@@ -156,7 +191,7 @@ jobs:
           DEEPSEEK_VISION_MODEL: ${{ secrets.DEEPSEEK_VISION_MODEL }}
           DEEPSEEK_BASE_URL: ${{ vars.DEEPSEEK_BASE_URL }}
           EXPECTED: ${{ steps.state.outputs.expected }}
-          IMAGE_REF: ${{ steps.push.outputs.ref }}
+          IMAGE_REF: ${{ steps.restore.outputs.ref || steps.push.outputs.ref }}
           GH_TOKEN: ${{ github.token }}
         run: |
           cd grade-business/deploy
