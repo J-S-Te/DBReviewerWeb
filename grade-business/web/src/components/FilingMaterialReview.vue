@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { auditScopeLimitations } from '../lib/precheckProgress'
+import FilingComprehensiveScope from './FilingComprehensiveScope.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useId, watch } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import { Download, ListChecks, RefreshCw } from '@lucide/vue'
@@ -6,9 +8,10 @@ import { api, ApiError, errorText, isAbort } from '../lib/api'
 import { filingRuleCheckLabels as checkLabels, filingRuleExecutionLabels as executionLabels, filingRuleReviewLabels as reviewLabels, formatTime } from '../lib/domain'
 import type { Attachment, FilingAuditCoverage, FilingAuditIssue, FilingIssueDecision, FilingMaterialReview, FilingReviewItem,
   FilingConclusionReview, FilingConclusionReviewItem, FilingConclusionReviewPage, FilingReviewStatus, FilingRuleCheck, FilingRuleEvidence, FilingRuleReview,
-  PrecheckCallContent, PrecheckStageDetail } from '../lib/domain'
-import { activateFilingEvidence, canPreviewWord, filingReviewRuleId, filingTopologyInventory, findFilingCitationIndex, groupTopologyCitations, hasFilingEvidenceAnchor, issueInReviewScope,
-  issueReviewCitations, reviewRows, sameFilingCitationPosition, scopedFilingReviewCoverage, wordEvidenceTarget, wordParagraphKey, type WordEvidenceTarget } from '../lib/filingReviewEvidence'
+  Precheck, PrecheckCallContent, PrecheckStageDetail } from '../lib/domain'
+import { activateFilingEvidence, canPreviewWord, filingIdentityDifference, filingReviewRuleId, filingTopologyInventory, findFilingCitationIndex, groupFilingTopologyInventory, groupTopologyCitations, hasFilingEvidenceAnchor, issueInReviewScope,
+  issueReviewCitations, matchFilingTopologyGroup, reviewRows, sameFilingCitationPosition, scopedFilingReviewCoverage, wordEvidenceTarget, wordParagraphKey, type WordEvidenceTarget } from '../lib/filingReviewEvidence'
+import { filingFindingSummary } from '../lib/filingFindingSummary'
 import { createAuditBundleZip } from '../lib/auditBundle'
 import { safeDownloadPart } from '../lib/download'
 import { auditConclusionLabels, buildAuditConclusionDownload, buildFilingReviewDownload, filingAttentionRisk, filingAuditConclusions, filingIssueRisk, filingQualityCategoryLabels, filingReviewPublication,
@@ -22,6 +25,8 @@ import FilingMaterialVersionComparison from './FilingMaterialVersionComparison.v
 import FilingReviewCitation from './FilingReviewCitation.vue'
 import FilingReviewDocument from './FilingReviewDocument.vue'
 import FilingReviewMessage from './FilingReviewMessage.vue'
+import PrecheckBatch from './PrecheckBatch.vue'
+import FilingReviewTopologyInventory from './FilingReviewTopologyInventory.vue'
 
 const props = defineProps<{
   path: string; revision: string; filingTitle: string; attachments: Attachment[]
@@ -57,21 +62,16 @@ const { items: auditIssues, loading: issuesLoading, available: issuesAvailable, 
   materialRevision: issueMaterialRevision, reload: reloadIssues, review: persistIssueReview,
 } = useFilingAuditIssues(() => props.path, () => props.jobId)
 const activeScope = computed(() => props.attachments.find(file => file.id === scopeAttachmentId.value))
-const topologyInventory = computed(() => filingTopologyInventory(
-  checks.value.get('assets')?.topologyComparisons ?? [], activeScope.value)
-  .filter(row => matchesSearch(row.subject, row.message, ...row.evidence.flatMap(evidenceSearchText))))
-const topologyInventoryLabels = { matched: '已核对一致', different: '存在差异', pending: '待核实' } as const
-const topologyFieldLabels: Record<string, string> = {
-  topology_asset_identity: '设备名称',
-  topology_asset_count: '设备数量',
-  topology_asset_location: '部署位置',
-}
+const topologyInventory = computed(() => groupFilingTopologyInventory(filingTopologyInventory(
+  checks.value.get('assets')?.topologyComparisons ?? [], activeScope.value, props.coverage?.comprehensive)))
 const allRows = computed(() => reviewRows(form.value?.items ?? [], checks.value, undefined, undefined, auditIssues.value))
 const allUnassignedIssues = computed(() => {
   if (!form.value) return []
   const rules = new Set(form.value.items.map(item => item.ruleId))
   return auditIssues.value.filter(issue => !rules.has(filingReviewRuleId(issue.ruleId, issue.checkKey || issue.field) ?? ''))
 })
+const identityDifference = computed(() => props.currentJob
+  ? filingIdentityDifference(props.filingTitle, props.coverage) : undefined)
 const allPublication = computed(() => filingReviewPublication(allRows.value, allUnassignedIssues.value, props.coverage))
 const allConclusions = computed(() =>
   filingAuditConclusions(allRows.value, allUnassignedIssues.value, props.coverage, allPublication.value.compact))
@@ -81,20 +81,22 @@ const attachmentScopes = computed(() => form.value ? props.attachments.map(file 
   const unassigned = allUnassignedIssues.value.filter(issue => issueInReviewScope(issue, file))
   const publication = filingReviewPublication(rows, unassigned, coverage, allPublication.value.compact)
   const conclusions = filingAuditConclusions(rows, unassigned, coverage, allPublication.value.compact)
-  return { file, coverage, rows, unassigned, publication, conclusions }
+  return { file, coverage, rows, unassigned, publication, conclusions,
+    counts: conclusionDisplayCounts(conclusions.conclusionList) }
 }) : [])
 const selectedScope = computed(() => attachmentScopes.value.find(scope => scope.file.id === scopeAttachmentId.value))
 const publication = computed(() => selectedScope.value?.publication ?? allPublication.value)
 const conclusions = computed(() => selectedScope.value?.conclusions ?? allConclusions.value)
-// 资产数量核验范围是拓扑资产对照的汇总入口；有该结论时把对照表放进该卡片。
-const topologyScopeFinding = computed(() => conclusions.value.conclusionList.find(finding =>
-  finding.checkKey === 'topology_asset_count' && /核验范围/u.test(finding.title)))
+const allConclusionCounts = computed(() => conclusionDisplayCounts(allConclusions.value.conclusionList))
+const conclusionCounts = computed(() => selectedScope.value?.counts ?? allConclusionCounts.value)
+const publishedFindings = computed(() => new Map(props.coverage?.conclusions?.map(item => [item.id, item])))
 const pendingBlocker = ref('')
 const conclusionRiskFilter = ref<'' | 'defect' | 'pending' | 'attention'>('')
 const attentionFilter = ref<AttentionGrade | ''>('')
 const attentionGradeCounts = computed(() => {
   const counts: Record<string, number> = {}
   for (const finding of conclusions.value.conclusionList) {
+    if (conclusionRisk(finding) !== 'attention') continue
     const grade = auditAttentionGrade(finding)
     if (grade) counts[grade] = (counts[grade] ?? 0) + 1
   }
@@ -102,49 +104,164 @@ const attentionGradeCounts = computed(() => {
 })
 
 const showObjectChildren = ref(false)
+const routinePendingOpen = ref(false)
 const objectPendingFindings = computed(() => conclusions.value.conclusionList.filter(finding =>
-  finding.conclusion === 'pending' && auditFindingBlocker(finding) === 'object'))
+  conclusionRisk(finding) === 'pending' && auditFindingBlocker(finding) === 'object'))
 const objectPendingCount = computed(() => objectPendingFindings.value.reduce((total, finding) =>
   total + (finding.relatedCount ?? 1), 0))
 const pendingBlockerCounts = computed(() => {
   const counts: Record<string, number> = {}
   for (const finding of conclusions.value.conclusionList) {
-    if (finding.conclusion !== 'pending') continue
+    if (conclusionRisk(finding) !== 'pending') continue
     const blocker = auditFindingBlocker(finding)
     counts[blocker] = (counts[blocker] ?? 0) + 1
   }
   return counts
 })
+const findingSummaries = computed(() => new Map(conclusions.value.conclusionList.map(finding =>
+  [finding.id, filingFindingSummary(finding, topologyInventory.value)])))
 const visibleConclusionGroups = computed(() => conclusions.value.conclusionGroups.flatMap(group => {
 
   const items = group.items.filter(finding =>
     (!conclusionRiskFilter.value || conclusionRisk(finding) === conclusionRiskFilter.value) &&
-    (!pendingBlocker.value || finding.conclusion === 'pending' && auditFindingBlocker(finding) === pendingBlocker.value) &&
-    (!attentionFilter.value || auditAttentionGrade(finding) === attentionFilter.value) &&
-    (!objectPendingFindings.value.includes(finding) || showObjectChildren.value || pendingBlocker.value === 'object') &&
-    matchesSearch(group.domainLabel, finding.title, finding.reason,
+    (!pendingBlocker.value || conclusionRisk(finding) === 'pending' && auditFindingBlocker(finding) === pendingBlocker.value) &&
+    (!attentionFilter.value || conclusionRisk(finding) === 'attention' && auditAttentionGrade(finding) === attentionFilter.value) &&
+    (!objectPendingFindings.value.includes(finding) || showObjectChildren.value || pendingBlocker.value === 'object' ||
+      searchTerms.value.length > 0) &&
+    matchesSearch(group.domainLabel, finding.title, finding.reason, findingSummaries.value.get(finding.id),
       finding.conflict, ...finding.sources, ...issueReviewCitations(finding).flatMap(({ evidence }) => evidenceSearchText(evidence))))
   return items.length ? [{ ...group, items }] : []
 }))
 const passedCount = computed(() => publication.value.riskCounts.passed)
 const conclusionRiskLabels = { defect: '发现明确缺陷', pending: '待核实', attention: '建议关注', not_applicable: '不适用' } as const
 const conclusionRiskOrder = ['defect', 'pending', 'attention', 'not_applicable'] as const
+/**
+ * 用途 决定结论在工作台的风险分区，及时显示人工确认的缺陷。
+ * 参数 finding 为当前批次的统一结论。
+ * 返回值 用户看到的风险分区。
+ */
 function conclusionRisk(finding: AuditConclusion): typeof conclusionRiskOrder[number] {
-  if (conclusionEffective.value[finding.id] === 'defect' || finding.conclusion === 'defect' || finding.conclusion === 'conflict') return 'defect'
+  if (conclusionEffective.value[finding.id] === 'defect' ||
+    finding.conclusion === 'defect' || finding.conclusion === 'conflict') return 'defect'
   if (finding.conclusion === 'pending') return 'pending'
   if (finding.conclusion === 'attention') return 'attention'
   return 'not_applicable'
 }
+
+/**
+ * 用途 统计应用人工确认后的卡片风险数量。
+ * 参数 findings 为当前材料范围内的统一结论。
+ * 返回值 各风险计数，历史已发布数据和导出统计保留原值。
+ */
+function conclusionDisplayCounts(findings: readonly AuditConclusion[]) {
+  const counts = { defect: 0, pending: 0, attention: 0, conflict: 0 }
+  for (const finding of findings) {
+    const risk = conclusionRisk(finding)
+    if (risk === 'not_applicable') continue
+    const conflict = finding.conclusion === 'conflict' && conclusionEffective.value[finding.id] !== 'defect'
+    counts[conflict ? 'conflict' : risk]++
+  }
+  return counts
+}
+
+/**
+ * 用途 识别只需按常规流程查验的用章和历史累计待核项。
+ * 参数 finding 为当前批次的统一结论。
+ * 返回值 结论应进入默认收起的常规待核分组时为真。
+ */
+function routinePending(finding: AuditConclusion) {
+  if (conclusionRisk(finding) !== 'pending') return false
+  const { checkKey, ruleIds, title, reason } = finding
+  if (checkKey === 'total_count') return true
+  if (auditFindingBlocker(finding) === 'execution') return false
+  if (checkKey === 'filing_cover_seal' || checkKey === 'report_seal') return true
+  return ruleIds.includes('seals') && /盖章|用章|签章|印章/u.test(reason) ||
+    ruleIds.includes('object_number') && /累计|表一\s*15\s*定级对象总数/u.test(title + ' ' + reason)
+}
+
+/**
+ * 用途 从已发布出处中选择卡片上的前四个独立跳转位置。
+ * 参数 finding 为统一结论及其证据、人工查阅范围。
+ * 返回值 优先展示可定位的精确引文，保留各位置与查阅标签。
+ */
+function conclusionCitations(finding: AuditConclusion) {
+  const full = issueReviewCitations(finding)
+  const preview = publishedFindings.value.get(finding.id)?.citationPreview
+  // 预览仅决定展示顺序。定位必须用已发布的原始出处，保留经归一化的引文和完整坐标。
+  const preferred = preview ? issueReviewCitations(preview).map(entry => {
+    const matching = full.filter(other => entry.reviewRange === other.reviewRange &&
+      entry.evidence.visualRegionId === other.evidence.visualRegionId &&
+      sameFilingCitationPosition(entry.evidence, other.evidence))
+    const first = matching[0]
+    return matching.find(other => other.evidence.quote && other.evidence.quote === entry.evidence.quote) ??
+      (first && matching.every(other => sameFilingCitationPosition(first.evidence, other.evidence))
+        ? matching.find(other => other.evidence.quote) ?? first : undefined)
+  }).filter(entry => entry !== undefined) : []
+  const candidates = [...preferred, ...full]
+  const citations: (typeof full[number] & { excerpts: string[] })[] = []
+  for (const citation of candidates) {
+    const { evidence, reviewRange } = citation
+    if (!canLocateConclusionEvidence(evidence, reviewRange)) continue
+    const repeated = citations.find(({ evidence: current }) =>
+      sameFilingCitationPosition(current, evidence) && current.visualRegionId === evidence.visualRegionId &&
+      Boolean(evidence.location || evidence.wordAnchor || evidence.pdfAnchor || current.quote === evidence.quote))
+    const excerpt = evidence.quote || evidence.previewText
+    if (!repeated) citations.push({ ...citation, excerpts: excerpt ? [excerpt] : [] })
+    else if (excerpt && !repeated.excerpts.includes(excerpt)) repeated.excerpts.push(excerpt)
+  }
+  const visible = citations.slice(0, 4)
+  const attachment = activeScope.value
+  if (attachment && !visible.some(({ evidence }) => evidence.attachmentId === attachment.id)) {
+    const own = citations.find(({ evidence }) => evidence.attachmentId === attachment.id)
+    if (own) visible.splice(3, 1, own)
+  }
+  return visible
+}
+
 const conclusionRiskGroups = computed(() => {
   const items = visibleConclusionGroups.value.flatMap(group => group.items.map(finding => ({
-    finding, domainLabel: group.domainLabel,
-    citations: issueReviewCitations(finding).filter(({ evidence, reviewRange }) =>
-      canLocateConclusionEvidence(evidence, reviewRange)),
+    finding, domainLabel: group.domainLabel, citations: conclusionCitations(finding),
+    summary: findingSummaries.value.get(finding.id) ?? finding.reason,
+    topology: topologyAssignments.value.assigned.get(finding.id),
   })))
   return conclusionRiskOrder.flatMap(risk => {
     const matches = items.filter(item => conclusionRisk(item.finding) === risk)
-    return matches.length ? [{ risk, label: conclusionRiskLabels[risk], items: matches }] : []
+    const primary = matches.filter(({ finding }) => !routinePending(finding))
+    const routine = matches.filter(({ finding }) => routinePending(finding))
+    const partitions = [{ routine: false, items: primary }, { routine: true, items: routine }]
+      .filter(partition => partition.items.length)
+    return matches.length ? [{ risk, label: conclusionRiskLabels[risk], count: matches.length, partitions }] : []
   })
+})
+
+/**
+ * 用途 依据原始发布标题识别核验范围卡，旧批次标题在展示时可能已转为图文差异。
+ * 参数 finding 为当前可见的统一结论。
+ * 返回值 允许承接拓扑核验说明时为真，具体设备的数量结论仍单独展示。
+ */
+function isTopologyScope(finding: AuditConclusion) {
+  const title = publishedFindings.value.get(finding.id)?.title ?? finding.title
+  return finding.checkKey === 'report_topology_scope' ||
+    finding.checkKey === 'topology_asset_count' && /核验范围/u.test(title)
+}
+
+const topologyAssignments = computed(() => {
+  const assigned = new Map<string, (typeof topologyInventory.value)[number]>()
+  const placed = new Set<(typeof topologyInventory.value)[number]>()
+  for (const { items } of visibleConclusionGroups.value) {
+    for (const finding of items) {
+      if (!isTopologyScope(finding)) continue
+      const group = matchFilingTopologyGroup(topologyInventory.value, finding.evidence)
+      if (!group || placed.has(group)) continue
+      placed.add(group)
+      assigned.set(finding.id, group)
+    }
+  }
+  const standalone = topologyInventory.value.filter(group => !placed.has(group)).flatMap(group => {
+    const rows = group.rows.filter(row => matchesSearch(row.subject, row.message, ...row.evidence.flatMap(evidenceSearchText)))
+    return rows.length ? [{ ...group, rows }] : []
+  })
+  return { assigned, standalone }
 })
 function passedDetails(entry: { details: Set<string> }) { return [...entry.details] }
 
@@ -180,101 +297,215 @@ const qualityFindings = computed(() => (publication.value.quality ?? []).filter(
   !qualityFindingRepeatsAudit(finding, qualitySources.value) &&
   matchesSearch(filingQualityCategoryLabels[finding.category], finding.message, finding.location,
     finding.wrong, finding.correct, ...(finding.evidence ?? []).flatMap(evidenceSearchText))))
+type ConclusionDecision = FilingConclusionReview['decision']
+type ConclusionDraft = {
+  title: string; open: boolean; remark?: string; baseVersion?: number
+  attempted?: ConclusionDecision; saving?: boolean; failure?: string
+}
 const conclusionReviews = ref<Record<string, FilingConclusionReview>>({})
 const conclusionEffective = ref<Record<string, string>>({})
-const conclusionDrafts = ref<Record<string, { decision: 'confirmed' | 'dismissed' | 'checked'; remark: string; saving: boolean; failure: string }>>({})
+const conclusionContext = computed(() => JSON.stringify([props.path, props.jobId, props.revision]))
+const conclusionDraftBatches = ref<Record<string, Record<string, ConclusionDraft>>>({})
+const conclusionDrafts = computed(() => conclusionDraftBatches.value[conclusionContext.value] ?? {})
+const otherConclusionDrafts = computed(() => Object.entries(conclusionDraftBatches.value)
+  .filter(([context]) => context !== conclusionContext.value)
+  .flatMap(([, drafts]) => Object.values(drafts).filter(draft => draft.remark !== undefined)))
+const conclusionDraftCount = computed(() => otherConclusionDrafts.value.length +
+  Object.values(conclusionDrafts.value).filter(draft => draft.remark !== undefined).length)
+const conclusionReviewPage = shallowRef<{ revision: number; ids: Set<string> }>()
 const conclusionReviewFailure = ref('')
-const conclusionReviewLabels = { confirmed: '确认缺陷', dismissed: '不采纳', checked: '已核对' } as const
+const conclusionReviewLabels = { confirmed: '确认缺陷', dismissed: '不采纳', checked: '已核对', none: '未复核' } as const
 const conclusionChangeLabels = { new: '新增', changed: '已变化', existing: '仍存在', fixed: '已修复' } as const
 const conclusionKinds = ['defect', 'pending', 'attention', 'conflict'] as const
-const qualityIncomplete = computed(() => props.coverage?.quality?.status === 'partial')
-// 材料审阅导出入口当前开启。
+const scopeIncomplete = computed(() => auditScopeLimitations(props.coverage).length > 0)
 const reviewExportsEnabled = true
 const batchPendingSaving = ref(false)
 const batchPendingFailure = ref('')
+const conclusionReviewLocked = computed(() => batchPendingSaving.value || Boolean(pendingMaterial.value))
 const batchPendingFindings = computed(() => visibleConclusionGroups.value.flatMap(group =>
-  group.items.filter(finding => finding.conclusion === 'pending')))
-
+  group.items.filter(finding => conclusionRisk(finding) === 'pending' && !routinePending(finding) &&
+    canReviewConclusion(finding.id) && !conclusionReviews.value[finding.id] &&
+    conclusionDrafts.value[finding.id]?.remark === undefined && !conclusionDrafts.value[finding.id]?.saving)))
+let conclusionRequest: AbortController | undefined
 
 function conclusionRate(rate?: number) { return Math.round((rate ?? 0) * 100) }
 
+/**
+ * 用途 读取本批次的人审结果，保留正在填写的说明。
+ * 参数 无。
+ * 返回值 读取结束时完成，过期请求不会覆盖新批次。
+ */
 async function loadConclusionReviews() {
+  conclusionRequest?.abort()
   const job = props.jobId
   if (!job) return
+  const operation = new AbortController()
+  conclusionRequest = operation
   try {
-    const page = await api<FilingConclusionReviewPage>(props.path + '/prechecks/' + encodeURIComponent(job) + '/conclusions')
-    const reviews: Record<string, FilingConclusionReview> = {}
-    const drafts: Record<string, { decision: 'confirmed' | 'dismissed' | 'checked'; remark: string; saving: boolean; failure: string }> = {}
-    const effective: Record<string, string> = {}
-    for (const item of page.items) {
-      if (item.review) reviews[item.id] = item.review
-      if (item.effectiveConclusion) effective[item.id] = item.effectiveConclusion
-      drafts[item.id] = { decision: item.review?.decision ?? 'confirmed', remark: item.review?.remark ?? '', saving: false, failure: '' }
-    }
-    conclusionReviews.value = reviews
-    conclusionEffective.value = effective
-    conclusionDrafts.value = { ...conclusionDrafts.value, ...drafts }
+    const page = await api<FilingConclusionReviewPage>(
+      props.path + '/prechecks/' + encodeURIComponent(job) + '/conclusions', { signal: operation.signal })
+    if (operation.signal.aborted) return
+    conclusionReviews.value = Object.fromEntries(page.items.flatMap(item => item.review ? [[item.id, item.review]] : []))
+    conclusionEffective.value = Object.fromEntries(page.items.map(item => [item.id, item.effectiveConclusion ?? item.conclusion]))
+    conclusionReviewPage.value = page.available
+      ? { revision: page.materialRevision, ids: new Set(page.items.map(item => item.id)) } : undefined
     conclusionReviewFailure.value = ''
   } catch (error) {
-    if (isAbort(error) || error instanceof ApiError && error.status === 404) return
+    if (operation.signal.aborted || isAbort(error) || error instanceof ApiError && error.status === 404) return
     conclusionReviewFailure.value = errorText(error)
   }
 }
 
+/**
+ * 用途 判断当前结论是否可以提交人工复核。
+ * 参数 id 为已发布结论的标识。
+ * 返回值 用户有权限且接口与材料版本一致时为真。
+ */
+function canReviewConclusion(id: string) {
+  const page = conclusionReviewPage.value
+  return Boolean(props.canReviewIssues && page && page.revision === form.value?.materialRevision && page.ids.has(id))
+}
+
+/**
+ * 用途 为工具栏提供当前结论的人审状态和审核人信息。
+ * 参数 id 为已发布结论的标识。
+ * 返回值 简短人审状态及可供查看的审核详情。
+ */
 function conclusionReviewSummary(id: string) {
   const review = conclusionReviews.value[id]
-  return review ? '已复核 · ' + conclusionReviewLabels[review.decision] + ' · ' + review.reviewer +
-    ' · ' + formatTime(review.reviewedAt) : ''
+  return review ? [conclusionReviewLabels[review.decision], review.reviewer, formatTime(review.reviewedAt)]
+    .filter(Boolean).join(' · ') : '未复核'
 }
 
-function updateConclusionDraft(id: string, patch: Partial<{ decision: 'confirmed' | 'dismissed' | 'checked'; remark: string }>) {
-  const draft = conclusionDrafts.value[id]
-  if (draft) Object.assign(draft, patch)
+/**
+ * 用途 获取一个已打开或已开始保存的结论草稿。
+ * 参数 finding 为正被人工复核的统一结论。
+ * 返回值 当前批次的响应式草稿。
+ */
+function conclusionDraft(finding: AuditConclusion) {
+  const key = conclusionContext.value
+  conclusionDraftBatches.value[key] ??= {}
+  const drafts = conclusionDraftBatches.value[key]
+  if (!drafts[finding.id]) drafts[finding.id] = { title: finding.title, open: false }
+  return drafts[finding.id]!
 }
 
-async function saveConclusionReview(finding: AuditConclusion) {
+/**
+ * 用途 展开或收起说明编辑器，保留未提交文字。
+ * 参数 finding 为正被人工复核的统一结论。
+ * 返回值 无。
+ */
+function toggleConclusionRemark(finding: AuditConclusion) {
+  const draft = conclusionDraft(finding)
+  draft.open = !draft.open
+}
+
+/**
+ * 用途 记录本次备注修改及开始编辑时的人审版本。
+ * 参数 finding 为所属结论，remark 为审核人输入。
+ * 返回值 无。
+ */
+function updateConclusionRemark(finding: AuditConclusion, remark: string) {
+  const draft = conclusionDraft(finding)
+  const review = conclusionReviews.value[finding.id]
+  draft.remark = remark === (review?.remark ?? '') ? undefined : remark
+  if (draft.remark === undefined) draft.baseVersion = undefined
+  else draft.baseVersion ??= review?.version ?? 0
+}
+
+/**
+ * 用途 判断保留的结论草稿是否仍对应服务端已保存的版本。
+ * 参数 id 为所属结论标识。
+ * 返回值 已有草稿且所依据的版本发生变化时为真。
+ */
+function conclusionDraftOutdated(id: string) {
+  const version = conclusionDrafts.value[id]?.baseVersion
+  return version !== undefined && version !== (conclusionReviews.value[id]?.version ?? 0)
+}
+
+/**
+ * 用途 保留用户草稿并在用户核对后改用当前已读版本。
+ * 参数 finding 为准备重新复核的结论。
+ * 返回值 无。此操作仅更新本地草稿，后续保存仍使用乐观锁。
+ */
+function useCurrentConclusionVersion(finding: AuditConclusion) {
+  if (!conclusionDraftOutdated(finding.id)) return
+  const draft = conclusionDraft(finding)
+  draft.baseVersion = conclusionReviews.value[finding.id]?.version ?? 0
+  draft.failure = ''
+}
+
+/**
+ * 用途 按版本保存本条意见并应用服务端返回的人审及有效结论。
+ * 参数 finding 为所选结论，decision 为人审决定，batchRemark 为批量核对使用的说明。
+ * 返回值 保存结束时完成，接口失败时交由调用方呈现。
+ */
+async function persistConclusionReview(finding: AuditConclusion, decision: ConclusionDecision, batchRemark?: string) {
   const job = props.jobId
   const current = form.value
-  const draft = conclusionDrafts.value[finding.id]
-  if (!job || !current || !draft || !props.canReviewIssues || draft.saving) return
+  const context = conclusionContext.value
+  if (!job || !current || pendingMaterial.value || !canReviewConclusion(finding.id)) return
+  const draft = conclusionDraft(finding)
+  const review = conclusionReviews.value[finding.id]
+  const remark = batchRemark ?? draft.remark ?? (decision === review?.decision ? review.remark : '')
+  const saved = await api<FilingConclusionReviewItem>(props.path + '/prechecks/' + encodeURIComponent(job) +
+    '/conclusions/' + encodeURIComponent(finding.id) + '/review', {
+    method: 'PUT',
+    body: { materialRevision: current.materialRevision, expectedVersion: draft.baseVersion ?? review?.version ?? 0,
+      decision, remark },
+  })
+  if (saved.review) {
+    draft.remark = undefined
+    draft.baseVersion = undefined
+    if (conclusionContext.value === context) conclusionReviews.value[finding.id] = saved.review
+  }
+  if (saved.effectiveConclusion && conclusionContext.value === context) {
+    conclusionEffective.value[finding.id] = saved.effectiveConclusion
+  }
+}
+
+/**
+ * 用途 提交工具栏选中的人审决定和草稿备注。
+ * 参数 finding 为所选结论，decision 为用户选择或已保存的决定。
+ * 返回值 保存结束时完成，失败时保留当前说明并显示错误。
+ */
+async function saveConclusionReview(finding: AuditConclusion, decision?: ConclusionDecision) {
+  if (!decision || batchPendingSaving.value || conclusionDraftOutdated(finding.id)) return
+  const draft = conclusionDraft(finding)
+  if (draft.saving) return
   draft.saving = true
+  draft.attempted = decision
   draft.failure = ''
   try {
-    const review = conclusionReviews.value[finding.id]
-    const saved = await api<FilingConclusionReviewItem>(props.path + '/prechecks/' + encodeURIComponent(job) +
-      '/conclusions/' + encodeURIComponent(finding.id) + '/review', {
-      method: 'PUT',
-      body: { materialRevision: current.materialRevision, expectedVersion: review?.version ?? 0,
-        decision: draft.decision, remark: draft.remark },
-    })
-    if (saved.review) conclusionReviews.value = { ...conclusionReviews.value, [finding.id]: saved.review }
+    await persistConclusionReview(finding, decision)
   } catch (error) {
     draft.failure = isAbort(error) ? '' : errorText(error)
+    if (draft.remark !== undefined && error instanceof ApiError && error.status === 409) {
+      draft.open = true
+      draft.failure += ' 重新读取后可核对最新意见，并选择使用新版本。'
+    }
   } finally {
     draft.saving = false
   }
 }
 
+/**
+ * 用途 批量核对筛选中的普通未复核待核项，逐条使用原件版本。
+ * 参数 无。
+ * 返回值 批量核对结束时完成，失败时显示已中断原因。
+ */
 async function batchMarkPendingChecked() {
-  const job = props.jobId
-  const current = form.value
-  if (!job || !current || !props.canReviewIssues || batchPendingSaving.value) return
-  const targets = batchPendingFindings.value.filter(finding => conclusionDrafts.value[finding.id])
+  if (batchPendingSaving.value || pendingMaterial.value) return
+  const targets = batchPendingFindings.value
   if (!targets.length || !window.confirm(`将 ${targets.length} 条当前筛选的待核标记为已核对？`)) return
+  const context = conclusionContext.value
   batchPendingSaving.value = true
   batchPendingFailure.value = ''
   try {
     for (const finding of targets) {
-      const draft = conclusionDrafts.value[finding.id]
-      if (!draft) continue
-      const review = conclusionReviews.value[finding.id]
-      const saved = await api<FilingConclusionReviewItem>(props.path + '/prechecks/' + encodeURIComponent(job) +
-        '/conclusions/' + encodeURIComponent(finding.id) + '/review', {
-        method: 'PUT',
-        body: { materialRevision: current.materialRevision, expectedVersion: review?.version ?? 0,
-          decision: 'checked', remark: '批量标记：同类待核已核对' },
-      })
-      if (saved.review) conclusionReviews.value = { ...conclusionReviews.value, [finding.id]: saved.review }
+      if (conclusionContext.value !== context || pendingMaterial.value) return
+      if (conclusionDrafts.value[finding.id]?.remark !== undefined) continue
+      await persistConclusionReview(finding, 'checked', '批量标记：同类待核已核对')
     }
   } catch (error) {
     batchPendingFailure.value = isAbort(error) ? '' : errorText(error)
@@ -283,7 +514,25 @@ async function batchMarkPendingChecked() {
   }
 }
 
-watch([() => props.jobId, () => props.revision], () => { void loadConclusionReviews() }, { immediate: true })
+/**
+ * 用途 清除用户明确放弃的非当前批次结论草稿。
+ * 参数 无。
+ * 返回值 无。
+ */
+function discardOtherConclusionDrafts() {
+  conclusionDraftBatches.value = { [conclusionContext.value]: conclusionDrafts.value }
+}
+
+let auditRequest: AbortController | undefined
+watch(conclusionContext, () => {
+  auditRequest?.abort()
+  conclusionReviewPage.value = undefined
+  conclusionReviewFailure.value = ''
+  conclusionReviews.value = {}
+  conclusionEffective.value = {}
+  routinePendingOpen.value = false
+  void loadConclusionReviews()
+}, { immediate: true })
 
 const duplicateQualityCount = computed(() => (publication.value.quality ?? []).filter(finding =>
   qualityFindingRepeatsAudit(finding, qualitySources.value) &&
@@ -313,9 +562,11 @@ const positions = new Map<string, ReviewPosition>()
 const issueRemarks = ref<Record<string, string>>({})
 const issueSaves = ref(new Set<string>())
 let issueDraftBatch = ''
-const saving = computed(() => Boolean(form.value?.items.some(item => item.draft.saving)) || issueSaves.value.size > 0)
+const saving = computed(() => Boolean(form.value?.items.some(item => item.draft.saving)) || issueSaves.value.size > 0 ||
+  batchPendingSaving.value || Object.values(conclusionDrafts.value).some(draft => draft.saving))
 const issueDraftCount = computed(() => Object.values(issueRemarks.value).filter(remark => remark.trim()).length)
-const unsavedCount = computed(() => (form.value?.items.filter(dirty).length ?? 0) + issueDraftCount.value)
+const unsavedCount = computed(() => (form.value?.items.filter(dirty).length ?? 0) +
+  issueDraftCount.value + conclusionDraftCount.value)
 const hasUnsaved = computed(() => unsavedCount.value > 0 || saving.value)
 const canDownload = computed(() => !loading.value && !issuesLoading.value && !saving.value &&
   !failure.value && !issueFailure.value && !pendingMaterial.value && Boolean(
@@ -332,7 +583,7 @@ const canShowCorrection = computed(() => Boolean(props.currentJob && props.jobId
   issueMaterialRevision.value === form.value.materialRevision))
 const topologyComparisonLabels = { matched: '已核对', different: '不一致', pending: '待核实' }
 const reviewedCount = computed(() => form.value?.items.filter(item => item.review && item.review.status !== 'pending').length ?? 0)
-const selection = shallowRef<{ rule: string; index: number; issueId?: string; evidence: FilingRuleEvidence; unified?: boolean }>()
+const selection = shallowRef<{ rule: string; index: number; issueId?: string; evidence: FilingRuleEvidence; unified?: boolean; topology?: boolean }>()
 const workspace = ref<HTMLElement>()
 const commentPane = ref<HTMLElement>()
 const commentList = ref<HTMLElement>()
@@ -416,7 +667,7 @@ function downloadComments() {
       scope: activeScope.value ? '当前附件（' + activeScope.value.fileName + '）' : '全部审核项',
       legacyReview: activeScope.value ? undefined : current.legacyIdentityReview,
       coverage: scope ? scope.coverage : props.coverage, compact: publication.value.compact,
-      conclusionReviews: conclusionReviews.value,
+      topology: topologyInventory.value, conclusionReviews: conclusionReviews.value,
     })
     if (!file) return
     const link = document.createElement('a')
@@ -450,9 +701,65 @@ function downloadBenchmarkLabels() {
   URL.revokeObjectURL(link.href)
 }
 
+/**
+ * 用途 沿固定批次地址采集审计记录，避免切换批次时继续读取旧任务。
+ * 参数 path 为备案接口路径，jobId 为点击时的预审批次，signal 为当前打包的取消信号。
+ * 返回值 同一批次的任务、阶段、正文与失败记录，取消时终止采集。
+ */
+async function readAuditTrace(path: string, jobId: string | undefined, signal: AbortSignal) {
+  const trace = {
+    stages: [] as unknown[], callContents: [] as unknown[], errors: [] as unknown[], job: null as Precheck | null,
+  }
+  if (!jobId) return trace
+  const endpoint = path + '/prechecks/' + encodeURIComponent(jobId)
+  try {
+    const job = await api<Precheck>(endpoint, { signal })
+    if (job.id === jobId) trace.job = job
+    else trace.errors.push({ stage: 'precheck-job', error: '返回任务的批次不符。' })
+  } catch (error) {
+    trace.errors.push({ stage: 'precheck-job', error: errorText(error) })
+  }
+  const detailPath = endpoint + '/stage-detail'
+  const stages = ['materials', 'deepseek', 'deepseek_vision', 'deepseek_summary', 'deepseek_compare']
+  for (const stage of stages) {
+    signal.throwIfAborted()
+    const query = '?stage=' + stage
+    try {
+      const detail = await api<PrecheckStageDetail>(detailPath + query, { signal })
+      if (detail.stage !== stage) {
+        trace.errors.push({ stage, error: '返回明细的审核阶段不符。' })
+        continue
+      }
+      trace.stages.push({ stage, detail })
+      for (const call of detail.requests ?? []) {
+        if (!call.contentAvailable) continue
+        signal.throwIfAborted()
+        try {
+          const callPath = detailPath + '/' + encodeURIComponent(call.id) + query
+          const content = await api<PrecheckCallContent>(callPath, { signal })
+          trace.callContents.push({ stage, callId: call.id, content })
+        } catch (error) {
+          trace.errors.push({ stage, callId: call.id, error: errorText(error) })
+        }
+      }
+    } catch (error) {
+      trace.errors.push({ stage, error: errorText(error) })
+    }
+  }
+  signal.throwIfAborted()
+  return trace
+}
+
+/**
+ * 用途 在首个异步请求前固定批次和前端快照，下载同一时点所选范围的审计包。
+ * 参数 无。
+ * 返回值 打包任务，切换批次时取消并提示重新下载。
+ */
 async function downloadAuditBundle() {
   const current = form.value
   if (!current || auditBundleBusy.value) return
+  const operation = new AbortController()
+  auditRequest = operation
   auditBundleBusy.value = true
   downloadFailure.value = ''
   try {
@@ -465,9 +772,10 @@ async function downloadAuditBundle() {
       scope: activeScope.value ? '当前附件（' + activeScope.value.fileName + '）' : '全部审核项',
       legacyReview: activeScope.value ? undefined : current.legacyIdentityReview,
       coverage: scope ? scope.coverage : props.coverage, compact: publication.value.compact,
-      conclusionReviews: conclusionReviews.value,
+      topology: topologyInventory.value, conclusionReviews: conclusionReviews.value,
     })
     const conclusionFile = buildAuditConclusionDownload(conclusions.value, {
+      coverage: props.coverage, topology: topologyInventory.value,
       title: props.filingTitle, revision: current.materialRevision,
       scope: activeScope.value ? '当前附件（' + activeScope.value.fileName + '）' : '全部审核项',
     }, reviewSnapshot)
@@ -477,35 +785,6 @@ async function downloadAuditBundle() {
     const benchmark = confirmedReviewCount
       ? buildAuditBenchmarkLabels(conclusions.value.conclusionList, reviewSnapshot)
       : undefined
-    const trace = { stages: [] as unknown[], callContents: [] as unknown[], errors: [] as unknown[], job: null as unknown }
-    const stages = ['materials', 'deepseek', 'deepseek_vision', 'deepseek_summary', 'deepseek_compare'] as const
-    if (props.jobId) {
-      try {
-        trace.job = await api<unknown>(`${props.path}/prechecks/${encodeURIComponent(props.jobId)}`)
-      } catch (error) {
-        trace.errors.push({ stage: 'precheck-job', error: errorText(error) })
-      }
-      for (const stage of stages) {
-        try {
-          const detail = await api<PrecheckStageDetail>(
-            `${props.path}/prechecks/${encodeURIComponent(props.jobId)}/stage-detail?stage=${encodeURIComponent(stage)}`)
-          trace.stages.push({ stage, detail })
-          for (const call of detail.requests ?? []) {
-            if (!call.contentAvailable) continue
-            try {
-              const content = await api<PrecheckCallContent>(
-                `${props.path}/prechecks/${encodeURIComponent(props.jobId)}/stage-detail/` +
-                `${encodeURIComponent(call.id)}?stage=${encodeURIComponent(stage)}`)
-              trace.callContents.push({ stage, callId: call.id, content })
-            } catch (error) {
-              trace.errors.push({ stage, callId: call.id, error: errorText(error) })
-            }
-          }
-        } catch (error) {
-          trace.errors.push({ stage, error: errorText(error) })
-        }
-      }
-    }
     const frontendState = {
       schema: 'filing-audit-trace-v1',
       generatedAt: new Date().toISOString(),
@@ -534,24 +813,33 @@ async function downloadAuditBundle() {
         benchmarkNote: benchmark ? undefined : '当前批次没有人工确认的明确缺陷，未生成基准标注。',
       }, null, 2) },
       { name: 'frontend-state.json', content: JSON.stringify(frontendState, null, 2) },
-      { name: 'precheck-trace.json', content: JSON.stringify(trace, null, 2) },
     ]
+    const trace = await readAuditTrace(props.path, props.jobId, operation.signal)
+    operation.signal.throwIfAborted()
+    files.push({ name: 'precheck-trace.json', content: JSON.stringify(trace, null, 2) })
     if (annotations) files.push({ name: 'annotations.csv', content: annotations.text })
     if (conclusionFile) files.push({ name: 'conclusions.csv', content: conclusionFile.text })
     if (benchmark) files.push({ name: 'benchmark-labels.json', content: benchmark.text })
     const blob = createAuditBundleZip(files)
     const link = document.createElement('a')
     link.href = URL.createObjectURL(blob)
-    link.download = `audit-trace-${safeDownloadPart(props.jobId ?? props.revision)}-${Date.now()}.zip`
+    link.download = `audit-trace-${safeDownloadPart(frontendState.jobId ?? frontendState.revision)}-${Date.now()}.zip`
     link.click()
     window.setTimeout(() => URL.revokeObjectURL(link.href), 30000)
   } catch {
-    downloadFailure.value = '审计溯源包下载失败，请重试。'
+    downloadFailure.value = operation.signal.aborted
+      ? '审核批次或材料已切换，请重新下载审计溯源包。' : '审计溯源包下载失败，请重试。'
   } finally {
+    auditRequest = undefined
     auditBundleBusy.value = false
   }
 }
 
+/**
+ * 用途 下载当前审阅范围的一句话结论、原文定位和已保存的复核结果。
+ * 参数 无。
+ * 返回值 无，导出失败时在页面提示。
+ */
 function downloadConclusions() {
   const current = form.value
   if (!current || !canDownload.value) return
@@ -559,6 +847,7 @@ function downloadConclusions() {
   try {
     const scope = selectedScope.value
     const file = buildAuditConclusionDownload(conclusions.value, {
+      coverage: props.coverage, topology: topologyInventory.value,
       title: props.filingTitle, revision: current.materialRevision,
       scope: activeScope.value ? '当前附件（' + activeScope.value.fileName + '）' : '全部审核项',
     }, Object.fromEntries(Object.entries(conclusionReviews.value).map(([id, review]) => [id, {
@@ -612,12 +901,13 @@ async function reviewIssue(issue: FilingAuditIssue, decision: FilingIssueDecisio
 
 /**
  * 用途 激活某条审核依据并跳转原文，保留右侧批注当前的滚动位置。
- * 参数 rule、index、evidence、issueId 为规则、位置、出处和事项标识，reviewRange 表示查阅线索，unified 表示引用来自统一结论。
+ * 参数 rule、index、evidence、issueId 为规则、位置、出处和事项标识，reviewRange 表示查阅线索。
+ * 参数 unified、topology 分别表示引用来自统一结论、拓扑逐设备表。
  * 返回值 无。
  */
 async function selectEvidence(rule: string, index: number, evidence: FilingRuleEvidence, issueId?: string,
-  reviewRange = false, unified = false) {
-  selection.value = { rule, index, evidence, issueId, unified }
+  reviewRange = false, unified = false, topology = false) {
+  selection.value = { rule, index, evidence, issueId, unified, topology }
   await openEvidence(wordEvidenceTarget(evidence, props.attachments, reviewRange))
   queueHighlights()
 }
@@ -628,8 +918,7 @@ async function selectEvidence(rule: string, index: number, evidence: FilingRuleE
  * 返回值 完成预览切换的异步任务。
  */
 function selectTopologyEvidence(evidence: FilingRuleEvidence) {
-  const index = findFilingCitationIndex(checks.value.get('assets')?.evidence ?? [], evidence)
-  return selectEvidence('assets', index, evidence)
+  return selectEvidence('assets', 0, evidence, undefined, false, false, true)
 }
 
 /**
@@ -840,6 +1129,12 @@ function restorePosition(preferred?: ReviewPosition, fallback?: ReviewPosition) 
  */
 async function returnToCitation() {
   const rule = selection.value?.rule
+  const finding = conclusions.value.conclusionList.find(item => item.id === selection.value?.issueId)
+  if (finding && !workspace.value?.querySelector('[data-current-citation]')) {
+    conclusionRiskFilter.value = attentionFilter.value = pendingBlocker.value = ''
+    if (routinePending(finding)) routinePendingOpen.value = true
+    if (auditFindingBlocker(finding) === 'object') showObjectChildren.value = true
+  }
   if (riskFilter.value && !workspace.value?.querySelector('[data-current-citation]')) {
     changeRisk()
     await nextTick()
@@ -921,6 +1216,7 @@ function refresh() {
   emit('refresh')
   void load()
   void reloadIssues()
+  void loadConclusionReviews()
 }
 
 /**
@@ -981,6 +1277,7 @@ function acceptNewMaterial() {
   const next = pendingMaterial.value
   if (!next) return
   discardIssueRemarks()
+  conclusionDraftBatches.value = {}
   form.value = undefined
   applyReviews(next)
 }
@@ -1149,10 +1446,14 @@ watch(commentList, (list, previous) => {
 watch([() => props.checks, () => props.coverage, auditIssues], () => {
   const chosen = selection.value
   if (!chosen) return
+  if (chosen.topology) {
+    const refs = topologyInventory.value.flatMap(group => group.rows.flatMap(row => row.evidence))
+    if (findFilingCitationIndex(refs, chosen.evidence) < 0) clearCitation()
+    return
+  }
   if (chosen.unified) {
     const finding = allConclusions.value.conclusionList.find(item => item.id === chosen.issueId)
-    const refs = finding ? issueReviewCitations(finding).filter(({ evidence, reviewRange }) =>
-      canLocateConclusionEvidence(evidence, reviewRange)).map(citation => citation.evidence) : []
+    const refs = finding ? conclusionCitations(finding).map(citation => citation.evidence) : []
     const index = findFilingCitationIndex(refs, chosen.evidence)
     if (index < 0) clearCitation()
     else if (chosen.index !== index) selection.value = { ...chosen, index }
@@ -1184,6 +1485,8 @@ onMounted(() => {
   if (commentList.value) resize.observe(commentList.value)
 })
 onBeforeUnmount(() => {
+  auditRequest?.abort()
+  conclusionRequest?.abort()
   requests.abort()
   resize?.disconnect()
   cancelAnimationFrame(frame)
@@ -1195,6 +1498,7 @@ onBeforeUnmount(() => {
   <div class="material-review">
     <div class="review-heading">
       <h3>逐项审核</h3>
+      <PrecheckBatch v-if="jobId" :key="jobId" :job-id="jobId" />
       <template v-if="form">
         <span class="muted">已保存审核 {{ reviewedCount }} / {{ form.items.length }} 项</span>
         <div class="review-progress" aria-hidden="true">
@@ -1208,6 +1512,7 @@ onBeforeUnmount(() => {
         @click="refresh"><RefreshCw :size="15" aria-hidden="true" />重新读取</button>
     </div>
     <p v-if="failure" class="form-message error-message" role="alert">{{ failure }}</p>
+    <p v-if="downloadFailure" class="form-message error-message" role="alert">{{ downloadFailure }}</p>
     <p v-if="focusEvidence && !focusedSource?.paragraph && !focusedSource?.page && !focusedSource?.quote"
       class="form-message warning-message" role="status">
       这处证据暂时无法定位原文，请从材料列表查看原件。
@@ -1224,6 +1529,13 @@ onBeforeUnmount(() => {
         放弃旧批次的逐条草稿
       </button>
     </div>
+    <details v-if="otherConclusionDrafts.length" class="form-message warning-message review-material-update">
+      <summary>其他批次还有 {{ otherConclusionDrafts.length }} 条未保存的结论备注</summary>
+      <p v-for="(draft, index) in otherConclusionDrafts" :key="index">
+        <strong>{{ draft.title }}</strong> · {{ draft.remark || '已清空原备注' }}
+      </p>
+      <button type="button" class="button neutral small" @click="discardOtherConclusionDrafts">放弃这些草稿</button>
+    </details>
     <details v-if="form?.legacyIdentityReview" class="legacy-identity-review">
       <summary>历史人工审核 · 系统信息和单位信息</summary>
       <p class="review-record">
@@ -1239,6 +1551,14 @@ onBeforeUnmount(() => {
         :publication="allPublication" :disabled="correctionDisabled" :can-prepare="Boolean(canPrepareCorrection)"
         @prepare="emit('prepareCorrection', $event)" />
     </div>
+    <details v-if="coverage?.conclusionDiff?.unverified?.length" class="material-review-update">
+      <summary>同版上批事项 · 本次未核验 {{ coverage.conclusionDiff.unverified.length }} 项</summary>
+      <ul>
+        <li v-for="(item, index) in coverage.conclusionDiff.unverified" :key="index">
+          {{ item.title }} · {{ filingFindingSummary(item) }}
+        </li>
+      </ul>
+    </details>
     <div ref="workspace" class="review-workspace" @scroll.capture="queueHighlights">
       <FilingReviewDocument :key="`${path}:${revision}:${previewRefresh}`" :path="path" :attachments="attachments"
         :attachment="activeAttachment" :target="target" :linked-anchors="linkedAnchors"
@@ -1250,11 +1570,10 @@ onBeforeUnmount(() => {
             <div>
               <h3 id="review-comments-title">审核结论</h3>
               <p v-if="form" class="muted" aria-live="polite">
-                显示 {{ conclusions.conclusionList.length }} 项结论
+                显示 {{ conclusions.conclusionList.length }} 项结论（按卡片计）
               </p>
             </div>
           </div>
-          <!-- 暂时关闭全部审核导出/下载入口
           <div class="review-toolbar-actions">
             <button v-if="reviewExportsEnabled" type="button" class="button neutral small" :disabled="!canDownload"
               title="下载当前范围的批注和已保存的意见" @click="downloadComments">
@@ -1274,7 +1593,6 @@ onBeforeUnmount(() => {
               <Download :size="15" aria-hidden="true" />{{ auditBundleBusy ? '正在打包…' : '下载审计溯源包' }}
             </button>
           </div>
-          -->
         </header>
         <div v-if="form" ref="scopeTabs" class="review-scope review-scope-tabs" role="tablist"
           aria-label="按材料筛选审核批注" @keydown="navigateAttachmentScopes">
@@ -1282,14 +1600,14 @@ onBeforeUnmount(() => {
             :tabindex="activeScope ? -1 : 0" :data-count="allConclusions.conclusionList.length"
             :aria-label="'全部审核项 · ' + allConclusions.conclusionList.length + ' 项'" @click="changeScope()">
             <span>全部审核项</span>
-            <span class="review-scope-count" aria-hidden="true"><b class="is-defect">{{ allConclusions.conclusionCounts.defect + allConclusions.conclusionCounts.conflict }}</b> · <b class="is-pending">{{ allConclusions.conclusionCounts.pending }}</b></span>
+            <span class="review-scope-count" aria-hidden="true"><b class="is-defect">{{ allConclusionCounts.defect + allConclusionCounts.conflict }}</b> · <b class="is-pending">{{ allConclusionCounts.pending }}</b></span>
           </button>
           <button v-for="scope in attachmentScopes" :key="scope.file.id" type="button" role="tab"
             :data-attachment-scope="scope.file.id" :aria-controls="commentPanelId" :aria-selected="activeScope?.id === scope.file.id"
             :tabindex="activeScope?.id === scope.file.id ? 0 : -1" :data-count="scope.conclusions.conclusionList.length"
             :aria-label="scope.file.fileName + ' · ' + scope.conclusions.conclusionList.length + ' 项'" :title="scope.file.fileName"
             @click="changeScope(scope.file.id)"><span>{{ scope.file.fileName }}</span>
-            <span class="review-scope-count" aria-hidden="true"><b class="is-defect">{{ scope.conclusions.conclusionCounts.defect + scope.conclusions.conclusionCounts.conflict }}</b> · <b class="is-pending">{{ scope.conclusions.conclusionCounts.pending }}</b></span></button>
+            <span class="review-scope-count" aria-hidden="true"><b class="is-defect">{{ scope.counts.defect + scope.counts.conflict }}</b> · <b class="is-pending">{{ scope.counts.pending }}</b></span></button>
         </div>
         <div v-if="form" class="review-search review-conclusion-search">
           <input v-model="search" type="search" aria-label="搜索审核结论" placeholder="搜索结论、原文或材料名称" />
@@ -1298,23 +1616,27 @@ onBeforeUnmount(() => {
           <header class="review-conclusions-heading">
             <div>
               <h4 id="audit-conclusions-title">审核结论</h4>
-              <p class="muted">按审核域归并规则、子项、覆盖缺口和语义质量；已通过项默认收起。</p>
             </div>
             <span class="muted">已通过 {{ conclusions.passedCount }} 项<template v-if="conclusions.diff"> · 新增 {{ conclusions.diff.new }} · 变化 {{ conclusions.diff.changed }} · 修复 {{ conclusions.diff.fixed }}<template v-if="conclusions.diff.recalls?.all"> · 历史结论召回 {{ conclusionRate(conclusions.diff.recalls.all.rate) }}%（{{ conclusions.diff.recalls.all.matched }}/{{ conclusions.diff.recalls.all.expected }}）</template><template v-else> · 召回基准不足</template></template></span>
           </header>
-          <p v-if="qualityIncomplete" class="form-message warning-message" role="status">
-            语义质量本次未完整完成；已保留历史审核发现供复查，当前召回率仅供参考。
-          </p>
+          <div v-if="identityDifference" class="form-message warning-message" role="status">
+            办件登记名为“{{ filingTitle }}”，备案表和定级报告均为“{{ identityDifference.name }}”。
+            请核实附件归属或登记名称。
+            <FilingReviewCitation v-for="(ref, index) in identityDifference.evidence" :key="index"
+              :evidence="ref" compact :accessible="canLocateConclusionEvidence(ref)"
+              @select="selectEvidence('system_information', index, $event)" />
+          </div>
+          <FilingComprehensiveScope :coverage="coverage" include-gaps />
           <div class="review-conclusion-counts" aria-label="审核结论统计与筛选">
             <button type="button" :aria-pressed="!conclusionRiskFilter" @click="conclusionRiskFilter = ''">全部 {{ conclusions.conclusionList.length }}</button>
             <button type="button" data-conclusion="defect" :aria-pressed="conclusionRiskFilter === 'defect'"
-              @click="conclusionRiskFilter = conclusionRiskFilter === 'defect' ? '' : 'defect'">明确缺陷 {{ conclusions.conclusionCounts.defect }}</button>
+              @click="conclusionRiskFilter = conclusionRiskFilter === 'defect' ? '' : 'defect'">明确缺陷 {{ conclusionCounts.defect }}</button>
             <button type="button" data-conclusion="pending" :aria-pressed="conclusionRiskFilter === 'pending'"
-              @click="conclusionRiskFilter = conclusionRiskFilter === 'pending' ? '' : 'pending'">待核实 {{ conclusions.conclusionCounts.pending }}</button>
+              @click="conclusionRiskFilter = conclusionRiskFilter === 'pending' ? '' : 'pending'">待核实 {{ conclusionCounts.pending }}</button>
             <button type="button" data-conclusion="attention" :aria-pressed="conclusionRiskFilter === 'attention'"
-              @click="conclusionRiskFilter = conclusionRiskFilter === 'attention' ? '' : 'attention'">建议关注 {{ conclusions.conclusionCounts.attention }}</button>
-            <button v-if="conclusions.conclusionCounts.conflict" type="button" data-conclusion="conflict"
-              :aria-pressed="conclusionRiskFilter === 'defect'" @click="conclusionRiskFilter = 'defect'">结论冲突 {{ conclusions.conclusionCounts.conflict }}</button>
+              @click="conclusionRiskFilter = conclusionRiskFilter === 'attention' ? '' : 'attention'">建议关注 {{ conclusionCounts.attention }}</button>
+            <button v-if="conclusionCounts.conflict" type="button" data-conclusion="conflict"
+              :aria-pressed="conclusionRiskFilter === 'defect'" @click="conclusionRiskFilter = 'defect'">结论冲突 {{ conclusionCounts.conflict }}</button>
           </div>
           <div v-if="pendingBlockerCounts.material || pendingBlockerCounts.evidence || pendingBlockerCounts.manual || pendingBlockerCounts.execution || pendingBlockerCounts.other"
             class="review-blocker-filters" role="group" aria-label="待核原因筛选">
@@ -1328,8 +1650,8 @@ onBeforeUnmount(() => {
             <button type="button" class="button neutral small" :disabled="batchPendingSaving" @click="batchMarkPendingChecked">
               {{ batchPendingSaving ? '正在批量标记…' : `批量标记已核对（${batchPendingFindings.length}）` }}
             </button>
-            <span v-if="batchPendingFailure" class="form-message error-message" role="alert">{{ batchPendingFailure }}</span>
           </div>
+          <p v-if="batchPendingFailure" class="form-message error-message" role="alert">{{ batchPendingFailure }}</p>
           <div v-if="attentionGradeCounts.check || attentionGradeCounts.text || attentionGradeCounts.hint"
             class="review-grade-filters" role="group" aria-label="建议关注分级筛选">
             <button type="button" :aria-pressed="!attentionFilter" @click="attentionFilter = ''">全部关注</button>
@@ -1340,7 +1662,7 @@ onBeforeUnmount(() => {
           </div>
           <details v-if="objectPendingFindings.length && pendingBlocker !== 'object'" class="review-object-parent">
             <summary>对象未确认 · {{ objectPendingCount }} 项</summary>
-            <p class="muted">备案表与报告的对象名称/归属尚未确认，相关跨材料核对被上游阻断。</p>
+            <p class="muted">请先核实备案表与报告是否属于同一对象，再判断下列差异。</p>
             <p v-if="objectPendingFindings[0]?.blockedChecks?.length" class="muted">
               涉及：{{ objectPendingFindings[0].blockedChecks.join('、') }}
             </p>
@@ -1348,7 +1670,7 @@ onBeforeUnmount(() => {
           </details>
           <details v-if="conclusions.diff?.previousTotal" class="review-diff">
             <summary class="review-diff-heading">
-              <strong>批次对比</strong>
+              <strong>批次对比（按核对事实计，合并卡片分项统计）</strong>
               <span>上次 {{ conclusions.diff.previousTotal }} 项 → 本次 {{ conclusions.diff.currentTotal }} 项</span>
               <span>保留 {{ conclusions.diff.matched }} 项（{{ conclusionRate(conclusions.diff.consistencyRate) }}%）</span>
             </summary>
@@ -1361,121 +1683,122 @@ onBeforeUnmount(() => {
               </li>
             </ul>
           </details>
-          <p v-if="!conclusions.conclusionList.length" class="review-empty muted">当前范围没有需要处理的审核结论。</p>
+          <p v-if="!conclusions.conclusionList.length" class="review-empty muted">
+            {{ scopeIncomplete ? '当前范围暂无已发布问题，仍有内容未核验。' : '当前范围没有需要处理的审核结论。' }}
+          </p>
           <p v-if="conclusionReviewFailure" class="form-message error-message" role="status">{{ conclusionReviewFailure }}</p>
-          <details v-if="topologyInventory.length && !topologyScopeFinding" class="review-passed-summary review-topology-inventory">
-            <summary>拓扑资产与 R02 对照 · {{ topologyInventory.length }} 项</summary>
-            <table aria-label="拓扑资产与报告 R02 对照">
-              <thead>
-                <tr><th scope="col">设备 / 核验项</th><th scope="col">图中记录</th><th scope="col">R02 正文</th></tr>
-              </thead>
-              <tbody>
-                <tr v-for="row in topologyInventory" :key="row.index">
-                  <th scope="row">
-                    <strong>{{ row.subject }}</strong>
-                    <small>{{ topologyFieldLabels[row.field ?? ''] || '图文对照' }} · {{ topologyInventoryLabels[row.status] }}</small>
-                    <small>{{ row.message }}</small>
-                  </th>
-                  <td v-for="(sources, side) in [row.diagram, row.report]" :key="side">
-                    <span v-if="!sources.length" class="muted">暂无对应引文</span>
-                    <div v-for="(evidence, index) in sources" :key="index" class="review-topology-source">
-                      <span v-if="evidence.quote">{{ evidence.quote }}</span>
-                      <FilingReviewCitation v-if="canLocateConclusionEvidence(evidence)" :evidence="evidence"
-                        :paragraph="citationParagraph(evidence)" :accessible="true"
-                        :active="isSelectedTopologyEvidence(evidence)" :unavailable="!target"
-                        @select="selectTopologyEvidence(evidence)" />
-                    </div>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          </details>
+          <FilingReviewTopologyInventory v-for="group in topologyAssignments.standalone"
+            :key="group.rows[0]?.index" :group="group" :can-locate="canLocateConclusionEvidence"
+            :paragraph="citationParagraph" :selected="isSelectedTopologyEvidence" :unavailable="!target"
+            @select="selectTopologyEvidence" />
           <section v-for="risk in conclusionRiskGroups" :key="risk.risk" class="review-conclusion-group"
             :data-conclusion-risk="risk.risk">
             <h5><span class="review-risk-mark" :class="`is-${risk.risk}`">{{ risk.label }}</span>
-              <span class="muted">{{ risk.items.length }}</span></h5>
-            <ol class="review-conclusion-list">
-              <li v-for="{ finding, domainLabel, citations } in risk.items" :key="finding.id" class="review-conclusion"
-                :data-audit-conclusion="finding.id" :data-audit-rule="finding.ruleIds[0] ?? finding.domain">
-                <div class="review-conclusion-title">
-                  <span class="review-status" :data-status="finding.conclusion === 'defect' || finding.conclusion === 'conflict' ? 'fail' : 'manual'">
-                    {{ auditConclusionLabels[finding.conclusion] }}
-                  </span>
-                  <strong>{{ finding.title }}</strong>
-                  <span class="review-domain-chip">{{ domainLabel }}</span>
-                  <span v-if="finding.change" class="review-change-chip">{{ conclusionChangeLabels[finding.change] }}</span>
-                  <span v-if="finding.conclusion === 'pending'" class="review-blocker-chip">{{ auditBlockerLabels[auditFindingBlocker(finding)] }}</span>
-                  <span v-if="auditAttentionGrade(finding)" class="review-grade-chip" :class="`is-${auditAttentionGrade(finding)}`">
-                    {{ attentionGradeLabels[auditAttentionGrade(finding) as AttentionGrade] }}
-                  </span>
-                  <span v-if="conclusionEffective[finding.id] === 'defect' && finding.conclusion !== 'defect'" class="review-change-chip">人工确认缺陷</span>
-                  <span v-if="finding.carriedOver" class="review-change-chip">历史待复查</span>
-                  <span v-if="finding.quality" class="review-source-chip">语义质量</span>
-                  <span v-for="source in finding.sources.filter(source => source !== '语义质量')" :key="source"
-                    class="review-source-chip">{{ source }}</span>
-                </div>
-                <p>{{ finding.reason }}</p>
-                <details v-if="topologyInventory.length && finding.id === topologyScopeFinding?.id"
-                  class="review-passed-summary review-topology-inventory review-topology-inventory-inline">
-                  <summary>拓扑资产与 R02 对照 · {{ topologyInventory.length }} 项</summary>
-                  <table aria-label="拓扑资产与报告 R02 对照">
-                    <thead>
-                      <tr><th scope="col">设备 / 核验项</th><th scope="col">图中记录</th><th scope="col">R02 正文</th></tr>
-                    </thead>
-                    <tbody>
-                      <tr v-for="row in topologyInventory" :key="row.index">
-                        <th scope="row">
-                          <strong>{{ row.subject }}</strong>
-                          <small>{{ topologyFieldLabels[row.field ?? ''] || '图文对照' }} · {{ topologyInventoryLabels[row.status] }}</small>
-                          <small>{{ row.message }}</small>
-                        </th>
-                        <td v-for="(sources, side) in [row.diagram, row.report]" :key="side">
-                          <span v-if="!sources.length" class="muted">暂无对应引文</span>
-                          <div v-for="(evidence, index) in sources" :key="index" class="review-topology-source">
-                            <span v-if="evidence.quote">{{ evidence.quote }}</span>
-                            <FilingReviewCitation v-if="canLocateConclusionEvidence(evidence)" :evidence="evidence"
-                              :paragraph="citationParagraph(evidence)" :accessible="true"
-                              :active="isSelectedTopologyEvidence(evidence)" :unavailable="!target"
-                              @select="selectTopologyEvidence(evidence)" />
-                          </div>
-                        </td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </details>
-                <p v-if="finding.conflict" class="review-conclusion-conflict">结论冲突：{{ finding.conflict }}</p>
-                <ul v-if="citations.length" class="review-evidence review-conclusion-evidence">
-                  <li v-for="({ evidence, label, reviewRange }, index) in citations" :key="index">
-                    <FilingReviewCitation :evidence="evidence" :paragraph="citationParagraph(evidence)"
-                      :accessible="true" :label="label" :review-range="reviewRange" show-excerpt
-                      :active="selection?.issueId === finding.id && selection?.index === index"
-                      :unavailable="!target"
-                      @select="selectEvidence(finding.ruleIds[0] ?? '', index, evidence, finding.id, reviewRange, true)" />
-                  </li>
-                </ul>
-                <p v-else class="muted">暂无可定位的原件出处。</p>
-                <div v-if="canReviewIssues && jobId && conclusionDrafts[finding.id]" class="review-conclusion-review">
-                  <p v-if="conclusionReviews[finding.id]" class="review-conclusion-review-record">
-                    {{ conclusionReviewSummary(finding.id) }}
+              <span class="muted">{{ risk.count }}</span></h5>
+            <component :is="partition.routine ? 'details' : 'div'" v-for="partition in risk.partitions"
+              :key="String(partition.routine)" :class="{ 'review-routine-pending': partition.routine }"
+              :open="partition.routine ? routinePendingOpen || searchTerms.length > 0 : undefined">
+              <summary v-if="partition.routine" @click.prevent="routinePendingOpen = !routinePendingOpen">
+                常规待核（用章、历史累计） · {{ partition.items.length }} 项
+              </summary>
+              <ol v-if="!partition.routine || routinePendingOpen || searchTerms.length" class="review-conclusion-list">
+                <li v-for="{ finding, domainLabel, citations, topology, summary } in partition.items" :key="finding.id" class="review-conclusion"
+                  :data-audit-conclusion="finding.id" :data-audit-rule="finding.ruleIds[0] ?? finding.domain">
+                  <header class="review-conclusion-title">
+                    <span class="review-status" :data-status="risk.risk">
+                      {{ risk.risk === 'pending' && topology?.rows.some(row => row.status === 'matched')
+                        ? '部分待核' : risk.risk === 'not_applicable' ? risk.label : auditConclusionLabels[risk.risk] }}
+                    </span>
+                    <strong>{{ topology ? '拓扑资产图文核验' : finding.title }}</strong>
+                  </header>
+                  <p v-if="!isTopologyScope(finding) || summary !== finding.reason" class="review-finding-summary">
+                    {{ summary }}
                   </p>
-                  <select :value="conclusionDrafts[finding.id]?.decision ?? 'confirmed'"
-                    aria-label="统一结论复核决定"
-                    @change="updateConclusionDraft(finding.id, { decision: ($event.target as HTMLSelectElement).value as 'confirmed' | 'dismissed' | 'checked' })">
-                    <option value="confirmed">确认缺陷</option>
-                    <option value="dismissed">不采纳</option>
-                    <option value="checked">已核对</option>
-                  </select>
-                  <textarea :value="conclusionDrafts[finding.id]?.remark ?? ''" rows="2" maxlength="2000"
-                    aria-label="统一结论复核备注" placeholder="复核说明，选择结论保存"
-                    @input="updateConclusionDraft(finding.id, { remark: ($event.target as HTMLTextAreaElement).value })" />
-                  <button type="button" class="button neutral small" :disabled="conclusionDrafts[finding.id]?.saving"
-                    @click="saveConclusionReview(finding)">{{ conclusionDrafts[finding.id]?.saving ? '保存中' : '保存复核' }}</button>
-                  <p v-if="conclusionDrafts[finding.id]?.failure" class="form-message error-message" role="alert">
-                    {{ conclusionDrafts[finding.id]?.failure }}
-                  </p>
-                </div>
-              </li>
-            </ol>
+                  <FilingReviewTopologyInventory v-if="isTopologyScope(finding)" :group="topology"
+                    :scope-reason="finding.reason"
+                    :can-locate="canLocateConclusionEvidence" :paragraph="citationParagraph"
+                    :selected="isSelectedTopologyEvidence" :unavailable="!target" @select="selectTopologyEvidence" />
+                  <p v-if="finding.conflict" class="review-conclusion-conflict">结论冲突：{{ finding.conflict }}</p>
+                  <details class="review-finding-detail">
+                    <summary>核对详情</summary>
+                    <p v-if="summary !== finding.reason && !isTopologyScope(finding)">{{ finding.reason }}</p>
+                    <p class="review-conclusion-meta muted">
+                      {{ [domainLabel, finding.change && conclusionChangeLabels[finding.change],
+                        finding.conclusion === 'pending' && auditBlockerLabels[auditFindingBlocker(finding)],
+                        attentionGradeLabels[auditAttentionGrade(finding) as AttentionGrade],
+                        finding.carriedOver && '历史待复查', ...(finding.quality ? ['语义质量'] : []),
+                        ...finding.sources.filter(source => source !== '语义质量')].filter(Boolean).join(' · ') }}
+                    </p>
+                  </details>
+                  <ul v-if="citations.length" class="review-citations review-conclusion-evidence">
+                    <li v-for="({ evidence, label, reviewRange, excerpts }, index) in citations" :key="index">
+                      <FilingReviewCitation :evidence="evidence" :paragraph="citationParagraph(evidence)"
+                        :label="label" :review-range="reviewRange" :excerpts="excerpts" compact
+                        :active="selection?.issueId === finding.id && selection?.index === index"
+                        :unavailable="!target"
+                        @select="selectEvidence(finding.ruleIds[0] ?? '', index, $event, finding.id, reviewRange, true)" />
+                    </li>
+                  </ul>
+                  <div v-if="conclusionReviewPage?.ids.has(finding.id) || conclusionReviews[finding.id]"
+                    class="review-conclusion-review" aria-label="人工复核">
+                    <span class="review-human-status" :data-decision="conclusionReviews[finding.id]?.decision"
+                      :title="conclusionReviewSummary(finding.id)" role="status">
+                      {{ conclusionDrafts[finding.id]?.saving ? '保存中…' :
+                        conclusionReviewLabels[conclusionReviews[finding.id]?.decision ?? 'none'] }}
+                    </span>
+                    <template v-if="canReviewConclusion(finding.id)">
+                      <button type="button" class="text-action review-confirm"
+                        :disabled="conclusionReviewLocked || conclusionDrafts[finding.id]?.saving ||
+                          conclusionDraftOutdated(finding.id)"
+                        @click="saveConclusionReview(finding, 'confirmed')">确认缺陷</button>
+                      <button type="button" class="text-action"
+                        :disabled="conclusionReviewLocked || conclusionDrafts[finding.id]?.saving ||
+                          conclusionDraftOutdated(finding.id)"
+                        @click="saveConclusionReview(finding, finding.conclusion === 'pending' ? 'checked' : 'dismissed')">
+                        {{ finding.conclusion === 'pending' ? '标记已核对' : '不采纳' }}
+                      </button>
+                      <button type="button" class="text-action"
+                        :aria-expanded="conclusionDrafts[finding.id]?.open ?? false"
+                        :disabled="conclusionReviewLocked" @click="toggleConclusionRemark(finding)">备注</button>
+                      <div v-if="conclusionDrafts[finding.id]?.open" class="review-conclusion-remark">
+                        <div v-if="conclusionDraftOutdated(finding.id)" class="review-conclusion-version" role="status">
+                          <p>最新意见：{{ conclusionReviewSummary(finding.id) }}
+                            <template v-if="conclusionReviews[finding.id]?.remark">
+                              · {{ conclusionReviews[finding.id]?.remark }}
+                            </template>
+                          </p>
+                          <button type="button" class="button neutral small" :disabled="conclusionReviewLocked"
+                            @click="useCurrentConclusionVersion(finding)">使用新版本</button>
+                        </div>
+                        <textarea :value="conclusionDrafts[finding.id]?.remark ?? conclusionReviews[finding.id]?.remark ?? ''"
+                          rows="2" maxlength="2000" aria-label="统一结论复核备注"
+                          :disabled="conclusionReviewLocked || conclusionDrafts[finding.id]?.saving"
+                          :placeholder="conclusionReviews[finding.id] || conclusionDrafts[finding.id]?.attempted ?
+                            '复核说明' : '填写说明后选择复核结论保存'"
+                          @input="updateConclusionRemark(finding, ($event.target as HTMLTextAreaElement).value)" />
+                        <button v-if="conclusionReviews[finding.id] || conclusionDrafts[finding.id]?.attempted"
+                          type="button" class="button neutral small"
+                          :disabled="conclusionReviewLocked || conclusionDrafts[finding.id]?.saving ||
+                            conclusionDrafts[finding.id]?.remark === undefined || conclusionDraftOutdated(finding.id)"
+                          @click="saveConclusionReview(finding,
+                            conclusionReviews[finding.id]?.decision ?? conclusionDrafts[finding.id]?.attempted)">保存备注</button>
+                        <button type="button" class="text-action"
+                          :disabled="conclusionReviewLocked || conclusionDrafts[finding.id]?.saving ||
+                            conclusionDraftOutdated(finding.id)"
+                          @click="saveConclusionReview(finding, finding.conclusion === 'pending' ? 'dismissed' : 'checked')">
+                          {{ finding.conclusion === 'pending' ? '不采纳' : '标记已核对' }}
+                        </button>
+                      </div>
+                    </template>
+                    <p v-if="conclusionReviews[finding.id]?.remark && !conclusionDrafts[finding.id]?.open"
+                      class="review-saved-remark" :title="conclusionReviews[finding.id]?.remark">{{ conclusionReviews[finding.id]?.remark }}</p>
+                    <p v-if="conclusionDrafts[finding.id]?.failure" class="form-message error-message" role="alert">
+                      {{ conclusionDrafts[finding.id]?.failure }}
+                    </p>
+                  </div>
+                </li>
+              </ol>
+            </component>
           </section>
           <details v-if="conclusions.passedCount" class="review-passed-summary">
             <summary>已通过汇总 · {{ conclusions.passedCount }} 项（默认收起，点击展开）</summary>
@@ -1515,6 +1838,9 @@ onBeforeUnmount(() => {
 .review-material-update p { margin: 0; }
 .legacy-identity-review { margin-block-end: .65rem; overflow-wrap: anywhere; }
 .legacy-identity-review summary { cursor: pointer; }
+.material-review-update { margin-block: .35rem; font-size: .85rem; }
+.material-review-update summary { cursor: pointer; }
+.material-review-update ul { max-height: 20dvh; overflow: auto; margin-block: .35rem; }
 .review-correction-tools { display: grid; gap: .55rem; margin-block-end: .85rem; }
 .review-workspace { position: relative; display: grid; align-items: start; gap: 1.35rem; }
 .review-comments { min-width: 0; align-self: start; border: 1px solid var(--review-border); border-radius: 14px;
@@ -1571,7 +1897,7 @@ onBeforeUnmount(() => {
 .review-conclusion-counts button[aria-pressed="true"] { border-color: #285bb5; background: #fff; font-weight: 700; box-shadow: 0 1px 3px #17345926; }
 .review-conclusion-counts [data-conclusion="defect"] { color: #9b2437; background: #fff0f0; }
 .review-conclusion-counts [data-conclusion="pending"] { color: #7f5319; background: #fdf3da; }
-.review-conclusion-counts [data-conclusion="attention"] { color: #315b86; background: #eaf2fb; }
+.review-conclusion-counts [data-conclusion="attention"] { color: #9a4516; background: #fff0e5; }
 .review-diff { margin-block: .55rem; padding: .55rem .65rem; border: 1px solid #dbe7f3; border-radius: 8px; background: #fff; }
 .review-diff-heading { display: flex; flex-wrap: wrap; gap: .4rem .8rem; font-size: .82rem; }
 .review-diff-list { display: grid; gap: .25rem; margin: .4rem 0 0; padding: 0; list-style: none; font-size: .8rem; }
@@ -1579,22 +1905,38 @@ onBeforeUnmount(() => {
 .review-conclusion-group { margin-block-start: .65rem; }
 .review-conclusion-group h5 { margin: 0 0 .4rem; font-size: .86rem; color: #315b86; }
 .review-conclusion-list { display: grid; gap: .45rem; margin: 0; padding: 0; list-style: none; }
-.review-conclusion { padding: .6rem .7rem; border: 1px solid #dbe7f3; border-radius: 8px; background: #fff; }
-.review-conclusion-title { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
-.review-conclusion > p { margin: .35rem 0 0; font-size: .87rem; line-height: 1.5; }
-.review-conclusion-conflict { padding: .4rem .5rem; border-left: 3px solid #b42318; border-radius: 4px; color: #7a1d16; background: #fff1ef; }
-.review-conclusion-review { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; margin-block-start: .55rem; padding-block-start: .55rem; border-top: 1px solid #e2eaf3; }
-.review-conclusion-review select { min-height: 2rem; }
-.review-conclusion-review textarea { flex: 1 1 16rem; min-height: 2.5rem; }
-.review-conclusion-review-record { flex-basis: 100%; margin: 0; color: #315b86; font-size: .8rem; }
-.review-conclusion-evidence { margin-block-start: .4rem; }
-.review-source-chip { padding: .1rem .38rem; border-radius: 4px; color: #315b86; background: #edf4fb; font-size: .75rem; }
-.review-change-chip { padding: .1rem .38rem; border-radius: 4px; color: #7f5319; background: #fdf3da; font-size: .75rem; }
-.review-blocker-chip { padding: .1rem .38rem; border-radius: 4px; color: #5b4a1b; background: #f4eedc; font-size: .75rem; }
-.review-grade-chip { padding: .1rem .38rem; border-radius: 4px; font-size: .75rem; }
-.review-grade-chip.is-check { color: #8a3a1b; background: #fdeae2; }
-.review-grade-chip.is-text { color: #5b4a1b; background: #f4eedc; }
-.review-grade-chip.is-hint { color: #47627d; background: #eef4fa; }
+.review-conclusion { min-width: 0; padding: .45rem .6rem; border: 1px solid #dbe7f3; border-radius: 6px; background: #fff; }
+.review-conclusion-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: .28rem .4rem; }
+.review-conclusion > p { margin: .24rem 0 0; font-size: .86rem; line-height: 1.45; overflow-wrap: anywhere; }
+.review-finding-detail { margin-block-start: .25rem; font-size: .78rem; overflow-wrap: anywhere; }
+.review-finding-detail > summary { cursor: pointer; color: #315b86; }
+.review-finding-detail p { margin: .25rem 0; line-height: 1.5; white-space: pre-line; }
+.review-conclusion-conflict { padding: .35rem .5rem; border-inline-start: 3px solid #b42318; color: #7a1d16; background: #fff1ef; }
+.review-conclusion-review {
+  display: flex; flex-wrap: wrap; align-items: center; gap: .15rem .6rem;
+  margin-block-start: .35rem; padding-block-start: .26rem; border-top: 1px solid #e2eaf3; font-size: .78rem;
+}
+.review-conclusion-review > button { min-height: 26px; }
+.review-conclusion-review .review-confirm { color: #9b2437; }
+.review-human-status { color: #526273; font-weight: 600; }
+.review-human-status[data-decision='confirmed'] { color: #9b2437; }
+.review-human-status[data-decision='checked'] { color: #176346; }
+.review-conclusion-remark { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; flex: 1 1 100%; }
+.review-conclusion-version {
+  flex-basis: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .35rem;
+}
+.review-conclusion-version > p { flex: 1 1 12rem; overflow-wrap: anywhere; }
+.review-conclusion-remark textarea { min-width: 0; flex: 1 1 12rem; min-height: 2rem; }
+.review-conclusion-review p { flex-basis: 100%; margin: 0; }
+.review-saved-remark { color: #526273; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.review-conclusion-evidence { gap: .25rem; margin: .35rem 0 0; padding: 0; list-style: none; }
+.review-routine-pending { margin-block-start: .4rem; padding: .35rem .55rem; border: 1px solid #eadbbd; border-radius: 6px; }
+.review-routine-pending > summary { cursor: pointer; color: #7b5118; font-size: .83rem; font-weight: 600; }
+.review-routine-pending > ol { margin-block-start: .35rem; }
 .review-blocker-filters, .review-grade-filters { display: flex; flex-wrap: wrap; gap: .3rem; margin-block: .5rem; }
 .review-grade-filters button { padding: .22rem .5rem; border: 1px solid #e2e8ef; border-radius: 5px; background: #fff; color: #47627d; font-size: .78rem; cursor: pointer; }
 .review-grade-filters button[aria-pressed="true"] { background: #eef4fa; border-color: #9bb9d8; font-weight: 600; }
@@ -1621,9 +1963,9 @@ onBeforeUnmount(() => {
 .review-rule-result { margin-block-start: .65rem; }
 .review-status { display: inline-block; padding: .16rem .45rem; border-radius: 5px;
   font-size: .8rem; background: #edf2f8; }
-.review-status[data-status="fail"] { color: #9b2437; background: #fff0f0; }
-.review-status[data-status="pass"] { color: #176346; background: #eaf7f1; }
-.review-status[data-status="manual"] { color: #7f5319; background: #fdf3da; }
+.review-status[data-status="fail"], .review-status[data-status="pass"] { color: #176346; background: #eaf7f1; }
+.review-status[data-status="manual"], .review-status[data-status="pending"] { color: #7f5319; background: #fdf3da; }
+.review-status[data-status="attention"] { color: #9a4516; background: #fff0e5; }
 .review-input { display: grid; gap: .45rem; padding-block-start: .65rem; border-top: 1px solid #e2eaf3; }
 .review-input label { display: grid; gap: .24rem; min-width: 0; }
 .review-input label span { font-size: .86rem; font-weight: 600; }
@@ -1651,15 +1993,6 @@ onBeforeUnmount(() => {
 @media (max-width: 860px) {
   .material-review { --review-pane-height: 55dvh; }
 }
-.review-topology-inventory table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: .82rem; }
-.review-topology-inventory th, .review-topology-inventory td {
-  padding: .45rem; border-block-start: 1px solid var(--review-border); text-align: start; vertical-align: top;
-  overflow-wrap: anywhere;
-}
-.review-topology-inventory th[scope='row'] { font-weight: normal; }
-.review-topology-inventory small, .review-topology-source > span { display: block; margin-block-end: .2rem; }
-.review-topology-inventory-inline { margin-block: .6rem .8rem; background: #fff; }
-.review-topology-source + .review-topology-source { margin-block-start: .35rem; }
 .review-scope-count { display: inline-flex; gap: .15rem; margin-inline-start: .35rem; font-size: .78rem; }
 .review-scope-count b { font-weight: 700; }
 .review-scope-count .is-defect { color: #a52336; }
@@ -1667,9 +2000,8 @@ onBeforeUnmount(() => {
 .review-risk-mark { display: inline-block; padding: .05rem .4rem; border-radius: 999px; font-size: .8rem; }
 .review-risk-mark.is-defect { color: #8d1f32; background: #fdecef; }
 .review-risk-mark.is-pending { color: #7b5118; background: #fff4dc; }
-.review-risk-mark.is-attention { color: #285b86; background: #eaf3fb; }
+.review-risk-mark.is-attention { color: #9a4516; background: #fff0e5; }
 .review-risk-mark.is-not_applicable { color: #526273; background: #eef1f5; }
-.review-domain-chip { color: #526273; background: #f0f4f8; border-radius: 999px; padding: .05rem .38rem; font-size: .76rem; }
 .review-passed-summary { margin-block-start: .8rem; border: 1px solid #cfe6d9; border-radius: 10px; background: #f7fcf9; }
 .review-passed-summary > summary { padding: .55rem .75rem; cursor: pointer; color: #176346; font-weight: 600; }
 .review-passed-group { padding: .2rem .75rem .55rem; }

@@ -34,9 +34,9 @@ const checkpointLabels: Readonly<Record<string, string>> = {
   form_report_classification_date: '双边定级日期比对',
   form_report_commission_date: '双边投运时序比对',
   report_direct_supervisor: '报告直接负责的主管人员',
-  responsibility_contact_name: '主管人员与备案表联系人比对',
+  responsibility_contact_name: '报告 R05 负责人与表一 06、08、10 姓名核对',
   filing_unit_lead_identity: '备案表单位负责人姓名和职务',
-  filing_unit_lead_responsibility: '备案表单位负责人分管职责',
+  filing_unit_lead_responsibility: '单位负责人分管职责（旧版）',
   filing_network_security_department: '备案表网络安全责任部门',
   filing_data_security_department: '备案表数据安全管理部门',
   filing_network_security_contact: '备案表网络安全联系人',
@@ -66,7 +66,9 @@ const checkpointLabels: Readonly<Record<string, string>> = {
   report_equipment_deployment: '设备部署和位置',
   report_topology_scope: '拓扑图定级范围',
   topology_visual_zones: '拓扑图安全域分区',
-  topology_visual_links: '拓扑图设备连线',
+  topology_visual_links: '拓扑图连线',
+  topology_visual_nodes: '拓扑图节点',
+  topology_visual_containment: '拓扑图包含关系',
   topology_visual_boundary: '拓扑图安全域边界',
   topology_visual_deployment: '拓扑图设备部署',
   topology_asset_identity: '拓扑图与正文设备名称',
@@ -248,6 +250,7 @@ export function auditCheckpointLabel(key?: string, title?: string) {
   const raw = title?.trim() ?? ''
   const label = key && Object.hasOwn(checkpointLabels, key) ? checkpointLabels[key] ?? '审核检查项' : '审核检查项'
   if (/^R\d{2}(?:-\d{2})?$/u.test(raw)) return raw + ' ' + label
+  if (key === 'topology_asset_count' && raw === '拓扑资产数量的核验范围') return '拓扑图与报告 R02 图文核验范围'
   if (raw === '备案材料核验') return label
   if (raw && key && raw.endsWith(key) && !/[\u3400-\u9fff]/u.test(raw)) {
     return [raw.slice(0, -key.length).trim(), label].filter(Boolean).join(' ')

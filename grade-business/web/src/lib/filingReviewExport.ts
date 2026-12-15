@@ -1,3 +1,4 @@
+import { auditScopeLimitations, needsReviewPublication } from './precheckProgress.ts'
 import { auditCheckpointLabel, localizeAuditCheckpointText } from './filingAuditCheckpointLabels.ts'
 import {
   filingAuditScopeLabels, filingIssueDecisionLabels, filingIssueSourceLabels, filingIssueStatusLabels,
@@ -7,7 +8,8 @@ import type {
   FilingAuditCoverage, FilingAuditIssue, FilingAuditQualityFinding, FilingAuditSubcheck, FilingRuleEvidence, FilingRuleReview,
 } from './domain.ts'
 import { filingReviewRuleId, hasPhysicalFilingLocation, issueReviewCitations, sameFilingCitationPosition } from './filingReviewEvidence.ts'
-import type { reviewRows } from './filingReviewEvidence.ts'
+import { filingFindingSummary } from './filingFindingSummary.ts'
+import type { FilingTopologyGroup, reviewRows } from './filingReviewEvidence.ts'
 
 type ExportRow = ReturnType<typeof reviewRows>[number]
 type ExportContext = {
@@ -18,6 +20,7 @@ type ExportContext = {
   legacyReview?: FilingRuleReview
   coverage?: FilingAuditCoverage
   compact?: boolean
+  topology?: FilingTopologyGroup[]
   conclusionReviews?: Record<string, ConclusionReviewExport>
 }
 
@@ -290,12 +293,14 @@ export function buildFilingReviewDownload(rows: readonly ExportRow[], unassigned
   if (unified) {
     const findings = filingAuditConclusions(rows, unassigned, context.coverage, compact).conclusionList
     for (const finding of findings) {
+      const summary = filingFindingSummary(finding, context.topology)
       const review = context.conclusionReviews?.[finding.id]
       const status = finding.conclusion === 'defect' ? '发现明确缺陷' : auditConclusionLabels[finding.conclusion]
       records.push([
         ruleTitle(filingReviewRuleId(finding.ruleIds[0], finding.checkKey)),
         finding.quality ? '语义质量' : finding.conclusion === 'pending' ? '待核事项' : '逐条问题',
-        status, finding.sources.join(' / '), [finding.title, finding.reason, finding.conflict].filter(Boolean).join(' · '),
+        status, finding.sources.join(' / '),
+        [summary === finding.reason ? finding.title : '', summary, finding.conflict].filter(Boolean).join(' · '),
         issueReviewCitations(finding).map(formatCitation).join('\n'),
         review ? conclusionReviewExportLabels[review.decision] : '', review?.remark ?? '',
         review?.reviewer ?? '', review?.reviewedAt ? formatTime(review.reviewedAt) : '',
@@ -328,6 +333,9 @@ export function buildFilingReviewDownload(rows: readonly ExportRow[], unassigned
       finding.severity === 'defect' ? '发现明确缺陷' : '建议关注', 'AI 语义质量',
       finding.message, anchor, '', '', '', '',
     ])
+  }
+  for (const reason of context.coverage?.comprehensive ? auditScopeLimitations(context.coverage) : []) {
+    records.push(['整批审核范围', '范围说明', '未完整核验', '审核记录', reason, '', '', '', '', ''])
   }
   if (context.legacyReview) {
     records.push(['系统信息和单位信息', '历史人工审核', '', '', '', '', ...savedRuleReview(context.legacyReview)])
@@ -766,7 +774,7 @@ function issueCells(title: string, issue: FilingAuditIssue) {
   const position = [...new Set([code && localizeAuditCheckpointText(code), place && localizeAuditCheckpointText(place)].filter(Boolean))].join(' · ')
   const references = issueReviewCitations(issue).map(formatCitation)
   return [
-    title, '逐条问题', filingIssueStatusLabels[issue.status], filingIssueSourceLabels[issue.source], localizeAuditCheckpointText(issue.message),
+    title, '逐条问题', filingIssueStatusLabels[issue.status], filingIssueSourceLabels[issue.source], filingFindingSummary(issue),
     [position, ...references].filter(Boolean).join('\n'),
     review ? filingIssueDecisionLabels[review.decision] : '', review?.remark ?? '',
     review?.reviewer ?? '', review?.reviewedAt ? formatTime(review.reviewedAt) : '',
@@ -1062,7 +1070,7 @@ const conclusionReviewExportLabels = { confirmed: '确认缺陷', dismissed: '�
  */
 export function buildAuditConclusionDownload(
   result: ReturnType<typeof filingAuditConclusions>,
-  context: { title: string; scope: string; revision: number },
+  context: Pick<ExportContext, 'title' | 'scope' | 'revision' | 'coverage' | 'topology'>,
   reviews: Record<string, ConclusionReviewExport> = {},
 ) {
   const columns = ['备案对象', '批注范围', '材料版本', '审核域', '审核项', '结论', '原因', '来源', '原件出处',
@@ -1075,12 +1083,17 @@ export function buildAuditConclusionDownload(
       : review?.decision === 'dismissed' ? '人工不采纳' : review?.decision === 'checked' ? '人工已核对' : rawLabel
     return [
       context.title, context.scope, String(context.revision), finding.domainLabel, finding.title,
-      effectiveLabel, [finding.reason, finding.conflict].filter(Boolean).join('；'), [...new Set(finding.sources)].join(' / '),
+      effectiveLabel, [filingFindingSummary(finding, context.topology), finding.conflict].filter(Boolean).join('；'),
+      [...new Set(finding.sources)].join(' / '),
       issueReviewCitations(finding).map(formatCitation).join('\n'),
       review ? conclusionReviewExportLabels[review.decision] : '',
       review?.remark ?? '', review?.reviewer ?? '', review?.reviewedAt ? formatTime(review.reviewedAt) : '',
     ]
   })
+  for (const reason of context.coverage?.comprehensive ? auditScopeLimitations(context.coverage) : []) {
+    rows.push([context.title, context.scope, String(context.revision), '整批审核范围', '范围说明',
+      '未完整核验', reason, '审核记录', '', '', '', '', ''])
+  }
   rows.push([context.title, context.scope, String(context.revision), '全部', '已通过项',
     '已通过', String(result.passedCount), '原件核验', '', '', '', '', ''])
   const base = [context.title, context.scope].filter(Boolean).join('-').replace(/[<>:"/\\|?*\u0000-\u001f]/gu, '-')
@@ -1144,9 +1157,13 @@ export function buildAuditBenchmarkLabels(list: AuditConclusion[], reviews: Reco
   }
 }
 
-/** 用途 判断当前完整审核结果能否作为未变化材料的条件缓存直接复用。 */
-export function canReuseCompletedAudit(stale: boolean | undefined, coverage: { status?: string; quality?: { status?: string } } | undefined) {
+/**
+ * 用途 判断当前审核结果能否直接复用，旧版未发布的疑点需要重新生成卡片。
+ * 参数 stale 为任务过期标志，coverage 为本批覆盖情况。
+ * 返回值 可直接沿用已有卡片时为真。
+ */
+export function canReuseCompletedAudit(stale: boolean | undefined, coverage?: FilingAuditCoverage) {
   // 覆盖或质量 partial 也可复用，页面必须保留提示；材料过期则不得复用。
-  return !stale && (coverage?.status === 'complete' || coverage?.status === 'partial') &&
+  return !stale && !needsReviewPublication(coverage?.comprehensive) && (coverage?.status === 'complete' || coverage?.status === 'partial') &&
     (coverage.quality?.status === 'complete' || coverage.quality?.status === 'partial')
 }

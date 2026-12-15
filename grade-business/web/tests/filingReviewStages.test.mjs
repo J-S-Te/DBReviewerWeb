@@ -25,3 +25,102 @@ test('采用服务端固定阶段顺序，保留没有图像的跳过原因及�
   job.reviewStages[3] = { ...job.reviewStages[3], status: 'completed', durationMs: 82, imageCount: 3, reason: undefined }
   assert.equal(precheckFlowNodes(job)[3].imageCount, 3)
 })
+
+test('跨章或质量窗口缺失必须显示覆盖不完整，已核有疑点与未执行分开', async () => {
+  const { precheckProgress } = await import('../src/lib/precheckProgress.ts')
+  for (const scope of [{ comprehensive: { status: 'partial' } },
+    { comprehensive: { status: 'complete', limitations: ['缺少双边原句'] } }, { quality: { status: 'partial' } },
+    { quality: { status: 'disabled' } }]) {
+    const result = precheckProgress({ status: 'succeeded', checkSource: 'deepseek', coverage: { status: 'complete', ...scope } })
+    assert.equal(result.complete, false)
+    assert.match(result.message, /覆盖不完整/)
+  }
+  assert.equal(precheckProgress({ status: 'succeeded', coverage: { status: 'complete',
+    comprehensive: { status: 'complete', unresolved: 2 } } }).complete, true)
+})
+
+test('历史批次仅存跨章疑点时提醒再发布，已发布同版批次继续复用', async () => {
+  const { canReuseCompletedAudit } = await import('../src/lib/filingReviewExport.ts')
+  const { auditScopeLimitations } = await import('../src/lib/precheckProgress.ts')
+  const coverage = { status: 'complete', quality: { status: 'complete' },
+    comprehensive: { status: 'complete', items: [{ domain: 'reasoning', key: 'business_grade', status: 'pending' }] } }
+  assert.equal(canReuseCompletedAudit(false, coverage), false)
+  assert.match(auditScopeLimitations(coverage).join(''), /旧批次/u)
+  coverage.comprehensive.published = true
+  assert.equal(canReuseCompletedAudit(false, coverage), true)
+  assert.deepEqual(auditScopeLimitations(coverage), [])
+})
+
+test('部分识图失败区别于全部成功，重试次数不当作图像数', () => {
+  const job = { status: 'succeeded', reviewStages: [{
+    stage: 'deepseek_vision', label: '图像核验', status: 'completed',
+    imageCount: 2, failedImageCount: 1, durationMs: 3560,
+  }] }
+  const [node] = precheckFlowNodes(job)
+  assert.equal(node.status, 'partial')
+  assert.match(node.reason, /3 张.*成功 2.*失败 1/)
+  assert.equal(node.duration, 3560)
+  job.reviewStages[0].imageCount = 0
+  assert.match(precheckFlowNodes(job)[0].reason, /1 张.*成功 0.*失败 1/)
+})
+
+test('一级规则的通过、缺陷、不适用和证据不足互不混计', async () => {
+  const { auditRuleSummary } = await import('../src/lib/precheckProgress.ts')
+  const rules = ['checked', 'issue_found', 'not_applicable', 'insufficient_evidence', 'execution_failed']
+  assert.equal(auditRuleSummary({ ruleExecutions: rules.map(status => ({ status })) }),
+    '5 项规则 · 通过 1 · 发现缺陷 1 · 待核 1 · 未完成 1 · 不适用 1')
+  assert.equal(auditRuleSummary({}), '')
+})
+
+test('跨章统计将未验收引文排除在已核对和存疑之外', async () => {
+  const { auditRelationSummary } = await import('../src/lib/precheckProgress.ts')
+  assert.equal(auditRelationSummary({ relationTotal: 3, relationChecked: 1, relationPending: 1 }),
+    '跨章复核 3 组 · 一致 1 · 存疑 1 · 未完成 1')
+  assert.equal(auditRelationSummary({}), '')
+})
+
+test('有依据的待核与外部待查保持未通过，按终审问题计数，不标为漏审', async () => {
+  const { auditScopeLimitations, auditReviewSummary, precheckProgress } = await import('../src/lib/precheckProgress.ts')
+  const coverage = {
+    status: 'partial', comprehensive: { status: 'complete', published: true, unresolved: 12, reviewed: 86 },
+    gaps: [{ reviewKind: 'external', subcheckKey: 'directory', reason: '待查档案' },
+      { reviewKind: 'material', subcheckKey: 'storage', reason: '主存位置待核' }],
+    conclusions: [{ id: 'a', checkKey: 'storage', conclusion: 'pending' },
+      { id: 'b', checkKey: 'directory', conclusion: 'pending' },
+      { id: 'c', conclusion: 'defect' }, { id: 'd', conclusion: 'attention' }],
+  }
+  const job = { status: 'succeeded', checkSource: 'deepseek', coverage, completedWithGaps: true,
+    recommendation: { action: 'manual_review', incomplete: true, pendingIssueCount: 2 } }
+  assert.deepEqual(auditScopeLimitations(coverage), [])
+  assert.match(precheckProgress(job).message, /执行完成.*待人工复核/)
+  assert.match(auditReviewSummary(coverage), /明确缺陷 1.*建议关注 1.*材料待核 1.*外部待查 1/)
+  coverage.gaps.push({ reviewKind: 'technical', reason: '回执未能验收' })
+  assert.match(precheckProgress(job).message, /覆盖不完整/)
+  assert.match(auditScopeLimitations(coverage).join(''), /回执未能验收/)
+  coverage.gaps.pop()
+  coverage.comprehensive.relationTotal = 2
+  coverage.comprehensive.relationChecked = 1
+  assert.equal(precheckProgress(job).complete, false)
+})
+
+test('技术中断与旧版未知缺口不能按已执行处理', async () => {
+  const { auditScopeLimitations } = await import('../src/lib/precheckProgress.ts')
+  for (const coverage of [
+    { status: 'partial', gaps: [{ kind: 'field_unverified', reason: '未能取证' }] },
+    { status: 'complete', ruleExecutions: [{ status: 'execution_failed' }] },
+    { status: 'partial', gaps: [{ reviewKind: 'material', reason: '待核' }], quality: { status: 'partial' } },
+  ]) assert.ok(auditScopeLimitations(coverage).length)
+})
+
+test('同名检查点按材料范围区分名录、材料和执行缺口', async () => {
+  const { auditReviewSummary, precheckProgress } = await import('../src/lib/precheckProgress.ts')
+  const coverage = {
+    status: 'partial', gaps: [
+      { subcheckKey: 'owner', subcheckScopeKey: 'a', reviewKind: 'external' },
+      { subcheckKey: 'owner', subcheckScopeKey: 'b', reviewKind: 'material' },
+    ],
+    conclusions: ['a', 'b'].map(scopeKey => ({ scopeKey, checkKey: 'owner', conclusion: 'pending' })),
+  }
+  assert.match(auditReviewSummary(coverage), /材料待核 1.*外部待查 1/)
+  assert.equal(precheckProgress({ status: 'succeeded', coverage, gapCodes: ['model_incomplete'] }).complete, false)
+})

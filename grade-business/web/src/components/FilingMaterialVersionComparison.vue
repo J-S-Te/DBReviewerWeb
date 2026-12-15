@@ -11,6 +11,7 @@ type MaterialComparison = {
   fixed: FilingAuditIssue[]
   open: FilingAuditIssue[]
   introduced: FilingAuditIssue[]
+  unverifiedIds?: string[]
   unavailable?: string
 }
 const props = defineProps<{ path: string; jobId: string; attachments: Attachment[] }>()
@@ -19,11 +20,16 @@ const comparison = shallowRef<MaterialComparison>()
 const loading = ref(false)
 const failure = ref('')
 let request: AbortController | undefined
-const groups = computed(() => [
-  { id: 'fixed', label: '已修复', issues: comparison.value?.fixed ?? [], current: false },
-  { id: 'open', label: '仍未修复', issues: comparison.value?.open ?? [], current: true },
-  { id: 'introduced', label: '新增事项', issues: comparison.value?.introduced ?? [], current: true },
-])
+const groups = computed(() => {
+  const unverified = new Set(comparison.value?.unverifiedIds)
+  const open = comparison.value?.open ?? []
+  return [
+    { id: 'fixed', label: '已修复', issues: comparison.value?.fixed ?? [], current: false },
+    { id: 'open', label: '仍未修复', issues: open.filter(item => !unverified.has(item.issueId)), current: true },
+    { id: 'introduced', label: '新增事项', issues: comparison.value?.introduced ?? [], current: true },
+    { id: 'unverified', label: '本次未核验', issues: open.filter(item => unverified.has(item.issueId)), current: false },
+  ]
+})
 
 /**
  * 用途 读取本批与上一个材料版本的正式缺陷差异。

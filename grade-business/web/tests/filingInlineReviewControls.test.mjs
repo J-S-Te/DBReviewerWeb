@@ -78,15 +78,16 @@ test('复核动作直接显示，回车用既有结论保存说明并忽略输�
 
 test('定位引文展示附件名和段落位置，完整原文在提示内，保留选中及权限', async () => {
   const evidence = { attachmentId: 'report', fileName: '定级报告.docx', location: '第 18 段', quote: '本处完整原始引文。' }
-  let selected = 0
-  const root = await mount('FilingReviewCitation', { evidence, paragraph: 'p18', onSelect: () => { selected++ } })
+  const selected = []
+  const root = await mount('FilingReviewCitation', { evidence, paragraph: 'p18', onSelect: ref => { selected.push(ref) } })
   const [chip] = find(root, node => node.tag === 'button')
   assert.equal(find(chip, node => node.props.class === 'citation-label')[0]?.textContent.trim(), '定级报告.docx · 第18段')
   assert.equal(find(chip, node => node.props.class === 'citation-quote')[0]?.textContent, evidence.quote)
   assert.match(chip.props.title, /本处完整原始引文。/u)
   assert.equal(chip.props['data-review-citation'], 'p18')
+  assert.equal(chip.props.disabled, false)
   chip.props.onClick()
-  assert.equal(selected, 1)
+  assert.deepEqual(selected, [evidence])
   const unavailable = await mount('FilingReviewCitation', { evidence, accessible: false })
   const [disabled] = find(unavailable, node => node.tag === 'button')
   assert.equal(disabled.props.disabled, true)

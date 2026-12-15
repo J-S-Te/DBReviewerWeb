@@ -41,9 +41,14 @@ const originalURL = computed(() => attachmentId.value ? attachmentURL(props.path
 const isPDF = computed(() => /\.pdf$/i.test(member.value ?? props.attachment?.fileName ?? ''))
 const evidencePage = computed(() => isPDF.value ? activeTarget.value?.page : undefined)
 const searchedPage = ref<number>()
-const pdfQuote = computed(() => isPDF.value && !activeTarget.value?.pdfBBox && !activeTarget.value?.pdfNormalizedBBox
-  ? activeTarget.value?.quote : undefined)
-let revealedPDF: WordEvidenceTarget | undefined
+const searchesPDFText = computed(() => isPDF.value && !activeTarget.value?.pdfBBox && !activeTarget.value?.pdfNormalizedBBox)
+const pdfQuote = computed(() => {
+  if (!searchesPDFText.value) return
+  const quote = activeTarget.value?.quote?.trim()
+  const snippet = activeTarget.value?.highlightSnippet?.trim()
+  return snippet && (!quote || /…|\.{3}/u.test(quote)) ? snippet : quote
+})
+let revealedPDF: { target: WordEvidenceTarget; precise: boolean } | undefined
 const layoutURL = computed(() => {
   const attachment = props.attachment
   if (!attachment) return ''
@@ -62,7 +67,7 @@ const unlocatedWordCitation = shallowRef<WordLayoutCitation>()
 const targetDocument = computed(() => documents.value.find(document => document.member === member.value))
 const layoutCitation = computed(() => {
   const target = activeTarget.value
-  return target && (target.paragraph || target.quote || target.pictureName || target.wordCell || target.rawWordCell)
+  return target && (target.paragraph || target.quote || target.highlightSnippet || target.pictureName || target.wordCell || target.rawWordCell)
     ? { document: targetDocument.value, paragraph: target.paragraph ?? 0, quote: target.quote,
         pictureName: target.pictureName, wordCell: target.wordCell, rawWordCell: target.rawWordCell,
         highlightSnippet: target.highlightSnippet }
@@ -71,8 +76,11 @@ const layoutCitation = computed(() => {
 const locatedParagraph = computed(() => {
   const target = activeTarget.value
   const document = targetDocument.value
-  return target && (target.paragraph || target.quote) && document
-    ? wordTextCitationParagraph(document, target.paragraph ?? 0, target.quote, true) : undefined
+  if (!target || !document) return
+  const { paragraph, quote, highlightSnippet } = target
+  if (!paragraph && !quote && !highlightSnippet) return
+  return wordTextCitationParagraph(document, paragraph ?? 0, quote || highlightSnippet, true) ??
+    (quote && highlightSnippet ? wordTextCitationParagraph(document, paragraph ?? 0, highlightSnippet, true) : undefined)
 })
 const located = computed(() => locatedParagraph.value !== undefined)
 
@@ -184,23 +192,28 @@ async function revealAnchor() {
 
 /**
  * 用途 仅在当前 PDF 所需页渲染完毕后滚动至对应框或页。
- * 参数 url、renderedPage、anchor 为实际挂载的原件、物理页及高亮元素。
+ * 参数 url 为原件地址，renderedPage 为物理页码，anchor 为原件页或命中的证据框。
  * 返回值 DOM 更新后的滚动和定位连接线刷新任务。
  */
 async function onPDFPageRendered(url: string, renderedPage: number, anchor: Element) {
   const citation = activeTarget.value
-  if (!citation || citation === revealedPDF || url !== layoutURL.value ||
+  const precise = anchor.localName === 'rect'
+  if (!citation || url !== layoutURL.value ||
     renderedPage !== (searchedPage.value ?? evidencePage.value) || renderedPage !== page.value) return
+  if (revealedPDF?.target === citation && (revealedPDF.precise || !precise)) return
   await nextTick()
   if (citation !== activeTarget.value || url !== layoutURL.value || renderedPage !== page.value ||
     renderedPage !== (searchedPage.value ?? evidencePage.value) || !anchor.isConnected) return
-  revealedPDF = citation
+  revealedPDF = { target: citation, precise }
   anchor.scrollIntoView({ behavior: 'smooth', block: 'center', inline: 'nearest' })
   emit('geometry')
 }
 
 watch([() => props.path, attachmentId], () => { layoutMember.value = '' })
-watch(activeTarget, () => { searchedPage.value = undefined })
+watch(activeTarget, () => {
+  searchedPage.value = undefined
+  revealedPDF = undefined
+})
 watch(layoutURL, () => {
   page.value = 1
   pageCount.value = 0
