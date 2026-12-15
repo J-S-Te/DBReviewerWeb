@@ -1,0 +1,587 @@
+{
+  "industryLocal": {
+    "checks": [
+      {
+        "ruleId": "unit_information",
+        "status": "manual",
+        "message": "【待核实】表一 01 单位名称与名录缺少可定位的实填依据\n单位名称缺少可比对字段\n单位名称缺少可定位的实填原文\n备案表统一社会信用代码缺少可定位的实填原文\n未提取到表一 05 行政区划代码\n无法确认备案表隶属关系的勾选状态。",
+        "evidence": [
+          {
+            "attachmentId": "form",
+            "fileName": "合成备案表.docx",
+            "location": "第 3 段",
+            "quote": "☑99其他",
+            "wordAnchor": {
+              "paragraph": 3,
+              "table": 1,
+              "row": 1,
+              "column": 2,
+              "tableIndex": 1,
+              "rawRow": 1,
+              "rawCol": 2
+            },
+            "highlightSnippet": "☑99其他"
+          }
+        ],
+        "industry": {
+          "status": "verified",
+          "code": "99",
+          "label": "其他",
+          "evidence": {
+            "attachmentId": "form",
+            "fileName": "合成备案表.docx",
+            "location": "第 3 段",
+            "quote": "☑99其他",
+            "wordAnchor": {
+              "paragraph": 3,
+              "table": 1,
+              "row": 1,
+              "column": 2,
+              "tableIndex": 1,
+              "rawRow": 1,
+              "rawCol": 2
+            },
+            "highlightSnippet": "☑99其他"
+          },
+          "otherText": "数字档案  整理服务（公益）"
+        }
+      }
+    ],
+    "industryType": "",
+    "coverage": {
+      "status": "partial"
+    },
+    "mode": "local"
+  },
+  "industryModel": {
+    "checks": [
+      {
+        "ruleId": "unit_information",
+        "status": "manual",
+        "message": "【待核实】表一 01 单位名称与名录缺少可定位的实填依据\n该项 AI 审核未完成，需人工复核。",
+        "evidence": [
+          {
+            "attachmentId": "form",
+            "fileName": "合成备案表.docx",
+            "location": "第 3 段",
+            "quote": "☑99其他",
+            "wordAnchor": {
+              "paragraph": 3,
+              "table": 1,
+              "row": 1,
+              "column": 2,
+              "tableIndex": 1,
+              "rawRow": 1,
+              "rawCol": 2
+            },
+            "highlightSnippet": "☑99其他"
+          }
+        ],
+        "industry": {
+          "status": "verified",
+          "code": "99",
+          "label": "其他",
+          "evidence": {
+            "attachmentId": "form",
+            "fileName": "合成备案表.docx",
+            "location": "第 3 段",
+            "quote": "☑99其他",
+            "wordAnchor": {
+              "paragraph": 3,
+              "table": 1,
+              "row": 1,
+              "column": 2,
+              "tableIndex": 1,
+              "rawRow": 1,
+              "rawCol": 2
+            },
+            "highlightSnippet": "☑99其他"
+          },
+          "otherText": "数字档案  整理服务（公益）"
+        }
+      }
+    ],
+    "industryType": "其他",
+    "coverage": {
+      "status": "partial"
+    }
+  },
+  "industryConflict": {
+    "checks": [
+      {
+        "ruleId": "unit_information",
+        "status": "fail",
+        "message": "备案表表一 13 行业类别明确勾选了两项或以上",
+        "evidence": [
+          {
+            "attachmentId": "form",
+            "fileName": "合成备案表.docx",
+            "location": "第 1 段",
+            "quote": "表一 单位基本情况",
+            "wordAnchor": {
+              "paragraph": 1
+            },
+            "highlightSnippet": "表一 单位基本情况"
+          },
+          {
+            "attachmentId": "form",
+            "fileName": "合成备案表.docx",
+            "location": "第 3 段",
+            "quote": "☑022银行",
+            "wordAnchor": {
+              "paragraph": 3,
+              "table": 1,
+              "row": 1,
+              "column": 2,
+              "tableIndex": 1,
+              "rawRow": 1,
+              "rawCol": 2
+            },
+            "highlightSnippet": "☑022银行"
+          },
+          {
+            "attachmentId": "form",
+            "fileName": "合成备案表.docx",
+            "location": "第 3 段",
+            "quote": "☑99其他",
+            "wordAnchor": {
+              "paragraph": 3,
+              "table": 1,
+              "row": 1,
+              "column": 2,
+              "tableIndex": 1,
+              "rawRow": 1,
+              "rawCol": 2
+            },
+            "highlightSnippet": "☑99其他"
+          }
+        ],
+        "industry": {
+          "status": "manual",
+          "otherText": "不送审的实填说明"
+        }
+      }
+    ],
+    "industryType": "",
+    "coverage": {
+      "status": "partial",
+      "ruleExecutions": [
+        {
+          "ruleId": "unit_information",
+          "title": "单位信息",
+          "status": "issue_found"
+        }
+      ]
+    },
+    "issues": [
+      {
+        "publicationKey": "b4c4895d5c6c608faaeeebaa6f42195a7bd612a4d824f65dd468ad2b55f3351f",
+        "issueId": "f7312158edba40cbced073c56fac8c5d5e65acb80adae4fcd3a9ffa3d4d609fd",
+        "ruleId": "unit_information",
+        "field": "filing_industry",
+        "kind": "defect",
+        "status": "confirmed",
+        "message": "备案表表一 13 行业类别明确勾选了两项或以上",
+        "source": "local_rules",
+        "evidence": [
+          {
+            "attachmentId": "form",
+            "fileName": "合成备案表.docx",
+            "location": "第 3 段",
+            "quote": "☑022银行",
+            "wordAnchor": {
+              "paragraph": 3,
+              "table": 1,
+              "row": 1,
+              "column": 2,
+              "tableIndex": 1,
+              "rawRow": 1,
+              "rawCol": 2
+            },
+            "highlightSnippet": "☑022银行"
+          },
+          {
+            "attachmentId": "form",
+            "fileName": "合成备案表.docx",
+            "location": "第 3 段",
+            "quote": "☑99其他",
+            "wordAnchor": {
+              "paragraph": 3,
+              "table": 1,
+              "row": 1,
+              "column": 2,
+              "tableIndex": 1,
+              "rawRow": 1,
+              "rawCol": 2
+            },
+            "highlightSnippet": "☑99其他"
+          }
+        ]
+      }
+    ]
+  },
+  "industryUnavailable": {
+    "checks": [
+      {
+        "ruleId": "unit_information",
+        "status": "manual",
+        "message": "【待核实】表一 01 单位名称与名录缺少可定位的实填依据\n该项 AI 审核未完成，需人工复核。",
+        "evidence": [
+          {
+            "attachmentId": "form",
+            "fileName": "合成备案表.docx",
+            "location": "第 3 段",
+            "quote": "☑022银行",
+            "wordAnchor": {
+              "paragraph": 3,
+              "table": 1,
+              "row": 1,
+              "column": 2,
+              "tableIndex": 1,
+              "rawRow": 1,
+              "rawCol": 2
+            },
+            "highlightSnippet": "☑022银行"
+          }
+        ],
+        "industry": {
+          "status": "verified",
+          "code": "022",
+          "label": "银行",
+          "evidence": {
+            "attachmentId": "form",
+            "fileName": "合成备案表.docx",
+            "location": "第 3 段",
+            "quote": "☑022银行",
+            "wordAnchor": {
+              "paragraph": 3,
+              "table": 1,
+              "row": 1,
+              "column": 2,
+              "tableIndex": 1,
+              "rawRow": 1,
+              "rawCol": 2
+            },
+            "highlightSnippet": "☑022银行"
+          }
+        }
+      }
+    ],
+    "industryType": "",
+    "coverage": {
+      "status": "partial"
+    },
+    "mode": "partial"
+  },
+  "location": {
+    "checks": [
+      {
+        "ruleId": "business_description",
+        "status": "pass",
+        "message": "原结论",
+        "evidence": [
+          {
+            "attachmentId": "report",
+            "fileName": "报告.docx",
+            "location": "第 1 段",
+            "quote": "承载业务为不存在的内容",
+            "wordAnchor": {
+              "paragraph": 1
+            },
+            "verificationStatus": "unverifiable"
+          }
+        ],
+        "issues": [
+          {
+            "issueId": "7977b24328af5bdd9f30e4d3c0121b46a245c61898661497bff46a3d23d8236e",
+            "ruleId": "business_description",
+            "field": "evidence_location",
+            "kind": "pending",
+            "status": "pending",
+            "message": "有引文未在对应原件范围内定位，请人工核对引文出处。",
+            "source": "local_rules",
+            "evidence": [
+              {
+                "attachmentId": "report",
+                "fileName": "报告.docx",
+                "location": "第 1 段",
+                "quote": "承载业务为不存在的内容",
+                "wordAnchor": {
+                  "paragraph": 1
+                },
+                "verificationStatus": "unverifiable"
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "industryType": "",
+    "coverage": {
+      "status": "partial"
+    },
+    "issues": [
+      {
+        "issueId": "7977b24328af5bdd9f30e4d3c0121b46a245c61898661497bff46a3d23d8236e",
+        "ruleId": "business_description",
+        "field": "evidence_location",
+        "kind": "pending",
+        "status": "pending",
+        "message": "有引文未在对应原件范围内定位，请人工核对引文出处。",
+        "source": "local_rules",
+        "evidence": [
+          {
+            "attachmentId": "report",
+            "fileName": "报告.docx",
+            "location": "第 1 段",
+            "quote": "承载业务为不存在的内容",
+            "wordAnchor": {
+              "paragraph": 1
+            },
+            "verificationStatus": "unverifiable"
+          }
+        ]
+      }
+    ]
+  },
+  "withoutLocation": {
+    "checks": [
+      {
+        "ruleId": "business_description",
+        "status": "pass",
+        "message": "原结论",
+        "evidence": [
+          {
+            "attachmentId": "report",
+            "fileName": "报告.docx",
+            "location": "第 1 段",
+            "quote": "承载业务为不存在的内容",
+            "wordAnchor": {
+              "paragraph": 1
+            }
+          }
+        ]
+      }
+    ],
+    "industryType": "",
+    "coverage": {
+      "status": "partial"
+    },
+    "issues": []
+  },
+  "seal": {
+    "checks": [
+      {
+        "ruleId": "seals",
+        "status": "not_applicable",
+        "message": "当前材料为非 PDF 电子稿，实体印章在提交盖章 PDF 扫描件时核验。",
+        "evidence": [
+          {
+            "attachmentId": "word",
+            "fileName": "合成报告.docx",
+            "location": "",
+            "quote": ""
+          }
+        ]
+      }
+    ],
+    "industryType": "",
+    "coverage": {
+      "status": "partial"
+    }
+  },
+  "window": {
+    "checks": [
+      {
+        "ruleId": "business_description",
+        "status": "manual",
+        "message": "【待核实】模型未返回有效条目\n该项 AI 审核未完成，需人工复核。",
+        "evidence": [
+          {
+            "attachmentId": "fixture-filing",
+            "fileName": "合订报告.docx",
+            "scopeId": "classification_report",
+            "location": "第 1 段",
+            "quote": "承载业务：电子档案管理",
+            "wordAnchor": {
+              "paragraph": 1
+            },
+            "highlightSnippet": "电子档案管理"
+          }
+        ]
+      },
+      {
+        "ruleId": "responsible_entity",
+        "status": "fail",
+        "message": "责任主体描述不一致",
+        "evidence": [
+          {
+            "attachmentId": "fixture-filing",
+            "fileName": "合订报告.docx",
+            "scopeId": "classification_report",
+            "location": "第 1 段",
+            "quote": "承载业务：电子档案管理",
+            "wordAnchor": {
+              "paragraph": 1
+            },
+            "highlightSnippet": "电子档案管理"
+          }
+        ]
+      }
+    ],
+    "industryType": "",
+    "coverage": {
+      "status": "partial",
+      "gaps": [
+        {
+          "reviewKind": "technical",
+          "attachmentId": "fixture-filing",
+          "fileName": "合订报告.docx",
+          "scopeId": "classification_report",
+          "location": "第 2 段",
+          "kind": "model_incomplete",
+          "reason": "模型未返回有效条目",
+          "subcheckRuleId": "business_description"
+        },
+        {
+          "reviewKind": "technical",
+          "location": "审核规则",
+          "kind": "model_incomplete",
+          "reason": "部分规则缺少经核验的结论"
+        },
+        {
+          "reviewKind": "technical",
+          "location": "审核规则",
+          "kind": "model_incomplete",
+          "reason": "AI 未完成规则核验：定级对象编号、系统信息、单位信息、定级时间、主管人员、安全保护等级、被测对象资产、承载数据准确性、备案证明"
+        }
+      ]
+    },
+    "mode": "partial"
+  },
+  "required": {
+    "checks": [
+      {
+        "ruleId": "unit_information",
+        "status": "pass",
+        "message": "已核验",
+        "evidence": [
+          {
+            "attachmentId": "fixture-filing",
+            "fileName": "合成备案表.docx",
+            "location": "第 1 段",
+            "quote": "合成单位甲",
+            "wordAnchor": {
+              "paragraph": 1
+            },
+            "highlightSnippet": "合成单位甲"
+          }
+        ],
+        "industry": {
+          "status": "manual"
+        }
+      }
+    ],
+    "industryType": "",
+    "coverage": {
+      "status": "partial",
+      "subchecks": [
+        {
+          "publicationKey": "7e598dd1268f6de443aa0f52292ea6810d5f27644fe153e1ac13ca490d8e3e92",
+          "ruleId": "unit_information",
+          "key": "filing_unit_name",
+          "scopeKey": "0b34ace7705c69d12d8d989e83e297c8e9c4f635e1e3500745beb1a4ab7cf120",
+          "title": "表一 01 单位名称与名录",
+          "status": "checked",
+          "message": "备案表单位名称与本地单位名录一致",
+          "evidence": [
+            {
+              "attachmentId": "fixture-filing",
+              "fileName": "合成备案表.docx",
+              "location": "第 1 段",
+              "quote": "合成单位甲",
+              "wordAnchor": {
+                "paragraph": 1
+              },
+              "highlightSnippet": "合成单位甲"
+            }
+          ],
+          "requiredRead": [
+            "合成备案表.docx\u001f第 1 段"
+          ],
+          "readMode": "local"
+        },
+        {
+          "publicationKey": "6e82e7a5fcd309416b10c266244c96acdb6961bdbc4a68d034c639b9ac614300",
+          "ruleId": "unit_information",
+          "key": "filing_unit_credit_code",
+          "scopeKey": "0b34ace7705c69d12d8d989e83e297c8e9c4f635e1e3500745beb1a4ab7cf120",
+          "title": "表一 02 统一社会信用代码与名录",
+          "status": "insufficient_evidence",
+          "message": "表一 02 统一社会信用代码与名录缺少可定位的实填依据",
+          "readMode": "local"
+        }
+      ]
+    }
+  },
+  "visual": {
+    "checks": [
+      {
+        "ruleId": "assets",
+        "status": "fail",
+        "message": "独立确认的存储问题",
+        "evidence": [
+          {
+            "attachmentId": "fixture-filing",
+            "fileName": "合成报告.docx",
+            "scopeId": "classification_report",
+            "location": "第 11 段 · 内嵌图像 image1.png · assets 图像区域 (0,0 1620×1080)",
+            "quote": "原图中见到核心交换机和出口边界",
+            "kind": "image",
+            "visualRegionId": "image-digest"
+          }
+        ],
+        "topologyStatus": "observed"
+      },
+      {
+        "ruleId": "classification_date",
+        "status": "manual",
+        "message": "已登记的日期待核"
+      }
+    ],
+    "industryType": "",
+    "coverage": {
+      "status": "partial",
+      "gaps": [
+        {
+          "attachmentId": "fixture-filing",
+          "fileName": "合成报告.docx",
+          "location": "第 6 段",
+          "reason": "其他原始缺口"
+        }
+      ]
+    },
+    "visualResolved": true
+  },
+  "modelFailure": {
+    "checks": [
+      {
+        "ruleId": "seals",
+        "status": "manual",
+        "message": "该项 AI 审核未完成，需人工复核。"
+      }
+    ],
+    "industryType": "",
+    "coverage": {
+      "status": "partial",
+      "ruleExecutions": [
+        {
+          "ruleId": "seals",
+          "title": "报告用章",
+          "status": "execution_failed"
+        }
+      ]
+    },
+    "mode": "partial"
+  }
+}

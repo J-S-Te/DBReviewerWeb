@@ -123,6 +123,13 @@ case "$command" in
           esac
         fi
         echo "$phase-app" ;;
+      'exec -T app sh -ec '*)
+        [[ "$*" == *"filing-reviewer-ready"* && "$*" == *"DEEPSEEK_API_KEY"* ]] || exit 17
+        if [[ "$FAIL_GATE" == reviewer_disabled ]]; then
+          [[ "${FILING_REVIEWER_ENABLED}" == false && -z "${REVIEW_SERVICE_TOKEN:-}" ]]
+        fi
+        [[ "$FAIL_GATE" != reviewer_runtime ]] || exit 17
+        touch "${TRACE%/trace}/verified-reviewer" ;;
       'exec -T postgres pg_dump '*) printf 'fixture-database-archive' ;;
       'up '*" app")
         if [[ "$FAIL_GATE" == independent_review ]]; then
@@ -361,6 +368,11 @@ case "$command" in
     esac ;;
   run)
     case "${@: -1}" in
+      filing-reviewer-ready)
+        [[ " $* " == *' --network host '* && " $* " == *' -e REVIEW_SERVICE_TOKEN '* ]]
+        [[ "$*" == *FILING_REVIEWER_ROUTE=* && "$*" != *"$REVIEW_SERVICE_TOKEN"* ]]
+        [[ "$FAIL_GATE" != reviewer_down ]] || exit 17
+        touch "${TRACE%/trace}/preflight-reviewer" ;;
       smoke-config)
         [[ " $* " == *' --network none '* ]]
         echo smoke-config >> "$TRACE"
@@ -444,6 +456,7 @@ export RUNTIME_REVISION=eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
 export PREVIOUS_LEGACY_REF=legacy.example/service:recorded-release
 export RUNTIME_LEGACY_REF=legacy.example/service:running-release
 export UNRELATED_LEGACY_REF=legacy.example/service:unrelated-release
+export REVIEW_SERVICE_TOKEN=fixture-only-012345678901234567890123456789
 export GRADE_SMOKE_BASE_URL=https://test.invalid
 export GRADE_SMOKE_USERNAME=fixture-user
 export GRADE_SMOKE_PASSWORD=fixture-secret
@@ -457,6 +470,9 @@ run_scenario() {
   local scenario=$1 expected deploy_dir="$scratch/$1" status=0 current
   if [[ "$scenario" == previous_reviewer_tag ]]; then
     local -x PREVIOUS_TAG="$repository:filing-reviewer-$PREVIOUS_REVISION-42-1"
+  fi
+  if [[ "$scenario" == reviewer_disabled ]]; then
+    local -x FILING_REVIEWER_ENABLED=false REVIEW_SERVICE_TOKEN=''
   fi
   local expected_runtime='none none none' publishes=false cache_reference=''
   mkdir "$deploy_dir"
@@ -615,7 +631,7 @@ YAML
       expected="$before_public"
       previous_problem='候选平台配置会恢复内置审核服务'
       ;;
-    review_missing)
+    review_missing|reviewer_disabled)
       publishes=true
       expected="$before_public"$'\nmigrate-live\nstart-candidate\nsmoke-public' ;;
     owner_override)
@@ -625,6 +641,13 @@ YAML
     override_changes_image)
       expected=$'smoke-config\nmerge-host-override'
       previous_problem='主机 Compose 覆盖配置改变了候选应用镜像'
+      ;;
+    reviewer_down)
+      expected='smoke-config'
+      previous_problem='独立备案审核服务尚未就绪'
+      ;;
+    reviewer_runtime)
+      expected="$before_public"$'\nmigrate-live\nstart-candidate\nstart-previous'
       ;;
     config) expected='smoke-config' ;;
     previous|cleanup) expected=$before_public ;;
@@ -787,6 +810,14 @@ YAML
     cat "$TRACE" "$deploy_dir/output" >&2
     return 1
   fi
+  if [[ "$publishes" == true ]]; then
+    [[ -f "$deploy_dir/verified-reviewer" ]]
+    if [[ "$scenario" == reviewer_disabled ]]; then
+      [[ ! -f "$deploy_dir/preflight-reviewer" ]]
+    else
+      [[ -f "$deploy_dir/preflight-reviewer" ]]
+    fi
+  fi
   if [[ $(cat "$TRACE") != "$expected" ]] ||
     { [[ "$publishes" == true ]] &&
       [[ $status != 0 || "$current" != "$deploy_dir"/releases/* || "$current" == */previous ||
@@ -805,7 +836,7 @@ YAML
   fi
 }
 
-for scenario in previous_reviewer_tag previous_alias no_previous_app two_previous_apps previous_stopped previous_drift change_after_backup \
+for scenario in reviewer_disabled reviewer_down reviewer_runtime previous_reviewer_tag previous_alias no_previous_app two_previous_apps previous_stopped previous_drift change_after_backup \
   verified_drift verified_drift_alias verified_drift_rollback runtime_changed invalid_runtime_revision missing_current \
   root_owned_release untrusted_release_owner invalid_recorded_reference invalid_recorded_revision \
   previous_mutable_tag previous_public_digest quoted_previous_digest previous_tag_moved previous_public_tag_moved \

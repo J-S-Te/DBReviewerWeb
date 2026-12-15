@@ -17,8 +17,9 @@ REPORT = (
 CORE = ("internal/access/", "internal/privacy/", "internal/httpx/", "internal/app/")
 SHARDS = {"internal/cases": "cases", "cmd/manager": "manager"}
 TIMINGS = json.loads(Path(__file__).with_name("go-test-timings.json").read_text(encoding="utf-8"))
-TOOLS = {"internal/filingaudit", "internal/wordtext", "internal/reportextract",
-         "internal/publications", "internal/cases", "cmd/manager", "internal/reporthistory"}
+REVIEWER = {"internal/precheck", "cmd/manager"}
+TOOLS = REVIEWER | {"internal/wordtext", "internal/reportextract",
+         "internal/publications", "internal/cases", "internal/reporthistory"}
 
 
 def partition(candidates, seconds, total):
@@ -73,6 +74,8 @@ def matrix(selected):
         if group:
             jobs.append(dict(name=f"other-{n}/2", packages=" ".join(group),
                              tools=bool(TOOLS.intersection(group))))
+    for item in jobs:
+        item["reviewer"] = bool(REVIEWER.intersection(item["packages"].split()))
     return jobs
 
 
@@ -138,6 +141,7 @@ if __name__ == "__main__":
         sys.exit(0)
     paths = sys.stdin.buffer.read().decode().rstrip("\0").split("\0")
     result = plan(paths, graph())
+    print("reviewer=" + json.dumps(any(job["reviewer"] for job in result["matrix"])))
     print("go_scope=" + result["go_scope"])
     print("run_web=" + json.dumps(result["web"]))
     print("publish=" + json.dumps(result["publish"]))

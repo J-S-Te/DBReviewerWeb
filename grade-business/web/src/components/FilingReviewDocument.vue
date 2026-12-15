@@ -42,12 +42,8 @@ const isPDF = computed(() => /\.pdf$/i.test(member.value ?? props.attachment?.fi
 const evidencePage = computed(() => isPDF.value ? activeTarget.value?.page : undefined)
 const searchedPage = ref<number>()
 const searchesPDFText = computed(() => isPDF.value && !activeTarget.value?.pdfBBox && !activeTarget.value?.pdfNormalizedBBox)
-const pdfQuote = computed(() => {
-  if (!searchesPDFText.value) return
-  const quote = activeTarget.value?.quote?.trim()
-  const snippet = activeTarget.value?.highlightSnippet?.trim()
-  return snippet && (!quote || /…|\.{3}/u.test(quote)) ? snippet : quote
-})
+const pdfQuote = computed(() => searchesPDFText.value ? activeTarget.value?.quote : undefined)
+const pdfSnippet = computed(() => searchesPDFText.value ? activeTarget.value?.highlightSnippet : undefined)
 let revealedPDF: { target: WordEvidenceTarget; precise: boolean } | undefined
 const layoutURL = computed(() => {
   const attachment = props.attachment
@@ -192,13 +188,12 @@ async function revealAnchor() {
 
 /**
  * 用途 仅在当前 PDF 所需页渲染完毕后滚动至对应框或页。
- * 参数 url 为原件地址，renderedPage 为物理页码，anchor 为原件页或命中的证据框。
+ * 参数 url、renderedPage、anchor 为已挂载的原件、页码和定位元素，key 为本次渲染的引用，precise 标记证据框。
  * 返回值 DOM 更新后的滚动和定位连接线刷新任务。
  */
-async function onPDFPageRendered(url: string, renderedPage: number, anchor: Element) {
+async function onPDFPageRendered(url: string, renderedPage: number, anchor: Element, key?: object, precise = false) {
   const citation = activeTarget.value
-  const precise = anchor.localName === 'rect'
-  if (!citation || url !== layoutURL.value ||
+  if (!citation || key !== citation || url !== layoutURL.value ||
     renderedPage !== (searchedPage.value ?? evidencePage.value) || renderedPage !== page.value) return
   if (revealedPDF?.target === citation && (revealedPDF.precise || !precise)) return
   await nextTick()
@@ -210,10 +205,7 @@ async function onPDFPageRendered(url: string, renderedPage: number, anchor: Elem
 }
 
 watch([() => props.path, attachmentId], () => { layoutMember.value = '' })
-watch(activeTarget, () => {
-  searchedPage.value = undefined
-  revealedPDF = undefined
-})
+watch(activeTarget, () => { searchedPage.value = undefined })
 watch(layoutURL, () => {
   page.value = 1
   pageCount.value = 0
@@ -286,7 +278,7 @@ onBeforeUnmount(() => {
         <PdfPageCanvasViewer :key="layoutURL" :url="layoutURL" :page="page" :zoom="0" :rotation="0"
           :highlight="evidencePage === page ? activeTarget?.pdfBBox : undefined"
           :normalized-highlight="evidencePage === page ? activeTarget?.pdfNormalizedBBox : undefined"
-          :citation-key="activeTarget" :quote="pdfQuote" :quote-page="evidencePage"
+          :citation-key="activeTarget" :quote="pdfQuote" :quote-snippet="pdfSnippet" :quote-page="evidencePage"
           @quote-located="searchedPage = $event" @page-rendered="onPDFPageRendered"
           @update:page="page = $event" @update:total="pageCount = $event" @failed="layoutFailure = true" />
       </template>

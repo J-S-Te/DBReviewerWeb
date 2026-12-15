@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"grade-business/internal/filingaudit"
+	"grade-business/internal/filingcontract"
 )
 
 // TestRequiredFieldCoverageReadback 用途 验证缺栏位的模型批次保存独立字段状态，刷新后仍可复查。
@@ -14,36 +14,17 @@ func TestRequiredFieldCoverageReadback(t *testing.T) {
 	pool := isolatedPool(t)
 	var filing string
 	err := pool.QueryRow(t.Context(), `INSERT INTO business_cases
-		(kind,number,system_name,organization_name,assessment_org,level)
-		VALUES('filing','FIELD-COVERAGE-01','测试系统','合成单位甲','测试机构','2') RETURNING id::text`).Scan(&filing)
+		(kind,number,system_name,organization_name,assessment_org,level,material_revision)
+		VALUES('filing','FIELD-COVERAGE-01','测试系统','合成单位甲','测试机构' ,'2',1) RETURNING id::text`).Scan(&filing)
 	if err != nil {
 		t.Fatal(err)
 	}
-	doc := filingaudit.Document{AttachmentID: filing, Kind: "filing_form", FileName: "合成备案表.docx",
-		Lines: []filingaudit.Line{
-			{Location: "第 1 段", Text: "单位名称：合成单位甲"},
-		}}
-	unit := filingaudit.Unit{Name: "合成单位甲", Code: "91330000000000000A"}
-	report := filingaudit.Document{AttachmentID: filing, Kind: "classification_report",
-		ScopeID: "classification_report", FileName: "合成定级报告.docx",
-		Lines: []filingaudit.Line{{Location: "第 1 段", Text: "合成定级报告"}}}
-	materials := []Material{
-		{ID: doc.AttachmentID, Kind: doc.Kind, FileName: doc.FileName},
-		{ID: report.AttachmentID, Kind: report.Kind, FileName: report.FileName},
-	}
-	service := New(pool, func(context.Context, string) (Snapshot, error) {
-		return Snapshot{Revision: 1, Materials: materials}, nil
-	}, func(context.Context, string, []Material) ([]filingaudit.Document, filingaudit.Unit, error) {
-		return []filingaudit.Document{doc, report}, unit, nil
+	service := New(pool, func(ctx context.Context, id string) (Snapshot, error) {
+		snapshot, err := testSnapshot(ctx, id)
+		snapshot.Materials = append(snapshot.Materials, Material{ID: "report", Kind: "classification_report", FileName: "合成定级报告.docx"})
+		return snapshot, err
 	})
-	service.WithUnitSource(func(context.Context, string) (filingaudit.Unit, error) { return unit, nil })
-	var checks []filingaudit.Result
-	for _, rule := range filingaudit.Rules() {
-		checks = append(checks, filingaudit.Result{RuleID: rule.ID, Status: "pass", Message: "已核验",
-			Evidence: []filingaudit.Evidence{{AttachmentID: filing, FileName: doc.FileName,
-				Location: "第 1 段", Quote: "合成单位甲"}}})
-	}
-	service.WithAssessor(&passingReview{checks: checks})
+	replayReview(t, service, "required", filing)
 	started, err := startAuthorized(t, service, filing)
 	if err != nil {
 		t.Fatal(err)
@@ -63,7 +44,7 @@ func TestRequiredFieldCoverageReadback(t *testing.T) {
 // 返回值 无。已核字段和缺栏未分别发布时失败。
 func assertRequiredFieldReceipts(t *testing.T, job Job) {
 	t.Helper()
-	receipts := make(map[string]filingaudit.AuditSubcheck)
+	receipts := make(map[string]filingcontract.AuditSubcheck)
 	for _, item := range job.Coverage.Subchecks {
 		receipts[item.Key] = item
 	}

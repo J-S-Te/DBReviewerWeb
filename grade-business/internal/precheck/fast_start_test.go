@@ -2,19 +2,20 @@ package precheck
 
 import (
 	"context"
+	"io"
+	"net/http"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"grade-business/internal/filingaudit"
 	"grade-business/internal/jobqueue"
 )
 
-// TestUploadedFilingPreparesBeforeAuditAndSharesClaim 用途 验证上传后提前预提取，审核等待已有租约。
+// TestUploadedFilingPreparesBeforeAuditAndSharesClaim 用途 验证上传唤醒预热，独占预热不阻塞正式审核。
 // 参数 t 为使用隔离数据库的测试上下文。
-// 返回值 无；出现重复原件读取、抢跑或特征发布后迟迟未领取时失败。
+// 返回值 无；同版重复预热、擅自外发或正式审核被预热阻塞时失败。
 func TestUploadedFilingPreparesBeforeAuditAndSharesClaim(t *testing.T) {
 	ctx := t.Context()
 	pool := isolatedPool(t)
@@ -26,23 +27,46 @@ func TestUploadedFilingPreparesBeforeAuditAndSharesClaim(t *testing.T) {
 	}
 	material := Material{ID: "fixture", Kind: "filing_form", FileName: "备案表.docx", Digest: strings.Repeat("a", 64)}
 	snapshot := Snapshot{Revision: 1, Materials: []Material{material}}
+
+	s := New(pool, func(context.Context, string) (Snapshot, error) { return snapshot, nil })
 	var calls atomic.Int32
-	started, release := make(chan struct{}, 1), make(chan struct{})
-	s := New(pool, func(context.Context, string) (Snapshot, error) { return snapshot, nil },
-		func(ctx context.Context, _ string, _ []Material) ([]filingaudit.Document, filingaudit.Unit, error) {
-			calls.Add(1)
-			started <- struct{}{}
-			select {
-			case <-release:
-				return []filingaudit.Document{{AttachmentID: material.ID, Kind: material.Kind,
-					Lines: []filingaudit.Line{{Location: "第 1 段", Text: "样例系统"}}}}, filingaudit.Unit{}, nil
-			case <-ctx.Done():
-				return nil, filingaudit.Unit{}, ctx.Err()
+	started, audited, release := make(chan struct{}, 1), make(chan struct{}, 1), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	serveTestReviewer(t, s, func(w http.ResponseWriter, r *http.Request, m reviewerManifest) {
+		if len(m.Attachments) != 1 || m.Attachments[0].ID != material.ID || m.AuthorizeImages || m.AuthorizeText {
+			t.Error("预热与未授权主审均只能传本批原件，不可调用模型")
+		}
+		switch r.URL.Path {
+		case "/v1/prepare":
+			if m.Unit != nil || m.Directory != nil || m.ResumeKey != "" || m.VisualRecheck != nil || r.FormValue("previous") != "" {
+				t.Error("预热不得携带名录、历史或补审目标")
 			}
-		})
-	s.UsePreparedContent()
+			if calls.Add(1) == 1 {
+				started <- struct{}{}
+				select {
+				case <-release:
+				case <-r.Context().Done():
+					return
+				}
+			}
+			io.WriteString(w, `{"prepared":true}`)
+		case "/v1/audits":
+			audited <- struct{}{}
+			writeTestResult(w, m, reviewerReply{})
+		default:
+			t.Error("收到意外的审核请求")
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
 	if _, err := pool.Exec(ctx, "UPDATE business_cases SET material_revision=1 WHERE id=$1", filing); err != nil {
 		t.Fatal(err)
+	}
+	for range 5 {
+		s.NotifyPreparation()
+	}
+	if len(s.preparationWake) != preparationWorkers {
+		t.Fatal("上传通知应合并唤醒所有预热工人")
 	}
 	workers, stop := context.WithCancel(ctx)
 	defer stop()
@@ -51,28 +75,37 @@ func TestUploadedFilingPreparesBeforeAuditAndSharesClaim(t *testing.T) {
 	select {
 	case <-started:
 	case err := <-done:
-		t.Fatalf("上传后尚未点击审核，也应领取预热，实际返回 %v", err)
+		t.Fatalf("未点击审核也应领取预热，实际返回 %v", err)
 	case <-time.After(time.Second):
 		t.Fatal("上传后的预热未启动")
 	}
 	job, err := s.Start(ctx, filing)
-	if err != nil || job.Status != "queued" || !job.PreparingMaterials || job.QueueReason != "preprocessing" || job.QueueAhead != nil {
-		t.Fatalf("应等待同版特征，实际 %+v，错误 %v", job, err)
+	if err != nil || job.Status != "queued" || job.PreparingMaterials || job.QueueReason != "capacity" ||
+		job.QueueAhead == nil || *job.QueueAhead != 0 {
+		t.Fatalf("预热不应阻塞主审排队，状态=%s，原因=%s，错误=%v", job.Status, job.QueueReason, err)
 	}
 	competing, cancelCompeting := context.WithTimeout(ctx, 150*time.Millisecond)
 	defer cancelCompeting()
 	if err := s.prepareOnce(competing); err != nil || calls.Load() != 1 {
-		t.Fatalf("正在预热的相同摘要不得重复提取，实际 %d 次，错误 %v", calls.Load(), err)
+		t.Fatalf("同版预热应由一个工人领取，实际 %d 次，错误 %v", calls.Load(), err)
 	}
 	loopDone := make(chan struct{})
+	ready := time.Now()
 	go func() { s.Run(workers); close(loopDone) }()
 	defer func() { stop(); <-loopDone }()
-	ready := time.Now()
-	close(release)
+	waitForFastClaim(t, s, filing, job.ID, ready, 200*time.Millisecond)
+	select {
+	case <-audited:
+	case <-time.After(time.Second):
+		t.Fatal("审核接口必须能在预热尚未完成时调用")
+	}
+	unblock()
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	waitForFastClaim(t, s, filing, job.ID, ready, 200*time.Millisecond)
+	if err := s.prepareOnce(ctx); err != nil || calls.Load() != 1 {
+		t.Fatalf("同版预热完成后不应循环领取，实际 %d 次，错误 %v", calls.Load(), err)
+	}
 }
 
 // waitForFastClaim 用途 以数据库记录验证抢锁启动时间，不用结果完成时间代替。

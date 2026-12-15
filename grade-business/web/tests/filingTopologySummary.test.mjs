@@ -53,6 +53,8 @@ test('逐项先看双侧差异，再核归属、端点及同框，互通不能�
   assert.match(issues[1], /甲→乙.*同框.*直连/u)
   assert.match(issues[2], /一区 包含 丙.*丙与甲互通.*归属/u)
   assert.match(issues[3], /乙—丁（框）.*连接范围/u)
+  assert.doesNotMatch(issues.join(''), /请核|请对照/u)
+  assert.match(issues[2], /无法确认归属关系/u)
   assert.doesNotMatch(issues.slice(1).join(''), /差异|矛盾|不一致|已确认成员/u)
   assert.match(html, /数量缺证/u)
   assert.match(html, /<details[^>]*>.*其余.*1 项/su)

@@ -22,6 +22,7 @@ printf -v command 'bash -s -- %q %q %q %q %q %q' "$action" "$DEPLOY_PATH" "$PLAT
   printf 'probe=%q\n' "$(base64 <github-test.sh | tr -d '\n')"
   printf 'smoke=%q\n' "$(cat filing-smoke.py)"
   printf 'export REVIEW_SERVICE_TOKEN=%q\n' "$REVIEW_SERVICE_TOKEN"
+  printf 'export REVIEW_AUDIT_CALL_CONTENT=%q\n' "${REVIEW_AUDIT_CALL_CONTENT:-false}"
   if [[ "$action" == stage ]]; then
     for key in DEEPSEEK_API_KEY DEEPSEEK_VISION_MODEL DEEPSEEK_BASE_URL; do
       printf 'export %s=%q\n' "$key" "${!key:-}"

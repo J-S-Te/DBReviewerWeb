@@ -2,50 +2,17 @@ package precheck
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
 
-	"grade-business/internal/filingaudit"
+	"github.com/jackc/pgx/v5"
+
+	"grade-business/internal/filingcontract"
 )
-
-type summaryRestartProbe struct {
-	checkpointAssessorProbe
-	entered chan struct{}
-	prior   time.Duration
-	calls   int
-}
-
-// AssessWithCheckpoints 用途 模拟首个规则完成后关停及重启续审。
-// 参数 ctx、progress、store 是本轮执行上下文、进度回调和真实检查点。
-// 返回值 恢复的结论、模拟关停原因或持久化错误。
-func (model *summaryRestartProbe) AssessWithCheckpoints(ctx context.Context,
-	_ []filingaudit.Document, _ filingaudit.Unit, progress filingaudit.BatchProgress,
-	store filingaudit.ReviewCheckpoints,
-) (filingaudit.BatchResult, error) {
-	model.prior = store.(*aiExecution).summaryElapsed
-	const ruleID = "object_number"
-	key := strings.Repeat("b", 64)
-	result, hit, err := store.Load(ctx, key)
-	if err != nil {
-		return result, err
-	}
-	if err := progress(filingaudit.SummarizingReview, nil, 0); err != nil {
-		return result, err
-	}
-	if hit {
-		return result, nil
-	}
-	model.calls++
-	result.Checks = []filingaudit.Result{{RuleID: ruleID, Status: "manual", Message: "已保留编号核验"}}
-	if err := store.Save(ctx, key, result); err != nil {
-		return result, err
-	}
-	close(model.entered)
-	<-ctx.Done()
-	return result, ctx.Err()
-}
 
 // TestWorkerShutdownResumesSummaryCheckpoint 用途 验证关停后保留同一任务、终审耗时及核验记录。
 // 参数 t 提供隔离 PostgreSQL 与模拟终审。
@@ -54,18 +21,34 @@ func TestWorkerShutdownResumesSummaryCheckpoint(t *testing.T) {
 	pool := isolatedPool(t)
 	var filing string
 	if err := pool.QueryRow(t.Context(), `INSERT INTO business_cases
-		(kind,number,system_name,organization_name,assessment_org,level)
-		VALUES ('filing','AI-RESTART','测试系统','测试单位','测试机构','2')
+		(kind,number,system_name,organization_name,assessment_org,level,material_revision)
+		VALUES ('filing','AI-RESTART','测试系统','测试单位','测试机构','2',1)
 		RETURNING id::text`).Scan(&filing); err != nil {
 		t.Fatal(err)
 	}
-	source := func(context.Context, string) (Snapshot, error) { return Snapshot{Revision: 1}, nil }
-	content := func(context.Context, string, []Material) ([]filingaudit.Document, filingaudit.Unit, error) {
-		return []filingaudit.Document{{Kind: "filing_form"}}, filingaudit.Unit{}, nil
+	source := func(context.Context, string) (Snapshot, error) {
+		return Snapshot{Revision: 1, Materials: []Material{{
+			ID: "form", Kind: "filing_form", FileName: "样例.docx", Digest: strings.Repeat("c", 64),
+		}}}, nil
 	}
-	first := New(pool, source, content)
-	probe := &summaryRestartProbe{entered: make(chan struct{})}
-	first.WithAssessor(probe)
+	first := New(pool, source)
+	entered := make(chan string, 1)
+	serveTestReviewer(t, first, func(w http.ResponseWriter, r *http.Request, in reviewerManifest) {
+		if err := json.NewEncoder(w).Encode(reviewerEvent{
+			Version: 1, Type: "progress", Stage: filingcontract.SummarizingReview, Total: 1,
+		}); err != nil {
+			t.Error(err)
+			return
+		}
+		w.(http.Flusher).Flush()
+		entered <- in.ResumeKey
+		select {
+		case <-r.Context().Done():
+		case <-time.After(8 * time.Second):
+			t.Error("平台关停后连接没有取消")
+		}
+	})
+	var key string
 	job, err := startAuthorized(t, first, filing)
 	if err != nil {
 		t.Fatal(err)
@@ -75,7 +58,10 @@ func TestWorkerShutdownResumesSummaryCheckpoint(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- first.runOne(ctx, filing) }()
 	select {
-	case <-probe.entered:
+	case key = <-entered:
+		if key == "" {
+			t.Fatal("审核未绑定同案标识")
+		}
 	case err := <-done:
 		t.Fatal("任务没有进入终审：", err)
 	case <-time.After(4 * time.Second):
@@ -92,14 +78,18 @@ func TestWorkerShutdownResumesSummaryCheckpoint(t *testing.T) {
 		t.Fatal("关停后的预审执行未退出")
 	}
 	waiting, err := first.Get(t.Context(), filing, job.ID)
-	prior := waiting.StageDurationsMS[filingaudit.SummarizingReview]
+	prior := waiting.StageDurationsMS[filingcontract.SummarizingReview]
 	if err != nil || waiting.Status != "running" || waiting.Fallback == "" || prior < observed {
 		t.Fatalf("关停应在同一批次留下终审耗时并立即可领取：%+v，%v", waiting, err)
 	}
 
-	second := New(pool, source, content)
-	recovered := &summaryRestartProbe{entered: make(chan struct{})}
-	second.WithAssessor(recovered)
+	second := New(pool, source)
+	serveTestReviewer(t, second, func(w http.ResponseWriter, _ *http.Request, in reviewerManifest) {
+		if in.ResumeKey != key || !in.AuthorizeText {
+			t.Error("交接后未携带原续审标识及授权")
+		}
+		writeTestResult(w, in, reviewerReply{})
+	})
 	if _, err := second.startWithAuthorization(t.Context(), filing, true, "test-actor"); !errors.Is(err, errPrecheckInProgress) {
 		t.Fatalf("等待续审时须保留普通预审批次：%v", err)
 	}
@@ -112,11 +102,10 @@ func TestWorkerShutdownResumesSummaryCheckpoint(t *testing.T) {
 		job.ID).Scan(&attempts); scanErr != nil {
 		t.Fatal(scanErr)
 	}
-	if err != nil || result.Status != "succeeded" || recovered.calls != 0 || attempts != 1 ||
-		recovered.prior != time.Duration(prior)*time.Millisecond ||
-		result.StageDurationsMS[filingaudit.SummarizingReview] < prior {
-		t.Fatalf("续审应复用检查点和累计计时：状态 %s，重做 %d，尝试 %d，原耗时 %s / %dms，%v",
-			result.Status, recovered.calls, attempts, recovered.prior, prior, err)
+	if err != nil || result.Status != "succeeded" || attempts != 1 ||
+		result.StageDurationsMS[filingcontract.SummarizingReview] < prior {
+		t.Fatalf("续审应复用同一批次和累计计时：状态 %s，尝试 %d，原耗时 %dms，%v",
+			result.Status, attempts, prior, err)
 	}
 }
 
@@ -134,8 +123,9 @@ func waitForSummaryObservation(t *testing.T, service *Service, job string) int64
 		err := service.pool.QueryRow(ctx, `SELECT
 			(extract(epoch FROM (progress_observed_at-progress_started_at))*1000)::bigint
 			FROM filing_prechecks WHERE id=$1 AND progress_stage=$2`,
-			job, filingaudit.SummarizingReview).Scan(&elapsed)
-		if err != nil {
+			job, filingcontract.SummarizingReview).Scan(&elapsed)
+		// 响应流已送出进度时，平台可能尚未提交阶段切换。
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			t.Fatal(err)
 		}
 		if elapsed > 0 {
@@ -157,8 +147,8 @@ func TestExpiredWorkerKeepsObservedSummaryDuration(t *testing.T) {
 	const filing = "00000000-0000-4000-8000-100000000091"
 	service := New(pool, func(context.Context, string) (Snapshot, error) {
 		return Snapshot{Revision: 1}, nil
-	}, nil)
-	const stage = filingaudit.SummarizingReview
+	})
+	const stage = filingcontract.SummarizingReview
 	for _, attempt := range []int{1, maxPrecheckAttempts} {
 		job, err := startAuthorized(t, service, filing)
 		if err != nil {

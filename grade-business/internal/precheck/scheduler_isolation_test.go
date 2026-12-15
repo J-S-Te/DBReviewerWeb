@@ -6,39 +6,47 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"sync/atomic"
 	"testing"
 	"time"
 
-	"grade-business/internal/filingaudit"
+	"grade-business/internal/filingcontract"
 )
 
 type schedulingModel struct {
-	assessmentStub
+	t       *testing.T
 	block   map[string]bool
 	started chan string
 	stopped chan string
 }
 
-// Timeout 用途 让阻塞批次在观测窗口内继续占用各自的执行名额。
-// 参数 无。
-// 返回值 大于测试观测时间的审核超时。
-func (m *schedulingModel) Timeout() time.Duration { return 10 * time.Second }
-
-// Assess 用途 模拟慢批次与可完成的批次，观察归属和取消传播。
-// 参数 ctx、docs、unit 为模型上下文、仅属于当前备案的材料及其单位。
-// 返回值 当前输入的标识，或该批次的取消错误。
-func (m *schedulingModel) Assess(ctx context.Context, docs []filingaudit.Document,
-	_ filingaudit.Unit,
-) ([]filingaudit.Result, error) {
-	id := docs[0].FileName
+// respond 用途 模拟慢批次与可完成批次，观察原件归属和取消传播。
+// 参数 w、r 为本机 HTTP 连接和请求，manifest 为本次审核附件及授权清单。
+// 返回值 无，阻塞项只能随本批请求取消而退出。
+func (m *schedulingModel) respond(w http.ResponseWriter, r *http.Request, manifest reviewerManifest) {
+	if !manifest.AuthorizeText || len(manifest.Attachments) != 1 {
+		w.WriteHeader(400)
+		return
+	}
+	id := manifest.Attachments[0].ID
+	// 与实际服务一致，进入长时间处理前先将第一条阶段回执刷新给平台。
+	if err := json.NewEncoder(w).Encode(reviewerEvent{Version: 1, Type: "progress", Stage: "materials", Total: 1}); err != nil {
+		m.t.Error(err)
+		return
+	}
+	w.(http.Flusher).Flush()
 	m.started <- id
 	if m.block[id] {
-		<-ctx.Done()
-		m.stopped <- id
-		return nil, ctx.Err()
+		select {
+		case <-r.Context().Done():
+			m.stopped <- id
+		case <-time.After(5 * time.Second):
+			m.t.Error("慢审核未收到连接取消")
+		}
+		return
 	}
-	return []filingaudit.Result{{RuleID: "object_number", Message: id}}, nil
+	out := reviewerReply{}
+	out.Checks = []filingcontract.Result{{RuleID: "object_number", Status: "manual", Message: id}}
+	writeTestResult(w, manifest, out)
 }
 
 // TestPrecheckBlockedFilingsDoNotHoldOtherJobs 用途 验证两个长任务占用旧并发上限后其他备案仍可完成。
@@ -51,7 +59,7 @@ func TestPrecheckBlockedFilingsDoNotHoldOtherJobs(t *testing.T) {
 	model := &schedulingModel{
 		block: map[string]bool{first: true, second: true}, started: make(chan string, 8), stopped: make(chan string, 8),
 	}
-	service, _ := schedulerFixture(t, model)
+	service := schedulerFixture(t, model, first, second, other)
 	job1, job2 := startSchedulerJob(t, service, first), startSchedulerJob(t, service, second)
 	for range 2 {
 		select {
@@ -75,7 +83,7 @@ func TestPrecheckCancelStopsOnlyOneFiling(t *testing.T) {
 	model := &schedulingModel{
 		block: map[string]bool{first: true, other: true}, started: make(chan string, 8), stopped: make(chan string, 8),
 	}
-	service, revision := schedulerFixture(t, model)
+	service := schedulerFixture(t, model, first, other)
 	job := startSchedulerJob(t, service, first)
 	otherJob := startSchedulerJob(t, service, other)
 	for range 2 {
@@ -88,7 +96,9 @@ func TestPrecheckCancelStopsOnlyOneFiling(t *testing.T) {
 	mux := http.NewServeMux()
 	service.Register(mux)
 	cancelSchedulerJob(t, mux, other, job.ID, http.StatusNotFound)
-	revision.Store(2)
+	if _, err := service.pool.Exec(t.Context(), "UPDATE business_cases SET material_revision=2 WHERE id=$1", first); err != nil {
+		t.Fatal(err)
+	}
 	waiting := startSchedulerJob(t, service, first)
 	waitSchedulerStatus(t, service, first, waiting.ID, "queued")
 	cancelSchedulerJob(t, mux, first, waiting.ID, http.StatusOK)
@@ -147,24 +157,32 @@ func TestPrecheckCancellationUsesFilingLock(t *testing.T) {
 	}
 }
 
-// schedulerFixture 用途 启动两个服务循环验证跨进程等价的数据库领取协调。
-// 参数 t 为测试生命周期，model 为可观察的合成审核器。
-// 返回值 提供请求的实例及可改变的材料版本。
-func schedulerFixture(t *testing.T, model Assessor) (*Service, *atomic.Int64) {
+// schedulerFixture 用途 启用独立的平台请求与后台领取实例验证跨进程等价的队列协调。
+// 参数 t 为测试生命周期，model 模拟可观察的审核端，filings 为独立备案标识。
+// 返回值 受理请求的平台实例，业务库材料换版仅影响对应备案。
+func schedulerFixture(t *testing.T, model *schedulingModel, filings ...string) *Service {
 	t.Helper()
+	model.t = t
 	pool := isolatedPool(t)
-	revision := new(atomic.Int64)
-	revision.Store(1)
-	source := func(context.Context, string) (Snapshot, error) {
-		return Snapshot{Revision: revision.Load()}, nil
+	for _, id := range filings {
+		_, err := pool.Exec(t.Context(), `INSERT INTO business_cases
+            (id,kind,number,system_name,organization_name,assessment_org,level,material_revision)
+            VALUES ($1,'filing',$2,'合成系统','合成单位','测试机构','2',1)`, id, id)
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
-	content := func(_ context.Context, id string, _ []Material) ([]filingaudit.Document, filingaudit.Unit, error) {
-		return []filingaudit.Document{{FileName: id}}, filingaudit.Unit{}, nil
+	source := func(ctx context.Context, id string) (Snapshot, error) {
+		snapshot, err := testSnapshot(ctx, id)
+		if err == nil {
+			err = pool.QueryRow(ctx, "SELECT material_revision FROM business_cases WHERE id=$1", id).Scan(&snapshot.Revision)
+		}
+		return snapshot, err
 	}
-	api := New(pool, source, content)
-	worker := New(pool, source, content)
-	worker.WithAssessor(model)
-	api.WithAssessor(model)
+	api := New(pool, source)
+	worker := New(pool, source)
+	serveTestReviewer(t, api, model.respond)
+	serveTestReviewer(t, worker, model.respond)
 	ctx, stop := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	go func() {
@@ -172,7 +190,7 @@ func schedulerFixture(t *testing.T, model Assessor) (*Service, *atomic.Int64) {
 		worker.Run(ctx)
 	}()
 	t.Cleanup(func() { stop(); <-done })
-	return api, revision
+	return api
 }
 
 // startSchedulerJob 用途 提交测试备案以观察真实持久队列。

@@ -25,6 +25,13 @@ read -r recorded running reference extra <<< "$snapshot"
    "$reference" =~ @sha256:[a-f0-9]{64}$ ]] || { echo "平台版本未就绪" >&2; exit 1; }
 curl --noproxy '*' -fsS --max-time 5 http://127.0.0.1:18444/readyz >/dev/null
 
+export REVIEW_CACHE_DIR=/var/lib/reviewer/cache
+export REVIEW_AUDIT_CALL_CONTENT=${REVIEW_AUDIT_CALL_CONTENT:-false}
+[[ "$REVIEW_AUDIT_CALL_CONTENT" == true || "$REVIEW_AUDIT_CALL_CONTENT" == false ]] ||
+  { echo "审核明细开关无效" >&2; exit 1; }
+# 独立审核提交可能已由旧版发布脚本部署。只比较非敏感、不可热更新的容器配置。
+config="cache-v1-$REVIEW_AUDIT_CALL_CONTENT"
+config_label='{{index .Config.Labels "filing.test.config"}}'
 current=none
 # 容器槽位与宿主端口分离。每个槽位只可用自己的主端口和备用端口。
 slot=18446
@@ -33,15 +40,23 @@ if [[ -e "$route/current" ]]; then
   [[ "$current" =~ ^[a-f0-9]{40}\ (1[89]44[67])$ ]] || exit 1
   if [[ "${current##* }" == 1[89]446 ]]; then slot=18447; fi
 fi
+refresh=false
+if [[ "${current% *}" == "$review" ]]; then
+  active=18446
+  if [[ "$slot" == 18446 ]]; then active=18447; fi
+  configured=$(docker inspect -f "$config_label" "db-filing-reviewer-test-$active")
+  if [[ "$configured" != "$config" ]]; then refresh=true; fi
+fi
 if [[ "$action" == probe ]]; then
   if [[ "${current% *}" == "$review" ]]; then
-    python3 -c "$smoke" "${current##* }" "$review"
+    python3 -c "$smoke" "${current##* }" "$review" --model
+    if [[ "$refresh" == true ]]; then current="refresh:$current"; fi
   fi
   echo "$current"
   exit 0
 fi
 
-[[ "$current" == "$expected" && "${current% *}" != "$review" ]] ||
+[[ "$current" == "$expected" && ( "${current% *}" != "$review" || "$refresh" == true ) ]] ||
   { echo "审核版本已变化，拒绝覆盖" >&2; exit 1; }
 # 平台探针已验证运行仓库，切换只接受同一仓库的另一份固定摘要。
 [[ "$image" =~ ^[a-z0-9.-]+/[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+@sha256:[a-f0-9]{64}$ &&
@@ -75,7 +90,7 @@ if [[ "$action" == stage ]]; then
     [[ "$(docker inspect -f '{{index .Config.Labels "filing.test.slot"}}' "$name")" == "$slot" ]] || exit 1
     report_startup_failure
     # 备用槽的旧进程先优雅排空。活跃槽在整个过程中持续服务。
-    docker stop --time 660 "$name"
+    docker stop --time 1980 "$name"
     docker rm "$name"
   fi
   # 默认官方端点由审核镜像维护模型全名。平台的旧模型标识仅适用于内嵌客户端。
@@ -88,7 +103,10 @@ if [[ "$action" == stage ]]; then
   # 直接让 Docker 绑定端口，避免先探测再启动之间的抢占。失败只清理本次创建的容器。
   for port in "$slot" "$fallback"; do
     id=$(docker create --name "$name" --label "filing.test.slot=$slot" --restart unless-stopped \
-      --cap-drop ALL --security-opt no-new-privileges:true --pids-limit 384 \
+      --label "filing.test.config=$config" \
+      --mount type=volume,src=db-filing-reviewer-test-cache,dst=/var/lib/reviewer \
+      -e REVIEW_CACHE_DIR -e REVIEW_AUDIT_CALL_CONTENT \
+      --stop-timeout 1980 --cap-drop ALL --security-opt no-new-privileges:true --pids-limit 384 \
       --memory 2g --cpus 2 --log-opt max-size=10m --log-opt max-file=3 \
       -p "127.0.0.1:$port:18446" -e REVIEW_SERVICE_TOKEN -e REVIEW_MODEL_CONFIG \
       -e DEEPSEEK_API_KEY -e DEEPSEEK_VISION_MODEL -e DEEPSEEK_BASE_URL "$image")
@@ -105,6 +123,7 @@ elif [[ "$action" != activate ]]; then
   exit 1
 fi
 [[ "$(docker inspect -f '{{.Config.Image}}' "$name")" == "$image" ]] || exit 1
+[[ "$(docker inspect -f "$config_label" "$name")" == "$config" ]] || exit 1
 # 两次 SSH 会话均从候选容器读取实际绑定，拒绝非回环、多重映射或跨槽端口。
 if ! binding=$(docker port "$name" 18446/tcp); then
   report_startup_failure
@@ -115,7 +134,7 @@ fi
 port=${binding##*:}
 curl --noproxy '*' --retry 5 --retry-all-errors --retry-delay 1 -fsS --max-time 3 \
   "http://127.0.0.1:$port/readyz" >/dev/null
-python3 -c "$smoke" "$port" "$review"
+python3 -c "$smoke" "$port" "$review" --model
 if [[ "$action" == activate ]]; then
   temporary=$(mktemp "$route/.next.XXXXXXXX")
   printf '%s %s\n' "$review" "$port" > "$temporary"

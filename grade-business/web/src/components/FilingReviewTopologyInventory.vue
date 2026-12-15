@@ -88,13 +88,13 @@ function locatedSource(sources: FilingRuleEvidence[], diagram?: FilingRuleEviden
 /**
  * 用途 将单项待核或差异写成可直接核对的短句，只对已发布且有双侧依据的差异作肯定表述。
  * 参数 row 为当前原图的一条图文对照。
- * 返回值 包含对象、图文依据或缺证侧以及核对重点的一句话。
+ * 返回值 包含对象、图文依据或缺证侧以及判断结果的一句话。
  */
 function problemSentence(row: FilingTopologyRow) {
   const diagram = locatedSource(row.diagram)
   const name = shortExcerpt(row.subject)
   const field = fieldLabel(row.field)
-  if (!diagram) return '请核实「' + name + '」的' + field + '，缺少可核实的原图依据。'
+  if (!diagram) return '「' + name + '」的' + field + '缺少可核实的原图依据。'
   const report = locatedSource(row.report, diagram)?.quote
   const same = diagram.quote.trim() === row.subject.trim()
   const observed = '图示「' + shortExcerpt(diagram.quote) + '」'
@@ -111,7 +111,7 @@ function problemSentence(row: FilingTopologyRow) {
     else if (!report && row.message?.includes('同框')) return focus + '，缺少正文依据，不能仅凭同框认定直连。'
     else action = '连线端点与方向'
   }
-  return focus + '，' + source + '，请核实' + action + '。'
+  return focus + '，' + source + '，无法确认' + action + '。'
 }
 
 const problems = computed(() => ordered.value.flatMap(row => {

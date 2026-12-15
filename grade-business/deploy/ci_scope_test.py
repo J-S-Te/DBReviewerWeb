@@ -43,10 +43,10 @@ class ScopeTest(unittest.TestCase):
     # 参数 self 为范围测试实例。
     # 返回值 无，漏包、重复包或不同范围错误复用会失败。
     def test_closure(self):
-        path = "grade-business/internal/filingaudit/audit_matrix.yaml"
+        path = "grade-business/internal/filingcontract/coverage.go"
         plan = ci.plan([path], GRAPH)
         self.assertCountEqual(packages(plan), [
-            "internal/filingaudit", "internal/precheck", "internal/cases", "internal/cases",
+            "internal/filingcontract", "internal/precheck", "internal/cases", "internal/cases",
             "cmd/manager", "cmd/manager",
         ])
         self.assertFalse(plan["web"])
@@ -55,6 +55,8 @@ class ScopeTest(unittest.TestCase):
         self.assertNotEqual(plan["go_scope"], mixed["go_scope"])
         single = ci.plan(["grade-business/internal/precheck/x_test.go"], GRAPH)
         self.assertEqual(packages(single), ["internal/precheck"])
+        self.assertTrue(single["matrix"][0]["reviewer"])
+        self.assertTrue(single["matrix"][0]["tools"])
 
     # 用途 验证全量不漏新包、两组有序分配和宿主负责的测试边界。
     # 参数 self 为范围测试实例。
@@ -68,14 +70,17 @@ class ScopeTest(unittest.TestCase):
         self.assertEqual(full, ci.plan(["grade-business/internal/deleted/x.go"], GRAPH))
         self.assertEqual(full, ci.plan([], dict(reversed(list(GRAPH.items())))))
         for item in full["matrix"]:
+            selected = set(item["packages"].split())
+            self.assertEqual(item.get("reviewer", False),
+                             bool(selected & {"internal/precheck", "cmd/manager"}))
             if "internal/implementations" in item["packages"]:
                 self.assertNotIn("internal/precheck", item["packages"])
 
 
 GRAPH = {
     "internal/access": set(),
-    "internal/filingaudit": set(),
-    "internal/precheck": {"internal/filingaudit"},
+    "internal/filingcontract": set(),
+    "internal/precheck": {"internal/filingcontract"},
     "internal/cases": {"internal/precheck"},
     "internal/aireview": {"internal/cases"},
     "cmd/manager": {"internal/cases"},

@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"grade-business/internal/filingaudit"
+	"grade-business/internal/filingcontract"
 )
 
 type wallClockResponse struct {
@@ -93,7 +93,7 @@ func TestWallClockSettlesAcrossReclaims(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := service.completePrecheck(ctx, &run.run, []Finding{}, contentResult{checks: []filingaudit.Result{}}, run.durations); err != nil {
+	if err := service.completePrecheck(ctx, &run.run, []Finding{}, contentResult{checks: []filingcontract.Result{}}, run.durations); err != nil {
 		t.Fatal(err)
 	}
 	finished, err := service.Get(ctx, filing, job.ID)
@@ -150,7 +150,7 @@ func TestWallClockTerminalPaths(t *testing.T) {
 				_, err = service.cancel(ctx, filing, job.ID)
 			}
 		case "failed":
-			err = service.completePrecheck(ctx, &run.run, []Finding{}, contentResult{checks: []filingaudit.Result{}, failure: "材料无法读取"}, run.durations)
+			err = service.completePrecheck(ctx, &run.run, []Finding{}, contentResult{checks: []filingcontract.Result{}, failure: "材料无法读取"}, run.durations)
 		case "expired":
 			_, err = pool.Exec(ctx, `UPDATE filing_prechecks SET
 				lease_until=clock_timestamp()-interval '3 seconds',attempt=$2 WHERE id=$1`, job.ID, maxPrecheckAttempts)

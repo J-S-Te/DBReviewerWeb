@@ -17,7 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"grade-business/internal/access"
 	"grade-business/internal/cases"
-	"grade-business/internal/filingaudit"
+	"grade-business/internal/filingcontract"
 	"grade-business/internal/filingpolicy"
 	"grade-business/internal/precheck"
 	"grade-business/migrations"
@@ -104,20 +104,20 @@ func assertSplitIdentityMaterialReviews(t *testing.T, db *pgxpool.Pool, hit requ
 		t.Fatal(err)
 	}
 	legacy := result.LegacyIdentityReview
-	if len(result.Items) != 12 || legacy == nil || legacy.RuleID != filingaudit.LegacyIdentityRuleID ||
+	if len(result.Items) != 12 || legacy == nil || legacy.RuleID != filingcontract.LegacyIdentityRuleID ||
 		legacy.Status != "fail" || legacy.Remark != legacyRemark {
 		t.Fatalf("旧意见应在独立历史字段中保留，并提供 12 条当前审核规则：%+v", result)
 	}
 	for _, item := range result.Items {
-		if item.RuleID == filingaudit.LegacyIdentityRuleID || item.Review != nil {
+		if item.RuleID == filingcontract.LegacyIdentityRuleID || item.Review != nil {
 			t.Fatalf("旧意见不得成为当前规则的审核状态：%+v", item)
 		}
 	}
 	body := map[string]any{"status": "pass", "materialRevision": result.MaterialRevision, "expectedVersion": 0}
-	hit(county, "PUT", path+"/"+filingaudit.LegacyIdentityRuleID, body, 400)
-	hit(county, "PUT", path+"/"+filingaudit.SystemInformationRuleID, body, 200)
+	hit(county, "PUT", path+"/"+filingcontract.LegacyIdentityRuleID, body, 400)
+	hit(county, "PUT", path+"/"+filingcontract.SystemInformationRuleID, body, 200)
 	body["status"] = "fail"
-	hit(county, "PUT", path+"/"+filingaudit.UnitInformationRuleID, body, 200)
+	hit(county, "PUT", path+"/"+filingcontract.UnitInformationRuleID, body, 200)
 	result.Items = nil
 	if err := json.Unmarshal(hit(county, "GET", path, nil, 200).Body.Bytes(), &result); err != nil {
 		t.Fatal(err)
@@ -128,7 +128,7 @@ func assertSplitIdentityMaterialReviews(t *testing.T, db *pgxpool.Pool, hit requ
 			statuses[item.RuleID] = item.Review.Status
 		}
 	}
-	if statuses[filingaudit.SystemInformationRuleID] != "pass" || statuses[filingaudit.UnitInformationRuleID] != "fail" ||
+	if statuses[filingcontract.SystemInformationRuleID] != "pass" || statuses[filingcontract.UnitInformationRuleID] != "fail" ||
 		result.LegacyIdentityReview == nil || result.LegacyIdentityReview.Remark != legacyRemark {
 		t.Fatalf("系统和单位意见应分别存储，历史意见继续可读：%+v", result)
 	}
@@ -160,7 +160,7 @@ func assertFilingWordLayout(t *testing.T, db *pgxpool.Pool, hit requestAccess,
 	}
 }
 
-// filingReviewRoutes 组装带本地正文读取和后台任务的实际备案路由。
+// filingReviewRoutes 用途 组装连接本机独立审核实例和后台任务的实际备案路由。
 // 参数 t、db、filingID 为测试、隔离库和合成原件所属备案。
 // 返回值 可发起真实请求的端点。
 func filingReviewRoutes(t *testing.T, db *pgxpool.Pool, filingID string) requestAccess {
@@ -179,7 +179,7 @@ func filingReviewRoutes(t *testing.T, db *pgxpool.Pool, filingID string) request
 	if err != nil {
 		t.Fatal(err)
 	}
-	checks := precheck.New(db, materialSource(records), materialContent(records, nil))
+	checks := testFilingPrecheck(t, db, records)
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
 	go func() { defer close(done); checks.Run(ctx) }()
@@ -218,7 +218,7 @@ func filingAuditWord(t *testing.T, lines ...string) []byte {
 	return content.Bytes()
 }
 
-// assertFilingContentPrecheck 用途 等待文档预审并检查当前规则和原件定位。
+// assertFilingContentPrecheck 用途 等待文档预审并检查规则、签章适用性和原件定位。
 // 参数 t、db、hit、county 为测试、隔离数据库、路由和会话，own、other、reviewer 为备案和审核人。
 // 返回值 无。
 func assertFilingContentPrecheck(t *testing.T, db *pgxpool.Pool, hit requestAccess,
@@ -237,17 +237,16 @@ func assertFilingContentPrecheck(t *testing.T, db *pgxpool.Pool, hit requestAcce
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	if job.Status != "succeeded" || len(job.Checks) != len(filingaudit.Rules()) || len(job.Findings) != 2 {
+	if job.Status != "succeeded" || len(job.Checks) != len(filingcontract.Rules()) || len(job.Findings) != 2 {
 		t.Fatalf("预审未按原件完成全部规则和原有缺件检查：%s %d %d", job.Status, len(job.Checks), len(job.Findings))
 	}
-	index := slices.IndexFunc(job.Checks, func(check filingaudit.Result) bool { return check.RuleID == "seals" })
+	index := slices.IndexFunc(job.Checks, func(check filingcontract.Result) bool { return check.RuleID == "seals" })
 	if index < 0 {
 		t.Fatal("预审未返回用章审核结果")
 	}
 	seal := job.Checks[index]
-	if seal.Status != "fail" || len(seal.Evidence) != 1 || seal.Evidence[0].FileName != "定级报告.docx" ||
-		seal.Evidence[0].Location != "第 1 段" || seal.Evidence[0].Quote != "盖章状态：未盖章" {
-		t.Fatalf("真实正文未形成对应的用章异常及段落位置: %+v", seal)
+	if seal.Status != "not_applicable" || len(seal.Evidence) != 1 || seal.Evidence[0].FileName != "定级报告.docx" {
+		t.Fatalf("Word 原件应跳过签章并保留材料归属：%+v", seal)
 	}
 	hit(county, "GET", base+other+"/prechecks/"+job.ID, nil, 404)
 	assertConsolidatedFilingIssueReview(t, db, hit, county, own, job.ID, reviewer)
@@ -268,19 +267,19 @@ func assertArchivedDOCXIssueReviewLocations(t *testing.T, db *pgxpool.Pool, hit 
 		WHERE case_id=$1 AND kind='classification_report'`, filing).Scan(&reportID); err != nil {
 		t.Fatal(err)
 	}
-	issue := filingaudit.IdentifyIssue(filingaudit.Issue{
+	issue := filingcontract.IdentifyIssue(filingcontract.Issue{
 		RuleID: "protection_level", Kind: "pending", Status: "pending", Source: "summary",
 		Message: "定级报告第1段写“盖章状态：未盖章”，第2段写“承载数据：测试工单”，第3段也写“承载数据：测试工单”。",
-		ReviewLocations: []filingaudit.IssueReviewLocation{{Label: "查阅定级报告", Evidence: filingaudit.Evidence{
+		ReviewLocations: []filingcontract.IssueReviewLocation{{Label: "查阅定级报告", Evidence: filingcontract.Evidence{
 			AttachmentID: reportID, FileName: "定级报告.docx",
 		}}},
 	})
 	if _, err := db.Exec(t.Context(), `UPDATE filing_precheck_history
-		SET audit_issues=audit_issues || $2::jsonb WHERE id=$1`, job, []filingaudit.Issue{issue}); err != nil {
+		SET audit_issues=audit_issues || $2::jsonb WHERE id=$1`, job, []filingcontract.Issue{issue}); err != nil {
 		t.Fatal(err)
 	}
 	path := "/api/v1/filings/" + filing + "/prechecks/" + job + "/issues"
-	var page struct{ Items []filingaudit.Issue }
+	var page struct{ Items []filingcontract.Issue }
 	if err := json.Unmarshal(hit(county, "GET", path, nil, 200).Body.Bytes(), &page); err != nil {
 		t.Fatal(err)
 	}
@@ -318,26 +317,26 @@ func assertArchivedReportDateReviewLocation(t *testing.T, db *pgxpool.Pool, hit 
 	if err != nil || reportFile == "" {
 		t.Fatalf("历史批次测试报告未登记：%v", err)
 	}
-	issue := filingaudit.IdentifyIssue(filingaudit.Issue{
+	issue := filingcontract.IdentifyIssue(filingcontract.Issue{
 		RuleID: "classification_date", Field: "form_report_classification_date",
 		Kind: "pending", Status: "pending", Source: "ai",
 		Message: "定级报告缺少可与备案表比对的定级时间实填原文。",
-		Evidence: []filingaudit.Evidence{{
+		Evidence: []filingcontract.Evidence{{
 			AttachmentID: formFile, FileName: "备案表.docx", Location: "第 2 段", Quote: "测试日期",
 		}},
 	})
 	formSnapshot := []filingpolicy.Material{{ID: formFile, Kind: "filing_form", FileName: "备案表.docx"}}
 	if _, err := db.Exec(t.Context(), `UPDATE filing_precheck_history
 		SET audit_issues=audit_issues || $2::jsonb, materials=materials || $3::jsonb
-		WHERE id=$1`, job, []filingaudit.Issue{issue}, formSnapshot); err != nil {
+		WHERE id=$1`, job, []filingcontract.Issue{issue}, formSnapshot); err != nil {
 		t.Fatal(err)
 	}
 	var page struct {
 		Items []struct {
 			ID              string `json:"issueId"`
-			Evidence        []filingaudit.Evidence
+			Evidence        []filingcontract.Evidence
 			ReviewLocations []struct {
-				filingaudit.Evidence
+				filingcontract.Evidence
 				Label string
 			}
 		}
@@ -377,7 +376,7 @@ func assertFilingMaterialReview(t *testing.T, hit requestAccess, county, city *h
 			RuleID string `json:"ruleId"`
 		} `json:"items"`
 	}
-	if err := json.Unmarshal(result.Body.Bytes(), &review); err != nil || len(review.Items) != len(filingaudit.Rules()) {
+	if err := json.Unmarshal(result.Body.Bytes(), &review); err != nil || len(review.Items) != len(filingcontract.Rules()) {
 		t.Fatalf("未返回完整审核目录：%v", err)
 	}
 	rule := "/seals"
@@ -394,11 +393,26 @@ func assertFilingMaterialReview(t *testing.T, hit requestAccess, county, city *h
 	hit(county, "POST", "/api/v1/filings/"+other+"/prechecks", nil, 404)
 }
 
-// assertFilingIssueReviews 用途 验证同一备案的逐条复核及历史归档可从真实接口读取。
+// assertFilingIssueReviews 用途 验证同一备案的非签章问题复核及历史归档可从真实接口读取。
 // 参数 t、db、hit、county、own、other、job 为测试、隔离数据库、路由、会话、两个备案及完成任务。
 // 返回值 无。
 func assertFilingIssueReviews(t *testing.T, db *pgxpool.Pool, hit requestAccess, county *http.Cookie, own, other string, job precheck.Job) {
 	t.Helper()
+	// 实体印章对 Word 不适用，这里为独立的复核接口准备一个可定位的非签章问题。
+	var reportID string
+	if err := db.QueryRow(t.Context(), `SELECT id::text FROM case_attachments
+        WHERE case_id=$1 AND kind='classification_report'`, own).Scan(&reportID); err != nil {
+		t.Fatal(err)
+	}
+	fixture := filingcontract.IdentifyIssue(filingcontract.Issue{
+		RuleID: "carried_data", Kind: "defect", Status: "confirmed", Message: "合成的可复核数据问题",
+		Evidence: []filingcontract.Evidence{{AttachmentID: reportID, FileName: "定级报告.docx",
+			Location: "第 2 段", Quote: "承载数据：测试工单"}},
+	})
+	if _, err := db.Exec(t.Context(), `UPDATE filing_prechecks SET audit_issues=audit_issues || $2::jsonb
+        WHERE id=$1`, job.ID, []filingcontract.Issue{fixture}); err != nil {
+		t.Fatal(err)
+	}
 	base := "/api/v1/filings/" + own + "/prechecks"
 	path := base + "/" + job.ID + "/issues"
 	var page struct {
@@ -407,7 +421,7 @@ func assertFilingIssueReviews(t *testing.T, db *pgxpool.Pool, hit requestAccess,
 		Items            []struct {
 			ID, RuleID, Status string
 			IssueID            string                 `json:"issueId"`
-			Evidence           []filingaudit.Evidence `json:"evidence"`
+			Evidence           []filingcontract.Evidence `json:"evidence"`
 		} `json:"items"`
 	}
 	result := hit(county, "GET", path, nil, 200)
@@ -416,7 +430,7 @@ func assertFilingIssueReviews(t *testing.T, db *pgxpool.Pool, hit requestAccess,
 	}
 	var issue, attachmentID string
 	for _, item := range page.Items {
-		if item.RuleID == "seals" && item.Status == "confirmed" && len(item.Evidence) > 0 {
+		if item.RuleID == "carried_data" && item.Status == "confirmed" && len(item.Evidence) > 0 {
 			issue = item.IssueID
 			attachmentID = item.Evidence[0].AttachmentID
 			break
@@ -479,7 +493,7 @@ func assertConsolidatedFilingIssueReview(t *testing.T, db *pgxpool.Pool, hit req
 	local, summary := stageLegacyFilingCreditIssues(t, db, filing, job, reviewer)
 	path := "/api/v1/filings/" + filing + "/prechecks/" + job + "/issues"
 	type reviewedIssue struct {
-		filingaudit.Issue
+		filingcontract.Issue
 		Review struct {
 			Version int64
 			Remark  string
@@ -519,21 +533,21 @@ func assertConsolidatedFilingIssueReview(t *testing.T, db *pgxpool.Pool, hit req
 // stageLegacyFilingCreditIssues 用途 在隔离批次中构造部署前保存的重复发现和已有审阅意见。
 // 参数 t、db 为测试及隔离数据库，filing、job、reviewer 为批次归属。
 // 返回值 原结构化发现及已经复核的摘要发现。
-func stageLegacyFilingCreditIssues(t *testing.T, db *pgxpool.Pool, filing, job, reviewer string) (filingaudit.Issue, filingaudit.Issue) {
+func stageLegacyFilingCreditIssues(t *testing.T, db *pgxpool.Pool, filing, job, reviewer string) (filingcontract.Issue, filingcontract.Issue) {
 	t.Helper()
-	ref := filingaudit.Evidence{AttachmentID: "9f34e8b2-8847-4e4d-be93-04c1397687e0", ScopeID: "filing_form",
+	ref := filingcontract.Evidence{AttachmentID: "9f34e8b2-8847-4e4d-be93-04c1397687e0", ScopeID: "filing_form",
 		FileName: "历史合成备案表.docx", Location: "第 77 段", Quote: "91330000000000000A"}
-	local := filingaudit.IdentifyIssue(filingaudit.Issue{RuleID: filingaudit.UnitInformationRuleID,
+	local := filingcontract.IdentifyIssue(filingcontract.Issue{RuleID: filingcontract.UnitInformationRuleID,
 		Kind: "defect", Status: "confirmed", Source: "local_rules", Field: "filing_unit_credit_code",
-		Place: "表一 02 统一社会信用代码与名录", Evidence: []filingaudit.Evidence{ref},
+		Place: "表一 02 统一社会信用代码与名录", Evidence: []filingcontract.Evidence{ref},
 		Message: "统一社会信用代码与名录不一致（备案表实填 91330000000000000A，名录 91330000000000000B）"})
 	label := ref
 	label.Location, label.Quote = "第 76 段", "单位统一社会信用代码"
-	summary := filingaudit.IdentifyIssue(filingaudit.Issue{RuleID: filingaudit.UnitInformationRuleID,
-		Kind: "defect", Status: "confirmed", Source: "summary", Evidence: []filingaudit.Evidence{label, ref},
+	summary := filingcontract.IdentifyIssue(filingcontract.Issue{RuleID: filingcontract.UnitInformationRuleID,
+		Kind: "defect", Status: "confirmed", Source: "summary", Evidence: []filingcontract.Evidence{label, ref},
 		Message: "备案表统一社会信用代码 91330000000000000A 与名录的 91330000000000000B 不一致。"})
 	if _, err := db.Exec(t.Context(), `UPDATE filing_prechecks SET audit_issues=audit_issues || $2::jsonb WHERE id=$1`,
-		job, []filingaudit.Issue{local, summary}); err != nil {
+		job, []filingcontract.Issue{local, summary}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(t.Context(), `INSERT INTO filing_precheck_issue_reviews

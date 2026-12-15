@@ -6,7 +6,7 @@ import os
 import sys
 import zipfile
 
-port, expected = sys.argv[1:]
+port, expected = sys.argv[1:3]
 conn = http.client.HTTPConnection("127.0.0.1", int(port), timeout=20)
 conn.request("GET", "/version")
 probe = conn.getresponse()
@@ -14,6 +14,15 @@ identity = json.load(probe)
 if (probe.status != 200 or identity.get("service") != "DBFilingReviewer"
         or identity.get("revision") != expected or identity.get("apiVersion") != "v1"):
     raise SystemExit("审核引擎构建身份不符")
+
+headers = {"Authorization": "Bearer " + os.environ["REVIEW_SERVICE_TOKEN"]}
+conn.request("GET", "/v1/profile", headers=headers)
+profile_response = conn.getresponse()
+profile = json.load(profile_response)
+if (profile_response.status != 200 or profile.get("revision") != expected
+        or not profile.get("profile")
+        or ("--model" in sys.argv and profile.get("textEnabled") is not True)):
+    raise SystemExit("审核服务能力或版本不符")
 
 documents = {
     "form": ("filing_form", "表三（1/1）定级对象定级情况",
@@ -38,7 +47,7 @@ for key, (_, title, rows) in documents.items():
     body.extend(data.getvalue())
 body.extend(b"\r\n--audit--\r\n")
 conn.request("POST", "/v1/audits", body, {
-    "Authorization": "Bearer " + os.environ["REVIEW_SERVICE_TOKEN"],
+    **headers,
     "Content-Type": "multipart/form-data; boundary=audit",
     "X-Reviewer-Revision": expected,
 })

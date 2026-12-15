@@ -3,9 +3,11 @@ package precheck
 import (
 	"context"
 	"net/http"
+	"net/url"
+	"os"
 	"testing"
 
-	"grade-business/internal/filingaudit"
+	"grade-business/internal/filingcontract"
 )
 
 // TestStageDetailRestoresHistoricalSemanticTrace 用途 通过实际持久化台账核对历史严格语义调用归因。
@@ -16,12 +18,20 @@ func TestStageDetailRestoresHistoricalSemanticTrace(t *testing.T) {
 	ctx := t.Context()
 	var filing string
 	if err := pool.QueryRow(ctx, `INSERT INTO business_cases
-		(kind,number,system_name,organization_name,assessment_org,level)
-		VALUES('filing','SYNTH-ATTRIBUTION','合成系统','合成单位','合成机构','2')
+		(kind,number,system_name,organization_name,assessment_org,level,material_revision)
+		VALUES('filing','SYNTH-ATTRIBUTION','合成系统','合成单位','合成机构' ,'2',1)
 		RETURNING id::text`).Scan(&filing); err != nil {
 		t.Fatal(err)
 	}
 	service := New(pool, func(context.Context, string) (Snapshot, error) { return Snapshot{Revision: 1}, nil })
+	base := os.Getenv("REVIEW_SERVICE_URL")
+	endpoint, err := url.Parse(base)
+	if err != nil || endpoint.Hostname() != "127.0.0.1" {
+		t.Fatal("历史摘要测试只允许本机隔离审核服务")
+	}
+	if err := service.WithReviewer(base, os.Getenv("REVIEW_SERVICE_TOKEN"), reviewFilesTest{}); err != nil {
+		t.Fatal(err)
+	}
 	job, err := startAuthorized(t, service, filing)
 	if err != nil {
 		t.Fatal(err)
@@ -53,8 +63,8 @@ func recordSyntheticSemanticCall(t *testing.T, run *aiExecution) {
 	t.Helper()
 	const wire = `{"semanticBundle":"A","objectId":"O0011223344556677","sources":[{"sourceId":"Ssample1"}],
 		"checkpoints":[{"RuleID":"responsible_entity","CheckpointID":"report_builder","Mode":"AI_SEMANTIC","Bundle":"A"}]}`
-	run.recordUsage(t.Context(), filingaudit.Usage{Stage: filingaudit.ReviewingMaterials, Outcome: "success",
-		Validation: "valid", HTTPStatus: 200, Trace: &filingaudit.ModelCallTrace{CallID: "synthetic-historical"},
-		Content: &filingaudit.ModelCallContent{Request: []filingaudit.ModelCallMessage{{Role: "user", Text: wire}},
+	run.recordUsage(t.Context(), filingcontract.Usage{Stage: filingcontract.ReviewingMaterials, Outcome: "success",
+		Validation: "valid", HTTPStatus: 200, Trace: &filingcontract.ModelCallTrace{CallID: "synthetic-historical"},
+		Content: &filingcontract.ModelCallContent{Request: []filingcontract.ModelCallMessage{{Role: "user", Text: wire}},
 			Response: `{"passed_codes":["report_builder"]}`}})
 }

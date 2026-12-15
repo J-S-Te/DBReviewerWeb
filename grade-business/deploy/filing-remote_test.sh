@@ -15,9 +15,37 @@ case "$*" in
   "image inspect "*image.title*) echo "$IMAGE_TITLE"; exit 0 ;;
   "image inspect "*image.revision*) echo "$IMAGE_REVISION"; exit 0 ;;
   "container inspect "*) exit 1 ;;
+  "inspect "*filing.test.config*)
+    case "$*" in
+      *-18446) slot=18446 ;;
+      *-18447) slot=18447 ;;
+      *) exit 5 ;;
+    esac
+    cat "$STATE/$slot.config" 2>/dev/null || echo unconfigured
+    exit 0 ;;
   "inspect "*) echo "$CANDIDATE_IMAGE"; exit 0 ;;
   "pull "*) exit 0 ;;
   "create "*)
+    case " $* " in
+      *" --mount type=volume,src=db-filing-reviewer-test-cache,dst=/var/lib/reviewer "*) ;;
+      *) exit 41 ;;
+    esac
+    [ "$REVIEW_CACHE_DIR" = "/var/lib/reviewer/cache" ] || exit 42
+    case " $* " in
+      *" -e REVIEW_CACHE_DIR -e REVIEW_AUDIT_CALL_CONTENT "*) ;;
+      *) exit 43 ;;
+    esac
+    case " $* " in
+      *" --label filing.test.config=cache-v1-$REVIEW_AUDIT_CALL_CONTENT "*) ;;
+      *) exit 47 ;;
+    esac
+    case "$*" in
+      *"filing.test.slot=18446"*) slot=18446 ;;
+      *"filing.test.slot=18447"*) slot=18447 ;;
+      *) exit 48 ;;
+    esac
+    echo "cache-v1-$REVIEW_AUDIT_CALL_CONTENT" > "$STATE/$slot.config"
+    printf '%s' "$REVIEW_AUDIT_CALL_CONTENT" > "$STATE/content"
     while [ "$#" -gt 0 ] && [ "$1" != "-p" ]; do shift; done
     [ "$#" -ge 2 ] || exit 2
     [ ! -f "$STATE/pending" ] || exit 3
@@ -56,6 +84,10 @@ sed "s|/opt/db-assessment-filing-and-supervision-system|$root|g" \
 route="$root/filing-route/current"
 export IMAGE_TITLE=DBFilingReviewer IMAGE_REVISION="$new"
 first=("$root" "$web" "$new" none "$CANDIDATE_IMAGE")
+if REVIEW_AUDIT_CALL_CONTENT=invalid bash "$root/remote" stage "${first[@]}"; then
+  echo '脱敏明细开关配置错误仍启动了候选容器' >&2
+  exit 1
+fi
 if START_ERROR="权限错误" bash "$root/remote" stage "${first[@]}"; then exit 1; fi
 [[ $(cat "$root/attempts") == "18446" && ! -e "$route" ]] || exit 1
 : > "$root/attempts"
@@ -64,6 +96,7 @@ if BUSY="18446 19446" bash "$root/remote" stage "${first[@]}"; then exit 1; fi
 : > "$root/attempts"
 DEEPSEEK_BASE_URL='' DEEPSEEK_VISION_MODEL=legacy-vision BUSY=18446 \
   bash "$root/remote" stage "${first[@]}"
+[[ $(cat "$root/content") == false ]]
 if [[ -s "$root/vision" ]]; then echo "平台覆盖了独立审核默认视觉配置" >&2; exit 1; fi
 [[ $(cat "$root/attempts") == $'18446\n19446' && ! -e "$route" ]] || exit 1
 for bad in 0.0.0.0:19446 127.0.0.1:19447 127.0.0.1:19448 $'127.0.0.1:19446\n0.0.0.0:19446'; do
@@ -73,6 +106,19 @@ done
 bash "$root/remote" activate "${first[@]}"
 [[ $(cat "$route") == "$new 19446" ]] || exit 1
 [[ $(bash "$root/remote" probe "${first[@]}") == "$new 19446" ]] || exit 1
+: > "$root/attempts"
+# 旧 CD 可能已运行相同提交，但没有给审核服务挂载私有缓存卷。
+echo unconfigured > "$root/18446.config"
+[[ $(bash "$root/remote" probe "${first[@]}") == "refresh:$new 19446" ]]
+refresh=("$root" "$web" "$new" "$new 19446" "$CANDIDATE_IMAGE")
+bash "$root/remote" stage "${refresh[@]}"
+[[ $(cat "$route") == "$new 19446" ]]
+bash "$root/remote" activate "${refresh[@]}"
+[[ $(cat "$route") == "$new 18447" ]]
+[[ $(bash "$root/remote" probe "${first[@]}") == "$new 18447" ]]
+[[ $(REVIEW_AUDIT_CALL_CONTENT=true bash "$root/remote" probe "${first[@]}") == "refresh:$new 18447" ]]
+if bash "$root/remote" activate "${refresh[@]}"; then exit 1; fi
+printf '%s 19446\n' "$new" > "$route"
 : > "$root/attempts"
 next=("$root" "$web" "$old" "$new 19446" "$CANDIDATE_IMAGE")
 DEEPSEEK_BASE_URL='' DEEPSEEK_VISION_MODEL=off IMAGE_REVISION="$old" BUSY=18447 \
@@ -101,15 +147,16 @@ if IMAGE_REVISION="$old" bash "$root/remote" stage "${args[@]:1}"; then
   echo "未拒绝旧提交镜像" >&2
   exit 1
 fi
-DEEPSEEK_BASE_URL=https://gateway.invalid DEEPSEEK_VISION_MODEL=custom-vision \
+REVIEW_AUDIT_CALL_CONTENT=true DEEPSEEK_BASE_URL=https://gateway.invalid DEEPSEEK_VISION_MODEL=custom-vision \
   bash "$root/remote" stage "${args[@]:1}"
+[[ $(cat "$root/content") == true ]]
 [[ $(cat "$root/vision") == custom-vision ]] || exit 1
 [[ $(cat "$route") == "$old 18446" ]] || exit 1
-if FAIL_SMOKE=1 bash "$root/remote" "${args[@]}"; then exit 1; fi
+if REVIEW_AUDIT_CALL_CONTENT=true FAIL_SMOKE=1 bash "$root/remote" "${args[@]}"; then exit 1; fi
 [[ $(cat "$route") == "$old 18446" ]]
 if bash "$root/remote" activate "$root" "$old" "$new" "$old 18446" "$CANDIDATE_IMAGE"; then exit 1; fi
 [[ $(cat "$route") == "$old 18446" ]]
-bash "$root/remote" "${args[@]}"
+REVIEW_AUDIT_CALL_CONTENT=true bash "$root/remote" "${args[@]}"
 [[ $(cat "$route") == "$new 18447" ]]
 if bash "$root/remote" "${args[@]}"; then exit 1; fi
 if bash "$root/remote" activate "$root" "$web" "$old" none "$CANDIDATE_IMAGE"; then exit 1; fi

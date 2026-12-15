@@ -610,19 +610,39 @@ wait_for_application() {
   return 1
 }
 
-# 用途 核对候选应用已收到流水线注入的 DeepSeek 密钥及已配置的视觉型号。
-# 参数 release 为候选发布目录。
-# 返回值 候选容器已收到密钥时成功，且仅记录核验结果。
-verify_deepseek_key() {
-  local release=$1
-  [[ -n "${DEEPSEEK_API_KEY:-}" ]] || return 0
-  compose_release "$release" exec -T app sh -c 'test -n "${DEEPSEEK_API_KEY:-}"' || return 1
-  if [[ -n "${DEEPSEEK_VISION_MODEL:-}" ]]; then
-    compose_release "$release" exec -T app sh -c 'test "${DEEPSEEK_VISION_MODEL:-}" = "$1"' \
-      _ "$DEEPSEEK_VISION_MODEL" || return 1
-    echo '已核对候选应用收到备案视觉模型配置。'
+# 用途 用候选镜像和只读灰度路由探测独立服务，防止不兼容版本进入数据库切换。
+# 参数 image 是已核对来源的候选平台镜像。
+# 返回值 仅在鉴权及模型能力就绪时成功。
+check_reviewer_route() {
+  local image=$1
+  if [[ "${FILING_REVIEWER_ENABLED:-true}" == false ]]; then
+    [[ -z "${REVIEW_SERVICE_TOKEN:-}" ]]
+    return
   fi
-  echo '已核对候选应用收到 DeepSeek 运行密钥。'
+  [[ "${FILING_REVIEWER_ENABLED:-true}" == true ]] || return 1
+  [[ -n "${REVIEW_SERVICE_TOKEN:-}" && ${#REVIEW_SERVICE_TOKEN} -ge 32 ]] || return 1
+  run_release_tool --network host --mount \
+    "type=bind,source=$deploy_dir/filing-route,target=/run/filing-reviewer,readonly" \
+    -e REVIEW_SERVICE_TOKEN -e FILING_REVIEWER_ROUTE=/run/filing-reviewer/current \
+    "$image" filing-reviewer-ready
+}
+
+# 用途 确认容器只持有独立审核服务的访问权，且实际路由仍可用。
+# 参数 release 为本次候选发布目录。
+# 返回值 应用未持有模型配置且认证探针通过时成功，失败沿用平台回滚。
+verify_reviewer_route() {
+  local release=$1
+  compose_release "$release" exec -T app sh -ec '
+    test "$FILING_REVIEWER_ENABLED" = "$1"
+    test "$FILING_REVIEWER_ROUTE" = /run/filing-reviewer/current
+    test -z "${DEEPSEEK_API_KEY:-}${DEEPSEEK_BASE_URL:-}${DEEPSEEK_VISION_MODEL:-}"
+    test -z "${REVIEW_MODEL_CONFIG:-}${REVIEW_TEXT_API_KEY:-}${REVIEW_VISION_API_KEY:-}"
+    test -z "${GRADE_BUSINESS_FILING_AI_CONFIG:-}"
+    if [ "$1" = false ]; then
+      test -z "${REVIEW_SERVICE_TOKEN:-}"
+      exit
+    fi
+    exec /usr/local/bin/grade-business filing-reviewer-ready' _ "${FILING_REVIEWER_ENABLED:-true}"
 }
 
 # 用途 在已部署的对应 test 应用容器中只运行一次合成拓扑视觉验收。
@@ -632,13 +652,31 @@ probe_filing_topology_vision() {
   local path=$1 expected=$2 runtime recorded running reference release container image
   [[ "$expected" =~ ^[0-9a-f]{40}$ ]] && valid_deploy_directory "$path" || return 1
   unset GRADE_TEST_APP_IMAGE GRADE_TEST_DB_PASSWORD
+  [[ ! -L "$deploy_dir/.deploy.lock" && ! -L "$deploy_dir/filing-route" ]] || return 1
+  exec 9>>"$deploy_dir/.deploy.lock"
+  flock -w 60 9 || return 1
   runtime=$(current_runtime strict) || return 1
   read -r recorded running reference release container image <<< "$runtime"
   if [[ "$recorded" != "$expected" || "$running" != "$expected" || -z "$container" ]]; then
     echo '测试服运行版本与验收请求不一致，未发起视觉调用。' >&2
     return 1
   fi
-  docker exec "$container" /usr/local/bin/grade-business filing-topology-vision-smoke
+  docker exec "$container" sh -ec 'test "$FILING_REVIEWER_ENABLED" = true' || return 1
+  # 计费探针只在平台已绑定的审核容器执行。持有平台部署锁期间不切换路由。
+  local route="$deploy_dir/filing-route/current" record port slot name actual
+  [[ -f "$route" && -O "$route" && ! -L "$route" ]] || return 1
+  record=$(cat "$route") || return 1
+  [[ "$record" =~ ^[a-f0-9]{40}\ (1[89]44[67])$ ]] || return 1
+  port=${record##* }
+  slot=18446
+  if [[ "$port" == 1[89]447 ]]; then slot=18447; fi
+  name="db-filing-reviewer-test-$slot"
+  [[ "$(docker port "$name" 18446/tcp)" == "127.0.0.1:$port" ]] || return 1
+  actual=$(docker inspect -f '{{.Image}}' "$name") || return 1
+  local revision
+  revision=$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$actual") || return 1
+  [[ "$revision" == "${record% *}" ]] || return 1
+  docker exec "$name" /usr/local/bin/reviewer filing-topology-vision-smoke
 }
 
 # 用途 将部署管理员安装的通用 Compose 覆盖项写入本次发布快照。
@@ -790,6 +828,10 @@ deploy_test() (
     echo '公网认证冒烟配置无效，发布已中止。' >&2
     return 1
   fi
+  if ! check_reviewer_route "$image"; then
+    echo '独立备案审核服务尚未就绪，发布已中止。' >&2
+    return 1
+  fi
   prepare_database_config
   candidate=$(mktemp -d "$deploy_dir/releases/${digest:0:12}.XXXXXXXX")
   printf '%s' "$payload" | base64 --decode > "$candidate/compose.yaml"
@@ -867,7 +909,7 @@ deploy_test() (
   fi
 
   if compose_release "$candidate" up --detach --no-deps --pull never app &&
-    verify_deepseek_key "$candidate" &&
+    verify_reviewer_route "$candidate" &&
     wait_for_application "$candidate" "$image" &&
     run_release_smoke "$image" host false smoke &&
     { [[ "$runtime_mode" == strict ]] || verify_recovery_candidate "$candidate" "$revision" "$image"; } &&

@@ -6,22 +6,34 @@ import vue from '@vitejs/plugin-vue'
 import { build } from 'vite'
 import { createRenderer, h, ref } from 'vue'
 
-const output = await build({
-  configFile: false,
-  logLevel: 'silent',
-  plugins: [vue()],
-  build: {
-    write: false, minify: false,
-    lib: {
-      entry: fileURLToPath(new URL('../src/components/PrecheckPanel.vue', import.meta.url)),
-      formats: ['es'],
+/**
+ * 用途 编译真实面板，并可在测试中单独恢复已收起的节点入口。
+ * 参数 internals 指定是否使用开放入口的测试配置。
+ * 返回值 可挂载的预审面板组件。
+ */
+async function buildPanel(internals = false) {
+  const output = await build({
+    configFile: false,
+    resolve: internals ? { alias: {
+      '../lib/filingReviewVisibility': fileURLToPath(new URL('./fixtures/filingReviewVisibility.mjs', import.meta.url)),
+    } } : {},
+    logLevel: 'silent',
+    plugins: [vue()],
+    build: {
+      write: false, minify: false,
+      lib: {
+        entry: fileURLToPath(new URL('../src/components/PrecheckPanel.vue', import.meta.url)),
+        formats: ['es'],
+      },
+      rollupOptions: { external: ['vue'] },
     },
-    rollupOptions: { external: ['vue'] },
-  },
-})
-const code = output[0].output.find(entry => entry.type === 'chunk').code
-  .replace(/from ["']vue["']/g, `from '${import.meta.resolve('vue')}'`)
-const { default: PrecheckPanel } = await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'))
+  })
+  const code = output[0].output.find(entry => entry.type === 'chunk').code
+    .replace(/from ["']vue["']/g, `from '${import.meta.resolve('vue')}'`)
+  return (await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'))).default
+}
+
+const PrecheckPanel = await buildPanel(true)
 
 /**
  * 用途 为实际 Vue 组件保留可查询元素、属性和文本的轻量渲染树。
@@ -138,6 +150,22 @@ function stageButton(root, stage) {
   return row && find(row, node => node.type === 'button')
 }
 
+test('默认进度条只显示状态与耗时，不提供节点明细或发起明细请求', async t => {
+  const calls = []
+  t.mock.method(globalThis, 'fetch', async url => {
+    calls.push(url)
+    return Response.json(job)
+  })
+  const root = mountPanel(t, await buildPanel())
+  await setImmediate()
+  const flow = find(root, node => node.props['aria-label'] === '预审流转节点')
+  assert.ok(flow)
+  assert.match(readableText(flow), /首次排队.*读取材料.*4[.]5.*独立审核.*汇总终审/s)
+  assert.ok(!find(flow, node => node.type === 'button' || node.props.onClick || node.props['aria-controls']))
+  assert.doesNotMatch(readableText(root), /节点明细|下载该条记录|调用正文|AI 请求记录/)
+  assert.deepEqual(calls, ['/api/v1' + path + '/prechecks/latest'])
+})
+
 test('各时间线节点可展开，逐项只显示服务端归属的请求次数与实际回执', async t => {
   t.mock.method(globalThis, 'fetch', async url => {
     if (url === '/api/v1' + path + '/prechecks/latest') return Response.json(job)
@@ -225,11 +253,15 @@ test('补正首句不重复列举，不把数量超额、未确认事项写成�
     },
     {
       problems: ['本批表一声明2个定级对象，实际定位表二3张、表三2张、定级报告2份，实际数量和本次声明不符'],
-      expected: '表二、表三或定级报告的数量与申报对象数不符，请核对申报数量和材料归属。',
+      expected: '申报 2 个定级对象，实际识别到表二 3 张、表三 2 张、定级报告 2 份，数量不符。',
     },
     {
       problems: ['表六月增长量未填写。请核对附件。', '表六月增长量未填写', '定级日期不一致'],
-      expected: '表六月增长量未填写，定级日期不一致，请核对并更正。',
+      expected: '表六月增长量未填写，定级日期不一致。',
+    },
+    {
+      problems: ['备案表表六勾选了涉及个人信息，数据总量的个人信息万条栏空白'],
+      expected: '表六勾选了涉及个人信息，数据总量的个人信息万条栏空白。',
     },
     {
       problems: [], missingMaterials: ['定级报告', '定级报告'],

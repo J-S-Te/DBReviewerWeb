@@ -4,13 +4,13 @@ import (
 	"context"
 	"testing"
 
-	"grade-business/internal/filingaudit"
+	"grade-business/internal/filingcontract"
 )
 
 // TestResultDigestIsStable 验证摘要对同一结论稳定、对变化敏感。
 func TestResultDigestIsStable(t *testing.T) {
-	checks := []filingaudit.Result{{RuleID: "object_number", Status: "pass"}}
-	coverage := &filingaudit.Coverage{Status: "complete"}
+	checks := []filingcontract.Result{{RuleID: "object_number", Status: "pass"}}
+	coverage := &filingcontract.Coverage{Status: "complete"}
 	first := resultDigest(checks, coverage)
 	if first == "" || len(first) != 64 {
 		t.Fatalf("摘要格式异常：%q", first)
@@ -18,7 +18,7 @@ func TestResultDigestIsStable(t *testing.T) {
 	if resultDigest(checks, coverage) != first {
 		t.Fatal("同一输入应产生相同摘要")
 	}
-	changed := []filingaudit.Result{{RuleID: "object_number", Status: "fail"}}
+	changed := []filingcontract.Result{{RuleID: "object_number", Status: "fail"}}
 	if resultDigest(changed, coverage) == first {
 		t.Fatal("结论变化后摘要应变化")
 	}
@@ -39,15 +39,15 @@ func TestGetFlagsResultDigestMismatch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("发起预审失败：%v", err)
 	}
-	rules := filingaudit.Rules()
-	checks := make([]filingaudit.Result, 0, len(rules))
-	executions := make([]filingaudit.RuleExecution, 0, len(rules))
+	rules := filingcontract.Rules()
+	checks := make([]filingcontract.Result, 0, len(rules))
+	executions := make([]filingcontract.RuleExecution, 0, len(rules))
 	for _, rule := range rules {
-		checks = append(checks, filingaudit.Result{RuleID: rule.ID, Status: "pass",
-			Evidence: []filingaudit.Evidence{{Quote: "定级对象为示例系统", Kind: "text"}}})
-		executions = append(executions, filingaudit.RuleExecution{RuleID: rule.ID, Title: rule.Title, Status: "checked"})
+		checks = append(checks, filingcontract.Result{RuleID: rule.ID, Status: "pass",
+			Evidence: []filingcontract.Evidence{{Quote: "定级对象为示例系统", Kind: "text"}}})
+		executions = append(executions, filingcontract.RuleExecution{RuleID: rule.ID, Title: rule.Title, Status: "checked"})
 	}
-	coverage := &filingaudit.Coverage{Status: "complete", RuleExecutions: executions}
+	coverage := &filingcontract.Coverage{Status: "complete", RuleExecutions: executions}
 	digest := resultDigest(checks, coverage)
 	if _, err := pool.Exec(ctx, `UPDATE filing_prechecks SET status='succeeded',finished_at=clock_timestamp(),
 		check_results=$1,check_source='local_rules',audit_coverage=$2,result_sha256=$3 WHERE id=$4`,

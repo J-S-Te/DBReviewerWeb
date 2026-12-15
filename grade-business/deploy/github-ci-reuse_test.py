@@ -31,7 +31,12 @@ class ReuseTest(unittest.TestCase):
         """
         selected = "plan-" + "a" * 64
         other = "plan-" + "b" * 64
+        first = "full@" + "a" * 40
+        upgraded = "full@" + "b" * 40
         cases = [
+            (MERGE, "main", 10, TREE, first, "success", "success", first, 71),
+            (MERGE, "main", 10, TREE, first, "success", "success", upgraded, None),
+            (MERGE, "main", 10, TREE, "full", "success", "success", first, None),
             (MERGE, "main", 10, TREE, selected, "success", "success", selected, 71),
             (MERGE, "main", 10, TREE, other, "success", "success", selected, None),
             (MERGE, "main", 10, TREE, selected, "success", "success", "full", None),

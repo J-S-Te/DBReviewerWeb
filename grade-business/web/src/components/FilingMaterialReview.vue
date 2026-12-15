@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { reviewInternalsEnabled } from '../lib/filingReviewVisibility'
 import { auditScopeLimitations } from '../lib/precheckProgress'
 import FilingComprehensiveScope from './FilingComprehensiveScope.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useId, watch } from 'vue'
@@ -318,7 +319,6 @@ const conclusionReviewLabels = { confirmed: '确认缺陷', dismissed: '不采�
 const conclusionChangeLabels = { new: '新增', changed: '已变化', existing: '仍存在', fixed: '已修复' } as const
 const conclusionKinds = ['defect', 'pending', 'attention', 'conflict'] as const
 const scopeIncomplete = computed(() => auditScopeLimitations(props.coverage).length > 0)
-const reviewExportsEnabled = true
 const batchPendingSaving = ref(false)
 const batchPendingFailure = ref('')
 const conclusionReviewLocked = computed(() => batchPendingSaving.value || Boolean(pendingMaterial.value))
@@ -657,6 +657,7 @@ function filterReviewCard(card: ReviewCard, risk: ReviewGroup, alreadyEdited: bo
  * 返回值 无；无法创建文件时在批注区显示错误。
  */
 function downloadComments() {
+  if (!reviewInternalsEnabled) return
   const current = form.value
   if (!current || !canDownload.value) return
   downloadFailure.value = ''
@@ -682,11 +683,12 @@ function downloadComments() {
 }
 
 /**
- * 用途 更新问题说明草稿，使其在切换附件和筛选范围时可恢复。
- * 参数 key、text 为当前批次的事项标识以及用户输入的说明。
- * 返回值 无。
+ * 用途 导出当前范围内经人工确认的结论作为基准标注。
+ * 参数 无。
+ * 返回值 无，关闭内部导出或没有已确认结论时不生成文件。
  */
 function downloadBenchmarkLabels() {
+  if (!reviewInternalsEnabled) return
   if (!conclusions.value.conclusionList.length ||
     !Object.values(conclusionReviews.value).some(review => review.decision === 'confirmed')) return
   const file = buildAuditBenchmarkLabels(conclusions.value.conclusionList,
@@ -756,6 +758,7 @@ async function readAuditTrace(path: string, jobId: string | undefined, signal: A
  * 返回值 打包任务，切换批次时取消并提示重新下载。
  */
 async function downloadAuditBundle() {
+  if (!reviewInternalsEnabled) return
   const current = form.value
   if (!current || auditBundleBusy.value) return
   const operation = new AbortController()
@@ -1578,20 +1581,20 @@ onBeforeUnmount(() => {
             </div>
           </div>
           <div class="review-toolbar-actions">
-            <button v-if="reviewExportsEnabled" type="button" class="button neutral small" :disabled="!canDownload"
+            <button v-if="reviewInternalsEnabled" type="button" class="button neutral small" :disabled="!canDownload"
               title="下载当前范围的批注和已保存的意见" @click="downloadComments">
               <Download :size="15" aria-hidden="true" />下载批注
             </button>
-            <button v-if="reviewExportsEnabled" type="button" class="button neutral small" :disabled="!canDownload"
+            <button type="button" class="button neutral small" :disabled="!canDownload"
               title="按统一结论下载一行一个事项" @click="downloadConclusions">
               <Download :size="15" aria-hidden="true" />下载结论清单
             </button>
-            <button v-if="reviewExportsEnabled" type="button" class="button neutral small"
+            <button v-if="reviewInternalsEnabled" type="button" class="button neutral small"
               :disabled="!Object.values(conclusionReviews).some(review => review.decision === 'confirmed')"
               title="仅导出人工确认的结论作为绝对召回基准" @click="downloadBenchmarkLabels">
               <Download :size="15" aria-hidden="true" />下载基准标注
             </button>
-            <button type="button" class="button neutral small" :disabled="auditBundleBusy"
+            <button v-if="reviewInternalsEnabled" type="button" class="button neutral small" :disabled="auditBundleBusy"
               title="一键下载全部审核记录、节点明细、调用正文、批注、结论及前端真实结论数据" @click="downloadAuditBundle">
               <Download :size="15" aria-hidden="true" />{{ auditBundleBusy ? '正在打包…' : '下载审计溯源包' }}
             </button>
@@ -1624,12 +1627,11 @@ onBeforeUnmount(() => {
           </header>
           <div v-if="identityDifference" class="form-message warning-message" role="status">
             办件登记名为“{{ filingTitle }}”，备案表和定级报告均为“{{ identityDifference.name }}”。
-            请核实附件归属或登记名称。
             <FilingReviewCitation v-for="(ref, index) in identityDifference.evidence" :key="index"
               :evidence="ref" compact :accessible="canLocateConclusionEvidence(ref)"
               @select="selectEvidence('system_information', index, $event)" />
           </div>
-          <FilingComprehensiveScope :coverage="coverage" include-gaps />
+          <FilingComprehensiveScope :key="jobId" :coverage="coverage" />
           <div class="review-conclusion-counts" aria-label="审核结论统计与筛选">
             <button type="button" :aria-pressed="!conclusionRiskFilter" @click="conclusionRiskFilter = ''">全部 {{ conclusions.conclusionList.length }}</button>
             <button type="button" data-conclusion="defect" :aria-pressed="conclusionRiskFilter === 'defect'"
@@ -1665,7 +1667,7 @@ onBeforeUnmount(() => {
           </div>
           <details v-if="objectPendingFindings.length && pendingBlocker !== 'object'" class="review-object-parent">
             <summary>对象未确认 · {{ objectPendingCount }} 项</summary>
-            <p class="muted">请先核实备案表与报告是否属于同一对象，再判断下列差异。</p>
+            <p class="muted">两份材料的对象尚未确认，以下差异不能直接认定为填报错误。</p>
             <p v-if="objectPendingFindings[0]?.blockedChecks?.length" class="muted">
               涉及：{{ objectPendingFindings[0].blockedChecks.join('、') }}
             </p>

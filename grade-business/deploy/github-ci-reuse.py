@@ -20,10 +20,13 @@ def github_api(path):
 def matching_run(query, repository, revision, tree, scope):
     """用途：查找能够覆盖本次主分支测试要求的已通过 PR 运行。
     参数：query 查询 GitHub API，repository 为仓库名，revision 为合并提交，
-          tree 为当前源码树哈希，scope 为当前推送要求的 Go 测试范围。
+          tree 为当前源码树哈希，scope 为测试范围及联测审核服务的提交。
     返回值：可复用的运行 ID，无匹配时为 None。
     """
-    if not re.fullmatch(r"full|none|plan-[0-9a-f]{64}", scope):
+    plan, separator, reviewer = scope.partition("@")
+    if separator and not re.fullmatch("[a-f0-9]{40}", reviewer):
+        return None
+    if not re.fullmatch(r"full|none|plan-[0-9a-f]{64}", plan):
         return None
     repo = f"repos/{repository}"
     pull_requests = query(f"{repo}/commits/{revision}/pulls")
@@ -39,8 +42,8 @@ def matching_run(query, repository, revision, tree, scope):
     head_repo = pr["head"]["repo"]
     if not head_repo:
         return None
-    names = {f"CI gate PR #{pr['number']} tree {tree} scope full"}
-    if scope != "full":
+    names = {f"CI gate PR #{pr['number']} tree {tree} scope full{separator}{reviewer}"}
+    if plan != "full":
         names.add(f"CI gate PR #{pr['number']} tree {tree} scope {scope}")
 
     endpoint = f"{repo}/actions/workflows/ci-cd.yml/runs"
