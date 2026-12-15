@@ -4,31 +4,31 @@
 
 ## 范围及运行
 
-用户已明确授权：`ROLE_SYS_ADMIN` 和 `ROLE_REGULATOR` 可访问 M8；机构、运营者、未知角色不新增权限。`GET /review`、`GET /review/` 和固定静态资源全部经过 `access.Protect`；未登录返回原 `/login?redirect=/review/`，首登未改密返回原改密页。`GET /api/v1/ai-review/context` 同样经过该网关，返回服务器当前会话视图。伪造 X-User-ID、X-Role 不产生身份。报告列表、详情和附件沿用平台接口，每次读取均由平台核对辖区和材料归属。
+`ROLE_SYS_ADMIN` 和 `ROLE_REGULATOR` 可访问 M8；机构、运营者、未知角色不新增权限。`GET /review`、`GET /review/` 和固定静态资源全部经过 `access.Protect`；未登录返回原 `/login?redirect=/review/`，首登未改密返回原改密页。`GET /api/v1/ai-review/context` 同样经过该网关，返回服务器当前会话视图。伪造 X-User-ID、X-Role 不产生身份。报告列表、详情和附件沿用平台接口，每次读取均由平台核对辖区和材料归属。
 
 普通登录和审核入口跳转后的登录页共用驾驶舱地图的辖区列表，当前包含衢州市本级及地图对应的六个区县。监管员必须选择账号绑定的辖区，系统管理员选择「非辖区账号」。区县监管员仅能看到本区县已提交的报告，市级监管员可看到本市及下辖区县已提交的报告。报告归属以备案关联的可信单位名录为准，列表、详情、材料和办理记录执行同一规则。系统管理员可读取全域报告和草稿，并沿用平台授予的全部既有管理和办理权限。
 
 审核入口的路由、菜单和页面授权从主系统的测评报告审核权限派生。同一会话查询 `/api/v1/auth/session` 和 `/api/v1/ai-review/context` 得到一致的权限声明。审核页依据主系统下发的权限和报告可用动作展示办事入口，材料维护要求同时具备报告编辑权限且该报告处于可编辑状态。
 
-正式审核前端从 `DBReportReview-web` 的 `8c121a6` 迁入 [平台前端静态目录](web/public/review/)，后续随平台仓库维护。此目录承载 `integrated.html`、`review-platform.mjs`、`review-evidence.mjs`、样式及三个 WebP 素材。审核入口继续使用平台会话，报告办理跳转到原平台。
+正式工作台由 [平台前端静态目录](web/public/review/) 提供。`integrated.html` 使用 `review-platform.mjs` 和 `styles.css`，入口脚本导入 `review-evidence.mjs`。保留现有登录插画及固定资源白名单。发布包缺少白名单内的依赖时返回 503，请核查构建产物。白名单外的路径返回 404。
 
-工作台、报告管理、报告接入、执行、结果、问题证据、复核、规则依据、记录和权限共十个页面。报告、材料、办理记录与知识库读取平台接口。配置执行环境后，原报告的审核执行入口提交持久化任务，展示排队、解析、审核、验证和终态。
+从 `/review/` 选择正式报告，点击「智能对照审阅」进入 `/reports/:id/ai-review`。带报告标识的旧 `#issues?report=<id>` 和 `#execution?report=<id>` 链接跳转到同一审阅页。工作台保留报告目录、办理记录和权限等页面。备案材料审阅使用 `/filings` 下的独立预审流程。两种审核的操作步骤分别见[手册第 22 章和第 6 章](USER_OPERATION_MANUAL.md)。
 
 从业务模块目录运行 `corepack pnpm --dir web test` 和 `corepack pnpm --dir web build`。Vite 将审核静态资源复制到 `web/dist/review/`，manager 通过受会话保护的 `/review/` 路由提供这些资源。审核接口与资源回归位于 [前端测试目录](web/tests/)。
 
 ## 智能对照审阅
 
-工作台和「报告接入」的「上传报告」进入独立 PDF 入口 `/reports/review-upload`。每次接收一份不超过 200 MiB 的 PDF。入口沿用既有上传权限，按上传账号隔离原件。上传成功后直接进入 `/reports/review-upload/:id/ai-review` 预览，并可手动开始审核。独立上传无需备案匹配，材料不进入正式报告目录。测评管理的批量报告导入继续按其业务规则匹配备案。
+工作台和「报告接入」的「上传报告」进入独立 PDF 入口 `/reports/review-upload`。每次接收一份不超过 200 MiB 的 PDF。系统管理员可以独立上传，原件按上传账号隔离。上传成功后直接进入 `/reports/review-upload/:id/ai-review` 预览，并可手动开始审核。独立上传无需备案匹配，材料不进入正式报告目录。测评管理的批量报告导入继续按其业务规则匹配备案。
 
-迁移 `116_report_ai_review_uploads.sql` 登记独立原件，并将审核任务绑定到一份正式报告或一份独立上传。上传使用 `POST /api/v1/ai-review/uploads?requestId=<UUID>`，multipart 字段为 `file`。同账号以同一标识重试相同文件复用上传回执。`GET /api/v1/ai-review/uploads` 返回当前账号本人已上传的独立原件及最近审核状态，便于在 `/reports/review-upload` 重新打开历史审阅；`GET /api/v1/ai-review/uploads/{id}` 获取单份材料，`/pdf` 提供本人原件的 Range 预览和摘要。独立原件用其材料 UUID 和固定材料版本 0 接入同一审核任务接口。
+迁移 `116_report_ai_review_uploads.sql` 登记独立原件，并将审核任务绑定到一份正式报告或一份独立上传。上传使用 `POST /api/v1/ai-review/uploads?requestId=<UUID>`，multipart 字段为 `file`。同账号以同一标识重试相同文件复用上传回执。`GET /api/v1/ai-review/uploads` 返回当前账号最近 50 份独立原件及其最新审核状态，便于在 `/reports/review-upload` 重新打开历史审阅；`GET /api/v1/ai-review/uploads/{id}` 获取单份材料，`/pdf` 提供本人原件的 Range 预览和摘要。独立原件用其材料 UUID 和固定材料版本 0 接入同一审核任务接口。
 
 监管员和系统管理员可在报告详情的「智能对照审阅」进入 Vue 路由 `/reports/:id/ai-review`。现有 M8 报告详情链接也进入该路由。页面复用同源 PDF.js、Worker、中文 CMap 和标准字体。阅读器通过 `GET /api/v1/reports/{id}/attachments/{attachmentId}/pdf-stream` 按需读取原件区间，同址 HEAD 返回当前原件的 SHA-256。两个方法均沿用报告辖区校验。浏览器同时校验附件 ID 和摘要后开放机器问题跳页及复核。
 
 打开完成批次时优先显示该批次的原件。附件被替换、移除或摘要不一致时可切换到批次存档原件，按报告权限和冻结摘要从 `GET /api/v1/reports/{id}/ai-review/runs/{runId}/original` 读取。原件工具栏支持缩放、查看实际比例和恢复适应页宽。v2 问题卡片的原因只显示问题摘要。报告记录、核对预期和原文摘录分别展示；数值类优先显示报载值与复算值，补充记录和核证说明可在核对细节中查看。页级结果把确定性规则发现列为 P0，语义审核发现沿用原优先级。归档结果保留审核时的优先级和检查账本。页级问题清单省略仅涉及不适用、说明缺失、受控客体粒度未对应或可信验证错指对象的条目。未决、未执行和单项执行失败保留在正式账本。审阅页展示可用的审核发现，完成批次统一显示为「审核完成」。点击问题跳到主证据所在的 PDF 物理页，仅有关联证据时跳到首个有效关联页。选中问题后可在原件栏切换各个关联页，缺少页级证据时保留当前页。 附录 C/D 分类计数差异按冻结证据显示对应测评对象、控制点和可核对的分类数量，优先定位差异原格。 对象名称沿用报告原字，支持中英文及设备标识。实印数字字形保留在源引文。
 
-审阅页只读取每份报告或独立上传的当前审核批次。平台按创建时间和批次标识选取最新任务，页面显示该任务的状态或结果。页级结果和 Markdown 下载使用同一份正式问题清单，只有当前已完成的批次可下载。待人工核实项和审核缺口保留在归档结果与账本中。
+审阅页按创建时间和批次标识展示每份报告或独立上传原件的最新任务。当前批次处于 `COMPLETED` 或 `COMPLETED_WITH_GAPS` 且有可读结果时，页面可通过 `GET /api/v1/reports/{id}/ai-review/runs/{runId}/markdown` 导出正式问题清单。服务端从页级问题生成 Markdown，页面筛选不会改变下载范围。核验缺口仍保留在归档结果和账本中。人工选择的不通过事项另用于复制补正草稿。
 
-审核执行页查询同源 `GET /ai-review/capabilities` 与 `GET /reports/{id}/ai-review/runs`，只在服务器返回可用配置时开放提交。任务列表响应包含当前材料版本和至多一个批次。用户选择报告正文 PDF、物理页范围及模式，并确认当次数据处理授权。提交 `POST /reports/{id}/ai-review/runs` 后，页面跟踪当前任务状态。相同请求重试保持同一幂等键；附件、材料版本和运行配置有变化时需要重新确认。
+审核执行页查询同源 `GET /api/v1/ai-review/capabilities` 与 `GET /api/v1/reports/{id}/ai-review/runs`，只在服务器返回可用配置时开放提交。任务列表响应包含当前材料版本和至多一个批次。用户选择报告正文 PDF、物理页范围及模式，并确认当次数据处理授权。提交 `POST /api/v1/reports/{id}/ai-review/runs` 后，页面跟踪当前任务状态。相同请求重试保持同一幂等键；附件、材料版本和运行配置有变化时需要重新确认。
 
 审核任务沿用三个可用模式。确定性审核（`DETERMINISTIC`）执行前两阶段解析和规则审核。语义审核（`SEMANTIC`）执行前两阶段解析，审核器同时运行规则和审核模型。全阶段审核（`AI`）还启用解析器的第三阶段补读，已有 `AI` 批次沿用全阶段含义。迁移 `112_report_ai_review_semantic_mode.sql` 为历史兼容的任务表增加语义模式。模型封锁限制语义审核及全阶段审核。
 
@@ -47,7 +47,11 @@
 发布时将同版 DBReportReviewer 仓库的 `config/review.json` 原样部署为 `reviewerConfig` 指向的文件，并核对 SHA-256。当前仓库配置显式关闭 Qwen 深度思考，启用紧凑证据传输、结构化输出和模型预检。平台可通过 `reviewerRulepack` 读取同版规则包里的中文规则标题，仅用于页面展示。正式审核结果保留机器原因码。任务运行器只在任务私有配置中注入实际租户、访问范围、模式、预算和缓存目录。更新配置应发布新运行修订，已完成任务继续关联各自的原件及回执。 主服务器使用 `parserCalls: -1`、`reviewCalls: 0` 与 `maxTokens: 0`，分别代表解析补读、审核模型请求次数及累计审核 token 不设上限。单请求与整次任务的超时、并发及错误处理按运行配置执行。
 
 
-## 测试服发布
+## 内网发布与核对
+
+内网主线按 [部署工作流](.gitea/workflows/deploy.yml) 构建后端和前端，再由 [Ubuntu 发布脚本](deploy/ubuntu.sh) 切换版本并检查服务。`/readyz` 只能证明平台可响应。报告运行器或工件目录不可用时，平台仍可保留历史查询。核对报告审核能力时还需检查 `/api/v1/ai-review/capabilities` 及当前账号的可用操作。
+
+## 独立测试服发布说明
 
 GitHub Actions 在 PR 上运行审核前端回归和平台构建，并核对产物包含独立报告上传和审核执行页面。合并到 `main` 后以固定摘要发布镜像，镜像标签及线上发布目录均记录平台提交。发布前核对线上提交属于候选提交历史，并在切换锁内复核线上提交。手动发布也应记录实际构建的提交。发现来源不明的线上构建时，先将其原始提交纳入主分支，再发布整合版本。
 
