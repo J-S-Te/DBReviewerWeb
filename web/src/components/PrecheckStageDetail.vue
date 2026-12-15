@@ -210,6 +210,18 @@ onBeforeUnmount(() => {
     </p>
     <p v-else-if="loading && !detail" class="stage-notice" role="status">正在读取节点明细…</p>
     <template v-if="detail">
+      <div v-if="detail.catalogFailures?.length" class="stage-detail-group">
+        <h4>模型列表查询失败</h4>
+        <p>以下核验未发送至推理接口，不计入 AI 请求次数。</p>
+        <ul>
+          <li v-for="(issue, index) in detail.catalogFailures" :key="index">
+            {{ issue.message }}
+            <span v-if="issue.httpStatus"> · HTTP {{ issue.httpStatus }}</span>
+            · {{ issue.attempts ? '查询 ' + issue.attempts + ' 次' : '本次未单独查询' }}
+            · {{ issue.durationMs }} 毫秒
+          </li>
+        </ul>
+      </div>
       <div v-if="spans.length" class="stage-detail-group">
         <h4>模型调用跨度</h4>
         <p>{{ spans.join(' · ') }}</p>

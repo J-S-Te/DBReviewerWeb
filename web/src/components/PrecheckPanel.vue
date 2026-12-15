@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import FilingComprehensiveScope from './FilingComprehensiveScope.vue'
 import { auditCheckpointLabel, localizeAuditCheckpointText } from '../lib/filingAuditCheckpointLabels'
-import { computed, onBeforeUnmount, ref, shallowRef, useId, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useId, watch } from 'vue'
 import { Check, CheckCircle2, Clock3, FileSearch, LoaderCircle } from '@lucide/vue'
 import { api, ApiError, attachmentURL, errorText, isAbort, params } from '../lib/api'
 import { filingAuditScopeLabels, filingRuleExecutionLabels as ruleExecutionLabels } from '../lib/domain'
@@ -13,7 +13,7 @@ import { precheckAdviceText } from '../lib/precheckAdvice'
 import { precheckGapReview } from '../lib/precheckFocus'
 import type { FilingAuditIssue, FilingRuleEvidence, Precheck, PrecheckTraceStage } from '../lib/domain'
 import {
-  formatPrecheckDuration, precheckFieldProgress, precheckFlowNodes, precheckObservationOffset,
+  canResumePrecheck, completePrecheckTiming, formatPrecheckDuration, precheckFieldProgress, precheckFlowNodes, precheckObservationOffset,
   auditGapLabel, auditRuleSummary, auditScopeLimitations, precheckProgress, precheckTotalDuration, precheckWindowObligationLabel, precheckWindowProgress, visualRecheckTarget,
 } from '../lib/precheckProgress'
 import type { PrecheckCoverageGap } from '../lib/precheckProgress'
@@ -33,6 +33,9 @@ const reuseNotice = ref('')
 const reviewInternalsEnabled = true
 const authorizeTargetImages = ref(false)
 const pendingStart = ref<boolean>()
+const resumable = computed(() => canResumePrecheck(latest.value))
+const completionTiming = ref('')
+let submission: { id: string; start: number } | undefined
 const cancelling = ref(false)
 const canRecheckVisual = computed(() => hasPermission('admin.grade.filing.audit'))
 const hasActiveJob = computed(() =>
@@ -226,6 +229,14 @@ function update(result: Precheck) {
   retryingRead.value = false
   if (latest.value?.id !== result.id) selectedFlowStage.value = undefined
   latest.value = result
+  const active = submission
+  if (active && active.id === result.id && result.status === 'succeeded') {
+    void nextTick(() => requestAnimationFrame(() => {
+      if (submission !== active || latest.value?.id !== active.id) return
+      completionTiming.value = completePrecheckTiming(result, performance.now() - active.start) ?? ''
+      submission = undefined
+    }))
+  }
   if (!result.stale && (result.status === 'queued' || result.status === 'running')) {
     timer = setTimeout(() => void read(result.id, true), 700)
   }
@@ -240,11 +251,18 @@ async function submit(endpoint: string, mode: PrecheckStartMode, body?: object) 
   if (startDisabled.value) return
   const current = renewRequest()
   starting.value = mode
+  const start = performance.now()
+  const measure = mode === 'fresh' || mode === 'regular' && !resumable.value
+  submission = undefined
+  completionTiming.value = ''
   reuseNotice.value = ''
   failure.value = ''
   try {
     const result = await api<Precheck>(endpoint, { method: 'POST', body, signal: current.signal })
-    if (request === current) update(result)
+    if (request === current) {
+      if (measure && result.id && result.id !== latest.value?.id) submission = { id: result.id, start }
+      update(result)
+    }
   } catch (error) {
     if (request === current && !isAbort(error)) {
       const message = errorText(error)
@@ -263,7 +281,7 @@ async function submit(endpoint: string, mode: PrecheckStartMode, body?: object) 
 function start(fromScratch = false) {
   if (startDisabled.value) return
   reuseNotice.value = ''
-  if (!fromScratch && latest.value?.status === 'succeeded' &&
+  if (!fromScratch && !resumable.value && latest.value?.status === 'succeeded' &&
     canReuseCompletedAudit(latest.value.stale, latest.value.coverage)) {
     const incomplete = technicalGaps.value || latest.value.coverage?.quality?.status !== 'complete'
     reuseNotice.value = incomplete
@@ -339,6 +357,8 @@ async function cancel() {
 watch(() => [props.path, props.revision], () => {
   selectedFlowStage.value = undefined
   latest.value = undefined
+  submission = undefined
+  completionTiming.value = ''
   reuseNotice.value = ''
   starting.value = undefined
   pendingStart.value = undefined
@@ -376,7 +396,8 @@ onBeforeUnmount(() => {
       <PrecheckBatch v-if="latest?.id" :key="latest.id" :job-id="latest.id" />
       <div class="precheck-actions">
         <button class="button neutral small" type="button" :disabled="startDisabled" @click="start()">
-          <LoaderCircle v-if="starting === 'regular'" class="spinner" :size="16" aria-hidden="true" />发起预审
+          <LoaderCircle v-if="starting === 'regular'" class="spinner" :size="16" aria-hidden="true" />
+          {{ resumable ? '继续未完成的审核' : '发起预审' }}
         </button>
         <button v-if="latest" class="button neutral small" type="button" :disabled="startDisabled" @click="start(true)">
           <LoaderCircle v-if="starting === 'fresh'" class="spinner" :size="16" aria-hidden="true" />从头重新预审
@@ -489,6 +510,7 @@ onBeforeUnmount(() => {
           <dt>总用时</dt>
           <dd>{{ formatPrecheckDuration(totalDuration) }}</dd>
         </dl>
+        <p v-if="completionTiming" class="precheck-stage-detail">{{ completionTiming }}</p>
         <section v-if="initialReview" class="precheck-advice" aria-labelledby="precheck-initial-title">
           <h3 id="precheck-initial-title">本地核验首版</h3>
           <p class="precheck-stage-detail" role="status">
@@ -777,6 +799,7 @@ onBeforeUnmount(() => {
     @close="pendingStart = undefined">
     <form @submit.prevent="confirmStart">
       <h2>确认备案预审外部处理</h2>
+      <p v-if="resumable && !pendingStart">优先补审未完成项。材料、配置或图像授权变化时，相关内容会重新审核。</p>
       <p>预审可将脱敏后的材料文本发送至外部模型。图像按 Word 段落或 PDF 页码定位，发送前会在本地用 OCR 识别并遮盖敏感内容。</p>
       <label>
         <input v-model="authorizeTargetImages" type="checkbox">
@@ -785,7 +808,7 @@ onBeforeUnmount(() => {
       <div class="page-actions">
         <button class="button neutral" type="button" @click="pendingStart = undefined">取消</button>
         <button class="button primary" type="submit" :disabled="startDisabled">
-          {{ pendingStart ? '确认并从头重审' : '确认并发起预审' }}
+          {{ pendingStart ? '确认并从头重审' : resumable ? '确认并继续审核' : '确认并发起预审' }}
         </button>
       </div>
     </form>

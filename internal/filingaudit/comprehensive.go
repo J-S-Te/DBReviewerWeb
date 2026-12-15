@@ -20,6 +20,10 @@ type ComprehensiveItem struct {
 
 // ComprehensiveReview 保存全面审核明细。查验范围与最终问题数量分别统计。
 type ComprehensiveReview struct {
+	// RelationWindows 仅供同版断点续审，保存窗口摘要及已验收明细的索引，不进入终审发布结果。
+	RelationWindows   map[string]RelationWindowReceipt `json:"relationWindows,omitempty"`
+	RelationRetryable bool                             `json:"relationRetryable,omitempty"`
+
 	RelationTotal   int                 `json:"relationTotal,omitempty"`
 	RelationChecked int                 `json:"relationChecked,omitempty"`
 	RelationPending int                 `json:"relationPending,omitempty"`
@@ -102,6 +106,7 @@ func PlanComprehensive(docs []Document, batch BatchResult) (*ComprehensiveReview
 			out.limit("跨章复核未完整执行，未返回具体原因。")
 		}
 		out.RelationTotal = batch.Relations.RelationTotal
+		out.RelationRetryable = batch.Relations.RelationRetryable
 		for _, item := range batch.Relations.Items {
 			switch item.Status {
 			case "checked":
@@ -125,11 +130,20 @@ func PlanComprehensive(docs []Document, batch BatchResult) (*ComprehensiveReview
 // 参数 ctx 携带审核授权和预算，docs 为原件，first 为首轮审核覆盖记录。
 // 返回值 已绑定证据的跨章关系和未能执行的原因。
 func (d *ModelClient) ReviewRelations(ctx context.Context, docs []Document, first *Coverage) *ComprehensiveReview {
+	return d.ReviewRelationsResuming(ctx, docs, first, nil)
+}
+
+// ReviewRelationsResuming 用途 仅补审同版同对象未完成的跨章窗口，按本轮材料重算范围限制。
+// 参数 ctx 携带授权和预算，docs 为本次原件，first 为首轮覆盖，previous 为上次未完成回执，可为空。
+// 返回值 本轮已验收的跨章明细与范围限制，仍有未完成窗口时附带内部续审索引。
+func (d *ModelClient) ReviewRelationsResuming(ctx context.Context, docs []Document, first *Coverage,
+	previous *ComprehensiveReview,
+) *ComprehensiveReview {
 	out := &ComprehensiveReview{Status: "complete"}
 	if !TargetImagesAuthorized(ctx) && slices.ContainsFunc(docs, hasTargetVisionMaterial) && (first == nil || first.VisionSkipReason == "") {
 		out.limit("未授权目标图像外发，未执行模型识图。")
 	}
-	d.reviewRelations(ctx, semanticObjects(docs), out, first)
+	d.reviewRelations(ctx, semanticObjects(docs), out, first, previous)
 	return out
 }
 

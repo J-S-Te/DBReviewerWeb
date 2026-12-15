@@ -142,6 +142,16 @@ export interface FilingAuditQualityFinding {
 }
 
 export interface FilingAuditQuality {
+  unfinishedRanges?: {
+    objectId?: string
+    attachmentId?: string
+    fileName: string
+    scopeId?: string
+    start: string
+    end?: string
+    reason: string
+    retryable?: boolean
+  }[]
   status: 'complete' | 'partial' | 'skipped' | 'disabled' | string
   findings?: FilingAuditQualityFinding[]
   dropped?: number
@@ -195,6 +205,7 @@ export interface FilingConclusionReviewPage {
 export interface FilingAuditCoverage {
   comprehensive?: {
     published?: boolean
+    relationRetryable?: boolean
     relationTotal?: number
     relationChecked?: number
     relationPending?: number
@@ -338,6 +349,13 @@ export interface PrecheckStageItem {
 }
 
 export interface PrecheckStageDetail {
+  catalogFailures?: {
+    httpStatus?: number
+    reason: string
+    message: string
+    attempts: number
+    durationMs: number
+  }[]
   kindSpanMs?: Record<string, number>
   stage: PrecheckTraceStage
   requestCount: number
