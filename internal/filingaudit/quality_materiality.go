@@ -239,7 +239,26 @@ func filingArithmeticProven(refs []Evidence, doc Document, blocks []filingCountB
 	return len(confirmed) == len(required)
 }
 
-// keepQualityAtPublication 用途 在发布端拒绝缺少实质论据的回包和旧版润色建议。
+var inferredPrivacyFloor = regexp.MustCompile(
+	`(?:应当|应(?:至少|为|定|达到|按|不低于|升|属)|必须|需要|需(?:定|升)|至少|最低|不低于|不得低于|直接|自动|属于|即为).{0,9}` +
+		`(?:第?[一二三四五1-5]级|重要数据|核心数据)`)
+
+// unsupportedPrivacyGrade 用途 防止用个人信息属性或规模替代等级依据，保留原文明示的相反判断。
+// 参数 finding 为已定位引文的语义矛盾候选。
+// 返回值 仅在意见推导等级下限或重要性且原件不支持时返回真。
+func unsupportedPrivacyGrade(finding QualityFinding) bool {
+	if !containsOne(finding.Message, []string{"个人信息", "个人敏感信息"}) || !inferredPrivacyFloor.MatchString(finding.Message) {
+		return false
+	}
+	for _, ref := range finding.Evidence {
+		if inferredPrivacyFloor.MatchString(ref.Quote) || containsOne(ref.Quote, []string{"重要数据", "核心数据"}) {
+			return false
+		}
+	}
+	return true
+}
+
+// keepQualityAtPublication 用途 在发布端排除无依据的个人信息升档、无实质论据的回包和润色建议。
 // 参数 finding 为质量意见及其已回查引文。
 // 返回值 允许保留该意见时为真，历史已确认项按既有流程复核。
 func keepQualityAtPublication(finding QualityFinding) bool {
@@ -248,7 +267,7 @@ func keepQualityAtPublication(finding QualityFinding) bool {
 	}
 	switch finding.Type {
 	case "fact_conflict":
-		return hasQualityEvidencePair(finding.Evidence) && !privateWirelessOnly(finding)
+		return hasQualityEvidencePair(finding.Evidence) && !privateWirelessOnly(finding) && !unsupportedPrivacyGrade(finding)
 	case "spelling_error", "typo":
 		wrong, correct := qualitySpellingValue(finding.Wrong), qualitySpellingValue(finding.Correct)
 		return wrong != "" && correct != "" && wrong != correct &&

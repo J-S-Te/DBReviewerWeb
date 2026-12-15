@@ -42,7 +42,7 @@ func (r *ComprehensiveReview) limit(reason string) {
 	}
 }
 
-// PlanComprehensive 用途 在终审前为全面审核保留同图事实并补充逐类别核对。
+// PlanComprehensive 用途 在终审前核对同图事实、逐类数据与个人权益损害论证。
 // 参数 docs 为主材，batch 为已完成的首轮和跨章回执。
 // 返回值 本次逐项记录和需要进入原终审管线的确定性冲突。
 func PlanComprehensive(docs []Document, batch BatchResult) (*ComprehensiveReview, []AuditSubcheck) {
@@ -52,6 +52,14 @@ func PlanComprehensive(docs []Document, batch BatchResult) (*ComprehensiveReview
 	var known []reviewFinding
 	loaded := false
 	for _, object := range objects {
+		// 同一报告内的论证核验不依赖备案表配对成功。
+		if !object.unresolved {
+			for _, doc := range object.documents {
+				if doc.Kind == report {
+					out.Items = append(out.Items, personalImpactReview(doc, object.id)...)
+				}
+			}
+		}
 		if object.unresolved || len(object.documents) != 2 {
 			out.limit("有材料未唯一配对，未据此执行跨材料一致性核验。")
 			continue
