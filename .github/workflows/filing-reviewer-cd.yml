@@ -5,8 +5,13 @@ on:
     branches: [main]
     types: [completed]
   schedule:
-    - cron: '7,22,37,52 * * * *'
+    - cron: '7,37 * * * *'
   workflow_dispatch:
+    inputs:
+      reviewer_sha:
+        description: 审核仓 main 的完整提交 SHA，留空时检查最新可发布版本
+        required: false
+        type: string
 
 permissions:
   actions: read
@@ -37,6 +42,7 @@ jobs:
           persist-credentials: false
       - id: select
         env:
+          REQUESTED_REVIEW_SHA: ${{ inputs.reviewer_sha }}
           GH_TOKEN: ${{ github.token }}
         run: |
           python3 grade-business/deploy/filing_release.py >> "$GITHUB_OUTPUT"
