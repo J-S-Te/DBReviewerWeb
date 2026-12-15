@@ -54,7 +54,7 @@ func topologyObservationSupported(item topologyVisionItem, source, quote string)
 		want := topologyPlacementList(item.Observed, true)
 		cited, full := topologyPlacementList(quote, false), topologyPlacementList(source, false)
 		for _, fact := range want {
-			if !slices.Contains(cited, fact) || !slices.Contains(full, fact) {
+			if !hasPlacement(cited, fact) || !hasPlacement(full, fact) {
 				return false
 			}
 		}

@@ -14,18 +14,28 @@ type conclusionSourceIndex struct {
 	dataSheets map[materialKey]conclusionDataSheets
 }
 
+// conclusionMaterials 用途 统一按附件和原件成员索引来源，供回执合并及终审定位复用。
+// 参数 docs 为本批材料。
+// 返回值 每个附件下可区分的材料身份列表。
+func conclusionMaterials(docs []Document) map[string][]materialKey {
+	materials := make(map[string][]materialKey)
+	for _, doc := range docs {
+		keys := materials[doc.AttachmentID]
+		if !slices.Contains(keys, doc.materialKey()) {
+			materials[doc.AttachmentID] = append(keys, doc.materialKey())
+		}
+	}
+	return materials
+}
+
 // newConclusionSourceIndex 用途 索引终审快照中可独立打开的原件。
 // 参数 docs 为当批所有真实材料及来源坐标。
 // 返回值 按原件归属和物理位置读取的索引。
 func newConclusionSourceIndex(docs []Document) conclusionSourceIndex {
-	index := conclusionSourceIndex{materials: make(map[string][]materialKey),
+	index := conclusionSourceIndex{materials: conclusionMaterials(docs),
 		word: newWordEvidenceIndex(docs), pdf: newPDFEvidenceIndex(docs),
 		dataSheets: make(map[materialKey]conclusionDataSheets)}
 	for _, doc := range docs {
-		keys := index.materials[doc.AttachmentID]
-		if !slices.Contains(keys, doc.materialKey()) {
-			index.materials[doc.AttachmentID] = append(keys, doc.materialKey())
-		}
 		if sheets := conclusionDataSheetLocations(doc); len(sheets.positions) > 0 {
 			index.dataSheets[redactEvidence(doc.evidenceAt("", "")).materialKey()] = sheets
 		}

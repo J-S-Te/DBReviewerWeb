@@ -193,7 +193,7 @@ func (w relationWindow) boundaryAccess(pair reviewRelation, audience relationSou
 func (w relationWindow) evidenceChain(pair reviewRelation, r relationReceipt,
 	accepted []relationSource,
 ) ([]relationSource, string) {
-	if !slices.Contains([]string{"consistent", "scope_difference", "unsupported", "conflict", "uncertain"}, r.Result) {
+	if !validRelationResult(r.Result) {
 		return nil, "复核结论类型无效"
 	}
 	left, reason := w.quote(pair, pair.Left, r.Left)
@@ -220,6 +220,7 @@ func (w relationWindow) evidenceChain(pair reviewRelation, r relationReceipt,
 		if r.Basis != "interest" && r.Basis != "severity" {
 			return nil, "未区分客体与损害程度的论证依据"
 		}
+		left = w.isolateInterest(pair, r, left, effect)
 		chain = []relationSource{scope, effect, left, right}
 	}
 	for i, src := range chain {

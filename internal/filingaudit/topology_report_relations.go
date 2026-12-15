@@ -139,6 +139,26 @@ func topologyPlacementClause(part string) []topologyPlacement {
 	return facts
 }
 
+// hasPlacement 用途 在明确归属句中核对网络简称和同义设备名，保留区域限定词和实例编号。
+// 参数 facts 为同一原句解析出的父子对，want 为图示归属。
+// 返回值 父区域和设备均能对应时为真。
+func hasPlacement(facts []topologyPlacement, want topologyPlacement) bool {
+	return slices.ContainsFunc(facts, func(fact topologyPlacement) bool {
+		if fact.parent != want.parent && (strings.ContainsAny(fact.parent+want.parent, "（(") ||
+			serverAreaKey(fact.parent) != serverAreaKey(want.parent)) {
+			return false
+		}
+		if fact.member == want.member {
+			return true
+		}
+		// 通用防护能力不能单独证明特定设备在该区域部署。
+		if strings.Contains(fact.member+want.member, "漏洞防护") {
+			return false
+		}
+		return targetAssetNamesMatch(fact.member, want.member)
+	})
+}
+
 // topologyDeploymentMentioned 用途 确认原始引文至少说明一对图示部署，防止凭无关引文启动补证。
 // 参数 observed 为图示部署，source 为原始段落，quote 为已定位引文。
 // 返回值 图示、连续引文及完整原句均确认同一部署时为真。
@@ -146,7 +166,7 @@ func topologyDeploymentMentioned(observed, source, quote string) bool {
 	got := topologyPlacementList(quote, false)
 	full := topologyPlacementList(source, false)
 	for _, want := range topologyPlacementList(observed, true) {
-		if slices.Contains(got, want) && slices.Contains(full, want) {
+		if hasPlacement(got, want) && hasPlacement(full, want) {
 			return true
 		}
 	}
@@ -176,7 +196,7 @@ func topologyPlacementEvidence(job targetVisionJob, missing []topologyPlacement)
 			actual := topologyPlacementList(sentence, false)
 			before := len(missing)
 			missing = slices.DeleteFunc(missing, func(want topologyPlacement) bool {
-				return slices.Contains(actual, want)
+				return hasPlacement(actual, want)
 			})
 			if len(missing) < before {
 				ref := source.Ref

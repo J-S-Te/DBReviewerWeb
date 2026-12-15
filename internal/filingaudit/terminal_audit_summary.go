@@ -9,6 +9,7 @@ import (
 // 参数 checks 为终态规则，coverage 为已计算的字段回执及缺口，docs 为同版材料。
 // 返回值 无。保留各字段的原结论、技术缺项及未归属的独立发现。
 func ReconcileTerminalAuditSummary(checks []Result, coverage *Coverage, docs []Document) {
+	settleBilateralResults(checks, coverage, docs)
 	var receipts []AuditSubcheck
 	if coverage != nil {
 		reconcileTypedReportGrades(coverage, docs)
@@ -19,6 +20,7 @@ func ReconcileTerminalAuditSummary(checks []Result, coverage *Coverage, docs []D
 	for i := range checks {
 		check := &checks[i]
 		removeFalseSubsystemClaims(check, docs)
+		settleNameRecaps(check, coverage, docs)
 		if check.RuleID == "classification_date" {
 			reconcileSettledDateSummary(check, coverage, docs)
 		}

@@ -47,6 +47,12 @@ func (gap CoverageGap) reviewKind(checks []AuditSubcheck) string {
 			}) {
 				continue
 			}
+			if check.Key == topologyAssetIdentityField && !slices.ContainsFunc(check.Evidence, func(ref Evidence) bool {
+				return topologyImageObservation(ref) && gap.AttachmentID == ref.AttachmentID && gap.ScopeID == ref.ScopeID &&
+					gap.FileName == maskPersonalData(ref.FileName) && gap.Location == ref.Location
+			}) {
+				continue
+			}
 			if strings.HasPrefix(check.Key, "filing_directory_") ||
 				check.Key == filingUnitNameSpec.key && strings.Contains(gap.Reason, "名录") {
 				return "external"

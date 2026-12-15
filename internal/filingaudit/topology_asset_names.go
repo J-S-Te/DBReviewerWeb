@@ -22,7 +22,7 @@ var topologyAssetNameSynonyms = [][]string{
 var topologyServerOrdinal = regexp.MustCompile(`(服务器|server)(?:[-_#－—]?([0-9]{1,8})号?|\(([0-9]{1,8})\))$`)
 
 var topologyDeviceNameBefore = regexp.MustCompile(`(?:部署(?:了|有)?|配置(?:了|有)?|设置(?:了|有)?|` +
-	`安装(?:了|有)?|设有|标注(?:了|为)?|采用|使用|通过|包含|包括|属于|连接到?|接入|访问|为|有|` +
+	`安装(?:了|有)?|设有|标注(?:了|为)?|采用|使用|通过|(?:^|人员|用户|管理员|终端|客户端)经(?:由)?|包含|包括|属于|连接到?|接入|访问|为|有|` +
 	`图中|图上|图示|` +
 	`和|与|及|网段|机房|区|` + topologyCountValue + `)\s*$`)
 var topologyDeviceNameAfter = regexp.MustCompile(`^\s*(?:和|与|及|通过|连接|接入|位于|对[^，。；、,;]{1,24}进行|` +

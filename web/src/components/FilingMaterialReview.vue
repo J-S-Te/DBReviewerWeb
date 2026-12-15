@@ -1555,7 +1555,7 @@ onBeforeUnmount(() => {
       <summary>同版上批事项 · 本次未核验 {{ coverage.conclusionDiff.unverified.length }} 项</summary>
       <ul>
         <li v-for="(item, index) in coverage.conclusionDiff.unverified" :key="index">
-          {{ item.title }} · {{ item.reason }}
+          {{ item.title }} · {{ filingFindingSummary(item) }}
         </li>
       </ul>
     </details>

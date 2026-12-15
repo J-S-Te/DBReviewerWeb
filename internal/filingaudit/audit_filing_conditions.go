@@ -392,6 +392,35 @@ func personalQuantityBlank(doc Document, cell filingConditionCell) bool {
 		filingConditionBlankReadable(doc, cell, text)
 }
 
+// personalCountEvidence 用途 在同一总量格内定位万条所在段落，避免将容量段作为个人信息条数的出处。
+// 参数 doc、cell 为备案表和已定位的数据总量值格。
+// 返回值 唯一符合实填状态的段落引文，分段不可读或有歧义时沿用原格范围。
+func personalCountEvidence(doc Document, cell filingFormCell) Evidence {
+	fallback := filingCellEvidence(doc, cell)
+	if cell.End-cell.Line < 2 {
+		return fallback
+	}
+	input := branchCellInput(doc, cell, Evidence{})
+	if !input.known {
+		return fallback
+	}
+	filled := filingQuantityFilled(cell.Text, personalCountValue)
+	var selected Evidence
+	for _, ref := range input.evidence {
+		if filled && !filingQuantityFilled(ref.Quote, personalCountValue) || !filled && !personalCountBlank.MatchString(ref.Quote) {
+			continue
+		}
+		if selected.Location != "" {
+			return fallback
+		}
+		selected = ref
+	}
+	if selected.Location == "" {
+		return fallback
+	}
+	return selected
+}
+
 // filingPersonalCountReceipt 用途 只在实际勾选个人信息后核对同一表六的万条栏。
 // 参数 doc、table、trigger 为当前备案原件、物理表及实际勾选证据。
 // 返回值 万条栏已填写、明确空白或证据不足的回执。
@@ -400,8 +429,10 @@ func filingPersonalCountReceipt(doc Document, table filingSubcheckRows, trigger 
 	cell, found := findFilingConditionCell(table, "数据总量", "数据总量万条")
 	var outcome evaluation
 	outcome.addEvidence(trigger)
+	var quantity Evidence
 	if found {
-		outcome.addEvidence(filingCellEvidence(doc, cell.value))
+		quantity = personalCountEvidence(doc, cell.value)
+		outcome.addEvidence(quantity)
 	}
 	switch {
 	case found && filingQuantityFilled(cell.value.Text, personalCountValue):
@@ -411,5 +442,12 @@ func filingPersonalCountReceipt(doc Document, table filingSubcheckRows, trigger 
 	default:
 		outcome.Manual = append(outcome.Manual, "请核对同一表六的个人信息万条实填栏")
 	}
-	return filingConditionReceipt(doc, table, carriedDataRuleID, spec, cell, outcome)
+	check := filingConditionReceipt(doc, table, carriedDataRuleID, spec, cell, outcome)
+	if quantity.Location != "" && quantity.Location != cell.value.Location {
+		check.target = doc.evidenceAt(quantity.Location, "")
+		if check.finding.Kind != "" {
+			check.finding.Place = quantity.Location
+		}
+	}
+	return check
 }
