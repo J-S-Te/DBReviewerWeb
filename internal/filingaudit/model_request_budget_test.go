@@ -86,7 +86,7 @@ func TestModelRequestGatePrecedesHTTP(t *testing.T) {
 	defer server.Close()
 	model := newDeepSeek(defaultDeepSeekConfig(), "local-test")
 	model.endpoint = server.URL
-	wire := []byte(`{"model":"deepseek-flash","max_tokens":42,"messages":[{"role":"user","content":"备案表"}]}`)
+	wire := []byte(`{"model":"DeepSeek-V4.1-Flash","max_tokens":42,"messages":[{"role":"user","content":"备案表"}]}`)
 	attempts, observed, beforeNetwork := 0, 0, 0
 	ctx := WithModelRequestGate(t.Context(), func(_ context.Context, tokens int64) error {
 		attempts++

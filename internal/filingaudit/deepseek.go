@@ -61,6 +61,8 @@ type DeepSeek = ModelClient
 
 // ModelClient 按阶段调用模型并将返回的依据校验到原件。
 type ModelClient struct {
+	catalog            *deepSeekCatalog
+	visionCatalog      *deepSeekCatalog
 	route, visionRoute *modelRoute
 	productionSemantic bool
 	config             DeepSeekConfig
@@ -235,6 +237,7 @@ func newDeepSeek(config DeepSeekConfig, key string) *DeepSeek {
 		endpoint = deepSeekEndpoint
 	}
 	return &DeepSeek{config: config, key: key, endpoint: endpoint,
+		catalog:       &deepSeekCatalog{},
 		provider:      newProviderAdmissionForCase(config.GlobalModelConcurrency, config.CaseModelConcurrency),
 		parseCache:    parseCache,
 		responseCache: newModelResponseCache(),
@@ -498,10 +501,6 @@ func (d *DeepSeek) complete(ctx context.Context, body []byte, validate func([]by
 		return nil, err
 	}
 	defer release()
-	request, err := d.modelPostRequest(ctx, body)
-	if err != nil {
-		return nil, err
-	}
 	usage := Usage{Model: d.config.Model, Stage: stage, Outcome: "transport_error"}
 	applyUsageMetrics(ctx, &usage)
 	var requestSettings struct {
@@ -517,6 +516,15 @@ func (d *DeepSeek) complete(ctx context.Context, body []byte, validate func([]by
 		return nil, err
 	}
 	defer finishModelRequest(ctx)
+	// 预算获准后才查询目录。配置、用量和检查点保留全名，仅推理请求使用官方 ID。
+	wire, err := d.resolveFlashRequest(ctx, body)
+	if err != nil {
+		return nil, err
+	}
+	request, err := d.modelPostRequest(ctx, wire)
+	if err != nil {
+		return nil, err
+	}
 	if beforeSend, _ := ctx.Value(modelBeforeSendKey).(func() error); beforeSend != nil {
 		if err := beforeSend(); err != nil {
 			return nil, err
@@ -555,7 +563,7 @@ func (d *DeepSeek) complete(ctx context.Context, body []byte, validate func([]by
 		if !waitModelRateLimit(ctx, attempt) {
 			return nil, modelTimeout
 		}
-		request, err = d.modelPostRequest(ctx, body)
+		request, err = d.modelPostRequest(ctx, wire)
 		if err != nil {
 			return nil, err
 		}

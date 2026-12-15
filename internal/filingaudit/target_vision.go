@@ -96,7 +96,7 @@ func (d *DeepSeek) VisionDiagnostic() string {
 		return "视觉模型 API 密钥未配置"
 	}
 	if d.config.VisionModel == "" && (strings.TrimSpace(d.config.Model) == "" ||
-		strings.EqualFold(d.config.Model, "deepseek-flash")) {
+		strings.EqualFold(d.config.Model, deepSeekFlashName)) {
 		return "当前未配置支持图像识别的视觉模型（DEEPSEEK_VISION_MODEL 未设置）"
 	}
 	return ""

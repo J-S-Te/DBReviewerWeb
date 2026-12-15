@@ -1,0 +1,36 @@
+name: Verify deployed filing models
+on:
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: 确认已部署的完整 main SHA，按该版本授权合成文本和视觉各一次计费调用
+        required: true
+        type: string
+
+jobs:
+  smoke:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-vm
+    timeout-minutes: 4
+    steps:
+      - name: 用在运行的备案审核版本和配置验收
+        shell: bash
+        env:
+          APPROVED_SHA: ${{ github.event.inputs.revision }}
+        run: |
+          set -euo pipefail
+          [[ "$APPROVED_SHA" =~ ^[0-9a-f]{40}$ && "$APPROVED_SHA" == "$GITHUB_SHA" ]]
+          work=$(mktemp -d)
+          trap 'rm -rf -- "$work"' EXIT
+          repository="${GITHUB_SERVER_URL%/}/${GITHUB_REPOSITORY}.git"
+          git init -q "$work"
+          git -C "$work" fetch -q --depth=1 "$repository" refs/heads/main
+          [[ "$(git -C "$work" rev-parse FETCH_HEAD)" == "$GITHUB_SHA" ]]
+          git -C "$work" checkout -q --detach FETCH_HEAD
+          root=/opt/grade-business
+          command=(flock -w 30 "$root/.deploy.lock" python3 -I "$work/deploy/lan_filing_model.py" smoke "$root" "$GITHUB_SHA")
+          if (( EUID == 0 )); then
+            "${command[@]}"
+          else
+            sudo -n "${command[@]}"
+          fi

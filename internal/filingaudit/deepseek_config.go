@@ -148,6 +148,11 @@ func LoadModel(path, key string) (*ModelClient, error) {
 	if strings.ContainsAny(config.VisionModel, "\r\n\x00") {
 		return nil, errors.New("DEEPSEEK_VISION_MODEL 包含非法字符")
 	}
+	vision := config.VisionModel
+	if config.IncludeImages && vision != "" && !strings.EqualFold(vision, "off") &&
+		officialDeepSeekEndpoint(endpoint) && vision != deepSeekFlashName {
+		return nil, errors.New("请将官方视觉模型 vision_model 或 DEEPSEEK_VISION_MODEL 设置为 " + deepSeekFlashName + "，或用 off 关闭")
+	}
 	return newDeepSeek(config.DeepSeekConfig, key), nil
 }
 
@@ -193,7 +198,7 @@ func checkDeepSeekConfigPath(path string) error {
 // 返回值 DeepSeek 模型、思考档位、超时和输出长度的默认值。
 func defaultDeepSeekConfig() DeepSeekConfig {
 	return DeepSeekConfig{
-		Model: "deepseek-flash", ReasoningEffort: "high", DocumentReasoningEffort: "high",
+		Model: deepSeekFlashName, ReasoningEffort: "high", DocumentReasoningEffort: "high",
 		TimeoutSeconds: 180, MaxTokens: 16384, GlobalModelConcurrency: 6,
 		IncludeImages: true, EnableMathPrefilter: true,
 	}
@@ -249,8 +254,8 @@ func readDeepSeekConfig(source io.Reader) (deepSeekFile, error) {
 		if keys["include_images"] == nil {
 			config.IncludeImages = false
 		}
-	} else if config.Model != "deepseek-flash" {
-		return config, errors.New("DeepSeek-V4.1-Flash 的 API 模型标识是 deepseek-flash")
+	} else if config.Model != deepSeekFlashName {
+		return config, errors.New("请将 DeepSeek 配置的 model 设置为 " + deepSeekFlashName)
 	}
 	config.ReasoningEffort = strings.ToLower(strings.TrimSpace(config.ReasoningEffort))
 	config.DocumentReasoningEffort = strings.ToLower(strings.TrimSpace(config.DocumentReasoningEffort))
