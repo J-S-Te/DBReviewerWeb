@@ -38,7 +38,9 @@ func semanticTechnologyLocations(job semanticJob) map[materialKey]map[string]boo
 }
 
 var networkDutyClause = regexp.MustCompile(
-	`[^，,。；;\n]*(?:网络安全工作|网络管理|网络运维|运行维护|安全主管部门|安全管理部门|运维职责|运维单位)[^，,。；;\n]*`)
+	`[^，,。；;\n]*(?:网络安全工作|网络管理|网络运维|运行维护|安全主管部门|安全管理部门|运维职责|运维单位|` +
+		`(?:为|是|担任)(?:[本该](?:系统|定级对象)的?)?定级责任单位|定级责任单位(?:为|是|由|[：:])|` +
+		`网络安全(?:(?:和|与|及|、)数据安全)?(?:保护|管理)?责任)[^，,。；;\n]*`)
 
 // networkDutyExcerpt 用途 摘取同段连续的运行维护和网络管理职责，不拼接不相邻原句。
 // 参数 text 为同对象报告 R01 或 R05 的脱敏原文。
@@ -97,7 +99,7 @@ func reportAssetBody(spec checkpointRegistration, src preparedSource, sources []
 	}
 	switch spec.ReportCheck {
 	case "R02-02":
-		return containsOne(quote, []string{"机房", "物理", "数据中心", "部署地点", "托管地点", "部署在", "部署于", "位于"})
+		return reportDeploymentQuoted(text, quote)
 	case "R02-03":
 		return topologyAssetNarrative(quote) || validTopologyDimensionEvidence("links", quote) ||
 			validTopologyDimensionEvidence("zones", quote)
@@ -109,6 +111,24 @@ func reportAssetBody(spec checkpointRegistration, src preparedSource, sources []
 	case "R02-06":
 		return topologyAssetNarrative(quote) &&
 			(validTopologyDimensionEvidence("deployment", quote) || containsOne(quote, []string{"安装", "设有", "设置"}))
+	}
+	return false
+}
+
+// reportDeploymentQuoted 用途 回到引文所在的原始分句，排除被截去否定或计划限定词的部署地点。
+// 参数 text 为同一对象的 R02 原文段落，quote 为已逐字回查的连续引文。
+// 返回值 引文包含实际部署描述时为真，其他分句的网络管理职责不能代替地点。
+func reportDeploymentQuoted(text, quote string) bool {
+	clauses := auditFactClauses(normalizedEvidenceText(text))
+	for _, part := range auditFactClauses(normalizedEvidenceText(quote)) {
+		if !containsOne(part, []string{"机房", "物理", "数据中心", "部署地点", "托管地点", "部署在", "部署于", "位于"}) {
+			continue
+		}
+		for _, clause := range clauses {
+			if strings.Contains(clause, part) && len(topologyCurrentSentences(clause)) > 0 {
+				return true
+			}
+		}
 	}
 	return false
 }

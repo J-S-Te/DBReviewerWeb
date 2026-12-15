@@ -11,6 +11,7 @@ import type { Attachment, FilingAuditCoverage, FilingAuditIssue, FilingIssueDeci
   Precheck, PrecheckCallContent, PrecheckStageDetail } from '../lib/domain'
 import { activateFilingEvidence, canPreviewWord, filingIdentityDifference, filingReviewRuleId, filingTopologyInventory, findFilingCitationIndex, groupFilingTopologyInventory, groupTopologyCitations, hasFilingEvidenceAnchor, issueInReviewScope,
   issueReviewCitations, matchFilingTopologyGroup, reviewRows, sameFilingCitationPosition, scopedFilingReviewCoverage, wordEvidenceTarget, wordParagraphKey, type WordEvidenceTarget } from '../lib/filingReviewEvidence'
+import { filingFindingSummary } from '../lib/filingFindingSummary'
 import { createAuditBundleZip } from '../lib/auditBundle'
 import { safeDownloadPart } from '../lib/download'
 import { auditConclusionLabels, buildAuditConclusionDownload, buildFilingReviewDownload, filingAttentionRisk, filingAuditConclusions, filingIssueRisk, filingQualityCategoryLabels, filingReviewPublication,
@@ -117,6 +118,8 @@ const pendingBlockerCounts = computed(() => {
   }
   return counts
 })
+const findingSummaries = computed(() => new Map(conclusions.value.conclusionList.map(finding =>
+  [finding.id, filingFindingSummary(finding, topologyInventory.value)])))
 const visibleConclusionGroups = computed(() => conclusions.value.conclusionGroups.flatMap(group => {
 
   const items = group.items.filter(finding =>
@@ -125,7 +128,7 @@ const visibleConclusionGroups = computed(() => conclusions.value.conclusionGroup
     (!attentionFilter.value || conclusionRisk(finding) === 'attention' && auditAttentionGrade(finding) === attentionFilter.value) &&
     (!objectPendingFindings.value.includes(finding) || showObjectChildren.value || pendingBlocker.value === 'object' ||
       searchTerms.value.length > 0) &&
-    matchesSearch(group.domainLabel, finding.title, finding.reason,
+    matchesSearch(group.domainLabel, finding.title, finding.reason, findingSummaries.value.get(finding.id),
       finding.conflict, ...finding.sources, ...issueReviewCitations(finding).flatMap(({ evidence }) => evidenceSearchText(evidence))))
   return items.length ? [{ ...group, items }] : []
 }))
@@ -218,6 +221,7 @@ function conclusionCitations(finding: AuditConclusion) {
 const conclusionRiskGroups = computed(() => {
   const items = visibleConclusionGroups.value.flatMap(group => group.items.map(finding => ({
     finding, domainLabel: group.domainLabel, citations: conclusionCitations(finding),
+    summary: findingSummaries.value.get(finding.id) ?? finding.reason,
     topology: topologyAssignments.value.assigned.get(finding.id),
   })))
   return conclusionRiskOrder.flatMap(risk => {
@@ -663,7 +667,7 @@ function downloadComments() {
       scope: activeScope.value ? '当前附件（' + activeScope.value.fileName + '）' : '全部审核项',
       legacyReview: activeScope.value ? undefined : current.legacyIdentityReview,
       coverage: scope ? scope.coverage : props.coverage, compact: publication.value.compact,
-      conclusionReviews: conclusionReviews.value,
+      topology: topologyInventory.value, conclusionReviews: conclusionReviews.value,
     })
     if (!file) return
     const link = document.createElement('a')
@@ -768,10 +772,10 @@ async function downloadAuditBundle() {
       scope: activeScope.value ? '当前附件（' + activeScope.value.fileName + '）' : '全部审核项',
       legacyReview: activeScope.value ? undefined : current.legacyIdentityReview,
       coverage: scope ? scope.coverage : props.coverage, compact: publication.value.compact,
-      conclusionReviews: conclusionReviews.value,
+      topology: topologyInventory.value, conclusionReviews: conclusionReviews.value,
     })
     const conclusionFile = buildAuditConclusionDownload(conclusions.value, {
-      coverage: props.coverage,
+      coverage: props.coverage, topology: topologyInventory.value,
       title: props.filingTitle, revision: current.materialRevision,
       scope: activeScope.value ? '当前附件（' + activeScope.value.fileName + '）' : '全部审核项',
     }, reviewSnapshot)
@@ -831,6 +835,11 @@ async function downloadAuditBundle() {
   }
 }
 
+/**
+ * 用途 下载当前审阅范围的一句话结论、原文定位和已保存的复核结果。
+ * 参数 无。
+ * 返回值 无，导出失败时在页面提示。
+ */
 function downloadConclusions() {
   const current = form.value
   if (!current || !canDownload.value) return
@@ -838,7 +847,7 @@ function downloadConclusions() {
   try {
     const scope = selectedScope.value
     const file = buildAuditConclusionDownload(conclusions.value, {
-      coverage: props.coverage,
+      coverage: props.coverage, topology: topologyInventory.value,
       title: props.filingTitle, revision: current.materialRevision,
       scope: activeScope.value ? '当前附件（' + activeScope.value.fileName + '）' : '全部审核项',
     }, Object.fromEntries(Object.entries(conclusionReviews.value).map(([id, review]) => [id, {
@@ -1693,7 +1702,7 @@ onBeforeUnmount(() => {
                 常规待核（用章、历史累计） · {{ partition.items.length }} 项
               </summary>
               <ol v-if="!partition.routine || routinePendingOpen || searchTerms.length" class="review-conclusion-list">
-                <li v-for="{ finding, domainLabel, citations, topology } in partition.items" :key="finding.id" class="review-conclusion"
+                <li v-for="{ finding, domainLabel, citations, topology, summary } in partition.items" :key="finding.id" class="review-conclusion"
                   :data-audit-conclusion="finding.id" :data-audit-rule="finding.ruleIds[0] ?? finding.domain">
                   <header class="review-conclusion-title">
                     <span class="review-status" :data-status="risk.risk">
@@ -1702,19 +1711,25 @@ onBeforeUnmount(() => {
                     </span>
                     <strong>{{ topology ? '拓扑资产图文核验' : finding.title }}</strong>
                   </header>
+                  <p v-if="!isTopologyScope(finding) || summary !== finding.reason" class="review-finding-summary">
+                    {{ summary }}
+                  </p>
                   <FilingReviewTopologyInventory v-if="isTopologyScope(finding)" :group="topology"
                     :scope-reason="finding.reason"
                     :can-locate="canLocateConclusionEvidence" :paragraph="citationParagraph"
                     :selected="isSelectedTopologyEvidence" :unavailable="!target" @select="selectTopologyEvidence" />
-                  <p v-else>{{ finding.reason }}</p>
                   <p v-if="finding.conflict" class="review-conclusion-conflict">结论冲突：{{ finding.conflict }}</p>
-                  <p class="review-conclusion-meta muted">
-                    {{ [domainLabel, finding.change && conclusionChangeLabels[finding.change],
-                      finding.conclusion === 'pending' && auditBlockerLabels[auditFindingBlocker(finding)],
-                      attentionGradeLabels[auditAttentionGrade(finding) as AttentionGrade],
-                      finding.carriedOver && '历史待复查', ...(finding.quality ? ['语义质量'] : []),
-                      ...finding.sources.filter(source => source !== '语义质量')].filter(Boolean).join(' · ') }}
-                  </p>
+                  <details class="review-finding-detail">
+                    <summary>核对详情</summary>
+                    <p v-if="summary !== finding.reason && !isTopologyScope(finding)">{{ finding.reason }}</p>
+                    <p class="review-conclusion-meta muted">
+                      {{ [domainLabel, finding.change && conclusionChangeLabels[finding.change],
+                        finding.conclusion === 'pending' && auditBlockerLabels[auditFindingBlocker(finding)],
+                        attentionGradeLabels[auditAttentionGrade(finding) as AttentionGrade],
+                        finding.carriedOver && '历史待复查', ...(finding.quality ? ['语义质量'] : []),
+                        ...finding.sources.filter(source => source !== '语义质量')].filter(Boolean).join(' · ') }}
+                    </p>
+                  </details>
                   <ul v-if="citations.length" class="review-citations review-conclusion-evidence">
                     <li v-for="({ evidence, label, reviewRange, excerpts }, index) in citations" :key="index">
                       <FilingReviewCitation :evidence="evidence" :paragraph="citationParagraph(evidence)"
@@ -1893,7 +1908,9 @@ onBeforeUnmount(() => {
 .review-conclusion { min-width: 0; padding: .45rem .6rem; border: 1px solid #dbe7f3; border-radius: 6px; background: #fff; }
 .review-conclusion-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: .28rem .4rem; }
 .review-conclusion > p { margin: .24rem 0 0; font-size: .86rem; line-height: 1.45; overflow-wrap: anywhere; }
-.review-conclusion > .review-conclusion-meta { font-size: .75rem; }
+.review-finding-detail { margin-block-start: .25rem; font-size: .78rem; overflow-wrap: anywhere; }
+.review-finding-detail > summary { cursor: pointer; color: #315b86; }
+.review-finding-detail p { margin: .25rem 0; line-height: 1.5; white-space: pre-line; }
 .review-conclusion-conflict { padding: .35rem .5rem; border-inline-start: 3px solid #b42318; color: #7a1d16; background: #fff1ef; }
 .review-conclusion-review {
   display: flex; flex-wrap: wrap; align-items: center; gap: .15rem .6rem;

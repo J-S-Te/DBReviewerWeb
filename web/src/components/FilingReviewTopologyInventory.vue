@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { FilingRuleEvidence } from '../lib/domain'
-import type { FilingTopologyGroup } from '../lib/filingReviewEvidence'
+import type { FilingTopologyGroup, FilingTopologyRow } from '../lib/filingReviewEvidence'
 import { auditCheckpointLabel } from '../lib/filingAuditCheckpointLabels'
 import FilingReviewCitation from './FilingReviewCitation.vue'
 
@@ -60,6 +60,64 @@ function fieldLabel(field?: string) {
   return label ?? auditCheckpointLabel(field).replace(/^拓扑图/u, '')
 }
 
+/**
+ * 用途 为问题句保留引文的起止信息，原始全文仍在逐项对照中。
+ * 参数 value 为本条图文回执的对象或引文。
+ * 返回值 合并空白后的短摘录，过长时标出省略位置。
+ */
+function shortExcerpt(value: string) {
+  const chars = Array.from(value.trim().replace(/\s+/gu, ' '))
+  return chars.length > 23 ? chars.slice(0, 13).join('') + '…' + chars.slice(-9).join('') : chars.join('')
+}
+
+/**
+ * 用途 只摘取能定位到同一材料的原始引文，未核实的文字不能充当证据。
+ * 参数 sources 为本侧的候选依据，diagram 为核对正文归属时的原图依据。
+ * 返回值 第一处可定位的非空引文及其来源，缺证时返回空值。
+ */
+function locatedSource(sources: FilingRuleEvidence[], diagram?: FilingRuleEvidence) {
+  return sources.find(ref => ref.attachmentId && ref.kind !== 'image_location' &&
+    ref.verificationStatus !== 'unverifiable' && ref.location?.trim() && ref.quote?.trim() &&
+    (!diagram || ref.attachmentId === diagram.attachmentId && ref.fileName === diagram.fileName &&
+      (ref.scopeId ?? '') === (diagram.scopeId ?? '')))
+}
+
+/**
+ * 用途 将单项待核或差异写成可直接核对的短句，只对已发布且有双侧依据的差异作肯定表述。
+ * 参数 row 为当前原图的一条图文对照。
+ * 返回值 包含对象、图文依据或缺证侧以及核对重点的一句话。
+ */
+function problemSentence(row: FilingTopologyRow) {
+  const diagram = locatedSource(row.diagram)
+  const name = shortExcerpt(row.subject)
+  const field = fieldLabel(row.field)
+  if (!diagram) return '请核实「' + name + '」的' + field + '，缺少可核实的原图依据。'
+  const report = locatedSource(row.report, diagram)?.quote
+  const same = diagram.quote.trim() === row.subject.trim()
+  const observed = '图示「' + shortExcerpt(diagram.quote) + '」'
+  if (row.status === 'different' && report) {
+    const target = same ? field : '「' + name + '」的' + field
+    return target + '有差异，' + observed + '，正文为「' + shortExcerpt(report) + '」。'
+  }
+  const focus = same ? observed : '「' + name + '」的图中记录为「' + shortExcerpt(diagram.quote) + '」'
+  const source = report ? '正文提到「' + shortExcerpt(report) + '」' : '缺少对应正文依据'
+  let action = field
+  if (row.field === 'topology_visual_containment') action = '归属关系'
+  if (row.field === 'topology_visual_links') {
+    if (name.endsWith('（框）')) action = '外框的连接范围'
+    else if (!report && row.message?.includes('同框')) return focus + '，缺少正文依据，不能仅凭同框认定直连。'
+    else action = '连线端点与方向'
+  }
+  return focus + '，' + source + '，请核实' + action + '。'
+}
+
+const problems = computed(() => ordered.value.flatMap(row => {
+  // 名称和数量待核已在清单中逐项列示，避免把同一事项再提示一次。
+  if (row.status === 'matched' || row.status === 'pending' &&
+    (row.field === 'topology_asset_identity' || row.field === 'topology_asset_count')) return []
+  return [{ index: row.index, sentence: problemSentence(row), status: row.status }]
+}))
+
 const stats = computed(() => {
   const total = { matched: 0, pending: 0, different: 0 }
   const dimensions = { pending: new Map<string, number>(), different: new Map<string, number>() }
@@ -100,6 +158,15 @@ const overview = computed(() => [
           <span v-for="[label, count] in counts" :key="label">{{ label }} {{ count }}</span>
         </div>
       </template>
+    </div>
+    <div v-if="problems.length" class="topology-problems" role="group" aria-label="图文核对要点">
+      <p v-for="item in problems.slice(0, 3)" :key="item.index" class="topology-problem"
+        :class="item.status">{{ item.sentence }}</p>
+      <details v-if="problems.length > 3">
+        <summary>查看其余 {{ problems.length - 3 }} 项核对要点</summary>
+        <p v-for="item in problems.slice(3)" :key="item.index" class="topology-problem"
+          :class="item.status">{{ item.sentence }}</p>
+      </details>
     </div>
     <dl v-if="overview.length" class="topology-overview">
       <div v-for="entry in overview" :key="entry.label">
@@ -169,6 +236,8 @@ const overview = computed(() => [
 .topology-group p { margin: .24rem 0 0; }
 .topology-stats { margin-block: .35rem; }
 .topology-picture { color: #526476; }
+.topology-problem { padding-inline-start: .5rem; border-inline-start: 2px solid currentColor; }
+.topology-problems details { margin-block: .25rem; }
 .topology-totals, .topology-dimensions { display: flex; flex-wrap: wrap; gap: .1rem .7rem; }
 .topology-totals { margin-block: .25rem; color: #526476; font-weight: 600; font-variant-numeric: tabular-nums; }
 .topology-dimensions { font-size: .8rem; }
