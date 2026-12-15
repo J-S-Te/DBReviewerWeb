@@ -265,6 +265,9 @@ finish_release() {
   if (( status != 0 && switched == 1 )); then
     local restored=0
     systemctl stop "$service" || restored=1
+    if [[ -f "$transaction/previous-model" ]]; then
+      python3 -I "$source_dir/lan_filing_model.py" restore "$root" "$transaction" || restored=1
+    fi
     if [[ -e "$transaction/previous-binary" || -L "$transaction/previous-binary" ]]; then
       cp -a -- "$transaction/previous-binary" "$transaction/restore-binary" &&
         mv -Tf -- "$transaction/restore-binary" "$binary" || restored=1
@@ -379,7 +382,18 @@ fi
 } > "$transaction/next-override"
 printf 'GRADE_BUSINESS_WEB_DIR=%s\nGRADE_BUSINESS_LAN_CIDR=%s\n' "$web" "$lan" > "$web/frontend.env"
 
+if (( previously_active == 1 )); then
+  python3 -I "$source_dir/lan_filing_model.py" prepare "$root" "$transaction"
+  if [[ -f "$transaction/vision.env" ]]; then
+    install -m 0600 "$transaction/vision.env" "$web/vision.env"
+    printf 'EnvironmentFile=%s/vision.env\n' "$web" >> "$transaction/next-override"
+  fi
+fi
+
 switched=1
+if [[ -f "$transaction/next-model" ]]; then
+  python3 -I "$source_dir/lan_filing_model.py" switch "$root" "$transaction"
+fi
 mv -Tf -- "$transaction/next-binary" "$binary"
 install -m 0644 "$transaction/next-override" "$override"
 systemctl daemon-reload

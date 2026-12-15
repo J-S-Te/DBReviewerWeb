@@ -96,6 +96,9 @@ func routedModel(file deepSeekFile) (*ModelClient, error) {
 	client := newDeepSeek(cfg, text.key)
 	client.route = text
 	client.visionRoute = vision
+	if vision != nil && vision.key != text.key {
+		client.visionCatalog = &deepSeekCatalog{}
+	}
 	return client, nil
 }
 
@@ -154,6 +157,9 @@ func (d *ModelClient) requestClient(stage string, body []byte) (*ModelClient, []
 	}
 	local := *d
 	local.route = route
+	if route == d.visionRoute && d.visionCatalog != nil {
+		local.catalog = d.visionCatalog
+	}
 	local.config.Model = route.endpoint.Model
 	local.endpoint = route.endpoint.BaseURL
 	local.key = route.key

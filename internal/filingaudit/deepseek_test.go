@@ -46,7 +46,7 @@ func TestDeepSeekAssessment(t *testing.T) {
 		if input.ReasoningEffort != expectedEffort {
 			t.Errorf("推理档位为 %q，预期为 %q", input.ReasoningEffort, expectedEffort)
 		}
-		if input.Model != "deepseek-flash" || (!grouped && !strings.Contains(payload, "盖章状态：未盖章")) {
+		if input.Model != "DeepSeek-V4.1-Flash" || (!grouped && !strings.Contains(payload, "盖章状态：未盖章")) {
 			t.Error("请求未携带配置的模型和该轮必要原文")
 		}
 		rows := make([]map[string]any, 0, len(request.Rules))
@@ -76,7 +76,7 @@ func TestDeepSeekAssessment(t *testing.T) {
 	}))
 	defer server.Close()
 	model := newDeepSeek(DeepSeekConfig{
-		Model: "deepseek-flash", ReasoningEffort: "max", DocumentReasoningEffort: "low",
+		Model: "DeepSeek-V4.1-Flash", ReasoningEffort: "max", DocumentReasoningEffort: "low",
 		MaxTokens: 16384, TimeoutSeconds: 15,
 	}, "fixture-key")
 	model.endpoint = server.URL + "/chat/completions"
@@ -149,7 +149,7 @@ func TestDeepSeekRedactsIdentityBeforeSending(t *testing.T) {
 // 返回值 无。
 func TestDeepSeekConfigEffort(t *testing.T) {
 	for _, effort := range []string{"none", "low", "high", "max"} {
-		config := `{"model":"deepseek-flash","reasoning_effort":"` + effort + `"}`
+		config := `{"model":"DeepSeek-V4.1-Flash","reasoning_effort":"` + effort + `"}`
 		value, err := readDeepSeekConfig(strings.NewReader(config))
 		if err != nil || value.ReasoningEffort != effort || value.DocumentReasoningEffort != effort {
 			t.Fatalf("合法参数 %s 被拒绝: %v", effort, err)

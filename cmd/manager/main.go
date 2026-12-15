@@ -110,6 +110,12 @@ func runManager(ctx context.Context, args []string) error {
 		return nil
 	case "encrypt-personal-data":
 		return encryptPersonalData(ctx)
+	case "filing-model-smoke":
+		model, err := filingaudit.LoadModel(os.Getenv("GRADE_BUSINESS_FILING_AI_CONFIG"), os.Getenv("DEEPSEEK_API_KEY"))
+		if err != nil {
+			return err
+		}
+		return model.WithDefaultSemanticBundles().VerifyFilingModelChannels(ctx)
 	case "filing-topology-vision-smoke":
 		cfg, err := loadSettings()
 		if err != nil {
