@@ -278,7 +278,18 @@ func (d *ModelClient) reviewRelations(ctx context.Context, objects []semanticObj
 		}
 		remaining--
 		plan.rounds++
-		d.requestRelationWindow(ctx, plan.owner, missing, &plan.current)
+		plan.failures = d.requestRelationWindow(ctx, plan.owner, missing, &plan.current, false)
+	}
+	// 首轮优先，补审不增加原有四次请求上限和十五秒总时限。
+	for _, plan := range queue {
+		if remaining == 0 || ctx.Err() != nil {
+			break
+		}
+		if len(plan.failures) == 0 {
+			continue
+		}
+		remaining--
+		d.retryCitations(ctx, plan)
 	}
 	out.RelationWindows = make(map[string]RelationWindowReceipt)
 	for _, plan := range plans {
@@ -291,10 +302,15 @@ func (d *ModelClient) reviewRelations(ctx context.Context, objects []semanticObj
 
 // requestRelationWindow 用途 请求一组尚未验收的关系，沿用跨章调用的时限、追踪与预算门禁。
 // 参数 ctx 为本轮上下文，owner 为对象标识，window 为待查窗口，out 接收本次明细及限制。
-// 返回值 无，失败时只记录安全的范围和原因。
+// 参数 retry 表示只为首轮未能定位的引文补审。
+// 返回值 允许在剩余预算内补审的分项及其限制原因。
 func (d *ModelClient) requestRelationWindow(ctx context.Context, owner string, window relationWindow,
-	out *ComprehensiveReview,
-) {
+	out *ComprehensiveReview, retry bool,
+) (failures []relationQuoteFailure) {
+	prompt := relationPrompt
+	if retry {
+		prompt += "\n本次仅补审所列关系。上次引文无法唯一定位，请从对应来源逐字复制连续原句，保留数字、否定词、标点和勾选状态。重复出现时补足上下文。"
+	}
 	scope := window.subjects() + " · "
 	payload, err := json.Marshal(window)
 	if err != nil {
@@ -304,7 +320,7 @@ func (d *ModelClient) requestRelationWindow(ctx context.Context, owner string, w
 	wire, err := stageCompletion(completionInput{
 		Model: d.config.Model, ReasoningEffort: qualityDefaultReasoningEffort, MaxTokens: 4096,
 		Messages: []aiMessage{
-			{Role: "system", Content: relationPrompt},
+			{Role: "system", Content: prompt},
 			{Role: "user", Content: string(payload)},
 		},
 		ResponseFormat: map[string]string{"type": "json_object"},
@@ -329,7 +345,7 @@ func (d *ModelClient) requestRelationWindow(ctx context.Context, owner string, w
 		out.limit(scope + "跨章复核未完成，" + reason + "。")
 		return
 	}
-	window.verify(owner, raw, out)
+	return window.verify(owner, raw, out)
 }
 
 // quote 用途 校验同侧完整连续引文，展示短句独立截取。
@@ -364,8 +380,8 @@ func (w relationWindow) quote(pair reviewRelation, primary string,
 
 // verify 用途 分项核对回执的归属、唯一性和双边原文，复用同一窗口已经验收的证据。
 // 参数 owner 为对象标识，raw 为模型正文，out 接收已绑定的关系和未完成原因。
-// 返回值 无。
-func (w relationWindow) verify(owner string, raw []byte, out *ComprehensiveReview) {
+// 返回值 仅含完整窗口内可重新请求的引文定位失败项。
+func (w relationWindow) verify(owner string, raw []byte, out *ComprehensiveReview) (failures []relationQuoteFailure) {
 	var reply struct {
 		Reviews []relationReceipt
 	}
@@ -373,6 +389,7 @@ func (w relationWindow) verify(owner string, raw []byte, out *ComprehensiveRevie
 		out.limit(w.subjects() + " · 跨章复核响应无法解析。")
 		return
 	}
+	quoteErrors := w.restoreQuotes(reply.Reviews)
 	accepted := w.accepted
 	if accepted == nil {
 		accepted = make(map[reviewRelation][]relationSource)
@@ -392,6 +409,14 @@ func (w relationWindow) verify(owner string, raw []byte, out *ComprehensiveRevie
 		}
 		if !unique {
 			out.limit(pair.Subject + "缺少唯一复核回执。")
+			continue
+		}
+		if why := quoteErrors[pair.Key]; why != "" {
+			reason := pair.Subject + "未完成复核，" + why + "。"
+			out.limit(reason)
+			if !w.incomplete[pair.Key] {
+				failures = append(failures, relationQuoteFailure{pair, reason})
+			}
 			continue
 		}
 		r = w.alignImpact(pair, r, reply.Reviews)
@@ -437,6 +462,7 @@ func (w relationWindow) verify(owner string, raw []byte, out *ComprehensiveRevie
 		}
 		out.Items = append(out.Items, pair.item(owner, status, message, chain))
 	}
+	return failures
 }
 
 // item 用途 将复核依据按实际来源顺序绑定到同一条可复核明细。
