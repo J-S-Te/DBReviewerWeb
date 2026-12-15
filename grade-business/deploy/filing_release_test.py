@@ -13,6 +13,51 @@ WEB_SHA = "a" * 40
 REVIEW_SHA = "b" * 40
 
 
+class ReceiptTest(unittest.TestCase):
+    # 用途 构造主线审核镜像已推送、切换未完成的受信作业。
+    # 参数 self 为当前测试实例。
+    # 返回值 无。
+    def setUp(self):
+        self.run = dict(id=71, run_attempt=2, event="workflow_run", head_branch="main",
+                        head_repository={"full_name": gate.WEB}, status="completed",
+                        path=".github/workflows/filing-reviewer-cd.yml", conclusion="failure")
+        self.step = dict(name="按审核专属标签推送共享 ACR 仓库并固定摘要", conclusion="success",
+                         started_at="2026-01-01T00:02:00Z", completed_at="2026-01-01T00:03:00Z")
+        self.job = dict(name="release", id=97, run_id=71, run_attempt=2, steps=[self.step])
+        self.digest = "sha256:" + "c" * 64
+        self.line = (f"release\tUNKNOWN STEP\t2026-01-01T00:02:04.000Z filing-reviewer-{REVIEW_SHA}"
+                     f"-71-2: digest: {self.digest} size: 856")
+
+    # 用途 在隔离的工作流快照中定位可复用的固定摘要。
+    # 参数 self 为当前测试实例，lines 为模拟的 GitHub 作业日志。
+    # 返回值 可信摘要，证据不符合时为空。
+    def receipt(self, lines):
+        read = Mock(side_effect=[{"workflow_runs": [self.run]}, {"jobs": [self.job]}])
+        return gate.recovery_digest(REVIEW_SHA, read, Mock(return_value=lines))
+
+    # 用途 验证只能复用同一审核提交、同一次推送的唯一摘要。
+    # 参数 self 为当前测试实例。
+    # 返回值 无，错误接受同名镜像、其他提交或其他步骤时失败。
+    def test_exact_receipt(self):
+        self.assertEqual(self.receipt(self.line), self.digest)
+        for bad in (self.line.replace(REVIEW_SHA, WEB_SHA), self.line.replace("-71-2", "-71-1"),
+                    self.line.replace("filing-reviewer-", ""), self.line.replace("00:02:", "00:05:"),
+                    self.line + "\n" + self.line.replace("c" * 64, "d" * 64)):
+            self.assertEqual(self.receipt(bad), "")
+
+    # 用途 拒绝非可信来源和缺少已成功推送步骤的历史记录。
+    # 参数 self 为当前测试实例。
+    # 返回值 无，错误复用分支、派生仓库或失败的推送时测试失败。
+    def test_trusted_main(self):
+        for key, value in (("head_branch", "dev"), ("event", "pull_request"),
+                           ("path", ".github/workflows/ci-cd.yml"),
+                           ("head_repository", {"full_name": "other/repo"})):
+            with patch.dict(self.run, {key: value}):
+                self.assertEqual(self.receipt(self.line), "")
+        self.step["conclusion"] = "failure"
+        self.assertEqual(self.receipt(self.line), "")
+
+
 class ReleaseTest(unittest.TestCase):
     # 用途 构造两仓最新 main、发布任务和审核任务的只读快照。
     # 参数 self 为当前测试实例。
