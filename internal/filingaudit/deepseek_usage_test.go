@@ -225,7 +225,7 @@ func TestDeepSeekUsage(t *testing.T) {
 	}
 }
 
-// TestDeepSeekUsageTransportError 用途 验证无响应时也计入一次调用。
+// TestDeepSeekUsageTransportError 用途 验证连接失败只计量一次，耗时处于实际调用范围内。
 // 参数 t 提供已关闭的本地服务和计量断言。
 // 返回值 无。
 func TestDeepSeekUsageTransportError(t *testing.T) {
@@ -237,14 +237,24 @@ func TestDeepSeekUsageTransportError(t *testing.T) {
 	ctx := WithUsageObserver(t.Context(), func(_ context.Context, usage Usage) {
 		got = append(got, usage)
 	})
+	started := time.Now()
 	if _, err := model.complete(withUsageStage(ctx, "summary"), []byte("{}"), nil); err == nil {
 		t.Fatal("应返回连接错误")
 	}
-	want := Usage{Model: "DeepSeek-V4.1-Flash", Stage: "summary", Outcome: "transport_error", ReasoningEffort: "high"}
-	if len(got) == 1 {
-		want.Trace = got[0].Trace
+	elapsed := time.Since(started).Milliseconds()
+	if len(got) != 1 || got[0].Trace == nil {
+		t.Fatalf("连接失败应且仅应产生一条带调用轨迹的计量，实际 %d 条", len(got))
 	}
-	if len(got) != 1 || got[0] != want {
+	trace := got[0].Trace
+	// 连接被拒也会耗时，实际 HTTP 计时必须落在外层调用和轨迹范围内。
+	span := trace.ResponseEndedUnixMS - trace.StartedUnixMS
+	if trace.StartedUnixMS < started.UnixMilli() || trace.RequestSentUnixMS != 0 ||
+		got[0].DurationMS < 0 || got[0].DurationMS > elapsed || got[0].DurationMS > span {
+		t.Fatalf("连接失败耗时异常，计量 %d ms，调用 %d ms，轨迹 %d ms", got[0].DurationMS, elapsed, span)
+	}
+	want := Usage{Model: "DeepSeek-V4.1-Flash", Stage: "summary", Outcome: "transport_error",
+		ReasoningEffort: "high", Trace: trace, DurationMS: got[0].DurationMS}
+	if got[0] != want {
 		t.Fatalf("传输错误计量不符合预期，实际 %+v，预期 %+v", got, want)
 	}
 }
