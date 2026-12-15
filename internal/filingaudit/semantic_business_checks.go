@@ -116,7 +116,7 @@ func semanticReportMissing(doc Document, rule, key, title, code, message string,
 
 // semanticPairReceipt 用途 用已复核的双方实填事实结清同一职责，不重复依赖模型。
 // 参数 spec、object 为检查点和唯一配对的备案表、报告。
-// 返回值 同对象双边回执，数据分级有确定冲突时附原文缺陷，其他证据不足项保留核验流程。
+// 返回值 同对象双边回执，互联与数据分级的明确冲突附原文缺陷，已定位的归属疑点保留待核。
 func semanticPairReceipt(spec checkpointRegistration, object semanticObject) (semanticReceipt, bool) {
 	if object.unresolved || len(object.documents) != 2 {
 		return semanticReceipt{}, false
@@ -127,6 +127,19 @@ func semanticPairReceipt(spec checkpointRegistration, object semanticObject) (se
 	switch spec.CheckpointID {
 	case interconnectionConsistencyField:
 		for _, entry := range PlanInterconnectionSubchecks(object.documents, nil) {
+			if entry.Key == spec.CheckpointID && groundedBilateralObstacle(entry) {
+				// 本地原子回执负责发布实证，语义包不再对同一对原文重新裁定。
+				result := Result{RuleID: spec.RuleID, Status: "manual", Message: entry.Message,
+					CheckKeys: []string{spec.CheckpointID}, Evidence: entry.Evidence, structuredOnly: true}
+				if entry.Status == "issue_found" {
+					result.Status = "fail"
+					result.CrossMaterial = true
+					finding := entry.finding
+					finding.Text, finding.Evidence = entry.Message, entry.Evidence
+					result.findings = []reviewFinding{finding}
+				}
+				return semanticReceipt{spec: spec, result: result}, true
+			}
 			if entry.Key == spec.CheckpointID && entry.Status == "checked" {
 				refs, message = entry.Evidence, entry.Message
 			}

@@ -70,6 +70,9 @@ func topologyZoneEvidence(job targetVisionJob, name string) (Evidence, bool) {
 	if !specificTargetAssetName(name) {
 		return Evidence{}, false
 	}
+	if ref, ok, seen := qualifiedZoneEvidence(job, name); seen {
+		return ref, ok
+	}
 	for _, source := range job.sources {
 		ref := source.Ref
 		if !topologyReportSource(job, source) {
@@ -87,6 +90,88 @@ func topologyZoneEvidence(job targetVisionJob, name string) (Evidence, bool) {
 		}
 	}
 	return Evidence{}, false
+}
+
+var qualifiedZoneLabel = regexp.MustCompile(`^([^()]{1,30}网(?:络)?)\(([^()]{2,48})\)$`)
+var zoneDeployment = regexp.MustCompile(
+	`^([^(),]{1,30}?网(?:络)?)(服务器)?(?:已)?(部署在|部署于|位于|采用|使用)([^(),]{2,64})(?:\(云平台名称:.*)?$`)
+
+// networkAreaKey 用途 只在有明确部署限定的分区句中统一网络简称。
+// 参数 name 为报告或图上的网络名称。
+// 返回值 保留地域和业务修饰词的网络名。
+func networkAreaKey(name string) string {
+	key := serverAreaKey(name)
+	if key == "本地网" {
+		return "局域网"
+	}
+	return key
+}
+
+// qualifiedZoneEvidence 用途 对照同一分句的网络名及其平台或架构，禁止忽略限定词或拼接不同句子。
+// 参数 job 为图示与同件正文，name 为带括号限定的分区。
+// 返回值 可回查的部署引文、是否一致、是否存在该网络的明确部署声明。
+func qualifiedZoneEvidence(job targetVisionJob, name string) (Evidence, bool, bool) {
+	label := qualifiedZoneLabel.FindStringSubmatch(topologyLabelKey(name))
+	if label == nil {
+		return Evidence{}, false, false
+	}
+	area := networkAreaKey(label[1])
+	qualifier := strings.ReplaceAll(label[2], "电子政务云", "政务云")
+	var matched Evidence
+	for _, src := range job.sources {
+		if !topologyReportSource(job, src) {
+			continue
+		}
+		for _, sentence := range topologyCurrentSentences(src.Prompt.Text) {
+			// 顿号连接的多个部署地点属于同一声明，不能截取第一处作为唯一匹配。
+			for _, clause := range strings.Split(topologyLabelKey(sentence), ",") {
+				hit := zoneDeployment.FindStringSubmatch(clause)
+				if hit == nil || networkAreaKey(hit[1]) != area {
+					continue
+				}
+				value := strings.ReplaceAll(hit[4], "电子政务云", "政务云")
+				if hit[3] == "采用" || hit[3] == "使用" {
+					value = strings.TrimSuffix(value, "部署")
+					if !strings.HasSuffix(value, "架构") {
+						continue
+					}
+				} else if hit[2] != "" {
+					continue
+				}
+				if value != qualifier {
+					return Evidence{}, false, true
+				}
+				if matched.Location == "" {
+					matched = src.Ref
+					matched.Quote = evidenceQuote(sentence)
+				}
+			}
+		}
+	}
+	return matched, matched.Location != "", matched.Location != ""
+}
+
+// qualifiedPlacementEvidence 用途 在已核实平台或架构的原句内定位同区成员，不跨句推导归属。
+// 参数 job 为单图取证范围，parent 为限定区域，member 为保留编号的图示名称。
+// 返回值 同一原句存在明确归属关系时返回原件引文。
+func qualifiedPlacementEvidence(job targetVisionJob, parent, member string) []Evidence {
+	ref, ok, _ := qualifiedZoneEvidence(job, parent)
+	if !ok {
+		return nil
+	}
+	label := qualifiedZoneLabel.FindStringSubmatch(topologyLabelKey(parent))
+	want := topologyPlacement{networkAreaKey(label[1]), member}
+	facts := topologyPlacementList(ref.Quote, false)
+	for i, fact := range facts {
+		// 只简化正文中的无括号区域，另有地域限定的父区不可继承。
+		if !strings.ContainsAny(fact.parent, "(（") {
+			facts[i].parent = networkAreaKey(fact.parent)
+		}
+	}
+	if hasPlacement(facts, want) {
+		return []Evidence{ref}
+	}
+	return nil
 }
 
 var topologyZonePrefix = regexp.MustCompile(`(?:分为|划为|包括|设有|位于|在|和|与|及|、)$`)
@@ -214,6 +299,9 @@ func topologyContainment(job targetVisionJob, parent, name string) AuditSubcheck
 	label := parent + " 包含 " + name
 	key := topologyLabelKey(name)
 	refs := topologyPlacementEvidence(job, []topologyPlacement{{topologyLabelKey(parent), key}})
+	if len(refs) == 0 {
+		refs = qualifiedPlacementEvidence(job, parent, key)
+	}
 	check := topologyFact(job, "containment", "拓扑图归属关系", label,
 		"请核实「"+name+"」是否属于「"+parent+"」。", refs)
 	if len(refs) != 0 {

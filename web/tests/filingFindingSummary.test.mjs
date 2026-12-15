@@ -137,3 +137,34 @@ test('拓扑核验范围标题适用于多类图文核对，单设备数量结�
   assert.equal(result.conclusionList.find(row => row.id === item.id).title, '拓扑图与报告 R02 图文核验范围')
   assert.equal(result.conclusionList.find(row => row.id === other.id).title, other.title)
 })
+
+test('已取证的跨章疑点按实际章节与位置显示一句话，原文仍随卡片保留', () => {
+  for (const [key, prompt, chapters, action] of [
+    ['service_boundary', 'R02 划定网络边界，R03 和 R10 分别描述服务对象和使用者，请核实各类用户通过哪个入口访问系统。', ['R02', 'R03', 'R10'], '入口'],
+    ['business_consequence', '两处原文能否相互印证仍不明确。请核对受损的是哪项业务信息，以及信息受损如何导致所述业务后果。', ['R06', 'R07'], '业务信息'],
+    ['service_consequence', '两处原文能否相互印证仍不明确。请核对中断影响的具体服务，区分直接使用者与因业务停办间接受影响的人，并核实两者之间的办理环节。', ['R10', 'R11'], '中断'],
+  ]) {
+    const evidence = chapters.map((section, i) => ({
+      attachmentId: 'r', fileName: '报告.docx', location: '第 ' + (7 + i) + ' 段', quote: section + '章节实际内容',
+    }))
+    const reason = prompt + chapters.map((section, i) => section + '「' + evidence[i].quote + '」').join(' → ')
+    const issue = { ...storage, id: key, checkKey: key, reason, evidence }
+    const summary = filingFindingSummary(issue)
+    assert.equal(summary.split('。').length, 2)
+    assert.ok(summary.includes(action) && !summary.includes('章节实际内容'))
+    for (const ref of evidence) assert.ok(summary.includes(ref.location))
+    const coverage = { conclusions: [issue] }
+    const result = filingAuditConclusions([], [], coverage)
+    assert.equal(result.conclusionList[0].reason, reason)
+    const csv = buildAuditConclusionDownload(result, { title: '示例', scope: '全部', revision: 1, coverage })
+    assert.ok(csv.text.includes(summary))
+    assert.equal(filingFindingSummary({ ...issue, source: 'human', message: reason }), reason)
+    assert.equal(filingFindingSummary({ ...issue, evidence: evidence.slice(1) }), reason)
+  }
+})
+
+test('网络管理责任未明确时，已填写的部署地点和运维职责不当作缺陷', () => {
+  const reason = 'R02-02 实填部署地点为甲地，但正文仅说明运维由技术部负责，未明确负责网络管理的单位或部门，请核实。'
+  const line = filingFindingSummary({ checkKey: 'report_physical_environment', conclusion: 'pending', reason })
+  assert.ok(line.includes('管理网络') && line.includes('R02') && !line.includes('甲地'))
+})

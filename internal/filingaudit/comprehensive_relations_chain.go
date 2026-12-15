@@ -12,11 +12,11 @@ type relationReceipt struct {
 	Left, Right, Scope, Effect aiCitation
 }
 
-// relationFormAudience 用途 仅取已配对表二的唯一实填服务对象，模型不可将它充当报告引文。
+// relationFormAudience 用途 仅取已核实补证身份的表二唯一实填服务对象，模型不可将它充当报告引文。
 // 参数 object 为按材料身份划分的同一定级对象。
 // 返回值 有界脱敏实填来源及是否可用。
 func (d *ModelClient) relationFormAudience(object semanticObject) (relationSource, bool) {
-	if object.unresolved || len(object.documents) != 2 || object.documents[0].Kind != form {
+	if object.unresolved || len(object.documents) != 2 || !supplementalPair(object.documents[0], object.documents[1]) {
 		return relationSource{}, false
 	}
 	doc := object.documents[0]
@@ -185,6 +185,60 @@ func (w relationWindow) boundaryAccess(pair reviewRelation, audience relationSou
 		}
 	}
 	return relationSource{}, 0
+}
+
+var declaredNetworkScope = regexp.MustCompile(
+	`(?:网络|网关|防火墙|网段|子网|安全域|内网|外网)[^；;。！？]{0,36}(?:属于|纳入|划入|为|是)(?:本次|本|该)?(?:系统|定级对象)?的?(?:定级范围|范围|系统边界)`)
+var audienceFunction = regexp.MustCompile(
+	`(?:为|向)[^，,；;。！？]{1,24}(?:用户|人员|员工|公众|群众|居民|客户|师生|学生|教师|单位)提供[^，,；;。！？]{1,60}(?:服务|功能|操作)`)
+
+// boundaryScopeReview 用途 区分已定位的范围口径差异与缺失回执，必要时附上同报告的直接使用者。
+// 参数 pair 为边界核验项，r 为模型回执，chain 为已回查的 R02 和 R03 连续原文。
+// 返回值 可交人工核实的入口问题及原文，依据不足时返回空。
+func (w relationWindow) boundaryScopeReview(pair reviewRelation, r relationReceipt, chain []relationSource) (string, []relationSource) {
+	if w.incomplete[pair.Key] || r.Basis != "comparison" || len(chain) != 2 {
+		return "", nil
+	}
+	left, right := chain[0].ref, chain[1].ref
+	if !hasPhysicalReviewLocation(left) || !hasPhysicalReviewLocation(right) || left.AttachmentID == "" ||
+		!(relationPerimeter.MatchString(left.Quote) || declaredNetworkScope.MatchString(left.Quote)) ||
+		!relationDeclaredAudience(right.Quote) || containsOne(left.Quote+right.Quote, []string{"拟建", "计划", "示例", "待定", "原先", "拟向", "不向", "不再提供"}) {
+		return "", nil
+	}
+	if user, ok := w.serviceUserSource(left, right); ok {
+		return "R02 划定网络边界，R03 和 R10 分别描述服务对象和使用者，请核实各类用户通过哪个入口访问系统。", append(chain, user)
+	}
+	if r.Result == "scope_difference" {
+		return "R02 划定网络边界，R03 说明服务对象，请核实这些用户通过哪个入口访问系统。", chain
+	}
+	return "", nil
+}
+
+// serviceUserSource 用途 补取同一原件中唯一明确的用户功能陈述，不用相邻报告或推测中的入口。
+// 参数 left、right 为边界与人群的已验收出处。
+// 返回值 可定位的 R10 原句及是否唯一，来源重复或窗口不全时不补证。
+func (w relationWindow) serviceUserSource(left, right Evidence) (relationSource, bool) {
+	var found relationSource
+	if w.incomplete[serviceConsequence.Key] {
+		return found, false
+	}
+	for _, src := range w.Sources {
+		if src.Section != "R10" || src.ref.materialKey() != left.materialKey() || !hasPhysicalReviewLocation(src.ref) ||
+			sameCausalLocation(src.ref, left) || sameCausalLocation(src.ref, right) {
+			continue
+		}
+		for _, clause := range relationAccessClause.FindAllString(src.Text, -1) {
+			if !audienceFunction.MatchString(clause) || containsOne(clause, []string{"拟", "计划", "规划", "原先", "此前", "未", "不", "示例", "待定", "其他系统"}) {
+				continue
+			}
+			ref, reason := w.quote(serviceConsequence, serviceConsequence.Left, aiCitation{src.SourceID, clause})
+			if reason != "" || found.SourceID != "" || ref.ref.materialKey() != left.materialKey() {
+				return relationSource{}, false
+			}
+			found = ref
+		}
+	}
+	return found, found.SourceID != ""
 }
 
 // evidenceChain 用途 核实前因、后果、客体及程度的章节、角色和原件归属，边界比较在双边出处验证后处理。

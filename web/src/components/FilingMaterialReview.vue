@@ -787,6 +787,8 @@ async function downloadAuditBundle() {
       : undefined
     const frontendState = {
       schema: 'filing-audit-trace-v1',
+      // 仅保存本页实际加载的资源名，供排查旧页面与新审核回执的差异。
+      reviewAsset: new URL(import.meta.url).pathname.split('/').pop(),
       generatedAt: new Date().toISOString(),
       jobId: props.jobId ?? null,
       revision: props.revision,
@@ -806,6 +808,7 @@ async function downloadAuditBundle() {
     const files = [
       { name: 'manifest.json', content: JSON.stringify({
         schema: 'filing-audit-trace-v1', generatedAt: frontendState.generatedAt,
+        reviewAsset: frontendState.reviewAsset,
         jobId: props.jobId ?? null, revision: props.revision, filingTitle: props.filingTitle,
         selectedScope: activeScope.value?.fileName ?? '全部审核项',
         files: ['frontend-state.json', 'annotations.csv', 'conclusions.csv', 'precheck-trace.json',

@@ -54,7 +54,7 @@ const relationPrompt = `你是独立复核员。输入是同一定级对象的�
 业务链为R06业务信息→R07或R08实际后果→R07侵害客体→R08损害程度。服务链为R10服务或R03明确的服务对象→R11或R12具体中断后果→R11侵害客体→R12损害程度。后果必须写出实际业务、人员或权益如何受损，不能只引条件、客体或程度。逐段读实质论证，不能因前后两节之间另有章节承接就判跳跃。
 *_consequence只核对前因与后果，用left、right分别引上述前因和后果，basis=impact。*_interest只核对后果能否支持客体和程度，用left、right引客体和程度，另用scope、effect分别引前因和后果，basis=interest或severity。同一分项的前因和后果引文应完全相同，*_consequence.right 必须是 *_interest.effect，不要填损害程度。同段客体和后果分句引用，不得互相包含，禁止将后果段用作scope。同一疑点只报在直接涉及的一项。不得设人数或时长阈值。
 F02仅为表二05服务对象背景，只读实际选项，03两者均包括指内部与公众，不得引用。内部直接操作与公众间接受影响可以并存，核对中间服务环节；公众直接在线使用须核对是否有对应入口或服务说明，不能把公众受影响直接等同于公众为系统用户。
-其他项basis=comparison，仅引leftSection和rightSection。service_boundary须同为用户对象、接入限制或定级范围，接入渠道和业务人群可以互补，不能因分类维度不同认定冲突。部署地点、防护边界、内部互联、对外服务不是同一事实。区分运营与运维、主存与备份、分项与最终等级，功能和数据详略不同不等于冲突。`
+其他项basis=comparison，仅引leftSection和rightSection。service_boundary须同为用户对象、接入限制或定级范围，接入渠道和业务人群可以互补，不能因分类维度不同认定冲突。若只有R02明确的定级范围与R03明确的服务人群，返回scope_difference并逐字引用两侧原文，不得推断入口或通过。部署地点、防护边界、内部互联、对外服务不是同一事实。区分运营与运维、主存与备份、分项与最终等级，功能和数据详略不同不等于冲突。`
 
 // sections 用途 限定同一关系中可提供指定事实的报告章节。
 // 参数 primary 为该事实默认取证章节。
@@ -411,6 +411,10 @@ func (w relationWindow) verify(owner string, raw []byte, out *ComprehensiveRevie
 		if pair.Key == "service_boundary" && !comparableBoundary(chain[0].ref.Quote, chain[1].ref.Quote) {
 			access, count := w.boundaryAccess(pair, chain[1])
 			if count == 0 {
+				if prompt, refs := w.boundaryScopeReview(pair, r, chain); len(refs) > 0 {
+					out.Items = append(out.Items, pair.item(owner, "pending", prompt, refs))
+					continue
+				}
 				out.limit(pair.Subject + "未完成复核，R02 与 R03 未提供同一口径的服务对象、接入限制或定级范围。")
 				continue
 			}

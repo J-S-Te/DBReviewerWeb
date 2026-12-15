@@ -36,6 +36,7 @@ type ConclusionDiff struct {
 // 参数 previous 为上一成功批次的结论。
 // 返回值 无，写回当前批次的结论变化与两组历史事项。
 func (c *Coverage) ComparePreviousConclusions(previous []AuditConclusion) {
+	previous = alignPreviousNameCards(c.Conclusions, previous)
 	current, missing, diff := CompareAuditConclusions(c.Conclusions, previous)
 	c.Conclusions = current
 	c.FixedConclusions = nil

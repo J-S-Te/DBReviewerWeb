@@ -69,6 +69,17 @@ func coalesceNameAliases(items []AuditSubcheck, docs []Document) []AuditSubcheck
 	})
 }
 
+// groundedBilateralObstacle 用途 识别已有双侧原文的业务待核或缺陷，局部待核标记不能撤销事实。
+// 参数 item 为本地或模型的字段回执。
+// 返回值 双侧可回查且不是占位提醒时为真，技术未完成项独立保留。
+func groundedBilateralObstacle(item AuditSubcheck) bool {
+	if item.Key == "" || (item.Status != "insufficient_evidence" && item.Status != "issue_found") ||
+		!bilateralTextPair(item.Evidence) || isFieldReceiptPlaceholder(item.Key, item.Message) {
+		return false
+	}
+	return !item.partial || hasPhysicalReviewLocation(item.Evidence[0]) && hasPhysicalReviewLocation(item.Evidence[1])
+}
+
 // settleBilateralResults 用途 优先保留双侧原件支持的矛盾或待核，避免另一审核范围的通过覆盖同一事实。
 // 参数 checks 为规则摘要，coverage 为原子回执和执行状态，docs 为本批原件。
 // 返回值 无，其他原件、不同表格及独立技术失败均保留。
@@ -85,13 +96,13 @@ func settleBilateralResults(checks []Result, coverage *Coverage, docs []Document
 		return field{item.RuleID, item.Key}
 	}
 	unresolved := map[field][]AuditSubcheck{}
+	first := map[string]AuditSubcheck{}
 	for _, item := range coverage.Subchecks {
-		if item.Key == "" || len(item.Evidence) != 2 || item.partial ||
-			(item.Status != "insufficient_evidence" && item.Status != "issue_found") {
+		if !groundedBilateralObstacle(item) {
 			continue
 		}
-		if !bilateralTextPair(item.Evidence) {
-			continue
+		if _, exists := first[item.RuleID]; !exists {
+			first[item.RuleID] = item
 		}
 		id := identity(item)
 		unresolved[id] = append(unresolved[id], item)
@@ -109,21 +120,16 @@ func settleBilateralResults(checks []Result, coverage *Coverage, docs []Document
 		if check.Status != "pass" {
 			continue
 		}
-		for _, item := range coverage.Subchecks {
-			if item.partial || item.RuleID != check.RuleID || len(unresolved[identity(item)]) == 0 ||
-				(item.Status != "insufficient_evidence" && item.Status != "issue_found") || !bilateralTextPair(item.Evidence) {
-				continue
-			}
+		if item, ok := first[check.RuleID]; ok {
 			check.Status = "manual"
 			check.Message = firstNonEmpty(item.Message, item.Title)
 			check.Evidence = appendUniqueEvidence(check.Evidence, item.Evidence...)
-			for k := range coverage.RuleExecutions {
-				step := &coverage.RuleExecutions[k]
-				if step.RuleID == check.RuleID && step.Status == "checked" {
-					step.Status = "insufficient_evidence"
-				}
-			}
-			break
+		}
+	}
+	for i := range coverage.RuleExecutions {
+		step := &coverage.RuleExecutions[i]
+		if _, blocked := first[step.RuleID]; blocked && step.Status == "checked" {
+			step.Status = "insufficient_evidence"
 		}
 	}
 }
@@ -177,7 +183,7 @@ func settleNameRecaps(check *Result, coverage *Coverage, docs []Document) {
 func reconcileNameCards(cards []AuditConclusion, single bool) []AuditConclusion {
 	var owners []int
 	for i, c := range cards {
-		if c.Conclusion == "defect" && nameDifferenceKey(c.CheckKey) && bilateralTextPair(c.Evidence) && !slices.Contains(c.Sources, "human") {
+		if nameCardOwner(c) {
 			owners = append(owners, i)
 		}
 	}
@@ -219,4 +225,60 @@ func reconcileNameCards(cards []AuditConclusion, single bool) []AuditConclusion 
 		}
 	}
 	return kept
+}
+
+// nameCardOwner 用途 选取可以承载名称差异的双边原件卡片。
+// 参数 c 为已发布或历史卡片。
+// 返回值 有明确实值的非人工名称缺陷为真。
+func nameCardOwner(c AuditConclusion) bool {
+	return c.Conclusion == "defect" && nameDifferenceKey(c.CheckKey) && bilateralTextPair(c.Evidence) &&
+		!c.Quality && !slices.Contains(c.Sources, "human")
+}
+
+// alignPreviousNameCards 用途 旧批次的一条名称差异曾拆成多个提醒，沿用本批已保留的同源事实。
+// 参数 current、previous 分别为本批和上批展示卡片。
+// 返回值 用于对账的历史副本。缺少同源缺陷时保留原基线，不合并其他对象或人工意见。
+func alignPreviousNameCards(current, previous []AuditConclusion) []AuditConclusion {
+	if len(previous) < 2 || len(current) == 0 {
+		return previous
+	}
+	owner := -1
+	for i, c := range previous {
+		if !nameCardOwner(c) {
+			continue
+		}
+		if owner >= 0 {
+			return previous
+		}
+		owner = i
+	}
+	if owner < 0 {
+		return previous
+	}
+	refs := previous[owner].Evidence
+	single := true
+	matches := 0
+	for _, batch := range [][]AuditConclusion{previous, current} {
+		for _, card := range batch {
+			for _, ref := range card.Evidence {
+				if ref.AttachmentID != "" && ref.materialKey() != refs[0].materialKey() && ref.materialKey() != refs[1].materialKey() {
+					single = false
+				}
+			}
+		}
+	}
+	for _, card := range current {
+		if nameCardOwner(card) && sameBilateralFact(card.Evidence, refs) {
+			matches++
+		}
+	}
+	if matches != 1 {
+		return previous
+	}
+	baseline := slices.Clone(previous)
+	card := &baseline[owner]
+	card.Evidence = slices.Clone(card.Evidence)
+	card.ReviewLocations = slices.Clone(card.ReviewLocations)
+	card.Sources = slices.Clone(card.Sources)
+	return reconcileNameCards(baseline, single)
 }

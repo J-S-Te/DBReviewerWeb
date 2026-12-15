@@ -79,12 +79,41 @@ function topologyScope(text: string, refs: FilingRuleEvidence[], groups: FilingT
 }
 
 /**
+ * 用途 用同一报告的实际章节和段页位置说明跨章待核点，保留详细原句供展开。
+ * 参数 key 为跨章关系，text 为发布原因，refs 为按论证顺序定位的报告引文。
+ * 返回值 有完整同源引文时返回一句核对提示，无法对齐时沿用原结论。
+ */
+function relationQuestion(key: string, text: string, refs: FilingRuleEvidence[]) {
+  const [first] = refs
+  if (!first?.attachmentId || refs.length < 2 || refs.length > 3) return
+  const parts = [...text.matchAll(/(R\d{2})「([^」]+)」/gu)]
+  if (parts.length !== refs.length || refs.some((ref, i) =>
+    ref.attachmentId !== first.attachmentId || ref.fileName !== first.fileName ||
+    ref.scopeId !== first.scopeId || !ref.location || ref.verificationStatus === 'unverifiable' ||
+    ref.quote !== parts[i]?.[2])) return
+  const where = refs.map((ref, i) => parts[i]![1] + ' ' + ref.location).join('、')
+  if (key === 'service_boundary' && text.startsWith('R02 划定网络边界，')) {
+    return '请对照报告 ' + where + '，核实各类服务对象通过哪个入口访问系统。'
+  }
+  if (key === 'business_consequence' && text.includes('请核对受损的是哪项业务信息')) {
+    return '请对照报告 ' + where + '，核实哪项业务信息受损会导致所述后果。'
+  }
+  if (key === 'service_consequence' && text.includes('请核对中断影响的具体服务')) {
+    return '请对照报告 ' + where + '，核实哪项服务中断会直接影响哪些用户。'
+  }
+}
+
+/**
  * 用途 提炼已发布的实填值或需要核实的责任分工，不将缺证升级为缺陷。
  * 参数 key 为业务检查点，text 为已去除提示前缀的原因，refs 为该条原件引用。
  * 返回值 匹配明确的疑点时返回短句，其余交给通用摘要处理。
  */
 function pendingQuestion(key: string | undefined, text: string, refs: FilingRuleEvidence[]) {
   switch (key) {
+    case 'service_boundary':
+    case 'business_consequence':
+    case 'service_consequence':
+      return relationQuestion(key, text, refs)
     case 'filing_report_data_pair':
       if (text.includes('缺少双方可定位的原件锚点') || text.startsWith('模型明确给出缺陷，但引文未')) {
         return '请对照备案表表六与报告 R04 核实数据填报差异，原记录未提供完整的双侧引文。'
@@ -111,7 +140,7 @@ function pendingQuestion(key: string | undefined, text: string, refs: FilingRule
       if (text.includes('单位名称已填写，本备案未绑定单位名录')) return '备案未绑定单位名录，暂时无法核对表一的单位名称。'
       break
     case 'report_physical_environment':
-      if (/已(?:交代|说明|明确)[^。]*部署[^。]*但未明确负责网络管理/u.test(text)) {
+      if (/(?:已(?:交代|说明|明确)[^。]*部署|实填部署地点为)[^。]*但[^。]*未明确负责网络管理/u.test(text)) {
         return '请对照报告 R01、R05 的职责分工，核实 R02 所述系统由哪个单位或部门管理网络。'
       }
       break
