@@ -550,7 +550,7 @@ func materialContent(records *cases.Service, model *filingaudit.DeepSeek) preche
 	}
 }
 
-// routes 装配同源页面、业务路由和就绪检查。
+// routes 用途 装配同源页面、业务路由和就绪检查。
 // 参数 cfg 为本地服务和审核期限配置，pool 为业务库，records 和 checks 为业务服务，pages 为前端资源，运行组件由当前进程共享。
 // 返回值 应用了本机访问边界的完整 HTTP 处理器。
 func routes(cfg settings, pool *pgxpool.Pool, records *cases.Service,
@@ -609,6 +609,7 @@ func routes(cfg settings, pool *pgxpool.Pool, records *cases.Service,
 	workflowreminders.Register(mux, pool)
 	app.RegisterWorkbenchOverview(mux, pool, cfg.reviewWindows)
 	app.RegisterWorkdayCalendar(mux, pool, cfg.operator)
+	app.RegisterScreenWatermark(mux, pool)
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
 		if cfg.externalReportReview {
 			w.Header().Set("X-Grade-Report-Review-External", "true")

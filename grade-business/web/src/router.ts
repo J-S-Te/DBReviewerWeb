@@ -120,6 +120,8 @@ export const router = createRouter({
       meta: { section: 'workday-calendar', title: '工作日历' } },
     { path: '/tag-catalog', component: () => import('./views/TagCatalog.vue'),
       meta: { section: 'tag-catalog', title: '标签管理' } },
+    { path: '/screen-watermark', component: () => import('./views/ScreenWatermarkSettings.vue'),
+      meta: { section: 'screen-watermark', title: '屏幕水印' } },
     { path: '/flow', component: () => import('./views/BusinessFlow.vue'),
       meta: { section: 'flow', title: '流程示意' } },
     { path: '/knowledge', component: () => import('./views/KnowledgeList.vue'), meta: { section: 'knowledge', title: '知识库' } },

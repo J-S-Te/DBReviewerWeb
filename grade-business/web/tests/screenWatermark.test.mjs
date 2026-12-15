@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { createScreenWatermark } from '../public/assets/screen-watermark-v1.mjs'
+import { createScreenWatermark } from '../public/assets/screen-watermark-v3.mjs'
 
 /**
  * 用途 提供可检查的 Canvas 与 DOM 替身，记录实际水印文字和挂载状态。
@@ -57,11 +57,12 @@ function fixture() {
         }
       }
       const text = []
+      const context = {
+        scale: () => {}, translate: () => {}, rotate: () => {}, fillText: label => text.push(label),
+      }
       const tile = {
         text,
-        getContext: () => ({
-          scale: () => {}, translate: () => {}, rotate: () => {}, fillText: label => text.push(label),
-        }),
+        getContext: () => context,
         toDataURL: () => 'data:image/png;base64,AAAA',
       }
       tiles.push(tile)
@@ -81,8 +82,13 @@ test('登录账号从 Canvas 纯文本绘制，重复更新不重画，退出后
   watermark.update({ name: 'A021' })
   assert.equal(tiles.length, 1)
   assert.deepEqual(tiles[0].text, ['仅供内部使用', '账号 A021'])
+  assert.equal(tiles[0].getContext('2d').fillStyle, 'rgba(35, 67, 102, 0.12)')
   assert.equal(tiles[0].width, 496)
-  assert.equal(doc.body.children[0].style.pointerEvents, 'none')
+  const style = doc.body.children[0].style
+  assert.equal(style.pointerEvents, 'none')
+  assert.equal(style.backgroundRepeat, 'space')
+  assert.equal(style.backgroundPosition, 'center')
+  assert.equal(style.backgroundSize, 'min(248px, 100%) min(154px, 100%)')
   assert.match(css.get('--screen-watermark-image'), /data:image\/png/)
 
   watermark.update({ name: '', id: 'sample-account-a022' })
@@ -108,4 +114,24 @@ test('全屏进入和退出保持同一块水印，清理时撤销监听', () =>
   assert.equal(tiles.length, 1)
   watermark.destroy()
   assert.equal(listeners.size, 0)
+})
+
+test('共享水印异步读取后台文案，修改第一行时保留当前账号', async () => {
+  const { doc, tiles } = fixture()
+  const events = new Map()
+  doc.defaultView.addEventListener = (type, listener) => events.set(type, listener)
+  doc.defaultView.removeEventListener = type => events.delete(type)
+  doc.defaultView.fetch = async path => {
+    assert.equal(path, '/api/v1/screen-watermark')
+    return { ok: true, json: async () => ({ text: '仅供备案审核' }) }
+  }
+  const watermark = createScreenWatermark(doc)
+  watermark.update({ name: 'A021' })
+  assert.deepEqual(tiles[0].text, ['仅供内部使用', '账号 A021'])
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(tiles.at(-1).text, ['仅供备案审核', '账号 A021'])
+  events.get('grade-business-watermark-changed')({ detail: '内部审核 <文本>' })
+  assert.deepEqual(tiles.at(-1).text, ['内部审核 <文本>', '账号 A021'])
+  watermark.destroy()
+  assert.equal(events.size, 0)
 })

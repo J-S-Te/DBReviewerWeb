@@ -44,7 +44,7 @@ test('工作台入口可以仅凭服务端开放的静态文件启动', async t 
   const page = join(directory, 'review')
   await mkdir(page)
   await mkdir(join(directory, 'assets'))
-  for (const name of ['screen-watermark-v1.mjs', 'screen-watermark-v1.css']) {
+  for (const name of ['screen-watermark-v3.mjs', 'screen-watermark-v2.css']) {
     await copyFile(new URL('../assets/' + name, reviewDirectory), join(directory, 'assets', name))
   }
   for (const name of ['integrated.html', 'review-platform.mjs', 'styles.css']) {

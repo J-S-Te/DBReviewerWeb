@@ -38,6 +38,7 @@ func Current(ctx context.Context) (Principal, bool) {
 }
 
 const aiReviewContextPattern = "GET /api/v1/ai-review/context"
+const ScreenWatermarkPath = "/api/v1/screen-watermark"
 const reportAuditRoute = "/reports/{id}/review-actions"
 const reportAuditPattern = "POST /api/v1" + reportAuditRoute
 const reportAuditPermission = "admin.grade.report.audit"
@@ -75,6 +76,12 @@ const directoryOptions = "/api/v1/directory/options"
 // 返回值 当前角色能进入该业务路由时为真。
 func allowed(actor Principal, pattern string) bool {
 	role := actor.Role
+	switch pattern {
+	case "GET " + ScreenWatermarkPath:
+		return role == SystemAdmin || role == Regulator || role == OrgAdmin || role == Operator
+	case "PUT " + ScreenWatermarkPath:
+		return role == SystemAdmin
+	}
 	if pattern == "POST /api/v1/ai-review/uploads" {
 		return role == SystemAdmin
 	}
@@ -237,7 +244,8 @@ func view(actor Principal) sessionView {
 		data.Pages = []string{"/", "/flow", "/filings", "/filing-applications", "/filing-material-policy",
 			"/implementations", "/reports", "/remediations", "/hazards", "/archives", "/alerts",
 			"/supervisions", "/material-expiries", "/assessment-dues", "/monitor/publications",
-			"/knowledge", "/dashboard", "/audit", "/workday-calendar", "/tag-catalog", "/institution-accounts", "/operator-registrations"}
+			"/knowledge", "/dashboard", "/audit", "/workday-calendar", "/tag-catalog", "/institution-accounts",
+			"/operator-registrations", "/screen-watermark"}
 		data.Permissions = []string{"admin.agent.kb.edit", "admin.monitor.rule.config",
 			"admin.grade.case.edit", "admin.grade.filing.audit", "admin.sys.user.edit", registrationPermission}
 	case Regulator:
