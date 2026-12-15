@@ -19,6 +19,7 @@ type relationWindowPlan struct {
 	window     relationWindow
 	items      map[string]ComprehensiveItem
 	current    ComprehensiveReview
+	failures   []relationQuoteFailure
 }
 
 // planRelationReview 用途 按当前材料重新组窗，绑定审核档案、对象、同组原件和完整请求范围。
