@@ -208,7 +208,7 @@ func semanticFormDependency(spec checkpointRegistration, section string) bool {
 	switch spec.CheckpointID {
 	case "filing_cover_seal":
 		return section == "COVER"
-	case unitLeadResponsibilityField, "filing_industry_identity":
+	case "filing_industry_identity":
 		return section == "F01"
 	case filingBusinessSummaryCheckpoint, "filing_interconnection_consistency":
 		return section == "F02"
@@ -233,16 +233,6 @@ func semanticFormDependency(spec checkpointRegistration, section string) bool {
 func compactSemanticSources(sources []preparedSource, job semanticJob) []preparedSource {
 	var kept []preparedSource
 	technology := semanticTechnologyLocations(job)
-	lead := make(map[materialKey]map[string]bool)
-	if slices.ContainsFunc(job.checks, func(spec checkpointRegistration) bool {
-		return spec.CheckpointID == unitLeadResponsibilityField
-	}) {
-		for _, doc := range job.docs {
-			if doc.Kind == form {
-				lead[doc.materialKey()] = semanticUnitLeadLocations(doc)
-			}
-		}
-	}
 	for _, src := range sources {
 		meta := src.Prompt.Metadata
 		if meta == nil || meta.SectionCode == "INSTRUCTIONS" ||
@@ -267,7 +257,7 @@ func compactSemanticSources(sources []preparedSource, job semanticJob) []prepare
 				locations := technology[src.Ref.materialKey()]
 				return filled(src.Prompt.Text) && (len(locations) == 0 || locations[src.Ref.Location])
 			}
-			return spec.CheckpointID != unitLeadResponsibilityField || lead[src.Ref.materialKey()][src.Ref.Location]
+			return true
 		}) {
 			if job.bundle == bundleB && meta.DocType == report &&
 				(meta.SectionCode == "R01" || meta.SectionCode == "R05") {
@@ -277,36 +267,6 @@ func compactSemanticSources(sources []preparedSource, job semanticJob) []prepare
 		}
 	}
 	return kept
-}
-
-// semanticUnitLeadLocations 用途 选中表一 06 实体行和对应的负责人职务、分管说明。
-// 参数 doc 为备案表的物理原件。
-// 返回值 同一栏位所有可用段落位置，普通文本仅使用已识别的行。
-func semanticUnitLeadLocations(doc Document) map[string]bool {
-	locations := make(map[string]bool)
-	for _, table := range filingSubcheckTables(doc, 1) {
-		for _, row := range table.rows {
-			cells := filingLabeledCells(row.Cells, "06", []string{"单位负责人"})
-			if len(cells) == 0 {
-				continue
-			}
-			for _, cell := range cells {
-				for i := max(0, cell.Line); i < min(cell.End, len(doc.Lines)); i++ {
-					locations[doc.Lines[i].Location] = true
-				}
-			}
-		}
-	}
-	if len(locations) != 0 {
-		return locations
-	}
-	sections := semanticSectionCodes(doc)
-	for i, line := range doc.Lines {
-		if sections[i] == "F01" && strings.HasPrefix(strings.TrimPrefix(comparable(line.Text), "06"), "单位负责人") {
-			locations[line.Location] = true
-		}
-	}
-	return locations
 }
 
 // compactReportInstructions 用途 按实际声明的 R 编号只注入对应规则条文一次。

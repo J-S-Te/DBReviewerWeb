@@ -82,3 +82,35 @@ test('图文范围仅汇总同图待核和差异，保留具体设备数量结�
   const reason = '图中3台，正文2台。'
   assert.equal(filingFindingSummary({ ...finding, title: '网关数量', reason }, groups), reason)
 })
+
+test('旧版分管待核提示现行三栏姓名口径，保留旧判定和人工原文', () => {
+  const reason = '单位负责人和 R05 主管人员不一致，需核实其网络安全分管职责。'
+  const old = { checkKey: 'filing_unit_lead_responsibility', conclusion: 'pending', reason }
+  assert.match(filingFindingSummary(old), /旧版.*R05.*06、08、10.*任一.*同名/u)
+  assert.equal(old.reason, reason)
+  assert.equal(filingFindingSummary({ ...old, source: 'human' }), reason)
+  assert.equal(filingFindingSummary({ ...old, carriedOver: true }), reason)
+  const current = { checkKey: 'responsibility_contact_name', conclusion: 'defect',
+    reason: '报告 R05 负责人和表一 06、08、10 已填姓名均不同。' }
+  assert.equal(filingFindingSummary(current), current.reason)
+})
+
+test('按同图优先列出服务器角色差异，缺少图文事实时不推测拓扑', () => {
+  const image = { attachmentId: 'topology', kind: 'image', fileName: 'A', location: '第 3 段 · 内嵌图像 image1.png' }
+  const message = '拓扑图标注“业务服务器 1、业务服务器 2”，R02 在管理区列出“应用服务器、数据库服务器”，请核实服务器用途。'
+  const rows = [{ field: 'topology_visual_nodes', status: 'pending', message }]
+  const finding = { checkKey: 'topology_asset_count', title: '数量核验范围', reason: '原图待核', evidence: [image] }
+  assert.equal(filingFindingSummary(finding, [{ image, rows }]), message)
+  assert.notEqual(filingFindingSummary(finding, [{ image: { ...image, attachmentId: 'other' }, rows }]), message)
+})
+
+test('历史缺证提示说明需要核对的两处，不推断原件值或宣称缺少附件', () => {
+  const reason = '待人工复核跨文件事实，缺少双方可定位的原件锚点'
+  const old = { reason, checkKey: 'filing_report_data_pair', conclusion: 'pending' }
+  assert.match(filingFindingSummary(old), /表六.*R04/u)
+  assert.equal(filingFindingSummary({ ...old, source: 'human' }), reason)
+  const difference = '对象 Oa123456789abcefed 的系统名称存在不一致：甲业务系统 / 乙业务系统'
+  const summary = filingFindingSummary({ checkKey: 'math_entity_alignment:system_name', reason: difference })
+  assert.doesNotMatch(summary, /Oa123456789abcefed/u)
+  assert.match(summary, /甲业务系统.*乙业务系统/u)
+})

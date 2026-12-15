@@ -21,6 +21,7 @@ type AuditSubcheck struct {
 	finding            reviewFinding
 	partial            bool
 	certificateReading string
+	uncertainName      bool
 	cloudProof         cloudCertificateObservation
 }
 

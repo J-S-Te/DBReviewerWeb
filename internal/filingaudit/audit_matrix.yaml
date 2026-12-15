@@ -65,7 +65,6 @@ checkpoints:
   - {rule: responsible_person, id: report_direct_supervisor, mode: AI_EXTRACT, bundle: A, when: classification_report, report: R05-02}
   - {rule: responsible_person, id: responsibility_contact_name, mode: CODE_ONLY, bundle: A, when: same_object_form_and_report, report: R05-02}
   - {rule: unit_information, id: filing_unit_lead_identity, mode: CODE_ONLY, bundle: A, when: filing_form}
-  - {rule: unit_information, id: filing_unit_lead_responsibility, mode: AI_SEMANTIC, bundle: A, when: filing_form}
   - {rule: responsible_entity, id: filing_network_security_department, mode: CODE_ONLY, bundle: A, when: filing_form}
   - {rule: responsible_entity, id: filing_data_security_department, mode: CODE_ONLY, bundle: A, when: filing_form}
   - {rule: responsible_entity, id: filing_network_security_contact, mode: CODE_ONLY, bundle: A, when: filing_form}

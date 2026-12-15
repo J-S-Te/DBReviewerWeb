@@ -64,6 +64,10 @@ function regionNames(text: string, refs: FilingRuleEvidence[]) {
 function topologyScope(text: string, refs: FilingRuleEvidence[], groups: FilingTopologyGroup[] = []) {
   const rows = matchFilingTopologyGroup(groups, refs)?.rows ?? []
   const pending = rows.filter(row => row.status === 'pending')
+  // 只采用本张图已发布的角色差异，不能从同名图符推定实际设备数量。
+  const role = pending.find(row => row.field === 'topology_visual_nodes' &&
+    row.message?.startsWith('拓扑图标注“') && row.message.endsWith('请核实服务器用途。'))
+  if (role) return role.message
   const different = rows.filter(row => row.status === 'different').length
   const links = pending.filter(row => row.field === 'topology_visual_links').length
   const parts = [
@@ -82,6 +86,9 @@ function topologyScope(text: string, refs: FilingRuleEvidence[], groups: FilingT
 function pendingQuestion(key: string | undefined, text: string, refs: FilingRuleEvidence[]) {
   switch (key) {
     case 'filing_report_data_pair':
+      if (text.includes('缺少双方可定位的原件锚点') || text.startsWith('模型明确给出缺陷，但引文未')) {
+        return '请对照备案表表六与报告 R04 核实数据填报差异，原记录未提供完整的双侧引文。'
+      }
       return storageGap(text, refs)
     case 'report_network_boundary':
       return regionNames(text, refs)
@@ -109,9 +116,8 @@ function pendingQuestion(key: string | undefined, text: string, refs: FilingRule
       }
       break
     case 'filing_unit_lead_responsibility':
-      if (text.includes('单位负责人') && /网络安全|分管职责/u.test(text)) {
-        return '请核实表一“单位负责人”是否分管网络安全。'
-      }
+      // 历史记录保留原判定和详情，避免把旧版分管要求当作本次补件依据。
+      return '旧版分管职责待核，现行规则下报告 R05 负责人或主管人与表一 06、08、10 任一人同名即通过。'
   }
 }
 
@@ -129,6 +135,10 @@ export function filingFindingSummary(finding: Finding, groups: FilingTopologyGro
   const text = body.replace(/^模型提示[（(]待人工核对[）)][：:]\s*/u, '')
   const key = finding.checkKey || finding.field
   const refs = finding.evidence ?? []
+  if (key === 'math_entity_alignment:system_name') {
+    const pair = /^对象 O[0-9a-f]+ 的系统名称存在不一致[：:]\s*(.+?) \/ (.+)$/iu.exec(text)
+    if (pair) return '系统名称分别为“' + pair[1] + '”与“' + pair[2] + '”，请核实材料归属。'
+  }
   if (key === 'filing_form_branch_personal_selection') {
     const field = /表六数据名称列有“([^”]+)”，表六\s*06\s*却勾选“不涉及”/u.exec(text)?.[1]
     if (field) return '表六数据名称包含“' + field + '”，但第06项勾选了“不涉及个人信息”。'

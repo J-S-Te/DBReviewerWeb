@@ -403,7 +403,7 @@ func evaluateSeals(out *evaluation, in auditInput) {
 	out.Manual = append(out.Manual, "请按保护等级核对适用的用章要求并查验原件章印")
 }
 
-// evaluateResponsiblePerson 用途 核对备案表第 08 栏和定级报告 R05 的真实姓名。
+// evaluateResponsiblePerson 用途 核对定级报告 R05 人员是否与表一 06、08、10 任一人同名。
 // 参数 out、in 为结论及材料事实。
 // 返回值 无，专家签字由相应辅助材料审核。
 func evaluateResponsiblePerson(out *evaluation, in auditInput) {

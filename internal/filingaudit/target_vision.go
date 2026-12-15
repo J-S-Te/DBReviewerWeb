@@ -49,6 +49,7 @@ type targetVisionJob struct {
 	expected      [3]string
 	textEvidence  []Evidence
 	cloudExpected []cloudCertificateExpected
+	recheckName   bool
 }
 
 type topologyVisionReceipt struct {
@@ -377,6 +378,7 @@ func (client DeepSeek) requestTargetVision(ctx context.Context, job targetVision
 	receipt := targetVisionOutcome{}
 	call = withTargetVisionReceipt(call, &receipt)
 	var err error
+	var firstRead targetVisionOutcome
 	for attempt := 1; ; attempt++ {
 		wire, buildErr := client.targetVisionWire(job)
 		if buildErr != nil {
@@ -394,6 +396,12 @@ func (client DeepSeek) requestTargetVision(ctx context.Context, job targetVision
 			receipt = verifyTargetVision(job, raw)
 			return job.image.Topology && receipt.Status == "" && !receipt.dimensionsReported, nil
 		})
+		if attempt == 1 && err == nil && !job.image.Topology && receipt.uncertainName && ctx.Err() == nil {
+			firstRead = receipt
+			job.recheckName = true
+			call = withUsageAttempt(call, wire, 2, "certificate_name", 0)
+			continue
+		}
 		if attempt != 1 || !job.image.Topology || !errors.Is(err, modelOutputLimit) || ctx.Err() != nil {
 			break
 		}
@@ -408,6 +416,18 @@ func (client DeepSeek) requestTargetVision(ctx context.Context, job targetVision
 	}
 	if errors.Is(err, ErrReviewCheckpoint) {
 		return targetVisionOutcome{}, err
+	}
+	if job.recheckName {
+		// 保留首读的有效编号和等级；重读失败或读数互异时不得自动通过。
+		if err != nil || receipt.Status == "" {
+			firstRead.failure = "平台名称复读未完成，请核对原图。"
+			return firstRead, nil
+		}
+		if receipt.certificateReading != firstRead.certificateReading {
+			firstRead.AuditSubcheck = pendingCloudCertificate(firstRead.AuditSubcheck,
+				"证明图两次转录结果不同，请核对表四与证明原图的平台名称、等级和编号。", firstRead.Evidence)
+			return firstRead, nil
+		}
 	}
 	slog.Info("目标视觉响应", "model", client.config.Model, "rule", job.image.RuleID,
 		"response", err == nil, "receiptStatus", receipt.Status, "detailCount", len(receipt.details), "error", err)
@@ -436,6 +456,9 @@ func (config ModelConfig) topologyOutputBudget() int {
 func (d *DeepSeek) targetVisionWire(job targetVisionJob) ([]byte, error) {
 	instruction, text := cloudVisionInstructions, "读取所附云平台备案证明。"
 	maxTokens := 256
+	if job.recheckName {
+		text = "请聚焦证书中紧邻保护等级的平台全称栏，逐字辨认易混字、序号和括号，再独立转录三项，不按常用词补齐。"
+	}
 	if job.image.Topology {
 		maxTokens = d.config.topologyOutputBudget()
 		instruction = topologyVisionInstructions
@@ -618,8 +641,10 @@ func compareCertificateVisionFields(job targetVisionJob, key, title, quote strin
 	if nameOnly {
 		switch {
 		case singleMissingNameRune(actual[0], expected[0]):
+			out.uncertainName = true
 			return pendingCloudCertificate(out, "备案编号和保护等级与表四一致，图片中的平台名称疑有单字漏读，请查验原图上的平台全称。", out.Evidence)
 		case len(refs) == 0 || similarCertificateName(actual[0], expected[0]):
+			out.uncertainName = len(refs) > 0
 			return pendingCloudCertificate(out, "备案编号和保护等级与表四一致，图片转录的平台名称有差异，请对照原图核实平台全称。", out.Evidence)
 		}
 	}
