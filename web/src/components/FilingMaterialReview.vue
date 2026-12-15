@@ -1628,7 +1628,7 @@ onBeforeUnmount(() => {
               :evidence="ref" compact :accessible="canLocateConclusionEvidence(ref)"
               @select="selectEvidence('system_information', index, $event)" />
           </div>
-          <FilingComprehensiveScope :coverage="coverage" />
+          <FilingComprehensiveScope :key="jobId" :coverage="coverage" />
           <div class="review-conclusion-counts" aria-label="审核结论统计与筛选">
             <button type="button" :aria-pressed="!conclusionRiskFilter" @click="conclusionRiskFilter = ''">全部 {{ conclusions.conclusionList.length }}</button>
             <button type="button" data-conclusion="defect" :aria-pressed="conclusionRiskFilter === 'defect'"

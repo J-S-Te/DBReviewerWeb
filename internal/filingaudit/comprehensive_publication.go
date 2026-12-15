@@ -159,9 +159,17 @@ func (row ComprehensiveItem) reviewable(refs []Evidence) bool {
 		switch row.Key {
 		case "service_boundary":
 			// 仅限同报告边界待核，第三处必须是独立可定位的直接用户陈述。
-			if row.Status != "pending" || len(refs) != 3 || !actualServiceUser(refs[2].Quote) ||
+			if row.Status != "pending" || (len(refs) != 3 && len(refs) != 4) || !actualServiceUser(refs[2].Quote) ||
 				sameCausalLocation(refs[0], refs[2]) || sameCausalLocation(refs[1], refs[2]) {
 				return false
+			}
+			// 四处时首条是直接接入原句，末条为另段的原始边界，不能将普通设备连接当入口。
+			if len(refs) == 4 {
+				route, _ := directUserRoute(refs[0].Quote)
+				if route == "" || sameCausalLocation(refs[0], refs[3]) ||
+					!(relationPerimeter.MatchString(refs[3].Quote) || declaredNetworkScope.MatchString(refs[3].Quote)) {
+					return false
+				}
 			}
 		case "business_consequence", "service_consequence", "business_interest", "service_interest":
 			if len(refs) < 3 || len(refs) > 4 {

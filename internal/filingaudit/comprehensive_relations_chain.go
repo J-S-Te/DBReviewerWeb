@@ -146,14 +146,34 @@ func comparableBoundary(left, right string) bool {
 // 仅识别在当前系统内直接操作的用户，排除设备互联和维护入口。
 var relationAccessClause = regexp.MustCompile(`[^；;。！？\n]+`)
 var relationUserAccess = regexp.MustCompile(
-	`(?:^|[，,])([^，,]{0,10}(?:用户|员工|工作人员|公众|群众|居民|客户|师生|患者)[，,]?` +
-		`(?:通过|经由|从|使用|凭)[^，,]{1,24}[，,]?(?:访问|登录|接入|使用)(?:本|该)?(?:系统|平台|应用|门户))(?:$|[，,])`)
+	`(?:^|[，,])([^，,]{0,10}(?:用户|员工|工作人员|公众|群众|居民|客户|师生|患者|教师|学生)[，,]?` +
+		`(?:通过|经由|从|使用|凭)[^，,]{1,24}[，,]?(?:(?:经由|经过|通过|经)[^，,]{1,24}[，,]?)?` +
+		`(?:(?:访问|登录|接入|使用)(?:本|该)?(?:系统|平台|应用|门户)|` +
+		`进行(?:本|该)?(?:系统|平台|应用)(?:访问|登录)))(?:$|[，,])`)
+
+// directUserRoute 用途 从当前对象的陈述中区分人员进入系统和设备、数据库间通信。
+// 参数 clause 为同一语句的连续原文，包含限定词和实际访问对象。
+// 返回值 可回查的人员接入短句及其字节起点，非当前人员访问时返回空。
+func directUserRoute(clause string) (string, int) {
+	if containsOne(clause, []string{
+		"未授权", "不支持", "不经由", "其他系统用户", "运维", "维护", "管理人员", "拟", "计划", "规划", "禁止", "不允许", "未开放", "此前", "原先",
+		"曾经", "不能", "无法", "不得", "尚未", "未通过", "不通过", "并非", "不再", "其他系统", "其他平台", "示例", "例如", "假设", "是否",
+	}) {
+		return "", 0
+	}
+	hit := relationUserAccess.FindStringSubmatchIndex(clause)
+	if hit == nil {
+		return "", 0
+	}
+	return clause[hit[2]:hit[3]], hit[2]
+}
 
 // boundaryAccess 用途 在回执误引网络范围时，从本窗同报告补取当前服务用户的访问依据。
-// 参数 pair 为边界关系，audience 为已验收的业务服务对象原句。
+// 参数 pair 为边界关系，audience 为已验收的 R03 或同报告 R10 用户原句。
 // 返回值 同一段的接入原文与不同接入描述数量，未找到时数量为零，不继承原判。
 func (w relationWindow) boundaryAccess(pair reviewRelation, audience relationSource) (relationSource, int) {
-	if w.incomplete[pair.Key] || !relationDeclaredAudience(audience.ref.Quote) {
+	if w.incomplete[pair.Key] || !(relationDeclaredAudience(audience.ref.Quote) ||
+		audience.Section == "R10" && actualServiceUser(audience.ref.Quote)) {
 		return relationSource{}, 0
 	}
 	for _, src := range w.Sources {
@@ -165,17 +185,15 @@ func (w relationWindow) boundaryAccess(pair reviewRelation, audience relationSou
 		accesses := make(map[string]struct{})
 		for _, pos := range relationAccessClause.FindAllStringIndex(src.Text, -1) {
 			clause := src.Text[pos[0]:pos[1]]
-			hit := relationUserAccess.FindStringSubmatchIndex(clause)
-			if hit == nil || containsOne(clause, []string{
-				"运维", "维护", "管理人员", "拟", "计划", "规划", "禁止", "不允许", "未开放", "此前", "原先",
-			}) {
+			route, offset := directUserRoute(clause)
+			if route == "" {
 				continue
 			}
-			accesses[clause[hit[2]:hit[3]]] = struct{}{}
+			accesses[route] = struct{}{}
 			if first < 0 {
-				first = pos[0] + hit[2]
+				first = pos[0] + offset
 			}
-			last = pos[0] + hit[3]
+			last = pos[0] + offset + len(route)
 		}
 		if first >= 0 {
 			ref, reason := w.quote(pair, pair.Left, aiCitation{src.SourceID, src.Text[first:last]})
@@ -202,6 +220,33 @@ func actualServiceUser(text string) bool {
 			"其他平台", "例如", "曾经", "是否", "？"})
 }
 
+var unnamedUserRoute = regexp.MustCompile(`^用户(?:通过|经由|从|使用|凭)[^，,；;。]{1,24}(?:[，,]|$)`)
+
+// boundaryUserVerdict 用途 在同报告中回查用户入口，说明访问人群与服务对象的对应缺口。
+// 参数 pair 为核对项，chain 为原边界和数据库互联引文，user 为已验证的服务对象。
+// 返回值 有独立接入原句时优先列出，保留边界依据，缺证只说明互联引文的证明范围。
+func (w relationWindow) boundaryUserVerdict(pair reviewRelation, chain []relationSource, user relationSource) (string, []relationSource) {
+	who := "服务人群"
+	if relationStaffService.MatchString(user.ref.Quote) && strings.Contains(user.ref.Quote, "工作人员") && !dualAudience(user.ref.Quote) {
+		who = "工作人员"
+	}
+	access, count := w.boundaryAccess(pair, user)
+	if count == 0 {
+		return "R03 描述的是数据库互联，不能据此确定 R10 所列" + who + "的访问入口。", append(chain, user)
+	}
+	refs := []relationSource{access, chain[1], user}
+	if !sameCausalLocation(access.ref, chain[0].ref) {
+		refs = append(refs, chain[0])
+	}
+	if count > 1 {
+		return "R02 列出多种用户接入方式，现有引文无法将各入口的使用者与 R10 所列" + who + "一一对应。", refs
+	}
+	if lead := unnamedUserRoute.FindString(access.ref.Quote); lead != "" {
+		return "R02 引文“" + strings.TrimRight(lead, "，,") + "”未注明用户身份，无法确认其范围与 R10 所列" + who + "一致。", refs
+	}
+	return "R02 写明“" + access.ref.Quote + "”，但该入口的用户范围与 R10 所列" + who + "未能明确对应。", refs
+}
+
 // boundaryScopeReview 用途 区分已定位的范围口径差异与缺失回执，必要时附上同报告的直接使用者。
 // 参数 pair 为边界核验项，r 为模型回执，chain 为已回查的 R02 和 R03 连续原文。
 // 返回值 可交人工核实的入口问题及原文，依据不足时返回空。
@@ -220,7 +265,7 @@ func (w relationWindow) boundaryScopeReview(pair reviewRelation, r relationRecei
 		if ok && (r.Result == "scope_difference" || r.Result == "uncertain") && slices.ContainsFunc(interconnectionClauses(right.Quote, ""), func(c interconnectionClause) bool {
 			return directsToSystemDatabase(c, "")
 		}) {
-			return "R02 划定网络边界，R03 描述数据库互联，R10 列出使用者，三处引文未说明用户从哪个入口访问本系统。", append(chain, user)
+			return w.boundaryUserVerdict(pair, chain, user)
 		}
 		return "", nil
 	}

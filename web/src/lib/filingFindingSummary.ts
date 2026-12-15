@@ -96,6 +96,11 @@ function topologyScope(text: string, refs: FilingRuleEvidence[], groups: FilingT
  */
 function relationVerdict(key: string, text: string, refs: FilingRuleEvidence[]) {
   if (refs.length < 2 || refs.length > 4) return
+  // 极早期导出的单句没有章节原文，只说明记录的限制，不推断材料漏填。
+  if (key === 'service_boundary' &&
+    /^请对照报告 R02 第\s*\d+\s*段、R03 第\s*\d+\s*段(?:、R10 第\s*\d+\s*段)?，核实各类服务对象通过哪个入口访问系统。?$/u.test(text)) {
+    return '原审核记录未建立系统接入方式与服务人群的对应关系，无法判定两者范围是否一致。'
+  }
   const parts = [...text.matchAll(/(R\d{2}|表二 05)「([^」]+)」/gu)]
   if (parts.length !== refs.length || refs.some(ref =>
     !ref.attachmentId || !ref.location || ref.verificationStatus === 'unverifiable')) return
@@ -113,6 +118,12 @@ function relationVerdict(key: string, text: string, refs: FilingRuleEvidence[]) 
     positions.push(section + ' ' + matches[0]!.location)
   }
   const head = text.slice(0, parts[0]?.index).trim()
+  if (key === 'service_boundary' && head.startsWith('R02 划定网络边界，R03 描述数据库互联，') &&
+    head.endsWith('三处引文未说明用户从哪个入口访问本系统。')) {
+    const people = parts.find(([, section]) => section === 'R10')?.[2] ?? ''
+    const audience = /工作人员/u.test(people) && !/公众|群众|居民用户/u.test(people) ? '工作人员' : '服务人群'
+    return 'R03 描述的是数据库互联，不能据此确定 R10 所列' + audience + '的访问入口。'
+  }
   if (head && !head.includes('请') && /^[^。]+。$/u.test(head)) return head
   const where = '报告 ' + positions.join('、') + '，'
   if (key === 'service_boundary' && head.startsWith('R02 划定网络边界，')) {
@@ -209,7 +220,7 @@ function pendingQuestion(key: string | undefined, text: string, refs: FilingRule
       if (text.includes('单位名称已填写，本备案未绑定单位名录')) return '备案未绑定单位名录，暂时无法核对表一的单位名称。'
       break
     case 'report_physical_environment':
-      if (/(?:已(?:交代|说明|明确)[^。]*部署|实填部署地点为)[^。]*(?:未明确负责网络管理|负责网络管理的单位或部门未在正文中明示)/u.test(text)) {
+      if (/(?:已(?:交代|说明|明确)[^。]*部署|实填部署地点为)[^。]*(?:未明确负责网络管理|负责网络管理的单位或部门未在(?:\s*R02\s*)?正文(?:中明示|明确))/u.test(text)) {
         const basis = text.includes('R01') && text.includes('R05') ? '，R01 和 R05 的职责说明仍' : '，现有引文'
         return '报告 R02 已说明部署地点' + basis + '无法确定由哪个单位或部门管理网络。'
       }
@@ -251,7 +262,10 @@ export function filingFindingSummary(finding: Finding, groups: FilingTopologyGro
   if (finding.carriedOver) return raw
   const prefix = finding.subject && finding.subject + ' · '
   const body = prefix && raw.startsWith(prefix) ? raw.slice(prefix.length) : raw
-  const text = body.replace(/^模型提示[（(]待人工核对[）)][：:]\s*/u, '')
+  const content = body.replace(/^模型提示[（(]待人工核对[）)][：:]\s*/u, '')
+  const pending = (finding.conclusion ?? finding.status) === 'pending'
+  const text = pending && /未|不一致|不足|缺少|无法/u.test(content)
+    ? content.replace(/[，,](?:待本地核对|待人工核实|待人工核对)[。]?$/u, '。') : content
   const key = finding.checkKey || finding.field
   const refs = finding.evidence ?? []
   const bilateral = bilateralSummary(key, text, refs)
@@ -275,7 +289,7 @@ export function filingFindingSummary(finding: Finding, groups: FilingTopologyGro
     const scope = topologyScope(text, refs, groups)
     if (scope) return scope
   }
-  if ((finding.conclusion ?? finding.status) === 'pending') {
+  if (pending) {
     const question = pendingQuestion(key, text, refs)
     if (question) return question
   }
