@@ -118,6 +118,11 @@ trusted_running_digest() {
 pinned_running_reference() {
   local reference=$1 image=$2 revision=$3 launch_reference=$4 verified_runtime_record=${5:-false}
   local mode=${6:-strict} suffix resolved actual_revision status=0
+  # 即便本地存在同名历史别名，也不把审核服务作为平台回滚来源。
+  if [[ "$reference" == *:filing-reviewer-* || "$launch_reference" == *:filing-reviewer-* ]]; then
+    echo '平台发布记录或启动引用包含审核服务标签。' >&2
+    return 1
+  fi
   suffix=$(trusted_reference_suffix "$reference") || {
     if [[ "$verified_runtime_record" != true ]]; then
       echo '历史发布镜像不是受信仓库中的有效引用。' >&2

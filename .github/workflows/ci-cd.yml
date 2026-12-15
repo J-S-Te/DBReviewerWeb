@@ -282,16 +282,7 @@ jobs:
           ACR_PULL_REGISTRY: ${{ vars.ACR_PULL_REGISTRY }}
           ACR_NAMESPACE: ${{ vars.ACR_NAMESPACE }}
           ACR_REPOSITORY: ${{ vars.ACR_REPOSITORY }}
-        run: |
-          set -euo pipefail
-          : "${ACR_PUSH_REGISTRY:?missing ACR_PUSH_REGISTRY}"
-          : "${ACR_PULL_REGISTRY:?missing ACR_PULL_REGISTRY}"
-          : "${ACR_NAMESPACE:?missing ACR_NAMESPACE}"
-          : "${ACR_REPOSITORY:?missing ACR_REPOSITORY}"
-          path="$ACR_NAMESPACE/$ACR_REPOSITORY"
-          tag="$GITHUB_SHA-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          echo "push_tag=$ACR_PUSH_REGISTRY/$path:$tag" >> "$GITHUB_OUTPUT"
-          echo "pull_image=$ACR_PULL_REGISTRY/$path" >> "$GITHUB_OUTPUT"
+        run: python3 -B grade-business/deploy/github_test_images.py platform >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       - name: Measure ACR public endpoint latency
         shell: bash

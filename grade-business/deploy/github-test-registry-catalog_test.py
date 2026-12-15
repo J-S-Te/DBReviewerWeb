@@ -13,6 +13,8 @@ from unittest import mock
 from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 
+import github_test_images as images
+
 
 spec = spec_from_file_location(
     "registry_catalog", Path(__file__).with_name("github-test-registry-catalog.py")
@@ -28,6 +30,7 @@ REALM = "https://dockerauth.cn-hangzhou.aliyuncs.com/auth"
 SERVICE = "registry.aliyuncs.com:cn-hangzhou:china:cri-sample"
 SCOPE = f"repository:{PATH}:pull"
 TAG = "old-release"
+REVIEWER_TAG = "filing-reviewer-" + "c" * 40 + "-312-1"
 EXPECTED_ID = "sha256:" + "a" * 64
 OTHER_ID = "sha256:" + "b" * 64
 OCI_MANIFEST = "application/vnd.oci.image.manifest.v1+json"
@@ -122,7 +125,9 @@ class Registry:
         ref = parts.path[len(prefix):]
         if self.scenario == "next-page" and ref == "first":
             raise HTTPError(request.full_url, 404, "", {}, io.BytesIO())
-        if ref == TAG:
+        if ref in (TAG, REVIEWER_TAG):
+            if ref == REVIEWER_TAG and self.scenario == "shared-repository":
+                raise HTTPError(request.full_url, 404, "", {}, io.BytesIO())
             digest = OTHER_ID if self.scenario == "bad-digest" else self.root_digest
             return Response(self.root_raw, [("Docker-Content-Digest", digest)])
         if ref == self.child_digest:
@@ -145,6 +150,11 @@ class Registry:
                 request.full_url, 401, "", {"WWW-Authenticate": header}, io.BytesIO()
             )
         assert auth == "Bearer sample.bearer.token"
+        if self.scenario in ("shared-repository", "reviewer-only"):
+            tags = [REVIEWER_TAG]
+            if self.scenario == "shared-repository":
+                tags.append(TAG)
+            return Response(json.dumps({"name": PATH, "tags": tags}).encode())
         if self.scenario == "bad-page":
             return Response(b'{"name":"namespace/another","tags":["old-release"]}')
         if self.scenario == "offhost-page":
@@ -159,6 +169,29 @@ class Registry:
         return Response(json.dumps({"name": PATH, "tags": [TAG]}).encode())
 
 
+class ImageRefTests(unittest.TestCase):
+    # 用途 验证两项服务即使使用同一提交、同一运行号，也只共用仓库且不会覆盖标签。
+    # 参数 self 为发布配置测试上下文。
+    # 返回值 无，平台保留原有格式，审核镜像仅使用审核提交。
+    def test_shared_repository_and_distinct_tags(self):
+        env = dict(ACR_PUSH_REGISTRY=HOST, ACR_PULL_REGISTRY=VPC_REPO.split("/")[0],
+                   ACR_NAMESPACE="namespace", ACR_REPOSITORY="project",
+                   GITHUB_SHA="a" * 40, REVIEW_SHA="a" * 40,
+                   GITHUB_RUN_ID="312", GITHUB_RUN_ATTEMPT="1")
+        platform = images.image_refs("platform", env)
+        reviewer = images.image_refs("reviewer", env)
+        self.assertEqual(platform, (f"{PUBLIC_REPO}:{'a' * 40}-312-1", VPC_REPO))
+        self.assertEqual(reviewer, (f"{PUBLIC_REPO}:filing-reviewer-{'a' * 40}-312-1", VPC_REPO))
+        env.update(REVIEW_SHA="c" * 40, GITHUB_RUN_ATTEMPT="2")
+        self.assertEqual(images.image_refs("reviewer", env),
+                         (f"{PUBLIC_REPO}:filing-reviewer-{'c' * 40}-312-2", VPC_REPO))
+        for key, value in (("REVIEW_SHA", "main"), ("ACR_REPOSITORY", "a/b"),
+                           ("ACR_PULL_REGISTRY", "another-registry-vpc.cn-hangzhou.cr.aliyuncs.com"),
+                           ("GITHUB_RUN_ATTEMPT", "0")):
+            with self.subTest(key=key), self.assertRaises(images.CatalogError):
+                images.image_refs("reviewer", {**env, key: value})
+
+
 class CatalogTests(unittest.TestCase):
     # 用途 通过模拟仓库执行完整的目录解析。
     # 参数 scenario 为模拟情景。
@@ -169,6 +202,21 @@ class CatalogTests(unittest.TestCase):
             EXPECTED_ID, PUBLIC_REPO, VPC_REPO, "sample-user", "sample-password", fixture
         )
         return result, fixture
+
+    # 用途 保证审核标签不会占用平台历史镜像的清单查询额度。
+    # 参数 self 为内存镜像仓库测试上下文。
+    # 返回值 无，在仅允许查询一个标签时仍应恢复旧版平台摘要。
+    def test_reviewer_tags_do_not_displace_platform_rollback(self):
+        with mock.patch.object(catalog, "MAX_CANDIDATES", 1):
+            result, fixture = self.resolve("shared-repository")
+        self.assertEqual(result, f"{VPC_REPO}@{fixture.root_digest}")
+
+    # 用途 验证即使审核镜像的配置摘要可匹配，也不能用于平台回滚。
+    # 参数 self 为内存镜像仓库测试上下文。
+    # 返回值 无，只有审核标签时应找不到平台候选。
+    def test_reviewer_only_is_not_a_platform_rollback(self):
+        with self.assertRaisesRegex(catalog.CatalogError, "尝试检查 0 个"):
+            self.resolve("reviewer-only")
 
     # 用途 验证手工标签只有在平台配置摘要相等后才能返回顶级固定引用。
     # 参数 无。

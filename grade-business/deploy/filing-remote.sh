@@ -42,14 +42,19 @@ fi
 
 [[ "$current" == "$expected" && "${current% *}" != "$review" ]] ||
   { echo "审核版本已变化，拒绝覆盖" >&2; exit 1; }
-[[ "$image" =~ ^[a-z0-9.-]+/[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+@sha256:[a-f0-9]{64}$ ]]
+# 平台探针已验证运行仓库，切换只接受同一仓库的另一份固定摘要。
+[[ "$image" =~ ^[a-z0-9.-]+/[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+@sha256:[a-f0-9]{64}$ &&
+   "${image%@*}" == "${reference%@*}" && "$image" != "$reference" ]] ||
+  { echo "审核镜像必须与平台同仓且摘要不同" >&2; exit 1; }
 name="db-filing-reviewer-test-$port"
-label=org.opencontainers.image.revision
 if [[ "$action" == stage ]]; then
   # 切换时重新加锁并核对平台版本与当前路由。
   exec 9>&-
   docker pull "$image"
-  [[ "$(docker image inspect --format "{{index .Config.Labels \"$label\"}}" "$image")" == "$review" ]]
+  title=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.title"}}' "$image")
+  revision=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")
+  [[ "$title" == DBFilingReviewer && "$revision" == "$review" ]] ||
+    { echo "候选镜像的审核服务标识或提交不符" >&2; exit 1; }
   if docker container inspect "$name" >/dev/null 2>&1; then
     [[ "$(docker inspect -f '{{index .Config.Labels "filing.test.slot"}}' "$name")" == "$port" ]]
     # 备用槽的旧进程先优雅排空。活跃槽在整个过程中持续服务。
