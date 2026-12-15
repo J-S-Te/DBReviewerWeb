@@ -292,3 +292,54 @@ test('分别标明基础规则、终审卡片、字段处理和跨章复核的�
   assert.match(text, /字段已处理\s*1\s*\/\s*1/)
   assert.match(text, /跨章复核.*未完成 1/)
 })
+
+test('阶段计时与并行模型调用跨度分开，视觉返回成功的待核证据仍可见', async t => {
+  const stage = 'deepseek_vision'
+  const current = { ...job, reviewStages: [
+    { stage, label: '图像核验', status: 'completed', durationMs: 15593, imageCount: 3 },
+  ] }
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (url.endsWith('/latest')) return Response.json(current)
+    return Response.json({ stage, items: [], requestCount: 1, kindSpanMs: { vision: 6622 },
+      requests: [{ id: 'call-image', stage, outcome: 'success', kind: 'vision',
+        durationMs: 5419, validation: 'evidence_needs_review' }] })
+  })
+  const root = mountPanel(t)
+  await setImmediate()
+  assert.match(readableText(root), /阶段用时.*并行/u)
+  assert.match(readableText(root), /图像.*证据/u)
+  const button = stageButton(root, stage)
+  button.props.onClick()
+  await setImmediate()
+  const detail = find(root, node => node.props.id === button.props['aria-controls'])
+  assert.match(readableText(detail), /调用跨度.*图像核验.*6\.622 秒/u)
+  assert.match(readableText(detail), /已获得响应.*证据待复核/u)
+})
+
+test('节点回执分清模型提取和本地验收，格式修复不显示为问题条数', async t => {
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (url.endsWith('/latest')) return Response.json(job)
+    return Response.json({ ...deepseek, requests: [{
+      id: 'trace', stage: 'deepseek', outcome: 'success', durationMs: 100,
+      returned: [
+        { receiptType: 'json_root_recovery', status: 'recovered', ruleId: '' },
+        { receiptType: 'vision_extraction', status: 'observed', ruleId: 'assets',
+          field: 'topology_visual_links', findingCount: 9 },
+        { receiptType: 'vision_dimension', status: 'returned', reportedStatus: 'match', ruleId: 'assets',
+          field: 'topology_visual_deployment', findingCount: 1 },
+        { receiptType: 'vision_validation', status: 'insufficient_evidence', ruleId: 'assets',
+          field: 'topology_visual_links', findingCount: 5 },
+      ],
+    }] })
+  })
+  const root = mountPanel(t)
+  await setImmediate()
+  stageButton(root, 'deepseek').props.onClick()
+  await setImmediate()
+  const rows = find(root, node => node.props['aria-label'] === '实际返回的核验结果')
+  assert.match(readableText(rows), /JSON.*补齐/u)
+  assert.match(readableText(rows), /模型提取.*连线.*9 条/u)
+  assert.match(readableText(rows), /模型判断.*部署.*一致/u)
+  assert.match(readableText(rows), /本地验收.*连线.*证据不足.*5 条/u)
+  assert.doesNotMatch(readableText(rows), /结构化发现|topology_visual_/u)
+})

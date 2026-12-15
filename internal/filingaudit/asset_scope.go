@@ -39,7 +39,7 @@ func cloudCustomerOnly(docs []Document, checks []AuditSubcheck) bool {
 	return role && customer
 }
 
-// shapeAssetReceipt 用途 在形成字段回执前限定报告文字审核的职责，保留真实疑点及其原始引用。
+// shapeAssetReceipt 用途 限定报告文字审核职责，将设备数量核验与正文部署提示分开。
 // 参数 receipt 为本次检查回执，job 为同对象语义包，checks 为已有本地回执。
 // 返回值 无。跨材料缺陷、独立的结构化发现及无据提示保持原状。
 func shapeAssetReceipt(receipt *semanticReceipt, job semanticJob, checks []AuditSubcheck) {
@@ -66,7 +66,7 @@ func shapeAssetReceipt(receipt *semanticReceipt, job semanticJob, checks []Audit
 	case "report_equipment_deployment":
 		// 图像授权、失败和缺图由视觉回执记录，不让文字模型代报执行状态。
 		topics = []string{"视觉通道", "视觉模型", "文字通道", "文本通道", "本通道", "视觉核验"}
-		fallback = "请对照报告 R02 核实设备类别、部署位置和数量。"
+		fallback = "请对照报告 R02 核实正文设备类别与部署位置，数量另核。"
 	default:
 		return
 	}

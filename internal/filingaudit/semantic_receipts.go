@@ -29,6 +29,7 @@ type semanticReply struct {
 	Checks        map[string]semanticModelItem `json:"checks"`
 	PassedCodes   []string                     `json:"passed_codes"`
 	SubsystemRows [][]string                   `json:"subsystem_rows"`
+	rootRecovered bool                         // 仅标记本地补齐根对象，模型不能自行声明恢复成功。
 }
 
 // readSemanticReply 用途 独立解码各协议中的每个检查点，区分 JSON 语法错误和回执缺失。
@@ -94,6 +95,7 @@ func readSemanticBundleReply(raw []byte, job semanticJob) (semanticReply, bool) 
 	if !valid {
 		return semanticReply{}, false
 	}
+	reply.rootRecovered = true
 	if job.bundle == bundleC && reply.SubsystemRows != nil {
 		return reply, true
 	}
@@ -466,7 +468,7 @@ func semanticFactReceipt(spec checkpointRegistration, raw []json.RawMessage, job
 				result.Evidence = []Evidence{proof.source}
 				if refs := filingDutyEvidence(job, proof); len(refs) != 0 {
 					result.Status = "pass"
-					result.Message = "报告已明确责任单位，表六各分类单元均已填写数据安全责任部门和负责人。"
+					result.Message = supplementalDataDutyMessage
 					result.Evidence = append(result.Evidence, refs...)
 					return semanticReceipt{spec, result, false}, nil
 				}
@@ -704,6 +706,9 @@ func semanticJudgment(spec checkpointRegistration, item aiItem, job semanticJob,
 		}
 		if !slices.ContainsFunc(citations, func(citation aiCitation) bool {
 			source := index[citation.SourceID]
+			if job.compact && item.Status == "pass" && reportAssetTextCheck(spec) {
+				return reportAssetBody(spec, source, job.sources, citation.Quote)
+			}
 			if job.compact && item.Status == "pass" && semanticLinkedProofRequired(spec.CheckpointID) {
 				return semanticCrossSectionSource(spec, source)
 			}

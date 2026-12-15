@@ -424,7 +424,8 @@ onBeforeUnmount(() => {
             <li v-for="node in flowNodes" :key="node.stage" class="precheck-flow-step"
               :data-stage="node.stage" :data-state="node.status" :aria-current="node.status === 'current' ? 'step' : undefined">
               <button type="button" class="precheck-flow-trigger" :aria-controls="flowDetailId"
-                :aria-expanded="reviewInternalsEnabled && selectedFlowNode?.stage === node.stage" :title="node.reason"
+                :aria-expanded="reviewInternalsEnabled && selectedFlowNode?.stage === node.stage"
+                :title="node.imageCount && node.status === 'complete' ? '已处理图像，证据状态见核验结果' : node.reason"
                 :disabled="!reviewInternalsEnabled"
                 @click="reviewInternalsEnabled && (selectedFlowStage = selectedFlowStage === node.stage ? undefined : node.stage)">
                 <span class="precheck-flow-time">
@@ -456,7 +457,13 @@ onBeforeUnmount(() => {
         <p v-if="latest.status === 'failed'" class="form-message error-message" role="alert">
           {{ latest.failure || '本次预审失败，请重新发起。' }}
         </p>
-        <dl v-if="totalDuration !== undefined" class="precheck-total-time" aria-label="预审总耗时" title="阶段用时包含并行任务的等待时间，不能据此推算单次模型调用耗时。">
+        <p v-if="flowNodes.some(node => node.stage.startsWith('deepseek'))" class="precheck-stage-detail">
+          阶段用时包含等待时间。模型请求可并行执行，各类调用跨度见节点明细。
+          <template v-if="flowNodes.some(node => node.imageCount)">
+            图像张数表示处理进度，证据是否充分请查看核验结果。
+          </template>
+        </p>
+        <dl v-if="totalDuration !== undefined" class="precheck-total-time" aria-label="预审总耗时">
           <dt>总用时</dt>
           <dd>{{ formatPrecheckDuration(totalDuration) }}</dd>
         </dl>

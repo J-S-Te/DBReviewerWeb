@@ -8,7 +8,7 @@ import (
 
 const maxModelTraceChecks = 128
 
-// ModelReviewReceipt 保存供应商实际返回且可公开的结构化回执。
+// ModelReviewReceipt 按 ReceiptType 区分供应商回执、本地验收计数和协议恢复标记。
 type ModelReviewReceipt struct {
 	RuleID         string   `json:"ruleId"`
 	Field          string   `json:"field,omitempty"`
@@ -89,6 +89,10 @@ type modelReviewResponseItem struct {
 func (usage *Usage) captureModelReviewResponse(raw []byte) {
 	trace := usage.Trace
 	if trace == nil || len(raw) == 0 {
+		return
+	}
+	if usage.Stage == ObservingImages && trace.RuleGroup == targetVisionGroup {
+		trace.captureVisionExtraction(raw)
 		return
 	}
 	if trace.SemanticBundle != "" {

@@ -268,26 +268,32 @@ func cloudProofReplacesFieldPlaceholder(gap CoverageGap, doc Document, image Ima
 func settleTopologyImageCoverage(coverage *Coverage, doc Document, image Image) bool {
 	verified := make(map[string]bool)
 	imageScope := fieldSubcheckScope(doc, image.Location)
-	var missing []string
+	var missing, unresolved []string
+	covered := make(map[[2]string]string)
 	for _, item := range coverage.Subchecks {
-		if item.Key == topologyDimensionKey("links") && item.Status == "insufficient_evidence" &&
-			item.RuleID == image.RuleID && len(item.Evidence) == 1 && topologyImageObservation(item.Evidence[0]) {
+		if item.Status == "insufficient_evidence" && strings.HasPrefix(item.Key, "topology_visual_") && item.RuleID == image.RuleID && len(item.Evidence) > 0 {
 			ref := item.Evidence[0]
-			if ref.materialKey() == doc.materialKey() && ref.Location == image.Location &&
-				ref.VisualRegionID == visualRegionID(image) {
+			if ref.Kind != "image" || ref.materialKey() != doc.materialKey() || ref.Location != image.Location || ref.VisualRegionID != visualRegionID(image) {
+				continue
+			}
+			covered[[2]string{item.Key, item.ScopeKey}] = item.Title + "待人工核验"
+			if item.Key == topologyDimensionKey("links") && item.Message == unverifiedLinkMessage(ref.Quote) {
 				missing = append(missing, ref.Quote)
+			} else if item.Message != "" && !slices.Contains(unresolved, item.Message) {
+				unresolved = append(unresolved, item.Message)
 			}
 		}
 		if isTargetImageReceipt(item, doc, image) && item.Status != "insufficient_evidence" {
 			verified[item.Key] = true
 		}
 	}
-	if len(verified) == 0 && len(missing) == 0 {
+	if len(verified) == 0 && len(covered) == 0 {
 		return false
 	}
 	coverage.Gaps = slices.DeleteFunc(coverage.Gaps, func(gap CoverageGap) bool {
-		if gap.Kind == GapKindFieldUnverified && gap.SubcheckKey == topologyDimensionKey("links") &&
-			len(missing) > 0 && gap.SubcheckScopeKey == imageScope && gap.Reason == topologyLinkTitle+"待人工核验" {
+		if gap.Kind == GapKindFieldUnverified && gap.SubcheckRuleID == image.RuleID &&
+			gap.AttachmentID == doc.AttachmentID && gap.ScopeID == doc.ScopeID && gap.Reason != "" &&
+			covered[[2]string{gap.SubcheckKey, gap.SubcheckScopeKey}] == gap.Reason {
 			return true
 		}
 		return targetVisionSupersedesGap(gap, doc, image)
@@ -308,11 +314,13 @@ func settleTopologyImageCoverage(coverage *Coverage, doc Document, image Image) 
 	}
 	if len(missing) > 0 {
 		remaining = append(remaining, "设备连线（送核正文未能证实「"+strings.Join(missing, "」、「")+"」）")
-	} else if !verified["report_topology_scope"] && !verified[topologyDimensionKey("links")] {
+	} else if !verified["report_topology_scope"] && !verified[topologyDimensionKey("links")] && !slices.ContainsFunc(coverage.Subchecks, func(c AuditSubcheck) bool {
+		return c.Key == topologyDimensionKey("links") && covered[[2]string{c.Key, c.ScopeKey}] != ""
+	}) {
 		remaining = append(remaining, "设备连线（尚无可核对的端点及连接依据）")
 	}
 	key := "report_topology_scope"
-	if len(remaining) == 0 {
+	if len(remaining) == 0 && len(unresolved) == 0 {
 		key = topologyAssetCountField
 	}
 	countsVerified := allTopologyCountsVerified(coverage.Subchecks, doc, image)
@@ -327,13 +335,16 @@ func settleTopologyImageCoverage(coverage *Coverage, doc Document, image Image) 
 	if !countsVerified && quantityReason == "" {
 		remaining = append(remaining, "设备数量")
 	}
-	if len(remaining) == 0 && countsVerified {
+	if len(remaining) == 0 && len(unresolved) == 0 && countsVerified {
 		return true
 	}
 	// 保留视觉缺口统计。已有数量范围卡时不向其他维度重复追加数量。
 	reason := quantityReason
 	if len(remaining) > 0 {
 		reason = "请对照拓扑原图与报告 R02，核实" + strings.Join(remaining, "、") + "。"
+	}
+	if len(unresolved) > 0 {
+		reason = strings.TrimSpace(reason + "\n" + strings.Join(unresolved, "\n"))
 	}
 	coverage.recordGap(CoverageGap{AttachmentID: doc.AttachmentID, FileName: doc.FileName, ScopeID: doc.ScopeID,
 		Location: image.Location, Kind: GapKindVisualUnverified,
