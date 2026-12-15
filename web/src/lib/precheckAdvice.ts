@@ -11,7 +11,7 @@ const batchCount = /^(?:本批)?表一声明(\d+)个定级对象，实际定位�
 /**
  * 用途 将已确认的批次数量差异合并为一条说明，不推断缺件属于哪个对象。
  * 参数 message 为批次清点的原始缺陷说明。
- * 返回值 仅缺件时列出差额，存在超额时提示核对，无法确认时返回空串。
+ * 返回值 仅缺件时列出差额，存在超额时列出各项实数，无法确认时返回空串。
  */
 function batchCorrection(message: string) {
   const counts = batchCount.exec(message.replace(/\s/gu, ''))
@@ -19,7 +19,8 @@ function batchCorrection(message: string) {
   const total = Number(counts[1])
   const actual = counts.slice(2).map(Number)
   if (!total || actual.some(n => n > total)) {
-    return '表二、表三或定级报告的数量与申报对象数不符，请核对申报数量和材料归属。'
+    return '申报 ' + total + ' 个定级对象，实际识别到表二 ' + actual[0] +
+      ' 张、表三 ' + actual[1] + ' 张、定级报告 ' + actual[2] + ' 份，数量不符。'
   }
   const labels = ['表二', '表三', '定级报告']
   const missing = actual.flatMap((count, i) => count < total
@@ -48,9 +49,12 @@ export function precheckAdviceText(advice: Advice | undefined, ruleTitles: Reado
 
   const [issue] = issues
   if (issues.length === 1 && issue) {
-    const summary = filingFindingSummary(issue)
-    if (summary.length <= 60 && /^(表|报告)/u.test(summary) && /却|但|不符|不一致/u.test(summary) &&
-      /^[^。！？\n]+[。！？]?$/u.test(summary)) return summary
+    const summary = filingFindingSummary(issue).replace(/^备案表(?=表[一二三四五六七八九十])/u, '')
+    if (summary.length <= 80 && /^(表|报告|定级报告|云平台证明)/u.test(summary) &&
+      /却|但|不符|不一致|不同|空白|未填|缺少|漏填|矛盾/u.test(summary) &&
+      /^[^。！？\n]+[。！？]?$/u.test(summary) && !summary.includes('请')) {
+      return /[。！？]$/u.test(summary) ? summary : summary + '。'
+    }
   }
   const points = new Set<string>()
   for (const issue of issues) {
@@ -58,13 +62,13 @@ export function precheckAdviceText(advice: Advice | undefined, ruleTitles: Reado
     if (point && point.length <= 26 && !/[。！？\n]/u.test(point)) points.add(point)
     if (points.size === 2) break
   }
-  if (points.size) return [...points].join('，') + '，请核对并更正。'
+  if (points.size) return [...points].join('，') + '。'
 
   const titles = issues.map(issue => {
     const label = auditCheckpointLabel(issue.checkKey || issue.field)
     return label === '审核检查项' ? ruleTitles.get(issue.ruleId ?? '') : label
   }).filter((title): title is string => Boolean(title))
   const names = [...new Set(titles.length ? titles : advice.failedChecks)].slice(0, 2)
-  return names.length ? '请核对并更正备案材料中的' + names.join('、') + '。'
-    : '请按下方已确认的问题补正备案材料。'
+  return names.length ? names.join('、') + '存在已确认的填报问题。'
+    : advice.summary
 }

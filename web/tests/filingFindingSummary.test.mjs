@@ -67,7 +67,7 @@ test('已确认的单一矛盾直达选项，待核仍为问题，人工意见�
   assert.match(precheckAdviceText({ ...advice, missingMaterials: ['报告'] }, new Map()), /补交报告/u)
   const duty = { status: 'pending', checkKey: 'report_physical_environment',
     message: '模型提示（待人工核对）：已说明系统部署于甲机房，但未明确负责网络管理的单位。请核对责任。' }
-  assert.match(filingFindingSummary(duty), /^请对照报告 R01、R05 .*R02/u)
+  assert.match(filingFindingSummary(duty), /^报告 R02 .*无法确定.*管理网络/u)
   assert.equal(filingFindingSummary({ ...duty, message: '机房地点未填写。' }), '机房地点未填写。')
 })
 
@@ -100,8 +100,8 @@ test('按同图优先列出服务器角色差异，缺少图文事实时不推�
   const message = '拓扑图标注“业务服务器 1、业务服务器 2”，R02 在管理区列出“应用服务器、数据库服务器”，请核实服务器用途。'
   const rows = [{ field: 'topology_visual_nodes', status: 'pending', message }]
   const finding = { checkKey: 'topology_asset_count', title: '数量核验范围', reason: '原图待核', evidence: [image] }
-  assert.equal(filingFindingSummary(finding, [{ image, rows }]), message)
-  assert.notEqual(filingFindingSummary(finding, [{ image: { ...image, attachmentId: 'other' }, rows }]), message)
+  assert.equal(filingFindingSummary(finding, [{ image, rows }]), message.replace('请核实服务器用途', '服务器用途无法一一对应'))
+  assert.equal(filingFindingSummary(finding, [{ image: { ...image, attachmentId: 'other' }, rows }]), '原图待核')
 })
 
 test('历史缺证提示说明需要核对的两处，不推断原件值或宣称缺少附件', () => {
@@ -126,7 +126,7 @@ test('互联和对象名引用按来源定位，一侧缺证或未验收时不�
   }
   const name = { ...finding, checkKey: 'core_object_name', reason: '跨文件客观事实冲突，备案表实填定级对象名称为甲系统，定级报告实填为乙系统，请先确认两份材料是否属于同一定级对象。',
     evidence: [{ ...source, quote: '甲系统' }, { ...target, quote: '（乙系统）' }] }
-  assert.equal(filingFindingSummary(name), '备案表第 4 段为“甲系统”，报告第 7 段为“（乙系统）”，请核实两份材料是否属于同一定级对象。')
+  assert.equal(filingFindingSummary(name), '备案表第 4 段为“甲系统”，报告第 7 段为“（乙系统）”，两份材料的定级对象名称不同。')
   assert.equal(filingFindingSummary({ ...name, source: 'human' }), name.reason)
 })
 
@@ -151,6 +151,7 @@ test('已取证的跨章疑点按实际章节与位置显示一句话，原文�
     const issue = { ...storage, id: key, checkKey: key, reason, evidence }
     const summary = filingFindingSummary(issue)
     assert.equal(summary.split('。').length, 2)
+    assert.doesNotMatch(summary, /请|核实哪|对照报告/u)
     assert.ok(summary.includes(action) && !summary.includes('章节实际内容'))
     for (const ref of evidence) assert.ok(summary.includes(ref.location))
     const coverage = { conclusions: [issue] }
@@ -167,4 +168,31 @@ test('网络管理责任未明确时，已填写的部署地点和运维职责�
   const reason = 'R02-02 实填部署地点为甲地，但正文仅说明运维由技术部负责，未明确负责网络管理的单位或部门，请核实。'
   const line = filingFindingSummary({ checkKey: 'report_physical_environment', conclusion: 'pending', reason })
   assert.ok(line.includes('管理网络') && line.includes('R02') && !line.includes('甲地'))
+})
+
+test('跨章结论按原文关联章节，证据重排不串段，跨件不代填，人工意见不简写', () => {
+  const title = 'R06 列为“销售数据”，R07 写作“销售变更数据”，两处名称的限定词不同。'
+  const reason = title + 'R06「销售数据」 → R07「销售变更数据」'
+  const evidence = ['销售变更数据', '销售数据'].map((quote, index) =>
+    ({ quote, attachmentId: 'doc', location: '第 ' + (9 - index) + ' 段' }))
+  const finding = { reason, evidence, conclusion: 'pending', checkKey: 'business_consequence' }
+  assert.equal(filingFindingSummary(finding), title)
+  assert.equal(filingFindingSummary({ ...finding, sources: ['human'] }), reason)
+  assert.equal(filingFindingSummary({ ...finding, evidence: [{ ...evidence[0], attachmentId: 'x' }, evidence[1]] }), reason)
+  const old = '请核对受损的是哪项业务信息。R06「销售数据」 → R07「销售数据被篡改后，将导致价格计算失真，影响核算」'
+  const prior = { ...finding, reason: old, evidence: [{ ...evidence[0], quote: '销售数据被篡改后，将导致价格计算失真，影响核算' }, evidence[1]] }
+  assert.match(filingFindingSummary(prior), /第 8 段.*第 9 段.*价格计算失真.*对应/u)
+  assert.doesNotMatch(filingFindingSummary(prior), /请|限定词/u)
+})
+
+test('多张表和单位流转说明实际差异，不能把未识别当作未提交', () => {
+  const finding = { conclusion: 'pending', checkKey: 'filing_data_caption',
+    reason: '表六第 2 张标注（2/4），本份材料仅定位到 3 张，请核实是否漏交、漏识别或标题总数填写有误。' }
+  assert.equal(filingFindingSummary(finding), '表六标题标注共 4 张，本次只识别到 3 张，相差 1 张。')
+  const flow = { ...finding, checkKey: 'filing_internal_data_flow',
+    reason: '已定位表六 10 的流转填报，请核对来源或流出单位的内部归属',
+    evidence: ['数据来源单位1____甲部门___', '数据流出单位1____乙部门___'].map(quote =>
+      ({ quote, verificationStatus: 'verified', attachmentId: 'doc', location: quote })) }
+  assert.match(filingFindingSummary(flow), /来源.*甲部门.*流出.*乙部门.*无法确认.*内部/u)
+  assert.doesNotMatch(filingFindingSummary({ ...flow, evidence: [flow.evidence[0]] }), /乙部门|请核/u)
 })

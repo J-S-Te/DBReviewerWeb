@@ -1,10 +1,9 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { localizeAuditCheckpointText } from '../lib/filingAuditCheckpointLabels'
 import type { FilingAuditCoverage } from '../lib/domain'
-import { auditGapLabel, auditReviewSummary, auditRelationSummary, auditScopeLimitations } from '../lib/precheckProgress'
+import { auditReviewSummary, auditRelationSummary, auditScopeLimitations } from '../lib/precheckProgress'
 
-const props = defineProps<{ coverage?: FilingAuditCoverage; includeGaps?: boolean }>()
+const props = defineProps<{ coverage?: FilingAuditCoverage }>()
 const reasons = computed(() => auditScopeLimitations(props.coverage))
 const reviewSummary = computed(() => auditReviewSummary(props.coverage))
 const detail = computed(() => props.coverage?.comprehensive)
@@ -23,13 +22,8 @@ const relationSummary = computed(() => auditRelationSummary(detail.value))
     <ul v-if="reasons.length">
       <li v-for="reason in reasons" :key="reason">{{ reason }}</li>
     </ul>
-    <ul v-if="includeGaps && coverage?.gaps?.length">
-      <li v-for="(gap, index) in coverage.gaps" :key="index">
-        {{ [auditGapLabel(gap), gap.fileName, gap.location, localizeAuditCheckpointText(gap.reason)].filter(Boolean).join(' · ') }}
-      </li>
-    </ul>
     <p v-if="detail">核对明细中有 {{ detail.unresolved }} 条存疑。问题按终审卡片统计，同一问题可以有多条依据。</p>
-    <p v-if="reasons.length">未核验内容不计为通过，请对照原件核实，或在补齐条件后从头重审。</p>
+    <p v-if="reasons.length">未完成的核验不计为通过，材料待核和外部待查单独统计。</p>
   </details>
 </template>
 

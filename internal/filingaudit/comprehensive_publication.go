@@ -159,7 +159,7 @@ func (row ComprehensiveItem) reviewable(refs []Evidence) bool {
 		switch row.Key {
 		case "service_boundary":
 			// 仅限同报告边界待核，第三处必须是独立可定位的直接用户陈述。
-			if row.Status != "pending" || len(refs) != 3 || !audienceFunction.MatchString(refs[2].Quote) ||
+			if row.Status != "pending" || len(refs) != 3 || !actualServiceUser(refs[2].Quote) ||
 				sameCausalLocation(refs[0], refs[2]) || sameCausalLocation(refs[1], refs[2]) {
 				return false
 			}
@@ -273,15 +273,23 @@ func processingOnly(text string) bool {
 	return storageProcessingClause(text) != "" && reportStorageClause(text) == "" && !reportStoragePlace.MatchString(text)
 }
 
+// storageReviewOwner 用途 限定存储缺证的归并对象，排除历史意见、人工判定及范围不明的结论。
+// 参数 card 为表六与报告的对照卡。
+// 返回值 有唯一对象和明确主存储缺证依据时为真。
+func storageReviewOwner(card AuditConclusion) bool {
+	return card.Conclusion == "pending" && card.CheckKey == filingReportDataPair &&
+		!card.CarriedOver && !card.Quality && card.Conflict == "" && card.owner != ambiguousObjectOwner &&
+		!slices.Contains(card.Sources, "human") && strings.HasPrefix(card.ID, "comprehensive:") &&
+		card.ScopeKey != "" && (card.storageGapOnly || strings.Contains(card.Reason, detailedGradeMatch+"，报告 R04未能唯一确认"))
+}
+
 // consolidateStorageReviews 用途 将同一地点缺证的各条回执归入唯一可定位的表六对照卡。
 // 参数 cards 为已绑定原文但尚未按阅读顺序重排的终审卡片。
 // 返回值 保留独立问题和完整证据的卡片，原始子项明细不变。
 func consolidateStorageReviews(cards []AuditConclusion) []AuditConclusion {
 	var masters []int
 	for i, card := range cards {
-		if card.Conclusion == "pending" && card.CheckKey == filingReportDataPair &&
-			strings.HasPrefix(card.ID, "comprehensive:") && card.ScopeKey != "" &&
-			(card.storageGapOnly || strings.Contains(card.Reason, detailedGradeMatch+"，报告 R04未能唯一确认")) {
+		if storageReviewOwner(card) {
 			masters = append(masters, i)
 		}
 	}
@@ -334,7 +342,15 @@ func sameStorageReview(master, other AuditConclusion) bool {
 			return sameConclusionEvidencePosition(prior, ref)
 		})
 	}
+	if slices.Contains(other.Sources, "human") || other.Quality || other.Conflict != "" || other.CarriedOver {
+		return false
+	}
 	switch other.CheckKey {
+	case "":
+		// 无字段编号的摘要必须有同一处可回查的报告原文。
+		return other.Reason == carriedStorageGeneric && slices.Equal(other.RuleIDs, []string{carriedDataRuleID}) &&
+			slices.Contains(other.Sources, "summary") && len(other.Evidence) == 1 && len(master.Evidence) > 1 &&
+			separateMaterialSources(master.Evidence[0], other.Evidence[0]) && issueTextCites(master.Evidence, other.Evidence[0])
 	case filingReportDataPair:
 		if !carriedPairOnlyStorageGap(other.Reason) || len(master.Evidence) < 2 {
 			return false

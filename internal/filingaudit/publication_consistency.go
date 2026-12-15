@@ -74,8 +74,11 @@ func coalesceNameAliases(items []AuditSubcheck, docs []Document) []AuditSubcheck
 // 返回值 双侧可回查且不是占位提醒时为真，技术未完成项独立保留。
 func groundedBilateralObstacle(item AuditSubcheck) bool {
 	if item.Key == "" || (item.Status != "insufficient_evidence" && item.Status != "issue_found") ||
-		!bilateralTextPair(item.Evidence) || isFieldReceiptPlaceholder(item.Key, item.Message) {
+		isFieldReceiptPlaceholder(item.Key, item.Message) {
 		return false
+	}
+	if !bilateralTextPair(item.Evidence) {
+		return item.Key == interconnectionConsistencyField && len(item.Evidence) > 2 && peerVerdict(item.Evidence) != ""
 	}
 	return !item.partial || hasPhysicalReviewLocation(item.Evidence[0]) && hasPhysicalReviewLocation(item.Evidence[1])
 }
@@ -112,6 +115,11 @@ func settleBilateralResults(checks []Result, coverage *Coverage, docs []Document
 			return false
 		}
 		return slices.ContainsFunc(unresolved[identity(item)], func(prior AuditSubcheck) bool {
+			if prior.Key == interconnectionConsistencyField && len(prior.Evidence) > 2 {
+				return slices.ContainsFunc(prior.Evidence[1:], func(ref Evidence) bool {
+					return sameBilateralFact([]Evidence{prior.Evidence[0], ref}, item.Evidence)
+				})
+			}
 			return sameBilateralFact(prior.Evidence, item.Evidence)
 		})
 	})

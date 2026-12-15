@@ -37,6 +37,7 @@ type ConclusionDiff struct {
 // 返回值 无，写回当前批次的结论变化与两组历史事项。
 func (c *Coverage) ComparePreviousConclusions(previous []AuditConclusion) {
 	previous = alignPreviousNameCards(c.Conclusions, previous)
+	previous = alignPreviousEvidenceAliases(c.Conclusions, previous)
 	current, missing, diff := CompareAuditConclusions(c.Conclusions, previous)
 	c.Conclusions = current
 	c.FixedConclusions = nil
@@ -50,6 +51,40 @@ func (c *Coverage) ComparePreviousConclusions(previous []AuditConclusion) {
 	}
 	diff.Fixed = len(c.FixedConclusions)
 	c.ConclusionDiff = &diff
+}
+
+// alignPreviousEvidenceAliases 用途 避免同源摘要在去重后被计为已修复或历史漏审。
+// 参数 current 为本次发布卡，previous 为同版历史卡。
+// 返回值 仅当两批都有唯一且同范围的待核主卡时，过滤历史副本中的重复机器意见。
+func alignPreviousEvidenceAliases(current, previous []AuditConclusion) []AuditConclusion {
+	if len(previous) < 2 || len(current) == 0 {
+		return previous
+	}
+	match := func(batch []AuditConclusion, alias AuditConclusion) string {
+		found := ""
+		for _, c := range batch {
+			if alias.CheckKey == "" {
+				if !storageReviewOwner(c) || !sameStorageReview(c, alias) {
+					continue
+				}
+			} else if !peerReviewOwner(c) || !samePeerQuestion(c, alias) {
+				continue
+			}
+			if found != "" {
+				return ""
+			}
+			found = c.ScopeKey
+		}
+		return found
+	}
+	return slices.DeleteFunc(slices.Clone(previous), func(c AuditConclusion) bool {
+		if c.Conclusion != "pending" || !(c.CheckKey == "" && c.Reason == carriedStorageGeneric ||
+			c.CheckKey == interconnectionConsistencyField && !peerReviewOwner(c)) {
+			return false
+		}
+		scope := match(previous, c)
+		return scope != "" && scope == match(current, c)
+	})
 }
 
 // CheckpointVerified 用途 在重审和材料补正中共用同一范围的结清条件。

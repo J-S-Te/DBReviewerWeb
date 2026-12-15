@@ -178,7 +178,7 @@ func formInterconnectionSubchecks(doc Document, group filingSubcheckRows, other 
 	}
 	if len(claims.present)+len(claims.absent) == 0 && target.Location != "" && len(other.present) != 0 {
 		return []AuditSubcheck{interconnectionPending(doc, target.Location,
-			"定级报告有明确互联依据，请核对表二 07 的实际勾选或补填互联情况", other.present[:1])}
+			"定级报告有明确互联依据，表二 07 的互联选项或补填内容未能确认", other.present[:1])}
 	}
 	if len(claims.present) > 0 && len(other.present) == 0 && len(other.exchange) > 0 && len(other.absent) == 0 &&
 		!unresolvedInterconnectionPeer(claims.present, other.exchange) {
@@ -192,7 +192,7 @@ func formInterconnectionSubchecks(doc Document, group filingSubcheckRows, other 
 		refs.addEvidence(other.related...)
 		refs.addEvidence(other.present...)
 		return []AuditSubcheck{interconnectionPending(doc, target.Location,
-			"已定位备案表的互联对象及报告的数据库连接，请核对两方记载是否为同一对端。", refs.Evidence)}
+			"表二 07 的互联对象与报告记载的数据库连接无法确认是否为同一对端。", refs.Evidence)}
 	}
 	if len(claims.present) > 0 && len(other.present) == 0 && len(other.absent) == 0 && target.Location != "" {
 		return []AuditSubcheck{interconnectionPending(doc, target.Location,
@@ -244,7 +244,10 @@ func interconnectionPending(doc Document, location, message string, refs []Evide
 	check := plannedFieldSubcheck(doc, "business_description", interconnectionConsistencyField, "网络互联情况一致性", out)
 	setFieldOccurrence(&check, doc, location)
 	// 双侧原句已逐项读完，未确定的是业务归属。单侧缺证仍保留原有缺口。
-	if groundedBilateralObstacle(check) {
+	if verdict := peerVerdict(check.Evidence); verdict != "" {
+		check.Message = verdict
+		check.partial = false
+	} else if groundedBilateralObstacle(check) {
 		check.partial = false
 	}
 	return check
