@@ -1,5 +1,6 @@
 import type { Precheck } from './domain'
 import { auditCheckpointLabel, localizeAuditCheckpointText } from './filingAuditCheckpointLabels.ts'
+import { filingFindingSummary } from './filingFindingSummary.ts'
 import { filingReviewMessage } from './filingReviewMessage.ts'
 
 type Advice = NonNullable<Precheck['recommendation']>
@@ -45,6 +46,12 @@ export function precheckAdviceText(advice: Advice | undefined, ruleTitles: Reado
     return '备案材料不齐，请补交' + names + '。'
   }
 
+  const [issue] = issues
+  if (issues.length === 1 && issue) {
+    const summary = filingFindingSummary(issue)
+    if (summary.length <= 60 && /^(表|报告)/u.test(summary) && /却|但|不符|不一致/u.test(summary) &&
+      /^[^。！？\n]+[。！？]?$/u.test(summary)) return summary
+  }
   const points = new Set<string>()
   for (const issue of issues) {
     const point = filingReviewMessage(localizeAuditCheckpointText(issue.message), 'fail').points[0]

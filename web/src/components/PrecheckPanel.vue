@@ -6,7 +6,9 @@ import { Check, CheckCircle2, Clock3, FileSearch, LoaderCircle } from '@lucide/v
 import { api, ApiError, attachmentURL, errorText, isAbort, params } from '../lib/api'
 import { filingAuditScopeLabels, filingRuleExecutionLabels as ruleExecutionLabels } from '../lib/domain'
 import { canReuseCompletedAudit } from '../lib/filingReviewExport'
-import { filingReviewRuleId, issueReviewCitations } from '../lib/filingReviewEvidence'
+import { filingFindingSummary } from '../lib/filingFindingSummary'
+import { filingReviewRuleId, filingTopologyInventory, groupFilingTopologyInventory,
+  issueReviewCitations } from '../lib/filingReviewEvidence'
 import { precheckAdviceText } from '../lib/precheckAdvice'
 import { precheckGapReview } from '../lib/precheckFocus'
 import type { FilingAuditIssue, FilingRuleEvidence, Precheck, PrecheckTraceStage } from '../lib/domain'
@@ -112,6 +114,22 @@ const gapCodeLabels: Record<string, string> = {
 const technicalGaps = computed(() => auditScopeLimitations(latest.value?.coverage).length > 0)
 const gapSummary = computed(() => (latest.value?.gapCodes ?? []).map(code => gapCodeLabels[code] ?? code))
 const integrityProblems = computed(() => latest.value?.integrityProblems ?? [])
+const issueGroups = computed(() => groupFilingTopologyInventory(filingTopologyInventory(
+  latest.value?.checks?.find(check => check.ruleId === 'assets')?.topologyComparisons ?? [],
+  undefined, latest.value?.coverage?.comprehensive,
+)))
+
+/**
+ * 用途 在预审清单中分开显示问题摘要和可展开的原始说明。
+ * 参数 issue 为本批次初审或终审的一条问题。
+ * 返回值 原问题、短句以及内容不同才需展开的原始说明。
+ */
+function presentIssue(issue: FilingAuditIssue) {
+  const summary = filingFindingSummary(issue, issueGroups.value)
+  const raw = issue.source === 'human' ? issue.message : localizeAuditCheckpointText(issue.message)
+  return { issue, summary, detail: summary === raw ? '' : raw }
+}
+
 const issueLists = computed(() => {
   const recommendation = latest.value?.recommendation
   const pending = recommendation?.pendingIssues ?? []
@@ -512,17 +530,21 @@ onBeforeUnmount(() => {
                 <a v-if="finding.attachmentId" class="text-action"
                   :href="attachmentURL(path, finding.attachmentId)">查看材料</a>
               </li>
-              <li v-for="issue in initialReview.confirmedIssues" :key="'issue:' + issue.issueId">
-                <span>{{ localizeAuditCheckpointText(issue.message) }}</span>
+              <li v-for="{ issue, summary, detail } in initialReview.confirmedIssues?.map(presentIssue)" :key="'issue:' + issue.issueId">
+                <span>{{ summary }}</span>
                 <template v-if="issue.place"> · {{ localizeAuditCheckpointText(issue.place) }}</template>
-                <ul v-if="issue.evidence?.length" class="precheck-issue-evidence">
-                  <li v-for="(evidence, index) in issue.evidence" :key="index">
-                    <a v-if="evidence.attachmentId" class="text-action"
-                      :href="attachmentURL(path, evidence.attachmentId)">{{ evidenceLabel(evidence) }}</a>
-                    <span v-else>{{ evidenceLabel(evidence) }}</span>
-                    <span v-if="evidence.quote"> {{ evidence.quote }}</span>
-                  </li>
-                </ul>
+                <details v-if="issue.evidence?.length || detail">
+                  <summary>核对详情与原文</summary>
+                  <p v-if="detail">{{ detail }}</p>
+                  <ul v-if="issue.evidence?.length" class="precheck-issue-evidence">
+                    <li v-for="(evidence, index) in issue.evidence" :key="index">
+                      <a v-if="evidence.attachmentId" class="text-action"
+                        :href="attachmentURL(path, evidence.attachmentId)">{{ evidenceLabel(evidence) }}</a>
+                      <span v-else>{{ evidenceLabel(evidence) }}</span>
+                      <span v-if="evidence.quote"> {{ evidence.quote }}</span>
+                    </li>
+                  </ul>
+                </details>
               </li>
             </ul>
             <p v-else class="precheck-stage-detail">当前暂无已确认缺陷。</p>
@@ -691,27 +713,32 @@ onBeforeUnmount(() => {
             <details v-for="list in issueLists" :key="list.title" class="material-checklist">
               <summary>{{ list.title }} · {{ list.items?.length }} 项</summary>
               <ol class="precheck-issue-list">
-                <li v-for="issue in list.items" :key="issue.issueId">
+                <li v-for="{ issue, summary, detail } in list.items?.map(presentIssue)" :key="issue.issueId">
                   <strong v-if="ruleTitles.get(filingReviewRuleId(issue.ruleId, issue.checkKey || issue.field) ?? '')">{{ ruleTitles.get(filingReviewRuleId(issue.ruleId, issue.checkKey || issue.field) ?? '') }} · </strong>
-                  <span>{{ localizeAuditCheckpointText(issue.message) }}</span>
+                  <span>{{ summary }}</span>
                   <template v-if="issue.place"> · {{ localizeAuditCheckpointText(issue.place) }}</template>
-                  <ul v-if="issue.evidence?.length || issue.reviewLocations?.length" class="precheck-issue-evidence">
-                    <li v-for="({ evidence, label, reviewRange }, index) in issueReviewCitations(issue)" :key="index">
-                      <RouterLink v-if="reviewLink && evidence.attachmentId"
-                        class="text-action"
-                        :to="{ path: reviewLink, query: { focus: [latest.id, 'issue', issue.issueId, index].join(':') } }">
-                        {{ label ?? evidenceLabel(evidence) }}
-                      </RouterLink>
-                      <a v-else-if="evidence.attachmentId" class="text-action"
-                        :href="attachmentURL(path, evidence.attachmentId)">
-                        {{ label ?? evidenceLabel(evidence) }}
-                      </a>
-                      <span v-else>{{ [evidence.fileName, evidence.location].filter(Boolean).join(' · ') }}</span>
-                      <span v-if="reviewRange"> · {{ evidence.location || '待核查原件范围' }}</span>
-                      <span v-else-if="evidence.quote"> {{ evidence.quote }}</span>
-                    </li>
-                  </ul>
-                  <p v-else-if="issue.status === 'pending'" class="muted">本条回执未附可定位原文。</p>
+                  <details v-if="issue.evidence?.length || issue.reviewLocations?.length || detail">
+                    <summary>核对详情与原文</summary>
+                    <p v-if="detail">{{ detail }}</p>
+                    <ul v-if="issue.evidence?.length || issue.reviewLocations?.length" class="precheck-issue-evidence">
+                      <li v-for="({ evidence, label, reviewRange }, index) in issueReviewCitations(issue)" :key="index">
+                        <RouterLink v-if="reviewLink && evidence.attachmentId"
+                          class="text-action"
+                          :to="{ path: reviewLink, query: { focus: [latest.id, 'issue', issue.issueId, index].join(':') } }">
+                          {{ label ?? evidenceLabel(evidence) }}
+                        </RouterLink>
+                        <a v-else-if="evidence.attachmentId" class="text-action"
+                          :href="attachmentURL(path, evidence.attachmentId)">
+                          {{ label ?? evidenceLabel(evidence) }}
+                        </a>
+                        <span v-else>{{ [evidence.fileName, evidence.location].filter(Boolean).join(' · ') }}</span>
+                        <span v-if="reviewRange"> · {{ evidence.location || '待核查原件范围' }}</span>
+                        <span v-else-if="evidence.quote"> {{ evidence.quote }}</span>
+                      </li>
+                    </ul>
+                  </details>
+                  <p v-if="issue.status === 'pending' && !issue.evidence?.length && !issue.reviewLocations?.length"
+                    class="muted">本条回执未附可定位原文。</p>
                 </li>
               </ol>
             </details>

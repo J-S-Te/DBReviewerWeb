@@ -8,7 +8,8 @@ import type {
   FilingAuditCoverage, FilingAuditIssue, FilingAuditQualityFinding, FilingAuditSubcheck, FilingRuleEvidence, FilingRuleReview,
 } from './domain.ts'
 import { filingReviewRuleId, hasPhysicalFilingLocation, issueReviewCitations, sameFilingCitationPosition } from './filingReviewEvidence.ts'
-import type { reviewRows } from './filingReviewEvidence.ts'
+import { filingFindingSummary } from './filingFindingSummary.ts'
+import type { FilingTopologyGroup, reviewRows } from './filingReviewEvidence.ts'
 
 type ExportRow = ReturnType<typeof reviewRows>[number]
 type ExportContext = {
@@ -19,6 +20,7 @@ type ExportContext = {
   legacyReview?: FilingRuleReview
   coverage?: FilingAuditCoverage
   compact?: boolean
+  topology?: FilingTopologyGroup[]
   conclusionReviews?: Record<string, ConclusionReviewExport>
 }
 
@@ -291,12 +293,14 @@ export function buildFilingReviewDownload(rows: readonly ExportRow[], unassigned
   if (unified) {
     const findings = filingAuditConclusions(rows, unassigned, context.coverage, compact).conclusionList
     for (const finding of findings) {
+      const summary = filingFindingSummary(finding, context.topology)
       const review = context.conclusionReviews?.[finding.id]
       const status = finding.conclusion === 'defect' ? '发现明确缺陷' : auditConclusionLabels[finding.conclusion]
       records.push([
         ruleTitle(filingReviewRuleId(finding.ruleIds[0], finding.checkKey)),
         finding.quality ? '语义质量' : finding.conclusion === 'pending' ? '待核事项' : '逐条问题',
-        status, finding.sources.join(' / '), [finding.title, finding.reason, finding.conflict].filter(Boolean).join(' · '),
+        status, finding.sources.join(' / '),
+        [summary === finding.reason ? finding.title : '', summary, finding.conflict].filter(Boolean).join(' · '),
         issueReviewCitations(finding).map(formatCitation).join('\n'),
         review ? conclusionReviewExportLabels[review.decision] : '', review?.remark ?? '',
         review?.reviewer ?? '', review?.reviewedAt ? formatTime(review.reviewedAt) : '',
@@ -770,7 +774,7 @@ function issueCells(title: string, issue: FilingAuditIssue) {
   const position = [...new Set([code && localizeAuditCheckpointText(code), place && localizeAuditCheckpointText(place)].filter(Boolean))].join(' · ')
   const references = issueReviewCitations(issue).map(formatCitation)
   return [
-    title, '逐条问题', filingIssueStatusLabels[issue.status], filingIssueSourceLabels[issue.source], localizeAuditCheckpointText(issue.message),
+    title, '逐条问题', filingIssueStatusLabels[issue.status], filingIssueSourceLabels[issue.source], filingFindingSummary(issue),
     [position, ...references].filter(Boolean).join('\n'),
     review ? filingIssueDecisionLabels[review.decision] : '', review?.remark ?? '',
     review?.reviewer ?? '', review?.reviewedAt ? formatTime(review.reviewedAt) : '',
@@ -1066,7 +1070,7 @@ const conclusionReviewExportLabels = { confirmed: '确认缺陷', dismissed: '�
  */
 export function buildAuditConclusionDownload(
   result: ReturnType<typeof filingAuditConclusions>,
-  context: { title: string; scope: string; revision: number; coverage?: FilingAuditCoverage },
+  context: Pick<ExportContext, 'title' | 'scope' | 'revision' | 'coverage' | 'topology'>,
   reviews: Record<string, ConclusionReviewExport> = {},
 ) {
   const columns = ['备案对象', '批注范围', '材料版本', '审核域', '审核项', '结论', '原因', '来源', '原件出处',
@@ -1079,7 +1083,8 @@ export function buildAuditConclusionDownload(
       : review?.decision === 'dismissed' ? '人工不采纳' : review?.decision === 'checked' ? '人工已核对' : rawLabel
     return [
       context.title, context.scope, String(context.revision), finding.domainLabel, finding.title,
-      effectiveLabel, [finding.reason, finding.conflict].filter(Boolean).join('；'), [...new Set(finding.sources)].join(' / '),
+      effectiveLabel, [filingFindingSummary(finding, context.topology), finding.conflict].filter(Boolean).join('；'),
+      [...new Set(finding.sources)].join(' / '),
       issueReviewCitations(finding).map(formatCitation).join('\n'),
       review ? conclusionReviewExportLabels[review.decision] : '',
       review?.remark ?? '', review?.reviewer ?? '', review?.reviewedAt ? formatTime(review.reviewedAt) : '',
