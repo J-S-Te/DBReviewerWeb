@@ -36,7 +36,7 @@ func countedDataLists(text string) []string {
 
 // matchingCarriedDataDeclaration 用途 逐张比对同对象表六具名清单与报告中的逐项或集体声明。
 // 参数 filing、doc 为经同对象配对的备案表和定级报告。
-// 返回值 具名数据、分级、无对外交互及共同存储地点均已证实的双侧证据。
+// 返回值 具名数据、分级、无对外交互及共同存储地点集合均已证实的双侧证据。
 func matchingCarriedDataDeclaration(filing, doc Document) []Evidence {
 	if !sameDateComparisonObject(filing, doc) || !separateMaterialSources(filing.evidenceAt("", ""), doc.evidenceAt("", "")) {
 		return nil
@@ -61,7 +61,7 @@ func matchingCarriedDataDeclaration(filing, doc Document) []Evidence {
 			return nil
 		}
 		place = actual
-		refs = append(refs, storage)
+		refs = append(refs, storage...)
 		for _, input := range inputs {
 			anchor, ok := carriedInputAnchor(filing, input)
 			if !ok {
@@ -97,26 +97,36 @@ func generalAndInternal(grade, interaction string) bool {
 // 参数 filing 为备案表，input 为同一格的全部可见段落。
 // 返回值 实填值的物理来源和定位状态。
 func carriedInputAnchor(filing Document, input filingBranchInput) (Evidence, bool) {
-	if input.known {
-		marked := filingBranchBox.MatchString(input.text)
-		for _, candidate := range input.evidence {
-			if marked && !strings.ContainsAny(candidate.Quote, "√✓✔☒☑") {
-				continue
-			}
-			if ref, ok := semanticOriginalAnchor(filing, candidate); ok {
-				return ref, true
-			}
-			// 填空线之间常有连续空格，展示摘录已折叠空格时仍须逐字回引同一原段。
-			for _, line := range filing.Lines {
-				if line.Location != candidate.Location {
-					continue
-				}
-				raw := maskPersonalData(fieldText(line.Text))
-				if strings.Join(strings.Fields(raw), " ") == candidate.Quote {
-					candidate.Quote = raw
-					return semanticOriginalAnchor(filing, candidate)
-				}
-			}
+	if !input.known {
+		return Evidence{}, false
+	}
+	marked := filingBranchBox.MatchString(input.text)
+	for _, candidate := range input.evidence {
+		if marked && !strings.ContainsAny(candidate.Quote, "√✓✔☒☑") {
+			continue
+		}
+		if ref, ok := carriedValueAnchor(filing, candidate); ok {
+			return ref, true
+		}
+	}
+	return Evidence{}, false
+}
+
+// carriedValueAnchor 用途 核验选中段的逐字出处，展示摘录只折叠空格时恢复原文。
+// 参数 filing 为备案表，candidate 为同一值格中的一个段落摘录。
+// 返回值 含实际坐标的原文证据及是否成功，不能从邻段补值。
+func carriedValueAnchor(filing Document, candidate Evidence) (Evidence, bool) {
+	if ref, ok := semanticOriginalAnchor(filing, candidate); ok {
+		return ref, true
+	}
+	for _, line := range filing.Lines {
+		if line.Location != candidate.Location {
+			continue
+		}
+		raw := maskPersonalData(fieldText(line.Text))
+		if strings.Join(strings.Fields(raw), " ") == candidate.Quote {
+			candidate.Quote = raw
+			return semanticOriginalAnchor(filing, candidate)
 		}
 	}
 	return Evidence{}, false
@@ -140,45 +150,71 @@ var selectedStorageSite = regexp.MustCompile(
 	`^[√✓✔☒☑]\s*[0-9０-９]*\s*(?:非云计算平台[：:\s_＿]*|` +
 		carriedCloudMode.String() + `[：:\s_＿]+)([^□☐√✓✔☒☑、，,；;]+)$`)
 
-// carriedStorageValue 用途 定位表六唯一实填的主存储地点与选中段，排除模板、备份和多选。
-// 参数 filing、group 为原件及当前物理表六。
-// 返回值 用于同名比较的地点和原文，无法唯一读取时返回空。
-func carriedStorageValue(filing Document, group filingSubcheckRows) (string, Evidence) {
+// carriedStorageValue 用途 从当张表六取出全部已选位置，每个地点保留自己的值格原段。
+// 参数 filing 为备案表，group 为当前物理表六。
+// 返回值 可与报告比较的位置集合键和选中引文，未选、选中项不完整或无法定位时不推断。
+func carriedStorageValue(filing Document, group filingSubcheckRows) (string, []Evidence) {
 	input := carriedPairInput(filing, group, 2)
-	ref, ok := carriedInputAnchor(filing, input)
-	if !ok || strings.Contains(input.text, "备份") || nonPrimaryStorage.MatchString(input.text) {
-		return "", Evidence{}
+	if !input.known {
+		return "", nil
 	}
-	site := input.text
-	if filingBranchBox.MatchString(site) {
-		if len(conditionalSelectedOption.FindAllString(site, 2)) != 1 {
-			return "", Evidence{}
+	if !filingBranchBox.MatchString(input.text) {
+		ref, ok := carriedInputAnchor(filing, input)
+		if !ok || !reportStoragePlace.MatchString(input.text) || !strings.Contains(ref.Quote, input.text) {
+			return "", nil
 		}
-		option := strings.TrimSpace(conditionalSelectedOption.FindString(ref.Quote))
-		match := selectedStorageSite.FindStringSubmatch(option)
-		if match == nil {
-			return "", Evidence{}
+		return carriedReportStoragePlace(input.text), []Evidence{ref}
+	}
+	var sites []string
+	var refs []Evidence
+	for _, candidate := range input.evidence {
+		if !conditionalSelectedOption.MatchString(candidate.Quote) {
+			continue
 		}
-		site = strings.Trim(match[1], " \t　_＿")
-		ref.Quote = option
-	} else if !reportStoragePlace.MatchString(site) || !strings.Contains(ref.Quote, site) {
-		return "", Evidence{}
+		ref, ok := carriedValueAnchor(filing, candidate)
+		if !ok {
+			return "", nil
+		}
+		for _, raw := range conditionalSelectedOption.FindAllString(ref.Quote, -1) {
+			ref.Quote = strings.TrimRight(raw, " 	　、，,；;")
+			match := selectedStorageSite.FindStringSubmatch(ref.Quote)
+			if match == nil {
+				return "", nil
+			}
+			sites = append(sites, strings.Trim(match[1], " \t　_＿"))
+			refs = append(refs, ref)
+		}
 	}
-	if !branchActualValue(site) || containsOne(site, []string{"或", "以及", "待填", "不明", "待核"}) {
-		return "", Evidence{}
+	if len(sites) != len(conditionalSelectedOption.FindAllString(input.text, -1)) {
+		return "", nil
 	}
-	return comparable(site), ref
+	return carriedReportStoragePlace(sites...), refs
 }
 
-// carriedReportStoragePlace 用途 去除地点后的数据库描述，区分云环境说明和实际平台名。
-// 参数 site 为报告主存储语句中的地点部分。
-// 返回值 具体地点的比较值，只说明云类型时返回空。
-func carriedReportStoragePlace(site string) string {
-	name := comparable(strings.TrimSuffix(strings.TrimSuffix(site, "的数据库中"), "的数据库"))
-	if name == "云平台" || name == "云环境" || carriedCloudMode.FindString(name) == name {
-		return ""
+// carriedReportStoragePlace 用途 统一备案表与报告的地点比较口径，保留集合边界及括号内的平台限定。
+// 参数 sites 为同一数据范围明示的全部存储位置。
+// 返回值 排序去重的完整集合键，开放、主备混述或有歧义时为空。
+func carriedReportStoragePlace(sites ...string) string {
+	var keys []string
+	for _, raw := range sites {
+		parts := splitDataList(raw, "、")
+		if len(parts) == 0 {
+			return ""
+		}
+		for _, site := range parts {
+			if !branchActualValue(site) || nonPrimaryStorage.MatchString(site) ||
+				containsOne(site, []string{"备份", "或", "以及", "待填", "不明", "待核", "等地", "分别"}) {
+				return ""
+			}
+			name := comparable(strings.TrimSuffix(strings.TrimSuffix(site, "的数据库中"), "的数据库"))
+			if name == "" || name == "云平台" || name == "云环境" || carriedCloudMode.FindString(name) == name {
+				return ""
+			}
+			keys = append(keys, name)
+		}
 	}
-	return name
+	slices.Sort(keys)
+	return strings.Join(slices.Compact(keys), "、")
 }
 
 // carriedDataNameInput 用途 读取同一物理行中数据名称之后、数据级别之前的实际格。
@@ -502,8 +538,8 @@ func carriedPairFormEvidence(filing Document) [4][]Evidence {
 	for _, group := range filingSubcheckTables(filing, 6) {
 		for i := range carriedPairFields {
 			if i == 2 {
-				if place, ref := carriedStorageValue(filing, group); place != "" {
-					refs[i] = appendUniqueEvidence(refs[i], ref)
+				if places, selected := carriedStorageValue(filing, group); places != "" {
+					refs[i] = appendUniqueEvidence(refs[i], selected...)
 				}
 				continue
 			}

@@ -36,7 +36,16 @@ func (r *ComprehensiveReview) publishComprehensive(cards []AuditConclusion, inde
 		domain, label := auditConclusionDomain(rule)
 		card := AuditConclusion{ID: id, Domain: domain, DomainLabel: label, Title: maskPersonalData(title),
 			CheckKey: row.Key, RuleIDs: []string{rule}, Sources: []string{"全面审核"}, Conclusion: row.Status,
-			ScopeKey: row.ObjectID, Reason: maskPersonalData(row.Message), Evidence: refs, qualityFactConflict: true}
+			ScopeKey: row.ObjectID, Reason: maskPersonalData(row.Message), Evidence: refs, qualityFactConflict: true, storageGapOnly: row.storageGapOnly}
+		if row.storageGapOnly && len(refs) >= 2 {
+			// 取证层已将表六值和报告原句放在前两位，保留其余同格多选。
+			card.preferredEvidence = slices.Clone(refs[:2])
+			for _, ref := range refs[2:] {
+				if ref.materialKey() == refs[0].materialKey() && conditionalSelectedOption.MatchString(ref.Quote) {
+					card.preferredEvidence = append(card.preferredEvidence, ref)
+				}
+			}
+		}
 		if row.Domain == "topology" {
 			card.Reason = maskPersonalData(row.Subject) + " · " + card.Reason
 		}
@@ -56,7 +65,7 @@ func groupedDataPublications(items []ComprehensiveItem) []ComprehensiveItem {
 	names := make(map[int][]string)
 	for _, row := range items {
 		if row.Domain != "data" || row.Key != filingReportDataPair || row.Status != "pending" ||
-			!strings.HasPrefix(row.Message, detailedGradeMatch+"，") || len(row.Evidence) < 2 ||
+			!row.storageGapOnly && !strings.HasPrefix(row.Message, detailedGradeMatch+"，报告 R04未能唯一确认") || len(row.Evidence) < 2 ||
 			row.Evidence[0].WordAnchor.Table == 0 || !separateMaterialSources(row.Evidence[0], row.Evidence[1]) {
 			result = append(result, row)
 			continue
@@ -79,7 +88,11 @@ func groupedDataPublications(items []ComprehensiveItem) []ComprehensiveItem {
 		if len(subjects) > 1 {
 			result[index].Subject = fmt.Sprintf("%d 类数据的主存储位置", len(subjects))
 			message := strings.Replace(result[index].Message, "该类数据", "这些数据", 1)
-			result[index].Message = strings.Join(subjects, "、") + "。" + message
+			if len(subjects) > 3 {
+				result[index].Message = result[index].Subject + "待核。" + message
+			} else {
+				result[index].Message = strings.Join(subjects, "、") + "。" + message
+			}
 		}
 	}
 	return result
@@ -242,7 +255,7 @@ func consolidateStorageReviews(cards []AuditConclusion) []AuditConclusion {
 	for i, card := range cards {
 		if card.Conclusion == "pending" && card.CheckKey == filingReportDataPair &&
 			strings.HasPrefix(card.ID, "comprehensive:") && card.ScopeKey != "" &&
-			strings.Contains(card.Reason, detailedGradeMatch+"，报告 R04未能唯一确认") {
+			(card.storageGapOnly || strings.Contains(card.Reason, detailedGradeMatch+"，报告 R04未能唯一确认")) {
 			masters = append(masters, i)
 		}
 	}
@@ -272,6 +285,7 @@ func consolidateStorageReviews(cards []AuditConclusion) []AuditConclusion {
 			dst.Sources = appendUniqueStrings(dst.Sources, card.Sources...)
 			dst.RuleIDs = appendUniqueStrings(dst.RuleIDs, card.RuleIDs...)
 			if card.CheckKey == "deployment_storage" {
+				dst.preferredEvidence = append(dst.preferredEvidence, card.Evidence[0])
 				dst.Reason += "R02 的部署环境仅供参照，不能单独证明主存储地点。"
 			}
 		}
@@ -308,8 +322,12 @@ func sameStorageReview(master, other AuditConclusion) bool {
 		}
 		return form && report && separateMaterialSources(master.Evidence[0], master.Evidence[1])
 	case "report_data_storage_location":
-		return (other.Reason == processingLocationGap || other.Reason == carriedStorageGeneric) &&
-			len(other.Evidence) == 1 && shared(other.Evidence[0])
+		if (other.Reason != processingLocationGap && other.Reason != carriedStorageGeneric) || len(other.Evidence) == 0 {
+			return false
+		}
+		// 同一原段可同时来自子项、缺口和汇总，不能按回执条数认定为独立问题。
+		refs := deduplicateEvidence(other.Evidence, false)
+		return len(refs) == 1 && shared(refs[0])
 	case "deployment_storage":
 		return master.ScopeKey == other.ScopeKey && len(other.Evidence) == 2 &&
 			processingOnly(other.Evidence[1].Quote) && shared(other.Evidence[1])

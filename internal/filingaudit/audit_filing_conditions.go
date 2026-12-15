@@ -299,23 +299,34 @@ func filingPersonalInfoSelection(doc Document, table int) []value {
 	var selection []value
 	for _, group := range filingSubcheckTables(doc, table) {
 		cell, found := findFilingConditionCell(group, "个人信息涉及情况")
-		if !found || cell.value.Line < 0 || cell.value.End > len(doc.Lines) || cell.value.Line >= cell.value.End {
-			continue
-		}
-		for _, line := range doc.Lines[cell.value.Line:cell.value.End] {
-			text := fieldText(line.Text)
-			for _, mark := range selectedPersonalData.FindAllString(text, -1) {
-				selection = append(selection, value{text: mark, source: filingLineEvidence(doc, line, mark)})
-			}
-			if mark := selectedFilingConditionOption(text, "不涉及"); mark != "" {
-				selection = append(selection, value{text: mark, source: filingLineEvidence(doc, line, mark)})
-			}
+		if found {
+			selection = append(selection, personalCellSelections(doc, cell.value)...)
 		}
 	}
 	return selection
 }
 
-// planFilingPersonalConditions 用途 在同一张表六核对个人信息勾选冲突和万条实填。
+// personalCellSelections 用途 按原始行提取同格勾选，供字段规则和跨材料核对共同使用。
+// 参数 doc 为备案原件，cell 为当前表六的个人信息值格。
+// 返回值 实际选中的选项与原段坐标，无法回查时为空。
+func personalCellSelections(doc Document, cell filingFormCell) []value {
+	if cell.Line < 0 || cell.End > len(doc.Lines) || cell.Line >= cell.End {
+		return nil
+	}
+	var selection []value
+	for _, line := range doc.Lines[cell.Line:cell.End] {
+		text := fieldText(line.Text)
+		for _, mark := range selectedPersonalData.FindAllString(text, -1) {
+			selection = append(selection, value{text: mark, source: filingLineEvidence(doc, line, mark)})
+		}
+		if mark := selectedFilingConditionOption(text, "不涉及"); mark != "" {
+			selection = append(selection, value{text: mark, source: filingLineEvidence(doc, line, mark)})
+		}
+	}
+	return selection
+}
+
+// planFilingPersonalConditions 用途 在同一张表六核对数据名称中的个人标识、实际勾选与万条实填。
 // 参数 doc、table 为实际备案表和当前数据分类单元。
 // 返回值 勾选与数量的独立回执，不从容量单位推导记录数。
 func planFilingPersonalConditions(doc Document, table filingSubcheckRows) []AuditSubcheck {
@@ -323,15 +334,29 @@ func planFilingPersonalConditions(doc Document, table filingSubcheckRows) []Audi
 	if !found {
 		return nil
 	}
-	personal := selectedPersonalData.MatchString(cell.value.Text)
-	noPersonal := selectedFilingConditionOption(cell.value.Text, "不涉及") != ""
+	var personal, noPersonal bool
+	var ref Evidence
+	outcome := evaluation{Notes: []string{"表六个人信息涉及时的实际勾选已核对"}}
+	for _, mark := range personalCellSelections(doc, cell.value) {
+		outcome.addEvidence(mark.source)
+		if selectedFilingConditionOption(mark.text, "不涉及") != "" {
+			noPersonal = true
+		} else {
+			personal, ref = true, mark.source
+		}
+	}
 	if !personal && !noPersonal {
 		return nil
 	}
-	ref := filingCellEvidence(doc, cell.value)
-	outcome := evaluation{Evidence: []Evidence{ref}, Notes: []string{"表六个人信息涉及时的实际勾选已核对"}}
+	cell.value.Location = outcome.Evidence[0].Location
 	if personal && noPersonal {
 		outcome.Failed = []string{"备案表表六同时勾选不涉及和具体个人信息类别"}
+	} else if noPersonal {
+		data := carriedDataNameInput(doc, table)
+		if field, source := declaredPersonalIdentifier(doc, data); field != "" {
+			outcome.addEvidence(source)
+			outcome.Failed = []string{"表六数据名称列有“" + field + "”，个人信息涉及情况却勾选“不涉及”，请核对数据清单与勾选项。"}
+		}
 	}
 	checks := []AuditSubcheck{filingConditionReceipt(doc, table, carriedDataRuleID,
 		filingConditionField{key: "personal_selection", title: "表六个人信息勾选"}, cell, outcome)}
@@ -361,4 +386,48 @@ func filingPersonalCountReceipt(doc Document, table filingSubcheckRows, trigger 
 		outcome.Manual = append(outcome.Manual, "请核对同一表六的个人信息万条实填栏")
 	}
 	return filingConditionReceipt(doc, table, carriedDataRuleID, spec, cell, outcome)
+}
+
+var personalField = regexp.MustCompile(`(?:申请人|联系人|办理人|持有人|经办人|收件人|个人|用户|客户|员工|访客|患者|学生|居民|会员)?(?:手机号码?|身份证号码?|公民身份号码)`)
+var personalFieldUncertain = regexp.MustCompile(
+	`(?:未|不|无须|无需|没有)(?:涉及|含|收集|保存|采集|存储|记录|包含|包括|提供|留存|使用)|` +
+		`排除|去除|删除|匿名|脱敏|掩码|号段|统计量|哈希|样例|例如|示例|仅作|测试|虚拟|模拟|是否`)
+
+// personalIdentifier 用途 在实际数据清单中找出可直接核实的个人标识字段。
+// 参数 text 为单一数据名称值格或已定位的项目原文。
+// 返回值 已明列的字段名称，否定、非个人或不确定的表述返回空串。
+func personalIdentifier(text string) string {
+	if personalFieldUncertain.MatchString(text) {
+		return ""
+	}
+	for _, part := range strings.FieldsFunc(text, func(r rune) bool {
+		return strings.ContainsRune("、，,；;。\n", r)
+	}) {
+		if containsOne(part, []string{"单位", "企业", "公司", "机构", "办公", "客服", "热线", "公用", "设备", "法人"}) {
+			continue
+		}
+		if field := personalField.FindString(part); field != "" {
+			return field
+		}
+	}
+	return ""
+}
+
+// declaredPersonalIdentifier 用途 逐段验证当前清单中的实际个人标识，避免借用同表其他栏的引文。
+// 参数 doc 是备案原件，input 为数据名称值格的全部原文和定位。
+// 返回值 可回查的字段与原句，存在否定语境或缺证时返回空值。
+func declaredPersonalIdentifier(doc Document, input filingBranchInput) (string, Evidence) {
+	if !input.known || personalFieldUncertain.MatchString(input.text) {
+		return "", Evidence{}
+	}
+	for _, candidate := range input.evidence {
+		ref, ok := carriedValueAnchor(doc, candidate)
+		if !ok {
+			continue
+		}
+		if field := personalIdentifier(ref.Quote); field != "" {
+			return field, ref
+		}
+	}
+	return "", Evidence{}
 }

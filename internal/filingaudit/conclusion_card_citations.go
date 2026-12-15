@@ -54,6 +54,12 @@ func buildConclusionCitationPreview(item AuditConclusion, source conclusionSourc
 		best, bestRank := 0, -1
 		for i, candidate := range candidates {
 			rank := candidate.rank(selected, source)
+			// 同一物理值格的多选可能在不同段落，不能按逻辑格去掉第二个实填值。
+			if !candidate.review && slices.ContainsFunc(item.preferredEvidence, func(ref Evidence) bool {
+				return ref.materialKey() == candidate.ref.materialKey() && ref.Location == candidate.ref.Location && ref.Quote == candidate.ref.Quote
+			}) {
+				rank += 128
+			}
 			if rank > bestRank {
 				best, bestRank = i, rank
 			}

@@ -159,3 +159,82 @@ func TestTopologyLinkMixedEntries(t *testing.T) {
 		t.Errorf("无效杂项不应影响合法连线 %+v", rows)
 	}
 }
+
+// TestTopologyCoordinatedLinks 用途 验证并列目的地和经由访问仅核销具有原文支持的相邻边。
+// 参数 t 为共享的图文、引文及全面审核测试上下文。
+// 返回值 无，漏核、错核、丢失原句或混用不同连线时失败。
+func TestTopologyCoordinatedLinks(t *testing.T) {
+	const peers = "接入平台还和缓存服务、归档服务、日志服务互通"
+	const via = "值班人员，通过运维网关，访问调度平台"
+	for _, tc := range []struct {
+		prose, quote, link string
+		valid              bool
+	}{
+		{peers, peers, "接入平台→缓存服务", true},
+		{peers, peers, "归档服务→接入平台", true},
+		{peers, peers, "接入平台→日志服务", true},
+		{peers, peers, "缓存服务→日志服务", false},
+		{"接入平台与缓存服务、日志服务通过网关互联", "", "接入平台→缓存服务", false},
+		{"接入平台与缓存服务、日志服务尚未实现互通", "", "接入平台→缓存服务", false},
+		{"接入平台与缓存服务、日志服务未互联", "", "接入平台→日志服务", false},
+		{"接入平台与缓存服务、日志服务均接入核心交换机", "", "接入平台→缓存服务", false},
+		{"接入平台与缓存服务、日志服务01互联", "", "接入平台→日志服务", false},
+		{"认证平台与接入网关、日志服务已互联", "", "认证平台→接入网关", true},
+		{"认证平台与接入网关、日志服务经中继设备互联", "", "认证平台→接入网关", false},
+		{"接入平台与缓存服务、日志服务已互联", "", "接入平台→日志服务", true},
+		{"系统已运行；" + via + "，执行巡检。", via, "值班人员→运维网关", true},
+		{"系统已运行；" + via + "，执行巡检。", via, "运维网关→调度平台", true},
+		{via, via, "值班人员→调度平台", false},
+		{"管理终端经由跳板机登录业务主机", "", "跳板机→业务主机", true},
+		{"管理终端经由跳板机登录业务主机", "", "管理终端→业务主机", false},
+		{"拟将" + via, via, "运维网关→调度平台", false},
+		{"禁止" + via, via, "运维网关→调度平台", false},
+		{"运维人员未能通过运维网关访问调度平台", "", "运维网关→调度平台", false},
+		{"运维人员不得通过运维网关访问调度平台", "", "运维网关→调度平台", false},
+		{"运维人员未通过运维网关访问调度平台", "", "运维网关→调度平台", false},
+		{"运维人员通过运维网关，业务用户访问调度平台", "", "运维网关→调度平台", false},
+		{"运维人员通过运维网关访问调度平台01", "", "运维网关→调度平台", false},
+		{"运维人员通过运维网关和跳板机访问调度平台", "", "运维网关→调度平台", false},
+		{"运维人员通过运维网关无法访问调度平台", "", "运维人员→运维网关", false},
+	} {
+		if tc.quote == "" {
+			tc.quote = tc.prose
+		}
+		job := topologyReceiptFixture(tc.prose)
+		claim := topologyVisionItem{Dimension: "links", Status: "match", Observed: tc.link,
+			Citation: aiCitation{SourceID: "r02-10", Quote: tc.quote}}
+		for _, input := range []map[string]any{
+			{"items": []topologyVisionItem{claim}},
+			{"connections": []string{tc.link}},
+		} {
+			raw, err := json.Marshal(input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rows := comprehensiveTopology(verifyTargetVision(job, raw).details)
+			if len(rows) != 1 || (rows[0].Status == "checked") != tc.valid {
+				t.Errorf("%s / %s，预期核实 %v，实际 %v", tc.prose, tc.link, tc.valid, rows)
+				continue
+			}
+			if tc.valid && (len(rows[0].Evidence) != 2 || rows[0].Evidence[1].Quote != tc.quote) {
+				t.Errorf("%s 缺少可定位的完整原句 %q", tc.link, tc.quote)
+			}
+		}
+	}
+}
+
+// BenchmarkTopologyLinkReceipts 用途 量化同一报告多个图示端点对的整批取证耗时与分配。
+// 参数 b 为本机基准测试上下文。
+// 返回值 无。
+func BenchmarkTopologyLinkReceipts(b *testing.B) {
+	job := topologyReceiptFixture("网络拆分为接入区、服务区和管理区。接入区部署负载均衡和安全网关；" +
+		"服务区部署应用服务器、数据库。应用服务器与缓存服务、日志服务互通；" +
+		"管理员，通过管理网关，访问调度平台。管理平台连接汇聚交换机。")
+	connections := []string{"管理员→管理网关", "管理网关→调度平台", "管理平台→汇聚交换机",
+		"接入区→安全网关", "日志服务→数据库", "应用服务器→数据库", "数据库→调度平台",
+		"应用服务器→缓存服务", "应用服务器→日志服务", "负载均衡→安全网关"}
+	b.ReportAllocs()
+	for b.Loop() {
+		topologyLinkReceipts(job, connections, nil, nil)
+	}
+}

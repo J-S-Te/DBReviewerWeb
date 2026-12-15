@@ -17,6 +17,8 @@ type AuditConclusion struct {
 	dataSheet           physicalDataSheet
 	tableFact           conclusionTableFact
 	qualityFactConflict bool
+	storageGapOnly      bool
+	preferredEvidence   []Evidence
 	placeholder         bool
 
 	ID                 string                `json:"id"`
@@ -24,6 +26,7 @@ type AuditConclusion struct {
 	DomainLabel        string                `json:"domainLabel"`
 	Title              string                `json:"title"`
 	Conclusion         string                `json:"conclusion"`
+	ReviewKind         string                `json:"reviewKind,omitempty"`
 	Change             string                `json:"change,omitempty"`
 	PreviousConclusion string                `json:"previousConclusion,omitempty"`
 	Reason             string                `json:"reason"`
@@ -123,6 +126,10 @@ func buildAuditConclusions(coverage *Coverage, issues []Issue, checks []Result, 
 	}
 	add := func(item AuditConclusion) {
 		switch item.CheckKey {
+		case filingFormBranchPrefix + "personal_selection":
+			item.Title = "表六个人信息涉及情况"
+		case filingInternalFlowField:
+			item.Title = "表六内部流转与接收方归属"
 		case "report_data_system_scope":
 			item.Title = "承载数据的系统范围"
 		case "report_data_storage_location":
@@ -281,6 +288,7 @@ func buildAuditConclusions(coverage *Coverage, issues []Issue, checks []Result, 
 			owner: owners.owner(anchors.bind([]Evidence{{AttachmentID: gap.AttachmentID,
 				FileName: gap.FileName, ScopeID: gap.ScopeID}}), gap.SubcheckScopeKey, "")})
 	}
+	roles := newEvidenceMaterialKinds(docs)
 	if coverage.Quality != nil {
 		for _, finding := range coverage.Quality.Findings {
 			domain, label := auditConclusionQualityDomain(finding.Category)
@@ -305,6 +313,10 @@ func buildAuditConclusions(coverage *Coverage, issues []Issue, checks []Result, 
 			if conclusion == "pending" {
 				item.Blocker = "manual"
 			}
+			item.owner = owners.owner(item.Evidence, "", "")
+			if attachFieldAdvisory(result, item, coverage.Subchecks, roles) {
+				continue
+			}
 			markConflict(&item)
 			add(item)
 		}
@@ -320,7 +332,6 @@ func buildAuditConclusions(coverage *Coverage, issues []Issue, checks []Result, 
 	result = deduplicateConclusionsByFact(result)
 	result = deduplicateConclusionsByCanonicalFingerprint(result)
 	result = consolidateObjectBlockers(result)
-	roles := newEvidenceMaterialKinds(docs)
 	addConclusionNavigation(result, docs, anchors)
 	result = consolidateTopologyConclusionCards(result, checks)
 	result = consolidateDataSheetCards(result, anchors)

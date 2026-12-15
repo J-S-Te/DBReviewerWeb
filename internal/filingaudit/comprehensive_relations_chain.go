@@ -111,30 +111,81 @@ var publicOnlineUse = regexp.MustCompile(
 var relationSubject = regexp.MustCompile(`合法权益|社会秩序|公[共众]利益|国家安全|地区安全|国计民生`)
 var relationOperationalLoss = regexp.MustCompile(`[^，,。；：:]{2,}(?:失真|延误|受阻|停滞|中断|停办|错付|误判|错办|泄露|丢失|错误|延迟|被冒用|被篡改)`)
 
-// relationEffect 用途 排除把中断或泄露条件、侵害客体、损害程度直接当成业务后果。
+// 履职损失和争议需要正向因果动词，单独出现的业务名词或损害程度不足以证明后果。
+const relationLossVerb = `(?:导致|引起|引发|造成|致使|使得)`
+
+var relationDerivedLoss = regexp.MustCompile(
+	relationLossVerb + `[^，,；;。！？]{0,16}(?:` +
+		`(?:业务|服务|办理|管理|处理|运营|履职|工作)(?:处理|办理|响应)?(?:能力|效率|质量|水平)(?:显著|明显|大幅)?(?:下降|降低|减弱|受损)|` +
+		`(?:法律|合同|经济|民事|劳动|行政|业务|交易|权益)(?:纠纷|争议|诉讼))`)
+var relationDeniedLoss = regexp.MustCompile(
+	`(?:不|未|无|避免|防止|预防|杜绝)(?:会|能|曾|必然|可能|一定会|至于|再)?` +
+		relationLossVerb + `[^，,；;。！？]*`)
+
+// relationEffect 用途 区分实际损害后果与受损条件、客体和程度，排除明确否定的因果表述。
 // 参数 text 为分项内待核验的原句。
 // 返回值 原文含可辨认的业务或服务后果时为真。
 func relationEffect(text string) bool {
 	text = relationDamageCondition.ReplaceAllString(text, "$1")
-	return concreteCausalQuote(text) || relationOperationalLoss.MatchString(text)
+	text = relationDeniedLoss.ReplaceAllString(text, "")
+	return concreteCausalQuote(text) || relationOperationalLoss.MatchString(text) || relationDerivedLoss.MatchString(text)
 }
 
 var relationAccess = regexp.MustCompile(`(?:禁止|允许|限制|只允许|仅限|不允许|不得|开放|关闭|提供|通过|可从|可经).{0,16}(?:访问|接入|登录|互联|连接)|(?:访问|接入|登录|互联|连接).{0,12}(?:互联网|公网|外网|内网|专网)`)
 var relationPerimeter = regexp.MustCompile(`(?:纳入|属于|划入|列入|不在|排除|包含|不含).{0,15}(?:定级范围|系统边界|系统范围)|(?:定级范围|系统边界|系统范围).{0,10}(?:包括|包含|排除|不含|限定)`)
 
-// comparableBoundary 用途 只比较同为服务对象、网络接入方式或定级范围的实质陈述。
+// comparableBoundary 用途 比较两侧实填的服务对象、网络接入方式或定级范围。
 // 参数 left 和 right 分别为 R02、R03 的原文。
 // 返回值 至少存在一种共同的比较口径时为真。
 func comparableBoundary(left, right string) bool {
-	for _, pattern := range []*regexp.Regexp{relationAudience, relationAccess, relationPerimeter} {
-		if pattern.MatchString(left) && pattern.MatchString(right) {
-			return true
-		}
-	}
-	return false
+	return relationDeclaredAudience(left) && relationDeclaredAudience(right) ||
+		relationAccess.MatchString(left) && relationAccess.MatchString(right) ||
+		relationPerimeter.MatchString(left) && relationPerimeter.MatchString(right)
 }
 
-// evidenceChain 用途 核实前因、后果、客体及程度的章节、角色和原件归属。
+// 仅识别在当前系统内直接操作的用户，排除设备互联和维护入口。
+var relationAccessClause = regexp.MustCompile(`[^；;。！？\n]+`)
+var relationUserAccess = regexp.MustCompile(
+	`(?:^|[，,])([^，,]{0,10}(?:用户|员工|工作人员|公众|群众|居民|客户|师生|患者)[，,]?` +
+		`(?:通过|经由|从|使用|凭)[^，,]{1,24}[，,]?(?:访问|登录|接入|使用)(?:本|该)?(?:系统|平台|应用|门户))(?:$|[，,])`)
+
+// boundaryAccess 用途 在回执误引网络范围时，从本窗同报告补取当前服务用户的访问依据。
+// 参数 pair 为边界关系，audience 为已验收的业务服务对象原句。
+// 返回值 可供人工核实的连续原文及是否可用，不继承原始模型的判断。
+func (w relationWindow) boundaryAccess(pair reviewRelation, audience relationSource) (relationSource, bool) {
+	if w.incomplete[pair.Key] || !relationDeclaredAudience(audience.ref.Quote) {
+		return relationSource{}, false
+	}
+	for _, src := range w.Sources {
+		if src.Section != pair.Left || src.ref.materialKey() != audience.ref.materialKey() ||
+			!hasPhysicalReviewLocation(src.ref) || sameCausalLocation(src.ref, audience.ref) {
+			continue
+		}
+		first, last := -1, 0
+		for _, pos := range relationAccessClause.FindAllStringIndex(src.Text, -1) {
+			clause := src.Text[pos[0]:pos[1]]
+			hit := relationUserAccess.FindStringSubmatchIndex(clause)
+			if hit == nil || containsOne(clause, []string{
+				"运维", "维护", "管理人员", "拟", "计划", "规划", "禁止", "不允许", "未开放", "此前", "原先",
+			}) {
+				continue
+			}
+			if first < 0 {
+				first = pos[0] + hit[2]
+			}
+			last = pos[0] + hit[3]
+		}
+		if first >= 0 {
+			ref, reason := w.quote(pair, pair.Left, aiCitation{src.SourceID, src.Text[first:last]})
+			if reason == "" {
+				return ref, true
+			}
+		}
+	}
+	return relationSource{}, false
+}
+
+// evidenceChain 用途 核实前因、后果、客体及程度的章节、角色和原件归属，边界比较在双边出处验证后处理。
 // 参数 pair 为计划关系，r 为对应的唯一回执。
 // 返回值 按论证顺序排列的可回查原文，失败时仅返回限制原因。
 func (w relationWindow) evidenceChain(pair reviewRelation, r relationReceipt) ([]relationSource, string) {
@@ -148,9 +199,6 @@ func (w relationWindow) evidenceChain(pair reviewRelation, r relationReceipt) ([
 	right, reason := w.quote(pair, pair.Right, r.Right)
 	if reason != "" {
 		return nil, "右侧" + reason
-	}
-	if pair.Key == "service_boundary" && !comparableBoundary(left.ref.Quote, right.ref.Quote) {
-		return nil, "R02 与 R03 未提供同一口径的服务对象、接入限制或定级范围"
 	}
 	chain := []relationSource{left, right}
 	if impact := pair.consequence(); impact.Key != "" && impact != pair {

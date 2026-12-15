@@ -148,6 +148,7 @@ export interface FilingAuditQuality {
 }
 
 export interface FilingAuditConclusion {
+  reviewKind?: 'technical' | 'material' | 'external'
   id: string
   domain: string
   domainLabel: string

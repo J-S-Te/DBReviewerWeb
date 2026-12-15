@@ -425,13 +425,19 @@ func reportDataRoleQuoted(name, quote string) bool {
 	for _, clause := range strings.FieldsFunc(quote, func(r rune) bool {
 		return strings.ContainsRune("，,；;。\n", r)
 	}) {
-		if strings.Contains(comparable(clause), name) &&
-			containsOne(clause, []string{"数据安全", "数据管理", "数据保护", "数据处理"}) &&
-			containsOne(clause, []string{"负责", "职责", "承担", "责任部门", "主管"}) {
+		if strings.Contains(comparable(clause), name) && hasDataDuty(clause) {
 			return true
 		}
 	}
 	return false
+}
+
+// hasDataDuty 用途 识别需要核对主体的数据管理职责陈述，避免将未核对的分工当作报告未提及。
+// 参数 clause 是原文中的完整分句。
+// 返回值 同时出现数据职责领域和责任关系时为真。
+func hasDataDuty(clause string) bool {
+	return containsOne(clause, []string{"数据安全", "数据管理", "数据保护", "数据处理"}) &&
+		containsOne(clause, []string{"负责", "职责", "承担", "责任部门", "主管"})
 }
 
 // semanticFactReceipt 用途 对模型事实逐条取证，证据不足时保留待核且不构造单边冲突。
@@ -458,6 +464,12 @@ func semanticFactReceipt(spec checkpointRegistration, raw []json.RawMessage, job
 		if spec.CheckpointID == reportDataResponsibilityField {
 			if proof := reportDataUnitProof(job); proof.source.AttachmentID != "" {
 				result.Evidence = []Evidence{proof.source}
+				if refs := filingDutyEvidence(job, proof); len(refs) != 0 {
+					result.Status = "pass"
+					result.Message = "报告已明确责任单位，表六各分类单元均已填写数据安全责任部门和负责人。"
+					result.Evidence = append(result.Evidence, refs...)
+					return semanticReceipt{spec, result, false}, nil
+				}
 				result.Message = "报告已明确「" + proof.text +
 					"」承担本对象的数据安全责任。请核实具体负责数据安全管理的部门及分工。"
 				return semanticReceipt{spec, result, false}, nil
