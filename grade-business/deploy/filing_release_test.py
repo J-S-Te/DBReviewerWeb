@@ -1,7 +1,10 @@
 import copy
 import io
+import json
+import runpy
 import unittest
 import urllib.error
+from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import Mock, patch
 
 import filing_release as gate
@@ -26,6 +29,46 @@ class ReleaseTest(unittest.TestCase):
                                    path=".github/workflows/" + path, status="completed",
                                    conclusion="success")
             self.jobs[repo] = [{"name": name, "conclusion": "success"} for name in jobs]
+
+    # 用途 执行发布工作流的选择入口，使用内存中的两仓快照隔离 GitHub 请求。
+    # 参数 self 为测试上下文，requested 为跨仓通知的版本，空串表示手动或计划补查。
+    # 返回值 可供后续作业读取的实际输出。
+    def resolve(self, requested):
+        # 用途 以固定仓库和 API 路径查找测试快照。
+        # 参数 request 为 GitHub API 请求，timeout 为请求超时秒数。
+        # 返回值 与远端 API 相同结构的 JSON 响应流。
+        def open_api(request, timeout):
+            owner, name, path = request.full_url.split("/repos/", 1)[1].split("/", 2)
+            return io.BytesIO(json.dumps(self.read(owner + "/" + name, path)).encode())
+
+        output = io.StringIO()
+        env = dict(GITHUB_SHA=WEB_SHA, REQUESTED_REVIEW_SHA=requested, GH_TOKEN="")
+        with patch.dict(gate.os.environ, env), patch.object(gate.sys, "argv", [gate.__file__]), \
+                patch.object(gate.urllib.request, "urlopen", side_effect=open_api), \
+                redirect_stdout(output), redirect_stderr(io.StringIO()):
+            runpy.run_path(gate.__file__, run_name="__main__")
+        return output.getvalue()
+
+    # 用途 防止旧通知误发其他版本，同时允许平台部署成功后的无参补查。
+    # 参数 self 为发布测试上下文。
+    # 返回值 无。
+    def test_dispatch_pin(self):
+        expected = f"platform={WEB_SHA}\nsha={REVIEW_SHA}\n"
+        self.assertEqual(self.resolve("c" * 40), "")
+        self.assertEqual(self.resolve(REVIEW_SHA), expected)
+        self.runs[gate.WEB]["status"] = "in_progress"
+        self.assertEqual(self.resolve(REVIEW_SHA), "")
+        self.runs[gate.WEB]["status"] = "completed"
+        self.assertEqual(self.resolve(""), expected)
+        self.jobs[gate.REVIEW][0]["conclusion"] = "failure"
+        self.assertEqual(self.resolve(REVIEW_SHA), "")
+
+    # 用途 拒绝格式无效的通知，避免误按无参补查处理。
+    # 参数 self 为发布测试上下文。
+    # 返回值 无。
+    def test_malformed_dispatch(self):
+        with self.assertRaises(SystemExit):
+            self.resolve("main")
 
     # 用途 在不联网的环境验证发布顺序。
     # 参数 self 为当前测试实例，web 和 reviewer 为待部署的两个不可变版本。

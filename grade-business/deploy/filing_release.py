@@ -91,7 +91,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--expect")
     args = parser.parse_args()
-    candidate = select(os.environ["GITHUB_SHA"], args.expect)
+    # 直接通知限定到原提交。平台发布后和定时补查仍可选择最新已通过的版本。
+    requested = os.environ.get("REQUESTED_REVIEW_SHA")
+    if requested and not re.fullmatch("[0-9a-f]{40}", requested):
+        sys.exit("审核仓通知必须提供完整的 40 位小写提交 SHA")
+    candidate = select(os.environ["GITHUB_SHA"], args.expect or requested or None)
     if args.expect:
         if candidate != (os.environ["PLATFORM_SHA"], args.expect):
             print("发布依据已变化，等待下一轮", file=sys.stderr)
