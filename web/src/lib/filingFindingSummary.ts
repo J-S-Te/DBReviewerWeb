@@ -109,9 +109,8 @@ function pendingQuestion(key: string | undefined, text: string, refs: FilingRule
       }
       break
     case 'filing_unit_lead_responsibility':
-      if (text.includes('单位负责人') && /网络安全|分管职责/u.test(text)) {
-        return '请核实表一“单位负责人”是否分管网络安全。'
-      }
+      // 历史记录保留原判定和详情，避免把旧版分管要求当作本次补件依据。
+      return '旧版分管职责待核，现行规则下报告 R05 负责人或主管人与表一 06、08、10 任一人同名即通过。'
   }
 }
 

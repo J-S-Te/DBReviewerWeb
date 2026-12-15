@@ -11,9 +11,10 @@ import (
 // 返回值 无，实际引文、具体意见或材料待核去向丢失时失败。
 func TestSemanticManualLabelKeepsOriginals(t *testing.T) {
 	filing := Document{Kind: form, AttachmentID: "f", FileName: "备案表.docx", Lines: wordLines([]string{
-		"表一（ / ）单位基本情况", "06 单位负责人", "副主任", "分管信息化",
+		"表一（ / ）单位基本情况", "13 所属行业", "公共服务", "其他行业说明",
 	})}
-	filing.Lines[1].FormRow = fixtureFormRow(filing, 1, 1, 2, 3)
+	filing.Lines[1].FormRow = fixtureFormRow(filing, 1, 1, 2)
+	filing.Lines[1].FormRow.Cells[1].End = 4
 	rep := Document{Kind: report, AttachmentID: "r", FileName: "报告.docx", Lines: wordLines([]string{
 		"R02 定级对象描述", "R02-02 物理环境", "系统在园区机房运行。", "信息部负责现场巡查。",
 	})}
@@ -22,8 +23,8 @@ func TestSemanticManualLabelKeepsOriginals(t *testing.T) {
 		spec        checkpointRegistration
 		label, note string
 	}{
-		{filing, checkpointRegistration{UnitInformationRuleID, unitLeadResponsibilityField,
-			aiSemantic, bundleA, onForm, ""}, "负责人分工", "请核实分管工作是否涵盖网络安全。"},
+		{filing, checkpointRegistration{UnitInformationRuleID, "filing_industry_identity",
+			aiSemantic, bundleA, onBoundUnit, ""}, "单位所属行业", "请核实所选行业与单位名录是否一致。"},
 		{rep, checkpointRegistration{"assets", "report_physical_environment",
 			aiSemantic, bundleB, onReport, "R02-02"}, "部署环境", "请核实网络管理职责归属。"},
 	} {

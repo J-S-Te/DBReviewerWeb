@@ -82,3 +82,15 @@ test('图文范围仅汇总同图待核和差异，保留具体设备数量结�
   const reason = '图中3台，正文2台。'
   assert.equal(filingFindingSummary({ ...finding, title: '网关数量', reason }, groups), reason)
 })
+
+test('旧版分管待核提示现行三栏姓名口径，保留旧判定和人工原文', () => {
+  const reason = '单位负责人和 R05 主管人员不一致，需核实其网络安全分管职责。'
+  const old = { checkKey: 'filing_unit_lead_responsibility', conclusion: 'pending', reason }
+  assert.match(filingFindingSummary(old), /旧版.*R05.*06、08、10.*任一.*同名/u)
+  assert.equal(old.reason, reason)
+  assert.equal(filingFindingSummary({ ...old, source: 'human' }), reason)
+  assert.equal(filingFindingSummary({ ...old, carriedOver: true }), reason)
+  const current = { checkKey: 'responsibility_contact_name', conclusion: 'defect',
+    reason: '报告 R05 负责人和表一 06、08、10 已填姓名均不同。' }
+  assert.equal(filingFindingSummary(current), current.reason)
+})

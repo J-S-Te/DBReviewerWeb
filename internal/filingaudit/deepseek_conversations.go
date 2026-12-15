@@ -47,7 +47,8 @@ formFacts 中已核的 cloud_adoption、bigdata_adoption 来自表四实选，ye
 没有可用图像依据时写“拓扑图无法核验，需人工进行图文对照”，不推定图未送检或原件缺图。
 业务描述优先读 businessSection 标记的三处正文字段。备案表表二 04 是可能较简短的功能摘要，逐项确认 R03 承载业务支持的功能，再看 R10 系统服务是否概括对应的用途。同一对象下，分别核对表二 05 的实际服务对象和地理范围。报告 R03、R10 的服务内容可以互补，表二 05 选 03 覆盖单位内部人员和社会公众。详略、合理同义和功能次序差异可为 match。明确相互排除才是 conflict，缺乏相应出处为 unresolved，并指出具体事项。
 ` + filingServicePresenceRule + filingServiceSelectionRule + filingInterconnectionComparisonRule + filingDataCaptionRule + filingDataExchangeRule + filingDataResponsibilityRule + `
-备案表表一 08 联系人和报告 R05 直接负责的主管人员仅比对实际姓名，姓名相同时不因职务、部门称谓或证件号差异认定冲突。已定位到相应的表四证明栏附图时认定已附，另外核对内容。
+` + filingResponsibilityContactRule + `
+已定位到相应的表四证明栏附图时认定已附，另外核对内容。
 保留单件已确认的缺陷。需要修正上一轮时，说明新依据。只在有可定位观察且无需真实性确认的情况下使用视觉证据。`
 
 const followupResultPrompt = `

@@ -49,12 +49,9 @@ func semanticEvidenceSupports(spec checkpointRegistration, src preparedSource, q
 		return false
 	}
 	if src.proof == nil {
-		return len(filingEvidenceFields[spec.CheckpointID]) == 0 && spec.CheckpointID != unitLeadResponsibilityField
+		return len(filingEvidenceFields[spec.CheckpointID]) == 0
 	}
 	doc := src.proof.doc
-	if spec.CheckpointID == unitLeadResponsibilityField {
-		return semanticUnitLeadLocations(doc)[src.Ref.Location]
-	}
 	fields := filingEvidenceFields[spec.CheckpointID]
 	return len(fields) == 0 || slices.ContainsFunc(fields, func(field filingEvidenceField) bool {
 		return filingEvidenceValueCell(doc, field, src.Ref)

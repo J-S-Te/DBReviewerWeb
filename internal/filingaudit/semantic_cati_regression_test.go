@@ -81,13 +81,13 @@ func TestCATISingleCheckpointRequest(t *testing.T) {
 		lines = append(lines, fmt.Sprintf("第%d项填写说明，不是本案填报值", i))
 	}
 	start := len(lines) + 1
-	lines = append(lines, "表一（ / ）单位基本情况", "06 单位负责人：合成人员", "分管网络安全工作",
+	lines = append(lines, "表一（ / ）单位基本情况", "13 所属行业", "公共服务",
 		"表二（ / ）定级对象情况", "无关业务字段")
 	doc := Document{Kind: form, AttachmentID: "form", FileName: "备案表.docx", Lines: wordLines(lines)}
 	doc.Lines[start].FormRow = fixtureFormRow(doc, 1, start, start+1)
 	rep := Document{Kind: report, AttachmentID: "report", FileName: "报告.docx",
 		Lines: wordLines([]string{"R01 责任主体", "其他报告规则材料", "R14 定级结论", "第二级"})}
-	spec := checkpointRegistration{UnitInformationRuleID, unitLeadResponsibilityField, aiSemantic, bundleA, onForm, ""}
+	spec := checkpointRegistration{UnitInformationRuleID, "filing_industry_identity", aiSemantic, bundleA, onBoundUnit, ""}
 	job := semanticJob{compact: true, owner: "A", bundle: bundleA, docs: []Document{doc, rep}, checks: []checkpointRegistration{spec}}
 	all := append(model.semanticSources(doc, job.owner), model.semanticSources(rep, job.owner)...)
 	wide := semanticBundleSources(all, bundleA)

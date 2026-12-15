@@ -63,7 +63,7 @@ func TestFilingUnitProfileUsesSamePhysicalValueCells(t *testing.T) {
 	}
 }
 
-// TestTerminalUnitProfileKeepsOtherFieldsAndTypedLead 用途 对账终态而保留独立数字、职责和来源意见。
+// TestTerminalUnitProfileKeepsOtherFieldsAndTypedLead 用途 移除旧版单独分管要求，保留独立字段、来源及姓名职务实填凭据。
 // 参数 t 为合成邮编和负责人填报、原件已核回执及三个相邻的业务问题。
 // 返回值 无。
 func TestTerminalUnitProfileKeepsOtherFieldsAndTypedLead(t *testing.T) {
@@ -92,13 +92,10 @@ func TestTerminalUnitProfileKeepsOtherFieldsAndTypedLead(t *testing.T) {
 		strings.Count(got.Message, "已填写邮政编码") != 1 {
 		t.Fatalf("只应替换当前邮编缺项及分管补正动作: %s", got.Message)
 	}
-	if len(got.findings) != 2 ||
-		!slices.ContainsFunc(got.findings, func(f reviewFinding) bool { return f.Text == independent }) ||
-		!slices.ContainsFunc(got.findings, func(f reviewFinding) bool {
-			return f.Field == unitLeadResponsibilityField && f.Source == "local_rules" &&
-				slices.Equal(f.Evidence, leadReceipt.Evidence)
-		}) {
-		t.Fatalf("分管缺证应独立保留实际姓名及职务: %+v", got.findings)
+	if len(got.findings) != 1 || got.findings[0].Text != independent ||
+		!slices.Equal(got.findings[0].Evidence, leadReceipt.Evidence) ||
+		strings.Contains(got.Message, "分管") {
+		t.Fatalf("不得再按 06 单独要求分管证明，签字与实际引文应保留: %+v", got)
 	}
 }
 
