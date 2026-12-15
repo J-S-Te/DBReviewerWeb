@@ -376,17 +376,19 @@ func semanticFactRole(field, raw string, ref Evidence, src preparedSource, useSi
 		unit, _ := uniqueSemanticCoreValue(doc, unitComparisonReadings(doc), unitComparisonNameKey)
 		return (unit == "" || unitComparisonNameKey(raw) != unit) && reportDataRoleQuoted(raw, ref.Quote)
 	case "report_data_storage_location":
-		if src.Prompt.Metadata.SectionCode == "R02" {
-			return !nonPrimaryStorage.MatchString(ref.Quote) && containsOne(raw, []string{"平台", "云", "机房", "中心", "园区", "机柜", "服务器区"})
-		}
-		if !reportStoragePlace.MatchString(raw) || nonPrimaryStorage.MatchString(raw) {
+		// R02 需要联读部署与数据库两处原文，由 mergedReportStorage 统一核验。
+		if src.Prompt.Metadata.SectionCode != "R04" || !reportStoragePlace.MatchString(raw) {
 			return false
 		}
 		if clause := reportStorageClause(src.Prompt.Text); clause != "" {
-			return strings.Contains(comparable(clause), comparable(raw))
+			return specificStorageClause(clause) && strings.Contains(ref.Quote, clause) &&
+				strings.Contains(comparable(clause), comparable(raw))
 		}
-		return src.Prompt.Metadata.SubsectionCode == "R04-03" && !nonPrimaryStorage.MatchString(ref.Quote) &&
-			!containsOne(ref.Quote, []string{"计划", "备份", "预计", "拟将", "示例", "待核"})
+		// 独立小节可只填地点，不能从部署、处理或备份语句中截取一个平台名。
+		return src.Prompt.Metadata.SubsectionCode == "R04-03" &&
+			comparable(src.Prompt.Text) == comparable(raw) && carriedReportStoragePlace(raw) != "" &&
+			!nonPrimaryStorage.MatchString(raw) &&
+			!containsOne(raw, []string{"部署", "处理", "计划", "备份", "预计", "拟将", "示例", "待核"})
 	case "report_business_data_volume":
 		return src.Prompt.Metadata.SectionCode == "R06" ||
 			reportDataVolumeClause(ref.Quote) != "" && semanticScaleQuantity.MatchString(raw)

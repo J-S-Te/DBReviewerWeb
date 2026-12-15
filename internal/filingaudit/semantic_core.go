@@ -306,7 +306,7 @@ func semanticReportSignatureDates(doc Document) []value {
 			}
 			line = actual[i+1]
 		}
-		dates = append(dates, value{day, doc.evidenceAt(line.Location, evidenceQuote(fieldText(line.Text)))})
+		dates = append(dates, value{day, doc.evidenceAt(line.Location, dateEvidenceQuote(fieldText(line.Text)))})
 	}
 	if len(dates) == 0 {
 		if date, found := semanticTrailingSignatureDate(doc, sections); found {
@@ -327,13 +327,13 @@ func semanticTrailingSignatureDate(doc Document, sections []string) (value, bool
 			continue
 		}
 		prior := doc.Lines[i-1]
-		if sections[i] != "R14" || sections[i-1] != "R14" || !reportStandaloneDate.MatchString(text) ||
+		day := dateValue(text)
+		if day == "" || sections[i] != "R14" || sections[i-1] != "R14" ||
 			!hasNamedSealText(prior.Text) || originalWordAnchor(line).Table != 0 {
 			return value{}, false
 		}
-		day := dateValue(text)
 		ref, ok := semanticOriginalAnchor(doc, doc.evidenceAt(line.Location, text))
-		return value{day, ref}, ok && day != ""
+		return value{day, ref}, ok
 	}
 	return value{}, false
 }

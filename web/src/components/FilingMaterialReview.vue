@@ -9,7 +9,7 @@ import { filingRuleCheckLabels as checkLabels, filingRuleExecutionLabels as exec
 import type { Attachment, FilingAuditCoverage, FilingAuditIssue, FilingIssueDecision, FilingMaterialReview, FilingReviewItem,
   FilingConclusionReview, FilingConclusionReviewItem, FilingConclusionReviewPage, FilingReviewStatus, FilingRuleCheck, FilingRuleEvidence, FilingRuleReview,
   PrecheckCallContent, PrecheckStageDetail } from '../lib/domain'
-import { activateFilingEvidence, canPreviewWord, filingReviewRuleId, filingTopologyInventory, findFilingCitationIndex, groupFilingTopologyInventory, groupTopologyCitations, hasFilingEvidenceAnchor, issueInReviewScope,
+import { activateFilingEvidence, canPreviewWord, filingIdentityDifference, filingReviewRuleId, filingTopologyInventory, findFilingCitationIndex, groupFilingTopologyInventory, groupTopologyCitations, hasFilingEvidenceAnchor, issueInReviewScope,
   issueReviewCitations, matchFilingTopologyGroup, reviewRows, sameFilingCitationPosition, scopedFilingReviewCoverage, wordEvidenceTarget, wordParagraphKey, type WordEvidenceTarget } from '../lib/filingReviewEvidence'
 import { createAuditBundleZip } from '../lib/auditBundle'
 import { safeDownloadPart } from '../lib/download'
@@ -68,6 +68,8 @@ const allUnassignedIssues = computed(() => {
   const rules = new Set(form.value.items.map(item => item.ruleId))
   return auditIssues.value.filter(issue => !rules.has(filingReviewRuleId(issue.ruleId, issue.checkKey || issue.field) ?? ''))
 })
+const identityDifference = computed(() => props.currentJob
+  ? filingIdentityDifference(props.filingTitle, props.coverage) : undefined)
 const allPublication = computed(() => filingReviewPublication(allRows.value, allUnassignedIssues.value, props.coverage))
 const allConclusions = computed(() =>
   filingAuditConclusions(allRows.value, allUnassignedIssues.value, props.coverage, allPublication.value.compact))
@@ -1560,6 +1562,13 @@ onBeforeUnmount(() => {
             </div>
             <span class="muted">已通过 {{ conclusions.passedCount }} 项<template v-if="conclusions.diff"> · 新增 {{ conclusions.diff.new }} · 变化 {{ conclusions.diff.changed }} · 修复 {{ conclusions.diff.fixed }}<template v-if="conclusions.diff.recalls?.all"> · 历史结论召回 {{ conclusionRate(conclusions.diff.recalls.all.rate) }}%（{{ conclusions.diff.recalls.all.matched }}/{{ conclusions.diff.recalls.all.expected }}）</template><template v-else> · 召回基准不足</template></template></span>
           </header>
+          <div v-if="identityDifference" class="form-message warning-message" role="status">
+            办件登记名为“{{ filingTitle }}”，备案表和定级报告均为“{{ identityDifference.name }}”。
+            请核实附件归属或登记名称。
+            <FilingReviewCitation v-for="(ref, index) in identityDifference.evidence" :key="index"
+              :evidence="ref" compact :accessible="canLocateConclusionEvidence(ref)"
+              @select="selectEvidence('system_information', index, $event)" />
+          </div>
           <FilingComprehensiveScope :coverage="coverage" include-gaps />
           <div class="review-conclusion-counts" aria-label="审核结论统计与筛选">
             <button type="button" :aria-pressed="!conclusionRiskFilter" @click="conclusionRiskFilter = ''">全部 {{ conclusions.conclusionList.length }}</button>

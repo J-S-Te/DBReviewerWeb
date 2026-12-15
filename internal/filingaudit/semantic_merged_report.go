@@ -23,15 +23,7 @@ var mergedReportFacts = map[string]*regexp.Regexp{
 // 返回值 精确可定位的报告自身事实。独立的跨文件或证书判断不参与复用。
 func mergedReportReceipt(spec checkpointRegistration, job semanticJob) (Result, bool) {
 	if spec.CheckpointID == "report_data_storage_location" {
-		refs := mergedReportStorage(spec, job)
-		if len(refs) != 0 {
-			message := "已核对报告 R04 所载实际数据存储地点"
-			if len(refs) == 2 {
-				message = "已核对报告 R02 所载云平台及该环境内实际部署的数据库服务器"
-			}
-			return Result{RuleID: spec.RuleID, Status: "pass", CheckKeys: []string{spec.CheckpointID},
-				Message: message, Evidence: refs}, true
-		}
+		return mergedReportStorage(spec, job)
 	}
 	pattern := mergedReportFacts[spec.CheckpointID]
 	var ref Evidence
@@ -85,7 +77,9 @@ func systemDataList(statement string) bool {
 var reportCloudDeployment = regexp.MustCompile(
 	`(?:^|[，,。；;\n])\s*((?:本系统|该系统|系统)?部署在[^，,。；;\n]{1,90}(?:云平台|云环境))`)
 var reportDatabaseDeployment = regexp.MustCompile(
-	`(?:^|[，,。；;\n])\s*(部署了[^，,。；;\n]{0,58}数据库服务器)`)
+	`(?:^|[，,。；;\n])\s*((?:在该平台内)?部署了[^，,。；;\n]{0,58}数据库服务器)`)
+var multipleDeploymentSites = regexp.MustCompile(
+	`(?:[两二三四五六七八九十多2-9]个|分别|、|[+＋]|云(?:平台|环境)(?:和|与|及|或))`)
 var reportPersistentDatabase = regexp.MustCompile(
 	`持久层(?:位于|部署于|部署在)[^，,。；;]{1,40}[，,]\s*(?:提供|承载|部署)[^，,。；;]{0,30}数据库`)
 var reportSeparateStorage = regexp.MustCompile(
@@ -116,6 +110,30 @@ func reportStorageClause(text string) string {
 		location = clause
 	}
 	return location
+}
+
+// specificStorageClause 用途 区分已经识别出的存储声明中的实际地点和笼统云类型。
+// 参数 clause 为 reportStorageClause 已定位的原文短句。
+// 返回值 存储地点可与表六的实际值对照时为真。
+func specificStorageClause(clause string) bool {
+	match := reportActualStorage.FindStringSubmatch(clause)
+	return match != nil && carriedReportStoragePlace(match[1]) != ""
+}
+
+const processingLocationGap = "报告 R04 提到存储处理活动，尚不能确认主存储位置，请核实实际存放的机房或平台。"
+
+// storageProcessingClause 用途 定位仅描述数据处理环节的存储原句，供人工核对背景。
+// 参数 text 为当前报告 R04 的原文段落。
+// 返回值 实际处理活动原句，无相关内容时为空，不能作为地点证据。
+func storageProcessingClause(text string) string {
+	for _, clause := range auditFactClauses(text) {
+		if strings.Contains(clause, "存储") && containsOne(clause, []string{"处理活动", "处理环节", "处理过程"}) &&
+			!nonActualProtectionText.MatchString(clause) && !batchSpeculation.MatchString(clause) &&
+			!nonPrimaryStorage.MatchString(clause) && reportStorageClause(clause) == "" {
+			return clause
+		}
+	}
+	return ""
 }
 
 // reportDataVolumeClause 用途 识别报告中已实际填写的存储量或数据增长量。
@@ -159,9 +177,9 @@ func mergedReportDataVolume(spec checkpointRegistration, job semanticJob) Eviden
 
 // mergedReportStorage 用途 核验报告 R04 实填存储地点，或在无独立说明时核验同处部署。
 // 参数 spec、job 为存储地点检查点及同对象已发送的原文。
-// 返回值 实填地点或同一与相邻部署的引文。有歧义或不能定位时为空。
-func mergedReportStorage(spec checkpointRegistration, job semanticJob) []Evidence {
-	var direct Evidence
+// 返回值 可回查的实填回执或具体待核背景。无法定位时返回假。
+func mergedReportStorage(spec checkpointRegistration, job semanticJob) (Result, bool) {
+	var direct, processing Evidence
 	var separate bool
 	for _, src := range job.sources {
 		meta := src.Prompt.Metadata
@@ -173,18 +191,35 @@ func mergedReportStorage(spec checkpointRegistration, job semanticJob) []Evidenc
 		separate = separate || reportSeparateStorage.MatchString(line)
 		if quote := reportStorageClause(line); quote != "" {
 			if direct.Quote != "" && comparable(quote) != comparable(direct.Quote) {
-				return nil
+				return Result{}, false
 			}
 			direct, direct.Quote = src.Ref, quote
+		} else if processing.Quote == "" {
+			processing, processing.Quote = src.Ref, storageProcessingClause(line)
 		}
 	}
+	result := Result{RuleID: spec.RuleID, CheckKeys: []string{spec.CheckpointID}, Status: "pass"}
 	if direct.Quote != "" {
-		return []Evidence{direct}
+		result.Evidence = []Evidence{direct}
+		result.Message = "已核对报告 R04 所载实际数据存储地点"
+		if !specificStorageClause(direct.Quote) {
+			result.Status, result.Message = "manual", carriedStorageGeneric
+		}
+		return result, true
 	}
-	if separate {
-		return nil
+	if !separate {
+		if refs := mergedReportStorageDeployment(spec, job); len(refs) > 0 {
+			result.Evidence = refs
+			result.Message = "已核对报告 R02 所载云平台及该环境内实际部署的数据库服务器"
+			return result, true
+		}
 	}
-	return mergedReportStorageDeployment(spec, job)
+	if processing.Quote == "" {
+		return Result{}, false
+	}
+	result.Status, result.Evidence = "manual", []Evidence{processing}
+	result.Message = processingLocationGap
+	return result, true
 }
 
 // mergedReportStorageDeployment 用途 从同一处实际部署识别云平台内的数据库服务器。
@@ -192,14 +227,17 @@ func mergedReportStorage(spec checkpointRegistration, job semanticJob) []Evidenc
 // 返回值 同段或相邻段落的唯一部署依据，证据不足时为空。
 func mergedReportStorageDeployment(spec checkpointRegistration, job semanticJob) []Evidence {
 	var site, database Evidence
+	var databaseLine string
 	for _, src := range job.sources {
 		meta := src.Prompt.Metadata
 		if meta == nil || meta.DocType != report || meta.ObjectID != job.owner || src.Ref.Kind != "" {
 			continue
 		}
 		line := src.Prompt.Text
-		if meta.SectionCode != "R02" || nonPrimaryStorage.MatchString(line) || !semanticCrossSectionSource(spec, src) || src.Ref.WordAnchor.Paragraph == 0 ||
-			src.Ref.WordAnchor.Table != 0 || nonActualProtectionText.MatchString(line) {
+		if meta.SectionCode != "R02" || !semanticCrossSectionSource(spec, src) ||
+			src.Ref.WordAnchor.Paragraph == 0 || src.Ref.WordAnchor.Table != 0 ||
+			nonActualProtectionText.MatchString(line) || nonPrimaryStorage.MatchString(line) ||
+			batchSpeculation.MatchString(line) || strings.Contains(line, "备份") {
 			continue
 		}
 		deployment := line
@@ -208,12 +246,11 @@ func mergedReportStorageDeployment(spec checkpointRegistration, job semanticJob)
 				deployment = afterName
 			}
 		}
-		if match := reportCloudDeployment.FindStringSubmatch(deployment); match != nil {
-			if site.Quote != "" {
+		for _, match := range reportCloudDeployment.FindAllStringSubmatch(deployment, 2) {
+			if site.Quote != "" || multipleDeploymentSites.MatchString(match[1]) {
 				return nil
 			}
-			site = src.Ref
-			site.Quote = match[1]
+			site, site.Quote = src.Ref, match[1]
 		}
 		databaseQuote := reportPersistentDatabase.FindString(line)
 		if match := reportDatabaseDeployment.FindStringSubmatch(line); match != nil {
@@ -223,14 +260,23 @@ func mergedReportStorageDeployment(spec checkpointRegistration, job semanticJob)
 			if database.Quote != "" {
 				return nil
 			}
-			database = src.Ref
-			database.Quote = databaseQuote
+			database, database.Quote = src.Ref, databaseQuote
+			databaseLine = line
 		}
 	}
 	if site.Quote == "" || database.Quote == "" || site.materialKey() != database.materialKey() ||
 		database.WordAnchor.Paragraph < site.WordAnchor.Paragraph ||
 		database.WordAnchor.Paragraph > site.WordAnchor.Paragraph+1 {
 		return nil
+	}
+	// 同一原段保留连续引文，避免只展示部署位置而丢失数据库依据。
+	if site.Location == database.Location {
+		start, end := strings.Index(databaseLine, site.Quote), strings.Index(databaseLine, database.Quote)
+		if start < 0 || end <= start {
+			return nil
+		}
+		site.Quote = databaseLine[start : end+len(database.Quote)]
+		return []Evidence{site}
 	}
 	return []Evidence{site, database}
 }

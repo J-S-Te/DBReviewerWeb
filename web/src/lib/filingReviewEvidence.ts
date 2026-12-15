@@ -1,6 +1,25 @@
 import type { Attachment, FilingAuditCoverage, FilingAuditIssue, FilingReviewItem, FilingRuleCheck, FilingRuleEvidence, FilingTopologyComparison } from './domain'
 import { filingDocumentKind } from './materialIssues.ts'
 
+/**
+ * 用途 仅在同一对象两份原件已核对一致时提示办件名差异，避免把历史案名当成材料缺陷。
+ * 参数 title 为当前办件登记名，coverage 为该批的权威字段回执。
+ * 返回值 存在差异时返回实填名和双边定位依据，归属不唯一或名称一致时为空。
+ */
+export function filingIdentityDifference(title: string, coverage?: FilingAuditCoverage) {
+  const names = coverage?.subchecks?.filter(check => check.key === 'core_object_name')
+  if (names?.length !== 1 || names[0]?.status !== 'checked' || !title.trim()) return
+  const refs = names[0].evidence
+  if (refs?.length !== 2 || refs.some(ref => !ref.attachmentId || !ref.location ||
+    !ref.quote?.trim() || ref.verificationStatus && ref.verificationStatus !== 'verified')) return
+  const [first, second] = refs
+  if (!first || !second || (first.attachmentId === second.attachmentId && first.fileName === second.fileName)) return
+  const [registered, form, report] = [title, first.quote, second.quote].map(value =>
+    value.normalize('NFKC').replace(/\s+/gu, '').toLowerCase())
+  if (!form || form !== report || registered === form || /已脱敏|未填写|^[-_—]+$/u.test(form)) return
+  return { name: first.quote.trim(), evidence: refs }
+}
+
 export interface FilingTextDocument {
   fileName: string
   member?: string

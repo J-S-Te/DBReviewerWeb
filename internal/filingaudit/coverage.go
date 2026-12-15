@@ -89,6 +89,7 @@ func IsKnownGapKind(kind GapKind) bool {
 
 // CoverageGap 指向未完成核验的原件、区域和原因。
 type CoverageGap struct {
+	ReviewKind       string  `json:"reviewKind,omitempty"` // 终审分流，不改变原缺口类别和业务覆盖状态。
 	PublicationKey   string  `json:"publicationKey,omitempty"`
 	AttachmentID     string  `json:"attachmentId,omitempty"`
 	FileName         string  `json:"fileName,omitempty"`

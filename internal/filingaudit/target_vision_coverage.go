@@ -267,15 +267,29 @@ func cloudProofReplacesFieldPlaceholder(gap CoverageGap, doc Document, image Ima
 // 返回值 当前图有可信回执并更新剩余待核时为真。单个设备回执仅证明该设备的数量。
 func settleTopologyImageCoverage(coverage *Coverage, doc Document, image Image) bool {
 	verified := make(map[string]bool)
+	imageScope := fieldSubcheckScope(doc, image.Location)
+	var missing []string
 	for _, item := range coverage.Subchecks {
+		if item.Key == topologyDimensionKey("links") && item.Status == "insufficient_evidence" &&
+			item.RuleID == image.RuleID && len(item.Evidence) == 1 && topologyImageObservation(item.Evidence[0]) {
+			ref := item.Evidence[0]
+			if ref.materialKey() == doc.materialKey() && ref.Location == image.Location &&
+				ref.VisualRegionID == visualRegionID(image) {
+				missing = append(missing, ref.Quote)
+			}
+		}
 		if isTargetImageReceipt(item, doc, image) && item.Status != "insufficient_evidence" {
 			verified[item.Key] = true
 		}
 	}
-	if len(verified) == 0 {
+	if len(verified) == 0 && len(missing) == 0 {
 		return false
 	}
 	coverage.Gaps = slices.DeleteFunc(coverage.Gaps, func(gap CoverageGap) bool {
+		if gap.Kind == GapKindFieldUnverified && gap.SubcheckKey == topologyDimensionKey("links") &&
+			len(missing) > 0 && gap.SubcheckScopeKey == imageScope && gap.Reason == topologyLinkTitle+"待人工核验" {
+			return true
+		}
 		return targetVisionSupersedesGap(gap, doc, image)
 	})
 	coverage.Subchecks = slices.DeleteFunc(coverage.Subchecks, func(item AuditSubcheck) bool {
@@ -286,11 +300,16 @@ func settleTopologyImageCoverage(coverage *Coverage, doc Document, image Image) 
 	})
 	var remaining []string
 	if !verified["report_topology_scope"] {
-		for _, dimension := range []string{"zones", "boundary", "deployment", "links"} {
+		for _, dimension := range []string{"zones", "boundary", "deployment"} {
 			if !verified[topologyDimensionKey(dimension)] {
 				remaining = append(remaining, topologyVisionDimension(dimension))
 			}
 		}
+	}
+	if len(missing) > 0 {
+		remaining = append(remaining, "设备连线（送核正文未能证实「"+strings.Join(missing, "」、「")+"」）")
+	} else if !verified["report_topology_scope"] && !verified[topologyDimensionKey("links")] {
+		remaining = append(remaining, "设备连线（尚无可核对的端点及连接依据）")
 	}
 	key := "report_topology_scope"
 	if len(remaining) == 0 {
@@ -320,7 +339,7 @@ func settleTopologyImageCoverage(coverage *Coverage, doc Document, image Image) 
 		Location: image.Location, Kind: GapKindVisualUnverified,
 		Reason:         reason,
 		SubcheckRuleID: "assets", SubcheckKey: key,
-		SubcheckScopeKey: fieldSubcheckScope(doc, image.Location)})
+		SubcheckScopeKey: imageScope})
 	return true
 }
 

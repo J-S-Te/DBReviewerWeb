@@ -2,6 +2,7 @@ package filingaudit
 
 import (
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -94,10 +95,26 @@ func targetUnmatchedAssetReview(check AuditSubcheck, image Evidence) bool {
 }
 
 // topologyUnmatchedReviewText 用途 为读取到但缺少正文匹配的标签提供可执行的复核动作。
-// 参数 labels 为同图待核设备及区域的原样标签列表。
+// 参数 labels 为同图待核设备的原样标签列表。
 // 返回值 一条指向原图及报告 R02 的待核说明。
 func topologyUnmatchedReviewText(labels string) string {
-	return "请对照拓扑原图与报告 R02，核对尚未匹配的设备或分区：" + labels + "。"
+	return "请对照拓扑原图与报告 R02，核对尚未匹配的设备：" + labels + "。"
+}
+
+// 使用完整标签而非子串，避免把数据库服务器、用户终端、监控设备归入逻辑节点。
+var topologyLogicalLabel = regexp.MustCompile(
+	`(?:用户|人员|管理员|访问者|网段|网络|内网|外网|专网|互联网|安全域|机房|区域|.+数据库|操作系统|软件|缓存|中间件)$` +
+		`|^(?:internet|intranet|lan|wan|dmz|监控|缓存服务|监控服务|监控系统|数据库服务)$` +
+		`|^(?:windows(?:server)?|linux|centos|ubuntu|debian|redis|mysql|postgresql|oracle|mongodb|sqlserver|zabbix|prometheus|nginx)(?:[0-9]+[a-z]*)?$`)
+
+// topologyNonDeviceLabel 用途 区分旧视觉回执误列入设备的用户、分区和软件等标签。
+// 参数 name 为原图转录的节点名称。
+// 返回值 可以明确归到非设备节点时为真，其他标签继续设备核对。
+func topologyNonDeviceLabel(name string) bool {
+	// 单独的“数据库”可能是设备简称，不能据此排除或匹配到数据库服务器。
+	key := comparable(name)
+	return topologyLogicalLabel.MatchString(key) ||
+		strings.HasSuffix(key, "区") && topologyObservedZoneName.MatchString(key)
 }
 
 // compareTargetTopologyAsset 用途 从图像转录与真实正文建立一对同设备原件依据。
@@ -109,6 +126,11 @@ func compareTargetTopologyAsset(job targetVisionJob, asset topologyVisionAsset,
 	diagramName := strings.TrimSpace(asset.DiagramName)
 	if !specificTargetAssetName(diagramName) || len([]rune(asset.DiagramQuote)) > 200 ||
 		!containsTopologyAssetSubject(asset.DiagramQuote, diagramName) {
+		return nil
+	}
+	// 有设备编号或原图明确写出台数时，仍需核实具体设备及差异。
+	if topologyNonDeviceLabel(diagramName) && asset.DeviceID == "" &&
+		!targetAssetHasNumber(Evidence{Quote: asset.DiagramQuote}, diagramName) {
 		return nil
 	}
 	image := job.doc.evidenceAt(job.image.Location, evidenceQuote(asset.DiagramQuote))

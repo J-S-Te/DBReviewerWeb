@@ -77,7 +77,7 @@ func compareCloudFormCells(doc Document, rows []*filingFormRow) ([]cloudCertific
 	for i := range platforms {
 		item := &platforms[i]
 		name := comparable(item.fields[0])
-		if seen[name] {
+		if seen[name] || len(platforms) > 1 && slices.Contains(item.fields[:], "") {
 			return nil, true
 		}
 		seen[name] = true
@@ -125,7 +125,9 @@ func cloudCertificateFormEntries(doc Document, rows []*filingFormRow,
 			input = filingCompositeTechnologyInput(doc, rows, field.key)
 		}
 		if !input.known || !branchActualValue(input.text) || len(input.evidence) == 0 {
-			return nil, nil
+			// 单平台可独立比对其余实填，列表仍须成组对应。
+			values[index] = []string{""}
+			continue
 		}
 		values[index] = strings.Split(cloudCertificateListDelimiters.Replace(input.text), "、")
 		for _, ref := range input.evidence {
@@ -139,7 +141,7 @@ func cloudCertificateFormEntries(doc Document, rows []*filingFormRow,
 
 // pairCloudCertificateValues 用途 按表内顺序绑定等长的平台名称和编号，接受同一栏的共同等级。
 // 参数 values、refs 为三个实际字段的文本列表与原件出处。
-// 返回值 平台条目及原始编号。缺值或列表长度有歧义时为空。
+// 返回值 平台条目及本地遮盖用的编号。多平台缺值或列表长度有歧义时为空。
 func pairCloudCertificateValues(values [3][]string, refs []Evidence) ([]cloudCertificateExpected, []string) {
 	names, levels, numbers := values[0], values[1], values[2]
 	if len(names) != len(numbers) || len(levels) != 1 && len(levels) != len(names) {
@@ -152,10 +154,13 @@ func pairCloudCertificateValues(values [3][]string, refs []Evidence) ([]cloudCer
 			levelText = levels[i]
 		}
 		name = strings.Trim(strings.TrimSpace(name), "_＿ ")
-		level := levelValue(levelText)
+		level := certificateProtectionLevel(levelText)
 		numbers[i] = cloudFormCertificateNumber(numbers[i])
 		number := normalizedCertificateNumber(numbers[i])
-		if !branchActualValue(name) || level == "" || number == "" {
+		if !branchActualValue(name) {
+			name = ""
+		}
+		if len(names) > 1 && (name == "" || level == "" || number == "") {
 			return nil, nil
 		}
 		fields := [3]string{name, level, number}
