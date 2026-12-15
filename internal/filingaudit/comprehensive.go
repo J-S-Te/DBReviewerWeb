@@ -8,13 +8,14 @@ import (
 
 // ComprehensiveItem 保存单个事实或关系的核对结果及原件坐标。
 type ComprehensiveItem struct {
-	ObjectID string     `json:"objectId,omitempty"`
-	Domain   string     `json:"domain"`
-	Key      string     `json:"key"`
-	Subject  string     `json:"subject"`
-	Status   string     `json:"status"`
-	Message  string     `json:"message"`
-	Evidence []Evidence `json:"evidence,omitempty"`
+	storageGapOnly bool       // 逐类事实仅存储位置证据不足，供同批终审归并。
+	ObjectID       string     `json:"objectId,omitempty"`
+	Domain         string     `json:"domain"`
+	Key            string     `json:"key"`
+	Subject        string     `json:"subject"`
+	Status         string     `json:"status"`
+	Message        string     `json:"message"`
+	Evidence       []Evidence `json:"evidence,omitempty"`
 }
 
 // ComprehensiveReview 保存全面审核明细。查验范围与最终问题数量分别统计。

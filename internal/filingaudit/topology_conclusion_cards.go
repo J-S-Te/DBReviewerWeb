@@ -99,7 +99,7 @@ func topologyScopeCard(item AuditConclusion) bool {
 		item.CheckKey == topologyAssetCountField && item.Title == topologyScopeCardTitle
 }
 
-// topologyPendingAlias 用途 限定可以由结构化对照表承接的拓扑待核来源。
+// topologyPendingAlias 用途 限定同图结构化对照表可承接的资产、连线及图文待核来源。
 // 参数 item 为终审候选卡片。
 // 返回值 是图文差异、同图数量待核或名称占位时为真。
 func topologyPendingAlias(item AuditConclusion) bool {
@@ -107,7 +107,7 @@ func topologyPendingAlias(item AuditConclusion) bool {
 		return false
 	}
 	switch item.CheckKey {
-	case topologyVisualWordingField, topologyAssetCountField, "report_topology_scope":
+	case topologyVisualWordingField, topologyAssetCountField, "report_topology_scope", topologyDimensionKey("links"):
 		return true
 	case topologyAssetIdentityField:
 		return item.placeholder || item.Title == "同图设备名称待核" ||
@@ -152,6 +152,14 @@ func topologyConclusionImage(item AuditConclusion, pictures map[topologyWarningK
 // 参数 master 为资产范围卡，notice 为已覆盖其图像的附属待核。
 // 返回值 无。逐设备明细仍由资产对照表提供。
 func mergeTopologyCardNotice(master *AuditConclusion, notice AuditConclusion) {
+	if notice.CheckKey == topologyDimensionKey("links") && len(notice.Evidence) == 1 {
+		// 同图总览已逐条列出这些连线时，只追加来源，不再次展开同一条待核说明。
+		label := notice.Evidence[0].Quote
+		if label != "" && strings.Contains(master.Reason, "「"+label+"」") &&
+			strings.TrimPrefix(notice.Reason, label+" · ") == unverifiedLinkMessage(label) {
+			notice.Reason = ""
+		}
+	}
 	if notice.Reason != "" && !strings.Contains(master.Reason, notice.Reason) {
 		if master.Reason != "" {
 			master.Reason += "\n"

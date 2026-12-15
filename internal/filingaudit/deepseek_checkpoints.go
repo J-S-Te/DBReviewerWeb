@@ -18,7 +18,8 @@ type ReviewCheckpoints interface {
 	BeforeRequest(context.Context) error
 }
 
-const checkpointProtocol = "filing-precheck-evidence-v17"
+// 检查点持久化的是验收后的回执，旧版缺口不能替代新证据策略下的核对结果。
+const checkpointProtocol = "filing-precheck-evidence-v18"
 const summaryMergeVersion = "local-audit-rule-parity-v25"
 
 // checkpointKeys 用途 按完整输入生成独立的材料及整批指纹。

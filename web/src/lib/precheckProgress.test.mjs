@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
-  formatPrecheckDuration, precheckFieldProgress, precheckFlowNodes, precheckObservationOffset, precheckProgress,
+  auditReviewSummary, formatPrecheckDuration, precheckFieldProgress, precheckFlowNodes, precheckObservationOffset, precheckProgress,
   precheckResumeWaitDuration, precheckTotalDuration, precheckWindowProgress, precheckWindowObligationLabel, visualRecheckTarget,
 } from './precheckProgress.ts'
 
@@ -257,4 +257,16 @@ test('长文窗口将技术未完成、证据不足和已核验分开', () => {
   assert.deepEqual(obligations.map(precheckWindowObligationLabel), [
     '未完整送审', '未取得完整回执', '回执未通过证据校验', '证据不足', '已验证', '历史检查点已核',
   ])
+})
+
+test('审批摘要使用终审卡的处置分类，保留旧批次范围回执兼容', () => {
+  const coverage = {
+    gaps: [{ subcheckKey: 'same', subcheckScopeKey: 'one', reviewKind: 'technical' }],
+    conclusions: [
+      { conclusion: 'pending', reviewKind: 'external', evidence: [{}] },
+      { conclusion: 'pending', checkKey: 'same', scopeKey: 'one', reviewKind: 'material' },
+      { conclusion: 'pending', checkKey: 'same', scopeKey: 'one' },
+    ],
+  }
+  assert.equal(auditReviewSummary(coverage), '明确缺陷 0 · 建议关注 0 · 材料待核 1 · 外部待查 1 · 技术未完成 1')
 })

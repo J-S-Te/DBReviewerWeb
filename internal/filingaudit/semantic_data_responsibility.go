@@ -73,3 +73,39 @@ func explicitReportUnitDataDuty(text, unit string) string {
 	}
 	return ""
 }
+
+// filingDutyEvidence 用途 在语义包配对的同一对象中逐张验证表六 04、05，不能跨表凑齐。
+// 参数 job 是当前对象的审核包，unit 是已经回查报告的单位级责任。
+// 返回值 各表部门和负责人实填引文，存在未核对的报告分工、缺栏或不唯一时返回空。
+func filingDutyEvidence(job semanticJob, unit value) []Evidence {
+	if len(job.docs) != 2 || job.docs[0].Kind != form || job.docs[1].Kind != report ||
+		job.docs[1].materialKey() != unit.source.materialKey() || job.owner == "" {
+		return nil
+	}
+	for _, line := range job.docs[1].Lines {
+		for _, clause := range strings.FieldsFunc(line.Text, func(r rune) bool { return strings.ContainsRune("，,；;。\n", r) }) {
+			if !strings.Contains(unit.source.Quote, clause) && hasDataDuty(clause) {
+				return nil
+			}
+		}
+	}
+	doc := job.docs[0]
+	var refs []Evidence
+	for _, table := range filingSubcheckTables(doc, 6) {
+		facts, _ := filingDetailFactsFromRows(doc, table.rows)
+		for _, key := range []string{filingDataDepartmentField, filingDataOfficerField} {
+			if len(facts[key]) != 1 || !branchActualValue(facts[key][0].text) {
+				return nil
+			}
+			fact := facts[key][0]
+			ref := fact.source
+			ref.Quote = evidenceQuote(fact.text)
+			verified, ok := carriedValueAnchor(doc, ref)
+			if !ok {
+				return nil
+			}
+			refs = append(refs, verified)
+		}
+	}
+	return refs
+}

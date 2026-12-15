@@ -44,6 +44,7 @@ func topologyLinkReceipts(job targetVisionJob, connections []string, items []top
 		}
 	}
 	sources := slices.Concat(job.sources, job.linkSources)
+	parsed := make(map[string]topologyLinkText)
 	for i, connection := range connections {
 		from, to, ok := topologyLinkPair(connection)
 		label := from + "→" + to
@@ -54,7 +55,7 @@ func topologyLinkReceipts(job targetVisionJob, connections []string, items []top
 		seen[key] = true
 		var refs []Evidence
 		if i < transcribed {
-			refs = topologyLinkSources(job.doc, sources, from, to)
+			refs = topologyLinkSources(job.doc, sources, parsed, from, to)
 		}
 		checks = append(checks, topologyLinkReceipt(job, label, refs))
 	}
@@ -62,14 +63,22 @@ func topologyLinkReceipts(job targetVisionJob, connections []string, items []top
 }
 
 // topologyLinkSources 用途 从送核段落中查找能证实当前连线的可定位原句。
-// 参数 doc 为原图所属报告，sources 为允许的正文来源，from 和 to 为两个端点。
+// 参数 doc 为原图所属报告，sources 为允许的正文来源，parsed 仅在本图复用分句，from 和 to 为端点。
 // 返回值 第一处可回查的同报告文字依据，无依据时为空。
-func topologyLinkSources(doc Document, sources []preparedSource, from, to string) []Evidence {
+func topologyLinkSources(doc Document, sources []preparedSource, parsed map[string]topologyLinkText,
+	from, to string,
+) []Evidence {
 	for _, source := range sources {
 		if source.Ref.materialKey() != doc.materialKey() || source.Ref.Kind != "" || source.Ref.Location == "" {
 			continue
 		}
-		if quote := topologyConnectionClause(source.Prompt.Text, from, to); quote != "" {
+		body := source.Prompt.Text
+		links, ok := parsed[body]
+		if !ok {
+			links = parseTopologyLinks(body)
+			parsed[body] = links
+		}
+		if quote := links.quote(from, to); quote != "" {
 			ref := source.Ref
 			ref.Quote = evidenceQuote(quote)
 			return []Evidence{ref}
@@ -88,41 +97,108 @@ func topologyLinkReceipt(job targetVisionJob, label string, refs []Evidence) Aud
 		check.ScopeKey = fieldSubcheckScope(job.doc, job.image.Location+"\x00"+topologyLabelKey(label))
 	} else {
 		check.Status = "insufficient_evidence"
-		check.Message = "图中可见「" + label + "」，送核正文未能证实这两个端点相连，请核对报告中的连接说明。"
+		check.Message = unverifiedLinkMessage(label)
 	}
 	return check
+}
+
+// unverifiedLinkMessage 用途 生成逐边核对的标准说明，供同图汇总识别已列出的待核。
+// 参数 label 为视觉回执中可辨认的两个端点。
+// 返回值 未能从对应报告证实连接时的核对说明。
+func unverifiedLinkMessage(label string) string {
+	return "图中可见「" + label + "」，送核正文未能证实这两个端点相连，请核对报告中的连接说明。"
 }
 
 var topologyConnectionVerb = regexp.MustCompile(
 	`^` + interconnectionActual + `(?:直接)?(?:连接(?:到|至)?|接入|接到|直连|连通|相连|互联(?:互通)?|联通|互通|` +
 		interconnectionArrow + `)$`)
-var topologyMutualLink = regexp.MustCompile(
-	`^(?:之间)?` + interconnectionActual + `(?:直接)?(?:相连|互联(?:互通)?|互通|连通|联通|直连|连接)$`)
+
+const topologyMutualVerb = `(?:之间)?` + interconnectionActual +
+	`(?:直接)?(?:相连|互联(?:互通)?|互通|连通|联通|直连|连接)`
+
+var topologyMutualLink = regexp.MustCompile(`^` + topologyMutualVerb + `$`)
+var topologyJoinedPeers = regexp.MustCompile(
+	`^(?:还|也|同时)?` + interconnectionJoin + `(?:分别)?(.+?)(?:均|分别)?` + topologyMutualVerb + `$`)
+
+// 区分额外的经由关系和目的地名称本身含有“接入”等字样。
+var topologyIndirectPeers = regexp.MustCompile(`通过|经由|[^、]经[^、]{2,}|(?:分别|均|再)(?:连接|接入|访问)`)
 
 var topologyLinkUnconfirmed = regexp.MustCompile(
-	`(?:不|未|无|待|拟|无法|没有|尚未)(?:直接)?(?:连接|接入|互联|联通|连通|互通|直连|相连)`)
+	`拟将|规划|待确认|未确认|未明确|待核|禁止|断开|不允许|不得|未能|不能|` +
+		`(?:不|未|无|待|拟|无法|没有|尚未)(?:直接|实现|建立)?(?:连接|接入|互联|联通|连通|互通|直连|相连|通过|经由|访问|登录)`)
+
+// topologyLinkText 保留同一来源内的有效分句及由完整路径证实的相邻边。
+type topologyLinkText struct {
+	clauses []interconnectionClause
+	paths   []topologyAccessPath
+}
+
+type topologyAccessPath struct{ actor, relay, target, quote string }
+
+// 中文原文常在“通过设备”和“访问目标”前后停顿，允许逗号，但不跨越另一个主语或句号。
+var topologyAccessRoute = regexp.MustCompile(
+	`(?:^|[，,])([^，,]{2,48}?)[，,]?\s*(?:通过|经由|经)([^，,]{2,48}?)[，,]?\s*` +
+		`(?:访问|登录|接入|连接到?)([^，,]{2,48})(?:[，,]|$)`)
+
+// parseTopologyLinks 用途 在完整上下文过滤历史、计划和否定后，按段提取直接连接及经由路径。
+// 参数 text 为同一报告的可引用原段。
+// 返回值 可复用的声明及访问路径，不含跨段拼接或推断连线。
+func parseTopologyLinks(text string) topologyLinkText {
+	var links topologyLinkText
+	for _, clause := range interconnectionClauses(text, "") {
+		if clause.online && !topologyLinkUnconfirmed.MatchString(clause.quote) {
+			links.clauses = append(links.clauses, clause)
+		}
+	}
+	if len(links.clauses) == 0 || !containsOne(text, []string{"通过", "经"}) {
+		return links
+	}
+	for _, sentence := range interconnectionSentence.FindAllString(fieldText(text), -1) {
+		if strings.HasSuffix(sentence, "？") || strings.HasSuffix(sentence, "?") ||
+			topologyLinkUnconfirmed.MatchString(sentence) {
+			continue
+		}
+		for _, route := range topologyAccessRoute.FindAllStringSubmatch(sentence, -1) {
+			links.paths = append(links.paths, topologyAccessPath{
+				topologyLabelKey(route[1]), topologyLabelKey(route[2]), topologyLabelKey(route[3]),
+				strings.Trim(route[0], "，, "),
+			})
+		}
+	}
+	return links
+}
 
 // topologyConnectionClause 用途 核实原句明确描述了图示两端当前的连接，排除历史、意向和转述。
 // 参数 text 为同一报告来源，from 和 to 为图中两端节点。
 // 返回值 可定位的正向连接原句，证据不足时为空。
 func topologyConnectionClause(text, from, to string) string {
+	return parseTopologyLinks(text).quote(from, to)
+}
+
+// quote 用途 为指定连线查找直接声明或完整访问路径，禁止跳过中间节点推断直连。
+// 参数 from 和 to 为从图中读取的起点和终点。
+// 返回值 保留原始标点的可定位引文，无充分依据时为空。
+func (links topologyLinkText) quote(from, to string) string {
 	if !specificTargetAssetName(from) || !specificTargetAssetName(to) || comparable(from) == comparable(to) {
 		return ""
 	}
-	for _, clause := range interconnectionClauses(text, "") {
-		if !clause.online || topologyLinkUnconfirmed.MatchString(clause.quote) || containsOne(clause.quote, []string{
-			"拟将", "规划", "待确认", "未确认", "未明确", "待核", "禁止", "断开", "不允许", "未通过",
-		}) {
-			continue
-		}
+	for _, clause := range links.clauses {
 		if topologyNamesConnected(clause, from, to) {
 			return clause.quote
+		}
+	}
+	if len(links.paths) > 0 {
+		from, to = topologyLabelKey(from), topologyLabelKey(to)
+		for _, path := range links.paths {
+			if path.actor == from && path.relay == to || path.relay == from && path.target == to {
+				return path.quote
+			}
 		}
 	}
 	return ""
 }
 
-// topologyNamesConnected 用途 只认可两端之间明确的连接动词或紧随两端的互联表述。
+// topologyNamesConnected 用途 核对明确的连接动词与同一主体指向的并列互通对象。
 // 参数 clause 为排除非当前事实的原句，from 和 to 为已核验的图示端点。
 // 返回值 关系只绑定这两个节点时为真，共同接入第三方或设备清单为假。
 func topologyNamesConnected(clause interconnectionClause, from, to string) bool {
@@ -132,6 +208,15 @@ func topologyNamesConnected(clause interconnectionClause, from, to string) bool 
 	text, first, second := topologyLabelKey(clause.quote), topologyLabelKey(from), topologyLabelKey(to)
 	if strings.Index(text, first) > strings.Index(text, second) {
 		first, second = second, first
+	}
+	// 主体只与各个宾语相连，并列客体之间不能推断为直连。
+	if strings.Contains(text, "、") {
+		if rest, ok := strings.CutPrefix(interconnectionNow.ReplaceAllString(text, ""), first); ok {
+			if peers := topologyJoinedPeers.FindStringSubmatch(rest); peers != nil {
+				return !topologyIndirectPeers.MatchString(peers[1]) &&
+					slices.Contains(strings.Split(peers[1], "、"), second)
+			}
+		}
 	}
 	_, rest, _ := strings.Cut(text, first)
 	middle, after, found := strings.Cut(rest, second)

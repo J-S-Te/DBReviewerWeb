@@ -11,13 +11,14 @@ const detailedGradeMatch = "数据级别相符"
 
 type detailedDataReading struct {
 	name, grade, storage Evidence
+	otherSites           []Evidence
 	class                carriedDataClass
 	place                string
 }
 
 // comprehensiveData 用途 对已配对材料逐张核对表六，并反查报告独有的数据类别。
 // 参数 filing 为备案表，doc 为同对象报告。
-// 返回值 按表序及报告顺序排列的级别、主存储和类别对应关系。
+// 返回值 按表序及报告顺序排列的级别、主存储和类别对应关系，区分重名与存储缺证。
 func comprehensiveData(filing, doc Document) []ComprehensiveItem {
 	if filing.Kind != form || doc.Kind != report || !sameDateComparisonObject(filing, doc) ||
 		!separateMaterialSources(filing.evidenceAt("", ""), doc.evidenceAt("", "")) {
@@ -55,6 +56,7 @@ func comprehensiveData(filing, doc Document) []ComprehensiveItem {
 			item.Subject = strings.TrimSpace(fmt.Sprintf("表六第%d张 %s", sheets[i], name))
 			item.Status = "pending"
 			item.Message = "表六数据名称无法唯一对应报告 R04，请核实分类范围。"
+			item.storageGapOnly = false
 			item.Evidence = nil
 			for _, ref := range []Evidence{left.name, left.grade, left.storage} {
 				if ref.HasDirectQuote() {
@@ -76,7 +78,7 @@ func comprehensiveData(filing, doc Document) []ComprehensiveItem {
 
 // detailedFormData 用途 将一张物理表六上的名称、拟定级别和存储值分别绑定至实填位置。
 // 参数 filing 为备案表，table 为单张表六的行集合。
-// 返回值 可唯一核对的名称及实填证据，歧义选项不作为已确认事实。
+// 返回值 可核对的名称、级别与同格存储选项集合，缺项时不推断位置。
 func detailedFormData(filing Document, table filingSubcheckRows) (string, detailedDataReading) {
 	var row detailedDataReading
 	var label string
@@ -102,7 +104,10 @@ func detailedFormData(filing Document, table filingSubcheckRows) (string, detail
 			row.class = dataClass(selected[0])
 		}
 	}
-	row.place, row.storage = carriedStorageValue(filing, table)
+	place, selected := carriedStorageValue(filing, table)
+	if place != "" {
+		row.place, row.storage, row.otherSites = place, selected[0], selected[1:]
+	}
 	return label, row
 }
 
@@ -205,7 +210,7 @@ var detailedStorageSubject = regexp.MustCompile(`^(.{1,80}?)(?:实际|均|主要
 
 // bindDetailedStorage 用途 仅给当前具名数据或明确全量声明绑定主存储证据。
 // 参数 doc 为报告，origin 为所在段落，clause 为当前短句，index 为 R04 类别索引。
-// 返回值 无。多处不同位置的声明保留歧义，禁止后者覆盖前者。
+// 返回值 无。保留多处不同的声明及其引文，不把不一致的地点并入单侧缺证。
 func bindDetailedStorage(doc Document, origin Evidence, clause string, index map[string]detailedDataReading) {
 	var name, place string
 	all := false
@@ -233,8 +238,11 @@ func bindDetailedStorage(doc Document, origin Evidence, clause string, index map
 	}
 	bind := func(key string) {
 		row := index[key]
-		if row.storage.Location != "" && row.place != place {
+		if row.storage.Location != "" && (row.place != place || len(row.otherSites) != 0) {
 			row.place = ""
+			if len(row.otherSites) == 0 {
+				row.otherSites = []Evidence{ref}
+			}
 		} else {
 			row.place, row.storage = place, ref
 		}
@@ -249,7 +257,7 @@ func bindDetailedStorage(doc Document, origin Evidence, clause string, index map
 	}
 }
 
-// compareDetailedData 用途 分别判定同类数据的分级及存储证据，只有互斥级别才能形成明确缺陷。
+// compareDetailedData 用途 分别判定同类数据的分级及存储地点集合，只有互斥级别才能形成明确缺陷。
 // 参数 subject 为数据名称，left、right 分别为表六和报告中的可核实事实。
 // 返回值 一条类别对照结果，优先保留有分歧的字段位置。
 func compareDetailedData(subject string, left, right detailedDataReading) ComprehensiveItem {
@@ -272,10 +280,14 @@ func compareDetailedData(subject string, left, right detailedDataReading) Compre
 		if left.place == "" || right.place == "" {
 			storage = detailedDataGap("主存储位置", left.place == "", right.place == "")
 			switch {
+			case len(right.otherSites) > 0:
+				storage += "，请核实报告不同存储声明的适用范围"
 			case left.place != "" && storageProcessingClause(right.storage.Quote) != "":
 				storage += "。表六已填写存储位置，报告中的处理活动无法说明地点，请核实数据实际存放的机房或平台是否与表六一致"
 			case left.place != "" && strings.Contains(right.storage.Quote, "云"):
 				storage += "，请核实具体平台是否与表六实填一致"
+			case left.place != "" && len(left.otherSites) > 0:
+				storage += "。表六已填写多处存储位置，请核对表六与报告中各类数据的对应范围和主存储地点"
 			case left.place != "":
 				storage += "。表六已填写存储位置，请核实报告中对应的实际存放地点并区分备份位置"
 			default:
@@ -293,12 +305,24 @@ func compareDetailedData(subject string, left, right detailedDataReading) Compre
 	row.Message = grade + "，" + storage + "。"
 	refs := []Evidence{left.grade, right.grade, left.storage, right.storage, left.name, right.name}
 	if row.Status == "pending" && left.class&right.class != 0 {
+		// 仅报告侧缺少具体地点时可并入共同待核，两地相异、同侧多种矛盾声明需独立处理。
+		row.storageGapOnly = left.place != "" && right.place == "" && len(right.otherSites) == 0
+
 		// 共同地点待核时，两侧清单和地点优先，报告分级原句包含名单时可同时举证。
 		reportName := right.name
 		if strings.Contains(right.grade.Quote, subject) {
 			reportName = right.grade
 		}
 		refs = []Evidence{left.name, reportName, left.storage, right.storage, left.grade, right.grade}
+		if row.storageGapOnly || len(left.otherSites)+len(right.otherSites) > 0 {
+			// 同一位置集中的各个实填选项和报告位置优先于已核对的等级。
+			reportSite := right.storage
+			if !reportSite.HasDirectQuote() {
+				reportSite = reportName
+			}
+			refs = slices.Concat([]Evidence{left.storage, reportSite}, right.otherSites, left.otherSites,
+				[]Evidence{left.name, reportName})
+		}
 	}
 	for _, ref := range refs {
 		if ref.HasDirectQuote() && len(row.Evidence) < 4 {

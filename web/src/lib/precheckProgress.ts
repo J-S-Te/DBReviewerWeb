@@ -408,7 +408,7 @@ export function auditRelationSummary(detail?: NonNullable<Precheck['coverage']>[
  * 参数 gap 为一条未通过核验的原件记录。
  * 返回值 该条记录的处置类别。
  */
-export function auditGapLabel(gap: PrecheckCoverageGap) {
+export function auditGapLabel(gap: Pick<PrecheckCoverageGap, 'reviewKind'>) {
   switch (gap.reviewKind) {
     case 'material': return '材料待核'
     case 'external': return '外部待查'
@@ -440,7 +440,9 @@ export function auditReviewSummary(coverage?: Precheck['coverage']) {
     else if (card.conclusion === 'conflict') label = '结论冲突'
     else if (card.conclusion === 'pending') {
       const group = kinds.get(JSON.stringify([card.checkKey, card.scopeKey]))
-      if (group?.size === 1) label = [...group][0] ?? label
+      // 历史批次没有卡片级去向，才按当时的范围回执兼容展示。
+      if (card.reviewKind) label = auditGapLabel(card)
+      else if (group?.size === 1) label = [...group][0] ?? label
       else if (!group && card.evidence?.length) label = '材料待核'
     } else continue
     totals.set(label, (totals.get(label) ?? 0) + 1)

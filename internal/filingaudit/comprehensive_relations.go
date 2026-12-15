@@ -75,11 +75,19 @@ var relationAudience = regexp.MustCompile(
 		`(?:面向|仅供|仅限)[^，,；;。！？]{0,28}(?:公众|群众|人员|用户|员工|居民|市民|单位|部门|机构|企业|客户|师生|学生|教师)|` +
 		`(?:向|为)[^，,；;。！？]{2,28}提供[^，,；;。！？]{0,20}服务`)
 
+// relationDeclaredAudience 用途 核验报告中的实际服务对象，排除空白占位说明。
+// 参数 text 为当前服务对象原句。
+// 返回值 有明确服务对象时为真。
+func relationDeclaredAudience(text string) bool {
+	audience := relationAudience.FindString(strings.Join(strings.Fields(text), ""))
+	return filled(audience) && !containsOne(audience, []string{"待确认", "待定", "未明确", "未填写", "请填写"})
+}
+
 // 受损条件本身不能让后续的客体或程度描述被识别为具体后果。
 var relationDamageCondition = regexp.MustCompile(
 	`(?:(?:系统服务|系统|服务)(?:发生|出现)?中断|业务信息(?:被|发生)?(?:泄露|丢失|篡改|破坏))(时|后|将|会|可能|导致|造成|影响|对|[，,。]|$)`)
 
-// rejection 用途 限定原文取证章节并校验引文是否承担对应的事实角色。
+// rejection 用途 限定原文取证章节并校验实填引文能否承担对应的事实角色。
 // 参数 primary 为默认章节，section 为来源章节，text 为待送审原文或实际引文。
 // 返回值 不可采用的原因，通过时为空。
 func (pair reviewRelation) rejection(primary, section, text string) string {
@@ -87,11 +95,8 @@ func (pair reviewRelation) rejection(primary, section, text string) string {
 	if !slices.Contains(allowed, section) {
 		return "引自" + section + "，应取自" + strings.Join(allowed, "或")
 	}
-	if section == "R03" && primary == "R10" {
-		audience := relationAudience.FindString(strings.Join(strings.Fields(text), ""))
-		if !filled(audience) || containsOne(audience, []string{"待确认", "待定", "未明确", "未填写", "请填写"}) {
-			return "R03 引文未明确服务对象"
-		}
+	if section == "R03" && primary == "R10" && !relationDeclaredAudience(text) {
+		return "R03 引文未明确服务对象"
 	}
 	switch {
 	case pair == businessConsequence || pair == serviceConsequence:
@@ -317,7 +322,7 @@ func (w relationWindow) quote(pair reviewRelation, primary string,
 	return relationSource{}, primary + " 引用来源不在本轮送审范围"
 }
 
-// verify 用途 分项核对复核结果的归属、唯一性及双边原文。模型只能提供审阅线索。
+// verify 用途 分项核对回执的归属、唯一性和双边原文，换引补证时仅给出人工核验依据。
 // 参数 owner 为对象标识，raw 为模型正文，out 接收已绑定的关系和未完成原因。
 // 返回值 无。
 func (w relationWindow) verify(owner string, raw []byte, out *ComprehensiveReview) {
@@ -365,6 +370,15 @@ func (w relationWindow) verify(owner string, raw []byte, out *ComprehensiveRevie
 			status = "checked"
 		}
 		message := pair.guidance(r)
+		if pair.Key == "service_boundary" && !comparableBoundary(chain[0].ref.Quote, chain[1].ref.Quote) {
+			access, ok := w.boundaryAccess(pair, chain[1])
+			if !ok {
+				out.limit(pair.Subject + "未完成复核，R02 与 R03 未提供同一口径的服务对象、接入限制或定级范围。")
+				continue
+			}
+			chain[0], status = access, "pending"
+			message = "R02 的接入用户与 R03 的服务对象采用不同分类，请核实各类用户实际使用的入口和服务范围。"
+		}
 		if pair.Key == "deployment_storage" && processingOnly(chain[1].ref.Quote) {
 			status = "pending"
 			message = "R02 说明部署环境，R04 引文仅描述处理活动，请核实主数据实际存放的机房或平台。"
