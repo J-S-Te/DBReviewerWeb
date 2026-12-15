@@ -22,6 +22,7 @@ case "$*" in
     [ "$#" -ge 2 ] || exit 2
     [ ! -f "$STATE/pending" ] || exit 3
     : > "$STATE/pending"
+    printf '%s' "${DEEPSEEK_VISION_MODEL:-}" > "$STATE/vision"
     binding=${2%:18446}
     echo "${binding#*:}" >> "$STATE/attempts"
     echo "$binding" > "$STATE/binding"
@@ -61,7 +62,9 @@ if START_ERROR="权限错误" bash "$root/remote" stage "${first[@]}"; then exit
 if BUSY="18446 19446" bash "$root/remote" stage "${first[@]}"; then exit 1; fi
 [[ $(cat "$root/attempts") == $'18446\n19446' && ! -e "$route" ]] || exit 1
 : > "$root/attempts"
-BUSY=18446 bash "$root/remote" stage "${first[@]}"
+DEEPSEEK_BASE_URL='' DEEPSEEK_VISION_MODEL=legacy-vision BUSY=18446 \
+  bash "$root/remote" stage "${first[@]}"
+if [[ -s "$root/vision" ]]; then echo "平台覆盖了独立审核默认视觉配置" >&2; exit 1; fi
 [[ $(cat "$root/attempts") == $'18446\n19446' && ! -e "$route" ]] || exit 1
 for bad in 0.0.0.0:19446 127.0.0.1:19447 127.0.0.1:19448 $'127.0.0.1:19446\n0.0.0.0:19446'; do
   if OVERRIDE_BINDING="$bad" bash "$root/remote" activate "${first[@]}"; then exit 1; fi
@@ -72,7 +75,9 @@ bash "$root/remote" activate "${first[@]}"
 [[ $(bash "$root/remote" probe "${first[@]}") == "$new 19446" ]] || exit 1
 : > "$root/attempts"
 next=("$root" "$web" "$old" "$new 19446" "$CANDIDATE_IMAGE")
-IMAGE_REVISION="$old" BUSY=18447 bash "$root/remote" stage "${next[@]}"
+DEEPSEEK_BASE_URL='' DEEPSEEK_VISION_MODEL=off IMAGE_REVISION="$old" BUSY=18447 \
+  bash "$root/remote" stage "${next[@]}"
+[[ $(cat "$root/vision") == off ]] || exit 1
 [[ $(cat "$root/attempts") == $'18447\n19447' && $(cat "$route") == "$new 19446" ]] || exit 1
 bash "$root/remote" activate "${next[@]}"
 [[ $(cat "$route") == "$old 19447" ]] || exit 1
@@ -96,7 +101,9 @@ if IMAGE_REVISION="$old" bash "$root/remote" stage "${args[@]:1}"; then
   echo "未拒绝旧提交镜像" >&2
   exit 1
 fi
-bash "$root/remote" stage "${args[@]:1}"
+DEEPSEEK_BASE_URL=https://gateway.invalid DEEPSEEK_VISION_MODEL=custom-vision \
+  bash "$root/remote" stage "${args[@]:1}"
+[[ $(cat "$root/vision") == custom-vision ]] || exit 1
 [[ $(cat "$route") == "$old 18446" ]] || exit 1
 if FAIL_SMOKE=1 bash "$root/remote" "${args[@]}"; then exit 1; fi
 [[ $(cat "$route") == "$old 18446" ]]

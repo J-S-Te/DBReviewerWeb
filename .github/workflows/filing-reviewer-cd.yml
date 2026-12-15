@@ -119,7 +119,10 @@ jobs:
           TAG: ${{ steps.refs.outputs.push_tag }}
         run: |
           export REVIEW_SERVICE_TOKEN=$(openssl rand -hex 32)
-          id=$(docker run -d -p 127.0.0.1::18446 -e REVIEW_SERVICE_TOKEN "$TAG")
+          # 与 test 一样加载镜像内的配置，离线联测只给合成凭据。
+          id=$(docker run -d -p 127.0.0.1::18446 -e REVIEW_SERVICE_TOKEN \
+            -e REVIEW_MODEL_CONFIG=/etc/reviewer/deepseek.json \
+            -e DEEPSEEK_API_KEY=offline-fixture "$TAG")
           trap 'docker rm -f "$id"' EXIT
           port=$(docker port "$id" 18446/tcp | cut -d: -f2)
           curl --retry-all-errors --retry-delay 1 --retry 5 -fsS "http://127.0.0.1:$port/readyz"

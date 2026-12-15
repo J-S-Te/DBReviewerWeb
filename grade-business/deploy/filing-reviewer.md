@@ -25,7 +25,10 @@ DBFilingReviewer 负责审核 API 和 CI。DBReviewerWeb 负责账号、案件�
 | test 环境密钥 | REVIEW_SERVICE_TOKEN | 由密钥管理器生成的随机服务令牌，至少 32 个字符、单行，平台与服务共用 |
 
 复用平台的 SSH、ACR、DEPLOY_PATH 和 DEEPSEEK_API_KEY 配置。
-可沿用 DEEPSEEK_VISION_MODEL 密钥与受信的 DEEPSEEK_BASE_URL 变量。
+未配置 DEEPSEEK_BASE_URL 时，独立服务使用审核镜像自带的文本和视觉模型全名。
+平台内嵌客户端的视觉模型标识不会覆盖独立服务。DEEPSEEK_VISION_MODEL=off 仍关闭视觉。
+设置受信的 DEEPSEEK_BASE_URL 后，视觉模型按该网关配置传递。
+推送前用合成凭据加载镜像内的模型配置，并通过未授权外发的合成材料测试接口。
 模型配置在新审核容器启动时加载。独立服务只绑定宿主回环地址，容器内固定使用 18446。
 主备容器交替发布，第一槽使用 18446 或 19446，第二槽使用 18447 或 19447。
 仅当 Docker 报端口占用时尝试本槽的备用端口，保留占用者和当前路由。

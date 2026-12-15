@@ -49,6 +49,20 @@ fi
   { echo "审核镜像必须与平台同仓且摘要不同" >&2; exit 1; }
 name="db-filing-reviewer-test-$slot"
 fallback=$((slot + 1000))
+# 用途 诊断未能启动的备用容器，只记录状态和配置错误类别，禁止输出原始日志。
+# 参数 无，使用已经核实归属的备用容器名。
+# 返回值 无，诊断不可用时不改变发布结果。
+report_startup_failure() {
+  local state
+  state=$(docker inspect -f '{{.State.Status}}' "$name") || return 0
+  case "$state" in
+    exited|restarting|dead)
+      echo "审核备用容器状态 $state" >&2
+      if docker logs --tail 8 "$name" 2>&1 | grep -F DEEPSEEK_VISION_MODEL >/dev/null; then
+        echo '审核容器启动日志提示视觉模型配置不兼容' >&2
+      fi ;;
+  esac
+}
 if [[ "$action" == stage ]]; then
   # 切换时重新加锁并核对平台版本与当前路由。
   exec 9>&-
@@ -59,11 +73,18 @@ if [[ "$action" == stage ]]; then
     { echo "候选镜像的审核服务标识或提交不符" >&2; exit 1; }
   if docker container inspect "$name" >/dev/null 2>&1; then
     [[ "$(docker inspect -f '{{index .Config.Labels "filing.test.slot"}}' "$name")" == "$slot" ]] || exit 1
+    report_startup_failure
     # 备用槽的旧进程先优雅排空。活跃槽在整个过程中持续服务。
     docker stop --time 660 "$name"
     docker rm "$name"
   fi
+  # 默认官方端点由审核镜像维护模型全名。平台的旧模型标识仅适用于内嵌客户端。
+  # 显式关闭视觉和自定义网关的模型设置仍由部署方决定。
   export REVIEW_MODEL_CONFIG=/etc/reviewer/deepseek.json
+  if [[ -z "${DEEPSEEK_BASE_URL:-}" &&
+        ! "${DEEPSEEK_VISION_MODEL:-}" =~ ^[[:space:]]*[oO][fF][fF][[:space:]]*$ ]]; then
+    unset DEEPSEEK_VISION_MODEL
+  fi
   # 直接让 Docker 绑定端口，避免先探测再启动之间的抢占。失败只清理本次创建的容器。
   for port in "$slot" "$fallback"; do
     id=$(docker create --name "$name" --label "filing.test.slot=$slot" --restart unless-stopped \
@@ -85,7 +106,10 @@ elif [[ "$action" != activate ]]; then
 fi
 [[ "$(docker inspect -f '{{.Config.Image}}' "$name")" == "$image" ]] || exit 1
 # 两次 SSH 会话均从候选容器读取实际绑定，拒绝非回环、多重映射或跨槽端口。
-binding=$(docker port "$name" 18446/tcp)
+if ! binding=$(docker port "$name" 18446/tcp); then
+  report_startup_failure
+  exit 1
+fi
 [[ "$binding" == "127.0.0.1:$slot" || "$binding" == "127.0.0.1:$fallback" ]] ||
   { echo "审核容器端口映射不符合本槽约束" >&2; exit 1; }
 port=${binding##*:}
