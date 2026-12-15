@@ -16,7 +16,7 @@ const relationSummary = computed(() => auditRelationSummary(detail.value))
     <summary>
       {{ reasons.length ? '本批审核范围不完整 · 查看原因' : '全面审核明细' }}
       <span v-if="detail">核对明细 {{ detail.reviewed }} 项</span>
-      <span v-if="reviewSummary" class="relation-summary">{{ reviewSummary }}</span>
+      <span v-if="reviewSummary" class="relation-summary">终审卡片 · {{ reviewSummary }}</span>
       <span v-else-if="detail">存疑明细 {{ detail.unresolved }} 项</span>
       <span v-if="relationSummary" class="relation-summary">{{ relationSummary }}</span>
     </summary>

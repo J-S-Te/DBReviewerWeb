@@ -274,3 +274,21 @@ for (const status of ['running', 'succeeded']) {
     assert.match(readableText(root), status === 'running' ? /待核范围 · 1 处/ : /待核验范围 · 1 处/)
   })
 }
+
+test('分别标明基础规则、终审卡片、字段处理和跨章复核的统计口径', async t => {
+  const coverage = {
+    status: 'partial', conclusions: [{ conclusion: 'pending', reviewKind: 'material' }],
+    ruleExecutions: [{ ruleId: 'assets', title: '资产', status: 'checked' }],
+    subchecks: [{ ruleId: 'assets', key: 'cloud', status: 'not_applicable', title: '上云' }],
+    comprehensive: { status: 'partial', reviewed: 2, unresolved: 1,
+      relationTotal: 2, relationChecked: 1, relationPending: 0, published: true },
+  }
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ ...job, coverage }))
+  const root = mountPanel(t)
+  await setImmediate()
+  const text = readableText(root)
+  assert.match(text, /基础规则/)
+  assert.match(text, /终审卡片/)
+  assert.match(text, /字段已处理\s*1\s*\/\s*1/)
+  assert.match(text, /跨章复核.*未完成 1/)
+})
