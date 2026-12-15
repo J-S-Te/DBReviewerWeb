@@ -402,8 +402,11 @@ export function auditScopeLimitations(coverage?: Precheck['coverage']) {
   if (coverage?.ruleExecutions?.some(rule => rule.status === 'execution_failed')) reasons.add('部分规则执行失败。')
   const gaps = coverage?.gaps ?? []
   for (const gap of gaps) {
-    if (gap.reviewKind === 'technical') reasons.add(gap.reason || '基础审核未取得有效回执。')
-    else if (gap.reviewKind !== 'external' && gap.reviewKind !== 'material') reasons.add('基础审核尚有未覆盖项，详见审核缺口。')
+    if (gap.reviewKind === 'technical') {
+      const location = [gap.fileName, gap.location].filter(Boolean).join(' · ')
+      const reason = gap.reason?.replace(/待人工核验$/u, '未取得完整的核验依据') || '基础审核未取得有效回执。'
+      reasons.add([location, reason].filter(Boolean).join(' · '))
+    } else if (gap.reviewKind !== 'external' && gap.reviewKind !== 'material') reasons.add('基础审核尚有未覆盖项，详见审核缺口。')
   }
   if (coverage?.status === 'partial' && !gaps.length) reasons.add('基础审核尚有未覆盖项，详见审核缺口。')
   if (!reasons.size && detail?.relationTotal &&

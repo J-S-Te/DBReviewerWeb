@@ -1,35 +1,25 @@
 package precheck
 
 import (
-	"context"
-	"errors"
+	"net/http"
 	"testing"
 
-	"grade-business/internal/filingaudit"
+	"grade-business/internal/filingcontract"
 )
 
-type tracePartialQuality struct{ industryAssessor }
-
-// ReviewQuality 用途 模拟部分窗口成功和另一个窗口超时。
-// 参数 ctx 与 docs 为测试调用上下文和原件。
-// 返回值 已确认的质量问题和模拟超时。
-func (tracePartialQuality) ReviewQuality(
-	_ context.Context, _ []filingaudit.Document,
-) (filingaudit.QualityReview, error) {
-	return filingaudit.QualityReview{Status: "partial", Findings: []filingaudit.QualityFinding{
-		{Message: "正文错字"},
-	}}, errors.New("窗口超时")
-}
-
-// TestTracePartialQualityRetained 用途 确认终审服务保留部分成功窗口的质量结果。
-// 参数 t 为测试环境。
-// 返回值 无。
+// TestTracePartialQualityRetained 用途 在有失败窗口时确认有效质量意见经 HTTP 和数据库仍保留。
+// 参数 t 为隔离测试上下文。
+// 返回值 无，缺少已核验的正文意见时失败。
 func TestTracePartialQualityRetained(t *testing.T) {
-	svc := Service{assessor: &tracePartialQuality{}}
-	var result filingaudit.BatchResult
-	svc.attachSemanticQuality(t.Context(), &result, nil)
-	if result.Quality == nil || result.Quality.Status != "partial" || len(result.Quality.Findings) != 1 {
-		t.Fatalf("应保留已核验的正文情况：%+v", result.Quality)
+	service, filing := newTestBatch(t)
+	serveTestReviewer(t, service, func(w http.ResponseWriter, r *http.Request, m reviewerManifest) {
+		out := reviewerReply{Mode: "partial"}
+		out.Coverage = &filingcontract.Coverage{Status: "partial", Quality: &filingcontract.QualityReview{Status: "partial", Findings: []filingcontract.QualityFinding{{Message: "正文错字"}}}}
+		writeTestResult(w, m, out)
+	})
+	result := assertQueuedResult(t, service, filing, "deepseek").Coverage
+	if result == nil || result.Quality == nil || result.Quality.Status != "partial" || len(result.Quality.Findings) != 1 {
+		t.Error("未保留部分窗口质量结果")
 	}
 }
 
@@ -37,8 +27,8 @@ func TestTracePartialQualityRetained(t *testing.T) {
 // 参数 t 为测试环境。
 // 返回值 无。
 func TestTraceVisionReasonUsesTechnicalDiagnostic(t *testing.T) {
-	job := Job{Status: "succeeded", Coverage: &filingaudit.Coverage{Gaps: []filingaudit.CoverageGap{{
-		Kind: filingaudit.GapKindVisualUnverified, Reason: "请核对图中的平台名称、保护等级和备案编号。",
+	job := Job{Status: "succeeded", Coverage: &filingcontract.Coverage{Gaps: []filingcontract.CoverageGap{{
+		Kind: filingcontract.GapKindVisualUnverified, Reason: "请核对图中的平台名称、保护等级和备案编号。",
 	}}}}
 	const missingModel = "未配置视觉模型"
 	nodes := reviewStages(job, false, 0, 0, visionStageDiagnostic(job.Coverage, missingModel))

@@ -4,7 +4,7 @@ import (
 	"context"
 
 	"github.com/jackc/pgx/v5"
-	"grade-business/internal/filingaudit"
+	"grade-business/internal/filingcontract"
 	"grade-business/internal/filingpolicy"
 )
 
@@ -45,7 +45,7 @@ const insertCurrentBatch = `INSERT INTO filing_prechecks AS current
 		(` + resumeWaitStartSQL + `),resume_wait_duration_ms,COALESCE(authorized_by,''),authorized_at,
 		CASE WHEN status IN ('queued','running') AND cancelled_at IS NULL THEN initial_review END`
 
-// startBatch 用途 锁定当前版本的批次，完成或失败后原子归档并创建新批次。
+// startBatch 用途 分开保存文本与图片许可，锁定当前版本的批次，完成或失败后原子归档并创建新批次。
 // 参数 ctx、filing、snapshot、policy 为请求上下文、备案、材料快照与规则版本。
 // 参数 force 表示显式重审，authorizedBy 为本次操作确认外部处理的会话账号。
 // 返回值 本版本进行中的批次、刚创建的批次，或数据库错误。
@@ -53,7 +53,15 @@ func (s *Service) startBatch(ctx context.Context, filing string, snapshot Snapsh
 	policy filingpolicy.Policy, force bool, authorizedBy string,
 ) (Job, error) {
 	rules := policy.For(filingpolicy.Initial)
-	initial, unitKey := s.queuedReviewForSnapshot(ctx, filing, snapshot, evaluateWithPolicy(snapshot.Materials, rules))
+	initial := queuedInitialReview(evaluateWithPolicy(snapshot.Materials, rules))
+	unitKey := ""
+	if s.reviewer != nil && s.unit != nil {
+		unit, err := s.unit(ctx, filing)
+		if err != nil {
+			return Job{}, err
+		}
+		unitKey = unitFingerprint(unit)
+	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return Job{}, err
@@ -62,7 +70,7 @@ func (s *Service) startBatch(ctx context.Context, filing string, snapshot Snapsh
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(`+filingLockKey+`)`, filing); err != nil {
 		return Job{}, err
 	}
-	if s.prepareContent != nil {
+	if s.reviewer != nil {
 		var current int64
 		err := tx.QueryRow(ctx, `SELECT material_revision FROM business_cases
 			WHERE id=$1 AND discarded_at IS NULL FOR SHARE`, filing).Scan(&current)
@@ -74,8 +82,8 @@ func (s *Service) startBatch(ctx context.Context, filing string, snapshot Snapsh
 		}
 	}
 	args := []any{filing, snapshot.Revision, snapshot.Materials, policy.Version,
-		rules, s.auditProfile(), force, initial, authorizedBy, unitKey,
-		authorizedBy != "" && filingaudit.TargetImagesAuthorized(ctx)}
+		rules, s.profile(), force, initial, authorizedBy, unitKey,
+		authorizedBy != "" && filingcontract.TargetImagesAuthorized(ctx)}
 	job, activeForce, err := scanBatch(tx.QueryRow(ctx, insertCurrentBatch, args...))
 	if err == pgx.ErrNoRows {
 		// 当前运行批次仍绑定上一版单位事实，不返回它的首版。

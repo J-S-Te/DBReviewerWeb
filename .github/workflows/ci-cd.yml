@@ -3,7 +3,7 @@ name: grade-business-ci-cd
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: ['**']
   schedule:
     # 北京时间周日凌晨，全量验收不发布。
     - cron: '23 19 * * 6'
@@ -35,7 +35,8 @@ jobs:
       actions: read
       pull-requests: read
     outputs:
-      go_scope: ${{ steps.scope.outputs.go_scope }}
+      go_scope: ${{ steps.scope.outputs.go_scope }}${{ steps.reviewer.outputs.scope_revision }}
+      reviewer_sha: ${{ steps.reviewer.outputs.sha }}
       run_web: ${{ steps.scope.outputs.run_web }}
       run_go: ${{ steps.scope.outputs.run_go }}
       matrix: ${{ steps.scope.outputs.matrix }}
@@ -69,6 +70,17 @@ jobs:
           fi
           python3 -B grade-business/deploy/ci_scope.py < "$RUNNER_TEMP/paths" |
             tee -a "$GITHUB_OUTPUT"
+      - name: 固定本次联测的公开审核服务主线提交
+        id: reviewer
+        if: steps.scope.outputs.reviewer == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha=$(git ls-remote --exit-code https://github.com/J-S-Te/DBFilingReviewer.git \
+            refs/heads/main | cut -f1)
+          [[ "$sha" =~ ^[a-f0-9]{40}$ ]]
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "scope_revision=@$sha" >> "$GITHUB_OUTPUT"
       - name: 查找待发布源码树对应的 PR CI 验收
         id: reuse
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -76,7 +88,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TESTED_TREE: ${{ steps.scope.outputs.tested_tree }}
-          GO_SCOPE: ${{ steps.scope.outputs.go_scope }}
+          GO_SCOPE: ${{ steps.scope.outputs.go_scope }}${{ steps.reviewer.outputs.scope_revision }}
         run: |
           set -euo pipefail
           if run_id=$(timeout 25s python3 grade-business/deploy/github-ci-reuse.py \
@@ -185,16 +197,28 @@ jobs:
         with:
           path: ${{ runner.temp }}/ci-debs/*.deb
           key: ${{ steps.tools.outputs.cache-primary-key }}
+      - name: 仅拉取已锁定的公开审核服务源码
+        if: matrix.reviewer
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: J-S-Te/DBFilingReviewer
+          ref: ${{ needs.detect-scope.outputs.reviewer_sha }}
+          path: ci-reviewer
+          persist-credentials: false
       - name: Test Go with isolated PostgreSQL (${{ matrix.name }})
         working-directory: grade-business
         env:
           GRADE_ACCESS_TEST_DSN: postgres://ci:ci@127.0.0.1:15444/grade_business_test?sslmode=disable
           GRADE_BUSINESS_TEST_DSN: postgres://ci:ci@127.0.0.1:15444/grade_business_test?sslmode=disable
           FILING_WORD_TEST_DOC: ${{ github.workspace }}/定级材料模版/附件2 网络安全等级保护备案表（2025版）.doc
+          REVIEWER_SHA: ${{ matrix.reviewer && needs.detect-scope.outputs.reviewer_sha || '' }}
           TEST_PACKAGES: ${{ matrix.packages }}
           TEST_SHARD: ${{ matrix.shard }}
         run: |
           set -euo pipefail
+          if [[ -n "$REVIEWER_SHA" ]]; then
+            source deploy/ci-reviewer.sh
+          fi
           read -ra pkgs <<< "$TEST_PACKAGES"
           [[ ${#pkgs[@]} -gt 0 ]]
           extra_flags=()
@@ -259,6 +283,7 @@ jobs:
     if: >-
       always() &&
       !cancelled() &&
+      github.repository == 'J-S-Te/DBReviewerWeb' &&
       github.event_name != 'pull_request' &&
       github.ref == 'refs/heads/main' &&
       needs.detect-scope.result == 'success' &&
@@ -332,6 +357,7 @@ jobs:
     if: >-
       always() &&
       !cancelled() &&
+      github.repository == 'J-S-Te/DBReviewerWeb' &&
       github.event_name != 'pull_request' &&
       github.ref == 'refs/heads/main' &&
       (needs.image.result == 'success' ||
@@ -352,14 +378,12 @@ jobs:
       - name: Deploy ACR image to test
         shell: bash
         env:
-          FILING_REVIEWER_ENABLED: ${{ vars.FILING_REVIEWER_ENABLED || 'false' }}
+          FILING_REVIEWER_ENABLED: ${{ vars.FILING_REVIEWER_ENABLED || 'true' }}
           REVIEW_SERVICE_TOKEN: ${{ secrets.REVIEW_SERVICE_TOKEN }}
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
           DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
           DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
-          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
-          DEEPSEEK_VISION_MODEL: ${{ secrets.DEEPSEEK_VISION_MODEL }}
           DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
           DEPLOY_PATH: ${{ vars.DEPLOY_PATH }}
           IMAGE_REF: ${{ needs.image.outputs.image_ref }}
@@ -405,13 +429,12 @@ jobs:
             exit
           fi
           if [[ "$FILING_REVIEWER_ENABLED" == true ]]; then
-            [[ ${#REVIEW_SERVICE_TOKEN} -ge 32 ]] || exit 1
+            [[ ${#REVIEW_SERVICE_TOKEN} -ge 32 && "$REVIEW_SERVICE_TOKEN" != *$'\r'* &&
+               "$REVIEW_SERVICE_TOKEN" != *$'\n'* ]] || exit 1
           else
             [[ "$FILING_REVIEWER_ENABLED" == false ]] || exit 1
-            unset REVIEW_SERVICE_TOKEN
+            REVIEW_SERVICE_TOKEN=''
           fi
-          : "${DEEPSEEK_API_KEY:?missing DEEPSEEK_API_KEY repository secret}"
-          [[ "$DEEPSEEK_API_KEY" != *$'\r'* && "$DEEPSEEK_API_KEY" != *$'\n'* ]]
           : "${IMAGE_REF:?missing image digest reference}"
           : "${GRADE_SMOKE_BASE_URL:?missing GRADE_SMOKE_BASE_URL}"
           : "${GRADE_SMOKE_USERNAME:?missing GRADE_SMOKE_USERNAME}"
@@ -486,9 +509,8 @@ jobs:
           fi
           # 密钥只经受信 SSH 标准输入进入部署进程，避免进入命令参数或配置文件。
           {
-            printf 'export FILING_REVIEWER_ENABLED=%q REVIEW_SERVICE_TOKEN=%q\n' \
-              "$FILING_REVIEWER_ENABLED" "${REVIEW_SERVICE_TOKEN:-}"
-            for name in DEEPSEEK_API_KEY DEEPSEEK_VISION_MODEL GRADE_SMOKE_BASE_URL GRADE_SMOKE_USERNAME \
+            for name in FILING_REVIEWER_ENABLED REVIEW_SERVICE_TOKEN \
+              GRADE_SMOKE_BASE_URL GRADE_SMOKE_USERNAME \
               GRADE_SMOKE_PASSWORD GRADE_SMOKE_AREA_CODE GRADE_SMOKE_REPORT_ID \
               GRADE_SMOKE_ATTACHMENT_ID; do
               printf 'export %s=%q\n' "$name" "${!name}"

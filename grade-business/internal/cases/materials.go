@@ -275,14 +275,14 @@ func closeValidatedMaterial(ctx context.Context, tx pgx.Tx, id string, row Attac
 
 // readAttachment 用途为查找归属于指定业务记录的单个有效附件。
 // 参数 ctx 携带可选运营单位，kind、id 和 materialID 指定父记录及附件，institution 为可选机构范围。
-// 返回值 附件元数据及内部存储键，或未找到和数据库错误。
+// 返回值 附件元数据、上传摘要和内部存储键，或未找到和数据库错误。
 func (s *Service) readAttachment(ctx context.Context, kind, id, materialID, institution string) (attachmentRow, error) {
 	if !validID(id) || !validID(materialID) {
 		return attachmentRow{}, ErrNotFound
 	}
 	var a attachmentRow
 	err := s.db.QueryRow(ctx, `
-		SELECT a.id::text,a.kind,a.file_name,a.size_bytes,a.uploaded_at,a.file_key
+		SELECT a.id::text,a.kind,a.file_name,a.size_bytes,a.uploaded_at,a.file_key,COALESCE(a.upload_digest,'')
 		FROM case_attachments a JOIN business_cases c ON a.case_id=c.id
 		LEFT JOIN business_cases f ON f.id=c.filing_id
 		WHERE c.kind=$1 AND c.id=$2 AND a.id=$3 AND c.discarded_at IS NULL AND a.superseded_at IS NULL
@@ -290,7 +290,7 @@ func (s *Service) readAttachment(ctx context.Context, kind, id, materialID, inst
 		  AND ($5='' OR (c.kind='filing' AND (a.merge_history_scope=$5 OR
 		    (a.merge_history_scope IS NULL AND c.organization_name=$5 AND`+operatorFilingBinding("$7")+`))))`+caseReadScope("$6"),
 		kind, id, materialID, institution, operatorFilingScope(ctx), access.Districts(ctx), operatorUnitID(ctx)).
-		Scan(&a.ID, &a.Kind, &a.FileName, &a.Size, &a.UploadedAt, &a.fileKey)
+		Scan(&a.ID, &a.Kind, &a.FileName, &a.Size, &a.UploadedAt, &a.fileKey, &a.Digest)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return attachmentRow{}, ErrNotFound
 	}

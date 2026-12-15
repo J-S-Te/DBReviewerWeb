@@ -2,105 +2,123 @@ package precheck
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
-	"grade-business/internal/filingaudit"
+	"grade-business/internal/filingcontract"
 )
 
-type checkpointAssessorProbe struct {
-	assessmentStub
-	calls         int
-	stages        []string
-	stopAfterSave context.CancelFunc
-	afterSave     func()
+// newTestBatch 用途 用隔离业务表和带摘要的原件清单建立可通过 HTTP 领取的审核批次。
+// 参数 t 提供当前用例专属的 PostgreSQL 模式。
+// 返回值 未连接服务的预审实例及数据库生成的备案编号。
+func newTestBatch(t *testing.T) (*Service, string) {
+	t.Helper()
+	service := New(isolatedPool(t), testSnapshot)
+	return service, newCheckpointFiling(t, service, "AI-TEST-001")
 }
 
-// AssessBatch 用途 为不支持检查点的旧入口返回错误，避免测试误走该路径。
-// 参数 ctx、docs、unit、progress 为旧接口的执行参数。
-// 返回值 明确指出调用路径错误的结果。
-func (model *checkpointAssessorProbe) AssessBatch(context.Context, []filingaudit.Document,
-	filingaudit.Unit, filingaudit.BatchProgress,
-) (filingaudit.BatchResult, error) {
-	return filingaudit.BatchResult{}, errors.New("测试应使用可恢复审核")
-}
-
-// AssessWithCheckpoints 用途 模拟模型完成一次请求，并通过实际 worker 保存检查点与用量。
-// 参数 ctx、docs、unit、progress、store 为执行上下文、合成材料、名录、进度和持久化接口。
-// 返回值 当前素材的核验结果或持久化错误。
-func (model *checkpointAssessorProbe) AssessWithCheckpoints(ctx context.Context,
-	docs []filingaudit.Document, _ filingaudit.Unit, progress filingaudit.BatchProgress,
-	store filingaudit.ReviewCheckpoints,
-) (filingaudit.BatchResult, error) {
-	key := strings.Repeat("a", 64)
-	result, hit, err := store.Load(ctx, key)
+// newCheckpointFiling 用途 登记同一测试模式下具有独立业务身份的备案。
+// 参数 t 为测试上下文，service 为隔离平台实例，number 为测试备案编号。
+// 返回值 与合成清单具有相同材料版本的业务主键。
+func newCheckpointFiling(t *testing.T, service *Service, number string) string {
+	t.Helper()
+	var filing string
+	err := service.pool.QueryRow(t.Context(), `INSERT INTO business_cases
+        (kind,number,system_name,organization_name,assessment_org,level,material_revision)
+        VALUES('filing',$1,'测试系统','测试单位','测试机构','2',1) RETURNING id::text`, number).Scan(&filing)
 	if err != nil {
-		return result, err
+		t.Fatal(err)
 	}
-	if !hit {
-		if err := store.BeforeRequest(ctx); err != nil {
-			return result, err
+	return filing
+}
+
+type checkpointAssessorProbe struct {
+	receipts      sync.Map
+	calls         atomic.Int32
+	stopAfterSave chan context.CancelFunc
+	changeUnit    atomic.Bool
+	changed       atomic.Bool
+}
+
+// serveCheckpointReviewer 用途 由受控审核端按平台发来的续审标识存取回执，仅在新增观察时回传用量。
+// 参数 t 为测试上下文，service 为具备真实队列和用量存储的预审服务。
+// 返回值 可触发关停及名录变更的测试审核服务状态。
+func serveCheckpointReviewer(t *testing.T, service *Service) *checkpointAssessorProbe {
+	t.Helper()
+	probe := &checkpointAssessorProbe{stopAfterSave: make(chan context.CancelFunc, 1)}
+	service.WithUnitSource(func(context.Context, string) (filingcontract.Unit, error) {
+		name := "合成单位甲"
+		if probe.changed.Load() {
+			name = "合成单位乙"
 		}
-		model.calls++
-		run := store.(*aiExecution)
-		stages := model.stages
-		if len(stages) == 0 {
-			stages = []string{filingaudit.ReviewingMaterials}
+		return filingcontract.Unit{Name: name}, nil
+	})
+	serveTestReviewer(t, service, func(w http.ResponseWriter, r *http.Request, m reviewerManifest) {
+		if r.URL.Path != "/v1/audits" || !m.AuthorizeText || len(m.Attachments) != 1 || len(m.ResumeKey) != 64 {
+			t.Error("审核服务未收到授权、原件或稳定的续审标识")
+			w.WriteHeader(400)
+			return
 		}
-		for _, stage := range stages {
-			run.recordUsage(ctx, filingaudit.Usage{Model: "deepseek-flash", Stage: stage,
-				Outcome: "success", Reported: true, CacheReported: true, PromptTokens: 420,
-				CacheHitTokens: 100, CacheMissTokens: 320, CompletionTokens: 140, ReasoningTokens: 50,
-				DurationMS: 124, HTTPStatus: 200, FinishReason: "stop", Validation: "valid", ReasoningEffort: "low"})
+		id := m.Attachments[0].ID
+		item, hit := probe.receipts.LoadOrStore(m.ResumeKey, id)
+		out := reviewerReply{}
+		out.Checks = []filingcontract.Result{{RuleID: "object_number", Status: "manual", Message: item.(string)}}
+		if !hit {
+			probe.calls.Add(1)
+			stages := []string{filingcontract.ReviewingMaterials}
+			if m.AuthorizeImages {
+				stages = []string{filingcontract.ComparingMaterials, filingcontract.ObservingImages}
+			}
+			for _, stage := range stages {
+				usage := filingcontract.Usage{Model: "DeepSeek-V4.1-Flash", Stage: stage,
+					Outcome: "success", Reported: true, CacheReported: true, PromptTokens: 420,
+					CacheHitTokens: 100, CacheMissTokens: 320, CompletionTokens: 140, ReasoningTokens: 50,
+					DurationMS: 124, HTTPStatus: 200, FinishReason: "stop", Validation: "valid", ReasoningEffort: "low"}
+				if err := json.NewEncoder(w).Encode(reviewerEvent{Version: 1, Type: "usage", Usage: &usage}); err != nil {
+					t.Error(err)
+					return
+				}
+				out.Usage = append(out.Usage, usage)
+			}
+			out.Calls = len(out.Usage)
 		}
-		result.Checks = []filingaudit.Result{{RuleID: "object_number", Status: "manual",
-			Message: docs[0].FileName}}
-		result.Materials = []filingaudit.MaterialReview{{FileName: docs[0].FileName, Status: "reviewed"}}
-		if err := store.Save(ctx, key, result); err != nil {
-			return result, err
+		items := []filingcontract.MaterialReview{{AttachmentID: id, FileName: "合成备案表.docx", Status: "reviewed"}}
+		sendTestProgress(t, service, id, w, filingcontract.ReviewingMaterials, items, 1)
+		if !hit {
+			select {
+			case stop := <-probe.stopAfterSave:
+				stop()
+				return
+			default:
+			}
+			if probe.changeUnit.Swap(false) {
+				probe.changed.Store(true)
+			}
 		}
-		if model.stopAfterSave != nil {
-			model.stopAfterSave()
-			return result, ctx.Err()
-		}
-		if model.afterSave != nil {
-			model.afterSave()
-		}
-	}
-	return result, progress(filingaudit.ReviewingMaterials, result.Materials, len(docs))
+		writeTestResult(w, m, out)
+	})
+	return probe
 }
 
 // TestPrecheckAIStoreIntegration 用途 验证同案复用、旧批次可查、显式重审和付费用量持久化。
-// 参数 t 提供隔离的 PostgreSQL schema 和合成备案。
+// 参数 t 提供隔离的 PostgreSQL 模式和合成备案。
 // 返回值 无。
 func TestPrecheckAIStoreIntegration(t *testing.T) {
-	pool := isolatedPool(t)
-	var filing, other string
-	for index, id := range []*string{&filing, &other} {
-		err := pool.QueryRow(t.Context(), `INSERT INTO business_cases
-			(kind,number,system_name,organization_name,assessment_org,level)
-			VALUES('filing',$1,'测试系统','测试单位','测试机构','2') RETURNING id::text`,
-			[]string{"AI-TEST-001", "AI-TEST-002"}[index]).Scan(id)
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	currentUnit := filingaudit.Unit{Name: "合成单位甲"}
-	service := New(pool, func(context.Context, string) (Snapshot, error) {
-		return Snapshot{Revision: 1}, nil
-	}, func(_ context.Context, id string, _ []Material) ([]filingaudit.Document, filingaudit.Unit, error) {
-		return []filingaudit.Document{{FileName: id}}, currentUnit, nil
-	})
-	service.WithUnitSource(func(context.Context, string) (filingaudit.Unit, error) { return currentUnit, nil })
-	model := &checkpointAssessorProbe{}
-	service.WithAssessor(model)
-	run := func(id string, force bool) Job {
-		job, err := service.startWithAuthorization(t.Context(), id, force, "test-actor")
+	service, filing := newTestBatch(t)
+	pool := service.pool
+	other := newCheckpointFiling(t, service, "AI-TEST-002")
+	model := serveCheckpointReviewer(t, service)
+	run := func(ctx context.Context, id string, force bool) Job {
+		job, err := service.startWithAuthorization(ctx, id, force, "test-actor")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -109,76 +127,71 @@ func TestPrecheckAIStoreIntegration(t *testing.T) {
 		}
 		job, err = service.Get(t.Context(), id, job.ID)
 		if err != nil || job.Stale || job.Status != "succeeded" || job.Source != "deepseek" ||
-			len(job.Checks) != len(filingaudit.Rules()) || job.Checks[0].Message != id {
-			t.Fatalf("工作进程写入的结论不正确：%+v，%v", job, err)
+			len(job.Checks) != len(filingcontract.Rules()) || job.Checks[0].Message != id {
+			t.Fatalf("工作进程写入的结论不正确，状态=%s，原因=%s，错误=%v", job.Status, job.Failure, err)
 		}
 		return job
 	}
-	first := run(filing, false)
-	repeated := run(filing, false)
-	if model.calls != 1 || repeated.ID == first.ID || !reflect.DeepEqual(first.Checks, repeated.Checks) {
+	first := run(t.Context(), filing, false)
+	repeated := run(t.Context(), filing, false)
+	if model.calls.Load() != 1 || repeated.ID == first.ID || !reflect.DeepEqual(first.Checks, repeated.Checks) {
 		t.Fatal("重复发起应复用已核验结论并保留独立批次")
 	}
 	archived, err := service.Get(t.Context(), filing, first.ID)
 	if err != nil || !reflect.DeepEqual(archived.StageDurationsMS, first.StageDurationsMS) {
-		t.Fatalf("历史批次应保留阶段耗时：%+v，%v", archived, err)
+		t.Fatalf("历史批次应保留阶段耗时，错误=%v", err)
 	}
 	if _, err := service.Get(t.Context(), other, first.ID); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("其他备案不应读到同案缓存或批次：%v", err)
+		t.Fatalf("其他备案不应读到同案缓存或批次，错误=%v", err)
 	}
-	run(other, false)
-	forced := run(filing, true)
+	run(t.Context(), other, false)
+	forced := run(t.Context(), filing, true)
 	var records int
 	var allOutput int64
 	err = pool.QueryRow(t.Context(), `SELECT count(*),sum(completion_tokens)
-		FROM filing_precheck_ai_usage WHERE usage_reported AND cache_reported`).Scan(&records, &allOutput)
-	if err != nil || model.calls != 3 || records != 3 || allOutput != 420 {
-		t.Fatalf("只应记录真实请求并按备案隔离，调用 %d，记录 %d，输出 %d，错误 %v",
-			model.calls, records, allOutput, err)
+        FROM filing_precheck_ai_usage WHERE usage_reported AND cache_reported`).Scan(&records, &allOutput)
+	if err != nil || model.calls.Load() != 3 || records != 3 || allOutput != 420 {
+		t.Fatalf("只应记录真实请求并按备案隔离，调用 %d，记录 %d，输出 %d，错误 %v", model.calls.Load(), records, allOutput, err)
 	}
 	err = pool.QueryRow(t.Context(), `SELECT count(*) FROM filing_precheck_ai_usage
-		WHERE job_id=$1 AND stage='deepseek' AND reasoning_tokens=50 AND duration_ms=124 AND http_status=200
-		AND finish_reason='stop' AND validation_status='valid' AND reasoning_effort='low'`, forced.ID).Scan(&records)
+        WHERE job_id=$1 AND stage='deepseek' AND reasoning_tokens=50 AND duration_ms=124 AND http_status=200
+        AND finish_reason='stop' AND validation_status='valid' AND reasoning_effort='low'`, forced.ID).Scan(&records)
 	if err != nil || records != 1 {
 		t.Fatalf("强制重审的新调用应单独计量，记录 %d，错误 %v", records, err)
 	}
-	model.stages = []string{filingaudit.ComparingMaterials, filingaudit.ObservingImages}
-	followup := run(filing, true)
+	followup := run(filingcontract.WithTargetImageAuthorization(t.Context()), filing, true)
 	err = pool.QueryRow(t.Context(), `SELECT count(DISTINCT stage) FROM filing_precheck_ai_usage
-		WHERE job_id=$1 AND stage IN ('deepseek_compare','deepseek_vision')`, followup.ID).Scan(&records)
+        WHERE job_id=$1 AND stage IN ('deepseek_compare','deepseek_vision')`, followup.ID).Scan(&records)
 	if err != nil || records != 2 {
-		t.Fatalf("续审和视觉核验都应独立计量：%d，%v", records, err)
+		t.Fatalf("续审和视觉核验都应独立计量，记录=%d，错误=%v", records, err)
 	}
-	model.stages = nil
 	resumeAfterWorkerStop(t, service, model, filing)
-	assertDirectoryChange(t, service, model, filing, &currentUnit)
+	assertDirectoryChange(t, service, model, filing)
 }
 
-// assertDirectoryChange 用途 验证模型处理期间名录发生变化时原结论标记过时。
-// 参数 t、service、model、filing、current 为隔离测试、预审服务、模拟模型、备案和可修改名录。
-// 返回值 无。
-func assertDirectoryChange(t *testing.T, service *Service, model *checkpointAssessorProbe,
-	filing string, current *filingaudit.Unit,
-) {
+// assertDirectoryChange 用途 验证审核期间名录发生变化时拦截旧结论。
+// 参数 t、service、model、filing 为隔离测试、预审服务、可变名录的模拟审核端和备案。
+// 返回值 无，变化后的名录仍被当成有效结论时失败。
+func assertDirectoryChange(t *testing.T, service *Service, model *checkpointAssessorProbe, filing string) {
 	t.Helper()
 	job, err := service.startWithAuthorization(t.Context(), filing, true, "test-actor")
 	if err != nil {
 		t.Fatal(err)
 	}
-	model.afterSave = func() { current.Name = "合成单位乙" }
+	model.changeUnit.Store(true)
 	if err := service.runOne(t.Context(), filing); err != nil {
 		t.Fatal(err)
 	}
-	model.afterSave = nil
 	result, err := service.Get(t.Context(), filing, job.ID)
-	if err != nil || !result.Stale || result.Source != "deepseek" {
-		t.Fatalf("模型运行期间变化的名录应使旧结论过时：%+v，%v", result, err)
+	if err != nil || !result.Stale || result.Status != "failed" || result.Failure == "" || result.InitialReview != nil ||
+		len(result.Checks) != 0 || result.AuthorizedBy != "test-actor" {
+		t.Fatalf("名录变化必须阻止发布旧批次，状态=%s，过期=%v，错误=%v", result.Status, result.Stale, err)
 	}
 }
 
 // resumeAfterWorkerStop 用途 验证强制重审任务换领后只继续缺失步骤。
-// 参数 t、service、model、filing 为测试环境、队列服务、模拟模型和备案标识。
-// 返回值 无。
+// 参数 t、service、model、filing 为测试环境、队列服务、受控审核端和备案标识。
+// 返回值 无，未主动移交或同一回执产生重复用量时失败。
 func resumeAfterWorkerStop(t *testing.T, service *Service, model *checkpointAssessorProbe, filing string) {
 	t.Helper()
 	job, err := service.startWithAuthorization(t.Context(), filing, true, "test-actor")
@@ -187,27 +200,26 @@ func resumeAfterWorkerStop(t *testing.T, service *Service, model *checkpointAsse
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	model.stopAfterSave = cancel
+	model.stopAfterSave <- cancel
 	if err := service.runOne(ctx, filing); !errors.Is(err, context.Canceled) {
-		t.Fatalf("第一个 worker 应在保存检查点后退出：%v", err)
+		t.Fatalf("第一个工人应在保存检查点后退出，错误=%v", err)
 	}
-	model.stopAfterSave = nil
 	result, err := service.Get(t.Context(), filing, job.ID)
-	if err != nil || result.Status != "running" {
-		t.Fatalf("中断任务应保持等待恢复：%+v，%v", result, err)
+	if err != nil || result.Status != "running" || result.ResumeWaitStartedAt == nil {
+		t.Fatalf("中断任务应保持等待恢复，状态=%s，错误=%v", result.Status, err)
 	}
-	if _, err := service.pool.Exec(t.Context(), `UPDATE filing_prechecks
-		SET lease_until=now()-interval '1 second' WHERE id=$1`, job.ID); err != nil {
-		t.Fatal(err)
-	}
-	calls := model.calls
+	calls := model.calls.Load()
 	if err := service.runOne(t.Context(), filing); err != nil {
 		t.Fatal(err)
 	}
 	result, err = service.Get(t.Context(), filing, job.ID)
-	if err != nil || result.Status != "succeeded" || calls != model.calls {
-		t.Fatalf("重新领取应复用同任务已保存的结论：%+v，%v，新增调用 %d",
-			result, err, model.calls-calls)
+	if err != nil || result.Status != "succeeded" || calls != model.calls.Load() {
+		t.Fatalf("重新领取应复用同任务已保存的结论，状态=%s，错误=%v，新增调用 %d", result.Status, err, model.calls.Load()-calls)
+	}
+	var n int
+	err = service.pool.QueryRow(t.Context(), "SELECT count(*) FROM filing_precheck_ai_usage WHERE job_id=$1", job.ID).Scan(&n)
+	if err != nil || n != 1 {
+		t.Fatalf("换领不得重复计量已落库的用量，次数=%d，错误=%v", n, err)
 	}
 }
 
@@ -265,91 +277,83 @@ func TestForcePrecheckClaimConflict(t *testing.T) {
 }
 
 type checkpointTimeoutProbe struct {
-	checkpointAssessorProbe
 	timeouts []bool
-	claims   int
+	calls    atomic.Int32
+	claims   atomic.Int32
+	keys     sync.Map
 }
 
-// AssessWithCheckpoints 用途 按预设领取产生新核验项或复用同一检查点，再模拟模型超时。
-// 参数 ctx、docs、unit、progress、store 为模型上下文、合成材料、名录、进度和真实检查点。
-// 返回值 已核验的项、模拟超时或持久化错误。
-func (model *checkpointTimeoutProbe) AssessWithCheckpoints(ctx context.Context,
-	docs []filingaudit.Document, _ filingaudit.Unit, progress filingaudit.BatchProgress,
-	store filingaudit.ReviewCheckpoints,
-) (filingaudit.BatchResult, error) {
-	key := strings.Repeat("b", 64)
-	result, _, err := store.Load(ctx, key)
-	if err != nil {
-		return result, err
-	}
-	claim := model.claims
-	model.claims++
-	if claim >= len(model.timeouts) {
-		for _, rule := range filingaudit.Rules() {
-			if !slices.ContainsFunc(result.Checks, func(item filingaudit.Result) bool { return item.RuleID == rule.ID }) {
-				result.Checks = append(result.Checks, filingaudit.Result{RuleID: rule.ID, Status: "manual",
-					Message: "合成材料的对应字段需要人工复核"})
-			}
+// newTimeoutBatch 用途 为超时与补审准备用于区分模型证据和受信名录差异的两份附件。
+// 参数 t 为需要隔离数据库的测试上下文。
+// 返回值 真实平台预审队列和随机备案编号。
+func newTimeoutBatch(t *testing.T) (*Service, string) {
+	t.Helper()
+	service, filing := newTestBatch(t)
+	service.source = func(ctx context.Context, id string) (Snapshot, error) {
+		snapshot, err := testSnapshot(ctx, id)
+		digest := snapshot.Materials[0].Digest
+		snapshot.Materials = []Material{
+			{ID: "form", Kind: "filing_form", FileName: "备案表.docx", Digest: digest},
+			{ID: "report", Kind: "classification_report", FileName: "定级报告.docx", Digest: digest},
 		}
-		return result, progress(filingaudit.ReviewingMaterials, result.Materials, len(docs))
+		return snapshot, err
 	}
-	if err := store.BeforeRequest(ctx); err != nil {
-		return result, err
-	}
-	if model.timeouts[claim] {
-		result.Checks = append(result.Checks, timeoutCheckpointCheck(docs[1], len(result.Checks)))
-		model.calls++
-	}
-	if len(result.Checks) != 0 {
-		if err := store.Save(ctx, key, result); err != nil {
-			return result, err
-		}
-	}
-	if err := progress(filingaudit.ReviewingMaterials, nil, len(docs)); err != nil {
-		return result, err
-	}
-	return result, errors.Join(filingaudit.ErrSummaryIncomplete, context.DeadlineExceeded)
+	service.WithUnitSource(func(context.Context, string) (filingcontract.Unit, error) {
+		return filingcontract.Unit{Code: "91330000000000000B"}, nil
+	})
+	return service, filing
 }
 
-// timeoutCheckpointCheck 用途 为模拟模型构造一条独立、有原件引文的已核验规则。
-// 参数 report 为合成报告，index 为本轮新完成的规则下标。
-// 返回值 可由真实检查点累计的报告核验结果。
-func timeoutCheckpointCheck(report filingaudit.Document, index int) filingaudit.Result {
-	ruleIDs := []string{"assets", "business_description", "carried_data"}
-	line := report.Lines[index]
-	return filingaudit.Result{RuleID: ruleIDs[index], Status: "pass", Message: line.Text,
-		Evidence: []filingaudit.Evidence{{AttachmentID: report.AttachmentID, FileName: report.FileName,
-			Location: line.Location, Quote: line.Text}}}
+// checkpointEvidence 用途 构造独立服务已核验的名录差异与模型取证结果。
+// 参数 verified 为本次累计完成取证的规则数。
+// 返回值 带原件引文和段号的确定性及模型回执。
+func checkpointEvidence(verified int) []filingcontract.Result {
+	checks := []filingcontract.Result{{RuleID: filingcontract.UnitInformationRuleID, Status: "fail",
+		Message: "名录与备案表代码不同", Evidence: []filingcontract.Evidence{{
+			AttachmentID: "form", FileName: "备案表.docx", Location: "第 1 段", Quote: "统一社会信用代码：91330000000000000A",
+		}},
+	}}
+	rows := []struct{ id, text string }{
+		{"assets", "机房内设两台业务交换机"},
+		{"business_description", "系统提供单位内部档案查询"},
+		{"carried_data", "业务数据库保存档案目录"},
+	}
+	for i, line := range rows[:verified] {
+		checks = append(checks, filingcontract.Result{RuleID: line.id, Status: "pass", Message: line.text,
+			Evidence: []filingcontract.Evidence{{AttachmentID: "report", FileName: "定级报告.docx",
+				Location: fmt.Sprintf("第 %d 段", i+2), Quote: line.text}}})
+	}
+	return checks
 }
 
-// checkpointTimeoutService 用途 准备含本地名录差异与可独立核验报告内容的预审批次。
-// 参数 t 为隔离数据库测试，model 为接管模型调用的检查点探针。
-// 返回值 真实预审服务及合成备案的标识。
+// checkpointTimeoutService 用途 模拟独立服务按本轮实际新增结果发出超时和已保存进度标记。
+// 参数 t 为隔离数据库测试，model 持有服务端的模拟检查点与各轮结果。
+// 返回值 接收 HTTP 回执的真实预审服务及备案标识。
 func checkpointTimeoutService(t *testing.T, model *checkpointTimeoutProbe) (*Service, string) {
 	t.Helper()
-	pool := isolatedPool(t)
-	var filing string
-	if err := pool.QueryRow(t.Context(), `INSERT INTO business_cases
-		(kind,number,system_name,organization_name,assessment_org,level)
-		VALUES ('filing','AI-TIMEOUT','测试系统','测试单位','测试机构','2')
-		RETURNING id::text`).Scan(&filing); err != nil {
-		t.Fatal(err)
-	}
-	service := New(pool, func(ctx context.Context, _ string) (Snapshot, error) {
-		return Snapshot{Revision: 1}, ctx.Err()
-	}, func(context.Context, string, []Material) ([]filingaudit.Document, filingaudit.Unit, error) {
-		return []filingaudit.Document{
-			{AttachmentID: "form", FileName: "备案表.doc", Kind: "filing_form", Lines: []filingaudit.Line{
-				{Location: "第 1 段", Text: "统一社会信用代码：91330000000000000A"},
-			}},
-			{AttachmentID: "report", FileName: "定级报告.doc", Kind: "classification_report", Lines: []filingaudit.Line{
-				{Location: "第 2 段", Text: "机房内设两台业务交换机"},
-				{Location: "第 3 段", Text: "系统提供单位内部档案查询"},
-				{Location: "第 4 段", Text: "业务数据库保存档案目录"},
-			}},
-		}, filingaudit.Unit{Code: "91330000000000000B"}, nil
+	service, filing := newTimeoutBatch(t)
+	serveTestReviewer(t, service, func(w http.ResponseWriter, r *http.Request, m reviewerManifest) {
+		key, _ := model.keys.LoadOrStore(filing, m.ResumeKey)
+		if len(m.ResumeKey) != 64 || key != m.ResumeKey || !m.AuthorizeText || len(m.Attachments) != 2 ||
+			m.Unit == nil || m.Unit.Code != "91330000000000000B" {
+			t.Error("续审必须保留原备案、附件、受信名录和检查点标识")
+		}
+		index := int(model.claims.Add(1)) - 1
+		var out reviewerReply
+		if index < len(model.timeouts) {
+			out.Mode, out.TimedOut, out.Retryable = "partial", true, true
+			out.SavedProgress = model.timeouts[index]
+			if out.SavedProgress {
+				model.calls.Add(1)
+			}
+			out.Coverage = &filingcontract.Coverage{Status: "partial", Gaps: []filingcontract.CoverageGap{
+				{Kind: filingcontract.GapKindModelIncomplete, Reason: "终审超时"},
+			}}
+		}
+		out.Checks = checkpointEvidence(int(model.calls.Load()))
+		sendTestProgress(t, service, filing, w, filingcontract.ReviewingMaterials, nil, len(m.Attachments))
+		writeTestResult(w, m, out)
 	})
-	service.WithAssessor(model)
 	return service, filing
 }
 
@@ -374,7 +378,7 @@ func TestCheckpointTimeoutRetriesUntilSuccess(t *testing.T) {
 	}
 	result, err := service.Get(t.Context(), filing, job.ID)
 	if err != nil || result.Status != "succeeded" || result.Source != "deepseek" ||
-		result.Fallback != "" || model.calls != 3 || model.claims <= maxPrecheckAttempts || len(result.Checks) == 0 {
+		result.Fallback != "" || model.calls.Load() != 3 || int(model.claims.Load()) <= maxPrecheckAttempts || len(result.Checks) == 0 {
 		t.Fatalf("恢复后应复用已核验项并在原批次写入 AI 结果：%+v，%v", result, err)
 	}
 }
@@ -408,77 +412,83 @@ func TestCheckpointTimeoutWithoutProgressPublishesPartial(t *testing.T) {
 	if err := service.runOne(t.Context(), filing); err != nil {
 		t.Fatal(err)
 	}
-	if model.claims != 4 {
-		t.Fatalf("已发布部分结论的批次又被续领，共 %d 次", model.claims)
+	if model.claims.Load() != 4 {
+		t.Fatalf("已发布部分结论的批次又被续领，共 %d 次", model.claims.Load())
 	}
 }
 
-// TestCheckpointDeadlineCountsAsModelTimeout 用途 验证模型批次截止时被中断的检查点操作仍计入模型超时。
-// 参数 t 用于报告续审分类与预期不一致的错误。
-// 返回值 无。
+// TestCheckpointDeadlineCountsAsModelTimeout 用途 验证服务报告批次截止时仍按模型超时退避。
+// 参数 t 为真实隔离队列与超时回执的测试上下文。
+// 返回值 无，模型超时挤占技术失败次数时失败。
 func TestCheckpointDeadlineCountsAsModelTimeout(t *testing.T) {
-	run := aiExecution{err: context.DeadlineExceeded}
-	_, err := finishTimedOutModelReview(t.Context(), &run, filingaudit.BatchResult{})
-	if !errors.Is(err, errResumeTimedOutAIReview) {
-		t.Fatalf("检查点抵达模型批次截止时间时应计入模型超时，实际 %v", err)
-	}
-}
-
-// TestCheckpointVisualProgressSurvivesRestart 用途 验证同一图像的完整观察会持久化重置超时计数。
-// 参数 t 为隔离数据库、合成原件和模型替身提供测试上下文。
-// 返回值 无。
-func TestCheckpointVisualProgressSurvivesRestart(t *testing.T) {
-	model := &checkpointTimeoutProbe{timeouts: []bool{false, false, false, false, false}}
-	service, filing := checkpointTimeoutService(t, model)
-	ctx := t.Context()
+	service, filing := checkpointTimeoutService(t, &checkpointTimeoutProbe{timeouts: []bool{false}})
 	job, err := startAuthorized(t, service, filing)
 	if err != nil {
 		t.Fatal(err)
 	}
-	check := filingaudit.Result{RuleID: "assets", Status: "manual", Message: "图像观察",
-		TopologyStatus: "partial", Evidence: []filingaudit.Evidence{{Kind: "image_location", Quote: "机房"}}}
-	key := strings.Repeat("c", 64)
-	saveBeforeRestart := func() {
-		t.Helper()
-		claim, err := service.claimFiling(ctx, filing)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := claim.run.Save(ctx, key, filingaudit.BatchResult{Checks: []filingaudit.Result{check}}); err != nil {
-			t.Fatal(err)
-		}
-		service.releaseStoppedReview(ctx, &claim.run)
+	if err := service.runOne(t.Context(), filing); err != nil {
+		t.Fatal(err)
 	}
-	saveBeforeRestart()
-	for i := range 2 {
-		if err := service.runOne(ctx, filing); err != nil {
-			t.Fatal(err)
-		}
-		assertCheckpointResumeWait(t, service, filing, job.ID, i+1, 0)
+	assertCheckpointResumeWait(t, service, filing, job.ID, 1, 15)
+	var streak int
+	err = service.pool.QueryRow(t.Context(), "SELECT ai_timeouts_without_progress FROM filing_prechecks WHERE id=$1", job.ID).Scan(&streak)
+	if err != nil || streak != 1 {
+		t.Fatalf("截止时间到达应计入无进展超时，次数=%d，错误=%v", streak, err)
 	}
+}
 
-	check.TopologyStatus = "observed"
-	check.Evidence[0].Kind = "image"
-	check.Evidence[0].Quote = "机房内可见两台业务交换机"
-	saveBeforeRestart()
-	if err := service.runOne(ctx, filing); err != nil {
-		t.Fatal(err)
-	}
-	assertCheckpointResumeWait(t, service, filing, job.ID, 3, 0)
+// TestCheckpointVisualProgressSurvivesRestart 用途 验证图像出现完整新观察后只重置一次超时计数。
+// 参数 t 为隔离数据库、合成原件和模拟服务提供测试上下文。
+// 返回值 无，换领丢失图像授权、续审标识或退避计数时失败。
+func TestCheckpointVisualProgressSurvivesRestart(t *testing.T) {
+	service, filing := newTestBatch(t)
+	ctx := filingcontract.WithTargetImageAuthorization(t.Context())
+	var keys sync.Map
+	var id string
+	// 第三轮首次拿到完整图像观察，重启后同一观察仍可读但不再算新增。
+	for index, delay := range []float64{15, 30, 15, 30, 60, 0} {
+		worker := New(service.pool, testSnapshot)
+		serveTestReviewer(t, worker, func(w http.ResponseWriter, r *http.Request, m reviewerManifest) {
+			key, _ := keys.LoadOrStore(filing, m.ResumeKey)
+			if len(m.ResumeKey) != 64 || key != m.ResumeKey || !m.AuthorizeImages {
+				t.Error("进程重启后应保留续审标识和图像授权")
+			}
+			ref := filingcontract.Evidence{AttachmentID: filing, Kind: "image_location", Quote: "机房"}
+			status := "partial"
+			if index >= 2 {
+				ref.Kind, ref.Quote = "image", "机房内可见两台业务交换机"
+				status = "observed"
+			}
+			out := reviewerReply{Mode: "partial", TimedOut: true, Retryable: true, SavedProgress: index == 2}
+			out.Checks = []filingcontract.Result{{RuleID: "assets", Status: "manual", Message: "图像观察",
+				TopologyStatus: status, Evidence: []filingcontract.Evidence{ref}}}
+			out.Coverage = &filingcontract.Coverage{Status: "partial", Gaps: []filingcontract.CoverageGap{
+				{Kind: filingcontract.GapKindModelIncomplete, Reason: "跨章比对未完成"},
+			}}
+			writeTestResult(w, m, out)
+		})
+		if index == 0 {
+			job, err := worker.startWithAuthorization(ctx, filing, false, "test-actor")
+			if err != nil {
+				t.Fatal(err)
+			}
+			id = job.ID
+		}
 
-	// 重启后直接保存同一观察不算新增结果。
-	saveBeforeRestart()
-	if err := service.runOne(ctx, filing); err != nil {
-		t.Fatal(err)
-	}
-	assertCheckpointResumeWait(t, service, filing, job.ID, 4, 0)
-	if err := service.runOne(ctx, filing); err != nil {
-		t.Fatal(err)
-	}
-	result, err := service.Get(ctx, filing, job.ID)
-	if err != nil || result.Status != "succeeded" || result.Source != "deepseek" ||
-		result.Coverage == nil || result.Coverage.Status != "partial" {
-		t.Fatalf("第三次无进展后应保留技术缺项和已核验的确定性字段：%+v，%v", result, err)
+		if err := worker.runOne(t.Context(), filing); err != nil {
+			t.Fatal(err)
+		}
+		if delay > 0 {
+			assertCheckpointResumeWait(t, worker, filing, id, index+1, delay)
+			continue
+		}
+		result, err := worker.Get(t.Context(), filing, id)
+		if err != nil || result.Status != "succeeded" || result.Source != "deepseek" ||
+			result.Coverage == nil || result.Coverage.Status != "partial" || len(result.Checks) == 0 ||
+			result.Checks[0].TopologyStatus != "observed" || len(result.Checks[0].Evidence) != 1 ||
+			result.Checks[0].Evidence[0].Kind != "image" {
+			t.Fatalf("三次无进展后应保留已取得的图像观察，状态=%s，错误=%v", result.Status, err)
+		}
 	}
 }
 
@@ -516,11 +526,11 @@ func assertTimeoutPublishedEvidence(t *testing.T, result Job) {
 	for _, check := range result.Checks {
 		switch check.RuleID {
 		case "assets":
-			verified = check.Status == "pass" && slices.ContainsFunc(check.Evidence, func(ref filingaudit.Evidence) bool {
+			verified = check.Status == "pass" && slices.ContainsFunc(check.Evidence, func(ref filingcontract.Evidence) bool {
 				return ref.AttachmentID == "report" && ref.Location == "第 2 段" && ref.Quote == "机房内设两台业务交换机"
 			})
-		case filingaudit.UnitInformationRuleID:
-			local = check.Status == "fail" && slices.ContainsFunc(check.Evidence, func(ref filingaudit.Evidence) bool {
+		case filingcontract.UnitInformationRuleID:
+			local = check.Status == "fail" && slices.ContainsFunc(check.Evidence, func(ref filingcontract.Evidence) bool {
 				return ref.AttachmentID == "form" && ref.Location == "第 1 段" &&
 					strings.Contains(ref.Quote, "91330000000000000A")
 			})

@@ -1624,12 +1624,11 @@ onBeforeUnmount(() => {
           </header>
           <div v-if="identityDifference" class="form-message warning-message" role="status">
             办件登记名为“{{ filingTitle }}”，备案表和定级报告均为“{{ identityDifference.name }}”。
-            请核实附件归属或登记名称。
             <FilingReviewCitation v-for="(ref, index) in identityDifference.evidence" :key="index"
               :evidence="ref" compact :accessible="canLocateConclusionEvidence(ref)"
               @select="selectEvidence('system_information', index, $event)" />
           </div>
-          <FilingComprehensiveScope :coverage="coverage" include-gaps />
+          <FilingComprehensiveScope :key="jobId" :coverage="coverage" />
           <div class="review-conclusion-counts" aria-label="审核结论统计与筛选">
             <button type="button" :aria-pressed="!conclusionRiskFilter" @click="conclusionRiskFilter = ''">全部 {{ conclusions.conclusionList.length }}</button>
             <button type="button" data-conclusion="defect" :aria-pressed="conclusionRiskFilter === 'defect'"
@@ -1665,7 +1664,7 @@ onBeforeUnmount(() => {
           </div>
           <details v-if="objectPendingFindings.length && pendingBlocker !== 'object'" class="review-object-parent">
             <summary>对象未确认 · {{ objectPendingCount }} 项</summary>
-            <p class="muted">请先核实备案表与报告是否属于同一对象，再判断下列差异。</p>
+            <p class="muted">两份材料的对象尚未确认，以下差异不能直接认定为填报错误。</p>
             <p v-if="objectPendingFindings[0]?.blockedChecks?.length" class="muted">
               涉及：{{ objectPendingFindings[0].blockedChecks.join('、') }}
             </p>

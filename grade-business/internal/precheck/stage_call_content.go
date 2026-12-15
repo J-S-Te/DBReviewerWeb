@@ -6,7 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"grade-business/internal/filingaudit"
+	"grade-business/internal/filingcontract"
 	"grade-business/internal/httpx"
 )
 
@@ -34,9 +34,9 @@ func (s *Service) stageCallContentHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var result struct {
-		Content          filingaudit.ModelCallContent `json:"content"`
-		Validation       string                       `json:"validation"`
-		ValidationReason string                       `json:"validationReason,omitempty"`
+		Content          filingcontract.ModelCallContent `json:"content"`
+		Validation       string                          `json:"validation"`
+		ValidationReason string                          `json:"validationReason,omitempty"`
 	}
 	err = s.pool.QueryRow(ctx, `SELECT call_content,validation_status,COALESCE(call_trace->>'validationReason','')
 		FROM filing_precheck_ai_usage WHERE filing_id=$1 AND job_id=$2 AND stage=$3

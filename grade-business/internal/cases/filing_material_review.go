@@ -10,7 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"grade-business/internal/access"
-	"grade-business/internal/filingaudit"
+	"grade-business/internal/filingcontract"
 	"grade-business/internal/httpx"
 )
 
@@ -26,7 +26,7 @@ type materialReview struct {
 }
 
 type materialReviewItem struct {
-	filingaudit.Rule
+	filingcontract.Rule
 	Review *materialReview `json:"review,omitempty"`
 }
 
@@ -61,7 +61,7 @@ func (s *Service) listMaterialReviews(w http.ResponseWriter, r *http.Request) {
 		respondError(w, err)
 		return
 	}
-	rules := filingaudit.Rules()
+	rules := filingcontract.Rules()
 	items := make([]materialReviewItem, 0, len(rules))
 	for _, rule := range rules {
 		items = append(items, materialReviewItem{Rule: rule, Review: reviews[rule.ID]})
@@ -70,7 +70,7 @@ func (s *Service) listMaterialReviews(w http.ResponseWriter, r *http.Request) {
 		MaterialRevision     int64                `json:"materialRevision"`
 		Items                []materialReviewItem `json:"items"`
 		LegacyIdentityReview *materialReview      `json:"legacyIdentityReview,omitempty"`
-	}{revision, items, reviews[filingaudit.LegacyIdentityRuleID]})
+	}{revision, items, reviews[filingcontract.LegacyIdentityRuleID]})
 }
 
 // materialReviews 读取已鉴权且指定版本的各项最后一次人工审核。
@@ -107,7 +107,7 @@ func (s *Service) putMaterialReview(w http.ResponseWriter, r *http.Request) {
 	}
 	rule := r.PathValue("ruleId")
 	var input materialReviewInput
-	if httpx.Decode(w, r, &input) != nil || !filingaudit.HasRule(rule) || !input.valid() {
+	if httpx.Decode(w, r, &input) != nil || !filingcontract.HasRule(rule) || !input.valid() {
 		respondError(w, ErrInvalid)
 		return
 	}

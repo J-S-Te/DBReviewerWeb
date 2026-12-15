@@ -41,7 +41,7 @@ func (s *Service) notifyReview() {
 // 参数 无，持久化请求在唤醒前由发起方提交。
 // 返回值 无；重复信号合并。
 func (s *Service) NotifyPreparation() {
-	if s.prepareContent == nil {
+	if s.reviewer == nil {
 		return
 	}
 	for range cap(s.preparationWake) {
@@ -80,6 +80,9 @@ type cancellationSignal struct{ cancel context.CancelFunc }
 // 参数 ctx 控制发现循环、在途审核和数据库操作。
 // 返回值 无。
 func (s *Service) Run(ctx context.Context) {
+	if s.reviewerRequired && s.reviewer == nil {
+		return
+	}
 	var active sync.Map
 	var workers sync.WaitGroup
 	initialDone, listenerDone := make(chan struct{}), make(chan struct{})
@@ -110,14 +113,9 @@ func (s *Service) dispatchReadyFilings(ctx context.Context, active *sync.Map, wo
 		return nil
 	}
 	query := `SELECT pending.filing_id::text FROM filing_prechecks AS pending WHERE ` + readyFilingsPredicate
-	var args []any
-	if s.prepareContent != nil {
-		query += preparedFilingsPredicate("$1", "$2")
-		args = append(args, preparedContentProtocol, s.profile())
-	}
 	query += ` GROUP BY pending.filing_id ORDER BY min(pending.created_at),pending.filing_id LIMIT ` +
 		strconv.Itoa(reviewWorkers)
-	rows, err := s.pool.Query(ctx, query, args...)
+	rows, err := s.pool.Query(ctx, query)
 	if err != nil {
 		return err
 	}
@@ -153,8 +151,8 @@ func (s *Service) dispatchReadyFilings(ctx context.Context, active *sync.Map, wo
 // 返回值 任务快照，或无可领取任务、数据库操作错误。
 func (s *Service) claimFiling(ctx context.Context, filing string) (filingClaim, error) {
 	claim := filingClaim{run: aiExecution{service: s, lease: 60 * time.Second}}
-	if s.assessor != nil {
-		claim.run.lease += s.assessor.Timeout()
+	if s.reviewer != nil {
+		claim.run.lease = 90 * time.Second
 	}
 	tx, err := s.pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
@@ -175,14 +173,10 @@ func (s *Service) claimFiling(ctx context.Context, filing string) (filingClaim, 
 	run := &claim.run
 	query := claimPrecheckSQL
 	args := []any{maxPrecheckAttempts, int(run.lease.Seconds()), filing}
-	if s.prepareContent != nil {
-		query = claimPreparedPrecheckSQL
-		args = append(args, preparedContentProtocol, s.profile())
-	}
 	err = tx.QueryRow(ctx, query, args...).
 		Scan(&run.job, &run.filing, &run.revision, &run.claim, &claim.materials, &claim.rules,
 			&run.policy, &run.force, &claim.durations, &run.aiTimeoutsWithoutProgress, &claim.visual,
-			&run.unitKey, &run.attempt, &run.authorized, &run.targetImages)
+			&run.unitKey, &run.attempt, &run.authorized, &run.targetImages, &run.profile)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return claim, err
 	}
@@ -222,7 +216,8 @@ func (s *Service) releaseStoppedReview(ctx context.Context, run *aiExecution) {
 }
 
 const observePrecheckClaimSQL = `WITH observation AS (
-	UPDATE filing_prechecks SET progress_observed_at=statement_timestamp()
+	UPDATE filing_prechecks SET progress_observed_at=statement_timestamp(),
+ lease_until=GREATEST(lease_until,statement_timestamp()+interval '90 seconds')
 	` + currentPrecheckClaim + `
 		AND (progress_observed_at IS NULL OR progress_observed_at<=statement_timestamp()-interval '1 second')
 	RETURNING id

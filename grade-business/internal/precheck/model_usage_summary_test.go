@@ -3,7 +3,7 @@ package precheck
 import (
 	"testing"
 
-	"grade-business/internal/filingaudit"
+	"grade-business/internal/filingcontract"
 )
 
 // TestHighModelCallBatch 验证单批模型调用次数阈值的边界。
@@ -32,19 +32,19 @@ func TestModelUsageSummarySeparatesUnknownTokens(t *testing.T) {
 		t.Fatal(err)
 	}
 	fullText, thinText, fullSources, noSources := 240, 70, 2, 0
-	run.recordUsage(t.Context(), filingaudit.Usage{
-		Stage: filingaudit.ComparingMaterials, Reported: true, CacheReported: true, DurationMS: 150,
+	run.recordUsage(t.Context(), filingcontract.Usage{
+		Stage: filingcontract.ComparingMaterials, Reported: true, CacheReported: true, DurationMS: 150,
 		PromptTokens: 20, CompletionTokens: 10, ReasoningTokens: 4, CacheHitTokens: 6, CacheMissTokens: 14,
 		PrunedRulesCount: 2, SavedTokensEst: 120,
-		Trace: &filingaudit.ModelCallTrace{TextInputBytes: &fullText, EvidenceSourceCount: &fullSources,
+		Trace: &filingcontract.ModelCallTrace{TextInputBytes: &fullText, EvidenceSourceCount: &fullSources,
 			ReasoningReported: true},
 	})
-	run.recordUsage(t.Context(), filingaudit.Usage{
-		Stage: filingaudit.SummarizingReview, Reported: true, PromptTokens: 30, CompletionTokens: 22, DurationMS: 60,
+	run.recordUsage(t.Context(), filingcontract.Usage{
+		Stage: filingcontract.SummarizingReview, Reported: true, PromptTokens: 30, CompletionTokens: 22, DurationMS: 60,
 	})
-	run.recordUsage(t.Context(), filingaudit.Usage{
-		Stage: filingaudit.ComparingMaterials,
-		Trace: &filingaudit.ModelCallTrace{TextInputBytes: &thinText, EvidenceSourceCount: &noSources},
+	run.recordUsage(t.Context(), filingcontract.Usage{
+		Stage: filingcontract.ComparingMaterials,
+		Trace: &filingcontract.ModelCallTrace{TextInputBytes: &thinText, EvidenceSourceCount: &noSources},
 	})
 	totals, err := run.loadModelUsageSummary(t.Context())
 	if err != nil || len(totals) != 3 {
@@ -56,9 +56,9 @@ func TestModelUsageSummarySeparatesUnknownTokens(t *testing.T) {
 		TextInputBytes: 310, TextMeasuredCalls: 2, EvidenceSources: 2, EvidenceMeasuredCalls: 2,
 		RequestDurationMS: 210, PrunedRulesCount: 2, SavedTokensEst: 120,
 	}
-	if totals[0] != all || totals[1].Stage != filingaudit.ComparingMaterials ||
+	if totals[0] != all || totals[1].Stage != filingcontract.ComparingMaterials ||
 		totals[1].Calls != 2 || totals[1].OutputTokens != 6 || totals[1].ReasoningTokens != 4 ||
-		totals[2].Stage != filingaudit.SummarizingReview || totals[2].Calls != 1 ||
+		totals[2].Stage != filingcontract.SummarizingReview || totals[2].Calls != 1 ||
 		totals[2].CompletionTokens != 22 || totals[2].OutputTokens != 0 || totals[2].ReasoningUnknownCalls != 1 {
 		t.Fatalf("阶段计量应区分有效计数与未知值，实际 %+v", totals)
 	}

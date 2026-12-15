@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { precheckFlowNodes } from '../src/lib/precheckProgress.ts'
+import { auditScopeLimitations, precheckFlowNodes } from '../src/lib/precheckProgress.ts'
 
 test('采用服务端固定阶段顺序，保留没有图像的跳过原因及零耗时', () => {
   const job = {
@@ -123,4 +123,18 @@ test('同名检查点按材料范围区分名录、材料和执行缺口', async
   }
   assert.match(auditReviewSummary(coverage), /材料待核 1.*外部待查 1/)
   assert.equal(precheckProgress({ status: 'succeeded', coverage, gapCodes: ['model_incomplete'] }).complete, false)
+})
+
+test('范围原因只列实际未完成的核验并带位置，材料与名录待核不进入技术失败清单', () => {
+  const gaps = [
+    { reviewKind: 'material', reason: '拓扑设备名称不明' },
+    { reviewKind: 'external', reason: '名录未收录' },
+    { reviewKind: 'technical', fileName: '甲.docx', location: '第 8 段', reason: '跨章复核待人工核验' },
+    { reviewKind: 'technical', fileName: '乙.docx', location: '第 8 段', reason: '跨章复核待人工核验' },
+  ]
+  assert.deepEqual(auditScopeLimitations({ status: 'partial', gaps }), [
+    '甲.docx · 第 8 段 · 跨章复核未取得完整的核验依据',
+    '乙.docx · 第 8 段 · 跨章复核未取得完整的核验依据',
+  ])
+  assert.deepEqual(auditScopeLimitations({ status: 'partial', gaps: gaps.slice(0, 2) }), [])
 })

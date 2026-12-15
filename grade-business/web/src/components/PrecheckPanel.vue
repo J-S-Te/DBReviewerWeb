@@ -609,13 +609,14 @@ onBeforeUnmount(() => {
         </details>
         <template v-if="!latest.stale &&
           (latest.status === 'succeeded' || latest.status === 'failed' && latest.checkSource === 'local_rules')">
-          <FilingComprehensiveScope :coverage="latest.coverage" />
+          <FilingComprehensiveScope :key="latest.id" :coverage="latest.coverage" />
           <details v-if="latest.coverage?.gaps?.length" class="material-checklist">
             <summary>待核验范围 · {{ latest.coverage.gaps.length }} 处</summary>
             <ul class="finding-list">
               <li v-for="({ gap, review }, index) in gapReviews" :key="index" class="precheck-gap">
                 <span>{{ [auditGapLabel(gap), gap.fileName, gap.scopeId && filingAuditScopeLabels[gap.scopeId], gap.location && localizeAuditCheckpointText(gap.location),
-                  gap.subcheckKey && auditCheckpointLabel(gap.subcheckKey), localizeAuditCheckpointText(gap.reason)]
+                  gap.subcheckKey && auditCheckpointLabel(gap.subcheckKey),
+                  (!gap.subcheckKey || gap.reviewKind === 'technical') && localizeAuditCheckpointText(gap.reason)]
                   .filter(Boolean).join(' · ') }}</span>
                 <span v-if="gap.attachmentId" class="precheck-gap-actions">
                   <RouterLink v-if="reviewLink && review" class="text-action"
@@ -627,7 +628,12 @@ onBeforeUnmount(() => {
                     type="button" :disabled="startDisabled" :aria-label="'复核此处图像 ' + localizeAuditCheckpointText(gap.location ?? '')"
                     @click="recheckVisual(gap)">复核此处图像</button>
                 </span>
-                <p v-if="review?.message && review.message !== gap.reason" class="precheck-gap-reason muted">{{ localizeAuditCheckpointText(review.message) }}</p>
+                <details v-if="gap.subcheckKey && gap.reviewKind !== 'technical' || review?.message && review.message !== gap.reason"
+                  class="precheck-gap-reason muted">
+                  <summary>核对详情</summary>
+                  <p v-if="gap.subcheckKey && gap.reviewKind !== 'technical'">{{ localizeAuditCheckpointText(gap.reason) }}</p>
+                  <p v-if="review?.message && review.message !== gap.reason">{{ localizeAuditCheckpointText(review.message) }}</p>
+                </details>
               </li>
             </ul>
           </details>
