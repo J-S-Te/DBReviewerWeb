@@ -8,6 +8,7 @@ import (
 
 const (
 	visionExtraction = "vision_extraction"
+	visionElement    = "vision_element"
 	visionDimension  = "vision_dimension"
 	visionValidation = "vision_validation"
 	jsonRootRecovery = "json_root_recovery"
@@ -84,6 +85,15 @@ func (trace *ModelCallTrace) captureVisionValidation(receipt *targetVisionOutcom
 	if before == len(trace.Returned) {
 		trace.recordVisionCount(visionValidation, "", "unresolved", "", 1)
 	}
+	for _, row := range receipt.observations {
+		if len(trace.Returned) >= maxModelTraceChecks {
+			trace.DetailTruncated = true
+			break
+		}
+		if validObservation(row) {
+			trace.Returned = append(trace.Returned, row)
+		}
+	}
 }
 
 // recordVisionCount 用途 按固定回执种类、检查点和状态归并计数，限制台账大小。
@@ -148,6 +158,33 @@ func validVisionMetadata(row ModelReviewReceipt) bool {
 	return false
 }
 
+// knownObservationKind 用途 限定逐条视觉处理记录允许公开的角色与线型。
+// 参数 kind 为模型转录或本地解析的角色。
+// 返回值 已知角色、线型或未判明时为真。
+func knownObservationKind(kind string) bool {
+	switch kind {
+	case "", "directed", "undirected", "access", "via", "mutual", "group", "region", "legacy", "zone", "device",
+		"user", "platform", "service", "application", "network", "database", "node":
+		return true
+	}
+	return false
+}
+
+// validObservation 用途 限制逐行审计标记为有限枚举和正整数，不泄露业务内容。
+// 参数 row 为待公开的处理结果。
+// 返回值 符合单图回执协议时为真。
+func validObservation(row ModelReviewReceipt) bool {
+	if row.RuleID != "assets" || row.ReceiptType != visionElement || row.ObservationIndex < 1 || !knownObservationKind(row.Kind) {
+		return false
+	}
+	switch row.Field {
+	case topologyAssetIdentityField, "topology_visual_links", "topology_visual_nodes", "topology_visual_zones":
+		return slices.Contains([]string{"retained", "invalid", "duplicate", "ambiguous", "unconfirmed", "frame", "context_only",
+			"checked", "issue_found", "insufficient_evidence"}, row.Status)
+	}
+	return false
+}
+
 // PublicReviewMetadata 用途 为独立审核服务投影安全计数和协议恢复标记，隔离内部来源及原文。
 // 参数 无。
 // 返回值 只含固定枚举和数量的副本，无可公开回执时返回空列表。
@@ -156,6 +193,8 @@ func (trace *ModelCallTrace) PublicReviewMetadata() []ModelReviewReceipt {
 	for _, row := range trace.Returned {
 		if row.ReceiptType == jsonRootRecovery && row.Status == "recovered" {
 			out = append(out, ModelReviewReceipt{ReceiptType: jsonRootRecovery, Status: "recovered"})
+		} else if validObservation(row) {
+			out = append(out, ModelReviewReceipt{RuleID: "assets", ReceiptType: visionElement, Field: row.Field, Kind: row.Kind, Status: row.Status, ObservationIndex: row.ObservationIndex})
 		} else if validVisionMetadata(row) {
 			out = append(out, ModelReviewReceipt{
 				RuleID: row.RuleID, Field: row.Field, ReceiptType: row.ReceiptType,

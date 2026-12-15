@@ -99,7 +99,7 @@ func topologyEdges(job targetVisionJob, edges []topologyEdge, nodes []topologyVi
 				refs = []Evidence{ref}
 				break
 			}
-			if hint, quote := edge.endpointHint(links, nodes, text); hint != "" && len(related) == 0 {
+			if hint, quote := edge.endpointHint(links, nodes); hint != "" && len(related) == 0 {
 				reason = hint
 				ref.Quote = evidenceQuote(quote)
 				related = []Evidence{ref}
@@ -114,7 +114,7 @@ func topologyEdges(job targetVisionJob, edges []topologyEdge, nodes []topologyVi
 	return append(checks, topologyLinkReceipts(job, legacy, nil, nil)...)
 }
 
-// reportQuote 用途 要求经由同一中继、方向明确或正文确有互通，区域与组不向成员下推。
+// reportQuote 用途 核对原图线型，路径只支持相邻无向关系和顺向访问，不证明有向直连。
 // 参数 links 为一段正文内的正向连接和访问路径。
 // 返回值 与图示端点及关系相符的原句，无证据则为空。
 func (edge topologyEdge) reportQuote(links topologyLinkText) string {
@@ -123,12 +123,19 @@ func (edge topologyEdge) reportQuote(links topologyLinkText) string {
 		if edge.Kind == "via" && path.actor == from && path.relay == topologyLabelKey(edge.Via) && path.target == to {
 			return path.quote
 		}
-		if edge.Kind == "access" && (path.actor == from && path.relay == to || path.relay == from && path.target == to) {
+		forward := path.actor == from && path.relay == to || path.relay == from && path.target == to
+		backward := path.actor == to && path.relay == from || path.relay == to && path.target == from
+		if edge.Kind == "access" && forward || edge.Kind == "undirected" && (forward || backward) {
 			return path.quote
 		}
 	}
 	if edge.Kind == "via" {
 		return ""
+	}
+	if edge.Kind != "directed" && edge.Kind != "access" {
+		if quote := links.peerQuote(from, to, edge.Kind == "mutual"); quote != "" {
+			return quote
+		}
 	}
 	for _, clause := range links.clauses {
 		body := topologyLabelKey(clause.quote)
@@ -153,10 +160,10 @@ func (edge topologyEdge) reportQuote(links topologyLinkText) string {
 	return ""
 }
 
-// endpointHint 用途 提示同一主体在正文中使用了不同的访问入口，不据此认定别名。
-// 参数 links 为段落访问路径，nodes 为当前图成员，text 为保留逗号的原文。
+// endpointHint 用途 提示访问入口差异或组内成员互通，不据此确认别名或组的连接。
+// 参数 links 为段落路径与互通原句，nodes 为当前图成员。
 // 返回值 指代或范围疑点及对应原句，不能作为直连证据。
-func (edge topologyEdge) endpointHint(links topologyLinkText, nodes []topologyVisionAsset, text string) (string, string) {
+func (edge topologyEdge) endpointHint(links topologyLinkText, nodes []topologyVisionAsset) (string, string) {
 	for _, path := range links.paths {
 		if path.actor == topologyLabelKey(edge.From) && path.relay != topologyLabelKey(edge.To) {
 			return "图中「" + edge.From + "」连接「" + edge.To + "」，正文为「" + path.quote + "」，请核对入口名称和指代。", path.quote
@@ -164,20 +171,12 @@ func (edge topologyEdge) endpointHint(links topologyLinkText, nodes []topologyVi
 	}
 	if edge.Kind == "group" || edge.Kind == "region" {
 		for _, node := range nodes {
-			if node.Parent != edge.To || !specificTargetAssetName(node.Name) {
+			member := topologyNodeName(node)
+			if topologyLabelKey(node.Parent) != topologyLabelKey(edge.To) || !specificTargetAssetName(member) {
 				continue
 			}
-			for _, sentence := range interconnectionSentence.FindAllString(text, -1) {
-				// “服务器，与存储和数据库互通”保留原句。只作关联线索，不换算成区域的直连。
-				rest, ok := strings.CutPrefix(topologyLabelKey(sentence), topologyLabelKey(edge.From))
-				peers := topologyJoinedPeers.FindStringSubmatch(strings.TrimLeft(rest, "，,"))
-				if !ok || len(links.clauses) == 0 || peers == nil || topologyLinkUnconfirmed.MatchString(sentence) {
-					continue
-				}
-				names := strings.FieldsFunc(peers[1], func(r rune) bool { return strings.ContainsRune("、和及", r) })
-				if slices.Contains(names, topologyLabelKey(node.Name)) {
-					return "正文说明与「" + node.Name + "」互通，请核实其所属的「" + node.Parent + "」及连接范围。", sentence
-				}
+			if quote := links.peerQuote(topologyLabelKey(edge.From), topologyLabelKey(member), true); quote != "" {
+				return "正文说明与「" + member + "」互通，请核实其所属的「" + node.Parent + "」及连接范围。", quote
 			}
 		}
 	}
@@ -185,19 +184,21 @@ func (edge topologyEdge) endpointHint(links topologyLinkText, nodes []topologyVi
 }
 
 // corroborateLinkSummary 用途 将摘要的端点索引绑定到唯一图示关系，保留原图线型和方向。
-// 参数 items 为四维声明，edges 为结构化连线，摘要不能添加清单中不存在的边。
+// 参数 items 为四维声明，scene 为本图的实例与结构化连线，摘要不能添加清单中不存在的边。
 // 返回值 待回查引文的维度声明，重复或无法唯一绑定的关系不参与整图验收。
-func corroborateLinkSummary(items []topologyVisionItem, edges []topologyEdge) []topologyVisionItem {
+func (scene topologyScene) corroborateLinkSummary(items []topologyVisionItem) []topologyVisionItem {
 	for i, item := range items {
 		if item.Dimension != "links" || item.Status == "unreadable" {
 			continue
 		}
-		from, to, ok := topologyLinkPair(item.Observed)
+		from, to, ok := strings.Cut(strings.ReplaceAll(item.Observed, "->", "→"), "→")
+		from, _, left := scene.resolveEndpoint(from, nil)
+		to, _, right := scene.resolveEndpoint(to, nil)
 		items[i].Observed = ""
-		if !ok || item.Status != "match" && item.Status != "conflict" {
+		if !ok || left != "" || right != "" || item.Status != "match" && item.Status != "conflict" {
 			continue
 		}
-		for _, edge := range edges {
+		for _, edge := range scene.edges {
 			label := edge.diagramRelation()
 			if label == "" || edge.From != from || edge.To != to {
 				continue

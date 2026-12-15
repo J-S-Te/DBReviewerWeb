@@ -65,6 +65,28 @@ const spans = computed(() => Object.entries(detail.value?.kindSpanMs ?? {})
 const visionLabels: Record<string, string> = {
   vision_extraction: '模型提取', vision_dimension: '模型判断', vision_validation: '本地验收',
 }
+const elementKinds: Record<string, string> = {
+  directed: '有向', undirected: '无向', access: '访问', via: '经由', mutual: '双向',
+  group: '分组', region: '区域', legacy: '旧版记录', zone: '安全域', device: '设备', user: '用户',
+  platform: '平台', service: '服务', application: '应用', network: '网络', database: '数据库', node: '节点',
+}
+const elementStatuses: Record<string, string> = {
+  ...filingRuleExecutionLabels,
+  retained: '已解析', duplicate: '重复', invalid: '格式或端点无效', ambiguous: '实例或落点不明',
+  unconfirmed: '缺连线依据', context_only: '仅作图示参考', frame: '已按外框定位',
+}
+
+// 元素行是一次请求内的处理记录，不能累加到已发布问题或图文核验的数量中。
+const calls = computed(() => detail.value?.requests?.map(call => {
+  const results = call.returned?.filter(row => row.receiptType !== 'vision_element')
+  const elements = call.returned?.filter(row => row.receiptType === 'vision_element') ?? []
+  const counts = new Map<string, number>()
+  for (const entry of elements) {
+    const label = traceLabel(elementStatuses, entry.status)
+    counts.set(label, (counts.get(label) ?? 0) + 1)
+  }
+  return { ...call, results, elements, counts }
+}) ?? [])
 
 /**
  * 用途 展示已知业务状态，保留服务端返回的其他状态标识。
@@ -231,8 +253,8 @@ onBeforeUnmount(() => {
       </div>
       <div class="stage-detail-group">
         <h4>AI 请求记录 · {{ detail.requestCount }} 次</h4>
-        <ul v-if="detail.requests?.length" ref="requestList" class="stage-detail-list" role="list">
-          <li v-for="call in detail.requests" :id="`${titleId}-request-${call.id}`" :key="call.id"
+        <ul v-if="calls.length" ref="requestList" class="stage-detail-list" role="list">
+          <li v-for="call in calls" :id="`${titleId}-request-${call.id}`" :key="call.id"
             tabindex="-1" :aria-label="`AI 请求 ${call.id}`">
             <p class="stage-identifiers">请求编号 <code>{{ call.id }}</code></p>
             <div class="stage-request-meta">
@@ -247,8 +269,8 @@ onBeforeUnmount(() => {
               <span>回执校验 · {{ traceLabel(validationLabels, call.validation) }}</span>
             </div>
             <p v-if="call.ruleIds?.length" class="stage-identifiers">送审规则 · {{ call.ruleIds.join('、') }}</p>
-            <ul v-if="call.returned?.length" class="stage-request-result" aria-label="实际返回的核验结果">
-              <li v-for="(result, index) in call.returned" :key="index">
+            <ul v-if="call.results?.length" class="stage-request-result" aria-label="实际返回的核验结果">
+              <li v-for="(result, index) in call.results" :key="index">
                 <template v-if="result.receiptType === 'json_root_recovery'">
                   JSON 回包已补齐外层结束括号
                 </template>
@@ -266,7 +288,23 @@ onBeforeUnmount(() => {
                 </template>
               </li>
             </ul>
-            <p v-else class="stage-notice">暂无已记录的逐项回执。</p>
+            <p v-else-if="!call.elements.length" class="stage-notice">暂无已记录的逐项回执。</p>
+            <details v-if="call.elements.length" class="stage-elements">
+              <summary>图示元素处理记录 · {{ call.elements.length }} 条</summary>
+              <div class="stage-request-meta">
+                <span v-for="[label, count] in call.counts" :key="label">{{ label }} {{ count }}</span>
+              </div>
+              <ul class="stage-request-result">
+                <li v-for="(element, index) in call.elements" :key="index">
+                  {{ auditCheckpointLabel(element.field) }}
+                  <template v-if="element.observationIndex"> · 第 {{ element.observationIndex }} 条</template>
+                  <template v-if="element.kind && Object.hasOwn(elementKinds, element.kind)">
+                    · {{ elementKinds[element.kind] }}
+                  </template>
+                  · {{ traceLabel(elementStatuses, element.status) }}
+                </li>
+              </ul>
+            </details>
             <p v-if="!call.contentAvailable" class="stage-notice">
               正文未留存；请求结果：{{ traceLabel(outcomeLabels, call.outcome) }}。
               <template v-if="stage === 'deepseek_vision'">图像原图不进入调用台账，避免实填信息泄露。</template>
@@ -332,4 +370,6 @@ onBeforeUnmount(() => {
 .stage-request-jump { min-block-size: 1.5rem; text-decoration: underline; text-underline-offset: .15em; }
 .stage-detail-list > li[tabindex]:focus { outline: 2px solid var(--focus, #155f9e); outline-offset: 2px; }
 .stage-request-result { margin: 0; padding-inline-start: 1.15rem; }
+.stage-elements summary { cursor: pointer; color: var(--primary, #155f9e); }
+.stage-elements .stage-request-meta { margin-block: .25rem; color: var(--muted, #526476); }
 </style>

@@ -16,6 +16,7 @@ import {
 } from '../lib/precheckProgress'
 import type { PrecheckCoverageGap } from '../lib/precheckProgress'
 import { hasPermission } from '../lib/session'
+import PrecheckBatch from './PrecheckBatch.vue'
 import PrecheckStageDetail from './PrecheckStageDetail.vue'
 import V2RouteDialog from './V2RouteDialog.vue'
 
@@ -221,6 +222,7 @@ async function submit(endpoint: string, mode: PrecheckStartMode, body?: object) 
   if (startDisabled.value) return
   const current = renewRequest()
   starting.value = mode
+  reuseNotice.value = ''
   failure.value = ''
   try {
     const result = await api<Precheck>(endpoint, { method: 'POST', body, signal: current.signal })
@@ -319,6 +321,7 @@ async function cancel() {
 watch(() => [props.path, props.revision], () => {
   selectedFlowStage.value = undefined
   latest.value = undefined
+  reuseNotice.value = ''
   starting.value = undefined
   pendingStart.value = undefined
   cancelling.value = false
@@ -352,6 +355,7 @@ onBeforeUnmount(() => {
   <section v-if="!$slots.default" v-bind="$attrs" class="panel detail-panel" aria-labelledby="precheck-title">
     <header class="panel-heading panel-compact precheck-heading">
       <div class="heading-icon"><FileSearch :size="20" aria-hidden="true" /><h2 id="precheck-title">材料规则预审</h2></div>
+      <PrecheckBatch v-if="latest?.id" :key="latest.id" :job-id="latest.id" />
       <div class="precheck-actions">
         <button class="button neutral small" type="button" :disabled="startDisabled" @click="start()">
           <LoaderCircle v-if="starting === 'regular'" class="spinner" :size="16" aria-hidden="true" />发起预审
@@ -379,7 +383,7 @@ onBeforeUnmount(() => {
         {{ starting === 'visual' ? '正在提交此处图像复核…' : '正在提交预审…' }}
       </p>
       <p v-if="reuseNotice" class="hint-row" role="status">{{ reuseNotice }}</p>
-      <p v-else-if="!latest && !failure" class="hint-row">提交后可先查看预审首版，审核完成后本页自动更新。</p>
+      <p v-if="!latest && !failure" class="hint-row">提交后可先查看预审首版，审核完成后本页自动更新。</p>
       <template v-else-if="latest && (!failure || retryingRead)" :key="latest.id">
         <p v-if="latest.status === 'cancelled'" class="hint-row" role="status">本次预审已结束，可重新发起。</p>
         <p v-else-if="latest.stale" class="form-message warning-message" role="status">材料或规则已更新，请重新预审。</p>
@@ -735,7 +739,10 @@ onBeforeUnmount(() => {
           <p v-if="!latest.checks?.length" class="hint-row">请重新发起预审以获取逐项审核结论。</p>
         </template>
       </template>
-      <RouterLink v-if="reviewLink" class="button neutral small review-link" :to="reviewLink">进入材料审阅</RouterLink>
+      <RouterLink v-if="reviewLink" class="button neutral small review-link"
+        :to="latest?.id ? { path: reviewLink, query: { batch: latest.id } } : reviewLink">
+        进入材料审阅
+      </RouterLink>
     </div>
   </section>
   <slot :job="latest" :checks="published?.checks" :coverage="published?.coverage" :loading="loading" :failure="failure" :refresh="() => read()" />

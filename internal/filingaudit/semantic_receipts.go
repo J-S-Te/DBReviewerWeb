@@ -782,6 +782,26 @@ func semanticJudgmentNeedsReview(item aiItem, compact bool) bool {
 	})
 }
 
+var semanticManualLabel = regexp.MustCompile(`^\p{Han}+$`)
+
+// semanticManualFindingMatches 用途 核对待核说明的检查点归属，隔离模型附带的展示标签。
+// 参数 spec 为计划检查点，finding 为待核说明，compactManual 表示紧凑回包显式声明待核。
+// 返回值 编号与章节相符时为真，中文标签仅可随明确指向本项的待核说明出现。
+func semanticManualFindingMatches(spec checkpointRegistration, finding aiFinding, compactManual bool) bool {
+	if finding.CheckKey != "" && finding.CheckKey != spec.CheckpointID {
+		return false
+	}
+	section, _, _ := strings.Cut(spec.ReportCheck, "-")
+	if finding.Code != "" && finding.Code != section && finding.Code != spec.ReportCheck {
+		return false
+	}
+	if finding.Field == "" || finding.Field == spec.CheckpointID {
+		return true
+	}
+	return compactManual && finding.Kind == "pending" && finding.CheckKey == spec.CheckpointID &&
+		semanticManualLabel.MatchString(strings.TrimSpace(finding.Field))
+}
+
 // semanticManualJudgment 用途 将有真实原件支持的模型提示登记为当前检查点待核。
 // 参数 result、spec、item、job、index 分别为待核结果、检查点、回执、语义包与已发送出处。
 // 返回值 带来源的待核提示；缺少可核引文时使用本地提示。
@@ -795,9 +815,9 @@ func semanticManualJudgment(result Result, spec checkpointRegistration, item aiI
 	if spec.CheckpointID == "report_commission_date" {
 		return result
 	}
+	compactManual := job.compact && item.Status == "manual"
 	for _, finding := range item.Findings[:min(64, len(item.Findings))] {
-		if finding.Field != "" && finding.Field != spec.CheckpointID ||
-			finding.CheckKey != "" && finding.CheckKey != spec.CheckpointID {
+		if !semanticManualFindingMatches(spec, finding, compactManual) {
 			continue
 		}
 		citations := finding.Evidence

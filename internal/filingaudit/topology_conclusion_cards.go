@@ -163,6 +163,15 @@ func mergeTopologyCardNotice(master *AuditConclusion, notice AuditConclusion) {
 			notice.Reason = ""
 		}
 	}
+	// 全面审核会给同一原文提示加上主体前缀。只在已核实同图、完整行相同时合并文案。
+	if strings.HasPrefix(notice.CheckKey, "topology_visual_") {
+		for line := range strings.SplitSeq(master.Reason, "\n") {
+			if line != "" && strings.HasSuffix(notice.Reason, " · "+line) {
+				notice.Reason = ""
+				break
+			}
+		}
+	}
 	if notice.Reason != "" && !strings.Contains(master.Reason, notice.Reason) {
 		if master.Reason != "" {
 			master.Reason += "\n"
