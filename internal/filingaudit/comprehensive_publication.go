@@ -8,7 +8,7 @@ import (
 
 // publishComprehensive 用途 将新增的实质疑点纳入可复核结论，字段回执仍由原管线发布。
 // 参数 cards 是已归并的主审卡，index 为当前批次的原件索引。
-// 返回值 保留既有复核标识并补齐跨章、逐类数据及同图疑点的卡片。
+// 返回值 保留既有复核标识并补齐跨章、逐类数据、个人权益论证及同图疑点的卡片。
 func (r *ComprehensiveReview) publishComprehensive(cards []AuditConclusion, index conclusionSourceIndex) []AuditConclusion {
 	if r == nil {
 		return cards
@@ -16,7 +16,7 @@ func (r *ComprehensiveReview) publishComprehensive(cards []AuditConclusion, inde
 	r.Published = true
 	seen := make(map[string]bool)
 	for _, row := range groupedDataPublications(r.Items) {
-		if row.Status != "pending" && row.Status != "defect" {
+		if row.Status != "pending" && row.Status != "defect" && !row.personalAdvice() {
 			continue
 		}
 		rule, title := row.publicationTarget()
@@ -98,11 +98,22 @@ func groupedDataPublications(items []ComprehensiveItem) []ComprehensiveItem {
 	return result
 }
 
-// publicationTarget 用途 只发布独立复核维度，不重复发布首轮子项和论证摘录。
+// personalAdvice 用途 限定只新增有独立依据的个人权益论证建议，不开放其他明细发卡。
+// 参数 无。
+// 返回值 是否为个人权益论证建议。
+func (row ComprehensiveItem) personalAdvice() bool {
+	return row.Domain == "privacy" && row.Key == personalImpactKey && row.Status == "attention"
+}
+
+// publicationTarget 用途 只发布独立复核维度与有据的个人权益建议，不重复发布首轮子项和论证摘录。
 // 参数 无。
 // 返回值 所属业务规则和具体标题，已有主审路径的项返回空值。
 func (row ComprehensiveItem) publicationTarget() (string, string) {
 	switch row.Domain {
+	case "privacy":
+		if row.personalAdvice() {
+			return "protection_level", row.Subject
+		}
 	case "data":
 		return carriedDataRuleID, "表六与报告 R04 · " + row.Subject
 	case "topology":
@@ -227,12 +238,12 @@ func (row ComprehensiveItem) mergeExisting(cards []AuditConclusion, next AuditCo
 	return false
 }
 
-// NeedsPublication 用途 识别历史批次中留在明细、尚未进入统一发布的独立待核。
+// NeedsPublication 用途 识别历史批次中留在明细、尚未进入统一发布的独立待核或个人权益建议。
 // 参数 无。
 // 返回值 有待重新发布的疑点时为真，不回写历史快照。
 func (r *ComprehensiveReview) NeedsPublication() bool {
 	return r != nil && !r.Published && slices.ContainsFunc(r.Items, func(row ComprehensiveItem) bool {
-		if row.Status != "pending" {
+		if row.Status != "pending" && !row.personalAdvice() {
 			return false
 		}
 		rule, _ := row.publicationTarget()

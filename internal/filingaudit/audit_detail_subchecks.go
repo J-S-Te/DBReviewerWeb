@@ -25,9 +25,15 @@ type filingSubcheckRows struct {
 }
 
 // planFilingDetailSubchecks 用途 为表二和表六的每个可识别物理表单独登记必审实填项。
-// 参数 docs 为本批备案原件。
+// 参数 docs 为本批备案原件及其定级报告。
 // 返回值 带同表实填证据的各栏回执，缺证时保留可定位的待核项。
 func planFilingDetailSubchecks(docs []Document) []AuditSubcheck {
+	reports := make(map[materialKey]Document)
+	for _, object := range semanticObjects(docs) {
+		if !object.unresolved && len(object.documents) == 2 {
+			reports[object.documents[0].materialKey()] = object.documents[1]
+		}
+	}
 	var plan []AuditSubcheck
 	for _, doc := range docs {
 		if doc.Kind != form {
@@ -47,12 +53,13 @@ func planFilingDetailSubchecks(docs []Document) []AuditSubcheck {
 		dataTables := slices.DeleteFunc(slices.Clone(tables), func(group filingSubcheckRows) bool {
 			return group.table.number != 6
 		})
+		reported := personalReportFacts(doc, reports[doc.materialKey()], dataTables)
 		for _, group := range tables {
 			fields := planDetailTableSubchecks(doc, group, texts)
 			if group.table.number == 2 {
 				fields = append(fields, planNetworkFilingConditions(doc, group)...)
 			} else {
-				fields = append(fields, planDataFilingConditions(doc, group)...)
+				fields = append(fields, planDataFilingConditions(doc, group, reported[group.table]...)...)
 				labelDetailDataTable(doc, dataTables, group, fields)
 			}
 			plan = append(plan, fields...)
