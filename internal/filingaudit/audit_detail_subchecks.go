@@ -10,7 +10,7 @@ import (
 const selectedFilingOptionPrefix = `^[☑☒✓✔√]\s*[0-9０-９]{1,2}\s*`
 
 var filingNamedInterconnection = regexp.MustCompile(selectedFilingOptionPrefix +
-	`(?:与[^（(：:]*?(?:连接|互联|联网)|其他(?:情形)?)`)
+	`(?:与[^（(：:]*?(?:连接|互联|联网)|其[他它](?:情形|情况)?)`)
 var filingInterconnectionNameLabel = regexp.MustCompile(
 	`^(?:填写|填报)?(?:对方|系统|单位|机构)?名称\s*[：:]?`)
 
@@ -261,7 +261,7 @@ func internalFlowAbsent(text string) bool {
 	return false
 }
 
-// detailSelectionPending 用途 核对实际选中的网络互联选项是否填写实际名称。
+// detailSelectionPending 用途 只在互联选项含补填栏时核对实填名称或其他说明。
 // 参数 field 为备案表字段，selected 为当前值格中单个已勾选项的实填原文。
 // 返回值 条件取证未齐时的复核说明，条件不适用或已有实际填报时为空。
 func detailSelectionPending(field, selected string) string {
@@ -269,7 +269,8 @@ func detailSelectionPending(field, selected string) string {
 		return ""
 	}
 	label := filingNamedInterconnection.FindStringIndex(selected)
-	if label == nil {
+	// 纯类别勾选不从相邻选项借用空白线；显式留空的名称或说明栏仍需核对。
+	if label == nil || strings.TrimSpace(selected[label[1]:]) == "" {
 		return ""
 	}
 	const separators = " \t　（）():：_＿—-"

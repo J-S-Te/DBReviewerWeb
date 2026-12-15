@@ -392,7 +392,7 @@ onBeforeUnmount(() => {
               <CheckCircle2 v-if="'complete' in progress && progress.complete" :size="17" aria-hidden="true" />
               <Clock3 v-else :size="17" aria-hidden="true" />{{ progress.message }}
             </span>
-            <span v-if="executionSummary" class="precheck-progress-count">{{ executionSummary }}</span>
+            <span v-if="executionSummary" class="precheck-progress-count">基础规则 · {{ executionSummary }}</span>
             <span v-else-if="latest.checked_rule_count !== undefined" class="precheck-progress-count">
               已核 {{ latest.checked_rule_count }} 条 · 通过 {{ latest.passed_rules?.length ?? 0 }} 条
             </span>
@@ -456,7 +456,7 @@ onBeforeUnmount(() => {
         <p v-if="latest.status === 'failed'" class="form-message error-message" role="alert">
           {{ latest.failure || '本次预审失败，请重新发起。' }}
         </p>
-        <dl v-if="totalDuration !== undefined" class="precheck-total-time" aria-label="预审总耗时">
+        <dl v-if="totalDuration !== undefined" class="precheck-total-time" aria-label="预审总耗时" title="阶段用时包含并行任务的等待时间，不能据此推算单次模型调用耗时。">
           <dt>总用时</dt>
           <dd>{{ formatPrecheckDuration(totalDuration) }}</dd>
         </dl>
@@ -579,13 +579,14 @@ onBeforeUnmount(() => {
           <p v-else-if="latest.coverage?.status === 'unknown'" class="hint-row">审核覆盖情况待核实，请查看原件。</p>
           <details v-if="latest.coverage?.ruleExecutions?.length" class="material-checklist">
             <summary>逐项审核状态<span v-if="fieldProgress">
-              · 字段已核对 {{ fieldProgress.checked }} / {{ fieldProgress.total }} 项
+              · 字段已处理 {{ fieldProgress.checked }} / {{ fieldProgress.total }} 项
               <template v-if="fieldProgress.remaining">
                 · 待核对 {{ fieldProgress.remaining }} 项
                 <template v-if="fieldProgress.evidencePending">（证据不足 {{ fieldProgress.evidencePending }}）</template>
                 <template v-if="fieldProgress.executionPending">（执行缺项 {{ fieldProgress.executionPending }}）</template>
               </template>
             </span></summary>
+            <p v-if="fieldProgress" class="precheck-stage-detail">已处理包括通过、发现问题和不适用的字段。待核对的字段不计为通过。</p>
             <ul class="finding-list precheck-rule-status">
               <li v-for="rule in ruleReceipts" :key="rule.ruleId">
                 {{ rule.title }} · {{ ruleExecutionLabels[rule.status] }}
