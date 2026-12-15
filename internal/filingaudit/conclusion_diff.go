@@ -289,6 +289,10 @@ func samePrimaryFinding(current, previous AuditConclusion) bool {
 // 返回值 可匹配时为优先分，不同张的表六问题不得通过同文案匹配。
 func auditConclusionMatchScore(current, previous AuditConclusion) int {
 	if current.CheckKey != "" && previous.CheckKey != "" && current.CheckKey != previous.CheckKey {
+		if nameDifferenceKey(current.CheckKey) && nameDifferenceKey(previous.CheckKey) &&
+			sameBilateralFact(current.Evidence, previous.Evidence) {
+			return 6
+		}
 		return 0
 	}
 	if len(current.Evidence) > 0 && len(previous.Evidence) > 0 &&

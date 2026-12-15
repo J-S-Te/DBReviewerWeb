@@ -114,3 +114,26 @@ test('历史缺证提示说明需要核对的两处，不推断原件值或宣�
   assert.doesNotMatch(summary, /Oa123456789abcefed/u)
   assert.match(summary, /甲业务系统.*乙业务系统/u)
 })
+
+test('互联和对象名引用按来源定位，一侧缺证或未验收时不能代填原文', () => {
+  const source = { attachmentId: 'A', anchorRole: 'source', location: '第 4 段', quote: '☑与其他单位连接', verificationStatus: 'verified' }
+  const target = { attachmentId: 'B', anchorRole: 'target', location: '第 7 段', quote: '系统无互联', verificationStatus: 'verified' }
+  const finding = { checkKey: 'filing_interconnection_consistency', reason: '两份材料对互联的记载不同，请先确认是否属于同一定级对象、范围和时点', conclusion: 'pending', evidence: [target, source] }
+  assert.match(filingFindingSummary(finding), /备案表.*☑与其他单位连接.*报告.*系统无互联.*范围.*时点/u)
+  for (const evidence of [[source], [source, { ...target, verificationStatus: 'not_checked' }],
+    [source, { ...target, attachmentId: 'A' }], [source, target, source]]) {
+    assert.equal(filingFindingSummary({ ...finding, evidence }), finding.reason)
+  }
+  const name = { ...finding, checkKey: 'core_object_name', reason: '跨文件客观事实冲突，备案表实填定级对象名称为甲系统，定级报告实填为乙系统，请先确认两份材料是否属于同一定级对象。',
+    evidence: [{ ...source, quote: '甲系统' }, { ...target, quote: '（乙系统）' }] }
+  assert.equal(filingFindingSummary(name), '备案表第 4 段为“甲系统”，报告第 7 段为“（乙系统）”，请核实两份材料是否属于同一定级对象。')
+  assert.equal(filingFindingSummary({ ...name, source: 'human' }), name.reason)
+})
+
+test('拓扑核验范围标题适用于多类图文核对，单设备数量结论维持原题', () => {
+  const item = { ...storage, title: '拓扑资产数量的核验范围', checkKey: 'topology_asset_count', ruleIds: ['assets'], reason: '单图待核' }
+  const other = { ...item, id: 'quantity', title: '接入设备数量' }
+  const result = filingAuditConclusions([], [], { conclusions: [item, other] })
+  assert.equal(result.conclusionList.find(row => row.id === item.id).title, '拓扑图与报告 R02 图文核验范围')
+  assert.equal(result.conclusionList.find(row => row.id === other.id).title, other.title)
+})

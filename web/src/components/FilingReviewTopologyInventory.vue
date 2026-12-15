@@ -32,6 +32,9 @@ const notes = computed(() => {
   const other: string[] = []
   for (const line of new Set(props.scopeReason?.split('\n').map(text => text.trim()))) {
     if (!line || listed.has(line)) continue
+    if (line.startsWith('请对照拓扑原图与报告 R02，核对尚未匹配的设备：') &&
+      line.slice(line.indexOf('：') + 1).replace(/。$/u, '').split('、')
+        .every(name => pendingNames.value.includes(name))) continue
     if (namesOnly.test(line)) {
       // 已有对应设备时，沿用明确对象，避免再列没有对象的旧版名称提示。
       if (!pendingNames.value.length) nameNotes.push(line)

@@ -250,6 +250,7 @@ export function auditCheckpointLabel(key?: string, title?: string) {
   const raw = title?.trim() ?? ''
   const label = key && Object.hasOwn(checkpointLabels, key) ? checkpointLabels[key] ?? '审核检查项' : '审核检查项'
   if (/^R\d{2}(?:-\d{2})?$/u.test(raw)) return raw + ' ' + label
+  if (key === 'topology_asset_count' && raw === '拓扑资产数量的核验范围') return '拓扑图与报告 R02 图文核验范围'
   if (raw === '备案材料核验') return label
   if (raw && key && raw.endsWith(key) && !/[\u3400-\u9fff]/u.test(raw)) {
     return [raw.slice(0, -key.length).trim(), label].filter(Boolean).join(' ')

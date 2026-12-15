@@ -122,6 +122,26 @@ function pendingQuestion(key: string | undefined, text: string, refs: FilingRule
 }
 
 /**
+ * 用途 只对已验收的备案表和报告双侧引文展示实值，保留待核条件。
+ * 参数 key 为检查项，text 为原结论，refs 为同一结论的全部依据。
+ * 返回值 可直接核对的短句，来源不唯一或内容过长时返回未定义。
+ */
+function bilateralSummary(key: string | undefined, text: string, refs: FilingRuleEvidence[]) {
+  if (refs.length !== 2 || refs.some(ref => !ref.attachmentId || !ref.location ||
+    ref.verificationStatus !== 'verified' || ref.kind && ref.kind !== 'text' ||
+    !ref.quote?.trim() || ref.quote.length > 56 || /[\r\n]/u.test(ref.quote))) return
+  const form = refs.find(ref => ref.anchorRole === 'source')
+  const report = refs.find(ref => ref.anchorRole === 'target')
+  if (!form || !report || form.attachmentId === report.attachmentId || form.quote === report.quote) return
+  if (key === 'filing_interconnection_consistency' && text.includes('互联') && text.includes('范围和时点')) {
+    return '备案表' + form.location + '为“' + form.quote + '”，报告' + report.location + '为“' + report.quote + '”，请核实对象、范围和时点是否一致。'
+  }
+  if (key === 'core_object_name' && text.includes('定级对象名称') && text.includes('是否属于同一')) {
+    return '备案表' + form.location + '为“' + form.quote + '”，报告' + report.location + '为“' + report.quote + '”，请核实两份材料是否属于同一定级对象。'
+  }
+}
+
+/**
  * 用途 为预审、材料审阅和导出生成同一句问题说明，原始依据和人工结论独立保留。
  * 参数 finding 为终审卡或预审问题，groups 为可选的同批次图文对照明细。
  * 返回值 位置和差异明确的短句，无法安全提炼时保留原有事实。
@@ -135,6 +155,8 @@ export function filingFindingSummary(finding: Finding, groups: FilingTopologyGro
   const text = body.replace(/^模型提示[（(]待人工核对[）)][：:]\s*/u, '')
   const key = finding.checkKey || finding.field
   const refs = finding.evidence ?? []
+  const bilateral = bilateralSummary(key, text, refs)
+  if (bilateral) return bilateral
   if (key === 'math_entity_alignment:system_name') {
     const pair = /^对象 O[0-9a-f]+ 的系统名称存在不一致[：:]\s*(.+?) \/ (.+)$/iu.exec(text)
     if (pair) return '系统名称分别为“' + pair[1] + '”与“' + pair[2] + '”，请核实材料归属。'

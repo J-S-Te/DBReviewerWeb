@@ -346,6 +346,7 @@ func buildAuditConclusions(coverage *Coverage, issues []Issue, checks []Result, 
 	result = deduplicateConclusionsByFact(result)
 	result = deduplicateConclusionsByCanonicalFingerprint(result)
 	result = consolidateDataFlowCards(result)
+	result = reconcileNameCards(result, len(forms) <= 1 && len(reports) <= 1 && !hasAmbiguousObjectNumbers(docs))
 	result = consolidateObjectBlockers(result)
 	addConclusionNavigation(result, docs, anchors)
 	result = consolidateTopologyConclusionCards(result, checks)
