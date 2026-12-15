@@ -243,6 +243,10 @@ func interconnectionPending(doc Document, location, message string, refs []Evide
 	out := evaluation{Manual: []string{message}, Evidence: refs}
 	check := plannedFieldSubcheck(doc, "business_description", interconnectionConsistencyField, "网络互联情况一致性", out)
 	setFieldOccurrence(&check, doc, location)
+	// 双侧原句已逐项读完，未确定的是业务归属。单侧缺证仍保留原有缺口。
+	if groundedBilateralObstacle(check) {
+		check.partial = false
+	}
 	return check
 }
 

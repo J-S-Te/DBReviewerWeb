@@ -85,6 +85,10 @@ func filingDutyEvidence(job semanticJob, unit value) []Evidence {
 		job.docs[1].materialKey() != unit.source.materialKey() || job.owner == "" {
 		return nil
 	}
+	filing, doc := job.docs[0], job.docs[1]
+	if !supplementalPair(filing, doc) {
+		return nil
+	}
 	for _, line := range job.docs[1].Lines {
 		for _, clause := range strings.FieldsFunc(line.Text, func(r rune) bool { return strings.ContainsRune("，,；;。\n", r) }) {
 			if !strings.Contains(unit.source.Quote, clause) && hasDataDuty(clause) {
@@ -92,10 +96,9 @@ func filingDutyEvidence(job semanticJob, unit value) []Evidence {
 			}
 		}
 	}
-	doc := job.docs[0]
 	var refs []Evidence
-	for _, table := range filingSubcheckTables(doc, 6) {
-		facts, _ := filingDetailFactsFromRows(doc, table.rows)
+	for _, table := range filingSubcheckTables(filing, 6) {
+		facts, _ := filingDetailFactsFromRows(filing, table.rows)
 		for _, key := range []string{filingDataDepartmentField, filingDataOfficerField} {
 			if len(facts[key]) != 1 || !branchActualValue(facts[key][0].text) {
 				return nil
@@ -103,7 +106,7 @@ func filingDutyEvidence(job semanticJob, unit value) []Evidence {
 			fact := facts[key][0]
 			ref := fact.source
 			ref.Quote = evidenceQuote(fact.text)
-			verified, ok := carriedValueAnchor(doc, ref)
+			verified, ok := carriedValueAnchor(filing, ref)
 			if !ok {
 				return nil
 			}

@@ -258,6 +258,24 @@ func topologyBoundaryEvidence(job targetVisionJob, observed string) (Evidence, b
 	return Evidence{}, false
 }
 
+var observedBoundaryLabel = regexp.MustCompile(
+	`^(?:图中|图上)?(?:边界防护|边界设备|边界)?(?:为|是|标为|标注为)?([^，,。；;]{2,36})[，,](?:未标为|未标注为|未写为)([^，,。；;]{2,36})[。]?$`)
+
+// boundaryAliasQuestion 用途 区分边界设备的同类称谓与同一实例，不把名称不同判为缺陷。
+// 参数 observed 为图上实际标签及未标称谓，quote 为已核实的报告原句。
+// 返回值 报告明确使用该同类称谓时提示核对设备，其他情况沿用原核验说明。
+func boundaryAliasQuestion(observed, quote string) string {
+	labels := observedBoundaryLabel.FindStringSubmatch(observed)
+	if labels == nil || labels[1] == labels[2] || !targetAssetNamesMatch(labels[1], labels[2]) ||
+		len(topologyNameSynonyms(topologyLabelKey(labels[1]))) == 0 || len(topologyCurrentSentences(quote)) == 0 {
+		return ""
+	}
+	if _, ok := topologyExactLabelQuote(quote, labels[2]); !ok {
+		return ""
+	}
+	return "图中标注“" + labels[1] + "”，报告 R02 写“" + labels[2] + "”，请核实是否为同一台边界设备。"
+}
+
 var topologyMissingBoundary = regexp.MustCompile(
 	`^(?:图中|图上)?` + topologyBoundaryZone + `(?:和|与|及)` + topologyBoundaryZone +
 		`(?:之间)?(?:直连|直接相连),?(?:未标注|未设置|没有)([^,]{2,48})$`)

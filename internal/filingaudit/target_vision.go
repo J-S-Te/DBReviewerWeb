@@ -795,8 +795,13 @@ func verifyTopologyDimensions(job targetVisionJob, items []topologyVisionItem) [
 		if !ok {
 			if len(refs) > 0 {
 				title := "拓扑图" + topologyVisionDimension(item.Dimension)
-				check := topologyFact(job, item.Dimension, title, item.Observed,
-					title+"的引文未能完整证实图中描述，请核对「"+item.Observed+"」。", nil)
+				reason := title + "的引文未能完整证实图中描述，请核对「" + item.Observed + "」。"
+				if item.Dimension == "boundary" {
+					if prompt := boundaryAliasQuestion(item.Observed, refs[0].Quote); prompt != "" {
+						reason = prompt
+					}
+				}
+				check := topologyFact(job, item.Dimension, title, item.Observed, reason, nil)
 				check.Evidence = append(check.Evidence, refs...)
 				checked = append(checked, check)
 			}

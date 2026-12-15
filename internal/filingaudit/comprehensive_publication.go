@@ -138,7 +138,7 @@ func (row ComprehensiveItem) publicationTarget() (string, string) {
 
 // reviewable 用途 检查绑定原件后是否仍能回查该类核对的必要依据。
 // 参数 refs 为绑定后的证据。单侧缺项允许定位已有的一侧。
-// 返回值 可回查为真，跨章至少有同报告的两处独立引文，因果链可额外携带中间论据。
+// 返回值 可回查为真，跨章至少有同报告的两处独立引文，因果链和边界待核可携带补充论据。
 func (row ComprehensiveItem) reviewable(refs []Evidence) bool {
 	if len(refs) == 0 {
 		return false
@@ -157,6 +157,12 @@ func (row ComprehensiveItem) reviewable(refs []Evidence) bool {
 	}
 	if len(refs) != 2 {
 		switch row.Key {
+		case "service_boundary":
+			// 仅限同报告边界待核，第三处必须是独立可定位的直接用户陈述。
+			if row.Status != "pending" || len(refs) != 3 || !audienceFunction.MatchString(refs[2].Quote) ||
+				sameCausalLocation(refs[0], refs[2]) || sameCausalLocation(refs[1], refs[2]) {
+				return false
+			}
 		case "business_consequence", "service_consequence", "business_interest", "service_interest":
 			if len(refs) < 3 || len(refs) > 4 {
 				return false

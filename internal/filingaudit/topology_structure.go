@@ -70,7 +70,7 @@ func appendVisionStringReceipts(job targetVisionJob, names []string, dimension, 
 		if dimension == "zones" {
 			ref, ok = topologyZoneEvidence(job, name)
 		}
-		if !ok {
+		if !ok && (dimension != "zones" || !qualifiedZoneLabel.MatchString(key)) {
 			ref, ok = targetAliasReport(job, name)
 		}
 		if !ok {

@@ -466,6 +466,27 @@ func confirmedCrossObject(filing, doc Document) bool {
 	return a != "" && a == b
 }
 
+// supplementalPair 用途 限制跨件补证的身份条件，名称相似只用于发现待核差异。
+// 参数 filing、doc 为已按对象分组的备案表、报告。
+// 返回值 有一致身份或已绑定的无身份字段片段，且无归属和时点冲突时为真。
+func supplementalPair(filing, doc Document) bool {
+	if filing.Kind != form || doc.Kind != report || filing.UnreadableReason != "" || doc.UnreadableReason != "" ||
+		!separateMaterialSources(filing.evidenceAt("", ""), doc.evidenceAt("", "")) ||
+		interconnectionDifferentPeriod(filing, doc) || !semanticUnitsCompatible(filing, doc) {
+		return false
+	}
+	for _, material := range []Document{filing, doc} {
+		if units, _ := valuesFor(unitComparisonReadings(material), unitComparisonNameKey); len(units) > 1 {
+			return false
+		}
+	}
+	// 独立绑定的纯字段片段沿用已分配的对象。整批入口不会配对两份无身份的原件。
+	if semanticIdentityAbsent(filing) && semanticIdentityAbsent(doc) {
+		return true
+	}
+	return confirmedCrossObject(filing, doc) && interconnectionSameObject(filing, doc)
+}
+
 // uniqueCrossPair 用途 在多对象批次中沿用对象配对结果，防止只凭同名跨文件借证。
 // 参数 filing、doc 为候选证据对应的备案表与报告，docs 为完整批次。
 // 返回值 单对材料或多对象中双向唯一的候选对返回真。
