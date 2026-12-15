@@ -517,8 +517,10 @@ func (d *DeepSeek) complete(ctx context.Context, body []byte, validate func([]by
 	}
 	defer finishModelRequest(ctx)
 	// 预算获准后才查询目录。配置、用量和检查点保留全名，仅推理请求使用官方 ID。
+	catalogStart := time.Now()
 	wire, err := d.resolveFlashRequest(ctx, body)
 	if err != nil {
+		observeCatalogFailure(ctx, d.config.Model, stage, catalogStart, err)
 		return nil, err
 	}
 	request, err := d.modelPostRequest(ctx, wire)

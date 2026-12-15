@@ -427,3 +427,23 @@ test('预审到审阅的普通入口携带来源批次供核对', async t => {
   const link = find(root, node => node.type === 'a' && node.props.to)
   assert.deepEqual(link.props.to, { path: reviewLink, query: { batch: job.id } })
 })
+
+test('目录故障显示原因和查询次数，不算作 AI 推理，已标明技术中断时提示继续', async t => {
+  const coverage = { status: 'partial', quality: { status: 'partial', unfinishedRanges: [
+    { fileName: '例.docx', start: '第 6 段', reason: '模型列表访问被拒绝', retryable: true },
+  ] } }
+  t.mock.method(globalThis, 'fetch', async url => {
+    if (url.endsWith('/latest')) return Response.json({ ...job, coverage })
+    assert.ok(url.endsWith('stage-detail?stage=deepseek'))
+    return Response.json({ stage: 'deepseek', requestCount: 0, items: [], requests: [], catalogFailures: [
+      { message: '模型列表访问被拒绝', reason: 'forbidden', httpStatus: 403, attempts: 1, durationMs: 120 },
+    ] })
+  })
+  const root = mountPanel(t)
+  await setImmediate()
+  assert.ok(find(root, node => node.type === 'button' && readableText(node).trim() === '继续未完成的审核'))
+  stageButton(root, 'deepseek').props.onClick()
+  await setImmediate()
+  assert.match(readableText(root), /模型列表查询失败.*模型列表访问被拒绝.*HTTP 403.*查询 1 次.*AI 请求记录 · 0 次/su)
+  assert.doesNotMatch(readableText(root), /达到 3 分钟目标/u)
+})

@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -45,8 +46,54 @@ type Usage struct {
 	Content                           *ModelCallContent `json:"-"`
 }
 
+// CatalogFailure 记录未发起推理的目录查询结果，零次表示本窗口没有单独发出查询。
+type CatalogFailure struct {
+	HTTPStatus int    `json:"httpStatus,omitempty"`
+	Reason     string `json:"reason"`
+	Message    string `json:"message"`
+	Attempts   int    `json:"attempts"`
+	DurationMS int64  `json:"durationMs"`
+}
+
+// UnsentCatalogFailure 用途 判定目录故障是否发生在推理请求发出前。
+// 参数 无。
+// 返回值 仅在有明确目录错误且无推理发送及计量证据时为真。
+func (u Usage) UnsentCatalogFailure() bool {
+	return u.Trace != nil && u.Trace.CatalogFailure != nil &&
+		u.Trace.RequestSentUnixMS == 0 && u.HTTPStatus == 0 && !u.Reported
+}
+
+// observeCatalogFailure 用途 记录目录耗时与原因，并通知预算持有方结清未发送的推理预留。
+// 参数 ctx 为带预留的调用上下文，model、stage 为模型和阶段，start 为查询开始时间，err 为目录故障。
+// 返回值 无。仅发送固定错误和数字，不收集原件、模型请求、供应商响应或鉴权信息。
+func observeCatalogFailure(ctx context.Context, model, stage string, start time.Time, err error) {
+	observe, _ := ctx.Value(usageObserverKey).(func(context.Context, Usage))
+	if observe == nil {
+		return
+	}
+	status, reason, attempts := catalogFailureDetails(err)
+	if reason == "" {
+		return
+	}
+	end := time.Now()
+	failure := &CatalogFailure{HTTPStatus: status, Reason: reason, Message: ModelFailureMessage(err),
+		Attempts: attempts, DurationMS: end.Sub(start).Milliseconds()}
+	observe(ctx, Usage{Model: model, Stage: stage, Outcome: "catalog_failed", DurationMS: failure.DurationMS,
+		Trace: &ModelCallTrace{CallID: rand.Text(), CallKind: "catalog", CatalogFailure: failure,
+			StartedUnixMS: start.UnixMilli(), ResponseEndedUnixMS: end.UnixMilli()}})
+	// 并发请求可能曾在预留未结算时用尽次数，结算后以持久预算再次判定。
+	if gate, ok := ctx.Value(modelRequestGateKey).(*modelRequestGate); ok {
+		gate.mu.Lock()
+		if errors.Is(gate.terminal, ErrModelCallBudget) {
+			gate.terminal = nil
+		}
+		gate.mu.Unlock()
+	}
+}
+
 // ModelCallTrace 将审核范围、实际 HTTP 调用和重试关联起来，只保存元数据。
 type ModelCallTrace struct {
+	CatalogFailure        *CatalogFailure      `json:"catalogFailure,omitempty"`
 	CallID                string               `json:"callId,omitempty"`
 	ScopeKey              string               `json:"scopeKey,omitempty"`
 	InputDigest           string               `json:"inputDigest,omitempty"`

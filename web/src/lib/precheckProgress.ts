@@ -342,6 +342,35 @@ function completedPrecheck(job: Precheck) {
 }
 
 /**
+ * 用途 识别本版可补审的技术中断，保留人工待核及超长原文的查阅状态。
+ * 参数 job 为当前用户可见的最近一次预审。
+ * 返回值 可以重新走普通授权和同版检查点恢复时为真。
+ */
+export function canResumePrecheck(job?: Precheck) {
+  if (!job || job.stale || job.status !== 'succeeded') return false
+  const quality = job.coverage?.quality
+  if (quality?.status === 'partial' &&
+    quality.unfinishedRanges?.some(range => range.retryable)) return true
+  return Boolean(job.coverage?.comprehensive?.relationRetryable ||
+    job.coverage?.gaps?.some(gap => gap.reviewKind === 'technical') ||
+    job.coverage?.ruleExecutions?.some(rule => rule.status === 'execution_failed'))
+}
+
+/**
+ * 用途 只统计本页提交后实际呈现完整 AI 终审的耗时，人工待核仍由审核员处理。
+ * 参数 job 为本次终态，elapsed 为提交到页面渲染完成的单调时钟毫秒差。
+ * 返回值 可核对的时间及目标达成情况，缺少完整终审证据时不报达标。
+ */
+export function completePrecheckTiming(job: Precheck, elapsed: number) {
+  if (job.stale || job.status !== 'succeeded' || job.checkSource !== 'deepseek' ||
+    job.coverage?.quality?.status !== 'complete' || job.coverage.comprehensive?.status !== 'complete' ||
+    !job.coverage.comprehensive.published || !completedPrecheck(job).complete ||
+    !Number.isFinite(elapsed) || elapsed < 0) return
+  const seconds = Math.ceil(elapsed / 100) / 10
+  return '完整结果用时 ' + seconds + ' 秒，' + (elapsed <= 180_000 ? '达到' : '超出') + ' 3 分钟目标'
+}
+
+/**
  * 用途 为审核进度、审阅页和下载文件统一未核验范围，已核实后存疑的记录不计为漏审。
  * 参数 coverage 为批次覆盖记录，历史批次可能没有全面复核明细。
  * 返回值 去重后的实际限制原因，无缺口时为空。
@@ -351,7 +380,25 @@ export function auditScopeLimitations(coverage?: Precheck['coverage']) {
   const reasons = new Set(detail?.limitations?.filter(reason => reason.trim()))
   if (needsReviewPublication(detail)) reasons.add('旧批次有全面审核疑点，可能未生成可处理的卡片，请重新发起审核。')
   if (detail?.status === 'partial' && !reasons.size) reasons.add('全面审核未完整执行，未返回详细原因。')
-  if (coverage?.quality && coverage.quality.status !== 'complete') reasons.add('文字质量复核未完整执行。')
+  if (coverage?.quality && coverage.quality.status !== 'complete') {
+    const ranges = coverage.quality.unfinishedRanges ?? []
+    if (!ranges.length) reasons.add('文字质量复核未完整执行。')
+    else reasons.delete('文字质量复核未完整执行。')
+    const sources = new Map<string, Map<string, number>>()
+    for (const range of ranges) {
+      const files = sources.get(range.fileName) ?? new Map<string, number>()
+      const id = range.attachmentId || range.objectId || ''
+      if (!files.has(id)) files.set(id, files.size + 1)
+      sources.set(range.fileName, files)
+    }
+    for (const range of ranges) {
+      const files = sources.get(range.fileName)
+      const order = files?.get(range.attachmentId || range.objectId || '')
+      const file = files && files.size > 1 ? range.fileName + '（同名材料 ' + order + '）' : range.fileName
+      const location = [range.start, range.end].filter(Boolean).join('至')
+      reasons.add(['文字质量', file, range.scopeId, location, range.reason].filter(Boolean).join(' · '))
+    }
+  }
   if (coverage?.ruleExecutions?.some(rule => rule.status === 'execution_failed')) reasons.add('部分规则执行失败。')
   const gaps = coverage?.gaps ?? []
   for (const gap of gaps) {
