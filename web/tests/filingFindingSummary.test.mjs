@@ -196,3 +196,35 @@ test('多张表和单位流转说明实际差异，不能把未识别当作未�
   assert.match(filingFindingSummary(flow), /来源.*甲部门.*流出.*乙部门.*无法确认.*内部/u)
   assert.doesNotMatch(filingFindingSummary({ ...flow, evidence: [flow.evidence[0]] }), /乙部门|请核/u)
 })
+
+test('边界核对保留实值和第4处访问证据，历史三处引文不推断全篇缺少入口', () => {
+  const parts = [['R02', '用户通过业务终端，经交换机进行系统访问'], ['R03', '业务系统与订购平台数据库互联'],
+    ['R10', '平台服务于学校工作人员'], ['R02', '边界以内是本次定级范围']]
+  const head = 'R02 写明“用户通过业务终端”，用户范围与 R10 所列工作人员未能一一对应。'
+  const source = parts.map(([section, quote]) => section + '「' + quote + '」')
+  const evidence = parts.map(([, quote], i) => ({ attachmentId: 'doc', location: '第 ' + (3 + i) + ' 段', quote }))
+  const item = { ...storage, title: '系统边界与服务对象', checkKey: 'service_boundary', evidence,
+    reason: head + source.join(' → ') }
+  assert.equal(filingFindingSummary(item), head)
+  const old = { ...item, evidence: evidence.slice(1),
+    reason: 'R02 划定网络边界，R03 描述数据库互联，R10 列出使用者，三处引文未说明用户从哪个入口访问本系统。' +
+      [source[3], source[1], source[2]].join(' → ') }
+  const line = filingFindingSummary(old)
+  assert.match(line, /数据库互联.*不能.*工作人员.*入口/u)
+  assert.doesNotMatch(line, /请核|用户通过业务终端|三处引文未说明/u)
+  const historical = { ...old, reason: '请对照报告 R02 第 6 段、R03 第 4 段、R10 第 5 段，核实各类服务对象通过哪个入口访问系统。' }
+  assert.doesNotMatch(filingFindingSummary(historical), /请对照|核实各类/u)
+  assert.equal(filingFindingSummary({ ...historical, source: 'human' }), historical.reason)
+  const coverage = { conclusions: [item] }
+  const context = { title: '样例', scope: '全部审核项', revision: 1, coverage }
+  const result = filingAuditConclusions([], [], coverage)
+  for (const csv of [buildAuditConclusionDownload(result, context), buildFilingReviewDownload([], [], context)]) {
+    assert.ok(csv.text.includes(head))
+  }
+})
+
+test('单句职责任务保留实际差异，末尾不再重复待本地核对', () => {
+  const reason = '模型提示（待人工核对）：R02 已说明边界设备，未说明保护对象，待本地核对。'
+  assert.equal(filingFindingSummary({ reason, conclusion: 'pending' }), 'R02 已说明边界设备，未说明保护对象。')
+  assert.equal(filingFindingSummary({ reason, conclusion: 'pending', carriedOver: true }), reason)
+})

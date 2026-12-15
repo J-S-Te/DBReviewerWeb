@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { reviewPageUpdated } from '../lib/filingReviewVersion'
 import type { FilingAuditCoverage } from '../lib/domain'
 import { auditReviewSummary, auditRelationSummary, auditScopeLimitations } from '../lib/precheckProgress'
 
@@ -8,9 +9,36 @@ const reasons = computed(() => auditScopeLimitations(props.coverage))
 const reviewSummary = computed(() => auditReviewSummary(props.coverage))
 const detail = computed(() => props.coverage?.comprehensive)
 const relationSummary = computed(() => auditRelationSummary(detail.value))
+
+const outdated = ref(false)
+let lastCheck = 0
+
+/**
+ * 用途 在进入或切回审核结果页时检测发布切换，避免频繁请求和丢失尚未保存的意见。
+ * 参数 无。
+ * 返回值 异步完成版本检查，不改动本次审核结果及其覆盖状态。
+ */
+async function checkVersion() {
+  if (typeof document === 'undefined' || outdated.value || Date.now() - lastCheck < 30000) return
+  const entry = document.querySelector?.('script[type="module"][src^="/assets/index-"]')?.getAttribute('src')
+  if (!entry) return
+  lastCheck = Date.now()
+  outdated.value = await reviewPageUpdated(entry)
+}
+
+onMounted(() => {
+  void checkVersion()
+  if (typeof window !== 'undefined') window.addEventListener?.('focus', checkVersion)
+})
+onBeforeUnmount(() => {
+  if (typeof window !== 'undefined') window.removeEventListener?.('focus', checkVersion)
+})
 </script>
 
 <template>
+  <p v-if="outdated" class="form-message warning-message" role="status">
+    审核页面已更新，保存批注后刷新即可查看新版说明。刷新不会改变已保存的审核结果。
+  </p>
   <details v-if="detail || reasons.length || reviewSummary" class="audit-scope" :class="{ incomplete: reasons.length }">
     <summary>
       {{ reasons.length ? '本批审核范围不完整 · 查看原因' : '全面审核明细' }}

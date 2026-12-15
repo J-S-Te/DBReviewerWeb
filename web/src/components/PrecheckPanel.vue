@@ -609,7 +609,7 @@ onBeforeUnmount(() => {
         </details>
         <template v-if="!latest.stale &&
           (latest.status === 'succeeded' || latest.status === 'failed' && latest.checkSource === 'local_rules')">
-          <FilingComprehensiveScope :coverage="latest.coverage" />
+          <FilingComprehensiveScope :key="latest.id" :coverage="latest.coverage" />
           <details v-if="latest.coverage?.gaps?.length" class="material-checklist">
             <summary>待核验范围 · {{ latest.coverage.gaps.length }} 处</summary>
             <ul class="finding-list">
