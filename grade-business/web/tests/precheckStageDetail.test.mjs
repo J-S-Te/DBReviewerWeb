@@ -6,22 +6,34 @@ import vue from '@vitejs/plugin-vue'
 import { build } from 'vite'
 import { createRenderer, h, ref } from 'vue'
 
-const output = await build({
-  configFile: false,
-  logLevel: 'silent',
-  plugins: [vue()],
-  build: {
-    write: false, minify: false,
-    lib: {
-      entry: fileURLToPath(new URL('../src/components/PrecheckPanel.vue', import.meta.url)),
-      formats: ['es'],
+/**
+ * 用途 编译真实面板，并可在测试中单独恢复已收起的节点入口。
+ * 参数 internals 指定是否使用开放入口的测试配置。
+ * 返回值 可挂载的预审面板组件。
+ */
+async function buildPanel(internals = false) {
+  const output = await build({
+    configFile: false,
+    resolve: internals ? { alias: {
+      '../lib/filingReviewVisibility': fileURLToPath(new URL('./fixtures/filingReviewVisibility.mjs', import.meta.url)),
+    } } : {},
+    logLevel: 'silent',
+    plugins: [vue()],
+    build: {
+      write: false, minify: false,
+      lib: {
+        entry: fileURLToPath(new URL('../src/components/PrecheckPanel.vue', import.meta.url)),
+        formats: ['es'],
+      },
+      rollupOptions: { external: ['vue'] },
     },
-    rollupOptions: { external: ['vue'] },
-  },
-})
-const code = output[0].output.find(entry => entry.type === 'chunk').code
-  .replace(/from ["']vue["']/g, `from '${import.meta.resolve('vue')}'`)
-const { default: PrecheckPanel } = await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'))
+  })
+  const code = output[0].output.find(entry => entry.type === 'chunk').code
+    .replace(/from ["']vue["']/g, `from '${import.meta.resolve('vue')}'`)
+  return (await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'))).default
+}
+
+const PrecheckPanel = await buildPanel(true)
 
 /**
  * 用途 为实际 Vue 组件保留可查询元素、属性和文本的轻量渲染树。
@@ -137,6 +149,22 @@ function stageButton(root, stage) {
   const row = find(root, node => node.props['data-stage'] === stage)
   return row && find(row, node => node.type === 'button')
 }
+
+test('默认进度条只显示状态与耗时，不提供节点明细或发起明细请求', async t => {
+  const calls = []
+  t.mock.method(globalThis, 'fetch', async url => {
+    calls.push(url)
+    return Response.json(job)
+  })
+  const root = mountPanel(t, await buildPanel())
+  await setImmediate()
+  const flow = find(root, node => node.props['aria-label'] === '预审流转节点')
+  assert.ok(flow)
+  assert.match(readableText(flow), /首次排队.*读取材料.*4[.]5.*独立审核.*汇总终审/s)
+  assert.ok(!find(flow, node => node.type === 'button' || node.props.onClick || node.props['aria-controls']))
+  assert.doesNotMatch(readableText(root), /节点明细|下载该条记录|调用正文|AI 请求记录/)
+  assert.deepEqual(calls, ['/api/v1' + path + '/prechecks/latest'])
+})
 
 test('各时间线节点可展开，逐项只显示服务端归属的请求次数与实际回执', async t => {
   t.mock.method(globalThis, 'fetch', async url => {
