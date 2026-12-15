@@ -198,7 +198,14 @@ export interface FilingAuditCoverage {
     relationTotal?: number
     relationChecked?: number
     relationPending?: number
-    items?: { domain: string; key: string; status: string }[]
+    items?: {
+      domain: string
+      key: string
+      status: string
+      subject?: string
+      message?: string
+      evidence?: FilingRuleEvidence[]
+    }[]
     status: 'partial' | 'complete'
     reviewed: number
     unresolved: number
@@ -355,6 +362,8 @@ export interface PrecheckStageDetail {
     attempt?: number
     retryReason?: string
     returned?: {
+      receiptType?: string
+      reportedStatus?: string
       ruleId: string
       field?: string
       action?: string

@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import type { FilingRuleEvidence } from '../lib/domain'
 import type { FilingTopologyGroup } from '../lib/filingReviewEvidence'
+import { auditCheckpointLabel } from '../lib/filingAuditCheckpointLabels'
 import FilingReviewCitation from './FilingReviewCitation.vue'
 
 const props = defineProps<{
@@ -13,9 +14,16 @@ const props = defineProps<{
   unavailable: boolean
 }>()
 const emit = defineEmits<{ select: [evidence: FilingRuleEvidence] }>()
-const count = computed(() => props.groups.reduce((total, group) => total + group.rows.length, 0))
-const names = computed(() => props.groups.flatMap(({ rows }) =>
-  rows.filter(row => row.field === 'topology_asset_identity')))
+const rows = computed(() => props.groups.flatMap(group => group.rows))
+const count = computed(() => rows.value.length)
+// 每张图先列出差异和待核项，已匹配名称在后，组内保留原来的定位索引。
+const orderedGroups = computed(() => props.groups.map(({ image, rows }) => ({
+  image,
+  rows: [...rows].sort((a, b) => Number(a.status === 'matched') - Number(b.status === 'matched')),
+})))
+const visual = computed(() => rows.value.filter(row => row.field?.startsWith('topology_visual_')))
+const pending = computed(() => visual.value.filter(row => row.status === 'pending'))
+const names = computed(() => rows.value.filter(row => row.field === 'topology_asset_identity'))
 const matched = computed(() => [...new Set(names.value.filter(row => row.status === 'matched').map(row => row.subject))])
 const pendingNames = computed(() => [...new Set(names.value.filter(row => row.status === 'pending').map(row => row.subject))])
 const notes = computed(() => {
@@ -49,15 +57,22 @@ const fields: Record<string, string> = {
 </script>
 
 <template>
-  <dl v-if="matched.length || pendingNames.length || notes.nameNotes.length || notes.quantity.length"
+  <dl v-if="groups.length === 1 && (matched.length || pendingNames.length || notes.nameNotes.length) ||
+    notes.quantity.length || pending.length"
     class="topology-overview">
-    <div v-if="matched.length">
-      <dt class="topology-overview-checked">已核对设备</dt>
+    <div v-if="matched.length && groups.length === 1">
+      <dt class="topology-overview-checked" title="仅表示原图与正文的名称相符">
+        {{ visual.length ? '名称相符' : '已核对设备' }}
+      </dt>
       <dd>{{ matched.join('、') }}</dd>
     </div>
-    <div v-if="pendingNames.length || notes.nameNotes.length">
+    <div v-if="groups.length === 1 && (pendingNames.length || notes.nameNotes.length)">
       <dt>设备名称待核</dt>
       <dd>{{ (pendingNames.length ? pendingNames : notes.nameNotes).join('、') }}</dd>
+    </div>
+    <div v-if="pending.length">
+      <dt>图文待核</dt>
+      <dd>{{ pending.length }} 项，展开对照查看逐项依据</dd>
     </div>
     <div v-if="notes.quantity.length">
       <dt>数量缺证</dt>
@@ -66,16 +81,21 @@ const fields: Record<string, string> = {
   </dl>
   <p v-for="(note, index) in notes.other" :key="index">{{ note }}</p>
   <details v-if="count" class="review-topology-inventory">
-    <summary>拓扑资产与 R02 对照 · {{ count }} 项</summary>
-    <table aria-label="拓扑资产与报告 R02 对照">
+    <summary>
+      {{ visual.length ? '拓扑图与报告正文对照' : '拓扑资产与 R02 对照' }} · {{ count }} 项
+    </summary>
+    <p v-if="!visual.length && matched.length" class="topology-note">
+      名称相符仅说明图文都提到了该对象，数量和部署位置需分别核对。
+    </p>
+    <table :aria-label="visual.length ? '拓扑图与报告正文对照' : '拓扑资产与报告 R02 对照'">
       <thead>
         <tr>
-          <th scope="col">设备 / 核验项</th>
+          <th scope="col">对象 / 核验项</th>
           <th scope="col">图中记录</th>
-          <th scope="col">R02 正文</th>
+          <th scope="col">{{ visual.length ? '报告正文' : 'R02 正文' }}</th>
         </tr>
       </thead>
-      <tbody v-for="{ image, rows } in groups" :key="rows[0]?.index">
+      <tbody v-for="{ image, rows } in orderedGroups" :key="rows[0]?.index">
         <tr v-if="groups.length > 1" class="topology-image">
           <th colspan="3" scope="rowgroup">
             {{ image ? [image.fileName, image.location].filter(Boolean).join(' · ') : '原图位置待确认' }}
@@ -86,7 +106,7 @@ const fields: Record<string, string> = {
             <strong>{{ row.subject }}</strong>
             <small class="topology-status" :data-status="row.status">
               <span class="topology-dot" aria-hidden="true"></span>
-              {{ fields[row.field ?? ''] || '图文对照' }} · {{ statuses[row.status] }}
+              {{ fields[row.field ?? ''] || auditCheckpointLabel(row.field) }} · {{ statuses[row.status] }}
             </small>
             <small v-if="row.message" class="topology-text" :title="row.message">{{ row.message }}</small>
           </th>
@@ -124,6 +144,7 @@ const fields: Record<string, string> = {
   background: #fff;
 }
 .review-topology-inventory > summary { padding: 6px 10px; cursor: pointer; color: #315b86; font-size: .82rem; }
+.topology-note { padding: 0 10px 6px; margin: 0; color: #526476; font-size: .8rem; }
 .review-topology-inventory table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: .8rem; }
 .review-topology-inventory th, .review-topology-inventory td {
   padding: 6px 10px;
@@ -136,7 +157,7 @@ const fields: Record<string, string> = {
 .topology-row:nth-child(even) { background: #f7f9fc; }
 .topology-image { color: #47627d; background: #eef4fa; }
 .topology-status, .topology-text { display: block; margin-block-start: .1rem; }
-.topology-text { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.topology-text { white-space: pre-line; }
 .topology-dot {
   display: inline-block;
   width: .52rem;

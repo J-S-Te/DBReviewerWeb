@@ -106,8 +106,11 @@ func topologyPendingAlias(item AuditConclusion) bool {
 	if item.Conclusion != "pending" || auditConclusionRule(item) != "assets" {
 		return false
 	}
+	if strings.HasPrefix(item.CheckKey, "topology_visual_") {
+		return true
+	}
 	switch item.CheckKey {
-	case topologyVisualWordingField, topologyAssetCountField, "report_topology_scope", topologyDimensionKey("links"):
+	case topologyAssetCountField, "report_topology_scope":
 		return true
 	case topologyAssetIdentityField:
 		return item.placeholder || item.Title == "同图设备名称待核" ||

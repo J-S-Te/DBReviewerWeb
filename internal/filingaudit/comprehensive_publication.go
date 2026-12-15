@@ -46,7 +46,7 @@ func (r *ComprehensiveReview) publishComprehensive(cards []AuditConclusion, inde
 				}
 			}
 		}
-		if row.Domain == "topology" {
+		if row.Domain == "topology" && !strings.Contains(card.Reason, maskPersonalData(row.Subject)) {
 			card.Reason = maskPersonalData(row.Subject) + " · " + card.Reason
 		}
 		if !row.mergeExisting(cards, card) {

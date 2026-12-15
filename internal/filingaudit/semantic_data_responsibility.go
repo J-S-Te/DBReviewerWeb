@@ -7,6 +7,9 @@ import (
 
 const reportDataResponsibilityField = "report_data_responsibility"
 
+const supplementalDataDutyMessage = "跨材料补充核实：报告仅核实到单位级数据安全责任，" +
+	"未在报告中核实具体部门分工，责任部门和负责人由各张表六补充证明。"
+
 var unitDataDuty = regexp.MustCompile(
 	`^(?:并)?(?:承担|履行|负责)(?:(?:本|该)?(?:定级对象|系统)(?:的)?)?` +
 		`(?:网络安全(?:和|及|与|、))?数据安全(?:保护|管理)?(?:责任|职责|义务)$`)

@@ -52,12 +52,19 @@ func appendVisionStringReceipts(job targetVisionJob, names []string, dimension, 
 	var checks []AuditSubcheck
 	for _, name := range names {
 		ref, ok := targetAliasReport(job, name)
+		if !ok && dimension == "zones" {
+			ref, ok = topologyZoneEvidence(job, name)
+		}
 		if !ok {
+			if specificTargetAssetName(name) {
+				checks = append(checks, topologyFact(job, dimension, title, name, "请核实图中「"+name+"」的名称及归属。", nil))
+			}
 			continue
 		}
 		if dimension == "boundary" {
 			ref.Quote = topologyBoundaryClause(job, ref)
 			if ref.Quote == "" {
+				checks = append(checks, topologyFact(job, dimension, title, name, "请核实「"+name+"」在边界的防护职责。", nil))
 				continue
 			}
 		}
@@ -114,7 +121,7 @@ func compareStructuredTopology(job targetVisionJob, reply topologyVisionReceipt)
 	if len(devices) == 0 {
 		devices = decodeVisionItems[topologyVisionAsset](reply.Assets)
 	}
-	checks := targetTopologyAssets(job, devices)
+	checks := topologyGraphNodes(job, devices, decodeVisionItems[topologyVisionAsset](reply.Nodes))
 	extra := appendVisionStringReceipts(job, decodeVisionStrings(reply.Boundaries), "boundary", "拓扑图边界设备")
 	extra = append(extra, appendVisionStringReceipts(job, decodeVisionStrings(reply.Zones), "zones", "拓扑图安全域")...)
 	checks = append(checks, extra...)

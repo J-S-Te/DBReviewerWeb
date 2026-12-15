@@ -272,6 +272,38 @@ test('备案审查工作台保留历史批次展示，并按原图、引文和�
   assert.doesNotMatch(card('chart-b').textContent, /访问网关/u)
   assert.match(root.textContent, /暂无范围卡的交换机/u)
   assert.doesNotMatch(card('mixed').textContent, /暂无范围卡的交换机/u)
+  const chartText = topologyComparisons[0].evidence[1]
+  const wordSource = { attachmentId: cover.id, fileName: cover.fileName }
+  props.coverage.comprehensive.items = [
+    { domain: 'topology', key: 'topology_visual_links', subject: '接入网关与业务服务器',
+      status: 'pending', message: '连线端点待复核', evidence: [diagramA] },
+    { domain: 'topology', key: 'topology_visual_containment', subject: '业务区包含存储区',
+      status: 'checked', message: '归属一致', evidence: [diagramA, chartText, { ...chartText, quote: '区内包含存储区' }] },
+    { domain: 'topology', key: 'topology_visual_nodes', subject: '全文检索服务',
+      status: 'checked', message: '应用名称一致', evidence: [diagramB, chartText] },
+    { domain: 'topology', key: 'topology_visual_boundary', subject: '两区边界',
+      status: 'checked', message: '边界两侧均可定位', evidence: [
+        { ...diagramA, ...wordSource }, { ...chartText, ...wordSource },
+        { ...chartText, ...wordSource, quote: '该区与管理区之间有边界' },
+      ] },
+  ]
+  await setImmediate()
+  assert.match(card('chart-a').textContent, /连线.*待核实.*连线端点待复核/u)
+  assert.match(card('chart-a').textContent, /包含关系.*已核对一致.*区内包含存储区/u)
+  assert.doesNotMatch(card('chart-a').textContent, /全文检索服务|已核对设备/u)
+  assert.match(card('chart-b').textContent, /全文检索服务.*应用名称一致/u)
+  assert.doesNotMatch(card('chart-b').textContent, /连线端点待复核/u)
+  const [firstFact] = hostFind(card('chart-a'), node => node.tag === 'tr' && node.props.class === 'topology-row')
+  assert.match(firstFact.textContent, /待核实/u)
+  const [ownerRow] = hostFind(root, node => node.tag === 'tr' && node.textContent.includes('边界两侧均可定位'))
+  const factCitations = hostFind(ownerRow, node => node.tag === 'button')
+  assert.equal(factCitations.length, 3, '同一段落的两段不同原文须分别可定位')
+  assert.match(factCitations[2].props.title, /该区与管理区之间有边界/u)
+  await factCitations[2].props.onClick()
+  await setImmediate()
+  assert.equal(factCitations[2].props['aria-pressed'], true)
+  assert.equal(factCitations[1].props['aria-pressed'], false)
+
   assert.match(card('object').textContent, /明确缺陷/u)
   const [defectFilter] = hostFind(root, node => node.props['data-conclusion'] === 'defect')
   assert.equal(defectFilter.textContent.trim(), '明确缺陷 2')

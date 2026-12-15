@@ -61,7 +61,7 @@ const { items: auditIssues, loading: issuesLoading, available: issuesAvailable, 
 } = useFilingAuditIssues(() => props.path, () => props.jobId)
 const activeScope = computed(() => props.attachments.find(file => file.id === scopeAttachmentId.value))
 const topologyInventory = computed(() => groupFilingTopologyInventory(filingTopologyInventory(
-  checks.value.get('assets')?.topologyComparisons ?? [], activeScope.value)))
+  checks.value.get('assets')?.topologyComparisons ?? [], activeScope.value, props.coverage?.comprehensive)))
 const allRows = computed(() => reviewRows(form.value?.items ?? [], checks.value, undefined, undefined, auditIssues.value))
 const allUnassignedIssues = computed(() => {
   if (!form.value) return []
@@ -234,7 +234,8 @@ const topologyAssignments = computed(() => {
   const placed = new Set<(typeof topologyInventory.value)[number]>()
   for (const { items } of visibleConclusionGroups.value) {
     for (const finding of items) {
-      if (finding.checkKey !== 'topology_asset_count' || !/核验范围/u.test(finding.title)) continue
+      const inventoryScope = finding.checkKey === 'topology_asset_count' && /核验范围/u.test(finding.title)
+      if (!inventoryScope && finding.checkKey !== 'report_topology_scope') continue
       const group = matchFilingTopologyGroup(topologyInventory.value, finding.evidence)
       if (!group || placed.has(group)) continue
       placed.add(group)

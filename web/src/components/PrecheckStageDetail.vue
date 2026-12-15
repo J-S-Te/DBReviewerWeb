@@ -4,6 +4,7 @@ import { api, ApiError, errorText, isAbort, params } from '../lib/api'
 import { downloadText, safeDownloadPart } from '../lib/download'
 import { filingRuleExecutionLabels } from '../lib/domain'
 import type { PrecheckCallContent as PrecheckCallContentData, PrecheckStageDetail, PrecheckStageItem, PrecheckTraceStage } from '../lib/domain'
+import { auditCheckpointLabel } from '../lib/filingAuditCheckpointLabels'
 import PrecheckCallContent from './PrecheckCallContent.vue'
 
 const props = defineProps<{ path: string; jobId: string; stage: PrecheckTraceStage; label: string; active: boolean }>()
@@ -55,6 +56,15 @@ const kindLabels: Record<string, string> = {
   defect: '缺陷', cross_defect: '跨材料缺陷', pending: '待核验', compare: '比对结果', checked: '已检查',
 }
 const seconds = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 3 })
+const modelTaskLabels: Record<string, string> = {
+  semantic: '语义审核', quality: '文字质量', comprehensive: '跨章复核', vision: '图像核验',
+}
+const spans = computed(() => Object.entries(detail.value?.kindSpanMs ?? {})
+  .filter(([, duration]) => Number.isFinite(duration) && duration >= 0)
+  .map(([kind, duration]) => traceLabel(modelTaskLabels, kind) + ' ' + seconds.format(duration / 1000) + ' 秒'))
+const visionLabels: Record<string, string> = {
+  vision_extraction: '模型提取', vision_dimension: '模型判断', vision_validation: '本地验收',
+}
 
 /**
  * 用途 展示已知业务状态，保留服务端返回的其他状态标识。
@@ -178,6 +188,11 @@ onBeforeUnmount(() => {
     </p>
     <p v-else-if="loading && !detail" class="stage-notice" role="status">正在读取节点明细…</p>
     <template v-if="detail">
+      <div v-if="spans.length" class="stage-detail-group">
+        <h4>模型调用跨度</h4>
+        <p>{{ spans.join(' · ') }}</p>
+        <p class="stage-notice">各类请求从首次发出计到最后一次响应结束。并行时段有重叠，不能直接相加。</p>
+      </div>
       <div v-for="section in itemSections" :key="section.title" class="stage-detail-group">
         <h4>{{ section.title }}</h4>
         <ul v-if="section.items?.length" class="stage-detail-list" role="list">
@@ -234,11 +249,21 @@ onBeforeUnmount(() => {
             <p v-if="call.ruleIds?.length" class="stage-identifiers">送审规则 · {{ call.ruleIds.join('、') }}</p>
             <ul v-if="call.returned?.length" class="stage-request-result" aria-label="实际返回的核验结果">
               <li v-for="(result, index) in call.returned" :key="index">
-                {{ [result.ruleId, result.field].filter(Boolean).join(' · ') }}
-                <template v-if="result.action"> · {{ traceLabel(actionLabels, result.action) }}</template>
-                · {{ traceLabel(statusLabels, result.status) }}
-                <template v-if="result.kind"> · {{ traceLabel(kindLabels, result.kind) }}</template>
-                <template v-if="result.findingCount != null"> · 结构化发现 {{ result.findingCount }} 条</template>
+                <template v-if="result.receiptType === 'json_root_recovery'">
+                  JSON 回包已补齐外层结束括号
+                </template>
+                <template v-else-if="result.receiptType && Object.hasOwn(visionLabels, result.receiptType)">
+                  {{ visionLabels[result.receiptType] }} · {{ auditCheckpointLabel(result.field) }}
+                  · {{ traceLabel(statusLabels, result.reportedStatus || result.status) }}
+                  <template v-if="result.findingCount != null"> · {{ result.findingCount }} 条</template>
+                </template>
+                <template v-else>
+                  {{ [result.ruleId, result.field].filter(Boolean).join(' · ') }}
+                  <template v-if="result.action"> · {{ traceLabel(actionLabels, result.action) }}</template>
+                  · {{ traceLabel(statusLabels, result.status) }}
+                  <template v-if="result.kind"> · {{ traceLabel(kindLabels, result.kind) }}</template>
+                  <template v-if="result.findingCount != null"> · 结构化发现 {{ result.findingCount }} 条</template>
+                </template>
               </li>
             </ul>
             <p v-else class="stage-notice">暂无已记录的逐项回执。</p>

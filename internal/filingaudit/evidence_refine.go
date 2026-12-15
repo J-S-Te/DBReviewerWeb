@@ -57,10 +57,22 @@ func deduplicateEvidence(refs []Evidence, keepDistinctQuotes bool) []Evidence {
 	if len(refs) == 0 {
 		return nil
 	}
+	// 有直接引文时忽略同一位置的纯定位项，避免它与不同摘录并列。
+	quoted := make(map[evidenceDisplayPosition]bool)
+	if keepDistinctQuotes {
+		for _, ref := range refs {
+			if ref.HasDirectQuote() {
+				quoted[evidencePosition(ref)] = true
+			}
+		}
+	}
 	seen := make(map[evidenceDisplayPosition]int, len(refs))
 	unique := make([]Evidence, 0, len(refs))
 	for _, ref := range refs {
 		position := evidencePosition(ref)
+		if !ref.HasDirectQuote() && quoted[position] {
+			continue
+		}
 		if keepDistinctQuotes && ref.HasDirectQuote() {
 			position.quote = normalizedEvidenceText(ref.Quote)
 		}
@@ -303,7 +315,7 @@ func (locator *evidenceLocator) rollAndFallback(ref Evidence) (Evidence, bool) {
 func DeduplicateConclusionEvidence(conclusions []AuditConclusion) []AuditConclusion {
 	for i := range conclusions {
 		item := &conclusions[i]
-		item.Evidence = deduplicateEvidence(item.Evidence, item.qualityFactConflict)
+		item.Evidence = deduplicateEvidence(item.Evidence, item.qualityFactConflict || auditConclusionRule(*item) == "assets")
 	}
 	return conclusions
 }

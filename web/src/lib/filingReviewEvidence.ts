@@ -173,12 +173,51 @@ type IndexedCitation = { evidence: FilingRuleEvidence; index: number }
 type CitationGroup = { comparison?: FilingTopologyComparison; citations: IndexedCitation[] }
 
 /**
- * 用途 把正式逐设备回执按来源分到拓扑原图和 R02 正文两列。
- * 参数 comparisons 为已发布资产回执，attachment 为当前批注附件范围。
- * 返回值 当前范围内的设备及两侧原件出处，缺少的一侧为空。
+ * 用途 补齐已发布的节点、区域和连接关系。设备名称和数量继续使用原有逐设备回执。
+ * 参数 comprehensive 为本批全面审核，attachment 为当前所选的附件范围。
+ * 返回值 同一图内各事实的独立行，保留同段不同引文，缺少双边依据时仅显示待核。
  */
-export function filingTopologyInventory(comparisons: readonly FilingTopologyComparison[], attachment?: Attachment) {
-  return comparisons.flatMap((item, index) => {
+function topologyFacts(comprehensive?: FilingAuditCoverage['comprehensive'], attachment?: Attachment) {
+  const rows: FilingTopologyComparison[] = []
+  for (const item of comprehensive?.items ?? []) {
+    const image = item.evidence?.[0]
+    if (item.domain !== 'topology' || !item.key?.startsWith('topology_visual_') ||
+      !item.subject || !image?.attachmentId || !isFilingImageEvidence(image) ||
+      !evidenceInReviewScope(image, attachment)) continue
+
+    const excerpts = item.evidence?.slice(1).filter(ref => ref.attachmentId === image.attachmentId &&
+      ref.fileName === image.fileName && (ref.scopeId ?? '') === (image.scopeId ?? '') &&
+      (!ref.kind || ref.kind === 'text') && !isFilingImageEvidence(ref) && ref.quote?.trim()) ?? []
+    const paired = image.kind !== 'image_location' && image.verificationStatus !== 'unverifiable' &&
+      image.location?.trim() && image.quote?.trim() &&
+      excerpts.some(ref => ref.location?.trim() && ref.verificationStatus !== 'unverifiable')
+    const status = paired && item.status === 'checked' ? 'matched'
+      : paired && item.status === 'defect' ? 'different' : 'pending'
+    const message = !paired && ['checked', 'defect'].includes(item.status)
+      ? '图文依据不完整，请核对原件。' : item.message ?? ''
+    const prior = rows.find(row => row.field === item.key && row.subject === item.subject &&
+      row.status === status && row.message === message && row.evidence[0] &&
+      sameCitation(row.evidence[0], image))
+    if (prior) {
+      for (const ref of excerpts) {
+        if (!prior.evidence.some(other => sameCitation(ref, other))) prior.evidence.push(ref)
+      }
+    } else {
+      rows.push({ field: item.key, subject: item.subject, status, message, evidence: [image, ...excerpts] })
+    }
+  }
+  return rows
+}
+
+/**
+ * 用途 将资产回执与全面审核的拓扑关系按原图和报告正文分列。
+ * 参数 comparisons 为逐设备回执，attachment 为附件范围，comprehensive 为本批全面审核。
+ * 返回值 当前范围内的图文对照及两侧原件出处，缺少的一侧为空。
+ */
+export function filingTopologyInventory(comparisons: readonly FilingTopologyComparison[], attachment?: Attachment,
+  comprehensive?: FilingAuditCoverage['comprehensive'],
+) {
+  return comparisons.concat(topologyFacts(comprehensive, attachment)).flatMap((item, index) => {
     if (!item.evidence.some(ref => evidenceInReviewScope(ref, attachment))) return []
     return [{
       ...item, index,

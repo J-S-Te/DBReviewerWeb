@@ -10,6 +10,9 @@ import (
 const topologyAssetLocationField = "topology_asset_location"
 
 type topologyVisionAsset struct {
+	Kind          string     `json:"kind"`
+	Instance      string     `json:"instance"`
+	Parent        string     `json:"parent"`
 	DeviceID      string     `json:"device_id"`
 	Name          string     `json:"name"`
 	DiagramName   string     `json:"diagram_name"`

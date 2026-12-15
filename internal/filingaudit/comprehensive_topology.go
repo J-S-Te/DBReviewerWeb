@@ -102,6 +102,8 @@ func topologyDetailSubject(check AuditSubcheck, finding reviewFinding, image Evi
 			subject = finding.DiagramAssetName
 		}
 	case "report_topology_scope":
+	case "topology_visual_nodes", "topology_visual_containment":
+		subject = image.Quote
 	default:
 		dimension, ok := strings.CutPrefix(check.Key, "topology_visual_")
 		if !ok || topologyVisionDimension(dimension) == "" {
@@ -128,7 +130,9 @@ func topologyDetailBacked(row ComprehensiveItem) bool {
 	case topologyDimensionKey("links"):
 		if from, to, ok := strings.Cut(row.Subject, "→"); ok {
 			return slices.ContainsFunc(row.Evidence[1:], func(ref Evidence) bool {
-				return topologyConnectionClause(ref.Quote, strings.TrimSpace(from), strings.TrimSpace(to)) != ""
+				edge := topologyEdge{From: strings.TrimSpace(from), To: strings.TrimSpace(to), Kind: "access"}
+				links := parseTopologyLinks(ref.Quote)
+				return links.quote(edge.From, edge.To) != "" || edge.reportQuote(links) != ""
 			})
 		}
 	}

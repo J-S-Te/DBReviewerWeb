@@ -93,9 +93,8 @@ func topologyLinkSources(doc Document, sources []preparedSource, parsed map[stri
 func topologyLinkReceipt(job targetVisionJob, label string, refs []Evidence) AuditSubcheck {
 	check := targetImageReceipt(job, topologyDimensionKey("links"), topologyLinkTitle,
 		label, "报告正文明确记载了图示连线「"+label+"」。", "", nil, refs)
-	if len(refs) > 0 {
-		check.ScopeKey = fieldSubcheckScope(job.doc, job.image.Location+"\x00"+topologyLabelKey(label))
-	} else {
+	check.ScopeKey = fieldSubcheckScope(job.doc, job.image.Location+"\x00"+topologyLabelKey(label))
+	if len(refs) == 0 {
 		check.Status = "insufficient_evidence"
 		check.Message = unverifiedLinkMessage(label)
 	}
@@ -244,6 +243,20 @@ var topologyLegacyConnection = regexp.MustCompile(
 // 参数 item 为连线声明，source 为同报告已定位段落，quote 为已核实的连续引文。
 // 返回值 能证明本条连接的具体原句，无对应关系时为空。
 func topologyLinkQuote(item topologyVisionItem, source, quote string) string {
+	if edge := item.edge; edge != nil {
+		if item.Status == "conflict" {
+			if edge.Kind == "directed" || edge.Kind == "undirected" {
+				return topologyDeniedLink(source, quote, edge.From, edge.To)
+			}
+			return ""
+		}
+		cited := edge.reportQuote(parseTopologyLinks(quote))
+		full := edge.reportQuote(parseTopologyLinks(source))
+		if cited != "" && strings.Contains(full, cited) {
+			return full
+		}
+		return ""
+	}
 	from, to, ok := topologyLinkPair(item.Observed)
 	if !ok {
 		legacy := topologyLegacyConnection.FindStringSubmatch(topologyLabelKey(item.Observed))
