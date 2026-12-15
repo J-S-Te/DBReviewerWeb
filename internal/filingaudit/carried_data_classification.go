@@ -240,6 +240,41 @@ func carriedParentList(grade carriedGradeReading) string {
 	return carriedGradeScope(strings.TrimSuffix(fields, "）"))
 }
 
+// closedGradeParent 用途 仅当报告另有相同的完整明细定义时，按上位类别对齐括号名单。
+// 参数 doc 为当前报告，name 为带括号的分级主语。
+// 返回值 唯一且明细闭合的类别名，开放或冲突的定义返回空。
+func closedGradeParent(doc Document, name string) string {
+	base, details, ok := strings.Cut(name, "（")
+	if !ok || !strings.HasSuffix(details, "）") || strings.ContainsAny(base, "、等") {
+		return ""
+	}
+	expected := carriedGradeScope(strings.TrimSuffix(details, "）"))
+	if expected == "" || strings.Contains(details, "等") {
+		return ""
+	}
+	found := false
+	for _, clause := range batchReportClauses(doc) {
+		if clause.section != "R04" {
+			continue
+		}
+		owner, items, defined := strings.Cut(clause.text, "包括")
+		if !defined || carriedGradeScope(owner) != base {
+			continue
+		}
+		if carriedGradeScope(items) != expected {
+			return ""
+		}
+		if _, anchored := semanticOriginalAnchor(doc, clause.ref); !anchored {
+			return ""
+		}
+		found = true
+	}
+	if found {
+		return base
+	}
+	return ""
+}
+
 // pairedCarriedGrades 用途 仅在单张表六的完整名单与报告子项集合唯一相同时按子项核对。
 // 参数 filing、doc 分别为同对象的备案表和报告。
 // 返回值 保留实际等级及原文的报告分级，无法唯一对应时保留原父类及字段限定。
@@ -248,7 +283,8 @@ func pairedCarriedGrades(filing, doc Document) []carriedGradeReading {
 	var sheets map[string]int
 	for i, grade := range grades {
 		scope := carriedParentList(grade)
-		if scope == "" {
+		parent := closedGradeParent(doc, grade.name)
+		if scope == "" && parent == "" {
 			continue
 		}
 		if sheets == nil {
@@ -260,7 +296,9 @@ func pairedCarriedGrades(filing, doc Document) []carriedGradeReading {
 				}
 			}
 		}
-		if sheets[scope] == 1 && sheets[grade.name] == 0 {
+		if parent != "" && sheets[parent] == 1 && sheets[grade.name] == 0 && sheets[scope] == 0 {
+			grades[i].name = parent
+		} else if scope != "" && sheets[scope] == 1 && sheets[grade.name] == 0 && (parent == "" || sheets[parent] == 0) {
 			grades[i].name = scope
 		}
 	}

@@ -134,8 +134,11 @@ func topologyGraphNodes(job targetVisionJob, devices, nodes []topologyVisionAsse
 		nodes = nodes[:min(len(nodes), 100)]
 	}
 	counts := map[string]int{}
+	zones := map[string]int{}
 	for _, device := range devices {
-		counts[topologyLabelKey(topologyNodeName(device))]++
+		key := topologyLabelKey(topologyNodeName(device))
+		counts[key]++
+		zones[key+"\x00"+serverRegion(device)]++
 	}
 	all := slices.Concat(devices, nodes)
 	for i, node := range all {
@@ -146,7 +149,9 @@ func topologyGraphNodes(job targetVisionJob, devices, nodes []topologyVisionAsse
 		kind := topologyLogicalKind(job, node, name)
 		if i < len(devices) && kind == "" {
 			hardware = append(hardware, node)
-			if counts[topologyLabelKey(name)] > 1 && node.DeviceID == "" {
+			key, region := topologyLabelKey(name), serverRegion(node)
+			if counts[key] > 1 && node.DeviceID == "" &&
+				(region == "" || zones[key+"\x00"] > 0 || zones[key+"\x00"+region] > 1) {
 				checks = append(checks, topologyInstance(job, node, name, i+1))
 			}
 		} else {
@@ -168,6 +173,7 @@ func topologyGraphNodes(job targetVisionJob, devices, nodes []topologyVisionAsse
 			checks = append(checks, topologyContainment(job, parent, name))
 		}
 	}
+	checks = append(checks, topologyServerRoles(job, hardware)...)
 	return append(targetTopologyAssets(job, hardware), checks...)
 }
 

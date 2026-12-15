@@ -1570,7 +1570,7 @@ onBeforeUnmount(() => {
             <div>
               <h3 id="review-comments-title">审核结论</h3>
               <p v-if="form" class="muted" aria-live="polite">
-                显示 {{ conclusions.conclusionList.length }} 项结论
+                显示 {{ conclusions.conclusionList.length }} 项结论（按卡片计）
               </p>
             </div>
           </div>
@@ -1662,7 +1662,7 @@ onBeforeUnmount(() => {
           </div>
           <details v-if="objectPendingFindings.length && pendingBlocker !== 'object'" class="review-object-parent">
             <summary>对象未确认 · {{ objectPendingCount }} 项</summary>
-            <p class="muted">备案表与报告的对象名称/归属尚未确认，相关跨材料核对被上游阻断。</p>
+            <p class="muted">请先核实备案表与报告是否属于同一对象，再判断下列差异。</p>
             <p v-if="objectPendingFindings[0]?.blockedChecks?.length" class="muted">
               涉及：{{ objectPendingFindings[0].blockedChecks.join('、') }}
             </p>
@@ -1670,7 +1670,7 @@ onBeforeUnmount(() => {
           </details>
           <details v-if="conclusions.diff?.previousTotal" class="review-diff">
             <summary class="review-diff-heading">
-              <strong>批次对比</strong>
+              <strong>批次对比（按核对事实计，合并卡片分项统计）</strong>
               <span>上次 {{ conclusions.diff.previousTotal }} 项 → 本次 {{ conclusions.diff.currentTotal }} 项</span>
               <span>保留 {{ conclusions.diff.matched }} 项（{{ conclusionRate(conclusions.diff.consistencyRate) }}%）</span>
             </summary>

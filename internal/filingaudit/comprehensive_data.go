@@ -12,6 +12,7 @@ const detailedGradeMatch = "数据级别相符"
 type detailedDataReading struct {
 	name, grade, storage Evidence
 	otherSites           []Evidence
+	unnamedSites         []Evidence
 	class                carriedDataClass
 	place                string
 }
@@ -24,7 +25,9 @@ func comprehensiveData(filing, doc Document) []ComprehensiveItem {
 		!separateMaterialSources(filing.evidenceAt("", ""), doc.evidenceAt("", "")) {
 		return nil
 	}
+	confirmed := confirmedCrossObject(filing, doc)
 	order, index := detailedReportData(filing, doc)
+	var result []ComprehensiveItem
 	var rows []detailedDataReading
 	var labels []string
 	var sheets []int
@@ -41,6 +44,9 @@ func comprehensiveData(filing, doc Document) []ComprehensiveItem {
 				row.name = ref
 			}
 		}
+		if len(row.unnamedSites) > 0 {
+			result = append(result, storageNameReview(label, row.unnamedSites))
+		}
 		for _, name := range names {
 			rows = append(rows, row)
 			labels = append(labels, name)
@@ -48,10 +54,23 @@ func comprehensiveData(filing, doc Document) []ComprehensiveItem {
 			count[name]++
 		}
 	}
-	var result []ComprehensiveItem
 	for i, left := range rows {
 		name := labels[i]
 		item := compareDetailedData(name, left, index[name])
+		if name != "" && count[name] == 1 && !index[name].name.HasDirectQuote() {
+			if parent, ref := includedDataParent(name, index); parent != "" {
+				item.Message = "表六单列“" + name + "”，报告 R04 将其列入“" + parent + "”，未单独说明级别，请核实分级口径。"
+				item.Evidence = appendUniqueEvidence(item.Evidence, ref)
+			}
+		}
+		// 分级相符时，地点缺少名称已经按表单独提示。
+		if len(left.unnamedSites) != 0 && count[name] == 1 && left.class&index[name].class != 0 {
+			continue
+		}
+		if !confirmed && item.Status != "pending" {
+			item.Status = "pending"
+			item.Message = strings.TrimRight(item.Message, "。") + "，" + crossIdentityPending + "。"
+		}
 		if name == "" || count[name] > 1 {
 			item.Subject = strings.TrimSpace(fmt.Sprintf("表六第%d张 %s", sheets[i], name))
 			item.Status = "pending"
@@ -74,6 +93,27 @@ func comprehensiveData(filing, doc Document) []ComprehensiveItem {
 		}
 	}
 	return result
+}
+
+var includedDataName = regexp.MustCompile(`[（(](?:含|包含|包括)(?:相关)?([^（）()、，,；;]+)[）)]`)
+
+// includedDataParent 用途 在已定位的分级原句中查找明确包含该子项的唯一父类，不转用父类级别。
+// 参数 name 为表六单列的数据名，index 为 R04 具名类别的核对索引。
+// 返回值 唯一父类和分级引文，缺失、否定、示例或多义时返回空。
+func includedDataParent(name string, index map[string]detailedDataReading) (string, Evidence) {
+	var parent string
+	var ref Evidence
+	for label, row := range index {
+		match := includedDataName.FindStringSubmatch(row.grade.Quote)
+		if match == nil || strings.TrimSpace(match[1]) != name || !strings.Contains(row.grade.Quote, label+match[0]) {
+			continue
+		}
+		if parent != "" {
+			return "", Evidence{}
+		}
+		parent, ref = label, row.grade
+	}
+	return parent, ref
 }
 
 // detailedFormData 用途 将一张物理表六上的名称、拟定级别和存储值分别绑定至实填位置。
@@ -105,7 +145,8 @@ func detailedFormData(filing Document, table filingSubcheckRows) (string, detail
 		}
 	}
 	place, selected := carriedStorageValue(filing, table)
-	if place != "" {
+	row.unnamedSites = unnamedStorageSites(filing, table)
+	if place != "" && len(row.unnamedSites) == 0 {
 		row.place, row.storage, row.otherSites = place, selected[0], selected[1:]
 	}
 	return label, row
@@ -303,6 +344,9 @@ func compareDetailedData(subject string, left, right detailedDataReading) Compre
 		grade = "表六为" + left.class.label() + "，R04 为" + right.class.label() + "，级别不一致"
 	}
 	row.Message = grade + "，" + storage + "。"
+	if len(left.unnamedSites) > 0 {
+		row.Message = grade + "。"
+	}
 	refs := []Evidence{left.grade, right.grade, left.storage, right.storage, left.name, right.name}
 	if row.Status == "pending" && left.class&right.class != 0 {
 		// 仅报告侧缺少具体地点时可并入共同待核，两地相异、同侧多种矛盾声明需独立处理。

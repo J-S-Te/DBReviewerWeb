@@ -482,7 +482,27 @@ func semanticFactReceipt(spec checkpointRegistration, raw []json.RawMessage, job
 		}
 		if ref := fallbackFieldEvidence(spec.CheckpointID, job.docs); ref.AttachmentID != "" {
 			result.Evidence = []Evidence{ref}
-			result.Message = "已定位原件候选位置，但模型未返回可核验的字段对应关系，请核对：" + ref.Location
+			result.Message = "返回值与原件字段未能核对，请检查" + ref.Location + "的实填内容。"
+			if spec.CheckpointID == "report_system_name" {
+				result.Message = "请核对报告 R02 是否写明 R14 结论表中的定级对象名称。"
+				for _, entry := range raw {
+					var fact semanticFact
+					if json.Unmarshal(entry, &fact) != nil {
+						continue
+					}
+					source, quote, ok := semanticJobCitation(job, spec.RuleID,
+						aiCitation{SourceID: fact.SourceID, Quote: fact.Quote}, index)
+					if ok && source.Prompt.Metadata != nil && source.Prompt.Metadata.SectionCode == "COVER" &&
+						source.Ref.materialKey() == ref.materialKey() && dateObjectName(quote) != "" &&
+						dateObjectName(quote) == dateObjectName(ref.Quote) {
+						result.Message = "报告封面与 R14 名称一致，请核实 R02 是否写明定级对象全称。"
+						cover := source.Ref
+						cover.Quote = quote
+						result.Evidence = append(result.Evidence, cover)
+						break
+					}
+				}
+			}
 		}
 		return semanticReceipt{spec, result, false}, nil
 	}
