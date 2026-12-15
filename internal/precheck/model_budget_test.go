@@ -5,12 +5,13 @@ import (
 	"errors"
 	"testing"
 
-	"grade-business/internal/filingaudit"
+	"grade-business/internal/filingcontract"
 )
 
-// TestModelBudgetIsAtomicAndSurvivesReclaim 用途 核对并发预留和跨租约续审共用同一整案额度。
+// 并发预扣与重启额度见独立审核服务 TestResumeModelBudgetIsAtomicAndSurvivesReclaim。
+// TestModelBudgetIsAtomicAndSurvivesReclaim 用途 核实旧租约失效而已发送的真实调用仍能留痕。
 // 参数 t 为一次性 PostgreSQL 库和两次任务领取的测试上下文。
-// 返回值 无。重复领取不重置预算，失效租约不能继续预留。
+// 返回值 无，旧租约继续发送请求、回执丢失或平台重复扣款时失败。
 func TestModelBudgetIsAtomicAndSurvivesReclaim(t *testing.T) {
 	pool := isolatedPool(t)
 	var filing string
@@ -30,49 +31,34 @@ func TestModelBudgetIsAtomicAndSurvivesReclaim(t *testing.T) {
 	if err != nil || claim.run.job != job.ID {
 		t.Fatalf("领取失败：%v", err)
 	}
-	limits := filingaudit.ModelBatchLimits{Calls: 3, Tokens: 80}
-	outcomes := make(chan error, 4)
-	for range 4 {
-		go func() { outcomes <- claim.run.reserveModelBudget(t.Context(), limits, 40) }()
-	}
-	granted := 0
-	for range 4 {
-		switch err := <-outcomes; {
-		case err == nil:
-			granted++
-		case errors.Is(err, filingaudit.ErrModelTokenBudget):
-		default:
-			t.Fatal(err)
-		}
-	}
-	if granted != 2 {
-		t.Fatalf("并发调用越过 80 token 的任务预算：%d", granted)
-	}
 	service.releaseStoppedReview(t.Context(), &claim.run)
 	resumed, err := service.claimFiling(t.Context(), filing)
 	if err != nil || resumed.run.job != job.ID || resumed.run.claim == claim.run.claim {
 		t.Fatalf("续审未在原任务上取得新租约：%v", err)
 	}
-	if err := resumed.run.reserveModelBudget(t.Context(), limits, 1); !errors.Is(err, filingaudit.ErrModelTokenBudget) {
-		t.Fatalf("续审丢失已用 token 预算：%v", err)
+	if err := claim.run.BeforeRequest(t.Context()); !errors.Is(err, errAILeaseLost) {
+		t.Fatalf("旧领取不应继续审核：%v", err)
 	}
-	// 旧领取的真实回执晚到时，额度仍结算到同一任务。另一条无回执的预留保留。
-	claim.run.saveProviderUsage(t.Context(), filingaudit.Usage{Stage: "deepseek", Reported: true,
-		PromptTokens: 7, CompletionTokens: 4}, 11-40)
-	if err := resumed.run.reserveModelBudget(t.Context(), limits, 29); err != nil {
-		t.Fatalf("新领取不能使用真实回执释放的额度：%v", err)
+	if err := resumed.run.BeforeRequest(t.Context()); err != nil {
+		t.Fatalf("新领取应可继续审核：%v", err)
 	}
-	if err := resumed.run.reserveModelBudget(t.Context(), limits, 0); !errors.Is(err, filingaudit.ErrModelCallBudget) {
-		t.Fatalf("续审丢失整案请求次数预算：%v", err)
-	}
-	if err := claim.run.reserveModelBudget(t.Context(), limits, 0); !errors.Is(err, errAILeaseLost) {
-		t.Fatalf("旧领取不应继续消耗任务额度：%v", err)
+	// 旧领取已发送的调用仍然计入本批量，平台只保存真实用量，不对服务端重复扣费。
+	err = claim.run.recordUsage(t.Context(), filingcontract.Usage{
+		Stage: "deepseek", Reported: true, PromptTokens: 7, CompletionTokens: 4,
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 	var calls, tokens, receipts int
 	err = pool.QueryRow(t.Context(), `SELECT ai_budget_calls,ai_budget_tokens,
 		(SELECT count(*) FROM filing_precheck_ai_usage WHERE job_id=$1 AND claim_token=$2)
 		FROM filing_prechecks WHERE id=$1`, job.ID, claim.run.claim).Scan(&calls, &tokens, &receipts)
-	if err != nil || calls != 3 || tokens != 80 || receipts != 1 {
-		t.Fatalf("已用预算或旧租约回执不正确：%d，%d，%d，%v", calls, tokens, receipts, err)
+	if err != nil || calls != 0 || tokens != 0 || receipts != 1 {
+		t.Fatalf("平台重复扣费或旧租约回执未留痕：%d，%d，%d，%v", calls, tokens, receipts, err)
+	}
+	totals, err := resumed.run.loadModelUsageSummary(t.Context())
+	if err != nil || len(totals) < 1 || totals[0].Calls != 1 ||
+		totals[0].InputTokens != 7 || totals[0].CompletionTokens != 4 {
+		t.Fatalf("续审未能读取同批已发用量 %+v %v", totals, err)
 	}
 }

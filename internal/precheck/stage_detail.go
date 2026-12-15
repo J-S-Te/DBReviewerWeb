@@ -7,20 +7,21 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
-	"grade-business/internal/filingaudit"
+	"grade-business/internal/filingcontract"
 	"grade-business/internal/httpx"
 )
 
 // StageDetail 保存阶段条目、实发请求和已发布的审核结果。
 type StageDetail struct {
-	CatalogFailures  []filingaudit.CatalogFailure `json:"catalogFailures,omitempty"`
-	KindSpanMS       map[string]int64             `json:"kindSpanMs,omitempty"`
-	Stage            string                       `json:"stage"`
-	RequestCount     int                          `json:"requestCount"`
-	Items            []StageDetailItem            `json:"items"`
-	Requests         []StageDetailRequest         `json:"requests"`
-	PublishedResults []StageDetailItem            `json:"publishedResults,omitempty"`
+	CatalogFailures  []filingcontract.CatalogFailure `json:"catalogFailures,omitempty"`
+	KindSpanMS       map[string]int64                `json:"kindSpanMs,omitempty"`
+	Stage            string                          `json:"stage"`
+	RequestCount     int                             `json:"requestCount"`
+	Items            []StageDetailItem               `json:"items"`
+	Requests         []StageDetailRequest            `json:"requests"`
+	PublishedResults []StageDetailItem               `json:"publishedResults,omitempty"`
 }
 
 // StageDetailItem 保存独立核验动作及其可追溯的执行者、请求和公开回执。
@@ -40,35 +41,35 @@ type StageDetailItem struct {
 
 // StageDetailRequest 保存可确认已发出的物理请求及其脱敏回执摘要。
 type StageDetailRequest struct {
-	RequestSentUnixMS    int64                            `json:"requestSentUnixMs,omitempty"`
-	ResponseEndedUnixMS  int64                            `json:"responseEndedUnixMs,omitempty"`
-	SlotWaitMS           int64                            `json:"slotWaitMs,omitempty"`
-	PromptTokens         *int64                           `json:"promptTokens,omitempty"`
-	CompletionTokens     *int64                           `json:"completionTokens,omitempty"`
-	CacheHitTokens       *int64                           `json:"cacheHitTokens,omitempty"`
-	CacheMissTokens      *int64                           `json:"cacheMissTokens,omitempty"`
-	ID                   string                           `json:"id"`
-	Stage                string                           `json:"stage"`
-	Kind                 string                           `json:"kind,omitempty"`
-	RuleIDs              []string                         `json:"ruleIds,omitempty"`
-	Outcome              string                           `json:"outcome"`
-	Validation           string                           `json:"validation,omitempty"`
-	DurationMS           *int64                           `json:"durationMs"`
-	Attempt              int                              `json:"attempt,omitempty"`
-	RetryReason          string                           `json:"retryReason,omitempty"`
-	Returned             []filingaudit.ModelReviewReceipt `json:"returned,omitempty"`
-	ContentAvailable     bool                             `json:"contentAvailable,omitempty"`
-	DetailTruncated      bool                             `json:"detailTruncated,omitempty"`
-	SemanticBundle       string                           `json:"semanticBundle,omitempty"`
-	ObjectID             string                           `json:"objectId,omitempty"`
-	Checkpoints          []filingaudit.ModelPendingCheck  `json:"checkpoints,omitempty"`
-	RecoveredFromContent bool                             `json:"recoveredFromContent,omitempty"`
+	RequestSentUnixMS    int64                               `json:"requestSentUnixMs,omitempty"`
+	ResponseEndedUnixMS  int64                               `json:"responseEndedUnixMs,omitempty"`
+	SlotWaitMS           int64                               `json:"slotWaitMs,omitempty"`
+	PromptTokens         *int64                              `json:"promptTokens,omitempty"`
+	CompletionTokens     *int64                              `json:"completionTokens,omitempty"`
+	CacheHitTokens       *int64                              `json:"cacheHitTokens,omitempty"`
+	CacheMissTokens      *int64                              `json:"cacheMissTokens,omitempty"`
+	ID                   string                              `json:"id"`
+	Stage                string                              `json:"stage"`
+	Kind                 string                              `json:"kind,omitempty"`
+	RuleIDs              []string                            `json:"ruleIds,omitempty"`
+	Outcome              string                              `json:"outcome"`
+	Validation           string                              `json:"validation,omitempty"`
+	DurationMS           *int64                              `json:"durationMs"`
+	Attempt              int                                 `json:"attempt,omitempty"`
+	RetryReason          string                              `json:"retryReason,omitempty"`
+	Returned             []filingcontract.ModelReviewReceipt `json:"returned,omitempty"`
+	ContentAvailable     bool                                `json:"contentAvailable,omitempty"`
+	DetailTruncated      bool                                `json:"detailTruncated,omitempty"`
+	SemanticBundle       string                              `json:"semanticBundle,omitempty"`
+	ObjectID             string                              `json:"objectId,omitempty"`
+	Checkpoints          []filingcontract.ModelPendingCheck  `json:"checkpoints,omitempty"`
+	RecoveredFromContent bool                                `json:"recoveredFromContent,omitempty"`
 }
 
 type stageDetailCall struct {
-	catalogFailure *filingaudit.CatalogFailure
+	catalogFailure *filingcontract.CatalogFailure
 	StageDetailRequest
-	PendingChecks []filingaudit.ModelPendingCheck
+	PendingChecks []filingcontract.ModelPendingCheck
 }
 
 // stageDetailHTTP 用途 查询当前用户范围中一个备案、批次和节点的已落库执行记录。
@@ -112,8 +113,8 @@ func validDetailStage(stage string) bool {
 // 返回值 节点对应模型调用台账阶段时为真。
 func modelDetailStage(stage string) bool {
 	switch stage {
-	case filingaudit.ReviewingMaterials, filingaudit.ObservingImages,
-		filingaudit.ComparingMaterials, filingaudit.SummarizingReview:
+	case filingcontract.ReviewingMaterials, filingcontract.ObservingImages,
+		filingcontract.ComparingMaterials, filingcontract.SummarizingReview:
 		return true
 	}
 	return false
@@ -157,11 +158,13 @@ func (s *Service) stageCalls(ctx context.Context, filing, jobID, stage string) (
 		return nil, err
 	}
 	defer rows.Close()
+	restoreCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
 	var calls []stageDetailCall
 	for rows.Next() {
 		call := stageDetailCall{StageDetailRequest: StageDetailRequest{Stage: stage}}
-		var trace filingaudit.ModelCallTrace
-		var savedContent *filingaudit.ModelCallContent
+		var trace filingcontract.ModelCallTrace
+		var savedContent *filingcontract.ModelCallContent
 		if err := rows.Scan(&call.Outcome, &call.Validation, &call.DurationMS, &trace,
 			&call.ContentAvailable, &savedContent, &call.PromptTokens, &call.CompletionTokens,
 			&call.CacheHitTokens, &call.CacheMissTokens); err != nil {
@@ -172,13 +175,13 @@ func (s *Service) stageCalls(ctx context.Context, filing, jobID, stage string) (
 			calls = append(calls, call)
 			continue
 		}
-		call.RecoveredFromContent = trace.RestoreSemanticContent(savedContent)
+		call.RecoveredFromContent = s.reviewer.restoreTrace(restoreCtx, &trace, savedContent)
 		call.Kind = trace.CallKind
 		if call.Kind == "" {
 			switch {
 			case trace.SemanticBundle != "":
 				call.Kind = "semantic"
-			case stage == filingaudit.ObservingImages:
+			case stage == filingcontract.ObservingImages:
 				call.Kind = "vision"
 			default:
 				call.Kind = stage
@@ -199,7 +202,7 @@ func (s *Service) stageCalls(ctx context.Context, filing, jobID, stage string) (
 			call.Checkpoints = trace.PendingChecks
 		}
 		if detailFocus(trace) {
-			call.PendingChecks = append(slices.Clone(trace.PendingChecks), filingaudit.ModelPendingCheck{
+			call.PendingChecks = append(slices.Clone(trace.PendingChecks), filingcontract.ModelPendingCheck{
 				RuleID: trace.RuleIDs[0], Field: trace.FocusField, ScopeKey: trace.ScopeKey,
 			})
 		}
@@ -211,9 +214,9 @@ func (s *Service) stageCalls(ctx context.Context, filing, jobID, stage string) (
 // detailFocus 用途 补录已记录明确焦点且缺少新版清单的字段请求。
 // 参数 trace 为物理请求已落库的范围元数据。
 // 返回值 单规则焦点无重复字段记录时为真。
-func detailFocus(trace filingaudit.ModelCallTrace) bool {
+func detailFocus(trace filingcontract.ModelCallTrace) bool {
 	return len(trace.RuleIDs) == 1 && trace.FocusField != "" &&
-		!slices.ContainsFunc(trace.PendingChecks, func(check filingaudit.ModelPendingCheck) bool {
+		!slices.ContainsFunc(trace.PendingChecks, func(check filingcontract.ModelPendingCheck) bool {
 			return check.RuleID == trace.RuleIDs[0] && check.Field == trace.FocusField
 		})
 }
@@ -254,7 +257,7 @@ func modelCallSpans(calls []stageDetailCall) map[string]int64 {
 // 参数 stage、job、calls 分别为节点、选中批次和该节点的模型请求和查询诊断。
 // 返回值 无证据时保留空列表，跨节点和跨字段的结论无需归到该调用。
 func buildStageDetail(stage string, job Job, calls []stageDetailCall) StageDetail {
-	var failures []filingaudit.CatalogFailure
+	var failures []filingcontract.CatalogFailure
 	sent := make([]stageDetailCall, 0, len(calls))
 	for _, call := range calls {
 		if call.catalogFailure != nil {
@@ -279,13 +282,13 @@ func buildStageDetail(stage string, job Job, calls []stageDetailCall) StageDetai
 	default:
 		detail.Items = modelStageItems(calls)
 	}
-	if stage == filingaudit.ComparingMaterials {
+	if stage == filingcontract.ComparingMaterials {
 		detail.Items = append(detail.Items, reusedCrossStageItems(job, len(calls))...)
 	}
-	if stage == filingaudit.SummarizingReview || stage == "fallback" {
+	if stage == filingcontract.SummarizingReview || stage == "fallback" {
 		detail.PublishedResults = publishedRuleItems(job)
 	}
-	if stage == filingaudit.SummarizingReview {
+	if stage == filingcontract.SummarizingReview {
 		linkPublishedStageMessages(detail.Items, calls, job)
 	}
 	return detail
@@ -295,13 +298,13 @@ func buildStageDetail(stage string, job Job, calls []stageDetailCall) StageDetai
 // 参数 job、calls 为所选批次和这个节点已发出的请求数。
 // 返回值 节点实际抵达时，可独立确认且没有模型请求的前序结论。
 func reusedCrossStageItems(job Job, calls int) []StageDetailItem {
-	const stage = filingaudit.ComparingMaterials
+	const stage = filingcontract.ComparingMaterials
 	_, reached := job.StageDurationsMS[stage]
 	if job.InitialReview == nil || job.InitialReview.Coverage == nil ||
 		calls == 0 && job.Stage != stage && !reached {
 		return nil
 	}
-	checks := filingaudit.ProvenInitialCrossChecks(job.InitialReview.Coverage.Subchecks)
+	checks := filingcontract.ProvenInitialCrossChecks(job.InitialReview.Coverage.Subchecks)
 	items := make([]StageDetailItem, 0, len(checks))
 	for i, check := range checks {
 		id := "reused-" + strconv.Itoa(i+1)

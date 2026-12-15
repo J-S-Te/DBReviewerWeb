@@ -12,7 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"grade-business/internal/access"
-	"grade-business/internal/filingaudit"
+	"grade-business/internal/filingcontract"
 	"grade-business/internal/filingpolicy"
 )
 
@@ -42,8 +42,8 @@ const filingListIndustryStatus = `CASE
     WHEN ` + filingListIndustry + `<>'' THEN 'verified'
     WHEN p.status='succeeded' AND p.check_source='deepseek'
       AND jsonb_path_exists(p.check_results, '$[*] ? (
-          (@.ruleId == "` + filingaudit.UnitInformationRuleID + `" ||
-           @.ruleId == "` + filingaudit.LegacyIdentityRuleID + `") && @.industry.status == "manual"
+          (@.ruleId == "` + filingcontract.UnitInformationRuleID + `" ||
+           @.ruleId == "` + filingcontract.LegacyIdentityRuleID + `") && @.industry.status == "manual"
       )')
     THEN 'manual' ELSE '' END`
 const listSearch = ` AND ($3='' OR strpos(lower(concat_ws(' ',` + recordSearchFields + `,

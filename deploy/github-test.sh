@@ -539,16 +539,6 @@ wait_for_application() {
   return 1
 }
 
-# 用途 核对候选应用已收到流水线注入的 DeepSeek 密钥。
-# 参数 release 为候选发布目录。
-# 返回值 候选容器已收到密钥时成功，且仅记录核验结果。
-verify_deepseek_key() {
-  local release=$1
-  [[ -n "${DEEPSEEK_API_KEY:-}" ]] || return 0
-  compose_release "$release" exec -T app sh -c 'test -n "${DEEPSEEK_API_KEY:-}"' || return 1
-  echo '已核对候选应用收到 DeepSeek 运行密钥。'
-}
-
 # 用途 应用发布失败时重新启动上一版，首发失败时停止候选应用。
 # 参数 candidate 为失败的发布目录，previous 和 previous_image 为已核验的上一版发布目录及固定摘要。
 # 返回值 完成应用回退或停止时成功，处理失败时返回错误。
@@ -614,6 +604,10 @@ deploy_test() {
   printf 'GRADE_TEST_APP_IMAGE=%s\n' "$image" > "$candidate/image.env"
   printf '%s\n' "$revision" > "$candidate/platform.revision"
   compose_release "$candidate" config --quiet
+  if ! compose_release "$candidate" run --rm -T --no-deps --pull never app filing-reviewer-ready </dev/null; then
+    echo '候选平台未能连通独立备案审核服务，已在数据库变更前中止。' >&2
+    return 1
+  fi
   database_release=$candidate
   if [[ -n "$previous" ]]; then
     if [[ "$recorded_revision" != "$running_revision" ]]; then
@@ -640,8 +634,8 @@ deploy_test() {
   fi
 
   if compose_release "$candidate" up --detach --no-deps --pull never app &&
-    verify_deepseek_key "$candidate" &&
     wait_for_application "$candidate" "$image" &&
+    compose_release "$candidate" exec -T app /usr/local/bin/grade-business filing-reviewer-ready &&
     run_release_smoke "$image" host false smoke &&
     ln -s -- "$candidate" "$candidate/.current" &&
     mv -Tf -- "$candidate/.current" "$deploy_dir/current"; then
@@ -650,7 +644,7 @@ deploy_test() {
     return 0
   fi
 
-  echo '候选应用启动、健康检查或公网认证冒烟失败，尝试恢复应用，保留数据库与备份。' >&2
+  echo '候选应用启动、健康检查、备案审核接入或公网认证冒烟失败，尝试恢复应用，保留数据库与备份。' >&2
   if ! restore_application "$candidate" "$previous" "$running_reference"; then
     echo '应用恢复失败，需人工核查应用和数据库状态。' >&2
   fi

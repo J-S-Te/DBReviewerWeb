@@ -46,12 +46,12 @@ jobs:
           else
             echo '强制全量重测'
           fi
+          bash deploy/ci-filing-reviewer.sh
           go build ./...
           go vet ./...
           go test "${count[@]}" ./...
 
           # 预审包的调度、租约和队列是并发最重的地方，先在这里跑竞态检测。
-          # filingaudit 还有依赖墙钟的用例，-race 下会因机器负载波动，待其改为确定性同步后再纳入。
           if command -v gcc >/dev/null 2>&1 || command -v cc >/dev/null 2>&1; then
             go test -race -p 1 -count=1 ./internal/precheck/...
           else

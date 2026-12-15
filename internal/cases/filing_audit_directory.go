@@ -3,7 +3,6 @@ package cases
 import (
 	"context"
 	"errors"
-	"io"
 	"slices"
 	"strconv"
 	"strings"
@@ -12,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"grade-business/internal/access"
-	"grade-business/internal/filingaudit"
+	"grade-business/internal/filingcontract"
 	"grade-business/internal/filingpolicy"
 )
 
@@ -24,48 +23,53 @@ const (
 
 type filingDirectoryScope struct {
 	code       string
-	record     filingaudit.DirectoryAuditRecord
+	record     filingcontract.DirectoryAuditRecord
 	history    []string
 	incomplete bool
 }
 
-// FilingAuditDirectoryChecks 用途 在本地核查本案单位档案及同单位有效批准历史。
-// 参数 ctx 为已授权审核任务，id 为当前案件，docs 为本批备案原件。
-// 返回值 保留原件出处的本机回执，查询失败时返回错误。
-func (s *Service) FilingAuditDirectoryChecks(ctx context.Context, id string,
-	docs []filingaudit.Document,
-) ([]filingaudit.AuditSubcheck, error) {
-	codes := filingaudit.FilingDirectoryCreditCodes(docs)
-	scope, err := s.filingAuditDirectoryScope(ctx, id, codes)
-	if err != nil {
+type directoryHistoryReader func(context.Context, string, []filingpolicy.Material, string) ([]string, bool, error)
+
+// WithDirectoryHistory 用途 绑定与主审相同的独立审核服务读取历史对象。
+// 参数 read 接收授权上下文、已批准案件、有效原件及受信代码，返回对象编号、完整性和错误。
+// 返回值 无，服务启动时设置，未配置时保留历史范围缺口。
+func (s *Service) WithDirectoryHistory(read directoryHistoryReader) {
+	s.directoryHistory = read
+}
+
+// FilingAuditDirectory 用途 依据当前案件绑定的单位提供授权名录和有效历史，不读取本次备案表。
+// 参数 ctx 为已授权的审核任务，id 为当前备案标识。
+// 返回值 以受信信用代码索引的名录快照，未绑定时为空，查询失败返回错误。
+func (s *Service) FilingAuditDirectory(ctx context.Context, id string) (map[string]filingcontract.DirectoryAuditRecord, error) {
+	unit, err := s.FilingAuditUnit(ctx, id)
+	if err != nil || unit.Code == "" || unit.DirectoryUnbound {
 		return nil, err
 	}
-	if scope.code == "" {
-		return filingaudit.PlanDirectoryAuditChecks(docs, nil), nil
+	codes := []string{unit.Code}
+	scope, err := s.filingAuditDirectoryScope(ctx, id, codes)
+	if err != nil || scope.code == "" {
+		return nil, err
 	}
-	registry := map[string]filingaudit.DirectoryAuditRecord{scope.code: scope.record}
-	if len(scope.history) != 0 {
+	if len(scope.history) != 0 && s.directoryHistory != nil {
 		numbers, complete := s.readFilingDirectoryHistory(ctx, scope)
 		current, err := s.filingAuditDirectoryScope(ctx, id, codes)
-		if err == nil {
-			registry = nil
-			if current.code != "" {
-				if current.code == scope.code && slices.Equal(current.history, scope.history) {
-					current.record.ApprovedObjects = numbers
-					current.record.HistoryComplete = complete && !current.incomplete
-				}
-				registry = map[string]filingaudit.DirectoryAuditRecord{current.code: current.record}
-			}
+		if err != nil || current.code == "" {
+			return nil, err
 		}
+		if current.code == scope.code && slices.Equal(current.history, scope.history) {
+			current.record.ApprovedObjects = numbers
+			current.record.HistoryComplete = complete && !current.incomplete
+		}
+		scope = current
 	}
-	return filingaudit.PlanDirectoryAuditChecks(docs, registry), nil
+	return map[string]filingcontract.DirectoryAuditRecord{scope.code: scope.record}, nil
 }
 
 const directoryValidHistory = `f.kind='filing' AND f.status='approved' AND f.discarded_at IS NULL
 	AND f.cancelled_at IS NULL AND NOT f.filing_number_provisional AND btrim(f.number)<>''`
 
-// filingAuditDirectoryScope 用途 同时以本案单位权限和表一信用代码限制名录与已批准历史的读取范围。
-// 参数 ctx、id、codes 为任务授权上下文、当前案件及原件实填代码。
+// filingAuditDirectoryScope 用途 同时以本案单位权限和受信信用代码限制名录与已批准历史的读取范围。
+// 参数 ctx、id、codes 为任务授权上下文、当前案件及受信信用代码。
 // 返回值 命中的当前单位和同单位有效案件版本，以及是否存在未绑定的可能历史。
 func (s *Service) filingAuditDirectoryScope(ctx context.Context, id string,
 	codes []string,
@@ -98,7 +102,7 @@ func (s *Service) filingAuditDirectoryScope(ctx context.Context, id string,
 	return scope, err
 }
 
-// readFilingDirectoryHistory 用途 在有界本机读取中逐件核实多对象历史，不把审批件数当成对象数。
+// readFilingDirectoryHistory 用途 在读取限额内逐件请求独立服务核实多对象历史，不把审批件数当成对象数。
 // 参数 ctx 和 scope 为任务上下文及已授权的历史快照。
 // 返回值 已确认且去重的对象编号，及全部已通过历史是否核齐。
 func (s *Service) readFilingDirectoryHistory(ctx context.Context, scope filingDirectoryScope) ([]string, bool) {
@@ -118,12 +122,11 @@ func (s *Service) readFilingDirectoryHistory(ctx context.Context, scope filingDi
 			continue
 		}
 		id, _, _ := strings.Cut(versionedID, ":")
-		docs, _, err := s.FilingAuditContent(ctx, id, attachments, readDirectoryHistoryWord, nil)
+		numbers, verified, err := s.directoryHistory(ctx, id, attachments, scope.code)
 		if err != nil {
 			complete = false
 			continue
 		}
-		numbers, verified := filingaudit.DirectoryHistoricalObjects(docs, scope.code)
 		objects = append(objects, numbers...)
 		complete = complete && verified
 	}
@@ -156,15 +159,4 @@ func (s *Service) filingDirectoryHistoryMaterials(ctx context.Context, versioned
 		}
 	}
 	return attachments, len(attachments) != 0
-}
-
-// readDirectoryHistoryWord 用途 只用本机解析已批准备案原件中的实际表格。
-// 参数 ctx、doc、name、source、size 为任务、材料归属、文件名、已限定的存储流和大小。
-// 返回值 保有表格结构的原件，或读不出可信对象编号时的解析错误。
-func readDirectoryHistoryWord(ctx context.Context, doc filingaudit.Document, name string,
-	source io.ReaderAt, size int64,
-) (filingaudit.Document, error) {
-	lines, err := filingaudit.Parse(ctx, name, source, size, nil)
-	doc.Lines = lines
-	return doc, err
 }

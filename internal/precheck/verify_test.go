@@ -3,25 +3,24 @@ package precheck
 import (
 	"slices"
 	"testing"
-	"time"
 
-	"grade-business/internal/filingaudit"
+	"grade-business/internal/filingcontract"
 )
 
 // cleanPrecheckJob 构造一份完全自洽的已发布批次，供校验测试按需破坏单项。
 // 参数 无。
 // 返回值 规则结论、执行记录、覆盖与建议计数彼此一致的审核快照。
 func cleanPrecheckJob() Job {
-	rules := filingaudit.Rules()
-	checks := make([]filingaudit.Result, 0, len(rules))
-	executions := make([]filingaudit.RuleExecution, 0, len(rules))
+	rules := filingcontract.Rules()
+	checks := make([]filingcontract.Result, 0, len(rules))
+	executions := make([]filingcontract.RuleExecution, 0, len(rules))
 	for _, rule := range rules {
-		checks = append(checks, filingaudit.Result{RuleID: rule.ID, Status: "pass",
-			Evidence: []filingaudit.Evidence{{Quote: "定级对象为示例系统", Kind: "text"}}})
-		executions = append(executions, filingaudit.RuleExecution{RuleID: rule.ID, Title: rule.Title, Status: "checked"})
+		checks = append(checks, filingcontract.Result{RuleID: rule.ID, Status: "pass",
+			Evidence: []filingcontract.Evidence{{Quote: "定级对象为示例系统", Kind: "text"}}})
+		executions = append(executions, filingcontract.RuleExecution{RuleID: rule.ID, Title: rule.Title, Status: "checked"})
 	}
 	job := Job{Status: "succeeded", Checks: checks,
-		Coverage: &filingaudit.Coverage{Status: "complete", RuleExecutions: executions}}
+		Coverage: &filingcontract.Coverage{Status: "complete", RuleExecutions: executions}}
 	job.Advice = &Recommendation{Action: "pass", RuleCounts: RuleCounts{Verified: len(rules)}}
 	return job
 }
@@ -54,23 +53,23 @@ func TestVerifyPrecheckReportsProjectionDrift(t *testing.T) {
 		{"缺少引文的确定性结论", func(job *Job) { job.Checks[0].Evidence = nil }, "conclusion_without_quote"},
 		{"重复的规则结论", func(job *Job) { job.Checks = append(job.Checks, job.Checks[0]) }, "check_duplicate"},
 		{"覆盖状态与缺口矛盾", func(job *Job) {
-			job.Coverage.Gaps = []filingaudit.CoverageGap{{Reason: "某页无可读取文字"}}
+			job.Coverage.Gaps = []filingcontract.CoverageGap{{Reason: "某页无可读取文字"}}
 		}, "coverage_complete_with_gaps"},
 		{"非法问题标识", func(job *Job) {
-			job.Issues = []filingaudit.Issue{{ID: "not-a-digest", Kind: "defect", Status: "confirmed", Message: "缺少签章",
-				Evidence: []filingaudit.Evidence{{Quote: "签章页", Kind: "text"}}}}
+			job.Issues = []filingcontract.Issue{{ID: "not-a-digest", Kind: "defect", Status: "confirmed", Message: "缺少签章",
+				Evidence: []filingcontract.Evidence{{Quote: "签章页", Kind: "text"}}}}
 		}, "issue_id_invalid"},
 		{"已确认缺陷缺少引文", func(job *Job) {
-			job.Issues = []filingaudit.Issue{{ID: issueDigest("a"), Kind: "defect", Status: "confirmed", Message: "缺少签章",
-				Evidence: []filingaudit.Evidence{{Kind: "image_location"}}}}
+			job.Issues = []filingcontract.Issue{{ID: issueDigest("a"), Kind: "defect", Status: "confirmed", Message: "缺少签章",
+				Evidence: []filingcontract.Evidence{{Kind: "image_location"}}}}
 		}, "confirmed_issue_without_quote"},
 		{"执行记录数量与目录不符", func(job *Job) {
 			job.Coverage.RuleExecutions = job.Coverage.RuleExecutions[1:]
 		}, "rule_execution_count"},
 		{"问题归属越界", func(job *Job) {
 			job.ResultSHA256 = issueDigest("c")
-			job.Issues = []filingaudit.Issue{{ID: issueDigest("b"), Kind: "pending", Status: "pending", RuleID: "assets",
-				Message: "表五01附件名称空白", Evidence: []filingaudit.Evidence{{Quote: "表五", Kind: "text"}}}}
+			job.Issues = []filingcontract.Issue{{ID: issueDigest("b"), Kind: "pending", Status: "pending", RuleID: "assets",
+				Message: "表五01附件名称空白", Evidence: []filingcontract.Evidence{{Quote: "表五", Kind: "text"}}}}
 		}, "issue_rule_scope_mismatch"},
 		{"执行记录出现未知规则", func(job *Job) {
 			job.Coverage.RuleExecutions[0].RuleID = "not_a_rule"
@@ -91,8 +90,8 @@ func TestVerifyPrecheckReportsProjectionDrift(t *testing.T) {
 // TestVerifyPrecheckSkipsScopeCheckForLegacyBatch 验证没有结果摘要的历史批次不报归属越界。
 func TestVerifyPrecheckSkipsScopeCheckForLegacyBatch(t *testing.T) {
 	job := cleanPrecheckJob()
-	job.Issues = []filingaudit.Issue{{ID: issueDigest("d"), Kind: "pending", Status: "pending", RuleID: "assets",
-		Message: "表五01附件名称空白", Evidence: []filingaudit.Evidence{{Quote: "表五", Kind: "text"}}}}
+	job.Issues = []filingcontract.Issue{{ID: issueDigest("d"), Kind: "pending", Status: "pending", RuleID: "assets",
+		Message: "表五01附件名称空白", Evidence: []filingcontract.Evidence{{Quote: "表五", Kind: "text"}}}}
 	for _, problem := range VerifyPrecheck(job) {
 		if problem.Code == "issue_rule_scope_mismatch" {
 			t.Fatal("历史批次不应报问题归属越界")
@@ -127,7 +126,7 @@ func TestVerifyPrecheckReportsMissingCoverage(t *testing.T) {
 	if codes := verificationCodes(VerifyPrecheck(job)); !slices.Equal(codes, []string{"coverage_missing"}) {
 		t.Fatalf("缺少覆盖记录时应只报 coverage_missing，实际 = %v", codes)
 	}
-	job.Coverage = &filingaudit.Coverage{Status: "unknown"}
+	job.Coverage = &filingcontract.Coverage{Status: "unknown"}
 	if codes := verificationCodes(VerifyPrecheck(job)); !slices.Equal(codes, []string{"coverage_missing"}) {
 		t.Fatalf("覆盖状态未知时应只报 coverage_missing，实际 = %v", codes)
 	}
@@ -135,13 +134,13 @@ func TestVerifyPrecheckReportsMissingCoverage(t *testing.T) {
 
 // TestGapCodesDedupesAndSkipsUnclassified 验证缺口类别去重、保序并跳过未分类缺口。
 func TestGapCodesDedupesAndSkipsUnclassified(t *testing.T) {
-	gaps := []filingaudit.CoverageGap{
-		{Kind: filingaudit.GapKindBudgetSkipped},
-		{Kind: filingaudit.GapKindBudgetSkipped},
+	gaps := []filingcontract.CoverageGap{
+		{Kind: filingcontract.GapKindBudgetSkipped},
+		{Kind: filingcontract.GapKindBudgetSkipped},
 		{Kind: ""},
-		{Kind: filingaudit.GapKindUnreadable},
+		{Kind: filingcontract.GapKindUnreadable},
 	}
-	want := []string{string(filingaudit.GapKindBudgetSkipped), string(filingaudit.GapKindUnreadable)}
+	want := []string{string(filingcontract.GapKindBudgetSkipped), string(filingcontract.GapKindUnreadable)}
 	if got := gapCodes(gaps); !slices.Equal(got, want) {
 		t.Fatalf("gapCodes = %v，期望 %v", got, want)
 	}
@@ -154,13 +153,12 @@ func TestGapCodesDedupesAndSkipsUnclassified(t *testing.T) {
 // 参数 t 为本地生成的 DOCX 签章规则回执测试上下文。
 // 返回值 无，格式正确却被提示缺少正文引文时失败。
 func TestVerifyAcceptsElectronicSealFormat(t *testing.T) {
-	doc := filingaudit.Document{AttachmentID: "word", FileName: "合成报告.docx", Kind: "classification_report"}
-	checks := filingaudit.Evaluate([]filingaudit.Document{doc}, filingaudit.Unit{}, time.Now())
+	checks := legacyReply(t, "seal", "").Checks
 	for _, check := range checks {
 		if check.RuleID != "seals" {
 			continue
 		}
-		problems := verifyChecks(Job{Checks: []filingaudit.Result{check}}, map[string]bool{"seals": true})
+		problems := verifyChecks(Job{Checks: []filingcontract.Result{check}}, map[string]bool{"seals": true})
 		if check.Status != "not_applicable" || len(problems) != 0 {
 			t.Fatalf("电子稿格式依据未通过批次自洽核验：%+v", problems)
 		}

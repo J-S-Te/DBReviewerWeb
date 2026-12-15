@@ -1,44 +1,56 @@
 package main
 
 import (
+	"net/url"
 	"os"
-	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"grade-business/internal/cases"
+	"grade-business/internal/precheck"
 )
 
-// TestManagerFilingModelChannels 用途 验证平台实际启动入口接入通用模型且保留图像授权边界。
-// 参数 t 为测试上下文，只读取配置，不连接业务库或外部模型。
-// 返回值 无，平台拒绝通用配置、丢失通道或错误借用凭据时测试失败。
-func TestManagerFilingModelChannels(t *testing.T) {
+// TestManagerFilingReviewerConfiguration 用途 验证平台只接收独立审核服务配置，不再读取模型凭据。
+// 参数 t 为无数据库、无模型调用的启动配置测试上下文。
+// 返回值 无。
+func TestManagerFilingReviewerConfiguration(t *testing.T) {
 	t.Setenv("GRADE_BUSINESS_DSN", "postgres://fixture")
-	example, err := filepath.Abs("../../config/filing-audit.example.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("GRADE_BUSINESS_FILING_AI_CONFIG", example)
-	t.Setenv("DEEPSEEK_API_KEY", "legacy-only")
-	t.Setenv("REVIEW_TEXT_API_KEY", "text-only")
-	t.Setenv("REVIEW_VISION_API_KEY", "vision-only")
-	cfg, err := loadSettings()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !cfg.filingAI.SemanticBundlesEnabled() || !cfg.filingAI.FilingVisionEnabled() {
-		t.Fatal("平台未启用示例配置的语义与视觉通道")
-	}
+	t.Setenv("GRADE_BUSINESS_FILING_AI_CONFIG", "/invalid/removed-model.json")
+	t.Setenv("DEEPSEEK_API_KEY", "unused")
+	t.Setenv("REVIEW_TEXT_API_KEY", "unused")
 	t.Setenv("REVIEW_VISION_API_KEY", "")
-	if _, err := loadSettings(); err == nil {
-		t.Fatal("视觉通道缺少凭据时不应借用其他密钥")
+	const base = "http://127.0.0.1:18446"
+	token := strings.Repeat("s", 32)
+	for _, tc := range []struct {
+		url, token string
+		ok         bool
+	}{{"", "", true}, {base, "", false}, {"", token, false}, {base, token, true}} {
+		t.Setenv("REVIEW_SERVICE_URL", tc.url)
+		t.Setenv("REVIEW_SERVICE_TOKEN", tc.token)
+		cfg, err := loadSettings()
+		if (err == nil) != tc.ok || err != nil && strings.Contains(err.Error(), token) {
+			t.Fatal("地址和令牌应同时启用或同时停用，错误不得包含凭据")
+		}
+		if tc.ok && (cfg.reviewerURL != tc.url || cfg.reviewerToken != tc.token) {
+			t.Fatal("未保留独立审核配置")
+		}
 	}
+}
 
-	name := filepath.Join(t.TempDir(), "text.json")
-	body := []byte(`{"text":{"provider":"openai-compatible","model":"custom","base_url":"https://text.example.invalid/v1"}}`)
-	if err := os.WriteFile(name, body, 0600); err != nil {
+// testFilingPrecheck 用途 仅向本机独立审核测试实例提交合成材料，防止使用现有业务服务。
+// 参数 t 为合成材料测试上下文，db 为隔离库，records 为本次专用的原件服务。
+// 返回值 使用与生产相同装配方式的预审服务，未提供隔离入口时明确终止测试。
+func testFilingPrecheck(t *testing.T, db *pgxpool.Pool, records *cases.Service) *precheck.Service {
+	t.Helper()
+	base, token := os.Getenv("REVIEW_SERVICE_URL"), os.Getenv("REVIEW_SERVICE_TOKEN")
+	target, err := url.Parse(base)
+	if err != nil || (target.Hostname() != "127.0.0.1" && target.Hostname() != "localhost" && target.Hostname() != "::1") {
+		t.Fatal("集成测试需要配置本机隔离审核实例 REVIEW_SERVICE_URL 和 REVIEW_SERVICE_TOKEN")
+	}
+	checks, err := newFilingPrecheck(db, records, settings{reviewerURL: base, reviewerToken: token})
+	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("GRADE_BUSINESS_FILING_AI_CONFIG", name)
-	cfg, err = loadSettings()
-	if err != nil || !cfg.filingAI.SemanticBundlesEnabled() || cfg.filingAI.FilingVisionEnabled() {
-		t.Fatalf("纯文本通道初始化异常 %v", err)
-	}
+	return checks
 }

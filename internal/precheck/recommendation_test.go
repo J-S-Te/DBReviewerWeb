@@ -8,33 +8,33 @@ import (
 	"strings"
 	"testing"
 
-	"grade-business/internal/filingaudit"
+	"grade-business/internal/filingcontract"
 )
 
 // TestRecommendationMatchesVerifiedIssues 用途 核对公开摘要、计数和明细都使用证据核验后的清单。
 // 参数 t 为含 25 条已确认问题、两类待核内容和额外规则文字的测试上下文。
 // 返回值 无。
 func TestRecommendationMatchesVerifiedIssues(t *testing.T) {
-	job := Job{Status: "succeeded", Source: "deepseek", Checks: []filingaudit.Result{
+	job := Job{Status: "succeeded", Source: "deepseek", Checks: []filingcontract.Result{
 		{RuleID: "assets", Status: "fail", Message: "模型汇总把已确认问题写成 26 项"},
 		{RuleID: "seals", Status: "fail", Message: "模型额外声称公章有问题"},
-	}, Coverage: &filingaudit.Coverage{Status: "partial"}}
+	}, Coverage: &filingcontract.Coverage{Status: "partial"}}
 	for i := 1; i <= 25; i++ {
-		job.Issues = append(job.Issues, filingaudit.Issue{ID: fmt.Sprintf("%064x", i),
+		job.Issues = append(job.Issues, filingcontract.Issue{ID: fmt.Sprintf("%064x", i),
 			RuleID: "assets", Kind: "defect", Status: "confirmed", Message: fmt.Sprintf("原件问题 %d", i)})
 	}
 	job.Issues = append(job.Issues, job.Issues[0],
-		filingaudit.Issue{ID: "manual", RuleID: "seals", Kind: "pending", Status: "pending", Message: "核对公章原件"},
-		filingaudit.Issue{ID: "gap", Kind: "coverage", Status: "pending", Message: "材料扫描缺页"})
+		filingcontract.Issue{ID: "manual", RuleID: "seals", Kind: "pending", Status: "pending", Message: "核对公章原件"},
+		filingcontract.Issue{ID: "gap", Kind: "coverage", Status: "pending", Message: "材料扫描缺页"})
 	response := httptest.NewRecorder()
 	reply(response, 200, job, nil)
 	var body struct {
 		Advice struct {
-			Summary        string              `json:"summary"`
-			ConfirmedCount int                 `json:"confirmedIssueCount"`
-			PendingCount   int                 `json:"pendingIssueCount"`
-			Confirmed      []filingaudit.Issue `json:"confirmedIssues"`
-			Pending        []filingaudit.Issue `json:"pendingIssues"`
+			Summary        string                 `json:"summary"`
+			ConfirmedCount int                    `json:"confirmedIssueCount"`
+			PendingCount   int                    `json:"pendingIssueCount"`
+			Confirmed      []filingcontract.Issue `json:"confirmedIssues"`
+			Pending        []filingcontract.Issue `json:"pendingIssues"`
 		} `json:"recommendation"`
 	}
 	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
@@ -55,9 +55,9 @@ func TestRecommendationMatchesVerifiedIssues(t *testing.T) {
 // 参数 t 为旧版带引文的规则级结论及公开响应验证上下文。
 // 返回值 无。
 func TestLegacyRecommendationKeepsRuleHints(t *testing.T) {
-	job := Job{Status: "succeeded", Checks: []filingaudit.Result{
+	job := Job{Status: "succeeded", Checks: []filingcontract.Result{
 		{RuleID: "assets", Status: "fail", Message: "模型声称共有 26 项问题，资产编号不一致",
-			Evidence: []filingaudit.Evidence{{Quote: "资产编号不一致"}}},
+			Evidence: []filingcontract.Evidence{{Quote: "资产编号不一致"}}},
 		{RuleID: "seals", Status: "manual", Message: "报告现场用章待核实"},
 	}}
 	got := recommendReview(job)
@@ -81,13 +81,13 @@ func TestLegacyIdentityRecommendationKeepsCombinedResult(t *testing.T) {
 		"protection_level", "assets", "business_description", "carried_data", "responsible_entity",
 		"filing_certificate",
 	}
-	job := Job{Status: "succeeded", Source: "deepseek", Coverage: &filingaudit.Coverage{Status: "complete"}}
+	job := Job{Status: "succeeded", Source: "deepseek", Coverage: &filingcontract.Coverage{Status: "complete"}}
 	for _, id := range ids {
 		status := "pass"
 		if id == "system_and_unit" {
 			status = "fail"
 		}
-		job.Checks = append(job.Checks, filingaudit.Result{RuleID: id, Status: status})
+		job.Checks = append(job.Checks, filingcontract.Result{RuleID: id, Status: status})
 	}
 	got := recommendReview(job)
 	if got == nil || got.Action != "correct" || got.Incomplete ||
@@ -101,15 +101,15 @@ func TestLegacyIdentityRecommendationKeepsCombinedResult(t *testing.T) {
 // 参数 t 为当前规则目录及执行状态的测试上下文。
 // 返回值 无。
 func TestRecommendationUsesRuleExecution(t *testing.T) {
-	coverage := &filingaudit.Coverage{Status: "complete"}
-	var results []filingaudit.Result
-	for _, rule := range filingaudit.Rules() {
-		results = append(results, filingaudit.Result{RuleID: rule.ID, Status: "pass"})
+	coverage := &filingcontract.Coverage{Status: "complete"}
+	var results []filingcontract.Result
+	for _, rule := range filingcontract.Rules() {
+		results = append(results, filingcontract.Result{RuleID: rule.ID, Status: "pass"})
 		state := "checked"
 		if rule.ID == "classification_date" {
 			state = "insufficient_evidence"
 		}
-		coverage.RuleExecutions = append(coverage.RuleExecutions, filingaudit.RuleExecution{
+		coverage.RuleExecutions = append(coverage.RuleExecutions, filingcontract.RuleExecution{
 			RuleID: rule.ID, Title: rule.Title, Status: state,
 		})
 	}
@@ -124,13 +124,13 @@ func TestRecommendationUsesRuleExecution(t *testing.T) {
 // 参数 t 为合成材料结果及响应断言的上下文。
 // 返回值 无。
 func TestCompletedPrecheckRecommendation(t *testing.T) {
-	var all []filingaudit.Result
-	for _, rule := range filingaudit.Rules() {
-		all = append(all, filingaudit.Result{RuleID: rule.ID, Status: "pass"})
+	var all []filingcontract.Result
+	for _, rule := range filingcontract.Rules() {
+		all = append(all, filingcontract.Result{RuleID: rule.ID, Status: "pass"})
 	}
 	doubt := slices.Clone(all)
-	seal := slices.IndexFunc(doubt, func(result filingaudit.Result) bool { return result.RuleID == "seals" })
-	person := slices.IndexFunc(doubt, func(result filingaudit.Result) bool { return result.RuleID == "responsible_person" })
+	seal := slices.IndexFunc(doubt, func(result filingcontract.Result) bool { return result.RuleID == "seals" })
+	person := slices.IndexFunc(doubt, func(result filingcontract.Result) bool { return result.RuleID == "responsible_person" })
 	doubt[seal].Status = "fail"
 	doubt[person].Status = "manual"
 	cases := []struct {
@@ -145,9 +145,9 @@ func TestCompletedPrecheckRecommendation(t *testing.T) {
 		{"证据不足人工复核", Job{Status: "succeeded", Checks: slices.Delete(slices.Clone(doubt), seal, seal+1)},
 			"manual_review", "主管人员"},
 		{"材料齐全且全部通过", Job{Status: "succeeded", Checks: all,
-			Coverage: &filingaudit.Coverage{Status: "complete"}}, "pass", ""},
+			Coverage: &filingcontract.Coverage{Status: "complete"}}, "pass", ""},
 		{"部分原件不可读", Job{Status: "succeeded", Source: "deepseek", Checks: all,
-			MaterialReviews: []filingaudit.MaterialReview{{Status: "unreadable"}}}, "manual_review", ""},
+			MaterialReviews: []filingcontract.MaterialReview{{Status: "unreadable"}}}, "manual_review", ""},
 		{"旧任务数据不全", Job{Status: "succeeded"}, "manual_review", ""},
 		{"过期任务不展示", Job{Status: "succeeded", Stale: true, Checks: all}, "", ""},
 		{"执行中不产生建议", Job{Status: "running", Checks: all}, "", ""},
@@ -188,12 +188,12 @@ func TestCompletedPrecheckRecommendation(t *testing.T) {
 // 参数 t 为合成终审记录和响应断言的测试上下文。
 // 返回值 无。
 func TestRecommendationReportsDistinctIssues(t *testing.T) {
-	checks := []filingaudit.Result{
+	checks := []filingcontract.Result{
 		{RuleID: "protection_level", Status: "fail", Message: "等级需补正"},
 		{RuleID: "classification_date", Status: "manual", Message: "日期待核实"},
 		{RuleID: "filing_certificate", Status: "not_applicable"},
 	}
-	issues := []filingaudit.Issue{
+	issues := []filingcontract.Issue{
 		{ID: "a", RuleID: "protection_level", Kind: "defect", Status: "confirmed", Message: "报告业务信息等级填写有误"},
 		{ID: "b", RuleID: "protection_level", Kind: "cross_defect", Status: "confirmed", Message: "备案表与报告最终等级不一致"},
 		{ID: "c", RuleID: "protection_level", Kind: "pending", Status: "pending", Message: "表二底纹需核实"},
@@ -203,8 +203,8 @@ func TestRecommendationReportsDistinctIssues(t *testing.T) {
 	issues = append(issues, issues[0])
 	response := httptest.NewRecorder()
 	job := Job{Status: "succeeded", Checks: checks, Issues: issues,
-		Coverage: &filingaudit.Coverage{Status: "partial",
-			Gaps: []filingaudit.CoverageGap{{Reason: "扫描页未覆盖"}}}}
+		Coverage: &filingcontract.Coverage{Status: "partial",
+			Gaps: []filingcontract.CoverageGap{{Reason: "扫描页未覆盖"}}}}
 	reply(response, 200, job, nil)
 	var body struct {
 		Recommendation struct {
@@ -226,7 +226,7 @@ func TestRecommendationReportsDistinctIssues(t *testing.T) {
 	if got.ConfirmedIssues != 2 || got.PendingIssues != 2 {
 		t.Errorf("独立问题统计不正确：%+v", got)
 	}
-	wantUnreported := len(filingaudit.Rules()) - 3
+	wantUnreported := len(filingcontract.Rules()) - 3
 	if got.RuleCounts["verified"] != 1 || got.RuleCounts["pending"] != 1 ||
 		got.RuleCounts["notApplicable"] != 1 || got.RuleCounts["withoutResult"] != wantUnreported {
 		t.Errorf("独立规则状态统计不正确：%+v", got.RuleCounts)
@@ -237,8 +237,8 @@ func TestRecommendationReportsDistinctIssues(t *testing.T) {
 // 参数 t 为合成问题快照和摘要断言的测试上下文。
 // 返回值 无。
 func TestRecommendationCountsDistinctLocations(t *testing.T) {
-	job := Job{Status: "succeeded", Checks: []filingaudit.Result{{RuleID: "assets", Status: "fail"}},
-		Issues: []filingaudit.Issue{
+	job := Job{Status: "succeeded", Checks: []filingcontract.Result{{RuleID: "assets", Status: "fail"}},
+		Issues: []filingcontract.Issue{
 			{ID: "row1", RuleID: "assets", Status: "confirmed", Message: "资产编号重复", Place: "表一第 2 行"},
 			{ID: "row2", RuleID: "assets", Status: "confirmed", Message: "资产编号重复", Place: "表一第 8 行"},
 		}}
@@ -252,12 +252,12 @@ func TestRecommendationCountsDistinctLocations(t *testing.T) {
 // 参数 t 为旧批次与新批次展示的测试上下文。
 // 返回值 无。
 func TestRecommendationSeparatesMissingConclusions(t *testing.T) {
-	checks := []filingaudit.Result{
+	checks := []filingcontract.Result{
 		{RuleID: "assets", Status: "manual", Message: "该项汇总终审未完成，需人工复核。"},
 		{RuleID: "seals", Status: "manual", Message: "模型结论缺少可核对的原件依据，请人工核实。"},
 		{RuleID: "classification_date", Status: "manual", Message: "报告定级日期待核实"},
 	}
-	for _, issues := range [][]filingaudit.Issue{nil, {
+	for _, issues := range [][]filingcontract.Issue{nil, {
 		{ID: "a", RuleID: "assets", Status: "pending", Message: checks[0].Message},
 		{ID: "b", RuleID: "seals", Status: "pending", Message: checks[1].Message},
 		{ID: "c", RuleID: "classification_date", Status: "pending", Message: checks[2].Message},
@@ -267,7 +267,7 @@ func TestRecommendationSeparatesMissingConclusions(t *testing.T) {
 		if issues != nil {
 			wantPendingIssues = 1
 		}
-		if got.RuleCounts.WithoutResult != len(filingaudit.Rules())-1 || got.RuleCounts.Pending != 1 ||
+		if got.RuleCounts.WithoutResult != len(filingcontract.Rules())-1 || got.RuleCounts.Pending != 1 ||
 			got.PendingIssueCount != wantPendingIssues {
 			t.Fatalf("未出结论占位不能计为具体待核事项：%+v", got)
 		}
@@ -285,17 +285,17 @@ func TestRecommendationSeparatesMissingConclusions(t *testing.T) {
 // 参数 t 为两种证据不足类型的测试上下文。
 // 返回值 无。
 func TestRecommendationKeepsInvalidModelEvidenceOutOfHumanCount(t *testing.T) {
-	job := Job{Status: "succeeded", Source: "deepseek", Coverage: &filingaudit.Coverage{
-		Status: "partial", RuleExecutions: []filingaudit.RuleExecution{
+	job := Job{Status: "succeeded", Source: "deepseek", Coverage: &filingcontract.Coverage{
+		Status: "partial", RuleExecutions: []filingcontract.RuleExecution{
 			{RuleID: "seals", Status: "insufficient_evidence"},
 			{RuleID: "classification_date", Status: "insufficient_evidence"},
 			{RuleID: "object_number", Status: "insufficient_evidence"},
-		}}, Checks: []filingaudit.Result{
+		}}, Checks: []filingcontract.Result{
 		{RuleID: "seals", Status: "manual", Message: "模型结论缺少可核对的原件依据，请人工核实。"},
 		{RuleID: "classification_date", Status: "manual", Message: "报告定级日期待核实"},
 	}}
 	got := recommendReview(job)
-	if got.RuleCounts.WithoutResult != len(filingaudit.Rules())-1 || got.RuleCounts.Pending != 1 ||
+	if got.RuleCounts.WithoutResult != len(filingcontract.Rules())-1 || got.RuleCounts.Pending != 1 ||
 		len(got.ManualChecks) != 1 {
 		t.Fatalf("技术缺项与人工证据待核应分别统计：%+v", got)
 	}
@@ -307,14 +307,14 @@ func TestRecommendationKeepsInvalidModelEvidenceOutOfHumanCount(t *testing.T) {
 func TestAdviceUsesPublishedCards(t *testing.T) {
 	const rule = "classification_date"
 	job := Job{Status: "succeeded", Source: "deepseek",
-		Checks: []filingaudit.Result{{RuleID: rule, Status: "manual"}},
-		Issues: []filingaudit.Issue{{ID: "same", RuleID: rule, Status: "pending", Message: "投运日期待核"}},
-		Coverage: &filingaudit.Coverage{Status: "partial",
-			RuleExecutions: []filingaudit.RuleExecution{{RuleID: rule, Status: "issue_found"}},
-			Conclusions: []filingaudit.AuditConclusion{
+		Checks: []filingcontract.Result{{RuleID: rule, Status: "manual"}},
+		Issues: []filingcontract.Issue{{ID: "same", RuleID: rule, Status: "pending", Message: "投运日期待核"}},
+		Coverage: &filingcontract.Coverage{Status: "partial",
+			RuleExecutions: []filingcontract.RuleExecution{{RuleID: rule, Status: "issue_found"}},
+			Conclusions: []filingcontract.AuditConclusion{
 				{ID: "subcheck:classification_date:core_classification_date:scope",
 					RuleIDs: []string{rule}, Conclusion: "defect", Title: "定级报告日期", Reason: "报告未载明定级日期",
-					Evidence: []filingaudit.Evidence{{Location: "第 22 段"}}},
+					Evidence: []filingcontract.Evidence{{Location: "第 22 段"}}},
 				{ID: "issue:same", RuleIDs: []string{rule}, Conclusion: "pending", Reason: "投运日期待核"},
 				{ID: "quality:word", Conclusion: "attention", Reason: "请核对术语"},
 			}}}

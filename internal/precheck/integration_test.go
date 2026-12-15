@@ -14,7 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"grade-business/internal/filingaudit"
+	"grade-business/internal/filingcontract"
 	"grade-business/internal/filingpolicy"
 	"grade-business/migrations"
 )
@@ -37,13 +37,13 @@ func TestResumeProgressKeepsMaterialScope(t *testing.T) {
 	if err != nil || claimed.run.job != job.ID {
 		t.Fatalf("领取测试批次失败：%v", err)
 	}
-	reviews := []filingaudit.MaterialReview{
+	reviews := []filingcontract.MaterialReview{
 		{AttachmentID: "combined", FileName: "合订件.docx", ScopeID: "filing_form", Status: "reviewed"},
 		{AttachmentID: "old", FileName: "分件.docx", Status: "reviewed"},
 	}
 	writeProgress := func() {
 		t.Helper()
-		err := service.advanceProgress(ctx, job.ID, claimed.run.claim, filingaudit.ReviewingMaterials,
+		err := service.advanceProgress(ctx, job.ID, claimed.run.claim, filingcontract.ReviewingMaterials,
 			reviews, len(reviews), claimed.run.lease, map[string]int64{})
 		if err != nil {
 			t.Fatal(err)
@@ -175,7 +175,7 @@ func TestRecommendationReadsStoredAndArchivedIssues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	issues := []filingaudit.Issue{
+	issues := []filingcontract.Issue{
 		{ID: strings.Repeat("a", 64), RuleID: "protection_level", Kind: "defect",
 			Status: "confirmed", Message: "业务等级填错"},
 		{ID: strings.Repeat("b", 64), RuleID: "protection_level", Kind: "cross_defect",
@@ -183,12 +183,12 @@ func TestRecommendationReadsStoredAndArchivedIssues(t *testing.T) {
 		{ID: strings.Repeat("c", 64), RuleID: "classification_date", Kind: "pending",
 			Status: "pending", Message: "核对定级报告原件日期"},
 	}
-	coverage := &filingaudit.Coverage{Status: "complete", Subchecks: []filingaudit.AuditSubcheck{
+	coverage := &filingcontract.Coverage{Status: "complete", Subchecks: []filingcontract.AuditSubcheck{
 		{RuleID: "classification_date", Key: "filing_form_dates", Title: "备案表定级时间与填表日期",
-			Status: "checked", Evidence: []filingaudit.Evidence{{
+			Status: "checked", Evidence: []filingcontract.Evidence{{
 				AttachmentID: "00000000-0000-4000-8000-000000000005", FileName: "合订件.docx", ScopeID: "filing_form",
 				Location: "第 11 段", Quote: "2026年10月22日",
-				WordAnchor: filingaudit.WordEvidenceAnchor{Paragraph: 11, Table: 3, Row: 4, Column: 2},
+				WordAnchor: filingcontract.WordEvidenceAnchor{Paragraph: 11, Table: 3, Row: 4, Column: 2},
 			}}},
 	}}
 	_, err = pool.Exec(t.Context(), `UPDATE filing_prechecks
@@ -247,11 +247,11 @@ func TestRecommendationDistinguishesLegacyAndEmptyIssueSnapshots(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	checks := []filingaudit.Result{{RuleID: "assets", Status: "manual", Message: "资产边界需看图核验"}}
+	checks := []filingcontract.Result{{RuleID: "assets", Status: "manual", Message: "资产边界需看图核验"}}
 	fixtures := []struct {
 		snapshot any
 		legacy   bool
-	}{{nil, true}, {[]filingaudit.Issue{}, false}}
+	}{{nil, true}, {[]filingcontract.Issue{}, false}}
 	for _, fixture := range fixtures {
 		if _, err := pool.Exec(t.Context(), `UPDATE filing_prechecks
 			SET status='succeeded', audit_issues=$1, check_results=$2 WHERE id=$3`, fixture.snapshot, checks, job.ID); err != nil {

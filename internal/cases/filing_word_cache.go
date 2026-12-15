@@ -2,8 +2,6 @@ package cases
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"io"
 	"os"
@@ -97,15 +95,7 @@ func filingWordDigest(source io.ReaderAt, size int64) (string, error) {
 	if size <= 0 || size > maxDocumentSize {
 		return "", wordtext.ErrInvalid
 	}
-	hash := sha256.New()
-	read, err := io.Copy(hash, io.NewSectionReader(source, 0, size))
-	if err != nil {
-		return "", err
-	}
-	if read != size {
-		return "", io.ErrUnexpectedEOF
-	}
-	return hex.EncodeToString(hash.Sum(nil)), nil
+	return attachmentDigest(source, size)
 }
 
 // lockFilingWordArtifact 用途 将同一摘要的转换在进程及容器重启之间串行化。

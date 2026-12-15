@@ -2,16 +2,20 @@ package cases
 
 import (
 	"context"
+	"strconv"
 	"strings"
 
-	"grade-business/internal/filingaudit"
+	"grade-business/internal/filingcontract"
 	"grade-business/internal/filingpolicy"
+	"grade-business/internal/wordtext"
 )
 
 // issueReviewWordLines 用途 从同一备案的原附件按需恢复历史批次 Word 段落。
-// 参数 ctx、id、doc 分别为审阅会话、备案标识和从批次快照确认的原件。
+// 参数 ctx、id、doc、issues 为审阅会话、备案标识、批次原件及同批已留存的定位。
 // 返回值 匹配当前快照的原段，文件或归属不可核实时为空。
-func (s *Service) issueReviewWordLines(ctx context.Context, id string, doc filingaudit.Document) []filingaudit.Line {
+func (s *Service) issueReviewWordLines(ctx context.Context, id string, doc filingcontract.Document,
+	issues []filingcontract.Issue,
+) []filingcontract.Line {
 	item, err := s.readAttachment(ctx, filing, id, doc.AttachmentID, "")
 	if err != nil {
 		return nil
@@ -30,31 +34,74 @@ func (s *Service) issueReviewWordLines(ctx context.Context, id string, doc filin
 	if err != nil {
 		return nil
 	}
-	doc.Lines, err = filingaudit.Parse(ctx, input.name, input, input.size, nil)
+	source, size, cleanup, _, err := openFilingWord(s.filingWordContext(ctx), input.name, input, input.size, false)
 	if err != nil {
 		return nil
 	}
-	if item.Kind != filingpolicy.DirectDocumentKind {
-		return doc.Lines
+	defer cleanup()
+	paragraphs, _, _, structure, err := wordtext.DOCXWithTablesAndPictures(source, size)
+	if err != nil {
+		return nil
 	}
-	raw := doc
-	raw.Kind, raw.ScopeID = item.Kind, ""
-	for _, section := range routeDirectAuditDocument(raw, 2) {
-		if section.Kind == doc.Kind && section.ScopeID == doc.ScopeID {
-			return section.Lines
+	var positions map[int]bool
+	if item.Kind == filingpolicy.DirectDocumentKind {
+		positions = issueReviewPositions(doc, issues)
+	}
+	lines := make([]filingcontract.Line, 0, len(paragraphs))
+	for i, text := range paragraphs {
+		if positions != nil && !positions[i+1] {
+			continue
+		}
+		cell := structure[i].CellPosition
+		lines = append(lines, filingcontract.NavigationLine(text, filingcontract.WordEvidenceAnchor{
+			Paragraph: i + 1, TableIndex: cell.Table, RawRow: cell.Row, RawCol: cell.Column}))
+	}
+	return lines
+}
+
+// issueReviewPositions 用途 从本批已存的原件锚点限制合订件复核范围，避免跨段误定位。
+// 参数 doc 为已识别的合订件逻辑材料，issues 为同批审核意见。
+// 返回值 与文件和逻辑范围都一致的物理段号，无法确认时只保留文件入口。
+func issueReviewPositions(doc filingcontract.Document, issues []filingcontract.Issue) map[int]bool {
+	positions := make(map[int]bool)
+	accept := func(ref filingcontract.Evidence) {
+		if ref.AttachmentID != doc.AttachmentID || ref.FileName != doc.FileName || ref.ScopeID != doc.ScopeID {
+			return
+		}
+		paragraph := ref.WordAnchor.Paragraph
+		if paragraph == 0 && strings.HasPrefix(ref.Location, "第 ") && strings.HasSuffix(ref.Location, " 段") {
+			value, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(ref.Location, "第 "), " 段"))
+			if err != nil {
+				return
+			}
+			paragraph = value
+		}
+		if paragraph > 0 {
+			positions[paragraph] = true
 		}
 	}
-	return nil
+	for _, issue := range issues {
+		if issue.Source == "human" {
+			continue
+		}
+		for _, ref := range issue.Evidence {
+			accept(ref)
+		}
+		for _, ref := range issue.ReviewLocations {
+			accept(ref.Evidence)
+		}
+	}
+	return positions
 }
 
 // issueReviewDocuments 用途 恢复历史批次能够确认的文件级导航。
 // 参数 materials、reviews 分别为该批次保存的附件快照及逐件识别结果。
 // 返回值 属于同批次的已确认主材料，不携带未经核验的段落信息。
-func issueReviewDocuments(materials []filingpolicy.Material, reviews []filingaudit.MaterialReview) []filingaudit.Document {
-	var docs []filingaudit.Document
+func issueReviewDocuments(materials []filingpolicy.Material, reviews []filingcontract.MaterialReview) []filingcontract.Document {
+	var docs []filingcontract.Document
 	for _, item := range materials {
-		if item.Kind == directAuditForm || item.Kind == directAuditReport {
-			docs = append(docs, filingaudit.Document{AttachmentID: item.ID, FileName: item.FileName, Kind: item.Kind})
+		if item.Kind == materialKindForm || item.Kind == materialKindReport {
+			docs = append(docs, filingcontract.Document{AttachmentID: item.ID, FileName: item.FileName, Kind: item.Kind})
 			continue
 		}
 		for _, review := range reviews {
@@ -63,12 +110,12 @@ func issueReviewDocuments(materials []filingpolicy.Material, reviews []filingaud
 			}
 			kind := review.ScopeID
 			if item.Kind == "filing_package" && strings.HasPrefix(review.FileName, item.FileName+" / ") {
-				kind = auditMaterialKind("", review.FileName)
+				kind = materialTitleKind(review.FileName)
 			} else if review.FileName != item.FileName {
 				continue
 			}
-			if kind == directAuditForm || kind == directAuditReport {
-				docs = append(docs, filingaudit.Document{AttachmentID: item.ID, FileName: review.FileName,
+			if kind == materialKindForm || kind == materialKindReport {
+				docs = append(docs, filingcontract.Document{AttachmentID: item.ID, FileName: review.FileName,
 					Kind: kind, ScopeID: review.ScopeID})
 			}
 		}

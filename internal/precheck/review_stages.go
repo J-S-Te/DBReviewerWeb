@@ -6,7 +6,7 @@ import (
 	"slices"
 	"strings"
 
-	"grade-business/internal/filingaudit"
+	"grade-business/internal/filingcontract"
 )
 
 // ReviewStage 是同一备案预审批次的固定流程节点。
@@ -22,9 +22,9 @@ type ReviewStage struct {
 
 var fixedReviewStages = [...]ReviewStage{
 	{Stage: "queued", Label: "首次排队"}, {Stage: "materials", Label: "读取材料"},
-	{Stage: filingaudit.ReviewingMaterials, Label: "独立审核"},
-	{Stage: filingaudit.ObservingImages, Label: "图像核验"},
-	{Stage: filingaudit.SummarizingReview, Label: "汇总终审"},
+	{Stage: filingcontract.ReviewingMaterials, Label: "独立审核"},
+	{Stage: filingcontract.ObservingImages, Label: "图像核验"},
+	{Stage: filingcontract.SummarizingReview, Label: "汇总终审"},
 }
 
 // reviewStages 用途 将实际任务状态和视觉核验计量投影到恒定的五段流程。
@@ -35,8 +35,8 @@ func reviewStages(job Job, vision bool, images, imageDuration int64, diagnostics
 	terminal := job.Status == "succeeded" || job.Status == "failed" || job.Status == "cancelled"
 	active := job.Stage
 	switch active {
-	case "local_rules", "fallback", filingaudit.ComparingMaterials:
-		active = filingaudit.SummarizingReview
+	case "local_rules", "fallback", filingcontract.ComparingMaterials:
+		active = filingcontract.SummarizingReview
 	case "":
 		if job.Status == "queued" {
 			active = "queued"
@@ -49,7 +49,7 @@ func reviewStages(job Job, vision bool, images, imageDuration int64, diagnostics
 		switch {
 		case active == node.Stage && !terminal:
 			node.Status = "current"
-		case node.Stage == filingaudit.ObservingImages:
+		case node.Stage == filingcontract.ObservingImages:
 			switch {
 			case images > 0:
 				node.Status, node.ImageCount = "completed", images
@@ -72,7 +72,7 @@ func reviewStages(job Job, vision bool, images, imageDuration int64, diagnostics
 			}
 		case reached:
 			node.Status, node.DurationMS = "completed", &duration
-		case terminal && job.Status == "succeeded" && node.Stage == filingaudit.SummarizingReview:
+		case terminal && job.Status == "succeeded" && node.Stage == filingcontract.SummarizingReview:
 			node.Status = "completed"
 		case terminal:
 			node.Status, node.DurationMS = "skipped", new(int64(0))
@@ -84,7 +84,7 @@ func reviewStages(job Job, vision bool, images, imageDuration int64, diagnostics
 // visionStageDiagnostic 用途 从独立的运行状态选取图像核验跳过原因。
 // 参数 coverage 为批次覆盖记录，configuredReason 为当前部署的技术配置诊断。
 // 返回值 优先使用当次批次已记下的原因，旧批次回退至部署诊断。
-func visionStageDiagnostic(coverage *filingaudit.Coverage, configuredReason string) string {
+func visionStageDiagnostic(coverage *filingcontract.Coverage, configuredReason string) string {
 	if coverage != nil && strings.TrimSpace(coverage.VisionSkipReason) != "" {
 		return coverage.VisionSkipReason
 	}
@@ -96,7 +96,12 @@ func visionStageDiagnostic(coverage *filingaudit.Coverage, configuredReason stri
 // 返回值 读取模型图像计量的数据库错误。
 func (s *Service) setReviewStages(ctx context.Context, job *Job) error {
 	var images, failed, duration int64
-	vision, ok := s.assessor.(interface{ FilingVisionEnabled() bool })
+	enabled := false
+	if s.reviewer != nil {
+		if p := s.reviewer.current.Load(); p != nil {
+			enabled = p.ImagesEnabled
+		}
+	}
 	if job.Status == "succeeded" || job.Status == "failed" {
 		// 同一图像重试时输出预算会改变请求摘要，使用稳定的图像范围归并。
 		err := s.pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE ok),
@@ -113,12 +118,9 @@ func (s *Service) setReviewStages(ctx context.Context, job *Job) error {
 		}
 	}
 	configuredReason := ""
-	if reporter, ok := s.assessor.(interface{ VisionDiagnostic() string }); ok {
-		configuredReason = reporter.VisionDiagnostic()
-	}
 	diagnostic := visionStageDiagnostic(job.Coverage, configuredReason)
 	if job.Coverage != nil {
-		var seals []filingaudit.Evidence
+		var seals []filingcontract.Evidence
 		for _, item := range job.Coverage.Subchecks {
 			if item.RuleID != "seals" || item.Status != "checked" {
 				continue
@@ -131,11 +133,11 @@ func (s *Service) setReviewStages(ctx context.Context, job *Job) error {
 		}
 		images += int64(len(seals))
 	}
-	job.ReviewStages = reviewStages(*job, ok && vision.FilingVisionEnabled(), images, duration, diagnostic)
+	job.ReviewStages = reviewStages(*job, enabled, images, duration, diagnostic)
 	if failed > 0 {
 		for i := range job.ReviewStages {
 			node := &job.ReviewStages[i]
-			if node.Stage == filingaudit.ObservingImages {
+			if node.Stage == filingcontract.ObservingImages {
 				node.Status = "completed"
 				node.FailedImageCount = failed
 				node.DurationMS = new(max(duration, job.StageDurationsMS[node.Stage]))
