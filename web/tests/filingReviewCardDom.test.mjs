@@ -50,14 +50,17 @@ function hostFind(node, matches) {
 
 /**
  * 用途 加载项目 Vue 组件及模板，直接使用发布时的 SFC 编译。
- * 参数 无。
+ * 参数 internals 指定是否在测试中恢复已收起的导出入口。
  * 返回值 可挂载的审阅工作台组件。
  */
-async function workbench() {
+async function workbench(internals) {
   const entry = fileURLToPath(new URL('../src/components/FilingMaterialReview.vue', import.meta.url))
   const web = fileURLToPath(new URL('../', import.meta.url))
   const buildResult = await build({
     root: web, configFile: false, plugins: [vue()], logLevel: 'silent',
+    resolve: internals ? { alias: {
+      '../lib/filingReviewVisibility': fileURLToPath(new URL('./fixtures/filingReviewVisibility.mjs', import.meta.url)),
+    } } : {},
     build: {
       write: false, lib: { entry, formats: ['es'] },
       rollupOptions: {
@@ -71,8 +74,16 @@ async function workbench() {
   return (await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'))).default
 }
 
-test('备案审查工作台保留历史批次展示，并按原图、引文和人审操作呈现紧凑结论', async context => {
-  const Review = await workbench()
+test('默认只允许下载结论清单，并导出当前范围的审核结果', context => verifyWorkbench(context, false))
+test('恢复导出时保留历史批次、图文核对、人审操作与溯源包保护', context => verifyWorkbench(context, true))
+
+/**
+ * 用途 用同一组审阅材料验证发布界面和恢复内部导出后的交互。
+ * 参数 context 为测试上下文，internals 指定是否恢复内部导出。
+ * 返回值 工作台交互断言完成的异步任务。
+ */
+async function verifyWorkbench(context, internals) {
+  const Review = await workbench(internals)
   const form = { id: 'form', fileName: '辅助原件.txt', kind: 'filing_document' }
   const receipt = { ruleId: 'responsible_person', key: 'core_person', status: 'checked', title: '已核对负责人' }
   const coverage = {
@@ -129,9 +140,10 @@ test('备案审查工作台保留历史批次展示，并按原图、引文和�
     }
     throw Error('Unexpected fetch ' + url)
   })
+  const downloads = []
   const globals = {
     window: { confirm: () => true, setTimeout() {}, addEventListener() {}, removeEventListener() {} },
-    document: { createElement: () => ({ click() {} }) },
+    document: { createElement: () => ({ click() { downloads.push(this.download) } }) },
     ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
     requestAnimationFrame: () => 1, cancelAnimationFrame() {},
   }
@@ -203,6 +215,21 @@ test('备案审查工作台保留历史批次展示，并按原图、引文和�
   const [adapter] = hostFind(inventory, node => node.tag === 'tr' && node.textContent.includes('协议转换器'))
   assert.match(gateway.textContent, /原图 访问网关.*R02 安全区部署访问网关/u)
   assert.match(adapter.textContent, /原图 协议转换器.*暂无对应引文/u)
+  if (!internals) {
+    const actions = hostFind(root, node => node.tag === 'button' && node.textContent.includes('下载'))
+    assert.deepEqual(actions.map(item => item.textContent.trim()), ['下载结论清单'])
+    assert.ok(!actions[0].props.disabled)
+    actions[0].props.onClick()
+    assert.equal(downloads.length, 1)
+    assert.match(downloads[0], /全部审核项-审核结论[.]csv$/u)
+    const result = await csv
+    assert.match(result, /审核项.*结论.*原因.*原件出处/u)
+    assert.match(result, /合成备案.*全部审核项.*已通过项/u)
+    assert.match(result, /表一 01 单位名录待核/u)
+    assert.deepEqual(traceRequests, [])
+    return
+  }
+
   const [download] = hostFind(root, node => node.tag === 'button' && node.props.title === '下载当前范围的批注和已保存的意见')
   assert.ok(download)
   download.props.onClick()
@@ -535,4 +562,4 @@ test('备案审查工作台保留历史批次展示，并按原图、引文和�
     assert.ok(traceRequests.every(path => path.endsWith('/prechecks/another-batch/stage-detail')))
   })
 
-})
+}

@@ -46,7 +46,7 @@ function hostFind(node, matches) {
 }
 
 /**
- * 用途 加载项目 Vue 组件及模板，直接使用发布时的 SFC 编译。
+ * 用途 恢复批注导出入口，验证不适用规则和人工意见的 CSV 兼容性。
  * 参数 无。
  * 返回值 可挂载的审阅工作台组件。
  */
@@ -55,6 +55,9 @@ async function workbench() {
   const web = fileURLToPath(new URL('../', import.meta.url))
   const buildResult = await build({
     root: web, configFile: false, plugins: [vue()], logLevel: 'silent',
+    resolve: { alias: {
+      '../lib/filingReviewVisibility': fileURLToPath(new URL('./fixtures/filingReviewVisibility.mjs', import.meta.url)),
+    } },
     build: {
       write: false, lib: { entry, formats: ['es'] },
       rollupOptions: {
