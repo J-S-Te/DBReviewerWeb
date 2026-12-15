@@ -29,7 +29,6 @@ type semanticReply struct {
 	Checks        map[string]semanticModelItem `json:"checks"`
 	PassedCodes   []string                     `json:"passed_codes"`
 	SubsystemRows [][]string                   `json:"subsystem_rows"`
-	rootRecovered bool                         // 仅标记本地补齐根对象，模型不能自行声明恢复成功。
 }
 
 // readSemanticReply 用途 独立解码各协议中的每个检查点，区分 JSON 语法错误和回执缺失。
@@ -95,7 +94,6 @@ func readSemanticBundleReply(raw []byte, job semanticJob) (semanticReply, bool) 
 	if !valid {
 		return semanticReply{}, false
 	}
-	reply.rootRecovered = true
 	if job.bundle == bundleC && reply.SubsystemRows != nil {
 		return reply, true
 	}
@@ -313,7 +311,12 @@ func readSemanticFact(raw json.RawMessage, spec checkpointRegistration, job sema
 	}
 	ref := src.Ref
 	ref.Quote = evidenceQuote(quote)
-	// 月份也必须匹配真实字段角色，建设月不能替代投运或定级日期。
+	// 月精度日期是有效的“填写不完整”事实，先保留给跨表裁决器输出明确说明，
+	// 不能因 typedEvidenceValue 无法归一成完整日期而退化为“未返回字段对应关系”。
+	if semanticDateCheckpoint(spec.CheckpointID) && dateValue(fact.Value) == "" &&
+		semanticMonthOnlyDate.MatchString(fact.Value) {
+		return value{fact.Value, ref}, true
+	}
 	if !semanticFactRole(spec.CheckpointID, fact.Value, ref, src, job.compact) {
 		return value{}, false
 	}
@@ -332,7 +335,7 @@ func semanticFactSection(spec checkpointRegistration, src preparedSource, source
 		return meta.DocType == form && (meta.SectionCode == "F04" || meta.SectionCode == "F05") ||
 			meta.DocType == report && meta.SectionCode == "R02"
 	}
-	if spec.CheckpointID == reportDataResponsibilityField {
+	if compact && spec.CheckpointID == "report_data_responsibility" {
 		return semanticCrossSectionSource(spec, src)
 	}
 	return meta.SectionCode != "COVER" && !isTopologyOCRHint(src.Ref) &&
@@ -373,24 +376,14 @@ func semanticFactRole(field, raw string, ref Evidence, src preparedSource, useSi
 			key, normalize = "object", objectNumberValue
 		}
 		candidates = reportedLevelFields(doc)[key]
-	case reportDataResponsibilityField:
-		// 单位承担保护责任是背景事实，不能用它代替所问的执行部门及职责。
-		unit, _ := uniqueSemanticCoreValue(doc, unitComparisonReadings(doc), unitComparisonNameKey)
-		return (unit == "" || unitComparisonNameKey(raw) != unit) && reportDataRoleQuoted(raw, ref.Quote)
+	case "report_data_responsibility":
+		return reportDataRoleQuoted(raw, ref.Quote)
 	case "report_data_storage_location":
-		// R02 需要联读部署与数据库两处原文，由 mergedReportStorage 统一核验。
-		if src.Prompt.Metadata.SectionCode != "R04" || !reportStoragePlace.MatchString(raw) {
-			return false
+		if src.Prompt.Metadata.SectionCode == "R02" {
+			return containsOne(raw, []string{"平台", "云", "机房", "中心", "园区", "机柜", "服务器区"})
 		}
-		if clause := reportStorageClause(src.Prompt.Text); clause != "" {
-			return specificStorageClause(clause) && strings.Contains(ref.Quote, clause) &&
-				strings.Contains(comparable(clause), comparable(raw))
-		}
-		// 独立小节可只填地点，不能从部署、处理或备份语句中截取一个平台名。
-		return src.Prompt.Metadata.SubsectionCode == "R04-03" &&
-			comparable(src.Prompt.Text) == comparable(raw) && carriedReportStoragePlace(raw) != "" &&
-			!nonPrimaryStorage.MatchString(raw) &&
-			!containsOne(raw, []string{"部署", "处理", "计划", "备份", "预计", "拟将", "示例", "待核"})
+		return reportStoragePlace.MatchString(raw) &&
+			(reportStorageClause(src.Prompt.Text) != "" || src.Prompt.Metadata.SubsectionCode == "R04-03")
 	case "report_business_data_volume":
 		return src.Prompt.Metadata.SectionCode == "R06" ||
 			reportDataVolumeClause(ref.Quote) != "" && semanticScaleQuantity.MatchString(raw)
@@ -402,14 +395,6 @@ func semanticFactRole(field, raw string, ref Evidence, src preparedSource, useSi
 	}
 	normalized := normalize(raw)
 	return normalized != "" && slices.ContainsFunc(candidates, func(candidate value) bool {
-		if semanticDateCheckpoint(field) {
-			// 一个段落可含多个日期，要求引文与相应角色的原句重叠。
-			a, b := comparable(candidate.source.Quote), comparable(ref.Quote)
-			if candidate.source.Location != ref.Location || a == "" || b == "" ||
-				!strings.Contains(a, b) && !strings.Contains(b, a) {
-				return false
-			}
-		}
 		return candidate.source.materialKey() == ref.materialKey() &&
 			(candidate.source.Location == ref.Location || strings.Contains(comparable(ref.Quote), comparable(candidate.text))) &&
 			normalize(candidate.text) == normalized
@@ -427,19 +412,13 @@ func reportDataRoleQuoted(name, quote string) bool {
 	for _, clause := range strings.FieldsFunc(quote, func(r rune) bool {
 		return strings.ContainsRune("，,；;。\n", r)
 	}) {
-		if strings.Contains(comparable(clause), name) && hasDataDuty(clause) {
+		if strings.Contains(comparable(clause), name) &&
+			containsOne(clause, []string{"数据安全", "数据管理", "数据保护", "数据处理"}) &&
+			containsOne(clause, []string{"负责", "职责", "承担", "责任部门", "主管"}) {
 			return true
 		}
 	}
 	return false
-}
-
-// hasDataDuty 用途 识别需要核对主体的数据管理职责陈述，避免将未核对的分工当作报告未提及。
-// 参数 clause 是原文中的完整分句。
-// 返回值 同时出现数据职责领域和责任关系时为真。
-func hasDataDuty(clause string) bool {
-	return containsOne(clause, []string{"数据安全", "数据管理", "数据保护", "数据处理"}) &&
-		containsOne(clause, []string{"负责", "职责", "承担", "责任部门", "主管"})
 }
 
 // semanticFactReceipt 用途 对模型事实逐条取证，证据不足时保留待核且不构造单边冲突。
@@ -450,8 +429,11 @@ func semanticFactReceipt(spec checkpointRegistration, raw []json.RawMessage, job
 ) (semanticReceipt, []value) {
 	result := Result{RuleID: spec.RuleID, Status: "manual", CheckKeys: []string{spec.CheckpointID},
 		Message: "请核对原件中本项的实填内容；目前无法确认引用位置或字段对应关系。"}
-	if job.compact || spec.CheckpointID == "report_commission_date" {
+	if job.compact {
 		result.Message = compactReviewMessage(spec.CheckpointID, result.Message)
+	}
+	if len(raw) == 0 {
+		return semanticReceipt{spec, result, true}, nil
 	}
 	var facts []value
 	for _, part := range raw {
@@ -463,46 +445,9 @@ func semanticFactReceipt(spec checkpointRegistration, raw []json.RawMessage, job
 		result.Evidence = append(result.Evidence, fact.source)
 	}
 	if len(facts) == 0 {
-		if spec.CheckpointID == reportDataResponsibilityField {
-			if proof := reportDataUnitProof(job); proof.source.AttachmentID != "" {
-				result.Evidence = []Evidence{proof.source}
-				if refs := filingDutyEvidence(job, proof); len(refs) != 0 {
-					result.Status = "pass"
-					result.Message = supplementalDataDutyMessage
-					result.Evidence = append(result.Evidence, refs...)
-					return semanticReceipt{spec, result, false}, nil
-				}
-				result.Message = "报告已明确「" + proof.text +
-					"」承担本对象的数据安全责任。请核实具体负责数据安全管理的部门及分工。"
-				return semanticReceipt{spec, result, false}, nil
-			}
-		}
-		if len(raw) == 0 {
-			return semanticReceipt{spec, result, true}, nil
-		}
 		if ref := fallbackFieldEvidence(spec.CheckpointID, job.docs); ref.AttachmentID != "" {
 			result.Evidence = []Evidence{ref}
-			result.Message = "返回值与原件字段未能核对，请检查" + ref.Location + "的实填内容。"
-			if spec.CheckpointID == "report_system_name" {
-				result.Message = "请核对报告 R02 是否写明 R14 结论表中的定级对象名称。"
-				for _, entry := range raw {
-					var fact semanticFact
-					if json.Unmarshal(entry, &fact) != nil {
-						continue
-					}
-					source, quote, ok := semanticJobCitation(job, spec.RuleID,
-						aiCitation{SourceID: fact.SourceID, Quote: fact.Quote}, index)
-					if ok && source.Prompt.Metadata != nil && source.Prompt.Metadata.SectionCode == "COVER" &&
-						source.Ref.materialKey() == ref.materialKey() && dateObjectName(quote) != "" &&
-						dateObjectName(quote) == dateObjectName(ref.Quote) {
-						result.Message = "报告封面与 R14 名称一致，请核实 R02 是否写明定级对象全称。"
-						cover := source.Ref
-						cover.Quote = quote
-						result.Evidence = append(result.Evidence, cover)
-						break
-					}
-				}
-			}
+			result.Message = "已定位原件候选位置，但模型未返回可核验的字段对应关系，请核对：" + ref.Location
 		}
 		return semanticReceipt{spec, result, false}, nil
 	}
@@ -685,19 +630,15 @@ func semanticJudgment(spec checkpointRegistration, item aiItem, job semanticJob,
 	}
 	causalPass := job.compact && item.Status == "pass" && checkpointEvidenceKinds[spec.CheckpointID] == "causal"
 	if causalPass {
+		if item.Causal == nil && len(item.Evidence) > 0 {
+			if evidence := recoverLocalCausalReceipt(spec, job, item.Evidence, index); len(evidence) != 0 {
+				return Result{RuleID: spec.RuleID, CheckKeys: []string{spec.CheckpointID},
+					Status: "pass", Message: "已核对报告原文所载侵害客体、程度和具体后果", Evidence: evidence}
+			}
+		}
 		roles, valid := causalEvidenceFor(spec, job, item, index)
 		if !valid {
-			citations := item.Evidence
-			if item.Causal != nil {
-				citations = []aiCitation{item.Causal.Subject, item.Causal.Degree, item.Causal.Consequence}
-			}
-			if len(citations) > 0 {
-				if evidence := recoverLocalCausalReceipt(spec, job, citations, index); len(evidence) != 0 {
-					return Result{RuleID: spec.RuleID, CheckKeys: []string{spec.CheckpointID},
-						Status: "pass", Message: "已核对报告原文所载侵害客体、程度和具体后果", Evidence: evidence}
-				}
-			}
-			return causalManualMatrixEvidence(spec, job, manual)
+			return manual
 		}
 		item.Evidence = roles
 	}
@@ -708,17 +649,6 @@ func semanticJudgment(spec checkpointRegistration, item aiItem, job semanticJob,
 		!completeBusinessSummaryCitations(item.Evidence, index) {
 		return manual
 	}
-	if job.compact && spec.CheckpointID == filingReportDataPair && item.Status == "pass" {
-		hasR04 := slices.ContainsFunc(item.Evidence, func(citation aiCitation) bool {
-			src := index[citation.SourceID]
-			meta := src.Prompt.Metadata
-			return meta != nil && meta.DocType == report && meta.SectionCode == "R04" &&
-				semanticReportHeading(src.Prompt.Text) == ""
-		})
-		if !hasR04 {
-			return manual
-		}
-	}
 	if !causalPass && item.Status != "manual" && spec.ReportCheck != "" {
 		citations := slices.Clone(item.Evidence)
 		for _, finding := range item.Findings {
@@ -726,9 +656,6 @@ func semanticJudgment(spec checkpointRegistration, item aiItem, job semanticJob,
 		}
 		if !slices.ContainsFunc(citations, func(citation aiCitation) bool {
 			source := index[citation.SourceID]
-			if job.compact && item.Status == "pass" && reportAssetTextCheck(spec) {
-				return reportAssetBody(spec, source, job.sources, citation.Quote)
-			}
 			if job.compact && item.Status == "pass" && semanticLinkedProofRequired(spec.CheckpointID) {
 				return semanticCrossSectionSource(spec, source)
 			}
@@ -802,26 +729,6 @@ func semanticJudgmentNeedsReview(item aiItem, compact bool) bool {
 	})
 }
 
-var semanticManualLabel = regexp.MustCompile(`^\p{Han}+$`)
-
-// semanticManualFindingMatches 用途 核对待核说明的检查点归属，隔离模型附带的展示标签。
-// 参数 spec 为计划检查点，finding 为待核说明，compactManual 表示紧凑回包显式声明待核。
-// 返回值 编号与章节相符时为真，中文标签仅可随明确指向本项的待核说明出现。
-func semanticManualFindingMatches(spec checkpointRegistration, finding aiFinding, compactManual bool) bool {
-	if finding.CheckKey != "" && finding.CheckKey != spec.CheckpointID {
-		return false
-	}
-	section, _, _ := strings.Cut(spec.ReportCheck, "-")
-	if finding.Code != "" && finding.Code != section && finding.Code != spec.ReportCheck {
-		return false
-	}
-	if finding.Field == "" || finding.Field == spec.CheckpointID {
-		return true
-	}
-	return compactManual && finding.Kind == "pending" && finding.CheckKey == spec.CheckpointID &&
-		semanticManualLabel.MatchString(strings.TrimSpace(finding.Field))
-}
-
 // semanticManualJudgment 用途 将有真实原件支持的模型提示登记为当前检查点待核。
 // 参数 result、spec、item、job、index 分别为待核结果、检查点、回执、语义包与已发送出处。
 // 返回值 带来源的待核提示；缺少可核引文时使用本地提示。
@@ -831,13 +738,9 @@ func semanticManualJudgment(result Result, spec checkpointRegistration, item aiI
 	if item.RuleID != spec.RuleID || item.CheckKey != spec.CheckpointID {
 		return result
 	}
-	// 投运日期的角色和原文只能由事实校验确认，不能让自由说明重新绑定其他日期。
-	if spec.CheckpointID == "report_commission_date" {
-		return result
-	}
-	compactManual := job.compact && item.Status == "manual"
 	for _, finding := range item.Findings[:min(64, len(item.Findings))] {
-		if !semanticManualFindingMatches(spec, finding, compactManual) {
+		if finding.Field != "" && finding.Field != spec.CheckpointID ||
+			finding.CheckKey != "" && finding.CheckKey != spec.CheckpointID {
 			continue
 		}
 		citations := finding.Evidence

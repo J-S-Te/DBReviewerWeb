@@ -9,7 +9,7 @@ import (
 
 const reportSupervisorCheckpoint = "report_direct_supervisor"
 
-const filingResponsibilityContactRule = "核对同一定级对象：定级报告「安全责任」（R05）中明确的负责人或直接主管人员姓名，" +
+const filingResponsibilityContactRule = "核对同一定级对象：定级报告「安全责任」（R05）中直接负责的主管人员姓名，" +
 	"应与备案表表一第 06 栏单位负责人、第 08 栏网络安全责任部门联系人、第 10 栏数据安全管理部门联系人的姓名之一相同。" +
 	"忽略排版空白，与三栏已填姓名均明确不同时判缺陷；报告姓名或备案表某栏已填姓名无法读取、对象归属无法确认时待核实。" +
 	"该比对只看姓名，职务、部门、身份证号码及专家签字均不作为替代。"
@@ -22,8 +22,6 @@ var filingDataContactHeading = regexp.MustCompile(
 var contactNameHeading = regexp.MustCompile(`^姓[\s　]*名(?:[：:\s　]+|$)`)
 var contactFollowingField = regexp.MustCompile(`职务[／/]职称|办公电话|电子邮件|移动电话|数据安全管理部门`)
 var reportSupervisorHeading = regexp.MustCompile(`^直接负责的?主管人员(?:姓名)?\s*(?:[：:]|为|是|\s+|$)\s*`)
-
-var reportResponsibilityHeading = regexp.MustCompile(`^(?:网络安全|安全|直接负责的?)?(?:负责人|主管人员?)(?:姓名)?\s*(?:[：:]|为|是|$)\s*`)
 
 const supervisorAppointment = `\s*([^，,。；;（）()：:]{1,80}?)\s*` +
 	`(?:[（(]\s*身份证(?:号码|号)?[^）)]{0,80}[）)]\s*)?(?:为|是|担任)\s*直接负责的?主管人员`
@@ -409,7 +407,6 @@ func responsibilityContacts(doc Document) []value {
 // 参数 doc 为备案表原件及按顺序读取的段落或表格行。
 // 返回值 与 reportSupervisorCandidates 同序的栏目读数，原件中未出现的栏目单独标记。
 func filingPersonnelReadings(doc Document) []personnelReading {
-	doc.Lines = personnelFormLines(doc.Lines)
 	readings := make([]personnelReading, len(reportSupervisorCandidates))
 	for i, candidate := range reportSupervisorCandidates {
 		readings[i].candidate = candidate
@@ -417,35 +414,6 @@ func filingPersonnelReadings(doc Document) []personnelReading {
 		readings[i].absent = len(readings[i].values) == 0 && !readings[i].blank && !personnelColumnMentioned(doc, candidate.keyword)
 	}
 	return readings
-}
-
-// personnelFormLines 用途 有题签或表格归属时只允许表一提供姓名，旧版无题签文本沿用专用栏名识别。
-// 参数 lines 为当前对象备案表的原始段落。
-// 返回值 保留物理定位的表一段落，明确属于其他表的段落不参与核对。
-func personnelFormLines(lines []Line) []Line {
-	captions := filingCaptionNumbers(lines)
-	// 旧 DOC 可能只保留后续表的题签，仍要读取第一个后续题签之前的专用姓名栏。
-	hasTableOne := false
-	for i, line := range lines {
-		if captions[i] == 1 || line.FormRow != nil && line.FormRow.Table == 1 {
-			hasTableOne = true
-			break
-		}
-	}
-	selected := make([]Line, len(lines))
-	table := 0
-	for i, line := range lines {
-		if n := captions[i]; n > 0 {
-			table = n
-		}
-		if line.FormRow != nil && line.FormRow.Table > 0 {
-			table = line.FormRow.Table
-		}
-		if table == 1 || table == 0 && !hasTableOne {
-			selected[i] = line
-		}
-	}
-	return selected
 }
 
 // personnelColumnMentioned 用途 判断备案表是否出现过某个候选栏目及其上级部门。
@@ -532,84 +500,62 @@ func filingContactNameAt(lines []Line, index int, inline string) (string, int, b
 // 参数 doc 为定级报告原件及按顺序读取的段落或表格行。
 // 返回值 能明确对应该角色的实填姓名及定位。
 func reportSupervisorNames(doc Document) []value {
-	lines, scoped := supervisorSectionLines(doc)
+	lines := actualProtectionLines(doc.Lines)
+	sectionFound := slices.ContainsFunc(lines, func(line Line) bool {
+		return isSafetyResponsibilitySection(fieldText(line.Text))
+	})
+	inSection := !sectionFound
 	var supervisors []value
-	for index := range lines {
-		if name, side, quote := reportSupervisorNameAt(lines, index, scoped); responsibilityNameKey(name) != "" {
+	for index, line := range lines {
+		text := fieldText(line.Text)
+		switch {
+		case isSafetyResponsibilitySection(text):
+			inSection = true
+			continue
+		case sectionFound && headingPrefix.MatchString(text) &&
+			!reportSupervisorHeading.MatchString(headingPrefix.ReplaceAllString(text, "")):
+			inSection = false
+		}
+		if !inSection && (doc.Lines[index].Structure == nil || !strings.Contains(doc.Lines[index].Structure.Section, "安全责任")) {
+			continue
+		}
+		if name, side, quote := reportSupervisorNameAt(lines, index); responsibilityNameKey(name) != "" {
 			supervisors = append(supervisors, contactValue(doc, lines[side], name, quote))
 		}
 	}
 	return supervisors
 }
 
-// supervisorSectionLines 用途 为字段与任命句共用同一安全责任范围，避免将其他章节负责人带入核对。
-// 参数 doc 为本对象报告，含原文及可选的结构化章节信息。
-// 返回值 保留原序号的范围内正文及是否已定位安全责任章。无章节的旧版仅接受明确的直接主管表述。
-func supervisorSectionLines(doc Document) ([]Line, bool) {
-	lines := actualProtectionLines(doc.Lines)
-	scoped := slices.ContainsFunc(lines, func(line Line) bool {
-		return isSafetyResponsibilitySection(fieldText(line.Text)) ||
-			line.Structure != nil && strings.Contains(line.Structure.Section, "安全责任")
-	})
-	if !scoped {
-		return lines, false
-	}
-	active := false
-	for i, line := range lines {
-		text := fieldText(line.Text)
-		if isSafetyResponsibilitySection(text) {
-			active = true
-			lines[i] = Line{}
-			continue
-		}
-		label := headingPrefix.ReplaceAllString(text, "")
-		if semanticReportHeading(text) != "" || headingPrefix.MatchString(text) &&
-			!reportSupervisorHeading.MatchString(label) && !reportResponsibilityHeading.MatchString(label) {
-			active = false
-		}
-		if !active && (line.Structure == nil || !strings.Contains(line.Structure.Section, "安全责任")) {
-			lines[i] = Line{}
-		}
-	}
-	return lines, true
-}
-
 // isSafetyResponsibilitySection 用途 识别定级报告的安全责任章节标题。
 // 参数 text 为原件中独占一行的标题候选。
 // 返回值 安全责任一节的真实标题返回真。
 func isSafetyResponsibilitySection(text string) bool {
-	return semanticReportHeading(text) == "R05"
+	text = headingPrefix.ReplaceAllString(text, "")
+	text = strings.TrimRight(text, " ：:")
+	return text == "安全责任" || text == "网络安全责任"
 }
 
 // reportSupervisorNameAt 用途 识别专用字段或明确任命语句内的主管人员姓名。
-// 参数 lines 为排除模板例句的报告正文，index 为候选行，scoped 表示是否明确位于安全责任章节。
+// 参数 lines 为排除模板例句的报告正文，index 为候选行。
 // 返回值 姓名、原件行号及包含责任角色的实际摘录。
-func reportSupervisorNameAt(lines []Line, index int, scoped bool) (string, int, string) {
+func reportSupervisorNameAt(lines []Line, index int) (string, int, string) {
 	text := headingPrefix.ReplaceAllString(fieldText(lines[index].Text), "")
-	// “负责人：某某为直接负责的主管人员”必须先按任命句提取，避免把谓语读入姓名。
-	if causalExampleText.MatchString(text) || supervisorAppointmentNegated(text) {
-		return "", index, ""
-	}
-	for _, pattern := range []*regexp.Regexp{reportSupervisorClause, reportSupervisorByClause} {
-		if match := pattern.FindStringSubmatch(text); match != nil {
-			return strings.TrimSpace(match[1]), index, match[0]
-		}
-	}
-	label := reportSupervisorHeading.FindString(text)
-	if label == "" && scoped {
-		label = reportResponsibilityHeading.FindString(text)
-	}
-	if label != "" {
+	if label := reportSupervisorHeading.FindString(text); label != "" {
 		name := strings.TrimSpace(text[len(label):])
 		if name == "" && index+1 < len(lines) {
 			index++
 			name = fieldText(lines[index].Text)
 			text += " " + name
 		}
-		if stop := strings.IndexAny(name, "（(，,。；;"); stop >= 0 {
+		if stop := strings.IndexAny(name, "（(，,"); stop >= 0 {
 			name = name[:stop]
 		}
 		return strings.TrimSpace(name), index, text
+	}
+	for _, pattern := range []*regexp.Regexp{reportSupervisorClause, reportSupervisorByClause} {
+		if match := pattern.FindStringSubmatch(text); match != nil && !supervisorAppointmentNegated(match[0]) {
+			return strings.TrimSpace(match[1]), index, match[0]
+		}
 	}
 	return "", index, ""
 }
@@ -646,10 +592,25 @@ func supervisorAppointmentNegated(clause string) bool {
 // 参数 doc 为定级报告，contacts 为备案表表一 06、08、10 的姓名，departments 为独立实填的部门。
 // 返回值 与候选完整姓名一致的任命原文及定位；部门或姓名无法确认时不用于缺陷判定。
 func reportSupervisorNamedByForm(doc Document, contacts []value, departments []string) []value {
-	lines, _ := supervisorSectionLines(doc)
+	lines := actualProtectionLines(doc.Lines)
+	sectionFound := slices.ContainsFunc(lines, func(line Line) bool {
+		return isSafetyResponsibilitySection(fieldText(line.Text))
+	})
+	inSection := !sectionFound
 	var supervisors []value
-	for _, line := range lines {
+	for index, line := range lines {
 		text := fieldText(line.Text)
+		switch {
+		case isSafetyResponsibilitySection(text):
+			inSection = true
+			continue
+		case sectionFound && headingPrefix.MatchString(text) &&
+			!reportSupervisorHeading.MatchString(headingPrefix.ReplaceAllString(text, "")):
+			inSection = false
+		}
+		if !inSection && (doc.Lines[index].Structure == nil || !strings.Contains(doc.Lines[index].Structure.Section, "安全责任")) {
+			continue
+		}
 		for _, match := range reportSupervisorNamedClause.FindAllStringSubmatch(text, -1) {
 			if supervisorAppointmentNegated(match[0]) {
 				continue
@@ -784,7 +745,7 @@ func responsibilityNameKey(text string) string {
 		return ""
 	}
 	switch key {
-	case "姓名", "联系人", "责任人", "主管人", "主管人员", "未填写", "未填", "未提供", "待确认", "待定", "不详", "无", "略", "xx":
+	case "姓名", "联系人", "责任人", "主管人员", "未填写", "未填", "未提供", "待确认", "待定", "不详", "无", "略", "xx":
 		return ""
 	case "技术总监", "安全总监", "项目经理", "管理员", "部门主管", "主任", "副主任":
 		return ""

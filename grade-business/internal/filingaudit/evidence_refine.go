@@ -47,35 +47,13 @@ type evidenceDisplayPosition struct {
 // 参数 refs 为当前问题或子项的引文。
 // 返回值 同一原始定位仅保留一条，不同单元格或图像区域可逐个打开。
 func DeduplicateAndSortEvidence(refs []Evidence) []Evidence {
-	return deduplicateEvidence(refs, false)
-}
-
-// deduplicateEvidence 用途 按物理出处去重，必要时保留同一处的独立事实引文。
-// 参数 refs 为原件证据，keepDistinctQuotes 表示同段不同引文是否独立保留。
-// 返回值 按原件阅读顺序排列的不同证据。
-func deduplicateEvidence(refs []Evidence, keepDistinctQuotes bool) []Evidence {
 	if len(refs) == 0 {
 		return nil
-	}
-	// 有直接引文时忽略同一位置的纯定位项，避免它与不同摘录并列。
-	quoted := make(map[evidenceDisplayPosition]bool)
-	if keepDistinctQuotes {
-		for _, ref := range refs {
-			if ref.HasDirectQuote() {
-				quoted[evidencePosition(ref)] = true
-			}
-		}
 	}
 	seen := make(map[evidenceDisplayPosition]int, len(refs))
 	unique := make([]Evidence, 0, len(refs))
 	for _, ref := range refs {
 		position := evidencePosition(ref)
-		if !ref.HasDirectQuote() && quoted[position] {
-			continue
-		}
-		if keepDistinctQuotes && ref.HasDirectQuote() {
-			position.quote = normalizedEvidenceText(ref.Quote)
-		}
 		i, found := seen[position]
 		if !found && (ref.Kind == "image_location" || ref.Kind == "image") {
 			i = slices.IndexFunc(unique, func(other Evidence) bool {
@@ -311,11 +289,10 @@ func (locator *evidenceLocator) rollAndFallback(ref Evidence) (Evidence, bool) {
 
 // DeduplicateConclusionEvidence 用途 在结论合并完成后只清理自身证据，不跨子项借用。
 // 参数 conclusions 为统一结论。
-// 返回值 结论及各自证据。同一位置的质量事实冲突保留两边原文。
+// 返回值 同一子项内严格去重的证据，不同子项和不同原件不受影响。
 func DeduplicateConclusionEvidence(conclusions []AuditConclusion) []AuditConclusion {
 	for i := range conclusions {
-		item := &conclusions[i]
-		item.Evidence = deduplicateEvidence(item.Evidence, item.qualityFactConflict || auditConclusionRule(*item) == "assets")
+		conclusions[i].Evidence = DeduplicateAndSortEvidence(conclusions[i].Evidence)
 	}
 	return conclusions
 }

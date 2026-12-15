@@ -24,7 +24,6 @@ type checkpointedAssessor interface {
 
 type aiExecution struct {
 	route                     reviewerRoute
-	previous                  *filingaudit.Coverage
 	service                   *Service
 	job, filing, claim        string
 	revision, policy          int64
@@ -243,10 +242,6 @@ func (run *aiExecution) saveProviderUsage(ctx context.Context, usage filingaudit
 	recordCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 	defer cancel()
 	started := time.Now()
-	var refundCalls int64
-	if budgetDelta < 0 && usage.UnsentCatalogFailure() {
-		refundCalls = 1
-	}
 	_, err := run.service.pool.Exec(recordCtx, `WITH recorded AS (
 		INSERT INTO filing_precheck_ai_usage
 		(filing_id,job_id,claim_token,stage,model,provider_request_id,outcome,usage_reported,cache_reported,
@@ -255,14 +250,14 @@ func (run *aiExecution) saveProviderUsage(ctx context.Context, usage filingaudit
 		 pruned_rules_count,saved_tokens_est)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,NULLIF($16,0),$17,$18,$19,COALESCE($20::jsonb,'{}'::jsonb),$22,$23,$24)
 		RETURNING job_id)
-		UPDATE filing_prechecks SET ai_budget_tokens=ai_budget_tokens+$21, ai_budget_calls=ai_budget_calls-$25
-		WHERE id=$2 AND ($21::bigint<>0 OR $25::bigint<>0) AND EXISTS (SELECT 1 FROM recorded)`,
+		UPDATE filing_prechecks SET ai_budget_tokens=ai_budget_tokens+$21
+		WHERE id=$2 AND $21::bigint<>0 AND EXISTS (SELECT 1 FROM recorded)`,
 		run.filing, run.job, run.claim, usage.Stage, usage.Model, usage.RequestID, usage.Outcome,
 		usage.Reported, usage.CacheReported, usage.PromptTokens, usage.CacheHitTokens,
 		usage.CacheMissTokens, usage.CompletionTokens, usage.ReasoningTokens,
 		usage.DurationMS, usage.HTTPStatus, usage.FinishReason, usage.Validation,
 		usage.ReasoningEffort, usage.Trace, budgetDelta, usage.Content,
-		usage.PrunedRulesCount, usage.SavedTokensEst, refundCalls)
+		usage.PrunedRulesCount, usage.SavedTokensEst)
 	run.noteModelStoreTime(modelUsageWrite, started)
 	if err != nil {
 		slog.Warn("备案预审模型用量暂时无法写入", "jobId", run.job,

@@ -7,13 +7,11 @@ import (
 
 const unitPostcodeField = "filing_unit_postcode"
 const unitLeadIdentityField = "filing_unit_lead_identity"
-
-// 仅用于识别旧版意见。现行人员比对只登记 responsibility_contact_name。
 const unitLeadResponsibilityField = "filing_unit_lead_responsibility"
 
 // planFilingUnitProfileSubchecks 用途 登记表一04邮编及06负责人姓名和职务的可确认实填。
 // 参数 doc 为带物理表结构的当批备案表。
-// 返回值 有真实值格的回执。人员比对由同对象的表一与 R05 双边核验完成。
+// 返回值 有真实值格的回执。邮编与地址的匹配及分管职责仍需独立依据。
 func planFilingUnitProfileSubchecks(doc Document) []AuditSubcheck {
 	tables := filingSubcheckTables(doc, 1)
 	if len(tables) != 1 || doc.AttachmentID == "" {

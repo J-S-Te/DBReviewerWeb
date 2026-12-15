@@ -218,7 +218,7 @@ func filingAuditWord(t *testing.T, lines ...string) []byte {
 	return content.Bytes()
 }
 
-// assertFilingContentPrecheck 用途 等待文档预审并检查规则、签章适用性和原件定位。
+// assertFilingContentPrecheck 用途 等待文档预审并检查当前规则和原件定位。
 // 参数 t、db、hit、county 为测试、隔离数据库、路由和会话，own、other、reviewer 为备案和审核人。
 // 返回值 无。
 func assertFilingContentPrecheck(t *testing.T, db *pgxpool.Pool, hit requestAccess,
@@ -245,8 +245,9 @@ func assertFilingContentPrecheck(t *testing.T, db *pgxpool.Pool, hit requestAcce
 		t.Fatal("预审未返回用章审核结果")
 	}
 	seal := job.Checks[index]
-	if seal.Status != "not_applicable" || len(seal.Evidence) != 1 || seal.Evidence[0].FileName != "定级报告.docx" {
-		t.Fatalf("Word 原件应跳过签章并保留材料归属：%+v", seal)
+	if seal.Status != "fail" || len(seal.Evidence) != 1 || seal.Evidence[0].FileName != "定级报告.docx" ||
+		seal.Evidence[0].Location != "第 1 段" || seal.Evidence[0].Quote != "盖章状态：未盖章" {
+		t.Fatalf("真实正文未形成对应的用章异常及段落位置: %+v", seal)
 	}
 	hit(county, "GET", base+other+"/prechecks/"+job.ID, nil, 404)
 	assertConsolidatedFilingIssueReview(t, db, hit, county, own, job.ID, reviewer)
@@ -393,26 +394,11 @@ func assertFilingMaterialReview(t *testing.T, hit requestAccess, county, city *h
 	hit(county, "POST", "/api/v1/filings/"+other+"/prechecks", nil, 404)
 }
 
-// assertFilingIssueReviews 用途 验证同一备案的非签章问题复核及历史归档可从真实接口读取。
+// assertFilingIssueReviews 用途 验证同一备案的逐条复核及历史归档可从真实接口读取。
 // 参数 t、db、hit、county、own、other、job 为测试、隔离数据库、路由、会话、两个备案及完成任务。
 // 返回值 无。
 func assertFilingIssueReviews(t *testing.T, db *pgxpool.Pool, hit requestAccess, county *http.Cookie, own, other string, job precheck.Job) {
 	t.Helper()
-	// 实体印章对 Word 不适用，这里为独立的复核接口准备一个可定位的非签章问题。
-	var reportID string
-	if err := db.QueryRow(t.Context(), `SELECT id::text FROM case_attachments
-        WHERE case_id=$1 AND kind='classification_report'`, own).Scan(&reportID); err != nil {
-		t.Fatal(err)
-	}
-	fixture := filingaudit.IdentifyIssue(filingaudit.Issue{
-		RuleID: "carried_data", Kind: "defect", Status: "confirmed", Message: "合成的可复核数据问题",
-		Evidence: []filingaudit.Evidence{{AttachmentID: reportID, FileName: "定级报告.docx",
-			Location: "第 2 段", Quote: "承载数据：测试工单"}},
-	})
-	if _, err := db.Exec(t.Context(), `UPDATE filing_prechecks SET audit_issues=audit_issues || $2::jsonb
-        WHERE id=$1`, job.ID, []filingaudit.Issue{fixture}); err != nil {
-		t.Fatal(err)
-	}
 	base := "/api/v1/filings/" + own + "/prechecks"
 	path := base + "/" + job.ID + "/issues"
 	var page struct {
@@ -430,7 +416,7 @@ func assertFilingIssueReviews(t *testing.T, db *pgxpool.Pool, hit requestAccess,
 	}
 	var issue, attachmentID string
 	for _, item := range page.Items {
-		if item.RuleID == "carried_data" && item.Status == "confirmed" && len(item.Evidence) > 0 {
+		if item.RuleID == "seals" && item.Status == "confirmed" && len(item.Evidence) > 0 {
 			issue = item.IssueID
 			attachmentID = item.Evidence[0].AttachmentID
 			break

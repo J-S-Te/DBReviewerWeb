@@ -1,6 +1,6 @@
 // 审核工作台复用监管平台的会话，报告原件和审核结果在智能对照审阅页展示。
 
-import { createScreenWatermark } from '../assets/screen-watermark-v3.mjs';
+import { createScreenWatermark } from '../assets/screen-watermark-v1.mjs';
 
 const uuid = /^[a-f\d]{8}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{4}-[a-f\d]{12}$/i;
 const isRecord = value => typeof value === 'object' && value !== null && !Array.isArray(value);

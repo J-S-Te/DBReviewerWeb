@@ -9,7 +9,7 @@ import (
 	"grade-business/internal/filingaudit"
 )
 
-// TestPrecheckCallTracePersistsStructuredRequest 用途 验证仅将实际模型调用元数据写入计量表。
+// TestPrecheckCallTracePersistsStructuredRequest 验证仅将实际模型调用元数据写入计量表。
 // 参数 t 为使用独立数据库结构和合成材料的测试上下文。
 // 返回值 无。
 func TestPrecheckCallTracePersistsStructuredRequest(t *testing.T) {
@@ -38,7 +38,7 @@ func TestPrecheckCallTracePersistsStructuredRequest(t *testing.T) {
 		Attempt: 2, RetryReason: "format", MaxTokens: 16384, SlotWaitMS: 7,
 	}
 	claimed.run.recordUsage(t.Context(), filingaudit.Usage{
-		Model: "DeepSeek-V4.1-Flash", Stage: filingaudit.ComparingMaterials, Trace: trace,
+		Model: "deepseek-flash", Stage: filingaudit.ComparingMaterials, Trace: trace,
 	})
 	var stored filingaudit.ModelCallTrace
 	err = pool.QueryRow(t.Context(), `SELECT call_trace FROM filing_precheck_ai_usage

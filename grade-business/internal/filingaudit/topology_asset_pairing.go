@@ -212,17 +212,6 @@ func guardTopologyAssetResult(item Result) Result {
 // 返回值 可复核的同名、异名或待核事项。
 func verifyTopologyAssetName(finding reviewFinding, refs []Evidence) reviewFinding {
 	imageName, textName := strings.TrimSpace(finding.DiagramAssetName), strings.TrimSpace(finding.DescriptionAssetName)
-	left, right := topologyServerNumber(imageName), topologyServerNumber(textName)
-	if (left == "" || right == "") && left != right &&
-		targetAssetNameKey(imageName) == targetAssetNameKey(textName) {
-		finding.Kind, finding.Source = "pending", "local_rules"
-		finding.Subject, finding.DescriptionAssetName = imageName, ""
-		finding.Evidence = slices.DeleteFunc(slices.Clone(finding.Evidence), func(ref Evidence) bool {
-			return !topologyImageObservation(ref) || !containsTopologyAssetSubject(ref.Quote, imageName)
-		})
-		finding.Text = "图文只有一侧写明服务器编号，原文设备名称不足以逐台对应「" + imageName + "」，请核对原图与 R02。"
-		return finding
-	}
 	if len(refs) > 0 && !slices.ContainsFunc(finding.Evidence, isTopologyOCRHint) {
 		if imageName == "" && textName == "" && finding.Kind == "checked" {
 			finding.Evidence = refs
@@ -243,7 +232,7 @@ func verifyTopologyAssetName(finding reviewFinding, refs []Evidence) reviewFindi
 		if len(paired) == 2 {
 			finding.Kind, finding.Source, finding.Evidence = "checked", "local_rules", paired
 			relation := "一致"
-			if !targetAssetNamesMatch(imageName, textName) {
+			if targetAssetNameKey(imageName) != targetAssetNameKey(textName) {
 				finding.Kind, relation = "defect", "不一致"
 			} else if strings.TrimSpace(imageName) != strings.TrimSpace(textName) {
 				relation = "按同义词归一后一致"

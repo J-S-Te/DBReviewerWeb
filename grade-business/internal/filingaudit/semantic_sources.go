@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -29,7 +30,7 @@ func semanticObjects(docs []Document) []semanticObject {
 	forms, reports := splitFormReports(docs)
 	used := make(map[materialKey]bool)
 	var objects []semanticObject
-	if len(forms) > 1 || len(reports) > 1 {
+	if len(forms) > 1 && len(reports) > 1 {
 		pairs := semanticMaxObjectPairs(forms, reports)
 		for formIndex, doc := range forms {
 			object := semanticSingleObject(doc)
@@ -59,55 +60,65 @@ func semanticObjects(docs []Document) []semanticObject {
 	return objects
 }
 
-// semanticMaxObjectPairs 用途 复用表二身份匹配，仅接纳双向唯一且单位无冲突的报告。
-// 参数 forms、reports 为同批备案表及报告，均按原件顺序排列。
-// 返回值 可确认的表与报告下标映射；同分歧义不按附件次序分配。
+// semanticMaxObjectPairs 用途 在多对象批次上按编号、单位和名称相似度做一对一匹配。
+// 参数 forms、reports 为同批备案表与报告；返回值 备案表下标到报告下标的贪心最大权匹配。
 func semanticMaxObjectPairs(forms, reports []Document) map[int]int {
-	identities := make([]filingInventoryObject, len(forms))
-	for i, doc := range forms {
-		identities[i].id = semanticPairIdentity(doc)
+	type edge struct {
+		form, report int
+		score        float64
 	}
+	var edges []edge
+	for formIndex, form := range forms {
+		for reportIndex, report := range reports {
+			if score := semanticObjectPairScore(form, report); score > 0 {
+				edges = append(edges, edge{formIndex, reportIndex, score})
+			}
+		}
+	}
+	sort.SliceStable(edges, func(i, j int) bool { return edges[i].score > edges[j].score })
+	usedForms, usedReports := make(map[int]bool), make(map[int]bool)
 	pairs := make(map[int]int)
-	for j, doc := range reports {
-		index := inventoryObjectIndex(identities, semanticPairIdentity(doc))
-		if index < 0 || !separateMaterialSources(forms[index].evidenceAt("", ""), doc.evidenceAt("", "")) ||
-			!semanticUnitsCompatible(forms[index], doc) {
+	for _, edge := range edges {
+		if usedForms[edge.form] || usedReports[edge.report] {
 			continue
 		}
-		if _, duplicate := pairs[index]; duplicate {
-			pairs[index] = -1
-		} else {
-			pairs[index] = j
-		}
-	}
-	for i, j := range pairs {
-		if j < 0 {
-			delete(pairs, i)
-		}
+		usedForms[edge.form], usedReports[edge.report] = true, true
+		pairs[edge.form] = edge.report
 	}
 	return pairs
 }
 
-// semanticPairIdentity 用途 每份原件只提取一次独立身份，单位和名称相似度不能单独建立多对象绑定。
-// 参数 doc 为待关联的表或报告。
-// 返回值 唯一编号及名称，缺失或自相矛盾时不参与匹配。
-func semanticPairIdentity(doc Document) filingBranchObject {
-	if doc.UnreadableReason != "" {
-		return filingBranchObject{}
+func semanticObjectPairScore(form, report Document) float64 {
+	if !separateMaterialSources(form.evidenceAt("", ""), report.evidenceAt("", "")) {
+		return 0
 	}
-	numbers, _ := valuesFor(reportedLevelFields(doc)["object"], objectNumberValue)
-	names, _ := valuesFor(coreObjectNames(doc), comparable)
-	if len(numbers) > 1 || len(names) > 1 {
-		return filingBranchObject{}
+	leftNumbers, _ := valuesFor(reportedLevelFields(form)["object"], codeValue)
+	rightNumbers, _ := valuesFor(reportedLevelFields(report)["object"], codeValue)
+	if len(leftNumbers) == 1 && len(rightNumbers) == 1 && leftNumbers[0] != rightNumbers[0] {
+		return 0
 	}
-	var id filingBranchObject
-	if len(numbers) == 1 {
-		id.number = numbers[0]
+	leftUnit, _ := uniqueSemanticCoreValue(form, unitComparisonReadings(form), unitComparisonNameKey)
+	rightUnit, _ := uniqueSemanticCoreValue(report, unitComparisonReadings(report), unitComparisonNameKey)
+	if leftUnit != "" && rightUnit != "" &&
+		NormalizeObjectCoreName(leftUnit) != NormalizeObjectCoreName(rightUnit) {
+		return 0
 	}
-	if len(names) == 1 {
-		id.name = names[0]
+	leftName, _ := uniqueSemanticCoreValue(form, coreObjectNames(form), dateObjectName)
+	rightName, _ := uniqueSemanticCoreValue(report, coreObjectNames(report), dateObjectName)
+	score := 1.0
+	if len(leftNumbers) == 1 && leftNumbers[0] == rightNumbers[0] {
+		score += 4
 	}
-	return id
+	if leftUnit != "" && rightUnit != "" {
+		score += 2
+	}
+	if leftName != "" && rightName != "" {
+		score += 4 * ObjectNameSimilarity(leftName, rightName)
+	}
+	if score < 3 {
+		return 0
+	}
+	return score
 }
 
 // semanticSingleObject 用途 锁定单份材料的范围并隔离归属无法确认的原件。

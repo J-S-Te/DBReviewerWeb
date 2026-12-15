@@ -95,22 +95,16 @@ func TestReportPromptKeepsIndependentAndDependentSubitems(t *testing.T) {
 func TestSealsRequireVisualProofForPass(t *testing.T) {
 	const text = "备案单位盖章栏可见完整清晰印章"
 	for _, c := range []struct {
-		file, kind, want string
-		wantEvidence     int
-	}{
-		{"备案表.pdf", "image", "pass", 1},
-		{"备案表.pdf", "image_location", "manual", 1},
-		{"备案表.pdf", "", "manual", 1},
-		{"备案表.docx", "image", "manual", 0},
-	} {
+		kind, want string
+	}{{"image", "pass"}, {"image_location", "manual"}, {"", "manual"}} {
 		index := map[string]preparedSource{"V1": {
 			Prompt: promptSource{Text: text, RuleID: "seals", Category: form},
-			Ref:    Evidence{AttachmentID: "fixture", FileName: c.file, Kind: c.kind, Location: "封面盖章栏", Quote: text},
+			Ref:    Evidence{AttachmentID: "fixture", Kind: c.kind, Location: "封面盖章栏", Quote: text},
 		}}
 		got := verifiedAIItem(aiItem{RuleID: "seals", Status: "pass",
 			Message: text, Evidence: []aiCitation{{SourceID: "V1", Quote: text}}}, index)
-		if got.Status != c.want || len(got.Evidence) != c.wantEvidence {
-			t.Errorf("材料 %s 引文类型 %q 的签章状态期望 %s，实际 %+v", c.file, c.kind, c.want, got)
+		if got.Status != c.want || len(got.Evidence) != 1 {
+			t.Errorf("引文类型 %q 的签章状态期望 %s，实际 %+v", c.kind, c.want, got)
 		}
 	}
 }

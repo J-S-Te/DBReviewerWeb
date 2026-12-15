@@ -19,7 +19,7 @@ const (
 )
 
 const filingServicePresenceRule = "表二 05 的「地理服务范围」与「服务对象」分别核验各自框内是否填写。明确勾选或填写实际说明即为已填。原件明确空白或仅有未选的模板选项判相应栏缺陷，无法辨认或无法定位实际框时待核。地理范围选跨省、跨地市时检查对应数量，服务对象选 03「两者均包括」表示内部人员和社会公众。这里核对表内实填；报告与表的同口径语义对照另行核验。"
-const filingServiceSelectionRule = "表二 07 纯选项核对连接类别，仅对带补填栏的选项核对名称或其他说明。栏名、未选项和被截断的摘录均不能证明漏填。"
+const filingServiceSelectionRule = "表二 07 网络互联按实际选中项及名称核对。栏名、未选项和被截断的摘录均不能证明漏填。"
 const filingDataExchangeRule = "表六第 10 项「单位间数据流转情况」核对本单位内部部门、机构或系统的数据来源和流出。记录原件可确认的内部归属、流转方向和明确无内部流转的实际填报，归属不清时待核。第 11 项「与其他数据处理者的交互情况」独立按原件核对对外提供、委托处理、共同处理或实际勾选的无交互。不得用任一栏替代另一栏，不从名称、联网或云部署推断外部关系。"
 const filingDataResponsibilityRule = "数据管理责任依据同一数据分类单元的表六 04 数据安全责任部门和 05 数据安全负责人两栏实填值。两栏已填写即记录相应部门与人员，报告未重复写明时不要求单独补填数据管理责任单位或部门。同口径实际记载不同时再比对；缺一栏时只提示核对对应栏。"
 
@@ -128,16 +128,13 @@ func filingDetailRow(row *filingFormRow) (string, []filingFormCell) {
 	return "", nil
 }
 
-// addMarkedFilingFacts 用途 保留已选原文及互联补填栏边界，区分纯勾选与空栏。
+// addMarkedFilingFacts 用途 保留实际选中的选项及其所在的 Word 字段原文。
 // 参数 facts、doc 为核验结果和备案表，field、cells 为字段及其原始物理格。
 // 返回值 无，看到模板选项但未确认勾选时无需填入事实。
 func addMarkedFilingFacts(facts map[string][]value, doc Document, field string, cells []filingFormCell) {
 	for _, cell := range cells[1:] {
 		for _, raw := range markedFilingOption.FindAllString(cell.Text, -1) {
-			selected := strings.TrimSpace(raw)
-			if field != filingInterconnectionField {
-				selected = strings.Trim(selected, " _＿")
-			}
+			selected := strings.Trim(strings.TrimSpace(raw), " _＿")
 			ref := filingDetailEvidence(doc, cell, raw)
 			if field == filingExternalInteractionField {
 				ref.Quote = evidenceQuote(raw)

@@ -1,10 +1,6 @@
 package filingaudit
 
-import (
-	"slices"
-	"strconv"
-	"strings"
-)
+import "strings"
 
 // ConclusionRecall 保存一个结论类别的跨批次召回统计。
 type ConclusionRecall struct {
@@ -15,7 +11,6 @@ type ConclusionRecall struct {
 
 // ConclusionDiff 汇总本次与上一批次的统一结论变化。
 type ConclusionDiff struct {
-	Unverified      []AuditConclusion           `json:"unverified,omitempty"`
 	New             int                         `json:"new"`
 	Changed         int                         `json:"changed"`
 	Existing        int                         `json:"existing"`
@@ -32,137 +27,10 @@ type ConclusionDiff struct {
 	RecallRate      float64                     `json:"recallRate"`
 }
 
-// ComparePreviousConclusions 用途 发布同版本差异，将消失但未获同范围通过回执的问题单列。
-// 参数 previous 为上一成功批次的结论。
-// 返回值 无，写回当前批次的结论变化与两组历史事项。
-func (c *Coverage) ComparePreviousConclusions(previous []AuditConclusion) {
-	current, missing, diff := CompareAuditConclusions(c.Conclusions, previous)
-	c.Conclusions = current
-	c.FixedConclusions = nil
-	for _, item := range missing {
-		if c.CheckpointVerified(auditConclusionRule(item), item.CheckKey, item.Evidence, true) {
-			c.FixedConclusions = append(c.FixedConclusions, item)
-		} else {
-			item.Change = ""
-			diff.Unverified = append(diff.Unverified, item)
-		}
-	}
-	diff.Fixed = len(c.FixedConclusions)
-	c.ConclusionDiff = &diff
-}
-
-// CheckpointVerified 用途 在重审和材料补正中共用同一范围的结清条件。
-// 参数 rule、key 是原规则与检查点，prior 为旧出处，sameRevision 表示附件身份是否保持不变。
-// 返回值 唯一通过且没有对应缺口时为真。不同版本只允许相同文件名与子范围接续。
-func (c *Coverage) CheckpointVerified(rule, key string, prior []Evidence, sameRevision bool) bool {
-	if c == nil || rule == "" || key == "" {
-		return false
-	}
-	var matched *AuditSubcheck
-	for i := range c.Subchecks {
-		check := &c.Subchecks[i]
-		if check.RuleID != rule || check.Key != key {
-			continue
-		}
-		if len(prior) != 0 && !sameDiffMaterial(prior, check.Evidence, sameRevision) {
-			continue
-		}
-		// 仅旧版补正允许无范围的唯一回执接续无出处事项。
-		if len(prior) == 0 && (sameRevision || len(check.Evidence) != 0 || check.ScopeKey != "") {
-			return false
-		}
-		if matched != nil || check.Status != "checked" || check.partial {
-			return false
-		}
-		matched = check
-	}
-	return matched != nil && !slices.ContainsFunc(c.Gaps, func(gap CoverageGap) bool {
-		return gap.SubcheckRuleID == rule && (gap.SubcheckKey == "" || gap.SubcheckKey == key) &&
-			(gap.SubcheckScopeKey == "" || matched.ScopeKey == "" || gap.SubcheckScopeKey == matched.ScopeKey)
-	})
-}
-
-// sameDiffMaterial 用途 对齐旧问题的全部原件范围，防止一份共享材料掩盖另一侧对象变化。
-// 参数 prior、current 是先后两批证据，sameRevision 表示是否还要匹配原附件 ID。
-// 返回值 旧证据的每个文件和子范围均有对应时为真。
-func sameDiffMaterial(prior, current []Evidence, sameRevision bool) bool {
-	for _, left := range prior {
-		if !slices.ContainsFunc(current, func(right Evidence) bool {
-			if left.ScopeID != right.ScopeID {
-				return false
-			}
-			if !sameRevision {
-				return left.FileName != "" && left.FileName == right.FileName
-			}
-			return left.AttachmentID != "" && left.AttachmentID == right.AttachmentID &&
-				(left.FileName == "" || right.FileName == "" || left.FileName == right.FileName)
-		}) {
-			return false
-		}
-	}
-	return true
-}
-
-// CompareAuditConclusions 用途 计算原始集合差异，保留旧接口的消失项统计。正式发布须用 ComparePreviousConclusions。
+// CompareAuditConclusions 用途 将本次统一结论与上一批次对照，标记新增、变化、仍存在和已修复。
 // 参数 current、previous 为本次和上一批次结论。
 // 返回值 更新后的本次结论、已修复结论及汇总。
 func CompareAuditConclusions(current, previous []AuditConclusion) ([]AuditConclusion, []AuditConclusion, ConclusionDiff) {
-	if !slices.ContainsFunc(current, hasDataSheetOccurrences) &&
-		!slices.ContainsFunc(previous, hasDataSheetOccurrences) {
-		return compareConclusionOccurrences(current, previous)
-	}
-	actual, parents := expandConclusionDataSheets(current)
-	baseline, _ := expandConclusionDataSheets(previous)
-	compared, fixed, diff := compareConclusionOccurrences(actual, baseline)
-	for i, item := range compared {
-		parent := &current[parents[i]]
-		if i == 0 || parents[i-1] != parents[i] {
-			parent.Change, parent.PreviousConclusion = item.Change, item.PreviousConclusion
-		} else if parent.Change != item.Change {
-			parent.Change = "changed"
-		}
-	}
-	return current, fixed, diff
-}
-
-// hasDataSheetOccurrences 用途 判定一张展示卡片是否包含多张物理附表。
-// 参数 item 为当前或历史批次的结论。
-// 返回值 使用逐表对账的结论为真。
-func hasDataSheetOccurrences(item AuditConclusion) bool {
-	return len(item.DataSheets) > 0
-}
-
-// expandConclusionDataSheets 用途 用已保存的物理明细恢复可一一对账的检查事实。
-// 参数 items 为当前或历史批次原卡片，旧批次可没有明细字段。
-// 返回值 可单独对账的事实和其对应的上层卡片下标。
-func expandConclusionDataSheets(items []AuditConclusion) ([]AuditConclusion, []int) {
-	var facts []AuditConclusion
-	var parents []int
-	for index, item := range items {
-		if len(item.DataSheets) == 0 {
-			facts = append(facts, item)
-			parents = append(parents, index)
-			continue
-		}
-		for _, sheet := range item.DataSheets {
-			fact := item
-			fact.ID, fact.ScopeKey = sheet.ID, sheet.ScopeKey
-			fact.Evidence, fact.ReviewLocations = sheet.Evidence, sheet.ReviewLocations
-			fact.DataSheets, fact.CitationPreview = nil, nil
-			label := "[表六第" + strconv.Itoa(sheet.Number) + "张] "
-			fact.Title = label + conclusionDataSheetPrefix.ReplaceAllString(item.Title, "")
-			fact.Reason = label + conclusionDataSheetPrefix.ReplaceAllString(item.Reason, "")
-			facts = append(facts, fact)
-			parents = append(parents, index)
-		}
-	}
-	return facts, parents
-}
-
-// compareConclusionOccurrences 用途 逐条对照本次事实和历史事实的变动。
-// 参数 current、previous 为已经展开到独立检查事实的两个批次。
-// 返回值 本次事实状态、已修复事实和批次对账统计。
-func compareConclusionOccurrences(current, previous []AuditConclusion) ([]AuditConclusion, []AuditConclusion, ConclusionDiff) {
 	used := make([]bool, len(previous))
 	diff := ConclusionDiff{PreviousTotal: len(previous), CurrentTotal: len(current),
 		PreviousCounts: conclusionCounts(previous), CurrentCounts: conclusionCounts(current),
@@ -195,8 +63,7 @@ func compareConclusionOccurrences(current, previous []AuditConclusion) ([]AuditC
 		diff.Matched++
 		matchedByType[prior.Conclusion]++
 		item.PreviousConclusion = prior.Conclusion
-		if item.Conclusion != prior.Conclusion || conclusionDiffReason(*item) != conclusionDiffReason(prior) ||
-			!sameDiffMaterial(prior.Evidence, item.Evidence, true) || !sameDiffMaterial(item.Evidence, prior.Evidence, true) {
+		if item.Conclusion != prior.Conclusion || auditConclusionTextKey(item.Reason) != auditConclusionTextKey(prior.Reason) {
 			item.Change = "changed"
 			diff.Changed++
 		} else {
@@ -246,65 +113,8 @@ func conclusionCounts(items []AuditConclusion) map[string]int {
 	return counts
 }
 
-// conclusionDiffReason 用途 从批次对比中移除单表或多表的展示标签。
-// 参数 item 为当前或历史批次的独立事实。
-// 返回值 可直接比较的业务说明。
-func conclusionDiffReason(item AuditConclusion) string {
-	return auditConclusionTextKey(conclusionDataSheetPrefix.ReplaceAllString(item.Reason, ""))
-}
-
-// conclusionDiffSheetNumber 用途 从历史逐项格式恢复物理附表序号。
-// 参数 item 为已展开或原有独立表六事实。
-// 返回值 可读张次，旧版未标张次时为零。
-func conclusionDiffSheetNumber(item AuditConclusion) int {
-	for _, text := range []string{item.Reason, item.Title} {
-		if label, ok := strings.CutPrefix(text, "[表六第"); ok {
-			ordinal, _, _ := strings.Cut(label, "张]")
-			number, _ := strconv.Atoi(ordinal)
-			return number
-		}
-	}
-	return 0
-}
-
-// samePrimaryFinding 用途 只用同一原件、同一字段位置和稳定标识接续问题，辅助报告增减另记变化。
-// 参数 current 和 previous 为本批与上批仍然存在的问题，证据首项为主证据。
-// 返回值 主证据完整重合且其余材料仅有增减时为真，不用于结清消失项。
-func samePrimaryFinding(current, previous AuditConclusion) bool {
-	if current.ID == "" || current.ID != previous.ID || current.ScopeKey == "" ||
-		current.ScopeKey != previous.ScopeKey || current.CheckKey == "" || current.CheckKey != previous.CheckKey ||
-		len(current.Evidence) == 0 || len(previous.Evidence) == 0 || current.Quality || previous.Quality {
-		return false
-	}
-	a, b := current.Evidence[0], previous.Evidence[0]
-	if a.AttachmentID == "" || a.materialKey() != b.materialKey() || a.AnchorRole == "target" || b.AnchorRole == "target" ||
-		!a.HasDirectQuote() || !b.HasDirectQuote() || !sameConclusionEvidencePosition(a, b) {
-		return false
-	}
-	return sameDiffMaterial(current.Evidence, previous.Evidence, true)
-}
-
-// auditConclusionMatchScore 用途 优先按检查点和范围对照跨批次事实。
-// 参数 current、previous 为本次和上次的可单独核对事实。
-// 返回值 可匹配时为优先分，不同张的表六问题不得通过同文案匹配。
+// auditConclusionMatchScore 用途 优先按检查点和范围匹配跨批次同一事实，文字或位置变化不算修复。
 func auditConclusionMatchScore(current, previous AuditConclusion) int {
-	if current.CheckKey != "" && previous.CheckKey != "" && current.CheckKey != previous.CheckKey {
-		if nameDifferenceKey(current.CheckKey) && nameDifferenceKey(previous.CheckKey) &&
-			sameBilateralFact(current.Evidence, previous.Evidence) {
-			return 6
-		}
-		return 0
-	}
-	if len(current.Evidence) > 0 && len(previous.Evidence) > 0 &&
-		!sameDiffMaterial(previous.Evidence, current.Evidence, true) && !samePrimaryFinding(current, previous) {
-		return 0
-	}
-	sameScope := current.ScopeKey != "" && current.ScopeKey == previous.ScopeKey
-	left, right := conclusionDiffSheetNumber(current), conclusionDiffSheetNumber(previous)
-	if left > 0 && right > 0 &&
-		(left != right || !sameScope && !sameConclusionSheetMaterial(current.Evidence, previous.Evidence)) {
-		return 0
-	}
 	evidence := auditConclusionEvidenceOverlap(current.Evidence, previous.Evidence)
 	text := auditConclusionTextsOverlap(current.Reason, previous.Reason)
 	// 质量意见的同一原件位置可能只改写了措辞；先按位置和类型认作同一事项。
@@ -315,7 +125,7 @@ func auditConclusionMatchScore(current, previous AuditConclusion) int {
 		return 4
 	}
 	if current.CheckKey != "" && current.CheckKey == previous.CheckKey {
-		if sameScope {
+		if current.ScopeKey != "" && current.ScopeKey == previous.ScopeKey {
 			return 7
 		}
 		if evidence {
@@ -336,18 +146,6 @@ func auditConclusionMatchScore(current, previous AuditConclusion) int {
 		return 2
 	}
 	return 0
-}
-
-// sameConclusionSheetMaterial 用途 确认表六事项来自同一备案材料。
-// 参数 current、previous 为同张次候选事项的本次和历史引文。
-// 返回值 能对照同一份表六来源时为真，双边引用中的对照报告不参与归属。
-func sameConclusionSheetMaterial(current, previous []Evidence) bool {
-	return slices.ContainsFunc(current, func(left Evidence) bool {
-		return left.AttachmentID != "" && left.AnchorRole != "target" &&
-			slices.ContainsFunc(previous, func(right Evidence) bool {
-				return right.AnchorRole != "target" && left.materialKey() == right.materialKey()
-			})
-	})
 }
 
 // auditConclusionSameLocation 用途 查找两条结论共用的实际原件位置。

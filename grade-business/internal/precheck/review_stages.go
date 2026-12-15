@@ -11,13 +11,12 @@ import (
 
 // ReviewStage 是同一备案预审批次的固定流程节点。
 type ReviewStage struct {
-	Stage            string `json:"stage"`
-	Label            string `json:"label"`
-	Status           string `json:"status"`
-	DurationMS       *int64 `json:"durationMs,omitempty"`
-	Reason           string `json:"reason,omitempty"`
-	ImageCount       int64  `json:"imageCount,omitempty"`
-	FailedImageCount int64  `json:"failedImageCount,omitempty"`
+	Stage      string `json:"stage"`
+	Label      string `json:"label"`
+	Status     string `json:"status"`
+	DurationMS *int64 `json:"durationMs,omitempty"`
+	Reason     string `json:"reason,omitempty"`
+	ImageCount int64  `json:"imageCount,omitempty"`
 }
 
 var fixedReviewStages = [...]ReviewStage{
@@ -95,19 +94,12 @@ func visionStageDiagnostic(coverage *filingaudit.Coverage, configuredReason stri
 // 参数 ctx、job 为已鉴权的读取上下文及本次预审批次。
 // 返回值 读取模型图像计量的数据库错误。
 func (s *Service) setReviewStages(ctx context.Context, job *Job) error {
-	var images, failed, duration int64
+	var images, duration int64
 	vision, ok := s.assessor.(interface{ FilingVisionEnabled() bool })
 	if job.Status == "succeeded" || job.Status == "failed" {
-		// 同一图像重试时输出预算会改变请求摘要，使用稳定的图像范围归并。
-		err := s.pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE ok),
-			count(*) FILTER (WHERE NOT ok), COALESCE(max(elapsed),0)
-			FROM (
-				SELECT bool_or(outcome='success') AS ok, max(duration_ms) AS elapsed
-				FROM filing_precheck_ai_usage
-				WHERE job_id=$1 AND stage='deepseek_vision' AND call_trace->>'imageCount'='1'
-				GROUP BY coalesce(nullif(call_trace->>'scopeKey',''),
-					nullif(call_trace->>'inputDigest',''),id::text)
-			) AS pictures`, job.ID).Scan(&images, &failed, &duration)
+		err := s.pool.QueryRow(ctx, `SELECT count(DISTINCT coalesce(nullif(call_trace->>'inputDigest',''),id::text))
+			FILTER (WHERE outcome='success' AND call_trace->>'imageCount'='1'), COALESCE(max(duration_ms),0)
+			FROM filing_precheck_ai_usage WHERE job_id=$1 AND stage='deepseek_vision'`, job.ID).Scan(&images, &duration)
 		if err != nil {
 			return err
 		}
@@ -132,16 +124,5 @@ func (s *Service) setReviewStages(ctx context.Context, job *Job) error {
 		images += int64(len(seals))
 	}
 	job.ReviewStages = reviewStages(*job, ok && vision.FilingVisionEnabled(), images, duration, diagnostic)
-	if failed > 0 {
-		for i := range job.ReviewStages {
-			node := &job.ReviewStages[i]
-			if node.Stage == filingaudit.ObservingImages {
-				node.Status = "completed"
-				node.FailedImageCount = failed
-				node.DurationMS = new(max(duration, job.StageDurationsMS[node.Stage]))
-				node.Reason = fmt.Sprintf("共 %d 张，成功 %d 张，失败 %d 张", images+failed, images, failed)
-			}
-		}
-	}
 	return nil
 }

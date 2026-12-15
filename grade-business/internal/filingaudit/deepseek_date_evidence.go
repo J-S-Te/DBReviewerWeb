@@ -159,16 +159,6 @@ func crossDatesComparable(first, second string) bool {
 		len(second) == monthLength && strings.HasPrefix(first, second))
 }
 
-// dateEvidenceQuote 用途 保留日期实填格中的全角及连续空白以便按原文回查。
-// 参数 text 为包含日期的实填字段。
-// 返回值 有界的脱敏原文，超长字段沿用通用证据裁剪。
-func dateEvidenceQuote(text string) string {
-	if len([]rune(text)) > 240 {
-		return evidenceQuote(text)
-	}
-	return maskPersonalData(text)
-}
-
 // crossMaterialDateFields 用途 读取双边日期核对所需的实填原文、口径和物理位置。
 // 参数 doc 为带原始段落及表格结构的单份主材料。
 // 返回值 按日期字段分组的原件引文及实填日期。报告明确字段允许保留月精度。
@@ -209,7 +199,7 @@ func crossMaterialDateFields(doc Document) map[string][]value {
 			line, quote = next, fieldText(next.Text)
 		}
 		if line.Location != "" {
-			fields[key] = append(fields[key], value{day, doc.evidenceAt(line.Location, dateEvidenceQuote(quote))})
+			fields[key] = append(fields[key], value{day, doc.evidenceAt(line.Location, evidenceQuote(quote))})
 		}
 	}
 	if doc.Kind == form {

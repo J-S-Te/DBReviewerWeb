@@ -64,23 +64,19 @@ func rewriteDOCX(source io.ReaderAt, size int64, rewrite func([]byte) (string, [
 	return output.Bytes(), prefix, nil
 }
 
-// anchorParagraphs 用途 按提取器保留的表格和段序在预览副本中插入零长度书签。
+// anchorParagraphs 用途为按提取器的段序插入不占版面的零长度书签。
 // 参数 part 为版式副本的正文 XML。
 // 返回值 稳定的版本前缀、带书签的 XML 或原件结构错误。
 func anchorParagraphs(part []byte) (string, []byte, error) {
 	digest := sha256.Sum256(part)
 	prefix := fmt.Sprintf("filing_review_%x_", digest[:8])
-	part, err := visibleWordTables(part)
-	if err != nil {
-		return "", nil, err
-	}
-	part, err = unwrapWordPreview(part)
+	part, err := unwrapWordPreview(part)
 	if err != nil {
 		return "", nil, err
 	}
 	var anchors []paragraphAnchor
 	used := make(map[string]bool)
-	_, err = readVisibleParagraphs(part, nil, func(token xml.Token, state *paragraphReader, start, end int) {
+	_, err = readParagraphs(part, nil, func(token xml.Token, state *paragraphReader, start, end int) {
 		switch node := token.(type) {
 		case xml.StartElement:
 			if isWordName(node.Name) && (node.Name.Local == "bookmarkStart" || node.Name.Local == "bookmarkEnd") {

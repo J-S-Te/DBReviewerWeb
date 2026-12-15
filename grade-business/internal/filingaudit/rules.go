@@ -82,7 +82,7 @@ var catalog = []Rule{
 			"对照材料核对同一职责所填主体，认可有明确记载的兼任或委托关系。单位名称和日期字段本身的矛盾分别归单位信息和定级时间。"},
 	{"filing_certificate", "备案证明",
 		"依据表四已核验的技术选项及资产规则的采用情况，判定是否需要证明。适用时核对对应证明及其与适用对象的关系。" +
-			filingCertificateRule + filingDeclinedTechnologyRule +
+			filingCertificateRule + filingUnusedBigDataRule +
 			"原件明确说明两类技术均未采用时可判不适用，需引用该说明。应用条件或所需证明无法确认时写明待核实的是哪一类技术、哪份材料或哪个条件。"},
 }
 
@@ -104,7 +104,7 @@ func ruleProfile(rules []Rule) string {
 	if err != nil {
 		return ""
 	}
-	digest := sha256.Sum256(append(raw, "\x00comprehensive-v1"...))
+	digest := sha256.Sum256(raw)
 	return "rules-" + hex.EncodeToString(digest[:])
 }
 

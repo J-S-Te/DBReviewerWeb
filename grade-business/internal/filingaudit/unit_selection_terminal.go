@@ -374,24 +374,16 @@ func unitSelectionFieldMatches(key string, field unitSelectionField) bool {
 	return key == "industry" || key == "industry_type" || key == filingIndustryField
 }
 
-// unitSelectionProofMessage 用途 统一表一实际勾选的外部证明待核说明。
-// 参数 row 为已定位到唯一勾选项的原件栏位。
-// 返回值 包含原始勾选文字和待核依据的说明。
-func unitSelectionProofMessage(row unitSelectionRow) string {
+// appendUnitSelectionProof 用途 发布一张带真实勾选及业务取证要求的卡。
+// 参数 check 为单位信息终态结果，row 为唯一已核对的原件字段。
+// 返回值 无。已发布同字段卡时复用，不新增独立补正卡。
+func appendUnitSelectionProof(check *Result, row unitSelectionRow) {
 	message := row.field.title + "实际勾选“" + row.marks[0].Quote + "”。"
 	if row.field.ordinal == "12" {
 		message += "缺少能核实该备案法人登记性质的依据，请核对法人登记资料后确认所填单位类型。"
 	} else {
 		message += "请依据与本次备案法人对应的可信行业资料，核实所填行业是否正确。"
 	}
-	return message
-}
-
-// appendUnitSelectionProof 用途 发布一张带真实勾选及业务取证要求的卡。
-// 参数 check 为单位信息终态结果，row 为唯一已核对的原件字段。
-// 返回值 无。已发布同字段卡时复用，不新增独立补正卡。
-func appendUnitSelectionProof(check *Result, row unitSelectionRow) {
-	message := unitSelectionProofMessage(row)
 	if slices.ContainsFunc(check.findings, func(finding reviewFinding) bool {
 		return finding.Text == message && unitSelectionFindingInScope(finding, row, identityFieldReading{})
 	}) {

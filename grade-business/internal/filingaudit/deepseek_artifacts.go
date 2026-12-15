@@ -20,7 +20,7 @@ import (
 )
 
 const reviewParseCacheLimit = 24 << 20
-const reviewParseProtocol = "filing-original-parse-v3"
+const reviewParseProtocol = "filing-original-parse-v2"
 
 type reviewParseEntry struct {
 	key   string

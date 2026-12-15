@@ -7,7 +7,6 @@ import (
 
 // Coverage 记录实际审核的覆盖状态及未完成的核验范围。
 type Coverage struct {
-	Comprehensive    *ComprehensiveReview   `json:"comprehensive,omitempty"`
 	Status           string                 `json:"status"`
 	Gaps             []CoverageGap          `json:"gaps,omitempty"`
 	RuleExecutions   []RuleExecution        `json:"ruleExecutions,omitempty"`
@@ -42,7 +41,7 @@ func ruleExecutions(rules []Rule, checks []Result) []RuleExecution {
 	for _, rule := range rules {
 		check := byRule[rule.ID]
 		state := "execution_failed"
-		hasProof := HasDirectQuote(check.Evidence) || HasSealFormatProof(check)
+		hasProof := HasDirectQuote(check.Evidence)
 		switch {
 		case check.Status == "manual" &&
 			(!IsIncompleteRuleMessage(check.Message) || strings.HasPrefix(check.Message, invalidEvidenceMessage)):
@@ -89,7 +88,6 @@ func IsKnownGapKind(kind GapKind) bool {
 
 // CoverageGap 指向未完成核验的原件、区域和原因。
 type CoverageGap struct {
-	ReviewKind       string  `json:"reviewKind,omitempty"` // 终审分流，不改变原缺口类别和业务覆盖状态。
 	PublicationKey   string  `json:"publicationKey,omitempty"`
 	AttachmentID     string  `json:"attachmentId,omitempty"`
 	FileName         string  `json:"fileName,omitempty"`
@@ -199,7 +197,7 @@ func AuditCoverage(docs []Document, batch BatchResult, checks []Result, finished
 	if missing || len(checks) != len(catalog) || slices.ContainsFunc(checks, func(check Result) bool {
 		return check.Status == "manual" && IsIncompleteRuleMessage(check.Message)
 	}) {
-		coverage.AddKind(GapKindModelIncomplete, Document{}, ruleCoverageLocation, incompleteRulesNotice)
+		coverage.AddKind(GapKindModelIncomplete, Document{}, "审核规则", "部分规则缺少经核验的结论")
 	}
 	for _, doc := range docs {
 		if IsSupplementalMaterial(doc.Kind) || (doc.Kind != form && doc.Kind != report && doc.UnreadableReason == "") {
@@ -223,11 +221,6 @@ func RecordUnexecutedModelRules(coverage *Coverage, missing []Rule) {
 	titles := make([]string, 0, len(missing))
 	keys := make(map[string]bool, len(missing))
 	for _, rule := range missing {
-		if slices.ContainsFunc(coverage.RuleExecutions, func(entry RuleExecution) bool {
-			return entry.RuleID == rule.ID && entry.Status == "not_applicable"
-		}) {
-			continue
-		}
 		keys[rule.ID] = true
 		titles = append(titles, rule.Title)
 	}
@@ -236,19 +229,15 @@ func RecordUnexecutedModelRules(coverage *Coverage, missing []Rule) {
 			coverage.RuleExecutions[i].Status = "execution_failed"
 		}
 	}
-	if len(titles) != 0 {
-		coverage.AddKind(GapKindModelIncomplete, Document{}, ruleCoverageLocation, unexecutedRulesPrefix+strings.Join(titles, "、"))
-	}
+	coverage.AddKind(GapKindModelIncomplete, Document{}, "审核规则", "AI 未完成规则核验："+strings.Join(titles, "、"))
 }
 
 // recordMaterialCoverage 用途 保留各独立原件无法解析、未审及视觉核验不足的位置。
 // 参数 coverage、doc、batch、checks 为覆盖记录、原件、逐件过程及终审结论。
-// 返回值 无，非 PDF 的签章图像不登记覆盖缺口。
+// 返回值 无。
 func recordMaterialCoverage(coverage *Coverage, doc Document, batch BatchResult, checks []Result) {
 	for _, gap := range doc.VisualGaps {
-		gap.Kind = GapKindVisualUnverified
-		gap.AttachmentID, gap.FileName, gap.ScopeID = doc.AttachmentID, doc.FileName, doc.ScopeID
-		coverage.recordGap(gap)
+		coverage.AddKind(GapKindVisualUnverified, doc, gap.Location, gap.Reason)
 	}
 	if doc.UnreadableReason != "" {
 		coverage.AddKind(GapKindUnreadable, doc, "", doc.UnreadableReason)
@@ -272,16 +261,9 @@ func recordMaterialCoverage(coverage *Coverage, doc Document, batch BatchResult,
 		}
 	}
 	for _, check := range checks {
-		if check.RuleID == "seals" && !pdf {
-			continue
-		}
 		for _, ref := range check.Evidence {
 			if ref.materialKey() != doc.materialKey() || ref.Kind != "image_location" ||
-				hasVisualEvidence(doc, ref.Location, check.RuleID, checks) ||
-				slices.ContainsFunc(doc.VisualGaps, func(gap CoverageGap) bool {
-					return gap.SubcheckKey == "image_extraction" && gap.SubcheckRuleID == check.RuleID &&
-						gap.Location == ref.Location
-				}) {
+				hasVisualEvidence(doc, ref.Location, check.RuleID, checks) {
 				continue
 			}
 			if _, approved := certificateRegions[ref.Location]; check.RuleID == "filing_certificate" && approved {
@@ -300,7 +282,7 @@ func recordMaterialCoverage(coverage *Coverage, doc Document, batch BatchResult,
 		}
 	}
 	for _, image := range doc.Images {
-		if !image.Approved || image.RuleID == "seals" && !pdf || filingCertificateVisualTarget(image) && certificateRegions[image.Location] ||
+		if !image.Approved || filingCertificateVisualTarget(image) && certificateRegions[image.Location] ||
 			hasApprovedImageEvidence(doc, image, checks) {
 			continue
 		}

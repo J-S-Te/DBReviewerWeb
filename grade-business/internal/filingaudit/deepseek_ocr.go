@@ -43,9 +43,6 @@ func (d *DeepSeek) WithImageTextRecognizer(version string,
 // 参数 ctx、image、store 为任务上下文、同一原件的图像输入和任务租约。
 // 返回值 可归属到当前区域的文字线索，或固定的供应商错误与任务中断原因。
 func (d *DeepSeek) readTopologyOCR(ctx context.Context, image Image, store ReviewCheckpoints) (string, error) {
-	if d.route != nil && d.recognizeImageText == nil {
-		return "", nil
-	}
 	if !image.Approved || image.RuleID != "assets" {
 		return "", nil
 	}

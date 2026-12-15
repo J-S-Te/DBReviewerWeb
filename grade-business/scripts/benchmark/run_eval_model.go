@@ -211,7 +211,7 @@ func readBoundedFile(root *os.Root, name string, limit int64) ([]byte, error) {
 // loadTextOnlyClient 用途 复用生产模型配置、关闭图像并启用语义合规和质量审核。
 // 参数 name 为调用者明确提供的受信模型配置路径。
 // 返回值 生产纯文本模型客户端，或安全处理后的配置错误。
-func loadTextOnlyClient(name string) (*filingaudit.ModelClient, error) {
+func loadTextOnlyClient(name string) (*filingaudit.DeepSeek, error) {
 	config, key, err := textOnlyConfig(name)
 	if err != nil {
 		return nil, err
@@ -225,7 +225,7 @@ func loadTextOnlyClient(name string) (*filingaudit.ModelClient, error) {
 	if err := os.WriteFile(filename, config, 0600); err != nil {
 		return nil, err
 	}
-	client, err := filingaudit.LoadModel(filename, key)
+	client, err := filingaudit.LoadDeepSeek(filename, key)
 	if err != nil {
 		return nil, err
 	}
@@ -258,7 +258,7 @@ func textOnlyConfig(name string) ([]byte, string, error) {
 			return nil, "", fmt.Errorf("模型密钥字段格式无效")
 		}
 	}
-	for _, field := range []string{"api_key", "vision_model", "vision_regions", "vision"} {
+	for _, field := range []string{"api_key", "vision_model", "vision_regions"} {
 		delete(config, field)
 	}
 	config["include_images"] = json.RawMessage("false")
@@ -272,16 +272,14 @@ func textOnlyConfig(name string) ([]byte, string, error) {
 // runTextOnlyCase 用途 使用生产合规及质量调用执行一个已验证的纯文本病例。
 // 参数 ctx、client、sample 为运行上下文、已限制图像的客户端及合成材料，asOf、level 为业务日期和备案级别。
 // 返回值 带阶段状态、实际请求计量与终态结论的单案报告。
-func runTextOnlyCase(ctx context.Context, client *filingaudit.ModelClient, sample verifiedCase, asOf time.Time,
+func runTextOnlyCase(ctx context.Context, client *filingaudit.DeepSeek, sample verifiedCase, asOf time.Time,
 	level int,
 ) caseResult {
 	started := time.Now()
 	unit := filingaudit.Unit{DirectoryUnbound: true}
-	plan := planLocalAudit(sample.docs, unit)
-	var blocked map[string]string
+	plan := planLocalAudit(sample.docs, unit, nil)
 	if client.MathPrefilterEnabled() {
 		math := filingaudit.BuildMathPrefilter(sample.docs, plan)
-		blocked = math.BlockedRules
 		plan = append(plan, math.Subchecks...)
 		ctx = filingaudit.WithMathPrefilterResults(ctx, math)
 	}
@@ -292,8 +290,7 @@ func runTextOnlyCase(ctx context.Context, client *filingaudit.ModelClient, sampl
 	if len(checks) == 0 {
 		checks = filingaudit.Evaluate(sample.docs, unit, asOf)
 	}
-	coverage := publishAudit(sample.docs, plan, checks, batch, finished, level, client.EvidenceLocationEnabled(), blocked)
-	conclusions := coverage.Conclusions
+	coverage, conclusions := publishAudit(sample.docs, plan, checks, batch, finished, level, client.EvidenceLocationEnabled())
 	usage.QualityBeforeReview = qualityAdvisoryCount(batch.Quality)
 	usage.QualityAfterReview = qualityAdvisoryCount(coverage.Quality)
 	result := scoreCaseWithModel(sample.id, sample.labels, conclusions, usage.phaseReceipt)
@@ -327,7 +324,7 @@ func qualityAdvisoryCount(quality *filingaudit.QualityReview) int {
 // assessTextStages 用途 顺序执行独立合规及质量阶段，保存失败信息和实际有效部分。
 // 参数 ctx、client、docs、unit 和 stats 分别为带预算上下文、模型、纯文本材料、名录和计量。
 // 返回值 可发布的模型阶段结果及合规阶段是否完整。
-func assessTextStages(ctx context.Context, client *filingaudit.ModelClient, docs []filingaudit.Document,
+func assessTextStages(ctx context.Context, client *filingaudit.DeepSeek, docs []filingaudit.Document,
 	unit filingaudit.Unit, stats *modelMetrics,
 ) (filingaudit.BatchResult, bool) {
 	started := time.Now()

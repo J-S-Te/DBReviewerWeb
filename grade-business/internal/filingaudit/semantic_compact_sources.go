@@ -8,13 +8,12 @@ import (
 
 // sharedSemanticCore 用途 从多个已剪枝包共同读取的本对象原文中选择精简背景。
 // 参数 jobs、owner 为分包结果及对象标识。
-// 返回值 按原始顺序排列的共同脱敏片段，不提供可被误用的证据 ID。
+// 返回值 按原始顺序排列的脱敏短段，不提供可被误用的证据 ID。
 func sharedSemanticCore(jobs []semanticJob, owner string) []string {
 	if owner == "" {
 		return nil
 	}
-	var ordered []string
-	common := make(map[string]string)
+	var ordered []preparedSource
 	counts := make(map[string]int)
 	for _, job := range jobs {
 		if len(job.checks) == 0 {
@@ -29,31 +28,22 @@ func sharedSemanticCore(jobs []semanticJob, owner string) []string {
 			}
 			seen[p.ID] = true
 			if counts[p.ID] == 0 {
-				ordered = append(ordered, p.ID)
-				common[p.ID] = p.Text
-			} else if !strings.Contains(p.Text, common[p.ID]) {
-				// 同一段在不同包可能只授权联读部分职责，背景仅取可共用的连续片段。
-				if strings.Contains(common[p.ID], p.Text) {
-					common[p.ID] = p.Text
-				} else {
-					common[p.ID] = ""
-				}
+				ordered = append(ordered, source)
 			}
 			counts[p.ID]++
 		}
 	}
 	var core []string
 	budget := 480
-	for _, id := range ordered {
-		text := common[id]
-		if counts[id] < 2 || text == "" || slices.Contains(core, text) {
+	for _, src := range ordered {
+		if counts[src.Prompt.ID] < 2 || slices.Contains(core, src.Prompt.Text) {
 			continue
 		}
-		size := len([]rune(text))
+		size := len([]rune(src.Prompt.Text))
 		if size > budget {
 			continue
 		}
-		core = append(core, text)
+		core = append(core, src.Prompt.Text)
 		budget -= size
 	}
 	return core
@@ -110,9 +100,9 @@ func semanticBusinessSummarySource(src preparedSource) bool {
 
 var semanticScaleQuantity = regexp.MustCompile(`(?i)[0-9０-９]+(?:\.[0-9０-９]+)?\s*(?:万条|万件|万笔|条|GB|TB|MB|人次|笔|件)`)
 
-// semanticCrossSectionSource 用途 选出各检查点可用的跨章节原件事实。
+// semanticCrossSectionSource 用途 选出三个检查点可用的跨章节原件事实。
 // 参数 spec、src 为当前检查点和原件片段。
-// 返回值 报告相关章节存在对应业务范围内的可读证据时为真。
+// 返回值 同一报告相关章节含实际规模、流转或存储部署描述时为真。
 func semanticCrossSectionSource(spec checkpointRegistration, src preparedSource) bool {
 	meta := src.Prompt.Metadata
 	if meta == nil || meta.DocType != report || src.Ref.Kind != "" {
@@ -120,12 +110,8 @@ func semanticCrossSectionSource(spec checkpointRegistration, src preparedSource)
 	}
 	text := src.Prompt.Text
 	switch spec.CheckpointID {
-	case "report_physical_environment":
-		return (meta.SectionCode == "R01" || meta.SectionCode == "R05") && networkDutyExcerpt(text) != ""
 	case filingBusinessSummaryCheckpoint:
 		return semanticBusinessSummarySource(src)
-	case filingReportDataPair:
-		return meta.SectionCode == "R02" && len(carriedPairCloudDeployment(text)) != 0
 	case dataCallFlowField:
 		return meta.SectionCode == "R04" && (meta.SubsectionCode == "R04-06" ||
 			containsOne(text, []string{"流转", "交换", "共享", "交互", "调用", "调取"}))
@@ -134,9 +120,6 @@ func semanticCrossSectionSource(spec checkpointRegistration, src preparedSource)
 	case "service_impact_subject":
 		return (meta.SectionCode == "R11" || meta.SectionCode == "R12") && semanticImpactStatement(text)
 	case "report_data_system_scope":
-		if meta.SectionCode == "R04" && slices.ContainsFunc(countedDataLists(text), systemDataList) {
-			return true
-		}
 		return (meta.SectionCode == "R04" || meta.SectionCode == "R01" || meta.SectionCode == "R05") &&
 			containsOne(text, []string{"本系统", "该系统", "业务数据", "承载的数据"}) &&
 			containsOne(text, []string{"承载", "处理", "归属", "产生", "数据包括", "数据包含", "数据流转"})
@@ -208,7 +191,7 @@ func semanticFormDependency(spec checkpointRegistration, section string) bool {
 	switch spec.CheckpointID {
 	case "filing_cover_seal":
 		return section == "COVER"
-	case "filing_industry_identity":
+	case unitLeadResponsibilityField, "filing_industry_identity":
 		return section == "F01"
 	case filingBusinessSummaryCheckpoint, "filing_interconnection_consistency":
 		return section == "F02"
@@ -227,16 +210,24 @@ func semanticFormDependency(spec checkpointRegistration, section string) bool {
 	}
 }
 
-// compactSemanticSources 用途 只保留本包待审职责的原件，收窄表一、表四及网络管理责任的取证范围。
+// compactSemanticSources 用途 只保留本包待审职责的原件，且收窄独立表一字段的取证行。
 // 参数 sources、job 为分包前完整脱敏原文及本轮实际计划。
 // 返回值 可直接用于送审及同一轮回执核验的来源集。
 func compactSemanticSources(sources []preparedSource, job semanticJob) []preparedSource {
 	var kept []preparedSource
-	technology := semanticTechnologyLocations(job)
+	lead := make(map[materialKey]map[string]bool)
+	if slices.ContainsFunc(job.checks, func(spec checkpointRegistration) bool {
+		return spec.CheckpointID == unitLeadResponsibilityField
+	}) {
+		for _, doc := range job.docs {
+			if doc.Kind == form {
+				lead[doc.materialKey()] = semanticUnitLeadLocations(doc)
+			}
+		}
+	}
 	for _, src := range sources {
 		meta := src.Prompt.Metadata
-		if meta == nil || meta.SectionCode == "INSTRUCTIONS" ||
-			job.bundle == bundleB && meta.ObjectID != job.owner {
+		if meta == nil || meta.SectionCode == "INSTRUCTIONS" {
 			continue
 		}
 		if slices.ContainsFunc(job.checks, func(spec checkpointRegistration) bool {
@@ -249,24 +240,42 @@ func compactSemanticSources(sources []preparedSource, job semanticJob) []prepare
 			if meta.DocType != form || !semanticFormDependency(spec, meta.SectionCode) {
 				return false
 			}
-			if meta.SectionCode == "F04" && job.bundle == bundleB {
-				// 证明提取只能引用已核验的图像。全量表四原文不能代替原图证明。
-				if spec.Trigger == onCloudCustomer || spec.Trigger == onBigDataUser {
-					return src.Ref.Kind == "image"
-				}
-				locations := technology[src.Ref.materialKey()]
-				return filled(src.Prompt.Text) && (len(locations) == 0 || locations[src.Ref.Location])
-			}
-			return true
+			return spec.CheckpointID != unitLeadResponsibilityField || lead[src.Ref.materialKey()][src.Ref.Location]
 		}) {
-			if job.bundle == bundleB && meta.DocType == report &&
-				(meta.SectionCode == "R01" || meta.SectionCode == "R05") {
-				src.Prompt.Text = networkDutyExcerpt(src.Prompt.Text)
-			}
 			kept = append(kept, src)
 		}
 	}
 	return kept
+}
+
+// semanticUnitLeadLocations 用途 选中表一 06 实体行和对应的负责人职务、分管说明。
+// 参数 doc 为备案表的物理原件。
+// 返回值 同一栏位所有可用段落位置，普通文本仅使用已识别的行。
+func semanticUnitLeadLocations(doc Document) map[string]bool {
+	locations := make(map[string]bool)
+	for _, table := range filingSubcheckTables(doc, 1) {
+		for _, row := range table.rows {
+			cells := filingLabeledCells(row.Cells, "06", []string{"单位负责人"})
+			if len(cells) == 0 {
+				continue
+			}
+			for _, cell := range cells {
+				for i := max(0, cell.Line); i < min(cell.End, len(doc.Lines)); i++ {
+					locations[doc.Lines[i].Location] = true
+				}
+			}
+		}
+	}
+	if len(locations) != 0 {
+		return locations
+	}
+	sections := semanticSectionCodes(doc)
+	for i, line := range doc.Lines {
+		if sections[i] == "F01" && strings.HasPrefix(strings.TrimPrefix(comparable(line.Text), "06"), "单位负责人") {
+			locations[line.Location] = true
+		}
+	}
+	return locations
 }
 
 // compactReportInstructions 用途 按实际声明的 R 编号只注入对应规则条文一次。
@@ -275,16 +284,7 @@ func compactSemanticSources(sources []preparedSource, job semanticJob) []prepare
 func compactReportInstructions(checks []checkpointRegistration) string {
 	var selected []string
 	for _, line := range strings.Split(classificationReportReviewPrompt, "\n") {
-		if line == topologyAssetReviewRule {
-			continue // 跨维度条文以 R02-02 开头，仅用于整图核验。
-		}
 		code, _, _ := strings.Cut(line, " ")
-		switch code {
-		case "R02-03":
-			line = "R02-03 网络结构。核实正文所述架构、分区、设备之间的连接及互联关系。"
-		case "R02-06":
-			line = "R02-06 设备部署。按同一范围核实正文所述的设备类别和位置及其与分区、边界的关系。"
-		}
 		if len(code) < 3 || code[0] != 'R' || code[1] < '0' || code[1] > '9' || code[2] < '0' || code[2] > '9' {
 			continue
 		}

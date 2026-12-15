@@ -43,22 +43,6 @@ func reconcileUnitSelectionPublishedSummary(check *Result, rows [2]unitSelection
 	check.Message = strings.Join(remaining, "\n")
 }
 
-// sameIndustryProofRequest 用途 让行业归属缺证与同一选择格的本地证明请求共用一张卡。
-// 参数 first、second 为已通过对象范围和原因比对的两条候选结论。
-// 返回值 仅同栏同文的待核可合并，勾选数量和实际矛盾仍单独发布。
-func sameIndustryProofRequest(first, second AuditConclusion) bool {
-	if first.Conclusion != "pending" || second.Conclusion != "pending" ||
-		auditConclusionRule(first) != UnitInformationRuleID || auditConclusionRule(second) != UnitInformationRuleID {
-		return false
-	}
-	if first.CheckKey == "filing_industry_identity" {
-		first, second = second, first
-	}
-	return first.CheckKey == unitIndustrySelection.field && second.CheckKey == "filing_industry_identity" &&
-		first.Reason == second.Reason && HasDirectQuote(first.Evidence) &&
-		sameEvidenceLocationSet(first.Evidence, second.Evidence)
-}
-
 // unitSelectionHasProofCard 用途 验证已发布的本地待核确实带该栏实填引用。
 // 参数 check 为终态单位规则，row 为当前表中对应实填。
 // 返回值 单一且完整的局部原件已有同范围主卡时为真。

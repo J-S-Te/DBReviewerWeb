@@ -77,9 +77,6 @@ func benchmarkRate(part, total int) float64 {
 	return float64(part) / float64(total)
 }
 
-// bestMatch 用途 先精确匹配检查点，再单独统计同一原文被发现但分类错误的情况。
-// 参数 actual、used、want、kind 为实测、已配对标记、期望和目标类型，空类型只计发现率。
-// 返回值 最佳候选下标，未命中时为负数。
 func bestMatch(actual []AuditConclusion, used []bool, want AuditConclusion, kind string) int {
 	match, best := -1, 0
 	for index, got := range actual {
@@ -87,10 +84,6 @@ func bestMatch(actual []AuditConclusion, used []bool, want AuditConclusion, kind
 			continue
 		}
 		score := auditConclusionMatchScore(want, got)
-		if kind == "" && score == 0 && want.Domain == got.Domain &&
-			sameDiffMaterial(want.Evidence, got.Evidence, true) && auditConclusionEvidenceOverlap(want.Evidence, got.Evidence) {
-			score = 1
-		}
 		if score > best {
 			best, match = score, index
 		}

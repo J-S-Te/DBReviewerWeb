@@ -69,7 +69,7 @@ func initialAuditReview(docs []Document, plan []AuditSubcheck, prepared bool) (*
 
 // initialSealSubcheck 用途 核对原件明确记载的缺章，图像章印保持待核。
 // 参数 doc 为预提取的备案表或定级报告。
-// 返回值 电子稿不适用，或 PDF 的缺章、待核回执。
+// 返回值 有证据的缺章回执，或需查看原件章印的待核回执。
 func initialSealSubcheck(doc Document) AuditSubcheck {
 	check := AuditSubcheck{RuleID: "seals", Key: "filing_cover_seal", Title: "备案表签章",
 		Status: "insufficient_evidence", Message: "待人工查验原件章印及其适用要求"}
@@ -77,10 +77,6 @@ func initialSealSubcheck(doc Document) AuditSubcheck {
 		check.Key, check.Title = "report_seal", "定级报告签章"
 	}
 	setFieldOccurrence(&check, doc, "")
-	if !IsPDFSealMaterial(doc.FileName) {
-		check.Status, check.Message, check.Evidence = "not_applicable", electronicSealMessage, []Evidence{check.target}
-		return check
-	}
 	var finding evaluation
 	evaluateSeals(&finding, auditInput{entries: collect([]Document{doc})})
 	if len(finding.Failed) != 0 {

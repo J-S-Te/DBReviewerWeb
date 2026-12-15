@@ -10,7 +10,7 @@ import (
 const selectedFilingOptionPrefix = `^[☑☒✓✔√]\s*[0-9０-９]{1,2}\s*`
 
 var filingNamedInterconnection = regexp.MustCompile(selectedFilingOptionPrefix +
-	`(?:与[^（(：:]*?(?:连接|互联|联网)|其[他它](?:情形|情况)?)`)
+	`(?:与[^（(：:]*?(?:连接|互联|联网)|其他(?:情形)?)`)
 var filingInterconnectionNameLabel = regexp.MustCompile(
 	`^(?:填写|填报)?(?:对方|系统|单位|机构)?名称\s*[：:]?`)
 
@@ -25,15 +25,9 @@ type filingSubcheckRows struct {
 }
 
 // planFilingDetailSubchecks 用途 为表二和表六的每个可识别物理表单独登记必审实填项。
-// 参数 docs 为本批备案原件及其定级报告。
+// 参数 docs 为本批备案原件。
 // 返回值 带同表实填证据的各栏回执，缺证时保留可定位的待核项。
 func planFilingDetailSubchecks(docs []Document) []AuditSubcheck {
-	reports := make(map[materialKey]Document)
-	for _, object := range semanticObjects(docs) {
-		if !object.unresolved && len(object.documents) == 2 {
-			reports[object.documents[0].materialKey()] = object.documents[1]
-		}
-	}
 	var plan []AuditSubcheck
 	for _, doc := range docs {
 		if doc.Kind != form {
@@ -53,13 +47,12 @@ func planFilingDetailSubchecks(docs []Document) []AuditSubcheck {
 		dataTables := slices.DeleteFunc(slices.Clone(tables), func(group filingSubcheckRows) bool {
 			return group.table.number != 6
 		})
-		reported := personalReportFacts(doc, reports[doc.materialKey()], dataTables)
 		for _, group := range tables {
 			fields := planDetailTableSubchecks(doc, group, texts)
 			if group.table.number == 2 {
 				fields = append(fields, planNetworkFilingConditions(doc, group)...)
 			} else {
-				fields = append(fields, planDataFilingConditions(doc, group, reported[group.table]...)...)
+				fields = append(fields, planDataFilingConditions(doc, group)...)
 				labelDetailDataTable(doc, dataTables, group, fields)
 			}
 			plan = append(plan, fields...)
@@ -261,7 +254,7 @@ func internalFlowAbsent(text string) bool {
 	return false
 }
 
-// detailSelectionPending 用途 只在互联选项含补填栏时核对实填名称或其他说明。
+// detailSelectionPending 用途 核对实际选中的网络互联选项是否填写实际名称。
 // 参数 field 为备案表字段，selected 为当前值格中单个已勾选项的实填原文。
 // 返回值 条件取证未齐时的复核说明，条件不适用或已有实际填报时为空。
 func detailSelectionPending(field, selected string) string {
@@ -269,8 +262,7 @@ func detailSelectionPending(field, selected string) string {
 		return ""
 	}
 	label := filingNamedInterconnection.FindStringIndex(selected)
-	// 纯类别勾选不从相邻选项借用空白线；显式留空的名称或说明栏仍需核对。
-	if label == nil || strings.TrimSpace(selected[label[1]:]) == "" {
+	if label == nil {
 		return ""
 	}
 	const separators = " \t　（）():：_＿—-"

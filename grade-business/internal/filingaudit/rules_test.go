@@ -69,7 +69,7 @@ func TestEvaluateFilingRules(t *testing.T) {
 			"统一社会信用代码：913308020000000001", "定级时间：2026年1月22日", "填表日期：2026-01-22",
 			"投入运行时间：2025-12-01", "承载业务：受理测试工单", "新技术新应用：无",
 			"云计算场景：未采用", "大数据场景：否", "数据类别：测试工单", "是否单位间数据流转：无"),
-		auditFixture("classification_report", "定级报告.pdf", "定级对象编号：26001",
+		auditFixture("classification_report", "定级报告.docx", "定级对象编号：26001",
 			"单位名称：合成测试单位", "系统名称：合成系统", "定级时间：2026-01-22",
 			"投入运行时间：2025年12月1日", "盖章状态：未盖章", "承载业务：受理测试工单",
 			"系统服务描述：为辖区工作人员受理测试工单",
@@ -152,12 +152,8 @@ func TestEvaluateTemplateCannotPass(t *testing.T) {
 		"主管人员：测试人员 身份证号码：110101199001011234")}
 	got := Evaluate(docs, Unit{}, time.Now())
 	for _, row := range got {
-		expected := "manual"
-		if row.RuleID == "seals" {
-			expected = "not_applicable"
-		}
-		if row.Status != expected {
-			t.Errorf("模板材料规则 %s 应返回 %s，实际 %s", row.RuleID, expected, row.Status)
+		if row.Status != "manual" {
+			t.Errorf("没有可核实材料时 %s 返回 %s", row.RuleID, row.Status)
 		}
 		for _, evidence := range row.Evidence {
 			if strings.Contains(evidence.Quote, "110101199001011234") {

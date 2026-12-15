@@ -66,8 +66,7 @@ func PublishEvidenceLocations(docs []Document, checks []Result, coverage *Covera
 	if coverage != nil {
 		for i := range coverage.Subchecks {
 			item := &coverage.Subchecks[i]
-			// 同段可同时说明多个区域或设备，保留每条事实，共用跳转位置。
-			item.Evidence = deduplicateEvidence(locator.locate(item.Evidence), item.RuleID == "assets")
+			item.Evidence = DeduplicateAndSortEvidence(locator.locate(item.Evidence))
 		}
 	}
 	return appendUnlocatedEvidenceIssues(issues, checks), locator.counts()

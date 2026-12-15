@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -76,7 +75,7 @@ func TestCombinedDirectFilingPersistsBothScopes(t *testing.T) {
 		t.Fatalf("合订直传预审应完成当前目录并登记原件，实际为 %s，%d 项规则，材料记录 %+v",
 			job.Status, len(job.Checks), job.Findings)
 	}
-	assertCombinedFilingEvidence(t, job, attachmentID, name, formValue, systemName)
+	assertCombinedFilingEvidence(t, job, attachmentID, name, formValue, reportValue, systemName)
 	if next, err := checks.Start(ctx, filing); err != nil || next.ID == job.ID {
 		t.Fatalf("重复发起应归档已有完成批次，得到任务 %s：%v", next.ID, err)
 	}
@@ -86,21 +85,20 @@ func TestCombinedDirectFilingPersistsBothScopes(t *testing.T) {
 	}
 }
 
-// assertCombinedFilingEvidence 用途 核对系统与单位的独立判定及 Word 签章适用性。
+// assertCombinedFilingEvidence 用途 核对系统与单位的独立判定及不同材料范围的实填出处。
 // 参数 t、job 为测试和已完成批次，attachmentID、name 为合订件的标识和名称。
 // 参数 formValue、reportValue 为两份材料的缺陷引文，systemName 为共同的实填名称。
 // 返回值 无。
-func assertCombinedFilingEvidence(t *testing.T, job precheck.Job, attachmentID, name, formValue, systemName string,
+func assertCombinedFilingEvidence(t *testing.T, job precheck.Job, attachmentID, name, formValue,
+	reportValue, systemName string,
 ) {
 	t.Helper()
 	want := map[string]struct{ scope, value string }{
 		filingaudit.UnitInformationRuleID: {"filing_form", formValue},
+		"seals":                           {"classification_report", reportValue},
 	}
-	var systemMatch, sealSkipped bool
+	var systemMatch bool
 	for _, check := range job.Checks {
-		if check.RuleID == "seals" && check.Status == "not_applicable" {
-			sealSkipped = true
-		}
 		if check.RuleID == filingaudit.SystemInformationRuleID {
 			matchingScopes := make(map[string]bool)
 			for _, ref := range check.Evidence {
@@ -124,9 +122,6 @@ func assertCombinedFilingEvidence(t *testing.T, job precheck.Job, attachmentID, 
 	}
 	if len(want) > 0 {
 		t.Fatalf("已完成批次缺少合订材料对应范围的异常证据：%v", want)
-	}
-	if !sealSkipped || slices.ContainsFunc(job.Issues, func(issue filingaudit.Issue) bool { return issue.RuleID == "seals" }) {
-		t.Fatal("合订 Word 应跳过实体签章并且不发布签章问题")
 	}
 	if !systemMatch {
 		t.Fatalf("两份材料的系统名称一致应独立通过：%+v", job.Checks)

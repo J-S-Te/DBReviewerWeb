@@ -151,37 +151,3 @@ func TestCarriedMatrixClaimChecksBothTables(t *testing.T) {
 		})
 	}
 }
-
-// TestReceiptClause 用途 只核销同一范围内有定位依据的待核摘要，不吞并同字段独立问题。
-// 参数 t 为单案与跨对象回归测试上下文。
-// 返回值 无。
-func TestReceiptClause(t *testing.T) {
-	doc := auditFixture(form, "申报表.docx", "数据来源单位 研发部", "数据名称 销售流水")
-	doc.Lines[0].Location, doc.Lines[1].Location = "第 8 段", "第 9 段"
-	flow := "请核对来源单位归属"
-	names := "请核对报告中的数据名称"
-	checks := []AuditSubcheck{
-		{RuleID: carriedDataRuleID, Key: "filing_internal_data_flow", ScopeKey: "a", Title: "内部流转",
-			Status: "insufficient_evidence", Message: flow + "。", Evidence: []Evidence{doc.evidenceAt(doc.Lines[0].Location, doc.Lines[0].Text)}},
-		{RuleID: carriedDataRuleID, Key: filingReportDataPair, ScopeKey: "b", Title: "跨表",
-			Status: "insufficient_evidence", Message: names + "；表六主存储地点不明。", Evidence: []Evidence{doc.evidenceAt(doc.Lines[1].Location, doc.Lines[1].Text)}},
-	}
-	in := []Issue{
-		{ID: "copy", RuleID: carriedDataRuleID, Source: "summary", Status: "pending", Message: "【待核实】" + flow},
-		{ID: "part", RuleID: carriedDataRuleID, Source: "summary", Status: "pending", Message: names},
-		{ID: "distinct", RuleID: carriedDataRuleID, Source: "summary", Status: "pending", Message: names + "及境外存储地点"},
-	}
-	cards := BuildAuditConclusions(&Coverage{Subchecks: checks}, in, doc)
-	if len(cards) != 3 || !slices.ContainsFunc(cards, func(c AuditConclusion) bool { return c.ID == "issue:distinct" }) {
-		t.Fatalf("需要两个定位卡和一个独立事项，实得 %v", cards)
-	}
-	other := checks[0]
-	other.ScopeKey = "another"
-	if len(resolveSummaryCopies(in[:1], append(checks, other), []Document{doc})) != 1 {
-		t.Fatal("不应猜测无归属摘要对应哪张物理表")
-	}
-	in[0].Evidence = checks[1].Evidence
-	if len(resolveSummaryCopies(in[:1], checks, []Document{doc})) != 1 {
-		t.Fatal("不应合并证据位置不同的摘要")
-	}
-}

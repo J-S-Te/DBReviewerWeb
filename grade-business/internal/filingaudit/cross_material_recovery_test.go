@@ -29,7 +29,7 @@ func TestExhaustedComparisonContinuesSummaryWithGap(t *testing.T) {
 	}) {
 		t.Fatalf("终审应保留真实的跨材料缺口：%+v", coverage)
 	}
-	for rule, status := range map[string]string{"object_number": "execution_failed", "seals": "not_applicable"} {
+	for rule, status := range map[string]string{"object_number": "execution_failed", "seals": "insufficient_evidence"} {
 		if !slices.ContainsFunc(coverage.RuleExecutions, func(item RuleExecution) bool {
 			return item.RuleID == rule && item.Status == status
 		}) {
@@ -83,7 +83,7 @@ func TestComparisonRepairRecoversBilateralEvidence(t *testing.T) {
 			}
 			coverage := AuditCoverage(docs, batch, batch.Checks, true)
 			if !slices.ContainsFunc(coverage.RuleExecutions, func(rule RuleExecution) bool {
-				return rule.RuleID == "seals" && rule.Status == "not_applicable"
+				return rule.RuleID == "seals" && rule.Status == "insufficient_evidence"
 			}) || slices.ContainsFunc(coverage.RuleExecutions, func(rule RuleExecution) bool {
 				return rule.Status == "execution_failed"
 			}) || slices.ContainsFunc(coverage.Gaps, func(gap CoverageGap) bool {

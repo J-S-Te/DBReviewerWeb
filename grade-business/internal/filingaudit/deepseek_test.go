@@ -46,7 +46,7 @@ func TestDeepSeekAssessment(t *testing.T) {
 		if input.ReasoningEffort != expectedEffort {
 			t.Errorf("推理档位为 %q，预期为 %q", input.ReasoningEffort, expectedEffort)
 		}
-		if input.Model != "DeepSeek-V4.1-Flash" || (!grouped && !strings.Contains(payload, "盖章状态：未盖章")) {
+		if input.Model != "deepseek-flash" || (!grouped && !strings.Contains(payload, "盖章状态：未盖章")) {
 			t.Error("请求未携带配置的模型和该轮必要原文")
 		}
 		rows := make([]map[string]any, 0, len(request.Rules))
@@ -76,12 +76,12 @@ func TestDeepSeekAssessment(t *testing.T) {
 	}))
 	defer server.Close()
 	model := newDeepSeek(DeepSeekConfig{
-		Model: "DeepSeek-V4.1-Flash", ReasoningEffort: "max", DocumentReasoningEffort: "low",
+		Model: "deepseek-flash", ReasoningEffort: "max", DocumentReasoningEffort: "low",
 		MaxTokens: 16384, TimeoutSeconds: 15,
 	}, "fixture-key")
 	model.endpoint = server.URL + "/chat/completions"
 	result, err := model.Assess(t.Context(), []Document{
-		auditFixture("classification_report", "定级报告.pdf", "盖章状态：未盖章", "主管人员：合成主管"),
+		auditFixture("classification_report", "定级报告.docx", "盖章状态：未盖章", "主管人员：合成主管"),
 	}, Unit{})
 	if err != nil || len(result) != len(Rules()) {
 		t.Fatalf("逐项结论未返回: %v", err)
@@ -92,7 +92,7 @@ func TestDeepSeekAssessment(t *testing.T) {
 	}
 	numberCheck, sealCheck := checks["object_number"], checks["seals"]
 	if numberCheck.Status != "manual" || len(numberCheck.Evidence) != 0 || sealCheck.Status != "fail" ||
-		len(sealCheck.Evidence) != 1 || sealCheck.Evidence[0].FileName != "定级报告.pdf" {
+		len(sealCheck.Evidence) != 1 || sealCheck.Evidence[0].FileName != "定级报告.docx" {
 		t.Fatalf("未正确区分虚构证据和原文引用: %+v %+v", numberCheck, sealCheck)
 	}
 	if check := checks["responsible_person"]; check.Status != "pass" || len(check.Evidence) != 1 {
@@ -149,7 +149,7 @@ func TestDeepSeekRedactsIdentityBeforeSending(t *testing.T) {
 // 返回值 无。
 func TestDeepSeekConfigEffort(t *testing.T) {
 	for _, effort := range []string{"none", "low", "high", "max"} {
-		config := `{"model":"DeepSeek-V4.1-Flash","reasoning_effort":"` + effort + `"}`
+		config := `{"model":"deepseek-flash","reasoning_effort":"` + effort + `"}`
 		value, err := readDeepSeekConfig(strings.NewReader(config))
 		if err != nil || value.ReasoningEffort != effort || value.DocumentReasoningEffort != effort {
 			t.Fatalf("合法参数 %s 被拒绝: %v", effort, err)

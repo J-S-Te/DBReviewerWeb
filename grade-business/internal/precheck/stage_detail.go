@@ -14,13 +14,11 @@ import (
 
 // StageDetail 保存阶段条目、实发请求和已发布的审核结果。
 type StageDetail struct {
-	CatalogFailures  []filingaudit.CatalogFailure `json:"catalogFailures,omitempty"`
-	KindSpanMS       map[string]int64             `json:"kindSpanMs,omitempty"`
-	Stage            string                       `json:"stage"`
-	RequestCount     int                          `json:"requestCount"`
-	Items            []StageDetailItem            `json:"items"`
-	Requests         []StageDetailRequest         `json:"requests"`
-	PublishedResults []StageDetailItem            `json:"publishedResults,omitempty"`
+	Stage            string               `json:"stage"`
+	RequestCount     int                  `json:"requestCount"`
+	Items            []StageDetailItem    `json:"items"`
+	Requests         []StageDetailRequest `json:"requests"`
+	PublishedResults []StageDetailItem    `json:"publishedResults,omitempty"`
 }
 
 // StageDetailItem 保存独立核验动作及其可追溯的执行者、请求和公开回执。
@@ -40,13 +38,6 @@ type StageDetailItem struct {
 
 // StageDetailRequest 保存可确认已发出的物理请求及其脱敏回执摘要。
 type StageDetailRequest struct {
-	RequestSentUnixMS    int64                            `json:"requestSentUnixMs,omitempty"`
-	ResponseEndedUnixMS  int64                            `json:"responseEndedUnixMs,omitempty"`
-	SlotWaitMS           int64                            `json:"slotWaitMs,omitempty"`
-	PromptTokens         *int64                           `json:"promptTokens,omitempty"`
-	CompletionTokens     *int64                           `json:"completionTokens,omitempty"`
-	CacheHitTokens       *int64                           `json:"cacheHitTokens,omitempty"`
-	CacheMissTokens      *int64                           `json:"cacheMissTokens,omitempty"`
 	ID                   string                           `json:"id"`
 	Stage                string                           `json:"stage"`
 	Kind                 string                           `json:"kind,omitempty"`
@@ -66,7 +57,6 @@ type StageDetailRequest struct {
 }
 
 type stageDetailCall struct {
-	catalogFailure *filingaudit.CatalogFailure
 	StageDetailRequest
 	PendingChecks []filingaudit.ModelPendingCheck
 }
@@ -139,19 +129,15 @@ func (s *Service) stageDetail(ctx context.Context, filing, jobID, stage string) 
 
 // stageCalls 用途 查询发生实际传输或收到 HTTP 状态的请求，跳过没有发送证据的尝试。
 // 参数 ctx、filing、jobID、stage 为授权后的备案、批次、节点和查询上下文。
-// 返回值 物理请求、独立目录故障及其已确认的归属，或查询错误。
+// 返回值 物理请求及其已确认的归属，或查询错误。
 func (s *Service) stageCalls(ctx context.Context, filing, jobID, stage string) ([]stageDetailCall, error) {
 	rows, err := s.pool.Query(ctx, `SELECT outcome,validation_status,duration_ms,call_trace,call_content IS NOT NULL,
 		CASE WHEN $3='deepseek' AND COALESCE(call_trace->>'semanticBundle','')=''
 			AND NOT (call_trace ? 'pendingChecks' OR call_trace ? 'returned')
 			AND (call_content->>'requestTruncated') IS DISTINCT FROM 'true'
-			THEN call_content END,
-		CASE WHEN usage_reported THEN prompt_tokens END,
-		CASE WHEN usage_reported THEN completion_tokens END,
-		CASE WHEN cache_reported THEN prompt_cache_hit_tokens END,
-		CASE WHEN cache_reported THEN prompt_cache_miss_tokens END
+			THEN call_content END
 		FROM filing_precheck_ai_usage WHERE filing_id=$1 AND job_id=$2 AND stage=$3
-		  AND (http_status IS NOT NULL OR call_trace ? 'catalogFailure' OR call_trace->>'requestSentUnixMs' ~ '^[1-9][0-9]{0,15}$')
+		  AND (http_status IS NOT NULL OR call_trace->>'requestSentUnixMs' ~ '^[1-9][0-9]{0,15}$')
 		ORDER BY id`, filing, jobID, stage)
 	if err != nil {
 		return nil, err
@@ -163,29 +149,11 @@ func (s *Service) stageCalls(ctx context.Context, filing, jobID, stage string) (
 		var trace filingaudit.ModelCallTrace
 		var savedContent *filingaudit.ModelCallContent
 		if err := rows.Scan(&call.Outcome, &call.Validation, &call.DurationMS, &trace,
-			&call.ContentAvailable, &savedContent, &call.PromptTokens, &call.CompletionTokens,
-			&call.CacheHitTokens, &call.CacheMissTokens); err != nil {
+			&call.ContentAvailable, &savedContent); err != nil {
 			return nil, err
-		}
-		if trace.CatalogFailure != nil {
-			call.catalogFailure = trace.CatalogFailure
-			calls = append(calls, call)
-			continue
 		}
 		call.RecoveredFromContent = trace.RestoreSemanticContent(savedContent)
 		call.Kind = trace.CallKind
-		if call.Kind == "" {
-			switch {
-			case trace.SemanticBundle != "":
-				call.Kind = "semantic"
-			case stage == filingaudit.ObservingImages:
-				call.Kind = "vision"
-			default:
-				call.Kind = stage
-			}
-		}
-		call.RequestSentUnixMS, call.ResponseEndedUnixMS = trace.RequestSentUnixMS, trace.ResponseEndedUnixMS
-		call.SlotWaitMS = trace.SlotWaitMS
 		call.ID = trace.CallID
 		if call.ID == "" {
 			call.ID = "request-" + strconv.Itoa(len(calls)+1)
@@ -218,53 +186,11 @@ func detailFocus(trace filingaudit.ModelCallTrace) bool {
 		})
 }
 
-// modelCallSpans 用途 区分并行请求的实际首发至末次响应跨度与累计调用耗时。
-// 参数 calls 为已按阶段过滤的实发请求。
-// 返回值 按请求类型计算的毫秒跨度，缺任一端点时该类不估算。
-func modelCallSpans(calls []stageDetailCall) map[string]int64 {
-	type interval struct {
-		start, end int64
-		missing    bool
-	}
-	byKind := make(map[string]interval)
-	for _, call := range calls {
-		if call.Kind == "" {
-			continue
-		}
-		span := byKind[call.Kind]
-		if call.RequestSentUnixMS <= 0 || call.ResponseEndedUnixMS < call.RequestSentUnixMS {
-			span.missing = true
-		}
-		if span.start == 0 || call.RequestSentUnixMS < span.start {
-			span.start = call.RequestSentUnixMS
-		}
-		span.end = max(span.end, call.ResponseEndedUnixMS)
-		byKind[call.Kind] = span
-	}
-	result := make(map[string]int64)
-	for kind, span := range byKind {
-		if !span.missing {
-			result[kind] = span.end - span.start
-		}
-	}
-	return result
-}
-
 // buildStageDetail 用途 组合本节点的实际工作、请求摘要和独立的业务发布结果。
-// 参数 stage、job、calls 分别为节点、选中批次和该节点的模型请求和查询诊断。
+// 参数 stage、job、calls 分别为节点、选中批次和该节点有实发证据的模型请求。
 // 返回值 无证据时保留空列表，跨节点和跨字段的结论无需归到该调用。
 func buildStageDetail(stage string, job Job, calls []stageDetailCall) StageDetail {
-	var failures []filingaudit.CatalogFailure
-	sent := make([]stageDetailCall, 0, len(calls))
-	for _, call := range calls {
-		if call.catalogFailure != nil {
-			failures = append(failures, *call.catalogFailure)
-			continue
-		}
-		sent = append(sent, call)
-	}
-	calls = sent
-	detail := StageDetail{CatalogFailures: failures, Stage: stage, RequestCount: len(calls), KindSpanMS: modelCallSpans(calls), Items: []StageDetailItem{},
+	detail := StageDetail{Stage: stage, RequestCount: len(calls), Items: []StageDetailItem{},
 		Requests: make([]StageDetailRequest, 0, len(calls))}
 	for _, call := range calls {
 		detail.Requests = append(detail.Requests, call.StageDetailRequest)

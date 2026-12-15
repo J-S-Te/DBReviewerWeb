@@ -119,7 +119,7 @@ func TestTraceFinishPrefixedMobileValueCell(t *testing.T) {
 // 参数 t 为测试环境。
 // 返回值 无。
 func TestTraceFinishDeepSeekFlashVision(t *testing.T) {
-	config, err := readDeepSeekConfig(strings.NewReader(`{"model":"DeepSeek-V4.1-Flash","include_images":true,"vision_model":"DeepSeek-V4.1-Flash"}`))
+	config, err := readDeepSeekConfig(strings.NewReader(`{"model":"deepseek-flash","include_images":true,"vision_model":"deepseek-flash"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +131,7 @@ func TestTraceFinishDeepSeekFlashVision(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, expected := range []string{`"model":"DeepSeek-V4.1-Flash"`, `"type":"image_url"`, "data:image/png;base64,"} {
+	for _, expected := range []string{`"model":"deepseek-flash"`, `"type":"image_url"`, "data:image/png;base64,"} {
 		if !strings.Contains(string(wire), expected) {
 			t.Fatalf("缺少多模态请求字段 %s", expected)
 		}

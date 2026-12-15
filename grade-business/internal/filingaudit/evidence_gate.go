@@ -18,33 +18,17 @@ const unlocatedFieldGapReason = "模型未返回可核验的字段对应关系�
 const unlocatedDefectGapReason = "模型明确给出缺陷，但引文未能在原件范围内精确定位，需人工核对。"
 
 // AttachUnlocatedDefectGaps 用途 为保留的模型缺陷补可见的人工定位缺口。
-// 参数 checks 为规则结果，coverage 为本次覆盖账本，docs 为本轮可定位的原件。
+// 参数 checks、coverage 为已合并规则结果和本次覆盖账本。
 // 返回值 无；只在 coverage 上追加带规则归属的 field_unverified 缺口。
-func AttachUnlocatedDefectGaps(checks []Result, coverage *Coverage, docs ...Document) {
+func AttachUnlocatedDefectGaps(checks []Result, coverage *Coverage) {
 	if coverage == nil {
 		return
-	}
-	var locator *evidenceLocator
-	verified := func(refs []Evidence) bool {
-		if !HasDirectQuote(refs) {
-			return false
-		}
-		// 终审早于统一定位，按需复用同一套原件回查规则，不能把有摘录直接当成已验证。
-		if len(docs) > 0 {
-			if locator == nil {
-				locator = newEvidenceLocator(docs)
-			}
-			refs = locator.locate(refs)
-		}
-		return !slices.ContainsFunc(refs, func(ref Evidence) bool {
-			return ref.HasDirectQuote() && ref.VerificationStatus != evidenceVerified
-		})
 	}
 	for index := range checks {
 		check := &checks[index]
 		if check.Status == "manual" && strings.Contains(check.Message, fieldRelationUnverifiedMessage) {
 			key := ""
-			if len(check.CheckKeys) == 1 {
+			if len(check.CheckKeys) != 0 {
 				key = check.CheckKeys[0]
 			}
 			coverage.recordGap(CoverageGap{Kind: GapKindFieldUnverified,
@@ -55,22 +39,11 @@ func AttachUnlocatedDefectGaps(checks []Result, coverage *Coverage, docs ...Docu
 		if check.Status != "fail" {
 			continue
 		}
-		// 按具体发现归属缺口。规则级证据可能同时含本地缺陷、图像和多个模型字段。
-		structured := false
-		for _, finding := range check.findings {
-			if finding.Kind != "defect" && finding.Kind != "cross_defect" {
-				continue
-			}
-			structured = true
-			if finding.Source == "local_rules" || finding.Kind == "cross_defect" ||
-				verified(finding.Evidence) {
-				continue
-			}
-			coverage.recordGap(CoverageGap{Kind: GapKindFieldUnverified, Reason: unlocatedDefectGapReason,
-				SubcheckRuleID: check.RuleID, SubcheckKey: firstNonEmpty(finding.CheckKey, finding.Field),
-				SubcheckScopeKey: finding.AuditScope})
-		}
-		if structured || !strings.Contains(check.Message, unlocatedDefectMessage) && verified(check.Evidence) {
+		// 有引文但尚未被 locate_evidence 标为 verified 时，也可能是换行/全半角偏差。
+		unverified := !hasAuditProof(*check) || slices.ContainsFunc(check.Evidence, func(ref Evidence) bool {
+			return ref.VerificationStatus != evidenceVerified
+		})
+		if !unverified {
 			continue
 		}
 		if !strings.Contains(check.Message, unlocatedDefectMessage) {
@@ -81,7 +54,7 @@ func AttachUnlocatedDefectGaps(checks []Result, coverage *Coverage, docs ...Docu
 			}
 		}
 		key := ""
-		if len(check.CheckKeys) == 1 {
+		if len(check.CheckKeys) != 0 {
 			key = check.CheckKeys[0]
 		}
 		coverage.recordGap(CoverageGap{Kind: GapKindFieldUnverified, Reason: unlocatedDefectGapReason,
@@ -176,7 +149,7 @@ func EnforceEvidenceBoundResults(results []Result) []Result {
 			check.Status = "manual"
 			continue
 		}
-		if hasAuditProof(*check) || HasSealFormatProof(*check) {
+		if hasAuditProof(*check) {
 			continue
 		}
 		if check.Status == "fail" {

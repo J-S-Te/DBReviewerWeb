@@ -2,7 +2,6 @@ package filingaudit
 
 import (
 	"encoding/json"
-	"slices"
 	"strings"
 	"testing"
 )
@@ -93,15 +92,15 @@ func TestPublicationUnifiesIndependentNameProducers(t *testing.T) {
 	}
 }
 
-// TestPublicationLabelsPhysicalDataSheets 用途 验证同字段同类问题聚合时保留每张表六的物理位置。
+// TestPublicationLabelsPhysicalDataSheets 用途 验证同字段的两张表六保留不同张次及原件。
 // 参数 t 为同一备案表的两张数据摸底表测试。
 // 返回值 无。
 func TestPublicationLabelsPhysicalDataSheets(t *testing.T) {
 	doc := Document{AttachmentID: "form", FileName: "表.docx", Kind: form, Lines: []Line{
 		{Location: "第 500 段", Text: "月增长量", FormRow: &filingFormRow{Table: 6, Page: 3,
-			Cells: []filingFormCell{{Location: "第 500 段", Line: 0, End: 1}}}},
+			Cells: []filingFormCell{{Location: "第 500 段"}}}},
 		{Location: "第 550 段", Text: "月增长量", FormRow: &filingFormRow{Table: 6, Page: 4,
-			Cells: []filingFormCell{{Location: "第 550 段", Line: 1, End: 2}}}},
+			Cells: []filingFormCell{{Location: "第 550 段"}}}},
 	}}
 	var checks []AuditSubcheck
 	for _, line := range doc.Lines {
@@ -109,24 +108,9 @@ func TestPublicationLabelsPhysicalDataSheets(t *testing.T) {
 			Status: "issue_found", ScopeKey: line.Location, Message: "月增长量及单位未完整填写",
 			Evidence: []Evidence{doc.evidenceAt(line.Location, line.Text)}})
 	}
-	coverage := &Coverage{Subchecks: checks}
-	got := BuildAuditConclusions(coverage, nil, doc)
-	if len(got) != 1 || !strings.Contains(got[0].Title, "【表六第1、2张】") ||
-		len(got[0].Evidence) != 2 || got[0].Evidence[0].WordAnchor.Paragraph != 500 ||
-		got[0].Evidence[1].WordAnchor.Paragraph != 550 || len(coverage.Subchecks) != 2 {
-		t.Fatalf("同类卡片合并后应保留两张表的原件入口及原始回执：%+v", got)
-	}
-	sheets := got[0].DataSheets
-	if len(sheets) != 2 || sheets[0].Number != 1 || sheets[0].ID != got[0].ID ||
-		sheets[1].Number != 2 || sheets[1].ID == got[0].ID ||
-		sheets[1].ScopeKey != "第 550 段" || len(sheets[1].Evidence) != 1 ||
-		sheets[1].Evidence[0].WordAnchor.Paragraph != 550 {
-		t.Fatalf("批次对比须取得每张表六归并前的原件身份：%+v", sheets)
-	}
-	id := got[0].ID
-	slices.Reverse(checks)
-	got = BuildAuditConclusions(coverage, nil, doc)
-	if len(got) != 1 || got[0].ID != id {
-		t.Fatalf("输入顺序变化不能改变合并卡的复核标识：%+v", got)
+	got := BuildAuditConclusions(&Coverage{Subchecks: checks}, nil, doc)
+	if len(got) != 2 || !strings.Contains(got[0].Reason, "[表六第1张]") ||
+		!strings.Contains(got[1].Reason, "[表六第2张]") {
+		t.Fatalf("应区分两张表六的独立问题：%+v", got)
 	}
 }

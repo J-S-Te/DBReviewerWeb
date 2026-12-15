@@ -45,7 +45,7 @@ func scopedFilingFormRow(row *filingFormRow, locations map[string]int, lineCount
 }
 
 const filingDataCaptionField = "filing_data_caption"
-const filingDataCaptionRule = "表六按实际数据分类单元逐张编号，第一张（1/1）、第二张（2/1），以此类推。斜杠前是表六顺序号，斜杠后允许固定 1 或同批总张数。标注总数大于已定位张数时核实漏交或编号，不凭题签断定缺张或要求改成实际张数。仅一张表六且表内完整实填时，双侧均空的默认页码按（1/1）核对。"
+const filingDataCaptionRule = "表六按实际数据分类单元逐张编号，第一张（1/1）、第二张（2/1），以此类推。斜杠前是表六顺序号，斜杠后固定是 1，不表示总张数。不能从斜杠后的数字推断缺张。仅一张表六且表内完整实填时，双侧均空的默认页码按（1/1）核对。"
 
 var selectedPersonalData = regexp.MustCompile(`[☑☒√✓✔]\s*[0-9０-９]*\s*涉及(?:敏感个人信息|未成年人的?个人信息|一般个人信息)`)
 var personalCountBlank = regexp.MustCompile(`[_＿]{2,}\s*万条`)
@@ -363,10 +363,6 @@ func checkFilingDataCaption(doc Document, caption filingFormCaption, sheet, tota
 		out.Manual = append(out.Manual, fmt.Sprintf("备案表表六第 %d 张标题页码未填完整", sheet))
 	}
 	switch {
-	case number == sheet && denominator > total:
-		out.Manual = append(out.Manual, fmt.Sprintf(
-			"表六第 %d 张标注（%d/%d），本份材料仅定位到 %d 张，请核实是否漏交、漏识别或标题总数填写有误。", sheet, number, denominator, total))
-		out.addEvidence(ref)
 	case match[1] != "" && number != sheet || match[2] != "" && denominator != 1 && denominator != total:
 		expected := fmt.Sprintf("（%d/1）", sheet)
 		if total > 1 {

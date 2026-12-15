@@ -8,33 +8,6 @@ import (
 
 const locatedSealMessage = "已定位落款单位及（盖章）字样，需人工查验原件印章图像"
 
-// bindUnverifiedField 用途 将已经执行但证据不足的单个检查点与整条规则未执行分开记录。
-// 参数 receipt 为本包已返回的检查点，docs 为同对象原件。
-// 返回值 无。只有完整且唯一的选项可作定位依据，绝不据此确认行业归属。
-func bindUnverifiedField(receipt *semanticReceipt, docs []Document) {
-	spec, result := receipt.spec, &receipt.result
-	if spec.CheckpointID == "" || result.Status != "manual" || result.Message != invalidEvidenceMessage {
-		return
-	}
-	result.Message = compactReviewMessage(spec.CheckpointID, "本检查项的模型引文无法核实，请核对原件。")
-	if spec.CheckpointID != "filing_industry_identity" || spec.RuleID != UnitInformationRuleID {
-		return
-	}
-	forms, _ := splitFormReports(docs)
-	if len(forms) != 1 {
-		return
-	}
-	tables := filingSubcheckTables(forms[0], 1)
-	if len(tables) != 1 {
-		return
-	}
-	row := readUnitSelectionRow(forms[0], tables[0], unitIndustrySelection)
-	if unitSelectionReady(row) {
-		result.Message = unitSelectionProofMessage(row)
-		result.Evidence = row.marks
-	}
-}
-
 // recordSemanticManualGap 用途 保留模型已定位的待核说明及原件出处。
 // 参数 coverage、job、receipt 为覆盖账本、对象包与原子回执。
 // 返回值 无，未取得实际证据时沿用常规待核来源。
@@ -74,33 +47,20 @@ func bindSemanticGapAnchor(coverage *Coverage, doc Document, job semanticJob,
 		})
 		return
 	}
-	var section, body, linked, subsection string
+	location := ""
 	for _, source := range job.sources {
 		ref := source.Ref
 		if ref.materialKey() != doc.materialKey() || !hasPhysicalReviewLocation(ref) ||
-			!semanticTargetSource(spec, source, job.sources) || strings.TrimSpace(source.Prompt.Text) == "" {
+			!semanticTargetSource(spec, source, job.sources) {
 			continue
 		}
-		target := source.Prompt.Metadata.SubsectionCode != "" && source.Prompt.Metadata.SubsectionCode == spec.ReportCheck
-		if semanticReportHeading(source.Prompt.Text) != "" {
-			if spec.CheckpointID != filingReportDataPair {
-				if target {
-					subsection = cmp.Or(subsection, ref.Location)
-				}
-				section = cmp.Or(section, ref.Location)
-			}
-			continue
+		if source.Prompt.Metadata.SubsectionCode == spec.ReportCheck {
+			location = ref.Location
+			break
 		}
-		if target {
-			gap.Location = ref.Location
-			return
-		}
-		if semanticCrossSectionSource(spec, source) {
-			linked = cmp.Or(linked, ref.Location)
-		}
-		body = cmp.Or(body, ref.Location)
+		location = cmp.Or(location, ref.Location)
 	}
-	gap.Location = cmp.Or(subsection, linked, body, section, gap.Location)
+	gap.Location = cmp.Or(location, gap.Location)
 }
 
 // semanticSealTextAnchor 用途 查找封面或末尾落款处唯一的具名盖章文字。

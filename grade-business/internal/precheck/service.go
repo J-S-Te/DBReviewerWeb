@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"runtime/debug"
@@ -446,7 +445,7 @@ func (s *Service) getHTTP(w http.ResponseWriter, r *http.Request) {
 	reply(w, 200, job, err)
 }
 
-// reply 用途 输出任务公开状态或短错误提示。
+// reply 输出任务公开状态或短错误提示。
 // 参数 w 为响应对象，status 为成功状态，job 和 err 是查询结果。
 // 返回值 无。
 func reply(w http.ResponseWriter, status int, job Job, err error) {
@@ -476,7 +475,8 @@ func reply(w http.ResponseWriter, status int, job Job, err error) {
 	job.Advice = recommendReview(job)
 	// 带缺口完成是独立状态，避免下游只读 status 把残缺结果当成完整结论。
 	if job.Status == "succeeded" && job.Coverage != nil {
-		job.GapCodes, job.CompletedWithGaps = auditCoverageGaps(job.Coverage)
+		job.GapCodes = gapCodes(job.Coverage.Gaps)
+		job.CompletedWithGaps = len(job.Coverage.Gaps) > 0 || job.Coverage.Status != "complete"
 	}
 	httpx.JSON(w, status, job)
 }
@@ -578,11 +578,7 @@ func (s *Service) completePrecheck(ctx context.Context, run *aiExecution, findin
 		status = "failed"
 	}
 	s.verifyBeforePublish(run, status, findings, result)
-	if result.coverage != nil {
-		if previous := s.previousAudit(ctx, run); len(previous.Conclusions) > 0 {
-			result.coverage.ComparePreviousConclusions(previous.Conclusions)
-		}
-	}
+	s.attachConclusionDiff(ctx, run, result.coverage)
 	query := `UPDATE filing_prechecks SET status=$3,finished_at=clock_timestamp(),findings=$4,
 		check_results=$5,check_source=$6,check_profile=$7,failure=$8,fallback_reason=$9,unit_fingerprint=$10,
 		stage_durations_ms=$11,audit_coverage=$12,audit_issues=$13,industry_type=$14,result_sha256=$15,
@@ -906,8 +902,6 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 		// 本机原件证据只在发布时补入，避免进入模型请求和检查点。
 		filingaudit.AppendLocalTopologyEvidence(result.checks, docs)
 		subcheckPlan = append(subcheckPlan, filingaudit.PlanInterconnectionSubchecks(coverageDocs, batch.TopologyObservations)...)
-		detail, extra := filingaudit.PlanComprehensive(coverageDocs, batch)
-		subcheckPlan = append(subcheckPlan, extra...)
 		filingaudit.ApplyProvenDateSubchecks(result.checks, subcheckPlan, docs)
 		filingaudit.PublishVerifiedPersonnel(result.checks, docs)
 		filingaudit.ApplyProvenFieldSubchecks(result.checks, subcheckPlan)
@@ -956,7 +950,7 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 		// 执行缺口与证据不足只能进入待核，严禁保持明确缺陷状态。
 		result.checks = filingaudit.EnforceCoverageGapState(result.checks, result.coverage)
 		// 模型明确缺陷即使引文无法精确定位，也必须保留在结果和待核范围中。
-		filingaudit.AttachUnlocatedDefectGaps(result.checks, result.coverage, docs...)
+		filingaudit.AttachUnlocatedDefectGaps(result.checks, result.coverage)
 		filingaudit.RecordUnexecutedModelRules(result.coverage, unexecutedModelRules)
 		filingaudit.PublishLocalSealChecks(result.checks, result.coverage, docs)
 		filingaudit.ReconcileTerminalAuditSummary(result.checks, result.coverage, docs)
@@ -971,10 +965,9 @@ func (s *Service) checkContents(ctx context.Context, id string, revision int64,
 		// 持久化规则级问题快照，历史批次可据此复核，不再依赖重跑模型。
 		filingaudit.AttachIssueSnapshots(result.checks, result.issues)
 		if result.coverage != nil {
-			if result.coverage.Quality != nil && run != nil {
-				carryForwardQualityDefects(result.coverage.Quality, s.previousAudit(ctx, run).Quality)
-			}
-			detail.Publish(coverageDocs, result.coverage, result.issues, result.checks, tableLevel)
+			s.carryForwardQualityDefects(ctx, run, result.coverage)
+			result.coverage.Conclusions = filingaudit.BuildAuditConclusions(
+				result.coverage, result.issues, coverageDocs...)
 		}
 	}()
 	if mathPrefilterEnabled(s.assessor) {
@@ -1196,52 +1189,73 @@ func evaluate(materials []Material) []Finding {
 	return results
 }
 
-// previousAudit 用途 只读取一次同版历史结论和质量意见，让结转与版本对比使用同一批次。
-// 参数 ctx、run 分别为发布上下文和本次审核执行记录。
-// 返回值 本轮只读历史摘要，无历史或读取失败时返回空摘要。
-func (s *Service) previousAudit(ctx context.Context, run *aiExecution) *filingaudit.Coverage {
-	if run.previous != nil {
-		return run.previous
-	}
-	run.previous = &filingaudit.Coverage{}
-	err := s.pool.QueryRow(ctx, `SELECT audit_coverage->'conclusions', audit_coverage->'quality'
-		FROM filing_precheck_history WHERE filing_id=$1 AND revision=$2 AND status='succeeded'
-		ORDER BY created_at DESC,id DESC LIMIT 1`, run.filing, run.revision).
-		Scan(&run.previous.Conclusions, &run.previous.Quality)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		slog.Warn("历史审核读取失败", "jobId", run.job, "error_type", fmt.Sprintf("%T", err))
-		run.previous = &filingaudit.Coverage{}
-	}
-	return run.previous
-}
-
-// carryForwardQualityDefects 用途 按与审批卡一致的原件身份结转未复现的质量缺陷。
-// 参数 current、previous 为本次与上次同版质量回执。
-// 返回值 无，旧问题仅在原件与核验内容均一致时合并。
-func carryForwardQualityDefects(current, previous *filingaudit.QualityReview) {
-	if previous == nil {
+// attachConclusionDiff 用途 将本次统一结论与同材料版本上一成功批次对照，记录新增、变化、仍存在和已修复。
+// 参数 ctx、run、coverage 为会话、当前领取凭据和本次覆盖结果。
+// 返回值 无；读取历史失败只记录告警，不影响本次发布。
+func (s *Service) attachConclusionDiff(ctx context.Context, run *aiExecution, coverage *filingaudit.Coverage) {
+	if run == nil || coverage == nil || len(coverage.Conclusions) == 0 {
 		return
 	}
-	seen := make(map[string]bool, len(current.Findings))
-	for _, finding := range current.Findings {
-		seen[finding.ConclusionID()] = true
+	var raw []byte
+	err := s.pool.QueryRow(ctx, "SELECT audit_coverage FROM filing_precheck_history WHERE filing_id=$1 AND revision=$2 AND status='succeeded' ORDER BY created_at DESC,id DESC LIMIT 1", run.filing, run.revision).Scan(&raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return
 	}
-	for _, finding := range previous.Findings {
+	if err != nil || len(raw) == 0 {
+		if err != nil {
+			slog.Warn("统一结论批次对比未完成", "filingId", run.filing, "jobId", run.job, "error", err)
+		}
+		return
+	}
+	var previous filingaudit.Coverage
+	if err := json.Unmarshal(raw, &previous); err != nil || len(previous.Conclusions) == 0 {
+		return
+	}
+	current, fixed, diff := filingaudit.CompareAuditConclusions(coverage.Conclusions, previous.Conclusions)
+	coverage.Conclusions = current
+	coverage.FixedConclusions = fixed
+	coverage.ConclusionDiff = &diff
+}
+
+// carryForwardQualityDefects 用途 本次质量审核不完整时，保留上一批次已确认的质量缺陷供复查。
+// 参数 ctx、run、coverage 为会话、当前领取凭据和本次覆盖结果。
+// 返回值 无；读取历史失败只记录告警。
+func (s *Service) carryForwardQualityDefects(ctx context.Context, run *aiExecution, coverage *filingaudit.Coverage) {
+	if run == nil || coverage == nil || coverage.Quality == nil {
+		return
+	}
+	var raw []byte
+	err := s.pool.QueryRow(ctx, "SELECT audit_coverage FROM filing_precheck_history WHERE filing_id=$1 AND revision=$2 AND status='succeeded' ORDER BY created_at DESC,id DESC LIMIT 1", run.filing, run.revision).Scan(&raw)
+	if errors.Is(err, pgx.ErrNoRows) || err != nil || len(raw) == 0 {
+		return
+	}
+	var previous filingaudit.Coverage
+	if json.Unmarshal(raw, &previous) != nil || previous.Quality == nil {
+		return
+	}
+	for _, finding := range previous.Quality.Findings {
 		if finding.Severity != "defect" {
 			continue
 		}
-		id := finding.ConclusionID()
-		if seen[id] {
+		duplicate := false
+		for _, current := range coverage.Quality.Findings {
+			if current.Message == finding.Message && len(current.Evidence) > 0 && len(finding.Evidence) > 0 &&
+				current.Evidence[0].AttachmentID == finding.Evidence[0].AttachmentID &&
+				current.Evidence[0].Quote == finding.Evidence[0].Quote {
+				duplicate = true
+				break
+			}
+		}
+		if duplicate {
 			continue
 		}
-		seen[id] = true
 		finding.CarriedOver = true
-		if current.Status == "complete" || weakCarriedQualityEvidence(finding) {
+		if coverage.Quality.Status == "complete" || weakCarriedQualityEvidence(finding) {
 			// 质量完整或原缺陷本身只有泛化坐标时，不直接判缺陷，转为待复查。
 			finding.Severity = "review"
 			finding.Message = "历史审核发现本次未复现，待复查：" + finding.Message
 		}
-		current.Findings = append(current.Findings, finding)
+		coverage.Quality.Findings = append(coverage.Quality.Findings, finding)
 	}
 }
 

@@ -20,7 +20,7 @@ func suppressContradictedIssues(issues []Issue, docs []Document) []Issue {
 	return out
 }
 
-// contradictedIssue 用途 按原件实填和实际勾选排除被直接证据否定的结论。
+// contradictedIssue 用途 按问题指向的字段和原件实填值判断是否属于明确误判。
 // 参数 issue 为候选问题，form、formText、reportText 为已解析原件及其可比文字。
 // 返回值 原件已给出相反完整事实时为真。
 func contradictedIssue(issue Issue, form Document, formText, reportText string) bool {
@@ -36,9 +36,11 @@ func contradictedIssue(issue Issue, form Document, formText, reportText string) 
 		containsOne(formText, []string{"单位类型"}) && containsOne(formText, []string{"行业类别"}) &&
 		containsOne(formText, []string{"事业单位"}) && containsOne(formText, []string{"教育"}):
 		return true
-	case containsOne(message, []string{"个人信息涉及情况", "表六06"}) &&
-		containsOne(message, []string{"未见勾选", "未勾选", "未选择", "缺表六06个人信息涉及情况", "缺少个人信息涉及情况", "无法识别勾选"}):
-		return hasPersonalSelection(form)
+	case containsOne(message, []string{"个人信息涉及情况", "表六06", "表六 06"}) &&
+		containsOne(message, []string{"缺", "未见", "无法"}) &&
+		containsOne(formText, []string{"个人信息涉及情况"}) &&
+		containsOne(formText, []string{"涉及一般个人信息", "不涉及"}):
+		return true
 	case containsOne(message, []string{"数据安全责任部门", "数据的安全责任部门", "数据安全负责人", "数据的安全负责人", "数据管理责任"}) &&
 		containsOne(message, []string{"未说明", "缺", "未见"}) &&
 		containsOne(formText, []string{"数据安全责任部门"}) && containsOne(formText, []string{"数据安全负责人"}):
@@ -81,33 +83,4 @@ func documentIssueText(doc Document) string {
 		}
 	}
 	return text.String()
-}
-
-// hasPersonalSelection 用途 只有同一栏确有已选值，才能撤销“未见勾选”的旧回执。
-// 参数 doc 是本对象的备案表，兼容仅保留同段题干和选项的旧文本。
-// 返回值 各张表六均有可读勾选时为真，模板选项和其他栏实填均不计入。
-func hasPersonalSelection(doc Document) bool {
-	tables := filingSubcheckTables(doc, 6)
-	if len(tables) > 0 {
-		for _, table := range tables {
-			cell, found := findFilingConditionCell(table, "个人信息涉及情况")
-			if !found || len(personalCellSelections(doc, cell.value)) == 0 {
-				return false
-			}
-		}
-		return true
-	}
-	found := false
-	for _, line := range doc.Lines {
-		_, body, ok := strings.Cut(fieldText(line.Text), "个人信息涉及情况")
-		if !ok {
-			continue
-		}
-		value := strings.FieldsFunc(body, func(r rune) bool { return strings.ContainsRune("。；;\n", r) })
-		if len(value) == 0 || !selectedPersonalData.MatchString(value[0]) && selectedFilingConditionOption(value[0], "不涉及") == "" {
-			return false
-		}
-		found = true
-	}
-	return found
 }

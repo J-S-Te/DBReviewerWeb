@@ -6,6 +6,5 @@
 /web/test-results/
 /coverage.out
 /config/filing-audit.deepseek.local.json
-/config/filing-audit.local.json
 /.mimosa/
 .DS_Store

@@ -221,9 +221,10 @@ func reportMayHaveComparableDates(doc Document) bool {
 		}
 	}
 	return slices.ContainsFunc(actualProtectionLines(doc.Lines), func(line Line) bool {
-		text := fieldText(line.Text)
-		return containsOne(text, commissionDateSignals) || containsOne(text, []string{
+		return containsOne(fieldText(line.Text), []string{
 			"定级时间", "定级日期", "实际定级", "正式定级",
+			"投入运行", "运行日期", "投入使用", "正式启用", "启用日期", "正式运行", "投运", "上线", "试运行",
+			"投入运营", "运营日期", "开始运营", "投产",
 		})
 	})
 }

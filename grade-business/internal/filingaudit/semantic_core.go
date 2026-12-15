@@ -116,7 +116,7 @@ func semanticCoreMatrixWithDatePolicy(object semanticObject, useSignature bool) 
 
 // compareCoreField 用途 只比较同一对象的双方唯一原件值及可跳转位置。
 // 参数 item、field、formDoc、reportDoc 为回执、字段和两个原件，useSignature 控制报告日期回退。
-// 返回值 无，实际存在的字段缺一侧依据保持待核，未设的可选比较标为不适用。
+// 返回值 无，缺一侧依据保持待核。
 func compareCoreField(item *AuditSubcheck, field semanticCoreField, formDoc, reportDoc Document, useSignature bool) {
 	reportValues := field.read(reportDoc)
 	signedDate := field.key == "core_classification_date" && useSignature && len(reportValues) == 0
@@ -138,11 +138,6 @@ func compareCoreField(item *AuditSubcheck, field semanticCoreField, formDoc, rep
 		}
 	}
 	if field.key == "core_commission_date" && right == "" {
-		if dateValue(left) != "" && reportOmitsCommissionDate(reportDoc) {
-			item.Status = "not_applicable"
-			item.Message = "备案表已填写投入运行日期，报告未声明同口径日期，跨材料比对不适用。"
-			return
-		}
 		name, _ := uniqueSemanticCoreValue(formDoc, coreObjectNames(formDoc), dateObjectName)
 		if planned, ok := matchingCommissionWindow(formDoc, reportDoc, name); ok {
 			item.Status, item.Message, item.Evidence = "checked", planned.statement, planned.finding.Evidence
@@ -311,7 +306,7 @@ func semanticReportSignatureDates(doc Document) []value {
 			}
 			line = actual[i+1]
 		}
-		dates = append(dates, value{day, doc.evidenceAt(line.Location, dateEvidenceQuote(fieldText(line.Text)))})
+		dates = append(dates, value{day, doc.evidenceAt(line.Location, evidenceQuote(fieldText(line.Text)))})
 	}
 	if len(dates) == 0 {
 		if date, found := semanticTrailingSignatureDate(doc, sections); found {
@@ -332,13 +327,13 @@ func semanticTrailingSignatureDate(doc Document, sections []string) (value, bool
 			continue
 		}
 		prior := doc.Lines[i-1]
-		day := dateValue(text)
-		if day == "" || sections[i] != "R14" || sections[i-1] != "R14" ||
+		if sections[i] != "R14" || sections[i-1] != "R14" || !reportStandaloneDate.MatchString(text) ||
 			!hasNamedSealText(prior.Text) || originalWordAnchor(line).Table != 0 {
 			return value{}, false
 		}
+		day := dateValue(text)
 		ref, ok := semanticOriginalAnchor(doc, doc.evidenceAt(line.Location, text))
-		return value{day, ref}, ok
+		return value{day, ref}, ok && day != ""
 	}
 	return value{}, false
 }
@@ -385,42 +380,32 @@ func applySemanticCoreMatrix(checks []Result, matrix []AuditSubcheck, coverage *
 func EnforcePreparedCrossAnchors(checks []Result, coverage *Coverage, docs []Document) {
 	for i := range checks {
 		check := &checks[i]
-		var rejected, notices []string
+		var rejected []string
 		var verifiedCross bool
 		for j := range check.findings {
 			finding := &check.findings[j]
 			if finding.Kind != "cross_defect" {
 				continue
 			}
-			refs, reason := locatedSemanticPair(finding.Evidence, docs)
+			var refs []Evidence
+			var ok bool
 			if finding.Field == crossDataFlowKey && finding.Source == "local_rules" {
-				if flow, ok := batchLocalFlowAnchors(finding.Subject, finding.Evidence, docs); ok {
-					refs, reason = flow, ""
-				} else if reason == "" {
-					reason = "请核实两份材料的数据流转范围"
-				}
+				refs, ok = batchLocalFlowAnchors(finding.Subject, finding.Evidence, docs)
+			} else {
+				refs, ok = locatedSemanticPair(finding.Evidence, docs)
 			}
-			if reason == "" {
+			if ok {
 				finding.Evidence = refs
 				verifiedCross = true
 				check.Evidence = appendUniqueTopologyEvidence(check.Evidence, refs...)
 				continue
 			}
 			rejected = append(rejected, finding.Text)
-			finding.Kind, finding.Evidence = "pending", refs
-			if reason == crossIdentityPending && len(refs) >= 2 && finding.Source == "local_rules" {
-				reason = strings.TrimRight(finding.Text, "。") + "，" + reason
-			} else if finding.Subject != "" {
-				reason = "“" + finding.Subject + "”" + reason
-			}
-			finding.Text = reason + "。"
-			notices = append(notices, finding.Text)
+			finding.Kind, finding.Text = "pending", "待人工复核跨文件事实，缺少双方可定位的原件锚点"
+			finding.Evidence = nil
 		}
 		if len(rejected) == 0 && !(check.CrossMaterial && check.Status == "fail" && !verifiedCross) {
 			continue
-		}
-		if len(notices) == 0 {
-			notices = append(notices, "请核实跨材料差异对应的备案表和定级报告原文。")
 		}
 		check.CrossMaterial = verifiedCross
 		parts := protectionMessageLines(check.Message)
@@ -439,88 +424,40 @@ func EnforcePreparedCrossAnchors(checks []Result, coverage *Coverage, docs []Doc
 					}
 				}
 				coverage.recordGap(CoverageGap{Kind: GapKindFieldUnverified, SubcheckRuleID: check.RuleID,
-					Reason: strings.Join(notices, "\n")})
+					Reason: "跨文件事实缺少双方可定位的原件锚点，需人工复核"})
 			}
 			parts = nil
 		}
-		check.Message = strings.Join(append(parts, notices...), "\n")
+		check.Message = strings.Join(append(parts, "待人工复核跨文件事实，缺少双方可定位的原件锚点"), "\n")
 	}
 }
 
-const crossIdentityPending = "请先确认两份材料是否属于同一定级对象"
-
-// confirmedCrossObject 用途 在原件定位之外单独核实同一对象，近似名称仅允许提出待核。
-// 参数 filing、doc 为两份已分离的材料。
-// 返回值 身份没有歧义、单位和编号无冲突且编号或实填全名对应时为真。
-func confirmedCrossObject(filing, doc Document) bool {
-	if semanticSingleObject(filing).unresolved || semanticSingleObject(doc).unresolved ||
-		!semanticUnitsCompatible(filing, doc) {
-		return false
-	}
-	left, right := identityObjectNumber(filing), identityObjectNumber(doc)
-	if left != "" && right != "" {
-		return left == right
-	}
-	a, _ := uniqueSemanticCoreValue(filing, coreObjectNames(filing), dateObjectName)
-	b, _ := uniqueSemanticCoreValue(doc, coreObjectNames(doc), dateObjectName)
-	return a != "" && a == b
-}
-
-// uniqueCrossPair 用途 在多对象批次中沿用对象配对结果，防止只凭同名跨文件借证。
-// 参数 filing、doc 为候选证据对应的备案表与报告，docs 为完整批次。
-// 返回值 单对材料或多对象中双向唯一的候选对返回真。
-func uniqueCrossPair(filing, doc Document, docs []Document) bool {
-	forms, reports := splitFormReports(docs)
-	if len(forms) == 1 && len(reports) == 1 {
-		return true
-	}
-	for i, j := range semanticMaxObjectPairs(forms, reports) {
-		if forms[i].materialKey() == filing.materialKey() && reports[j].materialKey() == doc.materialKey() {
-			return true
-		}
-	}
-	return false
-}
-
-// locatedSemanticPair 用途 分开校验原件位置和对象归属，保留可供审核员查阅的直接引文。
-// 参数 refs 为候选引文，docs 为当前批次物理原件。
-// 返回值 同一候选对的实证及待核原因，原因空表示可确认。
-func locatedSemanticPair(refs []Evidence, docs []Document) ([]Evidence, string) {
-	var filing, reportDoc Document
+// locatedSemanticPair 用途 为同对象冲突确认备案表和报告双方都有原件锚点。
+// 参数 refs、docs 为候选冲突引文及本批全部预提取原件。
+// 返回值 每侧已唯一定位的直接引文，以及是否完成双边定位。
+func locatedSemanticPair(refs []Evidence, docs []Document) ([]Evidence, bool) {
+	var formDoc, reportDoc Document
 	var found []Evidence
-	for _, source := range refs {
+	for _, ref := range refs {
 		for _, doc := range docs {
-			ref, ok := semanticOriginalAnchor(doc, source)
-			if !ok || doc.Kind != form && doc.Kind != report {
+			ref, ok := semanticOriginalAnchor(doc, ref)
+			if !ok {
 				continue
 			}
-			side := &filing
-			if doc.Kind == report {
-				side = &reportDoc
+			switch doc.Kind {
+			case form:
+				if formDoc.Kind == form && formDoc.materialKey() != doc.materialKey() {
+					return nil, false
+				}
+				formDoc = doc
+			case report:
+				if reportDoc.Kind == report && reportDoc.materialKey() != doc.materialKey() {
+					return nil, false
+				}
+				reportDoc = doc
 			}
-			if side.Kind != "" && side.materialKey() != doc.materialKey() {
-				return nil, "涉及多份原件，请核实对象归属"
-			}
-			*side = doc
-			found = appendUniqueEvidence(found, ref)
+			found = append(found, ref)
 		}
 	}
-	switch {
-	case len(found) == 0:
-		return nil, "未定位到备案表和定级报告的对应原文，请核对两份材料"
-	case filing.Kind == "":
-		return found, "未定位到备案表对应原文，请核实备案表实填值"
-	case reportDoc.Kind == "":
-		return found, "未定位到定级报告对应原文，请核实报告记载"
-	case !separateMaterialSources(filing.evidenceAt("", ""), reportDoc.evidenceAt("", "")):
-		return nil, "请核实备案表和定级报告的原件归属"
-	case !uniqueCrossPair(filing, reportDoc, docs):
-		return nil, "有多份候选材料，请核实备案表与报告的对应关系"
-	case !confirmedCrossObject(filing, reportDoc):
-		if !sameDateComparisonObject(filing, reportDoc) {
-			return nil, crossIdentityPending
-		}
-		return found, crossIdentityPending
-	}
-	return found, ""
+	return found, formDoc.Kind == form && reportDoc.Kind == report && semanticSameObject(formDoc, reportDoc)
 }

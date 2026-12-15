@@ -39,7 +39,7 @@ pendingChecks 每项可能带 checkKey；有 checkKey 时每个 checkKey 恰好�
 缺少对比材料不能证明矛盾，单件自洽也不能证明跨材料一致。
 仅引用实填值或原件结构证据，填表说明不得作为实填值。
 ` + filingDistrictCodeRule + filingAffiliationRule + filingDatesRule + filingCoverDatesRule + filingServicePresenceRule +
-	filingCheckboxRule + filingCertificateRule + filingDeclinedTechnologyRule + `
+	filingCheckboxRule + filingCertificateRule + filingUnusedBigDataRule + `
 ` + filingResponsibilityContactRule + `
 
 【云场景分流】
@@ -56,14 +56,8 @@ const singleMaterialScopePrompt = "\n本轮 scope=single_material，只提取当
 
 const maxConcurrentSummaryGroups = 2
 
-// DeepSeek 保留原审核调用方的类型兼容性。
-type DeepSeek = ModelClient
-
-// ModelClient 按阶段调用模型并将返回的依据校验到原件。
-type ModelClient struct {
-	catalog            *deepSeekCatalog
-	visionCatalog      *deepSeekCatalog
-	route, visionRoute *modelRoute
+// DeepSeek 调用官方 Flash API 并将返回的依据校验到原件。
+type DeepSeek struct {
 	productionSemantic bool
 	config             DeepSeekConfig
 	key                string
@@ -237,7 +231,6 @@ func newDeepSeek(config DeepSeekConfig, key string) *DeepSeek {
 		endpoint = deepSeekEndpoint
 	}
 	return &DeepSeek{config: config, key: key, endpoint: endpoint,
-		catalog:       &deepSeekCatalog{},
 		provider:      newProviderAdmissionForCase(config.GlobalModelConcurrency, config.CaseModelConcurrency),
 		parseCache:    parseCache,
 		responseCache: newModelResponseCache(),
@@ -434,12 +427,7 @@ func waitModelRateLimit(ctx context.Context, attempt int) bool {
 // 参数 ctx、body 为请求生命周期和负载，validate 校验模型正文并判断证据是否需复核。
 // 返回值 模型正文和可安全展示的错误，终审截断时校验其中已完整返回的项。
 func (d *DeepSeek) complete(ctx context.Context, body []byte, validate func([]byte) (bool, error)) ([]byte, error) {
-	stage, _ := ctx.Value(usageStageKey).(string)
-	d, body, routeErr := d.requestClient(stage, body)
-	if routeErr != nil {
-		return nil, routeErr
-	}
-	if d.route == nil && d.config.SupportsSeed {
+	if d.config.SupportsSeed {
 		var request map[string]json.RawMessage
 		if err := json.Unmarshal(body, &request); err != nil {
 			return nil, err
@@ -447,6 +435,7 @@ func (d *DeepSeek) complete(ctx context.Context, body []byte, validate func([]by
 		request["seed"] = json.RawMessage("42")
 		body, _ = json.Marshal(request)
 	}
+	stage, _ := ctx.Value(usageStageKey).(string)
 	var cache *modelResponseCache
 	var cacheKey string
 	var cachedRaw []byte
@@ -456,9 +445,6 @@ func (d *DeepSeek) complete(ctx context.Context, body []byte, validate func([]by
 		cacheKey = usageDigest(body)
 		if callTrace, ok := ctx.Value(usageTraceKey).(ModelCallTrace); ok && callTrace.ScopeKey != "" {
 			cacheKey = usageDigest([]byte(callTrace.ScopeKey + "\x00" + string(body)))
-		}
-		if d.route != nil {
-			cacheKey = usageDigest([]byte(d.route.endpoint.Provider + "\x00" + d.endpoint + "\x00" + cacheKey))
 		}
 		retrying := false
 		if callTrace, ok := ctx.Value(usageTraceKey).(ModelCallTrace); ok {
@@ -501,39 +487,30 @@ func (d *DeepSeek) complete(ctx context.Context, body []byte, validate func([]by
 		return nil, err
 	}
 	defer release()
+	request, err := d.modelPostRequest(ctx, body)
+	if err != nil {
+		return nil, err
+	}
 	usage := Usage{Model: d.config.Model, Stage: stage, Outcome: "transport_error"}
 	applyUsageMetrics(ctx, &usage)
 	var requestSettings struct {
-		MaxCompletionTokens int    `json:"max_completion_tokens"`
-		ReasoningEffort     string `json:"reasoning_effort"`
-		MaxTokens           int    `json:"max_tokens"`
+		ReasoningEffort string `json:"reasoning_effort"`
+		MaxTokens       int    `json:"max_tokens"`
 	}
 	_ = json.Unmarshal(body, &requestSettings)
-	requestSettings.MaxTokens = max(requestSettings.MaxTokens, requestSettings.MaxCompletionTokens)
 	// 输入按 Unicode 字符近似，避免中文的编码字节数放大预留，回执仍按真实 token 结算。
 	ctx, err = reserveModelRequest(ctx, int64(utf8.RuneCount(body))+int64(requestSettings.MaxTokens))
 	if err != nil {
 		return nil, err
 	}
 	defer finishModelRequest(ctx)
-	// 预算获准后才查询目录。配置、用量和检查点保留全名，仅推理请求使用官方 ID。
-	catalogStart := time.Now()
-	wire, err := d.resolveFlashRequest(ctx, body)
-	if err != nil {
-		observeCatalogFailure(ctx, d.config.Model, stage, catalogStart, err)
-		return nil, err
-	}
-	request, err := d.modelPostRequest(ctx, wire)
-	if err != nil {
-		return nil, err
-	}
 	if beforeSend, _ := ctx.Value(modelBeforeSendKey).(func() error); beforeSend != nil {
 		if err := beforeSend(); err != nil {
 			return nil, err
 		}
 	}
 	usage.ReasoningEffort = requestSettings.ReasoningEffort
-	if usage.ReasoningEffort == "" && d.route == nil {
+	if usage.ReasoningEffort == "" {
 		usage.ReasoningEffort = "high" // 未指定档位的请求使用 DeepSeek 的默认思考强度。
 	}
 	observe, _ := ctx.Value(usageObserverKey).(func(context.Context, Usage))
@@ -565,7 +542,7 @@ func (d *DeepSeek) complete(ctx context.Context, body []byte, validate func([]by
 		if !waitModelRateLimit(ctx, attempt) {
 			return nil, modelTimeout
 		}
-		request, err = d.modelPostRequest(ctx, wire)
+		request, err = d.modelPostRequest(ctx, body)
 		if err != nil {
 			return nil, err
 		}
@@ -665,11 +642,7 @@ func (d *DeepSeek) readCompletion(request *http.Request, usage *Usage) ([]byte, 
 	if usage.Trace != nil {
 		body = &firstModelBodyRead{Reader: body, trace: usage.Trace}
 	}
-	var protocol modelProtocol = chatCompletions{}
-	if d.route != nil {
-		protocol = d.route.protocol
-	}
-	return protocol.decode(body, usage, d.key)
+	return readDeepSeekCompletion(body, usage, d.key)
 }
 
 type firstModelBodyRead struct {
@@ -898,11 +871,8 @@ func verifyBaseAIItem(item aiItem, index map[string]preparedSource) Result {
 
 // modelCitationInRule 用途 核对模型引用的证据同时满足原文和规则归属。
 // 参数 rule 为实际审核项，citation 和 source 为模型引文及本轮发出的原件依据。
-// 返回值 连续原文属于该规则时为真。签章依据必须来自 PDF 原件。
+// 返回值 原文连续存在（允许空白、全半角和勾选符号的写法差异）且属于该规则时为真，通用文字仍按已有规则校验。
 func modelCitationInRule(rule string, citation aiCitation, source preparedSource) bool {
-	if rule == "seals" && !IsPDFSealMaterial(source.Ref.FileName) {
-		return false
-	}
 	quote, located := modelCitationQuote(citation, source)
 	if !located || source.Prompt.RuleID != "" && !source.Prompt.supportsRule(rule) {
 		return false

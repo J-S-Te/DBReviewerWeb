@@ -106,21 +106,10 @@ type paragraphReader struct {
 
 type paragraphObserver func(xml.Token, *paragraphReader, int, int)
 
-// readParagraphs 用途 在段号、图片和表格定位开始前排除整行或单元格的删除修订。
+// readParagraphs 按正文顺序读取 Word 段落，包括表格单元格内的段落。
 // 参数 source 为经限长的 DOCX 正文，tables 与 observe 为可选的表格读取器和 XML 位置观察器。
 // 返回值 含空段落的有序段落文本，或无法解析的错误。
 func readParagraphs(source []byte, tables *tableReader, observe paragraphObserver) ([]string, error) {
-	visible, err := visibleWordTables(source)
-	if err != nil {
-		return nil, err
-	}
-	return readVisibleParagraphs(visible, tables, observe)
-}
-
-// readVisibleParagraphs 用途 按当前可见正文的字节位置读取 Word 段落及表格内容。
-// 参数 source 为已过滤删除行格的正文，tables 为可选表格读取器，observe 为可选 XML 位置观察器。
-// 返回值 保留空段落的正文序列，结构错误或超限时返回 ErrInvalid。
-func readVisibleParagraphs(source []byte, tables *tableReader, observe paragraphObserver) ([]string, error) {
 	decoder := xml.NewDecoder(bytes.NewReader(source))
 	var state paragraphReader
 	for {

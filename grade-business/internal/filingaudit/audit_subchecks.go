@@ -21,8 +21,6 @@ type AuditSubcheck struct {
 	finding            reviewFinding
 	partial            bool
 	certificateReading string
-	uncertainName      bool
-	cloudProof         cloudCertificateObservation
 }
 
 // PlanAuditSubchecks 用途 在调用模型前独立登记必核字段、日期及拓扑范围。
@@ -177,8 +175,8 @@ func plannedTopologyCounts(doc Document) []AuditSubcheck {
 	}
 	checks := make([]AuditSubcheck, 0, len(targets))
 	for _, ref := range targets {
-		check := AuditSubcheck{RuleID: "assets", Key: topologyAssetCountField, Title: topologyScopeCardTitle,
-			Status: "insufficient_evidence", Message: topologyCountUnavailable, target: ref}
+		check := AuditSubcheck{RuleID: "assets", Key: topologyAssetCountField, Title: "拓扑资产数量的核验范围",
+			Status: "insufficient_evidence", Message: "暂无可复核的同设备、同范围图文数量证据", target: ref}
 		if ref.Location != "" {
 			check.Evidence = []Evidence{ref}
 		}

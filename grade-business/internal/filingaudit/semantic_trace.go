@@ -98,11 +98,6 @@ func (trace *ModelCallTrace) captureSemanticReviewResponse(raw []byte) {
 	if !valid {
 		return
 	}
-	if reply.rootRecovered {
-		trace.Returned = append(trace.Returned, ModelReviewReceipt{
-			ReceiptType: jsonRootRecovery, Status: "recovered",
-		})
-	}
 	for _, check := range trace.PendingChecks {
 		trace.captureSemanticCheckReply(check, reply)
 	}

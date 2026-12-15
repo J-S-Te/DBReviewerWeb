@@ -12,12 +12,9 @@ const filingCloudAdoptionLabels = "是否采用云计算技术|是否采用云�
 const filingMobileAdoptionLabels = "是否采用移动互联技术|是否采用移动互联|是否采用移动互联网技术"
 const filingMobileApplicationLabels = "移动应用软件或小程序名称|移动应用软件名称|移动应用名称|小程序名称|移动应用软件名称、小程序名称等"
 
-// Word 的空框字形与手填勾可能共占同一选项；只合并相邻符号，不能跨过选项文字。
-const filingOptionMark = `(?:[□☐][✓✔√]|[✓✔√][□☐]|[☑☒✓✔√□☐])`
-
-var filingBranchBox = regexp.MustCompile(filingOptionMark + `\s*(?:[0-9０-９]{1,2}[\s.．、]*)?`)
+var filingBranchBox = regexp.MustCompile(`[☑☒✓✔√□☐]\s*(?:[0-9０-９]{1,2}[\s.．、]*)?`)
 var filingBranchOrdinal = regexp.MustCompile(`^[0０][1-9１-９][\s.．、]*`)
-var filingBranchAttachment = regexp.MustCompile(`(?:^|\s)附件(?:文件)?名称(?:\s*[：:]|\s+|[_＿]+|$)`)
+var filingBranchAttachment = regexp.MustCompile(`(?:^|\s)附件(?:文件)?名称(?:\s*[：:]|\s+|$)`)
 
 var filingBranchTechnology = []struct{ key, labels string }{
 	{"cloud", filingCloudAdoptionLabels},
@@ -165,23 +162,20 @@ func planFilingTechnologyBranches(doc Document, group filingSubcheckRows) []Audi
 	return plan
 }
 
-// planFilingTechnologyBranch 用途 按各技术的采用栏核对该分区的实际适用性和填报。
+// planFilingTechnologyBranch 用途 仅用当前技术段的明确勾选核对通用字段与已选角色。
 // 参数 doc、group、rows、adoption、tech 为原件、表四、当前段、采用字段及技术标识。
-// 返回值 可定位的采用结论及应核字段。明确未采用时只检查有无相反的实填。
+// 返回值 可独立定位的技术回执及已启用的分支回执。
 func planFilingTechnologyBranch(doc Document, group filingSubcheckRows, rows []*filingFormRow,
 	adoption filingBranchField, tech string,
 ) []AuditSubcheck {
 	check, selected := planFilingTechnologyField(doc, group, rows, adoption, nil)
-	if slices.Equal(selected, []string{"否"}) {
-		return []AuditSubcheck{declinedFilingTechnology(doc, group, rows, adoption, tech, check)}
-	}
-	adopted := slices.Contains(selected, "是")
 	plan := []AuditSubcheck{check}
+	if !slices.Contains(selected, "是") {
+		return plan
+	}
 	for _, field := range filingBranchCommonFields[tech] {
 		check, selected := planFilingTechnologyField(doc, group, rows, field, plan[0].Evidence)
-		if adopted || check.Status == "checked" {
-			plan = append(plan, check)
-		}
+		plan = append(plan, check)
 		for _, branch := range filingBranchRoleFields {
 			if branch.control != field.key || !slices.ContainsFunc(branch.choices, func(choice string) bool {
 				return slices.Contains(selected, choice)
@@ -189,10 +183,8 @@ func planFilingTechnologyBranch(doc Document, group filingSubcheckRows, rows []*
 				continue
 			}
 			for _, requirement := range branch.fields {
-				detail, _ := planFilingTechnologyField(doc, group, rows, requirement, check.Evidence)
-				if adopted || detail.Status == "checked" {
-					plan = append(plan, detail)
-				}
+				check, _ := planFilingTechnologyField(doc, group, rows, requirement, check.Evidence)
+				plan = append(plan, check)
 			}
 		}
 	}
@@ -205,7 +197,10 @@ func planFilingTechnologyBranch(doc Document, group filingSubcheckRows, rows []*
 func planFilingTechnologyField(doc Document, group filingSubcheckRows, rows []*filingFormRow,
 	field filingBranchField, refs []Evidence,
 ) (AuditSubcheck, []string) {
-	input := filingTechnologyFieldInput(doc, rows, field)
+	input := branchFieldInput(doc, rows, field.labels)
+	if input.target.Location == "" {
+		input = filingCompositeTechnologyInput(doc, rows, field.key)
+	}
 	outcome := evaluation{Evidence: slices.Clone(refs)}
 	outcome.addEvidence(input.label)
 	outcome.addEvidence(input.evidence...)
@@ -213,11 +208,6 @@ func planFilingTechnologyField(doc Document, group filingSubcheckRows, rows []*f
 	var selected []string
 	if input.known && field.options != "" {
 		selected = branchSelectedOptions(input.text, field.options)
-		if choices := mobilePrintedOptions[field.key]; choices != "" && !strings.ContainsAny(input.text, "□☐") {
-			if marked := printedMarkedOptions(input.text, choices); len(marked) > 0 {
-				selected = marked
-			}
-		}
 		if field.key != "cloud_role" && field.key != "cloud_service_mode" && field.key != "bigdata_components" &&
 			field.options != "*" && len(selected) != 1 {
 			selected = nil
@@ -288,6 +278,14 @@ func planFilingGradingBranches(doc Document, group filingSubcheckRows) []AuditSu
 	outcome := branchAttachmentOutcome(input, status.Evidence, "yes", title, false)
 	plan = append(plan, filingBranchCheck(doc, group, department.rule, field.key, title, input, outcome))
 	audit := filingBranchChecklist{"grading_09", "09", "审核状态|上级行业主管部门审核|上级行业主管部门审核状态|上级行业主管部门审核情况|上级行业主管部门审核定级情况", "responsible_entity", "有|已审核|通过", "无|未审核"}
+	auditStatus, reviewed, attachment := filingChecklistInputs(doc, group, audit)
+	if reviewed == "no" && attachment.known && branchBlank(attachment.text) && branchActualValue(input.text) {
+		auditStatus.Status = "insufficient_evidence"
+		auditStatus.Message = "备案表声明有上级行业主管部门（" + maskPersonalData(strings.TrimSpace(input.text)) +
+			"），但审核定级情况勾选为‘未审核’且无附件，请核实是否需补充主管部门审核意见。"
+		auditStatus.Evidence = slices.Concat(plan[len(plan)-1].Evidence, auditStatus.Evidence)
+		return append(plan, auditStatus)
+	}
 	return append(plan, planFilingChecklistBranch(doc, group, audit)...)
 }
 
@@ -318,7 +316,9 @@ func filingChecklistInputs(doc Document, group filingSubcheckRows, spec filingBr
 	if len(cells) > 1 {
 		status = branchCellInput(doc, cells[1], status.label)
 		attachment = branchChecklistAttachment(doc, group, row, cells, status)
-
+		if loc := filingBranchAttachment.FindStringIndex(status.text); loc != nil {
+			status.text = status.text[:loc[0]]
+		}
 	}
 	choice := branchChecklistChoice(status, spec)
 	title := branchChecklistTitle(group, spec)
@@ -364,22 +364,11 @@ func branchChecklistChoice(input filingBranchInput, spec filingBranchChecklist) 
 	if !input.known {
 		return ""
 	}
-	yes, no := spec.yes, spec.no
-	if strings.HasPrefix(spec.key, "materials_") {
-		yes, no = yes+"|是", no+"|否"
-	}
-	raw := input.text
-	if loc := filingBranchAttachment.FindStringIndex(raw); loc != nil {
-		raw = raw[:loc[0]]
-	}
-	selected := branchSelectedOptions(raw, yes+"|"+no)
-	if len(selected) == 0 && strings.HasPrefix(spec.key, "grading_") {
-		selected = printedMarkedOptions(raw, yes+"|"+no)
-	}
+	selected := branchSelectedOptions(input.text, spec.yes+"|"+spec.no)
 	if len(selected) != 1 {
 		return ""
 	}
-	if slices.Contains(strings.Split(yes, "|"), selected[0]) {
+	if slices.Contains(strings.Split(spec.yes, "|"), selected[0]) {
 		return "yes"
 	}
 	return "no"
@@ -391,7 +380,7 @@ func branchChecklistChoice(input filingBranchInput, spec filingBranchChecklist) 
 func branchChecklistAttachment(doc Document, group filingSubcheckRows, row *filingFormRow,
 	cells []filingFormCell, status filingBranchInput,
 ) filingBranchInput {
-	input := filingBranchInput{label: status.label}
+	input := filingBranchInput{label: status.label, target: status.target}
 	if loc := filingBranchAttachment.FindStringIndex(status.text); loc != nil && len(cells) == 2 {
 		status.text = strings.TrimSpace(status.text[loc[1]:])
 		return status
@@ -413,7 +402,6 @@ func branchChecklistAttachment(doc Document, group filingSubcheckRows, row *fili
 			return attachment
 		}
 	}
-	input.target = attachment.target
 	return input
 }
 
@@ -449,7 +437,7 @@ func branchAttachmentColumn(doc Document, group filingSubcheckRows, row *filingF
 }
 
 // branchAttachmentOutcome 用途 用本行的条件和读得到的原件附件格判断填写状态。
-// 参数 input、refs、choice、title、checkConflict 为附件格、触发依据、实际状态、栏名及是否按表五口径核对。
+// 参数 input、refs、choice、title、checkConflict 为附件格、触发依据、实际状态、栏名及是否检查反向冲突。
 // 返回值 有原文定位的已核、明确缺项或待核状态。
 func branchAttachmentOutcome(input filingBranchInput, refs []Evidence, choice, title string,
 	checkConflict bool,
@@ -463,16 +451,9 @@ func branchAttachmentOutcome(input filingBranchInput, refs []Evidence, choice, t
 	case choice == "yes" && input.known && branchActualValue(input.text):
 		outcome.Notes = []string{title + "已填写"}
 	case choice == "no" && checkConflict && input.known && branchActualValue(input.text):
-		outcome.Failed = []string{title + "已有实填内容，与本行勾选“无”或“否”冲突，请核实后修正"}
-	case choice == "no" && checkConflict && !input.known && input.target.Location != "":
-		outcome.Manual = []string{title + "所在格无法可靠读取，请核对是否与本行勾选冲突"}
-		outcome.addEvidence(input.target)
-	case choice == "no":
+		outcome.Failed = []string{title + "已有填写，与同栏选择的“无”冲突，请核对后修正"}
+	case choice == "no" && (!checkConflict || input.known):
 		outcome.Notes = []string{title + "随该行声明不适用"}
-	case checkConflict && input.known && branchActualValue(input.text):
-		outcome.Notes = []string{title + "已填写，勾选状态另行核对"}
-	case checkConflict && input.known && branchBlank(input.text):
-		outcome.Manual = []string{title + "实填格为空，请核实本行勾选状态及是否应补填"}
 	default:
 		outcome.Manual = []string{title + "的适用状态或实际填写格待核"}
 	}
@@ -675,7 +656,7 @@ func branchSelectedOptions(text, options string) []string {
 			return nil
 		}
 		seen[option] = true
-		if !strings.ContainsAny(text[mark[0]:mark[1]], "☑☒✓✔√") {
+		if strings.HasPrefix(text[mark[0]:], "□") || strings.HasPrefix(text[mark[0]:], "☐") {
 			continue
 		}
 		selected = append(selected, option)

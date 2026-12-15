@@ -16,7 +16,7 @@ WITH calls AS (
 	       (call_trace->>'imageCount')::bigint AS image_count,
 	       pruned_rules_count, saved_tokens_est
 	  FROM filing_precheck_ai_usage
-	 WHERE job_id=$1 AND NOT COALESCE(call_trace ? 'catalogFailure',false)
+	 WHERE job_id=$1
 )
 SELECT COALESCE(stage, 'all'), count(*),
        count(*) FILTER (WHERE NOT usage_reported),

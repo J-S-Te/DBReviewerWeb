@@ -63,102 +63,47 @@ func mergeTargetVisionReceipts(checks []Result, coverage *Coverage, visuals []Au
 	return orderedRules(results, catalog)
 }
 
-// reconcileCloudVisionPages 用途 以同一原件、物理证明行和对应平台为范围归并各图证据。
+// reconcileCloudVisionPages 用途 核对同一原件同一证明行的多页读数是否互相支持。
 // 参数 visuals 为各图独立生成的核验回执，证号仅以本机摘要参与比较。
-// 返回值 保留原图回执，对同一平台读数的真实冲突和证明缺项生成待核。
+// 返回值 保留各图的实际回执，读数互斥时共同转为同一可定位的人工核验。
 func reconcileCloudVisionPages(visuals []AuditSubcheck) []AuditSubcheck {
 	type proofRow struct {
 		materialKey
 		table, row int
 	}
-	indexes := make(map[proofRow]int)
-	var groups [][]int
+	groups := make(map[proofRow][]int)
 	for i, item := range visuals {
 		anchor := item.target.WordAnchor
-		if item.Key != "cloud_certificate_content" || item.certificateReading == "" ||
-			anchor.Table == 0 || anchor.Row == 0 {
-			continue
+		if item.certificateReading != "" && anchor.Table > 0 && anchor.Row > 0 {
+			key := proofRow{item.target.materialKey(), anchor.Table, anchor.Row}
+			groups[key] = append(groups[key], i)
 		}
-		key := proofRow{item.target.materialKey(), anchor.Table, anchor.Row}
-		if index, found := indexes[key]; found {
-			groups[index] = append(groups[index], i)
-			continue
-		}
-		indexes[key] = len(groups)
-		groups = append(groups, []int{i})
 	}
 	visuals = slices.Clone(visuals)
 	for _, group := range groups {
-		visuals = reconcileCloudCertificateRow(visuals, group)
+		reading := visuals[group[0]].certificateReading
+		if slices.ContainsFunc(group[1:], func(i int) bool { return visuals[i].certificateReading != reading }) {
+			markConflictingCloudPages(visuals, group)
+		}
 	}
 	return visuals
 }
 
-// reconcileCloudCertificateRow 用途 识别同一证明栏内的同平台读数冲突、未对应页和缺项。
-// 参数 visuals、positions 为所有当前图像回执及本证明栏的回执下标。
-// 返回值 同一栏经过汇总、可分别定位到各图像的回执。
-func reconcileCloudCertificateRow(visuals []AuditSubcheck, positions []int) []AuditSubcheck {
-	total := visuals[positions[0]].cloudProof.total
-	byPlatform := make([][]int, total+1)
-	for _, i := range positions {
-		observation := visuals[i].cloudProof
-		if observation.total != total || observation.platform < 0 || observation.platform > total {
-			return visuals
-		}
-		byPlatform[observation.platform] = append(byPlatform[observation.platform], i)
-	}
-	missing := false
-	for _, pages := range byPlatform[1:] {
-		if len(pages) == 0 {
-			missing = true
-			continue
-		}
-		reading := visuals[pages[0]].certificateReading
-		if slices.ContainsFunc(pages[1:], func(i int) bool { return visuals[i].certificateReading != reading }) {
-			markCloudProofPagesPending(visuals, pages,
-				"表四同一云平台备案证明栏的各页图像读数不一致，请对照原件核实平台名称、保护等级和备案编号。")
-		}
-	}
-	if unknown := byPlatform[0]; len(unknown) > 1 {
-		markCloudProofPagesPending(visuals, unknown, visuals[unknown[0]].Message)
-	}
-	if missing && len(byPlatform[0]) == 0 {
-		item := visuals[positions[0]]
-		message := "表四部分云平台缺少对应证明，请核对本栏已附图片是否覆盖全部实填平台。"
-		item.Evidence = cloudProofPageEvidence(visuals, positions)
-		return append(visuals, pendingCloudCertificate(item, message, item.Evidence))
-	}
-	return visuals
-}
-
-// markCloudProofPagesPending 用途 保留多张图共同支撑的一项原件待核。
-// 参数 visuals、positions、message 为回执副本、相关图像下标及实际待核原因。
-// 返回值 无，单张图像的覆盖位置保持独立。
-func markCloudProofPagesPending(visuals []AuditSubcheck, positions []int, message string) {
-	refs := cloudProofPageEvidence(visuals, positions)
-	for _, i := range positions {
-		visuals[i] = pendingCloudCertificate(visuals[i], message, refs)
-	}
-}
-
-// cloudProofPageEvidence 用途 合并同一证明栏的原图及支持结论的实填证据。
-// 参数 visuals、positions 为图像回执和当前待核范围的下标。
-// 返回值 原图在前且相同来源只保留一次的依据列表。
-func cloudProofPageEvidence(visuals []AuditSubcheck, positions []int) []Evidence {
+// markConflictingCloudPages 用途 以同栏各页的实际图像出处保留一项多图互相矛盾的待核事项。
+// 参数 visuals 为回执副本，positions 为相互冲突的各页回执位置。
+// 返回值 无，各页的图像位置保留为独立覆盖依据。
+func markConflictingCloudPages(visuals []AuditSubcheck, positions []int) {
 	var refs []Evidence
 	for _, i := range positions {
-		if evidence := visuals[i].Evidence; len(evidence) > 0 && !slices.Contains(refs, evidence[0]) {
-			refs = append(refs, evidence[0])
-		}
+		refs = append(refs, visuals[i].Evidence[0])
 	}
+	const message = "表四同一云平台备案证明栏的各页图像读数不一致，请对照原件核实平台名称、保护等级和备案编号。"
+	key := visuals[positions[0]].Key
+	finding := reviewFinding{Kind: "pending", Source: "local_rules",
+		Field: key, CheckKey: key, Text: message, Evidence: refs}
 	for _, i := range positions {
-		for _, ref := range visuals[i].Evidence {
-			if !slices.Contains(refs, ref) {
-				refs = append(refs, ref)
-			}
-		}
+		visuals[i].Status, visuals[i].Message, visuals[i].finding = "insufficient_evidence", message, finding
 	}
-	return refs
 }
 
 // completeCloudVisionReceipts 用途 核对指定证明栏的全部内嵌媒体是否已有独立视觉回执。
@@ -211,14 +156,8 @@ func cloudImageWithinSlot(doc Document, image Image, location, slot string) bool
 // 参数 coverage、doc 为终态核验台账和相应原件。
 // 返回值 当前报告的拓扑待核范围是否已由原图回执重算。
 func settleTargetVisionCoverage(coverage *Coverage, doc Document) bool {
-	if doc.Kind == report {
-		settled := false
-		for _, image := range doc.TargetImages {
-			if isReportTopology(doc, image) && settleTopologyImageCoverage(coverage, doc, image) {
-				settled = true
-			}
-		}
-		return settled
+	if len(doc.TargetImages) == 1 && doc.TargetImages[0].Topology {
+		return settleTopologyImageCoverage(coverage, doc, doc.TargetImages[0])
 	}
 	if doc.Kind != form || len(doc.TargetImages) == 0 {
 		return false
@@ -226,12 +165,8 @@ func settleTargetVisionCoverage(coverage *Coverage, doc Document) bool {
 	const key = "cloud_certificate_content"
 	coverage.Gaps = slices.DeleteFunc(coverage.Gaps, func(gap CoverageGap) bool {
 		return slices.ContainsFunc(doc.TargetImages, func(image Image) bool {
-			if cloudProofReplacesFieldPlaceholder(gap, doc, image, coverage.Subchecks) {
-				return true
-			}
-			return targetVisionSupersedesGap(gap, doc, image) &&
-				completeCloudVisionReceipts(doc, gap.Location, coverage.Subchecks)
-		})
+			return targetVisionSupersedesGap(gap, doc, image)
+		}) && completeCloudVisionReceipts(doc, gap.Location, coverage.Subchecks)
 	})
 	receipts := coverage.Subchecks
 	coverage.Subchecks = slices.DeleteFunc(slices.Clone(receipts), func(prior AuditSubcheck) bool {
@@ -242,60 +177,20 @@ func settleTargetVisionCoverage(coverage *Coverage, doc Document) bool {
 	return false
 }
 
-// cloudProofReplacesFieldPlaceholder 用途 以同图有原件依据的具体待核替代逐图生成的通用提示。
-// 参数 gap、doc、image、receipts 为覆盖提醒、原件、同栏图像和本批视觉回执。
-// 返回值 当前通用提醒已被同一材料同一张图的正式待核发现覆盖时为真。
-func cloudProofReplacesFieldPlaceholder(gap CoverageGap, doc Document, image Image, receipts []AuditSubcheck) bool {
-	const key, title = "cloud_certificate_content", "云平台备案证明内容"
-	if gap.Kind != GapKindFieldUnverified || gap.SubcheckRuleID != "filing_certificate" ||
-		gap.SubcheckKey != key || gap.Reason != title+"待人工核验" ||
-		gap.AttachmentID != doc.AttachmentID || gap.FileName != maskPersonalData(doc.FileName) ||
-		gap.ScopeID != doc.ScopeID || gap.Location != maskPersonalData(image.Location) ||
-		gap.VisualRecheck != "" || gap.visualRegion != "" ||
-		!cloudImageWithinSlot(doc, image, "", "") {
-		return false
-	}
-	return slices.ContainsFunc(receipts, func(item AuditSubcheck) bool {
-		return item.Key == key && item.ScopeKey == gap.SubcheckScopeKey &&
-			item.finding.Kind == "pending" && HasDirectQuote(item.finding.Evidence) &&
-			isTargetImageReceipt(item, doc, image)
-	})
-}
-
 // settleTopologyImageCoverage 用途 以同图已查证的维度更新人工查验范围。
 // 参数 coverage、doc、image 为本批覆盖账本、所属报告和已送审的目标整图。
 // 返回值 当前图有可信回执并更新剩余待核时为真。单个设备回执仅证明该设备的数量。
 func settleTopologyImageCoverage(coverage *Coverage, doc Document, image Image) bool {
 	verified := make(map[string]bool)
-	imageScope := fieldSubcheckScope(doc, image.Location)
-	var missing, unresolved []string
-	covered := make(map[[2]string]string)
 	for _, item := range coverage.Subchecks {
-		if item.Status == "insufficient_evidence" && strings.HasPrefix(item.Key, "topology_visual_") && item.RuleID == image.RuleID && len(item.Evidence) > 0 {
-			ref := item.Evidence[0]
-			if ref.Kind != "image" || ref.materialKey() != doc.materialKey() || ref.Location != image.Location || ref.VisualRegionID != visualRegionID(image) {
-				continue
-			}
-			covered[[2]string{item.Key, item.ScopeKey}] = item.Title + "待人工核验"
-			if item.Key == topologyDimensionKey("links") && item.Message == unverifiedLinkMessage(ref.Quote) {
-				missing = append(missing, ref.Quote)
-			} else if item.Message != "" && !slices.Contains(unresolved, item.Message) {
-				unresolved = append(unresolved, item.Message)
-			}
-		}
 		if isTargetImageReceipt(item, doc, image) && item.Status != "insufficient_evidence" {
 			verified[item.Key] = true
 		}
 	}
-	if len(verified) == 0 && len(covered) == 0 {
+	if len(verified) == 0 {
 		return false
 	}
 	coverage.Gaps = slices.DeleteFunc(coverage.Gaps, func(gap CoverageGap) bool {
-		if gap.Kind == GapKindFieldUnverified && gap.SubcheckRuleID == image.RuleID &&
-			gap.AttachmentID == doc.AttachmentID && gap.ScopeID == doc.ScopeID && gap.Reason != "" &&
-			covered[[2]string{gap.SubcheckKey, gap.SubcheckScopeKey}] == gap.Reason {
-			return true
-		}
 		return targetVisionSupersedesGap(gap, doc, image)
 	})
 	coverage.Subchecks = slices.DeleteFunc(coverage.Subchecks, func(item AuditSubcheck) bool {
@@ -306,95 +201,23 @@ func settleTopologyImageCoverage(coverage *Coverage, doc Document, image Image) 
 	})
 	var remaining []string
 	if !verified["report_topology_scope"] {
-		for _, dimension := range []string{"zones", "boundary", "deployment"} {
+		for _, dimension := range []string{"zones", "boundary", "deployment", "links"} {
 			if !verified[topologyDimensionKey(dimension)] {
 				remaining = append(remaining, topologyVisionDimension(dimension))
 			}
 		}
 	}
-	if len(missing) > 0 {
-		remaining = append(remaining, "设备连线（送核正文未能证实「"+strings.Join(missing, "」、「")+"」）")
-	} else if !verified["report_topology_scope"] && !verified[topologyDimensionKey("links")] && !slices.ContainsFunc(coverage.Subchecks, func(c AuditSubcheck) bool {
-		return c.Key == topologyDimensionKey("links") && covered[[2]string{c.Key, c.ScopeKey}] != ""
-	}) {
-		remaining = append(remaining, "设备连线（尚无可核对的端点及连接依据）")
-	}
 	key := "report_topology_scope"
-	if len(remaining) == 0 && len(unresolved) == 0 {
+	if len(remaining) == 0 {
 		key = topologyAssetCountField
 	}
-	countsVerified := allTopologyCountsVerified(coverage.Subchecks, doc, image)
-	quantityReason := ""
-	coverage.Subchecks = slices.DeleteFunc(coverage.Subchecks, func(item AuditSubcheck) bool {
-		if !topologyCountPlanForImage(item, doc, image) {
-			return false
-		}
-		quantityReason = item.Message
-		return countsVerified
-	})
-	if !countsVerified && quantityReason == "" {
-		remaining = append(remaining, "设备数量")
-	}
-	if len(remaining) == 0 && len(unresolved) == 0 && countsVerified {
-		return true
-	}
-	// 保留视觉缺口统计。已有数量范围卡时不向其他维度重复追加数量。
-	reason := quantityReason
-	if len(remaining) > 0 {
-		reason = "请对照拓扑原图与报告 R02，核实" + strings.Join(remaining, "、") + "。"
-	}
-	if len(unresolved) > 0 {
-		reason = strings.TrimSpace(reason + "\n" + strings.Join(unresolved, "\n"))
-	}
+	remaining = append(remaining, "设备数量")
 	coverage.recordGap(CoverageGap{AttachmentID: doc.AttachmentID, FileName: doc.FileName, ScopeID: doc.ScopeID,
 		Location: image.Location, Kind: GapKindVisualUnverified,
-		Reason:         reason,
+		Reason:         "请对照拓扑原图与报告 R02，核实" + strings.Join(remaining, "、") + "。",
 		SubcheckRuleID: "assets", SubcheckKey: key,
-		SubcheckScopeKey: imageScope})
+		SubcheckScopeKey: fieldSubcheckScope(doc, image.Location)})
 	return true
-}
-
-// topologyCountPlanForImage 用途 识别视觉回包前登记的同图核数任务。
-// 参数 item 为候选子项，doc 为报告，image 为本次核验的原图。
-// 返回值 仅匹配同一材料、位置与图像的预登记范围，不含任何设备实测回执。
-func topologyCountPlanForImage(item AuditSubcheck, doc Document, image Image) bool {
-	ref := item.target
-	return item.RuleID == image.RuleID && item.Key == topologyAssetCountField &&
-		item.Status == "insufficient_evidence" && item.Title == topologyScopeCardTitle &&
-		ref.Kind == "image_location" && ref.materialKey() == doc.materialKey() &&
-		ref.Location == image.Location && ref.VisualRegionID == visualRegionID(image)
-}
-
-// allTopologyCountsVerified 用途 仅在同一原图的所有具名设备都有数量结论时关闭数量缺口。
-// 参数 checks、doc、image 为逐设备回执、当前报告和目标原图。
-// 返回值 每个已识别设备都已核数且无未匹配设备时为真；名称通过不代表数量通过。
-func allTopologyCountsVerified(checks []AuditSubcheck, doc Document, image Image) bool {
-	names := map[string]bool{}
-	counts := map[string]bool{}
-	for _, item := range checks {
-		if item.Key != topologyAssetIdentityField && item.Key != topologyAssetCountField ||
-			len(item.Evidence) == 0 || topologyCountPlanForImage(item, doc, image) {
-			continue
-		}
-		first := item.Evidence[0]
-		if first.materialKey() != doc.materialKey() || first.Location != image.Location || first.VisualRegionID != visualRegionID(image) {
-			continue
-		}
-		if !isTargetImageReceipt(item, doc, image) || item.ScopeKey == "" || item.partial {
-			return false
-		}
-		if item.Key == topologyAssetIdentityField {
-			names[item.ScopeKey] = true
-		} else {
-			counts[item.ScopeKey] = true
-		}
-	}
-	for scope := range names {
-		if !counts[scope] {
-			return false
-		}
-	}
-	return len(names) > 0
 }
 
 // isTargetImageReceipt 用途 验证回执属于同一物理原件、图像位置与本轮图像内容。
@@ -425,8 +248,7 @@ func targetVisionSupersedesGap(gap CoverageGap, doc Document, image Image) bool 
 		return gap.Kind == GapKindVisualUnverified && gap.SubcheckKey == "cloud_certificate_content" &&
 			(gap.Location == image.Location || gap.Location == paragraph)
 	}
-	if gap.SubcheckKey == topologyOCRCheck || len(doc.TargetImages) > 1 &&
-		gap.Location != "" && gap.Location != image.Location && gap.Location != "R02-07" {
+	if gap.SubcheckKey == topologyOCRCheck {
 		return false
 	}
 	if sameTopologyTextTask(gap.SubcheckKey) && isFieldReceiptPlaceholder(gap.SubcheckKey, gap.Reason) {

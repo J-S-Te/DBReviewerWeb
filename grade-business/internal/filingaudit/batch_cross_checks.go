@@ -36,7 +36,7 @@ var (
 		`(?:开展|进行|发生|存在|实现|已启用)(?:了)?(?:数据交换|数据共享|数据传输|数据同步|数据交互))`)
 )
 
-// planBatchCrossChecks 用途 对每个匹配一份报告的备案对象分别核对新技术、移动应用和具名或全无的数据流转。
+// planBatchCrossChecks 用途 对每个匹配一份报告的备案对象分别核对新技术、移动应用和数据流转。
 // 参数 objects 为能追溯到物理表二、关联表及报告的批次对象。
 // 返回值 独立的对象检查点，未能唯一关联的报告不会形成跨材料结论。
 func planBatchCrossChecks(objects []filingBatchObject) []AuditSubcheck {
@@ -46,12 +46,7 @@ func planBatchCrossChecks(objects []filingBatchObject) []AuditSubcheck {
 			continue
 		}
 		clauses := batchReportClauses(object.reports[0])
-		plan = append(plan, planBatchNewTechnology(object, clauses))
-		if recipients := namedDataFlowChecks(object, clauses); len(recipients) > 0 {
-			plan = append(plan, recipients...)
-		} else {
-			plan = append(plan, planBatchDataFlow(object, clauses))
-		}
+		plan = append(plan, planBatchNewTechnology(object, clauses), planBatchDataFlow(object, clauses))
 		if check, ok := planBatchMobileApplication(object); ok {
 			plan = append(plan, check)
 		}
@@ -282,22 +277,13 @@ func batchFlowObjectAnchors(object filingBatchObject, refs []Evidence) ([]Eviden
 }
 
 // batchLocalFlowAnchors 用途 发布时复核本地跨材料缺陷，使用表二归属而非整份备案表的对象假设。
-// 参数 subject、refs、docs 为本地缺陷的对象、流转原件引文和批次材料。
-// 返回值 复算同对象同位置的双否定或具名接收方证据，否则返回假。
+// 参数 subject、refs、docs 为本地缺陷的对象、原件引文和批次材料。
+// 返回值 可再次通过对象与物理位置验证的三条证据，否则返回假。
 func batchLocalFlowAnchors(subject string, refs []Evidence, docs []Document) ([]Evidence, bool) {
 	inventory := readFilingTableInventory(docs, Unit{})
 	for _, object := range bindFilingBatchObjects(inventory, docs) {
-		if len(object.reports) != 1 || comparable(subject) != object.identity.id.name {
+		if comparable(subject) != object.identity.id.name {
 			continue
-		}
-		if len(refs) == 4 {
-			for _, item := range namedDataFlowChecks(object, batchReportClauses(object.reports[0])) {
-				if item.Status == "issue_found" && slices.EqualFunc(refs, item.Evidence, func(a, b Evidence) bool {
-					return typedIssueAnchor(a) == typedIssueAnchor(b) && a.Quote == b.Quote
-				}) {
-					return item.Evidence, true
-				}
-			}
 		}
 		if anchored, ok := batchFlowObjectAnchors(object, refs); ok {
 			return anchored, true

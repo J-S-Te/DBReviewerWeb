@@ -24,7 +24,7 @@ func TestStageDetailRegistrationRejectsUnknownStage(t *testing.T) {
 	}
 }
 
-// TestStageDetailKeepsPhysicalRequestsAndLocalReceiptsAfterArchive 用途 验证已结束、归档和权限隔离的详情接口。
+// TestStageDetailKeepsPhysicalRequestsAndLocalReceiptsAfterArchive 验证已结束、归档和权限隔离的详情接口。
 // 参数 t 为独立数据库 schema 和合成业务数据的测试上下文。
 // 返回值 无。
 func TestStageDetailKeepsPhysicalRequestsAndLocalReceiptsAfterArchive(t *testing.T) {
@@ -79,12 +79,6 @@ func TestStageDetailKeepsPhysicalRequestsAndLocalReceiptsAfterArchive(t *testing
 		!model.Requests[0].ContentAvailable || model.Requests[1].ContentAvailable {
 		t.Fatalf("回包及已实发超时应按原批次统计，实际 %+v", model)
 	}
-	first := model.Requests[0]
-	if first.PromptTokens == nil || *first.PromptTokens != 500 || first.CacheHitTokens == nil ||
-		*first.CacheHitTokens != 400 || first.SlotWaitMS != 25 || model.Requests[1].PromptTokens != nil ||
-		model.KindSpanMS["quality"] != 900 {
-		t.Errorf("调用计量与墙钟区间应可区分，缺测不记为零 %+v", model.KindSpanMS)
-	}
 	local := queryTestStage(t, mux, filing, job.ID, "materials", http.StatusOK)
 	if len(local.Items) == 0 || local.Items[len(local.Items)-1].Executor != "code" ||
 		local.Items[len(local.Items)-1].Field != "local_field" || local.RequestCount != 0 {
@@ -107,11 +101,10 @@ func recordStageTestCalls(t *testing.T, run *aiExecution) {
 		Content: &filingaudit.ModelCallContent{Request: []filingaudit.ModelCallMessage{
 			{Role: "user", Text: "脱敏材料片段"},
 		}, Response: "实际 AI 正文"},
-		Reported: true, PromptTokens: 500, CompletionTokens: 50, CacheReported: true, CacheHitTokens: 400, CacheMissTokens: 100,
-		Trace: &filingaudit.ModelCallTrace{CallID: "http", CallKind: "quality", RequestSentUnixMS: 1000, ResponseEndedUnixMS: 1600, SlotWaitMS: 25, RuleIDs: []string{rule},
+		Trace: &filingaudit.ModelCallTrace{CallID: "http", RuleIDs: []string{rule},
 			Returned: []filingaudit.ModelReviewReceipt{{RuleID: rule, Status: "pass"}}}})
 	run.recordUsage(ctx, filingaudit.Usage{Stage: filingaudit.SummarizingReview, Outcome: "timeout",
-		Trace: &filingaudit.ModelCallTrace{CallID: "sent", CallKind: "quality", ResponseEndedUnixMS: 1900, RuleIDs: []string{rule}, RequestSentUnixMS: 1234}})
+		Trace: &filingaudit.ModelCallTrace{CallID: "sent", RuleIDs: []string{rule}, RequestSentUnixMS: 1234}})
 	run.recordUsage(ctx, filingaudit.Usage{Stage: filingaudit.SummarizingReview, Outcome: "transport_error",
 		Trace: &filingaudit.ModelCallTrace{CallID: "unsent", RuleIDs: []string{rule}}})
 	run.recordUsage(ctx, filingaudit.Usage{Stage: filingaudit.ReviewingMaterials, Outcome: "success", HTTPStatus: 200})

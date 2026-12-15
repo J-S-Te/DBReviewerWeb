@@ -19,7 +19,7 @@ var leadResponsibilityGap = regexp.MustCompile(
 var leadResponsibilityAdvice = regexp.MustCompile(
 	`^(?:请|需)?(?:提供|补充)(?:网络安全)?分管(?:文件|依据|佐证)(?:并)?(?:核对|确认|核实)?(?:单位负责人|其职责)?$`)
 
-// reconcileTerminalUnitProfile 用途 按物理栏核实邮编并清理旧版要求 06 单独提供分工证明的意见。
+// reconcileTerminalUnitProfile 用途 按已核物理栏处理邮编实填和负责人分管职责的待核。
 // 参数 check 为单位规则，docs 为同批原件，receipts 为本批实际实填回执。
 // 返回值 无。缺少真实物理字段、异法人及有独立证据的意见不参与替换。
 func reconcileTerminalUnitProfile(check *Result, docs []Document, receipts []AuditSubcheck) {
@@ -45,7 +45,9 @@ func reconcileTerminalUnitProfile(check *Result, docs []Document, receipts []Aud
 				continue
 			}
 			matches := func(text string) bool { return isCurrentUnitLeadGap(text, actual.Evidence) }
-			foldTerminalUnitProfile(check, actual, name, matches, leadResponsibilityAdvice.MatchString)
+			if foldTerminalUnitProfile(check, actual, name, matches, leadResponsibilityAdvice.MatchString) {
+				publishUnitLeadResponsibility(check, actual)
+			}
 		}
 	}
 	discardUnitDraftMarker(check, doc)
@@ -167,4 +169,14 @@ func isCurrentUnitLeadGap(text string, refs []Evidence) bool {
 		person, found = strings.CutPrefix(leadTitlePrefix.ReplaceAllString(person, ""), comparable(refs[1].Quote))
 	}
 	return found && leadResponsibilityGap.MatchString(person)
+}
+
+// publishUnitLeadResponsibility 用途 保留表一06分管职责的一张有真实姓名和职务的待核卡。
+// 参数 check 为单位规则，actual 为同一负责人两处实际填报的回执。
+// 返回值 无。仅把已观察到的职责证据缺口发布在独立字段。
+func publishUnitLeadResponsibility(check *Result, actual AuditSubcheck) {
+	pending := AuditSubcheck{RuleID: UnitInformationRuleID, Key: unitLeadResponsibilityField,
+		Status: "insufficient_evidence", Evidence: actual.Evidence,
+		Message: "表一 06 已填写负责人姓名和职务，分管本单位网络安全工作的职责依据待核。请提供可核实的分工材料。"}
+	publishTerminalReceipt(check, pending)
 }

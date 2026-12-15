@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-var imageSensitiveText = regexp.MustCompile(`(?:^|[^0-9])([0-9]{17}[0-9Xx]|1[3-9][0-9]{9})(?:$|[^0-9])|涉密|机密|绝密`)
+var imageSensitiveText = regexp.MustCompile(`(?:^|[^0-9])(?:1[3-9][0-9]{9}|[0-9]{17}[0-9Xx])(?:$|[^0-9])|涉密|机密|绝密`)
 
 // RedactFilingImage 用途 在本机读取图像 OCR 坐标并遮盖任一识别出的号码或密级标记。
 // 参数 ctx、source 为预提取任务和待外发候选的原图栅格字节。
@@ -46,10 +46,7 @@ func redactFilingImage(ctx context.Context, source []byte) (filingImageOCRResult
 	}
 	redacted := image.NewRGBA(img.Bounds())
 	draw.Draw(redacted, redacted.Bounds(), img, img.Bounds().Min, draw.Src)
-	regions, err := filingImageMasks(data, redacted.Bounds())
-	if err != nil {
-		return filingImageOCRResult{}, err
-	}
+	regions := filingImageMasks(data, redacted.Bounds())
 	for _, rect := range regions {
 		draw.Draw(redacted, rect, image.NewUniform(color.Black), image.Point{}, draw.Src)
 	}
@@ -63,68 +60,43 @@ func redactFilingImage(ctx context.Context, source []byte) (filingImageOCRResult
 	return filingImageOCRResult{data: output.Bytes(), regions: len(regions)}, nil
 }
 
-// filingImageMasks 用途 按 OCR 阅读顺序查找跨行拆开的敏感内容，不将行间空白整块涂黑。
+// filingImageMasks 用途 按 Tesseract 行坐标聚合被空格或换行前后分片的数字。
 // 参数 data、bounds 为 TSV 词语记录及原始图片边界。
-// 返回值 逐行遮盖范围，无有效词块或坐标损坏时返回错误并终止外发。
-func filingImageMasks(data []byte, bounds image.Rectangle) ([]image.Rectangle, error) {
-	type lineRange struct {
-		key        string
-		start, end int
-		box        image.Rectangle
+// 返回值 有界的像素化遮盖区域。仅处理等级 5 的 OCR 实际词块。
+func filingImageMasks(data []byte, bounds image.Rectangle) []image.Rectangle {
+	type lineData struct {
+		text   strings.Builder
+		bounds image.Rectangle
 	}
-	var lines []lineRange
-	var text strings.Builder
+	lines := make(map[string]*lineData)
+	var order []string
 	scanner := bufio.NewScanner(bytes.NewReader(data))
 	for scanner.Scan() {
 		cols := strings.SplitN(scanner.Text(), "\t", 12)
-		if cols[0] != "5" {
-			continue
-		}
-		if len(cols) != 12 {
-			return nil, errDocument
-		}
-		word := strings.Join(strings.Fields(cols[11]), "")
-		if word == "" {
+		if len(cols) != 12 || cols[0] != "5" || strings.TrimSpace(cols[11]) == "" {
 			continue
 		}
 		box := tesseractWordBox(cols[6:10], bounds)
 		if box.Empty() {
-			return nil, errDocument
+			continue
 		}
 		key := strings.Join(cols[1:5], ":")
-		if len(lines) == 0 || lines[len(lines)-1].key != key {
-			lines = append(lines, lineRange{key: key, start: text.Len()})
+		if lines[key] == nil {
+			order = append(order, key)
+			lines[key] = &lineData{}
 		}
-		line := &lines[len(lines)-1]
-		for _, ch := range word {
-			if ch >= '０' && ch <= '９' {
-				ch += '0' - '０'
-			}
-			text.WriteRune(ch)
-		}
-		line.end, line.box = text.Len(), line.box.Union(box)
-	}
-	if scanner.Err() != nil || len(lines) == 0 {
-		return nil, errDocument
-	}
-	joined := text.String()
-	spans := imageSensitiveText.FindAllStringSubmatchIndex(joined, -1)
-	for _, span := range spans {
-		// 数字边界的相邻字符可能属于上一行或下一行，不能把该行附带遮盖。
-		if span[2] >= 0 {
-			span[0], span[1] = span[2], span[3]
-		}
+		line := lines[key]
+		line.text.WriteString(strings.Join(strings.Fields(cols[11]), ""))
+		line.bounds = line.bounds.Union(box)
 	}
 	var masks []image.Rectangle
-	for _, line := range lines {
-		for len(spans) > 0 && spans[0][1] <= line.start {
-			spans = spans[1:]
-		}
-		if len(spans) > 0 && spans[0][0] < line.end || imageSensitiveText.MatchString(joined[line.start:line.end]) {
-			masks = append(masks, line.box.Inset(-3).Intersect(bounds))
+	for _, key := range order {
+		line := lines[key]
+		if imageSensitiveText.MatchString(line.text.String()) {
+			masks = append(masks, line.bounds.Inset(-3).Intersect(bounds))
 		}
 	}
-	return masks, nil
+	return masks
 }
 
 // tesseractWordBox 用途 校验工具输出的坐标类型及实际图片范围。

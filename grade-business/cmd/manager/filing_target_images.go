@@ -9,7 +9,7 @@ import (
 
 // readTargetVisionImages 用途 在预提取期间将特定的可见整图绑定到其真实 Word 段落。
 // 参数 doc、source、size 为唯一材料范围及解析时打开的 DOCX。
-// 返回值 同一证明栏中全部可读云证明页，或证据额度内的拓扑候选图。
+// 返回值 同一证明栏中全部可读云证明页，或用于判断拓扑图歧义的最多两张候选图。
 func readTargetVisionImages(doc filingaudit.Document, source io.ReaderAt, size int64) []filingaudit.Image {
 	var images []filingaudit.Image
 	for _, line := range doc.Lines {
@@ -18,7 +18,7 @@ func readTargetVisionImages(doc filingaudit.Document, source io.ReaderAt, size i
 			if ok {
 				images = append(images, image)
 			}
-			if len(images) == filingaudit.TopologyEvidenceLimit && doc.Kind == "classification_report" {
+			if len(images) == 2 && doc.Kind == "classification_report" {
 				return images
 			}
 		}

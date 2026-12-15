@@ -16,8 +16,6 @@ const certificateEvidencePrompt = "依据已核验的表四实际技术选项和
 var platformNumberText = regexp.MustCompile(
 	`((?:(?:云(?:计算|服务)?|大数据)?平台(?:的)?)?备案(?:编号|号)[\t 　]*(?:为[\t 　]*)?[:：]?[\t 　]*(?:\r?\n[\t 　]*)?(?:[_＿]+[\t 　]*)?)([A-Za-z0-9Ａ-Ｚａ-ｚ０-９\p{Han}][A-Za-z0-9Ａ-Ｚａ-ｚ０-９\p{Han}._／/－—-]{3,63})`)
 var platformNumberToken = regexp.MustCompile(`^[A-Za-z0-9Ａ-Ｚａ-ｚ０-９\p{Han}][A-Za-z0-9Ａ-Ｚａ-ｚ０-９\p{Han}._／/－—-]{3,63}$`)
-var platformNumberListTail = regexp.MustCompile(
-	`^[\t 　]*[、，,；;][\t 　]*[_＿]*[\t 　]*([A-Za-z0-9Ａ-Ｚａ-ｚ０-９\p{Han}][A-Za-z0-9Ａ-Ｚａ-ｚ０-９\p{Han}._／/－—-]{3,63})`)
 var platformNumberDigit = regexp.MustCompile(`[0-9０-９]`)
 var proofReportCode = regexp.MustCompile(`^R([0-9]{2})(?:[- 　:：]|$)`)
 var proofMainHeading = regexp.MustCompile(`^(?:[（(][一二三四五六七八九十]+[）)]|[一二三四五六七八九十]+[、.])`)
@@ -28,38 +26,14 @@ var proofFormTable = regexp.MustCompile(`^表[一二三四五六七八九十](?:
 // 返回值 在平台编号字段中出现的原始实填号码。
 func platformNumbersInText(text string) []string {
 	var numbers []string
-	for _, match := range platformNumberText.FindAllStringSubmatchIndex(text, -1) {
-		for _, raw := range platformNumberList(text[match[4]:match[5]], text[match[1]:]) {
-			number := strings.TrimRight(raw, ".")
-			if platformNumberDigit.MatchString(number) && !slices.Contains(numbers, number) {
-				numbers = append(numbers, number)
-			}
+	for _, match := range platformNumberText.FindAllStringSubmatch(text, -1) {
+		number := strings.TrimRight(match[2], ".")
+		if platformNumberDigit.MatchString(number) && !slices.Contains(numbers, number) {
+			numbers = append(numbers, number)
 		}
 	}
 	slices.SortFunc(numbers, func(a, b string) int { return len(b) - len(a) })
 	return numbers
-}
-
-// platformNumberList 用途 读取同一个明确编号标签后的连续并列号码。
-// 参数 first、rest 为首个匹配号码及本行余下文字。
-// 返回值 同一可识别列表的号码，不跨到下一行或后续字段。
-func platformNumberList(first, rest string) []string {
-	numbers := []string{first}
-	for {
-		match := platformNumberListTail.FindStringSubmatchIndex(rest)
-		if match == nil {
-			return numbers
-		}
-		token, tail := rest[match[2]:match[3]], rest[match[1]:]
-		if !platformNumberDigit.MatchString(token) ||
-			strings.HasPrefix(strings.TrimLeft(tail, " \t　"), ":") ||
-			strings.HasPrefix(strings.TrimLeft(tail, " \t　"), "：") ||
-			platformTokenContinues(tail, false) {
-			return numbers
-		}
-		numbers = append(numbers, token)
-		rest = tail
-	}
 }
 
 // documentPlatformNumbers 用途 收集当前批次应在所有文本请求中隐藏的原始平台编号。

@@ -99,11 +99,8 @@ func pendingVisualImages(file reviewedDocument) []Image {
 
 // needsVisualFollowup 用途 检查批准图适用性及当前事项是否仍需要图像证据。
 // 参数 file、check、image 为所属原件、对应规则和批准的图像。
-// 返回值 图像符合原件格式及读取范围且具有待补事项时为真。
+// 返回值 图像符合读取范围且具有待补事项时为真。
 func needsVisualFollowup(file reviewedDocument, check Result, image Image) bool {
-	if image.RuleID == "seals" && !IsPDFSealMaterial(file.doc.FileName) {
-		return false
-	}
 	topology := isReportTopology(file.doc, image)
 	hasImage := len(image.Data) > 0 && len(image.Data) <= maxVisionImageBytes ||
 		topology && len(image.originalOCRImage) != 0
@@ -459,7 +456,8 @@ func (d *DeepSeek) visualObservationWire(image Image, prompt string) ([]byte, er
 		question = "读取原图的资产名称、数量、位置、网络区域、互联和边界。按原图标识定位各自依据。"
 	}
 	parts := []visualContent{{Type: "text", Text: "待核对事项：" + image.RuleID + "。" + question},
-		{Type: "image_url", ImageURL: d.visualURL(image)}}
+		{Type: "image_url", ImageURL: map[string]string{"url": "data:" + image.MIME + ";base64," +
+			base64.StdEncoding.EncodeToString(image.Data), "detail": "original"}}}
 	return json.Marshal(completionInput{d.config.Model, d.reasoningForRules(ObservingImages, nil), d.config.MaxTokens,
 		[]aiMessage{{"system", prompt}, {"user", parts}}, map[string]string{"type": "json_object"}})
 }
@@ -615,15 +613,4 @@ func hasPendingVisualEvidence(file reviewedDocument) bool {
 		}
 	}
 	return false
-}
-
-// visualURL 用途 按视觉供应商能力生成内容项，兼容网关不接收专有原图档位。
-// 参数 image 为已有授权、已通过本机脱敏的图像。
-// 返回值 Chat Completions 图像字段。
-func (d *ModelClient) visualURL(image Image) map[string]string {
-	values := map[string]string{"url": "data:" + image.MIME + ";base64," + base64.StdEncoding.EncodeToString(image.Data)}
-	if d.visionRoute == nil || d.visionRoute.endpoint.Provider == "deepseek" {
-		values["detail"] = "original"
-	}
-	return values
 }

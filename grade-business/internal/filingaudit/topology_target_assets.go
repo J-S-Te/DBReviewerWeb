@@ -2,7 +2,6 @@ package filingaudit
 
 import (
 	"fmt"
-	"regexp"
 	"slices"
 	"strings"
 )
@@ -10,11 +9,6 @@ import (
 const topologyAssetLocationField = "topology_asset_location"
 
 type topologyVisionAsset struct {
-	Position      string     `json:"position"`
-	Box           []int      `json:"box"`
-	Kind          string     `json:"kind"`
-	Instance      string     `json:"instance"`
-	Parent        string     `json:"parent"`
 	DeviceID      string     `json:"device_id"`
 	Name          string     `json:"name"`
 	DiagramName   string     `json:"diagram_name"`
@@ -100,26 +94,10 @@ func targetUnmatchedAssetReview(check AuditSubcheck, image Evidence) bool {
 }
 
 // topologyUnmatchedReviewText 用途 为读取到但缺少正文匹配的标签提供可执行的复核动作。
-// 参数 labels 为同图待核设备的原样标签列表。
+// 参数 labels 为同图待核设备及区域的原样标签列表。
 // 返回值 一条指向原图及报告 R02 的待核说明。
 func topologyUnmatchedReviewText(labels string) string {
-	return "请对照拓扑原图与报告 R02，核对尚未匹配的设备：" + labels + "。"
-}
-
-// 使用完整标签而非子串，避免把数据库服务器、用户终端、监控设备归入逻辑节点。
-var topologyLogicalLabel = regexp.MustCompile(
-	`(?:用户|人员|管理员|访问者|网段|网络|内网|外网|专网|互联网|安全域|机房|区域|.+数据库|操作系统|软件|缓存|中间件)$` +
-		`|^(?:internet|intranet|lan|wan|dmz|监控|缓存服务|监控服务|监控系统|数据库服务)$` +
-		`|^(?:windows(?:server)?|linux|centos|ubuntu|debian|redis|mysql|postgresql|oracle|mongodb|sqlserver|zabbix|prometheus|nginx)(?:[0-9]+[a-z]*)?$`)
-
-// topologyNonDeviceLabel 用途 区分旧视觉回执误列入设备的用户、分区和软件等标签。
-// 参数 name 为原图转录的节点名称。
-// 返回值 可以明确归到非设备节点时为真，其他标签继续设备核对。
-func topologyNonDeviceLabel(name string) bool {
-	// 单独的“数据库”可能是设备简称，不能据此排除或匹配到数据库服务器。
-	key := comparable(name)
-	return topologyLogicalLabel.MatchString(key) ||
-		strings.HasSuffix(key, "区") && topologyObservedZoneName.MatchString(key)
+	return "请对照拓扑原图与报告 R02，核对尚未匹配的设备或分区：" + labels + "。"
 }
 
 // compareTargetTopologyAsset 用途 从图像转录与真实正文建立一对同设备原件依据。
@@ -133,21 +111,12 @@ func compareTargetTopologyAsset(job targetVisionJob, asset topologyVisionAsset,
 		!containsTopologyAssetSubject(asset.DiagramQuote, diagramName) {
 		return nil
 	}
-	// 有设备编号或原图明确写出台数时，仍需核实具体设备及差异。
-	if topologyNonDeviceLabel(diagramName) && asset.DeviceID == "" &&
-		!targetAssetHasNumber(Evidence{Quote: asset.DiagramQuote}, diagramName) {
-		return nil
-	}
 	image := job.doc.evidenceAt(job.image.Location, evidenceQuote(asset.DiagramQuote))
 	image.Kind, image.VisualRegionID = "image", visualRegionID(job.image)
 	image.PDFAnchor = job.image.PDFAnchor
 	source, ok := index[asset.Report.SourceID]
-	ok = ok && topologyReportSource(job, source)
 	quote, exact := semanticQuoteSpan(source.Prompt.Text, asset.Report.Quote)
-	subject, sameID := targetAssetIdentity(asset, source.Prompt.Text, quote)
-	if _, complete := topologyExactLabelQuote(asset.DiagramQuote, diagramName); !complete && !sameID {
-		return nil
-	}
+	subject, sameID := targetAssetIdentity(asset, quote)
 	var nameOnly bool
 	if (!ok || !exact || subject == "") && asset.DeviceID == "" {
 		if ref, found := targetAliasReport(job, diagramName); found {
@@ -167,98 +136,59 @@ func compareTargetTopologyAsset(job targetVisionJob, asset topologyVisionAsset,
 	prose.Quote = evidenceQuote(quote)
 	refs := []Evidence{image, prose}
 	if len(pairedTopologyAssetEvidence(refs, subject)) != 2 &&
-		!targetAssetNamesMatch(asset.DiagramName, asset.ReportName) {
+		targetAssetNameKey(asset.DiagramName) != targetAssetNameKey(asset.ReportName) {
 		return nil
 	}
 	return targetAssetChecks(job.doc, asset, subject, sameID, nameOnly, refs)
 }
 
 // targetAssetIdentity 用途 确认设备在双方具有同一型号编号或可核对的同类名称。
-// 参数 asset 为原图读取，text 为 R02 正文，quote 为已校验到正文的连续引文。
+// 参数 asset、quote 为原图读取和已经校验到 R02 的连续引文。
 // 返回值 设备标识及是否有同一明确编号，缺少绑定时标识为空。
-func targetAssetIdentity(asset topologyVisionAsset, text, quote string) (string, bool) {
+func targetAssetIdentity(asset topologyVisionAsset, quote string) (string, bool) {
 	diagramName, reportName := strings.TrimSpace(asset.DiagramName), strings.TrimSpace(asset.ReportName)
 	if !specificTargetAssetName(reportName) || !containsTopologyAssetSubject(quote, reportName) {
 		return "", false
 	}
 	id := strings.TrimSpace(asset.DeviceID)
 	if topologyAssetIdentifier.MatchString(strings.ToLower(id)) && len([]rune(id)) <= 40 &&
-		containsTopologyAssetSubject(asset.DiagramQuote, id) && containsTopologyAssetSubject(quote, id) &&
-		positiveDeviceQuote(text, quote, id) {
+		containsTopologyAssetSubject(asset.DiagramQuote, id) && containsTopologyAssetSubject(quote, id) {
 		return id, true
 	}
-	if !targetAssetNamesMatch(diagramName, reportName) {
-		return "", false
+	if targetAssetNameKey(diagramName) == targetAssetNameKey(reportName) {
+		return reportName, false
 	}
-	_, quoted := topologyExactLabelQuote(quote, reportName)
-	_, complete := topologyExactLabelQuote(text, reportName)
-	if !quoted || !complete || !positiveDeviceQuote(text, quote, reportName) {
-		return "", false
-	}
-	return reportName, false
+	return "", false
 }
 
-var negativeDeployment = []string{"未部署", "不部署", "未配置", "不配置", "未设置", "不设置", "不涉及", "未安装", "未启用", "计划部署", "拟部署"}
-
-// positiveDeviceQuote 用途 回到短引文所在分句，核对已匹配的编号或名称是否被否定。
-// 参数 text 为完整段落，quote 为回查过的连续引文，label 是被审设备名。
-// 返回值 有同一处真实部署依据且不存在含混的否定指代时为真。
-func positiveDeviceQuote(text, quote, label string) bool {
-	positive := false
-	current := topologyCurrentSentences(text)
-	for _, clause := range topologyQuantityClauses(text) {
-		if !strings.Contains(quote, clause) && !strings.Contains(clause, quote) {
-			continue
-		}
-		if !containsTopologyAssetSubject(clause, label) {
-			continue
-		}
-		if containsOne(clause, negativeDeployment) || !slices.ContainsFunc(current, func(sentence string) bool {
-			return strings.Contains(sentence, clause)
-		}) {
-			return false
-		}
-		positive = true
-	}
-	return positive
-}
-
-// targetAliasReport 用途 在视觉省略设备出处时，从同报告 R02 按完整字面、同义名的顺序定位。
+// targetAliasReport 用途 在视觉省略设备出处时，从同报告 R02 定位唯一的名称对应。
 // 参数 job、label 为当前原件的视觉任务及原图所见设备名。
-// 返回值 精确匹配的设备名称引文。同一匹配级别出现多个位置时交人工对照。
+// 返回值 精确匹配的设备名称引文。存在不同正文位置时仍交人工对照。
 func targetAliasReport(job targetVisionJob, label string) (Evidence, bool) {
 	var ref Evidence
-	bestRank := -1
-	var ambiguous bool
-	labelKey := topologyLabelKey(label)
 	if !specificTargetAssetName(label) {
 		return ref, false
 	}
 	for _, source := range job.sources {
-		if !topologyReportSource(job, source) {
+		if source.Ref.materialKey() != job.doc.materialKey() || source.Ref.Kind != "" ||
+			source.Ref.Location == "" {
 			continue
 		}
-		for _, clause := range topologyQuantityClauses(strings.Join(topologyCurrentSentences(source.Prompt.Text), "。")) {
-			if containsOne(clause, negativeDeployment) {
+		for _, clause := range topologyQuantityClauses(source.Prompt.Text) {
+			if containsOne(clause, []string{"未部署", "不部署", "未配置", "不配置", "未设置", "不设置", "不涉及"}) {
 				continue
 			}
 			quote, found := topologyLabelQuote(clause, label)
 			if !found {
 				continue
 			}
-			rank := 0
-			if topologyLabelKey(quote) == labelKey {
-				rank = 1
+			if ref.Location != "" && ref.Location != source.Ref.Location {
+				return Evidence{}, false
 			}
-			if rank > bestRank {
-				bestRank, ambiguous = rank, false
-				ref, ref.Quote = source.Ref, quote
-			} else if rank == bestRank && ref.Location != source.Ref.Location {
-				ambiguous = true
-			}
+			ref, ref.Quote = source.Ref, quote
 		}
 	}
-	return ref, ref.Location != "" && !ambiguous
+	return ref, ref.Location != ""
 }
 
 // specificTargetAssetName 用途 拒绝使用空名称、通用图例或过长叙述作为具体设备。
@@ -282,7 +212,10 @@ func targetAssetChecks(doc Document, asset topologyVisionAsset, subject string, 
 		name = verifyTopologyAssetName(name, topologyAssetFindingEvidence(name))
 	}
 	checks := []AuditSubcheck{targetAssetSubcheck(doc, "设备名称 · "+subject, name)}
-	if nameOnly {
+	strippedServerOrdinal := comparable(asset.DiagramName) != comparable(asset.ReportName) &&
+		(topologyServerOrdinal.MatchString(topologyLabelKey(asset.DiagramName)) ||
+			topologyServerOrdinal.MatchString(topologyLabelKey(asset.ReportName)))
+	if nameOnly || !sameID && strippedServerOrdinal {
 		return checks
 	}
 	count := reviewFinding{Field: topologyAssetCountField, Subject: asset.ReportName, Evidence: refs}

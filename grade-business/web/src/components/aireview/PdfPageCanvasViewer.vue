@@ -13,7 +13,6 @@ const props = defineProps<{
   normalizedHighlight?: [number, number, number, number]
   citationKey?: object
   quote?: string
-  quoteSnippet?: string
   quotePage?: number
 }>()
 const emit = defineEmits<{
@@ -21,7 +20,7 @@ const emit = defineEmits<{
   'update:total': [total: number]
   'update:scale': [scale: number]
   failed: [message: string, error?: unknown]
-  pageRendered: [url: string, page: number, anchor: Element, citationKey: object | undefined, precise: boolean]
+  pageRendered: [url: string, page: number, anchor: Element]
   quoteLocated: [page: number | undefined]
 }>()
 
@@ -54,7 +53,6 @@ async function draw() {
   cancelAnimationFrame(prefetchFrame)
   failure.value = ''
   const canvasHost = paper.value
-  const citationKey = props.citationKey
   status.value = '正在渲染第 ' + page + ' 页…'
   try {
     const source = await pdfDocument.getPage(page)
@@ -86,7 +84,7 @@ async function draw() {
     canvasHost.replaceChildren(sheet)
     rendered.value = true
     status.value = ''
-    emit('pageRendered', props.url, page, anchor ?? sheet, citationKey, Boolean(anchor))
+    emit('pageRendered', props.url, page, anchor ?? sheet)
     if (page < pdfDocument.numPages) {
       prefetchFrame = requestAnimationFrame(() => {
         if (own === frame) void pdfDocument?.getPage(page + 1).catch(() => {})
@@ -109,36 +107,27 @@ async function draw() {
 async function locateQuote() {
   const own = ++quoteRevision
   const document = pdfDocument
-  const excerpts = [...new Set([props.quote?.trim(), props.quoteSnippet?.trim()])]
-    .filter((value): value is string => Boolean(value))
+  const quote = props.quote
   const previous = quoteMatch
   quoteMatch = undefined
   quoteStatus.value = ''
   emit('quoteLocated', undefined)
-  if (!document || !excerpts.length) {
+  if (!document || !quote) {
     if (previous) void draw()
     return
   }
   quoteStatus.value = '正在查找引文所在页…'
   const current = () => own === quoteRevision && pdfDocument === document
   try {
-    // 先查已知页，两种原文均未命中时才到同一原件的其他页查找。
-    let found: Awaited<ReturnType<typeof findFilingPdfQuote>>
-    for (const preferredPage of props.quotePage ? [props.quotePage, undefined] : [undefined]) {
-      for (const quote of excerpts) {
-        found = await findFilingPdfQuote(document.numPages, quote, page => {
-          const cached = pageText.get(page)
-          if (cached) return cached
-          const loaded = document.getPage(page).then(async (source: any) =>
-            (await source.getTextContent()).items.filter((item: any) => typeof item.str === 'string'))
-          pageText.set(page, loaded)
-          return loaded
-        }, preferredPage, current)
-        if (!current()) return
-        if (found) break
-      }
-      if (found) break
-    }
+    const found = await findFilingPdfQuote(document.numPages, quote, page => {
+      const cached = pageText.get(page)
+      if (cached) return cached
+      const loaded = document.getPage(page).then(async (source: any) =>
+        (await source.getTextContent()).items.filter((item: any) => typeof item.str === 'string'))
+      pageText.set(page, loaded)
+      return loaded
+    }, props.quotePage, current)
+    if (!current()) return
     quoteMatch = found
     quoteStatus.value = found ? '' : 'PDF 文字层未能唯一定位该引文。'
     if (found) {
@@ -314,7 +303,7 @@ function observeResize() {
 watch(() => props.url, () => void open(), { immediate: true })
 watch(() => [props.page, props.zoom, props.rotation, props.highlight, props.normalizedHighlight, props.citationKey],
   () => void draw(), { flush: 'post' })
-watch(() => [props.quote, props.quoteSnippet, props.quotePage, props.citationKey], () => void locateQuote(), { flush: 'post' })
+watch(() => [props.quote, props.quotePage, props.citationKey], () => void locateQuote(), { flush: 'post' })
 onMounted(() => {
   observeResize()
   if (pdfDocument && !rendered.value) void draw()

@@ -96,7 +96,7 @@ func assertProgressStage(t *testing.T, service *Service, id, status, stage strin
 	}
 }
 
-// TestDeepSeekJobProfileAndRetry 用途 核对 PDF 签章适用时模型失败、独立重审和历史结果保留。
+// TestDeepSeekJobProfileAndRetry 用途 核对模型失败时登记缺项、独立重审和历史结果保留。
 // 参数 t 提供显式隔离的 PostgreSQL 和任务上下文。
 // 返回值 无。
 func TestDeepSeekJobProfileAndRetry(t *testing.T) {
@@ -104,8 +104,8 @@ func TestDeepSeekJobProfileAndRetry(t *testing.T) {
 	const id = "00000000-0000-4000-8000-000000000011"
 	source := func(context.Context, string) (Snapshot, error) { return Snapshot{Revision: 1}, nil }
 	content := func(context.Context, string, []Material) ([]filingaudit.Document, filingaudit.Unit, error) {
-		return []filingaudit.Document{{AttachmentID: id, FileName: "定级报告.pdf",
-				Kind: "classification_report", Lines: []filingaudit.Line{{Text: "盖章状态：未盖章", Location: "第 1 页"}}}},
+		return []filingaudit.Document{{AttachmentID: id, FileName: "定级报告.docx",
+				Kind: "classification_report", Lines: []filingaudit.Line{{Text: "盖章状态：未盖章", Location: "第 1 段"}}}},
 			filingaudit.Unit{}, nil
 	}
 	service := New(pool, source, content)

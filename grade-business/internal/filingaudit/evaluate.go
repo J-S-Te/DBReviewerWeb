@@ -50,12 +50,6 @@ func evaluateSelectedRules(docs []Document, unit Unit, asOf time.Time, rules []R
 		if !slices.ContainsFunc(rules, func(selected Rule) bool { return selected.ID == rule.ID }) {
 			continue
 		}
-		if rule.ID == "seals" {
-			if skipped, ok := sealFormatResult(original); ok {
-				results = append(results, skipped)
-				continue
-			}
-		}
 		if emptyTemplateOnly {
 			results = append(results, Result{RuleID: rule.ID, Status: "manual", Message: filingEmptyTemplateMessage})
 			continue
@@ -370,16 +364,14 @@ func dateFieldEvidence(fields map[string][]value) []Evidence {
 	return refs
 }
 
-// evaluateSeals 用途 捕获 PDF 明确记载的缺章结论。
+// evaluateSeals 捕获写明的缺章结论，纸质或图片章印交由人工。
 // 参数 out、in 为结论及材料事实。
 // 返回值 无。
 func evaluateSeals(out *evaluation, in auditInput) {
 	for _, kind := range []string{form, report} {
-		pdfValues := slices.DeleteFunc(slices.Clone(in.entries[kind]["seal"]), func(item value) bool {
-			return !IsPDFSealMaterial(item.source.FileName)
-		})
-		out.read(pdfValues, comparable)
-		_, missing := valuesFor(pdfValues, func(text string) string {
+		values := in.entries[kind]["seal"]
+		out.read(values, comparable)
+		_, missing := valuesFor(values, func(text string) string {
 			switch key := comparable(text); key {
 			case "未盖章", "未用章", "缺章":
 				return key
@@ -403,7 +395,7 @@ func evaluateSeals(out *evaluation, in auditInput) {
 	out.Manual = append(out.Manual, "请按保护等级核对适用的用章要求并查验原件章印")
 }
 
-// evaluateResponsiblePerson 用途 核对定级报告 R05 人员是否与表一 06、08、10 任一人同名。
+// evaluateResponsiblePerson 用途 核对备案表第 08 栏和定级报告 R05 的真实姓名。
 // 参数 out、in 为结论及材料事实。
 // 返回值 无，专家签字由相应辅助材料审核。
 func evaluateResponsiblePerson(out *evaluation, in auditInput) {

@@ -312,10 +312,9 @@ type levelCriterion struct {
 }
 
 type protectionNarrative struct {
-	priorities []int
-	subjects   []levelCriterion
-	degrees    []levelCriterion
-	grade      []levelCriterion
+	subjects []levelCriterion
+	degrees  []levelCriterion
+	grade    []levelCriterion
 }
 
 type reportProtection struct {
@@ -360,22 +359,7 @@ func readReportProtection(doc Document) (facts reportProtection) {
 			continue
 		}
 		text := strings.Join(strings.Fields(line.Text), "")
-		if strings.HasPrefix(line.Text, "R") {
-			switch code := semanticReportHeading(line.Text); code {
-			case "R07":
-				part, section = 0, "subject"
-			case "R08":
-				part, section = 0, "degree"
-			case "R11":
-				part, section = 1, "subject"
-			case "R12":
-				part, section = 1, "degree"
-			default:
-				if code != "" {
-					section = ""
-				}
-			}
-		} else if next, field, ok := protectionSection(text); ok {
+		if next, field, ok := protectionSection(text); ok {
 			part, section = next, field
 		}
 		facts.parts[part].readCriterion(text, section, index)
@@ -456,9 +440,6 @@ func protectionSection(text string) (int, string, bool) {
 func (n *protectionNarrative) readCriterion(text, section string, line int) {
 	if section == "" || strings.Contains(text, "填写说明") || strings.Contains(text, "参考示例") {
 		return
-	}
-	if section == "degree" && strings.Contains(text, "优先考虑") {
-		n.priorities = append(n.priorities, line)
 	}
 	if section == "subject" {
 		text = protectionNegatedClaim.ReplaceAllString(text, "。")
@@ -635,52 +616,13 @@ func checkProtectionPart(out *evaluation, doc Document, part protectionNarrative
 	checkMatrixSelection(out, doc, table, subject.index, degree.index, basis)
 }
 
-var protectionPriority = regexp.MustCompile(`(?:^|[，,。；;])优先考虑([^，,。；;]+)`)
-var protectionFinalDamage = regexp.MustCompile(
-	`(?:^|[，,。；;])(?:即|会)?对([^，,。；;]+?)造成(` + degreePhrase.String() + `)`)
-
-// priorityProtectionSubject 用途 核实分项明确优先采用的客体及其对应损害结论。
-// 参数 doc 为报告原件，part 为该分项正文，degree 为已唯一确定的程度。
-// 返回值 来自前文客体声明的取值和位置，取舍含糊、矛盾或缺少实际结论时为假。
-func priorityProtectionSubject(doc Document, part protectionNarrative, degree levelCriterion) (levelCriterion, bool) {
-	if len(part.priorities) != 1 || part.priorities[0] != degree.line {
-		return levelCriterion{}, false
-	}
-	text := strings.Join(strings.Fields(doc.Lines[degree.line].Text), "")
-	choice := protectionPriority.FindStringSubmatch(text)
-	damage := protectionFinalDamage.FindStringSubmatch(text)
-	if strings.Count(text, "优先考虑") != 1 || choice == nil || damage == nil ||
-		nonActualProtectionText.MatchString(text) || damage[2] != protectionDegrees[degree.index] {
-		return levelCriterion{}, false
-	}
-	selected := protectionSubjectIndex(choice[1])
-	if selected < 0 || selected != protectionSubjectIndex(damage[1]) {
-		return levelCriterion{}, false
-	}
-	for _, item := range part.degrees {
-		for _, named := range matchProtectionSubjects(doc.Lines[item.line].Text, item.line) {
-			if named.index != selected {
-				return levelCriterion{}, false
-			}
-		}
-	}
-	for _, candidate := range part.subjects {
-		if candidate.index == selected {
-			return candidate, true
-		}
-	}
-	return levelCriterion{}, false
-}
-
-// protectionPartCriteria 用途 依据客体声明、明确取舍及损害结论核定该分项。
+// protectionPartCriteria 用途 提取单一客体和侵害程度，也认可同一句明确论证中的客体。
 // 参数 doc、part 为报告原件及当前分项的实际正文。
 // 返回值 客体、程度及两项是否分别能唯一确认。
 func protectionPartCriteria(doc Document, part protectionNarrative) (subject, degree levelCriterion, subjectOK, degreeOK bool) {
 	subject, subjectOK = unambiguousCriterion(part.subjects)
 	degree, degreeOK = unambiguousCriterion(part.degrees)
-	if len(part.priorities) != 0 && degreeOK {
-		subject, subjectOK = priorityProtectionSubject(doc, part, degree)
-	} else if len(part.subjects) == 0 && degreeOK {
+	if len(part.subjects) == 0 && degreeOK {
 		subject, subjectOK = unambiguousCriterion(matchProtectionSubjects(doc.Lines[degree.line].Text, degree.line))
 	}
 	return subject, degree, subjectOK, degreeOK
