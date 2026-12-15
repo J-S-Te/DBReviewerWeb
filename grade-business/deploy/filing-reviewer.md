@@ -26,7 +26,10 @@ DBFilingReviewer 负责审核 API 和 CI。DBReviewerWeb 负责账号、案件�
 
 复用平台的 SSH、ACR、DEPLOY_PATH 和 DEEPSEEK_API_KEY 配置。
 可沿用 DEEPSEEK_VISION_MODEL 密钥与受信的 DEEPSEEK_BASE_URL 变量。
-模型配置在新审核容器启动时加载。独立服务仅绑定回环地址的 18446、18447 端口。
+模型配置在新审核容器启动时加载。独立服务只绑定宿主回环地址，容器内固定使用 18446。
+主备容器交替发布，第一槽使用 18446 或 19446，第二槽使用 18447 或 19447。
+仅当 Docker 报端口占用时尝试本槽的备用端口，保留占用者和当前路由。
+启动和切换时都核对容器实际映射，再将通过版本和合成审核验证的端口写入路由。
 test 宿主需要 Bash、Docker、Python 3、curl、flock 和 GNU coreutils。
 
 ## 共享仓库的镜像区分

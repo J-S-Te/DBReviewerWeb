@@ -56,7 +56,19 @@ func TestReviewerRelease(t *testing.T) {
 		t.Fatal(route, err)
 	}
 	first := s.auditProfile()
-	for _, body := range []string{rev + " 18448\n", rev + " 18447\nextra", "abcd 18446\n"} {
+	for _, port := range []string{"19446", "19447"} {
+		if err := os.WriteFile(path, []byte(rev+" "+port+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		got, err := s.reviewer.route()
+		if err != nil || got.base != "http://127.0.0.1:"+port || got.revision != rev {
+			t.Fatal("备用端口路由不匹配", got, err)
+		}
+	}
+	for _, body := range []string{
+		rev + " 18448\n", rev + " 19448\n", rev + " 19445\n",
+		rev + " 18447\nextra", "abcd 18446\n",
+	} {
 		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
 			t.Fatal(err)
 		}

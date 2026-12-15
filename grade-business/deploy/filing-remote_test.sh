@@ -12,14 +12,36 @@ printf '#!/bin/sh\nexit "${FAIL_SMOKE:-0}"\n' > "$root/bin/python3"
 cat > "$root/bin/docker" <<'SH'
 #!/bin/sh
 case "$*" in
-  "image inspect "*image.title*) echo "$IMAGE_TITLE" ;;
-  "image inspect "*image.revision*) echo "$IMAGE_REVISION" ;;
+  "image inspect "*image.title*) echo "$IMAGE_TITLE"; exit 0 ;;
+  "image inspect "*image.revision*) echo "$IMAGE_REVISION"; exit 0 ;;
   "container inspect "*) exit 1 ;;
-  "inspect "*) echo "$CANDIDATE_IMAGE" ;;
-  "pull "*|"run "*) exit 0 ;;
+  "inspect "*) echo "$CANDIDATE_IMAGE"; exit 0 ;;
+  "pull "*) exit 0 ;;
+  "create "*)
+    while [ "$#" -gt 0 ] && [ "$1" != "-p" ]; do shift; done
+    [ "$#" -ge 2 ] || exit 2
+    [ ! -f "$STATE/pending" ] || exit 3
+    : > "$STATE/pending"
+    binding=${2%:18446}
+    echo "${binding#*:}" >> "$STATE/attempts"
+    echo "$binding" > "$STATE/binding"
+    echo candidate
+    exit 0 ;;
+  "start candidate") ;;
+  "rm candidate") rm "$STATE/pending"; exit $? ;;
+  "port "*)
+    echo "${OVERRIDE_BINDING:-$(cat "$STATE/binding")}"
+    exit 0 ;;
   *) exit 2 ;;
 esac
+binding=$(cat "$STATE/binding")
+if [ -n "$START_ERROR" ]; then echo "$START_ERROR" >&2; exit 1; fi
+case " $BUSY " in
+  *" ${binding#*:} "*) echo "failed to bind host port $binding/tcp: address already in use" >&2; exit 125 ;;
+esac
+rm "$STATE/pending"
 SH
+export STATE="$root"
 chmod +x "$root"/bin/{flock,curl,python3,docker}
 web=$(printf '1%.0s' {1..40})
 old=$(printf '2%.0s' {1..40})
@@ -31,6 +53,31 @@ export probe=$(printf 'echo "%s %s %s"\n' "$web" "$web" "$platform_image" | base
 sed "s|/opt/db-assessment-filing-and-supervision-system|$root|g" \
   "$dir/filing-remote.sh" > "$root/remote"
 route="$root/filing-route/current"
+export IMAGE_TITLE=DBFilingReviewer IMAGE_REVISION="$new"
+first=("$root" "$web" "$new" none "$CANDIDATE_IMAGE")
+if START_ERROR="权限错误" bash "$root/remote" stage "${first[@]}"; then exit 1; fi
+[[ $(cat "$root/attempts") == "18446" && ! -e "$route" ]] || exit 1
+: > "$root/attempts"
+if BUSY="18446 19446" bash "$root/remote" stage "${first[@]}"; then exit 1; fi
+[[ $(cat "$root/attempts") == $'18446\n19446' && ! -e "$route" ]] || exit 1
+: > "$root/attempts"
+BUSY=18446 bash "$root/remote" stage "${first[@]}"
+[[ $(cat "$root/attempts") == $'18446\n19446' && ! -e "$route" ]] || exit 1
+for bad in 0.0.0.0:19446 127.0.0.1:19447 127.0.0.1:19448 $'127.0.0.1:19446\n0.0.0.0:19446'; do
+  if OVERRIDE_BINDING="$bad" bash "$root/remote" activate "${first[@]}"; then exit 1; fi
+  [[ ! -e "$route" ]] || exit 1
+done
+bash "$root/remote" activate "${first[@]}"
+[[ $(cat "$route") == "$new 19446" ]] || exit 1
+[[ $(bash "$root/remote" probe "${first[@]}") == "$new 19446" ]] || exit 1
+: > "$root/attempts"
+next=("$root" "$web" "$old" "$new 19446" "$CANDIDATE_IMAGE")
+IMAGE_REVISION="$old" BUSY=18447 bash "$root/remote" stage "${next[@]}"
+[[ $(cat "$root/attempts") == $'18447\n19447' && $(cat "$route") == "$new 19446" ]] || exit 1
+bash "$root/remote" activate "${next[@]}"
+[[ $(cat "$route") == "$old 19447" ]] || exit 1
+printf '%s 19448\n' "$old" > "$route"
+if bash "$root/remote" probe "${first[@]}"; then exit 1; fi
 args=(activate "$root" "$web" "$new" "$old 18446" "$CANDIDATE_IMAGE")
 printf '%s 18446\n' "$old" > "$route"
 for invalid in "$platform_image" "${CANDIDATE_IMAGE/platform/another}"; do
@@ -41,7 +88,6 @@ for invalid in "$platform_image" "${CANDIDATE_IMAGE/platform/another}"; do
   fi
   [[ $(cat "$route") == "$old 18446" ]] || exit 1
 done
-export IMAGE_TITLE=DBFilingReviewer IMAGE_REVISION="$new"
 if IMAGE_TITLE=other bash "$root/remote" stage "${args[@]:1}"; then
   echo "未拒绝错误服务镜像" >&2
   exit 1

@@ -72,7 +72,7 @@ jobs:
           REVIEW_SERVICE_TOKEN: ${{ secrets.REVIEW_SERVICE_TOKEN }}
         run: |
           current=$(bash grade-business/deploy/filing-ssh.sh probe)
-          [[ "$current" == none || "$current" =~ ^[a-f0-9]{40}\ (18446|18447)$ ]]
+          [[ "$current" == none || "$current" =~ ^[a-f0-9]{40}\ (1[89]44[67])$ ]] || exit 1
           if [[ "${current% *}" == "$REVIEW_SHA" ]]; then
             echo "已核验 $REVIEW_SHA，无需发布。" >> "$GITHUB_STEP_SUMMARY"
           else

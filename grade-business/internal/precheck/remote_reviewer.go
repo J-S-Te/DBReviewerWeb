@@ -61,7 +61,7 @@ type reviewerReply struct {
 	Usage         []filingaudit.Usage
 }
 
-var routeLine = regexp.MustCompile(`^([a-f0-9]{40}) (18446|18447)\n?$`)
+var routeLine = regexp.MustCompile(`^([a-f0-9]{40}) (1[89]44[67])\n?$`)
 var errReviewerRoute = errors.New("备案审核服务路由无效，请检查已发布的审核服务")
 
 // WithReviewer 用途 启用平台受控的本机审核服务，禁止通过代理或重定向转发原件。
