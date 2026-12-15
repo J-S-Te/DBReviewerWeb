@@ -11,7 +11,7 @@ import (
 // 参数 t 为独立单元测试上下文。
 // 返回值 无，采样不固定或提示携带预设设备时失败。
 func TestCompletionSamplingAndTopologyPrompt(t *testing.T) {
-	wire, err := json.Marshal(completionInput{Model: "deepseek-flash"})
+	wire, err := json.Marshal(completionInput{Model: "DeepSeek-V4.1-Flash"})
 	if err != nil {
 		t.Fatal(err)
 	}

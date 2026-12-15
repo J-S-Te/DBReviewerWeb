@@ -53,7 +53,7 @@ func (model *checkpointAssessorProbe) AssessWithCheckpoints(ctx context.Context,
 			stages = []string{filingaudit.ReviewingMaterials}
 		}
 		for _, stage := range stages {
-			run.recordUsage(ctx, filingaudit.Usage{Model: "deepseek-flash", Stage: stage,
+			run.recordUsage(ctx, filingaudit.Usage{Model: "DeepSeek-V4.1-Flash", Stage: stage,
 				Outcome: "success", Reported: true, CacheReported: true, PromptTokens: 420,
 				CacheHitTokens: 100, CacheMissTokens: 320, CompletionTokens: 140, ReasoningTokens: 50,
 				DurationMS: 124, HTTPStatus: 200, FinishReason: "stop", Validation: "valid", ReasoningEffort: "low"})

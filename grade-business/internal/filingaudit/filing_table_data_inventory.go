@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 type filingDataInventory struct {
@@ -139,11 +140,26 @@ func filingInventorySubheading(raw string) bool {
 // 参数 doc、line 为报告和原件段落，raw 为该段位于本小节的内容。
 // 返回值 若该行明确限定紧随其后的全量分类表，返回实际标题出处。
 func (section *filingReportDataSection) addLine(doc Document, line Line, raw string) Evidence {
-	if line.Location == "" || line.Matrix != nil || nonActualProtectionText.MatchString(raw) ||
-		filingDataOpenScope.MatchString(raw) {
+	if line.Location == "" || line.Matrix != nil || nonActualProtectionText.MatchString(raw) {
 		return Evidence{}
 	}
-	ref := filingLineEvidence(doc, line, line.Text)
+	var heading Evidence
+	for _, sentence := range strings.Split(raw, "。") {
+		if sentence = strings.TrimSpace(sentence); sentence != "" {
+			heading = section.addStatement(doc, line, sentence)
+		}
+	}
+	return heading
+}
+
+// addStatement 用途 在句号边界内识别名单，避免后续分级、地点或处理活动混入数据名。
+// 参数 doc、line 提供原件和物理段落，raw 是该段内的连续语句。
+// 返回值 指向后续全量表格的标题证据，否则为空。
+func (section *filingReportDataSection) addStatement(doc Document, line Line, raw string) Evidence {
+	if filingDataOpenScope.MatchString(raw) {
+		return Evidence{}
+	}
+	ref := filingLineEvidence(doc, line, raw)
 	raw = strings.TrimRight(raw, "。；; ")
 	if match := filingDataCount.FindStringSubmatch(raw); match != nil &&
 		(match[1] != "" || match[3] != "") {
@@ -179,6 +195,37 @@ func (section *filingReportDataSection) addLine(doc Document, line Line, raw str
 	return Evidence{}
 }
 
+// splitDataList 用途 按正文分隔符切分名单，保留括号内的字段与原文标点。
+// 参数 text 为待分段的名称或分级语句，separators 为本层允许的分隔符。
+// 返回值 保留空项的原文切片，括号不配对时返回空切片。
+func splitDataList(text, separators string) []string {
+	var parts []string
+	var closers []rune
+	start := 0
+	for i, ch := range text {
+		switch ch {
+		case '（':
+			closers = append(closers, '）')
+		case '(':
+			closers = append(closers, ')')
+		case '）', ')':
+			if len(closers) == 0 || closers[len(closers)-1] != ch {
+				return nil
+			}
+			closers = closers[:len(closers)-1]
+		default:
+			if len(closers) == 0 && strings.ContainsRune(separators, ch) {
+				parts = append(parts, text[start:i])
+				start = i + utf8.RuneLen(ch)
+			}
+		}
+	}
+	if len(closers) != 0 {
+		return nil
+	}
+	return append(parts, text[start:])
+}
+
 // addList 用途 将明确的名称串拆成最小数据分类单元并校验可用性。
 // 参数 body、ref 为实际名单和值出处，minimal 表示是否明确使用最小分类口径。
 // 返回值 无，含开放结尾、空名或重复名的名单保留为已见下限。
@@ -187,7 +234,7 @@ func (section *filingReportDataSection) addList(body string, ref Evidence, minim
 		return
 	}
 	var names []value
-	parts := strings.Split(strings.NewReplacer("、", "，", ",", "，", "；", "，", ";", "，").Replace(body), "，")
+	parts := splitDataList(body, "、，,；;")
 	for _, part := range parts {
 		name := strings.Trim(strings.TrimSpace(part), "“”\"")
 		if filingInventoryName(name) && strings.Contains(ref.Quote, name) {
@@ -195,7 +242,7 @@ func (section *filingReportDataSection) addList(body string, ref Evidence, minim
 		}
 	}
 	section.explicit = appendFilingDataNames(section.explicit, names...)
-	section.explicitValid = minimal && len(names) == len(parts) &&
+	section.explicitValid = minimal && len(parts) > 0 && len(names) == len(parts) &&
 		len(section.explicit) == len(names) && (len(section.totals) == 0 || section.totalsMatch(len(names)))
 }
 
@@ -316,7 +363,8 @@ func appendFilingDataNames(names []value, items ...value) []value {
 func filingInventoryName(name string) bool {
 	key := comparable(name)
 	return key != "" && branchActualValue(name) && !nonActualProtectionText.MatchString(name) &&
-		!filingDataOpenScope.MatchString(name) && !strings.ContainsAny(name, "、，,；;：:/／\n�") &&
+		!filingDataOpenScope.MatchString(name) && len(splitDataList(name, "、，,；;")) == 1 &&
+		!strings.ContainsAny(name, "：:/／\n�") &&
 		!filingDataOtherLabel.MatchString(name) && !filingDataJoinedNames.MatchString(name) &&
 		!slices.Contains([]string{"数据名称", "数据类型", "数据类别", "数据分类最小单元", "数据级别",
 			"拟定数据级别", "一般数据", "重要数据", "核心数据", "是否涉及个人信息"}, key)

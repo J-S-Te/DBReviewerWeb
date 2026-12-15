@@ -191,6 +191,8 @@ func recordRequiredFieldGaps(coverage *Coverage) {
 		reason := check.Title + "待人工核验"
 		if check.Status == "execution_failed" && check.Message != "" {
 			reason = check.Title + "：" + check.Message
+		} else if check.Key == topologyAssetIdentityField && check.Message != "" && topologyImageObservation(target) {
+			reason = check.Message
 		} else if strings.HasPrefix(check.Key, filingTableCountPrefix) || check.Key == reportConclusionNameField ||
 			check.Key == filingUnitNameSpec.key || check.Key == filingBranchPrefix+"grading_09_status" ||
 			strings.HasPrefix(check.Key, "filing_directory_") {

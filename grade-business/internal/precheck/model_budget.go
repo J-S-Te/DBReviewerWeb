@@ -42,9 +42,12 @@ func (run *aiExecution) reserveModelBudget(ctx context.Context, limits filingaud
 
 // modelBudgetDelta 用途 计算可信回执与预留的差额，供写入用量的事务一起结算。
 // 参数 ctx 为携带模型请求预留的上下文，usage 为真实供应商回执。
-// 返回值 需要加到任务已用预算的差额。无回执时保留原预留。
+// 返回值 需要加到任务已用预算的差额。仅确认未发送的目录失败可全额退回，无发送结果时保留预留。
 func modelBudgetDelta(ctx context.Context, usage filingaudit.Usage) int64 {
 	reserved, ok := filingaudit.ModelRequestReservation(ctx)
+	if ok && usage.UnsentCatalogFailure() {
+		return -reserved
+	}
 	if !ok || !usage.Reported {
 		return 0
 	}

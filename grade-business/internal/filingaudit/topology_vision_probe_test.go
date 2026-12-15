@@ -30,7 +30,7 @@ func TestVerifySyntheticTopologyVision(t *testing.T) {
 		}}})
 	}))
 	defer server.Close()
-	model := newDeepSeek(DeepSeekConfig{Model: "deepseek-flash", VisionModel: "fixture-vision",
+	model := newDeepSeek(DeepSeekConfig{Model: "DeepSeek-V4.1-Flash", VisionModel: "fixture-vision",
 		IncludeImages: true, TimeoutSeconds: 2}, "fixture-key").WithDefaultSemanticBundles()
 	model.endpoint = server.URL
 	if err := model.VerifySyntheticTopologyVision(t.Context()); err != nil || calls.Load() != 1 {

@@ -27,7 +27,7 @@ const reportCurrentObject = `本系统|本定级对象|本次定级对象|该定
 var reportDatedEvent = regexp.MustCompile(
 	`^(?:` + reportCurrentObject + `)\s*(?:已)?(?:于|自)\s*(?P<day>` +
 		strings.Trim(knownDate.String(), "^$") +
-		`)\s*(?:起)?\s*(?P<event>完成(?:了)?(?:本次|本轮)(?:网络安全等级保护)?定级|(?:正式)?(?:投入运行|投入使用|投运)|正式上线)$`)
+		`)\s*(?:起)?\s*(?P<event>完成(?:了)?(?:本次|本轮)(?:网络安全等级保护)?定级|(?:正式)?(?:投入运行|投入生产运行|投入使用|投运)|正式上线)$`)
 
 var reportDatePresentSubject = regexp.MustCompile(`^(?:` + reportCurrentObject + `)\s*`)
 

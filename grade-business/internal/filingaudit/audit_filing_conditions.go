@@ -243,10 +243,10 @@ func planFilingServiceQuantities(doc Document, table filingSubcheckRows) []Audit
 }
 
 // planDataFilingConditions 用途 核对一张表六内个人信息、规模和数据来源的确定性条件。
-// 参数 doc、table 为备案表原件与当前数据分类单元。
+// 参数 doc、table 为备案原件与数据分类单元，reported 为同项报告事实。
 // 返回值 各项分别独立定位的回执。
-func planDataFilingConditions(doc Document, table filingSubcheckRows) []AuditSubcheck {
-	checks := planFilingPersonalConditions(doc, table)
+func planDataFilingConditions(doc Document, table filingSubcheckRows, reported ...personalFact) []AuditSubcheck {
+	checks := planFilingPersonalConditions(doc, table, reported...)
 	if cell, found := findFilingConditionCell(table, "月增长量", "数据月增长量"); found {
 		checks = append(checks, filingMonthlyGrowthReceipt(doc, table, cell))
 	}
@@ -299,39 +299,81 @@ func filingPersonalInfoSelection(doc Document, table int) []value {
 	var selection []value
 	for _, group := range filingSubcheckTables(doc, table) {
 		cell, found := findFilingConditionCell(group, "个人信息涉及情况")
-		if !found || cell.value.Line < 0 || cell.value.End > len(doc.Lines) || cell.value.Line >= cell.value.End {
-			continue
-		}
-		for _, line := range doc.Lines[cell.value.Line:cell.value.End] {
-			text := fieldText(line.Text)
-			for _, mark := range selectedPersonalData.FindAllString(text, -1) {
-				selection = append(selection, value{text: mark, source: filingLineEvidence(doc, line, mark)})
-			}
-			if mark := selectedFilingConditionOption(text, "不涉及"); mark != "" {
-				selection = append(selection, value{text: mark, source: filingLineEvidence(doc, line, mark)})
-			}
+		if found {
+			selection = append(selection, personalCellSelections(doc, cell.value)...)
 		}
 	}
 	return selection
 }
 
-// planFilingPersonalConditions 用途 在同一张表六核对个人信息勾选冲突和万条实填。
-// 参数 doc、table 为实际备案表和当前数据分类单元。
+// personalCellSelections 用途 按原始行提取同格勾选，供字段规则和跨材料核对共同使用。
+// 参数 doc 为备案原件，cell 为当前表六的个人信息值格。
+// 返回值 实际选中的选项与原段坐标，无法回查时为空。
+func personalCellSelections(doc Document, cell filingFormCell) []value {
+	if cell.Line < 0 || cell.End > len(doc.Lines) || cell.Line >= cell.End {
+		return nil
+	}
+	var selection []value
+	for _, line := range doc.Lines[cell.Line:cell.End] {
+		text := fieldText(line.Text)
+		for _, mark := range selectedPersonalData.FindAllString(text, -1) {
+			selection = append(selection, value{text: mark, source: filingLineEvidence(doc, line, mark)})
+		}
+		if mark := selectedFilingConditionOption(text, "不涉及"); mark != "" {
+			selection = append(selection, value{text: mark, source: filingLineEvidence(doc, line, mark)})
+		}
+	}
+	return selection
+}
+
+const personalCountGuidance = "如确认涉及个人信息，请同步核对表六 07 的个人信息数量（万条）。"
+
+// planFilingPersonalConditions 用途 在同一张表六核对个人标识、勾选和条数，矛盾时仅附条件提示。
+// 参数 doc、table 为实际备案表和当前数据分类单元，reported 为同一数据项的报告依据。
 // 返回值 勾选与数量的独立回执，不从容量单位推导记录数。
-func planFilingPersonalConditions(doc Document, table filingSubcheckRows) []AuditSubcheck {
+func planFilingPersonalConditions(doc Document, table filingSubcheckRows, reported ...personalFact) []AuditSubcheck {
 	cell, found := findFilingConditionCell(table, "个人信息涉及情况")
 	if !found {
 		return nil
 	}
-	personal := selectedPersonalData.MatchString(cell.value.Text)
-	noPersonal := selectedFilingConditionOption(cell.value.Text, "不涉及") != ""
-	if !personal && !noPersonal {
-		return nil
+	var selected personalClass
+	var ref Evidence
+	outcome := evaluation{Notes: []string{"表六个人信息涉及时的实际勾选已核对"}}
+	for _, mark := range personalCellSelections(doc, cell.value) {
+		outcome.addEvidence(mark.source)
+		kind := personalSelectionClass(mark.text)
+		selected |= kind
+		if kind != personalNone {
+			ref = mark.source
+		}
 	}
-	ref := filingCellEvidence(doc, cell.value)
-	outcome := evaluation{Evidence: []Evidence{ref}, Notes: []string{"表六个人信息涉及时的实际勾选已核对"}}
-	if personal && noPersonal {
+	personal, noPersonal := selected&^personalNone != 0, selected&personalNone != 0
+	if selected != 0 {
+		cell.value.Location = outcome.Evidence[0].Location
+	}
+	switch {
+	case selected == 0:
+		outcome.addEvidence(filingCellEvidence(doc, cell.value))
+		if len(outcome.Evidence) == 0 {
+			outcome.addEvidence(filingCellEvidence(doc, cell.label))
+		}
+		text := cell.value.Text
+		blank := strings.Trim(text, " \t　_＿—-") == "" || (strings.Count(text, "□")+strings.Count(text, "☐") == 4 &&
+			!conditionalSelectedOption.MatchString(text) && strings.Contains(text, "不涉及") && strings.Contains(text, "敏感个人信息"))
+		if blank && filingConditionBlankReadable(doc, cell, text) {
+			outcome.Failed = []string{"表六 06 个人信息涉及情况未勾选，请按本表数据清单选择实际类别。"}
+		} else {
+			outcome.Manual = []string{"表六 06 未能可靠识别勾选标记，请核实本表个人信息涉及情况。"}
+		}
+	case personal && noPersonal:
 		outcome.Failed = []string{"备案表表六同时勾选不涉及和具体个人信息类别"}
+	default:
+		comparePersonalSelection(doc, table, selected, reported, &outcome)
+		if noPersonal && len(outcome.Failed) == 1 {
+			if quantity, found := findFilingConditionCell(table, "数据总量", "数据总量万条"); found && personalQuantityBlank(doc, quantity) {
+				outcome.Failed[0] += personalCountGuidance
+			}
+		}
 	}
 	checks := []AuditSubcheck{filingConditionReceipt(doc, table, carriedDataRuleID,
 		filingConditionField{key: "personal_selection", title: "表六个人信息勾选"}, cell, outcome)}
@@ -339,6 +381,44 @@ func planFilingPersonalConditions(doc Document, table filingSubcheckRows) []Audi
 		return checks
 	}
 	return append(checks, filingPersonalCountReceipt(doc, table, ref))
+}
+
+// personalQuantityBlank 用途 区分同表中可确认的万条空栏与未解析或未设置的栏位。
+// 参数 doc 为备案表原件，cell 为该张表六的总量实填格。
+// 返回值 仅在原件可读、没有实填数量且可见万条空栏时为真。
+func personalQuantityBlank(doc Document, cell filingConditionCell) bool {
+	text := cell.value.Text
+	return !filingQuantityFilled(text, personalCountValue) && personalCountBlank.MatchString(text) &&
+		filingConditionBlankReadable(doc, cell, text)
+}
+
+// personalCountEvidence 用途 在同一总量格内定位万条所在段落，避免将容量段作为个人信息条数的出处。
+// 参数 doc、cell 为备案表和已定位的数据总量值格。
+// 返回值 唯一符合实填状态的段落引文，分段不可读或有歧义时沿用原格范围。
+func personalCountEvidence(doc Document, cell filingFormCell) Evidence {
+	fallback := filingCellEvidence(doc, cell)
+	if cell.End-cell.Line < 2 {
+		return fallback
+	}
+	input := branchCellInput(doc, cell, Evidence{})
+	if !input.known {
+		return fallback
+	}
+	filled := filingQuantityFilled(cell.Text, personalCountValue)
+	var selected Evidence
+	for _, ref := range input.evidence {
+		if filled && !filingQuantityFilled(ref.Quote, personalCountValue) || !filled && !personalCountBlank.MatchString(ref.Quote) {
+			continue
+		}
+		if selected.Location != "" {
+			return fallback
+		}
+		selected = ref
+	}
+	if selected.Location == "" {
+		return fallback
+	}
+	return selected
 }
 
 // filingPersonalCountReceipt 用途 只在实际勾选个人信息后核对同一表六的万条栏。
@@ -349,16 +429,25 @@ func filingPersonalCountReceipt(doc Document, table filingSubcheckRows, trigger 
 	cell, found := findFilingConditionCell(table, "数据总量", "数据总量万条")
 	var outcome evaluation
 	outcome.addEvidence(trigger)
+	var quantity Evidence
 	if found {
-		outcome.addEvidence(filingCellEvidence(doc, cell.value))
+		quantity = personalCountEvidence(doc, cell.value)
+		outcome.addEvidence(quantity)
 	}
 	switch {
 	case found && filingQuantityFilled(cell.value.Text, personalCountValue):
 		outcome.Notes = append(outcome.Notes, spec.title+"栏已填写")
-	case found && filingConditionBlankReadable(doc, cell, cell.value.Text) && personalCountBlank.MatchString(cell.value.Text):
+	case found && personalQuantityBlank(doc, cell):
 		outcome.Failed = append(outcome.Failed, "备案表表六勾选了涉及个人信息，数据总量的个人信息万条栏空白")
 	default:
 		outcome.Manual = append(outcome.Manual, "请核对同一表六的个人信息万条实填栏")
 	}
-	return filingConditionReceipt(doc, table, carriedDataRuleID, spec, cell, outcome)
+	check := filingConditionReceipt(doc, table, carriedDataRuleID, spec, cell, outcome)
+	if quantity.Location != "" && quantity.Location != cell.value.Location {
+		check.target = doc.evidenceAt(quantity.Location, "")
+		if check.finding.Kind != "" {
+			check.finding.Place = quantity.Location
+		}
+	}
+	return check
 }

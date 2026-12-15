@@ -142,12 +142,23 @@ export interface FilingAuditQualityFinding {
 }
 
 export interface FilingAuditQuality {
+  unfinishedRanges?: {
+    objectId?: string
+    attachmentId?: string
+    fileName: string
+    scopeId?: string
+    start: string
+    end?: string
+    reason: string
+    retryable?: boolean
+  }[]
   status: 'complete' | 'partial' | 'skipped' | 'disabled' | string
   findings?: FilingAuditQualityFinding[]
   dropped?: number
 }
 
 export interface FilingAuditConclusion {
+  reviewKind?: 'technical' | 'material' | 'external'
   id: string
   domain: string
   domainLabel: string
@@ -165,6 +176,7 @@ export interface FilingAuditConclusion {
   previousConclusion?: string
   evidence?: FilingRuleEvidence[]
   reviewLocations?: FilingAuditIssue["reviewLocations"]
+  citationPreview?: Pick<FilingAuditIssue, 'evidence' | 'reviewLocations'>
   sources?: string[]
   ruleIds?: string[]
   quality?: boolean
@@ -191,8 +203,28 @@ export interface FilingConclusionReviewPage {
 }
 
 export interface FilingAuditCoverage {
+  comprehensive?: {
+    published?: boolean
+    relationRetryable?: boolean
+    relationTotal?: number
+    relationChecked?: number
+    relationPending?: number
+    items?: {
+      domain: string
+      key: string
+      status: string
+      subject?: string
+      message?: string
+      evidence?: FilingRuleEvidence[]
+    }[]
+    status: 'partial' | 'complete'
+    reviewed: number
+    unresolved: number
+    limitations?: string[]
+  }
   status: 'complete' | 'partial' | 'unknown'
   gaps?: {
+    reviewKind?: 'technical' | 'material' | 'external'
     publicationKey?: string
     attachmentId?: string
     fileName?: string
@@ -214,6 +246,7 @@ export interface FilingAuditCoverage {
   conclusions?: FilingAuditConclusion[]
   fixedConclusions?: FilingAuditConclusion[]
   conclusionDiff?: {
+    unverified?: FilingAuditConclusion[]
     new: number; changed: number; existing: number; fixed: number
     previousTotal?: number; currentTotal?: number; matched?: number; consistencyRate?: number
     previousCounts?: Record<string, number>; currentCounts?: Record<string, number>
@@ -270,6 +303,7 @@ export interface Precheck {
     durationMs?: number
     reason?: string
     imageCount?: number
+    failedImageCount?: number
   }[]
   materialReviewTotal?: number
   materialReviews?: {
@@ -315,6 +349,14 @@ export interface PrecheckStageItem {
 }
 
 export interface PrecheckStageDetail {
+  catalogFailures?: {
+    httpStatus?: number
+    reason: string
+    message: string
+    attempts: number
+    durationMs: number
+  }[]
+  kindSpanMs?: Record<string, number>
   stage: PrecheckTraceStage
   requestCount: number
   items: PrecheckStageItem[]
@@ -327,10 +369,20 @@ export interface PrecheckStageDetail {
     ruleIds?: string[]
     outcome: string
     validation?: string
+    requestSentUnixMs?: number
+    responseEndedUnixMs?: number
+    slotWaitMs?: number
+    promptTokens?: number
+    completionTokens?: number
+    cacheHitTokens?: number
+    cacheMissTokens?: number
     durationMs: number | null
     attempt?: number
     retryReason?: string
     returned?: {
+      receiptType?: string
+      observationIndex?: number
+      reportedStatus?: string
       ruleId: string
       field?: string
       action?: string

@@ -105,7 +105,7 @@ func effectiveWordFormat(format string, converted bool) string {
 // 划分前原件锚点、文件名、原件、大小、批准配置和本批 OCR 剩余额度。
 // 返回值 无，更新对应报告和可确认归属的视觉区域及覆盖缺口。
 func readFilingEvidence(ctx context.Context, docs []filingaudit.Document, originalLines []filingaudit.Line,
-	name string, source io.ReaderAt, size int64, model *filingaudit.DeepSeek, _ *int,
+	name string, source io.ReaderAt, size int64, model *filingaudit.ModelClient, _ *int,
 ) {
 	if len(docs) == 0 {
 		return
@@ -130,6 +130,9 @@ func readFilingEvidence(ctx context.Context, docs []filingaudit.Document, origin
 	var target filingVisualTarget
 	model.VisitApprovedVisualImages(ctx, original, originalSize,
 		func(ctx context.Context, region filingaudit.VisionRegion) (filingaudit.Image, bool) {
+			if region.RuleID == "seals" && !filingaudit.IsPDFSealMaterial(name) {
+				return filingaudit.Image{}, false
+			}
 			if region.DOCParagraph != 0 {
 				target = filingVisualTarget{index: -1,
 					location: fmt.Sprintf("旧版 Word 第 %d 段", region.DOCParagraph),
@@ -145,6 +148,9 @@ func readFilingEvidence(ctx context.Context, docs []filingaudit.Document, origin
 			}
 			return readFilingApprovedRegion(ctx, source, size, region, docs[target.index], &target)
 		}, func(region filingaudit.VisionRegion, image filingaudit.Image, ok bool) {
+			if region.RuleID == "seals" && !filingaudit.IsPDFSealMaterial(name) {
+				return
+			}
 			if !ok && target.reason == "" && region.OCROriginalImage && region.Crop == (filingaudit.VisionRect{}) {
 				target.reason = "批准用于 OCR 的原图无法核实为当前报告的可用拓扑图"
 			}

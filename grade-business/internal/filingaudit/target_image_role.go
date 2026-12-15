@@ -3,11 +3,12 @@ package filingaudit
 import "strings"
 
 // InferImageRole 用途 依据图片所在文档位置和相邻段落标题推断视觉角色。
-// 参数 doc、line 为图片所属材料和真实段落；返回值不含任何单位或地区特例。
+// 参数 doc、line 为图片所属材料和真实段落。
+// 返回值 为核验规则及技术类型，普通插图返回空值。
 func InferImageRole(doc Document, line Line) (rule, technology string) {
 	if doc.Kind == report {
-		for _, text := range nearbyImageText(doc.Lines, line.Location, 4) {
-			if containsOne(text, []string{"拓扑", "网络结构", "架构图", "网络拓扑", "拓扑结构"}) {
+		for _, text := range nearbyImageText(doc.Lines, line.Location, 1) {
+			if wordTopologyCaption(text) {
 				return "assets", ""
 			}
 		}

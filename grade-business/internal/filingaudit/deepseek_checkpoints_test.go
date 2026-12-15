@@ -330,7 +330,7 @@ func assertCheckpointQuality(t *testing.T, batch BatchResult) {
 	t.Helper()
 	if len(batch.Checks) != len(Rules()) || batch.Checks[0].Status != "pass" || batch.Checks[1].Status != "fail" ||
 		len(batch.Checks[1].Evidence) != 2 || batch.Checks[1].Evidence[1].AttachmentID != "test-attachment-1" ||
-		batch.Checks[1].Evidence[1].Location != "第 1 段" || batch.Checks[4].Status != "manual" {
+		batch.Checks[1].Evidence[1].Location != "第 1 段" || batch.Checks[4].Status != "not_applicable" {
 		t.Fatalf("跨材料冲突、定位或待核验状态异常：%+v", batch)
 	}
 }

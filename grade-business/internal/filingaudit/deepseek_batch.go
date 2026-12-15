@@ -18,6 +18,7 @@ const (
 const documentReviewPrompt = `
 
 【逐份审核】
+` + sealScopePrompt + `
 本轮只审核当前文件。区分本件可确认的事实、本件已证实的问题和需要其他材料才能判断的事项。
 本件有原件证据支持的明确缺陷时使用 fail，待跨材料确认不抵消已证实的缺陷。当前材料不承担该项检查时用 manual 并写【本件无对应内容】。
 只有本件可承担且已有充分证据、无需跨材料确认时，才给该规则 pass。主管人员姓名及职责使用文字证据。
@@ -39,6 +40,7 @@ textExcerptTruncated 为 true 时，按实际可见范围审查并指出未覆�
 仅当本件原文足以判断云计算和大数据均未采用时，备案证明规则才可给 not_applicable。`
 
 const summaryReviewPrompt = `
+` + sealScopePrompt + `
 本轮终审汇总定级报告和备案表，按 rules 输出列明的结论。fileReviews 是单件和跨材料核对结果，sources 是本轮可引用的已脱敏摘录及结构证据。
 kind=image 是经过批准的图像区域的可见观察，只能用于其 ruleId 对应的核对，图像真实性继续交人工确认。
 fileReviews 的 topologyStatus 是系统记录的图像核验状态。image_location 仅说明本地发现了内嵌图。certificateImageFor 标记原件证明栏内已附图片，只用于证明提供情况，图片内容另按经过批准的图像观察或对应独立证明核对。OCR 补读标签只说明文字线索，图文结论引用实际图像观察及报告原文。
@@ -115,10 +117,10 @@ protection_level。按表三 01、02、03 对照报告 R07 至 R09、R11 至 R14
 两分项可核实时核对最终等级是否取较高者，同时保留单件中已证实的分项矛盾和待复核事项。
 侵害客体论证以本对象的实际数据、服务和因果关系判断。有可用对照语料时文本相似度仅作复核线索，单件不生成虚构百分比。
 filing_certificate。用表四实际选项和资产规则已核验的采用情况确定证明适用性。核对对应证明是否提供，证明上的平台名称、等级、编号及归属。适用条件不明时列证明适用性待核。仅当云计算与大数据均明确未采用时可选 not_applicable。
-` + filingUnusedBigDataRule + filingCertificateRule + certificateEvidencePrompt + `
+` + filingDeclinedTechnologyRule + filingCertificateRule + certificateEvidencePrompt + `
 表四勾选以与本栏选项直接对应的原件标记为准。两类技术及证明分别核对，已定位到同一证明栏的内嵌图片认定已提供；附件名称空白无需补填，另核对内容和平台归属。按实际角色核对表四。云服务商核对平台侧信息。云服务客户核对所用平台证明字段，平台编号和等级不能代替本系统的编号和等级。私有云仅自用按模板核对两侧，角色不清时列明待核依据。
 已核实同对象未达到表五适用等级时，表五为不适用，其下的附件栏无需逐项生成待核。等级或对象归属矛盾时核对适用性。
-确认适用时，表五各行保留有／无状态和附件名称问题的实际位置。上级部门存在、是否审核及有无指导文件各自核对。不判断单独上传的附件内容。
+确认适用时，表五 01 至 06 各行独立判断。勾选“无”或“否”且该行无实填附件名称时跳过；同一行勾否但仍填写附件名称时只指出本行矛盾。选“有”或“是”时核对附件名称，未选定状态时仍核对本行实际填写并保留状态待核。上级部门存在、是否审核及有无指导文件各自核对。不判断单独上传的附件内容。
 
 【结论与修改建议】
 保留备案表的模板依据定位、表号、字段、对象、补填或改选建议及勾选待核验事项。
@@ -148,6 +150,7 @@ type MaterialReview struct {
 
 // BatchResult 承载同一次审核的原件处理记录和终审结论。
 type BatchResult struct {
+	Relations             *ComprehensiveReview `json:"relations,omitempty"`
 	Materials             []MaterialReview
 	Checks                []Result
 	Coverage              *Coverage
@@ -203,7 +206,7 @@ func (d *DeepSeek) AssessBatch(ctx context.Context, docs []Document, unit Unit,
 // AssessWithCheckpoints 用途 用本批次的独立请求名额逐件审核、续审和汇总。
 // 参数 ctx、docs、unit 为批次上下文、原件与单位名录，progress 记录进度，
 // store 为本备案的可选检查点存储。
-// 返回值 本次材料状态、终审结论及任何中断原因。
+// 返回值 本次材料状态、终审结论及中断原因，电子稿签章使用本地格式结论。
 func (d *DeepSeek) AssessWithCheckpoints(ctx context.Context, docs []Document, unit Unit,
 	progress BatchProgress, store ReviewCheckpoints,
 ) (published BatchResult, modelErr error) {
@@ -214,6 +217,15 @@ func (d *DeepSeek) AssessWithCheckpoints(ctx context.Context, docs []Document, u
 	})
 	if len(docs) == 0 {
 		return batch, ErrNoReviewMaterials
+	}
+	if skipped, ok := sealFormatResult(docs); ok {
+		defer func() {
+			for i := range published.Checks {
+				if published.Checks[i].RuleID == "seals" {
+					published.Checks[i] = skipped
+				}
+			}
+		}()
 	}
 	var sourceReads *sourceReadRecorder
 	if d.config.ObserveSourceReads {

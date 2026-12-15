@@ -16,7 +16,15 @@ import (
 
 // QualityReview 是独立于合规规则的语义质量审核结果。
 type QualityReview struct {
-	Status   string           `json:"status"`
+	UnfinishedRanges []QualityRange                  `json:"unfinishedRanges,omitempty"`
+	Status           string                          `json:"status"`
+	Findings         []QualityFinding                `json:"findings,omitempty"`
+	Dropped          int                             `json:"dropped,omitempty"`
+	CompletedWindows map[string]QualityWindowReceipt `json:"completedWindows,omitempty"`
+}
+
+// QualityWindowReceipt 只存已验收的意见和丢弃数，空结果也可续用，不持久化窗口正文。
+type QualityWindowReceipt struct {
 	Findings []QualityFinding `json:"findings,omitempty"`
 	Dropped  int              `json:"dropped,omitempty"`
 }
@@ -42,12 +50,16 @@ const qualityReviewTimeout = 10 * time.Second
 const maxQualityWindowChars = 3500
 
 const qualitySemanticPrompt = `审阅网络安全等级保护备案表和定级报告的实填文字。非必要不输出，默认 {"findings":[]}。逐字核对明显错字、漏字及技术术语，发现确凿问题应报告。
+移动互联、通用终端或专用无线接入本身不能证明开放互联网访问，必须有同口径公网开放原文才能认定矛盾。
 只允许以下四类问题：
 - fact_conflict：同一对象、同一时间和同一字段的两处明确事实不能同时成立。evidence 必须分别引用两侧实际声明，保留实填值。不把互联与数据交换、功能与模块、正式名称与别称、不同范围或层次的描述当作矛盾。
-- spelling_error：明显错别字、漏字或技术术语拼写写错，例如 laaS 写成了小写 l，正确为 IaaS。wrong 是原文中的错词，correct 是具体改法。同义词、大小写、空格或连字符差异不报。
+- spelling_error：明显错别字、漏字或技术术语拼写写错，例如 laaS 写成了小写 l，正确为 IaaS。wrong 是原文中的错词，correct 只填一个确定的改正词，不列括号备选。同义词、大小写、空格或连字符差异不报。
 - citation_error：有把握确认法律法规或标准的名称、编号确实写错，wrong 抄引原引用，correct 给出能确认的正确名称或编号。不确定则不报。
 - material_ambiguity：原句严重不通，能读出两种不同含义，且会改变对对象、责任、范围、等级、数量或时间等事实的判断。wrong 引用原句，correct 与 alternative 分别写出这两种解释。只有一种清楚意思即不报。
 附件文件名仅用作定位标识，只审核文档内部实填正文，严禁将附件文件名作为拼写或遗漏问题。禁止文风润色、建议进一步细化或补充说明、主观评价笼统或冗余、要求列举案例或制度细节、格式统一、标点与复选框排版、正常的重复说明。模板预印说明、选项、矩阵固定内容不属于实填正文。单个窗口未展示的章节、字段或实填值不报缺失，由合规检查点负责核验。
+表一 14、15 的本次备案定级对象数量、累计总数、按等级加总及同表数量关系由本地确定性规则复算，禁止输出这些字段的算术不一致问题。
+个人信息仅核对同范围实填事实矛盾，严禁仅凭个人信息类别、敏感性或规模推定数据级别、损害程度或等保级别。
+实体印章是否加盖和签章真伪由签章规则处理，文字复核不生成这两类意见。
 口径：表四公有云包含政务云及第三方行业云。表六数据存储位置不是部署模式。输入中的【*已脱敏】是系统隐私占位符，不得报脱敏残留、乱码、无关内容或编号缺失。
 每条只报一个问题，message 不超过60字。evidence 使用本次输入中的文件名、位置和逐字可找到的最短引文；缺证据不报。仅能证实的定级事实矛盾可为 defect，其余 advisory。
 只输出 JSON：{"findings":[{"category":"text|business_description|system_description|classification","type":"fact_conflict|spelling_error|citation_error|material_ambiguity","severity":"advisory|defect","message":"具体问题","wrong":"原词或原句","correct":"更正或第一种明确含义","alternative":"第二种明确含义，仅严重歧义使用","evidence":[{"fileName":"文件名","location":"段落位置","quote":"原文连续片段"}]}]}。`
@@ -56,66 +68,137 @@ const qualitySemanticPrompt = `审阅网络安全等级保护备案表和定级�
 // 参数 ctx、docs 为调用上下文和本批原件。
 // 返回值 合并后的结构化质量意见；未启用时 status=disabled。
 func (d *DeepSeek) ReviewQuality(ctx context.Context, docs []Document) (QualityReview, error) {
-	if !d.config.SemanticQuality {
-		return QualityReview{Status: "disabled"}, nil
-	}
-	hasReport := false
-	for _, doc := range docs {
-		if doc.Kind == report {
-			hasReport = true
-			break
-		}
-	}
-	if !hasReport {
-		return QualityReview{Status: "skipped"}, nil
-	}
+	return d.ReviewQualityResuming(ctx, docs, nil)
+}
+
+// QualityRange 只保存同一对象、同一原件上的核对位置，不复制送审正文。
+type QualityRange struct {
+	ObjectID     string `json:"objectId,omitempty"`
+	AttachmentID string `json:"attachmentId,omitempty"`
+	FileName     string `json:"fileName"`
+	ScopeID      string `json:"scopeId,omitempty"`
+	Start        string `json:"start"`
+	End          string `json:"end,omitempty"`
+	Reason       string `json:"reason"`
+	Retryable    bool   `json:"retryable,omitempty"`
+}
+
+type qualityWindow struct {
+	ranges              []QualityRange
+	docs                []Document
+	prefix, source, key string
+}
+
+// planObjectQualityWindows 用途 同一对象的材料可联读，不同对象分窗且只在所属原件内验收。
+// 参数 docs 为已脱敏材料来源，模型及请求策略取自当前客户端。
+// 返回值 按对象与阅读顺序排列的窗口和无法安全切分的原件位置。
+func (d *DeepSeek) planObjectQualityWindows(docs []Document) ([]qualityWindow, []QualityRange) {
 	docs = slices.Clone(docs)
 	for index := range docs {
 		if docs[index].proof == nil {
 			docs[index].proof = &proofSections{doc: docs[index]}
 		}
 	}
-	chunks, skipped := planQualitySourceChunks(docs, 0)
-	if len(chunks) == 0 {
-		return QualityReview{Status: "partial"}, errors.New("没有可审核的报告正文")
+	var windows []qualityWindow
+	var skipped []QualityRange
+	protocol, _ := json.Marshal([]any{qualityWindowPrompt, d.config.Model, d.config.QualityRequest})
+	for _, object := range semanticObjects(docs) {
+		chunks, missed := planQualitySourceChunks(object.documents, object.id, 0)
+		skipped = append(skipped, missed...)
+		prefix := qualitySharedPrefix(object)
+		parts := []string{string(protocol), object.id, prefix}
+		for _, doc := range object.documents {
+			parts = append(parts, doc.AttachmentID, doc.FileName, doc.ScopeID)
+		}
+		scope := usageDigest([]byte(strings.Join(parts, "\x00")))
+		for _, chunk := range chunks {
+			chunk.docs, chunk.prefix = object.documents, prefix
+			chunk.key = usageDigest([]byte(scope + chunk.source))
+			windows = append(windows, chunk)
+		}
+	}
+	return windows, skipped
+}
+
+// ReviewQualityResuming 用途 仅补审同一对象未完成的质量窗口，按原顺序合并结果。
+// 参数 ctx 控制整轮期限，docs 为本次原件，previous 为同版部分完成回执，可为空。
+// 返回值 完整或部分质量结论及窗口执行错误。全部完成后不再返回临时窗口回执。
+func (d *DeepSeek) ReviewQualityResuming(ctx context.Context, docs []Document, previous *QualityReview) (QualityReview, error) {
+	if !d.config.SemanticQuality {
+		return QualityReview{Status: "disabled"}, nil
+	}
+	if !slices.ContainsFunc(docs, func(doc Document) bool { return doc.Kind == report }) {
+		return QualityReview{Status: "skipped"}, nil
+	}
+	windows, skipped := d.planObjectQualityWindows(docs)
+	if len(windows) == 0 {
+		return QualityReview{Status: "partial", UnfinishedRanges: skipped}, errors.New("没有可审核的报告正文")
 	}
 	ctx, cancel := context.WithTimeout(ctx, qualityReviewTimeout)
 	defer cancel()
 	allowed := map[string]bool{"text": true, "business_description": true, "system_description": true, "classification": true}
-	prefix := qualitySharedPrefix(docs)
-	results := make([]qualityCallResult, len(chunks))
+	results := make([]qualityCallResult, len(windows))
 	var wait sync.WaitGroup
-	// 每个自然窗口同时覆盖四类质量维度，在原有上游准入额度下并发。
-	semaphore := make(chan struct{}, min(max(4, min(8, len(chunks))), len(chunks)))
-	for index := range chunks {
-		index := index
-		wait.Add(1)
-		go func() {
-			defer wait.Done()
-			semaphore <- struct{}{}
-			defer func() { <-semaphore }()
-			results[index].findings, results[index].dropped, results[index].err =
-				d.reviewQualityWindow(ctx, prefix, chunks[index], docs, allowed, true)
-		}()
+	work := make(chan int, len(windows))
+	for i, window := range windows {
+		if previous != nil && previous.Status == "partial" {
+			if cached, ok := previous.CompletedWindows[window.key]; ok {
+				results[i] = qualityCallResult{findings: cached.Findings, dropped: cached.Dropped}
+				continue
+			}
+		}
+		work <- i
+	}
+	close(work)
+	for range min(8, len(work)) {
+		wait.Go(func() {
+			for i := range work {
+				w := windows[i]
+				results[i].findings, results[i].dropped, results[i].err = d.reviewQualityWindow(ctx, w.prefix, w.source, w.docs, allowed, true)
+			}
+		})
 	}
 	wait.Wait()
-	status := "complete"
-	var findings []QualityFinding
+	return collectQualityWindows(windows, results, skipped)
+}
+
+// collectQualityWindows 用途 保留半切返回的有效发现，续审只跳过整窗验收完成的请求。
+// 参数 windows、results、skipped 为计划、对应回执和超长句位置。
+// 返回值 含成功窗口回执的部分结果或最终合并结果，以及合并的错误。
+func collectQualityWindows(windows []qualityWindow, results []qualityCallResult, skipped []QualityRange) (QualityReview, error) {
+	review := QualityReview{Status: "complete"}
 	var errs []error
-	if skipped > 0 {
-		status = "partial"
-		errs = append(errs, fmt.Errorf("质量复核有 %d 处单句超出窗口长度，需核对原件", skipped))
+	if len(skipped) > 0 {
+		review.UnfinishedRanges = skipped
+		errs = append(errs, fmt.Errorf("质量复核有 %d 处单句超出窗口长度，需核对原件", len(skipped)))
 	}
-	dropped := 0
-	for _, result := range results {
-		dropped += result.dropped
-		findings = append(findings, result.findings...)
+	groups := make([][]QualityFinding, len(results))
+	for i, result := range results {
+		review.Dropped += result.dropped
+		groups[i] = result.findings
 		if result.err != nil {
-			status = "partial"
 			errs = append(errs, result.err)
+			reason := ModelFailureMessage(result.err)
+			if reason == "" {
+				reason = "文字质量复核未完成"
+			}
+			for _, source := range windows[i].ranges {
+				source.Reason, source.Retryable = reason, true
+				review.UnfinishedRanges = append(review.UnfinishedRanges, source)
+			}
 		}
 	}
-	return QualityReview{Status: status, Findings: mergeQualityFindings(findings), Dropped: dropped}, errors.Join(errs...)
+	review.Findings = mergeQualityFindings(groups...)
+	if len(errs) > 0 {
+		review.Status = "partial"
+		review.CompletedWindows = make(map[string]QualityWindowReceipt)
+		for i, result := range results {
+			if result.err == nil {
+				review.CompletedWindows[windows[i].key] = QualityWindowReceipt{result.findings, result.dropped}
+			}
+		}
+	}
+	return review, errors.Join(errs...)
 }
 
 type qualityCallResult struct {
@@ -163,7 +246,7 @@ func (d *DeepSeek) reviewQualityWindow(ctx context.Context, prefix, source strin
 	findings, dropped, err := d.reviewQualityCall(callCtx, prefix, source, docs, allowed)
 	cancel()
 	retryable := errors.Is(err, modelOutputLimit) || errors.Is(err, modelIncomplete) || IsReviewTimeout(err)
-	if ctx.Err() != nil || !retry || !retryable {
+	if ctx.Err() != nil || !retry || !retryable || errors.Is(err, catalogUnavailable) {
 		return findings, dropped, err
 	}
 	left, right := splitQualityWindow(source)
@@ -253,7 +336,7 @@ func validateQualityResponse(raw []byte, docs []Document, allowed map[string]boo
 			if strings.TrimSpace(ref.Location) == "文件名" {
 				continue
 			}
-			if valid, ok := bindQualityEvidence(ref, docs, kind); ok {
+			if valid, ok := bindQualityEvidence(ref, docs, kind, wrong); ok {
 				if kind == "typo" || kind == "spelling_error" {
 					valid.HighlightSnippet = qualityWrongHighlight(valid.Quote, wrong)
 				}
@@ -292,7 +375,7 @@ func qualityPlaceholderComplaint(finding qualityWireFinding, evidence []Evidence
 	})
 }
 
-// mergeQualityFindings 用途 合并两次质量调用并按事实去重。
+// mergeQualityFindings 用途 按原件及事实合并所有窗口，不在发布审核前截断。
 // 参数 groups 为各次调用的合法意见。
 // 返回值 保留首次顺序的合并意见。
 func mergeQualityFindings(groups ...[]QualityFinding) []QualityFinding {
@@ -300,18 +383,12 @@ func mergeQualityFindings(groups ...[]QualityFinding) []QualityFinding {
 	var out []QualityFinding
 	for _, group := range groups {
 		for _, finding := range group {
-			key := finding.Category + "\x00" + finding.Type + "\x00" + finding.Message
-			for _, ref := range finding.Evidence {
-				key += "\x00" + ref.Location + "\x00" + ref.Quote
-			}
+			key := finding.ConclusionID()
 			if seen[key] {
 				continue
 			}
 			seen[key] = true
 			out = append(out, finding)
-			if len(out) >= 60 {
-				return out
-			}
 		}
 	}
 	return out
@@ -337,36 +414,56 @@ type qualityWireResponse struct {
 // 参数 docs 为原件，maxLines 为可选段落数上限。
 // 返回值 带文件名和物理位置的正文块。
 func qualitySourceChunks(docs []Document, maxLines int) []string {
-	chunks, _ := planQualitySourceChunks(docs, maxLines)
-	return chunks
+	chunks, _ := planQualitySourceChunks(docs, "", maxLines)
+	var texts []string
+	for _, chunk := range chunks {
+		texts = append(texts, chunk.source)
+	}
+	return texts
 }
 
 // planQualitySourceChunks 用途 优先保持一节原文完整，保证每个窗口不超过 3500 字符。
-// 参数 docs 为原件，maxLines 为可选段落数上限。
-// 返回值 保留原始顺序和出处的窗口及无法按句切分的超长条目数。
-func planQualitySourceChunks(docs []Document, maxLines int) ([]string, int) {
-	var chunks, window, section []string
-	characters, skipped := 0, 0
+// 参数 docs 为原件，objectID 为所属对象，maxLines 为可选段落数上限。
+// 返回值 保留原始顺序和出处的窗口及无法按句切分的超长条目位置。
+func planQualitySourceChunks(docs []Document, objectID string, maxLines int) ([]qualityWindow, []QualityRange) {
+	type entry struct {
+		text string
+		ref  QualityRange
+	}
+	var chunks []qualityWindow
+	var section []entry
+	var window []string
+	var skipped, ranges []QualityRange
+	characters := 0
 	flush := func() {
 		if len(window) != 0 {
-			chunks = append(chunks, strings.Join(window, "\n"))
+			chunks = append(chunks, qualityWindow{source: strings.Join(window, "\n"), ranges: ranges})
+			ranges = nil
 		}
 		window, characters = nil, 0
 	}
 	flushSection := func() {
 		size := 0
 		for _, entry := range section {
-			size += utf8.RuneCountInString(entry) + 1
+			size += utf8.RuneCountInString(entry.text) + 1
 		}
 		if size <= maxQualityWindowChars+1 && characters+size > maxQualityWindowChars+1 {
 			flush()
 		}
 		for _, entry := range section {
-			length := utf8.RuneCountInString(entry) + 1
+			length := utf8.RuneCountInString(entry.text) + 1
 			if characters+length > maxQualityWindowChars+1 || maxLines > 0 && len(window) == maxLines {
 				flush()
 			}
-			window = append(window, entry)
+			window = append(window, entry.text)
+			n := len(ranges)
+			if n > 0 && ranges[n-1].AttachmentID == entry.ref.AttachmentID && ranges[n-1].FileName == entry.ref.FileName && ranges[n-1].ScopeID == entry.ref.ScopeID {
+				if ranges[n-1].Start != entry.ref.Start {
+					ranges[n-1].End = entry.ref.Start
+				}
+			} else {
+				ranges = append(ranges, entry.ref)
+			}
 			characters += length
 		}
 		section = nil
@@ -388,9 +485,13 @@ func planQualitySourceChunks(docs []Document, maxLines int) ([]string, int) {
 			}
 			label := fmt.Sprintf("[%s | %s] ", doc.FileName, line.Location)
 			parts, missed := qualityParagraphParts(text, maxQualityWindowChars-utf8.RuneCountInString(label))
-			skipped += missed
+			ref := QualityRange{ObjectID: objectID, AttachmentID: doc.AttachmentID, FileName: doc.FileName, ScopeID: doc.ScopeID, Start: line.Location}
+			if missed > 0 {
+				ref.Reason = "单句超出文字质量复核窗口，请核对原件"
+				skipped = append(skipped, ref)
+			}
 			for _, part := range parts {
-				section = append(section, label+part)
+				section = append(section, entry{label + part, ref})
 			}
 		}
 		flushSection()
@@ -437,14 +538,13 @@ func qualityParagraphParts(text string, limit int) ([]string, int) {
 }
 
 // qualitySharedPrefix 用途 为同一个已确认对象的质量窗口建立可复用、不可引用的背景。
-// 参数 docs 为本轮同版原件。
+// 参数 object 为已完成配对的材料范围。
 // 返回值 固定顺序的脱敏摘要和业务短文。材料归属不清时为空。
-func qualitySharedPrefix(docs []Document) string {
-	objects := semanticObjects(docs)
-	if len(objects) != 1 || objects[0].unresolved {
+func qualitySharedPrefix(object semanticObject) string {
+	if object.unresolved {
 		return ""
 	}
-	summary := buildSemanticObjectSummary(objects[0].documents)
+	summary := buildSemanticObjectSummary(object.documents)
 	if summary == nil {
 		return ""
 	}
@@ -492,56 +592,46 @@ func qualitySourceText(docs []Document) (string, bool) {
 // 参数 ref、docs 为模型引用和本批原件。
 // 返回值 可回查的引用；找不到时为假。
 func qualityEvidence(ref Evidence, docs []Document) (Evidence, bool) {
-	quote := strings.TrimSpace(ref.Quote)
-	if quote == "" {
+	return bindQualityEvidence(ref, docs, "", "")
+}
+
+// qualitySpanningEvidence 用途 在同一原件中回查唯一的连续跨行引文并绑定真实起点。
+// 参数 ref 为已限定文件名的引文，docs 为同对象材料。
+// 返回值 唯一命中的原件首段及是否成功，多个候选不猜测位置。
+func qualitySpanningEvidence(ref Evidence, docs []Document) (Evidence, bool) {
+	quote := comparable(ref.Quote)
+	if utf8.RuneCountInString(quote) < 2 {
 		return Evidence{}, false
 	}
-	find := func(requireFile, requireLocation bool) (Evidence, bool) {
-		for _, doc := range docs {
-			if requireFile && ref.FileName != "" && doc.FileName != ref.FileName {
-				continue
-			}
-			for i, masked := range maskedLinesFor(doc) {
-				line := doc.Lines[i]
-				if requireLocation && ref.Location != "" && line.Location != ref.Location {
-					continue
-				}
-				if qualityQuoteMatches(fieldText(masked), quote) {
-					return Evidence{AttachmentID: doc.AttachmentID, FileName: doc.FileName,
-						ScopeID: doc.ScopeID, Location: line.Location, Quote: quote, Kind: "text"}, true
-				}
-			}
-		}
-		return Evidence{}, false
-	}
-	// 优先使用模型给的文件和位置；模型常把章节位置写成表栏或跨行，逐级放宽但仍要求原文命中。
-	if valid, ok := find(true, true); ok {
-		return valid, true
-	}
-	if valid, ok := find(true, false); ok {
-		return valid, true
-	}
-	if valid, ok := find(false, false); ok {
-		return valid, true
-	}
-	// 引文跨行时按整份原件的连续文字回查，位置落到引用首段。
+	var found Evidence
 	for _, doc := range docs {
-		var text strings.Builder
-		for _, masked := range maskedLinesFor(doc) {
-			text.WriteString(fieldText(masked))
-			text.WriteByte('\n')
-		}
-		if !qualityQuoteMatches(text.String(), quote) {
+		if !qualityEvidenceSource(doc, ref) {
 			continue
 		}
-		location := ref.Location
-		if location == "" && len(doc.Lines) != 0 {
-			location = doc.Lines[0].Location
+		var text strings.Builder
+		ends := make([]int, len(doc.Lines))
+		for i, masked := range maskedLinesFor(doc) {
+			line := doc.Lines[i]
+			value := fieldText(masked)
+			if line.Matrix != nil || line.Location == "" || doc.Kind == form && templateInstructionText(value) {
+				text.WriteByte(0)
+			} else {
+				text.WriteString(comparable(value))
+			}
+			ends[i] = text.Len()
 		}
-		return Evidence{AttachmentID: doc.AttachmentID, FileName: doc.FileName,
-			ScopeID: doc.ScopeID, Location: location, Quote: quote, Kind: "text"}, true
+		start := strings.Index(text.String(), quote)
+		if start < 0 {
+			continue
+		}
+		if found.Location != "" || start != strings.LastIndex(text.String(), quote) {
+			return Evidence{}, false
+		}
+		index := slices.IndexFunc(ends, func(end int) bool { return end > start })
+		found = doc.evidenceAt(doc.Lines[index].Location, strings.TrimSpace(ref.Quote))
+		found.Kind = "text"
 	}
-	return Evidence{}, false
+	return found, found.Location != ""
 }
 
 // qualityQuoteMatches 用途 允许模型引用与原文存在空白、标点或全半角差异。

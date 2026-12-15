@@ -233,13 +233,20 @@ func sameFilingEvidenceDocument(first, second Evidence) bool {
 	return first.materialKey() == second.materialKey()
 }
 
-// isMaterialChecklistDefect 用途 识别对表五清单填写提出的明确缺陷。
+// isMaterialChecklistFinding 用途 识别可以按表五原件逐行复核的模型意见。
 // 参数 finding 为已处理的模型发现。
-// 返回值 字段或案语明确指向表五清单时为真。
-func isMaterialChecklistDefect(finding reviewFinding) bool {
-	return (finding.Kind == "defect" || finding.Kind == "cross_defect") &&
-		(strings.HasPrefix(finding.Field, filingFormBranchPrefix+"materials_") ||
-			strings.Contains(comparable(finding.Text), "表五"))
+// 返回值 缺陷指向表五或待核明确指向该表一行时为真。
+func isMaterialChecklistFinding(finding reviewFinding) bool {
+	const prefix = filingFormBranchPrefix + "materials_"
+	switch finding.Kind {
+	case "defect", "cross_defect":
+		return strings.HasPrefix(finding.Field, prefix) || strings.Contains(comparable(finding.Text), "表五")
+	case "pending", "compare":
+		field := materialChecklistField(finding.Text)
+		return strings.HasPrefix(finding.Field, prefix) || field != "" && field != prefix+"pending"
+	default:
+		return false
+	}
 }
 
 // guardMaterialChecklistScope 用途 让模型对表五的缺陷与本地适用性门禁一致。
@@ -313,6 +320,12 @@ func verifyMaterialChecklistRow(finding reviewFinding, checks []AuditSubcheck) (
 			finding.Kind, finding.Source = "checked", "local_rules"
 			finding.Text, finding.Evidence = check.Message, check.Evidence
 			return finding, true
+		case "insufficient_evidence":
+			if len(check.Evidence) != 0 {
+				finding.Kind, finding.Source = "pending", "local_rules"
+				finding.Text, finding.Evidence = check.Message, check.Evidence
+				return finding, true
+			}
 		}
 	}
 	return finding, false

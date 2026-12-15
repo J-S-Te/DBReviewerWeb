@@ -61,13 +61,14 @@ func bindBatchReports(objects []filingBatchObject, identities []filingInventoryO
 		id := filingInventoryReportObject(doc)
 		index := inventoryObjectIndex(identities, id)
 		if index < 0 || len(id.evidence) == 0 ||
+			objects[index].primary.doc != nil && !semanticUnitsCompatible(*objects[index].primary.doc, doc) ||
 			!separateMaterialSources(objects[index].primary.ref, id.evidence[0]) {
 			continue
 		}
 		objects[index].reports = append(objects[index].reports, doc)
 	}
 	// 单对象兜底：表二唯一、报告唯一且单位一致时，允许核心名称达到 2-Gram 门槛。
-	if len(objects) == 1 && len(objects[0].reports) == 0 && objects[0].primary.doc != nil {
+	if len(objects) == 1 && len(seen) == 1 && len(objects[0].reports) == 0 && objects[0].primary.doc != nil {
 		for _, doc := range docs {
 			if doc.Kind != report || doc.UnreadableReason != "" {
 				continue
@@ -307,7 +308,7 @@ func batchReportCategories(doc Document) []value {
 		if len(match) != 3 {
 			continue
 		}
-		for _, raw := range strings.FieldsFunc(match[1]+match[2], func(ch rune) bool { return strings.ContainsRune("、，,", ch) }) {
+		for _, raw := range splitDataList(match[1]+match[2], "、，,") {
 			name := strings.Trim(strings.TrimSpace(raw), "“”\"")
 			if filingInventoryName(name) && strings.Contains(clause.ref.Quote, name) {
 				items = appendFilingDataNames(items, value{name, clause.ref})
@@ -327,7 +328,7 @@ func batchFilingDataCategories(sheet filingTableSheet) []value {
 	}
 	if c, ok := findFilingConditionCell(sheet.group, "数据类别", "数据分类", "数据类型"); ok {
 		ref := filingCellEvidence(*sheet.doc, c.value)
-		for _, raw := range strings.FieldsFunc(c.value.Text, func(ch rune) bool { return strings.ContainsRune("、，,；;", ch) }) {
+		for _, raw := range splitDataList(c.value.Text, "、，,；;") {
 			if name := strings.TrimSpace(raw); filingInventoryName(name) && strings.Contains(ref.Quote, name) {
 				names = appendFilingDataNames(names, value{name, ref})
 			}

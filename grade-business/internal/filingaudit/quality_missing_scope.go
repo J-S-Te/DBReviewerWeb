@@ -49,7 +49,8 @@ func filterQualityPublicationFindings(review *QualityReview, passedGroups []Audi
 	}
 	sections := make(map[int][]string)
 	findings := slices.DeleteFunc(slices.Clone(review.Findings), func(finding QualityFinding) bool {
-		if !keepQualityAtPublication(finding) || repeatsLocalDataFloor(finding, issues) {
+		if !keepQualityAtPublication(finding) || repeatsLocalDataFloor(finding, issues) ||
+			repeatsVerifiedFilingArithmetic(finding, docs, passed) {
 			return true
 		}
 		fields := missingQualityReportFields(finding)
@@ -128,7 +129,7 @@ func repeatsLocalDataFloor(finding QualityFinding, issues []Issue) bool {
 			return (ref.Location == grade.Location || strings.Contains(ref.Quote, "最终")) &&
 				typedEvidenceValue("level", ref.Quote) == levelValue(issue.Actual)
 		})
-		if hasData && hasGrade {
+		if hasData && (hasGrade || matchingBusinessFloor(finding, issue)) {
 			return true
 		}
 	}
@@ -306,4 +307,26 @@ func qualityReportFieldProven(doc Document, sections []string, section string, r
 		}
 	}
 	return false
+}
+
+// matchingBusinessFloor 用途 核对同一份具名数据的分级、业务等级和明确下限是否重述本地等级缺陷。
+// 参数 finding 为已核实数据引文的模型意见，issue 为同对象本地等级下限缺陷。
+// 返回值 实填等级、数据类别和最低要求均一致时为真，不吸收独立的服务等级差异。
+func matchingBusinessFloor(finding QualityFinding, issue Issue) bool {
+	if !strings.Contains(finding.Message, "业务信息安全保护等级") || strings.Contains(finding.Message, "系统服务") {
+		return false
+	}
+	grade, floor := false, false
+	for _, ref := range finding.Evidence {
+		if strings.Contains(ref.Quote, "业务信息安全保护等级") && typedEvidenceValue("level", ref.Quote) == levelValue(issue.Actual) {
+			grade = true
+		}
+		for _, class := range []string{"重要数据", "核心数据"} {
+			if strings.Contains(issue.Evidence[0].Quote, class) && strings.Contains(ref.Quote, class) &&
+				containsOne(ref.Quote, []string{"至少", "不低于", "不得低于", "下限"}) && typedEvidenceValue("level", ref.Quote) == levelValue(issue.Expected) {
+				floor = true
+			}
+		}
+	}
+	return grade && floor
 }

@@ -16,7 +16,7 @@ import (
 )
 
 // Word 正文按修订后的段序和原始表格格位重建，避免旧特征复用旧段号。
-const preparedContentProtocol = "filing-prepared-content-v8"
+const preparedContentProtocol = "filing-prepared-content-v10"
 const preparedContentDomain = "filing-audit-prepared-content"
 
 var errPreparedContentNotReady = errors.New("本版备案材料尚无可用的预提取特征")

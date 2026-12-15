@@ -342,39 +342,45 @@ func localAudit(docs []filingaudit.Document, asOf time.Time, level int) (
 ) {
 	docs = filingaudit.FilingReviewMaterials(docs)
 	unit := filingaudit.Unit{DirectoryUnbound: true}
-	plan := planLocalAudit(docs, unit, nil)
-	return publishAudit(docs, plan, filingaudit.Evaluate(docs, unit, asOf), filingaudit.BatchResult{},
-		false, level, false)
+	plan := planLocalAudit(docs, unit)
+	coverage := publishAudit(docs, plan, filingaudit.Evaluate(docs, unit, asOf), filingaudit.BatchResult{},
+		false, level, false, nil)
+	return coverage, coverage.Conclusions
 }
 
 // planLocalAudit 用途 在语义调用前或回包后规划可独立结清的本地检查。
-// 参数 docs 为材料、unit 为名录上下文、observations 为可用拓扑证据。
+// 参数 docs 为材料、unit 为名录上下文。
 // 返回值 生产确定性检查计划。
-func planLocalAudit(docs []filingaudit.Document, unit filingaudit.Unit, observations []filingaudit.Evidence) []filingaudit.AuditSubcheck {
+func planLocalAudit(docs []filingaudit.Document, unit filingaudit.Unit) []filingaudit.AuditSubcheck {
 	plan := filingaudit.PlanAuditSubchecks(docs, unit)
 	plan = append(plan, filingaudit.PlanLocalSealChecks(docs, unit)...)
-	return append(plan, filingaudit.PlanInterconnectionSubchecks(docs, observations)...)
+	return plan
 }
 
 // publishAudit 用途 以生产证据门控公布本地或模型回执。
 // 参数 docs、plan、checks、batch 为原件、本地计划、审核结果和覆盖账本。
-// 参数 finished 表示模型合规阶段完成，level 为备案等级，locate 开启引文定位。
+// 参数 finished 表示模型合规阶段完成，level 为备案等级，locate 开启引文定位，blocked 记录已由本地处理的规则。
 // 返回值 当前覆盖和统一终态结论。
 func publishAudit(docs []filingaudit.Document, plan []filingaudit.AuditSubcheck, checks []filingaudit.Result,
-	batch filingaudit.BatchResult, finished bool, level int, locate bool,
-) (*filingaudit.Coverage, []filingaudit.AuditConclusion) {
+	batch filingaudit.BatchResult, finished bool, level int, locate bool, blocked map[string]string,
+) *filingaudit.Coverage {
 	var missing []filingaudit.Rule
 	if len(batch.Checks) != 0 {
 		checks, missing, _ = filingaudit.ModelRuleReceipts(checks)
 	}
 	filingaudit.AppendLocalTopologyEvidence(checks, docs)
+	plan = append(plan, filingaudit.PlanInterconnectionSubchecks(docs, batch.TopologyObservations)...)
+	detail, extra := filingaudit.PlanComprehensive(docs, batch)
+	plan = append(plan, extra...)
 	filingaudit.ApplyProvenDateSubchecks(checks, plan, docs)
 	filingaudit.PublishVerifiedPersonnel(checks, docs)
 	filingaudit.ApplyProvenFieldSubchecks(checks, plan)
+	filingaudit.ApplyDirectoryAuditReceipts(checks, plan)
 	filingaudit.AttachFilingIndustry(checks, docs, batch.IndustryType)
 	checks = filingaudit.EnforceEvidenceBoundResults(checks)
 	batch.SubcheckPlan = plan
 	coverage := filingaudit.AuditCoverage(docs, batch, checks, finished)
+	filingaudit.AttachSkippedRuleExecutions(coverage, blocked)
 	checks = filingaudit.EnforceCoverageGapState(checks, coverage)
 	filingaudit.AttachUnlocatedDefectGaps(checks, coverage)
 	filingaudit.RecordUnexecutedModelRules(coverage, missing)
@@ -387,7 +393,9 @@ func publishAudit(docs []filingaudit.Document, plan []filingaudit.AuditSubcheck,
 		issues, _ = filingaudit.PublishEvidenceLocations(docs, checks, coverage, issues)
 	}
 	filingaudit.AttachWordEvidenceAnchors(docs, checks, coverage, issues)
-	return coverage, filingaudit.BuildAuditConclusions(coverage, issues, docs...)
+	filingaudit.AttachIssueSnapshots(checks, issues)
+	detail.Publish(docs, coverage, issues, checks, level)
+	return coverage
 }
 
 // scoreCase 用途 对照标签和实际发布结果评分并展示超出预期的缺陷。

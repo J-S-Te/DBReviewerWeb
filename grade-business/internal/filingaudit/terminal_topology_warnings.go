@@ -114,7 +114,9 @@ func clearTopologyDifferenceReceipts(coverage *Coverage, warnings map[topologyWa
 		return
 	}
 	coverage.Subchecks = slices.DeleteFunc(slices.Clone(coverage.Subchecks), func(item AuditSubcheck) bool {
-		if item.RuleID != "assets" {
+		// 待核名称是覆盖缺口的取证依据，归并卡片时不得删掉它导致假性技术故障。
+		if item.RuleID != "assets" || item.Status == "insufficient_evidence" &&
+			item.Key == topologyAssetIdentityField && item.ScopeKey != "" {
 			return false
 		}
 		key, title := topologyWarningOccurrence(item.finding)

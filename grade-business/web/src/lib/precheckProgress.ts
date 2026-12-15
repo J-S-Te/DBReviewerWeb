@@ -43,7 +43,7 @@ type FlowStage = typeof flowStages[number][0] | 'resume_wait'
 type FlowNode = {
   stage: FlowStage
   label: string
-  status: 'complete' | 'current' | 'pending' | 'skipped'
+  status: 'complete' | 'current' | 'pending' | 'skipped' | 'partial'
   duration?: number
   reason?: string
   imageCount?: number
@@ -228,12 +228,20 @@ function precheckQueueHint(job: Precheck) {
 export function precheckFlowNodes(job?: Precheck, elapsedSinceObservation = 0): FlowNode[] {
   if (!job || job.stale) return []
   const queueHint = precheckQueueHint(job)
-  if (job.reviewStages) return job.reviewStages.map(({ stage, label, status, durationMs, reason, imageCount }) => ({
-    stage, label, status: status === 'completed' ? 'complete' : status, imageCount,
-    reason: stage === 'queued' && status === 'current' ? queueHint ?? reason : reason,
-    duration: status === 'skipped' ? 0 : status === 'current' && durationMs !== undefined
-      ? durationMs + Math.max(0, elapsedSinceObservation) : durationMs,
-  }))
+  if (job.reviewStages) return job.reviewStages.map(node => {
+    const { stage, label, status, durationMs, reason, imageCount, failedImageCount = 0 } = node
+    if (stage === 'deepseek_vision' && status === 'completed' && failedImageCount > 0) {
+      const success = imageCount ?? 0
+      return { stage, label, status: 'partial', duration: durationMs, imageCount,
+        reason: `共 ${success + failedImageCount} 张，成功 ${success} 张，失败 ${failedImageCount} 张` }
+    }
+    return {
+      stage, label, status: status === 'completed' ? 'complete' : status, imageCount,
+      reason: stage === 'queued' && status === 'current' ? queueHint ?? reason : reason,
+      duration: status === 'skipped' ? 0 : status === 'current' && durationMs !== undefined
+        ? durationMs + Math.max(0, elapsedSinceObservation) : durationMs,
+    }
+  })
   const queued = job.status === 'queued'
   const running = job.status === 'running'
   const waiting = waitingForPrecheckResume(job)
@@ -298,7 +306,7 @@ export function precheckProgress(job?: Precheck) {
 /**
  * 用途 区分后台执行结束、材料覆盖和人工待核状态。
  * 参数 job 为当前已返回结论的预审批次。
- * 返回值 完成阶段的提示与覆盖是否完整。
+ * 返回值 执行是否完成及后续人工事项，不能据此判定材料通过。
  */
 function completedPrecheck(job: Precheck) {
   const ai = job.checkSource === 'deepseek'
@@ -312,11 +320,16 @@ function completedPrecheck(job: Precheck) {
   if (job.coverage?.status === 'unknown') {
     return { message: `${label}已返回结论，覆盖范围待确认`, complete: false }
   }
-  if (job.coverage?.status === 'partial' || job.coverage?.gaps?.length) {
+  if (auditScopeLimitations(job.coverage).length ||
+    job.gapCodes?.some(code => code !== 'field_unverified' && code !== 'visual_unverified')) {
     return { message: `${label}已返回结论，覆盖不完整`, complete: false }
   }
   if (job.recommendation?.ruleCounts?.withoutResult) {
     return { message: `${label}已返回部分结论，仍有规则未出结论`, complete: false }
+  }
+  if (job.coverage?.gaps?.length && job.coverage.gaps.every(gap =>
+    gap.reviewKind === 'material' || gap.reviewKind === 'external')) {
+    return { message: `${label}执行完成，仍有事项待人工复核`, complete: true }
   }
   if (job.recommendation?.incomplete) {
     return { message: `${label}已返回结论，覆盖不完整`, complete: false }
@@ -326,4 +339,160 @@ function completedPrecheck(job: Precheck) {
     return { message: `${label}已汇总，部分事项待人工复核`, complete: true }
   }
   return { message: `${label}已完成`, complete: true }
+}
+
+/**
+ * 用途 识别本版可补审的技术中断，保留人工待核及超长原文的查阅状态。
+ * 参数 job 为当前用户可见的最近一次预审。
+ * 返回值 可以重新走普通授权和同版检查点恢复时为真。
+ */
+export function canResumePrecheck(job?: Precheck) {
+  if (!job || job.stale || job.status !== 'succeeded') return false
+  const quality = job.coverage?.quality
+  if (quality?.status === 'partial' &&
+    quality.unfinishedRanges?.some(range => range.retryable)) return true
+  return Boolean(job.coverage?.comprehensive?.relationRetryable ||
+    job.coverage?.gaps?.some(gap => gap.reviewKind === 'technical') ||
+    job.coverage?.ruleExecutions?.some(rule => rule.status === 'execution_failed'))
+}
+
+/**
+ * 用途 只统计本页提交后实际呈现完整 AI 终审的耗时，人工待核仍由审核员处理。
+ * 参数 job 为本次终态，elapsed 为提交到页面渲染完成的单调时钟毫秒差。
+ * 返回值 可核对的时间及目标达成情况，缺少完整终审证据时不报达标。
+ */
+export function completePrecheckTiming(job: Precheck, elapsed: number) {
+  if (job.stale || job.status !== 'succeeded' || job.checkSource !== 'deepseek' ||
+    job.coverage?.quality?.status !== 'complete' || job.coverage.comprehensive?.status !== 'complete' ||
+    !job.coverage.comprehensive.published || !completedPrecheck(job).complete ||
+    !Number.isFinite(elapsed) || elapsed < 0) return
+  const seconds = Math.ceil(elapsed / 100) / 10
+  return '完整结果用时 ' + seconds + ' 秒，' + (elapsed <= 180_000 ? '达到' : '超出') + ' 3 分钟目标'
+}
+
+/**
+ * 用途 为审核进度、审阅页和下载文件统一未核验范围，已核实后存疑的记录不计为漏审。
+ * 参数 coverage 为批次覆盖记录，历史批次可能没有全面复核明细。
+ * 返回值 去重后的实际限制原因，无缺口时为空。
+ */
+export function auditScopeLimitations(coverage?: Precheck['coverage']) {
+  const detail = coverage?.comprehensive
+  const reasons = new Set(detail?.limitations?.filter(reason => reason.trim()))
+  if (needsReviewPublication(detail)) reasons.add('旧批次有全面审核疑点，可能未生成可处理的卡片，请重新发起审核。')
+  if (detail?.status === 'partial' && !reasons.size) reasons.add('全面审核未完整执行，未返回详细原因。')
+  if (coverage?.quality && coverage.quality.status !== 'complete') {
+    const ranges = coverage.quality.unfinishedRanges ?? []
+    if (!ranges.length) reasons.add('文字质量复核未完整执行。')
+    else reasons.delete('文字质量复核未完整执行。')
+    const sources = new Map<string, Map<string, number>>()
+    for (const range of ranges) {
+      const files = sources.get(range.fileName) ?? new Map<string, number>()
+      const id = range.attachmentId || range.objectId || ''
+      if (!files.has(id)) files.set(id, files.size + 1)
+      sources.set(range.fileName, files)
+    }
+    for (const range of ranges) {
+      const files = sources.get(range.fileName)
+      const order = files?.get(range.attachmentId || range.objectId || '')
+      const file = files && files.size > 1 ? range.fileName + '（同名材料 ' + order + '）' : range.fileName
+      const location = [range.start, range.end].filter(Boolean).join('至')
+      reasons.add(['文字质量', file, range.scopeId, location, range.reason].filter(Boolean).join(' · '))
+    }
+  }
+  if (coverage?.ruleExecutions?.some(rule => rule.status === 'execution_failed')) reasons.add('部分规则执行失败。')
+  const gaps = coverage?.gaps ?? []
+  for (const gap of gaps) {
+    if (gap.reviewKind === 'technical') reasons.add(gap.reason || '基础审核未取得有效回执。')
+    else if (gap.reviewKind !== 'external' && gap.reviewKind !== 'material') reasons.add('基础审核尚有未覆盖项，详见审核缺口。')
+  }
+  if (coverage?.status === 'partial' && !gaps.length) reasons.add('基础审核尚有未覆盖项，详见审核缺口。')
+  if (!reasons.size && detail?.relationTotal &&
+    (detail.relationChecked ?? 0) + (detail.relationPending ?? 0) < detail.relationTotal) {
+    reasons.add('部分跨章复核未取得可验收的结论。')
+  }
+  if (coverage?.status === 'unknown') reasons.add('本次审核覆盖范围待确认。')
+  return [...reasons]
+}
+
+/**
+ * 用途 识别旧版保存了独立疑点却没有执行卡片汇总的批次。
+ * 参数 detail 为当时的全面审核记录。
+ * 返回值 需重新发布为真，仅有首轮字段记录的历史版本不受影响。
+ */
+export function needsReviewPublication(detail?: NonNullable<Precheck['coverage']>['comprehensive']) {
+  return !detail?.published && Boolean(detail?.items?.some(item => item.status === 'pending' &&
+    ['data', 'reasoning', 'consistency', 'topology'].includes(item.domain) && !item.key.startsWith('core_')))
+}
+
+/**
+ * 用途 分列一级规则执行状态，避免把不适用或已发现缺陷计为通过。
+ * 参数 coverage 为当前批次覆盖记录。
+ * 返回值 规则状态摘要，无逐项执行记录的旧批次返回空串。
+ */
+export function auditRuleSummary(coverage?: Precheck['coverage']) {
+  const rules = coverage?.ruleExecutions
+  if (!rules?.length) return ''
+  const counts = { checked: 0, issue_found: 0, insufficient_evidence: 0, execution_failed: 0, not_applicable: 0 }
+  for (const rule of rules) counts[rule.status]++
+  return [`${rules.length} 项规则`, `通过 ${counts.checked}`, `发现缺陷 ${counts.issue_found}`,
+    `待核 ${counts.insufficient_evidence}`, `未完成 ${counts.execution_failed}`, `不适用 ${counts.not_applicable}`].join(' · ')
+}
+
+/**
+ * 用途 将缺少正文或回执的跨章关系与有双边证据的存疑项分开。
+ * 参数 detail 为服务端保存的全面审核记录。
+ * 返回值 跨章关系明细，历史批次未记录计划数量时不推算。
+ */
+export function auditRelationSummary(detail?: NonNullable<Precheck['coverage']>['comprehensive']) {
+  if (!detail?.relationTotal) return ''
+  const { relationTotal, relationChecked = 0, relationPending = 0 } = detail
+  const missing = Math.max(0, relationTotal - relationChecked - relationPending)
+  return `跨章复核 ${relationTotal} 组 · 一致 ${relationChecked} · 存疑 ${relationPending} · 未完成 ${missing}`
+}
+
+/**
+ * 用途 将后台标记的实际核验去向转成审批员可见的类别，旧记录不猜测归属。
+ * 参数 gap 为一条未通过核验的原件记录。
+ * 返回值 该条记录的处置类别。
+ */
+export function auditGapLabel(gap: Pick<PrecheckCoverageGap, 'reviewKind'>) {
+  switch (gap.reviewKind) {
+    case 'material': return '材料待核'
+    case 'external': return '外部待查'
+    case 'technical': return '技术未完成'
+    default: return '待核验'
+  }
+}
+
+/**
+ * 用途 统计终审实际发布的独立事项，同一事项的多个证据、数据类别不重复计数。
+ * 参数 coverage 为同批次的终审卡片和分流标记。
+ * 返回值 只统计已发布卡片，未发布的历史结果留空。
+ */
+export function auditReviewSummary(coverage?: Precheck['coverage']) {
+  if (!coverage?.conclusions?.length) return ''
+  const kinds = new Map<string, Set<string>>()
+  for (const gap of coverage.gaps ?? []) {
+    if (!gap.subcheckKey) continue
+    const key = JSON.stringify([gap.subcheckKey, gap.subcheckScopeKey])
+    const group = kinds.get(key) ?? new Set<string>()
+    group.add(auditGapLabel(gap))
+    kinds.set(key, group)
+  }
+  const totals = new Map<string, number>([['明确缺陷', 0], ['建议关注', 0], ['材料待核', 0], ['外部待查', 0]])
+  for (const card of coverage.conclusions) {
+    let label = '待核实'
+    if (card.conclusion === 'defect') label = '明确缺陷'
+    else if (card.conclusion === 'attention') label = '建议关注'
+    else if (card.conclusion === 'conflict') label = '结论冲突'
+    else if (card.conclusion === 'pending') {
+      const group = kinds.get(JSON.stringify([card.checkKey, card.scopeKey]))
+      // 历史批次没有卡片级去向，才按当时的范围回执兼容展示。
+      if (card.reviewKind) label = auditGapLabel(card)
+      else if (group?.size === 1) label = [...group][0] ?? label
+      else if (!group && card.evidence?.length) label = '材料待核'
+    } else continue
+    totals.set(label, (totals.get(label) ?? 0) + 1)
+  }
+  return [...totals].map(([label, count]) => `${label} ${count}`).join(' · ')
 }

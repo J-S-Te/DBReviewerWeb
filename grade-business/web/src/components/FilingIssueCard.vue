@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onScopeDispose, ref, watch } from 'vue'
 import { errorText, isAbort } from '../lib/api'
+import { filingFindingSummary } from '../lib/filingFindingSummary'
 import { localizeAuditCheckpointText } from '../lib/filingAuditCheckpointLabels'
 import { filingIssueDecisionLabels as decisionLabels, filingIssueSourceLabels as sourceLabels,
   filingIssueStatusLabels } from '../lib/domain'
@@ -13,6 +14,7 @@ const props = defineProps<{
   review?: (issue: FilingAuditIssue, decision: FilingIssueDecision, remark: string) => Promise<void>
 }>()
 const coverage = computed(() => props.issue.kind === 'coverage')
+const summary = computed(() => filingFindingSummary(props.issue))
 const position = computed(() => {
   const { code, place } = props.issue
   return [...new Set([code, place].flatMap(value => value ? [localizeAuditCheckpointText(value)] : []))].join(' · ')
@@ -81,8 +83,12 @@ onScopeDispose(() => { attempt++ })
       <small v-if="position" class="muted">{{ position }}</small>
     </header>
     <button v-if="locate" type="button" class="issue-message issue-origin" title="查看原件出处"
-      @click="locate">{{ localizeAuditCheckpointText(issue.message) }}</button>
-    <p v-else class="issue-message">{{ localizeAuditCheckpointText(issue.message) }}</p>
+      @click="locate">{{ summary }}</button>
+    <p v-else class="issue-message">{{ summary }}</p>
+    <details v-if="summary !== localizeAuditCheckpointText(issue.message)">
+      <summary>核对详情</summary>
+      {{ localizeAuditCheckpointText(issue.message) }}
+    </details>
     <slot name="evidence" />
     <p v-if="issue.review" class="issue-review-record">
       <strong>{{ decisionLabels[issue.review.decision] }}</strong>

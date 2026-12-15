@@ -183,16 +183,20 @@ func TestModelPassCannotCoverLocalDateMismatch(t *testing.T) {
 		t.Fatalf("预审未发布核验结果：%+v，%v", result, err)
 	}
 	var original []filingaudit.AuditSubcheck
-	var tableCount int
+	var tableCount, sealsSkipped int
 	for _, check := range result.coverage.Subchecks {
+		if check.RuleID == "seals" && check.Status == "not_applicable" {
+			sealsSkipped++
+			continue
+		}
 		if strings.HasPrefix(check.Key, "filing_table_") && strings.HasSuffix(check.Key, "_count") {
 			tableCount++
 		} else {
 			original = append(original, check)
 		}
 	}
-	if len(original) != 4 || tableCount != 6 {
-		t.Fatalf("预期三项日期、一项拓扑和六项整表回执：%+v", result.coverage.Subchecks)
+	if len(original) != 4 || tableCount != 6 || sealsSkipped != 2 {
+		t.Fatalf("预期三项日期、一项拓扑、六项整表回执和两项 Word 签章不适用")
 	}
 	table, classification, commission := original[0], original[1], original[2]
 	if table.Status != "checked" || classification.Status != "issue_found" || commission.Status != "checked" {

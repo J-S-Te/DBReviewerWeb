@@ -25,8 +25,8 @@ var filingEvidenceFields = map[string][]filingEvidenceField{
 	dataCallFlowField:      {{6, []string{"单位间数据流转情况", "与其他数据处理者的交互情况", "与其他数据处理者交互情况"}}},
 	"report_data_exchange": {{6, []string{"与其他数据处理者的交互情况", "与其他数据处理者交互情况"}}},
 	"filing_report_data_pair": {{6, []string{
-		"数据名称", "数据类别", "拟定数据级别", "数据级别", "数据存储位置", "存储位置",
-		"单位间数据流转情况", "与其他数据处理者的交互情况", "与其他数据处理者交互情况",
+		"数据名称", "数据类别", "拟定数据级别", "数据级别", "数据存储位置", "数据存储位置名称", "存储位置",
+		"单位间数据流转情况", "本单位内部数据流转", "与其他数据处理者的交互情况", "与其他数据处理者交互情况",
 	}}},
 }
 
@@ -49,12 +49,9 @@ func semanticEvidenceSupports(spec checkpointRegistration, src preparedSource, q
 		return false
 	}
 	if src.proof == nil {
-		return len(filingEvidenceFields[spec.CheckpointID]) == 0 && spec.CheckpointID != unitLeadResponsibilityField
+		return len(filingEvidenceFields[spec.CheckpointID]) == 0
 	}
 	doc := src.proof.doc
-	if spec.CheckpointID == unitLeadResponsibilityField {
-		return semanticUnitLeadLocations(doc)[src.Ref.Location]
-	}
 	fields := filingEvidenceFields[spec.CheckpointID]
 	return len(fields) == 0 || slices.ContainsFunc(fields, func(field filingEvidenceField) bool {
 		return filingEvidenceValueCell(doc, field, src.Ref)
@@ -273,9 +270,6 @@ func causalEvidenceFor(spec checkpointRegistration, job semanticJob, item aiItem
 		return nil, false
 	}
 	subject, degree, effect := item.Causal.Subject, item.Causal.Degree, item.Causal.Consequence
-	if subject.SourceID == degree.SourceID || subject.SourceID == effect.SourceID || degree.SourceID == effect.SourceID {
-		return nil, false
-	}
 	roles := []aiCitation{subject, degree, effect}
 	parent, allowed := causalReportSections(spec)
 	var sources []Evidence
@@ -289,19 +283,67 @@ func causalEvidenceFor(spec checkpointRegistration, job semanticJob, item aiItem
 			return nil, false
 		}
 		ref := src.Ref
-		ref.Quote = src.Prompt.Text
-		if slices.ContainsFunc(sources, func(prior Evidence) bool {
-			return prior.materialKey() != ref.materialKey() || sameCausalLocation(prior, ref)
-		}) {
-			return nil, false
+		for slot, prior := range sources {
+			if prior.materialKey() != ref.materialKey() {
+				return nil, false
+			}
+			if sameCausalLocation(prior, ref) {
+				// 同段中的客体和后果可各自引用独立片段，程度仍须独立定位。
+				first, second := comparable(roles[slot].Quote), comparable(quote)
+				if slot == 1 || i == 1 || first == "" || second == "" ||
+					strings.Contains(first, second) || strings.Contains(second, first) {
+					return nil, false
+				}
+			}
 		}
 		sources = append(sources, ref)
 		roles[i].Quote = quote
+	}
+	// 多客体的三槽引文不含矩阵实选格，必须由同对象原件重建并核对。
+	for _, doc := range job.docs {
+		if doc.Kind == report && doc.materialKey() == sources[0].materialKey() && causalNeedsSelection(doc, parent) {
+			return nil, false
+		}
 	}
 	if !causalSubjectText.MatchString(roles[0].Quote) || !concreteCausalQuote(roles[2].Quote) {
 		roles[0], roles[2] = roles[2], roles[0]
 	}
 	return roles, causalSubjectText.MatchString(roles[0].Quote) && concreteCausalQuote(roles[2].Quote)
+}
+
+// causalManualMatrixEvidence 用途 让因客体与矩阵口径不明而待核的论证展示实际依据。
+// 参数 spec、job、result 为因果检查点、本对象材料和待核回执。
+// 返回值 已定位到不唯一的正文客体和矩阵时更新待核原因及原件出处。
+func causalManualMatrixEvidence(spec checkpointRegistration, job semanticJob, result Result) Result {
+	if len(job.docs) == 0 || job.docs[len(job.docs)-1].Kind != report {
+		return result
+	}
+	doc := job.docs[len(job.docs)-1]
+	parent, _ := causalReportSections(spec)
+	table := causalMatrixTable(parent)
+	part := readReportProtection(doc).parts[table-1]
+	if _, _, resolved, _ := protectionPartCriteria(doc, part); resolved || len(part.subjects) < 2 {
+		return result
+	}
+	selection := readMatrixSelection(doc, table)
+	if selection.ambiguous || len(selection.rows) != 1 {
+		return result
+	}
+	for _, subject := range part.subjects {
+		line := doc.Lines[subject.line]
+		if ref, ok := carriedPairReportAnchor(doc, line, ""); ok {
+			result.Evidence = appendUniqueEvidence(result.Evidence, ref)
+		}
+	}
+	if len(result.Evidence) == 0 {
+		return result
+	}
+	row := doc.Lines[selection.rows[0]]
+	if ref, ok := carriedPairReportAnchor(doc, row, ""); ok {
+		result.Evidence = appendUniqueEvidence(result.Evidence, ref)
+	}
+	result.Message = "报告正文列有不同侵害客体。请核对本项论证采用的客体与等级矩阵所选客体是否对应。"
+	return result
 }
 
 // recoverLocalCausalReceipt 用途 用 Go 原文查验兼容错误形状的因果槽，不采用模型重述的事实。
@@ -387,7 +429,7 @@ var causalEffectFragment = regexp.MustCompile(`^[^。；！？：:\n]{4,100}`)
 var causalShortEffect = regexp.MustCompile(
 	`[^，,：:；。\s]{2,}(?:泄露|丢失|中断|停摆|停止|瘫痪)$|(?:无法|不能)[^。；！？]{2,}`)
 var causalExampleText = regexp.MustCompile(`填表说明|填写说明|例文|例如以下|示例|模板示范`)
-var causalConcreteEffect = regexp.MustCompile(`(?:无法|不能|中断|停摆|泄露|停止|妨碍|瘫痪)[^。；！？]{5,}`)
+var causalConcreteEffect = regexp.MustCompile(`(?:无法|不能|中断|停摆|泄露|停止|妨碍|瘫痪)[^。；！？]{5,}|(?:导致|造成)[^。；，,！？]{0,28}(?:业务办理|业务流程|办理程序|服务流程|工作秩序)[^。；，,！？]{0,12}(?:混乱|延误|中断|受阻)`)
 
 // localCausalEvidence 用途 以真实原文和已读取的矩阵核对因果论证。
 // 参数 doc、spec 为同一份定级报告及其当前因果义务。
@@ -395,7 +437,7 @@ var causalConcreteEffect = regexp.MustCompile(`(?:无法|不能|中断|停摆|�
 func localCausalEvidence(doc Document, spec checkpointRegistration) []Evidence {
 	parent, allowed := causalReportSections(spec)
 	hasMatrix, matrixAgrees := causalMatrixAgreement(doc, parent)
-	if hasMatrix && !matrixAgrees {
+	if !matrixAgrees && (hasMatrix || causalNeedsSelection(doc, parent)) {
 		return nil
 	}
 	sections := semanticSectionCodes(doc)
@@ -411,7 +453,11 @@ func localCausalEvidence(doc Document, spec checkpointRegistration) []Evidence {
 				if degree != "" && degree != next[1] {
 					return nil
 				}
-				degree, refs[1] = next[1], causalLineQuote(doc, line, next[0])
+				quote := next[0]
+				if strings.Contains(line.Text, "优先考虑") {
+					quote = line.Text
+				}
+				degree, refs[1] = next[1], causalLineQuote(doc, line, quote)
 			}
 		}
 		if refs[0].Location == "" {
@@ -480,14 +526,31 @@ func distinctLocalCausalEvidence(refs [3]Evidence, matrixAgrees bool) bool {
 		!strings.Contains(effect.Quote, subject.Quote)
 }
 
+// causalMatrixTable 用途 将程度章节对应到定级报告的分项矩阵。
+// 参数 parent 为 R08 业务信息或 R12 系统服务侵害程度章节。
+// 返回值 业务信息对应表一，系统服务对应表二。
+func causalMatrixTable(parent string) int {
+	if parent == "R12" {
+		return 2
+	}
+	return 1
+}
+
+// causalNeedsSelection 用途 判断该分项是否必须依据矩阵核实正文取舍。
+// 参数 doc 为当前报告，parent 为业务信息或系统服务侵害程度章节。
+// 返回值 存在不同侵害客体或正文提及优先客体时为真。
+func causalNeedsSelection(doc Document, parent string) bool {
+	table := causalMatrixTable(parent)
+	part := readReportProtection(doc).parts[table-1]
+	_, unique := unambiguousCriterion(part.subjects)
+	return len(part.priorities) > 0 || len(part.subjects) > 1 && !unique
+}
+
 // causalMatrixAgreement 用途 用报告分项矩阵的实际着色核实客体、程度和交叉等级。
 // 参数 doc、parent 为报告和程度所在章节。
 // 返回值 是否读到分项矩阵、其三个实际着色格是否与唯一正文结论吻合。
 func causalMatrixAgreement(doc Document, parent string) (bool, bool) {
-	table := 1
-	if parent == "R12" {
-		table = 2
-	}
+	table := causalMatrixTable(parent)
 	if !slices.ContainsFunc(doc.Lines, func(line Line) bool { return line.Matrix != nil && line.Matrix.Table == table }) {
 		return false, false
 	}

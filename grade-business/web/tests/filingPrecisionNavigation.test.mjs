@@ -44,3 +44,22 @@ test('内嵌拓扑图接受连续及空白分隔的原件段号，PDF 同页不�
   const adjacent = { ...image, wordAnchor: { paragraph: 137, table: 3, row: 3, column: 2 } }
   assert.equal(sameFilingCitationPosition({ ...adjacent, wordAnchor: { ...adjacent.wordAnchor, row: 2 } }, adjacent), false)
 })
+
+test('办件名称与两份材料不符时保留双边原文入口，单边和多对象不推断', async () => {
+  const { filingIdentityDifference } = await import('../src/lib/filingReviewEvidence.ts')
+  const evidence = [
+    { attachmentId: 'f', fileName: '表.docx', quote: '仓储服务系统', location: '第 8 段' },
+    { attachmentId: 'r', fileName: '报告.docx', quote: '仓储服务系统', location: '第 31 段' },
+  ]
+  const check = { key: 'core_object_name', status: 'checked', evidence }
+  const coverage = { subchecks: [check] }
+  const mismatch = filingIdentityDifference('采购服务系统', coverage)
+  assert.deepEqual(mismatch?.evidence, evidence)
+  assert.equal(mismatch?.name, '仓储服务系统')
+  assert.equal(filingIdentityDifference('仓储 服务系统', coverage), undefined)
+  assert.equal(filingIdentityDifference('采购服务系统', { subchecks: [check, check] }), undefined)
+  for (const variation of [{ status: 'issue_found' }, { evidence: evidence.slice(0, 1) },
+    { evidence: [evidence[0], { ...evidence[1], quote: '库存系统' }] }]) {
+    assert.equal(filingIdentityDifference('采购服务系统', { subchecks: [{ ...check, ...variation }] }), undefined)
+  }
+})

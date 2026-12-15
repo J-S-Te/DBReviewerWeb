@@ -8,17 +8,18 @@ import (
 
 const maxModelTraceChecks = 128
 
-// ModelReviewReceipt 保存供应商实际返回且可公开的结构化回执。
+// ModelReviewReceipt 按 ReceiptType 区分供应商回执、本地验收计数和协议恢复标记。
 type ModelReviewReceipt struct {
-	RuleID         string   `json:"ruleId"`
-	Field          string   `json:"field,omitempty"`
-	Status         string   `json:"status"`
-	Action         string   `json:"action,omitempty"`
-	Kind           string   `json:"kind,omitempty"`
-	FindingCount   *int     `json:"findingCount,omitempty"`
-	ReceiptType    string   `json:"receiptType,omitempty"`
-	ReportedStatus string   `json:"reportedStatus,omitempty"`
-	SourceIDs      []string `json:"sourceIds,omitempty"`
+	ObservationIndex int      `json:"observationIndex,omitempty"`
+	RuleID           string   `json:"ruleId"`
+	Field            string   `json:"field,omitempty"`
+	Status           string   `json:"status"`
+	Action           string   `json:"action,omitempty"`
+	Kind             string   `json:"kind,omitempty"`
+	FindingCount     *int     `json:"findingCount,omitempty"`
+	ReceiptType      string   `json:"receiptType,omitempty"`
+	ReportedStatus   string   `json:"reportedStatus,omitempty"`
+	SourceIDs        []string `json:"sourceIds,omitempty"`
 }
 
 // readReviewChecklist 用途 从实际送出的用户消息登记业务检查标识和本轮来源编号。
@@ -89,6 +90,10 @@ type modelReviewResponseItem struct {
 func (usage *Usage) captureModelReviewResponse(raw []byte) {
 	trace := usage.Trace
 	if trace == nil || len(raw) == 0 {
+		return
+	}
+	if usage.Stage == ObservingImages && trace.RuleGroup == targetVisionGroup {
+		trace.captureVisionExtraction(raw)
 		return
 	}
 	if trace.SemanticBundle != "" {

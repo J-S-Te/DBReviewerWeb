@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"slices"
+	"sync/atomic"
 
 	"grade-business/internal/filingaudit"
 )
@@ -28,10 +29,21 @@ func auditSnapshotKey(materials []Material, unit filingaudit.Unit, profile strin
 			return ""
 		}
 	}
-	input, _ := json.Marshal([]any{"llm_deterministic_cache_v1", ordered, filingaudit.AuditMatrixDigest(),
+	input, _ := json.Marshal([]any{"llm_deterministic_cache_v2", ordered, filingaudit.AuditMatrixDigest(),
 		unitFingerprint(unit), profile, targetImages})
 	digest := sha256.Sum256(input)
 	return hex.EncodeToString(digest[:])
+}
+
+// snapshotWork 用途 独立判断同版质量和跨章窗口能否继续执行，缺少材料本身不会触发补审。
+// 参数 result 为已验收快照或当前首轮结果，hit 表示本轮命中同版快照。
+// 返回值 依次为需运行的文字质量和跨章复核标志。
+func snapshotWork(result filingaudit.BatchResult, hit bool) (bool, bool) {
+	quality := result.Quality
+	retryQuality := !hit || quality == nil || quality.Status == "partial" &&
+		(len(quality.UnfinishedRanges) == 0 || slices.ContainsFunc(quality.UnfinishedRanges,
+			func(item filingaudit.QualityRange) bool { return item.Retryable }))
+	return retryQuality, result.Relations == nil || result.Relations.RelationRetryable
 }
 
 // assessAuditSnapshot 用途 持久化整个输入快照的模型回执，不能替代本轮 Go 验证和结果发布。
@@ -41,22 +53,67 @@ func (run *aiExecution) assessAuditSnapshot(ctx context.Context, model checkpoin
 	docs []filingaudit.Document, materials []Material, unit filingaudit.Unit, progress filingaudit.BatchProgress,
 ) (filingaudit.BatchResult, error) {
 	key := auditSnapshotKey(materials, unit, run.service.profile(), run.targetImages)
-	if key == "" {
-		return model.AssessWithCheckpoints(ctx, docs, unit, progress, run)
-	}
-	cached, hit, err := run.Load(ctx, key)
-	if err != nil {
-		return cached, err
+	var result filingaudit.BatchResult
+	var hit bool
+	var err error
+	if key != "" {
+		result, hit, err = run.Load(ctx, key)
+		if err != nil {
+			return result, err
+		}
 	}
 	if hit {
-		return cached, progress(filingaudit.ReviewingMaterials, cached.Materials, len(docs))
+		if result.Relations != nil {
+			result.Relations.SecondaryCalls = 0
+		}
+		err = progress(filingaudit.ReviewingMaterials, result.Materials, len(docs))
+	} else {
+		result, err = model.AssessWithCheckpoints(ctx, docs, unit, progress, run)
 	}
-	result, err := model.AssessWithCheckpoints(ctx, docs, unit, progress, run)
-	if err != nil || result.RecoverableReviewGap() != nil || len(result.Checks) == 0 {
-		return result, err
+	qualityWork, relationWork := snapshotWork(result, hit)
+	cacheable := (qualityWork || relationWork) && key != "" && err == nil && result.RecoverableReviewGap() == nil && len(result.Checks) > 0
+	if cacheable && !hit {
+		if err := run.BeforeRequest(ctx); err != nil {
+			return result, err
+		}
 	}
-	if err := run.BeforeRequest(ctx); err != nil {
-		return result, err
+	if run.err == nil && ctx.Err() == nil && (!hit || err == nil) {
+		if qualityWork {
+			run.service.attachSemanticQuality(ctx, &result, docs)
+		}
+		client, supported := model.(interface {
+			ReviewRelations(context.Context, []filingaudit.Document, *filingaudit.Coverage) *filingaudit.ComprehensiveReview
+		})
+		if supported && run.authorized && err == nil && relationWork && ctx.Err() == nil {
+			var calls atomic.Int64
+			measured := filingaudit.WithUsageObserver(ctx, func(callCtx context.Context, usage filingaudit.Usage) {
+				if usage.HTTPStatus != 0 || usage.Trace != nil && usage.Trace.RequestSentUnixMS != 0 {
+					calls.Add(1)
+				}
+				run.recordUsage(callCtx, usage)
+			})
+			if resume, ok := model.(interface {
+				ReviewRelationsResuming(context.Context, []filingaudit.Document, *filingaudit.Coverage,
+					*filingaudit.ComprehensiveReview) *filingaudit.ComprehensiveReview
+			}); ok && result.Relations != nil {
+				result.Relations = resume.ReviewRelationsResuming(measured, docs, result.Coverage, result.Relations)
+			} else {
+				result.Relations = client.ReviewRelations(measured, docs, result.Coverage)
+			}
+			if result.Relations != nil {
+				result.Relations.SecondaryCalls = calls.Load()
+			}
+		}
 	}
-	return result, run.Save(ctx, key, result)
+	// 成功窗口仅供同版续审，发布层只需要合并后的问题清单。
+	if cacheable && run.err == nil && (ctx.Err() == nil || ctx.Err() == context.DeadlineExceeded && result.Quality != nil) {
+		err = run.Save(ctx, key, result)
+	}
+	if result.Relations != nil {
+		result.Relations.RelationWindows = nil
+	}
+	if result.Quality != nil {
+		result.Quality.CompletedWindows = nil
+	}
+	return result, err
 }

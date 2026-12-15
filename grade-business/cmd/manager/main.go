@@ -56,7 +56,7 @@ type settings struct {
 	tlsCert, tlsKey                             string
 	reviewWindows                               app.ReviewWindows
 	lan                                         netip.Prefix
-	filingAI                                    *filingaudit.DeepSeek
+	filingAI                                    *filingaudit.ModelClient
 	accessOptions                               access.Options
 	skipMigrations, externalReportReview        bool
 	reportReviewStandby                         bool
@@ -83,7 +83,7 @@ func main() {
 	}
 }
 
-// runManager 分派常规业务服务、独立迁移及发布探针。
+// runManager 用途 分派常规业务服务、独立迁移及发布探针。
 // 参数 ctx 用于终止命令，args 是程序名后面的可选子命令。
 // 返回值 命令失败的安全摘要，成功时为 nil。
 func runManager(ctx context.Context, args []string) error {
@@ -118,6 +118,12 @@ func runManager(ctx context.Context, args []string) error {
 		return nil
 	case "encrypt-personal-data":
 		return encryptPersonalData(ctx)
+	case "filing-model-smoke":
+		model, err := filingaudit.LoadModel(os.Getenv("GRADE_BUSINESS_FILING_AI_CONFIG"), os.Getenv("DEEPSEEK_API_KEY"))
+		if err != nil {
+			return err
+		}
+		return model.WithDefaultSemanticBundles().VerifyFilingModelChannels(ctx)
 	case "filing-topology-vision-smoke":
 		cfg, err := loadSettings()
 		if err != nil {
@@ -268,7 +274,7 @@ func loadServiceSettings(reviewOnly bool) (settings, error) {
 		if err != nil {
 			return settings{}, err
 		}
-		cfg.filingAI, err = filingaudit.LoadDeepSeek(os.Getenv("GRADE_BUSINESS_FILING_AI_CONFIG"),
+		cfg.filingAI, err = filingaudit.LoadModel(os.Getenv("GRADE_BUSINESS_FILING_AI_CONFIG"),
 			os.Getenv("DEEPSEEK_API_KEY"))
 		if err != nil {
 			return cfg, err
@@ -521,7 +527,7 @@ func materialSource(records *cases.Service) precheck.Source {
 // materialContent 用途为组装备案例后台预审的正文、拓扑文字和授权视觉区域。
 // 参数 records 为按快照读取附件的服务，model 为可选的视觉配置。
 // 返回值 原件文本、本机拓扑文字及与批准原件摘要匹配的脱敏图像来源。
-func materialContent(records *cases.Service, model *filingaudit.DeepSeek) precheck.ContentSource {
+func materialContent(records *cases.Service, model *filingaudit.ModelClient) precheck.ContentSource {
 	return func(ctx context.Context, id string, materials []precheck.Material) ([]filingaudit.Document, filingaudit.Unit, error) {
 		topologyBudget := 3
 		// 每次解析后可能立即对同一原件取证；下一个原件始终替换前次锚点。

@@ -58,13 +58,13 @@ checkpoints:
   - {rule: classification_date, id: filing_cover_dates, mode: CODE_ONLY, bundle: A, when: filing_form}
   - {rule: classification_date, id: filing_form_dates, mode: CODE_ONLY, bundle: A, when: filing_form}
   - {rule: classification_date, id: report_classification_date, mode: AI_EXTRACT, bundle: A, when: classification_report, report: R14, evidence: date}
-  - {rule: classification_date, id: report_commission_date, mode: AI_EXTRACT, bundle: A, when: classification_report, report: R01}
+  - {rule: classification_date, id: report_commission_date, mode: AI_EXTRACT, bundle: A, when: classification_report, report: R01,
+     instruction: "仅核对本对象实际投入运行日期（正式上线、投运日期）。不得当作委托日期、建设日期或计划上线日期。只引用明确表述实际投运的报告原文，字段存在但证据不清时保留待核，未设该项的完整报告由本地判定不适用。"}
   - {rule: classification_date, id: form_report_classification_date, mode: CODE_ONLY, bundle: A, when: same_object_form_and_report, report: R14}
   - {rule: classification_date, id: form_report_commission_date, mode: CODE_ONLY, bundle: A, when: same_object_form_and_report, report: R01}
   - {rule: responsible_person, id: report_direct_supervisor, mode: AI_EXTRACT, bundle: A, when: classification_report, report: R05-02}
   - {rule: responsible_person, id: responsibility_contact_name, mode: CODE_ONLY, bundle: A, when: same_object_form_and_report, report: R05-02}
   - {rule: unit_information, id: filing_unit_lead_identity, mode: CODE_ONLY, bundle: A, when: filing_form}
-  - {rule: unit_information, id: filing_unit_lead_responsibility, mode: AI_SEMANTIC, bundle: A, when: filing_form}
   - {rule: responsible_entity, id: filing_network_security_department, mode: CODE_ONLY, bundle: A, when: filing_form}
   - {rule: responsible_entity, id: filing_data_security_department, mode: CODE_ONLY, bundle: A, when: filing_form}
   - {rule: responsible_entity, id: filing_network_security_contact, mode: CODE_ONLY, bundle: A, when: filing_form}
@@ -79,8 +79,8 @@ checkpoints:
   - {rule: responsible_entity, id: report_duty_unit, mode: AI_SEMANTIC, bundle: A, when: classification_report, report: R05-01}
   - {rule: responsible_entity, id: report_duty_division, mode: AI_SEMANTIC, bundle: A, when: classification_report, report: R05-02}
   - {rule: responsible_entity, id: report_duty_consistency, mode: AI_SEMANTIC, bundle: A, when: classification_report, report: R05-03}
-  - {rule: seals, id: filing_cover_seal, mode: AI_EXTRACT, bundle: B, when: material_seal_required}
-  - {rule: seals, id: report_seal, mode: AI_EXTRACT, bundle: B, when: material_seal_required, report: R14}
+  - {rule: seals, id: filing_cover_seal, mode: AI_EXTRACT, bundle: B, when: pdf_material_seal_required}
+  - {rule: seals, id: report_seal, mode: AI_EXTRACT, bundle: B, when: pdf_material_seal_required, report: R14}
   - {rule: assets, id: filing_object_type, mode: CODE_ONLY, bundle: B, when: filing_form}
   - {rule: assets, id: filing_network_deploy_scope, mode: CODE_ONLY, bundle: B, when: filing_form}
   - {rule: assets, id: filing_network_nature, mode: CODE_ONLY, bundle: B, when: filing_form}

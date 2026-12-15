@@ -340,7 +340,7 @@ func TestPreserveClassificationReportIssue(t *testing.T) {
 	}
 }
 
-// TestDeepSeekSummarizesReadableMaterial 验证保留可读材料的结论并记录其他材料无法读取。
+// TestDeepSeekSummarizesReadableMaterial 用途 验证保留可读材料的结论并记录其他材料无法读取。
 // 参数 t 提供合成原件和本地 HTTP 模型替身。
 // 返回值 无。
 func TestDeepSeekSummarizesReadableMaterial(t *testing.T) {
@@ -350,7 +350,7 @@ func TestDeepSeekSummarizesReadableMaterial(t *testing.T) {
 		writeBatchCompletion(w, "S1", "独立原件")
 	}))
 	defer server.Close()
-	model := newDeepSeek(DeepSeekConfig{Model: "deepseek-flash", MaxTokens: 4096, TimeoutSeconds: 5}, "fixture-key")
+	model := newDeepSeek(DeepSeekConfig{Model: "DeepSeek-V4.1-Flash", MaxTokens: 4096, TimeoutSeconds: 5}, "fixture-key")
 	model.endpoint = server.URL
 	batch, err := model.AssessBatch(t.Context(), []Document{
 		auditFixture("filing_form", "备案表.docx", "独立原件"),
@@ -363,7 +363,7 @@ func TestDeepSeekSummarizesReadableMaterial(t *testing.T) {
 	}
 }
 
-// TestDeepSeekSummarizesManualFindings 验证原件都已审核但依据不足时仍完成 AI 终审。
+// TestDeepSeekSummarizesManualFindings 用途 验证原件都已审核但依据不足时仍完成 AI 终审。
 // 参数 t 提供合成原件和两轮模型替身。
 // 返回值 无。
 func TestDeepSeekSummarizesManualFindings(t *testing.T) {
@@ -373,7 +373,7 @@ func TestDeepSeekSummarizesManualFindings(t *testing.T) {
 		writeBatchCompletion(w, "", "")
 	}))
 	defer server.Close()
-	model := newDeepSeek(DeepSeekConfig{Model: "deepseek-flash", MaxTokens: 4096, TimeoutSeconds: 5}, "fixture-key")
+	model := newDeepSeek(DeepSeekConfig{Model: "DeepSeek-V4.1-Flash", MaxTokens: 4096, TimeoutSeconds: 5}, "fixture-key")
 	model.endpoint = server.URL
 	results, err := model.Assess(t.Context(), []Document{
 		auditFixture("filing_form", "备案表.docx", "备案表原文"),

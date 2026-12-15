@@ -5,6 +5,45 @@ import (
 	"strings"
 )
 
+var commissionDateSignals = []string{
+	"投入运行", "投运", "上线", "投入使用", "启用", "正式运行", "试运行", "投入运营",
+	"运营日期", "开始运营", "投产", "运行日期", "运行时间", "投用", "运行于", "开始运行",
+	"投入生产", "开始对外", "正式对外", "开始提供服务", "正式提供服务", "投入试用", "开通日期",
+}
+
+// reportOmitsCommissionDate 用途 仅对结构可读、未声明投运时间的报告免做可选的双边比较。
+// 参数 doc 为与备案表配对的定级报告，含原始章节和定位信息。
+// 返回值 正文和结论均可定位且全文没有投运线索时为真，残缺材料和含糊表述仍需核对。
+func reportOmitsCommissionDate(doc Document) bool {
+	if doc.Kind != report || !readableDateMaterial(doc) {
+		return false
+	}
+	var chapter string
+	var subject, composition, conclusion bool
+	for _, line := range doc.Lines {
+		text := strings.TrimSpace(line.Text)
+		if containsOne(fieldText(text), commissionDateSignals) {
+			return false
+		}
+		if heading := semanticReportHeading(text); heading != "" {
+			chapter = heading
+			continue
+		}
+		if text == "" || line.Location == "" {
+			continue
+		}
+		switch chapter {
+		case "R01":
+			subject = true
+		case "R02":
+			composition = true
+		case "R14":
+			conclusion = true
+		}
+	}
+	return subject && composition && conclusion && len(coreCommissionDates(doc)) == 0
+}
+
 // coalesceSemanticDateCoverage 用途 由同对象矩阵承载日期结论，移除同工序的重复回执和缺口。
 // 参数 coverage、docs 为本轮带原件依据的结果和已分隔定级对象的材料。
 // 返回值 无。其余日期职责、对象以及独立技术失败单独保留。
@@ -91,7 +130,9 @@ func reconcileSettledDateSummary(check *Result, coverage *Coverage, docs []Docum
 		return false
 	}
 	lines := protectionMessageLines(check.Message)
-	if !slices.ContainsFunc(lines, isLegacy) {
+	if !slices.ContainsFunc(lines, isLegacy) || slices.ContainsFunc(coverage.RuleExecutions, func(row RuleExecution) bool {
+		return row.RuleID == check.RuleID && (row.Status == "execution_failed" || row.Status == "issue_found")
+	}) {
 		return
 	}
 	for _, object := range objects {
@@ -109,17 +150,25 @@ func reconcileSettledDateSummary(check *Result, coverage *Coverage, docs []Docum
 	}) {
 		return
 	}
+	for i, row := range coverage.RuleExecutions {
+		if row.RuleID == check.RuleID && row.Status == "insufficient_evidence" {
+			coverage.RuleExecutions[i].Status = "checked"
+		}
+	}
 	check.Status, check.Message = "pass", "备案表与定级报告的定级时间和投入运行时间已核对。"
 	for _, receipt := range coverage.Subchecks {
+		if receipt.Key == "core_commission_date" && receipt.Status == "not_applicable" {
+			check.Message = "定级日期已核对，报告未声明投运日期，投运日期比对不适用。"
+		}
 		if receipt.RuleID == check.RuleID && strings.HasPrefix(receipt.Key, "core_") {
 			check.Evidence = appendUniqueTopologyEvidence(check.Evidence, receipt.Evidence...)
 		}
 	}
 }
 
-// settledDateObject 用途 确认同一定级对象的两个日期职责都有双边原文回执。
+// settledDateObject 用途 检查同一对象的日期依据和报告未声明投运日期时的适用性。
 // 参数 object、receipts 为成对材料和本批日期回执。
-// 返回值 定级日期和投入运行日期均已核对且对应这两份附件时为真。
+// 返回值 两项均已核对或可选投运日期确实不适用时为真。
 func settledDateObject(object semanticObject, receipts []AuditSubcheck) bool {
 	if object.unresolved || len(object.documents) != 2 {
 		return false
@@ -127,7 +176,14 @@ func settledDateObject(object semanticObject, receipts []AuditSubcheck) bool {
 	filing, design := object.documents[0], object.documents[1]
 	for _, field := range comparedDateFields {
 		verified := slices.ContainsFunc(receipts, func(receipt AuditSubcheck) bool {
-			if receipt.Key != "core_"+field.id || receipt.Status != "checked" {
+			if receipt.Key != "core_"+field.id || receipt.partial {
+				return false
+			}
+			if receipt.Key == "core_commission_date" && receipt.Status == "not_applicable" {
+				return len(receipt.Evidence) == 1 && receipt.Evidence[0].materialKey() == filing.materialKey() &&
+					receipt.Evidence[0].Location != "" && receipt.Evidence[0].HasDirectQuote() && reportOmitsCommissionDate(design)
+			}
+			if receipt.Status != "checked" {
 				return false
 			}
 			var left, right bool
