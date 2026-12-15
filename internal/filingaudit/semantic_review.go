@@ -43,18 +43,19 @@ object_summary 和 shared_core 仅辅助识别同一对象的术语，不得用�
 `
 
 type semanticJob struct {
-	compact     bool
-	owner       string
-	bundle      checkpointBundle
-	docs        []Document
-	sources     []preparedSource
-	checks      []checkpointRegistration
-	held        []checkpointRegistration
-	unanchored  []checkpointRegistration
-	local       []semanticReceipt
-	localChecks []AuditSubcheck
-	summary     *semanticObjectSummary
-	sharedCore  []string
+	compact      bool
+	customerOnly bool
+	owner        string
+	bundle       checkpointBundle
+	docs         []Document
+	sources      []preparedSource
+	checks       []checkpointRegistration
+	held         []checkpointRegistration
+	unanchored   []checkpointRegistration
+	local        []semanticReceipt
+	localChecks  []AuditSubcheck
+	summary      *semanticObjectSummary
+	sharedCore   []string
 }
 
 type semanticOutcome struct {
@@ -269,8 +270,15 @@ func (d *DeepSeek) planSemanticJobs(object semanticObject, sources []preparedSou
 	for _, bundle := range []checkpointBundle{bundleA, bundleB, bundleC, bundleD, bundleE} {
 		job := semanticJob{compact: d.productionSemantic, owner: object.id, bundle: bundle, docs: object.documents,
 			sources: semanticBundleSources(sources, bundle)}
+		if bundle == bundleB && !object.unresolved {
+			job.customerOnly = cloudCustomerOnly(object.documents, d.auditSubcheckPlan)
+		}
 		for _, spec := range checkpointRegistry {
 			if spec.Bundle != bundle || spec.Mode == codeOnly || !semanticApplicable(spec, object, unit) {
+				continue
+			}
+			if job.compact && spec.CheckpointID == "report_commission_date" && !object.unresolved &&
+				len(object.documents) == 2 && reportOmitsCommissionDate(object.documents[1]) {
 				continue
 			}
 			if spec.Trigger == onSupportPlatform {
@@ -824,6 +832,9 @@ func (d *DeepSeek) semanticJobWire(job semanticJob, unit Unit) ([]byte, error) {
 		switch job.bundle {
 		case bundleB:
 			instructions += compactTopologyTextPrompt
+			if job.customerOnly {
+				instructions += cloudCustomerScopePrompt
+			}
 		case bundleC:
 			if slices.ContainsFunc(payload.Checkpoints, func(spec checkpointRegistration) bool {
 				return pairedSemanticBusinessSummary(spec, job)
@@ -991,6 +1002,7 @@ func reconcileSemanticJobs(jobs []semanticJob, outcomes []semanticOutcome,
 				receipt := outcome.receipts[j]
 				if !receipt.absent {
 					bindUnverifiedField(&receipt, job.docs)
+					shapeAssetReceipt(&receipt, job, coverage.Subchecks)
 					closedSupervisor := spec.CheckpointID == reportSupervisorCheckpoint &&
 						receipt.result.Status == "fail" && receipt.result.CrossMaterial
 					if (receipt.result.Status == "pass" || closedSupervisor) && spec.CheckpointID != reportSubsystemRowField {

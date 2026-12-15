@@ -326,7 +326,9 @@ func personalCellSelections(doc Document, cell filingFormCell) []value {
 	return selection
 }
 
-// planFilingPersonalConditions 用途 在同一张表六核对数据名称中的个人标识、实际勾选与万条实填。
+const personalCountGuidance = "如确认涉及个人信息，请同步核对表六 07 的个人信息数量（万条）。"
+
+// planFilingPersonalConditions 用途 在同一张表六核对个人标识、勾选和条数，矛盾时仅附条件提示。
 // 参数 doc、table 为实际备案表和当前数据分类单元，reported 为同一数据项的报告依据。
 // 返回值 勾选与数量的独立回执，不从容量单位推导记录数。
 func planFilingPersonalConditions(doc Document, table filingSubcheckRows, reported ...personalFact) []AuditSubcheck {
@@ -367,6 +369,11 @@ func planFilingPersonalConditions(doc Document, table filingSubcheckRows, report
 		outcome.Failed = []string{"备案表表六同时勾选不涉及和具体个人信息类别"}
 	default:
 		comparePersonalSelection(doc, table, selected, reported, &outcome)
+		if noPersonal && len(outcome.Failed) == 1 {
+			if quantity, found := findFilingConditionCell(table, "数据总量", "数据总量万条"); found && personalQuantityBlank(doc, quantity) {
+				outcome.Failed[0] += personalCountGuidance
+			}
+		}
 	}
 	checks := []AuditSubcheck{filingConditionReceipt(doc, table, carriedDataRuleID,
 		filingConditionField{key: "personal_selection", title: "表六个人信息勾选"}, cell, outcome)}
@@ -374,6 +381,15 @@ func planFilingPersonalConditions(doc Document, table filingSubcheckRows, report
 		return checks
 	}
 	return append(checks, filingPersonalCountReceipt(doc, table, ref))
+}
+
+// personalQuantityBlank 用途 区分同表中可确认的万条空栏与未解析或未设置的栏位。
+// 参数 doc 为备案表原件，cell 为该张表六的总量实填格。
+// 返回值 仅在原件可读、没有实填数量且可见万条空栏时为真。
+func personalQuantityBlank(doc Document, cell filingConditionCell) bool {
+	text := cell.value.Text
+	return !filingQuantityFilled(text, personalCountValue) && personalCountBlank.MatchString(text) &&
+		filingConditionBlankReadable(doc, cell, text)
 }
 
 // filingPersonalCountReceipt 用途 只在实际勾选个人信息后核对同一表六的万条栏。
@@ -390,7 +406,7 @@ func filingPersonalCountReceipt(doc Document, table filingSubcheckRows, trigger 
 	switch {
 	case found && filingQuantityFilled(cell.value.Text, personalCountValue):
 		outcome.Notes = append(outcome.Notes, spec.title+"栏已填写")
-	case found && filingConditionBlankReadable(doc, cell, cell.value.Text) && personalCountBlank.MatchString(cell.value.Text):
+	case found && personalQuantityBlank(doc, cell):
 		outcome.Failed = append(outcome.Failed, "备案表表六勾选了涉及个人信息，数据总量的个人信息万条栏空白")
 	default:
 		outcome.Manual = append(outcome.Manual, "请核对同一表六的个人信息万条实填栏")

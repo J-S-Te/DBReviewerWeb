@@ -65,7 +65,7 @@ func BuildAuditConclusions(coverage *Coverage, issues []Issue, docs ...Document)
 	return buildAuditConclusions(coverage, issues, nil, docs)
 }
 
-// buildAuditConclusions 用途 生成审核卡片及原件查阅入口。
+// buildAuditConclusions 用途 按具体检查事项和同源证据归并卡片，生成原件查阅入口。
 // 参数 coverage、issues、checks 为终审覆盖、问题和规则回执，docs 为本批原件。
 // 返回值 按规则顺序发布的统一结论。
 func buildAuditConclusions(coverage *Coverage, issues []Issue, checks []Result, docs []Document) []AuditConclusion {
@@ -126,6 +126,20 @@ func buildAuditConclusions(coverage *Coverage, issues []Issue, checks []Result, 
 	}
 	add := func(item AuditConclusion) {
 		switch item.CheckKey {
+		case "core_commission_date", "report_commission_date", "form_report_commission_date":
+			item.Title = "投入运行日期"
+		case "report_physical_environment":
+			item.Title = "物理部署环境与网络管理责任"
+		case "report_equipment_deployment":
+			item.Title = "设备部署与分区"
+		case unitLeadResponsibilityField:
+			item.Title = "单位负责人分管网络安全职责"
+		case "filing_directory_credit", "filing_unit_name":
+			item.Title = "单位名称与名录匹配"
+		case "filing_directory_approved_objects":
+			item.Title = "历史备案与累计对象数"
+		case "filing_table_6_count":
+			item.Title = "表六适用性和张数"
 		case filingFormBranchPrefix + "personal_selection":
 			item.Title = "表六个人信息涉及情况"
 		case filingInternalFlowField:
@@ -331,9 +345,11 @@ func buildAuditConclusions(coverage *Coverage, issues []Issue, checks []Result, 
 	result = deduplicateConclusionsByCheckKey(result)
 	result = deduplicateConclusionsByFact(result)
 	result = deduplicateConclusionsByCanonicalFingerprint(result)
+	result = consolidateDataFlowCards(result)
 	result = consolidateObjectBlockers(result)
 	addConclusionNavigation(result, docs, anchors)
 	result = consolidateTopologyConclusionCards(result, checks)
+	result = reconcileAssetScopeCards(result, coverage)
 	result = consolidateDataSheetCards(result, anchors)
 	result = coverage.Comprehensive.publishComprehensive(result, anchors)
 	for i := range result {

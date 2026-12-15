@@ -41,7 +41,7 @@ func attachFieldAdvisory(cards []AuditConclusion, note AuditConclusion, checks [
 	return true
 }
 
-// fieldAdvisoryReason 用途 只关联实填值、否定范围和数据项都能逐字对应的双边疑点。
+// fieldAdvisoryReason 用途 合并实填值和否定范围都能对应的疑点，保留同表的条件性填写提示。
 // 参数 field 是字段结论，refs 是质量复核的两处引文，checks 是字段回执，roles 为材料映射。
 // 返回值 一个处置动作可同时解决的说明，不具备共同依据时返回空。
 func fieldAdvisoryReason(field AuditConclusion, refs []Evidence, checks []AuditSubcheck, roles evidenceMaterialKinds) string {
@@ -70,7 +70,11 @@ func fieldAdvisoryReason(field AuditConclusion, refs []Evidence, checks []AuditS
 			denied = denied || selectedFilingConditionOption(ref.Quote, "不涉及") != ""
 		}
 		if listed && denied {
-			return "表六和定级报告均列有“" + a.Quote + "”，但均声明不涉及个人信息，请核对数据清单和涉及情况。"
+			message := "表六和定级报告均列有“" + a.Quote + "”，但均声明不涉及个人信息，请核对数据清单和涉及情况。"
+			if strings.HasSuffix(field.Reason, personalCountGuidance) {
+				message += personalCountGuidance
+			}
+			return message
 		}
 	case filingInternalFlowField:
 		if field.Conclusion != "pending" || field.ScopeKey == "" || roles[redactEvidence(a).materialKey()] != form {

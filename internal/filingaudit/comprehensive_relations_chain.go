@@ -151,10 +151,10 @@ var relationUserAccess = regexp.MustCompile(
 
 // boundaryAccess 用途 在回执误引网络范围时，从本窗同报告补取当前服务用户的访问依据。
 // 参数 pair 为边界关系，audience 为已验收的业务服务对象原句。
-// 返回值 可供人工核实的连续原文及是否可用，不继承原始模型的判断。
-func (w relationWindow) boundaryAccess(pair reviewRelation, audience relationSource) (relationSource, bool) {
+// 返回值 同一段的接入原文与不同接入描述数量，未找到时数量为零，不继承原判。
+func (w relationWindow) boundaryAccess(pair reviewRelation, audience relationSource) (relationSource, int) {
 	if w.incomplete[pair.Key] || !relationDeclaredAudience(audience.ref.Quote) {
-		return relationSource{}, false
+		return relationSource{}, 0
 	}
 	for _, src := range w.Sources {
 		if src.Section != pair.Left || src.ref.materialKey() != audience.ref.materialKey() ||
@@ -162,6 +162,7 @@ func (w relationWindow) boundaryAccess(pair reviewRelation, audience relationSou
 			continue
 		}
 		first, last := -1, 0
+		accesses := make(map[string]struct{})
 		for _, pos := range relationAccessClause.FindAllStringIndex(src.Text, -1) {
 			clause := src.Text[pos[0]:pos[1]]
 			hit := relationUserAccess.FindStringSubmatchIndex(clause)
@@ -170,6 +171,7 @@ func (w relationWindow) boundaryAccess(pair reviewRelation, audience relationSou
 			}) {
 				continue
 			}
+			accesses[clause[hit[2]:hit[3]]] = struct{}{}
 			if first < 0 {
 				first = pos[0] + hit[2]
 			}
@@ -178,17 +180,19 @@ func (w relationWindow) boundaryAccess(pair reviewRelation, audience relationSou
 		if first >= 0 {
 			ref, reason := w.quote(pair, pair.Left, aiCitation{src.SourceID, src.Text[first:last]})
 			if reason == "" {
-				return ref, true
+				return ref, len(accesses)
 			}
 		}
 	}
-	return relationSource{}, false
+	return relationSource{}, 0
 }
 
 // evidenceChain 用途 核实前因、后果、客体及程度的章节、角色和原件归属，边界比较在双边出处验证后处理。
-// 参数 pair 为计划关系，r 为对应的唯一回执。
+// 参数 pair 为计划关系，r 为对应的唯一回执，accepted 为同窗同分项已验收的前因后果。
 // 返回值 按论证顺序排列的可回查原文，失败时仅返回限制原因。
-func (w relationWindow) evidenceChain(pair reviewRelation, r relationReceipt) ([]relationSource, string) {
+func (w relationWindow) evidenceChain(pair reviewRelation, r relationReceipt,
+	accepted []relationSource,
+) ([]relationSource, string) {
 	if !slices.Contains([]string{"consistent", "scope_difference", "unsupported", "conflict", "uncertain"}, r.Result) {
 		return nil, "复核结论类型无效"
 	}
@@ -208,7 +212,10 @@ func (w relationWindow) evidenceChain(pair reviewRelation, r relationReceipt) ([
 		}
 		scope, reason := w.quote(impact, impact.Left, r.Scope)
 		if reason != "" {
-			return nil, "业务或服务范围" + reason
+			if w.incomplete[pair.Key] || !scopeMatchesEffect(accepted, effect, r.Scope) {
+				return nil, "业务或服务范围" + reason
+			}
+			scope = accepted[0]
 		}
 		if r.Basis != "interest" && r.Basis != "severity" {
 			return nil, "未区分客体与损害程度的论证依据"
@@ -278,13 +285,20 @@ func (pair reviewRelation) guidance(r relationReceipt) string {
 // 参数 text 为服务对象值格的脱敏正文或已定位的实勾片段。
 // 返回值 可在原文中连续查找的内部选项，未选、多选或类别不明时为空。
 func internalAudienceSelection(text string) string {
-	marks := markedFilingOption.FindAllString(text, -1)
+	return singleAudienceSelection(text, "单位内部人员", "本单位内部人员", "内部人员")
+}
+
+// singleAudienceSelection 用途 仅接受唯一实勾且含义完整匹配的表二服务对象。
+// 参数 text 为原件选项，labels 为同一口径下允许的标签。
+// 返回值 可回引的实勾原文，未选、多选或含未确认说明时为空。
+func singleAudienceSelection(text string, labels ...string) string {
+	marks := markedFilingOption.FindAllString(text, 2)
 	if len(marks) != 1 {
 		return ""
 	}
 	choice := strings.TrimSpace(marks[0])
 	label := strings.TrimLeft(choice, "☑☒✓✔√ 　\t0123456789０１２３４５６７８９")
-	if !slices.Contains([]string{"单位内部人员", "本单位内部人员", "内部人员"}, comparable(label)) {
+	if !slices.Contains(labels, comparable(label)) {
 		return ""
 	}
 	return choice

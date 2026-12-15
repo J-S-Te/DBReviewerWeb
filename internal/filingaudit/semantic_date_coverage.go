@@ -5,6 +5,45 @@ import (
 	"strings"
 )
 
+var commissionDateSignals = []string{
+	"投入运行", "投运", "上线", "投入使用", "启用", "正式运行", "试运行", "投入运营",
+	"运营日期", "开始运营", "投产", "运行日期", "运行时间", "投用", "运行于", "开始运行",
+	"投入生产", "开始对外", "正式对外", "开始提供服务", "正式提供服务", "投入试用", "开通日期",
+}
+
+// reportOmitsCommissionDate 用途 仅对结构可读、未声明投运时间的报告免做可选的双边比较。
+// 参数 doc 为与备案表配对的定级报告，含原始章节和定位信息。
+// 返回值 正文和结论均可定位且全文没有投运线索时为真，残缺材料和含糊表述仍需核对。
+func reportOmitsCommissionDate(doc Document) bool {
+	if doc.Kind != report || !readableDateMaterial(doc) {
+		return false
+	}
+	var chapter string
+	var subject, composition, conclusion bool
+	for _, line := range doc.Lines {
+		text := strings.TrimSpace(line.Text)
+		if containsOne(fieldText(text), commissionDateSignals) {
+			return false
+		}
+		if heading := semanticReportHeading(text); heading != "" {
+			chapter = heading
+			continue
+		}
+		if text == "" || line.Location == "" {
+			continue
+		}
+		switch chapter {
+		case "R01":
+			subject = true
+		case "R02":
+			composition = true
+		case "R14":
+			conclusion = true
+		}
+	}
+	return subject && composition && conclusion && len(coreCommissionDates(doc)) == 0
+}
+
 // coalesceSemanticDateCoverage 用途 由同对象矩阵承载日期结论，移除同工序的重复回执和缺口。
 // 参数 coverage、docs 为本轮带原件依据的结果和已分隔定级对象的材料。
 // 返回值 无。其余日期职责、对象以及独立技术失败单独保留。
