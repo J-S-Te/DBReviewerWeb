@@ -22,26 +22,24 @@ type diagramLinkReceipt struct {
 // 参数 raw 为 zones/boundaries/connections 的 JSON 数组。
 // 返回值 去空后的字符串列表，无法解码为空。
 func decodeVisionStrings(raw []byte) []string {
-	var values []string
-	if json.Unmarshal(raw, &values) == nil {
-		out := make([]string, 0, len(values))
-		for _, value := range values {
-			if strings.TrimSpace(value) != "" {
-				out = append(out, strings.TrimSpace(value))
-			}
-		}
-		return out
-	}
-	var objects []struct {
-		Name string `json:"name"`
-	}
-	if json.Unmarshal(raw, &objects) != nil {
+	var values []json.RawMessage
+	if json.Unmarshal(raw, &values) != nil {
 		return nil
 	}
-	out := make([]string, 0, len(objects))
-	for _, item := range objects {
-		if strings.TrimSpace(item.Name) != "" {
-			out = append(out, strings.TrimSpace(item.Name))
+	out := make([]string, 0, len(values))
+	for _, value := range values {
+		var name string
+		if json.Unmarshal(value, &name) != nil {
+			var item struct {
+				Name string `json:"name"`
+			}
+			if json.Unmarshal(value, &item) != nil {
+				continue
+			}
+			name = item.Name
+		}
+		if name = strings.TrimSpace(name); name != "" {
+			out = append(out, name)
 		}
 	}
 	return out
@@ -109,8 +107,8 @@ func topologyStringReceipt(job targetVisionJob, dimension, title, observed strin
 }
 
 // compareStructuredTopology 用途 以同报告原文做结构化分区、设备和外部连接的逐项互证。
-// 参数 job、reply 为同一本报告、其图像和模型转录。
-// 返回值 原件引文及图像双边均得到确认的检查点。设备差异仍走既有预警收口。
+// 参数 job 为本图与同报告来源，reply 为模型转录。
+// 返回值 有图文依据的检查点，逐条连线另与维度回执一起结算。
 func compareStructuredTopology(job targetVisionJob, reply topologyVisionReceipt) []AuditSubcheck {
 	devices := decodeVisionItems[topologyVisionAsset](reply.Devices)
 	if len(devices) == 0 {
@@ -119,29 +117,6 @@ func compareStructuredTopology(job targetVisionJob, reply topologyVisionReceipt)
 	checks := targetTopologyAssets(job, devices)
 	extra := appendVisionStringReceipts(job, decodeVisionStrings(reply.Boundaries), "boundary", "拓扑图边界设备")
 	extra = append(extra, appendVisionStringReceipts(job, decodeVisionStrings(reply.Zones), "zones", "拓扑图安全域")...)
-	linksText := slices.Concat(job.sources, job.linkSources)
-	for _, connection := range decodeVisionStrings(reply.Connections) {
-		from, to, ok := strings.Cut(connection, "->")
-		if !ok {
-			continue
-		}
-		from, to = strings.TrimSpace(from), strings.TrimSpace(to)
-		for _, source := range linksText {
-			if source.Ref.materialKey() != job.doc.materialKey() || source.Ref.Kind != "" || source.Ref.Location == "" {
-				continue
-			}
-			quote := topologyConnectionClause(source.Prompt.Text, from, to)
-			if quote == "" {
-				continue
-			}
-			ref := source.Ref
-			ref.Quote = evidenceQuote(quote)
-			if check, ok := topologyStringReceipt(job, "links", "拓扑图连接关系", connection, []Evidence{ref}); ok {
-				extra = append(extra, check)
-			}
-			break
-		}
-	}
 	checks = append(checks, extra...)
 	index := indexPreparedSources(job.sources)
 	zones := decodeVisionItems[diagramZoneReceipt](reply.Zones)
@@ -178,56 +153,6 @@ func compareStructuredTopology(job targetVisionJob, reply topologyVisionReceipt)
 			observed, "拓扑图与报告正文均载明「"+observed+"」。", "", nil, []Evidence{ref}))
 	}
 	return checks
-}
-
-// topologyConnectionClause 用途 核实同一段真实正文确实描述了一对节点的连接。
-// 参数 text、from、to 为报告原文和图中两端的节点。
-// 返回值 两端同时出现且满足正向连接的原句，证据不足时为空。
-func topologyConnectionClause(text, from, to string) string {
-	if !specificTargetAssetName(from) || !specificTargetAssetName(to) || comparable(from) == comparable(to) {
-		return ""
-	}
-	for _, clause := range topologyQuantityClauses(text) {
-		if topologyNamesConnected(clause, from, to) &&
-			!containsOne(clause, []string{"不连接", "不互联", "未连接", "不相连", "不连通", "未接入",
-				"无互联", "未互联", "无连接", "不接入", "禁止连接", "禁止互联", "未联通", "断开", "计划连接", "计划接入"}) {
-			return strings.TrimSpace(clause)
-		}
-	}
-	return ""
-}
-
-// topologyNamesConnected 用途 排除共同出现在设备清单或各自连接第三方的两个节点。
-// 参数 clause、from、to 为同一原句和已校验的图上节点名。
-// 返回值 句中存在直接绑定这两个名称的连接表达时为真。
-func topologyNamesConnected(clause, from, to string) bool {
-	if !containsTopologyAssetSubject(clause, from) || !containsTopologyAssetSubject(clause, to) {
-		return false
-	}
-	text, first, second := topologyLabelKey(clause), topologyLabelKey(from), topologyLabelKey(to)
-	if strings.Index(text, first) > strings.Index(text, second) {
-		first, second = second, first
-	}
-	_, rest, _ := strings.Cut(text, first)
-	middle, after, found := strings.Cut(rest, second)
-	if !found {
-		return false
-	}
-	if validTopologyDimensionEvidence("links", middle) && !containsOne(middle, []string{"及", "和", "且", "同时", "分别"}) {
-		return true
-	}
-	if slices.Contains([]string{"访问", "读取", "调取"}, middle) && strings.HasSuffix(second, "数据库") {
-		for _, part := range interconnectionClauses(clause, "") {
-			if directsToSystemDatabase(part, "") {
-				return true
-			}
-		}
-	}
-	if middle == "与" || middle == "和" || middle == "同" {
-		return strings.HasPrefix(after, "相连") || strings.HasPrefix(after, "互联") ||
-			strings.HasPrefix(after, "互通") || strings.HasPrefix(after, "连通")
-	}
-	return false
 }
 
 // topologyBoundaryClause 用途 确认边界设备的正文实填涉及边界或隔离职责。

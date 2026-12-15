@@ -399,6 +399,42 @@ func carriedPairCloudDeployment(text string) []string {
 	return nil
 }
 
+const (
+	carriedStorageMissing  = "报告 R04 缺少可定位的数据存储位置"
+	carriedStorageGeneric  = "报告 R04 仅说明云环境，未能唯一确认具体存储平台"
+	carriedStorageGuidance = "，表六已填写存储位置，请核实报告中对应的主存储机房或平台"
+)
+
+// carriedPairOnlyStorageGap 用途 判定双边待核是否仅需补充报告的主存储地点。
+// 参数 message 为表六与 R04 的原始待核说明。
+// 返回值 只含报告地点缺口和可选部署背景时为真，其他字段缺口不可一并核销。
+func carriedPairOnlyStorageGap(message string) bool {
+	gap, context, found := strings.Cut(strings.TrimSuffix(message, "。"), "；")
+	if found && (!strings.HasPrefix(context, "R02 已明确部署模式包含") || strings.Contains(context, "；")) {
+		return false
+	}
+	return gap == carriedStorageMissing || gap == carriedStorageMissing+carriedStorageGuidance ||
+		gap == carriedStorageGeneric
+}
+
+// reportProcessingEvidence 用途 绑定 R04 处理活动原文作为位置待核的背景。
+// 参数 doc 为同对象定级报告。
+// 返回值 可回查原文，无有效处理活动时返回空证据。
+func reportProcessingEvidence(doc Document) Evidence {
+	for i, section := range semanticSectionCodes(doc) {
+		if section != reportCarriedData {
+			continue
+		}
+		line := doc.Lines[i]
+		if quote := storageProcessingClause(line.Text); quote != "" {
+			if ref, ok := carriedPairReportAnchor(doc, line, quote); ok {
+				return ref
+			}
+		}
+	}
+	return Evidence{}
+}
+
 // carriedDataPairPending 用途 为证据不足的双边核对逐字段登记实填出处及缺口。
 // 参数 job 为已完成对象配对的语义包，result 为该检查点的待核回执。
 // 返回值 补齐说明和原文的待核回执。
@@ -417,18 +453,25 @@ func carriedDataPairPending(job semanticJob, result Result) Result {
 	var related []Evidence
 	for i, field := range carriedPairFields {
 		if body[i].HasDirectQuote() {
-			if i == 2 {
-				if match := reportActualStorage.FindStringSubmatch(body[i].Quote); match != nil &&
-					carriedReportStoragePlace(match[1]) == "" {
-					issues = append(issues, "报告 R04 仅说明云环境，未能唯一确认具体存储平台")
-					result.Evidence = appendUniqueEvidence(result.Evidence, formRefs[i]...)
-					result.Evidence = appendUniqueEvidence(result.Evidence, body[i])
-				}
+			if i == 2 && !specificStorageClause(body[i].Quote) {
+				issues = append(issues, carriedStorageGeneric)
+				result.Evidence = appendUniqueEvidence(result.Evidence, formRefs[i]...)
+				result.Evidence = appendUniqueEvidence(result.Evidence, body[i])
 			}
 			related = appendUniqueEvidence(related, body[i])
 		} else {
-			issues = append(issues, "报告 R04 缺少可定位的"+field.name)
+			issue := "报告 R04 缺少可定位的" + field.name
 			result.Evidence = appendUniqueEvidence(result.Evidence, formRefs[i]...)
+			if i == 2 {
+				issue = carriedStorageMissing
+				if len(formRefs[i]) > 0 {
+					issue += carriedStorageGuidance
+				}
+				if ref := reportProcessingEvidence(doc); ref.HasDirectQuote() {
+					result.Evidence = appendUniqueEvidence(result.Evidence, ref)
+				}
+			}
+			issues = append(issues, issue)
 		}
 		if len(formRefs[i]) == 0 {
 			issues = append(issues, "表六缺少可定位的"+field.name+"实填值")

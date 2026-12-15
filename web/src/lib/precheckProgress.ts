@@ -306,7 +306,7 @@ export function precheckProgress(job?: Precheck) {
 /**
  * 用途 区分后台执行结束、材料覆盖和人工待核状态。
  * 参数 job 为当前已返回结论的预审批次。
- * 返回值 完成阶段的提示与覆盖是否完整。
+ * 返回值 执行是否完成及后续人工事项，不能据此判定材料通过。
  */
 function completedPrecheck(job: Precheck) {
   const ai = job.checkSource === 'deepseek'
@@ -320,11 +320,16 @@ function completedPrecheck(job: Precheck) {
   if (job.coverage?.status === 'unknown') {
     return { message: `${label}已返回结论，覆盖范围待确认`, complete: false }
   }
-  if (auditScopeLimitations(job.coverage).length) {
+  if (auditScopeLimitations(job.coverage).length ||
+    job.gapCodes?.some(code => code !== 'field_unverified' && code !== 'visual_unverified')) {
     return { message: `${label}已返回结论，覆盖不完整`, complete: false }
   }
   if (job.recommendation?.ruleCounts?.withoutResult) {
     return { message: `${label}已返回部分结论，仍有规则未出结论`, complete: false }
+  }
+  if (job.coverage?.gaps?.length && job.coverage.gaps.every(gap =>
+    gap.reviewKind === 'material' || gap.reviewKind === 'external')) {
+    return { message: `${label}执行完成，仍有事项待人工复核`, complete: true }
   }
   if (job.recommendation?.incomplete) {
     return { message: `${label}已返回结论，覆盖不完整`, complete: false }
@@ -347,7 +352,17 @@ export function auditScopeLimitations(coverage?: Precheck['coverage']) {
   if (needsReviewPublication(detail)) reasons.add('旧批次有全面审核疑点，可能未生成可处理的卡片，请重新发起审核。')
   if (detail?.status === 'partial' && !reasons.size) reasons.add('全面审核未完整执行，未返回详细原因。')
   if (coverage?.quality && coverage.quality.status !== 'complete') reasons.add('文字质量复核未完整执行。')
-  if (coverage?.status === 'partial' || coverage?.gaps?.length) reasons.add('基础审核尚有未覆盖项，详见审核缺口。')
+  if (coverage?.ruleExecutions?.some(rule => rule.status === 'execution_failed')) reasons.add('部分规则执行失败。')
+  const gaps = coverage?.gaps ?? []
+  for (const gap of gaps) {
+    if (gap.reviewKind === 'technical') reasons.add(gap.reason || '基础审核未取得有效回执。')
+    else if (gap.reviewKind !== 'external' && gap.reviewKind !== 'material') reasons.add('基础审核尚有未覆盖项，详见审核缺口。')
+  }
+  if (coverage?.status === 'partial' && !gaps.length) reasons.add('基础审核尚有未覆盖项，详见审核缺口。')
+  if (!reasons.size && detail?.relationTotal &&
+    (detail.relationChecked ?? 0) + (detail.relationPending ?? 0) < detail.relationTotal) {
+    reasons.add('部分跨章复核未取得可验收的结论。')
+  }
   if (coverage?.status === 'unknown') reasons.add('本次审核覆盖范围待确认。')
   return [...reasons]
 }
@@ -386,4 +401,49 @@ export function auditRelationSummary(detail?: NonNullable<Precheck['coverage']>[
   const { relationTotal, relationChecked = 0, relationPending = 0 } = detail
   const missing = Math.max(0, relationTotal - relationChecked - relationPending)
   return `跨章复核 ${relationTotal} 组 · 一致 ${relationChecked} · 存疑 ${relationPending} · 未完成 ${missing}`
+}
+
+/**
+ * 用途 将后台标记的实际核验去向转成审批员可见的类别，旧记录不猜测归属。
+ * 参数 gap 为一条未通过核验的原件记录。
+ * 返回值 该条记录的处置类别。
+ */
+export function auditGapLabel(gap: PrecheckCoverageGap) {
+  switch (gap.reviewKind) {
+    case 'material': return '材料待核'
+    case 'external': return '外部待查'
+    case 'technical': return '技术未完成'
+    default: return '待核验'
+  }
+}
+
+/**
+ * 用途 统计终审实际发布的独立事项，同一事项的多个证据、数据类别不重复计数。
+ * 参数 coverage 为同批次的终审卡片和分流标记。
+ * 返回值 只统计已发布卡片，未发布的历史结果留空。
+ */
+export function auditReviewSummary(coverage?: Precheck['coverage']) {
+  if (!coverage?.conclusions?.length) return ''
+  const kinds = new Map<string, Set<string>>()
+  for (const gap of coverage.gaps ?? []) {
+    if (!gap.subcheckKey) continue
+    const key = JSON.stringify([gap.subcheckKey, gap.subcheckScopeKey])
+    const group = kinds.get(key) ?? new Set<string>()
+    group.add(auditGapLabel(gap))
+    kinds.set(key, group)
+  }
+  const totals = new Map<string, number>([['明确缺陷', 0], ['建议关注', 0], ['材料待核', 0], ['外部待查', 0]])
+  for (const card of coverage.conclusions) {
+    let label = '待核实'
+    if (card.conclusion === 'defect') label = '明确缺陷'
+    else if (card.conclusion === 'attention') label = '建议关注'
+    else if (card.conclusion === 'conflict') label = '结论冲突'
+    else if (card.conclusion === 'pending') {
+      const group = kinds.get(JSON.stringify([card.checkKey, card.scopeKey]))
+      if (group?.size === 1) label = [...group][0] ?? label
+      else if (!group && card.evidence?.length) label = '材料待核'
+    } else continue
+    totals.set(label, (totals.get(label) ?? 0) + 1)
+  }
+  return [...totals].map(([label, count]) => `${label} ${count}`).join(' · ')
 }

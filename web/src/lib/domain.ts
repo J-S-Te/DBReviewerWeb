@@ -205,6 +205,7 @@ export interface FilingAuditCoverage {
   }
   status: 'complete' | 'partial' | 'unknown'
   gaps?: {
+    reviewKind?: 'technical' | 'material' | 'external'
     publicationKey?: string
     attachmentId?: string
     fileName?: string

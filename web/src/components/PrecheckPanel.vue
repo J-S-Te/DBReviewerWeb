@@ -12,7 +12,7 @@ import { precheckGapReview } from '../lib/precheckFocus'
 import type { FilingAuditIssue, FilingRuleEvidence, Precheck, PrecheckTraceStage } from '../lib/domain'
 import {
   formatPrecheckDuration, precheckFieldProgress, precheckFlowNodes, precheckObservationOffset,
-  auditRuleSummary, auditScopeLimitations, precheckProgress, precheckTotalDuration, precheckWindowObligationLabel, precheckWindowProgress, visualRecheckTarget,
+  auditGapLabel, auditRuleSummary, auditScopeLimitations, precheckProgress, precheckTotalDuration, precheckWindowObligationLabel, precheckWindowProgress, visualRecheckTarget,
 } from '../lib/precheckProgress'
 import type { PrecheckCoverageGap } from '../lib/precheckProgress'
 import { hasPermission } from '../lib/session'
@@ -61,6 +61,7 @@ const initialReceipts = computed(() => initialReview.value?.coverage.subchecks?.
 const activeMaterialCount = computed(() => latest.value?.materialReviews?.filter(item =>
   item.status === 'reviewing' || item.status === 'retrying').length ?? 0)
 const progress = computed(() => precheckProgress(latest.value))
+const executionComplete = computed(() => progress.value && 'complete' in progress.value && progress.value.complete)
 const flowNodes = computed(() => precheckFlowNodes(latest.value, timeSinceObservation.value))
 const flowElement = ref<HTMLOListElement>()
 const currentFlowStage = computed(() => flowNodes.value.find(node => node.status === 'current')?.stage)
@@ -107,6 +108,7 @@ const gapCodeLabels: Record<string, string> = {
   no_text_layer: '无可读文本层',
   execution_failed: '执行中断',
 }
+const technicalGaps = computed(() => auditScopeLimitations(latest.value?.coverage).length > 0)
 const gapSummary = computed(() => (latest.value?.gapCodes ?? []).map(code => gapCodeLabels[code] ?? code))
 const integrityProblems = computed(() => latest.value?.integrityProblems ?? [])
 const issueLists = computed(() => {
@@ -243,10 +245,10 @@ function start(fromScratch = false) {
   reuseNotice.value = ''
   if (!fromScratch && latest.value?.status === 'succeeded' &&
     canReuseCompletedAudit(latest.value.stale, latest.value.coverage)) {
-    const incomplete = auditScopeLimitations(latest.value.coverage).length > 0 || latest.value.coverage?.quality?.status !== 'complete'
+    const incomplete = technicalGaps.value || latest.value.coverage?.quality?.status !== 'complete'
     reuseNotice.value = incomplete
       ? '材料与规则未变化，已复用上次审核结果；覆盖或质量不完整，建议从头重审。'
-      : '材料与规则未变化，已复用上次完整审核结果；如需重新生成，请点“从头重新预审”。'
+      : '已复用上次审核结果。如需重新生成，请点“从头重新预审”。'
     return
   }
   authorizeTargetImages.value = false
@@ -518,7 +520,7 @@ onBeforeUnmount(() => {
             <summary>待核范围 · {{ initialReview.coverage.gaps?.length ?? 0 }} 处</summary>
             <ul v-if="initialReview.coverage.gaps?.length" class="finding-list">
               <li v-for="(gap, index) in initialReview.coverage.gaps" :key="index" class="precheck-gap">
-                <span>{{ [gap.fileName, gap.scopeId && filingAuditScopeLabels[gap.scopeId], gap.location && localizeAuditCheckpointText(gap.location),
+                <span>{{ [auditGapLabel(gap), gap.fileName, gap.scopeId && filingAuditScopeLabels[gap.scopeId], gap.location && localizeAuditCheckpointText(gap.location),
                   gap.subcheckKey && auditCheckpointLabel(gap.subcheckKey), localizeAuditCheckpointText(gap.reason)]
                   .filter(Boolean).join(' · ') }}</span>
                 <a v-if="gap.attachmentId" class="text-action"
@@ -557,7 +559,7 @@ onBeforeUnmount(() => {
             <summary>待核验范围 · {{ latest.coverage.gaps.length }} 处</summary>
             <ul class="finding-list">
               <li v-for="({ gap, review }, index) in gapReviews" :key="index" class="precheck-gap">
-                <span>{{ [gap.fileName, gap.scopeId && filingAuditScopeLabels[gap.scopeId], gap.location && localizeAuditCheckpointText(gap.location),
+                <span>{{ [auditGapLabel(gap), gap.fileName, gap.scopeId && filingAuditScopeLabels[gap.scopeId], gap.location && localizeAuditCheckpointText(gap.location),
                   gap.subcheckKey && auditCheckpointLabel(gap.subcheckKey), localizeAuditCheckpointText(gap.reason)]
                   .filter(Boolean).join(' · ') }}</span>
                 <span v-if="gap.attachmentId" class="precheck-gap-actions">
@@ -656,7 +658,9 @@ onBeforeUnmount(() => {
             <p v-if="adviceText">{{ adviceText }}</p>
             <p v-else-if="latest.recommendation.action === 'pass'">必传材料齐全，适用的审核项均通过。</p>
             <p v-if="latest.completedWithGaps" class="precheck-progress-count">
-              带缺口完成<template v-if="gapSummary.length">：{{ gapSummary.join('、') }}</template>
+              <template v-if="technicalGaps">仍有核验未完成，请查看审核范围说明。</template>
+              <template v-else-if="latest.coverage?.gaps?.length">仍有待核事项，未核实内容不计为通过。</template>
+              <template v-else>{{ gapSummary.join('、') || '存在尚未核验的内容' }}</template>
             </p>
             <details v-if="integrityProblems.length" class="material-checklist">
               <summary>自洽校验提示 · {{ integrityProblems.length }} 项</summary>
@@ -714,7 +718,8 @@ onBeforeUnmount(() => {
                 <li v-if="latest.recommendation.manualChecks?.length">
                   人工复核 {{ latest.recommendation.manualChecks.join('、') }}
                 </li>
-                <li v-if="latest.recommendation.incomplete">部分材料或审核项尚未完成，请先核对逐份审核记录。</li>
+                <li v-if="latest.recommendation.incomplete && !executionComplete">部分材料或审核项尚未完成，请先核对逐份审核记录。</li>
+                <li v-else-if="latest.recommendation.incomplete">请核实材料疑点或查阅外部记录，待核事项不计为通过。</li>
               </ul>
             </details>
             <small>备案审核结果以监管员复核为准。</small>

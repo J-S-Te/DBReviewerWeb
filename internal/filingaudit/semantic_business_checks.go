@@ -14,7 +14,6 @@ const (
 
 var reportPossibleDate = regexp.MustCompile(
 	`(?:定级|签署|落款|签发|出具|编制|签章|盖章)(?:日期|时间|年月)?[^。；;\n]{0,10}[0-9]{4}`)
-var reportStandaloneDate = regexp.MustCompile(`^[0-9]{4}[-./年][0-9]{1,2}[-./月][0-9]{1,2}日?$`)
 var reportConstructionMention = regexp.MustCompile(
 	`(?:建设|始建|建成|开工|立项)(?:时间|日期|年月)?[：: 于为]*[0-9０-９〇○零一二三四五六七八九]{4}|[0-9０-９〇○零一二三四五六七八九]{4}[^。；;，,\n]{0,80}(?:建设|建成|开工|立项)`)
 
@@ -41,7 +40,8 @@ func semanticMissingReportDates(doc Document) (AuditSubcheck, bool) {
 		}) {
 			continue
 		}
-		if reportPossibleDate.MatchString(line.Text) || reportStandaloneDate.MatchString(strings.TrimSpace(line.Text)) {
+		// 形似日期但日历无效或用途未明时，不能断言两种日期均缺失。
+		if reportPossibleDate.MatchString(line.Text) || knownDate.MatchString(strings.Join(strings.Fields(line.Text), " ")) {
 			return AuditSubcheck{}, false
 		}
 	}

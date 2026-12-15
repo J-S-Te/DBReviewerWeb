@@ -190,6 +190,15 @@ func readDetailedStorage(doc Document, index map[string]detailedDataReading) {
 			}
 		}
 	}
+	// 只补充未定位地点的上下文，不能把处理环节绑定为已核实地点。
+	if processing := reportProcessingEvidence(doc); processing.HasDirectQuote() {
+		for key, row := range index {
+			if !row.storage.HasDirectQuote() {
+				row.storage = processing
+				index[key] = row
+			}
+		}
+	}
 }
 
 var detailedStorageSubject = regexp.MustCompile(`^(.{1,80}?)(?:实际|均|主要)?(?:存储|存放|保存)`)
@@ -262,9 +271,14 @@ func compareDetailedData(subject string, left, right detailedDataReading) Compre
 		storage = "主存储位置不同，请核实是否为同一地点"
 		if left.place == "" || right.place == "" {
 			storage = detailedDataGap("主存储位置", left.place == "", right.place == "")
-			if left.place != "" && strings.Contains(right.storage.Quote, "云") {
+			switch {
+			case left.place != "" && storageProcessingClause(right.storage.Quote) != "":
+				storage += "。表六已填写存储位置，报告中的处理活动无法说明地点，请核实数据实际存放的机房或平台是否与表六一致"
+			case left.place != "" && strings.Contains(right.storage.Quote, "云"):
 				storage += "，请核实具体平台是否与表六实填一致"
-			} else {
+			case left.place != "":
+				storage += "。表六已填写存储位置，请核实报告中对应的实际存放地点并区分备份位置"
+			default:
 				storage += "，请核实实际存放地点并区分备份位置"
 			}
 		}

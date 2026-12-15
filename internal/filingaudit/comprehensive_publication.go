@@ -44,7 +44,7 @@ func (r *ComprehensiveReview) publishComprehensive(cards []AuditConclusion, inde
 			cards = append(cards, card)
 		}
 	}
-	return cards
+	return consolidateStorageReviews(cards)
 }
 
 // groupedDataPublications 用途 将同表、同清单、同一地点缺口合为一个复核任务，保留逐类明细。
@@ -225,4 +225,94 @@ func (r *ComprehensiveReview) NeedsPublication() bool {
 		rule, _ := row.publicationTarget()
 		return rule != ""
 	})
+}
+
+// processingOnly 用途 防止把数据处理活动当成可与部署环境核对的具体存储地点。
+// 参数 text 为模型引用的承载数据原句。
+// 返回值 只描述活动且未给出地点时为真。
+func processingOnly(text string) bool {
+	return storageProcessingClause(text) != "" && reportStorageClause(text) == "" && !reportStoragePlace.MatchString(text)
+}
+
+// consolidateStorageReviews 用途 将同一地点缺证的各条回执归入唯一可定位的表六对照卡。
+// 参数 cards 为已绑定原文但尚未按阅读顺序重排的终审卡片。
+// 返回值 保留独立问题和完整证据的卡片，原始子项明细不变。
+func consolidateStorageReviews(cards []AuditConclusion) []AuditConclusion {
+	var masters []int
+	for i, card := range cards {
+		if card.Conclusion == "pending" && card.CheckKey == filingReportDataPair &&
+			strings.HasPrefix(card.ID, "comprehensive:") && card.ScopeKey != "" &&
+			strings.Contains(card.Reason, detailedGradeMatch+"，报告 R04未能唯一确认") {
+			masters = append(masters, i)
+		}
+	}
+	if len(masters) == 0 {
+		return cards
+	}
+	merged := make(map[int]int)
+	for i, card := range cards {
+		if card.Conclusion != "pending" || card.owner == ambiguousObjectOwner {
+			continue
+		}
+		for _, target := range masters {
+			if !sameStorageReview(cards[target], card) {
+				continue
+			}
+			if _, exists := merged[i]; exists {
+				delete(merged, i)
+				break
+			}
+			merged[i] = target
+		}
+	}
+	for i, card := range cards {
+		if target, ok := merged[i]; ok {
+			dst := &cards[target]
+			mergeConclusionSources(dst, card)
+			dst.Sources = appendUniqueStrings(dst.Sources, card.Sources...)
+			dst.RuleIDs = appendUniqueStrings(dst.RuleIDs, card.RuleIDs...)
+			if card.CheckKey == "deployment_storage" {
+				dst.Reason += "R02 的部署环境仅供参照，不能单独证明主存储地点。"
+			}
+		}
+	}
+	result := cards[:0]
+	for i, card := range cards {
+		if _, ok := merged[i]; !ok {
+			result = append(result, card)
+		}
+	}
+	return result
+}
+
+// sameStorageReview 用途 验证待并入的各条结论确实指向同一处存储位置缺证。
+// 参数 master 是逐类表六对照结论，other 为同一批次的其他卡片。
+// 返回值 仅位置缺口、具备共有的物理原件依据且无独立冲突时为真。
+func sameStorageReview(master, other AuditConclusion) bool {
+	shared := func(ref Evidence) bool {
+		return ref.AttachmentID != "" && ref.HasDirectQuote() && slices.ContainsFunc(master.Evidence, func(prior Evidence) bool {
+			return sameConclusionEvidencePosition(prior, ref)
+		})
+	}
+	switch other.CheckKey {
+	case filingReportDataPair:
+		if !carriedPairOnlyStorageGap(other.Reason) || len(master.Evidence) < 2 {
+			return false
+		}
+		var form, report bool
+		for _, ref := range other.Evidence {
+			if shared(ref) {
+				form = form || ref.AttachmentID == master.Evidence[0].AttachmentID
+				report = report || ref.AttachmentID == master.Evidence[1].AttachmentID
+			}
+		}
+		return form && report && separateMaterialSources(master.Evidence[0], master.Evidence[1])
+	case "report_data_storage_location":
+		return (other.Reason == processingLocationGap || other.Reason == carriedStorageGeneric) &&
+			len(other.Evidence) == 1 && shared(other.Evidence[0])
+	case "deployment_storage":
+		return master.ScopeKey == other.ScopeKey && len(other.Evidence) == 2 &&
+			processingOnly(other.Evidence[1].Quote) && shared(other.Evidence[1])
+	}
+	return false
 }

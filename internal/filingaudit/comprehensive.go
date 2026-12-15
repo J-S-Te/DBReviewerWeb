@@ -128,8 +128,8 @@ func (d *ModelClient) ReviewRelations(ctx context.Context, docs []Document, firs
 // 参数 docs 为本次主材，coverage 为终审结果，secondaryCalls 为实际追加的模型调用数。
 // 返回值 无。
 func (r *ComprehensiveReview) Finalize(docs []Document, coverage *Coverage, secondaryCalls int64) {
-	if coverage.Status != "complete" {
-		r.limit("基础审核尚有未覆盖项，详见审核缺口。")
+	if coverage.classifyReviewGaps() {
+		r.limit("基础审核有未完成的核验，详见技术未完成项。")
 	}
 	if coverage.VisionSkipReason != "" {
 		r.limit(coverage.VisionSkipReason)
