@@ -29,7 +29,7 @@ fi
 exec "$RELEASE_FIXTURE_STAT" "$@"
 BASH
 printf '#!/usr/bin/env bash\nexit 0\n' > "$scratch/bin/curl"
-printf '#!/usr/bin/env bash\n/bin/sleep 0.1\n' > "$scratch/bin/sleep"
+printf '#!/usr/bin/env bash\nexec /bin/sleep 0.1\n' > "$scratch/bin/sleep"
 cat > "$scratch/bin/docker" <<'BASH'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -315,6 +315,21 @@ case "$command" in
       printf '%s\n' "$CANDIDATE_REVISION"
     fi ;;
   create)
+    if [[ " $* " == *' --network container:'* ]]; then
+      [[ " $* " == *' --cpus=1 --memory=384m '* ]]
+      [[ " $* " == *' --label grade-business.rehearsal=grade-business-test-restore-'* ]]
+      [[ " $* " == *'GRADE_BUSINESS_COOKIE_SECURE=false'* && "${@: -1}" == sha256:* ]]
+      if [[ "$FAIL_GATE" == stalled_previous ]]; then
+        printf partial-id
+        /bin/sleep 6
+        exit 1
+      fi
+      echo previous-container
+      exit 0
+    fi
+    if [[ "$FAIL_GATE" == slow_start || "$FAIL_GATE" == stalled_create ]]; then
+      /bin/sleep 2
+    fi
     [[ " $* " == *' --network none '* ]]
     [[ " $* " == *' --mount type=volume,dst=/var/lib/postgresql/data,volume-nocopy '* ]]
     [[ " $* " != *' --tmpfs '* && " $* " == *' --cpus=1 --memory=512m '* ]]
@@ -391,7 +406,10 @@ case "$command" in
       migrate)
         if [[ " $* " == *' --network container:'* ]]; then
           [[ "$GRADE_BUSINESS_DSN" == *@127.0.0.1:5432/* ]]
+          [[ " $* " == *' --init --entrypoint /usr/bin/timeout '* ]]
+          [[ " $* " == *" $CANDIDATE_REF -k 10 300 /usr/local/bin/grade-business migrate " ]]
           echo migrate-clone >> "$TRACE"
+          if [[ "$FAIL_GATE" == tool_timeout ]]; then exit 124; fi
           if [[ "$FAIL_GATE" == stalled_clone ]]; then
             /bin/sleep 6
             echo late-migration >> "$TRACE"
@@ -405,6 +423,7 @@ case "$command" in
         [[ " $* " != *"$GRADE_SMOKE_PASSWORD"* ]]
         if [[ " $* " == *' --network container:'* ]]; then
           [[ " $* " == *'GRADE_SMOKE_METADATA_ONLY=true'* ]]
+          [[ " $* " == *" $CANDIDATE_REF -k 10 120 /usr/local/bin/grade-business smoke " ]]
           echo smoke-previous >> "$TRACE"
           [[ "$FAIL_GATE" != previous ]] || exit 17
         else
@@ -417,15 +436,6 @@ case "$command" in
             "$FAIL_GATE" != legacy_unknown_cache_rollback &&
             "$FAIL_GATE" != legacy_unknown_snapshot_rollback ]] || exit 17
         fi ;;
-      sha256:*)
-        [[ " $* " == *' --network container:'* && " $* " == *'GRADE_BUSINESS_COOKIE_SECURE=false'* ]]
-        echo serve-previous >> "$TRACE"
-        if [[ "$FAIL_GATE" == stalled_previous ]]; then
-          printf partial-id
-          /bin/sleep 6
-          exit 1
-        fi
-        echo previous-container ;;
     esac ;;
   rm)
     [[ "$1 $2" == '--force --volumes' && "$#" == 3 ]]
@@ -470,7 +480,16 @@ case "$command" in
       legacy_unknown_wrong_oci|legacy_unknown_wrong_digest_id)
         echo 'pull-candidate' >> "$TRACE" ;;
     esac ;;
-  start) ;;
+  start)
+    case "$1" in
+      previous-container)
+        echo serve-previous >> "$TRACE"
+        if [[ "$FAIL_GATE" == stalled_app_start ]]; then /bin/sleep 6; fi ;;
+      scratch-db)
+        if [[ "$FAIL_GATE" == slow_start ]]; then /bin/sleep 2; fi
+        if [[ "$FAIL_GATE" == stalled_start ]]; then /bin/sleep 6; fi ;;
+      *) exit 17 ;;
+    esac ;;
   *) exit 2 ;;
 esac
 BASH
@@ -557,8 +576,13 @@ YAML
     esac
   fi
   sed "s|^deploy_dir=.*|deploy_dir='$deploy_dir'|" "$script_dir/github-test.sh" > "$deploy_dir/script"
-  if [[ "$scenario" == stalled_clone || "$scenario" == stalled_previous ]]; then
-    sed -e 's/隔离迁移 300/隔离迁移 1/' -e 's/启动旧版副本 90/启动旧版副本 1/' \
+  if [[ "$scenario" == slow_start || "$scenario" == stalled_* ]]; then
+    # 压缩测试时钟。慢创建和慢启动各花两秒，二者合计超过单步预算。
+    local budget=1
+    if [[ "$scenario" == slow_start ]]; then budget=3; fi
+    sed -e "s/^container_step_limit=.*/container_step_limit=$budget/" \
+      -e 's/^progress_interval=.*/progress_interval=1/' \
+      -e 's/^    local client_limit=.*/    local client_limit=2/' \
       "$deploy_dir/script" > "$deploy_dir/timeout-script"
     mv -- "$deploy_dir/timeout-script" "$deploy_dir/script"
   fi
@@ -698,13 +722,33 @@ YAML
     restore_failure)
       expected=$'smoke-config\nrestore-db\ncleanup-scratch-db'
       previous_problem='恢复归档失败' ;;
+    slow_start)
+      publishes=true
+      expected="$before_public"$'\nmigrate-live\nstart-candidate\nsmoke-public'
+      grep -Fq '创建临时库仍在执行' "$deploy_dir/output"
+      grep -Fq '启动临时库仍在执行' "$deploy_dir/output"
+      grep -Fq '创建旧版副本完成' "$deploy_dir/output"
+      grep -Fq '启动旧版副本完成' "$deploy_dir/output" ;;
+    stalled_create)
+      expected='smoke-config'
+      previous_problem='创建临时库超时' ;;
+    stalled_start)
+      expected=$'smoke-config\ncleanup-scratch-db'
+      previous_problem='启动临时库超时' ;;
+    tool_timeout)
+      expected=$'smoke-config\nrestore-db\nmigrate-clone\ncleanup-scratch-db'
+      previous_problem='隔离迁移超时' ;;
     stalled_clone)
       expected=$'smoke-config\nrestore-db\nmigrate-clone\ncleanup-stalled-tool\ncleanup-scratch-db'
       previous_problem='隔离迁移超时' ;;
-    stalled_previous)
+    stalled_app_start)
       expected=$'smoke-config\nrestore-db\nmigrate-clone\nserve-previous'
-      expected+=$'\ncleanup-scratch-db\ncleanup-stalled-app'
+      expected+=$'\ncleanup-previous-container\ncleanup-scratch-db'
       previous_problem='启动旧版副本超时' ;;
+    stalled_previous)
+      expected=$'smoke-config\nrestore-db\nmigrate-clone'
+      expected+=$'\ncleanup-scratch-db\ncleanup-stalled-app'
+      previous_problem='创建旧版副本超时' ;;
     change_after_backup)
       expected=$before_public
       previous_problem='备份后实际运行版本或当前容器已变化'
@@ -897,7 +941,8 @@ YAML
   fi
 }
 
-for scenario in stalled_clone stalled_previous restore_failure \
+for scenario in slow_start stalled_create stalled_start tool_timeout stalled_clone \
+  stalled_previous stalled_app_start restore_failure \
   reviewer_disabled reviewer_down reviewer_runtime previous_reviewer_tag previous_alias no_previous_app two_previous_apps previous_stopped previous_drift change_after_backup \
   verified_drift verified_drift_alias verified_drift_rollback runtime_changed invalid_runtime_revision missing_current \
   root_owned_release untrusted_release_owner invalid_recorded_reference invalid_recorded_revision \

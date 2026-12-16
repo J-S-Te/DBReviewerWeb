@@ -2,6 +2,10 @@
 set -Eeuo pipefail
 umask 077
 
+# 共享主机上 Docker 可能长时间等待磁盘。创建、启动分别计时，业务时限从进程运行起算。
+container_step_limit=1200
+progress_interval=30
+
 deploy_dir=/opt/db-assessment-filing-and-supervision-system
 project=db-assessment-filing-and-supervision-system-test
 registry=jszn666test-registry-vpc.cn-hangzhou.cr.aliyuncs.com
@@ -177,21 +181,40 @@ pinned_running_reference() {
   trusted_running_digest "$image"
 }
 
-# 用途 为备份与隔离演练限制单步等待，单独输出进度以免污染归档或容器 ID。
+# 用途 让长时间没有输出的 Docker 操作持续报告进度，父进程结束等待时收回计时器。
+# 参数 stage 是不含命令参数的阶段名，started 是该阶段开始时的 Shell 计时。
+# 返回值 无，仅向发布日志写入已等待秒数。
+report_wait() {
+  local stage=$1 started=$2 timer=''
+  trap 'if [[ -n "$timer" ]]; then kill "$timer" 2>/dev/null || true; fi; exit 0' TERM
+  while true; do
+    sleep "$progress_interval" &
+    timer=$!
+    wait "$timer" || return 1
+    timer=''
+    printf '发布 | %s仍在执行，已等待 %s 秒\n' "$stage" "$((SECONDS - started))"
+  done
+}
+
+# 用途 为 Docker 限制单步等待，单独输出进度以免污染归档或容器 ID。
 # 参数 stage 为阶段名，limit 为秒数，其余是 Docker 子命令及参数。
 # 返回值 保留命令的输出和退出状态，超时或被强制终止均不放行。
 rehearsal_step() {
-  local stage=$1 limit=$2 started=$SECONDS status=0 result=完成
+  local stage=$1 limit=$2 started=$SECONDS status=0 result=完成 reporter
   shift 2
-  printf '演练 | %s开始，限时 %s 秒\n' "$stage" "$limit" >&3
+  printf '发布 | %s开始，限时 %s 秒\n' "$stage" "$limit" >&3
+  report_wait "$stage" "$started" >&3 &
+  reporter=$!
   timeout --kill-after=10s "${limit}s" docker "$@" || status=$?
+  kill "$reporter" 2>/dev/null || true
+  wait "$reporter" 2>/dev/null || true
   case "$status" in
     0) ;;
     124) result=超时 ;;
     137) result=被强制终止 ;;
     *) result=失败 ;;
   esac
-  printf '演练 | %s%s，耗时 %s 秒，退出码 %s\n' \
+  printf '发布 | %s%s，耗时 %s 秒，退出码 %s\n' \
     "$stage" "$result" "$((SECONDS - started))" "$status" >&3
   return "$status"
 }
@@ -237,16 +260,24 @@ cleanup_rehearsal() {
   return "$failed"
 }
 
-# 用途 运行完成后自动删除的受限候选工具容器。
-# 参数 可选的 --rehearsal 后接阶段名和秒数，其余为容器选项、镜像及子命令。
-# 返回值 Docker 或候选工具的退出状态。
+# 用途 运行受限的候选镜像工具，将隔离业务执行时限和 Docker 等待时间分开。
+# 参数 可选 --rehearsal、阶段及执行秒数，或 --preflight、阶段，随后是选项、镜像和子命令。
+# 返回值 透传启动错误或工具退出码，未取得成功回执时不继续。
 run_release_tool() {
-  local -a runner=(docker)
+  local -a args=(run --rm --pull never --cap-drop ALL --security-opt no-new-privileges:true)
   if [[ "$1" == --rehearsal ]]; then
-    runner=(rehearsal_step "$2" "$3")
+    local stage=$2 limit=$3 image="${@: -2:1}" operation="${@: -1}"
     shift 3
+    # 容器内的计时器约束真实业务耗时。外层另给冷启动和退出清理留出有限时间。
+    local client_limit=$((container_step_limit + limit + 10))
+    printf '发布 | %s进程限时 %s 秒，容器启动和回收另计\n' "$stage" "$limit" >&3
+    rehearsal_step "$stage" "$client_limit" "${args[@]}" --init --entrypoint /usr/bin/timeout \
+      "${@:1:$#-2}" "$image" -k 10 "$limit" /usr/local/bin/grade-business "$operation"
+  elif [[ "$1" == --preflight ]]; then
+    rehearsal_step "$2" "$container_step_limit" "${args[@]}" "${@:3}" 3>&2
+  else
+    docker "${args[@]}" "$@"
   fi
-  "${runner[@]}" run --rm --pull never --cap-drop ALL --security-opt no-new-privileges:true "$@"
 }
 
 # 用途 校验或执行使用专用账号的认证冒烟。
@@ -300,7 +331,8 @@ verify_database_backup() (
     exit "$status"' EXIT
 
   # 匿名磁盘卷随临时库删除，避免把整个还原库固定在共享主机的内存中。
-  database=$(rehearsal_step 创建临时库 60 create --name "$name" --network none --pull never \
+  database=$(rehearsal_step 创建临时库 "$container_step_limit" create \
+    --name "$name" --network none --pull never \
     --cpus=1 --memory=512m --label "$label" \
     --mount type=volume,dst=/var/lib/postgresql/data,volume-nocopy \
     -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_USER=grade_business \
@@ -313,7 +345,7 @@ verify_database_backup() (
 
   local GRADE_BUSINESS_DSN=postgres://grade_business@127.0.0.1:5432/grade_business?sslmode=disable
   export GRADE_BUSINESS_DSN
-  # 工具内部迁移时限为四分钟，额外预留一分钟给容器和连接初始化。
+  # 工具内部迁移时限为四分钟，额外预留一分钟给连接初始化。
   run_release_tool --rehearsal 隔离迁移 300 "${limits[@]}" --network "container:$database" \
     -e GRADE_BUSINESS_DSN "$candidate" migrate || return 1
   if [[ -z "$previous_image" ]]; then
@@ -321,7 +353,8 @@ verify_database_backup() (
     return 0
   fi
 
-  old_app=$(rehearsal_step 启动旧版副本 90 run --detach --name "$name-app" --pull never \
+  old_app=$(rehearsal_step 创建旧版副本 "$container_step_limit" create \
+    --name "$name-app" --pull never \
     "${limits[@]}" --network "container:$database" \
     --cap-drop ALL --security-opt no-new-privileges:true --log-driver none \
     -e GRADE_BUSINESS_DSN -e GRADE_BUSINESS_RUN_MIGRATIONS=false \
@@ -331,6 +364,7 @@ verify_database_backup() (
     return 1
   }
   [[ -n "$old_app" ]] || return 1
+  rehearsal_step 启动旧版副本 "$container_step_limit" start "$old_app" >/dev/null || return 1
   wait_for_isolated_application "$database" "$old_app" || return 1
   run_release_smoke "$candidate" "container:$database" true smoke http://127.0.0.1:18444 \
     --rehearsal 旧版兼容验证 120 "${limits[@]}"
@@ -341,7 +375,7 @@ verify_database_backup() (
 # 返回值 PostgreSQL 启动、归档恢复和适用的迁移历史校验通过时成功。
 restore_database_archive() {
   local database=$1 backup=$2 previous_image=$3 deadline
-  rehearsal_step 启动临时库 60 start "$database" >/dev/null || return 1
+  rehearsal_step 启动临时库 "$container_step_limit" start "$database" >/dev/null || return 1
   deadline=$((SECONDS + 60))
   until timeout -k 5s 10s docker exec "$database" pg_isready -q -h 127.0.0.1 \
     -U grade_business -d grade_business; do
@@ -717,7 +751,7 @@ check_reviewer_route() {
   fi
   [[ "${FILING_REVIEWER_ENABLED:-true}" == true ]] || return 1
   [[ -n "${REVIEW_SERVICE_TOKEN:-}" && ${#REVIEW_SERVICE_TOKEN} -ge 32 ]] || return 1
-  run_release_tool --network host --mount \
+  run_release_tool --preflight 审核服务就绪检查 --network host --mount \
     "type=bind,source=$deploy_dir/filing-route,target=/run/filing-reviewer,readonly" \
     -e REVIEW_SERVICE_TOKEN -e FILING_REVIEWER_ROUTE=/run/filing-reviewer/current \
     "$image" filing-reviewer-ready
@@ -920,8 +954,8 @@ deploy_test() (
     echo '候选镜像的来源提交与流水线提交不一致。' >&2
     return 1
   fi
-  if ! run_release_smoke "$image" none false smoke-config; then
-    echo '公网认证冒烟配置无效，发布已中止。' >&2
+  if ! run_release_smoke "$image" none false smoke-config "" --preflight 发布配置检查; then
+    echo '公网认证冒烟配置检查未通过，发布已中止。' >&2
     return 1
   fi
   if ! check_reviewer_route "$image"; then
