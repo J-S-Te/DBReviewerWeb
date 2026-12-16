@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"grade-business/internal/access"
 	"grade-business/internal/privacy"
+	"grade-business/internal/sysaudit"
 )
 
 // main 由具备业务数据库操作授权的人员开通基础角色账号。
@@ -67,5 +68,22 @@ func provision() (string, error) {
 	if protector != nil {
 		ctx = privacy.WithProtector(ctx, protector)
 	}
-	return access.Provision(ctx, db, input)
+	id, err := access.Provision(ctx, db, input)
+	if err != nil {
+		return "", err
+	}
+	// 网页开户已在事务成功后记录；命令行开户仍补写同一条系统审计。
+	auditService, auditErr := sysaudit.New(db)
+	if auditErr != nil {
+		fmt.Fprintln(os.Stderr, "账号已创建，但系统审计初始化失败；请保留该账号标识并人工核对。")
+		return id, nil
+	}
+	auditService.RecordAuth(ctx, access.AuthAuditEvent{
+		Event: "account_provisioned", Outcome: "success", Target: id,
+		Actor: access.Principal{Name: "数据库运维入口"},
+	})
+	if err := auditService.Close(); err != nil {
+		fmt.Fprintln(os.Stderr, "账号已创建，但系统审计关闭异常；请人工核对。")
+	}
+	return id, nil
 }
