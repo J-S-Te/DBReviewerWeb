@@ -9,12 +9,11 @@ import { api, ApiError, errorText, isAbort } from '../lib/api'
 import { filingRuleCheckLabels as checkLabels, filingRuleExecutionLabels as executionLabels, filingRuleReviewLabels as reviewLabels, formatTime } from '../lib/domain'
 import type { Attachment, FilingAuditCoverage, FilingAuditIssue, FilingIssueDecision, FilingMaterialReview, FilingReviewItem,
   FilingConclusionReview, FilingConclusionReviewItem, FilingConclusionReviewPage, FilingReviewStatus, FilingRuleCheck, FilingRuleEvidence, FilingRuleReview,
-  Precheck, PrecheckCallContent, PrecheckStageDetail } from '../lib/domain'
+  Precheck } from '../lib/domain'
+
 import { activateFilingEvidence, canPreviewWord, filingIdentityDifference, filingReviewRuleId, filingTopologyInventory, findFilingCitationIndex, groupFilingTopologyInventory, groupTopologyCitations, hasFilingEvidenceAnchor, issueInReviewScope,
   issueReviewCitations, matchFilingTopologyGroup, reviewRows, sameFilingCitationPosition, scopedFilingReviewCoverage, wordEvidenceTarget, wordParagraphKey, type WordEvidenceTarget } from '../lib/filingReviewEvidence'
 import { filingFindingSummary } from '../lib/filingFindingSummary'
-import { createAuditBundleZip } from '../lib/auditBundle'
-import { safeDownloadPart } from '../lib/download'
 import { auditConclusionLabels, buildAuditConclusionDownload, buildFilingReviewDownload, filingAttentionRisk, filingAuditConclusions, filingIssueRisk, filingQualityCategoryLabels, filingReviewPublication,
   filingReviewRiskLabels, hasSavedFilingRuleReview, qualityFindingRepeatsAudit, auditBlockerLabels, auditFindingBlocker,
   attentionGradeLabels, auditAttentionGrade, buildAuditBenchmarkLabels, type AttentionGrade,
@@ -523,9 +522,8 @@ function discardOtherConclusionDrafts() {
   conclusionDraftBatches.value = { [conclusionContext.value]: conclusionDrafts.value }
 }
 
-let auditRequest: AbortController | undefined
+
 watch(conclusionContext, () => {
-  auditRequest?.abort()
   conclusionReviewPage.value = undefined
   conclusionReviewFailure.value = ''
   conclusionReviews.value = {}
@@ -576,7 +574,6 @@ const canDownload = computed(() => !loading.value && !issuesLoading.value && !sa
     !activeScope.value && form.value?.legacyIdentityReview,
   ))
 const downloadFailure = ref('')
-const auditBundleBusy = ref(false)
 const correctionDisabled = computed(() => loading.value || issuesLoading.value || saving.value ||
   Boolean(failure.value || issueFailure.value || pendingMaterial.value || hasUnsaved.value))
 const canShowCorrection = computed(() => Boolean(props.currentJob && props.jobId && form.value && !pendingMaterial.value &&
@@ -701,144 +698,6 @@ function downloadBenchmarkLabels() {
   link.download = file.fileName
   link.click()
   URL.revokeObjectURL(link.href)
-}
-
-/**
- * 用途 沿固定批次地址采集审计记录，避免切换批次时继续读取旧任务。
- * 参数 path 为备案接口路径，jobId 为点击时的预审批次，signal 为当前打包的取消信号。
- * 返回值 同一批次的任务、阶段、正文与失败记录，取消时终止采集。
- */
-async function readAuditTrace(path: string, jobId: string | undefined, signal: AbortSignal) {
-  const trace = {
-    stages: [] as unknown[], callContents: [] as unknown[], errors: [] as unknown[], job: null as Precheck | null,
-  }
-  if (!jobId) return trace
-  const endpoint = path + '/prechecks/' + encodeURIComponent(jobId)
-  try {
-    const job = await api<Precheck>(endpoint, { signal })
-    if (job.id === jobId) trace.job = job
-    else trace.errors.push({ stage: 'precheck-job', error: '返回任务的批次不符。' })
-  } catch (error) {
-    trace.errors.push({ stage: 'precheck-job', error: errorText(error) })
-  }
-  const detailPath = endpoint + '/stage-detail'
-  const stages = ['materials', 'deepseek', 'deepseek_vision', 'deepseek_summary', 'deepseek_compare']
-  for (const stage of stages) {
-    signal.throwIfAborted()
-    const query = '?stage=' + stage
-    try {
-      const detail = await api<PrecheckStageDetail>(detailPath + query, { signal })
-      if (detail.stage !== stage) {
-        trace.errors.push({ stage, error: '返回明细的审核阶段不符。' })
-        continue
-      }
-      trace.stages.push({ stage, detail })
-      for (const call of detail.requests ?? []) {
-        if (!call.contentAvailable) continue
-        signal.throwIfAborted()
-        try {
-          const callPath = detailPath + '/' + encodeURIComponent(call.id) + query
-          const content = await api<PrecheckCallContent>(callPath, { signal })
-          trace.callContents.push({ stage, callId: call.id, content })
-        } catch (error) {
-          trace.errors.push({ stage, callId: call.id, error: errorText(error) })
-        }
-      }
-    } catch (error) {
-      trace.errors.push({ stage, error: errorText(error) })
-    }
-  }
-  signal.throwIfAborted()
-  return trace
-}
-
-/**
- * 用途 在首个异步请求前固定批次和前端快照，下载同一时点所选范围的审计包。
- * 参数 无。
- * 返回值 打包任务，切换批次时取消并提示重新下载。
- */
-async function downloadAuditBundle() {
-  if (!reviewInternalsEnabled) return
-  const current = form.value
-  if (!current || auditBundleBusy.value) return
-  const operation = new AbortController()
-  auditRequest = operation
-  auditBundleBusy.value = true
-  downloadFailure.value = ''
-  try {
-    const scope = selectedScope.value
-    const reviewSnapshot = Object.fromEntries(Object.entries(conclusionReviews.value).map(([id, review]) => [id, {
-      decision: review.decision, remark: review.remark, reviewer: review.reviewer, reviewedAt: review.reviewedAt,
-    }]))
-    const annotations = buildFilingReviewDownload(scope?.rows ?? allRows.value, scope?.unassigned ?? allUnassignedIssues.value, {
-      title: props.filingTitle, revision: current.materialRevision, source: props.source,
-      scope: activeScope.value ? '当前附件（' + activeScope.value.fileName + '）' : '全部审核项',
-      legacyReview: activeScope.value ? undefined : current.legacyIdentityReview,
-      coverage: scope ? scope.coverage : props.coverage, compact: publication.value.compact,
-      topology: topologyInventory.value, conclusionReviews: conclusionReviews.value,
-    })
-    const conclusionFile = buildAuditConclusionDownload(conclusions.value, {
-      coverage: props.coverage, topology: topologyInventory.value,
-      title: props.filingTitle, revision: current.materialRevision,
-      scope: activeScope.value ? '当前附件（' + activeScope.value.fileName + '）' : '全部审核项',
-    }, reviewSnapshot)
-    const confirmedReviewCount = Object.values(conclusionReviews.value)
-      .filter(review => review.decision === 'confirmed').length
-    // 基准标注只包含人工确认的明确缺陷；没有确认项时不生成空数组文件。
-    const benchmark = confirmedReviewCount
-      ? buildAuditBenchmarkLabels(conclusions.value.conclusionList, reviewSnapshot)
-      : undefined
-    const frontendState = {
-      schema: 'filing-audit-trace-v1',
-      // 仅保存本页实际加载的资源名，供排查旧页面与新审核回执的差异。
-      reviewAsset: new URL(import.meta.url).pathname.split('/').pop(),
-      generatedAt: new Date().toISOString(),
-      jobId: props.jobId ?? null,
-      revision: props.revision,
-      filingTitle: props.filingTitle,
-      selectedScope: activeScope.value?.id ?? null,
-      form: current,
-      rows: allRows.value,
-      unassignedIssues: allUnassignedIssues.value,
-      conclusions: conclusions.value,
-      publication: publication.value,
-      conclusionReviews: conclusionReviews.value,
-      issueRemarks: issueRemarks.value,
-      checks: props.checks ?? [],
-      coverage: props.coverage ?? null,
-      issues: auditIssues.value,
-    }
-    const files = [
-      { name: 'manifest.json', content: JSON.stringify({
-        schema: 'filing-audit-trace-v1', generatedAt: frontendState.generatedAt,
-        reviewAsset: frontendState.reviewAsset,
-        jobId: props.jobId ?? null, revision: props.revision, filingTitle: props.filingTitle,
-        selectedScope: activeScope.value?.fileName ?? '全部审核项',
-        files: ['frontend-state.json', 'annotations.csv', 'conclusions.csv', 'precheck-trace.json',
-          ...(benchmark ? ['benchmark-labels.json'] : [])],
-        benchmarkNote: benchmark ? undefined : '当前批次没有人工确认的明确缺陷，未生成基准标注。',
-      }, null, 2) },
-      { name: 'frontend-state.json', content: JSON.stringify(frontendState, null, 2) },
-    ]
-    const trace = await readAuditTrace(props.path, props.jobId, operation.signal)
-    operation.signal.throwIfAborted()
-    files.push({ name: 'precheck-trace.json', content: JSON.stringify(trace, null, 2) })
-    if (annotations) files.push({ name: 'annotations.csv', content: annotations.text })
-    if (conclusionFile) files.push({ name: 'conclusions.csv', content: conclusionFile.text })
-    if (benchmark) files.push({ name: 'benchmark-labels.json', content: benchmark.text })
-    const blob = createAuditBundleZip(files)
-    const link = document.createElement('a')
-    link.href = URL.createObjectURL(blob)
-    link.download = `audit-trace-${safeDownloadPart(frontendState.jobId ?? frontendState.revision)}-${Date.now()}.zip`
-    link.click()
-    window.setTimeout(() => URL.revokeObjectURL(link.href), 30000)
-  } catch {
-    downloadFailure.value = operation.signal.aborted
-      ? '审核批次或材料已切换，请重新下载审计溯源包。' : '审计溯源包下载失败，请重试。'
-  } finally {
-    auditRequest = undefined
-    auditBundleBusy.value = false
-  }
 }
 
 /**
@@ -1491,7 +1350,6 @@ onMounted(() => {
   if (commentList.value) resize.observe(commentList.value)
 })
 onBeforeUnmount(() => {
-  auditRequest?.abort()
   conclusionRequest?.abort()
   requests.abort()
   resize?.disconnect()
@@ -1593,10 +1451,6 @@ onBeforeUnmount(() => {
               :disabled="!Object.values(conclusionReviews).some(review => review.decision === 'confirmed')"
               title="仅导出人工确认的结论作为绝对召回基准" @click="downloadBenchmarkLabels">
               <Download :size="15" aria-hidden="true" />下载基准标注
-            </button>
-            <button v-if="reviewInternalsEnabled" type="button" class="button neutral small" :disabled="auditBundleBusy"
-              title="一键下载全部审核记录、节点明细、调用正文、批注、结论及前端真实结论数据" @click="downloadAuditBundle">
-              <Download :size="15" aria-hidden="true" />{{ auditBundleBusy ? '正在打包…' : '下载审计溯源包' }}
             </button>
           </div>
         </header>

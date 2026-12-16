@@ -161,8 +161,6 @@ func regulatorAllowed(method, path string) bool {
 		return true
 	case "GET /filings", "GET /filings/{id}", "GET /filings/{id}/review-history",
 		"GET /filings/{id}/prechecks/{jobId}", "GET /filings/{id}/prechecks/review",
-		"GET /filings/{id}/prechecks/{jobId}/stage-detail",
-		"GET /filings/{id}/prechecks/{jobId}/stage-detail/{callId}",
 		"GET /filings/{id}/prechecks/{jobId}/issues",
 		"GET /filings/{id}/prechecks/{jobId}/conclusions",
 		"GET /filings/{id}/prechecks/{jobId}/material-comparison",
