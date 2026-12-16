@@ -1,6 +1,6 @@
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 import { canVisit, deniedRoute, refreshSession, reviewLoginDestination, session } from './lib/session'
-import { standaloneReportReview } from './lib/api'
+import { reportReviewRoutes } from './report-review/routes'
 import { caseLabels, type CaseKind } from './lib/domain'
 
 /**
@@ -71,13 +71,7 @@ export const router = createRouter({
     ...caseRoutes('filings'),
     { path: '/filings/:id/material-review', component: () => import('./views/FilingReview.vue'),
       props: true, meta: { section: 'filings', title: '材料审阅', standalone: true } },
-    { path: '/reports/:id/ai-review', component: () => import('./views/ReportAiReview.vue'),
-      props: true, meta: { section: 'reports', title: '智能报告审阅', standalone: true, fullscreenLayout: true } },
-    { path: '/reports/review-upload', component: () => import('./views/ReviewUpload.vue'),
-      meta: { section: 'reports', title: '上传审核报告', standalone: true, reviewUpload: true } },
-    { path: '/reports/review-upload/:id/ai-review', component: () => import('./views/ReportAiReview.vue'),
-      props: route => ({ id: route.params.id, uploaded: true }),
-      meta: { section: 'reports', title: '智能报告审阅', standalone: true, fullscreenLayout: true } },
+    ...reportReviewRoutes,
     { path: '/filing-material-policy', component: () => import('./views/FilingMaterialPolicy.vue'),
       meta: { section: 'filing-material-policy', title: '备案材料规则' } },
     { path: '/filings/history-import', component: () => import('./views/FilingHistoryImport.vue'),
@@ -213,10 +207,6 @@ export const router = createRouter({
 })
 
 router.beforeEach(async to => {
-  if (standaloneReportReview && !to.meta.reviewUpload && !to.path.endsWith('/ai-review')) {
-    window.location.assign(to.fullPath)
-    return false
-  }
   const publicPage = to.path === '/login' || to.path === '/operator-register'
   if (to.path === '/login') {
     void loadSignIn().catch(() => {

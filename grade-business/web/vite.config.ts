@@ -106,7 +106,38 @@ function reviewPDFAssets(): Plugin {
   }
 }
 
-export default defineConfig({
+/**
+ * 用途 只发布审核工作台及其使用的水印文件，排除平台的其他公共资源。
+ * 参数 无。
+ * 返回值 仅用于独立审核构建的资源复制插件，缺少源文件时构建失败。
+ */
+function reviewWorkbench(): Plugin {
+  const files = [
+    'review/integrated.html', 'review/review-platform.mjs', 'review/styles.css',
+    'assets/screen-watermark-v3.mjs', 'assets/screen-watermark-v2.css',
+  ]
+  return {
+    name: 'review-workbench',
+    /**
+     * 用途 将白名单内的文件放入独立镜像的静态目录。
+     * 参数 options 提供实际构建输出位置。
+     * 返回值 复制完成的任务。
+     */
+    async writeBundle(options) {
+      if (!options.dir) return
+      const dir = options.dir
+      await Promise.all(files.map(file => cp(join(import.meta.dirname, 'public', file), join(dir, file))))
+    },
+  }
+}
+
+export default defineConfig(({ mode }) => mode === 'report-review' ? {
+  root: join(import.meta.dirname, 'src/report-review'),
+  base: '/review-app/',
+  publicDir: false,
+  build: { outDir: join(import.meta.dirname, 'dist-report-review'), emptyOutDir: true },
+  plugins: [vue(), gzipAssets(), reviewPDFAssets(), reviewWorkbench()],
+} : {
   plugins: [vue(), gzipAssets(), reviewPDFAssets()],
   server: {
     host: '127.0.0.1',

@@ -118,6 +118,7 @@ func reportReviewRoutes(cfg settings, pool *pgxpool.Pool, records *cases.Service
 	accounts := access.New(pool, cfg.accessOptions)
 	readMux := http.NewServeMux()
 	records.RegisterReportReviewReads(readMux)
+	app.RegisterScreenWatermarkRead(readMux, pool)
 	knowledge.New(pool).RegisterReportReviewReads(readMux)
 	read := accounts.ProtectReportReview(readMux)
 	main := accounts.ProtectReportReview(mux)
@@ -134,7 +135,8 @@ func reportReviewRoutes(cfg settings, pool *pgxpool.Pool, records *cases.Service
 				return
 			}
 			if suffix != "reports" && !strings.HasPrefix(suffix, "reports/") &&
-				suffix != "knowledge" && !strings.HasPrefix(suffix, "knowledge/") {
+				suffix != "knowledge" && !strings.HasPrefix(suffix, "knowledge/") &&
+				suffix != "screen-watermark" {
 				http.NotFound(w, r)
 				return
 			}

@@ -13,7 +13,7 @@
 
 统一登录入口为 `/login`。监管员须选择账号绑定的辖区，市级账号请选择对应的「市本级」。系统管理员、测评机构和运营单位选择「非辖区账号」。
 
-监管端的备案材料审阅支持原文定位、逐份 AI 预审和人工审核。M8 审核工作台的页面、脚本和素材随主项目构建发布。
+监管端的备案材料审阅支持原文定位、逐份 AI 预审和人工审核。M8 报告审核可[独立构建和部署](grade-business/docs/report-review-independent-release.md)，沿用 Web 登录、前端组件和数据权限。独立上传的 PDF 按账号保存，不进入正式报告目录。
 
 ## 本地启动
 
@@ -63,7 +63,7 @@ pnpm --dir web build
 | [`grade-business/cmd/`](grade-business/cmd/) | Go 服务入口和账号开通工具 |
 | [`grade-business/internal/`](grade-business/internal/) | 业务服务、数据范围校验和授权 |
 | [`grade-business/web/`](grade-business/web/) | 三端 Vue 前端和驾驶舱 |
-| [`grade-business/web/public/review/`](grade-business/web/public/review/) | 与平台一起发布的 M8 审核工作台 |
+| [`grade-business/web/public/review/`](grade-business/web/public/review/) | M8 审核工作台，支持合并运行与独立发布 |
 | [`grade-business/migrations/`](grade-business/migrations/) | PostgreSQL 数据库迁移 |
 | [`grade-business/deploy/`](grade-business/deploy/) | Docker Compose 与发布脚本 |
 | [原型](原型/) · [定级材料模板](定级材料模版/) | 页面设计稿与定级备案材料 |

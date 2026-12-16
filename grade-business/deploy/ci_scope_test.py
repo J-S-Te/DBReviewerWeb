@@ -7,6 +7,15 @@ import ci_scope as ci
 
 
 class ScopeTest(unittest.TestCase):
+    # 用途 验证审核入口及其回归测试可以单独发布。
+    # 参数 self 为测试实例。
+    # 返回值 无，独立改动触发平台发布或混合改动漏发时失败。
+    def test_independent_report_web(self):
+        files = ["grade-business/web/src/report-review/main.ts",
+                 "grade-business/web/tests/reportReviewIndependent.test.mjs"]
+        self.assertFalse(ci.plan(files, GRAPH)["publish"])
+        self.assertTrue(ci.plan(files + ["grade-business/web/src/App.vue"], GRAPH)["publish"])
+
     def test_places_long_tests_in_different_shards(self):
         """用途：验证重用例分开调度，所有候选（含无历史耗时项）恰好执行一次。
         参数 self 为单测上下文。

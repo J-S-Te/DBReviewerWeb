@@ -10,15 +10,13 @@
 
 审核入口的路由、菜单和页面授权从主系统的测评报告审核权限派生。同一会话查询 `/api/v1/auth/session` 和 `/api/v1/ai-review/context` 得到一致的权限声明。审核页依据主系统下发的权限和报告可用动作展示办事入口，材料维护要求同时具备报告编辑权限且该报告处于可编辑状态。
 
-正式审核入口承载于 [平台前端静态目录](web/public/review/)，仅保留 `integrated.html`、`review-platform.mjs` 与 `styles.css`，移除已废弃的静态证据页脚本与登录插画。审核入口继续使用平台会话，报告办理跳转到原平台。
+[工作台](web/public/review/)与[上传、对照审阅页面](web/src/report-review/routes.ts)在两种模式下共用。合并运行使用 `pnpm --dir web build`。独立部署使用 `pnpm --dir web build:review`，上传和审阅页复用 Web 基础样式、会话与水印，独立加载审核路由。服务地址、权限与切换步骤见[独立发布说明](docs/report-review-independent-release.md)。
 
-`/review/` 聚焦于「报告审核」目录与「上传报告审阅」快捷入口，选中报告后直接进入 Vue 智能对照审阅页 `/reports/:id/ai-review`，同时兼容旧 `#issues?report=<id>`、`#execution?report=<id>` 深链重定向。报告、材料与办理记录读取平台只读接口；配置执行环境后，原报告与独立上传 PDF 均在 Vue 审阅页提交持久化任务，展示排队、解析、审核、验证和终态。
-
-从业务模块目录运行 `corepack pnpm --dir web test` 和 `corepack pnpm --dir web build`。Vite 将审核静态资源复制到 `web/dist/review/`，manager 通过受会话保护的 `/review/` 路由提供这些资源。审核接口与资源回归位于 [前端测试目录](web/tests/)。
+独立部署时，工作台保留手动返回等保平台的入口。正式报告可按授权查阅材料、办理记录和审核结果。独立上传从“上传与记录”进入，不经过正式报告登记。备案材料审阅、材料维护、正式审批、系统审计和知识库管理由原平台办理。旧 `#issues?report=<id>`、`#execution?report=<id>` 深链仍进入对应审阅页。
 
 ## 智能对照审阅
 
-工作台和「报告接入」的「上传报告」进入独立 PDF 入口 `/reports/review-upload`。每次接收一份不超过 200 MiB 的 PDF。入口沿用既有上传权限，按上传账号隔离原件。上传成功后直接进入 `/reports/review-upload/:id/ai-review` 预览，并可手动开始审核。独立上传无需备案匹配，材料不进入正式报告目录。测评管理的批量报告导入继续按其业务规则匹配备案。
+工作台的「上传报告」进入独立 PDF 入口 `/reports/review-upload`。每次接收一份不超过 200 MiB 的 PDF。入口沿用既有上传权限，按上传账号隔离原件。上传成功后直接进入 `/reports/review-upload/:id/ai-review` 预览，并可手动开始审核。独立上传无需备案匹配，材料不进入正式报告目录。测评管理的批量报告导入继续按其业务规则匹配备案。
 
 迁移 `116_report_ai_review_uploads.sql` 登记独立原件，并将审核任务绑定到一份正式报告或一份独立上传。上传使用 `POST /api/v1/ai-review/uploads?requestId=<UUID>`，multipart 字段为 `file`。同账号以同一标识重试相同文件复用上传回执。`GET /api/v1/ai-review/uploads` 返回当前账号本人已上传的独立原件及最近审核状态，便于在 `/reports/review-upload` 重新打开历史审阅；`GET /api/v1/ai-review/uploads/{id}` 获取单份材料，`/pdf` 提供本人原件的 Range 预览和摘要。独立原件用其材料 UUID 和固定材料版本 0 接入同一审核任务接口。
 
