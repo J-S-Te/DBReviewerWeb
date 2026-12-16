@@ -158,6 +158,7 @@ onScopeDispose(resetExport)
       <button type="button" class="button small" :class="view === 'business' ? 'primary' : 'neutral'"
         :aria-pressed="view === 'business'" @click="switchView('business')">业务操作审计</button>
     </nav>
+    <p class="muted" role="note">区县和市级监管员仅显示授权辖区内的审计记录；超级管理员可以查看全部数据。</p>
 
     <template v-if="view === 'activity'">
       <form class="v2-list-toolbar" @submit.prevent="searchActivity">
