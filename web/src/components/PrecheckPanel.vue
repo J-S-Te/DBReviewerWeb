@@ -1,8 +1,7 @@
 <script setup lang="ts">
-import { reviewInternalsEnabled } from '../lib/filingReviewVisibility'
 import FilingComprehensiveScope from './FilingComprehensiveScope.vue'
 import { auditCheckpointLabel, localizeAuditCheckpointText } from '../lib/filingAuditCheckpointLabels'
-import { computed, nextTick, onBeforeUnmount, ref, shallowRef, useId, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { Check, CheckCircle2, Clock3, FileSearch, LoaderCircle } from '@lucide/vue'
 import { api, ApiError, attachmentURL, errorText, isAbort, params } from '../lib/api'
 import { filingAuditScopeLabels, filingRuleExecutionLabels as ruleExecutionLabels } from '../lib/domain'
@@ -12,7 +11,7 @@ import { filingReviewRuleId, filingTopologyInventory, groupFilingTopologyInvento
   issueReviewCitations } from '../lib/filingReviewEvidence'
 import { precheckAdviceText } from '../lib/precheckAdvice'
 import { precheckGapReview } from '../lib/precheckFocus'
-import type { FilingAuditIssue, FilingRuleEvidence, Precheck, PrecheckTraceStage } from '../lib/domain'
+import type { FilingAuditIssue, FilingRuleEvidence, Precheck } from '../lib/domain'
 import {
   canResumePrecheck, completePrecheckTiming, formatPrecheckDuration, precheckFieldProgress, precheckFlowNodes, precheckObservationOffset,
   auditGapLabel, auditRuleSummary, auditScopeLimitations, precheckProgress, precheckTotalDuration, precheckWindowObligationLabel, precheckWindowProgress, visualRecheckTarget,
@@ -20,7 +19,6 @@ import {
 import type { PrecheckCoverageGap } from '../lib/precheckProgress'
 import { hasPermission } from '../lib/session'
 import PrecheckBatch from './PrecheckBatch.vue'
-import PrecheckStageDetail from './PrecheckStageDetail.vue'
 import V2RouteDialog from './V2RouteDialog.vue'
 
 defineOptions({ inheritAttrs: false })
@@ -70,27 +68,6 @@ const executionComplete = computed(() => progress.value && 'complete' in progres
 const flowNodes = computed(() => precheckFlowNodes(latest.value, timeSinceObservation.value))
 const flowElement = ref<HTMLOListElement>()
 const currentFlowStage = computed(() => flowNodes.value.find(node => node.status === 'current')?.stage)
-const selectedFlowStage = ref<PrecheckTraceStage>()
-const selectedFlowNode = computed(() => flowNodes.value.find(node => node.stage === selectedFlowStage.value))
-const flowDetailId = useId()
-
-/**
- * 用途 仅在开放节点明细时绑定展开操作和面板关联，默认节点只展示进度。
- * 参数 stage 为当前节点对应的核验阶段。
- * 返回值 展开按钮的属性和事件，静态节点返回空对象。
- */
-function flowTriggerProps(stage: PrecheckTraceStage) {
-  if (!reviewInternalsEnabled) return {}
-  return {
-    type: 'button',
-    'aria-controls': flowDetailId,
-    'aria-expanded': selectedFlowNode.value?.stage === stage,
-    onClick: () => {
-      selectedFlowStage.value = selectedFlowStage.value === stage ? undefined : stage
-    },
-  }
-}
-
 const fieldProgress = computed(() => precheckFieldProgress(latest.value?.coverage?.subchecks))
 const gapReviews = computed(() => {
   const job = latest.value
@@ -244,7 +221,6 @@ function update(result: Precheck) {
   timeSinceObservation.value = offset
   failure.value = ''
   retryingRead.value = false
-  if (latest.value?.id !== result.id) selectedFlowStage.value = undefined
   latest.value = result
   const active = submission
   if (active && active.id === result.id && result.status === 'succeeded') {
@@ -372,7 +348,6 @@ async function cancel() {
 }
 
 watch(() => [props.path, props.revision], () => {
-  selectedFlowStage.value = undefined
   latest.value = undefined
   submission = undefined
   completionTiming.value = ''
@@ -483,8 +458,7 @@ onBeforeUnmount(() => {
             aria-label="预审流转节点">
             <li v-for="node in flowNodes" :key="node.stage" class="precheck-flow-step"
               :data-stage="node.stage" :data-state="node.status" :aria-current="node.status === 'current' ? 'step' : undefined">
-              <component :is="reviewInternalsEnabled ? 'button' : 'div'" class="precheck-flow-trigger"
-                v-bind="flowTriggerProps(node.stage)"
+              <div class="precheck-flow-trigger"
                 :title="node.imageCount && node.status === 'complete' ? '已处理图像，证据状态见核验结果' : node.reason">
                 <span class="precheck-flow-time">
                   {{ node.status === 'skipped' ? '0.0 秒' : node.duration !== undefined ? formatPrecheckDuration(node.duration)
@@ -501,16 +475,9 @@ onBeforeUnmount(() => {
                 </small>
                 <small v-else-if="node.status === 'complete' && node.imageCount !== undefined">{{ node.imageCount }} 张图像</small>
                 <span v-if="node.status === 'complete'" class="precheck-flow-status">已结束</span>
-              </component>
+              </div>
             </li>
           </ol>
-          <div v-if="reviewInternalsEnabled && flowNodes.length" :id="flowDetailId" :hidden="!selectedFlowNode">
-            <p v-if="selectedFlowNode?.status === 'skipped'" class="precheck-stage-detail">
-              {{ selectedFlowNode.reason || '该阶段已跳过。' }}
-            </p>
-            <PrecheckStageDetail v-else-if="selectedFlowNode" :key="selectedFlowNode.stage" :path="path"
-              :job-id="latest.id" :stage="selectedFlowNode.stage" :label="selectedFlowNode.label" :active="isActive" />
-          </div>
         </div>
         <p v-if="latest.status === 'failed'" class="form-message error-message" role="alert">
           {{ latest.failure || '本次预审失败，请重新发起。' }}

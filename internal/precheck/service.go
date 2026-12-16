@@ -160,8 +160,6 @@ func (s *Service) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/filings/{id}/prechecks/{jobId}/cancel", s.cancelHTTP)
 	mux.HandleFunc("POST /api/v1/filings/{id}/prechecks/{jobId}/visual-recheck", s.visualRecheckHTTP)
 	mux.HandleFunc("GET /api/v1/filings/{id}/prechecks/{jobId}", s.getHTTP)
-	mux.HandleFunc("GET /api/v1/filings/{id}/prechecks/{jobId}/stage-detail", s.stageDetailHTTP)
-	mux.HandleFunc("GET /api/v1/filings/{id}/prechecks/{jobId}/stage-detail/{callId}", s.stageCallContentHTTP)
 }
 
 // Start 将指定备案的当前材料版本提交到预审队列。
