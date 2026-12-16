@@ -1,5 +1,7 @@
 """用独立包图覆盖变更范围、测试分组和复用边界。"""
+import subprocess
 import unittest
+from unittest.mock import patch
 
 import ci_scope as ci
 
@@ -18,6 +20,74 @@ class ScopeTest(unittest.TestCase):
         self.assertFalse(any({"LongA", "LongB"} <= set(group) for group in groups))
         self.assertEqual(groups, ci.partition(reversed(candidates), seconds, 2))
 
+    # 用途 验证新分支首次推送对比唯一分叉点，保留所有提交和删除路径。
+    # 参数 self 为测试实例。
+    # 返回值 无，未使用分叉点或遗漏变动时失败。
+    def test_first_push(self):
+        head, fork = "a" * 40, "b" * 40
+        paths = ["grade-business/deploy/github-test.sh", "旧文件.md"]
+        raw = ("\0".join(paths) + "\0").encode()
+        with patch("ci_scope.subprocess.check_output", side_effect=[fork.encode()+b"\n", raw]) as git:
+            actual = ci.changed_paths("push", "refs/heads/feature", "0" * 40, head)
+        self.assertEqual(actual, paths)
+        self.assertEqual(git.call_args_list[0].args[0],
+                         ["git", "merge-base", "--all", "refs/remotes/origin/main", head])
+        self.assertEqual(git.call_args_list[1].args[0],
+                         ["git", "diff", "--no-renames", "--name-only", "-z", fork, head])
+        plan = ci.plan(actual, GRAPH)
+        self.assertTrue(plan["publish"])
+        self.assertFalse(plan["matrix"])
+
+    # 用途 检查主线、计划任务、无分叉点、多分叉点和 Git 异常均保留全量。
+    # 参数 self 为测试实例。
+    # 返回值 无，范围不确定却跳过测试时失败。
+    def test_full_on_uncertainty(self):
+        head, zero, fork = "a" * 40, "0" * 40, b"b" * 40
+        for event, ref in [("push", "refs/heads/main"), ("push", ""),
+                           ("pull_request", "refs/pull/2/merge"), ("schedule", "refs/heads/main"),
+                           ("workflow_dispatch", "refs/heads/main")]:
+            with self.subTest(event=event, ref=ref), patch("ci_scope.subprocess.check_output") as git:
+                self.assertEqual(ci.changed_paths(event, ref, zero, head), [])
+                git.assert_not_called()
+        for result in [[b""], [fork + b"\n" + b"c" * 40], [fork, b""],
+                       [subprocess.CalledProcessError(1, "git")],
+                       [fork, subprocess.CalledProcessError(1, "git")]]:
+            with patch("ci_scope.subprocess.check_output", side_effect=result):
+                paths = ci.changed_paths("push", "refs/heads/feature", zero, head)
+                self.assertEqual(ci.plan(paths, GRAPH)["go_scope"], "full")
+
+    # 用途 验证普通推送和 PR 仍使用各自的事件基线。
+    # 参数 self 为测试实例。
+    # 返回值 无，复用错误基线或遗漏核心变动时失败。
+    def test_existing_base(self):
+        head, base = "a" * 40, "b" * 40
+        for event in ("push", "pull_request"):
+            raw = b"grade-business/migrations/114.sql\0"
+            with patch("ci_scope.subprocess.check_output", return_value=raw) as git:
+                paths = ci.changed_paths(event, "refs/heads/test", base, head)
+            self.assertEqual(git.call_count, 1)
+            self.assertEqual(git.call_args.args[0][-2:], [base, head])
+            self.assertEqual(ci.plan(paths, GRAPH)["go_scope"], "full")
+
+    # 用途 验证办件包只运行一次，管理端三组覆盖所有用例且不重复。
+    # 参数 self 为测试实例。
+    # 返回值 无，未计时的新用例丢失或作业设置不符时失败。
+    def test_manager_and_cases(self):
+        jobs = ci.matrix({"internal/cases", "cmd/manager"})
+        cases = [j for j in jobs if j["packages"] == "internal/cases"]
+        self.assertEqual(len(cases), 1)
+        self.assertNotIn("shard", cases[0])
+        self.assertTrue(cases[0]["tools"])
+        shards = [j["shard"] for j in jobs if j["packages"] == "cmd/manager"]
+        self.assertEqual(shards, [1, 2, 3])
+        tests = [*ci.TIMINGS["manager"], "TestNewWorkflow"]
+        members = [ci.manager_tests(tests, str(i)) for i in shards]
+        self.assertCountEqual([t for group in members for t in group], tests)
+        with self.assertRaises(ValueError):
+            ci.manager_tests(tests, "4")
+        with self.assertRaises(ValueError):
+            ci.manager_tests([], "1")
+
     # 用途 验证各类变更只选择相应作业，未知目录和核心变更保留全量。
     # 参数 self 为范围测试实例。
     # 返回值 无，误跳测试或误触发发布时失败。
@@ -29,6 +99,8 @@ class ScopeTest(unittest.TestCase):
             ("grade-business/web/src/views/ReportAiReview.vue", False, False, False),
             ("grade-business/migrations/114.sql", True, True, True),
             ("grade-business/internal/access/auth.go", True, True, True),
+            ("grade-business/deploy/ci-document-tools.sh", True, True, True),
+            ("grade-business/deploy/go-test-timings.json", True, True, True),
             ("grade-business/go.mod", True, True, True),
             ("unknown", True, True, True),
         ):
@@ -46,8 +118,8 @@ class ScopeTest(unittest.TestCase):
         path = "grade-business/internal/filingcontract/coverage.go"
         plan = ci.plan([path], GRAPH)
         self.assertCountEqual(packages(plan), [
-            "internal/filingcontract", "internal/precheck", "internal/cases", "internal/cases",
-            "cmd/manager", "cmd/manager",
+            "internal/filingcontract", "internal/precheck", "internal/cases",
+            "cmd/manager", "cmd/manager", "cmd/manager",
         ])
         self.assertFalse(plan["web"])
         mixed = ci.plan([path, "grade-business/web/x.vue"], GRAPH)
@@ -66,7 +138,7 @@ class ScopeTest(unittest.TestCase):
         self.assertEqual(full["go_scope"], "full")
         self.assertEqual(len(full["matrix"]), 7)
         expected = [name for name in GRAPH if name != "internal/aireview"]
-        self.assertCountEqual(packages(full), expected + ["cmd/manager", "internal/cases"])
+        self.assertCountEqual(packages(full), expected + ["cmd/manager", "cmd/manager"])
         self.assertEqual(full, ci.plan(["grade-business/internal/deleted/x.go"], GRAPH))
         self.assertEqual(full, ci.plan([], dict(reversed(list(GRAPH.items())))))
         for item in full["matrix"]:

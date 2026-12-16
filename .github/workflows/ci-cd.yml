@@ -40,6 +40,7 @@ jobs:
       run_web: ${{ steps.scope.outputs.run_web }}
       run_go: ${{ steps.scope.outputs.run_go }}
       matrix: ${{ steps.scope.outputs.matrix }}
+      docs_key: ${{ steps.docs.outputs.key }}
       publish: ${{ steps.scope.outputs.publish }}
       tested_tree: ${{ steps.scope.outputs.tested_tree }}
       reuse_run_id: ${{ steps.reuse.outputs.run_id }}
@@ -62,14 +63,7 @@ jobs:
         run: |
           set -euo pipefail
           echo "tested_tree=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
-          if [[ "$EVENT_NAME" =~ ^(push|pull_request)$ && -n "$BASE_SHA" ]] &&
-              git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
-            git diff --no-renames --name-only -z "$BASE_SHA" "$HEAD_SHA" > "$RUNNER_TEMP/paths"
-          else
-            : > "$RUNNER_TEMP/paths"
-          fi
-          python3 -B grade-business/deploy/ci_scope.py < "$RUNNER_TEMP/paths" |
-            tee -a "$GITHUB_OUTPUT"
+          python3 -B grade-business/deploy/ci_scope.py --git | tee -a "$GITHUB_OUTPUT"
       - name: 固定本次联测的公开审核服务主线提交
         id: reviewer
         if: steps.scope.outputs.reviewer == 'true'
@@ -100,6 +94,38 @@ jobs:
           else
             echo '缺少匹配的成功 PR CI，执行当前提交的检查。' >> "$GITHUB_STEP_SUMMARY"
           fi
+      - name: 计算本周文档工具缓存键
+        if: steps.scope.outputs.tools == 'true'
+        id: docs
+        env:
+          TOOLS_HASH: ${{ hashFiles('grade-business/deploy/ci-document-tools.sh') }}
+        run: |
+          source /etc/os-release
+          echo "key=ubuntu-docs-$VERSION_CODENAME-$RUNNER_ARCH-$(date -u +%G%V)-$TOOLS_HASH" >> "$GITHUB_OUTPUT"
+      - name: 查询当前分支和主线的文档工具缓存
+        if: steps.scope.outputs.tools == 'true'
+        id: lookup
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: ${{ runner.temp }}/ci-debs/*.deb
+          key: ${{ steps.docs.outputs.key }}
+          lookup-only: true
+      - name: 并发测试前仅预下载一次文档工具
+        if: steps.scope.outputs.tools == 'true' && steps.lookup.outputs.cache-hit != 'true'
+        id: download
+        run: |
+          if timeout --kill-after=10s 90s bash grade-business/deploy/ci-document-tools.sh download &&
+              compgen -G "$RUNNER_TEMP/ci-debs/*.deb" >/dev/null; then
+            echo 'ready=true' >> "$GITHUB_OUTPUT"
+          else
+            echo '::warning::预下载未完成，测试运行器将自行下载并校验文档工具。'
+          fi
+      - name: 共享本轮文档工具下载包
+        if: steps.download.outputs.ready == 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: ${{ runner.temp }}/ci-debs/*.deb
+          key: ${{ steps.docs.outputs.key }}
 
   test-web-and-gates:
     needs: detect-scope
@@ -171,32 +197,13 @@ jobs:
           cache-dependency-path: grade-business/go.sum
       - name: Reuse document tool downloads
         if: matrix.tools
-        id: tools
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
         with:
           path: ${{ runner.temp }}/ci-debs/*.deb
-          key: ubuntu-docs-${{ runner.arch }}-${{ hashFiles('.github/workflows/ci-cd.yml') }}
+          key: ${{ needs.detect-scope.outputs.docs_key }}
       - name: Install document preview and OCR tools
         if: matrix.tools
-        run: |
-          # 区域镜像下载中断会占满测试时限，统一从 Ubuntu 官方归档站取包。
-          ubuntu_mirrors=/etc/apt/apt-mirrors.txt
-          if [[ -f "$ubuntu_mirrors" ]]; then
-            printf '%s\n' 'https://archive.ubuntu.com/ubuntu/' | sudo tee "$ubuntu_mirrors" >/dev/null
-          fi
-          apt_options=(-o Acquire::Retries=1 -o Acquire::http::Timeout=25 -o Acquire::https::Timeout=25)
-          mkdir -p "$RUNNER_TEMP/ci-debs"
-          apt_options+=(-o "Dir::Cache::archives=$RUNNER_TEMP/ci-debs")
-          sudo apt-get "${apt_options[@]}" update
-          sudo apt-get "${apt_options[@]}" install -y --no-install-recommends \
-            fonts-noto-cjk libreoffice-writer poppler-utils poppler-data \
-            tesseract-ocr tesseract-ocr-chi-sim tesseract-ocr-eng
-      - name: Save document tools once per full run
-        if: matrix.name == 'manager-1/2' && steps.tools.outputs.cache-hit != 'true'
-        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25
-        with:
-          path: ${{ runner.temp }}/ci-debs/*.deb
-          key: ${{ steps.tools.outputs.cache-primary-key }}
+        run: bash grade-business/deploy/ci-document-tools.sh install
       - name: 仅拉取已锁定的公开审核服务源码
         if: matrix.reviewer
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
@@ -231,14 +238,10 @@ jobs:
             extra_flags+=(-skip "$manager_skip")
           fi
           if [[ -n "$TEST_SHARD" ]]; then
-            [[ "$TEST_SHARD" =~ ^[12]$ && ${#pkgs[@]} == 1 ]]
-            tests=$(go test -list '^Test' "${extra_flags[@]}" "./$TEST_PACKAGES" | grep '^Test')
-            if [[ "$TEST_PACKAGES" == cmd/manager ]]; then
-              tests=$(grep -v -E "$manager_skip" <<< "$tests" |
-                python3 -B deploy/ci_scope.py manager "$TEST_SHARD")
-            else
-              tests=$(awk -v s="$TEST_SHARD" '(NR - 1) % 2 == s - 1' <<< "$tests")
-            fi
+            [[ "$TEST_PACKAGES" == cmd/manager && ${#pkgs[@]} == 1 ]]
+            tests=$(go test -race -list '^Test' "${extra_flags[@]}" ./cmd/manager |
+              grep '^Test' | grep -v -E "$manager_skip" |
+              python3 -B deploy/ci_scope.py manager "$TEST_SHARD")
             pattern=$(paste -sd'|' - <<< "$tests")
             [[ -n "$pattern" ]]
             extra_flags+=(-run "^(${pattern})$")
