@@ -191,10 +191,22 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
+      - name: 仅拉取已锁定的公开审核服务源码
+        if: matrix.reviewer
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          repository: J-S-Te/DBFilingReviewer
+          ref: ${{ needs.detect-scope.outputs.reviewer_sha }}
+          path: ci-reviewer
+          persist-credentials: false
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: grade-business/go.mod
-          cache-dependency-path: grade-business/go.sum
+          # 与只做 go list 的范围检查分开缓存，联测作业再纳入审核仓依赖。
+          cache-dependency-path: |
+            grade-business/go.mod
+            grade-business/go.sum
+            ${{ matrix.reviewer && 'ci-reviewer/go.sum' || '' }}
       - name: Reuse document tool downloads
         if: matrix.tools
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
@@ -204,14 +216,6 @@ jobs:
       - name: Install document preview and OCR tools
         if: matrix.tools
         run: bash grade-business/deploy/ci-document-tools.sh install
-      - name: 仅拉取已锁定的公开审核服务源码
-        if: matrix.reviewer
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
-        with:
-          repository: J-S-Te/DBFilingReviewer
-          ref: ${{ needs.detect-scope.outputs.reviewer_sha }}
-          path: ci-reviewer
-          persist-credentials: false
       - name: Test Go with isolated PostgreSQL (${{ matrix.name }})
         working-directory: grade-business
         env:
@@ -220,7 +224,6 @@ jobs:
           FILING_WORD_TEST_DOC: ${{ github.workspace }}/定级材料模版/附件2 网络安全等级保护备案表（2025版）.doc
           REVIEWER_SHA: ${{ matrix.reviewer && needs.detect-scope.outputs.reviewer_sha || '' }}
           TEST_PACKAGES: ${{ matrix.packages }}
-          TEST_SHARD: ${{ matrix.shard }}
         run: |
           set -euo pipefail
           if [[ -n "$REVIEWER_SHA" ]]; then
@@ -228,26 +231,21 @@ jobs:
           fi
           read -ra pkgs <<< "$TEST_PACKAGES"
           [[ ${#pkgs[@]} -gt 0 ]]
-          extra_flags=()
+          flags=(-race -count=1 -p 4 -timeout 15m)
           if [[ "$TEST_PACKAGES" != internal/access ]]; then
-            extra_flags=(-tags fasttest)
+            flags+=(-tags fasttest)
           fi
           if [[ "$TEST_PACKAGES" == cmd/manager ]]; then
             # 专属报告审核流程仍由对应工作流运行。
             manager_skip='^(TestStandaloneReportUpload|TestReportAIReviewLifecycle)$'
-            extra_flags+=(-skip "$manager_skip")
-          fi
-          if [[ -n "$TEST_SHARD" ]]; then
-            [[ "$TEST_PACKAGES" == cmd/manager && ${#pkgs[@]} == 1 ]]
-            tests=$(go test -race -list '^Test' "${extra_flags[@]}" ./cmd/manager |
-              grep '^Test' | grep -v -E "$manager_skip" |
-              python3 -B deploy/ci_scope.py manager "$TEST_SHARD")
-            pattern=$(paste -sd'|' - <<< "$tests")
-            [[ -n "$pattern" ]]
-            extra_flags+=(-run "^(${pattern})$")
+            flags+=(-skip "$manager_skip")
           fi
           for i in "${!pkgs[@]}"; do pkgs[i]="./${pkgs[i]}"; done
-          go test -race -count=1 -p 4 -timeout 15m "${extra_flags[@]}" "${pkgs[@]}"
+          go test "${flags[@]}" "${pkgs[@]}"
+      - name: 校验业务测试使用的口令派生向量
+        if: matrix.packages == 'internal/access'
+        working-directory: grade-business
+        run: go test -race -count=1 -tags fasttest -run '^TestPasswordStorageSHA256$' ./internal/access
 
   verify-tests:
     name: >-

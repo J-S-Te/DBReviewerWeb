@@ -12,7 +12,9 @@ RUN go mod download
 COPY cmd/ ./cmd/
 COPY internal/ ./internal/
 COPY migrations/ ./migrations/
-RUN CGO_ENABLED=0 go build -trimpath -o /out/grade-business ./cmd/manager
+# 编译中间文件留在构建器，避免随每次变更写入远端镜像层缓存。
+RUN --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 go build -trimpath -o /out/grade-business ./cmd/manager
 
 FROM debian:bookworm-slim
 RUN apt-get update \
