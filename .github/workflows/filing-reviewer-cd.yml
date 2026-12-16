@@ -152,30 +152,42 @@ jobs:
           [[ "$title" == DBFilingReviewer && "$revision" == "$REVIEW_SHA" ]] || exit 1
           docker tag "$ref" "$TAG"
           echo "ref=$PULL@$DIGEST" >> "$GITHUB_OUTPUT"
-      - name: 按审核仓的已验证 SHA 构建候选镜像
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
         if: steps.state.outputs.expected != '' && steps.restore.outputs.ref == ''
-        env:
-          TAG: ${{ steps.refs.outputs.push_tag }}
-        run: |
-          docker build --platform linux/amd64 --build-arg REVISION="$REVIEW_SHA" \
-            --label org.opencontainers.image.title=DBFilingReviewer -t "$TAG" engine
+      - name: 缓存审核服务依赖并载入待验收镜像
+        if: steps.state.outputs.expected != '' && steps.restore.outputs.ref == ''
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: engine
+          platforms: linux/amd64
+          build-args: REVISION=${{ env.REVIEW_SHA }}
+          labels: org.opencontainers.image.title=DBFilingReviewer
+          tags: ${{ steps.refs.outputs.push_tag }}
+          load: true
+          push: false
+          cache-from: type=gha,scope=filing-reviewer-linux-amd64
+          cache-to: type=gha,scope=filing-reviewer-linux-amd64,mode=max
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
         if: steps.state.outputs.expected != ''
         with:
           go-version-file: grade-business/go.mod
           cache: false
       - name: 用平台实际调用端验证镜像，仅发送未授权外发的合成文档
+        id: tested
         if: steps.state.outputs.expected != ''
         working-directory: grade-business
         env:
           TAG: ${{ steps.refs.outputs.push_tag }}
         run: |
+          tested=$(docker image inspect --format '{{.Id}}' "$TAG")
+          [[ "$tested" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 1
+          echo "image=$tested" >> "$GITHUB_OUTPUT"
           export REVIEW_SERVICE_TOKEN=$(openssl rand -hex 32)
           # 与 test 一样加载镜像内的配置，离线联测只给合成凭据。
           id=$(docker run -d -p 127.0.0.1::18446 -e REVIEW_SERVICE_TOKEN \
             --mount type=volume,dst=/var/lib/reviewer -e REVIEW_CACHE_DIR=/var/lib/reviewer/cache \
             -e REVIEW_MODEL_CONFIG=/etc/reviewer/deepseek.json \
-            -e DEEPSEEK_API_KEY=offline-fixture "$TAG")
+            -e DEEPSEEK_API_KEY=offline-fixture "$tested")
           trap 'docker rm -fv "$id"' EXIT
           port=$(docker port "$id" 18446/tcp | cut -d: -f2)
           curl --retry-all-errors --retry-delay 1 --retry 5 -fsS "http://127.0.0.1:$port/readyz"
@@ -187,20 +199,20 @@ jobs:
       - name: 按审核专属标签推送共享 ACR 仓库并固定摘要
         if: steps.state.outputs.expected != '' && steps.restore.outputs.ref == ''
         id: push
+        timeout-minutes: 23
         env:
           PUSH: ${{ vars.ACR_PUSH_REGISTRY }}
           ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
           ACR_PASSWORD: ${{ secrets.ACR_PASSWORD }}
           TAG: ${{ steps.refs.outputs.push_tag }}
           PULL: ${{ steps.refs.outputs.pull_image }}
+          TESTED_IMAGE: ${{ steps.tested.outputs.image }}
         run: |
-          printf '%s' "$ACR_PASSWORD" | docker login "$PUSH" -u "$ACR_USERNAME" --password-stdin
+          set -euo pipefail
           trap 'docker logout "$PUSH"' EXIT
-          set -o pipefail
-          docker push "$TAG" | tee "$RUNNER_TEMP/push.log"
-          digest=$(sed -nE 's/^.*digest: (sha256:[0-9a-f]{64}) size:.*$/\1/p' "$RUNNER_TEMP/push.log")
-          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
-          echo "ref=$PULL@$digest" >> "$GITHUB_OUTPUT"
+          printf '%s' "$ACR_PASSWORD" | timeout 45s docker login "$PUSH" -u "$ACR_USERNAME" --password-stdin
+          unset ACR_PASSWORD ACR_USERNAME
+          python3 -B grade-business/deploy/filing_push.py
       - name: 验收备用槽并再次核实双仓版本后切换
         if: steps.state.outputs.expected != ''
         env:
