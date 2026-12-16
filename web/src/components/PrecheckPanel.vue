@@ -7,17 +7,13 @@ import { api, ApiError, attachmentURL, errorText, isAbort, params } from '../lib
 import { filingAuditScopeLabels, filingRuleExecutionLabels as ruleExecutionLabels } from '../lib/domain'
 import { canReuseCompletedAudit } from '../lib/filingReviewExport'
 import { filingFindingSummary } from '../lib/filingFindingSummary'
-import { filingReviewRuleId, filingTopologyInventory, groupFilingTopologyInventory,
-  issueReviewCitations } from '../lib/filingReviewEvidence'
+import { filingTopologyInventory, groupFilingTopologyInventory } from '../lib/filingReviewEvidence'
 import { precheckAdviceText } from '../lib/precheckAdvice'
-import { precheckGapReview } from '../lib/precheckFocus'
 import type { FilingAuditIssue, FilingRuleEvidence, Precheck } from '../lib/domain'
 import {
-  canResumePrecheck, completePrecheckTiming, formatPrecheckDuration, precheckFieldProgress, precheckFlowNodes, precheckObservationOffset,
-  auditGapLabel, auditRuleSummary, auditScopeLimitations, precheckProgress, precheckTotalDuration, precheckWindowObligationLabel, precheckWindowProgress, visualRecheckTarget,
+  canResumePrecheck, completePrecheckTiming, formatPrecheckDuration, precheckFlowNodes, precheckObservationOffset,
+  auditGapLabel, auditRuleSummary, auditScopeLimitations, precheckProgress, precheckTotalDuration, precheckWindowObligationLabel, precheckWindowProgress,
 } from '../lib/precheckProgress'
-import type { PrecheckCoverageGap } from '../lib/precheckProgress'
-import { hasPermission } from '../lib/session'
 import PrecheckBatch from './PrecheckBatch.vue'
 import V2RouteDialog from './V2RouteDialog.vue'
 
@@ -25,7 +21,7 @@ defineOptions({ inheritAttrs: false })
 const props = defineProps<{ path: string; revision: string; reviewLink?: string }>()
 const latest = shallowRef<Precheck>()
 const loading = ref(false)
-type PrecheckStartMode = 'regular' | 'fresh' | 'visual'
+type PrecheckStartMode = 'regular' | 'fresh'
 const starting = ref<PrecheckStartMode>()
 const reuseNotice = ref('')
 const authorizeTargetImages = ref(false)
@@ -34,7 +30,6 @@ const resumable = computed(() => canResumePrecheck(latest.value))
 const completionTiming = ref('')
 let submission: { id: string; start: number } | undefined
 const cancelling = ref(false)
-const canRecheckVisual = computed(() => hasPermission('admin.grade.filing.audit'))
 const hasActiveJob = computed(() =>
   latest.value?.status === 'queued' || latest.value?.status === 'running')
 const startDisabled = computed(() =>
@@ -48,10 +43,6 @@ let request: AbortController | undefined
 let observationReceivedAt = performance.now()
 const timeSinceObservation = ref(0)
 let elapsedTimer: ReturnType<typeof setInterval> | undefined
-const reviewStates = {
-  pending: '等待审核', reviewing: '独立审核中', retrying: '正在续审',
-  reviewed: '已审核', unreadable: '未读取到可审核内容', failed: 'AI 审核失败',
-}
 const isActive = computed(() => !latest.value?.stale && hasActiveJob.value)
 const initialReview = computed(() => isActive.value ? latest.value?.initialReview : undefined)
 const initialUploadedMaterials = computed(() => initialReview.value?.findings?.filter(finding =>
@@ -64,15 +55,9 @@ const initialReceipts = computed(() => initialReview.value?.coverage.subchecks?.
 const activeMaterialCount = computed(() => latest.value?.materialReviews?.filter(item =>
   item.status === 'reviewing' || item.status === 'retrying').length ?? 0)
 const progress = computed(() => precheckProgress(latest.value))
-const executionComplete = computed(() => progress.value && 'complete' in progress.value && progress.value.complete)
 const flowNodes = computed(() => precheckFlowNodes(latest.value, timeSinceObservation.value))
 const flowElement = ref<HTMLOListElement>()
 const currentFlowStage = computed(() => flowNodes.value.find(node => node.status === 'current')?.stage)
-const fieldProgress = computed(() => precheckFieldProgress(latest.value?.coverage?.subchecks))
-const gapReviews = computed(() => {
-  const job = latest.value
-  return job?.coverage?.gaps?.map((gap, index) => ({ gap, review: precheckGapReview(job, index) })) ?? []
-})
 const windowRows = computed(() => latest.value?.coverage?.windowLedger?.map(window => ({
   ...window,
   progress: precheckWindowProgress(window.obligations),
@@ -87,14 +72,6 @@ const ruleCounts = computed(() => latest.value?.recommendation?.ruleCounts)
 const ruleTotal = computed(() => Object.values(ruleCounts.value ?? {}).reduce((sum, count) => sum + count, 0))
 const ruleTitles = computed(() => new Map(latest.value?.coverage?.ruleExecutions?.map(rule => [rule.ruleId, rule.title])))
 const adviceText = computed(() => precheckAdviceText(latest.value?.recommendation, ruleTitles.value))
-const ruleReceipts = computed(() => {
-  const coverage = latest.value?.coverage
-  return (coverage?.ruleExecutions ?? []).map(rule => ({
-    ...rule,
-    receipts: (coverage?.subchecks ?? []).flatMap((item, index) =>
-      filingReviewRuleId(item.ruleId, item.key) === rule.ruleId ? [{ item, index }] : []),
-  }))
-})
 const adviceTitles = { correct: '建议补正', manual_review: '建议人工复核', pass: '建议通过材料审核' }
 const gapCodeLabels: Record<string, string> = {
   model_incomplete: '模型未完成规则',
@@ -125,33 +102,6 @@ function presentIssue(issue: FilingAuditIssue) {
   const summary = filingFindingSummary(issue, issueGroups.value)
   const raw = issue.source === 'human' ? issue.message : localizeAuditCheckpointText(issue.message)
   return { issue, summary, detail: summary === raw ? '' : raw }
-}
-
-const issueLists = computed(() => {
-  const recommendation = latest.value?.recommendation
-  const pending = recommendation?.pendingIssues ?? []
-  // 覆盖缺口与结构性待核单独分组，避免淹没需要人工判断的正式问题。
-  const isGap = (issue: FilingAuditIssue) => issue.kind === 'coverage' || issue.source === 'coverage'
-  const gaps = pending.filter(isGap)
-  const rest = pending.filter(issue => !isGap(issue))
-  const originals = rest.filter(issueNeedsOriginalInspection)
-  const others = rest.filter(issue => !issueNeedsOriginalInspection(issue))
-  return [
-    { title: '已确认问题', items: recommendation?.confirmedIssues },
-    { title: '待人工核实', items: others },
-    { title: '需查看原件（用章/图像）', items: originals },
-    { title: '审核缺口（未能核验）', items: gaps },
-  ].filter(list => list.items?.length)
-})
-
-/**
- * 用途 判断事项是否必须回看原件：用章规则或仅有图像位置的依据。
- * 参数 issue 为待人工核实的机器问题。
- * 返回值 需要人工查看原件时为真。
- */
-function issueNeedsOriginalInspection(issue: FilingAuditIssue) {
-  if (issue.ruleId === 'seals') return true
-  return issue.evidence?.some(item => item.kind === 'image_location') ?? false
 }
 
 /**
@@ -259,7 +209,7 @@ async function submit(endpoint: string, mode: PrecheckStartMode, body?: object) 
   } catch (error) {
     if (request === current && !isAbort(error)) {
       const message = errorText(error)
-      failure.value = mode === 'visual' ? `图像复核提交失败。${message}` : message
+      failure.value = message
     }
   } finally {
     if (request === current) starting.value = undefined
@@ -300,22 +250,6 @@ function confirmStart() {
     authorizeExternalProcessing: true,
     ...(authorizeTargetImages.value ? { authorizeTargetImages: true } : {}),
   })
-}
-
-/**
- * 用途 仅对当前预审批次发布的一处拓扑缺口提交图像复核。
- * 参数 gap 为用户在本批覆盖结果中选中的待核验记录。
- * 返回值 符合权限和提交条件时返回提交任务，否则为空。
- */
-function recheckVisual(gap: PrecheckCoverageGap) {
-  const job = latest.value
-  if (!canRecheckVisual.value || !job?.coverage?.gaps?.includes(gap)) return
-
-  const target = visualRecheckTarget(job, gap)
-  if (!target) return
-
-  const endpoint = props.path + '/prechecks/' + encodeURIComponent(job.id) + '/visual-recheck'
-  return submit(endpoint, 'visual', target)
 }
 
 /**
@@ -387,6 +321,10 @@ onBeforeUnmount(() => {
       <div class="heading-icon"><FileSearch :size="20" aria-hidden="true" /><h2 id="precheck-title">材料规则预审</h2></div>
       <PrecheckBatch v-if="latest?.id" :key="latest.id" :job-id="latest.id" />
       <div class="precheck-actions">
+        <RouterLink v-if="reviewLink" class="button primary small precheck-review-link"
+          :to="latest?.id ? { path: reviewLink, query: { batch: latest.id } } : reviewLink">
+          进入材料审阅
+        </RouterLink>
         <button class="button neutral small" type="button" :disabled="startDisabled" @click="start()">
           <LoaderCircle v-if="starting === 'regular'" class="spinner" :size="16" aria-hidden="true" />
           {{ resumable ? '继续未完成的审核' : '发起预审' }}
@@ -410,9 +348,7 @@ onBeforeUnmount(() => {
       </p>
       <p v-if="loading && !isActive && !failure" class="hint-row" role="status">正在读取预审状态…</p>
       <p v-else-if="cancelling" class="hint-row" role="status">正在结束本次预审…</p>
-      <p v-else-if="starting" class="hint-row" role="status">
-        {{ starting === 'visual' ? '正在提交此处图像复核…' : '正在提交预审…' }}
-      </p>
+      <p v-else-if="starting" class="hint-row" role="status">正在提交预审…</p>
       <p v-if="reuseNotice" class="hint-row" role="status">{{ reuseNotice }}</p>
       <p v-if="!latest && !failure" class="hint-row">提交后可先查看预审首版，审核完成后本页自动更新。</p>
       <template v-else-if="latest && (!failure || retryingRead)" :key="latest.id">
@@ -567,93 +503,9 @@ onBeforeUnmount(() => {
             <p v-else class="precheck-stage-detail">具体待核范围将随后台审核更新。</p>
           </details>
         </section>
-        <details v-if="!latest.stale && latest.status !== 'cancelled' && latest.materialReviews?.length"
-          :key="latest.id + (isActive ? '-active' : '-finished')" class="material-checklist">
-          <summary>
-            逐份审核记录
-            <span v-if="!progress && latest.materialReviewTotal">
-              · 已处理 {{ latest.materialReviews.filter(item => item.status !== 'pending' && item.status !== 'reviewing' && item.status !== 'retrying').length }} / {{ latest.materialReviewTotal }} 份
-            </span>
-          </summary>
-          <ul class="finding-list" aria-live="polite">
-            <li v-for="review in latest.materialReviews"
-              :key="review.attachmentId + ':' + review.fileName + ':' + (review.scopeId ?? '')">
-              <span>{{ review.fileName }}<template v-if="review.scopeId"> · {{ filingAuditScopeLabels[review.scopeId] }}</template>
-                · {{ review.failureReason || reviewStates[review.status] }}</span>
-              <span v-if="review.failedChecks"> · {{ review.failedChecks }} 项异常</span>
-              <span v-if="review.manualChecks"> · {{ review.manualChecks }} 项待核实</span>
-              <span v-if="review.activeGroup"> · 当前 {{ review.activeGroup }}</span>
-              <span v-if="review.totalRules">
-                · 已返回 {{ review.completedRules ?? 0 }} / {{ review.totalRules }} 条规则结果
-              </span>
-            </li>
-          </ul>
-        </details>
         <template v-if="!latest.stale &&
           (latest.status === 'succeeded' || latest.status === 'failed' && latest.checkSource === 'local_rules')">
           <FilingComprehensiveScope :key="latest.id" :coverage="latest.coverage" />
-          <details v-if="latest.coverage?.gaps?.length" class="material-checklist">
-            <summary>待核验范围 · {{ latest.coverage.gaps.length }} 处</summary>
-            <ul class="finding-list">
-              <li v-for="({ gap, review }, index) in gapReviews" :key="index" class="precheck-gap">
-                <span>{{ [auditGapLabel(gap), gap.fileName, gap.scopeId && filingAuditScopeLabels[gap.scopeId], gap.location && localizeAuditCheckpointText(gap.location),
-                  gap.subcheckKey && auditCheckpointLabel(gap.subcheckKey),
-                  (!gap.subcheckKey || gap.reviewKind === 'technical') && localizeAuditCheckpointText(gap.reason)]
-                  .filter(Boolean).join(' · ') }}</span>
-                <span v-if="gap.attachmentId" class="precheck-gap-actions">
-                  <RouterLink v-if="reviewLink && review" class="text-action"
-                    :to="{ path: reviewLink, query: { focus: review.focus } }">
-                    定位原文 · {{ review.evidence.location }}
-                  </RouterLink>
-                  <a v-else class="text-action" :href="attachmentURL(path, gap.attachmentId)">查看材料</a>
-                  <button v-if="canRecheckVisual && visualRecheckTarget(latest, gap)" class="button neutral small"
-                    type="button" :disabled="startDisabled" :aria-label="'复核此处图像 ' + localizeAuditCheckpointText(gap.location ?? '')"
-                    @click="recheckVisual(gap)">复核此处图像</button>
-                </span>
-                <details v-if="gap.subcheckKey && gap.reviewKind !== 'technical' || review?.message && review.message !== gap.reason"
-                  class="precheck-gap-reason muted">
-                  <summary>核对详情</summary>
-                  <p v-if="gap.subcheckKey && gap.reviewKind !== 'technical'">{{ localizeAuditCheckpointText(gap.reason) }}</p>
-                  <p v-if="review?.message && review.message !== gap.reason">{{ localizeAuditCheckpointText(review.message) }}</p>
-                </details>
-              </li>
-            </ul>
-          </details>
-          <p v-else-if="latest.coverage?.status === 'unknown'" class="hint-row">审核覆盖情况待核实，请查看原件。</p>
-          <details v-if="latest.coverage?.ruleExecutions?.length" class="material-checklist">
-            <summary>逐项审核状态<span v-if="fieldProgress">
-              · 字段已处理 {{ fieldProgress.checked }} / {{ fieldProgress.total }} 项
-              <template v-if="fieldProgress.remaining">
-                · 待核对 {{ fieldProgress.remaining }} 项
-                <template v-if="fieldProgress.evidencePending">（证据不足 {{ fieldProgress.evidencePending }}）</template>
-                <template v-if="fieldProgress.executionPending">（执行缺项 {{ fieldProgress.executionPending }}）</template>
-              </template>
-            </span></summary>
-            <p v-if="fieldProgress" class="precheck-stage-detail">已处理包括通过、发现问题和不适用的字段。待核对的字段不计为通过。</p>
-            <ul class="finding-list precheck-rule-status">
-              <li v-for="rule in ruleReceipts" :key="rule.ruleId">
-                {{ rule.title }} · {{ ruleExecutionLabels[rule.status] }}
-                <ul v-if="rule.receipts.length" class="finding-list">
-                    <li v-for="{ item, index: subcheckIndex } in rule.receipts" :key="subcheckIndex">
-                      <span>{{ auditCheckpointLabel(item.key, item.title) }} · {{ ruleExecutionLabels[item.status] }}</span>
-                      <p v-if="item.message">{{ localizeAuditCheckpointText(item.message) }}</p>
-                      <ul v-if="item.evidence?.length" class="precheck-issue-evidence">
-                        <li v-for="(evidence, evidenceIndex) in item.evidence" :key="evidenceIndex">
-                          <RouterLink v-if="reviewLink && evidence.attachmentId" class="text-action"
-                            :to="{ path: reviewLink, query: { focus: [latest.id, subcheckIndex, evidenceIndex].join(':') } }">
-                            {{ evidenceLabel(evidence) }}
-                          </RouterLink>
-                          <a v-else-if="evidence.attachmentId" class="text-action" :href="attachmentURL(path, evidence.attachmentId)">
-                            {{ evidenceLabel(evidence) }}
-                          </a>
-                          <span v-if="evidence.quote"> {{ evidence.quote }}</span>
-                        </li>
-                      </ul>
-                    </li>
-                </ul>
-              </li>
-            </ul>
-          </details>
           <details v-if="windowRows.length" class="material-checklist">
             <summary>长文执行记录 · {{ windowRows.length }} 个窗口 · 已验证 {{ windowProgress.verified }} /
               {{ windowProgress.planned }} 项
@@ -720,66 +572,11 @@ onBeforeUnmount(() => {
               已确认 {{ latest.recommendation.confirmedIssueCount ?? 0 }} 个问题
               · 待核实 {{ latest.recommendation.pendingIssueCount ?? 0 }} 个事项
             </p>
-            <details v-for="list in issueLists" :key="list.title" class="material-checklist">
-              <summary>{{ list.title }} · {{ list.items?.length }} 项</summary>
-              <ol class="precheck-issue-list">
-                <li v-for="{ issue, summary, detail } in list.items?.map(presentIssue)" :key="issue.issueId">
-                  <strong v-if="ruleTitles.get(filingReviewRuleId(issue.ruleId, issue.checkKey || issue.field) ?? '')">{{ ruleTitles.get(filingReviewRuleId(issue.ruleId, issue.checkKey || issue.field) ?? '') }} · </strong>
-                  <span>{{ summary }}</span>
-                  <template v-if="issue.place"> · {{ localizeAuditCheckpointText(issue.place) }}</template>
-                  <details v-if="issue.evidence?.length || issue.reviewLocations?.length || detail">
-                    <summary>核对详情与原文</summary>
-                    <p v-if="detail">{{ detail }}</p>
-                    <ul v-if="issue.evidence?.length || issue.reviewLocations?.length" class="precheck-issue-evidence">
-                      <li v-for="({ evidence, label, reviewRange }, index) in issueReviewCitations(issue)" :key="index">
-                        <RouterLink v-if="reviewLink && evidence.attachmentId"
-                          class="text-action"
-                          :to="{ path: reviewLink, query: { focus: [latest.id, 'issue', issue.issueId, index].join(':') } }">
-                          {{ label ?? evidenceLabel(evidence) }}
-                        </RouterLink>
-                        <a v-else-if="evidence.attachmentId" class="text-action"
-                          :href="attachmentURL(path, evidence.attachmentId)">
-                          {{ label ?? evidenceLabel(evidence) }}
-                        </a>
-                        <span v-else>{{ [evidence.fileName, evidence.location].filter(Boolean).join(' · ') }}</span>
-                        <span v-if="reviewRange"> · {{ evidence.location || '待核查原件范围' }}</span>
-                        <span v-else-if="evidence.quote"> {{ evidence.quote }}</span>
-                      </li>
-                    </ul>
-                  </details>
-                  <p v-if="issue.status === 'pending' && !issue.evidence?.length && !issue.reviewLocations?.length"
-                    class="muted">本条回执未附可定位原文。</p>
-                </li>
-              </ol>
-            </details>
-            <details v-if="latest.recommendation.action !== 'pass' &&
-              (latest.recommendation.missingMaterials?.length || latest.recommendation.failedChecks?.length ||
-                latest.recommendation.manualChecks?.length || latest.recommendation.incomplete)"
-              class="material-checklist">
-              <summary>查看涉及的规则和必传材料</summary>
-              <ul>
-                <li v-if="latest.recommendation.missingMaterials?.length">
-                  补传 {{ latest.recommendation.missingMaterials.join('、') }}
-                </li>
-                <li v-if="latest.recommendation.failedChecks?.length">
-                  核对标记为不通过的规则 {{ latest.recommendation.failedChecks.join('、') }}
-                </li>
-                <li v-if="latest.recommendation.manualChecks?.length">
-                  人工复核 {{ latest.recommendation.manualChecks.join('、') }}
-                </li>
-                <li v-if="latest.recommendation.incomplete && !executionComplete">部分材料或审核项尚未完成，请先核对逐份审核记录。</li>
-                <li v-else-if="latest.recommendation.incomplete">请核实材料疑点或查阅外部记录，待核事项不计为通过。</li>
-              </ul>
-            </details>
             <small>备案审核结果以监管员复核为准。</small>
           </section>
-          <p v-if="!latest.checks?.length" class="hint-row">请重新发起预审以获取逐项审核结论。</p>
+          <p v-if="!latest.checks?.length" class="hint-row">请重新发起预审以获取审核结论。</p>
         </template>
       </template>
-      <RouterLink v-if="reviewLink" class="button neutral small review-link"
-        :to="latest?.id ? { path: reviewLink, query: { batch: latest.id } } : reviewLink">
-        进入材料审阅
-      </RouterLink>
     </div>
   </section>
   <slot :job="latest" :checks="published?.checks" :coverage="published?.coverage" :loading="loading" :failure="failure" :refresh="() => read()" />
@@ -804,19 +601,19 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.precheck-heading { flex-wrap: wrap; }
-.precheck-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-inline-start: auto; }
+.precheck-heading { flex-wrap: wrap; align-items: center; gap: .75rem 1rem; }
+.precheck-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-inline-start: auto; }
+.precheck-review-link { font-weight: 650; box-shadow: 0 4px 12px color-mix(in srgb, var(--primary, #155f9e) 18%, transparent); }
 .precheck-gap { flex-wrap: wrap; }
-.precheck-gap-reason { flex-basis: 100%; margin: 0; }
-.precheck-gap-actions { display: inline-flex; align-items: center; gap: .65rem; margin-inline-start: auto; }
 .precheck-progress {
   display: grid;
   gap: .7rem;
   margin-block: .8rem;
-  padding: .85rem 1rem;
+  padding: .9rem 1.05rem;
   border: 1px solid var(--line, #d8e3ed);
-  border-radius: 10px;
+  border-radius: 12px;
   background: color-mix(in srgb, var(--primary, #155f9e) 3%, white);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--text, #243445) 5%, transparent);
 }
 .precheck-progress-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
   gap: .35rem .9rem; }
@@ -914,23 +711,34 @@ button.precheck-flow-trigger:is(:hover, [aria-expanded='true']) {
 .precheck-flow-label { white-space: nowrap; }
 .precheck-flow-status { position: absolute; inline-size: 1px; block-size: 1px; clip-path: inset(50%); overflow: hidden; }
 .precheck-total-time {
-  display: flex;
-  gap: .4rem;
-  margin-block: .6rem;
+  display: inline-flex;
+  align-items: center;
+  gap: .45rem;
+  margin-block: .55rem .85rem;
+  padding: .3rem .75rem;
+  border: 1px solid color-mix(in srgb, var(--primary, #155f9e) 16%, var(--line, #d8e3ed));
+  border-radius: 999px;
+  background: var(--surface, white);
   color: var(--text, #243445);
-  font-size: .875rem;
+  font-size: .8125rem;
   font-weight: 650;
 }
+.precheck-total-time dt { color: var(--muted, #526476); font-weight: 600; }
 .precheck-total-time dd { margin: 0; font-variant-numeric: tabular-nums; }
-.precheck-advice { border-block-start: 1px solid var(--line, #d8e3ed); margin-block: .75rem; padding-block: .75rem; }
-.precheck-advice h3 { margin: 0 0 .35rem; font-size: 1rem; }
+.precheck-advice {
+  margin-block: 1rem;
+  padding: 1rem 1.1rem;
+  border: 1px solid var(--line, #d8e3ed);
+  border-radius: 12px;
+  background: var(--surface, white);
+}
+.precheck-advice h3 { margin: 0 0 .45rem; font-size: 1rem; }
 .precheck-advice p, .precheck-advice ul { margin-block: .35rem; }
-.precheck-issue-list { margin: .5rem 0; padding-inline-start: 1.6rem; overflow-wrap: anywhere; }
-.precheck-issue-list > li + li { border-block-start: 1px solid var(--line, #d8e3ed); padding-block-start: .5rem; }
-.precheck-issue-list > li { margin-block-end: .5rem; }
+.precheck-advice > strong { display: block; margin-block: .35rem .25rem; font-size: 1.02rem; }
+.precheck-advice p { line-height: 1.65; }
 .precheck-issue-evidence { padding-inline-start: 1.2rem; color: var(--muted, #526476); font-size: .875rem; }
 .precheck-rule-status li { display: block; overflow-wrap: anywhere; }
 .precheck-rule-status .precheck-issue-evidence .text-action { margin-inline: 0 .5rem; }
 .precheck-advice small { color: var(--muted, #526476); }
-.review-link { margin-block-start: .75rem; }
+
 </style>
