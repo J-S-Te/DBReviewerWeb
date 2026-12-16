@@ -167,6 +167,15 @@ type sessionView struct {
 	Dashboard   *dashboardArea `json:"dashboardArea,omitempty"`
 }
 
+// businessPermissionCodes 返回共享同一套业务操作码的角色（系统管理员/监管员）的能力，
+// 避免两处列表各自漂移。
+// 参数 无。
+// 返回值 新的权限码切片，调用方修改不会影响其他账号。
+func businessPermissionCodes() []string {
+	return []string{"admin.agent.kb.edit", "admin.monitor.rule.config",
+		"admin.grade.case.edit", "admin.grade.filing.audit", "admin.sys.user.edit", registrationPermission}
+}
+
 // view 提供当前角色可用的数据范围、页面、菜单和操作权限。
 // 参数 actor 为已验证的账号信息。
 // 返回值 三端路由守卫与导航可直接使用的会话权限视图。
@@ -181,8 +190,7 @@ func view(actor Principal) sessionView {
 			"/supervisions", "/material-expiries", "/assessment-dues", "/monitor/publications",
 			"/knowledge", "/dashboard", "/audit", "/workday-calendar", "/tag-catalog", "/institution-accounts",
 			"/operator-registrations", "/screen-watermark", "/system/users"}
-		data.Permissions = []string{"admin.agent.kb.edit", "admin.monitor.rule.config",
-			"admin.grade.case.edit", "admin.grade.filing.audit", "admin.sys.user.edit", registrationPermission}
+		data.Permissions = businessPermissionCodes()
 	case Regulator:
 		data.DataScope, data.Home = "AREA", "/filings"
 		data.Menu = []string{"home", "grade", "archive", "monitor", "agent", "system"}
@@ -195,8 +203,7 @@ func view(actor Principal) sessionView {
 		if data.Dashboard = quzhouDashboard(actor.AreaCode); data.Dashboard != nil {
 			data.Menu = append(data.Menu, "screen")
 		}
-		data.Permissions = []string{"admin.agent.kb.edit", "admin.monitor.rule.config",
-			"admin.grade.case.edit", "admin.grade.filing.audit", "admin.sys.user.edit", registrationPermission}
+		data.Permissions = businessPermissionCodes()
 	case OrgAdmin:
 		data = scopedView(data, "institution", "ORG", []string{"workbench", "filings", "implementations",
 			"reports", "hazards", "directory", "publications", "alerts", "feedback"},
