@@ -207,6 +207,7 @@ onScopeDispose(() => { monthRequest?.abort(); historyRequest?.abort(); saveReque
     <header class="v2-page-head">
       <div><h1>工作日历</h1><p>设置休息日或补班。变更生效后，在办审核期限和站内提醒使用该日历。</p></div>
     </header>
+    <p class="muted" role="note">工作日历为全平台共享配置，修改后全部城市的在办期限和提醒都会使用新日历。</p>
     <form class="v2-list-toolbar" @submit.prevent="goMonth">
       <div class="v2-toolbar-row">
         <label class="field"><span>月份</span><input v-model="monthInput" type="month" required></label>
@@ -276,4 +277,3 @@ onScopeDispose(() => { monthRequest?.abort(); historyRequest?.abort(); saveReque
 .calendar-history header { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
 .calendar-history ol { display: grid; gap: 10px; padding-inline-start: 20px; }
 </style>
-

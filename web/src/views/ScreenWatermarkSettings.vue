@@ -71,6 +71,7 @@ onMounted(load)
       </label>
       <p id="screen-watermark-help" class="muted">
         最多 40 字，留空恢复「仅供内部使用」。主平台和独立审核页共用，第二行显示当前登录账号。
+        屏幕水印为全平台共享配置，修改会影响所有城市。
       </p>
       <p v-if="error" class="form-message error-message" role="alert">{{ error }}</p>
       <p v-if="notice" class="muted" role="status">{{ notice }}</p>
