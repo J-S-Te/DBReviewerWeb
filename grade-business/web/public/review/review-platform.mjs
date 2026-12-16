@@ -14,7 +14,10 @@ export const navigation = Object.freeze([
   ['review', '人工复核', 'user'], ['rules', '规则与依据', 'book'], ['history', '操作记录', 'history'], ['permissions', '用户与权限', 'shield'],
 ]);
 const routeNames = new Set(navigation.map(item => item[0]));
-const navigationGroups = [
+const navigationGroups = independent ? [
+  ['main-nav', ['dashboard', 'reports']],
+  ['manage-nav', ['rules', 'permissions']],
+] : [
   ['main-nav', ['dashboard', 'reports', 'upload', 'review']],
   ['ai-nav', ['execution', 'results', 'issues']],
   ['manage-nav', ['rules', 'history', 'permissions']],
@@ -22,6 +25,11 @@ const navigationGroups = [
 const reportAuditPermission = 'admin.grade.report.audit';
 const caseEditPermission = 'admin.grade.case.edit';
 const reviewUploadPath = '/reports/review-upload';
+const uploadStates = Object.freeze({
+  NEW: '未审核', QUEUED: '排队中', PARSING: '解析中', REVIEWING: '审核中', VALIDATING: '结果校验中',
+  COMPLETED: '审核完成', COMPLETED_WITH_GAPS: '完成且有缺口', FAILED: '审核失败',
+  CANCELLED: '已取消', INTERRUPTED: '已中断',
+});
 const roleLabels = { ROLE_SYS_ADMIN: '系统管理员', ROLE_REGULATOR: '监管员' };
 const reportTabs = [['overview', '报告信息'], ['materials', '报告材料'], ['events', '办理记录']];
 const actionNames = { create: '创建报告', edit: '编辑报告', submit: '提交审核', approve: '审核通过', return_for_correction: '退回补正', withdraw: '撤回', initial_approve: '初审通过', final_approve: '终审通过' };
@@ -52,16 +60,17 @@ function validText(value, maximum) {
 }
 // 审核批次标识由后端生成，允许 UUID 或短横线、下划线连接的编码。
 const runID = /^[A-Za-z0-9_-]{1,64}$/;
-// 用途 构造主系统测评报告列表的筛选参数。
-// 参数 keyword、status 和 cursor 为关键词、办理状态和分页位置。
-// 返回值 平台报告查询路径，参数无效时抛出错误。
+// 用途 独立部署只查询本人的上传目录，合并运行沿用平台查询。
+// 参数 keyword 为关键词，status 为对应目录的状态，cursor 为分页游标。
+// 返回值 当前目录的相对查询路径，非法条件抛出错误。
 export function reportQuery({ keyword = '', status = '', cursor = '' } = {}) {
-  const validStatus = status === '' || (status !== 'withdrawn' && Object.hasOwn(statusNames, status));
+  const validStatus = status === '' || Object.hasOwn(independent ? uploadStates : statusNames, status);
   if (!validText(keyword, 120) || !validText(cursor, 2048) ||
-      typeof status !== 'string' || !validStatus) throw new Error('查询条件无效');
+      (independent && cursor && !uuid.test(cursor)) ||
+      typeof status !== 'string' || status === 'withdrawn' || !validStatus) throw new Error('查询条件无效');
   const query = new URLSearchParams({ limit: '20' });
   for (const [key, value] of Object.entries({ q: keyword, status, cursor })) if (value) query.set(key, value);
-  return '/reports?' + query;
+  return (independent ? '/ai-review/uploads?' : '/reports?') + query;
 }
 export function knowledgeQuery({ keyword = '', category = '', cursor = '' } = {}) {
   if (!validText(keyword, 120) || !validText(cursor, 2048) || typeof category !== 'string' || (category && !Object.hasOwn(categories, category))) throw new Error('知识库查询条件无效');
@@ -156,10 +165,17 @@ export function evidenceEntry(reportID) {
   return link('智能对照审阅', casePath(reportID) + '/ai-review', true);
 }
 
+// 用途 解析工作台导航，独立目录不接受旧的正式报告上下文。
+// 参数 hash 为当前地址片段。
+// 返回值 有效页面和报告标识，非法标识抛出错误。
 export function parseRoute(hash = '') {
   const [name = '', query = ''] = hash.replace(/^#/, '').split('?');
   const reportID = new URLSearchParams(query).get('report') || '';
   if (reportID) casePath(reportID);
+  if (independent && (reportID || (routeNames.has(name) &&
+      !navigationGroups.some(([, names]) => names.includes(name))))) {
+    return { name: 'reports', reportID: '' };
+  }
   return { name: routeNames.has(name) ? name : 'dashboard', reportID };
 }
 // pageMetrics 仅汇总当前已返回页面，不能冒充全辖区统计或 AI 结果。
@@ -192,7 +208,10 @@ export async function request(path, signal, { method = 'GET', body } = {}) {
   // 人工判定是工作台唯一的写请求，且只能写到某一批次之下。
   const decisionWrite = detail && parts[1] === 'reports' && parts.length === 7 && parts[3] === 'ai-review' &&
     parts[4] === 'runs' && runID.test(parts[5]) && parts[6] === 'decisions';
-  if (method === 'POST' ? !decisionWrite || !isRecord(body) : (!['/ai-review/context', '/reports', '/knowledge'].includes(resource) && !reportRead && !knowledgeRead)) throw new Error('请求地址无效');
+  const directory = independent ? '/ai-review/uploads' : '/reports';
+  const readAllowed = ['/ai-review/context', directory, '/knowledge'].includes(resource) || reportRead || knowledgeRead;
+  if (!['GET', 'POST'].includes(method)) throw new Error('请求地址无效');
+  if (method === 'POST' ? !decisionWrite || !isRecord(body) : !readAllowed) throw new Error('请求地址无效');
   const headers = method === 'POST' ? { Accept: 'application/json', 'Content-Type': 'application/json' } : { Accept: 'application/json' };
   const base = method === 'GET' && !parts.includes('ai-review') ? readBase : '/api/v1';
   const response = await fetch(base + path, { credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal, headers,
@@ -229,8 +248,45 @@ const panel = (title, content, extra = '') => `<section class="panel"><div class
 const note = text => `<div class="notice">${icon('shield')}<p>${escapeHTML(text)}</p></div>`;
 const value = text => escapeHTML(text === undefined || text === null || text === '' ? '未提供' : text);
 
+// 用途 检查独立上传目录响应，拒绝把正式报告摘要当作审核原件。
+// 参数 result 为当前账号的分页响应。
+// 返回值 通过校验的分页对象，非法条目或游标抛出错误。
+export function readUploadPage(result) {
+  const page = readPage(result);
+  const items = readAttachments(page);
+  if ((page.nextCursor && !uuid.test(page.nextCursor)) || items.some(item =>
+    item.kind !== 'report_file' || !/\.pdf$/i.test(item.fileName) ||
+    !Number.isFinite(Date.parse(item.uploadedAt)) ||
+    (item.latestRunStatus !== undefined && !Object.hasOwn(uploadStates, item.latestRunStatus)))) {
+    throw new Error('独立报告记录格式无效');
+  }
+  return page;
+}
+
+// 用途 展示本人上传的原件和最近审核状态，使用独立审阅入口。
+// 参数 items 为已通过上传目录校验的记录。
+// 返回值 安全转义的报告表格。
+export function uploadTable(items) {
+  const rows = items.map(item => {
+    const status = item.latestRunStatus || 'NEW';
+    const tone = { COMPLETED: 'green', COMPLETED_WITH_GAPS: 'orange', FAILED: 'orange' }[status];
+    const path = reviewUploadPath + '/' + encodeURIComponent(item.id) + '/ai-review';
+    return `<tr><td><strong>${value(item.fileName)}</strong><small>${formatSize(item.size)}</small></td>
+      <td>${formatDate(item.uploadedAt)}</td><td>${badge(uploadStates[status], tone)}</td>
+      <td>${link('打开审阅', path)} ${link('原件', '/api/v1/ai-review/uploads/' + item.id + '/pdf')}</td></tr>`;
+  });
+  return `<div class="table-scroll"><table class="m8-report-table">
+    <thead><tr><th>报告文件</th><th>上传时间</th><th>最近审核状态</th><th>操作</th></tr></thead>
+    <tbody>${rows.join('')}</tbody></table></div>`;
+}
+
 if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-review') {
   const el = id => document.getElementById(id);
+  if (independent) {
+    el('main-nav-label').textContent = '报告审核';
+    el('ai-nav').closest('section').hidden = true;
+    el('manage-nav-label').textContent = '依据与权限';
+  }
   const compactNavigation = window.matchMedia('(max-width:680px)');
   const shell = document.querySelector('.m8-shell');
   const railKey = 'review.navigation=rail';
@@ -317,6 +373,42 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
       </a></li>`;
     }).join('')}</ul>`;
   }
+  // 用途 独立模式仅按当前查询页统计上传与审核进度。
+  // 参数 无，读取已加载的独立目录。
+  // 返回值 本页统计卡片，加载或出错时不显示虚假计数。
+  function uploadMetrics() {
+    const cards = [
+      ['报告数', null, 'file'],
+      ['未审核', ['NEW'], 'history'],
+      ['进行中', ['QUEUED', 'PARSING', 'REVIEWING', 'VALIDATING'], 'scan'],
+      ['已完成', ['COMPLETED', 'COMPLETED_WITH_GAPS'], 'chart'],
+    ];
+    return '<div class="stats-grid">' + cards.map(([title, statuses, symbol]) => {
+      const count = state.reports?.filter(item => !statuses || statuses.includes(item.latestRunStatus || 'NEW')).length;
+      return metric(title, count ?? '—', '当前页', symbol);
+    }).join('') + '</div>';
+  }
+
+  // 用途 在独立工作台首页与报告管理中提供同一份上传目录。
+  // 参数 无，使用当前会话、目录状态及已校验的上传摘要。
+  // 返回值 包含上传入口、筛选和翻页操作的目录页面。
+  function uploadDirectory() {
+    const home = state.route.name === 'dashboard';
+    const filtered = state.filters.keyword || state.filters.status || state.cursor;
+    const hint = canUploadReport(state.actor) ? '上传 PDF 后可在这里发起审核。' : '当前账号没有上传权限。';
+    let content = errorBox('reports');
+    if (!content && !state.reports) content = empty('正在读取报告', '正在加载本人上传的 PDF…');
+    if (!content && !state.reports.length) {
+      content = filtered ? empty('暂无符合条件的报告', '请调整文件名或审核状态。') : empty('暂无上传报告', hint);
+    }
+    return heading(home ? '报告审核工作台' : '报告管理',
+      '仅显示当前账号独立上传的 PDF。打开审阅可查看原件、执行审核和复核问题。', uploadEntry()) +
+      (home ? uploadMetrics() : '') +
+      `<section class="panel section-gap" aria-labelledby="report-list-title">
+        <div class="panel-heading"><h2 id="report-list-title">报告目录</h2></div>
+        ${reportFilters()}${content || uploadTable(state.reports)}${pager()}</section>`;
+  }
+
   function dashboard() {
     const stats = state.reports ? pageMetrics(state.reports) : null;
     const cards = [ ['当前页报告', stats?.total, '当前查询返回条数', 'file'], ['待初审', stats?.initial, '当前页 · 平台办理', 'scan'], ['待终审', stats?.final, '当前页 · 平台办理', 'user'], ['已通过', stats?.approved, '当前页 · 平台办理', 'shield'] ];
@@ -420,16 +512,16 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
         ${reportDetail()}
       </div>`;
   }
-  // 用途 绘制报告目录已有的关键词和办理状态筛选。
+  // 用途 根据目录来源展示文件名与审核状态，或平台关键词与办理状态。
   // 参数 无，输入值取自当前页面筛选状态。
   // 返回值 按当前账号能访问的报告状态生成筛选表单 HTML。
   function reportFilters() {
-    const statuses = Object.entries(statusNames)
+    const statuses = independent ? Object.entries(uploadStates) : Object.entries(statusNames)
       .filter(([status]) => status !== 'withdrawn' && (status !== 'draft' || state.actor?.dataScope === 'ALL'));
     const options = statuses.map(([key, title]) => `<option value="${key}" ${key === state.filters.status ? 'selected' : ''}>${title}</option>`).join('');
     return `<form id="platform-filter" class="m8-report-filter">
-      <input id="report-keyword" name="keyword" type="search" maxlength="120" placeholder="系统、编号或机构" aria-label="报告关键词" value="${escapeHTML(state.filters.keyword)}">
-      <select id="report-status" name="status" aria-label="办理状态"><option value="">全部状态</option>${options}</select>
+      <input id="report-keyword" name="keyword" type="search" maxlength="120" placeholder="${independent ? '报告文件名' : '系统、编号或机构'}" aria-label="报告关键词" value="${escapeHTML(state.filters.keyword)}">
+      <select id="report-status" name="status" aria-label="${independent ? '审核状态' : '办理状态'}"><option value="">全部状态</option>${options}</select>
       <button type="submit" class="button primary">查询</button><button type="button" class="button" data-reset-filter>重置</button>
     </form>`;
   }
@@ -558,7 +650,7 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
       `<section class="panel"><div class="panel-heading"><h2>平台知识库</h2><span class="muted">${items ? '本页 ' + items.length + ' 条' : '正在读取'}</span></div><form id="knowledge-filter" class="toolbar m8-filter"><label>关键词<input id="knowledge-keyword" name="keyword" type="search" maxlength="120" value="${escapeHTML(state.kbFilters.keyword)}" placeholder="标题或正文关键词"></label><label>分类<select id="knowledge-category" name="category"><option value="">全部分类</option>${Object.entries(categories).map(([key, title]) => `<option value="${key}" ${state.kbFilters.category === key ? 'selected' : ''}>${title}</option>`).join('')}</select></label><button class="button primary" type="submit">检索</button><button type="button" class="button" data-reset-knowledge>重置</button></form>${errorBox('knowledge') || (items === null ? empty('正在读取知识条目', '按平台现有权限检索知识库…', '', 'book') : items.length ? `<div class="table-scroll"><table><thead><tr><th>条目标题</th><th>分类</th><th>来源</th><th>更新时间</th><th>操作</th></tr></thead><tbody>${items.map(item => `<tr><td><strong>${value(item.title)}</strong><small>${(item.tags || []).map(escapeHTML).join(' · ')}</small></td><td>${value(categories[item.category] || item.category)}</td><td>${value(item.source)}</td><td>${formatDate(item.updatedAt)}</td><td><button type="button" class="text-button" data-knowledge="${escapeHTML(item.id)}">查看正文</button></td></tr>`).join('')}</tbody></table></div>` : empty('暂无符合条件的知识条目', '可调整关键词与分类后重试。', '', 'book'))}${pager(true)}</section>` +
       (state.entryID ? `<div class="section-gap">${panel(entry ? entry.title : '知识条目', errorBox('entry') || (entry ? `<dl class="m8-metadata"><div><dt>来源</dt><dd>${value(entry.source)}</dd></div><div><dt>版本</dt><dd>${value(entry.version)}</dd></div></dl><pre class="m8-plain-text">${escapeHTML(entry.body)}</pre>${platformLink('在原平台查看', knowledgePath(entry.id))}` : empty('正在读取条目正文', '核对条目身份与当前访问权限…', '', 'book')), '<button class="text-button" type="button" data-close-entry>收起</button>')}</div>` : '');
   }
-  // 用途 展示当前身份及本工作台相关权限。
+  // 用途 区分本人上传和平台辖区范围，展示当前会话授予的审核权限。
   // 参数 无，使用已验证的平台会话。
   // 返回值 权限页 HTML。
   function permissions() {
@@ -566,11 +658,14 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
     const permissions = independent
       ? actor.permissions.filter(code => [reportAuditPermission, caseEditPermission, 'admin.ai-review.view'].includes(code))
       : actor.permissions;
-    const area = actor.dataScope === 'AREA' ? '监管辖区 ' + actor.areaCode + ' · 已提交报告' : '全域报告与草稿';
+    const area = independent ? '仅本人独立上传的 PDF'
+      : actor.dataScope === 'AREA' ? '监管辖区 ' + actor.areaCode + ' · 已提交报告' : '全域报告与草稿';
     return heading('用户与权限', '查看当前账号的审核权限和报告范围。') +
-      `<div class="two-column">${panel('当前登录身份', `<dl class="m8-definition"><div><dt>用户</dt><dd>${value(actor.name)}</dd></div><div><dt>平台角色</dt><dd>${value(roleLabels[actor.roleCode] || '平台账号')}</dd></div><div><dt>数据范围</dt><dd>${escapeHTML(area)}</dd></div><div><dt>登录来源</dt><dd>监管平台原会话</dd></div></dl>${platformLink('返回原平台', actor.home === '/filings' ? '/filings' : '/')}`)}${panel('访问边界', `<ul class="m8-boundaries"><li>报告、材料与办理记录由服务端按现有范围校验。</li><li>当前报告可见范围：${escapeHTML(area)}。</li><li>首次改密、会话过期及账号停用沿用原平台规则。</li></ul>`)}</div><div class="section-gap">${panel('会话已授予的功能标识', permissions.length ? `<div class="m8-permission-tags">${permissions.map(item => `<code>${escapeHTML(item)}</code>`).join('')}</div><p class="muted section-gap">功能标识用于解释当前平台会话，实际操作仍由服务端及具体报告状态决定。</p>` : empty('未返回功能标识', '请刷新重新验证当前平台会话。', '', 'shield'))}</div>`;
+      `<div class="two-column">${panel('当前登录身份', `<dl class="m8-definition"><div><dt>用户</dt><dd>${value(actor.name)}</dd></div><div><dt>平台角色</dt><dd>${value(roleLabels[actor.roleCode] || '平台账号')}</dd></div><div><dt>数据范围</dt><dd>${escapeHTML(area)}</dd></div><div><dt>登录来源</dt><dd>监管平台原会话</dd></div></dl>${platformLink('返回原平台', actor.home === '/filings' ? '/filings' : '/')}`)}${panel('访问边界', `<ul class="m8-boundaries"><li>${independent ? '原件和审核记录按上传账号隔离。' : '报告、材料与办理记录由服务端按现有范围校验。'}</li><li>当前报告可见范围：${escapeHTML(area)}。</li><li>首次改密、会话过期及账号停用沿用原平台规则。</li></ul>`)}</div><div class="section-gap">${panel('会话已授予的功能标识', permissions.length ? `<div class="m8-permission-tags">${permissions.map(item => `<code>${escapeHTML(item)}</code>`).join('')}</div><p class="muted section-gap">功能标识用于解释当前平台会话，实际操作仍由服务端及具体报告状态决定。</p>` : empty('未返回功能标识', '请刷新重新验证当前平台会话。', '', 'shield'))}</div>`;
   }
-  const screens = { dashboard, reports, upload, execution, results, issues, review, rules, history, permissions };
+  const screens = independent
+    ? { dashboard: uploadDirectory, reports: uploadDirectory, rules, permissions }
+    : { dashboard, reports, upload, execution, results, issues, review, rules, history, permissions };
   // 用途 重新渲染当前页，并在更新 DOM 后恢复目录滚动和可用控件的焦点。
   // 参数 无，当前路由和读取状态来自页面状态。
   // 返回值 无。
@@ -659,7 +754,7 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
     if (error.status === 401) location.replace('/login' + returnTo);
     else if (error.code === 'password_change_required') location.replace('/account/password' + returnTo);
   }
-  // 用途 校验会话后读取当前页面所需的既有业务数据。
+  // 用途 校验会话后按部署方式读取独立上传或正式报告，知识库按需加载。
   // 参数 reset 指示新报告查询需回到第一页。
   // 返回值 所有本轮页面读取完成或取消的 Promise。
   async function refresh(reset = false) {
@@ -688,7 +783,8 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
       const home = actor.home === '/filings' ? '/filings' : '/';
       el('session-name').textContent = actor.name || '平台用户';
       el('session-avatar').textContent = [...(actor.name || '审')][0];
-      el('workspace-scope').textContent = actor.dataScope === 'AREA' ? '辖区 ' + (actor.areaCode || '未指定') : '平台授权全域';
+      el('workspace-scope').textContent = independent ? '本人上传'
+        : actor.dataScope === 'AREA' ? '辖区 ' + (actor.areaCode || '未指定') : '平台授权全域';
       el('platform-home').href = home;
       el('return-platform').href = independent ? '#permissions' : home;
       if (independent) el('return-platform').setAttribute('aria-label', '查看审核权限');
@@ -709,8 +805,16 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
         }
         if (own === generation) render();
       };
-      const tasks = [read('reports', reportQuery({ ...state.filters, cursor: state.cursor }), result => { const page = readPage(result); state.reports = page.items.map(item => readReport(item)); state.next = page.nextCursor || ''; })];
-      if (selectedID()) {
+      const tasks = [];
+      if (!independent || state.route.name === 'dashboard' || state.route.name === 'reports') {
+        const path = reportQuery({ ...state.filters, cursor: state.cursor });
+        tasks.push(read('reports', path, result => {
+          const page = independent ? readUploadPage(result) : readPage(result);
+          state.reports = independent ? page.items : page.items.map(item => readReport(item));
+          state.next = page.nextCursor || '';
+        }));
+      }
+      if (!independent && selectedID()) {
         const id = selectedID();
         tasks.push(read('report', casePath(id), result => { state.report = readReport(result, id); }));
         tasks.push(read('files', casePath(id) + '/attachments', result => { state.files = readAttachments(result); }));
@@ -742,7 +846,7 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
     if (inside && compactNavigation.matches) el('menu-toggle').focus();
   }
   compactNavigation.addEventListener('change', closeNavigation);
-  // 用途 根据已有 hash 导航，并为报告目录和详情保留交接位置。
+  // 用途 按片段导航，独立部署时从地址栏清除旧的正式报告标识。
   // 参数 无，读取浏览器 hash 和当前可见视图。
   // 返回值 无。
   function navigate() {
@@ -750,6 +854,9 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
     const previous = state.route;
     try { state.route = parseRoute(location.hash); }
     catch (error) { state.route = { name: 'reports', reportID: '' }; fatal(error); return; }
+    if (independent && state.route.name === 'reports' && location.hash !== '#reports') {
+      window.history.replaceState(null, '', '#reports');
+    }
     if (state.route.reportID && ['issues', 'execution'].includes(state.route.name)) {
       location.replace(casePath(state.route.reportID) + '/ai-review');
       return;

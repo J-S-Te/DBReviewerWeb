@@ -20,7 +20,7 @@ import (
 	"grade-business/migrations"
 )
 
-// TestIndependentReportReviewRoutes 用途：核对独立服务的真实会话、只读边界及静态资源。
+// TestIndependentReportReviewRoutes 用途：核对独立目录与平台隔离、真实会话及静态资源。
 // 参数：t 为测试环境，PostgreSQL 必须来自明确指定的隔离实例。
 // 返回值：无；平台写接口或未授权报告可经审核服务访问时失败。
 func TestIndependentReportReviewRoutes(t *testing.T) {
@@ -65,7 +65,9 @@ func TestIndependentReportReviewRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	platformHandler := access.New(db).Protect(http.NewServeMux())
+	platformMux := http.NewServeMux()
+	records.Register(platformMux)
+	platformHandler := access.New(db).Protect(platformMux)
 	platform := accessRequest(t, platformHandler)
 	platformHTTP := httptest.NewServer(platformHandler)
 	defer platformHTTP.Close()
@@ -79,9 +81,11 @@ func TestIndependentReportReviewRoutes(t *testing.T) {
 	hit := accessRequest(t, review)
 	hit(nil, "GET", "/review/", nil, 303)
 	hit(nil, "GET", "/api/v1/ai-review/context", nil, 401)
-	hit(nil, "GET", reviewReadPath+"/reports", nil, 401)
+	hit(nil, "GET", "/api/v1/ai-review/uploads", nil, 401)
+	hit(nil, "GET", reviewReadPath+"/reports", nil, 404)
 	hit(cookie, "GET", "/api/v1/ai-review/context", nil, 200)
-	directory := hit(cookie, "GET", reviewReadPath+"/reports", nil, 200).Body.String()
+	hit(cookie, "GET", reviewReadPath+"/reports?limit=20", nil, 404)
+	directory := platform(cookie, "GET", "/api/v1/reports", nil, 200).Body.String()
 	hit(cookie, "GET", reviewReadPath+"/knowledge", nil, 200)
 	watermark := reviewReadPath + "/screen-watermark"
 	hit(nil, "GET", watermark, nil, 401)
@@ -142,12 +146,36 @@ func TestIndependentReportReviewRoutes(t *testing.T) {
 	if response.Code != http.StatusCreated || json.Unmarshal(response.Body.Bytes(), &attachment) != nil {
 		t.Fatalf("独立审核的合成上传失败：HTTP %d", response.Code)
 	}
-	if got := hit(cookie, "GET", reviewReadPath+"/reports", nil, 200).Body.String(); got != directory {
+	if got := platform(cookie, "GET", "/api/v1/reports", nil, 200).Body.String(); got != directory {
 		t.Fatal("独立上传不应改变正式报告目录")
 	}
 	history := hit(cookie, "GET", "/api/v1/ai-review/uploads", nil, 200)
 	if !strings.Contains(history.Body.String(), attachment.ID) {
 		t.Fatal("独立上传未进入当前账号的记录")
+	}
+	const uploads = "/api/v1/ai-review/uploads"
+	for _, query := range []string{"?owner=other", "?limit=0", "?q=a&q=b", "?cursor=bad", "?status=approved"} {
+		hit(cookie, "GET", uploads+query, nil, 400)
+	}
+	filtered := hit(cookie, "GET", uploads+"?q=SYNTHETIC&status=NEW&limit=20", nil, 200)
+	if !strings.Contains(filtered.Body.String(), attachment.ID) {
+		t.Fatal("按文件名与未审核状态筛选遗漏当前上传")
+	}
+	// 同一上传时间必须按标识稳定翻页，不能漏掉第 50 份以前的记录。
+	_, err = db.Exec(t.Context(), `INSERT INTO report_ai_review_uploads
+		(id, owner_id, request_id, file_name, source_sha256, source_bytes, uploaded_at)
+		SELECT gen_random_uuid(), owner_id, gen_random_uuid(), '目录测试.pdf',
+		       source_sha256, source_bytes, uploaded_at
+		FROM report_ai_review_uploads CROSS JOIN generate_series(1, 51) WHERE id=$1`, attachment.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkUploadPages(t, func(query string) []byte {
+		return hit(cookie, "GET", uploads+query, nil, 200).Body.Bytes()
+	})
+	// 独立测试模式内暂时隐藏正式报告表，核验整个上传审核流程不再查询该表。
+	if _, err = db.Exec(t.Context(), "ALTER TABLE business_cases RENAME TO unavailable_cases"); err != nil {
+		t.Fatal(err)
 	}
 	input := aireview.StartInput{
 		AttachmentID: attachment.ID, ExpectedProfile: engine.Profile(), ExpectedRevision: 0,
@@ -182,6 +210,42 @@ func TestIndependentReportReviewRoutes(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+	completed := hit(cookie, "GET", uploads+"?status=COMPLETED_WITH_GAPS", nil, 200)
+	if !strings.Contains(completed.Body.String(), attachment.ID) {
+		t.Fatal("审核完成后未按最近批次更新目录")
+	}
+	if strings.Contains(hit(cookie, "GET", uploads+"?status=NEW", nil, 200).Body.String(), attachment.ID) {
+		t.Fatal("已审核的报告仍标记为未审核")
+	}
 	platform(cookie, "POST", "/api/v1/auth/logout", nil, http.StatusNoContent)
 	hit(cookie, "GET", "/api/v1/ai-review/context", nil, 401)
+}
+
+// checkUploadPages 用途：核验同一时刻上传的 51 条记录按游标分页且不重复。
+// 参数：t 为测试上下文，fetch 使用当前登录会话按查询串获取上传目录。
+// 返回值：无，目录有遗漏、重复或游标不正确时测试失败。
+func checkUploadPages(t *testing.T, fetch func(string) []byte) {
+	t.Helper()
+	seen := make(map[string]bool)
+	cursor := ""
+	for _, size := range []int{20, 20, 11} {
+		var page struct {
+			Items []cases.Attachment `json:"items"`
+			Next  string             `json:"nextCursor"`
+		}
+		raw := fetch("?limit=20&q=目录测试" + cursor)
+		if err := json.Unmarshal(raw, &page); err != nil || len(page.Items) != size {
+			t.Fatalf("上传目录分页错误，期望 %d 条，实际 %d 条，错误 %v", size, len(page.Items), err)
+		}
+		for _, item := range page.Items {
+			if seen[item.ID] || item.FileName != "目录测试.pdf" {
+				t.Fatal("目录混入其他文件或重复记录")
+			}
+			seen[item.ID] = true
+		}
+		if size == 20 && page.Next != page.Items[size-1].ID || size < 20 && page.Next != "" {
+			t.Fatal("上传目录下一页游标错误")
+		}
+		cursor = "&cursor=" + page.Next
+	}
 }

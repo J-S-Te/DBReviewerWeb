@@ -18,9 +18,9 @@
 
 [审核入口](../web/src/report-review/main.ts)复用 Web 的 Vue 页面、基础样式、会话、权限校验和屏幕水印。已登录用户的工作台、上传记录、原件预览与审核任务只访问审核进程。统一登录、首次改密和主动返回平台需要平台在线。正式报告审批和材料维护仍从平台进入。
 
-- 独立上传沿用系统管理员权限，PDF 和上传记录按本人隔离，使用原有审核工件目录。监管员继续在原有辖区内审阅正式报告。
-- 资料读取和附件下载使用 `/api/v1/ai-review/read/`。[迁移 138](../migrations/138_report_review_watermark_read.sql)在 public 模式下为已获审核任务插入权的测试服角色补充 `screen_watermark_settings` 的 `text`、`version` 两列读取权限。首次交接仍需核对[授权清单](../deploy/report-review-test-grants.sql)。审核服务只开放 `GET /api/v1/ai-review/read/screen-watermark` 及对应 HEAD，文案设置仍留在主平台。
-- 可运行 `pnpm --dir web test tests/reportReviewIndependent.test.mjs` 校验构建产物及接口分流。切换验收时从“上传与记录”打开本人 PDF，确认“返回上传与记录”保留原件，正式目录不新增记录。
+- 独立报告目录只读取当前账号的上传记录与最近审核状态。系统管理员仍可上传 PDF，监管员仍从 Web 测评管理按辖区进入正式报告审阅。工作台不列出正式报告，也不请求办理记录。
+- 审核进程不再提供 `GET /api/v1/ai-review/read/reports` 目录。Web 中正式报告的单份资料读取和附件下载仍使用 `/api/v1/ai-review/read/`。[迁移 138](../migrations/138_report_review_watermark_read.sql)在 public 模式下为已获审核任务插入权的测试服角色补充 `screen_watermark_settings` 的 `text`、`version` 两列读取权限。首次交接仍需核对[授权清单](../deploy/report-review-test-grants.sql)。审核服务只开放 `GET /api/v1/ai-review/read/screen-watermark` 及对应 HEAD，文案设置仍留在主平台。
+- 可运行 `pnpm --dir web test tests/reportReviewIndependent.test.mjs` 校验构建产物及接口分流。切换验收时从“上传与记录”打开本人 PDF，确认“返回报告审核”可看到本人原件，正式目录不新增记录。
 
 ## 独立流水线
 

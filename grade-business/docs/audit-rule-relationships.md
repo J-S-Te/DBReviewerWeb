@@ -170,6 +170,8 @@ entity -> date   问题归类
 
 ## 5. 代码依据
 
+以下审核规则路径相对于 [DBFilingReviewer](https://github.com/J-S-Te/DBFilingReviewer/tree/main/internal/filingaudit) 仓库根目录。Web 仅消费审核回执。
+
 - 12 条规则口径：`internal/filingaudit/rules.go`
 - 规则分组：`internal/filingaudit/deepseek_groups.go`
 - 表五/表六适用性：`internal/filingaudit/filing_form_prompt.go`、`internal/filingaudit/filing_table_coverage.go`
@@ -177,6 +179,7 @@ entity -> date   问题归类
 - 检查点与调度：`internal/filingaudit/deepseek_pending_checks.go`
 - 终审合并：`internal/filingaudit/deepseek_batch.go`
 - 归属归一与表五/表六适用性过滤：`internal/filingaudit/issue_attribution.go`
-- 归属越界的自动校验：`internal/precheck/verify.go`（`issue_rule_scope_mismatch`）
+
+平台在 [verify.go](../internal/precheck/verify.go) 校验回执的问题归属，越界时记录 `issue_rule_scope_mismatch`。
 
 本文是概念关系说明；真正的执行顺序、窗口切分和模型调度以代码和当前配置为准。

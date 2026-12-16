@@ -89,7 +89,7 @@ func serveReportReview(ctx context.Context, cfg settings) error {
 	return listen(ctx, cfg, handler)
 }
 
-// reportReviewRoutes 用途：只暴露审核页面、队列和经同一权限校验的资料读取。
+// reportReviewRoutes 用途：提供独立审核目录，正式报告只允许按标识读取。
 // 参数：cfg 为会话配置，pool 为共享库，records 和 service 为材料与审核服务，assets 为独立静态包。
 // 返回值：受保护的 HTTP 处理器，缺少构建产物时返回错误。
 func reportReviewRoutes(cfg settings, pool *pgxpool.Pool, records *cases.Service,
@@ -134,7 +134,7 @@ func reportReviewRoutes(cfg settings, pool *pgxpool.Pool, records *cases.Service
 				http.Error(w, "只读资料接口", http.StatusMethodNotAllowed)
 				return
 			}
-			if suffix != "reports" && !strings.HasPrefix(suffix, "reports/") &&
+			if !strings.HasPrefix(suffix, "reports/") &&
 				suffix != "knowledge" && !strings.HasPrefix(suffix, "knowledge/") &&
 				suffix != "screen-watermark" {
 				http.NotFound(w, r)
