@@ -90,6 +90,16 @@ func TestRoleAccessOnIsolatedDB(t *testing.T) {
 	area := accessLogin(t, hit, "access-area", regulator.AreaCode)
 	org := accessLogin(t, hit, institution.Username)
 	unit := accessLogin(t, hit, "access-unit")
+	for _, actor := range []*http.Cookie{sys, area} {
+		if session := hit(actor, "GET", "/api/v1/auth/session", nil, 200).Body.String(); !strings.Contains(session, `"/audit"`) {
+			t.Fatalf("系统管理员与监管员会话应包含审计日志页: %s", session)
+		}
+	}
+	for _, actor := range []*http.Cookie{org, unit} {
+		if session := hit(actor, "GET", "/api/v1/auth/session", nil, 200).Body.String(); strings.Contains(session, `"/audit"`) {
+			t.Fatalf("机构端与运营者端不应包含审计日志页: %s", session)
+		}
+	}
 	snapshot := hit(area, "GET", "/api/v1/filings", nil, 200).Body.String()
 	if !strings.Contains(snapshot, own) || strings.Contains(snapshot, other) {
 		t.Fatalf("辖区备案列表超出范围: %s", snapshot)
@@ -146,10 +156,15 @@ func TestRoleAccessOnIsolatedDB(t *testing.T) {
 	assertInstitutionDraftScope(t, db, hit, org, unit)
 	hit(unit, "GET", "/api/v1/operator/filings?organization=其他单位", nil, 403)
 	hit(unit, "GET", "/api/v1/dashboard/statistics", nil, 403)
+	// 审计日志只对系统管理员和监管员开放；机构和运营者端不得进入列表或导出。
+	hit(nil, "GET", "/api/v1/audit", nil, 401)
 	for _, actor := range []*http.Cookie{org, unit} {
+		hit(actor, "GET", "/api/v1/audit", nil, 403)
 		hit(actor, "GET", "/api/v1/audit/export", nil, 403)
 	}
+	hit(area, "GET", "/api/v1/audit", nil, 200)
 	hit(area, "GET", "/api/v1/audit/export", nil, 200)
+	hit(sys, "GET", "/api/v1/audit", nil, 200)
 	hit(nil, "GET", "/api/v1/audit/export", nil, 401)
 	export := hit(sys, "GET", "/api/v1/audit/export", nil, 200)
 	if !strings.HasPrefix(export.Header().Get("Content-Type"), "text/csv") {
