@@ -481,7 +481,10 @@ func (s *Service) runOneWithClaimSignal(serviceCtx context.Context, filing strin
 	}
 	materials, rules, durations := claimed.materials, claimed.rules, claimed.durations
 	run.findings = evaluateWithPolicy(materials, rules)
-	ctx, cancel := context.WithCancel(serviceCtx)
+	// 2026-12-16 起 access.Districts 对无身份上下文默认拒绝；预审 worker 无浏览器会话，
+	// 但已由队列和案件绑定领取（run.filing/revision 已冻结）。此边界显式携带内部任务身份，
+	// 仅覆盖本次后台读取，不能从入站 HTTP 请求路径进入。
+	ctx, cancel := context.WithCancel(access.InternalTaskContext(serviceCtx))
 	signal := &cancellationSignal{cancel: cancel}
 	s.cancellations.Store(run.job, signal)
 	done := make(chan struct{})
