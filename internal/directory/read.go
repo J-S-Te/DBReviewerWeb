@@ -62,7 +62,14 @@ const partySource = `
 	FROM directory_parties p
 	WHERE p.kind=$1 AND ($3='' OR p.id::text=$3) AND $4=''
 	AND ($2='' OR CASE p.kind WHEN 'institution' THEN p.scope_name=$2 ELSE ` + scopedUnit + ` END)
-	AND ($11::text[] IS NULL OR p.district=ANY($11::text[]))
+	AND ($11::text[] IS NULL OR p.district=ANY($11::text[])
+	  OR (p.kind='institution' AND (EXISTS (
+	      SELECT 1 FROM directory_unit_memberships m JOIN directory_parties u ON u.id=m.unit_id
+	      WHERE m.institution_id=p.id AND btrim(u.district)=ANY($11::text[]))
+	    OR EXISTS (
+	      SELECT 1 FROM business_cases f JOIN directory_parties u ON u.id=f.directory_unit_id
+	      WHERE f.directory_institution_id=p.id AND f.kind='filing' AND f.discarded_at IS NULL
+	        AND u.kind='unit' AND btrim(u.district)=ANY($11::text[])))))
 	UNION ALL
 	SELECT '',legacy.name,legacy.name,'','','','','','','','','active',true,false,0,
 	       CASE WHEN $9::bool THEN 0 ELSE legacy.system_count END,0,'','','',NULL::timestamptz,'',''

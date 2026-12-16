@@ -90,7 +90,7 @@ func allowed(actor Principal, pattern string) bool {
 		pattern = reportAuditPattern
 	}
 	if pattern == institutionAccountPattern {
-		return role == SystemAdmin
+		return role == SystemAdmin || role == Regulator
 	}
 	if pattern == "GET "+adminUsersPattern || pattern == "POST "+adminUsersPattern ||
 		pattern == "PATCH "+adminUsersPattern+"/{id}" || pattern == "GET "+adminUserOptionsPattern {
@@ -211,7 +211,7 @@ func view(actor Principal) sessionView {
 			"/archives/directory", "/archives/systems", "/alerts", "/supervisions",
 			"/material-expiries", "/assessment-dues", "/monitor/publications", "/knowledge",
 			"/dashboard", "/audit", "/workday-calendar", "/tag-catalog",
-			"/operator-registrations", "/screen-watermark"}
+			"/operator-registrations", "/screen-watermark", "/institution-accounts"}
 		if data.Dashboard = quzhouDashboard(actor.AreaCode); data.Dashboard != nil {
 			data.Menu = append(data.Menu, "screen")
 		}

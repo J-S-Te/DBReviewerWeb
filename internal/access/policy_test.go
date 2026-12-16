@@ -23,7 +23,7 @@ func TestPolicy(t *testing.T) {
 		{Regulator, "GET /api/v1/audit", true},
 		{Regulator, "GET /api/v1/dashboard/statistics", true},
 		{Regulator, "GET /api/v1/admin/users", false},
-		{Regulator, "POST /api/v1/institution-accounts", false},
+		{Regulator, "POST /api/v1/institution-accounts", true},
 		{Regulator, "POST /api/v1/directory/units", false},
 		{Regulator, "GET /api/v1/filings/{id}", true},
 		{Regulator, "GET /api/v1/filings/{id}/prechecks/{jobId}/stage-detail", false},

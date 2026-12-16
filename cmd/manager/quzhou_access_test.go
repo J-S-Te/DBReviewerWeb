@@ -196,12 +196,12 @@ func assertQuzhouRegulatorScope(t *testing.T, hit requestAccess, own, other stri
 	}
 	for _, path := range []string{"/audit", "/archives", "/archives/directory", "/archives/systems", "/screen-watermark",
 		"/operator-registrations", "/material-expiries", "/assessment-dues", "/monitor/publications",
-		"/workday-calendar", "/tag-catalog", "/filing-material-policy", "/"} {
+		"/workday-calendar", "/tag-catalog", "/filing-material-policy", "/institution-accounts", "/"} {
 		if !strings.Contains(session, `"`+path+`"`) {
 			t.Fatalf("监管员会话缺少模块页面 %s: %s", path, session)
 		}
 	}
-	for _, path := range []string{"/system/users", "/institution-accounts"} {
+	for _, path := range []string{"/system/users"} {
 		if strings.Contains(session, `"`+path+`"`) {
 			t.Fatalf("监管员不应拥有管理页面 %s: %s", path, session)
 		}
