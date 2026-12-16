@@ -92,6 +92,10 @@ func allowed(actor Principal, pattern string) bool {
 	if pattern == institutionAccountPattern {
 		return role == SystemAdmin
 	}
+	if pattern == "GET "+adminUsersPattern || pattern == "POST "+adminUsersPattern ||
+		pattern == "PATCH "+adminUsersPattern+"/{id}" || pattern == "GET "+adminUserOptionsPattern {
+		return role == SystemAdmin
+	}
 	if pattern == registrationListPattern || pattern == registrationReviewPattern {
 		return role == SystemAdmin || role == Regulator
 	}
@@ -246,7 +250,7 @@ func view(actor Principal) sessionView {
 			"/implementations", "/reports", "/remediations", "/hazards", "/archives", "/alerts",
 			"/supervisions", "/material-expiries", "/assessment-dues", "/monitor/publications",
 			"/knowledge", "/dashboard", "/audit", "/workday-calendar", "/tag-catalog", "/institution-accounts",
-			"/operator-registrations", "/screen-watermark"}
+			"/operator-registrations", "/screen-watermark", "/system/users"}
 		data.Permissions = []string{"admin.agent.kb.edit", "admin.monitor.rule.config",
 			"admin.grade.case.edit", "admin.grade.filing.audit", "admin.sys.user.edit", registrationPermission}
 	case Regulator:

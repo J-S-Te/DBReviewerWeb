@@ -72,6 +72,8 @@ export const router = createRouter({
     { path: '/account/password', component: loadSignIn, meta: { authLayout: true } },
     { path: '/institution-accounts', component: () => import('./views/InstitutionAccounts.vue'),
       meta: { section: 'institution-accounts', title: '机构用户' } },
+    { path: '/system/users', component: () => import('./views/AdminUsers.vue'),
+      meta: { section: 'system-users', title: '用户管理' } },
     { path: '/', component: () => import('./views/Workbench.vue'), meta: { section: 'home', title: '工作台' } },
     ...caseRoutes('filings'),
     { path: '/filings/:id/material-review', component: () => import('./views/FilingReview.vue'),

@@ -112,11 +112,12 @@ const modules = [
     title: '系统管理',
     subtitle: '基础配置 · 运维审计',
     selected: ['tag-catalog', 'workday-calendar', 'audit', 'institution-accounts',
-      'operator-registrations', 'screen-watermark'],
+      'operator-registrations', 'screen-watermark', 'system-users'],
     tabs: [
       { key: 'tag-catalog', name: '标签管理', path: '/tag-catalog' },
       { key: 'workday-calendar', name: '工作日历', path: '/workday-calendar' },
       { key: 'audit', name: '操作日志', path: '/audit' },
+      { key: 'system-users', name: '用户管理', path: '/system/users' },
       { key: 'institution-accounts', name: '机构用户', path: '/institution-accounts' },
       { key: 'operator-registrations', name: '注册审核', path: '/operator-registrations' },
       { key: 'screen-watermark', name: '屏幕水印', path: '/screen-watermark' },
