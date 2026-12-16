@@ -56,6 +56,17 @@ if [[ "$action" == probe ]]; then
   exit 0
 fi
 
+# 仅在操作者点名的版本已接流量时执行付费合成验收，不改变发布路由。
+if [[ "$action" == model-check ]]; then
+  [[ "${current% *}" == "$review" && "$refresh" == false ]] || exit 1
+  name="db-filing-reviewer-test-$active"
+  binding=$(docker port "$name" 18446/tcp)
+  [[ "$binding" == "127.0.0.1:${current##* }" ]] || exit 1
+  python3 -c "$smoke" "${current##* }" "$review" --model
+  docker exec "$name" /usr/local/bin/reviewer filing-model-smoke
+  exit 0
+fi
+
 [[ "$current" == "$expected" && ( "${current% *}" != "$review" || "$refresh" == true ) ]] ||
   { echo "审核版本已变化，拒绝覆盖" >&2; exit 1; }
 # 平台探针已验证运行仓库，切换只接受同一仓库的另一份固定摘要。

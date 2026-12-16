@@ -4,7 +4,7 @@ set -euo pipefail
 umask 077
 cd "$(dirname "$0")"
 action=$1
-[[ "$action" == probe || "$action" == stage || "$action" == activate ]]
+[[ "$action" == probe || "$action" == stage || "$action" == activate || "$action" == model-check ]]
 : "${DEPLOY_HOST:?}" "${DEPLOY_USER:?}" "${DEPLOY_PORT:?}" "${DEPLOY_SSH_KEY:?}"
 : "${DEPLOY_KNOWN_HOSTS:?}" "${DEPLOY_PATH:?}" "${REVIEW_SERVICE_TOKEN:?}"
 [[ ${#REVIEW_SERVICE_TOKEN} -ge 32 && "$REVIEW_SERVICE_TOKEN" != *$'\n'* ]]

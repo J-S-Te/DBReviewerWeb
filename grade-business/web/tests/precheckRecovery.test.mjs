@@ -51,3 +51,23 @@ test('同名材料同一段落的两次中断按原件分列，不重复泛化�
   assert.ok(limits.every(reason => reason.includes('报告.docx') && reason.includes('第 1 段')))
   assert.notEqual(limits[0], limits[1])
 })
+
+test('仅有备案表时展示缺件，不报文字失败，不对缺件重复发起模型调用', () => {
+  const coverage = { status: 'partial', resumeEligible: false, quality: { status: 'skipped' },
+    comprehensive: { status: 'complete', published: true, materialNotice: '缺少定级报告，无法核对跨材料信息。' },
+    gaps: [{ reviewKind: 'material', kind: 'field_unverified' }] }
+  const status = review.precheckProgress({ ...job, coverage })
+  assert.match(status.message, /缺少定级报告/u)
+  assert.deepEqual(review.auditScopeLimitations(coverage), [])
+  assert.equal(review.canResumePrecheck({ ...job, coverage }), false)
+  coverage.gaps.push({ reviewKind: 'technical', reason: '请求被拒绝' })
+  assert.equal(review.canResumePrecheck({ ...job, coverage }), false)
+  assert.match(review.auditScopeLimitations(coverage).join(''), /请求被拒绝/u)
+  assert.equal(review.canResumePrecheck({ ...job, coverage: { ...coverage, resumeEligible: true } }), true)
+})
+
+test('质量关闭明确显示配置状态，不能宣称已核验', () => {
+  const coverage = { ...job.coverage, quality: { status: 'disabled' } }
+  assert.match(review.auditScopeLimitations(coverage).join(''), /未启用/u)
+  assert.equal(review.precheckProgress({ ...job, coverage }).complete, false)
+})
