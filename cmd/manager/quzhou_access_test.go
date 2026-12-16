@@ -69,6 +69,9 @@ func TestQuzhouDistrictAssignment(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, _, org, _ := accessSubjects(t, db)
+	if _, err := db.Exec(t.Context(), "UPDATE directory_parties SET district='台州市' WHERE id=$1", org); err != nil {
+		t.Fatal(err)
+	}
 	for _, account := range []access.AccountInput{
 		{Username: "quzhou-org", Name: "隔离机构", Role: access.OrgAdmin, SubjectID: org, Password: testInitialPassword},
 		{Username: "quzhou-sys", Name: "隔离系统管理员", Role: access.SystemAdmin, PersonKey: "quzhou-sys", Password: testInitialPassword},

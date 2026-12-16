@@ -105,6 +105,7 @@ func (s *Service) createInstitutionAccount(w http.ResponseWriter, r *http.Reques
 		slog.Error("机构账号开通失败", "operatorId", actor.ID)
 		httpx.Error(w, 503, "institution_account_unavailable", "暂时无法开通机构账号，请稍后重试。")
 	default:
+		s.record(r.Context(), actor, "account_provisioned", id)
 		receipt := institutionAccountReceipt{ID: id, Username: account.Username, TemporaryPassword: account.Password}
 		var district string
 		if cityErr := s.db.QueryRow(r.Context(), `SELECT COALESCE(district,'')

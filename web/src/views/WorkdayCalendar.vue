@@ -233,7 +233,7 @@ onScopeDispose(() => { monthRequest?.abort(); historyRequest?.abort(); saveReque
     </AsyncState>
     <section v-if="historyDay" class="panel calendar-history" aria-label="日历变更记录">
       <header><h2>{{ historyDay }} 变更记录</h2>
-        <RouterLink class="text-action" :to="{ path: '/audit', query: { resource: 'workday-calendar', q: historyDay } }">查看操作日志</RouterLink>
+        <RouterLink class="text-action" :to="{ path: '/audit', query: { category: 'operation', q: '工作日历' } }">查看操作日志</RouterLink>
       </header>
       <AsyncState :loading="historyLoading && !history" :error="historyError" :empty="!history?.items.length"
         empty-text="该日期暂无变更记录。" @retry="loadHistory(historyDay)">

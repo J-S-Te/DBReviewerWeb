@@ -379,6 +379,7 @@ func serve(ctx context.Context, cfg settings) error {
 		workers.Wait()
 	}()
 	workers.Go(func() { checks.Run(worker) })
+	workers.Go(func() { systemAudit.Run(worker) })
 	if cfg.reviewerURL != "" {
 		workers.Go(func() { checks.RunPreparation(worker) })
 	}
@@ -540,6 +541,14 @@ func routes(cfg settings, pool *pgxpool.Pool, records *cases.Service,
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) { ready(w, r, pool) })
 	app.RegisterAIReview(mux, os.DirFS(filepath.Join(cfg.assets, "review")))
 	mux.Handle("/", pages)
+	if runtime.systemAudit == nil {
+		// 测试与局部装配没有显式注入时，仍使用同一套系统审计；生产 serve 会显式创建并运行重试器。
+		if created, err := sysaudit.New(pool); err == nil {
+			runtime.systemAudit = created
+		} else {
+			slog.Error("系统审计初始化失败", "error_type", fmt.Sprintf("%T", err))
+		}
+	}
 	if runtime.systemAudit != nil {
 		cfg.accessOptions.AuthAudit = runtime.systemAudit
 		cfg.accessOptions.RequestMiddleware = runtime.systemAudit.Middleware()

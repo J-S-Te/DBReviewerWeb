@@ -27,6 +27,9 @@ import (
 func TestInstitutionOwnsImplementation(t *testing.T) {
 	hit, db, handler := implementationAccessEnvironment(t)
 	unit, otherUnit, original, target := accessSubjects(t, db)
+	if _, err := db.Exec(t.Context(), "UPDATE directory_parties SET district='椒江区' WHERE id IN ($1,$2)", otherUnit, target); err != nil {
+		t.Fatal(err)
+	}
 	filingID := accessFiling(t, db, "RETEST-HANDOFF", "权限单位甲", "权限机构甲", unit, original)
 	otherID := accessFiling(t, db, "PRIVATE-FILING", "权限单位乙", "权限机构甲", otherUnit, original)
 	if _, err := db.Exec(t.Context(), "UPDATE business_cases SET status='approved' WHERE id IN ($1,$2)",
