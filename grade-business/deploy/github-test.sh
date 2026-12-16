@@ -9,12 +9,17 @@ image_repository=$registry/full_lifecycle_management/db-assessment-filing-and-su
 public_image_repository=${image_repository/-vpc./.}
 
 # 用途 使用独立项目名和保存在部署目录的配置调用 Compose。
-# 参数 release 为发布目录，后续参数原样传给 Compose。
+# 参数 release 为发布目录，后接可选的 --rehearsal、阶段名和秒数，再接 Compose 参数。
 # 返回值 Compose 的退出状态。
 compose_release() {
   local release=$1
   shift
-  docker compose --project-name "$project" --project-directory "$deploy_dir" \
+  local -a runner=(docker)
+  if [[ "$1" == --rehearsal ]]; then
+    runner=(rehearsal_step "$2" "$3")
+    shift 3
+  fi
+  "${runner[@]}" compose --project-name "$project" --project-directory "$deploy_dir" \
     --env-file "$deploy_dir/.env" --env-file "$release/image.env" \
     -f "$release/compose.yaml" "$@"
 }
@@ -172,20 +177,85 @@ pinned_running_reference() {
   trusted_running_digest "$image"
 }
 
+# 用途 为备份与隔离演练限制单步等待，单独输出进度以免污染归档或容器 ID。
+# 参数 stage 为阶段名，limit 为秒数，其余是 Docker 子命令及参数。
+# 返回值 保留命令的输出和退出状态，超时或被强制终止均不放行。
+rehearsal_step() {
+  local stage=$1 limit=$2 started=$SECONDS status=0 result=完成
+  shift 2
+  printf '演练 | %s开始，限时 %s 秒\n' "$stage" "$limit" >&3
+  timeout --kill-after=10s "${limit}s" docker "$@" || status=$?
+  case "$status" in
+    0) ;;
+    124) result=超时 ;;
+    137) result=被强制终止 ;;
+    *) result=失败 ;;
+  esac
+  printf '演练 | %s%s，耗时 %s 秒，退出码 %s\n' \
+    "$stage" "$result" "$((SECONDS - started))" "$status" >&3
+  return "$status"
+}
+
+# 用途 按本轮标签查找客户端未收到完整 ID 的容器，避免误用残缺 ID。
+# 参数 label 为本轮唯一标签，database 和 application 为由调用方单独清理的容器 ID。
+# 返回值 仅当查询成功且所有额外的本轮容器均已回收时成功。
+cleanup_unreported_containers() {
+  local label=$1 database=$2 application=$3 ids id failed=0
+  ids=$(rehearsal_step 查找残留容器 30 ps -aq --no-trunc --filter "label=$label") || return 1
+  while read -r id; do
+    [[ -n "$id" && "$id" != "$database" && "$id" != "$application" ]] || continue
+    if [[ ! "$id" =~ ^[a-f0-9]{64}$ ]]; then
+      failed=1
+      continue
+    fi
+    rehearsal_step 清理残留容器 60 rm --force --volumes "$id" >/dev/null || failed=1
+  done <<< "$ids"
+  return "$failed"
+}
+
+# 用途 只清理由本轮创建的临时容器和匿名卷，先释放共享网络的客户端。
+# 参数 label 为本轮唯一标签，database 和 application 为已收到的容器 ID，code 为演练状态。
+# 返回值 任一清理操作失败则阻止切换，保留已有备份。
+cleanup_rehearsal() {
+  local label=$1 database=$2 application=$3 code=$4 failed=0
+  if ((code != 0)); then
+    cleanup_unreported_containers "$label" "$database" "$application" || failed=1
+  fi
+  if [[ -n "$application" ]]; then
+    rehearsal_step 清理旧版副本 60 rm --force --volumes "$application" >/dev/null || failed=1
+  fi
+  if [[ -n "$database" ]]; then
+    rehearsal_step 清理临时库 60 rm --force --volumes "$database" >/dev/null || failed=1
+  fi
+  # 守护进程可能在客户端超时后才完成创建，临时库退出后再查一次。
+  if ((code != 0)); then
+    cleanup_unreported_containers "$label" '' '' || failed=1
+  fi
+  if ((failed)); then
+    printf '未确认演练资源已清理，标签 %s\n' "$label" >&3
+  fi
+  return "$failed"
+}
+
 # 用途 运行完成后自动删除的受限候选工具容器。
-# 参数 原样传递容器网络、环境、镜像及子命令。
+# 参数 可选的 --rehearsal 后接阶段名和秒数，其余为容器选项、镜像及子命令。
 # 返回值 Docker 或候选工具的退出状态。
 run_release_tool() {
-  docker run --rm --pull never --cap-drop ALL --security-opt no-new-privileges:true "$@"
+  local -a runner=(docker)
+  if [[ "$1" == --rehearsal ]]; then
+    runner=(rehearsal_step "$2" "$3")
+    shift 3
+  fi
+  "${runner[@]}" run --rm --pull never --cap-drop ALL --security-opt no-new-privileges:true "$@"
 }
 
 # 用途 校验或执行使用专用账号的认证冒烟。
-# 参数 依次为镜像、Docker 网络、是否仅检查附件元数据、子命令和可选 URL。
+# 参数 依次为镜像、网络、仅查元数据标记、子命令、可选 URL 和演练专用参数。
 # 返回值 配置有效或认证业务检查通过时成功。
 run_release_smoke() (
   local image=$1 network=$2 metadata_only=$3 command=$4
   export GRADE_SMOKE_BASE_URL=${5:-${GRADE_SMOKE_BASE_URL:-}}
-  run_release_tool --network "$network" \
+  run_release_tool "${@:6}" --network "$network" \
     -e GRADE_SMOKE_BASE_URL -e GRADE_SMOKE_USERNAME -e GRADE_SMOKE_PASSWORD \
     -e GRADE_SMOKE_AREA_CODE -e GRADE_SMOKE_REPORT_ID -e GRADE_SMOKE_ATTACHMENT_ID \
     -e GRADE_SMOKE_METADATA_ONLY="$metadata_only" \
@@ -218,53 +288,76 @@ prepare_database_config() {
 
 # 用途 在断网的临时 PostgreSQL 完成恢复、候选迁移和回滚兼容演练。
 # 参数 依次为数据库镜像 ID、备份目录、候选镜像和可选的上一版镜像 ID。
-# 返回值 归档恢复、候选迁移和适用的上一版业务检查均通过时成功。
+# 返回值 归档恢复、候选迁移和适用的上一版业务检查均通过且已清理时成功。
 verify_database_backup() (
-  local image=$1 backup=$2 candidate=$3 previous_image=$4 name database old_app=''
-  local deadline=$((SECONDS + 60))
-  name="grade-business-test-restore-$(basename -- "$backup")"
-  database=$(docker create --name "$name" --network none --pull never \
-    --tmpfs /var/lib/postgresql/data:rw -e POSTGRES_HOST_AUTH_METHOD=trust \
-    -e POSTGRES_USER=grade_business -e POSTGRES_DB=grade_business "$image") || return 1
+  local image=$1 backup=$2 candidate=$3 previous_image=$4 database='' old_app=''
+  local name="grade-business-test-restore-${backup##*/}"
+  local label="grade-business.rehearsal=$name"
+  local -a limits=(--cpus=1 --memory=384m --label "$label")
+  printf '演练 | 本轮资源标签 %s\n' "$label" >&3
   trap 'status=$?
-    if [[ -n "$old_app" ]]; then docker rm --force --volumes "$old_app" >/dev/null || status=1; fi
-    docker rm --force --volumes "$database" >/dev/null || status=1
+    cleanup_rehearsal "$label" "$database" "$old_app" "$status" || status=1
     exit "$status"' EXIT
-  restore_database_archive "$database" "$backup" "$deadline" "$previous_image" || return 1
+
+  # 匿名磁盘卷随临时库删除，避免把整个还原库固定在共享主机的内存中。
+  database=$(rehearsal_step 创建临时库 60 create --name "$name" --network none --pull never \
+    --cpus=1 --memory=512m --label "$label" \
+    --mount type=volume,dst=/var/lib/postgresql/data,volume-nocopy \
+    -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_USER=grade_business \
+    -e POSTGRES_DB=grade_business "$image" -c shared_buffers=32MB) || {
+    database=''
+    return 1
+  }
+  [[ -n "$database" ]] || return 1
+  restore_database_archive "$database" "$backup" "$previous_image" || return 1
 
   local GRADE_BUSINESS_DSN=postgres://grade_business@127.0.0.1:5432/grade_business?sslmode=disable
   export GRADE_BUSINESS_DSN
-  run_release_tool --network "container:$database" -e GRADE_BUSINESS_DSN "$candidate" migrate ||
-    return 1
+  # 工具内部迁移时限为四分钟，额外预留一分钟给容器和连接初始化。
+  run_release_tool --rehearsal 隔离迁移 300 "${limits[@]}" --network "container:$database" \
+    -e GRADE_BUSINESS_DSN "$candidate" migrate || return 1
   if [[ -z "$previous_image" ]]; then
     echo '首次发布已演练备份恢复和迁移，当前没有可演练的上一版应用。'
     return 0
   fi
 
-  old_app=$(docker run --detach --name "$name-app" --pull never --network "container:$database" \
+  old_app=$(rehearsal_step 启动旧版副本 90 run --detach --name "$name-app" --pull never \
+    "${limits[@]}" --network "container:$database" \
     --cap-drop ALL --security-opt no-new-privileges:true --log-driver none \
     -e GRADE_BUSINESS_DSN -e GRADE_BUSINESS_RUN_MIGRATIONS=false \
     -e GRADE_BUSINESS_ADDR=127.0.0.1:18444 -e GRADE_BUSINESS_COOKIE_SECURE=false \
-    "$previous_image") || return 1
+    "$previous_image") || {
+    old_app=''
+    return 1
+  }
+  [[ -n "$old_app" ]] || return 1
   wait_for_isolated_application "$database" "$old_app" || return 1
-  run_release_smoke "$candidate" "container:$database" true smoke http://127.0.0.1:18444
+  run_release_smoke "$candidate" "container:$database" true smoke http://127.0.0.1:18444 \
+    --rehearsal 旧版兼容验证 120 "${limits[@]}"
 )
 
 # 用途 在临时数据库恢复结构与数据，并确认已有环境的迁移历史也已恢复。
-# 参数 依次为数据库容器、备份目录、就绪期限和可选的上一版镜像 ID。
+# 参数 依次为数据库容器、备份目录和可选的上一版镜像 ID。
 # 返回值 PostgreSQL 启动、归档恢复和适用的迁移历史校验通过时成功。
 restore_database_archive() {
-  local database=$1 backup=$2 deadline=$3 previous_image=$4
-  docker start "$database" > /dev/null || return 1
-  until docker exec "$database" pg_isready -q -h 127.0.0.1 -U grade_business -d grade_business; do
-    ((SECONDS < deadline)) || return 1
+  local database=$1 backup=$2 previous_image=$3 deadline
+  rehearsal_step 启动临时库 60 start "$database" >/dev/null || return 1
+  deadline=$((SECONDS + 60))
+  until timeout -k 5s 10s docker exec "$database" pg_isready -q -h 127.0.0.1 \
+    -U grade_business -d grade_business; do
+    if ((SECONDS >= deadline)); then
+      echo '演练 | 等待临时库就绪超时' >&3
+      return 1
+    fi
     sleep 1
   done
   # 临时库只有演练账号，跳过正式环境角色授权。归档保留完整授权。
-  docker exec -i "$database" pg_restore --username=grade_business --dbname=grade_business \
+  rehearsal_step 恢复归档 600 exec -i "$database" pg_restore \
+    --username=grade_business --dbname=grade_business \
     --no-owner --no-privileges --exit-on-error < "$backup/database.dump" > "$backup/restore.log" 2>&1 || return 1
   if [[ -n "$previous_image" ]]; then
-    docker exec "$database" psql -XAtw -v ON_ERROR_STOP=1 -U grade_business -d grade_business \
+    rehearsal_step 检查迁移记录 30 exec "$database" psql -XAtw \
+      -v ON_ERROR_STOP=1 -U grade_business -d grade_business \
       -c 'SELECT 1 FROM schema_migrations LIMIT 1' >> "$backup/restore.log" 2>&1 || return 1
     grep -qx '1' "$backup/restore.log" || return 1
   fi
@@ -276,13 +369,15 @@ restore_database_archive() {
 wait_for_isolated_application() {
   local database=$1 application=$2 state deadline=$((SECONDS + 60))
   until ((SECONDS >= deadline)); do
-    state=$(docker inspect --format '{{.State.Running}}' "$application") || return 1
+    state=$(timeout -k 5s 10s docker inspect --format '{{.State.Running}}' "$application") || return 1
     [[ "$state" == true ]] || return 1
-    if docker exec "$database" wget -q -T 3 -O /dev/null http://127.0.0.1:18444/readyz 2>/dev/null; then
+    if timeout -k 5s 10s docker exec "$database" wget -q -T 3 -O /dev/null \
+      http://127.0.0.1:18444/readyz 2>/dev/null; then
       return 0
     fi
     sleep 1
   done
+  echo '演练 | 等待旧版副本就绪超时' >&3
   return 1
 }
 
@@ -292,9 +387,10 @@ wait_for_isolated_application() {
 backup_database() {
   local release=$1 candidate=$2 previous_image=$3 backup database image
   backup=$(mktemp -d "$deploy_dir/backups/$(date -u +%Y%m%dT%H%M%SZ).XXXXXXXX") || return 1
-  database=$(compose_release "$release" ps -q postgres) || return 1
-  image=$(docker inspect --format '{{.Image}}' "$database") || return 1
-  compose_release "$release" exec -T postgres \
+  database=$(compose_release "$release" --rehearsal 定位数据库 30 ps -q postgres) || return 1
+  [[ -n "$database" ]] || return 1
+  image=$(rehearsal_step 核对数据库镜像 30 inspect --format '{{.Image}}' "$database") || return 1
+  compose_release "$release" --rehearsal 备份数据库 300 exec -T postgres \
     pg_dump --username=grade_business --dbname=grade_business --format=custom \
     > "$backup/database.dump.partial" || return 1
   test -s "$backup/database.dump.partial" || return 1
@@ -848,7 +944,7 @@ deploy_test() (
   else
     compose_release "$candidate" up --detach --wait --wait-timeout 90 postgres
   fi
-  backup_database "$database_release" "$image" "$previous_image"
+  backup_database "$database_release" "$image" "$previous_image" 3>&2 || return 1
   if [[ "$(current_runtime "$runtime_mode")" != "$snapshot" ]]; then
     echo '备份后实际运行版本或当前容器已变化，发布已中止。' >&2
     return 1

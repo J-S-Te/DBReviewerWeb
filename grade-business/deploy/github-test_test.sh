@@ -316,13 +316,18 @@ case "$command" in
     fi ;;
   create)
     [[ " $* " == *' --network none '* ]]
+    [[ " $* " == *' --mount type=volume,dst=/var/lib/postgresql/data,volume-nocopy '* ]]
+    [[ " $* " != *' --tmpfs '* && " $* " == *' --cpus=1 --memory=512m '* ]]
+    [[ " $* " == *' --label grade-business.rehearsal=grade-business-test-restore-'* ]]
     echo scratch-db ;;
   exec)
     case " $* " in
       *' pg_restore '*)
+        [[ " $* " == *' --exit-on-error '* ]]
         [[ " $* " == *' --no-privileges '* ]]
         cat >/dev/null
-        echo restore-db >> "$TRACE" ;;
+        echo restore-db >> "$TRACE"
+        [[ "$FAIL_GATE" != restore_failure ]] || exit 17 ;;
       *' database psql -XqAtw '*)
         marker="${TRACE%/trace}/review-gate-held"
         trap 'rm -f -- "$marker"' EXIT
@@ -367,6 +372,12 @@ case "$command" in
       *' psql '*) echo 1 ;;
     esac ;;
   run)
+    if [[ " $* " == *' --network container:'* ]]; then
+      [[ " $* " == *' --cpus=1 --memory=384m '* ]]
+      [[ " $* " == *' --label grade-business.rehearsal=grade-business-test-restore-'* ]]
+    else
+      [[ " $* " != *'grade-business.rehearsal='* && " $* " != *' --memory='* ]]
+    fi
     case "${@: -1}" in
       filing-reviewer-ready)
         [[ " $* " == *' --network host '* && " $* " == *' -e REVIEW_SERVICE_TOKEN '* ]]
@@ -381,6 +392,10 @@ case "$command" in
         if [[ " $* " == *' --network container:'* ]]; then
           [[ "$GRADE_BUSINESS_DSN" == *@127.0.0.1:5432/* ]]
           echo migrate-clone >> "$TRACE"
+          if [[ "$FAIL_GATE" == stalled_clone ]]; then
+            /bin/sleep 6
+            echo late-migration >> "$TRACE"
+          fi
         else
           [[ " $* " == *' --network host '* && "$GRADE_BUSINESS_DSN" == *@127.0.0.1:15446/* ]]
           echo migrate-live >> "$TRACE"
@@ -405,12 +420,36 @@ case "$command" in
       sha256:*)
         [[ " $* " == *' --network container:'* && " $* " == *'GRADE_BUSINESS_COOKIE_SECURE=false'* ]]
         echo serve-previous >> "$TRACE"
+        if [[ "$FAIL_GATE" == stalled_previous ]]; then
+          printf partial-id
+          /bin/sleep 6
+          exit 1
+        fi
         echo previous-container ;;
     esac ;;
   rm)
+    [[ "$1 $2" == '--force --volumes' && "$#" == 3 ]]
+    case "$3" in
+      previous-container|scratch-db) ;;
+      "$(printf '%064d' 7)") echo cleanup-stalled-tool >> "$TRACE"; exit 0 ;;
+      "$(printf '%064d' 8)") echo cleanup-stalled-app >> "$TRACE"; exit 0 ;;
+      *) echo unexpected-cleanup >> "$TRACE"; exit 21 ;;
+    esac
     printf 'cleanup-%s\n' "${@: -1}" >> "$TRACE"
     [[ "$FAIL_GATE:${@: -1}" != cleanup:scratch-db ]] || exit 17 ;;
   ps)
+    if [[ " $* " == *' --filter label=grade-business.rehearsal='* ]]; then
+      [[ " $* " == *"grade-business-test-restore-$(basename -- "${TRACE%/trace}"/backups/*)"* ]]
+      case "$FAIL_GATE" in
+        stalled_clone)
+          if ! grep -qx cleanup-stalled-tool "$TRACE"; then printf '%064d\n' 7; fi ;;
+        stalled_previous)
+          if grep -qx cleanup-scratch-db "$TRACE" && ! grep -qx cleanup-stalled-app "$TRACE"; then
+            printf '%064d\n' 8
+          fi ;;
+      esac
+      exit 0
+    fi
     if [[ "$FAIL_GATE" == missing_current ]]; then
       echo unmanaged-app
     fi ;;
@@ -518,6 +557,11 @@ YAML
     esac
   fi
   sed "s|^deploy_dir=.*|deploy_dir='$deploy_dir'|" "$script_dir/github-test.sh" > "$deploy_dir/script"
+  if [[ "$scenario" == stalled_clone || "$scenario" == stalled_previous ]]; then
+    sed -e 's/隔离迁移 300/隔离迁移 1/' -e 's/启动旧版副本 90/启动旧版副本 1/' \
+      "$deploy_dir/script" > "$deploy_dir/timeout-script"
+    mv -- "$deploy_dir/timeout-script" "$deploy_dir/script"
+  fi
   if [[ "$scenario" == review_timeout ]]; then
     sed 's/wait_for_review_drain 18000/wait_for_review_drain 1/' "$deploy_dir/script" > "$deploy_dir/timeout-script"
     mv -- "$deploy_dir/timeout-script" "$deploy_dir/script"
@@ -651,6 +695,16 @@ YAML
       ;;
     config) expected='smoke-config' ;;
     previous|cleanup) expected=$before_public ;;
+    restore_failure)
+      expected=$'smoke-config\nrestore-db\ncleanup-scratch-db'
+      previous_problem='恢复归档失败' ;;
+    stalled_clone)
+      expected=$'smoke-config\nrestore-db\nmigrate-clone\ncleanup-stalled-tool\ncleanup-scratch-db'
+      previous_problem='隔离迁移超时' ;;
+    stalled_previous)
+      expected=$'smoke-config\nrestore-db\nmigrate-clone\nserve-previous'
+      expected+=$'\ncleanup-scratch-db\ncleanup-stalled-app'
+      previous_problem='启动旧版副本超时' ;;
     change_after_backup)
       expected=$before_public
       previous_problem='备份后实际运行版本或当前容器已变化'
@@ -828,6 +882,13 @@ YAML
     cat "$TRACE" "$deploy_dir/output" >&2
     return 1
   fi
+  if [[ "$scenario" == success || "$scenario" == stalled_clone ]]; then
+    [[ $(cat "$deploy_dir"/backups/*/database.dump) == fixture-database-archive ]]
+    [[ $(cat "$deploy_dir"/backups/*/restore.log) == 1 ]]
+    grep -Fq '恢复归档完成' "$deploy_dir/output"
+    grep -Fq '清理临时库完成' "$deploy_dir/output"
+    [[ "$scenario" != success ]] || grep -Fq '旧版兼容验证完成' "$deploy_dir/output"
+  fi
   if [[ "$scenario" == owner_override ]]; then
     grep -Fq 'EXTERNAL_FEATURE_CONFIG: /run/feature/config.json' "$current/compose.yaml"
   fi
@@ -836,7 +897,8 @@ YAML
   fi
 }
 
-for scenario in reviewer_disabled reviewer_down reviewer_runtime previous_reviewer_tag previous_alias no_previous_app two_previous_apps previous_stopped previous_drift change_after_backup \
+for scenario in stalled_clone stalled_previous restore_failure \
+  reviewer_disabled reviewer_down reviewer_runtime previous_reviewer_tag previous_alias no_previous_app two_previous_apps previous_stopped previous_drift change_after_backup \
   verified_drift verified_drift_alias verified_drift_rollback runtime_changed invalid_runtime_revision missing_current \
   root_owned_release untrusted_release_owner invalid_recorded_reference invalid_recorded_revision \
   previous_mutable_tag previous_public_digest quoted_previous_digest previous_tag_moved previous_public_tag_moved \
