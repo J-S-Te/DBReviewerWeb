@@ -14,7 +14,7 @@ import type { Attachment, FilingAuditCoverage, FilingAuditIssue, FilingIssueDeci
 import { activateFilingEvidence, canPreviewWord, filingIdentityDifference, filingReviewRuleId, filingTopologyInventory, findFilingCitationIndex, groupFilingTopologyInventory, groupTopologyCitations, hasFilingEvidenceAnchor, issueInReviewScope,
   issueReviewCitations, matchFilingTopologyGroup, reviewRows, sameFilingCitationPosition, scopedFilingReviewCoverage, wordEvidenceTarget, wordParagraphKey, type WordEvidenceTarget } from '../lib/filingReviewEvidence'
 import { filingFindingSummary } from '../lib/filingFindingSummary'
-import { auditConclusionLabels, buildAuditConclusionDownload, buildFilingReviewDownload, filingAttentionRisk, filingAuditConclusions, filingIssueRisk, filingQualityCategoryLabels, filingReviewPublication,
+import { auditConclusionLabels, buildAuditConclusionDownload, buildFilingReviewDownload, filingAttentionRisk, filingAuditConclusions, filingEffectiveConclusions, filingIssueRisk, filingQualityCategoryLabels, filingReviewPublication,
   filingReviewRiskLabels, hasSavedFilingRuleReview, qualityFindingRepeatsAudit, auditBlockerLabels, auditFindingBlocker,
   attentionGradeLabels, auditAttentionGrade, buildAuditBenchmarkLabels, type AttentionGrade,
   type AuditConclusion, type FilingReviewRisk } from '../lib/filingReviewExport'
@@ -91,7 +91,7 @@ const allConclusionCounts = computed(() => conclusionDisplayCounts(allConclusion
 const conclusionCounts = computed(() => selectedScope.value?.counts ?? allConclusionCounts.value)
 const publishedFindings = computed(() => new Map(props.coverage?.conclusions?.map(item => [item.id, item])))
 const pendingBlocker = ref('')
-const conclusionRiskFilter = ref<'' | 'defect' | 'pending' | 'attention'>('')
+const conclusionRiskFilter = ref<'' | 'defect' | 'pending' | 'attention' | 'checked' | 'dismissed'>('')
 const attentionFilter = ref<AttentionGrade | ''>('')
 
 /**
@@ -99,7 +99,7 @@ const attentionFilter = ref<AttentionGrade | ''>('')
  * 参数 risk 为要切换到的结论风险，toggle 表示再次点击当前项时是否取消选择。
  * 返回值 无。
  */
-function chooseConclusionRisk(risk: '' | 'defect' | 'pending' | 'attention', toggle = true) {
+function chooseConclusionRisk(risk: '' | 'defect' | 'pending' | 'attention' | 'checked' | 'dismissed', toggle = true) {
   conclusionRiskFilter.value = toggle && conclusionRiskFilter.value === risk ? '' : risk
   if (conclusionRiskFilter.value !== 'pending') pendingBlocker.value = ''
   if (conclusionRiskFilter.value !== 'attention') attentionFilter.value = ''
@@ -144,18 +144,17 @@ const visibleConclusionGroups = computed(() => conclusions.value.conclusionGroup
   return items.length ? [{ ...group, items }] : []
 }))
 const passedCount = computed(() => publication.value.riskCounts.passed)
-const conclusionRiskLabels = { defect: '发现明确缺陷', pending: '待核实', attention: '建议关注', not_applicable: '不适用' } as const
-const conclusionRiskOrder = ['defect', 'pending', 'attention', 'not_applicable'] as const
+const conclusionRiskLabels = { defect: '发现明确缺陷', pending: '待核实', attention: '建议关注', checked: '已核对', dismissed: '不采纳', not_applicable: '不适用' } as const
+const conclusionRiskOrder = ['defect', 'pending', 'attention', 'checked', 'dismissed', 'not_applicable'] as const
 /**
  * 用途 决定结论在工作台的风险分区，及时显示人工确认的缺陷。
  * 参数 finding 为当前批次的统一结论。
  * 返回值 用户看到的风险分区。
  */
 function conclusionRisk(finding: AuditConclusion): typeof conclusionRiskOrder[number] {
-  if (conclusionEffective.value[finding.id] === 'defect' ||
-    finding.conclusion === 'defect' || finding.conclusion === 'conflict') return 'defect'
-  if (finding.conclusion === 'pending') return 'pending'
-  if (finding.conclusion === 'attention') return 'attention'
+  const outcome = conclusionEffective.value[finding.id] ?? finding.conclusion
+  if (outcome === 'defect' || outcome === 'conflict') return 'defect'
+  if (outcome === 'pending' || outcome === 'attention' || outcome === 'checked' || outcome === 'dismissed') return outcome
   return 'not_applicable'
 }
 
@@ -165,12 +164,13 @@ function conclusionRisk(finding: AuditConclusion): typeof conclusionRiskOrder[nu
  * 返回值 各风险计数，历史已发布数据和导出统计保留原值。
  */
 function conclusionDisplayCounts(findings: readonly AuditConclusion[]) {
-  const counts = { defect: 0, pending: 0, attention: 0, conflict: 0 }
+  const counts = { defect: 0, pending: 0, attention: 0, conflict: 0, checked: 0, dismissed: 0 }
   for (const finding of findings) {
+    const outcome = conclusionEffective.value[finding.id] ?? finding.conclusion
+    if (outcome === 'conflict') { counts.conflict++; continue }
     const risk = conclusionRisk(finding)
     if (risk === 'not_applicable') continue
-    const conflict = finding.conclusion === 'conflict' && conclusionEffective.value[finding.id] !== 'defect'
-    counts[conflict ? 'conflict' : risk]++
+    counts[risk]++
   }
   return counts
 }
@@ -315,6 +315,10 @@ type ConclusionDraft = {
 }
 const conclusionReviews = ref<Record<string, FilingConclusionReview>>({})
 const conclusionEffective = ref<Record<string, string>>({})
+const reviewedAllConclusions = computed(() => filingEffectiveConclusions(allConclusions.value, conclusionEffective.value))
+const reviewedCoverage = computed<FilingAuditCoverage | undefined>(() => props.coverage?.conclusions
+  ? { ...props.coverage, conclusions: props.coverage.conclusions.map(item => ({ ...item, effectiveConclusion: conclusionEffective.value[item.id] ?? item.conclusion })) }
+  : props.coverage)
 const conclusionContext = computed(() => JSON.stringify([props.path, props.jobId, props.revision]))
 const conclusionDraftBatches = ref<Record<string, Record<string, ConclusionDraft>>>({})
 const conclusionDrafts = computed(() => conclusionDraftBatches.value[conclusionContext.value] ?? {})
@@ -494,6 +498,38 @@ async function saveConclusionReview(finding: AuditConclusion, decision?: Conclus
       draft.open = true
       draft.failure += ' 重新读取后可核对最新意见，并选择使用新版本。'
     }
+  } finally {
+    draft.saving = false
+  }
+}
+
+/**
+ * 用途 撤销一条已保存的人工复核，使该结论恢复为机器初审结论。
+ * 参数 finding 为要恢复原判的统一结论。
+ * 返回值 撤销结束并同步本地复核状态；失败时保留意见和错误提示。
+ */
+async function undoConclusionReview(finding: AuditConclusion) {
+  const job = props.jobId
+  const current = form.value
+  const context = conclusionContext.value
+  const review = conclusionReviews.value[finding.id]
+  if (!job || !current || pendingMaterial.value || !review || !canReviewConclusion(finding.id)) return
+  const draft = conclusionDraft(finding)
+  if (draft.saving) return
+  draft.saving = true
+  draft.failure = ''
+  try {
+    const saved = await api<FilingConclusionReviewItem>(props.path + '/prechecks/' + encodeURIComponent(job) +
+      '/conclusions/' + encodeURIComponent(finding.id) + '/review?expectedVersion=' + review.version, { method: 'DELETE' })
+    if (conclusionContext.value === context) {
+      delete conclusionReviews.value[finding.id]
+      conclusionEffective.value[finding.id] = saved.effectiveConclusion ?? finding.conclusion
+      draft.remark = undefined
+      draft.baseVersion = undefined
+      draft.attempted = undefined
+    }
+  } catch (error) {
+    draft.failure = isAbort(error) ? '' : errorText(error)
   } finally {
     draft.saving = false
   }
@@ -1423,7 +1459,7 @@ onBeforeUnmount(() => {
       <FilingMaterialVersionComparison :key="`${path}:${jobId}:${previewRefresh}`" :path="path" :job-id="jobId"
         :attachments="attachments" @locate="locateVersionIssue" />
       <FilingCorrectionNotice :key="`${path}:${jobId}`" :title="filingTitle" :revision="form.materialRevision"
-        :conclusions="allConclusions" :disabled="correctionDisabled" :can-prepare="Boolean(canPrepareCorrection)"
+        :conclusions="reviewedAllConclusions" :disabled="correctionDisabled" :can-prepare="Boolean(canPrepareCorrection)"
         @prepare="emit('prepareCorrection', $event)" />
     </div>
     <details v-if="coverage?.conclusionDiff?.unverified?.length" class="material-review-update">
@@ -1501,7 +1537,7 @@ onBeforeUnmount(() => {
               :evidence="ref" compact :accessible="canLocateConclusionEvidence(ref)"
               @select="selectEvidence('system_information', index, $event)" />
           </div>
-          <FilingComprehensiveScope :key="jobId" :coverage="coverage" />
+          <FilingComprehensiveScope :key="jobId" :coverage="reviewedCoverage" />
           <div class="review-conclusion-filters" role="group" aria-label="审核结论统计与筛选">
             <div class="review-conclusion-counts" aria-label="按结论筛选">
               <button type="button" :aria-pressed="!conclusionRiskFilter" @click="chooseConclusionRisk('')">全部 {{ conclusions.conclusionList.length }}</button>
@@ -1511,6 +1547,10 @@ onBeforeUnmount(() => {
                 @click="chooseConclusionRisk('pending')">待核实 {{ conclusionCounts.pending }}</button>
               <button type="button" data-conclusion="attention" :aria-pressed="conclusionRiskFilter === 'attention'"
                 @click="chooseConclusionRisk('attention')">建议关注 {{ conclusionCounts.attention }}</button>
+              <button v-if="conclusionCounts.checked" type="button" data-conclusion="checked" :aria-pressed="conclusionRiskFilter === 'checked'"
+                @click="chooseConclusionRisk('checked')">已核对 {{ conclusionCounts.checked }}</button>
+              <button v-if="conclusionCounts.dismissed" type="button" data-conclusion="dismissed" :aria-pressed="conclusionRiskFilter === 'dismissed'"
+                @click="chooseConclusionRisk('dismissed')">不采纳 {{ conclusionCounts.dismissed }}</button>
               <button v-if="conclusionCounts.conflict" type="button" data-conclusion="conflict"
                 :aria-pressed="conclusionRiskFilter === 'defect'" @click="chooseConclusionRisk('defect', false)">结论冲突 {{ conclusionCounts.conflict }}</button>
             </div>
@@ -1575,7 +1615,7 @@ onBeforeUnmount(() => {
                   <header class="review-conclusion-title">
                     <span class="review-status" :data-status="risk.risk">
                       {{ risk.risk === 'pending' && topology?.rows.some(row => row.status === 'matched')
-                        ? '部分待核' : risk.risk === 'not_applicable' ? risk.label : auditConclusionLabels[risk.risk] }}
+                        ? '部分待核' : risk.risk === 'attention' ? auditConclusionLabels.attention : risk.risk === 'defect' ? auditConclusionLabels.defect : risk.label }}
                     </span>
                     <strong>{{ topology ? '拓扑资产图文核验' : finding.title }}</strong>
                   </header>
@@ -1625,6 +1665,9 @@ onBeforeUnmount(() => {
                         @click="saveConclusionReview(finding, finding.conclusion === 'pending' ? 'checked' : 'dismissed')">
                         {{ finding.conclusion === 'pending' ? '标记已核对' : '不采纳' }}
                       </button>
+                      <button v-if="conclusionReviews[finding.id]" type="button" class="text-action"
+                        :disabled="conclusionReviewLocked || conclusionDrafts[finding.id]?.saving || conclusionDraftOutdated(finding.id)"
+                        @click="undoConclusionReview(finding)">撤销复核</button>
                       <button type="button" class="text-action"
                         :aria-expanded="conclusionDrafts[finding.id]?.open ?? false"
                         :disabled="conclusionReviewLocked" @click="toggleConclusionRemark(finding)">备注</button>
@@ -1907,6 +1950,8 @@ onBeforeUnmount(() => {
 .review-risk-mark.is-pending { color: #7b5118; background: #fff4dc; }
 .review-risk-mark.is-attention { color: #9a4516; background: #fff0e5; }
 .review-risk-mark.is-not_applicable { color: #526273; background: #eef1f5; }
+.review-risk-mark.is-checked { color: #176346; background: #eaf7f1; }
+.review-risk-mark.is-dismissed { color: #526273; background: #eef1f5; }
 .review-passed-summary { margin-block-start: .8rem; border: 1px solid #cfe6d9; border-radius: 10px; background: #f7fcf9; }
 .review-passed-summary > summary { padding: .55rem .75rem; cursor: pointer; color: #176346; font-weight: 600; }
 .review-passed-group { padding: .2rem .75rem .55rem; }

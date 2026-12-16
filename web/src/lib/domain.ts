@@ -164,6 +164,7 @@ export interface FilingAuditConclusion {
   domainLabel: string
   title: string
   conclusion: string
+  effectiveConclusion?: string
   reason: string
   conflict?: string
   blocker?: string
