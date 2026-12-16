@@ -7,6 +7,7 @@ import (
 	"strings"
 	"unicode"
 
+	"grade-business/internal/geoarea"
 	"grade-business/internal/httpx"
 )
 
@@ -22,6 +23,7 @@ type institutionAccountReceipt struct {
 	ID                string `json:"id"`
 	Username          string `json:"username"`
 	TemporaryPassword string `json:"temporaryPassword"`
+	CityCode          string `json:"cityCode,omitempty"`
 }
 
 // createInstitutionAccount 为在册机构开通唯一账号，并仅在本次响应中交接临时口令。
@@ -56,6 +58,12 @@ func (s *Service) createInstitutionAccount(w http.ResponseWriter, r *http.Reques
 		slog.Error("机构账号开通失败", "operatorId", actor.ID)
 		httpx.Error(w, 503, "institution_account_unavailable", "暂时无法开通机构账号，请稍后重试。")
 	default:
-		httpx.JSON(w, 201, institutionAccountReceipt{ID: id, Username: account.Username, TemporaryPassword: account.Password})
+		receipt := institutionAccountReceipt{ID: id, Username: account.Username, TemporaryPassword: account.Password}
+		var district string
+		if cityErr := s.db.QueryRow(r.Context(), `SELECT COALESCE(district,'')
+			FROM directory_parties WHERE id=$1`, input.InstitutionID).Scan(&district); cityErr == nil {
+			receipt.CityCode = geoarea.CityCodeForArea(district)
+		}
+		httpx.JSON(w, 201, receipt)
 	}
 }

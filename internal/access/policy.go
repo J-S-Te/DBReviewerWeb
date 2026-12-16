@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
 )
 
@@ -18,13 +17,15 @@ const (
 )
 
 type Principal struct {
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	Role       Role   `json:"roleCode"`
-	AreaCode   string `json:"areaCode,omitempty"`
-	SubjectID  string `json:"subjectId,omitempty"`
-	Subject    string `json:"subjectName,omitempty"`
-	MustChange bool   `json:"mustChangePassword"`
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	Role            Role   `json:"roleCode"`
+	AreaCode        string `json:"areaCode,omitempty"`
+	CityCode        string `json:"cityCode,omitempty"`
+	SubjectID       string `json:"subjectId,omitempty"`
+	Subject         string `json:"subjectName,omitempty"`
+	MustChange      bool   `json:"mustChangePassword"`
+	SubjectDistrict string `json:"-"`
 }
 
 type principalKey struct{}
@@ -115,7 +116,7 @@ func allowed(actor Principal, pattern string) bool {
 	case role == Regulator:
 		if pattern == "GET /api/v1/dashboard/district-response" ||
 			pattern == "GET /api/v1/dashboard/risk-by-district" {
-			return slices.Contains(cityDistricts[quzhouCityCode], actor.AreaCode)
+			return isActiveArea(actor.AreaCode)
 		}
 		return regulatorAllowed(method, path)
 	default:

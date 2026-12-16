@@ -13,6 +13,7 @@ import { dashboardPath, dashboardTabLocation } from './lib/dashboard'
 import { queryValue } from './lib/paging'
 import { publicationUnread, refreshPublicationUnread } from './lib/publications'
 import { canVisit, deniedRoute, session } from './lib/session'
+import { loginDestination } from './lib/loginEntry'
 import { businessScopes, refreshBusinessOnFocus } from './lib/scopedBusiness'
 import { cancelWorkbenchRefresh, refreshWorkbench, workbench } from './lib/workbench'
 
@@ -242,7 +243,7 @@ async function logout() {
   authFailure.value = ''
   try {
     await api('/auth/logout', { method: 'POST' })
-    window.location.replace('/login')
+    window.location.replace(loginDestination())
   } catch (error) {
     authFailure.value = errorText(error)
   }

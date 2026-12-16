@@ -256,7 +256,7 @@ func assertOperatorFilingWithoutInstitution(t *testing.T, handler http.Handler,
 	}
 	body = hit(operator, "GET", local, nil, 200).Body.Bytes()
 	if err := json.Unmarshal(body, &detail); err != nil || len(detail.Number) != 17 ||
-		!strings.HasPrefix(detail.Number, "33080099") ||
+		!strings.HasPrefix(detail.Number, "33100099") ||
 		detail.Status != "approved" || detail.AssessmentOrg != "" || !detail.AssessmentOrgOptional {
 		t.Fatalf("无测评机构的首报终审结果错误：%s", body)
 	}
@@ -447,7 +447,7 @@ func checkFilingNumberReview(t *testing.T, hit requestAccess, path, id string, v
 	var detail struct{ Number, Status string }
 	body := hit(operator, "GET", "/api/v1/operator/filings/"+id, nil, 200).Body.Bytes()
 	if err := json.Unmarshal(body, &detail); err != nil || detail.Status != "approved" ||
-		!strings.HasPrefix(detail.Number, "33080099") || len(detail.Number) != 17 {
+		!strings.HasPrefix(detail.Number, "33100099") || len(detail.Number) != 17 {
 		t.Fatalf("运营者详情未同步最终编号和审批状态: %s", body)
 	}
 	return detail.Number

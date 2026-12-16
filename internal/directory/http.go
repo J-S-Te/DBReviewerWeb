@@ -38,7 +38,7 @@ func Register(mux *http.ServeMux, pool *pgxpool.Pool) {
 // 参数 w 为响应，使用衢州驾驶舱区划资料。
 // 返回值 无，响应按区划编码排序的选项及可保存的标准名称。
 func unitAreasHTTP(w http.ResponseWriter, _ *http.Request) {
-	respond(w, http.StatusOK, page[geoarea.QuzhouAreaOption]{Items: geoarea.QuzhouAreaOptions()}, nil)
+	respond(w, http.StatusOK, page[geoarea.QuzhouAreaOption]{Items: geoarea.ActiveAreaOptions()}, nil)
 }
 
 // registerDirectory 注册两个办理角色统一的目录入口。

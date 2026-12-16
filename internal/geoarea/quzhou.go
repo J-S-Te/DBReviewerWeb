@@ -44,6 +44,7 @@ var taizhou = map[string]string{
 func RegulatorAreas() map[string]string {
 	areas := maps.Clone(quzhou)
 	maps.Copy(areas, taizhou)
+	maps.Copy(areas, ningbo)
 	return areas
 }
 
@@ -54,6 +55,14 @@ func RegulatorAreaCode(value string) string {
 	value = strings.TrimSpace(value)
 	if value == "台州" {
 		return "331000"
+	}
+	if value == "宁波" {
+		return NingboCityCode
+	}
+	for code, name := range ningbo {
+		if value == code || value == name {
+			return code
+		}
 	}
 	for code, name := range taizhou {
 		if value == code || value == name {

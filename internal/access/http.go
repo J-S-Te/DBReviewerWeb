@@ -22,6 +22,7 @@ type loginInput struct {
 	Username string `json:"username"`
 	Password string `json:"password"`
 	AreaCode string `json:"areaCode"`
+	CityCode string `json:"cityCode"`
 }
 
 type passwordInput struct {

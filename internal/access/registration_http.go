@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"grade-business/internal/geoarea"
 	"grade-business/internal/httpx"
 )
 
@@ -35,12 +36,12 @@ func registrationAreas(w http.ResponseWriter, _ *http.Request) {
 		Code  string `json:"code"`
 		Label string `json:"label"`
 	}
-	codes := cityDistricts[quzhouCityCode]
+	areas := geoarea.ActiveAreaOptions()
 	result := struct {
 		Items []option `json:"items"`
-	}{Items: make([]option, 0, len(codes))}
-	for _, code := range codes {
-		result.Items = append(result.Items, option{Code: code, Label: registrationDistrictLabel(code)})
+	}{Items: make([]option, 0, len(areas))}
+	for _, area := range areas {
+		result.Items = append(result.Items, option{Code: area.Code, Label: area.Label})
 	}
 	httpx.JSON(w, 200, result)
 }

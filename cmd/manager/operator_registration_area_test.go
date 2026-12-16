@@ -21,8 +21,11 @@ func TestOperatorRegistrationSelectedAreaOnIsolatedDB(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &areas); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"330800 市本级", "330802 柯城区", "330803 衢江区", "330822 常山县",
-		"330824 开化县", "330825 龙游县", "330881 江山市"}
+	want := []string{"330800 衢州市本级", "330802 柯城区", "330803 衢江区", "330822 常山县",
+		"330824 开化县", "330825 龙游县", "330881 江山市",
+		"330200 宁波市本级", "330203 海曙区", "330205 江北区", "330206 北仑区", "330211 镇海区",
+		"330212 鄞州区", "330213 奉化区", "330225 象山县", "330226 宁海县", "330281 余姚市",
+		"330282 慈溪市"}
 	var got []string
 	for _, area := range areas.Items {
 		got = append(got, area.Code+" "+area.Label)
