@@ -106,7 +106,7 @@ func Frontend(assets fs.FS) (http.Handler, error) {
 // 返回值 true 表示可以回退到统一的应用入口。
 func appRoute(path string) bool {
 	switch path {
-	case "/", "/login", "/account/password", "/alerts", "/monitor/publications", "/dashboard", "/audit", "/flow", "/tag-catalog",
+	case "/", "/login", "/login/ningbo", "/login/quzhou", "/account/password", "/alerts", "/monitor/publications", "/dashboard", "/audit", "/flow", "/tag-catalog",
 		"/archives/directory", "/institution/directory", "/operator/assessment-history", "/workday-calendar",
 		"/filing-material-policy", "/institution-accounts", "/operator-register", "/operator-registrations",
 		"/screen-watermark":

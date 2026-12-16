@@ -114,7 +114,7 @@ func TestAssetAndRouteFallback(t *testing.T) {
 		{"/remediations/abc", "no-cache", 200},
 		{"/hazards/abc", "no-cache", 200},
 		{"/institution/report-feedback", "no-store", 404},
-		{"/login", "no-cache", 200}, {"/account/password", "no-cache", 200},
+		{"/login", "no-cache", 200}, {"/login/ningbo", "no-cache", 200}, {"/login/quzhou", "no-cache", 200}, {"/account/password", "no-cache", 200},
 		{"/institution/workbench?institution=example", "no-cache", 200},
 		{"/institution/publications?institution=example", "no-cache", 200},
 		{"/institution/alerts?institution=example&alert=test", "no-cache", 200},
