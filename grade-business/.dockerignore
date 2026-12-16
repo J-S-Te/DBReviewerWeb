@@ -4,6 +4,8 @@
 **/.env
 **/.env.*
 data
+scripts/benchmark
+config/filing-audit.deepseek.local.json
 deploy
 coverage.out
 web/node_modules

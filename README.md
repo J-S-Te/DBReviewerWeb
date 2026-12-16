@@ -13,7 +13,9 @@
 
 统一登录入口为 `/login`。监管员须选择账号绑定的辖区，市级账号请选择对应的「市本级」。系统管理员、测评机构和运营单位选择「非辖区账号」。
 
-监管端的备案材料审阅支持原文定位、逐份 AI 预审和人工审核。M8 报告审核可[独立构建和部署](grade-business/docs/report-review-independent-release.md)，沿用 Web 登录、前端组件和数据权限。独立上传的 PDF 按账号保存，不进入正式报告目录。
+监管端负责备案材料授权、预审排队、原文定位和人工复核。备案取证和 AI 审核由 [DBFilingReviewer](https://github.com/J-S-Te/DBFilingReviewer) 提供，接入方式见[备案预审说明](grade-business/README.md#备案详情的-ai-预审)。
+
+M8 报告审核可[独立构建和部署](grade-business/docs/report-review-independent-release.md)，沿用 Web 登录、前端组件和数据权限。独立上传的 PDF 按账号保存，不进入正式报告目录。
 
 ## 本地启动
 

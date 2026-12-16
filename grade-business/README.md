@@ -197,8 +197,8 @@ PDF 文字提取需要应用进程的 `PATH` 包含 Poppler 的 `pdfinfo`、`pdf
 
 ## 备案详情的 AI 预审
 
-`Ai_Agent/grade-business` 管理办件权限、附件、必传材料政策、授权、任务队列、结果入库、
-材料预览和人工复核。浏览器只访问平台的业务接口。独立运行的 `DBFilingReviewer`
+`DBReviewerWeb/grade-business` 管理办件权限、附件、必传材料政策、授权、任务队列、结果入库、
+材料预览和人工复核。浏览器只访问平台的业务接口。独立运行的 [DBFilingReviewer](https://github.com/J-S-Te/DBFilingReviewer)
 统一维护原件取证、内容规则、图文比对、跨章核验、模型交互和审核结论。
 两个进程通过受保护的 HTTP 接口通信，审核服务无需访问平台数据库或附件目录。
 
@@ -264,7 +264,7 @@ GitHub 测试环境按 [独立服务切换说明](deploy/filing-reviewer.md) 选
 
 平台只读类型及历史导航助手由 DBFilingReviewer 的 `scripts/hostcontract` 生成。
 调整服务契约时，在审核仓库根目录执行以下命令。`PLATFORM_DIR` 指向待核对的
-`Ai_Agent/grade-business` 目录。生成成功后先检查差异，按需更新平台生成文件并验证历史回执兼容性。
+`DBReviewerWeb/grade-business` 目录。生成成功后先检查差异，按需更新平台生成文件并验证历史回执兼容性。
 平台编译时无需引入审核仓库。
 
 ```sh
@@ -273,10 +273,9 @@ go run ./scripts/hostcontract > "$contract_file" &&
   diff -u "$PLATFORM_DIR/internal/filingcontract/view_gen.go" "$contract_file"
 ```
 
-离线基准、合成材料、标注和回放工具在 DBFilingReviewer 的 `scripts/benchmark`、
-`cmd/filing-audit-benchmark` 和 `tests/`。在审核仓库根目录执行
-`go test ./tests/filing_audit_plan ./scripts/benchmark`，评测命令和输入说明见
-`tests/FILING_AUDIT_EVALUATION.md`。带原文的审计包、人工批注和材料仅存放在获准的私有目录。
+备案规则和离线评测由 DBFilingReviewer 维护，见[评测说明](https://github.com/J-S-Te/DBFilingReviewer/blob/main/tests/FILING_AUDIT_EVALUATION.md)。
+带原文的审计包、人工批注和材料仅存放在获准的私有目录。平台的旧评测目录
+`scripts/benchmark/` 已从版本管理和镜像构建上下文中排除。
 
 ## 执行验收
 
