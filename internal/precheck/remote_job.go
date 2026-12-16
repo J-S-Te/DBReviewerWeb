@@ -30,7 +30,7 @@ func (s *Service) reviewInput(ctx context.Context, claim *filingClaim, p reviewe
 	var in reviewerManifest
 	if run.profile != p.stamp() {
 		if run.attempt != 1 || claim.visual != nil {
-			return in, errAIInputSuperseded
+			return in, run.inputSuperseded("审核版本已更新，当前批次不能代为切换版本")
 		}
 		tag, err := s.pool.Exec(ctx, `UPDATE filing_prechecks SET check_profile=$3
  `+currentPrecheckClaim+` AND attempt=1 AND NOT EXISTS(
@@ -39,7 +39,7 @@ func (s *Service) reviewInput(ctx context.Context, claim *filingClaim, p reviewe
 			return in, err
 		}
 		if tag.RowsAffected() != 1 {
-			return in, errAIInputSuperseded
+			return in, run.inputSuperseded("审核版本已更新，但当前批次无法切换版本")
 		}
 		run.profile = p.stamp()
 	}
@@ -49,7 +49,7 @@ func (s *Service) reviewInput(ctx context.Context, claim *filingClaim, p reviewe
 			return in, err
 		}
 		if run.unitKey != "" && run.unitKey != unitFingerprint(unit) {
-			return in, errAIInputSuperseded
+			return in, run.inputSuperseded("单位名录信息已变化")
 		}
 		run.unit = unit
 	}
@@ -66,7 +66,7 @@ func (s *Service) reviewInput(ctx context.Context, claim *filingClaim, p reviewe
 		in.VisualRecheck = &claim.visual.Target
 		i := slices.IndexFunc(materials, func(m Material) bool { return m.ID == in.VisualRecheck.AttachmentID })
 		if i < 0 {
-			return in, errAIInputSuperseded
+			return in, run.inputSuperseded("补审目标图已变化")
 		}
 		materials = materials[i : i+1]
 	} else {
@@ -227,7 +227,11 @@ func (s *Service) checkRemote(ctx context.Context, claim *filingClaim, progress 
 	case errors.Is(err, errAIInputSuperseded):
 		result.coverage = nil
 		result.issues = nil
-		result.failure = "材料、单位或审核版本已变化，请重新发起预审。"
+		if reason := supersededReason(err); reason != "" {
+			result.failure = "材料、单位或审核版本已变化（" + reason + "），请重新发起预审。"
+		} else {
+			result.failure = "材料、单位或审核版本已变化，请重新发起预审。"
+		}
 	case errors.Is(err, errVisualRecheckDisabled):
 		result.failure = errVisualRecheckDisabled.Error()
 	case err != nil && out.Coverage != nil:
