@@ -125,17 +125,45 @@ func RegulatorAreaNames(ctx context.Context) map[string]string {
 	return areas
 }
 
-// Districts 为辖区查询提供当前账号可访问的标准区县名称与编码。
-// 参数 ctx 为带监管身份的请求上下文。
-// 返回值 非监管员返回 nil，监管员返回编码、标准全称和受支持的历史简写。
-func Districts(ctx context.Context) []string {
-	if actor, ok := Current(ctx); ok && (actor.Role == OrgAdmin || actor.Role == Operator) &&
-		actor.CityCode != "" && len(districtCodes(actor.CityCode)) > 0 {
-		result := make([]string, 0, 2*len(cityDistricts[actor.CityCode]))
-		for _, code := range districtCodes(actor.CityCode) {
-			result = append(result, code, districtNames[code])
+// subjectDistricts 返回机构/运营者主体本身所属区县的编码与名称。
+// 参数 actor 为已验证的机构或运营者身份。
+// 返回值 主体所在区县范围；无区县信息时回退到主体所属城市。
+func subjectDistricts(actor Principal) []string {
+	raw := strings.TrimSpace(actor.SubjectDistrict)
+	if raw != "" {
+		code := geoarea.RegulatorAreaCode(raw)
+		if code != "" {
+			if geoarea.IsCityCode(code) {
+				return districtScopeForCity(code)
+			}
+			return []string{code, districtNames[code]}
 		}
-		return result
+	}
+	if actor.CityCode != "" {
+		return districtScopeForCity(actor.CityCode)
+	}
+	return nil
+}
+
+// districtScopeForCity 将市级区划展开为其下辖区县及市本级。
+func districtScopeForCity(city string) []string {
+	codes := districtCodes(city)
+	if len(codes) == 0 {
+		return nil
+	}
+	result := make([]string, 0, 2*len(codes))
+	for _, code := range codes {
+		result = append(result, code, districtNames[code])
+	}
+	return result
+}
+
+// Districts 为辖区查询提供当前账号可访问的标准区县名称与编码。
+// 参数 ctx 为请求上下文。
+// 返回值 监管员返回其登录辖区；机构与运营者返回主体所在区县（缺失时回退到主体城市）；其他角色返回 nil。
+func Districts(ctx context.Context) []string {
+	if actor, ok := Current(ctx); ok && (actor.Role == OrgAdmin || actor.Role == Operator) {
+		return subjectDistricts(actor)
 	}
 	areas := RegulatorAreaNames(ctx)
 	if areas == nil {
