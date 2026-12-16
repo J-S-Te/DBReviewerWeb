@@ -138,6 +138,8 @@ func regulatorAllowed(method, path string) bool {
 		return false
 	case strings.HasPrefix(bare, "/filing-history-import"), strings.HasPrefix(bare, "/reports/import-"):
 		return false
+	case strings.HasSuffix(bare, "/stage-detail"), strings.HasSuffix(bare, "/stage-detail/{callId}"):
+		return false
 	default:
 		return true
 	}
