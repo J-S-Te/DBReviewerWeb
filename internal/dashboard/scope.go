@@ -9,7 +9,7 @@ import (
 	"grade-business/internal/geoarea"
 )
 
-var dashboardDistrictNames = geoarea.ActiveAreas()
+var dashboardDistrictNames = geoarea.RegulatorAreas()
 
 type districtScope struct {
 	aliases     map[string]string

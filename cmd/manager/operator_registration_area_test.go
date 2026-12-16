@@ -25,7 +25,9 @@ func TestOperatorRegistrationSelectedAreaOnIsolatedDB(t *testing.T) {
 		"330824 开化县", "330825 龙游县", "330881 江山市",
 		"330200 宁波市本级", "330203 海曙区", "330205 江北区", "330206 北仑区", "330211 镇海区",
 		"330212 鄞州区", "330213 奉化区", "330225 象山县", "330226 宁海县", "330281 余姚市",
-		"330282 慈溪市"}
+		"330282 慈溪市",
+		"331000 台州市本级", "331002 椒江区", "331003 黄岩区", "331004 路桥区", "331022 三门县",
+		"331023 天台县", "331024 仙居县", "331081 温岭市", "331082 临海市", "331083 玉环市"}
 	var got []string
 	for _, area := range areas.Items {
 		got = append(got, area.Code+" "+area.Label)
@@ -35,7 +37,7 @@ func TestOperatorRegistrationSelectedAreaOnIsolatedDB(t *testing.T) {
 	}
 
 	input := registrationInput("选择柯城区单位", "91330102MA1000001J", "chosen-kecheng")
-	for _, invalid := range []string{"", "331002", "柯城区"} {
+	for _, invalid := range []string{"", "柯城区"} {
 		input["areaCode"] = invalid
 		hit(nil, "POST", publicRegistrationPath, input, 400)
 	}

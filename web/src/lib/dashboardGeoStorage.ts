@@ -1,4 +1,4 @@
-const boundaryKey = 'grade-business.dashboard.district-boundaries.v2'
+const boundaryKey = 'grade-business.dashboard.district-boundaries.v3'
 let currentBoundary: string | null = null
 let volatile = false
 

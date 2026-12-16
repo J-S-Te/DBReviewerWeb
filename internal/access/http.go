@@ -99,6 +99,9 @@ func (s *Service) authorize(w http.ResponseWriter, r *http.Request, next http.Ha
 		httpx.Error(w, 403, "permission_denied", "当前账号无权访问此业务。")
 		return
 	}
+	if !s.guardRegulatorResourceScope(w, r, ctx, actor) {
+		return
+	}
 	next.ServeHTTP(w, r.WithContext(ctx))
 }
 

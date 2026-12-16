@@ -31,13 +31,15 @@ func activeAreaCode(value string) string {
 		return geoarea.NingboCityCode
 	case "quzhou", geoarea.QuzhouCityCode:
 		return geoarea.QuzhouCityCode
+	case "taizhou", "331000":
+		return "331000"
 	default:
 		return ""
 	}
 }
 
-// isActiveArea 判断账号区划是否属于当前开放的衢州或宁波城市。
-func isActiveArea(areaCode string) bool {
+// requiresCityLogin 判断账号是否必须通过城市专属入口登录（宁波、衢州）。
+func requiresCityLogin(areaCode string) bool {
 	city := geoarea.CityCodeForArea(areaCode)
 	return city == geoarea.QuzhouCityCode || city == geoarea.NingboCityCode
 }
@@ -65,7 +67,7 @@ func loginAreas(w http.ResponseWriter, r *http.Request) {
 	}
 	items := make([]option, 0)
 	if city != "" {
-		for _, area := range geoarea.ActiveAreaOptions() {
+		for _, area := range geoarea.RegulatorAreaOptions() {
 			if geoarea.CityCodeForArea(area.Code) == city {
 				items = append(items, option{Code: area.Code, Label: area.Label})
 			}
@@ -81,11 +83,11 @@ type dashboardArea struct {
 	Districts []string `json:"districts"`
 }
 
-// quzhouDashboard 返回衢州监管驾驶舱可展示的区划。
+// quzhouDashboard 返回监管驾驶舱可展示的区划。
 // 参数 areaCode 为账号绑定的行政区代码。
-// 返回值 衢州市或区县的地图范围，其他账号返回 nil。
+// 返回值 当前监管区划及下属区县的地图范围，其他账号返回 nil。
 func quzhouDashboard(areaCode string) *dashboardArea {
-	if !isActiveArea(areaCode) {
+	if districtNames[areaCode] == "" {
 		return nil
 	}
 	area := &dashboardArea{Name: districtNames[areaCode]}
@@ -128,7 +130,7 @@ func RegulatorAreaNames(ctx context.Context) map[string]string {
 // 返回值 非监管员返回 nil，监管员返回编码、标准全称和受支持的历史简写。
 func Districts(ctx context.Context) []string {
 	if actor, ok := Current(ctx); ok && (actor.Role == OrgAdmin || actor.Role == Operator) &&
-		actor.CityCode != "" && isActiveArea(actor.CityCode) {
+		actor.CityCode != "" && len(districtCodes(actor.CityCode)) > 0 {
 		result := make([]string, 0, 2*len(cityDistricts[actor.CityCode]))
 		for _, code := range districtCodes(actor.CityCode) {
 			result = append(result, code, districtNames[code])

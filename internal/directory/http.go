@@ -151,7 +151,7 @@ func (e endpoint) detailHTTP(w http.ResponseWriter, r *http.Request) {
 		respond(w, http.StatusOK, nil, err)
 		return
 	}
-	item, err := readEntry(r.Context(), e.service.pool, kind, scope, r.PathValue("id"))
+	item, err := readEntry(r.Context(), e.service.pool, kind, scope, r.PathValue("id"), e.service.districtScope(r.Context()))
 	respond(w, http.StatusOK, e.presentEntry(kind, item), err)
 }
 
@@ -186,7 +186,7 @@ func (e endpoint) historyHTTP(w http.ResponseWriter, r *http.Request) {
 		respond(w, http.StatusOK, nil, err)
 		return
 	}
-	page, err := e.service.history(r.Context(), kind, scope, r.PathValue("id"), cursor)
+	page, err := e.service.history(r.Context(), kind, scope, r.PathValue("id"), cursor, e.service.districtScope(r.Context()))
 	respond(w, http.StatusOK, page, err)
 }
 

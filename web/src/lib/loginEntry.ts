@@ -1,5 +1,5 @@
 const key = 'grade-business.login.city'
-const cities = new Set(['ningbo', 'quzhou'])
+const cities = new Set(['ningbo', 'quzhou', 'taizhou'])
 
 export function cityFromLoginRoute(value: unknown): string {
   return typeof value === 'string' && cities.has(value) ? value : ''
@@ -28,5 +28,5 @@ export function loginDestination(redirect?: string): string {
 }
 
 export function loginCityCode(city: string): string {
-  return city === 'ningbo' ? '330200' : city === 'quzhou' ? '330800' : ''
+  return city === 'ningbo' ? '330200' : city === 'quzhou' ? '330800' : city === 'taizhou' ? '331000' : ''
 }

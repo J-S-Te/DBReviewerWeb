@@ -10,19 +10,22 @@ const boundaries = `{"type":"FeatureCollection","features":[
   {"type":"Feature","properties":{"name":"测试二区"},"geometry":${multipolygon}}
 ]}`
 
-test('衢州和宁波底图覆盖十六个法定县级行政区并可生成地图标签', () => {
+test('衢州、宁波和台州底图覆盖二十五个法定县级行政区并可生成地图标签', () => {
   const source = readFileSync(new URL('../assets/district-boundaries.geojson', import.meta.url), 'utf8')
   const { features, metadata } = JSON.parse(source)
-  assert.deepEqual(metadata.cityCodes, ['330800', '330200'])
+  assert.deepEqual(metadata.cityCodes, ['330800', '330200', '331000'])
   assert.deepEqual(features.map(({ properties }) => [properties.code, properties.name]), [
     ['330802', '柯城区'], ['330803', '衢江区'], ['330822', '常山县'],
     ['330824', '开化县'], ['330825', '龙游县'], ['330881', '江山市'],
     ['330203', '海曙区'], ['330205', '江北区'], ['330206', '北仑区'], ['330211', '镇海区'],
     ['330212', '鄞州区'], ['330213', '奉化区'], ['330225', '象山县'], ['330226', '宁海县'],
     ['330281', '余姚市'], ['330282', '慈溪市'],
+    ['331002', '椒江区'], ['331003', '黄岩区'], ['331004', '路桥区'],
+    ['331022', '三门县'], ['331023', '天台县'], ['331024', '仙居县'],
+    ['331081', '温岭市'], ['331082', '临海市'], ['331083', '玉环市'],
   ])
   const paths = projectDistrictBoundaries(readDistrictBoundaries(source))
-  assert.equal(paths.length, 16)
+  assert.equal(paths.length, 25)
   for (const path of paths) {
     assert.match(path.path, /^M/)
     assert.equal(path.label.length, 2)
@@ -79,7 +82,7 @@ test('拒绝重复区县、不闭合、多余坐标数和自带非 WGS84 坐标�
 test('风险沙盘按原型的 34 个东西模型单位投影真实底图', () => {
   const source = readFileSync(new URL('../assets/district-boundaries.geojson', import.meta.url), 'utf8')
   const { outlines, metersPerUnit } = projectRiskSandbox(readDistrictBoundaries(source))
-  assert.equal(outlines.length, 16)
+  assert.equal(outlines.length, 25)
   assert.ok(outlines.every(row => row.label.every(Number.isFinite)))
   const x = outlines.flatMap(row => row.rings.flatMap(([outer]) => outer.map(([value]) => value)))
   assert.ok(Math.abs(Math.max(...x) - 17) < 1e-9)

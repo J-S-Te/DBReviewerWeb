@@ -179,8 +179,12 @@ func scanEntry(row pgx.CollectableRow) (entry, error) {
 // readEntry 按标识和机构归属读取单条已登记名录。
 // 参数 ctx、q 为查询上下文及连接，kind、scope、id 限定条目的类别和范围。
 // 返回值 名录条目或不存在、数据库错误。
-func readEntry(ctx context.Context, q reader, kind, scope, id string) (entry, error) {
-	rows, err := queryDirectory(ctx, q, listFilter{kind: kind, scope: scope, status: "all"}, id)
+func readEntry(ctx context.Context, q reader, kind, scope, id string, scoped ...[]string) (entry, error) {
+	input := listFilter{kind: kind, scope: scope, status: "all"}
+	if len(scoped) > 0 {
+		input.districts = scoped[0]
+	}
+	rows, err := queryDirectory(ctx, q, input, id)
 	if err != nil {
 		return entry{}, err
 	}
@@ -190,8 +194,8 @@ func readEntry(ctx context.Context, q reader, kind, scope, id string) (entry, er
 // history 返回当前机构有权访问的、从新到旧的目录变更记录。
 // 参数 ctx 为请求上下文，kind、scope、id 指定历史记录的目标，before 为空或分页位置。
 // 返回值 历史记录分页或数据库错误。
-func (s service) history(ctx context.Context, kind, scope, id string, before int64) (page[event], error) {
-	item, err := readEntry(ctx, s.pool, kind, scope, id)
+func (s service) history(ctx context.Context, kind, scope, id string, before int64, scoped ...[]string) (page[event], error) {
+	item, err := readEntry(ctx, s.pool, kind, scope, id, scoped...)
 	if err != nil {
 		return page[event]{}, err
 	}

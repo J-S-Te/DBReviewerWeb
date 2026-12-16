@@ -29,6 +29,15 @@ func TestRegulatorModuleScopeOnIsolatedDB(t *testing.T) {
 	if _, err := db.Exec(t.Context(), "UPDATE business_cases SET status='approved' WHERE id IN ($1,$2)", own, other); err != nil {
 		t.Fatal(err)
 	}
+	var ownReport, otherReport string
+	if err := db.QueryRow(t.Context(), `INSERT INTO business_cases(kind,number,system_name,organization_name,assessment_org,risk,filing_id,status)
+		VALUES ('report','NB-REPORT-OWN','NB-SCOPE-OWN','权限单位甲','权限机构甲','low',$1,'pending_initial') RETURNING id::text`, own).Scan(&ownReport); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(t.Context(), `INSERT INTO business_cases(kind,number,system_name,organization_name,assessment_org,risk,filing_id,status)
+		VALUES ('report','NB-REPORT-OTHER','NB-SCOPE-OTHER','权限单位乙','权限机构乙','low',$1,'pending_initial') RETURNING id::text`, other).Scan(&otherReport); err != nil {
+		t.Fatal(err)
+	}
 	for _, row := range []struct{ username, name, area, key string }{
 		{"scope-330203", "海曙区监管员", "330203", "scope-330203"},
 		{"scope-330205", "江北区监管员", "330205", "scope-330205"},
@@ -107,4 +116,9 @@ func TestRegulatorModuleScopeOnIsolatedDB(t *testing.T) {
 		}
 	}
 	hit(otherCounty, "GET", "/api/v1/archives/units", nil, 200)
+	hit(county, "GET", "/api/v1/reports/"+ownReport, nil, 200)
+	hit(county, "GET", "/api/v1/reports/"+otherReport, nil, 404)
+	hit(county, "GET", "/api/v1/reports/"+ownReport+"/compliance", nil, 200)
+	hit(county, "GET", "/api/v1/reports/"+otherReport+"/compliance", nil, 404)
+	hit(county, "GET", "/api/v1/reports/"+otherReport+"/ai-review/runs", nil, 404)
 }

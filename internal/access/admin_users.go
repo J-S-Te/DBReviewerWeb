@@ -57,6 +57,8 @@ func adminLoginPath(city string) string {
 		return "/login/ningbo"
 	case geoarea.QuzhouCityCode:
 		return "/login/quzhou"
+	case "331000":
+		return "/login/taizhou"
 	default:
 		return "/login"
 	}
@@ -175,7 +177,7 @@ func (s *Service) adminUserOptions(w http.ResponseWriter, r *http.Request) {
 		Areas    []areaOption    `json:"areas"`
 		Subjects []subjectOption `json:"subjects"`
 	}{Areas: []areaOption{}, Subjects: []subjectOption{}}
-	for _, option := range geoarea.ActiveAreaOptions() {
+	for _, option := range geoarea.RegulatorAreaOptions() {
 		if geoarea.CityCodeForArea(option.Code) == city {
 			response.Areas = append(response.Areas, areaOption{Code: option.Code, Label: option.Label})
 		}
@@ -225,7 +227,7 @@ func (s *Service) adminUserCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	city := adminCityCode(input.CityCode)
-	area := geoarea.ActiveAreaCode(input.AreaCode)
+	area := geoarea.RegulatorAreaCode(input.AreaCode)
 	if role == SystemAdmin {
 		if city != "" || area != "" || input.SubjectID != "" {
 			httpx.Error(w, 400, "invalid_scope", "超级管理员不绑定城市、区划或主体。")
