@@ -44,6 +44,14 @@ const reportAuditRoute = "/reports/{id}/review-actions"
 const reportAuditPattern = "POST /api/v1" + reportAuditRoute
 const reportAuditPermission = "admin.grade.report.audit"
 
+const (
+	knowledgeEditPermission      = "admin.agent.kb.edit"
+	monitorRuleConfigPermission  = "admin.monitor.rule.config"
+	caseEditPermission           = "admin.grade.case.edit"
+	filingAuditPermission        = "admin.grade.filing.audit"
+	userManagementEditPermission = "admin.sys.user.edit"
+)
+
 // isAIReviewPattern 仅匹配固定的审核入口、任务及结果接口。
 func isAIReviewPattern(pattern string) bool {
 	switch pattern {
@@ -167,13 +175,14 @@ type sessionView struct {
 	Dashboard   *dashboardArea `json:"dashboardArea,omitempty"`
 }
 
-// businessPermissionCodes 返回共享同一套业务操作码的角色（系统管理员/监管员）的能力，
-// 避免两处列表各自漂移。
+// businessPermissionCodes 返回业务角色共享的操作码；用户管理仍为平台超级管理员专属，
+// 不能把 admin.sys.user.edit 作为通用业务码下发，否则权限码会宣称一个未开放的页面。
+// 系统管理员在此清单外额外获得 userManagementEditPermission。
 // 参数 无。
 // 返回值 新的权限码切片，调用方修改不会影响其他账号。
 func businessPermissionCodes() []string {
-	return []string{"admin.agent.kb.edit", "admin.monitor.rule.config",
-		"admin.grade.case.edit", "admin.grade.filing.audit", "admin.sys.user.edit", registrationPermission}
+	return []string{knowledgeEditPermission, monitorRuleConfigPermission,
+		caseEditPermission, filingAuditPermission, registrationPermission}
 }
 
 // view 提供当前角色可用的数据范围、页面、菜单和操作权限。
@@ -190,7 +199,7 @@ func view(actor Principal) sessionView {
 			"/supervisions", "/material-expiries", "/assessment-dues", "/monitor/publications",
 			"/knowledge", "/dashboard", "/audit", "/workday-calendar", "/tag-catalog", "/institution-accounts",
 			"/operator-registrations", "/screen-watermark", "/system/users"}
-		data.Permissions = businessPermissionCodes()
+		data.Permissions = append(businessPermissionCodes(), userManagementEditPermission)
 	case Regulator:
 		data.DataScope, data.Home = "AREA", "/filings"
 		data.Menu = []string{"home", "grade", "archive", "monitor", "agent", "system"}
