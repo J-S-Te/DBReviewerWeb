@@ -14,6 +14,7 @@ export interface Session {
   portal: 'admin' | 'institution' | 'operator'
   dataScope: 'ALL' | 'AREA' | 'ORG' | 'UNIT'
   areaCode?: string
+  cityCode?: string
   dashboardArea?: DashboardArea
   subjectId?: string
   subjectName?: string

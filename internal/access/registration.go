@@ -16,6 +16,7 @@ import (
 
 	"grade-business/internal/creditcode"
 	"grade-business/internal/directory"
+	"grade-business/internal/geoarea"
 	"grade-business/internal/privacy"
 )
 
@@ -91,15 +92,15 @@ func normalizeRegistration(input *registrationInput) bool {
 	return registrationText(input.UnitName, 200, false) && registrationText(input.ContactName, 100, false) &&
 		validCreditCode(input.CreditCode) && registrationPhone.MatchString(input.Phone) &&
 		usernamePattern.MatchString(input.Username) && strongPassword(input.Password) &&
-		!strings.ContainsRune(input.Password, 0) && (input.AreaCode == nil || quzhouNames[*input.AreaCode] != "")
+		!strings.ContainsRune(input.Password, 0) && (input.AreaCode == nil || activeNames[*input.AreaCode] != "")
 }
 
 // registrationDistrictLabel 按注册和审批界面的口径显示行政归属。
 // 参数 area 为审核或申请人选择的区划代码。
 // 返回值 显示名称，未知代码返回空字符串。
 func registrationDistrictLabel(area string) string {
-	if area == quzhouCityCode {
-		return "市本级"
+	if geoarea.IsCityCode(area) && districtNames[area] != "" {
+		return districtNames[area] + "本级"
 	}
 	return districtNames[area]
 }

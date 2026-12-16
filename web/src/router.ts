@@ -1,7 +1,12 @@
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 import { canVisit, deniedRoute, refreshSession, reviewLoginDestination, session } from './lib/session'
 import { standaloneReportReview } from './lib/api'
+import { loginDestination } from './lib/loginEntry'
 import { caseLabels, type CaseKind } from './lib/domain'
+
+function isLoginPage(path: string) {
+  return path === '/login' || path.startsWith('/login/')
+}
 
 /**
  * 用途 统一登记备案或测评的各个直接访问页面。
@@ -59,7 +64,7 @@ const loadSignIn = () => import('./views/SignIn.vue')
 export const router = createRouter({
   history: createWebHistory(),
   routes: [
-    { path: '/login', component: loadSignIn, meta: { authLayout: true } },
+    { path: '/login/:city?', component: loadSignIn, meta: { authLayout: true } },
     { path: '/operator-register', component: () => import('./views/OperatorRegister.vue'),
       meta: { authLayout: true, title: '运营单位注册' } },
     { path: '/operator-registrations', component: () => import('./views/OperatorRegistrationReview.vue'),
@@ -217,8 +222,8 @@ router.beforeEach(async to => {
     window.location.assign(to.fullPath)
     return false
   }
-  const publicPage = to.path === '/login' || to.path === '/operator-register'
-  if (to.path === '/login') {
+  const publicPage = isLoginPage(to.path) || to.path === '/operator-register'
+  if (isLoginPage(to.path)) {
     void loadSignIn().catch(() => {
       // 这里只进行预加载，实际路由加载失败由 Vue Router 报告。
     })
@@ -228,15 +233,15 @@ router.beforeEach(async to => {
     actor = await refreshSession()
   } catch {
     session.value = null
-    return publicPage ? true : { path: '/login', query: { redirect: to.fullPath } }
+    return publicPage ? true : loginDestination(to.fullPath)
   }
   if (!actor) {
-    return publicPage ? true : { path: '/login', query: { redirect: to.fullPath } }
+    return publicPage ? true : loginDestination(to.fullPath)
   }
   if (actor.mustChangePassword) {
     if (to.path === '/account/password') return true
     const redirect = canVisit(actor, '/review')
-      ? reviewLoginDestination(to.path === '/login' ? to.query.redirect : to.fullPath, to.hash)
+      ? reviewLoginDestination(isLoginPage(to.path) ? to.query.redirect : to.fullPath, to.hash)
       : undefined
     return { path: '/account/password', query: { redirect } }
   }
@@ -267,7 +272,7 @@ router.afterEach((to, _from, failure) => {
 
 window.addEventListener('grade-business-session-expired', () => {
   const current = router.currentRoute.value
-  if (current.path !== '/login') {
-    void router.replace({ path: '/login', query: { redirect: current.fullPath } })
+  if (!isLoginPage(current.path)) {
+    void router.replace(loginDestination(current.fullPath))
   }
 })

@@ -9,7 +9,7 @@ import (
 	"grade-business/internal/geoarea"
 )
 
-var dashboardDistrictNames = geoarea.QuzhouAreas()
+var dashboardDistrictNames = geoarea.ActiveAreas()
 
 type districtScope struct {
 	aliases     map[string]string
@@ -24,7 +24,7 @@ func resolveDistrictScope(ctx context.Context, requested *string) (*string, dist
 	if areas == nil {
 		var scope districtScope
 		if requested != nil {
-			code := geoarea.QuzhouAreaCode(*requested)
+			code := geoarea.ActiveAreaCode(*requested)
 			if name, known := dashboardDistrictNames[code]; known {
 				scope.aliases = map[string]string{code: name, name: name}
 				return &name, scope, true
@@ -61,7 +61,7 @@ func (scope districtScope) districtOptions(rows []districtRisk) []string {
 		return slices.Sorted(maps.Keys(names))
 	}
 	for code, name := range dashboardDistrictNames {
-		if code != geoarea.QuzhouCityCode {
+		if !geoarea.IsCityCode(code) {
 			names[name] = struct{}{}
 		}
 	}

@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"grade-business/internal/geoarea"
 	"grade-business/internal/privacy"
 )
 
@@ -57,7 +58,7 @@ type loginSourceWindow struct {
 }
 
 const principalFields = `a.id::text,a.display_name,a.role_code,COALESCE(a.area_code,''),
-    COALESCE(a.subject_id::text,''),COALESCE(p.scope_name,''),a.must_change_password`
+    COALESCE(a.subject_id::text,''),COALESCE(p.scope_name,''),a.must_change_password,COALESCE(p.district,'')`
 const principalJoin = ` LEFT JOIN directory_parties p ON p.id=a.subject_id AND p.kind=a.subject_kind`
 const loginEligible = `a.enabled AND (a.subject_id IS NULL OR
     (p.status='active' AND p.merged_into_id IS NULL
@@ -85,7 +86,61 @@ func New(pool *pgxpool.Pool, options ...Options) *Service {
 // 参数 actor 为待填充的账号身份。
 // 返回值 与 SQL 查询列顺序一致的字段指针。
 func fields(actor *Principal) []any {
-	return []any{&actor.ID, &actor.Name, &actor.Role, &actor.AreaCode, &actor.SubjectID, &actor.Subject, &actor.MustChange}
+	return []any{&actor.ID, &actor.Name, &actor.Role, &actor.AreaCode, &actor.SubjectID, &actor.Subject, &actor.MustChange, &actor.SubjectDistrict}
+}
+
+// setPrincipalCity 按账号角色和可信区划计算城市，不信任客户端传入的城市值。
+func setPrincipalCity(actor *Principal) {
+	switch actor.Role {
+	case Regulator:
+		actor.CityCode = geoarea.CityCodeForArea(actor.AreaCode)
+	case OrgAdmin, Operator:
+		actor.CityCode = geoarea.CityCodeForArea(actor.SubjectDistrict)
+	default:
+		actor.CityCode = ""
+	}
+}
+
+// inferredCityForOrgAdmin 在机构主档没有区划时，仅允许从关联单位唯一城市推断。
+func (s *Service) setActorCity(ctx context.Context, actor *Principal) error {
+	setPrincipalCity(actor)
+	if actor.Role == OrgAdmin {
+		city, err := s.inferredCityForOrgAdmin(ctx, actor)
+		if err != nil {
+			return err
+		}
+		actor.CityCode = city
+	}
+	return nil
+}
+
+func (s *Service) inferredCityForOrgAdmin(ctx context.Context, actor *Principal) (string, error) {
+	if actor.Role != OrgAdmin || actor.SubjectID == "" || actor.CityCode != "" {
+		return actor.CityCode, nil
+	}
+	rows, err := s.db.Query(ctx, `SELECT DISTINCT COALESCE(u.district,'')
+		FROM directory_unit_memberships m JOIN directory_parties u ON u.id=m.unit_id AND u.kind='unit'
+		WHERE m.institution_id=$1`, actor.SubjectID)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	city := ""
+	for rows.Next() {
+		var district string
+		if err := rows.Scan(&district); err != nil {
+			return "", err
+		}
+		candidate := geoarea.CityCodeForArea(district)
+		if candidate == "" || candidate != geoarea.QuzhouCityCode && candidate != geoarea.NingboCityCode {
+			return "", nil
+		}
+		if city != "" && city != candidate {
+			return "", nil
+		}
+		city = candidate
+	}
+	return city, rows.Err()
 }
 
 // authenticate 用途为通过账号索引验证凭据、账号可用性和登录辖区。
@@ -105,9 +160,32 @@ func (s *Service) authenticate(ctx context.Context, input loginInput) (Principal
 	if !passwordMatches(input.Password, salt, hash) || err != nil {
 		return Principal{}, nil, errCredential
 	}
-	matches := input.AreaCode == ""
-	if actor.Role == Regulator {
-		matches = districtNames[input.AreaCode] != "" && input.AreaCode == actor.AreaCode
+	setPrincipalCity(&actor)
+	if actor.Role == OrgAdmin {
+		if city, cityErr := s.inferredCityForOrgAdmin(ctx, &actor); cityErr != nil {
+			return Principal{}, nil, cityErr
+		} else {
+			actor.CityCode = city
+		}
+	}
+	requestedCity := strings.TrimSpace(input.CityCode)
+	if requestedCity != "" {
+		requestedCity = activeAreaCode(requestedCity)
+		if requestedCity == "" {
+			return Principal{}, nil, errCredential
+		}
+	}
+	matches := false
+	switch actor.Role {
+	case SystemAdmin:
+		matches = input.AreaCode == "" && requestedCity == ""
+	case Regulator:
+		matches = districtNames[input.AreaCode] != "" && input.AreaCode == actor.AreaCode &&
+			(requestedCity == "" || requestedCity == actor.CityCode)
+	case OrgAdmin, Operator:
+		// 属于活动城市的机构/运营者必须从城市入口登录；台州等历史兼容城市保留无 city 入口。
+		matches = input.AreaCode == "" && (requestedCity != "" && actor.CityCode != "" &&
+			requestedCity == actor.CityCode || requestedCity == "" && !isActiveArea(actor.CityCode))
 	}
 	if !matches {
 		return Principal{}, nil, errCredential
@@ -176,8 +254,14 @@ func (s *Service) session(r *http.Request) (Principal, error) {
 		FROM access_sessions t`+sessionJoin+`
 		WHERE t.token_hash=$1 AND `+sessionActive,
 		hash[:], idle.Seconds(), step.Seconds()).Scan(append(fields(&actor), &refresh)...)
-	if err != nil || !refresh {
+	if err != nil {
 		return actor, err
+	}
+	if cityErr := s.setActorCity(r.Context(), &actor); cityErr != nil {
+		return Principal{}, cityErr
+	}
+	if !refresh {
+		return actor, nil
 	}
 	return s.refreshSession(r.Context(), hash, idle, step)
 }
@@ -191,7 +275,7 @@ func (s *Service) refreshSession(ctx context.Context, hash [32]byte, idle, step 
 		SELECT token_hash,account_id,expires_at,last_seen_at
 		FROM access_sessions WHERE token_hash=$1 FOR UPDATE
 	), eligible(token_hash,last_seen_at,id,display_name,role_code,area_code,subject_id,
-		scope_name,must_change_password) AS MATERIALIZED (
+		scope_name,must_change_password,subject_district) AS MATERIALIZED (
 		SELECT t.token_hash,t.last_seen_at,`+principalFields+`
 		FROM locked t`+sessionJoin+` WHERE `+sessionActive+`
 	), refreshed AS (
@@ -199,9 +283,15 @@ func (s *Service) refreshSession(ctx context.Context, hash [32]byte, idle, step 
 		FROM eligible e WHERE t.token_hash=e.token_hash
 		  AND e.last_seen_at<=statement_timestamp()-make_interval(secs => $3)
 	)
-	SELECT id,display_name,role_code,area_code,subject_id,scope_name,must_change_password
+	SELECT id,display_name,role_code,area_code,subject_id,scope_name,must_change_password,subject_district
 	FROM eligible`, hash[:], idle.Seconds(), step.Seconds()).Scan(fields(&actor)...)
-	return actor, err
+	if err != nil {
+		return actor, err
+	}
+	if err := s.setActorCity(ctx, &actor); err != nil {
+		return Principal{}, err
+	}
+	return actor, nil
 }
 
 // limitLogin 限制账号口令校验的频率及计数器存量。

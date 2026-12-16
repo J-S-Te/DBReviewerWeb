@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+
+	"grade-business/internal/geoarea"
 )
 
 const (
@@ -98,13 +100,17 @@ func generateFilingNumber(ctx context.Context, tx pgx.Tx, id, confirmed string) 
 	if err != nil {
 		return "", err
 	}
+	authorityCode, err := filingAuthorityForCase(ctx, tx, id)
+	if err != nil {
+		return "", err
+	}
 	// 同一公安机关共用发号锁，审批回滚时不会占用序号。
-	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(271123881,$1::text::integer)", filingAuthorityCode); err != nil {
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(271123881,$1::text::integer)", authorityCode); err != nil {
 		return "", err
 	}
 	var unitSerial, systemSerial int
 	var year string
-	err = tx.QueryRow(ctx, filingSerialSQL, id, filingNumberPattern, filingAuthorityCode).
+	err = tx.QueryRow(ctx, filingSerialSQL, id, filingNumberPattern, authorityCode).
 		Scan(&unitSerial, &systemSerial, &year)
 	if err != nil {
 		return "", err
@@ -112,7 +118,26 @@ func generateFilingNumber(ctx context.Context, tx pgx.Tx, id, confirmed string) 
 	if unitSerial > filingSerialLimit || systemSerial > filingSerialLimit {
 		return "", errFilingSerialExhausted
 	}
-	return fmt.Sprintf("%s%s%03d-%s%03d", filingAuthorityCode, industryCode, unitSerial, year, systemSerial), nil
+	return fmt.Sprintf("%s%s%03d-%s%03d", authorityCode, industryCode, unitSerial, year, systemSerial), nil
+}
+
+// filingAuthorityForCase 按案件绑定单位的监管区划取得发号城市代码。
+// 没有可识别单位区划的历史数据保留 330800 兼容行为。
+func filingAuthorityForCase(ctx context.Context, tx pgx.Tx, id string) (string, error) {
+	var district string
+	err := tx.QueryRow(ctx, `SELECT COALESCE(p.district,'')
+		FROM business_cases c LEFT JOIN directory_parties p ON p.id=c.directory_unit_id AND p.kind='unit'
+		WHERE c.id=$1`, id).Scan(&district)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return filingAuthorityCode, nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if city := geoarea.CityCodeForArea(district); city != "" {
+		return city, nil
+	}
+	return filingAuthorityCode, nil
 }
 
 // 单位按稳定名录标识核对，无名录标识的历史件按单位名称匹配。
