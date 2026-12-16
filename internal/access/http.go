@@ -41,6 +41,10 @@ func (s *Service) Protect(mux *http.ServeMux) http.Handler {
 	mux.HandleFunc(logoutPattern, s.logout)
 	mux.HandleFunc(passwordPattern, s.changePassword)
 	mux.HandleFunc(institutionAccountPattern, s.createInstitutionAccount)
+	mux.HandleFunc("GET "+adminUsersPattern, s.adminUserList)
+	mux.HandleFunc("POST "+adminUsersPattern, s.adminUserCreate)
+	mux.HandleFunc("PATCH "+adminUsersPattern+"/{id}", s.adminUserUpdate)
+	mux.HandleFunc("GET "+adminUserOptionsPattern, s.adminUserOptions)
 	s.registerOperatorRegistration(mux)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, pattern := mux.Handler(r)

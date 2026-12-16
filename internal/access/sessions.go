@@ -60,8 +60,9 @@ type loginSourceWindow struct {
 const principalFields = `a.id::text,a.display_name,a.role_code,COALESCE(a.area_code,''),
     COALESCE(a.subject_id::text,''),COALESCE(p.scope_name,''),a.must_change_password,COALESCE(p.district,'')`
 const principalJoin = ` LEFT JOIN directory_parties p ON p.id=a.subject_id AND p.kind=a.subject_kind`
-const loginEligible = `a.enabled AND (a.subject_id IS NULL OR
-    (p.status='active' AND p.merged_into_id IS NULL
+const loginEligible = `a.enabled
+    AND (a.valid_until IS NULL OR a.valid_until > statement_timestamp())
+    AND (a.subject_id IS NULL OR (p.status='active' AND p.merged_into_id IS NULL
       AND (p.kind='unit' OR p.valid_until >= (statement_timestamp() AT TIME ZONE 'Asia/Shanghai')::date)))`
 const sessionJoin = ` JOIN access_accounts a ON a.id=t.account_id` + principalJoin
 const sessionActive = `t.expires_at>clock_timestamp()

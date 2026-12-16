@@ -109,7 +109,7 @@ func appRoute(path string) bool {
 	case "/", "/login", "/login/ningbo", "/login/quzhou", "/account/password", "/alerts", "/monitor/publications", "/dashboard", "/audit", "/flow", "/tag-catalog",
 		"/archives/directory", "/institution/directory", "/operator/assessment-history", "/workday-calendar",
 		"/filing-material-policy", "/institution-accounts", "/operator-register", "/operator-registrations",
-		"/screen-watermark":
+		"/screen-watermark", "/system/users":
 		return true
 	}
 	module, _, _ := strings.Cut(strings.TrimPrefix(path, "/"), "/")
