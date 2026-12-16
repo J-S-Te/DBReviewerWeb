@@ -12,6 +12,11 @@ on:
         description: 审核仓 main 的完整提交 SHA，留空时检查最新可发布版本
         required: false
         type: string
+      model_check:
+        description: 仅对指定的已上线审核版本运行合成文本与图像验收，会实际调用模型
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   actions: read
@@ -47,6 +52,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           python3 grade-business/deploy/filing_release.py >> "$GITHUB_OUTPUT"
+          if [[ "${{ inputs.model_check || false }}" == true ]]; then
+            [[ -n "$REQUESTED_REVIEW_SHA" ]] && grep -Fxq "sha=$REQUESTED_REVIEW_SHA" "$GITHUB_OUTPUT" ||
+              { echo '指定审核版本未通过当前发布检查' >&2; exit 1; }
+          fi
 
   release:
     needs: resolve
@@ -73,6 +82,11 @@ jobs:
           DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
           REVIEW_SERVICE_TOKEN: ${{ secrets.REVIEW_SERVICE_TOKEN }}
         run: |
+          if [[ "${{ inputs.model_check || false }}" == true ]]; then
+            bash grade-business/deploy/filing-ssh.sh model-check
+            echo "合成文本与图像验收通过，平台 $PLATFORM_SHA，审核 $REVIEW_SHA" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
           current=$(bash grade-business/deploy/filing-ssh.sh probe)
           route=${current#refresh:}
           [[ "$route" == none || "$route" =~ ^[a-f0-9]{40}\ (1[89]44[67])$ ]] || exit 1

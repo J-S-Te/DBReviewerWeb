@@ -203,7 +203,9 @@ export interface FilingConclusionReviewPage {
 }
 
 export interface FilingAuditCoverage {
+  resumeEligible?: boolean
   comprehensive?: {
+    materialNotice?: string
     published?: boolean
     relationRetryable?: boolean
     relationTotal?: number

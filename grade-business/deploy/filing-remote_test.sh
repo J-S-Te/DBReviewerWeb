@@ -24,6 +24,9 @@ case "$*" in
     cat "$STATE/$slot.config" 2>/dev/null || echo unconfigured
     exit 0 ;;
   "inspect "*) echo "$CANDIDATE_IMAGE"; exit 0 ;;
+  "exec db-filing-reviewer-test-"*" /usr/local/bin/reviewer filing-model-smoke")
+    echo "$2" >> "$STATE/charged"
+    exit "${FAIL_MODEL:-0}" ;;
   "pull "*) exit 0 ;;
   "create "*)
     case " $* " in
@@ -106,6 +109,13 @@ done
 bash "$root/remote" activate "${first[@]}"
 [[ $(cat "$route") == "$new 19446" ]] || exit 1
 [[ $(bash "$root/remote" probe "${first[@]}") == "$new 19446" ]] || exit 1
+[[ ! -e "$root/charged" ]]
+if bash "$root/remote" model-check "$root" "$web" "$old" none none; then exit 1; fi
+[[ ! -e "$root/charged" ]]
+bash "$root/remote" model-check "${first[@]}"
+[[ $(cat "$root/charged") == db-filing-reviewer-test-18446 ]]
+if FAIL_MODEL=1 bash "$root/remote" model-check "${first[@]}"; then exit 1; fi
+[[ $(cat "$route") == "$new 19446" ]]
 : > "$root/attempts"
 # 旧 CD 可能已运行相同提交，但没有给审核服务挂载私有缓存卷。
 echo unconfigured > "$root/18446.config"

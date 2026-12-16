@@ -41,6 +41,7 @@ onBeforeUnmount(() => {
   </p>
   <details v-if="detail || reasons.length || reviewSummary" class="audit-scope" :class="{ incomplete: reasons.length }">
     <summary>
+      <span v-if="detail?.materialNotice" class="relation-summary">{{ detail.materialNotice }}</span>
       {{ reasons.length ? '本批审核范围不完整 · 查看原因' : '全面审核明细' }}
       <span v-if="detail">核对明细 {{ detail.reviewed }} 项</span>
       <span v-if="reviewSummary" class="relation-summary">终审卡片 · {{ reviewSummary }}</span>
