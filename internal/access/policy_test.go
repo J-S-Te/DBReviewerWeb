@@ -93,6 +93,14 @@ func TestDistrictsMissingIdentityFailClosed(t *testing.T) {
 	if got := Districts(district); len(got) == 0 || slices.Index(got, "330203") < 0 {
 		t.Fatalf("监管员区县范围读取失败: %#v", got)
 	}
+	organization := context.WithValue(context.Background(), principalKey{}, Principal{Role: OrgAdmin})
+	if got := Districts(organization); got == nil || len(got) != 0 {
+		t.Fatalf("机构缺少区县信息时应得到非 nil 空范围: %#v", got)
+	}
+	operator := context.WithValue(context.Background(), principalKey{}, Principal{Role: Operator})
+	if got := Districts(operator); got == nil || len(got) != 0 {
+		t.Fatalf("运营者缺少区县信息时应得到非 nil 空范围: %#v", got)
+	}
 }
 
 // TestBindSubject 验证客户端查询参数不能覆盖会话归属。

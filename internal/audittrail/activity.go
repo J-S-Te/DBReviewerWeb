@@ -75,13 +75,22 @@ LIMIT $6
 `
 
 // parseActivityFilter 校验登录与操作审计筛选，禁止未知字段与超长关键词。
-func parseActivityFilter(raw string) (activityFilter, error) {
+func parseActivityFilter(raw string, paged bool) (activityFilter, error) {
 	values, err := url.ParseQuery(raw)
 	if err != nil {
 		return activityFilter{}, errActivityFilter
 	}
 	for key, entries := range values {
-		if len(entries) != 1 || (key != "category" && key != "outcome" && key != "q" && key != "cursor" && key != "limit") {
+		if len(entries) != 1 {
+			return activityFilter{}, errActivityFilter
+		}
+		switch key {
+		case "category", "outcome", "q":
+		case "cursor", "limit":
+			if !paged {
+				return activityFilter{}, errActivityFilter
+			}
+		default:
 			return activityFilter{}, errActivityFilter
 		}
 	}

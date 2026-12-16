@@ -56,11 +56,23 @@ func caseDistrictScope(parameter string) string {
 	return " AND " + access.FilingDistrictScope("COALESCE(f.id,c.id)", parameter, false)
 }
 
+// institutionDistrictScope 匹配无单位归属的机构草稿所在机构辖区，保障机构自己的
+// 未核实验证草稿仍可见；已有单位归属的记录仍必须按单位辖区判断。
+// 参数 parameter 为绑定区县列表的 SQL 参数。
+// 返回值 仅针对无单位归属记录的机构目录区县匹配条件。
+func institutionDistrictScope(parameter string) string {
+	return `(COALESCE(c.directory_unit_id,f.directory_unit_id) IS NULL AND EXISTS (
+		SELECT 1 FROM directory_parties scope_institution
+		WHERE scope_institution.kind='institution' AND scope_institution.scope_name=c.assessment_org
+		AND btrim(scope_institution.district)=ANY(` + parameter + `::text[])))`
+}
+
 // caseReadScope 按辖区限定备案与测评记录。
 // 参数 parameter 为绑定区县列表的 SQL 参数。
-// 返回值 可接入业务查询的区县条件；本区草稿同样可见，以便监管员继续办理。
+// 返回值 可接入业务查询的区县条件；本区机构草稿与监管/运营者原有单位范围仍可见。
 func caseReadScope(parameter string) string {
-	return caseDistrictScope(parameter)
+	return " AND (" + access.FilingDistrictScope("COALESCE(f.id,c.id)", parameter, false) + " OR " +
+		institutionDistrictScope(parameter) + ")"
 }
 
 // operatorFilingBinding 在运营者入口核对可信单位外键，并兼容已审或自主提交的历史记录。

@@ -24,9 +24,10 @@ type Service struct {
 	auditor *axaudit.Auditor
 
 	pool *pgxpool.Pool
+	wake chan struct{}
 }
 
-// New 创建系统审计服务；taxonomy 在启动时解析，输出使用 PostgreSQL 同步写入。
+// New 创建系统审计服务；taxonomy 在启动时解析，输出先写持久 outbox。
 func New(pool *pgxpool.Pool) (*Service, error) {
 	taxonomy, err := axaudit.ParseTaxonomyYAML(taxonomyYAML)
 	if err != nil {
@@ -36,18 +37,20 @@ func New(pool *pgxpool.Pool) (*Service, error) {
 	if err != nil || strings.TrimSpace(host) == "" {
 		host = "grade-business"
 	}
+	service := &Service{pool: pool, wake: make(chan struct{}, 1)}
 	auditor, err := axaudit.New(
 		axaudit.WithTaxonomy(taxonomy),
 		axaudit.WithAppName("grade-business"),
 		axaudit.WithHost(host),
 		axaudit.WithTimezone("Asia/Shanghai"),
 		axaudit.WithSynchronousDelivery(),
-		axaudit.WithOutputs(&postgresOutput{pool: pool}),
+		axaudit.WithOutputs(&outboxOutput{pool: pool, wake: service.wake}),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("系统审计初始化失败: %w", err)
 	}
-	return &Service{auditor: auditor, pool: pool}, nil
+	service.auditor = auditor
+	return service, nil
 }
 
 // Close 刷写并关闭审计器；由进程生命周期结束时调用。

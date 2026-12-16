@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"grade-business/internal/access"
 	"grade-business/internal/audittrail"
@@ -103,7 +105,7 @@ func TestSystemAuditCapturesSessionAndOperation(t *testing.T) {
 		t.Fatalf("写操作状态 = %d: %s", probe.Code, probe.Body.String())
 	}
 
-	activityBody := activity(t, request, cookie, "/api/v1/audit/activity?limit=50")
+	activityBody := activity(t, request, cookie, "/api/v1/audit?limit=50")
 	var page auditActivityResponse
 	if err := json.Unmarshal(activityBody.Body.Bytes(), &page); err != nil {
 		t.Fatal(err)
@@ -132,6 +134,12 @@ func TestSystemAuditCapturesSessionAndOperation(t *testing.T) {
 	}
 	if !loginSeen || !operationSeen {
 		t.Fatalf("审计活动缺少登录或操作记录: %s", activityBody.Body.String())
+	}
+	export := request(http.MethodGet, "/api/v1/audit/export?category=auth", "", cookie, auditChromeUA)
+	if export.Code != http.StatusOK || !strings.HasPrefix(export.Header().Get("Content-Type"), "text/csv") ||
+		!strings.Contains(export.Body.String(), "操作人,操作事件,成功与否,发生时间") ||
+		!strings.Contains(export.Body.String(), "系统审计测试") {
+		t.Fatalf("统一审计导出不完整: %d %s", export.Code, export.Body.String())
 	}
 
 	logout := request(http.MethodPost, "/api/v1/auth/logout", "", cookie, auditChromeUA)
@@ -172,7 +180,7 @@ func TestSystemAuditCapturesSessionAndOperation(t *testing.T) {
 		t.Fatalf("第二次登录状态 = %d", second.Code)
 	}
 	page = auditActivityResponse{}
-	if err := json.Unmarshal(activity(t, request, second.Result().Cookies()[0], "/api/v1/audit/activity?category=auth&limit=100").Body.Bytes(), &page); err != nil {
+	if err := json.Unmarshal(activity(t, request, second.Result().Cookies()[0], "/api/v1/audit?category=auth&limit=100").Body.Bytes(), &page); err != nil {
 		t.Fatal(err)
 	}
 	for _, item := range page.Items {
@@ -266,7 +274,7 @@ func TestSystemAuditActivityScope(t *testing.T) {
 		cookies[account.username] = w.Result().Cookies()[0]
 	}
 	pageFor := func(username string) auditActivityResponse {
-		w := activity(t, request, cookies[username], "/api/v1/audit/activity?category=auth&limit=100")
+		w := activity(t, request, cookies[username], "/api/v1/audit?category=auth&limit=100")
 		var page auditActivityResponse
 		if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil {
 			t.Fatal(err)
@@ -291,4 +299,96 @@ func TestSystemAuditActivityScope(t *testing.T) {
 	if !seen["海曙审计员"] || !seen["江北审计员"] || !seen["审计全量管理员"] {
 		t.Errorf("超级管理员应看到全部辖区登录审计: %+v", seen)
 	}
+	haishuCSV := request(http.MethodGet, "/api/v1/audit/export?category=auth", "", cookies["audit-scope-haishu"], auditChromeUA).Body.String()
+	if !strings.Contains(haishuCSV, "海曙审计员") || strings.Contains(haishuCSV, "江北审计员") {
+		t.Errorf("海曙监管员审计导出范围错误: %s", haishuCSV)
+	}
+	adminCSV := request(http.MethodGet, "/api/v1/audit/export?category=auth", "", cookies["audit-scope-admin"], auditChromeUA).Body.String()
+	if !strings.Contains(adminCSV, "海曙审计员") || !strings.Contains(adminCSV, "江北审计员") {
+		t.Errorf("超级管理员审计导出应包含全部辖区: %s", adminCSV)
+	}
+}
+
+// TestSystemAuditOutboxRetry 验证 outbox 中待投递事件可由后台运行器补投并清除。
+func TestSystemAuditOutboxRetry(t *testing.T) {
+	dsn := os.Getenv("GRADE_ACCESS_TEST_DSN")
+	if dsn == "" {
+		t.Skip("需要单独隔离的 GRADE_ACCESS_TEST_DSN")
+	}
+	db := accessTestSchema(t, dsn)
+	if err := migrations.Apply(t.Context(), db); err != nil {
+		t.Fatal(err)
+	}
+	auditService, err := sysaudit.New(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = auditService.Close() })
+	auditService.RecordAuth(t.Context(), access.AuthAuditEvent{
+		Event: "login", Outcome: "success", Actor: access.Principal{Name: "审计重试测试"},
+	})
+	var payload []byte
+	if err := db.QueryRow(t.Context(), `SELECT payload::text FROM system_audit_events
+		WHERE actor_name='审计重试测试' ORDER BY id DESC LIMIT 1`).Scan(&payload); err != nil {
+		t.Fatal(err)
+	}
+	var outboxID int64
+	if err := db.QueryRow(t.Context(), `INSERT INTO audit_outbox(payload) VALUES($1::jsonb) RETURNING id`,
+		string(payload)).Scan(&outboxID); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { auditService.Run(ctx); close(done) }()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		var delivered, remaining int
+		if err := db.QueryRow(t.Context(), `SELECT
+			(SELECT count(*) FROM system_audit_events WHERE outbox_id=$1),
+			(SELECT count(*) FROM audit_outbox WHERE id=$1)`, outboxID).Scan(&delivered, &remaining); err != nil {
+			cancel()
+			<-done
+			t.Fatal(err)
+		}
+		if delivered == 1 && remaining == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			cancel()
+			<-done
+			t.Fatalf("outbox 未在期限内补投: delivered=%d remaining=%d", delivered, remaining)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	cancel()
+	<-done
+	// 将已投递事件改为 400 天前，下一次运行首轮清理应按 365 天保留期删除。
+	if _, err := db.Exec(t.Context(), `UPDATE system_audit_events
+		SET occurred_at=clock_timestamp()-interval '400 days' WHERE outbox_id=$1`, outboxID); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel = context.WithCancel(t.Context())
+	done = make(chan struct{})
+	go func() { auditService.Run(ctx); close(done) }()
+	deadline = time.Now().Add(3 * time.Second)
+	for {
+		var remainingOld int
+		if err := db.QueryRow(t.Context(), `SELECT count(*) FROM system_audit_events WHERE outbox_id=$1`,
+			outboxID).Scan(&remainingOld); err != nil {
+			cancel()
+			<-done
+			t.Fatal(err)
+		}
+		if remainingOld == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			cancel()
+			<-done
+			t.Fatal("超过 365 天的系统审计事件未被清理")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	cancel()
+	<-done
 }

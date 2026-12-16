@@ -142,14 +142,14 @@ func subjectDistricts(actor Principal) []string {
 	if actor.CityCode != "" {
 		return districtScopeForCity(actor.CityCode)
 	}
-	return nil
+	return []string{}
 }
 
 // districtScopeForCity 将市级区划展开为其下辖区县及市本级。
 func districtScopeForCity(city string) []string {
 	codes := districtCodes(city)
 	if len(codes) == 0 {
-		return nil
+		return []string{}
 	}
 	result := make([]string, 0, 2*len(codes))
 	for _, code := range codes {

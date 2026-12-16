@@ -6,7 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
-	"log/slog"
+	"fmt"
 	"net"
 	"net/http"
 	"net/netip"
@@ -44,7 +44,7 @@ type Options struct {
 	SecureCookies bool
 	TrustedProxy  netip.Addr
 	IdleTimeout   time.Duration
-	// AuthAudit 接收身份认证审计；未配置时只保留 access_events 历史记录。
+	// AuthAudit 接收身份认证审计；未配置时（例如纯单元测试）不产生审计副作用。
 	AuthAudit AuthAuditSink
 	// RequestMiddleware 包装已通过认证与辖区校验的业务请求，供系统操作审计捕获。
 	RequestMiddleware func(http.Handler) http.Handler
@@ -403,26 +403,19 @@ func (s *Service) authSource(r *http.Request) string {
 	return client.Unmap().String()
 }
 
-// record 将身份认证和权限拒绝写入独立安全审计表，并通知 AxonOps 身份审计 sink。
+// record 将身份认证和权限拒绝交给统一的 AxonOps 身份审计 sink。
 // 参数 ctx 为请求环境，actor 为可选的已验证账号，event、target 为事件类型及受控目标。
-// 返回值 无。
+// 返回值 无；未配置 sink 时（例如纯单元测试）不产生审计副作用。
 func (s *Service) record(ctx context.Context, actor Principal, event, target string) {
-	auditCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-	defer cancel()
-	_, err := s.db.Exec(auditCtx, `
-		INSERT INTO access_events(operator_id,role_code,event,target)
-		VALUES (NULLIF($1,'')::uuid,NULLIF($2,''),$3,$4)`, actor.ID, actor.Role, event, strings.TrimSpace(target))
-	if err != nil {
-		slog.Error("身份权限审计写入失败", "event", event, "operatorId", actor.ID, "roleCode", actor.Role)
+	if s.options.AuthAudit == nil {
+		return
 	}
-	if s.options.AuthAudit != nil {
-		info, _ := RequestInfoFromContext(ctx)
-		s.options.AuthAudit.RecordAuth(auditCtx, AuthAuditEvent{
-			Event: event, Target: strings.TrimSpace(target), Outcome: authAuditOutcome(event), Actor: actor,
-			SourceIP: info.ClientIP, UserAgent: info.UserAgent, BrowserName: info.BrowserName,
-			BrowserVersion: info.BrowserVersion, OSName: info.OSName, DeviceType: info.DeviceType,
-		})
-	}
+	info, _ := RequestInfoFromContext(ctx)
+	s.options.AuthAudit.RecordAuth(context.WithoutCancel(ctx), AuthAuditEvent{
+		Event: event, Target: strings.TrimSpace(target), Outcome: authAuditOutcome(event), Actor: actor,
+		SourceIP: info.ClientIP, UserAgent: info.UserAgent, BrowserName: info.BrowserName,
+		BrowserVersion: info.BrowserVersion, OSName: info.OSName, DeviceType: info.DeviceType,
+	})
 }
 
 // replacePassword 通过凭据版本比较原子地改密并注销存量会话。
@@ -477,4 +470,17 @@ func (s *Service) ReviewTaskContext(ctx context.Context, id string) (context.Con
 		return ctx, err
 	}
 	return context.WithValue(ctx, principalKey{}, actor), nil
+}
+
+// auditSessionRetentionDays 是已失效或已登出会话在清理前保留的天数，便于短期安全排查。
+const auditSessionRetentionDays = 30
+
+// PurgeExpiredSessions 清理已超过保留期的失效或已登出会话，不影响活跃会话。
+// 参数 ctx 为清理上下文，db 为业务连接池；返回值无或数据库错误。
+func PurgeExpiredSessions(ctx context.Context, db *pgxpool.Pool) error {
+	_, err := db.Exec(ctx, fmt.Sprintf(`DELETE FROM access_sessions
+		WHERE (expires_at<clock_timestamp()-interval '%d days')
+		   OR (logout_at IS NOT NULL AND logout_at<clock_timestamp()-interval '%d days')`,
+		auditSessionRetentionDays, auditSessionRetentionDays))
+	return err
 }

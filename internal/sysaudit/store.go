@@ -4,11 +4,19 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"grade-business/internal/access"
 )
+
+const auditWriteTimeout = 3 * time.Second
+const auditRetentionDays = 365
 
 type eventRecord struct {
 	Timestamp    time.Time `json:"timestamp"`
@@ -38,16 +46,46 @@ type eventRecord struct {
 	RequestID    string    `json:"request_id"`
 }
 
-type postgresOutput struct{ pool *pgxpool.Pool }
+// outboxOutput 将 AxonOps 输出先写入持久 outbox；插入后同步尝试一次投递，
+// 失败的行留给后台 Run 重试，避免单次数据库抖动直接丢审计。
+type outboxOutput struct {
+	pool *pgxpool.Pool
+	wake chan<- struct{}
+}
 
-func (o *postgresOutput) Name() string { return "postgres_system_audit" }
-func (o *postgresOutput) Close() error { return nil }
+func (o *outboxOutput) Name() string { return "postgres_system_audit_outbox" }
+func (o *outboxOutput) Close() error { return nil }
 
-// Write 解析 AxonOps JSON 输出并落入系统审计事件表。
-func (o *postgresOutput) Write(data []byte) error {
+// Write 校验并暂存事件；outbox 已持久化即视为接收成功，投递失败由后台重试。
+func (o *outboxOutput) Write(data []byte) error {
+	payload := append([]byte(nil), bytes.TrimSpace(data)...)
+	if _, _, err := decodeEventRecord(payload); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), auditWriteTimeout)
+	defer cancel()
+	var id int64
+	err := o.pool.QueryRow(ctx, `INSERT INTO audit_outbox(payload) VALUES($1::jsonb) RETURNING id`, string(payload)).Scan(&id)
+	if err != nil {
+		return fmt.Errorf("写入系统审计 outbox 失败: %w", err)
+	}
+	if err := deliverOutboxRow(ctx, o.pool, id); err != nil {
+		slog.Warn("系统审计事件已暂存，稍后重试", "outbox_id", id, "error_type", fmt.Sprintf("%T", err))
+	}
+	if o.wake != nil {
+		select {
+		case o.wake <- struct{}{}:
+		default:
+		}
+	}
+	return nil
+}
+
+// decodeEventRecord 解析并规范化 AxonOps JSON，返回可用于数据库的时间字段。
+func decodeEventRecord(data []byte) (eventRecord, time.Time, error) {
 	var event eventRecord
 	if err := json.Unmarshal(data, &event); err != nil {
-		return fmt.Errorf("解析系统审计事件失败: %w", err)
+		return eventRecord{}, time.Time{}, fmt.Errorf("解析系统审计事件失败: %w", err)
 	}
 	loginAt := event.Timestamp
 	if event.LoginAt != "" {
@@ -61,19 +99,119 @@ func (o *postgresOutput) Write(data []byte) error {
 	if event.Timestamp.IsZero() {
 		event.Timestamp = loginAt
 	}
-	_, err := o.pool.Exec(context.Background(), `INSERT INTO system_audit_events(
-		occurred_at,event_type,action,action_label,outcome,actor_id,actor_name,role_code,
-		city_code,district,session_id,login_at,source_ip,user_agent,browser_name,browser_version,
-		os_name,device_type,method,path,route_pattern,status_code,duration_ms,target,request_id,payload)
-		VALUES($1,$2,$3,$4,$5,NULLIF($6,'')::uuid,$7,$8,$9,$10,NULLIF($11,'')::uuid,$12,
-		$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26::jsonb)`,
+	return event, loginAt, nil
+}
+
+const insertAuditSQL = `INSERT INTO system_audit_events(
+	occurred_at,event_type,action,action_label,outcome,actor_id,actor_name,role_code,
+	city_code,district,session_id,login_at,source_ip,user_agent,browser_name,browser_version,
+	os_name,device_type,method,path,route_pattern,status_code,duration_ms,target,request_id,payload,outbox_id)
+	VALUES($1,$2,$3,$4,$5,NULLIF($6,'')::uuid,$7,$8,$9,$10,NULLIF($11,'')::uuid,$12,
+	$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26::jsonb,$27)
+	ON CONFLICT (outbox_id) WHERE outbox_id IS NOT NULL DO NOTHING`
+
+// deliverOutboxRow 在单事务里以 outbox_id 幂等写入最终事件并删除 outbox 行。
+func deliverOutboxRow(ctx context.Context, pool *pgxpool.Pool, id int64) error {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	var payload []byte
+	err = tx.QueryRow(ctx, `SELECT payload FROM audit_outbox WHERE id=$1 FOR UPDATE`, id).Scan(&payload)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	event, loginAt, err := decodeEventRecord(payload)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, insertAuditSQL,
 		event.Timestamp, event.EventType, event.Action, event.ActionLabel, event.Outcome,
 		event.ActorID, event.ActorName, event.Role, event.CityCode, event.District, event.SessionID,
 		loginAt, event.SourceIP, event.UserAgent, event.BrowserName, event.BrowserVer, event.OSName,
 		event.DeviceType, event.Method, event.Path, event.RoutePattern, event.StatusCode,
-		event.DurationMS, event.Target, event.RequestID, string(bytes.TrimSpace(data)))
+		event.DurationMS, event.Target, event.RequestID, string(payload), id)
 	if err != nil {
 		return fmt.Errorf("写入系统审计事件失败: %w", err)
 	}
-	return nil
+	if _, err := tx.Exec(ctx, `DELETE FROM audit_outbox WHERE id=$1`, id); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// Run 定期重试 outbox 并清理超过保留期的审计事件；进程退出时由 ctx 取消。
+func (s *Service) Run(ctx context.Context) {
+	if s == nil || s.pool == nil {
+		return
+	}
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+	lastCleanup := time.Time{}
+	for {
+		if time.Since(lastCleanup) >= 24*time.Hour {
+			if err := s.purgeExpired(ctx); err != nil && !errors.Is(err, context.Canceled) {
+				slog.Warn("系统审计保留期清理失败", "error_type", fmt.Sprintf("%T", err))
+			}
+			if err := access.PurgeExpiredSessions(ctx, s.pool); err != nil && !errors.Is(err, context.Canceled) {
+				slog.Warn("失效会话保留期清理失败", "error_type", fmt.Sprintf("%T", err))
+			}
+			lastCleanup = time.Now()
+		}
+		s.drainDue(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-s.wake:
+		case <-ticker.C:
+		}
+	}
+}
+
+// drainDue 逐条处理到期的 outbox；失败按次数退避，保留到下一次重试。
+func (s *Service) drainDue(ctx context.Context) {
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		attemptCtx, cancel := context.WithTimeout(ctx, auditWriteTimeout)
+		var id int64
+		err := s.pool.QueryRow(attemptCtx, `SELECT id FROM audit_outbox
+			WHERE next_attempt_at<=clock_timestamp() ORDER BY id LIMIT 1`).Scan(&id)
+		cancel()
+		if errors.Is(err, pgx.ErrNoRows) {
+			return
+		}
+		if err != nil {
+			if !errors.Is(err, context.Canceled) {
+				slog.Warn("系统审计 outbox 查询失败", "error_type", fmt.Sprintf("%T", err))
+			}
+			return
+		}
+		attemptCtx, cancel = context.WithTimeout(ctx, auditWriteTimeout)
+		err = deliverOutboxRow(attemptCtx, s.pool, id)
+		cancel()
+		if err == nil {
+			continue
+		}
+		failCtx, cancelFail := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		_, markErr := s.pool.Exec(failCtx, `UPDATE audit_outbox SET attempts=attempts+1,last_error=left($2,500),
+			next_attempt_at=clock_timestamp()+make_interval(secs => LEAST(3600, 5 * (attempts + 1)))
+			WHERE id=$1`, id, err.Error())
+		cancelFail()
+		if markErr != nil {
+			slog.Warn("系统审计 outbox 退避失败", "outbox_id", id, "error_type", fmt.Sprintf("%T", markErr))
+		}
+	}
+}
+
+// purgeExpired 按系统审计 365 天保留期清理事件。
+func (s *Service) purgeExpired(ctx context.Context) error {
+	_, err := s.pool.Exec(ctx, fmt.Sprintf(`DELETE FROM system_audit_events
+		WHERE occurred_at < clock_timestamp()-make_interval(days => %d)`, auditRetentionDays))
+	return err
 }

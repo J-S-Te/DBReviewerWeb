@@ -210,7 +210,7 @@ func TestRoleAccessOnIsolatedDB(t *testing.T) {
 	hit(unit, "POST", "/api/v1/auth/logout", nil, 204)
 	hit(unit, "GET", "/api/v1/auth/session", nil, 401)
 	var denied int
-	if err := db.QueryRow(t.Context(), "SELECT count(*) FROM access_events WHERE event='denied' AND operator_id IS NOT NULL").Scan(&denied); err != nil || denied < 10 {
+	if err := db.QueryRow(t.Context(), "SELECT count(*) FROM system_audit_events WHERE action='denied' AND actor_id IS NOT NULL").Scan(&denied); err != nil || denied < 10 {
 		t.Fatalf("未逐笔登记拒绝事件: count=%d error=%v", denied, err)
 	}
 }
@@ -600,11 +600,11 @@ func accessSubjects(t *testing.T, db *pgxpool.Pool) (string, string, string, str
 		}
 	}
 	for _, row := range []struct {
-		name string
-		id   *string
-	}{{"权限机构甲", &org}, {"权限机构乙", &otherOrg}} {
-		err := db.QueryRow(t.Context(), `INSERT INTO directory_parties(kind, scope_name, name, code, qualification, valid_until)
-			VALUES ('institution',$1,$1,$1,'测试资质',current_date+30) RETURNING id::text`, row.name).Scan(row.id)
+		name, district string
+		id             *string
+	}{{"权限机构甲", "椒江区", &org}, {"权限机构乙", "黄岩区", &otherOrg}} {
+		err := db.QueryRow(t.Context(), `INSERT INTO directory_parties(kind, scope_name, name, code, district, qualification, valid_until)
+			VALUES ('institution',$1,$1,$1,$2,'测试资质',current_date+30) RETURNING id::text`, row.name, row.district).Scan(row.id)
 		if err != nil {
 			t.Fatal(err)
 		}

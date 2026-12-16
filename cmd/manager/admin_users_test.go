@@ -92,7 +92,7 @@ func TestAdminUserManagementOnIsolatedDB(t *testing.T) {
 		hit(admin, "POST", "/api/v1/admin/users", map[string]any{"username": "wrong-" + item.suffix, "name": "错误城市", "roleCode": item.role, "cityCode": "330800", "subjectId": item.body["subjectId"], "personKey": "wrong-" + item.suffix}, 400)
 	}
 	var events int
-	if err := db.QueryRow(t.Context(), "SELECT count(*) FROM access_events WHERE event IN ('account_disabled','account_enabled','account_validity_updated')").Scan(&events); err != nil || events == 0 {
+	if err := db.QueryRow(t.Context(), "SELECT count(*) FROM system_audit_events WHERE action IN ('account_disabled','account_enabled','account_validity_updated')").Scan(&events); err != nil || events == 0 {
 		t.Fatalf("启停或有效期变更未写审计: %d %v", events, err)
 	}
 }

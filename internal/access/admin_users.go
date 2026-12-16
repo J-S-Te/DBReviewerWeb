@@ -284,6 +284,7 @@ func (s *Service) adminUserCreate(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	s.record(r.Context(), actor, "account_provisioned", id)
 	response := struct {
 		ID                 string     `json:"id"`
 		Username           string     `json:"username"`

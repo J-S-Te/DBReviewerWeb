@@ -17,41 +17,34 @@ const auditExportMaxRows = 10000
 
 var errAuditExportLimit = errors.New("audit export row limit exceeded")
 
-var auditResourceNames = map[string]string{
-	"filings": "备案", "filing-applications": "备案变更与注销", "implementations": "实施报备",
-	"reports": "测评报告", "remediations": "整改规划", "hazards": "隐患台账", "alerts": "站内预警",
-	"publications": "信息发布", "workday-calendar": "工作日历", "access": "账号与权限",
-}
+var auditOutcomeLabels = map[string]string{"success": "成功", "failure": "失败", "denied": "拒绝"}
+var auditDeviceLabels = map[string]string{"pc": "PC", "mobile": "手机", "tablet": "平板", "bot": "机器人", "unknown": "未知"}
 
-// handleExport 按监管端已应用的筛选条件下载操作日志。
-// 参数 w 为响应写入端，r 为包含业务类型和关键词的下载请求。
-// 返回值 无，超限或生成失败时返回业务错误。
+// handleExport 按当前审计筛选下载 CSV，生成方式和列表查询共用同一份数据条件。
 func (s *Service) handleExport(w http.ResponseWriter, r *http.Request) {
-	filters, err := parseFilter(r.URL.RawQuery, false)
+	filters, err := parseActivityFilter(r.URL.RawQuery, false)
 	if err != nil {
-		httpx.Error(w, http.StatusBadRequest, "invalid_input", "请核对业务类型和关键词。")
+		httpx.Error(w, http.StatusBadRequest, "invalid_input", "请核对审计类别、结果和关键词。")
 		return
 	}
 	filters.limit = auditExportMaxRows
-	err = httpx.DownloadCSV(w, r, "业务操作日志.csv", func(ctx context.Context, dst io.Writer) error {
-		return s.writeExport(ctx, dst, filters)
+	err = httpx.DownloadCSV(w, r, "审计日志.csv", func(ctx context.Context, dst io.Writer) error {
+		return s.writeActivityExport(ctx, dst, filters)
 	})
 	if errors.Is(err, errAuditExportLimit) {
-		message := fmt.Sprintf("导出结果超过 %d 条，请缩小筛选范围后重试。", auditExportMaxRows)
-		httpx.Error(w, http.StatusUnprocessableEntity, "export_limit_exceeded", message)
+		httpx.Error(w, http.StatusUnprocessableEntity, "export_limit_exceeded",
+			fmt.Sprintf("导出结果超过 %d 条，请缩小筛选范围后重试。", auditExportMaxRows))
 		return
 	}
 	if err != nil {
-		slog.Error("业务操作审计导出失败", "error_type", fmt.Sprintf("%T", err))
-		httpx.Error(w, http.StatusInternalServerError, "internal_error", "暂时无法导出操作日志，请稍后重试。")
+		slog.Error("系统审计导出失败", "error_type", fmt.Sprintf("%T", err))
+		httpx.Error(w, http.StatusInternalServerError, "internal_error", "暂时无法导出审计日志，请稍后重试。")
 	}
 }
 
-// writeExport 使用与列表一致的查询和动作名称，生成可供电子表格打开的日志。
-// 参数 ctx 为下载请求上下文，dst 为文件写入端，filters 为已校验的业务筛选。
-// 返回值 查询、编码或写入错误，记录超限时返回导出上限错误。
-func (s *Service) writeExport(ctx context.Context, dst io.Writer, filters auditFilter) error {
-	result, err := s.list(ctx, filters)
+// writeActivityExport 使用与列表一致的排序输出审计活动；超出上限时拒绝半份文件。
+func (s *Service) writeActivityExport(ctx context.Context, dst io.Writer, filters activityFilter) error {
+	result, err := s.listActivity(ctx, filters)
 	if err != nil {
 		return err
 	}
@@ -66,11 +59,12 @@ func (s *Service) writeExport(ctx context.Context, dst io.Writer, filters auditF
 		return err
 	}
 	writer := csv.NewWriter(dst)
-	if err := writer.Write([]string{"操作人", "操作", "业务类型", "业务对象", "对象编号", "发生时间"}); err != nil {
+	if err := writer.Write([]string{"操作人", "操作事件", "成功与否", "发生时间", "登录时间", "登出时间",
+		"登录真实IP", "浏览器型号", "操作系统", "登录终端", "HTTP方法", "路由", "状态码"}); err != nil {
 		return err
 	}
 	for _, item := range result.Items {
-		if err := writer.Write(auditCSVRow(item, location)); err != nil {
+		if err := writer.Write(activityCSVRow(item, location)); err != nil {
 			return err
 		}
 	}
@@ -78,17 +72,23 @@ func (s *Service) writeExport(ctx context.Context, dst io.Writer, filters auditF
 	return writer.Error()
 }
 
-// auditCSVRow 映射审计摘要并保护用户输入的文本单元格。
-// 参数 item 为审计事件摘要，location 为监管工作台使用的时区。
-// 返回值 按表头排列的 CSV 单元格。
-func auditCSVRow(item auditItem, location *time.Location) []string {
-	identifier := item.Reference
-	if identifier == "" {
-		identifier = item.ResourceID
+// activityCSVRow 将一条活动转换为 CSV 单元格，并保护由用户输入产生的文本。
+func activityCSVRow(item activityItem, location *time.Location) []string {
+	logout := ""
+	if item.LogoutAt != nil {
+		logout = item.LogoutAt.In(location).Format("2006-01-02 15:04:05")
+	}
+	status := ""
+	if item.StatusCode != 0 {
+		status = fmt.Sprintf("%d", item.StatusCode)
 	}
 	return []string{
-		httpx.CSVText(item.Operator), httpx.CSVText(item.ActionLabel), auditResourceNames[item.Resource],
-		httpx.CSVText(item.Title), httpx.CSVText(identifier),
+		httpx.CSVText(item.Operator), httpx.CSVText(item.ActionLabel),
+		httpx.CSVText(auditOutcomeLabels[item.Outcome]),
 		item.OccurredAt.In(location).Format("2006-01-02 15:04:05"),
+		item.LoginAt.In(location).Format("2006-01-02 15:04:05"), logout,
+		httpx.CSVText(item.SourceIP), httpx.CSVText(item.Browser), httpx.CSVText(item.OS),
+		httpx.CSVText(auditDeviceLabels[item.DeviceType]), httpx.CSVText(item.Method),
+		httpx.CSVText(item.RoutePattern), status,
 	}
 }

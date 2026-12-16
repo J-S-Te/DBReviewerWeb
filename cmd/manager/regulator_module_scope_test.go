@@ -85,26 +85,11 @@ func TestRegulatorModuleScopeOnIsolatedDB(t *testing.T) {
 	if err := json.Unmarshal(hit(county, "GET", "/api/v1/workbench/overview", nil, 200).Body.Bytes(), &overview); err != nil || overview.FilingTotal != 1 {
 		t.Fatalf("工作台备案总数未按区县隔离: %+v %v", overview, err)
 	}
-	for _, query := range []string{"filings&q=NB-SCOPE-OWN", "filings&q=NB-SCOPE-OTHER"} {
-		var page struct {
-			Items []json.RawMessage `json:"items"`
-		}
-		body := hit(county, "GET", "/api/v1/audit?resource="+query, nil, 200).Body.Bytes()
-		if err := json.Unmarshal(body, &page); err != nil {
-			t.Fatalf("审计响应无法解析 %s: %v", query, err)
-		}
-		if strings.Contains(query, "OWN") && len(page.Items) == 0 {
-			t.Fatalf("本区操作日志为空: %s", body)
-		}
-		if strings.Contains(query, "OTHER") && len(page.Items) != 0 {
-			t.Fatalf("操作日志泄露其他区县: %s", body)
-		}
-	}
 	for _, query := range []string{url.QueryEscape("海曙区监管员"), url.QueryEscape("江北区监管员")} {
 		var page struct {
 			Items []json.RawMessage `json:"items"`
 		}
-		body := hit(county, "GET", "/api/v1/audit?resource=access&q="+query, nil, 200).Body.Bytes()
+		body := hit(county, "GET", "/api/v1/audit?category=auth&q="+query, nil, 200).Body.Bytes()
 		if err := json.Unmarshal(body, &page); err != nil {
 			t.Fatalf("账号审计响应无法解析: %v", err)
 		}
