@@ -13,8 +13,9 @@ type CorrectionEntries = { defects: CorrectionEntry[]; pending: CorrectionEntry[
 export function filingCorrectionNoticeEntries(model: ReturnType<typeof filingAuditConclusions>): CorrectionEntries {
   const entries: CorrectionEntries = { defects: [], pending: [] }
   for (const finding of model.conclusionList) {
-    const bucket = finding.conclusion === 'defect' || finding.conclusion === 'conflict' ? 'defects'
-      : finding.conclusion === 'pending' ? 'pending' : null
+    const effective = finding.effectiveConclusion ?? finding.conclusion
+    const bucket = effective === 'defect' || effective === 'conflict' ? 'defects'
+      : effective === 'pending' ? 'pending' : null
     const message = finding.reason.trim()
     if (!bucket || !message) continue
     entries[bucket].push({

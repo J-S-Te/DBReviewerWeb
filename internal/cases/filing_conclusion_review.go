@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -51,6 +52,7 @@ type conclusionReviewInput struct {
 func (s *Service) RegisterConclusionReviews(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+conclusionReviewPath, s.listConclusionReviews)
 	mux.HandleFunc("PUT "+conclusionReviewPath+"/{conclusionId}/review", s.putConclusionReview)
+	mux.HandleFunc("DELETE "+conclusionReviewPath+"/{conclusionId}/review", s.deleteConclusionReview)
 }
 
 // listConclusionReviews 用途 读取当前批次的统一结论及最新人工复核。
@@ -98,6 +100,62 @@ func (s *Service) listConclusionReviews(w http.ResponseWriter, r *http.Request) 
 		page.Items = append(page.Items, item)
 	}
 	httpx.JSON(w, http.StatusOK, page)
+}
+
+// deleteConclusionReview 用途 撤销一条统一结论的人工复核，保留原始终审结论与审计版本的乐观锁。
+// 参数 w、r 为响应和包含结论及 expectedVersion 查询参数的请求。
+// 返回值 无。
+func (s *Service) deleteConclusionReview(w http.ResponseWriter, r *http.Request) {
+	if _, ok := issueReviewer(w, r); !ok {
+		return
+	}
+	id, job, conclusionID := r.PathValue("id"), r.PathValue("jobId"), r.PathValue("conclusionId")
+	expectedVersion, err := strconv.ParseInt(r.URL.Query().Get("expectedVersion"), 10, 64)
+	if err != nil || expectedVersion < 0 || !validID(job) || len(conclusionID) == 0 || len(conclusionID) > 200 {
+		respondError(w, ErrInvalid)
+		return
+	}
+	var item conclusionItem
+	err = pgx.BeginFunc(r.Context(), s.db, func(tx pgx.Tx) error {
+		var revision int64
+		var raw []byte
+		err := tx.QueryRow(r.Context(), "SELECT revision,audit_coverage FROM filing_prechecks WHERE filing_id=$1 AND id=$2 AND status='succeeded' FOR UPDATE", id, job).Scan(&revision, &raw)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		var coverage struct {
+			Conclusions []filingcontract.AuditConclusion `json:"conclusions"`
+		}
+		if err := json.Unmarshal(raw, &coverage); err != nil {
+			return err
+		}
+		for _, conclusion := range coverage.Conclusions {
+			if conclusion.ID == conclusionID {
+				item.AuditConclusion = conclusion
+				break
+			}
+		}
+		if item.ID == "" {
+			return ErrNotFound
+		}
+		var head int64
+		err = tx.QueryRow(r.Context(), "SELECT version FROM filing_precheck_conclusion_reviews WHERE filing_id=$1 AND job_id=$2 AND conclusion_id=$3 ORDER BY version DESC LIMIT 1", id, job, conclusionID).Scan(&head)
+		if errors.Is(err, pgx.ErrNoRows) || (err == nil && head != expectedVersion) {
+			return ErrConflict
+		}
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(r.Context(), "DELETE FROM filing_precheck_conclusion_reviews WHERE filing_id=$1 AND job_id=$2 AND conclusion_id=$3", id, job, conclusionID)
+		return err
+	})
+	if err == nil {
+		item.EffectiveConclusion = effectiveConclusion(item.Conclusion, nil)
+	}
+	respond(w, http.StatusOK, item, err)
 }
 
 func (s *Service) conclusionReviewOpinions(ctx context.Context, id, job string) (map[string]*conclusionReview, error) {

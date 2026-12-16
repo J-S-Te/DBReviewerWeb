@@ -869,6 +869,7 @@ export interface AuditConclusion {
   domainLabel: string
   title: string
   conclusion: AuditConclusionKind
+  effectiveConclusion?: string
   reason: string
   conflict?: string
   blocker?: string
@@ -950,6 +951,7 @@ export function filingAuditConclusions<Row extends ExportRow>(rows: readonly Row
         item.checkKey === 'topology_asset_count' && item.reason.startsWith('拓扑图与报告 R02 的图文表述需核对')
           ? auditCheckpointLabel('topology_visual_wording') : auditCheckpointLabel(item.checkKey, item.title),
       conclusion: item.conclusion as AuditConclusionKind,
+      effectiveConclusion: item.effectiveConclusion,
       reason: item.carriedOver ? item.reason.replace(/^上次已确认(?:的)?缺陷/u, '历史审核发现') : item.reason,
       conflict: item.conflict,
       blocker: item.blocker, carriedOver: item.carriedOver, relatedCount: item.relatedCount,
@@ -1167,4 +1169,18 @@ export function canReuseCompletedAudit(stale: boolean | undefined, coverage?: Fi
   return !stale && !needsReviewPublication(coverage?.comprehensive) && (coverage?.status === 'complete' || coverage?.status === 'partial') &&
     (coverage.quality?.status === 'complete' || coverage.quality?.status === 'partial' ||
       (coverage.quality?.status === 'skipped' && Boolean(coverage.comprehensive?.materialNotice)))
+}
+
+
+/**
+ * 用途 叠加入工复核后的有效结论，供统计、补正告知单和展示共用同一份口径。
+ * 参数 result 为已发布的统一结论结果，effective 为按结论 ID 保存的有效结论。
+ * 返回值 保留原结论和证据，新增 effectiveConclusion；未复核时沿用原结论。
+ */
+export function filingEffectiveConclusions(result: ReturnType<typeof filingAuditConclusions>,
+  effective: Readonly<Record<string, string>>) {
+  const apply = (finding: AuditConclusion): AuditConclusion => ({ ...finding,
+    effectiveConclusion: effective[finding.id] ?? finding.conclusion })
+  return { ...result, conclusionList: result.conclusionList.map(apply),
+    conclusionGroups: result.conclusionGroups.map(group => ({ ...group, items: group.items.map(apply) })) }
 }

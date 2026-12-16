@@ -37,3 +37,19 @@ test('补正告知单的待核勾选项同样来自统一结论', () => {
   assert.match(notice.text, /## 待补充核实/)
   assert.match(notice.text, /缺少可确认属于同一对象/)
 })
+
+test('人工复核后的有效结论进入补正告知单：确认升为缺陷，不采纳和已核对退出', () => {
+  const [date, r05, pending, attention] = coverage.conclusions
+  const reviewed = { status: 'partial', conclusions: [
+    { ...date, effectiveConclusion: 'dismissed' },
+    { ...r05, effectiveConclusion: 'checked' },
+    { ...pending, effectiveConclusion: 'defect' },
+    { ...attention, effectiveConclusion: 'defect' },
+    { ...pending, id: 'c-other', title: '其他待核', reason: '仍需核实' },
+    { ...attention, id: 'c-other-attention', title: '仍建议关注', reason: '仍为文字建议' },
+  ] }
+  const entries = filingCorrectionNoticeEntries(filingAuditConclusions([], [], reviewed))
+  assert.deepEqual(entries.defects.map(item => item.title), ['表与报告的定级时间', '文字质量'])
+  assert.deepEqual(entries.pending.map(item => item.title), ['其他待核'])
+})
+
