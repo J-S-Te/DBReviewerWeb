@@ -66,8 +66,11 @@ func TestOrgOperatorDistrictScopeAndSubmissionRouting(t *testing.T) {
 		"number": "BG-ORGSCOPE-001", "filingId": filingID, "risk": "high", "assessmentPersonId": reporter,
 	}, 201), "draft")
 	reportLocal := "/api/v1/institution/reports/" + reportDraft.ID
-	if before := hit(regulator, "GET", "/api/v1/reports", nil, 200).Body.String(); strings.Contains(before, reportDraft.ID) {
-		t.Fatal("监管端看到了机构尚未提交的测评草稿")
+	if before := hit(regulator, "GET", "/api/v1/reports", nil, 200).Body.String(); !strings.Contains(before, reportDraft.ID) {
+		t.Fatal("本辖区监管端应能继续办理机构提交前的测评草稿")
+	}
+	if before := hit(neighbor, "GET", "/api/v1/reports", nil, 200).Body.String(); strings.Contains(before, reportDraft.ID) {
+		t.Fatal("其他辖区监管端看到了机构尚未提交的测评草稿")
 	}
 	for _, kind := range []string{"report_file", "remediation_plan", "assessment_conclusion", "issues_recommendations", "cover_basic_statement"} {
 		uploadWorkflowMaterial(t, handler, institution, reportLocal+"/attachments", kind)

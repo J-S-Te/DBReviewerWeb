@@ -24,11 +24,21 @@ func (s service) create(ctx context.Context, kind, scope string, input change) (
 		item.Classification = "网络运营者"
 	}
 	var result entry
+	districts := s.districtScope(ctx)
+	if scope != "" {
+		districts = nil
+	}
 	err := s.write(ctx, func(tx pgx.Tx) error {
 		var err error
 		item, err = prepareCreate(ctx, tx, kind, scope, item)
 		if err != nil {
 			return err
+		}
+		if districts != nil {
+			item, err = applyCreatedScope(ctx, tx, kind, item, districts)
+			if err != nil {
+				return err
+			}
 		}
 		id, err := insertEntry(ctx, tx, kind, item)
 		if err != nil {
@@ -138,8 +148,12 @@ func (s service) patch(ctx context.Context, kind, scope, id string, input change
 		return entry{}, errInvalid
 	}
 	var result entry
+	districts := s.districtScope(ctx)
+	if scope != "" {
+		districts = nil
+	}
 	err := s.write(ctx, func(tx pgx.Tx) error {
-		before, err := editableEntry(ctx, tx, kind, scope, id, version)
+		before, err := editableEntry(ctx, tx, kind, scope, id, version, districts)
 		if err != nil {
 			return err
 		}
@@ -152,6 +166,11 @@ func (s service) patch(ctx context.Context, kind, scope, id string, input change
 			}
 		case kind == unit && input.District != nil:
 			candidate.District = canonicalUnitDistrict(candidate.District)
+		}
+		if districts != nil {
+			if err := applyChangedScope(ctx, tx, kind, input, &candidate, districts); err != nil {
+				return err
+			}
 		}
 		if candidate == before {
 			result = before
@@ -174,6 +193,85 @@ func canonicalUnitDistrict(district string) string {
 		return name
 	}
 	return strings.TrimSpace(district)
+}
+
+// districtInScope 判断给定区县是否属于当前账号的区县范围。
+// 参数 scope 为当前会话区县范围（编码、标准名称或支持的简称），district 为待写入区县。
+// 返回值 区县可访问时为真。
+func districtInScope(scope []string, district string) bool {
+	district = strings.TrimSpace(district)
+	if district == "" {
+		return false
+	}
+	code := geoarea.RegulatorAreaCode(district)
+	for _, value := range scope {
+		if strings.TrimSpace(value) == district || code != "" && geoarea.RegulatorAreaCode(value) == code {
+			return true
+		}
+	}
+	return false
+}
+
+// defaultScopeDistrict 从当前区县范围确定新档案的默认归属。
+// 参数 scope 为当前会话区县范围。
+// 返回值 市本级账号优先取城市，区县账号取本区县；无法确定时为空。
+func defaultScopeDistrict(scope []string) string {
+	for _, value := range scope {
+		code := geoarea.RegulatorAreaCode(value)
+		if code != "" && geoarea.IsCityCode(code) {
+			return regulatorAreas[code]
+		}
+	}
+	for _, value := range scope {
+		if code := geoarea.RegulatorAreaCode(value); code != "" {
+			return regulatorAreas[code]
+		}
+	}
+	return ""
+}
+
+// applyCreatedScope 为受辖区限制的新建目录条目补全区县，并验证归属在辖区范围内。
+// 参数 ctx、tx 为写入事务，kind 为目录类型，item 为已通过基础校验的新条目。
+// 返回值 带有合法区县归属的条目，或超出辖区的错误。
+func applyCreatedScope(ctx context.Context, tx pgx.Tx, kind string, item entry, scope []string) (entry, error) {
+	switch kind {
+	case unit, institution:
+		if strings.TrimSpace(item.District) == "" {
+			item.District = defaultScopeDistrict(scope)
+		} else {
+			item.District = canonicalUnitDistrict(item.District)
+		}
+		if !districtInScope(scope, item.District) {
+			return entry{}, errDistrictScope
+		}
+	case person:
+		if _, err := readEntry(ctx, tx, institution, "", item.InstitutionID, scope); err != nil {
+			return entry{}, err
+		}
+	}
+	return item, nil
+}
+
+// applyChangedScope 阻止监管员把单位、机构迁出辖区，或把测评师挂到辖区外机构。
+// 参数 ctx、tx 为修改事务，kind、input、candidate 为修改内容和候选条目，scope 为当前辖区范围。
+// 返回值 归属可写时为 nil。
+func applyChangedScope(ctx context.Context, tx pgx.Tx, kind string, input change, candidate *entry, scope []string) error {
+	switch kind {
+	case unit, institution:
+		if input.District != nil {
+			candidate.District = canonicalUnitDistrict(candidate.District)
+			if !districtInScope(scope, candidate.District) {
+				return errDistrictScope
+			}
+		}
+	case person:
+		if input.InstitutionID != nil {
+			if _, err := readEntry(ctx, tx, institution, "", candidate.InstitutionID, scope); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // unitCreditCodeManaged 判断单位信用代码是否已随监管区划交由管理员维护。
@@ -238,11 +336,11 @@ func applyChange(ctx context.Context, tx pgx.Tx, kind, scope string, before, can
 // editableEntry 先锁定名录条目，再在相同事务中核对归属和预期版本。
 // 参数 ctx、tx 为修改事务，kind、scope、id 为范围，version 为预期版本。
 // 返回值 锁定条目或不可访问、不可编辑及版本冲突错误。
-func editableEntry(ctx context.Context, tx pgx.Tx, kind, scope, id string, version int64) (entry, error) {
+func editableEntry(ctx context.Context, tx pgx.Tx, kind, scope, id string, version int64, scoped ...[]string) (entry, error) {
 	if err := lockEntry(ctx, tx, kind, id); err != nil {
 		return entry{}, err
 	}
-	item, err := readEntry(ctx, tx, kind, scope, id)
+	item, err := readEntry(ctx, tx, kind, scope, id, scoped...)
 	if err != nil {
 		return entry{}, err
 	}

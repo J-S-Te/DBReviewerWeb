@@ -27,6 +27,7 @@ const (
 var (
 	errInvalid         = errors.New("invalid directory request")
 	errForbidden       = errors.New("directory entry cannot be maintained in this scope")
+	errDistrictScope   = errors.New("directory entry district is outside current scope")
 	errDistrictManaged = errors.New("unit district assignment is managed by the system administrator")
 	errUnitCodeManaged = errors.New("verified unit credit code is managed by the system administrator")
 	errVersion         = errors.New("directory version changed")

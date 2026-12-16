@@ -24,13 +24,17 @@ func TestPolicy(t *testing.T) {
 		{Regulator, "GET /api/v1/dashboard/statistics", true},
 		{Regulator, "GET /api/v1/admin/users", false},
 		{Regulator, "POST /api/v1/institution-accounts", true},
-		{Regulator, "POST /api/v1/directory/units", false},
+		{Regulator, "POST /api/v1/directory/units", true},
+		{Regulator, "POST /api/v1/directory/institutions", true},
+		{Regulator, "POST /api/v1/knowledge", true},
+		{Regulator, "POST /api/v1/ai-review/uploads", true},
+		{Regulator, "POST /api/v1/reports/import-matches", true},
 		{Regulator, "GET /api/v1/filings/{id}", true},
-		{Regulator, "GET /api/v1/filings/{id}/prechecks/{jobId}/stage-detail", false},
+		{Regulator, "GET /api/v1/filings/{id}/prechecks/{jobId}/stage-detail", true},
 		{Operator, "GET /api/v1/filings/{id}/prechecks/{jobId}/stage-detail", false},
 		{OrgAdmin, "GET /api/v1/filings/{id}/prechecks/{jobId}/stage-detail", false},
 		{"", "GET /api/v1/filings/{id}/prechecks/{jobId}/stage-detail", false},
-		{Regulator, "GET /api/v1/filings/{id}/prechecks/{jobId}/stage-detail/{callId}", false},
+		{Regulator, "GET /api/v1/filings/{id}/prechecks/{jobId}/stage-detail/{callId}", true},
 		{Operator, "GET /api/v1/filings/{id}/prechecks/{jobId}/stage-detail/{callId}", false},
 		{OrgAdmin, "GET /api/v1/filings/{id}/prechecks/{jobId}/stage-detail/{callId}", false},
 		{"", "GET /api/v1/filings/{id}/prechecks/{jobId}/stage-detail/{callId}", false},
@@ -50,6 +54,17 @@ func TestPolicy(t *testing.T) {
 	} {
 		if got := allowed(Principal{Role: item.role}, item.pattern); got != item.want {
 			t.Errorf("%s %s = %v, want %v", item.role, item.pattern, got, item.want)
+		}
+	}
+}
+
+// TestRegulatorViewRetainsBusinessCapabilities 核对区县隔离不再收回监管员已有业务操作码。
+func TestRegulatorViewRetainsBusinessCapabilities(t *testing.T) {
+	v := view(Principal{Role: Regulator})
+	for _, code := range []string{"admin.agent.kb.edit", "admin.monitor.rule.config",
+		"admin.grade.case.edit", "admin.grade.filing.audit", "admin.sys.user.edit", "admin.sys.user.audit"} {
+		if !slices.Contains(v.Permissions, code) {
+			t.Errorf("regulator view misses business permission %q", code)
 		}
 	}
 }

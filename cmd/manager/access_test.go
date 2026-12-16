@@ -96,7 +96,7 @@ func TestRoleAccessOnIsolatedDB(t *testing.T) {
 	}
 	hit(area, "GET", "/api/v1/filings/"+own+"/review-history", nil, 200)
 	hit(area, "GET", "/api/v1/filings/"+other, nil, 404)
-	hit(area, "POST", "/api/v1/knowledge", map[string]string{}, 403)
+	hit(area, "POST", "/api/v1/knowledge", map[string]string{}, 400)
 	hit(area, "GET", "/api/v1/knowledge", nil, 200)
 	hit(area, "GET", "/api/v1/archives/units", nil, 200)
 	hit(sys, "GET", "/api/v1/filings/"+other, nil, 200)
@@ -131,7 +131,8 @@ func TestRoleAccessOnIsolatedDB(t *testing.T) {
 	})
 	for _, path := range []string{"/api/v1/reports/import-matches", "/api/v1/reports/import-drafts"} {
 		hit(nil, "POST", path, nil, 401)
-		for _, actor := range []*http.Cookie{area, org, unit} {
+		hit(area, "POST", path, nil, 400)
+		for _, actor := range []*http.Cookie{org, unit} {
 			hit(actor, "POST", path, nil, 403)
 		}
 	}

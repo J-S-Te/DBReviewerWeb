@@ -264,6 +264,8 @@ func respond(w http.ResponseWriter, status int, result any, err error) {
 		httpx.Error(w, http.StatusBadRequest, "validation_error", "请核对名录字段、筛选条件和所选归属。")
 	case errors.Is(err, pgx.ErrNoRows):
 		httpx.Error(w, http.StatusNotFound, "not_found", "未找到当前范围内的目录记录。")
+	case errors.Is(err, errDistrictScope):
+		httpx.Error(w, http.StatusForbidden, "directory_district_scope", "所选区县不在当前账号的辖区范围内。")
 	case errors.Is(err, errDistrictManaged):
 		httpx.Error(w, http.StatusForbidden, "directory_district_managed", "单位的监管区划由系统管理员核定。")
 	case errors.Is(err, errUnitCodeManaged):

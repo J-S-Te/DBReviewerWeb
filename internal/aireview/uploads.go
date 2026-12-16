@@ -87,7 +87,7 @@ func (s *Service) listUploads(ctx context.Context) ([]reviewUploadSummary, error
 // 返回值：无。原文件及幂等重试通过校验后才能登记。
 func (s *Service) uploadHTTP(w http.ResponseWriter, r *http.Request) {
 	actor, ok := access.Current(r.Context())
-	if !ok || actor.Role != access.SystemAdmin {
+	if !ok || (actor.Role != access.SystemAdmin && actor.Role != access.Regulator) {
 		reply(w, 0, nil, ErrNotFound)
 		return
 	}
