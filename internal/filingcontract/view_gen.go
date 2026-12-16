@@ -286,6 +286,7 @@ type ComprehensiveItem struct {
 
 // ComprehensiveReview 保存全面审核明细。查验范围与最终问题数量分别统计。
 type ComprehensiveReview struct {
+	MaterialNotice string `json:"materialNotice,omitempty"`
 	// RelationWindows 仅供同版断点续审，保存窗口摘要及已验收明细的索引，不进入终审发布结果。
 	RelationWindows   map[string]RelationWindowReceipt `json:"relationWindows,omitempty"`
 	RelationRetryable bool                             `json:"relationRetryable,omitempty"`
@@ -492,6 +493,8 @@ func sameDiffMaterial(prior, current []Evidence, sameRevision bool) bool {
 
 // Coverage 记录实际审核的覆盖状态及未完成的核验范围。
 type Coverage struct {
+	// 旧回执缺少此字段，不能与本版明确禁止重试混淆。
+	ResumeEligible   *bool                  `json:"resumeEligible,omitempty"`
 	Comprehensive    *ComprehensiveReview   `json:"comprehensive,omitempty"`
 	Status           string                 `json:"status"`
 	Gaps             []CoverageGap          `json:"gaps,omitempty"`

@@ -262,7 +262,10 @@ func (s *Service) checkRemote(ctx context.Context, claim *filingClaim, progress 
 		} else if out.Retryable && run.attempt < maxPrecheckAttempts {
 			return result, errResumeIncompleteReview
 		}
-		result.fallback = "部分模型核验未完成，已保留有效结论和未核范围。"
+		result.fallback = "部分核验未完成，已保留有效结论。"
+		if q := out.Coverage.Quality; q != nil && q.Status == "disabled" {
+			result.fallback = "文字质量复核未启用。"
+		}
 		if out.Retryable {
 			result.fallback = "自动补审后仍有技术缺项，已保留有效结论。"
 		}

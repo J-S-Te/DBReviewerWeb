@@ -324,6 +324,8 @@ function completedPrecheck(job: Precheck) {
     job.gapCodes?.some(code => code !== 'field_unverified' && code !== 'visual_unverified')) {
     return { message: `${label}已返回结论，覆盖不完整`, complete: false }
   }
+  const materialNotice = job.coverage?.comprehensive?.materialNotice
+  if (materialNotice) return { message: materialNotice, complete: false }
   if (job.recommendation?.ruleCounts?.withoutResult) {
     return { message: `${label}已返回部分结论，仍有规则未出结论`, complete: false }
   }
@@ -348,6 +350,8 @@ function completedPrecheck(job: Precheck) {
  */
 export function canResumePrecheck(job?: Precheck) {
   if (!job || job.stale || job.status !== 'succeeded') return false
+  // 新批次由服务按可恢复窗口判定，历史回执才使用缺口推断。
+  if (typeof job.coverage?.resumeEligible === 'boolean') return job.coverage.resumeEligible
   const quality = job.coverage?.quality
   if (quality?.status === 'partial' &&
     quality.unfinishedRanges?.some(range => range.retryable)) return true
@@ -380,7 +384,10 @@ export function auditScopeLimitations(coverage?: Precheck['coverage']) {
   const reasons = new Set(detail?.limitations?.filter(reason => reason.trim()))
   if (needsReviewPublication(detail)) reasons.add('旧批次有全面审核疑点，可能未生成可处理的卡片，请重新发起审核。')
   if (detail?.status === 'partial' && !reasons.size) reasons.add('全面审核未完整执行，未返回详细原因。')
-  if (coverage?.quality && coverage.quality.status !== 'complete') {
+  if (coverage?.quality?.status === 'disabled') {
+    reasons.delete('文字质量复核未完整执行。')
+    reasons.add('文字质量复核未启用。')
+  } else if (coverage?.quality && !['complete', 'skipped'].includes(coverage.quality.status)) {
     const ranges = coverage.quality.unfinishedRanges ?? []
     if (!ranges.length) reasons.add('文字质量复核未完整执行。')
     else reasons.delete('文字质量复核未完整执行。')
