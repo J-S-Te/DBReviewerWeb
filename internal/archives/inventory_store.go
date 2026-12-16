@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"grade-business/internal/access"
 )
 
 const assetColumns = `id::text,created_at,filing_id::text,kind,identifier,related_endpoint,
@@ -38,11 +39,12 @@ func (s archiveService) readSystemAssets(ctx context.Context, filing pgtype.UUID
 func checkInventoryFiling(ctx context.Context, tx pgx.Tx, filing pgtype.UUID, write bool) error {
 	var active bool
 	query := `SELECT cancelled_at IS NULL FROM business_cases f WHERE id=$1
-	 AND ` + archiveFilings + ` AND discarded_at IS NULL`
+	 AND ` + archiveFilings + ` AND discarded_at IS NULL
+	 AND ` + access.FilingDistrictScope("f.id", "$2", false)
 	if write {
 		query += " FOR SHARE"
 	}
-	if err := tx.QueryRow(ctx, query, filing).Scan(&active); err != nil {
+	if err := tx.QueryRow(ctx, query, filing, access.Districts(ctx)).Scan(&active); err != nil {
 		return err
 	}
 	if write && !active {

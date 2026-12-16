@@ -133,7 +133,7 @@ func (s *Service) inferredCityForOrgAdmin(ctx context.Context, actor *Principal)
 			return "", err
 		}
 		candidate := geoarea.CityCodeForArea(district)
-		if candidate == "" || candidate != geoarea.QuzhouCityCode && candidate != geoarea.NingboCityCode {
+		if candidate == "" || !geoarea.IsCityCode(candidate) {
 			return "", nil
 		}
 		if city != "" && city != candidate {
@@ -186,7 +186,7 @@ func (s *Service) authenticate(ctx context.Context, input loginInput) (Principal
 	case OrgAdmin, Operator:
 		// 属于活动城市的机构/运营者必须从城市入口登录；台州等历史兼容城市保留无 city 入口。
 		matches = input.AreaCode == "" && (requestedCity != "" && actor.CityCode != "" &&
-			requestedCity == actor.CityCode || requestedCity == "" && !isActiveArea(actor.CityCode))
+			requestedCity == actor.CityCode || requestedCity == "" && !requiresCityLogin(actor.CityCode))
 	}
 	if !matches {
 		return Principal{}, nil, errCredential

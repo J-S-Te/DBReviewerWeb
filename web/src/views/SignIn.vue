@@ -13,7 +13,7 @@ const route = useRoute()
 const router = useRouter()
 const changing = computed(() => route.path === '/account/password')
 const loginCity = computed(() => cityFromLoginRoute(route.params.city))
-const loginCityLabel = computed(() => loginCity.value === 'ningbo' ? '宁波市监管入口' : loginCity.value === 'quzhou' ? '衢州市监管入口' : '平台管理员入口')
+const loginCityLabel = computed(() => loginCity.value === 'ningbo' ? '宁波市监管入口' : loginCity.value === 'quzhou' ? '衢州市监管入口' : loginCity.value === 'taizhou' ? '台州市监管入口' : '平台管理员入口')
 const loginAreasPath = computed(() => changing.value ? '' : loginCity.value ? '/auth/login-areas?city=' + encodeURIComponent(loginCity.value) : '/auth/login-areas')
 const nonDistrictAccount = 'non-district'
 const loginArea = ref('')

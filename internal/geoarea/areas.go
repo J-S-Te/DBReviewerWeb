@@ -27,16 +27,23 @@ func NingboAreas() map[string]string {
 	return maps.Clone(ningbo)
 }
 
-// ActiveAreas 返回当前开放登录和驾驶舱的两个城市区划。
+// ActiveAreas 返回当前开放登录和驾驶舱的监管城市区划。
 func ActiveAreas() map[string]string {
 	areas := maps.Clone(quzhou)
 	maps.Copy(areas, ningbo)
+	maps.Copy(areas, taizhou)
 	return areas
 }
 
-// ActiveAreaOptions 按区划编码返回当前开放登录入口的选项。
+// ActiveAreaOptions 按既有顺序返回已开放监管城市及区县的选项。
 func ActiveAreaOptions() []QuzhouAreaOption {
-	return append(QuzhouAreaOptions(), areaOptions(ningbo)...)
+	items := append(QuzhouAreaOptions(), areaOptions(ningbo)...)
+	return append(items, areaOptions(taizhou)...)
+}
+
+// RegulatorAreaOptions 返回全部既有监管城市及区县的登录选项。
+func RegulatorAreaOptions() []QuzhouAreaOption {
+	return areaOptions(RegulatorAreas())
 }
 
 func areaOptions(areas map[string]string) []QuzhouAreaOption {

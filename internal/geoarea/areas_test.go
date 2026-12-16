@@ -21,18 +21,15 @@ func TestActiveAreaCityMapping(t *testing.T) {
 	}
 }
 
-func TestActiveAreasContainOnlyQuzhouAndNingbo(t *testing.T) {
+func TestActiveAreasContainAllRegulatorCities(t *testing.T) {
 	areas := ActiveAreas()
-	if areas[QuzhouCityCode] == "" || areas[NingboCityCode] == "" {
-		t.Fatal("活动区划缺少衢州或宁波市本级")
-	}
-	if areas["331000"] != "" {
-		t.Fatal("台州不应加入本次活动登录区划")
+	if areas[QuzhouCityCode] == "" || areas[NingboCityCode] == "" || areas["331000"] == "" {
+		t.Fatal("活动区划缺少衢州、宁波或台州市本级")
 	}
 	if len(NingboAreas()) != 11 || len(QuzhouAreas()) != 7 {
 		t.Fatal("区县数量不符合预期")
 	}
-	if len(ActiveAreaOptions()) != 18 {
-		t.Fatal("活动入口含 7 个衢州选项和 11 个宁波选项")
+	if len(ActiveAreaOptions()) != 28 {
+		t.Fatal("活动入口同时提供宁波、衢州、台州的登录区划")
 	}
 }

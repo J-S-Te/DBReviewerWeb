@@ -80,7 +80,7 @@ func TestPublicLoginAreasMatchDashboard(t *testing.T) {
 		t.Fatal(err)
 	}
 	expected := map[string]string{"330800": "衢州市本级"}
-	expectedAll := map[string]string{"330800": "衢州市本级", "330200": "宁波市本级"}
+	expectedAll := map[string]string{"330800": "衢州市本级", "330200": "宁波市本级", "331000": "台州市本级"}
 	for _, feature := range boundary.Features {
 		expectedAll[feature.Properties.Code] = feature.Properties.Name
 		if strings.HasPrefix(feature.Properties.Code, "3308") {

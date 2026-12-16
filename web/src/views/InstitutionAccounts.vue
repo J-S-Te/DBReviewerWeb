@@ -16,7 +16,7 @@ const failure = ref('')
 const receipt = shallowRef<Receipt>()
 const loginURL = computed(() => {
   const url = new URL('/login', window.location.origin)
-  const city = receipt.value?.cityCode === '330200' ? 'ningbo' : receipt.value?.cityCode === '330800' ? 'quzhou' : ''
+  const city = receipt.value?.cityCode === '330200' ? 'ningbo' : receipt.value?.cityCode === '330800' ? 'quzhou' : receipt.value?.cityCode === '331000' ? 'taizhou' : ''
   if (city) url.pathname = '/login/' + city
   return url.href
 })

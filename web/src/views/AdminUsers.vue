@@ -21,8 +21,8 @@ const roleLabels: Record<RoleCode, string> = {
   ROLE_SYS_ADMIN: '超级管理员',
 }
 const statusLabels: Record<Status, string> = { active: '正常', disabled: '已停用', expired: '已过期' }
-const cityLabels: Record<string, string> = { '330200': '宁波市', '330800': '衢州市' }
-const cityOptions = [{ code: 'ningbo', label: '宁波市' }, { code: 'quzhou', label: '衢州市' }]
+const cityLabels: Record<string, string> = { '330200': '宁波市', '330800': '衢州市', '331000': '台州市' }
+const cityOptions = [{ code: 'ningbo', label: '宁波市' }, { code: 'quzhou', label: '衢州市' }, { code: 'taizhou', label: '台州市' }]
 
 const users = shallowRef<UserView[]>([])
 const loading = ref(false)
@@ -135,7 +135,7 @@ async function createUser() {
       username: form.username, name: form.name, roleCode: form.roleCode,
       validityMode: form.validityMode,
     }
-    if (cityRole(form.roleCode)) body.cityCode = form.cityCode === 'ningbo' ? '330200' : '330800'
+    if (cityRole(form.roleCode)) body.cityCode = form.cityCode === 'ningbo' ? '330200' : form.cityCode === 'quzhou' ? '330800' : '331000'
     if (form.roleCode === 'ROLE_REGULATOR') body.areaCode = form.areaCode
     if (form.roleCode === 'ROLE_ORG_ADMIN' || form.roleCode === 'ROLE_OPERATOR') body.subjectId = form.subjectId
     if (roleFields(form.roleCode)) body.personKey = form.personKey
@@ -221,7 +221,7 @@ onMounted(() => { void loadUsers() })
     <section class="panel admin-filters" aria-label="筛选用户">
       <label>搜索<input v-model="filters.q" type="search" placeholder="用户名、姓名或主体名称" /></label>
       <label>角色<select v-model="filters.roleCode"><option value="">全部</option><option v-for="(label, code) in roleLabels" :key="code" :value="code">{{ label }}</option></select></label>
-      <label>城市<select v-model="filters.cityCode"><option value="">全部</option><option value="330200">宁波市</option><option value="330800">衢州市</option></select></label>
+      <label>城市<select v-model="filters.cityCode"><option value="">全部</option><option value="330200">宁波市</option><option value="330800">衢州市</option><option value="331000">台州市</option></select></label>
       <label>状态<select v-model="filters.status"><option value="">全部</option><option value="active">正常</option><option value="disabled">已停用</option><option value="expired">已过期</option></select></label>
     </section>
 
