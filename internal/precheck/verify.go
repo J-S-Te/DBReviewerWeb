@@ -273,7 +273,7 @@ func auditCoverageGaps(coverage *filingcontract.Coverage) ([]string, bool) {
 		return nil, true
 	}
 	codes := gapCodes(coverage.Gaps)
-	if coverage.Quality != nil && coverage.Quality.Status != "complete" {
+	if q := coverage.Quality; q != nil && q.Status != "complete" && q.Status != "skipped" {
 		codes = append(codes, "quality_incomplete")
 	}
 	if detail := coverage.Comprehensive; detail != nil {
@@ -284,5 +284,6 @@ func auditCoverageGaps(coverage *filingcontract.Coverage) ([]string, bool) {
 			codes = append(codes, "publication_incomplete")
 		}
 	}
-	return codes, coverage.Status != "complete" || len(coverage.Gaps) > 0 || len(codes) > 0
+	missingMaterials := coverage.Comprehensive != nil && coverage.Comprehensive.MaterialNotice != ""
+	return codes, coverage.Status != "complete" || len(coverage.Gaps) > 0 || len(codes) > 0 || missingMaterials
 }

@@ -300,9 +300,9 @@ function start(fromScratch = false) {
   reuseNotice.value = ''
   if (!fromScratch && !resumable.value && latest.value?.status === 'succeeded' &&
     canReuseCompletedAudit(latest.value.stale, latest.value.coverage)) {
-    const incomplete = technicalGaps.value || latest.value.coverage?.quality?.status !== 'complete'
-    reuseNotice.value = incomplete
-      ? '材料与规则未变化，已复用上次审核结果；覆盖或质量不完整，建议从头重审。'
+    const notice = latest.value.coverage?.comprehensive?.materialNotice
+    reuseNotice.value = notice ? '已复用上次审核结果。' + notice : technicalGaps.value
+      ? '已复用上次审核结果，未完成的核验见审核范围说明。'
       : '已复用上次审核结果。如需重新生成，请点“从头重新预审”。'
     return
   }
