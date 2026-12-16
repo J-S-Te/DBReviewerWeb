@@ -84,7 +84,7 @@ func allowed(actor Principal, pattern string) bool {
 		return role == SystemAdmin || role == Regulator
 	}
 	if pattern == "POST /api/v1/ai-review/uploads" {
-		return role == SystemAdmin
+		return role == SystemAdmin || role == Regulator
 	}
 	if isAIReviewPattern(pattern) {
 		pattern = reportAuditPattern
@@ -118,30 +118,10 @@ func allowed(actor Principal, pattern string) bool {
 	case role == SystemAdmin:
 		return true
 	case role == Regulator:
-		return regulatorAllowed(method, path)
-	default:
-		return false
-	}
-}
-
-// regulatorAllowed 用途为开放已接通辖区筛选的业务接口和共享知识条目。
-// 参数 method、path 为实际匹配的接口方法和路径。
-// 返回值 确认具备辖区校验或属于共享知识数据时为真。
-func regulatorAllowed(method, path string) bool {
-	// 每个业务模块的读、写接口都使用当前监管辖区过滤；管理类接口已在 allowed 前段单独拦截。
-	// 这里仅补充知识库编辑、历史导入等不适合区县监管员的全局维护能力限制。
-	bare := strings.TrimPrefix(path, "/api/v1")
-	switch {
-	case strings.HasPrefix(bare, "/knowledge") && method != "GET":
-		return false
-	case strings.HasPrefix(bare, "/directory") && method != "GET":
-		return false
-	case strings.HasPrefix(bare, "/filing-history-import"), strings.HasPrefix(bare, "/reports/import-"):
-		return false
-	case strings.HasSuffix(bare, "/stage-detail"), strings.HasSuffix(bare, "/stage-detail/{callId}"):
-		return false
-	default:
+		// 监管员的角色能力与系统管理员一致；业务数据范围仍由辖区过滤兜底。
 		return true
+	default:
+		return false
 	}
 }
 
@@ -215,7 +195,8 @@ func view(actor Principal) sessionView {
 		if data.Dashboard = quzhouDashboard(actor.AreaCode); data.Dashboard != nil {
 			data.Menu = append(data.Menu, "screen")
 		}
-		data.Permissions = []string{"admin.grade.filing.audit", registrationPermission}
+		data.Permissions = []string{"admin.agent.kb.edit", "admin.monitor.rule.config",
+			"admin.grade.case.edit", "admin.grade.filing.audit", "admin.sys.user.edit", registrationPermission}
 	case OrgAdmin:
 		data = scopedView(data, "institution", "ORG", []string{"workbench", "filings", "implementations",
 			"reports", "hazards", "directory", "publications", "alerts", "feedback"},

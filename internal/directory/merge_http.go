@@ -1,9 +1,11 @@
 package directory
 
 import (
+	"context"
 	"net/http"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
 	"grade-business/internal/httpx"
 )
 
@@ -32,6 +34,10 @@ func (s service) mergeHTTP(confirm bool) http.HandlerFunc {
 			respond(w, http.StatusOK, nil, err)
 			return
 		}
+		if !s.mergeInScope(r.Context(), append([]string{input.TargetID}, input.SourceIDs...)...) {
+			respond(w, http.StatusOK, nil, pgx.ErrNoRows)
+			return
+		}
 		if confirm {
 			result, err := s.confirmMerge(r.Context(), input)
 			respond(w, http.StatusOK, result, err)
@@ -52,5 +58,24 @@ func (s service) mergeHistoryHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	item, err := findMergedUnitRecords(r.Context(), s.pool, "id::text", strings.ToLower(id))
+	if err == nil && !s.mergeInScope(r.Context(), append([]string{item.TargetID}, item.SourceIDs...)...) {
+		err = pgx.ErrNoRows
+	}
 	respond(w, http.StatusOK, item, err)
+}
+
+// mergeInScope 核对合并目标与来源单位都在当前监管辖区范围内。
+// 参数 ctx 为请求上下文，ids 为主从单位标识。
+// 返回值 管理员或无区县范围时返回真，监管员须所有单位均在辖区内。
+func (s service) mergeInScope(ctx context.Context, ids ...string) bool {
+	scope := s.districtScope(ctx)
+	if scope == nil {
+		return true
+	}
+	for _, id := range ids {
+		if _, err := readEntry(ctx, s.pool, unit, "", id, scope); err != nil {
+			return false
+		}
+	}
+	return true
 }

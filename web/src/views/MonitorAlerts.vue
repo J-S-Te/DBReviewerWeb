@@ -29,7 +29,7 @@ const settings = computed(() => props.audience ? businessScopes[props.audience] 
 const scope = computed(() => settings.value ? queryValue(route.query[settings.value.key]).trim() : '')
 const scopeDraft = ref('')
 const available = computed(() => !props.audience || Boolean(scope.value))
-const showOtherSources = computed(() => session.value?.roleCode !== 'ROLE_REGULATOR')
+const showOtherSources = computed(() => Boolean(session.value))
 const canConfigureRules = computed(() => !props.audience && hasPermission('admin.monitor.rule.config'))
 const showMaterials = computed(() => showOtherSources.value && queryValue(route.query.view) === 'materials')
 const showDeadlines = computed(() => showOtherSources.value && queryValue(route.query.view) === 'deadlines')
