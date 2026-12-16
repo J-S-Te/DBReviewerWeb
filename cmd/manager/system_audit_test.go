@@ -192,3 +192,103 @@ func activity(t *testing.T, request func(string, string, string, *http.Cookie, s
 	}
 	return w
 }
+
+// TestSystemAuditActivityScope 验证区县监管员只能看到本区县审计，超级管理员才能看到全部。
+func TestSystemAuditActivityScope(t *testing.T) {
+	dsn := os.Getenv("GRADE_ACCESS_TEST_DSN")
+	if dsn == "" {
+		t.Skip("需要单独隔离的 GRADE_ACCESS_TEST_DSN")
+	}
+	db := accessTestSchema(t, dsn)
+	if err := migrations.Apply(t.Context(), db); err != nil {
+		t.Fatal(err)
+	}
+	auditService, err := sysaudit.New(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := auditService.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	accounts := []struct {
+		username, name string
+		role           access.Role
+		area           string
+	}{
+		{"audit-scope-admin", "审计全量管理员", access.SystemAdmin, ""},
+		{"audit-scope-haishu", "海曙审计员", access.Regulator, "330203"},
+		{"audit-scope-jiangbei", "江北审计员", access.Regulator, "330205"},
+	}
+	for _, account := range accounts {
+		if _, err := access.Provision(t.Context(), db, access.AccountInput{
+			Username: account.username, Name: account.name, Role: account.role, AreaCode: account.area,
+			PersonKey: account.username, Password: testInitialPassword,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Exec(t.Context(), `UPDATE access_accounts SET must_change_password=false`); err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	audittrail.New(db).Register(mux)
+	handler := access.New(db, access.Options{TrustedProxy: netip.MustParseAddr("127.0.0.1"),
+		AuthAudit: auditService, RequestMiddleware: auditService.Middleware()}).Protect(mux)
+	request := func(method, path, body string, cookie *http.Cookie, ua string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		r.RemoteAddr = "127.0.0.1:54321"
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("X-Real-IP", "203.0.113.7")
+		r.Header.Set("User-Agent", ua)
+		if cookie != nil {
+			r.AddCookie(cookie)
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		return w
+	}
+	cookies := map[string]*http.Cookie{}
+	for _, account := range accounts {
+		credentials := map[string]string{"username": account.username, "password": testInitialPassword}
+		if account.area != "" {
+			credentials["areaCode"] = account.area
+		}
+		loginBody, err := json.Marshal(credentials)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := request(http.MethodPost, "/api/v1/auth/login", string(loginBody), nil, auditChromeUA)
+		if w.Code != http.StatusOK || len(w.Result().Cookies()) != 1 {
+			t.Fatalf("%s 登录状态 = %d: %s", account.username, w.Code, w.Body.String())
+		}
+		cookies[account.username] = w.Result().Cookies()[0]
+	}
+	pageFor := func(username string) auditActivityResponse {
+		w := activity(t, request, cookies[username], "/api/v1/audit/activity?category=auth&limit=100")
+		var page auditActivityResponse
+		if err := json.Unmarshal(w.Body.Bytes(), &page); err != nil {
+			t.Fatal(err)
+		}
+		return page
+	}
+	haishu, jiangbei, admin := pageFor("audit-scope-haishu"), pageFor("audit-scope-jiangbei"), pageFor("audit-scope-admin")
+	for _, item := range haishu.Items {
+		if item.Operator == "江北审计员" || item.Operator == "审计全量管理员" {
+			t.Errorf("海曙监管员看到了辖区外审计: %+v", item)
+		}
+	}
+	for _, item := range jiangbei.Items {
+		if item.Operator == "海曙审计员" || item.Operator == "审计全量管理员" {
+			t.Errorf("江北监管员看到了辖区外审计: %+v", item)
+		}
+	}
+	seen := map[string]bool{}
+	for _, item := range admin.Items {
+		seen[item.Operator] = true
+	}
+	if !seen["海曙审计员"] || !seen["江北审计员"] || !seen["审计全量管理员"] {
+		t.Errorf("超级管理员应看到全部辖区登录审计: %+v", seen)
+	}
+}
