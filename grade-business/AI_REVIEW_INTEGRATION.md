@@ -12,7 +12,9 @@
 
 [工作台](web/public/review/)与[上传、对照审阅页面](web/src/report-review/routes.ts)在两种模式下共用。合并运行使用 `pnpm --dir web build`。独立部署使用 `pnpm --dir web build:review`，上传和审阅页复用 Web 基础样式、会话与水印，独立加载审核路由。服务地址、权限与切换步骤见[独立发布说明](docs/report-review-independent-release.md)。
 
-独立部署时，工作台保留手动返回等保平台的入口。正式报告可按授权查阅材料、办理记录和审核结果。独立上传从“上传与记录”进入，不经过正式报告登记。备案材料审阅、材料维护、正式审批、系统审计和知识库管理由原平台办理。旧 `#issues?report=<id>`、`#execution?report=<id>` 深链仍进入对应审阅页。
+独立部署时，工作台首页及报告管理只读取本人独立上传的 PDF。旧工作台片段中的正式报告标识会被清除。Web 测评管理仍可按原权限打开单份正式报告的 `/reports/:id/ai-review`，不向独立目录导入数据。合并运行时沿用原正式报告目录和深链。
+
+`GET /api/v1/ai-review/uploads` 使用登录账号限定所有查询，无参数时仍返回最近 50 条。可选参数包括文件名子串 `q`（最多 120 字符）、最近任务状态 `status`（未审核用 `NEW`）、`limit`（1 至 50）和 `cursor`（上页返回的 `nextCursor`）。按上传时间及上传标识倒序翻页。未知参数、重复参数和格式错误均返回 400。审阅本人上传的原件优先核验上传记录，无需查询正式报告表。
 
 ## 智能对照审阅
 
@@ -40,7 +42,7 @@
 
 主机内存受限时，可为运行器的 Go 子进程设置 `GOMEMLIMIT`；该值是运行时软内存目标。报告所需页数、证据验收和模型调用范围沿用正式任务配置。
 
-启用运行器时设置 `GRADE_BUSINESS_AI_REVIEW_CONFIG`。配置需提供正式 Parser 和 Reviewer 的绝对路径、匹配的报告契约、模板目录、MinerU 客户端与 Reviewer 配置。运行器要求 MinerU 配置开启 `remote_preprocess_locally` 和 `remote_preflight_locally`，并设置 Rust 水印模式、GPU 初读地址及令牌文件。配置审核模型 env 后提供语义审核，两套模型 env 均存在时提供全阶段审核。私有工件目录通过 `GRADE_BUSINESS_AI_REVIEW_DIR` 指定，权限为 0700。旧 M8 的带报告 ID 的执行与证据链接会转到对应 Vue 页面。
+启用运行器时设置 `GRADE_BUSINESS_AI_REVIEW_CONFIG`。配置需提供正式 Parser 和 Reviewer 的绝对路径、匹配的报告契约、模板目录、MinerU 客户端与 Reviewer 配置。运行器要求 MinerU 配置开启 `remote_preprocess_locally` 和 `remote_preflight_locally`，并设置 Rust 水印模式、GPU 初读地址及令牌文件。配置审核模型 env 后提供语义审核，两套模型 env 均存在时提供全阶段审核。私有工件目录通过 `GRADE_BUSINESS_AI_REVIEW_DIR` 指定，权限为 0700。合并运行时，旧 M8 的带报告 ID 的执行与证据链接会转到对应 Vue 页面。
 
 发布时将同版 DBReportReviewer 仓库的 `config/review.json` 原样部署为 `reviewerConfig` 指向的文件，并核对 SHA-256。当前仓库配置显式关闭 Qwen 深度思考，启用紧凑证据传输、结构化输出和模型预检。平台可通过 `reviewerRulepack` 读取同版规则包里的中文规则标题，仅用于页面展示。正式审核结果保留机器原因码。任务运行器只在任务私有配置中注入实际租户、访问范围、模式、预算和缓存目录。更新配置应发布新运行修订，已完成任务继续关联各自的原件及回执。 主服务器使用 `parserCalls: -1`、`reviewCalls: 0` 与 `maxTokens: 0`，分别代表解析补读、审核模型请求次数及累计审核 token 不设上限。单请求与整次任务的超时、并发及错误处理按运行配置执行。
 

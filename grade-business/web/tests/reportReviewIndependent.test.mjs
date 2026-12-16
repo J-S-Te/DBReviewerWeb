@@ -27,11 +27,29 @@ test('独立工作台不跨到备案，资料和下载走只读接口，会话�
     requests.push(path)
     return Response.json({ items: [] })
   }
+  assert.equal(entry.reportQuery(), '/ai-review/uploads?limit=20')
+  await assert.rejects(entry.request('/reports'), /请求地址无效/)
+  assert.throws(() => entry.reportQuery({ status: 'approved' }))
+  const query = entry.reportQuery({ keyword: '报告&owner=other', cursor: file, status: 'QUEUED' })
+  assert.equal(new URL(query, 'https://test').searchParams.has('owner'), false)
+  for (const route of ['reports', 'execution', 'issues', 'history']) {
+    assert.deepEqual(entry.parseRoute('#' + route + '?report=' + report), { name: 'reports', reportID: '' })
+  }
+  const pdf = { id: file, kind: 'report_file', size: 2345, fileName: '<b>样例</b>.pdf',
+    uploadedAt: '2026-12-15T22:00:00Z', latestRunStatus: 'PARSING' }
+  const table = entry.uploadTable(entry.readUploadPage({ items: [pdf] }).items)
+  assert.ok(table.includes('/reports/review-upload/' + file + '/ai-review'))
+  assert.ok(table.includes('/api/v1/ai-review/uploads/' + file + '/pdf'))
+  assert.match(table, /解析中/)
+  assert.doesNotMatch(table, /<b>|平台办理|正式报告|备案/)
+  assert.throws(() => entry.readUploadPage({ items: [{ id: report, systemName: '正式报告' }] }))
+  assert.throws(() => entry.readUploadPage({ items: [{ ...pdf, kind: 'supporting' }] }))
+  assert.throws(() => entry.readUploadPage({ items: [pdf], nextCursor: 'invalid' }))
   const latest = detail + '/ai-review/runs/latest'
-  for (const path of ['/ai-review/context', '/reports', detail, '/knowledge', latest]) {
+  for (const path of ['/ai-review/context', entry.reportQuery(), detail, '/knowledge', latest]) {
     await entry.request(path)
   }
-  assert.deepEqual(requests, ['/api/v1/ai-review/context', readBase + '/reports',
+  assert.deepEqual(requests, ['/api/v1/ai-review/context', '/api/v1/ai-review/uploads?limit=20',
     readBase + detail, readBase + '/knowledge', '/api/v1' + latest])
 })
 
