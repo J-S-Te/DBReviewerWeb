@@ -314,7 +314,7 @@ func (r *independentReviewer) send(ctx context.Context, path, id, revision strin
 	}
 	if route.revision != "" {
 		if revision != "" && revision != route.revision {
-			return nil, errAIInputSuperseded
+			return nil, inputSuperseded("审核服务路由版本已变化")
 		}
 		revision = route.revision
 	}
