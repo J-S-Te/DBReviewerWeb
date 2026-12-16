@@ -380,7 +380,10 @@ func (s *Service) adminUserUpdate(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 503, "user_update_unavailable", "暂时无法更新用户。")
 		return
 	}
-	if _, err := tx.Exec(r.Context(), `DELETE FROM access_sessions WHERE account_id=$1`, parsed); err != nil {
+	if _, err := tx.Exec(r.Context(), `UPDATE access_sessions
+		SET logout_at=COALESCE(logout_at,clock_timestamp()),
+		    logout_reason=CASE WHEN logout_at IS NULL THEN 'account_changed' ELSE logout_reason END
+		WHERE account_id=$1`, parsed); err != nil {
 		httpx.Error(w, 503, "user_update_unavailable", "暂时无法更新用户会话。")
 		return
 	}

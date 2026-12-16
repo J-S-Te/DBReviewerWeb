@@ -116,7 +116,7 @@ const modules = [
     tabs: [
       { key: 'tag-catalog', name: '标签管理', path: '/tag-catalog' },
       { key: 'workday-calendar', name: '工作日历', path: '/workday-calendar' },
-      { key: 'audit', name: '操作日志', path: '/audit' },
+      { key: 'audit', name: '审计日志', path: '/audit' },
       { key: 'system-users', name: '用户管理', path: '/system/users' },
       { key: 'institution-accounts', name: '机构用户', path: '/institution-accounts' },
       { key: 'operator-registrations', name: '注册审核', path: '/operator-registrations' },

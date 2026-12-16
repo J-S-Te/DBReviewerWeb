@@ -26,6 +26,7 @@ func New(pool *pgxpool.Pool) *Service {
 // 返回值 无。
 func (s *Service) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/audit", s.handleList)
+	mux.HandleFunc("GET /api/v1/audit/activity", s.handleActivityList)
 	mux.HandleFunc("GET /api/v1/audit/export", s.handleExport)
 }
 

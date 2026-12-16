@@ -1,0 +1,194 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"os"
+	"strings"
+	"testing"
+
+	"grade-business/internal/access"
+	"grade-business/internal/audittrail"
+	"grade-business/internal/sysaudit"
+	"grade-business/migrations"
+)
+
+const (
+	auditChromeUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+	auditIphoneUA = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.1 Mobile/15E148 Safari/604.1"
+)
+
+type auditActivityResponse struct {
+	Items []struct {
+		Category     string  `json:"category"`
+		Action       string  `json:"action"`
+		ActionLabel  string  `json:"actionLabel"`
+		Outcome      string  `json:"outcome"`
+		Operator     string  `json:"operator"`
+		OccurredAt   string  `json:"occurredAt"`
+		LoginAt      string  `json:"loginAt"`
+		LogoutAt     *string `json:"logoutAt"`
+		SourceIP     string  `json:"sourceIp"`
+		Browser      string  `json:"browser"`
+		OS           string  `json:"os"`
+		DeviceType   string  `json:"deviceType"`
+		Method       string  `json:"method"`
+		RoutePattern string  `json:"routePattern"`
+		StatusCode   int     `json:"statusCode"`
+	} `json:"items"`
+}
+
+// TestSystemAuditCapturesSessionAndOperation 验证登录、写操作、登出和失败登录进入审计活动接口。
+func TestSystemAuditCapturesSessionAndOperation(t *testing.T) {
+	dsn := os.Getenv("GRADE_ACCESS_TEST_DSN")
+	if dsn == "" {
+		t.Skip("需要单独隔离的 GRADE_ACCESS_TEST_DSN")
+	}
+	db := accessTestSchema(t, dsn)
+	if err := migrations.Apply(t.Context(), db); err != nil {
+		t.Fatal(err)
+	}
+	auditService, err := sysaudit.New(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := auditService.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	const username = "system-audit-test"
+	if _, err := access.Provision(t.Context(), db, access.AccountInput{
+		Username: username, Name: "系统审计测试", Role: access.SystemAdmin, PersonKey: username,
+		Password: testInitialPassword,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(t.Context(), `UPDATE access_accounts SET must_change_password=false WHERE username=$1`, username); err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	audittrail.New(db).Register(mux)
+	mux.HandleFunc("POST /api/v1/system-audit-probe", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	})
+	handler := access.New(db, access.Options{TrustedProxy: netip.MustParseAddr("127.0.0.1"),
+		AuthAudit: auditService, RequestMiddleware: auditService.Middleware()}).Protect(mux)
+	request := func(method, path, body string, cookie *http.Cookie, ua string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		r.RemoteAddr = "127.0.0.1:54321"
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("X-Real-IP", "203.0.113.7")
+		r.Header.Set("X-Forwarded-For", "198.51.100.99")
+		r.Header.Set("User-Agent", ua)
+		if cookie != nil {
+			r.AddCookie(cookie)
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		return w
+	}
+	loginBody := fmt.Sprintf(`{"username":%q,"password":%q}`, username, testInitialPassword)
+	login := request(http.MethodPost, "/api/v1/auth/login", loginBody, nil, auditChromeUA)
+	if login.Code != http.StatusOK || len(login.Result().Cookies()) != 1 {
+		t.Fatalf("登录状态 = %d: %s", login.Code, login.Body.String())
+	}
+	cookie := login.Result().Cookies()[0]
+
+	probe := request(http.MethodPost, "/api/v1/system-audit-probe", "", cookie, auditChromeUA)
+	if probe.Code != http.StatusNoContent {
+		t.Fatalf("写操作状态 = %d: %s", probe.Code, probe.Body.String())
+	}
+
+	activityBody := activity(t, request, cookie, "/api/v1/audit/activity?limit=50")
+	var page auditActivityResponse
+	if err := json.Unmarshal(activityBody.Body.Bytes(), &page); err != nil {
+		t.Fatal(err)
+	}
+	loginSeen := false
+	operationSeen := false
+	for _, item := range page.Items {
+		if item.Category == "auth" && item.Action == "login" && item.Operator == "系统审计测试" {
+			loginSeen = true
+			if item.SourceIP != "203.0.113.7" || item.DeviceType != "pc" || !strings.HasPrefix(item.Browser, "Chrome") {
+				t.Errorf("登录审计设备字段错误: %+v", item)
+			}
+			if item.LoginAt == "" || item.Outcome != "success" || item.OS != "Windows 10" {
+				t.Errorf("登录审计时间/结果/系统错误: %+v", item)
+			}
+		}
+		if item.Category == "operation" && item.RoutePattern == "POST /api/v1/system-audit-probe" {
+			operationSeen = true
+			if item.SourceIP != "203.0.113.7" || item.DeviceType != "pc" || item.StatusCode != 204 {
+				t.Errorf("操作审计字段错误: %+v", item)
+			}
+			if item.ActionLabel == "" || item.LoginAt == "" || item.Outcome != "success" {
+				t.Errorf("操作审计标签/时间/结果错误: %+v", item)
+			}
+		}
+	}
+	if !loginSeen || !operationSeen {
+		t.Fatalf("审计活动缺少登录或操作记录: %s", activityBody.Body.String())
+	}
+
+	logout := request(http.MethodPost, "/api/v1/auth/logout", "", cookie, auditChromeUA)
+	if logout.Code != http.StatusNoContent {
+		t.Fatalf("登出状态 = %d: %s", logout.Code, logout.Body.String())
+	}
+	bad := request(http.MethodPost, "/api/v1/auth/login", fmt.Sprintf(`{"username":%q,"password":"wrong-password"}`, username), nil, auditIphoneUA)
+	if bad.Code != http.StatusUnauthorized {
+		t.Fatalf("失败登录状态 = %d", bad.Code)
+	}
+
+	var logoutAt *string
+	var device, browser, sourceIP, outcome, operator string
+	if err := db.QueryRow(t.Context(), `SELECT s.logout_at::text, e.device_type, e.browser_name, e.source_ip, e.outcome, e.actor_name
+		FROM system_audit_events e JOIN access_sessions s ON s.session_id=e.session_id
+		WHERE e.event_type='auth_event' AND e.action='login' AND e.actor_name='系统审计测试'
+		ORDER BY e.occurred_at LIMIT 1`).Scan(&logoutAt, &device, &browser, &sourceIP, &outcome, &operator); err != nil {
+		t.Fatal(err)
+	}
+	if logoutAt == nil || device != "pc" || browser != "Chrome" || sourceIP != "203.0.113.7" || outcome != "success" {
+		t.Errorf("登录审计未记录完整会话: logoutAt=%v device=%s browser=%s ip=%s outcome=%s", logoutAt, device, browser, sourceIP, outcome)
+	}
+	var failed struct {
+		Outcome, DeviceType, BrowserName, SourceIP, ActorName, OSName string
+	}
+	if err := db.QueryRow(t.Context(), `SELECT outcome,device_type,browser_name,source_ip,actor_name,os_name
+		FROM system_audit_events WHERE event_type='auth_event' AND action='login_failed'
+		ORDER BY occurred_at DESC LIMIT 1`).Scan(&failed.Outcome, &failed.DeviceType, &failed.BrowserName, &failed.SourceIP, &failed.ActorName, &failed.OSName); err != nil {
+		t.Fatal(err)
+	}
+	if failed.Outcome != "failure" || failed.DeviceType != "mobile" || !strings.HasPrefix(failed.BrowserName, "Safari") ||
+		failed.SourceIP != "203.0.113.7" || failed.ActorName != "系统审计测试" || failed.OSName != "iOS 18.1" {
+		t.Errorf("失败登录设备审计错误: %+v", failed)
+	}
+
+	second := request(http.MethodPost, "/api/v1/auth/login", loginBody, nil, auditChromeUA)
+	if second.Code != http.StatusOK || len(second.Result().Cookies()) != 1 {
+		t.Fatalf("第二次登录状态 = %d", second.Code)
+	}
+	page = auditActivityResponse{}
+	if err := json.Unmarshal(activity(t, request, second.Result().Cookies()[0], "/api/v1/audit/activity?category=auth&limit=100").Body.Bytes(), &page); err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range page.Items {
+		if item.Action == "login" && item.LogoutAt != nil {
+			goto logoutVerified
+		}
+	}
+	t.Fatalf("审计活动未补全登出时间: %+v", page.Items)
+logoutVerified:
+}
+
+func activity(t *testing.T, request func(string, string, string, *http.Cookie, string) *httptest.ResponseRecorder, cookie *http.Cookie, path string) *httptest.ResponseRecorder {
+	t.Helper()
+	w := request(http.MethodGet, path, "", cookie, auditChromeUA)
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET %s 状态 = %d: %s", path, w.Code, w.Body.String())
+	}
+	return w
+}

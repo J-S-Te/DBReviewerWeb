@@ -47,6 +47,7 @@ func (s *Service) Protect(mux *http.ServeMux) http.Handler {
 	mux.HandleFunc("GET "+adminUserOptionsPattern, s.adminUserOptions)
 	s.registerOperatorRegistration(mux)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r = r.WithContext(s.withRequestInfo(r.Context(), r))
 		_, pattern := mux.Handler(r)
 		switch pattern {
 		case loginPattern, loginAreasPattern, registrationSubmitPattern, registrationStatusPattern, registrationAreasPattern:
@@ -102,7 +103,11 @@ func (s *Service) authorize(w http.ResponseWriter, r *http.Request, next http.Ha
 	if !s.guardRegulatorResourceScope(w, r, ctx, actor) {
 		return
 	}
-	next.ServeHTTP(w, r.WithContext(ctx))
+	authenticated := next
+	if s.options.RequestMiddleware != nil {
+		authenticated = s.options.RequestMiddleware(next)
+	}
+	authenticated.ServeHTTP(w, r.WithContext(ctx))
 }
 
 // login 用途为标准化登录账号、限制凭据尝试频率并为通过认证的用户建立会话。
@@ -123,23 +128,23 @@ func (s *Service) login(w http.ResponseWriter, r *http.Request) {
 	allowed, reportThrottle := s.limitLogin(s.authSource(r), rateKey)
 	if !allowed {
 		if reportThrottle {
-			s.record(r.Context(), Principal{}, "login_throttled", "login")
+			s.record(r.Context(), loginAttemptActor(Principal{}, input.Username), "login_throttled", "login")
 		}
 		w.Header().Set("Retry-After", "300")
 		httpx.Error(w, 429, "login_throttled", "登录尝试过多，请五分钟后重试。")
 		return
 	}
 	if !validUsername || !validPassword(input.Password) {
-		s.record(r.Context(), Principal{}, "login_failed", "login")
+		s.record(r.Context(), loginAttemptActor(Principal{}, input.Username), "login_failed", "login")
 		rejectLogin(w)
 		return
 	}
 	actor, fingerprint, err := s.authenticate(r.Context(), input)
 	if err == nil {
-		err = s.issue(r.Context(), w, r, actor, fingerprint)
+		actor, err = s.issue(r.Context(), w, r, actor, fingerprint)
 	}
 	if errors.Is(err, errCredential) {
-		s.record(r.Context(), Principal{}, "login_failed", "login")
+		s.record(r.Context(), loginAttemptActor(actor, input.Username), "login_failed", "login")
 		rejectLogin(w)
 		return
 	}
@@ -172,7 +177,10 @@ func (s *Service) current(w http.ResponseWriter, r *http.Request) {
 func (s *Service) logout(w http.ResponseWriter, r *http.Request) {
 	hash, _ := sessionToken(r)
 	actor, _ := Current(r.Context())
-	if _, err := s.db.Exec(r.Context(), "DELETE FROM access_sessions WHERE token_hash=$1", hash[:]); err != nil {
+	if _, err := s.db.Exec(r.Context(), `UPDATE access_sessions
+		SET logout_at=COALESCE(logout_at,clock_timestamp()),
+		    logout_reason=CASE WHEN logout_at IS NULL THEN 'user_logout' ELSE logout_reason END
+		WHERE token_hash=$1`, hash[:]); err != nil {
 		httpx.Error(w, 503, "logout_unavailable", "暂时无法退出，请重试。")
 		return
 	}

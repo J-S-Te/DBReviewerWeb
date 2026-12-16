@@ -122,7 +122,7 @@ export const router = createRouter({
     { path: '/dashboard', component: () => import('./views/CommandDashboard.vue'),
       meta: { section: 'screen', title: '指挥驾驶舱', fullscreenLayout: true } },
     { path: '/audit', component: () => import('./views/BusinessAudit.vue'),
-      meta: { section: 'audit', title: '业务操作审计' } },
+      meta: { section: 'audit', title: '审计日志' } },
     { path: '/workday-calendar', component: () => import('./views/WorkdayCalendar.vue'),
       meta: { section: 'workday-calendar', title: '工作日历' } },
     { path: '/tag-catalog', component: () => import('./views/TagCatalog.vue'),

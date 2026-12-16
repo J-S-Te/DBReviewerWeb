@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 )
 
 type Role string
@@ -17,15 +18,17 @@ const (
 )
 
 type Principal struct {
-	ID              string `json:"id"`
-	Name            string `json:"name"`
-	Role            Role   `json:"roleCode"`
-	AreaCode        string `json:"areaCode,omitempty"`
-	CityCode        string `json:"cityCode,omitempty"`
-	SubjectID       string `json:"subjectId,omitempty"`
-	Subject         string `json:"subjectName,omitempty"`
-	MustChange      bool   `json:"mustChangePassword"`
-	SubjectDistrict string `json:"-"`
+	ID              string    `json:"id"`
+	Name            string    `json:"name"`
+	Role            Role      `json:"roleCode"`
+	AreaCode        string    `json:"areaCode,omitempty"`
+	CityCode        string    `json:"cityCode,omitempty"`
+	SubjectID       string    `json:"subjectId,omitempty"`
+	Subject         string    `json:"subjectName,omitempty"`
+	MustChange      bool      `json:"mustChangePassword"`
+	SubjectDistrict string    `json:"-"`
+	SessionID       string    `json:"-"`
+	LoginAt         time.Time `json:"-"`
 }
 
 type principalKey struct{}
