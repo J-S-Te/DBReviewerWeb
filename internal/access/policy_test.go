@@ -59,14 +59,24 @@ func TestPolicy(t *testing.T) {
 	}
 }
 
-// TestRegulatorViewRetainsBusinessCapabilities 核对区县隔离不再收回监管员已有业务操作码。
+// TestRegulatorViewRetainsBusinessCapabilities 核对监管员拿到共享业务码，但不宣称未开放的平台用户管理能力。
 func TestRegulatorViewRetainsBusinessCapabilities(t *testing.T) {
 	v := view(Principal{Role: Regulator})
-	for _, code := range []string{"admin.agent.kb.edit", "admin.monitor.rule.config",
-		"admin.grade.case.edit", "admin.grade.filing.audit", "admin.sys.user.edit", "admin.sys.user.audit"} {
+	for _, code := range []string{knowledgeEditPermission, monitorRuleConfigPermission,
+		caseEditPermission, filingAuditPermission, registrationPermission} {
 		if !slices.Contains(v.Permissions, code) {
 			t.Errorf("regulator view misses business permission %q", code)
 		}
+	}
+	if slices.Contains(v.Permissions, userManagementEditPermission) {
+		t.Errorf("regulator view advertises platform user management permission")
+	}
+	if allowed(Principal{Role: Regulator}, "GET /api/v1/admin/users") {
+		t.Errorf("regulator allowed platform user management while permission is not issued")
+	}
+	admin := view(Principal{Role: SystemAdmin})
+	if !slices.Contains(admin.Permissions, userManagementEditPermission) {
+		t.Errorf("system admin view misses platform user management permission")
 	}
 }
 
