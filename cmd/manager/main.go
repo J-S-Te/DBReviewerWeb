@@ -43,6 +43,7 @@ import (
 	"grade-business/internal/reporthistory"
 	"grade-business/internal/reviewinbox"
 	"grade-business/internal/supervision"
+	"grade-business/internal/sysaudit"
 	"grade-business/internal/tagcatalog"
 	"grade-business/internal/workflowreminders"
 	"grade-business/migrations"
@@ -65,6 +66,7 @@ type runtimeServices struct {
 	observer     *operability.Observer
 	protector    *privacy.Protector
 	reportReview *aireview.Service
+	systemAudit  *sysaudit.Service
 }
 
 // main 启动管理端业务服务，可使用本机回环或经配置的服务器内网地址。
@@ -356,9 +358,18 @@ func serve(ctx context.Context, cfg settings) error {
 	if err != nil {
 		return err
 	}
+	systemAudit, err := sysaudit.New(pool)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err := systemAudit.Close(); err != nil {
+			slog.Warn("系统审计关闭失败", "error", err)
+		}
+	}()
 	runtime := runtimeServices{
 		extractor: reportextract.New(pool, records, cfg.operator), observer: operability.New(), protector: protector,
-		reportReview: reportReview,
+		reportReview: reportReview, systemAudit: systemAudit,
 	}
 	handler := routes(cfg, pool, records, checks, pages, runtime)
 	worker, cancelWorker := context.WithCancel(ctx)
@@ -529,7 +540,12 @@ func routes(cfg settings, pool *pgxpool.Pool, records *cases.Service,
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) { ready(w, r, pool) })
 	app.RegisterAIReview(mux, os.DirFS(filepath.Join(cfg.assets, "review")))
 	mux.Handle("/", pages)
-	handler := app.LocalBoundary(cfg.address, cfg.lan, access.New(pool, cfg.accessOptions).Protect(mux))
+	if runtime.systemAudit != nil {
+		cfg.accessOptions.AuthAudit = runtime.systemAudit
+		cfg.accessOptions.RequestMiddleware = runtime.systemAudit.Middleware()
+	}
+	accessService := access.New(pool, cfg.accessOptions)
+	handler := app.LocalBoundary(cfg.address, cfg.lan, accessService.Protect(mux))
 	if runtime.protector != nil {
 		protected := handler
 		handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

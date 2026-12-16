@@ -44,6 +44,10 @@ type Options struct {
 	SecureCookies bool
 	TrustedProxy  netip.Addr
 	IdleTimeout   time.Duration
+	// AuthAudit 接收身份认证审计；未配置时只保留 access_events 历史记录。
+	AuthAudit AuthAuditSink
+	// RequestMiddleware 包装已通过认证与辖区校验的业务请求，供系统操作审计捕获。
+	RequestMiddleware func(http.Handler) http.Handler
 }
 
 type loginWindow struct {
@@ -66,6 +70,7 @@ const loginEligible = `a.enabled
       AND (p.kind='unit' OR p.valid_until >= (statement_timestamp() AT TIME ZONE 'Asia/Shanghai')::date)))`
 const sessionJoin = ` JOIN access_accounts a ON a.id=t.account_id` + principalJoin
 const sessionActive = `t.expires_at>clock_timestamp()
+    AND t.logout_at IS NULL
     AND t.last_seen_at>clock_timestamp()-make_interval(secs => $2) AND ` + loginEligible
 
 // New 创建基于数据库会话的权限服务。
@@ -159,7 +164,7 @@ func (s *Service) authenticate(ctx context.Context, input loginInput) (Principal
 		return Principal{}, nil, err
 	}
 	if !passwordMatches(input.Password, salt, hash) || err != nil {
-		return Principal{}, nil, errCredential
+		return actor, nil, errCredential
 	}
 	setPrincipalCity(&actor)
 	if actor.Role == OrgAdmin {
@@ -173,7 +178,7 @@ func (s *Service) authenticate(ctx context.Context, input loginInput) (Principal
 	if requestedCity != "" {
 		requestedCity = activeAreaCode(requestedCity)
 		if requestedCity == "" {
-			return Principal{}, nil, errCredential
+			return actor, nil, errCredential
 		}
 	}
 	matches := false
@@ -189,38 +194,42 @@ func (s *Service) authenticate(ctx context.Context, input loginInput) (Principal
 			requestedCity == actor.CityCode || requestedCity == "" && !requiresCityLogin(actor.CityCode))
 	}
 	if !matches {
-		return Principal{}, nil, errCredential
+		return actor, nil, errCredential
 	}
 	return actor, hash, nil
 }
 
 // issue 为通过认证的账号发行只在客户端存放明文的短期令牌。
 // 参数 ctx、w、r 为请求环境，actor 和 fingerprint 为已验证的账号和口令版本。
-// 返回值 会话写入或并发凭据变动错误。
+// 返回值 含会话标识与登录时间的账号摘要，或会话写入、并发凭据变动错误。
 func (s *Service) issue(ctx context.Context, w http.ResponseWriter, r *http.Request,
 	actor Principal, fingerprint []byte,
-) error {
+) (Principal, error) {
 	raw := make([]byte, 32)
 	if _, err := rand.Read(raw); err != nil {
-		return err
+		return Principal{}, err
 	}
 	hash := sha256.Sum256(raw)
-	tag, err := s.db.Exec(ctx, `
+	var sessionID string
+	var loginAt time.Time
+	err := s.db.QueryRow(ctx, `
 		INSERT INTO access_sessions(token_hash,account_id,expires_at)
 		SELECT $1,a.id,statement_timestamp()+interval '8 hours'
 		FROM access_accounts a WHERE a.id=$2 AND a.password_hash=$3 AND a.enabled
-		AND a.role_code=$4 AND COALESCE(a.area_code,'')=$5 FOR UPDATE OF a`,
-		hash[:], actor.ID, fingerprint, actor.Role, actor.AreaCode)
+		AND a.role_code=$4 AND COALESCE(a.area_code,'')=$5 FOR UPDATE OF a
+		RETURNING session_id::text,created_at`,
+		hash[:], actor.ID, fingerprint, actor.Role, actor.AreaCode).Scan(&sessionID, &loginAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Principal{}, errCredential
+	}
 	if err != nil {
-		return err
+		return Principal{}, err
 	}
-	if tag.RowsAffected() != 1 {
-		return errCredential
-	}
+	actor.SessionID, actor.LoginAt = sessionID, loginAt
 	http.SetCookie(w, &http.Cookie{Name: sessionCookie, Value: base64.RawURLEncoding.EncodeToString(raw),
 		Path: "/", HttpOnly: true, Secure: s.options.SecureCookies || r.TLS != nil, SameSite: http.SameSiteStrictMode,
 		MaxAge: sessionHours * 3600})
-	return nil
+	return actor, nil
 }
 
 // sessionToken 只接受固定长度、单一的会话 Cookie。
@@ -251,10 +260,10 @@ func (s *Service) session(r *http.Request) (Principal, error) {
 	idle := s.options.IdleTimeout
 	step := min(idle/10, maxTouchStep)
 	err := s.db.QueryRow(r.Context(), `SELECT `+principalFields+`,
-		t.last_seen_at<=statement_timestamp()-make_interval(secs => $3)
+		t.last_seen_at<=statement_timestamp()-make_interval(secs => $3),t.session_id::text,t.created_at
 		FROM access_sessions t`+sessionJoin+`
 		WHERE t.token_hash=$1 AND `+sessionActive,
-		hash[:], idle.Seconds(), step.Seconds()).Scan(append(fields(&actor), &refresh)...)
+		hash[:], idle.Seconds(), step.Seconds()).Scan(append(fields(&actor), &refresh, &actor.SessionID, &actor.LoginAt)...)
 	if err != nil {
 		return actor, err
 	}
@@ -264,7 +273,12 @@ func (s *Service) session(r *http.Request) (Principal, error) {
 	if !refresh {
 		return actor, nil
 	}
-	return s.refreshSession(r.Context(), hash, idle, step)
+	refreshed, err := s.refreshSession(r.Context(), hash, idle, step)
+	if err != nil {
+		return refreshed, err
+	}
+	refreshed.SessionID, refreshed.LoginAt = actor.SessionID, actor.LoginAt
+	return refreshed, nil
 }
 
 // refreshSession 在拿到会话行锁后重新校验有效期，并在数据库内合并并发续期。
@@ -273,7 +287,7 @@ func (s *Service) session(r *http.Request) (Principal, error) {
 func (s *Service) refreshSession(ctx context.Context, hash [32]byte, idle, step time.Duration) (Principal, error) {
 	var actor Principal
 	err := s.db.QueryRow(ctx, `WITH locked AS MATERIALIZED (
-		SELECT token_hash,account_id,expires_at,last_seen_at
+		SELECT token_hash,account_id,expires_at,last_seen_at,logout_at
 		FROM access_sessions WHERE token_hash=$1 FOR UPDATE
 	), eligible(token_hash,last_seen_at,id,display_name,role_code,area_code,subject_id,
 		scope_name,must_change_password,subject_district) AS MATERIALIZED (
@@ -389,7 +403,7 @@ func (s *Service) authSource(r *http.Request) string {
 	return client.Unmap().String()
 }
 
-// record 将身份认证和权限拒绝写入独立安全审计表。
+// record 将身份认证和权限拒绝写入独立安全审计表，并通知 AxonOps 身份审计 sink。
 // 参数 ctx 为请求环境，actor 为可选的已验证账号，event、target 为事件类型及受控目标。
 // 返回值 无。
 func (s *Service) record(ctx context.Context, actor Principal, event, target string) {
@@ -400,6 +414,14 @@ func (s *Service) record(ctx context.Context, actor Principal, event, target str
 		VALUES (NULLIF($1,'')::uuid,NULLIF($2,''),$3,$4)`, actor.ID, actor.Role, event, strings.TrimSpace(target))
 	if err != nil {
 		slog.Error("身份权限审计写入失败", "event", event, "operatorId", actor.ID, "roleCode", actor.Role)
+	}
+	if s.options.AuthAudit != nil {
+		info, _ := RequestInfoFromContext(ctx)
+		s.options.AuthAudit.RecordAuth(auditCtx, AuthAuditEvent{
+			Event: event, Target: strings.TrimSpace(target), Outcome: authAuditOutcome(event), Actor: actor,
+			SourceIP: info.ClientIP, UserAgent: info.UserAgent, BrowserName: info.BrowserName,
+			BrowserVersion: info.BrowserVersion, OSName: info.OSName, DeviceType: info.DeviceType,
+		})
 	}
 }
 
@@ -434,7 +456,10 @@ func (s *Service) replacePassword(ctx context.Context, id string, input password
 	if tag.RowsAffected() != 1 {
 		return errCredential
 	}
-	if _, err = tx.Exec(ctx, "DELETE FROM access_sessions WHERE account_id=$1", id); err != nil {
+	if _, err = tx.Exec(ctx, `UPDATE access_sessions
+		SET logout_at=COALESCE(logout_at,clock_timestamp()),
+		    logout_reason=CASE WHEN logout_at IS NULL THEN 'password_changed' ELSE logout_reason END
+		WHERE account_id=$1`, id); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
