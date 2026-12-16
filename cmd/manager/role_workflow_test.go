@@ -7,6 +7,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -162,6 +163,7 @@ func (w isolatedWorkflow) remediation(t *testing.T, report string) string {
 		"risks": []map[string]string{{"risk": "high", "description": "权限清理", "measure": "复核最小权限", "responsibility": "值守班组", "deadline": w.due}},
 	}, 201), "draft")
 	local := base + "/" + draft.ID
+	assertRemediationAction(t, w.hit(w.operator, "GET", local, nil, 200), "draft", "edit", "submit")
 	for _, kind := range []string{"plan", "responsibility", "schedule"} {
 		w.upload(t, w.operator, local, kind, map[string]string{"reportId": report}, 0)
 	}
@@ -170,12 +172,29 @@ func (w isolatedWorkflow) remediation(t *testing.T, report string) string {
 	path := "/api/v1/remediations/" + draft.ID + "/review-actions"
 	back := w.review(t, w.regulator, path, sent.Version, "return_for_correction", "returned",
 		map[string]string{"deadline": w.due, "comment": "补充分工", "reason": "核对责任人"})
+	assertRemediationAction(t, w.hit(w.operator, "GET", local, nil, 200), "returned", "edit", "submit")
 	resubmitted := decodeWorkflow(t, w.hit(w.operator, "POST", local+"/submit",
 		map[string]int64{"expectedVersion": back.Version}, 200), "pending_review")
 	w.review(t, w.regulator, path, resubmitted.Version, "approve", "approved", map[string]string{"deadline": w.due, "comment": "复核通过"})
 	decodeWorkflow(t, w.hit(w.operator, "GET", local, nil, 200), "approved")
 	t.Log("整改规划退回、重提、辖区批准和落库通过")
 	return draft.ID
+}
+
+// assertRemediationAction 验证运营者在草稿、退回状态仍具备编辑和重提动作。
+// 参数 t 为测试，response 为运营者详情响应，state 为状态名称，actions 为应提供的动作。
+// 返回值 无。
+func assertRemediationAction(t *testing.T, response *httptest.ResponseRecorder, state string, actions ...string) {
+	t.Helper()
+	var detail struct{ AllowedActions []string }
+	if err := json.Unmarshal(response.Body.Bytes(), &detail); err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range actions {
+		if !slices.Contains(detail.AllowedActions, action) {
+			t.Fatalf("%s 整改详情缺少 %s 动作: %v", state, action, detail.AllowedActions)
+		}
+	}
 }
 
 // remediationFiles 验证监管员只能读取自己辖区的整改规划附件与下载内容。
