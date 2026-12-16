@@ -200,6 +200,14 @@ async function verifyWorkbench(context, internals) {
   }
   assert.match(root.textContent, /显示 \d+ 项结论/u)
   assert.match(root.textContent, /已通过 \d+ 项/u)
+  const pendingButton = hostFind(root, node => node.props['data-conclusion'] === 'pending')[0]
+  assert.ok(pendingButton)
+  await pendingButton.props.onClick()
+  await setImmediate()
+  assert.ok(hostFind(root, node => node.props.class === 'review-filter-subrow').length, '选择待核实后显示待核原因细分')
+  await pendingButton.props.onClick()
+  await setImmediate()
+  assert.equal(hostFind(root, node => node.props.class === 'review-filter-subrow').length, 0)
   const [inventory] = hostFind(root, node => node.tag === 'table' && node.props['aria-label'] === '拓扑资产与报告 R02 对照')
   assert.ok(inventory, '统一结论面板应展示后端已发布的拓扑资产明细')
   const [gateway] = hostFind(inventory, node => node.tag === 'tr' && node.textContent.includes('名称一致'))
