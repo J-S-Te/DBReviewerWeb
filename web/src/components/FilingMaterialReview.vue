@@ -1423,7 +1423,7 @@ onBeforeUnmount(() => {
       <FilingMaterialVersionComparison :key="`${path}:${jobId}:${previewRefresh}`" :path="path" :job-id="jobId"
         :attachments="attachments" @locate="locateVersionIssue" />
       <FilingCorrectionNotice :key="`${path}:${jobId}`" :title="filingTitle" :revision="form.materialRevision"
-        :publication="allPublication" :disabled="correctionDisabled" :can-prepare="Boolean(canPrepareCorrection)"
+        :conclusions="allConclusions" :disabled="correctionDisabled" :can-prepare="Boolean(canPrepareCorrection)"
         @prepare="emit('prepareCorrection', $event)" />
     </div>
     <details v-if="coverage?.conclusionDiff?.unverified?.length" class="material-review-update">
