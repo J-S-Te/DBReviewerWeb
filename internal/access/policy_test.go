@@ -1,6 +1,7 @@
 package access
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -66,6 +67,21 @@ func TestRegulatorViewRetainsBusinessCapabilities(t *testing.T) {
 		if !slices.Contains(v.Permissions, code) {
 			t.Errorf("regulator view misses business permission %q", code)
 		}
+	}
+}
+
+// TestDistrictsMissingIdentityFailClosed 核对无身份不再被当成全域可见，系统管理员仍显式全量。
+func TestDistrictsMissingIdentityFailClosed(t *testing.T) {
+	if got := Districts(context.Background()); got == nil || len(got) != 0 {
+		t.Fatalf("缺少身份时区县范围应非 nil 且为空: %#v", got)
+	}
+	admin := context.WithValue(context.Background(), principalKey{}, Principal{Role: SystemAdmin})
+	if got := Districts(admin); got != nil {
+		t.Fatalf("系统管理员应为显式全量 nil，实际 %#v", got)
+	}
+	district := context.WithValue(context.Background(), principalKey{}, Principal{Role: Regulator, AreaCode: "330203"})
+	if got := Districts(district); len(got) == 0 || slices.Index(got, "330203") < 0 {
+		t.Fatalf("监管员区县范围读取失败: %#v", got)
 	}
 }
 

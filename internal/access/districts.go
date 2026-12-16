@@ -160,14 +160,21 @@ func districtScopeForCity(city string) []string {
 
 // Districts 为辖区查询提供当前账号可访问的标准区县名称与编码。
 // 参数 ctx 为请求上下文。
-// 返回值 监管员返回其登录辖区；机构与运营者返回主体所在区县（缺失时回退到主体城市）；其他角色返回 nil。
+// 返回值 只有 SystemAdmin 返回 nil 表示全量；无身份的上下文返回非 nil 的空范围，查询默认拒绝。
 func Districts(ctx context.Context) []string {
-	if actor, ok := Current(ctx); ok && (actor.Role == OrgAdmin || actor.Role == Operator) {
+	actor, ok := Current(ctx)
+	if !ok {
+		return []string{}
+	}
+	if actor.Role == SystemAdmin {
+		return nil
+	}
+	if actor.Role == OrgAdmin || actor.Role == Operator {
 		return subjectDistricts(actor)
 	}
 	areas := RegulatorAreaNames(ctx)
 	if areas == nil {
-		return nil
+		return []string{}
 	}
 	result := make([]string, 0, 2*len(areas))
 	for code, name := range areas {
