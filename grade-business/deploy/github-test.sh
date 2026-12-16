@@ -330,10 +330,10 @@ verify_database_backup() (
     cleanup_rehearsal "$label" "$database" "$old_app" "$status" || status=1
     exit "$status"' EXIT
 
-  # 匿名磁盘卷随临时库删除，避免把整个还原库固定在共享主机的内存中。
+  # 归档中的大字段在 COPY 解码期间会占用额外内存。限制演练库总用量，不依赖宿主机交换空间。
   database=$(rehearsal_step 创建临时库 "$container_step_limit" create \
     --name "$name" --network none --pull never \
-    --cpus=1 --memory=512m --label "$label" \
+    --cpus=1 --memory=2g --memory-swap=2g --label "$label" \
     --mount type=volume,dst=/var/lib/postgresql/data,volume-nocopy \
     -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_USER=grade_business \
     -e POSTGRES_DB=grade_business "$image" -c shared_buffers=32MB) || {
@@ -386,9 +386,16 @@ restore_database_archive() {
     sleep 1
   done
   # 临时库只有演练账号，跳过正式环境角色授权。归档保留完整授权。
-  rehearsal_step 恢复归档 600 exec -i "$database" pg_restore \
-    --username=grade_business --dbname=grade_business \
-    --no-owner --no-privileges --exit-on-error < "$backup/database.dump" > "$backup/restore.log" 2>&1 || return 1
+  if ! rehearsal_step 恢复归档 600 exec -i "$database" pg_restore \
+    --username=grade_business --dbname=grade_business --no-owner --no-privileges --exit-on-error \
+    < "$backup/database.dump" > "$backup/restore.log" 2>&1; then
+    # 仅使用本轮新容器的内核计数，不把可能含业务内容的恢复日志输出到 CI。
+    if timeout -k 2s 5s docker exec "$database" cat /sys/fs/cgroup/memory.events 2>/dev/null |
+      grep -Eq '^oom_kill [1-9][0-9]*$'; then
+      echo '演练 | 演练库发生内存耗尽终止，归档未恢复，已阻止切换。' >&3
+    fi
+    return 1
+  fi
   if [[ -n "$previous_image" ]]; then
     rehearsal_step 检查迁移记录 30 exec "$database" psql -XAtw \
       -v ON_ERROR_STOP=1 -U grade_business -d grade_business \

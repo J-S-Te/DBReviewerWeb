@@ -332,7 +332,7 @@ case "$command" in
     fi
     [[ " $* " == *' --network none '* ]]
     [[ " $* " == *' --mount type=volume,dst=/var/lib/postgresql/data,volume-nocopy '* ]]
-    [[ " $* " != *' --tmpfs '* && " $* " == *' --cpus=1 --memory=512m '* ]]
+    [[ " $* " != *' --tmpfs '* && " $* " == *' --cpus=1 --memory=2g --memory-swap=2g '* ]]
     [[ " $* " == *' --label grade-business.rehearsal=grade-business-test-restore-'* ]]
     echo scratch-db ;;
   exec)
@@ -342,7 +342,13 @@ case "$command" in
         [[ " $* " == *' --no-privileges '* ]]
         cat >/dev/null
         echo restore-db >> "$TRACE"
-        [[ "$FAIL_GATE" != restore_failure ]] || exit 17 ;;
+        [[ "$FAIL_GATE" != restore_failure && "$FAIL_GATE" != restore_oom ]] || exit 17 ;;
+      *' scratch-db cat /sys/fs/cgroup/memory.events '*)
+        if [[ "$FAIL_GATE" == restore_oom ]]; then
+          printf 'oom 1\noom_kill 1\n'
+        else
+          printf 'oom 0\noom_kill 0\n'
+        fi ;;
       *' database psql -XqAtw '*)
         marker="${TRACE%/trace}/review-gate-held"
         trap 'rm -f -- "$marker"' EXIT
@@ -719,9 +725,15 @@ YAML
       ;;
     config) expected='smoke-config' ;;
     previous|cleanup) expected=$before_public ;;
-    restore_failure)
+    restore_failure|restore_oom)
       expected=$'smoke-config\nrestore-db\ncleanup-scratch-db'
-      previous_problem='恢复归档失败' ;;
+      previous_problem='恢复归档失败'
+      if [[ "$scenario" == restore_oom ]]; then
+        previous_problem='演练库发生内存耗尽终止'
+      elif grep -Fq '演练库发生内存耗尽终止' "$deploy_dir/output"; then
+        echo '普通归档错误不应归因为内存耗尽' >&2
+        return 1
+      fi ;;
     slow_start)
       publishes=true
       expected="$before_public"$'\nmigrate-live\nstart-candidate\nsmoke-public'
@@ -941,7 +953,7 @@ YAML
   fi
 }
 
-for scenario in slow_start stalled_create stalled_start tool_timeout stalled_clone \
+for scenario in restore_oom slow_start stalled_create stalled_start tool_timeout stalled_clone \
   stalled_previous stalled_app_start restore_failure \
   reviewer_disabled reviewer_down reviewer_runtime previous_reviewer_tag previous_alias no_previous_app two_previous_apps previous_stopped previous_drift change_after_backup \
   verified_drift verified_drift_alias verified_drift_rollback runtime_changed invalid_runtime_revision missing_current \
