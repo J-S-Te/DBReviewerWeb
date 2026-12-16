@@ -4,7 +4,7 @@ import { ArrowLeft, ChevronLeft, ChevronRight, FileText, Minus, Plus, RefreshCw,
 import PdfPageCanvasViewer from '../components/aireview/PdfPageCanvasViewer.vue'
 import ReviewIssuePanel from '../components/aireview/ReviewIssuePanel.vue'
 import ReviewRunProgress from '../components/aireview/ReviewRunProgress.vue'
-import { api, reportReviewReadPath, ApiError, errorText, isAbort } from '../lib/api'
+import { api, reportReviewReadPath, ApiError, errorText, isAbort, standaloneReportReview } from '../lib/api'
 import type { Attachment, CaseAttachmentPage, CaseDetail } from '../lib/domain'
 import { session } from '../lib/session'
 import {
@@ -431,7 +431,14 @@ function resizeByKey(event: KeyboardEvent) {
   <main class="report-review">
     <header class="review-header">
       <div class="review-heading">
-        <a v-if="uploaded" class="back-link" href="/review/#reports"><ArrowLeft :size="16" aria-hidden="true" />返回报告审核</a>
+        <a v-if="uploaded && standaloneReportReview" class="back-link" href="/reports/review-upload">
+          <ArrowLeft :size="16" aria-hidden="true" />返回上传与记录
+        </a>
+        <a v-else-if="uploaded" class="back-link" href="/review/#reports"><ArrowLeft :size="16" aria-hidden="true" />返回报告审核</a>
+        <a v-else-if="standaloneReportReview" class="back-link"
+          :href="'/review/#reports?report=' + encodeURIComponent(id)">
+          <ArrowLeft :size="16" aria-hidden="true" />返回报告审核
+        </a>
         <a v-else class="back-link" :href="casePath"><ArrowLeft :size="16" aria-hidden="true" />返回测评报告</a>
         <div class="review-title-line">
           <h1>智能报告审阅</h1>

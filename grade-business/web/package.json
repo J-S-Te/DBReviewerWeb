@@ -8,6 +8,7 @@
     "dev": "vite",
     "typecheck": "vue-tsc --noEmit",
     "build": "vite build",
+    "build:review": "vite build --mode report-review",
     "test": "node --test"
   },
   "dependencies": {

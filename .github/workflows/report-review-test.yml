@@ -79,7 +79,7 @@ jobs:
           corepack pnpm install --frozen-lockfile
           corepack pnpm typecheck
           corepack pnpm test
-          corepack pnpm exec vite build --mode report-review --base=/review-app/
+          corepack pnpm build:review
 
   image-check:
     if: github.event_name == 'pull_request'

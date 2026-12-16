@@ -81,8 +81,13 @@ func TestIndependentReportReviewRoutes(t *testing.T) {
 	hit(nil, "GET", "/api/v1/ai-review/context", nil, 401)
 	hit(nil, "GET", reviewReadPath+"/reports", nil, 401)
 	hit(cookie, "GET", "/api/v1/ai-review/context", nil, 200)
-	hit(cookie, "GET", reviewReadPath+"/reports", nil, 200)
+	directory := hit(cookie, "GET", reviewReadPath+"/reports", nil, 200).Body.String()
 	hit(cookie, "GET", reviewReadPath+"/knowledge", nil, 200)
+	watermark := reviewReadPath + "/screen-watermark"
+	hit(nil, "GET", watermark, nil, 401)
+	hit(cookie, "GET", watermark, nil, 200)
+	hit(cookie, "PUT", watermark, map[string]string{}, 405)
+	hit(cookie, "GET", reviewReadPath+"/screen-watermark/extra", nil, 404)
 	hit(cookie, "POST", reviewReadPath+"/reports", map[string]string{}, 405)
 	hit(cookie, "GET", reviewReadPath+"/auth/session", nil, 404)
 	hit(cookie, "GET", "/api/v1/reports", nil, 403)
@@ -137,6 +142,13 @@ func TestIndependentReportReviewRoutes(t *testing.T) {
 	if response.Code != http.StatusCreated || json.Unmarshal(response.Body.Bytes(), &attachment) != nil {
 		t.Fatalf("独立审核的合成上传失败：HTTP %d", response.Code)
 	}
+	if got := hit(cookie, "GET", reviewReadPath+"/reports", nil, 200).Body.String(); got != directory {
+		t.Fatal("独立上传不应改变正式报告目录")
+	}
+	history := hit(cookie, "GET", "/api/v1/ai-review/uploads", nil, 200)
+	if !strings.Contains(history.Body.String(), attachment.ID) {
+		t.Fatal("独立上传未进入当前账号的记录")
+	}
 	input := aireview.StartInput{
 		AttachmentID: attachment.ID, ExpectedProfile: engine.Profile(), ExpectedRevision: 0,
 		Pages: "1", Mode: "DETERMINISTIC", IdempotencyKey: uploadKey, Authorized: true,
@@ -156,6 +168,8 @@ func TestIndependentReportReviewRoutes(t *testing.T) {
 		t.Fatal("独立进程没有认领合成审核任务")
 	}
 	platformHTTP.Close()
+	hit(cookie, "GET", watermark, nil, 200)
+	hit(cookie, "GET", "/api/v1/ai-review/uploads/"+attachment.ID+"/pdf", nil, 200)
 	engine.hold.Store(false)
 	deadline = time.Now().Add(5 * time.Second)
 	for {

@@ -13,7 +13,7 @@ REPORT = (
     "internal/aireview/", "cmd/manager/report_review_serve", "cmd/report-review-edge/",
     "Dockerfile.report-review", "web/public/review/", "web/src/components/aireview/",
     "web/src/views/ReportAiReview.vue", "web/src/views/ReviewUpload.vue",
-    "web/src/lib/reportAiReview.ts",
+    "web/src/lib/reportAiReview.ts", "web/src/report-review/", "web/tests/reportReview",
 )
 CORE = ("internal/access/", "internal/privacy/", "internal/httpx/", "internal/app/")
 MANAGER_SHARDS = 3

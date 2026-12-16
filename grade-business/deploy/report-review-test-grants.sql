@@ -12,6 +12,7 @@ GRANT SELECT ON schema_migrations, personal_number_storage, directory_parties,
     business_cases, case_attachments, case_review_events, filing_prechecks,
     filing_material_policy, filing_withdrawal_requests, knowledge_entries,
     knowledge_revisions, knowledge_tag_catalog TO grade_report_review_test;
+GRANT SELECT (text, version) ON screen_watermark_settings TO grade_report_review_test;
 GRANT EXECUTE ON FUNCTION lock_report_ai_review_source(uuid) TO grade_report_review_test;
 GRANT SELECT, INSERT ON report_ai_review_runs, report_ai_review_events,
     report_ai_review_uploads, report_ai_review_decisions TO grade_report_review_test;

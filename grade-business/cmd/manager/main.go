@@ -241,9 +241,16 @@ func filingReviewerSettings() (string, string, error) {
 // 参数：reviewOnly 指示进程只提供报告审核相关路由及后台任务。
 // 返回值：模式对应的最小配置，参数或依赖无效时返回错误。
 func loadServiceSettings(reviewOnly bool) (settings, error) {
-	cfg := settings{address: env("GRADE_BUSINESS_ADDR", "127.0.0.1:18444"), dsn: os.Getenv("GRADE_BUSINESS_DSN"),
-		assets: env("GRADE_BUSINESS_WEB_DIR", "./web/dist"), attachments: env("GRADE_BUSINESS_ATTACHMENT_DIR", "./data/attachments"),
-		operator: env("GRADE_BUSINESS_OPERATOR", "本地业务测试")}
+	address, webDir := "127.0.0.1:18444", "./web/dist"
+	if reviewOnly {
+		address, webDir = "127.0.0.1:18461", "./web/dist-report-review"
+	}
+	cfg := settings{
+		address:     env("GRADE_BUSINESS_ADDR", address),
+		dsn:         os.Getenv("GRADE_BUSINESS_DSN"),
+		assets:      env("GRADE_BUSINESS_WEB_DIR", webDir),
+		attachments: env("GRADE_BUSINESS_ATTACHMENT_DIR", "./data/attachments"),
+		operator:    env("GRADE_BUSINESS_OPERATOR", "本地业务测试")}
 	host, port, err := net.SplitHostPort(cfg.address)
 	number, portErr := strconv.Atoi(port)
 	if err != nil || portErr != nil || number < 1 || number > 65535 ||

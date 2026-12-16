@@ -12,6 +12,16 @@
 
 审核进程只核验已有审核迁移，不执行平台迁移。部署管理员给审核进程提供单独的数据库角色。它需要读平台鉴权及报告目录所用数据、更新会话最后访问时间，以及读写审核表和记录权限审计。迁移 136 封装原材料版本事务锁，审核角色只执行该锁定函数，对 `business_cases` 保持只读。测试服角色授权清单见 [report-review-test-grants.sql](../deploy/report-review-test-grants.sql)。在隔离数据库已核验审核连接为普通角色，可读取会话、报告目录、知识库和合成原件，不能修改报告表或读取账号密码摘要。正式切换前仍须在目标库核对角色及有效权限。
 
+## 前端与权限
+
+在 `grade-business` 下安装 Web 锁定依赖后运行 `pnpm --dir web build:review`。输出 `web/dist-report-review/`，与平台默认的 `web/dist/` 分开。独立镜像只复制前者。独立进程 `report-review-serve` 和 `report-review-standby` 默认使用前者并监听 `127.0.0.1:18461`。显式配置的 `GRADE_BUSINESS_WEB_DIR`、`GRADE_BUSINESS_ADDR` 仍优先，不能指向平台构建目录或占用平台端口。
+
+[审核入口](../web/src/report-review/main.ts)复用 Web 的 Vue 页面、基础样式、会话、权限校验和屏幕水印。已登录用户的工作台、上传记录、原件预览与审核任务只访问审核进程。统一登录、首次改密和主动返回平台需要平台在线。正式报告审批和材料维护仍从平台进入。
+
+- 独立上传沿用系统管理员权限，PDF 和上传记录按本人隔离，使用原有审核工件目录。监管员继续在原有辖区内审阅正式报告。
+- 资料读取和附件下载使用 `/api/v1/ai-review/read/`。[迁移 138](../migrations/138_report_review_watermark_read.sql)在 public 模式下为已获审核任务插入权的测试服角色补充 `screen_watermark_settings` 的 `text`、`version` 两列读取权限。首次交接仍需核对[授权清单](../deploy/report-review-test-grants.sql)。审核服务只开放 `GET /api/v1/ai-review/read/screen-watermark` 及对应 HEAD，文案设置仍留在主平台。
+- 可运行 `pnpm --dir web test tests/reportReviewIndependent.test.mjs` 校验构建产物及接口分流。切换验收时从“上传与记录”打开本人 PDF，确认“返回上传与记录”保留原件，正式目录不新增记录。
+
 ## 独立流水线
 
 GitHub Actions `report-review-test` 在相关 PR 中执行独立路由、原会话和生命周期测试。部署从 `main` 手动触发。选择 `publish` 构建专用镜像并按摘要发布，选择 `rollback` 恢复该审核服务记录的上一摘要。首次交接可先执行 `package` 预构建，交接窗口内用 `activate` 和该摘要启用，避免等待镜像构建。平台发布不会调用审核工作流。仅审核目录及其专属前端、镜像和部署文件变更会跳过平台镜像发布。
