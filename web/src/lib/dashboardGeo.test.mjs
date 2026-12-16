@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { districtHeatMap, projectDistrictBoundaries, projectRiskSandbox, readDistrictBoundaries } from './dashboardGeo.ts'
+import { districtHeatMap, projectDistrictBoundaries, projectDistrictOutlines, projectRiskSandbox, readDistrictBoundaries } from './dashboardGeo.ts'
 
 const geometry = '{"type":"Polygon","coordinates":[[[1,2],[3,2],[3,3],[1,2]]]}'
 const multipolygon = '{"type":"MultiPolygon","coordinates":[[[[4,3],[5,3],[5,4],[4,3]]],[[[1,4],[2,4],[2,5],[1,4]]]]}'
@@ -99,4 +99,30 @@ test('沙盘对会话辖区先筛选再归一，单区县和全域使用同一�
   assert.ok(Math.abs(Math.max(...x) - Math.min(...x) - 34) < 1e-9)
   assert.ok(visible.metersPerUnit < projectRiskSandbox(boundaries).metersPerUnit)
   assert.deepEqual(projectRiskSandbox(boundaries, []).outlines, [])
+})
+
+function pointInRings(point, polygons) {
+  return polygons.some(polygon => polygon.some(ring => {
+    let inside = false
+    for (let index = 0, previous = ring.length - 1; index < ring.length; previous = index++) {
+      const [xi, yi] = ring[index], [xj, yj] = ring[previous]
+      if (((yi > point[1]) !== (yj > point[1])) && (point[0] < (xj - xi) * (point[1] - yi) / (yj - yi) + xi)) inside = !inside
+    }
+    return inside
+  }))
+}
+
+test('所有地图标签锚点固定在同名区县面内，筛选后仍一一对应', () => {
+  const source = readFileSync(new URL('../assets/district-boundaries.geojson', import.meta.url), 'utf8')
+  const boundaries = readDistrictBoundaries(source)
+  for (const row of projectDistrictOutlines(boundaries)) {
+    assert.ok(pointInRings(row.label, row.rings), `平面投影标签不在本辖区内：${row.district}`)
+  }
+  for (const row of projectRiskSandbox(boundaries).outlines) {
+    assert.ok(pointInRings(row.label, row.rings), `沙盘投影标签不在本辖区内：${row.district}`)
+  }
+  const subset = ['海曙区', '江北区']
+  assert.deepEqual(projectDistrictBoundaries(boundaries, subset).map(row => row.district), subset)
+  assert.deepEqual(projectDistrictOutlines(boundaries, subset).map(row => row.district), subset)
+  assert.deepEqual(projectRiskSandbox(boundaries, subset).outlines.map(row => row.district), subset)
 })
