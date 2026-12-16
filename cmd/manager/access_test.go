@@ -98,7 +98,7 @@ func TestRoleAccessOnIsolatedDB(t *testing.T) {
 	hit(area, "GET", "/api/v1/filings/"+other, nil, 404)
 	hit(area, "POST", "/api/v1/knowledge", map[string]string{}, 403)
 	hit(area, "GET", "/api/v1/knowledge", nil, 200)
-	hit(area, "GET", "/api/v1/archives/units", nil, 403)
+	hit(area, "GET", "/api/v1/archives/units", nil, 200)
 	hit(sys, "GET", "/api/v1/filings/"+other, nil, 200)
 	t.Run("结束本辖区预审", func(t *testing.T) {
 		otherPath := "/api/v1/filings/" + other + "/prechecks"
@@ -145,9 +145,10 @@ func TestRoleAccessOnIsolatedDB(t *testing.T) {
 	assertInstitutionDraftScope(t, db, hit, org, unit)
 	hit(unit, "GET", "/api/v1/operator/filings?organization=其他单位", nil, 403)
 	hit(unit, "GET", "/api/v1/dashboard/statistics", nil, 403)
-	for _, actor := range []*http.Cookie{area, org, unit} {
+	for _, actor := range []*http.Cookie{org, unit} {
 		hit(actor, "GET", "/api/v1/audit/export", nil, 403)
 	}
+	hit(area, "GET", "/api/v1/audit/export", nil, 200)
 	hit(nil, "GET", "/api/v1/audit/export", nil, 401)
 	export := hit(sys, "GET", "/api/v1/audit/export", nil, 200)
 	if !strings.HasPrefix(export.Header().Get("Content-Type"), "text/csv") {

@@ -25,7 +25,7 @@ type screenWatermarkSettings struct {
 	Version int64  `json:"version"`
 }
 
-// RegisterScreenWatermark 挂载供业务页读取、仅系统管理员可修改的屏幕水印设置。
+// RegisterScreenWatermark 挂载供业务页读取、系统管理员和监管员可修改的屏幕水印设置。
 // 参数 mux 为由 access.Protect 保护的路由，pool 为业务库连接池。
 // 返回值 无。
 func RegisterScreenWatermark(mux *http.ServeMux, pool *pgxpool.Pool) {
@@ -44,8 +44,8 @@ func RegisterScreenWatermark(mux *http.ServeMux, pool *pgxpool.Pool) {
 // 返回值 无，响应最新配置或权限、输入、冲突及存储错误。
 func updateScreenWatermark(w http.ResponseWriter, r *http.Request, pool *pgxpool.Pool) {
 	actor, ok := access.Current(r.Context())
-	if !ok || actor.Role != access.SystemAdmin {
-		httpx.Error(w, http.StatusForbidden, "permission_denied", "仅系统管理员可修改水印设置。")
+	if !ok || (actor.Role != access.SystemAdmin && actor.Role != access.Regulator) {
+		httpx.Error(w, http.StatusForbidden, "permission_denied", "仅系统管理员或监管员可修改水印设置。")
 		return
 	}
 	var input struct {

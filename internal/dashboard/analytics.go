@@ -93,7 +93,12 @@ func handleAnalysis(pool *pgxpool.Pool) http.HandlerFunc {
 			httpx.Error(w, http.StatusBadRequest, "invalid_input", "驾驶舱分析无需查询参数。")
 			return
 		}
-		result, err := readAnalysis(r.Context(), pool, districtScope{})
+		_, scope, authorized := resolveDistrictScope(r.Context(), nil)
+		if !authorized {
+			httpx.Error(w, http.StatusForbidden, "permission_denied", "当前账号无权查看驾驶舱分析。")
+			return
+		}
+		result, err := readAnalysis(r.Context(), pool, scope)
 		if err != nil {
 			httpx.Error(w, http.StatusInternalServerError, "internal_error", "暂时无法读取驾驶舱分析。")
 			return

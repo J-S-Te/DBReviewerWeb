@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"grade-business/internal/access"
 )
 
 type classificationSQL struct{ list, lock, update string }
@@ -17,9 +18,10 @@ var classificationQueries = map[string]classificationSQL{
 SELECT f.id::text,f.number,f.system_name,f.organization_name,COALESCE(a.code,''),COALESCE(a.version,0)
 FROM business_cases f LEFT JOIN dashboard_filing_industries a ON a.filing_id=f.id
 WHERE ` + eligibleIndustrySQL + `
+  AND ` + access.FilingDistrictScope("f.id", "$4", false) + `
   AND ($1='' OR strpos(lower(concat_ws(' ',f.number,f.system_name,f.organization_name)),lower($1))>0)
 ORDER BY f.created_at DESC,f.id DESC LIMIT $2 OFFSET $3`,
-		lock:   `SELECT id::text FROM business_cases f WHERE f.id=$1 AND ` + eligibleIndustrySQL + ` FOR UPDATE`,
+		lock:   `SELECT id::text FROM business_cases f WHERE f.id=$1 AND ` + eligibleIndustrySQL + ` AND ` + access.FilingDistrictScope("f.id", "$2", false) + ` FOR UPDATE`,
 		update: assignmentUpsert("dashboard_filing_industries", "filing_id"),
 	},
 	"issue": {
@@ -29,10 +31,11 @@ SELECT h.id::text,hc.filing_number,COALESCE(h.title,h.description),hc.system_nam
 FROM hazard_items h JOIN hazard_context hc ON hc.id=h.id
 LEFT JOIN dashboard_hazard_issues a ON a.hazard_id=h.id
 WHERE ` + eligibleIssueSQL + `
+  AND ` + access.FilingDistrictScope("hc.filing_id", "$4", false) + `
   AND ($1='' OR strpos(lower(concat_ws(' ',hc.filing_number,h.title,h.description,hc.system_name,
      hc.organization_name)),lower($1))>0)
 ORDER BY h.created_at DESC,h.id DESC LIMIT $2 OFFSET $3`,
-		lock:   `SELECT id::text FROM hazard_items h WHERE h.id=$1 AND ` + eligibleIssueSQL + ` FOR UPDATE`,
+		lock:   `SELECT h.id::text FROM hazard_items h JOIN hazard_context hc ON hc.id=h.id WHERE h.id=$1 AND ` + eligibleIssueSQL + ` AND ` + access.FilingDistrictScope("hc.filing_id", "$2", false) + ` FOR UPDATE`,
 		update: assignmentUpsert("dashboard_hazard_issues", "hazard_id"),
 	},
 }
@@ -59,7 +62,7 @@ func readClassificationPage(ctx context.Context, pool *pgxpool.Pool, queries cla
 	kind, query string, page int,
 ) (classificationPage, error) {
 	var result classificationPage
-	rows, err := pool.Query(ctx, queries.list, query, classificationPageSize+1, (page-1)*classificationPageSize)
+	rows, err := pool.Query(ctx, queries.list, query, classificationPageSize+1, (page-1)*classificationPageSize, access.Districts(ctx))
 	if err != nil {
 		return result, err
 	}
@@ -88,7 +91,7 @@ func saveClassification(ctx context.Context, pool *pgxpool.Pool, queries classif
 	var result classificationValue
 	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 		var target string
-		if err := tx.QueryRow(ctx, queries.lock, id).Scan(&target); err != nil {
+		if err := tx.QueryRow(ctx, queries.lock, id, access.Districts(ctx)).Scan(&target); err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				return errClassificationMissing
 			}

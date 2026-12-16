@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"grade-business/internal/access"
 	"grade-business/internal/httpx"
 	"grade-business/internal/reviewinbox"
 )
@@ -48,7 +49,12 @@ var visibleDeadlineSQL = taskClockSQL + `
         CASE WHEN w.audience<>$1 THEN w.audience ELSE '' END AS waiting_for
  FROM workflow_tasks w
  WHERE ($1 <> 'operator' OR w.resource <> 'implementations')
- AND (` + currentAssigneeSQL + ` OR ` + retestObserverSQL + ` OR ` + applicantObserverSQL + `)` + taskDatesSQL
+ AND (` + currentAssigneeSQL + ` OR ` + retestObserverSQL + ` OR ` + applicantObserverSQL + `)
+ AND ($6::text[] IS NULL OR EXISTS (
+     SELECT 1 FROM directory_parties task_unit
+     WHERE task_unit.kind='unit' AND task_unit.merged_into_id IS NULL
+       AND (task_unit.scope_name=w.organization OR task_unit.name=w.organization)
+       AND btrim(task_unit.district)=ANY($6::text[])))` + taskDatesSQL
 
 const deadlineLabelSQL = `CASE WHEN monitor THEN '待机构复测' ELSE label END`
 
@@ -57,7 +63,7 @@ SELECT id::text,resource,` + deadlineLabelSQL + `,
        system_name,number,to_char(deadline,'YYYY-MM-DD'),status,urgency,monitor,waiting_for
 FROM marks
 WHERE deadline IS NOT NULL AND ($4='' OR urgency=$4)
-ORDER BY deadline,stage_at,resource,id LIMIT $5 OFFSET $6
+ORDER BY deadline,stage_at,resource,id LIMIT $5 OFFSET $7
 `
 
 var deadlineDetailSQL = visibleDeadlineSQL + `
@@ -95,7 +101,7 @@ func handleDeadlineDetail(pool *pgxpool.Pool, windows ReviewWindows, audience, k
 		}
 		var result deadlineDetail
 		err = pool.QueryRow(r.Context(), deadlineDetailSQL, audience, scope,
-			windows.DeadlineWindows(), resource, id).
+			windows.DeadlineWindows(), resource, id, nil).
 			Scan(&result.Deadline, &result.Label, &result.WaitingFor)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			httpx.Error(w, 500, "internal_error", "暂时无法读取该业务的时限。")
@@ -127,6 +133,9 @@ func handleDeadlines(pool *pgxpool.Pool, windows ReviewWindows, audience, key st
 		if !ok {
 			httpx.Error(w, 400, "invalid_input", "请核对办理归属、时限状态和分页。")
 			return
+		}
+		if audience == "regulator" {
+			filter.scope.districts = access.Districts(r.Context())
 		}
 		page, err := queryDeadlines(r, pool, windows, filter)
 		if err != nil {
@@ -180,7 +189,7 @@ func queryDeadlines(r *http.Request, pool *pgxpool.Pool, windows ReviewWindows,
 ) (deadlinePage, error) {
 	rows, err := pool.Query(r.Context(), deadlineQueueSQL, filter.scope.audience,
 		filter.scope.recipient, windows.DeadlineWindows(),
-		filter.urgency, deadlinePageSize+1, filter.offset)
+		filter.urgency, deadlinePageSize+1, filter.scope.districts, filter.offset)
 	if err != nil {
 		return deadlinePage{}, err
 	}

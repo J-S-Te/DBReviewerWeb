@@ -89,7 +89,12 @@ func Register(mux *http.ServeMux, pool *pgxpool.Pool, reviewWindows ...workflowr
 			httpx.Error(w, http.StatusBadRequest, "invalid_input", "驾驶舱统计无需查询参数。")
 			return
 		}
-		result, err := readStatistics(r.Context(), pool, districtScope{})
+		_, scope, authorized := resolveDistrictScope(r.Context(), nil)
+		if !authorized {
+			httpx.Error(w, http.StatusForbidden, "permission_denied", "当前账号无权查看驾驶舱统计。")
+			return
+		}
+		result, err := readStatistics(r.Context(), pool, scope)
 		if err != nil {
 			slog.Error("驾驶舱统计读取失败", "error_type", fmt.Sprintf("%T", err))
 			httpx.Error(w, http.StatusInternalServerError, "internal_error", "暂时无法读取驾驶舱统计。")

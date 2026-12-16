@@ -3,8 +3,10 @@ package materialexpiry
 import (
 	"context"
 	"crypto/sha256"
+
 	"encoding/hex"
 	"errors"
+	"grade-business/internal/access"
 	"strconv"
 	"strings"
 
@@ -118,12 +120,13 @@ func lockRecord(ctx context.Context, tx pgx.Tx, seat scope, id string, skip bool
 		JOIN business_cases f ON f.id=e.filing_id
 		WHERE e.id=$1 AND ($2='' OR $2='operator' AND COALESCE(e.current_organization_name,e.organization_name) COLLATE "C"=$3
 		 OR $2='institution' AND e.institution_name COLLATE "C"=$3)
+		AND ($4::text[] IS NULL OR ` + access.FilingDistrictScope("f.id", "$4", false) + `)
 		FOR UPDATE OF e FOR SHARE OF c,f`
 	if skip {
 		query += " SKIP LOCKED"
 	}
 	var locked string
-	if err := tx.QueryRow(ctx, query, id, seat.audience, seat.name).Scan(&locked); err != nil {
+	if err := tx.QueryRow(ctx, query, id, seat.audience, seat.name, access.Districts(ctx)).Scan(&locked); err != nil {
 		return expiryRecord{}, err
 	}
 	return loadRecord(ctx, tx, seat, id)

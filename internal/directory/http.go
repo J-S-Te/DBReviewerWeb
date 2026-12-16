@@ -1,6 +1,7 @@
 package directory
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -24,8 +25,11 @@ type endpoint struct {
 // Register 挂载监管和机构的共享名录、历史与业务选择接口。
 // 参数 mux 为业务路由，pool 为已应用名录迁移的数据库。
 // 返回值 无。
-func Register(mux *http.ServeMux, pool *pgxpool.Pool) {
+func Register(mux *http.ServeMux, pool *pgxpool.Pool, scopes ...func(context.Context) []string) {
 	s := service{pool: pool}
+	if len(scopes) > 0 {
+		s.districts = scopes[0]
+	}
 	s.registerMerge(mux)
 	registerDirectory(mux, publicDirectory, endpoint{service: s})
 	registerDirectory(mux, institutionDirectory, endpoint{service: s, scoped: true})

@@ -507,7 +507,7 @@ func routes(cfg settings, pool *pgxpool.Pool, records *cases.Service,
 	reporthistory.NewWithAttachments(pool, records, cfg.operator).Register(mux)
 	compliance.New(pool, cfg.operator).Register(mux)
 	archives.Register(mux, pool)
-	directory.Register(mux, pool)
+	directory.Register(mux, pool, access.Districts)
 	alertService := alerts.NewWithRuleWindows(pool, cfg.operator, alerts.RuleWindows{
 		InitialDays: cfg.reviewWindows.FilingDays, FinalDays: cfg.reviewWindows.FilingFinalDays,
 	})

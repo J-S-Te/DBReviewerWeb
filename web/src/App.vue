@@ -181,9 +181,7 @@ const scopedNavigation = {
 }
 const visibleNavigation = computed(() => navigation.map(group => ({
   ...group,
-  items: group.items.filter(item => session.value?.menu.includes(item.key)).map(item =>
-    item.key === 'system' && session.value?.roleCode === 'ROLE_REGULATOR'
-      ? { ...item, name: '注册审核', path: '/operator-registrations' } : item),
+  items: group.items.filter(item => session.value?.menu.includes(item.key)),
 })).filter(group => group.items.length))
 const activeScopedNavigation = computed(() => scopedAudience.value && scopedNavigation[scopedAudience.value])
 const activeScopedGroup = computed(() => {
