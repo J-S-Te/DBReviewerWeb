@@ -19,6 +19,12 @@ import (
 //go:embed taxonomy.yaml
 var taxonomyYAML []byte
 
+// Options 为系统审计的可选签名参数。
+type Options struct {
+	// HMACSalt 开启 AxonOps 的每输出 HMAC-SHA-256；为空时保持无签名输出。
+	HMACSalt []byte
+}
+
 // Service 将系统登录与写操作写入 AxonOps 审计事件表。
 type Service struct {
 	auditor *axaudit.Auditor
@@ -28,7 +34,8 @@ type Service struct {
 }
 
 // New 创建系统审计服务；taxonomy 在启动时解析，输出先写持久 outbox。
-func New(pool *pgxpool.Pool) (*Service, error) {
+// 可选的 HMACSalt 启用每条事件 HMAC-SHA-256，便于校验落库审计未被改写。
+func New(pool *pgxpool.Pool, options ...Options) (*Service, error) {
 	taxonomy, err := axaudit.ParseTaxonomyYAML(taxonomyYAML)
 	if err != nil {
 		return nil, fmt.Errorf("系统审计 taxonomy 解析失败: %w", err)
@@ -38,14 +45,22 @@ func New(pool *pgxpool.Pool) (*Service, error) {
 		host = "grade-business"
 	}
 	service := &Service{pool: pool, wake: make(chan struct{}, 1)}
-	auditor, err := axaudit.New(
+	output := &outboxOutput{pool: pool, wake: service.wake}
+	auditorOptions := []axaudit.Option{
 		axaudit.WithTaxonomy(taxonomy),
 		axaudit.WithAppName("grade-business"),
 		axaudit.WithHost(host),
 		axaudit.WithTimezone("Asia/Shanghai"),
 		axaudit.WithSynchronousDelivery(),
-		axaudit.WithOutputs(&outboxOutput{pool: pool, wake: service.wake}),
-	)
+	}
+	if len(options) > 0 && len(options[0].HMACSalt) > 0 {
+		auditorOptions = append(auditorOptions, axaudit.WithNamedOutput(output,
+			axaudit.WithHMAC(&axaudit.HMACConfig{Enabled: true, Algorithm: auditHMACAlgorithm,
+				Salt: axaudit.HMACSalt{Version: auditHMACSaltVersion, Value: append([]byte(nil), options[0].HMACSalt...)}})))
+	} else {
+		auditorOptions = append(auditorOptions, axaudit.WithOutputs(output))
+	}
+	auditor, err := axaudit.New(auditorOptions...)
 	if err != nil {
 		return nil, fmt.Errorf("系统审计初始化失败: %w", err)
 	}
@@ -98,11 +113,12 @@ func (s *Service) RecordAuth(ctx context.Context, event access.AuthAuditEvent) {
 	}
 }
 
-// Middleware 在访问控制通过后记录写请求。仅记录 POST/PUT/PATCH/DELETE 的已认证 API 操作。
+// Middleware 在访问控制通过后记录写请求和敏感读取。写请求记录 POST/PUT/PATCH/DELETE，
+// 敏感读取记录下载、导出、原件/全文查看；普通只读列表与页面访问不记。
 func (s *Service) Middleware() func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if s == nil || s.auditor == nil || !writeMethod(r.Method) {
+			if s == nil || s.auditor == nil || !writeMethod(r.Method) && !sensitiveRead(r.Method, r.URL.Path) {
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -115,6 +131,9 @@ func (s *Service) Middleware() func(http.Handler) http.Handler {
 			start := time.Now()
 			next.ServeHTTP(tracked, r)
 			pattern := strings.TrimSpace(r.Pattern)
+			if !writeMethod(r.Method) && !strings.HasPrefix(pattern, "GET /api/v1/") {
+				return
+			}
 			if pattern == "" {
 				pattern = r.Method + " " + r.URL.Path
 			}
@@ -163,6 +182,23 @@ func writeMethod(method string) bool {
 	default:
 		return false
 	}
+}
+
+// sensitiveRead 识别需要留痕的读取：导出、附件下载、原件/全文查看。
+// AI 审核模块的读取不在本次统一审计范围内，保持原状。
+func sensitiveRead(method, path string) bool {
+	if method != http.MethodGet || strings.Contains(path, "/ai-review") {
+		return false
+	}
+	if strings.HasSuffix(path, "/export") || strings.Contains(path, "/attachments") {
+		return true
+	}
+	for _, suffix := range []string{"/original", "/pdf-stream", "/text", "/download", "/receipt", "/pdf"} {
+		if strings.HasSuffix(path, suffix) {
+			return true
+		}
+	}
+	return false
 }
 
 func requestID(r *http.Request) string {

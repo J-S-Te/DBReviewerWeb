@@ -6430,11 +6430,11 @@ paths:
           "$ref": "#/components/responses/Error"
   "/audit":
     get:
-      operationId: listBusinessAudit
-      description: 系统管理员可按操作人、业务对象、对象编号及已记录的审核或处置意见检索操作日志。
+      operationId: listAuditActivity
+      description: 按时间倒序返回 AxonOps 登录认证和写操作审计；区县和市级监管员只能读取授权辖区，超级管理员可读全部。
       responses:
         '200':
-          description: 业务操作结果
+          description: 审计活动列表
           content:
             application/json:
               schema:
@@ -6446,32 +6446,30 @@ paths:
                   items:
                     type: array
                     items:
-                      "$ref": "#/components/schemas/BusinessAuditRow"
+                      "$ref": "#/components/schemas/AuditActivityItem"
                   nextCursor:
                     type: string
         default:
           "$ref": "#/components/responses/Error"
       parameters:
-      - name: resource
+      - name: category
         in: query
         required: false
         schema:
           type: string
-          enum:
-          - filings
-          - filing-applications
-          - implementations
-          - reports
-          - remediations
-          - hazards
-          - alerts
-          - publications
-          - workday-calendar
+          enum: [auth, operation]
+      - name: outcome
+        in: query
+        required: false
+        schema:
+          type: string
+          enum: [success, failure, denied]
       - name: q
         in: query
         required: false
         schema:
           type: string
+          maxLength: 120
       - name: cursor
         in: query
         required: false
@@ -6486,33 +6484,38 @@ paths:
           maximum: 100
   "/audit/export":
     get:
-      operationId: exportBusinessAudit
-      description: 系统管理员按操作日志当前筛选条件导出 CSV，最多 10000 条，超出时应缩小筛选范围。
+      operationId: exportAuditActivity
+      description: 按当前审计筛选条件导出 CSV，最多 10000 条，超出时应缩小筛选范围。
       security:
       - AccessSession: []
       parameters:
-      - name: resource
+      - name: category
         in: query
         schema:
           type: string
-          enum: [filings, filing-applications, implementations, reports, remediations, hazards, alerts, publications, workday-calendar]
+          enum: [auth, operation]
+      - name: outcome
+        in: query
+        schema:
+          type: string
+          enum: [success, failure, denied]
       - name: q
         in: query
         schema: {type: string, maxLength: 120}
       responses:
         '200':
-          description: 以 UTF-8 BOM 编码、按北京时间显示的业务操作日志附件
+          description: 以 UTF-8 BOM 编码、按北京时间显示的审计活动 CSV 附件
           content:
             text/csv:
               schema:
                 type: string
                 format: binary
         '422':
-          description: 匹配日志超过导出上限
+          description: 匹配审计记录超过导出上限
           content:
             application/json:
               schema:
-                "$ref": "#/components/schemas/Error"
+                "$ref": "#/components/responses/Error"
         default:
           "$ref": "#/components/responses/Error"
   "/reports/export":
@@ -15899,52 +15902,61 @@ components:
               type: integer
               format: int64
               minimum: 0
-    BusinessAuditRow:
+    AuditActivityItem:
       type: object
       additionalProperties: false
       required:
       - id
-      - resource
-      - resourceId
-      - title
+      - category
       - action
       - actionLabel
+      - outcome
       - operator
       - occurredAt
-      - href
+      - loginAt
+      - sourceIp
+      - browser
+      - os
+      - deviceType
       properties:
         id:
           type: string
-        resource:
+        category:
           type: string
-          enum:
-          - filings
-          - filing-applications
-          - implementations
-          - reports
-          - remediations
-          - hazards
-          - alerts
-          - publications
-          - workday-calendar
-        resourceId:
-          type: string
-          format: uuid
-        title:
-          type: string
-        reference:
-          type: string
+          enum: [auth, operation]
         action:
           type: string
         actionLabel:
           type: string
+        outcome:
+          type: string
+          enum: [success, failure, denied]
         operator:
           type: string
         occurredAt:
           type: string
           format: date-time
-        href:
+        loginAt:
           type: string
+          format: date-time
+        logoutAt:
+          type: string
+          format: date-time
+        sourceIp:
+          type: string
+        browser:
+          type: string
+        os:
+          type: string
+        deviceType:
+          type: string
+          enum: [pc, mobile, tablet, bot, unknown]
+        method:
+          type: string
+        routePattern:
+          type: string
+        statusCode:
+          type: integer
     HistoryReport:
       type: object
       additionalProperties: false

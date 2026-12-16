@@ -73,7 +73,7 @@ func provision() (string, error) {
 		return "", err
 	}
 	// 网页开户已在事务成功后记录；命令行开户仍补写同一条系统审计。
-	auditService, auditErr := sysaudit.New(db)
+	auditService, auditErr := sysaudit.New(db, sysaudit.Options{HMACSalt: sysaudit.DefaultHMACSalt(protector, dsn)})
 	if auditErr != nil {
 		fmt.Fprintln(os.Stderr, "账号已创建，但系统审计初始化失败；请保留该账号标识并人工核对。")
 		return id, nil

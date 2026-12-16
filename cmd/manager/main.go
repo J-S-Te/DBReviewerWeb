@@ -358,7 +358,7 @@ func serve(ctx context.Context, cfg settings) error {
 	if err != nil {
 		return err
 	}
-	systemAudit, err := sysaudit.New(pool)
+	systemAudit, err := sysaudit.New(pool, sysaudit.Options{HMACSalt: sysaudit.DefaultHMACSalt(protector, cfg.dsn)})
 	if err != nil {
 		return err
 	}
@@ -543,7 +543,7 @@ func routes(cfg settings, pool *pgxpool.Pool, records *cases.Service,
 	mux.Handle("/", pages)
 	if runtime.systemAudit == nil {
 		// 测试与局部装配没有显式注入时，仍使用同一套系统审计；生产 serve 会显式创建并运行重试器。
-		if created, err := sysaudit.New(pool); err == nil {
+		if created, err := sysaudit.New(pool, sysaudit.Options{HMACSalt: sysaudit.DefaultHMACSalt(runtime.protector, cfg.dsn)}); err == nil {
 			runtime.systemAudit = created
 		} else {
 			slog.Error("系统审计初始化失败", "error_type", fmt.Sprintf("%T", err))

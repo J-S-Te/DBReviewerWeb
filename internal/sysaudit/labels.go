@@ -43,13 +43,14 @@ var operationResources = []operationResource{
 	{"/api/v1/alerts", "站内预警"},
 	{"/api/v1/knowledge", "知识库"},
 	{"/api/v1/dashboard", "驾驶舱"},
+	{"/api/v1/audit", "审计日志"},
 	{"/api/v1/archives", "档案"},
 	{"/api/v1/admin/users", "用户管理"},
 	{"/api/v1/institution", "机构业务"},
 	{"/api/v1/operator", "运营者业务"},
 }
 
-// OperationLabel 将已验证的写路由模式转换成审计列表的简短操作名称。
+// OperationLabel 将已验证的写或敏感读取路由模式转换成审计列表的操作名称。
 func OperationLabel(method, pattern string) string {
 	path := strings.TrimSpace(pattern)
 	if rest, ok := strings.CutPrefix(path, method+" "); ok {
@@ -57,10 +58,21 @@ func OperationLabel(method, pattern string) string {
 	}
 	for _, item := range operationResources {
 		if path == item.prefix || strings.HasPrefix(path, item.prefix+"/") {
-			return methodVerb(method) + item.label
+			return operationVerb(method, path) + item.label
 		}
 	}
-	return methodVerb(method) + "系统操作"
+	return operationVerb(method, path) + "系统操作"
+}
+
+// operationVerb 区分写入、导出与普通敏感读取，避免读取审计显示成“操作”。
+func operationVerb(method, path string) string {
+	if method != "GET" {
+		return methodVerb(method)
+	}
+	if strings.HasSuffix(path, "/export") {
+		return "导出"
+	}
+	return "查看"
 }
 
 func methodVerb(method string) string {
