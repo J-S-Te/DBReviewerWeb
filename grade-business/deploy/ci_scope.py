@@ -16,7 +16,6 @@ REPORT = (
     "web/src/lib/reportAiReview.ts", "web/src/report-review/", "web/tests/reportReview",
 )
 CORE = ("internal/access/", "internal/privacy/", "internal/httpx/", "internal/app/")
-MANAGER_SHARDS = 3
 SPECIAL_PACKAGES = {"internal/access", "internal/cases", "cmd/manager"}
 TIMINGS = json.loads(Path(__file__).with_name("go-test-timings.json").read_text(encoding="utf-8"))
 REVIEWER = {"internal/precheck", "cmd/manager"}
@@ -67,18 +66,6 @@ def changed_paths(event, ref, base, head):
         return []
 
 
-# 用途 按历史耗时从当前 Go 枚举的测试列表中选取管理端分片。
-# 参数 candidates 为本次全部可运行测试，shard 为从 1 开始的分片编号字符串。
-# 返回值 选中的测试名称列表，编号无效或分片为空时报错。
-def manager_tests(candidates, shard):
-    if shard not in {str(i) for i in range(1, MANAGER_SHARDS + 1)}:
-        raise ValueError("测试分片参数无效")
-    group = partition(candidates, TIMINGS["manager"], MANAGER_SHARDS)[int(shard) - 1]
-    if not group:
-        raise ValueError("测试分片为空")
-    return group
-
-
 # 用途 读取 Linux 测试构建的包、直接依赖及包内外测试依赖。
 # 参数 无，在平台模块目录运行，依赖解析异常时中止。
 # 返回值 模块内包相对路径到依赖集合的映射。
@@ -98,19 +85,18 @@ def graph():
     return result
 
 
-# 用途 办件包整包执行，管理端按耗时分片，独立保留真实密码强度测试。
-# 参数 selected 是需要运行的平台包集合。
-# 返回值 可传递给 Actions 的作业列表，每个普通包仅分配一次。
 def matrix(selected):
+    """用途：为访问控制、办件和管理端各安排独立作业，其余包按耗时分组。
+    参数：selected 为需要执行的平台包集合。
+    返回值：Actions 作业列表，每个包恰好执行一次。
+    """
     jobs = []
     if "internal/access" in selected:
         jobs.append(dict(name="access-pbkdf2", packages="internal/access", tools=False))
     if "internal/cases" in selected:
         jobs.append(dict(name="cases", packages="internal/cases", tools=True))
     if "cmd/manager" in selected:
-        for shard in range(1, MANAGER_SHARDS + 1):
-            jobs.append(dict(name=f"manager-{shard}/{MANAGER_SHARDS}", packages="cmd/manager",
-                             shard=shard, tools=True))
+        jobs.append(dict(name="manager", packages="cmd/manager", tools=True))
     rest = selected - SPECIAL_PACKAGES
     seconds = {path.removeprefix("grade-business/"): cost for path, cost in TIMINGS["other"].items()}
     for n, group in enumerate(partition(rest, seconds, 2), 1):
@@ -178,10 +164,6 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["--git"]:
         paths = changed_paths(os.environ["EVENT_NAME"], os.environ["GITHUB_REF"],
                               os.environ["BASE_SHA"], os.environ["HEAD_SHA"])
-    elif len(sys.argv) == 3 and sys.argv[1] == "manager":
-        candidates = (line.strip() for line in sys.stdin if line.strip())
-        print("\n".join(manager_tests(candidates, sys.argv[2])))
-        sys.exit(0)
     elif len(sys.argv) == 1:
         paths = sys.stdin.buffer.read().decode().rstrip("\0").split("\0")
     else:

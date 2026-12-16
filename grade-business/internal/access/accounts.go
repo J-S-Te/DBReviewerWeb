@@ -21,6 +21,7 @@ import (
 	"grade-business/internal/privacy"
 )
 
+const standardPasswordIterations = 600_000
 const accountUsernameDomain = "account.username"
 const accountPersonKeyDomain = "access_accounts.person_key"
 
@@ -211,11 +212,11 @@ func newPassword(password string) ([]byte, []byte, error) {
 	return salt, hash, err
 }
 
-// derive 以 PBKDF2-HMAC-SHA256 派生密码摘要。
-// 参数 password 和 salt 为口令与账号的独立随机盐。
-// 返回值 固定长度摘要或算法错误。
+// derive 用途：按当前构建的轮数使用 PBKDF2-HMAC-SHA-256 派生口令摘要。
+// 参数：password 为口令，salt 为该账号的随机盐。
+// 返回值：32 字节摘要，派生失败时返回错误。
 func derive(password string, salt []byte) ([]byte, error) {
-	return pbkdf2.Key(sha256.New, password, salt, 600_000, 32)
+	return pbkdf2.Key(sha256.New, password, salt, passwordIterations(), 32)
 }
 
 // passwordMatches 对登录密码做固定工作量比较。

@@ -78,24 +78,17 @@ class ScopeTest(unittest.TestCase):
             self.assertEqual(git.call_args.args[0][-2:], [base, head])
             self.assertEqual(ci.plan(paths, GRAPH)["go_scope"], "full")
 
-    # 用途 验证办件包只运行一次，管理端三组覆盖所有用例且不重复。
-    # 参数 self 为测试实例。
-    # 返回值 无，未计时的新用例丢失或作业设置不符时失败。
     def test_manager_and_cases(self):
-        jobs = ci.matrix({"internal/cases", "cmd/manager"})
-        cases = [j for j in jobs if j["packages"] == "internal/cases"]
-        self.assertEqual(len(cases), 1)
-        self.assertNotIn("shard", cases[0])
-        self.assertTrue(cases[0]["tools"])
-        shards = [j["shard"] for j in jobs if j["packages"] == "cmd/manager"]
-        self.assertEqual(shards, [1, 2, 3])
-        tests = [*ci.TIMINGS["manager"], "TestNewWorkflow"]
-        members = [ci.manager_tests(tests, str(i)) for i in shards]
-        self.assertCountEqual([t for group in members for t in group], tests)
-        with self.assertRaises(ValueError):
-            ci.manager_tests(tests, "4")
-        with self.assertRaises(ValueError):
-            ci.manager_tests([], "1")
+        """用途：验证管理端和办件包各自整包执行，访问控制单独运行。
+        参数：self 为测试实例。
+        返回值：无，缺包、重复、错误分片或联测依赖不正确时失败。
+        """
+        jobs = ci.matrix({"internal/access", "internal/cases", "cmd/manager"})
+        self.assertEqual(jobs, [
+            dict(name="access-pbkdf2", packages="internal/access", tools=False, reviewer=False),
+            dict(name="cases", packages="internal/cases", tools=True, reviewer=False),
+            dict(name="manager", packages="cmd/manager", tools=True, reviewer=True),
+        ])
 
     # 用途 验证各类变更只选择相应作业，未知目录和核心变更保留全量。
     # 参数 self 为范围测试实例。
@@ -120,15 +113,16 @@ class ScopeTest(unittest.TestCase):
                 if go:
                     self.assertEqual(plan["go_scope"], "full")
 
-    # 用途 验证规则文件变动沿反向依赖传播，包括测试依赖，不扩大到无关业务。
-    # 参数 self 为范围测试实例。
-    # 返回值 无，漏包、重复包或不同范围错误复用会失败。
     def test_closure(self):
+        """用途：验证规则文件变更沿反向依赖传播，包含测试依赖。
+        参数：self 为测试实例。
+        返回值：无，缺包、重复执行或跨范围复用时失败。
+        """
         path = "grade-business/internal/filingcontract/coverage.go"
         plan = ci.plan([path], GRAPH)
         self.assertCountEqual(packages(plan), [
             "internal/filingcontract", "internal/precheck", "internal/cases",
-            "cmd/manager", "cmd/manager", "cmd/manager",
+            "cmd/manager",
         ])
         self.assertFalse(plan["web"])
         mixed = ci.plan([path, "grade-business/web/x.vue"], GRAPH)
@@ -139,15 +133,16 @@ class ScopeTest(unittest.TestCase):
         self.assertTrue(single["matrix"][0]["reviewer"])
         self.assertTrue(single["matrix"][0]["tools"])
 
-    # 用途 验证全量不漏新包、两组有序分配和宿主负责的测试边界。
-    # 参数 self 为范围测试实例。
-    # 返回值 无，分配或退回全量有误时失败。
     def test_full(self):
+        """用途：验证全量计划覆盖每个平台包一次并保持稳定分组。
+        参数：self 为测试实例。
+        返回值：无，包选择、分组或全量回退错误时失败。
+        """
         full = ci.plan([], GRAPH)
         self.assertEqual(full["go_scope"], "full")
-        self.assertEqual(len(full["matrix"]), 7)
+        self.assertEqual(len(full["matrix"]), 5)
         expected = [name for name in GRAPH if name != "internal/aireview"]
-        self.assertCountEqual(packages(full), expected + ["cmd/manager", "cmd/manager"])
+        self.assertCountEqual(packages(full), expected)
         self.assertEqual(full, ci.plan(["grade-business/internal/deleted/x.go"], GRAPH))
         self.assertEqual(full, ci.plan([], dict(reversed(list(GRAPH.items())))))
         for item in full["matrix"]:
@@ -170,10 +165,11 @@ GRAPH = {
 }
 
 
-# 用途 从实际执行清单中还原各分组待测试的包。
-# 参数 plan 为待验证的作业计划。
-# 返回值 包列表，按分片重复计入。
 def packages(plan):
+    """用途：从作业计划还原待测包清单，保留重复项供断言检查。
+    参数：plan 为待验证的作业计划。
+    返回值：按执行次序排列的包名。
+    """
     return [pkg for job in plan["matrix"] for pkg in job["packages"].split()]
 
 
