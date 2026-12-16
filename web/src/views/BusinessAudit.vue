@@ -31,8 +31,9 @@ interface ActivityItem {
 }
 
 const route = useRoute()
+// usePagedList 经 api() 自动补 /api/v1；这里只能传业务相对路径，避免路径重复。
 const { keyword, filter: category, extraFilter: outcome, page, loading, failure, load, search, reset, nextPage, previousPage }
-  = usePagedList<ActivityItem>(() => '/api/v1/audit', 'category', () => 'outcome')
+  = usePagedList<ActivityItem>(() => '/audit', 'category', () => 'outcome')
 const exportURL = computed(() => '/api/v1/audit/export' + params({
   category: queryValue(route.query.category), outcome: queryValue(route.query.outcome), q: queryValue(route.query.q),
 }))
