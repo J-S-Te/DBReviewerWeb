@@ -17,9 +17,14 @@ func TestPolicy(t *testing.T) {
 		want    bool
 	}{
 		{SystemAdmin, "POST /api/v1/alerts/rules", true},
-		{Regulator, "POST /api/v1/alerts/rules", false},
+		{Regulator, "POST /api/v1/alerts/rules", true},
 		{Regulator, "GET /api/v1/knowledge/{id}", true},
-		{Regulator, "GET /api/v1/archives/units", false},
+		{Regulator, "GET /api/v1/archives/units", true},
+		{Regulator, "GET /api/v1/audit", true},
+		{Regulator, "GET /api/v1/dashboard/statistics", true},
+		{Regulator, "GET /api/v1/admin/users", false},
+		{Regulator, "POST /api/v1/institution-accounts", false},
+		{Regulator, "POST /api/v1/directory/units", false},
 		{Regulator, "GET /api/v1/filings/{id}", true},
 		{Regulator, "GET /api/v1/filings/{id}/prechecks/{jobId}/stage-detail", true},
 		{Operator, "GET /api/v1/filings/{id}/prechecks/{jobId}/stage-detail", false},

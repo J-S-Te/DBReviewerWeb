@@ -20,24 +20,25 @@ func TestScreenWatermarkSettings(t *testing.T) {
 	const defaultText = "仅供内部使用"
 	request := map[string]any{"text": "  仅供备案审核  ", "expectedVersion": 1}
 	hit(nil, http.MethodGet, path, nil, 401)
-	hit(regulator, http.MethodPut, path, request, 403)
-	checkScreenWatermarkReply(t, hit(regulator, http.MethodGet, path, nil, 200).Body.Bytes(), defaultText, 1)
+	updated := hit(regulator, http.MethodPut, path, request, 200)
+	checkScreenWatermarkReply(t, updated.Body.Bytes(), "仅供备案审核", 2)
+	checkScreenWatermarkReply(t, hit(regulator, http.MethodGet, path, nil, 200).Body.Bytes(), "仅供备案审核", 2)
 	for _, text := range []string{strings.Repeat("甲", 41), "内部\n通知", "甲\u202e乙"} {
 		hit(admin, http.MethodPut, path, map[string]any{"text": text, "expectedVersion": 1}, 400)
 	}
 	hit(admin, http.MethodPut, path, map[string]int{"expectedVersion": 1}, 400)
-	updated := hit(admin, http.MethodPut, path, request, 200)
-	checkScreenWatermarkReply(t, updated.Body.Bytes(), "仅供备案审核", 2)
+	updated = hit(admin, http.MethodPut, path, map[string]any{"text": "仅供备案审核", "expectedVersion": 2}, 200)
+	checkScreenWatermarkReply(t, updated.Body.Bytes(), "仅供备案审核", 3)
 	hit(admin, http.MethodPut, path, request, 409)
-	checkScreenWatermarkReply(t, hit(regulator, http.MethodGet, path, nil, 200).Body.Bytes(), "仅供备案审核", 2)
+	checkScreenWatermarkReply(t, hit(regulator, http.MethodGet, path, nil, 200).Body.Bytes(), "仅供备案审核", 3)
 	var changeActor string
 	err := db.QueryRow(t.Context(), `SELECT a.username FROM screen_watermark_settings s
 		JOIN access_accounts a ON a.id=s.changed_by WHERE s.version=2`).Scan(&changeActor)
-	if err != nil || changeActor != "watermark-admin" {
+	if err != nil || changeActor != "watermark-regulator" {
 		t.Fatalf("修改人不符：%q %v", changeActor, err)
 	}
-	reset := hit(admin, http.MethodPut, path, map[string]any{"text": "", "expectedVersion": 2}, 200)
-	checkScreenWatermarkReply(t, reset.Body.Bytes(), defaultText, 3)
+	reset := hit(admin, http.MethodPut, path, map[string]any{"text": "", "expectedVersion": 3}, 200)
+	checkScreenWatermarkReply(t, reset.Body.Bytes(), defaultText, 4)
 }
 
 // checkScreenWatermarkReply 核对角色获取到的当前水印文案和版本。

@@ -109,6 +109,7 @@ type listFilter struct {
 	kind, scope, query, status, institutionID string
 	cursorName, cursorKey                     string
 	options                                   bool
+	districts                                 []string
 }
 
 // kindOfCollection 将公开复数路径映射为内部名录对象类型。

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"time"
 
+	"grade-business/internal/access"
 	"grade-business/internal/httpx"
 )
 
@@ -57,8 +58,9 @@ func (s *Service) writeReportExport(ctx context.Context, dst io.Writer, input li
 		return err
 	}
 	rows, err := s.db.Query(ctx, "SELECT "+columns+recordJoin+recordFilters+recordSearch+
-		" AND ($6='' OR c.assessment_org=$6) ORDER BY c.created_at DESC,c.id DESC",
-		report, input.status, input.keyword, "", input.risk, input.institution)
+		" AND ($6='' OR c.assessment_org=$6) AND "+access.FilingDistrictScope("COALESCE(f.id,c.id)", "$7", false)+
+		" ORDER BY c.created_at DESC,c.id DESC",
+		report, input.status, input.keyword, "", input.risk, input.institution, access.Districts(ctx))
 	if err != nil {
 		return err
 	}

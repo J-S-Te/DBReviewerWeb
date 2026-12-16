@@ -81,7 +81,7 @@ func allowed(actor Principal, pattern string) bool {
 	case "GET " + ScreenWatermarkPath:
 		return role == SystemAdmin || role == Regulator || role == OrgAdmin || role == Operator
 	case "PUT " + ScreenWatermarkPath:
-		return role == SystemAdmin
+		return role == SystemAdmin || role == Regulator
 	}
 	if pattern == "POST /api/v1/ai-review/uploads" {
 		return role == SystemAdmin
@@ -104,7 +104,7 @@ func allowed(actor Principal, pattern string) bool {
 		return false
 	}
 	if path == directoryOptions {
-		return method == "GET" && (role == SystemAdmin || role == OrgAdmin || role == Operator)
+		return method == "GET" && (role == SystemAdmin || role == Regulator || role == OrgAdmin || role == Operator)
 	}
 	switch {
 	case strings.HasPrefix(path, "/api/v1/institution/"):
@@ -118,10 +118,6 @@ func allowed(actor Principal, pattern string) bool {
 	case role == SystemAdmin:
 		return true
 	case role == Regulator:
-		if pattern == "GET /api/v1/dashboard/district-response" ||
-			pattern == "GET /api/v1/dashboard/risk-by-district" {
-			return isActiveArea(actor.AreaCode)
-		}
 		return regulatorAllowed(method, path)
 	default:
 		return false
@@ -132,67 +128,19 @@ func allowed(actor Principal, pattern string) bool {
 // 参数 method、path 为实际匹配的接口方法和路径。
 // 返回值 确认具备辖区校验或属于共享知识数据时为真。
 func regulatorAllowed(method, path string) bool {
-	switch method + " " + strings.TrimPrefix(path, "/api/v1") {
-	case "PUT /filings/{id}/prechecks/review/{ruleId}",
-		"PUT /filings/{id}/prechecks/{jobId}/issues/{issueId}/review",
-		"PUT /filings/{id}/prechecks/{jobId}/conclusions/{conclusionId}/review",
-		"POST /filings/{id}/prechecks/{jobId}/issues",
-		"POST /filings/{id}/review-actions",
-		"POST /filings/{id}/prechecks",
-		"POST /filings/{id}/prechecks/{jobId}/cancel",
-		"POST /filings/{id}/prechecks/{jobId}/visual-recheck",
-		"POST /filings/{id}/withdrawal/decision",
-		"POST " + reportAuditRoute,
-		"POST /filing-applications/{id}/review-actions",
-		"POST /filing-applications/{id}/withdrawal/decision",
-		"POST /implementations/{id}/actions",
-		"POST /remediations/{id}/review-actions",
-		"POST /remediations/reminders",
-		"POST /hazards",
-		"POST /hazards/{target}/{operation}",
-		"POST /alerts/{id}/actions",
-		"POST /supervisions",
-		"POST /supervisions/batches",
-		"POST /supervisions/batches/preview",
-		"POST /supervisions/{id}/actions",
-		"POST /supervisions/{id}/attachments",
-		"POST /supervisions/{id}/site-inspection/actions",
-		"POST /supervisions/{id}/site-inspection/attachments":
-		return true
-	case "GET /filings", "GET /filings/{id}", "GET /filings/{id}/review-history",
-		"GET /filings/{id}/prechecks/{jobId}", "GET /filings/{id}/prechecks/review",
-		"GET /filings/{id}/prechecks/{jobId}/stage-detail",
-		"GET /filings/{id}/prechecks/{jobId}/stage-detail/{callId}",
-		"GET /filings/{id}/prechecks/{jobId}/issues",
-		"GET /filings/{id}/prechecks/{jobId}/conclusions",
-		"GET /filings/{id}/prechecks/{jobId}/material-comparison",
-		"GET /filings/{id}/withdrawal",
-		"GET /reports", "GET /reports/{id}", "GET /reports/{id}/review-history",
-		"GET /filings/{id}/attachments", "GET /filings/{id}/attachments/{attachmentId}",
-		"GET /filings/{id}/attachments/{attachmentId}/text",
-		"GET /reports/{id}/attachments", "GET /reports/{id}/attachments/{attachmentId}",
-		"GET /filing-applications", "GET /filing-applications/{id}",
-		"GET /filing-applications/{id}/review-history", "GET /filing-applications/{id}/withdrawal",
-		"GET /filing-applications/{id}/attachments", "GET /filing-applications/{id}/attachments/{attachmentId}",
-		"GET /implementations", "GET /implementations/{id}", "GET /implementations/{id}/history",
-		"GET /implementations/{id}/precheck",
-		"GET /remediations", "GET /remediations/statistics", "GET /remediations/export",
-		"GET /remediations/{id}", "GET /remediations/{id}/review-history",
-		"GET /remediations/{id}/attachments", "GET /remediations/{id}/attachments/{attachmentId}",
-		"GET /hazards", "GET /hazards/filing-options", "GET /hazards/export",
-		"GET /hazards/{id}", "GET /hazards/{id}/history",
-		"GET /hazards/{id}/attachments", "GET /hazards/{id}/attachments/{attachmentId}",
-		"GET /alerts", "GET /alerts/summary", "GET /alerts/supervision-leads", "GET /alerts/{id}",
-		"GET /supervisions/batches/template-options",
-		"GET /supervisions", "GET /supervisions/filing-options", "GET /supervisions/{id}",
-		"GET /supervisions/{id}/history", "GET /supervisions/{id}/attachments/{attachmentId}",
-		"GET /supervisions/{id}/site-inspection", "GET /supervisions/{id}/site-inspection/attachments/{attachmentId}",
-		"GET /review-feedback/{resource}/{id}",
-		"GET /knowledge", "GET /knowledge/{id}",
-		"GET /knowledge/{id}/versions", "GET /knowledge/{id}/versions/{version}":
+	// 每个业务模块的读、写接口都使用当前监管辖区过滤；管理类接口已在 allowed 前段单独拦截。
+	// 这里仅补充知识库编辑、历史导入等不适合区县监管员的全局维护能力限制。
+	bare := strings.TrimPrefix(path, "/api/v1")
+	switch {
+	case strings.HasPrefix(bare, "/knowledge") && method != "GET":
+		return false
+	case strings.HasPrefix(bare, "/directory") && method != "GET":
+		return false
+	case strings.HasPrefix(bare, "/filing-history-import"), strings.HasPrefix(bare, "/reports/import-"):
+		return false
+	default:
 		return true
 	}
-	return false
 }
 
 // bindSubject 将已认证的主体名称绑定到迁移前已实现数据隔离的接口。
@@ -255,12 +203,15 @@ func view(actor Principal) sessionView {
 			"admin.grade.case.edit", "admin.grade.filing.audit", "admin.sys.user.edit", registrationPermission}
 	case Regulator:
 		data.DataScope, data.Home = "AREA", "/filings"
-		data.Menu = []string{"grade", "archive", "monitor", "agent", "system"}
-		data.Pages = []string{"/filings", "/filing-applications", "/implementations", "/reports",
-			"/remediations", "/hazards", "/alerts", "/supervisions", "/knowledge", "/flow", "/operator-registrations"}
+		data.Menu = []string{"home", "grade", "archive", "monitor", "agent", "system"}
+		data.Pages = []string{"/", "/flow", "/filings", "/filing-applications", "/filing-material-policy",
+			"/implementations", "/reports", "/remediations", "/hazards", "/archives",
+			"/archives/directory", "/archives/systems", "/alerts", "/supervisions",
+			"/material-expiries", "/assessment-dues", "/monitor/publications", "/knowledge",
+			"/dashboard", "/audit", "/workday-calendar", "/tag-catalog",
+			"/operator-registrations", "/screen-watermark"}
 		if data.Dashboard = quzhouDashboard(actor.AreaCode); data.Dashboard != nil {
 			data.Menu = append(data.Menu, "screen")
-			data.Pages = append(data.Pages, "/dashboard")
 		}
 		data.Permissions = []string{"admin.grade.filing.audit", registrationPermission}
 	case OrgAdmin:

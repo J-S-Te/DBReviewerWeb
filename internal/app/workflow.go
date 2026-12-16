@@ -17,6 +17,7 @@ import (
 type queueScope struct {
 	audience  string
 	recipient string
+	districts []string
 }
 
 type taskCounts struct {
@@ -69,7 +70,7 @@ func handleScopedWorkbench(pool *pgxpool.Pool, windows ReviewWindows, audience, 
 			httpx.Error(w, http.StatusBadRequest, "invalid_input", "请选择当前工作台的机构或运营单位。")
 			return
 		}
-		out, err := readScopedWorkbench(r.Context(), pool, windows, queueScope{audience, scope})
+		out, err := readScopedWorkbench(r.Context(), pool, windows, queueScope{audience: audience, recipient: scope})
 		if err != nil {
 			slog.Error("业务工作台读取失败", "role", audience)
 			httpx.Error(w, http.StatusInternalServerError, "internal_error", "暂时无法读取业务工作台。")
@@ -114,7 +115,12 @@ var taskMarksSQL = taskClockSQL + `
 	SELECT w.*, w.audience<>$1 AS monitor
 	FROM workflow_tasks w
 	WHERE ($1 <> 'operator' OR w.resource <> 'implementations')
-	AND (` + currentAssigneeSQL + ` OR ` + retestObserverSQL + `)` + taskDatesSQL
+	AND (` + currentAssigneeSQL + ` OR ` + retestObserverSQL + `)
+	AND ($4::text[] IS NULL OR EXISTS (
+		SELECT 1 FROM directory_parties task_unit
+		WHERE task_unit.kind='unit' AND task_unit.merged_into_id IS NULL
+		  AND (task_unit.scope_name=w.organization OR task_unit.name=w.organization)
+		  AND btrim(task_unit.district)=ANY($4::text[])))` + taskDatesSQL
 
 var taskDatesSQL = `
 ), dated AS (
@@ -158,7 +164,7 @@ func readQueue(ctx context.Context, tx pgx.Tx, windows ReviewWindows, scope queu
 	var tasks []overviewTask
 	var counts taskCounts
 	var deadlines reviewDeadlineCounts
-	err := tx.QueryRow(ctx, taskQueueSQL, scope.audience, scope.recipient, windows.DeadlineWindows()).
+	err := tx.QueryRow(ctx, taskQueueSQL, scope.audience, scope.recipient, windows.DeadlineWindows(), scope.districts).
 		Scan(&tasks, &counts.Pending, &counts.Near, &counts.Overdue, &counts.Unread,
 			&deadlines.Overdue, &deadlines.Near, &deadlines.Upcoming)
 	return tasks, counts, deadlines, err

@@ -82,19 +82,19 @@ func TestRegisteredHazardWorkbenchHandoff(t *testing.T) {
 		regulator.HazardDueWithin30Days != 0 {
 		t.Fatalf("待派发应仅进入监管队列且无截止日期: %+v, %v", regulator.Tasks, err)
 	}
-	assertRegisteredHazardWorkbench(t, db, queueScope{"operator", "运营单位"}, "", "", 0)
+	assertRegisteredHazardWorkbench(t, db, queueScope{audience: "operator", recipient: "运营单位"}, "", "", 0)
 	if _, err := db.Exec(ctx, `UPDATE hazard_items
 		SET status='open',version=2,dispatched_at=clock_timestamp(),retest_institution='派发选定机构'
 		WHERE id=$1`, id); err != nil {
 		t.Fatal(err)
 	}
-	assertRegisteredHazardWorkbench(t, db, queueScope{"operator", "运营单位"}, id, "open", 1)
+	assertRegisteredHazardWorkbench(t, db, queueScope{audience: "operator", recipient: "运营单位"}, id, "open", 1)
 	if _, err := db.Exec(ctx, `UPDATE hazard_items SET status='pending_retest',version=3 WHERE id=$1`, id); err != nil {
 		t.Fatal(err)
 	}
-	assertRegisteredHazardWorkbench(t, db, queueScope{"institution", "派发选定机构"}, id, "pending_retest", 1)
-	assertRegisteredHazardWorkbench(t, db, queueScope{"institution", "备案中的机构"}, "", "", 0)
-	operator, err := readScopedWorkbench(ctx, db, ReviewWindows{}, queueScope{"operator", "运营单位"})
+	assertRegisteredHazardWorkbench(t, db, queueScope{audience: "institution", recipient: "派发选定机构"}, id, "pending_retest", 1)
+	assertRegisteredHazardWorkbench(t, db, queueScope{audience: "institution", recipient: "备案中的机构"}, "", "", 0)
+	operator, err := readScopedWorkbench(ctx, db, ReviewWindows{}, queueScope{audience: "operator", recipient: "运营单位"})
 	if err != nil || len(operator.Tasks) != 1 || operator.Tasks[0].ID != id ||
 		!operator.Tasks[0].CanRemind || operator.Counts.Pending != 0 {
 		t.Fatalf("运营单位待复测事项应可催办且不计入待办: %+v, %v", operator, err)

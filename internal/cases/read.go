@@ -288,7 +288,8 @@ func (s *Service) ensureRecord(ctx context.Context, kind, id string) error {
 	err := s.db.QueryRow(ctx, `SELECT EXISTS(
 		SELECT 1 FROM business_cases c WHERE c.kind=$1 AND c.id=$2
 		  AND ($3='' OR (c.kind='filing' AND c.organization_name=$3 AND`+operatorFilingBinding("$4")+`))
-	)`, kind, id, operatorFilingScope(ctx), operatorUnitID(ctx)).Scan(&exists)
+		  AND (`+access.FilingDistrictScope("COALESCE((SELECT f.id FROM business_cases f WHERE f.id=c.filing_id),c.id)", "$5", false)+`)
+	)`, kind, id, operatorFilingScope(ctx), operatorUnitID(ctx), access.Districts(ctx)).Scan(&exists)
 	if err == nil && !exists {
 		return ErrNotFound
 	}
