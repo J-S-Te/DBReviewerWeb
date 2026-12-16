@@ -1,4 +1,5 @@
 import copy
+import sys
 import io
 import json
 import runpy
@@ -8,9 +9,93 @@ from contextlib import redirect_stderr, redirect_stdout
 from unittest.mock import Mock, patch
 
 import filing_release as gate
+import filing_push as push
 
 WEB_SHA = "a" * 40
 REVIEW_SHA = "b" * 40
+
+
+class PushTest(unittest.TestCase):
+    tag = "registry.invalid/unit/web:filing-reviewer-" + REVIEW_SHA + "-71-2"
+    digest = "sha256:" + "c" * 64
+
+    # 用途 在本机伪终端模拟 Docker 的覆盖式进度和最终回执，不访问镜像仓库。
+    # 参数 self 是测试上下文，code 为合成子进程脚本，limits 为测试时限。
+    # 返回值 子进程产生的验收结果或对应异常。
+    def simulate(self, code, **limits):
+        return push.transfer([sys.executable, "-c", code], self.tag, **limits)
+
+    # 用途 确认分层状态可见，控制字符、登录信息和无关内容不进入发布回执。
+    # 参数 self 为测试实例。
+    # 返回值 无，进度、摘要或日志脱敏不符合时失败。
+    def test_terminal_receipt(self):
+        stream = ("private-fixture\n\x1b[2Kabcd1234ef56: Pushing [==>   ] 2MB/12MB\r"
+                  "abcd1234ef56: Pushed\n" + self.tag.split(":")[1] +
+                  ": digest: " + self.digest + " size: 856\n")
+        output = io.StringIO()
+        with redirect_stdout(output):
+            receipt = self.simulate("import sys; assert sys.stdout.isatty(); print(" + repr(stream) + ")")
+        self.assertEqual(receipt, (self.digest, "856"))
+        self.assertIn("abcd1234ef56", output.getvalue())
+        self.assertNotIn("private-fixture", output.getvalue())
+        self.assertNotIn("digest:", output.getvalue())
+
+    # 用途 验证标签不符、冲突摘要、鉴权失败和无回执都不能进入部署。
+    # 参数 self 为测试实例。
+    # 返回值 无，错误内容被放行时失败。
+    def test_invalid_receipts(self):
+        ok = self.tag.split(":")[1] + ": digest: " + self.digest + " size: 856"
+        for output in ["Pushed", ok.replace("-71-2", "-72-2"),
+                       ok + "\n" + ok.replace("c" * 64, "d" * 64)]:
+            with self.assertRaises(ValueError):
+                self.simulate("print(" + repr(output) + ")")
+        with self.assertRaises(ValueError):
+            self.simulate("print('unauthorized: denied'); exit(1)")
+
+    # 用途 确保静默上传及时结束，等待刷屏不能续期，网络故障只重试同一候选。
+    # 参数 self 为测试实例。
+    # 返回值 无，超时、有限重试或身份检查失效时失败。
+    def test_retry_and_timeout(self):
+        with self.assertRaises(TimeoutError):
+            self.simulate("import time; time.sleep(15)", idle=0.15)
+        with self.assertRaises(TimeoutError):
+            self.simulate("import time\nwhile True:\n print('abc123def456: Waiting'); time.sleep(.02)",
+                          idle=0.2)
+        result = (self.digest, "856")
+        with patch.object(push, "transfer", side_effect=[TimeoutError(), result]) as send, \
+                patch.object(push, "verify_image") as verify, patch.object(push.time, "sleep"):
+            self.assertEqual(push.publish(self.tag, "id"), result)
+            self.assertEqual(send.call_count, 2)
+            self.assertEqual(verify.call_count, 2)
+        for error, expected in [(ValueError(), 1), (TimeoutError(), 2)]:
+            with patch.object(push, "transfer", side_effect=error) as send, \
+                    patch.object(push, "verify_image"), patch.object(push.time, "sleep"):
+                with self.assertRaises(type(error)):
+                    push.publish(self.tag, "id")
+                self.assertEqual(send.call_count, expected)
+
+    # 用途 验证网络中断后，标签若已指向另一份镜像，第二次绝不推送。
+    # 参数 self 是测试实例。
+    # 返回值 无，镜像被替换仍发送或未按原标签检查时失败。
+    def test_changed_image_stops_retry(self):
+        with patch.object(push.subprocess, "check_output", side_effect=[
+                self.digest + "\n", "sha256:" + "a" * 64 + "\n"]), \
+                patch.object(push, "transfer", side_effect=ConnectionError("网络中断")) as send, \
+                patch.object(push.time, "sleep"):
+            with self.assertRaisesRegex(ValueError, "联测通过"):
+                push.publish(self.tag, self.digest)
+            send.assert_called_once_with(["docker", "push", self.tag], self.tag)
+
+    # 用途 验证连接错误的重试分类，避免把不完整的非零退出伪装成推送成功。
+    # 参数 self 是测试实例。
+    # 返回值 无，退出码非零却能生成回执或永久失败被误判为网络错误时失败。
+    def test_result_and_deadline(self):
+        with self.assertRaises(ConnectionError):
+            self.simulate("print('unexpected EOF'); exit(1)")
+        with self.assertRaises(TimeoutError):
+            self.simulate("import time; time.sleep(15)", total=0.15)
+        with self.assertRaises(ValueError):
+            self.simulate("print('private-fixture'); exit(1)")
 
 
 class ReceiptTest(unittest.TestCase):
