@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { BookOpenText, ScanText, Sparkles } from '@lucide/vue'
-import { optionValues, toggleOption, type Guide, type Validation } from './fields'
+import { optionValues, toggleOption, type Guide, type RelatedPreview, type Validation } from './fields'
 
 const props = defineProps<{
   guide: Guide
+  related: RelatedPreview
   value: string
   selected: boolean
   validation?: Validation
@@ -15,9 +16,34 @@ const emit = defineEmits<{
   focus: []
   edit: [value: string]
   validate: []
-  assist: [action: 'generate' | 'check']
+  assist: [action: 'generate' | 'check', contextValues?: Record<string, string>]
   inspect: []
 }>()
+const omitted = defineModel<string[] | null>('omitted', { default: () => [] })
+const included = computed(() => props.related.items.filter(item =>
+  omitted.value !== null && !omitted.value.includes(item.id)))
+
+/**
+ * 用途 仅更改本次将发送的关联项，全部排除后仍可逐个恢复。
+ * 参数 id 为切换选中状态的来源字段。
+ * 返回值 无。
+ */
+function toggleRelated(id: string) {
+  const excluded = omitted.value ?? props.related.items.map(item => item.id)
+  omitted.value = excluded.includes(id) ? excluded.filter(key => key !== id) : [...excluded, id]
+}
+
+/**
+ * 用途 从用户可见的已勾选预览构造请求，避免额外读取草稿。
+ * 参数 action 为生成或检查。
+ * 返回值 无。
+ */
+function send(action: 'generate' | 'check') {
+  const entries = included.value.map(item => [item.id, item.value])
+  emit('assist', action, entries.length ? Object.fromEntries(entries) : undefined)
+  omitted.value = []
+}
+
 const rule = computed(() => props.guide.validatorRule ?? { type: 'text' })
 const checked = computed(() => optionValues(rule.value, props.value))
 const narrative = computed(() => props.guide.docType === 'grading_report' ||
@@ -75,13 +101,28 @@ function select(label: string) {
       <textarea v-model="keywords" rows="2" aria-label="补充关键词"
         placeholder="只补充本空的事实，避免输入敏感信息" />
     </details>
+    <div v-if="related.items.length" class="context">
+      <details class="extra">
+        <summary>关联已填内容（{{ included.length }}/{{ related.items.length }}）</summary>
+        <label v-for="item in related.items" :key="item.id">
+          <input type="checkbox" :checked="included.includes(item)" :disabled="busy"
+            @change="toggleRelated(item.id)">
+          <span><strong>{{ item.section }}</strong>{{ item.value }}</span>
+        </label>
+      </details>
+      <button type="button" class="text-action" :disabled="busy"
+        @click="omitted = included.length ? null : []">
+        {{ included.length ? '本次不关联' : '全部关联' }}
+      </button>
+    </div>
+    <p v-if="related.note" class="warning-message">{{ related.note }}</p>
     <div class="tools">
       <button type="button" class="text-action" :disabled="busy"
-        :aria-describedby="'ai-note-' + guide.fieldId" @click="emit('assist', 'generate')">
+        :aria-describedby="'ai-note-' + guide.fieldId" @click="send('generate')">
         <Sparkles :size="14" />帮我生成一段
       </button>
       <button type="button" class="text-action" :disabled="busy"
-        :aria-describedby="'ai-note-' + guide.fieldId" @click="emit('assist', 'check')">
+        :aria-describedby="'ai-note-' + guide.fieldId" @click="send('check')">
         <ScanText :size="14" />检查当前空是否合格
       </button>
       <button class="text-action inspect" type="button" @click="emit('inspect')">
@@ -89,7 +130,8 @@ function select(label: string) {
       </button>
     </div>
     <p :id="'ai-note-' + guide.fieldId" class="ai-note">
-      点击生成或检查，即同意将本空内容、关键词、指引和校验结果发送给 AI。请先脱敏。
+      点击生成或检查，即同意将本空内容、关键词、勾选的关联项、指引和校验结果发送给 AI。请先脱敏。
+      <span v-if="related.items.length">关联选择仅对本次有效。</span>
     </p>
   </article>
 </template>
@@ -116,6 +158,13 @@ textarea { min-height: 96px; resize: vertical; line-height: 1.65; }
 .extra, .ai-note { font-size: 12px; line-height: 1.6; color: var(--muted); }
 .extra { margin-top: 8px; }
 .extra summary { width: fit-content; cursor: pointer; }
+.context { display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; }
+.context details { min-width: 0; }
+.context summary { color: var(--primary); }
+.context label { display: flex; gap: 7px; align-items: start; margin: 7px 0; cursor: pointer; }
+.context strong { display: block; color: var(--text); }
+.context span { overflow-wrap: anywhere; white-space: pre-wrap; }
+.context input { flex: none; width: 15px; height: 15px; min-height: 0; accent-color: var(--primary); }
 .extra textarea { margin-top: 6px; min-height: 64px; }
 .tools { gap: 14px; margin-top: 8px; }
 .text-action { font-size: 12px; padding: 0; font-weight: 500; }

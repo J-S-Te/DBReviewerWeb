@@ -8,7 +8,8 @@ import { session } from '../../lib/session'
 import FieldGuidePanel from './FieldGuidePanel.vue'
 import FilingField from './FilingField.vue'
 import {
-  assistantRequest, decodeDraft, draftKey, type DocumentType, type Guide,
+  assistantRequest, conflictingObjects, decodeDraft, draftKey, relatedFields,
+  type DocumentType, type Guide,
   type Suggestion, type Validation, type Values,
 } from './fields'
 
@@ -23,8 +24,11 @@ const owner = computed(() => {
 })
 const guides = shallowRef<Guide[]>([])
 const values = ref<Values>({})
+const omitted = ref<Record<string, string[] | null>>({})
+const guideIndex = computed(() => new Map(guides.value.map(g => [g.fieldId, g])))
+const objectConflict = computed(() => conflictingObjects(guideIndex.value, values.value))
 const checks = ref<Record<string, Validation>>({})
-const feedback = ref<Record<string, Suggestion>>({})
+const feedback = ref<Record<string, Suggestion & { sources: string[] }>>({})
 const active = ref('')
 const step = ref<DocumentType>('filing_form')
 const group = ref('')
@@ -113,6 +117,7 @@ function cancelAll() {
   downloading.value = false
   clearOpen.value = false
   keywords.value = {}
+  omitted.value = {}
 }
 
 /**
@@ -198,18 +203,23 @@ function clearDraft() {
 }
 
 /**
- * 用途 更新一空并作废与旧内容绑定的反馈。
+ * 用途 更新一空并作废依赖旧内容或旧对象的反馈。
  * 参数 id 为字段标识，value 是编辑后的完整文本。
  * 返回值 无。
  */
 function edit(id: string, value: string) {
   jobs.get(id)?.abort()
-  if (assisting.value === id) {
-    jobs.get('assist')?.abort()
-    assisting.value = ''
-  }
   delete checks.value[id]
-  delete feedback.value[id]
+  const objectChanged = guideIndex.value.get(id)?.fact === 'object'
+  for (const field of guides.value) {
+    if (field.fieldId !== id && !field.contextFields?.includes(id) &&
+        !(objectChanged && field.contextFields?.length)) continue
+    delete feedback.value[field.fieldId]
+    if (assisting.value === field.fieldId) {
+      jobs.get('assist')?.abort()
+      assisting.value = ''
+    }
+  }
   values.value[id] = value
   save()
 }
@@ -258,15 +268,15 @@ function apply(value: string) {
 }
 
 /**
- * 用途 响应填报人点击生成或检查的操作，仅授权并发送点击所在空的内容。
- * 参数 fieldId 为点击所在字段，action 为生成或检查。
+ * 用途 响应填报人点击生成或检查的操作，发送本空和预览中选中的事实。
+ * 参数 fieldId 为点击所在字段，action 为生成或检查，contextValues 为本次关联项。
  * 返回值 模型请求任务，结果只归属于原字段。
  */
-async function assist(fieldId: string, action: 'generate' | 'check') {
+async function assist(fieldId: string, action: 'generate' | 'check', contextValues?: Values) {
   if (!owner.value || assisting.value) return
   active.value = fieldId
   const body = {
-    fieldId, action,
+    fieldId, action, contextValues,
     currentText: values.value[fieldId] ?? '',
     userKeywords: keywords.value[fieldId] ?? '',
   }
@@ -279,7 +289,8 @@ async function assist(fieldId: string, action: 'generate' | 'check') {
     const result = await assistantRequest('assist', body, signal, true)
     if (signal.aborted) return
     if (result.fieldId !== fieldId) throw new Error('建议与当前填写空不符，已忽略')
-    feedback.value[fieldId] = result
+    const sources = Object.keys(contextValues ?? {}).map(id => guideIndex.value.get(id)?.section ?? id)
+    feedback.value[fieldId] = { ...result, sources }
     if (current.value?.fieldId === fieldId) await nextTick(() => inspect(fieldId))
   } catch (error) {
     if (!signal.aborted) notice.value = message(error)
@@ -384,7 +395,9 @@ onScopeDispose(() => {
             :validation="checks[field.fieldId]" :busy="!!assisting"
             @focus="active = field.fieldId" @inspect="inspect(field.fieldId)"
             @edit="edit(field.fieldId, $event)" @validate="validate(field.fieldId)"
-            v-model:keywords="keywords[field.fieldId]" @assist="assist(field.fieldId, $event)" />
+            :related="relatedFields(field, guideIndex, values, objectConflict)"
+            v-model:omitted="omitted[field.fieldId]" v-model:keywords="keywords[field.fieldId]"
+            @assist="(action, contextValues) => assist(field.fieldId, action, contextValues)" />
           <footer v-if="!filter.trim()">
             <button v-if="groups.indexOf(group) > 0" type="button" class="text-action"
               @click="move(-1)">上一节</button>

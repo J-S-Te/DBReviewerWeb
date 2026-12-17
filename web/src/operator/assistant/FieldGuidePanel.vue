@@ -2,7 +2,7 @@
 import { BookOpenText, Check, Copy, Sparkles } from '@lucide/vue'
 import type { Guide, Suggestion } from './fields'
 
-defineProps<{ guide: Guide; result?: Suggestion; busy: boolean }>()
+defineProps<{ guide: Guide; result?: Suggestion & { sources: string[] }; busy: boolean }>()
 defineEmits<{ apply: [value: string] }>()
 </script>
 
@@ -16,9 +16,12 @@ defineEmits<{ apply: [value: string] }>()
     <div aria-live="polite">
       <p v-if="busy" class="result">正在分析当前填写内容…</p>
       <section v-else-if="result" class="result">
-        <h3><Sparkles :size="15" />单空 AI 建议
+        <h3><Sparkles :size="15" />本空填写建议
           <span class="badge" :class="{ warn: !result.pass }">{{ result.pass ? '通过' : '待完善' }}</span>
         </h3>
+        <p class="note">
+          {{ result.sources.length ? '本次关联了' + result.sources.join('、') : '本次未关联其他填写项' }}
+        </p>
         <template v-if="result.missingElements.length">
           <strong>缺失要素</strong>
           <ul><li v-for="(text, i) in result.missingElements" :key="i">{{ text }}</li></ul>

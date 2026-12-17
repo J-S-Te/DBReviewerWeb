@@ -9275,6 +9275,8 @@ paths:
                     standardBasis: {type: array, items: {type: object}}
                     goodExample: {type: string}
                     pitfalls: {type: array, items: {type: string}}
+                    contextFields: {type: array, maxItems: 8, items: {type: string}}
+                    fact: {type: string, description: 同一事实的分组标识，object 表示定级对象名称}
         default:
           description: 会话、权限、代理或下游错误，助手未启用时返回 503
   "/operator/filing-assistant/validate":
@@ -9330,6 +9332,11 @@ paths:
                 action: {type: string, enum: [generate, check]}
                 currentText: {type: string}
                 userKeywords: {type: string}
+                contextValues:
+                  description: 仅本次勾选的关联字段，来源须在目标指引 contextFields 中，合计最多 2400 字符
+                  type: object
+                  maxProperties: 8
+                  additionalProperties: {type: string, maxLength: 800}
       responses:
         '200':
           description: 本次单空分析及填报建议
