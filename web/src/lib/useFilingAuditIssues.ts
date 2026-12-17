@@ -1,5 +1,6 @@
 import { computed, onScopeDispose, ref, watch } from 'vue'
 import { ApiError, api, errorText, isAbort, params } from './api.ts'
+import { filingBenchmarkSample } from './domain.ts'
 import type { FilingAuditIssue, FilingAuditIssuePage, FilingIssueDecision } from './domain.ts'
 
 interface IssueBatch {
@@ -158,10 +159,11 @@ export function useFilingAuditIssues(path: () => string, jobId: () => string | u
   /**
    * 用途 按当前材料和问题版本保存复核结论，保留服务端的版本冲突提示。
    * 参数 issue 为当前列表中的问题，decision 为复核结论，remark 为说明。
+   * 参数 markAsBenchmarkSample 表示审核员选择将本次改判纳入评测样本。
    * 返回值 保存并应用最新问题后完成，批次切换或保存失败时抛出错误。
    */
   async function review(
-    issue: FilingAuditIssue, decision: FilingIssueDecision, remark: string,
+    issue: FilingAuditIssue, decision: FilingIssueDecision, remark: string, markAsBenchmarkSample = false,
   ): Promise<void> {
     const batch = active
     if (!batch || !isCurrent(batch) || loading.value || batch.materialRevision === undefined ||
@@ -176,6 +178,7 @@ export function useFilingAuditIssues(path: () => string, jobId: () => string | u
     const request = putFilingIssueReview(batch.endpoint, issue.issueId, {
       decision, remark: note, materialRevision: batch.materialRevision,
       expectedVersion: issue.review?.version ?? 0,
+      ...filingBenchmarkSample(markAsBenchmarkSample, decision, 'machine_issue'),
     }, batch.controller.signal)
     batch.saves.set(issue.issueId, request)
 

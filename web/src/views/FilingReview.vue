@@ -113,7 +113,7 @@ onBeforeUnmount(() => request?.abort())
       :focus-evidence="precheckFocusEvidence(precheck.job, route.query.focus)?.evidence"
       :focus-review-range="precheckFocusEvidence(precheck.job, route.query.focus)?.reviewRange"
       :job-id="precheck.job?.status === 'succeeded' ? precheck.job?.id : undefined"
-      :can-review-issues="precheck.job?.status === 'succeeded'"
+      :can-review-issues="precheck.job?.status === 'succeeded' && hasPermission('admin.grade.filing.audit')"
       :current-job="precheck.job?.status === 'succeeded' && !precheck.job.stale"
       :can-prepare-correction="canPrepareCorrection"
       @refresh="precheck.refresh(); load()" @prepare-correction="prepareCorrection" />

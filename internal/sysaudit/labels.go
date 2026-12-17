@@ -46,15 +46,21 @@ var operationResources = []operationResource{
 	{"/api/v1/audit", "审计日志"},
 	{"/api/v1/archives", "档案"},
 	{"/api/v1/admin/users", "用户管理"},
+	{"/api/v1/admin/benchmark-samples", "纠偏样本"},
 	{"/api/v1/institution", "机构业务"},
 	{"/api/v1/operator", "运营者业务"},
 }
 
-// OperationLabel 将已验证的写或敏感读取路由模式转换成审计列表的操作名称。
+// OperationLabel 用途 将已验证的路由模式转换成审计列表的操作名称。
+// 参数 method 为请求方法，pattern 为已匹配路由。
+// 返回值 操作名称。
 func OperationLabel(method, pattern string) string {
 	path := strings.TrimSpace(pattern)
 	if rest, ok := strings.CutPrefix(path, method+" "); ok {
 		path = rest
+	}
+	if method == "POST" && strings.HasSuffix(path, "/reviews/batch-confirm") {
+		return "批量确认常规线下查验"
 	}
 	for _, item := range operationResources {
 		if path == item.prefix || strings.HasPrefix(path, item.prefix+"/") {

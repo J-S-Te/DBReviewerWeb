@@ -9,8 +9,13 @@ import (
 	"grade-business/internal/httpx"
 )
 
-// resourcePathID 取出 /api/v1/{reports|filings}/{uuid} 的资源标识。
+// resourcePathID 用途 从受控路径取出报告或材料资源标识。
+// 参数 path 为请求路径，resource 为资源类型。
+// 返回值 规范 UUID 及是否匹配。
 func resourcePathID(path, resource string) (string, bool) {
+	if strings.HasPrefix(path, "/api/filings/") && strings.HasSuffix(path, "/reviews/batch-confirm") {
+		path = "/api/v1/" + strings.TrimPrefix(path, "/api/")
+	}
 	parts := strings.Split(strings.Trim(path, "/"), "/")
 	if len(parts) < 4 || parts[0] != "api" || parts[1] != "v1" || parts[2] != resource {
 		return "", false

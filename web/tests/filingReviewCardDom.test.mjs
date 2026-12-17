@@ -36,6 +36,36 @@ function hostNode(tag, text = '') {
      */
     addEventListener(name, callback) { this.listeners[name] = callback },
     removeEventListener() {},
+    /**
+     * 用途 让表单指令在焦点切换后更新已清空的搜索条件。
+     * 参数 无。
+     * 返回值 模拟文档。
+     */
+    getRootNode() { return document },
+    /**
+     * 用途 记录工作台以模态方式打开对话框。
+     * 参数 无。
+     * 返回值 无。
+     */
+    showModal() { this.open = true },
+    /**
+     * 用途 读取组件写入的结论标识。
+     * 参数 name 为属性名称。
+     * 返回值 挂载结果对应的属性值。
+     */
+    getAttribute(name) { return this.props[name] },
+    /**
+     * 用途 记录重点定位后获得键盘焦点的卡片。
+     * 参数 无。
+     * 返回值 无。
+     */
+    focus() { this.focused = true },
+    /**
+     * 用途 记录请求滚动到视口的结论。
+     * 参数 无。
+     * 返回值 无。
+     */
+    scrollIntoView() { this.scrolled = true },
   }
 }
 
@@ -50,11 +80,11 @@ function hostFind(node, matches) {
 
 /**
  * 用途 加载项目 Vue 组件及模板，直接使用发布时的 SFC 编译。
- * 参数 internals 指定是否在测试中恢复已收起的导出入口。
- * 返回值 可挂载的审阅工作台组件。
+ * 参数 internals 指定是否恢复内部导出，source 为待挂载的工作台或管理页源文件。
+ * 返回值 可挂载的 Vue 组件。
  */
-async function workbench(internals) {
-  const entry = fileURLToPath(new URL('../src/components/FilingMaterialReview.vue', import.meta.url))
+async function workbench(internals, source = '../src/components/FilingMaterialReview.vue') {
+  const entry = fileURLToPath(new URL(source, import.meta.url))
   const web = fileURLToPath(new URL('../', import.meta.url))
   const buildResult = await build({
     root: web, configFile: false, plugins: [vue()], logLevel: 'silent',
@@ -72,6 +102,31 @@ async function workbench(internals) {
   const [bundle] = Array.isArray(buildResult) ? buildResult : [buildResult]
   const { code } = bundle.output.find(chunk => chunk.type === 'chunk' && chunk.isEntry)
   return (await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'))).default
+}
+
+/**
+ * 用途 复用工作台与纠偏样本列表的组件测试渲染器。
+ * 参数 无。
+ * 返回值 挂载至测试节点的 Vue 渲染器。
+ */
+function reviewRenderer() {
+  return createRenderer({
+    createElement: tag => hostNode(tag), createText: text => hostNode('#text', text),
+    createComment: () => hostNode('#comment'),
+    setText(node, text) { node.text = text },
+    setElementText(node, text) { node.children = []; node.text = text },
+    patchProp(node, key, _old, value) {
+      node.props[key] = value
+      if (key === 'value') node._value = node.value = value
+    },
+    parentNode: node => node.parent,
+    nextSibling: node => node.parent?.children[node.parent.children.indexOf(node) + 1],
+    insert(node, parent, before) {
+      node.parent = parent
+      parent.children.splice(before ? parent.children.indexOf(before) : parent.children.length, 0, node)
+    },
+    remove(node) { node.parent?.children.splice(node.parent.children.indexOf(node), 1) },
+  })
 }
 
 test('默认只允许下载结论清单，并导出当前范围的审核结果', context => verifyWorkbench(context, false))
@@ -98,10 +153,29 @@ async function verifyWorkbench(context, internals) {
   const reportText = Promise.withResolvers()
   const writes = []
   const opinions = new Map()
+  const batchWrites = []
+  const issueWrites = []
+  let batchConflict = false
+  let pageRevision = 1
   context.mock.method(globalThis, 'fetch', async (url, options) => {
     const path = new URL(url, 'http://fixture.test').pathname
     if (path.endsWith('/prechecks/review')) return Response.json({ items: catalog, materialRevision: 1 })
+    if (path.endsWith('/issues') && options.method === 'POST') {
+      const body = JSON.parse(options.body)
+      issueWrites.push(body)
+      const item = { issueId: 'manual', ruleId: body.ruleId, status: 'confirmed', kind: 'defect',
+        source: 'human', message: body.message, review: { decision: 'confirmed', version: 1 } }
+      issues.push(item)
+      return Response.json(item, { status: 201 })
+    }
+    if (path.endsWith('/issues/unit/review') && options.method === 'PUT') {
+      const body = JSON.parse(options.body)
+      issueWrites.push(body)
+      issues[0].review = { ...body, version: body.expectedVersion + 1 }
+      return Response.json(issues[0])
+    }
     if (path.endsWith('/issues')) return Response.json({ items: issues, available: true, materialRevision: 1 })
+    if (path.endsWith('/material-comparison')) return Response.json({ open: [], fixed: [], introduced: [] })
     if (path.endsWith('/text')) {
       if (path.includes('/attachments/report/') && !new URL(url, 'http://fixture.test').searchParams.has('layout')) return reportText.promise
       if (path.includes('/attachments/cover/')) return Response.json({ items: [{
@@ -113,7 +187,19 @@ async function verifyWorkbench(context, internals) {
     if (path.endsWith('/conclusions')) {
       return Response.json({ items: (coverage.conclusions ?? []).map(item => ({
         ...item, ...opinions.get(item.id),
-      })), available: Boolean(coverage.conclusions), materialRevision: 1 })
+      })), available: Boolean(coverage.conclusions), materialRevision: pageRevision })
+    }
+    if (path.endsWith('/reviews/batch-confirm')) {
+      const body = JSON.parse(options.body)
+      batchWrites.push({ path, method: options.method, ...body })
+      if (batchConflict) return Response.json({ message: '批次已更新' }, { status: 409 })
+      const items = body.conclusionIds.map(id => {
+        const record = { effectiveConclusion: 'checked', review: { conclusionId: id, decision: 'checked',
+          remark: body.comment, version: 1, reviewer: '合成审核员', reviewedAt: '2026-01-01T12:00:00Z' } }
+        opinions.set(id, record)
+        return { id, ...record }
+      })
+      return Response.json({ items })
     }
     if (path.endsWith('/review') && path.includes('/conclusions/')) {
       const id = decodeURIComponent(path.split('/').at(-2))
@@ -133,6 +219,7 @@ async function verifyWorkbench(context, internals) {
   })
   const downloads = []
   const globals = {
+    Document: class {}, ShadowRoot: class {},
     window: { confirm: () => true, setTimeout() {}, addEventListener() {}, removeEventListener() {} },
     document: { createElement: () => ({ click() { downloads.push(this.download) } }) },
     ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
@@ -142,23 +229,7 @@ async function verifyWorkbench(context, internals) {
   let csv
   context.mock.method(URL, 'createObjectURL', blob => { csv = blob.text(); return 'blob:audit-csv' })
 
-  const renderer = createRenderer({
-    createElement: tag => hostNode(tag), createText: text => hostNode('#text', text),
-    createComment: () => hostNode('#comment'),
-    setText(node, text) { node.text = text },
-    setElementText(node, text) { node.children = []; node.text = text },
-    patchProp(node, key, _old, value) {
-      node.props[key] = value
-      if (key === 'value') node._value = node.value = value
-    },
-    parentNode: node => node.parent,
-    nextSibling: node => node.parent?.children[node.parent.children.indexOf(node) + 1],
-    insert(node, parent, before) {
-      node.parent = parent
-      parent.children.splice(before ? parent.children.indexOf(before) : parent.children.length, 0, node)
-    },
-    remove(node) { node.parent?.children.splice(node.parent.children.indexOf(node), 1) },
-  })
+  const renderer = reviewRenderer()
   const topologyComparisons = [
     { subject: '访问网关', field: 'topology_asset_identity', status: 'matched', message: '名称一致', evidence: [
       { attachmentId: form.id, fileName: form.fileName, kind: 'image',
@@ -263,9 +334,9 @@ async function verifyWorkbench(context, internals) {
       evidence: [], reason: '对象归属待确认' },
     { ...published, id: 'normal', title: '常规待核测试项', checkKey: 'topology_ocr_labels', reason: '需核对长证据',
       evidence: [...proof, { ...proof[0], quote: '同址对照摘录' }], citationPreview: { evidence: [{ ...proof[0], quote: '', previewText: proof[0].quote }, proof[1], proof[4], proof[2]] } },
-    { ...published, id: 'seal', title: '报告用章', ruleIds: ['seals'], checkKey: 'report_seal',
+    { ...published, id: 'seal', reviewCategory: 'routine_manual', title: '报告用章', ruleIds: ['seals'], checkKey: 'report_seal',
       reason: '报告盖章页需人工查验', evidence: [] },
-    { ...published, id: 'total', title: '历史累计待核', ruleIds: ['object_number'], checkKey: 'total_count',
+    { ...published, id: 'total', reviewCategory: 'routine_manual', title: '历史累计待核', ruleIds: ['object_number'], checkKey: 'total_count',
       reason: '累计总数待人工核实', evidence: [] },
     { ...published, id: 'defect', title: '合成明确缺陷', conclusion: 'defect', checkKey: 'topology_ocr_labels',
       reason: '原件设备明确不一致', evidence: [] },
@@ -285,6 +356,7 @@ async function verifyWorkbench(context, internals) {
   opinions.set('object', { effectiveConclusion: 'defect', review: { conclusionId: 'object',
     reviewer: '合成审核员', reviewedAt: '2026-01-01T12:00:00Z', decision: 'confirmed', version: 1, remark: '' } })
   props.jobId = 'job-compact'
+  props.currentJob = true
   await setImmediate()
   const card = id => hostFind(root, node => node.props['data-audit-conclusion'] === id)[0]
   const button = (scope, label) => hostFind(scope, node => node.tag === 'button' &&
@@ -477,8 +549,16 @@ async function verifyWorkbench(context, internals) {
   await button(card('normal'), '标记已核对').props.onClick()
   assert.match(card('normal').textContent, /写入失败/u)
   assert.equal(remark.props.value, '模拟保存失败')
-  const [bulk] = hostFind(root, node => node.tag === 'button' && node.textContent.includes('批量标记已核对'))
-  assert.match(bulk.textContent, /（3）/u, '批量动作排除草稿和折叠常规项')
+  /**
+   * 用途 获取当前可见的常规线下查验批量入口。
+   * 参数 无。
+   * 返回值 入口节点，条件不满足时为空。
+   */
+  const batchButton = () => hostFind(root, node => node.tag === 'button' &&
+    node.textContent.includes('批量确认已核'))[0]
+  assert.equal(hostFind(root, node => node.textContent.includes('批量标记已核对')).length, 0,
+    '普通待核不能通过旧按钮批量核对')
+  assert.equal(batchButton().props.disabled, true, '存在未保存草稿时不能批量提交')
   await remark.props.onInput({ target: { value: '原件已核对' } })
   await button(card('normal'), '标记已核对').props.onClick()
   assert.deepEqual(writes.at(-1), { id: 'normal', materialRevision: 1, expectedVersion: 0,
@@ -527,6 +607,160 @@ async function verifyWorkbench(context, internals) {
   await button(defect, '标记已核对').props.onClick()
   assert.equal(writes.at(-1).decision, 'checked')
 
+  await context.test('简报保留全局口径，点击焦点可穿透附件、搜索与风险筛选', async () => {
+    props.coverage.executiveSummary = { riskLevel: 'high_risk', headline: '请先核对设备和盖章页',
+      routineManualCount: 2, topFocus: [
+        { title: '核对设备', description: '查看材料原文', conclusionId: 'normal', evidenceRef: proof[0] },
+        { title: '核对盖章', description: '查看折叠卡片', conclusionId: 'seal' },
+        { title: '核对对象', description: '查看对象', conclusionId: 'object' },
+        { title: '多余焦点', description: '', conclusionId: 'chart-a' },
+      ] }
+    await supplementScope.props.onClick()
+    search.value = '不匹配搜索'
+    search.listeners.input({ target: search })
+    await defectFilter.props.onClick()
+    await setImmediate()
+    const [summary] = hostFind(root, node => node.props['aria-label'] === '全局预审简报')
+    assert.match(summary.textContent, /高风险.*请先核对设备和盖章页/u)
+    assert.equal(hostFind(summary, node => node.tag === 'button').length, 3)
+    await button(summary, '核对设备').props.onClick()
+    await setImmediate()
+    assert.equal(all.props['aria-selected'], true)
+    const [activeFile] = hostFind(root, node => node.props['aria-label'] === '附件')
+    assert.equal(activeFile.props.value, 'cover')
+    assert.ok(card('normal').focused && card('normal').scrolled)
+    await button(summary, '核对盖章').props.onClick()
+    await setImmediate()
+    assert.ok(card('seal').focused && card('seal').scrolled)
+  })
+
+  await context.test('仅当前批次有权审核的未处理常规线下项可批量确认', async () => {
+    const seal = props.coverage.conclusions.find(item => item.id === 'seal')
+    delete seal.reviewCategory
+    seal.reviewKind = 'external'
+    props.canReviewIssues = false
+    await setImmediate()
+    assert.ok(card('seal'), '旧标签和标题不可替代服务端常规分类')
+    assert.equal(batchButton(), undefined)
+    props.canReviewIssues = true
+    props.currentJob = false
+    await setImmediate()
+    assert.equal(batchButton(), undefined)
+    props.currentJob = true
+    pageRevision = 2
+    await reload.props.onClick()
+    await setImmediate()
+    assert.ok(!batchButton() || batchButton().props.disabled)
+    pageRevision = 1
+    await reload.props.onClick()
+    await setImmediate()
+    assert.match(batchButton().textContent, /1/u)
+    seal.reviewCategory = 'routine_manual'
+    search.value = '盖章页'
+    search.listeners.input({ target: search })
+    await setImmediate()
+    assert.equal(card('total'), undefined)
+    await batchButton().props.onClick({ stopPropagation() {} })
+    await setImmediate()
+    const [dialog] = hostFind(root, node => node.tag === 'dialog' && node.open)
+    assert.match(dialog.textContent, /2 项/u, '弹窗确认全局范围，排除非例行待核')
+    const [comment] = hostFind(dialog, node => node.tag === 'textarea')
+    comment.value = '核对原件无误'
+    comment.listeners.input({ target: comment })
+    await setImmediate()
+    const [submit] = hostFind(dialog, node => node.tag === 'button' && node.props.type === 'submit')
+    const [form] = hostFind(dialog, node => node.tag === 'form')
+    assert.ok(!submit.props.disabled)
+    delete seal.reviewCategory
+    await setImmediate()
+    assert.equal(submit.props.disabled, true, '确认范围变化时不能继续提交')
+    await form.props.onSubmit({ preventDefault() {} })
+    assert.equal(batchWrites.length, 0)
+    seal.reviewCategory = 'routine_manual'
+    await setImmediate()
+    batchConflict = true
+    const previousWrites = writes.length
+    await form.props.onSubmit({ preventDefault() {} })
+    await setImmediate()
+    assert.match(dialog.textContent, /批次已更新/u)
+    assert.ok(card('seal').textContent.includes('未复核'))
+    batchConflict = false
+    await Promise.all([form.props.onSubmit({ preventDefault() {} }), form.props.onSubmit({ preventDefault() {} })])
+    await setImmediate()
+    assert.equal(batchWrites.length, 2)
+    assert.deepEqual(batchWrites[1], { method: 'POST', path: '/api/v1/filings/synthetic/reviews/batch-confirm',
+      materialRevision: 1, jobId: 'job-compact', conclusionIds: ['seal', 'total'], comment: '核对原件无误' })
+    assert.equal(writes.length, previousWrites, '批量确认不能逐条绕过批量校验')
+    assert.match(root.textContent, /预审列出常规线下查验 2 项.*尚未处理 0 项/u)
+    assert.equal(batchButton(), undefined)
+    search.value = ''
+    search.listeners.input({ target: search })
+    await setImmediate()
+    assert.match(card('total').textContent, /已核对.*核对原件无误/u)
+  })
+
+  await context.test('人工改判只有明确勾选时提交相应评测样本类型', async () => {
+    for (const [id, label, category] of [
+      ['defect', '不采纳', 'ai_false_positive'], ['chart-a', '确认缺陷', 'ai_false_negative'],
+    ]) {
+      const [sample] = hostFind(card(id), node => node.props.type === 'checkbox')
+      sample.props.onChange({ target: { checked: true } })
+      await setImmediate()
+      const incompatible = id === 'defect' ? '确认缺陷' : '标记已核对'
+      assert.equal(button(card(id), incompatible).props.disabled, true)
+      await button(card(id), label).props.onClick()
+      await setImmediate()
+      assert.equal(writes.at(-1).id, id)
+      assert.equal(writes.at(-1).markAsBenchmarkSample, true)
+      assert.equal(writes.at(-1).correctionCategory, category)
+    }
+  })
+
+  await context.test('工作台补录漏报和逐条误报使用各自接口并立即同步保存结果', async () => {
+    await button(root, '补录缺陷').props.onClick()
+    await setImmediate()
+    const [dialog] = hostFind(root, node => node.tag === 'dialog' && node.open)
+    const [form] = hostFind(dialog, node => node.tag === 'form')
+    const selects = hostFind(form, node => node.tag === 'select')
+    for (const [index, value] of ['responsible_person', 'cover'].entries()) {
+      for (const option of selects[index].options) option.selected = option.value === value
+      selects[index].listeners.change()
+    }
+    const [location] = hostFind(form, node => node.tag === 'input' && node.props.maxlength === '300')
+    const [message] = hostFind(form, node => node.tag === 'textarea')
+    location.value = '第 2 段'
+    location.listeners.input({ target: location })
+    message.value = '合成漏报'
+    message.listeners.input({ target: message })
+    const [sample] = hostFind(form, node => node.props.type === 'checkbox')
+    sample.checked = true
+    sample.listeners.change()
+    await setImmediate()
+    await form.props.onSubmit({ preventDefault() {} })
+    await setImmediate()
+    assert.deepEqual(issueWrites[0], { ruleId: 'responsible_person', attachmentId: 'cover', materialRevision: 1,
+      location: '第 2 段', message: '合成漏报', field: '', subject: '',
+      markAsBenchmarkSample: true, correctionCategory: 'ai_false_negative' })
+    assert.match(dialog.textContent, /人工补录记录.*合成漏报/u)
+    const [machine] = hostFind(dialog, node => node.tag === 'details' && node.textContent.includes('逐条问题复核'))
+    assert.equal(machine.props.open, false)
+    const [mark] = hostFind(machine, node => node.props.type === 'checkbox')
+    mark.checked = true
+    mark.listeners.change()
+    await setImmediate()
+    await button(machine, '不采纳本条').props.onClick()
+    await setImmediate()
+    assert.deepEqual(issueWrites[1], { materialRevision: 1, expectedVersion: 0, decision: 'dismissed',
+      remark: '', markAsBenchmarkSample: true, correctionCategory: 'ai_false_positive' })
+    assert.match(machine.textContent, /未采纳/u)
+    await button(machine, '确认缺陷').props.onClick()
+    await setImmediate()
+    assert.deepEqual(issueWrites[2], { materialRevision: 1, expectedVersion: 1, decision: 'confirmed', remark: '' })
+    await button(dialog, '×').props.onClick()
+    await setImmediate()
+    assert.equal(hostFind(root, node => node.tag === 'dialog').length, 0)
+  })
+
   await context.test('审阅标题可核对完整预审批次', () => {
     const [batch] = hostFind(root, node => node.tag === 'summary' && node.props.title === 'job-compact')
     assert.ok(batch)
@@ -535,3 +769,46 @@ async function verifyWorkbench(context, internals) {
   })
 
 }
+
+test('管理员只能导出已就绪样本，翻页不携带前页记录，授权错误不会生成文件', async context => {
+  const Samples = await workbench(false, '../src/views/BenchmarkSamples.vue')
+  const downloads = []
+  const queries = []
+  const item = { ruleId: 'unit_information', ruleTitle: '单位信息', status: 'ready',
+    correctionCategory: 'ai_false_positive', createdAt: '2026-01-01T10:00:00Z' }
+  context.mock.method(globalThis, 'fetch', async url => {
+    const { pathname, searchParams } = new URL(url, 'http://fixture.test')
+    if (pathname.endsWith('/export')) {
+      const ids = searchParams.get('ids')
+      queries.push(ids)
+      if (ids === 'other') return Response.json({ message: '没有权限' }, { status: 403 })
+      return new Response(new Blob(['测试压缩包']), { headers: { 'Content-Type': 'application/zip' } })
+    }
+    assert.equal(pathname, '/api/v1/admin/benchmark-samples')
+    return searchParams.get('before') === 'second'
+      ? Response.json({ items: [{ ...item, id: 'other' }], hasMore: false })
+      : Response.json({ items: [{ ...item, id: 'first' }, { ...item, id: 'second', status: 'failed' }], hasMore: true })
+  })
+  const prior = { window: globalThis.window, document: globalThis.document }
+  globalThis.window = { clearTimeout, setTimeout: callback => callback() }
+  globalThis.document = { createElement: () => ({ click() { downloads.push(this.download) } }) }
+  const root = hostNode('main')
+  const app = reviewRenderer().createApp(Samples)
+  context.after(() => {
+    app.unmount()
+    Object.assign(globalThis, prior)
+  })
+  app.mount(root)
+  await setImmediate()
+  const find = text => hostFind(root, node => node.tag === 'button' && node.textContent.includes(text))
+  assert.equal(find('导出 ZIP').length, 1)
+  assert.match(root.textContent, /脱敏未完成/)
+  await find('导出本页')[0].props.onClick()
+  await find('下一页')[0].props.onClick()
+  await setImmediate()
+  await find('导出 ZIP')[0].props.onClick()
+  await setImmediate()
+  assert.deepEqual(queries, ['first', 'other'])
+  assert.deepEqual(downloads, ['benchmark-samples.zip'])
+  assert.equal(hostFind(root, node => node.props.role === 'alert').length, 1)
+})
