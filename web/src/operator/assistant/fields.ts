@@ -16,6 +16,8 @@ export interface Guide {
   standardBasis: { code: string; clause: string; summary: string }[]
   goodExample: string
   pitfalls: string[]
+  contextFields?: string[]
+  fact?: string
 }
 export interface Validation {
   fieldId: string
@@ -121,4 +123,60 @@ export async function assistantRequest<A extends keyof Results>(
   const blob = await res.blob()
   if (!blob.size) throw new Error('材料包为空，请重试')
   return blob as Results[A]
+}
+
+export interface RelatedPreview {
+  items: { id: string; section: string; value: string }[]
+  note: string
+}
+
+/**
+ * 用途 确认两份材料中已填写的定级对象名称是否一致。
+ * 参数 guides 是本次指引索引，values 是当前账号和单位的草稿。
+ * 返回值 发现多个不同名称时为真。
+ */
+export function conflictingObjects(guides: Map<string, Guide>, values: Values) {
+  const names = new Set<string>()
+  for (const field of guides.values()) {
+    const name = field.fact === 'object' && values[field.fieldId]?.trim()
+    if (name) names.add(name)
+  }
+  return names.size > 1
+}
+
+// 提前排除明显的敏感片段，助手服务仍独立校验所有来源和值。
+const sensitive = /@|:\/\/|(?:[a-z0-9-]+\.)+[a-z]{2,}\b|(?:\d{1,3}\.){3}\d{1,3}|(?:[0-9a-f]{0,4}:){2,}[0-9a-f:]+|(?:\d[ -]?){7}|[0-9a-z]{18}/i
+
+/**
+ * 用途 按服务端指引筛选可预览的事实，跳过异常项，不截断用户填写的事实。
+ * 参数 target 为目标空，guides 为指引索引，values 为当前草稿，conflict 表示对象名称冲突。
+ * 返回值 当前可关联的文字和跳过原因，未提供关联指引时按单空运行。
+ */
+export function relatedFields(
+  target: Guide, guides: Map<string, Guide>, values: Values, conflict: boolean,
+): RelatedPreview {
+  const items: RelatedPreview['items'] = []
+  if (conflict && target.contextFields?.length) {
+    return { items, note: '定级对象名称不一致，已暂停关联。请核对表二、报告标题及结论。' }
+  }
+  let total = 0
+  let note = ''
+  for (const id of target.contextFields ?? []) {
+    const source = guides.get(id)
+    const raw = values[id]?.trim()
+    if (!source || !raw || id === target.fieldId) continue
+    const rule = source.validatorRule
+    const options = rule.options ? optionValues(rule, raw) : []
+    const value = rule.options ? options.join('；') : raw
+    const size = Array.from(value).length
+    if (sensitive.test(value) || size < (rule.min_length ?? 1) || size > 800 ||
+        total + size > 2400 || items.length >= 8 ||
+        options.some(label => !rule.options?.includes(label))) {
+      note = '已跳过格式、长度不符或可能包含敏感信息的关联项。'
+      continue
+    }
+    items.push({ id, section: source.section, value })
+    total += size
+  }
+  return { items, note }
 }

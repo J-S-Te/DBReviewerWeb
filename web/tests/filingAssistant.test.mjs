@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  assistantRequest, decodeDraft, draftKey, optionValues, toggleOption,
+  assistantRequest, decodeDraft, draftKey, optionValues, relatedFields, conflictingObjects, toggleOption,
 } from '../src/operator/assistant/fields.ts'
 
 test('草稿以账号和单位隔离，只恢复当前版本的字符串字段', () => {
@@ -53,4 +53,34 @@ test('仅经同源代理发起明确授权的单空请求，透传错误信息�
   for (const { init } of calls.slice(2)) {
     assert.equal(init.headers.has('X-Authorize-External-Processing'), false)
   }
+})
+
+test('只预览本空允许的已填事实，隐去联系方式、跨对象及超限内容', () => {
+  const guides = new Map([
+    ['unit', { fieldId: 'unit', section: '备案单位', validatorRule: { type: 'text' } }],
+    ['object', { fieldId: 'object', fact: 'object', section: '定级对象', validatorRule: { type: 'text' } }],
+    ['title', { fieldId: 'title', fact: 'object', section: '标题', validatorRule: { type: 'text' } }],
+    ['users', { fieldId: 'users', section: '用户', validatorRule: {
+      type: 'select', options: ['内部人员', '公众'], codes: ['1', '2'],
+    } }],
+  ])
+  const target = { fieldId: 'desc', contextFields: ['object', 'users', 'title', 'desc', 'old'] }
+  const draft = { unit: '示例单位', desc: '介绍', object: ' 甲系统 ', users: '2', title: '', old: '旧数据' }
+  const preview = () => relatedFields(target, guides, draft, conflictingObjects(guides, draft))
+  assert.deepEqual(preview().items, [
+    { id: 'object', section: '定级对象', value: '甲系统' },
+    { id: 'users', section: '用户', value: '公众' },
+  ])
+  draft.title = '乙系统'
+  assert.equal(preview().items.length, 0)
+  assert.match(preview().note, /不一致/)
+  draft.title = ''
+  for (const text of ['测试@example.invalid', '地址 10.0.0.3', '电话 13000000000', '甲'.repeat(801)]) {
+    draft.object = text
+    assert.equal(preview().items.length, 1)
+    assert.ok(preview().note)
+  }
+  draft.users = '未知项'
+  assert.equal(preview().items.length, 0)
+  assert.equal(relatedFields({}, guides, draft, false).items.length, 0)
 })
