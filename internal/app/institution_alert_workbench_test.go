@@ -26,11 +26,11 @@ func TestInstitutionWorkbenchIncludesAssignedAlert(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	assigned, err := readScopedWorkbench(ctx, db, ReviewWindows{}, queueScope{"institution", "派发机构"})
+	assigned, err := readScopedWorkbench(ctx, db, ReviewWindows{}, queueScope{audience: "institution", recipient: "派发机构"})
 	if err != nil || len(assigned.Tasks) != 1 || assigned.Tasks[0].ID != id || assigned.Counts.Pending != 1 {
 		t.Fatalf("已分派机构工作台缺少预警 %s，待办：%+v，错误：%v", id, assigned.Tasks, err)
 	}
-	other, err := readScopedWorkbench(ctx, db, ReviewWindows{}, queueScope{"institution", "当前备案机构"})
+	other, err := readScopedWorkbench(ctx, db, ReviewWindows{}, queueScope{audience: "institution", recipient: "当前备案机构"})
 	if err != nil || len(other.Tasks) != 0 {
 		t.Fatalf("未分派机构可见其他机构预警，待办：%+v，错误：%v", other.Tasks, err)
 	}

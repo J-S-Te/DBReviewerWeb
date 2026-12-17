@@ -6,12 +6,15 @@ import SignInClock from '../components/SignInClock.vue'
 import SignInScene from '../components/SignInScene.vue'
 import { api, errorText } from '../lib/api'
 import { canVisit, reviewLoginDestination, session, type Session } from '../lib/session'
+import { cityFromLoginRoute, loginCityCode, loginDestination, rememberLoginCity } from '../lib/loginEntry'
 import '../features/signin3d/styles.css'
 
 const route = useRoute()
 const router = useRouter()
 const changing = computed(() => route.path === '/account/password')
-const loginAreasPath = computed(() => changing.value ? '' : '/auth/login-areas')
+const loginCity = computed(() => cityFromLoginRoute(route.params.city))
+const loginCityLabel = computed(() => loginCity.value === 'ningbo' ? '宁波市监管入口' : loginCity.value === 'quzhou' ? '衢州市监管入口' : loginCity.value === 'taizhou' ? '台州市监管入口' : '平台管理员入口')
+const loginAreasPath = computed(() => changing.value ? '' : loginCity.value ? '/auth/login-areas?city=' + encodeURIComponent(loginCity.value) : '/auth/login-areas')
 const nonDistrictAccount = 'non-district'
 const loginArea = ref('')
 const loginAreas = ref<{ code: string; label: string }[]>([])
@@ -103,6 +106,9 @@ async function loadLoginAreas() {
   }
 }
 
+watch(() => changing.value ? null : loginCity.value, (city) => {
+  if (city !== null) rememberLoginCity(city ?? '')
+}, { immediate: true })
 watch(loginAreasPath, (path) => {
   loginArea.value = ''
   loginAreas.value = []
@@ -187,12 +193,14 @@ async function submit() {
       const query = new URLSearchParams({ changed: '1' })
       const review = reviewLoginDestination(signInRoute.query.redirect, signInRoute.hash)
       if (review) query.set('redirect', review)
-      window.location.replace('/login?' + query)
+      const destination = loginDestination()
+      window.location.replace(destination + (destination.includes('?') ? '&' : '?') + query)
       return
     }
     const actor = await api<Session>('/auth/login', { method: 'POST', body: {
       username: username.value, password: password.value,
       areaCode: loginArea.value === nonDistrictAccount ? undefined : loginArea.value,
+      cityCode: loginCity.value ? loginCityCode(loginCity.value) : undefined,
     } })
     saveUsername(remember.value ? username.value : '')
     await enterAfterLogin(actor, signInRoute)
@@ -213,7 +221,7 @@ async function submit() {
 async function logout() {
   try {
     await api('/auth/logout', { method: 'POST' })
-    window.location.replace('/login')
+    window.location.replace(loginDestination())
   } catch (error) {
     failure.value = errorText(error)
   }
@@ -260,7 +268,7 @@ async function logout() {
             密码已修改，请重新登录。
           </p>
           <p v-else-if="!changing" class="login-card__desc">
-            请使用监管平台分配的账号登录，认证通过后进入等级保护监管业务系统。
+            {{ loginCityLabel }} · 请使用平台分配的账号登录，认证通过后进入等级保护监管业务系统。
           </p>
         </div>
 
@@ -275,7 +283,7 @@ async function logout() {
               <select id="signin-area" ref="areaField" v-model="loginArea" :disabled="pending" required>
                 <option disabled value="">{{ areasLoading ? '正在加载辖区…' : '请选择登录辖区' }}</option>
                 <option v-for="area in loginAreas" :key="area.code" :value="area.code">{{ area.label }}</option>
-                <option :value="nonDistrictAccount">非辖区账号（系统管理员、机构、运营单位）</option>
+                <option :value="nonDistrictAccount">{{ loginCity ? '机构/运营单位账号' : '系统管理员' }}</option>
               </select>
             </span>
             <button v-if="areasFailed" type="button" class="link-btn" @click="loadLoginAreas">

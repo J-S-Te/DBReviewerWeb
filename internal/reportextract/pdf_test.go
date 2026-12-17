@@ -19,6 +19,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"grade-business/internal/access"
 	"grade-business/internal/cases"
 	"grade-business/migrations"
 )
@@ -293,7 +294,7 @@ func uploadPDF(t *testing.T, handler http.Handler, path, kind, name string) stri
 	return uploadExtractionSource(t, handler, path, kind, name, source)
 }
 
-// uploadExtractionSource 通过实际报告路由上传提取样本。
+// uploadExtractionSource 用途 通过实际报告路由上传提取样本。
 // 参数 t 为测试上下文，handler 为路由，path 为报告地址，kind、name、source 为样本类别、文件名和内容。
 // 返回值 绑定该附件的提取接口路径后缀。
 func uploadExtractionSource(t *testing.T, handler http.Handler, path, kind, name string, source []byte) string {
@@ -316,7 +317,7 @@ func uploadExtractionSource(t *testing.T, handler http.Handler, path, kind, name
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, path+"/attachments", &body)
 	req.Header.Set("Content-Type", multi.FormDataContentType())
 	resp := httptest.NewRecorder()
-	handler.ServeHTTP(resp, req)
+	handler.ServeHTTP(resp, req.WithContext(access.WithTaskDistrictScope(req.Context())))
 	if resp.Code != 201 {
 		t.Fatalf("upload status %d, body %s", resp.Code, resp.Body)
 	}
@@ -327,7 +328,7 @@ func uploadExtractionSource(t *testing.T, handler http.Handler, path, kind, name
 	return "/attachments/" + attachment.ID + "/extraction"
 }
 
-// pdfRequest 调用实际提取路由并断言业务响应状态。
+// pdfRequest 用途 调用实际提取路由并断言业务响应状态。
 // 参数 t 提供测试上下文，handler、method、path、body 构成请求，want 为预期 HTTP 状态。
 // 返回值 响应体。
 func pdfRequest(t *testing.T, handler http.Handler, method, path string, body io.Reader, want int) []byte {
@@ -337,7 +338,7 @@ func pdfRequest(t *testing.T, handler http.Handler, method, path string, body io
 		req.Header.Set("Content-Type", "application/json")
 	}
 	resp := httptest.NewRecorder()
-	handler.ServeHTTP(resp, req)
+	handler.ServeHTTP(resp, req.WithContext(access.WithTaskDistrictScope(req.Context())))
 	if resp.Code != want {
 		t.Fatalf("%s %s: status %d, want %d, body %s", method, path, resp.Code, want, resp.Body)
 	}

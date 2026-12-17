@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
+	"grade-business/internal/access"
 )
 
 type coverageCreate struct {
@@ -63,8 +64,9 @@ func validateCoverageCreate(input *coverageCreate) error {
 // 返回值 覆盖登记页，或查询错误。
 func (s archiveService) readCoverageTargets(ctx context.Context, input listOptions) (page[coverageTarget], error) {
 	rows, err := s.pool.Query(ctx, coverageRow+` WHERE
-	 ($1::timestamptz IS NULL OR (created_at,id)<($1,$2::uuid))
-	 ORDER BY created_at DESC,id DESC LIMIT $3`, input.after.stamp, input.after.id, input.limit+1)
+	 ($4::text[] IS NULL OR btrim(district)=ANY($4::text[]))
+	 AND ($1::timestamptz IS NULL OR (created_at,id)<($1,$2::uuid))
+	 ORDER BY created_at DESC,id DESC LIMIT $3`, input.after.stamp, input.after.id, input.limit+1, access.Districts(ctx))
 	if err != nil {
 		return page[coverageTarget]{}, err
 	}

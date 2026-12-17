@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"grade-business/internal/access"
 	"grade-business/internal/cases"
 )
 
@@ -45,7 +46,7 @@ func TestReportExpiryOptionsUseExactReport(t *testing.T) {
 	}
 }
 
-// TestReportExpiryListPreservesRecipients 核对报告筛选、日期登记和原有收件范围。
+// TestReportExpiryListPreservesRecipients 用途 核对报告筛选、日期登记和原有收件范围。
 // 参数 t 为使用独立数据库模式的测试上下文。
 // 返回值 无。
 func TestReportExpiryListPreservesRecipients(t *testing.T) {
@@ -75,12 +76,12 @@ func TestReportExpiryListPreservesRecipients(t *testing.T) {
 	wantEmptyExpiryPage(t, router, "/api/v1/operator/material-expiries"+query+"&organization=other")
 	wantEmptyExpiryPage(t, router, "/api/v1/institution/material-expiries"+query+"&institution=other")
 	assertNoticeCount(t, db, id, "material_due", 2)
-	if count, err := service.Sweep(t.Context()); err != nil || count != 0 {
+	if count, err := service.Sweep(access.WithTaskDistrictScope(t.Context())); err != nil || count != 0 {
 		t.Fatalf("已发送的测评材料临期消息被重复投递：%d %v", count, err)
 	}
 }
 
-// TestReportExpirySweepSendsExpiredAfterDue 验证同一周期内两次提醒可分别送达。
+// TestReportExpirySweepSendsExpiredAfterDue 用途 验证同一周期内两次提醒可分别送达。
 // 参数 t 为使用独立数据库模式的测试上下文。
 // 返回值 无。
 func TestReportExpirySweepSendsExpiredAfterDue(t *testing.T) {
@@ -97,11 +98,11 @@ func TestReportExpirySweepSendsExpiredAfterDue(t *testing.T) {
 		SET valid_until=valid_until-1 WHERE id=$1`, id); err != nil {
 		t.Fatal(err)
 	}
-	if count, err := service.Sweep(t.Context()); err != nil || count != 2 {
+	if count, err := service.Sweep(access.WithTaskDistrictScope(t.Context())); err != nil || count != 2 {
 		t.Fatalf("临期通知之后未发送两条实际到期通知：%d %v", count, err)
 	}
 	assertAssessmentNotices(t, db, id, "material_expired", "测评材料有效期已届满")
-	if count, err := service.Sweep(t.Context()); err != nil || count != 0 {
+	if count, err := service.Sweep(access.WithTaskDistrictScope(t.Context())); err != nil || count != 0 {
 		t.Fatalf("重复扫描产生已到期消息：%d %v", count, err)
 	}
 }

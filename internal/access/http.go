@@ -22,6 +22,7 @@ type loginInput struct {
 	Username string `json:"username"`
 	Password string `json:"password"`
 	AreaCode string `json:"areaCode"`
+	CityCode string `json:"cityCode"`
 }
 
 type passwordInput struct {
@@ -40,6 +41,10 @@ func (s *Service) Protect(mux *http.ServeMux) http.Handler {
 	mux.HandleFunc(logoutPattern, s.logout)
 	mux.HandleFunc(passwordPattern, s.changePassword)
 	mux.HandleFunc(institutionAccountPattern, s.createInstitutionAccount)
+	mux.HandleFunc("GET "+adminUsersPattern, s.adminUserList)
+	mux.HandleFunc("POST "+adminUsersPattern, s.adminUserCreate)
+	mux.HandleFunc("PATCH "+adminUsersPattern+"/{id}", s.adminUserUpdate)
+	mux.HandleFunc("GET "+adminUserOptionsPattern, s.adminUserOptions)
 	s.registerOperatorRegistration(mux)
 	return s.protect(mux, false)
 }
@@ -52,8 +57,12 @@ func (s *Service) ProtectReportReview(mux *http.ServeMux) http.Handler {
 	return s.protect(mux, true)
 }
 
+// protect 用途 统一处理内网会话、辖区检查与独立报告审核的权限校验。
+// 参数 mux 为对应服务的路由表，reviewOnly 表示所有受保护接口都需要报告审核权限。
+// 返回值 带请求上下文和身份检查的处理器。
 func (s *Service) protect(mux *http.ServeMux, reviewOnly bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r = r.WithContext(s.withRequestInfo(r.Context(), r))
 		_, pattern := mux.Handler(r)
 		switch pattern {
 		case loginPattern, loginAreasPattern, registrationSubmitPattern, registrationStatusPattern, registrationAreasPattern:
@@ -106,7 +115,14 @@ func (s *Service) authorize(w http.ResponseWriter, r *http.Request, next http.Ha
 		httpx.Error(w, 403, "permission_denied", "当前账号无权访问此业务。")
 		return
 	}
-	next.ServeHTTP(w, r.WithContext(ctx))
+	if !s.guardRegulatorResourceScope(w, r, ctx, actor) {
+		return
+	}
+	authenticated := next
+	if s.options.RequestMiddleware != nil {
+		authenticated = s.options.RequestMiddleware(next)
+	}
+	authenticated.ServeHTTP(w, r.WithContext(ctx))
 }
 
 // login 用途为标准化登录账号、限制凭据尝试频率并为通过认证的用户建立会话。
@@ -127,23 +143,23 @@ func (s *Service) login(w http.ResponseWriter, r *http.Request) {
 	allowed, reportThrottle := s.limitLogin(s.authSource(r), rateKey)
 	if !allowed {
 		if reportThrottle {
-			s.record(r.Context(), Principal{}, "login_throttled", "login")
+			s.record(r.Context(), loginAttemptActor(Principal{}, input.Username), "login_throttled", "login")
 		}
 		w.Header().Set("Retry-After", "300")
 		httpx.Error(w, 429, "login_throttled", "登录尝试过多，请五分钟后重试。")
 		return
 	}
 	if !validUsername || !validPassword(input.Password) {
-		s.record(r.Context(), Principal{}, "login_failed", "login")
+		s.record(r.Context(), loginAttemptActor(Principal{}, input.Username), "login_failed", "login")
 		rejectLogin(w)
 		return
 	}
 	actor, fingerprint, err := s.authenticate(r.Context(), input)
 	if err == nil {
-		err = s.issue(r.Context(), w, r, actor, fingerprint)
+		actor, err = s.issue(r.Context(), w, r, actor, fingerprint)
 	}
 	if errors.Is(err, errCredential) {
-		s.record(r.Context(), Principal{}, "login_failed", "login")
+		s.record(r.Context(), loginAttemptActor(actor, input.Username), "login_failed", "login")
 		rejectLogin(w)
 		return
 	}
@@ -176,7 +192,10 @@ func (s *Service) current(w http.ResponseWriter, r *http.Request) {
 func (s *Service) logout(w http.ResponseWriter, r *http.Request) {
 	hash, _ := sessionToken(r)
 	actor, _ := Current(r.Context())
-	if _, err := s.db.Exec(r.Context(), "DELETE FROM access_sessions WHERE token_hash=$1", hash[:]); err != nil {
+	if _, err := s.db.Exec(r.Context(), `UPDATE access_sessions
+		SET logout_at=COALESCE(logout_at,clock_timestamp()),
+		    logout_reason=CASE WHEN logout_at IS NULL THEN 'user_logout' ELSE logout_reason END
+		WHERE token_hash=$1`, hash[:]); err != nil {
 		httpx.Error(w, 503, "logout_unavailable", "暂时无法退出，请重试。")
 		return
 	}

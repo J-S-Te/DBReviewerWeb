@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"grade-business/internal/access"
 	"grade-business/internal/alerts"
 	"grade-business/internal/hazards"
 	"grade-business/internal/httpx"
@@ -91,7 +92,7 @@ func RegisterWorkbenchOverview(mux *http.ServeMux, pool *pgxpool.Pool, windows R
 	})
 }
 
-const overviewSQL = `
+var overviewSQL = `
 WITH business_day AS (
 	SELECT timezone('Asia/Shanghai',CURRENT_TIMESTAMP)::date AS today,
 	       date_trunc('year',timezone('Asia/Shanghai',CURRENT_TIMESTAMP)) AT TIME ZONE 'Asia/Shanghai' AS year_start
@@ -101,17 +102,20 @@ WITH business_day AS (
 	                       AND created_at>=d.year_start) AS filing_new,
 	       count(*) FILTER (WHERE kind='report' AND status='pending_initial') AS report_initial,
 	       count(*) FILTER (WHERE kind='report' AND status='pending_final') AS report_final
-	FROM business_cases CROSS JOIN business_day d
+	FROM business_cases c CROSS JOIN business_day d
+	WHERE ($1::text[] IS NULL OR ` + access.FilingDistrictScope("COALESCE(c.filing_id,c.id)", "$1", false) + `)
 ), implementation AS (
-	SELECT count(*) FILTER (WHERE status IN ('submitted','pending_initial','pending_final','pending_supervision','returned')) AS open,
-	       count(*) FILTER (WHERE status IN ('pending_initial','pending_final','pending_supervision')) AS in_review
-	FROM implementation_reports
+	SELECT count(*) FILTER (WHERE i.status IN ('submitted','pending_initial','pending_final','pending_supervision','returned')) AS open,
+	       count(*) FILTER (WHERE i.status IN ('pending_initial','pending_final','pending_supervision')) AS in_review
+	FROM implementation_reports i JOIN business_cases rf ON rf.id=i.filing_id
+	WHERE ($1::text[] IS NULL OR ` + access.FilingDistrictScope("rf.id", "$1", false) + `)
 ), hazards AS (
 	SELECT count(*) AS total,
-	       count(*) FILTER (WHERE status='closed') AS closed,
-	       count(*) FILTER (WHERE status NOT IN ('pending_dispatch','closed')
-	           AND deadline BETWEEN d.today AND d.today+30) AS due
-	FROM hazard_items CROSS JOIN business_day d
+	       count(*) FILTER (WHERE h.status='closed') AS closed,
+	       count(*) FILTER (WHERE h.status NOT IN ('pending_dispatch','closed')
+	           AND h.deadline BETWEEN d.today AND d.today+30) AS due
+	FROM hazard_items h JOIN hazard_context hc ON hc.id=h.id CROSS JOIN business_day d
+	WHERE ($1::text[] IS NULL OR ` + access.FilingDistrictScope("hc.filing_id", "$1", false) + `)
 )
 SELECT c.filing_total,c.filing_new,i.open,i.in_review,c.report_initial,c.report_final,h.total,h.closed,h.due
 FROM cases c CROSS JOIN implementation i CROSS JOIN hazards h
@@ -125,7 +129,8 @@ func readOverview(ctx context.Context, pool *pgxpool.Pool, windows ReviewWindows
 	var deadlines reviewDeadlineCounts
 	options := pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}
 	err := pgx.BeginTxFunc(ctx, pool, options, func(tx pgx.Tx) error {
-		if err := tx.QueryRow(ctx, overviewSQL).
+		districts := access.Districts(ctx)
+		if err := tx.QueryRow(ctx, overviewSQL, districts).
 			Scan(&result.FilingTotal, &result.FilingsThisYear,
 				&result.ImplementationOpen, &result.ImplementationInReview, &result.ReportInitial,
 				&result.ReportFinal, &result.HazardTotal, &result.HazardClosed,
@@ -133,7 +138,7 @@ func readOverview(ctx context.Context, pool *pgxpool.Pool, windows ReviewWindows
 			return err
 		}
 		var err error
-		result.Tasks, result.Workflow, deadlines, err = readQueue(ctx, tx, windows, queueScope{audience: "regulator"})
+		result.Tasks, result.Workflow, deadlines, err = readQueue(ctx, tx, windows, queueScope{audience: "regulator", districts: districts})
 		if err != nil {
 			return err
 		}

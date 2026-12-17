@@ -66,11 +66,12 @@ func (s *Service) submitRegistration(ctx context.Context, input registrationInpu
 	if err != nil {
 		return result, err
 	}
-	if err := recordRegistration(ctx, tx, Principal{}, result.ID, "submitted"); err != nil {
+	result.LookupCode = base64.RawURLEncoding.EncodeToString(raw)
+	if err := tx.Commit(ctx); err != nil {
 		return result, err
 	}
-	result.LookupCode = base64.RawURLEncoding.EncodeToString(raw)
-	return result, tx.Commit(ctx)
+	s.record(ctx, Principal{}, "operator_registration_submitted", result.ID)
+	return result, nil
 }
 
 // registrationRouting 为待审申请分派可信辖区，分派结果只对审核端可见。
@@ -211,10 +212,11 @@ func (s *Service) reviewRegistration(ctx context.Context, actor Principal, id st
 	if err != nil {
 		return result, err
 	}
-	if err := recordRegistration(ctx, tx, actor, id, status); err != nil {
+	if err := tx.Commit(ctx); err != nil {
 		return result, err
 	}
-	return result, tx.Commit(ctx)
+	s.record(ctx, actor, "operator_registration_"+status, id)
+	return result, nil
 }
 
 type pendingRegistration struct {
@@ -268,14 +270,4 @@ func activateRegistration(ctx context.Context, tx pgx.Tx, pending pendingRegistr
 		_, err = tx.Exec(ctx, "UPDATE operator_registrations SET area_code=$2 WHERE id=$1", pending.id, area)
 	}
 	return accountID, subjectID, err
-}
-
-// recordRegistration 将申请和审批结果写入已有权限审计表。
-// 参数 ctx、tx 为业务事务，actor 为审核身份或匿名申请，id、action 为单据标识和状态事件。
-// 返回值 审计持久化错误，失败时调用方回滚业务改动。
-func recordRegistration(ctx context.Context, tx pgx.Tx, actor Principal, id, action string) error {
-	_, err := tx.Exec(ctx, `INSERT INTO access_events(operator_id,role_code,event,target)
-		VALUES(NULLIF($1,'')::uuid,NULLIF($2,''),$3,$4)`, actor.ID, actor.Role,
-		"operator_registration_"+action, id)
-	return err
 }

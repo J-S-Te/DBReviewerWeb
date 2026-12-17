@@ -75,6 +75,7 @@ async function saveTag() {
     <header class="page-header">
       <div><h2 id="tag-catalog-heading">标签管理</h2><p>维护知识标签的颜色与使用状态</p></div>
     </header>
+    <p class="muted" role="note">标签目录为全平台共享配置，修改会影响所有城市的知识标签。</p>
     <form class="v2-list-toolbar" @submit.prevent="search">
       <div class="v2-toolbar-row">
         <button type="button" class="button primary" @click="openTag()"><Plus :size="16" aria-hidden="true" />新增标签</button>

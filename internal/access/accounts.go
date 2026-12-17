@@ -10,6 +10,7 @@ import (
 	"math/big"
 	"regexp"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -35,6 +36,7 @@ var (
 type AccountInput struct {
 	Username, Name, PersonKey, AreaCode, SubjectID, Password string
 	Role                                                     Role
+	ValidUntil                                               *time.Time
 }
 
 // Provision 建立唯一角色账号并要求首次登录修改临时密码。
@@ -68,7 +70,7 @@ func provisionAccount(ctx context.Context, db *pgxpool.Pool, input AccountInput,
 	}
 	var id string
 	err = db.QueryRow(ctx, provisionAccountSQL, username, input.Name, input.Role, personKey,
-		input.AreaCode, input.SubjectID, salt, hash, actor.ID, actor.Role, usernameCiphertext, personKeyCiphertext).Scan(&id)
+		input.AreaCode, input.SubjectID, salt, hash, actor.ID, usernameCiphertext, personKeyCiphertext, input.ValidUntil).Scan(&id)
 	var databaseError *pgconn.PgError
 	if errors.Is(err, pgx.ErrNoRows) || errors.As(err, &databaseError) &&
 		(databaseError.Code == "23505" || databaseError.Code == "23503" || databaseError.Code == "23514") {
@@ -83,21 +85,17 @@ func provisionAccount(ctx context.Context, db *pgxpool.Pool, input AccountInput,
 const provisionAccountSQL = `
 	WITH account AS (
 		INSERT INTO access_accounts(username,display_name,role_code,person_key,area_code,
-		                            subject_id,password_salt,password_hash,username_ciphertext,person_key_ciphertext)
-		SELECT $1,$2,$3,NULLIF($4,''),NULLIF($5,''),NULLIF($6,'')::uuid,$7,$8,$11,$12
-		WHERE $9='' OR EXISTS (
+		                            subject_id,password_salt,password_hash,username_ciphertext,person_key_ciphertext,valid_until)
+		SELECT $1,$2,$3,NULLIF($4,''),NULLIF($5,''),NULLIF($6,'')::uuid,$7,$8,$10,$11,$12::timestamptz
+		WHERE $9='' OR ($6='' AND $3 IN ('ROLE_SYS_ADMIN','ROLE_REGULATOR')) OR EXISTS (
 			SELECT 1 FROM directory_parties p
-			WHERE p.id=NULLIF($6,'')::uuid AND p.kind='institution'
+			WHERE p.id=NULLIF($6,'')::uuid
+			  AND p.kind = CASE $3 WHEN 'ROLE_ORG_ADMIN' THEN 'institution' WHEN 'ROLE_OPERATOR' THEN 'unit' ELSE p.kind END
 			  AND p.status='active' AND p.merged_into_id IS NULL
-			  AND p.valid_until >= (statement_timestamp() AT TIME ZONE 'Asia/Shanghai')::date
+			  AND ($3 <> 'ROLE_ORG_ADMIN' OR p.valid_until >= (statement_timestamp() AT TIME ZONE 'Asia/Shanghai')::date)
 			FOR SHARE OF p
 		)
-		RETURNING id,role_code
-	), audit AS (
-		INSERT INTO access_events(operator_id,role_code,event,target)
-		SELECT COALESCE(NULLIF($9,'')::uuid,id),COALESCE(NULLIF($10,''),role_code),
-		       'account_provisioned',CASE WHEN $9='' THEN 'database_operator' ELSE id::text END
-		FROM account
+		RETURNING id
 	)
 	SELECT id::text FROM account`
 
@@ -107,7 +105,8 @@ const provisionAccountSQL = `
 func validAccount(input AccountInput) bool {
 	if !usernamePattern.MatchString(input.Username) || !strongPassword(input.Password) ||
 		input.Name == "" || utf8.RuneCountInString(input.Name) > 100 ||
-		utf8.RuneCountInString(input.PersonKey) > 160 {
+		utf8.RuneCountInString(input.PersonKey) > 160 ||
+		input.ValidUntil != nil && !input.ValidUntil.After(time.Now()) {
 		return false
 	}
 	switch input.Role {

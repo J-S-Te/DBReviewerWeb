@@ -1,6 +1,8 @@
 package archives
 
 import (
+	"grade-business/internal/access"
+
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -57,7 +59,7 @@ func TestInventoryUsesFilingIdentityAndVersions(t *testing.T) {
 		`{"kind":"ip","identifier":"192.0.2.1","source":"资产台账-1"}`, "", 409)
 }
 
-// inventoryRequest 执行档案读写接口并核对实际 HTTP 状态。
+// inventoryRequest 用途 执行档案读写接口并核对实际 HTTP 状态。
 // 参数 t 为测试上下文，mux 为档案路由，method、path、body、version 为请求，status 为预期状态。
 // 返回值 解码后的业务响应对象。
 func inventoryRequest(t *testing.T, mux http.Handler, method, path, body, version string, status int) map[string]any {
@@ -68,7 +70,7 @@ func inventoryRequest(t *testing.T, mux http.Handler, method, path, body, versio
 		req.Header.Set("If-Match", version)
 	}
 	response := httptest.NewRecorder()
-	mux.ServeHTTP(response, req)
+	mux.ServeHTTP(response, req.WithContext(access.WithTaskDistrictScope(req.Context())))
 	if response.Code != status {
 		t.Fatalf("%s %s = %d，期望 %d，响应 %s", method, path, response.Code, status, response.Body.String())
 	}

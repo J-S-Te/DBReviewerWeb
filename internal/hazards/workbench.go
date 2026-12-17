@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"github.com/jackc/pgx/v5"
+	"grade-business/internal/access"
 	"grade-business/internal/httpx"
 )
 
@@ -63,23 +64,26 @@ func (s *Service) handleWorkbench(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusOK, result)
 }
 
-const workbenchQuery = `
+var workbenchQuery = `
 WITH business_day AS (SELECT (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Shanghai')::date AS today),
 counters AS (
     SELECT count(*) FILTER (WHERE h.status='pending_review') AS pending,
            count(*) FILTER (WHERE h.deadline BETWEEN d.today AND d.today+10) AS due,
            count(*) FILTER (WHERE h.deadline<d.today) AS overdue
-    FROM hazard_items h CROSS JOIN business_day d WHERE h.status<>'closed'
+    FROM hazard_items h JOIN hazard_context hc ON hc.id=h.id CROSS JOIN business_day d
+    WHERE h.status<>'closed' AND ($1::text[] IS NULL OR ` + access.FilingDistrictScope("hc.filing_id", "$1", false) + `)
 ),
 pending_hazards AS (
     SELECT h.id, f.system_name, h.description, h.deadline, h.status,
            CASE WHEN h.status='pending_review' THEN 0 ELSE 1 END AS priority
     FROM hazard_items h
+    JOIN hazard_context hc ON hc.id=h.id
     JOIN remediation_plans p ON p.id=h.plan_id
     JOIN business_cases r ON r.id=p.report_id
     JOIN business_cases f ON f.id=r.filing_id
     CROSS JOIN business_day d
     WHERE h.status<>'closed' AND (h.status='pending_review' OR h.deadline<=d.today+10)
+      AND ($1::text[] IS NULL OR ` + access.FilingDistrictScope("hc.filing_id", "$1", false) + `)
     ORDER BY priority,h.deadline,h.id LIMIT 5
 ),
 pending_plans AS (
@@ -88,9 +92,12 @@ pending_plans AS (
     JOIN business_cases r ON r.id=p.report_id
     JOIN business_cases f ON f.id=r.filing_id
     WHERE p.status='pending_review'
+      AND ($1::text[] IS NULL OR ` + access.FilingDistrictScope("f.id", "$1", false) + `)
     ORDER BY p.deadline,p.id LIMIT 5
 )
-SELECT (SELECT count(*) FROM remediation_plans WHERE status='pending_review'),
+SELECT (SELECT count(*) FROM remediation_plans p JOIN business_cases r ON r.id=p.report_id
+               JOIN business_cases f ON f.id=r.filing_id WHERE p.status='pending_review'
+               AND ($1::text[] IS NULL OR ` + access.FilingDistrictScope("f.id", "$1", false) + `)),
        counters.pending,counters.due,counters.overdue,
        COALESCE((SELECT jsonb_agg(jsonb_build_object(
            'id',id,'systemName',system_name,'description',description,
@@ -108,7 +115,7 @@ FROM counters
 // 返回值 工作台计数及摘要，或读取失败。
 func ReadWorkbench(ctx context.Context, db workbenchReader) (WorkbenchSummary, error) {
 	var value WorkbenchSummary
-	err := db.QueryRow(ctx, workbenchQuery).Scan(
+	err := db.QueryRow(ctx, workbenchQuery, access.Districts(ctx)).Scan(
 		&value.PendingPlanReview, &value.PendingReview, &value.DueWithin10Days,
 		&value.Overdue, &value.Items, &value.PendingPlans,
 	)

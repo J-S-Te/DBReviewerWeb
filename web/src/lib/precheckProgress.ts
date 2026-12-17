@@ -491,17 +491,20 @@ export function auditReviewSummary(coverage?: Precheck['coverage']) {
   }
   const totals = new Map<string, number>([['明确缺陷', 0], ['建议关注', 0], ['材料待核', 0], ['外部待查', 0]])
   for (const card of coverage.conclusions) {
+    const outcome = card.effectiveConclusion ?? card.conclusion
     let label = '待核实'
-    if (card.conclusion === 'defect') label = '明确缺陷'
-    else if (card.conclusion === 'attention') label = '建议关注'
-    else if (card.conclusion === 'conflict') label = '结论冲突'
-    else if (card.conclusion === 'pending') {
+    if (outcome === 'defect') label = '明确缺陷'
+    else if (outcome === 'attention') label = '建议关注'
+    else if (outcome === 'conflict') label = '结论冲突'
+    else if (outcome === 'pending') {
       const group = kinds.get(JSON.stringify([card.checkKey, card.scopeKey]))
       // 历史批次没有卡片级去向，才按当时的范围回执兼容展示。
       if (card.reviewKind) label = auditGapLabel(card)
       else if (group?.size === 1) label = [...group][0] ?? label
       else if (!group && card.evidence?.length) label = '材料待核'
-    } else continue
+    } else if (outcome === 'checked') label = '已核对'
+    else if (outcome === 'dismissed') label = '不采纳'
+    else continue
     totals.set(label, (totals.get(label) ?? 0) + 1)
   }
   return [...totals].map(([label, count]) => `${label} ${count}`).join(' · ')

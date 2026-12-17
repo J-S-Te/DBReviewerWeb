@@ -108,7 +108,7 @@ func writeResult(w http.ResponseWriter, result any, err error) {
 	case errors.Is(err, pgx.ErrNoRows):
 		httpx.Error(w, http.StatusNotFound, "not_found", "未找到该档案。")
 	default:
-		slog.Error("全息档案读取失败", "error_type", fmt.Sprintf("%T", err))
+		slog.Error("全息档案读取失败", "error_type", fmt.Sprintf("%T", err), "error", err.Error())
 		httpx.Error(w, http.StatusInternalServerError, "internal_error", "档案暂时无法读取，请稍后重试。")
 	}
 }

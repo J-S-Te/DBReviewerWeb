@@ -75,7 +75,7 @@ func (s *Service) startBatch(ctx context.Context, filing string, snapshot Snapsh
 		err := tx.QueryRow(ctx, `SELECT material_revision FROM business_cases
 			WHERE id=$1 AND discarded_at IS NULL FOR SHARE`, filing).Scan(&current)
 		if err == pgx.ErrNoRows || err == nil && current != snapshot.Revision {
-			return Job{}, errAIInputSuperseded
+			return Job{}, inputSuperseded("提交预审时材料版本已变化")
 		}
 		if err != nil {
 			return Job{}, err
@@ -87,7 +87,7 @@ func (s *Service) startBatch(ctx context.Context, filing string, snapshot Snapsh
 	job, activeForce, err := scanBatch(tx.QueryRow(ctx, insertCurrentBatch, args...))
 	if err == pgx.ErrNoRows {
 		// 当前运行批次仍绑定上一版单位事实，不返回它的首版。
-		return Job{}, errAIInputSuperseded
+		return Job{}, inputSuperseded("当前批次绑定的单位信息已变化")
 	}
 	if err != nil {
 		return Job{}, err

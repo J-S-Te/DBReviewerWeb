@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"grade-business/internal/access"
 	"grade-business/internal/directoryref"
 )
 
@@ -74,7 +75,26 @@ func resolveHistoryImportParty(ctx context.Context, tx pgx.Tx, item *historyImpo
 		return nil
 	}
 	if err != nil || party == nil {
+		if districts := access.Districts(ctx); districts != nil && err == nil {
+			item.Status, item.Reason = historyImportConflict, "未找到当前辖区内的单位。"
+			return nil
+		}
 		return err
+	}
+	if districts := access.Districts(ctx); districts != nil {
+		if party.Unit == nil {
+			item.Status, item.Reason = historyImportConflict, "未找到当前辖区内的单位。"
+			return nil
+		}
+		var allowed bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM directory_parties
+			WHERE id=$1 AND kind='unit' AND btrim(district)=ANY($2::text[]))`, party.Unit.ID, districts).Scan(&allowed); err != nil {
+			return err
+		}
+		if !allowed {
+			item.Status, item.Reason = historyImportConflict, "所属单位不在当前辖区范围内。"
+			return nil
+		}
 	}
 	if party.Unit != nil {
 		fields.organizationName = party.Unit.ScopeName

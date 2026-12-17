@@ -210,9 +210,9 @@ func readRegistration(t *testing.T, res *httptest.ResponseRecorder, status strin
 func assertRegistrationAudit(t *testing.T, db *pgxpool.Pool, id, subject string) {
 	t.Helper()
 	var count int
-	err := db.QueryRow(t.Context(), `SELECT count(*) FROM access_events e
-		JOIN access_accounts a ON a.id=e.operator_id JOIN directory_parties p ON p.id=$2
-		WHERE e.target=$1 AND e.event='operator_registration_approved' AND e.role_code='ROLE_REGULATOR'
+	err := db.QueryRow(t.Context(), `SELECT count(*) FROM system_audit_events e
+		JOIN access_accounts a ON a.id=e.actor_id JOIN directory_parties p ON p.id=$2
+		WHERE e.target=$1 AND e.action='operator_registration_approved' AND e.role_code='ROLE_REGULATOR'
 		  AND a.username='registration-area' AND p.district='椒江区' AND p.kind='unit'`, id, subject).Scan(&count)
 	if err != nil || count != 1 {
 		t.Fatalf("开通主档和审批留痕不完整：%d %v", count, err)
@@ -275,8 +275,8 @@ func TestOperatorRegistrationExistingDirectoryOnIsolatedDB(t *testing.T) {
 	var accounts, events int
 	err := db.QueryRow(t.Context(), `SELECT
 		(SELECT count(*) FROM access_accounts WHERE subject_id=$1),
-		(SELECT count(*) FROM access_events
-		 WHERE event='operator_registration_approved' AND target IN ($2,$3))`,
+		(SELECT count(*) FROM system_audit_events
+		 WHERE action='operator_registration_approved' AND target IN ($2,$3))`,
 		unitID, result.ID, concurrent.ID).Scan(&accounts, &events)
 	if err != nil || accounts != 1 || events != 1 {
 		t.Fatalf("并发审批应只开通一个账号和一条事件，账号 %d、事件 %d：%v", accounts, events, err)
@@ -353,7 +353,7 @@ func TestOperatorRegistrationRollsBackOnAccountConflict(t *testing.T) {
 	var unitCreated, doneEvent bool
 	err = db.QueryRow(t.Context(), `SELECT
 		EXISTS(SELECT 1 FROM directory_parties WHERE kind='unit' AND code=$1),
-		EXISTS(SELECT 1 FROM access_events WHERE target=$2 AND event='operator_registration_approved')`,
+		EXISTS(SELECT 1 FROM system_audit_events WHERE target=$2 AND action='operator_registration_approved')`,
 		code, result.ID).Scan(&unitCreated, &doneEvent)
 	if err != nil || unitCreated || doneEvent {
 		t.Fatalf("冲突后出现部分提交，单位 %v，审核事件 %v，查询错误 %v", unitCreated, doneEvent, err)

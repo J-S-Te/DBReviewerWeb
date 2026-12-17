@@ -13,6 +13,7 @@ import { dashboardPath, dashboardTabLocation } from './lib/dashboard'
 import { queryValue } from './lib/paging'
 import { publicationUnread, refreshPublicationUnread } from './lib/publications'
 import { canVisit, deniedRoute, session } from './lib/session'
+import { loginDestination } from './lib/loginEntry'
 import { businessScopes, refreshBusinessOnFocus } from './lib/scopedBusiness'
 import { cancelWorkbenchRefresh, refreshWorkbench, workbench } from './lib/workbench'
 
@@ -111,11 +112,12 @@ const modules = [
     title: '系统管理',
     subtitle: '基础配置 · 运维审计',
     selected: ['tag-catalog', 'workday-calendar', 'audit', 'institution-accounts',
-      'operator-registrations', 'screen-watermark'],
+      'operator-registrations', 'screen-watermark', 'system-users'],
     tabs: [
       { key: 'tag-catalog', name: '标签管理', path: '/tag-catalog' },
       { key: 'workday-calendar', name: '工作日历', path: '/workday-calendar' },
-      { key: 'audit', name: '操作日志', path: '/audit' },
+      { key: 'audit', name: '审计日志', path: '/audit' },
+      { key: 'system-users', name: '用户管理', path: '/system/users' },
       { key: 'institution-accounts', name: '机构用户', path: '/institution-accounts' },
       { key: 'operator-registrations', name: '注册审核', path: '/operator-registrations' },
       { key: 'screen-watermark', name: '屏幕水印', path: '/screen-watermark' },
@@ -179,9 +181,7 @@ const scopedNavigation = {
 }
 const visibleNavigation = computed(() => navigation.map(group => ({
   ...group,
-  items: group.items.filter(item => session.value?.menu.includes(item.key)).map(item =>
-    item.key === 'system' && session.value?.roleCode === 'ROLE_REGULATOR'
-      ? { ...item, name: '注册审核', path: '/operator-registrations' } : item),
+  items: group.items.filter(item => session.value?.menu.includes(item.key)),
 })).filter(group => group.items.length))
 const activeScopedNavigation = computed(() => scopedAudience.value && scopedNavigation[scopedAudience.value])
 const activeScopedGroup = computed(() => {
@@ -242,7 +242,7 @@ async function logout() {
   authFailure.value = ''
   try {
     await api('/auth/logout', { method: 'POST' })
-    window.location.replace('/login')
+    window.location.replace(loginDestination())
   } catch (error) {
     authFailure.value = errorText(error)
   }

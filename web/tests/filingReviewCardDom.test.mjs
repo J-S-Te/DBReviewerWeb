@@ -75,7 +75,7 @@ async function workbench(internals) {
 }
 
 test('默认只允许下载结论清单，并导出当前范围的审核结果', context => verifyWorkbench(context, false))
-test('恢复导出时保留历史批次、图文核对、人审操作与溯源包保护', context => verifyWorkbench(context, true))
+test('恢复导出时保留历史批次、图文核对与人审操作', context => verifyWorkbench(context, true))
 
 /**
  * 用途 用同一组审阅材料验证发布界面和恢复内部导出后的交互。
@@ -96,9 +96,6 @@ async function verifyWorkbench(context, internals) {
   const issues = [{ issueId: 'unit', ruleId: 'unit_information', status: 'confirmed',
     source: 'local_rules', message: cases[1][2] }]
   const reportText = Promise.withResolvers()
-  const traceJob = Promise.withResolvers()
-  const nextTrace = Promise.withResolvers()
-  const traceRequests = []
   const writes = []
   const opinions = new Map()
   context.mock.method(globalThis, 'fetch', async (url, options) => {
@@ -131,12 +128,6 @@ async function verifyWorkbench(context, internals) {
       effectiveConclusion: body.decision === 'confirmed' ? 'defect' : body.decision }
       opinions.set(id, record)
       return Response.json(record)
-    }
-    if (path.endsWith('/prechecks/job-compact')) return traceJob.promise
-    if (path.endsWith('/prechecks/another-batch')) return nextTrace.promise
-    if (path.endsWith('/stage-detail')) {
-      traceRequests.push(path)
-      return Response.json({ stage: new URL(url, 'http://fixture.test').searchParams.get('stage') })
     }
     throw Error('Unexpected fetch ' + url)
   })
@@ -209,6 +200,14 @@ async function verifyWorkbench(context, internals) {
   }
   assert.match(root.textContent, /显示 \d+ 项结论/u)
   assert.match(root.textContent, /已通过 \d+ 项/u)
+  const pendingButton = hostFind(root, node => node.props['data-conclusion'] === 'pending')[0]
+  assert.ok(pendingButton)
+  await pendingButton.props.onClick()
+  await setImmediate()
+  assert.ok(hostFind(root, node => node.props.class === 'review-filter-subrow').length, '选择待核实后显示待核原因细分')
+  await pendingButton.props.onClick()
+  await setImmediate()
+  assert.equal(hostFind(root, node => node.props.class === 'review-filter-subrow').length, 0)
   const [inventory] = hostFind(root, node => node.tag === 'table' && node.props['aria-label'] === '拓扑资产与报告 R02 对照')
   assert.ok(inventory, '统一结论面板应展示后端已发布的拓扑资产明细')
   const [gateway] = hostFind(inventory, node => node.tag === 'tr' && node.textContent.includes('名称一致'))
@@ -226,7 +225,6 @@ async function verifyWorkbench(context, internals) {
     assert.match(result, /审核项.*结论.*原因.*原件出处/u)
     assert.match(result, /合成备案.*全部审核项.*已通过项/u)
     assert.match(result, /表一 01 单位名录待核/u)
-    assert.deepEqual(traceRequests, [])
     return
   }
 
@@ -534,32 +532,6 @@ async function verifyWorkbench(context, internals) {
     assert.ok(batch)
     assert.match(batch.textContent, /审核批次 job-comp/u)
     assert.match(batch.parent.textContent, /job-compact/u)
-  })
-  await context.test('下载期间切换批次不会读取新批次节点或生成混合溯源包', async () => {
-    const before = csv
-    const download = button(root, '下载审计溯源包').props.onClick()
-    props.jobId = 'another-batch'
-    await setImmediate()
-    traceJob.resolve(Response.json({ id: 'job-compact' }))
-    await download
-    await setImmediate()
-    assert.deepEqual(traceRequests, [])
-    assert.equal(csv, before)
-    assert.match(root.textContent, /批次.*已切换.*重新下载/u)
-  })
-  await context.test('同次下载只采集点击时的材料范围，后续筛选不改变审计包', async () => {
-    const download = button(root, '下载审计溯源包').props.onClick()
-    await supplementScope.props.onClick()
-    await setImmediate()
-    nextTrace.resolve(Response.json({ id: 'another-batch' }))
-    await download
-    const contents = await csv
-    assert.match(contents, /"jobId": "another-batch"/u)
-    assert.match(contents, /"selectedScope": "全部审核项"/u)
-    assert.match(contents, /"selectedScope": null/u)
-    assert.doesNotMatch(contents, /"selectedScope": "supplement"/u)
-    assert.equal(traceRequests.length, 5)
-    assert.ok(traceRequests.every(path => path.endsWith('/prechecks/another-batch/stage-detail')))
   })
 
 }

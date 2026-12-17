@@ -165,7 +165,7 @@ test('渲染整案默认范围、四类计数和筛选且保留原文引用', as
   const fixed = hostFind(root, node => node.props['data-comparison-group'] === 'fixed')[0]
   assert.match(fixed.textContent, /旧报告编号已修复/u)
 
-  const [box] = hostFind(root, node => node.tag === 'input' && node.props.value === 'issue:pending')
+  const [box] = hostFind(root, node => node.tag === 'input' && node.props.value === 'conclusion:pending')
   box.checked = true
   box.listeners.change({ target: box })
   await setImmediate()

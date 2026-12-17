@@ -51,7 +51,8 @@ func TestInstitutionAccountProvisionOnIsolatedDB(t *testing.T) {
 	regulator := accessLogin(t, hit, areaUser, "331002")
 	form := map[string]string{"institutionId": org, "name": "机构联络人", "username": "QA-MEASURE-01"}
 	hit(nil, "POST", institutionAccountPath, form, 401)
-	hit(regulator, "POST", institutionAccountPath, form, 403)
+	foreign := map[string]string{"institutionId": expired, "name": "外区机构联络人", "username": "QA-MEASURE-OUTSIDE"}
+	hit(regulator, "POST", institutionAccountPath, foreign, 403)
 	assertInstitutionAccountValidation(t, hit, admin, form, unit, expired)
 	response := hit(admin, "POST", institutionAccountPath, form, 201)
 	var receipt institutionAccountReceipt
@@ -136,8 +137,8 @@ func assertInstitutionAccountLogin(t *testing.T, hit requestAccess, receipt inst
 func assertInstitutionAccountAudit(t *testing.T, db *pgxpool.Pool, admin, opened string) {
 	t.Helper()
 	var count int
-	err := db.QueryRow(t.Context(), `SELECT count(*) FROM access_events WHERE operator_id=$1
-		AND role_code='ROLE_SYS_ADMIN' AND event='account_provisioned' AND target=$2`, admin, opened).Scan(&count)
+	err := db.QueryRow(t.Context(), `SELECT count(*) FROM system_audit_events WHERE actor_id=$1
+		AND role_code='ROLE_SYS_ADMIN' AND action='account_provisioned' AND target=$2`, admin, opened).Scan(&count)
 	if err != nil || count != 1 {
 		t.Fatalf("机构开户经办记录为 %d 条：%v", count, err)
 	}

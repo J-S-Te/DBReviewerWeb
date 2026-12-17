@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"grade-business/internal/access"
 )
 
 const noticeRecipients = ` AS r(audience,recipient)`
@@ -22,10 +24,12 @@ const pendingSQL = `SELECT d.id::text` + source + `
 	   AND n.state=CASE WHEN stage.status='due_soon' THEN 'assessment_due_soon' ELSE 'assessment_due' END
 	 )) ORDER BY d.due_on,d.sequence LIMIT 200`
 
-// Run 启动后立即同步一次，再按分钟核对明确登记的下一次测评日期。
+// Run 用途 启动后立即同步一次，再按分钟核对明确登记的下一次测评日期。
 // 参数 ctx 控制后台任务生命周期。
 // 返回值 无，取消后停止工作。
 func (s *Service) Run(ctx context.Context) {
+	// 仅启动定时任务时绑定任务数据范围。手动同步直接调用 Sweep，沿用登录人的辖区。
+	ctx = access.WithTaskDistrictScope(ctx)
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
 	for ctx.Err() == nil {

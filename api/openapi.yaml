@@ -3225,43 +3225,6 @@ paths:
                 "$ref": "#/components/schemas/Precheck"
         default:
           "$ref": "#/components/responses/Error"
-  "/filings/{id}/prechecks/{jobId}/stage-detail":
-    parameters:
-    - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
-    - {name: jobId, in: path, required: true, schema: {type: string}, description: 任务 UUID 或 latest}
-    - name: stage
-      in: query
-      required: true
-      schema: {$ref: "#/components/schemas/PrecheckDetailStage"}
-    get:
-      operationId: getPrecheckStageDetail
-      summary: 读取预审节点的代码检查、模型实发和结构化回执
-      responses:
-        '200':
-          description: 选定预审批次的节点详情
-          content: {application/json: {schema: {$ref: "#/components/schemas/PrecheckStageDetail"}}}
-        '400': {$ref: "#/components/responses/Error"}
-        '404': {$ref: "#/components/responses/Error"}
-        default: {$ref: "#/components/responses/Error"}
-  "/filings/{id}/prechecks/{jobId}/stage-detail/{callId}":
-    parameters:
-    - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
-    - {name: jobId, in: path, required: true, schema: {type: string}, description: 任务 UUID 或 latest}
-    - {name: callId, in: path, required: true, schema: {type: string}}
-    - name: stage
-      in: query
-      required: true
-      schema: {$ref: "#/components/schemas/PrecheckDetailStage"}
-    get:
-      operationId: getPrecheckCallContent
-      summary: 读取本次实发调用的脱敏文本及校验结果
-      responses:
-        '200':
-          description: 单次调用的实际收发文字
-          content: {application/json: {schema: {$ref: "#/components/schemas/PrecheckCallContent"}}}
-        '400': {$ref: "#/components/responses/Error"}
-        '404': {$ref: "#/components/responses/Error"}
-        default: {$ref: "#/components/responses/Error"}
   "/filings/{id}/prechecks/{jobId}/cancel":
     parameters:
     - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
@@ -6467,11 +6430,11 @@ paths:
           "$ref": "#/components/responses/Error"
   "/audit":
     get:
-      operationId: listBusinessAudit
-      description: 系统管理员可按操作人、业务对象、对象编号及已记录的审核或处置意见检索操作日志。
+      operationId: listAuditActivity
+      description: 按时间倒序返回 AxonOps 登录认证和写操作审计；区县和市级监管员只能读取授权辖区，超级管理员可读全部。
       responses:
         '200':
-          description: 业务操作结果
+          description: 审计活动列表
           content:
             application/json:
               schema:
@@ -6483,32 +6446,30 @@ paths:
                   items:
                     type: array
                     items:
-                      "$ref": "#/components/schemas/BusinessAuditRow"
+                      "$ref": "#/components/schemas/AuditActivityItem"
                   nextCursor:
                     type: string
         default:
           "$ref": "#/components/responses/Error"
       parameters:
-      - name: resource
+      - name: category
         in: query
         required: false
         schema:
           type: string
-          enum:
-          - filings
-          - filing-applications
-          - implementations
-          - reports
-          - remediations
-          - hazards
-          - alerts
-          - publications
-          - workday-calendar
+          enum: [auth, operation]
+      - name: outcome
+        in: query
+        required: false
+        schema:
+          type: string
+          enum: [success, failure, denied]
       - name: q
         in: query
         required: false
         schema:
           type: string
+          maxLength: 120
       - name: cursor
         in: query
         required: false
@@ -6523,33 +6484,38 @@ paths:
           maximum: 100
   "/audit/export":
     get:
-      operationId: exportBusinessAudit
-      description: 系统管理员按操作日志当前筛选条件导出 CSV，最多 10000 条，超出时应缩小筛选范围。
+      operationId: exportAuditActivity
+      description: 按当前审计筛选条件导出 CSV，最多 10000 条，超出时应缩小筛选范围。
       security:
       - AccessSession: []
       parameters:
-      - name: resource
+      - name: category
         in: query
         schema:
           type: string
-          enum: [filings, filing-applications, implementations, reports, remediations, hazards, alerts, publications, workday-calendar]
+          enum: [auth, operation]
+      - name: outcome
+        in: query
+        schema:
+          type: string
+          enum: [success, failure, denied]
       - name: q
         in: query
         schema: {type: string, maxLength: 120}
       responses:
         '200':
-          description: 以 UTF-8 BOM 编码、按北京时间显示的业务操作日志附件
+          description: 以 UTF-8 BOM 编码、按北京时间显示的审计活动 CSV 附件
           content:
             text/csv:
               schema:
                 type: string
                 format: binary
         '422':
-          description: 匹配日志超过导出上限
+          description: 匹配审计记录超过导出上限
           content:
             application/json:
               schema:
-                "$ref": "#/components/schemas/Error"
+                "$ref": "#/components/responses/Error"
         default:
           "$ref": "#/components/responses/Error"
   "/reports/export":
@@ -15936,52 +15902,61 @@ components:
               type: integer
               format: int64
               minimum: 0
-    BusinessAuditRow:
+    AuditActivityItem:
       type: object
       additionalProperties: false
       required:
       - id
-      - resource
-      - resourceId
-      - title
+      - category
       - action
       - actionLabel
+      - outcome
       - operator
       - occurredAt
-      - href
+      - loginAt
+      - sourceIp
+      - browser
+      - os
+      - deviceType
       properties:
         id:
           type: string
-        resource:
+        category:
           type: string
-          enum:
-          - filings
-          - filing-applications
-          - implementations
-          - reports
-          - remediations
-          - hazards
-          - alerts
-          - publications
-          - workday-calendar
-        resourceId:
-          type: string
-          format: uuid
-        title:
-          type: string
-        reference:
-          type: string
+          enum: [auth, operation]
         action:
           type: string
         actionLabel:
           type: string
+        outcome:
+          type: string
+          enum: [success, failure, denied]
         operator:
           type: string
         occurredAt:
           type: string
           format: date-time
-        href:
+        loginAt:
           type: string
+          format: date-time
+        logoutAt:
+          type: string
+          format: date-time
+        sourceIp:
+          type: string
+        browser:
+          type: string
+        os:
+          type: string
+        deviceType:
+          type: string
+          enum: [pc, mobile, tablet, bot, unknown]
+        method:
+          type: string
+        routePattern:
+          type: string
+        statusCode:
+          type: integer
     HistoryReport:
       type: object
       additionalProperties: false
@@ -18816,138 +18791,6 @@ components:
       type: string
       enum: [filing_form, classification_report]
       description: 同一合订附件内的材料范围。独立附件及其他未拆分材料省略。
-    PrecheckDetailStage:
-      type: string
-      enum: [queued, materials, deepseek, deepseek_compare, deepseek_summary, deepseek_vision, local_rules, fallback, resume_wait]
-    PrecheckStageDetail:
-      type: object
-      additionalProperties: false
-      required: [stage, requestCount, items, requests]
-      properties:
-        stage: {$ref: "#/components/schemas/PrecheckDetailStage"}
-        requestCount:
-          type: integer
-          minimum: 0
-          description: 当前节点已落库且确认实发的物理请求数，含实际重试。
-        items:
-          type: array
-          items: {$ref: "#/components/schemas/PrecheckStageItem"}
-        requests:
-          type: array
-          items: {$ref: "#/components/schemas/PrecheckStageRequest"}
-        publishedResults:
-          type: array
-          description: 后台证据核验后发布的现有业务结果，原回执另由 requests 提供。
-          items: {$ref: "#/components/schemas/PrecheckStageItem"}
-    PrecheckStageItem:
-      type: object
-      additionalProperties: false
-      required: [id, title, executor]
-      properties:
-        id: {type: string}
-        ruleId: {type: string}
-        field: {type: string}
-        scopeKey: {type: string}
-        action:
-          type: string
-          enum: [independent, comparison, summary, cross_material, field, reused_cross_material]
-        title: {type: string}
-        executor: {type: string, enum: [code, ai, unknown]}
-        status: {type: string}
-        message: {type: string, description: 已发布的脱敏业务说明。}
-        requestCount:
-          type: integer
-          minimum: 0
-          description: 能明确归到该条目的物理请求数，历史来源不足时省略。
-        callIds:
-          type: array
-          items: {type: string}
-    PrecheckStageRequest:
-      type: object
-      additionalProperties: false
-      required: [id, stage, outcome, durationMs]
-      properties:
-        id: {type: string}
-        stage: {$ref: "#/components/schemas/PrecheckDetailStage"}
-        ruleIds:
-          type: array
-          items: {type: string}
-        outcome: {type: string}
-        validation: {type: string}
-        durationMs: {type: integer, format: int64, nullable: true}
-        attempt: {type: integer, minimum: 1}
-        retryReason: {type: string}
-        contentAvailable: {type: boolean, description: 该次调用有已留存的正文。}
-        detailTruncated: {type: boolean, description: 调用的结构化审核条目或已留存回包受到记录上限限制。}
-        semanticBundle: {type: string, enum: [A, B, C, D, E]}
-        objectId: {type: string, description: 本次请求的内部对象标识。}
-        recoveredFromContent: {type: boolean, description: 严格语义请求摘要来自同一次调用已有的脱敏正文。}
-        checkpoints:
-          type: array
-          description: 严格语义模式下此调用实际送出的原子动作。
-          items:
-            type: object
-            additionalProperties: false
-            required: [ruleId, field, title, action]
-            properties:
-              ruleId: {type: string}
-              field: {type: string}
-              scopeKey: {type: string}
-              title: {type: string}
-              action: {type: string, enum: [field, cross_material]}
-              mode: {type: string, enum: [AI_EXTRACT, AI_SEMANTIC]}
-              reportSection: {type: string}
-              sourceIds:
-                type: array
-                items: {type: string}
-        returned:
-          type: array
-          items:
-            type: object
-            additionalProperties: false
-            required: [ruleId, status]
-            properties:
-              ruleId: {type: string}
-              field: {type: string}
-              status:
-                type: string
-                enum: [pass, fail, manual, not_applicable, observed, partial, unreadable, match, conflict, unresolved, returned]
-              receiptType: {type: string, enum: [facts, checks, passed_codes, subsystem_rows]}
-              reportedStatus:
-                type: string
-                enum: [pass, fail, manual, not_applicable]
-                description: 供应商原始声称的状态，业务验收另由后端核验结果记录。
-              sourceIds:
-                type: array
-                description: 回包引用且实际发送过的原文编号，出现编号不能证明引文核验通过。
-                items: {type: string}
-              action: {type: string, enum: [cross_material]}
-              kind: {type: string, enum: [defect, cross_defect, pending, compare, checked]}
-              findingCount: {type: integer, minimum: 0}
-    PrecheckCallContent:
-      type: object
-      additionalProperties: false
-      required: [content, validation]
-      properties:
-        validation: {type: string}
-        validationReason: {type: string}
-        content:
-          type: object
-          additionalProperties: false
-          properties:
-            request:
-              type: array
-              items:
-                type: object
-                required: [role, text]
-                additionalProperties: false
-                properties:
-                  role: {type: string}
-                  text: {type: string}
-            response: {type: string}
-            imagesOmitted: {type: boolean}
-            requestTruncated: {type: boolean}
-            responseTruncated: {type: boolean}
     Precheck:
       type: object
       additionalProperties: false

@@ -2,6 +2,7 @@ import { createApp } from 'vue'
 import { createRouter, createWebHistory, RouterView } from 'vue-router'
 import { ApiError, errorText, reportReviewReadPath } from '../lib/api'
 import { canVisit, refreshSession, reviewLoginDestination, session } from '../lib/session'
+import { loginDestination } from '../lib/loginEntry'
 import { reportReviewRoutes } from './routes'
 import '../style.css'
 import '../v2.css'
@@ -17,8 +18,10 @@ const root = document.getElementById('app')!
  */
 function authenticate(passwordChange = false) {
   const redirect = reviewLoginDestination(location.pathname) ?? '/review/'
-  const page = passwordChange ? '/account/password' : '/login'
-  location.replace(page + '?' + new URLSearchParams({ redirect }))
+  const destination = passwordChange
+    ? '/account/password?' + new URLSearchParams({ redirect })
+    : loginDestination(redirect)
+  location.replace(destination)
 }
 
 router.beforeEach(async to => {

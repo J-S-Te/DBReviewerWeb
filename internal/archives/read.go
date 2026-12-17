@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/jackc/pgx/v5"
+	"grade-business/internal/access"
 )
 
 type archiveReader interface {
@@ -14,7 +15,7 @@ const archiveFilings = `f.kind='filing' AND f.status='approved'`
 
 // 档案按已绑定单位归组。历史自由名称可按稳定名称或当前名称查询，监管授权仍使用单位外键。
 const archiveUnitJoin = `LEFT JOIN LATERAL (
- SELECT u.scope_name,u.name,u.code FROM directory_parties u
+ SELECT u.scope_name,u.name,u.code,u.district FROM directory_parties u
  WHERE u.kind='unit' AND (u.id=f.directory_unit_id OR (f.directory_unit_id IS NULL AND (
    lower(u.scope_name)=lower(f.organization_name) OR
    (u.merged_into_id IS NULL AND lower(u.name)=lower(f.organization_name)))))
@@ -45,9 +46,11 @@ WITH filings AS (
         ` + archiveOrganization + ` AS organization
  FROM business_cases f ` + archiveUnitJoin + `
  WHERE ` + archiveFilings + ` AND f.organization_name<>''
+   AND ($5::text[] IS NULL OR directory_unit.district=ANY($5::text[]))
 ), organizations AS (
  SELECT scope_name COLLATE "C" AS organization FROM directory_parties
  WHERE kind='unit' AND merged_into_id IS NULL
+   AND ($5::text[] IS NULL OR district=ANY($5::text[]))
  UNION
  SELECT organization FROM filings
 ), requested_unit AS (
@@ -62,6 +65,7 @@ WITH filings AS (
  WHERE ($1::text='' OR o.organization=(SELECT organization FROM requested_unit))
    AND ($2::text='' OR strpos(lower(concat_ws(' ',o.organization,u.name,u.code)),lower($2))>0)
    AND ($3::text='' OR o.organization>$3)
+   AND ($5::text[] IS NULL OR u.district=ANY($5::text[]))
  ORDER BY o.organization LIMIT $4
 )
 SELECT o.organization,count(f.id),count(f.id) FILTER (WHERE f.cancelled_at IS NULL),
@@ -72,11 +76,12 @@ LEFT JOIN filings f ON f.organization=o.organization
 ` + filingStatistics + `
 GROUP BY o.organization,o.name,o.code,o.classification,o.district,o.status ORDER BY o.organization`
 
-const systemsSQL = `
+var systemsSQL = `
 WITH selected AS (
  SELECT f.id,f.created_at,f.number,f.system_name,f.organization_name,f.assessment_org,f.level,f.cancelled_at
  FROM business_cases f ` + archiveUnitJoin + `
  WHERE ` + filingScope + `
+   AND ` + access.FilingDistrictScope("f.id", "$9", false) + `
    AND ($3::text='' OR strpos(lower(concat_ws(' ',f.system_name,f.organization_name,f.number,
        directory_unit.scope_name,directory_unit.name,directory_unit.code)),lower($3))>0)
    AND ($4::text='' OR ($4='active' AND f.cancelled_at IS NULL)
@@ -97,7 +102,7 @@ ORDER BY f.created_at DESC,f.id DESC`
 // 参数 ctx 控制查询，reader 为连接池或快照，organization 为可选精确归属，input 为列表条件。
 // 返回值 有界的单位档案页，或数据库错误。
 func readUnits(ctx context.Context, reader archiveReader, organization string, input listOptions) (page[unitRow], error) {
-	rows, err := reader.Query(ctx, unitsSQL, organization, input.keyword, input.unitAfter, input.limit+1)
+	rows, err := reader.Query(ctx, unitsSQL, organization, input.keyword, input.unitAfter, input.limit+1, access.Districts(ctx))
 	if err != nil {
 		return page[unitRow]{}, err
 	}
@@ -130,7 +135,7 @@ func scanUnit(row pgx.CollectableRow) (unitRow, error) {
 // 返回值 有界系统档案页，或数据库错误。
 func readSystems(ctx context.Context, reader archiveReader, scope archiveScope, input listOptions) (page[systemRow], error) {
 	rows, err := reader.Query(ctx, systemsSQL, scope.organization, scope.filingID, input.keyword,
-		input.status, input.level, input.after.stamp, input.after.id, input.limit+1)
+		input.status, input.level, input.after.stamp, input.after.id, input.limit+1, access.Districts(ctx))
 	if err != nil {
 		return page[systemRow]{}, err
 	}

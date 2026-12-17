@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"grade-business/internal/access"
 	"grade-business/internal/cases"
 	"grade-business/migrations"
 
@@ -260,7 +261,7 @@ func newPlanInput(report string) planInput {
 	}}}
 }
 
-// call 通过真正的 HTTP 栈发出测试 JSON 请求。
+// call 用途 通过真正的 HTTP 栈发出测试 JSON 请求。
 // 参数 handler 为业务路由，method 和 path 为请求条件，body 为可选请求体。
 // 返回值 已记录的 HTTP 响应。
 func call(handler http.Handler, method, path string, body any) *httptest.ResponseRecorder {
@@ -273,7 +274,7 @@ func call(handler http.Handler, method, path string, body any) *httptest.Respons
 		req.Header.Set("Content-Type", "application/json")
 	}
 	out := httptest.NewRecorder()
-	handler.ServeHTTP(out, req)
+	handler.ServeHTTP(out, req.WithContext(access.WithTaskDistrictScope(req.Context())))
 	return out
 }
 
@@ -292,7 +293,7 @@ func response[T any](t *testing.T, record *httptest.ResponseRecorder, status int
 	return result
 }
 
-// upload 经真实 multipart 业务路由提交流程附件。
+// upload 用途 经真实 multipart 业务路由提交流程附件。
 // 参数 router 为真实路由，path 可含企业查询，kind、body 为材料信息，reportID 为页面所见的报告。
 // 返回值 已记录的 HTTP 响应。
 func upload(router http.Handler, path, kind, body, reportID string) *httptest.ResponseRecorder {
@@ -313,7 +314,7 @@ func upload(router http.Handler, path, kind, body, reportID string) *httptest.Re
 	req := httptest.NewRequest("POST", url, &encoded)
 	req.Header.Set("Content-Type", writer.FormDataContentType())
 	out := httptest.NewRecorder()
-	router.ServeHTTP(out, req)
+	router.ServeHTTP(out, req.WithContext(access.WithTaskDistrictScope(req.Context())))
 	return out
 }
 

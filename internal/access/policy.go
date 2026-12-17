@@ -4,8 +4,8 @@ import (
 	"context"
 	"net/http"
 	"net/url"
-	"slices"
 	"strings"
+	"time"
 )
 
 type Role string
@@ -18,13 +18,17 @@ const (
 )
 
 type Principal struct {
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	Role       Role   `json:"roleCode"`
-	AreaCode   string `json:"areaCode,omitempty"`
-	SubjectID  string `json:"subjectId,omitempty"`
-	Subject    string `json:"subjectName,omitempty"`
-	MustChange bool   `json:"mustChangePassword"`
+	ID              string    `json:"id"`
+	Name            string    `json:"name"`
+	Role            Role      `json:"roleCode"`
+	AreaCode        string    `json:"areaCode,omitempty"`
+	CityCode        string    `json:"cityCode,omitempty"`
+	SubjectID       string    `json:"subjectId,omitempty"`
+	Subject         string    `json:"subjectName,omitempty"`
+	MustChange      bool      `json:"mustChangePassword"`
+	SubjectDistrict string    `json:"-"`
+	SessionID       string    `json:"-"`
+	LoginAt         time.Time `json:"-"`
 }
 
 type principalKey struct{}
@@ -42,6 +46,14 @@ const ScreenWatermarkPath = "/api/v1/screen-watermark"
 const reportAuditRoute = "/reports/{id}/review-actions"
 const reportAuditPattern = "POST /api/v1" + reportAuditRoute
 const reportAuditPermission = "admin.grade.report.audit"
+
+const (
+	knowledgeEditPermission      = "admin.agent.kb.edit"
+	monitorRuleConfigPermission  = "admin.monitor.rule.config"
+	caseEditPermission           = "admin.grade.case.edit"
+	filingAuditPermission        = "admin.grade.filing.audit"
+	userManagementEditPermission = "admin.sys.user.edit"
+)
 
 // isAIReviewPattern 仅匹配固定的审核入口、任务及结果接口。
 func isAIReviewPattern(pattern string) bool {
@@ -80,15 +92,19 @@ func allowed(actor Principal, pattern string) bool {
 	case "GET " + ScreenWatermarkPath:
 		return role == SystemAdmin || role == Regulator || role == OrgAdmin || role == Operator
 	case "PUT " + ScreenWatermarkPath:
-		return role == SystemAdmin
+		return role == SystemAdmin || role == Regulator
 	}
 	if pattern == "POST /api/v1/ai-review/uploads" {
-		return role == SystemAdmin
+		return role == SystemAdmin || role == Regulator
 	}
 	if isAIReviewPattern(pattern) {
 		pattern = reportAuditPattern
 	}
 	if pattern == institutionAccountPattern {
+		return role == SystemAdmin || role == Regulator
+	}
+	if pattern == "GET "+adminUsersPattern || pattern == "POST "+adminUsersPattern ||
+		pattern == "PATCH "+adminUsersPattern+"/{id}" || pattern == "GET "+adminUserOptionsPattern {
 		return role == SystemAdmin
 	}
 	if pattern == registrationListPattern || pattern == registrationReviewPattern {
@@ -99,7 +115,7 @@ func allowed(actor Principal, pattern string) bool {
 		return false
 	}
 	if path == directoryOptions {
-		return method == "GET" && (role == SystemAdmin || role == OrgAdmin || role == Operator)
+		return method == "GET" && (role == SystemAdmin || role == Regulator || role == OrgAdmin || role == Operator)
 	}
 	switch {
 	case strings.HasPrefix(path, "/api/v1/institution/"):
@@ -113,81 +129,11 @@ func allowed(actor Principal, pattern string) bool {
 	case role == SystemAdmin:
 		return true
 	case role == Regulator:
-		if pattern == "GET /api/v1/dashboard/district-response" ||
-			pattern == "GET /api/v1/dashboard/risk-by-district" {
-			return slices.Contains(cityDistricts[quzhouCityCode], actor.AreaCode)
-		}
-		return regulatorAllowed(method, path)
+		// 监管员的角色能力与系统管理员一致；业务数据范围仍由辖区过滤兜底。
+		return true
 	default:
 		return false
 	}
-}
-
-// regulatorAllowed 用途为开放已接通辖区筛选的业务接口和共享知识条目。
-// 参数 method、path 为实际匹配的接口方法和路径。
-// 返回值 确认具备辖区校验或属于共享知识数据时为真。
-func regulatorAllowed(method, path string) bool {
-	switch method + " " + strings.TrimPrefix(path, "/api/v1") {
-	case "PUT /filings/{id}/prechecks/review/{ruleId}",
-		"PUT /filings/{id}/prechecks/{jobId}/issues/{issueId}/review",
-		"PUT /filings/{id}/prechecks/{jobId}/conclusions/{conclusionId}/review",
-		"POST /filings/{id}/prechecks/{jobId}/issues",
-		"POST /filings/{id}/review-actions",
-		"POST /filings/{id}/prechecks",
-		"POST /filings/{id}/prechecks/{jobId}/cancel",
-		"POST /filings/{id}/prechecks/{jobId}/visual-recheck",
-		"POST /filings/{id}/withdrawal/decision",
-		"POST " + reportAuditRoute,
-		"POST /filing-applications/{id}/review-actions",
-		"POST /filing-applications/{id}/withdrawal/decision",
-		"POST /implementations/{id}/actions",
-		"POST /remediations/{id}/review-actions",
-		"POST /remediations/reminders",
-		"POST /hazards",
-		"POST /hazards/{target}/{operation}",
-		"POST /alerts/{id}/actions",
-		"POST /supervisions",
-		"POST /supervisions/batches",
-		"POST /supervisions/batches/preview",
-		"POST /supervisions/{id}/actions",
-		"POST /supervisions/{id}/attachments",
-		"POST /supervisions/{id}/site-inspection/actions",
-		"POST /supervisions/{id}/site-inspection/attachments":
-		return true
-	case "GET /filings", "GET /filings/{id}", "GET /filings/{id}/review-history",
-		"GET /filings/{id}/prechecks/{jobId}", "GET /filings/{id}/prechecks/review",
-		"GET /filings/{id}/prechecks/{jobId}/stage-detail",
-		"GET /filings/{id}/prechecks/{jobId}/stage-detail/{callId}",
-		"GET /filings/{id}/prechecks/{jobId}/issues",
-		"GET /filings/{id}/prechecks/{jobId}/conclusions",
-		"GET /filings/{id}/prechecks/{jobId}/material-comparison",
-		"GET /filings/{id}/withdrawal",
-		"GET /reports", "GET /reports/{id}", "GET /reports/{id}/review-history",
-		"GET /filings/{id}/attachments", "GET /filings/{id}/attachments/{attachmentId}",
-		"GET /filings/{id}/attachments/{attachmentId}/text",
-		"GET /reports/{id}/attachments", "GET /reports/{id}/attachments/{attachmentId}",
-		"GET /filing-applications", "GET /filing-applications/{id}",
-		"GET /filing-applications/{id}/review-history", "GET /filing-applications/{id}/withdrawal",
-		"GET /filing-applications/{id}/attachments", "GET /filing-applications/{id}/attachments/{attachmentId}",
-		"GET /implementations", "GET /implementations/{id}", "GET /implementations/{id}/history",
-		"GET /implementations/{id}/precheck",
-		"GET /remediations", "GET /remediations/statistics", "GET /remediations/export",
-		"GET /remediations/{id}", "GET /remediations/{id}/review-history",
-		"GET /remediations/{id}/attachments", "GET /remediations/{id}/attachments/{attachmentId}",
-		"GET /hazards", "GET /hazards/filing-options", "GET /hazards/export",
-		"GET /hazards/{id}", "GET /hazards/{id}/history",
-		"GET /hazards/{id}/attachments", "GET /hazards/{id}/attachments/{attachmentId}",
-		"GET /alerts", "GET /alerts/summary", "GET /alerts/supervision-leads", "GET /alerts/{id}",
-		"GET /supervisions/batches/template-options",
-		"GET /supervisions", "GET /supervisions/filing-options", "GET /supervisions/{id}",
-		"GET /supervisions/{id}/history", "GET /supervisions/{id}/attachments/{attachmentId}",
-		"GET /supervisions/{id}/site-inspection", "GET /supervisions/{id}/site-inspection/attachments/{attachmentId}",
-		"GET /review-feedback/{resource}/{id}",
-		"GET /knowledge", "GET /knowledge/{id}",
-		"GET /knowledge/{id}/versions", "GET /knowledge/{id}/versions/{version}":
-		return true
-	}
-	return false
 }
 
 // bindSubject 将已认证的主体名称绑定到迁移前已实现数据隔离的接口。
@@ -232,6 +178,16 @@ type sessionView struct {
 	Dashboard   *dashboardArea `json:"dashboardArea,omitempty"`
 }
 
+// businessPermissionCodes 返回业务角色共享的操作码；用户管理仍为平台超级管理员专属，
+// 不能把 admin.sys.user.edit 作为通用业务码下发，否则权限码会宣称一个未开放的页面。
+// 系统管理员在此清单外额外获得 userManagementEditPermission。
+// 参数 无。
+// 返回值 新的权限码切片，调用方修改不会影响其他账号。
+func businessPermissionCodes() []string {
+	return []string{knowledgeEditPermission, monitorRuleConfigPermission,
+		caseEditPermission, filingAuditPermission, registrationPermission}
+}
+
 // view 提供当前角色可用的数据范围、页面、菜单和操作权限。
 // 参数 actor 为已验证的账号信息。
 // 返回值 三端路由守卫与导航可直接使用的会话权限视图。
@@ -245,19 +201,21 @@ func view(actor Principal) sessionView {
 			"/implementations", "/reports", "/remediations", "/hazards", "/archives", "/alerts",
 			"/supervisions", "/material-expiries", "/assessment-dues", "/monitor/publications",
 			"/knowledge", "/dashboard", "/audit", "/workday-calendar", "/tag-catalog", "/institution-accounts",
-			"/operator-registrations", "/screen-watermark"}
-		data.Permissions = []string{"admin.agent.kb.edit", "admin.monitor.rule.config",
-			"admin.grade.case.edit", "admin.grade.filing.audit", "admin.sys.user.edit", registrationPermission}
+			"/operator-registrations", "/screen-watermark", "/system/users"}
+		data.Permissions = append(businessPermissionCodes(), userManagementEditPermission)
 	case Regulator:
 		data.DataScope, data.Home = "AREA", "/filings"
-		data.Menu = []string{"grade", "archive", "monitor", "agent", "system"}
-		data.Pages = []string{"/filings", "/filing-applications", "/implementations", "/reports",
-			"/remediations", "/hazards", "/alerts", "/supervisions", "/knowledge", "/flow", "/operator-registrations"}
+		data.Menu = []string{"home", "grade", "archive", "monitor", "agent", "system"}
+		data.Pages = []string{"/", "/flow", "/filings", "/filing-applications", "/filing-material-policy",
+			"/implementations", "/reports", "/remediations", "/hazards", "/archives",
+			"/archives/directory", "/archives/systems", "/alerts", "/supervisions",
+			"/material-expiries", "/assessment-dues", "/monitor/publications", "/knowledge",
+			"/dashboard", "/audit", "/workday-calendar", "/tag-catalog",
+			"/operator-registrations", "/screen-watermark", "/institution-accounts"}
 		if data.Dashboard = quzhouDashboard(actor.AreaCode); data.Dashboard != nil {
 			data.Menu = append(data.Menu, "screen")
-			data.Pages = append(data.Pages, "/dashboard")
 		}
-		data.Permissions = []string{"admin.grade.filing.audit", registrationPermission}
+		data.Permissions = businessPermissionCodes()
 	case OrgAdmin:
 		data = scopedView(data, "institution", "ORG", []string{"workbench", "filings", "implementations",
 			"reports", "hazards", "directory", "publications", "alerts", "feedback"},

@@ -1,6 +1,8 @@
 package cases
 
 import (
+	"grade-business/internal/access"
+
 	"bytes"
 	"mime/multipart"
 	"net/http"
@@ -229,6 +231,6 @@ func reportImportRequestWithField(t *testing.T, handler http.Handler, path, requ
 	req := httptest.NewRequest("POST", path, &body)
 	req.Header.Set("Content-Type", form.FormDataContentType())
 	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, req)
+	handler.ServeHTTP(response, req.WithContext(access.WithTaskDistrictScope(req.Context())))
 	return response
 }

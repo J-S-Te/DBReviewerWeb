@@ -213,7 +213,8 @@ func accessPrivacyApprove(t *testing.T, ctx context.Context, handler http.Handle
 	w := accessPrivacyRequest(t, ctx, handler, admin, http.MethodPost, registrationRoot+"/"+id+"/review-actions",
 		`{"decision":"approve","verified":true}`, http.StatusOK)
 	assertRegistrationPrivateValues(t, w.Body.String(), username, phone, alias, ciphertext)
-	login := fmt.Sprintf(`{"username":%q,"password":%q}`, strings.ToUpper(username), privacyTestPassword)
+	// 330802 属衢州，该城市运营者必须通过城市入口登录；缺 cityCode 会被正常的登录校验拒绝。
+	login := fmt.Sprintf(`{"username":%q,"password":%q,"cityCode":"330800"}`, strings.ToUpper(username), privacyTestPassword)
 	w = accessPrivacyRequest(t, ctx, handler, nil, http.MethodPost, authRoot+"/login", login, http.StatusOK)
 	if !strings.Contains(w.Body.String(), string(Operator)) || len(w.Result().Cookies()) != 1 {
 		t.Fatal("审批后应可使用原凭据登录并获得运营者会话")

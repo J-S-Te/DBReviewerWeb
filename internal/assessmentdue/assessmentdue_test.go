@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"grade-business/internal/access"
 	"grade-business/migrations"
 )
 
@@ -228,7 +229,7 @@ func seedDueFiling(t *testing.T, db *pgxpool.Pool) (string, string, string) {
 	return filing, tomorrow, later
 }
 
-// callDue 发出标准 HTTP 请求并核对状态和响应 JSON。
+// callDue 用途 发出标准 HTTP 请求并核对状态和响应 JSON。
 // 参数 t、router 为测试环境，method、path、input、status 为请求及预期状态。
 // 返回值 业务响应。
 func callDue(t *testing.T, router http.Handler, method, path string, input any, status int) map[string]any {
@@ -244,7 +245,7 @@ func callDue(t *testing.T, router http.Handler, method, path string, input any, 
 	request := httptest.NewRequest(method, path, bytes.NewReader(body))
 	request.Header.Set("Content-Type", "application/json")
 	response := httptest.NewRecorder()
-	router.ServeHTTP(response, request)
+	router.ServeHTTP(response, request.WithContext(access.WithTaskDistrictScope(request.Context())))
 	if response.Code != status {
 		t.Fatalf("%s %s = %d，期望 %d：%s", method, path, response.Code, status, response.Body)
 	}

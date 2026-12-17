@@ -90,15 +90,25 @@ func TestRoleAccessOnIsolatedDB(t *testing.T) {
 	area := accessLogin(t, hit, "access-area", regulator.AreaCode)
 	org := accessLogin(t, hit, institution.Username)
 	unit := accessLogin(t, hit, "access-unit")
+	for _, actor := range []*http.Cookie{sys, area} {
+		if session := hit(actor, "GET", "/api/v1/auth/session", nil, 200).Body.String(); !strings.Contains(session, `"/audit"`) {
+			t.Fatalf("系统管理员与监管员会话应包含审计日志页: %s", session)
+		}
+	}
+	for _, actor := range []*http.Cookie{org, unit} {
+		if session := hit(actor, "GET", "/api/v1/auth/session", nil, 200).Body.String(); strings.Contains(session, `"/audit"`) {
+			t.Fatalf("机构端与运营者端不应包含审计日志页: %s", session)
+		}
+	}
 	snapshot := hit(area, "GET", "/api/v1/filings", nil, 200).Body.String()
 	if !strings.Contains(snapshot, own) || strings.Contains(snapshot, other) {
 		t.Fatalf("辖区备案列表超出范围: %s", snapshot)
 	}
 	hit(area, "GET", "/api/v1/filings/"+own+"/review-history", nil, 200)
 	hit(area, "GET", "/api/v1/filings/"+other, nil, 404)
-	hit(area, "POST", "/api/v1/knowledge", map[string]string{}, 403)
+	hit(area, "POST", "/api/v1/knowledge", map[string]string{}, 400)
 	hit(area, "GET", "/api/v1/knowledge", nil, 200)
-	hit(area, "GET", "/api/v1/archives/units", nil, 403)
+	hit(area, "GET", "/api/v1/archives/units", nil, 200)
 	hit(sys, "GET", "/api/v1/filings/"+other, nil, 200)
 	t.Run("结束本辖区预审", func(t *testing.T) {
 		otherPath := "/api/v1/filings/" + other + "/prechecks"
@@ -131,7 +141,8 @@ func TestRoleAccessOnIsolatedDB(t *testing.T) {
 	})
 	for _, path := range []string{"/api/v1/reports/import-matches", "/api/v1/reports/import-drafts"} {
 		hit(nil, "POST", path, nil, 401)
-		for _, actor := range []*http.Cookie{area, org, unit} {
+		hit(area, "POST", path, nil, 400)
+		for _, actor := range []*http.Cookie{org, unit} {
 			hit(actor, "POST", path, nil, 403)
 		}
 	}
@@ -145,9 +156,15 @@ func TestRoleAccessOnIsolatedDB(t *testing.T) {
 	assertInstitutionDraftScope(t, db, hit, org, unit)
 	hit(unit, "GET", "/api/v1/operator/filings?organization=其他单位", nil, 403)
 	hit(unit, "GET", "/api/v1/dashboard/statistics", nil, 403)
-	for _, actor := range []*http.Cookie{area, org, unit} {
+	// 审计日志只对系统管理员和监管员开放；机构和运营者端不得进入列表或导出。
+	hit(nil, "GET", "/api/v1/audit", nil, 401)
+	for _, actor := range []*http.Cookie{org, unit} {
+		hit(actor, "GET", "/api/v1/audit", nil, 403)
 		hit(actor, "GET", "/api/v1/audit/export", nil, 403)
 	}
+	hit(area, "GET", "/api/v1/audit", nil, 200)
+	hit(area, "GET", "/api/v1/audit/export", nil, 200)
+	hit(sys, "GET", "/api/v1/audit", nil, 200)
 	hit(nil, "GET", "/api/v1/audit/export", nil, 401)
 	export := hit(sys, "GET", "/api/v1/audit/export", nil, 200)
 	if !strings.HasPrefix(export.Header().Get("Content-Type"), "text/csv") {
@@ -208,7 +225,7 @@ func TestRoleAccessOnIsolatedDB(t *testing.T) {
 	hit(unit, "POST", "/api/v1/auth/logout", nil, 204)
 	hit(unit, "GET", "/api/v1/auth/session", nil, 401)
 	var denied int
-	if err := db.QueryRow(t.Context(), "SELECT count(*) FROM access_events WHERE event='denied' AND operator_id IS NOT NULL").Scan(&denied); err != nil || denied < 10 {
+	if err := db.QueryRow(t.Context(), "SELECT count(*) FROM system_audit_events WHERE action='denied' AND actor_id IS NOT NULL").Scan(&denied); err != nil || denied < 10 {
 		t.Fatalf("未逐笔登记拒绝事件: count=%d error=%v", denied, err)
 	}
 }
@@ -256,7 +273,7 @@ func assertOperatorFilingWithoutInstitution(t *testing.T, handler http.Handler,
 	}
 	body = hit(operator, "GET", local, nil, 200).Body.Bytes()
 	if err := json.Unmarshal(body, &detail); err != nil || len(detail.Number) != 17 ||
-		!strings.HasPrefix(detail.Number, "33080099") ||
+		!strings.HasPrefix(detail.Number, "33100099") ||
 		detail.Status != "approved" || detail.AssessmentOrg != "" || !detail.AssessmentOrgOptional {
 		t.Fatalf("无测评机构的首报终审结果错误：%s", body)
 	}
@@ -447,7 +464,7 @@ func checkFilingNumberReview(t *testing.T, hit requestAccess, path, id string, v
 	var detail struct{ Number, Status string }
 	body := hit(operator, "GET", "/api/v1/operator/filings/"+id, nil, 200).Body.Bytes()
 	if err := json.Unmarshal(body, &detail); err != nil || detail.Status != "approved" ||
-		!strings.HasPrefix(detail.Number, "33080099") || len(detail.Number) != 17 {
+		!strings.HasPrefix(detail.Number, "33100099") || len(detail.Number) != 17 {
 		t.Fatalf("运营者详情未同步最终编号和审批状态: %s", body)
 	}
 	return detail.Number
@@ -598,11 +615,11 @@ func accessSubjects(t *testing.T, db *pgxpool.Pool) (string, string, string, str
 		}
 	}
 	for _, row := range []struct {
-		name string
-		id   *string
-	}{{"权限机构甲", &org}, {"权限机构乙", &otherOrg}} {
-		err := db.QueryRow(t.Context(), `INSERT INTO directory_parties(kind, scope_name, name, code, qualification, valid_until)
-			VALUES ('institution',$1,$1,$1,'测试资质',current_date+30) RETURNING id::text`, row.name).Scan(row.id)
+		name, district string
+		id             *string
+	}{{"权限机构甲", "椒江区", &org}, {"权限机构乙", "黄岩区", &otherOrg}} {
+		err := db.QueryRow(t.Context(), `INSERT INTO directory_parties(kind, scope_name, name, code, district, qualification, valid_until)
+			VALUES ('institution',$1,$1,$1,$2,'测试资质',current_date+30) RETURNING id::text`, row.name, row.district).Scan(row.id)
 		if err != nil {
 			t.Fatal(err)
 		}

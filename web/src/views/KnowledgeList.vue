@@ -56,6 +56,7 @@ function afterImport(result: KnowledgeImportResult) {
 
 <template>
   <section class="v2-list" aria-label="知识库">
+    <p class="muted" role="note">知识库为全平台共享配置，修改、导入或停用会影响所有城市。</p>
     <form class="v2-list-toolbar" @submit.prevent="search">
       <div class="v2-toolbar-row">
         <label class="field">

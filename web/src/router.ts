@@ -1,7 +1,12 @@
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 import { canVisit, deniedRoute, refreshSession, reviewLoginDestination, session } from './lib/session'
+import { loginDestination } from './lib/loginEntry'
 import { reportReviewRoutes } from './report-review/routes'
 import { caseLabels, type CaseKind } from './lib/domain'
+
+function isLoginPage(path: string) {
+  return path === '/login' || path.startsWith('/login/')
+}
 
 /**
  * 用途 统一登记备案或测评的各个直接访问页面。
@@ -59,7 +64,7 @@ const loadSignIn = () => import('./views/SignIn.vue')
 export const router = createRouter({
   history: createWebHistory(),
   routes: [
-    { path: '/login', component: loadSignIn, meta: { authLayout: true } },
+    { path: '/login/:city?', component: loadSignIn, meta: { authLayout: true } },
     { path: '/operator-register', component: () => import('./views/OperatorRegister.vue'),
       meta: { authLayout: true, title: '运营单位注册' } },
     { path: '/operator-registrations', component: () => import('./views/OperatorRegistrationReview.vue'),
@@ -67,6 +72,8 @@ export const router = createRouter({
     { path: '/account/password', component: loadSignIn, meta: { authLayout: true } },
     { path: '/institution-accounts', component: () => import('./views/InstitutionAccounts.vue'),
       meta: { section: 'institution-accounts', title: '机构用户' } },
+    { path: '/system/users', component: () => import('./views/AdminUsers.vue'),
+      meta: { section: 'system-users', title: '用户管理' } },
     { path: '/', component: () => import('./views/Workbench.vue'), meta: { section: 'home', title: '工作台' } },
     ...caseRoutes('filings'),
     { path: '/filings/:id/material-review', component: () => import('./views/FilingReview.vue'),
@@ -109,7 +116,7 @@ export const router = createRouter({
     { path: '/dashboard', component: () => import('./views/CommandDashboard.vue'),
       meta: { section: 'screen', title: '指挥驾驶舱', fullscreenLayout: true } },
     { path: '/audit', component: () => import('./views/BusinessAudit.vue'),
-      meta: { section: 'audit', title: '业务操作审计' } },
+      meta: { section: 'audit', title: '审计日志' } },
     { path: '/workday-calendar', component: () => import('./views/WorkdayCalendar.vue'),
       meta: { section: 'workday-calendar', title: '工作日历' } },
     { path: '/tag-catalog', component: () => import('./views/TagCatalog.vue'),
@@ -207,8 +214,8 @@ export const router = createRouter({
 })
 
 router.beforeEach(async to => {
-  const publicPage = to.path === '/login' || to.path === '/operator-register'
-  if (to.path === '/login') {
+  const publicPage = isLoginPage(to.path) || to.path === '/operator-register'
+  if (isLoginPage(to.path)) {
     void loadSignIn().catch(() => {
       // 这里只进行预加载，实际路由加载失败由 Vue Router 报告。
     })
@@ -218,15 +225,15 @@ router.beforeEach(async to => {
     actor = await refreshSession()
   } catch {
     session.value = null
-    return publicPage ? true : { path: '/login', query: { redirect: to.fullPath } }
+    return publicPage ? true : loginDestination(to.fullPath)
   }
   if (!actor) {
-    return publicPage ? true : { path: '/login', query: { redirect: to.fullPath } }
+    return publicPage ? true : loginDestination(to.fullPath)
   }
   if (actor.mustChangePassword) {
     if (to.path === '/account/password') return true
     const redirect = canVisit(actor, '/review')
-      ? reviewLoginDestination(to.path === '/login' ? to.query.redirect : to.fullPath, to.hash)
+      ? reviewLoginDestination(isLoginPage(to.path) ? to.query.redirect : to.fullPath, to.hash)
       : undefined
     return { path: '/account/password', query: { redirect } }
   }
@@ -257,7 +264,7 @@ router.afterEach((to, _from, failure) => {
 
 window.addEventListener('grade-business-session-expired', () => {
   const current = router.currentRoute.value
-  if (current.path !== '/login') {
-    void router.replace({ path: '/login', query: { redirect: current.fullPath } })
+  if (!isLoginPage(current.path)) {
+    void router.replace(loginDestination(current.fullPath))
   }
 })

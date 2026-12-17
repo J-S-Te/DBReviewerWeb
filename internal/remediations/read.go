@@ -68,7 +68,7 @@ func (s *Service) get(ctx context.Context, id string) (detail, error) {
 		return detail{}, errNotFound
 	}
 	item.AllowedActions = allowedActions(item.Status, hasMaterials)
-	if access.Districts(ctx) != nil && item.Status != pendingReview {
+	if actor, ok := access.Current(ctx); ok && actor.Role == access.Regulator && item.Status != pendingReview {
 		item.AllowedActions = []string{}
 	}
 	if operatorOrganization(ctx) != "" && item.Status == pendingReview {

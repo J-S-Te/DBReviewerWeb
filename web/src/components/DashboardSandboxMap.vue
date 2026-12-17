@@ -79,7 +79,7 @@ let beacons: THREE.Mesh[] = []
 let scanRing: THREE.Mesh | undefined
 let blockGroup: THREE.Group | undefined
 let pickMeshes: THREE.Mesh[] = []
-let labelEls: HTMLButtonElement[] = []
+let labelEls = new Map<string, HTMLButtonElement>()
 let entries: {
   district: string
   worldCenter: THREE.Vector3
@@ -300,6 +300,7 @@ function pick(event: PointerEvent | MouseEvent): string | null {
   const rect = renderer!.domElement.getBoundingClientRect()
   pointer.x = ((event.clientX - rect.left) / rect.width) * 2 - 1
   pointer.y = -((event.clientY - rect.top) / rect.height) * 2 + 1
+  camera.updateMatrixWorld()
   raycaster.setFromCamera(pointer, camera)
   const hits = raycaster.intersectObjects(pickMeshes, false)
   return hits.length ? hits[0]!.object.userData.district as string : null
@@ -455,9 +456,10 @@ function syncSelectedMaterials() {
       edge.opacity = isSelected ? 1 : 0.6
     }
   }
-  for (let i = 0; i < labelEls.length; i++) {
-    const label = labelEls[i]!
-    const isSelected = entries[i]?.district === selected
+  for (const entry of entries) {
+    const label = labelEls.get(entry.district)
+    if (!label) continue
+    const isSelected = entry.district === selected
     label.classList.toggle('selected', isSelected)
     label.setAttribute('aria-pressed', isSelected ? 'true' : 'false')
   }
@@ -472,7 +474,7 @@ function rebuildLabels() {
   const box = labelBox.value
   if (!box) return
   box.innerHTML = ''
-  labelEls = []
+  labelEls.clear()
   const presentation = props.presentation ?? 'risk'
   for (const row of props.rows) {
     const button = document.createElement('button')
@@ -500,13 +502,14 @@ function rebuildLabels() {
       if (!props.locked) emit('select', row.district)
     })
     box.appendChild(button)
-    labelEls.push(button)
+    labelEls.set(row.district, button)
   }
-  labelSizes = []
+  labelSizes.clear()
+  labelPushed.clear()
 }
 
-let labelSizes: { w: number; h: number }[] = []
-const labelPushed: boolean[] = []
+const labelSizes = new Map<string, { w: number; h: number }>()
+const labelPushed = new Map<string, boolean>()
 
 /**
  * 用途 记录实际标签尺寸，供区县标签避让布局使用。
@@ -514,7 +517,10 @@ const labelPushed: boolean[] = []
  * 返回值 无，标签无尺寸时将在后续可见帧重新测量。
  */
 function measureLabels() {
-  labelSizes = labelEls.map(el => ({ w: el.offsetWidth, h: el.offsetHeight }))
+  labelSizes.clear()
+  for (const [district, element] of labelEls) {
+    labelSizes.set(district, { w: element.offsetWidth, h: element.offsetHeight })
+  }
 }
 
 /**
@@ -526,30 +532,33 @@ function updateHud() {
   if (!host.value || !camera) return
   const w = host.value.clientWidth
   const h = host.value.clientHeight
-  const visible: { index: number; x: number; y: number }[] = []
-  for (let i = 0; i < entries.length && i < labelEls.length; i++) {
-    const entry = entries[i]!
+  // 先同步相机世界矩阵/逆矩阵，再投影屏幕坐标。否则缩放和旋转后标签会滞后一帧，
+  // 放大时地区名会短暂落在相邻辖区上，看起来与辖区不匹配。
+  camera.updateMatrixWorld()
+  const visible: { district: string; x: number; y: number }[] = []
+  for (const entry of entries) {
+    const label = labelEls.get(entry.district)
+    if (!label) continue
     hudA.copy(entry.worldCenter).setY(entry.worldCenter.y + (props.riskPresentation ? 1.1 : 1)).project(camera)
     if (hudA.z > 1 || Math.abs(hudA.x) > 1.2 || Math.abs(hudA.y) > 1.2) {
-      labelEls[i]!.style.opacity = '0'
+      label.style.opacity = '0'
       continue
     }
-    labelEls[i]!.style.opacity = '1'
-    visible.push({ index: i, x: (hudA.x * 0.5 + 0.5) * w, y: (-hudA.y * 0.5 + 0.5) * h })
+    label.style.opacity = '1'
+    visible.push({ district: entry.district, x: (hudA.x * 0.5 + 0.5) * w, y: (-hudA.y * 0.5 + 0.5) * h })
   }
   if (visible.length) {
-    if (labelSizes.length !== labelEls.length || labelSizes.some(size => !size.w)) measureLabels()
-    if (labelPushed.length !== labelEls.length) labelPushed.length = labelEls.length
+    if (labelSizes.size !== labelEls.size || [...labelSizes.values()].some(size => !size.w)) measureLabels()
     // 相邻区县的标签互相遮挡时，按纵向顺序把后者向下顺移，保证每个区县名都完整可读。
     visible.sort((a, b) => a.y - b.y)
     const placed: { x: number; y: number; w: number; h: number }[] = []
     for (const item of visible) {
-      const size = labelSizes[item.index] ?? { w: 0, h: 0 }
+      const size = labelSizes.get(item.district) ?? { w: 0, h: 0 }
       let top = item.y
       let pushed = false
       for (let guard = 0; guard < visible.length; guard++) {
         // 已顺移的标签要多让出一段距离才复位，避免相机缓慢移动时在临界点来回跳动。
-        const margin = labelPushed[item.index] && !pushed ? 14 : 3
+        const margin = labelPushed.get(item.district) && !pushed ? 14 : 3
         const hit = placed.find(box =>
           Math.abs(item.x - box.x) < (size.w + box.w) / 2 + 4 &&
           top + size.h / 2 > box.y - box.h / 2 - margin &&
@@ -558,10 +567,11 @@ function updateHud() {
         top = hit.y + hit.h / 2 + 3 + size.h / 2
         pushed = true
       }
-      labelPushed[item.index] = pushed
+      labelPushed.set(item.district, pushed)
       placed.push({ x: item.x, y: top, w: size.w, h: size.h })
-      labelEls[item.index]!.style.left = `${item.x}px`
-      labelEls[item.index]!.style.top = `${top}px`
+      const label = labelEls.get(item.district)!
+      label.style.left = `${item.x}px`
+      label.style.top = `${top}px`
     }
   }
   if (northEl.value) {

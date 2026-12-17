@@ -270,3 +270,15 @@ test('审批摘要使用终审卡的处置分类，保留旧批次范围回执�
   }
   assert.equal(auditReviewSummary(coverage), '明确缺陷 0 · 建议关注 0 · 材料待核 1 · 外部待查 1 · 技术未完成 1')
 })
+
+test('终审卡片摘要使用人工复核后的有效结论，不把已撤回项计为缺陷', () => {
+  const coverage = { conclusions: [
+    { id: '1', conclusion: 'defect', effectiveConclusion: 'dismissed' },
+    { id: '2', conclusion: 'defect', effectiveConclusion: 'checked' },
+    { id: '3', conclusion: 'pending', reviewKind: 'material', effectiveConclusion: 'defect' },
+    { id: '4', conclusion: 'attention', effectiveConclusion: 'defect' },
+    { id: '5', conclusion: 'attention', effectiveConclusion: 'attention' },
+    { id: '6', conclusion: 'pending', reviewKind: 'external', effectiveConclusion: 'pending' },
+  ] }
+  assert.equal(auditReviewSummary(coverage), '明确缺陷 2 · 建议关注 1 · 材料待核 0 · 外部待查 1 · 不采纳 1 · 已核对 1')
+})

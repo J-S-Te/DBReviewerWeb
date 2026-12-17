@@ -8,7 +8,10 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-type service struct{ pool *pgxpool.Pool }
+type service struct {
+	pool      *pgxpool.Pool
+	districts func(context.Context) []string
+}
 
 type reader interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
@@ -59,6 +62,14 @@ const partySource = `
 	FROM directory_parties p
 	WHERE p.kind=$1 AND ($3='' OR p.id::text=$3) AND $4=''
 	AND ($2='' OR CASE p.kind WHEN 'institution' THEN p.scope_name=$2 ELSE ` + scopedUnit + ` END)
+	AND ($11::text[] IS NULL OR p.district=ANY($11::text[])
+	  OR (p.kind='institution' AND (EXISTS (
+	      SELECT 1 FROM directory_unit_memberships m JOIN directory_parties u ON u.id=m.unit_id
+	      WHERE m.institution_id=p.id AND btrim(u.district)=ANY($11::text[]))
+	    OR EXISTS (
+	      SELECT 1 FROM business_cases f JOIN directory_parties u ON u.id=f.directory_unit_id
+	      WHERE f.directory_institution_id=p.id AND f.kind='filing' AND f.discarded_at IS NULL
+	        AND u.kind='unit' AND btrim(u.district)=ANY($11::text[])))))
 	UNION ALL
 	SELECT '',legacy.name,legacy.name,'','','','','','','','','active',true,false,0,
 	       CASE WHEN $9::bool THEN 0 ELSE legacy.system_count END,0,'','','',NULL::timestamptz,'',''
@@ -66,7 +77,11 @@ const partySource = `
 	    SELECT CASE $1 WHEN 'unit' THEN f.organization_name ELSE f.assessment_org END AS name,
 	           count(*) AS system_count
 	    FROM business_cases f WHERE ` + activeFilings + `
-	    AND ($2='' OR f.assessment_org=$2) GROUP BY 1
+	    AND ($2='' OR f.assessment_org=$2)
+	    AND ($11::text[] IS NULL OR EXISTS (
+	        SELECT 1 FROM directory_parties legacy_unit
+	        WHERE legacy_unit.id=f.directory_unit_id AND legacy_unit.kind='unit'
+	          AND btrim(legacy_unit.district)=ANY($11::text[]))) GROUP BY 1
 	) legacy
 	WHERE $3='' AND legacy.name<>'' AND NOT EXISTS(
 	    SELECT 1 FROM directory_parties p WHERE p.kind=$1
@@ -91,6 +106,7 @@ const peopleSource = `
 	FROM directory_people p JOIN directory_parties a ON p.institution_id=a.id
 	WHERE $1='person' AND ($2='' OR a.scope_name=$2) AND ($3='' OR p.id::text=$3)
 	AND ($4='' OR a.id::text=$4)
+	AND ($11::text[] IS NULL OR a.district=ANY($11::text[]))
 `
 
 const readDirectory = `SELECT ` + entriesProjection + ` FROM directory_results
@@ -123,13 +139,21 @@ func queryDirectory(ctx context.Context, q reader, input listFilter, id string) 
 	}
 	return q.Query(ctx, "WITH directory_results AS ("+source+") "+readDirectory,
 		input.kind, input.scope, id, input.institutionID, input.status, input.query,
-		input.cursorName, input.cursorKey, input.options, pageSize+1)
+		input.cursorName, input.cursorKey, input.options, pageSize+1, input.districts)
 }
 
 // list 查询有界的名录及其真实状态，旧备案保持只读可识别。
 // 参数 ctx 为请求上下文，input 指定类型、归属和查询条件。
 // 返回值 目录分页或查询错误。
+func (s service) districtScope(ctx context.Context) []string {
+	if s.districts == nil {
+		return nil
+	}
+	return s.districts(ctx)
+}
+
 func (s service) list(ctx context.Context, input listFilter) (page[entry], error) {
+	input.districts = s.districtScope(ctx)
 	rows, err := queryDirectory(ctx, s.pool, input, "")
 	if err != nil {
 		return page[entry]{}, err
@@ -155,8 +179,12 @@ func scanEntry(row pgx.CollectableRow) (entry, error) {
 // readEntry 按标识和机构归属读取单条已登记名录。
 // 参数 ctx、q 为查询上下文及连接，kind、scope、id 限定条目的类别和范围。
 // 返回值 名录条目或不存在、数据库错误。
-func readEntry(ctx context.Context, q reader, kind, scope, id string) (entry, error) {
-	rows, err := queryDirectory(ctx, q, listFilter{kind: kind, scope: scope, status: "all"}, id)
+func readEntry(ctx context.Context, q reader, kind, scope, id string, scoped ...[]string) (entry, error) {
+	input := listFilter{kind: kind, scope: scope, status: "all"}
+	if len(scoped) > 0 {
+		input.districts = scoped[0]
+	}
+	rows, err := queryDirectory(ctx, q, input, id)
 	if err != nil {
 		return entry{}, err
 	}
@@ -166,8 +194,8 @@ func readEntry(ctx context.Context, q reader, kind, scope, id string) (entry, er
 // history 返回当前机构有权访问的、从新到旧的目录变更记录。
 // 参数 ctx 为请求上下文，kind、scope、id 指定历史记录的目标，before 为空或分页位置。
 // 返回值 历史记录分页或数据库错误。
-func (s service) history(ctx context.Context, kind, scope, id string, before int64) (page[event], error) {
-	item, err := readEntry(ctx, s.pool, kind, scope, id)
+func (s service) history(ctx context.Context, kind, scope, id string, before int64, scoped ...[]string) (page[event], error) {
+	item, err := readEntry(ctx, s.pool, kind, scope, id, scoped...)
 	if err != nil {
 		return page[event]{}, err
 	}
