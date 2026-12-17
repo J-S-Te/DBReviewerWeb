@@ -42,15 +42,16 @@ func NewAssistantProxy(baseURL, apiToken string) *AssistantProxy {
 	return p
 }
 
-// Register 用途 注册运营者权限策略识别的四条固定路由。
+// Register 用途 注册运营者权限策略识别的固定路由。
 // 参数 p 为填报服务代理，mux 为随后由 access.Protect 包装的业务路由表。
 // 返回值 无。
 func (p *AssistantProxy) Register(mux *http.ServeMux) {
 	for pattern, path := range map[string]string{
-		access.AssistantGuides:   "/v1/guides",
-		access.AssistantValidate: "/v1/fields/validate",
-		access.AssistantAssist:   "/v1/fields/assist",
-		access.AssistantExport:   "/v1/documents/export",
+		access.AssistantGuides:    "/v1/guides",
+		access.AssistantValidate:  "/v1/fields/validate",
+		access.AssistantAssist:    "/v1/fields/assist",
+		access.AssistantPreflight: "/v1/documents/preflight",
+		access.AssistantExport:    "/v1/documents/export",
 	} {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 			p.forward(w, r, pattern, path)

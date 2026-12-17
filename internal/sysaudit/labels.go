@@ -64,6 +64,8 @@ func OperationLabel(method, pattern string) string {
 		return "备案填报单空 AI 辅助"
 	case access.AssistantValidate:
 		return "校验备案填报字段"
+	case access.AssistantPreflight:
+		return "导出前预检备案材料"
 	case access.AssistantExport:
 		return "导出备案填报材料"
 	}

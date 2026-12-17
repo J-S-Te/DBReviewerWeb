@@ -6,6 +6,8 @@ import { optionValues, toggleOption, type Guide, type RelatedPreview, type Valid
 const props = defineProps<{
   guide: Guide
   related: RelatedPreview
+  reuse: { value: string; sections: string[] }[]
+  inactive: boolean
   value: string
   selected: boolean
   validation?: Validation
@@ -46,6 +48,8 @@ function send(action: 'generate' | 'check') {
 
 const rule = computed(() => props.guide.validatorRule ?? { type: 'text' })
 const checked = computed(() => optionValues(rule.value, props.value))
+const required = computed(() => props.guide.required || (!props.inactive && props.guide.showWhen?.required))
+const available = computed(() => props.reuse.filter(item => item.value !== props.value.trim()))
 const narrative = computed(() => props.guide.docType === 'grading_report' ||
   (rule.value.min_length ?? 0) >= 8 || props.guide.section.includes('描述'))
 
@@ -63,9 +67,10 @@ function select(label: string) {
 
 <template>
   <article class="entry" :class="{ selected }" @focusin="emit('focus')" @click="emit('focus')">
+    <slot />
     <div class="caption">
       <label :id="'label-' + guide.fieldId" :for="guide.fieldId">
-        <span v-if="guide.required" class="required" aria-label="必填">*</span>{{ guide.section }}
+        <span v-if="required" class="required" aria-label="必填">*</span>{{ guide.section }}
       </label>
       <small v-if="rule.options?.length">{{ rule.type === 'multi_select' ? '可多选' : '单选' }}</small>
       <button v-if="rule.options?.length && value" type="button" class="text-action" @click="select('')">
@@ -73,6 +78,9 @@ function select(label: string) {
       </button>
     </div>
 
+    <p v-if="inactive && guide.showWhen" class="warning-message">
+      当前条件未满足。选择「{{ guide.showWhen.option }}」时适用，已填内容会保留在导出材料中。
+    </p>
     <div v-if="rule.options?.length" role="group" :aria-labelledby="'label-' + guide.fieldId"
       class="choices" :class="{ matrix: rule.type === 'matrix' }">
       <label v-for="(option, index) in rule.options" :key="option" :class="{ chosen: checked.includes(option) }">
@@ -84,9 +92,9 @@ function select(label: string) {
       </label>
     </div>
     <textarea v-else-if="narrative" :id="guide.fieldId" :value="value" rows="4"
-      :aria-required="guide.required" placeholder="填写本空内容，可换行"
+      :aria-required="required" placeholder="填写本空内容，可换行"
       @input="emit('edit', ($event.target as HTMLTextAreaElement).value)" @blur="emit('validate')" />
-    <input v-else :id="guide.fieldId" class="single" :value="value" :aria-required="guide.required"
+    <input v-else :id="guide.fieldId" class="single" :value="value" :aria-required="required"
       :type="rule.type === 'date' ? 'date' : 'text'" autocomplete="off"
       :inputmode="['positive','integer','district_code','postcode'].includes(rule.type) ? 'numeric' : 'text'"
       :placeholder="rule.type === 'credit_code' ? '18 位统一社会信用代码' : '请输入'"
@@ -95,6 +103,15 @@ function select(label: string) {
     <div v-if="validation" aria-live="polite">
       <p v-for="error in validation.errors" :key="error" class="error-message">{{ error }}</p>
       <p v-for="tip in validation.warnings" :key="tip" class="warning-message">{{ tip }}</p>
+    </div>
+    <div v-if="available.length" class="reuse">
+      <strong>{{ value.trim() || available.length > 1 ? '已有填写不一致，请核对后选用' : '可复用已填内容' }}</strong>
+      <div v-if="value.trim()" class="fact"><span>本空</span><b>{{ value }}</b></div>
+      <div v-for="item in available" :key="item.value" class="fact">
+        <span>{{ item.sections.join('、') }}</span><b>{{ item.value }}</b>
+        <button type="button" class="text-action" :disabled="busy"
+          @click="emit('edit', item.value); emit('validate')">填入本空</button>
+      </div>
     </div>
     <details class="extra">
       <summary>补充关键词（可选）</summary>
@@ -158,6 +175,11 @@ textarea { min-height: 96px; resize: vertical; line-height: 1.65; }
 .extra, .ai-note { font-size: 12px; line-height: 1.6; color: var(--muted); }
 .extra { margin-top: 8px; }
 .extra summary { width: fit-content; cursor: pointer; }
+.reuse { margin-top: 9px; background: var(--paper); padding: 10px; border: 1px solid var(--line);
+  border-radius: 7px; font-size: 12px; }
+.fact { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; margin-top: 8px;
+  gap: 8px; align-items: start; color: var(--muted); overflow-wrap: anywhere; }
+.fact b { font-weight: 500; color: var(--text); }
 .context { display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; }
 .context details { min-width: 0; }
 .context summary { color: var(--primary); }

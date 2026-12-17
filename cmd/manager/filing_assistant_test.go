@@ -20,7 +20,7 @@ import (
 
 const assistantPath = "/api/operator/filing-assistant/"
 
-// TestAssistantOnIsolatedPostgres 用途 使用本次发布的独立数据库与同机助手验证完整平台路由。
+// TestAssistantOnIsolatedPostgres 用途 使用本次发布的独立数据库与同机助手验证平台路由与预检权限。
 // 参数 t 为联调上下文，仅允许发布脚本指定本次临时 Unix 套接字，不读取业务库连接。
 // 返回值 无，登录、会话隔离、审计或材料回填错误时终止发布。
 func TestAssistantOnIsolatedPostgres(t *testing.T) {
@@ -50,6 +50,7 @@ func TestAssistantOnIsolatedPostgres(t *testing.T) {
 	handler := routes(cfg, db, records, precheck.New(db, materialSource(records)), http.NotFoundHandler())
 	hit := accessRequest(t, handler)
 	hit(nil, "GET", assistantPath+"guides", nil, http.StatusUnauthorized)
+	hit(nil, "POST", assistantPath+"preflight", map[string]any{"fieldValues": map[string]string{}}, 401)
 	for _, account := range []access.AccountInput{
 		{Username: "assistant-org", Name: "联调机构", Role: access.OrgAdmin, SubjectID: institution},
 		{Username: "assistant-unit", Name: "联调运营者", Role: access.Operator, SubjectID: unit},
@@ -59,7 +60,9 @@ func TestAssistantOnIsolatedPostgres(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	hit(accessLogin(t, hit, "assistant-org"), "GET", assistantPath+"guides", nil, http.StatusForbidden)
+	org := accessLogin(t, hit, "assistant-org")
+	hit(org, "GET", assistantPath+"guides", nil, http.StatusForbidden)
+	hit(org, "POST", assistantPath+"preflight", map[string]any{"fieldValues": map[string]string{}}, 403)
 	operator := accessLogin(t, hit, "assistant-unit")
 	checkAssistantRequests(t, hit, operator)
 	var logged bool
@@ -70,10 +73,10 @@ func TestAssistantOnIsolatedPostgres(t *testing.T) {
 	if err != nil || !logged {
 		t.Fatalf("缺少已拒绝外发的脱敏审计记录，数据库错误 %v", err)
 	}
-	t.Log("匿名 401、机构 403、运营者登录、字段查询、单空校验、拒绝外发审计与材料包通过")
+	t.Log("匿名 401、机构 403、运营者登录、字段查询、单空校验、全量预检与冲突定位、拒绝外发审计与材料包通过")
 }
 
-// 用途 在运营者正式会话中调用四个代理入口，模型操作只验证未授权拒绝。
+// 用途 在运营者正式会话中调用填报代理入口，模型操作只验证未授权拒绝。
 // 参数 t 为测试上下文，hit 为平台请求器，operator 为隔离账号登录后的 Cookie。
 // 返回值 无，菜单、下游结果或导出材料不符合约定时失败。
 func checkAssistantRequests(t *testing.T, hit requestAccess, operator *http.Cookie) {
@@ -103,7 +106,32 @@ func checkAssistantRequests(t *testing.T, hit requestAccess, operator *http.Cook
 	hit(operator, "POST", assistantPath+"assist", map[string]string{
 		"action": "check", "fieldId": "form_cover_unit_name", "currentText": "联调占位文字",
 	}, 403)
-	fields := map[string]string{id: "37", "report_title_name": "联调标题"}
+	fields := map[string]string{id: "37", "report_title_name": "联调标题",
+		"form_cover_date": "2026-02-30", "form_t3_03_level": "第二级", "report_summary_level": "第三级"}
+	preflight := hit(operator, "POST", assistantPath+"preflight", map[string]any{"fieldValues": fields}, 200)
+	var report struct {
+		CheckedCount int
+		Issues       []struct {
+			FieldID, Code   string
+			RelatedFieldIDs []string
+		}
+	}
+	if json.Unmarshal(preflight.Body.Bytes(), &report) != nil || report.CheckedCount != 212 {
+		t.Fatal("全量预检范围不正确")
+	}
+	var date, level bool
+	for _, issue := range report.Issues {
+		if issue.FieldID == "form_cover_date" && issue.Code == "format" {
+			date = true
+		}
+		if issue.FieldID == "form_t3_03_level" && issue.Code == "level" &&
+			len(issue.RelatedFieldIDs) == 1 && issue.RelatedFieldIDs[0] == "report_summary_level" {
+			level = true
+		}
+	}
+	if !date || !level {
+		t.Fatal("未定位错误日期或报告等级冲突")
+	}
 	res := hit(operator, "POST", assistantPath+"export", map[string]any{"fieldValues": fields}, 200)
 	if res.Header().Get("Content-Type") != "application/zip" || res.Header().Get("Content-Disposition") == "" {
 		t.Fatal("材料包响应头错误")

@@ -18,6 +18,7 @@ export interface Guide {
   pitfalls: string[]
   contextFields?: string[]
   fact?: string
+  showWhen?: { fieldId: string; option: string; required: boolean }
 }
 export interface Validation {
   fieldId: string
@@ -37,6 +38,7 @@ interface Results {
   guides: Guide[]
   validate: Validation
   assist: Suggestion
+  preflight: PreflightReport
   export: Blob
 }
 
@@ -149,11 +151,12 @@ const sensitive = /@|:\/\/|(?:[a-z0-9-]+\.)+[a-z]{2,}\b|(?:\d{1,3}\.){3}\d{1,3}|
 
 /**
  * 用途 按服务端指引筛选可预览的事实，跳过异常项，不截断用户填写的事实。
- * 参数 target 为目标空，guides 为指引索引，values 为当前草稿，conflict 表示对象名称冲突。
+ * 参数 target 为目标空，guides 为指引索引，values 为当前草稿，conflict 表示对象名称冲突，inactive 为暂不适用的字段。
  * 返回值 当前可关联的文字和跳过原因，未提供关联指引时按单空运行。
  */
 export function relatedFields(
   target: Guide, guides: Map<string, Guide>, values: Values, conflict: boolean,
+  inactive: Set<string> = new Set(),
 ): RelatedPreview {
   const items: RelatedPreview['items'] = []
   if (conflict && target.contextFields?.length) {
@@ -164,7 +167,7 @@ export function relatedFields(
   for (const id of target.contextFields ?? []) {
     const source = guides.get(id)
     const raw = values[id]?.trim()
-    if (!source || !raw || id === target.fieldId) continue
+    if (!source || !raw || id === target.fieldId || inactive.has(id)) continue
     const rule = source.validatorRule
     const options = rule.options ? optionValues(rule, raw) : []
     const value = rule.options ? options.join('；') : raw
@@ -179,4 +182,107 @@ export function relatedFields(
     total += size
   }
   return { items, note }
+}
+
+export interface PreflightIssue {
+  fieldId: string
+  relatedFieldIds?: string[]
+  code: 'missing' | 'format' | 'invalid_option' | 'conflict' | 'level' | 'warning'
+  message: string
+}
+
+export interface PreflightReport {
+  checkedCount: number
+  issues: PreflightIssue[]
+}
+
+export const issueLabels = {
+  missing: '待补填', format: '格式', invalid_option: '选框',
+  conflict: '不一致', level: '等级', warning: '请核对',
+}
+
+/**
+ * 用途 防止不完整或过期的检查响应显示为预检通过。
+ * 参数 report 为助手返回的预检结果，guides 为当前页面的字段索引。
+ * 返回值 可定位的完整报告，字段范围或结果异常时抛出提示。
+ */
+export function checkedReport(report: PreflightReport, guides: Map<string, Guide>) {
+  if (report?.checkedCount !== guides.size || !Array.isArray(report.issues) ||
+    report.issues.some(issue => !guides.has(issue?.fieldId) ||
+      (issue.code === 'invalid_option' && !guides.get(issue.fieldId)?.validatorRule.options?.length) ||
+      !Object.hasOwn(issueLabels, issue.code) || typeof issue.message !== 'string' ||
+      !issue.message.trim() || (issue.relatedFieldIds !== undefined &&
+        (!Array.isArray(issue.relatedFieldIds) || issue.relatedFieldIds.some(id => !guides.has(id)))))) {
+    throw new Error('预检结果与当前指引不匹配，请刷新后重试')
+  }
+  return report
+}
+
+/**
+ * 用途 按助手保证的父项在前顺序计算当前不适用的填写空，不改动草稿。
+ * 参数 guides 为原始有序指引，values 为当前草稿。
+ * 返回值 未触发或上级尚未启用的字段标识集合。
+ */
+export function inactiveFields(guides: Guide[], values: Values) {
+  const inactive = new Set<string>()
+  const selected = new Map<string, string[]>()
+  for (const guide of guides) {
+    const when = guide.showWhen
+    if (when && !selected.get(when.fieldId)?.includes(when.option)) {
+      inactive.add(guide.fieldId)
+    } else if (guide.validatorRule?.options) {
+      selected.set(guide.fieldId, optionValues(guide.validatorRule, values[guide.fieldId] ?? ''))
+    }
+  }
+  return inactive
+}
+
+/**
+ * 用途 仅在本机汇总同一事实的已有取值，按原文去重，禁止跨对象复用等级。
+ * 参数 target 为当前空，guides 为指引索引，values 为草稿，conflict 表示对象名称不同。
+ * 返回值 可明确选择的值和出处，不写入当前空或触发模型。
+ */
+export function reuseOptions(
+  target: Guide, guides: Map<string, Guide>, values: Values, conflict: boolean,
+) {
+  const options = new Map<string, { value: string; sections: string[] }>()
+  if (!target.fact || (conflict && target.fact !== 'object')) return []
+  for (const id of target.contextFields ?? []) {
+    const source = guides.get(id)
+    const value = values[id]?.trim()
+    if (!source || source.fact !== target.fact || id === target.fieldId || !value) continue
+    const rule = target.validatorRule
+    if ((rule?.options && !rule.options.includes(value)) ||
+      Array.from(value).length < (rule?.min_length ?? 1)) continue
+    const item = options.get(value) ?? { value, sections: [] }
+    item.sections.push(source.section)
+    options.set(value, item)
+  }
+  return [...options.values()]
+}
+
+/**
+ * 用途 将原文与建议中首个差异至最后一个差异之间的范围标出，避免切断 Unicode 码点。
+ * 参数 before 为点击时的原文，after 为模型返回的建议。
+ * 返回值 共同前后缀及原文、建议中间的变化区段。
+ */
+export function compareText(before: string, after: string) {
+  const old = Array.from(before)
+  const next = Array.from(after)
+  const size = Math.min(old.length, next.length)
+  let head = 0
+  let tail = 0
+  while (head < size && old[head] === next[head]) head++
+  while (tail < size - head && old[old.length - tail - 1] === next[next.length - tail - 1]) tail++
+  return {
+    start: old.slice(0, head).join(''), end: old.slice(old.length - tail).join(''),
+    removed: old.slice(head, old.length - tail).join(''),
+    added: next.slice(head, next.length - tail).join(''),
+  }
+}
+
+export interface Advice extends Suggestion {
+  original: string
+  sources: { section: string; value: string }[]
+  keywords: string
 }

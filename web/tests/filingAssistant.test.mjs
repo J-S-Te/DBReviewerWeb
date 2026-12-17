@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  checkedReport, compareText, inactiveFields, reuseOptions,
   assistantRequest, decodeDraft, draftKey, optionValues, relatedFields, conflictingObjects, toggleOption,
 } from '../src/operator/assistant/fields.ts'
 
@@ -83,4 +84,57 @@ test('只预览本空允许的已填事实，隐去联系方式、跨对象及�
   draft.users = '未知项'
   assert.equal(preview().items.length, 0)
   assert.equal(relatedFields({}, guides, draft, false).items.length, 0)
+})
+
+test('条件跟随印刷编码、多个选项与上级状态，收起不丢失已填值', () => {
+  const guides = [
+    { fieldId: 'used', validatorRule: { type: 'select', options: ['是','否'], codes: ['1','2'] } },
+    { fieldId: 'role', showWhen: { fieldId: 'used', option: '是' },
+      validatorRule: { type: 'multi_select', options: ['客户','其他'] } },
+    { fieldId: 'extra', showWhen: { fieldId: 'role', option: '其他' } },
+  ]
+  const draft = { used: '2', role: '客户；其他', extra: '说明' }
+  assert.deepEqual([...inactiveFields(guides, draft)], ['role','extra'])
+  draft.used = '1'
+  assert.equal(inactiveFields(guides, draft).size, 0)
+  draft.role = '客户'
+  assert.deepEqual([...inactiveFields(guides, draft)], ['extra'])
+  assert.equal(draft.extra, '说明')
+})
+
+test('复用同一事实时按原表分组并保留不同来源，不串用另一个对象的等级', () => {
+  const target = { fieldId: 'a', fact: 'level', contextFields: ['b','c','unit'] }
+  const index = new Map([['a',target], ['b',{ fieldId:'b', section:'结论', fact:'level' }],
+    ['c',{ fieldId:'c', section:'汇总', fact:'level' }], ['unit',{ fieldId:'unit',fact:'unit' }]])
+  const draft = { b:'第二级', c:'第二级', unit:'示例' }
+  assert.equal(reuseOptions(target,index,draft,false).length, 1)
+  draft.c = '第三级'
+  assert.deepEqual(reuseOptions(target,index,draft,false).map(item=>item.value), ['第二级','第三级'])
+  assert.deepEqual(reuseOptions(target,index,draft,true), [])
+  target.validatorRule = { options: ['第二级','第三级'] }
+  draft.b = '第一级'
+  assert.deepEqual(reuseOptions(target,index,draft,false).map(item=>item.value), ['第三级'])
+})
+
+test('原文和建议按共同前后缀标出变化并保留完整中文和特殊字符', () => {
+  assert.deepEqual(compareText('甲😀报修平台','甲🙂派单平台'),
+    { start:'甲', removed:'😀报修', added:'🙂派单', end:'平台' })
+  assert.equal(compareText('', '<b>不渲染标签</b>').added, '<b>不渲染标签</b>')
+  assert.equal(compareText('相同','相同').added, '')
+})
+
+test('全量预检走同源代理且不携带外发授权，损坏结果不得当作通过', async t => {
+  const draft = { fieldValues: { date: '2026-02-30' } }
+  const report = { checkedCount:1, issues:[{ fieldId:'date', code:'format', message:'错误日期' }] }
+  const guides = new Map([['date',{}]])
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    assert.equal(url, '/api/operator/filing-assistant/preflight')
+    assert.equal(init.headers.has('X-Authorize-External-Processing'), false)
+    assert.deepEqual(JSON.parse(init.body), draft)
+    return Response.json(report)
+  })
+  const result = await assistantRequest('preflight', draft)
+  assert.deepEqual(checkedReport(result,guides), report)
+  assert.throws(() => checkedReport({checkedCount:2,issues:[]},guides))
+  assert.throws(() => checkedReport({checkedCount:1,issues:[{fieldId:'other'}]},guides))
 })

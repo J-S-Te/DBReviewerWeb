@@ -5,13 +5,13 @@ import (
 	"testing"
 )
 
-// TestAssistantAccess 用途 验证仅运营者能通过四条单空服务路由，保持原始查询编码。
+// TestAssistantAccess 用途 验证仅运营者能通过填报服务路由，保持原始查询编码。
 // 参数 t 为测试上下文。
 // 返回值 无，角色越权、主体信息传往下游或新增通配授权时失败。
 func TestAssistantAccess(t *testing.T) {
 	const prefix = "/api/operator/filing-assistant/"
 	actor := Principal{ID: "account", Role: Operator, Subject: "示例单位"}
-	for _, pattern := range []string{"GET " + prefix + "guides", "POST " + prefix + "assist", "POST " + prefix + "validate", "POST " + prefix + "export"} {
+	for _, pattern := range []string{"GET " + prefix + "guides", "POST " + prefix + "assist", "POST " + prefix + "validate", "POST " + prefix + "preflight", "POST " + prefix + "export"} {
 		for _, role := range []Role{SystemAdmin, Regulator, OrgAdmin, Operator} {
 			if allowed(Principal{Role: role}, pattern) != (role == Operator) {
 				t.Errorf("%s 权限错误 %s", role, pattern)

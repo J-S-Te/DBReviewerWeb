@@ -49,7 +49,7 @@ func TestDisabled(t *testing.T) {
 	}
 }
 
-// TestProxy 用途 验证四种路径、查询字符串、服务令牌、请求隔离与响应字节。
+// TestProxy 用途 验证填报路径、查询字符串、服务令牌、请求隔离与响应字节。
 // 参数 t 为测试上下文。
 // 返回值 无，下传了会话、遗漏授权或修改响应时失败。
 func TestProxy(t *testing.T) {
@@ -60,6 +60,7 @@ func TestProxy(t *testing.T) {
 		{"guides?docType=filing%5Fform", "/v1/guides?docType=filing%5Fform", "application/json", `[{"fieldId":"字段"}]`, 200},
 		{"validate", "/v1/fields/validate", "application/json; charset=utf-8", `{"error":{"code":"invalid_json"}}`, 400},
 		{"assist", "/v1/fields/assist", "application/json", `{"pass":true}`, 200},
+		{"preflight", "/v1/documents/preflight", "application/json", `{"checkedCount":212,"issues":[]}`, 200},
 		{"export", "/v1/documents/export", "application/zip", "PK\x03\x04\x00\xff\x10", 200},
 	} {
 		t.Run(tc.route, func(t *testing.T) {
