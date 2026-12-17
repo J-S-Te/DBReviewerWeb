@@ -37,6 +37,7 @@ type issueItem struct {
 }
 
 type issueReviewInput struct {
+	correctionInput
 	MaterialRevision *int64 `json:"materialRevision"`
 	ExpectedVersion  *int64 `json:"expectedVersion"`
 	Decision         string `json:"decision"`
@@ -44,6 +45,7 @@ type issueReviewInput struct {
 }
 
 type manualIssueInput struct {
+	correctionInput
 	MaterialRevision *int64 `json:"materialRevision"`
 	RuleID           string `json:"ruleId"`
 	Subject          string `json:"subject"`
@@ -144,7 +146,9 @@ func (s *Service) issuePage(ctx context.Context, id, job string, offset int) (au
 	issues = append(consolidateReviewedIssues(issues, opinions), manual...)
 	start, end := min(offset, len(issues)), min(min(offset, len(issues))+50, len(issues))
 	filingcontract.AttachIssueReviewLocations(issueReviewDocuments(materials, reviews), issues[start:end],
-		func(doc filingcontract.Document) []filingcontract.Line { return s.issueReviewWordLines(ctx, id, doc, issues) })
+		func(doc filingcontract.Document) []filingcontract.Line {
+			return s.issueReviewWordLines(ctx, id, doc, issues)
+		})
 	page.Items = make([]issueItem, 0, end-start)
 	for _, issue := range issues[start:end] {
 		page.Items = append(page.Items, issueItem{Issue: issue, Review: opinions[issue.ID]})
@@ -237,7 +241,7 @@ func (s *Service) postManualIssue(w http.ResponseWriter, r *http.Request, readBa
 		Evidence: []filingcontract.Evidence{{AttachmentID: input.AttachmentID, Location: strings.TrimSpace(input.Location)}}}
 	var first int64
 	result, err := s.writeIssueReview(r.Context(), r.PathValue("id"), r.PathValue("jobId"), "",
-		issueReviewInput{MaterialRevision: input.MaterialRevision, ExpectedVersion: &first, Decision: "confirmed"},
+		issueReviewInput{MaterialRevision: input.MaterialRevision, ExpectedVersion: &first, Decision: "confirmed", correctionInput: input.correctionInput},
 		actor, &issue, readBatch)
 	respond(w, http.StatusCreated, result, err)
 }
@@ -314,7 +318,10 @@ func (s *Service) writeIssueReview(ctx context.Context, id, job, key string, inp
 			}
 		}
 		item, err = saveIssueDecision(ctx, tx, id, job, key, revision, issues, input, actor, manual)
-		return err
+		if err != nil {
+			return err
+		}
+		return recordCorrection(ctx, tx, id, job, revision, actor.ID, input.correctionInput, issueCorrection(item, manual != nil))
 	})
 	return item, err
 }

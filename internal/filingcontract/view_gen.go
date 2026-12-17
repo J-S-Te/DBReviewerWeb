@@ -25,6 +25,22 @@ import (
 
 const storageComparisonPending = "表六 12 与报告 R04 的存储位置待核，请确认同一定级对象、同一数据范围和相同存储用途。"
 
+// ExecutiveSummary 汇总当前终审结论及覆盖限制，不代表人工审批结果。
+type ExecutiveSummary struct {
+	RiskLevel          string             `json:"riskLevel"`
+	Headline           string             `json:"headline"`
+	TopFocus           []SummaryFocusItem `json:"topFocus"`
+	RoutineManualCount int                `json:"routineManualCount"`
+}
+
+// SummaryFocusItem 通过终审结论标识和可选原件出处定位需要优先核对的问题。
+type SummaryFocusItem struct {
+	Title        string    `json:"title"`
+	Description  string    `json:"description"`
+	ConclusionID string    `json:"conclusionId"`
+	EvidenceRef  *Evidence `json:"evidenceRef,omitempty"`
+}
+
 // AuditConclusion 保存跨规则、子项、覆盖缺口和质量意见的只读统一结论。
 type AuditConclusion struct {
 	checkpointScope     string
@@ -43,6 +59,7 @@ type AuditConclusion struct {
 	Title              string                `json:"title"`
 	Conclusion         string                `json:"conclusion"`
 	ReviewKind         string                `json:"reviewKind,omitempty"`
+	ReviewCategory     string                `json:"reviewCategory,omitempty"`
 	Change             string                `json:"change,omitempty"`
 	PreviousConclusion string                `json:"previousConclusion,omitempty"`
 	Reason             string                `json:"reason"`
@@ -506,6 +523,7 @@ type Coverage struct {
 	VisionSkipReason string                 `json:"visionSkipReason,omitempty"`
 	Quality          *QualityReview         `json:"quality,omitempty"`
 	Conclusions      []AuditConclusion      `json:"conclusions"`
+	ExecutiveSummary *ExecutiveSummary      `json:"executiveSummary,omitempty"`
 	FixedConclusions []AuditConclusion      `json:"fixedConclusions,omitempty"`
 	ConclusionDiff   *ConclusionDiff        `json:"conclusionDiff,omitempty"`
 	WindowLedger     []WindowReviewCoverage `json:"windowLedger,omitempty"`

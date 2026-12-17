@@ -28,12 +28,11 @@ func RenderWordPDF(ctx context.Context, source io.ReaderAt, size int64) (*os.Fil
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	select {
-	case docConversionSlots <- struct{}{}:
-		defer func() { <-docConversionSlots }()
-	case <-ctx.Done():
-		return nil, nil, ctx.Err()
+	release, err := localwork.AcquireHeavy(ctx)
+	if err != nil {
+		return nil, nil, err
 	}
+	defer release()
 	dir, err := os.MkdirTemp("", "filing-word-pdf-")
 	if err != nil {
 		return nil, nil, err

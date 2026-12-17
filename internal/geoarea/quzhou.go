@@ -40,7 +40,7 @@ var taizhou = map[string]string{
 
 // RegulatorAreas 返回在用监管区划的标准代码和名称。
 // 参数 无。
-// 返回值 含衢州和台州区划的独立映射。
+// 返回值 包含所有已开放监管区划的独立映射。
 func RegulatorAreas() map[string]string {
 	areas := maps.Clone(quzhou)
 	maps.Copy(areas, taizhou)

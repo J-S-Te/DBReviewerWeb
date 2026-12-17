@@ -1,188 +1,144 @@
 <script setup lang="ts">
-import { localizeAuditCheckpointText } from '../lib/filingAuditCheckpointLabels'
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref } from 'vue'
 import { api, errorText, isAbort } from '../lib/api'
-import { filingIssuesPath, getFilingIssuePage, putFilingIssueReview } from '../lib/useFilingAuditIssues'
-import { filingAuditScopeLabels } from '../lib/domain'
+import { filingIssuesPath } from '../lib/useFilingAuditIssues'
+import { filingBenchmarkSample } from '../lib/domain'
 import type { Attachment, FilingAuditIssue, FilingIssueDecision,
   FilingReviewItem, FilingRuleEvidence } from '../lib/domain'
+import FilingIssueCard from './FilingIssueCard.vue'
+import FilingReviewCitation from './FilingReviewCitation.vue'
+import V2RouteDialog from './V2RouteDialog.vue'
 
-const props = defineProps<{ path: string; jobId: string; attachments: Attachment[]; rules: FilingReviewItem[] }>()
-const emit = defineEmits<{ evidence: [evidence: FilingRuleEvidence, control: HTMLElement] }>()
-const endpoint = computed(() => filingIssuesPath(props.path, props.jobId))
-const issues = ref<FilingAuditIssue[]>([])
-const remarks = ref<Record<string, string>>({})
-const available = ref(false)
-const materialRevision = ref<number>()
-const nextOffset = ref<number>()
+const props = defineProps<{
+  path: string
+  jobId: string
+  attachments: Attachment[]
+  rules: FilingReviewItem[]
+  issues: FilingAuditIssue[]
+  materialRevision: number
+  disabled: boolean
+  issueFailure: string
+  remarks: Record<string, string>
+  review: (issue: FilingAuditIssue, decision: FilingIssueDecision, remark: string,
+    markAsBenchmarkSample?: boolean) => Promise<void>
+  reload: () => Promise<void>
+}>()
+const emit = defineEmits<{
+  evidence: [evidence: FilingRuleEvidence]
+  remark: [id: string, value: string]
+  close: []
+}>()
+const { path, jobId, materialRevision } = props
+const empty = { ruleId: '', attachmentId: '', location: '', subject: '', field: '', message: '' }
+const draft = ref({ ...empty })
+const sample = ref(false)
+const samples = ref<Record<string, boolean>>({})
 const failure = ref('')
-const loading = ref(false)
+const notice = ref('')
 const saving = ref(false)
-const adding = ref(false)
-const draft = ref({ ruleId: '', attachmentId: '', location: '', subject: '', field: '', message: '' })
-const decisionLabels = { confirmed: '已确认', dismissed: '已驳回', checked: '已核验范围' }
-const sourceLabels = { local_rules: '本地规则', deepseek: 'AI', summary: '预审摘要', coverage: '覆盖缺口', human: '人工补录' }
+const request = new AbortController()
 const titles = computed(() => new Map(props.rules.map(rule => [rule.ruleId, rule.title])))
-const busy = computed(() => loading.value || saving.value)
-let requests = new AbortController()
+const groups = computed(() => [
+  { title: '人工补录记录', items: props.issues.filter(item => item.source === 'human'), open: true },
+  { title: '逐条问题复核', items: props.issues.filter(item => item.source !== 'human'), open: false },
+].filter(group => group.items.length))
+const stale = computed(() => props.path !== path || props.jobId !== jobId ||
+  props.materialRevision !== materialRevision)
+const busy = computed(() => saving.value || stale.value || props.disabled)
+const draftCount = computed(() => Number(sample.value || Object.values(draft.value).some(Boolean)) +
+  Object.entries(samples.value).filter(([id, checked]) => checked && !props.remarks[id]?.trim()).length)
+defineExpose({ saving, draftCount })
 
 /**
- * 用途 获取当前备案批次的逐条发现与人工意见。
- * 参数 offset 为后续分页起点，零表示刷新当前批次。
- * 返回值 读取和应用审核结果的异步任务。
- */
-async function load(offset = 0) {
-  const operation = requests
-  loading.value = true
-  failure.value = ''
-  try {
-    const page = await getFilingIssuePage(endpoint.value, offset, operation.signal)
-    if (requests !== operation) return
-    available.value = page.available
-    materialRevision.value = page.materialRevision
-    issues.value = offset ? [...issues.value, ...page.items] : page.items
-    nextOffset.value = page.nextOffset
-  } catch (error) {
-    if (requests === operation && !isAbort(error)) failure.value = errorText(error)
-  } finally {
-    if (requests === operation) loading.value = false
-  }
-}
-
-/**
- * 用途 保存一条机器发现或覆盖缺口的监管复核结论。
- * 参数 item 为当前审核问题，decision 为用户选择的复核结论。
- * 返回值 意见保存后的异步任务。
- */
-async function save(item: FilingAuditIssue, decision: FilingIssueDecision) {
-  if (busy.value || materialRevision.value === undefined) return
-  const operation = requests
-  failure.value = ''
-  saving.value = true
-  try {
-    const updated = await putFilingIssueReview(endpoint.value, item.issueId, {
-      decision, remark: remarks.value[item.issueId] ?? '', materialRevision: materialRevision.value,
-      expectedVersion: item.review?.version ?? 0,
-    }, operation.signal)
-    if (operation === requests) {
-      issues.value = issues.value.map(issue => issue.issueId === updated.issueId ? updated : issue)
-      delete remarks.value[item.issueId]
-    }
-  } catch (error) {
-    if (operation === requests && !isAbort(error)) failure.value = errorText(error)
-  } finally {
-    if (operation === requests) saving.value = false
-  }
-}
-
-/**
- * 用途 保存人工发现的独立缺陷并刷新当前批次。
- * 参数 无，读取补录表单和当前材料版本。
- * 返回值 补录后的异步任务。
+ * 用途 保存带原件和审核项的人工补录，刷新工作台共用的问题列表。
+ * 参数 无。
+ * 返回值 保存结束时完成，失败时保留草稿和漏报标记。
  */
 async function add() {
-  if (busy.value || materialRevision.value === undefined) return
-  const operation = requests
-  failure.value = ''
+  if (busy.value) return
   saving.value = true
+  failure.value = notice.value = ''
   try {
-    await api<FilingAuditIssue>(endpoint.value, { method: 'POST', signal: operation.signal,
-      body: { ...draft.value, materialRevision: materialRevision.value } })
-    if (operation === requests) {
-      adding.value = false
-      draft.value = { ruleId: '', attachmentId: '', location: '', subject: '', field: '', message: '' }
-      await load()
-    }
+    const endpoint = filingIssuesPath(path, jobId)
+    await api<FilingAuditIssue>(endpoint, {
+      method: 'POST', signal: request.signal,
+      body: { ...draft.value, materialRevision, ...filingBenchmarkSample(sample.value, 'confirmed', 'manual_issue') },
+    })
+    if (request.signal.aborted || stale.value) return
+    notice.value = sample.value ? '已补录缺陷并标记为漏报样本。' : '已补录缺陷。'
+    sample.value = false
+    draft.value = { ...empty }
+    await props.reload()
   } catch (error) {
-    if (operation === requests && !isAbort(error)) failure.value = errorText(error)
+    if (!isAbort(error)) failure.value = errorText(error)
   } finally {
-    if (operation === requests) saving.value = false
+    saving.value = false
   }
 }
 
-watch(endpoint, () => {
-  requests.abort()
-  requests = new AbortController()
-  issues.value = []
-  remarks.value = {}
-  available.value = false
-  materialRevision.value = nextOffset.value = undefined
-  saving.value = adding.value = false
-  draft.value = { ruleId: '', attachmentId: '', location: '', subject: '', field: '', message: '' }
-  void load()
-}, { immediate: true })
-onBeforeUnmount(() => requests.abort())
+onBeforeUnmount(() => request.abort())
 </script>
 
 <template>
-  <section class="filing-issues" aria-label="逐条问题复核">
-    <header>
-      <h4>逐条问题复核</h4>
-      <button type="button" class="button neutral small" :disabled="busy" @click="load()">重新读取</button>
-      <button v-if="available" type="button" class="button neutral small" :disabled="busy || !rules.length"
-        @click="adding = !adding">{{ adding ? '收起补录' : '补录缺陷' }}</button>
-    </header>
-    <p v-if="failure" class="form-message error-message" role="alert">{{ failure }}</p>
-    <p v-if="loading && !issues.length" class="muted" role="status">正在读取问题…</p>
-    <p v-else-if="!available && !failure" class="muted">此批次没有逐条详情。</p>
-    <p v-else-if="available && !issues.length" class="muted">此批次暂无待复核问题。</p>
-    <form v-if="adding" class="issue-form" @submit.prevent="add">
-      <label>审核项 <select v-model="draft.ruleId" required>
-        <option value="" disabled>选择审核项</option>
-        <option v-for="rule in rules" :key="rule.ruleId" :value="rule.ruleId">{{ rule.title }}</option>
-      </select></label>
-      <label>原件 <select v-model="draft.attachmentId" required>
-        <option value="" disabled>选择原件</option>
-        <option v-for="file in attachments" :key="file.id" :value="file.id">{{ file.fileName }}</option>
-      </select></label>
-      <label>原件位置 <input v-model.trim="draft.location" maxlength="300" required /></label>
-      <label>备案对象 <input v-model.trim="draft.subject" maxlength="240" /></label>
-      <label>问题字段 <input v-model.trim="draft.field" maxlength="100" /></label>
-      <label>问题说明 <textarea v-model.trim="draft.message" rows="2" maxlength="2000" required /></label>
-      <button class="button neutral small" type="submit" :disabled="busy">保存缺陷</button>
+  <V2RouteDialog label="补录缺陷与逐条问题复核" :width="650" @close="emit('close')">
+    <h2>补录缺陷</h2>
+    <p class="muted">请填写预审遗漏的问题及其原件位置。勾选后会将这条缺陷标记为漏报样本。</p>
+    <form @submit.prevent="add">
+      <fieldset class="issue-form" :disabled="busy">
+        <label>审核项 <select v-model="draft.ruleId" required>
+          <option value="" disabled>选择审核项</option>
+          <option v-for="rule in rules" :key="rule.ruleId" :value="rule.ruleId">{{ rule.title }}</option>
+        </select></label>
+        <label>原件 <select v-model="draft.attachmentId" required>
+          <option value="" disabled>选择原件</option>
+          <option v-for="file in attachments" :key="file.id" :value="file.id">{{ file.fileName }}</option>
+        </select></label>
+        <label>原件位置 <input v-model.trim="draft.location" maxlength="300" required /></label>
+        <label>备案对象 <input v-model.trim="draft.subject" maxlength="240" /></label>
+        <label>问题字段 <input v-model.trim="draft.field" maxlength="100" /></label>
+        <label>问题说明 <textarea v-model.trim="draft.message" rows="2" maxlength="2000" required /></label>
+        <label class="issue-sample"><input v-model="sample" type="checkbox" />
+          标记为评测样本（AI 漏报）
+        </label>
+        <button class="button primary small" type="submit" :disabled="busy">保存缺陷</button>
+      </fieldset>
     </form>
-    <ol v-if="issues.length" class="issue-list">
-      <li v-for="item in issues" :key="item.issueId">
-        <strong>{{ [titles.get(item.ruleId ?? ''), item.code, sourceLabels[item.source]].filter(Boolean).join(' · ') }}</strong>
-        <small class="muted"> · {{ item.status === 'confirmed' ? '发现明确缺陷' : '待核实' }}</small>
-        <p>{{ item.message }}</p>
-        <template v-for="(evidence, index) in item.evidence" :key="index">
-          <button v-if="evidence.attachmentId" type="button" class="text-action"
-            @click="emit('evidence', evidence, $event.currentTarget as HTMLElement)">
-            {{ [evidence.fileName, evidence.scopeId && filingAuditScopeLabels[evidence.scopeId], evidence.location]
-              .filter(Boolean).join(' · ') || '查看原件' }}
-          </button>
-          <small v-else-if="evidence.location" class="muted">{{ evidence.location }}</small>
-        </template>
-        <p v-if="item.review" class="muted">{{ decisionLabels[item.review.decision] }} · {{ item.review.reviewer }}
-          <span v-if="item.review.remark"> · {{ item.review.remark }}</span>
-        </p>
-        <label>复核说明 <input v-model.trim="remarks[item.issueId]" maxlength="2000" :disabled="busy" /></label>
-        <div class="issue-actions">
-          <button v-if="item.kind === 'coverage'" type="button" class="button neutral small"
-            :disabled="busy || !remarks[item.issueId]" @click="save(item, 'checked')">标记已核验</button>
-          <template v-else>
-            <button type="button" class="button neutral small" :disabled="busy"
-              @click="save(item, 'confirmed')">确认缺陷</button>
-            <button type="button" class="button neutral small" :disabled="busy"
-              @click="save(item, 'dismissed')">驳回</button>
-          </template>
-        </div>
-      </li>
-    </ol>
-    <button v-if="nextOffset !== undefined" type="button" class="button neutral small" :disabled="busy"
-      @click="load(nextOffset)">查看更多问题</button>
-  </section>
+    <p v-if="failure || issueFailure" class="form-message error-message" role="alert">
+      {{ failure || issueFailure }}
+    </p>
+    <p v-if="stale" class="form-message warning-message" role="alert">批次或材料已更新，请核对后重新打开。</p>
+    <p v-if="notice" class="form-message" role="status">{{ notice }}</p>
+    <details v-for="group in groups" :key="group.title" :open="group.open">
+      <summary>{{ group.title }} · {{ group.items.length }} 项</summary>
+      <ol class="issue-list">
+        <li v-for="item in group.items" :key="item.issueId">
+          <strong>{{ titles.get(item.ruleId ?? '') }}</strong>
+          <FilingIssueCard :issue="item" :disabled="busy" :review="review"
+            :remark="remarks[item.issueId]" v-model:sample="samples[item.issueId]"
+            @update:remark="emit('remark', item.issueId, $event)">
+            <template #evidence>
+              <FilingReviewCitation v-for="(evidence, index) in item.evidence" :key="index"
+                :evidence="evidence" :accessible="attachments.some(file => file.id === evidence.attachmentId)"
+                @select="emit('evidence', $event)" />
+            </template>
+          </FilingIssueCard>
+        </li>
+      </ol>
+    </details>
+  </V2RouteDialog>
 </template>
 
 <style scoped>
-.filing-issues { margin-top: 1rem; min-width: 0; }
-.filing-issues header, .issue-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
-.filing-issues h4 { margin: 0 .25rem 0 0; }
-.issue-form { display: grid; gap: .5rem; margin: .75rem 0; }
-.issue-form label, .issue-list label { display: grid; gap: .25rem; }
+h2 { margin: 0; }
+.issue-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .7rem;
+  align-items: center; margin: .75rem 0; padding: 0; border: 0; min-width: 0; }
+.issue-form label { display: grid; gap: .25rem; }
+.issue-form label:has(textarea) { grid-column: 1 / -1; }
+.issue-form :is(input, textarea, select) { min-width: 0; }
+.issue-form .issue-sample { display: flex; align-items: center; gap: .35rem; }
+details { padding: .65rem 0; border-top: 1px solid var(--line); }
+summary { color: #315b86; font-weight: 600; cursor: pointer; }
 .issue-list { margin: .75rem 0; padding-left: 1.5rem; display: grid; gap: .75rem; }
-.issue-list li { display: list-item; overflow-wrap: anywhere; }
-.issue-list p { margin: .25rem 0; }
-.issue-actions { margin-top: .5rem; }
+.issue-list li { min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 540px) { .issue-form { grid-template-columns: minmax(0, 1fr); } }
 </style>
