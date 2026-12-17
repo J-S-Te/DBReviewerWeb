@@ -32,6 +32,7 @@ const registrationPhoneDomain = "operator_registrations.phone"
 var (
 	registrationPhone       = regexp.MustCompile(`^1[3-9][0-9]{9}$`)
 	errRegistrationArea     = errors.New("所属辖区不在当前办理范围")
+	errRegistrationConflict = errors.New("申请辖区与单位核定归属冲突")
 	errRegistrationUnit     = errors.New("单位名录与申请不一致或不可用")
 	errRegistrationAccount  = errors.New("单位已有账号")
 	errRegistrationUsername = errors.New("登录账号已被使用")
@@ -67,6 +68,7 @@ type registrationItem struct {
 	AreaCode          string `json:"areaCode"`
 	District          string `json:"district"`
 	RequestedDistrict string `json:"requestedDistrict,omitempty"`
+	ReviewConflict    bool   `json:"reviewConflict,omitempty"`
 	Reviewer          string `json:"reviewer,omitempty"`
 	ReviewRole        Role   `json:"reviewerRole,omitempty"`
 	SubjectID         string `json:"subjectId,omitempty"`
@@ -165,13 +167,13 @@ func registrationStoreError(err error) error {
 	}
 }
 
-// registrationFields 用途为读取审批展示字段并恢复已授权查看的账号和手机号。
+// registrationFields 用途 读取收件辖区、核对提示，并恢复审核人获准查看的账号和手机号。
 // 参数 ctx 为通过审核权限校验的上下文，item 为接收业务值的对象，row 为查询行。
 // 返回值 查询、扫描或解密错误。
 func registrationFields(ctx context.Context, item *registrationItem, row pgx.Row) error {
 	var requestedArea, phone, username, usernameCiphertext string
 	err := row.Scan(&item.ID, &item.sequence, &item.UnitName, &item.CreditCode, &item.ContactName,
-		&phone, &username, &usernameCiphertext, &item.AreaCode, &requestedArea, &item.Status,
+		&phone, &username, &usernameCiphertext, &item.AreaCode, &requestedArea, &item.ReviewConflict, &item.Status,
 		&item.CreatedAt, &item.ReviewedAt,
 		&item.Reason, &item.Reviewer, &item.ReviewRole, &item.SubjectID, &item.PendingCount)
 	if err != nil {
@@ -193,6 +195,17 @@ func registrationFields(ctx context.Context, item *registrationItem, row pgx.Row
 	return nil
 }
 
+// 已校验的六位行政代码以前四位标识地市。同市沿用核定区县，跨市或尚未核定的申请
+// 只交给填报辖区核对。未填辖区的旧申请及已办结记录保留原权限范围。
+const registrationReviewConflict = `(status='pending' AND requested_area_code<>''
+	AND left(requested_area_code,4)<>left(area_code,4))`
+
+const registrationReviewArea = `CASE WHEN ` + registrationReviewConflict + `
+	THEN requested_area_code ELSE area_code END`
+
+const registrationScope = `($2::text[] IS NULL OR (` + registrationReviewArea + `)=ANY($2))`
+
 const registrationColumns = `id::text,sequence,unit_name,credit_code,contact_name,phone,username,username_ciphertext,
-	area_code,requested_area_code,status,created_at,reviewed_at,reason,COALESCE(reviewer_name,''),
+	` + registrationReviewArea + `,requested_area_code,` + registrationReviewConflict + `,
+	status,created_at,reviewed_at,reason,COALESCE(reviewer_name,''),
 	COALESCE(reviewer_role,''),COALESCE(subject_id::text,'')`

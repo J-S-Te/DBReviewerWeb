@@ -7,11 +7,12 @@ import { formatTime } from '../lib/domain'
 import { reviewRegistrationPath, registrationStatuses } from '../lib/operatorRegistration'
 import type { RegistrationItem } from '../lib/operatorRegistration'
 import { queryValue, usePagedList } from '../lib/paging'
+import { refreshBusinessOnFocus } from '../lib/scopedBusiness'
 import { hasPermission } from '../lib/session'
 
 const route = useRoute()
 const creditCode = computed(() => queryValue(route.query.creditCode))
-const { keyword, filter, page, loading, failure, load, search, nextPage, previousPage } =
+const { keyword, filter, page, loading, failure, load, refresh, search, nextPage, previousPage } =
   usePagedList<RegistrationItem>(() => reviewRegistrationPath, 'status', () => 'creditCode')
 const dialog = ref<HTMLDialogElement>()
 const item = shallowRef<RegistrationItem>()
@@ -21,6 +22,10 @@ const reason = ref('')
 const notice = ref('')
 const actionError = ref('')
 const saving = ref(false)
+
+refreshBusinessOnFocus(() => {
+  if (!saving.value && !dialog.value?.open) void refresh()
+})
 
 /**
  * 用途 打开单条申请的审核确认框。
@@ -53,7 +58,11 @@ async function saveReview() {
     await load()
   } catch (error) {
     actionError.value = errorText(error)
-    if (error instanceof ApiError && (error.code === 'registration_reviewed' || error.status === 404)) await load()
+    if (error instanceof ApiError && (error.code === 'registration_reviewed' ||
+      error.code === 'registration_review_conflict' || error.status === 404)) {
+      if (error.code === 'registration_review_conflict') dialog.value?.close()
+      await load()
+    }
   } finally {
     saving.value = false
   }
@@ -85,12 +94,15 @@ async function saveReview() {
       empty-text="当前筛选范围内没有注册申请。" @retry="load">
       <div class="table-wrap v2-list-table">
         <table class="data-table">
-          <thead><tr><th>申请单位</th><th>监管辖区</th><th>管理员</th><th>申请状态</th><th>审核记录 / 操作</th></tr></thead>
+          <thead><tr><th>申请单位</th><th>收件辖区</th><th>管理员</th><th>申请状态</th><th>审核记录 / 操作</th></tr></thead>
           <tbody>
             <tr v-for="row in page.items" :key="row.id">
               <td><strong>{{ row.unitName }}</strong><br><span class="muted">{{ row.creditCode }}</span></td>
               <td>
                 {{ row.district }}
+                <small v-if="row.reviewConflict" class="requested-district error-message">
+                  名录归属不符或尚未核定。请核对后驳回，待资料更正后重新申请。
+                </small>
                 <small v-if="row.requestedDistrict && row.requestedDistrict !== row.district"
                   class="muted requested-district">
                   申请填写 {{ row.requestedDistrict }}
@@ -109,7 +121,8 @@ async function saveReview() {
                 </RouterLink>
                 <div v-else-if="row.status === 'pending' && hasPermission('admin.sys.user.audit')"
                   class="registration-actions">
-                  <button type="button" class="text-action" @click="openReview(row, 'approve')">通过</button>
+                  <button v-if="!row.reviewConflict" type="button" class="text-action"
+                    @click="openReview(row, 'approve')">通过</button>
                   <button type="button" class="text-action" @click="openReview(row, 'reject')">驳回</button>
                 </div>
                 <template v-else-if="row.reviewedAt">

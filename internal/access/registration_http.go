@@ -244,11 +244,14 @@ func registrationThrottled(w http.ResponseWriter) {
 	httpx.Error(w, 429, "registration_throttled", "尝试次数过多，请五分钟后重试。")
 }
 
-// writeRegistrationError 返回可处理的错误并隐藏连接与个人信息。
+// writeRegistrationError 用途 返回可处理的业务错误并隐藏异地名录、连接与个人信息。
 // 参数 w 为 HTTP 响应，err 为当前注册或审批失败。
 // 返回值 无。
 func writeRegistrationError(w http.ResponseWriter, err error) {
 	switch registrationStoreError(err) {
+	case errRegistrationConflict:
+		httpx.Error(w, 409, "registration_review_conflict",
+			"申请辖区与单位名录归属不符或尚未核定，请核对后驳回，待资料更正后重新申请。")
 	case errRegistrationArea:
 		httpx.Error(w, 422, "registration_outside_area", "无法确定本平台办理辖区，请联系监管部门。")
 	case errRegistrationUnit:

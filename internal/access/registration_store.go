@@ -74,7 +74,7 @@ func (s *Service) submitRegistration(ctx context.Context, input registrationInpu
 	return result, nil
 }
 
-// registrationRouting 为待审申请分派可信辖区，分派结果只对审核端可见。
+// registrationRouting 用途 保存申请时的名录归属快照，收件范围由审核查询统一计算。
 // 参数 ctx、tx 为申请事务，code、requestedArea 为信用代码及申请选择的辖区。
 // 返回值 当时的单位标识、有效辖区（无法确定时为空）和读取错误。
 func registrationRouting(ctx context.Context, tx pgx.Tx, code, requestedArea string) (string, string, error) {
@@ -129,7 +129,7 @@ func registrationSubject(ctx context.Context, tx pgx.Tx, name, code, requestedAr
 	return "", "", errRegistrationArea
 }
 
-// listRegistrations 用途为分页读取辖区内的申请并按信用代码归并待审队列。
+// listRegistrations 用途 先按收件辖区过滤，再按信用代码归并待审队列并分页。
 // 参数 ctx 含已认证的审核身份，filter 为状态、检索、信用代码和分页条件。
 // 返回值 一页申请或待审分组、下一页游标或数据库错误。
 func (s *Service) listRegistrations(ctx context.Context, filter registrationFilter) ([]registrationItem, int64, error) {
@@ -145,7 +145,7 @@ func (s *Service) listRegistrations(ctx context.Context, filter registrationFilt
 		       OR strpos(lower(credit_code),lower($4))>0 OR username=$7
 		       OR (username_ciphertext='' AND strpos(username,lower($4))>0)) AS matches_query
 		FROM operator_registrations
-		WHERE status=$1 AND ($2::text[] IS NULL OR area_code=ANY($2))
+		WHERE status=$1 AND ` + registrationScope + `
 		  AND ($6='' OR credit_code=$6)
 	), candidates AS (` + pageRows + `)
 	SELECT ` + registrationColumns + `,pending_count FROM candidates
@@ -176,7 +176,7 @@ func (s *Service) listRegistrations(ctx context.Context, filter registrationFilt
 	return items, 0, nil
 }
 
-// reviewRegistration 用途为按可信辖区锁定并办理单份申请，原子地开通及留痕。
+// reviewRegistration 用途 在收件辖区内办理申请，阻止冲突单开户并原子记录审核结果。
 // 参数 ctx、actor 为审核会话，id 为单据标识，input 为已校验的审批决定。
 // 返回值 已保存的审核记录，或越域、重复办理和事务错误。
 func (s *Service) reviewRegistration(ctx context.Context, actor Principal, id string,
@@ -194,6 +194,9 @@ func (s *Service) reviewRegistration(ctx context.Context, actor Principal, id st
 	}
 	status, accountID, subjectID := "rejected", "", ""
 	if input.Decision == "approve" {
+		if pending.reviewConflict {
+			return result, errRegistrationConflict
+		}
 		if pending.area == "" && actor.Role != SystemAdmin {
 			return result, errRegistrationArea
 		}
@@ -203,8 +206,10 @@ func (s *Service) reviewRegistration(ctx context.Context, actor Principal, id st
 			return result, err
 		}
 	}
+	// 驳回后仍由实际收件辖区查阅。通过时保留开户事务复核后的归属。
 	err = registrationFields(ctx, &result, tx.QueryRow(ctx, `UPDATE operator_registrations
-		SET status=$2, reviewed_at=clock_timestamp(), reviewer_id=$3, reviewer_role=$4,
+		SET area_code=`+registrationReviewArea+`, status=$2,
+		    reviewed_at=clock_timestamp(), reviewer_id=$3, reviewer_role=$4,
 		    reviewer_name=$5, reason=$6, account_id=NULLIF($7,'')::uuid,
 		    subject_id=NULLIF($8,'')::uuid, password_salt=NULL, password_hash=NULL
 		WHERE id=$1 RETURNING `+registrationColumns+`,0::bigint`, id, status, actor.ID, actor.Role,
@@ -221,18 +226,20 @@ func (s *Service) reviewRegistration(ctx context.Context, actor Principal, id st
 
 type pendingRegistration struct {
 	id, unitName, code, area, requestedArea, originalUnitID string
+	reviewConflict                                          bool
 }
 
-// lockRegistration 锁定本辖区的一条申请并检查是否仍可办理。
+// lockRegistration 用途 按与列表一致的收件规则锁定申请，读取可信归属和冲突标记。
 // 参数 ctx、tx 为审核会话和事务，id 为申请标识。
 // 返回值 可办理申请的主体信息，或不存在及状态冲突错误。
 func lockRegistration(ctx context.Context, tx pgx.Tx, id string) (pendingRegistration, error) {
 	pending := pendingRegistration{id: id}
 	var status string
 	err := tx.QueryRow(ctx, `SELECT unit_name,credit_code,area_code,requested_area_code,
-		COALESCE(original_unit_id::text,''),status FROM operator_registrations
-		WHERE id=$1 AND ($2::text[] IS NULL OR area_code=ANY($2)) FOR UPDATE`, id, Districts(ctx)).
-		Scan(&pending.unitName, &pending.code, &pending.area, &pending.requestedArea, &pending.originalUnitID, &status)
+		COALESCE(original_unit_id::text,''),status,`+registrationReviewConflict+` FROM operator_registrations
+		WHERE id=$1 AND `+registrationScope+` FOR UPDATE`, id, Districts(ctx)).
+		Scan(&pending.unitName, &pending.code, &pending.area, &pending.requestedArea,
+			&pending.originalUnitID, &status, &pending.reviewConflict)
 	if err == nil && status != "pending" {
 		err = errRegistrationReviewed
 	}
