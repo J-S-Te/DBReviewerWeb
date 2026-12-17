@@ -65,6 +65,19 @@ func TestAssistantOnIsolatedPostgres(t *testing.T) {
 	hit(org, "POST", assistantPath+"preflight", map[string]any{"fieldValues": map[string]string{}}, 403)
 	operator := accessLogin(t, hit, "assistant-unit")
 	checkAssistantRequests(t, hit, operator)
+	if os.Getenv("GRADE_QINGSUI_ONCE") == "20261218" {
+		exerciseFilingSample(t, handler, hit, operator)
+		var count int
+		err = db.QueryRow(t.Context(), `SELECT count(*) FROM system_audit_events
+     WHERE route_pattern=$1 AND status_code=200 AND role_code=$2
+     AND payload->>'external_processing_authorized'='true'
+     AND payload::text NOT LIKE '%青穗%' AND payload::text NOT LIKE '%蓝签%'`,
+			access.AssistantAssist, string(access.Operator)).Scan(&count)
+		if err != nil || count != 4 {
+			t.Fatal("四条授权审计未全部通过脱敏核验")
+		}
+		t.Log("QINGSUI 授权成功且审计中无抽查样例原文", count)
+	}
 	var logged bool
 	err = db.QueryRow(t.Context(), `SELECT EXISTS (SELECT 1 FROM system_audit_events
 		WHERE route_pattern=$1 AND status_code=403 AND role_code=$2

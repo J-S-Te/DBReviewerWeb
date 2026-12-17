@@ -64,3 +64,40 @@ jobs:
           else
             echo 'python3 不可用，跳过备案审核评测和仓库预检单测' >&2
           fi
+
+      - name: 青穗虚构材料四组单空联调（仅限本分支手动一次）
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/codex/qa-filing-context-1218' && github.actor == 'admin'
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$GITHUB_REPOSITORY" == admin/grade-business ]]
+          [[ "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ ]]
+          base=636caa303e12be54abf4eb512ae7b7eb24a1f52e
+          work=$(mktemp -d)
+          trap 'rm -rf -- "$work"' EXIT
+          repo="${GITHUB_SERVER_URL%/}/$GITHUB_REPOSITORY.git"
+          git init -q "$work/src"
+          cd "$work/src"
+          git fetch -q --depth=2 "$repo" refs/heads/codex/qa-filing-context-1218
+          [[ $(git rev-parse FETCH_HEAD) == "$GITHUB_SHA" ]]
+          git checkout -q --detach FETCH_HEAD
+          [[ $(git rev-parse HEAD^) == "$base" ]]
+          [[ $(git ls-remote "$repo" refs/heads/main | cut -f1) == "$base" ]]
+          git diff --exit-code "$base" HEAD -- . ':!.gitea/workflows/test.yml' \
+            ':!cmd/manager/filing_assistant_test.go' ':!cmd/manager/filing_sample_test.go' \
+            ':!cmd/manager/testdata/filing_qingsui.json' ':!tests/filing_qingsui_once.sh'
+          sha256sum -c <<'CHECK'
+          1489ba3491e2cf753e552b18cb93fc0511efeee7e4654705d62c26874baa3a49  cmd/manager/filing_assistant_test.go
+          408b75e8c22d9c563d4975f14f8a6a16d844bf739ca3dbd3f7372c2494eb205f  cmd/manager/filing_sample_test.go
+          de68a6f4199a2a351c45a4e24ab402792762cb359309060773d868f15efeee85  cmd/manager/testdata/filing_qingsui.json
+          ad3986af9620d000cf4dfa3c089c6e02ec14d2cf93cc8d8515f9330f684a7188  tests/filing_qingsui_once.sh
+          CHECK
+          export GOTOOLCHAIN=auto GOPROXY=https://goproxy.cn,direct
+          go test -c -o "$work/assistant-test" ./cmd/manager
+          command=(bash tests/filing_qingsui_once.sh "$work")
+          if (( EUID == 0 )); then
+            "${command[@]}"
+          else
+            sudo -n "${command[@]}"
+          fi
