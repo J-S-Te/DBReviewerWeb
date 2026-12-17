@@ -215,7 +215,10 @@ export async function request(path, signal, { method = 'GET', body } = {}) {
   const headers = method === 'POST' ? { Accept: 'application/json', 'Content-Type': 'application/json' } : { Accept: 'application/json' };
   const base = method === 'GET' && !parts.includes('ai-review') ? readBase : '/api/v1';
   const response = await fetch(base + path, { credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal, headers,
-    ...(method === 'POST' ? { method, body: JSON.stringify(body) } : {}) });
+    ...(method === 'POST' ? { method, body: JSON.stringify(body) } : {}) }).catch(error => {
+    if (error.name === 'AbortError') throw error;
+    throw new Error('网络连接失败，请稍后重试', { cause: error });
+  });
   const value = await response.json().catch(() => null);
   if (!response.ok) {
     const error = new Error(typeof value?.message === 'string' ? value.message : '平台服务暂时不可用，请稍后重试');
@@ -271,7 +274,7 @@ export function uploadTable(items) {
     const status = item.latestRunStatus || 'NEW';
     const tone = { COMPLETED: 'green', COMPLETED_WITH_GAPS: 'orange', FAILED: 'orange' }[status];
     const path = reviewUploadPath + '/' + encodeURIComponent(item.id) + '/ai-review';
-    return `<tr><td><strong>${value(item.fileName)}</strong><small>${formatSize(item.size)}</small></td>
+    return `<tr data-record="${escapeHTML(item.id)}"><td><strong>${value(item.fileName)}</strong><small>${formatSize(item.size)}</small></td>
       <td>${formatDate(item.uploadedAt)}</td><td>${badge(uploadStates[status], tone)}</td>
       <td>${link('打开审阅', path)} ${link('原件', '/api/v1/ai-review/uploads/' + item.id + '/pdf')}</td></tr>`;
   });
@@ -309,7 +312,7 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
     ? '/review-app/assets/screen-watermark-v3.mjs' : '../assets/screen-watermark-v1.mjs');
   const watermark = createScreenWatermark(document, readBase + '/screen-watermark');
   const state = { actor: null, reports: null, report: null, files: null, events: null, knowledge: null, entry: null, errors: {}, loading: true, cursor: '', previous: [], next: '', filters: { keyword: '', status: '' }, kbCursor: '', kbPrevious: [], kbNext: '', kbFilters: { keyword: '', category: '' }, entryID: '', detailTab: 'overview', resultTab: 'ai', route: { name: 'dashboard', reportID: '' } };
-  let generation = 0, controller, timer, checked = '', active = false;
+  let generation = 0, controller, timer, resumeTimer, active = false;
   let reportListScroll = 0, compactListScroll = 0, reportFocus = null;
   const selectedID = () => state.route.reportID;
   const href = name => routeHref(name, selectedID());
@@ -357,7 +360,7 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
   // 返回值 目录表格或无匹配记录提示。
   function reportTable(items, compact = false) {
     if (!items.length) return empty('暂无符合条件的报告', '可调整查询条件。独立上传的 PDF 请在上传页查看。', `<button type="button" class="button" data-reset-filter>清空筛选</button>`);
-    return `<div class="table-scroll"><table class="m8-report-table"><thead><tr><th>报告 / 系统</th><th>运营单位 / 测评机构</th>${compact ? '' : '<th>等级</th>'}<th>平台办理状态</th><th>操作</th></tr></thead><tbody>${items.map(report => `<tr${report.id === selectedID() ? ' class="m8-current-row"' : ''}><td><strong>${value(report.systemName)}</strong><small>${value(report.number)}</small></td><td>${value(report.organizationName)}<small>${value(report.assessmentOrg)}</small></td>${compact ? '' : `<td>${value(levelName(report.level))}</td>`}<td>${statusBadge(report.status)}</td><td>${link('查看报告', routeHref('reports', report.id))}</td></tr>`).join('')}</tbody></table></div>`;
+    return `<div class="table-scroll"><table class="m8-report-table"><thead><tr><th>报告 / 系统</th><th>运营单位 / 测评机构</th>${compact ? '' : '<th>等级</th>'}<th>平台办理状态</th><th>操作</th></tr></thead><tbody>${items.map(report => `<tr data-record="${report.id}"${report.id === selectedID() ? ' class="m8-current-row"' : ''}><td><strong>${value(report.systemName)}</strong><small>${value(report.number)}</small></td><td>${value(report.organizationName)}<small>${value(report.assessmentOrg)}</small></td>${compact ? '' : `<td>${value(levelName(report.level))}</td>`}<td>${statusBadge(report.status)}</td><td>${link('查看报告', routeHref('reports', report.id))}</td></tr>`).join('')}</tbody></table></div>`;
   }
   // 用途 绘制报告管理的紧凑目录，并在深链选中相应报告时标记该行。
   // 参数 items 为当前页业务报告。
@@ -366,7 +369,7 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
     if (!items.length) return empty('暂无符合条件的报告', '可调整关键词或办理状态后重试。', '<button type="button" class="button" data-reset-filter>清空筛选</button>');
     return `<ul class="m8-report-rows" id="report-list-scroll">${items.map(report => {
       const selected = report.id === selectedID();
-      return `<li><a class="m8-report-row${selected ? ' is-selected' : ''}" id="m8-report-link-${report.id}"
+      return `<li data-record="${report.id}"><a class="m8-report-row${selected ? ' is-selected' : ''}" id="m8-report-link-${report.id}"
         href="${routeHref('reports', report.id)}"${selected ? ' aria-current="true"' : ''}>
         <span class="m8-report-row-summary"><strong>${value(report.systemName)}</strong><small>${value(report.number)} · ${value(levelName(report.level))}</small><small>${value(report.organizationName)}</small></span>
         ${statusBadge(report.status)}
@@ -433,12 +436,12 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
       const action = canEdit ? platformLink('前往原平台补充材料', casePath(state.report.id)) : '';
       return empty('尚未登记报告材料', '当前报告的材料目录为空。', action);
     }
-    if (compact) return `<ul class="m8-attachment-rows">${state.files.map(file => `<li>
+    if (compact) return `<ul class="m8-attachment-rows">${state.files.map(file => `<li data-record="${file.id}">
       <span class="m8-attachment-icon">${icon('file')}</span>
       <span class="m8-attachment-title"><strong>${value(file.fileName)}</strong><small>${value(materialNames[file.kind] || file.kind)} · ${formatSize(file.size)}</small></span>
       ${attachmentActions(file)}
     </li>`).join('')}</ul>`;
-    return `<div class="table-scroll"><table><thead><tr><th>材料名称</th><th>类别</th><th>大小</th><th>上传时间</th><th>操作</th></tr></thead><tbody>${state.files.map(file => `<tr><td>${icon('file')} ${value(file.fileName)}</td><td>${value(materialNames[file.kind] || file.kind)}</td><td>${formatSize(file.size)}</td><td>${formatDate(file.uploadedAt)}</td><td>${attachmentActions(file)}</td></tr>`).join('')}</tbody></table></div>`;
+    return `<div class="table-scroll"><table><thead><tr><th>材料名称</th><th>类别</th><th>大小</th><th>上传时间</th><th>操作</th></tr></thead><tbody>${state.files.map(file => `<tr data-record="${file.id}"><td>${icon('file')} ${value(file.fileName)}</td><td>${value(materialNames[file.kind] || file.kind)}</td><td>${formatSize(file.size)}</td><td>${formatDate(file.uploadedAt)}</td><td>${attachmentActions(file)}</td></tr>`).join('')}</tbody></table></div>`;
   }
   // 用途 在不同材料布局中复用同一信息弹窗和下载入口。
   // 参数 file 为已验证、归属当前报告的材料。
@@ -647,7 +650,7 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
     const entry = state.entry;
     return heading('规则与依据', '检索平台现有知识库，核对条目来源；知识条目不自动成为执行规则。', state.actor?.pages?.includes('/knowledge') ? platformLink('原平台知识库', '/knowledge') : '') +
       note('机器规则包及其版本尚未获取。下方仅展示平台已启用知识条目，不推断标准正文授权或规则绑定状态。') +
-      `<section class="panel"><div class="panel-heading"><h2>平台知识库</h2><span class="muted">${items ? '本页 ' + items.length + ' 条' : '正在读取'}</span></div><form id="knowledge-filter" class="toolbar m8-filter"><label>关键词<input id="knowledge-keyword" name="keyword" type="search" maxlength="120" value="${escapeHTML(state.kbFilters.keyword)}" placeholder="标题或正文关键词"></label><label>分类<select id="knowledge-category" name="category"><option value="">全部分类</option>${Object.entries(categories).map(([key, title]) => `<option value="${key}" ${state.kbFilters.category === key ? 'selected' : ''}>${title}</option>`).join('')}</select></label><button class="button primary" type="submit">检索</button><button type="button" class="button" data-reset-knowledge>重置</button></form>${errorBox('knowledge') || (items === null ? empty('正在读取知识条目', '按平台现有权限检索知识库…', '', 'book') : items.length ? `<div class="table-scroll"><table><thead><tr><th>条目标题</th><th>分类</th><th>来源</th><th>更新时间</th><th>操作</th></tr></thead><tbody>${items.map(item => `<tr><td><strong>${value(item.title)}</strong><small>${(item.tags || []).map(escapeHTML).join(' · ')}</small></td><td>${value(categories[item.category] || item.category)}</td><td>${value(item.source)}</td><td>${formatDate(item.updatedAt)}</td><td><button type="button" class="text-button" data-knowledge="${escapeHTML(item.id)}">查看正文</button></td></tr>`).join('')}</tbody></table></div>` : empty('暂无符合条件的知识条目', '可调整关键词与分类后重试。', '', 'book'))}${pager(true)}</section>` +
+      `<section class="panel"><div class="panel-heading"><h2>平台知识库</h2><span class="muted">${items ? '本页 ' + items.length + ' 条' : '正在读取'}</span></div><form id="knowledge-filter" class="toolbar m8-filter"><label>关键词<input id="knowledge-keyword" name="keyword" type="search" maxlength="120" value="${escapeHTML(state.kbFilters.keyword)}" placeholder="标题或正文关键词"></label><label>分类<select id="knowledge-category" name="category"><option value="">全部分类</option>${Object.entries(categories).map(([key, title]) => `<option value="${key}" ${state.kbFilters.category === key ? 'selected' : ''}>${title}</option>`).join('')}</select></label><button class="button primary" type="submit">检索</button><button type="button" class="button" data-reset-knowledge>重置</button></form>${errorBox('knowledge') || (items === null ? empty('正在读取知识条目', '按平台现有权限检索知识库…', '', 'book') : items.length ? `<div class="table-scroll"><table><thead><tr><th>条目标题</th><th>分类</th><th>来源</th><th>更新时间</th><th>操作</th></tr></thead><tbody>${items.map(item => `<tr data-record="${escapeHTML(item.id)}"><td><strong>${value(item.title)}</strong><small>${(item.tags || []).map(escapeHTML).join(' · ')}</small></td><td>${value(categories[item.category] || item.category)}</td><td>${value(item.source)}</td><td>${formatDate(item.updatedAt)}</td><td><button type="button" class="text-button" data-knowledge="${escapeHTML(item.id)}">查看正文</button></td></tr>`).join('')}</tbody></table></div>` : empty('暂无符合条件的知识条目', '可调整关键词与分类后重试。', '', 'book'))}${pager(true)}</section>` +
       (state.entryID ? `<div class="section-gap">${panel(entry ? entry.title : '知识条目', errorBox('entry') || (entry ? `<dl class="m8-metadata"><div><dt>来源</dt><dd>${value(entry.source)}</dd></div><div><dt>版本</dt><dd>${value(entry.version)}</dd></div></dl><pre class="m8-plain-text">${escapeHTML(entry.body)}</pre>${platformLink('在原平台查看', knowledgePath(entry.id))}` : empty('正在读取条目正文', '核对条目身份与当前访问权限…', '', 'book')), '<button class="text-button" type="button" data-close-entry>收起</button>')}</div>` : '');
   }
   // 用途 区分本人上传和平台辖区范围，展示当前会话授予的审核权限。
@@ -666,6 +669,53 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
   const screens = independent
     ? { dashboard: uploadDirectory, reports: uploadDirectory, rules, permissions }
     : { dashboard, reports, upload, execution, results, issues, review, rules, history, permissions };
+  // 后台只同步有差异的节点。目录按记录 ID 对齐，插入新行时保留原行及焦点。
+  function patchChildren(parent, fragment) {
+    let current = parent.firstChild;
+    for (const next of [...fragment.childNodes]) {
+      const key = next.dataset?.record;
+      if (key && current?.dataset?.record !== key) {
+        const row = [...parent.children].find(child => child.dataset.record === key);
+        if (row && parent.moveBefore) parent.moveBefore(row, current);
+        else parent.insertBefore(row || next, current);
+        if (!row) continue;
+        current = row;
+      }
+      if (!current) {
+        parent.append(next);
+        continue;
+      }
+      const following = current.nextSibling;
+      if (current.nodeName !== next.nodeName || current.id !== next.id) {
+        current.replaceWith(next);
+      } else if (!current.isEqualNode(next)) {
+        if (current.nodeType === Node.TEXT_NODE) {
+          current.data = next.data;
+        } else {
+          for (const name of current.getAttributeNames()) {
+            if (!next.hasAttribute(name)) current.removeAttribute(name);
+          }
+          for (const { name, value } of next.attributes) {
+            if (current.getAttribute(name) !== value) current.setAttribute(name, value);
+          }
+          patchChildren(current, next);
+        }
+      }
+      current = following;
+    }
+    while (current) {
+      const following = current.nextSibling;
+      current.remove();
+      current = following;
+    }
+  }
+
+  function updateContent() {
+    const template = document.createElement('template');
+    template.innerHTML = screens[state.route.name]();
+    patchChildren(el('content'), template.content);
+  }
+
   // 用途 重新渲染当前页，并在更新 DOM 后恢复目录滚动和可用控件的焦点。
   // 参数 无，当前路由和读取状态来自页面状态。
   // 返回值 无。
@@ -726,12 +776,21 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
     if (list) list.scrollTop = 0;
     if (state.route.name === 'reports' && !selectedID() && compactReports.matches) window.scrollTo({ top: 0 });
   }
-  function clearData() {
-    state.reports = state.report = state.files = state.events = state.knowledge = state.entry = null;
-    state.next = state.kbNext = '';
+  function showFile(file) {
+    el('m8-dialog').dataset.file = file.id;
+    el('m8-dialog-title').textContent = file.fileName;
+    el('m8-dialog-content').innerHTML = `<dl class="m8-definition"><div><dt>材料类别</dt><dd>${value(materialNames[file.kind] || file.kind)}</dd></div><div><dt>文件大小</dt><dd>${formatSize(file.size)}</dd></div><div><dt>上传时间</dt><dd>${formatDate(file.uploadedAt)}</dd></div></dl><div class="section-gap">${link('鉴权下载材料', (document.body.dataset.reviewReadApi || '/api/v1') + attachmentPath(state.report.id, file.id), true)}</div>`;
+  }
+  function clearDialog() {
+    delete el('m8-dialog').dataset.file;
     if (el('m8-dialog').open) el('m8-dialog').close();
     el('m8-dialog-content').replaceChildren();
     el('m8-dialog-title').textContent = '材料信息';
+  }
+  function clearData() {
+    state.reports = state.report = state.files = state.events = state.knowledge = state.entry = null;
+    state.next = state.kbNext = '';
+    clearDialog();
   }
   // 用途 清除失效的会话及该账号的屏幕水印。
   // 参数 error 为登录或鉴权异常。
@@ -754,45 +813,68 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
     if (error.status === 401) location.replace('/login' + returnTo);
     else if (error.code === 'password_change_required') location.replace('/account/password' + returnTo);
   }
-  // 用途 校验会话后按部署方式读取独立上传或正式报告，知识库按需加载。
-  // 参数 reset 指示新报告查询需回到第一页。
-  // 返回值 所有本轮页面读取完成或取消的 Promise。
-  async function refresh(reset = false) {
+  function temporaryFailure(error) {
+    return error.code !== 'password_change_required' && (error.cause instanceof TypeError || error.status >= 500);
+  }
+
+  function showSession(actor) {
+    state.actor = actor;
+    watermark.update(actor);
+    if (actor.dataScope === 'AREA' && state.filters.status === 'draft') {
+      state.filters.status = '';
+      state.cursor = '';
+      state.previous = [];
+    }
+    const home = actor.home === '/filings' ? '/filings' : '/';
+    el('session-name').textContent = actor.name || '平台用户';
+    el('session-avatar').textContent = [...(actor.name || '审')][0];
+    el('workspace-scope').textContent = independent ? '本人上传'
+      : actor.dataScope === 'AREA' ? '辖区 ' + (actor.areaCode || '未指定') : '平台授权全域';
+    el('platform-home').href = home;
+    el('return-platform').href = independent ? '#permissions' : home;
+    if (independent) el('return-platform').setAttribute('aria-label', '查看审核权限');
+    el('session-state').textContent = roleLabels[actor.roleCode] || '平台账号';
+  }
+
+  // 自动校验和手动刷新复用同一次读取。只有首次进入、切换查询或身份变化时重建页面。
+  async function refresh({ reset = false, silent = false } = {}) {
+    clearTimeout(resumeTimer);
+    if (silent && controller) return;
     if (reset) { state.cursor = ''; state.previous = []; resetReportListPosition(); }
     const own = ++generation;
     controller?.abort();
     controller = new AbortController();
     const signal = controller.signal;
-    clearData();
-    state.actor = null;
-    state.errors = {};
-    state.loading = true;
-    el('platform-error').hidden = true;
-    el('session-state').textContent = '校验中';
-    render();
+    silent = silent && Boolean(state.actor);
+    if (!silent) {
+      clearData();
+      state.actor = null;
+      state.errors = {};
+      state.loading = true;
+      el('platform-error').hidden = true;
+      el('session-state').textContent = '校验中';
+      render();
+    }
     try {
       const actor = readActor(await request('/ai-review/context', signal));
       if (own !== generation) return;
-      state.actor = actor;
-      watermark.update(actor);
-      if (actor.dataScope === 'AREA' && state.filters.status === 'draft') {
-        state.filters.status = '';
-        state.cursor = '';
-        state.previous = [];
+      if (silent && JSON.stringify(actor) !== JSON.stringify(state.actor)) {
+        // 会话、辖区或权限变化时立即移除上个身份的数据，不能等目录请求完成。
+        silent = false;
+        clearData();
+        state.errors = {};
+        state.loading = true;
       }
-      const home = actor.home === '/filings' ? '/filings' : '/';
-      el('session-name').textContent = actor.name || '平台用户';
-      el('session-avatar').textContent = [...(actor.name || '审')][0];
-      el('workspace-scope').textContent = independent ? '本人上传'
-        : actor.dataScope === 'AREA' ? '辖区 ' + (actor.areaCode || '未指定') : '平台授权全域';
-      el('platform-home').href = home;
-      el('return-platform').href = independent ? '#permissions' : home;
-      if (independent) el('return-platform').setAttribute('aria-label', '查看审核权限');
-      el('session-state').textContent = roleLabels[actor.roleCode] || '平台账号';
-      checked = new Date().toLocaleTimeString('zh-CN', { hour12: false });
-      el('checked-at').textContent = '会话校验 ' + checked;
-      render();
-      // 各接口独立保留失败状态；鉴权失败清空整个工作空间，旧请求不能回填。
+      if (!silent) {
+        showSession(actor);
+        render();
+      }
+      el('checked-at').textContent = '会话校验 ' + new Date().toLocaleTimeString('zh-CN', { hour12: false });
+
+      // 并行请求先写入本轮快照，防止切换页签时显示尚未收齐的结果。
+      const pending = { errors: {} };
+      let stale = false;
+      const entryID = state.entryID;
       const read = async (key, path, apply) => {
         try {
           const result = await request(path, signal);
@@ -800,40 +882,80 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
           apply(result);
         } catch (error) {
           if (own !== generation || error.name === 'AbortError') return;
-          if (error.status === 401 || error.status === 403) { fatal(error); return; }
-          state.errors[key] = error.status === 404 ? '所选资源不存在或当前账号无权读取，请重新选择。' : error.message;
+          if (error.status === 401 || error.status === 403 || error.code === 'password_change_required') {
+            fatal(error);
+            return;
+          }
+          if (silent && state[key] !== null && temporaryFailure(error)) {
+            stale = true;
+            return;
+          }
+          pending[key] = null;
+          if (key === 'reports') pending.next = '';
+          if (key === 'knowledge') pending.kbNext = '';
+          pending.errors[key] = error.status === 404 ? '所选资源不存在或当前账号无权读取，请重新选择。' : error.message;
         }
-        if (own === generation) render();
       };
       const tasks = [];
-      if (!independent || state.route.name === 'dashboard' || state.route.name === 'reports') {
+      const pageName = state.route.name;
+      if (pageName === 'dashboard' || pageName === 'reports') {
         const path = reportQuery({ ...state.filters, cursor: state.cursor });
         tasks.push(read('reports', path, result => {
           const page = independent ? readUploadPage(result) : readPage(result);
-          state.reports = independent ? page.items : page.items.map(item => readReport(item));
-          state.next = page.nextCursor || '';
+          pending.reports = independent ? page.items : page.items.map(item => readReport(item));
+          pending.next = page.nextCursor || '';
         }));
       }
-      if (!independent && selectedID()) {
+      if (!independent && selectedID() && !['rules', 'permissions'].includes(pageName)) {
         const id = selectedID();
-        tasks.push(read('report', casePath(id), result => { state.report = readReport(result, id); }));
-        tasks.push(read('files', casePath(id) + '/attachments', result => { state.files = readAttachments(result); }));
-        tasks.push(read('events', casePath(id) + '/review-history', result => { state.events = readHistory(result); }));
+        tasks.push(read('report', casePath(id), result => { pending.report = readReport(result, id); }));
+        if (['reports', 'upload', 'review'].includes(pageName)) {
+          tasks.push(read('files', casePath(id) + '/attachments', result => { pending.files = readAttachments(result); }));
+        }
+        if (['reports', 'results', 'review', 'history'].includes(pageName)) {
+          tasks.push(read('events', casePath(id) + '/review-history', result => { pending.events = readHistory(result); }));
+        }
       }
-      if (state.route.name === 'rules' && actor.pages.includes('/knowledge')) {
+      if (pageName === 'rules' && actor.pages.includes('/knowledge')) {
         tasks.push(read('knowledge', knowledgeQuery({ ...state.kbFilters, cursor: state.kbCursor }), result => {
           const page = readPage(result);
           for (const item of page.items) { knowledgePath(item?.id); if (typeof item.title !== 'string' || (item.tags !== undefined && (!Array.isArray(item.tags) || item.tags.some(tag => typeof tag !== 'string')))) throw new Error('平台返回了无效知识条目'); }
-          state.knowledge = page.items;
-          state.kbNext = page.nextCursor || '';
+          pending.knowledge = page.items;
+          pending.kbNext = page.nextCursor || '';
         }));
-        if (state.entryID) tasks.push(read('entry', knowledgePath(state.entryID), result => { if (result.id !== state.entryID || typeof result.body !== 'string') throw new Error('平台返回了无效知识正文'); state.entry = result; }));
+        if (entryID) tasks.push(read('entry', knowledgePath(entryID), result => {
+          if (result.id !== entryID || typeof result.body !== 'string') throw new Error('平台返回了无效知识正文');
+          pending.entry = result;
+        }));
       }
       await Promise.all(tasks);
       if (own !== generation) return;
+      if (entryID !== state.entryID) {
+        delete pending.entry;
+        delete pending.errors.entry;
+      }
+      if (stale) el('checked-at').textContent = '部分数据更新失败，保留上次结果';
       state.loading = false;
-      render();
-    } catch (error) { if (own === generation && error.name !== 'AbortError') fatal(error); }
+      const unchanged = key => JSON.stringify(pending[key]) === JSON.stringify(state[key]);
+      if (silent && Object.keys(pending).every(unchanged)) return;
+      const fileID = el('m8-dialog').dataset.file;
+      const previousFile = fileID && state.files?.find(file => file.id === fileID);
+      Object.assign(state, pending);
+      if (fileID) {
+        const file = state.files?.find(item => item.id === fileID);
+        if (!file || !state.report) clearDialog();
+        else if (JSON.stringify(file) !== JSON.stringify(previousFile)) showFile(file);
+      }
+      if (silent) updateContent();
+      else render();
+    } catch (error) {
+      if (own !== generation || error.name === 'AbortError') return;
+      if (silent && temporaryFailure(error)) {
+        el('checked-at').textContent = '更新失败，保留上次结果';
+      } else fatal(error);
+    } finally {
+      if (controller?.signal === signal) controller = undefined;
+    }
   }
   function closeNavigation() {
     el('m8-sidebar').classList.remove('open');
@@ -874,20 +996,20 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
     el('content').focus({ preventScroll: true });
     if (!inReports || !fromList || compactReports.matches) window.scrollTo({ top: 0, behavior: 'instant' });
   }
-  // 用途 切换报告详情页签，并恢复被重新渲染的页签按钮焦点。
+  // 用途 切换报告详情页签并聚焦当前按钮。
   // 参数 tab 为当前详情支持的页签编码。
   // 返回值 无。
   function selectReportTab(tab) {
     state.detailTab = tab;
-    render();
+    updateContent();
     el('m8-report-tab-' + tab)?.focus({ preventScroll: true });
   }
-  // 用途 切换审核工作区的页签，并将焦点交给重新渲染的按钮。
+  // 用途 切换审核工作区的页签并聚焦当前按钮。
   // 参数 type 为页签组，tab 为该组中的分类编码。
   // 返回值 无。
   function selectWorkflowTab(type, tab) {
     state[type + 'Tab'] = tab;
-    render();
+    updateContent();
     el('m8-' + type + '-tab-' + tab)?.focus({ preventScroll: true });
   }
   // 用途 通过左右方向键及首尾键切换工作台页签。
@@ -908,28 +1030,20 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
     event.preventDefault();
     tabs[next[event.key]].click();
   }
+  // 未提交的输入只留在表单中，后台更新始终使用上次提交的查询条件。
   document.addEventListener('submit', event => {
     if (event.target.id !== 'platform-filter' && event.target.id !== 'knowledge-filter') return;
     event.preventDefault();
     const form = new FormData(event.target);
-    if (event.target.id === 'platform-filter') { state.filters = { keyword: String(form.get('keyword') || '').trim(), status: String(form.get('status') || '') }; refresh(true); }
+    if (event.target.id === 'platform-filter') { state.filters = { keyword: String(form.get('keyword') || '').trim(), status: String(form.get('status') || '') }; refresh({ reset: true }); }
     else { state.kbFilters = { keyword: String(form.get('keyword') || '').trim(), category: String(form.get('category') || '') }; state.kbCursor = ''; state.kbPrevious = []; state.entryID = ''; refresh(); }
-  });
-  document.addEventListener('input', event => {
-    const field = event.target;
-    if (field.id === 'report-keyword') state.filters.keyword = field.value;
-    if (field.id === 'knowledge-keyword') state.kbFilters.keyword = field.value;
-  });
-  document.addEventListener('change', event => {
-    if (event.target.id === 'report-status') state.filters.status = event.target.value;
-    if (event.target.id === 'knowledge-category') state.kbFilters.category = event.target.value;
   });
   document.addEventListener('click', event => {
     if (event.target.closest('.m8-skip')) { event.preventDefault(); el('content').focus(); return; }
     const button = event.target.closest('button');
     if (event.target.closest('.sidebar a')) closeNavigation();
     if (!button) return;
-    if (button.hasAttribute('data-refresh') || button.id === 'refresh-platform') refresh();
+    if (button.hasAttribute('data-refresh') || button.id === 'refresh-platform') refresh({ silent: true });
     else if (button.id === 'menu-toggle') {
       if (!compactNavigation.matches) { applyRail(!shell.classList.contains('rail')); return; }
       const open = el('m8-sidebar').classList.toggle('open');
@@ -940,7 +1054,7 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
       if (open) el('m8-sidebar').querySelector('[aria-current="page"]')?.focus();
     } else if (button.id === 'nav-scrim') closeNavigation();
     else if (button.hasAttribute('data-clear-selection')) location.hash = routeHref('reports');
-    else if (button.hasAttribute('data-reset-filter')) { state.filters = { keyword: '', status: '' }; refresh(true); }
+    else if (button.hasAttribute('data-reset-filter')) { state.filters = { keyword: '', status: '' }; refresh({ reset: true }); }
     else if (button.hasAttribute('data-reset-knowledge')) { state.kbFilters = { keyword: '', category: '' }; state.kbCursor = ''; state.kbPrevious = []; state.entryID = ''; refresh(); }
     else if (button.dataset.detailTab) selectReportTab(button.dataset.detailTab);
     else if (button.dataset.resultTab) selectWorkflowTab('result', button.dataset.resultTab);
@@ -956,12 +1070,11 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
       if (!kb) resetReportListPosition();
       refresh();
     } else if (button.dataset.knowledge) { state.entryID = button.dataset.knowledge; refresh(); }
-    else if (button.hasAttribute('data-close-entry')) { state.entryID = ''; state.entry = null; render(); }
+    else if (button.hasAttribute('data-close-entry')) { state.entryID = ''; state.entry = null; updateContent(); }
     else if (button.dataset.file && state.files && state.report) {
       const file = state.files.find(item => item.id === button.dataset.file);
       if (!file) return;
-      el('m8-dialog-title').textContent = file.fileName;
-      el('m8-dialog-content').innerHTML = `<dl class="m8-definition"><div><dt>材料类别</dt><dd>${value(materialNames[file.kind] || file.kind)}</dd></div><div><dt>文件大小</dt><dd>${formatSize(file.size)}</dd></div><div><dt>上传时间</dt><dd>${formatDate(file.uploadedAt)}</dd></div></dl><div class="section-gap">${link('鉴权下载材料', (document.body.dataset.reviewReadApi || '/api/v1') + attachmentPath(state.report.id, file.id), true)}</div>`;
+      showFile(file);
       el('m8-dialog').showModal();
     } else if (button.id === 'close-dialog') el('m8-dialog').close();
   });
@@ -970,12 +1083,26 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
     handleTabKey(event);
   });
   window.addEventListener('hashchange', navigate);
-  window.addEventListener('focus', () => { if (active) refresh(); });
-  window.addEventListener('storage', event => { if (event.key === 'grade-business.auth-change') refresh(); });
-  document.addEventListener('visibilitychange', () => { if (!document.hidden && active) refresh(); });
-  const start = () => { active = true; clearInterval(timer); timer = setInterval(() => { if (!document.hidden) refresh(); }, 60000); };
+  function refreshVisible() {
+    if (active && !document.hidden) return refresh({ silent: true });
+  }
+  function resume() {
+    clearTimeout(resumeTimer);
+    if (active && !document.hidden && !controller) resumeTimer = setTimeout(refreshVisible, 150);
+  }
+  window.addEventListener('focus', resume);
+  document.addEventListener('visibilitychange', resume);
+  window.addEventListener('storage', event => {
+    if (event.key === 'grade-business.auth-change') refresh();
+  });
+  const start = () => {
+    active = true;
+    clearInterval(timer);
+    timer = setInterval(refreshVisible, 60000);
+  };
   window.addEventListener('pagehide', () => {
     active = false;
+    clearTimeout(resumeTimer);
     generation++;
     controller?.abort();
     clearInterval(timer);
