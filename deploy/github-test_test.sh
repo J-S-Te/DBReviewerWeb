@@ -29,6 +29,7 @@ fi
 exec "$RELEASE_FIXTURE_STAT" "$@"
 BASH
 printf '#!/usr/bin/env bash\nexit 0\n' > "$scratch/bin/curl"
+printf '#!/usr/bin/env bash\nexec /bin/sleep 0.1\n' > "$scratch/bin/sleep"
 cat > "$scratch/bin/docker" <<'BASH'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -49,7 +50,7 @@ fixture_config_image() {
     printf '%s\n' "$GRADE_TEST_APP_IMAGE"
     return
   fi
-  line=$(sed -n 's/^GRADE_TEST_APP_IMAGE[[:space:]]*=[[:space:]]*//p' "$file")
+  line=$(sed -n 's/^GRADE_TEST_APP_IMAGE[[:space:]]*=[[:space:]]*//p' "$file" | tail -n 1)
   if [[ "$line" == \'* ]]; then
     line=${line#\'}
     line=${line%%\'*}
@@ -85,10 +86,30 @@ case "$command" in
     case "$release" in
       */previous) phase=previous ;;
       */incumbent) phase=incumbent ;;
+      */local-rollback.*) phase=local-rollback ;;
     esac
+    if [[ "$1" == -f ]]; then
+      [[ "$phase" == candidate && "${*:3}" == 'config --no-interpolate --no-env-resolution' ]]
+      [[ "$2" == "${TRACE%/trace}/compose.override.yaml" ]]
+      grep -Fq 'EXTERNAL_FEATURE_CONFIG: /run/feature/config.json' "$2"
+      echo 'merge-host-override' >> "$TRACE"
+      cat "$release/compose.yaml" "$2"
+      exit 0
+    fi
     case "$*" in
       'ps -q postgres') echo database ;;
-      'config --images app') fixture_config_image "$release/image.env" ;;
+      'config --format json')
+        [[ "$FAIL_GATE" == independent_review || "$FAIL_GATE" == independent_review_unsafe ]]
+        mode=false
+        if [[ "$FAIL_GATE" == independent_review ]]; then mode=true; fi
+        printf '{"services":{"app":{"environment":{"GRADE_BUSINESS_REPORT_REVIEW_EXTERNAL":"%s"}}}}\n' "$mode"
+        ;;
+      'config --images app')
+        if [[ "$phase:$FAIL_GATE" == candidate:override_changes_image ]]; then
+          printf '%s\n' "$WRONG_PREVIOUS_REF"
+        else
+          fixture_config_image "$release/image.env"
+        fi ;;
       'ps -q app'|'ps --all --quiet app')
         if [[ "$phase" == previous ]]; then
           case "$FAIL_GATE" in
@@ -102,17 +123,20 @@ case "$command" in
           esac
         fi
         echo "$phase-app" ;;
-      'run --rm -T --no-deps --pull never app filing-reviewer-ready')
-        echo reviewer-preflight >> "$TRACE"
-        [[ "$FAIL_GATE" != reviewer_preflight ]] || exit 17 ;;
-      'exec -T app /usr/local/bin/grade-business filing-reviewer-ready')
-        echo reviewer-online >> "$TRACE"
-        [[ "$FAIL_GATE" != reviewer_online ]] || exit 17 ;;
-      'run --rm -T --no-deps --pull never app report-review-config')
-        echo 'report-review-config' >> "$TRACE"
-        [[ "$FAIL_GATE" == review_ready ]] || exit 17 ;;
+      'exec -T app sh -ec '*)
+        [[ "$*" == *"filing-reviewer-ready"* && "$*" == *"DEEPSEEK_API_KEY"* ]] || exit 17
+        if [[ "$FAIL_GATE" == reviewer_disabled ]]; then
+          [[ "${FILING_REVIEWER_ENABLED}" == false && -z "${REVIEW_SERVICE_TOKEN:-}" ]]
+        fi
+        [[ "$FAIL_GATE" != reviewer_runtime ]] || exit 17
+        touch "${TRACE%/trace}/verified-reviewer" ;;
       'exec -T postgres pg_dump '*) printf 'fixture-database-archive' ;;
       'up '*" app")
+        if [[ "$FAIL_GATE" == independent_review ]]; then
+          [[ ! -e "${TRACE%/trace}/review-gate-held" ]] || exit 17
+        else
+          [[ -e "${TRACE%/trace}/review-gate-held" ]] || exit 17
+        fi
         if [[ "$phase:$FAIL_GATE" == previous:public ]]; then
           [[ "${GRADE_TEST_APP_IMAGE:-}" == "$PREVIOUS_REF" ]] || exit 17
         fi
@@ -126,20 +150,31 @@ case "$command" in
           [[ "${GRADE_TEST_APP_IMAGE:-}" == "$RUNTIME_REF" ]] || exit 17
           echo 'rollback-pinned' >> "$TRACE"
         fi
+        if [[ "$phase" == local-rollback ]]; then
+          [[ "${GRADE_TEST_APP_IMAGE:-}" == "$RUNTIME_ID" ]] || exit 17
+        fi
         printf '%s\n' "start-$phase" >> "$TRACE" ;;
       'up '*" postgres") echo 'start-db' >> "$TRACE" ;;
-      'stop app') echo 'stop-candidate' >> "$TRACE" ;;
+      'stop app')
+        [[ -e "${TRACE%/trace}/review-gate-held" ]] || exit 17
+        echo 'stop-candidate' >> "$TRACE" ;;
     esac ;;
   inspect)
     if [[ "$2" == *'com.docker.compose.project.config_files'* ]]; then
+      if grep -qx start-local-rollback "$TRACE"; then
+        printf '%s\n' "${TRACE%/trace}"/releases/local-rollback.*/compose.yaml
+        exit 0
+      fi
       printf '%s\n' "$ACTIVE_RELEASE_CONFIG"
       exit 0
     fi
-    if [[ "$2" == *'.Config.Env'* ]]; then
-      if [[ "$FAIL_GATE" == review_missing || "$FAIL_GATE" == review_ready ]]; then
-        echo true
-      fi
+    if [[ "$2" == *'GRADE_BUSINESS_REPORT_REVIEW_EXTERNAL=true'* ]]; then
+      if [[ "$FAIL_GATE" == independent_review || "$FAIL_GATE" == independent_review_unsafe ]]; then echo true; fi
       exit 0
+    fi
+    if [[ "$2" == *'.Config.Env'* && "$FAIL_GATE" == review_missing ]]; then
+      echo 'inspect-external-review-config' >> "$TRACE"
+      exit 17
     fi
     case "${@: -1}" in
       previous-app)
@@ -151,6 +186,12 @@ case "$command" in
             echo "true $RUNTIME_REF sha256:$(printf '%064d' 8)" ;;
           legacy_unknown_wrong_launch)
             printf 'true %s sha256:%064d\n' "$UNRELATED_LEGACY_REF" 8 ;;
+          legacy_unknown_snapshot_*)
+            launch=$RUNTIME_LEGACY_REF
+            if grep -qx start-local-rollback "$TRACE"; then
+              launch=$RUNTIME_ID
+            fi
+            printf 'true %s %s\n' "$launch" "$RUNTIME_ID" ;;
           legacy_unknown_*) printf 'true %s sha256:%064d\n' "$RUNTIME_LEGACY_REF" 8 ;;
           previous_stopped) echo "false $PREVIOUS_REF sha256:$(printf '%064d' 3)" ;;
           previous_public_digest) echo "true $PREVIOUS_PUBLIC_REF sha256:$(printf '%064d' 3)" ;;
@@ -165,7 +206,7 @@ case "$command" in
             printf 'true %s sha256:%064d\n' "$OTHER_PREVIOUS_TAG" 3 ;;
           previous_missing_pin_other_digest)
             printf 'true %s sha256:%064d\n' "$WRONG_PREVIOUS_REF" 3 ;;
-          previous_mutable_tag|mutable_previous_rollback|previous_tag_moved|missing_trusted_digest|historical_literal_tag|\
+          previous_reviewer_tag|previous_mutable_tag|mutable_previous_rollback|previous_tag_moved|missing_trusted_digest|historical_literal_tag|\
           previous_incorrect_tag_digest|missing_tag_alias|previous_registry_unavailable)
             previous_ref=$PREVIOUS_TAG
             if grep -qx 'rollback-pinned' "$TRACE"; then
@@ -174,19 +215,38 @@ case "$command" in
             printf 'true %s sha256:%064d\n' "$previous_ref" 3 ;;
           *) echo "true $PREVIOUS_REF sha256:$(printf '%064d' 3)" ;;
         esac ;;
-      candidate-app) echo "true $CANDIDATE_REF" ;;
+      candidate-app)
+        if [[ "$FAIL_GATE" == legacy_unknown_snapshot_candidate_mismatch ]]; then
+          printf 'true %s sha256:%064d\n' "$CANDIDATE_REF" 6
+        else
+          printf 'true %s sha256:%064d\n' "$CANDIDATE_REF" 2
+        fi ;;
       incumbent-app) echo "true $RUNTIME_REF" ;;
+      local-rollback-app) echo "true $RUNTIME_ID $RUNTIME_ID" ;;
       replacement-app) echo "true $PREVIOUS_REF sha256:$(printf '%064d' 3)" ;;
       database) echo "sha256:$(printf '%064d' 4)" ;;
       previous-container) echo true ;;
     esac | if [[ "$2" == '{{.State.Running}} {{.Config.Image}}' ]]; then cut -d ' ' -f 1-2; else cat; fi ;;
   image)
-    if [[ "${3:-}" == *'.RepoDigests'* ]]; then
+    if [[ "$1" == save ]]; then
+      [[ "$2" == --output && "$4" == "$RUNTIME_ID" ]]
+      printf '%s\n' "$RUNTIME_ID" > "$3"
+      echo save-local-image >> "$TRACE"
+      [[ "$FAIL_GATE" != legacy_unknown_snapshot_save_failed ]]
+    elif [[ "$1" == load ]]; then
+      [[ "$2" == --input && $(cat -- "$3") == "$RUNTIME_ID" ]]
+      echo load-local-image >> "$TRACE"
+      if [[ "$FAIL_GATE" == legacy_unknown_snapshot_wrong_archive ]]; then
+        printf 'Loaded image ID: sha256:%064d\n' 9
+      else
+        printf 'Loaded image ID: %s\n' "$RUNTIME_ID"
+      fi
+    elif [[ "${3:-}" == *'.RepoDigests'* ]]; then
       case "${@: -1}" in
         "sha256:$(printf '%064d' 8)")
           printf 'unrecognized.example/service@sha256:%064d\n' 5
           case "$FAIL_GATE" in
-            legacy_unknown_no_digest) ;;
+            legacy_unknown_no_digest|legacy_unknown_snapshot_*) ;;
             legacy_unknown_cache_*)
               if grep -qx 'pull-recovery' "$TRACE"; then
                 printf '%s\n' "$RUNTIME_REF"
@@ -202,6 +262,8 @@ case "$command" in
       esac
     elif [[ "${3:-}" == '{{.Id}}' ]]; then
       case "${@: -1}" in
+        "$RUNTIME_ID") printf '%s\n' "$RUNTIME_ID" ;;
+        "$CANDIDATE_REF") printf 'sha256:%064d\n' 2 ;;
         "$PREVIOUS_REF")
           [[ "$FAIL_GATE" != previous_public_digest ]] || fixture_image_missing "$PREVIOUS_REF"
           printf 'sha256:%064d\n' 3 ;;
@@ -253,15 +315,96 @@ case "$command" in
       printf '%s\n' "$CANDIDATE_REVISION"
     fi ;;
   create)
+    if [[ " $* " == *' --network container:'* ]]; then
+      [[ " $* " == *' --cpus=1 --memory=384m '* ]]
+      [[ " $* " == *' --label grade-business.rehearsal=grade-business-test-restore-'* ]]
+      [[ " $* " == *'GRADE_BUSINESS_COOKIE_SECURE=false'* && "${@: -1}" == sha256:* ]]
+      if [[ "$FAIL_GATE" == stalled_previous ]]; then
+        printf partial-id
+        /bin/sleep 6
+        exit 1
+      fi
+      echo previous-container
+      exit 0
+    fi
+    if [[ "$FAIL_GATE" == slow_start || "$FAIL_GATE" == stalled_create ]]; then
+      /bin/sleep 2
+    fi
     [[ " $* " == *' --network none '* ]]
+    [[ " $* " == *' --mount type=volume,dst=/var/lib/postgresql/data,volume-nocopy '* ]]
+    [[ " $* " != *' --tmpfs '* && " $* " == *' --cpus=1 --memory=2g --memory-swap=2g '* ]]
+    [[ " $* " == *' --label grade-business.rehearsal=grade-business-test-restore-'* ]]
     echo scratch-db ;;
   exec)
     case " $* " in
-      *' pg_restore '*) cat >/dev/null; echo restore-db >> "$TRACE" ;;
+      *' pg_restore '*)
+        [[ " $* " == *' --exit-on-error '* ]]
+        [[ " $* " == *' --no-privileges '* ]]
+        cat >/dev/null
+        echo restore-db >> "$TRACE"
+        [[ "$FAIL_GATE" != restore_failure && "$FAIL_GATE" != restore_oom ]] || exit 17 ;;
+      *' scratch-db cat /sys/fs/cgroup/memory.events '*)
+        if [[ "$FAIL_GATE" == restore_oom ]]; then
+          printf 'oom 1\noom_kill 1\n'
+        else
+          printf 'oom 0\noom_kill 0\n'
+        fi ;;
+      *' database psql -XqAtw '*)
+        marker="${TRACE%/trace}/review-gate-held"
+        trap 'rm -f -- "$marker"' EXIT
+        reads=0
+        while IFS= read -r sql; do
+          case "$sql" in
+            "SELECT count(*) FROM report_ai_review_runs WHERE status IN ('QUEUED','PARSING','REVIEWING','VALIDATING');")
+              reads=$((reads + 1))
+              case "$FAIL_GATE:$reads" in
+                review_query_error:*) printf '查询失败\n'; exit 17 ;;
+                review_timeout:*) echo 1 ;;
+                review_drain:1)
+                  [[ ! -e "$marker" && -e "${TRACE%/trace}/current" ]]
+                  echo review-running >> "$TRACE"
+                  echo 1 ;;
+                review_drain:3)
+                  [[ -e "$marker" ]]
+                  echo review-admitted-before-lock >> "$TRACE"
+                  echo 1 ;;
+                *) echo 0 ;;
+              esac ;;
+            'SELECT pg_try_advisory_lock(271123889);')
+              [[ ! -e "$marker" ]]
+              touch "$marker"
+              [[ "$FAIL_GATE" != review_drain ]] || echo review-gate-lock >> "$TRACE"
+              echo t ;;
+            'SELECT pg_advisory_unlock(271123889);')
+              [[ -e "$marker" ]]
+              rm -- "$marker"
+              echo review-gate-unlock >> "$TRACE"
+              echo t ;;
+            'SELECT 1;')
+              [[ -e "$marker" ]]
+              if [[ "$FAIL_GATE" == review_gate_lost ]] && grep -qx start-candidate "$TRACE"; then
+                echo disconnected
+                exit 17
+              fi
+              echo 1 ;;
+            *) exit 17 ;;
+          esac
+        done ;;
       *' psql '*) echo 1 ;;
     esac ;;
   run)
+    if [[ " $* " == *' --network container:'* ]]; then
+      [[ " $* " == *' --cpus=1 --memory=384m '* ]]
+      [[ " $* " == *' --label grade-business.rehearsal=grade-business-test-restore-'* ]]
+    else
+      [[ " $* " != *'grade-business.rehearsal='* && " $* " != *' --memory='* ]]
+    fi
     case "${@: -1}" in
+      filing-reviewer-ready)
+        [[ " $* " == *' --network host '* && " $* " == *' -e REVIEW_SERVICE_TOKEN '* ]]
+        [[ "$*" == *FILING_REVIEWER_ROUTE=* && "$*" != *"$REVIEW_SERVICE_TOKEN"* ]]
+        [[ "$FAIL_GATE" != reviewer_down ]] || exit 17
+        touch "${TRACE%/trace}/preflight-reviewer" ;;
       smoke-config)
         [[ " $* " == *' --network none '* ]]
         echo smoke-config >> "$TRACE"
@@ -269,7 +412,14 @@ case "$command" in
       migrate)
         if [[ " $* " == *' --network container:'* ]]; then
           [[ "$GRADE_BUSINESS_DSN" == *@127.0.0.1:5432/* ]]
+          [[ " $* " == *' --init --entrypoint /usr/bin/timeout '* ]]
+          [[ " $* " == *" $CANDIDATE_REF -k 10 300 /usr/local/bin/grade-business migrate " ]]
           echo migrate-clone >> "$TRACE"
+          if [[ "$FAIL_GATE" == tool_timeout ]]; then exit 124; fi
+          if [[ "$FAIL_GATE" == stalled_clone ]]; then
+            /bin/sleep 6
+            echo late-migration >> "$TRACE"
+          fi
         else
           [[ " $* " == *' --network host '* && "$GRADE_BUSINESS_DSN" == *@127.0.0.1:15446/* ]]
           echo migrate-live >> "$TRACE"
@@ -279,25 +429,43 @@ case "$command" in
         [[ " $* " != *"$GRADE_SMOKE_PASSWORD"* ]]
         if [[ " $* " == *' --network container:'* ]]; then
           [[ " $* " == *'GRADE_SMOKE_METADATA_ONLY=true'* ]]
+          [[ " $* " == *" $CANDIDATE_REF -k 10 120 /usr/local/bin/grade-business smoke " ]]
           echo smoke-previous >> "$TRACE"
           [[ "$FAIL_GATE" != previous ]] || exit 17
         else
           [[ " $* " == *' --network host '* && "$GRADE_SMOKE_BASE_URL" == 'https://test.invalid' ]]
           echo smoke-public >> "$TRACE"
           [[ "$FAIL_GATE" != public && "$FAIL_GATE" != first_public &&
+            "$FAIL_GATE" != review_gate_lost &&
             "$FAIL_GATE" != verified_drift_rollback && "$FAIL_GATE" != mutable_previous_rollback &&
             "$FAIL_GATE" != tag_digest_rollback && "$FAIL_GATE" != legacy_unknown_rollback &&
-            "$FAIL_GATE" != legacy_unknown_cache_rollback ]] || exit 17
+            "$FAIL_GATE" != legacy_unknown_cache_rollback &&
+            "$FAIL_GATE" != legacy_unknown_snapshot_rollback ]] || exit 17
         fi ;;
-      sha256:*)
-        [[ " $* " == *' --network container:'* && " $* " == *'GRADE_BUSINESS_COOKIE_SECURE=false'* ]]
-        echo serve-previous >> "$TRACE"
-        echo previous-container ;;
     esac ;;
   rm)
+    [[ "$1 $2" == '--force --volumes' && "$#" == 3 ]]
+    case "$3" in
+      previous-container|scratch-db) ;;
+      "$(printf '%064d' 7)") echo cleanup-stalled-tool >> "$TRACE"; exit 0 ;;
+      "$(printf '%064d' 8)") echo cleanup-stalled-app >> "$TRACE"; exit 0 ;;
+      *) echo unexpected-cleanup >> "$TRACE"; exit 21 ;;
+    esac
     printf 'cleanup-%s\n' "${@: -1}" >> "$TRACE"
     [[ "$FAIL_GATE:${@: -1}" != cleanup:scratch-db ]] || exit 17 ;;
   ps)
+    if [[ " $* " == *' --filter label=grade-business.rehearsal='* ]]; then
+      [[ " $* " == *"grade-business-test-restore-$(basename -- "${TRACE%/trace}"/backups/*)"* ]]
+      case "$FAIL_GATE" in
+        stalled_clone)
+          if ! grep -qx cleanup-stalled-tool "$TRACE"; then printf '%064d\n' 7; fi ;;
+        stalled_previous)
+          if grep -qx cleanup-scratch-db "$TRACE" && ! grep -qx cleanup-stalled-app "$TRACE"; then
+            printf '%064d\n' 8
+          fi ;;
+      esac
+      exit 0
+    fi
     if [[ "$FAIL_GATE" == missing_current ]]; then
       echo unmanaged-app
     fi ;;
@@ -309,13 +477,25 @@ case "$command" in
           "$CANDIDATE_REF") echo 'pull-candidate' >> "$TRACE" ;;
           *) echo 'pull-unapproved-image' >> "$TRACE"; exit 18 ;;
         esac ;;
+      legacy_unknown_snapshot_*)
+        [[ "${@: -1}" == "$CANDIDATE_REF" ]]
+        echo 'pull-candidate' >> "$TRACE" ;;
       historical_literal_tag|previous_incorrect_tag_digest|previous_incorrect_pin|missing_tag_different_container|\
       previous_missing_pin_other_digest|previous_tag_moved|previous_public_tag_moved|previous_registry_unavailable|\
       legacy_unknown_wrong_launch|legacy_unknown_no_label|legacy_unknown_direct_path|legacy_unknown_no_digest|\
       legacy_unknown_wrong_oci|legacy_unknown_wrong_digest_id)
         echo 'pull-candidate' >> "$TRACE" ;;
     esac ;;
-  start) ;;
+  start)
+    case "$1" in
+      previous-container)
+        echo serve-previous >> "$TRACE"
+        if [[ "$FAIL_GATE" == stalled_app_start ]]; then /bin/sleep 6; fi ;;
+      scratch-db)
+        if [[ "$FAIL_GATE" == slow_start ]]; then /bin/sleep 2; fi
+        if [[ "$FAIL_GATE" == stalled_start ]]; then /bin/sleep 6; fi ;;
+      *) exit 17 ;;
+    esac ;;
   *) exit 2 ;;
 esac
 BASH
@@ -333,12 +513,14 @@ export WRONG_PREVIOUS_REF="$repository@sha256:$(printf '%064d' 9)"
 export OTHER_PREVIOUS_TAG="$repository:other-release"
 export CANDIDATE_REF="$repository@sha256:$(printf '%064d' 2)"
 export RUNTIME_REF="$repository@sha256:$(printf '%064d' 5)"
+export RUNTIME_ID="sha256:$(printf '%064d' 8)"
 export PREVIOUS_REVISION=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 export CANDIDATE_REVISION=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 export RUNTIME_REVISION=eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
 export PREVIOUS_LEGACY_REF=legacy.example/service:recorded-release
 export RUNTIME_LEGACY_REF=legacy.example/service:running-release
 export UNRELATED_LEGACY_REF=legacy.example/service:unrelated-release
+export REVIEW_SERVICE_TOKEN=fixture-only-012345678901234567890123456789
 export GRADE_SMOKE_BASE_URL=https://test.invalid
 export GRADE_SMOKE_USERNAME=fixture-user
 export GRADE_SMOKE_PASSWORD=fixture-secret
@@ -350,8 +532,22 @@ export GRADE_SMOKE_ATTACHMENT_ID=00000000-0000-4000-8000-000000000002
 # 返回值 实际发布退出状态、操作顺序及当前版本与预期一致时成功。
 run_scenario() {
   local scenario=$1 expected deploy_dir="$scratch/$1" status=0 current
+  if [[ "$scenario" == previous_reviewer_tag ]]; then
+    local -x PREVIOUS_TAG="$repository:filing-reviewer-$PREVIOUS_REVISION-42-1"
+  fi
+  if [[ "$scenario" == reviewer_disabled ]]; then
+    local -x FILING_REVIEWER_ENABLED=false REVIEW_SERVICE_TOKEN=''
+  fi
   local expected_runtime='none none none' publishes=false cache_reference=''
   mkdir "$deploy_dir"
+  if [[ "$scenario" == owner_override || "$scenario" == override_changes_image ]]; then
+    cat > "$deploy_dir/compose.override.yaml" <<'YAML'
+services:
+  app:
+    environment:
+      EXTERNAL_FEATURE_CONFIG: /run/feature/config.json
+YAML
+  fi
   printf 'GRADE_TEST_DB_PASSWORD=%064d\n' 8 > "$deploy_dir/.env"
   if [[ "$scenario" != first && "$scenario" != first_public && "$scenario" != missing_current ]]; then
     mkdir -p "$deploy_dir/releases/previous"
@@ -366,7 +562,7 @@ run_scenario() {
         printf 'GRADE_TEST_APP_IMAGE=unrecognized.example/service:mutable\n' > "$previous_record" ;;
       legacy_unknown_*)
         printf 'GRADE_TEST_APP_IMAGE=%s\n' "$PREVIOUS_LEGACY_REF" > "$previous_record" ;;
-      previous_mutable_tag|mutable_previous_rollback|previous_tag_moved|missing_trusted_digest|historical_literal_tag|\
+      previous_reviewer_tag|previous_mutable_tag|mutable_previous_rollback|previous_tag_moved|missing_trusted_digest|historical_literal_tag|\
       missing_tag_alias|missing_tag_different_container|previous_registry_unavailable)
         printf 'GRADE_TEST_APP_IMAGE=%s\n' "$PREVIOUS_TAG" > "$previous_record" ;;
       previous_tag_with_digest|tag_digest_rollback)
@@ -386,6 +582,20 @@ run_scenario() {
     esac
   fi
   sed "s|^deploy_dir=.*|deploy_dir='$deploy_dir'|" "$script_dir/github-test.sh" > "$deploy_dir/script"
+  if [[ "$scenario" == slow_start || "$scenario" == stalled_* ]]; then
+    # 压缩测试时钟。慢创建和慢启动各花两秒，二者合计超过单步预算。
+    local budget=1
+    if [[ "$scenario" == slow_start ]]; then budget=3; fi
+    sed -e "s/^container_step_limit=.*/container_step_limit=$budget/" \
+      -e 's/^progress_interval=.*/progress_interval=1/' \
+      -e 's/^    local client_limit=.*/    local client_limit=2/' \
+      "$deploy_dir/script" > "$deploy_dir/timeout-script"
+    mv -- "$deploy_dir/timeout-script" "$deploy_dir/script"
+  fi
+  if [[ "$scenario" == review_timeout ]]; then
+    sed 's/wait_for_review_drain 18000/wait_for_review_drain 1/' "$deploy_dir/script" > "$deploy_dir/timeout-script"
+    mv -- "$deploy_dir/timeout-script" "$deploy_dir/script"
+  fi
   export TRACE="$deploy_dir/trace" FAIL_GATE="$scenario"
   export ACTIVE_RELEASE_CONFIG=''
   case "$scenario" in
@@ -423,7 +633,7 @@ run_scenario() {
         return 1
       fi ;;
   esac
-  if [[ "$scenario" == legacy_unknown_cache_* ]]; then
+  if [[ "$scenario" == legacy_unknown_cache_* || "$scenario" == legacy_unknown_snapshot_* ]]; then
     if bash -s -- probe-current "$deploy_dir" < "$deploy_dir/script" > "$deploy_dir/probe-strict.log" 2>&1 ||
       ! grep -Fq '运行镜像缺少受信镜像库的不可变摘要' "$deploy_dir/probe-strict.log"; then
       printf 'scenario %s did not reject the legacy version without recovery opt-in\n' "$scenario" >&2
@@ -440,6 +650,8 @@ run_scenario() {
     fi
     cache_reference=$RUNTIME_REF
     case "$scenario" in
+      legacy_unknown_snapshot_wrong_revision) cache_reference="local-snapshot:$PREVIOUS_REVISION" ;;
+      legacy_unknown_snapshot_*) cache_reference="local-snapshot:$RUNTIME_REVISION" ;;
       legacy_unknown_cache_without_proof) cache_reference='' ;;
       legacy_unknown_cache_untrusted_pin) cache_reference=$RUNTIME_LEGACY_REF ;;
       legacy_unknown_cache_identity_mismatch)
@@ -473,25 +685,101 @@ run_scenario() {
   [[ -z "$cache_reference" ]] || args+=("$cache_reference")
   bash -s -- "${args[@]}" < "$deploy_dir/script" > "$deploy_dir/output" 2>&1 || status=$?
   current=$(readlink "$deploy_dir/current" || true)
+  if [[ -e "$deploy_dir/review-gate-held" ]]; then
+    printf 'scenario %s left the review gate open\n' "$scenario" >&2
+    return 1
+  fi
   local before_public first_public expected_current previous_problem=''
-  before_public=$'smoke-config\nreviewer-preflight\nrestore-db\nmigrate-clone\nserve-previous\nsmoke-previous'
+  before_public=$'smoke-config\nrestore-db\nmigrate-clone\nserve-previous\nsmoke-previous'
   before_public+=$'\ncleanup-previous-container\ncleanup-scratch-db'
-  first_public=$'smoke-config\nreviewer-preflight\nstart-db\nrestore-db\nmigrate-clone\ncleanup-scratch-db'
-  first_public+=$'\nmigrate-live\nstart-candidate\nreviewer-online\nsmoke-public'
+  first_public=$'smoke-config\nstart-db\nrestore-db\nmigrate-clone\ncleanup-scratch-db'
+  first_public+=$'\nmigrate-live\nstart-candidate\nsmoke-public'
   expected_current="$deploy_dir/releases/previous"
   case "$scenario" in
     stale|runtime_changed|wrong_image) expected='' ;;
-    reviewer_preflight) expected=$'smoke-config\nreviewer-preflight' ;;
-    reviewer_online) expected="$before_public"$'\nmigrate-live\nstart-candidate\nreviewer-online\nstart-previous' ;;
-    review_missing) expected=$'smoke-config\nreviewer-preflight\nreport-review-config' ;;
+    independent_review)
+      publishes=true
+      expected="$before_public"$'\nmigrate-live\nstart-candidate\nsmoke-public'
+      ;;
+    independent_review_unsafe)
+      expected="$before_public"
+      previous_problem='候选平台配置会恢复内置审核服务'
+      ;;
+    review_missing|reviewer_disabled)
+      publishes=true
+      expected="$before_public"$'\nmigrate-live\nstart-candidate\nsmoke-public' ;;
+    owner_override)
+      publishes=true
+      expected=$'smoke-config\nmerge-host-override\n'"${before_public#$'smoke-config\n'}"
+      expected+=$'\nmigrate-live\nstart-candidate\nsmoke-public' ;;
+    override_changes_image)
+      expected=$'smoke-config\nmerge-host-override'
+      previous_problem='主机 Compose 覆盖配置改变了候选应用镜像'
+      ;;
+    reviewer_down)
+      expected='smoke-config'
+      previous_problem='独立备案审核服务尚未就绪'
+      ;;
+    reviewer_runtime)
+      expected="$before_public"$'\nmigrate-live\nstart-candidate\nstart-previous'
+      ;;
     config) expected='smoke-config' ;;
     previous|cleanup) expected=$before_public ;;
+    restore_failure|restore_oom)
+      expected=$'smoke-config\nrestore-db\ncleanup-scratch-db'
+      previous_problem='恢复归档失败'
+      if [[ "$scenario" == restore_oom ]]; then
+        previous_problem='演练库发生内存耗尽终止'
+      elif grep -Fq '演练库发生内存耗尽终止' "$deploy_dir/output"; then
+        echo '普通归档错误不应归因为内存耗尽' >&2
+        return 1
+      fi ;;
+    slow_start)
+      publishes=true
+      expected="$before_public"$'\nmigrate-live\nstart-candidate\nsmoke-public'
+      grep -Fq '创建临时库仍在执行' "$deploy_dir/output"
+      grep -Fq '启动临时库仍在执行' "$deploy_dir/output"
+      grep -Fq '创建旧版副本完成' "$deploy_dir/output"
+      grep -Fq '启动旧版副本完成' "$deploy_dir/output" ;;
+    stalled_create)
+      expected='smoke-config'
+      previous_problem='创建临时库超时' ;;
+    stalled_start)
+      expected=$'smoke-config\ncleanup-scratch-db'
+      previous_problem='启动临时库超时' ;;
+    tool_timeout)
+      expected=$'smoke-config\nrestore-db\nmigrate-clone\ncleanup-scratch-db'
+      previous_problem='隔离迁移超时' ;;
+    stalled_clone)
+      expected=$'smoke-config\nrestore-db\nmigrate-clone\ncleanup-stalled-tool\ncleanup-scratch-db'
+      previous_problem='隔离迁移超时' ;;
+    stalled_app_start)
+      expected=$'smoke-config\nrestore-db\nmigrate-clone\nserve-previous'
+      expected+=$'\ncleanup-previous-container\ncleanup-scratch-db'
+      previous_problem='启动旧版副本超时' ;;
+    stalled_previous)
+      expected=$'smoke-config\nrestore-db\nmigrate-clone'
+      expected+=$'\ncleanup-scratch-db\ncleanup-stalled-app'
+      previous_problem='创建旧版副本超时' ;;
     change_after_backup)
       expected=$before_public
       previous_problem='备份后实际运行版本或当前容器已变化'
       ;;
     migrate) expected="$before_public"$'\nmigrate-live' ;;
-    public) expected="$before_public"$'\nmigrate-live\nstart-candidate\nreviewer-online\nsmoke-public\nstart-previous' ;;
+    review_query_error|review_timeout)
+      expected="$before_public"
+      previous_problem='未能确认审核队列清空，应用切换已中止'
+      ;;
+    review_drain)
+      publishes=true
+      expected="$before_public"$'\nreview-running\nreview-gate-lock\nreview-admitted-before-lock'
+      expected+=$'\nreview-gate-unlock\nreview-gate-lock\nmigrate-live\nstart-candidate\nsmoke-public'
+      ;;
+    review_gate_lost)
+      expected="$before_public"$'\nmigrate-live\nstart-candidate\nsmoke-public'
+      previous_problem='审核准入会话已断开，已暂停自动回退'
+      ;;
+    public) expected="$before_public"$'\nmigrate-live\nstart-candidate\nsmoke-public\nstart-previous' ;;
     no_previous_app)
       expected=''
       previous_problem='当前发布的 Compose app 容器不存在'
@@ -504,7 +792,7 @@ run_scenario() {
       expected=''
       previous_problem='当前发布的 Compose app 容器未运行'
       ;;
-    previous_drift|invalid_runtime_revision|invalid_recorded_reference)
+    previous_reviewer_tag|previous_drift|invalid_runtime_revision|invalid_recorded_reference)
       expected=''
       previous_problem='运行容器的镜像 ID 与发布记录不一致'
       ;;
@@ -562,14 +850,14 @@ run_scenario() {
       previous_problem='实际容器镜像的 OCI 修订与其发布记录不对应'
       ;;
     legacy_unknown_rollback)
-      expected="$before_public"$'\nmigrate-live\nstart-candidate\nreviewer-online\nsmoke-public\nrollback-pinned\nstart-incumbent'
+      expected="$before_public"$'\nmigrate-live\nstart-candidate\nsmoke-public\nrollback-pinned\nstart-incumbent'
       ;;
     legacy_unknown_cache_repair)
       publishes=true
-      expected=$'pull-recovery\npull-candidate\n'"$before_public"$'\nmigrate-live\nstart-candidate\nreviewer-online\nsmoke-public'
+      expected=$'pull-recovery\npull-candidate\n'"$before_public"$'\nmigrate-live\nstart-candidate\nsmoke-public'
       ;;
     legacy_unknown_cache_rollback)
-      expected=$'pull-recovery\npull-candidate\n'"$before_public"$'\nmigrate-live\nstart-candidate\nreviewer-online\nsmoke-public'
+      expected=$'pull-recovery\npull-candidate\n'"$before_public"$'\nmigrate-live\nstart-candidate\nsmoke-public'
       expected+=$'\nrollback-pinned\nstart-incumbent'
       ;;
     legacy_unknown_cache_wrong_pulled_id)
@@ -587,20 +875,41 @@ run_scenario() {
     legacy_unknown_cache_untrusted_pin)
       expected=''
       ;;
+    legacy_unknown_snapshot_success|legacy_unknown_snapshot_rollback|legacy_unknown_snapshot_candidate_mismatch)
+      expected=$'save-local-image\nload-local-image\npull-candidate\n'"$before_public"
+      expected+=$'\nmigrate-live\nstart-candidate\nsmoke-public'
+      if [[ "$scenario" == legacy_unknown_snapshot_success ]]; then
+        publishes=true
+      else
+        expected+=$'\nload-local-image\nstart-local-rollback'
+        if [[ "$scenario" == legacy_unknown_snapshot_candidate_mismatch ]]; then
+          previous_problem='候选容器的实际镜像未通过严格核验'
+        fi
+      fi ;;
+    legacy_unknown_snapshot_wrong_revision)
+      expected=''
+      previous_problem='本机回滚快照与已授权的运行修订不一致'
+      ;;
+    legacy_unknown_snapshot_save_failed)
+      expected='save-local-image'
+      previous_problem='无法保存运行镜像的本机回滚归档'
+      ;;
+    legacy_unknown_snapshot_wrong_archive)
+      expected=$'save-local-image\nload-local-image'
+      previous_problem='回滚归档未载入预期的运行镜像 ID'
+      ;;
     mutable_previous_rollback|tag_digest_rollback)
-      expected="$before_public"$'\nmigrate-live\nstart-candidate\nreviewer-online\nsmoke-public\nrollback-pinned\nstart-previous'
+      expected="$before_public"$'\nmigrate-live\nstart-candidate\nsmoke-public\nrollback-pinned\nstart-previous'
       ;;
     verified_drift_rollback)
-      expected="$before_public"$'\nmigrate-live\nstart-candidate\nreviewer-online\nsmoke-public\nstart-incumbent'
+      expected="$before_public"$'\nmigrate-live\nstart-candidate\nsmoke-public\nstart-incumbent'
       ;;
-    success|review_ready|previous_alias|verified_drift|verified_drift_alias|root_owned_release|\
+    success|previous_alias|verified_drift|verified_drift_alias|root_owned_release|\
     previous_mutable_tag|previous_public_digest|quoted_previous_digest|previous_tag_with_digest|missing_tag_alias|\
     legacy_unknown_verified)
       publishes=true
-      expected="$before_public"$'\nmigrate-live\nstart-candidate\nreviewer-online\nsmoke-public'
-      if [[ "$scenario" == review_ready ]]; then
-        expected=${expected/$'reviewer-preflight\n'/$'reviewer-preflight\nreport-review-config\n'}
-      fi ;;
+      expected="$before_public"$'\nmigrate-live\nstart-candidate\nsmoke-public'
+      ;;
     first) publishes=true; expected=$first_public ;;
     first_public)
       expected="$first_public"$'\nstop-candidate'
@@ -610,6 +919,14 @@ run_scenario() {
     printf 'scenario %s did not diagnose its release mismatch\n' "$scenario" >&2
     cat "$TRACE" "$deploy_dir/output" >&2
     return 1
+  fi
+  if [[ "$publishes" == true ]]; then
+    [[ -f "$deploy_dir/verified-reviewer" ]]
+    if [[ "$scenario" == reviewer_disabled ]]; then
+      [[ ! -f "$deploy_dir/preflight-reviewer" ]]
+    else
+      [[ -f "$deploy_dir/preflight-reviewer" ]]
+    fi
   fi
   if [[ $(cat "$TRACE") != "$expected" ]] ||
     { [[ "$publishes" == true ]] &&
@@ -621,9 +938,24 @@ run_scenario() {
     cat "$TRACE" "$deploy_dir/output" >&2
     return 1
   fi
+  if [[ "$scenario" == success || "$scenario" == stalled_clone ]]; then
+    [[ $(cat "$deploy_dir"/backups/*/database.dump) == fixture-database-archive ]]
+    [[ $(cat "$deploy_dir"/backups/*/restore.log) == 1 ]]
+    grep -Fq '恢复归档完成' "$deploy_dir/output"
+    grep -Fq '清理临时库完成' "$deploy_dir/output"
+    [[ "$scenario" != success ]] || grep -Fq '旧版兼容验证完成' "$deploy_dir/output"
+  fi
+  if [[ "$scenario" == owner_override ]]; then
+    grep -Fq 'EXTERNAL_FEATURE_CONFIG: /run/feature/config.json' "$current/compose.yaml"
+  fi
+  if [[ "$scenario" == legacy_unknown_snapshot_rollback || "$scenario" == legacy_unknown_snapshot_candidate_mismatch ]]; then
+    [[ $(bash -s -- probe-current "$deploy_dir" recover < "$deploy_dir/script") == "$expected_runtime" ]]
+  fi
 }
 
-for scenario in previous_alias no_previous_app two_previous_apps previous_stopped previous_drift change_after_backup \
+for scenario in restore_oom slow_start stalled_create stalled_start tool_timeout stalled_clone \
+  stalled_previous stalled_app_start restore_failure \
+  reviewer_disabled reviewer_down reviewer_runtime previous_reviewer_tag previous_alias no_previous_app two_previous_apps previous_stopped previous_drift change_after_backup \
   verified_drift verified_drift_alias verified_drift_rollback runtime_changed invalid_runtime_revision missing_current \
   root_owned_release untrusted_release_owner invalid_recorded_reference invalid_recorded_revision \
   previous_mutable_tag previous_public_digest quoted_previous_digest previous_tag_moved previous_public_tag_moved \
@@ -635,7 +967,11 @@ for scenario in previous_alias no_previous_app two_previous_apps previous_stoppe
   legacy_unknown_direct_path legacy_unknown_no_digest legacy_unknown_wrong_oci legacy_unknown_wrong_digest_id \
   legacy_unknown_cache_repair legacy_unknown_cache_rollback legacy_unknown_cache_identity_mismatch \
   legacy_unknown_cache_wrong_pulled_id legacy_unknown_cache_without_proof legacy_unknown_cache_untrusted_pin \
-  stale wrong_image reviewer_preflight reviewer_online review_missing review_ready config previous cleanup migrate public success first first_public; do
+  legacy_unknown_snapshot_success legacy_unknown_snapshot_rollback legacy_unknown_snapshot_candidate_mismatch \
+  legacy_unknown_snapshot_wrong_revision \
+  legacy_unknown_snapshot_save_failed legacy_unknown_snapshot_wrong_archive \
+  stale wrong_image review_missing independent_review independent_review_unsafe owner_override override_changes_image \
+  config previous cleanup migrate review_query_error review_timeout review_drain review_gate_lost public success first first_public; do
   run_scenario "$scenario"
 done
 printf '发布门禁顺序、失败中止与应用回滚测试通过。\n'

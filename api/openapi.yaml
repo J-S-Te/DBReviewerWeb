@@ -18865,17 +18865,6 @@ components:
           required: [status]
           properties:
             status: {type: string, enum: [complete, partial, unknown]}
-            comprehensive:
-              type: object
-              description: 已记录的全面审核明细与跨章关系计划，未完成组数为计划减去一致及存疑。
-              properties:
-                relationTotal: {type: integer, minimum: 0}
-                relationChecked: {type: integer, minimum: 0}
-                relationPending: {type: integer, minimum: 0}
-                reviewed: {type: integer, minimum: 0}
-                unresolved: {type: integer, minimum: 0}
-                status: {type: string, enum: [complete, partial]}
-                limitations: {type: array, items: {type: string}}
             ruleExecutions:
               type: array
               description: 已发布批次的逐项核验状态，由服务端根据证据和流程结果生成。
@@ -19032,8 +19021,7 @@ components:
               status: {type: string, enum: [pending, current, completed, skipped]}
               durationMs: {type: integer, format: int64, minimum: 0}
               reason: {type: string}
-              imageCount: {type: integer, format: int64, minimum: 0, description: 已成功核验的图像数量}
-              failedImageCount: {type: integer, format: int64, minimum: 0, description: 同一图像重试后仍失败的数量}
+              imageCount: {type: integer, format: int64, minimum: 0}
         stageDurationsMs:
           type: object
           description: 首次排队及已结算执行阶段的耗时，单位毫秒

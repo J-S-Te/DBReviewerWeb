@@ -25,8 +25,9 @@ services:
       GRADE_BUSINESS_COOKIE_SECURE: "true"
       GRADE_BUSINESS_AUTH_TRUSTED_PROXY: 127.0.0.1
       GRADE_BUSINESS_RUN_MIGRATIONS: "false"
-      REVIEW_SERVICE_URL: ${REVIEW_SERVICE_URL:?请提供独立备案审核服务地址}
-      REVIEW_SERVICE_TOKEN: ${REVIEW_SERVICE_TOKEN:?请提供独立备案审核服务凭据}
+      FILING_REVIEWER_ENABLED: ${FILING_REVIEWER_ENABLED:-true}
+      FILING_REVIEWER_ROUTE: /run/filing-reviewer/current
+      REVIEW_SERVICE_TOKEN: ${REVIEW_SERVICE_TOKEN:-}
       GRADE_BUSINESS_DSN: postgres://grade_business:${GRADE_TEST_DB_PASSWORD}@127.0.0.1:15446/grade_business?sslmode=disable
     cap_drop:
       - ALL
@@ -38,6 +39,7 @@ services:
         max-size: "20m"
         max-file: "5"
     volumes:
+      - /opt/db-assessment-filing-and-supervision-system/filing-route:/run/filing-reviewer:ro
       - attachments:/var/lib/grade-business/attachments
 
 volumes:

@@ -35,10 +35,10 @@ function drawTile(doc, title, account) {
 
 /**
  * 用途 在登录后的页面维护一个只用于绘制的水印覆盖层。
- * 参数 doc 为覆盖层所在文档，省略时使用当前页面。
+ * 参数 doc 为覆盖层所在文档，settingsPath 为当前服务的水印只读接口。
  * 返回值 支持更新账号、清除水印和释放监听的控制器。
  */
-export function createScreenWatermark(doc = document) {
+export function createScreenWatermark(doc = document, settingsPath = '/api/v1/screen-watermark') {
   const view = doc.defaultView
   let layer
   let account = ''
@@ -159,7 +159,7 @@ export function createScreenWatermark(doc = document) {
     const request = new AbortController()
     settingsRequest = request
     try {
-      const response = await view.fetch('/api/v1/screen-watermark', { signal: request.signal })
+      const response = await view.fetch(settingsPath, { signal: request.signal })
       if (!response.ok) throw new Error('HTTP ' + response.status)
       const settings = await response.json()
       if (!request.signal.aborted) applyTitle(settings.text)

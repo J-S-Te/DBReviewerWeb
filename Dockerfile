@@ -12,13 +12,17 @@ RUN go mod download
 COPY cmd/ ./cmd/
 COPY internal/ ./internal/
 COPY migrations/ ./migrations/
-RUN CGO_ENABLED=0 go build -trimpath -o /out/grade-business ./cmd/manager
+# 编译中间文件留在构建器，避免随每次变更写入远端镜像层缓存。
+RUN --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 go build -trimpath -o /out/grade-business ./cmd/manager
 
 FROM debian:bookworm-slim
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        ca-certificates fonts-noto-cjk libreoffice-writer poppler-utils poppler-data tesseract-ocr \
-        tesseract-ocr-chi-sim tesseract-ocr-eng tzdata \
+        ca-certificates fonts-noto-cjk libreoffice-writer poppler-utils poppler-data \
+        python3 python3-venv tesseract-ocr tesseract-ocr-chi-sim tesseract-ocr-eng tzdata \
+    && python3 -m venv /opt/pymupdf-venv \
+    && /opt/pymupdf-venv/bin/pip install --no-cache-dir pymupdf==1.26.5 \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --system --gid 10001 grade-business \
     && useradd --system --uid 10001 --gid 10001 --home-dir /app --no-create-home grade-business \

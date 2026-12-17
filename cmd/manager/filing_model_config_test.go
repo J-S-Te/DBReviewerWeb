@@ -16,6 +16,8 @@ import (
 // 返回值 无。
 func TestManagerFilingReviewerConfiguration(t *testing.T) {
 	t.Setenv("GRADE_BUSINESS_DSN", "postgres://fixture")
+	t.Setenv("FILING_REVIEWER_ENABLED", "")
+	t.Setenv("FILING_REVIEWER_ROUTE", "")
 	t.Setenv("GRADE_BUSINESS_FILING_AI_CONFIG", "/invalid/removed-model.json")
 	t.Setenv("DEEPSEEK_API_KEY", "unused")
 	t.Setenv("REVIEW_TEXT_API_KEY", "unused")
@@ -34,6 +36,40 @@ func TestManagerFilingReviewerConfiguration(t *testing.T) {
 		}
 		if tc.ok && (cfg.reviewerURL != tc.url || cfg.reviewerToken != tc.token) {
 			t.Fatal("未保留独立审核配置")
+		}
+	}
+}
+
+// TestFilingReviewerRouteSelection 用途 验证显式开关、受控路由优先级和本机服务直连兼容。
+// 参数 t 为不访问真实路由文件或服务的配置测试。
+// 返回值 无，禁用后仍装配服务、启用时缺少凭据或路由越界均失败。
+func TestFilingReviewerRouteSelection(t *testing.T) {
+	const route = "/run/filing-reviewer/current"
+	const direct = "http://127.0.0.1:18446"
+	token := strings.Repeat("q", 32)
+	for _, tc := range []struct {
+		enabled, path, url, key, want string
+		invalid                       bool
+	}{
+		{"false", route, direct, token, "", false},
+		{"false", route, "", "", "", false},
+		{"true", route, direct, token, route, false},
+		{"true", "", direct, token, direct, false},
+		{"", route, "", token, route, false},
+		{"true", "", "", "", "", true},
+		{"true", route, "", "", "", true},
+		{"true", "relative-file", direct, token, "", true},
+		{"true", direct, "", token, "", true},
+		{"bad", route, "", token, "", true},
+	} {
+		t.Setenv("FILING_REVIEWER_ENABLED", tc.enabled)
+		t.Setenv("FILING_REVIEWER_ROUTE", tc.path)
+		t.Setenv("REVIEW_SERVICE_URL", tc.url)
+		t.Setenv("REVIEW_SERVICE_TOKEN", tc.key)
+		endpoint, credential, err := filingReviewerSettings()
+		if (err != nil) != tc.invalid || endpoint != tc.want ||
+			(tc.want == "" && credential != "") || (tc.want != "" && credential != tc.key) {
+			t.Errorf("审核路由选择不正确，开关=%q，路由=%q，地址=%q", tc.enabled, tc.path, tc.url)
 		}
 	}
 }

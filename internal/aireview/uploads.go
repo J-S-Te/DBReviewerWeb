@@ -11,7 +11,10 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -33,21 +36,81 @@ type reviewUploadSummary struct {
 	LatestRunAt     *time.Time `json:"latestRunAt,omitempty"`
 }
 
-// listUploadsHTTP 用途：返回当前账号已上传的独立审核原件及最近审核状态。
-// 参数：w、r 为受平台会话保护的响应和查询请求。
-// 返回值：无；仅返回当前账号本人上传的记录。
-func (s *Service) listUploadsHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.URL.RawQuery != "" {
-		reply(w, 0, nil, ErrInput)
-		return
-	}
-	items, err := s.listUploads(r.Context())
-	reply(w, 200, struct {
-		Items []reviewUploadSummary `json:"items"`
-	}{Items: items}, err)
+type uploadFilter struct {
+	keyword, status, cursor string
+	limit                   int
 }
 
-func (s *Service) listUploads(ctx context.Context) ([]reviewUploadSummary, error) {
+// parseUploadFilter 用途：校验独立目录的查询条件，保留上传页默认的最近 50 份记录。
+// 参数：raw 为 URL 原始查询串，账号范围由服务端会话决定。
+// 返回值：文件名、最近任务状态与翻页条件，未知或重复参数返回 ErrInput。
+func parseUploadFilter(raw string) (uploadFilter, error) {
+	values, err := url.ParseQuery(raw)
+	if err != nil {
+		return uploadFilter{}, ErrInput
+	}
+	f := uploadFilter{limit: 50}
+	for key, entries := range values {
+		if len(entries) != 1 {
+			return f, ErrInput
+		}
+		switch key {
+		case "q":
+			f.keyword = entries[0]
+			if !utf8.ValidString(f.keyword) || utf8.RuneCountInString(f.keyword) > 120 ||
+				strings.ContainsRune(f.keyword, 0) {
+				return f, ErrInput
+			}
+		case "status":
+			f.status = entries[0]
+			switch f.status {
+			case "NEW", "QUEUED", "PARSING", "REVIEWING", "VALIDATING",
+				"COMPLETED", "COMPLETED_WITH_GAPS", "FAILED", "CANCELLED", "INTERRUPTED":
+			default:
+				return f, ErrInput
+			}
+		case "cursor":
+			f.cursor = entries[0]
+			if !validID(f.cursor) {
+				return f, ErrInput
+			}
+		case "limit":
+			f.limit, err = strconv.Atoi(entries[0])
+			if err != nil || f.limit < 1 || f.limit > 50 {
+				return f, ErrInput
+			}
+		default:
+			return f, ErrInput
+		}
+	}
+	return f, nil
+}
+
+// listUploadsHTTP 用途：按本人独立上传的 PDF 和最近审核状态分页。
+// 参数：w、r 为受平台会话保护的响应和查询请求。
+// 返回值：无，存在下一页时返回本页末条上传标识。
+func (s *Service) listUploadsHTTP(w http.ResponseWriter, r *http.Request) {
+	f, err := parseUploadFilter(r.URL.RawQuery)
+	if err != nil {
+		reply(w, 0, nil, err)
+		return
+	}
+	items, err := s.listUploads(r.Context(), f)
+	page := struct {
+		Items      []reviewUploadSummary `json:"items"`
+		NextCursor string                `json:"nextCursor,omitempty"`
+	}{Items: items}
+	if len(items) > f.limit {
+		page.Items = items[:f.limit]
+		page.NextCursor = items[f.limit-1].ID
+	}
+	reply(w, 200, page, err)
+}
+
+// listUploads 用途：只查当前账号的上传记录和最近任务，同一时间按标识稳定排序。
+// 参数：ctx 提供登录账号和取消信号，f 为校验过的筛选与翻页条件。
+// 返回值：多读一条用于识别下一页，越权游标无结果，读取错误向上传递。
+func (s *Service) listUploads(ctx context.Context, f uploadFilter) ([]reviewUploadSummary, error) {
 	actor, ok := access.Current(ctx)
 	if !ok || (actor.Role != access.SystemAdmin && actor.Role != access.Regulator) {
 		return nil, ErrNotFound
@@ -65,8 +128,14 @@ func (s *Service) listUploads(ctx context.Context) ([]reviewUploadSummary, error
 			LIMIT 1
 		) r ON true
 		WHERE u.owner_id = $1
+		  AND ($2 = '' OR strpos(lower(u.file_name), lower($2)) > 0)
+		  AND ($3 = '' OR COALESCE(r.status, 'NEW') = $3)
+		  AND ($4::text = '' OR (u.uploaded_at, u.id) < (
+			SELECT uploaded_at, id FROM report_ai_review_uploads
+			WHERE owner_id = $1 AND id = NULLIF($4::text, '')::uuid
+		  ))
 		ORDER BY u.uploaded_at DESC, u.id DESC
-		LIMIT 50`, actor.ID)
+		LIMIT $5`, actor.ID, f.keyword, f.status, f.cursor, f.limit+1)
 	if err != nil {
 		return nil, err
 	}
@@ -202,22 +271,22 @@ func (s *Service) readUpload(ctx context.Context, id string) (reviewUpload, erro
 	return upload, sourceError(err)
 }
 
-// reviewSource 用途：解析可审阅的正式报告或独立上传原件。
+// reviewSource 用途：优先按上传账号解析原件，独立任务不依赖平台办件表。
 // 参数：ctx 为当前账号上下文，id 为报告或上传标识。
 // 返回值：材料版本和可选的独立原件，访问受对应业务权限约束。
 func (s *Service) reviewSource(ctx context.Context, id string) (int64, *reviewUpload, error) {
 	if !validID(id) {
 		return 0, nil, ErrNotFound
 	}
-	snapshot, err := s.records.ReportMaterials(ctx, id)
-	if !errors.Is(err, cases.ErrNotFound) {
-		return snapshot.Revision, nil, err
-	}
 	upload, err := s.readUpload(ctx, id)
-	if err != nil {
+	if err == nil {
+		return 0, &upload, nil
+	}
+	if !errors.Is(err, ErrNotFound) {
 		return 0, nil, err
 	}
-	return 0, &upload, nil
+	snapshot, err := s.records.ReportMaterials(ctx, id)
+	return snapshot.Revision, nil, sourceError(err)
 }
 
 // uploadedPDFHTTP 用途：按当前账号和冻结材料身份提供原件预览及页码读取。

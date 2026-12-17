@@ -1,0 +1,45 @@
+{
+  "sources": {
+    "other": [
+      "GitHub Actions 运行 48708059703、48705243140、48704238349 的各包耗时中位数（秒）。",
+      "无测试文件的包按 1 秒估算。",
+      "已有分组采用平台 63a321e 的较新数据。"
+    ]
+  },
+  "other": {
+    "grade-business/cmd/access-account": 1,
+    "grade-business/internal/alerts": 115,
+    "grade-business/internal/app": 42,
+    "grade-business/internal/archives": 65,
+    "grade-business/internal/assessmentdue": 16,
+    "grade-business/internal/audittrail": 47,
+    "grade-business/internal/classification": 1,
+    "grade-business/internal/compliance": 37,
+    "grade-business/internal/creditcode": 1,
+    "grade-business/internal/dashboard": 84,
+    "grade-business/internal/directory": 104,
+    "grade-business/internal/directoryref": 1,
+    "grade-business/internal/filingpolicy": 1,
+    "grade-business/internal/geoarea": 1,
+    "grade-business/internal/hazards": 144,
+    "grade-business/internal/httpx": 1,
+    "grade-business/internal/implementations": 211,
+    "grade-business/internal/jobqueue": 1,
+    "grade-business/internal/knowledge": 3,
+    "grade-business/internal/localwork": 1,
+    "grade-business/internal/materialexpiry": 71,
+    "grade-business/internal/operability": 5,
+    "grade-business/internal/precheck": 200,
+    "grade-business/internal/privacy": 2,
+    "grade-business/internal/publications": 84,
+    "grade-business/internal/remediations": 80,
+    "grade-business/internal/reportextract": 42,
+    "grade-business/internal/reporthistory": 63,
+    "grade-business/internal/reviewinbox": 1,
+    "grade-business/internal/supervision": 31,
+    "grade-business/internal/tagcatalog": 1,
+    "grade-business/internal/wordtext": 3,
+    "grade-business/internal/workflowreminders": 44,
+    "grade-business/migrations": 1
+  }
+}

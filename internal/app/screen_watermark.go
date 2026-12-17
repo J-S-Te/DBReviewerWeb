@@ -29,13 +29,20 @@ type screenWatermarkSettings struct {
 // 参数 mux 为由 access.Protect 保护的路由，pool 为业务库连接池。
 // 返回值 无。
 func RegisterScreenWatermark(mux *http.ServeMux, pool *pgxpool.Pool) {
+	RegisterScreenWatermarkRead(mux, pool)
+	mux.HandleFunc("PUT "+access.ScreenWatermarkPath, func(w http.ResponseWriter, r *http.Request) {
+		updateScreenWatermark(w, r, pool)
+	})
+}
+
+// RegisterScreenWatermarkRead 用途：提供当前水印文案，供独立审核和平台共用。
+// 参数：mux 为受会话保护的路由，pool 为业务库连接池。
+// 返回值：无，仅读取最新配置。
+func RegisterScreenWatermarkRead(mux *http.ServeMux, pool *pgxpool.Pool) {
 	mux.HandleFunc("GET "+access.ScreenWatermarkPath, func(w http.ResponseWriter, r *http.Request) {
 		var settings screenWatermarkSettings
 		err := pool.QueryRow(r.Context(), latestScreenWatermarkSQL).Scan(&settings.Text, &settings.Version)
 		writeScreenWatermark(w, settings, err)
-	})
-	mux.HandleFunc("PUT "+access.ScreenWatermarkPath, func(w http.ResponseWriter, r *http.Request) {
-		updateScreenWatermark(w, r, pool)
 	})
 }
 

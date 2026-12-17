@@ -431,7 +431,9 @@ function resizeByKey(event: KeyboardEvent) {
   <main class="report-review">
     <header class="review-header">
       <div class="review-heading">
-        <a v-if="uploaded" class="back-link" href="/review/#reports"><ArrowLeft :size="16" aria-hidden="true" />返回报告审核</a>
+        <a v-if="uploaded" class="back-link" href="/review/#reports">
+          <ArrowLeft :size="16" aria-hidden="true" />返回报告审核
+        </a>
         <a v-else class="back-link" :href="casePath"><ArrowLeft :size="16" aria-hidden="true" />返回测评报告</a>
         <div class="review-title-line">
           <h1>智能报告审阅</h1>
