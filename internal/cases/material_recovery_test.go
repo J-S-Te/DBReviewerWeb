@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"grade-business/internal/access"
 	"grade-business/internal/reviewinbox"
 )
 
@@ -79,7 +80,7 @@ func assertMaterialIssueClosed(t *testing.T, router http.Handler, own, id string
 	}
 }
 
-// materialRecoveryUpload 将指定文本制作成与机构前端一致的材料上传请求。
+// materialRecoveryUpload 用途 将指定文本制作成与机构前端一致的材料上传请求。
 // 参数 router 为真实路由，path、kind、name、contents、issue 为附件请求字段。
 // 返回值 HTTP 响应。
 func materialRecoveryUpload(router http.Handler, path, kind, name, contents, issue string) *httptest.ResponseRecorder {
@@ -95,6 +96,6 @@ func materialRecoveryUpload(router http.Handler, path, kind, name, contents, iss
 	request := httptest.NewRequest("POST", path, &body)
 	request.Header.Set("Content-Type", writer.FormDataContentType())
 	response := httptest.NewRecorder()
-	router.ServeHTTP(response, request)
+	router.ServeHTTP(response, request.WithContext(access.WithTaskDistrictScope(request.Context())))
 	return response
 }

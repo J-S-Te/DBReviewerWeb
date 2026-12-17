@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"testing"
 
+	"grade-business/internal/access"
 	"grade-business/internal/directory"
 )
 
@@ -36,7 +37,7 @@ func TestComplexExpiryHandoffAndOriginalScope(t *testing.T) {
 	verifyExpiryHandoff(t, router, service, id, targetName, today)
 }
 
-// verifyExpiryHandoff 检查原登记只读、主单位续办及提醒收件范围。
+// verifyExpiryHandoff 用途 检查原登记只读、主单位续办及提醒收件范围。
 // 参数 t、router、service 提供隔离业务入口，id、targetName、today 为归并后的记录及收件情况。
 // 返回值 无。
 func verifyExpiryHandoff(t *testing.T, router http.Handler, service *Service, id, targetName, today string) {
@@ -51,7 +52,7 @@ func verifyExpiryHandoff(t *testing.T, router http.Handler, service *Service, id
 		old["sourceFileName"] == "" || old["evidence"] == "" {
 		t.Fatalf("归并后的办理和原件范围错误：%v / %v", next, old)
 	}
-	if count, err := service.Sweep(t.Context()); err != nil || count != 1 {
+	if count, err := service.Sweep(access.WithTaskDistrictScope(t.Context())); err != nil || count != 1 {
 		t.Fatalf("应仅新增主单位一条提醒：%d / %v", count, err)
 	}
 	uploadRenewalTest(t, router, path+"/renewals"+oldScope, "新证据.pdf", testPDF, "2099-01-01", 2, 404)
@@ -64,7 +65,8 @@ func verifyExpiryHandoff(t *testing.T, router http.Handler, service *Service, id
 	renewalID := updated["renewals"].([]any)[0].(map[string]any)["id"].(string)
 	assertExpiryDownload(t, router, path+"/renewals/"+renewalID+"/download"+newScope, 200)
 	assertExpiryDownload(t, router, path+"/renewals/"+renewalID+"/download"+oldScope, 404)
-	oldRecord, err := loadRecord(t.Context(), service.db, scope{"operator", testOrganization}, id)
+	oldRecord, err := loadRecord(access.WithTaskDistrictScope(t.Context()), service.db,
+		scope{"operator", testOrganization}, id)
 	if err != nil || oldRecord.cycle != 1 {
 		t.Fatalf("原登记周期不应随后续审批推进：%d / %v", oldRecord.cycle, err)
 	}

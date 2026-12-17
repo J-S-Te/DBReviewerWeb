@@ -30,7 +30,7 @@ func (s *Service) saveInitialReview(ctx context.Context, run *aiExecution, resul
 		SET initial_review=$3,unit_fingerprint=$4 `+currentPrecheckClaim,
 		run.job, run.claim, result, run.unitKey)
 	if err == nil && tag.RowsAffected() == 0 {
-		return errAIInputSuperseded
+		return run.inputSuperseded("保存初审结果时批次租约已失效")
 	}
 	return err
 }

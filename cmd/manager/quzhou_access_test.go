@@ -69,6 +69,9 @@ func TestQuzhouDistrictAssignment(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, _, org, _ := accessSubjects(t, db)
+	if _, err := db.Exec(t.Context(), "UPDATE directory_parties SET district='台州市' WHERE id=$1", org); err != nil {
+		t.Fatal(err)
+	}
 	for _, account := range []access.AccountInput{
 		{Username: "quzhou-org", Name: "隔离机构", Role: access.OrgAdmin, SubjectID: org, Password: testInitialPassword},
 		{Username: "quzhou-sys", Name: "隔离系统管理员", Role: access.SystemAdmin, PersonKey: "quzhou-sys", Password: testInitialPassword},
@@ -194,6 +197,18 @@ func assertQuzhouRegulatorScope(t *testing.T, hit requestAccess, own, other stri
 	if !strings.Contains(session, `"/dashboard"`) || !strings.Contains(session, `"柯城区"`) {
 		t.Fatalf("监管员会话缺少驾驶舱或辖区: %s", session)
 	}
+	for _, path := range []string{"/audit", "/archives", "/archives/directory", "/archives/systems", "/screen-watermark",
+		"/operator-registrations", "/material-expiries", "/assessment-dues", "/monitor/publications",
+		"/workday-calendar", "/tag-catalog", "/filing-material-policy", "/institution-accounts", "/"} {
+		if !strings.Contains(session, `"`+path+`"`) {
+			t.Fatalf("监管员会话缺少模块页面 %s: %s", path, session)
+		}
+	}
+	for _, path := range []string{"/system/users"} {
+		if strings.Contains(session, `"`+path+`"`) {
+			t.Fatalf("监管员不应拥有管理页面 %s: %s", path, session)
+		}
+	}
 	otherCounty := accessLogin(t, hit, "reg-330803", "330803")
 	assertCountyFilingBoundary(t, hit, county, own, other, "QZ-KC-ONLY.pdf")
 	assertCountyFilingBoundary(t, hit, otherCounty, other, own, "QZ-QJ-ONLY.pdf")
@@ -205,8 +220,11 @@ func assertQuzhouRegulatorScope(t *testing.T, hit requestAccess, own, other stri
 	hit(county, "GET", dashboard+"district-response?district="+url.QueryEscape("衢江区"), nil, 403)
 	hit(county, "GET", dashboard+"district-response?district=", nil, 403)
 	hit(city, "GET", dashboard+"district-response?district=331002", nil, 403)
-	hit(county, "GET", dashboard+"statistics", nil, 403)
-	hit(county, "GET", dashboard+"analytics", nil, 403)
+	stats := hit(county, "GET", dashboard+"statistics", nil, 200).Body.String()
+	if !strings.Contains(stats, "QZ-KC-ONLY") || strings.Contains(stats, "QZ-QJ-ONLY") {
+		t.Fatalf("区县驾驶舱统计范围错误: %s", stats)
+	}
+	hit(county, "GET", dashboard+"analytics", nil, 200)
 	risk := hit(county, "GET", dashboard+"risk-by-district", nil, 200).Body.String()
 	if !strings.Contains(risk, `"district":"柯城区"`) || strings.Contains(risk, "衢江区") {
 		t.Fatalf("区县风险分布范围错误: %s", risk)

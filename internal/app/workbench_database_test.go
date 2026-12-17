@@ -9,17 +9,18 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"grade-business/internal/access"
 	"grade-business/migrations"
 )
 
-// TestReviewDeadlinesUseCurrentStage 验证跨日分档、补正重提和终审起算。
+// TestReviewDeadlinesUseCurrentStage 用途 验证跨日分档、补正重提和终审起算。
 // 参数 t 为测试上下文，使用专门创建的隔离 schema。
 // 返回值 无。
 func TestReviewDeadlinesUseCurrentStage(t *testing.T) {
 	ctx := context.Background()
 	db := openWorkbenchTestDB(t, ctx)
 	seedReviewDeadlines(t, ctx, db)
-	got, err := readOverview(ctx, db, ReviewWindows{FilingDays: 3, FilingFinalDays: 3, ReportDays: 5})
+	got, err := readOverview(access.WithTaskDistrictScope(ctx), db, ReviewWindows{FilingDays: 3, FilingFinalDays: 3, ReportDays: 5})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -30,7 +31,7 @@ func TestReviewDeadlinesUseCurrentStage(t *testing.T) {
 	if len(got.Tasks) != 5 || got.Tasks[0].Number != "F-OVER" || got.Tasks[1].Number != "F-RESUBMIT" {
 		t.Fatalf("未按当前阶段截止日期排序: %+v", got.Tasks)
 	}
-	disabled, err := readOverview(ctx, db, ReviewWindows{})
+	disabled, err := readOverview(access.WithTaskDistrictScope(ctx), db, ReviewWindows{})
 	if err != nil || disabled.ReviewDeadlines != nil {
 		t.Fatalf("关闭审核期限仍有汇总: %+v, %v", disabled.ReviewDeadlines, err)
 	}

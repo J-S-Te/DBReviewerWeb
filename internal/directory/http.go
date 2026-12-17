@@ -1,6 +1,7 @@
 package directory
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -24,8 +25,11 @@ type endpoint struct {
 // Register 挂载监管和机构的共享名录、历史与业务选择接口。
 // 参数 mux 为业务路由，pool 为已应用名录迁移的数据库。
 // 返回值 无。
-func Register(mux *http.ServeMux, pool *pgxpool.Pool) {
+func Register(mux *http.ServeMux, pool *pgxpool.Pool, scopes ...func(context.Context) []string) {
 	s := service{pool: pool}
+	if len(scopes) > 0 {
+		s.districts = scopes[0]
+	}
 	s.registerMerge(mux)
 	registerDirectory(mux, publicDirectory, endpoint{service: s})
 	registerDirectory(mux, institutionDirectory, endpoint{service: s, scoped: true})
@@ -38,7 +42,7 @@ func Register(mux *http.ServeMux, pool *pgxpool.Pool) {
 // 参数 w 为响应，使用衢州驾驶舱区划资料。
 // 返回值 无，响应按区划编码排序的选项及可保存的标准名称。
 func unitAreasHTTP(w http.ResponseWriter, _ *http.Request) {
-	respond(w, http.StatusOK, page[geoarea.QuzhouAreaOption]{Items: geoarea.QuzhouAreaOptions()}, nil)
+	respond(w, http.StatusOK, page[geoarea.QuzhouAreaOption]{Items: geoarea.ActiveAreaOptions()}, nil)
 }
 
 // registerDirectory 注册两个办理角色统一的目录入口。
@@ -147,7 +151,7 @@ func (e endpoint) detailHTTP(w http.ResponseWriter, r *http.Request) {
 		respond(w, http.StatusOK, nil, err)
 		return
 	}
-	item, err := readEntry(r.Context(), e.service.pool, kind, scope, r.PathValue("id"))
+	item, err := readEntry(r.Context(), e.service.pool, kind, scope, r.PathValue("id"), e.service.districtScope(r.Context()))
 	respond(w, http.StatusOK, e.presentEntry(kind, item), err)
 }
 
@@ -182,7 +186,7 @@ func (e endpoint) historyHTTP(w http.ResponseWriter, r *http.Request) {
 		respond(w, http.StatusOK, nil, err)
 		return
 	}
-	page, err := e.service.history(r.Context(), kind, scope, r.PathValue("id"), cursor)
+	page, err := e.service.history(r.Context(), kind, scope, r.PathValue("id"), cursor, e.service.districtScope(r.Context()))
 	respond(w, http.StatusOK, page, err)
 }
 
@@ -260,6 +264,8 @@ func respond(w http.ResponseWriter, status int, result any, err error) {
 		httpx.Error(w, http.StatusBadRequest, "validation_error", "请核对名录字段、筛选条件和所选归属。")
 	case errors.Is(err, pgx.ErrNoRows):
 		httpx.Error(w, http.StatusNotFound, "not_found", "未找到当前范围内的目录记录。")
+	case errors.Is(err, errDistrictScope):
+		httpx.Error(w, http.StatusForbidden, "directory_district_scope", "所选区县不在当前账号的辖区范围内。")
 	case errors.Is(err, errDistrictManaged):
 		httpx.Error(w, http.StatusForbidden, "directory_district_managed", "单位的监管区划由系统管理员核定。")
 	case errors.Is(err, errUnitCodeManaged):

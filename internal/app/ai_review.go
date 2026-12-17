@@ -24,6 +24,9 @@ func RegisterIndependentAIReview(mux *http.ServeMux, files fs.FS) {
 	registerAIReview(mux, files, true)
 }
 
+// registerAIReview 用途 注册平台和独立报告审核共用的页面与静态资源。
+// 参数 mux 为受保护路由，files 为静态文件系统，independent 控制资料读取地址。
+// 返回值 无。
 func registerAIReview(mux *http.ServeMux, files fs.FS, independent bool) {
 	mux.HandleFunc("GET /review", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/review/", http.StatusSeeOther) })
 	serve := func(w http.ResponseWriter, r *http.Request) {

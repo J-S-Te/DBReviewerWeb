@@ -14,6 +14,7 @@ export interface Session {
   portal: 'admin' | 'institution' | 'operator'
   dataScope: 'ALL' | 'AREA' | 'ORG' | 'UNIT'
   areaCode?: string
+  cityCode?: string
   dashboardArea?: DashboardArea
   subjectId?: string
   subjectName?: string
@@ -67,8 +68,6 @@ export async function refreshSession() {
  */
 export function canVisit(actor: Session, path: string) {
   const clean = path.replace(/\/$/, '') || '/'
-  if (actor.roleCode === 'ROLE_REGULATOR' &&
-    /\/(new|edit|tags|history-import)$/.test(clean)) return false
   return actor.pages.some(prefix => clean === prefix || (prefix !== '/' && clean.startsWith(prefix + '/')))
 }
 

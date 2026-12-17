@@ -5,6 +5,7 @@ import (
 	"strconv"
 
 	"github.com/jackc/pgx/v5"
+	"grade-business/internal/access"
 )
 
 type reader interface {
@@ -124,7 +125,9 @@ func registrationSource(ctx context.Context, tx pgx.Tx, id string) (sourceOption
 // 参数 ctx、db 控制查询，seat、id 为访问端和标识。
 // 返回值 当前详情快照，或不存在和数据库错误。
 func loadRecord(ctx context.Context, db reader, seat scope, id string) (expiryRecord, error) {
-	row := db.QueryRow(ctx, "SELECT "+columns+recordSource+" AND e.id=$3", seat.audience, seat.name, id)
+	row := db.QueryRow(ctx, "SELECT "+columns+recordSource+" AND e.id=$3 AND ($4::text[] IS NULL OR "+
+		access.FilingDistrictScope("COALESCE((SELECT c.filing_id FROM business_cases c WHERE c.id=e.case_id),e.case_id)", "$4", false)+")",
+		seat.audience, seat.name, id, access.Districts(ctx))
 	return scanRecord(row)
 }
 
@@ -135,11 +138,12 @@ func (s *Service) listRecords(ctx context.Context, seat scope, state, reportID s
 	before int64,
 ) (page[expirySummary], error) {
 	rows, err := s.db.Query(ctx, "SELECT "+columns+recordSource+`
+	  AND ($7::text[] IS NULL OR `+access.FilingDistrictScope("COALESCE((SELECT c.filing_id FROM business_cases c WHERE c.id=e.case_id),e.case_id)", "$7", false)+`)
 	  AND ($3='' OR (CASE WHEN `+originalOperator+` THEN 'retired' ELSE s.date_status END)=$3)
 	  AND ($4::bigint=0 OR e.sequence<$4)
 	  AND ($5='' OR (e.case_id=NULLIF($5,'')::uuid AND e.case_kind='report'
 	       AND e.attachment_kind IN `+assessmentExpiryKindsSQL+`))
-	  ORDER BY e.sequence DESC LIMIT $6`, seat.audience, seat.name, state, before, reportID, pageLength+1)
+	  ORDER BY e.sequence DESC LIMIT $6`, seat.audience, seat.name, state, before, reportID, pageLength+1, access.Districts(ctx))
 	if err != nil {
 		return page[expirySummary]{}, err
 	}
@@ -161,6 +165,7 @@ func (s *Service) sourceOptions(ctx context.Context, keyword, kind, reportID str
 	before sourceCursor,
 ) (page[sourceOption], error) {
 	rows, err := s.db.Query(ctx, "SELECT "+sourceColumns+validSource+`
+	  AND ($7::text[] IS NULL OR `+access.FilingDistrictScope("f.id", "$7", false)+`)
 	  AND NOT EXISTS (SELECT 1 FROM material_expiry_records e
 	      WHERE e.case_id=c.id AND e.attachment_kind=a.kind AND e.retired_at IS NULL)
 	  AND ($1='' OR strpos(lower(concat_ws(' ',c.number,f.system_name,f.organization_name,
@@ -170,7 +175,7 @@ func (s *Service) sourceOptions(ctx context.Context, keyword, kind, reportID str
 	  AND ($5='' OR (c.id=NULLIF($5,'')::uuid AND c.kind='report'
 	       AND a.kind IN `+assessmentExpiryKindsSQL+`))
 	  ORDER BY a.uploaded_at DESC,a.id DESC LIMIT $6`,
-		keyword, kind, before.uploadedAt, before.attachmentID, reportID, pageLength+1)
+		keyword, kind, before.uploadedAt, before.attachmentID, reportID, pageLength+1, access.Districts(ctx))
 	if err != nil {
 		return page[sourceOption]{}, err
 	}

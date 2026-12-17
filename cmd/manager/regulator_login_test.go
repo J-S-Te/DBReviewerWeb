@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
+	"strings"
 	"testing"
 
 	"grade-business/internal/access"
@@ -79,15 +80,19 @@ func TestPublicLoginAreasMatchDashboard(t *testing.T) {
 		t.Fatal(err)
 	}
 	expected := map[string]string{"330800": "衢州市本级"}
+	expectedAll := map[string]string{"330800": "衢州市本级", "330200": "宁波市本级", "331000": "台州市本级"}
 	for _, feature := range boundary.Features {
-		expected[feature.Properties.Code] = feature.Properties.Name
+		expectedAll[feature.Properties.Code] = feature.Properties.Name
+		if strings.HasPrefix(feature.Properties.Code, "3308") {
+			expected[feature.Properties.Code] = feature.Properties.Name
+		}
 	}
 
 	hit := accessRequest(t, access.New(nil).Protect(http.NewServeMux()))
 	var response struct {
 		Items []struct{ Code, Label string }
 	}
-	body := hit(nil, "GET", "/api/v1/auth/login-areas", nil, 200).Body.Bytes()
+	body := hit(nil, "GET", "/api/v1/auth/login-areas?city=quzhou", nil, 200).Body.Bytes()
 	if err := json.Unmarshal(body, &response); err != nil {
 		t.Fatal(err)
 	}
@@ -111,13 +116,12 @@ func TestPublicLoginAreasMatchDashboard(t *testing.T) {
 	if err := json.Unmarshal(unitBody, &unitAreas); err != nil {
 		t.Fatal(err)
 	}
-	if len(unitAreas.Items) != len(response.Items) {
-		t.Fatalf("单位档案下拉有 %d 项，登录辖区有 %d 项", len(unitAreas.Items), len(response.Items))
+	if len(unitAreas.Items) != len(expectedAll) {
+		t.Fatalf("单位档案下拉有 %d 项，活动区划应有 %d 项", len(unitAreas.Items), len(expectedAll))
 	}
-	for index, area := range unitAreas.Items {
-		login := response.Items[index]
-		if area.Code != login.Code || area.Label != login.Label || area.Name == "" {
-			t.Errorf("单位档案区划 %+v 与登录选项 %+v 不一致", area, login)
+	for _, area := range unitAreas.Items {
+		if want, ok := expectedAll[area.Code]; !ok || area.Label != want || area.Name == "" {
+			t.Errorf("单位档案区划 %+v 与活动区划不符", area)
 		}
 	}
 }

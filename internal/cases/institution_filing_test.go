@@ -6,6 +6,7 @@ import (
 	"slices"
 	"testing"
 
+	"grade-business/internal/access"
 	"grade-business/internal/filingpolicy"
 	"grade-business/migrations"
 )
@@ -53,7 +54,7 @@ func TestInstitutionFilingUploadReplacesSameCategory(t *testing.T) {
 	for _, previous := range first {
 		assertError(t, requestJSON(handler, http.MethodGet, institution+"/"+previous.ID+scope, nil), 404, "not_found")
 	}
-	snapshot, err := service.FilingMaterials(t.Context(), item.ID)
+	snapshot, err := service.FilingMaterials(access.InternalTaskContext(t.Context()), item.ID)
 	if err != nil || len(snapshot.Attachments) != len(latest) || snapshot.Revision != 8 {
 		t.Fatalf("预审材料快照未同步或重试错误推进版本：%+v %v", snapshot, err)
 	}
@@ -84,12 +85,12 @@ func TestFilingMaterialReplacementMigration(t *testing.T) {
 	if err := migrations.Apply(t.Context(), service.db); err != nil {
 		t.Fatal(err)
 	}
-	updated, err := service.FilingMaterials(t.Context(), edit.ID)
+	updated, err := service.FilingMaterials(access.InternalTaskContext(t.Context()), edit.ID)
 	if err != nil || updated.Revision != 1 || len(updated.Attachments) != 1 ||
 		updated.Attachments[0].FileName != "新备案表.pdf" {
 		t.Fatalf("存量草稿的当前材料未迁移：%+v %v", updated, err)
 	}
-	preserved, err := service.FilingMaterials(t.Context(), review.ID)
+	preserved, err := service.FilingMaterials(access.InternalTaskContext(t.Context()), review.ID)
 	if err != nil || preserved.Revision != 0 || len(preserved.Attachments) != 2 {
 		t.Fatalf("已送审材料被迁移改动：%+v %v", preserved, err)
 	}

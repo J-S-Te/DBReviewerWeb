@@ -1,0 +1,45 @@
+version: 1
+
+categories:
+  authentication:
+    severity: 6
+    events: [auth_event]
+  operation:
+    severity: 4
+    events: [http_operation]
+
+events:
+  auth_event:
+    description: "登录、登出及权限账号安全事件"
+    fields:
+      action: {required: true}
+      action_label: {required: true}
+      outcome: {required: true}
+      actor_name: {required: true}
+      target: {}
+      browser_name: {}
+      browser_version: {}
+      os_name: {}
+      device_type: {}
+      login_at: {}
+      city_code: {}
+      district: {}
+  http_operation:
+    description: "已认证用户的 HTTP 写操作"
+    fields:
+      action: {required: true}
+      action_label: {required: true}
+      outcome: {required: true}
+      actor_id: {required: true}
+      actor_name: {required: true}
+      browser_name: {}
+      browser_version: {}
+      os_name: {}
+      device_type: {}
+      login_at: {}
+      route_pattern: {}
+      status_code: {}
+      duration_ms: {}
+      target: {}
+      city_code: {}
+      district: {}

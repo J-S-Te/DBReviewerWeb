@@ -45,8 +45,16 @@ type aiExecution struct {
 func (run *aiExecution) BeforeRequest(ctx context.Context) error {
 	defer run.noteModelStoreTime(modelInputCheck, time.Now())
 	snapshot, err := run.service.source(ctx, run.filing)
-	if errors.Is(err, ErrNotFound) || (err == nil && (snapshot.Revision != run.revision || materialDigestChanged(run.materials, snapshot.Materials))) {
-		run.err = errAIInputSuperseded
+	if errors.Is(err, ErrNotFound) {
+		run.err = run.inputSuperseded("材料已不存在")
+		return run.err
+	}
+	if err == nil && snapshot.Revision != run.revision {
+		run.err = run.inputSuperseded("材料版本已变化")
+		return run.err
+	}
+	if err == nil && materialDigestChanged(run.materials, snapshot.Materials) {
+		run.err = run.inputSuperseded("材料内容摘要已变化")
 		return run.err
 	}
 	if err != nil {
@@ -55,8 +63,13 @@ func (run *aiExecution) BeforeRequest(ctx context.Context) error {
 	}
 	if run.service.unit != nil {
 		currentUnit, err := run.service.unit(ctx, run.filing)
-		if errors.Is(err, pgx.ErrNoRows) || (err == nil && currentUnit != run.unit) {
-			err = errAIInputSuperseded
+		if errors.Is(err, pgx.ErrNoRows) {
+			run.err = run.inputSuperseded("单位名录信息已不存在")
+			return run.err
+		}
+		if err == nil && currentUnit != run.unit {
+			run.err = run.inputSuperseded("单位名录信息已变化")
+			return run.err
 		}
 		if err != nil {
 			run.err = err
@@ -95,7 +108,7 @@ func (run *aiExecution) renewRequestLease(ctx context.Context) error {
 		return err
 	}
 	if !policyValid {
-		return errAIInputSuperseded
+		return run.inputSuperseded("审核规则版本已变化")
 	}
 	if !leaseValid {
 		return errAILeaseLost

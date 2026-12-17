@@ -2,12 +2,12 @@
 import { computed, ref } from 'vue'
 import { Download } from '@lucide/vue'
 import { buildFilingCorrectionNotice, filingCorrectionNoticeEntries } from '../lib/filingCorrectionNotice'
-import type { filingReviewPublication } from '../lib/filingReviewExport'
+import type { filingAuditConclusions } from '../lib/filingReviewExport'
 
 const props = defineProps<{
   title: string
   revision: number
-  publication: ReturnType<typeof filingReviewPublication>
+  conclusions: ReturnType<typeof filingAuditConclusions>
   disabled: boolean
   canPrepare: boolean
 }>()
@@ -16,7 +16,7 @@ const selected = ref(new Set<string>())
 const generated = ref(false)
 const feedback = ref('')
 const failed = ref(false)
-const entries = computed(() => filingCorrectionNoticeEntries(props.publication))
+const entries = computed(() => filingCorrectionNoticeEntries(props.conclusions))
 const selectedCount = computed(() => entries.value.pending.filter(item => selected.value.has(item.id)).length)
 const notice = computed(() => buildFilingCorrectionNotice(props, entries.value, selected.value))
 

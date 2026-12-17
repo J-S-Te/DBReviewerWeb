@@ -63,18 +63,31 @@ func resolveFilingDirectory(ctx context.Context, tx pgx.Tx, fields *saveFields,
 		return nil, nil
 	}
 	if !operatorOrigin {
-		if actor.Role != access.SystemAdmin {
+		if actor.Role != access.SystemAdmin && actor.Role != access.Regulator {
 			return nil, nil
 		}
 		snapshot, err := directoryref.Resolve(ctx, tx, fields.organizationName, "", "", false)
+		if err != nil {
+			return nil, err
+		}
+		if actor.Role == access.Regulator {
+			if err := ensureRegulatorFilingUnit(ctx, tx, snapshot); err != nil {
+				return nil, err
+			}
+		}
 		if snapshot != nil && snapshot.Unit != nil {
 			fields.organizationName = snapshot.Unit.ScopeName
 		}
-		return snapshot, err
+		return snapshot, nil
 	}
 	snapshot, err := directoryref.Resolve(ctx, tx, fields.organizationName, fields.assessmentOrg, "", false)
 	if err != nil {
 		return nil, err
+	}
+	if actor.Role == access.Regulator {
+		if err := ensureRegulatorFilingUnit(ctx, tx, snapshot); err != nil {
+			return nil, err
+		}
 	}
 	if actor.Role == access.Operator && (snapshot == nil || snapshot.Unit == nil ||
 		snapshot.Unit.ID != actor.SubjectID) {
@@ -82,6 +95,26 @@ func resolveFilingDirectory(ctx context.Context, tx pgx.Tx, fields *saveFields,
 	}
 	applyAssessmentScope(fields, "", snapshot)
 	return snapshot, nil
+}
+
+// ensureRegulatorFilingUnit 阻止监管员为辖区外的单位创建或变更备案。
+// 参数 ctx、tx 为请求和写入事务，snapshot 为本次解析到的可信名录归属。
+// 返回值 单位在本辖区时为 nil；无法归属或归属外区时返回 ErrNotFound。
+func ensureRegulatorFilingUnit(ctx context.Context, tx pgx.Tx, snapshot *directoryref.Snapshot) error {
+	if snapshot == nil || snapshot.Unit == nil {
+		return ErrNotFound
+	}
+	var matched bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM directory_parties
+		WHERE id=$1 AND kind='unit' AND btrim(district)=ANY($2::text[]))`,
+		snapshot.Unit.ID, access.Districts(ctx)).Scan(&matched)
+	if err != nil {
+		return err
+	}
+	if !matched {
+		return ErrNotFound
+	}
+	return nil
 }
 
 // resolveReportDirectory 从报告关联备案取得被测单位并验证共享名录的选择。

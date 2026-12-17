@@ -300,9 +300,9 @@ func lockInstitutionRecord(ctx context.Context, tx pgx.Tx, kind, id, institution
 	if !validID(id) {
 		return stateRow{}, ErrNotFound
 	}
-	district := access.FilingDistrictScope("f.id", "$5", true)
+	district := "(" + access.FilingDistrictScope("f.id", "$5", true) + " OR " + institutionDistrictScope("$5") + ")"
 	if kind == filing {
-		district = filingUnitDistrictScope("c.directory_unit_id", "$5", true)
+		district = "(" + filingUnitDistrictScope("c.directory_unit_id", "$5", true) + " OR " + institutionDistrictScope("$5") + ")"
 	}
 	var row stateRow
 	err := tx.QueryRow(ctx, `SELECT c.number,c.risk,c.status,c.version,COALESCE(c.filing_id::text,''),

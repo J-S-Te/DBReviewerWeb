@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"grade-business/internal/access"
 	"grade-business/internal/cases"
 )
 
@@ -29,7 +30,7 @@ func (body *interruptedUpload) Read(data []byte) (int, error) {
 	return body.ReadCloser.Read(data)
 }
 
-// TestDelayedHazardAttachmentsCannotEnterNewRound 证明迟到材料无法登记到后续办理轮次。
+// TestDelayedHazardAttachmentsCannotEnterNewRound 用途 证明迟到材料无法登记到后续办理轮次。
 // 参数 t 为隔离真实业务测试上下文。
 // 返回值 无。
 func TestDelayedHazardAttachmentsCannotEnterNewRound(t *testing.T) {
@@ -68,7 +69,7 @@ func TestDelayedHazardAttachmentsCannotEnterNewRound(t *testing.T) {
 			}
 			request.Body = &interruptedUpload{ReadCloser: request.Body, advance: advance}
 			response := httptest.NewRecorder()
-			router.ServeHTTP(response, request)
+			router.ServeHTTP(response, request.WithContext(access.WithTaskDistrictScope(request.Context())))
 			assertLedgerError(t, response, 409, "conflict")
 
 			count, version, status := 1, int64(4), statusReturned
@@ -79,7 +80,7 @@ func TestDelayedHazardAttachmentsCannotEnterNewRound(t *testing.T) {
 				retry := ledgerUploadRequest(t, path, kind, fixturePDF)
 				retry.Header.Set("If-Match", header)
 				response := httptest.NewRecorder()
-				router.ServeHTTP(response, retry)
+				router.ServeHTTP(response, retry.WithContext(access.WithTaskDistrictScope(retry.Context())))
 				assertLedgerError(t, response, 409, "conflict")
 			}
 			assertLateUploadLeavesNoMaterial(t, router, admin, institution, directory, count, version, status)
@@ -115,7 +116,7 @@ func submitHazardEvidenceForUploadRace(t *testing.T, router http.Handler, path, 
 		actionInput{actionSubmit, version + 1, "提交整改证据"}), 200)
 }
 
-// TestHazardUploadRequiresStrongVersion 验证可写阶段的外端上传拒绝缺失和非法条件。
+// TestHazardUploadRequiresStrongVersion 用途 验证可写阶段的外端上传拒绝缺失和非法条件。
 // 参数 t 为隔离真实业务测试上下文。
 // 返回值 无。
 func TestHazardUploadRequiresStrongVersion(t *testing.T) {
@@ -129,7 +130,7 @@ func TestHazardUploadRequiresStrongVersion(t *testing.T) {
 			request.Header.Add("If-Match", value)
 		}
 		response := httptest.NewRecorder()
-		router.ServeHTTP(response, request)
+		router.ServeHTTP(response, request.WithContext(access.WithTaskDistrictScope(request.Context())))
 		assertLedgerError(t, response, 400, "invalid_input")
 	}
 	assertLedgerError(t, ledgerUpload(t, router, operator, kindEvidence, fixturePDF, 2), 409, "conflict")

@@ -1,6 +1,7 @@
 package access
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -17,9 +18,18 @@ func TestPolicy(t *testing.T) {
 		want    bool
 	}{
 		{SystemAdmin, "POST /api/v1/alerts/rules", true},
-		{Regulator, "POST /api/v1/alerts/rules", false},
+		{Regulator, "POST /api/v1/alerts/rules", true},
 		{Regulator, "GET /api/v1/knowledge/{id}", true},
-		{Regulator, "GET /api/v1/archives/units", false},
+		{Regulator, "GET /api/v1/archives/units", true},
+		{Regulator, "GET /api/v1/audit", true},
+		{Regulator, "GET /api/v1/dashboard/statistics", true},
+		{Regulator, "GET /api/v1/admin/users", false},
+		{Regulator, "POST /api/v1/institution-accounts", true},
+		{Regulator, "POST /api/v1/directory/units", true},
+		{Regulator, "POST /api/v1/directory/institutions", true},
+		{Regulator, "POST /api/v1/knowledge", true},
+		{Regulator, "POST /api/v1/ai-review/uploads", true},
+		{Regulator, "POST /api/v1/reports/import-matches", true},
 		{Regulator, "GET /api/v1/filings/{id}", true},
 		{Regulator, "GET /api/v1/filings/{id}/prechecks/{jobId}/stage-detail", true},
 		{Operator, "GET /api/v1/filings/{id}/prechecks/{jobId}/stage-detail", false},
@@ -46,6 +56,50 @@ func TestPolicy(t *testing.T) {
 		if got := allowed(Principal{Role: item.role}, item.pattern); got != item.want {
 			t.Errorf("%s %s = %v, want %v", item.role, item.pattern, got, item.want)
 		}
+	}
+}
+
+// TestRegulatorViewRetainsBusinessCapabilities 核对监管员拿到共享业务码，但不宣称未开放的平台用户管理能力。
+func TestRegulatorViewRetainsBusinessCapabilities(t *testing.T) {
+	v := view(Principal{Role: Regulator})
+	for _, code := range []string{knowledgeEditPermission, monitorRuleConfigPermission,
+		caseEditPermission, filingAuditPermission, registrationPermission} {
+		if !slices.Contains(v.Permissions, code) {
+			t.Errorf("regulator view misses business permission %q", code)
+		}
+	}
+	if slices.Contains(v.Permissions, userManagementEditPermission) {
+		t.Errorf("regulator view advertises platform user management permission")
+	}
+	if allowed(Principal{Role: Regulator}, "GET /api/v1/admin/users") {
+		t.Errorf("regulator allowed platform user management while permission is not issued")
+	}
+	admin := view(Principal{Role: SystemAdmin})
+	if !slices.Contains(admin.Permissions, userManagementEditPermission) {
+		t.Errorf("system admin view misses platform user management permission")
+	}
+}
+
+// TestDistrictsMissingIdentityFailClosed 核对无身份不再被当成全域可见，系统管理员仍显式全量。
+func TestDistrictsMissingIdentityFailClosed(t *testing.T) {
+	if got := Districts(context.Background()); got == nil || len(got) != 0 {
+		t.Fatalf("缺少身份时区县范围应非 nil 且为空: %#v", got)
+	}
+	admin := context.WithValue(context.Background(), principalKey{}, Principal{Role: SystemAdmin})
+	if got := Districts(admin); got != nil {
+		t.Fatalf("系统管理员应为显式全量 nil，实际 %#v", got)
+	}
+	district := context.WithValue(context.Background(), principalKey{}, Principal{Role: Regulator, AreaCode: "330203"})
+	if got := Districts(district); len(got) == 0 || slices.Index(got, "330203") < 0 {
+		t.Fatalf("监管员区县范围读取失败: %#v", got)
+	}
+	organization := context.WithValue(context.Background(), principalKey{}, Principal{Role: OrgAdmin})
+	if got := Districts(organization); got == nil || len(got) != 0 {
+		t.Fatalf("机构缺少区县信息时应得到非 nil 空范围: %#v", got)
+	}
+	operator := context.WithValue(context.Background(), principalKey{}, Principal{Role: Operator})
+	if got := Districts(operator); got == nil || len(got) != 0 {
+		t.Fatalf("运营者缺少区县信息时应得到非 nil 空范围: %#v", got)
 	}
 }
 

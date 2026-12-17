@@ -1,8 +1,19 @@
 module grade-business
 
-go 1.26.0
+go 1.26.4
 
-require github.com/jackc/pgx/v5 v5.13.0
+require (
+	github.com/axonops/audit v0.2.5
+	github.com/jackc/pgx/v5 v5.13.0
+	github.com/mssola/user_agent v0.6.0
+)
+
+require (
+	github.com/axonops/syncmap v1.0.0 // indirect
+	github.com/goccy/go-yaml v1.19.2 // indirect
+	github.com/rogpeppe/go-internal v1.16.0 // indirect
+	golang.org/x/crypto v0.52.0 // indirect
+)
 
 require (
 	github.com/jackc/pgpassfile v1.0.0 // indirect

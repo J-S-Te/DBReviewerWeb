@@ -264,7 +264,7 @@ func testInput(filing, reportType string) input {
 	}
 }
 
-// callImplementation 用真实 HTTP 路由发送业务请求。
+// callImplementation 用途 用真实 HTTP 路由发送业务请求。
 // 参数 mux 为路由，method 和 endpoint 为请求目标，body 为可选 JSON 数据，reviewer 为测试审核身份。
 // 返回值 HTTP 响应记录。
 func callImplementation(mux *http.ServeMux, method, endpoint string, body any, reviewer ...string) *httptest.ResponseRecorder {
@@ -280,7 +280,7 @@ func callImplementation(mux *http.ServeMux, method, endpoint string, body any, r
 		request.Header.Set(fixtureReviewHeader, reviewer[0])
 	}
 	output := httptest.NewRecorder()
-	mux.ServeHTTP(output, request)
+	mux.ServeHTTP(output, request.WithContext(access.WithTaskDistrictScope(request.Context())))
 	return output
 }
 

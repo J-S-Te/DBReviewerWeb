@@ -1,6 +1,5 @@
-import { localizeAuditCheckpointText } from './filingAuditCheckpointLabels.ts'
+import type { filingAuditConclusions } from './filingReviewExport.ts'
 import { issueReviewCitations } from './filingReviewEvidence.ts'
-import { filingAttentionRisk, filingIssueRisk, type filingReviewPublication } from './filingReviewExport.ts'
 import type { FilingRuleEvidence } from './domain.ts'
 
 type CorrectionEntry = { id: string; title: string; message: string; references: string[] }
@@ -11,34 +10,20 @@ type CorrectionEntries = { defects: CorrectionEntry[]; pending: CorrectionEntry[
  * 参数 model 为同批覆盖、逐条复核和审核规则收口后的批注。
  * 返回值 明确缺陷和待核事项，各自保留原件位置。
  */
-export function filingCorrectionNoticeEntries(model: ReturnType<typeof filingReviewPublication>): CorrectionEntries {
+export function filingCorrectionNoticeEntries(model: ReturnType<typeof filingAuditConclusions>): CorrectionEntries {
   const entries: CorrectionEntries = { defects: [], pending: [] }
-  for (const card of model.cards) {
-    for (const issue of card.issues) {
-      const risk = filingIssueRisk(issue)
-      if (!risk || !issue.message.trim()) continue
-      const message = [localizeAuditCheckpointText(issue.message), issue.review?.remark].filter(Boolean).join(' · ')
-      const entry = {
-        id: 'issue:' + issue.issueId, title: card.title, message,
-        references: evidenceReferences(issueReviewCitations(issue).map(item => item.evidence)),
-      }
-      entries[risk === 'defect' ? 'defects' : 'pending'].push(entry)
-    }
-    for (const attention of card.attention) {
-      const risk = filingAttentionRisk(attention)
-      const message = [attention.label, attention.message].filter(Boolean).join(' · ')
-      if (!message || (risk !== 'defect' && risk !== 'pending')) continue
-      const references = evidenceReferences(attention.evidence)
-      const key = attention.publicationKey || JSON.stringify([card.ruleId, message, references])
-      entries[risk === 'defect' ? 'defects' : 'pending'].push({
-        id: 'attention:' + key, title: card.title, message, references,
-      })
-    }
-    const summary = card.ruleId ? model.summaries.get(card.ruleId) : undefined
-    if (card.summaryRisk === 'defect' && summary?.show && card.row?.check?.status === 'fail') {
-      entries.defects.push({ id: 'rule:' + card.ruleId, title: card.title, message: summary.message,
-        references: evidenceReferences(card.row.citations.map(citation => citation.evidence)) })
-    }
+  for (const finding of model.conclusionList) {
+    const effective = finding.effectiveConclusion ?? finding.conclusion
+    const bucket = effective === 'defect' || effective === 'conflict' ? 'defects'
+      : effective === 'pending' ? 'pending' : null
+    const message = finding.reason.trim()
+    if (!bucket || !message) continue
+    entries[bucket].push({
+      id: 'conclusion:' + finding.id,
+      title: finding.title,
+      message,
+      references: evidenceReferences(issueReviewCitations(finding).map(item => item.evidence)),
+    })
   }
   return entries
 }

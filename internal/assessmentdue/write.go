@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"grade-business/internal/access"
 )
 
 // storeRegistration 将一个显式测评期限、依据和初始通知原子保存。
@@ -70,7 +71,8 @@ func loadRegistration(ctx context.Context, tx pgx.Tx, requestID, digest string) 
 func lockFiling(ctx context.Context, tx pgx.Tx, id string) error {
 	var ok bool
 	err := tx.QueryRow(ctx, `SELECT true FROM business_cases f WHERE f.id=$1 AND `+activeFiling+
-		` FOR SHARE OF f`, id).Scan(&ok)
+		` AND ($2::text[] IS NULL OR `+access.FilingDistrictScope("f.id", "$2", false)+`) FOR SHARE OF f`,
+		id, access.Districts(ctx)).Scan(&ok)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return errScope
 	}
@@ -101,13 +103,14 @@ func insertRegistration(ctx context.Context, tx pgx.Tx, input registration, warn
 // 参数 ctx、tx、id 提供事务和登记标识，skip 允许后台略过在办写入。
 // 返回值 操作时可见的记录，或锁、范围和数据库错误。
 func lockRecord(ctx context.Context, tx pgx.Tx, id string, skip bool) (record, error) {
-	query := `SELECT true FROM assessment_due_records d JOIN business_cases f ON f.id=d.filing_id WHERE d.id=$1`
+	query := `SELECT true FROM assessment_due_records d JOIN business_cases f ON f.id=d.filing_id WHERE d.id=$1
+		AND ($2::text[] IS NULL OR ` + access.FilingDistrictScope("d.filing_id", "$2", false) + `)`
 	lock := ` FOR UPDATE OF d FOR SHARE OF f`
 	if skip {
 		lock = ` FOR UPDATE OF d SKIP LOCKED FOR SHARE OF f SKIP LOCKED`
 	}
 	var ok bool
-	if err := tx.QueryRow(ctx, query+lock, id).Scan(&ok); err != nil {
+	if err := tx.QueryRow(ctx, query+lock, id, access.Districts(ctx)).Scan(&ok); err != nil {
 		return record{}, err
 	}
 	return loadRecord(ctx, tx, filters{}, id)

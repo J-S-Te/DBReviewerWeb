@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-	"grade-business/internal/audittrail"
 )
 
 // TestCalendarRejectsMalformedRequestID 拒绝分隔符不是短横线的日历请求号。
@@ -31,7 +30,6 @@ func TestWorkdayCalendarChangesActualDeadline(t *testing.T) {
 	db := openWorkbenchTestDB(t, context.Background())
 	mux := http.NewServeMux()
 	RegisterWorkdayCalendar(mux, db, "监管台历测试")
-	audittrail.New(db).Register(mux)
 	const base = "/api/v1/workday-calendar"
 	const specific = base + "/2026-02-07"
 	month := readApplicantDeadline[struct{ Items []map[string]any }](t, mux, base+"?month=2026-02", 200)
@@ -109,7 +107,7 @@ func assertCalendarDeadline(t *testing.T, db *pgxpool.Pool, expected string) {
 	}
 }
 
-// assertCalendarAudits 核对日历页和集中操作审计均只出现实际发生的两次变更。
+// assertCalendarAudits 核对日历页只出现实际发生的两次变更。
 // 参数 t 为测试，mux 为路由，path 为选定自然日。
 // 返回值 无。
 func assertCalendarAudits(t *testing.T, mux http.Handler, path string) {
@@ -119,9 +117,5 @@ func assertCalendarAudits(t *testing.T, mux http.Handler, path string) {
 	if len(history.Items) != 2 || history.Items[0]["mode"] != "default" ||
 		history.Items[1]["mode"] != "workday" || history.Items[1]["operator"] != "监管台历测试" {
 		t.Fatalf("工作日变更留痕异常：%+v", history)
-	}
-	audit := readApplicantDeadline[events](t, mux, "/api/v1/audit?resource=workday-calendar", 200)
-	if len(audit.Items) != 2 || audit.Items[0]["href"] != "/workday-calendar?day=2026-02-07" {
-		t.Fatalf("集中审计应显示实际变更及日期跳转：%+v", audit)
 	}
 }

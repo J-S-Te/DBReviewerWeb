@@ -157,8 +157,8 @@ func TestAIReviewOnIsolatedDB(t *testing.T) {
 		cookie *http.Cookie
 		ids    []string
 	}{
-		{"区县监管员", area, []string{own}},
-		{"市级监管员", city, []string{own, other}},
+		{"区县监管员", area, []string{own, draft}},
+		{"市级监管员", city, []string{own, other, draft}},
 		{"系统管理员", admin, []string{own, other, quzhou, draft}},
 	} {
 		var response struct{ Items []struct{ ID string } }
@@ -198,10 +198,10 @@ func TestAIReviewOnIsolatedDB(t *testing.T) {
 	hit(area, "GET", "/api/v1/reports/"+other, nil, 404)
 	hit(area, "GET", "/api/v1/reports/"+other+"/attachments", nil, 404)
 	hit(area, "GET", "/api/v1/reports/"+other+"/review-history", nil, 404)
-	hit(area, "GET", "/api/v1/reports/"+draft, nil, 404)
-	hit(area, "GET", "/api/v1/reports/"+draft+"/attachments", nil, 404)
-	hit(area, "GET", "/api/v1/reports/"+draft+"/attachments/"+materialID, nil, 404)
-	hit(area, "GET", "/api/v1/reports/"+draft+"/review-history", nil, 404)
+	hit(area, "GET", "/api/v1/reports/"+draft, nil, 200)
+	hit(area, "GET", "/api/v1/reports/"+draft+"/attachments", nil, 200)
+	hit(area, "GET", "/api/v1/reports/"+draft+"/attachments/"+materialID, nil, 200)
+	hit(area, "GET", "/api/v1/reports/"+draft+"/review-history", nil, 200)
 	hit(city, "GET", "/api/v1/reports/"+other, nil, 200)
 	hit(city, "GET", "/api/v1/reports/"+quzhou, nil, 404)
 	hit(admin, "GET", "/api/v1/reports/"+other, nil, 200)

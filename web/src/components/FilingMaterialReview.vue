@@ -9,13 +9,12 @@ import { api, ApiError, errorText, isAbort } from '../lib/api'
 import { filingRuleCheckLabels as checkLabels, filingRuleExecutionLabels as executionLabels, filingRuleReviewLabels as reviewLabels, formatTime } from '../lib/domain'
 import type { Attachment, FilingAuditCoverage, FilingAuditIssue, FilingIssueDecision, FilingMaterialReview, FilingReviewItem,
   FilingConclusionReview, FilingConclusionReviewItem, FilingConclusionReviewPage, FilingReviewStatus, FilingRuleCheck, FilingRuleEvidence, FilingRuleReview,
-  Precheck, PrecheckCallContent, PrecheckStageDetail } from '../lib/domain'
+  Precheck } from '../lib/domain'
+
 import { activateFilingEvidence, canPreviewWord, filingIdentityDifference, filingReviewRuleId, filingTopologyInventory, findFilingCitationIndex, groupFilingTopologyInventory, groupTopologyCitations, hasFilingEvidenceAnchor, issueInReviewScope,
   issueReviewCitations, matchFilingTopologyGroup, reviewRows, sameFilingCitationPosition, scopedFilingReviewCoverage, wordEvidenceTarget, wordParagraphKey, type WordEvidenceTarget } from '../lib/filingReviewEvidence'
 import { filingFindingSummary } from '../lib/filingFindingSummary'
-import { createAuditBundleZip } from '../lib/auditBundle'
-import { safeDownloadPart } from '../lib/download'
-import { auditConclusionLabels, buildAuditConclusionDownload, buildFilingReviewDownload, filingAttentionRisk, filingAuditConclusions, filingIssueRisk, filingQualityCategoryLabels, filingReviewPublication,
+import { auditConclusionLabels, buildAuditConclusionDownload, buildFilingReviewDownload, filingAttentionRisk, filingAuditConclusions, filingEffectiveConclusions, filingIssueRisk, filingQualityCategoryLabels, filingReviewPublication,
   filingReviewRiskLabels, hasSavedFilingRuleReview, qualityFindingRepeatsAudit, auditBlockerLabels, auditFindingBlocker,
   attentionGradeLabels, auditAttentionGrade, buildAuditBenchmarkLabels, type AttentionGrade,
   type AuditConclusion, type FilingReviewRisk } from '../lib/filingReviewExport'
@@ -92,8 +91,19 @@ const allConclusionCounts = computed(() => conclusionDisplayCounts(allConclusion
 const conclusionCounts = computed(() => selectedScope.value?.counts ?? allConclusionCounts.value)
 const publishedFindings = computed(() => new Map(props.coverage?.conclusions?.map(item => [item.id, item])))
 const pendingBlocker = ref('')
-const conclusionRiskFilter = ref<'' | 'defect' | 'pending' | 'attention'>('')
+const conclusionRiskFilter = ref<'' | 'defect' | 'pending' | 'attention' | 'checked' | 'dismissed'>('')
 const attentionFilter = ref<AttentionGrade | ''>('')
+
+/**
+ * 用途 切换结论主筛选，并清理不再适用的待核原因或关注分级条件。
+ * 参数 risk 为要切换到的结论风险，toggle 表示再次点击当前项时是否取消选择。
+ * 返回值 无。
+ */
+function chooseConclusionRisk(risk: '' | 'defect' | 'pending' | 'attention' | 'checked' | 'dismissed', toggle = true) {
+  conclusionRiskFilter.value = toggle && conclusionRiskFilter.value === risk ? '' : risk
+  if (conclusionRiskFilter.value !== 'pending') pendingBlocker.value = ''
+  if (conclusionRiskFilter.value !== 'attention') attentionFilter.value = ''
+}
 const attentionGradeCounts = computed(() => {
   const counts: Record<string, number> = {}
   for (const finding of conclusions.value.conclusionList) {
@@ -134,18 +144,17 @@ const visibleConclusionGroups = computed(() => conclusions.value.conclusionGroup
   return items.length ? [{ ...group, items }] : []
 }))
 const passedCount = computed(() => publication.value.riskCounts.passed)
-const conclusionRiskLabels = { defect: '发现明确缺陷', pending: '待核实', attention: '建议关注', not_applicable: '不适用' } as const
-const conclusionRiskOrder = ['defect', 'pending', 'attention', 'not_applicable'] as const
+const conclusionRiskLabels = { defect: '发现明确缺陷', pending: '待核实', attention: '建议关注', checked: '已核对', dismissed: '不采纳', not_applicable: '不适用' } as const
+const conclusionRiskOrder = ['defect', 'pending', 'attention', 'checked', 'dismissed', 'not_applicable'] as const
 /**
  * 用途 决定结论在工作台的风险分区，及时显示人工确认的缺陷。
  * 参数 finding 为当前批次的统一结论。
  * 返回值 用户看到的风险分区。
  */
 function conclusionRisk(finding: AuditConclusion): typeof conclusionRiskOrder[number] {
-  if (conclusionEffective.value[finding.id] === 'defect' ||
-    finding.conclusion === 'defect' || finding.conclusion === 'conflict') return 'defect'
-  if (finding.conclusion === 'pending') return 'pending'
-  if (finding.conclusion === 'attention') return 'attention'
+  const outcome = conclusionEffective.value[finding.id] ?? finding.conclusion
+  if (outcome === 'defect' || outcome === 'conflict') return 'defect'
+  if (outcome === 'pending' || outcome === 'attention' || outcome === 'checked' || outcome === 'dismissed') return outcome
   return 'not_applicable'
 }
 
@@ -155,12 +164,13 @@ function conclusionRisk(finding: AuditConclusion): typeof conclusionRiskOrder[nu
  * 返回值 各风险计数，历史已发布数据和导出统计保留原值。
  */
 function conclusionDisplayCounts(findings: readonly AuditConclusion[]) {
-  const counts = { defect: 0, pending: 0, attention: 0, conflict: 0 }
+  const counts = { defect: 0, pending: 0, attention: 0, conflict: 0, checked: 0, dismissed: 0 }
   for (const finding of findings) {
+    const outcome = conclusionEffective.value[finding.id] ?? finding.conclusion
+    if (outcome === 'conflict') { counts.conflict++; continue }
     const risk = conclusionRisk(finding)
     if (risk === 'not_applicable') continue
-    const conflict = finding.conclusion === 'conflict' && conclusionEffective.value[finding.id] !== 'defect'
-    counts[conflict ? 'conflict' : risk]++
+    counts[risk]++
   }
   return counts
 }
@@ -305,6 +315,10 @@ type ConclusionDraft = {
 }
 const conclusionReviews = ref<Record<string, FilingConclusionReview>>({})
 const conclusionEffective = ref<Record<string, string>>({})
+const reviewedAllConclusions = computed(() => filingEffectiveConclusions(allConclusions.value, conclusionEffective.value))
+const reviewedCoverage = computed<FilingAuditCoverage | undefined>(() => props.coverage?.conclusions
+  ? { ...props.coverage, conclusions: props.coverage.conclusions.map(item => ({ ...item, effectiveConclusion: conclusionEffective.value[item.id] ?? item.conclusion })) }
+  : props.coverage)
 const conclusionContext = computed(() => JSON.stringify([props.path, props.jobId, props.revision]))
 const conclusionDraftBatches = ref<Record<string, Record<string, ConclusionDraft>>>({})
 const conclusionDrafts = computed(() => conclusionDraftBatches.value[conclusionContext.value] ?? {})
@@ -490,6 +504,38 @@ async function saveConclusionReview(finding: AuditConclusion, decision?: Conclus
 }
 
 /**
+ * 用途 撤销一条已保存的人工复核，使该结论恢复为机器初审结论。
+ * 参数 finding 为要恢复原判的统一结论。
+ * 返回值 撤销结束并同步本地复核状态；失败时保留意见和错误提示。
+ */
+async function undoConclusionReview(finding: AuditConclusion) {
+  const job = props.jobId
+  const current = form.value
+  const context = conclusionContext.value
+  const review = conclusionReviews.value[finding.id]
+  if (!job || !current || pendingMaterial.value || !review || !canReviewConclusion(finding.id)) return
+  const draft = conclusionDraft(finding)
+  if (draft.saving) return
+  draft.saving = true
+  draft.failure = ''
+  try {
+    const saved = await api<FilingConclusionReviewItem>(props.path + '/prechecks/' + encodeURIComponent(job) +
+      '/conclusions/' + encodeURIComponent(finding.id) + '/review?expectedVersion=' + review.version, { method: 'DELETE' })
+    if (conclusionContext.value === context) {
+      delete conclusionReviews.value[finding.id]
+      conclusionEffective.value[finding.id] = saved.effectiveConclusion ?? finding.conclusion
+      draft.remark = undefined
+      draft.baseVersion = undefined
+      draft.attempted = undefined
+    }
+  } catch (error) {
+    draft.failure = isAbort(error) ? '' : errorText(error)
+  } finally {
+    draft.saving = false
+  }
+}
+
+/**
  * 用途 批量核对筛选中的普通未复核待核项，逐条使用原件版本。
  * 参数 无。
  * 返回值 批量核对结束时完成，失败时显示已中断原因。
@@ -523,9 +569,8 @@ function discardOtherConclusionDrafts() {
   conclusionDraftBatches.value = { [conclusionContext.value]: conclusionDrafts.value }
 }
 
-let auditRequest: AbortController | undefined
+
 watch(conclusionContext, () => {
-  auditRequest?.abort()
   conclusionReviewPage.value = undefined
   conclusionReviewFailure.value = ''
   conclusionReviews.value = {}
@@ -576,7 +621,6 @@ const canDownload = computed(() => !loading.value && !issuesLoading.value && !sa
     !activeScope.value && form.value?.legacyIdentityReview,
   ))
 const downloadFailure = ref('')
-const auditBundleBusy = ref(false)
 const correctionDisabled = computed(() => loading.value || issuesLoading.value || saving.value ||
   Boolean(failure.value || issueFailure.value || pendingMaterial.value || hasUnsaved.value))
 const canShowCorrection = computed(() => Boolean(props.currentJob && props.jobId && form.value && !pendingMaterial.value &&
@@ -701,144 +745,6 @@ function downloadBenchmarkLabels() {
   link.download = file.fileName
   link.click()
   URL.revokeObjectURL(link.href)
-}
-
-/**
- * 用途 沿固定批次地址采集审计记录，避免切换批次时继续读取旧任务。
- * 参数 path 为备案接口路径，jobId 为点击时的预审批次，signal 为当前打包的取消信号。
- * 返回值 同一批次的任务、阶段、正文与失败记录，取消时终止采集。
- */
-async function readAuditTrace(path: string, jobId: string | undefined, signal: AbortSignal) {
-  const trace = {
-    stages: [] as unknown[], callContents: [] as unknown[], errors: [] as unknown[], job: null as Precheck | null,
-  }
-  if (!jobId) return trace
-  const endpoint = path + '/prechecks/' + encodeURIComponent(jobId)
-  try {
-    const job = await api<Precheck>(endpoint, { signal })
-    if (job.id === jobId) trace.job = job
-    else trace.errors.push({ stage: 'precheck-job', error: '返回任务的批次不符。' })
-  } catch (error) {
-    trace.errors.push({ stage: 'precheck-job', error: errorText(error) })
-  }
-  const detailPath = endpoint + '/stage-detail'
-  const stages = ['materials', 'deepseek', 'deepseek_vision', 'deepseek_summary', 'deepseek_compare']
-  for (const stage of stages) {
-    signal.throwIfAborted()
-    const query = '?stage=' + stage
-    try {
-      const detail = await api<PrecheckStageDetail>(detailPath + query, { signal })
-      if (detail.stage !== stage) {
-        trace.errors.push({ stage, error: '返回明细的审核阶段不符。' })
-        continue
-      }
-      trace.stages.push({ stage, detail })
-      for (const call of detail.requests ?? []) {
-        if (!call.contentAvailable) continue
-        signal.throwIfAborted()
-        try {
-          const callPath = detailPath + '/' + encodeURIComponent(call.id) + query
-          const content = await api<PrecheckCallContent>(callPath, { signal })
-          trace.callContents.push({ stage, callId: call.id, content })
-        } catch (error) {
-          trace.errors.push({ stage, callId: call.id, error: errorText(error) })
-        }
-      }
-    } catch (error) {
-      trace.errors.push({ stage, error: errorText(error) })
-    }
-  }
-  signal.throwIfAborted()
-  return trace
-}
-
-/**
- * 用途 在首个异步请求前固定批次和前端快照，下载同一时点所选范围的审计包。
- * 参数 无。
- * 返回值 打包任务，切换批次时取消并提示重新下载。
- */
-async function downloadAuditBundle() {
-  if (!reviewInternalsEnabled) return
-  const current = form.value
-  if (!current || auditBundleBusy.value) return
-  const operation = new AbortController()
-  auditRequest = operation
-  auditBundleBusy.value = true
-  downloadFailure.value = ''
-  try {
-    const scope = selectedScope.value
-    const reviewSnapshot = Object.fromEntries(Object.entries(conclusionReviews.value).map(([id, review]) => [id, {
-      decision: review.decision, remark: review.remark, reviewer: review.reviewer, reviewedAt: review.reviewedAt,
-    }]))
-    const annotations = buildFilingReviewDownload(scope?.rows ?? allRows.value, scope?.unassigned ?? allUnassignedIssues.value, {
-      title: props.filingTitle, revision: current.materialRevision, source: props.source,
-      scope: activeScope.value ? '当前附件（' + activeScope.value.fileName + '）' : '全部审核项',
-      legacyReview: activeScope.value ? undefined : current.legacyIdentityReview,
-      coverage: scope ? scope.coverage : props.coverage, compact: publication.value.compact,
-      topology: topologyInventory.value, conclusionReviews: conclusionReviews.value,
-    })
-    const conclusionFile = buildAuditConclusionDownload(conclusions.value, {
-      coverage: props.coverage, topology: topologyInventory.value,
-      title: props.filingTitle, revision: current.materialRevision,
-      scope: activeScope.value ? '当前附件（' + activeScope.value.fileName + '）' : '全部审核项',
-    }, reviewSnapshot)
-    const confirmedReviewCount = Object.values(conclusionReviews.value)
-      .filter(review => review.decision === 'confirmed').length
-    // 基准标注只包含人工确认的明确缺陷；没有确认项时不生成空数组文件。
-    const benchmark = confirmedReviewCount
-      ? buildAuditBenchmarkLabels(conclusions.value.conclusionList, reviewSnapshot)
-      : undefined
-    const frontendState = {
-      schema: 'filing-audit-trace-v1',
-      // 仅保存本页实际加载的资源名，供排查旧页面与新审核回执的差异。
-      reviewAsset: new URL(import.meta.url).pathname.split('/').pop(),
-      generatedAt: new Date().toISOString(),
-      jobId: props.jobId ?? null,
-      revision: props.revision,
-      filingTitle: props.filingTitle,
-      selectedScope: activeScope.value?.id ?? null,
-      form: current,
-      rows: allRows.value,
-      unassignedIssues: allUnassignedIssues.value,
-      conclusions: conclusions.value,
-      publication: publication.value,
-      conclusionReviews: conclusionReviews.value,
-      issueRemarks: issueRemarks.value,
-      checks: props.checks ?? [],
-      coverage: props.coverage ?? null,
-      issues: auditIssues.value,
-    }
-    const files = [
-      { name: 'manifest.json', content: JSON.stringify({
-        schema: 'filing-audit-trace-v1', generatedAt: frontendState.generatedAt,
-        reviewAsset: frontendState.reviewAsset,
-        jobId: props.jobId ?? null, revision: props.revision, filingTitle: props.filingTitle,
-        selectedScope: activeScope.value?.fileName ?? '全部审核项',
-        files: ['frontend-state.json', 'annotations.csv', 'conclusions.csv', 'precheck-trace.json',
-          ...(benchmark ? ['benchmark-labels.json'] : [])],
-        benchmarkNote: benchmark ? undefined : '当前批次没有人工确认的明确缺陷，未生成基准标注。',
-      }, null, 2) },
-      { name: 'frontend-state.json', content: JSON.stringify(frontendState, null, 2) },
-    ]
-    const trace = await readAuditTrace(props.path, props.jobId, operation.signal)
-    operation.signal.throwIfAborted()
-    files.push({ name: 'precheck-trace.json', content: JSON.stringify(trace, null, 2) })
-    if (annotations) files.push({ name: 'annotations.csv', content: annotations.text })
-    if (conclusionFile) files.push({ name: 'conclusions.csv', content: conclusionFile.text })
-    if (benchmark) files.push({ name: 'benchmark-labels.json', content: benchmark.text })
-    const blob = createAuditBundleZip(files)
-    const link = document.createElement('a')
-    link.href = URL.createObjectURL(blob)
-    link.download = `audit-trace-${safeDownloadPart(frontendState.jobId ?? frontendState.revision)}-${Date.now()}.zip`
-    link.click()
-    window.setTimeout(() => URL.revokeObjectURL(link.href), 30000)
-  } catch {
-    downloadFailure.value = operation.signal.aborted
-      ? '审核批次或材料已切换，请重新下载审计溯源包。' : '审计溯源包下载失败，请重试。'
-  } finally {
-    auditRequest = undefined
-    auditBundleBusy.value = false
-  }
 }
 
 /**
@@ -1491,7 +1397,6 @@ onMounted(() => {
   if (commentList.value) resize.observe(commentList.value)
 })
 onBeforeUnmount(() => {
-  auditRequest?.abort()
   conclusionRequest?.abort()
   requests.abort()
   resize?.disconnect()
@@ -1554,7 +1459,7 @@ onBeforeUnmount(() => {
       <FilingMaterialVersionComparison :key="`${path}:${jobId}:${previewRefresh}`" :path="path" :job-id="jobId"
         :attachments="attachments" @locate="locateVersionIssue" />
       <FilingCorrectionNotice :key="`${path}:${jobId}`" :title="filingTitle" :revision="form.materialRevision"
-        :publication="allPublication" :disabled="correctionDisabled" :can-prepare="Boolean(canPrepareCorrection)"
+        :conclusions="reviewedAllConclusions" :disabled="correctionDisabled" :can-prepare="Boolean(canPrepareCorrection)"
         @prepare="emit('prepareCorrection', $event)" />
     </div>
     <details v-if="coverage?.conclusionDiff?.unverified?.length" class="material-review-update">
@@ -1594,10 +1499,6 @@ onBeforeUnmount(() => {
               title="仅导出人工确认的结论作为绝对召回基准" @click="downloadBenchmarkLabels">
               <Download :size="15" aria-hidden="true" />下载基准标注
             </button>
-            <button v-if="reviewInternalsEnabled" type="button" class="button neutral small" :disabled="auditBundleBusy"
-              title="一键下载全部审核记录、节点明细、调用正文、批注、结论及前端真实结论数据" @click="downloadAuditBundle">
-              <Download :size="15" aria-hidden="true" />{{ auditBundleBusy ? '正在打包…' : '下载审计溯源包' }}
-            </button>
           </div>
         </header>
         <div v-if="form" ref="scopeTabs" class="review-scope review-scope-tabs" role="tablist"
@@ -1606,65 +1507,82 @@ onBeforeUnmount(() => {
             :tabindex="activeScope ? -1 : 0" :data-count="allConclusions.conclusionList.length"
             :aria-label="'全部审核项 · ' + allConclusions.conclusionList.length + ' 项'" @click="changeScope()">
             <span>全部审核项</span>
-            <span class="review-scope-count" aria-hidden="true"><b class="is-defect">{{ allConclusionCounts.defect + allConclusionCounts.conflict }}</b> · <b class="is-pending">{{ allConclusionCounts.pending }}</b></span>
           </button>
           <button v-for="scope in attachmentScopes" :key="scope.file.id" type="button" role="tab"
             :data-attachment-scope="scope.file.id" :aria-controls="commentPanelId" :aria-selected="activeScope?.id === scope.file.id"
             :tabindex="activeScope?.id === scope.file.id ? 0 : -1" :data-count="scope.conclusions.conclusionList.length"
             :aria-label="scope.file.fileName + ' · ' + scope.conclusions.conclusionList.length + ' 项'" :title="scope.file.fileName"
-            @click="changeScope(scope.file.id)"><span>{{ scope.file.fileName }}</span>
-            <span class="review-scope-count" aria-hidden="true"><b class="is-defect">{{ scope.counts.defect + scope.counts.conflict }}</b> · <b class="is-pending">{{ scope.counts.pending }}</b></span></button>
+            @click="changeScope(scope.file.id)"><span>{{ scope.file.fileName }}</span></button>
         </div>
         <div v-if="form" class="review-search review-conclusion-search">
           <input v-model="search" type="search" aria-label="搜索审核结论" placeholder="搜索结论、原文或材料名称" />
         </div>
         <section v-if="form" class="review-conclusions" aria-labelledby="audit-conclusions-title">
           <header class="review-conclusions-heading">
-            <div>
-              <h4 id="audit-conclusions-title">审核结论</h4>
+            <h4 id="audit-conclusions-title">结论明细</h4>
+            <div class="review-conclusion-metrics" aria-label="审核通过统计">
+              <span class="review-metric is-pass">已通过 {{ conclusions.passedCount }} 项</span>
+              <template v-if="conclusions.diff">
+                <span class="review-metric">新增 {{ conclusions.diff.new }}</span>
+                <span class="review-metric">变化 {{ conclusions.diff.changed }}</span>
+                <span class="review-metric">修复 {{ conclusions.diff.fixed }}</span>
+                <span v-if="conclusions.diff.recalls?.all" class="review-metric is-recall">历史结论召回 {{ conclusionRate(conclusions.diff.recalls.all.rate) }}%（{{ conclusions.diff.recalls.all.matched }}/{{ conclusions.diff.recalls.all.expected }}）</span>
+                <span v-else class="review-metric">召回基准不足</span>
+              </template>
             </div>
-            <span class="muted">已通过 {{ conclusions.passedCount }} 项<template v-if="conclusions.diff"> · 新增 {{ conclusions.diff.new }} · 变化 {{ conclusions.diff.changed }} · 修复 {{ conclusions.diff.fixed }}<template v-if="conclusions.diff.recalls?.all"> · 历史结论召回 {{ conclusionRate(conclusions.diff.recalls.all.rate) }}%（{{ conclusions.diff.recalls.all.matched }}/{{ conclusions.diff.recalls.all.expected }}）</template><template v-else> · 召回基准不足</template></template></span>
           </header>
-          <div v-if="identityDifference" class="form-message warning-message" role="status">
+          <div v-if="identityDifference" class="form-message warning-message review-identity-warning" role="status">
             办件登记名为“{{ filingTitle }}”，备案表和定级报告均为“{{ identityDifference.name }}”。
             <FilingReviewCitation v-for="(ref, index) in identityDifference.evidence" :key="index"
               :evidence="ref" compact :accessible="canLocateConclusionEvidence(ref)"
               @select="selectEvidence('system_information', index, $event)" />
           </div>
-          <FilingComprehensiveScope :key="jobId" :coverage="coverage" />
-          <div class="review-conclusion-counts" aria-label="审核结论统计与筛选">
-            <button type="button" :aria-pressed="!conclusionRiskFilter" @click="conclusionRiskFilter = ''">全部 {{ conclusions.conclusionList.length }}</button>
-            <button type="button" data-conclusion="defect" :aria-pressed="conclusionRiskFilter === 'defect'"
-              @click="conclusionRiskFilter = conclusionRiskFilter === 'defect' ? '' : 'defect'">明确缺陷 {{ conclusionCounts.defect }}</button>
-            <button type="button" data-conclusion="pending" :aria-pressed="conclusionRiskFilter === 'pending'"
-              @click="conclusionRiskFilter = conclusionRiskFilter === 'pending' ? '' : 'pending'">待核实 {{ conclusionCounts.pending }}</button>
-            <button type="button" data-conclusion="attention" :aria-pressed="conclusionRiskFilter === 'attention'"
-              @click="conclusionRiskFilter = conclusionRiskFilter === 'attention' ? '' : 'attention'">建议关注 {{ conclusionCounts.attention }}</button>
-            <button v-if="conclusionCounts.conflict" type="button" data-conclusion="conflict"
-              :aria-pressed="conclusionRiskFilter === 'defect'" @click="conclusionRiskFilter = 'defect'">结论冲突 {{ conclusionCounts.conflict }}</button>
-          </div>
-          <div v-if="pendingBlockerCounts.material || pendingBlockerCounts.evidence || pendingBlockerCounts.manual || pendingBlockerCounts.execution || pendingBlockerCounts.other"
-            class="review-blocker-filters" role="group" aria-label="待核原因筛选">
-            <button type="button" :aria-pressed="!pendingBlocker" @click="pendingBlocker = ''">全部待核</button>
-            <button v-for="(label, blocker) in auditBlockerLabels" :key="blocker" type="button"
-              :aria-pressed="pendingBlocker === blocker" @click="pendingBlocker = pendingBlocker === blocker ? '' : blocker">
-              {{ label }} <span>{{ pendingBlockerCounts[blocker] ?? 0 }}</span>
-            </button>
-          </div>
-          <div v-if="batchPendingFindings.length" class="review-batch-actions">
-            <button type="button" class="button neutral small" :disabled="batchPendingSaving" @click="batchMarkPendingChecked">
-              {{ batchPendingSaving ? '正在批量标记…' : `批量标记已核对（${batchPendingFindings.length}）` }}
-            </button>
+          <FilingComprehensiveScope :key="jobId" :coverage="reviewedCoverage" />
+          <div class="review-conclusion-filters" role="group" aria-label="审核结论统计与筛选">
+            <div class="review-conclusion-counts" aria-label="按结论筛选">
+              <button type="button" :aria-pressed="!conclusionRiskFilter" @click="chooseConclusionRisk('')">全部 {{ conclusions.conclusionList.length }}</button>
+              <button type="button" data-conclusion="defect" :aria-pressed="conclusionRiskFilter === 'defect'"
+                @click="chooseConclusionRisk('defect')">明确缺陷 {{ conclusionCounts.defect }}</button>
+              <button type="button" data-conclusion="pending" :aria-pressed="conclusionRiskFilter === 'pending'"
+                @click="chooseConclusionRisk('pending')">待核实 {{ conclusionCounts.pending }}</button>
+              <button type="button" data-conclusion="attention" :aria-pressed="conclusionRiskFilter === 'attention'"
+                @click="chooseConclusionRisk('attention')">建议关注 {{ conclusionCounts.attention }}</button>
+              <button v-if="conclusionCounts.checked" type="button" data-conclusion="checked" :aria-pressed="conclusionRiskFilter === 'checked'"
+                @click="chooseConclusionRisk('checked')">已核对 {{ conclusionCounts.checked }}</button>
+              <button v-if="conclusionCounts.dismissed" type="button" data-conclusion="dismissed" :aria-pressed="conclusionRiskFilter === 'dismissed'"
+                @click="chooseConclusionRisk('dismissed')">不采纳 {{ conclusionCounts.dismissed }}</button>
+              <button v-if="conclusionCounts.conflict" type="button" data-conclusion="conflict"
+                :aria-pressed="conclusionRiskFilter === 'defect'" @click="chooseConclusionRisk('defect', false)">结论冲突 {{ conclusionCounts.conflict }}</button>
+            </div>
+            <div v-if="batchPendingFindings.length" class="review-batch-actions">
+              <button type="button" class="button neutral small" :disabled="batchPendingSaving" @click="batchMarkPendingChecked">
+                {{ batchPendingSaving ? '正在批量标记…' : `批量标记已核对（${batchPendingFindings.length}）` }}
+              </button>
+            </div>
+            <div v-if="conclusionRiskFilter === 'pending' && (pendingBlockerCounts.material || pendingBlockerCounts.evidence || pendingBlockerCounts.manual || pendingBlockerCounts.execution || pendingBlockerCounts.other)"
+              class="review-filter-subrow">
+              <span class="review-filter-label">待核原因</span>
+              <div class="review-blocker-filters" role="group" aria-label="待核原因筛选">
+                <button type="button" :aria-pressed="!pendingBlocker" @click="pendingBlocker = ''">全部待核</button>
+                <button v-for="(label, blocker) in auditBlockerLabels" :key="blocker" type="button"
+                  :aria-pressed="pendingBlocker === blocker" @click="pendingBlocker = pendingBlocker === blocker ? '' : blocker">
+                  {{ label }} <span>{{ pendingBlockerCounts[blocker] ?? 0 }}</span>
+                </button>
+              </div>
+            </div>
+            <div v-if="conclusionRiskFilter === 'attention' && (attentionGradeCounts.check || attentionGradeCounts.text || attentionGradeCounts.hint)"
+              class="review-filter-subrow">
+              <span class="review-filter-label">关注分级</span>
+              <div class="review-grade-filters" role="group" aria-label="建议关注分级筛选">
+                <button type="button" :aria-pressed="!attentionFilter" @click="attentionFilter = ''">全部关注</button>
+                <button v-for="(label, grade) in attentionGradeLabels" :key="grade" type="button"
+                  :aria-pressed="attentionFilter === grade" @click="attentionFilter = attentionFilter === grade ? '' : grade">
+                  {{ label }} <span>{{ attentionGradeCounts[grade] ?? 0 }}</span>
+                </button>
+              </div>
+            </div>
           </div>
           <p v-if="batchPendingFailure" class="form-message error-message" role="alert">{{ batchPendingFailure }}</p>
-          <div v-if="attentionGradeCounts.check || attentionGradeCounts.text || attentionGradeCounts.hint"
-            class="review-grade-filters" role="group" aria-label="建议关注分级筛选">
-            <button type="button" :aria-pressed="!attentionFilter" @click="attentionFilter = ''">全部关注</button>
-            <button v-for="(label, grade) in attentionGradeLabels" :key="grade" type="button"
-              :aria-pressed="attentionFilter === grade" @click="attentionFilter = attentionFilter === grade ? '' : grade">
-              {{ label }} <span>{{ attentionGradeCounts[grade] ?? 0 }}</span>
-            </button>
-          </div>
           <details v-if="objectPendingFindings.length && pendingBlocker !== 'object'" class="review-object-parent">
             <summary>对象未确认 · {{ objectPendingCount }} 项</summary>
             <p class="muted">两份材料的对象尚未确认，以下差异不能直接认定为填报错误。</p>
@@ -1672,21 +1590,6 @@ onBeforeUnmount(() => {
               涉及：{{ objectPendingFindings[0].blockedChecks.join('、') }}
             </p>
             <button type="button" class="text-action" @click="showObjectChildren = true; pendingBlocker = 'object'">查看关联待核</button>
-          </details>
-          <details v-if="conclusions.diff?.previousTotal" class="review-diff">
-            <summary class="review-diff-heading">
-              <strong>批次对比（按核对事实计，合并卡片分项统计）</strong>
-              <span>上次 {{ conclusions.diff.previousTotal }} 项 → 本次 {{ conclusions.diff.currentTotal }} 项</span>
-              <span>保留 {{ conclusions.diff.matched }} 项（{{ conclusionRate(conclusions.diff.consistencyRate) }}%）</span>
-            </summary>
-            <ul class="review-diff-list">
-              <li v-for="kind in conclusionKinds" :key="kind">
-                <span>{{ auditConclusionLabels[kind] }}</span>
-                <span>{{ conclusions.diff.previousCounts?.[kind] ?? 0 }} → {{ conclusions.diff.currentCounts?.[kind] ?? 0 }}</span>
-                <span v-if="conclusions.diff.recalls?.[kind]">召回 {{ conclusionRate(conclusions.diff.recalls[kind].rate) }}%（{{ conclusions.diff.recalls[kind].matched }}/{{ conclusions.diff.recalls[kind].expected }}）</span>
-                <span v-else class="muted">无基准</span>
-              </li>
-            </ul>
           </details>
           <p v-if="!conclusions.conclusionList.length" class="review-empty muted">
             {{ scopeIncomplete ? '当前范围暂无已发布问题，仍有内容未核验。' : '当前范围没有需要处理的审核结论。' }}
@@ -1712,7 +1615,7 @@ onBeforeUnmount(() => {
                   <header class="review-conclusion-title">
                     <span class="review-status" :data-status="risk.risk">
                       {{ risk.risk === 'pending' && topology?.rows.some(row => row.status === 'matched')
-                        ? '部分待核' : risk.risk === 'not_applicable' ? risk.label : auditConclusionLabels[risk.risk] }}
+                        ? '部分待核' : risk.risk === 'attention' ? auditConclusionLabels.attention : risk.risk === 'defect' ? auditConclusionLabels.defect : risk.label }}
                     </span>
                     <strong>{{ topology ? '拓扑资产图文核验' : finding.title }}</strong>
                   </header>
@@ -1762,6 +1665,9 @@ onBeforeUnmount(() => {
                         @click="saveConclusionReview(finding, finding.conclusion === 'pending' ? 'checked' : 'dismissed')">
                         {{ finding.conclusion === 'pending' ? '标记已核对' : '不采纳' }}
                       </button>
+                      <button v-if="conclusionReviews[finding.id]" type="button" class="text-action"
+                        :disabled="conclusionReviewLocked || conclusionDrafts[finding.id]?.saving || conclusionDraftOutdated(finding.id)"
+                        @click="undoConclusionReview(finding)">撤销复核</button>
                       <button type="button" class="text-action"
                         :aria-expanded="conclusionDrafts[finding.id]?.open ?? false"
                         :disabled="conclusionReviewLocked" @click="toggleConclusionRemark(finding)">备注</button>
@@ -1818,6 +1724,21 @@ onBeforeUnmount(() => {
               </ul>
             </section>
           </details>
+          <details v-if="conclusions.diff?.previousTotal" class="review-diff">
+            <summary class="review-diff-heading">
+              <strong>批次对比（按核对事实计，合并卡片分项统计）</strong>
+              <span>上次 {{ conclusions.diff.previousTotal }} 项 → 本次 {{ conclusions.diff.currentTotal }} 项</span>
+              <span>保留 {{ conclusions.diff.matched }} 项（{{ conclusionRate(conclusions.diff.consistencyRate) }}%）</span>
+            </summary>
+            <ul class="review-diff-list">
+              <li v-for="kind in conclusionKinds" :key="kind">
+                <span>{{ auditConclusionLabels[kind] }}</span>
+                <span>{{ conclusions.diff.previousCounts?.[kind] ?? 0 }} → {{ conclusions.diff.currentCounts?.[kind] ?? 0 }}</span>
+                <span v-if="conclusions.diff.recalls?.[kind]">召回 {{ conclusionRate(conclusions.diff.recalls[kind].rate) }}%（{{ conclusions.diff.recalls[kind].matched }}/{{ conclusions.diff.recalls[kind].expected }}）</span>
+                <span v-else class="muted">无基准</span>
+              </li>
+            </ul>
+          </details>
         </section>
       </section>
     </div>
@@ -1865,11 +1786,21 @@ onBeforeUnmount(() => {
 .review-scope button:is([aria-pressed="true"], [aria-selected="true"]) { color: #214f9f; background: #fff; font-weight: 600;
   box-shadow: 0 1px 3px #17345926; }
 .review-scope-tabs { position: sticky; inset-block-start: 0; z-index: 1;
-  display: flex; gap: .2rem; margin: .5rem .9rem; overflow-x: auto; }
-.review-scope-tabs button { display: inline-flex; align-items: center; flex: none; max-width: 15rem; }
+  display: flex; align-items: center; gap: .2rem; padding: .2rem; margin: .5rem .9rem;
+  overflow-x: auto; background: #eaf2fb; border-color: #d6e2ef; border-radius: 9px; }
+.review-scope-tabs button { display: inline-flex; align-items: center; flex: none; max-width: 15rem;
+  padding: .32rem .6rem; border-radius: 6px; font-size: .82rem; }
 .review-scope-tabs button > span { overflow: hidden; text-overflow: ellipsis; }
 .review-scope-tabs button::after { content: attr(data-count); margin-inline-start: .35rem;
-  flex: none; padding: 0 .3rem; border-radius: 6px; background: #dce8f7; font-variant-numeric: tabular-nums; }
+  flex: none; min-width: 1.25rem; padding: .02rem .32rem; border-radius: 5px; background: #dae7f5;
+  color: #4b6682; font-size: .72rem; font-weight: 600; text-align: center; font-variant-numeric: tabular-nums; }
+.review-scope-tabs button[aria-selected="true"]::after { background: #d3e4fa; color: #27598f; }
+.review-conclusion-search { margin-top: .4rem; }
+.review-conclusion-search input { min-height: 1.9rem; }
+.review-identity-warning { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem .4rem;
+  margin: .55rem 0 0; padding: .55rem .7rem; border: 1px solid #f0d9a9; border-radius: 8px;
+  background: #fff8e9; color: #71521d; font-size: .82rem; line-height: 1.55; }
+.review-identity-warning :deep(.evidence-button) { margin-block: .1rem; }
 .review-risk-filters { display: flex; flex-wrap: wrap; gap: .2rem; margin: .5rem .9rem; }
 .review-risk-filters span { margin-inline-start: .2rem; font-variant-numeric: tabular-nums; font-weight: 700; }
 .review-risk-filters [data-review-risk="defect"] span { color: #9b2437; }
@@ -1893,33 +1824,46 @@ onBeforeUnmount(() => {
 .review-passed-reason { margin: .4rem 0 0; font-size: .87rem; line-height: 1.55; }
 .review-passed-reason-label { margin-inline-end: .4rem; color: #176346; font-weight: 600; }
 .review-passed-evidence { margin-block-start: .5rem; }
-.review-conclusions { max-height: calc(var(--review-pane-height) - 8rem); overflow: auto; padding: .8rem; border-bottom: 1px solid var(--review-border); background: #f8fbff; }
-.review-conclusions-heading { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: .5rem; }
-.review-conclusions-heading h4 { margin: 0; font-size: 1rem; }
-.review-conclusions-heading p { margin: .2rem 0 0; font-size: .8rem; }
-.review-conclusion-counts { display: flex; flex-wrap: wrap; gap: .4rem; margin-block: .55rem; }
-.review-conclusion-counts button { padding: .22rem .55rem; border: 1px solid transparent; border-radius: 5px; background: #edf2f8; color: #314a69; font-size: .8rem; cursor: pointer; }
-.review-conclusion-counts button[aria-pressed="true"] { border-color: #285bb5; background: #fff; font-weight: 700; box-shadow: 0 1px 3px #17345926; }
-.review-conclusion-counts [data-conclusion="defect"] { color: #9b2437; background: #fff0f0; }
-.review-conclusion-counts [data-conclusion="pending"] { color: #7f5319; background: #fdf3da; }
-.review-conclusion-counts [data-conclusion="attention"] { color: #9a4516; background: #fff0e5; }
-.review-diff { margin-block: .55rem; padding: .55rem .65rem; border: 1px solid #dbe7f3; border-radius: 8px; background: #fff; }
-.review-diff-heading { display: flex; flex-wrap: wrap; gap: .4rem .8rem; font-size: .82rem; }
-.review-diff-list { display: grid; gap: .25rem; margin: .4rem 0 0; padding: 0; list-style: none; font-size: .8rem; }
+.review-conclusions { max-height: calc(var(--review-pane-height) - 8rem); overflow: auto; padding: .9rem .95rem 1.1rem; border-bottom: 1px solid var(--review-border); background: #f8fbff; scrollbar-gutter: stable; }
+.review-conclusions-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .45rem .9rem; }
+.review-conclusions-heading h4 { margin: 0; color: #233b54; font-size: .95rem; letter-spacing: .01em; }
+.review-conclusion-metrics { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: .3rem; }
+.review-metric { display: inline-flex; align-items: center; padding: .14rem .42rem; border-radius: 5px; background: #eef3f9; color: #526b82; font-size: .75rem; line-height: 1.4; white-space: nowrap; }
+.review-metric.is-pass { color: #1f6a4d; background: #e8f5ee; font-weight: 600; }
+.review-metric.is-recall { color: #2c5a8d; background: #eaf3fc; }
+.review-conclusion-filters { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .75rem; margin-block: .65rem; padding: .6rem .68rem; border: 1px solid #dfe9f3; border-radius: 10px; background: #fff; box-shadow: 0 1px 2px #17345908; }
+.review-conclusion-counts { display: flex; flex-wrap: wrap; gap: .3rem; margin: 0; }
+.review-conclusion-counts button { padding: .3rem .58rem; border: 1px solid #dce7f1; border-radius: 6px; background: #f6f9fc; color: #3f5a75; font-size: .79rem; line-height: 1.35; cursor: pointer; transition: background .15s ease, border-color .15s ease, color .15s ease; }
+.review-conclusion-counts button:hover { border-color: #adc6e0; background: #f0f6fd; }
+.review-conclusion-counts button[aria-pressed="true"] { border-color: currentColor; background: #fff; font-weight: 700; box-shadow: 0 1px 4px #1734591c; }
+.review-conclusion-counts [data-conclusion="defect"] { color: #9b2437; background: #fff3f4; border-color: #f0d5d9; }
+.review-conclusion-counts [data-conclusion="pending"] { color: #7f5319; background: #fdf5e3; border-color: #eedfc0; }
+.review-conclusion-counts [data-conclusion="attention"] { color: #9a4516; background: #fff3ea; border-color: #f0dccb; }
+.review-conclusion-counts [data-conclusion="conflict"] { color: #8a3d1e; background: #fff4ed; border-color: #edd6c5; }
+.review-conclusion-counts [data-conclusion="defect"][aria-pressed="true"] { background: #fffafa; border-color: #c65b69; }
+.review-conclusion-counts [data-conclusion="pending"][aria-pressed="true"] { background: #fffdf7; border-color: #b88a35; }
+.review-conclusion-counts [data-conclusion="attention"][aria-pressed="true"] { background: #fffdf9; border-color: #b97442; }
+.review-diff { margin-block: .55rem 0; padding: .5rem .65rem; border: 1px solid #dce7f2; border-radius: 8px; background: #ffffffd9; }
+.review-diff-heading { display: flex; flex-wrap: wrap; gap: .2rem .7rem; color: #5e748a; font-size: .79rem; }
+.review-diff-heading strong { color: #35526d; font-weight: 600; }
+.review-diff-list { display: grid; gap: .25rem; margin: .4rem 0 0; padding: 0; list-style: none; font-size: .78rem; }
 .review-diff-list li { display: grid; grid-template-columns: 5rem 4rem 1fr; gap: .5rem; align-items: baseline; }
-.review-conclusion-group { margin-block-start: .65rem; }
-.review-conclusion-group h5 { margin: 0 0 .4rem; font-size: .86rem; color: #315b86; }
-.review-conclusion-list { display: grid; gap: .45rem; margin: 0; padding: 0; list-style: none; }
-.review-conclusion { min-width: 0; padding: .45rem .6rem; border: 1px solid #dbe7f3; border-radius: 6px; background: #fff; }
-.review-conclusion-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: .28rem .4rem; }
-.review-conclusion > p { margin: .24rem 0 0; font-size: .86rem; line-height: 1.45; overflow-wrap: anywhere; }
-.review-finding-detail { margin-block-start: .25rem; font-size: .78rem; overflow-wrap: anywhere; }
-.review-finding-detail > summary { cursor: pointer; color: #315b86; }
-.review-finding-detail p { margin: .25rem 0; line-height: 1.5; white-space: pre-line; }
-.review-conclusion-conflict { padding: .35rem .5rem; border-inline-start: 3px solid #b42318; color: #7a1d16; background: #fff1ef; }
+.review-conclusion-group { margin-block-start: .85rem; }
+.review-conclusion-group h5 { display: flex; align-items: center; gap: .45rem; margin: .05rem 0 .45rem; font-size: .84rem; color: #315b86; letter-spacing: .01em; }
+.review-conclusion-group h5 .muted { color: #74899e; font-size: .76rem; font-weight: 400; }
+.review-conclusion-list { display: grid; gap: .55rem; margin: 0; padding: 0; list-style: none; }
+.review-conclusion { min-width: 0; padding: .8rem .9rem; border: 1px solid #dbe6f1; border-radius: 10px; background: #fff; box-shadow: 0 2px 7px #1734590a; }
+.review-conclusion-title { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .5rem; }
+.review-conclusion-title strong { color: #1f344b; font-size: .95rem; font-weight: 650; line-height: 1.45; }
+.review-conclusion-title .review-status { flex: none; padding: .14rem .45rem; font-size: .76rem; font-weight: 600; }
+.review-conclusion > p { margin: .42rem 0 0; color: #324a62; font-size: .88rem; line-height: 1.6; overflow-wrap: anywhere; }
+.review-finding-detail { margin-block-start: .42rem; font-size: .78rem; overflow-wrap: anywhere; }
+.review-finding-detail > summary { display: inline-block; cursor: pointer; color: #315b86; font-weight: 500; }
+.review-finding-detail p { margin: .35rem 0 0; padding: .4rem .55rem; border-radius: 6px; background: #f6f9fc; line-height: 1.55; white-space: pre-line; }
+.review-conclusion-conflict { margin-block-start: .42rem; padding: .4rem .55rem; border-inline-start: 3px solid #b42318; border-radius: 4px; color: #7a1d16; background: #fff1ef; }
 .review-conclusion-review {
   display: flex; flex-wrap: wrap; align-items: center; gap: .15rem .6rem;
-  margin-block-start: .35rem; padding-block-start: .26rem; border-top: 1px solid #e2eaf3; font-size: .78rem;
+  margin-block-start: .5rem; padding-block-start: .45rem; border-top: 1px dashed #dde8f3; font-size: .78rem;
 }
 .review-conclusion-review > button { min-height: 26px; }
 .review-conclusion-review .review-confirm { color: #9b2437; }
@@ -1938,17 +1882,20 @@ onBeforeUnmount(() => {
 .review-conclusion-remark textarea { min-width: 0; flex: 1 1 12rem; min-height: 2rem; }
 .review-conclusion-review p { flex-basis: 100%; margin: 0; }
 .review-saved-remark { color: #526273; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.review-conclusion-evidence { gap: .25rem; margin: .35rem 0 0; padding: 0; list-style: none; }
+.review-conclusion-evidence { display: flex; flex-wrap: wrap; gap: .3rem; margin: .55rem 0 0; padding: .5rem 0 0; border-top: 1px dashed #e3ebf4; list-style: none; }
 .review-routine-pending { margin-block-start: .4rem; padding: .35rem .55rem; border: 1px solid #eadbbd; border-radius: 6px; }
 .review-routine-pending > summary { cursor: pointer; color: #7b5118; font-size: .83rem; font-weight: 600; }
 .review-routine-pending > ol { margin-block-start: .35rem; }
-.review-blocker-filters, .review-grade-filters { display: flex; flex-wrap: wrap; gap: .3rem; margin-block: .5rem; }
-.review-grade-filters button { padding: .22rem .5rem; border: 1px solid #e2e8ef; border-radius: 5px; background: #fff; color: #47627d; font-size: .78rem; cursor: pointer; }
-.review-grade-filters button[aria-pressed="true"] { background: #eef4fa; border-color: #9bb9d8; font-weight: 600; }
-.review-batch-actions { display: flex; align-items: center; gap: .5rem; margin-block: .4rem; flex-wrap: wrap; }
-.review-blocker-filters button { padding: .22rem .5rem; border: 1px solid #dbe7f3; border-radius: 5px; background: #fff; color: #315b86; font-size: .78rem; cursor: pointer; }
-.review-blocker-filters button[aria-pressed="true"] { background: #e8f1fb; border-color: #9bb9d8; font-weight: 600; }
-.review-object-parent { margin-block: .5rem; padding: .55rem .65rem; border: 1px solid #d8c9a8; border-radius: 8px; background: #fffbf1; }
+.review-filter-subrow { display: flex; flex: 1 1 100%; align-items: flex-start; gap: .6rem; padding-top: .55rem; border-top: 1px dashed #dce7f2; }
+.review-filter-label { flex: none; padding-top: .2rem; color: #6c8299; font-size: .75rem; font-weight: 600; white-space: nowrap; }
+.review-blocker-filters, .review-grade-filters { display: flex; flex-wrap: wrap; gap: .3rem; margin: 0; min-width: 0; }
+.review-grade-filters button { padding: .2rem .5rem; border: 1px solid #dce7f3; border-radius: 5px; background: #fff; color: #45617d; font-size: .77rem; cursor: pointer; }
+.review-grade-filters button[aria-pressed="true"] { background: #eaf2fb; border-color: #90afd0; color: #214f83; font-weight: 600; }
+.review-batch-actions { display: flex; align-items: center; gap: .5rem; margin: 0 0 0 auto; flex-wrap: wrap; }
+.review-blocker-filters button { padding: .2rem .5rem; border: 1px solid #dce7f3; border-radius: 5px; background: #fff; color: #45617d; font-size: .77rem; cursor: pointer; }
+.review-blocker-filters button[aria-pressed="true"] { background: #eaf2fb; border-color: #90afd0; color: #214f83; font-weight: 600; }
+.review-blocker-filters button span, .review-grade-filters button span { margin-inline-start: .1rem; color: #6e8499; font-variant-numeric: tabular-nums; }
+.review-object-parent { margin-block: .55rem; padding: .55rem .65rem; border: 1px solid #d8c9a8; border-radius: 8px; background: #fffbf1; }
 .review-object-parent > summary { cursor: pointer; color: #6b4f1b; font-weight: 600; }
 .review-object-parent > p { margin: .35rem 0; font-size: .82rem; }
 .review-object-parent .text-action { font-size: .8rem; }
@@ -1998,15 +1945,13 @@ onBeforeUnmount(() => {
 @media (max-width: 860px) {
   .material-review { --review-pane-height: 55dvh; }
 }
-.review-scope-count { display: inline-flex; gap: .15rem; margin-inline-start: .35rem; font-size: .78rem; }
-.review-scope-count b { font-weight: 700; }
-.review-scope-count .is-defect { color: #a52336; }
-.review-scope-count .is-pending { color: #8a5a16; }
 .review-risk-mark { display: inline-block; padding: .05rem .4rem; border-radius: 999px; font-size: .8rem; }
 .review-risk-mark.is-defect { color: #8d1f32; background: #fdecef; }
 .review-risk-mark.is-pending { color: #7b5118; background: #fff4dc; }
 .review-risk-mark.is-attention { color: #9a4516; background: #fff0e5; }
 .review-risk-mark.is-not_applicable { color: #526273; background: #eef1f5; }
+.review-risk-mark.is-checked { color: #176346; background: #eaf7f1; }
+.review-risk-mark.is-dismissed { color: #526273; background: #eef1f5; }
 .review-passed-summary { margin-block-start: .8rem; border: 1px solid #cfe6d9; border-radius: 10px; background: #f7fcf9; }
 .review-passed-summary > summary { padding: .55rem .75rem; cursor: pointer; color: #176346; font-weight: 600; }
 .review-passed-group { padding: .2rem .75rem .55rem; }

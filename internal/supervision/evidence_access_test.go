@@ -1,6 +1,8 @@
 package supervision
 
 import (
+	"grade-business/internal/access"
+
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -44,13 +46,13 @@ func attachedFile(base string, upload map[string]any) string {
 	return base + "/attachments/" + upload["attachment"].(map[string]any)["id"].(string)
 }
 
-// assertFileStatus 核对直接访问材料地址时的实际下载范围。
+// assertFileStatus 用途 核对直接访问材料地址时的实际下载范围。
 // 参数 t、router 为隔离测试环境，path 和 status 为下载地址及预期状态。
 // 返回值 无。
 func assertFileStatus(t *testing.T, router http.Handler, path string, status int) {
 	t.Helper()
 	response := httptest.NewRecorder()
-	router.ServeHTTP(response, httptest.NewRequest("GET", path, nil))
+	router.ServeHTTP(response, httptest.NewRequestWithContext(access.WithTaskDistrictScope(t.Context()), "GET", path, nil))
 	if response.Code != status {
 		t.Errorf("文件下载得到 %d，期望 %d：%s", response.Code, status, response.Body)
 	}

@@ -9,6 +9,7 @@ import { archiveSupplierLocation } from '../lib/archiveInventory'
 import { directoryStatusText, type DirectoryCollection, type DirectoryEntry, type DirectoryHistory } from '../lib/directory'
 import { formatTime, type Page } from '../lib/domain'
 import { queryValue } from '../lib/paging'
+import { session } from '../lib/session'
 
 type DirectoryRow = DirectoryEntry & { mergedIntoId?: string; mergeId?: string }
 type UnitArea = { code: string; name: string; label: string }
@@ -102,7 +103,12 @@ async function loadUnitAreas() {
   unitAreasError.value = ''
   try {
     const result = await api<{ items: UnitArea[] }>('/directory/unit-areas', { signal: request.signal })
-    if (areasRequest === request) unitAreas.value = result.items
+    if (areasRequest === request) {
+      const districts = session.value?.dashboardArea?.districts ?? []
+      unitAreas.value = districts.length
+        ? result.items.filter(area => districts.includes(area.name) || districts.includes(area.code) || districts.includes(area.label))
+        : result.items
+    }
   } catch (error) {
     if (areasRequest === request && !isAbort(error)) unitAreasError.value = errorText(error)
   } finally {

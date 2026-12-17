@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"grade-business/internal/access"
 	"grade-business/internal/cases"
 	"grade-business/migrations"
 )
@@ -44,7 +45,7 @@ func TestRegisterEvidenceRequiresActualAttachment(t *testing.T) {
 	expiryCall(t, router, http.MethodPost, testRegulatorPath, payload, http.StatusConflict)
 }
 
-// TestSweepDoesNotSendAfterSourceCancellation 验证日期扫提醒受实际归属和生效状态保护。
+// TestSweepDoesNotSendAfterSourceCancellation 用途 验证日期扫提醒受实际归属和生效状态保护。
 // 参数 t 为隔离真库的测试上下文。
 // 返回值 无。
 func TestSweepDoesNotSendAfterSourceCancellation(t *testing.T) {
@@ -61,7 +62,10 @@ func TestSweepDoesNotSendAfterSourceCancellation(t *testing.T) {
 	if _, err := db.Exec(t.Context(), "DELETE FROM review_notices WHERE resource_id=$1", id); err != nil {
 		t.Fatal(err)
 	}
-	if count, err := service.Sweep(t.Context()); err != nil || count != 2 {
+	if count, err := service.Sweep(t.Context()); err != nil || count != 0 {
+		t.Fatalf("无身份请求不能发送跨辖区提醒：%d %v", count, err)
+	}
+	if count, err := service.Sweep(access.WithTaskDistrictScope(t.Context())); err != nil || count != 2 {
 		t.Fatalf("扫临期消息失败：%d %v", count, err)
 	}
 	assertNoticeCount(t, db, id, "material_due", 2)
@@ -71,7 +75,7 @@ func TestSweepDoesNotSendAfterSourceCancellation(t *testing.T) {
 	if state := expiryCall(t, router, "GET", testRegulatorPath+"/"+id, nil, 200)["dateStatus"]; state != "suspended" {
 		t.Fatalf("已经注销的材料仍可新办：%v", state)
 	}
-	if count, err := service.Sweep(t.Context()); err != nil || count != 0 {
+	if count, err := service.Sweep(access.WithTaskDistrictScope(t.Context())); err != nil || count != 0 {
 		t.Fatalf("给已失效备案续发提醒：%d %v", count, err)
 	}
 }
@@ -151,7 +155,7 @@ func seedCaseMaterial(t *testing.T, db *pgxpool.Pool, files *cases.Service) (str
 	return filing, attachment, today
 }
 
-// expiryCall 执行实际路由，核对状态码并读取 JSON 返回。
+// expiryCall 用途 执行实际路由，核对状态码并读取 JSON 返回。
 // 参数 t、mux、method、path、payload、status 为测试、接口及预期状态。
 // 返回值 JSON 响应解码。
 func expiryCall(t *testing.T, mux http.Handler, method, path string, payload any, status int) map[string]any {
@@ -169,7 +173,7 @@ func expiryCall(t *testing.T, mux http.Handler, method, path string, payload any
 		r.Header.Set("Content-Type", "application/json")
 	}
 	w := httptest.NewRecorder()
-	mux.ServeHTTP(w, r)
+	mux.ServeHTTP(w, r.WithContext(access.WithTaskDistrictScope(r.Context())))
 	if w.Code != status {
 		t.Fatalf("%s %s：HTTP %d，期望 %d：%s", method, path, w.Code, status, w.Body.String())
 	}

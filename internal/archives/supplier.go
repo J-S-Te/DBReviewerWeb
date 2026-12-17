@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"grade-business/internal/access"
 	"grade-business/internal/privacy"
 )
 
@@ -120,7 +121,13 @@ func (s archiveService) readSuppliers(ctx context.Context, input listOptions, ac
 	rows, err := s.pool.Query(ctx, supplierSelect+` WHERE ($1::text='' OR strpos(lower(name),lower($1))>0
 	 OR strpos(lower(service_type),lower($1))>0) AND ($2::boolean IS NULL OR active=$2)
 	 AND ($3::timestamptz IS NULL OR (created_at,id)<($3,$4::uuid))
-	 ORDER BY created_at DESC,id DESC LIMIT $5`, input.keyword, active, input.after.stamp, input.after.id, input.limit+1)
+	 AND ($6::text[] IS NULL OR EXISTS (
+	   SELECT 1 FROM directory_parties u WHERE u.id=unit_id AND u.kind='unit' AND btrim(u.district)=ANY($6::text[]))
+	  OR EXISTS (
+	   SELECT 1 FROM archive_system_assets a JOIN business_cases f ON f.id=a.filing_id
+	   JOIN directory_parties u ON u.id=f.directory_unit_id AND u.kind='unit'
+	   WHERE a.supplier_id=archive_suppliers.id AND btrim(u.district)=ANY($6::text[])))
+	 ORDER BY created_at DESC,id DESC LIMIT $5`, input.keyword, active, input.after.stamp, input.after.id, input.limit+1, access.Districts(ctx))
 	if err != nil {
 		return page[supplierRow]{}, err
 	}

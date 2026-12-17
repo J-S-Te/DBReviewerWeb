@@ -1,6 +1,8 @@
 package dashboard
 
 import (
+	"grade-business/internal/access"
+
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -162,7 +164,7 @@ func createIssueFixture(t *testing.T, db *pgxpool.Pool, filing, title, severity,
 	      CASE WHEN $4='closed' THEN clock_timestamp() END) RETURNING id::text`, filing, title, severity, status)
 }
 
-// analyticsCall 请求驾驶舱接口并核对响应状态。
+// analyticsCall 用途 请求驾驶舱接口并核对响应状态。
 // 参数 t 为测试上下文，mux 为实际路由，method、path、body、status 为请求和预期状态。
 // 返回值 成功读取的响应 JSON 字节。
 func analyticsCall(t *testing.T, mux *http.ServeMux, method, path, body string, status int) []byte {
@@ -172,7 +174,7 @@ func analyticsCall(t *testing.T, mux *http.ServeMux, method, path, body string, 
 	if body != "" {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	mux.ServeHTTP(res, req)
+	mux.ServeHTTP(res, req.WithContext(access.WithTaskDistrictScope(req.Context())))
 	if res.Code != status {
 		t.Fatalf("%s %s = %d，期望 %d：%s", method, path, res.Code, status, res.Body)
 	}

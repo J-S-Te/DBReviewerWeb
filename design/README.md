@@ -8,7 +8,7 @@
 | 原型 | 入口 | 预览与说明 |
 | --- | --- | --- |
 | 管理端 | [首页](prototypes/admin/index.html) | [P0](previews/admin/p0/) · [P1](previews/admin/p1/) |
-| 测评机构 | [首页](prototypes/institution/index.html) | [历史备份](archive/institution/) |
+| 服务机构 | [首页](prototypes/institution/index.html) | [历史备份](archive/institution/) |
 | 运营者 | [首页](prototypes/operator/index.html) | [表单回填](prototypes/operator/U2-②抽取结果与表单回填-改造方案.md) |
 | 材料审阅 | [设计稿](prototypes/material-review/材料审阅工作台-设计稿.html) · [修订稿](prototypes/material-review/材料审阅工作台-修订稿.html) | [评审结论](prototypes/material-review/设计评审结论.md) |
 | 登录页 | [Three.js 版](prototypes/login/README.md) · [概念方案](prototypes/login-concept/README.md) | [适配截图](previews/login/) · [交互动图](previews/login-concept/) |

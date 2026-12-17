@@ -5,6 +5,7 @@ import (
 	"strconv"
 
 	"github.com/jackc/pgx/v5"
+	"grade-business/internal/access"
 )
 
 const todaySQL = `(CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Shanghai')::date`
@@ -43,8 +44,9 @@ func scanRecord(row pgx.Row) (record, error) {
 // 参数 ctx、db 控制读取，query 和 id 为已校验的访问范围和登记标识。
 // 返回值 内部登记快照或范围和数据库错误。
 func loadRecord(ctx context.Context, db reader, query filters, id string) (record, error) {
-	return scanRecord(db.QueryRow(ctx, `SELECT `+recordColumns+source+` WHERE `+byAudience+` AND d.id=$3`,
-		query.audience, query.owner, id))
+	return scanRecord(db.QueryRow(ctx, `SELECT `+recordColumns+source+` WHERE `+byAudience+` AND d.id=$3
+		AND ($4::text[] IS NULL OR `+access.FilingDistrictScope("d.filing_id", "$4", false)+`)`,
+		query.audience, query.owner, id, access.Districts(ctx)))
 }
 
 // list 返回满足备案、状态和实际收件范围的一页日期数据。
@@ -52,9 +54,10 @@ func loadRecord(ctx context.Context, db reader, query filters, id string) (recor
 // 返回值 期限摘要、分页位置或查询错误。
 func (s *Service) list(ctx context.Context, query filters) (recordPage, error) {
 	rows, err := s.db.Query(ctx, `SELECT `+recordColumns+source+` WHERE `+byAudience+`
+		AND ($7::text[] IS NULL OR `+access.FilingDistrictScope("d.filing_id", "$7", false)+`)
 		AND ($3='' OR d.filing_id=NULLIF($3,'')::uuid) AND ($4='' OR stage.status=$4)
 		AND ($5::bigint=0 OR d.sequence<$5) ORDER BY d.sequence DESC LIMIT $6`,
-		query.audience, query.owner, query.filing, query.status, query.before, pageSize+1)
+		query.audience, query.owner, query.filing, query.status, query.before, pageSize+1, access.Districts(ctx))
 	if err != nil {
 		return recordPage{}, err
 	}
