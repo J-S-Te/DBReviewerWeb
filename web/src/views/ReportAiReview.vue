@@ -42,7 +42,6 @@ const actionNotice = ref('')
 const actionError = ref('')
 const submitting = ref(false)
 const cancelling = ref(false)
-const consent = ref(false)
 const deciding = ref('')
 const active = ref('')
 const page = ref(1)
@@ -196,7 +195,6 @@ async function load() {
   run.value = null
   runResolved.value = false
   setupOpen.value = false
-  consent.value = false
   progressRetrying.value = false
   failure.value = issueNotice.value = actionNotice.value = actionError.value = active.value = ''
   loading.value = true
@@ -257,12 +255,10 @@ watch([attachment, streamURL], () => {
   pageInput.value = '1'
   active.value = ''
   renderedScale.value = 0
-  consent.value = false
   actionNotice.value = actionError.value = ''
 })
 watch(() => run.value?.run_id, () => { active.value = '' })
 watch(page, number => { pageInput.value = String(number) })
-watch([reviewPages, mode, materialRevision, () => capabilities.value?.profile], () => { consent.value = false })
 watch([() => props.id, () => props.uploaded], () => void load(), { immediate: true })
 onBeforeUnmount(() => {
   pageRequest?.abort()
@@ -336,9 +332,9 @@ function jumpToIssue(target?: number) {
   if (matching) active.value = matching.item_id
 }
 
-/** 提交当前 PDF 的审核任务，任务状态由平台回执更新。 */
+/** 仅在用户点击“开始审核”时，按当前原件、页范围和模式提交本次审核。 */
 async function start() {
-  if (!currentAttachment.value || !consent.value || !canStart.value || hasActiveRun.value || submitting.value || deciding.value ||
+  if (!currentAttachment.value || !canStart.value || hasActiveRun.value || submitting.value || deciding.value ||
       !capabilities.value || materialRevision.value === undefined) return
   const input = reviewStartInput(attachment.value, materialRevision.value, capabilities.value,
     reviewPages.value, mode.value, '')
@@ -362,7 +358,6 @@ async function start() {
       status: job.status, items: [], limitations: [], failure_code: job.failureCode,
     })
     startRetry = undefined
-    consent.value = false
     setupOpen.value = false
     actionNotice.value = '审核任务已提交。'
     if (pageRequest) await readLatest(pageRequest.signal)
@@ -370,7 +365,6 @@ async function start() {
     if (!next.signal.aborted && !isAbort(error)) {
       actionError.value = errorText(error)
       if (error instanceof ApiError && error.status === 409 && pageRequest) {
-        consent.value = false
         await Promise.all([readConfiguration(pageRequest.signal), readLatest(pageRequest.signal)])
       }
     }
@@ -466,7 +460,7 @@ function resizeByKey(event: KeyboardEvent) {
       <p v-if="!files.length && !archiveURL" class="review-warning" role="status">
         暂无报告正文 PDF。请在测评报告详情上传原件。
       </p>
-      <form v-if="showSetup" class="review-setup" aria-labelledby="review-setup-title" @submit.prevent="start">
+      <section v-if="showSetup" class="review-setup" aria-labelledby="review-setup-title">
         <div class="setup-head">
           <h2 id="review-setup-title"><SlidersHorizontal :size="17" aria-hidden="true" />{{ run ? '发起新审核' : '开始审核' }}</h2>
           <button v-if="run" type="button" class="review-control setup-close" @click="setupOpen = false">收起</button>
@@ -498,15 +492,12 @@ function resizeByKey(event: KeyboardEvent) {
           </label>
         </details>
         <div class="setup-footer">
-          <div class="setup-authorization">
-            <label class="setup-consent"><input v-model="consent" type="checkbox" :disabled="hasActiveRun || submitting" />授权处理当前原件</label>
-            <p v-if="capabilities?.processingNotice" class="setup-note">{{ capabilities.processingNotice }}</p>
-          </div>
-          <button type="submit" class="review-control review-start" :disabled="!consent || hasActiveRun || submitting || Boolean(deciding)">
+          <button type="button" class="review-control review-start" @click="start"
+            :disabled="hasActiveRun || submitting || Boolean(deciding)">
             <ScanLine :size="17" aria-hidden="true" />{{ submitting ? '提交中…' : '开始审核' }}
           </button>
         </div>
-      </form>
+      </section>
       <ReviewRunProgress v-if="run" :run="run" :retrying="progressRetrying" />
       <p v-if="run?.failure_code" role="alert" class="review-warning">任务诊断 {{ run.failure_code }}</p>
       <p v-if="actionError" class="review-warning" role="alert">{{ actionError }}</p>
@@ -701,21 +692,14 @@ function resizeByKey(event: KeyboardEvent) {
 .setup-field input, .setup-field select { width: 100%; font-size: 14px; font-weight: 450; }
 .setup-field select, .pdf-original-select { text-overflow: ellipsis; }
 .setup-field input:disabled, .setup-field select:disabled { background: #f5f7fb; color: var(--review-muted); }
-.setup-empty, .setup-note { margin: 0; color: var(--review-muted); font-size: 13px; overflow-wrap: anywhere; }
 .setup-footer {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px 22px;
+  justify-content: flex-end;
   padding: 10px 16px;
   border-top: 1px solid #e9eef4;
   border-radius: 0 0 var(--review-radius) var(--review-radius);
   background: #f8fafd;
 }
-.setup-authorization { min-width: 0; }
-.setup-consent { display: flex; align-items: center; gap: 8px; min-height: 30px; width: fit-content; font-size: 14px; font-weight: 600; cursor: pointer; }
-.setup-consent input { margin: 0; width: 17px; height: 17px; flex: none; accent-color: var(--review-accent); }
-.setup-note { padding: 0 0 2px 25px; line-height: 1.5; }
 .review-start { flex: none; min-width: 112px; min-height: 40px; padding-inline: 14px; border-color: transparent; background: var(--review-accent); color: white; font-size: 14px; font-weight: 650; }
 .review-start:enabled:hover { border-color: transparent; background: var(--c-primary-hover, #104c86); }
 .review-start:disabled { opacity: 1; color: #50657d; background: #e6edf5; }
@@ -762,7 +746,6 @@ function resizeByKey(event: KeyboardEvent) {
 @container review (max-width: 480px) {
   .review-header { align-items: flex-start; margin-bottom: 12px; }
   .setup-head, .setup-fields, .setup-advanced, .setup-footer { padding-inline: 13px; }
-  .setup-footer { align-items: stretch; flex-direction: column; }
   .review-start { width: 100%; }
   .pdf-view-controls { margin-left: 0; }
 }
