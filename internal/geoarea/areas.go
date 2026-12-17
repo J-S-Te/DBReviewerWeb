@@ -22,12 +22,16 @@ var ningbo = map[string]string{
 	"330282":       "慈溪市",
 }
 
-// NingboAreas 返回宁波市及十个区县的标准代码和名称。
+// NingboAreas 用途为读取指定城市及下辖区县。
+// 参数无。
+// 返回值为含市本级和十个区县的独立映射。
 func NingboAreas() map[string]string {
 	return maps.Clone(ningbo)
 }
 
-// ActiveAreas 返回当前开放登录和驾驶舱的监管城市区划。
+// ActiveAreas 用途为汇总登录和驾驶舱使用的区划。
+// 参数无。
+// 返回值为已开放区划的代码与名称副本。
 func ActiveAreas() map[string]string {
 	areas := maps.Clone(quzhou)
 	maps.Copy(areas, ningbo)
@@ -35,17 +39,24 @@ func ActiveAreas() map[string]string {
 	return areas
 }
 
-// ActiveAreaOptions 按既有顺序返回已开放监管城市及区县的选项。
+// ActiveAreaOptions 用途为生成已开放区划的入口选项。
+// 参数无。
+// 返回值为按既有城市顺序排列的选项。
 func ActiveAreaOptions() []QuzhouAreaOption {
 	items := append(QuzhouAreaOptions(), areaOptions(ningbo)...)
 	return append(items, areaOptions(taizhou)...)
 }
 
-// RegulatorAreaOptions 返回全部既有监管城市及区县的登录选项。
+// RegulatorAreaOptions 用途为生成监管员的辖区选项。
+// 参数无。
+// 返回值为按区划代码排序的选项。
 func RegulatorAreaOptions() []QuzhouAreaOption {
 	return areaOptions(RegulatorAreas())
 }
 
+// areaOptions 用途为为区划添加登录页标签。
+// 参数 areas 为区划代码和标准名称的映射。
+// 返回值为按代码排序并标明本级的选项。
 func areaOptions(areas map[string]string) []QuzhouAreaOption {
 	items := make([]QuzhouAreaOption, 0, len(areas))
 	for _, code := range slices.Sorted(maps.Keys(areas)) {
@@ -59,12 +70,16 @@ func areaOptions(areas map[string]string) []QuzhouAreaOption {
 	return items
 }
 
-// ActiveAreaCode 将衢州或宁波的区县名称和代码归一为区划代码。
+// ActiveAreaCode 用途为查找已开放的区划代码。
+// 参数 value 为标准名称或代码。
+// 返回值为匹配的代码，未匹配时为空。
 func ActiveAreaCode(value string) string {
 	return areaCode(value, ActiveAreas())
 }
 
-// CityCodeForArea 将由名称或代码表示的区划归一为其所属城市代码。
+// CityCodeForArea 用途为查询监管区划归属。
+// 参数 value 为区划名称、简称或代码。
+// 返回值为所属城市的代码，未知区划返回空串。
 func CityCodeForArea(value string) string {
 	code := RegulatorAreaCode(value)
 	if code == "" {
@@ -76,7 +91,9 @@ func CityCodeForArea(value string) string {
 	return cityCode(code)
 }
 
-// IsCityCode 判断区划代码是否是市级平台入口代码。
+// IsCityCode 用途为识别已开放的市级入口。
+// 参数 code 为待检查的区划代码。
+// 返回值为该代码是否对应市级入口。
 func IsCityCode(code string) bool {
 	switch code {
 	case QuzhouCityCode, NingboCityCode, "331000":
@@ -86,6 +103,9 @@ func IsCityCode(code string) bool {
 	}
 }
 
+// cityCode 用途为从已识别的区划代码提取城市代码。
+// 参数 districtCode 为已核实的区划代码。
+// 返回值为城市代码，长度不符时为空。
 func cityCode(districtCode string) string {
 	for _, city := range []string{QuzhouCityCode, NingboCityCode, "331000"} {
 		if districtCode == city {
@@ -98,6 +118,9 @@ func cityCode(districtCode string) string {
 	return ""
 }
 
+// areaCode 用途为按名称或代码查找指定范围内的区划。
+// 参数 value 为查询值，areas 为允许匹配的区划集合。
+// 返回值为匹配的区划代码，未匹配时为空。
 func areaCode(value string, areas map[string]string) string {
 	value = strings.TrimSpace(value)
 	for code, name := range areas {
