@@ -3137,6 +3137,134 @@ paths:
                   unavailable: {type: string}
         default:
           $ref: '#/components/responses/Error'
+  "/filings/{id}/reviews/batch-confirm":
+    post:
+      operationId: batchConfirmFilingReviews
+      summary: 原子确认当前批次尚未处理的常规线下查验
+      servers:
+      - url: /api/v1
+      - url: /api
+      parameters:
+      - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [conclusionIds]
+              additionalProperties: false
+              properties:
+                conclusionIds:
+                  type: array
+                  minItems: 1
+                  maxItems: 1000
+                  uniqueItems: true
+                  items: {type: string, minLength: 1, maxLength: 200}
+                comment: {type: string, maxLength: 2000}
+                jobId: {type: string, format: uuid}
+                materialRevision: {type: integer, format: int64, minimum: 0}
+      responses:
+        '200':
+          description: 全部已核对，返回每条复核记录
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, materialRevision, available]
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/FilingConclusionItem'}}
+                  materialRevision: {type: integer, format: int64}
+                  available: {type: boolean}
+        '400': {description: 非常规项、标识重复、未知或请求无效，整批未写入}
+        '409': {description: 批次变化或存在已复核项，整批未写入}
+        default: {$ref: "#/components/responses/Error"}
+  "/filings/{id}/prechecks/{jobId}/conclusions/{conclusionId}/review":
+    parameters:
+    - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    - {name: jobId, in: path, required: true, schema: {type: string, format: uuid}}
+    - {name: conclusionId, in: path, required: true, schema: {type: string, maxLength: 200}}
+    put:
+      operationId: saveFilingConclusionReview
+      summary: 保存终审复核并可选标记误报或漏报
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [materialRevision, expectedVersion, decision]
+              properties:
+                materialRevision: {type: integer, format: int64, minimum: 0}
+                expectedVersion: {type: integer, format: int64, minimum: 0}
+                decision: {type: string, enum: [confirmed, dismissed, checked]}
+                remark: {type: string, maxLength: 2000}
+                markAsBenchmarkSample: {type: boolean, default: false}
+                correctionCategory: {type: string, enum: [ai_false_positive, ai_false_negative]}
+      responses:
+        '200':
+          description: 已保存，标记的样本异步脱敏
+          content: {application/json: {schema: {$ref: '#/components/schemas/FilingConclusionItem'}}}
+        default: {$ref: '#/components/responses/Error'}
+    delete:
+      operationId: undoFilingConclusionReview
+      summary: 撤销复核并移除关联样本
+      parameters:
+      - {name: expectedVersion, in: query, required: true, schema: {type: integer, minimum: 0}}
+      responses:
+        '200': {description: 已撤销}
+        default: {$ref: '#/components/responses/Error'}
+  "/admin/benchmark-samples":
+    get:
+      operationId: listBenchmarkSamples
+      summary: 系统管理员查看纠偏样本，每页最多 20 条
+      parameters:
+      - {name: before, in: query, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: 不含原件和人工备注的样本列表
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, hasMore]
+                properties:
+                  hasMore: {type: boolean}
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, status, ruleId, correctionCategory, createdAt]
+                      properties:
+                        id: {type: string, format: uuid}
+                        status: {type: string, enum: [pending, processing, ready, failed]}
+                        ruleId: {type: string}
+                        ruleTitle: {type: string}
+                        correctionCategory: {type: string, enum: [ai_false_positive, ai_false_negative]}
+                        createdAt: {type: string, format: date-time}
+        default: {$ref: '#/components/responses/Error'}
+  "/admin/benchmark-samples/export":
+    get:
+      operationId: exportBenchmarkSamples
+      summary: 系统管理员导出已脱敏的评测样本
+      parameters:
+      - name: ids
+        in: query
+        required: true
+        style: form
+        explode: false
+        schema:
+          type: array
+          uniqueItems: true
+          minItems: 1
+          maxItems: 20
+          items: {type: string, format: uuid}
+      responses:
+        '200':
+          description: 每个 case 目录包含两份脱敏 DOCX 和 expected.json
+          content: {application/zip: {schema: {type: string, format: binary}}}
+        default: {$ref: '#/components/responses/Error'}
   "/filings/{id}/prechecks/{jobId}/issues":
     parameters:
     - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
@@ -3177,6 +3305,8 @@ paths:
                 message: {type: string, minLength: 1, maxLength: 2000}
                 field: {type: string, maxLength: 100}
                 subject: {type: string, maxLength: 240}
+                markAsBenchmarkSample: {type: boolean, default: false}
+                correctionCategory: {type: string, enum: [ai_false_negative]}
       responses:
         '201':
           description: 监管员补录的问题
@@ -3202,6 +3332,8 @@ paths:
                 expectedVersion: {type: integer, format: int64, minimum: 0}
                 decision: {type: string, enum: [confirmed, dismissed, checked]}
                 remark: {type: string, maxLength: 2000}
+                markAsBenchmarkSample: {type: boolean, default: false}
+                correctionCategory: {type: string, enum: [ai_false_positive]}
       responses:
         '200':
           description: 保存后的问题和意见
@@ -18877,6 +19009,25 @@ components:
           required: [status]
           properties:
             status: {type: string, enum: [complete, partial, unknown]}
+            executiveSummary:
+              type: object
+              required: [riskLevel, headline, topFocus, routineManualCount]
+              properties:
+                riskLevel: {type: string, enum: [high_risk, medium_risk, low_risk]}
+                headline: {type: string}
+                routineManualCount: {type: integer, minimum: 0}
+                topFocus:
+                  type: array
+                  maxItems: 3
+                  items:
+                    type: object
+                    required: [title, description, conclusionId]
+                    properties:
+                      title: {type: string}
+                      description: {type: string}
+                      conclusionId: {type: string}
+                      evidenceRef: {$ref: '#/components/schemas/FilingMaterialEvidence'}
+            conclusions: {type: array, items: {$ref: '#/components/schemas/FilingConclusionItem'}}
             ruleExecutions:
               type: array
               description: 已发布批次的逐项核验状态，由服务端根据证据和流程结果生成。
@@ -19101,6 +19252,26 @@ components:
               items: {$ref: "#/components/schemas/FilingAuditIssue"}
         failure:
           type: string
+    FilingConclusionItem:
+      type: object
+      required: [id, title, conclusion, reason]
+      properties:
+        id: {type: string}
+        title: {type: string}
+        conclusion: {type: string}
+        reason: {type: string}
+        reviewKind: {type: string, enum: [technical, material, external]}
+        reviewCategory: {type: string, enum: [routine_manual]}
+        effectiveConclusion: {type: string}
+        review:
+          type: object
+          properties:
+            decision: {type: string, enum: [confirmed, dismissed, checked]}
+            reviewer: {type: string}
+            remark: {type: string}
+            reviewedAt: {type: string, format: date-time}
+            conclusionId: {type: string}
+            version: {type: integer, format: int64}
     FilingAuditIssue:
       type: object
       required: [issueId, kind, status, message, source]

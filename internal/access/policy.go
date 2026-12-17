@@ -83,12 +83,16 @@ func isAIReviewPattern(pattern string) bool {
 
 const directoryOptions = "/api/v1/directory/options"
 
-// allowed 按实际匹配的服务端路由与方法判断角色授权。
+// allowed 用途 按实际匹配的服务端路由与方法判断角色授权。
 // 参数 actor 为当前会话身份，pattern 为 ServeMux 解析的路由模式。
 // 返回值 当前角色能进入该业务路由时为真。
 func allowed(actor Principal, pattern string) bool {
 	role := actor.Role
 	switch pattern {
+	case "POST /api/filings/{id}/reviews/batch-confirm":
+		return role == SystemAdmin || role == Regulator
+	case "GET /api/v1/admin/benchmark-samples", "GET /api/v1/admin/benchmark-samples/export":
+		return role == SystemAdmin
 	case "GET " + ScreenWatermarkPath:
 		return role == SystemAdmin || role == Regulator || role == OrgAdmin || role == Operator
 	case "PUT " + ScreenWatermarkPath:
@@ -188,7 +192,7 @@ func businessPermissionCodes() []string {
 		caseEditPermission, filingAuditPermission, registrationPermission}
 }
 
-// view 提供当前角色可用的数据范围、页面、菜单和操作权限。
+// view 用途 提供当前角色可用的数据范围、页面、菜单和操作权限。
 // 参数 actor 为已验证的账号信息。
 // 返回值 三端路由守卫与导航可直接使用的会话权限视图。
 func view(actor Principal) sessionView {
@@ -201,7 +205,7 @@ func view(actor Principal) sessionView {
 			"/implementations", "/reports", "/remediations", "/hazards", "/archives", "/alerts",
 			"/supervisions", "/material-expiries", "/assessment-dues", "/monitor/publications",
 			"/knowledge", "/dashboard", "/audit", "/workday-calendar", "/tag-catalog", "/institution-accounts",
-			"/operator-registrations", "/screen-watermark", "/system/users"}
+			"/operator-registrations", "/screen-watermark", "/system/users", "/system/benchmark-samples"}
 		data.Permissions = append(businessPermissionCodes(), userManagementEditPermission)
 	case Regulator:
 		data.DataScope, data.Home = "AREA", "/filings"

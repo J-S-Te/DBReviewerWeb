@@ -40,6 +40,7 @@ type conclusionPage struct {
 }
 
 type conclusionReviewInput struct {
+	correctionInput
 	MaterialRevision *int64 `json:"materialRevision"`
 	ExpectedVersion  *int64 `json:"expectedVersion"`
 	Decision         string `json:"decision"`
@@ -50,6 +51,10 @@ type conclusionReviewInput struct {
 // 参数 mux 为备案路由。
 // 返回值 无。
 func (s *Service) RegisterConclusionReviews(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/v1/admin/benchmark-samples", s.listBenchmarkSamples)
+	mux.HandleFunc("GET /api/v1/admin/benchmark-samples/export", s.exportBenchmarkSamples)
+	mux.HandleFunc("POST /api/v1/filings/{id}/reviews/batch-confirm", s.batchConfirm)
+	mux.HandleFunc("POST /api/filings/{id}/reviews/batch-confirm", s.batchConfirm)
 	mux.HandleFunc("GET "+conclusionReviewPath, s.listConclusionReviews)
 	mux.HandleFunc("PUT "+conclusionReviewPath+"/{conclusionId}/review", s.putConclusionReview)
 	mux.HandleFunc("DELETE "+conclusionReviewPath+"/{conclusionId}/review", s.deleteConclusionReview)
@@ -150,6 +155,11 @@ func (s *Service) deleteConclusionReview(w http.ResponseWriter, r *http.Request)
 			return err
 		}
 		_, err = tx.Exec(r.Context(), "DELETE FROM filing_precheck_conclusion_reviews WHERE filing_id=$1 AND job_id=$2 AND conclusion_id=$3", id, job, conclusionID)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(r.Context(), `DELETE FROM filing_benchmark_samples
+ WHERE filing_id=$1 AND job_id=$2 AND source_kind='conclusion' AND source_key=$3`, id, job, conclusionID)
 		return err
 	})
 	if err == nil {
@@ -202,6 +212,9 @@ func (s *Service) putConclusionReview(w http.ResponseWriter, r *http.Request) {
 	respond(w, http.StatusOK, result, err)
 }
 
+// writeConclusionReview 用途 在同一批次锁下保存人工意见及可选纠偏任务。
+// 参数 ctx 为上下文，id、job、conclusionID 为办件、批次及结论，input 为请求，actor 为会话审核人。
+// 返回值 保存后的条目或权限、版本及数据库错误。
 func (s *Service) writeConclusionReview(ctx context.Context, id, job, conclusionID string,
 	input conclusionReviewInput, actor access.Principal,
 ) (conclusionItem, error) {
@@ -250,7 +263,7 @@ func (s *Service) writeConclusionReview(ctx context.Context, id, job, conclusion
 			return err
 		}
 		item.Review = &review
-		return nil
+		return recordCorrection(ctx, tx, id, job, revision, actor.ID, input.correctionInput, conclusionCorrection(item))
 	})
 	if err == nil {
 		item.EffectiveConclusion = effectiveConclusion(item.Conclusion, item.Review)

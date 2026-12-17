@@ -387,7 +387,7 @@ func env(key, fallback string) string {
 	return fallback
 }
 
-// serve 用途 迁移业务库，挂载业务接口并启动 HTTP 服务。
+// serve 用途 迁移业务库，启动业务接口、材料处理和纠偏样本后台任务。
 // 参数 ctx 控制应用生命周期，cfg 为本地业务配置。
 // 返回值 数据库、存储、构建产物或监听错误。
 func serve(ctx context.Context, cfg settings) error {
@@ -464,6 +464,7 @@ func serve(ctx context.Context, cfg settings) error {
 		workers.Go(func() { checks.RunPreparation(worker) })
 	}
 	workers.Go(func() { records.RunFilingWordConversions(worker) })
+	workers.Go(func() { records.RunBenchmarkSamples(worker) })
 	workers.Go(func() { records.RunFilingWordCacheCleanup(worker) })
 	workers.Go(func() { runtime.extractor.Run(worker) })
 	if reportReview != nil {

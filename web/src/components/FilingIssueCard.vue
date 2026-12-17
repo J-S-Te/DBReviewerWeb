@@ -11,7 +11,8 @@ const props = defineProps<{
   issue: FilingAuditIssue
   disabled?: boolean
   locate?: () => void
-  review?: (issue: FilingAuditIssue, decision: FilingIssueDecision, remark: string) => Promise<void>
+  review?: (issue: FilingAuditIssue, decision: FilingIssueDecision, remark: string,
+    markAsBenchmarkSample?: boolean) => Promise<void>
 }>()
 const coverage = computed(() => props.issue.kind === 'coverage')
 const summary = computed(() => filingFindingSummary(props.issue))
@@ -19,6 +20,7 @@ const position = computed(() => {
   const { code, place } = props.issue
   return [...new Set([code, place].flatMap(value => value ? [localizeAuditCheckpointText(value)] : []))].join(' · ')
 })
+const sample = defineModel<boolean>('sample', { default: false })
 const remark = defineModel<string>('remark', { default: '' })
 const status = ref<'idle' | 'saving' | 'saved'>('idle')
 const failure = ref('')
@@ -37,14 +39,20 @@ async function save(decision: FilingIssueDecision) {
   const review = props.review
   const note = remark.value.trim()
   if (!review || busy.value || (coverage.value && !note)) return
+  if (sample.value && decision !== 'dismissed') {
+    failure.value = '仅不采纳机器问题时可将其标记为误报样本。'
+    return
+  }
   attemptedDecision.value = decision
   const request = ++attempt
   failure.value = ''
   status.value = 'saving'
 
   try {
-    await review(props.issue, decision, note)
+    if (sample.value) await review(props.issue, decision, note, true)
+    else await review(props.issue, decision, note)
     if (request !== attempt) return
+    sample.value = false
     status.value = 'saved'
   } catch (error) {
     if (request !== attempt) return
@@ -99,7 +107,7 @@ onScopeDispose(() => { attempt++ })
       <button v-if="coverage" type="button" class="button neutral small issue-decision"
         :disabled="busy || !remark.trim()" @click="save('checked')">标记已核验</button>
       <template v-else>
-        <button type="button" class="button neutral small issue-decision" :disabled="busy"
+        <button type="button" class="button neutral small issue-decision" :disabled="busy || sample"
           @click="save('confirmed')">确认缺陷</button>
         <button type="button" class="button neutral small issue-decision" :disabled="busy"
           @click="save('dismissed')">不采纳本条</button>
@@ -107,6 +115,11 @@ onScopeDispose(() => { attempt++ })
       <input v-model="remark" type="text" class="issue-note" maxlength="2000" :disabled="busy"
         :required="coverage" :aria-label="coverage ? '复核说明（必填）' : '复核说明（选填）'"
         :placeholder="remarkDecision ? '复核说明，回车保存' : '复核说明，选择结论保存'" @keydown="saveRemark" />
+      <label v-if="!coverage && issue.source !== 'human' && issue.ruleId &&
+        (issue.status === 'confirmed' || issue.kind === 'advisory' || issue.kind === 'attention')" class="issue-sample">
+        <input v-model="sample" type="checkbox" :disabled="busy" />
+        不采纳时标记为评测样本（AI 误报）
+      </label>
       <span v-if="status !== 'idle'" class="muted" role="status">
         {{ status === 'saving' ? '正在保存…' : '已保存' }}
       </span>
@@ -136,6 +149,7 @@ onScopeDispose(() => { attempt++ })
 .issue-origin:hover, .issue-origin:focus-visible { color: var(--review-accent, #22519a); }
 .issue-review-record { font-size: .84rem; color: var(--muted); }
 .issue-review-actions { font-size: .84rem; }
+.issue-sample { display: inline-flex; flex-wrap: wrap; align-items: center; gap: .25rem; }
 .issue-review-actions .issue-decision, .issue-review-actions .issue-note {
   box-sizing: border-box;
   height: 28px;
