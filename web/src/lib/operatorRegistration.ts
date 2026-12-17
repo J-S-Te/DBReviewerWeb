@@ -51,6 +51,7 @@ export interface RegistrationItem extends RegistrationResult {
   areaCode: string
   district: string
   requestedDistrict?: string
+  reviewConflict?: boolean
   pendingCount?: number
   reviewer?: string
   reviewerRole?: 'ROLE_SYS_ADMIN' | 'ROLE_REGULATOR'
