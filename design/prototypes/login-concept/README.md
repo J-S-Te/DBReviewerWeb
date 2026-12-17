@@ -1,7 +1,7 @@
 # 登录界面 3D 空间感升级方案
 
-> 目录：`design/prototypes/login-concept/`　｜　对应线上页面：`http://192.168.3.38:18444/login`
-> 状态：**仅设计稿，未改动任何业务代码**（`web/src/views/SignIn.vue` 等保持原样）
+> 目录：`design/prototypes/login-concept/`　｜　对应线上页面：`/login`
+> 状态：**仅设计稿，未改动任何业务代码**（`web/src/views/SignIn.vue` 均保持原样）
 > 版本：v2（纵深强化 + 指挥舱信息层）
 
 ---
@@ -51,11 +51,11 @@
 | 前景 L1 | 0 | 粒子环 A/B（40 + 28 个发光节点）、盾牌、光柱、悬浮光池 |
 | 中景 | translateZ −60px | 全屏透视地面网格（2800×2800，`rotateX(75deg)`，`perspective-origin` 落在网格中心） |
 | 扫描波 | 基座之后 | 3 圈柔光环从平台**后方**贴地扩散（`rotateX(85deg)`），不压在平台正面 |
-| 基座 | 0（更低 Y） | 等保基座 + 红色地面反光 |
+| 基座 | 0（更低 Y） | 平台基座 + 红色地面反光 |
 | 背景 L0 | DOM 最底 | 太空背景图、点阵网格、3 条蓝色数据光带、低空体积雾、顶置光锥 |
 | UI 层 | 扁平上下文 | 全息面板、登录舱卡片、四角切角、HUD 锁定框、顶部指挥条、底部标语 |
 
-> ⚠️ **实现约束**：HUD 锁定框（`CORE-01 / 等保三级`、`AES-256 · SM2`、`UPLINK OK`）必须放在 3D 上下文**之外**。
+> ⚠️ **实现约束**：HUD 锁定框（`CORE-01 / 类型 C`、`AES-256 · SM2`、`UPLINK OK`）必须放在 3D 上下文**之外**。
 > Chrome 在整幅视口截图（`Page.captureScreenshot` 无 clip）时会丢弃 `transform-style:preserve-3d` 子树中的文字图层，
 > 裁剪截图则正常 —— 设计稿渲染与前端实现都应把 HUD 文本放在扁平层。
 

@@ -1,8 +1,8 @@
 # 材料审阅工作台 · 界面设计稿
 
-> 目录：`design/prototypes/material-review/`　｜　对应线上页面：`/filing-material-policy` → 材料审阅
-> 状态：**仅设计稿，未改动任何业务代码**（`web/src/components/FilingMaterialReview.vue` 等保持原样）
-> 组件来源：`web/src/components/FilingMaterialReview.vue`、`FilingReviewDocument.vue`、`web/src/lib/filingReviewEvidence.ts`
+> 对应页面为材料规则与材料审阅。
+> 此目录仅含设计稿，业务代码保持原样。
+> 参考组件包括材料审阅面板、文档阅读器和证据定位工具。
 
 ---
 
@@ -82,10 +82,10 @@
 
 | 现状文件 | 需要做的事 |
 |---|---|
-| `web/src/components/FilingMaterialReview.vue` | 拆成 `ReviewRuleList` / `ReviewDocumentPane` / `ReviewQueue` 三个子组件；现有 `selectEvidence` / `save` / `dirty` 逻辑基本可直接复用 |
-| `web/src/components/FilingReviewDocument.vue` | 增加段落锚点 `data-anchor` 与 `flash` 高亮态，配合规则目录定位 |
-| `web/src/lib/filingReviewEvidence.ts` | 新增按规则序号排序的目录数据（当前 `reviewRows` 已能按附件过滤，扩展一个"全部"作用域即可） |
-| `web/src/views/FilingMaterialPolicy.vue` | 顶部接入进度工具条与批量接口 |
+| 申报管理 | 拆成 `ReviewRuleList` / `ReviewDocumentPane` / `ReviewQueue` 三个子组件；现有 `selectEvidence` / `save` / `dirty` 逻辑基本可直接复用 |
+| 申报管理 | 增加段落锚点 `data-anchor` 与 `flash` 高亮态，配合规则目录定位 |
+| 申报管理 | 新增按规则序号排序的目录数据（当前 `reviewRows` 已能按附件过滤，扩展一个"全部"作用域即可） |
+| 申报管理 | 顶部接入进度工具条与批量接口 |
 | 后端 | 无需新增接口：`/prechecks/review` 已返回 11 项与人工结论，批量标记可用现有 `PUT /prechecks/review/{ruleId}` 循环 |
 
 ---
