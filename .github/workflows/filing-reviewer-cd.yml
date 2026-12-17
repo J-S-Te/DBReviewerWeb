@@ -51,7 +51,7 @@ jobs:
           REQUESTED_REVIEW_SHA: ${{ inputs.reviewer_sha }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          python3 grade-business/deploy/filing_release.py >> "$GITHUB_OUTPUT"
+          python3 deploy/filing_release.py >> "$GITHUB_OUTPUT"
           if [[ "${{ inputs.model_check || false }}" == true ]]; then
             [[ -n "$REQUESTED_REVIEW_SHA" ]] && grep -Fxq "sha=$REQUESTED_REVIEW_SHA" "$GITHUB_OUTPUT" ||
               { echo '指定审核版本未通过当前发布检查' >&2; exit 1; }
@@ -83,11 +83,11 @@ jobs:
           REVIEW_SERVICE_TOKEN: ${{ secrets.REVIEW_SERVICE_TOKEN }}
         run: |
           if [[ "${{ inputs.model_check || false }}" == true ]]; then
-            bash grade-business/deploy/filing-ssh.sh model-check
+            bash deploy/filing-ssh.sh model-check
             echo "合成文本与图像验收通过，平台 $PLATFORM_SHA，审核 $REVIEW_SHA" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          current=$(bash grade-business/deploy/filing-ssh.sh probe)
+          current=$(bash deploy/filing-ssh.sh probe)
           route=${current#refresh:}
           [[ "$route" == none || "$route" =~ ^[a-f0-9]{40}\ (1[89]44[67])$ ]] || exit 1
           if [[ "${current% *}" == "$REVIEW_SHA" ]]; then
@@ -111,7 +111,7 @@ jobs:
           ACR_PULL_REGISTRY: ${{ vars.ACR_PULL_REGISTRY }}
           ACR_NAMESPACE: ${{ vars.ACR_NAMESPACE }}
           ACR_REPOSITORY: ${{ vars.ACR_REPOSITORY }}
-        run: python3 -B grade-business/deploy/github_test_images.py reviewer >> "$GITHUB_OUTPUT"
+        run: python3 -B deploy/github_test_images.py reviewer >> "$GITHUB_OUTPUT"
       - name: 核对审核提交与历史推送回执
         if: steps.state.outputs.expected != ''
         id: receipt
@@ -123,7 +123,7 @@ jobs:
           if [[ "$EXPECTED" != none ]]; then
             git -C engine merge-base --is-ancestor "${EXPECTED% *}" "$REVIEW_SHA"
           fi
-          python3 -B grade-business/deploy/filing_release.py --receipt >> "$GITHUB_OUTPUT"
+          python3 -B deploy/filing_release.py --receipt >> "$GITHUB_OUTPUT"
       - name: 按已核实的同版摘要取回待验收镜像
         if: steps.receipt.outputs.digest != ''
         id: restore
@@ -170,12 +170,11 @@ jobs:
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
         if: steps.state.outputs.expected != ''
         with:
-          go-version-file: grade-business/go.mod
+          go-version-file: go.mod
           cache: false
       - name: 用平台实际调用端验证镜像，仅发送未授权外发的合成文档
         id: tested
         if: steps.state.outputs.expected != ''
-        working-directory: grade-business
         env:
           TAG: ${{ steps.refs.outputs.push_tag }}
         run: |
@@ -212,7 +211,7 @@ jobs:
           trap 'docker logout "$PUSH"' EXIT
           printf '%s' "$ACR_PASSWORD" | timeout 45s docker login "$PUSH" -u "$ACR_USERNAME" --password-stdin
           unset ACR_PASSWORD ACR_USERNAME
-          python3 -B grade-business/deploy/filing_push.py
+          python3 -B deploy/filing_push.py
       - name: 验收备用槽并再次核实双仓版本后切换
         if: steps.state.outputs.expected != ''
         env:
@@ -226,7 +225,7 @@ jobs:
           IMAGE_REF: ${{ steps.restore.outputs.ref || steps.push.outputs.ref }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          cd grade-business/deploy
+          cd deploy
           for phase in stage activate; do
             code=0
             python3 filing_release.py --expect "$REVIEW_SHA" || code=$?

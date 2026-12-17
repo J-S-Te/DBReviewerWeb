@@ -51,8 +51,8 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
         with:
-          go-version-file: grade-business/go.mod
-          cache-dependency-path: grade-business/go.sum
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
       - name: 计算当前源码树和 Go 反向依赖测试清单
         id: scope
         shell: bash
@@ -63,7 +63,7 @@ jobs:
         run: |
           set -euo pipefail
           echo "tested_tree=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
-          python3 -B grade-business/deploy/ci_scope.py --git | tee -a "$GITHUB_OUTPUT"
+          python3 -B deploy/ci_scope.py --git | tee -a "$GITHUB_OUTPUT"
       - name: 固定本次联测的公开审核服务主线提交
         id: reviewer
         if: steps.scope.outputs.reviewer == 'true'
@@ -85,7 +85,7 @@ jobs:
           GO_SCOPE: ${{ steps.scope.outputs.go_scope }}${{ steps.reviewer.outputs.scope_revision }}
         run: |
           set -euo pipefail
-          if run_id=$(timeout 25s python3 grade-business/deploy/github-ci-reuse.py \
+          if run_id=$(timeout 25s python3 deploy/github-ci-reuse.py \
                "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$TESTED_TREE" "$GO_SCOPE") &&
                [[ "$run_id" =~ ^[0-9]+$ ]]; then
             echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
@@ -98,7 +98,7 @@ jobs:
         if: steps.scope.outputs.tools == 'true'
         id: docs
         env:
-          TOOLS_HASH: ${{ hashFiles('grade-business/deploy/ci-document-tools.sh') }}
+          TOOLS_HASH: ${{ hashFiles('deploy/ci-document-tools.sh') }}
         run: |
           source /etc/os-release
           echo "key=ubuntu-docs-$VERSION_CODENAME-$RUNNER_ARCH-$(date -u +%G%V)-$TOOLS_HASH" >> "$GITHUB_OUTPUT"
@@ -114,7 +114,7 @@ jobs:
         if: steps.scope.outputs.tools == 'true' && steps.lookup.outputs.cache-hit != 'true'
         id: download
         run: |
-          if timeout --kill-after=10s 90s bash grade-business/deploy/ci-document-tools.sh download &&
+          if timeout --kill-after=10s 90s bash deploy/ci-document-tools.sh download &&
               compgen -G "$RUNNER_TEMP/ci-debs/*.deb" >/dev/null; then
             echo 'ready=true' >> "$GITHUB_OUTPUT"
           else
@@ -138,17 +138,17 @@ jobs:
           persist-credentials: false
       - name: Test release gates with isolated fixtures
         run: |
-          python3 -B grade-business/deploy/ci_scope_test.py
-          python3 -B grade-business/deploy/github-ci-reuse_test.py
+          python3 -B deploy/ci_scope_test.py
+          python3 -B deploy/github-ci-reuse_test.py
       - name: Validate deployment scripts and rollback scenarios
         if: needs.detect-scope.outputs.publish == 'true'
         run: |
-          for file in grade-business/deploy/*.sh; do bash -n "$file"; done
-          python3 -B grade-business/deploy/filing_release_test.py
-          bash grade-business/deploy/filing-remote_test.sh
-          bash grade-business/deploy/github-test_test.sh
-          bash grade-business/deploy/github-test-registry_test.sh
-          python3 grade-business/deploy/github-test-registry-catalog_test.py
+          for file in deploy/*.sh; do bash -n "$file"; done
+          python3 -B deploy/filing_release_test.py
+          bash deploy/filing-remote_test.sh
+          bash deploy/github-test_test.sh
+          bash deploy/github-test-registry_test.sh
+          python3 deploy/github-test-registry-catalog_test.py
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5
         if: needs.detect-scope.outputs.run_web == 'true'
         with:
@@ -156,7 +156,7 @@ jobs:
           package-manager-cache: false
       - name: Test and build Vue
         if: needs.detect-scope.outputs.run_web == 'true'
-        working-directory: grade-business/web
+        working-directory: web
         run: |
           corepack pnpm install --frozen-lockfile
           # 审核结果明细测试由智能报告审核维护方执行。
@@ -201,11 +201,11 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
-          go-version-file: grade-business/go.mod
+          go-version-file: go.mod
           # 与只做 go list 的范围检查分开缓存，联测作业再纳入审核仓依赖。
           cache-dependency-path: |
-            grade-business/go.mod
-            grade-business/go.sum
+            go.mod
+            go.sum
             ${{ matrix.reviewer && 'ci-reviewer/go.sum' || '' }}
       - name: Reuse document tool downloads
         if: matrix.tools
@@ -215,13 +215,12 @@ jobs:
           key: ${{ needs.detect-scope.outputs.docs_key }}
       - name: Install document preview and OCR tools
         if: matrix.tools
-        run: bash grade-business/deploy/ci-document-tools.sh install
+        run: bash deploy/ci-document-tools.sh install
       - name: Test Go with isolated PostgreSQL (${{ matrix.name }})
-        working-directory: grade-business
         env:
           GRADE_ACCESS_TEST_DSN: postgres://ci:ci@127.0.0.1:15444/grade_business_test?sslmode=disable
           GRADE_BUSINESS_TEST_DSN: postgres://ci:ci@127.0.0.1:15444/grade_business_test?sslmode=disable
-          FILING_WORD_TEST_DOC: ${{ github.workspace }}/定级材料模版/附件2 网络安全等级保护备案表（2025版）.doc
+          FILING_WORD_TEST_DOC: ${{ github.workspace }}/templates/filing/附件2 网络安全等级保护备案表（2025版）.doc
           REVIEWER_SHA: ${{ matrix.reviewer && needs.detect-scope.outputs.reviewer_sha || '' }}
           TEST_PACKAGES: ${{ matrix.packages }}
         run: |
@@ -244,7 +243,6 @@ jobs:
           go test "${flags[@]}" "${pkgs[@]}"
       - name: 校验业务测试使用的口令派生向量
         if: matrix.packages == 'internal/access'
-        working-directory: grade-business
         run: go test -race -count=1 -tags fasttest -run '^TestPasswordStorageSHA256$' ./internal/access
 
   verify-tests:
@@ -308,7 +306,7 @@ jobs:
           ACR_PULL_REGISTRY: ${{ vars.ACR_PULL_REGISTRY }}
           ACR_NAMESPACE: ${{ vars.ACR_NAMESPACE }}
           ACR_REPOSITORY: ${{ vars.ACR_REPOSITORY }}
-        run: python3 -B grade-business/deploy/github_test_images.py platform >> "$GITHUB_OUTPUT"
+        run: python3 -B deploy/github_test_images.py platform >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       - name: Measure ACR public endpoint latency
         shell: bash
@@ -331,7 +329,7 @@ jobs:
         id: build
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
-          context: grade-business
+          context: .
           platforms: linux/amd64
           push: true
           tags: ${{ steps.refs.outputs.push_tag }}
@@ -426,7 +424,7 @@ jobs:
               exit 1
             fi
             printf -v vision_command 'bash -s -- probe-filing-topology-vision %q %q' "$DEPLOY_PATH" "$GITHUB_SHA"
-            ssh "${ssh_options[@]}" -- "$target" "$vision_command" < grade-business/deploy/github-test.sh
+            ssh "${ssh_options[@]}" -- "$target" "$vision_command" < deploy/github-test.sh
             exit
           fi
           if [[ "$FILING_REVIEWER_ENABLED" == true ]]; then
@@ -444,7 +442,7 @@ jobs:
           : "${GRADE_SMOKE_ATTACHMENT_ID:?missing GRADE_SMOKE_ATTACHMENT_ID}"
           printf -v revision_command 'bash -s -- probe-current %q recover' "$DEPLOY_PATH"
           previous_snapshot=$(ssh "${ssh_options[@]}" -- "$target" "$revision_command" \
-            < grade-business/deploy/github-test.sh)
+            < deploy/github-test.sh)
           read -r recorded_revision running_revision running_reference running_id extra <<< "$previous_snapshot"
           rollback_image=''
           if [[ "$previous_snapshot" != 'none none none' ]]; then
@@ -487,13 +485,13 @@ jobs:
             printf '%s\n' "$ACR_PASSWORD" | docker login "$ACR_PUSH_REGISTRY" \
               --username "$ACR_USERNAME" --password-stdin >/dev/null
             recovery_status=0
-            rollback_image=$(timeout 90s bash grade-business/deploy/github-test-registry.sh \
+            rollback_image=$(timeout 90s bash deploy/github-test-registry.sh \
               "$running_revision" "$running_id" "$public_repository" "$pull_repository") || recovery_status=$?
             docker logout "$ACR_PUSH_REGISTRY" >/dev/null
             if ((recovery_status != 0)); then
               echo '历史构建未返回可用摘要，继续按运行镜像 ID 核验 ACR 的历史标签。' >&2
               recovery_status=0
-              rollback_image=$(timeout 150s python3 grade-business/deploy/github-test-registry-catalog.py \
+              rollback_image=$(timeout 150s python3 deploy/github-test-registry-catalog.py \
                 "$running_id" "$public_repository" "$pull_repository") || recovery_status=$?
               if ((recovery_status == 124)); then
                 echo '核验 ACR 历史标签超时，发布已中止。' >&2
@@ -502,7 +500,7 @@ jobs:
             ((recovery_status == 0))
           fi
           unset ACR_PASSWORD ACR_USERNAME GH_TOKEN
-          compose_payload=$(base64 < grade-business/deploy/compose.github-test.yaml | tr -d '\n')
+          compose_payload=$(base64 < deploy/compose.github-test.yaml | tr -d '\n')
           printf -v remote_command 'bash -s -- %q %q %q %q %q' \
             "$DEPLOY_PATH" "$IMAGE_REF" "$compose_payload" "$GITHUB_SHA" "$previous_snapshot"
           if [[ -n "$rollback_image" ]]; then
@@ -516,12 +514,12 @@ jobs:
               GRADE_SMOKE_ATTACHMENT_ID; do
               printf 'export %s=%q\n' "$name" "${!name}"
             done
-            cat grade-business/deploy/github-test.sh
+            cat deploy/github-test.sh
           } | ssh "${ssh_options[@]}" -- "$target" "$remote_command"
           if [[ -n "$TEST_LOCAL_ROLLBACK_REVISION" ]]; then
             printf -v revision_command 'bash -s -- probe-current %q' "$DEPLOY_PATH"
             published_snapshot=$(ssh "${ssh_options[@]}" -- "$target" "$revision_command" \
-              < grade-business/deploy/github-test.sh)
+              < deploy/github-test.sh)
             if [[ "$published_snapshot" != "$GITHUB_SHA $GITHUB_SHA $IMAGE_REF" ]]; then
               echo '本机快照恢复后的发布记录、运行修订或 ACR 摘要未通过严格核验。' >&2
               exit 1
