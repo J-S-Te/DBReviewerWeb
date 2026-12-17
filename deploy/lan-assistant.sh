@@ -52,15 +52,22 @@ prepare_assistant() {
 # 参数 无，测试只接收临时 Unix 套接字路径和本次生成的助手配置。
 # 返回值 通过后销毁本次容器，任一请求或数据库操作失败时中止发布。
 test_assistant_routes() (
-  local socket="$transaction/assistant-pg" image=postgres:16-alpine
+  local socket="$transaction/assistant-pg" image major=16 version
   local database container line attempt
   mkdir -m 0700 "$socket"
   database=$(docker ps -q --filter label=com.docker.compose.project=grade-business-release \
     --filter label=com.docker.compose.service=postgres)
   if [[ "$database" =~ ^[0-9a-f]{12,64}$ ]]; then
     image=$(docker inspect --format '{{.Image}}' "$database")
-    [[ "$image" =~ ^sha256:[a-f0-9]{64}$ ]] || fail '无法核对 PostgreSQL 镜像'
+  else
+    # 外置库节点没有 Compose 容器，优先沿用本机 PostgreSQL 客户端对应的演练镜像。
+    version=$(psql --version 2>/dev/null) || version=''
+    if [[ "$version" =~ PostgreSQL\)[[:space:]]+(1[4-7])\. ]]; then
+      major=${BASH_REMATCH[1]}
+    fi
+    image=$(external_rehearsal_image "$major") || fail '无法准备隔离联调的 PostgreSQL 镜像'
   fi
+  [[ "$image" =~ ^sha256:[a-f0-9]{64}$ ]] || fail '无法核对 PostgreSQL 镜像'
   POSTGRES_PASSWORD=$(openssl rand -hex 32)
   export POSTGRES_PASSWORD
   container=$(docker run -d --rm --pull never --network none --tmpfs /var/lib/postgresql/data \
