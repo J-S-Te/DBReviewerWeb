@@ -6,6 +6,7 @@ import { api, errorText, isAbort, params } from '../lib/api'
 import type { Attachment } from '../lib/domain'
 import { runLabels, type UploadedReportSummary } from '../lib/reportAiReview'
 import { reportImportMaxSize } from '../lib/reportImport'
+import { session } from '../lib/session'
 import { createRequestId } from '../lib/requestId'
 
 const router = useRouter()
@@ -14,6 +15,7 @@ const dragging = ref(false)
 const busy = ref(false)
 const error = ref('')
 const history = ref<UploadedReportSummary[]>([])
+const nextCursor = ref('')
 const historyLoading = ref(false)
 const historyError = ref('')
 let requestId = ''
@@ -59,17 +61,24 @@ function handleDrop(event: DragEvent) {
   selectFile(event.dataTransfer?.files?.[0])
 }
 
-/** 读取当前账号已上传的独立审核原件，便于随时回到历史审阅。 */
-async function loadHistory() {
+/**
+ * 用途 按服务端授权范围读取独立报告。
+ * 参数 cursor 为空时刷新首页，否则读取更早的上传记录。
+ * 返回值 请求完成后更新列表和下一页游标，失败时显示错误。
+ */
+async function loadHistory(cursor = '') {
   historyRequest?.abort()
   const current = new AbortController()
   historyRequest = current
   historyLoading.value = true
   historyError.value = ''
   try {
-    const response = await api<{ items?: UploadedReportSummary[] }>('/ai-review/uploads', { signal: current.signal })
+    const response = await api<{ items: UploadedReportSummary[]; nextCursor?: string }>(
+      '/ai-review/uploads' + params({ cursor }), { signal: current.signal },
+    )
     if (current.signal.aborted) return
-    history.value = Array.isArray(response?.items) ? response.items : []
+    history.value = cursor ? history.value.concat(response.items) : response.items
+    nextCursor.value = response.nextCursor || ''
   } catch (failure) {
     if (!current.signal.aborted && !isAbort(failure)) historyError.value = errorText(failure)
   } finally {
@@ -129,7 +138,9 @@ onBeforeUnmount(() => {
           <span>{{ formatBytes(selected.size) }}</span>
         </p>
       </div>
-      <p id="review-pdf-help">单份 PDF，最大 200 MB。独立原件仅当前账号可见，上传后自动进入智能对照审阅。</p>
+      <p id="review-pdf-help">单份 PDF，最大 200 MB。上传后自动进入智能对照审阅。
+        {{ session?.roleCode === 'ROLE_SYS_ADMIN' ? '管理员上传的报告仅系统管理员可见。'
+          : '原件及审核结果按上传时的辖区共享，所属市级监管员和系统管理员也可查看。' }}</p>
       <p v-if="error" class="upload-error" role="alert">{{ error }}</p>
       <div class="upload-actions">
         <button class="button primary" type="submit" :disabled="!selected || busy">
@@ -142,10 +153,11 @@ onBeforeUnmount(() => {
     <section class="upload-history" aria-labelledby="upload-history-title">
       <header class="history-head">
         <div>
-          <h2 id="upload-history-title">我的独立上传记录</h2>
-          <p>重新打开之前上传的 PDF 及其智能审核结果，无需重复上传。</p>
+          <h2 id="upload-history-title">独立上传记录</h2>
+          <p>{{ session?.roleCode === 'ROLE_SYS_ADMIN' ? '显示所有上传报告，包含未分配辖区的历史记录。'
+            : '显示当前辖区内的上传报告，按上传时间倒序排列。' }}</p>
         </div>
-        <button type="button" class="button neutral small" :disabled="historyLoading" @click="loadHistory">
+        <button type="button" class="button neutral small" :disabled="historyLoading" @click="loadHistory()">
           <RefreshCw :size="14" aria-hidden="true" />刷新
         </button>
       </header>
@@ -156,6 +168,7 @@ onBeforeUnmount(() => {
         <li v-for="item in history" :key="item.id" class="history-item">
           <div class="history-meta">
             <strong>{{ item.fileName }}</strong>
+            <span>{{ item.areaName || '未分配辖区' }} · {{ item.uploaderName }}</span>
             <span>{{ formatBytes(item.size) }} · 上传于 {{ formatUploadedAt(item.uploadedAt) }}</span>
           </div>
           <div class="history-actions">
@@ -168,6 +181,10 @@ onBeforeUnmount(() => {
           </div>
         </li>
       </ul>
+      <button v-if="nextCursor && !historyError" type="button" class="button neutral small"
+        :disabled="historyLoading" @click="loadHistory(nextCursor)">
+        {{ historyLoading ? '正在读取…' : '加载更早的报告' }}
+      </button>
     </section>
   </main>
 </template>
@@ -195,7 +212,7 @@ onBeforeUnmount(() => {
 .history-item { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 16px; padding: 12px 0; border-bottom: 1px solid #e9eef4; }
 .history-meta { display: grid; gap: 3px; min-width: 0; flex: 1 1 260px; }
 .history-meta strong { font-size: 14px; color: #1f334b; overflow-wrap: anywhere; }
-.history-meta span { font-size: 12px; color: #52647a; font-variant-numeric: tabular-nums; }
+.history-meta span { overflow-wrap: anywhere; font-size: 12px; color: #52647a; font-variant-numeric: tabular-nums; }
 .history-actions { display: flex; align-items: center; gap: 10px; flex: none; }
 .history-status { display: inline-flex; align-items: center; padding: 2px 9px; border-radius: 999px; background: #eef3f8; color: #4d6278; font-size: 12px; font-weight: 600; }
 .history-status:is([data-status="COMPLETED"], [data-status="COMPLETED_WITH_GAPS"]) { background: #e7f4ec; color: #256140; }

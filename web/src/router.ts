@@ -215,6 +215,15 @@ export const router = createRouter({
 
 router.beforeEach(async to => {
   const publicPage = isLoginPage(to.path) || to.path === '/operator-register'
+  // 网关和静态工作台都经统一登录恢复审核。必须在登录页覆盖城市记忆前选好入口。
+  if (to.path === '/login') {
+    const review = reviewLoginDestination(to.query.redirect, to.hash)
+    if (review) {
+      const code = typeof to.query.reviewCity === 'string' ? to.query.reviewCity : undefined
+      const path = loginDestination(undefined, code)
+      if (path !== to.path) return { path, query: { redirect: review }, replace: true }
+    }
+  }
   if (isLoginPage(to.path)) {
     void loadSignIn().catch(() => {
       // 这里只进行预加载，实际路由加载失败由 Vue Router 报告。

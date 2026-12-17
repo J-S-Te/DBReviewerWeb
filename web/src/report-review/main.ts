@@ -20,7 +20,7 @@ function authenticate(passwordChange = false) {
   const redirect = reviewLoginDestination(location.pathname) ?? '/review/'
   const destination = passwordChange
     ? '/account/password?' + new URLSearchParams({ redirect })
-    : loginDestination(redirect)
+    : loginDestination(redirect, session.value ? session.value.cityCode ?? '' : undefined)
   location.replace(destination)
 }
 
