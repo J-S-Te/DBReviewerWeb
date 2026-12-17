@@ -44,6 +44,11 @@ func ConvertVectorImageToPNG(ctx context.Context, data []byte, name string) ([]b
 	}
 	bounded, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
+	release, err := localwork.AcquireHeavy(bounded)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
 	outputDir := filepath.Join(dir, "out")
 	if err := os.Mkdir(outputDir, 0700); err != nil {
 		return nil, err

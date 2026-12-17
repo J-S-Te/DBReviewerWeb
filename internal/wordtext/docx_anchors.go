@@ -74,6 +74,10 @@ func anchorParagraphs(part []byte) (string, []byte, error) {
 	if err != nil {
 		return "", nil, err
 	}
+	part, err = visibleWordPreviewRuns(part)
+	if err != nil {
+		return "", nil, err
+	}
 	part, err = unwrapWordPreview(part)
 	if err != nil {
 		return "", nil, err
@@ -132,4 +136,32 @@ func writeWordBookmark(output *bytes.Buffer, used map[string]bool, id int, names
 	fmt.Fprintf(output, `<fr:bookmarkStart xmlns:fr="%s" fr:id="%d" fr:name="%s"/><fr:bookmarkEnd xmlns:fr="%s" fr:id="%d"/>`,
 		namespace, id, name, namespace, id)
 	return id
+}
+
+// visibleWordPreviewRuns 用途 在定位副本中移除当前修订已删除的行内内容，与正文/图像取证保持同一可见性。
+// 参数 part 为已移除删除行格的正文 XML。
+// 返回值 不再包含 w:del、w:delText、w:moveFrom 子树的副本或结构错误。
+func visibleWordPreviewRuns(part []byte) ([]byte, error) {
+	decoder := xml.NewDecoder(bytes.NewReader(part))
+	var output bytes.Buffer
+	copied := 0
+	for {
+		start := int(decoder.InputOffset())
+		token, err := decoder.Token()
+		if err == io.EOF {
+			output.Write(part[copied:])
+			return output.Bytes(), nil
+		}
+		if err != nil {
+			return nil, ErrInvalid
+		}
+		if node, ok := token.(xml.StartElement); ok && isWordName(node.Name) &&
+			(node.Name.Local == "del" || node.Name.Local == "delText" || node.Name.Local == "moveFrom") {
+			output.Write(part[copied:start])
+			if decoder.Skip() != nil {
+				return nil, ErrInvalid
+			}
+			copied = int(decoder.InputOffset())
+		}
+	}
 }

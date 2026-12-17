@@ -18,8 +18,6 @@ import (
 
 const maxDOCXConversionBytes = 20 << 20
 
-var docConversionSlots = make(chan struct{}, 3)
-
 // ErrDOCConverterUnavailable 表示本机缺少 LibreOffice Writer。
 var ErrDOCConverterUnavailable = errors.New("LibreOffice Writer 不可用")
 
@@ -121,12 +119,11 @@ func convertDOC(ctx context.Context, source io.ReaderAt, size int64) (string, fu
 	}
 	bounded, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	select {
-	case docConversionSlots <- struct{}{}:
-		defer func() { <-docConversionSlots }()
-	case <-bounded.Done():
-		return "", nil, bounded.Err()
+	release, err := localwork.AcquireHeavy(bounded)
+	if err != nil {
+		return "", nil, err
 	}
+	defer release()
 	dir, err := os.MkdirTemp("", "filing-doc-")
 	if err != nil {
 		return "", nil, err
