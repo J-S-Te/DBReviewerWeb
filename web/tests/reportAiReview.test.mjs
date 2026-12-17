@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 import {
   adjacentIssuePage, canCancelJob, correctionText, decisionLabels, displayedDecision,
   formatDomain, issuePages, issueTargetPage, matchesRun, readReviewRun, reviewStages, reviewState,
@@ -143,9 +144,14 @@ test('开始审核固定所选附件、版本、执行配置和幂等键', async
     /核对当前原件和审核配置/)
 })
 
-test('v2 页面保留正式问题的核对字段和判定，过滤待核实项与缺口', () => {
+test('v2 页面分开保留正式问题和待人工核实项，仅过滤审核缺口', () => {
   const v2Run = readReviewRun({
     run_id: 'v2-run', attachment_id: 'att-1', report_sha256: digest, status: 'COMPLETED',
+    review_queue: [
+      { item_id: 'review:RQ-1', item_type: 'FINDING', category: 'REVIEW_QUEUE',
+        title: '待人工核实项', primary_page: 90, pages: [90, 90, 0], verification_note: '核对原件',
+        page_quotes: [{ page_no: 90, quote: '依据' }, { page_no: 91, quote: '越界' }] },
+    ],
     markdown_available: true,
     progress: { observedAt: '2026-12-10T04:00:00Z', events: [{ stage: 'PARSING', occurredAt: '2026-12-10T03:59:00Z' }], detail: '本地去水印完成，正在远端 GPU 执行 PaddleOCR-VL 整报识别' },
     items: [
@@ -180,4 +186,78 @@ test('v2 页面保留正式问题的核对字段和判定，过滤待核实项�
   assert.equal(reviewState(v2Run.items[1]), 'DISMISSED')
   assert.deepEqual(v2Run.items.map(item => item.item_id), ['issue:ISS-1', 'issue:ISS-2'])
   assert.deepEqual(issuePages(v2Run.items, 100), [42, 88])
+  assert.deepEqual(issuePages(v2Run.review_queue, 100), [90])
+  assert.equal(v2Run.review_queue.length, 1)
+  const [pending] = v2Run.review_queue
+  assert.equal(pending.category, 'REVIEW_QUEUE')
+  assert.equal(pending.verification_note, '核对原件')
+  assert.equal(issueTargetPage(pending, 100), 90)
+  assert.deepEqual(pending.page_quotes, [{ page_no: 90, quote: '依据' }])
+  assert.deepEqual(readReviewRun(data).review_queue, [])
+})
+
+test('待核实清单保留自己的人工判定，不显示正式级别', () => {
+  const pending = { ...data.items[0], category: 'REVIEW_QUEUE', item_id: 'review:1', priority: 'P0' }
+  const run = readReviewRun({ ...data, items: [], review_queue: [pending, data.items[2]] })
+  assert.equal(run.items.length, 0)
+  assert.equal(run.review_queue.length, 1)
+  assert.deepEqual(run.review_queue[0].human_decision, pending.human_decision)
+  assert.match(correctionText(run.review_queue, new Set(['review:1'])), /合成测试备注/)
+  assert.equal(run.review_queue[0].priority, undefined)
+  assert.throws(() => readReviewRun({ ...data, review_queue: {} }), /待人工核实清单/)
+  assert.throws(() => readReviewRun({ ...data, review_queue: [pending, pending] }), /有效身份/)
+})
+
+test('两组独立复核，待核实项仅在明确判为不通过后可勾选入稿', async t => {
+  const { createServer } = await import('vite')
+  const { default: vue } = await import('@vitejs/plugin-vue')
+  const { h } = await import('vue')
+  const { renderToString } = await import('vue/server-renderer')
+  const server = await createServer({
+    root: fileURLToPath(new URL('../', import.meta.url)),
+    configFile: false, plugins: [vue()], server: { middlewareMode: true, hmr: false },
+    optimizeDeps: { noDiscovery: true },
+  })
+  t.after(() => server.close())
+  const { default: panel } = await server.ssrLoadModule('/src/components/aireview/ReviewIssuePanel.vue')
+  const run = readReviewRun({
+    ...data, markdown_available: true, review_queue: [{
+      item_type: 'FINDING', category: 'REVIEW_QUEUE', item_id: 'review:1',
+      title: '签章需核实', pages: [5], page_quotes: [{ page_no: 5, quote: '签章原文' }],
+    }],
+  })
+  const props = {
+    run, page: 5, linked: true, active: 'review:1', busy: '', writable: true, markdownUrl: '/markdown',
+  }
+  const formal = await renderToString(h(panel, { ...props, group: 'items' }))
+  assert.match(formal, /合成跨页测试/)
+  assert.match(formal, /退回补正草稿/)
+  assert.match(formal, /导出正式问题/)
+  assert.doesNotMatch(formal, /签章需核实/)
+  const queue = await renderToString(h(panel, { ...props, group: 'review_queue' }))
+  assert.match(queue, /正式问题\s*<strong[^>]*>2</)
+  assert.match(queue, /待人工核实\s*<strong[^>]*>1</)
+  assert.match(queue, /签章需核实/)
+  assert.match(queue, /签章原文/)
+  assert.doesNotMatch(queue, /合成跨页测试|导出正式问题/)
+  assert.match(queue, /已复核 0 \/ 1/)
+  assert.match(queue, /复核备注/)
+  assert.match(queue, /不通过/)
+  assert.doesNotMatch(queue, /type="checkbox"/)
+  const [item] = run.review_queue
+  item.human_decision = { decision: 'CONFIRMED', comment: '印章不符' }
+  const confirmed = await renderToString(h(panel, { ...props, group: 'review_queue' }))
+  assert.match(confirmed, /已复核 1 \/ 1/)
+  assert.match(confirmed, /type="checkbox"/)
+  assert.match(confirmed, /印章不符/)
+  assert.match(confirmed, /已选 0 \/ 2/)
+  const selected = new Set(['f', 'review:1'])
+  const both = [...run.items, ...run.review_queue]
+  const draft = correctionText(both, selected)
+  assert.match(draft, /合成跨页测试/)
+  assert.match(draft, /第 5 页.*签章需核实/)
+  item.human_decision = { decision: 'DISMISSED', comment: '复核无误' }
+  const dismissed = await renderToString(h(panel, { ...props, group: 'review_queue' }))
+  assert.doesNotMatch(dismissed, /type="checkbox"/)
+  assert.doesNotMatch(correctionText(both, selected), /签章需核实/)
 })

@@ -28,7 +28,7 @@ type humanDecision struct {
 
 const decisionFields = "decision,comment,decided_by::text,decided_at"
 
-// decisionHTTP 用途：为当前账号可复核的机器发现记录通过或不通过。
+// decisionHTTP 用途：为授权批次中的正式问题和待核实项记录判定。
 // 参数：w、r 为已鉴权的响应与请求，报告和批次取自服务端路由。
 // 返回值：无。拒绝非完成批次、非法判定和不属于该批次的条目。
 func (s *Service) decisionHTTP(w http.ResponseWriter, r *http.Request) {
@@ -37,9 +37,11 @@ func (s *Service) decisionHTTP(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 400, "invalid_decision", "请选择有效的通过或不通过判定。")
 		return
 	}
-	findingID, matched := strings.CutPrefix(in.ItemID, "finding:")
+	kind, id, _ := strings.Cut(in.ItemID, ":")
+	validKind := kind == "finding" || kind == "issue" || kind == "review"
 	in.Comment = strings.TrimSpace(in.Comment)
-	if !matched || findingID == "" || len(in.ItemID) > 512 || strings.ContainsAny(in.ItemID, "\x00\r\n") ||
+	if !validKind || id == "" || len(in.ItemID) > 512 ||
+		strings.ContainsAny(in.ItemID, "\x00\r\n") ||
 		(in.Value != "CONFIRMED" && in.Value != "DISMISSED") ||
 		utf8.RuneCountInString(in.Comment) > 1000 || strings.ContainsRune(in.Comment, 0) {
 		httpx.Error(w, 400, "invalid_decision", "请选择有效判定，复核备注最多 1000 字。")
@@ -55,15 +57,18 @@ func (s *Service) decisionHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(w, 0, nil, err)
 		return
 	}
-	recorded, err := s.saveDecision(r.Context(), job, actor.ID, findingID, in)
+	recorded, err := s.saveDecision(r.Context(), job, actor.ID, kind, id, in)
 	reply(w, 200, recorded, err)
 }
 
 // saveDecision 用途：追加合法人工判定，保留审核结果及历史判定。
-// 参数：ctx 控制事务，job 为已鉴权的完成批次，actor 为操作者，findingID 及 in 标识发现和判定。
+// 参数：ctx 控制事务，job 为已鉴权的完成批次，actor 为操作者。
+// 参数：kind 指定所属清单，id 为清单内标识，in 包含完整条目标识、判定及备注。
 // 返回值：已提交的新判定或当前相同回执，批次或发现不存在时返回 ErrNotFound。
 // 事务：锁住批次，确认问题归属并序列化同批次写入。
-func (s *Service) saveDecision(ctx context.Context, job Job, actor, findingID string, in decisionInput) (humanDecision, error) {
+func (s *Service) saveDecision(
+	ctx context.Context, job Job, actor, kind, id string, in decisionInput,
+) (humanDecision, error) {
 	var recorded humanDecision
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
@@ -74,8 +79,15 @@ func (s *Service) saveDecision(ctx context.Context, job Job, actor, findingID st
 	err = tx.QueryRow(ctx, `SELECT id::text FROM report_ai_review_runs
 		WHERE id=$1 AND COALESCE(report_id,upload_id)=$2
 		AND status IN ('COMPLETED','COMPLETED_WITH_GAPS')
-		AND result->'findings' @> jsonb_build_array(jsonb_build_object('finding_id',$3::text))
-		FOR UPDATE`, job.ID, job.ReportID, findingID).Scan(&locked)
+		AND CASE WHEN result->>'contract'=$5 THEN
+			($3::text='issue' AND result->'issues' @>
+				jsonb_build_array(jsonb_build_object('issue_id',$4::text)))
+			OR ($3='review' AND result->'review_queue' @>
+				jsonb_build_array(jsonb_build_object('item_id',$4::text)))
+		ELSE $3='finding' AND result->'findings' @>
+			jsonb_build_array(jsonb_build_object('finding_id',$4::text))
+		END
+		FOR UPDATE`, job.ID, job.ReportID, kind, id, v2ReviewContract).Scan(&locked)
 	if err != nil {
 		return recorded, sourceError(err)
 	}
@@ -97,11 +109,12 @@ func (s *Service) saveDecision(ctx context.Context, job Job, actor, findingID st
 	return recorded, tx.Commit(ctx)
 }
 
-// readDecisions 用途：为页级发现附加该批次最新的人工判定回执。
+// readDecisions 用途：按完整标识回填两类条目在该批次中的最新判定。
 // 参数：ctx 控制读取，view 已完成报告归属核验并包含实际展示的发现。
 // 返回值：读取或解码错误。没有判定的条目保留原始机器发现。
 func (s *Service) readDecisions(ctx context.Context, view *pageView) error {
-	if len(view.Items) == 0 {
+	count := len(view.Items) + len(view.ReviewQueue)
+	if count == 0 {
 		return nil
 	}
 	rows, err := s.db.Query(ctx, `SELECT DISTINCT ON (item_id) item_id,`+decisionFields+`
@@ -110,9 +123,11 @@ func (s *Service) readDecisions(ctx context.Context, view *pageView) error {
 		return err
 	}
 	defer rows.Close()
-	items := make(map[string]*pageItem, len(view.Items))
-	for i := range view.Items {
-		items[view.Items[i].ID] = &view.Items[i]
+	items := make(map[string]*pageItem, count)
+	for _, group := range [][]pageItem{view.Items, view.ReviewQueue} {
+		for i := range group {
+			items[group[i].ID] = &group[i]
+		}
 	}
 	for rows.Next() {
 		var id string

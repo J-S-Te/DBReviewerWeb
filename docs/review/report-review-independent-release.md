@@ -19,6 +19,7 @@
 [审核入口](../../web/src/report-review/main.ts)复用 Web 的 Vue 页面、基础样式、会话、权限校验和屏幕水印。已登录用户的工作台、上传记录、原件预览与审核任务只访问审核进程。统一登录、首次改密和主动返回平台需要平台在线。正式报告审批和材料维护仍从平台进入。
 
 - 独立报告目录按上传时的辖区共享，系统管理员可看全部，市级监管员可看全市，区县监管员可看本区县。工作台不列出正式报告，正式报告仍从测评管理进入。
+- 部署支持待人工核实项判定的版本前，平台需应用[迁移 149](../../migrations/149_report_review_decision_ids.sql)，以支持短条目标识。独立审核服务启动时检查迁移登记。
 - 平台先应用[迁移 146](../../migrations/146_report_review_upload_area.sql)，再启用同版审核服务。核对审核角色能读取上传表的辖区列和账号显示名，并能登记原件。切换期间暂停旧服务上传，避免继续生成无辖区记录。无辖区的历史记录和管理员上传仅系统管理员可见。平台登录路由与审核页面需一起更新以支持会话过期后的城市回跳。
 - 审核进程不再提供 `GET /api/v1/ai-review/read/reports` 目录。Web 中正式报告的单份资料读取和附件下载仍使用 `/api/v1/ai-review/read/`。[迁移 144](../../migrations/144_report_review_watermark_read.sql)在 public 模式下为已获审核任务插入权的测试服角色补充 `screen_watermark_settings` 的 `text`、`version` 两列读取权限。首次交接仍需核对[授权清单](../../deploy/report-review-test-grants.sql)。审核服务只开放 `GET /api/v1/ai-review/read/screen-watermark` 及对应 HEAD，文案设置仍留在主平台。
 - [迁移 145](../../migrations/145_report_review_session_read.sql) 仅向已接管审核的测试角色补充账号有效期和单位归属关联列的读取权，用于核验现有会话。旧版使用过的同内容迁移保留原登记，新旧版本均可验证，旧审计表保留供回退使用。

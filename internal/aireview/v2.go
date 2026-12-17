@@ -522,35 +522,31 @@ type v2CalculationProof struct {
 	RecomputedDecimal string `json:"recomputed_decimal,omitempty"`
 }
 
-type v2Issue struct {
-	IssueID            string              `json:"issue_id"`
-	Severity           string              `json:"severity"`
-	Source             string              `json:"source"`
-	Domain             string              `json:"domain"`
-	Code               string              `json:"code"`
-	Title              string              `json:"title"`
-	Summary            string              `json:"summary"`
-	Observed           string              `json:"observed,omitempty"`
-	Expected           string              `json:"expected,omitempty"`
-	Calculation        *v2CalculationProof `json:"calculation,omitempty"`
-	Evidences          []v2EvidenceRef     `json:"evidences"`
-	SuggestedAction    string              `json:"suggested_action,omitempty"`
-	VerificationStatus string              `json:"verification_status,omitempty"`
-	VerificationNote   string              `json:"verification_note,omitempty"`
-}
-
-type v2ReviewQueueItem struct {
-	ItemID             string          `json:"item_id"`
+type v2Finding struct {
 	Domain             string          `json:"domain"`
 	Code               string          `json:"code"`
 	Title              string          `json:"title"`
 	Summary            string          `json:"summary"`
-	OriginalSeverity   string          `json:"original_severity,omitempty"`
 	Observed           string          `json:"observed,omitempty"`
 	Expected           string          `json:"expected,omitempty"`
 	VerificationStatus string          `json:"verification_status,omitempty"`
 	VerificationNote   string          `json:"verification_note,omitempty"`
 	Evidences          []v2EvidenceRef `json:"evidences"`
+}
+
+type v2Issue struct {
+	v2Finding
+	IssueID         string              `json:"issue_id"`
+	Severity        string              `json:"severity"`
+	Source          string              `json:"source"`
+	Calculation     *v2CalculationProof `json:"calculation,omitempty"`
+	SuggestedAction string              `json:"suggested_action,omitempty"`
+}
+
+type v2ReviewQueueItem struct {
+	v2Finding
+	ItemID           string `json:"item_id"`
+	OriginalSeverity string `json:"original_severity,omitempty"`
 }
 
 type v2Gap struct {
@@ -710,7 +706,33 @@ func collectV2PagesAndQuotes(evs []v2EvidenceRef, selected map[int]bool) (*int, 
 	return primary, pages, quotes
 }
 
-// projectV2PageItems 用途：从 v2 正式问题生成页面与导出的摘要和核对信息。
+// pageItem 用途：为正式问题与待核实项生成同口径的原件对照信息。
+// 参数：selected 指定本次审核允许展示的物理页。
+// 返回值：仅含共用字段的卡片，身份和类别由所属清单补充。
+func (f v2Finding) pageItem(selected map[int]bool) pageItem {
+	primary, pages, quotes := collectV2PagesAndQuotes(f.Evidences, selected)
+	code := strings.TrimSpace(f.Code)
+	title := strings.TrimSpace(f.Title)
+	if title == "" {
+		title = code
+	}
+	return pageItem{
+		Type:               "FINDING",
+		Domain:             strings.TrimSpace(f.Domain),
+		Code:               code,
+		Title:              title,
+		Reason:             strings.TrimSpace(f.Summary),
+		Observed:           strings.TrimSpace(f.Observed),
+		Expected:           strings.TrimSpace(f.Expected),
+		VerificationStatus: strings.TrimSpace(f.VerificationStatus),
+		VerificationNote:   strings.TrimSpace(f.VerificationNote),
+		Primary:            primary,
+		Pages:              pages,
+		Quotes:             quotes,
+	}
+}
+
+// projectV2PageItems 用途：分开投影正式问题与待核实项，导出仅使用正式问题。
 // 参数：raw 为审核结果；job 提供审核页范围；view 接收投影结果。
 // 返回值：结果契约或页范围无效时返回错误。
 func projectV2PageItems(raw []byte, job Job, view *pageView) error {
@@ -731,43 +753,36 @@ func projectV2PageItems(raw []byte, job Job, view *pageView) error {
 		if issue.IssueID == "" {
 			continue
 		}
-		primary, itemPages, quotes := collectV2PagesAndQuotes(issue.Evidences, selected)
-		title := strings.TrimSpace(issue.Title)
-		if title == "" {
-			title = issue.Code
-		}
-		var numSum *numericSummary
+		item := issue.pageItem(selected)
+		item.ID = "issue:" + issue.IssueID
+		item.Category = "ISSUE"
+		item.Source = strings.TrimSpace(issue.Source)
+		item.Priority = v2Priority(issue.Severity)
+		item.Action = strings.TrimSpace(issue.SuggestedAction)
 		if issue.Calculation != nil {
 			computed := strings.TrimSpace(issue.Calculation.RecomputedExact)
 			if dec := strings.TrimSpace(issue.Calculation.RecomputedDecimal); dec != "" && dec != computed {
 				computed = dec + "（精确值 " + computed + "）"
 			}
-			numSum = &numericSummary{
+			item.NumericSummary = &numericSummary{
 				PrintedTotal: strings.TrimSpace(issue.Calculation.Reported),
 				Computed:     computed,
 				Formula:      strings.TrimSpace(issue.Calculation.Formula),
 			}
 		}
-		view.Items = append(view.Items, pageItem{
-			ID:                 "issue:" + issue.IssueID,
-			Type:               "FINDING",
-			Category:           "ISSUE",
-			Source:             strings.TrimSpace(issue.Source),
-			Domain:             strings.TrimSpace(issue.Domain),
-			Code:               strings.TrimSpace(issue.Code),
-			Title:              title,
-			Priority:           v2Priority(issue.Severity),
-			Reason:             strings.TrimSpace(issue.Summary),
-			Observed:           strings.TrimSpace(issue.Observed),
-			Expected:           strings.TrimSpace(issue.Expected),
-			Action:             strings.TrimSpace(issue.SuggestedAction),
-			VerificationStatus: strings.TrimSpace(issue.VerificationStatus),
-			VerificationNote:   strings.TrimSpace(issue.VerificationNote),
-			NumericSummary:     numSum,
-			Primary:            primary,
-			Pages:              itemPages,
-			Quotes:             quotes,
-		})
+		view.Items = append(view.Items, item)
+	}
+	for _, pending := range doc.ReviewQueue {
+		if pending.ItemID == "" {
+			continue
+		}
+		item := pending.pageItem(selected)
+		item.ID = "review:" + pending.ItemID
+		item.Category = "REVIEW_QUEUE"
+		if item.Title == "" {
+			item.Title = "待人工核实项"
+		}
+		view.ReviewQueue = append(view.ReviewQueue, item)
 	}
 	return nil
 }

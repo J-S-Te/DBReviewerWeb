@@ -17,7 +17,7 @@ export interface NumericSummary {
 export interface Issue {
   item_id: string
   item_type: 'FINDING'
-  category?: 'ISSUE'
+  category?: 'ISSUE' | 'REVIEW_QUEUE'
   source?: string
   domain?: string
   code?: string
@@ -35,6 +35,7 @@ export interface Issue {
   numeric_summary?: NumericSummary
   human_decision: HumanDecision | null
 }
+export type ReviewGroup = 'items' | 'review_queue'
 export interface ReviewRun {
   run_id: string
   attachment_id: string
@@ -42,6 +43,7 @@ export interface ReviewRun {
   status: string
   failure_code?: string
   items: Issue[]
+  review_queue: Issue[]
   limitations: string[]
   markdown_available?: boolean
   progress?: ReviewProgress
@@ -173,12 +175,19 @@ const digestPattern = /^[a-f0-9]{64}$/i
 const pageNumber = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 1
 
-/** 校验批次身份，只让正式问题及其有效物理页进入页面和跳转。 */
+type RawFinding = Omit<Issue, 'item_type' | 'category'> & {
+  item_type: 'FINDING' | 'GAP'
+  category?: unknown
+}
+
+/**
+ * 用途：校验批次身份，分别读取正式问题和待人工核实项。
+ * 参数：value 为页级结果接口的响应。
+ * 返回值：可供审阅的批次，身份或清单无效时抛出错误。
+ */
 export function readReviewRun(value: unknown): ReviewRun {
   if (!value || typeof value !== 'object') throw new Error('审核结果格式不正确。')
-  const run = value as Omit<ReviewRun, 'items'> & {
-    items?: (Omit<Issue, 'item_type' | 'category'> & { item_type: 'FINDING' | 'GAP'; category?: unknown })[]
-  }
+  const run = value as Omit<ReviewRun, ReviewGroup> & Partial<Record<ReviewGroup, RawFinding[]>>
   if (typeof run.run_id !== 'string' || !run.run_id ||
       typeof run.attachment_id !== 'string' || !run.attachment_id ||
       typeof run.report_sha256 !== 'string' || !digestPattern.test(run.report_sha256) ||
@@ -189,9 +198,29 @@ export function readReviewRun(value: unknown): ReviewRun {
       (run.status === 'COMPLETED' || run.status === 'COMPLETED_WITH_GAPS')) {
     throw new Error('已完成的审核批次缺少问题清单。')
   }
+  if (run.review_queue !== undefined && !Array.isArray(run.review_queue)) {
+    throw new Error('待人工核实清单格式不正确。')
+  }
+  return {
+    ...run,
+    items: readFindings(Array.isArray(run.items) ? run.items : [], 'items'),
+    review_queue: readFindings(run.review_queue ?? [], 'review_queue'),
+    progress: readProgress(run.progress),
+    markdown_available: run.markdown_available === true,
+    limitations: Array.isArray(run.limitations) ? run.limitations.filter(note => typeof note === 'string') : [],
+  }
+}
+
+/**
+ * 用途：按所属清单校验证据页和条目身份，保留各自的人工判定。
+ * 参数：entries 为接口条目，group 指定当前清单。
+ * 返回值：剔除缺口与错组条目后的卡片，身份无效时抛出错误。
+ */
+function readFindings(entries: RawFinding[], group: ReviewGroup): Issue[] {
   const ids = new Set<string>()
-  const items = (Array.isArray(run.items) ? run.items : []).flatMap<Issue>(item => {
-    if (item?.item_type === 'GAP' || item?.category === 'REVIEW_QUEUE') return []
+  const queued = group === 'review_queue'
+  return entries.flatMap<Issue>(item => {
+    if (item?.item_type === 'GAP' || (item?.category === 'REVIEW_QUEUE') !== queued) return []
     if (!item || typeof item.item_id !== 'string' || !item.item_id || ids.has(item.item_id) ||
         typeof item.title !== 'string' || !item.title ||
         item.item_type !== 'FINDING') {
@@ -213,7 +242,8 @@ export function readReviewRun(value: unknown): ReviewRun {
     const hasNum = Boolean(num && (num.printed_total || num.computed || num.difference))
     return {
       ...item, item_type: 'FINDING', pages, primary_page: primary, page_quotes: quotes,
-      category: item.category === 'ISSUE' ? 'ISSUE' : undefined,
+      category: queued ? 'REVIEW_QUEUE' : item.category === 'ISSUE' ? 'ISSUE' : undefined,
+      priority: queued ? undefined : item.priority,
       source: typeof item.source === 'string' && item.source ? item.source : undefined,
       domain: typeof item.domain === 'string' && item.domain ? item.domain : undefined,
       code: typeof item.code === 'string' && item.code ? item.code : undefined,
@@ -227,11 +257,6 @@ export function readReviewRun(value: unknown): ReviewRun {
         ? { ...decision, comment: typeof decision.comment === 'string' ? decision.comment : '' } : null,
     }
   })
-  return {
-    ...run, items, progress: readProgress(run.progress),
-    markdown_available: run.markdown_available === true,
-    limitations: Array.isArray(run.limitations) ? run.limitations.filter(note => typeof note === 'string') : [],
-  }
 }
 
 function readProgress(value: unknown): ReviewProgress | undefined {

@@ -10,8 +10,8 @@ import { session } from '../lib/session'
 import {
   adjacentIssuePage, canCancelJob, decisionLabels, isActiveJobStatus, issuePages, issueTargetPage,
   matchesRun, readReviewRun, reviewModeLabels, reviewStartInput, runLabels,
-  type Decision, type HumanDecision, type Issue, type ReviewRun, type ReviewJob, type ReviewJobPage,
-  type ReviewMode, type RunCapabilities,
+  type Decision, type HumanDecision, type Issue, type ReviewGroup, type ReviewRun,
+  type ReviewJob, type ReviewJobPage, type ReviewMode, type RunCapabilities,
 } from '../lib/reportAiReview'
 
 const props = defineProps<{ id: string; uploaded?: boolean }>()
@@ -44,6 +44,8 @@ const submitting = ref(false)
 const cancelling = ref(false)
 const deciding = ref('')
 const active = ref('')
+const group = ref<ReviewGroup>('items')
+const groupItems = computed(() => run.value?.[group.value] ?? [])
 const page = ref(1)
 const pageInput = ref('1')
 const total = ref(0)
@@ -74,10 +76,10 @@ const digest = computed(() => {
 const linked = computed(() => matchesRun(run.value, viewedAttachmentID.value, digest.value))
 const reviewable = computed(() => linked.value && isComplete(run.value))
 const canDecide = computed(() => reviewable.value && capabilities.value?.decisionsEnabled === true)
-const activeIssue = computed(() => run.value?.items.find(item => item.item_id === active.value))
+const activeIssue = computed(() => groupItems.value.find(item => item.item_id === active.value))
 const evidencePages = computed(() => reviewable.value
   ? activeIssue.value?.pages.filter(number => number <= total.value) ?? [] : [])
-const knownIssues = computed(() => linked.value && run.value ? issuePages(run.value.items, total.value) : [])
+const knownIssues = computed(() => linked.value && run.value ? issuePages(groupItems.value, total.value) : [])
 const previousIssue = computed(() => adjacentIssuePage(knownIssues.value, page.value, -1))
 const nextIssue = computed(() => adjacentIssuePage(knownIssues.value, page.value, 1))
 const hasActiveRun = computed(() => run.value ? activeRun(run.value) :
@@ -257,7 +259,12 @@ watch([attachment, streamURL], () => {
   renderedScale.value = 0
   actionNotice.value = actionError.value = ''
 })
-watch(() => run.value?.run_id, () => { active.value = '' })
+watch(() => isComplete(run.value) ? run.value?.run_id : undefined, () => {
+  active.value = ''
+  group.value = run.value && !run.value.items.length && run.value.review_queue.length
+    ? 'review_queue' : 'items'
+})
+watch(group, () => { active.value = '' })
 watch(page, number => { pageInput.value = String(number) })
 watch([() => props.id, () => props.uploaded], () => void load(), { immediate: true })
 onBeforeUnmount(() => {
@@ -323,12 +330,18 @@ function select(issue: Issue, target?: number) {
   const wanted = target ?? issueTargetPage(issue, total.value)
   if (linked.value && wanted !== undefined && issue.pages.includes(wanted)) jump(wanted)
 }
+
+/**
+ * 用途：在当前清单的证据页间跳转并选中对应条目。
+ * 参数：target 为目标物理页，未提供时保持当前页。
+ * 返回值：无，原件未核对时不跳转。
+ */
 function jumpToIssue(target?: number) {
   if (!linked.value || target === undefined) return
   jump(target)
-  const current = run.value?.items.find(item => item.item_id === active.value && item.pages.includes(target))
-  const matching = current ?? run.value?.items.find(item => item.primary_page === target)
-    ?? run.value?.items.find(item => item.pages.includes(target))
+  const current = activeIssue.value?.pages.includes(target) ? activeIssue.value : undefined
+  const matching = current ?? groupItems.value.find(item => item.primary_page === target)
+    ?? groupItems.value.find(item => item.pages.includes(target))
   if (matching) active.value = matching.item_id
 }
 
@@ -373,10 +386,16 @@ async function start() {
   }
 }
 
-/** 向业务平台追加判定，保存成功后用真实回执更新当前批次的单条状态。 */
+/**
+ * 用途：保存人工判定并按提交时的清单回填回执，避免切换标签时更新错组。
+ * 参数：issue 为选中条目，decision 为人工判定，comment 为复核备注。
+ * 返回值：无，保存失败时保留原判定并提示错误。
+ */
 async function save(issue: Issue, decision: Decision, comment: string) {
   if (!canDecide.value || !run.value || deciding.value || submitting.value) return
   const runID = run.value.run_id
+  const targetGroup = group.value
+  active.value = issue.item_id
   const next = new AbortController()
   actionRequest = next
   deciding.value = issue.item_id
@@ -392,8 +411,8 @@ async function save(issue: Issue, decision: Decision, comment: string) {
       if (pageRequest) await readLatest(pageRequest.signal)
       return
     }
-    run.value = { ...run.value, items: run.value.items.map(item =>
-      item.item_id === issue.item_id ? { ...item, human_decision: recorded } : item) }
+    run.value[targetGroup] = run.value[targetGroup].map(item =>
+      item.item_id === issue.item_id ? { ...item, human_decision: recorded } : item)
     actionNotice.value = decisionLabels[recorded.decision] + '已保存。'
   } catch (error) {
     if (!next.signal.aborted && !isAbort(error)) actionError.value = errorText(error)
@@ -560,7 +579,7 @@ function resizeByKey(event: KeyboardEvent) {
         <div class="review-divider" role="separator" tabindex="0" aria-label="调整原件与问题栏宽度"
           aria-orientation="vertical" :aria-valuenow="split" :aria-valuemin="33" :aria-valuemax="72"
           @pointerdown="setSplit" @keydown="resizeByKey"></div>
-        <ReviewIssuePanel :run="isComplete(run) ? run : null" :page="page" :linked="reviewable"
+        <ReviewIssuePanel v-model:group="group" :run="isComplete(run) ? run : null" :page="page" :linked="reviewable"
           :active="active" :busy="deciding" :writable="canDecide && !submitting"
           :markdown-url="markdownURL" @select="select" @decide="save" />
       </div>
