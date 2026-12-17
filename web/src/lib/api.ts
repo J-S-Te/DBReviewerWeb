@@ -88,7 +88,7 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
  * 参数 response 为失败的 HTTP 响应。
  * 返回值 携带业务状态和提示的错误。
  */
-async function responseError(response: Response): Promise<ApiError> {
+export async function responseError(response: Response): Promise<ApiError> {
   const failure: unknown = await response.json().catch(() => null)
   const values = failure && typeof failure === 'object' ? failure as Record<string, unknown> : {}
   const code = typeof values.code === 'string' ? values.code : ''

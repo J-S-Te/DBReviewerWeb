@@ -158,6 +158,7 @@ export interface FilingAuditQuality {
 }
 
 export interface FilingAuditConclusion {
+  reviewCategory?: 'routine_manual'
   reviewKind?: 'technical' | 'material' | 'external'
   id: string
   domain: string
@@ -203,7 +204,20 @@ export interface FilingConclusionReviewPage {
   items: FilingConclusionReviewItem[]
 }
 
+export interface FilingReviewFocus {
+  title: string
+  description: string
+  conclusionId: string
+  evidenceRef?: FilingRuleEvidence
+}
+
 export interface FilingAuditCoverage {
+  executiveSummary?: {
+    riskLevel: 'high_risk' | 'medium_risk' | 'low_risk'
+    headline: string
+    topFocus: FilingReviewFocus[]
+    routineManualCount: number
+  }
   resumeEligible?: boolean
   comprehensive?: {
     materialNotice?: string
@@ -424,6 +438,24 @@ export interface FilingMaterialReview {
 }
 
 export type FilingIssueDecision = 'confirmed' | 'dismissed' | 'checked'
+
+/**
+ * 用途 仅在审核员主动标记改判或补录时发送评测样本字段。
+ * 参数 marked 为是否勾选，decision 为人工决定，source 为原始结论种类、机器问题或人工补录。
+ * 返回值 误报或漏报的回流字段，常规复核保持原始请求。
+ */
+export function filingBenchmarkSample(
+  marked: boolean, decision: FilingIssueDecision,
+  source: 'defect' | 'pending' | 'attention' | 'conflict' | 'machine_issue' | 'manual_issue',
+) {
+  if (!marked) return
+  if (decision === 'dismissed' && ['defect', 'attention', 'machine_issue'].includes(source)) {
+    return { markAsBenchmarkSample: true, correctionCategory: 'ai_false_positive' } as const
+  }
+  if (decision === 'confirmed' && ['pending', 'attention', 'conflict', 'manual_issue'].includes(source)) {
+    return { markAsBenchmarkSample: true, correctionCategory: 'ai_false_negative' } as const
+  }
+}
 
 export interface FilingAuditIssue {
   publicationKey?: string
