@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { BookOpenText, Check, Copy, Sparkles } from '@lucide/vue'
-import type { Guide, Suggestion } from './fields'
+import { computed } from 'vue'
+import { compareText, type Guide, type Advice } from './fields'
 
-defineProps<{ guide: Guide; result?: Suggestion & { sources: string[] }; busy: boolean }>()
+const props = defineProps<{ guide: Guide; result?: Advice; busy: boolean; inactive: boolean }>()
+const changes = computed(() => compareText(props.result?.original ?? '', props.result?.suggestionText ?? ''))
 defineEmits<{ apply: [value: string] }>()
 </script>
 
@@ -10,7 +12,7 @@ defineEmits<{ apply: [value: string] }>()
   <aside class="panel guide" aria-label="当前空填写指引">
     <header><BookOpenText :size="18" />填写指引
       <span class="badge">{{ guide.docType === 'filing_form' ? '备案表' : '定级报告' }}</span>
-      <span class="flag">{{ guide.required ? '必填' : '按需填写' }}</span>
+      <span class="flag">{{ guide.required || (guide.showWhen?.required && !inactive) ? '必填' : '按需填写' }}</span>
     </header>
     <h2>{{ guide.section }}</h2>
     <div aria-live="polite">
@@ -19,16 +21,27 @@ defineEmits<{ apply: [value: string] }>()
         <h3><Sparkles :size="15" />本空填写建议
           <span class="badge" :class="{ warn: !result.pass }">{{ result.pass ? '通过' : '待完善' }}</span>
         </h3>
-        <p class="note">
-          {{ result.sources.length ? '本次关联了' + result.sources.join('、') : '本次未关联其他填写项' }}
-        </p>
+        <details v-if="result.sources.length" class="facts">
+          <summary>本次关联了{{ result.sources.map(s => s.section).join('、') }}</summary>
+          <div v-for="item in result.sources" :key="item.section">
+            <strong>{{ item.section }}</strong><p>{{ item.value }}</p>
+          </div>
+        </details>
+        <p v-else class="note">本次未关联其他填写项</p>
+        <p v-if="result.keywords" class="note">补充关键词 · {{ result.keywords }}</p>
+        <strong>本空原文</strong>
+        <p v-if="result.original && result.suggestionText" class="before">{{ changes.start }}<del
+          v-if="changes.removed">{{ changes.removed }}</del>{{ changes.end }}</p>
+        <p v-else>{{ result.original || '未填写' }}</p>
         <template v-if="result.missingElements.length">
-          <strong>缺失要素</strong>
+          <strong>待确认事项</strong>
           <ul><li v-for="(text, i) in result.missingElements" :key="i">{{ text }}</li></ul>
         </template>
         <template v-if="result.suggestionText">
-          <strong>推荐填入文本</strong>
-          <p>{{ result.suggestionText }}</p>
+          <strong>建议文本</strong>
+          <p class="after">{{ changes.start }}<mark v-if="changes.added">{{ changes.added }}</mark>{{ changes.end }}</p>
+          <p class="note">{{ result.original === result.suggestionText ? '与原文一致' :
+            '标色处为建议改动范围，请核实其中的事实。' }}</p>
         </template>
         <p class="note"><strong>依据说明</strong> {{ result.basisNote }}</p>
         <button v-if="result.suggestionText" class="button primary small" type="button"
@@ -76,6 +89,12 @@ section { padding-top: 13px; margin-top: 13px; border-top: 1px solid var(--line)
 .basis p, .note { color: var(--muted); }
 .sample, .result { background: var(--c-primary-50); border-radius: 7px; padding: 12px; }
 .result { border: 1px solid var(--role-line); }
+.facts { margin: 8px 0; color: var(--primary); font-size: 12px; }
+.facts summary { cursor: pointer; }
+.facts div { margin-top: 6px; color: var(--text); }
+.result > strong { display: block; margin-top: 9px; }
+del { background: #ffe1df; color: #94352e; }
+mark { background: #d2f1df; color: #10573c; }
 .result .badge { background: var(--paper); }
 .result .warn { color: #905008; }
 .note { font-size: 12px; margin-top: 6px; }

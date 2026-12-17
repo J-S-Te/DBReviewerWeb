@@ -7,16 +7,17 @@ const (
 	AssistantGuides          = "GET /api/operator/filing-assistant/guides"
 	AssistantValidate        = "POST /api/operator/filing-assistant/validate"
 	AssistantAssist          = "POST /api/operator/filing-assistant/assist"
+	AssistantPreflight       = "POST /api/operator/filing-assistant/preflight"
 	AssistantExport          = "POST /api/operator/filing-assistant/export"
 	ExternalProcessingHeader = "X-Authorize-External-Processing"
 )
 
-// 用途 仅识别已登记的四个填报操作。
+// 用途 仅识别已登记的填报操作。
 // 参数 pattern 为 ServeMux 匹配的完整方法和路径。
 // 返回值 是否属于运营者单空填报服务。
 func assistantPattern(pattern string) bool {
 	switch pattern {
-	case AssistantGuides, AssistantValidate, AssistantAssist, AssistantExport:
+	case AssistantGuides, AssistantValidate, AssistantAssist, AssistantPreflight, AssistantExport:
 		return true
 	}
 	return false

@@ -7,10 +7,11 @@ import { isAbort, sessionChangeKey } from '../../lib/api'
 import { session } from '../../lib/session'
 import FieldGuidePanel from './FieldGuidePanel.vue'
 import FilingField from './FilingField.vue'
+import PreflightDialog from './PreflightDialog.vue'
 import {
-  assistantRequest, conflictingObjects, decodeDraft, draftKey, relatedFields,
+  assistantRequest, conflictingObjects, decodeDraft, draftKey, relatedFields, inactiveFields, reuseOptions,
   type DocumentType, type Guide,
-  type Suggestion, type Validation, type Values,
+  type Advice, type PreflightIssue, type Validation, type Values,
 } from './fields'
 
 const documents = [
@@ -28,7 +29,11 @@ const omitted = ref<Record<string, string[] | null>>({})
 const guideIndex = computed(() => new Map(guides.value.map(g => [g.fieldId, g])))
 const objectConflict = computed(() => conflictingObjects(guideIndex.value, values.value))
 const checks = ref<Record<string, Validation>>({})
-const feedback = ref<Record<string, Suggestion & { sources: string[] }>>({})
+const feedback = ref<Record<string, Advice>>({})
+const inactive = computed(() => inactiveFields(guides.value, values.value))
+const showAll = ref(false)
+const preflightOpen = ref(false)
+const located = ref<{ id: string; message: string }>()
 const active = ref('')
 const step = ref<DocumentType>('filing_form')
 const group = ref('')
@@ -49,7 +54,8 @@ const filled = computed(() => fields.value.filter(f => values.value[f.fieldId]?.
 const groups = computed(() => [...new Set(fields.value.map(groupName))])
 const visible = computed(() => fields.value.filter(f => {
   const text = filter.value.trim().toLowerCase()
-  if (!text) return !group.value || groupName(f) === group.value
+  if (!text) return (!group.value || groupName(f) === group.value) &&
+    (showAll.value || !inactive.value.has(f.fieldId) || located.value?.id === f.fieldId)
   return [f.section, ...(f.validatorRule?.options ?? []), ...(f.validatorRule?.codes ?? [])]
     .some(item => item.toLowerCase().includes(text))
 }))
@@ -116,6 +122,9 @@ function cancelAll() {
   assisting.value = ''
   downloading.value = false
   clearOpen.value = false
+  preflightOpen.value = false
+  located.value = undefined
+  showAll.value = false
   keywords.value = {}
   omitted.value = {}
 }
@@ -211,9 +220,11 @@ function edit(id: string, value: string) {
   jobs.get(id)?.abort()
   delete checks.value[id]
   const objectChanged = guideIndex.value.get(id)?.fact === 'object'
+  const conditionalChange = guides.value.some(field => field.showWhen?.fieldId === id)
+  if (located.value) located.value.message = ''
   for (const field of guides.value) {
     if (field.fieldId !== id && !field.contextFields?.includes(id) &&
-        !(objectChanged && field.contextFields?.length)) continue
+        !((objectChanged || conditionalChange) && field.contextFields?.length)) continue
     delete feedback.value[field.fieldId]
     if (assisting.value === field.fieldId) {
       jobs.get('assist')?.abort()
@@ -289,8 +300,12 @@ async function assist(fieldId: string, action: 'generate' | 'check', contextValu
     const result = await assistantRequest('assist', body, signal, true)
     if (signal.aborted) return
     if (result.fieldId !== fieldId) throw new Error('建议与当前填写空不符，已忽略')
-    const sources = Object.keys(contextValues ?? {}).map(id => guideIndex.value.get(id)?.section ?? id)
-    feedback.value[fieldId] = { ...result, sources }
+    const sources = Object.entries(contextValues ?? {}).map(([id, value]) => ({
+      section: guideIndex.value.get(id)?.section ?? id, value,
+    }))
+    feedback.value[fieldId] = {
+      ...result, sources, original: body.currentText, keywords: body.userKeywords,
+    }
     if (current.value?.fieldId === fieldId) await nextTick(() => inspect(fieldId))
   } catch (error) {
     if (!signal.aborted) notice.value = message(error)
@@ -300,24 +315,52 @@ async function assist(fieldId: string, action: 'generate' | 'check', contextValu
 }
 
 /**
- * 用途 通过平台下载当前两份材料，并释放浏览器的临时文件地址。
- * 参数 无。
+ * 用途 关闭预检并跨文档、跨章节定位，即使目标条件未触发也允许查看。
+ * 参数 id 为点击的填写空，issue 是本次预检发现的问题。
+ * 返回值 等待表单刷新后进行键盘聚焦与滚动的任务。
+ */
+async function locate(id: string, issue: PreflightIssue) {
+  const field = guideIndex.value.get(id)
+  if (!field) return
+  preflightOpen.value = false
+  switchStep(field.docType)
+  group.value = groupName(field)
+  located.value = { id, message: issue.message }
+  active.value = id
+  await nextTick()
+  const input = document.getElementById(id)
+  if (!input || !formArea.value?.contains(input)) return
+  const entry = input.closest('.entry')
+  const checked = entry?.querySelector<HTMLInputElement>('.choices input:checked')
+  const target = checked ?? input
+  target.focus({ preventScroll: true })
+  entry?.scrollIntoView({ block: 'start' })
+  guideArea.value?.firstElementChild?.scrollTo({ top: 0 })
+}
+
+/**
+ * 用途 根据预检决定下载两份材料，无法映射的选框仅从本次导出副本中排除。
+ * 参数 skip 为已告知的异常选框，draft 表示按草稿下载。
  * 返回值 下载请求任务。
  */
-async function download() {
-  if (downloading.value) return
+async function download(skip: string[], draft: boolean) {
+  if (downloading.value || !owner.value) return
+  preflightOpen.value = false
+  const fieldValues = { ...values.value }
+  for (const id of skip) delete fieldValues[id]
   const signal = begin('export')
   downloading.value = true
   notice.value = ''
   try {
-    const blob = await assistantRequest('export', { fieldValues: values.value }, signal)
+    const blob = await assistantRequest('export', { fieldValues }, signal)
     if (signal.aborted) return
     const link = document.createElement('a')
     link.href = URL.createObjectURL(blob)
     link.download = '等保备案与定级报告标准材料包.zip'
     link.click()
     setTimeout(() => URL.revokeObjectURL(link.href), 30000)
-    notice.value = '已发起下载，请解压核对两份 Word 材料后到备案办理页上传。'
+    notice.value = draft ? '已发起草稿下载，请先核对预检提示再提交。'
+      : '已发起下载，请核对两份 Word 材料后到备案办理页上传。'
   } catch (error) {
     if (!signal.aborted) notice.value = message(error)
   } finally {
@@ -358,7 +401,7 @@ onScopeDispose(() => {
         <button class="button neutral" type="button" @click="clearOpen = true">
           <Trash2 :size="15" />清空草稿
         </button>
-        <button class="button primary" type="button" :disabled="downloading" @click="download">
+        <button class="button primary" type="button" :disabled="downloading" @click="preflightOpen = true">
           <Download :size="16" />{{ downloading ? '正在导出…' : '导出标准 Word 材料包' }}
         </button>
       </div>
@@ -378,6 +421,7 @@ onScopeDispose(() => {
           <button v-for="name in groups" :key="name" type="button" :aria-pressed="!filter && group === name"
             @click="filter = ''; group = name; active = ''">{{ name }}</button>
         </nav>
+        <label class="toggle-all"><input v-model="showAll" type="checkbox">显示全部条件项</label>
         <input v-model="filter" type="search" aria-label="查找字段或选项" placeholder="查找字段或选项">
       </div>
       <div v-if="notice" role="status" class="notice">
@@ -395,9 +439,17 @@ onScopeDispose(() => {
             :validation="checks[field.fieldId]" :busy="!!assisting"
             @focus="active = field.fieldId" @inspect="inspect(field.fieldId)"
             @edit="edit(field.fieldId, $event)" @validate="validate(field.fieldId)"
-            :related="relatedFields(field, guideIndex, values, objectConflict)"
+            :related="relatedFields(field, guideIndex, values, objectConflict, inactive)"
+            :reuse="reuseOptions(field, guideIndex, values, objectConflict)"
+            :inactive="inactive.has(field.fieldId)"
             v-model:omitted="omitted[field.fieldId]" v-model:keywords="keywords[field.fieldId]"
-            @assist="(action, contextValues) => assist(field.fieldId, action, contextValues)" />
+            @assist="(action, contextValues) => assist(field.fieldId, action, contextValues)">
+            <div v-if="located?.id === field.fieldId" class="review-return">
+              <span>{{ located.message || '填写已变动，请重新预检。' }}</span>
+              <button type="button" class="text-action" :disabled="downloading"
+                @click="preflightOpen = true">重新预检</button>
+            </div>
+          </FilingField>
           <footer v-if="!filter.trim()">
             <button v-if="groups.indexOf(group) > 0" type="button" class="text-action"
               @click="move(-1)">上一节</button>
@@ -409,12 +461,14 @@ onScopeDispose(() => {
         </section>
         <div ref="guideArea" class="guide-area">
           <FieldGuidePanel :key="current.fieldId" :guide="current" :busy="assisting === current.fieldId"
-            :result="feedback[current.fieldId]" @apply="apply" />
+            :inactive="inactive.has(current.fieldId)" :result="feedback[current.fieldId]" @apply="apply" />
         </div>
       </div>
       <p v-else class="panel empty">未找到匹配的填写空，请尝试其他字段名或选项编号。</p>
     </AsyncState>
 
+    <PreflightDialog v-if="preflightOpen" :guides="guideIndex" :values="values"
+      @close="preflightOpen = false" @locate="locate" @download="download" />
     <V2RouteDialog v-if="clearOpen" :width="490" label="清空草稿" @close="clearOpen = false">
       <div class="prompt">
         <h2>清空当前账号的草稿？</h2>
@@ -446,6 +500,14 @@ onScopeDispose(() => {
 .groups [aria-pressed="true"] {
   background: var(--primary); border-color: var(--primary); color: white;
 }
+.toggle-all, .review-return { display: flex; align-items: center; gap: 7px; font-size: 13px; }
+.toggle-all { cursor: pointer; color: var(--muted); }
+.toggle-all input { min-height: 0; height: 15px; width: 15px; accent-color: var(--primary); }
+.review-return {
+  padding: 10px 14px; margin-bottom: 12px; border-radius: 7px;
+  justify-content: space-between; background: var(--paper); color: var(--primary);
+}
+.review-return button { flex: none; }
 .columns { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(320px, 1fr); gap: 18px; }
 .guide-area, .sheet { min-width: 0; scroll-margin-top: 90px; }
 .sheet { padding: 0; overflow: hidden; align-self: start; }
