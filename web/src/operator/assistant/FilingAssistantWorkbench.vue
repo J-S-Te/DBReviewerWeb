@@ -35,9 +35,8 @@ const notice = ref('')
 const draftStatus = ref('')
 const downloading = ref(false)
 const assisting = ref('')
-const modal = ref<'generate' | 'check' | 'clear'>()
-const keywords = ref('')
-const consent = ref(false)
+const clearOpen = ref(false)
+const keywords = ref<Values>({})
 const guideArea = ref<HTMLElement>()
 const formArea = ref<HTMLElement>()
 const jobs = new Map<string, AbortController>()
@@ -112,9 +111,8 @@ function cancelAll() {
   jobs.clear()
   assisting.value = ''
   downloading.value = false
-  modal.value = undefined
-  keywords.value = ''
-  consent.value = false
+  clearOpen.value = false
+  keywords.value = {}
 }
 
 /**
@@ -194,7 +192,7 @@ function clearDraft() {
     notice.value = ''
     draftStatus.value = '已清空当前账号的草稿'
   } catch {
-    modal.value = undefined
+    clearOpen.value = false
     notice.value = '本机存储不可用，未能清空草稿'
   }
 }
@@ -260,31 +258,20 @@ function apply(value: string) {
 }
 
 /**
- * 用途 在发出模型请求前展示本次发送内容和授权选项。
- * 参数 id 为字段标识，action 为生成或检查。
- * 返回值 无。
- */
-function ask(id: string, action: 'generate' | 'check') {
-  active.value = id
-  keywords.value = ''
-  consent.value = false
-  modal.value = action
-}
-
-/**
- * 用途 只发送已明确授权的当前空，防止其他草稿随请求外发。
- * 参数 无，读取本次弹窗的动作、授权与关键词。
+ * 用途 响应填报人点击生成或检查的操作，仅授权并发送点击所在空的内容。
+ * 参数 fieldId 为点击所在字段，action 为生成或检查。
  * 返回值 模型请求任务，结果只归属于原字段。
  */
-async function assist() {
-  const fieldId = current.value?.fieldId
-  const action = modal.value
-  if (!fieldId || !action || action === 'clear' || !consent.value || assisting.value) return
-  const body = { fieldId, action, currentText: values.value[fieldId] ?? '', userKeywords: keywords.value }
+async function assist(fieldId: string, action: 'generate' | 'check') {
+  if (!owner.value || assisting.value) return
+  active.value = fieldId
+  const body = {
+    fieldId, action,
+    currentText: values.value[fieldId] ?? '',
+    userKeywords: keywords.value[fieldId] ?? '',
+  }
   const signal = begin('assist')
-  modal.value = undefined
-  consent.value = false
-  keywords.value = ''
+  delete keywords.value[fieldId]
   notice.value = ''
   assisting.value = fieldId
   delete feedback.value[fieldId]
@@ -357,7 +344,7 @@ onScopeDispose(() => {
       </div>
       <div v-if="guides.length" class="actions">
         <button class="button neutral" type="button" @click="save"><Save :size="15" />保存草稿</button>
-        <button class="button neutral" type="button" @click="modal = 'clear'">
+        <button class="button neutral" type="button" @click="clearOpen = true">
           <Trash2 :size="15" />清空草稿
         </button>
         <button class="button primary" type="button" :disabled="downloading" @click="download">
@@ -397,7 +384,7 @@ onScopeDispose(() => {
             :validation="checks[field.fieldId]" :busy="!!assisting"
             @focus="active = field.fieldId" @inspect="inspect(field.fieldId)"
             @edit="edit(field.fieldId, $event)" @validate="validate(field.fieldId)"
-            @assist="ask(field.fieldId, $event)" />
+            v-model:keywords="keywords[field.fieldId]" @assist="assist(field.fieldId, $event)" />
           <footer v-if="!filter.trim()">
             <button v-if="groups.indexOf(group) > 0" type="button" class="text-action"
               @click="move(-1)">上一节</button>
@@ -415,34 +402,13 @@ onScopeDispose(() => {
       <p v-else class="panel empty">未找到匹配的填写空，请尝试其他字段名或选项编号。</p>
     </AsyncState>
 
-    <V2RouteDialog v-if="modal" :width="490" :label="modal === 'clear' ? '清空草稿' : '单空 AI 辅助'"
-      @close="modal = undefined">
+    <V2RouteDialog v-if="clearOpen" :width="490" label="清空草稿" @close="clearOpen = false">
       <div class="prompt">
-        <template v-if="modal === 'clear'">
-          <h2>清空当前账号的草稿？</h2>
-          <p>将删除本浏览器中当前单位的备案表和定级报告草稿，清空后无法恢复。</p>
-        </template>
-        <template v-else-if="current">
-          <h2>{{ modal === 'generate' ? '帮我生成一段' : '检查当前空是否合格' }}</h2>
-          <strong>{{ current.section }}</strong>
-          <p class="preview">{{ values[current.fieldId] || '本空尚未填写' }}</p>
-          <label>补充关键词（可选）
-            <textarea v-model="keywords" rows="3" placeholder="只补充本空的事实，避免输入敏感信息" />
-          </label>
-          <p>本次会发送以上内容、关键词及本空指引和校验结果，请先脱敏。授权仅对本次请求有效。</p>
-          <label class="consent">
-            <input v-model="consent" type="checkbox">
-            同意将当前填写文本发送至 AI 模型进行合规分析
-          </label>
-        </template>
+        <h2>清空当前账号的草稿？</h2>
+        <p>将删除本浏览器中当前单位的备案表和定级报告草稿，清空后无法恢复。</p>
         <div class="actions">
-          <button class="button neutral" type="button" @click="modal = undefined">取消</button>
-          <button v-if="modal === 'clear'" type="button" class="button danger" @click="clearDraft">
-            确认清空
-          </button>
-          <button v-else type="button" class="button primary" :disabled="!consent" @click="assist">
-            确认并发送
-          </button>
+          <button class="button neutral" type="button" @click="clearOpen = false">取消</button>
+          <button type="button" class="button danger" @click="clearDraft">确认清空</button>
         </div>
       </div>
     </V2RouteDialog>
@@ -486,11 +452,7 @@ footer button:last-child { margin-left: auto; }
 .prompt { display: grid; gap: 14px; padding: 24px; }
 .prompt h2 { font-size: 17px; margin: 0; }
 .prompt p { margin: 0; font-size: 13px; line-height: 1.7; color: var(--muted); }
-.preview { overflow-wrap: anywhere; padding: 10px; white-space: pre-wrap; max-height: 24vh; overflow: auto; background: var(--c-primary-50); }
-.prompt textarea { margin-top: 6px; width: 100%; }
 .prompt .actions { justify-content: flex-end; }
-.consent { display: flex; gap: 8px; align-items: center; }
-.consent input { width: 16px; height: 16px; min-height: 0; accent-color: var(--primary); }
 @media (max-width: 960px) {
   .columns { grid-template-columns: 1fr; }
   .selection input { width: 100%; }

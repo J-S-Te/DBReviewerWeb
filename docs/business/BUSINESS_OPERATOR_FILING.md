@@ -66,7 +66,9 @@ kill -TERM "$assistant_pid"
 
 浏览器通过同源运营者会话调用[四个接口](../../api/openapi.yaml)，仅 manager
 向固定的下游地址附加内部 Bearer 令牌。请求上限 1 MiB，代理超时 45 秒。
-每次生成或检查都需显式确认，授权头为 `X-Authorize-External-Processing: true`。
+在字段下方可选填一次性关键词。点击「帮我生成一段」或「检查当前空是否合格」即授权并
+直接发送本空请求，无需弹窗确认。关键词与授权均不写入草稿，失焦校验不调用模型。
+仅本次模型请求携带授权头 `X-Authorize-External-Processing: true`。
 平台将本次授权布尔值及操作结果纳入现有审计，审计不保存草稿正文。只有本空内容、
 补充关键词、指引和本空校验结果参与模型分析。请先脱敏。只有在启用模型时才给
 独立助手配置 `DEEPSEEK_API_KEY`，可按需指定 `DEEPSEEK_API_BASE` 和
