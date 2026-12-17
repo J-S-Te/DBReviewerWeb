@@ -10,6 +10,7 @@ const props = defineProps<{
   validation?: Validation
   busy: boolean
 }>()
+const keywords = defineModel<string>('keywords', { default: '' })
 const emit = defineEmits<{
   focus: []
   edit: [value: string]
@@ -69,17 +70,27 @@ function select(label: string) {
       <p v-for="error in validation.errors" :key="error" class="error-message">{{ error }}</p>
       <p v-for="tip in validation.warnings" :key="tip" class="warning-message">{{ tip }}</p>
     </div>
+    <details class="extra">
+      <summary>补充关键词（可选）</summary>
+      <textarea v-model="keywords" rows="2" aria-label="补充关键词"
+        placeholder="只补充本空的事实，避免输入敏感信息" />
+    </details>
     <div class="tools">
-      <button type="button" class="text-action" :disabled="busy" @click="emit('assist', 'generate')">
+      <button type="button" class="text-action" :disabled="busy"
+        :aria-describedby="'ai-note-' + guide.fieldId" @click="emit('assist', 'generate')">
         <Sparkles :size="14" />帮我生成一段
       </button>
-      <button type="button" class="text-action" :disabled="busy" @click="emit('assist', 'check')">
+      <button type="button" class="text-action" :disabled="busy"
+        :aria-describedby="'ai-note-' + guide.fieldId" @click="emit('assist', 'check')">
         <ScanText :size="14" />检查当前空是否合格
       </button>
       <button class="text-action inspect" type="button" @click="emit('inspect')">
         <BookOpenText :size="14" />指引
       </button>
     </div>
+    <p :id="'ai-note-' + guide.fieldId" class="ai-note">
+      点击生成或检查，即同意将本空内容、关键词、指引和校验结果发送给 AI。请先脱敏。
+    </p>
   </article>
 </template>
 
@@ -102,7 +113,11 @@ textarea { min-height: 96px; resize: vertical; line-height: 1.65; }
 }
 .choices label:hover, .choices .chosen { color: var(--primary); border-color: var(--primary); }
 .choices input { accent-color: var(--primary); width: 15px; height: 15px; min-height: 0; margin: 0; flex: none; }
-.tools { gap: 14px; margin-top: 10px; }
+.extra, .ai-note { font-size: 12px; line-height: 1.6; color: var(--muted); }
+.extra { margin-top: 8px; }
+.extra summary { width: fit-content; cursor: pointer; }
+.extra textarea { margin-top: 6px; min-height: 64px; }
+.tools { gap: 14px; margin-top: 8px; }
 .text-action { font-size: 12px; padding: 0; font-weight: 500; }
 .inspect { margin-left: auto; color: var(--muted); }
 p { margin: 6px 0 0; font-size: 13px; }

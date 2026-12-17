@@ -33,16 +33,24 @@ test('仅经同源代理发起明确授权的单空请求，透传错误信息�
     if (url.endsWith('guides')) return Response.json({ error: '备案填报智能体服务未启用' }, { status: 503 })
     return Response.json({ pass: true })
   })
-  const body = { fieldId: 'test', currentText: '本空', action: 'check', userKeywords: '' }
-  await assert.rejects(assistantRequest('assist', body), /授权/)
-  assert.equal(calls.length, 0)
-  await assistantRequest('assist', body, undefined, true)
-  assert.equal(calls[0].url, '/api/operator/filing-assistant/assist')
-  assert.equal(calls[0].init.headers.get('X-Authorize-External-Processing'), 'true')
-  assert.equal(calls[0].init.headers.has('Authorization'), false)
-  assert.deepEqual(JSON.parse(calls[0].init.body), body)
+  for (const action of ['generate', 'check']) {
+    const body = { fieldId: 'test', currentText: '本空', action, userKeywords: action === 'check' ? '示例' : '' }
+    const before = calls.length
+    await assert.rejects(assistantRequest('assist', body), /授权/)
+    assert.equal(calls.length, before)
+    await assistantRequest('assist', body, undefined, true)
+    assert.equal(calls.length, before + 1)
+    const { url, init } = calls[before]
+    assert.equal(url, '/api/operator/filing-assistant/assist')
+    assert.equal(init.headers.get('X-Authorize-External-Processing'), 'true')
+    assert.equal(init.headers.has('Authorization'), false)
+    assert.deepEqual(JSON.parse(init.body), body)
+  }
+  await assistantRequest('validate', { fieldId: 'test', value: '本空' })
   await assert.rejects(assistantRequest('guides'), /未启用/)
   const blob = await assistantRequest('export', { fieldValues: {} })
   assert.equal(blob.size, 4)
-  assert.equal(calls[2].init.headers.has('X-Authorize-External-Processing'), false)
+  for (const { init } of calls.slice(2)) {
+    assert.equal(init.headers.has('X-Authorize-External-Processing'), false)
+  }
 })
