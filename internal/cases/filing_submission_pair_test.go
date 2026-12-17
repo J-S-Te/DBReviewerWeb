@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"grade-business/internal/access"
 	"grade-business/internal/filingpolicy"
 )
 
@@ -85,7 +86,7 @@ func TestFilingPairSubmission(t *testing.T) {
 			assertFilingPairMaterials(t, handler, collection+"/"+first.ID, scope, form, report)
 			assertFilingPairConflicts(t, handler, path, fields, form, report, portal)
 			assertFileCount(t, service, 2)
-			snapshot, err := service.FilingMaterials(t.Context(), first.ID)
+			snapshot, err := service.FilingMaterials(access.InternalTaskContext(t.Context()), first.ID)
 			if err != nil || snapshot.Revision != 2 {
 				t.Fatalf("两件真实原件应分别推进材料版本：%+v，%v", snapshot, err)
 			}
@@ -214,7 +215,7 @@ func requestFilingPair(t *testing.T, handler http.Handler, path string, extra ma
 	request := httptest.NewRequest(http.MethodPost, path, &body)
 	request.Header.Set("Content-Type", writer.FormDataContentType())
 	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, request)
+	handler.ServeHTTP(response, request.WithContext(access.WithTaskDistrictScope(request.Context())))
 	return response
 }
 

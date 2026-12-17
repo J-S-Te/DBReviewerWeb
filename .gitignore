@@ -1,24 +1,36 @@
 /data/
 /scripts/benchmark/
 /deploy/.env
-/web/node_modules/
 /web/dist/
 /web/dist-report-review/
 /web/test-results/
 /coverage.out
 /config/filing-audit.deepseek.local.json
 /config/filing-audit.local.json
-/.mimosa/
+
+# 本地依赖、原型构建产物和开发工具记录。
+node_modules/
+/.pnpm-store/
+/原型/**/dist/
+.mimosa/
+/.eta/
+/.ref/
 .DS_Store
+
+# 本地审核输出和回放材料。正式自动化测试在 tests/。
+/outputs/
+/test/*.zip
+/test/*.json
+/test/case_*/*.json
+/test/case_*/*.doc
+/test/case_*/*.docx
 
 # 旧检出升级后留在原路径的本地资料和构建产物。
 /grade-business/data/
 /grade-business/config/filing-audit.deepseek.local.json
 /grade-business/deploy/.env
 /grade-business/scripts/benchmark/
-/grade-business/web/node_modules/
 /grade-business/web/dist/
 /grade-business/web/dist-report-review/
 /grade-business/web/test-results/
 /grade-business/coverage.out
-/grade-business/.mimosa/

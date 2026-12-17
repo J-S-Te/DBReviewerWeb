@@ -1,6 +1,8 @@
 package materialexpiry
 
 import (
+	"grade-business/internal/access"
+
 	"context"
 	"net/http"
 	"net/http/httptest"
@@ -39,7 +41,7 @@ func TestHistoricalFilingSourceRejectsTransferredRecipients(t *testing.T) {
 	}
 }
 
-// TestHistoricalFilingRegistrationRechecksConcurrentTransfer 验证补录等待已在途的单位变更提交后重新核验归属。
+// TestHistoricalFilingRegistrationRechecksConcurrentTransfer 用途 验证补录等待已在途的单位变更提交后重新核验归属。
 // 参数 t 为隔离 PostgreSQL 测试上下文。
 // 返回值 无。
 func TestHistoricalFilingRegistrationRechecksConcurrentTransfer(t *testing.T) {
@@ -60,7 +62,7 @@ func TestHistoricalFilingRegistrationRechecksConcurrentTransfer(t *testing.T) {
 		w := httptest.NewRecorder()
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, testRegulatorPath, strings.NewReader(payload))
 		req.Header.Set("Content-Type", "application/json")
-		router.ServeHTTP(w, req)
+		router.ServeHTTP(w, req.WithContext(access.WithTaskDistrictScope(req.Context())))
 		responses <- w
 	}()
 	waitForRecipientLock(t, db, tx.Conn().PgConn().PID())

@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"grade-business/internal/access"
 	"grade-business/internal/cases"
 	"grade-business/migrations"
 
@@ -138,7 +139,7 @@ func seedPlan(t *testing.T, db *pgxpool.Pool) (plan, report, filing string) {
 	return plan, report, filing
 }
 
-// ledgerCall 通过真实 HTTP 路由发送结构化业务请求。
+// ledgerCall 用途 通过真实 HTTP 路由发送结构化业务请求。
 // 参数 handler 为测试路由，method 和 path 指定接口，body 为可选 JSON 请求对象。
 // 返回值 捕获的 HTTP 响应。
 func ledgerCall(handler http.Handler, method, path string, body any) *httptest.ResponseRecorder {
@@ -153,7 +154,7 @@ func ledgerCall(handler http.Handler, method, path string, body any) *httptest.R
 		request.Header.Set("Content-Type", "application/json")
 	}
 	result := httptest.NewRecorder()
-	handler.ServeHTTP(result, request)
+	handler.ServeHTTP(result, request.WithContext(access.WithTaskDistrictScope(request.Context())))
 	return result
 }
 
@@ -305,7 +306,7 @@ func assertUploadRejected(t *testing.T, router http.Handler, path, directory str
 	}
 }
 
-// ledgerUpload 构造与管理端一致的多段证据上传请求。
+// ledgerUpload 用途 构造与管理端一致的多段证据上传请求。
 // 参数 t、router 为测试环境，path 为隐患详情地址，kind、data 和 version 为材料类别、内容及可选版本。
 // 返回值 上传接口的实际响应。
 func ledgerUpload(t *testing.T, router http.Handler, path, kind, data string,
@@ -316,7 +317,7 @@ func ledgerUpload(t *testing.T, router http.Handler, path, kind, data string,
 		request.Header.Set("If-Match", fmt.Sprintf(`"%d"`, version[0]))
 	}
 	response := httptest.NewRecorder()
-	router.ServeHTTP(response, request)
+	router.ServeHTTP(response, request.WithContext(access.WithTaskDistrictScope(request.Context())))
 	return response
 }
 

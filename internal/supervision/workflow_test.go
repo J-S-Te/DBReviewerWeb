@@ -1,6 +1,8 @@
 package supervision
 
 import (
+	"grade-business/internal/access"
+
 	"bytes"
 	"encoding/json"
 	"mime/multipart"
@@ -84,7 +86,7 @@ func finishReviewCycle(t *testing.T, router http.Handler, reg, op, scope string)
 	inspectionUpload(t, router, op, scope, inspectionForm, 11, testPDF, 409)
 }
 
-// assertWorkflowHistory 比较两轮送审证据并验证原文件可继续追溯下载。
+// assertWorkflowHistory 用途 比较两轮送审证据并验证原文件可继续追溯下载。
 // 参数 t、router 为测试环境，reg、op、scope 为任务两端，fileID 为第一次自查表。
 // 返回值 无。
 func assertWorkflowHistory(t *testing.T, router http.Handler, reg, op, scope, fileID string) {
@@ -104,7 +106,7 @@ func assertWorkflowHistory(t *testing.T, router http.Handler, reg, op, scope, fi
 		t.Fatalf("整改汇总未固化：%v", snapshot)
 	}
 	received := httptest.NewRecorder()
-	router.ServeHTTP(received, httptest.NewRequest("GET", reg+"/attachments/"+fileID, nil))
+	router.ServeHTTP(received, httptest.NewRequestWithContext(access.WithTaskDistrictScope(t.Context()), "GET", reg+"/attachments/"+fileID, nil))
 	if received.Code != 200 || received.Body.String() != testPDF {
 		t.Fatalf("监管归档下载不一致：%d %q", received.Code, received.Body.String())
 	}
@@ -133,7 +135,7 @@ func inspectionAction(t *testing.T, router http.Handler, path, scope, action str
 		map[string]any{"action": action, "expectedVersion": version}, status)
 }
 
-// inspectionUpload 提交一份明确归类的监督检查附件。
+// inspectionUpload 用途 提交一份明确归类的监督检查附件。
 // 参数 t、router、path、scope 指请求环境，kind、version、body、status 指文件及预期。
 // 返回值 实际附件响应。
 func inspectionUpload(t *testing.T, router http.Handler, path, scope, kind string,
@@ -161,7 +163,7 @@ func inspectionUpload(t *testing.T, router http.Handler, path, scope, kind strin
 	r := httptest.NewRequest("POST", path+"/attachments"+scope, &buffer)
 	r.Header.Set("Content-Type", writer.FormDataContentType())
 	w := httptest.NewRecorder()
-	router.ServeHTTP(w, r)
+	router.ServeHTTP(w, r.WithContext(access.WithTaskDistrictScope(r.Context())))
 	if w.Code != status {
 		t.Fatalf("材料上传 %s %d 得到 %d，期望 %d，%s", kind, version, w.Code, status, w.Body)
 	}
@@ -172,7 +174,7 @@ func inspectionUpload(t *testing.T, router http.Handler, path, scope, kind strin
 	return result
 }
 
-// concurrentlyExecute 同时重放两次相同操作并验证服务器响应一致。
+// concurrentlyExecute 用途 同时重放两次相同操作并验证服务器响应一致。
 // 参数 t、router、path、payload 为测试环境、操作地址及原请求。
 // 返回值 两个相同结果中的状态响应。
 func concurrentlyExecute(t *testing.T, router http.Handler, path string, payload map[string]any) map[string]any {
@@ -188,7 +190,7 @@ func concurrentlyExecute(t *testing.T, router http.Handler, path string, payload
 			request := httptest.NewRequest("POST", path, bytes.NewReader(raw))
 			request.Header.Set("Content-Type", "application/json")
 			responses[index] = httptest.NewRecorder()
-			router.ServeHTTP(responses[index], request)
+			router.ServeHTTP(responses[index], request.WithContext(access.WithTaskDistrictScope(request.Context())))
 		})
 	}
 	wait.Wait()

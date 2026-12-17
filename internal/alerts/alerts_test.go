@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"grade-business/internal/access"
 	"grade-business/migrations"
 )
 
@@ -225,7 +226,7 @@ func readAlertTest[T any](t *testing.T, router http.Handler, method, path, body 
 	return result
 }
 
-// alarmRequest 创建与浏览器相同的 JSON 或空请求。
+// alarmRequest 用途 创建与浏览器相同的 JSON 或空请求。
 // 参数 router 为 HTTP 业务路由，method、path 和 body 为方法、地址与正文。
 // 返回值 实际 HTTP 响应记录。
 func alarmRequest(router http.Handler, method, path, body string) *httptest.ResponseRecorder {
@@ -234,7 +235,7 @@ func alarmRequest(router http.Handler, method, path, body string) *httptest.Resp
 		req.Header.Set("Content-Type", "application/json")
 	}
 	item := httptest.NewRecorder()
-	router.ServeHTTP(item, req)
+	router.ServeHTTP(item, req.WithContext(access.WithTaskDistrictScope(req.Context())))
 	return item
 }
 

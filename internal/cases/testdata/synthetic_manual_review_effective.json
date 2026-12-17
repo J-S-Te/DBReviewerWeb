@@ -1,0 +1,119 @@
+{
+  "conclusions": [
+    {
+      "id": "synthetic-11",
+      "conclusion": "attention",
+      "reviewKind": ""
+    },
+    {
+      "id": "synthetic-12",
+      "conclusion": "attention",
+      "reviewKind": ""
+    },
+    {
+      "id": "synthetic-01",
+      "conclusion": "defect",
+      "reviewKind": ""
+    },
+    {
+      "id": "synthetic-08",
+      "conclusion": "defect",
+      "reviewKind": ""
+    },
+    {
+      "id": "synthetic-02",
+      "conclusion": "pending",
+      "reviewKind": "material"
+    },
+    {
+      "id": "synthetic-03",
+      "conclusion": "pending",
+      "reviewKind": "material"
+    },
+    {
+      "id": "synthetic-04",
+      "conclusion": "pending",
+      "reviewKind": "material"
+    },
+    {
+      "id": "synthetic-05",
+      "conclusion": "pending",
+      "reviewKind": "material"
+    },
+    {
+      "id": "synthetic-06",
+      "conclusion": "pending",
+      "reviewKind": "material"
+    },
+    {
+      "id": "synthetic-07",
+      "conclusion": "pending",
+      "reviewKind": "material"
+    },
+    {
+      "id": "synthetic-09",
+      "conclusion": "pending",
+      "reviewKind": "external"
+    },
+    {
+      "id": "synthetic-10",
+      "conclusion": "pending",
+      "reviewKind": "material"
+    },
+    {
+      "id": "synthetic-13",
+      "conclusion": "pending",
+      "reviewKind": "material"
+    },
+    {
+      "id": "synthetic-14",
+      "conclusion": "pending",
+      "reviewKind": "material"
+    },
+    {
+      "id": "synthetic-15",
+      "conclusion": "pending",
+      "reviewKind": "material"
+    },
+    {
+      "id": "synthetic-16",
+      "conclusion": "pending",
+      "reviewKind": "material"
+    },
+    {
+      "id": "synthetic-17",
+      "conclusion": "pending",
+      "reviewKind": "material"
+    },
+    {
+      "id": "synthetic-18",
+      "conclusion": "pending",
+      "reviewKind": "external"
+    }
+  ],
+  "manualReviews": [
+    {
+      "id": "synthetic-01",
+      "decision": "confirmed",
+      "effectiveConclusion": "defect"
+    },
+    {
+      "id": "synthetic-12",
+      "decision": "confirmed",
+      "effectiveConclusion": "defect"
+    },
+    {
+      "id": "synthetic-17",
+      "decision": "confirmed",
+      "effectiveConclusion": "defect"
+    }
+  ],
+  "effectiveExpected": {
+    "defect": 4,
+    "attention": 1,
+    "pending": 13,
+    "pendingMaterial": 11,
+    "pendingExternal": 2,
+    "pendingTechnical": 0
+  }
+}

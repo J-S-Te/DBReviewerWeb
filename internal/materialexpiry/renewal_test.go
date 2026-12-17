@@ -1,6 +1,8 @@
 package materialexpiry
 
 import (
+	"grade-business/internal/access"
+
 	"bytes"
 	"io"
 	"mime/multipart"
@@ -14,7 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// TestExpiryRenewalClosesCurrentWarning 验证过期不因待审而关闭，通过后只保留原提醒的历史。
+// TestExpiryRenewalClosesCurrentWarning 用途 验证过期不因待审而关闭，通过后只保留原提醒的历史。
 // 参数 t 为隔离真库测试。
 // 返回值 无。
 func TestExpiryRenewalClosesCurrentWarning(t *testing.T) {
@@ -46,7 +48,7 @@ func TestExpiryRenewalClosesCurrentWarning(t *testing.T) {
 	expiryCall(t, router, "GET", operator+own+"&injected=1", nil, 400)
 	expiryCall(t, router, "GET", partner+agency, nil, 200)
 	assertNoticeCount(t, db, id, "material_expired", 2)
-	if count, err := service.Sweep(t.Context()); err != nil || count != 0 {
+	if count, err := service.Sweep(access.WithTaskDistrictScope(t.Context())); err != nil || count != 0 {
 		t.Fatalf("重复扫描登记了提醒：%d %v", count, err)
 	}
 
@@ -95,7 +97,7 @@ func verifyExpiryApproval(t *testing.T, router http.Handler, db *pgxpool.Pool, a
 	}
 }
 
-// uploadRenewalTest 将测试文件和明确依据提交到受控真实表单。
+// uploadRenewalTest 用途 将测试文件和明确依据提交到受控真实表单。
 // 参数 t、router、path、name、document、date、version、status 为测试所需请求及期望状态。
 // 返回值 可供调用方断言错误码的响应。
 func uploadRenewalTest(t *testing.T, router http.Handler, path, name, document, date string,
@@ -123,20 +125,20 @@ func uploadRenewalTest(t *testing.T, router http.Handler, path, name, document, 
 	request := httptest.NewRequest("POST", path, &body)
 	request.Header.Set("Content-Type", writer.FormDataContentType())
 	response := httptest.NewRecorder()
-	router.ServeHTTP(response, request)
+	router.ServeHTTP(response, request.WithContext(access.WithTaskDistrictScope(request.Context())))
 	if response.Code != status {
 		t.Fatalf("%s: HTTP %d，期望 %d：%s", path, response.Code, status, response.Body)
 	}
 	return response
 }
 
-// assertExpiryDownload 校验取回的是已经接收的字节，或当前归属无权下载。
+// assertExpiryDownload 用途 校验取回的是已经接收的字节，或当前归属无权下载。
 // 参数 t、router、path、status 指定测试和期望状态。
 // 返回值 无。
 func assertExpiryDownload(t *testing.T, router http.Handler, path string, status int) {
 	t.Helper()
 	response := httptest.NewRecorder()
-	router.ServeHTTP(response, httptest.NewRequest("GET", path, nil))
+	router.ServeHTTP(response, httptest.NewRequestWithContext(access.WithTaskDistrictScope(t.Context()), "GET", path, nil))
 	if response.Code != status || (status == 200 && response.Body.String() != testPDF) {
 		t.Fatalf("续传下载响应 %d，期望 %d：%s", response.Code, status, response.Body)
 	}

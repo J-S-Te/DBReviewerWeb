@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"grade-business/internal/access"
 	"grade-business/internal/cases"
 	"grade-business/migrations"
 )
@@ -111,7 +112,7 @@ func seedInspectionFiling(t *testing.T, db *pgxpool.Pool, name, number string) (
 	return id, due
 }
 
-// inspectionCall 发起真 HTTP handler 请求并断言响应，仅处理 JSON 响应。
+// inspectionCall 用途 发起真 HTTP handler 请求并断言响应，仅处理 JSON 响应。
 // 参数 t、router、method、path、payload、status 为测试环境和输入。
 // 返回值 已解码的响应对象。
 func inspectionCall(t *testing.T, router http.Handler, method, path string, payload any, status int) map[string]any {
@@ -123,7 +124,7 @@ func inspectionCall(t *testing.T, router http.Handler, method, path string, payl
 	r := httptest.NewRequest(method, path, bytes.NewReader(body))
 	r.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
-	router.ServeHTTP(w, r)
+	router.ServeHTTP(w, r.WithContext(access.WithTaskDistrictScope(r.Context())))
 	if w.Code != status {
 		t.Fatal(fmt.Sprintf("%s %s = %d，期望 %d，%s", method, path, w.Code, status, w.Body.String()))
 	}

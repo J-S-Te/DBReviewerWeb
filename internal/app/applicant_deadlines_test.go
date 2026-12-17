@@ -1,6 +1,8 @@
 package app
 
 import (
+	"grade-business/internal/access"
+
 	"context"
 	"encoding/json"
 	"net/http"
@@ -115,14 +117,14 @@ func TestSupervisionTaskAppearsForCurrentSeat(t *testing.T) {
 	}
 }
 
-// readApplicantDeadline 对受控路由执行 GET 并校验预期状态。
+// readApplicantDeadline 用途 对受控路由执行 GET 并校验预期状态。
 // 参数 t、mux、path、status 为测试、路由、地址及期望状态码。
 // 返回值 成功响应的解码结果。
 func readApplicantDeadline[T any](t *testing.T, mux http.Handler, path string, status int) T {
 	t.Helper()
 	var result T
 	w := httptest.NewRecorder()
-	mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+	mux.ServeHTTP(w, httptest.NewRequestWithContext(access.WithTaskDistrictScope(t.Context()), http.MethodGet, path, nil))
 	if w.Code != status {
 		t.Fatalf("%s 返回 %d，期望 %d：%s", path, w.Code, status, w.Body)
 	}

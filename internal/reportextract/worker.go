@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"grade-business/internal/access"
 	"grade-business/internal/cases"
 	"grade-business/internal/jobqueue"
 )
@@ -27,7 +28,7 @@ func (s *Service) Run(ctx context.Context) {
 	})
 }
 
-// runOne 在有限租约内处理一份报告，关闭应用时由其他工作循环回收任务。
+// runOne 用途 在有限租约内处理一份报告，关闭应用时由其他工作循环回收任务。
 // 参数 ctx 为应用生命周期和解析取消信号。
 // 返回值 数据库错误，正常完成、已记录解析失败或没有任务时返回空值。
 func (s *Service) runOne(ctx context.Context) error {
@@ -37,7 +38,8 @@ func (s *Service) runOne(ctx context.Context) error {
 	if err != nil || claim.token == "" {
 		return err
 	}
-	fields, parseErr := s.extractClaim(ctx, claim)
+	// 领取成功后仅按任务中绑定的报告和附件读取，不为后台任务签发用户会话。
+	fields, parseErr := s.extractClaim(access.WithTaskDistrictScope(ctx), claim)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}

@@ -1,19 +1,19 @@
-# 网络安全等级保护备案与监管系统
+# 综合业务管理平台
 
-面向监管部门、测评机构和网络运营单位，覆盖等保备案、实施报备、测评报告、整改复测和监督检查。系统按账号所属角色、监管辖区或业务主体提供对应的工作台和数据范围。
+平台为管理人员、服务机构和运营单位提供独立工作台，支持材料申报、项目实施、评估报告、整改复核和监督检查。
 
 ## 业务入口
 
 | 工作台 | 入口 | 主要业务 |
 | --- | --- | --- |
-| 管理端 | `/filings` | 备案审核、测评报告监管与后续监督。系统管理员另有名录、全局规则和审计管理权限。 |
-| 测评机构端 | `/institution/workbench` | 办理机构范围内的备案协作、实施报备、测评报告、补正和复测。 |
-| 运营者端 | `/operator/workbench` | 办理本单位的备案、变更和注销，查看整改、监督检查和公告。首报时可选填测评机构。 |
-| M8 AI 智能审核 | `/review/` | 独立部署时只列本人上传的 PDF，沿用平台登录与角色权限。正式报告从测评管理进入。 |
+| 管理端 | 登录后选择业务管理 | 审阅材料、审核报告、跟进整改、查看审计记录。全平台用户管理仅限系统管理员。 |
+| 服务机构端 | `/institution/workbench` | 办理机构范围内的申报协作、实施登记、评估报告、补正和复测。 |
+| 运营者端 | `/operator/workbench` | 办理本单位的申报、变更和注销，查看整改、监督检查和公告。首报时可选填服务机构。 |
+| M8 AI 智能审核 | `/review/` | 独立部署时只列本人上传的 PDF，沿用平台登录与角色权限。正式报告从评估管理进入。 |
 
-监管员通过所属城市入口登录。衢州、宁波、台州分别使用 `/login/quzhou`、`/login/ningbo`、`/login/taizhou`。市级监管员选择「市本级」。通用入口为 `/login`。
+从管理员分配的入口登录。通用入口为 `/login`。本级监管员可查看本级及全部下属分区的业务，分区监管员只看本分区。不同上级范围之间相互隔离。工作日历、标签、屏幕水印和知识库由全平台共享。
 
-监管端负责备案材料授权、预审排队、原文定位和人工复核。备案取证和 AI 审核由 [DBFilingReviewer](https://github.com/J-S-Te/DBFilingReviewer) 提供，接入方式见[备案预审说明](docs/deployment/platform.md#备案详情的-ai-预审)。
+平台负责材料授权、任务排队、原文定位和人工复核。独立审核服务负责提取证据并生成预审结果。接入方式见[平台运行说明](docs/deployment/platform.md)。
 
 M8 报告审核可[独立构建和部署](docs/review/report-review-independent-release.md)，沿用 Web 登录、前端组件和数据权限。独立上传的 PDF 按账号保存，不进入正式报告目录。
 
@@ -50,13 +50,13 @@ pnpm --dir web build
 pnpm --dir web build:review
 ```
 
-数据库集成测试使用独立测试库。相关环境变量和真实数据库测试命令见 [执行验收](docs/deployment/platform.md#执行验收) 和 [GitHub Actions 配置](.github/workflows/ci-cd.yml)。
+数据库集成测试使用独立测试库。相关环境变量和真实数据库测试命令见 [执行验收](docs/deployment/platform.md#执行验收) 和 GitHub Actions 配置（`ci-cd.yml`）。
 
 ## 部署
 
 - 项目以 `main` 为长期分支。改动通过短期分支提交 PR，合入后清理对应分支。
-- [Web 流水线](.github/workflows/ci-cd.yml) 按变更选择测试。需要发布的变更合入 `main` 并通过检查后，自动发布到 GitHub `test` 环境。仅改文档、设计、备案模板或独立审核专属文件时不发布 Web。测试环境的 `DEEPSEEK_API_KEY` 从 GitHub Actions Secrets 注入。
-- [独立报告审核流水线](.github/workflows/report-review-test.yml) 在相关 PR 验证审核路由、会话、前端和专用镜像。从 `main` 手动选择预构建、发布、启用或回滚。详见[独立发布说明](docs/review/report-review-independent-release.md)。
+- Web 流水线（`ci-cd.yml`） 按变更选择测试。需要发布的变更合入 `main` 并通过检查后，自动发布到 GitHub `test` 环境。仅改文档、设计、申报模板或独立审核专属文件时不发布 Web。测试环境的 `DEEPSEEK_API_KEY` 从 GitHub Actions Secrets 注入。
+- 独立报告审核流水线（`report-review-test.yml`） 在相关 PR 验证审核路由、会话、前端和专用镜像。从 `main` 手动选择预构建、发布、启用或回滚。详见[独立发布说明](docs/review/report-review-independent-release.md)。
 - 内网 Ubuntu 由 Gitea Runner 发布，使用独立的业务数据库与附件目录。[内网发布说明](docs/deployment/platform.md#gitea-发布到-ubuntu)
 
 ## 仓库与文档
@@ -76,10 +76,10 @@ pnpm --dir web build:review
 | [`web/public/review/`](web/public/review/) | 审核工作台静态资源，独立 Vue 入口见 [web/src/report-review/](web/src/report-review/) |
 | [`migrations/`](migrations/) | PostgreSQL 数据库迁移 |
 | [`deploy/`](deploy/) | Docker Compose 与发布脚本 |
-| [原型](design/prototypes/) · [定级材料模板](templates/filing/) | 页面设计稿与定级备案材料 |
+| [原型](design/prototypes/) · [材料模板](templates/) | 界面原型与业务材料样例 |
 
 - [三端业务操作手册](docs/manuals/THREE_PORTAL_BUSINESS_MANUAL.md)
 - [角色与权限清单](docs/product/角色与权限清单.md)
 - [OpenAPI 接口契约](api/openapi.yaml)
-- [运营者备案办理](docs/business/BUSINESS_OPERATOR_FILING.md)
-- [备案材料 AI 预审配置](docs/deployment/platform.md#备案详情的-ai-预审) · [M8 AI 智能审核接入](docs/review/AI_REVIEW_INTEGRATION.md)
+- [运营者业务办理](docs/business/)
+- [材料预审配置](docs/deployment/platform.md) · [独立报告审核接入](docs/review/AI_REVIEW_INTEGRATION.md)

@@ -1,6 +1,8 @@
 package app
 
 import (
+	"grade-business/internal/access"
+
 	"context"
 	"encoding/json"
 	"net/http"
@@ -57,7 +59,7 @@ func TestWorkflowCalendarAndHandoff(t *testing.T) {
 	}
 }
 
-// TestRegisteredHazardWorkbenchHandoff 验证直接登记隐患派发前后的真实办理范围和时限。
+// TestRegisteredHazardWorkbenchHandoff 用途 验证直接登记隐患派发前后的真实办理范围和时限。
 // 参数 t 为使用独立 PostgreSQL schema 的测试对象。
 // 返回值 无。
 func TestRegisteredHazardWorkbenchHandoff(t *testing.T) {
@@ -76,7 +78,7 @@ func TestRegisteredHazardWorkbenchHandoff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	regulator, err := readOverview(ctx, db, ReviewWindows{})
+	regulator, err := readOverview(access.WithTaskDistrictScope(ctx), db, ReviewWindows{})
 	if err != nil || len(regulator.Tasks) != 1 || regulator.Tasks[0].ID != id ||
 		regulator.Tasks[0].Deadline != "" || regulator.Tasks[0].Status != "pending_dispatch" ||
 		regulator.HazardDueWithin30Days != 0 {

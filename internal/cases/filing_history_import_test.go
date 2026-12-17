@@ -1,6 +1,8 @@
 package cases
 
 import (
+	"grade-business/internal/access"
+
 	"archive/zip"
 	"bytes"
 	"context"
@@ -391,7 +393,7 @@ func historyImportTestZip(t *testing.T, files map[string]string) []byte {
 	return out.Bytes()
 }
 
-// historyImportUpload 构造监管批量导入的 multipart 调用。
+// historyImportUpload 用途 构造监管批量导入的 multipart 调用。
 // 参数 t 为测试上下文，router 为服务路由，suffix 为操作路径，payload 为 ZIP。
 // 返回值 HTTP 回包。
 func historyImportUpload(t *testing.T, router http.Handler, suffix string, payload []byte) *httptest.ResponseRecorder {
@@ -411,6 +413,6 @@ func historyImportUpload(t *testing.T, router http.Handler, suffix string, paylo
 	req := httptest.NewRequest("POST", historyImportTestBase+suffix, &body)
 	req.Header.Set("Content-Type", form.FormDataContentType())
 	res := httptest.NewRecorder()
-	router.ServeHTTP(res, req)
+	router.ServeHTTP(res, req.WithContext(access.WithTaskDistrictScope(req.Context())))
 	return res
 }

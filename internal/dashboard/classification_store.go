@@ -35,7 +35,7 @@ WHERE ` + eligibleIssueSQL + `
   AND ($1='' OR strpos(lower(concat_ws(' ',hc.filing_number,h.title,h.description,hc.system_name,
      hc.organization_name)),lower($1))>0)
 ORDER BY h.created_at DESC,h.id DESC LIMIT $2 OFFSET $3`,
-		lock:   `SELECT h.id::text FROM hazard_items h JOIN hazard_context hc ON hc.id=h.id WHERE h.id=$1 AND ` + eligibleIssueSQL + ` AND ` + access.FilingDistrictScope("hc.filing_id", "$2", false) + ` FOR UPDATE`,
+		lock:   `SELECT h.id::text FROM hazard_items h JOIN hazard_context hc ON hc.id=h.id WHERE h.id=$1 AND ` + eligibleIssueSQL + ` AND ` + access.FilingDistrictScope("hc.filing_id", "$2", false) + ` FOR UPDATE OF h`,
 		update: assignmentUpsert("dashboard_hazard_issues", "hazard_id"),
 	},
 }

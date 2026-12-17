@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"grade-business/internal/access"
 	"grade-business/migrations"
 )
 
@@ -27,7 +28,7 @@ const (
 	testPDF    = "%PDF-1.7\n% local business fixture\n%%EOF"
 )
 
-// TestFilingHTTPWorkflow 验证备案的材料、补正、并发审核和落库留痕。
+// TestFilingHTTPWorkflow 用途 验证备案的材料、补正、并发审核和落库留痕。
 // 参数 t 报告测试中的业务结果。
 // 返回值 无。
 func TestFilingHTTPWorkflow(t *testing.T) {
@@ -37,7 +38,7 @@ func TestFilingHTTPWorkflow(t *testing.T) {
 	assertError(t, requestJSON(handler, "POST", path+"/submit", versionInput{f.Version}), 400, "materials_required")
 	first := postMaterial(t, handler, path, "filing_form")
 	postMaterial(t, handler, path, "classification_report")
-	snapshot, err := service.FilingMaterials(t.Context(), f.ID)
+	snapshot, err := service.FilingMaterials(access.InternalTaskContext(t.Context()), f.ID)
 	if err != nil || snapshot.Revision != 2 || len(snapshot.Attachments) != 2 || snapshot.Attachments[0].ID != first.ID {
 		t.Fatalf("unexpected material snapshot: %+v, %v", snapshot, err)
 	}
@@ -93,7 +94,7 @@ func assertHistory(t *testing.T, handler http.Handler, path string) {
 	}
 }
 
-// TestReportOwnershipAndWorkflow 验证报告关联合规、材料隔离和终审通过。
+// TestReportOwnershipAndWorkflow 用途 验证报告关联合规、材料隔离和终审通过。
 // 参数 t 报告实际 API 响应与数据库结果。
 // 返回值 无。
 func TestReportOwnershipAndWorkflow(t *testing.T) {
@@ -109,7 +110,7 @@ func TestReportOwnershipAndWorkflow(t *testing.T) {
 	assertError(t, requestJSON(handler, "POST", reportsURL, input), 404, "not_found")
 	assertError(t, requestJSON(handler, "GET", reportPath+"/attachments/"+attachment.ID, nil), 404, "not_found")
 	assertError(t, requestJSON(handler, "GET", filingsURL+"/"+reportRow.ID, nil), 404, "not_found")
-	if _, err := service.FilingMaterials(t.Context(), reportRow.ID); !errors.Is(err, ErrNotFound) {
+	if _, err := service.FilingMaterials(access.InternalTaskContext(t.Context()), reportRow.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("report returned as a filing material snapshot: %v", err)
 	}
 	assertError(t, requestJSON(handler, "POST", reportPath+"/submit", versionInput{1}), 400, "materials_required")
@@ -232,7 +233,7 @@ func postMaterial(t *testing.T, handler http.Handler, path, kind string) Attachm
 	return postMaterialAt(t, handler, path+"/attachments", kind)
 }
 
-// postMaterialAt 验证指定上传地址可接收合成测试 PDF。
+// postMaterialAt 用途 验证指定上传地址可接收合成测试 PDF。
 // 参数 t 为测试上下文，handler 为实际路由，path 为含查询参数的上传地址，kind 为材料类别。
 // 返回值 已保存附件的公开字段。
 func postMaterialAt(t *testing.T, handler http.Handler, path, kind string) Attachment {
@@ -255,11 +256,11 @@ func postMaterialAt(t *testing.T, handler http.Handler, path, kind string) Attac
 	r := httptest.NewRequest("POST", path, &body)
 	r.Header.Set("Content-Type", form.FormDataContentType())
 	w := httptest.NewRecorder()
-	handler.ServeHTTP(w, r)
+	handler.ServeHTTP(w, r.WithContext(access.WithTaskDistrictScope(r.Context())))
 	return readResponse[Attachment](t, w, 201)
 }
 
-// requestJSON 经过 stdlib 路由发送测试 JSON 请求。
+// requestJSON 用途 经过 stdlib 路由发送测试 JSON 请求。
 // 参数 handler 为实际路由，method 和 path 为 HTTP 路由条件，input 为可选请求体。
 // 返回值 已记录的 HTTP 响应。
 func requestJSON(handler http.Handler, method, path string, input any) *httptest.ResponseRecorder {
@@ -272,7 +273,7 @@ func requestJSON(handler http.Handler, method, path string, input any) *httptest
 		r.Header.Set("Content-Type", "application/json")
 	}
 	w := httptest.NewRecorder()
-	handler.ServeHTTP(w, r)
+	handler.ServeHTTP(w, r.WithContext(access.WithTaskDistrictScope(r.Context())))
 	return w
 }
 

@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"grade-business/internal/access"
 )
 
 const scanLimit = 200
@@ -26,10 +28,12 @@ const pendingNoticeSQL = `
  ORDER BY e.valid_until,e.sequence LIMIT $1
 `
 
-// Run 在启动后及每分钟核对到期材料，所选周期和同一收件端只提醒一次。
+// Run 用途 在启动后及每分钟核对到期材料，所选周期和同一收件端只提醒一次。
 // 参数 ctx 控制本地任务生命周期。
 // 返回值 无，上下文取消后停止。
 func (s *Service) Run(ctx context.Context) {
+	// 仅启动定时任务时绑定任务数据范围。手动同步直接调用 Sweep，沿用登录人的辖区。
+	ctx = access.WithTaskDistrictScope(ctx)
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
