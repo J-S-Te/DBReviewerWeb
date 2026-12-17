@@ -1,12 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { promisify } from 'node:util';
 
 const browser = [process.env.CHROME_BIN, '/usr/bin/google-chrome', '/usr/bin/chromium',
   '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'].find(path => path && existsSync(path));
@@ -34,7 +34,11 @@ function fixture() {
     if (url.endsWith(id(0))) return Response.json(reports[0]);
     api.query = url;
     const response = Response.json({ items: reports }, { status: api.status });
-    if (api.wait) await api.wait;
+    if (api.wait) {
+      api.waiting = true;
+      await api.wait;
+      api.waiting = false;
+    }
     return response;
   };
   const interval = window.setInterval;
@@ -47,10 +51,16 @@ function fixture() {
 
 async function exercise() {
   const check = (ok, message) => { if (!ok) throw new Error(message); };
-  const wait = (ms = 50) => new Promise(resolve => setTimeout(resolve, ms));
+  async function until(ready, message) {
+    const deadline = performance.now() + 10000;
+    while (!ready()) {
+      check(performance.now() < deadline, message);
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+  }
   const $ = selector => document.querySelector(selector);
   const { api } = window;
-  await wait(200);
+  await until(() => $('#content[aria-busy="false"] [data-record]') && api.tick, '工作台首屏未就绪');
   const independent = Boolean(document.body.dataset.reviewReadApi);
   if (!independent) $('[data-detail-tab="materials"]').click();
   const filter = $('#report-status');
@@ -75,7 +85,9 @@ async function exercise() {
   const before = api.checks;
   document.dispatchEvent(new Event('visibilitychange'));
   window.dispatchEvent(new Event('focus'));
-  await wait(250);
+  await until(() => api.checks > before, '重新聚焦没有发起校验');
+  // 跨过合并窗口，检查延迟触发的第二次请求。
+  await new Promise(resolve => setTimeout(resolve, 250));
   check(api.checks === before + 1 && mutations === 0, '重新聚焦应合并校验，无变化时不改动内容');
   check(!api.query.includes('q=') && !api.query.includes('status='), '后台请求不提交输入草稿');
 
@@ -87,7 +99,7 @@ async function exercise() {
   let release;
   api.wait = new Promise(resolve => { release = resolve; });
   const inflight = api.tick();
-  await wait();
+  await until(() => api.waiting, '目录请求未进入等待状态');
   await api.tick();
   check(api.checks === before + 2 && mutations === 0, '请求在途时保留原画面且不重复请求');
   api.reports[1].systemName = '已更新';
@@ -122,13 +134,13 @@ async function exercise() {
   api.actor.id = '另一个账号';
   api.wait = new Promise(resolve => { release = resolve; });
   const previous = api.tick();
-  await wait();
+  await until(() => api.waiting, '账号切换后未读取新目录');
   check(!original[0].isConnected && !$('#m8-dialog').open, '新账号目录返回前移除旧账号数据');
   api.wait = null;
   api.reports[1].systemName = '最新目录';
   api.reports[1].fileName = '最新目录.pdf';
   window.dispatchEvent(new StorageEvent('storage', { key: 'grade-business.auth-change' }));
-  await wait();
+  await until(() => $('#content').textContent.includes('最新目录'), '账号变更后新目录未显示');
   release();
   await previous;
   check($('#content').textContent.includes('最新目录'), '已取消的旧请求不能覆盖新结果');
@@ -138,9 +150,9 @@ async function exercise() {
 }
 
 for (const standalone of [false, true]) {
-  test((standalone ? '独立' : '合并') + '工作台静默增量刷新', { skip: !browser && '未安装 Chrome' }, async t => {
+  test((standalone ? '独立' : '合并') + '工作台静默增量刷新', { skip: !browser && '未安装 Chrome' }, async () => {
     const profile = await mkdtemp(join(tmpdir(), 'review-refresh-'));
-    t.after(() => rm(profile, { recursive: true, force: true, maxRetries: 3 }));
+    const result = Promise.withResolvers();
     const files = new Map();
     for (const name of ['review/integrated.html', 'review/review-platform.mjs', 'review/styles.css',
       'assets/screen-watermark-v1.mjs', 'assets/screen-watermark-v3.mjs']) {
@@ -148,22 +160,43 @@ for (const standalone of [false, true]) {
     }
     let html = files.get('/review/integrated.html');
     if (standalone) html = html.replace('<body ', '<body data-review-read-api="/api/v1/ai-review/read" ');
-    html = html.replace('</body>', `<script>(${fixture})(); window.onload = () => (${exercise})()
-      .then(() => document.title = '通过', e => document.title = e.stack || e.message)</script></body>`);
+    // 由浏览器主动回报断言结果，避免虚拟时钟先于动态模块和接口响应结束。
+    html = html.replace('</body>', `<script>(${fixture})();
+      const report = message => navigator.sendBeacon('/result', message);
+      window.onload = () => (${exercise})().then(() => report('通过'), e => report(e.stack || e.message));
+      </script></body>`);
     files.set('/review/', html);
     const server = createServer((req, res) => {
+      if (req.method === 'POST' && req.url === '/result') {
+        let message = '';
+        req.setEncoding('utf8');
+        req.on('data', chunk => { message += chunk; });
+        req.on('end', () => { res.writeHead(204).end(); result.resolve(message); });
+        return;
+      }
       const path = req.url.replace(/^\/review-app\//, '/');
       if (!files.has(path)) return res.writeHead(404).end();
       const type = path.endsWith('.mjs') ? 'text/javascript' : path.endsWith('.css') ? 'text/css' : 'text/html';
       res.writeHead(200, { 'Content-Type': type + '; charset=utf-8' }).end(files.get(path));
     });
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-    t.after(() => server.close());
     const route = standalone ? '#dashboard' : '#reports?report=00000000-0000-0000-0000-000000000000';
-    const { stdout } = await promisify(execFile)(browser, [
-      '--headless', '--window-size=1440,960', '--disable-background-networking', '--no-first-run', '--user-data-dir=' + profile,
-      '--virtual-time-budget=2000', '--dump-dom', 'http://127.0.0.1:' + server.address().port + '/review/' + route,
-    ], { timeout: 20000 });
-    assert.equal(stdout.match(/<title>([\s\S]*?)<\/title>/)?.[1], '通过');
+    const chrome = spawn(browser, [
+      '--headless', '--window-size=1440,960', '--disable-background-networking', '--no-first-run',
+      '--user-data-dir=' + profile, 'http://127.0.0.1:' + server.address().port + '/review/' + route,
+    ], { stdio: 'ignore', timeout: 60000 });
+    const closed = once(chrome, 'close');
+    try {
+      const message = await Promise.race([
+        result.promise,
+        closed.then(([code, signal]) => `浏览器未回报结果就退出，退出码或信号为 ${code ?? signal}`),
+      ]);
+      assert.equal(message, '通过');
+    } finally {
+      chrome.kill();
+      await closed;
+      server.close();
+      await rm(profile, { recursive: true, force: true, maxRetries: 3 });
+    }
   });
 }
