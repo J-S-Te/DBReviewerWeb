@@ -88,6 +88,9 @@ const directoryOptions = "/api/v1/directory/options"
 // 返回值 当前角色能进入该业务路由时为真。
 func allowed(actor Principal, pattern string) bool {
 	role := actor.Role
+	if assistantPattern(pattern) {
+		return role == Operator
+	}
 	switch pattern {
 	case "POST /api/filings/{id}/reviews/batch-confirm":
 		return role == SystemAdmin || role == Regulator
@@ -140,7 +143,7 @@ func allowed(actor Principal, pattern string) bool {
 	}
 }
 
-// bindSubject 将已认证的主体名称绑定到迁移前已实现数据隔离的接口。
+// bindSubject 用途 将已认证的主体名称绑定到迁移前已实现数据隔离的接口。
 // 参数 r 为待处理的请求，actor 为当前账号，pattern 为匹配接口。
 // 返回值 请求范围与可信主体一致或已从会话自动补齐时为真。
 func bindSubject(r *http.Request, actor Principal, pattern string) bool {
@@ -158,6 +161,10 @@ func bindSubject(r *http.Request, actor Principal, pattern string) bool {
 	if query.Has(other) || query.Has(key) &&
 		(len(query[key]) != 1 || query.Get(key) != actor.Subject) {
 		return false
+	}
+	if assistantPattern(pattern) {
+		// 填报服务只认文档查询参数，禁止下传用户控制的单位名。
+		return actor.Role == Operator && !query.Has(key)
 	}
 	if pattern == "GET "+directoryOptions && actor.Role == Operator {
 		return !query.Has(key) && len(query["kind"]) == 1 && query.Get("kind") == "institution"
@@ -225,7 +232,7 @@ func view(actor Principal) sessionView {
 			"reports", "hazards", "directory", "publications", "alerts", "feedback"},
 			[]string{"filing-applications", "material-expiries", "assessment-dues"})
 	case Operator:
-		data = scopedView(data, "operator", "UNIT", []string{"workbench", "filings",
+		data = scopedView(data, "operator", "UNIT", []string{"workbench", "workbench/filing-assistant", "filings",
 			"hazards", "remediations", "assessment-history", "supervisions", "feedback", "alerts",
 			"publications"}, []string{"filing-applications", "material-expiries", "assessment-dues"})
 	}

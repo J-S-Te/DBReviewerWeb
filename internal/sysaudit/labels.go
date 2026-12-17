@@ -1,6 +1,10 @@
 package sysaudit
 
-import "strings"
+import (
+	"strings"
+
+	"grade-business/internal/access"
+)
 
 var authActionLabels = map[string]string{
 	"login": "登录", "login_failed": "登录失败", "login_throttled": "登录尝试限流",
@@ -55,6 +59,14 @@ var operationResources = []operationResource{
 // 参数 method 为请求方法，pattern 为已匹配路由。
 // 返回值 操作名称。
 func OperationLabel(method, pattern string) string {
+	switch pattern {
+	case access.AssistantAssist:
+		return "备案填报单空 AI 辅助"
+	case access.AssistantValidate:
+		return "校验备案填报字段"
+	case access.AssistantExport:
+		return "导出备案填报材料"
+	}
 	path := strings.TrimSpace(pattern)
 	if rest, ok := strings.CutPrefix(path, method+" "); ok {
 		path = rest

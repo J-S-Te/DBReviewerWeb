@@ -2,6 +2,75 @@
 
 本地预览使用 `127.0.0.1:18457`、独立 PostgreSQL 测试 schema 和独立材料目录。运营者从「我的备案办理」选择所属单位。测评机构按测评机构名称查看，监管端负责受理和审核。
 
+## 智能备案填报助手
+
+在 `/operator/workbench` 点击「智能备案填报助手」进入
+`/operator/workbench/filing-assistant`。只对已绑定单位的运营者开放。页面按
+`GET /api/operator/filing-assistant/guides` 的返回顺序展示两份材料。2026.2 版按
+2025 原件拆为备案表 183 项、定级报告 29 项，选框按原件编号和名称对应。
+按表号或关键词查找，聚焦后查看依据。失焦和选择时只校验当前空。
+
+两份草稿仅保存在当前浏览器的 localStorage，存储键按账号和单位区分。
+浏览器存储为明文，共用设备离开前请导出并清空。草稿不进入申报库。
+下载「等保备案与定级报告标准材料包.zip」后，解压并人工核对两份 Word，
+补齐实际所需的附图、签章和其他材料，在备案办理页分别上传。导出允许留空，
+不代表材料已合格或提交成功。
+
+### 内网 Ubuntu 接入
+
+内网 main 发布经过 Gitea Actions。节点已部署独立助手时，由
+`deploy/lan-assistant.sh` 在平台发布锁内确认服务进程和唯一监听地址
+`127.0.0.1:8082`，只从助手的受限凭据文件中提取服务间令牌。
+平台专用的 `/opt/grade-business/filing-assistant.env` 由 root 持有，权限 0600，
+仅包含 `FILING_ASSISTANT_URL` 和 `FILING_ASSISTANT_TOKEN`。轮换令牌后需同步重发平台。
+助手未安装且平台未接入过时，此配置可省略。
+
+切换前，发布脚本复用本机 PostgreSQL 镜像启动断网容器，使用独立内存数据目录和
+Unix 套接字。测试只在临时库创建运营者及机构账号，经真实平台登录、角色门禁和
+同机助手验证指引、单选校验、未授权外发拒绝及脱敏审计、ZIP 和两份 Word。
+测试结束销毁容器。切换后核对正式服务进程的地址与令牌、匿名访问的 401、
+工作台入口 HTML 和页面脚本。检查失败时恢复原程序、配置和助手环境文件。
+不会在业务库创建联调账号，不调用外部计费模型。
+### 本地联调
+
+先按[本地启动](../../README.md#本地启动)准备隔离的测试库、运营者账号、前端构建和
+`GRADE_BUSINESS_DSN`，暂不启动 manager。假定两仓库平级，在业务平台根目录
+同一终端执行以下命令。也可以通过 `ASSISTANT_DIR` 指定助手源码的绝对路径。
+
+```sh
+export FILING_ASSISTANT_URL=http://127.0.0.1:8082
+export FILING_ASSISTANT_TOKEN="$(openssl rand -hex 32)"
+assistant_dir="${ASSISTANT_DIR:-../DBFiling_assistance}"
+assistant_bin="$(mktemp -d)/filing-assistant"
+(cd "$assistant_dir" && go build -o "$assistant_bin" ./cmd/server) || exit 1
+(cd "$assistant_dir" && PORT=8082 BIND_HOST=127.0.0.1 ASSISTANT_API_TOKEN="$FILING_ASSISTANT_TOKEN" exec "$assistant_bin") &
+assistant_pid=$!
+go run ./cmd/manager
+# 退出本次 manager 后停止本次启动的独立助手。
+kill -TERM "$assistant_pid"
+```
+
+先用 `curl -fsS http://127.0.0.1:8082/healthz` 查看知识库版本，再在
+[运营者工作台](http://127.0.0.1:18444/operator/workbench) 验证。
+在表一行业类别选择 37 国土资源，刷新后应恢复选择。导出的备案表中
+37 应选中，60 自然资源应留空。
+
+支持主机网络时也可在已启动独立助手后使用
+`docker compose --env-file deploy/.env -f deploy/compose.yaml --profile manager up -d --build`
+代替本机 manager。常规启动不启用此 profile。配置见
+[示例](../../deploy/.env.example)。服务根地址不包含 `/v1`，缺少地址或令牌时
+四个接口对已登录的运营者返回 503，其他功能独立运行。跨机器时使用受控 HTTPS 连接。
+
+### 外发和代理边界
+
+浏览器通过同源运营者会话调用[四个接口](../../api/openapi.yaml)，仅 manager
+向固定的下游地址附加内部 Bearer 令牌。请求上限 1 MiB，代理超时 45 秒。
+每次生成或检查都需显式确认，授权头为 `X-Authorize-External-Processing: true`。
+平台将本次授权布尔值及操作结果纳入现有审计，审计不保存草稿正文。只有本空内容、
+补充关键词、指引和本空校验结果参与模型分析。请先脱敏。只有在启用模型时才给
+独立助手配置 `DEEPSEEK_API_KEY`，可按需指定 `DEEPSEEK_API_BASE` 和
+`DEEPSEEK_MODEL`。未启用模型时仍能查指引、校验和导出。
+
 ## 自主备案
 
 - 首报可选填测评机构。保存草稿后上传备案表和定级报告，再提交监管初审，退回时由运营者补正重提。已指定的机构可按归属查看备案和材料。未指定机构时由监管办理，相关审核通知发给运营单位。

@@ -113,8 +113,9 @@ func (s *Service) RecordAuth(ctx context.Context, event access.AuthAuditEvent) {
 	}
 }
 
-// Middleware 在访问控制通过后记录写请求和敏感读取。写请求记录 POST/PUT/PATCH/DELETE，
-// 敏感读取记录下载、导出、原件/全文查看；普通只读列表与页面访问不记。
+// Middleware 用途 在访问控制通过后记录写请求和敏感读取，普通只读列表与页面访问不记。
+// 参数 s 为系统审计服务。
+// 返回值 包装业务处理器的中间件，记录操作结果及本次助手授权，不记录填报内容。
 func (s *Service) Middleware() func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -167,6 +168,9 @@ func (s *Service) Middleware() func(http.Handler) http.Handler {
 				"request_id":      requestID(r),
 				"city_code":       actor.CityCode,
 				"district":        actorDistrict(actor),
+			}
+			if pattern == access.AssistantAssist {
+				fields["external_processing_authorized"] = access.AssistantConsent(r)
 			}
 			if err := s.auditor.AuditEventContext(context.WithoutCancel(r.Context()), axaudit.NewEvent("http_operation", fields)); err != nil {
 				slog.Error("系统操作审计写入失败", "method", r.Method, "path", r.URL.Path, "error", err)

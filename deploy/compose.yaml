@@ -15,5 +15,23 @@ services:
       interval: 2s
       timeout: 2s
       retries: 20
+  # 只在显式启用 manager 时构建主服务。沿用平台的回环地址约束。
+  manager:
+    profiles: [manager]
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    network_mode: host
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      GRADE_BUSINESS_ADDR: 127.0.0.1:18444
+      GRADE_BUSINESS_DSN: "postgres://grade_business:${GRADE_BUSINESS_DB_PASSWORD:?请通过测试配置提供数据库口令}@127.0.0.1:${GRADE_BUSINESS_DB_PORT:-15444}/grade_business_test?sslmode=disable"
+      FILING_ASSISTANT_URL: "${FILING_ASSISTANT_URL:-}"
+      FILING_ASSISTANT_TOKEN: "${FILING_ASSISTANT_TOKEN:-}"
+    volumes:
+      - manager-attachments:/var/lib/grade-business/attachments
 volumes:
   business-data:
+  manager-attachments:

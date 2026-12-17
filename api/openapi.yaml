@@ -9247,6 +9247,134 @@ paths:
                 "$ref": "#/components/schemas/ScopedWorkbench"
         default:
           "$ref": "#/components/responses/Error"
+  "/operator/filing-assistant/guides":
+    get:
+      servers: [{url: /api}]
+      operationId: operatorAssistantGuides
+      summary: 查询运营者填报字段、选项和指引
+      parameters:
+      - name: docType
+        in: query
+        schema: {type: string, enum: [filing_form, grading_report]}
+      responses:
+        '200':
+          description: 按原件顺序返回字段清单
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    fieldId: {type: string}
+                    docType: {type: string}
+                    section: {type: string}
+                    required: {type: boolean}
+                    validatorRule: {type: object}
+                    howToFill: {type: string}
+                    standardBasis: {type: array, items: {type: object}}
+                    goodExample: {type: string}
+                    pitfalls: {type: array, items: {type: string}}
+        default:
+          description: 会话、权限、代理或下游错误，助手未启用时返回 503
+  "/operator/filing-assistant/validate":
+    post:
+      servers: [{url: /api}]
+      operationId: operatorAssistantValidate
+      summary: 在填报服务中校验一个字段，不调用模型
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [fieldId, value]
+              properties:
+                fieldId: {type: string}
+                value: {type: string}
+      responses:
+        '200':
+          description: 单空结果，格式不通过时 valid 为 false
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  fieldId: {type: string}
+                  valid: {type: boolean}
+                  errors: {type: array, items: {type: string}}
+                  warnings: {type: array, items: {type: string}}
+        default:
+          description: 会话、权限、代理或下游错误，助手未启用时返回 503
+  "/operator/filing-assistant/assist":
+    post:
+      servers: [{url: /api}]
+      operationId: operatorAssistantAssist
+      summary: 经本次授权后请求模型生成或检查当前空
+      parameters:
+      - name: X-Authorize-External-Processing
+        in: header
+        required: true
+        schema: {type: string, enum: ['true']}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [fieldId, action]
+              properties:
+                fieldId: {type: string}
+                action: {type: string, enum: [generate, check]}
+                currentText: {type: string}
+                userKeywords: {type: string}
+      responses:
+        '200':
+          description: 本次单空分析及填报建议
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  fieldId: {type: string}
+                  pass: {type: boolean}
+                  missingElements: {type: array, items: {type: string}}
+                  suggestionText: {type: string}
+                  basisNote: {type: string}
+        '403':
+          description: 非运营者或未明确同意本次外发
+        default:
+          description: 会话、代理或下游错误，助手未启用时返回 503
+  "/operator/filing-assistant/export":
+    post:
+      servers: [{url: /api}]
+      operationId: operatorAssistantExport
+      summary: 将运营者提供的字段排入两份 Word 原件并打包
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [fieldValues]
+              properties:
+                fieldValues:
+                  type: object
+                  additionalProperties: {type: string}
+      responses:
+        '200':
+          description: 包含备案表和定级报告的 ZIP
+          headers:
+            Content-Disposition:
+              schema: {type: string}
+          content:
+            application/zip:
+              schema: {type: string, format: binary}
+        default:
+          description: 会话、权限、代理或下游错误，助手未启用时返回 503
   "/operator/workbench":
     get:
       operationId: operatorWorkbench

@@ -23,6 +23,7 @@ fail() {
 }
 
 source "$source_dir/lan-database.sh"
+source "$source_dir/lan-assistant.sh"
 
 # 用途 在切换服务版本前准备旧版 Word 预览所需的转换程序。
 # 参数 无，检查发布服务器的 soffice，缺失时从发行版仓库安装 Writer。
@@ -223,7 +224,7 @@ verify_platform_ocr_runtime() {
     fail '发布节点缺少本机报告 OCR 所需的中英文语料'
 }
 
-# 用途 检查本次构建的进程、数据库和前端首页均可用。
+# 用途 检查本次构建的进程、数据库、前端和已启用的助手。
 # 参数 无，读取 systemd 主进程的实际监听地址并使用发布产物校验。
 # 返回值 检查通过返回 0，进程未就绪或响应不一致返回非零。
 check_release() {
@@ -254,6 +255,9 @@ check_release() {
     cmp -s "$transaction/index" "$web/index.html" &&
     curl "${scheme_check[@]}" --noproxy '*' -fsS --max-time 3 "$endpoint$entry" -o "$transaction/entry" 2>/dev/null &&
     cmp -s "$transaction/entry" "$web$entry" || return 1
+  if (( assistant_enabled )); then
+    verify_assistant_release "$pid" "${scheme_check[@]}" || return 1
+  fi
 }
 
 # 用途 发布失败时恢复原有业务进程和前端配置，并清理本次临时文件。
@@ -275,6 +279,13 @@ finish_release() {
       cp -a -- "$transaction/previous-override" "$override" || restored=1
     else
       rm -f -- "$override" || restored=1
+    fi
+    if (( assistant_enabled )); then
+      if [[ -f "$transaction/previous-assistant.env" ]]; then
+        cp -a -- "$transaction/previous-assistant.env" "$assistant_env" || restored=1
+      else
+        rm -f -- "$assistant_env" || restored=1
+      fi
     fi
     systemctl daemon-reload || restored=1
     if (( restored == 0 && previously_active == 1 )); then
@@ -321,6 +332,10 @@ switched=0
 previously_active=0
 web=
 trap finish_release EXIT
+prepare_assistant
+if (( assistant_enabled )); then
+  test_assistant_routes
+fi
 
 unit_state=$(systemctl show "$service" -p LoadState --value) ||
   [[ "$unit_state" == not-found ]] || fail '无法读取 systemd 服务配置'
@@ -379,6 +394,9 @@ fi
     printf 'EnvironmentFile=%s\n' "$bootstrap"
   fi
   printf 'EnvironmentFile=%s/reviewer.env\n' "$root"
+  if (( assistant_enabled )); then
+    printf 'EnvironmentFile=%s\n' "$assistant_env"
+  fi
   # 清除旧单元或其他环境文件中遗留的备案模型凭据，报告审核独立配置保持不变。
   printf '%s\n' 'UnsetEnvironment=GRADE_BUSINESS_FILING_AI_CONFIG REVIEW_MODEL_CONFIG' \
     'UnsetEnvironment=DEEPSEEK_API_KEY DEEPSEEK_BASE_URL DEEPSEEK_VISION_MODEL' \
@@ -387,6 +405,9 @@ fi
 printf 'GRADE_BUSINESS_WEB_DIR=%s\nGRADE_BUSINESS_LAN_CIDR=%s\n' "$web" "$lan" > "$web/frontend.env"
 
 switched=1
+if (( assistant_enabled )); then
+  mv -Tf -- "$transaction/next-assistant.env" "$assistant_env"
+fi
 mv -Tf -- "$transaction/next-binary" "$binary"
 install -m 0644 "$transaction/next-override" "$override"
 systemctl daemon-reload

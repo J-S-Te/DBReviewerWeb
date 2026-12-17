@@ -1,0 +1,42 @@
+package access
+
+import "net/http"
+
+// 此组路由没有业务记录 ID，不向独立服务发送组织参数和会话。
+const (
+	AssistantGuides          = "GET /api/operator/filing-assistant/guides"
+	AssistantValidate        = "POST /api/operator/filing-assistant/validate"
+	AssistantAssist          = "POST /api/operator/filing-assistant/assist"
+	AssistantExport          = "POST /api/operator/filing-assistant/export"
+	ExternalProcessingHeader = "X-Authorize-External-Processing"
+)
+
+// 用途 仅识别已登记的四个填报操作。
+// 参数 pattern 为 ServeMux 匹配的完整方法和路径。
+// 返回值 是否属于运营者单空填报服务。
+func assistantPattern(pattern string) bool {
+	switch pattern {
+	case AssistantGuides, AssistantValidate, AssistantAssist, AssistantExport:
+		return true
+	}
+	return false
+}
+
+// ExternalConsent 用途 统一预审和填报的显式外发授权语义。
+// 参数 input 为授权布尔字面量，未声明时使用空字符串。
+// 返回值 是否已同意、授权格式是否合法。未声明视为合法但未同意。
+func ExternalConsent(input string) (bool, bool) {
+	return input == "true", input == "" || input == "false" || input == "true"
+}
+
+// AssistantConsent 用途 确认本次填报文本具有唯一、明确的外发同意记录。
+// 参数 r 为已匹配填报操作的请求。
+// 返回值 仅单次显式同意为真，不推及其他业务或材料。
+func AssistantConsent(r *http.Request) bool {
+	values := r.Header.Values(ExternalProcessingHeader)
+	if len(values) != 1 {
+		return false
+	}
+	authorized, _ := ExternalConsent(values[0])
+	return authorized
+}

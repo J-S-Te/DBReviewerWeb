@@ -1,0 +1,115 @@
+<script setup lang="ts">
+import { computed } from 'vue'
+import { BookOpenText, ScanText, Sparkles } from '@lucide/vue'
+import { optionValues, toggleOption, type Guide, type Validation } from './fields'
+
+const props = defineProps<{
+  guide: Guide
+  value: string
+  selected: boolean
+  validation?: Validation
+  busy: boolean
+}>()
+const emit = defineEmits<{
+  focus: []
+  edit: [value: string]
+  validate: []
+  assist: [action: 'generate' | 'check']
+  inspect: []
+}>()
+const rule = computed(() => props.guide.validatorRule ?? { type: 'text' })
+const checked = computed(() => optionValues(rule.value, props.value))
+const narrative = computed(() => props.guide.docType === 'grading_report' ||
+  (rule.value.min_length ?? 0) >= 8 || props.guide.section.includes('描述'))
+
+/**
+ * 用途 提交当前选框或清除选择，键盘与鼠标沿用同一填法。
+ * 参数 label 为当前选项名称，空字符串表示清除该组。
+ * 返回值 无。
+ */
+function select(label: string) {
+  emit('focus')
+  emit('edit', label ? toggleOption(rule.value, props.value, label) : '')
+  emit('validate')
+}
+</script>
+
+<template>
+  <article class="entry" :class="{ selected }" @focusin="emit('focus')" @click="emit('focus')">
+    <div class="caption">
+      <label :id="'label-' + guide.fieldId" :for="guide.fieldId">
+        <span v-if="guide.required" class="required" aria-label="必填">*</span>{{ guide.section }}
+      </label>
+      <small v-if="rule.options?.length">{{ rule.type === 'multi_select' ? '可多选' : '单选' }}</small>
+      <button v-if="rule.options?.length && value" type="button" class="text-action" @click="select('')">
+        取消选择
+      </button>
+    </div>
+
+    <div v-if="rule.options?.length" role="group" :aria-labelledby="'label-' + guide.fieldId"
+      class="choices" :class="{ matrix: rule.type === 'matrix' }">
+      <label v-for="(option, index) in rule.options" :key="option" :class="{ chosen: checked.includes(option) }">
+        <input :id="index ? undefined : guide.fieldId" :name="guide.fieldId"
+          :type="rule.type === 'multi_select' ? 'checkbox' : 'radio'"
+          :value="option" :checked="checked.includes(option)" @change="select(option)"
+          @blur="emit('validate')">
+        <span v-if="rule.codes?.[index]">{{ rule.codes[index] }}</span>{{ option }}
+      </label>
+    </div>
+    <textarea v-else-if="narrative" :id="guide.fieldId" :value="value" rows="4"
+      :aria-required="guide.required" placeholder="填写本空内容，可换行"
+      @input="emit('edit', ($event.target as HTMLTextAreaElement).value)" @blur="emit('validate')" />
+    <input v-else :id="guide.fieldId" class="single" :value="value" :aria-required="guide.required"
+      :type="rule.type === 'date' ? 'date' : 'text'" autocomplete="off"
+      :inputmode="['positive','integer','district_code','postcode'].includes(rule.type) ? 'numeric' : 'text'"
+      :placeholder="rule.type === 'credit_code' ? '18 位统一社会信用代码' : '请输入'"
+      @input="emit('edit', ($event.target as HTMLInputElement).value)" @blur="emit('validate')">
+
+    <div v-if="validation" aria-live="polite">
+      <p v-for="error in validation.errors" :key="error" class="error-message">{{ error }}</p>
+      <p v-for="tip in validation.warnings" :key="tip" class="warning-message">{{ tip }}</p>
+    </div>
+    <div class="tools">
+      <button type="button" class="text-action" :disabled="busy" @click="emit('assist', 'generate')">
+        <Sparkles :size="14" />帮我生成一段
+      </button>
+      <button type="button" class="text-action" :disabled="busy" @click="emit('assist', 'check')">
+        <ScanText :size="14" />检查当前空是否合格
+      </button>
+      <button class="text-action inspect" type="button" @click="emit('inspect')">
+        <BookOpenText :size="14" />指引
+      </button>
+    </div>
+  </article>
+</template>
+
+<style scoped>
+.entry { padding: 16px 19px; border-left: 3px solid transparent; scroll-margin-top: 100px; }
+.entry + .entry { border-top: 1px solid var(--line); }
+.selected { background: var(--c-primary-50); border-left-color: var(--primary); }
+.caption, .tools { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+.caption { margin-bottom: 9px; }
+.caption label { font-weight: 600; color: var(--text); }
+.required { color: #b84232; margin-right: 4px; }
+small, .choices span { color: var(--muted); font-size: 12px; }
+textarea, .single { display: block; width: 100%; background: var(--paper); }
+textarea { min-height: 96px; resize: vertical; line-height: 1.65; }
+.choices { display: grid; gap: 7px; grid-template-columns: repeat(auto-fit, minmax(min(146px,100%),1fr)); }
+.matrix { grid-template-columns: repeat(3,minmax(0,1fr)); }
+.choices label {
+  display: flex; gap: 6px; align-items: center; font-size: 13px; cursor: pointer;
+  border: 1px solid var(--line); padding: 8px; background: var(--paper); border-radius: 6px;
+}
+.choices label:hover, .choices .chosen { color: var(--primary); border-color: var(--primary); }
+.choices input { accent-color: var(--primary); width: 15px; height: 15px; min-height: 0; margin: 0; flex: none; }
+.tools { gap: 14px; margin-top: 10px; }
+.text-action { font-size: 12px; padding: 0; font-weight: 500; }
+.inspect { margin-left: auto; color: var(--muted); }
+p { margin: 6px 0 0; font-size: 13px; }
+.warning-message { color: #955603; }
+@media (max-width: 580px) {
+  .entry { padding: 14px 12px; }
+  .matrix { grid-template-columns: 1fr; }
+  .tools { gap: 9px; }
+}
+</style>

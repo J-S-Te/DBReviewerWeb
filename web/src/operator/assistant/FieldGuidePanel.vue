@@ -1,0 +1,85 @@
+<script setup lang="ts">
+import { BookOpenText, Check, Copy, Sparkles } from '@lucide/vue'
+import type { Guide, Suggestion } from './fields'
+
+defineProps<{ guide: Guide; result?: Suggestion; busy: boolean }>()
+defineEmits<{ apply: [value: string] }>()
+</script>
+
+<template>
+  <aside class="panel guide" aria-label="当前空填写指引">
+    <header><BookOpenText :size="18" />填写指引
+      <span class="badge">{{ guide.docType === 'filing_form' ? '备案表' : '定级报告' }}</span>
+      <span class="flag">{{ guide.required ? '必填' : '按需填写' }}</span>
+    </header>
+    <h2>{{ guide.section }}</h2>
+    <div aria-live="polite">
+      <p v-if="busy" class="result">正在分析当前填写内容…</p>
+      <section v-else-if="result" class="result">
+        <h3><Sparkles :size="15" />单空 AI 建议
+          <span class="badge" :class="{ warn: !result.pass }">{{ result.pass ? '通过' : '待完善' }}</span>
+        </h3>
+        <template v-if="result.missingElements.length">
+          <strong>缺失要素</strong>
+          <ul><li v-for="(text, i) in result.missingElements" :key="i">{{ text }}</li></ul>
+        </template>
+        <template v-if="result.suggestionText">
+          <strong>推荐填入文本</strong>
+          <p>{{ result.suggestionText }}</p>
+        </template>
+        <p class="note"><strong>依据说明</strong> {{ result.basisNote }}</p>
+        <button v-if="result.suggestionText" class="button primary small" type="button"
+          @click="$emit('apply', result.suggestionText)"><Check :size="15" />采纳并填入左侧输入框</button>
+      </section>
+    </div>
+    <section><h3>填写要求</h3><p>{{ guide.howToFill }}</p></section>
+    <section>
+      <h3>国家标准与政策依据</h3>
+      <div v-for="(basis, i) in guide.standardBasis" :key="i" class="basis">
+        <strong>{{ basis.code }} · {{ basis.clause }}</strong>
+        <p>{{ basis.summary }}</p>
+      </div>
+    </section>
+    <section>
+      <h3>合规参考范例</h3>
+      <p class="sample">{{ guide.goodExample }}</p>
+      <button type="button" class="text-action" @click="$emit('apply', guide.goodExample)">
+        <Copy :size="14" />直接套用范例
+      </button>
+    </section>
+    <section>
+      <h3>常见填错避坑</h3>
+      <ul><li v-for="(text, i) in guide.pitfalls" :key="i">{{ text }}</li></ul>
+    </section>
+  </aside>
+</template>
+
+<style scoped>
+.guide {
+  position: sticky; top: 86px; max-height: calc(100dvh - 105px); overflow: auto;
+  min-width: 0; padding: 18px 20px; font-size: 13px; line-height: 1.7; overflow-wrap: anywhere;
+}
+header, h3 { display: flex; gap: 7px; align-items: center; flex-wrap: wrap; font-weight: 600; }
+header { color: var(--primary); font-size: 15px; }
+.badge, .flag { font-size: 12px; font-weight: 500; }
+.badge { background: var(--c-primary-50); color: var(--primary); padding: 1px 8px; border-radius: 6px; }
+.flag { margin-left: auto; color: var(--muted); }
+h2 { margin: 12px 0 0; font-size: 16px; }
+h3 { font-size: 14px; margin: 0 0 6px; }
+p { white-space: pre-wrap; margin: 0; }
+section { padding-top: 13px; margin-top: 13px; border-top: 1px solid var(--line); }
+.basis + .basis { margin-top: 9px; }
+.basis strong { color: var(--primary); font-weight: 550; }
+.basis p, .note { color: var(--muted); }
+.sample, .result { background: var(--c-primary-50); border-radius: 7px; padding: 12px; }
+.result { border: 1px solid var(--role-line); }
+.result .badge { background: var(--paper); }
+.result .warn { color: #905008; }
+.note { font-size: 12px; margin-top: 6px; }
+button { margin-top: 8px; }
+ul { margin: 4px 0; padding-left: 19px; }
+li::marker { color: #b77722; }
+@media (max-width: 960px) {
+  .guide { position: static; max-height: none; }
+}
+</style>

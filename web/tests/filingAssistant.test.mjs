@@ -1,0 +1,48 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {
+  assistantRequest, decodeDraft, draftKey, optionValues, toggleOption,
+} from '../src/operator/assistant/fields.ts'
+
+test('草稿以账号和单位隔离，只恢复当前版本的字符串字段', () => {
+  assert.notEqual(draftKey('甲', '一'), draftKey('乙', '一'))
+  assert.notEqual(draftKey('甲', '一'), draftKey('甲', '二'))
+  const json = JSON.stringify({ title: '名称', old: '旧空', number: 3 })
+  assert.deepEqual(decodeDraft(json, [{ fieldId: 'title' }, { fieldId: 'number' }]), { title: '名称' })
+  assert.throws(() => decodeDraft('broken', []))
+})
+
+test('单选兼容印刷编号，多选按纸面顺序记录并清除互斥项', () => {
+  const industry = { type: 'select', options: ['国土资源', '自然资源'], codes: ['37', '60'] }
+  assert.deepEqual(optionValues(industry, '37'), ['国土资源'])
+  assert.equal(toggleOption(industry, '国土资源', '自然资源'), '自然资源')
+  const privacy = { type: 'multi_select', options: ['敏感个人信息', '一般个人信息', '不涉及'] }
+  assert.equal(toggleOption(privacy, '不涉及', '一般个人信息'), '一般个人信息')
+  assert.equal(toggleOption(privacy, '一般个人信息', '敏感个人信息'), '敏感个人信息；一般个人信息')
+  assert.equal(toggleOption(privacy, '一般个人信息', '不涉及'), '不涉及')
+  assert.equal(toggleOption(privacy, '敏感个人信息', '敏感个人信息'), '')
+})
+
+test('仅经同源代理发起明确授权的单空请求，透传错误信息和 ZIP', async t => {
+  const calls = []
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    calls.push({ url, init })
+    if (url.endsWith('export')) return new Response(new Uint8Array([80, 75, 3, 4]), {
+      headers: { 'Content-Type': 'application/zip' },
+    })
+    if (url.endsWith('guides')) return Response.json({ error: '备案填报智能体服务未启用' }, { status: 503 })
+    return Response.json({ pass: true })
+  })
+  const body = { fieldId: 'test', currentText: '本空', action: 'check', userKeywords: '' }
+  await assert.rejects(assistantRequest('assist', body), /授权/)
+  assert.equal(calls.length, 0)
+  await assistantRequest('assist', body, undefined, true)
+  assert.equal(calls[0].url, '/api/operator/filing-assistant/assist')
+  assert.equal(calls[0].init.headers.get('X-Authorize-External-Processing'), 'true')
+  assert.equal(calls[0].init.headers.has('Authorization'), false)
+  assert.deepEqual(JSON.parse(calls[0].init.body), body)
+  await assert.rejects(assistantRequest('guides'), /未启用/)
+  const blob = await assistantRequest('export', { fieldValues: {} })
+  assert.equal(blob.size, 4)
+  assert.equal(calls[2].init.headers.has('X-Authorize-External-Processing'), false)
+})

@@ -130,7 +130,7 @@ func appRoute(path string) bool {
 	}
 }
 
-// scopedAppRoute 判断本地机构端和运营者端的真实页面入口。
+// scopedAppRoute 用途 判断本地机构端和运营者端的真实页面入口。
 // 参数 path 为浏览器路径，module 为路径首段表示的办理端。
 // 返回值 属于已注册工作台、收件箱、业务列表、表单和详情时为真。
 func scopedAppRoute(path, module string) bool {
@@ -143,6 +143,9 @@ func scopedAppRoute(path, module string) bool {
 		return !found || (detail != "new" && scopedRecordRoute(detail, false))
 	}
 	if module == "operator" {
+		if item == "workbench/filing-assistant" {
+			return true
+		}
 		switch resource {
 		case "remediations", "implementations":
 			return !found || scopedRecordRoute(detail, true)

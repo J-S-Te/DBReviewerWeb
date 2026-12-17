@@ -35,6 +35,7 @@ import (
 	"grade-business/internal/knowledge"
 	"grade-business/internal/materialexpiry"
 	"grade-business/internal/operability"
+	"grade-business/internal/operator"
 	"grade-business/internal/precheck"
 	"grade-business/internal/privacy"
 	"grade-business/internal/publications"
@@ -55,6 +56,7 @@ type settings struct {
 	reviewWindows                               app.ReviewWindows
 	lan                                         netip.Prefix
 	reviewerURL, reviewerToken                  string
+	assistantURL, assistantToken                string
 	accessOptions                               access.Options
 	skipMigrations, externalReportReview        bool
 	reportReviewStandby                         bool
@@ -304,6 +306,8 @@ func loadServiceSettings(reviewOnly bool) (settings, error) {
 		return settings{}, errors.New("独立审核服务必须仅监听回环、关闭平台迁移并独立加载审核配置")
 	}
 	if !reviewOnly {
+		cfg.assistantURL = os.Getenv("FILING_ASSISTANT_URL")
+		cfg.assistantToken = os.Getenv("FILING_ASSISTANT_TOKEN")
 		cfg.reviewWindows, err = loadReviewWindows()
 		if err != nil {
 			return settings{}, err
@@ -580,6 +584,7 @@ func routes(cfg settings, pool *pgxpool.Pool, records *cases.Service,
 	records.Register(mux)
 	records.RegisterOperatorFilingRoutes(mux)
 	records.RegisterOperatorApplicationRoutes(mux)
+	operator.NewAssistantProxy(cfg.assistantURL, cfg.assistantToken).Register(mux)
 	implementation := implementations.New(pool, cfg.operator)
 	implementation.Register(mux)
 	knowledge.New(pool).Register(mux)
