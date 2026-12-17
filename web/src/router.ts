@@ -1,6 +1,6 @@
 import { createRouter, createWebHistory, type RouteRecordRaw } from 'vue-router'
 import { canVisit, deniedRoute, refreshSession, reviewLoginDestination, session } from './lib/session'
-import { loginDestination } from './lib/loginEntry'
+import { cityFromLoginRoute, loginDestination, rememberLoginCity } from './lib/loginEntry'
 import { reportReviewRoutes } from './report-review/routes'
 import { caseLabels, type CaseKind } from './lib/domain'
 
@@ -268,12 +268,15 @@ router.beforeEach(async to => {
 })
 
 router.afterEach((to, _from, failure) => {
-  if (!failure && to.redirectedFrom?.path !== deniedRoute.value) deniedRoute.value = undefined
+  if (failure) return
+  // 只在进入登录页后记录，离开时业务路由没有 city 参数，不能据此清除原入口。
+  if (isLoginPage(to.path)) rememberLoginCity(cityFromLoginRoute(to.params.city))
+  if (to.redirectedFrom?.path !== deniedRoute.value) deniedRoute.value = undefined
 })
 
 window.addEventListener('grade-business-session-expired', () => {
   const current = router.currentRoute.value
-  if (!isLoginPage(current.path)) {
+  if (!isLoginPage(current.path) && current.path !== '/operator-register') {
     void router.replace(loginDestination(current.fullPath))
   }
 })

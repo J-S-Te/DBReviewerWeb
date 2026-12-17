@@ -28,10 +28,17 @@ func (s *Service) registerOperatorRegistration(mux *http.ServeMux) {
 	mux.HandleFunc(registrationReviewPattern, s.registrationAction)
 }
 
-// registrationAreas 返回与衢州驾驶舱共用的注册辖区名录。
-// 参数 w 为 HTTP 响应，匿名请求不携带申请资料。
-// 返回值 无。
-func registrationAreas(w http.ResponseWriter, _ *http.Request) {
+// registrationAreas 用途 按注册入口列出本市行政归属，通用入口保留全部开放辖区。
+// 参数 w 为响应写入器，r 为可携带单个 city 参数的匿名请求。
+// 返回值 无，城市参数无法识别时返回 400。
+func registrationAreas(w http.ResponseWriter, r *http.Request) {
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	city := activeAreaCode(query.Get("city"))
+	if err != nil || query.Has("city") && (len(query["city"]) != 1 || city == "") {
+		httpx.Error(w, 400, "invalid_city", "注册入口城市无效，请从所属城市登录页进入。")
+		return
+	}
+
 	type option struct {
 		Code  string `json:"code"`
 		Label string `json:"label"`
@@ -41,6 +48,9 @@ func registrationAreas(w http.ResponseWriter, _ *http.Request) {
 		Items []option `json:"items"`
 	}{Items: make([]option, 0, len(areas))}
 	for _, area := range areas {
+		if city != "" && geoarea.CityCodeForArea(area.Code) != city {
+			continue
+		}
 		result.Items = append(result.Items, option{Code: area.Code, Label: area.Label})
 	}
 	httpx.JSON(w, 200, result)

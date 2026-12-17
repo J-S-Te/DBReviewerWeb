@@ -1,12 +1,16 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref, shallowRef } from 'vue'
+import { computed, reactive, ref, shallowRef, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { ShieldCheck } from '@lucide/vue'
 import CopyrightFooter from '../components/CopyrightFooter.vue'
 import { api, errorText } from '../lib/api'
 import { formatTime } from '../lib/domain'
-import { applicantRegistrationPath, registrationStatuses } from '../lib/operatorRegistration'
+import { applicantRegistrationPath, registrationEntry, registrationStatuses } from '../lib/operatorRegistration'
 import type { RegistrationArea, RegistrationReceipt, RegistrationResult } from '../lib/operatorRegistration'
 
+const route = useRoute()
+const entry = computed(() => registrationEntry(route.query.city))
+const retry = ref(0)
 const form = reactive({
   unitName: '', creditCode: '', contactName: '', phone: '', username: '', areaCode: '', password: '',
 })
@@ -20,23 +24,23 @@ const received = ref(false)
 const pending = ref(false)
 const failure = ref('')
 
-onMounted(loadAreas)
-
-/**
- * 用途 加载与智慧大屏共用的衢州辖区选项。
- * 参数 无。
- * 返回值 加载并更新下拉状态的异步任务。
- */
-async function loadAreas() {
+watch([entry, retry], async ([current], _, onCleanup) => {
+  form.areaCode = ''
+  areas.value = []
   areaLoadFailed.value = false
+  if (!current) return
+
+  const request = new AbortController()
+  onCleanup(() => request.abort())
   try {
-    const result = await api<{ items: RegistrationArea[] }>(applicantRegistrationPath + '/areas')
+    const result = await api<{ items: RegistrationArea[] }>(current.areasPath, { signal: request.signal })
+    if (request.signal.aborted) return
     areas.value = result.items ?? []
     areaLoadFailed.value = areas.value.length === 0
   } catch {
-    areaLoadFailed.value = true
+    if (!request.signal.aborted) areaLoadFailed.value = true
   }
-}
+}, { immediate: true })
 
 /**
  * 用途 切换到注册或进度查询表单。
@@ -54,7 +58,7 @@ function selectMode(next: 'apply' | 'status') {
  * 返回值 提交申请及更新页面的任务。
  */
 async function submit() {
-  if (pending.value) return
+  if (pending.value || !entry.value) return
   failure.value = ''
   if (!areas.value.some(area => area.code === form.areaCode)) {
     failure.value = '请选择行政归属。'
@@ -66,7 +70,9 @@ async function submit() {
   }
   pending.value = true
   try {
-    const receipt = await api<RegistrationReceipt>(applicantRegistrationPath, { method: 'POST', body: form })
+    const receipt = await api<RegistrationReceipt>(applicantRegistrationPath, {
+      method: 'POST', body: { ...form, cityCode: entry.value.cityCode },
+    })
     lookupCode.value = receipt.lookupCode
     result.value = receipt
     received.value = true
@@ -105,7 +111,7 @@ async function lookup() {
   <main class="registration-page">
     <section class="registration-card" aria-labelledby="registration-title">
       <header>
-        <RouterLink to="/login" class="back-link">返回登录</RouterLink>
+        <RouterLink :to="entry?.loginPath ?? '/login'" class="back-link">返回登录</RouterLink>
         <h1 id="registration-title"><ShieldCheck :size="26" aria-hidden="true" />运营单位注册</h1>
       </header>
       <div class="registration-switch" role="group" aria-label="注册办理">
@@ -144,9 +150,10 @@ async function lookup() {
                 <option v-for="area in areas" :key="area.code" :value="area.code">{{ area.label }}</option>
               </select>
             </label>
-            <div v-if="areaLoadFailed" class="registration-area-error">
+            <small v-if="!entry" role="alert">注册入口城市无效，请从所属城市登录页重新进入。</small>
+            <div v-else-if="areaLoadFailed" class="registration-area-error">
               <small role="alert">行政归属选项读取失败。</small>
-              <button type="button" class="button neutral" @click="loadAreas">重试</button>
+              <button type="button" class="button neutral" @click="retry++">重试</button>
             </div>
           </div>
           <label class="field"><span>密码（至少 12 位）</span>
@@ -180,7 +187,8 @@ async function lookup() {
         <h2>{{ registrationStatuses[result.status] }}</h2>
         <p>提交时间 {{ formatTime(result.createdAt) }}</p>
         <p v-if="result.reviewedAt">审核时间 {{ formatTime(result.reviewedAt) }}</p>
-        <RouterLink v-if="result.status === 'approved'" to="/login" class="back-link">使用注册账号登录</RouterLink>
+        <RouterLink v-if="result.status === 'approved'" :to="entry?.loginPath ?? '/login'"
+          class="back-link">使用注册账号登录</RouterLink>
         <template v-else-if="result.status === 'rejected'">
           <p>{{ result.reason }}</p>
           <button type="button" class="button neutral" @click="selectMode('apply')">修改后重新申请</button>

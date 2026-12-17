@@ -2,6 +2,7 @@
 import { computed, reactive, ref, shallowRef } from 'vue'
 import DirectoryPicker from '../components/DirectoryPicker.vue'
 import { api, errorText } from '../lib/api'
+import { loginDestination } from '../lib/loginEntry'
 
 interface Receipt {
   id: string
@@ -14,12 +15,8 @@ const form = reactive({ institutionId: '', username: '', name: '' })
 const pending = ref(false)
 const failure = ref('')
 const receipt = shallowRef<Receipt>()
-const loginURL = computed(() => {
-  const url = new URL('/login', window.location.origin)
-  const city = receipt.value?.cityCode === '330200' ? 'ningbo' : receipt.value?.cityCode === '330800' ? 'quzhou' : receipt.value?.cityCode === '331000' ? 'taizhou' : ''
-  if (city) url.pathname = '/login/' + city
-  return url.href
-})
+const loginURL = computed(() =>
+  new URL(loginDestination(undefined, receipt.value?.cityCode ?? ''), window.location.origin).href)
 
 /**
  * 用途 提交机构开户并在当前页面展示一次临时密码。

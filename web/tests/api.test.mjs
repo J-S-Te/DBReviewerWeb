@@ -31,3 +31,24 @@ test('省略空筛选字段并区分已取消请求', () => {
   assert.equal(isAbort(new DOMException('aborted', 'AbortError')), true)
   assert.equal(isAbort(new Error('failed')), false)
 })
+
+test('退出和改密时的会话过期也要导航，匿名会话探测不能触发重复跳转', async (t) => {
+  const previous = globalThis.window
+  globalThis.window = new EventTarget()
+  t.after(() => {
+    if (previous === undefined) delete globalThis.window
+    else globalThis.window = previous
+  })
+  let expired = 0
+  window.addEventListener('grade-business-session-expired', () => expired++)
+  t.mock.method(globalThis, 'fetch', async () =>
+    Response.json({ code: 'authentication_required' }, { status: 401 }))
+  await assert.rejects(api('/auth/session'), ApiError)
+  await assert.rejects(api('/ai-review/context'), ApiError)
+  await assert.rejects(api('/auth/login', { method: 'POST' }), ApiError)
+  assert.equal(expired, 0)
+  await assert.rejects(api('/filings'), ApiError)
+  await assert.rejects(api('/auth/password', { method: 'POST' }), ApiError)
+  await assert.rejects(api('/auth/logout', { method: 'POST' }), ApiError)
+  assert.equal(expired, 3)
+})

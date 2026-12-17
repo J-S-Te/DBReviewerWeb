@@ -1,5 +1,6 @@
 import { shallowRef } from 'vue'
 import { api, ApiError, sessionChangeKey, standaloneReportReview } from './api'
+import { rememberLoginCity } from './loginEntry'
 
 export interface DashboardArea {
   name: string
@@ -62,7 +63,9 @@ if (typeof window !== 'undefined') {
  */
 export async function refreshSession() {
   try {
-    session.value = await api<Session>(standaloneReportReview ? '/ai-review/context' : '/auth/session')
+    const actor = await api<Session>(standaloneReportReview ? '/ai-review/context' : '/auth/session')
+    rememberLoginCity(actor.cityCode ?? '')
+    session.value = actor
   } catch (error) {
     if (!(error instanceof ApiError && error.status === 401)) throw error
     session.value = null
