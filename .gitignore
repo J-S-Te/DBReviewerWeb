@@ -1,0 +1,23 @@
+/data/
+/scripts/benchmark/
+/deploy/.env
+/web/node_modules/
+/web/dist/
+/web/dist-report-review/
+/web/test-results/
+/coverage.out
+/config/filing-audit.deepseek.local.json
+/.mimosa/
+.DS_Store
+
+# 旧检出升级后留在原路径的本地资料和构建产物。
+/grade-business/data/
+/grade-business/config/filing-audit.deepseek.local.json
+/grade-business/deploy/.env
+/grade-business/scripts/benchmark/
+/grade-business/web/node_modules/
+/grade-business/web/dist/
+/grade-business/web/dist-report-review/
+/grade-business/web/test-results/
+/grade-business/coverage.out
+/grade-business/.mimosa/
