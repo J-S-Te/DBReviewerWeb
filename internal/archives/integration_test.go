@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"grade-business/internal/access"
 	"grade-business/migrations"
 )
 
@@ -212,14 +213,14 @@ func assertArchiveReportPages(t *testing.T, mux *http.ServeMux, pool *pgxpool.Po
 	}
 }
 
-// archiveGET 通过真实路由读取接口并核对响应。
+// archiveGET 用途 通过真实路由读取接口并核对响应。
 // 参数 t 为测试上下文，mux 为接口路由，path 和 status 为请求及预期状态码。
 // 返回值 已解码的公开响应数据。
 func archiveGET[T any](t *testing.T, mux *http.ServeMux, path string, status int) T {
 	t.Helper()
 	var result T
 	response := httptest.NewRecorder()
-	mux.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
+	mux.ServeHTTP(response, httptest.NewRequestWithContext(access.WithTaskDistrictScope(t.Context()), http.MethodGet, path, nil))
 	if response.Code != status {
 		t.Fatalf("%s 返回 %d，预期 %d：%s", path, response.Code, status, response.Body.String())
 	}

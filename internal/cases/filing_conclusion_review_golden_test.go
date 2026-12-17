@@ -7,9 +7,11 @@ import (
 	"testing"
 )
 
-// TestE05561bcManualReviewEffectiveConclusion 用途 用真实 e05561bc 人工确认记录验证有效结论函数，并核对 4/13/1。
-func TestE05561bcManualReviewEffectiveConclusion(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("testdata", "e05561bc_manual_review_effective.json"))
+// TestManualReviewEffectiveConclusion 用途 用合成标识验证人工判定覆盖及分类计数。
+// 参数 t 为测试上下文，读取合成结论与人工判定样本。
+// 返回值 无，任一判定或汇总数量不符时报告测试失败。
+func TestManualReviewEffectiveConclusion(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("testdata", "synthetic_manual_review_effective.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,6 +59,6 @@ func TestE05561bcManualReviewEffectiveConclusion(t *testing.T) {
 		}
 	}
 	if counts["defect"] != 4 || counts["attention"] != 1 || counts["pending"] != 13 {
-		t.Fatalf("e05561bc 有效结论计数不符：%v", counts)
+		t.Fatalf("有效结论计数不符：%v", counts)
 	}
 }

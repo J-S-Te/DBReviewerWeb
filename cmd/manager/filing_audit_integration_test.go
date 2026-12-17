@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"grade-business/internal/access"
 	"grade-business/internal/cases"
 	"grade-business/internal/filingcontract"
 	"grade-business/internal/filingpolicy"
@@ -55,7 +56,7 @@ func TestCombinedDirectFilingPersistsBothScopes(t *testing.T) {
 		t.Fatal(err)
 	}
 	checks := testFilingPrecheck(t, db, records)
-	ctx, cancel := context.WithCancel(t.Context())
+	ctx, cancel := context.WithCancel(access.InternalTaskContext(t.Context()))
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -69,7 +70,7 @@ func TestCombinedDirectFilingPersistsBothScopes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	job := waitForCombinedFilingReview(t, checks, filing, started.ID)
+	job := waitForCombinedFilingReview(t, ctx, checks, filing, started.ID)
 	if job.Status != "succeeded" || len(job.Checks) != len(filingcontract.Rules()) || len(job.Findings) != 1 ||
 		job.Findings[0].RuleID != "filing_document.present" ||
 		job.Findings[0].AttachmentID != attachmentID {
@@ -133,12 +134,12 @@ func assertCombinedFilingEvidence(t *testing.T, job precheck.Job, attachmentID, 
 	}
 }
 
-// waitForCombinedFilingReview 等待真实工作进程将指定批次保存为终态。
-// 参数 t、checks、filing、batch 分别为测试上下文、审核服务及两个业务标识。
+// waitForCombinedFilingReview 用途 等待真实工作进程将指定批次保存为终态。
+// 参数 t 为用例，parent 为本次预审上下文，checks 为审核服务，filing 和 batch 为案件和批次标识。
 // 返回值 从数据库读回的任务结果。
-func waitForCombinedFilingReview(t *testing.T, checks *precheck.Service, filing, batch string) precheck.Job {
+func waitForCombinedFilingReview(t *testing.T, parent context.Context, checks *precheck.Service, filing, batch string) precheck.Job {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
 	ticker := time.NewTicker(40 * time.Millisecond)
 	defer ticker.Stop()

@@ -9,3 +9,15 @@ import "context"
 func InternalTaskContext(ctx context.Context) context.Context {
 	return context.WithValue(ctx, principalKey{}, Principal{ID: "internal-precheck-worker", Name: "内部预审任务", Role: SystemAdmin})
 }
+
+type taskDistrictKey struct{}
+
+// WithTaskDistrictScope 用途 为定时扫描或已领取的后台任务提供跨辖区数据范围，不授予登录身份或管理权限。
+// 参数 ctx 为任务生命周期，保留已有账号和上游取消信号，禁止在对外请求入口调用。
+// 返回值 限于辖区查询的任务上下文，已有账号始终按原辖区处理。
+func WithTaskDistrictScope(ctx context.Context) context.Context {
+	if _, ok := Current(ctx); ok {
+		return ctx
+	}
+	return context.WithValue(ctx, taskDistrictKey{}, true)
+}

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"grade-business/internal/access"
 	"grade-business/internal/filingpolicy"
 )
 
@@ -20,7 +21,7 @@ import (
 // 返回值 无。
 func TestFilingAuditDirectoryScopeUsesExactBoundUnit(t *testing.T) {
 	service, _ := fixtureService(t)
-	ctx := t.Context()
+	ctx := access.InternalTaskContext(t.Context())
 	const unitCode = "91330802MA1000001W"
 	const otherCode = "91330803MA1000002C"
 	var unit, other string
@@ -92,7 +93,7 @@ func TestFilingAuditDirectoryScopeUsesExactBoundUnit(t *testing.T) {
 // 返回值 无。
 func TestFilingAuditDirectoryChecksReadsApprovedMultiObjectForms(t *testing.T) {
 	service, _ := fixtureService(t)
-	ctx := t.Context()
+	ctx := access.InternalTaskContext(t.Context())
 	const code = "91330802MA1000001W"
 	var unit string
 	if err := service.db.QueryRow(ctx, `INSERT INTO directory_parties

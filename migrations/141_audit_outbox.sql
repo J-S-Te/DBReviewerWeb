@@ -13,5 +13,4 @@ CREATE INDEX audit_outbox_due ON audit_outbox(next_attempt_at,id);
 ALTER TABLE system_audit_events ADD COLUMN outbox_id bigint;
 CREATE UNIQUE INDEX system_audit_events_outbox ON system_audit_events(outbox_id) WHERE outbox_id IS NOT NULL;
 
--- 旧 access_events 已被 system_audit_events 完全取代；旧审计数据删除。
-DROP TABLE access_events;
+-- 新事件仅写入系统审计表。保留已有 access_events 记录和旧版回退时所需的表结构。

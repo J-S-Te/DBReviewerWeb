@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"grade-business/internal/access"
 	"grade-business/internal/cases"
 )
 
@@ -251,7 +252,7 @@ func implementationFilingPackage(t *testing.T) []byte {
 	return content.Bytes()
 }
 
-// uploadImplementationPrecheckMaterial 通过正式备案材料接口上传证据。
+// uploadImplementationPrecheckMaterial 用途 通过正式备案材料接口上传证据。
 // 参数 t、mux 为测试上下文和路由，target、kind、name、payload 指定上传对象及内容。
 // 返回值 接口确认登记后的备案附件。
 func uploadImplementationPrecheckMaterial(t *testing.T, mux *http.ServeMux, target, kind, name string,
@@ -276,7 +277,7 @@ func uploadImplementationPrecheckMaterial(t *testing.T, mux *http.ServeMux, targ
 	request := httptest.NewRequest(http.MethodPost, target, &content)
 	request.Header.Set("Content-Type", form.FormDataContentType())
 	response := httptest.NewRecorder()
-	mux.ServeHTTP(response, request)
+	mux.ServeHTTP(response, request.WithContext(access.WithTaskDistrictScope(request.Context())))
 	return decodeResponse[cases.Attachment](t, response, http.StatusCreated)
 }
 
@@ -448,7 +449,7 @@ func assertImplementationPrecheckError(t *testing.T, mux *http.ServeMux, target 
 	}
 }
 
-// callImplementationPrecheck 发送正常无请求体查询或专门校验是否拒绝多余请求体。
+// callImplementationPrecheck 用途 发送正常无请求体查询或专门校验是否拒绝多余请求体。
 // 参数 mux 为真实路由，target 为预检路径，body 为可选的无效请求体。
 // 返回值 HTTP 响应。
 func callImplementationPrecheck(mux *http.ServeMux, target string, body any) *httptest.ResponseRecorder {
@@ -456,6 +457,7 @@ func callImplementationPrecheck(mux *http.ServeMux, target string, body any) *ht
 		return callImplementation(mux, http.MethodGet, target, body)
 	}
 	output := httptest.NewRecorder()
-	mux.ServeHTTP(output, httptest.NewRequest(http.MethodGet, target, nil))
+	req := httptest.NewRequest(http.MethodGet, target, nil)
+	mux.ServeHTTP(output, req.WithContext(access.WithTaskDistrictScope(req.Context())))
 	return output
 }

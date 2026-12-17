@@ -1,6 +1,8 @@
 package cases
 
 import (
+	"grade-business/internal/access"
+
 	"bytes"
 	"mime/multipart"
 	"net/http"
@@ -87,6 +89,6 @@ func postOperatorFilingDocument(t *testing.T, handler http.Handler, path, id, sy
 	request := httptest.NewRequest(http.MethodPost, path, &body)
 	request.Header.Set("Content-Type", form.FormDataContentType())
 	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, request)
+	handler.ServeHTTP(response, request.WithContext(access.WithTaskDistrictScope(request.Context())))
 	return response
 }

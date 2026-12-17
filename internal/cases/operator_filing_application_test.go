@@ -1,6 +1,8 @@
 package cases
 
 import (
+	"grade-business/internal/access"
+
 	"bytes"
 	"errors"
 	"mime/multipart"
@@ -298,7 +300,7 @@ func insertApplicationImplementation(t *testing.T, service *Service, id, organiz
 	return reportID
 }
 
-// uploadApplicationFile 在真实运营者路由上传单个受控 PDF。
+// uploadApplicationFile 用途 在真实运营者路由上传单个受控 PDF。
 // 参数 t 为测试上下文，handler 为路由，path、scope 和 kind 为申请、单位及材料类别。
 // 返回值 上传响应。
 func uploadApplicationFile(t *testing.T, handler http.Handler, path, scope, kind string) *httptest.ResponseRecorder {
@@ -321,6 +323,6 @@ func uploadApplicationFile(t *testing.T, handler http.Handler, path, scope, kind
 	request := httptest.NewRequest("POST", path+"/attachments"+scope, &content)
 	request.Header.Set("Content-Type", form.FormDataContentType())
 	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, request)
+	handler.ServeHTTP(response, request.WithContext(access.WithTaskDistrictScope(request.Context())))
 	return response
 }

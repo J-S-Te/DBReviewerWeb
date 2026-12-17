@@ -12,9 +12,9 @@ import (
 //go:embed *.sql
 var scripts embed.FS
 
-// Apply 按文件编号在事务内应用待执行的业务库迁移。
+// Apply 用途 在事务内按文件名应用待执行的业务库迁移，并兼容已完成的同内容旧版迁移。
 // 参数 ctx 控制迁移期限，pool 为明确配置的业务库。
-// 返回值 迁移、版本记录或数据库错误。
+// 返回值 成功返回 nil，失败返回迁移、版本登记或数据库错误。
 func Apply(ctx context.Context, pool *pgxpool.Pool) error {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -26,6 +26,18 @@ func Apply(ctx context.Context, pool *pgxpool.Pool) error {
 	}
 	if _, err := tx.Exec(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`); err != nil {
 		return err
+	}
+	// 两条发布线曾给相同脚本分配不同文件名。只承认已执行的完整旧名，保留旧记录供回退。
+	if _, err := tx.Exec(ctx, `INSERT INTO schema_migrations(name, applied_at)
+		SELECT alias.canonical, applied.applied_at
+		FROM schema_migrations AS applied
+		JOIN (VALUES
+			('137_screen_watermark_settings.sql', '136_screen_watermark_settings.sql'),
+			('136_report_ai_review_source_gate.sql', '143_report_ai_review_source_gate.sql'),
+			('138_report_review_watermark_read.sql', '144_report_review_watermark_read.sql')
+		) AS alias(previous, canonical) ON applied.name = alias.previous
+		ON CONFLICT (name) DO NOTHING`); err != nil {
+		return fmt.Errorf("登记已执行的同内容迁移: %w", err)
 	}
 	files, err := fs.Glob(scripts, "*.sql")
 	if err != nil {
