@@ -56,7 +56,8 @@ type settings struct {
 	lan                                         netip.Prefix
 	reviewerURL, reviewerToken                  string
 	accessOptions                               access.Options
-	skipMigrations                              bool
+	skipMigrations, externalReportReview        bool
+	reportReviewStandby                         bool
 	reportAI                                    *aireview.CLIEngine
 	reviewRoot                                  string
 }
@@ -96,8 +97,13 @@ func runManager(ctx context.Context, args []string) error {
 		return errors.New("管理端只接受一个子命令")
 	}
 	switch args[0] {
-	case "filing-reviewer-ready":
-		return precheck.CheckReviewer(ctx, strings.TrimSpace(os.Getenv("REVIEW_SERVICE_URL")), strings.TrimSpace(os.Getenv("REVIEW_SERVICE_TOKEN")))
+	case "report-review-serve", "report-review-standby":
+		cfg, err := loadServiceSettings(true)
+		if err != nil {
+			return err
+		}
+		cfg.reportReviewStandby = args[0] == "report-review-standby"
+		return serveReportReview(ctx, cfg)
 	case "migrate":
 		return migrateDatabase(ctx)
 	case "report-review-config":
@@ -111,6 +117,15 @@ func runManager(ctx context.Context, args []string) error {
 		return nil
 	case "encrypt-personal-data":
 		return encryptPersonalData(ctx)
+	case "filing-reviewer-ready":
+		endpoint, token, err := filingReviewerSettings()
+		if err != nil {
+			return err
+		}
+		if endpoint == "" {
+			return errors.New("独立备案审核服务尚未启用")
+		}
+		return precheck.CheckReviewer(ctx, endpoint, token)
 	case "smoke", "smoke-config":
 		cfg, err := loadSmokeConfig()
 		if err != nil || args[0] == "smoke-config" {
@@ -182,13 +197,62 @@ func migrateDatabase(ctx context.Context) error {
 	return nil
 }
 
-// loadSettings 用途 读取部署所需的应用、数据库、材料和内网配置。
+// loadSettings 读取部署所需的应用、数据库、材料和内网配置。
 // 参数 无。
 // 返回值 已校验的配置或缺少必要地址的提示。
 func loadSettings() (settings, error) {
-	cfg := settings{address: env("GRADE_BUSINESS_ADDR", "127.0.0.1:18444"), dsn: os.Getenv("GRADE_BUSINESS_DSN"),
-		assets: env("GRADE_BUSINESS_WEB_DIR", "./web/dist"), attachments: env("GRADE_BUSINESS_ATTACHMENT_DIR", "./data/attachments"),
-		operator: env("GRADE_BUSINESS_OPERATOR", "本地业务测试")}
+	return loadServiceSettings(false)
+}
+
+// filingReviewerSettings 用途 选取独立备案审核入口，保持发布路由和直连配置的启停行为一致。
+// 参数 无，平台启动与发布探针均读取当前进程的受控环境变量。
+// 返回值 优先采用的绝对路由文件或服务地址、令牌和安全配置错误，停用时返回两个空串。
+func filingReviewerSettings() (string, string, error) {
+	enabled := strings.TrimSpace(os.Getenv("FILING_REVIEWER_ENABLED"))
+	if enabled != "" {
+		on, err := strconv.ParseBool(enabled)
+		if err != nil {
+			return "", "", errors.New("FILING_REVIEWER_ENABLED 配置无效")
+		}
+		if !on {
+			return "", "", nil
+		}
+	}
+	endpoint := strings.TrimSpace(os.Getenv("FILING_REVIEWER_ROUTE"))
+	if endpoint != "" {
+		if !filepath.IsAbs(endpoint) {
+			return "", "", errors.New("FILING_REVIEWER_ROUTE 必须是绝对路径")
+		}
+	} else {
+		endpoint = strings.TrimSpace(os.Getenv("REVIEW_SERVICE_URL"))
+		if filepath.IsAbs(endpoint) {
+			return "", "", errors.New("REVIEW_SERVICE_URL 需要服务地址，路由文件请用 FILING_REVIEWER_ROUTE")
+		}
+	}
+	token := strings.TrimSpace(os.Getenv("REVIEW_SERVICE_TOKEN"))
+	if enabled == "" && endpoint == "" && token == "" {
+		return "", "", nil
+	}
+	if endpoint == "" || token == "" {
+		return "", "", errors.New("请同时配置独立备案审核入口和 REVIEW_SERVICE_TOKEN")
+	}
+	return endpoint, token, nil
+}
+
+// loadServiceSettings 用途：读取平台或独立审核进程的配置。
+// 参数：reviewOnly 指示进程只提供报告审核相关路由及后台任务。
+// 返回值：模式对应的最小配置，参数或依赖无效时返回错误。
+func loadServiceSettings(reviewOnly bool) (settings, error) {
+	address, webDir := "127.0.0.1:18444", "./web/dist"
+	if reviewOnly {
+		address, webDir = "127.0.0.1:18461", "./web/dist-report-review"
+	}
+	cfg := settings{
+		address:     env("GRADE_BUSINESS_ADDR", address),
+		dsn:         os.Getenv("GRADE_BUSINESS_DSN"),
+		assets:      env("GRADE_BUSINESS_WEB_DIR", webDir),
+		attachments: env("GRADE_BUSINESS_ATTACHMENT_DIR", "./data/attachments"),
+		operator:    env("GRADE_BUSINESS_OPERATOR", "本地业务测试")}
 	host, port, err := net.SplitHostPort(cfg.address)
 	number, portErr := strconv.Atoi(port)
 	if err != nil || portErr != nil || number < 1 || number > 65535 ||
@@ -232,19 +296,32 @@ func loadSettings() (settings, error) {
 		return settings{}, errors.New("GRADE_BUSINESS_SESSION_IDLE_MINUTES 需为 1 至 720 之间的整数")
 	}
 	cfg.accessOptions.IdleTimeout = time.Duration(idleMinutes) * time.Minute
-	cfg.reviewWindows, err = loadReviewWindows()
+	cfg.externalReportReview, err = strconv.ParseBool(env("GRADE_BUSINESS_REPORT_REVIEW_EXTERNAL", "false"))
 	if err != nil {
-		return settings{}, err
+		return settings{}, errors.New("GRADE_BUSINESS_REPORT_REVIEW_EXTERNAL 必须是布尔值")
 	}
-	cfg.reviewerURL = strings.TrimSpace(os.Getenv("REVIEW_SERVICE_URL"))
-	cfg.reviewerToken = strings.TrimSpace(os.Getenv("REVIEW_SERVICE_TOKEN"))
-	if (cfg.reviewerURL == "") != (cfg.reviewerToken == "") {
-		return settings{}, errors.New("请同时配置独立备案审核服务 REVIEW_SERVICE_URL 和 REVIEW_SERVICE_TOKEN")
+	if reviewOnly && (cfg.lan.IsValid() || !cfg.skipMigrations || cfg.externalReportReview) {
+		return settings{}, errors.New("独立审核服务必须仅监听回环、关闭平台迁移并独立加载审核配置")
 	}
-	cfg.reviewRoot = env("GRADE_BUSINESS_AI_REVIEW_DIR", filepath.Join(cfg.attachments, ".ai-review"))
-	cfg.reportAI, err = aireview.LoadEngine(os.Getenv("GRADE_BUSINESS_AI_REVIEW_CONFIG"))
-	if err != nil {
-		slog.Warn("报告审核运行器不可用，平台保留历史审核查询", "reason", err)
+	if !reviewOnly {
+		cfg.reviewWindows, err = loadReviewWindows()
+		if err != nil {
+			return settings{}, err
+		}
+		cfg.reviewerURL, cfg.reviewerToken, err = filingReviewerSettings()
+		if err != nil {
+			return settings{}, err
+		}
+	}
+	if !cfg.externalReportReview {
+		cfg.reviewRoot = env("GRADE_BUSINESS_AI_REVIEW_DIR", filepath.Join(cfg.attachments, ".ai-review"))
+		cfg.reportAI, err = aireview.LoadEngine(os.Getenv("GRADE_BUSINESS_AI_REVIEW_CONFIG"))
+		if reviewOnly && (err != nil || cfg.reportAI == nil) {
+			return settings{}, errors.New("独立审核服务的运行器配置不可用")
+		}
+		if err != nil {
+			slog.Warn("报告审核运行器不可用，平台保留历史审核查询", "reason", err)
+		}
 	}
 	return cfg, nil
 }
@@ -346,9 +423,12 @@ func serve(ctx context.Context, cfg settings) error {
 	if cfg.reportAI != nil {
 		reportEngine = cfg.reportAI
 	}
-	reportReview, err := newPlatformReportReview(pool, records, reportEngine, cfg.reviewRoot)
-	if err != nil {
-		return errors.New("报告审核存储初始化失败")
+	var reportReview *aireview.Service
+	if !cfg.externalReportReview {
+		reportReview, err = newPlatformReportReview(pool, records, reportEngine, cfg.reviewRoot)
+		if err != nil {
+			return errors.New("报告审核存储初始化失败")
+		}
 	}
 	pages, err := app.Frontend(os.DirFS(cfg.assets))
 	if err != nil {
@@ -386,7 +466,9 @@ func serve(ctx context.Context, cfg settings) error {
 	workers.Go(func() { records.RunFilingWordConversions(worker) })
 	workers.Go(func() { records.RunFilingWordCacheCleanup(worker) })
 	workers.Go(func() { runtime.extractor.Run(worker) })
-	workers.Go(func() { reportReview.Run(worker) })
+	if reportReview != nil {
+		workers.Go(func() { reportReview.Run(worker) })
+	}
 	workers.Go(func() { runtime.observer.Run(worker, pool) })
 	localAlerts := alerts.NewWithRuleWindows(pool, "本地预警任务", alerts.RuleWindows{
 		InitialDays: cfg.reviewWindows.FilingDays, FinalDays: cfg.reviewWindows.FilingFinalDays,
@@ -480,7 +562,7 @@ func newFilingPrecheck(pool *pgxpool.Pool, records *cases.Service, cfg settings)
 	return checks, nil
 }
 
-// routes 装配同源页面、业务路由和就绪检查。
+// routes 用途 装配同源页面、业务路由和就绪检查。
 // 参数 cfg 为本地服务和审核期限配置，pool 为业务库，records 和 checks 为业务服务，pages 为前端资源，运行组件由当前进程共享。
 // 返回值 应用了本机访问边界的完整 HTTP 处理器。
 func routes(cfg settings, pool *pgxpool.Pool, records *cases.Service,
@@ -510,11 +592,13 @@ func routes(cfg settings, pool *pgxpool.Pool, records *cases.Service,
 	ledger.RegisterWorkbench(mux)
 	ledger.RegisterOperator(mux)
 	ledger.RegisterInstitution(mux)
-	reportReview := runtime.reportReview
-	if reportReview == nil {
-		reportReview, _ = aireview.New(pool, records, nil, "")
+	if !cfg.externalReportReview {
+		reportReview := runtime.reportReview
+		if reportReview == nil {
+			reportReview, _ = aireview.New(pool, records, nil, "")
+		}
+		reportReview.Register(mux)
 	}
-	reportReview.Register(mux)
 	runtime.extractor.Register(mux)
 	reporthistory.NewWithAttachments(pool, records, cfg.operator).Register(mux)
 	compliance.New(pool, cfg.operator).Register(mux)
@@ -538,8 +622,15 @@ func routes(cfg settings, pool *pgxpool.Pool, records *cases.Service,
 	app.RegisterWorkbenchOverview(mux, pool, cfg.reviewWindows)
 	app.RegisterWorkdayCalendar(mux, pool, cfg.operator)
 	app.RegisterScreenWatermark(mux, pool)
-	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) { ready(w, r, pool) })
-	app.RegisterAIReview(mux, os.DirFS(filepath.Join(cfg.assets, "review")))
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
+		if cfg.externalReportReview {
+			w.Header().Set("X-Grade-Report-Review-External", "true")
+		}
+		ready(w, r, pool)
+	})
+	if !cfg.externalReportReview {
+		app.RegisterAIReview(mux, os.DirFS(filepath.Join(cfg.assets, "review")))
+	}
 	mux.Handle("/", pages)
 	if runtime.systemAudit == nil {
 		// 测试与局部装配没有显式注入时，仍使用同一套系统审计；生产 serve 会显式创建并运行重试器。

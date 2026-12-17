@@ -1,283 +1,85 @@
-# 等保管理端业务版
+# 网络安全等级保护备案与监管系统
 
-业务版可在本机或内网使用，登录后进入账号所属的工作台。包含备案管理、实施报备、测评报告、整改规划、隐患台账和知识库。前端采用 Vue 3、TypeScript、Vite 和 Vue Router。Go 使用 `net/http`、pgx 和 OpenAPI，PostgreSQL 与应用独立运行。
+面向监管部门、测评机构和网络运营单位，覆盖等保备案、实施报备、测评报告、整改复测和监督检查。系统按账号所属角色、监管辖区或业务主体提供对应的工作台和数据范围。
 
-新增通用功能优先复用现有框架、数据库或浏览器能力。地图路径与拓扑布局等专用算法采用开源组件，随对应页面或功能加载。归属、审核、材料校验及统计口径由业务模块维护。
+## 业务入口
 
-[业务接口契约](api/openapi.yaml) · [管理端原型 V2](../原型/管理端/index.html) · [页面对照与核验](FRONTEND_V2_ALIGNMENT.md) · [业务流核对](BUSINESS_GAPS.md) · [测评意见回传](BUSINESS_FEEDBACK.md) · [功能清单](../软件开发功能清单（原型基线版）.md) · [整改闭环目标](BUSINESS_PHASE_3.md) · [运营者备案和换机构复测](BUSINESS_OPERATOR_FILING.md) · [运营者整改单和预警处置](BUSINESS_OPERATOR_RECTIFICATION.md) · [机构复测及初终审](BUSINESS_INSTITUTION_REVIEW.md) · [三端工作台与驾驶舱](BUSINESS_WORKBENCH.md) · [测评比对、运营者资料及资产指标](BUSINESS_REPORT_RESOURCES_ASSETS.md) · [本地验收记录](TASK_STATE.md)
+| 工作台 | 入口 | 主要业务 |
+| --- | --- | --- |
+| 管理端 | `/filings` | 备案审核、测评报告监管与后续监督。系统管理员另有名录、全局规则和审计管理权限。 |
+| 测评机构端 | `/institution/workbench` | 办理机构范围内的备案协作、实施报备、测评报告、补正和复测。 |
+| 运营者端 | `/operator/workbench` | 办理本单位的备案、变更和注销，查看整改、监督检查和公告。首报时可选填测评机构。 |
+| M8 AI 智能审核 | `/review/` | 独立部署时只列本人上传的 PDF，沿用平台登录与角色权限。正式报告从测评管理进入。 |
 
-M8 AI 智能审核的同源页面随平台前端一起发布。会话、角色与维护入口见 [接入说明](AI_REVIEW_INTEGRATION.md)。
+监管员通过所属城市入口登录。衢州、宁波、台州分别使用 `/login/quzhou`、`/login/ningbo`、`/login/taizhou`。市级监管员选择「市本级」。通用入口为 `/login`。
 
-## Gitea 发布到 Ubuntu
+监管端负责备案材料授权、预审排队、原文定位和人工复核。备案取证和 AI 审核由 [DBFilingReviewer](https://github.com/J-S-Te/DBFilingReviewer) 提供，接入方式见[备案预审说明](docs/deployment/platform.md#备案详情的-ai-预审)。
 
-推送到 `main` 后，`ubuntu-vm` Runner 构建触发该次发布的提交。前端使用 `web/package.json` 声明的 pnpm 版本和锁文件，和 Go 二进制一起发布。Runner 需要 Git、Go、curl、iproute2、flock 和 systemd 操作权限。缺少 Node.js 24 或 Corepack 时，流水线下载并校验固定版本的 Node.js 构建包，解压到临时工作目录。首次部署使用 Docker Compose v2 和 OpenSSL 初始化数据库。
+M8 报告审核可[独立构建和部署](docs/review/report-review-independent-release.md)，沿用 Web 登录、前端组件和数据权限。独立上传的 PDF 按账号保存，不进入正式报告目录。
 
-下载不稳定的 Runner 可将对应架构的 Node.js 官方归档放在 `/opt/grade-business/.ci-cache/node`。流水线使用与在线下载相同的 SHA-256 校验，校验通过后才复用缓存。
+## 本地启动
 
-首次部署自动创建独立 PostgreSQL 的 `grade_business` 数据库和 `grade-business-release_business-data` 数据卷，默认数据库端口为本机 `15445`。应用凭据写入 `/opt/grade-business/bootstrap.env`，权限为 `0600`，重试沿用原文件及数据卷。已有 systemd 服务使用原数据库、附件目录和端口。只安装了服务文件、缺少数据库配置的实例进入首次初始化。应用启动时执行数据库迁移。
-
-材料审阅默认显示原文版式。DOCX 由浏览器内置的 Word 预览组件渲染，PDF 使用同源 PDF.js。旧版 DOC 在平台文字定位和版式预览时由 LibreOffice Writer 转为临时 DOCX，下载仍返回原始 DOC。备案审核服务独立转换送审的原始字节。转换最多同时运行两项，每项等待和转换共计最多 15 秒。点击 Word 审核依据可跳到版式中对应的段落或表格，无法可靠匹配时回到文字定位。
-
-Ubuntu 原生发布会检查 `libreoffice-writer`、`fonts-noto-cjk` 和 `soffice`，依赖缺少时从服务器配置的软件包仓库补齐。发布就绪检查确认应用进程的 `PATH` 可找到 `soffice`。
-
-平台缺少扫描材料 OCR 运行时或中英文语料时，发布会安装 `tesseract-ocr`、
-`tesseract-ocr-chi-sim` 和 `tesseract-ocr-eng`。发布前确认软件包可用，重启后再按实际
-应用进程环境校验语料；不满足时回滚本次应用切换。后续使用同一发布脚本的 Ubuntu
-节点也会自动补齐。Docker 应用镜像已包含 OCR 依赖及中文备用字体 `fonts-noto-cjk`。
-独立备案审核服务需另行准备 Writer、Poppler、Tesseract 和中英文语料，详见审核端部署说明。
-
-流水线优先使用 Ubuntu 到 Gitea 路由选择的私有 IPv4 和网段，首次默认应用端口为 `18444`。客户端从同一网段用发布日志中的地址访问。内网入口沿用同源限制。业务 API 需要账号会话，部署探活与前端静态资源可独立访问。单独执行本机开发命令时仍使用回环地址。
-
-发布日志在新进程、`/readyz`、前端首页和入口脚本均通过检查后打印访问地址。检查失败时恢复原应用二进制和前端配置。数据库卷和附件目录在重试及应用回退期间持续保留。
-
-## 本机运行
-
-在 `grade-business/` 中执行。需要 Go 1.26、Node.js 24、pnpm 和 Docker Compose。数据库配置仅用于独立的业务测试库。
+需要 Go 1.26、Node.js 24、pnpm、Docker Compose 和 OpenSSL。pnpm 版本见 [前端包配置](web/package.json)。以下命令从仓库根目录运行，创建一个本地测试库。
 
 ```sh
 umask 077
 if [ ! -f deploy/.env ]; then
   printf 'GRADE_BUSINESS_DB_PASSWORD=%s\n' "$(openssl rand -hex 24)" > deploy/.env
 fi
+
 docker compose --env-file deploy/.env -f deploy/compose.yaml up -d --wait
 pnpm --dir web install --frozen-lockfile
-grade_business_preview_dir=$(mktemp -d "${TMPDIR:-/tmp}/grade-business-web.XXXXXXXX")
-pnpm --dir web exec vite build --outDir "$grade_business_preview_dir"
-export GRADE_BUSINESS_WEB_DIR="$grade_business_preview_dir"
-grade_business_password=$(sed -n 's/^GRADE_BUSINESS_DB_PASSWORD=//p' deploy/.env)
-export GRADE_BUSINESS_DSN="postgres://grade_business:$grade_business_password@127.0.0.1:15444/grade_business_test?sslmode=disable"
+pnpm --dir web build
+
+grade_business_db_password=$(sed -n 's/^GRADE_BUSINESS_DB_PASSWORD=//p' deploy/.env)
+export GRADE_BUSINESS_DSN="postgres://grade_business:$grade_business_db_password@127.0.0.1:${GRADE_BUSINESS_DB_PORT:-15444}/grade_business_test?sslmode=disable"
 go run ./cmd/manager
 ```
 
-已有业务测试库时，保留首次使用的 `deploy/.env`，继续使用原来的口令。浏览器访问 `http://127.0.0.1:18444/`。服务启动时自动应用业务库迁移，材料默认写入项目的 `data/attachments`，数据库使用独立的 Compose 数据卷。可以通过 `GRADE_BUSINESS_ATTACHMENT_DIR` 修改材料目录，通过 `GRADE_BUSINESS_ADDR` 设置可用的回环端口。`GRADE_BUSINESS_OPERATOR` 是本地测试留痕所用的经办人标签。
+启动后访问 [本地登录页](http://127.0.0.1:18444/login)。应用启动时自动执行数据库迁移，可通过 `/readyz` 检查就绪状态。系统需要先开通账号，临时口令账号首次登录须改密。开户命令、PDF 和 OCR 工具、附件目录与 AI 预审设置见 [业务模块运行文档](docs/deployment/platform.md)。
 
-### 角色与权限底座
+## 开发与测试
 
-启动后访问 `/login`，系统根据登录角色进入管理、测评机构或网络运营者工作台。没有预设账号。应用首次启动并完成迁移后，可由具备业务数据库管理授权的人员用 `cmd/access-account` 登记账号。
-
-登录页按发布的驾驶舱地图提供市本级和区县选项。监管员须选择账号登记的辖区，市级账号请选择对应的「市本级」。系统管理员、测评机构和运营单位请选择「非辖区账号」。直接调用登录接口时，监管员提交对应的 areaCode，其他角色可省略。
-
-从 `/review/` 进入登录时，下拉覆盖平台支持的台州和衢州辖区。审核工作台的监管员只能读取授权辖区内已提交的报告，系统管理员可查看全域报告及草稿。
-
-登录页的安防盾牌支持鼠标和触屏拖动旋转。聚焦盾牌后可用方向键旋转，按 Home 复位。生物识别登录目前暂未开通。
+前端使用 Vue 3、TypeScript、Vite 和 Vue Router，后端使用 Go、`net/http`、pgx 和 PostgreSQL。运行下列命令前，在仓库根目录安装前端依赖。
 
 ```sh
-go run ./cmd/access-account --username demo-admin --name '测试管理员' \
-  --role ROLE_SYS_ADMIN --person-key DEMO-EMP-001 < /path/to/initial-password
-```
-
-以上是隔离测试示例。密码由受控文件经标准输入提供，至少 12 位。首次登录需改密并重新登录。监管员使用 `ROLE_REGULATOR`，填写人员唯一编号及 `--area-code`（例如 `331002`）。机构管理员使用 `ROLE_ORG_ADMIN`，运营单位管理员使用 `ROLE_OPERATOR`，两者均以 `--subject-id` 引用相应名录 UUID。同一人员或主体只能建一个账号。机构资质过期时，登录和已有会话均暂停使用，名录续期后恢复。
-
-监管员按备案关联的可信单位辖区办理备案、变更与注销、实施报备、测评报告、整改规划、隐患和预警处置、监督检查及回执查询。区级账号仅覆盖本区县，市本级账号覆盖所属区县。未绑定可信辖区的记录由系统管理员核对单位主档。机构可管理自有名录的业务字段，辖区和已核定单位的信用代码由系统管理员维护。全局规则配置、预警全量同步由系统管理员办理；监管员可只读访问知识库和本辖区审计日志。
-
-备案、备案申请、测评报告和实施报备的审核留痕保存经办账号和角色。实施报备受理后只需一次监管审核。历史待终审、待复核报备可在待审核队列继续办理，原审批记录保留。系统审计统一为 AxonOps 登录与操作审计：登录、退出、改密、账号开通、注册审批、访问拒绝、写操作和敏感读取（导出、下载、原件/全文查看）统一记入「审计日志」，旧的业务操作审计已删除。审计事件保留 365 天。每条新事件附带 AxonOps 的 `_hmac` / `_hmac_version`（HMAC-SHA-256），盐优先由已配置的个人信息索引密钥按独立域派生，未启用隐私加密时由业务 DSN 稳定派生；原始 JSON 文本保存在 `payload_text` 用于验签。HMAC 用于发现改写，不阻止有权限者删除事件。
-
-`GRADE_ACCESS_TEST_DSN` 用于真实路由权限集成测试，必须指向独立测试数据库。运行 `go test ./cmd/manager -run 'Test(RoleAccess|FourRoleWorkflow)OnIsolatedDB' -v` 可验证四角色、首登改密、主体权限及从备案到实施报备、测评、整改、复测、监督检查和注销的业务链。测试在连接的数据库中创建并清理专用 schema。
-
-### 机构用户开通
-
-系统管理员从「系统管理 → 机构用户」选择资质有效的在册测评机构，填写登录账号和机构负责人姓名。每家机构只能绑定一个 `ROLE_ORG_ADMIN` 账号。开户成功后本页一次性展示登录地址、账号和临时密码，由监管人员自行邮件联系机构负责人，平台内仅完成开户和留痕。机构首次登录须修改临时密码。
-
-使用独立测试数据库和 `GRADE_ACCESS_TEST_DSN` 执行 `go test ./cmd/manager -run TestInstitutionAccountProvisionOnIsolatedDB -v` 验证开户权限、机构归属、唯一性及首登改密。
-
-### 运营单位注册与审批
-
-启动时自动应用注册相关迁移。系统支持台州与衢州监管辖区，衢州注册页面的行政归属由迁移 `090` 保存。
-
-- 运营单位从登录页提交单位名称、统一社会信用代码、行政归属、管理员姓名、手机号、登录账号及自设密码。行政归属沿用衢州智慧大屏的市本级和六个区县。通过格式校验的申请统一受理，提交频率按连接来源限制。私密查询码仅在受理时展示，可查看进度和公开处理提示。
-- 系统管理员可办理全部申请，监管员可在授权辖区内通过或驳回申请。新单位按填写的行政归属进入审核队列，已登记单位沿用名录核定辖区。两者不一致时审核端同时展示。存量申请和旧客户端继续沿用原归属，无法确认辖区的申请由系统管理员核实。
-- 待审列表按统一社会信用代码归并，组内可逐份核验和办理。申请人使用各自的查询码查看进度。
-- 审核员人工核实单位资料、联系人身份和授权后通过。通过时在同一事务中关联或建立单位名录、开通唯一 `ROLE_OPERATOR` 账号并保存审核留痕。驳回必须提供原因，申请人可修改后重新提交。待审和被驳回的申请不能用来登录，审批通过后直接使用自设密码。
-- 使用独立测试数据库执行 `go test ./cmd/manager -run '^TestOperatorRegistration' -v`，沿用 `GRADE_ACCESS_TEST_DSN` 和专用 schema。
-
-短信验证码和审核结果短信待接入。本机回环可使用 HTTP。正式登录前应配置 HTTPS 并核对账号与辖区名录。通过受控 HTTPS 反向代理终止 TLS 时，在应用进程设置 `GRADE_BUSINESS_COOKIE_SECURE=true`，并限制用户只能通过代理访问应用。应用直连 TLS 时自动标记会话 Cookie 为 `Secure`：在应用进程配置 `GRADE_BUSINESS_TLS_CERT` 与 `GRADE_BUSINESS_TLS_KEY`（服务器已有证书时填证书和私钥路径，两个必须同时提供）即可直接提供 HTTPS。旧版免登录的 HTTP 验收脚本需接入测试账号会话后才能运行。
-
-会话在 30 分钟无请求后失效，可用 `GRADE_BUSINESS_SESSION_IDLE_MINUTES`（1–720）调整，登录后的总有效期仍为 8 小时。新设口令（开户临时口令、注册、改密）至少 12 位，并含大写字母、小写字母、数字、符号四类中的三类；存量账号口令不受影响，下次修改时才要求复杂度。
-
-### 手机号、身份证号和口令存储
-
-口令使用 PBKDF2-HMAC-SHA-256，随机盐和摘要分别存库。手机号、身份证号格式的登录账号和人员编号用 HMAC-SHA-256 索引做精确匹配，原值使用 RSA-2048 OAEP-SHA-256 封装的 AES-256-GCM 密钥加密。运营单位注册手机号、供应商联系电话、实施报备联系方式，以及报告提取、校对和合规证据字段里识别到的手机号和身份证号，切换后以密文存储。有权限的读取路径在应用端恢复原值，原有账号可继续用于登录。
-
-迁移 `094` 准备数据库结构。启用加密需在维护窗口完成切换。先备份并验证业务库可恢复，确保回退版本支持密文格式，再停止旧应用写入。配置下面两份仅运行账号可读取的密钥文件并运行独立的 `grade-business encrypt-personal-data` 命令，成功后使用相同密钥启动管理端和开户工具。
-
-- `GRADE_BUSINESS_PII_RSA_KEY_FILE` 指向专用 RSA-2048 私钥，支持 PKCS#8 或 PKCS#1 PEM。
-- `GRADE_BUSINESS_PII_INDEX_KEY_FILE` 指向独立随机生成的 32 字节索引密钥，使用 64 个十六进制字符存放。
-
-容器部署需要为运行账号提供只读密钥挂载，密钥与数据库备份分别保护和恢复。切换事务会转换存量行及历史副本，并启用数据库约束。应用启动时核验密钥和数据库状态。原备份和数据库历史归档可能仍包含切换前的数据，应按既有留存策略受控保管。
-
-反向代理还应覆盖 `X-Real-IP` 后再转发请求，例如 Nginx 使用 `proxy_set_header X-Real-IP $remote_addr;`。应用通过 `GRADE_BUSINESS_AUTH_TRUSTED_PROXY` 配置直接连接它的单一代理 IP，只有该对端发送的合法单一地址参与客户端限流。未配置代理时使用 TCP 连接来源。
-
-GitHub 测试环境保留应用回环探针 `http://127.0.0.1:18444/readyz`。由主机 Nginx 对外提供服务时，将 [站点加固片段](deploy/nginx-public.conf) 安装到 `/etc/nginx/snippets/grade-business-public.conf`，并在实际转发业务请求的公网 `server` 块中加入以下配置。已有对应指令时，先将它们合并到同一处。
-
-```nginx
-include /etc/nginx/snippets/grade-business-public.conf;
-```
-
-备份原站点配置，执行 `nginx -t` 通过后重载 Nginx。在公网入口检查 `/readyz` 返回 404、`Server` 仅显示 `nginx`、登录页和两个公开区划接口返回 200。再从部署主机确认回环探针仍返回就绪状态。GitHub 工作流负责发布应用镜像，站点配置通过主机 Nginx 单独生效。
-
-### GitHub 测试服发布验证
-
-发布脚本先恢复迁移前的数据库备份到隔离容器，再用候选镜像执行 `grade-business migrate`。已有上一版时，启动该版真实镜像访问迁移后的隔离库，使用专用账号检查登录、报告详情和附件元数据。演练通过后，才对测试库执行独立迁移。发布容器以 `GRADE_BUSINESS_RUN_MIGRATIONS=false` 启动并核对迁移记录。迁移应保持上一版业务兼容，待回退窗口结束后再收缩旧字段或旧数据格式。
-
-候选服务通过回环检查后，从部署机访问公网 HTTPS 地址，验证登录会话、合成测评报告详情、指定正文附件的 HTTP 206 分片及 `/review/` 页面。失败会回退旧应用并保留数据库和迁移前备份。隔离演练覆盖该报告读取链路，其他业务接口仍由对应回归用例验证。
-
-GitHub Actions 的 `test` 环境需要预先准备一份包含正文附件的合成报告，以及已完成首次改密、可读取该报告的专用监管账号。单区县账号应选用该辖区内已提交的报告。
-
-- Variables `GRADE_SMOKE_BASE_URL` 为完整公开 HTTPS 源站，`GRADE_SMOKE_AREA_CODE` 为监管账号辖区，`GRADE_SMOKE_REPORT_ID` 和 `GRADE_SMOKE_ATTACHMENT_ID` 为该份合成报告和正文的 UUID。专用系统管理员账号省略辖区。
-- Secrets `GRADE_SMOKE_USERNAME` 和 `GRADE_SMOKE_PASSWORD` 为专用账号凭据。探针完成后注销本次会话。
-
-### 后端运行观测
-
-应用每分钟记录路由耗时、PostgreSQL 连接池等待计数，以及备案预审和报告抽取两个队列的排队数、运行数、最老等待时长和过期租约数。可在应用日志按「HTTP 路由耗时」「数据库连接池」「后台任务队列」查看。`p95_upper_ms` 是按固定区间估算的 p95 上界，连接池计数是进程启动以来的累计值，可用两次采样差值查看当前压力。系统审计 outbox 有积压时，每分钟检查并打出 `系统审计 outbox 积压` 的 Error 日志：尚有事件未投递且最老记录超过 60 秒，或积压达到 100 条。
-
-会话每次请求仍核对账号与授权状态。最近活跃时间按空闲超时的十分之一刷新，最长间隔 30 秒。长期无请求的会话最多可能比从最后一次请求精确计时稍早一个刷新间隔过期。
-
-PDF 文字提取需要应用进程的 `PATH` 包含 Poppler 的 `pdfinfo`、`pdftotext`。扫描页还需 `pdftoppm`、Tesseract 的 `tesseract` 以及 `chi_sim`、`eng` 语言包。可以使用 `tesseract --list-langs` 核对语言。资料专区发布 PDF 前也使用 `pdfinfo` 检查页面结构。DOCX 提取随 Go 服务提供。
-
-审核期限按上海日期从进入当前阶段后的首个工作日开始计数，退回、通过或撤销后停止该阶段的计时。默认周一至周五，监管可在系统管理的「工作日历」配置休息日、补班或恢复默认，并查变更留痕。整改截止日沿用审批结果。
-
-| 启动设置 | 本地测试缺省工作日 |
-| --- | ---: |
-| `GRADE_BUSINESS_FILING_REVIEW_DAYS` | 3 |
-| `GRADE_BUSINESS_FILING_FINAL_REVIEW_DAYS` | 5 |
-| `GRADE_BUSINESS_REPORT_REVIEW_DAYS` | 5 |
-| `GRADE_BUSINESS_IMPLEMENTATION_REVIEW_DAYS` | 3 |
-| `GRADE_BUSINESS_REMEDIATION_REVIEW_DAYS` | 3 |
-
-取值为 0–365，0 关闭对应环节的审核期限。三端工作台共读当前办理状态，临期包含当天和下一个工作日的截止事项。后台启动时及每分钟扫描时限，生成临期、到期和逾期站内提醒，重试和并发投递去重。运营者每个上海日期可对同一隐患催办复测一次。
-
-本地预警以已登记隐患为来源，每分钟同步一次，预警中心也可手动同步。
-每个隐患的每种规则只登记一个预警，预警处置和隐患销项分别留痕。
-公告确认发布时固定该版本的收件范围和公文附件。机构和运营者查收公告及下载附件，监管可按版本查询原文件、送达、已读和签收。运营者可在同一公告页打开「政策标准与常用资料」，从已送达的资料卡下载附件。机构可提交预警处置反馈，由监管审核并同步处理结果。[公告回执验收](BUSINESS_PUBLICATION_RECEIPTS.md) · [公文附件验收](BUSINESS_PUBLICATION_ATTACHMENTS.md)
-
-并行运行本地版本时，分别为实例配置回环端口、静态构建目录、测试 schema 和附件目录。
-
-## 业务流程和安全边界
-
-- 备案可创建草稿、上传材料、发起异步材料预审、提交初审、完成终审或退回补正。权限网关启用时，运营者提交的首报、变更和注销由管理端办理审核。备案表和定级报告为首报最低提交材料。监管可进一步按事项、附件类型和文件名配置材料规则。备案草稿可保存 GB/T 22240-2020 定级自评和依据，正式备案等级仍由业务流程确认。
-- 监管可以在备案列表导入历史材料。将清单和两类材料打成 ZIP，先预检再确认。通过校验的记录保存为草稿，重复和冲突逐行留痕，同一包重传沿用原批次。[剩余业务规则与联验](BUSINESS_REMAINING_CLOSURE.md)
-- 测评报告从已保存备案中选择关联对象，上传报告后提交审核。备案和测评都在同一事务中保存审核状态与审核记录。版本冲突返回 `409`。
-- 测评退回和终审向报告登记机构生成站内意见。机构端可查收、签收并对退回报告补传材料重提。监管端查看送达和签收时间。
-- 单位、机构资质和测评人员共用名录。机构维护本机构人员和被测单位，监管维护主档。实施报备、测评报告及公告收件使用统一范围，并保留办理或发布时的快照。[业务与验收](BUSINESS_DIRECTORY.md)
-- 监管按预览合并重复单位。复杂模式逐笔列出可接续、原范围留存和需先处理的事项。符合条件的在审备案、年度自查、现场检查和带证据隐患可交给承接单位，原件和历史回执按原范围保留。[复杂单位归并与档案分析](BUSINESS_MERGE_ARCHIVE_ANALYTICS.md)
-- 机构可上传备案 ZIP，包内需包含标准命名的备案表与定级报告。测评报告失败后可从「未成功」查看原因、重传，或删除未送审的草稿。材料异常和补正结果同步到三端预警及站内提醒。[业务与验收](BUSINESS_MATERIAL_RECOVERY.md)
-- 机构可复制备案为独立草稿，按状态和版本批量删除或送审，并按筛选导出测评台账。监管可按区县和保护等级预览并批量下发自查，跟踪现场安排、证据、补正和办结。材料有效期支持原件登记、三端续传审核和站内提醒，监管可预览和配置定向预警。[业务规则及验收](BUSINESS_BATCH_AND_VALIDITY.md)
-- 现场跟进和监管复核会按办理阶段进入统一工作台。原运营单位可从截止提醒直达现场检查。材料到期登记支持筛选和分页下载待登记的正式原件，并在落库前核验历史归属。[现场待办与原件补录](BUSINESS_SITE_FOLLOWUP.md)
-- 已通过且有效的备案可发起变更或注销。同一备案处理一份未办结申请，草稿或退回申请可撤回并保留留痕。变更和注销在终审通过时生效，历史申请、备案及已关联的报告可追溯。
-- 运营者可为在审首报、变更和注销申请撤回。监管确认后释放在审占用，驳回则恢复原审核阶段和期限。原材料和回执按原归属可查。[三端办理闭环](BUSINESS_REVIEW_CLOSURE.md)
-- 实施报备支持常规报备和变更报备，经过受理、初审、终审及监管复核。变更以首次提交时的北京时间自然年计算，每份备案最多三次有效变更。补正重提沿用原额度，已撤销的变更报备再提交时重新核对年度额度。机构可在待受理或退回补正时撤销，撤销后可编辑原报备。第二次及之后被监管人工退回时触发可配置的审批冷却，默认 15 天。运营者等其他入口沿用各自的撤销时限。
-- 整改规划关联有效备案下已通过的测评报告。录入风险、措施、责任和期限后，提交需附整改规划方案、责任分工表及实施计划表。首次上传材料后锁定关联报告。支持期限筛选、统计、退回补正和重新审核。
-- 整改审批通过后按风险项登记隐患台账。历史已通过的规划可在详情手动同步，重复同步保留现有记录。隐患需提交本轮证据和说明，由测评机构上传本轮复测报告并通过复测，随后监管端复核销项。退回后须补传证据，销项后仍保留历史和证据。
-- 监管可在有效备案下直接登记系统漏洞和重大风险并派单。重大风险支持向当前整改或复测方发站内督办，同一事项按上海日期去重。两类台账均支持筛选后导出 CSV。[业务与验收](BUSINESS_HAZARD_LEDGER.md)
-- 整改待办展示待审核规划、待复核隐患和临期、逾期条目，可从工作台进入详情。期限按中国时区计算，已销项的隐患退出未完成统计。
-- 三端预警中心可按各自归属查看业务时限。监管从有效备案登记、修订或办结系统测评到期事项，填写实际到期日期和依据。系统向当前运营者和测评机构发送临期与到期站内通知，并保留签收记录。运营者按上海关闭日期导出本单位处置台账，监管监督线索记录仍超期的隐患并保留历史。驾驶舱按有效备案所属单位名录区县展示未销项风险。「全息档案 → 系统档案」维护资产和备案覆盖清册，驾驶舱从清册计算全局和区县覆盖率，并从有效备案统计已登记资产。
-- 单位档案维护统一供应商主档，系统档案从登记关系生成拓扑。驾驶舱可导入本机区县 GeoJSON 查看风险分布，并按已登记的行业和问题分类统计。[档案和驾驶舱口径](BUSINESS_MERGE_ARCHIVE_ANALYTICS.md)
-- 驾驶舱对外提供**同比环比**：`/dashboard/district-response` 返回 `comparison`，按当前有效备案范围，在当前窗口、紧邻的等长上期窗口和去年同期的等长窗口之间给出**真实计算**的对照。流量型指标（新增备案、新增测评报告、触发预警、隐患销项）按事件发生时间落入窗口计数；存量型指标（未销项隐患、活跃预警、综合风险指数、整改完成率）按窗口末时点重放，即"该时点已创建且尚未销项"的隐患与"该时点已触发且尚未关闭"的预警。变化率、上期为 0 时改按数量比较；去年同期窗口没有数据时返回 `hasYearAgo=false`，界面显示"同比 —"而不编造数字。窗口天数可用 `window` 查询参数指定（1–365，缺省 30）。
-- 驾驶舱对外提供**综合风险指数**与**当前范围待办汇总**：前者按逾期 40%、高风险 40%、待机构复测 20% 加权并封顶 100 分，落在 `risk-by-district` 的每个区县与 `district-response` 的 `risk` 字段；后者汇总当前范围的待办总数、四类待办计数、最重区县与中文结论，落在 `district-response` 的 `duty` 字段。驾驶舱界面据此把区县按风险指数浮起成三维沙盘，并在顶部给出可直接投屏的态势结论。
-- 机构和运营者可在单据详情与业务时限跟踪报送后正在其他端办理的审核，使用相同阶段及日历。监督检查可以按备案或真实超期线索下发，指定运营单位上传两类材料，监管退回补正或办结，原证据及收件历史可追溯。
-- 报告提取支持 DOCX、文本 PDF 及扫描 PDF 的「资产清单」「漏洞详情」「风险等级」「整改建议」。发起后即入队，页面可查看排队、提取和失败状态，失败后可重试。任务持久化在 PostgreSQL，服务重启后可以回收过期的在途任务。DOCX 保留段落，PDF 保留物理页、文本块位置和提取来源。校对形成独立版本和留痕。
-- 监管依据终审通过报告的材料登记并留存结构化得分、结论和三类风险项数。运营者按可见范围看年度趋势，两期可对比结果和已批整改问题。
-- 运营者可下载有权查看的终审报告正文和随附整改规划。复杂归并会封存原可交付范围，使原单位仍能查看已有报告与对应的整改要求。
-- 知识库支持五类条目的录入、编辑、查看和标签维护，可以录入正文或导入 UTF-8 TXT、Markdown 文本。关键词匹配标题、来源、正文和标签，可与分类、来源组合查询。编辑和标签维护共享条目版本。
-- 备案详情的材料规则预审核对必传材料，并按 12 项展示内容结论与原件依据。监管员按辖区逐项保存结论和备注。拆分前同一材料版本的「系统信息和单位信息」人工意见作为历史记录在材料审阅页只读展示。材料、审核规则或模型参数变动后，旧预审标记过时。
-- 整改方案、责任分工表和实施计划表可从当前范围的规划下载本地参考模板。监管受理实施报备时自动核对报备字段、日期、关联备案信息、名录和变更额度，发现明确不一致时退回补正并记录未通过项。监管在知识条目中维护法规和标准条款。测评合规根据明确题名和条款号列候选，也可人工选条款。登记保留证据、知识及条款版本。[办理规则及验收](BUSINESS_DAILY_OPERATIONS.md)
-- 业务 API 通过账号会话及角色校验，登录和运营单位注册入口可匿名访问。本机模式限制回环地址。部署启用内网模式时，服务使用配置地址和网段检查连接。两种模式都限制 Host 和请求来源。业务接口采用专用 DTO，附件返回业务地址和文件字段，未知写入字段被拒绝。
-
-## 备案详情的 AI 预审
-
-`Ai_Agent/grade-business` 管理办件权限、附件、必传材料政策、授权、任务队列、结果入库、
-材料预览和人工复核。浏览器只访问平台的业务接口。独立运行的 `DBFilingReviewer`
-统一维护原件取证、内容规则、图文比对、跨章核验、模型交互和审核结论。
-两个进程通过受保护的 HTTP 接口通信，审核服务无需访问平台数据库或附件目录。
-
-### 配置与启动
-
-平台设置 `REVIEW_SERVICE_URL` 和 `REVIEW_SERVICE_TOKEN`，单机开发可用
-`http://127.0.0.1:18446`。两项全空时停用新预审，历史记录和其他业务仍可用。
-只配置其中一项会报错。内网发布前按 [平台接入配置](deploy/reviewer.env.example)
-在发布主机准备仅发布账号可读写的 `reviewer.env`，只填写上述两个字段。
-发布流程校验平台实际加载的配置、服务身份和文本审核能力。
-审核程序的独立部署和回退见 DBFilingReviewer 的 `deploy/README.md`。
-
-两端通过密钥管理工具注入相同的 `REVIEW_SERVICE_TOKEN`，使用至少 32 个字符的高熵随机值。
-不得把令牌放入前端环境、命令行参数、审计导出或版本库。跨主机访问使用受限来源的 HTTPS。
-模型配置、凭据、并发预算、图像区域和脱敏策略只在审核端设置，见 DBFilingReviewer 的
-`README.md` 和 `api/v1/openapi.yaml`。服务端需要持久化续审时配置独占的
-`REVIEW_CACHE_DIR`，保留加密检查点和原件转换缓存。
-
-在 DBFilingReviewer 根目录用 `go run ./cmd/reviewer` 启动本机开发实例。
-不提供 `REVIEW_MODEL_CONFIG` 时可以只运行服务内的确定性规则。
-在平台 `grade-business/` 目录注入接入配置后按上文启动管理端。
-`go run ./cmd/manager filing-reviewer-ready` 用服务令牌检查版本和文本模型启用状态。
-仅配置确定性规则的测试实例无法通过要求模型能力的发布探针。探针不调用模型，
-付费验收需单独授权并从审核程序执行。升级时先准备兼容的审核版本，再切换平台，
-轮换凭据前排空在途任务。审核服务不可用时平台保留历史记录，禁止把未执行的核验计作通过。
-
-### 提交、续审与撤销
-
-1. 上传材料后，平台可调用 `POST /v1/prepare` 提前读取本版原件。预读失败不阻塞正式审核。
-   平台按办件校验附件归属、当前版本、名称、类型、大小及已登记的摘要，再按原始字节传送。
-   名录来自当前绑定的单位。同单位已批准的历史原件由 `POST /v1/directory-history` 核实对象编号。
-   无法核实的历史保留缺口。预读和历史取证均不调用模型。
-2. 页面通过 `POST /api/v1/filings/{id}/prechecks` 发起预审。每案分别取得外部处理授权
-   `authorizeExternalProcessing` 和目标图授权 `authorizeTargetImages`，整图授权依赖外部处理授权。
-   未授权外发时独立服务只执行本地规则。新批次记录授权账号与时间，重复点击和同批续审沿用原授权。
-3. 平台获取 `GET /v1/profile` 并将本批材料和授权发送至 `POST /v1/audits`。
-   排队时先显示必传材料检查与待核范围，随后通过 NDJSON 按阶段保存首版、材料进度和调用用量。
-   只有校验通过的唯一终态回执可以发布。未核实内容、外部待查和技术未完成分别展示。
-   `completedWithGaps` 和 `gapCodes` 提示未覆盖范围，`integrityProblems` 标明结果自洽问题。
-4. 每笔备案同时只运行一个批次。相同材料摘要、授权、名录、规则及服务版本下，
-   普通重审可复用有效检查点。过期、换版或未保存的步骤需重新执行。
-   从头重审使用 `?force=true`。点击「立即结束审核」会停止所选批次及同案更早的在途任务。
-   单图补审须验证原批次授权、材料版本和图像缺口，保留其余审核结果与原件位置。
-5. 平台保存历史批次、用量、脱敏调用摘要和复核意见。审核服务仅在明确启用
-   `REVIEW_AUDIT_CALL_CONTENT` 后回传脱敏调用正文。已存的旧版脱敏记录可通过
-   `POST /v1/trace-restore` 补全调用摘要，缺少供应商计量的费用保持未知。
-
-### 审阅和定位
-
-- 监管员按辖区查看备案表、定级报告、合订件或 ZIP 成员。每个问题保留同一对象和原件范围内的证据。
-  变更材料后，单独核实同一对象的对应检查点才可确认问题已修复。
-- 系统名称、负责人、等级、数据类别等跨材料差异由审核端核对。拓扑图按设备、数量、区域和连接关系
-  与正文分别比对。无法辨认、脱敏失败或缺少对应引文时保留具体缺口。
-- 旧 DOC 由两个进程各自转换。原始附件仍可下载。优先按同一附件的书签、物理页或表格坐标定位，
-  对转换差异和历史合订件只沿用能确认范围的原文锚点。无法唯一定位时保留文件入口。
-- 备案列表展示当前版本已核实的行业。人工批注、未核实事项和历史审核记录继续由平台保存，
-  结论变化不覆盖旧批次。终态的 `resultSha256` 用于核对存储的规则结论与覆盖信息。
-
-### 只读契约与离线评测
-
-平台只读类型及历史导航助手由 DBFilingReviewer 的 `scripts/hostcontract` 生成。
-调整服务契约时，在审核仓库根目录执行以下命令。`PLATFORM_DIR` 指向待核对的
-`Ai_Agent/grade-business` 目录。生成成功后先检查差异，按需更新平台生成文件并验证历史回执兼容性。
-平台编译时无需引入审核仓库。
-
-```sh
-contract_file=$(mktemp)
-go run ./scripts/hostcontract > "$contract_file" &&
-  diff -u "$PLATFORM_DIR/internal/filingcontract/view_gen.go" "$contract_file"
-```
-
-离线基准、合成材料、标注和回放工具在 DBFilingReviewer 的 `scripts/benchmark`、
-`cmd/filing-audit-benchmark` 和 `tests/`。在审核仓库根目录执行
-`go test ./tests/filing_audit_plan ./scripts/benchmark`，评测命令和输入说明见
-`tests/FILING_AUDIT_EVALUATION.md`。带原文的审计包、人工批注和材料仅存放在获准的私有目录。
-
-## 执行验收
-
-涉及备案审核的集成用例需要本机隔离的 DBFilingReviewer 测试实例。
-平台测试进程设置指向该实例的回环 `REVIEW_SERVICE_URL` 和同一临时 `REVIEW_SERVICE_TOKEN`，
-使用合成材料并关闭外部模型。测试数据库只允许使用下述隔离库。
-
-在业务仓库根目录执行。先运行 `python3 tests/repository_preflight.py` 核对内网主线与工作区状态。
-
-```sh
-go test -race -count=1 ./...
-go vet ./...
-pnpm --dir web typecheck
+go test ./...
 pnpm --dir web test
-grade_business_verify_dir=$(mktemp -d "${TMPDIR:-/tmp}/grade-business-verify.XXXXXXXX")
-pnpm --dir web exec vite build --outDir "$grade_business_verify_dir"
+pnpm --dir web typecheck
+pnpm --dir web build
+pnpm --dir web build:review
 ```
 
-路由权限和四角色业务链的验收见上文「角色与权限底座」。集成测试只向独立的 `grade_business_test` 库显式配置 `GRADE_BUSINESS_TEST_DSN` 或 `GRADE_ACCESS_TEST_DSN`，测试结束后清理专用 schema。
+数据库集成测试使用独立测试库。相关环境变量和真实数据库测试命令见 [执行验收](docs/deployment/platform.md#执行验收) 和 [GitHub Actions 配置](.github/workflows/ci-cd.yml)。
+
+## 部署
+
+- 项目以 `main` 为长期分支。改动通过短期分支提交 PR，合入后清理对应分支。
+- [Web 流水线](.github/workflows/ci-cd.yml) 按变更选择测试。需要发布的变更合入 `main` 并通过检查后，自动发布到 GitHub `test` 环境。仅改文档、设计、备案模板或独立审核专属文件时不发布 Web。测试环境的 `DEEPSEEK_API_KEY` 从 GitHub Actions Secrets 注入。
+- [独立报告审核流水线](.github/workflows/report-review-test.yml) 在相关 PR 验证审核路由、会话、前端和专用镜像。从 `main` 手动选择预构建、发布、启用或回滚。详见[独立发布说明](docs/review/report-review-independent-release.md)。
+- 内网 Ubuntu 由 Gitea Runner 发布，使用独立的业务数据库与附件目录。[内网发布说明](docs/deployment/platform.md#gitea-发布到-ubuntu)
+
+## 仓库与文档
+
+[文档索引](docs/README.md) · [设计与预览](design/README.md) · [接口契约](api/openapi.yaml)
+
+仓库根目录也是 Go 模块和两套 Docker 镜像的构建上下文。Go 模块名仍为 `grade-business`。
+从旧检出升级时，先核对本地未跟踪的配置、附件及测试资料。旧目录下的 `deploy/.env`、
+`data/`、`config/` 和 `scripts/benchmark/` 不随 Git 迁移，请保留原有访问权限并按需迁移。
+服务器上的数据卷、服务名和运行时绝对路径保持不变。
+
+| 位置 | 内容 |
+| --- | --- |
+| [`cmd/`](cmd/) | Go 服务入口和账号开通工具 |
+| [`internal/`](internal/) | 业务服务、数据范围校验和授权 |
+| [`web/`](web/) | 三端 Vue 前端和驾驶舱 |
+| [`web/public/review/`](web/public/review/) | 审核工作台静态资源，独立 Vue 入口见 [web/src/report-review/](web/src/report-review/) |
+| [`migrations/`](migrations/) | PostgreSQL 数据库迁移 |
+| [`deploy/`](deploy/) | Docker Compose 与发布脚本 |
+| [原型](design/prototypes/) · [定级材料模板](templates/filing/) | 页面设计稿与定级备案材料 |
+
+- [三端业务操作手册](docs/manuals/THREE_PORTAL_BUSINESS_MANUAL.md)
+- [角色与权限清单](docs/product/角色与权限清单.md)
+- [OpenAPI 接口契约](api/openapi.yaml)
+- [运营者备案办理](docs/business/BUSINESS_OPERATOR_FILING.md)
+- [备案材料 AI 预审配置](docs/deployment/platform.md#备案详情的-ai-预审) · [M8 AI 智能审核接入](docs/review/AI_REVIEW_INTEGRATION.md)

@@ -46,6 +46,21 @@ func (s *Service) Protect(mux *http.ServeMux) http.Handler {
 	mux.HandleFunc("PATCH "+adminUsersPattern+"/{id}", s.adminUserUpdate)
 	mux.HandleFunc("GET "+adminUserOptionsPattern, s.adminUserOptions)
 	s.registerOperatorRegistration(mux)
+	return s.protect(mux, false)
+}
+
+// ProtectReportReview 用途：保护独立审核服务与其只读平台资料路由。
+// 参数：mux 为只注册审核或审核只读资料的路由。
+// 返回值：复用平台会话和权限校验的处理器。
+func (s *Service) ProtectReportReview(mux *http.ServeMux) http.Handler {
+	mux.HandleFunc(aiReviewContextPattern, s.current)
+	return s.protect(mux, true)
+}
+
+// protect 用途 统一处理内网会话、辖区检查与独立报告审核的权限校验。
+// 参数 mux 为对应服务的路由表，reviewOnly 表示所有受保护接口都需要报告审核权限。
+// 返回值 带请求上下文和身份检查的处理器。
+func (s *Service) protect(mux *http.ServeMux, reviewOnly bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r = r.WithContext(s.withRequestInfo(r.Context(), r))
 		_, pattern := mux.Handler(r)
@@ -58,14 +73,14 @@ func (s *Service) Protect(mux *http.ServeMux) http.Handler {
 			mux.ServeHTTP(w, r)
 			return
 		}
-		s.authorize(w, r, mux, pattern)
+		s.authorize(w, r, mux, pattern, reviewOnly)
 	})
 }
 
 // authorize 为业务接口核对会话、首登改密状态及角色和主体权限。
-// 参数 w、r 为 HTTP 环境，next 为原路由，pattern 为匹配的接口模式。
+// 参数 w、r 为 HTTP 环境，next 为原路由，pattern 为匹配模式，reviewOnly 指示必须具有报告审核权限。
 // 返回值 无。
-func (s *Service) authorize(w http.ResponseWriter, r *http.Request, next http.Handler, pattern string) {
+func (s *Service) authorize(w http.ResponseWriter, r *http.Request, next http.Handler, pattern string, reviewOnly bool) {
 	w.Header().Set("Cache-Control", "no-store")
 	actor, err := s.session(r)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -95,7 +110,7 @@ func (s *Service) authorize(w http.ResponseWriter, r *http.Request, next http.Ha
 		httpx.Error(w, 403, "password_change_required", "请先修改初始密码。")
 		return
 	}
-	if !allowed(actor, pattern) || !bindSubject(r, actor, pattern) {
+	if (reviewOnly && !allowed(actor, reportAuditPattern)) || !allowed(actor, pattern) || !bindSubject(r, actor, pattern) {
 		s.record(ctx, actor, "denied", pattern)
 		httpx.Error(w, 403, "permission_denied", "当前账号无权访问此业务。")
 		return

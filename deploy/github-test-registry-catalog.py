@@ -14,12 +14,10 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener, parse_http_list
 
+from github_test_images import CI_TAG, REVIEWER_PREFIX, TAG, CatalogError, registry_location
+
 
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
-TAG = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}")
-CI_TAG = re.compile(r"[0-9a-f]{40}-[1-9][0-9]*-[1-9][0-9]*")
-ACR_HOST = re.compile(r"([a-z0-9][a-z0-9-]*-registry)\.(cn-[a-z0-9-]+)\.cr\.aliyuncs\.com")
-REPO_PATH = re.compile(r"[a-z0-9][a-z0-9_.-]{0,127}/[a-z0-9][a-z0-9_.-]{0,127}")
 INDEX_TYPES = {
     "application/vnd.oci.image.index.v1+json",
     "application/vnd.docker.distribution.manifest.list.v2+json",
@@ -42,30 +40,12 @@ TOTAL_TIMEOUT = 100
 WORKERS = 8
 
 
-class CatalogError(Exception):
-    """目录查询可安全报告的失败。"""
-
-
 class RejectRedirects(HTTPRedirectHandler):
     # 用途 拒绝转发携带仓库凭据的请求。
     # 参数 req、fp、code、msg、headers、newurl 为标准库提供的重定向信息。
     # 返回值 无，标准库随后将这次请求作为 HTTP 错误处理。
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
-
-
-# 用途 校验公网 ACR 和对应 VPC 地址，得到公开入口、仓库名和认证区域。
-# 参数 public_repository、pull_repository 为平台已核实的两种仓库引用。
-# 返回值 公网 HTTPS 根地址、仓库名称和区域；输入越界时抛错。
-def registry_location(public_repository, pull_repository):
-    host, sep, repo = public_repository.partition("/")
-    match = ACR_HOST.fullmatch(host)
-    if not (match and sep and REPO_PATH.fullmatch(repo)):
-        raise CatalogError("镜像目录查询的仓库地址无效。")
-    instance, region = match.groups()
-    if pull_repository != f"{instance}-vpc.{region}.cr.aliyuncs.com/{repo}":
-        raise CatalogError("公网和 VPC 镜像仓库不一致。")
-    return f"https://{host}", repo, region
 
 
 # 用途 拒绝重复 JSON 字段，避免对同一清单产生不同解释。
@@ -322,7 +302,8 @@ def resolve(image_id, public_repository, pull_repository, username, password, op
     registry.authenticate(username, password)
     tags, truncated = registry.list_tags()
     # 先查本流程尚未验证的历史标签，再考虑 CI 格式标签。
-    candidates = sorted(tags, key=lambda tag: (bool(CI_TAG.fullmatch(tag)), tag))
+    platform_tags = (tag for tag in tags if not tag.startswith(REVIEWER_PREFIX))
+    candidates = sorted(platform_tags, key=lambda tag: (bool(CI_TAG.fullmatch(tag)), tag))
     checked = errors = 0
     first_error = ""
     with ThreadPoolExecutor(max_workers=WORKERS) as pool:

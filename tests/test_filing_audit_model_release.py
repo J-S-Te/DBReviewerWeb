@@ -100,8 +100,16 @@ class FilingServiceRelease(unittest.TestCase):
         self.assertIn("EnvironmentFile=%s/reviewer.env", lan)
         self.assertNotIn("lan_filing_model.py", lan)
         compose = (ROOT / "deploy/compose.github-test.yaml").read_text()
+        # 内网在受限的环境文件中指定服务地址，云端由只读路由切换实例。
+        sample = (ROOT / "deploy/reviewer.env.example").read_text()
+        self.assertEqual(release.REQUIRED, set(TEST_ENV))
         for key in TEST_ENV:
-            self.assertIn(key, compose)
+            self.assertIn(f"\n{key}=", sample)
+        self.assertIn("FILING_REVIEWER_ENABLED: ${FILING_REVIEWER_ENABLED:-true}", compose)
+        self.assertIn("FILING_REVIEWER_ROUTE: /run/filing-reviewer/current", compose)
+        self.assertIn(":/run/filing-reviewer:ro", compose)
+        self.assertIn("REVIEW_SERVICE_TOKEN: ${REVIEW_SERVICE_TOKEN:-}", compose)
+        self.assertNotIn("REVIEW_SERVICE_URL:", compose)
         self.assertNotIn("DEEPSEEK_", compose)
         cloud = (ROOT / "deploy/github-test.sh").read_text()
         self.assertIn("filing-reviewer-ready", cloud)
