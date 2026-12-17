@@ -6,7 +6,7 @@ import SignInClock from '../components/SignInClock.vue'
 import SignInScene from '../components/SignInScene.vue'
 import { api, errorText } from '../lib/api'
 import { canVisit, reviewLoginDestination, session, type Session } from '../lib/session'
-import { cityFromLoginRoute, loginCityCode, loginDestination, rememberLoginCity } from '../lib/loginEntry'
+import { cityFromLoginRoute, loginCityCode, loginDestination } from '../lib/loginEntry'
 import '../features/signin3d/styles.css'
 
 const route = useRoute()
@@ -106,9 +106,6 @@ async function loadLoginAreas() {
   }
 }
 
-watch(() => changing.value ? null : loginCity.value, (city) => {
-  if (city !== null) rememberLoginCity(city ?? '')
-}, { immediate: true })
 watch(loginAreasPath, (path) => {
   loginArea.value = ''
   loginAreas.value = []
@@ -363,7 +360,8 @@ async function logout() {
           </span>
           <span>会话采用 HttpOnly Cookie<span v-if="encrypted"> · HTTPS</span></span>
           <span v-if="!changing" aria-hidden="true">·</span>
-          <RouterLink v-if="!changing" class="link-btn login-card__register" to="/operator-register">
+          <RouterLink v-if="!changing" class="link-btn login-card__register"
+            :to="{ path: '/operator-register', query: { city: loginCity || undefined } }">
             运营单位注册与进度查询
           </RouterLink>
         </div>

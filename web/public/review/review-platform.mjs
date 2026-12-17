@@ -313,6 +313,8 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
   const watermark = createScreenWatermark(document, readBase + '/screen-watermark');
   const state = { actor: null, reports: null, report: null, files: null, events: null, knowledge: null, entry: null, errors: {}, loading: true, cursor: '', previous: [], next: '', filters: { keyword: '', status: '' }, kbCursor: '', kbPrevious: [], kbNext: '', kbFilters: { keyword: '', category: '' }, entryID: '', detailTab: 'overview', resultTab: 'ai', route: { name: 'dashboard', reportID: '' } };
   let generation = 0, controller, timer, resumeTimer, active = false;
+  // 手动刷新会先清空页面身份，单独保留上一次已验证会话的登录入口。
+  let loginCityCode;
   let reportListScroll = 0, compactListScroll = 0, reportFocus = null;
   const selectedID = () => state.route.reportID;
   const href = name => routeHref(name, selectedID());
@@ -810,14 +812,22 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
     el('platform-error').hidden = false;
     render();
     const returnTo = '?redirect=' + encodeURIComponent('/review/' + location.hash);
-    if (error.status === 401) location.replace('/login' + returnTo);
-    else if (error.code === 'password_change_required') location.replace('/account/password' + returnTo);
+    if (error.status === 401) {
+      const city = loginCityCode === undefined ? '' : '&reviewCity=' + encodeURIComponent(loginCityCode);
+      location.replace('/login' + returnTo + city);
+    } else if (error.code === 'password_change_required') {
+      location.replace('/account/password' + returnTo);
+    }
   }
   function temporaryFailure(error) {
     return error.code !== 'password_change_required' && (error.cause instanceof TypeError || error.status >= 500);
   }
 
+  // 用途 更新审核工作台的登录入口、当前身份与显示范围。
+  // 参数 actor 为通过会话校验的账号。
+  // 返回值 无。
   function showSession(actor) {
+    loginCityCode = actor.cityCode ?? '';
     state.actor = actor;
     watermark.update(actor);
     if (actor.dataScope === 'AREA' && state.filters.status === 'draft') {

@@ -46,6 +46,7 @@ type registrationInput struct {
 	Phone       string  `json:"phone"`
 	Username    string  `json:"username"`
 	Password    string  `json:"password"`
+	CityCode    string  `json:"cityCode"`
 	AreaCode    *string `json:"areaCode"`
 }
 
@@ -80,10 +81,15 @@ type registrationDecision struct {
 	Verified bool   `json:"verified"`
 }
 
-// normalizeRegistration 统一注册字段格式并校验申请资料。
-// 参数 input 为申请人填写的单位、联系人和登录凭据。
-// 返回值 必填字段、信用代码及密码均有效时为真。
+// normalizeRegistration 用途 规范注册资料并核对城市入口与申请人选择的行政归属。
+// 参数 input 为注册资料，通用入口和旧客户端允许省略城市代码。
+// 返回值 资料有效且所选辖区符合入口限制时为真。
 func normalizeRegistration(input *registrationInput) bool {
+	if input.CityCode != "" && (input.AreaCode == nil ||
+		geoarea.CityCodeForArea(*input.AreaCode) != input.CityCode) {
+		return false
+	}
+
 	input.UnitName = strings.TrimSpace(input.UnitName)
 	input.CreditCode = strings.ToUpper(strings.TrimSpace(input.CreditCode))
 	input.ContactName = strings.TrimSpace(input.ContactName)

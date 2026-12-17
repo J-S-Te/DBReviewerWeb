@@ -61,7 +61,10 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
   })
   if (!response.ok) {
     const error = await responseError(response)
-    if (error.code === 'authentication_required' && !path.startsWith('/auth/')) {
+    // 会话探测由导航守卫处理，避免失效后再次触发同一跳转。
+    if (error.code === 'authentication_required' &&
+      (!path.startsWith('/auth/') || path === '/auth/password' || path === '/auth/logout') &&
+      path !== '/ai-review/context') {
       window.dispatchEvent(new Event('grade-business-session-expired'))
     }
     if (path.startsWith('/dashboard/') &&
