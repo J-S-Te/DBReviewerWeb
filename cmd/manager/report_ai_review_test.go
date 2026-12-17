@@ -49,16 +49,26 @@ func TestStandaloneReportUpload(t *testing.T) {
 	handler := routes(settings{address: "127.0.0.1:18549"}, db, records, precheck.New(db, materialSource(records)),
 		http.NotFoundHandler(), runtimeServices{reportReview: jobs})
 	hit := accessRequest(t, handler)
-	for _, name := range []string{"upload-owner", "upload-other"} {
+	login := func(name, area string) *http.Cookie {
+		t.Helper()
+		role := access.Regulator
+		if area == "" {
+			role = access.SystemAdmin
+		}
 		_, err := access.Provision(t.Context(), db, access.AccountInput{
-			Username: name, Name: "上传集成测试", PersonKey: name, Role: access.SystemAdmin, Password: testInitialPassword,
+			Username: name, Name: name, PersonKey: name, Role: role, AreaCode: area, Password: testInitialPassword,
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
+		return accessLogin(t, hit, name, area)
 	}
-	owner := accessLogin(t, hit, "upload-owner")
-	other := accessLogin(t, hit, "upload-other")
+	owner := login("upload-owner", "330203")
+	peer := login("upload-peer", "330203")
+	sibling := login("upload-sibling", "330205")
+	city := login("upload-city", "330200")
+	other := login("upload-other", "330800")
+	admin := login("superadmin", "")
 	pdf, err := os.ReadFile("../../internal/reportextract/testdata/text.pdf")
 	if err != nil {
 		t.Fatal(err)
@@ -113,10 +123,56 @@ func TestStandaloneReportUpload(t *testing.T) {
 	original := metadata + "/pdf"
 	hit(nil, "GET", endpoint, nil, 401)
 	if listed := hit(owner, "GET", endpoint, nil, 200).Body.String(); !strings.Contains(listed, saved.ID) || strings.Contains(listed, otherSaved.ID) {
-		t.Fatalf("独立上传列表必须按账号隔离：%s", listed)
+		t.Fatalf("独立上传列表必须按辖区隔离：%s", listed)
 	}
 	if listed := hit(other, "GET", endpoint, nil, 200).Body.String(); !strings.Contains(listed, otherSaved.ID) || strings.Contains(listed, saved.ID) {
 		t.Fatalf("另一账号的独立上传列表发生越权混入：%s", listed)
+	}
+	cityFile := upload(city, "市本级.pdf", pdf, 201)
+	siblingFile := upload(sibling, "江北区.pdf", pdf, 201)
+	adminFile := upload(admin, "管理员.pdf", pdf, 201)
+	var legacyID string
+	err = db.QueryRow(t.Context(), `INSERT INTO report_ai_review_uploads
+        (id,owner_id,request_id,file_name,source_sha256,source_bytes)
+        SELECT gen_random_uuid(),owner_id,gen_random_uuid(),'历史.pdf',source_sha256,source_bytes
+        FROM report_ai_review_uploads WHERE id=$1 RETURNING id::text`, saved.ID).Scan(&legacyID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkList := func(cookie *http.Cookie, query string, want ...string) {
+		t.Helper()
+		raw := hit(cookie, "GET", endpoint+query, nil, 200).Body.Bytes()
+		var page struct{ Items []cases.Attachment }
+		if err := json.Unmarshal(raw, &page); err != nil || len(page.Items) != len(want) {
+			t.Fatalf("独立目录期望 %v，实际 %s，错误 %v", want, raw, err)
+		}
+		for _, id := range want {
+			if !strings.Contains(string(raw), id) {
+				t.Fatalf("独立目录遗漏 %s，实际 %s", id, raw)
+			}
+		}
+	}
+	checkList(admin, "", saved.ID, otherSaved.ID, cityFile.ID, siblingFile.ID, adminFile.ID, legacyID)
+	checkList(city, "", saved.ID, cityFile.ID, siblingFile.ID)
+	checkList(peer, "", saved.ID)
+	checkList(sibling, "", siblingFile.ID)
+	checkList(other, "", otherSaved.ID)
+	checkList(city, "?cursor="+otherSaved.ID)
+	checkList(peer, "?q=市本级")
+	hit(peer, "GET", endpoint+"?areaCode=330200", nil, 400)
+	hit(owner, "GET", endpoint+"/"+legacyID, nil, 404)
+	hit(admin, "GET", endpoint+"/"+legacyID, nil, 200)
+	hit(city, "GET", endpoint+"/"+adminFile.ID, nil, 404)
+	hit(owner, "GET", endpoint+"/"+cityFile.ID, nil, 404)
+	hit(sibling, "GET", original, nil, 404)
+	for _, viewer := range []*http.Cookie{peer, city, admin} {
+		hit(viewer, "GET", metadata, nil, 200)
+		hit(viewer, "GET", original, nil, 200)
+	}
+	listed := hit(admin, "GET", endpoint, nil, 200).Body.String()
+	if !strings.Contains(listed, `"areaName":"海曙区"`) ||
+		!strings.Contains(listed, `"uploaderName":"upload-owner"`) {
+		t.Fatal("管理员目录未显示上传时的辖区和上传人", listed)
 	}
 	hit(owner, "GET", metadata, nil, 200)
 	hit(other, "GET", metadata, nil, 404)
@@ -142,13 +198,13 @@ func TestStandaloneReportUpload(t *testing.T) {
 	input := aireview.StartInput{AttachmentID: saved.ID, ExpectedProfile: engine.Profile(), ExpectedRevision: 0,
 		Pages: "all", Mode: "DETERMINISTIC", IdempotencyKey: uploadKey, Authorized: true}
 	hit(other, "POST", path, input, 404)
-	result := hit(owner, "POST", path, input, 202)
+	result := hit(city, "POST", path, input, 202)
 	var job aireview.Job
 	if err = json.Unmarshal(result.Body.Bytes(), &job); err != nil || job.ID == "" ||
 		job.ReportID != saved.ID || job.SourceSHA256 != digest || job.Pages == "all" {
 		t.Fatalf("未从独立原件冻结整报任务：%+v %v", job, err)
 	}
-	if retry := hit(owner, "POST", path, input, 202).Body.String(); !strings.Contains(retry, job.ID) {
+	if retry := hit(city, "POST", path, input, 202).Body.String(); !strings.Contains(retry, job.ID) {
 		t.Fatal("审核任务重试生成了新批次")
 	}
 	ctx, stop := context.WithCancel(t.Context())
@@ -173,6 +229,18 @@ func TestStandaloneReportUpload(t *testing.T) {
 				t.Fatal("未操作的发现应保留机器结果，默认显示由页面处理")
 			}
 			hit(other, "GET", path+"/latest", nil, 404)
+			for _, viewer := range []*http.Cookie{peer, city, admin} {
+				hit(viewer, "GET", path+"/latest", nil, 200)
+				hit(viewer, "GET", path+"/"+job.ID+"/original", nil, 200)
+				hit(viewer, "GET", path+"/"+job.ID+"/result", nil, 200)
+				hit(viewer, "GET", path+"/"+job.ID+"/markdown", nil, 200)
+				hit(viewer, "GET", path+"/"+job.ID+"/evidence/source%2F1", nil, 200)
+			}
+			for _, suffix := range []string{"/result", "/original", "/markdown", "/page-view",
+				"/events", "/findings", "/evidence/source%2F1"} {
+				hit(sibling, "GET", path+"/"+job.ID+suffix, nil, 404)
+				hit(other, "GET", path+"/"+job.ID+suffix, nil, 404)
+			}
 			frozen := hit(owner, "GET", path+"/"+job.ID+"/original", nil, 200)
 			if !bytes.Equal(frozen.Body.Bytes(), pdf) {
 				t.Fatal("审核归档与上传原件字节不同")
@@ -206,6 +274,18 @@ func TestStandaloneReportUpload(t *testing.T) {
 			if err != nil || records != 2 || !machineUnchanged {
 				t.Fatalf("判定应追加两条历史，机器发现应保留：%d %v %v", records, machineUnchanged, err)
 			}
+			// 调区不会搬迁原报告，旧幂等键也不能带回原辖区的回执。
+			_, err = db.Exec(t.Context(), `UPDATE access_accounts SET area_code='330800'
+				WHERE id=(SELECT owner_id FROM report_ai_review_uploads WHERE id=$1)`, saved.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkList(owner, "", otherSaved.ID)
+			hit(owner, "GET", original, nil, 404)
+			hit(owner, "GET", path+"/latest", nil, 404)
+			upload(owner, "独立报告.pdf", pdf, 409)
+			hit(peer, "GET", path+"/latest", nil, 200)
+			hit(admin, "GET", path+"/latest", nil, 200)
 			return
 		}
 		time.Sleep(20 * time.Millisecond)

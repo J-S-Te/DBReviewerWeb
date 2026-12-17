@@ -1,5 +1,5 @@
 import { shallowRef } from 'vue'
-import { api, ApiError, standaloneReportReview } from './api'
+import { api, ApiError, sessionChangeKey, standaloneReportReview } from './api'
 
 export interface DashboardArea {
   name: string
@@ -44,6 +44,15 @@ export function reviewLoginDestination(
   if (!match) return
   const fallbackHash = /^#[^\r\n]*$/.test(inheritedHash) ? inheritedHash : ''
   return '/review/' + (match[1] ?? fallbackHash)
+}
+
+// 同源标签页共享账号。切换登录后重新鉴权，避免把旧账号的原件和上传列表留在审阅页。
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', event => {
+    if (event.key === sessionChangeKey && reviewLoginDestination(location.pathname)) {
+      location.reload()
+    }
+  })
 }
 
 /**

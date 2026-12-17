@@ -14,13 +14,17 @@ export function rememberLoginCity(city: string) {
   }
 }
 
-export function loginDestination(redirect?: string): string {
+// 审核页传回的城市代码仅用于选择固定登录入口，不参与授权。
+export function loginDestination(redirect?: string, cityCode?: string): string {
   let city = ''
   try {
     const stored = sessionStorage.getItem(key)
     if (stored && cities.has(stored)) city = stored
   } catch {
     // 浏览器禁止会话存储时回退到平台入口。
+  }
+  if (cityCode !== undefined) {
+    city = [...cities].find(name => loginCityCode(name) === cityCode) ?? ''
   }
   const path = city ? '/login/' + city : '/login'
   const query = redirect ? '?redirect=' + encodeURIComponent(redirect) : ''

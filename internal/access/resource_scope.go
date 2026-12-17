@@ -23,25 +23,42 @@ func resourcePathID(path, resource string) (string, bool) {
 	return id, true
 }
 
-// regulatorReportOrFilingInScope 用当前监管辖区核对报告或备案的归属。
-func (s *Service) regulatorReportOrFilingInScope(ctx context.Context, resource, id string) (bool, error) {
+// ReviewUploadScope 用途：限定独立上传的读取范围，管理员可读无辖区原件。
+// 参数：districts 为固定 SQL 参数占位符，绑定已鉴权的 Districts 结果。
+// 返回值：用于上传表别名 u 的条件，空数组拒绝所有记录。
+func ReviewUploadScope(districts string) string {
+	return "(" + districts + "::text[] IS NULL OR u.area_code = ANY(" + districts + "::text[]))"
+}
+
+// regulatorReportOrFilingInScope 用途：核对正式办件或独立审核原件的辖区。
+// 参数：ctx 携带监管身份，resource 和 id 指定资源，pattern 为服务端匹配的路由。
+// 返回值：资源在辖区内时返回真，数据库故障返回错误。
+func (s *Service) regulatorReportOrFilingInScope(ctx context.Context, resource, id, pattern string) (bool, error) {
 	kind := "filing"
 	if resource == "reports" {
 		kind = "report"
 	}
-	var found bool
-	err := s.db.QueryRow(ctx, `
+	query := `
 		SELECT EXISTS (
 			SELECT 1 FROM business_cases c
 			JOIN business_cases f ON f.id=COALESCE(c.filing_id,c.id)
 			JOIN directory_parties u ON u.id=f.directory_unit_id AND u.kind='unit'
 			WHERE c.id=$1 AND c.kind=$2 AND btrim(u.district)=ANY($3::text[])
-		)`, id, kind, Districts(ctx)).Scan(&found)
+		)`
+	// 只有审核任务路由共用两种来源，上传标识不能代替正式报告办理或下载附件。
+	if resource == "reports" && isAIReviewPattern(pattern) && strings.Contains(pattern, "/ai-review/runs") {
+		query += ` OR EXISTS (SELECT 1 FROM report_ai_review_uploads u
+			WHERE u.id=$1 AND ` + ReviewUploadScope("$3") + ")"
+	}
+	var found bool
+	err := s.db.QueryRow(ctx, query, id, kind, Districts(ctx)).Scan(&found)
 	return found, err
 }
 
-// guardRegulatorResourceScope 阻止区县监管员通过深层报告/备案地址读取其他辖区数据。
-func (s *Service) guardRegulatorResourceScope(w http.ResponseWriter, r *http.Request, ctx context.Context, actor Principal) bool {
+// guardRegulatorResourceScope 用途：拦截监管员对辖区外办件及审核子资源的访问。
+// 参数：w 和 r 为响应与请求，ctx 携带身份，actor 为当前账号，pattern 为匹配路由。
+// 返回值：允许继续处理时返回真，否则写入错误响应。
+func (s *Service) guardRegulatorResourceScope(w http.ResponseWriter, r *http.Request, ctx context.Context, actor Principal, pattern string) bool {
 	if actor.Role != Regulator {
 		return true
 	}
@@ -50,7 +67,7 @@ func (s *Service) guardRegulatorResourceScope(w http.ResponseWriter, r *http.Req
 		if !ok {
 			continue
 		}
-		allowed, err := s.regulatorReportOrFilingInScope(ctx, resource, id)
+		allowed, err := s.regulatorReportOrFilingInScope(ctx, resource, id, pattern)
 		if err != nil {
 			httpx.Error(w, 503, "scope_unavailable", "暂时无法校验数据范围，请稍后重试。")
 			return false

@@ -370,6 +370,8 @@ export interface UploadedReportSummary {
   fileName: string
   size: number
   uploadedAt: string
+  uploaderName: string
+  areaName?: string
   latestRunStatus?: string
   latestRunAt?: string
 }
