@@ -61,17 +61,18 @@ type memoryCheck struct {
 }
 
 type memoryTask struct {
-	id        string
-	unitID    string
-	ownerID   string
-	title     string
-	status    string
-	version   string
-	current   int64
-	createdAt time.Time
-	updatedAt time.Time
-	revisions []RevisionDetail
-	digests   [][32]byte
+	id         string
+	unitID     string
+	ownerID    string
+	title      string
+	status     string
+	archivedAt *time.Time
+	version    string
+	current    int64
+	createdAt  time.Time
+	updatedAt  time.Time
+	revisions  []RevisionDetail
+	digests    [][32]byte
 }
 
 type memoryRequest struct {
@@ -157,7 +158,12 @@ func (m *memoryStore) list(_ context.Context, unitID, ownerID string, limit int,
 	items := make([]TaskSummary, 0)
 	for _, task := range m.tasks {
 		if task.unitID == unitID && task.ownerID == ownerID {
-			items = append(items, TaskSummary{ID: task.id, Title: task.title, Status: task.status, ResourceVersion: task.version, CurrentRevision: task.current, CreatedAt: task.createdAt, UpdatedAt: task.updatedAt})
+			var archivedAt *time.Time
+			if task.archivedAt != nil {
+				copied := *task.archivedAt
+				archivedAt = &copied
+			}
+			items = append(items, TaskSummary{ID: task.id, Title: task.title, Status: task.status, ArchivedAt: archivedAt, ResourceVersion: task.version, CurrentRevision: task.current, CreatedAt: task.createdAt, UpdatedAt: task.updatedAt})
 		}
 	}
 	sort.Slice(items, func(i, j int) bool {
@@ -182,6 +188,25 @@ func (m *memoryStore) list(_ context.Context, unitID, ownerID string, limit int,
 	return filtered, nil, nil
 }
 
+func (m *memoryStore) unarchive(_ context.Context, unitID, ownerID, taskID, _ string, now time.Time) (taskUnarchiveResult, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	task, err := m.scopedLocked(unitID, ownerID, taskID)
+	if err != nil {
+		return taskUnarchiveResult{}, err
+	}
+	if task.status != "archived" || task.archivedAt == nil {
+		return taskUnarchiveResult{}, errTaskNotArchived
+	}
+	if task.archivedAt.Before(now.UTC().Add(-RetentionRestoreDays * 24 * time.Hour)) {
+		return taskUnarchiveResult{}, errRestoreWindowExpired
+	}
+	task.status = "active"
+	task.archivedAt = nil
+	task.updatedAt = now.UTC()
+	return taskUnarchiveResult{TaskID: task.id, Revision: task.current}, nil
+}
+
 func (m *memoryStore) scopedLocked(unitID, ownerID, taskID string) (*memoryTask, error) {
 	task, ok := m.tasks[taskID]
 	if !ok || task.unitID != unitID || task.ownerID != ownerID {
@@ -198,7 +223,12 @@ func (m *memoryStore) get(_ context.Context, unitID, ownerID, taskID string) (Ta
 		return TaskDetail{}, err
 	}
 	revision := task.revisions[len(task.revisions)-1]
-	return TaskDetail{ID: task.id, Title: task.title, Status: task.status, ResourceVersion: task.version, CurrentRevision: task.current, CreatedAt: task.createdAt, UpdatedAt: task.updatedAt, Content: cloneRaw(revision.Content), ContentDigest: revision.ContentDigest, ParentRevision: cloneParent(revision.ParentRevision), Actor: revision.Actor, Source: revision.Source, ChangeSummary: revision.ChangeSummary, RevisionCreatedAt: revision.CreatedAt}, nil
+	var archivedAt *time.Time
+	if task.archivedAt != nil {
+		copied := *task.archivedAt
+		archivedAt = &copied
+	}
+	return TaskDetail{ID: task.id, Title: task.title, Status: task.status, ArchivedAt: archivedAt, ResourceVersion: task.version, CurrentRevision: task.current, CreatedAt: task.createdAt, UpdatedAt: task.updatedAt, Content: cloneRaw(revision.Content), ContentDigest: revision.ContentDigest, ParentRevision: cloneParent(revision.ParentRevision), Actor: revision.Actor, Source: revision.Source, ChangeSummary: revision.ChangeSummary, RevisionCreatedAt: revision.CreatedAt}, nil
 }
 
 func (m *memoryStore) save(_ context.Context, unitID, ownerID string, cmd saveCommand) (Receipt, error) {
@@ -209,6 +239,9 @@ func (m *memoryStore) save(_ context.Context, unitID, ownerID string, cmd saveCo
 	}
 	task, err := m.scopedLocked(unitID, ownerID, cmd.TaskID)
 	if err != nil {
+		return Receipt{}, err
+	}
+	if err := requireTaskWritable(task.status); err != nil {
 		return Receipt{}, err
 	}
 	if task.current != cmd.ExpectedRevision {
@@ -274,6 +307,9 @@ func (m *memoryStore) restore(_ context.Context, unitID, ownerID string, cmd res
 	if err != nil {
 		return Receipt{}, err
 	}
+	if err := requireTaskWritable(task.status); err != nil {
+		return Receipt{}, err
+	}
 	if task.current != cmd.ExpectedRevision {
 		return Receipt{}, &revisionConflict{CurrentRevision: task.current, UpdatedAt: task.updatedAt}
 	}
@@ -310,7 +346,11 @@ func cloneStoredCheck(check storedCheck) storedCheck {
 func (m *memoryStore) createCheck(_ context.Context, unitID, ownerID string, record storedCheck) (storedCheck, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if _, err := m.scopedLocked(unitID, ownerID, record.TaskID); err != nil {
+	task, err := m.scopedLocked(unitID, ownerID, record.TaskID)
+	if err != nil {
+		return storedCheck{}, err
+	}
+	if err := requireTaskWritable(task.status); err != nil {
 		return storedCheck{}, err
 	}
 	found := false
@@ -374,6 +414,9 @@ func (m *memoryStore) createImport(_ context.Context, unitID, ownerID string, cm
 	defer m.mu.Unlock()
 	task, err := m.scopedLocked(unitID, ownerID, cmd.TaskID)
 	if err != nil {
+		return importRecord{}, err
+	}
+	if err := requireTaskWritable(task.status); err != nil {
 		return importRecord{}, err
 	}
 	if task.current != cmd.Revision {
@@ -508,6 +551,9 @@ func (m *memoryStore) refreshResourceVersion(_ context.Context, unitID, ownerID 
 	if err != nil {
 		return resourceRefreshResult{}, err
 	}
+	if err := requireTaskWritable(task.status); err != nil {
+		return resourceRefreshResult{}, err
+	}
 	if task.current != command.ExpectedRevision {
 		return resourceRefreshResult{}, &revisionConflict{CurrentRevision: task.current, UpdatedAt: task.updatedAt}
 	}
@@ -566,6 +612,9 @@ func (m *memoryStore) createHandoff(_ context.Context, unitID, ownerID string, c
 	defer m.mu.Unlock()
 	task, err := m.scopedLocked(unitID, ownerID, command.TaskID)
 	if err != nil {
+		return storedHandoff{}, err
+	}
+	if err := requireTaskWritable(task.status); err != nil {
 		return storedHandoff{}, err
 	}
 	if task.current != command.Revision {
@@ -634,7 +683,11 @@ func (m *memoryStore) checkDeepCheckQuota(_ context.Context, unitID, ownerID, ta
 func (m *memoryStore) createDeepCheck(_ context.Context, unitID, ownerID string, record storedDeepCheck) (storedDeepCheck, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if _, err := m.scopedLocked(unitID, ownerID, record.TaskID); err != nil {
+	task, err := m.scopedLocked(unitID, ownerID, record.TaskID)
+	if err != nil {
+		return storedDeepCheck{}, err
+	}
+	if err := requireTaskWritable(task.status); err != nil {
 		return storedDeepCheck{}, err
 	}
 	if err := m.checkDeepCheckQuotaLocked(unitID, ownerID, record.TaskID); err != nil {
@@ -729,6 +782,9 @@ func (m *memoryStore) applyImport(_ context.Context, unitID, ownerID string, cmd
 	if err != nil {
 		return Receipt{}, err
 	}
+	if err := requireTaskWritable(task.status); err != nil {
+		return Receipt{}, err
+	}
 	if task.current != cmd.ExpectedRevision {
 		return Receipt{}, &revisionConflict{CurrentRevision: task.current, UpdatedAt: task.updatedAt}
 	}
@@ -783,6 +839,9 @@ func (m *memoryStore) undoImport(_ context.Context, unitID, ownerID string, cmd 
 	}
 	task, err := m.scopedLocked(unitID, ownerID, cmd.TaskID)
 	if err != nil {
+		return Receipt{}, err
+	}
+	if err := requireTaskWritable(task.status); err != nil {
 		return Receipt{}, err
 	}
 	if task.current != cmd.ExpectedRevision {

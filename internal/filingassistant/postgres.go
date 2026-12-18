@@ -117,7 +117,7 @@ func (s *postgresStore) create(ctx context.Context, unitID, ownerID string, cmd 
 }
 
 func (s *postgresStore) list(ctx context.Context, unitID, ownerID string, limit int, after *listPosition) ([]TaskSummary, *listPosition, error) {
-	query := `SELECT id::text, title, status, resource_version, current_revision, created_at, updated_at
+	query := `SELECT id::text, title, status, archived_at, resource_version, current_revision, created_at, updated_at
 		FROM filing_tasks WHERE unit_id=$1 AND owner_user_id=$2`
 	args := []any{unitID, ownerID}
 	if after != nil {
@@ -134,9 +134,11 @@ func (s *postgresStore) list(ctx context.Context, unitID, ownerID string, limit 
 	items := make([]TaskSummary, 0, limit)
 	for rows.Next() {
 		var item TaskSummary
-		if err := rows.Scan(&item.ID, &item.Title, &item.Status, &item.ResourceVersion, &item.CurrentRevision, &item.CreatedAt, &item.UpdatedAt); err != nil {
+		var archivedAt pgtype.Timestamptz
+		if err := rows.Scan(&item.ID, &item.Title, &item.Status, &archivedAt, &item.ResourceVersion, &item.CurrentRevision, &item.CreatedAt, &item.UpdatedAt); err != nil {
 			return nil, nil, err
 		}
+		item.ArchivedAt = nullableTimestamp(archivedAt)
 		items = append(items, item)
 	}
 	if err := rows.Err(); err != nil {
@@ -158,13 +160,14 @@ func (s *postgresStore) get(ctx context.Context, unitID, ownerID, taskID string)
 	var encryption string
 	var digest []byte
 	var parent pgtype.Int8
-	err := s.pool.QueryRow(ctx, `SELECT t.id::text, t.title, t.status, t.resource_version, t.current_revision,
+	var archivedAt pgtype.Timestamptz
+	err := s.pool.QueryRow(ctx, `SELECT t.id::text, t.title, t.status, t.archived_at, t.resource_version, t.current_revision,
 		t.created_at, t.updated_at, COALESCE(r.content::text,''), r.content_digest, r.parent_revision, r.actor::text,
 		r.source, r.change_summary, r.created_at, r.content_ciphertext, r.encryption
 		FROM filing_tasks t JOIN filing_task_revisions r
 		  ON r.task_id=t.id AND r.revision=t.current_revision
 		WHERE t.id=$1 AND t.unit_id=$2 AND t.owner_user_id=$3`, taskID, unitID, ownerID).Scan(
-		&detail.ID, &detail.Title, &detail.Status, &detail.ResourceVersion, &detail.CurrentRevision,
+		&detail.ID, &detail.Title, &detail.Status, &archivedAt, &detail.ResourceVersion, &detail.CurrentRevision,
 		&detail.CreatedAt, &detail.UpdatedAt, &content, &digest, &parent, &detail.Actor,
 		&detail.Source, &detail.ChangeSummary, &detail.RevisionCreatedAt, &contentCipher, &encryption)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -178,6 +181,7 @@ func (s *postgresStore) get(ctx context.Context, unitID, ownerID, taskID string)
 		return TaskDetail{}, err
 	}
 	detail.Content = plain
+	detail.ArchivedAt = nullableTimestamp(archivedAt)
 	detail.ContentDigest = digestHex(digest)
 	detail.ParentRevision = nullableInt64(parent)
 	return detail, nil
@@ -201,14 +205,17 @@ func (s *postgresStore) save(ctx context.Context, unitID, ownerID string, cmd sa
 	}
 	var currentRevision int64
 	var updatedAt time.Time
-	var currentVersion string
-	err = tx.QueryRow(ctx, `SELECT current_revision, updated_at, resource_version
+	var currentVersion, status string
+	err = tx.QueryRow(ctx, `SELECT current_revision, updated_at, resource_version, status
 		FROM filing_tasks WHERE id=$1 AND unit_id=$2 AND owner_user_id=$3 FOR UPDATE`,
-		cmd.TaskID, unitID, ownerID).Scan(&currentRevision, &updatedAt, &currentVersion)
+		cmd.TaskID, unitID, ownerID).Scan(&currentRevision, &updatedAt, &currentVersion, &status)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Receipt{}, errNotFound
 	}
 	if err != nil {
+		return Receipt{}, err
+	}
+	if err := requireTaskWritable(status); err != nil {
 		return Receipt{}, err
 	}
 	if currentRevision != cmd.ExpectedRevision {
@@ -357,14 +364,17 @@ func (s *postgresStore) restore(ctx context.Context, unitID, ownerID string, cmd
 	}
 	var currentRevision int64
 	var updatedAt time.Time
-	var currentVersion string
-	err = tx.QueryRow(ctx, `SELECT current_revision, updated_at, resource_version
+	var currentVersion, status string
+	err = tx.QueryRow(ctx, `SELECT current_revision, updated_at, resource_version, status
 		FROM filing_tasks WHERE id=$1 AND unit_id=$2 AND owner_user_id=$3 FOR UPDATE`,
-		cmd.TaskID, unitID, ownerID).Scan(&currentRevision, &updatedAt, &currentVersion)
+		cmd.TaskID, unitID, ownerID).Scan(&currentRevision, &updatedAt, &currentVersion, &status)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Receipt{}, errNotFound
 	}
 	if err != nil {
+		return Receipt{}, err
+	}
+	if err := requireTaskWritable(status); err != nil {
 		return Receipt{}, err
 	}
 	if currentRevision != cmd.ExpectedRevision {

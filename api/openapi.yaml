@@ -2,7 +2,7 @@
 openapi: 3.0.3
 info:
   title: 等保管理端业务接口
-  version: 1.43.0
+  version: 1.44.0
 servers:
 - url: "/api/v1"
 security:
@@ -10188,6 +10188,71 @@ paths:
                 "$ref": "#/components/schemas/Error"
         '504':
           description: assistant_timeout：resources或guides超时；不修改任务
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/operator/filing-assistant/tasks/{id}/unarchive":
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    post:
+      servers: [{url: /api}]
+      operationId: operatorAssistantTaskUnarchive
+      summary: 同归属运营者在30天恢复窗口内恢复已归档任务为active
+      description: 仅同账号同单位运营者、无查询；请求体必须为空JSON对象，不接受客户端时间/归属/修订。仅status=archived且archived_at不早于当前时间减30天（含恰好边界）可恢复；恢复status=active、archived_at=NULL、task.updated_at=now以记作拥有者主动活动，写一条无标题/正文/答案的unarchive元数据审计。不新增修订、不改正文/摘要/资源版本/操作回执，不删除旧检查或归档。过期409 restore_window_expired且不改任何数据；当前active409 task_not_archived。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/FilingTaskUnarchiveInput"
+      responses:
+        '200':
+          description: 已恢复active；只返回任务状态与归档元数据，不含标题/正文/答案。
+          headers:
+            Cache-Control: {schema: {type: string, enum: [no-store]}}
+            X-Content-Type-Options: {schema: {type: string, enum: [nosniff]}}
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/FilingTaskUnarchiveResult"
+        '400':
+          description: invalid_input：畸形/非空对象/额外时间或修订字段/非空查询
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '401':
+          description: 未登录 authentication_required
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '403':
+          description: 非运营者或权限策略拒绝
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '404':
+          description: 任务不存在、非法任务ID、跨账号或跨单位统一not_found；不泄露草稿或状态
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '409':
+          description: restore_window_expired（超过30天恢复窗口，未修改数据、未删除归档）或task_not_archived（当前已是active）
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '503':
+          description: storage_unavailable：持久化失败，事务回滚
           content:
             application/json:
               schema:
@@ -20955,7 +21020,8 @@ components:
       properties:
         id: {type: string, format: uuid}
         title: {type: string, maxLength: 200}
-        status: {type: string}
+        status: {type: string, enum: [active, archived]}
+        archivedAt: {type: string, format: date-time, nullable: true, description: 仅归档任务出现；active时省略。归档命令写入，unarchive清空。}
         resourceVersion: {type: string, maxLength: 128}
         currentRevision: {type: integer, format: int64, minimum: 1}
         createdAt: {type: string, format: date-time}
@@ -20967,7 +21033,8 @@ components:
       properties:
         id: {type: string, format: uuid}
         title: {type: string, maxLength: 200}
-        status: {type: string}
+        status: {type: string, enum: [active, archived]}
+        archivedAt: {type: string, format: date-time, nullable: true, description: 仅归档任务出现；active时省略。归档命令写入，unarchive清空。}
         resourceVersion: {type: string, maxLength: 128}
         currentRevision: {type: integer, format: int64, minimum: 1}
         createdAt: {type: string, format: date-time}
@@ -21616,6 +21683,20 @@ components:
         answered: {type: array, items: {"$ref": "#/components/schemas/GuidanceQuestion"}, description: '已答问题，按助手顺序；可为空数组'}
         deferred: {type: array, items: {"$ref": "#/components/schemas/GuidanceQuestion"}, description: '暂缓问题，按助手顺序；可为空数组'}
         counts: {"$ref": "#/components/schemas/GuidanceCounts"}
+    FilingTaskUnarchiveInput:
+      type: object
+      additionalProperties: false
+      description: 必须为空JSON对象{}；恢复时间由服务端控制，客户端不能提供归属、修订、archivedAt或其他字段。
+      properties: {}
+    FilingTaskUnarchiveResult:
+      type: object
+      additionalProperties: false
+      required: [taskId, status, archivedAt, revision]
+      properties:
+        taskId: {type: string, format: uuid}
+        status: {type: string, enum: [active]}
+        archivedAt: {type: string, format: date-time, nullable: true, description: 恢复后固定为null}
+        revision: {type: integer, format: int64, minimum: 1, description: 当前修订号，恢复不增版}
   responses:
     PublicationAttachmentDownload:
       description: 文件或浏览器请求范围内的文件字节

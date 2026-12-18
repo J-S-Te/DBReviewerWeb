@@ -81,13 +81,32 @@ func (s *postgresStore) createCheck(ctx context.Context, unitID, ownerID string,
 	if err != nil {
 		return storedCheck{}, err
 	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return storedCheck{}, err
+	}
+	defer tx.Rollback(ctx)
+	var status string
+	err = tx.QueryRow(ctx, `SELECT status FROM filing_tasks WHERE id=$1 AND unit_id=$2 AND owner_user_id=$3 FOR UPDATE`, record.TaskID, unitID, ownerID).Scan(&status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return storedCheck{}, errNotFound
+	}
+	if err != nil {
+		return storedCheck{}, err
+	}
+	if err := requireTaskWritable(status); err != nil {
+		return storedCheck{}, err
+	}
 	var createdAt time.Time
-	err = s.pool.QueryRow(ctx, `INSERT INTO filing_task_checks
+	err = tx.QueryRow(ctx, `INSERT INTO filing_task_checks
 		(task_id, unit_id, owner_user_id, revision, object_index, kind, resource_version, input_digest, result_digest, report, skip_items)
 		VALUES($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11::jsonb) RETURNING id::text, created_at`,
 		record.TaskID, unitID, ownerID, record.Revision, record.ObjectIndex, record.Kind, record.ResourceVersion,
 		inputDigest, resultDigest, reportText, string(encodedSkipped)).Scan(&record.ID, &createdAt)
 	if err != nil {
+		return storedCheck{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return storedCheck{}, err
 	}
 	record.CreatedAt = createdAt

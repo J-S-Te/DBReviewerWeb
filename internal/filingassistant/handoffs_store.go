@@ -37,13 +37,16 @@ func (s *postgresStore) createHandoff(ctx context.Context, unitID, ownerID strin
 	defer tx.Rollback(ctx)
 	var current int64
 	var updatedAt time.Time
-	var currentVersion string
-	err = tx.QueryRow(ctx, `SELECT current_revision, updated_at, resource_version FROM filing_tasks WHERE id=$1 AND unit_id=$2 AND owner_user_id=$3 FOR UPDATE`,
-		command.TaskID, unitID, ownerID).Scan(&current, &updatedAt, &currentVersion)
+	var currentVersion, status string
+	err = tx.QueryRow(ctx, `SELECT current_revision, updated_at, resource_version, status FROM filing_tasks WHERE id=$1 AND unit_id=$2 AND owner_user_id=$3 FOR UPDATE`,
+		command.TaskID, unitID, ownerID).Scan(&current, &updatedAt, &currentVersion, &status)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return storedHandoff{}, errNotFound
 	}
 	if err != nil {
+		return storedHandoff{}, err
+	}
+	if err := requireTaskWritable(status); err != nil {
 		return storedHandoff{}, err
 	}
 	if current != command.Revision {

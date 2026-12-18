@@ -40,13 +40,14 @@ type Receipt struct {
 
 // TaskSummary 是列表项，不包含草稿内容。
 type TaskSummary struct {
-	ID              string    `json:"id"`
-	Title           string    `json:"title"`
-	Status          string    `json:"status"`
-	ResourceVersion string    `json:"resourceVersion"`
-	CurrentRevision int64     `json:"currentRevision"`
-	CreatedAt       time.Time `json:"createdAt"`
-	UpdatedAt       time.Time `json:"updatedAt"`
+	ID              string     `json:"id"`
+	Title           string     `json:"title"`
+	Status          string     `json:"status"`
+	ArchivedAt      *time.Time `json:"archivedAt,omitempty"`
+	ResourceVersion string     `json:"resourceVersion"`
+	CurrentRevision int64      `json:"currentRevision"`
+	CreatedAt       time.Time  `json:"createdAt"`
+	UpdatedAt       time.Time  `json:"updatedAt"`
 }
 
 // TaskDetail 是任务元数据与当前修订的扁平视图。
@@ -54,6 +55,7 @@ type TaskDetail struct {
 	ID                string          `json:"id"`
 	Title             string          `json:"title"`
 	Status            string          `json:"status"`
+	ArchivedAt        *time.Time      `json:"archivedAt,omitempty"`
 	ResourceVersion   string          `json:"resourceVersion"`
 	CurrentRevision   int64           `json:"currentRevision"`
 	CreatedAt         time.Time       `json:"createdAt"`
@@ -151,6 +153,7 @@ type dataStore interface {
 	refreshResourceVersion(ctx context.Context, unitID, ownerID string, command resourceRefreshCommand) (resourceRefreshResult, error)
 	applyImport(ctx context.Context, unitID, ownerID string, cmd importApplyCommand) (Receipt, error)
 	undoImport(ctx context.Context, unitID, ownerID string, cmd importUndoCommand) (Receipt, error)
+	unarchive(ctx context.Context, unitID, ownerID, taskID, actorID string, now time.Time) (taskUnarchiveResult, error)
 }
 
 func digestHex(digest []byte) string { return fmt.Sprintf("%x", digest) }

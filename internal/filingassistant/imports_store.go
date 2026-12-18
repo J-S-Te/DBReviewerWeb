@@ -53,12 +53,16 @@ func (s *postgresStore) createImport(ctx context.Context, unitID, ownerID string
 	defer tx.Rollback(ctx)
 	var current int64
 	var updatedAt time.Time
-	err = tx.QueryRow(ctx, `SELECT current_revision, updated_at FROM filing_tasks WHERE id=$1 AND unit_id=$2 AND owner_user_id=$3 FOR UPDATE`,
-		cmd.TaskID, unitID, ownerID).Scan(&current, &updatedAt)
+	var status string
+	err = tx.QueryRow(ctx, `SELECT current_revision, updated_at, status FROM filing_tasks WHERE id=$1 AND unit_id=$2 AND owner_user_id=$3 FOR UPDATE`,
+		cmd.TaskID, unitID, ownerID).Scan(&current, &updatedAt, &status)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return importRecord{}, errNotFound
 	}
 	if err != nil {
+		return importRecord{}, err
+	}
+	if err := requireTaskWritable(status); err != nil {
 		return importRecord{}, err
 	}
 	if current != cmd.Revision {
@@ -270,13 +274,16 @@ func (s *postgresStore) getImportOriginal(ctx context.Context, unitID, ownerID, 
 func lockGenerationTask(ctx context.Context, tx pgx.Tx, unitID, ownerID, taskID string, expected int64) (int64, string, error) {
 	var current int64
 	var updatedAt time.Time
-	var resourceVersion string
-	err := tx.QueryRow(ctx, `SELECT current_revision, updated_at, resource_version FROM filing_tasks`+
-		` WHERE id=$1 AND unit_id=$2 AND owner_user_id=$3 FOR UPDATE`, taskID, unitID, ownerID).Scan(&current, &updatedAt, &resourceVersion)
+	var resourceVersion, status string
+	err := tx.QueryRow(ctx, `SELECT current_revision, updated_at, resource_version, status FROM filing_tasks`+
+		` WHERE id=$1 AND unit_id=$2 AND owner_user_id=$3 FOR UPDATE`, taskID, unitID, ownerID).Scan(&current, &updatedAt, &resourceVersion, &status)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, "", errNotFound
 	}
 	if err != nil {
+		return 0, "", err
+	}
+	if err := requireTaskWritable(status); err != nil {
 		return 0, "", err
 	}
 	if current != expected {
