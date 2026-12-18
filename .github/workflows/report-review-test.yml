@@ -12,6 +12,7 @@ on:
       - go.sum
       - migrations/**
       - deploy/*report-review*
+      - deploy/github_test_images.py
       - internal/access/**
       - internal/cases/**
       - internal/knowledge/**
@@ -108,7 +109,6 @@ jobs:
     timeout-minutes: 25
     permissions:
       contents: read
-      packages: write
     outputs:
       digest: ${{ steps.build.outputs.digest }}
     steps:
@@ -116,11 +116,19 @@ jobs:
         with:
           persist-credentials: false
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
+      - name: 生成报告审核专用 ACR 标签
+        id: refs
+        env:
+          ACR_PUSH_REGISTRY: ${{ vars.ACR_PUSH_REGISTRY }}
+          ACR_PULL_REGISTRY: ${{ vars.ACR_PULL_REGISTRY }}
+          ACR_NAMESPACE: ${{ vars.ACR_NAMESPACE }}
+          ACR_REPOSITORY: ${{ vars.ACR_REPOSITORY }}
+        run: python3 -B deploy/github_test_images.py report-review >> "$GITHUB_OUTPUT"
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
         with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ github.token }}
+          registry: ${{ vars.ACR_PUSH_REGISTRY }}
+          username: ${{ secrets.ACR_USERNAME }}
+          password: ${{ secrets.ACR_PASSWORD }}
       - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
         id: build
         with:
@@ -128,8 +136,10 @@ jobs:
           file: Dockerfile.report-review
           platforms: linux/amd64
           push: true
-          tags: ghcr.io/j-s-te/db-assessment-filing-and-supervision-system-report-review:${{ github.sha }}
-          labels: org.opencontainers.image.revision=${{ github.sha }}
+          tags: ${{ steps.refs.outputs.push_tag }}
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.title=report-review
           cache-from: type=gha,scope=report-review-test
           cache-to: type=gha,scope=report-review-test,mode=max
           provenance: true
@@ -151,8 +161,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 315
     environment: report-review-test
-    permissions:
-      packages: read
+    permissions: {}
     steps:
       - name: 仅切换独立审核服务
         shell: bash
@@ -162,7 +171,6 @@ jobs:
           REVIEW_DEPLOY_TARGET: ${{ vars.REVIEW_DEPLOY_TARGET }}
           REVIEW_DEPLOY_KEY: ${{ secrets.REVIEW_DEPLOY_KEY }}
           REVIEW_DEPLOY_KNOWN_HOSTS: ${{ secrets.REVIEW_DEPLOY_KNOWN_HOSTS }}
-          REGISTRY_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           : "${REVIEW_DEPLOY_KEY:?需要配置独立审核发布密钥}"
@@ -180,7 +188,6 @@ jobs:
             [[ "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
             command_text="report-review-test publish $DIGEST"
           fi
-          printf '%s\n' "$GITHUB_ACTOR" "$REGISTRY_TOKEN" |
-            ssh -F /dev/null -T -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none \
+          ssh -F /dev/null -n -T -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none \
               -o StrictHostKeyChecking=yes -o ConnectTimeout=10 \
               -o UserKnownHostsFile="$temp/hosts" -i "$temp/key" -- "$REVIEW_DEPLOY_TARGET" "$command_text"

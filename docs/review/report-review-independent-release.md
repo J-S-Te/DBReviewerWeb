@@ -34,6 +34,10 @@
 
 GitHub Actions `report-review-test` 在相关 PR 中执行独立路由、原会话和生命周期测试。部署从 `main` 手动触发。选择 `publish` 构建专用镜像并按摘要发布，选择 `rollback` 恢复该审核服务记录的上一摘要。首次交接可先执行 `package` 预构建，交接窗口内用 `activate` 和该摘要启用，避免等待镜像构建。平台发布不会调用审核工作流。仅审核目录及其专属前端、镜像和部署文件变更会跳过平台镜像发布。
 
+审核镜像复用平台已有的杭州阿里云 ACR 仓库。构建任务使用仓库变量 `ACR_PUSH_REGISTRY`、`ACR_PULL_REGISTRY`、`ACR_NAMESPACE`、`ACR_REPOSITORY` 和密钥 `ACR_USERNAME`、`ACR_PASSWORD`，从公网推送 `report-review-<提交 SHA>-<运行编号>-<尝试次数>`。平台回滚查询排除该前缀。启用镜像只传递不可变摘要，测试服使用部署账号已有的 ACR 登录配置走 VPC 内网拉取。脚本在锁定队列前核对 `org.opencontainers.image.title=report-review`，下载超时或服务标识不符时保持当前服务。
+
+首次迁移时，先核对测试服 `state` 与运行容器一致，确认旧版 GHCR 镜像在本机并保留缓存。部署管理员在发布锁保护下更新主机的 `report-review-test.sh`，再运行 `publish` 或用 ACR 构建摘要执行 `activate`。只有历史状态可引用原 GHCR 镜像，跨仓库回滚使用本地镜像。只要 `state` 仍包含 GHCR 引用，就不要清理对应缓存。回滚用的镜像不可用时，脚本会在切换前退出。
+
 在独立 GitHub 环境 `report-review-test` 配置 `REVIEW_DEPLOY_TARGET` 变量，以及 `REVIEW_DEPLOY_KEY`、`REVIEW_DEPLOY_KNOWN_HOSTS` 密钥。审核 SSH 密钥必须绑定仓库内 `deploy/report-review-test.sh` 对应的主机受限命令。它只接受审核镜像的发布或回退命令，固定操作 `db-assessment-report-review-test` 项目。部署脚本和 Compose 配置由部署管理员预装在 `/opt/db-assessment-filing-and-supervision-system/report-review-test`。平台现有 SSH 凭据若仍接受任意远程脚本，只能证明正常发布流程隔离，不能作为主机权限隔离的验收依据。
 
 `review.env` 由部署管理员维护，包含独立 DSN、原件只读挂载、已有审核工件、只读运行时及配置路径。审核工件在容器中的绝对路径继续使用 `/var/lib/grade-business/attachments/.ai-review`。不复制或改写已有任务、原件和结果。服务器更新审核镜像之前等待已受理任务结束，并使用原任务准入锁避免切换时接入新任务。已完成交接的平台更新保留自己的发布与回退流程，不等待独立审核队列。
