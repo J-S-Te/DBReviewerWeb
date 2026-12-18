@@ -24,6 +24,7 @@ const (
 	AssistantTaskExports        = "POST /api/operator/filing-assistant/tasks/{id}/exports"
 	AssistantTaskCheck          = "GET /api/operator/filing-assistant/tasks/{id}/checks/{checkId}"
 	AssistantTaskImportCreate   = "POST /api/operator/filing-assistant/tasks/{id}/imports"
+	AssistantTaskImportList     = "GET /api/operator/filing-assistant/tasks/{id}/imports"
 	AssistantTaskImport         = "GET /api/operator/filing-assistant/tasks/{id}/imports/{importId}"
 	AssistantTaskImportOriginal = "GET /api/operator/filing-assistant/tasks/{id}/imports/{importId}/original"
 	AssistantTaskImportApply    = "POST /api/operator/filing-assistant/tasks/{id}/imports/{importId}/apply"
@@ -52,7 +53,7 @@ func assistantTaskPattern(pattern string) bool {
 	case AssistantTasks, AssistantTaskCreate, AssistantTask, AssistantTaskSave,
 		AssistantTaskVersions, AssistantTaskVersion, AssistantTaskRestore,
 		AssistantTaskPreflight, AssistantTaskExports, AssistantTaskCheck,
-		AssistantTaskImportCreate, AssistantTaskImport, AssistantTaskImportOriginal, AssistantTaskImportApply, AssistantTaskImportUndo:
+		AssistantTaskImportCreate, AssistantTaskImportList, AssistantTaskImport, AssistantTaskImportOriginal, AssistantTaskImportApply, AssistantTaskImportUndo:
 		return true
 	}
 	return false

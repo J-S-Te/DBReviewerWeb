@@ -79,4 +79,102 @@ test('面板实现保留 ready 限制、显式表六选择、采纳差异确认�
   assert.match(panel, /未覆盖或无法识别范围/)
   assert.match(panel, /重试读取最新任务版本（不重复写入）/)
   assert.match(panel, /result-banner applied/)
+  assert.match(panel, /void controller\.loadHistory\(\)/, '打开面板即查询平台历史')
+  assert.match(panel, /controller\.contextChanged\(\)/, '对象切换清空历史与候选')
+  assert.match(panel, /controller\.loadMoreHistory\(\)/)
+  assert.match(panel, /filterImportHistory\(historyState\.value\.items/)
+  assert.match(panel, /从当前平台任务的服务器历史发现此前上传的取件，不依赖本机最近编号/)
+  assert.match(panel, /本机最近取件快捷入口（可选，只作迁移兼容；跨设备历史以上方平台列表为准）/)
+  assert.match(panel, /已过期·需重新取证/)
+  assert.match(panel, /旧候选已过期，不能自动写入或视为当前版本/)
+})
+
+test('跨设备历史取件运行时界面：打开即查平台列表、可筛选/加载详情，过期与已采纳/已撤销显示准确且禁用采纳', async t => {
+  const { Panel } = await loadPanel()
+  const { createRenderer, nextTick } = await import('vue')
+  const node = (tag, text = '') => ({ tag, text, props: {}, children: [], parent: null, options: [], addEventListener() {}, removeEventListener() {} })
+  const all = item => [item, ...item.children.flatMap(all)]
+  const text = item => all(item).map(part => part.text).join('')
+  const renderer = createRenderer({
+    createElement: tag => node(tag), createText: value => node('#text', value), createComment: () => node('#comment'),
+    setText: (item, value) => { item.text = value }, setElementText: (item, value) => { item.children = []; item.text = value },
+    patchProp: (item, key, old, value) => { item.props[key] = value }, parentNode: item => item.parent,
+    nextSibling: item => item.parent?.children[item.parent.children.indexOf(item) + 1],
+    insert: (item, parent, before) => { item.parent = parent; parent.children.splice(before ? parent.children.indexOf(before) : parent.children.length, 0, item) },
+    remove: item => item.parent?.children.splice(item.parent.children.indexOf(item), 1),
+  })
+  const settle = async () => { for (let i = 0; i < 8; i++) { await Promise.resolve(); await nextTick() } }
+  const createdAt = ['2026-12-18T10:04:00Z', '2026-12-18T10:03:00Z', '2026-12-18T10:02:00Z', '2026-12-18T10:01:00Z']
+  const summary = (importId, fileName, revision, adoptionStatus, extra = {}) => ({ importId, taskId: 'task-1', revision, objectIndex: 0,
+    materialKind: 'filing_form', fileName, fileDigest: 'e'.repeat(64), extractionStatus: 'extracted', reviewerRevision: '', resourceVersion: 'rv-1',
+    guideVersion: 'g1', mappingVersion: 'm1', counts: { total: 2, ready: 1, needsReview: 1, unsupported: 0 }, createdAt: createdAt.shift(), adoptionStatus, ...extra })
+  const items = [
+    summary('import-applied', '已采纳.docx', 6, 'applied', { appliedRevision: 7, appliedAt: '2026-12-18T10:05:00Z' }),
+    summary('import-undone', '已撤销.docx', 6, 'undone', { appliedRevision: 7, appliedAt: '2026-12-18T10:05:00Z', undoneRevision: 8, undoneAt: '2026-12-18T10:06:00Z' }),
+    summary('import-expired', '过期.docx', 5, 'never_applied'),
+    summary('import-current', '当前.docx', 6, 'never_applied'),
+  ]
+  const detail = (item, extraStatus = {}) => ({ importId: item.importId, taskId: 'task-1', revision: item.revision, objectIndex: 0, materialKind: 'filing_form',
+    fileName: item.fileName, fileDigest: 'e'.repeat(64), extractionStatus: 'extracted', reviewerRevision: '', resourceVersion: 'rv-1',
+    guideVersion: 'g1', mappingVersion: 'm1', createdAt: '2026-12-18T10:00:00Z', ...extraStatus,
+    proposal: { counts: { total: 2, ready: 1, needsReview: 1, unsupported: 0 }, proposals: [
+      { itemId: 'u1', source: { semantic: 'unit_name', label: '单位名称' }, rawValue: '新单位', normalizedCandidate: '新单位', candidateValue: '新单位',
+        status: 'ready', targetScope: 'unit', mappedFields: [{ fieldId: 'form_cover_unit_name', section: '封面 单位名称', value: '新单位' }],
+        affectedFieldIds: ['form_cover_unit_name'], evidence: [{ precision: 'cell', table: 1, row: 1, column: 1, quote: '新单位' }], reasons: [] },
+    ] } })
+  const calls = []
+  t.mock.method(globalThis, 'fetch', async url => {
+    const target = String(url); calls.push(target)
+    if (target.endsWith('/imports')) return Response.json({ items })
+    if (target.endsWith('/imports/import-applied')) return Response.json(detail(items[0], { adoptionStatus: 'applied', appliedRevision: 7, appliedAt: '2026-12-18T10:05:00Z' }))
+    if (target.endsWith('/imports/import-expired')) return Response.json(detail(items[2], { adoptionStatus: 'never_applied' }))
+    if (target.endsWith('/imports/import-undone')) return Response.json(detail(items[1], { adoptionStatus: 'undone', appliedRevision: 7, appliedAt: '2026-12-18T10:05:00Z', undoneRevision: 8, undoneAt: '2026-12-18T10:06:00Z' }))
+    if (target.endsWith('/imports/import-current')) return Response.json(detail(items[3], { adoptionStatus: 'never_applied' }))
+    throw new Error('unexpected fetch ' + target)
+  })
+  const batch = { shared: { values: {}, pending: {} }, objects: [{ values: {}, pending: {}, sheets: [{ values: {}, pending: {} }], current: 0 }], selected: 0 }
+  const guides = [{ fieldId: 'form_cover_unit_name', section: '封面 单位名称', docType: 'filing_form' }]
+  const root = node('main')
+  const app = renderer.createApp(Panel, { guides, batch, owner: 'owner', taskId: 'task-1', currentRevision: 6, selectedObjectIndex: 0,
+    prepare: async () => { throw new Error('只读列表/详情不应触发保存闸门') }, commitTaskDetail: () => { throw new Error('不应自动提交') } })
+  app.mount(root); await settle()
+  assert.equal(calls[0], '/api/operator/filing-assistant/tasks/task-1/imports', '打开面板直接查平台，不依赖本机 localStorage')
+  let pageText = text(root)
+  assert.match(pageText, /历史取件（跨设备）/)
+  assert.match(pageText, /已采纳 · 平台第 7 版/); assert.match(pageText, /已撤销 · 原采纳第 7 版，撤销生成第 8 版/)
+  assert.match(pageText, /未采纳但已过期 · 需重新取证（提取基于第 5 版，当前第 6 版）/)
+  assert.match(pageText, /未采纳 · 可核对/)
+  const buttons = () => all(root).filter(item => item.tag === 'button')
+  // 客户端筛选仅影响本页展示；不会发服务端筛选请求或改变状态。
+  buttons().find(item => /^已采纳 1$/.test(text(item).trim())).props.onClick(); await nextTick()
+  pageText = text(root); assert.match(pageText, /已采纳\.docx/); assert.doesNotMatch(pageText, /过期\.docx|当前\.docx|已撤销\.docx/)
+  buttons().find(item => /^全部 4$/.test(text(item).trim())).props.onClick(); await nextTick()
+  // 点击过期历史详情：候选仅只读，不出现可确认采纳按钮。
+  await all(root).find(item => item.tag === 'button' && item.props['aria-label'] === '加载历史取件 过期.docx 的候选详情').props.onClick(); await settle()
+  pageText = text(root)
+  assert.match(pageText, /未采纳但已过期：提取绑定第 5 版，当前平台第 6 版；只能查看，不可采纳，请重新取证/)
+  assert.match(pageText, /旧候选已过期，不能自动写入或视为当前版本/)
+  assert.equal(all(root).find(item => item.tag === 'input' && item.props['aria-label'] === '选择采纳 单位名称').props.disabled, true)
+  assert.equal(buttons().some(item => /确认采纳/.test(text(item))), false, '过期旧 import 不提供采纳按钮')
+  // 无本机回执时从列表点开已采纳记录：显示平台状态与空具体候选编号提示，仅提供撤销尝试。
+  await all(root).find(item => item.tag === 'button' && item.props['aria-label'] === '加载历史取件 已采纳.docx 的候选详情').props.onClick(); await settle()
+  pageText = text(root)
+  assert.match(pageText, /已采纳到平台第 7 版；同一取件只能按冲突校验撤销，不能再次采纳/)
+  assert.match(pageText, /该取证最近批次已采纳为平台第 7 版；同一取件不能再次采纳/)
+  assert.match(pageText, /未在本机保存具体候选编号/)
+  assert.equal(all(root).find(item => item.tag === 'input' && item.props['aria-label'] === '选择采纳 单位名称').props.disabled, true)
+  assert.equal(buttons().some(item => /确认采纳/.test(text(item))), false)
+  assert.ok(buttons().some(item => /撤销本批采纳/.test(text(item)) && item.props.disabled === false))
+  // 已撤销详情：既无采纳也无撤销按钮。
+  await all(root).find(item => item.tag === 'button' && item.props['aria-label'] === '加载历史取件 已撤销.docx 的候选详情').props.onClick(); await settle()
+  pageText = text(root)
+  assert.match(pageText, /最近采纳批次已撤销（原采纳第 7 版，撤销生成第 8 版）；不能再次采纳或撤销/)
+  assert.equal(all(root).find(item => item.tag === 'input' && item.props['aria-label'] === '选择采纳 单位名称').props.disabled, true)
+  assert.equal(buttons().some(item => /确认采纳/.test(text(item))), false)
+  assert.equal(buttons().some(item => /该取件最近采纳批次已撤销/.test(text(item))), false)
+  // 上一份已采纳历史仍是同任务可独立撤销的批次，任务级回执不冒充当前已撤销取件的撤销入口。
+  assert.match(pageText, /平台历史状态显示取件 import-applied/)
+
+  for (const call of calls) assert.equal(call.includes('/apply') || call.includes('/undo') || call.includes('/original'), false, '查看历史不发写请求或下载原件')
+  app.unmount()
 })

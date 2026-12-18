@@ -103,7 +103,19 @@ func TestImportCreateAndReadbacks(t *testing.T) {
 	if read.Code != http.StatusOK {
 		t.Fatalf("读取导入失败: %d %s", read.Code, read.Body.String())
 	}
-	assertGoldenJSON(t, "创建与读取导入", read.Body.Bytes(), response.Body.Bytes())
+	var readView importView
+	if err := json.Unmarshal(read.Body.Bytes(), &readView); err != nil {
+		t.Fatal(err)
+	}
+	if readView.AdoptionStatus != adoptionNeverApplied || readView.AppliedRevision != nil || readView.AppliedAt != nil || readView.UndoneRevision != nil || readView.UndoneAt != nil {
+		t.Fatalf("未采纳导入详情状态错误: %+v", readView)
+	}
+	if createdMap := decodeMap(t, response); createdMap["adoptionStatus"] != nil {
+		t.Fatal("POST 创建响应不应新增采纳状态字段")
+	}
+	readView.AdoptionStatus = ""
+	withoutAdoption, _ := json.Marshal(readView)
+	assertGoldenJSON(t, "创建与读取导入", withoutAdoption, response.Body.Bytes())
 	originalResponse := h.do(http.MethodGet, base+"/imports/"+view.ImportID+"/original", "")
 	if originalResponse.Code != http.StatusOK || !bytes.Equal(originalResponse.Body.Bytes(), original) ||
 		originalResponse.Header().Get("Content-Type") != docxMediaType ||

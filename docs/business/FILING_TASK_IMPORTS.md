@@ -18,7 +18,7 @@
 - `request`：不超过 16 KiB 的 JSON 字符串，字段仅 `expectedRevision`（必填，必须等于任务当前修订）、`materialKind`（必填，`filing_form` 或 `classification_report`）、`objectIndex`（可选零基下标，省略用任务内容 `selected`）。
 - `original`：单个不超过 20 MiB 的 DOCX；校验安全文件名、DOCX 扩展名/媒体类型、ZIP 本机文件头，完整格式及内容由审核端最终校验。
 
-整包上限 21 MiB。审核端繁忙返回 429，其他失败不生成候选、不写修订。映射成功并确认任务仍是原修订后返回 `201`，响应同时是 `GET /tasks/{id}/imports/{importId}` 的 `200` 形状：
+整包上限 21 MiB。审核端繁忙返回 429，其他失败不生成候选、不写修订。映射成功并确认任务仍是原修订后返回 `201`。创建响应保留原形（不含采纳状态）；`GET /tasks/{id}/imports/{importId}` 的 `200` 返回相同元数据与完整候选，并额外带 2.5 节的可选采纳状态字段：
 
 - `importId, taskId, revision, objectIndex, materialKind, fileName, fileDigest, extractionStatus, reviewerRevision, resourceVersion, guideVersion, mappingVersion, createdAt`
 - `proposal`：助手原始完整候选响应，含 `contractVersion`、`extractionContractVersion`、`guideVersion`、`mappingVersion`、`resourceVersion`、`extractionStatus`、`counts:{total,ready,needsReview,unsupported}`、`proposals[]`。
@@ -57,13 +57,46 @@
 - `GET /tasks/{id}/imports/{importId}/original`：逐次会话鉴权下载原始 DOCX，固定 `Content-Disposition` 下载名，不采用用户文件名拼接头。
 - 跨账号、跨单位、跨任务、非法或不存在的 ID 统一 `404 not_found`。
 
+### 2.5 跨设备历史发现 `GET /tasks/{id}/imports?limit=&cursor=`
+
+同路径按 HTTP 方法区分：`POST` 上传，`GET` 只读列出当前任务、同账号、同单位的全部归档导入摘要。列表不随当前任务修订或资源版本过滤，也不执行采纳、撤销或下载。响应顶层只有 `{items:[...], nextCursor?}`；合法空任务或无数据返回 `items:[]`，无下一页时省略 `nextCursor`。
+
+每个摘要不含 `proposal`、`extraction`、证据引文、候选值或原件字节，字段为：
+
+- 必有：`importId, taskId, revision, objectIndex, materialKind, fileName, fileDigest, extractionStatus, reviewerRevision, resourceVersion, guideVersion, mappingVersion, counts, createdAt, adoptionStatus`。
+- `revision` 是上传时绑定的原始任务修订，不因后续编辑或撤销而改写；`counts` 为 `{total,ready,needsReview,unsupported}`；`reviewerRevision` 字段始终存在，审核端未返回该头时为空串。
+- 可选采纳批次字段：`appliedRevision?, appliedAt?, undoneRevision?, undoneAt?`。`appliedRevision` 是最近采纳批次产生的结果修订；`undoneRevision` 是撤销产生的新修订；二者不是同一个修订号。
+
+`adoptionStatus` 固定枚举与可选字段配对：
+
+| adoptionStatus | 含义 | 可选的采纳批次字段 |
+|---|---|---|
+| `never_applied` | 该导入没有成功采纳批次 | 全部省略 |
+| `applied` | 最近批次已采纳且仍生效；之后编辑无关字段不改变此状态 | `appliedRevision,appliedAt` |
+| `undone` | 最近批次已被成功撤销 | `appliedRevision,appliedAt,undoneRevision,undoneAt` |
+
+`GET /tasks/{id}/imports/{importId}` 详情使用同名、同语义的 `adoptionStatus` 与四个可选字段，完整候选与元数据保持原样；`POST` 创建响应不新增这些字段。
+
+**分页和查询约束：**
+
+- 仅支持可选的 `limit`、`cursor`；空查询合法，等同默认第一页 `limit=20`。`limit` 必须为规范十进制 1..100，拒绝 `0`、`01`、`101`、负数、非数字、空值和重复参数。不接受 `materialKind`、`revision`、`createdAt`、账号/单位等额外过滤参数。
+- 顺序固定为 `createdAt DESC, importId DESC`，同一时间也有确定次序；下一页严格接续，不重不漏。
+- `nextCursor` 是不透明 base64url 编码的上一页位置，只编码时间与导入 ID，不编码权限或其他过滤条件。客户端只能原样带回；畸形、截断、空或重复 `cursor` 均为 `400 invalid_input`。游标不改变 `unit+owner+task` 查询范围，不能读取其他任务数据。
+- 非法查询不接受、不回显任何导入元数据、文件名、正文或游标内容：经平台访问策略先行校验的未知或重复参数返回 `403 permission_denied`；到达处理器的畸形/截断游标、非法 `limit`、重复或未知参数返回 `400 invalid_input`，客户端应只发送合法分页参数。非法或不存在的任务、跨账号、跨单位统一 `404 not_found`。
+
+**由摘要判定可执行操作：**
+
+- 列表是历史发现，不返回 `canApply`/`canUndo`。仅当 `adoptionStatus="never_applied"` 且摘要 `revision` 等于当前任务 `currentRevision` 时，服务端才可能接受 `apply`；仍需 ready 候选、合法表六等完整校验。已落后于当前修订的未采纳导入已过期，不能直接采纳，需重新上传。
+- `applied` 只能尝试 `undo`，不能再次 `apply`；即使任务已有后续无关修改，仍可按当前预期修订提交撤销，由服务端检查目标字段冲突并可能返回 `undo_conflict`。
+- `undone` 既不能再次 `apply` 也不能再次 `undo`；旧候选不会因撤销而重新变为可采纳。
+
 ## 3. 错误与边界
 
 错误均为顶层 `{code,message}`（撤销冲突额外带 `conflicts`）：
 
 | HTTP | code | 场景 |
 |---|---|---|
-| 400 | `invalid_input` / `invalid_document` | JSON/字段/选择非法；未提供有效单个 DOCX。 |
+| 400 | `invalid_input` / `invalid_document` | JSON/字段/选择非法；未提供有效单个 DOCX；历史列表的非法 `limit`、畸形/截断/重复 `cursor`、重复或未知查询参数。 |
 | 401 / 403 | `authentication_required` / `permission_denied` | 未登录、非运营者或缺少单位。 |
 | 404 | `not_found` | 任务、导入、归档或越权记录。 |
 | 409 | `revision_conflict` | `expectedRevision` 与当前任务修订不符，附公开 `currentRevision,updatedAt`。 |
@@ -114,4 +147,5 @@
 
 - 无数据库测试覆盖 multipart 限额、文件名、原件保护、对象线索、审核/助手错误映射、版本冲突、ready/作用域/重复/冲突整批拒绝、共享/对象/表六与 unit 跨对象写入、撤销精确恢复及后续编辑保护。
 - 隔离 PostgreSQL 测试应用迁移 `151_filing_task_imports.sql`，核对原件与 jsonb 归档、逐字段 before/after、请求幂等、元数据审计、撤销标记和真实事务冲突。
+- 历史发现测试额外覆盖摘要无正文泄漏、稳定降序与不重不漏的游标分页、非法/重复/未知查询拒绝、跨账号/单位/任务 404，以及真实 PostgreSQL 中未采纳、已采纳（含后续无关编辑）、已撤销三种状态在列表与详情的一致性。
 - 自动化命令：`go test ./internal/filingassistant ./internal/access ./internal/operator ./cmd/manager`；隔离数据库设置 `GRADE_FILING_ASSISTANT_TEST_DSN` 后运行 `go test -race -count=1 ./internal/filingassistant`。

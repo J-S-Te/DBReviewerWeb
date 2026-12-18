@@ -85,7 +85,18 @@ type importRecord struct {
 	Proposal         json.RawMessage
 	Counts           json.RawMessage
 	CreatedAt        time.Time
+	AdoptionStatus   string
+	AppliedRevision  *int64
+	AppliedAt        *time.Time
+	UndoneRevision   *int64
+	UndoneAt         *time.Time
 }
+
+const (
+	adoptionNeverApplied = "never_applied"
+	adoptionApplied      = "applied"
+	adoptionUndone       = "undone"
+)
 
 // createImportCommand 包含上传原件；它只进入数据库受保护列，不进入普通导入响应或日志。
 type createImportCommand struct {
@@ -129,14 +140,63 @@ type importView struct {
 	MappingVersion   string          `json:"mappingVersion"`
 	Proposal         json.RawMessage `json:"proposal"`
 	CreatedAt        time.Time       `json:"createdAt"`
+	AdoptionStatus   string          `json:"adoptionStatus,omitempty"`
+	AppliedRevision  *int64          `json:"appliedRevision,omitempty"`
+	AppliedAt        *time.Time      `json:"appliedAt,omitempty"`
+	UndoneRevision   *int64          `json:"undoneRevision,omitempty"`
+	UndoneAt         *time.Time      `json:"undoneAt,omitempty"`
 }
 
 func importResponse(record importRecord) importView {
-	return importView{ImportID: record.ID, TaskID: record.TaskID, Revision: record.Revision, ObjectIndex: record.ObjectIndex,
+	view := importView{ImportID: record.ID, TaskID: record.TaskID, Revision: record.Revision, ObjectIndex: record.ObjectIndex,
 		MaterialKind: record.MaterialKind, FileName: record.FileName, FileDigest: record.FileDigest,
 		ExtractionStatus: record.ExtractionStatus, ReviewerRevision: record.ReviewerRevision,
 		ResourceVersion: record.ResourceVersion, GuideVersion: record.GuideVersion, MappingVersion: record.MappingVersion,
 		Proposal: record.Proposal, CreatedAt: record.CreatedAt}
+	if record.AdoptionStatus != "" {
+		view.AdoptionStatus = record.AdoptionStatus
+		view.AppliedRevision = record.AppliedRevision
+		view.AppliedAt = record.AppliedAt
+		view.UndoneRevision = record.UndoneRevision
+		view.UndoneAt = record.UndoneAt
+	}
+	return view
+}
+
+// importSummary 是跨设备历史发现的安全摘要：不含 proposal、extraction、证据原文或原件字节。
+type importSummary struct {
+	ImportID         string          `json:"importId"`
+	TaskID           string          `json:"taskId"`
+	Revision         int64           `json:"revision"`
+	ObjectIndex      int             `json:"objectIndex"`
+	MaterialKind     string          `json:"materialKind"`
+	FileName         string          `json:"fileName"`
+	FileDigest       string          `json:"fileDigest"`
+	ExtractionStatus string          `json:"extractionStatus"`
+	ReviewerRevision string          `json:"reviewerRevision"`
+	ResourceVersion  string          `json:"resourceVersion"`
+	GuideVersion     string          `json:"guideVersion"`
+	MappingVersion   string          `json:"mappingVersion"`
+	Counts           json.RawMessage `json:"counts"`
+	CreatedAt        time.Time       `json:"createdAt"`
+	AdoptionStatus   string          `json:"adoptionStatus"`
+	AppliedRevision  *int64          `json:"appliedRevision,omitempty"`
+	AppliedAt        *time.Time      `json:"appliedAt,omitempty"`
+	UndoneRevision   *int64          `json:"undoneRevision,omitempty"`
+	UndoneAt         *time.Time      `json:"undoneAt,omitempty"`
+}
+
+func importSummaryFromRecord(record importRecord) importSummary {
+	status := record.AdoptionStatus
+	if status == "" {
+		status = adoptionNeverApplied
+	}
+	return importSummary{ImportID: record.ID, TaskID: record.TaskID, Revision: record.Revision, ObjectIndex: record.ObjectIndex,
+		MaterialKind: record.MaterialKind, FileName: record.FileName, FileDigest: record.FileDigest,
+		ExtractionStatus: record.ExtractionStatus, ReviewerRevision: record.ReviewerRevision,
+		ResourceVersion: record.ResourceVersion, GuideVersion: record.GuideVersion, MappingVersion: record.MappingVersion,
+		Counts: append(json.RawMessage(nil), record.Counts...), CreatedAt: record.CreatedAt, AdoptionStatus: status,
+		AppliedRevision: record.AppliedRevision, AppliedAt: record.AppliedAt, UndoneRevision: record.UndoneRevision, UndoneAt: record.UndoneAt}
 }
 
 type importSelection struct {

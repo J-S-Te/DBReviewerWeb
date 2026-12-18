@@ -2,7 +2,7 @@
 openapi: 3.0.3
 info:
   title: 等保管理端业务接口
-  version: 1.36.0
+  version: 1.37.0
 servers:
 - url: "/api/v1"
 security:
@@ -9622,6 +9622,49 @@ paths:
       in: path
       required: true
       schema: {type: string, format: uuid}
+    get:
+      servers: [{url: /api}]
+      operationId: operatorAssistantTaskImportList
+      summary: 跨设备分页发现当前任务同账号同单位的已归档导入安全摘要
+      description: 只读查询，固定按当前任务、账号、单位过滤，不随当前修订或资源版本过滤。按 createdAt+importId 稳定降序，不透明游标只编码上一页位置。不返回 proposal、extraction、证据原文、候选值或原件字节；空查询(默认第一页)合法。
+      parameters:
+      - name: limit
+        in: query
+        required: false
+        description: 可选；省略默认20，必须为规范十进制整数1..100（不接受01、0、101、重复参数）
+        schema: {type: integer, minimum: 1, maximum: 100, default: 20}
+      - name: cursor
+        in: query
+        required: false
+        description: 可选；仅使用上一页 nextCursor 原值，不透明 base64url 位置；截断、畸形或重复均400
+        schema: {type: string, maxLength: 256}
+      responses:
+        '200':
+          description: 当前页安全摘要；无下一页时省略 nextCursor，空任务或末端为空数组/尾页
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/FilingTaskImportHistoryPage"
+        '400':
+          description: 非法 limit/cursor、重复参数、未知过滤参数或畸形查询均 invalid_input；不读取或回显任何导入内容
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '403':
+          description: 非运营者、缺少会话单位，或访问策略在进入处理器前拒绝未知/重复查询参数 permission_denied
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '404':
+          description: 任务不存在、不属于当前账号或不属于当前单位统一 not_found，不泄露导入数量或元数据
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        default:
+          "$ref": "#/components/responses/Error"
     post:
       servers: [{url: /api}]
       operationId: operatorAssistantTaskImportCreate
@@ -20767,6 +20810,48 @@ components:
         mappingVersion: {type: string, maxLength: 256}
         proposal: {"$ref": "#/components/schemas/FilingTaskExtractionProposalEnvelope"}
         createdAt: {type: string, format: date-time}
+        adoptionStatus: {"$ref": "#/components/schemas/FilingTaskImportAdoptionStatus"}
+        appliedRevision: {type: integer, format: int64, minimum: 1, description: '最近采纳批次产生的新修订；仅 applied/undone 存在'}
+        appliedAt: {type: string, format: date-time, description: '最近采纳批次时间；仅 applied/undone 存在'}
+        undoneRevision: {type: integer, format: int64, minimum: 2, description: '撤销产生的新修订；仅 undone 存在'}
+        undoneAt: {type: string, format: date-time, description: '撤销时间；仅 undone 存在'}
+    FilingTaskImportAdoptionStatus:
+      type: string
+      enum: [never_applied, applied, undone]
+    FilingTaskImportSummary:
+      type: object
+      additionalProperties: false
+      description: 跨设备历史发现的安全摘要；不含 proposal、extraction、证据原文、候选值或原件字节
+      required: [importId, taskId, revision, objectIndex, materialKind, fileName, fileDigest, extractionStatus, reviewerRevision, resourceVersion, guideVersion, mappingVersion, counts, createdAt, adoptionStatus]
+      properties:
+        importId: {type: string, format: uuid}
+        taskId: {type: string, format: uuid}
+        revision: {type: integer, format: int64, minimum: 1, description: '上传时绑定的任务修订，不因当前修订前移而改变'}
+        objectIndex: {type: integer, minimum: 0}
+        materialKind: {"$ref": "#/components/schemas/FilingTaskImportMaterialKind"}
+        fileName: {type: string, maxLength: 255}
+        fileDigest: {type: string, pattern: '^[0-9a-f]{64}$'}
+        extractionStatus: {type: string, enum: [extracted, partial, ambiguous, unsupported, failed]}
+        reviewerRevision: {type: string, description: '审核响应版本；缺失时为空串但字段始终存在'}
+        resourceVersion: {type: string, maxLength: 128}
+        guideVersion: {type: string, maxLength: 256}
+        mappingVersion: {type: string, maxLength: 256}
+        counts: {"$ref": "#/components/schemas/FilingTaskExtractionCounts"}
+        createdAt: {type: string, format: date-time}
+        adoptionStatus: {"$ref": "#/components/schemas/FilingTaskImportAdoptionStatus"}
+        appliedRevision: {type: integer, format: int64, minimum: 1, description: '仅 applied/undone；最近采纳批次的结果修订'}
+        appliedAt: {type: string, format: date-time, description: '仅 applied/undone；最近采纳批次时间'}
+        undoneRevision: {type: integer, format: int64, minimum: 2, description: '仅 undone；撤销产生的新修订'}
+        undoneAt: {type: string, format: date-time, description: '仅 undone；撤销时间'}
+    FilingTaskImportHistoryPage:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: {"$ref": "#/components/schemas/FilingTaskImportSummary"}
+        nextCursor: {type: string, maxLength: 256, description: '无下一页时省略；只能原样回传，不接受客户端构造或过滤语义'}
     FilingTaskImportSelection:
       type: object
       additionalProperties: false

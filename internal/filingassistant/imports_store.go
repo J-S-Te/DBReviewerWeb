@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const importColumns = `id::text, task_id::text, revision, object_index, material_kind, file_name, file_digest,
@@ -76,13 +77,120 @@ func (s *postgresStore) createImport(ctx context.Context, unitID, ownerID string
 		ReviewerRevision: cmd.ReviewerRevision, CreatedAt: createdAt}, nil
 }
 
+func adoptionPointers(appliedRevision pgtype.Int8, appliedAt pgtype.Timestamptz, undoneRevision pgtype.Int8, undoneAt pgtype.Timestamptz) (string, *int64, *time.Time, *int64, *time.Time) {
+	if !appliedRevision.Valid {
+		return adoptionNeverApplied, nil, nil, nil, nil
+	}
+	revision := appliedRevision.Int64
+	var applied *time.Time
+	if appliedAt.Valid {
+		value := appliedAt.Time.UTC()
+		applied = &value
+	}
+	if !undoneAt.Valid {
+		return adoptionApplied, &revision, applied, nil, nil
+	}
+	undone := undoneAt.Time.UTC()
+	var undoneByRevision *int64
+	if undoneRevision.Valid {
+		value := undoneRevision.Int64
+		undoneByRevision = &value
+	}
+	return adoptionUndone, &revision, applied, undoneByRevision, &undone
+}
+
+func (s *postgresStore) loadImportAdoption(ctx context.Context, record *importRecord, unitID, ownerID string) error {
+	var appliedRevision, undoneRevision pgtype.Int8
+	var appliedAt, undoneAt pgtype.Timestamptz
+	err := s.pool.QueryRow(ctx, `SELECT result_revision, created_at, undone_by_revision, undone_at
+		FROM filing_task_import_applications WHERE import_id=$1 AND task_id=$2 AND unit_id=$3 AND owner_user_id=$4
+		ORDER BY created_at DESC, id DESC LIMIT 1`, record.ID, record.TaskID, unitID, ownerID).Scan(&appliedRevision, &appliedAt, &undoneRevision, &undoneAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		record.AdoptionStatus = adoptionNeverApplied
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	record.AdoptionStatus, record.AppliedRevision, record.AppliedAt, record.UndoneRevision, record.UndoneAt = adoptionPointers(appliedRevision, appliedAt, undoneRevision, undoneAt)
+	return nil
+}
+
 func (s *postgresStore) getImport(ctx context.Context, unitID, ownerID, taskID, importID string) (importRecord, error) {
 	record, err := scanImport(s.pool.QueryRow(ctx, `SELECT `+importColumns+` FROM filing_task_imports`+
 		` WHERE id=$1 AND task_id=$2 AND unit_id=$3 AND owner_user_id=$4`, importID, taskID, unitID, ownerID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return importRecord{}, errNotFound
 	}
-	return record, err
+	if err != nil {
+		return importRecord{}, err
+	}
+	if err := s.loadImportAdoption(ctx, &record, unitID, ownerID); err != nil {
+		return importRecord{}, err
+	}
+	return record, nil
+}
+
+// listImports 只返回当前任务且同账号同单位的导入安全摘要，并按 (created_at,id) 降序做不透明游标分页。
+func (s *postgresStore) listImports(ctx context.Context, unitID, ownerID, taskID string, limit int, after *listPosition) ([]importSummary, *listPosition, error) {
+	var taskExists bool
+	if err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM filing_tasks WHERE id=$1 AND unit_id=$2 AND owner_user_id=$3)`,
+		taskID, unitID, ownerID).Scan(&taskExists); err != nil {
+		return nil, nil, err
+	}
+	if !taskExists {
+		return nil, nil, errNotFound
+	}
+	query := `SELECT i.id::text, i.task_id::text, i.revision, i.object_index, i.material_kind, i.file_name, i.file_digest,
+		i.extraction_status, i.reviewer_revision, i.resource_version, i.guide_version, i.mapping_version, i.counts::text, i.created_at,
+		a.result_revision, a.created_at, a.undone_by_revision, a.undone_at
+		FROM filing_task_imports i
+		LEFT JOIN LATERAL (
+			SELECT ap.result_revision, ap.created_at, ap.undone_by_revision, ap.undone_at
+			FROM filing_task_import_applications ap
+			WHERE ap.import_id=i.id AND ap.task_id=i.task_id AND ap.unit_id=i.unit_id AND ap.owner_user_id=i.owner_user_id
+			ORDER BY ap.created_at DESC, ap.id DESC LIMIT 1
+		) a ON true
+		WHERE i.task_id=$1 AND i.unit_id=$2 AND i.owner_user_id=$3`
+	args := []any{taskID, unitID, ownerID}
+	if after != nil {
+		query += ` AND (i.created_at, i.id) < ($4::timestamptz, $5::uuid)`
+		args = append(args, after.UpdatedAt, after.ID)
+	}
+	query += ` ORDER BY i.created_at DESC, i.id DESC LIMIT $` + fmt.Sprint(len(args)+1)
+	args = append(args, limit+1)
+	rows, err := s.pool.Query(ctx, query, args...)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	items := make([]importSummary, 0, limit)
+	for rows.Next() {
+		var item importSummary
+		var digest []byte
+		var counts string
+		var appliedRevision, undoneRevision pgtype.Int8
+		var appliedAt, undoneAt pgtype.Timestamptz
+		if err := rows.Scan(&item.ImportID, &item.TaskID, &item.Revision, &item.ObjectIndex, &item.MaterialKind, &item.FileName, &digest,
+			&item.ExtractionStatus, &item.ReviewerRevision, &item.ResourceVersion, &item.GuideVersion, &item.MappingVersion, &counts, &item.CreatedAt,
+			&appliedRevision, &appliedAt, &undoneRevision, &undoneAt); err != nil {
+			return nil, nil, err
+		}
+		item.FileDigest = digestHex(digest)
+		item.Counts = append(json.RawMessage(nil), counts...)
+		item.AdoptionStatus, item.AppliedRevision, item.AppliedAt, item.UndoneRevision, item.UndoneAt = adoptionPointers(appliedRevision, appliedAt, undoneRevision, undoneAt)
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+	var next *listPosition
+	if len(items) > limit {
+		items = items[:limit]
+		last := items[len(items)-1]
+		next = &listPosition{UpdatedAt: last.CreatedAt, ID: last.ImportID}
+	}
+	return items, next, nil
 }
 
 func (s *postgresStore) getImportOriginal(ctx context.Context, unitID, ownerID, taskID, importID string) (importOriginal, error) {

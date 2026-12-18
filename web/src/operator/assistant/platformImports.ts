@@ -1,4 +1,4 @@
-import { ApiError, api, apiResponse, isAbort } from '../../lib/api.ts'
+import { ApiError, api, apiResponse, isAbort, params } from '../../lib/api.ts'
 import type { Guide, Values, PendingChecks } from './fields.ts'
 import type { Batch, SkippedOption } from './batch.ts'
 import { getPlatformTask, taskOperationId, type TaskDetail, type TaskReceipt } from './platformTasks.ts'
@@ -12,6 +12,14 @@ export const IMPORT_MATERIAL_KINDS = ['filing_form', 'classification_report'] as
 export type ImportMaterialKind = typeof IMPORT_MATERIAL_KINDS[number]
 export type CandidateStatus = 'ready' | 'needs_review' | 'unsupported'
 export type TargetScope = 'unit' | 'object' | 'data_item'
+export type ImportAdoptionStatus = 'never_applied' | 'applied' | 'undone'
+export const IMPORT_EXTRACTION_STATUSES = ['extracted', 'partial', 'ambiguous', 'unsupported', 'failed'] as const
+export const IMPORT_HISTORY_DEFAULT_LIMIT = 20
+export const IMPORT_HISTORY_MAX_LIMIT = 100
+export interface ImportCounts { total: number; ready: number; needsReview: number; unsupported: number }
+export interface ImportAdoptionFields {
+  adoptionStatus?: ImportAdoptionStatus; appliedRevision?: number; appliedAt?: string; undoneRevision?: number; undoneAt?: string;
+}
 
 export interface ImportSource { semantic: string; label: string }
 export interface ImportEvidence {
@@ -33,11 +41,22 @@ export interface ExtractionProposalDocument {
   counts?: { total?: number; ready?: number; needsReview?: number; unsupported?: number };
   proposals: ExtractionProposal[];
 }
-export interface TaskImportRecord {
+export interface TaskImportRecord extends ImportAdoptionFields {
   importId: string; taskId: string; revision: number; objectIndex: number; materialKind: string;
   fileName: string; fileDigest: string; extractionStatus: string; reviewerRevision?: string;
   resourceVersion: string; guideVersion?: string; mappingVersion?: string; proposal: ExtractionProposalDocument;
   createdAt: string;
+}
+/** 平台历史取件摘要：只含归属、提取计数和公开采纳状态，不含候选原文/证据/原件。 */
+export interface TaskImportSummary extends ImportAdoptionFields {
+  importId: string; taskId: string; revision: number; objectIndex: number; materialKind: ImportMaterialKind;
+  fileName: string; fileDigest: string; extractionStatus: string; reviewerRevision: string; resourceVersion: string;
+  guideVersion: string; mappingVersion: string; counts: ImportCounts; createdAt: string; adoptionStatus: ImportAdoptionStatus;
+}
+export interface TaskImportListPage { items: TaskImportSummary[]; nextCursor?: string }
+export interface TaskImportListQuery { limit?: number; cursor?: string }
+export interface ImportHistoryState {
+  items: TaskImportSummary[]; nextCursor?: string; loading: boolean; loadingMore: boolean; loaded: boolean; error: string;
 }
 export interface CreateImportInput { expectedRevision: number; materialKind: ImportMaterialKind; objectIndex?: number }
 export interface ApplySelection { proposalId: string; sheetIndex?: number }
@@ -52,6 +71,7 @@ export interface PlatformImportState {
   phase: ImportPhase; busy: boolean; error: string; record?: TaskImportRecord;
   selections: Record<string, ImportSelection>; applied?: AppliedImportBatch; undone?: UndoneImportBatch;
   pendingKind?: 'apply' | 'undo' | 'reload';
+  history: ImportHistoryState;
 }
 
 export class ImportContractError extends Error {
@@ -157,11 +177,13 @@ export function validateImportRecord(raw: unknown, expected: { taskId: string; r
     ...(typeof proposalRaw.resourceVersion === 'string' ? { resourceVersion: proposalRaw.resourceVersion } : {}),
     counts: isRecord(proposalRaw.counts) ? { total: integer(proposalRaw.counts.total) ?? 0, ready: integer(proposalRaw.counts.ready) ?? 0,
       needsReview: integer(proposalRaw.counts.needsReview) ?? 0, unsupported: integer(proposalRaw.counts.unsupported) ?? 0 } : undefined }
+  const adoption = adoptionFields(value)
+  if (!adoption) throw new ImportContractError('取件记录的采纳状态字段无效，未采用该响应。')
   return { importId, taskId: expected.taskId, revision, objectIndex, materialKind, fileName: str(value.fileName),
     fileDigest: str(value.fileDigest), extractionStatus: str(value.extractionStatus),
     ...(typeof value.reviewerRevision === 'string' ? { reviewerRevision: value.reviewerRevision } : {}),
     resourceVersion: value.resourceVersion, guideVersion: str(value.guideVersion), mappingVersion: str(value.mappingVersion),
-    proposal, createdAt: value.createdAt }
+    proposal, createdAt: value.createdAt, ...adoption }
 }
 
 export function validateImportFile(file: File) {
@@ -184,6 +206,25 @@ export async function createTaskImport(taskId: string, file: File, input: Create
 }
 export async function getTaskImport(taskId: string, importId: string, signal?: AbortSignal) {
   return await api<TaskImportRecord>(importRecordPath(taskId, importId), { apiRoot: ROOT, signal })
+}
+/**
+ * 用途 生成历史取件 GET 的合法分页查询；只发送 limit/cursor，不把筛选或状态当服务端参数。
+ * 参数 input 为可选每页数量 1..100 及上一页返回的不透明 nextCursor。
+ * 返回值 编码后的查询串；非法输入在发请求前拒绝。
+ */
+export function importListQuery(input: TaskImportListQuery = {}) {
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) throw new ImportContractError('历史取件分页参数无效，未发送请求。')
+  if (Object.keys(input).some(key => key !== 'limit' && key !== 'cursor')) throw new ImportContractError('历史取件只支持 limit 与 cursor 分页参数，未发送请求。')
+  if (input.limit !== undefined && (!Number.isInteger(input.limit) || input.limit < 1 || input.limit > IMPORT_HISTORY_MAX_LIMIT)) {
+    throw new ImportContractError('历史取件每页数量必须是 1 到 100 的整数，未发送请求。')
+  }
+  if (input.cursor !== undefined && (typeof input.cursor !== 'string' || !input.cursor || input.cursor.length > 4096 || /[\x00-\x20\x7f]/.test(input.cursor))) {
+    throw new ImportContractError('历史取件分页游标必须完整来自上一页 nextCursor，未发送请求。')
+  }
+  return params({ limit: input.limit, cursor: input.cursor })
+}
+export async function listTaskImports(taskId: string, input: TaskImportListQuery = {}, signal?: AbortSignal) {
+  return await api<unknown>(importTaskPath(taskId) + importListQuery(input), { apiRoot: ROOT, signal })
 }
 export async function applyTaskImport(taskId: string, importId: string, input: ApplyImportInput, signal?: AbortSignal) {
   return await api<TaskReceipt>(importRecordPath(taskId, importId) + '/apply', { method: 'POST', apiRoot: ROOT, body: input, signal })
@@ -237,6 +278,22 @@ export function extractionStatusLabel(status?: string) {
   const labels: Record<string, string> = { extracted: '已完成只读取证', partial: '部分完成，有未识别范围',
     ambiguous: '原件存在歧义，仅作为待核线索', unsupported: '原件不在首批支持范围', failed: '取证失败，未生成可采纳候选' }
   return labels[status ?? ''] ?? (status ? '取证状态：' + status : '取证状态未记录')
+}
+
+export type ImportHistoryFilter = 'all' | 'applicable' | 'stale' | 'applied' | 'undone'
+/** 历史列表的本地只读分类；过期表示提取绑定修订已非当前修订，必须重新取证。 */
+export function importHistoryBucket(item: Pick<TaskImportSummary, 'adoptionStatus' | 'revision'>, currentRevision: number): Exclude<ImportHistoryFilter, 'all'> {
+  if (item.adoptionStatus === 'applied') return 'applied'
+  if (item.adoptionStatus === 'undone') return 'undone'
+  return item.revision === currentRevision ? 'applicable' : 'stale'
+}
+export function filterImportHistory(items: TaskImportSummary[], filter: ImportHistoryFilter, currentRevision: number) {
+  return filter === 'all' ? items : items.filter(item => importHistoryBucket(item, currentRevision) === filter)
+}
+export function importHistoryStatusLabel(item: TaskImportSummary, currentRevision: number) {
+  if (item.adoptionStatus === 'applied') return '已采纳 · 平台第 ' + (item.appliedRevision ?? '?') + ' 版' + (item.appliedAt ? ' · ' + item.appliedAt : '')
+  if (item.adoptionStatus === 'undone') return '已撤销 · 原采纳第 ' + (item.appliedRevision ?? '?') + ' 版，撤销生成第 ' + (item.undoneRevision ?? '?') + ' 版' + (item.undoneAt ? ' · ' + item.undoneAt : '')
+  return item.revision === currentRevision ? '未采纳 · 可核对' : '未采纳但已过期 · 需重新取证（提取基于第 ' + item.revision + ' 版，当前第 ' + currentRevision + ' 版）'
 }
 
 export type FieldLocation = {
@@ -377,6 +434,92 @@ function conflictText(conflicts: unknown, guides: Guide[]) {
   return parts.join('、')
 }
 
+function isoTime(value: unknown): value is string { return typeof value === 'string' && value.length <= 64 && Number.isFinite(Date.parse(value)) }
+/** 解析列表/详情共用的采纳状态组；不适用字段必须省略，禁止混合或半组状态。 */
+function adoptionFields(raw: Record<string, unknown>): ImportAdoptionFields | null {
+  const status = raw.adoptionStatus
+  if (status === undefined) {
+    return raw.appliedRevision === undefined && raw.appliedAt === undefined && raw.undoneRevision === undefined && raw.undoneAt === undefined ? {} : null
+  }
+  if (status === 'never_applied') {
+    return raw.appliedRevision === undefined && raw.appliedAt === undefined && raw.undoneRevision === undefined && raw.undoneAt === undefined
+      ? { adoptionStatus: status } : null
+  }
+  if (status === 'applied') {
+    const appliedRevision = integer(raw.appliedRevision)
+    if (appliedRevision === undefined || appliedRevision <= 0 || !isoTime(raw.appliedAt) ||
+        raw.undoneRevision !== undefined || raw.undoneAt !== undefined) return null
+    return { adoptionStatus: status, appliedRevision, appliedAt: raw.appliedAt }
+  }
+  if (status === 'undone') {
+    const appliedRevision = integer(raw.appliedRevision), undoneRevision = integer(raw.undoneRevision)
+    if (appliedRevision === undefined || appliedRevision <= 0 || !isoTime(raw.appliedAt) ||
+        undoneRevision === undefined || undoneRevision <= 0 || !isoTime(raw.undoneAt)) return null
+    return { adoptionStatus: status, appliedRevision, appliedAt: raw.appliedAt, undoneRevision, undoneAt: raw.undoneAt }
+  }
+  return null
+}
+function summaryCounts(raw: unknown): ImportCounts | null {
+  if (!isRecord(raw) || Object.keys(raw).some(key => !['total', 'ready', 'needsReview', 'unsupported'].includes(key))) return null
+  const total = integer(raw.total), ready = integer(raw.ready), needsReview = integer(raw.needsReview), unsupported = integer(raw.unsupported)
+  if ([total, ready, needsReview, unsupported].some(value => value === undefined || value < 0)) return null
+  if (ready! + needsReview! + unsupported! !== total!) return null
+  return { total: total!, ready: ready!, needsReview: needsReview!, unsupported: unsupported! }
+}
+/**
+ * 用途 严格校验平台历史取件摘要；摘要绝不包含候选原文或证据，只接受最终公开契约字段与状态。
+ * 参数 raw 为列表单项，expected 为当前任务标识。
+ * 返回值 独立摘要；任务不匹配、状态字段不完整、计数或摘要格式异常时拒绝整个响应。
+ */
+export function validateImportSummary(raw: unknown, expected: { taskId: string }): TaskImportSummary {
+  const value = record(raw, '历史取件摘要')
+  const allowed = ['importId', 'taskId', 'revision', 'objectIndex', 'materialKind', 'fileName', 'fileDigest', 'extractionStatus',
+    'reviewerRevision', 'resourceVersion', 'guideVersion', 'mappingVersion', 'counts', 'createdAt', 'adoptionStatus',
+    'appliedRevision', 'appliedAt', 'undoneRevision', 'undoneAt']
+  if (Object.keys(value).some(key => !allowed.includes(key))) throw new ImportContractError('历史取件摘要包含契约外字段，未采用该列表。')
+  const importId = typeof value.importId === 'string' ? value.importId.trim() : ''
+  if (!importId || importId.length > 128) throw new ImportContractError('历史取件摘要缺少有效编号，未采用该列表。')
+  if (value.taskId !== expected.taskId) throw new ImportContractError('历史取件摘要不属于当前任务，已拒绝该列表，未串用其他任务记录。')
+  const revision = integer(value.revision), objectIndex = integer(value.objectIndex)
+  if (revision === undefined || revision <= 0 || objectIndex === undefined || objectIndex < 0) throw new ImportContractError('历史取件摘要的修订或对象序号无效，未采用该列表。')
+  if (typeof value.materialKind !== 'string' || !(IMPORT_MATERIAL_KINDS as readonly string[]).includes(value.materialKind)) throw new ImportContractError('历史取件摘要的材料类别未知，未采用该列表。')
+  if (typeof value.extractionStatus !== 'string' || !(IMPORT_EXTRACTION_STATUSES as readonly string[]).includes(value.extractionStatus)) throw new ImportContractError('历史取件摘要的提取状态未知，未采用该列表。')
+  if (typeof value.fileName !== 'string' || typeof value.fileDigest !== 'string' || !/^[a-f0-9]{64}$/.test(value.fileDigest) ||
+      typeof value.reviewerRevision !== 'string' || typeof value.resourceVersion !== 'string' || !value.resourceVersion.trim() ||
+      typeof value.guideVersion !== 'string' || typeof value.mappingVersion !== 'string' || !isoTime(value.createdAt)) {
+    throw new ImportContractError('历史取件摘要的文件、版本或时间字段无效，未采用该列表。')
+  }
+  const counts = summaryCounts(value.counts)
+  if (!counts) throw new ImportContractError('历史取件摘要的候选计数无效，未采用该列表。')
+  const adoption = adoptionFields(value)
+  if (!adoption?.adoptionStatus) throw new ImportContractError('历史取件摘要的采纳状态缺失或不完整，未采用该列表。')
+  return { importId, taskId: expected.taskId, revision, objectIndex, materialKind: value.materialKind as ImportMaterialKind,
+    fileName: value.fileName, fileDigest: value.fileDigest, extractionStatus: value.extractionStatus,
+    reviewerRevision: value.reviewerRevision, resourceVersion: value.resourceVersion, guideVersion: value.guideVersion,
+    mappingVersion: value.mappingVersion, counts, createdAt: value.createdAt, ...adoption, adoptionStatus: adoption.adoptionStatus }
+}
+/** 严格校验分页响应与稳定降序；错误/旧任务/乱序或重复页均整体拒绝，避免混合可信与不可信摘要。 */
+export function validateImportListPage(raw: unknown, expected: { taskId: string }): TaskImportListPage {
+  const value = record(raw, '历史取件列表')
+  if (Object.keys(value).some(key => key !== 'items' && key !== 'nextCursor') || !Array.isArray(value.items)) throw new ImportContractError('历史取件分页响应格式无效，未采用该列表。')
+  const items = value.items.map(item => validateImportSummary(item, expected))
+  const ids = new Set<string>()
+  for (let index = 0; index < items.length; index++) {
+    const item = items[index]!
+    if (ids.has(item.importId)) throw new ImportContractError('历史取件列表出现重复记录，未采用该列表。')
+    ids.add(item.importId)
+    const previous = items[index - 1]
+    if (previous) {
+      const left = Date.parse(previous.createdAt), right = Date.parse(item.createdAt)
+      if (left < right || (left === right && previous.importId <= item.importId)) throw new ImportContractError('历史取件列表顺序不符合稳定降序，未采用该列表。')
+    }
+  }
+  if (value.nextCursor !== undefined && (typeof value.nextCursor !== 'string' || !value.nextCursor.trim() || value.nextCursor.length > 4096 || /[\x00-\x20\x7f]/.test(value.nextCursor))) {
+    throw new ImportContractError('历史取件分页游标格式无效，未采用该列表。')
+  }
+  return { items, ...(value.nextCursor !== undefined ? { nextCursor: value.nextCursor as string } : {}) }
+}
+
 /** 将取件、采纳、撤销和归档读取错误映射为可操作的中文说明，失败时不改写任务。 */
 export function importErrorMessage(error: unknown, action = '审核取证', guides: Guide[] = []) {
   const quota = quotaExceededMessage(error)
@@ -447,12 +590,17 @@ export interface PlatformImportOptions {
   getImport?: typeof getTaskImport
   applyImport?: typeof applyTaskImport
   undoImport?: typeof undoTaskImport
+  listImports?: typeof listTaskImports
   fetchTask?: (taskId: string) => Promise<TaskDetail>
   makeId?: typeof taskOperationId
+  currentRevision?: () => number
+  objectIndex?: () => number
+  now?: () => string
 }
 
 function initialImportState(): PlatformImportState {
-  return { phase: 'idle', busy: false, error: '', selections: {} }
+  return { phase: 'idle', busy: false, error: '', selections: {},
+    history: { items: [], loading: false, loadingMore: false, loaded: false, error: '' } }
 }
 
 /**
@@ -467,12 +615,15 @@ export class PlatformImportController {
   private readonly getImportApi: typeof getTaskImport
   private readonly applyApi: typeof applyTaskImport
   private readonly undoApi: typeof undoTaskImport
+  private readonly listApi: typeof listTaskImports
   private readonly fetchTaskApi: (taskId: string) => Promise<TaskDetail>
   private readonly makeId: typeof taskOperationId
+  private readonly now: () => string
   private pendingApply: PendingApply | null = null
   private pendingUndo: PendingUndo | null = null
   private pendingReload: PendingReload | null = null
   private controller?: AbortController
+  private historyController?: AbortController
   private disposed = false
   constructor(options: PlatformImportOptions) {
     this.options = options
@@ -480,24 +631,129 @@ export class PlatformImportController {
     this.getImportApi = options.getImport ?? getTaskImport
     this.applyApi = options.applyImport ?? applyTaskImport
     this.undoApi = options.undoImport ?? undoTaskImport
+    this.listApi = options.listImports ?? listTaskImports
     this.fetchTaskApi = options.fetchTask ?? (taskId => getPlatformTask(taskId))
     this.makeId = options.makeId ?? taskOperationId
+    this.now = options.now ?? (() => new Date().toISOString())
     this.emit()
   }
   private emit() {
     const selections = Object.fromEntries(Object.entries(this.state.selections).map(([id, value]) => [id, { ...value }]))
     this.options.onState?.({ ...this.state, selections,
       ...(this.state.applied ? { applied: { ...this.state.applied, proposalIds: [...this.state.applied.proposalIds] } } : {}),
-      ...(this.state.undone ? { undone: { ...this.state.undone } } : {}) })
+      ...(this.state.undone ? { undone: { ...this.state.undone } } : {}),
+      history: { ...this.state.history, items: this.state.history.items.map(item => ({ ...item, counts: { ...item.counts } })) } })
   }
   private update(next: Partial<PlatformImportState>) { this.state = { ...this.state, ...next }; this.emit() }
   private abortCurrent() { this.controller?.abort(); this.controller = new AbortController(); return this.controller }
   private canChoose() {
-    return !!this.state.record && !this.state.busy && !this.state.pendingKind
+    const record = this.state.record
+    if (!record || this.state.busy || this.state.pendingKind) return false
+    const status = this.effectiveAdoption(record)
+    if (status === 'applied' || status === 'undone') return false
+    const current = this.options.currentRevision?.()
+    if (current !== undefined && current > 0 && record.revision !== current) return false
+    const objectIndex = this.options.objectIndex?.()
+    return objectIndex === undefined || record.objectIndex === objectIndex
+  }
+  private effectiveAdoption(record = this.state.record): ImportAdoptionStatus | undefined {
+    if (!record) return undefined
+    if (this.state.undone?.importId === record.importId) return 'undone'
+    if (this.state.applied?.importId === record.importId) return 'applied'
+    return record.adoptionStatus ?? 'never_applied'
+  }
+  private adoptionPatch(record: TaskImportRecord): Partial<PlatformImportState> {
+    const status = record.adoptionStatus
+    let applied = this.state.applied, undone = this.state.undone
+    if (status === 'applied' && record.appliedRevision) {
+      const previous = applied?.importId === record.importId ? applied : undefined
+      applied = { importId: record.importId, revision: record.appliedRevision, proposalIds: previous ? [...previous.proposalIds] : [], operationId: previous?.operationId ?? '' }
+      if (undone?.importId === record.importId) undone = undefined
+    } else if (status === 'undone' && record.appliedRevision && record.undoneRevision) {
+      if (applied?.importId === record.importId) applied = undefined
+      undone = { importId: record.importId, revision: record.undoneRevision, restoredFrom: record.appliedRevision }
+    } else if (status === 'never_applied') {
+      if (applied?.importId === record.importId) applied = undefined
+      if (undone?.importId === record.importId) undone = undefined
+    }
+    return { applied: applied ? { ...applied, proposalIds: [...applied.proposalIds] } : undefined, undone: undone ? { ...undone } : undefined }
+  }
+  private updateHistoryAdoption(importId: string, patch: Partial<TaskImportSummary>) {
+    if (!this.state.history.items.some(item => item.importId === importId)) return
+    const items = this.state.history.items.map(item => item.importId === importId
+      ? { ...item, ...patch, counts: { ...item.counts } } : { ...item, counts: { ...item.counts } })
+    this.state = { ...this.state, history: { ...this.state.history, items } }
   }
   attachTask() {
     this.pendingApply = null; this.pendingUndo = null; this.pendingReload = null
+    this.historyController?.abort(); this.historyController = undefined
     this.abortCurrent(); this.state = initialImportState(); this.emit()
+  }
+  private clearHistory(error = '') {
+    this.update({ history: { items: [], loading: false, loadingMore: false, loaded: false, error } })
+  }
+  /** 当前对象等只读上下文切换时清掉历史列表、已加载候选和勾选并重新发现；不打断任何保存/采纳/撤销在途保护。 */
+  contextChanged() {
+    if (this.disposed || this.state.busy || this.state.pendingKind) return
+    this.historyController?.abort(); this.historyController = undefined
+    this.pendingApply = null; this.pendingUndo = null; this.pendingReload = null
+    this.state = { ...this.state, phase: this.state.applied ? 'applied' : this.state.undone ? 'undone' : 'idle',
+      error: '', record: undefined, selections: {}, history: { items: [], loading: false, loadingMore: false, loaded: false, error: '' } }
+    this.emit()
+    void this.loadHistory()
+  }
+  /**
+   * 用途 按当前平台任务从服务器查询历史取件，独立发现跨设备上传；重置时先清空旧列表，失败也清空且可重试。
+   * 参数 无；分页继续使用 loadMoreHistory。
+   * 返回值 请求完成；不读取 localStorage，不自动采纳或加载候选详情。
+   */
+  async loadHistory(): Promise<void> {
+    if (this.disposed) return
+    const taskId = this.options.taskId()
+    this.historyController?.abort()
+    if (!taskId) { this.historyController = undefined; this.clearHistory(); return }
+    const controller = new AbortController()
+    this.historyController = controller
+    this.update({ history: { items: [], loading: true, loadingMore: false, loaded: false, error: '' } })
+    try {
+      const raw = await this.listApi(taskId, {}, controller.signal)
+      if (this.disposed || controller.signal.aborted || this.historyController !== controller) return
+      const page = validateImportListPage(raw, { taskId })
+      // 服务器历史已撤销或不再是当前活动批次时，不继续把本机旧回执显示成可撤销。
+      const staleApplied = !!this.state.applied && page.items.some(item => item.importId === this.state.applied!.importId && item.adoptionStatus !== 'applied')
+      this.update({ ...(staleApplied ? { applied: undefined } : {}),
+        history: { items: page.items, ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
+          loading: false, loadingMore: false, loaded: true, error: '' } })
+    } catch (error) {
+      if (this.disposed || controller.signal.aborted || this.historyController !== controller || isAbort(error)) return
+      this.clearHistory(importErrorMessage(error, '加载历史取件', this.options.guides()))
+    } finally { if (this.historyController === controller) this.historyController = undefined }
+  }
+  /** 只按上一页完整 nextCursor 追加下一页；无游标或正在加载时不重复请求，重复/跨任务/乱序响应整体拒绝并清空。 */
+  async loadMoreHistory(): Promise<void> {
+    if (this.disposed) return
+    const taskId = this.options.taskId()
+    const existing = this.state.history
+    if (!taskId || existing.loading || existing.loadingMore || !existing.loaded || !existing.nextCursor) return
+    const controller = new AbortController()
+    this.historyController = controller
+    this.update({ history: { ...existing, items: existing.items.map(item => ({ ...item, counts: { ...item.counts } })), loadingMore: true, error: '' } })
+    try {
+      const raw = await this.listApi(taskId, { cursor: existing.nextCursor }, controller.signal)
+      if (this.disposed || controller.signal.aborted || this.historyController !== controller) return
+      const page = validateImportListPage(raw, { taskId })
+      if (page.items.some(item => existing.items.some(old => old.importId === item.importId))) throw new ImportContractError('历史取件分页出现重复记录，未采用新一页。')
+      if (existing.items.length && page.items.length) {
+        const previous = existing.items[existing.items.length - 1]!, next = page.items[0]!
+        const left = Date.parse(previous.createdAt), right = Date.parse(next.createdAt)
+        if (left < right || (left === right && previous.importId <= next.importId)) throw new ImportContractError('历史取件跨页顺序不符合稳定降序，未采用新一页。')
+      }
+      const items = [...existing.items, ...page.items]
+      this.update({ history: { items, ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}), loading: false, loadingMore: false, loaded: true, error: '' } })
+    } catch (error) {
+      if (this.disposed || controller.signal.aborted || this.historyController !== controller || isAbort(error)) return
+      this.clearHistory(importErrorMessage(error, '加载更多历史取件', this.options.guides()))
+    } finally { if (this.historyController === controller) this.historyController = undefined }
   }
   /** 页面重载后仅恢复最近一次本地记录的平台采纳回执；撤销仍由平台检查最新字段是否允许。 */
   restoreApplied(applied: AppliedImportBatch) {
@@ -507,7 +763,7 @@ export class PlatformImportController {
 
   /** 上传单个 DOCX 给平台审核取证；先经保存闸门确认任务修订并复用当前对象。 */
   async importEvidence(file: File, materialKind: ImportMaterialKind) {
-    if (this.disposed || this.state.busy) return
+    if (this.disposed || this.state.busy || this.state.pendingKind) return
     try { validateImportFile(file) } catch (error) {
       this.update({ phase: 'error', busy: false, error: error instanceof Error ? error.message : '文件无效。' }); return
     }
@@ -534,18 +790,19 @@ export class PlatformImportController {
 
   /** 按平台保存的取件记录重新读取候选，不自动应用或触发模型。 */
   async loadImport(importId: string) {
-    if (this.disposed || this.state.busy) return
+    if (this.disposed || this.state.busy || this.state.pendingKind) return
     const taskId = this.options.taskId()
     if (!taskId) { this.update({ phase: 'error', busy: false, error: '当前没有已保存的平台任务，无法读取取件记录。' }); return }
     const controller = this.abortCurrent()
-    this.update({ phase: 'importing', busy: true, error: '' })
+    // 读取另一个历史项前清掉旧候选/勾选；失败时不保留上一取件供误操作。
+    this.update({ phase: 'importing', busy: true, error: '', record: undefined, selections: {}, pendingKind: undefined })
     try {
       const raw = await this.getImportApi(taskId, importId, controller.signal)
       if (this.disposed || controller.signal.aborted) return
       const record = validateImportRecord(raw, { taskId })
       if (record.importId !== importId) throw new ImportContractError('平台返回的取件编号与所选记录不一致，未采用。')
       this.pendingApply = null; this.pendingUndo = null; this.pendingReload = null
-      this.update({ phase: 'ready', busy: false, error: '', record, selections: {}, undone: undefined })
+      this.update({ phase: 'ready', busy: false, error: '', record, selections: {}, ...this.adoptionPatch(record) })
     } catch (error) {
       if (this.disposed || controller.signal.aborted) return
       this.update({ phase: 'error', busy: false, error: importErrorMessage(error, '读取取证记录', this.options.guides()) })
@@ -605,6 +862,25 @@ export class PlatformImportController {
     if (!record) { this.update({ phase: 'error', error: '尚未读取任何取件记录，无法采纳。' }); return false }
     let pending = this.pendingApply
     if (!pending) {
+      const status = this.effectiveAdoption(record)
+      if (status === 'applied') {
+        this.update({ phase: 'error', error: '该取证最近批次已采纳到平台第 ' + (this.state.applied?.revision ?? record.appliedRevision ?? '?') + ' 版；同一取件不能再次采纳，仅可按平台冲突校验尝试撤销该批，未发送采纳请求。' })
+        return false
+      }
+      if (status === 'undone') {
+        this.update({ phase: 'error', error: '该取证最近采纳批次已撤销（撤销生成第 ' + (this.state.undone?.revision ?? record.undoneRevision ?? '?') + ' 版）；不能再次采纳或撤销，未发送采纳请求。如需使用请重新取证。' })
+        return false
+      }
+      const currentRevision = this.options.currentRevision?.()
+      if (currentRevision !== undefined && currentRevision > 0 && currentRevision !== record.revision) {
+        this.update({ phase: 'error', error: '该取证基于平台第 ' + record.revision + ' 版，当前已保存为第 ' + currentRevision + ' 版；旧候选已过期，未发送采纳请求，也未写入任何字段。请重新取证后再采纳。' })
+        return false
+      }
+      const objectIndex = this.options.objectIndex?.()
+      if (objectIndex !== undefined && objectIndex !== record.objectIndex) {
+        this.update({ phase: 'error', error: '当前工作台已切换到其他定级对象；取件对应对象序号 ' + record.objectIndex + '，未发送采纳请求。请切回原对象或重新取证。' })
+        return false
+      }
       const plan = this.selectionPlan()
       if (plan.issues.length || !plan.selections.length) {
         this.update({ phase: 'error', busy: false, error: plan.issues.join('；') + ' 未发送采纳请求，也没有写入任何字段。' }); return false
@@ -655,6 +931,8 @@ export class PlatformImportController {
     this.pendingApply = null
     const applied: AppliedImportBatch = { importId: pending.importId, revision: receipt.revision,
       proposalIds: pending.selections.map(item => item.proposalId), operationId: pending.operationId }
+    this.updateHistoryAdoption(pending.importId, { adoptionStatus: 'applied', appliedRevision: receipt.revision, appliedAt: this.now(),
+      undoneRevision: undefined, undoneAt: undefined } as Partial<TaskImportSummary>)
     this.pendingReload = { kind: 'apply', taskId: pending.taskId, receiptRevision: receipt.revision, applied }
     this.update({ phase: 'applying', busy: true, applied, pendingKind: undefined, error: '', selections: {} })
     return await this.loadConfirmedDetail()
@@ -737,9 +1015,12 @@ export class PlatformImportController {
     }
     this.pendingUndo = null
     const undone: UndoneImportBatch = { importId: pending.importId, revision: receipt.revision, restoredFrom: pending.applied.revision }
+    this.updateHistoryAdoption(pending.importId, { adoptionStatus: 'undone', appliedRevision: pending.applied.revision,
+      appliedAt: this.state.history.items.find(item => item.importId === pending.importId)?.appliedAt ?? this.now(),
+      undoneRevision: receipt.revision, undoneAt: this.now() } as Partial<TaskImportSummary>)
     this.pendingReload = { kind: 'undo', taskId: pending.taskId, receiptRevision: receipt.revision, undone }
     this.update({ phase: 'undoing', busy: true, applied: undefined, undone, pendingKind: undefined, error: '' })
     return await this.loadConfirmedDetail()
   }
-  dispose() { this.disposed = true; this.controller?.abort() }
+  dispose() { this.disposed = true; this.controller?.abort(); this.historyController?.abort() }
 }
