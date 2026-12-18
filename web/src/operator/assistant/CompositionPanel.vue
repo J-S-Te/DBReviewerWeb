@@ -25,6 +25,8 @@ const busy = ref(false)
 const error = ref('')
 const result = ref<{items: MaterialItem[]; discarded: number}>()
 const picked = ref<string[]>([])
+const missing = computed(() => props.guides.filter(g => g.materialRole === 'draft' &&
+  !props.values[g.fieldId]?.trim() && !result.value?.items.some(item => item.fieldId === g.fieldId)))
 const delta = computed(() => Object.fromEntries((result.value?.items ?? [])
   .filter(item => item.text && picked.value.includes(item.fieldId))
   .map(item => [item.fieldId, item.text!])))
@@ -104,6 +106,13 @@ async function request() {
       <p v-if="result.discarded">有 {{ result.discarded }} 条结果无法核实或超出范围，已排除。</p>
       <p v-if="!result.items.length">{{ draft ? '没有可核实的候选段落，请补充事实。' :
         '本次没有可展示的疑点。请继续核实原件及填报内容。' }}</p>
+      <details v-if="draft && missing.length">
+        <summary>还有 {{ missing.length }} 段没有可用的初稿，查看需要补充的事实</summary>
+        <p v-for="g in missing" :key="g.fieldId">
+          <button type="button" class="text-action" @click="emit('locate', g.fieldId)">{{ g.section }} ↗</button>
+          {{ g.howToFill }}
+        </p>
+      </details>
       <article v-for="(item, i) in result.items" :key="i">
         <label v-if="draft"><input v-model="picked" type="checkbox" :value="item.fieldId"
           :disabled="values[item.fieldId] === item.text">
