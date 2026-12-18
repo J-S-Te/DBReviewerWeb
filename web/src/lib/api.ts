@@ -18,22 +18,26 @@ export interface RequestOptions {
   signal?: AbortSignal
   expectedVersion?: number
   materialKind?: string
+  /** 某些运营者助手资源位于 /api，而不是默认的 /api/v1。 */
+  apiRoot?: '/api' | '/api/v1'
 }
 
 export class ApiError extends Error {
   readonly status: number
   readonly code: string
+  readonly details: Record<string, unknown>
 
   /**
    * 用途 保存服务端可安全展示的业务错误。
    * 参数 status 为状态码，code 为业务错误码，message 为界面提示。
    * 返回值 新业务错误对象。
    */
-  constructor(status: number, code: string, message: string) {
+  constructor(status: number, code: string, message: string, details: Record<string, unknown> = {}) {
     super(message)
     this.name = 'ApiError'
     this.status = status
     this.code = code
+    this.details = details
   }
 }
 
@@ -52,7 +56,7 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
     headers.set('Content-Type', 'application/json')
     body = JSON.stringify(options.body)
   }
-  const response = await fetch(basePath + path, {
+  const response = await fetch((options.apiRoot ?? basePath) + path, {
     method: options.method ?? 'GET',
     headers,
     body,
@@ -94,7 +98,7 @@ export async function responseError(response: Response): Promise<ApiError> {
   const code = typeof values.code === 'string' ? values.code : ''
   const message = typeof values.message === 'string' && values.message
     ? values.message : '业务服务暂时不可用，请稍后重试。'
-  return new ApiError(response.status, code, message)
+  return new ApiError(response.status, code, message, values)
 }
 
 /**

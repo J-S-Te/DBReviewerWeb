@@ -3,7 +3,7 @@ import { computed, nextTick, onMounted, onScopeDispose, ref, shallowRef, toRaw, 
 import { Download, FileCheck2, FileText, Save, Trash2 } from '@lucide/vue'
 import AsyncState from '../../components/AsyncState.vue'
 import V2RouteDialog from '../../components/V2RouteDialog.vue'
-import { isAbort, sessionChangeKey } from '../../lib/api'
+import { ApiError, isAbort, sessionChangeKey } from '../../lib/api'
 import { session } from '../../lib/session'
 import DraftLibrary from './DraftLibrary.vue'
 import Interview from './Interview.vue'
@@ -13,6 +13,14 @@ import { applicableDetails, linksID, wordTitle } from './wordDetails'
 import PortalCorrection from './PortalCorrection.vue'
 import Readiness from './Readiness.vue'
 import CompositionPanel from './CompositionPanel.vue'
+import PlatformTaskPanel from './PlatformTaskPanel.vue'
+import {
+  TaskSaver, batchContent, batchHasContent, batchSnapshot, contentFieldChanges, contentFingerprint,
+  createPlatformTask, getAssistantResources, getPlatformTask, getPlatformVersion, listPlatformTasks,
+  listPlatformVersions, readTaskContent, restoreAndLoadTask, taskOperationId,
+  type FieldChange, type SaveState, type TaskContent, type TaskDetail, type TaskSummary,
+  type TaskVersion, type TaskVersionDetail,
+} from './platformTasks'
 import { portalPrefill } from './portal'
 import { checkpoint, clearLocalDraft, readLocalDraft, writeLocalDraft } from './library'
 import FieldGuidePanel from './FieldGuidePanel.vue'
@@ -45,6 +53,80 @@ const incoming = shallowRef<File>()
 const panelError = ref('')
 const changedElsewhere = ref(false)
 let saved: string | null = null
+const activeTask = ref<TaskDetail | null>(null)
+const taskPanelOpen = ref(false)
+const tasks = ref<TaskSummary[]>([])
+const tasksNext = ref('')
+const taskBusy = ref('')
+const taskError = ref('')
+const taskNotice = ref('')
+const taskVersions = ref<TaskVersion[]>([])
+const selectedVersion = ref<TaskVersionDetail | null>(null)
+const versionChanges = ref<FieldChange[]>([])
+const taskSaveState = ref<SaveState>({ phase: 'disabled', taskId: null, confirmedRevision: null, error: '', errorUnknown: false })
+const platformUnavailable = ref(false)
+const localProtectionError = ref('')
+const migrationAvailable = ref(false)
+const migrationNote = ref('')
+const migrationMigratedTaskId = ref('')
+let migrationCandidate: { batch: Batch; raw: string; fingerprint: string } | null = null
+let pendingCreate: { operationId: string; title: string; content: TaskContent; resourceVersion: string } | null = null
+interface PendingMigration { operationId: string; title: string; content: TaskContent; resourceVersion: string; fingerprint: string }
+let pendingMigration: PendingMigration | null = null
+let pendingRestore: { taskId: string; expectedRevision: number; fromRevision: number; operationId: string } | null = null
+interface ProtectionEnvelope { version: 1; taskId: string; baseRevision: number; content: TaskContent }
+interface MigrationMarker { fingerprint: string; taskId: string }
+
+/** 平台模式的本机键与旧稿分开，旧稿只作迁入来源，不被平台保护副本覆盖。 */
+function protectionKey(taskId = activeTask.value?.id) {
+  return taskId ? owner.value + '.platform-backup.' + taskId : ''
+}
+function migrationKey() { return owner.value + '.legacy-migration' }
+function migrationPendingKey() { return owner.value + '.legacy-migration-pending' }
+function readJSON(raw: string | null): unknown { try { return raw ? JSON.parse(raw) : null } catch { return null } }
+function readMigrationMarker(): MigrationMarker | null {
+  const raw = readJSON(localStorage.getItem(migrationKey())) as Partial<MigrationMarker> | null
+  return raw && typeof raw.fingerprint === 'string' && typeof raw.taskId === 'string'
+    ? { fingerprint: raw.fingerprint, taskId: raw.taskId } : null
+}
+function writeMigrationMarker(fingerprint: string, taskId: string) {
+  try { localStorage.setItem(migrationKey(), JSON.stringify({ fingerprint, taskId } satisfies MigrationMarker)) } catch { /* 标记仅防重复提示，失败不撤销已成功迁入的平台任务。 */ }
+}
+function writePendingMigration(value: PendingMigration | null) {
+  try {
+    if (!value) localStorage.removeItem(migrationPendingKey())
+    else localStorage.setItem(migrationPendingKey(), JSON.stringify({ operationId: value.operationId, title: value.title,
+      resourceVersion: value.resourceVersion, fingerprint: value.fingerprint }))
+  } catch { /* 幂等号持久化失败时仍在本次页面内复用；不会据此宣称迁入成功。 */ }
+}
+function readPendingMigrationMarker() {
+  try {
+    const raw = readJSON(localStorage.getItem(migrationPendingKey())) as Record<string, unknown> | null
+    return raw && typeof raw.operationId === 'string' && typeof raw.title === 'string' &&
+      typeof raw.resourceVersion === 'string' && typeof raw.fingerprint === 'string'
+      ? { operationId: raw.operationId, title: raw.title, resourceVersion: raw.resourceVersion, fingerprint: raw.fingerprint } : null
+  } catch { return null }
+}
+function readProtection(taskId: string): ProtectionEnvelope | null {
+  const raw = readJSON(localStorage.getItem(protectionKey(taskId))) as Partial<ProtectionEnvelope> | null
+  return raw && raw.version === 1 && raw.taskId === taskId && Number.isInteger(raw.baseRevision) && raw.content
+    ? raw as ProtectionEnvelope : null
+}
+function writeProtectionRaw(batchToProtect: Batch, taskId: string, baseRevision: number) {
+  const envelope: ProtectionEnvelope = { version: 1, taskId, baseRevision, content: batchSnapshot(batchToProtect) }
+  localStorage.setItem(protectionKey(taskId), JSON.stringify(envelope))
+  return localStorage.getItem(protectionKey(taskId))
+}
+/** 保存成功回执更新保护副本所基于的平台版本，不改变其中可能更新的本页输入。 */
+function rebindProtection(taskId: string, revision: number) {
+  try {
+    const raw = readJSON(localStorage.getItem(protectionKey(taskId))) as Partial<ProtectionEnvelope> | null
+    if (!raw || raw.version !== 1 || raw.taskId !== taskId || !raw.content) return
+    const key = protectionKey(taskId)
+    localStorage.setItem(key, JSON.stringify({ version: 1, taskId, baseRevision: revision, content: raw.content } satisfies ProtectionEnvelope))
+    saved = localStorage.getItem(key)
+  } catch { /* 保护副本失败不改变平台已确认状态。 */ }
+}
 
 /**
  * 用途 打开或关闭独立工具，关闭时释放历史材料引用。
@@ -84,10 +166,26 @@ function reviewAll() {
  * 返回值 无，其他页面已经改写草稿时抛出冲突。
  */
 function guardDraft() {
-  if (changedElsewhere.value || localStorage.getItem(owner.value) !== saved) {
+  if (changedElsewhere.value || localStorage.getItem(protectionKey() || owner.value) !== saved) {
     changedElsewhere.value = true
     throw new Error('其他页面已更新草稿。请备份本页后刷新，避免覆盖。')
   }
+}
+
+/** 有平台任务时写到独立的离页保护副本，不能覆盖仍作迁入来源的原账号草稿键。 */
+function persistLocal(next: Batch): string | null {
+  if (activeTask.value) {
+    try {
+      const value = writeProtectionRaw(next, activeTask.value.id, taskSaveState.value.confirmedRevision ?? activeTask.value.currentRevision)
+      localProtectionError.value = ''
+      return value
+    } catch {
+      localProtectionError.value = '本机离页保护副本未能更新（可能容量不足），平台保存不受影响；离开前请确认平台已保存。'
+      return saved
+    }
+  }
+  writeLocalDraft(owner.value, next)
+  return localStorage.getItem(owner.value)
 }
 
 /**
@@ -104,8 +202,7 @@ function replaceDraft(
     guardDraft()
     checkpoint(owner.value, batch.value, '操作前 · ' + label)
     guardDraft()
-    writeLocalDraft(owner.value, next)
-    saved = localStorage.getItem(owner.value)
+    saved = persistLocal(next)
     cancelAll()
     if (merge) {
       // 补正任务以对象和表六实例为归属，局部带入必须保留这两个引用。
@@ -124,8 +221,13 @@ function replaceDraft(
     }
     checks.value = {}
     feedback.value = {}
-    notice.value = label + '，已保存至本机。可从「草稿与资料」恢复更改前的版本。'
-    draftStatus.value = '已保存至本机 ' + new Date().toLocaleTimeString('zh-CN')
+    if (activeTask.value) {
+      notice.value = label + '，已更新工作副本，正在保存到平台。可从「草稿与资料」查看本机备份。'
+      saver.notifyChange({ source: 'web-batch-replace', changeSummary: label })
+    } else {
+      notice.value = label + '，已暂存本机，尚未同步到平台。可从「草稿与资料」恢复更改前的版本。'
+      draftStatus.value = '已暂存本机，尚未同步到平台 · ' + new Date().toLocaleTimeString('zh-CN')
+    }
     switchStep(destination)
   } catch (reason) {
     if (tool.value) panelError.value = message(reason)
@@ -256,6 +358,42 @@ const keywords = ref<Values>({})
 const guideArea = ref<HTMLElement>()
 const formArea = ref<HTMLElement>()
 const jobs = new Map<string, AbortController>()
+const saver = new TaskSaver({
+  getContent: () => batchContent(batch.value),
+  onState: state => { taskSaveState.value = state },
+  onSaved: detail => {
+    if (activeTask.value?.id !== detail.id) return
+    const { content: _content, receiptRevision: _receipt, ...metadata } = detail
+    activeTask.value = { ...activeTask.value, ...metadata }
+    const summary = tasks.value.find(item => item.id === detail.id)
+    if (summary) Object.assign(summary, metadata)
+    rebindProtection(detail.id, detail.currentRevision)
+  },
+})
+const platformStatus = computed(() => {
+  if (!activeTask.value) {
+    return platformUnavailable.value
+      ? draftStatus.value || '平台任务暂不可用，当前内容仅保存在本机，尚未同步到平台。'
+      : draftStatus.value || '正在读取平台任务…'
+  }
+  if (changedElsewhere.value) return '其他页面已更新本机保护副本，自动同步已暂停。请先备份本页并核对，不会显示为已保存到平台。'
+  const state = taskSaveState.value
+  const revision = '第 ' + (state.confirmedRevision ?? activeTask.value.currentRevision) + ' 版'
+  if (state.phase === 'saved') {
+    if (state.savedAction === 'loaded') return '已载入平台任务 · ' + revision
+    return '已保存到平台 · ' + revision + (state.savedAction === 'restored' ? '（由历史版本派生）' : '')
+  }
+  if (state.phase === 'dirty') return '有修改尚未保存到平台，即将自动保存…'
+  if (state.phase === 'saving') return '保存中…'
+  if (state.phase === 'error') {
+    return state.error.startsWith('已恢复本机') ? state.error + ' 当前修改尚未同步到平台。'
+      : '保存失败：' + state.error + ' 当前修改尚未同步到平台，本页内容仍保留。'
+  }
+  if (state.phase === 'conflict') {
+    return '版本冲突：平台已更新至第 ' + (state.conflict?.serverRevision ?? '新') + ' 版，本页修改尚未同步。'
+  }
+  return '正在读取平台任务…'
+})
 const fields = computed(() => guides.value.filter(f => f.docType === step.value && !automatic.test(f.fieldId)))
 const applicable = computed(() => fields.value.filter(f => !inactive.value.has(f.fieldId)))
 const filled = computed(() => applicable.value.filter(f => values.value[f.fieldId]?.trim()).length)
@@ -334,11 +472,13 @@ function begin(key: string) {
  * 参数 无。
  * 返回值 无。
  */
-function cancelAll() {
+function cancelAll(keepLoad = false) {
   openTool()
   adoption.value = undefined
-  jobs.forEach(job => job.abort())
+  const kept = keepLoad ? jobs.get('load') : undefined
+  jobs.forEach((job, key) => { if (!(keepLoad && key === 'load')) job.abort() })
   jobs.clear()
+  if (kept) jobs.set('load', kept)
   readingProof.value = ''
   reviewing.value = false
   localReview.value = undefined
@@ -355,11 +495,228 @@ function cancelAll() {
   addressInput.value = undefined
 }
 
-/**
- * 用途 读取当前账号的指引和独立草稿，权限变化时先清除内存中的前一账号内容。
- * 参数 无。
- * 返回值 异步加载任务，错误在工作台中呈现。
- */
+function canUseLocalFallback(error: unknown) {
+  return !(error instanceof ApiError && (error.status === 401 || error.status === 403))
+}
+function applyRegisteredPrefill(target: Batch) {
+  if (!session.value?.subjectName) return false
+  const initial = { ...target.shared.values, ...target.objects[target.selected]!.values,
+    ...target.objects[target.selected]!.sheets[target.objects[target.selected]!.current]!.values }
+  const prefill = portalPrefill(session.value.subjectName, guides.value, initial)
+  for (const [id, name] of Object.entries(prefill)) batchPart(target, id).values[id] = name
+  return Object.keys(prefill).length > 0
+}
+function latestTask(items: TaskSummary[]) {
+  let latest = items[0]!
+  let time = Date.parse(latest.updatedAt)
+  for (const item of items.slice(1)) {
+    const next = Date.parse(item.updatedAt)
+    if (Number.isFinite(next) && (!Number.isFinite(time) || next > time)) { latest = item; time = next }
+  }
+  return latest
+}
+function taskTime(value?: string) {
+  if (!value) return '时间未记录'
+  const time = new Date(value)
+  return Number.isNaN(time.getTime()) ? value : time.toLocaleString('zh-CN', { hour12: false })
+}
+
+/** 平台不可用时保留本页可编辑能力，但所有状态只能称暂存本机，绝不显示为已保存到平台。 */
+function activateLocalFallback(legacy: Batch | null, legacyRaw: string | null, unreadableLocal: boolean, error: unknown) {
+  cancelAll(true)
+  saver.detach()
+  activeTask.value = null
+  platformUnavailable.value = true
+  taskError.value = '平台任务暂不可用：' + message(error) + ' 当前内容仅保存在本机，不会显示为已保存到平台。'
+  taskNotice.value = ''
+  tasks.value = []; tasksNext.value = ''; taskVersions.value = []; selectedVersion.value = null; versionChanges.value = []
+  checks.value = {}; feedback.value = {}; notice.value = ''; changedElsewhere.value = false
+  localProtectionError.value = ''
+  if (legacy && !unreadableLocal) {
+    batch.value = legacy
+    saved = localStorage.getItem(owner.value)
+    draftStatus.value = legacyRaw
+      ? '平台任务暂不可用，已恢复本机保护草稿；当前仅保存在本机，尚未同步到平台。'
+      : '平台任务暂不可用，当前内容仅保存在本机，尚未同步到平台。'
+    if (!legacyRaw && applyRegisteredPrefill(batch.value)) {
+      draftStatus.value = '平台任务暂不可用，已按登录单位暂存预填名称于本机，尚未同步到平台。'
+      try { saved = persistLocal(batch.value) } catch { /* 页面仍可填写，但保存会提示本机暂存失败。 */ }
+    }
+  } else {
+    batch.value = newBatch(); saved = null
+    unreadable.value = unreadableLocal
+    draftStatus.value = unreadableLocal
+      ? '本机原记录损坏且平台任务暂不可用，已暂停覆盖保存。请从「草稿与资料」另存原数据。'
+      : '平台任务暂不可用，当前内容仅保存在本机，尚未同步到平台。'
+  }
+}
+
+/** 平台任务作为编辑主体时保留未同步离页副本；旧稿单独留在原键中等待迁入。 */
+function applyPlatformTask(detail: TaskDetail, action: 'loaded' | 'created' | 'restored', discardRecovery = false) {
+  if (!detail || typeof detail.id !== 'string' || !Number.isInteger(detail.currentRevision)) {
+    throw new Error('平台任务详情不完整，尚未打开。')
+  }
+  const loaded = readTaskContent(detail.content, guides.value)
+  const canonical = batchSnapshot(loaded)
+  let working = loaded
+  let recovered: TaskContent | null = null
+  let recoveryNotice = ''
+  try {
+    const backup = discardRecovery ? null : readProtection(detail.id)
+    if (backup) {
+      try {
+        const candidate = readTaskContent(backup.content, guides.value)
+        const candidateContent = batchSnapshot(candidate)
+        if (contentFingerprint(candidateContent) !== contentFingerprint(canonical)) {
+          working = candidate
+          recovered = candidateContent
+          recoveryNotice = '已恢复本机未同步的离页保护修改，尚未保存到平台。' +
+            (backup.baseRevision !== detail.currentRevision
+              ? ' 该副本基于平台第 ' + backup.baseRevision + ' 版，平台当前为第 ' + detail.currentRevision + ' 版，未自动覆盖服务器。' : '')
+        }
+      } catch { localProtectionError.value = '本机离页保护副本损坏或格式不兼容，已打开平台确认版本。' }
+    }
+  } catch { localProtectionError.value = '本机离页保护副本读取失败，已打开平台确认版本。' }
+  cancelAll(true)
+  batch.value = working
+  checks.value = {}; feedback.value = {}; notice.value = ''
+  activeTask.value = { ...detail }
+  platformUnavailable.value = false
+  changedElsewhere.value = false
+  unreadable.value = false
+  taskError.value = ''
+  if (recovered) {
+    try { saved = localStorage.getItem(protectionKey(detail.id)) } catch { saved = null }
+  } else {
+    try {
+      saved = writeProtectionRaw(working, detail.id, detail.currentRevision)
+      localProtectionError.value = ''
+    } catch {
+      saved = null
+      localProtectionError.value = '本机离页保护副本未能写入（可能容量不足），平台保存不受影响；离开前请确认平台已保存。'
+    }
+  }
+  if (recovered) {
+    saver.attachRecovered(detail, canonical, recovered)
+    notice.value = recoveryNotice
+  } else {
+    saver.attach(detail, batchSnapshot(batch.value), action)
+  }
+  switchStep('filing_form')
+}
+
+async function initializePlatformTask(
+  signal: AbortSignal, legacy: Batch | null, legacyRaw: string | null, unreadableLocal: boolean,
+) {
+  let page
+  try { page = await listPlatformTasks({ limit: 20, signal }) }
+  catch (error) {
+    if (signal.aborted || isAbort(error)) return
+    if (!canUseLocalFallback(error)) throw error
+    activateLocalFallback(legacy, legacyRaw, unreadableLocal, error); return
+  }
+  if (signal.aborted) return
+  if (!page || !Array.isArray(page.items)) throw new Error('平台返回的任务列表格式无效。')
+  tasks.value = page.items; tasksNext.value = page.nextCursor ?? ''
+  if (page.items.length) {
+    // 若上次已发出旧稿迁入但未收到回执，重载后先按唯一标题与完整内容核对，确认已成功则不再重复迁入。
+    if (pendingMigration) {
+      const attempt = pendingMigration
+      const found = page.items.find(item => item.title === attempt.title)
+      if (found) {
+        try {
+          const existing = await getPlatformTask(found.id, signal)
+          if (signal.aborted) return
+          const existingContent = batchSnapshot(readTaskContent(existing.content, guides.value))
+          if (contentFingerprint(existingContent) === contentFingerprint(attempt.content)) {
+            writeMigrationMarker(attempt.fingerprint, found.id)
+            migrationAvailable.value = false; migrationCandidate = null; migrationMigratedTaskId.value = found.id
+            migrationNote.value = '来源：本账号同单位旧版本机草稿（已迁入任务 ' + found.id + '）。'
+            notice.value = '已核对并确认本机旧稿此前的迁入结果：平台任务「' + existing.title + '」。不会重复创建。'
+            pendingMigration = null; writePendingMigration(null)
+          }
+        } catch (error) { if (signal.aborted || isAbort(error)) return /* 查询失败不猜测已迁入，保留操作号供核对重试。 */ }
+      }
+    }
+    const latest = latestTask(page.items)
+    try {
+      const detail = await getPlatformTask(latest.id, signal)
+      if (signal.aborted) return
+      applyPlatformTask(detail, 'loaded')
+    } catch (error) {
+      if (signal.aborted || isAbort(error)) return
+      if (error instanceof Error && error.message.includes('尚未打开')) throw error
+      if (!canUseLocalFallback(error)) throw error
+      activateLocalFallback(legacy, legacyRaw, unreadableLocal, error)
+    }
+    return
+  }
+  // 没有平台任务时优先把有内容且可读的本机旧稿作为新任务来源；空默认稿不当作旧稿迁移。
+  const migrating = !!legacy && !unreadableLocal && batchHasContent(legacy)
+  const target = migrating ? legacy! : newBatch()
+  const prefilled = !migrating && !legacyRaw && applyRegisteredPrefill(target)
+  let content: TaskContent
+  let resourceVersion: string
+  try {
+    content = batchContent(target)
+    resourceVersion = (await getAssistantResources(signal)).resourceVersion
+  } catch (error) {
+    if (signal.aborted || isAbort(error)) return
+    if (!canUseLocalFallback(error)) throw error
+    activateLocalFallback(target, migrating ? legacyRaw : null, false, error); return
+  }
+  if (signal.aborted) return
+  let title = (session.value?.subjectName || '本单位') + ' · 智能备案填报'
+  let input: { operationId: string; title: string; content: TaskContent; resourceVersion: string }
+  if (migrating) {
+    const fingerprint = legacyRaw ?? ''
+    const reusable = pendingMigration && pendingMigration.fingerprint === fingerprint && pendingMigration.resourceVersion === resourceVersion &&
+      contentFingerprint(pendingMigration.content) === contentFingerprint(content)
+    if (reusable) title = pendingMigration!.title
+    else pendingMigration = { operationId: taskOperationId('migration-auto'), title, content, resourceVersion, fingerprint }
+    writePendingMigration(pendingMigration)
+    input = { operationId: pendingMigration!.operationId, title, content, resourceVersion }
+  } else {
+    const reusable = pendingCreate && pendingCreate.title === title && pendingCreate.resourceVersion === resourceVersion &&
+      contentFingerprint(pendingCreate.content) === contentFingerprint(content)
+    input = reusable ? pendingCreate! : { operationId: taskOperationId('create'), title, content, resourceVersion }
+    pendingCreate = input
+  }
+  let receipt
+  try { receipt = await createPlatformTask(input, signal) }
+  catch (error) {
+    if (signal.aborted || isAbort(error)) return
+    if (!canUseLocalFallback(error)) throw error
+    activateLocalFallback(target, migrating ? legacyRaw : null, false, error); return
+  }
+  if (signal.aborted) return
+  if (migrating) {
+    const fingerprint = legacyRaw ?? ''
+    pendingMigration = null; writePendingMigration(null)
+    writeMigrationMarker(fingerprint, receipt.taskId)
+    migrationMigratedTaskId.value = receipt.taskId
+    migrationAvailable.value = false
+    migrationNote.value = '来源：本账号同单位旧版本机草稿（已迁入任务 ' + receipt.taskId + '）。'
+  }
+  let detail
+  try {
+    detail = await getPlatformTask(receipt.taskId, signal)
+    if (!detail || detail.id !== receipt.taskId || detail.currentRevision < receipt.revision) {
+      throw new Error('平台已返回新建回执，但任务详情与回执不一致。')
+    }
+  } catch (error) {
+    pendingCreate = null
+    throw new Error('平台已返回新建回执，但读取任务失败。请刷新任务列表，不会重复创建：' + message(error))
+  }
+  pendingCreate = null
+  applyPlatformTask(detail, 'created')
+  if (migrating) {
+    notice.value = '已从本机旧稿迁入平台任务「' + detail.title + '」，平台第 ' + detail.currentRevision + ' 版；后续以平台版本为准，旧稿不会重复导入。'
+  } else if (prefilled) {
+    notice.value = '已创建平台任务并按登录单位预填名称。请按最新证照核对。'
+  }
+}
+
 async function load() {
   cancelAll()
   const key = owner.value
@@ -373,6 +730,11 @@ async function load() {
   notice.value = ''
   failure.value = ''
   draftStatus.value = ''
+  taskError.value = ''; taskNotice.value = ''; platformUnavailable.value = false
+  localProtectionError.value = ''; taskVersions.value = []; selectedVersion.value = null; versionChanges.value = []
+  activeTask.value = null; saver.detach()
+  migrationAvailable.value = false; migrationCandidate = null; migrationMigratedTaskId.value = ''; migrationNote.value = ''
+  pendingMigration = null
   loading.value = true
   const signal = begin('load')
   try {
@@ -382,23 +744,35 @@ async function load() {
     if (!Array.isArray(list) || !list.length) throw new Error('尚无可用的字段指引')
     guides.value = list
     switchStep('filing_form')
-    try {
-      saved = localStorage.getItem(key)
-      batch.value = readLocalDraft(key, list)
-      draftStatus.value = saved ? '已恢复本机草稿' : '草稿仅保存在本机浏览器'
-      if (!saved && session.value?.subjectName) {
-        const prefill = portalPrefill(session.value.subjectName, list, values.value)
-        for (const [id, name] of Object.entries(prefill)) batchPart(batch.value, id).values[id] = name
-        if (Object.keys(prefill).length) {
-          save()
-          notice.value = '已按登录单位预填名称。请按最新证照核对。'
-        }
+    let legacy: Batch | null = null
+    let legacyRaw: string | null = null
+    let unreadableLocal = false
+    try { legacyRaw = localStorage.getItem(key); legacy = readLocalDraft(key, list) }
+    catch { unreadableLocal = true }
+    if (!unreadableLocal && legacyRaw && legacy && batchHasContent(legacy)) {
+      let marker: MigrationMarker | null = null
+      try { marker = readMigrationMarker() } catch { /* 本机元数据不可用时仍可按任务列表防重复。 */ }
+      if (marker?.fingerprint === legacyRaw) {
+        migrationMigratedTaskId.value = marker.taskId
+        migrationNote.value = '这份本机旧稿已迁入平台任务 ' + marker.taskId + '，不会重复导入。'
+        writePendingMigration(null)
+      } else {
+        migrationCandidate = { batch: legacy, raw: legacyRaw, fingerprint: legacyRaw }
+        migrationAvailable.value = true
+        migrationNote.value = '发现本账号、本单位的旧版本机草稿。平台任务优先；旧稿仅在你明确迁入时新建独立任务，原始本机副本保留。'
+        const attempt = readPendingMigrationMarker()
+        if (attempt && attempt.fingerprint === legacyRaw) {
+          try {
+            pendingMigration = { ...attempt, content: batchContent(legacy) }
+            migrationNote.value = '上次旧稿迁入尚未收到确认。将先核对平台是否已生成同一任务，再决定是否重试，不会重复导入。'
+          } catch { writePendingMigration(null) }
+        } else if (attempt) writePendingMigration(null)
       }
-      if (new URLSearchParams(window.location.search).get('correction')) openTool('portal')
-    } catch {
-      unreadable.value = true
-      draftStatus.value = '原记录损坏，已暂停保存。请从「草稿与资料」另存原数据，确认清空后再恢复历史版本。'
+    } else {
+      writePendingMigration(null)
     }
+    await initializePlatformTask(signal, legacy, legacyRaw, unreadableLocal)
+    if (!signal.aborted && new URLSearchParams(window.location.search).get('correction')) openTool('portal')
   } catch (error) {
     if (!signal.aborted) failure.value = message(error)
   } finally {
@@ -417,28 +791,56 @@ function message(error: unknown) {
 }
 
 /**
- * 用途 保存本账号草稿和待核对栏位，排除模型反馈原文及外发授权。
- * 参数 无。
- * 返回值 无，浏览器禁止存储时明确提示。
+ * 用途 每次输入或关键操作先同步更新离页保护副本，再按有界防抖排队保存平台任务。
+ * 参数 reason 为可选变更摘要，source 为小写来源标识。
+ * 返回值 无；平台是否已保存只由服务器回执状态决定。
  */
-function save() {
+function save(reason?: string, source = 'web-edit') {
   if (!owner.value || unreadable.value) return
   try {
     guardDraft()
-    writeLocalDraft(owner.value, batch.value)
-    saved = localStorage.getItem(owner.value)
-    draftStatus.value = '已保存至本机 ' + new Date().toLocaleTimeString('zh-CN')
+    saved = persistLocal(batch.value)
+    if (activeTask.value) {
+      saver.notifyChange({ source, ...(reason ? { changeSummary: reason } : {}) })
+    } else {
+      draftStatus.value = '已暂存本机，尚未同步到平台 · ' + new Date().toLocaleTimeString('zh-CN')
+    }
   } catch {
-    draftStatus.value = changedElsewhere.value ? '其他页面已更新草稿，请备份本页后刷新。' : '草稿保存失败，请在离开前备份材料'
+    const status = changedElsewhere.value ? '其他页面已更新草稿，请备份本页后刷新。' : '草稿保存失败，请在离开前备份材料'
+    if (activeTask.value) taskError.value = status
+    else draftStatus.value = status
   }
 }
 
+/** 立即保存本页到平台；失败或冲突时不清空输入，由状态区继续提供重试或合并入口。 */
+async function saveDraftNow() {
+  save('手动保存', 'web-manual')
+  if (activeTask.value) await saver.flush()
+}
+
 /**
- * 用途 确认后移除本机当前账号和单位的整个批次。
+ * 用途 确认后清空工作副本。平台模式保存一个新版本，历史与已提交材料不会被删除。
  * 参数 无。
  * 返回值 无。
  */
 function clearDraft() {
+  if (activeTask.value) {
+    if (downloading.value || taskSaveState.value.phase === 'saving') return
+    try {
+      guardDraft()
+      cancelAll()
+      batch.value = newBatch()
+      checks.value = {}; feedback.value = {}; adoption.value = undefined
+      notice.value = '已清空当前工作副本，正在保存为平台新版本。历史版本和已提交内容不受影响。'
+      saved = persistLocal(batch.value)
+      saver.notifyChange({ source: 'web-clear', changeSummary: '清空当前工作副本' })
+      void saver.flush()
+    } catch {
+      clearOpen.value = false
+      taskError.value = changedElsewhere.value ? '其他页面已更新本机保护副本，请备份后刷新。' : '未能清空工作副本，请重试。'
+    }
+    return
+  }
   try {
     guardDraft()
     clearLocalDraft(owner.value)
@@ -449,11 +851,197 @@ function clearDraft() {
     checks.value = {}
     feedback.value = {}
     notice.value = ''
-    draftStatus.value = '已清空当前账号的草稿'
+    draftStatus.value = '已清空本机草稿，尚未同步到平台'
   } catch {
     clearOpen.value = false
     notice.value = changedElsewhere.value ? '其他页面已更新草稿，请备份后刷新。' : '本机存储不可用，未能清空草稿'
   }
+}
+
+async function refreshTaskList(append = false) {
+  if (taskBusy.value) return
+  taskBusy.value = append ? 'more' : 'list'; taskError.value = ''
+  try {
+    const page = await listPlatformTasks({ limit: 20, cursor: append ? tasksNext.value : undefined })
+    if (!page || !Array.isArray(page.items)) throw new Error('平台返回的任务列表格式无效。')
+    tasks.value = append ? [...tasks.value, ...page.items.filter(item => !tasks.value.some(old => old.id === item.id))] : page.items
+    tasksNext.value = page.nextCursor ?? ''
+  } catch (error) { taskError.value = '读取任务列表失败：' + message(error) }
+  finally { taskBusy.value = '' }
+}
+/** 已确认的新建、迁入或恢复不因辅助列表刷新失败而改成“失败”。 */
+async function syncTaskSummaries() {
+  try {
+    const page = await listPlatformTasks({ limit: 20 })
+    if (page && Array.isArray(page.items)) { tasks.value = page.items; tasksNext.value = page.nextCursor ?? '' }
+  } catch { /* 下次手动刷新列表即可；不回滚已经确认的写入结果。 */ }
+}
+async function openTaskPanel() {
+  taskError.value = ''; taskNotice.value = ''
+  taskPanelOpen.value = true
+  if (!tasks.value.length) await refreshTaskList()
+}
+async function ensureCurrentSaved() {
+  if (!activeTask.value || !saver.hasUnsavedChanges()) return true
+  const outcome = await saver.flush()
+  if (outcome === 'saved' || outcome === 'disabled' || outcome === 'stale') return true
+  taskError.value = outcome === 'conflict'
+    ? '当前任务有版本冲突，请先在页面上方选择重新载入或保留本页另存，再切换任务。'
+    : '当前任务修改尚未保存到平台，请先重试保存后再切换任务；本页内容会保留。'
+  return false
+}
+async function switchTask(id: string) {
+  if (taskBusy.value || !id) return
+  taskBusy.value = 'open'; taskError.value = ''; taskNotice.value = ''
+  try {
+    if (!await ensureCurrentSaved()) return
+    const detail = await getPlatformTask(id)
+    applyPlatformTask(detail, 'loaded')
+    taskNotice.value = '已打开平台任务「' + detail.title + '」第 ' + detail.currentRevision + ' 版。'
+  } catch (error) { taskError.value = '打开任务失败，当前页面未切换：' + message(error) }
+  finally { taskBusy.value = '' }
+}
+async function createNewTask(title: string) {
+  if (taskBusy.value) return
+  taskBusy.value = 'create'; taskError.value = ''; taskNotice.value = ''
+  try {
+    if (!await ensureCurrentSaved()) return
+    const target = newBatch(); const prefilled = applyRegisteredPrefill(target)
+    const content = batchContent(target)
+    const { resourceVersion } = await getAssistantResources()
+    const reusable = pendingCreate && pendingCreate.title === title && pendingCreate.resourceVersion === resourceVersion &&
+      contentFingerprint(pendingCreate.content) === contentFingerprint(content)
+    const input = reusable ? pendingCreate! : { operationId: taskOperationId('create'), title, content, resourceVersion }
+    pendingCreate = input
+    const receipt = await createPlatformTask(input)
+    pendingCreate = null
+    const detail = await getPlatformTask(receipt.taskId)
+    if (!detail || detail.id !== receipt.taskId || detail.currentRevision < receipt.revision) throw new Error('任务详情与新建回执不一致。')
+    applyPlatformTask(detail, 'created')
+    taskNotice.value = '已新建并打开平台任务「' + detail.title + '」，平台第 ' + detail.currentRevision + ' 版。'
+    await syncTaskSummaries()
+  } catch (error) {
+    taskError.value = '新建任务未确认完成：' + message(error) + ' 本页内容仍保留。若平台已生成任务，请刷新列表后打开，避免重复新建。'
+  } finally { taskBusy.value = '' }
+}
+async function migrateLegacyTask() {
+  if (taskBusy.value) return
+  const candidate = migrationCandidate
+  if (!candidate) { taskError.value = '当前没有可迁入的本机旧稿。'; return }
+  try { if (localStorage.getItem(owner.value) !== candidate.fingerprint) throw new Error('本机旧稿已变化，请刷新页面后核对再迁入。') }
+  catch (error) { taskError.value = message(error); return }
+  taskBusy.value = 'migrate'; taskError.value = ''; taskNotice.value = ''
+  try {
+    if (!await ensureCurrentSaved()) return
+    const content = batchContent(candidate.batch)
+    const { resourceVersion } = await getAssistantResources()
+    const reusable = pendingMigration && pendingMigration.fingerprint === candidate.fingerprint &&
+      pendingMigration.resourceVersion === resourceVersion &&
+      contentFingerprint(pendingMigration.content) === contentFingerprint(content)
+    const title = reusable ? pendingMigration!.title
+      : (session.value?.subjectName || '本单位') + ' · 迁入旧稿 ' + new Date().toLocaleString('zh-CN', { hour12: false })
+    const attempt: PendingMigration = reusable ? pendingMigration!
+      : { operationId: taskOperationId('migrate'), title, content, resourceVersion, fingerprint: candidate.fingerprint }
+    pendingMigration = attempt
+    writePendingMigration(attempt)
+    // 幂等号与指纹只用于本机核对，平台创建体只发送契约允许的四个字段。
+    const receipt = await createPlatformTask({ operationId: attempt.operationId, title: attempt.title, content: attempt.content, resourceVersion: attempt.resourceVersion })
+    pendingMigration = null; writePendingMigration(null)
+    writeMigrationMarker(candidate.fingerprint, receipt.taskId)
+    migrationAvailable.value = false; migrationCandidate = null; migrationMigratedTaskId.value = receipt.taskId
+    migrationNote.value = '来源：本账号同单位旧版本机草稿（已迁入任务 ' + receipt.taskId + '）。'
+    const detail = await getPlatformTask(receipt.taskId)
+    if (!detail || detail.id !== receipt.taskId || detail.currentRevision < receipt.revision) throw new Error('任务详情与迁入回执不一致。')
+    applyPlatformTask(detail, 'created')
+    notice.value = '已从本机旧稿迁入平台任务「' + detail.title + '」，平台第 ' + detail.currentRevision + ' 版；后续以平台版本为准，旧稿不会重复导入。'
+    taskNotice.value = notice.value
+    await syncTaskSummaries()
+  } catch (error) {
+    taskError.value = '旧稿迁入未确认完成：' + message(error) + ' 原始本机副本和本页内容仍保留；请先刷新任务列表核对，已成功迁入的不会重复创建。'
+    if (migrationMigratedTaskId.value) migrationAvailable.value = false
+  } finally { taskBusy.value = '' }
+}
+async function viewTaskVersions() {
+  if (!activeTask.value || taskBusy.value) return
+  taskBusy.value = 'versions'; taskError.value = ''; taskNotice.value = ''
+  try {
+    const page = await listPlatformVersions(activeTask.value.id)
+    taskVersions.value = Array.isArray(page.items) ? page.items : []
+    selectedVersion.value = null; versionChanges.value = []
+  } catch (error) { taskError.value = '读取版本历史失败：' + message(error) }
+  finally { taskBusy.value = '' }
+}
+async function viewTaskVersion(revision: number) {
+  if (!activeTask.value || taskBusy.value) return
+  taskBusy.value = 'version'; taskError.value = ''
+  try {
+    const detail = await getPlatformVersion(activeTask.value.id, revision)
+    if (!detail || detail.revision !== revision) throw new Error('版本详情与所选版本不一致。')
+    versionChanges.value = contentFieldChanges(batchSnapshot(batch.value), detail.content, guides.value)
+    selectedVersion.value = detail
+  } catch (error) { taskError.value = '读取第 ' + revision + ' 版失败：' + message(error) }
+  finally { taskBusy.value = '' }
+}
+async function restoreTaskVersion(revision: number) {
+  if (!activeTask.value || taskBusy.value) return
+  taskBusy.value = 'restore'; taskError.value = ''; taskNotice.value = ''
+  const taskId = activeTask.value.id
+  try {
+    if (!await ensureCurrentSaved()) return
+    const expectedRevision = activeTask.value.currentRevision
+    const pending = pendingRestore && pendingRestore.taskId === taskId && pendingRestore.fromRevision === revision &&
+      pendingRestore.expectedRevision === expectedRevision
+      ? pendingRestore : { taskId, expectedRevision, fromRevision: revision, operationId: taskOperationId('restore') }
+    pendingRestore = pending
+    let detail
+    try { detail = await restoreAndLoadTask(taskId, {
+      expectedRevision: pending.expectedRevision, operationId: pending.operationId, fromRevision: pending.fromRevision,
+    }) } catch (error) {
+      if (error instanceof ApiError && error.status === 409 && error.code === 'revision_conflict') {
+        pendingRestore = null
+        try {
+          const latest = await getPlatformTask(taskId)
+          applyPlatformTask(latest, 'loaded', true)
+          taskError.value = '恢复未执行：平台已有更新（第 ' + latest.currentRevision + ' 版），已重新载入最新版本，请核对后重新选择要恢复的历史版本。'
+          return
+        } catch { /* 使用下面的原错误提示，不声称已经载入。 */ }
+      }
+      throw error
+    }
+    pendingRestore = null
+    applyPlatformTask(detail, 'restored', true)
+    taskNotice.value = '已从第 ' + revision + ' 版派生平台第 ' + detail.currentRevision + ' 版；全部历史仍保留，不撤销已提交内容、回执或正式审核意见。'
+    taskVersions.value = []
+    await syncTaskSummaries()
+  } catch (error) { taskError.value = '恢复未确认完成：' + message(error) + ' 当前页面内容保留；重试会沿用原恢复操作号。' }
+  finally { taskBusy.value = '' }
+}
+async function reloadAfterConflict() {
+  if (!activeTask.value || taskBusy.value) return
+  const id = activeTask.value.id; taskBusy.value = 'reload'; taskError.value = ''; taskNotice.value = ''
+  try {
+    const detail = await getPlatformTask(id)
+    applyPlatformTask(detail, 'loaded', true)
+    taskNotice.value = '已重新载入平台第 ' + detail.currentRevision + ' 版，本页未保存的冲突修改已按你的选择舍弃。'
+  } catch (error) { taskError.value = '重新载入失败，本页修改仍保留：' + message(error) }
+  finally { taskBusy.value = '' }
+}
+async function keepLocalOverConflict() {
+  if (!activeTask.value || taskBusy.value) return
+  const previous = taskSaveState.value.conflict
+  if (!previous) return
+  taskBusy.value = 'conflict-save'; taskError.value = ''; taskNotice.value = ''
+  try {
+    const outcome = await saver.saveOverConflict()
+    if (outcome === 'saved') {
+      taskNotice.value = '已基于平台第 ' + previous.serverRevision + ' 版另存本页内容，确认为平台第 ' + taskSaveState.value.confirmedRevision + ' 版；原服务器版本保留在历史中。'
+      try { const page = await listPlatformTasks({ limit: 20 }); tasks.value = page.items; tasksNext.value = page.nextCursor ?? '' } catch { /* 保存结果已确认，列表稍后刷新即可。 */ }
+    } else if (outcome === 'conflict') {
+      taskError.value = '保存期间服务器版本再次变化，未覆盖新版本；本页内容仍保留，请重新核对修订号后再选择。'
+    } else {
+      taskError.value = '另存失败，本页内容尚未同步到平台，仍保留在当前页面。请核对后重试。'
+    }
+  } finally { taskBusy.value = '' }
 }
 
 /**
@@ -864,9 +1452,11 @@ async function download(skip: SkippedOption[], draft: boolean) {
  * 返回值 无。
  */
 function changed(event: StorageEvent) {
-  if ((event.key === owner.value || event.key === null) && event.newValue !== saved) {
+  const key = protectionKey() || owner.value
+  if ((event.key === key || event.key === null) && event.newValue !== saved) {
     changedElsewhere.value = true
-    draftStatus.value = '其他页面已更新草稿，暂停自动保存。请在「草稿与资料」备份本页后刷新。'
+    if (activeTask.value) taskError.value = '其他页面已更新本任务的本机保护副本，自动同步已暂停；请先备份本页并核对平台状态。'
+    else draftStatus.value = '其他页面已更新草稿，暂停自动保存。请在「草稿与资料」备份本页后刷新。'
   }
   if (event.key === sessionChangeKey) {
     cancelAll()
@@ -879,6 +1469,7 @@ watch(owner, load, { immediate: true, flush: 'sync' })
 onMounted(() => window.addEventListener('storage', changed))
 onScopeDispose(() => {
   cancelAll()
+  saver.dispose()
   window.removeEventListener('storage', changed)
 })
 </script>
@@ -888,18 +1479,58 @@ onScopeDispose(() => {
     <header class="v2-page-head">
       <div>
         <h1 id="assistant-title">智能备案填报助手</h1>
-        <p role="status">{{ draftStatus || '导出含备案表 DOC、DOCX 和定级报告 DOCX。' }}</p>
+        <p role="status">{{ platformStatus }}</p>
+        <small v-if="localProtectionError" class="protection-warning" role="status">{{ localProtectionError }}</small>
       </div>
       <div v-if="guides.length" class="actions">
-        <button class="button neutral" type="button" :disabled="unreadable" @click="save"><Save :size="15" />保存草稿</button>
+        <button class="button neutral" type="button" @click="openTaskPanel">
+          平台任务{{ activeTask ? ' · 第' + activeTask.currentRevision + '版' : platformUnavailable ? '（未连接）' : '' }}
+        </button>
+        <button class="button neutral" type="button" :disabled="unreadable || taskSaveState.phase === 'saving'" @click="saveDraftNow">
+          <Save :size="15" />{{ taskSaveState.phase === 'saving' ? '保存中…' : activeTask ? '保存到平台' : '暂存本机' }}
+        </button>
         <button class="button neutral" type="button" @click="clearOpen = true">
-          <Trash2 :size="15" />清空草稿
+          <Trash2 :size="15" />{{ activeTask ? '清空工作副本' : '清空本机草稿' }}
         </button>
         <button class="button primary" type="button" :disabled="downloading || !!assisting || !!readingProof" @click="preflightOpen = true">
           <Download :size="16" />{{ downloading ? '正在导出…' : readingProof ? '正在处理图片…' : assisting ? '等待核对完成…' : '导出标准 Word 材料包' }}
         </button>
       </div>
     </header>
+
+    <section v-if="activeTask && taskSaveState.phase === 'conflict' && taskSaveState.conflict"
+      class="task-alert conflict-alert" role="alert" aria-labelledby="task-conflict-title">
+      <div>
+        <strong id="task-conflict-title">版本冲突：未自动覆盖服务器内容</strong>
+        <p>平台当前为<strong>第 {{ taskSaveState.conflict.serverRevision }} 版</strong>，更新于 {{ taskTime(taskSaveState.conflict.serverUpdatedAt) }}；
+          本页尝试保存时预期第 {{ taskSaveState.conflict.expectedRevision }} 版。
+          本页尚未同步的修改：{{ taskSaveState.conflict.localSummary.text }}。</p>
+        <p>可舍弃本页未保存修改并重新载入平台版本；或保留本页全部内容，基于服务器第 {{ taskSaveState.conflict.serverRevision }} 版另存为下一新版本（服务器现有版本保留在历史中）。</p>
+        <p v-if="taskSaveState.errorUnknown" role="status">上次保存结果未能确认，仍保留相同操作号；核对后再重试，不会直接覆盖。</p>
+      </div>
+      <div class="task-alert-actions">
+        <button type="button" class="button neutral" :disabled="!!taskBusy" @click="reloadAfterConflict">
+          {{ taskBusy === 'reload' ? '正在重新载入…' : '重新载入平台版本（舍弃本页修改）' }}
+        </button>
+        <button type="button" class="button primary" :disabled="!!taskBusy" @click="keepLocalOverConflict">
+          {{ taskBusy === 'conflict-save' ? '正在另存…' : '基于最新版另存我的内容（第 ' + taskSaveState.conflict.serverRevision + ' 版 → 下一版）' }}
+        </button>
+      </div>
+    </section>
+    <section v-else-if="activeTask && taskSaveState.phase === 'error'" class="task-alert error-alert" role="alert" aria-labelledby="task-save-error-title">
+      <div>
+        <strong id="task-save-error-title">{{ taskSaveState.error.startsWith('已恢复本机') ? '尚未同步的本机修改已恢复' : '保存失败：内容尚未保存到平台' }}</strong>
+        <p>{{ taskSaveState.error }} 当前修改仅保留在本页和本机离页保护副本中，平台最后确认版本仍是第 {{ taskSaveState.confirmedRevision }} 版。</p>
+        <p v-if="taskSaveState.errorUnknown">保存请求可能已经到达平台；重试会沿用同一操作号核对结果，不会重复写入。</p>
+      </div>
+      <div class="task-alert-actions">
+        <button type="button" class="button primary" :disabled="!!taskBusy || !!assisting || downloading" @click="saveDraftNow">
+          重试保存到平台
+        </button>
+      </div>
+    </section>
+    <p v-if="taskError && !taskPanelOpen" class="task-inline-error" role="alert">{{ taskError }}</p>
+    <p v-if="taskNotice && !taskPanelOpen" class="task-inline-notice" role="status">{{ taskNotice }}</p>
 
     <AsyncState :loading="loading" :error="failure" @retry="load">
       <nav class="suite" aria-label="填报工具">
@@ -1103,13 +1734,23 @@ onScopeDispose(() => {
     </V2RouteDialog>
     <V2RouteDialog v-if="clearOpen" :width="490" label="清空草稿" @close="clearOpen = false">
       <div class="prompt">
-        <h2>清空当前账号的草稿？</h2>
-        <p>将删除本浏览器中当前单位本批次所有对象、表六和定级报告草稿，本机版本、分工备份和资料库将保留。</p>
+        <h2>{{ activeTask ? '清空当前工作副本？' : '清空当前账号的本机草稿？' }}</h2>
+        <p v-if="activeTask">会将当前任务的工作副本清空并保存为平台新版本。全部历史版本仍可恢复，不会删除已提交材料、既有回执或正式审核意见；本机旧稿来源和其他资料库保留。</p>
+        <p v-else>将删除本浏览器中当前单位本批次所有对象、表六和定级报告草稿，本机版本、分工备份和资料库将保留。当前内容尚未同步到平台。</p>
         <div class="actions">
           <button class="button neutral" type="button" @click="clearOpen = false">取消</button>
           <button type="button" class="button danger" @click="clearDraft">确认清空</button>
         </div>
       </div>
+    </V2RouteDialog>
+    <V2RouteDialog v-if="taskPanelOpen" class="task-dialog" label="平台填报任务" :width="1040" @close="taskPanelOpen = false">
+      <PlatformTaskPanel :active-task="activeTask" :tasks="tasks" :has-more="!!tasksNext" :busy="taskBusy"
+        :error="taskError" :notice="taskNotice" :versions="taskVersions" :selected-version="selectedVersion"
+        :version-changes="versionChanges" :migration-available="migrationAvailable" :migration-note="migrationNote"
+        :migrated-task-id="migrationMigratedTaskId" :save-state="taskSaveState"
+        @close="taskPanelOpen = false" @refresh="refreshTaskList()" @more="refreshTaskList(true)"
+        @open="switchTask" @create="createNewTask" @migrate="migrateLegacyTask"
+        @versions="viewTaskVersions" @version="viewTaskVersion" @restore="restoreTaskVersion" />
     </V2RouteDialog>
   </section>
 </template>
@@ -1141,6 +1782,17 @@ onScopeDispose(() => {
 .retained summary { cursor: pointer; }
 .rule-review { display: grid; justify-items: start; gap: 5px; }
 .rule-review button { white-space: normal; text-align: left; }
+.protection-warning { display: block; margin-top: 4px; color: #8a4a08; font-size: 12px; line-height: 1.5; }
+.task-alert { display: flex; justify-content: space-between; align-items: start; gap: 14px; flex-wrap: wrap; margin: 0 0 14px; padding: 13px 16px; border-radius: 9px; border: 1px solid var(--line); }
+.task-alert > div:first-child { flex: 1 1 420px; min-width: 0; }
+.task-alert strong { display: block; }
+.task-alert p { margin: 4px 0 0; font-size: 13px; line-height: 1.65; overflow-wrap: anywhere; }
+.conflict-alert { background: #fff7e8; border-color: #d7a24c; color: #6d3e05; }
+.error-alert { background: #fff1ed; border-color: #d9a08f; color: #7f2717; }
+.task-alert-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.task-alert-actions .button { white-space: normal; text-align: left; }
+.task-inline-error { margin: 0 0 12px; padding: 9px 12px; border-radius: 7px; color: #8d2c17; background: #fff1ed; }
+.task-inline-notice { margin: 0 0 12px; padding: 9px 12px; border-radius: 7px; color: #17613e; background: #edf8f1; }
 .assistant { min-width: 0; }
 .batch-row, .batch-row label, .cell-heading {
   display: flex; gap: 10px; align-items: center; flex-wrap: wrap; font-size: 14px;

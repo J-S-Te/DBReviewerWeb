@@ -29,6 +29,7 @@ import (
 	"grade-business/internal/compliance"
 	"grade-business/internal/dashboard"
 	"grade-business/internal/directory"
+	"grade-business/internal/filingassistant"
 	"grade-business/internal/hazards"
 	"grade-business/internal/httpx"
 	"grade-business/internal/implementations"
@@ -585,6 +586,7 @@ func routes(cfg settings, pool *pgxpool.Pool, records *cases.Service,
 	records.RegisterOperatorFilingRoutes(mux)
 	records.RegisterOperatorApplicationRoutes(mux)
 	operator.NewAssistantProxy(cfg.assistantURL, cfg.assistantToken).Register(mux)
+	filingassistant.New(pool).Register(mux)
 	implementation := implementations.New(pool, cfg.operator)
 	implementation.Register(mux)
 	knowledge.New(pool).Register(mux)

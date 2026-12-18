@@ -151,7 +151,25 @@ func bindSubject(r *http.Request, actor Principal, pattern string) bool {
 		return true
 	}
 	query, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil || actor.Subject == "" {
+	if err != nil {
+		return false
+	}
+	if assistantTaskPattern(pattern) {
+		if actor.Role != Operator || strings.TrimSpace(actor.SubjectID) == "" {
+			return false
+		}
+		if pattern == AssistantTasks {
+			// 列表只允许分页参数；主体必须来自会话，不能由查询改写。
+			for name, values := range query {
+				if (name != "cursor" && name != "limit") || len(values) != 1 {
+					return false
+				}
+			}
+			return true
+		}
+		return len(query) == 0
+	}
+	if actor.Subject == "" {
 		return false
 	}
 	key, other := "institution", "organization"
