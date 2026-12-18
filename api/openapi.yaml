@@ -2,7 +2,7 @@
 openapi: 3.0.3
 info:
   title: 等保管理端业务接口
-  version: 1.34.0
+  version: 1.35.0
 servers:
 - url: "/api/v1"
 security:
@@ -9610,6 +9610,173 @@ paths:
                 oneOf:
                   - "$ref": "#/components/schemas/FilingTaskPreflightArchive"
                   - "$ref": "#/components/schemas/FilingTaskExportArchive"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/operator/filing-assistant/tasks/{id}/imports":
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    post:
+      servers: [{url: /api}]
+      operationId: operatorAssistantTaskImportCreate
+      summary: 上传单个 DOCX 原件，经审核端只读取证和助手纯内存映射生成待确认候选
+      description: 同步调用内网审核取证与助手映射，不调用模型、不改变任务修订。审核端繁忙/不可用/超时分别返回 429/503/504；未配置审核服务返回 503 reviewer_unavailable。日志不记录文件名、原件或令牌。
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [request, original]
+              properties:
+                request:
+                  type: string
+                  maxLength: 16384
+                  description: JSON 字符串 {"expectedRevision":整数,"materialKind":"filing_form"|"classification_report","objectIndex":可选零基下标}
+                original:
+                  type: string
+                  format: binary
+                  description: 单个不超过 20 MiB 的有效 DOCX 原件；整包不超过 21 MiB
+      responses:
+        '201':
+          description: 已归档原件、固定版本的审核提取事实和助手候选，不返回审核结论或候选自动入库
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/FilingTaskImport"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/operator/filing-assistant/tasks/{id}/imports/{importId}":
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    - name: importId
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    get:
+      servers: [{url: /api}]
+      operationId: operatorAssistantTaskImportGet
+      summary: 读取同一账号同单位任务的导入及原始候选列表
+      description: 不返回原件字节、内部审核回执或其它任务的导入；跨归属统一 404。
+      responses:
+        '200':
+          description: 上传元数据、提取状态、版本信息和助手原始 proposal 对象
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/FilingTaskImport"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/operator/filing-assistant/tasks/{id}/imports/{importId}/original":
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    - name: importId
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    get:
+      servers: [{url: /api}]
+      operationId: operatorAssistantTaskImportOriginalGet
+      summary: 逐次鉴权下载该导入归档的原始 DOCX，用于核对证据原文
+      responses:
+        '200':
+          description: 原始 DOCX 字节；固定附件下载名，不采用用户文件名构造响应头
+          headers:
+            Content-Disposition:
+              schema: {type: string}
+            Content-Length:
+              schema: {type: integer}
+            X-Content-Type-Options:
+              schema: {type: string, enum: [nosniff]}
+          content:
+            application/vnd.openxmlformats-officedocument.wordprocessingml.document:
+              schema: {type: string, format: binary}
+        default:
+          "$ref": "#/components/responses/Error"
+  "/operator/filing-assistant/tasks/{id}/imports/{importId}/apply":
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    - name: importId
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    post:
+      servers: [{url: /api}]
+      operationId: operatorAssistantTaskImportApply
+      summary: 将用户选择的 ready 候选作为一个不可变任务修订原子采纳
+      description: 只接受服务端归档候选及值；sheetIndex 仅用于 data_item。unit 严格同事实同步全部对象，object 只写所选对象，其他独立字段不自动扩散。成功后返回紧凑回执，前端再读取任务详情。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/FilingTaskImportApply"
+      responses:
+        '200':
+          description: 新修订回执；相同 operationId 同语义请求重放返回原回执，整批失败不写入
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/FilingTaskReceipt"
+        '409':
+          description: revision_conflict、import_stale、selection_not_ready、selection_conflict、sheet_required 或 operation_conflict
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/FilingTaskRevisionConflict"
+                  - "$ref": "#/components/schemas/Error"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/operator/filing-assistant/tasks/{id}/imports/{importId}/undo":
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    - name: importId
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    post:
+      servers: [{url: /api}]
+      operationId: operatorAssistantTaskImportUndo
+      summary: 在目标字段仍等于该批 after 时反向恢复 before 并派生新修订
+      description: 仅当本批所有目标当前值仍等于采纳后的值才允许整批撤销；之后其它无关字段的编辑保留。被后续修改时返回 undo_conflict 与定位清单，不写任何字段。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/FilingTaskImportUndo"
+      responses:
+        '200':
+          description: 撤销产生的新修订回执；重放原操作返回原回执，历史修订保留
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/FilingTaskReceipt"
+        '409':
+          description: revision_conflict、undo_conflict、nothing_to_undo 或 operation_conflict
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/FilingTaskRevisionConflict"
+                  - "$ref": "#/components/schemas/FilingTaskUndoConflict"
+                  - "$ref": "#/components/schemas/Error"
         default:
           "$ref": "#/components/responses/Error"
   "/operator/filing-assistant/validate":
@@ -20483,6 +20650,146 @@ components:
               type: array
               description: 实际接受的跳过项，规范化为显式 sheetIndex；不继承上次导出
               items: {"$ref": "#/components/schemas/FilingTaskSkipItem"}
+    FilingTaskImportMaterialKind:
+      type: string
+      enum: [filing_form, classification_report]
+    FilingTaskExtractionCounts:
+      type: object
+      additionalProperties: false
+      required: [total, ready, needsReview, unsupported]
+      properties:
+        total: {type: integer, minimum: 0}
+        ready: {type: integer, minimum: 0}
+        needsReview: {type: integer, minimum: 0}
+        unsupported: {type: integer, minimum: 0}
+    FilingTaskExtractionMappedField:
+      type: object
+      additionalProperties: false
+      required: [fieldId, docType, section, relation, value]
+      properties:
+        fieldId: {type: string}
+        docType: {type: string, enum: [filing_form, grading_report]}
+        section: {type: string}
+        factKey: {type: string}
+        relation: {type: string, enum: [same_fact, independent]}
+        value: {type: string, description: '当前助手资源快照规范化后的候选值；平台采纳时只使用此服务端值'}
+    FilingTaskExtractionProposal:
+      type: object
+      required: [itemId, sourceStatus, rawValue, normalizedCandidate, status, targetScope, mappedFields, affectedFieldIds, evidence, ownership, reasons]
+      properties:
+        itemId: {type: string, description: '提案唯一标识；apply.selections[].proposalId 填此值'}
+        source: {type: object, additionalProperties: true}
+        sourceStatus: {type: string, enum: [extracted, ambiguous, unsupported, failed]}
+        rawValue: {type: string, description: '原件提取原文；仅是证据数据，不构成审核结论'}
+        normalizedCandidate: {type: string}
+        candidateValue: {type: string}
+        status: {type: string, enum: [ready, needs_review, unsupported]}
+        targetScope: {type: string, enum: [unit, object, data_item]}
+        targetRef: {type: string, description: 'object:<index> 或 object:<index>/table:<n>；不是平台稳定 sheetId'}
+        fieldId: {type: string}
+        factKey: {type: string}
+        mappedFields:
+          type: array
+          items: {"$ref": "#/components/schemas/FilingTaskExtractionMappedField"}
+        affectedFieldIds: {type: array, items: {type: string}}
+        evidence:
+          type: array
+          items: {type: object, additionalProperties: true}
+        ownership:
+          type: object
+          properties:
+            scope: {type: string, enum: [unit, object, data_item]}
+            objectHintRef: {type: string}
+        sourceReasons: {type: array, items: {type: string}}
+        reasons: {type: array, items: {type: object, additionalProperties: true}}
+    FilingTaskExtractionProposalEnvelope:
+      type: object
+      additionalProperties: false
+      required: [contractVersion, extractionContractVersion, guideVersion, mappingVersion, resourceVersion, counts, proposals]
+      properties:
+        contractVersion: {type: string, enum: [extraction-proposals.v1]}
+        extractionContractVersion: {type: string, enum: [extraction.v1]}
+        guideVersion: {type: string}
+        mappingVersion: {type: string}
+        resourceVersion: {type: string, description: '必须等于任务固定 resourceVersion 且与助手当前快照一致'}
+        extractionStatus: {type: string, enum: [extracted, partial, ambiguous, unsupported, failed]}
+        extractionUnsupportedReasons: {type: array, items: {type: string}}
+        counts: {"$ref": "#/components/schemas/FilingTaskExtractionCounts"}
+        proposals:
+          type: array
+          maxItems: 1024
+          items: {"$ref": "#/components/schemas/FilingTaskExtractionProposal"}
+    FilingTaskImport:
+      type: object
+      additionalProperties: false
+      required: [importId, taskId, revision, objectIndex, materialKind, fileName, fileDigest, extractionStatus, reviewerRevision, resourceVersion, guideVersion, mappingVersion, proposal, createdAt]
+      properties:
+        importId: {type: string, format: uuid}
+        taskId: {type: string, format: uuid}
+        revision: {type: integer, format: int64, minimum: 1}
+        objectIndex: {type: integer, minimum: 0}
+        materialKind: {"$ref": "#/components/schemas/FilingTaskImportMaterialKind"}
+        fileName: {type: string, maxLength: 255, description: '去除路径后的安全基名；日志不记录'}
+        fileDigest: {type: string, pattern: '^[0-9a-f]{64}$', description: '原始 DOCX 字节 SHA-256'}
+        extractionStatus: {type: string, enum: [extracted, partial, ambiguous, unsupported, failed]}
+        reviewerRevision: {type: string, description: 审核响应的 X-Reviewer-Revision，缺失时为空串}
+        resourceVersion: {type: string, maxLength: 128}
+        guideVersion: {type: string, maxLength: 256}
+        mappingVersion: {type: string, maxLength: 256}
+        proposal: {"$ref": "#/components/schemas/FilingTaskExtractionProposalEnvelope"}
+        createdAt: {type: string, format: date-time}
+    FilingTaskImportSelection:
+      type: object
+      additionalProperties: false
+      required: [proposalId]
+      properties:
+        proposalId: {type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$', description: '对应归档 proposal.proposals[].itemId'}
+        sheetIndex:
+          type: integer
+          minimum: 0
+          description: 仅 targetScope=data_item 必填，为 import.objectIndex 对象当前表六的零基下标；其他 scope 禁止传入
+    FilingTaskImportApply:
+      type: object
+      additionalProperties: false
+      required: [expectedRevision, operationId, selections]
+      properties:
+        expectedRevision: {type: integer, format: int64, minimum: 1}
+        operationId: {type: string, maxLength: 128, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'}
+        selections:
+          type: array
+          minItems: 1
+          maxItems: 1024
+          description: 仅 ready 且非空 mappedFields 的候选；重复 proposalId、目标重叠、跨对象/作用域或缺失 sheetIndex 整批拒绝
+          items: {"$ref": "#/components/schemas/FilingTaskImportSelection"}
+    FilingTaskImportUndo:
+      type: object
+      additionalProperties: false
+      required: [expectedRevision, operationId]
+      properties:
+        expectedRevision: {type: integer, format: int64, minimum: 1}
+        operationId: {type: string, maxLength: 128, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'}
+        importId: {type: string, format: uuid, description: '可选；提供时必须与路径 importId 一致'}
+    FilingTaskFieldLocator:
+      type: object
+      additionalProperties: false
+      required: [scope, fieldId]
+      properties:
+        scope: {type: string, enum: [shared, object, sheet]}
+        objectIndex: {type: integer, minimum: 0}
+        sheetIndex: {type: integer, minimum: 0}
+        fieldId: {type: string}
+    FilingTaskUndoConflict:
+      type: object
+      additionalProperties: false
+      required: [code, message, conflicts]
+      properties:
+        code: {type: string, enum: [undo_conflict]}
+        message: {type: string}
+        conflicts:
+          type: array
+          minItems: 1
+          description: 采纳后已被后续修改的目标字段定位；不返回候选值或当前正文
+          items: {"$ref": "#/components/schemas/FilingTaskFieldLocator"}
   responses:
     PublicationAttachmentDownload:
       description: 文件或浏览器请求范围内的文件字节

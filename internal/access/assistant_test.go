@@ -46,6 +46,11 @@ func TestAssistantTaskAccess(t *testing.T) {
 		{AssistantTaskPreflight, prefix + "/tasks/11111111-1111-4111-8111-111111111111/preflight"},
 		{AssistantTaskExports, prefix + "/tasks/11111111-1111-4111-8111-111111111111/exports"},
 		{AssistantTaskCheck, prefix + "/tasks/11111111-1111-4111-8111-111111111111/checks/22222222-2222-4222-8222-222222222222"},
+		{AssistantTaskImportCreate, prefix + "/tasks/11111111-1111-4111-8111-111111111111/imports"},
+		{AssistantTaskImport, prefix + "/tasks/11111111-1111-4111-8111-111111111111/imports/22222222-2222-4222-8222-222222222222"},
+		{AssistantTaskImportOriginal, prefix + "/tasks/11111111-1111-4111-8111-111111111111/imports/22222222-2222-4222-8222-222222222222/original"},
+		{AssistantTaskImportApply, prefix + "/tasks/11111111-1111-4111-8111-111111111111/imports/22222222-2222-4222-8222-222222222222/apply"},
+		{AssistantTaskImportUndo, prefix + "/tasks/11111111-1111-4111-8111-111111111111/imports/22222222-2222-4222-8222-222222222222/undo"},
 	}
 	for _, route := range routes {
 		for _, role := range []Role{SystemAdmin, Regulator, OrgAdmin, Operator, "ROLE_UNKNOWN"} {

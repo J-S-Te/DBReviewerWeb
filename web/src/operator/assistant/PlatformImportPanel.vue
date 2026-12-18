@@ -1,0 +1,493 @@
+<script setup lang="ts">
+import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue'
+import { Download } from '@lucide/vue'
+import { formatSize } from '../../lib/domain'
+import type { Batch } from './batch'
+import type { Guide } from './fields'
+import type { TaskDetail } from './platformTasks'
+import type { PlatformCheckTarget } from './platformChecks'
+import {
+  PlatformImportController, buildAdoptionPreview, downloadTaskImportOriginal, evidenceLocation,
+  extractionStatusLabel, importErrorMessage, proposalCandidateText, proposalIsWritable, proposalReasonText,
+  proposalStatusLabel, validateImportFile, validateImportSelections,
+  type AdoptionContext, type AdoptionRow, type AppliedImportBatch, type CandidateStatus, type ExtractionProposal,
+  type ImportMaterialKind, type ImportSelection, type ImportTaskChange, type PlatformImportState, type TaskImportRecord,
+} from './platformImports'
+
+const props = defineProps<{
+  guides: Guide[]; batch: Batch; owner: string; taskId: string; currentRevision: number; selectedObjectIndex: number;
+  prepare: () => Promise<PlatformCheckTarget>;
+  commitTaskDetail: (detail: TaskDetail, change: ImportTaskChange) => void;
+}>()
+const emit = defineEmits<{ busy: [busy: boolean] }>()
+const state = ref<PlatformImportState>({ phase: 'idle', busy: false, error: '', selections: {} })
+const controller = new PlatformImportController({
+  taskId: () => props.taskId || null,
+  prepare: () => props.prepare(),
+  guides: () => props.guides,
+  sheetCount: objectIndex => props.batch.objects[objectIndex]?.sheets.length ?? 0,
+  objectCount: () => props.batch.objects.length,
+  onState: next => { state.value = next },
+  onTaskDetail: (detail, change) => props.commitTaskDetail(detail, change),
+})
+const file = shallowRef<File>()
+const fileInputKey = ref(0)
+const materialKind = ref<ImportMaterialKind>('filing_form')
+const localError = ref('')
+const downloading = ref(false)
+const filter = ref<'all' | CandidateStatus>('all')
+const confirmUndo = ref(false)
+const history = ref<{ importId: string; fileName: string; createdAt: string }[]>([])
+const historyValue = ref('')
+
+const record = computed(() => state.value.record)
+const proposals = computed(() => record.value?.proposal.proposals ?? [])
+const objectSheets = computed(() => record.value ? props.batch.objects[record.value.objectIndex]?.sheets ?? [] : [])
+const busy = computed(() => state.value.busy)
+const canChoose = computed(() => !!record.value && !state.value.busy && !state.value.pendingKind)
+const counts = computed(() => ({
+  all: proposals.value.length,
+  ready: proposals.value.filter(item => item.status === 'ready').length,
+  needs_review: proposals.value.filter(item => item.status === 'needs_review').length,
+  unsupported: proposals.value.filter(item => item.status === 'unsupported').length,
+}))
+const visibleProposals = computed(() => filter.value === 'all' ? proposals.value : proposals.value.filter(item => item.status === filter.value))
+const statusFilters: { value: 'all' | CandidateStatus; label: string }[] = [
+  { value: 'all', label: '全部' }, { value: 'ready', label: '可确认' }, { value: 'needs_review', label: '需人工核对' }, { value: 'unsupported', label: '不支持或无法识别' },
+]
+
+function objectValues(objectIndex: number) { return props.batch.objects[objectIndex]?.values ?? {} }
+function objectName(objectIndex: number) {
+  const values = objectValues(objectIndex)
+  return values.form_t2_01_system_name?.trim() || values.report_title_name?.trim() || '未命名对象'
+}
+function sheetName(objectIndex: number, sheetIndex: number) {
+  const values = props.batch.objects[objectIndex]?.sheets[sheetIndex]?.values ?? {}
+  return values.form_t6_01_name?.trim() || values.form_t6_03_category?.trim() || '未命名表六'
+}
+const adoptionContext = computed<AdoptionContext>(() => ({
+  objectCount: props.batch.objects.length,
+  sheetCount: objectSheets.value.length,
+  objectLabel: objectName,
+  sheetLabel: sheetName,
+  currentValue(location) {
+    if (location.scope === 'shared') return props.batch.shared.values[location.fieldId] ?? ''
+    const object = props.batch.objects[location.objectIndex ?? 0]
+    if (!object) return ''
+    if (location.scope === 'sheet') return object.sheets[location.sheetIndex ?? 0]?.values[location.fieldId] ?? ''
+    return object.values[location.fieldId] ?? ''
+  },
+}))
+const plan = computed(() => record.value ? validateImportSelections(record.value, state.value.selections,
+  objectSheets.value.length, props.batch.objects.length) : { selections: [], issues: ['尚未读取任何取件记录。'] })
+const preview = computed(() => record.value ? buildAdoptionPreview(record.value, state.value.selections, adoptionContext.value)
+  : { rows: [], issues: [] })
+const previewIssues = computed(() => [...new Set([...plan.value.issues, ...preview.value.issues])].filter(item => item !== '请先勾选至少一个 ready 且有明确候选值的候选。'))
+const selectedCount = computed(() => plan.value.selections.length)
+const changedCount = computed(() => preview.value.rows.filter(row => row.changed).length)
+const staleMessage = computed(() => {
+  const current = record.value
+  if (!current) return ''
+  if (props.currentRevision > 0 && props.currentRevision !== current.revision) {
+    if (state.value.applied?.importId === current.importId) return '本批已采纳为平台第 ' + state.value.applied.revision + ' 版；该取件基于第 ' + current.revision + ' 版的其余候选不能继续追加到新版本。如需继续采纳，请重新取证；下方仍可查看原候选及原因。'
+    return '该取证基于平台第 ' + current.revision + ' 版，当前平台已保存为第 ' + props.currentRevision + ' 版。旧候选不能自动写入，请重新取证后再采纳；下方仍可查看原候选及原因。'
+  }
+  if (props.selectedObjectIndex !== current.objectIndex) return '该取证对应定级对象序号 ' + current.objectIndex + '，当前工作台正在编辑另一个对象。请切回原对象或重新取证，不会把候选写错对象。'
+  return ''
+})
+const canApply = computed(() => !!record.value && !state.value.busy && !state.value.pendingKind && !staleMessage.value &&
+  selectedCount.value > 0 && previewIssues.value.length === 0)
+const showApply = computed(() => state.value.pendingKind === 'apply' || selectedCount.value > 0)
+const applyLabel = computed(() => state.value.pendingKind === 'apply' ? '重试核对采纳结果（沿用原操作号）'
+  : busy.value && state.value.phase === 'applying' ? '正在提交平台采纳…' : '确认采纳 ' + selectedCount.value + ' 项到新版本')
+const appliedVisible = computed(() => !!state.value.applied && state.value.pendingKind !== 'reload')
+const undoneVisible = computed(() => state.value.phase === 'undone' && !!state.value.undone && !state.value.pendingKind)
+const undoLabel = computed(() => state.value.pendingKind === 'undo' ? '重试核对撤销结果（沿用原操作号）'
+  : busy.value && state.value.phase === 'undoing' ? '正在撤销本批…' : '撤销本批采纳…')
+const undoDisabled = computed(() => busy.value || (!!state.value.pendingKind && state.value.pendingKind !== 'undo'))
+
+function selection(itemId: string): ImportSelection | undefined { return state.value.selections[itemId] }
+function validSheet(proposal: ExtractionProposal) {
+  const choice = selection(proposal.itemId)
+  return Number.isInteger(choice?.sheetIndex) && choice!.sheetIndex! >= 0 && choice!.sheetIndex! < objectSheets.value.length
+}
+function checkboxDisabled(proposal: ExtractionProposal) {
+  return !canChoose.value || !proposalIsWritable(proposal) || (proposal.targetScope === 'data_item' && !validSheet(proposal))
+}
+function toggleProposal(proposal: ExtractionProposal, event: Event) {
+  const input = event.target as HTMLInputElement
+  localError.value = ''
+  const accepted = controller.setSelected(proposal.itemId, input.checked)
+  if (!accepted) {
+    input.checked = !!selection(proposal.itemId)?.selected
+    localError.value = proposal.targetScope === 'data_item' && proposalIsWritable(proposal) && !validSheet(proposal)
+      ? '请先为「' + (proposal.source.label || proposal.itemId) + '」明确选择当前对象的目标表六，再勾选采纳。'
+      : '只有状态为 ready、映射到明确字段且有完整候选值的候选项可以勾选。'
+  }
+}
+function changeSheet(proposal: ExtractionProposal, event: Event) {
+  const raw = (event.target as HTMLSelectElement).value
+  localError.value = ''
+  controller.setSheet(proposal.itemId, raw === '' ? undefined : Number(raw))
+}
+function scopeText(proposal: ExtractionProposal) {
+  const current = record.value
+  if (!current) return ''
+  const object = '对象 ' + (current.objectIndex + 1) + '（' + objectName(current.objectIndex) + '）'
+  if (proposal.targetScope === 'unit') return '单位级目标：共享封面与表一，以及同单位事实的报告伴随字段；伴随字段同步到全部 ' + props.batch.objects.length + ' 个定级对象，其他独立描述不跨对象。'
+  if (proposal.targetScope === 'data_item') return '数据项目标：仅写入' + object + '的指定表六。必须由你在卡片中明确选择目标表六，绝不默认写第一张。'
+  return '对象级目标：仅写入' + object + '的当前对象栏位，不自动同步到其他定级对象。'
+}
+function cardRows(proposal: ExtractionProposal): AdoptionRow[] {
+  const current = record.value
+  if (!current || !proposalIsWritable(proposal)) return []
+  if (proposal.targetScope === 'data_item' && !validSheet(proposal)) return []
+  const choice = selection(proposal.itemId)
+  return buildAdoptionPreview(current, { [proposal.itemId]: { selected: true, sheetIndex: choice?.sheetIndex } }, adoptionContext.value).rows
+}
+function reasonList(proposal: ExtractionProposal) { return proposalReasonText(proposal) }
+function displayValue(value: string) { return value || '未填写' }
+
+// 仅记住平台取件编号与最近采纳回执编号，便于刷新后 GET 重读与撤销；不把候选正文或原件复制到 localStorage。
+function historyKey() { return props.owner && props.taskId ? props.owner + '.platform-imports.' + props.taskId : '' }
+function appliedKey() { return props.owner && props.taskId ? props.owner + '.platform-imports-applied.' + props.taskId : '' }
+function readHistory() {
+  try {
+    const raw = localStorage.getItem(historyKey())
+    const list: unknown = raw ? JSON.parse(raw) : []
+    return Array.isArray(list) ? list.filter(item => item && typeof item.importId === 'string').map(item => ({ importId: item.importId,
+      fileName: typeof item.fileName === 'string' ? item.fileName : '', createdAt: typeof item.createdAt === 'string' ? item.createdAt : '' })).slice(0, 8) : []
+  } catch { return [] }
+}
+function rememberRecord(current: TaskImportRecord) {
+  history.value = [{ importId: current.importId, fileName: current.fileName, createdAt: current.createdAt },
+    ...readHistory().filter(item => item.importId !== current.importId)].slice(0, 8)
+  historyValue.value = current.importId
+  try { localStorage.setItem(historyKey(), JSON.stringify(history.value)) } catch { /* 编号历史仅便于重读，存储失败不影响平台记录。 */ }
+}
+function readApplied(): AppliedImportBatch | null {
+  try {
+    const raw = localStorage.getItem(appliedKey())
+    if (!raw) return null
+    const item = JSON.parse(raw)
+    if (!item || typeof item.importId !== 'string' || !Number.isInteger(item.revision) || !Array.isArray(item.proposalIds)) return null
+    return { importId: item.importId, revision: item.revision, proposalIds: item.proposalIds.filter((id: unknown) => typeof id === 'string'),
+      operationId: typeof item.operationId === 'string' ? item.operationId : '' }
+  } catch { return null }
+}
+async function loadHistoryRecord(id: string) {
+  if (!id || busy.value) return
+  localError.value = ''
+  confirmUndo.value = false
+  await controller.loadImport(id)
+}
+function resetForTask() {
+  controller.attachTask()
+  localError.value = ''; confirmUndo.value = false; file.value = undefined; fileInputKey.value += 1; filter.value = 'all'
+  history.value = readHistory()
+  const restored = readApplied()
+  if (restored) controller.restoreApplied(restored)
+  const latest = history.value[0]
+  if (latest) { historyValue.value = latest.importId; void controller.loadImport(latest.importId) } else historyValue.value = ''
+}
+watch(() => props.taskId, resetForTask, { immediate: true })
+watch(() => state.value.record?.importId, id => { if (id && record.value) rememberRecord(record.value) })
+watch(() => state.value.applied, applied => {
+  try {
+    const key = appliedKey()
+    if (!key) return
+    if (!applied) localStorage.removeItem(key)
+    else localStorage.setItem(key, JSON.stringify(applied))
+  } catch { /* 仅影响刷新后快捷撤销入口，不影响平台撤销能力。 */ }
+})
+watch(() => !!(state.value.busy || state.value.pendingKind), value => emit('busy', value), { immediate: true, flush: 'sync' })
+watch(() => state.value.applied?.revision, () => { confirmUndo.value = false })
+onScopeDispose(() => { controller.dispose(); emit('busy', false) })
+
+function onFileChange(event: Event) {
+  localError.value = ''
+  file.value = (event.target as HTMLInputElement).files?.[0]
+  if (!file.value) return
+  try { validateImportFile(file.value) } catch (error) { localError.value = error instanceof Error ? error.message : '请选择有效的单个 DOCX。' }
+}
+async function startImport() {
+  localError.value = ''; confirmUndo.value = false
+  if (!props.taskId) { localError.value = '当前没有平台任务。审核取证只用于平台已保存任务，旧版本机导入请使用「导入 Word（旧版）」。'; return }
+  if (!file.value) { localError.value = '请先选择单个 DOCX 原件（不超过 20 MiB）。'; return }
+  try { validateImportFile(file.value) } catch (error) { localError.value = error instanceof Error ? error.message : '文件无效。'; return }
+  const selected = file.value
+  await controller.importEvidence(selected, materialKind.value)
+  if (state.value.phase === 'ready' && state.value.record) { file.value = undefined; fileInputKey.value += 1 }
+}
+async function applyNow() {
+  localError.value = ''
+  if (!canApply.value && state.value.pendingKind !== 'apply') return
+  await controller.applySelected()
+}
+function requestUndo() {
+  localError.value = ''
+  if (state.value.pendingKind === 'undo') { void controller.undoLast(); return }
+  if (!undoDisabled.value) confirmUndo.value = true
+}
+async function confirmUndoNow() {
+  confirmUndo.value = false
+  await controller.undoLast()
+}
+async function downloadOriginal() {
+  const current = record.value
+  if (!current || downloading.value) return
+  localError.value = ''; downloading.value = true
+  try {
+    const blob = await downloadTaskImportOriginal(current.taskId, current.importId)
+    const url = URL.createObjectURL(blob)
+    try {
+      const link = document.createElement('a'); link.href = url; link.download = current.fileName || 'original.docx'; link.click()
+    } finally { setTimeout(() => URL.revokeObjectURL(url), 30000) }
+  } catch (error) { localError.value = importErrorMessage(error, '下载原件', props.guides) }
+  finally { downloading.value = false }
+}
+</script>
+
+<template>
+  <div class="platform-import" :aria-busy="!!busy">
+    <header class="import-head">
+      <div>
+        <h3>审核取证（平台）</h3>
+        <p>对<strong>平台已保存任务</strong>上传一个 DOCX，由内网审核服务只读取证、助手映射为候选；<strong>不调用模型，不自动写入任何字段</strong>。只有你核对原文、目标范围并勾选 ready 候选后，平台才一次原子采纳并生成新修订。</p>
+        <p class="legacy-note">工具栏中的「导入 Word（旧版）」是本机识别后直接合并的兼容路径，不产生平台取证记录、采纳回执和撤销批次；正式平台任务请使用这里的审核取证。</p>
+      </div>
+    </header>
+
+    <p v-if="!taskId" class="error-message" role="alert">当前没有已保存的平台任务，不能上传审核取证。旧版本机草稿仍可通过「导入 Word（旧版）」识别和合并。</p>
+    <section class="import-controls" aria-label="上传审核取证原件">
+      <div class="file-row">
+        <label for="platform-import-file">单个原件 DOCX（≤20 MiB）</label>
+        <input :key="fileInputKey" id="platform-import-file" type="file" accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+          :disabled="busy || !taskId" @change="onFileChange">
+        <span v-if="file">{{ file.name }} · {{ formatSize(file.size) }}</span>
+      </div>
+      <fieldset class="kind-row" :disabled="busy || !taskId">
+        <legend>原件材料类别</legend>
+        <label><input v-model="materialKind" type="radio" value="filing_form">备案表（filing_form）</label>
+        <label><input v-model="materialKind" type="radio" value="classification_report">定级报告（classification_report）</label>
+      </fieldset>
+      <p v-if="taskId" class="scope-note">将保存并固定当前任务已确认修订（平台第 {{ currentRevision }} 版）和当前定级对象序号 {{ selectedObjectIndex }}；不发送给模型。</p>
+      <button type="button" class="button primary" :disabled="busy || !file || !!localError || !taskId" @click="startImport">
+        {{ busy && state.phase === 'importing' ? '正在审核取证并生成候选…' : '审核取证并生成候选' }}
+      </button>
+    </section>
+
+    <p v-if="localError" class="error-message" role="alert">{{ localError }}</p>
+    <p v-if="state.error" class="error-message" role="alert">{{ state.error }}</p>
+    <button v-if="state.pendingKind === 'reload' && !busy" type="button" class="button neutral retry-read" @click="controller.retryDetailLoad()">
+      重试读取最新任务版本（不重复写入）
+    </button>
+
+    <section v-if="appliedVisible && state.applied" class="result-banner applied" role="status" aria-labelledby="applied-title">
+      <strong id="applied-title">已保存到平台 · 第 {{ state.applied.revision }} 版</strong>
+      <p>已按采纳回执重新读取平台最新任务内容：导入 {{ state.applied.importId }} 的 {{ state.applied.proposalIds.length }} 项候选已写入新修订。此确认来自平台回执，不是仅修改本页。</p>
+      <p>撤销会基于当前最新修订派生一个新版本，只反向恢复本批目标字段；若这些字段在采纳后又被编辑，平台将返回冲突并保留你的新编辑，不会覆盖。</p>
+      <div class="actions">
+        <button type="button" class="button neutral" :disabled="undoDisabled" @click="requestUndo">{{ undoLabel }}</button>
+      </div>
+      <div v-if="confirmUndo && state.pendingKind !== 'undo'" class="undo-confirm" role="group" aria-label="确认撤销本批采纳">
+        <strong>确认撤销该批采纳并生成平台新版本？</strong>
+        <p>只恢复本批写入的字段到采纳前值；其他字段、后续其他批次的编辑、历史版本和已提交材料不会被撤销。若目标字段后来被改过，平台会拒绝并列出冲突。</p>
+        <div class="actions">
+          <button type="button" class="button neutral" :disabled="busy" @click="confirmUndo = false">暂不撤销</button>
+          <button type="button" class="button danger" :disabled="busy" @click="confirmUndoNow">确认撤销并生成新版本</button>
+        </div>
+      </div>
+    </section>
+    <section v-if="undoneVisible && state.undone" class="result-banner undone" role="status">
+      <strong>已撤销最近采纳批次 · 平台生成第 {{ state.undone.revision }} 版</strong>
+      <p>已通过平台回执重新读取任务：仅恢复导入 {{ state.undone.importId }} 最近一批采纳涉及的目标字段，其他修改保持；未改写历史版本或已提交内容。</p>
+    </section>
+
+    <div v-if="history.length && taskId" class="history-row">
+      <label for="platform-import-history">最近平台取证记录（本机编号索引，只用于 GET 重读）</label>
+      <select id="platform-import-history" v-model="historyValue" :disabled="busy" @change="loadHistoryRecord(historyValue)">
+        <option v-for="item in history" :key="item.importId" :value="item.importId">
+          {{ item.fileName || '取件记录' }} · {{ item.importId.slice(0, 8) }}…{{ item.createdAt ? ' · ' + item.createdAt : '' }}
+        </option>
+      </select>
+      <button type="button" class="button neutral small" :disabled="busy || !historyValue" @click="loadHistoryRecord(historyValue)">重新读取记录</button>
+    </div>
+
+    <template v-if="record">
+      <section class="record-summary" aria-label="本次平台取证摘要">
+        <div>
+          <strong>{{ record.fileName || 'DOCX 原件' }}</strong>
+          <span>平台第 {{ record.revision }} 版 · 对象序号 {{ record.objectIndex }}（{{ objectName(record.objectIndex) }}） · {{ record.materialKind === 'classification_report' ? '定级报告' : '备案表' }}</span>
+        </div>
+        <p><strong>{{ extractionStatusLabel(record.extractionStatus) }}</strong> · 候选 {{ counts.all }} 项（可确认 {{ counts.ready }}、需核对 {{ counts.needs_review }}、不支持 {{ counts.unsupported }}）</p>
+        <p class="digest-line">取件编号 <code>{{ record.importId }}</code> · 资源版本 {{ record.resourceVersion }} · 映射 {{ record.mappingVersion || '未记录' }}</p>
+        <p v-if="record.proposal.extractionUnsupportedReasons?.length" class="warning">未覆盖或无法识别范围：{{ record.proposal.extractionUnsupportedReasons.join('；') }}。这些范围没有可采纳候选，请人工补填。</p>
+        <button type="button" class="button neutral small" :disabled="downloading || busy" @click="downloadOriginal">
+          <Download :size="15" />{{ downloading ? '正在读取原件…' : '下载本次平台留存原件 DOCX' }}
+        </button>
+      </section>
+      <p v-if="staleMessage" class="warning banner-warning" role="alert">{{ staleMessage }}</p>
+
+      <nav class="status-filters" aria-label="候选状态筛选">
+        <button v-for="item in statusFilters" :key="item.value" type="button" :aria-pressed="filter === item.value"
+          :disabled="busy" @click="filter = item.value">{{ item.label }} {{ counts[item.value] }}</button>
+      </nav>
+
+      <section class="candidate-list" aria-label="审核取证候选项">
+        <p v-if="!visibleProposals.length" class="empty">该筛选下没有候选。候选只是原件线索，不会自动写入。</p>
+        <article v-for="proposal in visibleProposals" :key="proposal.itemId" class="candidate" :class="['status-' + proposal.status, { selected: selection(proposal.itemId)?.selected }]">
+          <header>
+            <label class="pick"><input type="checkbox" :checked="!!selection(proposal.itemId)?.selected"
+              :disabled="checkboxDisabled(proposal)" :aria-label="'选择采纳 ' + (proposal.source.label || proposal.itemId)"
+              @change="toggleProposal(proposal, $event)"><span>选择采纳</span></label>
+            <div><strong>{{ proposal.source.label || proposal.source.semantic || '未命名候选' }}</strong>
+              <span class="status-badge">{{ proposalStatusLabel(proposal.status) }}</span></div>
+            <small>候选编号 {{ proposal.itemId }} · 原件语义 {{ proposal.source.semantic || '未记录' }}</small>
+          </header>
+          <div v-if="!proposalIsWritable(proposal)" class="readonly-note">
+            {{ proposal.status === 'ready' ? '标记为 ready，但映射字段或候选值不完整，禁止勾选。' : proposal.status === 'unsupported' ? '不在已支持范围或无法识别，仅供了解，不能写入。' : '待人工核对，当前不可勾选，也不会自动写入。' }}
+          </div>
+          <div class="candidate-grid">
+            <section><h4>原件原文 rawValue</h4><p class="raw">{{ proposal.rawValue || '原件未给出可读原文' }}</p></section>
+            <section><h4>规范化候选</h4><p>{{ proposal.normalizedCandidate || '无规范化文本' }}</p>
+              <p class="candidate-value">可写入候选：<strong>{{ proposalCandidateText(proposal) }}</strong></p>
+              <small v-if="proposal.sourceReasons?.length">原件说明：{{ proposal.sourceReasons.join('；') }}</small>
+            </section>
+            <section class="evidence"><h4>证据位置与原文</h4>
+              <ul v-if="proposal.evidence.length"><li v-for="(ev, index) in proposal.evidence" :key="index">
+                <span>{{ evidenceLocation(ev) }}</span><q v-if="ev.quote">{{ ev.quote }}</q><small v-else>未提供可复核原句</small>
+              </li></ul><p v-else class="warning">未保留可核验定位，不能直接采纳。</p>
+            </section>
+            <section><h4>目标字段与影响范围</h4>
+              <p>{{ scopeText(proposal) }}</p>
+              <ul v-if="proposal.mappedFields.length" class="targets"><li v-for="field in proposal.mappedFields" :key="field.fieldId">
+                <strong>{{ field.section }}</strong><small> · {{ field.docType || '字段' }}{{ field.relation === 'same_fact' ? ' · 同一事实' : field.relation ? ' · ' + field.relation : '' }}</small>
+                <span>{{ field.value || '无明确候选值' }}</span></li></ul>
+              <p v-else>未映射到明确字段。</p>
+              <label v-if="proposal.targetScope === 'data_item' && proposalIsWritable(proposal)" class="sheet-pick">
+                <span>目标表六（必须明确选择，不会自动取第一张）</span>
+                <select :value="selection(proposal.itemId)?.sheetIndex ?? ''" :disabled="!canChoose || !proposalIsWritable(proposal)"
+                  :aria-label="'为 ' + (proposal.source.label || proposal.itemId) + ' 选择目标表六'" @change="changeSheet(proposal, $event)">
+                  <option value="">请选择对象序号 {{ record.objectIndex }} 的目标表六</option>
+                  <option v-for="(sheet, index) in objectSheets" :key="index" :value="index">第 {{ index + 1 }} 张 · {{ sheet.values.form_t6_01_name || sheet.values.form_t6_03_category || '未命名表六' }}</option>
+                </select>
+                <small>对象：{{ objectName(record.objectIndex) }}。仅写入所选这张表六。</small>
+              </label>
+            </section>
+          </div>
+          <div v-if="reasonList(proposal).length" class="reasons warning"><strong>原因与待核事项</strong><ul><li v-for="(reason, index) in reasonList(proposal)" :key="index">{{ reason }}</li></ul></div>
+          <div v-if="proposalIsWritable(proposal) && (proposal.targetScope !== 'data_item' || validSheet(proposal))" class="impact-preview">
+            <h4>当前值 → 候选值（{{ cardRows(proposal).length }} 个写入项）</h4>
+            <ul><li v-for="(row, index) in cardRows(proposal)" :key="index" :class="{ same: !row.changed }">
+              <span>{{ row.targetLabel }}</span><small>当前：{{ displayValue(row.before) }} → 候选：{{ displayValue(row.after) }}{{ row.changed ? '' : '（相同）' }}</small>
+            </li></ul>
+          </div>
+        </article>
+      </section>
+
+      <section class="batch-area" aria-labelledby="batch-title">
+        <div class="batch-head"><h4 id="batch-title">批量采纳前核对</h4>
+          <div class="actions">
+            <button type="button" class="button neutral small" :disabled="!canChoose" @click="controller.selectAllEligible()">勾选可确认的非表六候选</button>
+            <button type="button" class="button neutral small" :disabled="!canChoose || selectedCount === 0" @click="controller.clearSelections()">清除勾选</button>
+          </div>
+        </div>
+        <p v-if="selectedCount === 0 && state.pendingKind !== 'apply'">尚未勾选候选。只勾选 ready 且映射明确有值的项；data_item 必须先在卡片中选择目标表六。未确认前不会写入。</p>
+        <template v-else>
+          <p>已选 <strong>{{ selectedCount }}</strong> 项候选，将写入 <strong>{{ preview.rows.length }}</strong> 个字段，其中 <strong>{{ changedCount }}</strong> 个值与当前不同；其余为相同值确认。平台将一次原子提交，全部成功才生成一个新修订。</p>
+          <ul v-if="previewIssues.length" class="error-message" role="alert"><li v-for="item in previewIssues" :key="item">{{ item }}</li></ul>
+          <div v-if="preview.rows.length" class="diff-table" role="table" aria-label="将写入的字段差异">
+            <div class="diff-row head" role="row"><span role="columnheader">目标位置与字段</span><span role="columnheader">当前值</span><span role="columnheader">采纳后</span><span role="columnheader">变化</span></div>
+            <div v-for="(row, index) in preview.rows" :key="index" class="diff-row" role="row" :class="{ changed: row.changed }">
+              <span role="cell">{{ row.targetLabel }}</span><span role="cell">{{ displayValue(row.before) }}</span>
+              <span role="cell">{{ displayValue(row.after) }}</span><span role="cell">{{ row.changed ? '将变化' : '相同' }}</span>
+            </div>
+          </div>
+          <button v-if="showApply" type="button" class="button primary" :disabled="busy || (state.pendingKind !== 'apply' && !canApply)" @click="applyNow">
+            {{ applyLabel }}
+          </button>
+          <small class="batch-note">采纳只使用服务端候选映射值，不向模型发送原件或正文；回执后重新读取平台任务才更新左侧表单并显示已保存到平台的版本确认。</small>
+        </template>
+      </section>
+    </template>
+  </div>
+</template>
+
+<style scoped>
+.platform-import { display: grid; gap: 16px; font-size: 14px; line-height: 1.65; overflow-wrap: anywhere; }
+.import-head h3, .platform-import h4 { margin: 0; color: var(--text); }
+.import-head h3 { font-size: 19px; }
+.import-head p { margin: 5px 0 0; color: var(--muted); }
+.legacy-note { padding: 8px 11px; border-left: 3px solid #d7a24c; background: #fff8ea; color: #6d3e05 !important; border-radius: 4px; }
+.import-controls, .record-summary, .batch-area, .result-banner { display: grid; gap: 9px; padding: 13px 15px; border: 1px solid var(--line); border-radius: 9px; background: var(--paper); min-width: 0; }
+.file-row { display: flex; gap: 9px; align-items: center; flex-wrap: wrap; }
+.file-row label, .kind-row legend, .sheet-pick span, .history-row label { font-weight: 600; }
+.file-row input { max-width: 100%; }
+.kind-row { display: flex; gap: 14px; flex-wrap: wrap; border: 0; padding: 0; margin: 0; min-width: 0; }
+.kind-row label { display: inline-flex; gap: 6px; align-items: center; }
+.kind-row legend { padding: 0; margin-bottom: 3px; }
+.scope-note, .digest-line, .batch-note, .history-row, .record-summary span, .record-summary small, .candidate small { color: var(--muted); font-size: 12px; }
+.error-message { margin: 0; padding: 9px 11px; border-radius: 7px; background: #fff1ed; color: #8d2c17; }
+.warning { color: #7a4708; }
+.banner-warning { margin: 0; padding: 9px 12px; background: #fff7e8; border: 1px solid #d7a24c; border-radius: 7px; }
+.result-banner.applied { border-color: #80b899; background: #edf8f1; color: #155736; }
+.result-banner.undone { border-color: var(--primary); background: var(--c-primary-50, #eef5ff); }
+.result-banner p { margin: 0; }
+.undo-confirm { display: grid; gap: 6px; padding: 11px; border: 1px solid #d7a24c; border-radius: 7px; background: #fffaf0; color: #5c3506; }
+.actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.history-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.history-row select { min-width: 220px; max-width: 100%; flex: 1 1 260px; }
+.record-summary code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+.status-filters { display: flex; gap: 6px; flex-wrap: wrap; }
+.status-filters button { padding: 5px 10px; font-size: 12px; color: var(--primary); background: var(--paper); border: 1px solid var(--line); border-radius: 6px; cursor: pointer; }
+.status-filters button[aria-pressed="true"] { background: var(--primary); color: white; border-color: var(--primary); }
+.candidate-list { display: grid; gap: 12px; min-width: 0; }
+.candidate { display: grid; gap: 10px; padding: 14px; border: 1px solid var(--line); border-left-width: 4px; border-radius: 9px; background: #fff; min-width: 0; }
+.candidate.selected { border-color: var(--primary); background: #f7fbff; }
+.candidate.status-needs_review { border-left-color: #d18a2e; }
+.candidate.status-unsupported { border-left-color: #9b9b9b; background: #fafafa; }
+.candidate.status-ready { border-left-color: #2a855d; }
+.candidate > header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.pick { display: inline-flex; align-items: center; gap: 6px; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); font-weight: 600; cursor: pointer; }
+.pick input:disabled { cursor: not-allowed; }
+.candidate > header > div { display: flex; gap: 8px; align-items: center; flex: 1 1 220px; flex-wrap: wrap; }
+.status-badge { padding: 1px 7px; border-radius: 5px; font-size: 12px; background: #eaf7ef; color: #155736; }
+.status-needs_review .status-badge { background: #fff2df; color: #7d450a; }
+.status-unsupported .status-badge { background: #ededed; color: #555; }
+.readonly-note { padding: 7px 10px; border-radius: 6px; background: #f5f5f5; color: #555; font-size: 12px; }
+.candidate-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 11px 15px; }
+.candidate-grid section { display: grid; gap: 4px; align-content: start; min-width: 0; padding: 10px; border: 1px solid var(--line); border-radius: 7px; background: #fff; }
+.candidate h4 { font-size: 13px; color: var(--primary); }
+.candidate p, .candidate ul { margin: 0; }
+.candidate ul { padding-left: 18px; display: grid; gap: 4px; }
+.raw { white-space: pre-wrap; padding: 7px 9px; background: var(--paper); border-radius: 5px; }
+.candidate-value strong { color: var(--text); }
+.evidence q { display: block; margin-top: 2px; padding-left: 7px; border-left: 2px solid var(--line); white-space: pre-wrap; color: var(--text); }
+.evidence span { font-weight: 600; }
+.targets strong { font-weight: 600; }
+.targets span { display: block; color: var(--text); }
+.sheet-pick { display: grid; gap: 4px; margin-top: 5px; padding: 8px; border: 1px dashed #d19b4a; border-radius: 6px; background: #fffaf0; }
+.sheet-pick select { width: 100%; max-width: 100%; }
+.reasons { padding: 8px 10px; background: #fff8ea; border-radius: 6px; font-size: 12px; }
+.reasons ul { margin-top: 3px; }
+.impact-preview { padding-top: 8px; border-top: 1px dashed var(--line); font-size: 12px; }
+.impact-preview ul { margin-top: 4px; }
+.impact-preview li span { display: block; font-weight: 600; }
+.impact-preview li.same { color: var(--muted); }
+.batch-area { background: #fbfcfe; }
+.batch-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+.batch-head h4 { font-size: 16px; }
+.batch-area > .button { justify-self: start; }
+.diff-table { display: grid; border: 1px solid var(--line); border-radius: 7px; overflow: auto; background: #fff; }
+.diff-row { display: grid; grid-template-columns: minmax(190px, 1.35fr) minmax(100px, 1fr) minmax(100px, 1fr) 70px; gap: 8px; padding: 7px 10px; min-width: 590px; border-top: 1px solid var(--line); font-size: 12px; }
+.diff-row.head { border-top: 0; background: var(--paper); font-weight: 600; }
+.diff-row.changed { background: #f4fbf6; }
+.diff-row span { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.diff-row > span:last-child { color: var(--muted); }
+.diff-row.changed > span:last-child { color: #155736; font-weight: 600; }
+@media (max-width: 760px) {
+  .candidate-grid { grid-template-columns: 1fr; }
+  .actions .button, .import-controls > .button { min-height: 40px; white-space: normal; }
+}
+</style>

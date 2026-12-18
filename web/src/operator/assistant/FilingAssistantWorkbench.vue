@@ -14,6 +14,8 @@ import PortalCorrection from './PortalCorrection.vue'
 import Readiness from './Readiness.vue'
 import CompositionPanel from './CompositionPanel.vue'
 import PlatformTaskPanel from './PlatformTaskPanel.vue'
+import PlatformImportPanel from './PlatformImportPanel.vue'
+import type { ImportTaskChange } from './platformImports'
 import {
   TaskSaver, batchContent, batchHasContent, batchSnapshot, contentFieldChanges, contentFingerprint,
   createPlatformTask, getAssistantResources, getPlatformTask, getPlatformVersion, listPlatformTasks,
@@ -42,16 +44,17 @@ import {
 } from './fields'
 
 const panels = {
-  interview: '访谈与事实', import: '导入 Word', draft_set: '整套起草', grade: '定级与清单',
-  ocr: '证明识别', selfcheck: '跨材料自查', portal: '历史与补正', library: '草稿与资料', preview: 'Word 预览',
+  interview: '访谈与事实', import: '导入 Word（旧版）', draft_set: '整套起草', grade: '定级与清单',
+  extract: '审核取证（平台）', ocr: '证明识别', selfcheck: '跨材料自查', portal: '历史与补正', library: '草稿与资料', preview: 'Word 预览',
 }
 type Tool = keyof typeof panels
 const shortcuts: Tool[][] = [
-  ['interview', 'import', 'draft_set'], ['grade', 'ocr', 'selfcheck'], ['portal', 'library'],
+  ['extract', 'interview', 'import', 'draft_set'], ['grade', 'ocr', 'selfcheck'], ['portal', 'library'],
 ]
 const tool = ref<Tool>()
 const incoming = shallowRef<File>()
 const panelError = ref('')
+const platformImportBusy = ref(false)
 const changedElsewhere = ref(false)
 let saved: string | null = null
 const activeTask = ref<TaskDetail | null>(null)
@@ -474,8 +477,8 @@ function begin(key: string) {
  * 参数 无。
  * 返回值 无。
  */
-function cancelAll(keepLoad = false) {
-  openTool()
+function cancelAll(keepLoad = false, keepTool = false) {
+  if (!keepTool) openTool()
   adoption.value = undefined
   const kept = keepLoad ? jobs.get('load') : undefined
   jobs.forEach((job, key) => { if (!(keepLoad && key === 'load')) job.abort() })
@@ -554,7 +557,7 @@ function activateLocalFallback(legacy: Batch | null, legacyRaw: string | null, u
 }
 
 /** 平台任务作为编辑主体时保留未同步离页副本；旧稿单独留在原键中等待迁入。 */
-function applyPlatformTask(detail: TaskDetail, action: 'loaded' | 'created' | 'restored', discardRecovery = false) {
+function applyPlatformTask(detail: TaskDetail, action: 'loaded' | 'created' | 'restored', discardRecovery = false, keepTool = false) {
   if (!detail || typeof detail.id !== 'string' || !Number.isInteger(detail.currentRevision)) {
     throw new Error('平台任务详情不完整，尚未打开。')
   }
@@ -579,7 +582,7 @@ function applyPlatformTask(detail: TaskDetail, action: 'loaded' | 'created' | 'r
       } catch { localProtectionError.value = '本机离页保护副本损坏或格式不兼容，已打开平台确认版本。' }
     }
   } catch { localProtectionError.value = '本机离页保护副本读取失败，已打开平台确认版本。' }
-  cancelAll(true)
+  cancelAll(true, keepTool)
   batch.value = working
   checks.value = {}; feedback.value = {}; notice.value = ''
   lastPlatformExport.value = undefined
@@ -835,6 +838,18 @@ async function platformCheckTarget(): Promise<PlatformCheckTarget> {
     extraSheets: () => Math.max(0, pages.value.length - 1),
     flush: () => saver.flush(), hasUnsavedChanges: () => saver.hasUnsavedChanges(), saveState: () => taskSaveState.value,
   })
+}
+/** 平台采纳/撤销回执后的任务重读：更新统一任务状态与 Saver 基线，但保留审核取证面板展示结果。 */
+function applyImportTaskDetail(detail: TaskDetail, change: ImportTaskChange) {
+  applyPlatformTask(detail, 'loaded', true, true)
+  notice.value = change.kind === 'apply'
+    ? '已按平台采纳回执重新读取第 ' + detail.currentRevision + ' 版任务内容。请核对变更字段；如需恢复本批可撤销。'
+    : '已按平台撤销回执重新读取第 ' + detail.currentRevision + ' 版任务内容。仅恢复该批目标字段，其他修改保持不变。'
+}
+/** 审核取证或采纳/撤销写入进行中、结果未知时不允许关闭面板丢失核对上下文。 */
+function closeToolDialog() {
+  if (tool.value === 'extract' && platformImportBusy.value) return
+  openTool()
 }
 
 /** 只有 ZIP 与归档响应头通过校验后对话框才触发下载，此处保存其回执供关闭面板后继续核对。 */
@@ -1737,7 +1752,7 @@ onScopeDispose(() => {
     </AsyncState>
 
     <V2RouteDialog v-if="tool" :key="tool" :label="panels[tool]" :width="1080"
-      :class="{ 'composition-dialog': tool === 'selfcheck' || tool === 'draft_set' }" @close="openTool()">
+      :class="{ 'composition-dialog': tool === 'selfcheck' || tool === 'draft_set' }" @close="closeToolDialog">
       <div class="suite-panel">
         <p v-if="panelError" class="error" role="alert">{{ panelError }}</p>
         <DraftLibrary v-if="tool === 'library'" :unreadable="unreadable" :owner="owner" :guides="guides" :values="values"
@@ -1747,6 +1762,10 @@ onScopeDispose(() => {
         <PortalCorrection v-else-if="tool === 'portal'" :owner="owner" :guides="guides"
           :values="values" :batch="batch" @apply="mergeFields" @locate="jump"
           @review="reviewAll" @import="openTool('import', $event)" />
+        <PlatformImportPanel v-else-if="tool === 'extract'" :guides="guides" :batch="batch" :owner="owner"
+          :task-id="activeTask?.id || ''" :current-revision="taskSaveState.confirmedRevision ?? activeTask?.currentRevision ?? 0"
+          :selected-object-index="batch.selected" :prepare="platformCheckTarget" :commit-task-detail="applyImportTaskDetail"
+          @busy="platformImportBusy = $event" />
         <MaterialTools v-else-if="tool === 'import' || tool === 'ocr' || tool === 'preview'"
           :guides="guides" :values="values" :pages="pages" :mode="tool"
           :incoming="incoming" @merge="mergeFields" @reset-error="panelError = ''" @locate="jump" />

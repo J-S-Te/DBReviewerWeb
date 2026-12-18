@@ -33,21 +33,24 @@ type recordedAssistantRequest struct {
 }
 
 type fakeAssistant struct {
-	t               *testing.T
-	server          *httptest.Server
-	mu              sync.Mutex
-	token           string
-	currentRV       string
-	guides          []assistantGuide
-	issues          []preflightIssue
-	archive         []byte
-	requests        []recordedAssistantRequest
-	guideStatus     int
-	preflightStatus int
-	exportStatus    int
-	problemCode     string
-	rawPreflight    []byte
-	badCheckedCount bool
+	t                   *testing.T
+	server              *httptest.Server
+	mu                  sync.Mutex
+	token               string
+	currentRV           string
+	guides              []assistantGuide
+	issues              []preflightIssue
+	archive             []byte
+	requests            []recordedAssistantRequest
+	guideStatus         int
+	preflightStatus     int
+	proposalStatus      int
+	exportStatus        int
+	problemCode         string
+	rawProposal         []byte
+	proposalProblemCode string
+	rawPreflight        []byte
+	badCheckedCount     bool
 }
 
 func newFakeAssistant(t *testing.T) *fakeAssistant {
@@ -104,6 +107,7 @@ func (fake *fakeAssistant) serve(w http.ResponseWriter, r *http.Request) {
 	fake.requests = append(fake.requests, record)
 	currentRV, token, issues, guideStatus, preflightStatus, exportStatus, problemCode := fake.currentRV, fake.token, append([]preflightIssue(nil), fake.issues...), fake.guideStatus, fake.preflightStatus, fake.exportStatus, fake.problemCode
 	rawPreflight, badCheckedCount, archive, guides := append([]byte(nil), fake.rawPreflight...), fake.badCheckedCount, append([]byte(nil), fake.archive...), append([]assistantGuide(nil), fake.guides...)
+	proposalStatus, proposalCode, rawProposal := fake.proposalStatus, fake.proposalProblemCode, append([]byte(nil), fake.rawProposal...)
 	fake.mu.Unlock()
 	if r.Header.Get("Authorization") != "Bearer "+token {
 		fake.fail(w, http.StatusUnauthorized, "unauthorized")
@@ -153,6 +157,18 @@ func (fake *fakeAssistant) serve(w http.ResponseWriter, r *http.Request) {
 			report.CheckedCount++
 		}
 		writeFakeAssistantJSON(w, http.StatusOK, report)
+	case r.Method == http.MethodPost && r.URL.Path == "/v1/documents/extraction-proposals":
+		if proposalStatus != 0 {
+			fake.fail(w, proposalStatus, proposalCode)
+			return
+		}
+		if len(rawProposal) == 0 {
+			fake.fail(w, http.StatusBadGateway, "missing_fake_proposal")
+			return
+		}
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(rawProposal)
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/documents/export":
 		if exportStatus != 0 {
 			fake.fail(w, exportStatus, problemCode)
