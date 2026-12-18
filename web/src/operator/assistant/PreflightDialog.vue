@@ -3,11 +3,11 @@ import { computed, onMounted, onScopeDispose, ref } from 'vue'
 import { ArrowRight, Download, ListChecks } from '@lucide/vue'
 import V2RouteDialog from '../../components/V2RouteDialog.vue'
 import {
-  assistantRequest, checkedReport, issueLabels, optionValues,
+  assistantRequest, checkedReport, issueLabels, optionValues, pendingIssues, type PendingChecks,
   type Guide, type PreflightIssue, type PreflightReport, type Values,
 } from './fields'
 
-const props = defineProps<{ guides: Map<string, Guide>; values: Values }>()
+const props = defineProps<{ guides: Map<string, Guide>; values: Values; pending: PendingChecks }>()
 const emit = defineEmits<{
   close: []
   locate: [id: string, issue: PreflightIssue]
@@ -17,7 +17,7 @@ const report = ref<PreflightReport>()
 const failure = ref('')
 const filter = ref('')
 const controller = new AbortController()
-const issues = computed(() => report.value?.issues ?? [])
+const issues = computed(() => report.value?.issues ?? (failure.value ? pendingIssues(props.pending, props.guides) : []))
 const skip = computed(() => issues.value.filter(i => i.code === 'invalid_option').map(i => i.fieldId))
 const categories = computed(() => Object.entries(issueLabels).map(([code, label]) => ({
   code, label, count: issues.value.filter(i => i.code === code).length,
@@ -33,7 +33,7 @@ async function review() {
   failure.value = ''
   try {
     const result = await assistantRequest('preflight', { fieldValues: props.values }, controller.signal)
-    if (!controller.signal.aborted) report.value = checkedReport(result, props.guides)
+    if (!controller.signal.aborted) report.value = checkedReport(result, props.guides, props.pending)
   } catch (error) {
     if (!controller.signal.aborted) failure.value = error instanceof Error &&
       !(error instanceof TypeError || error instanceof SyntaxError) ? error.message : '预检服务暂时不可用'
@@ -100,7 +100,7 @@ onScopeDispose(() => controller.abort())
         有 {{ skip.length }} 处选框无法映射，草稿 Word 将留空这些选框，本机原值保留。
       </p>
       <footer>
-        <small>仅运行平台内规则，不调用 AI。</small>
+        <small>本次不调用模型。AI 待核对项来自本机已有检查。</small>
         <button v-if="failure" type="button" class="button neutral" @click="review">重新预检</button>
         <button v-else type="button" class="button neutral" @click="emit('close')">返回填写</button>
         <button v-if="report || failure" type="button" class="button primary"

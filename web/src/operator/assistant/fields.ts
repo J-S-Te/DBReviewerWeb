@@ -51,14 +51,74 @@ export function draftKey(id: string, subject: string) {
   return 'grade-business.filing-assistant.v1.' + JSON.stringify([id, subject])
 }
 
+/** 只记录原文未通过的检查，不将生成结果当成原文的检查结论。 */
+export type PendingChecks = Record<string, { message: string; sources?: string[] }>
+
+/**
+ * 用途 将待核对字段标记和当前账号的草稿原子保存，排除模型文字、关联选择和授权。
+ * 参数 values 为填写值，pending 为当前仍有效的风险。
+ * 返回值 可由旧版按字段读取的草稿 JSON。
+ */
+export function encodeDraft(values: Values, pending: PendingChecks) {
+  const ids = Object.keys(pending)
+  return JSON.stringify(ids.length ? { ...values, _pendingChecks: ids } : values)
+}
+
+/**
+ * 用途 只让成功返回的检查更新原文风险，重试失败和生成建议均保留原检查。
+ * 参数 pending 为当前账号的待核对项，action 为本次操作，result 为回执，sources 为实际来源。
+ * 返回值 是否需要同步本机风险标记。
+ */
+export function recordCheck(
+  pending: PendingChecks, action: 'generate' | 'check',
+  result: Suggestion, sources: string[],
+) {
+  if (action !== 'check') return false
+  const { fieldId, pass, missingElements } = result
+  if (typeof pass !== 'boolean' || !Array.isArray(missingElements) ||
+      missingElements.some(text => typeof text !== 'string')) throw new Error('检查结果不完整，请重试')
+  if (pass && !missingElements.length) {
+    const hadRisk = Object.hasOwn(pending, fieldId)
+    delete pending[fieldId]
+    return hadRisk
+  }
+  pending[fieldId] = { sources, message: missingElements.join('；') || '上次检查未通过，请核实本栏。' }
+  return true
+}
+
+/**
+ * 用途 在原文或实际来源改变时移除旧结论，刷新后按指引的可关联范围保守失效。
+ * 参数 pending 为待核对项，id 为实际发生变化的字段，guides 为当前版本的指引索引。
+ * 返回值 是否有待核对项失效。
+ */
+export function invalidateChecks(pending: PendingChecks, id: string, guides: Map<string, Guide>) {
+  let changed = false
+  for (const [field, item] of Object.entries(pending)) {
+    const sources = item.sources ?? guides.get(field)?.contextFields
+    if (field === id || sources?.includes(id)) {
+      delete pending[field]
+      changed = true
+    }
+  }
+  return changed
+}
+
 /**
  * 用途 仅恢复仍在知识库中的字符串值。
- * 参数 raw 为浏览器缓存，guides 为本版字段目录。
+ * 参数 raw 为浏览器缓存，guides 为本版字段目录，pending 为接收风险标记的空对象。
  * 返回值 可安全编辑的草稿对象，存储内容损坏时抛错。
  */
-export function decodeDraft(raw: string | null, guides: Pick<Guide, 'fieldId'>[]): Values {
+export function decodeDraft(
+  raw: string | null, guides: Pick<Guide, 'fieldId'>[], pending?: PendingChecks,
+): Values {
   const draft = JSON.parse(raw ?? '{}')
   if (!draft || typeof draft !== 'object' || Array.isArray(draft)) throw new Error('草稿格式无效')
+  if (pending && Array.isArray(draft._pendingChecks)) {
+    const marked = new Set(draft._pendingChecks)
+    for (const { fieldId } of guides) {
+      if (marked.has(fieldId)) pending[fieldId] = { message: '上次 AI 检查未通过，请核实本栏或重新检查。' }
+    }
+  }
   return Object.fromEntries(guides.filter(g => typeof draft[g.fieldId] === 'string')
     .map(g => [g.fieldId, draft[g.fieldId]]))
 }
@@ -187,7 +247,7 @@ export function relatedFields(
 export interface PreflightIssue {
   fieldId: string
   relatedFieldIds?: string[]
-  code: 'missing' | 'format' | 'invalid_option' | 'conflict' | 'level' | 'warning'
+  code: 'missing' | 'format' | 'invalid_option' | 'conflict' | 'level' | 'warning' | 'ai'
   message: string
 }
 
@@ -198,24 +258,41 @@ export interface PreflightReport {
 
 export const issueLabels = {
   missing: '待补填', format: '格式', invalid_option: '选框',
-  conflict: '不一致', level: '等级', warning: '请核对',
+  conflict: '不一致', level: '等级', warning: '请核对', ai: 'AI 待核对',
 }
 
 /**
  * 用途 防止不完整或过期的检查响应显示为预检通过。
- * 参数 report 为助手返回的预检结果，guides 为当前页面的字段索引。
+ * 参数 report 为规则结果，guides 为字段索引，pending 为仅在浏览器合并的未解决检查。
  * 返回值 可定位的完整报告，字段范围或结果异常时抛出提示。
  */
-export function checkedReport(report: PreflightReport, guides: Map<string, Guide>) {
+export function checkedReport(
+  report: PreflightReport, guides: Map<string, Guide>, pending: PendingChecks = {},
+) {
   if (report?.checkedCount !== guides.size || !Array.isArray(report.issues) ||
     report.issues.some(issue => !guides.has(issue?.fieldId) ||
       (issue.code === 'invalid_option' && !guides.get(issue.fieldId)?.validatorRule.options?.length) ||
-      !Object.hasOwn(issueLabels, issue.code) || typeof issue.message !== 'string' ||
+      issue.code === 'ai' || !Object.hasOwn(issueLabels, issue.code) || typeof issue.message !== 'string' ||
       !issue.message.trim() || (issue.relatedFieldIds !== undefined &&
         (!Array.isArray(issue.relatedFieldIds) || issue.relatedFieldIds.some(id => !guides.has(id)))))) {
     throw new Error('预检结果与当前指引不匹配，请刷新后重试')
   }
-  return report
+  return { ...report, issues: [...pendingIssues(pending, guides), ...report.issues] }
+}
+
+/**
+ * 用途 为本机尚未解决的检查建立定位入口，服务不可用时也可回看。
+ * 参数 pending 为待核对项，guides 为当前字段索引。
+ * 返回值 按表单顺序排列的本机问题列表。
+ */
+export function pendingIssues(pending: PendingChecks, guides: Map<string, Guide>): PreflightIssue[] {
+  const issues: PreflightIssue[] = []
+  for (const fieldId of guides.keys()) {
+    const item = pending[fieldId]
+    if (!item) continue
+    issues.push({ fieldId, code: 'ai', message: item.message, relatedFieldIds: item.sources })
+  }
+  return issues
 }
 
 /**

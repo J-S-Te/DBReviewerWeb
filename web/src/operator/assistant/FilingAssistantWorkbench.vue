@@ -11,6 +11,7 @@ import PreflightDialog from './PreflightDialog.vue'
 import {
   assistantRequest, conflictingObjects, decodeDraft, draftKey, relatedFields, inactiveFields, reuseOptions,
   type DocumentType, type Guide,
+  encodeDraft, invalidateChecks, recordCheck, type PendingChecks,
   type Advice, type PreflightIssue, type Validation, type Values,
 } from './fields'
 
@@ -28,12 +29,13 @@ const values = ref<Values>({})
 const omitted = ref<Record<string, string[] | null>>({})
 const guideIndex = computed(() => new Map(guides.value.map(g => [g.fieldId, g])))
 const objectConflict = computed(() => conflictingObjects(guideIndex.value, values.value))
+const pending = ref<PendingChecks>({})
 const checks = ref<Record<string, Validation>>({})
 const feedback = ref<Record<string, Advice>>({})
 const inactive = computed(() => inactiveFields(guides.value, values.value))
 const showAll = ref(false)
 const preflightOpen = ref(false)
-const located = ref<{ id: string; message: string }>()
+const located = ref<{ id: string; message: string; aiField?: string }>()
 const active = ref('')
 const step = ref<DocumentType>('filing_form')
 const group = ref('')
@@ -127,6 +129,7 @@ function cancelAll() {
   showAll.value = false
   keywords.value = {}
   omitted.value = {}
+  pending.value = {}
 }
 
 /**
@@ -154,7 +157,7 @@ async function load() {
     guides.value = list
     switchStep('filing_form')
     try {
-      values.value = decodeDraft(localStorage.getItem(key), list)
+      values.value = decodeDraft(localStorage.getItem(key), list, pending.value)
       draftStatus.value = Object.keys(values.value).length ? '已恢复本机草稿' : '草稿仅保存在本机浏览器'
     } catch {
       draftStatus.value = '本机草稿读取失败，请确认浏览器允许存储'
@@ -177,14 +180,14 @@ function message(error: unknown) {
 }
 
 /**
- * 用途 保存本账号草稿，不持久化模型建议和外发同意。
+ * 用途 保存本账号草稿和待核对栏位，排除模型反馈原文及外发授权。
  * 参数 无。
  * 返回值 无，浏览器禁止存储时明确提示。
  */
 function save() {
   if (!owner.value) return
   try {
-    localStorage.setItem(owner.value, JSON.stringify(values.value))
+    localStorage.setItem(owner.value, encodeDraft(values.value, pending.value))
     draftStatus.value = '已保存至本机 ' + new Date().toLocaleTimeString('zh-CN')
   } catch {
     draftStatus.value = '草稿保存失败，请在离开前导出材料'
@@ -217,7 +220,11 @@ function clearDraft() {
  * 返回值 无。
  */
 function edit(id: string, value: string) {
+  if ((values.value[id] ?? '') === value) return
   jobs.get(id)?.abort()
+  if (invalidateChecks(pending.value, id, guideIndex.value)) {
+    notice.value = '原文或关联内容已修改，上次 AI 检查已失效。如需复核请重新检查。'
+  }
   delete checks.value[id]
   const objectChanged = guideIndex.value.get(id)?.fact === 'object'
   const conditionalChange = guides.value.some(field => field.showWhen?.fieldId === id)
@@ -300,6 +307,12 @@ async function assist(fieldId: string, action: 'generate' | 'check', contextValu
     const result = await assistantRequest('assist', body, signal, true)
     if (signal.aborted) return
     if (result.fieldId !== fieldId) throw new Error('建议与当前填写空不符，已忽略')
+    if (recordCheck(pending.value, action, result, Object.keys(contextValues ?? {}))) {
+      save()
+      if (located.value?.aiField === fieldId) {
+        located.value.message = pending.value[fieldId]?.message ?? '本栏复查已通过，请重新预检。'
+      }
+    }
     const sources = Object.entries(contextValues ?? {}).map(([id, value]) => ({
       section: guideIndex.value.get(id)?.section ?? id, value,
     }))
@@ -325,7 +338,9 @@ async function locate(id: string, issue: PreflightIssue) {
   preflightOpen.value = false
   switchStep(field.docType)
   group.value = groupName(field)
-  located.value = { id, message: issue.message }
+  located.value = {
+    id, message: issue.message, aiField: issue.code === 'ai' ? issue.fieldId : undefined,
+  }
   active.value = id
   await nextTick()
   const input = document.getElementById(id)
@@ -401,8 +416,8 @@ onScopeDispose(() => {
         <button class="button neutral" type="button" @click="clearOpen = true">
           <Trash2 :size="15" />清空草稿
         </button>
-        <button class="button primary" type="button" :disabled="downloading" @click="preflightOpen = true">
-          <Download :size="16" />{{ downloading ? '正在导出…' : '导出标准 Word 材料包' }}
+        <button class="button primary" type="button" :disabled="downloading || !!assisting" @click="preflightOpen = true">
+          <Download :size="16" />{{ downloading ? '正在导出…' : assisting ? '等待 AI 处理完成…' : '导出标准 Word 材料包' }}
         </button>
       </div>
     </header>
@@ -446,7 +461,7 @@ onScopeDispose(() => {
             @assist="(action, contextValues) => assist(field.fieldId, action, contextValues)">
             <div v-if="located?.id === field.fieldId" class="review-return">
               <span>{{ located.message || '填写已变动，请重新预检。' }}</span>
-              <button type="button" class="text-action" :disabled="downloading"
+              <button type="button" class="text-action" :disabled="downloading || !!assisting"
                 @click="preflightOpen = true">重新预检</button>
             </div>
           </FilingField>
@@ -467,7 +482,7 @@ onScopeDispose(() => {
       <p v-else class="panel empty">未找到匹配的填写空，请尝试其他字段名或选项编号。</p>
     </AsyncState>
 
-    <PreflightDialog v-if="preflightOpen" :guides="guideIndex" :values="values"
+    <PreflightDialog v-if="preflightOpen" :guides="guideIndex" :values="values" :pending="pending"
       @close="preflightOpen = false" @locate="locate" @download="download" />
     <V2RouteDialog v-if="clearOpen" :width="490" label="清空草稿" @close="clearOpen = false">
       <div class="prompt">

@@ -1,3 +1,4 @@
+import * as review from '../src/operator/assistant/fields.ts'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
@@ -137,4 +138,61 @@ test('全量预检走同源代理且不携带外发授权，损坏结果不得�
   assert.deepEqual(checkedReport(result,guides), report)
   assert.throws(() => checkedReport({checkedCount:2,issues:[]},guides))
   assert.throws(() => checkedReport({checkedCount:1,issues:[{fieldId:'other'}]},guides))
+})
+
+test('未解决的 AI 检查加入预检且保留定位，生成不能覆盖原文风险', () => {
+  const guides = new Map([['business', { fieldId: 'business', contextFields: ['source'] }],
+    ['source', { fieldId: 'source' }]])
+  const report = { checkedCount: 2, issues: [] }
+  const result = { fieldId: 'business', pass: false, missingElements: ['预约量不一致', '核实对象'] }
+  const pending = {}
+  review.recordCheck(pending, 'check', result, ['source'])
+  review.recordCheck(pending, 'generate', { ...result, pass: true }, [])
+  assert.throws(() => review.recordCheck(pending, 'check', { ...result, pass: 'true' }, []))
+  const issues = review.checkedReport(report, guides, pending).issues
+  assert.equal(issues.length, 1)
+  assert.equal(issues[0].code, 'ai')
+  assert.equal(issues[0].fieldId, 'business')
+  assert.match(issues[0].message, /预约量不一致.*核实对象/)
+  assert.deepEqual(issues[0].relatedFieldIds, ['source'])
+  assert.deepEqual(report.issues, [])
+  assert.throws(() => checkedReport({ checkedCount: 2, issues }, guides))
+  review.recordCheck(pending, 'check', { ...result, pass: true, missingElements: [] }, ['source'])
+  assert.equal(checkedReport(report, guides, pending).issues.length, 0)
+})
+
+test('只保存待核对字段标识，刷新、旧草稿和异常标记不影响填写值', () => {
+  const fields = [{ fieldId: 'business', contextFields: ['source'] }, { fieldId: 'source' }]
+  const pending = {}
+  review.recordCheck(pending, 'check', {
+    fieldId: 'business', pass: false, missingElements: ['仅在内存的原因'], suggestionText: '建议文本',
+  }, ['source'])
+  const saved = review.encodeDraft({ business: '原文' }, pending)
+  assert.doesNotMatch(saved, /内存的原因|建议文本|source/)
+  const restored = {}
+  assert.deepEqual(decodeDraft(saved, fields, restored), { business: '原文' })
+  assert.deepEqual(Object.keys(restored), ['business'])
+  const empty = {}
+  assert.deepEqual(decodeDraft('{"business":"旧版"}', fields, empty), { business: '旧版' })
+  assert.deepEqual(empty, {})
+  decodeDraft('{"_pendingChecks":["unknown","__proto__"]}', fields, empty)
+  assert.deepEqual(empty, {})
+  assert.deepEqual(decodeDraft(saved, fields), { business: '原文' })
+  assert.deepEqual(JSON.parse(review.encodeDraft({ business: '原文' }, {})), { business: '原文' })
+})
+
+test('改写当前空或实际来源才清除风险，无关字段与生成失败不误清', () => {
+  const pending = {}
+  const result = { fieldId: 'business', pass: false, missingElements: [] }
+  review.recordCheck(pending, 'generate', result, [])
+  assert.deepEqual(pending, {})
+  review.recordCheck(pending, 'check', result, ['source'])
+  const guides = new Map([['business',{ fieldId: 'business', contextFields: ['source','excluded'] }]])
+  assert.equal(review.invalidateChecks(pending, 'excluded', guides), false)
+  assert.ok(pending.business)
+  assert.equal(review.invalidateChecks(pending, 'source', guides), true)
+  assert.deepEqual(pending, {})
+  review.recordCheck(pending, 'check', result, [])
+  assert.equal(review.invalidateChecks(pending, 'business', guides), true)
+  assert.deepEqual(pending, {})
 })
