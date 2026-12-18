@@ -116,12 +116,13 @@ export async function loadFiling(unit: string, id: string, signal: AbortSignal):
   return item
 }
 
+export interface ReturnedOpinionRecord { comment: string; occurredAt: string }
 /**
- * 用途 仅读取本次已退回的备案意见，不将办理人及其它轮次内容带入补正。
+ * 用途 仅读取本次已退回的公开意见及该公开事件时间，供补正草稿跨设备绑定同一轮退回；不携带办理人或内部审核信息。
  * 参数 filing 为本单位所选备案，signal 用于中止过期读取。
- * 返回值 最近一次退回的意见原文，状态变化或缺失时明确提示。
+ * 返回值 最近一次退回的公开原文与发生时间，状态变化或缺失时明确提示。
  */
-export async function returnedOpinion(filing: PortalFiling, signal: AbortSignal): Promise<string> {
+export async function returnedOpinionRecord(filing: PortalFiling, signal: AbortSignal): Promise<ReturnedOpinionRecord> {
   const unavailable = new ApiError(409, 'no_opinion', '当前没有可用的退回意见，请刷新记录或手动粘贴。')
   if (filing.status !== 'returned' || filing.cancelledAt) throw unavailable
   const unit = filing.organizationName
@@ -129,8 +130,17 @@ export async function returnedOpinion(filing: PortalFiling, signal: AbortSignal)
   // 平台按事件倒序返回，已经再次送审时不能取更早的退回原因。
   const { items: [latest] } = await api<Page<Review>>(url, { signal })
   if (latest?.action !== 'return_for_correction' || latest.toStatus !== 'returned' ||
-      !latest.comment?.trim()) throw unavailable
-  return latest.comment
+      !latest.comment?.trim() || typeof latest.occurredAt !== 'string' || !latest.occurredAt.trim()) throw unavailable
+  return { comment: latest.comment, occurredAt: latest.occurredAt }
+}
+
+/**
+ * 用途 读取当前退回公开意见原文；内部不保存审核人、附件内容或其他审核备注。
+ * 参数 filing 为本单位所选备案，signal 用于中止过期读取。
+ * 返回值 最近一次退回的意见原文，状态变化或缺失时明确提示。
+ */
+export async function returnedOpinion(filing: PortalFiling, signal: AbortSignal): Promise<string> {
+  return (await returnedOpinionRecord(filing, signal)).comment
 }
 
 /**

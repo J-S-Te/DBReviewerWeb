@@ -4,6 +4,7 @@ import {
 } from './fields.ts'
 import { applicableDetails, checkedWordDetails, linksID, note } from './wordDetails.ts'
 import type { GuidanceStateV1 } from './guidanceState.ts'
+import type { CorrectionStateV1 } from './correctionState.ts'
 
 interface Page {
   values: Values
@@ -15,6 +16,10 @@ interface Subject extends Page {
   guidanceState?: GuidanceStateV1
   /** 尚不能识别/校验的原始平台草稿，原样保留到重新作答替换，绝不套用。 */
   guidanceRaw?: string
+  /** 平台任务当前对象的版本 1 补正草稿；只保存前端进度与公开信息摘要，不写正式字段。 */
+  correctionState?: CorrectionStateV1
+  /** 尚未校验/恢复的原始补正草稿，原样保留至用户重新操作替换，绝不直接套用。 */
+  correctionRaw?: string
   sheets: Page[]
   current: number
 }

@@ -476,7 +476,7 @@ test('访谈草稿只存对象保留键 _guidanceState，往返/分片不丢失�
   assert.equal(summary.riskChanges, 0)
   assert.equal(summary.draftMetadataChanges, 1)
   assert.equal(summary.total, 1)
-  assert.match(summary.text, /访谈草稿元数据/)
+  assert.match(summary.text, /草稿元数据/)
   // 超过 10000 码点的草稿仍走保留键分片，不混入普通字段。
   const longDraft = { ...draft, answers: { form_t2_04_business_description: '访'.repeat(10500) } }
   const longBatch = { ...baseline, objects: [{ ...baseline.objects[0], guidanceState: longDraft }] }

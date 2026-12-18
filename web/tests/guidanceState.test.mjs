@@ -183,7 +183,7 @@ test('工作台把访谈草稿仅作为当前任务/对象/表六元数据经既
   const handler = workbench.slice(workbench.indexOf('function saveGuidanceState('), workbench.indexOf('function mergeFields('))
   assert.doesNotMatch(handler, /batchPart\(|values\[|taskSaveState\.value\s*=/, '访谈草稿不写正式字段或伪造保存状态')
   assert.doesNotMatch(handler, /\.flush\(|.notifyChange\(/, '只调用现有 save()，由 Saver 防抖与回执决定真实保存')
-  assert.match(workbench, /if \(kind === 'sheet'\) \{ delete subject\.value\.guidanceState; delete subject\.value\.guidanceRaw \}/)
+  assert.match(workbench, /if \(kind === 'sheet'\) \{[\s\S]*?delete subject\.value\.guidanceState; delete subject\.value\.guidanceRaw[\s\S]*?delete subject\.value\.correctionState; delete subject\.value\.correctionRaw/)
   assert.match(workbench, /if \(object\.guidanceState\) object\.guidanceState = \{ \.\.\.object\.guidanceState, objectIndex: position \}/)
   assert.match(tasks, /const RESERVED_GUIDANCE = GUIDANCE_STATE_KEY/)
   assert.match(tasks, /id !== RESERVED_CURRENT && id !== RESERVED_GUIDANCE/)

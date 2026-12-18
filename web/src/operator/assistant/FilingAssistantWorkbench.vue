@@ -18,6 +18,7 @@ import PlatformImportPanel from './PlatformImportPanel.vue'
 import type { ImportTaskChange } from './platformImports'
 import { quotaExceededMessage } from './platformQuotas'
 import { validateGuidanceState, type GuidanceStateV1 } from './guidanceState'
+import { validateCorrectionState, type CorrectionStateV1 } from './correctionState'
 import {
   TaskSaver, batchContent, batchHasContent, batchSnapshot, contentFieldChanges, contentFingerprint,
   createPlatformTask, getAssistantResources, getPlatformTask, getPlatformVersion, listPlatformTasks,
@@ -33,7 +34,7 @@ import {
   PROTECTION_PLAINTEXT_NOTICE, canReleaseConfirmedBackup, clearOwnerProtectionBackups, countProtectionBackups,
   protectionBackupKey, protectionClearMessage, releaseProtectionReference, removeProtectionBackup,
 } from './protectionStorage'
-import { portalPrefill } from './portal'
+import { portalPrefill, portalScope } from './portal'
 import { checkpoint, clearLocalDraft, readLocalDraft, writeLocalDraft } from './library'
 import FieldGuidePanel from './FieldGuidePanel.vue'
 import { prepareProof } from './proof'
@@ -350,6 +351,33 @@ function saveGuidanceState(next: GuidanceStateV1 | null) {
   delete target.guidanceRaw
   save('更新访谈草稿', 'web-guidance')
 }
+/**
+ * 用途 将补正面板的补正草稿校验并附到当前对象元数据，经既有 save/Saver 保存；不写正式案件或正式字段。
+ * 参数 next 为版本 1 补正草稿或 null（清除本机草稿元数据）；归属必须为当前任务、对象、表六、引导和运营者单位。
+ * 返回值 无；平台是否保存成功仍只由 Saver 回执决定，恢复时还需重新核实正式状态。
+ */
+function saveCorrectionState(next: CorrectionStateV1 | null) {
+  if (!activeTask.value) return
+  const index = batch.value.selected
+  const target = batch.value.objects[index]
+  if (!target) return
+  if (next === null) {
+    delete target.correctionState; delete target.correctionRaw
+    save('清除补正草稿', 'web-correction')
+    return
+  }
+  const unit = portalScope(session.value, owner.value)
+  if (!unit) { panelError.value = '当前账号或单位无权保存该补正草稿，正式案件未作修改。'; return }
+  const checked = validateCorrectionState(next, { taskId: activeTask.value.id, objectIndex: index,
+    sheetIndex: target.current, guides: guides.value, unit })
+  if (!checked.state) {
+    panelError.value = checked.issue ?? '补正草稿归属或版本无效，未写入任务。'
+    return
+  }
+  target.correctionState = checked.state
+  delete target.correctionRaw
+  save('更新补正草稿', 'web-correction')
+}
 
 /**
  * 用途 合并经人工选择的字段，拒绝隐藏栏、自动张次、越界表六或无法识别的证明。
@@ -411,6 +439,8 @@ const subject = computed(() => batch.value.objects[batch.value.selected]!)
 /** 已校验的访谈草稿或尚不能识别/跨表的原始元数据都只交给访谈组件核对，不直接成为正式值。 */
 const currentGuidanceRaw = computed(() => subject.value.guidanceRaw ??
   (subject.value.guidanceState ? JSON.stringify(subject.value.guidanceState) : undefined))
+const currentCorrectionRaw = computed(() => subject.value.correctionRaw ??
+  (subject.value.correctionState ? JSON.stringify(subject.value.correctionState) : undefined))
 const pages = computed(() => numberedPages(batch.value, guides.value))
 const dataSheet = computed(() => subject.value.sheets[subject.value.current]!)
 const values = computed<Values>(() => ({
@@ -1254,11 +1284,15 @@ function removePart() {
     return
   }
   // 删除表六会使索引指向不同数据，旧访谈草稿不得沿用到剩余或新建表六。
-  if (kind === 'sheet') { delete subject.value.guidanceState; delete subject.value.guidanceRaw }
+  if (kind === 'sheet') {
+    delete subject.value.guidanceState; delete subject.value.guidanceRaw
+    delete subject.value.correctionState; delete subject.value.correctionRaw
+  }
   list.splice(index, 1)
   // 删除对象会让后续对象下标前移；已校验且随原对象移动的草稿同步对象下标，原始未知草稿保持不信任。
   if (kind === 'object') batch.value.objects.forEach((object, position) => {
     if (object.guidanceState) object.guidanceState = { ...object.guidanceState, objectIndex: position }
+    if (object.correctionState) object.correctionState = { ...object.correctionState, objectIndex: position }
   })
   selectPart(kind, Math.min(index, list.length - 1))
 }
@@ -1900,7 +1934,8 @@ onScopeDispose(() => {
           @guidance="saveGuidanceState" @apply="mergeFields" @locate="jump" />
         <PortalCorrection v-else-if="tool === 'portal'" :owner="owner" :guides="guides"
           :values="values" :batch="batch" @apply="mergeFields" @locate="jump"
-          @review="reviewAll" @import="openTool('import', $event)" />
+          :task-id="activeTask?.id || ''" :correction-raw="currentCorrectionRaw"
+          @correction="saveCorrectionState" @review="reviewAll" @import="openTool('import', $event)" />
         <PlatformImportPanel v-else-if="tool === 'extract'" :guides="guides" :batch="batch" :owner="owner"
           :task-id="activeTask?.id || ''" :current-revision="taskSaveState.confirmedRevision ?? activeTask?.currentRevision ?? 0"
           :selected-object-index="batch.selected" :prepare="platformCheckTarget" :commit-task-detail="applyImportTaskDetail"
