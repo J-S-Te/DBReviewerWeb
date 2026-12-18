@@ -2,12 +2,14 @@ import {
   assistantRequest, checkedReport, decodeDraft, encodeDraft, inactiveFields, proofData, proofIDs,
   type Guide, type PendingChecks, type Values,
 } from './fields.ts'
+import { applicableDetails, checkedWordDetails, linksID, note } from './wordDetails.ts'
 
 interface Page {
   values: Values
   pending: PendingChecks
 }
 interface Subject extends Page {
+  wordDetails?: Values
   sheets: Page[]
   current: number
 }
@@ -17,6 +19,7 @@ export interface Batch {
   selected: number
 }
 export interface NumberedPage extends Page {
+  wordDetails?: Values
   slot: number
 }
 export type SkippedOption = { fieldId: string; sheetIndex?: number }
@@ -64,7 +67,7 @@ export function batchPart(batch: Batch, id: string): Page {
 }
 
 /**
- * 用途 恢复旧版单份草稿与多对象批次，只接收本部分可编辑的字段。
+ * 用途 恢复旧版单份草稿与多对象批次，按对象校验 Word 附加项并隔离可编辑栏位。
  * 参数 raw 为浏览器缓存，guides 为已加载的字段目录。
  * 返回值 可编辑批次，结构损坏时拒绝静默覆盖。
  */
@@ -101,7 +104,9 @@ export function readBatch(raw: string | null, guides: Guide[]): Batch {
   }
   if (!Array.isArray(stored.objects) || !Number.isInteger(stored.selected) ||
       !stored.objects[stored.selected]) throw new Error('批次缺少当前对象')
-  const objects = stored.objects.map((item: { main: string; current: number; sheets: string[] }) => {
+  const objects = stored.objects.map((item: {
+    main: string; current: number; sheets: string[]; wordDetails?: Values
+  }) => {
     if (!Array.isArray(item.sheets) || !Number.isInteger(item.current) ||
         !item.sheets[item.current]) throw new Error('对象缺少当前数据表')
     const entry = read(item.main, own)
@@ -111,19 +116,21 @@ export function readBatch(raw: string | null, guides: Guide[]): Batch {
       risk.sourceSheet = sheets[risk.slot]?.values ?? {}
       if (!sheets[risk.slot]) risk.edited = true
     }
-    return { ...entry, current: item.current, sheets }
+    const details = checkedWordDetails(item.wordDetails)
+    return { ...entry, current: item.current, sheets,
+      ...(Object.keys(details).length ? { wordDetails: details } : {}) }
   })
   return { shared: read(stored.shared, shared), selected: stored.selected, objects }
 }
 
 /**
- * 用途 在一次本机写入中保存批次，单对象单张仍使用旧版扁平格式，排除自动张次。
+ * 用途 在一次本机写入中保存批次，无附加项的单对象单张仍使用旧版扁平格式，排除自动张次。
  * 参数 batch 为当前账号的所有草稿部分。
  * 返回值 不含模型回执和历史快照的 JSON。
  */
 export function saveBatch(batch: Batch): string {
   const one = batch.objects[0]!
-  if (batch.objects.length === 1 && one.sheets.length === 1) {
+  if (batch.objects.length === 1 && one.sheets.length === 1 && !Object.keys(one.wordDetails ?? {}).length) {
     const sheet = one.sheets[0]!
     return encodeDraft({ ...batch.shared.values, ...one.values, ...sheet.values },
       { ...batch.shared.pending, ...one.pending, ...sheet.pending }, [sheet.values])
@@ -131,6 +138,7 @@ export function saveBatch(batch: Batch): string {
   return JSON.stringify({
     _batch: 1, selected: batch.selected, shared: encodeDraft(batch.shared.values, batch.shared.pending),
     objects: batch.objects.map(o => ({
+      ...(Object.keys(o.wordDetails ?? {}).length ? { wordDetails: o.wordDetails } : {}),
       current: o.current, main: encodeDraft(o.values, o.pending, o.sheets.map(s => s.values)),
       sheets: o.sheets.map(s => encodeDraft(s.values, s.pending)),
     })),
@@ -163,7 +171,7 @@ function applicablePage(page: Page, guides: Guide[]) {
 }
 
 /**
- * 用途 按本批次中已填且适用的同类表连续计数，表六按所属对象顺序再按数据类别顺序。
+ * 用途 按对象和适用内容连续编号，首张携带当前对象的 Word 附加项供排版。
  * 参数 batch 为单位批次，guides 为本版完整指引。
  * 返回值 当前对象的填写值与各张表六对应的槽位，未填预留页不参与导出。
  */
@@ -193,6 +201,7 @@ export function numberedPages(batch: Batch, guides: Guide[]): NumberedPage[] {
   }
   const filled = current.sheets.filter(started)
   const selected = filled.length ? filled : [current.sheets[current.current]!]
+  const details = applicableDetails(batch.objects[batch.selected]!.wordDetails ?? {}, guides, current.values)
   const pages = selected.map((page, i) => {
     const index = sheets.indexOf(page)
     const values: Values = { ...page.values }
@@ -202,6 +211,7 @@ export function numberedPages(batch: Batch, guides: Guide[]): NumberedPage[] {
     }
     return {
       slot: current.sheets.indexOf(page),
+      ...(!i && Object.keys(details).length ? { wordDetails: details } : {}),
       values: i ? values : { ...shared.values, ...current.values, ...numbered, ...values },
       pending: i ? { ...page.pending } : { ...shared.pending, ...current.pending, ...page.pending },
     }
@@ -223,8 +233,9 @@ export function numberedPages(batch: Batch, guides: Guide[]): NumberedPage[] {
 }
 
 /**
- * 用途 统一生成当前对象预检与导出的请求，按张排除已解释过的无效选框。
- * 参数 pages 为当前对象的编号结果，skip 为已提示的无效选框，download 仅下载时附带证明图。
+ * 用途 统一生成当前对象预检与导出的请求，按张排除已解释过的无效选框及对应互联备注。
+ * 参数 pages 为当前对象的编号结果，skip 为已提示的无效选框，
+ *      download 表示预览或下载时附带证明图及 Word 附加项。
  * 返回值 含首张表六与可选后续表六的请求体，无其他对象内容或草稿元数据。
  */
 export function packet(pages: NumberedPage[], skip: SkippedOption[] = [], download = false) {
@@ -238,7 +249,14 @@ export function packet(pages: NumberedPage[], skip: SkippedOption[] = [], downlo
     if (download && raw && proofData.test(raw)) proofImages[id] = raw
     delete fieldValues[id]
   }
+  const wordDetails = download ? { ...pages[0]!.wordDetails } : {}
+  // 多个已填对象共用连续张次，避免单份原件的印刷张次与本批次冲突。
+  if (Number(fieldValues.form_t2_total) > 1) delete wordDetails.form_layout
+  if (!fieldValues[linksID]) {
+    for (const id of Object.keys(wordDetails)) if (note.test(id)) delete wordDetails[id]
+  }
   return {
+    ...(Object.keys(wordDetails).length ? { wordDetails } : {}),
     fieldValues, ...(additionalDataSheets.length ? { additionalDataSheets } : {}),
     ...(download ? { formFormat: 'doc+docx', proofImages } : {}),
   }

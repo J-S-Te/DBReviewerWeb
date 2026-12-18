@@ -1,6 +1,7 @@
+import { applicableDetails, checkedWordDetails, layoutIDs, topologyID, wordTitle } from './wordDetails.ts'
 import { automatic, packet, type NumberedPage } from './batch.ts'
 import {
-  assistantRequest, inactiveFields, proofData, proofIDs, type Guide, type Values,
+  assistantRequest, conflictingObjects, inactiveFields, proofData, proofIDs, type Guide, type Values,
 } from './fields.ts'
 
 export const importLimit = 12 * 1024 * 1024
@@ -44,10 +45,13 @@ function candidates(entries: Values, allowed: Set<string>, type: 'main' | 'proof
 
 /**
  * 用途 在内网识别本地或授权历史原件，展示差异前不修改草稿。
- * 参数 file 为原始材料，guides 为当前指引，values 为当前草稿，signal 为中止信号。
+ * 参数 file 为原始材料，guides 为当前指引，values 为当前草稿，signal 为中止信号，
+ *      previous 为当前对象已有的附加内容。
  * 返回值 逐栏差异、可追加的表六和识别提示，异常材料或响应抛出错误。
  */
-export async function importMaterials(file: File, guides: Guide[], values: Values, signal: AbortSignal) {
+export async function importMaterials(
+  file: File, guides: Guide[], values: Values, signal: AbortSignal, previous: Values = {},
+) {
   if (!/\.(docx?|zip)$/i.test(file.name) || !file.size || file.size > importLimit) {
     throw new Error('请选择不超过 12 MiB 的非空 DOC、DOCX 或 ZIP 材料包。')
   }
@@ -58,6 +62,8 @@ export async function importMaterials(file: File, guides: Guide[], values: Value
     ...candidates(result.fieldValues, allowed, 'main'),
     ...candidates(result.proofImages ?? {}, allowed, 'proof'),
   }
+  const details = checkedWordDetails(result.wordDetails)
+  const active = applicableDetails(details, guides, source)
   const sheets = result.additionalDataSheets ?? []
   if (!Array.isArray(sheets) || sheets.length > 99) throw new Error(invalid)
   // 每张追加表六都是新草稿，不得借用当前张或相邻张的上级选项。
@@ -81,28 +87,51 @@ export async function importMaterials(file: File, guides: Guide[], values: Value
     return [{ fieldId, section, before, after, image: proofIDs.includes(fieldId),
       verify: Boolean(fact?.toLowerCase().endsWith('level')) }]
   })
-  return { changes, additional, warnings }
+  const extra = Object.entries(details).flatMap(([fieldId, after]) => {
+    const section = wordTitle(fieldId, guides)
+    if (!active[fieldId]) {
+      warnings.push(section + '在原件中未选中对应选项，不带入。')
+      return []
+    }
+    const before = previous[fieldId] ?? ''
+    return before === after ? [] : [{
+      fieldId, section, before, after, image: fieldId === topologyID, verify: false,
+    }]
+  })
+  return { changes: [...extra, ...changes], additional, warnings, details: active, previous }
 }
 
 /**
  * 用途 按本次勾选后形成的草稿判断条件，确认计数和实际写入共用同一结果。
  * 参数 result 为识别差异，ids 和 sheets 为所选字段及追加张索引，guides 为有序指引，
- *      current 为当前对象及本张表六的原稿。未选的上级仍取原稿值。
+ *      current 为当前对象及本张表六的原稿，carry 为对旧附加项的明确选择。
  * 返回值 可写差异、原序追加张及本次不适用的差异和原因，保留原稿中的旧值。
  */
 export function materialSelection(
   result: Awaited<ReturnType<typeof importMaterials>>, ids: string[], sheets: number[],
-  guides: Guide[], current: Values,
-) {
+  guides: Guide[], current: Values, carry?: 'keep' | 'remove',
+): {
+  delta: Values; excluded: Map<string, string>; additional: Values[]
+  reconsider?: string[]; removed?: string[]; wordDetails?: Values
+} {
   const chosen = new Set(ids)
   const delta: Values = {}
+  const picked: Values = {}
   for (const item of result.changes) {
-    if (chosen.has(item.fieldId)) delta[item.fieldId] = item.after
+    if (!chosen.has(item.fieldId)) continue
+    if (Object.hasOwn(result.details, item.fieldId)) picked[item.fieldId] = item.after
+    else delta[item.fieldId] = item.after
   }
-  const hidden = inactiveFields(guides, { ...current, ...delta })
+  const combined = { ...current, ...delta }
+  const active = applicableDetails(result.details, guides, combined)
+  const hidden = inactiveFields(guides, combined)
   const index = new Map(guides.map(g => [g.fieldId, g]))
   const excluded = new Map<string, string>()
-  for (const { fieldId } of result.changes) {
+  for (const { fieldId, section } of result.changes) {
+    if (result.details[fieldId] && !active[fieldId]) {
+      delete picked[fieldId]
+      excluded.set(fieldId, '请先选中「' + section.replace('互联备注', '互联情况') + '」')
+    }
     if (!hidden.has(fieldId)) continue
     delete delta[fieldId]
     const when = index.get(fieldId)!.showWhen!
@@ -110,10 +139,35 @@ export function materialSelection(
     const options = [when.option, ...(when.alternatives ?? [])].join('、')
     excluded.set(fieldId, `仅「${parent}」选中「${options}」时适用`)
   }
-  return {
-    delta, excluded,
-    additional: result.additional.filter(item => sheets.includes(item.index)).map(item => item.values),
+  const additional = result.additional.filter(item => sheets.includes(item.index)).map(item => item.values)
+  const base = { delta, excluded, additional }
+  if (!Object.keys(result.previous).length && !Object.keys(result.details).length) return base
+
+  // 先按本次勾选计算条件项，避免因不适用的下级为空而禁用整份原件版式。
+  for (const layout of layoutIDs) {
+    if (!result.details[layout]) continue
+    const form = layout === 'form_layout'
+    const partial = result.changes.some(({ fieldId }) =>
+      fieldId.startsWith(form ? 'form_' : 'report_') && !layoutIDs.includes(fieldId) &&
+      !excluded.has(fieldId) && !chosen.has(fieldId))
+    if (!partial && (!form || additional.length === result.additional.length)) continue
+    delete picked[layout]
+    excluded.set(layout, form
+      ? '请先勾选备案表全部适用差异和追加表六'
+      : '请先勾选定级报告全部适用差异')
   }
+  const retained = applicableDetails(result.previous, guides, combined)
+  const removed = Object.keys(result.previous).filter(id => !retained[id])
+  const selected = [...Object.keys(delta), ...Object.keys(picked)]
+  const report = selected.some(id => id.startsWith('report_'))
+  const form = additional.length || selected.some(id => id.startsWith('form_'))
+  const conflict = selected.some(id => index.get(id)?.fact === 'object') && conflictingObjects(index, combined)
+  const reconsider = Object.keys(retained).filter(id => !picked[id] && retained[id] !== active[id] &&
+    (conflict || (id.startsWith('report_') ? report : form)))
+  if (carry === 'remove') {
+    for (const id of reconsider) delete retained[id]
+  }
+  return { ...base, reconsider, removed, wordDetails: { ...retained, ...picked } }
 }
 
 /**

@@ -8,6 +8,8 @@ import { session } from '../../lib/session'
 import DraftLibrary from './DraftLibrary.vue'
 import Interview from './Interview.vue'
 import MaterialTools from './MaterialTools.vue'
+import WordDetailValue from './WordDetailValue.vue'
+import { applicableDetails, linksID, wordTitle } from './wordDetails'
 import PortalCorrection from './PortalCorrection.vue'
 import Readiness from './Readiness.vue'
 import CompositionPanel from './CompositionPanel.vue'
@@ -89,7 +91,7 @@ function guardDraft() {
 }
 
 /**
- * 用途 用本机版本保护批量更改前的草稿，写入成功后才替换页面内容。
+ * 用途 用本机版本保护操作前的草稿，写入成功后才更新页面及对象附加项。
  * 参数 next 为已确认的批次，label 为操作说明，merge 表示保留当前对象的补正任务，
  *      destination 为保存成功后展示的材料。
  * 返回值 无，失败时保留原稿和对话框。
@@ -112,6 +114,7 @@ function replaceDraft(
       batch.value.shared = next.shared
       current.values = updated.values
       current.pending = updated.pending
+      current.wordDetails = updated.wordDetails
       updated.sheets.forEach((sheet, i) => {
         if (current.sheets[i]) Object.assign(current.sheets[i], sheet)
         else current.sheets.push(sheet)
@@ -125,16 +128,29 @@ function replaceDraft(
     draftStatus.value = '已保存至本机 ' + new Date().toLocaleTimeString('zh-CN')
     switchStep(destination)
   } catch (reason) {
-    panelError.value = message(reason)
+    if (tool.value) panelError.value = message(reason)
+    else notice.value = message(reason)
   }
 }
 
 /**
+ * 用途 移除当前对象的一项 Word 附加内容，操作前留存可恢复版本。
+ * 参数 id 为要移除的原件信息编号。
+ * 返回值 无，保存失败时保留原稿并显示原因。
+ */
+function removeDetail(id: string) {
+  if (downloading.value || !subject.value.wordDetails?.[id]) return
+  const next = structuredClone(toRaw(batch.value))
+  delete next.objects[next.selected]!.wordDetails![id]
+  replaceDraft(next, '移除' + wordTitle(id, guides.value), true, step.value)
+}
+
+/**
  * 用途 合并经人工选择的字段，拒绝隐藏栏、自动张次、越界表六或无法识别的证明。
- * 参数 delta 是当前对象的差异，additional 是明确追加的表六。
+ * 参数 delta 是当前对象的差异，additional 是明确追加的表六，details 是已确认的整组附加项。
  * 返回值 无，不修改其他对象专属栏位。
  */
-function mergeFields(delta: Values, additional: Values[] = []) {
+function mergeFields(delta: Values, additional: Values[] = [], details?: Values) {
   const next = structuredClone(toRaw(batch.value))
   const target = next.objects[next.selected]!
   if (target.sheets.length + additional.length > 100) {
@@ -160,10 +176,17 @@ function mergeFields(delta: Values, additional: Values[] = []) {
       ...target.sheets[target.current]!.pending }, id, combined)
   }
   for (const sheet of additional) target.sheets.push({ ...newPage(), values: { ...sheet } })
+  const previous = target.wordDetails ?? {}
+  const confirmed = tool.value === 'import' && details ? details : previous
+  const nextDetails = applicableDetails(confirmed, guides.value, combined)
+  target.wordDetails = Object.keys(nextDetails).length ? nextDetails : undefined
   const ids = Object.keys(delta)
-  const reportOnly = tool.value === 'import' && !additional.length && ids.length > 0 &&
-    ids.every(id => guideIndex.value.get(id)?.docType === 'grading_report')
-  const label = `填入 ${ids.length} 项，追加表六 ${additional.length} 张`
+  const extra = Object.keys(nextDetails).filter(id => nextDetails[id] !== previous[id])
+  const count = ids.length + extra.length
+  const reportOnly = tool.value === 'import' && !additional.length && count > 0 &&
+    ids.every(id => guideIndex.value.get(id)?.docType === 'grading_report') &&
+    extra.every(id => id.startsWith('report_'))
+  const label = `填入 ${count} 项，追加表六 ${additional.length} 张`
   replaceDraft(next, label, true, reportOnly ? 'grading_report' : 'filing_form')
 }
 
@@ -545,12 +568,27 @@ async function uploadProof(id: string, file: File) {
 }
 
 /**
- * 用途 更新一空并作废依赖旧内容或旧对象的反馈。
+ * 用途 更新一空，移除已取消互联项的备注，并作废依赖旧内容或旧对象的反馈。
  * 参数 id 为字段标识，value 是编辑后的完整文本，persist 控制是否立即写入本机。
  * 返回值 无。
  */
 function edit(id: string, value: string, persist = true) {
   if (inactive.value.has(id) || (values.value[id] ?? '') === value) return
+  if (id === linksID && subject.value.wordDetails) {
+    const details = subject.value.wordDetails
+    const next = applicableDetails(details, guides.value, { [id]: value })
+    if (Object.keys(details).length > Object.keys(next).length) {
+      try {
+        guardDraft()
+        checkpoint(owner.value, batch.value, '取消网络互联选项前')
+        subject.value.wordDetails = next
+        notice.value = '已移除取消选项对应的互联备注，可从「草稿与资料」恢复操作前版本。'
+      } catch (error) {
+        notice.value = message(error)
+        return
+      }
+    }
+  }
   if (adoption.value?.id === id) adoption.value = undefined
   localReview.value = undefined
   if (reviewing.value) {
@@ -883,7 +921,24 @@ onScopeDispose(() => {
         <button v-if="batch.objects.length > 1" type="button" class="text-action" :disabled="downloading"
           @click="removing = 'object'">移除当前对象</button>
         <small>本批共享封面和表一，导出仅包含当前对象及其表六。</small>
+        <small v-if="subject.wordDetails?.form_layout">
+          {{ Number(pages[0]?.values.form_t2_total) > 1
+            ? '本批有多个已填对象，原件版式已保留，备案表采用 2025 模板及本批张次。'
+            : '原件版式匹配时沿用其印刷张次，请核对是否另有续表。' }}
+        </small>
       </div>
+      <details v-if="subject.wordDetails && Object.keys(subject.wordDetails).length" class="word-details">
+        <summary>当前对象的 Word 附加内容 · {{ Object.keys(subject.wordDetails).length }} 项 · 查看或移除</summary>
+        <p>仅随当前对象预览或导出，不送至 AI、证明识别或预检。取消网络互联选项会移除对应备注。</p>
+        <section v-for="(value, id) in subject.wordDetails" :key="id">
+          <div>
+            <strong>{{ wordTitle(id, guides) }}</strong>
+            <button type="button" class="text-action" :aria-label="'移除' + wordTitle(id, guides)"
+              :disabled="downloading || !!assisting || !!readingProof" @click="removeDetail(id)">移除</button>
+          </div>
+          <WordDetailValue :id="id" :value="value" />
+        </section>
+      </details>
       <nav class="v2-tabs" aria-label="材料步骤">
         <button v-for="doc in documents" :key="doc.type" type="button"
           class="v2-tab" :class="{ active: doc.type === step }" :aria-pressed="doc.type === step"
@@ -1060,6 +1115,12 @@ onScopeDispose(() => {
 </template>
 
 <style scoped>
+.word-details { padding: 10px 14px; font-size: 14px; background: var(--paper); overflow-wrap: anywhere; }
+.word-details summary { cursor: pointer; color: var(--primary); font-weight: 600; }
+.word-details p { color: var(--muted); margin-top: 8px; }
+.word-details section { display: grid; gap: 8px; margin-top: 12px; max-height: 55vh; overflow: auto; }
+.word-details section div { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.word-details button { flex: none; }
 .suite, .suite div { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
 .suite { background: var(--paper); padding: 7px 12px; border-radius: 10px; border: 1px solid var(--line); }
 .suite div + div { border-left: 1px solid var(--line); padding-left: 5px; }

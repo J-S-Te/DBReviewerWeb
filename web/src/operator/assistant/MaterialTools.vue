@@ -4,6 +4,8 @@ import type { PDFDocumentLoadingTask, PDFDocumentProxy, RenderTask } from 'pdfjs
 import { formatSize } from '../../lib/domain'
 import { loadPdfModule, pdfAssetRoot } from '../../lib/pdfAssets'
 import type { NumberedPage } from './batch'
+import WordDetailValue from './WordDetailValue.vue'
+import { wordTitle } from './wordDetails'
 import { proofData, type Guide, type Values } from './fields'
 import {
   importMaterials, materialSelection, previewLabels, previewMaterials, proofChecks, readProof,
@@ -18,7 +20,7 @@ const props = defineProps<{
   mode: 'import' | 'preview' | 'ocr'
 }>()
 const emit = defineEmits<{
-  merge: [delta: Values, additional: Values[]]
+  merge: [delta: Values, additional: Values[], wordDetails?: Values]
   resetError: []
   locate: [id: string, sheetIndex?: number]
 }>()
@@ -27,16 +29,23 @@ const imported = shallowRef<Awaited<ReturnType<typeof importMaterials>>>()
 const fields = computed(() => new Map(props.guides.map(item => [item.fieldId, item.section])))
 const checked = ref<string[]>([])
 const extra = ref<number[]>([])
+const carry = ref<'keep' | 'remove'>()
 const selection = computed(() => imported.value && materialSelection(
-  imported.value, checked.value, extra.value, props.guides, props.values,
+  imported.value, checked.value, extra.value, props.guides, props.values, carry.value,
 ))
+const ready = computed(() => selection.value &&
+  (checked.value.length || selection.value.additional.length) &&
+  (!selection.value.reconsider?.length || carry.value))
 // 上级取消后同步撤销失效勾选，后续重新启用仍须由用户亲自选择。
 watch(selection, plan => {
   if (!plan) return
-  const ids = Object.keys(plan.delta)
+  const ids = checked.value.filter(id => !plan.excluded.has(id))
   if (ids.length !== checked.value.length) checked.value = ids
 })
-watch([checked, extra], () => emit('resetError'))
+watch([checked, extra], () => {
+  carry.value = undefined
+  emit('resetError')
+})
 const proofs = computed(() => proofChecks(props.guides, props.values))
 const selected = ref('')
 const proof = computed(() => proofs.value.find(item => item.fieldId === selected.value) ?? proofs.value[0])
@@ -82,14 +91,14 @@ function clearResults() {
 }
 
 /**
- * 用途 只提交当前按钮所示的适用字段与追加表六，通过工作台统一保存与更新风险。
+ * 用途 只提交当前按钮所示的适用字段、确认后的附加项与追加表六，通过工作台统一保存与更新风险。
  * 参数 无。
  * 返回值 无。
  */
 function merge() {
-  if (!selection.value || busy.value) return
-  const { delta, additional } = selection.value
-  if (Object.keys(delta).length || additional.length) emit('merge', delta, additional)
+  if (!selection.value || !ready.value || busy.value) return
+  const { delta, additional, wordDetails } = selection.value
+  emit('merge', delta, additional, wordDetails)
 }
 
 /**
@@ -172,7 +181,9 @@ async function run() {
     if (props.mode === 'preview') {
       await preview(signal)
     } else if (props.mode === 'import' && file.value) {
-      const result = await importMaterials(file.value, props.guides, props.values, signal)
+      const result = await importMaterials(
+        file.value, props.guides, props.values, signal, props.pages[0]?.wordDetails,
+      )
       if (signal.aborted) return
       imported.value = result
       warnings.value = result.warnings.map(message => ({ message }))
@@ -214,7 +225,12 @@ onScopeDispose(clearResults)
     </template>
     <template v-else-if="mode === 'preview'">
       <h3>Word 排版预览</h3>
-      <p>由内网使用当前对象的导出数据和适用证明生成 PDF。请同时核对本机 Word 的分页、选框及图片。</p>
+      <p v-if="pages[0]?.wordDetails?.form_layout">
+        {{ Number(pages[0].values.form_t2_total) > 1
+          ? '本批有多个已填对象，备案表采用 2025 模板及本批张次。'
+          : '原件版式匹配时沿用其印刷张次，请核对是否另有续表。' }}
+      </p>
+      <p>由内网使用当前对象的适用栏位、证明及 Word 附加内容生成 PDF。请同时核对本机 Word 的分页、选框及图片。</p>
       <div class="bar">
         <button v-for="(label, value) in previewLabels" :key="value" type="button"
           class="button small" :class="kind === value ? 'primary' : 'neutral'" :aria-pressed="kind === value"
@@ -265,6 +281,14 @@ onScopeDispose(clearResults)
     <template v-if="mode === 'import' && imported && selection">
       <p>封面和表一会影响本批全部对象。首张表六并入当前表，后续表六逐张勾选追加。</p>
       <p>仅带入勾选项。请特别核实历史等级、联系人及附件是否仍适用。</p>
+      <p v-if="Object.keys(imported.details).length">
+        Word 附加内容只随当前对象保存和排版，不进入 AI 或证明识别。每次预览或导出的请求上限为 4 MiB。
+      </p>
+      <p v-if="imported.details.form_layout || imported.details.report_layout">
+        保留原件版式（含原件文字），仅在匹配时使用，内容不一致时回退 2025 模板。
+        请先选择同份文档的全部适用差异，备案表还需勾选所有追加表六。
+      </p>
+      <small v-if="imported.details.form_layout">原件版式匹配时沿用其印刷张次，请核对是否另有续表。</small>
       <div v-if="imported.changes.length" class="bar">
         <strong>字段差异 · {{ imported.changes.length }} 处</strong>
         <button type="button" class="text-action" @click="selectChanges(true)">全选字段</button>
@@ -273,7 +297,7 @@ onScopeDispose(clearResults)
       <p v-else>未发现可带入的字段差异。</p>
       <details v-if="selection.excluded.size" class="warnings">
         <summary>按当前勾选，{{ selection.excluded.size }} 项不适用，保留原稿。查看原因</summary>
-        <p v-for="[id, reason] in selection.excluded" :key="id">{{ fields.get(id) }} · {{ reason }}</p>
+        <p v-for="[id, reason] in selection.excluded" :key="id">{{ fields.get(id) ?? wordTitle(id, guides) }} · {{ reason }}</p>
       </details>
       <div class="changes">
         <label v-for="item in imported.changes" :key="item.fieldId" class="difference">
@@ -286,11 +310,13 @@ onScopeDispose(clearResults)
             </small>
           </span>
           <span><small>当前填写</small>
-            <img v-if="item.image && proofData.test(item.before)" :src="item.before" alt="当前证明">
+            <WordDetailValue v-if="imported.details[item.fieldId]" :id="item.fieldId" :value="item.before" />
+            <img v-else-if="item.image && proofData.test(item.before)" :src="item.before" alt="当前证明">
             <template v-else>{{ item.before || '未填写' }}</template>
           </span>
           <span><small>导入识别</small>
-            <img v-if="item.image" :src="item.after" alt="导入证明">
+            <WordDetailValue v-if="imported.details[item.fieldId]" :id="item.fieldId" :value="item.after" />
+            <img v-else-if="item.image" :src="item.after" alt="导入证明">
             <template v-else>{{ item.after }}</template>
           </span>
         </label>
@@ -303,9 +329,22 @@ onScopeDispose(clearResults)
           <p v-for="(value, id) in sheet.values" :key="id">{{ fields.get(id) }} · {{ value }}</p>
         </details>
       </div>
-      <button class="button primary" type="button"
-        :disabled="!Object.keys(selection.delta).length && !selection.additional.length" @click="merge">
-        确认带入 {{ Object.keys(selection.delta).length }} 项，追加 {{ selection.additional.length }} 张表六
+      <p v-for="id in selection.removed" :key="id" class="warnings">
+        已取消对应选项，确认后移除原有的{{ wordTitle(id, guides) }}。
+      </p>
+      <fieldset v-if="selection.reconsider?.length" class="warnings">
+        <legend>请确认原有附加内容是否适用于本次导入</legend>
+        <div v-for="id in selection.reconsider" :key="id" class="previous">
+          <strong>{{ wordTitle(id, guides) }}</strong>
+          <WordDetailValue :id="id" :value="imported.previous[id]!" />
+        </div>
+        <div class="bar">
+          <label><input v-model="carry" type="radio" value="keep">保留以上旧项</label>
+          <label><input v-model="carry" type="radio" value="remove">移除以上旧项</label>
+        </div>
+      </fieldset>
+      <button class="button primary" type="button" :disabled="!ready" @click="merge">
+        确认带入 {{ checked.length }} 项，追加 {{ selection.additional.length }} 张表六
       </button>
     </template>
     <div v-else-if="mode === 'preview' && url">
@@ -338,7 +377,7 @@ p, small { color: var(--muted); }
 .bar input { max-width: 100%; }
 .tools > .button { justify-self: start; }
 .comparison, .difference { display: grid; gap: 10px; grid-template-columns: 1fr 1fr; }
-.difference { grid-template-columns: 1fr 1fr 1fr; align-items: start; cursor: pointer; }
+.difference { grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: start; cursor: pointer; }
 .difference:hover, .warnings { background: var(--c-primary-50); }
 .difference, .extra, .warnings { padding: 10px; border-bottom: 1px solid var(--line); }
 .changes, .recognized { max-height: 42vh; overflow: auto; }
@@ -346,7 +385,8 @@ p, small { color: var(--muted); }
 .difference small { display: block; }
 img { display: block; max-width: 100%; max-height: 155px; object-fit: contain; }
 img.proof { max-height: 260px; }
-input[type="checkbox"] { min-height: 0; width: 16px; height: 16px; accent-color: var(--primary); }
+.previous { display: grid; gap: 4px; max-height: 32vh; overflow: auto; margin: 10px 0; }
+input[type="radio"], input[type="checkbox"] { min-height: 0; width: 16px; height: 16px; accent-color: var(--primary); }
 .text-action, .field { text-align: left; white-space: normal; }
 .field { display: block; padding: 8px; background: var(--paper); color: var(--primary); border: 0; }
 summary { color: var(--primary); cursor: pointer; }

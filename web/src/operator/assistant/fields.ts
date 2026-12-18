@@ -60,7 +60,13 @@ interface Results {
   assist: Suggestion
   preflight: PreflightReport
   export: Blob
-  import: {fieldValues: Values; proofImages?: Values; additionalDataSheets?: Values[]; warnings: string[]}
+  import: {
+    fieldValues: Values
+    wordDetails?: Values
+    proofImages?: Values
+    additionalDataSheets?: Values[]
+    warnings: string[]
+  }
   ocr: {text: string; warnings: string[]}
   preview: {blob: Blob; warnings: string[]}
 }
@@ -245,7 +251,7 @@ export function toggleOption(rule: Rule, value: string, label: string) {
 }
 
 /**
- * 用途 按固定路径调用平台同源代理，兼容平台及下游的错误响应。
+ * 用途 按固定路径调用平台同源代理，按序列化后请求大小限制预览和下载。
  * 参数 action 为操作名，body 为业务参数，signal 支持取消，authorized 只表示本次外发授权，kind 指预览文档。
  * 返回值 本操作的 JSON、PDF 预览和提示或 ZIP，失败时抛出可读错误。
  */
@@ -259,9 +265,13 @@ export async function assistantRequest<A extends keyof Results>(
     headers.set('X-Authorize-External-Processing', 'true')
   }
   const query = action === 'preview' ? '?kind=' + (kind ?? 'docx') : ''
+  const payload = action === 'import' && body instanceof Blob ? body : JSON.stringify(body)
+  if ((action === 'preview' || action === 'export') && new Blob([payload]).size > 4 * 1024 * 1024) {
+    throw new Error('预览和导出请求超过 4 MiB，请压缩证明图片、移除拓扑图或精简附加内容后再试。')
+  }
   const res = await fetch('/api/operator/filing-assistant/' + (action === 'compose' ? 'assist' : action) + query, {
     method: action === 'guides' ? 'GET' : 'POST',
-    credentials: 'same-origin', redirect: 'error', headers, signal, body: action === 'import' && body instanceof Blob ? body : JSON.stringify(body),
+    credentials: 'same-origin', redirect: 'error', headers, signal, body: payload,
   })
   if (!res.ok) {
     const problem = await res.json().catch(() => null)
