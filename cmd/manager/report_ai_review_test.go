@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"grade-business/internal/access"
 	"grade-business/internal/aireview"
 	"grade-business/internal/app"
@@ -25,7 +27,7 @@ import (
 	"grade-business/migrations"
 )
 
-// TestStandaloneReportUpload 用途：验证独立原件、审核任务及结果的端到端隔离。
+// TestStandaloneReportUpload 用途：验证独立原件、审核任务及两版判定的端到端隔离。
 // 参数：t 为 Go 测试上下文，数据库由隔离的 GRADE_ACCESS_TEST_DSN 提供。
 // 返回值：无。使用合成 PDF 与执行器，覆盖重复提交、源文件预览和账号越权。
 func TestStandaloneReportUpload(t *testing.T) {
@@ -274,6 +276,7 @@ func TestStandaloneReportUpload(t *testing.T) {
 			if err != nil || records != 2 || !machineUnchanged {
 				t.Fatalf("判定应追加两条历史，机器发现应保留：%d %v %v", records, machineUnchanged, err)
 			}
+			checkV2Decisions(t, db, hit, saved.ID, owner, other)
 			// 调区不会搬迁原报告，旧幂等键也不能带回原辖区的回执。
 			_, err = db.Exec(t.Context(), `UPDATE access_accounts SET area_code='330800'
 				WHERE id=(SELECT owner_id FROM report_ai_review_uploads WHERE id=$1)`, saved.ID)
@@ -757,5 +760,86 @@ func TestReportAIReviewLifecycle(t *testing.T) {
 	hit(area, "GET", path+"/"+job.ID+"/evidence/source%2F1", nil, 401)
 	if engine.calls.Load() != 8 {
 		t.Fatalf("执行次数异常 %d", engine.calls.Load())
+	}
+}
+
+// checkV2Decisions 用途：验证同名问题和待核实项分别判定，且新批次不继承旧判定。
+// 参数：t 为测试上下文，db 为隔离库，hit 发送测试请求，uploadID 标识原件。
+// 参数：owner 为有权复核的账号，other 为其他辖区账号。
+// 返回值：无，越权、归属、回读或历史记录不符合约定时报告失败。
+func checkV2Decisions(t *testing.T, db *pgxpool.Pool, hit requestAccess,
+	uploadID string, owner, other *http.Cookie,
+) {
+	t.Helper()
+	path := "/api/v1/reports/" + uploadID + "/ai-review/runs"
+	for _, issues := range []string{`[{"issue_id":"1","title":"正式问题"}]`, `[]`} {
+		raw := `{"contract":"dbdr-review-v2","issues":` + issues + `,
+			"review_queue":[{"item_id":"1","title":"待核实"},{"item_id":"2","title":"另一个疑点"}]}`
+		var id string
+		err := db.QueryRow(t.Context(), `INSERT INTO report_ai_review_runs
+			(id,upload_id,requested_by,idempotency_key,request_sha256,attachment_id,file_name,
+			 source_sha256,source_bytes,material_revision,pages,mode,profile,status,result)
+			SELECT gen_random_uuid(),id,owner_id,gen_random_uuid(),source_sha256,id,file_name,
+			 source_sha256,source_bytes,0,'1','DETERMINISTIC','synthetic','COMPLETED',$2::jsonb
+			FROM report_ai_review_uploads WHERE id=$1 RETURNING id::text`, uploadID, raw).Scan(&id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		endpoint := path + "/" + id + "/decisions"
+		if body := hit(owner, "GET", path+"/latest", nil, 200).Body.String(); strings.Contains(body, `"human_decision"`) {
+			t.Fatal("新批次继承了其他批次的判定")
+		}
+		in := map[string]string{"item_id": "review:1", "decision": "CONFIRMED", "comment": "核实后确认问题"}
+		hit(other, "POST", endpoint, in, 404)
+		for _, invalid := range []string{"issue:2", "review:missing", "finding:1"} {
+			hit(owner, "POST", endpoint, map[string]string{"item_id": invalid, "decision": "CONFIRMED"}, 404)
+		}
+		hit(owner, "POST", endpoint, map[string]string{"item_id": "review:", "decision": "CONFIRMED"}, 400)
+		receipt := hit(owner, "POST", endpoint, in, 200).Body.String()
+		if again := hit(owner, "POST", endpoint, in, 200).Body.String(); again != receipt {
+			t.Fatal("重复判定应返回同一回执")
+		}
+		if issues != "[]" {
+			hit(owner, "POST", endpoint, map[string]string{"item_id": "issue:1", "decision": "DISMISSED"}, 200)
+		}
+		checkV2Receipt(t, hit(owner, "GET", path+"/latest", nil, 200).Body.Bytes(), issues != "[]", "CONFIRMED")
+		in["decision"], in["comment"] = "DISMISSED", "再次核对无误"
+		hit(owner, "POST", endpoint, in, 200)
+		checkV2Receipt(t, hit(owner, "GET", path+"/latest", nil, 200).Body.Bytes(), issues != "[]", "DISMISSED")
+		var intact bool
+		err = db.QueryRow(t.Context(), `SELECT result=$2::jsonb AND
+			(SELECT count(*) FROM report_ai_review_decisions WHERE run_id=$1 AND item_id='review:1')=2
+			FROM report_ai_review_runs WHERE id=$1`, id, raw).Scan(&intact)
+		if err != nil || !intact {
+			t.Fatalf("机器结果或待核实判定历史异常：%v", err)
+		}
+	}
+}
+
+// checkV2Receipt 用途：核对两组独立回执和未处理条目的状态。
+// 参数：t 为测试上下文，raw 为页级响应，hasIssue 表示是否有正式问题，want 为期望判定。
+// 返回值：无，回执缺失或串组时报告失败。
+func checkV2Receipt(t *testing.T, raw []byte, hasIssue bool, want string) {
+	t.Helper()
+	type item struct {
+		Decision *struct {
+			Value   string `json:"decision"`
+			Comment string `json:"comment"`
+		} `json:"human_decision"`
+	}
+	var view struct {
+		Issues []item `json:"items"`
+		Queue  []item `json:"review_queue"`
+	}
+	if err := json.Unmarshal(raw, &view); err != nil {
+		t.Fatal(err)
+	}
+	if len(view.Queue) != 2 || view.Queue[0].Decision == nil || view.Queue[0].Decision.Value != want ||
+		view.Queue[0].Decision.Comment == "" || view.Queue[1].Decision != nil {
+		t.Fatalf("待核实项判定错误：%s", raw)
+	}
+	if hasIssue && (len(view.Issues) != 1 || view.Issues[0].Decision == nil ||
+		view.Issues[0].Decision.Value != "DISMISSED" || view.Issues[0].Decision.Comment != "") {
+		t.Fatalf("正式问题回执错误：%s", raw)
 	}
 }

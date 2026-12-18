@@ -157,6 +157,7 @@ func VerifySchema(ctx context.Context, db *pgxpool.Pool) error {
 		"109_report_ai_review.sql", "112_report_ai_review_semantic_mode.sql",
 		"116_report_ai_review_uploads.sql", "117_report_ai_review_decisions.sql",
 		"143_report_ai_review_source_gate.sql", "146_report_review_upload_area.sql",
+		"149_report_review_decision_ids.sql",
 	}
 	var ready int
 	if err := db.QueryRow(ctx, `SELECT count(*) FROM schema_migrations WHERE name=ANY($1)`, required).Scan(&ready); err != nil {

@@ -42,6 +42,9 @@ func TestValidatePaddleRoute(t *testing.T) {
 	}
 }
 
+// TestV2EngineExecuteWithWatermarkAndSymlinkHotSwap 用途：验证去水印审核、结果分组和原件绑定。
+// 参数：t 为测试上下文。
+// 返回值：无，执行或投影不符合约定时报告失败。
 func TestV2EngineExecuteWithWatermarkAndSymlinkHotSwap(t *testing.T) {
 	base := t.TempDir()
 	const wantToken = "synthetic-test-bearer-token-0123456789"
@@ -279,7 +282,13 @@ else:
 		t.Fatal(err)
 	}
 	markdown := renderPageMarkdown(view.Items)
-	for _, hidden := range []string{"RQ-001", "待人工核实条目", "待核原文摘录", "GAP-001", "离线模式未执行前置视觉核验"} {
+	for _, text := range []string{`"review_queue"`, "RQ-001", "待人工核实条目", "待核原文摘录"} {
+		if !strings.Contains(string(out.Result), text) || !strings.Contains(string(viewJSON), text) ||
+			strings.Contains(markdown, text) {
+			t.Fatalf("待核实内容应进入归档和页面，且不进入正式问题下载：%q", text)
+		}
+	}
+	for _, hidden := range []string{"GAP-001", "离线模式未执行前置视觉核验"} {
 		if !strings.Contains(string(out.Result), hidden) || strings.Contains(string(viewJSON), hidden) || strings.Contains(markdown, hidden) {
 			t.Fatalf("归档应保留且页面及下载应过滤 %q", hidden)
 		}
@@ -305,5 +314,44 @@ else:
 	semanticJob.Mode = modeSemantic
 	if _, err := ValidateResult(out.Result, semanticJob, out.PublicationSHA256); err == nil {
 		t.Fatal("未拒收离线结果冒充语义审核")
+	}
+}
+
+// TestV2ReviewQueueProjection 用途：验证待核实项的独立身份、核证信息和页级证据。
+// 参数：t 为测试上下文。
+// 返回值：无，内容丢失、越界或混入正式问题时报告失败。
+func TestV2ReviewQueueProjection(t *testing.T) {
+	raw := []byte(`{
+		"contract":"dbdr-review-v2",
+		"review_queue":[
+			{"item_id":"1","domain":"CH6","code":"R1","title":"待核对记录",
+			 "summary":"需核对原件","observed":"记录甲","expected":"记录乙",
+			 "original_severity":"SUBSTANTIVE_ERROR","verification_status":"UNCLEAR",
+			 "verification_note":"印迹不清","evidences":[
+				{"pages":[3,2,2],"quote":"记录甲"},{"pages":[1],"quote":"范围外"}]},
+			{"item_id":"2","code":"R2","evidences":[]}
+		]
+	}`)
+	view := pageView{Items: []pageItem{}}
+	if err := projectPageItems(raw, Job{Pages: "2-3"}, &view, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(view.Items) != 0 || len(view.ReviewQueue) != 2 {
+		t.Fatalf("待核实项分组错误：%+v", view)
+	}
+	item := view.ReviewQueue[0]
+	if item.ID != "review:1" || item.Type != "FINDING" || item.Category != "REVIEW_QUEUE" ||
+		item.Priority != "" || item.Decision != nil || item.Title != "待核对记录" ||
+		item.Domain != "CH6" || item.Code != "R1" || item.Reason != "需核对原件" ||
+		item.Observed != "记录甲" || item.Expected != "记录乙" ||
+		item.VerificationStatus != "UNCLEAR" || item.VerificationNote != "印迹不清" {
+		t.Fatalf("待核实项内容错误：%+v", item)
+	}
+	if item.Primary == nil || *item.Primary != 3 || !slices.Equal(item.Pages, []int{2, 3}) ||
+		!slices.Equal(item.Quotes, []pageQuote{{3, "记录甲"}, {2, "记录甲"}}) {
+		t.Fatalf("待核实项证据错误：%+v", item)
+	}
+	if other := view.ReviewQueue[1]; other.Title != "R2" || other.Primary != nil || len(other.Pages) != 0 {
+		t.Fatalf("未定位项丢失或被错误定位：%+v", other)
 	}
 }
