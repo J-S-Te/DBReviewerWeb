@@ -1,3 +1,4 @@
+import { checkedWordDetails, layoutIDs, topologyID } from './wordDetails.ts'
 import { checkFields, selectedFields } from './librarySelection.ts'
 import { readBatch, saveBatch, type Batch } from './batch.ts'
 import { draftKey, proofData, proofIDs, type Guide, type Values } from './fields.ts'
@@ -5,7 +6,9 @@ import { draftKey, proofData, proofIDs, type Guide, type Values } from './fields
 export const fileLimit = 32 * 1024 * 1024
 const historyLimit = 20
 const invalid = '草稿格式或版本不匹配，请选择本助手导出的完整备份'
-const missing = '证明图缺失或损坏，请从完整备份恢复'
+const missing = '证明图、拓扑图或版式缺失或损坏，请从完整备份恢复'
+const detailFiles = [topologyID, ...layoutIDs]
+const assetFields = [...proofIDs, ...detailFiles]
 
 interface ImageLink { slot: number; field: string; token: string }
 interface LocalDraft { raw: string; images: ImageLink[] }
@@ -80,13 +83,13 @@ function storeLocal(key: string, raw: string) {
 }
 
 /**
- * 用途 校验图片引用，禁止跨账号取图或将证明写入文字字段。
+ * 用途 校验图片引用，禁止跨账号读取或将证明、拓扑图和版式写入文字字段。
  * 参数 images 为草稿独立存储的图片索引。
  * 返回值 是否全部为本机支持的引用。
  */
 function validImages(images: ImageLink[]) {
   return Array.isArray(images) && images.every(link => link &&
-    Number.isInteger(link.slot) && link.slot >= 0 && proofIDs.includes(link.field) &&
+    Number.isInteger(link.slot) && link.slot >= 0 && assetFields.includes(link.field) &&
     typeof link.token === 'string' && /^[a-f0-9]{32}$/.test(link.token))
 }
 
@@ -151,7 +154,7 @@ export function versions(owner: string): Version[] {
 }
 
 /**
- * 用途 对比完整内容复用图片，新图片写入后再提交草稿索引，失败时回收新增图片。
+ * 用途 对比完整内容复用证明、拓扑图与原件版式，新图片写入后再提交草稿索引，失败时回收新增图片。
  * 参数 owner 为账号与单位的草稿键，batch 为所有对象，known 为现有图片引用，
  *      commit 为同步写入本次正文及索引的操作。
  * 返回值 无，任一步失败时保留已有记录并抛错。
@@ -166,9 +169,11 @@ function saveWithImages(
   try {
     const objects = batch.objects.map((obj, slot) => {
       const values = { ...obj.values }
-      for (const field of proofIDs) {
-        const value = values[field]
-        if (!value || !proofData.test(value)) continue
+      const wordDetails = { ...obj.wordDetails }
+      for (const field of assetFields) {
+        const container = detailFiles.includes(field) ? wordDetails : values
+        const value = container[field]
+        if (!value || (proofIDs.includes(field) && !proofData.test(value))) continue
         let token = seen.get(value) ?? known.find(link =>
           localStorage.getItem(prefix + link.token) === value)?.token
         if (!token) {
@@ -178,9 +183,9 @@ function saveWithImages(
         }
         seen.set(value, token)
         images.push({ slot, field, token })
-        delete values[field]
+        delete container[field]
       }
-      return { ...obj, values }
+      return { ...obj, values, wordDetails }
     })
     commit({ raw: saveBatch({ ...batch, objects }), images })
   } catch (error) {
@@ -204,13 +209,14 @@ function release(owner: string, removed: ImageLink[]) {
 }
 
 /**
- * 用途 写入当前批次，不修改历史版本，纯文字草稿保持原格式。
+ * 用途 写入当前批次，不修改历史版本，无附加内容的纯文字草稿保持原格式。
  * 参数 owner 为本次账号和单位的存储键，batch 为在编批次。
  * 返回值 无，存储异常时抛错。
  */
 export function writeLocalDraft(owner: string, batch: Batch): void {
   const previous = currentDraft(owner)
-  const hasImage = batch.objects.some(obj => proofIDs.some(id => !!obj.values[id]))
+  const hasImage = batch.objects.some(obj => detailFiles.some(id => obj.wordDetails?.[id]) ||
+    proofIDs.some(id => !!obj.values[id]))
   const known = hasImage || previous.images.length
     ? previous.images.concat(versions(owner).flatMap(item => item.images)) : []
   const retained = new Set<string>()
@@ -223,7 +229,7 @@ export function writeLocalDraft(owner: string, batch: Batch): void {
 }
 
 /**
- * 用途 重组文字、张次、历史风险标记及独立证明，避免悄悄丢图。
+ * 用途 重组文字、张次、历史风险标记、证明、拓扑图及版式，避免悄悄丢图。
  * 参数 owner 为账号和单位存储键，draft 为本机草稿索引，guides 为本版可填写字段。
  * 返回值 完整批次，图片损坏或不适用时抛错。
  */
@@ -232,9 +238,15 @@ function assemble(owner: string, draft: LocalDraft, guides: Guide[]): Batch {
   for (const { slot, field, token } of draft.images) {
     const obj = batch.objects[slot]
     const image = localStorage.getItem(libraryKey(owner, 'image.' + token))
-    if (!obj || !guides.some(g => g.fieldId === field) || !image ||
-        !proofData.test(image) || Object.hasOwn(obj.values, field)) throw new Error(missing)
-    obj.values[field] = image
+    if (!obj || !image) throw new Error(missing)
+    if (detailFiles.includes(field)) {
+      if (obj.wordDetails?.[field]) throw new Error(missing)
+      obj.wordDetails = checkedWordDetails({ ...obj.wordDetails, [field]: image })
+    } else {
+      if (!proofData.test(image) || !guides.some(g => g.fieldId === field) ||
+          Object.hasOwn(obj.values, field)) throw new Error(missing)
+      obj.values[field] = image
+    }
   }
   return batch
 }
@@ -346,7 +358,7 @@ function orderedPage(raw: string) {
 }
 
 /**
- * 用途 对照标准序列化结果检查批次的结构、字段归属和风险标记。
+ * 用途 对照标准序列化结果检查批次的结构、字段归属、附加项和风险标记。
  * 参数 raw 为备份内的批次正文。
  * 返回值 可比较的批次，结构错误或超限时拒绝加载。
  */
@@ -355,10 +367,14 @@ function orderedBatch(raw: string) {
   if (batch?._batch !== 1) return JSON.stringify(orderedPage(raw))
   if (Object.keys(batch).length !== 4 || !Array.isArray(batch.objects) ||
       batch.objects.length > 500) throw new Error(invalid)
-  const objects = batch.objects.map((obj: { main: string; sheets: string[]; current: number }) => {
-    if (!obj || Object.keys(obj).length !== 3 || !Array.isArray(obj.sheets) ||
+  const objects = batch.objects.map((obj: {
+    main: string; sheets: string[]; current: number; wordDetails?: Values
+  }) => {
+    const count = obj?.wordDetails === undefined ? 3 : 4
+    if (!obj || Object.keys(obj).length !== count || !Array.isArray(obj.sheets) ||
         obj.sheets.length > 100) throw new Error(invalid)
-    return [obj.current, orderedPage(obj.main), obj.sheets.map(orderedPage)]
+    const details = obj.wordDetails === undefined ? null : orderedPage(JSON.stringify(obj.wordDetails))
+    return [obj.current, orderedPage(obj.main), obj.sheets.map(orderedPage), details]
   })
   return JSON.stringify([batch.selected, orderedPage(batch.shared), objects])
 }

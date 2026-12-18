@@ -70,3 +70,24 @@ test('自查与起草按文档分组，表六逐张列出原文，初次打开�
     assert.match(html, /<button[^>]*disabled[^>]*>\s*(查找表述差异|生成材料初稿)/u)
   }
 })
+
+test('附加内容展示原图及从第三行起的子系统名称、功能，括号备注保留原文', async () => {
+  const panel = await loadPanel('WordDetailValue')
+  const rows = JSON.stringify([{ name: '调度', function: '办理' }, { name: '回访', function: '跟踪' }])
+  const html = await renderToString(h(panel, { id: 'report_subsystems', value: rows }))
+  assert.match(html, /3.*调度.*办理.*4.*回访.*跟踪/su)
+  assert.doesNotMatch(html, /function|name/u)
+  const image = 'data:image/png;base64,AAAA'
+  const graph = await renderToString(h(panel, { id: 'report_topology', value: image }))
+  assert.match(graph, /<img[^>]*alt="[^"]*拓扑图/u)
+  assert.ok(graph.includes(image))
+  const note = await renderToString(h(panel, { id: 'form_t2_07_note_2', value: '（原有专网）' }))
+  assert.ok(note.includes('（原有专网）'))
+})
+
+test('版式只提示原件文字、适用条件及回退模板，不显示编码', async () => {
+  const panel = await loadPanel('WordDetailValue')
+  const html = await renderToString(h(panel, { id: 'form_layout', value: 'YWJjZA==' }))
+  assert.match(html, /保留原件版式.*原件文字.*匹配.*2025/u)
+  assert.doesNotMatch(html, /YWJjZA==/u)
+})

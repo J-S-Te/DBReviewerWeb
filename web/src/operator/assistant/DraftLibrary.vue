@@ -337,9 +337,10 @@ function summary(batch: Batch) {
         <li v-for="(obj, i) in preview.batch.objects" :key="i">
           {{ obj.values.form_t2_01_system_name || obj.values.report_title_name || '未命名对象' }}
           · {{ obj.sheets.length }} 张表六
+          <span v-if="obj.wordDetails"> · {{ Object.keys(obj.wordDetails).length }} 项 Word 附加内容</span>
         </li>
       </ol>
-      <p class="warning">恢复会替换整批材料、证明图及核对记录。请先确认文件来源与对象范围。</p>
+      <p class="warning">恢复会替换整批材料、证明图、Word 附加内容及核对记录。请先确认文件来源与对象范围。</p>
       <div class="row">
         <button type="button" class="button neutral" @click="cancelPreview">取消</button>
         <button type="button" class="button primary" @click="emit('restore', preview.batch)">
