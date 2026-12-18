@@ -22,6 +22,28 @@ jobs:
           git -C "$work/source" fetch -q --depth=1 "$repository" "$GITHUB_SHA"
           git -C "$work/source" checkout -q --detach FETCH_HEAD
           cd "$work/source"
+          # 此次内网 PR 限于现有中文 PDF 样本确实缺失字符映射的情况。
+          if [[ "$GITHUB_REPOSITORY" == admin/grade-business && "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ && "$GITHUB_REF" == refs/pull/492/head ]]; then
+            fixture=internal/reportextract/testdata/text.pdf
+            echo "2550c16d013e87a219d601516b4babb7755b9732a6866d42932b7ac2110ae8c4  $fixture" | sha256sum -c -
+            pdftotext -layout -enc UTF-8 - - < "$fixture" > "$work/body" 2> "$work/pdf-errors"
+            if ! grep -Fq '测评结果汇总' "$work/body"; then
+              head -n 4 "$work/pdf-errors"
+              grep -Eq 'UniGB-UCS2-H|Adobe-GB1|CMap' "$work/pdf-errors"
+              test ! -e /usr/share/poppler/cMap/Adobe-GB1/UniGB-UCS2-H
+              ver=$(/usr/bin/python3 -I -c 'import apt; p=apt.Cache()["poppler-data"]; assert not p.is_installed and any(o.origin=="Ubuntu" and o.trusted for o in p.candidate.origins); print(p.candidate.version)')
+              cmd=(apt-get --no-upgrade --no-remove --no-install-recommends -y install "poppler-data=$ver")
+              LC_ALL=C "${cmd[@]:0:1}" -s "${cmd[@]:1}" > "$work/plan"
+              grep '^0 upgraded, 1 newly installed, 0 to remove' "$work/plan"
+              [[ "$(awk '/^Inst /{print $2}' "$work/plan")" == poppler-data ]]
+              root=()
+              if (( EUID != 0 )); then root=(sudo -n); fi
+              "${root[@]}" env LC_ALL=C DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l "${cmd[@]}"
+              pdftotext -layout -enc UTF-8 - - < "$fixture" > "$work/body"
+              grep -Fq '测评结果汇总' "$work/body"
+              echo '补齐必需的中文字符映射后，原样本已正常解码'
+            fi
+          fi
 
           export GOPROXY=https://goproxy.cn,direct
           export GOTOOLCHAIN=auto
