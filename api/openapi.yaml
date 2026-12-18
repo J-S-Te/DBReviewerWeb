@@ -2,7 +2,7 @@
 openapi: 3.0.3
 info:
   title: 等保管理端业务接口
-  version: 1.38.0
+  version: 1.39.0
 servers:
 - url: "/api/v1"
 security:
@@ -9926,6 +9926,92 @@ paths:
                 "$ref": "#/components/schemas/Error"
         '404':
           description: 任务/检查不存在或跨归属统一 not_found，不泄露存在性
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/operator/filing-assistant/tasks/{id}/handoffs":
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    post:
+      servers: [{url: /api}]
+      operationId: operatorAssistantTaskHandoffCreate
+      summary: 将当前修订对象的公开送审清单与最近同版本导出归档冻结为不可变快照
+      description: 同步只读归档，不调用助手/审核/模型。仅接受任务修订与对象下标，由服务端选择同task+unit+owner+revision+object+resourceVersion的最近export归档；不强制预检或深度自查。无operationId、不幂等，每次成功POST产生独立handoffId，即使复用同一导出。只新增handoff与元数据审计，不改草稿/任务/导出，不创建正式案件、预审、提交、受理或签章回执。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/FilingTaskHandoffInput"
+      responses:
+        '201':
+          description: 已冻结的公开清单详情；不是提交回执，不含正文、文件字节、提示词或审核内部/提交状态
+          headers:
+            Cache-Control: {schema: {type: string, enum: [no-store]}}
+            X-Content-Type-Options: {schema: {type: string, enum: [nosniff]}}
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/FilingTaskHandoff"
+        '400':
+          description: 请求额外字段、非法expectedRevision/objectIndex或草稿无法生成 invalid_input
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '404':
+          description: 任务不存在或跨账号/单位统一 not_found
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '409':
+          description: revision_conflict（expectedRevision非当前）、export_required（无同归属同修订同对象同资源版本export归档）、quota_exceeded（dimension=handoffs,limit=100）或resource_version_mismatch；旧导出绝不复用
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/FilingTaskRevisionConflict"
+                  - "$ref": "#/components/schemas/FilingTaskQuotaExceeded"
+                  - "$ref": "#/components/schemas/Error"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/operator/filing-assistant/tasks/{id}/handoffs/{handoffId}":
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    - name: handoffId
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    get:
+      servers: [{url: /api}]
+      operationId: operatorAssistantTaskHandoffGet
+      summary: 按同账号同单位读取已冻结的送审清单快照
+      description: 只读返回冻结时内容。任务之后修订、重新导出或再次冻结不改变旧handoff；不接受查询参数。不存在、非法ID、跨账号/单位/任务统一404。
+      responses:
+        '200':
+          description: 与创建成功同形的不可变清单详情，不是提交/受理/签章回执
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/FilingTaskHandoff"
+        '400':
+          description: 非空或未知查询参数 invalid_input
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '404':
+          description: 不存在、非法ID或跨归属统一 not_found
           content:
             application/json:
               schema:
@@ -20718,12 +20804,12 @@ components:
       properties:
         code: {type: string, enum: [quota_exceeded]}
         message: {type: string, description: 固定可展示文案，前端可按 dimension 映射操作提示}
-        dimension: {type: string, enum: [tasks, revisions, imports, import_bytes, deep_checks]}
+        dimension: {type: string, enum: [tasks, revisions, imports, import_bytes, deep_checks, handoffs]}
         limit:
           type: integer
           format: int64
           enum: [100, 300, 30, 209715200]
-          description: '固定配对：tasks=100（单位+账号任务数）、revisions=300（每任务）、imports=30（每任务）、import_bytes=209715200（每任务累计原件字节，200 MiB）、deep_checks=100（每任务深度自查记录数）'
+          description: '固定配对：tasks=100（单位+账号任务数）、revisions=300（每任务）、imports=30（每任务）、import_bytes=209715200（每任务累计原件字节，200 MiB）、deep_checks=100（每任务深度自查记录数）、handoffs=100（每任务送审清单冻结记录数）'
     FilingTaskGenerationInput:
       type: object
       additionalProperties: false
@@ -21107,6 +21193,51 @@ components:
         coverage: {"$ref": "#/components/schemas/FilingTaskDeepCheckCoverage"}
         conclusions: {type: array, items: {"$ref": "#/components/schemas/FilingTaskDeepCheckConclusion"}}
         issues: {type: array, items: {"$ref": "#/components/schemas/FilingTaskDeepCheckIssue"}}
+        createdAt: {type: string, format: date-time}
+    FilingTaskHandoffInput:
+      type: object
+      additionalProperties: false
+      required: [expectedRevision]
+      properties:
+        expectedRevision: {type: integer, format: int64, minimum: 1, description: '必须等于当前任务修订'}
+        objectIndex: {type: integer, minimum: 0, maximum: 1000000, description: '可选零基对象下标；省略使用当前任务选中对象'}
+    FilingTaskHandoffExportSnapshot:
+      type: object
+      additionalProperties: false
+      required: [checkId, inputDigest, resultDigest, createdAt]
+      properties:
+        checkId: {type: string, format: uuid, description: '同归属同修订同对象同资源版本的export检查归档编号'}
+        inputDigest: {type: string, pattern: '^[0-9a-f]{64}$', description: '被引用导出请求输入摘要'}
+        resultDigest: {type: string, pattern: '^[0-9a-f]{64}$', description: '被引用导出ZIP归档结果摘要'}
+        createdAt: {type: string, format: date-time, description: '导出归档时间'}
+    FilingTaskHandoffManifest:
+      type: object
+      additionalProperties: false
+      description: '送审清单公开最小快照。仅对象名、可选草稿等级字符串、材料/表六数量及导出归档摘要；无字段正文、文件字节、提示词、审核内部、问题定位或提交/受理/签章状态'
+      required: [contractVersion, objectName, materialCount, sheetCount, export]
+      properties:
+        contractVersion: {type: string, enum: [handoff.v1]}
+        objectName: {type: string, description: '所选对象当前修订值form_t2_01_system_name安全提取；缺失、过长或控制字符时为空串但字段始终存在'}
+        confirmedLevel: {type: string, enum: [第一级, 第二级, 第三级, 第四级, 第五级], description: '仅保存草稿明确填写的完整等级字符串；不表示监管确认或官方定级，无匹配值省略'}
+        materialCount: {type: integer, minimum: 0, description: '本次导出两份主材料DOCX（备案表、定级报告）数量，不含兼容DOC'}
+        sheetCount: {type: integer, minimum: 0, maximum: 100, description: '所选对象在该修订的已保存表六条目数量，不含单元格正文'}
+        export: {"$ref": "#/components/schemas/FilingTaskHandoffExportSnapshot"}
+    FilingTaskHandoff:
+      type: object
+      additionalProperties: false
+      description: '不可变送审清单冻结详情。kind固定handoff_manifest，不是提交回执、正式受理、签章或审批结果'
+      required: [handoffId, kind, taskId, revision, objectIndex, resourceVersion, exportCheckId, inputDigest, resultDigest, manifest, createdAt]
+      properties:
+        handoffId: {type: string, format: uuid}
+        kind: {type: string, enum: [handoff_manifest]}
+        taskId: {type: string, format: uuid}
+        revision: {type: integer, format: int64, minimum: 1}
+        objectIndex: {type: integer, minimum: 0}
+        resourceVersion: {type: string}
+        exportCheckId: {type: string, format: uuid}
+        inputDigest: {type: string, pattern: '^[0-9a-f]{64}$', description: '等于manifest.export.inputDigest及被引用导出的输入摘要'}
+        resultDigest: {type: string, pattern: '^[0-9a-f]{64}$', description: '冻结manifest规范JSON的SHA-256'}
+        manifest: {"$ref": "#/components/schemas/FilingTaskHandoffManifest"}
         createdAt: {type: string, format: date-time}
   responses:
     PublicationAttachmentDownload:

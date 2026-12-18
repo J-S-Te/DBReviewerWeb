@@ -6,11 +6,13 @@ const (
 	quotaDimensionImports     = "imports"
 	quotaDimensionImportBytes = "import_bytes"
 	quotaDimensionDeepChecks  = "deep_checks"
+	quotaDimensionHandoffs    = "handoffs"
 	maxTasksPerOwner          = 100
 	maxRevisionsPerTask       = 300
 	maxImportsPerTask         = 30
 	maxImportBytesPerTask     = 200 << 20
 	maxDeepChecksPerTask      = 100
+	maxHandoffsPerTask        = 100
 )
 
 // quotaExceeded 只携带固定的维度名和上限，不携带当前用量、账号、单位、任务或任何正文。
@@ -44,6 +46,8 @@ func quotaMessage(dimension string) string {
 		return "该任务的导入原件累计容量已达上限。"
 	case quotaDimensionDeepChecks:
 		return "该任务的深度自查记录数量已达上限。"
+	case quotaDimensionHandoffs:
+		return "该任务的送审清单冻结记录数量已达上限。"
 	default:
 		return "填报任务存储用量已达上限。"
 	}

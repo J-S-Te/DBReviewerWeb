@@ -96,6 +96,8 @@ func (s *Service) Register(mux *http.ServeMux) {
 	mux.HandleFunc(access.AssistantTaskImportUndo, s.undoImport)
 	mux.HandleFunc(access.AssistantTaskDeepCheckCreate, s.deepCheck)
 	mux.HandleFunc(access.AssistantTaskDeepCheck, s.getDeepCheck)
+	mux.HandleFunc(access.AssistantTaskHandoffCreate, s.createHandoff)
+	mux.HandleFunc(access.AssistantTaskHandoff, s.getHandoff)
 }
 
 // actor 只信任权限上下文中的会话身份；任务所属单位与所有者不从请求体或查询读取。
@@ -637,6 +639,8 @@ func (s *Service) writeError(w http.ResponseWriter, operation string, err error)
 		httpx.Error(w, http.StatusConflict, "nothing_to_undo", "该导入没有可撤销的采纳批次。")
 	case errors.Is(err, errOperationConflict):
 		httpx.Error(w, http.StatusConflict, "operation_conflict", "该操作编号已用于不同请求。")
+	case errors.Is(err, errExportRequired):
+		httpx.Error(w, http.StatusConflict, "export_required", "当前修订和对象尚无同版本的成功导出归档，请先成功导出后再冻结送审清单。")
 	case errors.Is(err, errNotFound), errors.Is(err, errRevisionNotFound):
 		httpx.Error(w, http.StatusNotFound, "not_found", "记录不存在。")
 	default:

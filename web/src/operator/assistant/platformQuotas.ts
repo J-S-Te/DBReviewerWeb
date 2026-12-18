@@ -1,5 +1,5 @@
 /** 阶段 3 平台存储配额：仅将后端 409 quota_exceeded 的公开维度转成清晰文案，不计算或承诺自动清理。 */
-export type QuotaDimension = 'tasks' | 'revisions' | 'imports' | 'import_bytes' | 'deep_checks'
+export type QuotaDimension = 'tasks' | 'revisions' | 'imports' | 'import_bytes' | 'deep_checks' | 'handoffs'
 interface QuotaFailure { code?: unknown; dimension?: unknown; limit?: unknown }
 /**
  * 用途 识别平台存储配额错误并按 dimension 返回明确提示。
@@ -18,5 +18,6 @@ export function quotaExceededMessage(error: unknown): string | null {
   if (dimension === 'imports') return '该任务的平台审核取证导入记录已达上限（' + (limit ?? 30) + ' 次），本次未上传成功、未生成候选或修订。请继续核对已有候选；暂不支持自动清理或删除旧导入，请联系管理员处理。'
   if (dimension === 'import_bytes') return '该任务累计的平台审核取证原件已达容量上限（' + (limit ?? 209715200) + ' 字节，约 200 MiB），本次未上传成功、未生成候选或修订。请先人工填写或联系管理员处理；不会自动删除原件或承诺自动清理。'
   if (dimension === 'deep_checks') return '该任务的平台深度自查归档数量已达上限（' + (limit ?? 100) + ' 条），本次未执行完成，也未保存新的检查记录或修改任何草稿、正式案件。暂不支持自动清理旧检查，请联系管理员处理。'
+  if (dimension === 'handoffs') return '该任务的平台送审清单冻结记录已达上限（' + (limit ?? 100) + ' 条），本次未生成新的清单记录，也未修改草稿、任务、办理状态或正式案件。暂不支持自动清理旧清单，请联系管理员处理。'
   return '平台存储配额已用尽，本次操作未写入任何内容。暂不支持自动清理，请联系管理员处理。'
 }

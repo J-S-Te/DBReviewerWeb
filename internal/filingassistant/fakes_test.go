@@ -21,6 +21,13 @@ type memoryStore struct {
 	imports      map[string]memoryImport
 	applications []memoryApplication
 	deepChecks   map[string]memoryDeepCheck
+	handoffs     map[string]memoryHandoff
+}
+
+type memoryHandoff struct {
+	unitID  string
+	ownerID string
+	record  storedHandoff
 }
 
 type memoryDeepCheck struct {
@@ -75,7 +82,7 @@ type memoryRequest struct {
 }
 
 func newMemoryStore() *memoryStore {
-	return &memoryStore{tasks: make(map[string]*memoryTask), requests: make(map[string]memoryRequest), checks: make(map[string]memoryCheck), imports: make(map[string]memoryImport), deepChecks: make(map[string]memoryDeepCheck)}
+	return &memoryStore{tasks: make(map[string]*memoryTask), requests: make(map[string]memoryRequest), checks: make(map[string]memoryCheck), imports: make(map[string]memoryImport), deepChecks: make(map[string]memoryDeepCheck), handoffs: make(map[string]memoryHandoff)}
 }
 
 func (m *memoryStore) now() time.Time { return time.Now().UTC().Truncate(time.Microsecond) }
@@ -483,6 +490,80 @@ func (m *memoryStore) getImportOriginal(_ context.Context, unitID, ownerID, task
 		return importOriginal{}, err
 	}
 	return importOriginal{FileName: item.record.FileName, FileDigest: item.record.FileDigest, Data: append([]byte(nil), item.original...)}, nil
+}
+
+func (m *memoryStore) checkHandoffQuota(_ context.Context, unitID, ownerID, taskID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, err := m.scopedLocked(unitID, ownerID, taskID); err != nil {
+		return err
+	}
+	return m.checkHandoffQuotaLocked(unitID, ownerID, taskID)
+}
+
+func (m *memoryStore) checkHandoffQuotaLocked(unitID, ownerID, taskID string) error {
+	count := 0
+	for _, item := range m.handoffs {
+		if item.unitID == unitID && item.ownerID == ownerID && item.record.TaskID == taskID {
+			count++
+		}
+	}
+	if count >= maxHandoffsPerTask {
+		return quotaError(quotaDimensionHandoffs, maxHandoffsPerTask)
+	}
+	return nil
+}
+
+func (m *memoryStore) createHandoff(_ context.Context, unitID, ownerID string, command handoffCreateCommand) (storedHandoff, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	task, err := m.scopedLocked(unitID, ownerID, command.TaskID)
+	if err != nil {
+		return storedHandoff{}, err
+	}
+	if task.current != command.Revision {
+		return storedHandoff{}, &revisionConflict{CurrentRevision: task.current, UpdatedAt: task.updatedAt}
+	}
+	if task.version != command.ResourceVersion {
+		return storedHandoff{}, errResourceVersionMismatch
+	}
+	if err := m.checkHandoffQuotaLocked(unitID, ownerID, command.TaskID); err != nil {
+		return storedHandoff{}, err
+	}
+	var latest *storedCheck
+	for _, item := range m.checks {
+		check := item.check
+		if item.unitID != unitID || item.ownerID != ownerID || check.TaskID != command.TaskID || check.Kind != checkKindExport || check.Revision != command.Revision || check.ObjectIndex != command.ObjectIndex || check.ResourceVersion != command.ResourceVersion {
+			continue
+		}
+		if latest == nil || check.CreatedAt.After(latest.CreatedAt) || (check.CreatedAt.Equal(latest.CreatedAt) && check.ID > latest.ID) {
+			copyCheck := check
+			latest = &copyCheck
+		}
+	}
+	if latest == nil {
+		return storedHandoff{}, errExportRequired
+	}
+	handoff, err := buildHandoff(command, *latest)
+	if err != nil {
+		return storedHandoff{}, err
+	}
+	handoff.ID, handoff.CreatedAt = testUUID(), m.now()
+	m.handoffs[handoff.ID] = memoryHandoff{unitID: unitID, ownerID: ownerID, record: handoff}
+	return handoff, nil
+}
+
+func (m *memoryStore) getHandoff(_ context.Context, unitID, ownerID, taskID, handoffID string) (storedHandoff, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, err := m.scopedLocked(unitID, ownerID, taskID); err != nil {
+		return storedHandoff{}, err
+	}
+	item, ok := m.handoffs[handoffID]
+	if !ok || item.unitID != unitID || item.ownerID != ownerID || item.record.TaskID != taskID {
+		return storedHandoff{}, errNotFound
+	}
+	return item.record, nil
 }
 
 func (m *memoryStore) checkDeepCheckQuota(_ context.Context, unitID, ownerID, taskID string) error {
