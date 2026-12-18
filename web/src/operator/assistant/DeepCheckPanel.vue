@@ -11,7 +11,7 @@ const props = defineProps<{
   guides: Guide[]; owner: string; taskId: string; currentRevision: number; selectedObjectIndex: number;
   draftFingerprint: string; prepare: () => Promise<PlatformCheckTarget>;
 }>()
-const emit = defineEmits<{ busy: [busy: boolean]; locate: [fieldId: string] }>()
+const emit = defineEmits<{ busy: [busy: boolean]; locate: [fieldId: string]; refreshResource: [] }>()
 const state = ref<PlatformDeepCheckState>({ phase: 'idle', busy: false, error: '',
   history: { items: [], loading: false, loadingMore: false, loaded: false, error: '' } })
 const controller = new PlatformDeepCheckController({
@@ -35,6 +35,7 @@ const phaseLabel = computed(() => {
     if (state.value.failureKind === 'unavailable') return '不可用 · 未取得结果'
     if (state.value.failureKind === 'quota') return '失败 · 达到深度自查记录上限'
     if (state.value.failureKind === 'conflict') return '失败 · 任务版本冲突'
+    if (state.value.failureKind === 'resource_version') return '失败 · 资源版本需刷新'
     return '失败 · 未取得可信结果'
   }
   if (result.value?.status === 'complete') return '执行完成 · 覆盖完整'
@@ -176,6 +177,7 @@ onScopeDispose(() => { controller.dispose(); emit('busy', false) })
       <p v-else-if="state.phase === 'preparing' && busy">正在保存当前修改并核对平台任务修订、对象与资源版本，尚未取得自查结果。</p>
       <p v-else-if="state.phase === 'running'">平台正在同步执行只读深度自查并等待归档。期间可以在本页继续核对，但不会把旧结果显示为本次结果。</p>
       <p v-else-if="failure" role="alert">{{ state.error }} 本次不展示旧检查冒充新结果，也不显示为通过、已修正或风险已清除。</p>
+      <button v-if="failure && state.failureKind === 'resource_version' && !busy" type="button" class="button neutral small" @click="emit('refreshResource')">刷新任务资源版本</button>
       <p v-else-if="state.phase === 'canceled'">{{ state.error }}</p>
     </section>
 

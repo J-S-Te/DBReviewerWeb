@@ -23,6 +23,9 @@ import {
   PlatformFactConfirmController, mergeFactConfirmation, type FactConfirmSuccess, type PlatformFactConfirmState,
 } from './platformFacts'
 import {
+  PlatformResourceRefreshController, type ResourceRefreshSuccess, type PlatformResourceRefreshState,
+} from './platformResources'
+import {
   TaskSaver, batchContent, batchHasContent, batchSnapshot, contentFieldChanges, contentFingerprint,
   createPlatformTask, getAssistantResources, getPlatformTask, getPlatformVersion, listPlatformTasks,
   listPlatformVersions, readTaskContent, restoreAndLoadTask, taskOperationId,
@@ -90,6 +93,10 @@ const protectionMessage = ref('')
 const lastPlatformExport = ref<TaskExportArchive>()
 const factConfirmState = ref<PlatformFactConfirmState>({ phase: 'idle', busy: false, error: '' })
 const factConfirmHold = computed(() => factConfirmState.value.busy || !!factConfirmState.value.pendingKind)
+const resourceRefreshState = ref<PlatformResourceRefreshState>({ phase: 'idle', busy: false, error: '' })
+const resourceRefreshHold = computed(() => resourceRefreshState.value.busy || !!resourceRefreshState.value.pendingKind)
+interface ResourceRefreshInfo { changed: boolean; taskId: string; oldRevision: number; newRevision: number; oldVersion: string; newVersion: string; loadedRevision: number; retainedEdits: boolean }
+const resourceRefreshInfo = ref<ResourceRefreshInfo>()
 const migrationAvailable = ref(false)
 const migrationNote = ref('')
 const migrationMigratedTaskId = ref('')
@@ -712,7 +719,7 @@ function applyPlatformTask(detail: TaskDetail, action: 'loaded' | 'created' | 'r
   if (!detail || typeof detail.id !== 'string' || !Number.isInteger(detail.currentRevision)) {
     throw new Error('平台任务详情不完整，尚未打开。')
   }
-  factController.attachTask(); factBaseContent = null
+  factController.attachTask(); factBaseContent = null; resourceController.attachTask(); resourceRefreshInfo.value = undefined
   // 离开旧任务前，只有平台已确认且本页无未保存变化才自动释放旧任务的明文副本。
   releaseConfirmedProtection(taskSaveState.value)
   const loaded = readTaskContent(detail.content, guides.value)
@@ -970,7 +977,7 @@ function save(reason?: string, source = 'web-edit') {
     saved = persistLocal(batch.value)
     if (activeTask.value) {
       // 事实确认/核对重试期间只写本机离页保护，不与服务端同事实确认争抢修订；成功后保留并续存这些编辑。
-      if (factConfirmHold.value) return
+      if (factConfirmHold.value || resourceRefreshHold.value) return
       saver.notifyChange({ source, ...(reason ? { changeSummary: reason } : {}) })
     } else {
       draftStatus.value = '已暂存本机，尚未同步到平台 · ' + new Date().toLocaleTimeString('zh-CN')
@@ -984,7 +991,7 @@ function save(reason?: string, source = 'web-edit') {
 
 /** 立即保存本页到平台；失败或冲突时不清空输入，由状态区继续提供重试或合并入口。 */
 async function saveDraftNow() {
-  if (factConfirmHold.value) return
+  if (factConfirmHold.value || resourceRefreshHold.value) return
   save('手动保存', 'web-manual')
   if (activeTask.value) await saver.flush()
 }
@@ -1011,7 +1018,7 @@ const factController = new PlatformFactConfirmController({
 })
 /** 事实确认期间暂停自动保存竞争；手动保存按钮也禁用，成功后保留并续存期间的新编辑。 */
 function resumeFactHeldEdits() {
-  if (!activeTask.value || factConfirmHold.value) return
+  if (!activeTask.value || factConfirmHold.value || resourceRefreshHold.value) return
   try { if (saver.hasUnsavedChanges()) saver.notifyChange({ source: 'web-edit', changeSummary: '继续保存事实确认期间的本页编辑' }) } catch { /* 本页编辑仍保留，现有保存失败提示继续负责。 */ }
 }
 /** 用新任务详情作 Saver 基线；把平台同事实写入合并到当前草稿，若期间本地又编辑则保留并继续保存。 */
@@ -1049,7 +1056,7 @@ function adoptFactConfirmation(result: FactConfirmSuccess) {
 /** 从字段指引确认当前值并同步 fact 组；失败/冲突不改值、不自动重试，未确认操作可手动沿用同号核对。 */
 async function confirmFact(guide: Guide) {
   const value = values.value[guide.fieldId] ?? ''
-  if (!guide.fact || !value.trim() || factConfirmState.value.busy || assisting.value || readingProof.value || downloading.value) return
+  if (!guide.fact || !value.trim() || factConfirmState.value.busy || assisting.value || readingProof.value || downloading.value || resourceRefreshHold.value) return
   if (!activeTask.value) { taskError.value = '确认当前值并同步同事实组需要已保存的平台任务；本机草稿模式不会调用平台，也未改写任何字段。'; return }
   taskError.value = ''
   const result = await factController.confirm({ fact: guide.fact, value })
@@ -1061,6 +1068,64 @@ async function retryFactConfirm() {
   const result = await factController.retry()
   if (result) { adoptFactConfirmation(result); return }
   resumeFactHeldEdits()
+}
+const resourceController = new PlatformResourceRefreshController({
+  prepare: () => platformCheckTarget(),
+  onState: next => { resourceRefreshState.value = next },
+})
+/** 刷新成功仅采用平台最新详情/新资源版本元数据；字段不重写。若刷新期间本地又编辑，保留编辑并以新详情为 Saver 基线续存。 */
+function adoptResourceRefresh(result: ResourceRefreshSuccess) {
+  const { receipt, detail, target } = result
+  const confirmedCanonical = batchSnapshot(readTaskContent(detail.content, guides.value))
+  const currentCanonical = batchSnapshot(batch.value)
+  const retainedEdits = contentFingerprint(currentCanonical) !== contentFingerprint(confirmedCanonical)
+  if (!retainedEdits) {
+    applyPlatformTask(detail, 'loaded', true)
+  } else {
+    resourceController.attachTask(); factController.attachTask(); cancelAll()
+    activeTask.value = { ...detail }
+    const summary = tasks.value.find(item => item.id === detail.id)
+    if (summary) Object.assign(summary, { title: detail.title, status: detail.status, currentRevision: detail.currentRevision, resourceVersion: detail.resourceVersion, updatedAt: detail.updatedAt })
+    saver.attachRecovered(detail, confirmedCanonical, currentCanonical)
+    save('资源版本刷新期间的新编辑', 'web-edit')
+  }
+  const oldRevision = target.revision, oldVersion = target.resourceVersion
+  let text = receipt.changed
+    ? '已刷新任务资源版本：平台第 ' + oldRevision + ' 版（' + oldVersion + '）→ 第 ' + receipt.revision + ' 版（' + receipt.resourceVersion + '），并已重新读取平台最新任务详情（第 ' + detail.currentRevision + ' 版）。任务字段、待核、Word 明细与内容摘要由平台原样保留，本入口未改写任何字段。旧检查、旧导出归档和旧深度自查结果仍属于刷新前的旧版本，不会自动重标为当前；请基于新版本重新预检或自查。'
+    : '当前任务已是该助手最新资源版本 ' + receipt.resourceVersion + '（平台第 ' + receipt.revision + ' 版），无需刷新、未新增修订，未修改任何字段。已重新读取平台任务详情（第 ' + detail.currentRevision + ' 版）；原有检查或自查归档保持原始版本，不会虚报新版本或重标为当前。'
+  if (retainedEdits) text += ' 检测到刷新期间的本页新编辑，已保留在当前页并继续保存到平台，最终是否保存以平台回执为准。'
+  if (receipt.changed && detail.currentRevision > receipt.revision) text += ' 平台当前已另有更新至第 ' + detail.currentRevision + ' 版，本页显示最新详情。'
+  resourceRefreshInfo.value = { changed: receipt.changed, taskId: detail.id, oldRevision, newRevision: receipt.revision, oldVersion, newVersion: receipt.resourceVersion, loadedRevision: detail.currentRevision, retainedEdits }
+  taskNotice.value = text
+}
+/** 显式刷新资源版本：保存闸门确认后请求；失败保持原字段和任务，不伪成功、不自动重试。 */
+async function refreshResourceVersion() {
+  if (taskBusy.value || !activeTask.value) return
+  if (factConfirmHold.value) { taskError.value = '事实确认或核对重试尚未完成，暂不能刷新资源版本；请先完成或核对原操作，当前字段仍保留。'; return }
+  taskBusy.value = 'resource-refresh'; taskError.value = ''; taskNotice.value = ''; resourceRefreshInfo.value = undefined
+  const taskId = activeTask.value.id
+  try {
+    const result = await resourceController.refresh()
+    if (!activeTask.value || activeTask.value.id !== taskId) return
+    if (result) { adoptResourceRefresh(result); return }
+    taskError.value = resourceRefreshState.value.error || '刷新资源版本未完成，本次没有可信回执；任务版本、资源版本和字段均未由本入口更改。'
+  } catch (error) {
+    if (activeTask.value?.id === taskId) taskError.value = '刷新资源版本未完成：' + message(error) + ' 当前页内容仍保留，不宣称已刷新。'
+  } finally { if (taskBusy.value === 'resource-refresh') taskBusy.value = '' }
+}
+/** 仅手动重试：未确认刷新沿用同操作号；已收到回执只重读 GET，不重复提交也不改字段。 */
+async function retryResourceRefresh() {
+  if (taskBusy.value || !activeTask.value) return
+  taskBusy.value = 'resource-refresh'; taskError.value = ''; taskNotice.value = ''
+  const taskId = activeTask.value.id
+  try {
+    const result = await resourceController.retry()
+    if (!activeTask.value || activeTask.value.id !== taskId) return
+    if (result) { adoptResourceRefresh(result); return }
+    taskError.value = resourceRefreshState.value.error || '尚未取得平台刷新回执，本次不宣称已刷新，也未修改字段。'
+  } catch (error) {
+    if (activeTask.value?.id === taskId) taskError.value = '重试刷新资源版本未完成：' + message(error) + ' 任务与字段仍保持原样。'
+  } finally { if (taskBusy.value === 'resource-refresh') taskBusy.value = '' }
 }
 /** 平台采纳/撤销回执后的任务重读：更新统一任务状态与 Saver 基线，但保留审核取证面板展示结果。 */
 function applyImportTaskDetail(detail: TaskDetail, change: ImportTaskChange) {
@@ -1097,7 +1162,7 @@ function handlePlatformArchived(result: TaskExportResult) {
  * 返回值 无。
  */
 function clearDraft() {
-  if (factConfirmHold.value) { clearOpen.value = false; taskError.value = '事实确认或核对重试进行中，暂不能清空工作副本；当前编辑仍保留。'; return }
+  if (factConfirmHold.value || resourceRefreshHold.value) { clearOpen.value = false; taskError.value = '事实确认、资源版本刷新或核对重试进行中，暂不能清空工作副本；当前编辑仍保留。'; return }
   if (activeTask.value) {
     if (downloading.value || taskSaveState.value.phase === 'saving') return
     try {
@@ -1325,7 +1390,7 @@ async function keepLocalOverConflict() {
  */
 function selectPart(kind: 'object' | 'sheet', index?: number) {
   if (downloading.value) return
-  if (factConfirmHold.value) { notice.value = '事实确认或核对重试进行中，请先等待完成或重试核对，不会在此时切换/增删对象或表六。'; return }
+  if (factConfirmHold.value || resourceRefreshHold.value) { notice.value = '事实确认、资源版本刷新或核对重试进行中，请先等待完成或重试核对，不会在此时切换/增删对象或表六。'; return }
   if (index === undefined && (kind === 'object' ? batch.value.objects : subject.value.sheets).length >= 100) {
     notice.value = '对象或表六已达 100 项上限，请分批填写。'
     return
@@ -1354,7 +1419,7 @@ function selectPart(kind: 'object' | 'sheet', index?: number) {
 function removePart() {
   const kind = removing.value
   if (!kind || downloading.value) return
-  if (factConfirmHold.value) { removing.value = undefined; notice.value = '事实确认或核对重试进行中，暂不能移除对象或表六。'; return }
+  if (factConfirmHold.value || resourceRefreshHold.value) { removing.value = undefined; notice.value = '事实确认、资源版本刷新或核对重试进行中，暂不能移除对象或表六。'; return }
   const list = kind === 'object' ? batch.value.objects : subject.value.sheets
   const index = kind === 'object' ? batch.value.selected : subject.value.current
   if (list.length < 2) return
@@ -1771,13 +1836,13 @@ onScopeDispose(() => {
         <button class="button neutral" type="button" @click="openTaskPanel">
           平台任务{{ activeTask ? ' · 第' + activeTask.currentRevision + '版' : platformUnavailable ? '（未连接）' : '' }}
         </button>
-        <button class="button neutral" type="button" :disabled="unreadable || taskSaveState.phase === 'saving' || factConfirmHold" @click="saveDraftNow">
+        <button class="button neutral" type="button" :disabled="unreadable || taskSaveState.phase === 'saving' || factConfirmHold || resourceRefreshHold" @click="saveDraftNow">
           <Save :size="15" />{{ taskSaveState.phase === 'saving' ? '保存中…' : activeTask ? '保存到平台' : '暂存本机' }}
         </button>
         <button class="button neutral" type="button" @click="clearOpen = true">
           <Trash2 :size="15" />{{ activeTask ? '清空工作副本' : '清空本机草稿' }}
         </button>
-        <button class="button primary" type="button" :disabled="downloading || !!assisting || !!readingProof || factConfirmHold" @click="preflightOpen = true">
+        <button class="button primary" type="button" :disabled="downloading || !!assisting || !!readingProof || factConfirmHold || resourceRefreshHold" @click="preflightOpen = true">
           <Download :size="16" />{{ downloading ? '正在导出…' : readingProof ? '正在处理图片…' : assisting ? '等待核对完成…' : '导出标准 Word 材料包' }}
         </button>
       </div>
@@ -1826,7 +1891,7 @@ onScopeDispose(() => {
         </button>
       </div>
     </section>
-    <p v-if="taskError && !taskPanelOpen" class="task-inline-error" role="alert">{{ taskError }}</p>
+    <p v-if="taskError && !taskPanelOpen && !resourceRefreshState.error" class="task-inline-error" role="alert">{{ taskError }}</p>
     <section v-if="factConfirmState.error" class="task-alert fact-confirm-alert" role="alert" aria-labelledby="fact-confirm-error-title">
       <div>
         <strong id="fact-confirm-error-title">{{ factConfirmState.pendingKind === 'confirm' ? '事实确认结果待核对' : factConfirmState.pendingKind === 'reload' ? '平台已确认但最新详情尚未载入' : '事实确认未完成' }}</strong>
@@ -1840,7 +1905,28 @@ onScopeDispose(() => {
         </button>
       </div>
     </section>
-    <p v-if="taskNotice && !taskPanelOpen" class="task-inline-notice" role="status">{{ taskNotice }}</p>
+    <section v-if="resourceRefreshInfo && !taskPanelOpen" class="task-alert resource-refresh-result" role="status" aria-labelledby="resource-refresh-result-title">
+      <div>
+        <strong id="resource-refresh-result-title">{{ resourceRefreshInfo.changed ? '任务资源版本已刷新 · 字段内容未改' : '任务资源版本已是最新 · 未新增修订' }}</strong>
+        <p v-if="resourceRefreshInfo.changed">平台第 {{ resourceRefreshInfo.oldRevision }} 版（{{ resourceRefreshInfo.oldVersion }}）→ 第 {{ resourceRefreshInfo.newRevision }} 版（{{ resourceRefreshInfo.newVersion }}），并已重新读取平台任务详情。旧检查、旧导出归档和旧深度自查结果仍属于刷新前的旧版本，不会重标为当前；请基于新版本重新预检或自查。</p>
+        <p v-else>当前任务第 {{ resourceRefreshInfo.newRevision }} 版已使用助手最新资源版本 {{ resourceRefreshInfo.newVersion }}；未新增修订、未改字段，不虚报新版本。旧检查或旧自查归档保持原始版本。</p>
+        <p>本入口未自动修改任何字段内容，也未清除旧结论或风险提示。{{ resourceRefreshInfo.retainedEdits ? '刷新期间的本地新编辑已保留在本页并继续保存。' : '' }}<template v-if="resourceRefreshInfo.loadedRevision > resourceRefreshInfo.newRevision"> 平台已另有更新，本页按最新详情重新读取第 {{ resourceRefreshInfo.loadedRevision }} 版任务。</template></p>
+      </div>
+    </section>
+    <section v-if="resourceRefreshState.error && !taskPanelOpen" class="task-alert resource-refresh-alert" role="alert" aria-labelledby="resource-refresh-error-title">
+      <div>
+        <strong id="resource-refresh-error-title">{{ resourceRefreshState.pendingKind === 'refresh' ? '刷新资源版本结果待核对' : resourceRefreshState.pendingKind === 'reload' ? '刷新已回执但最新详情尚未载入' : '刷新资源版本未完成' }}</strong>
+        <p>{{ resourceRefreshState.error }}</p>
+        <p v-if="resourceRefreshState.pendingKind === 'refresh'">原操作号与 expectedRevision 已保留，当前页内容不变；请手动重试核对，不会自动重试、换号或修改字段。</p>
+        <p v-if="resourceRefreshState.pendingKind === 'reload' && resourceRefreshState.receipt">重试只读取最新任务详情，不会再次提交刷新，也不会自动修改字段。</p>
+      </div>
+      <div v-if="resourceRefreshState.pendingKind" class="task-alert-actions">
+        <button type="button" class="button primary" :disabled="resourceRefreshState.busy || !!assisting || downloading" @click="retryResourceRefresh">
+          {{ resourceRefreshState.pendingKind === 'refresh' ? '重试刷新资源版本（沿用原操作号）' : '重试读取最新任务（不重复提交）' }}
+        </button>
+      </div>
+    </section>
+    <p v-if="taskNotice && !taskPanelOpen && !resourceRefreshInfo" class="task-inline-notice" role="status">{{ taskNotice }}</p>
     <p v-if="lastPlatformExport" class="platform-archive-notice" :class="{ incomplete: !lastPlatformExport.complete }" role="status">
       <template v-if="lastPlatformExport.checkId">
         最近平台导出归档编号 <code>{{ lastPlatformExport.checkId }}</code>
@@ -1954,7 +2040,7 @@ onScopeDispose(() => {
               v-show="cell.key !== addressID || !cell.combined || addressOpen || !!pending[field.fieldId]"
               :compact="cell.combined" :group-label="cell.label" :guide="field"
               :selected="current.fieldId === field.fieldId" :value="values[field.fieldId] ?? ''"
-              :validation="checks[field.fieldId]" :busy="!!assisting || !!readingProof || downloading || factConfirmHold"
+              :validation="checks[field.fieldId]" :busy="!!assisting || !!readingProof || downloading || factConfirmHold || resourceRefreshHold"
               @proof="uploadProof(field.fieldId, $event)"
               @focus="active = field.fieldId" @inspect="inspect(field.fieldId)"
               @edit="edit(field.fieldId, $event)" @validate="validate(field.fieldId)"
@@ -2041,7 +2127,7 @@ onScopeDispose(() => {
         <DeepCheckPanel v-else-if="tool === 'deepcheck'" :guides="guides" :owner="owner" :task-id="activeTask?.id || ''"
           :current-revision="taskSaveState.confirmedRevision ?? activeTask?.currentRevision ?? 0"
           :selected-object-index="batch.selected" :draft-fingerprint="draftFingerprint" :prepare="platformCheckTarget"
-          @busy="deepCheckBusy = $event" @locate="locateDeepCheck" />
+          @busy="deepCheckBusy = $event" @locate="locateDeepCheck" @refresh-resource="refreshResourceVersion" />
         <HandoffPanel v-else-if="tool === 'handoff'" :owner="owner" :task-id="activeTask?.id || ''"
           :current-revision="taskSaveState.confirmedRevision ?? activeTask?.currentRevision ?? 0"
           :selected-object-index="batch.selected" :draft-fingerprint="draftFingerprint" :prepare="platformCheckTarget"
@@ -2055,7 +2141,7 @@ onScopeDispose(() => {
       </div>
     </V2RouteDialog>
     <PreflightDialog v-if="preflightOpen" :guides="guideIndex" :pages="pages" :prepare="platformCheckTarget"
-      @close="preflightOpen = false" @locate="locate" @archived="handlePlatformArchived" />
+      @close="preflightOpen = false" @locate="locate" @archived="handlePlatformArchived" @refresh-resource="refreshResourceVersion" />
     <V2RouteDialog v-if="removing" :width="460" label="移除草稿" @close="removing = undefined">
       <div class="prompt">
         <h2>{{ removing === 'object' ? '移除当前对象和所属全部表六？' : '移除当前这张表六？' }}</h2>
@@ -2097,9 +2183,12 @@ onScopeDispose(() => {
         :version-changes="versionChanges" :migration-available="migrationAvailable" :migration-note="migrationNote"
         :migrated-task-id="migrationMigratedTaskId" :save-state="taskSaveState" :protection-count="localProtectionCount"
         :protection-message="protectionMessage"
+        :resource-refresh-blocked="factConfirmHold || resourceRefreshHold || !!assisting || downloading || !!readingProof"
+        :resource-refresh-pending-kind="resourceRefreshState.pendingKind"
         @close="taskPanelOpen = false" @refresh="refreshTaskList()" @more="refreshTaskList(true)"
         @open="switchTask" @create="createNewTask" @migrate="migrateLegacyTask"
         @versions="viewTaskVersions" @version="viewTaskVersion" @restore="restoreTaskVersion"
+        @refresh-resource="refreshResourceVersion" @retry-resource="retryResourceRefresh"
         @clear-protection="requestProtectionClear" />
     </V2RouteDialog>
   </section>
@@ -2143,6 +2232,10 @@ onScopeDispose(() => {
 .task-alert { display: flex; justify-content: space-between; align-items: start; gap: 14px; flex-wrap: wrap; margin: 0 0 14px; padding: 13px 16px; border-radius: 9px; border: 1px solid var(--line); }
 .fact-confirm-alert { background: #fff7e8; border-color: #d7a24c; color: #6d3e05; }
 .fact-confirm-alert p { color: #6d3e05; }
+.resource-refresh-result { background: #eef8f1; border-color: #7bb596; color: #225b3c; }
+.resource-refresh-result p { color: #225b3c; }
+.resource-refresh-alert { background: #fff7e8; border-color: #d7a24c; color: #6d3e05; }
+.resource-refresh-alert p { color: #6d3e05; }
 .task-alert > div:first-child { flex: 1 1 420px; min-width: 0; }
 .task-alert strong { display: block; }
 .task-alert p { margin: 4px 0 0; font-size: 13px; line-height: 1.65; overflow-wrap: anywhere; }

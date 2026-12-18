@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -23,6 +24,7 @@ const (
 	maxPreflightResponseBytes      = 8 << 20
 	maxProposalResponseBytes       = 8 << 20
 	maxValidationResponseBytes     = 256 << 10
+	maxResourceResponseBytes       = 1 << 20
 	maxAssistantArchiveBytes       = 64 << 20
 	maxAssistantErrorBytes         = 64 << 10
 )
@@ -36,6 +38,7 @@ var (
 
 // assistantGateway 是平台出站到固定填报资源服务的白名单能力，不提供任意路径、请求头或代理方法。
 type assistantGateway interface {
+	getResources(ctx context.Context) (assistantResourceInfo, error)
 	getGuides(ctx context.Context, resourceVersion string) ([]assistantGuide, error)
 	runPreflight(ctx context.Context, resourceVersion string, body []byte) (preflightReport, error)
 	validateField(ctx context.Context, resourceVersion, fieldID, value string) (assistantFieldValidation, error)
@@ -179,6 +182,51 @@ func (client *assistantClient) send(ctx context.Context, method, path, resourceV
 		return nil, errAssistantUnavailable
 	}
 	return data, nil
+}
+
+var assistantResourceVersionRE = regexp.MustCompile(`^rv1-[0-9a-f]{64}$`)
+
+// assistantResourceInfo 只接收刷新任务版本所需的公开资源标识，不保存/转发模板、提示词或配置正文。
+type assistantResourceInfo struct {
+	GuideVersion    string `json:"guideVersion"`
+	ResourceVersion string `json:"resourceVersion"`
+}
+
+// getResources 从固定助手源读取最新资源标识，不接受调用方传入版本、查询参数或任意目标。
+func (client *assistantClient) getResources(ctx context.Context) (assistantResourceInfo, error) {
+	var info assistantResourceInfo
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, client.baseURL+"/v1/resources", nil)
+	if err != nil {
+		return info, errAssistantUnavailable
+	}
+	request.Header.Set("Authorization", "Bearer "+client.token)
+	request.Header.Set("Accept", "application/json")
+	response, err := client.client.Do(request)
+	if err != nil {
+		if isTimeoutError(err) {
+			return info, errAssistantTimeout
+		}
+		return info, errAssistantUnavailable
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		errorBody, _ := readAssistantLimited(response.Body, maxAssistantErrorBytes)
+		return info, assistantStatusError(response.StatusCode, errorBody)
+	}
+	if assistantMediaType(response.Header.Get("Content-Type")) != "application/json" || response.ContentLength > maxResourceResponseBytes {
+		return info, errAssistantProtocol
+	}
+	data, err := readAssistantLimited(response.Body, maxResourceResponseBytes)
+	if err != nil {
+		if errors.Is(err, errAssistantProtocol) {
+			return info, errAssistantProtocol
+		}
+		return info, errAssistantUnavailable
+	}
+	if err := json.Unmarshal(data, &info); err != nil || !assistantResourceVersionRE.MatchString(info.ResourceVersion) || info.GuideVersion == "" || len(info.GuideVersion) > 256 || strings.ContainsAny(info.GuideVersion, "\x00\r\n") {
+		return assistantResourceInfo{}, errAssistantProtocol
+	}
+	return info, nil
 }
 
 func (client *assistantClient) getGuides(ctx context.Context, resourceVersion string) ([]assistantGuide, error) {

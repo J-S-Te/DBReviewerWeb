@@ -2,7 +2,7 @@
 openapi: 3.0.3
 info:
   title: 等保管理端业务接口
-  version: 1.41.0
+  version: 1.42.0
 servers:
 - url: "/api/v1"
 security:
@@ -10120,6 +10120,74 @@ paths:
                 "$ref": "#/components/schemas/Error"
         '504':
           description: assistant_timeout：字段校验超时；不写入
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/operator/filing-assistant/tasks/{id}/refresh-resource-version":
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    post:
+      servers: [{url: /api}]
+      operationId: operatorAssistantTaskRefreshResourceVersion
+      summary: 将旧任务绑定到平台配置助手当前发布的资源版本并保留原正文派生出新修订
+      description: 同步、无查询、仅同账号同单位运营者。服务端独立GET /v1/resources获取最新resourceVersion并用该版本GET /v1/guides确认可读，从不信任客户端版本；发布切换竞态在3次内重新发现，仍不一致返回503 assistant_unavailable。若任务已是最新，不增版不写回执/审计；否则在事务内以完全相同正文/原content_digest派生新修订、更新任务resourceVersion与updated_at。不调用模型/审核，不修改旧检查/深度自查/导出/handoff的修订或资源版本，不创建正式案件/提交。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/FilingTaskRefreshResourceVersionInput"
+      responses:
+        '200':
+          description: 刷新结果；changed=true生成新修订，changed=false当前已是最新且完全无写入；旧成功操作重放返回原始五字段结果
+          headers:
+            Cache-Control: {schema: {type: string, enum: [no-store]}}
+            X-Content-Type-Options: {schema: {type: string, enum: [nosniff]}}
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/FilingTaskRefreshResourceVersionResult"
+        '400':
+          description: 畸形JSON、缺项、额外字段、非法expectedRevision或operationId，或非空查询 invalid_input；不调用助手、不写入
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '404':
+          description: 任务不存在、非法任务ID或跨账号/单位统一not_found；不调用助手
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '409':
+          description: revision_conflict（新操作基准过期）、operation_conflict（同号异请求或与其它动作撞号）或quota_exceeded（需新修订且达到300上限）；不写入、不占号。此接口不返回resource_version_mismatch
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/FilingTaskRevisionConflict"
+                  - "$ref": "#/components/schemas/FilingTaskQuotaExceeded"
+                  - "$ref": "#/components/schemas/Error"
+        '502':
+          description: assistant_failed：resources/guides响应无效、非法资源版本或指南、协议异常/上游失败；不修改任务
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '503':
+          description: assistant_unavailable（未配置/网络失败/热更新竞态重试耗尽）或storage_unavailable；不修改任务或占号
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '504':
+          description: assistant_timeout：resources或guides超时；不修改任务
           content:
             application/json:
               schema:
@@ -21399,6 +21467,24 @@ components:
         revision: {type: integer, format: int64, minimum: 1, description: '成功新增修订号；无变化时为当前修订号，重放时为原操作结果修订号'}
         fact: {type: string}
         affectedFieldIds: {type: array, uniqueItems: true, items: {type: string}, description: '共享/跨对象/选定对象全部目标字段；仅表示确认应用范围，不表示所有字段旧值都不同'}
+    FilingTaskRefreshResourceVersionInput:
+      type: object
+      additionalProperties: false
+      required: [expectedRevision, operationId]
+      properties:
+        expectedRevision: {type: integer, format: int64, minimum: 1, description: '新操作必须等于当前任务修订；已成功旧操作重放仍返回原结果'}
+        operationId: {type: string, maxLength: 128, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$', description: '与save等共用单位+操作者幂等域；事实请求摘要使用独立resource_refresh域，不包含助手最新版本'}
+    FilingTaskRefreshResourceVersionResult:
+      type: object
+      additionalProperties: false
+      description: '资源版本刷新紧凑结果。changed=true生成同内容新修订；changed=false当前已最新且无任何写入；重放返回原操作结果五字段。'
+      required: [taskId, revision, previousResourceVersion, resourceVersion, changed]
+      properties:
+        taskId: {type: string, format: uuid}
+        revision: {type: integer, format: int64, minimum: 1}
+        previousResourceVersion: {type: string, description: '刷新前任务版本；无变化时等于当前版本'}
+        resourceVersion: {type: string, description: 'changed=true时为平台从配置助手最新资源发现并确认的版本；无变化时为当前版本'}
+        changed: {type: boolean, description: 'true=生成新修订并更新任务版本；false=已最新无写入。重放旧成功操作仍为true并返回原revision/版本'}
   responses:
     PublicationAttachmentDownload:
       description: 文件或浏览器请求范围内的文件字节

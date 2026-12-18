@@ -75,10 +75,13 @@ type memoryTask struct {
 }
 
 type memoryRequest struct {
-	action   string
-	digest   [32]byte
-	taskID   string
-	revision int64
+	action                 string
+	digest                 [32]byte
+	taskID                 string
+	revision               int64
+	refreshPreviousVersion string
+	refreshNewVersion      string
+	refreshChanged         bool
 }
 
 func newMemoryStore() *memoryStore {
@@ -490,6 +493,50 @@ func (m *memoryStore) getImportOriginal(_ context.Context, unitID, ownerID, task
 		return importOriginal{}, err
 	}
 	return importOriginal{FileName: item.record.FileName, FileDigest: item.record.FileDigest, Data: append([]byte(nil), item.original...)}, nil
+}
+
+func (m *memoryStore) refreshResourceVersion(_ context.Context, unitID, ownerID string, command resourceRefreshCommand) (resourceRefreshResult, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if stored, found := m.requests[opKey(unitID, ownerID, command.OperationID)]; found {
+		if stored.action != actionSave || stored.digest != command.RequestDigest || !stored.refreshChanged {
+			return resourceRefreshResult{}, errOperationConflict
+		}
+		return resourceRefreshResult{TaskID: stored.taskID, Revision: stored.revision, PreviousResourceVersion: stored.refreshPreviousVersion, ResourceVersion: stored.refreshNewVersion, Changed: true}, nil
+	}
+	task, err := m.scopedLocked(unitID, ownerID, command.TaskID)
+	if err != nil {
+		return resourceRefreshResult{}, err
+	}
+	if task.current != command.ExpectedRevision {
+		return resourceRefreshResult{}, &revisionConflict{CurrentRevision: task.current, UpdatedAt: task.updatedAt}
+	}
+	if task.version == command.LatestResourceVersion {
+		return resourceRefreshResult{TaskID: task.id, Revision: task.current, PreviousResourceVersion: task.version, ResourceVersion: task.version, Changed: false}, nil
+	}
+	if len(task.revisions) >= maxRevisionsPerTask {
+		return resourceRefreshResult{}, quotaError(quotaDimensionRevisions, maxRevisionsPerTask)
+	}
+	previousVersion := task.version
+	now := m.now()
+	parent := task.current
+	newRevision := parent + 1
+	previous := task.revisions[len(task.revisions)-1]
+	next := previous
+	next.Revision = newRevision
+	next.ParentRevision = &parent
+	next.Actor = ownerID
+	next.Source = sourceResourceRefresh
+	next.ChangeSummary = refreshSummary
+	next.CreatedAt = now
+	next.Content = cloneRaw(previous.Content)
+	task.revisions = append(task.revisions, next)
+	task.digests = append(task.digests, task.digests[len(task.digests)-1])
+	task.current = newRevision
+	task.version = command.LatestResourceVersion
+	task.updatedAt = now
+	m.requests[opKey(unitID, ownerID, command.OperationID)] = memoryRequest{action: actionSave, digest: command.RequestDigest, taskID: task.id, revision: newRevision, refreshPreviousVersion: previousVersion, refreshNewVersion: command.LatestResourceVersion, refreshChanged: true}
+	return resourceRefreshResult{TaskID: task.id, Revision: newRevision, PreviousResourceVersion: previousVersion, ResourceVersion: command.LatestResourceVersion, Changed: true}, nil
 }
 
 func (m *memoryStore) checkHandoffQuota(_ context.Context, unitID, ownerID, taskID string) error {
