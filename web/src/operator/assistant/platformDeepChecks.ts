@@ -436,7 +436,7 @@ export type DeepCheckFailureKind = 'blocked' | 'conflict' | 'archived' | 'resour
 export type DeepCheckPhase = 'idle' | 'preparing' | 'running' | 'ready' | 'error' | 'blocked' | 'canceled'
 export interface PlatformDeepCheckState {
   phase: DeepCheckPhase; busy: boolean; error: string; failureKind?: DeepCheckFailureKind;
-  result?: TaskDeepCheckRecord; origin?: 'live' | 'archive'; checkedDraftFingerprint?: string;
+  result?: TaskDeepCheckRecord; origin?: 'live' | 'archive' | 'job'; checkedDraftFingerprint?: string;
   history: DeepCheckHistoryState;
 }
 export interface DeepCheckFailure { kind: DeepCheckFailureKind; phase: 'error' | 'blocked'; message: string }
@@ -516,15 +516,16 @@ export class PlatformDeepCheckController {
    * 参数 refresh 为真时同时清空当前已加载候选结果（手动刷新/上下文变化）；初始挂载时 attachTask 已清候选。
    * 返回值 请求完成；摘要无计数不补0，不调用详情解密、写操作或模型。
    */
-  async loadHistory(refresh = false): Promise<void> {
+  async loadHistory(refresh = false, preserveItems = false): Promise<void> {
     if (this.disposed) return
     const taskId = this.options.taskId?.() ?? undefined
     this.historyController?.abort()
     if (!taskId) { this.historyController = undefined; this.state = { ...this.state, history: { items: [], loading: false, loadingMore: false, loaded: false, error: '' },
         ...(refresh ? { result: undefined, origin: undefined, checkedDraftFingerprint: undefined } : {}) }; this.emit(); return }
     const controller = new AbortController(); this.historyController = controller
+    const keepLoadedItems = preserveItems && !refresh && this.state.history.loaded && !this.state.history.loading && !this.state.history.loadingMore
     this.state = { ...this.state, ...(refresh ? { result: undefined, origin: undefined, checkedDraftFingerprint: undefined, error: '', failureKind: undefined, phase: 'idle' as const, busy: false } : {}),
-      history: { items: [], loading: true, loadingMore: false, loaded: false, error: '' } }
+      history: keepLoadedItems ? { ...this.state.history, loading: true, loadingMore: false, error: '' } : { items: [], loading: true, loadingMore: false, loaded: false, error: '' } }
     this.emit()
     try {
       const raw = await this.listApi(taskId, {}, controller.signal)
@@ -604,5 +605,27 @@ export class PlatformDeepCheckController {
       const failure = deepCheckFailure(error); this.update({ phase: failure.phase, busy: false, error: failure.message, failureKind: failure.kind }); return false
     }
   }
+  /**
+   * 用途 异步作业成功（job.checkId）后 GET 原归档详情并作为作业结果展示；不把 queued/running/202 当结果，不写回草稿。
+   * 参数 taskId/checkId 来自已校验的 succeeded job；draftFingerprint 为提交时草稿指纹（跨页恢复未知时省略，不伪造旧稿判断）。
+   * 返回值详情读取/校验成功为 true；失败归现有深查错误且不保留旧结果为本次成功。
+   */
+  async loadCompletedJob(taskId: string, checkId: string, draftFingerprint?: string): Promise<boolean> {
+    if (this.disposed || !taskId || !checkId) return false
+    const controller = this.abort()
+    this.update({ phase: 'preparing', busy: true, error: '', result: undefined, origin: undefined, checkedDraftFingerprint: undefined, failureKind: undefined })
+    try {
+      const raw = await this.getApi(taskId, checkId, controller.signal)
+      if (this.disposed || controller.signal.aborted) return false
+      const result = validateTaskDeepCheck(raw, { taskId, checkId })
+      this.rememberResult(result)
+      this.update({ phase: 'ready', busy: false, error: '', result, origin: 'job', checkedDraftFingerprint: draftFingerprint, failureKind: undefined }); return true
+    } catch (error) {
+      if (this.disposed || controller.signal.aborted || isAbort(error)) return false
+      const failure = deepCheckFailure(error); this.update({ phase: failure.phase, busy: false, error: failure.message, failureKind: failure.kind }); return false
+    }
+  }
+  /** 作业成功自动刷新服务器历史但保留当前已加载项（不先清列表/对比选择/结果），随后用权威页替换。 */
+  refreshHistoryAfterJob(): Promise<void> { return this.loadHistory(false, true) }
   dispose() { this.disposed = true; this.controller?.abort() }
 }

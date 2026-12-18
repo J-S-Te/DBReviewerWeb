@@ -7,6 +7,7 @@ import {
   type PlatformDeepCheckState, type DeepCheckCompareState, type TaskDeepCheckRecord, type TaskDeepCheckSummary,
 } from './platformDeepChecks'
 import DeepCheckCompareResult from './DeepCheckCompareResult.vue'
+import { PlatformDeepCheckJobsController, initialDeepCheckJobState, isDeepCheckJobUUID, type PlatformDeepCheckJobState } from './platformDeepCheckJobs'
 
 const props = defineProps<{
   guides: Guide[]; owner: string; taskId: string; currentRevision: number; selectedObjectIndex: number;
@@ -20,16 +21,29 @@ const controller = new PlatformDeepCheckController({
   prepare: () => props.prepare(),
   onState: next => { state.value = next },
 })
+const jobState = ref<PlatformDeepCheckJobState>(initialDeepCheckJobState())
 const lastCheckId = ref('')
 const compareState = ref<DeepCheckCompareState>({ phase: 'idle', busy: false, error: '' })
 const compareSelection = ref<string[]>([])
 const compareNotice = ref('')
 const compareController = new DeepCheckCompareController({ taskId: () => props.taskId || null, onState: next => { compareState.value = next } })
+/** 异步作业独立于归档详情/历史/对比状态：轮询只更新 jobState，不清历史项、对比选择/结果或当前候选。 */
+const jobController = new PlatformDeepCheckJobsController({
+  taskId: () => props.taskId || null, prepare: () => props.prepare(),
+  loadResult: (taskId, checkId, draftFingerprint) => controller.loadCompletedJob(taskId, checkId, draftFingerprint),
+  refreshHistory: () => controller.refreshHistoryAfterJob(),
+  getRecentJobId: () => readRecentJobId(), rememberJobId: id => rememberJobId(id), forgetRecentJobId: () => forgetRecentJobId(),
+  onState: next => { jobState.value = next },
+})
 const guideIndex = computed(() => new Map(props.guides.map(guide => [guide.fieldId, guide])))
-const busy = computed(() => state.value.busy)
+const mainBusy = computed(() => state.value.busy)
+const jobBusy = computed(() => jobState.value.busy)
+const busy = computed(() => mainBusy.value || jobBusy.value)
+/** 只读历史/对比/定位只在归档详情读写阶段阻塞；后台作业排队/轮询不误清也不无故禁用这些已有只读能力。 */
+const readOnlyBusy = computed(() => mainBusy.value || jobState.value.phase === 'fetching_result')
 const result = computed(() => state.value.result)
 const historyState = computed(() => state.value.history)
-const compareDisabled = computed(() => !!props.compareBlocked || !props.taskId || busy.value || historyState.value.loading || historyState.value.loadingMore || compareState.value.busy)
+const compareDisabled = computed(() => !!props.compareBlocked || !props.taskId || readOnlyBusy.value || historyState.value.loading || historyState.value.loadingMore || compareState.value.busy)
 const failure = computed(() => state.value.phase === 'error' || state.value.phase === 'blocked')
 const phaseLabel = computed(() => {
   if (state.value.phase === 'preparing') return '进行中 · 正在通过保存闸门确认平台修订'
@@ -50,7 +64,7 @@ const phaseLabel = computed(() => {
   return '尚未开始'
 })
 const oldRevision = computed(() => !!result.value && result.value.revision !== props.currentRevision)
-const oldDraft = computed(() => !!result.value && state.value.origin === 'live' && !!state.value.checkedDraftFingerprint &&
+const oldDraft = computed(() => !!result.value && (state.value.origin === 'live' || state.value.origin === 'job') && !!state.value.checkedDraftFingerprint &&
   state.value.checkedDraftFingerprint !== props.draftFingerprint)
 const objectMismatch = computed(() => !!result.value && result.value.objectIndex !== props.selectedObjectIndex)
 
@@ -63,13 +77,37 @@ function rememberId(checkId: string) {
   lastCheckId.value = checkId
   try { if (archiveKey()) localStorage.setItem(archiveKey(), checkId) } catch { /* 编号仅便于重读，平台归档仍是权威。 */ }
 }
+function jobKey() { return props.owner && props.taskId ? props.owner + '.deep-check-job-last.' + props.taskId : '' }
+function readRecentJobId() { try { return jobKey() ? localStorage.getItem(jobKey()) || '' : '' } catch { return '' } }
+function rememberJobId(jobId: string) { try { if (jobKey()) localStorage.setItem(jobKey(), jobId) } catch { /* 仅作列表失败时的兜底查询，不作为唯一发现。 */ } }
+function forgetRecentJobId() { try { if (jobKey()) localStorage.removeItem(jobKey()) } catch { /* 平台列表仍为权威。 */ } }
 function startCheck() {
-  if (!props.taskId || busy.value || compareState.value.busy) return
-  resetCompareState()
-  void controller.runCheck(props.draftFingerprint)
+  if (!props.taskId || busy.value) return
+  // 提交新作业不触碰历史对比选择/结果或已加载历史；轮询只更新本作业区域。
+  void jobController.submitJob(props.draftFingerprint)
 }
-function cancelCheck() { controller.cancel() }
-function refreshHistory() { if (busy.value || compareState.value.busy) return; resetCompareState(); void controller.refreshHistory() }
+function cancelCheck() { if (canCancelJob.value) void jobController.cancel() }
+function retryJobPoll() { if (!busy.value) void jobController.retryPoll() }
+function retryJobResult() { if (!busy.value) void jobController.retryResultLoad() }
+function recoverRecentJob() { if (!busy.value) void jobController.restore() }
+const canCancelJob = computed(() => { const job = jobState.value.job; return !!job && (job.status === 'queued' || job.status === 'running') && !job.cancelRequested && !jobState.value.cancelling })
+const jobPhaseLabel = computed(() => {
+  if (jobState.value.phase === 'preparing') return '正在准备异步深度自查 · 等待保存闸门'
+  if (jobState.value.phase === 'creating') return '正在创建/复用异步作业 · 尚未取得检查结果'
+  if (jobState.value.phase === 'recovering') return '正在恢复 · 从平台发现本任务最近作业'
+  if (jobState.value.phase === 'queued') return '异步作业排队中 · 尚未取得结果'
+  if (jobState.value.phase === 'running') return '异步作业后台执行中 · 尚未取得结果'
+  if (jobState.value.phase === 'cancel_requested') return '取消请求已登记 · 等待平台最终状态'
+  if (jobState.value.phase === 'fetching_result') return '异步作业已成功 · 正在读取归档详情'
+  if (jobState.value.phase === 'succeeded') return '异步作业已完成 · 已读取归档结果（非自动通过）'
+  if (jobState.value.phase === 'failed') return '异步作业失败 · 未归档检查结果'
+  if (jobState.value.phase === 'cancelled') return '异步作业已取消 · 未归档检查结果'
+  if (jobState.value.phase === 'error') return '异步作业状态待处理 · 未确认为成功'
+  if (jobState.value.phase === 'blocked') return '异步作业未创建 · 保存或冲突前置未满足'
+  return ''
+})
+function jobStatusLabel(status: string) { return status === 'queued' ? '排队中 queued' : status === 'running' ? '执行中 running' : status === 'succeeded' ? '成功 succeeded' : status === 'failed' ? '失败 failed' : status === 'cancelled' ? '已取消 cancelled' : status }
+function refreshHistory() { if (readOnlyBusy.value || compareState.value.busy) return; resetCompareState(); void controller.refreshHistory() }
 /** 任务/刷新历史/开始新自查时清空对比选择与服务端旧结果；绝不改变历史归档。 */
 function resetCompareState() { compareController.attachTask(); compareSelection.value = []; compareNotice.value = '' }
 function selectedRole(id: string) { const index = compareSelection.value.indexOf(id); return index === 0 ? '第1条 · 基准 base' : index === 1 ? '第2条 · 当前 current' : '' }
@@ -91,7 +129,7 @@ async function compareSelected() {
 }
 function compareCheckedAt(id: string) { return historyState.value.items.find(item => item.checkId === id)?.createdAt }
 async function openHistory(item: TaskDeepCheckSummary) {
-  if (!props.taskId || busy.value || compareState.value.busy || !item.checkId) return
+  if (!props.taskId || readOnlyBusy.value || compareState.value.busy || !item.checkId) return
   await controller.loadArchived(props.taskId, item.checkId)
 }
 function historyStatusLabel(item: TaskDeepCheckSummary) {
@@ -112,7 +150,7 @@ function historyScopeTags(item: TaskDeepCheckSummary) {
   return tags
 }
 function reloadArchived() {
-  if (!props.taskId || !lastCheckId.value || busy.value) return
+  if (!props.taskId || !lastCheckId.value || readOnlyBusy.value) return
   void controller.loadArchived(props.taskId, lastCheckId.value)
 }
 function evidenceLocations(items: { attachmentId?: string; fileName?: string; scopeId?: string; location?: string; quote?: string; kind?: string; highlightSnippet?: string; anchorRole?: string; visualRegionId?: string; wordAnchor?: { paragraph?: number; table?: number; row?: number; column?: number; tableIndex?: number; rawRow?: number; rawCol?: number } }[]) {
@@ -136,11 +174,13 @@ function fallbackLocation(issue: TaskDeepCheckRecord['issues'][number]) {
 function go(issue: TaskDeepCheckRecord['issues'][number]) { const field = target(issue); if (field) emit('locate', field.fieldId) }
 
 watch(() => props.taskId, () => {
-  controller.attachTask(); resetCompareState()
+  controller.attachTask(); jobController.attachTask(); resetCompareState()
   const id = readLastId()
   lastCheckId.value = id
   if (props.taskId && id) void controller.loadArchived(props.taskId, id)
   void controller.loadHistory()
+  // 平台作业列表是权威发现入口；仅真实 UUID 任务查询，本机最近 jobId 只作列表无果/失败时兜底。
+  if (props.taskId && isDeepCheckJobUUID(props.taskId)) void jobController.restore()
 }, { immediate: true })
 watch(() => state.value.result?.checkId, id => { if (id) rememberId(id) })
 watch(() => historyState.value.items.map(item => item.checkId).join('|'), () => {
@@ -148,7 +188,7 @@ watch(() => historyState.value.items.map(item => item.checkId).join('|'), () => 
   if (compareSelection.value.some(id => !ids.has(id))) resetCompareState()
 })
 watch(busy, value => emit('busy', value), { immediate: true, flush: 'sync' })
-onScopeDispose(() => { controller.dispose(); compareController.dispose(); emit('busy', false) })
+onScopeDispose(() => { jobController.dispose(); controller.dispose(); compareController.dispose(); emit('busy', false) })
 </script>
 
 <template>
@@ -156,7 +196,7 @@ onScopeDispose(() => { controller.dispose(); compareController.dispose(); emit('
     <header class="deep-head">
       <div>
         <h3>草稿深度自查（平台只读）</h3>
-        <p>仅对<strong>平台已保存任务</strong>当前对象生成的双件草稿执行无模型综合自查，结果同步归档为不可变只读记录。不自动写回草稿、不清除风险或核对标记、不创建正式案件或预审记录、不自动提交。</p>
+        <p>仅对<strong>平台已保存任务</strong>当前对象生成的双件草稿提交<strong>平台持久异步作业</strong>（保存闸门 → 创建/复用作业 → 定时只读查询 → 成功后读取归档结果），结果仍为不可变只读记录。202 与 queued/running 都不是检查结果；不自动改用同步检查，不写回草稿、不清除风险或核对标记、不创建正式案件或预审记录、不自动提交。</p>
         <p class="legacy-note">本工具与「导出前规则预检」及「跨材料 AI 自查」分开：规则预检只运行正式规则；跨材料 AI 自查需要在原工具中另行同意发送；这里的草稿深度自查默认不启用文字质量或图像模型授权，可能因此存在覆盖限制。</p>
       </div>
     </header>
@@ -165,22 +205,47 @@ onScopeDispose(() => { controller.dispose(); compareController.dispose(); emit('
       <button type="button" class="button primary" :disabled="busy || !taskId || compareState.busy" @click="startCheck">
         {{ busy ? '正在深度自查，请稍候…' : '开始草稿深度自查' }}
       </button>
-      <button v-if="busy" type="button" class="button neutral" @click="cancelCheck">取消等待本次自查</button>
       <button v-if="taskId && lastCheckId && !busy && result?.checkId !== lastCheckId" type="button" class="button neutral" @click="reloadArchived">重新读取最近存档</button>
-      <p>启动前会经现有保存闸门确认当前修改已保存到平台、无冲突且任务资源版本一致；有冲突、保存失败或版本变化时不会发出深度自查请求，也不会修改当前页面或草稿。</p>
+      <p>启动前会经现有保存闸门确认当前修改已保存到平台、无冲突且任务资源版本一致；有冲突、保存失败或版本变化时不会发出作业请求，也不会修改当前页面或草稿。作业绑定提交时的固定修订/对象，排队或执行期间的任务后续修改不会改变该作业目标；已归档任务只读保留历史作业查询，但新作业会被平台拒绝。</p>
       <p v-if="lastCheckId" class="digest-line">本机只记最近归档编号 <code>{{ lastCheckId }}</code>，打开时仅通过平台 GET 重读；结果本身不存入 localStorage。</p>
+    </section>
+
+    <section v-if="jobState.phase !== 'idle'" class="deep-job" :class="jobState.phase" aria-label="异步深度自查作业" aria-live="polite">
+      <strong>{{ jobPhaseLabel }}</strong>
+      <p v-if="jobState.message" role="status">{{ jobState.message }}</p>
+      <p v-if="jobState.error" class="job-error" role="alert">{{ jobState.error }}</p>
+      <p v-if="jobState.cancelError" class="job-error" role="alert">{{ jobState.cancelError }}</p>
+      <dl v-if="jobState.job" class="job-meta">
+        <dt>作业编号（唯一身份）</dt><dd><code>{{ jobState.job.jobId }}</code></dd>
+        <dt>作业状态</dt><dd>{{ jobStatusLabel(jobState.job.status) }} · {{ jobState.created === true ? '本次新建' : jobState.created === false ? '复用已有活跃作业' : '从平台恢复' }} · 尝试 {{ jobState.job.attempts }} 次</dd>
+        <dt>固定目标</dt><dd>平台第 {{ jobState.job.revision }} 版 · 对象序号 {{ jobState.job.objectIndex }} · 资源版本 {{ jobState.job.resourceVersion }}</dd>
+        <dt>取消标记</dt><dd>{{ jobState.job.cancelRequested ? '已登记取消请求，等待最终状态' : '未请求取消' }}</dd>
+        <template v-if="jobState.job.checkId"><dt>成功归档检查编号</dt><dd><code>{{ jobState.job.checkId }}</code>（仅 succeeded 才读取详情）</dd></template>
+        <template v-if="jobState.job.errorCode"><dt>安全错误码</dt><dd><code>{{ jobState.job.errorCode }}</code></dd></template>
+        <template v-if="jobState.job.startedAt"><dt>开始时间</dt><dd>{{ jobState.job.startedAt }}</dd></template>
+        <template v-if="jobState.job.finishedAt"><dt>结束时间</dt><dd>{{ jobState.job.finishedAt }}</dd></template>
+        <dt>创建 / 最近更新</dt><dd>{{ jobState.job.createdAt }} / {{ jobState.job.updatedAt }}</dd>
+      </dl>
+      <p v-if="jobState.transientFailures > 0 && jobState.busy" class="job-retry-note" role="status">临时查询失败累计 {{ jobState.transientFailures }} 次<template v-if="jobState.nextRetryMs">，下次退避等待 {{ jobState.nextRetryMs }}ms</template>；有界重试，耗尽后停止自动轮询并可手动重新查询，绝不把排队/执行中当成功。</p>
+      <div v-if="canCancelJob || jobState.retryable" class="job-actions">
+        <button v-if="canCancelJob" type="button" class="button neutral" :disabled="jobState.cancelling" @click="cancelCheck">{{ jobState.cancelling ? '正在登记取消请求…' : '取消异步作业' }}</button>
+        <button v-if="jobState.retryable === 'poll'" type="button" class="button neutral" :disabled="busy" @click="retryJobPoll">重新查询作业状态</button>
+        <button v-if="jobState.retryable === 'result'" type="button" class="button neutral" :disabled="busy" @click="retryJobResult">重试读取作业结果</button>
+        <button v-if="jobState.retryable === 'recovery'" type="button" class="button neutral" :disabled="busy" @click="recoverRecentJob">重新发现最近作业</button>
+      </div>
+      <p class="job-note">平台异步作业只在明确点击取消且状态为 queued/running 时登记取消；已终态不显示取消按钮、不调用取消。轮询仅更新本作业区域，不调用同步深度自查 POST，不清空历史列表或已有对比结果/候选；成功仅表示平台归档已生成只读检查，后续仍须人工核对，不是监管审核通过或自动提交。</p>
     </section>
 
     <section v-if="taskId" class="deep-history" aria-labelledby="deep-history-title">
       <div class="history-head">
         <div><h4 id="deep-history-title">历史自查（跨设备）</h4>
           <p>按当前平台任务从服务器发现全部历史的只读深度自查归档，不依赖本机最近编号。列表只是安全摘要，不含结论、问题、证据或缺口原文；点击某项后才 GET 读取对应归档详情。</p></div>
-        <button type="button" class="button neutral small" :disabled="busy || historyState.loading || historyState.loadingMore || compareState.busy" @click="refreshHistory">刷新历史自查</button>
+        <button type="button" class="button neutral small" :disabled="readOnlyBusy || historyState.loading || historyState.loadingMore || compareState.busy" @click="refreshHistory">刷新历史自查</button>
       </div>
       <p v-if="historyState.loading" role="status">正在读取当前任务的历史深度自查摘要…已清空旧列表与候选，避免混用。</p>
       <div v-else-if="historyState.error" class="history-error" role="alert">
         <p>{{ historyState.error }}</p>
-        <button type="button" class="button neutral small" :disabled="busy" @click="refreshHistory">重试加载历史自查</button>
+        <button type="button" class="button neutral small" :disabled="readOnlyBusy" @click="refreshHistory">重试加载历史自查</button>
       </div>
       <template v-else-if="historyState.loaded">
         <p v-if="!historyState.items.length" class="empty">当前任务还没有已归档的历史深度自查。未归档的失败尝试不会出现在这里；没有记录不等于已经通过或完成。</p>
@@ -209,12 +274,12 @@ onScopeDispose(() => { controller.dispose(); compareController.dispose(); emit('
               <p>{{ historyCountsText(item) }}</p>
               <p class="digest-line">检查编号 <code>{{ item.checkId }}</code> · 类型 {{ item.kind }} · 归档时间 {{ item.createdAt }}</p>
               <div class="history-item-actions">
-                <button type="button" class="button neutral small" :disabled="busy || historyState.loadingMore || compareState.busy" :aria-label="'查看历史深度自查 ' + item.checkId + ' 详情'" @click="openHistory(item)">{{ result?.checkId === item.checkId ? '重新读取该历史详情' : '查看历史详情' }}</button>
+                <button type="button" class="button neutral small" :disabled="readOnlyBusy || historyState.loadingMore || compareState.busy" :aria-label="'查看历史深度自查 ' + item.checkId + ' 详情'" @click="openHistory(item)">{{ result?.checkId === item.checkId ? '重新读取该历史详情' : '查看历史详情' }}</button>
                 <button type="button" class="button neutral small compare-pick" :class="{ picked: selectedRole(item.checkId) }" :aria-pressed="selectedRole(item.checkId) !== ''" :disabled="compareDisabled || (selectedRole(item.checkId) === '' && compareSelection.length >= 2)" :aria-label="'选择对比历史 ' + item.checkId" @click="toggleCompare(item)">{{ selectedRole(item.checkId) ? selectedRole(item.checkId) + ' · 取消对比' : compareSelection.length >= 2 ? '对比已满两项' : '选择用于对比' }}</button>
               </div>
             </li>
           </ol>
-          <button v-if="historyState.nextCursor" type="button" class="button neutral small load-more" :disabled="historyState.loadingMore || busy || compareState.busy" @click="controller.loadMoreHistory()">{{ historyState.loadingMore ? '正在加载更多历史自查…' : '加载更多历史自查' }}</button>
+          <button v-if="historyState.nextCursor" type="button" class="button neutral small load-more" :disabled="historyState.loadingMore || readOnlyBusy || compareState.busy" @click="controller.loadMoreHistory()">{{ historyState.loadingMore ? '正在加载更多历史自查…' : '加载更多历史自查' }}</button>
         </template>
       </template>
     </section>
@@ -228,13 +293,13 @@ onScopeDispose(() => { controller.dispose(); compareController.dispose(); emit('
     </section>
     <DeepCheckCompareResult v-else-if="compareState.phase === 'ready' && compareState.result" :result="compareState.result" :guides="guides"
       :base-checked-at="compareCheckedAt(compareState.result.baseCheckId)" :current-checked-at="compareCheckedAt(compareState.result.currentCheckId)" />
-    <section class="deep-status" :class="{ failure, canceled: state.phase === 'canceled', running: busy }" role="status" aria-live="polite">
+    <section v-if="jobState.phase === 'idle' || (state.phase !== 'idle' && jobState.phase !== 'fetching_result')" class="deep-status" :class="{ failure, canceled: state.phase === 'canceled', running: mainBusy }" role="status" aria-live="polite">
       <strong>{{ phaseLabel }}</strong>
       <p v-if="state.phase === 'idle'">尚未执行本次深度自查。零问题或未执行都不代表通过、审批通过、风险已清除或问题已修正。</p>
-      <p v-else-if="state.phase === 'preparing' && busy">正在保存当前修改并核对平台任务修订、对象与资源版本，尚未取得自查结果。</p>
-      <p v-else-if="state.phase === 'running'">平台正在同步执行只读深度自查并等待归档。期间可以在本页继续核对，但不会把旧结果显示为本次结果。</p>
+      <p v-else-if="state.phase === 'preparing' && mainBusy">正在保存当前修改并核对平台任务修订、对象与资源版本，尚未取得自查结果。</p>
+      <p v-else-if="state.phase === 'running'">平台正在执行只读深度自查并等待归档。期间可以在本页继续核对，但不会把旧结果显示为本次结果。</p>
       <p v-else-if="failure" role="alert">{{ state.error }} 本次不展示旧检查冒充新结果，也不显示为通过、已修正或风险已清除。</p>
-      <button v-if="failure && state.failureKind === 'resource_version' && !busy" type="button" class="button neutral small" @click="emit('refreshResource')">刷新任务资源版本</button>
+      <button v-if="failure && state.failureKind === 'resource_version' && !mainBusy" type="button" class="button neutral small" @click="emit('refreshResource')">刷新任务资源版本</button>
       <p v-else-if="state.phase === 'canceled'">{{ state.error }}</p>
     </section>
 
@@ -248,10 +313,11 @@ onScopeDispose(() => { controller.dispose(); compareController.dispose(); emit('
         <p>complete 仅表示本次已执行范围的覆盖状态，不是监管审核通过、批准、已修正或风险已清除。{{ result.issues.length ? '请逐项核对下列问题，它们不会自动改值。' : '本次未发布问题也不等于通过；仍须人工核实事实、附件、签章与实质内容。' }}</p>
       </section>
 
-      <section v-if="oldRevision || oldDraft || state.origin === 'archive' || objectMismatch" class="deep-old" role="status">
+      <section v-if="oldRevision || oldDraft || state.origin === 'archive' || state.origin === 'job' || objectMismatch" class="deep-old" role="status">
         <template v-if="oldRevision"><p><strong>旧版本结果：</strong>仅适用于平台第 {{ result.revision }} 版；当前已保存为第 {{ currentRevision }} 版。不能当作当前版本的结果，请重新自查。</p></template>
         <template v-if="oldDraft"><p><strong>旧稿结果：</strong>检查后当前草稿已有编辑，本结果仅适用于检查时的草稿；不代表修改后的内容，旧问题与负面结论仍保留供核对。</p></template>
         <template v-else-if="state.origin === 'archive'"><p><strong>已存档结果：</strong>这是通过平台 GET 重读的不可变历史结果，仅适用于平台第 {{ result.revision }} 版当时的草稿，不代表当前草稿或当前修订。</p></template>
+        <template v-else-if="state.origin === 'job'"><p><strong>异步作业归档结果：</strong>这是某次作业成功后按 checkId 重新 GET 读取的不可变只读检查（可能是此前作业的结果，不代表上方当前作业已完成或失败时产生了新结果），仅针对该检查归档时固定的平台第 {{ result.revision }} 版与对象 {{ result.objectIndex }}；不代表当前草稿、当前修订或审核通过。</p></template>
         <template v-if="objectMismatch"><p><strong>对象不同：</strong>本结果仅针对对象序号 {{ result.objectIndex }}，当前工作台正在编辑对象序号 {{ selectedObjectIndex }}。只读保留展示，不把对象 {{ result.objectIndex }} 的问题定位到当前对象。</p></template>
       </section>
 
@@ -303,7 +369,7 @@ onScopeDispose(() => { controller.dispose(); compareController.dispose(); emit('
           <p class="small">规则 {{ issue.ruleId || '未提供' }} · 代码 {{ issue.code || '未提供' }} · 来源 {{ issue.source || '未提供' }} · 问题编号 {{ issue.issueId }}</p>
           <p v-if="issue.subject || issue.place">关联对象／位置：{{ issue.subject || '未标注' }}{{ issue.place ? ' · ' + issue.place : '' }}</p>
           <div v-if="issue.field || issue.subject || issue.place || issue.evidence.length" class="issue-target">
-            <button v-if="target(issue)" type="button" class="button neutral small" :disabled="busy" @click="go(issue)">定位任务字段：{{ target(issue)?.section }} →</button>
+            <button v-if="target(issue)" type="button" class="button neutral small" :disabled="readOnlyBusy" @click="go(issue)">定位任务字段：{{ target(issue)?.section }} →</button>
             <span v-else class="chapter-locate">章节／材料定位：{{ fallbackLocation(issue) }}</span>
           </div>
           <dl v-if="issue.expected || issue.actual || issue.wrong || issue.correct" class="issue-details">
@@ -382,5 +448,13 @@ onScopeDispose(() => { controller.dispose(); compareController.dispose(); emit('
 .compare-status { display: grid; gap: 6px; padding: 12px 14px; border: 1px solid #8ba9c9; border-radius: 9px; background: #f3f8fe; }
 .compare-status p { margin: 0; color: var(--muted); }
 .compare-error { display: flex; align-items: start; justify-content: space-between; gap: 10px; flex-wrap: wrap; } .compare-error > div { flex: 1 1 360px; min-width: 0; } .compare-error p { margin: 4px 0 0; }
-@media (max-width: 760px) { .coverage-grid { grid-template-columns: 1fr; } .deep-controls .button, .deep-footer .button { white-space: normal; } }
+.deep-job { display: grid; gap: 8px; padding: 12px 14px; border: 1px solid #8ba9c9; border-radius: 9px; background: #f3f8fe; min-width: 0; overflow-wrap: anywhere; }
+.deep-job strong { font-size: 16px; color: var(--primary); } .deep-job p { margin: 0; color: var(--muted); }
+.deep-job.failed, .deep-job.error, .deep-job.blocked { border-color: #dca08f; background: #fff1ed; } .deep-job.failed strong, .deep-job.error strong, .deep-job.blocked strong { color: #8d2c17; }
+.deep-job.cancelled, .deep-job.cancel_requested { border-color: #d7a24c; background: #fff7e8; }
+.deep-job.succeeded { border-color: #80b899; background: #edf8f1; }
+.deep-job .job-error { color: #8d2c17; } .deep-job .job-retry-note { color: #6d3e05; }
+.job-meta { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 3px 10px; margin: 0; font-size: 12px; } .job-meta dt { color: var(--muted); } .job-meta dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.job-actions { display: flex; flex-wrap: wrap; gap: 7px; } .job-note { font-size: 12px; }
+@media (max-width: 760px) { .coverage-grid { grid-template-columns: 1fr; } .job-meta { grid-template-columns: 1fr; } .deep-controls .button, .deep-footer .button { white-space: normal; } }
 </style>
