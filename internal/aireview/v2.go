@@ -352,9 +352,13 @@ func (e *CLIEngine) executeV2(ctx context.Context, in Input, stage func(string) 
 		return Output{}, err
 	}
 	var parsedIdentity struct {
+		Records json.RawMessage `json:"item_records"`
+
 		Contract string `json:"contract"`
 		Meta     struct {
 			SourceSHA256 string `json:"source_sha256"`
+			Version      string `json:"contract_version"`
+			Total        int    `json:"total_physical_pages"`
 		} `json:"meta"`
 	}
 	if json.Unmarshal(parsedBytes, &parsedIdentity) != nil ||
@@ -430,7 +434,11 @@ func (e *CLIEngine) executeV2(ctx context.Context, in Input, stage func(string) 
 	if _, err = validateV2Result(stored, in.Job, publicationSHA); err != nil {
 		return Output{}, err
 	}
-	return Output{Result: stored, PublicationSHA256: publicationSHA, archiveSHA256: archiveSHA}, nil
+	out := Output{Result: stored, PublicationSHA256: publicationSHA, archiveSHA256: archiveSHA}
+	if len(parsedIdentity.Records) > 0 && parsedIdentity.Meta.Version == "2.3" {
+		out.appendix, err = json.Marshal(parsedIdentity)
+	}
+	return out, err
 }
 
 // runCommandWithPath 与 runCommand 相同，支持将受控 Python 目录前置加入子进程 PATH。

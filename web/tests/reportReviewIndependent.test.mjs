@@ -71,6 +71,10 @@ test('审核包仅含审核页面、工作台、水印和 PDF 阅读器，不打
   assert.deepEqual((await readdir(join(outDir, 'review'))).sort(),
     ['integrated.html', 'review-platform.mjs', 'styles.css'])
   const assets = await readdir(join(outDir, 'assets'), { recursive: true })
+  const shell = await readFile(join(outDir, 'review/review-platform.mjs'), 'utf8')
+  const entry = assets.find(file => /^annotation-[a-z0-9_-]+[.]js$/i.test(file))
+  assert.ok(entry && shell.includes('/review-app/assets/' + entry))
+  assert.ok(modules.some(id => id.endsWith('/features/dataset/AnnotationWorkbench.vue')))
   assert.ok(assets.includes('screen-watermark-v3.mjs'))
   assert.ok(assets.includes('screen-watermark-v2.css'))
   assert.ok(assets.some(file => file.endsWith('/pdf.worker.mjs')))

@@ -72,6 +72,8 @@ export const router = createRouter({
     { path: '/account/password', component: loadSignIn, meta: { authLayout: true } },
     { path: '/institution-accounts', component: () => import('./views/InstitutionAccounts.vue'),
       meta: { section: 'institution-accounts', title: '机构用户' } },
+    { path: '/system/dataset', component: () => import('./views/DataCenter.vue'),
+      meta: { section: 'dataset', title: 'AI 数据中心' } },
     { path: '/system/benchmark-samples', component: () => import('./views/BenchmarkSamples.vue'),
       meta: { section: 'benchmark-samples', title: '纠偏样本' } },
     { path: '/system/users', component: () => import('./views/AdminUsers.vue'),

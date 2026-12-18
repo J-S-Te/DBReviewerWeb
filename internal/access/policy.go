@@ -88,6 +88,9 @@ const directoryOptions = "/api/v1/directory/options"
 // 返回值 当前角色能进入该业务路由时为真。
 func allowed(actor Principal, pattern string) bool {
 	role := actor.Role
+	if _, path, ok := strings.Cut(pattern, " "); ok && strings.HasPrefix(path, "/api/v1/admin/dataset/") {
+		return role == SystemAdmin
+	}
 	switch pattern {
 	case "POST /api/filings/{id}/reviews/batch-confirm":
 		return role == SystemAdmin || role == Regulator
@@ -205,7 +208,7 @@ func view(actor Principal) sessionView {
 			"/implementations", "/reports", "/remediations", "/hazards", "/archives", "/alerts",
 			"/supervisions", "/material-expiries", "/assessment-dues", "/monitor/publications",
 			"/knowledge", "/dashboard", "/audit", "/workday-calendar", "/tag-catalog", "/institution-accounts",
-			"/operator-registrations", "/screen-watermark", "/system/users", "/system/benchmark-samples"}
+			"/operator-registrations", "/screen-watermark", "/system/users", "/system/benchmark-samples", "/system/dataset"}
 		data.Permissions = append(businessPermissionCodes(), userManagementEditPermission)
 	case Regulator:
 		data.DataScope, data.Home = "AREA", "/filings"

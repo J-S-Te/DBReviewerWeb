@@ -153,7 +153,12 @@ export function readHistory(value) {
   }
   return page.items;
 }
+// canAnnotate 仅向平台中具备数据中心权限的系统管理员开放标注工作台。
+export function canAnnotate(actor) {
+  return actor?.roleCode === 'ROLE_SYS_ADMIN' && actor.pages?.includes('/system/dataset') === true;
+}
 export function routeHref(name, reportID = '') {
+  if (name === 'annotation') return '#annotation';
   if (!routeNames.has(name)) throw new Error('页面不存在');
   if (reportID) casePath(reportID);
   return '#' + name + (reportID ? '?report=' + encodeURIComponent(reportID) : '');
@@ -170,6 +175,7 @@ export function evidenceEntry(reportID) {
 // 返回值 有效页面和报告标识，非法标识抛出错误。
 export function parseRoute(hash = '') {
   const [name = '', query = ''] = hash.replace(/^#/, '').split('?');
+  if (name === 'annotation') return { name, reportID: '' };
   const reportID = new URLSearchParams(query).get('report') || '';
   if (reportID) casePath(reportID);
   if (independent && (reportID || (routeNames.has(name) &&
@@ -231,6 +237,7 @@ export async function request(path, signal, { method = 'GET', body } = {}) {
 }
 
 const icons = {
+  annotation: '<path d="M8 4H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-3M8 14l3 3 5-6"/><rect x="8" y="2" width="8" height="5" rx="2"/>',
   grid: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
   file: '<path d="M14 3H5v18h14V8zM14 3v6h5M8 13h8m-8 4h6"/>', upload: '<path d="M12 16V3m-5 5 5-5 5 5M4 16v5h16v-5"/>',
   scan: '<path d="M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5M7 8h10M7 12h10m-10 4h6"/>', chart: '<path d="M4 3v17h17M8 15v-4m5 4V7m5 8V4"/>',
@@ -719,7 +726,29 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
     }
   }
 
+  let unmountAnnotation;
+  // showAnnotation 保留审核导航、鉴权与水印，异步加载结束时检查当前页面是否仍有效。
+  async function showAnnotation() {
+    const content = el('content');
+    if (!canAnnotate(state.actor)) {
+      content.innerHTML = empty('无标注权限', '请使用具备数据中心权限的系统管理员账号。', link('返回工作台', '#dashboard'));
+      return;
+    }
+    const host = document.createElement('div');
+    host.textContent = '正在打开标注工作台…';
+    content.replaceChildren(host);
+    try {
+      const { mountAnnotation } = await import('/src/features/dataset/mount.ts');
+      if (!host.isConnected) return;
+      const dispose = await mountAnnotation(host);
+      if (host.isConnected) unmountAnnotation = dispose;
+      else dispose?.();
+    } catch {
+      if (host.isConnected) host.innerHTML = empty('标注工作台加载失败', '请刷新重试。', '<button class="button" data-refresh>重试</button>');
+    }
+  }
   function updateContent() {
+    if (state.route.name === 'annotation') return;
     const template = document.createElement('template');
     template.innerHTML = screens[state.route.name]();
     patchChildren(el('content'), template.content);
@@ -729,6 +758,8 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
   // 参数 无，当前路由和读取状态来自页面状态。
   // 返回值 无。
   function render() {
+    unmountAnnotation?.();
+    unmountAnnotation = undefined;
     const route = state.route;
     const focus = document.activeElement?.id;
     const selection = document.activeElement?.selectionStart;
@@ -742,14 +773,23 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
       el('main-nav').insertAdjacentHTML('beforeend',
         `<a class="nav-item" href="${reviewUploadPath}" title="上传与记录">${icon('upload')}<span class="nav-text">上传与记录</span></a>`);
     }
+    if (canAnnotate(state.actor)) {
+      const current = route.name === 'annotation';
+      el(independent ? 'main-nav' : 'ai-nav').insertAdjacentHTML('beforeend', `<a class="nav-item ${current ? 'active' : ''}" href="#annotation" title="标注工作台" ${current ? 'aria-current="page"' : ''}>${icon('annotation')}<span class="nav-text">标注工作台</span></a>`);
+    }
     const filingPath = filingWorkbenchPath(state.actor);
     if (filingPath) {
       el('main-nav').insertAdjacentHTML('beforeend', `<a class="nav-item" href="${filingPath}" title="备案材料审阅">${icon('file')}<span class="nav-text">备案材料审阅</span></a>`);
     }
-    el('crumb').textContent = navigation.find(item => item[0] === route.name)?.[1] || '工作台';
+    el('crumb').textContent = route.name === 'annotation' ? '标注工作台' : navigation.find(item => item[0] === route.name)?.[1] || '工作台';
     el('content').setAttribute('aria-busy', String(state.loading));
     if (!state.actor) {
       el('content').innerHTML = empty(state.loading ? '正在进入审核工作空间' : '暂不可访问审核工作空间', state.loading ? '校验平台账号与报告范围…' : '请刷新重试，或返回原平台核对账号权限。', state.loading ? '' : '<button type="button" class="button" data-refresh>重新校验</button>', 'shield');
+      return;
+    }
+    if (route.name === 'annotation') {
+      if (state.loading) el('content').textContent = '正在校验标注权限…';
+      else void showAnnotation();
       return;
     }
     el('content').innerHTML = screens[route.name]();
@@ -1060,7 +1100,7 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
     const button = event.target.closest('button');
     if (event.target.closest('.sidebar a')) closeNavigation();
     if (!button) return;
-    if (button.hasAttribute('data-refresh') || button.id === 'refresh-platform') refresh({ silent: true });
+    if (button.hasAttribute('data-refresh') || button.id === 'refresh-platform') refresh({ silent: state.route.name !== 'annotation' });
     else if (button.id === 'menu-toggle') {
       if (!compactNavigation.matches) { applyRail(!shell.classList.contains('rail')); return; }
       const open = el('m8-sidebar').classList.toggle('open');

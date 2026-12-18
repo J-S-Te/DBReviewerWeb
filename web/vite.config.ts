@@ -113,7 +113,7 @@ function reviewPDFAssets(): Plugin {
  */
 function reviewWorkbench(): Plugin {
   const files = [
-    'review/integrated.html', 'review/review-platform.mjs', 'review/styles.css',
+    'review/integrated.html', 'review/styles.css',
     'assets/screen-watermark-v3.mjs', 'assets/screen-watermark-v2.css',
   ]
   return {
@@ -131,14 +131,35 @@ function reviewWorkbench(): Plugin {
   }
 }
 
+// annotationEntry 为两种部署的静态审核页提供带内容摘要的独立入口，开发环境直接加载源码。
+function annotationEntry(base = '/'): Plugin {
+  const source = '/src/features/dataset/mount.ts'
+  let entry: string
+  return {
+    name: 'review-annotation-entry',
+    apply: 'build',
+    buildStart() {
+      entry = this.emitFile({ type: 'chunk', id: join(import.meta.dirname, source), name: 'annotation', preserveSignature: 'strict' })
+    },
+    async writeBundle(options) {
+      if (!options.dir) return
+      const path = join(options.dir, 'review/review-platform.mjs')
+      const script = await readFile(join(import.meta.dirname, 'public/review/review-platform.mjs'), 'utf8')
+      if (!script.includes(source)) throw new Error('审核页缺少标注入口')
+      await mkdir(dirname(path), { recursive: true })
+      await writeFile(path, script.replace(source, base + this.getFileName(entry)))
+    },
+  }
+}
+
 export default defineConfig(({ mode }) => mode === 'report-review' ? {
   root: join(import.meta.dirname, 'src/report-review'),
   base: '/review-app/',
   publicDir: false,
   build: { outDir: join(import.meta.dirname, 'dist-report-review'), emptyOutDir: true },
-  plugins: [vue(), gzipAssets(), reviewPDFAssets(), reviewWorkbench()],
+  plugins: [vue(), gzipAssets(), reviewPDFAssets(), reviewWorkbench(), annotationEntry('/review-app/')],
 } : {
-  plugins: [vue(), gzipAssets(), reviewPDFAssets()],
+  plugins: [vue(), gzipAssets(), reviewPDFAssets(), annotationEntry()],
   server: {
     host: '127.0.0.1',
     proxy: { '/api': 'http://127.0.0.1:18444' },
