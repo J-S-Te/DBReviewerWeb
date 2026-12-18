@@ -9,11 +9,13 @@ import (
 var guideIDRE = regexp.MustCompile(`^[a-z][a-z0-9_]{1,99}$`)
 var guideFactRE = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]{0,63}$`)
 
-// guideRule 只保留张次生成需要的选项形状；完整校验仍由当前资源版本的助手执行。
+// guideRule 与助手发布JSON字段顺序一致；omitempty也用于复现访谈草稿签名时的JS运行时对象形状。
+// 完整校验仍由当前资源版本的助手执行。
 type guideRule struct {
-	Type    string   `json:"type"`
-	Options []string `json:"options"`
-	Codes   []string `json:"codes"`
+	Options   []string `json:"options,omitempty"`
+	Codes     []string `json:"codes,omitempty"`
+	Type      string   `json:"type"`
+	MinLength int      `json:"min_length,omitempty"`
 }
 
 // guideCondition 与助手发布的 showWhen 同形；平台不内嵌第二份条件配置。
@@ -21,15 +23,19 @@ type guideCondition struct {
 	FieldID      string   `json:"fieldId"`
 	Option       string   `json:"option"`
 	Required     bool     `json:"required"`
-	Alternatives []string `json:"alternatives"`
-	Fallback     []string `json:"fallback"`
+	Alternatives []string `json:"alternatives,omitempty"`
+	Fallback     []string `json:"fallback,omitempty"`
 }
 
-// assistantGuide 是 GET /v1/guides 响应的最小投影；未知的展示字段被忽略。
+// assistantGuide 是 GET /v1/guides 响应的受控投影；除访谈草稿签名绑定字段外，不持久化/展示其他模板内容。
 type assistantGuide struct {
 	FieldID       string          `json:"fieldId"`
+	DocType       string          `json:"docType,omitempty"`
+	Section       string          `json:"section,omitempty"`
 	ValidatorRule guideRule       `json:"validatorRule"`
-	ShowWhen      *guideCondition `json:"showWhen"`
+	HowToFill     string          `json:"howToFill,omitempty"`
+	ContextFields []string        `json:"contextFields,omitempty"`
+	ShowWhen      *guideCondition `json:"showWhen,omitempty"`
 	Fact          string          `json:"fact,omitempty"`
 }
 

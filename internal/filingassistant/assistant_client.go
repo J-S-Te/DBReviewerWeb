@@ -25,6 +25,8 @@ const (
 	maxProposalResponseBytes       = 8 << 20
 	maxValidationResponseBytes     = 256 << 10
 	maxResourceResponseBytes       = 1 << 20
+	maxGuidanceResponseBytes       = 4 << 20
+	maxGuidanceRequestBytes        = 1 << 20
 	maxAssistantArchiveBytes       = 64 << 20
 	maxAssistantErrorBytes         = 64 << 10
 )
@@ -40,6 +42,7 @@ var (
 type assistantGateway interface {
 	getResources(ctx context.Context) (assistantResourceInfo, error)
 	getGuides(ctx context.Context, resourceVersion string) ([]assistantGuide, error)
+	runGuidanceTurn(ctx context.Context, resourceVersion string, body []byte) (guidanceTurnResponse, error)
 	runPreflight(ctx context.Context, resourceVersion string, body []byte) (preflightReport, error)
 	validateField(ctx context.Context, resourceVersion, fieldID, value string) (assistantFieldValidation, error)
 	runExtractionProposals(ctx context.Context, resourceVersion string, body []byte) ([]byte, error)
@@ -292,6 +295,18 @@ func (client *assistantClient) validateField(ctx context.Context, resourceVersio
 		return assistantFieldValidation{}, errAssistantProtocol
 	}
 	return result, nil
+}
+
+// runGuidanceTurn 只把已提交任务派生的状态发给固定资源版本的确定性引导计划端点；不调用模型，不接受目标或规则覆盖。
+func (client *assistantClient) runGuidanceTurn(ctx context.Context, resourceVersion string, body []byte) (guidanceTurnResponse, error) {
+	if len(body) == 0 || len(body) > maxGuidanceRequestBytes {
+		return guidanceTurnResponse{}, errTooLarge
+	}
+	data, err := client.send(ctx, http.MethodPost, "/v1/guidance/turn", resourceVersion, body, "application/json", maxGuidanceResponseBytes)
+	if err != nil {
+		return guidanceTurnResponse{}, err
+	}
+	return decodeGuidanceTurnResponse(data)
 }
 
 func (client *assistantClient) runPreflight(ctx context.Context, resourceVersion string, body []byte) (preflightReport, error) {

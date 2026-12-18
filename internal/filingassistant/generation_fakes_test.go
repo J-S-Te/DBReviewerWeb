@@ -59,6 +59,10 @@ type fakeAssistant struct {
 	validateProblemCode   string
 	invalidValidateFields map[string]bool
 	rawValidation         []byte
+	guidanceStatus        int
+	guidanceProblemCode   string
+	rawGuidance           []byte
+	guidanceResponse      *guidanceTurnResponse
 }
 
 func newFakeAssistant(t *testing.T) *fakeAssistant {
@@ -117,6 +121,7 @@ func (fake *fakeAssistant) serve(w http.ResponseWriter, r *http.Request) {
 	rawPreflight, badCheckedCount, archive, guides := append([]byte(nil), fake.rawPreflight...), fake.badCheckedCount, append([]byte(nil), fake.archive...), append([]assistantGuide(nil), fake.guides...)
 	proposalStatus, proposalCode, rawProposal := fake.proposalStatus, fake.proposalProblemCode, append([]byte(nil), fake.rawProposal...)
 	resourceStatus, resourceCode, resourceGuideVersion, rawResources := fake.resourceStatus, fake.resourceProblemCode, fake.resourceGuideVersion, append([]byte(nil), fake.rawResources...)
+	guidanceStatus, guidanceCode, rawGuidance, guidanceResponse := fake.guidanceStatus, fake.guidanceProblemCode, append([]byte(nil), fake.rawGuidance...), fake.guidanceResponse
 	if resourceGuideVersion == "" {
 		resourceGuideVersion = "2026.2"
 	}
@@ -138,6 +143,27 @@ func (fake *fakeAssistant) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
+	case r.Method == http.MethodPost && r.URL.Path == "/v1/guidance/turn":
+		if guidanceStatus != 0 {
+			fake.fail(w, guidanceStatus, guidanceCode)
+			return
+		}
+		if len(rawGuidance) != 0 {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(rawGuidance)
+			return
+		}
+		var input guidanceTurnRequest
+		if err := json.Unmarshal(body, &input); err != nil {
+			fake.fail(w, http.StatusBadRequest, "invalid_json")
+			return
+		}
+		if guidanceResponse != nil {
+			writeFakeAssistantJSON(w, http.StatusOK, guidanceResponse)
+			return
+		}
+		writeFakeAssistantJSON(w, http.StatusOK, guidanceTurnResponse{ContractVersion: guidanceTurnContract, GuideVersion: "2026.2", GuidanceVersion: "2026.2-guidance", ResourceVersion: currentRV, ObjectIndex: input.ObjectIndex, Questions: []guidanceQuestion{}, Answered: []guidanceQuestion{}, Deferred: []guidanceQuestion{}})
 	case r.Method == http.MethodGet && r.URL.Path == "/v1/resources":
 		if resourceStatus != 0 {
 			fake.fail(w, resourceStatus, resourceCode)
