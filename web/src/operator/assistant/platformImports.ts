@@ -204,12 +204,20 @@ export function importRecordPath(taskId: string, importId: string) {
   return importTaskPath(taskId) + '/' + encodeURIComponent(importId)
 }
 
-/** 上传单个 DOCX 与 request 表单字段；不向任何模型发送原件或候选。 */
-export async function createTaskImport(taskId: string, file: File, input: CreateImportInput, signal?: AbortSignal) {
+/**
+ * 用途 构造同步导入与异步导入作业共用的 multipart：唯一 request JSON 字段与唯一 original DOCX。
+ * 参数 file 已选原件，input 为 expectedRevision/materialKind/objectIndex?；不接受额外字段或客户端归属。返回值新的 FormData，由平台生成 boundary。
+ */
+export function buildImportUploadForm(file: File, input: CreateImportInput) {
   validateImportFile(file)
   const form = new FormData()
   form.append('request', JSON.stringify(input))
   form.append('original', file, file.name)
+  return form
+}
+/** 上传单个 DOCX 与 request 表单字段；不向任何模型发送原件或候选。 */
+export async function createTaskImport(taskId: string, file: File, input: CreateImportInput, signal?: AbortSignal) {
+  const form = buildImportUploadForm(file, input)
   return await api<TaskImportRecord>(importTaskPath(taskId), { method: 'POST', apiRoot: ROOT, body: form, signal })
 }
 export async function getTaskImport(taskId: string, importId: string, signal?: AbortSignal) {
@@ -859,6 +867,31 @@ export class PlatformImportController {
     }
   }
 
+  /**
+   * 用途 异步导入作业 succeeded 后按 job.importId 重新 GET 完整取件并呈现既有候选/采纳界面；固定绑定作业修订/对象/资源/材料，不把状态当结果。
+   * 参数 expected 为已严格解码的终态作业目标。返回值取得可信完整取件为 true；失败不把旧候选清掉冒充新结果，也不自动采纳。
+   */
+  async loadCompletedImportJob(expected: { taskId: string; importId: string; revision: number; objectIndex: number; resourceVersion: string; materialKind: string }): Promise<boolean> {
+    if (this.disposed || !expected.taskId || !expected.importId) return false
+    const controller = this.abortCurrent()
+    this.update({ phase: 'importing', busy: true, error: '', pendingKind: undefined })
+    try {
+      const raw = await this.getImportApi(expected.taskId, expected.importId, controller.signal)
+      if (this.disposed || controller.signal.aborted) return false
+      const record = validateImportRecord(raw, { taskId: expected.taskId, revision: expected.revision, objectIndex: expected.objectIndex, materialKind: expected.materialKind })
+      if (record.importId !== expected.importId) throw new ImportContractError('成功作业返回的取件编号与所请求 importId 不一致，未采用；不显示为本次候选。')
+      if (record.resourceVersion !== expected.resourceVersion) throw new ImportContractError('成功作业归档的取件资源版本与作业固定目标不一致，未采用；不把其他版本结果当本次候选。')
+      this.pendingApply = null; this.pendingUndo = null; this.pendingReload = null
+      this.update({ phase: 'ready', busy: false, error: '', record, selections: {}, ...this.adoptionPatch(record) })
+      return true
+    } catch (error) {
+      if (this.disposed || controller.signal.aborted) return false
+      this.update({ phase: 'error', busy: false, error: importErrorMessage(error, '读取导入作业归档取件', this.options.guides()) })
+      return false
+    }
+  }
+  /** 新导入作业成功后按当前服务端筛选刷新历史；不改用户筛选草稿、不调用同步上传。 */
+  refreshHistoryAfterJob(): Promise<void> { return this.loadHistory({ ...this.historyFilters }) }
   /** 按平台保存的取件记录重新读取候选，不自动应用或触发模型。 */
   async loadImport(importId: string) {
     if (this.disposed || this.state.busy || this.state.pendingKind) return

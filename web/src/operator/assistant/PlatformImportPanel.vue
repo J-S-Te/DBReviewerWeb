@@ -15,11 +15,12 @@ import {
   type ImportAdoptionStatus, type ImportExtractionStatus, type ImportHistoryFilters, type ImportMaterialKind, type ImportSelection, type ImportTaskChange, type PlatformImportState,
   type TaskImportRecord, type TaskImportSummary,
 } from './platformImports'
+import { PlatformImportJobsController, initialImportJobState, isImportJobUUID, type PlatformImportJobState } from './platformImportJobs'
 
 const props = defineProps<{
   guides: Guide[]; batch: Batch; owner: string; taskId: string; currentRevision: number; selectedObjectIndex: number;
   prepare: () => Promise<PlatformCheckTarget>;
-  commitTaskDetail: (detail: TaskDetail, change: ImportTaskChange) => void;
+  commitTaskDetail: (detail: TaskDetail, change: ImportTaskChange) => void; taskArchived?: boolean;
 }>()
 const emit = defineEmits<{ busy: [busy: boolean] }>()
 const state = ref<PlatformImportState>({ phase: 'idle', busy: false, error: '', selections: {},
@@ -34,6 +35,15 @@ const controller = new PlatformImportController({
   objectIndex: () => props.selectedObjectIndex,
   onState: next => { state.value = next },
   onTaskDetail: (detail, change) => props.commitTaskDetail(detail, change),
+})
+const jobState = ref<PlatformImportJobState>(initialImportJobState())
+/** 异步导入作业独立于候选/采纳/历史状态：轮询只更新 jobState，成功后才按 importId 重读完整详情并替换候选。 */
+const jobController = new PlatformImportJobsController({
+  taskId: () => props.taskId || null, taskArchived: () => props.taskArchived === true, prepare: () => props.prepare(), guides: () => props.guides,
+  loadResult: job => controller.loadCompletedImportJob({ taskId: job.taskId, importId: job.importId!, revision: job.revision, objectIndex: job.objectIndex, resourceVersion: job.resourceVersion, materialKind: job.materialKind }),
+  refreshHistory: () => controller.refreshHistoryAfterJob(),
+  getRecentJobId: () => readRecentImportJobId(), rememberJobId: id => rememberImportJobId(id), forgetRecentJobId: () => forgetRecentImportJobId(),
+  onState: next => { jobState.value = next },
 })
 const file = shallowRef<File>()
 const fileInputKey = ref(0)
@@ -104,7 +114,36 @@ const adoptionLabel = computed(() => {
 })
 const proposals = computed(() => record.value?.proposal.proposals ?? [])
 const objectSheets = computed(() => record.value ? props.batch.objects[record.value.objectIndex]?.sheets ?? [] : [])
-const busy = computed(() => state.value.busy)
+const mainBusy = computed(() => state.value.busy)
+const jobBusy = computed(() => jobState.value.busy)
+const busy = computed(() => mainBusy.value || jobBusy.value)
+const uploadLocked = computed(() => busy.value || !props.taskId || props.taskArchived === true)
+const canCancelImportJob = computed(() => { const job = jobState.value.job; return !!job && (job.status === 'queued' || job.status === 'running') && !job.cancelRequested && !jobState.value.cancelling })
+const importJobPhaseLabel = computed(() => {
+  if (jobState.value.phase === 'preparing') return '正在准备导入取证 · 等待保存闸门'
+  if (jobState.value.phase === 'uploading') return '正在上传原件创建作业 · 尚未取得候选'
+  if (jobState.value.phase === 'recovering') return '正在恢复 · 从平台发现本任务最近导入作业'
+  if (jobState.value.phase === 'queued') return '导入取证作业排队中 · 尚未取得候选'
+  if (jobState.value.phase === 'running') return '导入取证后台执行中 · 尚未取得候选'
+  if (jobState.value.phase === 'cancel_requested') return '取消请求已登记 · 等待平台最终状态'
+  if (jobState.value.phase === 'fetching_result') return '导入取证作业已成功 · 正在读取完整候选'
+  if (jobState.value.phase === 'succeeded') return '导入取证作业已完成 · 已读取完整候选（非自动采纳）'
+  if (jobState.value.phase === 'failed') return '导入取证作业失败 · 未归档取件或候选'
+  if (jobState.value.phase === 'cancelled') return '导入取证作业已取消 · 未生成取件或候选'
+  if (jobState.value.phase === 'error') return '导入取证作业状态待处理 · 未确认为成功'
+  if (jobState.value.phase === 'blocked') return '导入取证作业未创建 · 保存或前置条件未满足'
+  return ''
+})
+const uploadLabel = computed(() => {
+  const phase = jobState.value.phase
+  if (phase === 'preparing' || phase === 'uploading') return '正在上传取证并创建异步作业…'
+  if (phase === 'queued' || phase === 'running' || phase === 'cancel_requested' || phase === 'fetching_result' || phase === 'recovering') return '异步导入取证进行中，请稍候…'
+  if (busy.value && state.value.phase === 'importing') return '正在读取平台取件记录…'
+  if (busy.value && state.value.phase === 'applying') return '正在提交平台采纳…'
+  if (busy.value && state.value.phase === 'undoing') return '正在撤销本批…'
+  return '审核取证并生成候选'
+})
+function importJobStatusLabel(status: string) { return status === 'queued' ? '排队中 queued' : status === 'running' ? '执行中 running' : status === 'succeeded' ? '成功 succeeded' : status === 'failed' ? '失败 failed' : status === 'cancelled' ? '已取消 cancelled' : status }
 const canChoose = computed(() => !!record.value && !busy.value && !state.value.pendingKind && !staleMessage.value)
 const counts = computed(() => ({
   all: proposals.value.length,
@@ -157,7 +196,7 @@ const staleMessage = computed(() => {
   if (props.selectedObjectIndex !== current.objectIndex) return '该取证对应定级对象序号 ' + current.objectIndex + '，当前工作台正在编辑另一个对象。请切回原对象或重新取证，不会把候选写错对象。'
   return ''
 })
-const canApply = computed(() => !!record.value && !state.value.busy && !state.value.pendingKind && !staleMessage.value &&
+const canApply = computed(() => !!record.value && !busy.value && !state.value.pendingKind && !staleMessage.value &&
   selectedCount.value > 0 && previewIssues.value.length === 0)
 const showApply = computed(() => state.value.pendingKind === 'apply' || selectedCount.value > 0)
 const applyLabel = computed(() => state.value.pendingKind === 'apply' ? '重试核对采纳结果（沿用原操作号）'
@@ -214,6 +253,10 @@ function displayValue(value: string) { return value || '未填写' }
 // 仅记住平台取件编号与最近采纳回执编号，便于刷新后 GET 重读与撤销；不把候选正文或原件复制到 localStorage。
 function historyKey() { return props.owner && props.taskId ? props.owner + '.platform-imports.' + props.taskId : '' }
 function appliedKey() { return props.owner && props.taskId ? props.owner + '.platform-imports-applied.' + props.taskId : '' }
+function importJobKey() { return props.owner && props.taskId ? props.owner + '.platform-import-job-last.' + props.taskId : '' }
+function readRecentImportJobId() { try { return importJobKey() ? localStorage.getItem(importJobKey()) || '' : '' } catch { return '' } }
+function rememberImportJobId(jobId: string) { try { if (importJobKey()) localStorage.setItem(importJobKey(), jobId) } catch { /* 最近jobId只作平台列表无果/失败时兜底，不存原件/候选或作为唯一发现。 */ } }
+function forgetRecentImportJobId() { try { if (importJobKey()) localStorage.removeItem(importJobKey()) } catch { /* 平台列表仍为权威。 */ } }
 function readHistory() {
   try {
     const raw = localStorage.getItem(historyKey())
@@ -253,7 +296,7 @@ function refreshHistory() { reloadHistoryWithFilters() }
 let scopedObject = props.selectedObjectIndex, scopedRevision = props.currentRevision
 function resetForTask() {
   scopedObject = props.selectedObjectIndex; scopedRevision = props.currentRevision
-  controller.attachTask()
+  controller.attachTask(); jobController.attachTask()
   localError.value = ''; confirmUndo.value = false; file.value = undefined; fileInputKey.value += 1; filter.value = 'all'
   historyFilters.materialKind = ''; historyFilters.extractionStatus = ''; historyFilters.adoptionStatus = ''; historyFilters.objectIndex = ''
   history.value = readHistory()
@@ -262,6 +305,8 @@ function resetForTask() {
   const latest = history.value[0]
   if (latest) { historyValue.value = latest.importId; void controller.loadImport(latest.importId) } else historyValue.value = ''
   void controller.loadHistory()
+  // 平台作业列表优先发现本任务最近作业；旧非UUID任务不作为真实平台作业恢复。
+  if (props.taskId && isImportJobUUID(props.taskId)) void jobController.restore()
 }
 watch(() => props.taskId, resetForTask, { immediate: true })
 watch(() => props.selectedObjectIndex, next => {
@@ -283,9 +328,9 @@ watch(() => state.value.applied, applied => {
     else localStorage.setItem(key, JSON.stringify(applied))
   } catch { /* 仅影响刷新后快捷撤销入口，不影响平台撤销能力。 */ }
 })
-watch(() => !!(state.value.busy || state.value.pendingKind), value => emit('busy', value), { immediate: true, flush: 'sync' })
+watch(() => !!(busy.value || state.value.pendingKind), value => emit('busy', value), { immediate: true, flush: 'sync' })
 watch(() => state.value.applied?.revision, () => { confirmUndo.value = false })
-onScopeDispose(() => { controller.dispose(); emit('busy', false) })
+onScopeDispose(() => { jobController.dispose(); controller.dispose(); emit('busy', false) })
 
 function onFileChange(event: Event) {
   localError.value = ''
@@ -298,10 +343,15 @@ async function startImport() {
   if (!props.taskId) { localError.value = '当前没有平台任务。审核取证只用于平台已保存任务，旧版本机导入请使用「导入 Word（旧版）」。'; return }
   if (!file.value) { localError.value = '请先选择单个 DOCX 原件（不超过 20 MiB）。'; return }
   try { validateImportFile(file.value) } catch (error) { localError.value = error instanceof Error ? error.message : '文件无效。'; return }
+  if (busy.value || props.taskArchived === true) return
   const selected = file.value
-  await controller.importEvidence(selected, materialKind.value)
-  if (state.value.phase === 'ready' && state.value.record) { file.value = undefined; fileInputKey.value += 1 }
+  await jobController.submitJob(selected, materialKind.value)
+  if (jobState.value.job?.status === 'succeeded') { file.value = undefined; fileInputKey.value += 1 }
 }
+function cancelImportJob() { if (canCancelImportJob.value) void jobController.cancel() }
+function retryImportJobPoll() { if (!busy.value) void jobController.retryPoll() }
+function retryImportJobResult() { if (!busy.value) void jobController.retryResultLoad() }
+function recoverRecentImportJob() { if (!busy.value) void jobController.restore() }
 async function applyNow() {
   localError.value = ''
   if (!canApply.value && state.value.pendingKind !== 'apply') return
@@ -336,31 +386,58 @@ async function downloadOriginal() {
     <header class="import-head">
       <div>
         <h3>审核取证（平台）</h3>
-        <p>对<strong>平台已保存任务</strong>上传一个 DOCX，由内网审核服务只读取证、助手映射为候选；<strong>不调用模型，不自动写入任何字段</strong>。只有你核对原文、目标范围并勾选 ready 候选后，平台才一次原子采纳并生成新修订。</p>
+        <p>对<strong>平台已保存任务</strong>上传一个 DOCX，经保存闸门后提交<strong>平台持久异步导入作业</strong>（multipart 上传原件 → 202 仅受理/复用 → 定时只读查询 → 成功后按 importId 读取完整提案），由内网审核服务只读取证、助手映射为候选；<strong>不调用模型，不自动写入任何字段</strong>。只有你核对原文、目标范围并勾选 ready 候选后，平台才一次原子采纳并生成新修订。</p>
         <p class="legacy-note">工具栏中的「导入 Word（旧版）」是本机识别后直接合并的兼容路径，不产生平台取证记录、采纳回执和撤销批次；正式平台任务请使用这里的审核取证。</p>
       </div>
     </header>
 
-    <p v-if="!taskId" class="error-message" role="alert">当前没有已保存的平台任务，不能上传审核取证。旧版本机草稿仍可通过「导入 Word（旧版）」识别和合并。</p>
+    <p v-if="!taskId" class="error-message" role="alert">当前没有已保存的平台任务，不能上传审核取证。旧版本机草稿仍可通过「导入 Word（旧版）」识别和合并；不会自动走同步平台上传或模型。</p>
+    <p v-if="taskId && taskArchived" class="job-archive-note" role="status"><strong>任务已归档只读：</strong>可以查看历史取件、历史导入作业状态及已成功归档的候选；不能上传新的取证作业（平台以 task_archived 拒绝）。本页不上传原件、不自动重传、不修改草稿或归档。</p>
     <section class="import-controls" aria-label="上传审核取证原件">
       <div class="file-row">
         <label for="platform-import-file">单个原件 DOCX（≤20 MiB）</label>
         <input :key="fileInputKey" id="platform-import-file" type="file" accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-          :disabled="busy || !taskId" @change="onFileChange">
+          :disabled="uploadLocked" @change="onFileChange">
         <span v-if="file">{{ file.name }} · {{ formatSize(file.size) }}</span>
       </div>
-      <fieldset class="kind-row" :disabled="busy || !taskId">
+      <fieldset class="kind-row" :disabled="uploadLocked">
         <legend>原件材料类别</legend>
         <label><input v-model="materialKind" type="radio" value="filing_form">备案表（filing_form）</label>
         <label><input v-model="materialKind" type="radio" value="classification_report">定级报告（classification_report）</label>
       </fieldset>
       <p v-if="taskId" class="scope-note">将保存并固定当前任务已确认修订（平台第 {{ currentRevision }} 版）和当前定级对象序号 {{ selectedObjectIndex }}；不发送给模型。</p>
-      <button type="button" class="button primary" :disabled="busy || !file || !!localError || !taskId" @click="startImport">
-        {{ busy && state.phase === 'importing' ? '正在审核取证并生成候选…' : '审核取证并生成候选' }}
+      <button type="button" class="button primary" :disabled="busy || !file || !!localError || !taskId || taskArchived" @click="startImport">
+        {{ uploadLabel }}
       </button>
     </section>
 
     <p v-if="localError" class="error-message" role="alert">{{ localError }}</p>
+    <section v-if="taskId && jobState.phase !== 'idle'" class="import-job" :class="jobState.phase" aria-label="异步导入取证作业" aria-live="polite">
+      <strong>{{ importJobPhaseLabel }}</strong>
+      <p v-if="jobState.message" role="status">{{ jobState.message }}</p>
+      <p v-if="jobState.error" class="job-error" role="alert">{{ jobState.error }}</p>
+      <p v-if="jobState.cancelError" class="job-error" role="alert">{{ jobState.cancelError }}</p>
+      <dl v-if="jobState.job" class="job-meta">
+        <dt>作业编号（唯一身份）</dt><dd><code>{{ jobState.job.jobId }}</code></dd>
+        <dt>作业状态</dt><dd>{{ importJobStatusLabel(jobState.job.status) }} · {{ jobState.created === true ? '本次新建' : jobState.created === false ? '复用已有活跃作业（未重复上传/占额）' : '从平台恢复' }} · 尝试 {{ jobState.job.attempts }} 次</dd>
+        <dt>固定目标</dt><dd>平台第 {{ jobState.job.revision }} 版 · 对象序号 {{ jobState.job.objectIndex }} · {{ jobState.job.materialKind === 'classification_report' ? '定级报告' : '备案表' }}（{{ jobState.job.materialKind }}） · 资源版本 {{ jobState.job.resourceVersion }}</dd>
+        <dt>上传原件元数据</dt><dd>{{ jobState.job.fileName }} · SHA-256 <code>{{ jobState.job.fileDigest }}</code></dd>
+        <dt>取消标记</dt><dd>{{ jobState.job.cancelRequested ? '已登记取消请求，等待最终状态' : '未请求取消' }}</dd>
+        <template v-if="jobState.job.importId"><dt>成功归档取件编号</dt><dd><code>{{ jobState.job.importId }}</code>（仅 succeeded 才 GET 原取件完整候选）</dd></template>
+        <template v-if="jobState.job.errorCode"><dt>安全错误码</dt><dd><code>{{ jobState.job.errorCode }}</code></dd></template>
+        <template v-if="jobState.job.startedAt"><dt>开始时间</dt><dd>{{ jobState.job.startedAt }}</dd></template>
+        <template v-if="jobState.job.finishedAt"><dt>结束时间</dt><dd>{{ jobState.job.finishedAt }}</dd></template>
+        <dt>创建 / 最近更新</dt><dd>{{ jobState.job.createdAt }} / {{ jobState.job.updatedAt }}</dd>
+      </dl>
+      <p v-if="jobState.transientFailures > 0 && jobState.busy" class="job-retry-note" role="status">临时查询失败累计 {{ jobState.transientFailures }} 次<template v-if="jobState.nextRetryMs">，下次退避等待 {{ jobState.nextRetryMs }}ms</template>；有界重试，耗尽后停止自动轮询并可手动重新查询同一 job，绝不重传原件或伪造候选。</p>
+      <div v-if="canCancelImportJob || jobState.retryable" class="job-actions">
+        <button v-if="canCancelImportJob" type="button" class="button neutral" :disabled="jobState.cancelling" @click="cancelImportJob">{{ jobState.cancelling ? '正在登记取消导入作业…' : '取消导入取证作业' }}</button>
+        <button v-if="jobState.retryable === 'poll'" type="button" class="button neutral" :disabled="busy" @click="retryImportJobPoll">重新查询导入作业状态</button>
+        <button v-if="jobState.retryable === 'result'" type="button" class="button neutral" :disabled="busy" @click="retryImportJobResult">重试读取导入作业结果</button>
+        <button v-if="jobState.retryable === 'recovery'" type="button" class="button neutral" :disabled="busy" @click="recoverRecentImportJob">重新发现最近导入作业</button>
+      </div>
+      <p class="job-note">上传成功只表示平台受理了异步作业；queued/running/取消请求中及 202 都不是取件或候选结果。仅 succeeded 且 importId 完整时重新 GET 原取件详情并展示既有候选/采纳界面；失败或取消不读取结果、不显示伪造候选。轮询只更新本作业区域，不清空已有历史筛选、候选选择/采纳/撤销、过期只读或旧稿/旧版提示。本页不调用同步导入 POST。</p>
+    </section>
     <p v-if="state.error" class="error-message" role="alert">{{ state.error }}</p>
     <button v-if="state.pendingKind === 'reload' && !busy" type="button" class="button neutral retry-read" @click="controller.retryDetailLoad()">
       重试读取最新任务版本（不重复写入）
@@ -639,7 +716,16 @@ async function downloadOriginal() {
 .diff-row span { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .diff-row > span:last-child { color: var(--muted); }
 .diff-row.changed > span:last-child { color: #155736; font-weight: 600; }
+.job-archive-note { margin: 0; padding: 9px 12px; border: 1px solid #d7a24c; border-radius: 7px; background: #fff7e8; color: #6d3e05; font-size: 13px; }
+.import-job { display: grid; gap: 8px; padding: 12px 14px; border: 1px solid #8ba9c9; border-radius: 9px; background: #f3f8fe; overflow-wrap: anywhere; }
+.import-job strong { font-size: 16px; color: var(--primary); } .import-job p { margin: 0; color: var(--muted); }
+.import-job.failed, .import-job.error, .import-job.blocked { border-color: #dca08f; background: #fff1ed; } .import-job.failed strong, .import-job.error strong, .import-job.blocked strong { color: #8d2c17; }
+.import-job.cancelled, .import-job.cancel_requested { border-color: #d7a24c; background: #fff7e8; } .import-job.succeeded { border-color: #80b899; background: #edf8f1; }
+.import-job .job-error { color: #8d2c17; } .import-job .job-retry-note { color: #6d3e05; }
+.job-meta { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 3px 10px; margin: 0; font-size: 12px; } .job-meta dt { color: var(--muted); } .job-meta dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.job-actions { display: flex; flex-wrap: wrap; gap: 7px; } .job-note { font-size: 12px; }
 @media (max-width: 760px) {
+  .job-meta { grid-template-columns: 1fr; }
   .candidate-grid { grid-template-columns: 1fr; }
   .actions .button, .import-controls > .button { min-height: 40px; white-space: normal; }
 }

@@ -2211,7 +2211,7 @@ onScopeDispose(() => {
         <PlatformImportPanel v-else-if="tool === 'extract'" :guides="guides" :batch="batch" :owner="owner"
           :task-id="activeTask?.id || ''" :current-revision="taskSaveState.confirmedRevision ?? activeTask?.currentRevision ?? 0"
           :selected-object-index="batch.selected" :prepare="platformCheckTarget" :commit-task-detail="applyImportTaskDetail"
-          @busy="platformImportBusy = $event" />
+          :task-archived="taskArchived" @busy="platformImportBusy = $event" />
         <DeepCheckPanel v-else-if="tool === 'deepcheck'" :guides="guides" :owner="owner" :task-id="activeTask?.id || ''"
           :current-revision="taskSaveState.confirmedRevision ?? activeTask?.currentRevision ?? 0"
           :selected-object-index="batch.selected" :draft-fingerprint="draftFingerprint" :prepare="platformCheckTarget"
