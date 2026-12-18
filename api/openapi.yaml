@@ -2,7 +2,7 @@
 openapi: 3.0.3
 info:
   title: 等保管理端业务接口
-  version: 1.44.0
+  version: 1.45.0
 servers:
 - url: "/api/v1"
 security:
@@ -10253,6 +10253,65 @@ paths:
                 "$ref": "#/components/schemas/Error"
         '503':
           description: storage_unavailable：持久化失败，事务回滚
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/operator/filing-assistant/tasks/{id}/deep-checks/compare":
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    post:
+      servers: [{url: /api}]
+      operationId: operatorAssistantTaskDeepChecksCompare
+      summary: 只读比较同任务两份已归档深度自查的公开问题集合
+      description: 仅同账号同单位运营者、无查询。请求严格仅baseCheckId/currentCheckId两个合法且不同的UUID；base/current仅为比较顺序。复用归档解密读取路径，任一检查不存在/跨任务/跨归属统一404，解密失败统一503存储错误。纯内存按稳定issueId比较；重复、缺失及无法安全配对的occurrence归uncomparable，不猜已修正或新增。不写检查/任务/草稿/审计/配额，不调用助手/审核/模型，无operationId可安全重试；归档任务仍可只读对比。resolved仅表示上次问题的issueId本次未见，不是已核实改正；本对比不是通过证明。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/FilingTaskDeepCheckCompareInput"
+      responses:
+        '200':
+          description: 两份已归档检查的公开元数据、coverage、分类问题及限定文案；不是当前草稿实时检查或通过结论。
+          headers:
+            Cache-Control: {schema: {type: string, enum: [no-store]}}
+            X-Content-Type-Options: {schema: {type: string, enum: [nosniff]}}
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/FilingTaskDeepCheckCompare"
+        '400':
+          description: invalid_input：畸形/缺项/额外字段/非法UUID/两个ID相同（忽略大小写）/非空query
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '401':
+          description: 未登录 authentication_required
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '403':
+          description: 非运营者或权限策略拒绝
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '404':
+          description: not_found：任务不存在、非法任务ID、跨账号/单位、任一归档不存在或不属于该任务统一；不泄露check/issue数据
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '503':
+          description: storage_unavailable：存储失败或任一归档无法解密；不返回部分对比
           content:
             application/json:
               schema:
@@ -21697,6 +21756,90 @@ components:
         status: {type: string, enum: [active]}
         archivedAt: {type: string, format: date-time, nullable: true, description: 恢复后固定为null}
         revision: {type: integer, format: int64, minimum: 1, description: 当前修订号，恢复不增版}
+    FilingTaskDeepCheckCompareInput:
+      type: object
+      additionalProperties: false
+      required: [baseCheckId, currentCheckId]
+      properties:
+        baseCheckId: {type: string, format: uuid, description: '基准归档UUID；仅指定比较顺序，不强制时间先后'}
+        currentCheckId: {type: string, format: uuid, description: '另一归档UUID；忽略大小写后必须与base不同'}
+    FilingTaskDeepCheckCompareCoverage:
+      type: object
+      additionalProperties: false
+      required: [base, current]
+      properties:
+        base: {"$ref": "#/components/schemas/FilingTaskDeepCheckCoverage"}
+        current: {"$ref": "#/components/schemas/FilingTaskDeepCheckCoverage"}
+    FilingTaskDeepCheckPersistedIssue:
+      type: object
+      additionalProperties: false
+      required: [issueId, base, current, messageChanged]
+      properties:
+        issueId: {type: string, description: '两份均非空、各自唯一且精确相等的稳定ID'}
+        base: {"$ref": "#/components/schemas/FilingTaskDeepCheckIssue"}
+        current: {"$ref": "#/components/schemas/FilingTaskDeepCheckIssue"}
+        messageChanged: {type: boolean, description: '仅严格比较base.message与current.message原文；不表示其他字段不变或已修正'}
+    FilingTaskDeepCheckUncomparableIssue:
+      type: object
+      additionalProperties: false
+      required: [side, reason, issueId, issue]
+      properties:
+        side: {type: string, enum: [base, current]}
+        reason: {type: string, enum: [missing_issue_id, duplicate_issue_id, ambiguous_due_to_missing_issue_id]}
+        issueId: {type: string, description: '缺失/全空白时为empty string；重复/歧义时为原非空ID'}
+        issue: {"$ref": "#/components/schemas/FilingTaskDeepCheckIssue"}
+    FilingTaskDeepCheckCompareIssues:
+      type: object
+      additionalProperties: false
+      required: [resolved, persisted, added, uncomparable]
+      properties:
+        resolved: {type: array, items: {"$ref": "#/components/schemas/FilingTaskDeepCheckIssue"}, description: 'base唯一非空ID在current不存在且current无missing-ID条目；只表示上次问题本次未见'}
+        persisted: {type: array, items: {"$ref": "#/components/schemas/FilingTaskDeepCheckPersistedIssue"}, description: '按base出现顺序；同一稳定ID两份各自唯一'}
+        added: {type: array, items: {"$ref": "#/components/schemas/FilingTaskDeepCheckIssue"}, description: 'current唯一非空ID在base不存在且base无missing-ID条目'}
+        uncomparable: {type: array, items: {"$ref": "#/components/schemas/FilingTaskDeepCheckUncomparableIssue"}, description: '先base后current原顺序的不可安全分类occurrence；不参与前三组'}
+    FilingTaskDeepCheckCompareCounts:
+      type: object
+      additionalProperties: false
+      required: [resolved, persisted, added, uncomparable]
+      properties:
+        resolved: {type: integer, minimum: 0}
+        persisted: {type: integer, minimum: 0}
+        added: {type: integer, minimum: 0}
+        uncomparable: {type: integer, minimum: 0, description: '未能安全分类的issue occurrence条数，不等同唯一问题实体数'}
+    FilingTaskDeepCheckCompareQualifiers:
+      type: object
+      additionalProperties: false
+      required: [resolvedMeaning, persistedMeaning, notPassProof, matchingRule]
+      properties:
+        resolvedMeaning: {type: string}
+        persistedMeaning: {type: string}
+        notPassProof: {type: string}
+        matchingRule: {type: string}
+    FilingTaskDeepCheckCompare:
+      type: object
+      additionalProperties: false
+      description: '只读历史归档对比；没有passed/approved/score字段。resolved不代表已核实改正，空组/零counts不代表通过。'
+      required: [taskId, baseCheckId, currentCheckId, baseRevision, currentRevision, baseResourceVersion, currentResourceVersion, baseResultDigest, currentResultDigest, sameRevision, sameResourceVersion, sameObject, baseObjectIndex, currentObjectIndex, coverage, issues, counts, qualifiers, limitations]
+      properties:
+        taskId: {type: string, format: uuid}
+        baseCheckId: {type: string, format: uuid}
+        currentCheckId: {type: string, format: uuid}
+        baseRevision: {type: integer, format: int64, minimum: 1}
+        currentRevision: {type: integer, format: int64, minimum: 1}
+        baseResourceVersion: {type: string}
+        currentResourceVersion: {type: string}
+        baseResultDigest: {type: string, pattern: '^[0-9a-f]{64}$'}
+        currentResultDigest: {type: string, pattern: '^[0-9a-f]{64}$'}
+        sameRevision: {type: boolean}
+        sameResourceVersion: {type: boolean}
+        sameObject: {type: boolean}
+        baseObjectIndex: {type: integer, minimum: 0}
+        currentObjectIndex: {type: integer, minimum: 0}
+        coverage: {"$ref": "#/components/schemas/FilingTaskDeepCheckCompareCoverage"}
+        issues: {"$ref": "#/components/schemas/FilingTaskDeepCheckCompareIssues"}
+        counts: {"$ref": "#/components/schemas/FilingTaskDeepCheckCompareCounts"}
+        qualifiers: {"$ref": "#/components/schemas/FilingTaskDeepCheckCompareQualifiers"}
+        limitations: {type: array, items: {type: string}, description: '动态限定：跨对象不得当同对象修正结论、跨修订/资源、partial覆盖、存在uncomparable；数组可为空但绝不为null'}
   responses:
     PublicationAttachmentDownload:
       description: 文件或浏览器请求范围内的文件字节

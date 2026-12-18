@@ -53,6 +53,23 @@ export interface DeepCheckHistoryState {
   items: TaskDeepCheckSummary[]; nextCursor?: string; loading: boolean; loadingMore: boolean; loaded: boolean; error: string;
 }
 export type DeepCheckExpected = { taskId: string; revision?: number; objectIndex?: number; resourceVersion?: string; checkId?: string }
+export type DeepCheckCompareInput = { baseCheckId: string; currentCheckId: string }
+export type DeepCheckPersistedIssue = { issueId: string; base: DeepCheckIssue; current: DeepCheckIssue; messageChanged: boolean }
+export type DeepCheckUncomparableReason = 'missing_issue_id' | 'duplicate_issue_id' | 'ambiguous_due_to_missing_issue_id'
+export type DeepCheckUncomparableIssue = { side: 'base' | 'current'; reason: DeepCheckUncomparableReason; issueId: string; issue: DeepCheckIssue }
+export type DeepCheckCompareCounts = { resolved: number; persisted: number; added: number; uncomparable: number }
+export type DeepCheckCompareQualifiers = { resolvedMeaning: string; persistedMeaning: string; notPassProof: string; matchingRule: string }
+/** 两份历史归档的只读集合差异；不是通过/验收证明，不写回，不由前端猜配或重算。 */
+export type TaskDeepCheckCompare = {
+  taskId: string; baseCheckId: string; currentCheckId: string; baseRevision: number; currentRevision: number;
+  baseResourceVersion: string; currentResourceVersion: string; baseResultDigest: string; currentResultDigest: string;
+  sameRevision: boolean; sameResourceVersion: boolean; sameObject: boolean; baseObjectIndex: number; currentObjectIndex: number;
+  coverage: { base: DeepCheckCoverage; current: DeepCheckCoverage };
+  issues: { resolved: DeepCheckIssue[]; persisted: DeepCheckPersistedIssue[]; added: DeepCheckIssue[]; uncomparable: DeepCheckUncomparableIssue[] };
+  counts: DeepCheckCompareCounts; qualifiers: DeepCheckCompareQualifiers; limitations: string[];
+}
+export interface DeepCheckCompareState { phase: 'idle' | 'loading' | 'ready' | 'error'; busy: boolean; error: string; result?: TaskDeepCheckCompare }
+export const DEEP_CHECK_COMPARE_UUID = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/
 
 export class DeepCheckContractError extends Error { constructor(message: string) { super(message); this.name = 'DeepCheckContractError' } }
 function isRecord(value: unknown): value is Record<string, unknown> { return value !== null && typeof value === 'object' && !Array.isArray(value) }
@@ -127,10 +144,10 @@ function conclusion(raw: unknown): DeepCheckConclusion {
   const sources = optionalStringList(value.sources, '结论来源'); if (sources !== undefined) item.sources = sources
   return item
 }
-function issue(raw: unknown): DeepCheckIssue {
+function issue(raw: unknown, allowEmptyId = false): DeepCheckIssue {
   const value = record(raw, '问题')
   noUnknown(value, ['issueId', 'ruleId', 'code', 'field', 'subject', 'place', 'kind', 'status', 'message', 'source', 'expected', 'actual', 'wrong', 'correct', 'evidence'], '问题')
-  const item: DeepCheckIssue = { issueId: required(value.issueId, '问题编号'), kind: required(value.kind, '问题种类'),
+  const item: DeepCheckIssue = { issueId: required(value.issueId, '问题编号', allowEmptyId), kind: required(value.kind, '问题种类'),
     status: required(value.status, '问题状态'), message: required(value.message, '问题说明'),
     source: required(value.source, '问题来源', true), evidence: evidenceList(value.evidence, '问题证据') }
   for (const key of ['ruleId', 'code', 'field', 'subject', 'place', 'expected', 'actual', 'wrong', 'correct'] as const) {
@@ -176,7 +193,7 @@ export function validateTaskDeepCheck(raw: unknown, expected: DeepCheckExpected)
   if (!Array.isArray(value.conclusions) || value.conclusions.length > DEEP_CHECK_MAX.conclusions) fail('结论列表')
   if (!Array.isArray(value.issues) || value.issues.length > DEEP_CHECK_MAX.issues) fail('问题列表')
   return { checkId, kind: DEEP_CHECK_KIND, taskId, revision, objectIndex, resourceVersion, inputDigest, resultDigest, status,
-    coverage, conclusions: value.conclusions.map(conclusion), issues: value.issues.map(issue), createdAt }
+    coverage, conclusions: value.conclusions.map(conclusion), issues: value.issues.map(item => issue(item)), createdAt }
 }
 
 export async function requestTaskDeepCheck(taskId: string, input: TaskDeepCheckInput, signal?: AbortSignal) {
@@ -184,6 +201,11 @@ export async function requestTaskDeepCheck(taskId: string, input: TaskDeepCheckI
 }
 export async function getTaskDeepCheck(taskId: string, checkId: string, signal?: AbortSignal) {
   return await api<unknown>(TASKS + '/' + encodeURIComponent(taskId) + '/deep-checks/' + encodeURIComponent(checkId), { apiRoot: ROOT, signal })
+}
+/** 显式只读比较两份历史归档；严格仅规范化后的两个检查ID，无 query/幂等号/客户端问题列表。 */
+export async function requestTaskDeepCheckCompare(taskId: string, input: DeepCheckCompareInput, signal?: AbortSignal) {
+  const checked = normalizeDeepCheckCompareInput(input)
+  return await api<unknown>(TASKS + '/' + encodeURIComponent(taskId) + '/deep-checks/compare', { method: 'POST', apiRoot: ROOT, body: checked, signal })
 }
 /**
  * 用途 生成历史深度自查列表的合法分页查询；只支持 limit/cursor，拒绝额外筛选或畸形游标。
@@ -282,6 +304,132 @@ export function deepCheckIssueField(issue: DeepCheckIssue, guides: Map<string, G
   if (!issue.field || resultObjectIndex !== currentObjectIndex) return undefined
   const guide = guides.get(issue.field)
   return guide ? { fieldId: issue.field, section: guide.section || issue.field } : undefined
+}
+
+/** 输入严格仅两ID、合法UUID、规范化后不相同；绝不接受额外字段、同一条两次或客户端配对提示。 */
+export function normalizeDeepCheckCompareInput(raw: DeepCheckCompareInput): DeepCheckCompareInput {
+  if (!isRecord(raw) || Object.keys(raw).some(key => key !== 'baseCheckId' && key !== 'currentCheckId')) throw new DeepCheckContractError('深度自查对比请求格式无效（仅接受 baseCheckId 与 currentCheckId），未发送请求。')
+  if (typeof raw.baseCheckId !== 'string' || !DEEP_CHECK_COMPARE_UUID.test(raw.baseCheckId) || typeof raw.currentCheckId !== 'string' || !DEEP_CHECK_COMPARE_UUID.test(raw.currentCheckId)) throw new DeepCheckContractError('深度自查对比必须选择两条合法UUID的历史归档，未发送请求。')
+  const baseCheckId = raw.baseCheckId.toLowerCase(), currentCheckId = raw.currentCheckId.toLowerCase()
+  if (baseCheckId === currentCheckId) throw new DeepCheckContractError('不能将同一条历史深度自查选为基准和当前两次；请选择两条不同归档。')
+  return { baseCheckId, currentCheckId }
+}
+function compareCoverage(raw: unknown, label: string): DeepCheckCoverage {
+  const value = record(raw, label)
+  noUnknown(value, ['status', 'gaps', 'limitations', 'reviewed', 'unresolved', 'materialNotice'], label)
+  if (value.status !== 'complete' && value.status !== 'partial') fail(label + '执行状态')
+  const status: DeepCheckStatus = value.status
+  if (!Array.isArray(value.gaps) || value.gaps.length > DEEP_CHECK_MAX.gaps) fail(label + '缺口列表')
+  const gaps = value.gaps.map(gap), limitations = stringList(value.limitations, label + '质量限制')
+  const reviewed = count(value.reviewed, label + '已查数量'), unresolved = count(value.unresolved, label + '未解决数量')
+  if (unresolved > reviewed) fail(label + '未解决数量')
+  if (status === 'complete' && (gaps.length > 0 || limitations.length > 0)) fail(label + '完整覆盖状态与缺口')
+  const materialNotice = optional(value.materialNotice, label + '材料提示')
+  return { status, gaps, limitations, reviewed, unresolved, ...(materialNotice !== undefined ? { materialNotice } : {}) }
+}
+/**
+ * 用途 严格校验只读历史对比回执：exact顶层19字段、两检查身份/摘要/修订/对象/资源、same*一致性、两侧完整覆盖、四组原issue/配对标志、counts与固定限定语。
+ * 参数 raw 为平台响应，expected.taskId 与规范化 base/current ID。返回值规范化对比；不重算分组、不猜配、不接受任何别名/通过结论字段。
+ */
+export function validateTaskDeepCheckCompare(raw: unknown, expected: { taskId: string } & DeepCheckCompareInput): TaskDeepCheckCompare {
+  const expectedInput = normalizeDeepCheckCompareInput({ baseCheckId: expected.baseCheckId, currentCheckId: expected.currentCheckId })
+  const value = record(raw, '历史对比回执')
+  const keys = ['taskId', 'baseCheckId', 'currentCheckId', 'baseRevision', 'currentRevision', 'baseResourceVersion', 'currentResourceVersion', 'baseResultDigest', 'currentResultDigest', 'sameRevision', 'sameResourceVersion', 'sameObject', 'baseObjectIndex', 'currentObjectIndex', 'coverage', 'issues', 'counts', 'qualifiers', 'limitations']
+  noUnknown(value, keys, '历史对比回执'); if (Object.keys(value).length !== keys.length) fail('历史对比回执（字段不完整）')
+  if (value.taskId !== expected.taskId) throw new DeepCheckContractError('深度自查历史对比属于其他任务，未采用。')
+  const baseCheckId = required(value.baseCheckId, '对比基准检查编号'), currentCheckId = required(value.currentCheckId, '对比当前检查编号')
+  if (baseCheckId !== expectedInput.baseCheckId || currentCheckId !== expectedInput.currentCheckId) throw new DeepCheckContractError('深度自查历史对比回执的检查编号或顺序与请求不一致，未采用。')
+  const baseRevision = count(value.baseRevision, '基准修订'), currentRevision = count(value.currentRevision, '当前修订')
+  if (baseRevision <= 0 || currentRevision <= 0) fail('对比修订')
+  const baseObjectIndex = count(value.baseObjectIndex, '基准对象序号'), currentObjectIndex = count(value.currentObjectIndex, '当前对象序号')
+  const baseResourceVersion = required(value.baseResourceVersion, '基准资源版本'), currentResourceVersion = required(value.currentResourceVersion, '当前资源版本')
+  const baseResultDigest = digest(value.baseResultDigest, '基准结果摘要'), currentResultDigest = digest(value.currentResultDigest, '当前结果摘要')
+  for (const key of ['sameRevision', 'sameResourceVersion', 'sameObject'] as const) if (typeof value[key] !== 'boolean') fail('限定标记 ' + key)
+  const sameRevision = value.sameRevision as boolean, sameResourceVersion = value.sameResourceVersion as boolean, sameObject = value.sameObject as boolean
+  if (sameRevision !== (baseRevision === currentRevision) || sameResourceVersion !== (baseResourceVersion === currentResourceVersion) || sameObject !== (baseObjectIndex === currentObjectIndex)) fail('same* 限定与两侧元数据不一致')
+  const cov = record(value.coverage, '覆盖对比'); noUnknown(cov, ['base', 'current'], '覆盖对比'); if (Object.keys(cov).length !== 2) fail('覆盖对比字段不完整')
+  const coverage = { base: compareCoverage(cov.base, '基准覆盖'), current: compareCoverage(cov.current, '当前覆盖') }
+  const groups = record(value.issues, '问题分组'); noUnknown(groups, ['resolved', 'persisted', 'added', 'uncomparable'], '问题分组'); if (Object.keys(groups).length !== 4) fail('问题分组字段不完整')
+  for (const key of ['resolved', 'persisted', 'added', 'uncomparable'] as const) if (!Array.isArray(groups[key])) fail('问题分组 ' + key)
+  const resolvedRaw = groups.resolved as unknown[], persistedRaw = groups.persisted as unknown[], addedRaw = groups.added as unknown[], uncomparableRaw = groups.uncomparable as unknown[]
+  if (resolvedRaw.length > DEEP_CHECK_MAX.issues || persistedRaw.length > DEEP_CHECK_MAX.issues || addedRaw.length > DEEP_CHECK_MAX.issues || uncomparableRaw.length > DEEP_CHECK_MAX.issues * 2) fail('问题分组数量')
+  const resolved = resolvedRaw.map(item => issue(item)), added = addedRaw.map(item => issue(item))
+  const persisted: DeepCheckPersistedIssue[] = persistedRaw.map(item => {
+    const pair = record(item, '仍存在问题配对'); noUnknown(pair, ['issueId', 'base', 'current', 'messageChanged'], '仍存在问题配对'); if (Object.keys(pair).length !== 4) fail('仍存在问题配对字段不完整')
+    const issueId = required(pair.issueId, '配对问题编号'), base = issue(pair.base), current = issue(pair.current)
+    if (base.issueId !== issueId || current.issueId !== issueId) fail('配对问题编号与两侧原始问题不一致')
+    if (typeof pair.messageChanged !== 'boolean' || pair.messageChanged !== (base.message !== current.message)) fail('messageChanged 与两侧 message 原文不一致')
+    return { issueId, base, current, messageChanged: pair.messageChanged }
+  })
+  const uncomparable: DeepCheckUncomparableIssue[] = uncomparableRaw.map(item => {
+    const entry = record(item, '无法配对项'); noUnknown(entry, ['side', 'reason', 'issueId', 'issue'], '无法配对项'); if (Object.keys(entry).length !== 4) fail('无法配对项字段不完整')
+    if (entry.side !== 'base' && entry.side !== 'current') fail('无法配对项 side')
+    if (entry.reason !== 'missing_issue_id' && entry.reason !== 'duplicate_issue_id' && entry.reason !== 'ambiguous_due_to_missing_issue_id') fail('无法配对项 reason')
+    if (typeof entry.issueId !== 'string') fail('无法配对项 issueId')
+    const original = issue(entry.issue, true)
+    if (entry.reason === 'missing_issue_id') { if (entry.issueId !== '' || original.issueId.trim() !== '') fail('缺失编号项的 issueId') }
+    else if (!entry.issueId.trim() || original.issueId !== entry.issueId) fail('无法配对项 issueId 与原始问题不一致')
+    return { side: entry.side as 'base' | 'current', reason: entry.reason as DeepCheckUncomparableReason, issueId: entry.issueId as string, issue: original }
+  })
+  const countsRaw = record(value.counts, '对比计数'); const countKeys = ['resolved', 'persisted', 'added', 'uncomparable'] as const; noUnknown(countsRaw, [...countKeys], '对比计数'); if (Object.keys(countsRaw).length !== 4) fail('对比计数字段不完整')
+  const counts: DeepCheckCompareCounts = { resolved: count(countsRaw.resolved, 'resolved数量'), persisted: count(countsRaw.persisted, 'persisted数量'), added: count(countsRaw.added, 'added数量'), uncomparable: count(countsRaw.uncomparable, 'uncomparable数量') }
+  if (counts.resolved !== resolved.length || counts.persisted !== persisted.length || counts.added !== added.length || counts.uncomparable !== uncomparable.length) fail('对比计数与问题分组不一致')
+  const q = record(value.qualifiers, '对比限定语'); noUnknown(q, ['resolvedMeaning', 'persistedMeaning', 'notPassProof', 'matchingRule'], '对比限定语'); if (Object.keys(q).length !== 4) fail('对比限定语字段不完整')
+  const qualifiers: DeepCheckCompareQualifiers = { resolvedMeaning: required(q.resolvedMeaning, 'resolved限定语'), persistedMeaning: required(q.persistedMeaning, 'persisted限定语'), notPassProof: required(q.notPassProof, '非通过证明限定语'), matchingRule: required(q.matchingRule, '配对规则限定语') }
+  const limitations = stringList(value.limitations, '对比限制')
+  return { taskId: expected.taskId, baseCheckId, currentCheckId, baseRevision, currentRevision, baseResourceVersion, currentResourceVersion, baseResultDigest, currentResultDigest, sameRevision, sameResourceVersion, sameObject, baseObjectIndex, currentObjectIndex, coverage, issues: { resolved, persisted, added, uncomparable }, counts, qualifiers, limitations }
+}
+/** 对比错误：权限/任务或任一归档不存在/存储或解密不可用/协议畸形均不返回部分对比，也不改写历史列表。 */
+export function deepCheckCompareErrorMessage(error: unknown) {
+  if (error instanceof DeepCheckContractError) return error.message + ' 本次未采用对比结果，也未改动历史归档或当前候选。'
+  if (error instanceof ApiError) {
+    if (error.code === 'invalid_input' || error.status === 400) return '平台未接受深度自查历史对比请求（检查编号缺失、非法、选到同一条或请求含额外字段），未执行对比、未取得结果。请从历史列表重新选择两条不同归档。'
+    if (error.code === 'authentication_required' || error.status === 401) return '登录状态已失效，未取得深度自查历史对比结果；请重新登录后再试，已有历史归档仍保留。'
+    if (error.code === 'permission_denied' || error.status === 403) return '当前账号无权对该任务执行深度自查历史对比，未取得结果；不显示为没有差异或已修正。'
+    if (error.code === 'not_found' || error.status === 404) return '任务或任一深度自查归档不存在、已失效，或不属于当前任务/账号单位；平台不披露具体哪条不存在，本次未取得对比。历史列表保留，请刷新核对后重试。'
+    if (error.code === 'storage_unavailable' || error.status === 503) return '平台存储或任一历史归档解密暂不可用，本次未取得完整对比、未采用部分结果；保留原历史列表并清除旧对比。请稍后手动重试，不把不可用当作没有遗留问题或已修正。'
+    if (error.status === 429) return '平台服务正忙，未取得深度自查历史对比，也未采用部分结果；请稍后手动重试，不把繁忙当没有差异或已通过。'
+    if (error.status >= 500) return '平台暂时无法读取或比较两份历史归档，本次未取得完整对比、未采用部分结果；请稍后手动重试，不显示为通过或已修正。'
+    return '深度自查历史对比未完成：' + (error.message || '平台拒绝了本次请求') + '。未采用不完整结果，也不改写任何归档或当前候选。'
+  }
+  if (error instanceof TypeError || error instanceof SyntaxError) return '无法连接平台或未取得完整对比回执，本次未取得可信结果；未采用部分结果，也不把网络失败当作没有差异。请稍后手动重试。'
+  return error instanceof Error && error.message ? error.message : '深度自查历史对比未完成，请稍后重试。'
+}
+export interface DeepCheckCompareOptions { taskId: () => string | null; compare?: typeof requestTaskDeepCheckCompare; onState?: (state: DeepCheckCompareState) => void }
+function initialCompareState(): DeepCheckCompareState { return { phase: 'idle', busy: false, error: '' } }
+/**
+ * 用途 管理显式只读历史对比：校验输入→POST 两检查ID→严格校验回执；不加载当前候选、不调用保存/模型。
+ * 参数 options 提供当前任务与可替换端点/观察器。失败清空结果与 loading，手动重试由用户再次触发。
+ */
+export class DeepCheckCompareController {
+  private state: DeepCheckCompareState = initialCompareState()
+  private readonly options: DeepCheckCompareOptions
+  private readonly compareApi: typeof requestTaskDeepCheckCompare
+  private controller?: AbortController
+  private disposed = false
+  constructor(options: DeepCheckCompareOptions) { this.options = options; this.compareApi = options.compare ?? requestTaskDeepCheckCompare; this.emit() }
+  private emit() { this.options.onState?.({ ...this.state, ...(this.state.result ? { result: structuredClone(this.state.result) } : {}) }) }
+  private update(next: Partial<DeepCheckCompareState>) { this.state = { ...this.state, ...next }; this.emit() }
+  snapshot() { return this.state }
+  attachTask() { this.controller?.abort(); this.controller = undefined; this.state = initialCompareState(); this.emit() }
+  async compare(baseCheckId: string, currentCheckId: string): Promise<TaskDeepCheckCompare | null> {
+    if (this.disposed || this.state.busy) return null
+    let input: DeepCheckCompareInput
+    try { input = normalizeDeepCheckCompareInput({ baseCheckId, currentCheckId }) } catch (error) { this.update({ phase: 'error', busy: false, error: deepCheckCompareErrorMessage(error), result: undefined }); return null }
+    const taskId = this.options.taskId(); if (!taskId) { this.update({ phase: 'error', busy: false, error: '当前没有平台任务，不能对比历史深度自查。', result: undefined }); return null }
+    this.controller?.abort(); const controller = new AbortController(); this.controller = controller
+    this.update({ phase: 'loading', busy: true, error: '', result: undefined })
+    try {
+      const raw = await this.compareApi(taskId, input, controller.signal)
+      if (this.disposed || controller.signal.aborted) return null
+      const result = validateTaskDeepCheckCompare(raw, { taskId, ...input })
+      this.update({ phase: 'ready', busy: false, error: '', result }); return result
+    } catch (error) {
+      if (this.disposed || controller.signal.aborted || isAbort(error)) return null
+      this.update({ phase: 'error', busy: false, error: deepCheckCompareErrorMessage(error), result: undefined }); return null
+    }
+  }
+  dispose() { this.disposed = true; this.controller?.abort() }
 }
 
 export type DeepCheckFailureKind = 'blocked' | 'conflict' | 'archived' | 'resource_version' | 'quota' | 'invalid' | 'failed' | 'timeout' | 'unavailable'

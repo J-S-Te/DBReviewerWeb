@@ -2208,6 +2208,7 @@ onScopeDispose(() => {
         <DeepCheckPanel v-else-if="tool === 'deepcheck'" :guides="guides" :owner="owner" :task-id="activeTask?.id || ''"
           :current-revision="taskSaveState.confirmedRevision ?? activeTask?.currentRevision ?? 0"
           :selected-object-index="batch.selected" :draft-fingerprint="draftFingerprint" :prepare="platformCheckTarget"
+          :compare-blocked="taskSaveState.phase === 'saving' || taskSaveState.phase === 'dirty' || taskSaveState.phase === 'conflict' || taskBusy === 'version' || taskBusy === 'open' || factConfirmHold || resourceRefreshHold"
           @busy="deepCheckBusy = $event" @locate="locateDeepCheck" @refresh-resource="refreshResourceVersion" />
         <HandoffPanel v-else-if="tool === 'handoff'" :owner="owner" :task-id="activeTask?.id || ''"
           :current-revision="taskSaveState.confirmedRevision ?? activeTask?.currentRevision ?? 0"

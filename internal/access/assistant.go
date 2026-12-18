@@ -38,6 +38,7 @@ const (
 	AssistantTaskRefreshResourceVersion = "POST /api/operator/filing-assistant/tasks/{id}/refresh-resource-version"
 	AssistantTaskGuidanceTurn           = "POST /api/operator/filing-assistant/tasks/{id}/guidance/turn"
 	AssistantTaskUnarchive              = "POST /api/operator/filing-assistant/tasks/{id}/unarchive"
+	AssistantTaskDeepCheckCompare       = "POST /api/operator/filing-assistant/tasks/{id}/deep-checks/compare"
 	ExternalProcessingHeader            = "X-Authorize-External-Processing"
 )
 
@@ -63,7 +64,7 @@ func assistantTaskPattern(pattern string) bool {
 		AssistantTaskVersions, AssistantTaskVersion, AssistantTaskRestore,
 		AssistantTaskPreflight, AssistantTaskExports, AssistantTaskCheck,
 		AssistantTaskImportCreate, AssistantTaskImportList, AssistantTaskImport, AssistantTaskImportOriginal, AssistantTaskImportApply, AssistantTaskImportUndo,
-		AssistantTaskDeepCheckCreate, AssistantTaskDeepCheckList, AssistantTaskDeepCheck, AssistantTaskHandoffCreate, AssistantTaskHandoff, AssistantTaskFactConfirm, AssistantTaskRefreshResourceVersion, AssistantTaskGuidanceTurn, AssistantTaskUnarchive:
+		AssistantTaskDeepCheckCreate, AssistantTaskDeepCheckList, AssistantTaskDeepCheck, AssistantTaskHandoffCreate, AssistantTaskHandoff, AssistantTaskFactConfirm, AssistantTaskRefreshResourceVersion, AssistantTaskGuidanceTurn, AssistantTaskUnarchive, AssistantTaskDeepCheckCompare:
 		return true
 	}
 	return false

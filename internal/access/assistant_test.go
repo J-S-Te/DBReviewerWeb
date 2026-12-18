@@ -57,6 +57,7 @@ func TestAssistantTaskAccess(t *testing.T) {
 		{AssistantTaskRefreshResourceVersion, prefix + "/tasks/11111111-1111-4111-8111-111111111111/refresh-resource-version"},
 		{AssistantTaskGuidanceTurn, prefix + "/tasks/11111111-1111-4111-8111-111111111111/guidance/turn"},
 		{AssistantTaskUnarchive, prefix + "/tasks/11111111-1111-4111-8111-111111111111/unarchive"},
+		{AssistantTaskDeepCheckCompare, prefix + "/tasks/11111111-1111-4111-8111-111111111111/deep-checks/compare"},
 		{AssistantTaskImport, prefix + "/tasks/11111111-1111-4111-8111-111111111111/imports/22222222-2222-4222-8222-222222222222"},
 		{AssistantTaskImportOriginal, prefix + "/tasks/11111111-1111-4111-8111-111111111111/imports/22222222-2222-4222-8222-222222222222/original"},
 		{AssistantTaskImportApply, prefix + "/tasks/11111111-1111-4111-8111-111111111111/imports/22222222-2222-4222-8222-222222222222/apply"},
