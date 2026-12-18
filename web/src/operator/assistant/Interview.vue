@@ -3,24 +3,49 @@ import { computed, ref, shallowRef, watch } from 'vue'
 import type { Batch } from './batch'
 import { optionValues, toggleOption, type Guide, type Values } from './fields'
 import {
-  businessFacts, confirmInterview, followUps, questions, reviewInterview, sharedNames, stages,
-  type ReviewRow,
+  adoptedGuidanceState, businessFacts, clearGuidanceAnswer, confirmInterview, deferGuidanceQuestion,
+  followUps, interviewGuidanceView, promptFor, questions, recordGuidanceAnswer, restoreGuidanceQuestion,
+  reviewInterview, setGuidanceStep, sharedNames, stages, type PendingQuestion, type ReviewRow,
 } from './interview'
+import {
+  decodeGuidanceState, emptyGuidanceState, validateGuidanceState, type DeferReason, type GuidanceStateV1,
+} from './guidanceState'
 
-const props = defineProps<{ guides: Guide[]; values: Values; batch: Batch }>()
-const emit = defineEmits<{ apply: [values: Values]; locate: [id: string] }>()
-const step = ref(0)
-const answers = ref<Values>({})
-const sources = ref<Values>({})
+const props = defineProps<{ guides: Guide[]; values: Values; batch: Batch; taskId?: string; guidanceRaw?: string }>()
+const emit = defineEmits<{ apply: [values: Values]; locate: [id: string]; guidance: [state: GuidanceStateV1 | null] }>()
 const selected = ref<string[]>([])
 const review = shallowRef<ReviewRow[]>([])
 const error = ref('')
+const issue = ref('')
+const activePrompt = ref<string | null>(null)
 const current = computed(() => props.batch.objects[props.batch.selected]!)
-const merged = computed(() => ({ ...props.values, ...answers.value }))
-const visible = computed(() => questions(props.guides, props.values, answers.value))
-const prompts = computed(() => visible.value.filter(row => row.stage === step.value))
+/** 草稿归属当前任务、对象、表六和当前引导；本地无平台任务时仅内存，不向平台保存。 */
+function expectedContext() {
+  return { taskId: props.taskId || '__memory_only__', objectIndex: props.batch.selected,
+    sheetIndex: current.value?.current ?? 0, guides: props.guides }
+}
+const state = ref<GuidanceStateV1>(emptyGuidanceState(expectedContext()))
+const step = computed(() => state.value.step)
+const answers = computed(() => state.value.answers)
+const sources = computed(() => state.value.sources)
+const merged = computed(() => ({ ...props.values, ...state.value.answers }))
+const view = computed(() => interviewGuidanceView(props.guides, props.values, state.value))
+const guideIndex = computed(() => new Map(props.guides.map(guide => [guide.fieldId, guide])))
+const activeAnswered = computed<PendingQuestion | null>(() => {
+  const id = activePrompt.value
+  if (!id) return null
+  const item = view.value.answered.find(entry => entry.id === id && entry.stage === step.value)
+  const guide = guideIndex.value.get(id)
+  if (!item || !guide) return null
+  return { stage: item.stage, guide, prompt: item.prompt, stale: false, prior: state.value.answers[id] ?? '' }
+})
+const prompts = computed(() => {
+  const list = view.value.pending.filter(row => row.stage === step.value)
+  if (activeAnswered.value && !list.some(row => row.guide.fieldId === activeAnswered.value!.guide.fieldId)) list.push(activeAnswered.value)
+  return list
+})
 const names = computed(() => sharedNames(props.guides, props.values))
-const facts = computed(() => businessFacts(props.guides, props.values, answers.value))
+const facts = computed(() => businessFacts(props.guides, props.values, state.value.answers))
 const conflicts = computed(() => facts.value.filter(item => item.conflict))
 const hints = computed(() => followUps(merged.value))
 const reviewing = computed(() => step.value === stages.length)
@@ -35,69 +60,104 @@ const affected = computed(() => {
   return Array.from(peers.values())
 })
 
-watch([current, () => current.value?.current], () => {
-  answers.value = {}
-  sources.value = {}
-  move(0)
-})
-
+function sameState(left: GuidanceStateV1, right: GuidanceStateV1) { return JSON.stringify(left) === JSON.stringify(right) }
 /**
- * 用途 在本次访谈内记录手填答案或所选同义名称，清空时会保留原稿。
- * 参数 id 为问题编号，value 为回答，source 为可选的原稿来源栏目。
+ * 用途 仅在平台确认保存时发送未确认访谈草稿；空草稿且位于第一步时发送 null 以移除元数据。
+ * 参数 无。
+ * 返回值 无；本地事件不表示平台已保存，工作台仍由 Saver 决定真实状态。
+ */
+function emitGuidance() {
+  if (!props.taskId) return
+  const checked = validateGuidanceState(state.value, expectedContext())
+  if (!checked.state) { issue.value = checked.issue ?? '访谈草稿归属无效，未发送保存。'; return }
+  if (!Object.keys(checked.state.answers).length && !Object.keys(checked.state.deferred).length && checked.state.step === 0) emit('guidance', null)
+  else emit('guidance', checked.state)
+}
+function commit(next: GuidanceStateV1) { state.value = next; error.value = ''; emitGuidance() }
+/**
+ * 用途 从当前对象/表六/任务对应元数据恢复草稿；损坏、错版或错归属只提示并忽略，不自动采用旧答案。
+ * 参数 无。
  * 返回值 无。
  */
+function restoreFromProps() {
+  const expected = expectedContext()
+  const decoded = decodeGuidanceState(props.guidanceRaw, expected)
+  const next = decoded.state ?? emptyGuidanceState(expected)
+  const unchanged = !!decoded.state && sameState(state.value, next)
+  error.value = ''; selected.value = []; activePrompt.value = null
+  if (unchanged) { issue.value = ''; return }
+  state.value = next
+  issue.value = decoded.issue ?? ''
+  review.value = []
+  if (next.step === stages.length) {
+    try { review.value = reviewInterview(props.guides, props.values, next.answers, next.sources) }
+    catch { state.value = { ...next, step: 0 }; issue.value = '已恢复访谈位置，但当前正式内容无法生成差异；请重新核对回答。' }
+  }
+}
+watch([() => props.taskId, () => props.batch.selected, () => current.value?.current,
+  () => props.guidanceRaw, () => props.guides], restoreFromProps, { immediate: true })
+
+/**
+ * 用途 在本次访谈草稿内记录手填答案或所选同义名称；只在草稿中，不写正式值。
+ * 参数 id 为问题编号，value 为回答，source 为可选的原稿来源栏目。
+ * 返回值 无；空白撤销草稿回答，依据随当前引导与正式值计算。
+ */
 function answer(id: string, value: string, source = '') {
-  answers.value[id] = value
-  sources.value[id] = source
-  error.value = ''
+  activePrompt.value = id
+  commit(recordGuidanceAnswer(state.value, props.guides, props.values, id, value, source))
 }
-
-/**
- * 用途 沿用专业表单的选项排序、多选和排他规则。
- * 参数 guide 为问题对应的原件指引，option 为点击的选项名称。
- * 返回值 无，仅更新访谈内的候选答案。
- */
+/** 沿用专业表单的选项排序、多选和排他规则，仅更新访谈草稿。 */
 function choose(guide: Guide, option: string) {
-  const id = guide.fieldId
-  answer(id, toggleOption(guide.validatorRule, merged.value[id] ?? '', option))
+  answer(guide.fieldId, toggleOption(guide.validatorRule, merged.value[guide.fieldId] ?? '', option))
 }
-
-/**
- * 用途 切换步骤或生成待核实的逐栏预览，重新预览时清空上次勾选。
- * 参数 next 为目标步骤，末步进入复核。
- * 返回值 无，预览失败时停留在回答页。
- */
+function defer(id: string, reason: DeferReason) {
+  activePrompt.value = null
+  commit(deferGuidanceQuestion(state.value, props.guides, props.values, id, reason))
+}
+function restoreDeferred(id: string) {
+  const prompt = promptFor(id)
+  const next = restoreGuidanceQuestion(state.value, id)
+  activePrompt.value = null; selected.value = []; review.value = []
+  commit({ ...next, step: prompt?.stage ?? next.step })
+}
+function clearAnswer(id: string) {
+  if (activePrompt.value === id) activePrompt.value = null
+  commit(clearGuidanceAnswer(state.value, id))
+}
+function correctAnswer(id: string) {
+  const prompt = promptFor(id)
+  if (!prompt) return
+  activePrompt.value = id; selected.value = []; review.value = []
+  commit({ ...state.value, step: prompt.stage })
+}
+/** 切换步骤或生成待核实的逐栏预览；步骤仅作访谈草稿位置保存。 */
 function move(next: number) {
-  error.value = ''
-  selected.value = []
+  if (!Number.isInteger(next) || next < 0 || next > stages.length) return
+  error.value = ''; selected.value = []; activePrompt.value = null
   try {
-    review.value = next === stages.length
-      ? reviewInterview(props.guides, props.values, answers.value, sources.value) : []
-    step.value = next
+    const rows = next === stages.length ? reviewInterview(props.guides, props.values, state.value.answers, state.value.sources) : []
+    state.value = setGuidanceStep(state.value, next)
+    review.value = rows
+    emitGuidance()
   } catch (problem) {
     error.value = problem instanceof Error ? problem.message : '请检查访谈答案'
   }
 }
-
-/**
- * 用途 切换单个差异的人工确认状态。
- * 参数 id 为原件栏位编号。
- * 返回值 无。
- */
 function toggle(id: string) {
-  selected.value = selected.value.includes(id)
-    ? selected.value.filter(key => key !== id) : [...selected.value, id]
+  selected.value = selected.value.includes(id) ? selected.value.filter(key => key !== id) : [...selected.value, id]
 }
-
-/**
- * 用途 用户确认差异后将已选字段交给工作台统一编辑并保留原风险。
- * 参数 无。
- * 返回值 无，条件未满足时保持预览供调整。
- */
+/** 用户确认差异后先把已完整采纳的回答从草稿清理，再由工作台统一写入正式字段并等待平台回执。 */
 function apply() {
   try {
     const delta = confirmInterview(review.value, selected.value, props.values, props.guides)
-    if (Object.keys(delta).length) emit('apply', delta)
+    if (!Object.keys(delta).length) return
+    const next = adoptedGuidanceState(state.value, props.guides, props.values, selected.value, delta)
+    state.value = next; activePrompt.value = null
+    emitGuidance()
+    emit('apply', delta)
+    selected.value = []
+    try { review.value = reviewInterview(props.guides, { ...props.values, ...delta }, next.answers, next.sources) }
+    catch { review.value = []; error.value = '已采纳所选字段；剩余访谈草稿需重新核对，未自动写入。' }
   } catch (problem) {
     error.value = problem instanceof Error ? problem.message : '请重新核对差异'
   }
@@ -108,7 +168,10 @@ function apply() {
   <section class="interview">
     <h2>智能访谈与共享事实</h2>
     <p>当前对象 {{ batch.selected + 1 }} · 表六 {{ current.current + 1 }}。
-      回答仅供本机整理，可以跳过或改用专业表单。关闭后不保留尚未采纳的回答。</p>
+      <template v-if="taskId">未确认回答仅作为本平台任务的访谈草稿交给保存流程（未写入正式字段，也不发送给模型）；是否保存成功以平台回执和页面保存状态为准，确认保存后可跨设备恢复。只有点击核对差异并确认写入后才更新正式表单。</template>
+      <template v-else>当前未连接平台任务，未确认回答只保留在本次页面内存，关闭不保留，也不会写入正式字段。</template>
+      可以稍后补、暂不清楚或改用专业表单。</p>
+    <p v-if="issue" class="warning banner" role="status">{{ issue }}</p>
     <div role="group" aria-label="访谈步骤" class="row stages">
       <button v-for="(stage, i) in stages" :key="stage" type="button"
         :aria-pressed="step === i" @click="move(i)">{{ i + 1 }} {{ stage }}</button>
@@ -122,31 +185,38 @@ function apply() {
 
     <div v-if="!reviewing" class="columns">
       <div>
-        <p v-if="step === 3">不同数据类别可在专业表单新增表六。此处只填写当前一张和本对象的总体描述。</p>
+        <p v-if="step === 3">不同数据类别可在专业表单新增表六。此处只填写当前一张和本对象的总体描述；数据项访谈草稿只绑定当前表六。</p>
         <p v-if="step === 4">请说明可核实的影响。等级、受损矩阵和结论须另行人工确认。</p>
-        <p v-if="!prompts.length">这一步没有适用的追问，可以继续。</p>
+        <p v-if="!prompts.length">这一步没有待答问题。已回答的可查看或纠正，暂缓的可恢复作答，也可以继续。</p>
         <div class="scroll" :key="step">
-          <fieldset v-for="{ guide, prompt } in prompts" :key="guide.fieldId">
-            <legend>{{ prompt }}</legend>
-            <p>{{ guide.section }} · {{ guide.howToFill }}</p>
-            <div v-if="guide.validatorRule.options?.length" class="row options">
-              <label v-for="option in guide.validatorRule.options" :key="option" class="choice">
-                <input :type="guide.validatorRule.type === 'multi_select' ? 'checkbox' : 'radio'"
-                  :name="'interview-' + guide.fieldId" :value="option"
-                  :checked="optionValues(guide.validatorRule, merged[guide.fieldId] ?? '').includes(option)"
-                  @change="choose(guide, option)">{{ option }}
+          <fieldset v-for="row in prompts" :key="row.guide.fieldId">
+            <legend>{{ row.prompt }}</legend>
+            <p>{{ row.guide.section }} · {{ row.guide.howToFill }}</p>
+            <p v-if="row.stale" class="warning">问题依据或对应正式值已变化，旧草稿仅作参考，请重新确认；不会自动当作已采纳。</p>
+            <div v-if="row.guide.validatorRule.options?.length" class="row options">
+              <label v-for="option in row.guide.validatorRule.options" :key="option" class="choice">
+                <input :type="row.guide.validatorRule.type === 'multi_select' ? 'checkbox' : 'radio'"
+                  :name="'interview-' + row.guide.fieldId" :value="option"
+                  :checked="optionValues(row.guide.validatorRule, merged[row.guide.fieldId] ?? '').includes(option)"
+                  @change="choose(row.guide, option)">{{ option }}
               </label>
             </div>
-            <textarea v-else-if="guide.docType === 'grading_report' ||
-              guide.fieldId === 'form_t2_04_business_description'"
-              rows="3" :aria-label="prompt" :value="merged[guide.fieldId] ?? ''"
-              placeholder="只写已确认的事实，可先留空"
-              @input="answer(guide.fieldId, ($event.target as HTMLTextAreaElement).value)"></textarea>
-            <input v-else :value="merged[guide.fieldId] ?? ''" :aria-label="prompt"
-              :inputmode="guide.validatorRule.type === 'positive' ? 'numeric' : 'text'"
-              @input="answer(guide.fieldId, ($event.target as HTMLInputElement).value)">
-            <button v-if="Object.hasOwn(answers, guide.fieldId)" type="button" class="text-action"
-              @click="delete answers[guide.fieldId]">撤销此回答</button>
+            <textarea v-else-if="row.guide.docType === 'grading_report' ||
+              row.guide.fieldId === 'form_t2_04_business_description'"
+              rows="3" :aria-label="row.prompt" :value="merged[row.guide.fieldId] ?? ''"
+              placeholder="只写已确认的事实，可稍后补"
+              @input="answer(row.guide.fieldId, ($event.target as HTMLTextAreaElement).value)"></textarea>
+            <input v-else :value="merged[row.guide.fieldId] ?? ''" :aria-label="row.prompt"
+              :inputmode="row.guide.validatorRule.type === 'positive' ? 'numeric' : 'text'"
+              @input="answer(row.guide.fieldId, ($event.target as HTMLInputElement).value)">
+            <div class="row prompt-actions">
+              <button v-if="activePrompt === row.guide.fieldId && Object.hasOwn(answers, row.guide.fieldId)"
+                type="button" class="button neutral small" @click="activePrompt = null">完成回答</button>
+              <button v-if="Object.hasOwn(answers, row.guide.fieldId)" type="button" class="text-action"
+                @click="clearAnswer(row.guide.fieldId)">撤销此回答</button>
+              <button type="button" class="text-action" @click="defer(row.guide.fieldId, 'later')">稍后补</button>
+              <button type="button" class="text-action" @click="defer(row.guide.fieldId, 'unclear')">暂不清楚</button>
+            </div>
           </fieldset>
         </div>
         <div class="row actions">
@@ -154,11 +224,38 @@ function apply() {
           <button type="button" class="button primary" @click="move(step + 1)">
             {{ step === stages.length - 1 ? '查看差异' : '下一步' }}
           </button>
-          <small>未回答或留空的栏目保留原值</small>
+          <small>未回答或留空的栏目保留原值；草稿回答只有确认写入后才进正式字段</small>
         </div>
       </div>
 
-      <aside class="scroll" aria-label="事实来源和追问">
+      <aside class="scroll" aria-label="事实来源、暂缓与已回答">
+        <template v-if="view.deferred.length">
+          <h3>暂缓与不清楚 · {{ view.deferred.length }}</h3>
+          <p>暂缓项不重复追问；依据变化或切回后会重新列为待答。</p>
+          <article v-for="item in view.deferred" :key="item.id" class="deferred">
+            <button class="text-action" type="button" @click="restoreDeferred(item.id)">恢复作答</button>
+            <strong>{{ item.prompt }}</strong>
+            <small>{{ item.section }} · {{ item.reason === 'later' ? '稍后补' : '暂不清楚' }}
+              <template v-if="!item.active"> · 依据已变化，已重新列为待答</template>
+              <template v-else-if="!item.applicable"> · 当前条件下不适用</template>
+            </small>
+          </article>
+        </template>
+        <template v-if="view.answered.length">
+          <h3>已回答草稿 · {{ view.answered.length }}</h3>
+          <p>依据未变的问题不重复作为待答；未确认写入前不会修改正式字段。</p>
+          <article v-for="item in view.answered" :key="item.id" class="answered">
+            <strong>{{ item.prompt }}</strong>
+            <small>{{ item.section }} · {{ item.adopted ? '正式字段已是此值' : item.active ? '已回答，未写入正式字段' : item.needsReview ? '依据已变化，待复查' : '已回答' }}
+              <template v-if="!item.applicable"> · 当前条件下不适用</template>
+            </small>
+            <p>{{ item.answer }}</p>
+            <div class="row">
+              <button v-if="item.applicable" class="text-action" type="button" @click="correctAnswer(item.id)">纠正此回答</button>
+              <button class="text-action" type="button" @click="clearAnswer(item.id)">撤销草稿回答</button>
+            </div>
+          </article>
+        </template>
         <h3>已有名称与出处</h3>
         <p>选用一个名称后，仍需逐栏确认要同步的位置。</p>
         <article v-for="group in names" :key="group.fact">
@@ -194,7 +291,7 @@ function apply() {
     <template v-else>
       <p>单位名称会影响整批 {{ batch.objects.length }} 个对象的封面和表一。
         报告与表二只修改当前对象，请另行检查其他报告的单位落款。</p>
-      <p v-if="!review.length">本次没有待写入的差异。可以返回访谈补充回答。</p>
+      <p v-if="!review.length">本次没有待写入的差异。已完整采纳的回答已从草稿清理；可返回访谈补充回答。</p>
       <div v-else class="columns">
         <div>
           <div class="row">
@@ -246,6 +343,7 @@ h2 { font-size: 18px; color: var(--primary); padding-right: 35px; }
 h3 { font-size: 15px; }
 p, small { color: var(--muted); font-size: 13px; }
 .warning { color: #8a450a; }
+.banner { padding: 8px 11px; border: 1px solid #d7a24c; border-radius: 7px; background: #fff7e8; }
 .error-message { color: #b42318; }
 .columns { display: grid; grid-template-columns: minmax(0, 2fr) minmax(255px, 1fr); gap: 18px; }
 .columns > *, .interview > * { min-width: 0; }
@@ -260,6 +358,10 @@ aside { background: var(--c-primary-50); border-radius: 9px; padding: 14px; }
 aside article, details, .actions { margin-top: 12px; padding-top: 8px; border-top: 1px solid var(--line); }
 aside article + h3 { margin-top: 14px; }
 .fact, aside p { margin-top: 6px; }
+aside article strong { display: block; }
+.answered p { color: var(--text); white-space: pre-wrap; }
+.prompt-actions { margin-top: 7px; gap: 12px; }
+.text-action { font-size: 12px; padding: 0; font-weight: 500; }
 summary { cursor: pointer; }
 fieldset { min-width: 0; margin: 10px 0 15px; border: 0; padding: 0 6px 0 0; }
 legend { font-weight: 600; padding: 0; }

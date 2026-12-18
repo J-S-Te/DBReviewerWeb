@@ -195,3 +195,89 @@ test('共享事实显示原表与访谈出处，云技术冲突只提醒，隐�
   assert.ok(facts.find(item => item.id === tech).conflict)
   assert.equal(current[cloud], '1')
 })
+
+test('访谈 SSR 从版本 1 平台草稿恢复已回答/暂缓并显示入口；坏草稿只提示不崩溃不采用', async () => {
+  const { createSSRApp, h } = await import('vue')
+  const { renderToString } = await import('vue/server-renderer')
+  const { newBatch } = await import('../src/operator/assistant/batch.ts')
+  const { emptyGuidanceState } = await import('../src/operator/assistant/guidanceState.ts')
+  const { recordGuidanceAnswer, deferGuidanceQuestion } = await import('../src/operator/assistant/interview.ts')
+  const Panel = await loadInterview()
+  const values = { [cloud]: '1' }
+  const expected = { taskId: 'task-guidance', objectIndex: 0, sheetIndex: 0, guides }
+  let state = emptyGuidanceState(expected)
+  state = recordGuidanceAnswer(state, guides, values, intro, '业主通过小程序办理报修，暂未涉及线上缴费。')
+  state = deferGuidanceQuestion(state, guides, values, object, 'later')
+  const html = await renderToString(createSSRApp({ render: () => h(Panel, { guides, values, batch: newBatch(),
+    taskId: expected.taskId, guidanceRaw: JSON.stringify(state) }) }))
+  assert.match(html, /未确认回答仅作为本平台任务的访谈草稿交给保存流程（未写入正式字段，也不发送给模型）/)
+  assert.match(html, /是否保存成功以平台回执和页面保存状态为准/)
+  assert.match(html, /已回答草稿 · 1/)
+  assert.match(html, /业主通过小程序办理报修，暂未涉及线上缴费。/)
+  assert.match(html, /暂缓与不清楚 · 1/)
+  assert.match(html, /稍后补/)
+  assert.match(html, /恢复作答/)
+  assert.match(html, /更正此回答|纠正此回答/)
+  const corrupt = await renderToString(createSSRApp({ render: () => h(Panel, { guides, values, batch: newBatch(),
+    taskId: expected.taskId, guidanceRaw: '{not-json' }) }))
+  assert.match(corrupt, /访谈草稿已损坏，无法解析，已忽略/)
+  assert.match(corrupt, /智能访谈与共享事实/)
+  assert.doesNotMatch(corrupt, /业主通过小程序办理报修/)
+  const otherObject = await renderToString(createSSRApp({ render: () => h(Panel, { guides, values, batch: { ...newBatch(), selected: 0,
+    objects: [{ ...newBatch().objects[0], guidanceRaw: JSON.stringify({ ...state, objectIndex: 1 }) }] },
+    taskId: expected.taskId, guidanceRaw: JSON.stringify({ ...state, objectIndex: 1 }) }) }))
+  assert.match(otherObject, /其他定级对象或对象顺序已变化，已忽略/)
+  assert.doesNotMatch(otherObject, /业主通过小程序办理报修/)
+})
+
+test('访谈面板仅通过 guidance 事件发出未确认草稿；稍后补/恢复不改正式值、不触发写入确认', async () => {
+  const { createRenderer, h, nextTick } = await import('vue')
+  const { newBatch } = await import('../src/operator/assistant/batch.ts')
+  const { validateGuidanceState } = await import('../src/operator/assistant/guidanceState.ts')
+  const Panel = await loadInterview()
+  const renderer = createRenderer({
+    createElement: tag => hostNode(tag), createText: text => hostNode('#text', text), createComment: () => hostNode('#comment'),
+    setText: (node, text) => { node.text = text },
+    setElementText: (node, text) => { node.children = []; node.text = text },
+    patchProp: (node, key, old, value) => { node.props[key] = value },
+    parentNode: node => node.parent,
+    nextSibling: node => node.parent?.children[node.parent.children.indexOf(node) + 1],
+    insert: (node, parent, before) => { node.parent = parent; parent.children.splice(before ? parent.children.indexOf(before) : parent.children.length, 0, node) },
+    remove: node => node.parent?.children.splice(node.parent.children.indexOf(node), 1),
+  })
+  const root = hostNode('main')
+  const values = { [cloud]: '1' }
+  const emitted = [], applied = []
+  renderer.render(h(Panel, { guides, values, batch: newBatch(), taskId: 'task-ui',
+    onGuidance: state => emitted.push(state), onApply: delta => applied.push(delta) }), root)
+  const textOf = node => nodes(node).map(item => item.text).join('')
+  const buttonsIn = node => nodes(node).filter(item => item.tag === 'button')
+  const fieldsets = nodes(root).filter(item => item.tag === 'fieldset')
+  const introField = fieldsets.find(item => textOf(item).includes('请用自己的话介绍一下'))
+  assert.ok(introField, '当前问题应是首个业务介绍问题')
+  const textarea = nodes(introField).find(item => item.tag === 'textarea')
+  textarea.props.onInput({ target: { value: '尚在讨论的报修范围，未决定是否写入。' } })
+  await nextTick()
+  const draft = emitted.at(-1)
+  assert.equal(draft.version, 1)
+  assert.equal(draft.answers[intro], '尚在讨论的报修范围，未决定是否写入。')
+  assert.equal(Object.hasOwn(draft, '_guidanceState'), false)
+  assert.equal(validateGuidanceState(draft, { taskId: 'task-ui', objectIndex: 0, sheetIndex: 0, guides }).issue, undefined)
+  assert.equal(values[intro], undefined, '回答只进草稿，绝不直接改正式字段')
+  assert.deepEqual(applied, [], '输入访谈草稿不会触发确认写入')
+  const buttons = pattern => buttonsIn(root).filter(item => pattern.test(textOf(item)))
+  const activeIntro = nodes(root).filter(item => item.tag === 'fieldset').find(item => textOf(item).includes('请用自己的话介绍一下'))
+  buttonsIn(activeIntro).find(item => /稍后补/.test(textOf(item))).props.onClick()
+  await nextTick()
+  const deferred = emitted.at(-1)
+  assert.equal(deferred.answers[intro], undefined, '暂缓移除未确认草稿答案')
+  assert.equal(deferred.deferred[intro].reason, 'later')
+  assert.equal(deferred.adopted[intro], undefined)
+  assert.deepEqual(applied, [])
+  buttons(/恢复作答/)[0].props.onClick()
+  await nextTick()
+  assert.equal(emitted.at(-1), null, '恢复后无草稿/暂缓且位于第一步，发送 null 清除元数据并重新列为待答')
+  assert.ok(buttons(/稍后补/).length >= 1, '恢复后重新显示待答入口')
+  assert.equal(values[intro], undefined)
+  assert.deepEqual(applied, [])
+})

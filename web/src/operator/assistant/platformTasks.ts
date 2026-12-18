@@ -3,6 +3,7 @@ import { ApiError, api, params } from '../../lib/api.ts'
 import { encodeDraft, type Guide, type PendingChecks, type Values } from './fields.ts'
 import { readBatch, type Batch } from './batch.ts'
 import { quotaExceededMessage } from './platformQuotas.ts'
+import { GUIDANCE_STATE_KEY, type GuidanceStateV1 } from './guidanceState.ts'
 
 /** 原生任务资源位于 /api；其余历史接口仍由 lib/api 默认转发到 /api/v1。 */
 const TASK_API_ROOT = '/api' as const
@@ -121,6 +122,7 @@ export async function restoreAndLoadTask(id: string, input: RestoreTaskInput): P
 const RESERVED_PENDING = '_pendingChecks'
 const RESERVED_DETAILS = '_wordDetails'
 const RESERVED_CURRENT = '_current'
+const RESERVED_GUIDANCE = GUIDANCE_STATE_KEY
 const CHUNK_PREFIX = '_chunk_'
 
 function setLogical(map: Record<string, string>, key: string, value: string) {
@@ -225,17 +227,20 @@ function restorePending(marker: string | undefined, sheets: Values[]): PendingCh
 }
 
 /** 把一页填写值、完整风险与对象级保留元数据写入纯字符串映射；超长字符串按 Unicode 码点分片。 */
-function pageMap(page: Batch['shared'], extra: { sheets?: Values[]; current?: number; wordDetails?: Values } = {}) {
+function pageMap(page: Batch['shared'], extra: { sheets?: Values[]; current?: number; wordDetails?: Values;
+  guidanceState?: GuidanceStateV1; guidanceRaw?: string } = {}) {
   const result: Record<string, string> = {}
   for (const [id, value] of Object.entries(page.values)) if (typeof value === 'string') setLogical(result, id, value)
   setLogical(result, RESERVED_PENDING, serializePending(page.pending, extra.sheets ?? []))
   if (extra.current !== undefined) setLogical(result, RESERVED_CURRENT, String(extra.current))
   if (extra.wordDetails !== undefined) setLogical(result, RESERVED_DETAILS, JSON.stringify(extra.wordDetails))
+  if (extra.guidanceState !== undefined) setLogical(result, RESERVED_GUIDANCE, JSON.stringify(extra.guidanceState))
+  else if (extra.guidanceRaw !== undefined) setLogical(result, RESERVED_GUIDANCE, extra.guidanceRaw)
   return result
 }
 function ordinaryValues(map: Record<string, string>) {
   return Object.fromEntries(Object.entries(map).filter(([id]) =>
-    id !== RESERVED_PENDING && id !== RESERVED_DETAILS && id !== RESERVED_CURRENT))
+    id !== RESERVED_PENDING && id !== RESERVED_DETAILS && id !== RESERVED_CURRENT && id !== RESERVED_GUIDANCE))
 }
 
 /**
@@ -247,7 +252,9 @@ export function batchSnapshot(batch: Batch): TaskContent {
   const objects = batch.objects.map(object => {
     const sheets = object.sheets.map(sheet => sheet.values)
     return {
-      values: pageMap(object, { sheets, current: object.current, wordDetails: object.wordDetails ?? {} }),
+      values: pageMap(object, { sheets, current: object.current, wordDetails: object.wordDetails ?? {},
+        ...(object.guidanceState !== undefined ? { guidanceState: object.guidanceState } : {}),
+        ...(object.guidanceState === undefined && object.guidanceRaw !== undefined ? { guidanceRaw: object.guidanceRaw } : {}) }),
       sheets: object.sheets.map((sheet, index) => pageMap(sheet, { sheets: [sheets[index]!] })),
     }
   })
@@ -280,6 +287,7 @@ export function readTaskContent(content: unknown, guides: Guide[]): Batch {
     const values = decodeLogicalMap(record(object.values, '对象填写值'))
     const sheets = object.sheets.map((sheet, sheetIndex) => decodeLogicalMap(record(sheet, '第 ' + (sheetIndex + 1) + ' 张表六')))
     const rawCurrent = values[RESERVED_CURRENT]
+    const guidanceRaw = values[RESERVED_GUIDANCE]
     const current = rawCurrent === undefined ? 0 : Number(rawCurrent)
     if (!Number.isInteger(current) || current < 0 || current >= sheets.length) {
       throw new Error('平台任务第 ' + (index + 1) + ' 个对象的当前表六下标无效，尚未载入。')
@@ -295,7 +303,7 @@ export function readTaskContent(content: unknown, guides: Guide[]): Batch {
         wordDetails[id] = item
       }
     }
-    return { values, sheets, current, wordDetails }
+    return { values, sheets, current, wordDetails, ...(guidanceRaw !== undefined ? { guidanceRaw } : {}) }
   }
   const decodedObjects = source.objects.map(decodeObject)
   const encoded = {
@@ -313,6 +321,7 @@ export function readTaskContent(content: unknown, guides: Guide[]): Batch {
   decodedObjects.forEach((object, index) => {
     const target = batch.objects[index]!
     target.current = object.current
+    if (object.guidanceRaw !== undefined) target.guidanceRaw = object.guidanceRaw
     const sheetValues = target.sheets.map(sheet => sheet.values)
     target.pending = restorePending(object.values[RESERVED_PENDING], sheetValues)
     object.sheets.forEach((sheet, sheetIndex) => {
@@ -334,7 +343,7 @@ export function batchHasContent(batch: Batch) {
 export function contentFingerprint(content: TaskContent) { return JSON.stringify(content) }
 
 export interface ChangeSummary {
-  fieldChanges: number; riskChanges: number;
+  fieldChanges: number; riskChanges: number; draftMetadataChanges: number;
   objectCountBefore: number; objectCountAfter: number;
   sheetCountBefore: number; sheetCountAfter: number;
   total: number; text: string;
@@ -342,10 +351,12 @@ export interface ChangeSummary {
 function flattenContent(content: TaskContent) {
   const values = new Map<string, string>()
   const risks = new Map<string, string>()
+  const metadata = new Map<string, string>()
   const walk = (prefix: string, raw: Record<string, string>) => {
     const page = decodeLogicalMap(raw)
     for (const [id, value] of Object.entries(page)) {
       if (id === RESERVED_PENDING) risks.set(prefix + '/pending', value)
+      else if (id === RESERVED_GUIDANCE) metadata.set(prefix + '/guidance', value)
       else if (id === RESERVED_CURRENT) continue
       else values.set(prefix + '/' + id, value)
     }
@@ -355,18 +366,21 @@ function flattenContent(content: TaskContent) {
     walk('object/' + objectIndex, object.values)
     object.sheets.forEach((sheet, sheetIndex) => walk('object/' + objectIndex + '/sheet/' + sheetIndex, sheet))
   })
-  return { values, risks }
+  return { values, risks, metadata }
 }
 
 /** 说明本页相对平台确认版修改了哪些内容，供保存前核对和冲突处理。 */
 export function describeContentChanges(before: TaskContent, after: TaskContent): ChangeSummary {
   const left = flattenContent(before), right = flattenContent(after)
-  let fieldChanges = 0, riskChanges = 0
+  let fieldChanges = 0, riskChanges = 0, draftMetadataChanges = 0
   for (const key of new Set([...left.values.keys(), ...right.values.keys()])) {
     if (left.values.get(key) !== right.values.get(key)) fieldChanges++
   }
   for (const key of new Set([...left.risks.keys(), ...right.risks.keys()])) {
     if (left.risks.get(key) !== right.risks.get(key)) riskChanges++
+  }
+  for (const key of new Set([...left.metadata.keys(), ...right.metadata.keys()])) {
+    if (left.metadata.get(key) !== right.metadata.get(key)) draftMetadataChanges++
   }
   const countSheets = (content: TaskContent) => content.objects.reduce((sum, item) => sum + item.sheets.length, 0)
   const objectCountBefore = before.objects.length, objectCountAfter = after.objects.length
@@ -374,10 +388,11 @@ export function describeContentChanges(before: TaskContent, after: TaskContent):
   const parts: string[] = []
   if (fieldChanges) parts.push('修改 ' + fieldChanges + ' 项字段')
   if (riskChanges) parts.push('更新 ' + riskChanges + ' 项核对标记')
+  if (draftMetadataChanges) parts.push('更新 ' + draftMetadataChanges + ' 项访谈草稿元数据')
   if (objectCountBefore !== objectCountAfter) parts.push('对象 ' + objectCountBefore + '→' + objectCountAfter + ' 个')
   if (sheetCountBefore !== sheetCountAfter) parts.push('表六 ' + sheetCountBefore + '→' + sheetCountAfter + ' 张')
-  return { fieldChanges, riskChanges, objectCountBefore, objectCountAfter, sheetCountBefore, sheetCountAfter,
-    total: fieldChanges + riskChanges + Math.abs(objectCountAfter - objectCountBefore) + Math.abs(sheetCountAfter - sheetCountBefore),
+  return { fieldChanges, riskChanges, draftMetadataChanges, objectCountBefore, objectCountAfter, sheetCountBefore, sheetCountAfter,
+    total: fieldChanges + riskChanges + draftMetadataChanges + Math.abs(objectCountAfter - objectCountBefore) + Math.abs(sheetCountAfter - sheetCountBefore),
     text: parts.join('，') || '内容与平台确认版一致' }
 }
 

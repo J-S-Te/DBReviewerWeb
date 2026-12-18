@@ -4,7 +4,7 @@ import { ApiError } from '../src/lib/api.ts'
 import {
   TaskSaver, batchContent, createPlatformTask, getPlatformTask, getAssistantResources,
   savePlatformTask, restorePlatformVersion, restoreAndLoadTask, listPlatformVersions, readTaskContent,
-  describeContentChanges, contentFieldChanges, batchHasContent, taskContentBytes,
+  describeContentChanges, contentFieldChanges, contentFingerprint, batchHasContent, taskContentBytes,
 } from '../src/operator/assistant/platformTasks.ts'
 
 const RESOURCE_VERSION = 'catalog-2026-12-18'
@@ -439,10 +439,51 @@ test('差异摘要区分字段、风险和结构，版本对比只列字段差�
   const after = content('乙系统')
   after.shared._pendingChecks = JSON.stringify(['form_cover_01_name'])
   assert.deepEqual(describeContentChanges(before, after), {
-    fieldChanges: 2, riskChanges: 1, objectCountBefore: 1, objectCountAfter: 1,
+    fieldChanges: 2, riskChanges: 1, draftMetadataChanges: 0, objectCountBefore: 1, objectCountAfter: 1,
     sheetCountBefore: 1, sheetCountAfter: 1, total: 3, text: '修改 2 项字段，更新 1 项核对标记',
   })
   const changes = contentFieldChanges(before, after, [{ fieldId: 'form_t2_01_system_name', section: '系统名称' }])
   assert.equal(changes.length, 2)
   assert.equal(changes.some(item => item.label.includes('系统名称') && item.before === '甲系统' && item.after === '乙系统'), true)
+})
+
+test('访谈草稿只存对象保留键 _guidanceState，往返/分片不丢失、不进入业务字段差异或校验输入', () => {
+  const guides = [{ fieldId: 'form_t2_01_system_name' }]
+  const draft = { version: 1, taskId: 'task-1', objectIndex: 0, sheetIndex: 0, guideSignature: 'sig',
+    answers: { form_t2_04_business_description: '只写访谈草稿，不写正式字段' }, sources: {}, basis: {}, adopted: {}, deferred: {}, step: 0 }
+  const baseline = {
+    shared: { values: {}, pending: {} }, selected: 0,
+    objects: [{ values: { form_t2_01_system_name: '甲系统' }, pending: {}, current: 0, sheets: [{ values: {}, pending: {} }], guidanceState: draft }],
+  }
+  const canonical = batchContent(baseline)
+  assert.equal(typeof canonical.objects[0].values._guidanceState, 'string')
+  assert.deepEqual(JSON.parse(canonical.objects[0].values._guidanceState), draft)
+  assert.equal(Object.hasOwn(canonical.objects[0].values, 'form_t2_04_business_description'), false, '访谈答案不写入正式字段')
+  assert.equal(Object.values(canonical.objects[0].values).includes('只写访谈草稿，不写正式字段'), false)
+  const restored = readTaskContent(canonical, guides)
+  assert.equal(restored.objects[0].values.form_t2_01_system_name, '甲系统')
+  assert.equal(restored.objects[0].guidanceRaw, canonical.objects[0].values._guidanceState)
+  assert.equal(restored.objects[0].guidanceState, undefined, '任务层不直接信任元数据内容，交由访谈校验后使用')
+  assert.deepEqual(batchContent(restored), canonical, '未修改访谈草稿时再次保存保留原始元数据')
+  // 仅访谈草稿变化：fingerprint 改变用于平台保存，字段差异为空，摘要明确是草稿元数据。
+  const changed = { ...draft, step: 2 }
+  const after = { ...baseline, objects: [{ ...baseline.objects[0], guidanceState: changed }] }
+  const beforeContent = canonical, afterContent = batchContent(after)
+  assert.notEqual(contentFingerprint(beforeContent), contentFingerprint(afterContent))
+  assert.deepEqual(contentFieldChanges(beforeContent, afterContent, guides), [])
+  const summary = describeContentChanges(beforeContent, afterContent)
+  assert.equal(summary.fieldChanges, 0)
+  assert.equal(summary.riskChanges, 0)
+  assert.equal(summary.draftMetadataChanges, 1)
+  assert.equal(summary.total, 1)
+  assert.match(summary.text, /访谈草稿元数据/)
+  // 超过 10000 码点的草稿仍走保留键分片，不混入普通字段。
+  const longDraft = { ...draft, answers: { form_t2_04_business_description: '访'.repeat(10500) } }
+  const longBatch = { ...baseline, objects: [{ ...baseline.objects[0], guidanceState: longDraft }] }
+  const longContent = batchContent(longBatch)
+  const keys = Object.keys(longContent.objects[0].values)
+  assert.equal(keys.includes('_guidanceState'), false)
+  assert.equal(keys.some(key => key.startsWith('_chunk__guidanceState_')), true)
+  assert.equal(Object.values(longContent.objects[0].values).every(value => Array.from(value).length <= 10000), true)
+  assert.deepEqual(JSON.parse(readTaskContent(longContent, guides).objects[0].guidanceRaw), longDraft)
 })

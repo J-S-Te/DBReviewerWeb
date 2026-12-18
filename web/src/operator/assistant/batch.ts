@@ -3,6 +3,7 @@ import {
   type Guide, type PendingChecks, type Values,
 } from './fields.ts'
 import { applicableDetails, checkedWordDetails, linksID, note } from './wordDetails.ts'
+import type { GuidanceStateV1 } from './guidanceState.ts'
 
 interface Page {
   values: Values
@@ -10,6 +11,10 @@ interface Page {
 }
 interface Subject extends Page {
   wordDetails?: Values
+  /** 仅平台任务保存的未确认访谈草稿；旧本机草稿不持久化此元数据。 */
+  guidanceState?: GuidanceStateV1
+  /** 尚不能识别/校验的原始平台草稿，原样保留到重新作答替换，绝不套用。 */
+  guidanceRaw?: string
   sheets: Page[]
   current: number
 }

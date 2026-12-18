@@ -17,6 +17,7 @@ import PlatformTaskPanel from './PlatformTaskPanel.vue'
 import PlatformImportPanel from './PlatformImportPanel.vue'
 import type { ImportTaskChange } from './platformImports'
 import { quotaExceededMessage } from './platformQuotas'
+import { validateGuidanceState, type GuidanceStateV1 } from './guidanceState'
 import {
   TaskSaver, batchContent, batchHasContent, batchSnapshot, contentFieldChanges, contentFingerprint,
   createPlatformTask, getAssistantResources, getPlatformTask, getPlatformVersion, listPlatformTasks,
@@ -325,6 +326,32 @@ function removeDetail(id: string) {
 }
 
 /**
+ * 用途 将访谈组件产生的未确认草稿校验并附到当前对象元数据，经既有 save/Saver 持久化；不写入正式字段。
+ * 参数 next 为版本 1 访谈草稿或 null（清除元数据）；归属必须仍是当前任务、对象和表六。
+ * 返回值 无；本地内存保存不代表平台已确认，平台回执仍由 Saver 管理。
+ */
+function saveGuidanceState(next: GuidanceStateV1 | null) {
+  if (!activeTask.value) return
+  const index = batch.value.selected
+  const target = batch.value.objects[index]
+  if (!target) return
+  if (next === null) {
+    delete target.guidanceState; delete target.guidanceRaw
+    save('清除访谈草稿', 'web-guidance')
+    return
+  }
+  const checked = validateGuidanceState(next, { taskId: activeTask.value.id, objectIndex: index,
+    sheetIndex: target.current, guides: guides.value })
+  if (!checked.state) {
+    panelError.value = checked.issue ?? '访谈草稿归属或版本无效，未写入任务。'
+    return
+  }
+  target.guidanceState = checked.state
+  delete target.guidanceRaw
+  save('更新访谈草稿', 'web-guidance')
+}
+
+/**
  * 用途 合并经人工选择的字段，拒绝隐藏栏、自动张次、越界表六或无法识别的证明。
  * 参数 delta 是当前对象的差异，additional 是明确追加的表六，details 是已确认的整组附加项。
  * 返回值 无，不修改其他对象专属栏位。
@@ -381,6 +408,9 @@ const owner = computed(() => {
 const guides = shallowRef<Guide[]>([])
 const batch = ref(newBatch())
 const subject = computed(() => batch.value.objects[batch.value.selected]!)
+/** 已校验的访谈草稿或尚不能识别/跨表的原始元数据都只交给访谈组件核对，不直接成为正式值。 */
+const currentGuidanceRaw = computed(() => subject.value.guidanceRaw ??
+  (subject.value.guidanceState ? JSON.stringify(subject.value.guidanceState) : undefined))
 const pages = computed(() => numberedPages(batch.value, guides.value))
 const dataSheet = computed(() => subject.value.sheets[subject.value.current]!)
 const values = computed<Values>(() => ({
@@ -1223,7 +1253,13 @@ function removePart() {
     notice.value = '未能保留原稿，取消移除。' + message(reason)
     return
   }
+  // 删除表六会使索引指向不同数据，旧访谈草稿不得沿用到剩余或新建表六。
+  if (kind === 'sheet') { delete subject.value.guidanceState; delete subject.value.guidanceRaw }
   list.splice(index, 1)
+  // 删除对象会让后续对象下标前移；已校验且随原对象移动的草稿同步对象下标，原始未知草稿保持不信任。
+  if (kind === 'object') batch.value.objects.forEach((object, position) => {
+    if (object.guidanceState) object.guidanceState = { ...object.guidanceState, objectIndex: position }
+  })
   selectPart(kind, Math.min(index, list.length - 1))
 }
 
@@ -1860,7 +1896,8 @@ onScopeDispose(() => {
         <DraftLibrary v-if="tool === 'library'" :unreadable="unreadable" :owner="owner" :guides="guides" :values="values"
           :batch="batch" @restore="replaceDraft" @apply="mergeFields" />
         <Interview v-else-if="tool === 'interview'" :guides="guides" :values="values" :batch="batch"
-          @apply="mergeFields" @locate="jump" />
+          :task-id="activeTask?.id || ''" :guidance-raw="currentGuidanceRaw"
+          @guidance="saveGuidanceState" @apply="mergeFields" @locate="jump" />
         <PortalCorrection v-else-if="tool === 'portal'" :owner="owner" :guides="guides"
           :values="values" :batch="batch" @apply="mergeFields" @locate="jump"
           @review="reviewAll" @import="openTool('import', $event)" />
