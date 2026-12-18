@@ -577,6 +577,12 @@ onScopeDispose(() => {
             </RouterLink>
             <button v-else-if="canEdit" class="button neutral" type="button" :disabled="locked"
               @click="startEdit">{{ isDraft ? '编辑草稿' : withdrawnOperatorFiling ? '编辑备案' : '编辑补正' }}</button>
+            <RouterLink v-if="operator && record.resource === 'filings' && canEdit && !locked &&
+              record.detail.status === 'returned' && !record.detail.cancelledAt" class="button neutral"
+              :to="{ path: '/operator/workbench/filing-assistant',
+                query: { organization: scope, correction: record.detail.id } }">
+              根据退回意见继续修改
+            </RouterLink>
             <button v-if="canWithdraw" class="button neutral" type="button" :disabled="locked || editing"
               @click="confirmAction('withdraw')">{{ withdrawLabel }}</button>
             <button v-if="canRemind" class="button neutral" type="button" :disabled="locked"

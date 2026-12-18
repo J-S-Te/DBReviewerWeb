@@ -1,3 +1,5 @@
+import { toRaw } from 'vue'
+
 export type DocumentType = 'filing_form' | 'grading_report'
 export type Values = Record<string, string>
 export const proofIDs = ['form_t4_cloud_proof', 'form_t4_bigdata_proof']
@@ -10,6 +12,8 @@ export interface Rule {
 }
 export interface Guide {
   fieldId: string
+  materialRole?: 'draft' | 'source'
+  matrix?: Record<string, {template:string;standard?:string;caution?:string}>
   cellId?: string
   docType: DocumentType
   section: string
@@ -43,12 +47,22 @@ export interface Suggestion {
   basisNote: string
 }
 
+export interface MaterialItem {
+  fieldId: string
+  text?: string
+  code?: string
+  evidence: {fieldId:string; quote:string}[]
+}
 interface Results {
+  compose: {items: MaterialItem[]; discarded: number}
   guides: Guide[]
   validate: Validation
   assist: Suggestion
   preflight: PreflightReport
   export: Blob
+  import: {fieldValues: Values; proofImages?: Values; additionalDataSheets?: Values[]; warnings: string[]}
+  ocr: {text: string; warnings: string[]}
+  preview: {blob: Blob; warnings: string[]}
 }
 
 /**
@@ -66,6 +80,7 @@ interface PendingCheck {
   // 只在本页比较上次检查过的内容，避免把原始快照、模型反馈或关联选择写入草稿。
   original?: Values
   sourceSheet?: Values
+  slot?: number
   edited: boolean
 }
 export type PendingChecks = Record<string, PendingCheck>
@@ -93,14 +108,24 @@ export function checkMessage(item?: PendingCheck) {
 
 /**
  * 用途 保留旧版待核对编号，另记需要复查的编号，不持久化反馈、关联选择及授权。
- * 参数 values 为填写值，pending 为当前仍有效的风险。
+ * 参数 values 为填写值，pending 为当前风险，sheets 为所属对象各张表六的原值引用。
  * 返回值 可由旧版按字段读取的草稿 JSON。
  */
-export function encodeDraft(values: Values, pending: PendingChecks) {
+export function encodeDraft(values: Values, pending: PendingChecks, sheets?: Values[]) {
   const ids = Object.keys(pending)
+  const scopes: Record<string, {keys: string[]; slot?: number}> = {}
+  for (const id of ids) {
+    const risk = pending[id]!
+    // 只持久化已登记的风险依赖编号，不记录原文、模型回执及用户勾选历史。
+    const keys = risk.sources?.filter(key => /^(?:form|report)_[a-z0-9_]+$/.test(key))
+    if (!keys?.length) continue
+    const slot = risk.sourceSheet && sheets ? sheets.indexOf(risk.sourceSheet) : risk.slot
+    scopes[id] = {keys, slot}
+  }
   const edited = ids.filter(id => pending[id]?.edited)
   return JSON.stringify({
-    ...values, _pendingChecks: ids.length ? ids : undefined,
+    ...values, _riskScope: Object.keys(scopes).length ? JSON.stringify(scopes) : undefined,
+    _pendingChecks: ids.length ? ids : undefined,
     _recheckFields: edited.length ? edited : undefined,
   })
 }
@@ -120,13 +145,21 @@ export function recordCheck(
   if (typeof pass !== 'boolean' || !Array.isArray(missingElements) ||
       missingElements.some(text => typeof text !== 'string') || typeof suggestionText !== 'string' ||
       typeof basisNote !== 'string' || !basisNote.trim()) throw new Error('检查结果不完整，请重试')
+  const previous = pending[fieldId]
+  const required = previous?.sources ?? []
+  const wrongSheet = previous?.sourceSheet && toRaw(previous.sourceSheet) !== toRaw(sheet)
+  if (previous && (wrongSheet || required.some(id => !sources.includes(id)))) {
+    previous.message = '本次没有覆盖原问题涉及的全部关联栏或原表六，仍需按原范围复查。'
+    return true
+  }
   if (pass && !missingElements.length) {
     const hadRisk = Object.hasOwn(pending, fieldId)
     delete pending[fieldId]
     return hadRisk
   }
   pending[fieldId] = {
-    sourceSheet: sources.some(id => id.startsWith('form_t6_')) ? sheet : undefined,
+    // 存底层对象，保留引用关系，避免批量预览克隆到不可序列化的响应式代理。
+    sourceSheet: sources.some(id => id.startsWith('form_t6_')) ? toRaw(sheet) : undefined,
     sources, edited: false, original: checkSnapshot([fieldId, ...sources], values),
     message: missingElements.join('；') || '上次检查未通过，请核实本栏。',
   }
@@ -161,12 +194,20 @@ export function decodeDraft(
   const values: Values = Object.fromEntries(guides.filter(g => typeof draft[g.fieldId] === 'string')
     .map(g => [g.fieldId, draft[g.fieldId]]))
   if (pending && Array.isArray(draft._pendingChecks)) {
+    const scopes = draft._riskScope ? JSON.parse(draft._riskScope) : {}
     const marked = new Set(draft._pendingChecks)
     const revised = new Set(Array.isArray(draft._recheckFields) ? draft._recheckFields : [])
     for (const { fieldId, contextFields } of guides) {
       if (!marked.has(fieldId)) continue
       const edited = revised.has(fieldId)
+      const scope = scopes?.[fieldId]
+      if (scope && (!Array.isArray(scope.keys) || scope.keys.length > 212 ||
+          scope.keys.some((key: unknown) => typeof key !== 'string' || !/^(?:form|report)_[a-z0-9_]{1,99}$/.test(key)) ||
+          (scope.slot !== undefined && !Number.isInteger(scope.slot)))) throw new Error('草稿关联范围异常')
+      // 旧指引的关联范围只用于追踪风险，不加入下一次请求。
+      const sources: string[] | undefined = scope?.keys
       pending[fieldId] = {
+        sources, slot: scope?.slot,
         message: '上次 AI 检查未通过，请核实本栏或重新检查。', edited,
         original: edited ? undefined : checkSnapshot([fieldId, ...(contextFields ?? [])], values),
       }
@@ -205,21 +246,22 @@ export function toggleOption(rule: Rule, value: string, label: string) {
 
 /**
  * 用途 按固定路径调用平台同源代理，兼容平台及下游的错误响应。
- * 参数 action 为操作名，body 为业务参数，signal 支持取消，authorized 只表示本次外发授权。
- * 返回值 本操作的 JSON 结果或 ZIP，失败时抛出可读错误。
+ * 参数 action 为操作名，body 为业务参数，signal 支持取消，authorized 只表示本次外发授权，kind 指预览文档。
+ * 返回值 本操作的 JSON、PDF 预览和提示或 ZIP，失败时抛出可读错误。
  */
 export async function assistantRequest<A extends keyof Results>(
-  action: A, body?: object, signal?: AbortSignal, authorized = false,
+  action: A, body?: object, signal?: AbortSignal, authorized = false, kind?: 'doc' | 'docx' | 'report',
 ): Promise<Results[A]> {
   const headers = new Headers()
-  if (body) headers.set('Content-Type', 'application/json')
-  if (action === 'assist') {
+  if (body) headers.set('Content-Type', action === 'import' ? 'application/octet-stream' : 'application/json')
+  if (action === 'assist' || action === 'compose') {
     if (!authorized) throw new Error('请先确认本次外发授权')
     headers.set('X-Authorize-External-Processing', 'true')
   }
-  const res = await fetch('/api/operator/filing-assistant/' + action, {
+  const query = action === 'preview' ? '?kind=' + (kind ?? 'docx') : ''
+  const res = await fetch('/api/operator/filing-assistant/' + (action === 'compose' ? 'assist' : action) + query, {
     method: action === 'guides' ? 'GET' : 'POST',
-    credentials: 'same-origin', redirect: 'error', headers, signal, body: JSON.stringify(body),
+    credentials: 'same-origin', redirect: 'error', headers, signal, body: action === 'import' && body instanceof Blob ? body : JSON.stringify(body),
   })
   if (!res.ok) {
     const problem = await res.json().catch(() => null)
@@ -229,6 +271,14 @@ export async function assistantRequest<A extends keyof Results>(
     const message = typeof problem?.error === 'string' ? problem.error
       : problem?.error?.message ?? problem?.message
     throw new Error(message || '填报服务暂时不可用，请稍后重试')
+  }
+  if (action === 'preview') {
+    const blob = await res.blob()
+    if (blob.type !== 'application/pdf' || !blob.size) throw new Error('预览文档无效')
+    const raw = res.headers.get('X-Layout-Warnings') ?? '[]'
+    const warnings = JSON.parse(decodeURIComponent(raw.replace(/\+/g, ' ')))
+    if (!Array.isArray(warnings) || warnings.some(msg => typeof msg !== 'string')) throw new Error('版式检查响应不完整')
+    return {blob, warnings} as Results[A]
   }
   if (action !== 'export') return await res.json()
   if (res.headers.get('Content-Type')?.split(';')[0] !== 'application/zip') {
@@ -259,7 +309,7 @@ export function conflictingObjects(guides: Map<string, Guide>, values: Values) {
 }
 
 // 提前排除明显的敏感片段，助手服务仍独立校验所有来源和值。
-const sensitive = /@|:\/\/|(?:[a-z0-9-]+\.)+[a-z]{2,}\b|(?:\d{1,3}\.){3}\d{1,3}|(?:[0-9a-f]{0,4}:){2,}[0-9a-f:]+|(?:\d[ -]?){7}|[0-9a-z]{18}/i
+export const sensitive = /@|:\/\/|(?:[a-z0-9-]+\.)+[a-z]{2,}\b|(?:\d{1,3}\.){3}\d{1,3}|(?:[0-9a-f]{0,4}:){2,}[0-9a-f:]+|(?:\d[ -]?){7}|[0-9a-z]{18}/i
 
 /**
  * 用途 按服务端指引筛选可预览的事实，跳过异常项，不截断用户填写的事实。

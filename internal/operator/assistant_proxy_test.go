@@ -61,6 +61,9 @@ func TestProxy(t *testing.T) {
 		{"validate", "/v1/fields/validate", "application/json; charset=utf-8", `{"error":{"code":"invalid_json"}}`, 400},
 		{"assist", "/v1/fields/assist", "application/json", `{"pass":true}`, 200},
 		{"preflight", "/v1/documents/preflight", "application/json", `{"checkedCount":212,"issues":[]}`, 200},
+		{"import", "/v1/documents/import", "application/json", `{"fieldValues":{}}`, 200},
+		{"ocr", "/v1/documents/ocr", "application/json", `{"text":"示例"}`, 200},
+		{"preview?kind=doc", "/v1/documents/preview?kind=doc", "application/pdf", "%PDF-1.7", 200},
 		{"export", "/v1/documents/export", "application/zip", "PK\x03\x04\x00\xff\x10", 200},
 	} {
 		t.Run(tc.route, func(t *testing.T) {

@@ -52,6 +52,9 @@ func (p *AssistantProxy) Register(mux *http.ServeMux) {
 		access.AssistantAssist:    "/v1/fields/assist",
 		access.AssistantPreflight: "/v1/documents/preflight",
 		access.AssistantExport:    "/v1/documents/export",
+		access.AssistantPreview:   "/v1/documents/preview",
+		access.AssistantImport:    "/v1/documents/import",
+		access.AssistantOCR:       "/v1/documents/ocr",
 	} {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 			p.forward(w, r, pattern, path)
@@ -67,8 +70,13 @@ func readBody(w http.ResponseWriter, r *http.Request, pattern string) (io.Reader
 		return nil, true
 	}
 	limit := int64(1 << 20)
-	if pattern == access.AssistantExport {
+	switch pattern {
+	case access.AssistantExport, access.AssistantPreview:
 		limit = 4 << 20
+	case access.AssistantOCR:
+		limit = 2 << 20
+	case access.AssistantImport:
+		limit = 12 << 20
 	}
 	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 	if err == nil {
@@ -76,7 +84,7 @@ func readBody(w http.ResponseWriter, r *http.Request, pattern string) (io.Reader
 	}
 	var large *http.MaxBytesError
 	if errors.As(err, &large) {
-		httpx.Error(w, 413, "too_large", "填报请求过大，导出限 4 MiB，其他请求限 1 MiB")
+		httpx.Error(w, 413, "too_large", "填报请求过大，导入限 12 MiB，导出和预览限 4 MiB，图片识别限 2 MiB，其他请求限 1 MiB")
 	} else {
 		httpx.Error(w, 400, "invalid_body", "无法读取填报内容")
 	}
@@ -106,9 +114,12 @@ func (p *AssistantProxy) forward(w http.ResponseWriter, r *http.Request, pattern
 		return
 	}
 	req.Header.Set("Authorization", "Bearer "+p.apiToken)
-	if pattern == access.AssistantGuides {
+	if pattern == access.AssistantGuides || pattern == access.AssistantPreview {
 		req.URL.RawQuery = r.URL.RawQuery
-	} else {
+	}
+	if pattern == access.AssistantImport {
+		req.Header.Set("Content-Type", "application/octet-stream")
+	} else if pattern != access.AssistantGuides {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	if pattern == access.AssistantAssist {
@@ -117,7 +128,7 @@ func (p *AssistantProxy) forward(w http.ResponseWriter, r *http.Request, pattern
 	p.relay(w, req)
 }
 
-// 用途 流式回传 JSON 或 ZIP，保留原错误状态并限制响应头范围。
+// 用途 流式回传 JSON、PDF 或 ZIP，保留原错误状态并限制响应头范围。
 // 参数 p 为固定客户端，w 为调用方响应，req 为已授权的下游请求。
 // 返回值 无，开始发送后流中断时终止响应，避免把残缺 ZIP 当作完整下载。
 func (p *AssistantProxy) relay(w http.ResponseWriter, req *http.Request) {
@@ -131,7 +142,7 @@ func (p *AssistantProxy) relay(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	defer res.Body.Close()
-	for _, header := range []string{"Content-Type", "Content-Disposition"} {
+	for _, header := range []string{"Content-Type", "Content-Disposition", "X-Layout-Warnings"} {
 		for _, value := range res.Header.Values(header) {
 			w.Header().Add(header, value)
 		}

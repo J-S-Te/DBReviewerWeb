@@ -11,7 +11,7 @@ import (
 func TestAssistantAccess(t *testing.T) {
 	const prefix = "/api/operator/filing-assistant/"
 	actor := Principal{ID: "account", Role: Operator, Subject: "示例单位"}
-	for _, pattern := range []string{"GET " + prefix + "guides", "POST " + prefix + "assist", "POST " + prefix + "validate", "POST " + prefix + "preflight", "POST " + prefix + "export"} {
+	for _, pattern := range []string{"GET " + prefix + "guides", "POST " + prefix + "assist", "POST " + prefix + "validate", "POST " + prefix + "preflight", "POST " + prefix + "export", "POST " + prefix + "import", "POST " + prefix + "ocr", "POST " + prefix + "preview"} {
 		for _, role := range []Role{SystemAdmin, Regulator, OrgAdmin, Operator} {
 			if allowed(Principal{Role: role}, pattern) != (role == Operator) {
 				t.Errorf("%s 权限错误 %s", role, pattern)

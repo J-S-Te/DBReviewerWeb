@@ -1,16 +1,24 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onScopeDispose, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onMounted, onScopeDispose, ref, shallowRef, toRaw, watch } from 'vue'
 import { Download, FileCheck2, FileText, Save, Trash2 } from '@lucide/vue'
 import AsyncState from '../../components/AsyncState.vue'
 import V2RouteDialog from '../../components/V2RouteDialog.vue'
 import { isAbort, sessionChangeKey } from '../../lib/api'
 import { session } from '../../lib/session'
+import DraftLibrary from './DraftLibrary.vue'
+import Interview from './Interview.vue'
+import MaterialTools from './MaterialTools.vue'
+import PortalCorrection from './PortalCorrection.vue'
+import Readiness from './Readiness.vue'
+import CompositionPanel from './CompositionPanel.vue'
+import { portalPrefill } from './portal'
+import { checkpoint, clearLocalDraft, readLocalDraft, writeLocalDraft } from './library'
 import FieldGuidePanel from './FieldGuidePanel.vue'
 import { prepareProof } from './proof'
 import FilingField from './FilingField.vue'
 import {
-  automatic, batchPart, newBatch, newObject, newPage, numberedPages, packet, readBatch, reviewPages,
-  saveBatch, type SkippedOption,
+  automatic, batchPart, newBatch, newObject, newPage, numberedPages, packet, reviewPages,
+  type Batch, type SkippedOption,
 } from './batch'
 import { addressID, addressLine, addressParts, groupCells } from './cells'
 import PreflightDialog from './PreflightDialog.vue'
@@ -22,13 +30,139 @@ import {
   type Advice, type PreflightIssue, type Validation, type Values,
 } from './fields'
 
+const panels = {
+  interview: '访谈与事实', import: '导入 Word', draft_set: '整套起草', grade: '定级与清单',
+  ocr: '证明识别', selfcheck: '跨材料自查', portal: '历史与补正', library: '草稿与资料', preview: 'Word 预览',
+}
+type Tool = keyof typeof panels
+const shortcuts: Tool[][] = [
+  ['interview', 'import', 'draft_set'], ['grade', 'ocr', 'selfcheck'], ['portal', 'library'],
+]
+const tool = ref<Tool>()
+const incoming = shallowRef<File>()
+const panelError = ref('')
+const changedElsewhere = ref(false)
+let saved: string | null = null
+
+/**
+ * 用途 打开或关闭独立工具，关闭时释放历史材料引用。
+ * 参数 name 是工具标识，file 是本人历史备案内明确选择的文件，均可省略。
+ * 返回值 无。
+ */
+function openTool(name?: Tool, file?: File) {
+  tool.value = name
+  panelError.value = ''
+  incoming.value = file
+}
+
+/**
+ * 用途 从工具栏内的证据、差异和版式问题定位实际栏位。
+ * 参数 id 为字段，sheetIndex 为当前对象导出页索引，省略时保留所选表六。
+ * 返回值 无。
+ */
+function jump(id: string, sheetIndex?: number) {
+  openTool()
+  const currentPage = pages.value.findIndex(p => p.slot === subject.value.current)
+  void locate(id, { fieldId: id, sheetIndex: sheetIndex ?? currentPage, message: '', code: 'warning' })
+}
+
+/**
+ * 用途 从清单或补正面板进入原有预检和草稿导出流程。
+ * 参数 无。
+ * 返回值 无。
+ */
+function reviewAll() {
+  openTool()
+  preflightOpen.value = true
+}
+
+/**
+ * 用途 检测跨标签页覆盖风险，保留当前页面可备份的内容。
+ * 参数 无。
+ * 返回值 无，其他页面已经改写草稿时抛出冲突。
+ */
+function guardDraft() {
+  if (changedElsewhere.value || localStorage.getItem(owner.value) !== saved) {
+    changedElsewhere.value = true
+    throw new Error('其他页面已更新草稿。请备份本页后刷新，避免覆盖。')
+  }
+}
+
+/**
+ * 用途 用本机版本保护批量更改前的草稿，写入成功后才替换页面内容。
+ * 参数 next 为已确认的批次，label 为操作说明，merge 表示保留当前对象的补正任务。
+ * 返回值 无，失败时保留原稿和对话框。
+ */
+function replaceDraft(next: Batch, label = '恢复版本', merge = false) {
+  try {
+    if (!owner.value || unreadable.value) throw new Error('当前草稿不可安全写入，请先备份。')
+    guardDraft()
+    checkpoint(owner.value, batch.value, '操作前 · ' + label)
+    guardDraft()
+    writeLocalDraft(owner.value, next)
+    saved = localStorage.getItem(owner.value)
+    cancelAll()
+    if (merge) {
+      // 补正任务以对象和表六实例为归属，局部带入必须保留这两个引用。
+      const updated = next.objects[next.selected]!
+      const current = subject.value
+      batch.value.shared = next.shared
+      current.values = updated.values
+      current.pending = updated.pending
+      updated.sheets.forEach((sheet, i) => {
+        if (current.sheets[i]) Object.assign(current.sheets[i], sheet)
+        else current.sheets.push(sheet)
+      })
+    } else {
+      batch.value = next
+    }
+    checks.value = {}
+    feedback.value = {}
+    notice.value = label + '，已保存至本机。可从「草稿与资料」恢复更改前的版本。'
+    draftStatus.value = '已保存至本机 ' + new Date().toLocaleTimeString('zh-CN')
+    switchStep('filing_form')
+  } catch (reason) {
+    panelError.value = message(reason)
+  }
+}
+
+/**
+ * 用途 合并经人工选择的字段，拒绝隐藏栏、自动张次、越界表六或无法识别的证明。
+ * 参数 delta 是当前对象的差异，additional 是明确追加的表六。
+ * 返回值 无，不修改其他对象专属栏位。
+ */
+function mergeFields(delta: Values, additional: Values[] = []) {
+  const next = structuredClone(toRaw(batch.value))
+  const target = next.objects[next.selected]!
+  if (target.sheets.length + additional.length > 100) {
+    panelError.value = '当前对象的表六超过 100 张，请分批核实。'
+    return
+  }
+  const combined = { ...values.value, ...delta }
+  const hidden = inactiveFields(guides.value, combined)
+  const invalid = Object.keys(delta).some(id => !guideIndex.value.has(id) || automatic.test(id) ||
+    hidden.has(id) || (proofIDs.includes(id) && !proofData.test(delta[id]!)))
+  if (invalid || additional.some(sheet => Object.keys(sheet).some(id =>
+    !id.startsWith('form_t6_') || !guideIndex.value.has(id) || automatic.test(id)))) {
+    panelError.value = '含不适用或无法识别的栏目，请检查上级选项及模板版本。'
+    return
+  }
+  for (const [id, value] of Object.entries(delta)) {
+    batchPart(next, id).values[id] = value
+    refreshCheckState({ ...next.shared.pending, ...target.pending,
+      ...target.sheets[target.current]!.pending }, id, combined)
+  }
+  for (const sheet of additional) target.sheets.push({ ...newPage(), values: { ...sheet } })
+  replaceDraft(next, '填入 ' + Object.keys(delta).length + ' 项，追加表六 ' + additional.length + ' 张', true)
+}
+
 const documents = [
   { type: 'filing_form', label: '第一步 · 备案表', icon: FileText },
   { type: 'grading_report', label: '第二步 · 定级报告', icon: FileCheck2 },
 ] as const
 const owner = computed(() => {
   const actor = session.value
-  return actor?.roleCode === 'ROLE_OPERATOR' && actor.id
+  return actor?.roleCode === 'ROLE_OPERATOR' && actor.id && (actor.subjectId || actor.subjectName)
     ? draftKey(actor.id, actor.subjectId || actor.subjectName || '') : ''
 })
 const guides = shallowRef<Guide[]>([])
@@ -166,6 +300,7 @@ function begin(key: string) {
  * 返回值 无。
  */
 function cancelAll() {
+  openTool()
   jobs.forEach(job => job.abort())
   jobs.clear()
   readingProof.value = ''
@@ -193,6 +328,8 @@ async function load() {
   cancelAll()
   const key = owner.value
   guides.value = []
+  changedElsewhere.value = false
+  saved = null
   unreadable.value = false
   batch.value = newBatch()
   checks.value = {}
@@ -210,11 +347,21 @@ async function load() {
     guides.value = list
     switchStep('filing_form')
     try {
-      batch.value = readBatch(localStorage.getItem(key), list)
-      draftStatus.value = Object.keys(values.value).length ? '已恢复本机草稿' : '草稿仅保存在本机浏览器'
+      saved = localStorage.getItem(key)
+      batch.value = readLocalDraft(key, list)
+      draftStatus.value = saved ? '已恢复本机草稿' : '草稿仅保存在本机浏览器'
+      if (!saved && session.value?.subjectName) {
+        const prefill = portalPrefill(session.value.subjectName, list, values.value)
+        for (const [id, name] of Object.entries(prefill)) batchPart(batch.value, id).values[id] = name
+        if (Object.keys(prefill).length) {
+          save()
+          notice.value = '已按登录单位预填名称。请按最新证照核对。'
+        }
+      }
+      if (new URLSearchParams(window.location.search).get('correction')) openTool('portal')
     } catch {
       unreadable.value = true
-      draftStatus.value = '本机草稿无法读取，已暂停保存以免覆盖。请备份原草稿并检查浏览器存储。'
+      draftStatus.value = '原记录损坏，已暂停保存。请从「草稿与资料」另存原数据，确认清空后再恢复历史版本。'
     }
   } catch (error) {
     if (!signal.aborted) failure.value = message(error)
@@ -241,10 +388,12 @@ function message(error: unknown) {
 function save() {
   if (!owner.value || unreadable.value) return
   try {
-    localStorage.setItem(owner.value, saveBatch(batch.value))
+    guardDraft()
+    writeLocalDraft(owner.value, batch.value)
+    saved = localStorage.getItem(owner.value)
     draftStatus.value = '已保存至本机 ' + new Date().toLocaleTimeString('zh-CN')
   } catch {
-    draftStatus.value = '草稿保存失败，请在离开前导出材料'
+    draftStatus.value = changedElsewhere.value ? '其他页面已更新草稿，请备份本页后刷新。' : '草稿保存失败，请在离开前备份材料'
   }
 }
 
@@ -255,7 +404,9 @@ function save() {
  */
 function clearDraft() {
   try {
-    localStorage.removeItem(owner.value)
+    guardDraft()
+    clearLocalDraft(owner.value)
+    saved = null
     unreadable.value = false
     cancelAll()
     batch.value = newBatch()
@@ -265,7 +416,7 @@ function clearDraft() {
     draftStatus.value = '已清空当前账号的草稿'
   } catch {
     clearOpen.value = false
-    notice.value = '本机存储不可用，未能清空草稿'
+    notice.value = changedElsewhere.value ? '其他页面已更新草稿，请备份后刷新。' : '本机存储不可用，未能清空草稿'
   }
 }
 
@@ -276,6 +427,10 @@ function clearDraft() {
  */
 function selectPart(kind: 'object' | 'sheet', index?: number) {
   if (downloading.value) return
+  if (index === undefined && (kind === 'object' ? batch.value.objects : subject.value.sheets).length >= 100) {
+    notice.value = '对象或表六已达 100 项上限，请分批填写。'
+    return
+  }
   cancelAll()
   checks.value = {}
   feedback.value = {}
@@ -303,6 +458,14 @@ function removePart() {
   const list = kind === 'object' ? batch.value.objects : subject.value.sheets
   const index = kind === 'object' ? batch.value.selected : subject.value.current
   if (list.length < 2) return
+  try {
+    guardDraft()
+    checkpoint(owner.value, batch.value, kind === 'object' ? '移除对象前' : '移除表六前')
+  } catch (reason) {
+    removing.value = undefined
+    notice.value = '未能保留原稿，取消移除。' + message(reason)
+    return
+  }
   list.splice(index, 1)
   selectPart(kind, Math.min(index, list.length - 1))
 }
@@ -490,6 +653,15 @@ async function assist(fieldId: string, action: 'generate' | 'check', contextValu
   if (proofIDs.includes(fieldId) || inactive.value.has(fieldId) || !owner.value || assisting.value ||
       (action === 'check' && !values.value[fieldId]?.trim())) return
   active.value = fieldId
+  const prior = pending.value[fieldId]
+  if (action === 'check' && prior && (prior.sourceSheet && prior.sourceSheet !== dataSheet.value.values ||
+      prior.sources?.some(id => !contextValues?.[id]))) {
+    const sheet = subject.value.sheets.findIndex(s => s.values === prior.sourceSheet)
+    const names = prior.sources?.map(id => guideIndex.value.get(id)?.section ?? id).join('、')
+    notice.value = '原问题需按原范围复查，请核对并关联' + (names || '原始资料') +
+      (prior.sourceSheet ? (sheet < 0 ? '。原表六已删除，请从历史版本恢复。' : '，切换至表六第 ' + (sheet + 1) + ' 张。') : '。')
+    return
+  }
   const body = {
     fieldId, action, contextValues,
     currentText: values.value[fieldId] ?? '',
@@ -604,6 +776,10 @@ async function download(skip: SkippedOption[], draft: boolean) {
  * 返回值 无。
  */
 function changed(event: StorageEvent) {
+  if ((event.key === owner.value || event.key === null) && event.newValue !== saved) {
+    changedElsewhere.value = true
+    draftStatus.value = '其他页面已更新草稿，暂停自动保存。请在「草稿与资料」备份本页后刷新。'
+  }
   if (event.key === sessionChangeKey) {
     cancelAll()
     batch.value = newBatch()
@@ -638,6 +814,12 @@ onScopeDispose(() => {
     </header>
 
     <AsyncState :loading="loading" :error="failure" @retry="load">
+      <nav class="suite" aria-label="填报工具">
+        <div v-for="(links,i) in shortcuts" :key="i">
+          <button v-for="name in links" :key="name" type="button" :disabled="!!assisting || downloading || !!readingProof"
+            @click="openTool(name)">{{ panels[name] }}</button>
+        </div>
+      </nav>
       <div class="batch-row">
         <label>当前定级对象
           <select aria-label="当前定级对象" :value="batch.selected" :disabled="downloading"
@@ -659,6 +841,8 @@ onScopeDispose(() => {
           <component :is="doc.icon" :size="16" />{{ doc.label }}
           <small>{{ guides.filter(f => f.docType === doc.type).length }} 项</small>
         </button>
+        <button type="button" class="v2-tab" :disabled="!!assisting || downloading || !!readingProof"
+          @click="openTool('preview')"><FileText :size="16" />第三步 · 材料预览</button>
       </nav>
       <div class="selection">
         <nav class="groups" aria-label="填写章节">
@@ -780,12 +964,30 @@ onScopeDispose(() => {
       <p v-else class="panel empty">未找到匹配的填写空，请尝试其他字段名或选项编号。</p>
     </AsyncState>
 
+    <V2RouteDialog v-if="tool" :key="tool" :label="panels[tool]" :width="1080" @close="openTool()">
+      <div class="suite-panel">
+        <p v-if="panelError" class="error" role="alert">{{ panelError }}</p>
+        <DraftLibrary v-if="tool === 'library'" :unreadable="unreadable" :owner="owner" :guides="guides" :values="values"
+          :batch="batch" @restore="replaceDraft" @apply="mergeFields" />
+        <Interview v-else-if="tool === 'interview'" :guides="guides" :values="values" :batch="batch"
+          @apply="mergeFields" @locate="jump" />
+        <PortalCorrection v-else-if="tool === 'portal'" :owner="owner" :guides="guides"
+          :values="values" :batch="batch" @apply="mergeFields" @locate="jump"
+          @review="reviewAll" @import="openTool('import', $event)" />
+        <MaterialTools v-else-if="tool === 'import' || tool === 'ocr' || tool === 'preview'"
+          :guides="guides" :values="values" :pages="pages" :mode="tool"
+          :incoming="incoming" @merge="mergeFields" @locate="jump" />
+        <Readiness v-else-if="tool === 'grade'" :guides="guides" :values="values" @locate="jump" @review="reviewAll" />
+        <CompositionPanel v-else :guides="guides" :values="values" :pages="pages" :mode="tool"
+          @apply="mergeFields" @locate="jump" />
+      </div>
+    </V2RouteDialog>
     <PreflightDialog v-if="preflightOpen" :guides="guideIndex" :pages="pages"
       @close="preflightOpen = false" @locate="locate" @download="download" />
     <V2RouteDialog v-if="removing" :width="460" label="移除草稿" @close="removing = undefined">
       <div class="prompt">
         <h2>{{ removing === 'object' ? '移除当前对象和所属全部表六？' : '移除当前这张表六？' }}</h2>
-        <p>仅删除所选草稿，其他材料将自动重新编号。删除后无法恢复。</p>
+        <p>仅删除所选草稿，其他材料将自动重新编号。移除前会保存本机版本。</p>
         <div class="actions">
           <button type="button" class="button neutral" @click="removing = undefined">取消</button>
           <button type="button" class="button danger" @click="removePart">确认移除</button>
@@ -795,7 +997,7 @@ onScopeDispose(() => {
     <V2RouteDialog v-if="clearOpen" :width="490" label="清空草稿" @close="clearOpen = false">
       <div class="prompt">
         <h2>清空当前账号的草稿？</h2>
-        <p>将删除本浏览器中当前单位本批次所有对象、表六和定级报告草稿，清空后无法恢复。</p>
+        <p>将删除本浏览器中当前单位本批次所有对象、表六和定级报告草稿，本机版本、分工备份和资料库将保留。</p>
         <div class="actions">
           <button class="button neutral" type="button" @click="clearOpen = false">取消</button>
           <button type="button" class="button danger" @click="clearDraft">确认清空</button>
@@ -806,6 +1008,17 @@ onScopeDispose(() => {
 </template>
 
 <style scoped>
+.suite, .suite div { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
+.suite { background: var(--paper); padding: 7px 12px; border-radius: 10px; border: 1px solid var(--line); }
+.suite div + div { border-left: 1px solid var(--line); padding-left: 5px; }
+.suite button { border: 0; color: var(--primary); background: transparent; padding: 8px; font-size: 14px; font-weight: 600; cursor: pointer; }
+.suite button:hover { background: var(--c-primary-50); border-radius: 6px; }
+.suite-panel { max-height: 82dvh; padding: 28px; overflow: auto; }
+.suite-panel .error { position: sticky; top: 0; background: #fff4ed; color: #933516; padding: 8px; z-index: 2; }
+@media (max-width: 690px) {
+  .suite div + div { border-left: 0; padding-left: 0; }
+  .suite-panel { padding: 36px 14px 14px; }
+}
 .retained, .rule-review { padding: 8px 0; font-size: 13px; line-height: 1.7; overflow-wrap: anywhere; }
 .retained summary { cursor: pointer; }
 .rule-review { display: grid; justify-items: start; gap: 5px; }
@@ -836,7 +1049,7 @@ onScopeDispose(() => {
 .v2-tab { display: flex; align-items: center; gap: 6px; background: transparent; }
 .v2-tab small { font-size: 12px; font-weight: 400; }
 .selection { margin: 0 0 15px; justify-content: space-between; }
-.selection input { width: min(210px,100%); background: var(--paper); }
+.selection > input { width: min(210px,100%); background: var(--paper); }
 .groups { gap: 5px; }
 .groups button {
   font-size: 13px; padding: 6px 12px; border-radius: 6px; color: var(--muted);
@@ -847,7 +1060,7 @@ onScopeDispose(() => {
   background: var(--primary); border-color: var(--primary); color: white;
 }
 .toggle-all, .review-return { display: flex; align-items: center; gap: 7px; font-size: 13px; }
-.toggle-all { cursor: pointer; color: var(--muted); }
+.toggle-all { white-space: nowrap; cursor: pointer; color: var(--muted); }
 .toggle-all input { min-height: 0; height: 15px; width: 15px; accent-color: var(--primary); }
 .review-return {
   padding: 10px 14px; margin-bottom: 12px; border-radius: 7px;
@@ -876,11 +1089,14 @@ footer button:last-child { margin-left: auto; }
 .prompt .actions { justify-content: flex-end; }
 @media (max-width: 960px) {
   .columns { grid-template-columns: 1fr; }
-  .selection input { width: 100%; }
+  .selection > input { width: 100%; }
 }
 @media (max-width: 560px) {
-  .v2-tab { font-size: 13px; padding: 9px 7px; }
+  .v2-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2px; }
+  .v2-tab { justify-content: center; font-size: 13px; padding: 9px 2px; }
+  .v2-tab :deep(svg) { display: none; }
   .v2-tab small, progress { display: none; }
+  .v2-tab { min-width: 0; white-space: normal; }
   .actions .button { padding: 7px 9px; }
   .groups button { padding: 6px 9px; }
 }
