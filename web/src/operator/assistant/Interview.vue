@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, shallowRef, watch } from 'vue'
+import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import type { Batch } from './batch'
 import { optionValues, toggleOption, type Guide, type Values } from './fields'
 import {
@@ -10,9 +10,13 @@ import {
 import {
   decodeGuidanceState, emptyGuidanceState, validateGuidanceState, type DeferReason, type GuidanceStateV1,
 } from './guidanceState'
+import { CheckBlockedError, type PlatformCheckTarget } from './platformChecks'
+import {
+  PlatformGuidanceController, mapGuidanceQuestion, type PlatformGuidanceState, type GuidancePromptRow,
+} from './platformGuidance'
 
-const props = defineProps<{ guides: Guide[]; values: Values; batch: Batch; taskId?: string; guidanceRaw?: string }>()
-const emit = defineEmits<{ apply: [values: Values]; locate: [id: string]; guidance: [state: GuidanceStateV1 | null] }>()
+const props = defineProps<{ guides: Guide[]; values: Values; batch: Batch; taskId?: string; guidanceRaw?: string; prepare?: () => Promise<PlatformCheckTarget> }>()
+const emit = defineEmits<{ apply: [values: Values]; locate: [id: string]; guidance: [state: GuidanceStateV1 | null]; refreshResource: [] }>()
 const selected = ref<string[]>([])
 const review = shallowRef<ReviewRow[]>([])
 const error = ref('')
@@ -25,25 +29,68 @@ function expectedContext() {
     sheetIndex: current.value?.current ?? 0, guides: props.guides }
 }
 const state = ref<GuidanceStateV1>(emptyGuidanceState(expectedContext()))
+const planState = ref<PlatformGuidanceState>({ phase: 'idle', busy: false, error: '' })
+const platformMode = computed(() => !!props.taskId)
+const plan = computed(() => planState.value.plan)
+const planReady = computed(() => !platformMode.value || (planState.value.phase === 'ready' && !!plan.value))
+const guidanceController = new PlatformGuidanceController({
+  taskId: () => props.taskId || '', guides: () => props.guides,
+  prepare: async () => {
+    if (!props.prepare) throw new CheckBlockedError('当前访谈尚未接入平台保存闸门，不能取得服务端引导计划；不会用本机问题列表冒充。', 'invalid_target')
+    return await props.prepare()
+  },
+  onState: next => { planState.value = next },
+})
 const step = computed(() => state.value.step)
 const answers = computed(() => state.value.answers)
 const sources = computed(() => state.value.sources)
 const merged = computed(() => ({ ...props.values, ...state.value.answers }))
-const view = computed(() => interviewGuidanceView(props.guides, props.values, state.value))
 const guideIndex = computed(() => new Map(props.guides.map(guide => [guide.fieldId, guide])))
+/** 本地状态只用于展示尚未确认的访谈草稿和交互；平台待答问题必须来自服务端计划，绝不由本地 questions 补齐。 */
+const localView = computed(() => interviewGuidanceView(props.guides, props.values, state.value))
+const serverMeta = computed(() => {
+  const map = new Map<string, { stage: number; stageLabel: string; section: string; prompt: string }>()
+  if (!plan.value) return map
+  for (const item of [...plan.value.questions, ...plan.value.answered, ...plan.value.deferred]) {
+    map.set(item.fieldId, { stage: item.stage, stageLabel: item.stageLabel, section: item.section, prompt: item.prompt })
+  }
+  return map
+})
+const answeredRows = computed(() => localView.value.answered.map(item => {
+  const meta = serverMeta.value.get(item.id)
+  return meta ? { ...item, stage: meta.stage, section: meta.section, prompt: meta.prompt } : item
+}))
+const deferredRows = computed(() => localView.value.deferred.map(item => {
+  const meta = serverMeta.value.get(item.id)
+  return meta ? { ...item, stage: meta.stage, section: meta.section, prompt: meta.prompt } : item
+}))
+const activeAnsweredIds = computed(() => new Set(localView.value.answered.filter(item => item.active || item.adopted).map(item => item.id)))
+const activeDeferredIds = computed(() => new Set(localView.value.deferred.filter(item => item.active).map(item => item.id)))
+/** 仅消费服务端三组问题：待答直接显示；已答/暂缓在本地撤销或恢复后重新显示，不读取本地 questions 补齐。 */
+const serverRows = computed<GuidancePromptRow[]>(() => {
+  if (!platformMode.value || !planReady.value || !plan.value) return []
+  return [...plan.value.questions, ...plan.value.answered, ...plan.value.deferred].flatMap(question => {
+    const row = mapGuidanceQuestion(question, props.guides); return row ? [row] : []
+  })
+})
+const planEmpty = computed(() => platformMode.value && planReady.value && plan.value?.questions.length === 0)
 const activeAnswered = computed<PendingQuestion | null>(() => {
   const id = activePrompt.value
   if (!id) return null
-  const item = view.value.answered.find(entry => entry.id === id && entry.stage === step.value)
+  const item = answeredRows.value.find(entry => entry.id === id && entry.stage === step.value)
   const guide = guideIndex.value.get(id)
   if (!item || !guide) return null
   return { stage: item.stage, guide, prompt: item.prompt, stale: false, prior: state.value.answers[id] ?? '' }
 })
 const prompts = computed(() => {
-  const list = view.value.pending.filter(row => row.stage === step.value)
+  const list: PendingQuestion[] = platformMode.value
+    ? serverRows.value.filter(row => row.stage === step.value && !activeAnsweredIds.value.has(row.guide.fieldId) && !activeDeferredIds.value.has(row.guide.fieldId))
+    : localView.value.pending.filter(row => row.stage === step.value)
   if (activeAnswered.value && !list.some(row => row.guide.fieldId === activeAnswered.value!.guide.fieldId)) list.push(activeAnswered.value)
   return list
 })
+function promptReason(row: PendingQuestion) { return 'originState' in row && (row as GuidancePromptRow).originState === 'pending' ? String((row as GuidancePromptRow).reasonMessage) : '' }
+function serverStage(id: string) { return serverMeta.value.get(id)?.stage ?? promptFor(id)?.stage }
 const names = computed(() => sharedNames(props.guides, props.values))
 const facts = computed(() => businessFacts(props.guides, props.values, state.value.answers))
 const conflicts = computed(() => facts.value.filter(item => item.conflict))
@@ -96,6 +143,13 @@ function restoreFromProps() {
 }
 watch([() => props.taskId, () => props.batch.selected, () => current.value?.current,
   () => props.guidanceRaw, () => props.guides], restoreFromProps, { immediate: true })
+/** 平台任务打开或切换任务/对象/表六时重新保存并获取权威计划；无平台任务时仅内存本地模式。 */
+function loadPlan() {
+  if (!props.taskId) { guidanceController.attachTask(); return }
+  void guidanceController.load()
+}
+watch([() => props.taskId, () => props.batch.selected, () => current.value?.current], loadPlan, { immediate: true })
+onScopeDispose(() => guidanceController.dispose())
 
 /**
  * 用途 在本次访谈草稿内记录手填答案或所选同义名称；只在草稿中，不写正式值。
@@ -115,20 +169,19 @@ function defer(id: string, reason: DeferReason) {
   commit(deferGuidanceQuestion(state.value, props.guides, props.values, id, reason))
 }
 function restoreDeferred(id: string) {
-  const prompt = promptFor(id)
   const next = restoreGuidanceQuestion(state.value, id)
   activePrompt.value = null; selected.value = []; review.value = []
-  commit({ ...next, step: prompt?.stage ?? next.step })
+  commit({ ...next, step: serverStage(id) ?? next.step })
 }
 function clearAnswer(id: string) {
   if (activePrompt.value === id) activePrompt.value = null
   commit(clearGuidanceAnswer(state.value, id))
 }
 function correctAnswer(id: string) {
-  const prompt = promptFor(id)
-  if (!prompt) return
+  const stage = serverStage(id)
+  if (stage === undefined) return
   activePrompt.value = id; selected.value = []; review.value = []
-  commit({ ...state.value, step: prompt.stage })
+  commit({ ...state.value, step: stage })
 }
 /** 切换步骤或生成待核实的逐栏预览；步骤仅作访谈草稿位置保存。 */
 function move(next: number) {
@@ -168,31 +221,50 @@ function apply() {
   <section class="interview">
     <h2>智能访谈与共享事实</h2>
     <p>当前对象 {{ batch.selected + 1 }} · 表六 {{ current.current + 1 }}。
-      <template v-if="taskId">未确认回答仅作为本平台任务的访谈草稿交给保存流程（未写入正式字段，也不发送给模型）；是否保存成功以平台回执和页面保存状态为准，确认保存后可跨设备恢复。只有点击核对差异并确认写入后才更新正式表单。</template>
+      <template v-if="taskId">未确认回答仅作为本平台任务的访谈草稿交给保存流程（未写入正式字段，也不发送给模型）；是否保存成功以平台回执和页面保存状态为准，确认保存后可跨设备恢复。待答问题来自平台按已保存任务生成的服务端确定性引导计划，不使用本机问题列表补齐；只有点击核对差异并确认写入后才更新正式表单。</template>
       <template v-else>当前未连接平台任务，未确认回答只保留在本次页面内存，关闭不保留，也不会写入正式字段。</template>
       可以稍后补、暂不清楚或改用专业表单。</p>
     <p v-if="issue" class="warning banner" role="status">{{ issue }}</p>
     <div role="group" aria-label="访谈步骤" class="row stages">
       <button v-for="(stage, i) in stages" :key="stage" type="button"
-        :aria-pressed="step === i" @click="move(i)">{{ i + 1 }} {{ stage }}</button>
-      <button type="button" :aria-pressed="reviewing" @click="move(stages.length)">核对差异</button>
+        :aria-pressed="step === i" :disabled="platformMode && !planReady" @click="move(i)">{{ i + 1 }} {{ stage }}</button>
+      <button type="button" :aria-pressed="reviewing" :disabled="platformMode && !planReady" @click="move(stages.length)">核对差异</button>
     </div>
     <p v-if="error" class="error-message" role="alert">{{ error }}</p>
     <p v-if="conflicts.length" class="warning">
       表二技术选择与表四使用情况不一致。请返回“云和移动”核实
       {{ conflicts.map(item => item.section).join('、') }}。
     </p>
+    <section v-if="platformMode && planReady && plan" class="guidance-plan-meta" aria-label="平台服务端引导计划">
+      <p><strong>平台服务端引导计划 · {{ plan.contractVersion }}</strong> · 任务第 {{ plan.revision }} 版 · 对象序号 {{ plan.objectIndex }} · 资源版本 {{ plan.resourceVersion }}</p>
+      <p>适用 {{ plan.counts.applicable }} 项 · 待答 {{ plan.counts.pending }}（紧急 {{ plan.counts.urgent }} / 必答 {{ plan.counts.required }} / 可选 {{ plan.counts.optional }}）· 已回答 {{ plan.counts.answered }} · 暂缓 {{ plan.counts.deferred }}。分组计数不代表全部完成、通过或备案已完成。</p>
+      <button type="button" class="button neutral small" :disabled="planState.busy" @click="loadPlan">重新获取平台引导计划</button>
+      <small>每次先经既有保存闸门保存当前访谈草稿与正式字段，再读取该已保存修订的权威计划；不调用模型，不改正式字段。手工填写/暂缓仍按任务 guidance 草稿保存，重新获取后由服务端过滤已答和有效暂缓项。</small>
+    </section>
 
     <div v-if="!reviewing" class="columns">
       <div>
+        <section v-if="!planReady" class="platform-guidance-status" :aria-busy="planState.busy">
+          <p v-if="planState.busy || planState.phase === 'idle'" role="status">正在保存当前访谈草稿，经平台保存闸门确认后获取服务端引导计划；取得前不显示本地问题列表。</p>
+          <template v-else-if="planState.error">
+            <p class="error-message" role="alert">{{ planState.error }}</p>
+            <div class="row">
+              <button type="button" class="button primary small" :disabled="planState.busy" @click="loadPlan">重试获取平台引导计划</button>
+              <button v-if="planState.errorKind === 'resource_version'" type="button" class="button neutral small" @click="emit('refreshResource')">刷新任务资源版本</button>
+            </div>
+            <p>未取得平台计划前不展示本机问题列表，也不会静默回退或用本地问题补齐服务端未返回的问题；本机已有访谈草稿仍保留，可由平台回执核对。</p>
+          </template>
+        </section>
+        <template v-else>
         <p v-if="step === 3">不同数据类别可在专业表单新增表六。此处只填写当前一张和本对象的总体描述；数据项访谈草稿只绑定当前表六。</p>
         <p v-if="step === 4">请说明可核实的影响。等级、受损矩阵和结论须另行人工确认。</p>
-        <p v-if="!prompts.length">这一步没有待答问题。已回答的可查看或纠正，暂缓的可恢复作答，也可以继续。</p>
+        <p v-if="!prompts.length" class="empty-plan" role="status">{{ planEmpty ? '当前没有待答问题。平台计划未返回待答项（可能已答、暂缓、条件不适用或暂无可访谈字段）；这不代表全部完成、通过或备案已完成。仍可查看已回答/暂缓或核对差异，也可稍后重新获取计划。' : '当前阶段没有待答问题，可继续下一阶段；已回答的可查看或纠正，暂缓的可恢复作答。当前阶段为空不代表全部完成或通过。' }}</p>
         <div class="scroll" :key="step">
           <fieldset v-for="row in prompts" :key="row.guide.fieldId">
             <legend>{{ row.prompt }}</legend>
             <p>{{ row.guide.section }} · {{ row.guide.howToFill }}</p>
             <p v-if="row.stale" class="warning">问题依据或对应正式值已变化，旧草稿仅作参考，请重新确认；不会自动当作已采纳。</p>
+            <p v-if="promptReason(row)" class="warning server-reason">{{ promptReason(row) }}</p>
             <div v-if="row.guide.validatorRule.options?.length" class="row options">
               <label v-for="option in row.guide.validatorRule.options" :key="option" class="choice">
                 <input :type="row.guide.validatorRule.type === 'multi_select' ? 'checkbox' : 'radio'"
@@ -226,13 +298,14 @@ function apply() {
           </button>
           <small>未回答或留空的栏目保留原值；草稿回答只有确认写入后才进正式字段</small>
         </div>
+        </template>
       </div>
 
       <aside class="scroll" aria-label="事实来源、暂缓与已回答">
-        <template v-if="view.deferred.length">
-          <h3>暂缓与不清楚 · {{ view.deferred.length }}</h3>
+        <template v-if="deferredRows.length">
+          <h3>暂缓与不清楚 · {{ deferredRows.length }}</h3>
           <p>暂缓项不重复追问；依据变化或切回后会重新列为待答。</p>
-          <article v-for="item in view.deferred" :key="item.id" class="deferred">
+          <article v-for="item in deferredRows" :key="item.id" class="deferred">
             <button class="text-action" type="button" @click="restoreDeferred(item.id)">恢复作答</button>
             <strong>{{ item.prompt }}</strong>
             <small>{{ item.section }} · {{ item.reason === 'later' ? '稍后补' : '暂不清楚' }}
@@ -241,10 +314,10 @@ function apply() {
             </small>
           </article>
         </template>
-        <template v-if="view.answered.length">
-          <h3>已回答草稿 · {{ view.answered.length }}</h3>
+        <template v-if="answeredRows.length">
+          <h3>已回答草稿 · {{ answeredRows.length }}</h3>
           <p>依据未变的问题不重复作为待答；未确认写入前不会修改正式字段。</p>
-          <article v-for="item in view.answered" :key="item.id" class="answered">
+          <article v-for="item in answeredRows" :key="item.id" class="answered">
             <strong>{{ item.prompt }}</strong>
             <small>{{ item.section }} · {{ item.adopted ? '正式字段已是此值' : item.active ? '已回答，未写入正式字段' : item.needsReview ? '依据已变化，待复查' : '已回答' }}
               <template v-if="!item.applicable"> · 当前条件下不适用</template>
@@ -344,6 +417,12 @@ h3 { font-size: 15px; }
 p, small { color: var(--muted); font-size: 13px; }
 .warning { color: #8a450a; }
 .banner { padding: 8px 11px; border: 1px solid #d7a24c; border-radius: 7px; background: #fff7e8; }
+.guidance-plan-meta, .platform-guidance-status { display: grid; gap: 6px; padding: 10px 12px; border: 1px solid #b8cce4; border-radius: 8px; background: #f3f8fe; margin: 8px 0; }
+.guidance-plan-meta p, .platform-guidance-status p { margin: 0; line-height: 1.6; }
+.guidance-plan-meta small { color: var(--muted); line-height: 1.55; }
+.guidance-plan-meta .button, .platform-guidance-status .button { justify-self: start; white-space: normal; text-align: left; }
+.empty-plan { padding: 9px 11px; border: 1px dashed var(--line); border-radius: 7px; background: var(--paper); }
+.server-reason { font-size: 12px; }
 .error-message { color: #b42318; }
 .columns { display: grid; grid-template-columns: minmax(0, 2fr) minmax(255px, 1fr); gap: 18px; }
 .columns > *, .interview > * { min-width: 0; }

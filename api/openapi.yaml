@@ -2,7 +2,7 @@
 openapi: 3.0.3
 info:
   title: 等保管理端业务接口
-  version: 1.42.0
+  version: 1.43.0
 servers:
 - url: "/api/v1"
 security:
@@ -10188,6 +10188,79 @@ paths:
                 "$ref": "#/components/schemas/Error"
         '504':
           description: assistant_timeout：resources或guides超时；不修改任务
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/operator/filing-assistant/tasks/{id}/guidance/turn":
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    post:
+      servers: [{url: /api}]
+      operationId: operatorAssistantTaskGuidanceTurn
+      summary: 根据已提交任务固定修订与访谈草稿生成确定性只读引导计划
+      description: 仅同账号同单位运营者、无查询。body仅expectedRevision与可选objectIndex，默认content.selected。服务端从已提交任务读取正式values（共享+选定对象+该对象_current当前表六普通字段，仅固定guides白名单并排除自动/保留字段），从该对象_guidanceState严格校验v1归属/版本/表六/签名后仅发送未确认answers及其answered键、deferred键；正式值不被草稿覆盖。固定任务resourceVersion调用助手GET guides与POST /v1/guidance/turn，校验响应契约后包装taskId/revision。纯只读不写任务/修订/回执/审计，不调用模型，不回写答案。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/FilingTaskGuidanceTurnInput"
+      responses:
+        '200':
+          description: 当前任务快照的完整确定性计划，不分页；questions为pending，answered/deferred为互斥归档，counts计实际数量。空数组不等于通过。
+          headers:
+            Cache-Control: {schema: {type: string, enum: [no-store]}}
+            X-Content-Type-Options: {schema: {type: string, enum: [nosniff]}}
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/FilingTaskGuidanceTurnResult"
+        '400':
+          description: invalid_input：畸形/缺项/额外字段/客户端注入values、answers、deferred或规则/非法expectedRevision或objectIndex/对象越界/非空查询
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '404':
+          description: 任务不存在、非法任务ID或跨账号/单位统一not_found；不调用助手
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '409':
+          description: revision_conflict（expectedRevision非当前）或resource_version_mismatch（助手拒绝任务固定版本；前端可引导刷新资源版本，不自动降级最新）
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/FilingTaskRevisionConflict"
+                  - "$ref": "#/components/schemas/Error"
+        '413':
+          description: too_large：由已提交任务派生的引导请求超过助手1 MiB上限；不截断正式值或草稿，不调用模型、不写入
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '502':
+          description: assistant_failed：助手5xx/429/异常状态或200响应contractVersion/guideVersion/guidanceVersion/resourceVersion/questions/answered/deferred/counts/question字段或计数不合约
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '503':
+          description: assistant_unavailable（未配置/不可达/上游暂不可用）或storage_unavailable；不写入
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '504':
+          description: assistant_timeout：guides或guidance/turn超时；不写入
           content:
             application/json:
               schema:
@@ -21485,6 +21558,64 @@ components:
         previousResourceVersion: {type: string, description: '刷新前任务版本；无变化时等于当前版本'}
         resourceVersion: {type: string, description: 'changed=true时为平台从配置助手最新资源发现并确认的版本；无变化时为当前版本'}
         changed: {type: boolean, description: 'true=生成新修订并更新任务版本；false=已最新无写入。重放旧成功操作仍为true并返回原revision/版本'}
+    FilingTaskGuidanceTurnInput:
+      type: object
+      additionalProperties: false
+      required: [expectedRevision]
+      properties:
+        expectedRevision: {type: integer, format: int64, minimum: 1, description: '必须等于任务当前修订；纯只读无operationId，过期409 revision_conflict，成功可安全重试'}
+        objectIndex: {type: integer, minimum: 0, maximum: 1000000, description: '零基对象下标；省略默认content.selected，提供时必须现有'}
+    GuidanceCounts:
+      type: object
+      additionalProperties: false
+      required: [applicable, pending, answered, deferred, urgent, required, optional]
+      properties:
+        applicable: {type: integer, minimum: 0, description: '三组问题总数'}
+        pending: {type: integer, minimum: 0, description: 'questions长度'}
+        answered: {type: integer, minimum: 0, description: 'answered长度'}
+        deferred: {type: integer, minimum: 0, description: 'deferred长度'}
+        urgent: {type: integer, minimum: 0, description: 'pending中priority=1数量'}
+        required: {type: integer, minimum: 0, description: 'pending中priority=2数量'}
+        optional: {type: integer, minimum: 0, description: 'pending中priority=3数量'}
+    GuidanceQuestion:
+      type: object
+      additionalProperties: false
+      required: [questionId, fieldId, stage, stageLabel, section, prompt, reason, reasonMessage, priority, required, state, answered, deferred]
+      description: '助手固定资源版本项目的只读问题计划项；options/codes只在当前guide提供时出现，factKey只在字段带fact时出现。平台不返回草稿答案。'
+      properties:
+        questionId: {type: string, description: '该问题稳定标识；三组之间唯一'}
+        fieldId: {type: string, description: '当前固定guides白名单字段；三组之间唯一'}
+        stage: {type: integer, minimum: 0, maximum: 4, description: '整数阶段下标，不是字符串：0业务介绍、1服务与访问、2云和移动、3承载数据、4影响分析，对齐前端stages'}
+        stageLabel: {type: string, description: '发布引导的阶段标签，非空'}
+        section: {type: string, description: '当前guide栏目，可空字符串'}
+        prompt: {type: string, description: '发布的问题文本，非空；仅供展示，不回写任务'}
+        reason: {type: string, enum: [deferred, same_fact_conflict, required_missing, optional_missing, answer_changed, basis_missing, answered]}
+        reasonMessage: {type: string, description: '原因说明，非空'}
+        priority: {type: integer, minimum: 0, maximum: 3, description: 'pending时1=urgent、2=required、3=optional；answered/deferred为0'}
+        required: {type: boolean}
+        factKey: {type: string, description: '可选，当前guide fact标识'}
+        options: {type: array, items: {type: string}, description: '可选，当前guide选项；不是平台写入值'}
+        codes: {type: array, items: {type: string}, description: '可选，当前guide选项代码'}
+        state: {type: string, enum: [pending, answered, deferred]}
+        answered: {type: boolean, description: '仅answered组为true'}
+        deferred: {type: boolean, description: '仅deferred组为true'}
+    FilingTaskGuidanceTurnResult:
+      type: object
+      additionalProperties: false
+      description: '当前任务固定修订的完整只读计划。taskId/revision为读取快照；不返回_guidanceState、答案草稿、写入建议或完成/通过标记。questions全是pending，answered/deferred为互斥归档；空questions不表示校验通过。'
+      required: [taskId, revision, objectIndex, contractVersion, guideVersion, guidanceVersion, resourceVersion, questions, answered, deferred, counts]
+      properties:
+        taskId: {type: string, format: uuid}
+        revision: {type: integer, format: int64, minimum: 1}
+        objectIndex: {type: integer, minimum: 0, description: '本次实际选定对象零基下标'}
+        contractVersion: {type: string, enum: [guidance-turn.v1]}
+        guideVersion: {type: string, description: '助手固定资源版本对应的指南版本'}
+        guidanceVersion: {type: string, description: '助手固定资源版本对应的访谈引导版本'}
+        resourceVersion: {type: string, description: '必须等于任务固定resourceVersion；不自动绑定最新'}
+        questions: {type: array, items: {"$ref": "#/components/schemas/GuidanceQuestion"}, description: '仅pending问题，按助手优先级顺序；可为空数组'}
+        answered: {type: array, items: {"$ref": "#/components/schemas/GuidanceQuestion"}, description: '已答问题，按助手顺序；可为空数组'}
+        deferred: {type: array, items: {"$ref": "#/components/schemas/GuidanceQuestion"}, description: '暂缓问题，按助手顺序；可为空数组'}
+        counts: {"$ref": "#/components/schemas/GuidanceCounts"}
   responses:
     PublicationAttachmentDownload:
       description: 文件或浏览器请求范围内的文件字节

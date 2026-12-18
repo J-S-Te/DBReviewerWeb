@@ -2114,8 +2114,8 @@ onScopeDispose(() => {
         <DraftLibrary v-if="tool === 'library'" :unreadable="unreadable" :owner="owner" :guides="guides" :values="values"
           :batch="batch" @restore="replaceDraft" @apply="mergeFields" />
         <Interview v-else-if="tool === 'interview'" :guides="guides" :values="values" :batch="batch"
-          :task-id="activeTask?.id || ''" :guidance-raw="currentGuidanceRaw"
-          @guidance="saveGuidanceState" @apply="mergeFields" @locate="jump" />
+          :task-id="activeTask?.id || ''" :guidance-raw="currentGuidanceRaw" :prepare="platformCheckTarget"
+          @guidance="saveGuidanceState" @apply="mergeFields" @locate="jump" @refresh-resource="refreshResourceVersion" />
         <PortalCorrection v-else-if="tool === 'portal'" :owner="owner" :guides="guides"
           :values="values" :batch="batch" @apply="mergeFields" @locate="jump"
           :task-id="activeTask?.id || ''" :correction-raw="currentCorrectionRaw"

@@ -230,7 +230,7 @@ test('访谈 SSR 从版本 1 平台草稿恢复已回答/暂缓并显示入口�
   assert.doesNotMatch(otherObject, /业主通过小程序办理报修/)
 })
 
-test('访谈面板仅通过 guidance 事件发出未确认草稿；稍后补/恢复不改正式值、不触发写入确认', async () => {
+test('访谈面板仅通过 guidance 事件发出未确认草稿；稍后补/恢复不改正式值、不触发写入确认', async t => {
   const { createRenderer, h, nextTick } = await import('vue')
   const { newBatch } = await import('../src/operator/assistant/batch.ts')
   const { validateGuidanceState } = await import('../src/operator/assistant/guidanceState.ts')
@@ -248,9 +248,22 @@ test('访谈面板仅通过 guidance 事件发出未确认草稿；稍后补/恢
   const root = hostNode('main')
   const values = { [cloud]: '1' }
   const emitted = [], applied = []
-  renderer.render(h(Panel, { guides, values, batch: newBatch(), taskId: 'task-ui',
+  // 平台任务的面板先从只读 guidance/turn 取权威计划；此处测试数据均已保存为第 1 版。
+  const target = { taskId: 'task-ui', revision: 1, objectIndex: 0, resourceVersion: 'rv-ui', extraSheets: 0 }
+  const serverQuestions = interview.questions(guides, values, {}).map(({ stage, guide, prompt }) => ({ questionId: 'q-' + guide.fieldId, fieldId: guide.fieldId,
+    stage, stageLabel: interview.stages[stage], section: guide.section, prompt, reason: 'required_missing', reasonMessage: '平台计划：请补充当前必答信息', priority: 2, required: true,
+    state: 'pending', answered: false, deferred: false }))
+  const plan = { taskId: target.taskId, revision: 1, objectIndex: 0, contractVersion: 'guidance-turn.v1', guideVersion: 'guide-fixture-1', guidanceVersion: 'guidance-fixture-1', resourceVersion: 'rv-ui',
+    questions: serverQuestions, answered: [], deferred: [], counts: { applicable: serverQuestions.length, pending: serverQuestions.length, answered: 0, deferred: 0, urgent: 0, required: serverQuestions.length, optional: 0 } }
+  const requests = []; let prepared = 0
+  t.mock.method(globalThis, 'fetch', async (url, init) => { requests.push({ url: String(url), method: init.method, body: init.body }); return Response.json(plan) })
+  renderer.render(h(Panel, { guides, values, batch: newBatch(), taskId: 'task-ui', prepare: async () => { prepared++; return target },
     onGuidance: state => emitted.push(state), onApply: delta => applied.push(delta) }), root)
+  for (let i = 0; i < 8; i++) { await Promise.resolve(); await nextTick() }
+  assert.equal(prepared, 1); assert.equal(requests.length, 1); assert.equal(requests[0].url, '/api/operator/filing-assistant/tasks/task-ui/guidance/turn'); assert.equal(requests[0].method, 'POST')
+  assert.deepEqual(JSON.parse(requests[0].body), { expectedRevision: 1, objectIndex: 0 })
   const textOf = node => nodes(node).map(item => item.text).join('')
+  assert.match(textOf(root), /平台服务端引导计划 · guidance-turn\.v1/)
   const buttonsIn = node => nodes(node).filter(item => item.tag === 'button')
   const fieldsets = nodes(root).filter(item => item.tag === 'fieldset')
   const introField = fieldsets.find(item => textOf(item).includes('请用自己的话介绍一下'))
