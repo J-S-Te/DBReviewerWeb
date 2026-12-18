@@ -35,7 +35,7 @@ test('平台任务面板展示真实版本、只读历史、迁入来源和未�
     activeTask: task,
     tasks: [
       { ...task, changeSummary: '网页编辑' },
-      { id: 'task-b', title: '图书系统补报', status: 'draft', resourceVersion: 'catalog-42', currentRevision: 2, createdAt: '2026-12-17T08:00:00Z', updatedAt: '2026-12-17T09:00:00Z' },
+      { id: 'task-b', title: '图书系统补报', status: 'active', resourceVersion: 'catalog-42', currentRevision: 2, createdAt: '2026-12-17T08:00:00Z', updatedAt: '2026-12-17T09:00:00Z' },
     ],
     hasMore: true, busy: '', error: '', notice: '',
     versions: [

@@ -87,7 +87,7 @@ const context = {
     return object.values[location.fieldId] ?? ''
   },
 }
-const detail = (revision) => ({ id: 'task-1', title: '任务', status: 'draft', resourceVersion: 'rv-1', currentRevision: revision,
+const detail = (revision) => ({ id: 'task-1', title: '任务', status: 'active', resourceVersion: 'rv-1', currentRevision: revision,
   createdAt: '2026-12-18T09:00:00Z', updatedAt: '2026-12-18T10:00:00Z', content: { schemaVersion: 1, shared: {}, objects: [], selected: 0 } })
 
 test('平台取件客户端用 multipart 只发送 request 与单个 DOCX，校验 20 MiB 与扩展名', async t => {

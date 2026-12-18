@@ -5,6 +5,7 @@ import { readBatch, type Batch } from './batch.ts'
 import { quotaExceededMessage } from './platformQuotas.ts'
 import { GUIDANCE_STATE_KEY, type GuidanceStateV1 } from './guidanceState.ts'
 import { CORRECTION_STATE_KEY, type CorrectionStateV1 } from './correctionState.ts'
+import { TaskArchiveContractError, decodeTaskArchiveMeta, isTaskArchivedError, taskArchivedMessage, type TaskStatus } from './platformArchive.ts'
 
 /** 原生任务资源位于 /api；其余历史接口仍由 lib/api 默认转发到 /api/v1。 */
 const TASK_API_ROOT = '/api' as const
@@ -16,7 +17,7 @@ export const SAVE_DEBOUNCE_MS = 700
 export const SAVE_MAX_WAIT_MS = 2800
 
 export interface TaskSummary {
-  id: string; title: string; currentRevision: number; status: string; updatedAt: string;
+  id: string; title: string; currentRevision: number; status: TaskStatus; archivedAt?: string; updatedAt: string;
   createdAt: string; resourceVersion: string; changeSummary?: string;
 }
 export interface TaskPage { items: TaskSummary[]; nextCursor?: string }
@@ -29,7 +30,7 @@ export interface TaskContent {
 }
 export interface TaskReceipt { taskId: string; revision: number }
 export interface TaskDetail {
-  id: string; title: string; status: string; resourceVersion: string; currentRevision: number;
+  id: string; title: string; status: TaskStatus; archivedAt?: string; resourceVersion: string; currentRevision: number;
   createdAt: string; updatedAt: string; content: TaskContent; contentDigest?: string;
   parentRevision?: number | null; actor?: string; source?: string; changeSummary?: string;
   revisionCreatedAt?: string; receiptRevision?: number;
@@ -49,6 +50,7 @@ export interface SaveTaskInput {
   changeSummary?: string; resourceVersion: string;
 }
 export interface RestoreTaskInput { expectedRevision: number; operationId: string; fromRevision: number }
+export interface UnarchiveReceipt { taskId: string; status: 'active'; archivedAt: null; revision: number }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -72,10 +74,23 @@ export function taskOperationId(prefix = 'assistant') {
 }
 
 export async function listPlatformTasks(options: { limit?: number; cursor?: string; signal?: AbortSignal } = {}) {
-  return await api<TaskPage>(TASK_PATH + params({ limit: options.limit, cursor: options.cursor }), {
-    signal: options.signal, apiRoot: TASK_API_ROOT,
-  })
+  const raw = record(await api<unknown>(TASK_PATH + params({ limit: options.limit, cursor: options.cursor }), { signal: options.signal, apiRoot: TASK_API_ROOT }), '平台任务列表')
+  if (!Array.isArray(raw.items) || Object.keys(raw).some(key => key !== 'items' && key !== 'nextCursor')) throw new TaskArchiveContractError('平台任务列表格式无效，未采用该响应。')
+  if (raw.nextCursor !== undefined && (typeof raw.nextCursor !== 'string' || !raw.nextCursor.trim() || raw.nextCursor.length > 4096)) throw new TaskArchiveContractError('平台任务列表分页游标无效，未采用该响应。')
+  return { items: raw.items.map(decodeTaskSummary), ...(raw.nextCursor !== undefined ? { nextCursor: raw.nextCursor as string } : {}) }
 }
+/** 严格解码任务摘要（含可选 archivedAt）；未知状态/非法时间或 active 带归档时间整体拒绝。 */
+export function decodeTaskSummary(raw: unknown): TaskSummary {
+  const value = record(raw, '平台任务摘要')
+  const id = requiredTaskString(value.id, '任务编号'), title = requiredTaskString(value.title, '任务标题'), resourceVersion = requiredTaskString(value.resourceVersion, '任务资源版本')
+  if (!Number.isInteger(value.currentRevision) || Number(value.currentRevision) <= 0) throw new TaskArchiveContractError('平台任务修订无效，未采用该响应。')
+  const createdAt = requiredTaskString(value.createdAt, '任务创建时间'), updatedAt = requiredTaskString(value.updatedAt, '任务更新时间')
+  if (!Number.isFinite(Date.parse(createdAt)) || !Number.isFinite(Date.parse(updatedAt))) throw new TaskArchiveContractError('平台任务时间格式无效，未采用该响应。')
+  if (value.changeSummary !== undefined && typeof value.changeSummary !== 'string') throw new TaskArchiveContractError('平台任务变更摘要格式无效，未采用该响应。')
+  const meta = decodeTaskArchiveMeta(value, '平台任务摘要')
+  return { id, title, currentRevision: Number(value.currentRevision), resourceVersion, createdAt, updatedAt, ...(value.changeSummary !== undefined ? { changeSummary: value.changeSummary } : {}), ...meta }
+}
+function requiredTaskString(value: unknown, label: string) { if (typeof value !== 'string' || !value.trim()) throw new TaskArchiveContractError(label + '无效，未采用该响应。'); return value }
 /** 读取当前填报资源版本；新建任务必须带真实版本，不能由前端硬编码目录版本。 */
 export async function getAssistantResources(signal?: AbortSignal) {
   const raw = record(await api<AssistantResources>('/operator/filing-assistant/resources', {
@@ -87,8 +102,19 @@ export async function getAssistantResources(signal?: AbortSignal) {
 export async function createPlatformTask(input: CreateTaskInput, signal?: AbortSignal) {
   return receipt(await api<TaskReceipt>(TASK_PATH, { method: 'POST', apiRoot: TASK_API_ROOT, body: input, signal }), '新建任务')
 }
-export async function getPlatformTask(id: string, signal?: AbortSignal) {
-  return await api<TaskDetail>(TASK_PATH + '/' + encodeURIComponent(id), { apiRoot: TASK_API_ROOT, signal })
+export async function getPlatformTask(id: string, signal?: AbortSignal): Promise<TaskDetail> {
+  const raw = record(await api<unknown>(TASK_PATH + '/' + encodeURIComponent(id), { apiRoot: TASK_API_ROOT, signal }), '平台任务详情')
+  if (raw.id !== id) throw new TaskArchiveContractError('平台任务详情与所请求任务不一致，未采用该响应。')
+  requiredTaskString(raw.title, '任务标题'); requiredTaskString(raw.resourceVersion, '任务资源版本'); requiredTaskString(raw.createdAt, '任务创建时间'); requiredTaskString(raw.updatedAt, '任务更新时间')
+  if (!Number.isInteger(raw.currentRevision) || Number(raw.currentRevision) <= 0 || !isRecord(raw.content)) throw new TaskArchiveContractError('平台任务详情缺少有效修订或内容，未采用该响应。')
+  const meta = decodeTaskArchiveMeta(raw, '平台任务详情'), { archivedAt: _dropArchive, ...rest } = raw
+  return { ...rest, ...meta } as unknown as TaskDetail
+}
+/** 恢复归档任务：严格空 JSON 对象，无 query/修订/时间声明；仅回执确认成功，最新详情需另行 GET。 */
+export async function unarchivePlatformTask(id: string, signal?: AbortSignal): Promise<UnarchiveReceipt> {
+  const raw = record(await api<unknown>(TASK_PATH + '/' + encodeURIComponent(id) + '/unarchive', { method: 'POST', apiRoot: TASK_API_ROOT, body: {}, signal }), '恢复任务回执')
+  if (Object.keys(raw).some(key => !['taskId', 'status', 'archivedAt', 'revision'].includes(key)) || raw.taskId !== id || raw.status !== 'active' || raw.archivedAt !== null || !Number.isInteger(raw.revision) || Number(raw.revision) <= 0) throw new TaskArchiveContractError('恢复任务回执不合约（必须为当前任务、active、archivedAt:null及有效修订），未确认恢复成功。')
+  return { taskId: id, status: 'active', archivedAt: null, revision: Number(raw.revision) }
 }
 export async function savePlatformTask(id: string, input: SaveTaskInput, signal?: AbortSignal) {
   return receipt(await api<TaskReceipt>(TASK_PATH + '/' + encodeURIComponent(id) + '/save', {
@@ -454,6 +480,7 @@ export interface TaskSaverOptions {
   save?: (id: string, input: SaveTaskInput) => Promise<TaskDetail>
   onState?: (state: SaveState) => void
   onSaved?: (detail: TaskDetail) => void
+  onArchived?: () => void
   makeId?: (prefix: string) => string
   now?: () => number
   setTimeout?: typeof setTimeout
@@ -487,6 +514,7 @@ function conflictFrom(error: unknown): Omit<SaveConflict, 'expectedRevision' | '
   return { serverRevision: revision, ...(updatedAt ? { serverUpdatedAt: updatedAt } : {}) }
 }
 function errorMessage(error: unknown) {
+  if (isTaskArchivedError(error)) return taskArchivedMessage('本次保存') + (error instanceof ApiError && error.message ? ' 平台说明：' + error.message : '')
   const quota = quotaExceededMessage(error)
   if (quota) return quota
   if (error instanceof ApiError) return error.message || '平台拒绝了本次保存，请稍后重试。'
@@ -670,6 +698,7 @@ export class TaskSaver {
       } catch (error) {
         if (generation !== this.generation) return 'stale'
         operation.unknown = !(error instanceof ApiError) || error.status >= 500 || error instanceof TypeError
+        if (isTaskArchivedError(error)) { this.task = { ...this.task, status: 'archived' }; this.options.onArchived?.() }
         const conflict = conflictFrom(error)
         if (!conflict) {
           this.state = { ...this.state, phase: 'error', error: errorMessage(error), errorUnknown: operation.unknown }

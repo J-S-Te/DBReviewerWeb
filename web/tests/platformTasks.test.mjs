@@ -27,7 +27,7 @@ function content(value = '甲系统', extra = {}) {
 }
 function detail(revision, value = '甲系统') {
   return {
-    id: 'task-1', title: '首报任务', status: 'draft', resourceVersion: RESOURCE_VERSION,
+    id: 'task-1', title: '首报任务', status: 'active', resourceVersion: RESOURCE_VERSION,
     currentRevision: revision, createdAt: '2026-12-18T08:00:00Z', updatedAt: '2026-12-18T08:0' + revision + ':00Z',
     content: content(value), parentRevision: revision > 1 ? revision - 1 : null,
   }

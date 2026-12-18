@@ -10,7 +10,7 @@ function quota(dimension, limit) {
   return new ApiError(409, 'quota_exceeded', '平台配额已用尽', { code: 'quota_exceeded', message: '平台配额已用尽', dimension, limit })
 }
 const content = { schemaVersion: 1, shared: { form_cover_name: '甲' }, objects: [{ values: {}, sheets: [{}] }], selected: 0 }
-const baseTask = { id: 'task-1', title: '任务', status: 'draft', resourceVersion: 'rv-1', currentRevision: 1,
+const baseTask = { id: 'task-1', title: '任务', status: 'active', resourceVersion: 'rv-1', currentRevision: 1,
   createdAt: '2026-12-18T00:00:00Z', updatedAt: '2026-12-18T00:00:00Z', content }
 
 test('quota_exceeded 只按公开 dimension/limit 映射四种上限，明确未写入且不承诺自动清理', () => {

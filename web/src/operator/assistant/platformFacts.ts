@@ -2,6 +2,7 @@ import { ApiError, api, isAbort } from '../../lib/api.ts'
 import { CheckBlockedError, type PlatformCheckTarget } from './platformChecks.ts'
 import { getPlatformTask, taskOperationId, type TaskContent, type TaskDetail } from './platformTasks.ts'
 import { quotaExceededMessage } from './platformQuotas.ts'
+import { isTaskArchivedError, taskArchivedMessage } from './platformArchive.ts'
 
 const ROOT = '/api' as const
 const TASKS = '/operator/filing-assistant/tasks'
@@ -10,7 +11,7 @@ export interface FactConfirmReceipt { taskId: string; revision: number; fact: st
 export interface FactConfirmRequest { fact: string; value: string }
 export interface FactConfirmSuccess { receipt: FactConfirmReceipt; detail: TaskDetail; target: PlatformCheckTarget }
 export type FactConfirmPendingKind = 'confirm' | 'reload'
-export type FactConfirmFailureKind = 'blocked' | 'conflict' | 'validation' | 'unknown_fact' | 'invalid' | 'operation_conflict' | 'quota' | 'not_found' | 'unavailable' | 'timeout' | 'failed' | 'reload_failed' | 'uncertain'
+export type FactConfirmFailureKind = 'blocked' | 'conflict' | 'archived' | 'validation' | 'unknown_fact' | 'invalid' | 'operation_conflict' | 'quota' | 'not_found' | 'unavailable' | 'timeout' | 'failed' | 'reload_failed' | 'uncertain'
 export type FactConfirmPhase = 'idle' | 'preparing' | 'confirming' | 'reloading' | 'success' | 'error' | 'blocked'
 export interface PlatformFactConfirmState {
   phase: FactConfirmPhase; busy: boolean; error: string; errorKind?: FactConfirmFailureKind;
@@ -79,6 +80,7 @@ export function factConfirmFailure(error: unknown): FactConfirmFailure {
   const quota = quotaExceededMessage(error)
   if (quota && error instanceof ApiError && error.code === 'quota_exceeded') return { kind: 'quota', phase: 'error', message: quota }
   if (error instanceof ApiError) {
+    if (isTaskArchivedError(error)) return { kind: 'archived', phase: 'error', message: taskArchivedMessage('本次事实确认') + ' 不会同步任何字段或提前改写其他栏。' }
     if (error.code === 'invalid_fact_value') return { kind: 'validation', phase: 'error', message: '事实确认值校验未通过：同事实组至少一个字段不接受当前值。平台未写入任何字段，其他栏没有被提前改写，也未消耗操作号；请先修正当前值并重新校验后再确认。' }
     if (error.code === 'unknown_fact') return { kind: 'unknown_fact', phase: 'error', message: '当前引导版本中找不到该事实组或组内没有已发布字段，本次未同步任何字段，也未改写当前值。请重新载入任务资源后核对。' }
     if (error.code === 'operation_conflict') return { kind: 'operation_conflict', phase: 'error', message: '事实确认操作号与不同事实、值、对象或普通保存冲突，平台未写入本次变更。请重新点击确认以生成新操作号，不会自动换号重试或改值。' }

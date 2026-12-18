@@ -1,6 +1,7 @@
 import { ApiError, api, isAbort } from '../../lib/api.ts'
 import { CheckBlockedError, type PlatformCheckTarget } from './platformChecks.ts'
 import { quotaExceededMessage } from './platformQuotas.ts'
+import { isTaskArchivedError, taskArchivedMessage } from './platformArchive.ts'
 
 const ROOT = '/api' as const
 const TASKS = '/operator/filing-assistant/tasks'
@@ -86,7 +87,7 @@ export async function getTaskHandoff(taskId: string, handoffId: string, signal?:
   return await api<unknown>(TASKS + '/' + encodeURIComponent(taskId) + '/handoffs/' + encodeURIComponent(handoffId), { apiRoot: ROOT, signal })
 }
 
-export type HandoffFailureKind = 'blocked' | 'conflict' | 'export_required' | 'quota' | 'invalid' | 'not_found' | 'unavailable' | 'failed'
+export type HandoffFailureKind = 'blocked' | 'conflict' | 'archived' | 'export_required' | 'quota' | 'invalid' | 'not_found' | 'unavailable' | 'failed'
 export type HandoffPhase = 'idle' | 'preparing' | 'running' | 'ready' | 'error' | 'blocked'
 export interface PlatformHandoffState {
   phase: HandoffPhase; busy: boolean; error: string; failureKind?: HandoffFailureKind;
@@ -103,6 +104,7 @@ export function handoffFailure(error: unknown): HandoffFailure {
   const quota = quotaExceededMessage(error)
   if (quota && error instanceof ApiError && error.code === 'quota_exceeded') return { kind: 'quota', phase: 'error', message: quota }
   if (error instanceof ApiError) {
+    if (isTaskArchivedError(error)) return { kind: 'archived', phase: 'error', message: taskArchivedMessage('本次送审清单冻结') + ' 不把归档任务当作已冻结、已提交、已受理或办理状态改变。' }
     if (error.code === 'export_required') return { kind: 'export_required', phase: 'error', message: '缺少同任务、同修订、同对象、同资源版本的成功导出归档，本次未冻结送审清单，也未自行生成假清单。请先完成导出前预检并导出草稿，取得平台导出归档编号后再冻结。' }
     if (error.code === 'revision_conflict') { const current = error.details.currentRevision; return { kind: 'conflict', phase: 'error', message: '任务版本已变化' + (typeof current === 'number' ? '（平台当前第 ' + current + ' 版）' : '') + '，未冻结送审清单。请重新核对当前平台版本后手动重试；不沿用旧清单或把旧修订当当前。' } }
     if (error.code === 'resource_version_mismatch') return { kind: 'conflict', phase: 'error', message: '任务资源版本已变化，旧导出归档不能复用于当前清单；本次未冻结送审清单，也未写入任务或草稿。' }

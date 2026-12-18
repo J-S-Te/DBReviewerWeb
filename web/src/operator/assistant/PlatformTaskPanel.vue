@@ -35,13 +35,17 @@ const emit = defineEmits<{
   clearProtection: []
   refreshResource: []
   retryResource: []
+  unarchive: [id: string]
 }>()
 const title = ref('')
 const confirming = ref<number | null>(null)
-/** 只允许平台已确认保存、无未保存改动/冲突/错误时点击；其它页面动作或待核对操作时也禁用。 */
-const canRefreshResource = computed(() => !!props.activeTask && props.saveState.phase === 'saved' && !props.busy && !props.resourceRefreshBlocked && !props.resourceRefreshPendingKind)
+const confirmingUnarchive = ref('')
+/** 只允许已归档确认恢复；资源刷新仅 active、已保存、无冲突且无待核对操作时可用。 */
+const canRefreshResource = computed(() => !!props.activeTask && props.activeTask.status === 'active' && props.saveState.phase === 'saved' && !props.busy && !props.resourceRefreshBlocked && !props.resourceRefreshPendingKind)
 watch(() => props.selectedVersion?.revision, () => { confirming.value = null })
-watch(() => props.activeTask?.id, () => { confirming.value = null })
+watch(() => [props.activeTask?.id, props.activeTask?.status], () => { confirming.value = null; confirmingUnarchive.value = '' })
+function askUnarchive(id: string) { if (!props.busy) confirmingUnarchive.value = id }
+function unarchive(id: string) { if (props.busy || !id) return; confirmingUnarchive.value = ''; emit('unarchive', id) }
 
 function time(value?: string) {
   if (!value) return '时间未记录'
@@ -123,16 +127,28 @@ function restore(revision: number) {
         <p v-if="busy === 'list' && !tasks.length" role="status">正在读取平台任务…</p>
         <p v-else-if="!tasks.length" class="task-empty">当前账号和单位还没有平台任务。可在上方新建，或迁入仍保留的本机旧稿。</p>
         <ul v-else class="task-list">
-          <li v-for="task in tasks" :key="task.id" :class="{ active: task.id === activeTask?.id }">
+          <li v-for="task in tasks" :key="task.id" :class="{ active: task.id === activeTask?.id, archived: task.status === 'archived' }">
             <div class="task-item-main">
               <strong>{{ task.title }}</strong>
               <span>第 {{ task.currentRevision }} 版 · 更新于 {{ time(task.updatedAt) }}</span>
-              <small>状态 {{ task.status }} · 资源版本 {{ task.resourceVersion }}</small>
+              <small>状态 {{ task.status === 'archived' ? '已归档 · 只读' : task.status }} · 资源版本 {{ task.resourceVersion }}</small>
+              <small v-if="task.status === 'archived'">归档于 {{ time(task.archivedAt) }} · 仅 30 天恢复窗口内可恢复</small>
             </div>
-            <button type="button" class="button neutral small" :disabled="!!busy || task.id === activeTask?.id"
-              @click="emit('open', task.id)">
-              {{ task.id === activeTask?.id ? '当前打开' : busy === 'open' ? '正在打开…' : '打开' }}
-            </button>
+            <div class="task-item-actions">
+              <button type="button" class="button neutral small" :disabled="!!busy || task.id === activeTask?.id"
+                @click="emit('open', task.id)">
+                {{ task.id === activeTask?.id ? '当前打开' : busy === 'open' ? '正在打开…' : '打开' }}
+              </button>
+              <button v-if="task.status === 'archived'" type="button" class="button primary small" :disabled="!!busy" @click="askUnarchive(task.id)">恢复任务…</button>
+            </div>
+            <div v-if="confirmingUnarchive === task.id" class="restore-confirm archive-confirm" role="group" :aria-label="'确认恢复任务 ' + task.title">
+              <p><strong>确认恢复归档任务？</strong>仅拥有者在归档后 30 天内可恢复；超过窗口将明确拒绝且不删除数据。</p>
+              <p>恢复只把任务改回 active、清空归档标记并更新活动时间，<strong>不新增修订、不改正文/资源版本、不删除历史、旧检查或归档</strong>。恢复后仍需人工核对并重新保存要改的内容。</p>
+              <div class="actions">
+                <button type="button" class="button neutral small" :disabled="!!busy" @click="confirmingUnarchive = ''">取消</button>
+                <button type="button" class="button primary small" :disabled="!!busy" @click="unarchive(task.id)">{{ busy === 'unarchive' ? '正在恢复…' : '确认恢复任务' }}</button>
+              </div>
+            </div>
           </li>
         </ul>
         <button v-if="hasMore" type="button" class="button neutral small" :disabled="!!busy || busy === 'more'" @click="emit('more')">
@@ -148,7 +164,8 @@ function restore(revision: number) {
             <strong>{{ activeTask.title }}</strong>
             <span>平台第 {{ activeTask.currentRevision }} 版 · 最后更新 {{ time(activeTask.updatedAt) }}</span>
             <small>任务状态 {{ activeTask.status }} · 资源版本 {{ activeTask.resourceVersion }}</small>
-            <small v-if="saveState.phase === 'saved'">当前页面已确认保存到平台。</small>
+            <small v-if="activeTask.status === 'archived'" class="archived-label">任务已归档 · 归档于 {{ time(activeTask.archivedAt) }} · 只读，不能把本页视为可写已保存</small>
+            <small v-else-if="saveState.phase === 'saved'">当前页面已确认保存到平台。</small>
             <small v-else-if="saveState.phase === 'saving' || saveState.phase === 'dirty'">当前页面有修改正在保存或待保存；请以关闭面板后的平台保存状态为准。</small>
             <small v-else-if="saveState.phase === 'conflict'">当前页面有未合并的版本冲突，恢复历史前需先处理当前修改。</small>
             <small v-else-if="saveState.phase === 'error'">当前页面有修改尚未保存到平台，关闭面板不会丢弃本页内容。</small>
@@ -156,10 +173,25 @@ function restore(revision: number) {
           <button type="button" class="button neutral small" :disabled="!!busy" @click="emit('versions')">
             {{ busy === 'versions' ? '正在读取版本…' : '查看全部版本' }}
           </button>
+          <div v-if="activeTask.status === 'archived'" class="archive-notice" role="status">
+            <strong>任务已归档 · 当前内容与历史只读</strong>
+            <p>归档时间：{{ time(activeTask.archivedAt) }}。归档任务仍可查看当前内容与历史版本，但不能保存、采纳、撤销、恢复历史版本、事实确认、刷新资源版本或发起新的预检/深度自查/导出等写入。</p>
+            <p>仅拥有者可在归档后 30 天恢复窗口内恢复；恢复不新增修订、不改正文或资源版本，不删除任何历史、检查、清单或归档。窗口外恢复会被明确拒绝。</p>
+            <template v-if="confirmingUnarchive === activeTask.id && activeTask.status === 'archived'">
+              <p class="archive-confirm-question"><strong>确认恢复此归档任务？</strong>恢复为 active 后本页才可继续保存；若在本页残留未保存修改，恢复后仍以平台保存回执为准。</p>
+              <div class="actions">
+                <button type="button" class="button neutral small" :disabled="!!busy" @click="confirmingUnarchive = ''">暂不恢复</button>
+                <button type="button" class="button primary small" :disabled="!!busy" @click="unarchive(activeTask.id)">{{ busy === 'unarchive' ? '正在恢复…' : '确认恢复任务' }}</button>
+              </div>
+            </template>
+            <button v-else type="button" class="button primary small" :disabled="!!busy" @click="askUnarchive(activeTask.id)">恢复任务…</button>
+            <small v-if="busy === 'unarchive'" role="status">正在请求平台恢复归档任务并核对最新详情…</small>
+          </div>
           <div class="resource-refresh" aria-label="刷新任务资源版本">
             <button type="button" class="button neutral small" :disabled="!canRefreshResource" @click="emit('refreshResource')">
               {{ busy === 'resource-refresh' ? '正在刷新资源版本…' : '刷新任务资源版本' }}
             </button>
+            <p v-if="activeTask.status === 'archived'">任务已归档只读，不可刷新资源版本或借此改写任务；请先在恢复窗口内恢复。</p>
             <p>仅当当前页面已保存到平台、没有未保存修改、保存失败或版本冲突时可点。先经保存闸门再请求平台仅刷新任务使用的助手资源版本；不会替换、清空或自动修改任何字段内容。</p>
             <p v-if="saveState.phase !== 'saved'">当前编辑尚未确认为平台已保存版本，暂不能刷新资源版本；请先完成保存或处理冲突。</p>
             <p v-if="resourceRefreshPendingKind">上次刷新结果尚未核对完成，请沿用原操作号/相同修订手动重试；当前自动保存暂停以保留原基准，不会自动重试或修改字段。</p>
@@ -199,7 +231,8 @@ function restore(revision: number) {
               </dl>
             </div>
             <p v-else>该版本与当前工作副本的字段值一致。</p>
-            <template v-if="selectedVersion.revision !== activeTask.currentRevision">
+            <p v-if="activeTask.status === 'archived' && selectedVersion.revision !== activeTask.currentRevision" class="archived-label">任务已归档，只读查看历史；不可恢复历史版本或派生新修订。需恢复历史请先在 30 天窗口内恢复任务。</p>
+            <template v-else-if="selectedVersion.revision !== activeTask.currentRevision">
               <button v-if="confirming !== selectedVersion.revision" type="button" class="button neutral small"
                 :disabled="!!busy" @click="confirming = selectedVersion.revision">恢复此版本…</button>
               <div v-else class="restore-confirm" role="group" aria-label="确认恢复版本">
@@ -251,11 +284,20 @@ function restore(revision: number) {
 .resource-refresh .button { justify-self: start; white-space: normal; text-align: left; }
 .migration .button, .active-summary .button { justify-self: start; }
 .task-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
-.task-list li { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 9px; background: #fff; }
+.task-list li { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 9px; background: #fff; }
+.task-list li .task-item-main { flex: 1 1 220px; }
 .task-list li.active { border-color: var(--primary); box-shadow: inset 3px 0 0 var(--primary); }
 .task-item-main { display: grid; min-width: 0; gap: 2px; }
 .task-item-main span { color: var(--muted); font-size: 12px; }
 .task-list button { flex: none; }
+.task-item-actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; justify-content: flex-end; }
+.task-item-actions .button { flex: none; }
+.task-list li.archived { background: #fffaf1; border-color: #d7a24c; }
+.archive-notice { display: grid; gap: 6px; margin: 10px 0; padding: 12px; border: 1px solid #d7a24c; border-radius: 8px; background: #fff7e8; color: #6d3e05; }
+.archive-notice p, .archive-notice small { margin: 0; line-height: 1.65; color: #6d3e05; }
+.archive-notice .button { justify-self: start; white-space: normal; text-align: left; }
+.archive-confirm, .archive-confirm-question { flex-basis: 100%; }
+.archived-label { color: #7d450a !important; font-weight: 500; }
 .version-section { display: grid; gap: 6px; margin-top: 4px; }
 .version-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; max-height: 230px; overflow: auto; }
 .version-list button { display: grid; text-align: left; width: 100%; gap: 2px; padding: 8px 10px; color: var(--text); background: #fff; border: 1px solid var(--line); border-radius: 7px; cursor: pointer; }

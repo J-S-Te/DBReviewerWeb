@@ -2,13 +2,14 @@ import { ApiError, api, isAbort } from '../../lib/api.ts'
 import { CheckBlockedError, type PlatformCheckTarget } from './platformChecks.ts'
 import { getPlatformTask, taskOperationId, type TaskDetail } from './platformTasks.ts'
 import { quotaExceededMessage } from './platformQuotas.ts'
+import { isTaskArchivedError, taskArchivedMessage } from './platformArchive.ts'
 
 const ROOT = '/api' as const, TASKS = '/operator/filing-assistant/tasks'
 export interface ResourceRefreshInput { expectedRevision: number; operationId: string }
 export interface ResourceRefreshReceipt { taskId: string; revision: number; previousResourceVersion: string; resourceVersion: string; changed: boolean }
 export interface ResourceRefreshSuccess { receipt: ResourceRefreshReceipt; detail: TaskDetail; target: PlatformCheckTarget }
 export type ResourceRefreshPendingKind = 'refresh' | 'reload'
-export type ResourceRefreshFailureKind = 'blocked' | 'conflict' | 'operation_conflict' | 'quota' | 'invalid' | 'not_found' | 'auth' | 'permission' | 'busy' | 'unavailable' | 'timeout' | 'failed' | 'uncertain' | 'reload_failed'
+export type ResourceRefreshFailureKind = 'blocked' | 'conflict' | 'archived' | 'operation_conflict' | 'quota' | 'invalid' | 'not_found' | 'auth' | 'permission' | 'busy' | 'unavailable' | 'timeout' | 'failed' | 'uncertain' | 'reload_failed'
 export type ResourceRefreshPhase = 'idle' | 'preparing' | 'refreshing' | 'reloading' | 'success' | 'error' | 'blocked'
 export interface PlatformResourceRefreshState {
   phase: ResourceRefreshPhase; busy: boolean; error: string; errorKind?: ResourceRefreshFailureKind;
@@ -53,6 +54,7 @@ export function resourceRefreshFailure(error: unknown): ResourceRefreshFailure {
   const quota = quotaExceededMessage(error)
   if (quota && error instanceof ApiError && error.code === 'quota_exceeded') return { kind: 'quota', phase: 'error', message: quota }
   if (error instanceof ApiError) {
+    if (isTaskArchivedError(error)) return { kind: 'archived', phase: 'error', message: taskArchivedMessage('本次资源版本刷新') + ' 不增版、不修改或用新资源版本重标任何字段与旧结果。' }
     if (error.code === 'operation_conflict') return { kind: 'operation_conflict', phase: 'error', message: '刷新操作号已用于不同任务修订或其他保存动作，平台未执行本次刷新、未改版本或字段。请重新点击刷新生成新操作号，不会自动换号重试。' }
     if (error.code === 'revision_conflict') { const current = error.details.currentRevision; return { kind: 'conflict', phase: 'error', message: '任务版本已变化' + (typeof current === 'number' ? '（平台当前第 ' + current + ' 版）' : '') + '，本次刷新未执行，任务资源版本与字段内容均未改。请重新载入最新任务核对后再试，不自动重试。' } }
     if (error.code === 'invalid_input') return { kind: 'invalid', phase: 'error', message: '平台未接受本次刷新请求（修订或操作号格式无效），未刷新资源版本、未改字段。请重新打开任务后再试。' }

@@ -3,6 +3,7 @@ import { checkedReport, type Guide, type PreflightIssue, type PreflightReport } 
 import type { SkippedOption } from './batch.ts'
 import type { SaveOutcome, SaveState } from './platformTasks.ts'
 import { quotaExceededMessage } from './platformQuotas.ts'
+import { isTaskArchivedError, taskArchivedMessage } from './platformArchive.ts'
 
 const TASK_API_ROOT = '/api' as const
 const TASK_PATH = '/operator/filing-assistant/tasks'
@@ -189,6 +190,7 @@ export function checkErrorMessage(error: unknown, action = '预检') {
   if (quota) return quota
   if (error instanceof CheckBlockedError || error instanceof CheckContractError) return error.message
   if (error instanceof ApiError) {
+    if (isTaskArchivedError(error)) return taskArchivedMessage('本次' + action) + ' 预检、导出及归档均未写入。'
     if (error.code === 'revision_conflict') {
       const current = error.details.currentRevision
       return '任务版本已变化' + (typeof current === 'number' ? '（平台当前第 ' + current + ' 版）' : '') + '，未启动' + action + '。请先重新载入或保存最新版本后再试。'

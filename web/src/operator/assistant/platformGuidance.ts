@@ -3,6 +3,7 @@ import { CheckBlockedError, type PlatformCheckTarget } from './platformChecks.ts
 import type { Guide } from './fields.ts'
 import type { PendingQuestion } from './interview.ts'
 import { quotaExceededMessage } from './platformQuotas.ts'
+import { isTaskArchivedError, taskArchivedMessage } from './platformArchive.ts'
 
 const ROOT = '/api' as const, TASKS = '/operator/filing-assistant/tasks'
 export const GUIDANCE_TURN_CONTRACT = 'guidance-turn.v1' as const
@@ -25,7 +26,7 @@ export interface TaskGuidancePlan {
 export interface GuidanceTurnInput { expectedRevision: number; objectIndex?: number }
 export interface GuidanceTurnExpected { taskId: string; revision: number; objectIndex: number; resourceVersion: string }
 export interface GuidancePromptRow extends PendingQuestion { questionId: string; originState: GuidanceQuestionState; reason: GuidanceQuestionReason; reasonMessage: string; priority: number; required: boolean; options?: string[]; codes?: string[] }
-export type GuidancePlanFailureKind = 'blocked' | 'conflict' | 'resource_version' | 'quota' | 'invalid' | 'too_large' | 'not_found' | 'auth' | 'permission' | 'unavailable' | 'timeout' | 'failed' | 'unsupported'
+export type GuidancePlanFailureKind = 'blocked' | 'conflict' | 'archived' | 'resource_version' | 'quota' | 'invalid' | 'too_large' | 'not_found' | 'auth' | 'permission' | 'unavailable' | 'timeout' | 'failed' | 'unsupported'
 export type GuidancePlanPhase = 'idle' | 'preparing' | 'requesting' | 'ready' | 'error' | 'blocked'
 export interface PlatformGuidanceState { phase: GuidancePlanPhase; busy: boolean; error: string; errorKind?: GuidancePlanFailureKind; plan?: TaskGuidancePlan }
 export class GuidancePlanContractError extends Error { constructor(message: string) { super(message); this.name = 'GuidancePlanContractError' } }
@@ -117,6 +118,7 @@ export function guidancePlanFailure(error: unknown): GuidancePlanFailure {
   const quota = quotaExceededMessage(error)
   if (quota && error instanceof ApiError && error.code === 'quota_exceeded') return { kind: 'quota', phase: 'error', message: quota }
   if (error instanceof ApiError) {
+    if (isTaskArchivedError(error)) return { kind: 'archived', phase: 'error', message: taskArchivedMessage('本次平台引导计划获取') + ' 不会用本机问题列表冒充服务端计划。' }
     if (error.code === 'revision_conflict') { const current = error.details.currentRevision; return { kind: 'conflict', phase: 'error', message: '任务版本已变化' + (typeof current === 'number' ? '（平台当前第 ' + current + ' 版）' : '') + '，本次未取得平台引导计划，也未修改任何字段或回答。请重新核对最新任务版本后再手动重试；不会沿用旧计划或自动重试。' } }
     if (error.code === 'resource_version_mismatch') return { kind: 'resource_version', phase: 'error', message: '任务资源版本已变化，当前固定引导版本无法取得平台引导计划，也未修改任何字段。旧计划仍属于旧资源版本；请到「平台任务」面板点击「刷新任务资源版本」，重新读取最新任务后再手动重试，不会自动刷新、降级或改用本机问题。' }
     if (error.code === 'assistant_unavailable' || error.status === 503 && error.code !== 'storage_unavailable') return { kind: 'unavailable', phase: 'error', message: '平台访谈引导助手暂未配置或不可用，本次未取得服务端引导计划，也未修改任何字段；不会用本机问题列表冒充服务端结果或调用模型。请稍后手动重试。' }
