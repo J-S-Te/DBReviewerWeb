@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onScopeDispose, ref, watch } from 'vue'
+import { ArrowUpRight, ChevronDown, FilePenLine, ListChecks, ShieldCheck } from '@lucide/vue'
 import type { NumberedPage } from './batch'
 import { materialSources } from './composition'
 import { assistantRequest, conflictingObjects, type Guide, type MaterialItem, type Values } from './fields'
@@ -15,7 +16,15 @@ const labels: Record<string,string> = {
 const draft = computed(() => props.mode === 'draft_set')
 const fields = computed(() => new Map(props.guides.map(g => [g.fieldId, g])))
 const conflict = computed(() => conflictingObjects(fields.value, props.values))
-const sources = computed(() => materialSources(props.guides, props.pages))
+const documents = computed(() => {
+  const rows = materialSources(props.guides, props.pages)
+  return [
+    { title: '备案表', rows: rows.filter(s => fields.value.get(s.fieldId)?.docType === 'filing_form') },
+    { title: '定级报告', rows: rows.filter(s => fields.value.get(s.fieldId)?.docType === 'grading_report') },
+  ].filter(doc => doc.rows.length)
+})
+// 只允许发送能在分组内看到、逐行取消的内容。
+const sources = computed(() => documents.value.flatMap(doc => doc.rows))
 const lookup = computed(() => new Map(sources.value.map(s => [s.key, s])))
 const selected = ref(sources.value.map(s => s.key))
 const chosen = computed(() => sources.value.filter(s => selected.value.includes(s.key)))
@@ -73,39 +82,66 @@ async function request() {
 
 <template>
   <section class="compose">
-    <h2>{{ draft ? '整套材料起草' : '跨材料 AI 自查' }}</h2>
-    <p>{{ draft ? '根据已选事实整理备案表与报告正文，逐项核对后再填入。不会代填等级、日期或审批意见。'
-      : '对照已填原文，提示服务对象、范围、数量、肯否、损害描述和数据类别疑点。仅供自查，不能代替监管审核。' }}</p>
+    <header>
+      <h2>
+        <FilePenLine v-if="draft" :size="22" aria-hidden="true" />
+        <ListChecks v-else :size="22" aria-hidden="true" />
+        {{ draft ? '整套材料起草' : '跨材料 AI 自查' }}
+      </h2>
+      <p>{{ draft ? '根据所选原文起草备案表与报告正文，逐段确认后填入。不会代填等级、日期或审批意见。'
+        : '比对服务对象、业务范围、数量、肯否表述、损害程度和数据类别。仅供自查，不能代替监管审核。' }}</p>
+    </header>
     <p v-if="conflict" role="alert">当前对象名称不一致，请先核对表二和报告中的名称。</p>
     <p v-else-if="!sources.length">尚无适合关联的内容。请先填写业务、服务或数据情况。</p>
-    <template v-else>
-      <details :open="!result">
-        <summary>选择本次外发内容 · 已选 {{ chosen.length }} 项，共 {{ size }} 字</summary>
-        <p>仅列出当前对象可用栏位。已排除证明图、联系方式栏、疑似敏感或过长的文本。请自行检查并脱敏。</p>
-        <button type="button" class="text-action" :disabled="busy"
-          @click="selected = selected.length ? [] : sources.map(s => s.key)">{{ selected.length ? '全部取消' : '全部选择' }}</button>
-        <div class="selection">
-          <label v-for="s in sources" :key="s.key">
-            <input v-model="selected" type="checkbox" :value="s.key" :disabled="busy">
-            <span><b>{{ s.label }}</b><br>{{ s.value }}</span>
-          </label>
+    <details v-else class="scope" :open="!result">
+      <summary>
+        <ChevronDown :size="16" aria-hidden="true" />
+        本次外发内容
+        <span aria-live="polite">已选 {{ chosen.length }} 项，共 {{ size }} 字</span>
+      </summary>
+      <div class="toolbar">
+        <p>仅列出当前对象的可用栏位，请核对原文并脱敏。</p>
+        <div class="bulk">
+          <button type="button" class="text-action" :disabled="busy || chosen.length === sources.length"
+            @click="selected = sources.map(s => s.key)">全部选择</button>
+          <button type="button" class="text-action" :disabled="busy || !chosen.length"
+            @click="selected = []">全部取消</button>
         </div>
-      </details>
-      <p v-if="size > 10000 || chosen.length > 80">请缩小范围至 80 项、1 万字内。</p>
-      <p v-else-if="chosen.length < (draft ? 1 : 2)">至少选 {{ draft ? 1 : 2 }} 项。</p>
-      <div v-else class="actions">
-        <label><input v-model="authorized" type="checkbox" :disabled="busy">
-          我已核对并同意仅将所选内容发送至 AI 模型用于本次{{ draft ? '起草' : '自查' }}</label>
+      </div>
+      <div class="selection">
+        <fieldset v-for="doc in documents" :key="doc.title" :disabled="busy">
+          <legend>{{ doc.title }}<span>{{ doc.rows.length }} 项</span></legend>
+          <label v-for="s in doc.rows" :key="s.key" class="source">
+            <input v-model="selected" type="checkbox" :value="s.key" :disabled="busy">
+            <b>{{ s.label }}</b>
+            <span>{{ s.value }}</span>
+          </label>
+        </fieldset>
+      </div>
+      <p class="privacy">
+        <ShieldCheck :size="15" aria-hidden="true" />
+        已排除证明图片、联系方式栏、疑似敏感或过长的文本。
+      </p>
+      <div class="actions">
+        <p v-if="size > 10000 || chosen.length > 80" role="alert">请缩小范围至 80 项、1 万字内。</p>
+        <p v-else-if="chosen.length < (draft ? 1 : 2)" role="status">至少选 {{ draft ? 1 : 2 }} 项。</p>
+        <label v-else>
+          <input v-model="authorized" type="checkbox" :disabled="busy">
+          <span>我已核对并同意仅将所选内容发送至 AI 模型用于本次{{ draft ? '起草' : '自查' }}</span>
+        </label>
         <button type="button" class="button primary" :disabled="busy || !authorized" @click="request">
           {{ busy ? '处理中…' : draft ? '生成材料初稿' : '查找表述差异' }}
         </button>
       </div>
-    </template>
+    </details>
     <p v-if="error" role="alert">{{ error }}</p>
+    <div role="status" class="outcome">
+      <strong v-if="result?.items.length">{{ draft ? '候选段落' : '待核对的表述差异' }} · {{ result.items.length }} 项</strong>
+      <p v-else-if="result">{{ draft ? '没有可核实的候选段落，请补充事实。' :
+        '本次没有可展示的疑点。请继续核实原件及填报内容。' }}</p>
+    </div>
     <template v-if="result">
       <p v-if="result.discarded">有 {{ result.discarded }} 条结果无法核实或超出范围，已排除。</p>
-      <p v-if="!result.items.length">{{ draft ? '没有可核实的候选段落，请补充事实。' :
-        '本次没有可展示的疑点。请继续核实原件及填报内容。' }}</p>
       <details v-if="draft && missing.length">
         <summary>还有 {{ missing.length }} 段没有可用的初稿，查看需要补充的事实</summary>
         <p v-for="g in missing" :key="g.fieldId">
@@ -121,10 +157,13 @@ async function request() {
         <template v-if="draft">
           <p>原文　{{ values[item.fieldId] || '空白' }}</p><p class="candidate">候选　{{ item.text }}</p>
         </template>
-        <button v-for="(ref, n) in item.evidence" :key="n" class="text-action" type="button"
-          @click="emit('locate', lookup.get(ref.fieldId)!.fieldId, lookup.get(ref.fieldId)!.index)">
-          {{ lookup.get(ref.fieldId)?.label }}　「{{ ref.quote }}」 ↗
-        </button>
+        <div class="evidence">
+          <button v-for="(ref, n) in item.evidence" :key="n" type="button"
+            @click="emit('locate', lookup.get(ref.fieldId)!.fieldId, lookup.get(ref.fieldId)!.index)">
+            <b>{{ lookup.get(ref.fieldId)?.label }} <ArrowUpRight :size="14" aria-hidden="true" /></b>
+            <span>{{ ref.quote }}</span>
+          </button>
+        </div>
       </article>
       <button v-if="draft && result.items.length" type="button" class="button primary"
         :disabled="!picked.length" @click="emit('apply', delta)">填入勾选的 {{ picked.length }} 段</button>
@@ -133,14 +172,83 @@ async function request() {
 </template>
 
 <style scoped>
-.compose { display: grid; gap: 14px; line-height: 1.65; overflow-wrap: anywhere; }
-h2, p { margin: 0; }
-.selection { max-height: 32vh; overflow: auto; border-block: 1px solid var(--line, #dde6e6); }
-label, .actions { display: flex; align-items: baseline; gap: 10px; padding: 8px 0; }
-.actions { flex-wrap: wrap; justify-content: space-between; align-items: center; }
+.compose {
+  display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px;
+  font-size: 14px; line-height: 1.6; overflow-wrap: anywhere;
+}
+h2, p, fieldset, legend { margin: 0; padding: 0; }
+h2, .privacy, .toolbar, .bulk, .actions, .scope > summary {
+  display: flex; align-items: center; gap: 8px;
+}
+h2 { padding-right: 32px; font-size: 20px; line-height: 1.4; }
+h2 svg, .privacy svg { color: var(--primary); flex: none; }
+header p { margin-top: 6px; color: var(--muted); }
 summary { cursor: pointer; font-weight: 600; }
-article { padding: 14px; border-radius: 8px; background: #f5f8f8; }
-article button { display: block; margin-top: 8px; text-align: left; white-space: normal; }
-.candidate { color: #116558; white-space: pre-wrap; }
-[role=alert] { color: #a23b2a; }
+.scope > summary { flex-wrap: wrap; font-size: 15px; list-style: none; }
+.scope > summary::-webkit-details-marker { display: none; }
+.scope:not([open]) summary svg { transform: rotate(-90deg); }
+summary span {
+  font-size: 13px; font-weight: 500; color: var(--primary); background: var(--c-primary-50);
+  border-radius: var(--radius-sm); padding: 2px 8px; font-variant-numeric: tabular-nums;
+}
+.toolbar, .actions { justify-content: space-between; }
+.toolbar { flex-wrap: wrap; margin: 5px 0 8px; font-size: 13px; color: var(--muted); }
+.bulk { gap: 16px; }
+.bulk button { min-height: 28px; }
+.bulk button:disabled { color: var(--muted); text-decoration: none; cursor: default; }
+.selection {
+  max-height: clamp(155px, 100dvh - 420px, 46dvh);
+  overflow: auto; overscroll-behavior: contain;
+  border: 1px solid var(--line); border-radius: var(--radius);
+}
+fieldset { min-width: 0; border: 0; }
+legend {
+  width: 100%; padding: 7px 14px; background: var(--c-primary-50);
+  font-size: 13px; font-weight: 600; color: var(--primary);
+}
+legend span { margin-left: 8px; font-weight: 400; }
+label { display: grid; grid-template-columns: 16px minmax(0, 1fr); column-gap: 10px; cursor: pointer; }
+input[type="checkbox"] {
+  width: 16px; height: 16px; min-height: 0; padding: 0; margin: 3px 0 0;
+  accent-color: var(--primary); cursor: pointer;
+}
+.source {
+  grid-template-columns: 16px minmax(0, 32%) minmax(0, 1fr);
+  padding: 10px 14px; border-bottom: 1px solid var(--line);
+}
+.source:last-child { border-bottom: 0; }
+.source b { font-weight: 550; }
+.source span, .evidence span { white-space: pre-wrap; }
+.source:has(input:not(:checked)) { color: var(--muted); }
+.source:hover, .source:focus-within { background: var(--c-surface-2); }
+.privacy { margin: 10px 0 14px; font-size: 13px; color: var(--muted); }
+.actions { padding-top: 14px; border-top: 1px solid var(--line); gap: 14px; }
+.actions .primary { min-height: 38px; font-size: 14px; }
+.outcome:empty { display: none; }
+article { padding: 14px; border-radius: var(--radius); background: var(--c-surface-2); }
+article p { margin-top: 8px; white-space: pre-wrap; }
+.evidence { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-top: 10px; }
+.evidence button {
+  display: flex; flex-direction: column; gap: 4px; padding: 10px; text-align: left;
+  background: var(--paper); border: 1px solid var(--line); border-radius: var(--radius-sm);
+  overflow-wrap: anywhere; white-space: normal; color: var(--text);
+}
+.evidence button:hover { border-color: var(--primary); }
+.evidence b, .candidate { color: var(--primary); }
+[role=alert] { color: var(--c-danger); }
+@media (max-width: 760px) {
+  .compose { gap: 10px; }
+  .scope > summary { gap: 4px; font-size: 14px; }
+  summary span { font-size: 12px; padding: 2px 5px; }
+  .bulk { margin-left: auto; }
+  h2 { font-size: 18px; }
+  .source { grid-template-columns: 16px minmax(0, 1fr); padding: 9px 10px; row-gap: 3px; }
+  .source span { grid-column: 2; }
+  .source b { font-weight: 600; }
+  .selection { max-height: clamp(144px, 100dvh - 555px, 38dvh); }
+  .actions { flex-direction: column; align-items: stretch; gap: 10px; padding-top: 10px; }
+  .evidence { grid-template-columns: minmax(0, 1fr); }
+  .privacy { align-items: flex-start; margin: 8px 0; gap: 5px; }
+  .privacy svg { margin-top: 3px; }
+}
 </style>
