@@ -23,6 +23,7 @@ const emit = defineEmits<{
   assist: [action: 'generate' | 'check', contextValues?: Record<string, string>]
   inspect: []
   proof: [file: File]
+  confirmFact: []
 }>()
 const omitted = defineModel<string[] | null>('omitted', { default: () => [] })
 const included = computed(() => props.related.items.filter(item =>
@@ -50,6 +51,10 @@ function send(action: 'generate' | 'check') {
 }
 
 const isProof = computed(() => proofIDs.includes(props.guide.fieldId))
+const canConfirmFact = computed(() => !!props.guide.fact && !!props.value.trim() && !props.inactive)
+const factImpact = computed(() => props.guide.fact === 'unit'
+  ? '单位事实：确认当前值后，平台会校验并同步全部同为单位事实的字段，包括共享封面、表一以及所有定级对象中的报告落款单位等跨对象字段。'
+  : '本对象内事实（' + props.guide.fact + '）：仅同步当前定级对象内的同事实字段，不会修改单位事实、其他定级对象或表六。')
 
 /**
  * 用途 将用户选择的单张图片交给当前对象处理，允许重复选取同一文件。
@@ -146,6 +151,13 @@ function select(label: string) {
           @click="emit('edit', item.value); emit('validate')">填入本空</button>
       </div>
     </div>
+    <div v-if="canConfirmFact" class="fact-confirm">
+      <p>{{ factImpact }}</p>
+      <button type="button" class="button neutral small" :disabled="busy"
+        :title="value.trim() ? '提交当前值与事实键到平台校验；成功后按回执重新读取最新任务修订' : '请先填写当前值'"
+        @click.stop="emit('confirmFact')">确认当前值并同步同事实组</button>
+      <small>提交前先保存当前编辑并确认平台修订；值校验不通过时不会提前改写其他栏，成功后按平台回执更新本页。不会替换“填入本空”操作。</small>
+    </div>
     <template v-if="!isProof && !inactive && rule.type !== 'date' && !guide.fieldId.startsWith('form_t1_03_') && (!compact || selected)">
       <details class="extra">
         <summary>补充关键词（可选）</summary>
@@ -222,6 +234,10 @@ textarea { min-height: 96px; resize: vertical; line-height: 1.65; }
 .extra summary { width: fit-content; cursor: pointer; }
 .reuse { margin-top: 9px; background: var(--paper); padding: 10px; border: 1px solid var(--line);
   border-radius: 7px; font-size: 12px; }
+.fact-confirm { display: grid; gap: 6px; margin-top: 10px; padding: 10px; border: 1px solid #b8cce4; border-radius: 7px; background: #f3f8fe; font-size: 12px; }
+.fact-confirm p { margin: 0; color: var(--text); line-height: 1.6; }
+.fact-confirm .button { justify-self: start; white-space: normal; text-align: left; }
+.fact-confirm small { line-height: 1.55; }
 .fact { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; margin-top: 8px;
   gap: 8px; align-items: start; color: var(--muted); overflow-wrap: anywhere; }
 .fact b { font-weight: 500; color: var(--text); }

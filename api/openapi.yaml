@@ -2,7 +2,7 @@
 openapi: 3.0.3
 info:
   title: 等保管理端业务接口
-  version: 1.40.0
+  version: 1.41.0
 servers:
 - url: "/api/v1"
 security:
@@ -10055,6 +10055,71 @@ paths:
                 "$ref": "#/components/schemas/Error"
         '404':
           description: 不存在、非法ID或跨归属统一 not_found
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/operator/filing-assistant/tasks/{id}/facts/confirm":
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    post:
+      servers: [{url: /api}]
+      operationId: operatorAssistantTaskFactConfirm
+      summary: 对固定资源版本发布的统一事实分组逐字段本地校验并原子确认同一值
+      description: 仅同账号同单位运营者、无查询。先读取固定resourceVersion的guides，fact必须存在且非空组；对组内每字段调用助手本地 /v1/fields/validate，全部valid=true才写入。shared前缀字段写shared；unit事实非shared字段同步所有对象；其它事实只写有效选定对象。保留其它字段、表六、待核、wordDetails及分片。复用save事务与幂等域，新修订source=fact_confirm，changeSummary固定且不含值；无变化不增版。不调用模型、不创建正式案件/预审/提交。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/FilingTaskFactConfirmInput"
+      responses:
+        '200':
+          description: 紧凑确认回执，仅taskId/revision/fact/affectedFieldIds；不含原值、完整内容或operationId。成功或幂等重放后GET任务详情读取已提交内容。
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/FilingTaskFactConfirmResult"
+        '400':
+          description: invalid_input（畸形/额外字段/非法operationId、fact、value或objectIndex）、unknown_fact（固定guides无该非空分组）或invalid_fact_value（任一字段valid=false）；整批零写入，不静默修正值
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '404':
+          description: 任务不存在、非法任务ID或跨账号/单位统一not_found
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '409':
+          description: revision_conflict、resource_version_mismatch、operation_conflict（同号不同请求或与普通save撞号）、quota_exceeded（需新增修订且达到上限）；失败不占操作号
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/FilingTaskRevisionConflict"
+                  - "$ref": "#/components/schemas/FilingTaskQuotaExceeded"
+                  - "$ref": "#/components/schemas/Error"
+        '502':
+          description: assistant_failed：字段校验响应协议异常或助手上游返回异常
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '503':
+          description: assistant_unavailable（未配置/网络失败/上游暂不可用）或storage_unavailable；不写入
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '504':
+          description: assistant_timeout：字段校验超时；不写入
           content:
             application/json:
               schema:
@@ -21314,6 +21379,26 @@ components:
         resultDigest: {type: string, pattern: '^[0-9a-f]{64}$', description: '冻结manifest规范JSON的SHA-256'}
         manifest: {"$ref": "#/components/schemas/FilingTaskHandoffManifest"}
         createdAt: {type: string, format: date-time}
+    FilingTaskFactConfirmInput:
+      type: object
+      additionalProperties: false
+      required: [expectedRevision, operationId, fact, value]
+      properties:
+        expectedRevision: {type: integer, format: int64, minimum: 1, description: '必须等于当前任务修订；旧操作成功重放仍返回原回执'}
+        operationId: {type: string, maxLength: 128, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$', description: '按单位+操作者与save共用幂等域；事实请求使用独立事实域摘要，不能与普通save混用'}
+        fact: {type: string, maxLength: 64, pattern: '^[A-Za-z][A-Za-z0-9]{0,63}$', description: '必须等于当前固定资源版本guides发布的fact且目标字段组非空；平台不硬编码名单'}
+        value: {type: string, maxLength: 10000, description: '原样提交给助手本地校验并写入的字符串；不裁剪不修正，不接受NUL；失败不回显原值'}
+        objectIndex: {type: integer, minimum: 0, maximum: 1000000, description: '可选零基；非unit事实省略默认content.selected且必须在现有对象范围；unit事实忽略此定位（仍校验语法）'}
+    FilingTaskFactConfirmResult:
+      type: object
+      additionalProperties: false
+      required: [taskId, revision, fact, affectedFieldIds]
+      description: '紧凑不可变修订回执；不是完整任务详情，不含原值、内容、操作号或审计原文。affectedFieldIds为guide分组全部目标字段（字典序），即使无变化/重放也相同。'
+      properties:
+        taskId: {type: string, format: uuid}
+        revision: {type: integer, format: int64, minimum: 1, description: '成功新增修订号；无变化时为当前修订号，重放时为原操作结果修订号'}
+        fact: {type: string}
+        affectedFieldIds: {type: array, uniqueItems: true, items: {type: string}, description: '共享/跨对象/选定对象全部目标字段；仅表示确认应用范围，不表示所有字段旧值都不同'}
   responses:
     PublicationAttachmentDownload:
       description: 文件或浏览器请求范围内的文件字节

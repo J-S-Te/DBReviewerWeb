@@ -33,24 +33,28 @@ type recordedAssistantRequest struct {
 }
 
 type fakeAssistant struct {
-	t                   *testing.T
-	server              *httptest.Server
-	mu                  sync.Mutex
-	token               string
-	currentRV           string
-	guides              []assistantGuide
-	issues              []preflightIssue
-	archive             []byte
-	requests            []recordedAssistantRequest
-	guideStatus         int
-	preflightStatus     int
-	proposalStatus      int
-	exportStatus        int
-	problemCode         string
-	rawProposal         []byte
-	proposalProblemCode string
-	rawPreflight        []byte
-	badCheckedCount     bool
+	t                     *testing.T
+	server                *httptest.Server
+	mu                    sync.Mutex
+	token                 string
+	currentRV             string
+	guides                []assistantGuide
+	issues                []preflightIssue
+	archive               []byte
+	requests              []recordedAssistantRequest
+	guideStatus           int
+	preflightStatus       int
+	proposalStatus        int
+	exportStatus          int
+	problemCode           string
+	rawProposal           []byte
+	proposalProblemCode   string
+	rawPreflight          []byte
+	badCheckedCount       bool
+	validateStatus        int
+	validateProblemCode   string
+	invalidValidateFields map[string]bool
+	rawValidation         []byte
 }
 
 func newFakeAssistant(t *testing.T) *fakeAssistant {
@@ -108,6 +112,11 @@ func (fake *fakeAssistant) serve(w http.ResponseWriter, r *http.Request) {
 	currentRV, token, issues, guideStatus, preflightStatus, exportStatus, problemCode := fake.currentRV, fake.token, append([]preflightIssue(nil), fake.issues...), fake.guideStatus, fake.preflightStatus, fake.exportStatus, fake.problemCode
 	rawPreflight, badCheckedCount, archive, guides := append([]byte(nil), fake.rawPreflight...), fake.badCheckedCount, append([]byte(nil), fake.archive...), append([]assistantGuide(nil), fake.guides...)
 	proposalStatus, proposalCode, rawProposal := fake.proposalStatus, fake.proposalProblemCode, append([]byte(nil), fake.rawProposal...)
+	validateStatus, validateCode, rawValidation := fake.validateStatus, fake.validateProblemCode, append([]byte(nil), fake.rawValidation...)
+	invalidValidateFields := make(map[string]bool, len(fake.invalidValidateFields))
+	for fieldID, invalid := range fake.invalidValidateFields {
+		invalidValidateFields[fieldID] = invalid
+	}
 	fake.mu.Unlock()
 	if r.Header.Get("Authorization") != "Bearer "+token {
 		fake.fail(w, http.StatusUnauthorized, "unauthorized")
@@ -121,6 +130,50 @@ func (fake *fakeAssistant) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
+	case r.Method == http.MethodPost && r.URL.Path == "/v1/fields/validate":
+		if validateStatus != 0 {
+			fake.fail(w, validateStatus, validateCode)
+			return
+		}
+		if len(rawValidation) != 0 {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(rawValidation)
+			return
+		}
+		var input assistantValidationRequest
+		if err := json.Unmarshal(body, &input); err != nil {
+			fake.fail(w, http.StatusBadRequest, "invalid_json")
+			return
+		}
+		found := false
+		var selected assistantGuide
+		for _, guide := range guides {
+			if guide.FieldID == input.FieldID {
+				found = true
+				selected = guide
+				break
+			}
+		}
+		if !found {
+			fake.fail(w, http.StatusNotFound, "unknown_field")
+			return
+		}
+		valid := !invalidValidateFields[input.FieldID]
+		if valid && len(selected.ValidatorRule.Options) > 0 {
+			valid = false
+			for _, option := range selected.ValidatorRule.Options {
+				if input.Value == option {
+					valid = true
+					break
+				}
+			}
+		}
+		errors := []string{}
+		if !valid {
+			errors = append(errors, "模拟字段校验失败")
+		}
+		writeFakeAssistantJSON(w, http.StatusOK, assistantFieldValidation{FieldID: input.FieldID, Valid: valid, Errors: errors, Warnings: []string{}})
 	case r.Method == http.MethodGet && r.URL.Path == "/v1/guides":
 		if guideStatus != 0 {
 			fake.fail(w, guideStatus, problemCode)

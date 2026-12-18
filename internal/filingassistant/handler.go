@@ -111,6 +111,7 @@ func (s *Service) Register(mux *http.ServeMux) {
 	mux.HandleFunc(access.AssistantTaskDeepCheck, s.getDeepCheck)
 	mux.HandleFunc(access.AssistantTaskHandoffCreate, s.createHandoff)
 	mux.HandleFunc(access.AssistantTaskHandoff, s.getHandoff)
+	mux.HandleFunc(access.AssistantTaskFactConfirm, s.confirmFact)
 }
 
 // actor 只信任权限上下文中的会话身份；任务所属单位与所有者不从请求体或查询读取。
@@ -610,6 +611,10 @@ func (s *Service) writeError(w http.ResponseWriter, operation string, err error)
 		httpx.Error(w, http.StatusForbidden, "permission_denied", "当前账号无权访问此业务。")
 	case errors.Is(err, errTooLarge):
 		httpx.Error(w, http.StatusRequestEntityTooLarge, "too_large", "填报任务内容过大。")
+	case errors.Is(err, errUnknownFact):
+		httpx.Error(w, http.StatusBadRequest, "unknown_fact", "当前资源版本未发布所选统一事实，未写入任何字段。")
+	case errors.Is(err, errFactValueInvalid):
+		httpx.Error(w, http.StatusBadRequest, "invalid_fact_value", "输入值未通过该统一事实组内字段的本地校验，未写入任何字段，原值未修正。")
 	case errors.Is(err, errInvalidInput), errors.Is(err, errInvalidDraftContent):
 		httpx.Error(w, http.StatusBadRequest, "invalid_input", "请检查提交的任务内容和字段。")
 	case errors.Is(err, errResourceVersionMismatch):

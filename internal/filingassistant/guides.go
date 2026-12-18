@@ -7,6 +7,7 @@ import (
 )
 
 var guideIDRE = regexp.MustCompile(`^[a-z][a-z0-9_]{1,99}$`)
+var guideFactRE = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9]{0,63}$`)
 
 // guideRule 只保留张次生成需要的选项形状；完整校验仍由当前资源版本的助手执行。
 type guideRule struct {
@@ -29,6 +30,7 @@ type assistantGuide struct {
 	FieldID       string          `json:"fieldId"`
 	ValidatorRule guideRule       `json:"validatorRule"`
 	ShowWhen      *guideCondition `json:"showWhen"`
+	Fact          string          `json:"fact,omitempty"`
 }
 
 // parseGuides 只接受唯一字段标识和可解释的条件形状，避免把畸形目录带入编号算法。
@@ -40,7 +42,7 @@ func parseGuides(data []byte) ([]assistantGuide, error) {
 	seen := make(map[string]struct{}, len(guides))
 	for index := range guides {
 		guide := &guides[index]
-		if !guideIDRE.MatchString(guide.FieldID) || guide.ValidatorRule.Type == "" {
+		if !guideIDRE.MatchString(guide.FieldID) || guide.ValidatorRule.Type == "" || (guide.Fact != "" && !guideFactRE.MatchString(guide.Fact)) {
 			return nil, errors.New("invalid assistant guide")
 		}
 		if _, duplicate := seen[guide.FieldID]; duplicate {
