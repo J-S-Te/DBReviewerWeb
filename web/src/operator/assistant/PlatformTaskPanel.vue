@@ -47,6 +47,7 @@ function sourceName(source?: string) {
     create: '新建任务', restore: '版本恢复', 'web-edit': '网页编辑',
     'web-conflict-keep-local': '冲突后保留本页', 'web-protection-recovery': '离页保护恢复',
     'web-guidance': '访谈草稿元数据', 'web-clear': '清空工作副本', 'web-manual': '手动保存',
+    'web-correction': '补正草稿元数据',
   }
   return (source && labels[source]) || source || '来源未记录'
 }

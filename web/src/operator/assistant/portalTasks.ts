@@ -1,6 +1,10 @@
 import { automatic, type Batch } from './batch.ts'
 import { proofIDs, type Guide, type Values } from './fields.ts'
 import type { PortalFiling } from './portal.ts'
+import { guideSignature } from './guidanceState.ts'
+import {
+  correctionFilingSummary, type AppliedCorrectionDifference, type CorrectionExpected, type CorrectionStateV1,
+} from './correctionState.ts'
 
 interface CorrectionTask {
   fieldId: string
@@ -10,12 +14,15 @@ interface CorrectionTask {
   confirmed?: Values
 }
 
-interface PortalState {
+export interface PortalState {
   text: string
   selected?: PortalFiling
   opinionSource?: PortalFiling
+  planOpinionAt?: string
   plan?: ReturnType<typeof correctionPlan>
   sheet?: Batch['objects'][number]['sheets'][number]
+  opinionEventAt?: string
+  applied: AppliedCorrectionDifference[]
   links: Set<string>
 }
 
@@ -38,7 +45,7 @@ export function portalState(owner: string, batch: Batch): PortalState {
   const account = accounts.get(owner) ?? {
     subjects: new WeakMap<object, PortalState>(), links: new Set<string>(),
   }
-  const state = account.subjects.get(subject) ?? { text: '', links: account.links }
+  const state = account.subjects.get(subject) ?? { text: '', applied: [], links: account.links }
   account.subjects.set(subject, state)
   accounts.set(owner, account)
   sessions.set(batch, accounts)
@@ -171,4 +178,37 @@ export function correctionSummary(rows: ReturnType<typeof correctionRows>): stri
     const status = row.done ? '已核对' : '待核对'
     return (index + 1) + '、' + row.section + ' · ' + row.task.title + '（' + action + '，' + status + '）'
   }).join('\n')
+}
+
+/**
+ * 用途 把本页补正进度规范化为平台任务元数据；只导出公开正式摘要、当前补正原文/计划、完成快照和已应用差异，不读取或调用接口。
+ * 参数 state 为本页内存状态，expected 为当前任务/对象/表六/引导，boundSheetIndex 为建单时表六对象在对象内的下标。
+ * 返回值 可保存草稿或 null（尚无任何进度）；正式状态是否仍有效由恢复时向平台重新核实。
+ */
+export function correctionStateSnapshot(state: PortalState, expected: CorrectionExpected, boundSheetIndex = expected.sheetIndex): CorrectionStateV1 | null {
+  const allowed = new Set(expected.guides.map(guide => guide.fieldId))
+  const tasks = state.plan ? state.plan.tasks.map(task => ({
+    fieldId: task.fieldId, quote: task.quote, title: task.title, advice: task.advice,
+    confirmed: task.confirmed ? Object.fromEntries(Object.entries(task.confirmed).filter(([id, value]) =>
+      allowed.has(id) && typeof value === 'string')) : null,
+  })) : []
+  const needed = new Set(tasks.map(task => task.fieldId))
+  const plan = state.plan ? {
+    original: state.plan.original,
+    source: state.plan.source ? correctionFilingSummary(state.plan.source) : null,
+    opinionEventAt: state.planOpinionAt ?? '',
+    // 保留全部普通字段建单前值以支持之后调整任务位置；证明图仅在本任务实际引用时保留，避免无关附件重复占用草稿体积。
+    before: Object.fromEntries(Object.entries(state.plan.before).filter(([id, value]) => allowed.has(id) && typeof value === 'string' &&
+      (needed.has(id) || !proofIDs.includes(id)))),
+    tasks,
+  } : null
+  const applied = (state.applied ?? []).filter(item => allowed.has(item.fieldId)).map(item => ({ ...item }))
+  const links = Array.from(new Set(Array.from(state.links).filter(id =>
+    /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(id)))).sort()
+  if (!state.text.trim() && !state.selected && !state.opinionSource && !plan && !applied.length && !links.length) return null
+  return { version: 1, taskId: expected.taskId, objectIndex: expected.objectIndex, sheetIndex: boundSheetIndex,
+    guideSignature: guideSignature(expected.guides),
+    text: state.text, selected: state.selected ? correctionFilingSummary(state.selected) : null,
+    opinionSource: state.opinionSource ? correctionFilingSummary(state.opinionSource) : null,
+    opinionEventAt: state.opinionEventAt ?? '', plan, applied, links }
 }
