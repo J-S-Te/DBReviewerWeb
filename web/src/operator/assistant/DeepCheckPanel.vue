@@ -3,13 +3,14 @@ import { computed, onScopeDispose, ref, watch } from 'vue'
 import type { Guide } from './fields'
 import type { PlatformCheckTarget } from './platformChecks'
 import {
-  PlatformDeepCheckController, deepCheckEvidenceLocation, deepCheckGapLocation, deepCheckIssueField,
-  type PlatformDeepCheckState, type TaskDeepCheckRecord, type TaskDeepCheckSummary,
+  PlatformDeepCheckController, DeepCheckCompareController, deepCheckEvidenceLocation, deepCheckGapLocation, deepCheckIssueField,
+  type PlatformDeepCheckState, type DeepCheckCompareState, type TaskDeepCheckRecord, type TaskDeepCheckSummary,
 } from './platformDeepChecks'
+import DeepCheckCompareResult from './DeepCheckCompareResult.vue'
 
 const props = defineProps<{
   guides: Guide[]; owner: string; taskId: string; currentRevision: number; selectedObjectIndex: number;
-  draftFingerprint: string; prepare: () => Promise<PlatformCheckTarget>;
+  draftFingerprint: string; prepare: () => Promise<PlatformCheckTarget>; compareBlocked?: boolean;
 }>()
 const emit = defineEmits<{ busy: [busy: boolean]; locate: [fieldId: string]; refreshResource: [] }>()
 const state = ref<PlatformDeepCheckState>({ phase: 'idle', busy: false, error: '',
@@ -20,10 +21,15 @@ const controller = new PlatformDeepCheckController({
   onState: next => { state.value = next },
 })
 const lastCheckId = ref('')
+const compareState = ref<DeepCheckCompareState>({ phase: 'idle', busy: false, error: '' })
+const compareSelection = ref<string[]>([])
+const compareNotice = ref('')
+const compareController = new DeepCheckCompareController({ taskId: () => props.taskId || null, onState: next => { compareState.value = next } })
 const guideIndex = computed(() => new Map(props.guides.map(guide => [guide.fieldId, guide])))
 const busy = computed(() => state.value.busy)
 const result = computed(() => state.value.result)
 const historyState = computed(() => state.value.history)
+const compareDisabled = computed(() => !!props.compareBlocked || !props.taskId || busy.value || historyState.value.loading || historyState.value.loadingMore || compareState.value.busy)
 const failure = computed(() => state.value.phase === 'error' || state.value.phase === 'blocked')
 const phaseLabel = computed(() => {
   if (state.value.phase === 'preparing') return '进行中 · 正在通过保存闸门确认平台修订'
@@ -58,13 +64,34 @@ function rememberId(checkId: string) {
   try { if (archiveKey()) localStorage.setItem(archiveKey(), checkId) } catch { /* 编号仅便于重读，平台归档仍是权威。 */ }
 }
 function startCheck() {
-  if (!props.taskId || busy.value) return
+  if (!props.taskId || busy.value || compareState.value.busy) return
+  resetCompareState()
   void controller.runCheck(props.draftFingerprint)
 }
 function cancelCheck() { controller.cancel() }
-function refreshHistory() { if (!busy.value) void controller.refreshHistory() }
+function refreshHistory() { if (busy.value || compareState.value.busy) return; resetCompareState(); void controller.refreshHistory() }
+/** 任务/刷新历史/开始新自查时清空对比选择与服务端旧结果；绝不改变历史归档。 */
+function resetCompareState() { compareController.attachTask(); compareSelection.value = []; compareNotice.value = '' }
+function selectedRole(id: string) { const index = compareSelection.value.indexOf(id); return index === 0 ? '第1条 · 基准 base' : index === 1 ? '第2条 · 当前 current' : '' }
+function toggleCompare(item: TaskDeepCheckSummary) {
+  if (compareDisabled.value || !item.checkId) return
+  compareNotice.value = ''
+  const index = compareSelection.value.indexOf(item.checkId)
+  if (index >= 0) compareSelection.value = compareSelection.value.filter(id => id !== item.checkId)
+  else if (compareSelection.value.length >= 2) { compareNotice.value = '最多选择两条历史归档；请先取消一条已选记录，再选择另一条。同一条不能选为基准和当前两次。'; return }
+  else compareSelection.value = [...compareSelection.value, item.checkId]
+  // 选择变化后旧结果不再对应当前选择：立即清空旧对比，仅保留新的选择。
+  compareController.attachTask()
+}
+function clearCompareSelection() { if (!compareState.value.busy) resetCompareState() }
+async function compareSelected() {
+  if (compareDisabled.value || compareSelection.value.length !== 2) return
+  compareNotice.value = ''
+  await compareController.compare(compareSelection.value[0]!, compareSelection.value[1]!)
+}
+function compareCheckedAt(id: string) { return historyState.value.items.find(item => item.checkId === id)?.createdAt }
 async function openHistory(item: TaskDeepCheckSummary) {
-  if (!props.taskId || busy.value || !item.checkId) return
+  if (!props.taskId || busy.value || compareState.value.busy || !item.checkId) return
   await controller.loadArchived(props.taskId, item.checkId)
 }
 function historyStatusLabel(item: TaskDeepCheckSummary) {
@@ -109,15 +136,19 @@ function fallbackLocation(issue: TaskDeepCheckRecord['issues'][number]) {
 function go(issue: TaskDeepCheckRecord['issues'][number]) { const field = target(issue); if (field) emit('locate', field.fieldId) }
 
 watch(() => props.taskId, () => {
-  controller.attachTask()
+  controller.attachTask(); resetCompareState()
   const id = readLastId()
   lastCheckId.value = id
   if (props.taskId && id) void controller.loadArchived(props.taskId, id)
   void controller.loadHistory()
 }, { immediate: true })
 watch(() => state.value.result?.checkId, id => { if (id) rememberId(id) })
+watch(() => historyState.value.items.map(item => item.checkId).join('|'), () => {
+  const ids = new Set(historyState.value.items.map(item => item.checkId))
+  if (compareSelection.value.some(id => !ids.has(id))) resetCompareState()
+})
 watch(busy, value => emit('busy', value), { immediate: true, flush: 'sync' })
-onScopeDispose(() => { controller.dispose(); emit('busy', false) })
+onScopeDispose(() => { controller.dispose(); compareController.dispose(); emit('busy', false) })
 </script>
 
 <template>
@@ -131,7 +162,7 @@ onScopeDispose(() => { controller.dispose(); emit('busy', false) })
     </header>
     <p v-if="!taskId" class="error-message" role="alert">当前没有已保存的平台任务，不能启动平台深度自查。本机草稿请先继续人工核对或使用规则预检；不会回退成模型自查。</p>
     <section class="deep-controls" aria-label="启动平台深度自查">
-      <button type="button" class="button primary" :disabled="busy || !taskId" @click="startCheck">
+      <button type="button" class="button primary" :disabled="busy || !taskId || compareState.busy" @click="startCheck">
         {{ busy ? '正在深度自查，请稍候…' : '开始草稿深度自查' }}
       </button>
       <button v-if="busy" type="button" class="button neutral" @click="cancelCheck">取消等待本次自查</button>
@@ -144,7 +175,7 @@ onScopeDispose(() => { controller.dispose(); emit('busy', false) })
       <div class="history-head">
         <div><h4 id="deep-history-title">历史自查（跨设备）</h4>
           <p>按当前平台任务从服务器发现全部历史的只读深度自查归档，不依赖本机最近编号。列表只是安全摘要，不含结论、问题、证据或缺口原文；点击某项后才 GET 读取对应归档详情。</p></div>
-        <button type="button" class="button neutral small" :disabled="busy || historyState.loading || historyState.loadingMore" @click="refreshHistory">刷新历史自查</button>
+        <button type="button" class="button neutral small" :disabled="busy || historyState.loading || historyState.loadingMore || compareState.busy" @click="refreshHistory">刷新历史自查</button>
       </div>
       <p v-if="historyState.loading" role="status">正在读取当前任务的历史深度自查摘要…已清空旧列表与候选，避免混用。</p>
       <div v-else-if="historyState.error" class="history-error" role="alert">
@@ -155,6 +186,18 @@ onScopeDispose(() => { controller.dispose(); emit('busy', false) })
         <p v-if="!historyState.items.length" class="empty">当前任务还没有已归档的历史深度自查。未归档的失败尝试不会出现在这里；没有记录不等于已经通过或完成。</p>
         <template v-else>
           <p class="history-summary">共加载 {{ historyState.items.length }} 条历史归档（含 complete 与 partial）；修订/对象为归档当时快照，不自动等于当前结果或监管通过。</p>
+          <div class="compare-tools" aria-label="选择两条历史自查进行只读对比">
+            <h5>只读历史对比</h5>
+            <p>从下方服务器历史选择<strong>两条不同归档</strong>：第1条为基准 base（上次），第2条为当前 current（本次）。最多选两项、同一条不能重复选择；取消或切换选择会立即清空旧对比结果，需重新点击对比。</p>
+            <p class="compare-current" role="status"><template v-if="compareSelection.length"><span v-for="(id, index) in compareSelection" :key="id" class="selected-chip">{{ index === 0 ? '基准 base' : '当前 current' }}：{{ historyState.items.find(item => item.checkId === id)?.revision ?? '?' }} 版 / 对象 {{ historyState.items.find(item => item.checkId === id)?.objectIndex ?? '?' }} / {{ id }}</span></template><template v-else>当前尚未选择对比归档（需恰好2条）。</template></p>
+            <div class="row compare-actions">
+              <button type="button" class="button primary small" :disabled="compareDisabled || compareSelection.length !== 2" @click="compareSelected">{{ compareState.busy ? '正在只读对比两份归档…' : '对比所选两条历史自查' }}</button>
+              <button type="button" class="button neutral small" :disabled="!compareSelection.length || compareState.busy" @click="clearCompareSelection">清空对比选择</button>
+            </div>
+            <p v-if="compareBlocked && !compareState.busy" class="compare-disabled-reason">当前正在保存、切换版本或执行其他受限操作，暂不能选择或发起历史对比；已加载历史列表仍保留。</p>
+            <p v-else-if="compareSelection.length === 2 && !compareState.busy" class="compare-disabled-reason">已选满两条，可发起对比；如需更换，请点击某条“取消对比”后重选。当前选择不会修改任何归档或草稿。</p>
+            <p v-if="compareNotice" class="warning" role="status">{{ compareNotice }}</p>
+          </div>
           <ol class="deep-history-list">
             <li v-for="item in historyState.items" :key="item.checkId" :class="['history-item', 'status-' + item.status, { current: result?.checkId === item.checkId }]">
               <div class="history-item-head">
@@ -165,13 +208,26 @@ onScopeDispose(() => { controller.dispose(); emit('busy', false) })
               <p><strong>平台第 {{ item.revision }} 版 · 对象序号 {{ item.objectIndex }} · 资源版本 {{ item.resourceVersion }}</strong></p>
               <p>{{ historyCountsText(item) }}</p>
               <p class="digest-line">检查编号 <code>{{ item.checkId }}</code> · 类型 {{ item.kind }} · 归档时间 {{ item.createdAt }}</p>
-              <button type="button" class="button neutral small" :disabled="busy || historyState.loadingMore" :aria-label="'查看历史深度自查 ' + item.checkId + ' 详情'" @click="openHistory(item)">{{ result?.checkId === item.checkId ? '重新读取该历史详情' : '查看历史详情' }}</button>
+              <div class="history-item-actions">
+                <button type="button" class="button neutral small" :disabled="busy || historyState.loadingMore || compareState.busy" :aria-label="'查看历史深度自查 ' + item.checkId + ' 详情'" @click="openHistory(item)">{{ result?.checkId === item.checkId ? '重新读取该历史详情' : '查看历史详情' }}</button>
+                <button type="button" class="button neutral small compare-pick" :class="{ picked: selectedRole(item.checkId) }" :aria-pressed="selectedRole(item.checkId) !== ''" :disabled="compareDisabled || (selectedRole(item.checkId) === '' && compareSelection.length >= 2)" :aria-label="'选择对比历史 ' + item.checkId" @click="toggleCompare(item)">{{ selectedRole(item.checkId) ? selectedRole(item.checkId) + ' · 取消对比' : compareSelection.length >= 2 ? '对比已满两项' : '选择用于对比' }}</button>
+              </div>
             </li>
           </ol>
-          <button v-if="historyState.nextCursor" type="button" class="button neutral small load-more" :disabled="historyState.loadingMore || busy" @click="controller.loadMoreHistory()">{{ historyState.loadingMore ? '正在加载更多历史自查…' : '加载更多历史自查' }}</button>
+          <button v-if="historyState.nextCursor" type="button" class="button neutral small load-more" :disabled="historyState.loadingMore || busy || compareState.busy" @click="controller.loadMoreHistory()">{{ historyState.loadingMore ? '正在加载更多历史自查…' : '加载更多历史自查' }}</button>
         </template>
       </template>
     </section>
+    <section v-if="compareState.busy" class="compare-status" role="status" aria-live="polite">
+      <strong>正在只读对比所选两份历史自查归档…</strong>
+      <p>已清除旧对比结果；平台只读取两份已归档记录并按稳定 issueId 精确分组，不重新执行实时检查、不调用模型、不写草稿/风险/审核或正式案件，也不会改变当前查看的历史详情候选。</p>
+    </section>
+    <section v-else-if="compareState.error" class="history-error compare-error" role="alert" aria-labelledby="compare-error-title">
+      <div><strong id="compare-error-title">历史自查对比未完成</strong><p>{{ compareState.error }}</p><p>原历史列表仍保留；未采用部分或旧对比结果，未改写任何归档、草稿、风险或当前候选。可检查权限/登录后手动重试，或重新选择两条归档。</p></div>
+      <button v-if="compareSelection.length === 2" type="button" class="button neutral small" :disabled="compareDisabled" @click="compareSelected">重试只读对比</button>
+    </section>
+    <DeepCheckCompareResult v-else-if="compareState.phase === 'ready' && compareState.result" :result="compareState.result" :guides="guides"
+      :base-checked-at="compareCheckedAt(compareState.result.baseCheckId)" :current-checked-at="compareCheckedAt(compareState.result.currentCheckId)" />
     <section class="deep-status" :class="{ failure, canceled: state.phase === 'canceled', running: busy }" role="status" aria-live="polite">
       <strong>{{ phaseLabel }}</strong>
       <p v-if="state.phase === 'idle'">尚未执行本次深度自查。零问题或未执行都不代表通过、审批通过、风险已清除或问题已修正。</p>
@@ -262,7 +318,7 @@ onScopeDispose(() => { controller.dispose(); emit('busy', false) })
       </section>
       <footer class="deep-footer">
         <p>以上为平台归档的只读结果。请按问题原文和材料人工核对；需要修改时由你在工作台决定并保存草稿。结果不会自动采纳建议、清除既有负面结论、自动清除风险、创建正式案件、预审记录或自动提交。</p>
-        <button type="button" class="button primary" :disabled="busy || !taskId" @click="startCheck">基于当前已保存草稿重新自查</button>
+        <button type="button" class="button primary" :disabled="busy || !taskId || compareState.busy" @click="startCheck">基于当前已保存草稿重新自查</button>
       </footer>
     </template>
   </section>
@@ -316,5 +372,15 @@ onScopeDispose(() => { controller.dispose(); emit('busy', false) })
 .history-error { display: grid; gap: 7px; padding: 9px 11px; border-radius: 7px; background: #fff1ed; color: #8d2c17; }
 .history-error .button { justify-self: start; }
 .history-summary { font-size: 12px; }
+.compare-tools { display: grid; gap: 8px; padding: 11px 12px; border: 1px solid #8ba9c9; border-radius: 9px; background: #f3f8fe; }
+.compare-tools h5 { margin: 0; font-size: 14px; } .compare-tools p { margin: 0; }
+.compare-current { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.selected-chip { padding: 3px 7px; border: 1px solid #8ba9c9; border-radius: 999px; background: #fff; color: var(--text); font-size: 12px; overflow-wrap: anywhere; }
+.compare-actions { gap: 8px; flex-wrap: wrap; } .compare-disabled-reason { font-size: 12px; }
+.history-item-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.compare-pick.picked { background: var(--primary); border-color: var(--primary); color: #fff; }
+.compare-status { display: grid; gap: 6px; padding: 12px 14px; border: 1px solid #8ba9c9; border-radius: 9px; background: #f3f8fe; }
+.compare-status p { margin: 0; color: var(--muted); }
+.compare-error { display: flex; align-items: start; justify-content: space-between; gap: 10px; flex-wrap: wrap; } .compare-error > div { flex: 1 1 360px; min-width: 0; } .compare-error p { margin: 4px 0 0; }
 @media (max-width: 760px) { .coverage-grid { grid-template-columns: 1fr; } .deep-controls .button, .deep-footer .button { white-space: normal; } }
 </style>
