@@ -8,6 +8,7 @@ export interface Rule {
 }
 export interface Guide {
   fieldId: string
+  cellId?: string
   docType: DocumentType
   section: string
   required: boolean
@@ -51,76 +52,119 @@ export function draftKey(id: string, subject: string) {
   return 'grade-business.filing-assistant.v1.' + JSON.stringify([id, subject])
 }
 
-/** 只记录原文未通过的检查，不将生成结果当成原文的检查结论。 */
-export type PendingChecks = Record<string, { message: string; sources?: string[] }>
+interface PendingCheck {
+  message: string
+  sources?: string[]
+  // 只在本页比较上次检查过的内容，避免把原始快照、模型反馈或关联选择写入草稿。
+  original?: Values
+  sourceSheet?: Values
+  edited: boolean
+}
+export type PendingChecks = Record<string, PendingCheck>
 
 /**
- * 用途 将待核对字段标记和当前账号的草稿原子保存，排除模型文字、关联选择和授权。
+ * 用途 快照本空与本次实际使用的关联项，空白和零宽空格变化不改变风险描述。
+ * 参数 ids 为参与比较的字段编号，values 为当前草稿。
+ * 返回值 仅供内存比较的规范化文字。
+ */
+function checkSnapshot(ids: string[], values: Values): Values {
+  return Object.fromEntries(ids.map(id => [id, (values[id] ?? '').replace(/[\s\u200B]/gu, '')]))
+}
+
+/**
+ * 用途 区分原检查仍适用与内容变动后需要复查两种状态。
+ * 参数 item 为单个未解决的检查，无记录时省略。
+ * 返回值 供表单和导出预检共同显示的提示。
+ */
+export function checkMessage(item?: PendingCheck) {
+  if (!item) return ''
+  return item.edited
+    ? '内容已修改，待复查。请重新核对本栏内容。'
+    : item.message
+}
+
+/**
+ * 用途 保留旧版待核对编号，另记需要复查的编号，不持久化反馈、关联选择及授权。
  * 参数 values 为填写值，pending 为当前仍有效的风险。
  * 返回值 可由旧版按字段读取的草稿 JSON。
  */
 export function encodeDraft(values: Values, pending: PendingChecks) {
   const ids = Object.keys(pending)
-  return JSON.stringify(ids.length ? { ...values, _pendingChecks: ids } : values)
+  const edited = ids.filter(id => pending[id]?.edited)
+  return JSON.stringify({
+    ...values, _pendingChecks: ids.length ? ids : undefined,
+    _recheckFields: edited.length ? edited : undefined,
+  })
 }
 
 /**
- * 用途 只让成功返回的检查更新原文风险，重试失败和生成建议均保留原检查。
- * 参数 pending 为当前账号的待核对项，action 为本次操作，result 为回执，sources 为实际来源。
- * 返回值 是否需要同步本机风险标记。
+ * 用途 仅用完整的检查回执更新风险，生成、取消和失败均不解除旧风险。
+ * 参数 pending 为本机风险，action 为操作，result 为回执，sources 为实际来源。
+ *      values 为本次填写内容，sheet 为当前表六，用于在本页保留引用关系。
+ * 返回值 风险是否需要保存，回执不完整时抛错并保留原状态。
  */
 export function recordCheck(
   pending: PendingChecks, action: 'generate' | 'check',
-  result: Suggestion, sources: string[],
+  result: Suggestion, sources: string[], values: Values, sheet?: Values,
 ) {
   if (action !== 'check') return false
-  const { fieldId, pass, missingElements } = result
+  const { fieldId, pass, missingElements, suggestionText, basisNote } = result
   if (typeof pass !== 'boolean' || !Array.isArray(missingElements) ||
-      missingElements.some(text => typeof text !== 'string')) throw new Error('检查结果不完整，请重试')
+      missingElements.some(text => typeof text !== 'string') || typeof suggestionText !== 'string' ||
+      typeof basisNote !== 'string' || !basisNote.trim()) throw new Error('检查结果不完整，请重试')
   if (pass && !missingElements.length) {
     const hadRisk = Object.hasOwn(pending, fieldId)
     delete pending[fieldId]
     return hadRisk
   }
-  pending[fieldId] = { sources, message: missingElements.join('；') || '上次检查未通过，请核实本栏。' }
+  pending[fieldId] = {
+    sourceSheet: sources.some(id => id.startsWith('form_t6_')) ? sheet : undefined,
+    sources, edited: false, original: checkSnapshot([fieldId, ...sources], values),
+    message: missingElements.join('；') || '上次检查未通过，请核实本栏。',
+  }
   return true
 }
 
 /**
- * 用途 在原文或实际来源改变时移除旧结论，刷新后按指引的可关联范围保守失效。
- * 参数 pending 为待核对项，id 为实际发生变化的字段，guides 为当前版本的指引索引。
- * 返回值 是否有待核对项失效。
+ * 用途 对照上次未通过的整组输入，恢复原文或关联值时恢复对应提示。
+ * 参数 pending 为待核对项，id 为刚修改的字段，values 为编辑后的当前草稿。
+ * 返回值 无。刷新后没有原快照的待复查项继续保留，直至复查通过。
  */
-export function invalidateChecks(pending: PendingChecks, id: string, guides: Map<string, Guide>) {
-  let changed = false
-  for (const [field, item] of Object.entries(pending)) {
-    const sources = item.sources ?? guides.get(field)?.contextFields
-    if (field === id || sources?.includes(id)) {
-      delete pending[field]
-      changed = true
-    }
+export function refreshCheckState(pending: PendingChecks, id: string, values: Values) {
+  for (const item of Object.values(pending)) {
+    const original = item.original
+    if (!original || !Object.hasOwn(original, id)) continue
+    const keys = Object.keys(original)
+    const current = checkSnapshot(keys, item.sourceSheet ? { ...values, ...item.sourceSheet } : values)
+    item.edited = keys.some(key => current[key] !== original[key])
   }
-  return changed
 }
 
 /**
- * 用途 仅恢复仍在知识库中的字符串值。
+ * 用途 仅恢复指引中仍存在的值和风险标记，旧草稿按可能关联的范围保守比较。
  * 参数 raw 为浏览器缓存，guides 为本版字段目录，pending 为接收风险标记的空对象。
  * 返回值 可安全编辑的草稿对象，存储内容损坏时抛错。
  */
 export function decodeDraft(
-  raw: string | null, guides: Pick<Guide, 'fieldId'>[], pending?: PendingChecks,
+  raw: string | null, guides: Pick<Guide, 'fieldId' | 'contextFields'>[], pending?: PendingChecks,
 ): Values {
   const draft = JSON.parse(raw ?? '{}')
   if (!draft || typeof draft !== 'object' || Array.isArray(draft)) throw new Error('草稿格式无效')
+  const values: Values = Object.fromEntries(guides.filter(g => typeof draft[g.fieldId] === 'string')
+    .map(g => [g.fieldId, draft[g.fieldId]]))
   if (pending && Array.isArray(draft._pendingChecks)) {
     const marked = new Set(draft._pendingChecks)
-    for (const { fieldId } of guides) {
-      if (marked.has(fieldId)) pending[fieldId] = { message: '上次 AI 检查未通过，请核实本栏或重新检查。' }
+    const revised = new Set(Array.isArray(draft._recheckFields) ? draft._recheckFields : [])
+    for (const { fieldId, contextFields } of guides) {
+      if (!marked.has(fieldId)) continue
+      const edited = revised.has(fieldId)
+      pending[fieldId] = {
+        message: '上次 AI 检查未通过，请核实本栏或重新检查。', edited,
+        original: edited ? undefined : checkSnapshot([fieldId, ...(contextFields ?? [])], values),
+      }
     }
   }
-  return Object.fromEntries(guides.filter(g => typeof draft[g.fieldId] === 'string')
-    .map(g => [g.fieldId, draft[g.fieldId]]))
+  return values
 }
 
 /**
@@ -245,6 +289,7 @@ export function relatedFields(
 }
 
 export interface PreflightIssue {
+  sheetIndex?: number
   fieldId: string
   relatedFieldIds?: string[]
   code: 'missing' | 'format' | 'invalid_option' | 'conflict' | 'level' | 'warning' | 'ai'
@@ -263,34 +308,43 @@ export const issueLabels = {
 
 /**
  * 用途 防止不完整或过期的检查响应显示为预检通过。
- * 参数 report 为规则结果，guides 为字段索引，pending 为仅在浏览器合并的未解决检查。
+ * 参数 report 为规则结果，guides 为字段索引，pending 为本机风险，extra 为追加表六的风险。
  * 返回值 可定位的完整报告，字段范围或结果异常时抛出提示。
  */
 export function checkedReport(
   report: PreflightReport, guides: Map<string, Guide>, pending: PendingChecks = {},
+  extra: PendingChecks[] = [],
 ) {
-  if (report?.checkedCount !== guides.size || !Array.isArray(report.issues) ||
+  const sheetSize = [...guides.keys()].filter(id => id.startsWith('form_t6_')).length
+  if (report?.checkedCount !== guides.size + sheetSize * extra.length || !Array.isArray(report.issues) ||
     report.issues.some(issue => !guides.has(issue?.fieldId) ||
+      (issue.sheetIndex !== undefined && (!Number.isInteger(issue.sheetIndex) ||
+        issue.sheetIndex < 0 || issue.sheetIndex > extra.length)) ||
       (issue.code === 'invalid_option' && !guides.get(issue.fieldId)?.validatorRule.options?.length) ||
       issue.code === 'ai' || !Object.hasOwn(issueLabels, issue.code) || typeof issue.message !== 'string' ||
       !issue.message.trim() || (issue.relatedFieldIds !== undefined &&
         (!Array.isArray(issue.relatedFieldIds) || issue.relatedFieldIds.some(id => !guides.has(id)))))) {
     throw new Error('预检结果与当前指引不匹配，请刷新后重试')
   }
-  return { ...report, issues: [...pendingIssues(pending, guides), ...report.issues] }
+  return { ...report, issues: [...pendingIssues(pending, guides, extra), ...report.issues] }
 }
 
 /**
  * 用途 为本机尚未解决的检查建立定位入口，服务不可用时也可回看。
- * 参数 pending 为待核对项，guides 为当前字段索引。
+ * 参数 pending 为首张和公共项，guides 为当前字段索引，extra 为追加表六风险。
  * 返回值 按表单顺序排列的本机问题列表。
  */
-export function pendingIssues(pending: PendingChecks, guides: Map<string, Guide>): PreflightIssue[] {
+export function pendingIssues(
+  pending: PendingChecks, guides: Map<string, Guide>, extra: PendingChecks[] = [],
+): PreflightIssue[] {
   const issues: PreflightIssue[] = []
-  for (const fieldId of guides.keys()) {
-    const item = pending[fieldId]
-    if (!item) continue
-    issues.push({ fieldId, code: 'ai', message: item.message, relatedFieldIds: item.sources })
+  for (const [sheetIndex, checks] of [pending, ...extra].entries()) {
+    for (const fieldId of guides.keys()) {
+      const item = checks[fieldId]
+      if (item) issues.push({
+        fieldId, code: 'ai', message: checkMessage(item), relatedFieldIds: item.sources, sheetIndex,
+      })
+    }
   }
   return issues
 }
@@ -359,6 +413,7 @@ export function compareText(before: string, after: string) {
 }
 
 export interface Advice extends Suggestion {
+  action: 'generate' | 'check'
   original: string
   sources: { section: string; value: string }[]
   keywords: string

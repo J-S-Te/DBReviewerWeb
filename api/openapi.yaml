@@ -9282,6 +9282,7 @@ paths:
                         fieldId: {type: string}
                         option: {type: string}
                         required: {type: boolean}
+                    cellId: {type: string, description: 同一 Word 单元格中多个字段共用的分组标识}
                     contextFields: {type: array, maxItems: 8, items: {type: string}}
                     fact: {type: string, description: 同一事实的分组标识，object 表示定级对象名称}
         default:
@@ -9376,8 +9377,17 @@ paths:
               required: [fieldValues]
               properties:
                 fieldValues:
+                  description: 当前对象及首张表六的填写值
                   type: object
                   additionalProperties: {type: string}
+                additionalDataSheets:
+                  description: 当前对象其余表六，按填写顺序排列，仅限已登记的 form_t6_ 字段
+                  type: array
+                  maxItems: 99
+                  items:
+                    type: object
+                    minProperties: 1
+                    additionalProperties: {type: string}
       responses:
         '200':
           description: 全部检查项数及可回到原填写空的问题，空数组表示未发现问题
@@ -9397,6 +9407,7 @@ paths:
                         fieldId: {type: string}
                         code: {type: string, enum: [missing, format, invalid_option, conflict, level, warning]}
                         message: {type: string}
+                        sheetIndex: {type: integer, minimum: 0, maximum: 99, description: 当前对象内从零开始的表六位置，首张或非表六问题省略}
                         relatedFieldIds: {type: array, items: {type: string}}
         default:
           description: 参数、会话、权限或下游错误，预检失败不视作检查通过
@@ -9415,8 +9426,17 @@ paths:
               required: [fieldValues]
               properties:
                 fieldValues:
+                  description: 当前对象及首张表六的填写值
                   type: object
                   additionalProperties: {type: string}
+                additionalDataSheets:
+                  description: 当前对象其余表六，按填写顺序排列，仅限已登记的 form_t6_ 字段
+                  type: array
+                  maxItems: 99
+                  items:
+                    type: object
+                    minProperties: 1
+                    additionalProperties: {type: string}
       responses:
         '200':
           description: 包含备案表和定级报告的 ZIP
