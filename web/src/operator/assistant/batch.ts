@@ -1,5 +1,6 @@
 import {
-  decodeDraft, encodeDraft, type Guide, type PendingChecks, type Values,
+  assistantRequest, checkedReport, decodeDraft, encodeDraft, inactiveFields, proofData, proofIDs,
+  type Guide, type PendingChecks, type Values,
 } from './fields.ts'
 
 interface Page {
@@ -132,18 +133,41 @@ function started(page: Page) {
 }
 
 /**
+ * 用途 为编号、预检与下载派生适用内容，保留原稿值和风险以便改选后恢复。
+ * 参数 page 为未过滤的一页，guides 为该页适用的指引。
+ * 返回值 当前适用的字段与检查，原始对象引用仅用于跟踪跨表风险。
+ */
+function applicablePage(page: Page, guides: Guide[]) {
+  const inactive = inactiveFields(guides, page.values)
+  const values = { ...page.values }
+  const pending = { ...page.pending }
+  for (const id of inactive) {
+    delete values[id]
+    delete pending[id]
+  }
+  return { values, pending, source: page.values, inactive }
+}
+
+/**
  * 用途 按本批次中已填且适用的同类表连续计数，表六按所属对象顺序再按数据类别顺序。
- * 参数 batch 为单位批次。
+ * 参数 batch 为单位批次，guides 为本版完整指引。
  * 返回值 当前对象的填写值与各张表六对应的槽位，未填预留页不参与导出。
  */
-export function numberedPages(batch: Batch): NumberedPage[] {
-  const current = batch.objects[batch.selected]!
-  const sheets = batch.objects.flatMap(o => o.sheets.filter(started))
+export function numberedPages(batch: Batch, guides: Guide[]): NumberedPage[] {
+  const sheetGuides = guides.filter(g => dataField.test(g.fieldId))
+  const shared = applicablePage(batch.shared, guides)
+  const all = batch.objects.map(o => ({
+    ...applicablePage(o, guides), current: o.current,
+    sheets: o.sheets.map(sheet => applicablePage(sheet, sheetGuides)),
+  }))
+  const current = all[batch.selected]!
+  const sheets = all.flatMap(o => o.sheets.filter(started))
   const numbered: Values = {}
-  const objects = batch.objects.filter(o => started(o) || o.sheets.some(started))
+  const objects = all.filter(o => started(o) || o.sheets.some(started))
   const technology = objects.filter(({ values: v }) => v.form_t2_03_technology?.trim() ||
     Object.entries(v).some(([id, value]) => /^form_t4_.*_used$/.test(id) && value === '是'))
-  const submissions = objects.filter(({ values: v }) => {
+  const submissions = objects.filter(({ values: v, inactive }) => {
+    if (guides.some(g => g.fieldId === 'form_t5_index' && g.showWhen)) return !inactive.has('form_t5_index')
     const level = v.form_t3_03_level || v.report_conclusion_level || v.report_summary_level
     return level ? ['第三级', '第四级', '第五级'].includes(level) :
       Object.entries(v).some(([id, value]) => /^form_t5_.*_provided$/.test(id) && value === '有')
@@ -164,14 +188,14 @@ export function numberedPages(batch: Batch): NumberedPage[] {
     }
     return {
       slot: current.sheets.indexOf(page),
-      values: i ? values : { ...batch.shared.values, ...current.values, ...numbered, ...values },
-      pending: i ? { ...page.pending } : { ...batch.shared.pending, ...current.pending, ...page.pending },
+      values: i ? values : { ...shared.values, ...current.values, ...numbered, ...values },
+      pending: i ? { ...page.pending } : { ...shared.pending, ...current.pending, ...page.pending },
     }
   })
   // 报告的提示始终保存在所属对象。只在预检副本中按本次实际关联的数据表定位。
   for (const [id, risk] of Object.entries(current.pending)) {
     if (!risk.sourceSheet) continue
-    const index = selected.findIndex(page => page.values === risk.sourceSheet)
+    const index = selected.findIndex(page => page.source === risk.sourceSheet)
     if (index > 0) {
       delete pages[0]!.pending[id]
       pages[index]!.pending[id] = risk
@@ -186,12 +210,39 @@ export function numberedPages(batch: Batch): NumberedPage[] {
 
 /**
  * 用途 统一生成当前对象预检与导出的请求，按张排除已解释过的无效选框。
- * 参数 pages 为当前对象的编号结果，skip 为用户知情的无效选框位置。
+ * 参数 pages 为当前对象的编号结果，skip 为已提示的无效选框，download 仅下载时附带证明图。
  * 返回值 含首张表六与可选后续表六的请求体，无其他对象内容或草稿元数据。
  */
-export function packet(pages: NumberedPage[], skip: SkippedOption[] = []) {
+export function packet(pages: NumberedPage[], skip: SkippedOption[] = [], download = false) {
   const copies = pages.map(p => ({ ...p.values }))
   for (const { fieldId, sheetIndex = 0 } of skip) delete copies[sheetIndex]![fieldId]
-  const additionalDataSheets = copies.slice(1)
-  return { fieldValues: copies[0]!, ...(additionalDataSheets.length ? { additionalDataSheets } : {}) }
+  const [first, ...additionalDataSheets] = copies
+  const fieldValues = first!
+  const proofImages: Values = {}
+  for (const id of proofIDs) {
+    const raw = fieldValues[id]
+    if (download && raw && proofData.test(raw)) proofImages[id] = raw
+    delete fieldValues[id]
+  }
+  return {
+    fieldValues, ...(additionalDataSheets.length ? { additionalDataSheets } : {}),
+    ...(download ? { formFormat: 'doc+docx', proofImages } : {}),
+  }
+}
+
+/**
+ * 用途 为本栏核对与导出预检提供相同的规则报告，只访问内网平台。
+ * 参数 pages 为已过滤并编号的当前对象，guides 为指引索引，signal 用于取消过期请求。
+ * 返回值 经范围校验并合并当前适用风险的报告，请求或契约异常时抛错。
+ */
+export async function reviewPages(pages: NumberedPage[], guides: Map<string, Guide>, signal: AbortSignal) {
+  const report = await assistantRequest('preflight', packet(pages), signal)
+  const result = checkedReport(report, guides, pages[0]!.pending, pages.slice(1).map(page => page.pending))
+  for (const fieldId of proofIDs) {
+    const value = pages[0]!.values[fieldId]
+    if (value?.trim() && !proofData.test(value)) result.issues.push({
+      fieldId, code: 'warning', message: '草稿中只有旧文件名或无效图片，请重新上传证明。导出草稿时本栏将留空。',
+    })
+  }
+  return result
 }

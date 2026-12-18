@@ -73,10 +73,10 @@ func TestAssistantOnIsolatedPostgres(t *testing.T) {
 	if err != nil || !logged {
 		t.Fatalf("缺少已拒绝外发的脱敏审计记录，数据库错误 %v", err)
 	}
-	t.Log("匿名 401、机构 403、运营者登录、字段查询、单空校验、全量预检与冲突定位、拒绝外发审计与材料包通过")
+	t.Log("匿名 401、机构 403、运营者登录、字段查询、单空校验、全量预检与冲突定位、拒绝外发审计、条件联动、平台证明及三份 Word 文件通过")
 }
 
-// 用途 在运营者正式会话中调用填报代理入口，模型操作只验证未授权拒绝。
+// 用途 在隔离会话中核验条件项、冲突及代理权限，模型操作只验证未授权拒绝。
 // 参数 t 为测试上下文，hit 为平台请求器，operator 为隔离账号登录后的 Cookie。
 // 返回值 无，菜单、下游结果或导出材料不符合约定时失败。
 func checkAssistantRequests(t *testing.T, hit requestAccess, operator *http.Cookie) {
@@ -107,7 +107,9 @@ func checkAssistantRequests(t *testing.T, hit requestAccess, operator *http.Cook
 		"action": "check", "fieldId": "form_cover_unit_name", "currentText": "联调占位文字",
 	}, 403)
 	fields := map[string]string{id: "37", "report_title_name": "联调标题",
-		"form_cover_date": "2026-02-30", "form_t3_03_level": "第二级", "report_summary_level": "第三级"}
+		"form_t1_11_affiliation": "3", "form_t1_11_affiliation_other": "改选后仅保留草稿",
+		"form_t1_12_unit_type": "9",
+		"form_cover_date":      "2026-02-30", "form_t3_03_level": "第二级", "report_summary_level": "第三级"}
 	preflight := hit(operator, "POST", assistantPath+"preflight", map[string]any{"fieldValues": fields}, 200)
 	var report struct {
 		CheckedCount int
@@ -119,8 +121,15 @@ func checkAssistantRequests(t *testing.T, hit requestAccess, operator *http.Cook
 	if json.Unmarshal(preflight.Body.Bytes(), &report) != nil || report.CheckedCount != 212 {
 		t.Fatal("全量预检范围不正确")
 	}
-	var date, level bool
+	var date, level, required bool
 	for _, issue := range report.Issues {
+		if issue.FieldID == "form_t1_11_affiliation_other" {
+			t.Fatal("收起的旧值仍影响预检")
+		}
+		if issue.FieldID == "form_t1_12_unit_type_other" && issue.Code == "missing" &&
+			len(issue.RelatedFieldIDs) == 1 && issue.RelatedFieldIDs[0] == "form_t1_12_unit_type" {
+			required = true
+		}
 		if issue.FieldID == "form_cover_date" && issue.Code == "format" {
 			date = true
 		}
@@ -129,24 +138,41 @@ func checkAssistantRequests(t *testing.T, hit requestAccess, operator *http.Cook
 			level = true
 		}
 	}
+	if !required {
+		t.Fatal("未定位适用的其他说明")
+	}
 	if !date || !level {
 		t.Fatal("未定位错误日期或报告等级冲突")
 	}
-	res := hit(operator, "POST", assistantPath+"export", map[string]any{"fieldValues": fields}, 200)
+	fields["form_t4_cloud_used"] = "是"
+	fields["form_t4_cloud_role"] = "云服务客户"
+	const proof = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+	res := hit(operator, "POST", assistantPath+"export", map[string]any{
+		"fieldValues": fields, "formFormat": "doc+docx", "proofImages": map[string]string{"form_t4_cloud_proof": proof},
+	}, 200)
 	if res.Header().Get("Content-Type") != "application/zip" || res.Header().Get("Content-Disposition") == "" {
 		t.Fatal("材料包响应头错误")
 	}
 	checkAssistantBundle(t, res.Body.Bytes())
 }
 
-// 用途 解包真实响应，验证备案表选框和定级报告标题均写入了可读的 Word。
+// 用途 核对 Word 选框及报告标题，确认收起的旧值未写入两份文档。
 // 参数 t 为测试上下文，raw 为本次导出的 ZIP 文件。
 // 返回值 无，材料缺失、损坏或填写位不正确时失败。
 func checkAssistantBundle(t *testing.T, raw []byte) {
 	t.Helper()
 	bundle, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
-	if err != nil || len(bundle.File) != 2 {
+	if err != nil || len(bundle.File) != 3 {
 		t.Fatal("材料包损坏")
+	}
+	legacy, err := bundle.Open("1_网络安全等级保护备案表.doc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer legacy.Close()
+	var header [8]byte
+	if _, err := io.ReadFull(legacy, header[:]); err != nil || header != [8]byte{0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1} {
+		t.Fatal("缺少原格式 DOC 备案表")
 	}
 	for name, expected := range map[string]string{
 		"1_网络安全等级保护备案表.docx":    "☑",
@@ -171,6 +197,12 @@ func checkAssistantBundle(t *testing.T, raw []byte) {
 		}
 		text, err := io.ReadAll(xml)
 		xml.Close()
+		if strings.HasPrefix(name, "1_") && !bytes.Contains(text, []byte("img_form_t4_cloud_proof")) {
+			t.Fatal("缺少平台备案证明图")
+		}
+		if bytes.Contains(text, []byte("改选后仅保留草稿")) {
+			t.Fatal("收起的说明仍被写入材料")
+		}
 		if err != nil || !bytes.Contains(text, []byte(expected)) {
 			t.Fatalf("%s 回填失败", name)
 		}

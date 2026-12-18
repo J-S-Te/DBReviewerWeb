@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { BookOpenText, ScanText, Sparkles } from '@lucide/vue'
-import { optionValues, toggleOption, type Guide, type RelatedPreview, type Validation } from './fields'
+import { optionValues, toggleOption, proofIDs, proofData, type Guide, type RelatedPreview, type Validation } from './fields'
 
 const props = defineProps<{
   guide: Guide
@@ -22,6 +22,7 @@ const emit = defineEmits<{
   validate: []
   assist: [action: 'generate' | 'check', contextValues?: Record<string, string>]
   inspect: []
+  proof: [file: File]
 }>()
 const omitted = defineModel<string[] | null>('omitted', { default: () => [] })
 const included = computed(() => props.related.items.filter(item =>
@@ -46,6 +47,20 @@ function send(action: 'generate' | 'check') {
   const entries = included.value.map(item => [item.id, item.value])
   emit('assist', action, entries.length ? Object.fromEntries(entries) : undefined)
   omitted.value = []
+}
+
+const isProof = computed(() => proofIDs.includes(props.guide.fieldId))
+
+/**
+ * 用途 将用户选择的单张图片交给当前对象处理，允许重复选取同一文件。
+ * 参数 event 为原生文件选择事件。
+ * 返回值 无，取消选择不影响已上传的证明。
+ */
+function chooseProof(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (file && !props.inactive && !props.busy) emit('proof', file)
 }
 
 const rule = computed(() => props.guide.validatorRule ?? { type: 'text' })
@@ -80,39 +95,49 @@ function select(label: string) {
         <span v-if="required" class="required" aria-label="必填">*</span>{{ caption }}
       </label>
       <small v-if="rule.options?.length">{{ rule.type === 'multi_select' ? '可多选' : '单选' }}</small>
-      <button v-if="rule.options?.length && value" type="button" class="text-action" @click="select('')">
+      <button v-if="!inactive && rule.options?.length && value" type="button" class="text-action" @click="select('')">
         取消选择
       </button>
     </div>
 
     <p v-if="rule.type === 'date'" class="date-hint">{{ guide.howToFill }}</p>
     <p v-if="inactive && guide.showWhen" class="warning-message">
-      当前条件未满足。选择「{{ guide.showWhen.option }}」时适用，已填内容会保留在导出材料中。
+      当前不适用。上级栏选择「{{ [guide.showWhen.option, ...(guide.showWhen.alternatives ?? [])].join('」或「') }}」后可填写。
+      已填内容仅保留在草稿，不参与预检和导出。
     </p>
-    <div v-if="rule.options?.length" role="group" :aria-labelledby="'label-' + guide.fieldId"
+    <div v-if="isProof" class="proof">
+      <input :id="guide.fieldId" type="file" accept="image/png,image/jpeg"
+        :disabled="inactive || busy" @change="chooseProof">
+      <small>上传一张 PNG 或 JPEG，最大 10 MiB。图片保存在本机草稿，导出时嵌入两种备案表。</small>
+      <img v-if="proofData.test(value)" :src="value" :alt="guide.section + '预览'">
+      <p v-else-if="value" class="warning-message">原草稿只有文件名或图片无效，请重新上传。</p>
+      <button v-if="value && !inactive" type="button" class="text-action"
+        :disabled="busy" @click="emit('edit', '')">移除证明</button>
+    </div>
+    <div v-else-if="rule.options?.length" role="group" :aria-labelledby="'label-' + guide.fieldId"
       class="choices" :class="{ matrix: rule.type === 'matrix' }">
       <label v-for="(option, index) in rule.options" :key="option" :class="{ chosen: checked.includes(option) }">
-        <input :id="index ? undefined : guide.fieldId" :name="guide.fieldId"
+        <input :id="index ? undefined : guide.fieldId" :name="guide.fieldId" :disabled="inactive"
           :type="rule.type === 'multi_select' ? 'checkbox' : 'radio'"
           :value="option" :checked="checked.includes(option)" @change="select(option)"
           @blur="emit('validate')">
         <span v-if="rule.codes?.[index]">{{ rule.codes[index] }}</span>{{ option }}
       </label>
     </div>
-    <textarea v-else-if="narrative" :id="guide.fieldId" :value="value" rows="4"
+    <textarea v-else-if="narrative" :disabled="inactive" :id="guide.fieldId" :value="value" rows="4"
       :aria-required="required" placeholder="填写本空内容，可换行"
       @input="emit('edit', ($event.target as HTMLTextAreaElement).value)" @blur="emit('validate')" />
-    <input v-else :id="guide.fieldId" class="single" :value="value" :aria-required="required"
+    <input v-else :disabled="inactive" :id="guide.fieldId" class="single" :value="value" :aria-required="required"
       :type="rule.type === 'date' ? 'date' : 'text'" autocomplete="off"
       :inputmode="['positive','integer','district_code','postcode'].includes(rule.type) ? 'numeric' : 'text'"
       :placeholder="rule.type === 'credit_code' ? '18 位统一社会信用代码' : '请输入'"
       @input="emit('edit', ($event.target as HTMLInputElement).value)" @blur="emit('validate')">
 
-    <div v-if="validation" aria-live="polite">
+    <div v-if="!inactive && validation" aria-live="polite">
       <p v-for="error in validation.errors" :key="error" class="error-message">{{ error }}</p>
       <p v-for="tip in validation.warnings" :key="tip" class="warning-message">{{ tip }}</p>
     </div>
-    <div v-if="available.length" class="reuse">
+    <div v-if="!inactive && available.length" class="reuse">
       <strong>{{ value.trim() || available.length > 1 ? '已有填写不一致，请核对后选用' : '可复用已填内容' }}</strong>
       <div v-if="value.trim()" class="fact"><span>本空</span><b>{{ value }}</b></div>
       <div v-for="item in available" :key="item.value" class="fact">
@@ -121,7 +146,7 @@ function select(label: string) {
           @click="emit('edit', item.value); emit('validate')">填入本空</button>
       </div>
     </div>
-    <template v-if="rule.type !== 'date' && !guide.fieldId.startsWith('form_t1_03_') && (!compact || selected)">
+    <template v-if="!isProof && !inactive && rule.type !== 'date' && !guide.fieldId.startsWith('form_t1_03_') && (!compact || selected)">
       <details class="extra">
         <summary>补充关键词（可选）</summary>
         <textarea v-model="keywords" rows="2" aria-label="补充关键词"
@@ -157,7 +182,9 @@ function select(label: string) {
         </button>
       </div>
       <p :id="'ai-note-' + guide.fieldId" class="ai-note">
-        点击起草、推荐或核对，即同意将本空内容、关键词、勾选的关联项、指引和校验结果发送给 AI。请先脱敏。
+        核对先在内网检查当前对象材料。发现本栏问题时暂停 AI 分析。
+        <span v-if="rule.options?.length">无关键词、关联项或待复查风险时，选框只做规则核对。</span>
+        点击起草、推荐或核对，即同意 AI 分析本空内容、关键词、勾选的关联项、指引和校验结果。请先脱敏。
         <span v-if="related.items.length">关联选择仅对本次有效。</span>
       </p>
     </template>
@@ -165,6 +192,10 @@ function select(label: string) {
 </template>
 
 <style scoped>
+.proof { display: grid; justify-items: start; gap: 10px; }
+.proof input { max-width: 100%; }
+.proof img { max-width: 100%; max-height: 320px; object-fit: contain; }
+.proof small { line-height: 1.6; }
 .entry { padding: 16px 19px; border-left: 3px solid transparent; scroll-margin-top: 100px; }
 .entry + .entry { border-top: 1px solid var(--line); }
 .entry.compact { min-width: 0; border: none; padding: 0; background: transparent; }

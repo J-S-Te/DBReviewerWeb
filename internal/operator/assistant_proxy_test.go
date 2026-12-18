@@ -146,3 +146,28 @@ func TestUnauthenticated(t *testing.T) {
 		}
 	}
 }
+
+// TestAssistantProofLimit 用途 仅给导出开放两张证明图的容量，保留普通请求边界。
+// 参数 t 为代理测试上下文。
+// 返回值 无，预检放宽或导出超过限制未被拒绝时失败。
+func TestAssistantProofLimit(t *testing.T) {
+	destination := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(200)
+	}))
+	defer destination.Close()
+	mux := http.NewServeMux()
+	NewAssistantProxy(destination.URL, "fixture").Register(mux)
+	for _, tc := range []struct {
+		route   string
+		n, code int
+	}{
+		{"export", 2 << 20, 200}, {"export", 4<<20 + 1, 413}, {"preflight", 1<<20 + 1, 413},
+	} {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest("POST", prefix+tc.route, strings.NewReader(strings.Repeat("a", tc.n)))
+		mux.ServeHTTP(w, r)
+		if w.Code != tc.code {
+			t.Errorf("%s %d 字节返回 %d", tc.route, tc.n, w.Code)
+		}
+	}
+}

@@ -60,19 +60,23 @@ func (p *AssistantProxy) Register(mux *http.ServeMux) {
 }
 
 // 用途 将提交内容限制为单次服务允许的体积，拒绝不完整请求。
-// 参数 w 为前端响应，r 为当前已认证请求。
+// 参数 w 为前端响应，r 为当前已认证请求，pattern 为已登记的代理路由。
 // 返回值 为下游准备的请求体与是否可继续转发。
-func readBody(w http.ResponseWriter, r *http.Request) (io.Reader, bool) {
+func readBody(w http.ResponseWriter, r *http.Request, pattern string) (io.Reader, bool) {
 	if r.Method == http.MethodGet {
 		return nil, true
 	}
-	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+	limit := int64(1 << 20)
+	if pattern == access.AssistantExport {
+		limit = 4 << 20
+	}
+	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 	if err == nil {
 		return bytes.NewReader(data), true
 	}
 	var large *http.MaxBytesError
 	if errors.As(err, &large) {
-		httpx.Error(w, 413, "too_large", "填报请求不能超过 1 MiB")
+		httpx.Error(w, 413, "too_large", "填报请求过大，导出限 4 MiB，其他请求限 1 MiB")
 	} else {
 		httpx.Error(w, 400, "invalid_body", "无法读取填报内容")
 	}
@@ -92,7 +96,7 @@ func (p *AssistantProxy) forward(w http.ResponseWriter, r *http.Request, pattern
 		httpx.Error(w, 403, "external_consent_required", "请先确认本次填报文本外发授权")
 		return
 	}
-	body, ok := readBody(w, r)
+	body, ok := readBody(w, r, pattern)
 	if !ok {
 		return
 	}

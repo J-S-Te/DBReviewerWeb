@@ -18,7 +18,7 @@ test('旧草稿忽略手填张次，空白对象不占编号，台账与单张�
     form_t2_01_system_name: '甲', form_t6_01_name: '预约', _pendingChecks: ['report_r03_business'],
   }), guides)
   draft.objects.push(newObject())
-  const [page] = numberedPages(draft)
+  const [page] = numberedPages(draft, guides)
   assert.equal(page.values.form_t1_14_total, '9')
   assert.equal(page.values.form_t2_index, '1')
   assert.equal(page.values.form_t2_total, '1')
@@ -27,7 +27,7 @@ test('旧草稿忽略手填张次，空白对象不占编号，台账与单张�
   assert.ok(page.pending.report_r03_business)
   assert.equal(page.values.form_t5_total, undefined)
   draft.selected = 1
-  assert.equal(numberedPages(draft)[0].values.form_t2_index, undefined)
+  assert.equal(numberedPages(draft, guides)[0].values.form_t2_index, undefined)
   assert.deepEqual(batchPart(draft, 'form_cover_date'), draft.shared)
 })
 
@@ -39,7 +39,7 @@ test('表四、五按适用对象连续编号，删除对象后重新计算，�
   draft.objects[1].values = { form_t2_01_system_name: '乙', form_t3_03_level: '第三级', form_t2_03_technology: '云计算技术' }
   draft.objects[2].values = { form_t2_01_system_name: '丙', form_t3_03_level: '第四级', form_t4_cloud_used: '是' }
   draft.selected = 1
-  let { fieldValues: v } = packet(numberedPages(draft))
+  let { fieldValues: v } = packet(numberedPages(draft, guides))
   assert.equal(v.form_cover_date, '2026-10-20')
   assert.equal(v.form_t2_index, '2')
   assert.equal(v.form_t2_total, '3')
@@ -50,7 +50,7 @@ test('表四、五按适用对象连续编号，删除对象后重新计算，�
   assert.equal(v.form_t5_total, '2')
   assert.doesNotMatch(JSON.stringify(v), /甲|丙/)
   draft.objects.splice(1, 1)
-  v = packet(numberedPages(draft)).fieldValues
+  v = packet(numberedPages(draft, guides)).fieldValues
   assert.equal(v.form_t2_index, '2')
   assert.equal(v.form_t2_total, '2')
   assert.equal(v.form_t4_total, '1')
@@ -75,7 +75,7 @@ test('表六分对象保存，空白不计数，当前对象所有数据类别�
   const restored = readBatch(saved, guides)
   assert.equal(restored.selected, 1)
   assert.equal(restored.objects[1].current, 2)
-  const pages = numberedPages(restored)
+  const pages = numberedPages(restored, guides)
   assert.equal(pages.length, 2)
   assert.equal(pages[1].slot, 2)
   assert.ok(pages[1].pending.form_t6_01_name.edited)
@@ -139,7 +139,7 @@ test('报告关联第二张表六时按实际张定位，其他张的编辑不�
     fieldId: target, pass: false, missingElements: ['核实来源'], suggestionText: '', basisNote: '校验依据',
   }, [source], { ...subject.values, ...second.values }, second.values)
   const index = new Map([source, target].map(id => [id, {fieldId: id}]))
-  const pages = numberedPages(batch)
+  const pages = numberedPages(batch, guides)
   const result = checkedReport({ checkedCount: 3, issues: [] }, index, pages[0].pending, [pages[1].pending])
   assert.equal(result.issues.length, 1)
   assert.equal(result.issues[0].sheetIndex, 1)
@@ -151,8 +151,75 @@ test('报告关联第二张表六时按实际张定位，其他张的编辑不�
   refreshCheckState(subject.pending, source, { ...subject.values, ...second.values })
   assert.equal(subject.pending[target].edited, true)
   subject.sheets.pop()
-  const retained = numberedPages(batch)[0].pending[target]
+  const retained = numberedPages(batch, guides)[0].pending[target]
   assert.equal(retained.edited, true)
   assert.deepEqual(retained.sources, [])
   assert.doesNotMatch(saveBatch(batch), /核实来源|已修改|sourceSheet/)
+})
+
+test('改选后仅过滤本次提交，跨对象、表六、旧风险与原草稿可恢复', () => {
+  const set = [
+    { fieldId: 'form_t3_03_level', validatorRule: { type: 'select', options: ['第二级', '第三级', '第四级', '第五级'] } },
+    { fieldId: 'report_conclusion_level', validatorRule: { type: 'enum', options: ['第二级', '第三级', '第四级', '第五级'] } },
+    { fieldId: 'form_t5_01_provided', validatorRule: { type: 'select', options: ['有','无'] },
+      showWhen: { fieldId: 'form_t3_03_level', option: '第三级', alternatives: ['第四级', '第五级'], fallback: ['report_conclusion_level'] } },
+    { fieldId: 'form_t5_01_filename', showWhen: { fieldId: 'form_t5_01_provided', option: '有' } },
+    { fieldId: 'form_t6_07_units', validatorRule: { type: 'multi_select', options: ['容量','条数'] } },
+    { fieldId: 'form_t6_07_gb', showWhen: { fieldId: 'form_t6_07_units', option: '容量' } },
+    { fieldId: 'form_t2_03_type', validatorRule: { type: 'multi_select', options: ['信息系统', '数据资源'] } },
+    { fieldId: 'form_t2_03_technology', showWhen: { fieldId: 'form_t2_03_type', option: '信息系统' } },
+  ]
+  const draft = newBatch()
+  draft.objects.push(newObject())
+  const original = draft.objects[0]
+  original.values = {
+    form_t3_03_level: '第二级', report_conclusion_level: '第四级', form_t5_01_provided: '有',
+    form_t5_01_filename: '保留在草稿.pdf', form_t2_03_type: '数据资源', form_t2_03_technology: '移动互联技术',
+  }
+  original.pending.form_t5_01_filename = { message: '待复查', edited: true }
+  original.sheets[0].values = { form_t6_07_gb: '旧值' }
+  original.sheets.push(newPage(), newPage())
+  original.sheets[1].values = { form_t6_07_units: '容量', form_t6_07_gb: '6' }
+  original.sheets[2].values = { form_t6_07_units: '条数', form_t6_07_gb: '旧容量' }
+  const restored = readBatch(saveBatch(draft), set)
+  const pages = numberedPages(restored, set)
+  assert.equal(pages[0].slot, 1)
+  assert.deepEqual(pages[0].pending, {})
+  assert.doesNotMatch(JSON.stringify(packet(pages)), /旧|草稿|form_t5_|form_t4_|移动互联技术/)
+  assert.equal(pages[0].values.form_t6_total, '2')
+  assert.equal(pages[0].values.form_t6_07_gb, '6')
+  const v = restored.objects[0].values
+  for (const level of ['', '第三级', '第四级', '第五级']) {
+    v.form_t3_03_level = level
+    const [active] = numberedPages(restored, set)
+    assert.equal(active.values.form_t5_01_filename, '保留在草稿.pdf')
+    assert.equal(active.values.form_t5_index, '1')
+    assert.equal(active.pending.form_t5_01_filename.edited, true)
+  }
+  v.form_t3_03_level = '第二级；第三级'
+  assert.equal(numberedPages(restored, set)[0].values.form_t5_01_provided, undefined)
+  assert.equal(restored.objects[0].sheets[2].values.form_t6_07_gb, '旧容量')
+})
+
+test('证明图片仅在导出时按栏提交，旧文件名不作为附件，预检不含图片', () => {
+  const batch = newBatch()
+  const cloud = 'form_t4_cloud_proof'
+  const big = 'form_t4_bigdata_proof'
+  batch.objects[0].values = {
+    [cloud]: 'data:image/png;base64,aW1n', [big]: '旧版平台证明.pdf', form_t4_cloud_used: '是',
+  }
+  const list = [
+    { fieldId: 'form_t4_cloud_used', validatorRule: { type: 'select', options: ['是','否'] } },
+    { fieldId: cloud, showWhen: { fieldId: 'form_t4_cloud_used', option: '是' } },
+    { fieldId: big },
+  ]
+  const restored = readBatch(saveBatch(batch), list)
+  const pages = numberedPages(restored, list)
+  assert.doesNotMatch(JSON.stringify(packet(pages)), /base64|pdf/)
+  const download = packet(pages, [], true)
+  assert.equal(download.formFormat, 'doc+docx')
+  assert.deepEqual(download.proofImages, { [cloud]: 'data:image/png;base64,aW1n' })
+  assert.doesNotMatch(JSON.stringify(download.fieldValues), /base64|pdf/)
+  restored.objects[0].values.form_t4_cloud_used = '否'
+  assert.doesNotMatch(JSON.stringify(packet(numberedPages(restored, list), [], true)), /base64/)
 })
