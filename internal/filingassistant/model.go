@@ -148,6 +148,7 @@ type dataStore interface {
 	checkHandoffQuota(ctx context.Context, unitID, ownerID, taskID string) error
 	createHandoff(ctx context.Context, unitID, ownerID string, command handoffCreateCommand) (storedHandoff, error)
 	getHandoff(ctx context.Context, unitID, ownerID, taskID, handoffID string) (storedHandoff, error)
+	refreshResourceVersion(ctx context.Context, unitID, ownerID string, command resourceRefreshCommand) (resourceRefreshResult, error)
 	applyImport(ctx context.Context, unitID, ownerID string, cmd importApplyCommand) (Receipt, error)
 	undoImport(ctx context.Context, unitID, ownerID string, cmd importUndoCommand) (Receipt, error)
 }

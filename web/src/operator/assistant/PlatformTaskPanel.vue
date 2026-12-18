@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import type { FieldChange, SaveState, TaskDetail, TaskSummary, TaskVersion, TaskVersionDetail } from './platformTasks'
 import { PROTECTION_PLAINTEXT_NOTICE } from './protectionStorage'
 
@@ -19,6 +19,8 @@ const props = defineProps<{
   saveState: SaveState
   protectionCount: number
   protectionMessage?: string
+  resourceRefreshBlocked?: boolean
+  resourceRefreshPendingKind?: 'refresh' | 'reload'
 }>()
 const emit = defineEmits<{
   close: []
@@ -31,9 +33,13 @@ const emit = defineEmits<{
   version: [revision: number]
   restore: [revision: number]
   clearProtection: []
+  refreshResource: []
+  retryResource: []
 }>()
 const title = ref('')
 const confirming = ref<number | null>(null)
+/** 只允许平台已确认保存、无未保存改动/冲突/错误时点击；其它页面动作或待核对操作时也禁用。 */
+const canRefreshResource = computed(() => !!props.activeTask && props.saveState.phase === 'saved' && !props.busy && !props.resourceRefreshBlocked && !props.resourceRefreshPendingKind)
 watch(() => props.selectedVersion?.revision, () => { confirming.value = null })
 watch(() => props.activeTask?.id, () => { confirming.value = null })
 
@@ -150,6 +156,18 @@ function restore(revision: number) {
           <button type="button" class="button neutral small" :disabled="!!busy" @click="emit('versions')">
             {{ busy === 'versions' ? '正在读取版本…' : '查看全部版本' }}
           </button>
+          <div class="resource-refresh" aria-label="刷新任务资源版本">
+            <button type="button" class="button neutral small" :disabled="!canRefreshResource" @click="emit('refreshResource')">
+              {{ busy === 'resource-refresh' ? '正在刷新资源版本…' : '刷新任务资源版本' }}
+            </button>
+            <p>仅当当前页面已保存到平台、没有未保存修改、保存失败或版本冲突时可点。先经保存闸门再请求平台仅刷新任务使用的助手资源版本；不会替换、清空或自动修改任何字段内容。</p>
+            <p v-if="saveState.phase !== 'saved'">当前编辑尚未确认为平台已保存版本，暂不能刷新资源版本；请先完成保存或处理冲突。</p>
+            <p v-if="resourceRefreshPendingKind">上次刷新结果尚未核对完成，请沿用原操作号/相同修订手动重试；当前自动保存暂停以保留原基准，不会自动重试或修改字段。</p>
+            <button v-if="resourceRefreshPendingKind" type="button" class="button primary small" :disabled="!!busy" @click="emit('retryResource')">
+              {{ resourceRefreshPendingKind === 'refresh' ? '重试刷新资源版本（沿用原操作号）' : '重试读取最新任务（不重复提交）' }}
+            </button>
+            <small>相同资源版本只提示已是最新，不新增修订；若版本确有更新，旧检查/旧自查结果仍属于旧版本，需重新预检或自查，不会重标为当前结果。</small>
+          </div>
           <div v-if="versions.length" class="version-section">
             <h4>历史版本</h4>
             <p class="hint">版本只读。恢复会在当前最新版本上派生一个新版本，全部中间历史继续保留。</p>
@@ -228,6 +246,9 @@ function restore(revision: number) {
 .create-task input { flex: 1 1 180px; min-width: 0; background: #fff; }
 .create-task small, .active-summary small, .task-item-main small { color: var(--muted); font-size: 12px; }
 .migration, .active-summary, .version-detail, .restore-confirm { display: grid; gap: 5px; padding: 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--paper); }
+.resource-refresh { display: grid; gap: 6px; margin: 10px 0; padding: 11px 12px; border: 1px solid #b8cce4; border-radius: 8px; background: #f3f8fe; }
+.resource-refresh p, .resource-refresh small { margin: 0; line-height: 1.6; color: var(--muted); font-size: 12px; }
+.resource-refresh .button { justify-self: start; white-space: normal; text-align: left; }
 .migration .button, .active-summary .button { justify-self: start; }
 .task-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
 .task-list li { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 9px; background: #fff; }

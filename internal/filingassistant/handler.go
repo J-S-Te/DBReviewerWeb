@@ -112,6 +112,7 @@ func (s *Service) Register(mux *http.ServeMux) {
 	mux.HandleFunc(access.AssistantTaskHandoffCreate, s.createHandoff)
 	mux.HandleFunc(access.AssistantTaskHandoff, s.getHandoff)
 	mux.HandleFunc(access.AssistantTaskFactConfirm, s.confirmFact)
+	mux.HandleFunc(access.AssistantTaskRefreshResourceVersion, s.refreshResourceVersion)
 }
 
 // actor 只信任权限上下文中的会话身份；任务所属单位与所有者不从请求体或查询读取。

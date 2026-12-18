@@ -14,6 +14,7 @@ const emit = defineEmits<{
   close: []
   locate: [id: string, issue: PreflightIssue]
   archived: [result: TaskExportResult]
+  refreshResource: []
 }>()
 const state = ref<PlatformCheckState>({ phase: 'idle', error: '', busy: false, canExport: false })
 const controller = new PlatformCheckController({
@@ -88,6 +89,7 @@ onScopeDispose(() => controller.dispose())
           {{ state.report ? '导出未完成。' : '预检未完成。' }}{{ state.error }}
           {{ state.report ? '' : '本次没有通过结论；可重试或按下方说明尝试导出草稿。' }}
         </p>
+        <button v-if="failure && state.error.includes('填报资源版本已变化') && !busy" type="button" class="button neutral small" @click="emit('refreshResource')">刷新任务资源版本</button>
         <p v-else-if="state.report" class="success-summary">
           已检查平台<strong>第 {{ state.report.revision }} 版</strong>的当前对象，共 {{ state.report.report.checkedCount }} 项，
           <strong v-if="official.length">发现 {{ official.length }} 处规则问题</strong><strong v-else>未发现已执行规则的问题</strong>。

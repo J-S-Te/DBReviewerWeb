@@ -178,7 +178,7 @@ test('工作台接线：字段指引确认/重试显式触发、成功合并后�
   assert.match(workbench, /mergeFactConfirmation\(factBaseContent, confirmedCanonical, currentCanonical, receipt\.affectedFieldIds\)/)
   assert.match(workbench, /saver\.attachRecovered\(detail, confirmedCanonical, merged\.content\)[\s\S]*?save\('事实确认期间的新编辑', 'web-edit'\)/)
   assert.match(workbench, /已确认当前值并同步同事实 ' \+ receipt\.affectedFieldIds\.length \+ ' 栏到平台第 ' \+ receipt\.revision \+ ' 版'/)
-  assert.match(workbench, /if \(factConfirmHold\.value\) return/, '确认/待核对重试期间自动保存暂停，避免与确认争抢修订')
+  assert.match(workbench, /if \(factConfirmHold\.value \|\| resourceRefreshHold\.value\) return/, '确认/待核对重试期间自动保存暂停，避免与确认争抢修订')
   assert.match(workbench, /@confirm-fact="confirmFact\(field\)"/)
   assert.match(workbench, /factConfirmState\.pendingKind === 'confirm' \? '重试核对事实确认结果（沿用原操作号）'/)
   assert.match(workbench, /factConfirmState\.pendingKind === 'confirm' \? '重试核对事实确认结果（沿用原操作号）' : '重试读取最新任务（不重复提交）'/)

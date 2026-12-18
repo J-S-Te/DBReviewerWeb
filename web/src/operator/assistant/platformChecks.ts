@@ -193,7 +193,7 @@ export function checkErrorMessage(error: unknown, action = '预检') {
       const current = error.details.currentRevision
       return '任务版本已变化' + (typeof current === 'number' ? '（平台当前第 ' + current + ' 版）' : '') + '，未启动' + action + '。请先重新载入或保存最新版本后再试。'
     }
-    if (error.code === 'resource_version_mismatch') return '填报资源版本已变化，当前页面不能继续' + action + '。请重新载入任务和助手资源后再试，本次未完成检查。'
+    if (error.code === 'resource_version_mismatch') return '填报资源版本已变化，当前页面不能继续' + action + '。本次未完成检查，旧结果仍属于旧资源版本；请到「平台任务」面板点击「刷新任务资源版本」，重新读取最新任务后再试；不会自动改用新版本、重绑或重标旧归档。'
     if (error.code === 'skip_not_allowed') return '所选跳过项不属于同一任务、修订和对象的已存档预检，未完成导出。请重新预检后再试；不会自动删减跳过项重试。'
     if (error.code === 'not_found' || error.status === 404) return '平台任务或检查归档不存在或已失效，未完成' + action + '。请刷新任务列表核对后重试。'
     if (error.code === 'authentication_required' || error.status === 401) return '登录状态已失效，未完成' + action + '。请重新登录后再试，本页内容不会显示为通过。'

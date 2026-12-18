@@ -51,6 +51,10 @@ type fakeAssistant struct {
 	proposalProblemCode   string
 	rawPreflight          []byte
 	badCheckedCount       bool
+	resourceStatus        int
+	resourceProblemCode   string
+	resourceGuideVersion  string
+	rawResources          []byte
 	validateStatus        int
 	validateProblemCode   string
 	invalidValidateFields map[string]bool
@@ -112,6 +116,10 @@ func (fake *fakeAssistant) serve(w http.ResponseWriter, r *http.Request) {
 	currentRV, token, issues, guideStatus, preflightStatus, exportStatus, problemCode := fake.currentRV, fake.token, append([]preflightIssue(nil), fake.issues...), fake.guideStatus, fake.preflightStatus, fake.exportStatus, fake.problemCode
 	rawPreflight, badCheckedCount, archive, guides := append([]byte(nil), fake.rawPreflight...), fake.badCheckedCount, append([]byte(nil), fake.archive...), append([]assistantGuide(nil), fake.guides...)
 	proposalStatus, proposalCode, rawProposal := fake.proposalStatus, fake.proposalProblemCode, append([]byte(nil), fake.rawProposal...)
+	resourceStatus, resourceCode, resourceGuideVersion, rawResources := fake.resourceStatus, fake.resourceProblemCode, fake.resourceGuideVersion, append([]byte(nil), fake.rawResources...)
+	if resourceGuideVersion == "" {
+		resourceGuideVersion = "2026.2"
+	}
 	validateStatus, validateCode, rawValidation := fake.validateStatus, fake.validateProblemCode, append([]byte(nil), fake.rawValidation...)
 	invalidValidateFields := make(map[string]bool, len(fake.invalidValidateFields))
 	for fieldID, invalid := range fake.invalidValidateFields {
@@ -125,11 +133,23 @@ func (fake *fakeAssistant) serve(w http.ResponseWriter, r *http.Request) {
 	if len(r.Header.Values("Cookie")) != 0 {
 		fake.t.Errorf("平台出站请求不应携带 Cookie")
 	}
-	if len(r.Header.Values(assistantResourceVersionHeader)) != 1 || r.Header.Get(assistantResourceVersionHeader) != currentRV {
+	if r.URL.Path != "/v1/resources" && (len(r.Header.Values(assistantResourceVersionHeader)) != 1 || r.Header.Get(assistantResourceVersionHeader) != currentRV) {
 		fake.fail(w, http.StatusConflict, "resource_version_mismatch")
 		return
 	}
 	switch {
+	case r.Method == http.MethodGet && r.URL.Path == "/v1/resources":
+		if resourceStatus != 0 {
+			fake.fail(w, resourceStatus, resourceCode)
+			return
+		}
+		if len(rawResources) != 0 {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(rawResources)
+			return
+		}
+		writeFakeAssistantJSON(w, http.StatusOK, assistantResourceInfo{GuideVersion: resourceGuideVersion, ResourceVersion: currentRV})
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/fields/validate":
 		if validateStatus != 0 {
 			fake.fail(w, validateStatus, validateCode)
