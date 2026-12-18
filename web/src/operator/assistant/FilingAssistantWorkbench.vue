@@ -197,6 +197,7 @@ const guideIndex = computed(() => new Map(guides.value.map(g => [g.fieldId, g]))
 const objectConflict = computed(() => conflictingObjects(guideIndex.value, values.value))
 const checks = ref<Record<string, Validation>>({})
 const feedback = ref<Record<string, Advice>>({})
+const adoption = ref<{ id: string; before: string; after: string }>()
 const inactive = computed(() => inactiveFields(guides.value, values.value))
 const retained = computed(() => retainedFields(guides.value, values.value, inactive.value))
 const localReview = ref<{ id: string; issues: PreflightIssue[] }>()
@@ -301,6 +302,7 @@ function begin(key: string) {
  */
 function cancelAll() {
   openTool()
+  adoption.value = undefined
   jobs.forEach(job => job.abort())
   jobs.clear()
   readingProof.value = ''
@@ -538,6 +540,7 @@ async function uploadProof(id: string, file: File) {
  */
 function edit(id: string, value: string, persist = true) {
   if (inactive.value.has(id) || (values.value[id] ?? '') === value) return
+  if (adoption.value?.id === id) adoption.value = undefined
   localReview.value = undefined
   if (reviewing.value) {
     jobs.get('assist')?.abort()
@@ -614,15 +617,50 @@ function inspect(id: string) {
 
 /**
  * 用途 将范例或模型建议应用到当前空，并触发单空复检。
- * 参数 value 为填报人选择采用的文字。
+ * 参数 value 为选择采用的文字，candidate 为待核实的原始建议，使用范例时省略。
  * 返回值 无。
  */
-function apply(value: string) {
+function apply(value: string, candidate?: Advice) {
   const id = current.value?.fieldId
   if (!id || inactive.value.has(id) || proofIDs.includes(id)) return
+  const before = values.value[id] ?? ''
+  if (before === value) return
+  if (candidate) {
+    if (candidate !== feedback.value[id] || candidate.fieldId !== id || candidate.original !== before ||
+        candidate.suggestionText !== value) {
+      notice.value = '本栏或建议已变化，请重新核对。'
+      return
+    }
+    try {
+      if (!owner.value || unreadable.value) throw new Error('请先备份并恢复当前草稿。')
+      guardDraft()
+      checkpoint(owner.value, batch.value, '采纳前 · ' + current.value!.section)
+    } catch (reason) {
+      notice.value = '未能保留原稿，取消采纳。' + message(reason)
+      return
+    }
+  }
   edit(id, value)
+  if (candidate) {
+    adoption.value = { id, before, after: value }
+    notice.value = '已填入，可在填写指引撤销本栏采纳，或从草稿版本恢复。'
+  }
   void validate(id)
   formArea.value?.querySelector('.selected')?.scrollIntoView({ block: 'nearest' })
+}
+
+/**
+ * 用途 撤回最近一次单栏采纳，保留其他字段的后续修改与未解决风险。
+ * 参数 无。
+ * 返回值 无，若当前栏目已改变或重新核对，则不再覆写。
+ */
+function undoAdoption() {
+  const last = adoption.value
+  if (!last || current.value?.fieldId !== last.id || inactive.value.has(last.id) ||
+      values.value[last.id] !== last.after || assisting.value) return
+  edit(last.id, last.before)
+  notice.value = '已恢复本栏原文，其他栏位保持不变。'
+  void validate(last.id)
 }
 
 /**
@@ -684,6 +722,7 @@ async function assist(fieldId: string, action: 'generate' | 'check', contextValu
     if (result.fieldId !== fieldId) throw new Error('建议与当前填写空不符，已忽略')
     const sourcesUsed = Object.keys(contextValues ?? {})
     const target = batchPart(batch.value, fieldId)
+    if (action === 'check' && adoption.value?.id === fieldId) adoption.value = undefined
     if (recordCheck(target.pending, action, result, sourcesUsed, values.value, dataSheet.value.values)) {
       save()
       if (located.value?.aiField === fieldId) {
@@ -954,6 +993,7 @@ onScopeDispose(() => {
         </section>
         <div ref="guideArea" class="guide-area">
           <FieldGuidePanel v-if="currentGuide" :key="current.fieldId" :guide="currentGuide" :busy="assisting === current.fieldId"
+            :can-undo="!assisting && adoption?.id === current.fieldId" @undo="undoAdoption"
             :inactive="inactive.has(current.fieldId)" :result="feedback[current.fieldId]" @apply="apply" />
         </div>
       </div>

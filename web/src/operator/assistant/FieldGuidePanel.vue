@@ -4,9 +4,9 @@ import { traceSuggestion } from './composition'
 import { computed } from 'vue'
 import { compareText, proofIDs, type Guide, type Advice } from './fields'
 
-const props = defineProps<{ guide: Guide; result?: Advice; busy: boolean; inactive: boolean }>()
+const props = defineProps<{ guide: Guide; result?: Advice; canUndo?: boolean; busy: boolean; inactive: boolean }>()
 const changes = computed(() => compareText(props.result?.original ?? '', props.result?.suggestionText ?? ''))
-defineEmits<{ apply: [value: string] }>()
+defineEmits<{ apply: [value: string, candidate?: Advice]; undo: [] }>()
 </script>
 
 <template>
@@ -21,8 +21,9 @@ defineEmits<{ apply: [value: string] }>()
       <p v-else-if="busy" class="result">正在分析当前填写内容…</p>
       <section v-else-if="result" class="result">
         <h3><Sparkles :size="15" />{{ result.action === 'check' ? '原文核对结果' : '候选填写内容' }}
-          <span class="badge" :class="{ warn: !result.pass }">{{ result.pass ? (result.action === 'check' ? '通过' : '请确认') : '待完善' }}</span>
+          <span class="badge" :class="{ warn: !result.pass }">{{ result.pass ? (result.action === 'check' ? '本栏未发现问题' : '请确认') : '待完善' }}</span>
         </h3>
+        <p v-if="result.action === 'check'" class="note">仅核对本栏与本次提供的事实，不代表监管审核结论。</p>
         <details v-if="result.sources.length" class="facts">
           <summary>本次关联了{{ result.sources.map(s => s.section).join('、') }}</summary>
           <div v-for="item in result.sources" :key="item.section">
@@ -52,9 +53,11 @@ defineEmits<{ apply: [value: string] }>()
         </template>
         <p class="note"><strong>依据说明</strong> {{ result.basisNote }}</p>
         <button v-if="result.suggestionText && result.original !== result.suggestionText" class="button primary small" type="button"
-          @click="$emit('apply', result.suggestionText)"><Check :size="15" />采纳并填入左侧输入框</button>
+          @click="$emit('apply', result.suggestionText, result)"><Check :size="15" />采纳并填入左侧输入框</button>
       </section>
     </div>
+    <button v-if="canUndo && !busy && !inactive" type="button" class="button neutral small"
+      @click="$emit('undo')">撤销本栏采纳</button>
     <section><h3>填写要求</h3><p>{{ guide.howToFill }}</p></section>
     <section>
       <h3>国家标准与政策依据</h3>
