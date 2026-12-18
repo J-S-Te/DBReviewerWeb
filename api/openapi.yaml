@@ -2,7 +2,7 @@
 openapi: 3.0.3
 info:
   title: 等保管理端业务接口
-  version: 1.32.0
+  version: 1.33.0
 servers:
 - url: "/api/v1"
 security:
@@ -9299,6 +9299,211 @@ paths:
                     fact: {type: string, description: 同一事实的分组标识，object 表示定级对象名称}
         default:
           description: 会话、权限、代理或下游错误，助手未启用时返回 503
+  "/operator/filing-assistant/resources":
+    get:
+      servers: [{url: /api}]
+      operationId: operatorAssistantResources
+      summary: 查询当前填报资源版本及目录、规则和模板摘要
+      responses:
+        '200':
+          description: 资源版本与摘要标识，不含字段正文、模板正文或凭据
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/FilingAssistantResources"
+        default:
+          description: 会话、角色、助手未启用或下游错误
+  "/operator/filing-assistant/tasks":
+    get:
+      servers: [{url: /api}]
+      operationId: operatorAssistantTasksList
+      summary: 分页查询当前运营者账号在同单位内可访问的平台填报任务
+      parameters:
+      - name: limit
+        in: query
+        required: false
+        schema: {type: integer, minimum: 1, maximum: 100, default: 20}
+      - name: cursor
+        in: query
+        required: false
+        schema: {type: string, maxLength: 256}
+        description: 上一页返回的不透明游标，不接受单位、账号等范围参数
+      responses:
+        '200':
+          description: 按最近更新时间倒序的任务列表，不返回正文
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      "$ref": "#/components/schemas/FilingTaskSummary"
+                  nextCursor: {type: string}
+        default:
+          "$ref": "#/components/responses/Error"
+    post:
+      servers: [{url: /api}]
+      operationId: operatorAssistantTasksCreate
+      summary: 为该运营者所属单位创建一个平台填报任务及不可变首版
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/FilingTaskCreate"
+      responses:
+        '201':
+          description: 返回创建回执；同操作号同内容重放返回原回执
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/FilingTaskReceipt"
+        '409':
+          description: 相同操作号已用于不同请求
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/operator/filing-assistant/tasks/{id}":
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    get:
+      servers: [{url: /api}]
+      operationId: operatorAssistantTaskGet
+      summary: 读取当前运营者账号可访问的任务及当前修订内容
+      responses:
+        '200':
+          description: 任务元数据与当前修订的完整内容
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/FilingTaskDetail"
+        default:
+          description: 会话、权限、任务不存在或存储错误；跨账号或跨单位统一返回 404
+  "/operator/filing-assistant/tasks/{id}/save":
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    post:
+      servers: [{url: /api}]
+      operationId: operatorAssistantTaskSave
+      summary: 按预期修订原子保存平台任务并生成新的不可变修订
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/FilingTaskSave"
+      responses:
+        '200':
+          description: 保存回执；同操作号同请求重放返回原回执，无变化不增版
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/FilingTaskReceipt"
+        '409':
+          description: 预期修订过期或操作号已用于不同请求
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/FilingTaskRevisionConflict"
+                  - "$ref": "#/components/schemas/Error"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/operator/filing-assistant/tasks/{id}/versions":
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    get:
+      servers: [{url: /api}]
+      operationId: operatorAssistantTaskVersionsList
+      summary: 查询任务不可变修订历史，不批量返回正文
+      responses:
+        '200':
+          description: 按修订号倒序的修订元数据
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      "$ref": "#/components/schemas/FilingTaskRevisionSummary"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/operator/filing-assistant/tasks/{id}/versions/{revision}":
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    - name: revision
+      in: path
+      required: true
+      schema: {type: integer, format: int64, minimum: 1}
+    get:
+      servers: [{url: /api}]
+      operationId: operatorAssistantTaskVersionGet
+      summary: 读取任务指定的只读历史修订
+      responses:
+        '200':
+          description: 指定修订的元数据和完整内容
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/FilingTaskRevisionDetail"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/operator/filing-assistant/tasks/{id}/restore":
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    post:
+      servers: [{url: /api}]
+      operationId: operatorAssistantTaskRestore
+      summary: 从指定历史修订派生新修订，保留中间历史及正式提交记录
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/FilingTaskRestore"
+      responses:
+        '200':
+          description: 恢复产生的新修订回执；不改写历史修订
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/FilingTaskReceipt"
+        '409':
+          description: 预期修订过期或操作号已用于不同请求
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/FilingTaskRevisionConflict"
+                  - "$ref": "#/components/schemas/Error"
+        default:
+          "$ref": "#/components/responses/Error"
   "/operator/filing-assistant/validate":
     post:
       servers: [{url: /api}]
@@ -19921,6 +20126,162 @@ components:
         type: string
         minLength: 1
         maxLength: 32
+    FilingAssistantResources:
+      type: object
+      additionalProperties: false
+      required: [guideVersion, resourceVersion, contractVersion, digests]
+      properties:
+        guideVersion: {type: string}
+        resourceVersion:
+          type: string
+          pattern: '^rv1-[0-9a-f]{64}$'
+          description: 目录、规则和模板内容的确定性版本标识
+        contractVersion: {type: string}
+        digests:
+          type: object
+          additionalProperties: false
+          required: [guides, fields, rules, templates, contract]
+          properties:
+            guides: {type: string}
+            fields:
+              type: object
+              description: 字段标识到摘要的映射
+            rules: {type: string}
+            templates:
+              type: object
+              description: 模板名称到内容摘要的映射
+            contract: {type: string}
+    FilingTaskValues:
+      type: object
+      description: 字段标识到字符串值的映射，字段键和单个值均有长度限制
+    FilingTaskContentObject:
+      type: object
+      additionalProperties: false
+      required: [values, sheets]
+      properties:
+        values: {"$ref": "#/components/schemas/FilingTaskValues"}
+        sheets:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items: {"$ref": "#/components/schemas/FilingTaskValues"}
+    FilingTaskContent:
+      type: object
+      additionalProperties: false
+      required: [schemaVersion, shared, objects, selected]
+      properties:
+        schemaVersion: {type: integer, enum: [1]}
+        shared: {"$ref": "#/components/schemas/FilingTaskValues"}
+        objects:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items: {"$ref": "#/components/schemas/FilingTaskContentObject"}
+        selected: {type: integer, minimum: 0}
+    FilingTaskReceipt:
+      type: object
+      additionalProperties: false
+      required: [taskId, revision]
+      properties:
+        taskId: {type: string, format: uuid}
+        revision: {type: integer, format: int64, minimum: 1}
+    FilingTaskSummary:
+      type: object
+      additionalProperties: false
+      required: [id, title, status, resourceVersion, currentRevision, createdAt, updatedAt]
+      properties:
+        id: {type: string, format: uuid}
+        title: {type: string, maxLength: 200}
+        status: {type: string}
+        resourceVersion: {type: string, maxLength: 128}
+        currentRevision: {type: integer, format: int64, minimum: 1}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+    FilingTaskDetail:
+      type: object
+      additionalProperties: false
+      required: [id, title, status, resourceVersion, currentRevision, createdAt, updatedAt, content, contentDigest, parentRevision, actor, source, changeSummary, revisionCreatedAt]
+      properties:
+        id: {type: string, format: uuid}
+        title: {type: string, maxLength: 200}
+        status: {type: string}
+        resourceVersion: {type: string, maxLength: 128}
+        currentRevision: {type: integer, format: int64, minimum: 1}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+        content: {"$ref": "#/components/schemas/FilingTaskContent"}
+        contentDigest: {type: string}
+        parentRevision: {type: integer, format: int64, minimum: 1, nullable: true}
+        actor: {type: string}
+        source: {type: string}
+        changeSummary: {type: string, maxLength: 500}
+        revisionCreatedAt: {type: string, format: date-time}
+    FilingTaskRevisionSummary:
+      type: object
+      additionalProperties: false
+      required: [revision, parentRevision, actor, source, changeSummary, contentDigest, createdAt]
+      properties:
+        revision: {type: integer, format: int64, minimum: 1}
+        parentRevision: {type: integer, format: int64, minimum: 1, nullable: true}
+        actor: {type: string}
+        source: {type: string}
+        changeSummary: {type: string, maxLength: 500}
+        contentDigest: {type: string}
+        createdAt: {type: string, format: date-time}
+    FilingTaskRevisionDetail:
+      type: object
+      additionalProperties: false
+      required: [revision, parentRevision, actor, source, changeSummary, content, contentDigest, createdAt]
+      properties:
+        revision: {type: integer, format: int64, minimum: 1}
+        parentRevision: {type: integer, format: int64, minimum: 1, nullable: true}
+        actor: {type: string}
+        source: {type: string}
+        changeSummary: {type: string, maxLength: 500}
+        content: {"$ref": "#/components/schemas/FilingTaskContent"}
+        contentDigest: {type: string}
+        createdAt: {type: string, format: date-time}
+    FilingTaskCreate:
+      type: object
+      additionalProperties: false
+      required: [operationId, title, content, resourceVersion]
+      properties:
+        operationId: {type: string, maxLength: 128, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'}
+        title: {type: string, minLength: 1, maxLength: 200}
+        content: {"$ref": "#/components/schemas/FilingTaskContent"}
+        resourceVersion: {type: string, minLength: 1, maxLength: 128}
+    FilingTaskSave:
+      type: object
+      additionalProperties: false
+      required: [expectedRevision, operationId, content, source, resourceVersion]
+      properties:
+        expectedRevision: {type: integer, format: int64, minimum: 1}
+        operationId: {type: string, maxLength: 128, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'}
+        content: {"$ref": "#/components/schemas/FilingTaskContent"}
+        source:
+          type: string
+          maxLength: 32
+          pattern: '^[a-z][a-z0-9_.-]{0,31}$'
+          description: 变更来源；create 和 restore 为服务端保留值
+        changeSummary: {type: string, maxLength: 500}
+        resourceVersion: {type: string, minLength: 1, maxLength: 128}
+    FilingTaskRestore:
+      type: object
+      additionalProperties: false
+      required: [expectedRevision, operationId, fromRevision]
+      properties:
+        expectedRevision: {type: integer, format: int64, minimum: 1}
+        operationId: {type: string, maxLength: 128, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'}
+        fromRevision: {type: integer, format: int64, minimum: 1}
+    FilingTaskRevisionConflict:
+      type: object
+      additionalProperties: false
+      required: [code, message, currentRevision, updatedAt]
+      properties:
+        code: {type: string, enum: [revision_conflict]}
+        message: {type: string}
+        currentRevision: {type: integer, format: int64, minimum: 1}
+        updatedAt: {type: string, format: date-time}
   responses:
     PublicationAttachmentDownload:
       description: 文件或浏览器请求范围内的文件字节

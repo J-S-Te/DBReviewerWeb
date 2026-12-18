@@ -22,7 +22,7 @@ func perform(proxy *AssistantProxy, route string, consent ...string) *httptest.R
 	mux := http.NewServeMux()
 	proxy.Register(mux)
 	method := "POST"
-	if strings.HasPrefix(route, "guides") {
+	if strings.HasPrefix(route, "guides") || strings.HasPrefix(route, "resources") {
 		method = "GET"
 	}
 	req := httptest.NewRequest(method, prefix+route, strings.NewReader(`{"fieldId":"当前空"}`))
@@ -58,6 +58,7 @@ func TestProxy(t *testing.T) {
 		status                       int
 	}{
 		{"guides?docType=filing%5Fform", "/v1/guides?docType=filing%5Fform", "application/json", `[{"fieldId":"字段"}]`, 200},
+		{"resources", "/v1/resources", "application/json", `{"resourceVersion":"rv1-test"}`, 200},
 		{"validate", "/v1/fields/validate", "application/json; charset=utf-8", `{"error":{"code":"invalid_json"}}`, 400},
 		{"assist", "/v1/fields/assist", "application/json", `{"pass":true}`, 200},
 		{"preflight", "/v1/documents/preflight", "application/json", `{"checkedCount":212,"issues":[]}`, 200},
@@ -135,9 +136,9 @@ func TestUnauthenticated(t *testing.T) {
 	mux := http.NewServeMux()
 	NewAssistantProxy("", "").Register(mux)
 	protected := access.New(nil).Protect(mux)
-	for _, route := range []string{"guides", "validate", "assist", "export"} {
+	for _, route := range []string{"guides", "resources", "validate", "assist", "export"} {
 		method := http.MethodPost
-		if route == "guides" {
+		if route == "guides" || route == "resources" {
 			method = http.MethodGet
 		}
 		req := httptest.NewRequest(method, prefix+route, nil)

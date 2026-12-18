@@ -1,6 +1,7 @@
 package access
 
 import (
+	"net/http"
 	"net/http/httptest"
 	"testing"
 )
@@ -26,5 +27,77 @@ func TestAssistantAccess(t *testing.T) {
 	r.URL.RawQuery = "organization=other"
 	if bindSubject(r, actor, "GET "+prefix+"guides") || allowed(actor, "POST "+prefix+"unknown") {
 		t.Error("未拦截越权访问")
+	}
+}
+
+// TestAssistantTaskAccess 用途 验证任务持久化固定路由只允许具有单位主体的运营者，且分页参数不能改写归属。
+// 参数 t 为测试上下文。
+// 返回值 无，角色、主体、查询绑定或旧路由兼容性回归时失败。
+func TestAssistantTaskAccess(t *testing.T) {
+	const prefix = "/api/operator/filing-assistant"
+	routes := []struct{ pattern, path string }{
+		{AssistantTasks, prefix + "/tasks"},
+		{AssistantTaskCreate, prefix + "/tasks"},
+		{AssistantTask, prefix + "/tasks/11111111-1111-4111-8111-111111111111"},
+		{AssistantTaskSave, prefix + "/tasks/11111111-1111-4111-8111-111111111111/save"},
+		{AssistantTaskVersions, prefix + "/tasks/11111111-1111-4111-8111-111111111111/versions"},
+		{AssistantTaskVersion, prefix + "/tasks/11111111-1111-4111-8111-111111111111/versions/1"},
+		{AssistantTaskRestore, prefix + "/tasks/11111111-1111-4111-8111-111111111111/restore"},
+	}
+	for _, route := range routes {
+		for _, role := range []Role{SystemAdmin, Regulator, OrgAdmin, Operator, "ROLE_UNKNOWN"} {
+			if allowed(Principal{Role: role}, route.pattern) != (role == Operator) {
+				t.Errorf("%s 权限错误 %s", role, route.pattern)
+			}
+		}
+		if !assistantPattern(route.pattern) || !assistantTaskPattern(route.pattern) {
+			t.Errorf("未登记任务路由 %s", route.pattern)
+		}
+		request := httptest.NewRequest(http.MethodGet, route.path, nil)
+		actor := Principal{ID: "account", Role: Operator, SubjectID: "unit-uuid"}
+		if !bindSubject(request, actor, route.pattern) {
+			t.Errorf("仅具单位 UUID 的运营者应可访问 %s", route.pattern)
+		}
+		for _, tc := range []struct {
+			actor Principal
+			want  bool
+		}{
+			{Principal{ID: "account", Role: Operator}, false},
+			{Principal{ID: "account", Role: OrgAdmin, SubjectID: "unit-uuid", Subject: "示例单位"}, false},
+			{Principal{ID: "account", Role: Operator, SubjectID: "unit-uuid", Subject: "示例单位"}, true},
+		} {
+			if bindSubject(httptest.NewRequest(http.MethodGet, route.path, nil), tc.actor, route.pattern) != tc.want {
+				t.Errorf("%s 主体绑定错误 %+v", route.pattern, tc.actor)
+			}
+		}
+		if route.pattern != AssistantTasks {
+			for _, query := range []string{"?organization=other", "?cursor=x", "?limit=10", "?unitId=other"} {
+				if bindSubject(httptest.NewRequest(http.MethodGet, route.path+query, nil), actor, route.pattern) {
+					t.Errorf("%s 不应允许查询 %s", route.pattern, query)
+				}
+			}
+		}
+	}
+	actor := Principal{ID: "account", Role: Operator, SubjectID: "unit-uuid"}
+	const query = "cursor=abc&limit=10"
+	list := httptest.NewRequest(http.MethodGet, prefix+"/tasks?"+query, nil)
+	if !bindSubject(list, actor, AssistantTasks) || list.URL.RawQuery != query {
+		t.Fatal("合法分页参数应原样保留")
+	}
+	for _, bad := range []string{"?organization=other", "?institution=other", "?unitId=other", "?unknown=x", "?limit=1&limit=2", "?cursor=a&cursor=b", "?limit=10&organization=other", "?%zz"} {
+		if bindSubject(httptest.NewRequest(http.MethodGet, prefix+"/tasks"+bad, nil), actor, AssistantTasks) {
+			t.Errorf("列表不应接受查询 %s", bad)
+		}
+	}
+	if !allowed(actor, AssistantTasks) || allowed(actor, "POST "+prefix+"/tasks/unknown") {
+		t.Fatal("任务路由应精确匹配，不能泛化授权")
+	}
+	// 旧八个操作保持原行为：仍要求 Subject 显示主体，不能用新任务主体规则放宽。
+	old := Principal{Role: Operator, Subject: "示例单位"}
+	if !bindSubject(httptest.NewRequest(http.MethodGet, prefix+"/guides", nil), old, AssistantGuides) {
+		t.Fatal("旧指引路由兼容性被破坏")
+	}
+	if bindSubject(httptest.NewRequest(http.MethodGet, prefix+"/guides", nil), actor, AssistantGuides) {
+		t.Fatal("旧路由不应放宽为仅 SubjectID")
 	}
 }

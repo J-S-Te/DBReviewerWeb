@@ -48,6 +48,7 @@ func NewAssistantProxy(baseURL, apiToken string) *AssistantProxy {
 func (p *AssistantProxy) Register(mux *http.ServeMux) {
 	for pattern, path := range map[string]string{
 		access.AssistantGuides:    "/v1/guides",
+		access.AssistantResources: "/v1/resources",
 		access.AssistantValidate:  "/v1/fields/validate",
 		access.AssistantAssist:    "/v1/fields/assist",
 		access.AssistantPreflight: "/v1/documents/preflight",
