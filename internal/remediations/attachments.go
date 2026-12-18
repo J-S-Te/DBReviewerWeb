@@ -46,7 +46,9 @@ func (s *Service) attachments(ctx context.Context, id string) (collection[cases.
 func (s *Service) canStageMaterial(ctx context.Context, id string) error {
 	var status string
 	err := s.db.QueryRow(ctx, `SELECT p.status `+joins+`
-		WHERE p.id=$1 AND ($2='' OR COALESCE(p.frozen_organization_name,f.organization_name)=$2)`, id, operatorOrganization(ctx)).Scan(&status)
+		WHERE p.id=$1 AND ($2='' OR COALESCE(p.frozen_organization_name,f.organization_name)=$2)
+		AND `+access.FilingDistrictScope("f.id", "$3", false),
+		id, operatorOrganization(ctx), access.Districts(ctx)).Scan(&status)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return errNotFound
 	}

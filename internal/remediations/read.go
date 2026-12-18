@@ -124,11 +124,12 @@ func (s *Service) eligible(ctx context.Context, input listInput) (collection[eli
 		WHERE r.kind='report' AND r.status='approved' AND f.kind='filing'
 		AND f.status='approved' AND f.cancelled_at IS NULL
 		AND ($3='' OR (f.organization_name=$3 AND `+newestReport+`))
+		AND `+access.FilingDistrictScope("f.id", "$4", false)+`
 		AND ($1='' OR strpos(lower(f.number),lower($1))>0 OR
 			strpos(lower(r.number),lower($1))>0 OR strpos(lower(f.system_name),lower($1))>0 OR
 			strpos(lower(f.organization_name),lower($1))>0)
 		ORDER BY r.submitted_at DESC NULLS LAST,r.created_at DESC,r.id DESC LIMIT $2`,
-		input.Query, input.Limit, operatorOrganization(ctx))
+		input.Query, input.Limit, operatorOrganization(ctx), access.Districts(ctx))
 	if err != nil {
 		return collection[eligibleReport]{}, err
 	}

@@ -7,6 +7,7 @@ import (
 	"strconv"
 
 	"github.com/jackc/pgx/v5"
+	"grade-business/internal/access"
 	"grade-business/internal/httpx"
 )
 
@@ -96,7 +97,7 @@ func parseRuleRequest(w http.ResponseWriter, r *http.Request, mode string) (rule
 // 参数 w、r、input 分别为响应、请求与校验过的配置。
 // 返回值 无。
 func (s *Service) previewRuleHTTP(w http.ResponseWriter, r *http.Request, input rulePolicy) {
-	rows, err := s.db.Query(r.Context(), rulePreviewSQL, s.ruleWindows, input.Trigger, input.Audience, input.UnitID, input.District, input.Level)
+	rows, err := s.db.Query(r.Context(), rulePreviewSQL, s.ruleWindows, input.Trigger, input.Audience, input.UnitID, input.District, input.Level, access.Districts(r.Context()))
 	if err != nil {
 		respond(w, nil, err)
 		return
@@ -133,32 +134,45 @@ func (s *Service) syncRulesHTTP(w http.ResponseWriter, r *http.Request) {
 // 参数 w、r 为响应和分页请求。
 // 返回值 无。
 func (s *Service) listRulesHTTP(w http.ResponseWriter, r *http.Request) {
-	readRuleList(w, r, s, "SELECT "+ruleColumns+" FROM alert_config_rules", pgx.RowToStructByPos[ruleRow],
-		func(item ruleRow) int64 { return item.Sequence })
+	const filter = ` AND ($2::text[] IS NULL OR (NOT all_scope
+		AND (district<>'' OR target_unit_id IS NOT NULL)
+		AND (district='' OR district=ANY($2::text[]))
+		AND (target_unit_id IS NULL OR EXISTS (SELECT 1 FROM directory_parties rule_unit
+			WHERE rule_unit.id=target_unit_id AND rule_unit.kind='unit'
+			  AND btrim(rule_unit.district)=ANY($2::text[])))))`
+	readRuleList(w, r, s, "SELECT "+ruleColumns+" FROM alert_config_rules", filter,
+		pgx.RowToStructByPos[ruleRow], func(item ruleRow) int64 { return item.Sequence }, access.Districts(r.Context()))
 }
 
 // listRuleMatchesHTTP 返回近期规则命中及当时的接收分配。
 // 参数 w、r 为响应和分页请求。
 // 返回值 无。
 func (s *Service) listRuleMatchesHTTP(w http.ResponseWriter, r *http.Request) {
-	const data = `SELECT resource,resource_id::text,reference,system_name,organization_name,
-		audience,recipient,to_char(deadline,'YYYY-MM-DD'),rule_id::text,rule_name,rule_version,
-		to_char(matched_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS"Z"'),sequence FROM alert_rule_matches`
-	readRuleList(w, r, s, data, pgx.RowToStructByPos[matchRow], func(item matchRow) int64 { return item.Sequence })
+	const data = `SELECT m.resource,m.resource_id::text,m.reference,m.system_name,m.organization_name,
+		m.audience,m.recipient,to_char(m.deadline,'YYYY-MM-DD'),m.rule_id::text,m.rule_name,m.rule_version,
+		to_char(m.matched_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS"Z"'),m.sequence FROM alert_rule_matches m`
+	const filter = ` AND ($2::text[] IS NULL OR EXISTS (SELECT 1 FROM directory_parties rule_match_unit
+		WHERE rule_match_unit.kind='unit' AND rule_match_unit.status='active'
+		  AND rule_match_unit.merged_into_id IS NULL
+		  AND rule_match_unit.scope_name COLLATE "C"=m.organization_name
+		  AND btrim(rule_match_unit.district)=ANY($2::text[])))`
+	readRuleList(w, r, s, data, filter, pgx.RowToStructByPos[matchRow],
+		func(item matchRow) int64 { return item.Sequence }, access.Districts(r.Context()))
 }
 
 // readRuleList 统一按递减业务序号读取配置或命中的一页数据。
 // 参数 w、r、s 为响应、分页请求和服务，query、decode、sequence 为当前列表的固定查询及解码。
 // 返回值 无。
-func readRuleList[T any](w http.ResponseWriter, r *http.Request, s *Service, query string,
-	decode pgx.RowToFunc[T], sequence func(T) int64,
+func readRuleList[T any](w http.ResponseWriter, r *http.Request, s *Service, query, filter string,
+	decode pgx.RowToFunc[T], sequence func(T) int64, scope []string,
 ) {
 	before, ok := ruleBefore(r)
 	if !ok {
 		respond(w, nil, errInvalid)
 		return
 	}
-	rows, err := s.db.Query(r.Context(), query+" WHERE ($1::bigint=0 OR sequence<$1) ORDER BY sequence DESC LIMIT 21", before)
+	rows, err := s.db.Query(r.Context(), query+" WHERE ($1::bigint=0 OR sequence<$1)"+filter+
+		" ORDER BY sequence DESC LIMIT 21", before, scope)
 	if err != nil {
 		respond(w, nil, err)
 		return

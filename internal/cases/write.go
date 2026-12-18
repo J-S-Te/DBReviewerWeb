@@ -135,10 +135,11 @@ func createCaseInTx(ctx context.Context, tx pgx.Tx, kind string, fields saveFiel
 func lockReportFiling(ctx context.Context, tx pgx.Tx, id, institution string) error {
 	var status string
 	var cancelled *time.Time
-	err := tx.QueryRow(ctx, `SELECT status,cancelled_at FROM business_cases
-		WHERE id=$1 AND kind='filing' AND discarded_at IS NULL
-		  AND ($2='' OR assessment_org=$2) FOR SHARE`,
-		id, institution).Scan(&status, &cancelled)
+	err := tx.QueryRow(ctx, `SELECT f.status,f.cancelled_at FROM business_cases f
+		WHERE f.id=$1 AND f.kind='filing' AND f.discarded_at IS NULL
+		  AND ($2='' OR f.assessment_org=$2)
+		  AND `+access.FilingDistrictScope("f.id", "$3", false)+` FOR SHARE OF f`,
+		id, institution, access.Districts(ctx)).Scan(&status, &cancelled)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrNotFound
 	}
