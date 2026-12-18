@@ -5,6 +5,8 @@ import { optionValues, toggleOption, type Guide, type RelatedPreview, type Valid
 
 const props = defineProps<{
   guide: Guide
+  compact?: boolean
+  groupLabel?: string
   related: RelatedPreview
   reuse: { value: string; sections: string[] }[]
   inactive: boolean
@@ -50,8 +52,13 @@ const rule = computed(() => props.guide.validatorRule ?? { type: 'text' })
 const checked = computed(() => optionValues(rule.value, props.value))
 const required = computed(() => props.guide.required || (!props.inactive && props.guide.showWhen?.required))
 const available = computed(() => props.reuse.filter(item => item.value !== props.value.trim()))
-const narrative = computed(() => props.guide.docType === 'grading_report' ||
-  (rule.value.min_length ?? 0) >= 8 || props.guide.section.includes('描述'))
+const caption = computed(() => {
+  if (!props.compact) return props.guide.section
+  if (props.guide.section === props.groupLabel && rule.value.options?.length) return '选择项'
+  return props.guide.section.split(' · ').at(-1)
+})
+const narrative = computed(() => rule.value.type !== 'date' && (props.guide.docType === 'grading_report' ||
+  (rule.value.min_length ?? 0) >= 8 || props.guide.section.includes('描述')))
 
 /**
  * 用途 提交当前选框或清除选择，键盘与鼠标沿用同一填法。
@@ -66,11 +73,11 @@ function select(label: string) {
 </script>
 
 <template>
-  <article class="entry" :class="{ selected }" @focusin="emit('focus')" @click="emit('focus')">
+  <article class="entry" :class="{ selected, compact, 'has-options': rule.options?.length }" @focusin="emit('focus')" @click="emit('focus')">
     <slot />
     <div class="caption">
       <label :id="'label-' + guide.fieldId" :for="guide.fieldId">
-        <span v-if="required" class="required" aria-label="必填">*</span>{{ guide.section }}
+        <span v-if="required" class="required" aria-label="必填">*</span>{{ caption }}
       </label>
       <small v-if="rule.options?.length">{{ rule.type === 'multi_select' ? '可多选' : '单选' }}</small>
       <button v-if="rule.options?.length && value" type="button" class="text-action" @click="select('')">
@@ -78,6 +85,7 @@ function select(label: string) {
       </button>
     </div>
 
+    <p v-if="rule.type === 'date'" class="date-hint">{{ guide.howToFill }}</p>
     <p v-if="inactive && guide.showWhen" class="warning-message">
       当前条件未满足。选择「{{ guide.showWhen.option }}」时适用，已填内容会保留在导出材料中。
     </p>
@@ -113,49 +121,55 @@ function select(label: string) {
           @click="emit('edit', item.value); emit('validate')">填入本空</button>
       </div>
     </div>
-    <details class="extra">
-      <summary>补充关键词（可选）</summary>
-      <textarea v-model="keywords" rows="2" aria-label="补充关键词"
-        placeholder="只补充本空的事实，避免输入敏感信息" />
-    </details>
-    <div v-if="related.items.length" class="context">
+    <template v-if="rule.type !== 'date' && !guide.fieldId.startsWith('form_t1_03_') && (!compact || selected)">
       <details class="extra">
-        <summary>关联已填内容（{{ included.length }}/{{ related.items.length }}）</summary>
-        <label v-for="item in related.items" :key="item.id">
-          <input type="checkbox" :checked="included.includes(item)" :disabled="busy"
-            @change="toggleRelated(item.id)">
-          <span><strong>{{ item.section }}</strong>{{ item.value }}</span>
-        </label>
+        <summary>补充关键词（可选）</summary>
+        <textarea v-model="keywords" rows="2" aria-label="补充关键词"
+          placeholder="只补充本空的事实，避免输入敏感信息" />
       </details>
-      <button type="button" class="text-action" :disabled="busy"
-        @click="omitted = included.length ? null : []">
-        {{ included.length ? '本次不关联' : '全部关联' }}
-      </button>
-    </div>
-    <p v-if="related.note" class="warning-message">{{ related.note }}</p>
-    <div class="tools">
-      <button type="button" class="text-action" :disabled="busy"
-        :aria-describedby="'ai-note-' + guide.fieldId" @click="send('generate')">
-        <Sparkles :size="14" />帮我生成一段
-      </button>
-      <button type="button" class="text-action" :disabled="busy"
-        :aria-describedby="'ai-note-' + guide.fieldId" @click="send('check')">
-        <ScanText :size="14" />检查当前空是否合格
-      </button>
-      <button class="text-action inspect" type="button" @click="emit('inspect')">
-        <BookOpenText :size="14" />指引
-      </button>
-    </div>
-    <p :id="'ai-note-' + guide.fieldId" class="ai-note">
-      点击生成或检查，即同意将本空内容、关键词、勾选的关联项、指引和校验结果发送给 AI。请先脱敏。
-      <span v-if="related.items.length">关联选择仅对本次有效。</span>
-    </p>
+      <div v-if="related.items.length" class="context">
+        <details class="extra">
+          <summary>关联已填内容（{{ included.length }}/{{ related.items.length }}）</summary>
+          <label v-for="item in related.items" :key="item.id">
+            <input type="checkbox" :checked="included.includes(item)" :disabled="busy"
+              @change="toggleRelated(item.id)">
+            <span><strong>{{ item.section }}</strong>{{ item.value }}</span>
+          </label>
+        </details>
+        <button type="button" class="text-action" :disabled="busy"
+          @click="omitted = included.length ? null : []">
+          {{ included.length ? '本次不关联' : '全部关联' }}
+        </button>
+      </div>
+      <p v-if="related.note" class="warning-message">{{ related.note }}</p>
+      <div class="tools">
+        <button type="button" class="text-action" :disabled="busy"
+          :aria-describedby="'ai-note-' + guide.fieldId" @click="send('generate')">
+          <Sparkles :size="14" />{{ rule.options?.length ? '根据已填信息推荐选项' : '根据已填信息起草' }}
+        </button>
+        <button type="button" class="text-action" :disabled="busy || !value.trim()"
+          :title="value.trim() ? '核对现有内容和所选事实' : '请先填写本栏内容'"
+          :aria-describedby="'ai-note-' + guide.fieldId" @click="send('check')">
+          <ScanText :size="14" />核对本栏内容
+        </button>
+        <button class="text-action inspect" type="button" @click="emit('inspect')">
+          <BookOpenText :size="14" />指引
+        </button>
+      </div>
+      <p :id="'ai-note-' + guide.fieldId" class="ai-note">
+        点击起草、推荐或核对，即同意将本空内容、关键词、勾选的关联项、指引和校验结果发送给 AI。请先脱敏。
+        <span v-if="related.items.length">关联选择仅对本次有效。</span>
+      </p>
+    </template>
   </article>
 </template>
 
 <style scoped>
 .entry { padding: 16px 19px; border-left: 3px solid transparent; scroll-margin-top: 100px; }
 .entry + .entry { border-top: 1px solid var(--line); }
+.entry.compact { min-width: 0; border: none; padding: 0; background: transparent; }
+.compact .caption { font-size: 13px; margin-bottom: 6px; }
+.date-hint { font-size: 13px; margin: 6px 0; color: var(--muted); }
 .selected { background: var(--c-primary-50); border-left-color: var(--primary); }
 .caption, .tools { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
 .caption { margin-bottom: 9px; }

@@ -18,8 +18,8 @@ defineEmits<{ apply: [value: string] }>()
     <div aria-live="polite">
       <p v-if="busy" class="result">正在分析当前填写内容…</p>
       <section v-else-if="result" class="result">
-        <h3><Sparkles :size="15" />本空填写建议
-          <span class="badge" :class="{ warn: !result.pass }">{{ result.pass ? '通过' : '待完善' }}</span>
+        <h3><Sparkles :size="15" />{{ result.action === 'check' ? '原文核对结果' : '候选填写内容' }}
+          <span class="badge" :class="{ warn: !result.pass }">{{ result.pass ? (result.action === 'check' ? '通过' : '请确认') : '待完善' }}</span>
         </h3>
         <details v-if="result.sources.length" class="facts">
           <summary>本次关联了{{ result.sources.map(s => s.section).join('、') }}</summary>
@@ -56,7 +56,7 @@ defineEmits<{ apply: [value: string] }>()
         <p>{{ basis.summary }}</p>
       </div>
     </section>
-    <section>
+    <section v-if="guide.validatorRule.type !== 'date' && !guide.fieldId.startsWith('form_t1_03_')">
       <h3>合规参考范例</h3>
       <p class="sample">{{ guide.goodExample }}</p>
       <button type="button" class="text-action" @click="$emit('apply', guide.goodExample)">

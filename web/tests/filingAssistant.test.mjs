@@ -144,11 +144,12 @@ test('未解决的 AI 检查加入预检且保留定位，生成不能覆盖原�
   const guides = new Map([['business', { fieldId: 'business', contextFields: ['source'] }],
     ['source', { fieldId: 'source' }]])
   const report = { checkedCount: 2, issues: [] }
-  const result = { fieldId: 'business', pass: false, missingElements: ['预约量不一致', '核实对象'] }
+  const result = { fieldId: 'business', pass: false, missingElements: ['预约量不一致', '核实对象'],
+    suggestionText: '', basisNote: '样例依据' }
   const pending = {}
-  review.recordCheck(pending, 'check', result, ['source'])
-  review.recordCheck(pending, 'generate', { ...result, pass: true }, [])
-  assert.throws(() => review.recordCheck(pending, 'check', { ...result, pass: 'true' }, []))
+  review.recordCheck(pending, 'check', result, ['source'], {})
+  review.recordCheck(pending, 'generate', { ...result, pass: true }, [], {})
+  assert.throws(() => review.recordCheck(pending, 'check', { ...result, pass: 'true' }, [], {}))
   const issues = review.checkedReport(report, guides, pending).issues
   assert.equal(issues.length, 1)
   assert.equal(issues[0].code, 'ai')
@@ -157,7 +158,7 @@ test('未解决的 AI 检查加入预检且保留定位，生成不能覆盖原�
   assert.deepEqual(issues[0].relatedFieldIds, ['source'])
   assert.deepEqual(report.issues, [])
   assert.throws(() => checkedReport({ checkedCount: 2, issues }, guides))
-  review.recordCheck(pending, 'check', { ...result, pass: true, missingElements: [] }, ['source'])
+  review.recordCheck(pending, 'check', { ...result, pass: true, missingElements: [] }, ['source'], {})
   assert.equal(checkedReport(report, guides, pending).issues.length, 0)
 })
 
@@ -165,10 +166,10 @@ test('只保存待核对字段标识，刷新、旧草稿和异常标记不影�
   const fields = [{ fieldId: 'business', contextFields: ['source'] }, { fieldId: 'source' }]
   const pending = {}
   review.recordCheck(pending, 'check', {
-    fieldId: 'business', pass: false, missingElements: ['仅在内存的原因'], suggestionText: '建议文本',
-  }, ['source'])
+    fieldId: 'business', pass: false, missingElements: ['仅在内存的原因'], suggestionText: '建议文本', basisNote: '样例依据',
+  }, ['source'], { business: '原文', source: '仅在内存的关联值' })
   const saved = review.encodeDraft({ business: '原文' }, pending)
-  assert.doesNotMatch(saved, /内存的原因|建议文本|source/)
+  assert.doesNotMatch(saved, /内存的原因|建议文本|source|仅在内存的关联值/)
   const restored = {}
   assert.deepEqual(decodeDraft(saved, fields, restored), { business: '原文' })
   assert.deepEqual(Object.keys(restored), ['business'])
@@ -181,18 +182,55 @@ test('只保存待核对字段标识，刷新、旧草稿和异常标记不影�
   assert.deepEqual(JSON.parse(review.encodeDraft({ business: '原文' }, {})), { business: '原文' })
 })
 
-test('改写当前空或实际来源才清除风险，无关字段与生成失败不误清', () => {
+test('风险只在检查通过时解除，原文、关联项和无关编辑分别处理', () => {
   const pending = {}
-  const result = { fieldId: 'business', pass: false, missingElements: [] }
-  review.recordCheck(pending, 'generate', result, [])
+  const result = { fieldId: 'business', pass: false, missingElements: ['业务量不一致'],
+    suggestionText: '', basisNote: '样例依据' }
+  const values = { business: '日均960笔', source: '日均86笔', excluded: '旧值' }
+  const guides = new Map([['business', { fieldId: 'business', contextFields: ['source', 'excluded'] }],
+    ['source', { fieldId: 'source' }], ['excluded', { fieldId: 'excluded' }]])
+  review.recordCheck(pending, 'generate', result, [], values)
   assert.deepEqual(pending, {})
-  review.recordCheck(pending, 'check', result, ['source'])
-  const guides = new Map([['business',{ fieldId: 'business', contextFields: ['source','excluded'] }]])
-  assert.equal(review.invalidateChecks(pending, 'excluded', guides), false)
+  review.recordCheck(pending, 'check', result, ['source'], values)
+  for (const [field, value, edited] of [
+    ['excluded', '新值', false], ['business', '日均 960笔　', false],
+    ['business', '', true], ['business', '日均960笔', false],
+    ['source', '日均85笔', true], ['business', '日均86笔', true],
+    ['business', '日均960笔', true], ['source', '日均86笔', false],
+  ]) {
+    values[field] = value
+    review.refreshCheckState(pending, field, values)
+    const issues = checkedReport({ checkedCount: 3, issues: [] }, guides, pending).issues
+    assert.equal(issues.length, 1, field + value)
+    assert.match(issues[0].message, edited ? /已修改.*待复查/ : /业务量不一致/)
+    assert.deepEqual(issues[0].relatedFieldIds, ['source'])
+  }
+  const good = { ...result, pass: true, missingElements: [] }
+  review.recordCheck(pending, 'generate', good, [], values)
+  assert.throws(() => review.recordCheck(pending, 'check', { ...good, basisNote: null }, [], values))
   assert.ok(pending.business)
-  assert.equal(review.invalidateChecks(pending, 'source', guides), true)
+  review.recordCheck(pending, 'check', good, ['source'], values)
   assert.deepEqual(pending, {})
-  review.recordCheck(pending, 'check', result, [])
-  assert.equal(review.invalidateChecks(pending, 'business', guides), true)
-  assert.deepEqual(pending, {})
+})
+
+test('编辑后刷新仍待复查，旧版风险不因删除恢复消失，只有编号随草稿持久化', () => {
+  const fields = [{ fieldId: 'business', contextFields: ['source'] }, { fieldId: 'source' }]
+  const guides = new Map(fields.map(f => [f.fieldId, f]))
+  const pending = {}
+  const values = decodeDraft('{"business":"原来内容","_pendingChecks":["business"]}', fields, pending)
+  values.business = ''
+  review.refreshCheckState(pending, 'business', values)
+  const raw = review.encodeDraft(values, pending)
+  assert.doesNotMatch(raw, /原来内容|检查未通过|source/)
+  const restored = {}
+  assert.deepEqual(decodeDraft(raw, fields, restored), { business: '' })
+  assert.match(review.pendingIssues(restored, guides)[0].message, /待复查/)
+  values.business = '原来内容'
+  review.refreshCheckState(pending, 'business', values)
+  assert.match(review.pendingIssues(pending, guides)[0].message, /检查未通过/)
+  const old = {}
+  decodeDraft(review.encodeDraft(values, pending), fields, old)
+  values.source = '新来源'
+  review.refreshCheckState(old, 'source', values)
+  assert.match(review.pendingIssues(old, guides)[0].message, /待复查/)
 })

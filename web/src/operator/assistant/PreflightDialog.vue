@@ -1,24 +1,28 @@
 <script setup lang="ts">
 import { computed, onMounted, onScopeDispose, ref } from 'vue'
 import { ArrowRight, Download, ListChecks } from '@lucide/vue'
+import { packet, type NumberedPage, type SkippedOption } from './batch'
 import V2RouteDialog from '../../components/V2RouteDialog.vue'
 import {
-  assistantRequest, checkedReport, issueLabels, optionValues, pendingIssues, type PendingChecks,
-  type Guide, type PreflightIssue, type PreflightReport, type Values,
+  assistantRequest, checkedReport, issueLabels, optionValues, pendingIssues,
+  type Guide, type PreflightIssue, type PreflightReport,
 } from './fields'
 
-const props = defineProps<{ guides: Map<string, Guide>; values: Values; pending: PendingChecks }>()
+const props = defineProps<{ guides: Map<string, Guide>; pages: NumberedPage[] }>()
 const emit = defineEmits<{
   close: []
   locate: [id: string, issue: PreflightIssue]
-  download: [skip: string[], draft: boolean]
+  download: [skip: SkippedOption[], draft: boolean]
 }>()
 const report = ref<PreflightReport>()
 const failure = ref('')
 const filter = ref('')
 const controller = new AbortController()
-const issues = computed(() => report.value?.issues ?? (failure.value ? pendingIssues(props.pending, props.guides) : []))
-const skip = computed(() => issues.value.filter(i => i.code === 'invalid_option').map(i => i.fieldId))
+const first = props.pages[0]!
+const extra = props.pages.slice(1).map(page => page.pending)
+const issues = computed(() => report.value?.issues ??
+  (failure.value ? pendingIssues(first.pending, props.guides, extra) : []))
+const skip = computed(() => issues.value.filter(i => i.code === 'invalid_option'))
 const categories = computed(() => Object.entries(issueLabels).map(([code, label]) => ({
   code, label, count: issues.value.filter(i => i.code === code).length,
 })).filter(item => item.count))
@@ -32,8 +36,8 @@ const visible = computed(() => issues.value.filter(i => !filter.value || i.code 
 async function review() {
   failure.value = ''
   try {
-    const result = await assistantRequest('preflight', { fieldValues: props.values }, controller.signal)
-    if (!controller.signal.aborted) report.value = checkedReport(result, props.guides, props.pending)
+    const result = await assistantRequest('preflight', packet(props.pages), controller.signal)
+    if (!controller.signal.aborted) report.value = checkedReport(result, props.guides, first.pending, extra)
   } catch (error) {
     if (!controller.signal.aborted) failure.value = error instanceof Error &&
       !(error instanceof TypeError || error instanceof SyntaxError) ? error.message : '预检服务暂时不可用'
@@ -42,12 +46,13 @@ async function review() {
 
 /**
  * 用途 仅在本机并列展示涉及冲突的填写值，将印刷编号还原成选项名称。
- * 参数 id 为当前问题或关联项的标识。
+ * 参数 id 为当前问题或关联项的标识，issue 指明所在表六。
  * 返回值 对照文字，空值显示未填写。
  */
-function display(id: string) {
+function display(id: string, issue: PreflightIssue) {
   const rule = props.guides.get(id)?.validatorRule
-  const value = props.values[id]?.trim() ?? ''
+  const page = id.startsWith('form_t6_') ? props.pages[issue.sheetIndex ?? 0]! : first
+  const value = page.values[id]?.trim() ?? ''
   return (rule?.options ? optionValues(rule, value).join('；') : value) || '未填写'
 }
 
@@ -81,16 +86,22 @@ onScopeDispose(() => controller.abort())
             <button type="button" class="problem" @click="emit('locate', issue.fieldId, issue)">
               <span class="tag">{{ issueLabels[issue.code] }}</span>
               <span>
-                <strong>{{ guides.get(issue.fieldId)?.section }}</strong>
+                <strong>
+                  <template v-if="pages.length > 1 && (issue.fieldId.startsWith('form_t6_') ||
+                    issue.relatedFieldIds?.some(id => id.startsWith('form_t6_')))">
+                    第 {{ pages[issue.sheetIndex ?? 0]?.values.form_t6_index }} 张 ·
+                  </template>
+                  {{ guides.get(issue.fieldId)?.section }}
+                </strong>
                 <span>{{ issue.message }}</span>
-                <b v-if="issue.relatedFieldIds?.length">{{ display(issue.fieldId) }}</b>
+                <b v-if="issue.relatedFieldIds?.length">{{ display(issue.fieldId, issue) }}</b>
               </span>
               <ArrowRight :size="16" />
             </button>
             <div v-if="issue.relatedFieldIds?.length" class="peers">
               <button v-for="id in issue.relatedFieldIds" :key="id" type="button"
                 @click="emit('locate', id, issue)">
-                {{ guides.get(id)?.section }} · {{ display(id) }}
+                {{ guides.get(id)?.section }} · {{ display(id, issue) }}
               </button>
             </div>
           </li>

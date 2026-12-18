@@ -7,11 +7,16 @@ import { isAbort, sessionChangeKey } from '../../lib/api'
 import { session } from '../../lib/session'
 import FieldGuidePanel from './FieldGuidePanel.vue'
 import FilingField from './FilingField.vue'
+import {
+  automatic, batchPart, newBatch, newObject, newPage, numberedPages, packet, readBatch,
+  saveBatch, type SkippedOption,
+} from './batch'
+import { addressID, addressLine, addressParts, groupCells } from './cells'
 import PreflightDialog from './PreflightDialog.vue'
 import {
-  assistantRequest, conflictingObjects, decodeDraft, draftKey, relatedFields, inactiveFields, reuseOptions,
+  assistantRequest, conflictingObjects, draftKey, relatedFields, inactiveFields, reuseOptions,
   type DocumentType, type Guide,
-  encodeDraft, invalidateChecks, recordCheck, type PendingChecks,
+  checkMessage, refreshCheckState, recordCheck, type PendingChecks,
   type Advice, type PreflightIssue, type Validation, type Values,
 } from './fields'
 
@@ -25,11 +30,35 @@ const owner = computed(() => {
     ? draftKey(actor.id, actor.subjectId || actor.subjectName || '') : ''
 })
 const guides = shallowRef<Guide[]>([])
-const values = ref<Values>({})
+const batch = ref(newBatch())
+const subject = computed(() => batch.value.objects[batch.value.selected]!)
+const pages = computed(() => numberedPages(batch.value))
+const dataSheet = computed(() => subject.value.sheets[subject.value.current]!)
+const values = computed<Values>(() => ({
+  ...batch.value.shared.values, ...subject.value.values, ...dataSheet.value.values,
+}))
+const addressOpen = ref(false)
+const addressInput = ref<string>()
+const addressText = computed(() => addressInput.value ?? addressLine(values.value))
+const pending = computed<PendingChecks>(() => ({
+  ...batch.value.shared.pending, ...subject.value.pending, ...dataSheet.value.pending,
+}))
+const removing = ref<'object' | 'sheet'>()
+const sheetNumber = computed(() => {
+  if (filter.value || step.value !== 'filing_form') return ''
+  const n = ['表二', '表三', '表四', '表五', '表六'].indexOf(group.value) + 2
+  if (n < 2) return ''
+  const page = n === 6 ? pages.value.find(p => p.slot === subject.value.current) : pages.value[0]
+  const index = page?.values['form_t' + n + '_index']
+  const total = page?.values['form_t' + n + '_total']
+  if (index) return '本张序号 ' + index + ' / 总张数 ' + total + ' · 自动'
+  if (n === 4) return '采用新技术的对象自动编号'
+  if (n === 5) return '第三级及以上对象自动编号'
+  return '填写后自动编号'
+})
 const omitted = ref<Record<string, string[] | null>>({})
 const guideIndex = computed(() => new Map(guides.value.map(g => [g.fieldId, g])))
 const objectConflict = computed(() => conflictingObjects(guideIndex.value, values.value))
-const pending = ref<PendingChecks>({})
 const checks = ref<Record<string, Validation>>({})
 const feedback = ref<Record<string, Advice>>({})
 const inactive = computed(() => inactiveFields(guides.value, values.value))
@@ -41,6 +70,7 @@ const step = ref<DocumentType>('filing_form')
 const group = ref('')
 const filter = ref('')
 const loading = ref(true)
+const unreadable = ref(false)
 const failure = ref('')
 const notice = ref('')
 const draftStatus = ref('')
@@ -51,7 +81,7 @@ const keywords = ref<Values>({})
 const guideArea = ref<HTMLElement>()
 const formArea = ref<HTMLElement>()
 const jobs = new Map<string, AbortController>()
-const fields = computed(() => guides.value.filter(f => f.docType === step.value))
+const fields = computed(() => guides.value.filter(f => f.docType === step.value && !automatic.test(f.fieldId)))
 const filled = computed(() => fields.value.filter(f => values.value[f.fieldId]?.trim()).length)
 const groups = computed(() => [...new Set(fields.value.map(groupName))])
 const visible = computed(() => fields.value.filter(f => {
@@ -61,7 +91,17 @@ const visible = computed(() => fields.value.filter(f => {
   return [f.section, ...(f.validatorRule?.options ?? []), ...(f.validatorRule?.codes ?? [])]
     .some(item => item.toLowerCase().includes(text))
 }))
+const cells = computed(() => groupCells(visible.value, guideIndex.value))
 const current = computed(() => visible.value.find(f => f.fieldId === active.value) ?? visible.value[0])
+const currentGuide = computed(() => {
+  const field = current.value
+  if (!field || field.cellId !== addressID || addressOpen.value) return field
+  return {
+    ...field, section: '表一 03 单位地址',
+    howToFill: '请填写单位实际办公地址，写明省、市、区县和街道门牌。系统会按原表分段，可展开分项校正。',
+    pitfalls: ['误填机房地址', '遗漏街道、门牌或楼栋', '未核对区划分段'],
+  }
+})
 
 /**
  * 用途 根据原表标题提供快捷分组，历史指引缺少表号时也能填写。
@@ -129,7 +169,9 @@ function cancelAll() {
   showAll.value = false
   keywords.value = {}
   omitted.value = {}
-  pending.value = {}
+  removing.value = undefined
+  addressOpen.value = false
+  addressInput.value = undefined
 }
 
 /**
@@ -141,7 +183,8 @@ async function load() {
   cancelAll()
   const key = owner.value
   guides.value = []
-  values.value = {}
+  unreadable.value = false
+  batch.value = newBatch()
   checks.value = {}
   feedback.value = {}
   notice.value = ''
@@ -157,10 +200,11 @@ async function load() {
     guides.value = list
     switchStep('filing_form')
     try {
-      values.value = decodeDraft(localStorage.getItem(key), list, pending.value)
+      batch.value = readBatch(localStorage.getItem(key), list)
       draftStatus.value = Object.keys(values.value).length ? '已恢复本机草稿' : '草稿仅保存在本机浏览器'
     } catch {
-      draftStatus.value = '本机草稿读取失败，请确认浏览器允许存储'
+      unreadable.value = true
+      draftStatus.value = '本机草稿无法读取，已暂停保存以免覆盖。请备份原草稿并检查浏览器存储。'
     }
   } catch (error) {
     if (!signal.aborted) failure.value = message(error)
@@ -185,9 +229,9 @@ function message(error: unknown) {
  * 返回值 无，浏览器禁止存储时明确提示。
  */
 function save() {
-  if (!owner.value) return
+  if (!owner.value || unreadable.value) return
   try {
-    localStorage.setItem(owner.value, encodeDraft(values.value, pending.value))
+    localStorage.setItem(owner.value, saveBatch(batch.value))
     draftStatus.value = '已保存至本机 ' + new Date().toLocaleTimeString('zh-CN')
   } catch {
     draftStatus.value = '草稿保存失败，请在离开前导出材料'
@@ -195,15 +239,16 @@ function save() {
 }
 
 /**
- * 用途 确认后仅移除当前账号的两份草稿。
+ * 用途 确认后移除本机当前账号和单位的整个批次。
  * 参数 无。
  * 返回值 无。
  */
 function clearDraft() {
   try {
     localStorage.removeItem(owner.value)
+    unreadable.value = false
     cancelAll()
-    values.value = {}
+    batch.value = newBatch()
     checks.value = {}
     feedback.value = {}
     notice.value = ''
@@ -215,20 +260,99 @@ function clearDraft() {
 }
 
 /**
+ * 用途 切换对象或数据表时取消在途任务并清除上一页的临时建议，保留各自草稿。
+ * 参数 kind 为切换范围，index 为目标下标，省略时创建新对象或表六。
+ * 返回值 无，切换后立即保存选择。
+ */
+function selectPart(kind: 'object' | 'sheet', index?: number) {
+  if (downloading.value) return
+  cancelAll()
+  checks.value = {}
+  feedback.value = {}
+  notice.value = ''
+  if (kind === 'object') {
+    if (index === undefined) batch.value.objects.push(newObject())
+    batch.value.selected = index ?? batch.value.objects.length - 1
+  } else {
+    if (index === undefined) subject.value.sheets.push(newPage())
+    subject.value.current = index ?? subject.value.sheets.length - 1
+  }
+  switchStep('filing_form')
+  group.value = kind === 'object' ? '表二' : '表六'
+  save()
+}
+
+/**
+ * 用途 确认后只删除当前选中的对象或表六，并使剩余张次自动连续。
+ * 参数 无。
+ * 返回值 无，始终保留至少一份对象及一张可编辑的表六。
+ */
+function removePart() {
+  const kind = removing.value
+  if (!kind || downloading.value) return
+  const list = kind === 'object' ? batch.value.objects : subject.value.sheets
+  const index = kind === 'object' ? batch.value.selected : subject.value.current
+  if (list.length < 2) return
+  list.splice(index, 1)
+  selectPart(kind, Math.min(index, list.length - 1))
+}
+
+/**
+ * 用途 连续键入或粘贴完整地址时保持原始输入和光标位置，一次保存四个原件空。
+ * 参数 text 为本次整栏输入。
+ * 返回值 无，区划边界不明确时保留原文供校正。
+ */
+function inputAddress(text: string) {
+  addressInput.value = text
+  for (const [id, part] of Object.entries(addressParts(text))) edit(id, part, false)
+  save()
+}
+
+/**
+ * 用途 结束整栏编辑后展示原件分段，无法确定区划时展开校正。
+ * 参数 无。
+ * 返回值 无，四个子栏只做本地格式校验。
+ */
+function validateAddress() {
+  if (addressInput.value === undefined) return
+  addressOpen.value = !!addressInput.value.trim() && !values.value[addressID]
+  addressInput.value = undefined
+  for (const id of Object.keys(addressParts(''))) void validate(id)
+}
+
+/**
+ * 用途 为旧草稿中现已取消 AI 的栏位提供人工复核出口，普通栏位仍须复查通过。
+ * 参数 field 为日期或单位地址子栏的指引。
+ * 返回值 无，仅在填报人主动确认并且当前值校验通过后解除该条旧风险。
+ */
+async function confirmLegacy(field: Guide) {
+  const id = field.fieldId
+  if (field.validatorRule.type !== 'date' && !id.startsWith('form_t1_03_')) return
+  const target = batchPart(batch.value, id)
+  if (!target.pending[id] || !values.value[id]?.trim()) return
+  if (!await validate(id) || target !== batchPart(batch.value, id)) return
+  delete target.pending[id]
+  if (located.value?.aiField === id) located.value.message = '已人工核实，请重新预检。'
+  save()
+}
+
+/**
  * 用途 更新一空并作废依赖旧内容或旧对象的反馈。
- * 参数 id 为字段标识，value 是编辑后的完整文本。
+ * 参数 id 为字段标识，value 是编辑后的完整文本，persist 控制是否立即写入本机。
  * 返回值 无。
  */
-function edit(id: string, value: string) {
+function edit(id: string, value: string, persist = true) {
   if ((values.value[id] ?? '') === value) return
   jobs.get(id)?.abort()
-  if (invalidateChecks(pending.value, id, guideIndex.value)) {
-    notice.value = '原文或关联内容已修改，上次 AI 检查已失效。如需复核请重新检查。'
-  }
+  batchPart(batch.value, id).values[id] = value
+  refreshCheckState(pending.value, id, values.value)
   delete checks.value[id]
   const objectChanged = guideIndex.value.get(id)?.fact === 'object'
   const conditionalChange = guides.value.some(field => field.showWhen?.fieldId === id)
-  if (located.value) located.value.message = ''
+  if (located.value) {
+    const risk = located.value.aiField && pending.value[located.value.aiField]
+    located.value.message = risk ? checkMessage(risk) : ''
+  }
   for (const field of guides.value) {
     if (field.fieldId !== id && !field.contextFields?.includes(id) &&
         !((objectChanged || conditionalChange) && field.contextFields?.length)) continue
@@ -238,25 +362,27 @@ function edit(id: string, value: string) {
       assisting.value = ''
     }
   }
-  values.value[id] = value
-  save()
+  if (persist) save()
 }
 
 /**
  * 用途 失焦或选择后只运行本空的本地校验。
  * 参数 id 为需要校验的字段标识。
- * 返回值 校验任务，取消或过期时丢弃反馈。
+ * 返回值 当前响应是否校验通过，取消、失败或过期返回假。
  */
 async function validate(id: string) {
   const signal = begin(id)
   try {
     const result = await assistantRequest('validate', { fieldId: id, value: values.value[id] ?? '' }, signal)
-    if (!signal.aborted && result.fieldId === id) checks.value[id] = result
+    if (signal.aborted || result.fieldId !== id) return false
+    checks.value[id] = result
+    return result.valid === true
   } catch (error) {
     if (!signal.aborted && !isAbort(error)) {
       checks.value[id] = { fieldId: id, valid: false, errors: [message(error)], warnings: [] }
     }
   }
+  return false
 }
 
 /**
@@ -291,7 +417,7 @@ function apply(value: string) {
  * 返回值 模型请求任务，结果只归属于原字段。
  */
 async function assist(fieldId: string, action: 'generate' | 'check', contextValues?: Values) {
-  if (!owner.value || assisting.value) return
+  if (!owner.value || assisting.value || (action === 'check' && !values.value[fieldId]?.trim())) return
   active.value = fieldId
   const body = {
     fieldId, action, contextValues,
@@ -307,7 +433,9 @@ async function assist(fieldId: string, action: 'generate' | 'check', contextValu
     const result = await assistantRequest('assist', body, signal, true)
     if (signal.aborted) return
     if (result.fieldId !== fieldId) throw new Error('建议与当前填写空不符，已忽略')
-    if (recordCheck(pending.value, action, result, Object.keys(contextValues ?? {}))) {
+    const sourcesUsed = Object.keys(contextValues ?? {})
+    const target = batchPart(batch.value, fieldId)
+    if (recordCheck(target.pending, action, result, sourcesUsed, values.value, dataSheet.value.values)) {
       save()
       if (located.value?.aiField === fieldId) {
         located.value.message = pending.value[fieldId]?.message ?? '本栏复查已通过，请重新预检。'
@@ -317,7 +445,7 @@ async function assist(fieldId: string, action: 'generate' | 'check', contextValu
       section: guideIndex.value.get(id)?.section ?? id, value,
     }))
     feedback.value[fieldId] = {
-      ...result, sources, original: body.currentText, keywords: body.userKeywords,
+      ...result, action, sources, original: body.currentText, keywords: body.userKeywords,
     }
     if (current.value?.fieldId === fieldId) await nextTick(() => inspect(fieldId))
   } catch (error) {
@@ -336,6 +464,12 @@ async function locate(id: string, issue: PreflightIssue) {
   const field = guideIndex.value.get(id)
   if (!field) return
   preflightOpen.value = false
+  const slot = pages.value[issue.sheetIndex ?? 0]?.slot
+  if (slot !== undefined && slot !== subject.value.current &&
+      (id.startsWith('form_t6_') || issue.relatedFieldIds?.some(peer => peer.startsWith('form_t6_')))) {
+    selectPart('sheet', slot)
+  }
+  if (field.cellId === addressID) addressOpen.value = true
   switchStep(field.docType)
   group.value = groupName(field)
   located.value = {
@@ -358,16 +492,15 @@ async function locate(id: string, issue: PreflightIssue) {
  * 参数 skip 为已告知的异常选框，draft 表示按草稿下载。
  * 返回值 下载请求任务。
  */
-async function download(skip: string[], draft: boolean) {
+async function download(skip: SkippedOption[], draft: boolean) {
   if (downloading.value || !owner.value) return
   preflightOpen.value = false
-  const fieldValues = { ...values.value }
-  for (const id of skip) delete fieldValues[id]
+  const body = packet(pages.value, skip)
   const signal = begin('export')
   downloading.value = true
   notice.value = ''
   try {
-    const blob = await assistantRequest('export', { fieldValues }, signal)
+    const blob = await assistantRequest('export', body, signal)
     if (signal.aborted) return
     const link = document.createElement('a')
     link.href = URL.createObjectURL(blob)
@@ -391,7 +524,7 @@ async function download(skip: string[], draft: boolean) {
 function changed(event: StorageEvent) {
   if (event.key === sessionChangeKey) {
     cancelAll()
-    values.value = {}
+    batch.value = newBatch()
     window.location.reload()
   }
 }
@@ -412,7 +545,7 @@ onScopeDispose(() => {
         <p role="status">{{ draftStatus || '按空查看填报依据，随时导出两份材料。' }}</p>
       </div>
       <div v-if="guides.length" class="actions">
-        <button class="button neutral" type="button" @click="save"><Save :size="15" />保存草稿</button>
+        <button class="button neutral" type="button" :disabled="unreadable" @click="save"><Save :size="15" />保存草稿</button>
         <button class="button neutral" type="button" @click="clearOpen = true">
           <Trash2 :size="15" />清空草稿
         </button>
@@ -423,6 +556,20 @@ onScopeDispose(() => {
     </header>
 
     <AsyncState :loading="loading" :error="failure" @retry="load">
+      <div class="batch-row">
+        <label>当前定级对象
+          <select aria-label="当前定级对象" :value="batch.selected" :disabled="downloading"
+            @change="selectPart('object', Number(($event.target as HTMLSelectElement).value))">
+            <option v-for="(item, i) in batch.objects" :key="i" :value="i">
+              {{ i + 1 }} · {{ item.values.form_t2_01_system_name || item.values.report_title_name || '未命名对象' }}
+            </option>
+          </select>
+        </label>
+        <button type="button" class="text-action" :disabled="downloading" @click="selectPart('object')">＋ 添加对象</button>
+        <button v-if="batch.objects.length > 1" type="button" class="text-action" :disabled="downloading"
+          @click="removing = 'object'">移除当前对象</button>
+        <small>本批共享封面和表一，导出仅包含当前对象及其表六。</small>
+      </div>
       <nav class="v2-tabs" aria-label="材料步骤">
         <button v-for="doc in documents" :key="doc.type" type="button"
           class="v2-tab" :class="{ active: doc.type === step }" :aria-pressed="doc.type === step"
@@ -446,25 +593,69 @@ onScopeDispose(() => {
         <section ref="formArea" class="panel sheet" aria-label="填写材料">
           <header>
             <strong>{{ filter.trim() ? '匹配结果' : group }} · {{ visible.length }} 项</strong>
+            <small v-if="sheetNumber" class="numbering">{{ sheetNumber }}</small>
             <span>本份已填 {{ filled }} / {{ fields.length }}</span>
             <progress :value="filled" :max="fields.length" aria-label="已填进度" />
           </header>
-          <FilingField v-for="field in visible" :key="field.fieldId" :guide="field"
-            :selected="current.fieldId === field.fieldId" :value="values[field.fieldId] ?? ''"
-            :validation="checks[field.fieldId]" :busy="!!assisting"
-            @focus="active = field.fieldId" @inspect="inspect(field.fieldId)"
-            @edit="edit(field.fieldId, $event)" @validate="validate(field.fieldId)"
-            :related="relatedFields(field, guideIndex, values, objectConflict, inactive)"
-            :reuse="reuseOptions(field, guideIndex, values, objectConflict)"
-            :inactive="inactive.has(field.fieldId)"
-            v-model:omitted="omitted[field.fieldId]" v-model:keywords="keywords[field.fieldId]"
-            @assist="(action, contextValues) => assist(field.fieldId, action, contextValues)">
-            <div v-if="located?.id === field.fieldId" class="review-return">
-              <span>{{ located.message || '填写已变动，请重新预检。' }}</span>
-              <button type="button" class="text-action" :disabled="downloading || !!assisting"
-                @click="preflightOpen = true">重新预检</button>
+          <div v-if="group === '表六' && !filter.trim()" class="batch-row sheet-bar">
+            <label>数据类别
+              <select aria-label="当前表六" :value="subject.current" :disabled="downloading"
+                @change="selectPart('sheet', Number(($event.target as HTMLSelectElement).value))">
+                <option v-for="(part, i) in subject.sheets" :key="i" :value="i">
+                  {{ i + 1 }} · {{ part.values.form_t6_01_name || part.values.form_t6_03_category || '未填数据名称' }}
+                </option>
+              </select>
+            </label>
+            <button type="button" class="text-action" :disabled="downloading || subject.sheets.length >= 100"
+              @click="selectPart('sheet')">＋ 添加表六</button>
+            <button v-if="subject.sheets.length > 1" type="button" class="text-action"
+              :disabled="downloading" @click="removing = 'sheet'">移除当前表六</button>
+            <small>每类数据填写一张，每个对象最多 100 张，空白预留表不计入张数。</small>
+          </div>
+          <div v-for="cell in cells" :key="cell.key" :class="{ combined: cell.combined,
+            address: cell.key === addressID }" :role="cell.combined ? 'group' : undefined"
+            :aria-label="cell.combined ? cell.label : undefined">
+            <div v-if="cell.combined" class="cell-heading">
+              <strong>{{ cell.label }}</strong>
+              <button v-if="cell.key === addressID" type="button" class="text-action"
+                :aria-expanded="addressOpen" @click="addressOpen = !addressOpen">
+                {{ addressOpen ? '收起分项' : '分项核对' }}
+              </button>
             </div>
-          </FilingField>
+            <div v-if="cell.key === addressID && cell.combined" class="whole-address">
+              <input type="text" aria-label="单位完整地址" aria-required="true" :value="addressText"
+                autocomplete="off" placeholder="例如 浙江省杭州市西湖区示例路18号2幢"
+                @focus="active = addressID" @input="inputAddress(($event.target as HTMLInputElement).value)"
+                @blur="validateAddress">
+              <small>一次填写完整地址，或用 / 分隔省、市、区县和详细地址。请核对分段。</small>
+            </div>
+            <FilingField v-for="field in cell.items" :key="field.fieldId"
+              v-show="cell.key !== addressID || !cell.combined || addressOpen || !!pending[field.fieldId]"
+              :compact="cell.combined" :group-label="cell.label" :guide="field"
+              :selected="current.fieldId === field.fieldId" :value="values[field.fieldId] ?? ''"
+              :validation="checks[field.fieldId]" :busy="!!assisting"
+              @focus="active = field.fieldId" @inspect="inspect(field.fieldId)"
+              @edit="edit(field.fieldId, $event)" @validate="validate(field.fieldId)"
+              :related="relatedFields(field, guideIndex, values, objectConflict, inactive)"
+              :reuse="reuseOptions(field, guideIndex, values, objectConflict)"
+              :inactive="inactive.has(field.fieldId)"
+              v-model:omitted="omitted[field.fieldId]" v-model:keywords="keywords[field.fieldId]"
+              @assist="(action, contextValues) => assist(field.fieldId, action, contextValues)">
+              <div v-if="located?.id === field.fieldId" class="review-return">
+                <span>{{ located.message || '填写已变动，请重新预检。' }}</span>
+                <button type="button" class="text-action" :disabled="downloading || !!assisting"
+                  @click="preflightOpen = true">重新预检</button>
+              </div>
+              <p v-if="pending[field.fieldId] &&
+                (located?.id !== field.fieldId || located.aiField !== field.fieldId)"
+                class="warning-message">{{ checkMessage(pending[field.fieldId]) }}</p>
+              <button v-if="pending[field.fieldId] && (field.validatorRule.type === 'date' ||
+                field.fieldId.startsWith('form_t1_03_'))" type="button" class="text-action"
+                :disabled="!values[field.fieldId]?.trim()" @click="confirmLegacy(field)">
+                已对照原始材料核实本栏，复核旧提示
+              </button>
+            </FilingField>
+          </div>
           <footer v-if="!filter.trim()">
             <button v-if="groups.indexOf(group) > 0" type="button" class="text-action"
               @click="move(-1)">上一节</button>
@@ -475,19 +666,29 @@ onScopeDispose(() => {
           </footer>
         </section>
         <div ref="guideArea" class="guide-area">
-          <FieldGuidePanel :key="current.fieldId" :guide="current" :busy="assisting === current.fieldId"
+          <FieldGuidePanel v-if="currentGuide" :key="current.fieldId" :guide="currentGuide" :busy="assisting === current.fieldId"
             :inactive="inactive.has(current.fieldId)" :result="feedback[current.fieldId]" @apply="apply" />
         </div>
       </div>
       <p v-else class="panel empty">未找到匹配的填写空，请尝试其他字段名或选项编号。</p>
     </AsyncState>
 
-    <PreflightDialog v-if="preflightOpen" :guides="guideIndex" :values="values" :pending="pending"
+    <PreflightDialog v-if="preflightOpen" :guides="guideIndex" :pages="pages"
       @close="preflightOpen = false" @locate="locate" @download="download" />
+    <V2RouteDialog v-if="removing" :width="460" label="移除草稿" @close="removing = undefined">
+      <div class="prompt">
+        <h2>{{ removing === 'object' ? '移除当前对象和所属全部表六？' : '移除当前这张表六？' }}</h2>
+        <p>仅删除所选草稿，其他材料将自动重新编号。删除后无法恢复。</p>
+        <div class="actions">
+          <button type="button" class="button neutral" @click="removing = undefined">取消</button>
+          <button type="button" class="button danger" @click="removePart">确认移除</button>
+        </div>
+      </div>
+    </V2RouteDialog>
     <V2RouteDialog v-if="clearOpen" :width="490" label="清空草稿" @close="clearOpen = false">
       <div class="prompt">
         <h2>清空当前账号的草稿？</h2>
-        <p>将删除本浏览器中当前单位的备案表和定级报告草稿，清空后无法恢复。</p>
+        <p>将删除本浏览器中当前单位本批次所有对象、表六和定级报告草稿，清空后无法恢复。</p>
         <div class="actions">
           <button class="button neutral" type="button" @click="clearOpen = false">取消</button>
           <button type="button" class="button danger" @click="clearDraft">确认清空</button>
@@ -499,6 +700,25 @@ onScopeDispose(() => {
 
 <style scoped>
 .assistant { min-width: 0; }
+.batch-row, .batch-row label, .cell-heading {
+  display: flex; gap: 10px; align-items: center; flex-wrap: wrap; font-size: 14px;
+}
+.batch-row { padding: 10px 0; }
+.batch-row label { min-width: 0; max-width: 100%; font-weight: 600; }
+.batch-row select { max-width: 100%; width: min(290px, 62vw); background: var(--paper); }
+.batch-row small, .cell-heading small { color: var(--muted); font-size: 12px; }
+.sheet-bar { padding: 10px 19px; border-bottom: 1px solid var(--line); }
+.numbering { color: var(--primary); }
+.sheet > div + div { border-top: 1px solid var(--line); }
+.combined { padding: 15px 19px; display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; }
+.combined:focus-within { background: var(--c-primary-50); }
+.cell-heading, .combined :deep(.has-options) { grid-column: 1/-1; }
+.whole-address { grid-column: 1/-1; display: grid; gap: 5px; }
+.whole-address input { width: 100%; min-width: 0; background: var(--paper); }
+.whole-address small { color: var(--muted); font-size: 12px; }
+.address { grid-template-columns: repeat(3,minmax(0,1fr)); }
+.address :deep(.entry:last-child) { grid-column: 1/-1; }
+@media (max-width: 560px) { .combined { grid-template-columns: 1fr; } }
 .v2-page-head, .actions, .selection, .groups, .sheet header, footer, .notice {
   display: flex; flex-wrap: wrap; align-items: center; gap: 9px;
 }
