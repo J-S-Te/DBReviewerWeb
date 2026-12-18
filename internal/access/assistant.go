@@ -22,6 +22,7 @@ const (
 	AssistantTaskRestore                = "POST /api/operator/filing-assistant/tasks/{id}/restore"
 	AssistantTaskPreflight              = "POST /api/operator/filing-assistant/tasks/{id}/preflight"
 	AssistantTaskExports                = "POST /api/operator/filing-assistant/tasks/{id}/exports"
+	AssistantTaskExportDownload         = "GET /api/operator/filing-assistant/tasks/{id}/exports/{checkId}/download"
 	AssistantTaskCheck                  = "GET /api/operator/filing-assistant/tasks/{id}/checks/{checkId}"
 	AssistantTaskImportCreate           = "POST /api/operator/filing-assistant/tasks/{id}/imports"
 	AssistantTaskImportList             = "GET /api/operator/filing-assistant/tasks/{id}/imports"
@@ -62,7 +63,7 @@ func assistantTaskPattern(pattern string) bool {
 	switch pattern {
 	case AssistantTasks, AssistantTaskCreate, AssistantTask, AssistantTaskSave,
 		AssistantTaskVersions, AssistantTaskVersion, AssistantTaskRestore,
-		AssistantTaskPreflight, AssistantTaskExports, AssistantTaskCheck,
+		AssistantTaskPreflight, AssistantTaskExports, AssistantTaskExportDownload, AssistantTaskCheck,
 		AssistantTaskImportCreate, AssistantTaskImportList, AssistantTaskImport, AssistantTaskImportOriginal, AssistantTaskImportApply, AssistantTaskImportUndo,
 		AssistantTaskDeepCheckCreate, AssistantTaskDeepCheckList, AssistantTaskDeepCheck, AssistantTaskHandoffCreate, AssistantTaskHandoff, AssistantTaskFactConfirm, AssistantTaskRefreshResourceVersion, AssistantTaskGuidanceTurn, AssistantTaskUnarchive, AssistantTaskDeepCheckCompare:
 		return true

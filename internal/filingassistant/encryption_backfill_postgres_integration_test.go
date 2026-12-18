@@ -70,6 +70,10 @@ func TestFilingEncryptionPostgresBackfillReentrantAndConsistency(t *testing.T) {
 	beforeOriginal := h.do(http.MethodGet, base+"/imports/"+imported.ImportID+"/original", "")
 	beforeDeep := h.do(http.MethodGet, base+"/deep-checks/"+deep.CheckID, "")
 	beforeHandoff := h.do(http.MethodGet, handoffPath(created.TaskID)+"/"+handoff.HandoffID, "")
+	beforeArchiveDownload := h.do(http.MethodGet, base+"/exports/"+handoff.ExportCheckID+"/download", "")
+	if beforeArchiveDownload.Code != http.StatusOK || beforeArchiveDownload.Body.Len() == 0 {
+		t.Fatalf("明文导出归档下载夹具失败: %d", beforeArchiveDownload.Code)
+	}
 	protector := newFilingTestProtector(t)
 	enableFilingEncryption(h, protector)
 	// 回填前已有钥匙也能兼容读取旧明文行，不要求停机切明文/密文。
@@ -80,7 +84,7 @@ func TestFilingEncryptionPostgresBackfillReentrantAndConsistency(t *testing.T) {
 	if err != nil {
 		t.Fatalf("回填失败: %v", err)
 	}
-	if report.Tasks != 1 || report.Revisions != 4 || report.Imports != 1 || report.Applications != 1 || report.DeepChecks != 1 || report.Handoffs != 1 {
+	if report.Tasks != 1 || report.Revisions != 4 || report.Imports != 1 || report.Applications != 1 || report.DeepChecks != 1 || report.Handoffs != 1 || report.ExportArchives != 1 {
 		t.Fatalf("回填计数不符: %+v", report)
 	}
 	again, err := EncryptStoredFilingData(t.Context(), pool, protector)
@@ -91,7 +95,7 @@ func TestFilingEncryptionPostgresBackfillReentrantAndConsistency(t *testing.T) {
 		table, where string
 		expected     int
 	}{
-		{"filing_tasks", "id=$1", 1}, {"filing_task_revisions", "task_id=$1", 4}, {"filing_task_imports", "task_id=$1", 1}, {"filing_task_import_applications", "task_id=$1", 1}, {"filing_task_deep_checks", "task_id=$1", 1}, {"filing_task_handoffs", "task_id=$1", 1},
+		{"filing_tasks", "id=$1", 1}, {"filing_task_revisions", "task_id=$1", 4}, {"filing_task_imports", "task_id=$1", 1}, {"filing_task_import_applications", "task_id=$1", 1}, {"filing_task_deep_checks", "task_id=$1", 1}, {"filing_task_handoffs", "task_id=$1", 1}, {"filing_task_export_archives", "task_id=$1", 1},
 	} {
 		var total, done int
 		condition := "encryption='encrypted_v1'"
@@ -108,6 +112,8 @@ func TestFilingEncryptionPostgresBackfillReentrantAndConsistency(t *testing.T) {
 			condition += " AND coverage IS NULL AND conclusions IS NULL AND issues IS NULL AND coverage_ciphertext IS NOT NULL AND conclusions_ciphertext IS NOT NULL AND issues_ciphertext IS NOT NULL"
 		case "filing_task_handoffs":
 			condition += " AND manifest IS NULL AND manifest_ciphertext IS NOT NULL"
+		case "filing_task_export_archives":
+			condition += " AND archive_bytes IS NULL AND archive_ciphertext IS NOT NULL"
 		}
 		if err := pool.QueryRow(t.Context(), `SELECT count(*), count(*) FILTER (WHERE `+condition+`) FROM `+tc.table+` WHERE `+tc.where, created.TaskID).Scan(&total, &done); err != nil || total != tc.expected || done != tc.expected {
 			t.Fatalf("%s回填比例不符: %d/%d err=%v", tc.table, done, total, err)
@@ -148,6 +154,10 @@ func TestFilingEncryptionPostgresBackfillReentrantAndConsistency(t *testing.T) {
 		t.Fatal(afterHandoff.Code, afterHandoff.Body.String())
 	}
 	assertFilingJSONSemanticEqual(t, "送审清单", beforeHandoff.Body.Bytes(), afterHandoff.Body.Bytes())
+	afterArchiveDownload := h.do(http.MethodGet, base+"/exports/"+handoff.ExportCheckID+"/download", "")
+	if afterArchiveDownload.Code != http.StatusOK || !bytes.Equal(beforeArchiveDownload.Body.Bytes(), afterArchiveDownload.Body.Bytes()) {
+		t.Fatal("导出ZIP归档回填前后下载字节不一致")
+	}
 	// 摘要列保持明文时计算结果不变。
 	var c1, c2 string
 	_ = pool.QueryRow(t.Context(), `SELECT max(encode(content_digest,'hex')) FILTER (WHERE revision=1), max(encode(content_digest,'hex')) FILTER (WHERE revision=4) FROM filing_task_revisions WHERE task_id=$1`, created.TaskID).Scan(&c1, &c2)

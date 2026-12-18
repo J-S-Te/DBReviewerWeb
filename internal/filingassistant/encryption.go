@@ -20,8 +20,11 @@ const (
 	encryptionMaxPlaintext  = 20 << 20
 	encryptionMaxChunks     = 16
 	encryptionMaxCiphertext = 32 << 20
-	encryptionEnvKeyFile    = "GRADE_FILING_ASSISTANT_ENCRYPTION_KEY_FILE"
-	encryptionEnvIndexFile  = "GRADE_FILING_ASSISTANT_ENCRYPTION_INDEX_FILE"
+	// 导出 ZIP 可由助手生成至 64 MiB；沿用同一4 MiB分块/FHE1容器，但使用独立有界上限，不放宽其它域既有20 MiB明文边界。
+	exportArchiveMaxPlaintext  = maxAssistantArchiveBytes
+	exportArchiveMaxCiphertext = 72 << 20
+	encryptionEnvKeyFile       = "GRADE_FILING_ASSISTANT_ENCRYPTION_KEY_FILE"
+	encryptionEnvIndexFile     = "GRADE_FILING_ASSISTANT_ENCRYPTION_INDEX_FILE"
 )
 
 var (
@@ -76,6 +79,9 @@ func importFieldScope(taskID string, revision int64, importID, field string) str
 func deepCheckFieldScope(taskID string, revision int64, checkID, field string) string {
 	return fmt.Sprintf("filing-assistant/v1/deep-checks/%s/%d/%s/%s", taskID, revision, checkID, field)
 }
+func exportArchiveScope(taskID, checkID string) string {
+	return fmt.Sprintf("filing-assistant/v1/exports/%s/%s/archive", taskID, checkID)
+}
 func handoffManifestScope(taskID string, revision int64, handoffID string) string {
 	return fmt.Sprintf("filing-assistant/v1/handoffs/%s/%d/%s/manifest", taskID, revision, handoffID)
 }
@@ -86,7 +92,11 @@ func encryptionChunkScope(base string, index, total uint32) string {
 
 // encryptProtectedBytes 将任意有界明文字节分块，每块调用 privacy.Protector 的 RSA-OAEP+AES-256-GCM 信封；容器只承载帧长度，不实现另一套密码算法。
 func encryptProtectedBytes(protector *privacy.Protector, scope string, plaintext []byte) ([]byte, error) {
-	if protector == nil || scope == "" || len(plaintext) > encryptionMaxPlaintext {
+	return encryptProtectedBytesBounded(protector, scope, plaintext, encryptionMaxPlaintext, encryptionMaxCiphertext)
+}
+
+func encryptProtectedBytesBounded(protector *privacy.Protector, scope string, plaintext []byte, maxPlaintext, maxCiphertext int) ([]byte, error) {
+	if protector == nil || scope == "" || len(plaintext) > maxPlaintext {
 		return nil, errFilingEncryption
 	}
 	chunks := (len(plaintext) + encryptionChunkBytes - 1) / encryptionChunkBytes
@@ -97,8 +107,8 @@ func encryptProtectedBytes(protector *privacy.Protector, scope string, plaintext
 		return nil, errFilingEncryption
 	}
 	capacity := 8 + len(plaintext) + chunks*(privacyEnvelopeOverhead()+4)
-	if capacity > encryptionMaxCiphertext {
-		capacity = encryptionMaxCiphertext
+	if capacity > maxCiphertext {
+		capacity = maxCiphertext
 	}
 	result := make([]byte, 0, capacity)
 	result = append(result, encryptionMagic[:]...)
@@ -125,7 +135,7 @@ func encryptProtectedBytes(protector *privacy.Protector, scope string, plaintext
 		binary.BigEndian.PutUint32(size[:], uint32(len(sealed)))
 		result = append(result, size[:]...)
 		result = append(result, sealed...)
-		if len(result) > encryptionMaxCiphertext {
+		if len(result) > maxCiphertext {
 			return nil, errFilingEncryption
 		}
 	}
@@ -137,7 +147,11 @@ func privacyEnvelopeOverhead() int { return 17 + 256 + 12 + 16 }
 
 // decryptProtectedBytes 必须通过每个分块的作用域认证并完整读完容器；错误密钥、篡改、替换、错作用域均统一失败，绝不返回部分明文。
 func decryptProtectedBytes(protector *privacy.Protector, scope string, envelope []byte) ([]byte, error) {
-	if protector == nil || scope == "" || len(envelope) < 12 || len(envelope) > encryptionMaxCiphertext || !bytes.Equal(envelope[:4], encryptionMagic[:]) {
+	return decryptProtectedBytesBounded(protector, scope, envelope, encryptionMaxPlaintext, encryptionMaxCiphertext)
+}
+
+func decryptProtectedBytesBounded(protector *privacy.Protector, scope string, envelope []byte, maxPlaintext, maxCiphertext int) ([]byte, error) {
+	if protector == nil || scope == "" || len(envelope) < 12 || len(envelope) > maxCiphertext || !bytes.Equal(envelope[:4], encryptionMagic[:]) {
 		return nil, errFilingDecryption
 	}
 	chunks := binary.BigEndian.Uint32(envelope[4:8])
@@ -156,7 +170,7 @@ func decryptProtectedBytes(protector *privacy.Protector, scope string, envelope 
 			return nil, errFilingDecryption
 		}
 		part, err := protector.Decrypt(encryptionChunkScope(scope, index, chunks), envelope[offset:offset+size])
-		if err != nil || len(part) > encryptionChunkBytes || len(plain)+len(part) > encryptionMaxPlaintext {
+		if err != nil || len(part) > encryptionChunkBytes || len(plain)+len(part) > maxPlaintext {
 			return nil, errFilingDecryption
 		}
 		plain = append(plain, part...)
