@@ -1004,7 +1004,8 @@ onScopeDispose(() => {
       <p v-else class="panel empty">未找到匹配的填写空，请尝试其他字段名或选项编号。</p>
     </AsyncState>
 
-    <V2RouteDialog v-if="tool" :key="tool" :label="panels[tool]" :width="1080" @close="openTool()">
+    <V2RouteDialog v-if="tool" :key="tool" :label="panels[tool]" :width="1080"
+      :class="{ 'composition-dialog': tool === 'selfcheck' || tool === 'draft_set' }" @close="openTool()">
       <div class="suite-panel">
         <p v-if="panelError" class="error" role="alert">{{ panelError }}</p>
         <DraftLibrary v-if="tool === 'library'" :unreadable="unreadable" :owner="owner" :guides="guides" :values="values"
@@ -1058,6 +1059,11 @@ onScopeDispose(() => {
 @media (max-width: 690px) {
   .suite div + div { border-left: 0; padding-left: 0; }
   .suite-panel { padding: 36px 14px 14px; }
+}
+.composition-dialog :deep(.v2-route-close) { position: absolute; top: 19px; right: 19px; }
+.composition-dialog .suite-panel { max-height: none; overflow: visible; padding: 8px 12px; }
+@media (max-width: 760px) {
+  .composition-dialog .suite-panel { padding: 0; }
 }
 .retained, .rule-review { padding: 8px 0; font-size: 13px; line-height: 1.7; overflow-wrap: anywhere; }
 .retained summary { cursor: pointer; }
