@@ -9274,6 +9274,16 @@ paths:
                     howToFill: {type: string}
                     standardBasis: {type: array, items: {type: object}}
                     goodExample: {type: string}
+                    matrix:
+                      type: object
+                      description: 以矩阵坐标区分原件印刷值、标准参考和口径提示
+                      additionalProperties:
+                        type: object
+                        properties:
+                          template: {type: string}
+                          standard: {type: string}
+                          caution: {type: string}
+                    materialRole: {type: string, enum: [source, draft]}
                     pitfalls: {type: array, items: {type: string}}
                     showWhen:
                       type: object
@@ -9323,7 +9333,7 @@ paths:
     post:
       servers: [{url: /api}]
       operationId: operatorAssistantAssist
-      summary: 经本次授权后请求模型生成或检查当前空
+      summary: 经本次授权后进行单栏辅助、整套正文起草或跨材料表述自查
       parameters:
       - name: X-Authorize-External-Processing
         in: header
@@ -9334,22 +9344,34 @@ paths:
         content:
           application/json:
             schema:
-              type: object
-              additionalProperties: false
-              required: [fieldId, action]
-              properties:
-                fieldId: {type: string}
-                action: {type: string, enum: [generate, check]}
-                currentText: {type: string}
-                userKeywords: {type: string}
-                contextValues:
-                  description: 仅本次勾选的关联字段，来源须在目标指引 contextFields 中，合计最多 2400 字符
-                  type: object
-                  maxProperties: 8
-                  additionalProperties: {type: string, maxLength: 800}
+              oneOf:
+                - type: object
+                  additionalProperties: false
+                  required: [fieldId, action]
+                  properties:
+                    fieldId: {type: string}
+                    action: {type: string, enum: [generate, check]}
+                    currentText: {type: string}
+                    userKeywords: {type: string}
+                    contextValues:
+                      description: 仅限指引 contextFields 中选中的来源，合计最多 2400 字
+                      type: object
+                      maxProperties: 8
+                      additionalProperties: {type: string, maxLength: 800}
+                - type: object
+                  additionalProperties: false
+                  required: [action, contextValues]
+                  properties:
+                    action: {type: string, enum: [draft_set, selfcheck]}
+                    contextValues:
+                      description: 仅限 materialRole 已标明的本次所选栏位，最多一万字，自查至少两项
+                      type: object
+                      minProperties: 1
+                      maxProperties: 80
+                      additionalProperties: {type: string, maxLength: 1600}
       responses:
         '200':
-          description: 本次单空分析及填报建议
+          description: 单栏建议或带引文的候选与疑点，不提供整案审查结论
           content:
             application/json:
               schema:
@@ -9360,6 +9382,22 @@ paths:
                   missingElements: {type: array, items: {type: string}}
                   suggestionText: {type: string}
                   basisNote: {type: string}
+                  discarded: {type: integer}
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        fieldId: {type: string}
+                        text: {type: string}
+                        code: {type: string, enum: [audience, scope, quantity, polarity, damage, data]}
+                        evidence:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              fieldId: {type: string}
+                              quote: {type: string}
         '403':
           description: 非运营者或未明确同意本次外发
         default:
@@ -9413,6 +9451,85 @@ paths:
                         relatedFieldIds: {type: array, items: {type: string}}
         default:
           description: 参数、会话、权限或下游错误，预检失败不视作检查通过
+  "/operator/filing-assistant/import":
+    post:
+      servers: [{url: /api}]
+      operationId: operatorAssistantImport
+      summary: 从不超过 12 MiB 的 DOC、DOCX 或材料包识别可核对的原值
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: {type: string, format: binary}
+      responses:
+        '200':
+          description: 候选原值、可选证明及追加表六
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  fieldValues: {type: object, additionalProperties: {type: string}}
+                  proofImages: {type: object, additionalProperties: {type: string}}
+                  additionalDataSheets: {type: array, items: {type: object}}
+                  warnings: {type: array, items: {type: string}}
+        default:
+          description: 身份、文件格式、服务异常或超出限制
+  "/operator/filing-assistant/preview":
+    post:
+      servers: [{url: /api}]
+      operationId: operatorAssistantPreview
+      summary: 使用导出数据渲染当前对象的 PDF 预览
+      parameters:
+      - name: kind
+        in: query
+        required: true
+        schema: {type: string, enum: [docx, doc, report]}
+      requestBody:
+        $ref: '#/paths/~1operator~1filing-assistant~1export/post/requestBody'
+      responses:
+        '200':
+          description: 所选材料预览
+          headers:
+            X-Layout-Warnings:
+              description: 经过 URL 编码的版式提示 JSON 字符串数组
+              schema: {type: string}
+          content:
+            application/pdf:
+              schema: {type: string, format: binary}
+        default:
+          description: 身份、数据范围、服务或渲染异常
+  "/operator/filing-assistant/ocr":
+    post:
+      servers: [{url: /api}]
+      operationId: operatorAssistantOcr
+      summary: 在内网识别一张平台证明并核对名称、编号及等级
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [fieldId, image]
+              properties:
+                fieldId: {type: string, enum: [form_t4_cloud_proof, form_t4_bigdata_proof]}
+                image: {type: string}
+                platform: {type: string}
+                number: {type: string}
+                level: {type: string}
+      responses:
+        '200':
+          description: 识别到的文字及比对提示
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  text: {type: string}
+                  warnings: {type: array, items: {type: string}}
+        default:
+          description: 身份、图片或服务异常
   "/operator/filing-assistant/export":
     post:
       servers: [{url: /api}]

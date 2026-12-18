@@ -11,7 +11,7 @@ interface Subject extends Page {
   sheets: Page[]
   current: number
 }
-interface Batch {
+export interface Batch {
   shared: Page
   objects: Subject[]
   selected: number
@@ -86,9 +86,16 @@ export function readBatch(raw: string | null, guides: Guide[]): Batch {
   }
   if (stored?._batch !== 1) {
     const source = raw ?? '{}'
+    const entry = read(source, own)
+    const sheet = read(source, data)
+    for (const risk of Object.values(entry.pending)) {
+      if (risk.sources?.some(key => dataField.test(key))) {
+        risk.sourceSheet = risk.slot === -1 ? {} : sheet.values
+      }
+    }
     return {
       shared: read(source, shared),
-      objects: [{ ...read(source, own), current: 0, sheets: [read(source, data)] }],
+      objects: [{ ...entry, current: 0, sheets: [sheet] }],
       selected: 0,
     }
   }
@@ -97,7 +104,14 @@ export function readBatch(raw: string | null, guides: Guide[]): Batch {
   const objects = stored.objects.map((item: { main: string; current: number; sheets: string[] }) => {
     if (!Array.isArray(item.sheets) || !Number.isInteger(item.current) ||
         !item.sheets[item.current]) throw new Error('对象缺少当前数据表')
-    return { ...read(item.main, own), current: item.current, sheets: item.sheets.map(s => read(s, data)) }
+    const entry = read(item.main, own)
+    const sheets = item.sheets.map(s => read(s, data))
+    for (const risk of Object.values(entry.pending)) {
+      if (risk.slot === undefined) continue
+      risk.sourceSheet = sheets[risk.slot]?.values ?? {}
+      if (!sheets[risk.slot]) risk.edited = true
+    }
+    return { ...entry, current: item.current, sheets }
   })
   return { shared: read(stored.shared, shared), selected: stored.selected, objects }
 }
@@ -112,12 +126,12 @@ export function saveBatch(batch: Batch): string {
   if (batch.objects.length === 1 && one.sheets.length === 1) {
     const sheet = one.sheets[0]!
     return encodeDraft({ ...batch.shared.values, ...one.values, ...sheet.values },
-      { ...batch.shared.pending, ...one.pending, ...sheet.pending })
+      { ...batch.shared.pending, ...one.pending, ...sheet.pending }, [sheet.values])
   }
   return JSON.stringify({
     _batch: 1, selected: batch.selected, shared: encodeDraft(batch.shared.values, batch.shared.pending),
     objects: batch.objects.map(o => ({
-      current: o.current, main: encodeDraft(o.values, o.pending),
+      current: o.current, main: encodeDraft(o.values, o.pending, o.sheets.map(s => s.values)),
       sheets: o.sheets.map(s => encodeDraft(s.values, s.pending)),
     })),
   })

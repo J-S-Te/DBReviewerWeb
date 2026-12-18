@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -64,7 +65,7 @@ func TestAssistantOnIsolatedPostgres(t *testing.T) {
 	hit(org, "GET", assistantPath+"guides", nil, http.StatusForbidden)
 	hit(org, "POST", assistantPath+"preflight", map[string]any{"fieldValues": map[string]string{}}, 403)
 	operator := accessLogin(t, hit, "assistant-unit")
-	checkAssistantRequests(t, hit, operator)
+	checkAssistantRequests(t, hit, operator, handler)
 	var logged bool
 	err = db.QueryRow(t.Context(), `SELECT EXISTS (SELECT 1 FROM system_audit_events
 		WHERE route_pattern=$1 AND status_code=403 AND role_code=$2
@@ -77,9 +78,9 @@ func TestAssistantOnIsolatedPostgres(t *testing.T) {
 }
 
 // 用途 在隔离会话中核验条件项、冲突及代理权限，模型操作只验证未授权拒绝。
-// 参数 t 为测试上下文，hit 为平台请求器，operator 为隔离账号登录后的 Cookie。
+// 参数 t 为测试上下文，hit 为平台请求器，operator 为隔离账号登录后的 Cookie，handler 为真实平台路由。
 // 返回值 无，菜单、下游结果或导出材料不符合约定时失败。
-func checkAssistantRequests(t *testing.T, hit requestAccess, operator *http.Cookie) {
+func checkAssistantRequests(t *testing.T, hit requestAccess, operator *http.Cookie, handler http.Handler) {
 	t.Helper()
 	session := hit(operator, "GET", "/api/v1/auth/session", nil, 200)
 	if !strings.Contains(session.Body.String(), `"/operator/workbench/filing-assistant"`) {
@@ -154,6 +155,50 @@ func checkAssistantRequests(t *testing.T, hit requestAccess, operator *http.Cook
 		t.Fatal("材料包响应头错误")
 	}
 	checkAssistantBundle(t, res.Body.Bytes())
+	checkOperatorTools(t, handler, operator, res.Body.Bytes(), proof)
+}
+
+// 用途 验证同机部署的新能力经过真实鉴权并保持自查与监管审核分离。
+// 参数 t 为测试，handler 为平台路由，operator 为隔离运营者，bundle 为合成材料，proof 为纯色小图。
+// 返回值 无，鉴权、回读、预览或识别不符合预期时停止。
+func checkOperatorTools(t *testing.T, handler http.Handler, operator *http.Cookie, bundle []byte, proof string) {
+	t.Helper()
+	hit := accessRequest(t, handler)
+	for _, path := range []string{"import", "preview?kind=report", "ocr"} {
+		hit(nil, "POST", assistantPath+path, map[string]string{}, http.StatusUnauthorized)
+	}
+	hit(operator, "POST", assistantPath+"assist", map[string]any{
+		"action": "selfcheck", "contextValues": map[string]string{"report_r03_business": "联调占位文字"},
+	}, 403)
+	req := httptest.NewRequest("POST", "http://127.0.0.1:18549"+assistantPath+"import", bytes.NewReader(bundle))
+	req.Header.Set("Content-Type", "application/octet-stream")
+	req.AddCookie(operator)
+	res := httptest.NewRecorder()
+	handler.ServeHTTP(res, req)
+	var imported struct{ FieldValues, ProofImages map[string]string }
+	if res.Code != 200 || json.Unmarshal(res.Body.Bytes(), &imported) != nil ||
+		imported.FieldValues["report_title_name"] != "联调标题" ||
+		!strings.HasPrefix(imported.ProofImages["form_t4_cloud_proof"], "data:image/") {
+		t.Fatalf("未能通过运营者会话导回报告标题及证明，状态 %d", res.Code)
+	}
+	preview := hit(operator, "POST", assistantPath+"preview?kind=report", map[string]any{
+		"fieldValues": map[string]string{"report_title_name": "联调标题"},
+	}, 200)
+	if !bytes.HasPrefix(preview.Body.Bytes(), []byte("%PDF-")) ||
+		preview.Header().Get("Content-Type") != "application/pdf" || preview.Header().Get("X-Layout-Warnings") == "" {
+		t.Fatal("报告 PDF 预览或版式信息缺失")
+	}
+	ocr := hit(operator, "POST", assistantPath+"ocr", map[string]string{
+		"fieldId": "form_t4_cloud_proof", "image": proof,
+	}, 200)
+	var result struct {
+		Text     string
+		Warnings []string
+	}
+	if json.Unmarshal(ocr.Body.Bytes(), &result) != nil || result.Text != "" || len(result.Warnings) == 0 {
+		t.Fatal("空白证明未提示人工核实")
+	}
+	t.Log("已验证运营者材料回读、报告 PDF 预览、空白证明识别与自查外发拒绝")
 }
 
 // 用途 核对 Word 选框及报告标题，确认收起的旧值未写入两份文档。

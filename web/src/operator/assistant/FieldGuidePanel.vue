@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { BookOpenText, Check, Copy, Sparkles } from '@lucide/vue'
+import { traceSuggestion } from './composition'
 import { computed } from 'vue'
 import { compareText, proofIDs, type Guide, type Advice } from './fields'
 
@@ -43,6 +44,11 @@ defineEmits<{ apply: [value: string] }>()
           <p class="after">{{ changes.start }}<mark v-if="changes.added">{{ changes.added }}</mark>{{ changes.end }}</p>
           <p class="note">{{ result.original === result.suggestionText ? '与原文一致' :
             '标色处为建议改动范围，请核实其中的事实。' }}</p>
+          <details v-if="result.original !== result.suggestionText">
+            <summary>逐句核对事实来源</summary>
+            <p v-for="(line, i) in traceSuggestion(result)" :key="i">{{ line.text }} ·
+              {{ line.sources.join('、') || '未逐字匹配，请人工核实' }}</p>
+          </details>
         </template>
         <p class="note"><strong>依据说明</strong> {{ result.basisNote }}</p>
         <button v-if="result.suggestionText && result.original !== result.suggestionText" class="button primary small" type="button"
