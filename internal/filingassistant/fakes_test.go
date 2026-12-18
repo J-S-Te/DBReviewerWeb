@@ -26,6 +26,8 @@ type memoryStore struct {
 	applications  []memoryApplication
 	deepChecks    map[string]memoryDeepCheck
 	deepCheckJobs map[string]*memoryDeepCheckJob
+	formalLinks   map[string]memoryFormalLink
+	formalFilings map[string]memoryFormalFiling
 	handoffs      map[string]memoryHandoff
 }
 
@@ -93,7 +95,7 @@ type memoryRequest struct {
 }
 
 func newMemoryStore() *memoryStore {
-	return &memoryStore{tasks: make(map[string]*memoryTask), requests: make(map[string]memoryRequest), checks: make(map[string]memoryCheck), imports: make(map[string]memoryImport), deepChecks: make(map[string]memoryDeepCheck), deepCheckJobs: make(map[string]*memoryDeepCheckJob), handoffs: make(map[string]memoryHandoff)}
+	return &memoryStore{tasks: make(map[string]*memoryTask), requests: make(map[string]memoryRequest), checks: make(map[string]memoryCheck), imports: make(map[string]memoryImport), deepChecks: make(map[string]memoryDeepCheck), deepCheckJobs: make(map[string]*memoryDeepCheckJob), formalLinks: make(map[string]memoryFormalLink), formalFilings: make(map[string]memoryFormalFiling), handoffs: make(map[string]memoryHandoff)}
 }
 
 func (m *memoryStore) now() time.Time { return time.Now().UTC().Truncate(time.Microsecond) }

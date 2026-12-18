@@ -131,6 +131,8 @@ func (s *Service) Register(mux *http.ServeMux) {
 	mux.HandleFunc(access.AssistantTaskDeepCheckJobList, s.listDeepCheckJobs)
 	mux.HandleFunc(access.AssistantTaskDeepCheckJob, s.getDeepCheckJob)
 	mux.HandleFunc(access.AssistantTaskDeepCheckJobCancel, s.cancelDeepCheckJob)
+	mux.HandleFunc(access.AssistantTaskFormalLinkCreate, s.createFormalLink)
+	mux.HandleFunc(access.AssistantTaskFormalLinkList, s.listFormalLinks)
 	mux.HandleFunc(access.AssistantTaskExportDownload, s.downloadExportArchive)
 }
 
@@ -612,6 +614,10 @@ func (s *Service) writeError(w http.ResponseWriter, operation string, err error)
 	if errors.As(err, &quotaBlocked) {
 		httpx.JSON(w, http.StatusConflict, quotaExceededResponse{Code: "quota_exceeded", Message: quotaMessage(quotaBlocked.Dimension),
 			Dimension: quotaBlocked.Dimension, Limit: quotaBlocked.Limit})
+		return
+	}
+	if errors.Is(err, errFormalLinkExists) {
+		httpx.Error(w, http.StatusConflict, "link_exists", "该任务对象已关联其他正式办件；本接口不静默替换，请先解除或明确核对现有链接。")
 		return
 	}
 	if errors.Is(err, errDeepCheckJobNotCancellable) {
