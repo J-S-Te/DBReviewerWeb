@@ -21,15 +21,16 @@ import {
   type FieldChange, type SaveState, type TaskContent, type TaskDetail, type TaskSummary,
   type TaskVersion, type TaskVersionDetail,
 } from './platformTasks'
+import {
+  checkErrorMessage, requestTaskPreflight, requireSavedCheckTarget, validateTaskPreflight,
+  type PlatformCheckTarget, type TaskExportArchive, type TaskExportResult,
+} from './platformChecks'
 import { portalPrefill } from './portal'
 import { checkpoint, clearLocalDraft, readLocalDraft, writeLocalDraft } from './library'
 import FieldGuidePanel from './FieldGuidePanel.vue'
 import { prepareProof } from './proof'
 import FilingField from './FilingField.vue'
-import {
-  automatic, batchPart, newBatch, newObject, newPage, numberedPages, packet, reviewPages,
-  type Batch, type SkippedOption,
-} from './batch'
+import { automatic, batchPart, newBatch, newObject, newPage, numberedPages, type Batch } from './batch'
 import { addressID, addressLine, addressParts, groupCells } from './cells'
 import PreflightDialog from './PreflightDialog.vue'
 import {
@@ -66,6 +67,7 @@ const versionChanges = ref<FieldChange[]>([])
 const taskSaveState = ref<SaveState>({ phase: 'disabled', taskId: null, confirmedRevision: null, error: '', errorUnknown: false })
 const platformUnavailable = ref(false)
 const localProtectionError = ref('')
+const lastPlatformExport = ref<TaskExportArchive>()
 const migrationAvailable = ref(false)
 const migrationNote = ref('')
 const migrationMigratedTaskId = ref('')
@@ -580,6 +582,7 @@ function applyPlatformTask(detail: TaskDetail, action: 'loaded' | 'created' | 'r
   cancelAll(true)
   batch.value = working
   checks.value = {}; feedback.value = {}; notice.value = ''
+  lastPlatformExport.value = undefined
   activeTask.value = { ...detail }
   platformUnavailable.value = false
   changedElsewhere.value = false
@@ -731,7 +734,8 @@ async function load() {
   failure.value = ''
   draftStatus.value = ''
   taskError.value = ''; taskNotice.value = ''; platformUnavailable.value = false
-  localProtectionError.value = ''; taskVersions.value = []; selectedVersion.value = null; versionChanges.value = []
+  localProtectionError.value = ''; lastPlatformExport.value = undefined
+  taskVersions.value = []; selectedVersion.value = null; versionChanges.value = []
   activeTask.value = null; saver.detach()
   migrationAvailable.value = false; migrationCandidate = null; migrationMigratedTaskId.value = ''; migrationNote.value = ''
   pendingMigration = null
@@ -816,6 +820,35 @@ function save(reason?: string, source = 'web-edit') {
 async function saveDraftNow() {
   save('手动保存', 'web-manual')
   if (activeTask.value) await saver.flush()
+}
+
+/**
+ * 用途 为平台规则预检或导出确认唯一可信输入：当前任务已保存、无冲突、无离页并发修改。
+ * 参数 无。
+ * 返回值 当前任务、真实修订、资源版本、当前对象下标和当前对象追加表六数。
+ * 保存失败、冲突或未知结果抛 CheckBlockedError，调用方不得继续请求预检或导出。
+ */
+async function platformCheckTarget(): Promise<PlatformCheckTarget> {
+  return await requireSavedCheckTarget({
+    task: () => activeTask.value, unavailable: () => platformUnavailable.value, changedElsewhere: () => changedElsewhere.value,
+    selectedObjectIndex: () => batch.value.selected, hasSelectedObject: () => !!batch.value.objects[batch.value.selected],
+    extraSheets: () => Math.max(0, pages.value.length - 1),
+    flush: () => saver.flush(), hasUnsavedChanges: () => saver.hasUnsavedChanges(), saveState: () => taskSaveState.value,
+  })
+}
+
+/** 只有 ZIP 与归档响应头通过校验后对话框才触发下载，此处保存其回执供关闭面板后继续核对。 */
+function handlePlatformArchived(result: TaskExportResult) {
+  const archive = result.archive
+  lastPlatformExport.value = archive
+  const scope = '平台第 ' + (archive.revision ?? taskSaveState.value.confirmedRevision ?? '?') + ' 版 · 对象序号 ' + (archive.objectIndex ?? batch.value.selected)
+  if (archive.checkId) {
+    notice.value = archive.complete
+      ? '已发起平台导出下载，' + scope + '，归档编号 ' + archive.checkId + '。请核对材料后再到原办理流程提交。'
+      : '已发起平台导出下载，归档编号 ' + archive.checkId + '，但响应头不完整：' + archive.warnings.join('；') + '。不能视为完整归档回执。'
+  } else {
+    notice.value = '已发起平台导出下载，但平台未返回归档编号，无法确认本次导出已归档：' + archive.warnings.join('；') + '。不显示为归档成功。'
+  }
 }
 
 /**
@@ -1306,17 +1339,39 @@ function undoAdoption() {
  * 返回值 是否继续单空模型核对，已收起、已改动或存在本栏问题时为假。
  */
 async function reviewField(id: string, hasFacts: boolean, signal: AbortSignal) {
-  const snapshot = pages.value
-  const report = await reviewPages(snapshot, guideIndex.value, signal)
-  if (signal.aborted || inactive.value.has(id)) return false
-  const sheet = snapshot.findIndex(page => page.slot === subject.value.current)
-  const issues = fieldIssues(id, guides.value, inactive.value, report.issues, sheet)
-  const selection = guideIndex.value.get(id)?.validatorRule.options?.length
-  if (issues.length || (selection && !hasFacts && !pending.value[id])) {
-    localReview.value = { id, issues }
-    return false
+  let target: PlatformCheckTarget
+  try { target = await platformCheckTarget() } catch (error) {
+    if (signal.aborted) return false
+    throw new Error(checkErrorMessage(error, '本栏规则预检'))
   }
-  return true
+  if (signal.aborted) return false
+  try {
+    const raw = await requestTaskPreflight(target.taskId, {
+      expectedRevision: target.revision, objectIndex: target.objectIndex,
+    }, signal)
+    const validated = validateTaskPreflight(raw, target, guideIndex.value, target.extraSheets)
+    if (signal.aborted || inactive.value.has(id)) return false
+    const snapshot = pages.value
+    const report = { checkedCount: validated.report.checkedCount, issues: [...validated.report.issues] }
+    // 证明图缺失是当前本页可确定的本地提示，附加在已校验的平台报告副本上，不写回归档报告。
+    for (const fieldId of proofIDs) {
+      const value = snapshot[0]!.values[fieldId]
+      if (value?.trim() && !proofData.test(value)) report.issues.push({
+        fieldId, code: 'warning', message: '草稿中只有旧文件名或无效图片，请重新上传证明。导出草稿时本栏将留空。',
+      })
+    }
+    const sheet = snapshot.findIndex(page => page.slot === subject.value.current)
+    const issues = fieldIssues(id, guides.value, inactive.value, report.issues, sheet)
+    const selection = guideIndex.value.get(id)?.validatorRule.options?.length
+    if (issues.length || (selection && !hasFacts && !pending.value[id])) {
+      localReview.value = { id, issues }
+      return false
+    }
+    return true
+  } catch (error) {
+    if (signal.aborted || isAbort(error)) return false
+    throw new Error(checkErrorMessage(error, '本栏规则预检'))
+  }
 }
 
 /**
@@ -1418,35 +1473,6 @@ async function locate(id: string, issue: PreflightIssue) {
 }
 
 /**
- * 用途 根据预检决定下载两份材料，无法映射的选框仅从本次导出副本中排除。
- * 参数 skip 为已告知的异常选框，draft 表示按草稿下载。
- * 返回值 下载请求任务。
- */
-async function download(skip: SkippedOption[], draft: boolean) {
-  if (downloading.value || !owner.value) return
-  preflightOpen.value = false
-  const body = packet(pages.value, skip, true)
-  const signal = begin('export')
-  downloading.value = true
-  notice.value = ''
-  try {
-    const blob = await assistantRequest('export', body, signal)
-    if (signal.aborted) return
-    const link = document.createElement('a')
-    link.href = URL.createObjectURL(blob)
-    link.download = '等保备案与定级报告标准材料包.zip'
-    link.click()
-    setTimeout(() => URL.revokeObjectURL(link.href), 30000)
-    notice.value = draft ? '已发起草稿下载，请先核对预检提示再提交。'
-      : '已发起下载。请核对备案表 DOC、DOCX 和定级报告 DOCX，选择一种备案表上传。'
-  } catch (error) {
-    if (!signal.aborted) notice.value = message(error)
-  } finally {
-    if (!signal.aborted) downloading.value = false
-  }
-}
-
-/**
  * 用途 其他标签页切换登录身份时，清除旧页面并重新经过路由会话校验。
  * 参数 event 为同源存储变更事件。
  * 返回值 无。
@@ -1531,6 +1557,15 @@ onScopeDispose(() => {
     </section>
     <p v-if="taskError && !taskPanelOpen" class="task-inline-error" role="alert">{{ taskError }}</p>
     <p v-if="taskNotice && !taskPanelOpen" class="task-inline-notice" role="status">{{ taskNotice }}</p>
+    <p v-if="lastPlatformExport" class="platform-archive-notice" :class="{ incomplete: !lastPlatformExport.complete }" role="status">
+      <template v-if="lastPlatformExport.checkId">
+        最近平台导出归档编号 <code>{{ lastPlatformExport.checkId }}</code>
+        <template v-if="lastPlatformExport.revision !== null"> · 第 {{ lastPlatformExport.revision }} 版</template>
+        <template v-if="lastPlatformExport.objectIndex !== null"> · 对象序号 {{ lastPlatformExport.objectIndex }}</template>。
+        {{ lastPlatformExport.complete ? '归档响应头齐全。' : '响应头不完整：' + lastPlatformExport.warnings.join('；') + '。不能视为完整归档回执。' }}
+      </template>
+      <template v-else>最近一次平台导出已发起下载，但响应缺少 X-Filing-Check-Id，未取得归档编号，不能显示为归档成功。</template>
+    </p>
 
     <AsyncState :loading="loading" :error="failure" @retry="load">
       <nav class="suite" aria-label="填报工具">
@@ -1720,8 +1755,8 @@ onScopeDispose(() => {
           @apply="mergeFields" @locate="jump" />
       </div>
     </V2RouteDialog>
-    <PreflightDialog v-if="preflightOpen" :guides="guideIndex" :pages="pages"
-      @close="preflightOpen = false" @locate="locate" @download="download" />
+    <PreflightDialog v-if="preflightOpen" :guides="guideIndex" :pages="pages" :prepare="platformCheckTarget"
+      @close="preflightOpen = false" @locate="locate" @archived="handlePlatformArchived" />
     <V2RouteDialog v-if="removing" :width="460" label="移除草稿" @close="removing = undefined">
       <div class="prompt">
         <h2>{{ removing === 'object' ? '移除当前对象和所属全部表六？' : '移除当前这张表六？' }}</h2>
@@ -1793,6 +1828,9 @@ onScopeDispose(() => {
 .task-alert-actions .button { white-space: normal; text-align: left; }
 .task-inline-error { margin: 0 0 12px; padding: 9px 12px; border-radius: 7px; color: #8d2c17; background: #fff1ed; }
 .task-inline-notice { margin: 0 0 12px; padding: 9px 12px; border-radius: 7px; color: #17613e; background: #edf8f1; }
+.platform-archive-notice { margin: 0 0 12px; padding: 9px 12px; border-radius: 7px; color: #17613e; background: #edf8f1; font-size: 13px; line-height: 1.65; overflow-wrap: anywhere; }
+.platform-archive-notice.incomplete { color: #6d3e05; background: #fff7e8; }
+.platform-archive-notice code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 .assistant { min-width: 0; }
 .batch-row, .batch-row label, .cell-heading {
   display: flex; gap: 10px; align-items: center; flex-wrap: wrap; font-size: 14px;

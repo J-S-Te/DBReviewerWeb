@@ -586,7 +586,7 @@ func routes(cfg settings, pool *pgxpool.Pool, records *cases.Service,
 	records.RegisterOperatorFilingRoutes(mux)
 	records.RegisterOperatorApplicationRoutes(mux)
 	operator.NewAssistantProxy(cfg.assistantURL, cfg.assistantToken).Register(mux)
-	filingassistant.New(pool).Register(mux)
+	filingassistant.New(pool, filingassistant.WithAssistant(cfg.assistantURL, cfg.assistantToken)).Register(mux)
 	implementation := implementations.New(pool, cfg.operator)
 	implementation.Register(mux)
 	knowledge.New(pool).Register(mux)

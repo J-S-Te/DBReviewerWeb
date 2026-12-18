@@ -1,54 +1,70 @@
 <script setup lang="ts">
 import { computed, onMounted, onScopeDispose, ref } from 'vue'
 import { ArrowRight, Download, ListChecks } from '@lucide/vue'
-import { reviewPages, type NumberedPage, type SkippedOption } from './batch'
+import type { NumberedPage } from './batch'
 import V2RouteDialog from '../../components/V2RouteDialog.vue'
+import { issueLabels, optionValues, pendingIssues, type Guide, type PreflightIssue } from './fields'
 import {
-  issueLabels, optionValues, pendingIssues,
-  type Guide, type PreflightIssue, type PreflightReport,
-} from './fields'
+  PlatformCheckController, checkActionAvailability, skipItemsFromReport,
+  type PlatformCheckState, type PlatformCheckTarget, type TaskExportResult,
+} from './platformChecks'
 
-const props = defineProps<{ guides: Map<string, Guide>; pages: NumberedPage[] }>()
+const props = defineProps<{ guides: Map<string, Guide>; pages: NumberedPage[]; prepare: () => Promise<PlatformCheckTarget> }>()
 const emit = defineEmits<{
   close: []
   locate: [id: string, issue: PreflightIssue]
-  download: [skip: SkippedOption[], draft: boolean]
+  archived: [result: TaskExportResult]
 }>()
-const report = ref<PreflightReport>()
-const failure = ref('')
-const filter = ref('')
-const controller = new AbortController()
+const state = ref<PlatformCheckState>({ phase: 'idle', error: '', busy: false, canExport: false })
+const controller = new PlatformCheckController({
+  prepare: () => props.prepare(),
+  guides: () => props.guides,
+  onState: next => { state.value = next },
+})
 const first = props.pages[0]!
 const extra = props.pages.slice(1).map(page => page.pending)
-const issues = computed(() => report.value?.issues ??
-  (failure.value ? pendingIssues(first.pending, props.guides, extra) : []))
-const skip = computed(() => issues.value.filter(i => i.code === 'invalid_option'))
+/** 官方规则问题与已有本机 AI 待核仅并列展示；可跳过项只从已校验的官方报告生成。 */
+const official = computed(() => state.value.report?.report.issues ?? [])
+const localPending = computed(() => pendingIssues(first.pending, props.guides, extra))
+const issues = computed(() => [...localPending.value, ...official.value])
+const skipItems = computed(() => state.value.report ? skipItemsFromReport(state.value.report.report) : [])
+const failure = computed(() => state.value.phase === 'error' || state.value.phase === 'blocked')
+const busy = computed(() => state.value.busy)
+const filter = ref('')
 const categories = computed(() => Object.entries(issueLabels).map(([code, label]) => ({
   code, label, count: issues.value.filter(i => i.code === code).length,
 })).filter(item => item.count))
 const visible = computed(() => issues.value.filter(i => !filter.value || i.code === filter.value))
+const archive = computed(() => state.value.archive)
+const archiveRevision = computed(() => archive.value?.revision ?? state.value.report?.revision ?? null)
+const actions = computed(() => checkActionAvailability(state.value, issues.value.length > 0))
 
-/**
- * 用途 打开面板时复用本栏核对的全量规则，失败时明确提示尚未检查。
- * 参数 无。
- * 返回值 检查任务，关闭后取消，不保存预检数据。
- */
-async function review() {
-  failure.value = ''
+function review() {
+  if (!busy.value) void controller.runPreflight()
+}
+
+/** 只有控制器确认保存版本未变、ZIP 校验通过并取得归档响应头后才触发浏览器下载。 */
+async function exportNow() {
+  if (busy.value || !state.value.canExport) return
+  const result = await controller.exportDraft()
+  if (!result) return
+  const url = URL.createObjectURL(result.blob)
   try {
-    const result = await reviewPages(props.pages, props.guides, controller.signal)
-    if (!controller.signal.aborted) report.value = result
-  } catch (error) {
-    if (!controller.signal.aborted) failure.value = error instanceof Error &&
-      !(error instanceof TypeError || error instanceof SyntaxError) ? error.message : '预检服务暂时不可用'
+    const link = document.createElement('a')
+    link.href = url
+    link.download = '等保备案与定级报告标准材料包' + (archiveRevision.value ? '-第' + archiveRevision.value + '版' : '') + '.zip'
+    link.click()
+    emit('archived', result)
+  } finally {
+    setTimeout(() => URL.revokeObjectURL(url), 30000)
   }
 }
 
-/**
- * 用途 仅在本机并列展示涉及冲突的填写值，将印刷编号还原成选项名称。
- * 参数 id 为当前问题或关联项的标识，issue 指明所在表六。
- * 返回值 对照文字，空值显示未填写。
- */
+function requestClose() {
+  if (!busy.value) emit('close')
+}
+
+/** 仅在本机并列展示涉及冲突的填写值，将印刷编号还原成选项名称。 */
 function display(id: string, issue: PreflightIssue) {
   const rule = props.guides.get(id)?.validatorRule
   const page = id.startsWith('form_t6_') ? props.pages[issue.sheetIndex ?? 0]! : first
@@ -56,34 +72,56 @@ function display(id: string, issue: PreflightIssue) {
   return (rule?.options ? optionValues(rule, value).join('；') : value) || '未填写'
 }
 
-onMounted(review)
-onScopeDispose(() => controller.abort())
+onMounted(() => { void controller.runPreflight() })
+onScopeDispose(() => controller.dispose())
 </script>
 
 <template>
-  <V2RouteDialog label="导出前预检" :width="730" @close="emit('close')">
-    <div class="preflight">
+  <V2RouteDialog label="导出前预检" :width="730" @close="requestClose">
+    <div class="preflight" :aria-busy="busy">
       <h2><ListChecks :size="21" />导出前预检</h2>
       <div aria-live="polite">
-        <p v-if="failure" class="error-message">预检未完成。{{ failure }}。可重试或仅导出草稿。</p>
-        <p v-else-if="!report">正在核对备案表和定级报告…</p>
-        <p v-else>
-          已检查两份材料共 {{ report.checkedCount }} 项，
-          <strong>{{ issues.length ? '有 ' + issues.length + ' 处需要核对' : '未发现规则问题' }}</strong>。
-          {{ issues.length ? '点击问题或关联栏位返回填写。' : '请另行核实事实、附件及签章。' }}
+        <p v-if="state.phase === 'preparing'">正在保存当前修改到平台并确认修订…</p>
+        <p v-else-if="state.phase === 'preflighting'">正在核验平台已保存版本的当前对象…</p>
+        <p v-else-if="state.phase === 'exporting'">正在生成并归档 ZIP 材料包，核对保存版本与归档响应…</p>
+        <p v-else-if="failure" class="error-message" role="alert">
+          {{ state.report ? '导出未完成。' : '预检未完成。' }}{{ state.error }}
+          {{ state.report ? '' : '本次没有通过结论；可重试或按下方说明尝试导出草稿。' }}
         </p>
+        <p v-else-if="state.report" class="success-summary">
+          已检查平台<strong>第 {{ state.report.revision }} 版</strong>的当前对象，共 {{ state.report.report.checkedCount }} 项，
+          <strong v-if="official.length">发现 {{ official.length }} 处规则问题</strong><strong v-else>未发现已执行规则的问题</strong>。
+          <template v-if="localPending.length">另有 {{ localPending.length }} 项本机 AI 待核提示，不计入本次平台预检结论。</template>
+          {{ official.length || localPending.length ? '点击问题或关联栏位返回填写。' : '请另行核实事实、附件及签章。' }}
+        </p>
+        <p v-else>尚未取得平台规则预检结果。本机已有待核提示不等于平台预检结果。</p>
+      </div>
+      <p v-if="state.report" class="archive-line">
+        平台归档预检编号 <code>{{ state.report.checkId }}</code> · 第 {{ state.report.revision }} 版 · 对象序号 {{ state.report.objectIndex }}。
+      </p>
+      <div v-if="archive" class="archive-box" :class="{ incomplete: !archive.complete }" role="status">
+        <template v-if="archive.checkId">
+          <strong>{{ archive.complete ? '平台已归档本次导出' : '下载已发起，但归档响应信息不完整' }}</strong>
+          <p>导出归档编号：<code>{{ archive.checkId }}</code><template v-if="archive.revision !== null"> · 第 {{ archive.revision }} 版</template><template v-if="archive.objectIndex !== null"> · 对象序号 {{ archive.objectIndex }}</template></p>
+          <p v-if="archive.resultDigest" class="digest">结果摘要（SHA-256）：<code :title="archive.resultDigest">{{ archive.resultDigest }}</code></p>
+          <p v-if="archive.warnings.length" class="warning">{{ archive.warnings.join('；') }}。不能视为完整归档回执。</p>
+        </template>
+        <template v-else>
+          <strong>下载已发起，但平台未返回归档编号</strong>
+          <p class="warning">{{ archive.warnings.join('；') }}。无法确认本次导出已在平台归档，不显示为归档成功。</p>
+        </template>
       </div>
       <template v-if="issues.length">
         <div class="filters" role="group" aria-label="问题类型">
-          <button type="button" :aria-pressed="!filter" @click="filter = ''">全部 {{ issues.length }}</button>
-          <button v-for="item in categories" :key="item.code" type="button"
+          <button type="button" :aria-pressed="!filter" :disabled="busy" @click="filter = ''">全部 {{ issues.length }}</button>
+          <button v-for="item in categories" :key="item.code" type="button" :disabled="busy"
             :aria-pressed="filter === item.code" @click="filter = item.code">
             {{ item.label }} {{ item.count }}
           </button>
         </div>
         <ol :key="filter" aria-label="预检问题">
-          <li v-for="(issue, index) in visible" :key="index">
-            <button type="button" class="problem" @click="emit('locate', issue.fieldId, issue)">
+          <li v-for="(issue, index) in visible" :key="issue.code + '-' + issue.fieldId + '-' + index">
+            <button type="button" class="problem" :disabled="busy" @click="emit('locate', issue.fieldId, issue)">
               <span class="tag">{{ issueLabels[issue.code] }}</span>
               <span>
                 <strong>
@@ -99,7 +137,7 @@ onScopeDispose(() => controller.abort())
               <ArrowRight :size="16" />
             </button>
             <div v-if="issue.relatedFieldIds?.length" class="peers">
-              <button v-for="id in issue.relatedFieldIds" :key="id" type="button"
+              <button v-for="id in issue.relatedFieldIds" :key="id" type="button" :disabled="busy"
                 @click="emit('locate', id, issue)">
                 {{ guides.get(id)?.section }} · {{ display(id, issue) }}
               </button>
@@ -107,16 +145,20 @@ onScopeDispose(() => controller.abort())
           </li>
         </ol>
       </template>
-      <p v-if="skip.length" class="warning">
-        有 {{ skip.length }} 处选框无法映射，草稿 Word 将留空这些选框，本机原值保留。
+      <p v-if="!state.report && localPending.length" class="warning">
+        以上仅为本页已有的核对提示，不是本次平台规则预检结论，不能据此判断通过。
+      </p>
+      <p v-if="skipItems.length" class="warning">
+        有 {{ skipItems.length }} 处已归档的无效选框将在本次平台导出的副本中跳过，不修改草稿原值。
       </p>
       <footer>
-        <small>本次不调用模型。AI 待核对项来自本机已有检查。</small>
-        <button v-if="failure" type="button" class="button neutral" @click="review">重新预检</button>
-        <button v-else type="button" class="button neutral" @click="emit('close')">返回填写</button>
-        <button v-if="report || failure" type="button" class="button primary"
-          @click="emit('download', skip, !report || issues.length > 0)">
-          <Download :size="15" />{{ issues.length || failure ? '仍然导出草稿' : '下载标准 Word 材料包' }}
+        <small>规则预检与导出使用平台已保存版本，不调用模型；本机 AI 待核与平台规则问题分开标注。</small>
+        <button v-if="actions.retryVisible" type="button" class="button neutral" :disabled="actions.retryDisabled" @click="review">
+          {{ actions.retryLabel }}
+        </button>
+        <button type="button" class="button neutral" :disabled="actions.closeDisabled" @click="requestClose">返回填写</button>
+        <button v-if="actions.exportVisible" type="button" class="button primary" :disabled="actions.exportDisabled" @click="exportNow">
+          <Download :size="15" />{{ actions.exportLabel }}
         </button>
       </footer>
     </div>
@@ -152,6 +194,13 @@ b { color: var(--primary); margin-top: 4px; }
 footer { justify-content: end; border-top: 1px solid var(--line); padding-top: 12px; }
 small { margin-right: auto; color: var(--muted); }
 .warning { color: #91520b; }
+.success-summary { color: var(--text); }
+.error-message { color: #942f1e; }
+.archive-line { color: var(--muted); font-size: 12px; }
+code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; }
+.archive-box { display: grid; gap: 4px; padding: 10px 12px; border-radius: 8px; border: 1px solid #8ab99c; background: #edf8f1; color: #155736; font-size: 12px; }
+.archive-box.incomplete { border-color: #d7a24c; background: #fff7e8; color: #6d3e05; }
+.archive-box .digest code { display: inline-block; max-width: 100%; word-break: break-all; }
 @media (max-width: 580px) {
   .preflight { clear: both; padding: 0; gap: 9px; }
   ol { max-height: 36dvh; }

@@ -20,6 +20,9 @@ const (
 	AssistantTaskVersions    = "GET /api/operator/filing-assistant/tasks/{id}/versions"
 	AssistantTaskVersion     = "GET /api/operator/filing-assistant/tasks/{id}/versions/{revision}"
 	AssistantTaskRestore     = "POST /api/operator/filing-assistant/tasks/{id}/restore"
+	AssistantTaskPreflight   = "POST /api/operator/filing-assistant/tasks/{id}/preflight"
+	AssistantTaskExports     = "POST /api/operator/filing-assistant/tasks/{id}/exports"
+	AssistantTaskCheck       = "GET /api/operator/filing-assistant/tasks/{id}/checks/{checkId}"
 	ExternalProcessingHeader = "X-Authorize-External-Processing"
 )
 
@@ -42,7 +45,8 @@ func assistantPattern(pattern string) bool {
 func assistantTaskPattern(pattern string) bool {
 	switch pattern {
 	case AssistantTasks, AssistantTaskCreate, AssistantTask, AssistantTaskSave,
-		AssistantTaskVersions, AssistantTaskVersion, AssistantTaskRestore:
+		AssistantTaskVersions, AssistantTaskVersion, AssistantTaskRestore,
+		AssistantTaskPreflight, AssistantTaskExports, AssistantTaskCheck:
 		return true
 	}
 	return false

@@ -16,6 +16,13 @@ type memoryStore struct {
 	mu       sync.Mutex
 	tasks    map[string]*memoryTask
 	requests map[string]memoryRequest
+	checks   map[string]memoryCheck
+}
+
+type memoryCheck struct {
+	unitID  string
+	ownerID string
+	check   storedCheck
 }
 
 type memoryTask struct {
@@ -40,7 +47,7 @@ type memoryRequest struct {
 }
 
 func newMemoryStore() *memoryStore {
-	return &memoryStore{tasks: make(map[string]*memoryTask), requests: make(map[string]memoryRequest)}
+	return &memoryStore{tasks: make(map[string]*memoryTask), requests: make(map[string]memoryRequest), checks: make(map[string]memoryCheck)}
 }
 
 func (m *memoryStore) now() time.Time { return time.Now().UTC().Truncate(time.Microsecond) }
@@ -235,4 +242,69 @@ func (m *memoryStore) restore(_ context.Context, unitID, ownerID string, cmd res
 	task.updatedAt = now
 	m.requests[opKey(unitID, ownerID, cmd.OperationID)] = memoryRequest{action: actionRestore, digest: cmd.RequestDigest, taskID: task.id, revision: newRevision}
 	return Receipt{TaskID: task.id, Revision: newRevision}, nil
+}
+
+func cloneStoredCheck(check storedCheck) storedCheck {
+	cloned := check
+	if check.Report != nil {
+		report := preflightReport{CheckedCount: check.Report.CheckedCount, Issues: append([]preflightIssue(nil), check.Report.Issues...)}
+		cloned.Report = &report
+	}
+	cloned.SkipItems = append([]skipItem(nil), check.SkipItems...)
+	return cloned
+}
+
+func (m *memoryStore) createCheck(_ context.Context, unitID, ownerID string, record storedCheck) (storedCheck, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, err := m.scopedLocked(unitID, ownerID, record.TaskID); err != nil {
+		return storedCheck{}, err
+	}
+	found := false
+	for _, revision := range m.tasks[record.TaskID].revisions {
+		if revision.Revision == record.Revision {
+			found = true
+		}
+	}
+	if !found {
+		return storedCheck{}, errNotFound
+	}
+	record.ID = testUUID()
+	record.CreatedAt = m.now()
+	if record.SkipItems == nil {
+		record.SkipItems = []skipItem{}
+	}
+	m.checks[record.ID] = memoryCheck{unitID: unitID, ownerID: ownerID, check: cloneStoredCheck(record)}
+	return cloneStoredCheck(record), nil
+}
+
+func (m *memoryStore) getCheck(_ context.Context, unitID, ownerID, taskID, checkID string) (storedCheck, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	item, ok := m.checks[checkID]
+	if !ok || item.unitID != unitID || item.ownerID != ownerID || item.check.TaskID != taskID {
+		return storedCheck{}, errNotFound
+	}
+	return cloneStoredCheck(item.check), nil
+}
+
+func (m *memoryStore) latestPreflight(_ context.Context, unitID, ownerID, taskID string, revision int64, objectIndex int, resourceVersion string) (storedCheck, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var best *storedCheck
+	for _, item := range m.checks {
+		check := item.check
+		if item.unitID != unitID || item.ownerID != ownerID || check.TaskID != taskID || check.Kind != checkKindPreflight ||
+			check.Revision != revision || check.ObjectIndex != objectIndex || check.ResourceVersion != resourceVersion {
+			continue
+		}
+		if best == nil || check.CreatedAt.After(best.CreatedAt) || (check.CreatedAt.Equal(best.CreatedAt) && check.ID > best.ID) {
+			copy := check
+			best = &copy
+		}
+	}
+	if best == nil {
+		return storedCheck{}, false, nil
+	}
+	return cloneStoredCheck(*best), true, nil
 }

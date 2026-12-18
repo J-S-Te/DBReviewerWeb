@@ -1,0 +1,211 @@
+package filingassistant
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+)
+
+const (
+	generationToken = "platform-generation-test-token"
+	generationRV    = "rv1-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	generationRVOld = "rv1-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+)
+
+var generationGuides = []assistantGuide{
+	{FieldID: "form_cover_unit_name", ValidatorRule: guideRule{Type: "text"}},
+	{FieldID: "form_t2_01_system_name", ValidatorRule: guideRule{Type: "text"}},
+	{FieldID: "form_t6_01_name", ValidatorRule: guideRule{Type: "text"}},
+	{FieldID: "form_t6_02_grade", ValidatorRule: guideRule{Type: "select", Options: []string{"第二级", "第三级"}}},
+}
+
+const generationContent = `{"schemaVersion":1,"shared":{"form_cover_unit_name":"生成测试大学"},"objects":[{"values":{"form_t2_01_system_name":"教务系统"},"sheets":[{"form_t6_01_name":"学生数据","form_t6_02_grade":"非法甲"},{"form_t6_01_name":"选课数据","form_t6_02_grade":"非法乙"}]}],"selected":0}`
+
+type recordedAssistantRequest struct {
+	Method string
+	Path   string
+	Header http.Header
+	Body   []byte
+}
+
+type fakeAssistant struct {
+	t               *testing.T
+	server          *httptest.Server
+	mu              sync.Mutex
+	token           string
+	currentRV       string
+	guides          []assistantGuide
+	issues          []preflightIssue
+	archive         []byte
+	requests        []recordedAssistantRequest
+	guideStatus     int
+	preflightStatus int
+	exportStatus    int
+	problemCode     string
+	rawPreflight    []byte
+	badCheckedCount bool
+}
+
+func newFakeAssistant(t *testing.T) *fakeAssistant {
+	t.Helper()
+	fake := &fakeAssistant{t: t, token: generationToken, currentRV: generationRV, guides: generationGuides,
+		archive: []byte("PK\x03\x04fake-export-archive")}
+	fake.server = httptest.NewServer(http.HandlerFunc(fake.serve))
+	t.Cleanup(fake.server.Close)
+	return fake
+}
+
+func (fake *fakeAssistant) client() assistantGateway {
+	return newAssistantClient(fake.server.URL, fake.token)
+}
+
+func (fake *fakeAssistant) count(method, path string) int {
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	count := 0
+	for _, request := range fake.requests {
+		if request.Method == method && request.Path == path {
+			count++
+		}
+	}
+	return count
+}
+
+func (fake *fakeAssistant) recorded(method, path string) []recordedAssistantRequest {
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	result := make([]recordedAssistantRequest, 0)
+	for _, request := range fake.requests {
+		if request.Method == method && request.Path == path {
+			result = append(result, request)
+		}
+	}
+	return result
+}
+
+func writeFakeAssistantJSON(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(value)
+}
+
+func (fake *fakeAssistant) fail(w http.ResponseWriter, status int, code string) {
+	writeFakeAssistantJSON(w, status, map[string]any{"error": map[string]string{"code": code, "message": "fake assistant problem"}})
+}
+
+func (fake *fakeAssistant) serve(w http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(io.LimitReader(r.Body, 5<<20))
+	record := recordedAssistantRequest{Method: r.Method, Path: r.URL.Path, Header: r.Header.Clone(), Body: append([]byte(nil), body...)}
+	fake.mu.Lock()
+	fake.requests = append(fake.requests, record)
+	currentRV, token, issues, guideStatus, preflightStatus, exportStatus, problemCode := fake.currentRV, fake.token, append([]preflightIssue(nil), fake.issues...), fake.guideStatus, fake.preflightStatus, fake.exportStatus, fake.problemCode
+	rawPreflight, badCheckedCount, archive, guides := append([]byte(nil), fake.rawPreflight...), fake.badCheckedCount, append([]byte(nil), fake.archive...), append([]assistantGuide(nil), fake.guides...)
+	fake.mu.Unlock()
+	if r.Header.Get("Authorization") != "Bearer "+token {
+		fake.fail(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	if len(r.Header.Values("Cookie")) != 0 {
+		fake.t.Errorf("平台出站请求不应携带 Cookie")
+	}
+	if len(r.Header.Values(assistantResourceVersionHeader)) != 1 || r.Header.Get(assistantResourceVersionHeader) != currentRV {
+		fake.fail(w, http.StatusConflict, "resource_version_mismatch")
+		return
+	}
+	switch {
+	case r.Method == http.MethodGet && r.URL.Path == "/v1/guides":
+		if guideStatus != 0 {
+			fake.fail(w, guideStatus, problemCode)
+			return
+		}
+		writeFakeAssistantJSON(w, http.StatusOK, guides)
+	case r.Method == http.MethodPost && r.URL.Path == "/v1/documents/preflight":
+		if preflightStatus != 0 {
+			fake.fail(w, preflightStatus, problemCode)
+			return
+		}
+		var packet preflightRequestWire
+		if err := json.Unmarshal(body, &packet); err != nil {
+			fake.fail(w, http.StatusBadRequest, "invalid_json")
+			return
+		}
+		if len(rawPreflight) != 0 {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(rawPreflight)
+			return
+		}
+		t6Count := 0
+		for _, guide := range guides {
+			if dataFieldRE.MatchString(guide.FieldID) {
+				t6Count++
+			}
+		}
+		report := preflightReport{CheckedCount: len(guides) + t6Count*len(packet.AdditionalDataSheets), Issues: issues}
+		if report.Issues == nil {
+			report.Issues = []preflightIssue{}
+		}
+		if badCheckedCount {
+			report.CheckedCount++
+		}
+		writeFakeAssistantJSON(w, http.StatusOK, report)
+	case r.Method == http.MethodPost && r.URL.Path == "/v1/documents/export":
+		if exportStatus != 0 {
+			fake.fail(w, exportStatus, problemCode)
+			return
+		}
+		var exported exportRequestWire
+		if err := json.Unmarshal(body, &exported); err != nil || exported.FormFormat != "doc+docx" {
+			fake.fail(w, http.StatusBadRequest, "invalid_json")
+			return
+		}
+		w.Header().Set("Content-Type", "application/zip")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(archive)
+	default:
+		fake.fail(w, http.StatusNotFound, "not_found")
+	}
+}
+
+func (fake *fakeAssistant) requestBodyString(method, path string, index int) string {
+	fake.t.Helper()
+	records := fake.recorded(method, path)
+	if index >= len(records) {
+		fake.t.Fatalf("缺少 %s %s 请求，实际 %d 条", method, path, len(records))
+	}
+	return string(records[index].Body)
+}
+
+func newGenerationHarness(t *testing.T) (*testHarness, *fakeAssistant) {
+	t.Helper()
+	h := newTestHarness(t)
+	fake := newFakeAssistant(t)
+	h.service.assistant = fake.client()
+	return h, fake
+}
+
+func decodeSentPreflight(t *testing.T, raw string) (map[string]any, preflightRequestWire) {
+	t.Helper()
+	var generic map[string]any
+	if err := json.Unmarshal([]byte(raw), &generic); err != nil {
+		t.Fatal(err)
+	}
+	var typed preflightRequestWire
+	if err := json.Unmarshal([]byte(raw), &typed); err != nil {
+		t.Fatal(err)
+	}
+	return generic, typed
+}
+
+func containsGenerationMarker(value string) bool {
+	for _, marker := range []string{"_pendingChecks", "_wordDetails", "_current", "_chunk_", "formFormat", "proofImages"} {
+		if strings.Contains(value, marker) {
+			return true
+		}
+	}
+	return false
+}
