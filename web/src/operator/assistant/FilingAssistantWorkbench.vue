@@ -43,6 +43,7 @@ import { automatic, batchPart, newBatch, newObject, newPage, numberedPages, type
 import { addressID, addressLine, addressParts, groupCells } from './cells'
 import PreflightDialog from './PreflightDialog.vue'
 import DeepCheckPanel from './DeepCheckPanel.vue'
+import HandoffPanel from './HandoffPanel.vue'
 import {
   assistantRequest, conflictingObjects, draftKey, relatedFields, inactiveFields, reuseOptions,
   fieldIssues, retainedFields, optionValues, proofIDs, proofData,
@@ -53,17 +54,18 @@ import {
 
 const panels = {
   interview: '访谈与事实', import: '导入 Word（旧版）', draft_set: '整套起草', grade: '定级与清单',
-  extract: '审核取证（平台）', ocr: '证明识别', selfcheck: '跨材料自查', deepcheck: '草稿深度自查', portal: '历史与补正', library: '草稿与资料', preview: 'Word 预览',
+  extract: '审核取证（平台）', ocr: '证明识别', selfcheck: '跨材料自查', deepcheck: '草稿深度自查', handoff: '送审清单', portal: '历史与补正', library: '草稿与资料', preview: 'Word 预览',
 }
 type Tool = keyof typeof panels
 const shortcuts: Tool[][] = [
-  ['extract', 'interview', 'import', 'draft_set'], ['grade', 'ocr', 'selfcheck', 'deepcheck'], ['portal', 'library'],
+  ['extract', 'interview', 'import', 'draft_set'], ['grade', 'ocr', 'selfcheck', 'deepcheck'], ['handoff', 'portal', 'library'],
 ]
 const tool = ref<Tool>()
 const incoming = shallowRef<File>()
 const panelError = ref('')
 const platformImportBusy = ref(false)
 const deepCheckBusy = ref(false)
+const handoffBusy = ref(false)
 const changedElsewhere = ref(false)
 let saved: string | null = null
 const activeTask = ref<TaskDetail | null>(null)
@@ -1003,6 +1005,7 @@ function applyImportTaskDetail(detail: TaskDetail, change: ImportTaskChange) {
 function closeToolDialog() {
   if (tool.value === 'extract' && platformImportBusy.value) return
   if (tool.value === 'deepcheck' && deepCheckBusy.value) return
+  if (tool.value === 'handoff' && handoffBusy.value) return
   openTool()
 }
 
@@ -1953,6 +1956,10 @@ onScopeDispose(() => {
           :current-revision="taskSaveState.confirmedRevision ?? activeTask?.currentRevision ?? 0"
           :selected-object-index="batch.selected" :draft-fingerprint="draftFingerprint" :prepare="platformCheckTarget"
           @busy="deepCheckBusy = $event" @locate="locateDeepCheck" />
+        <HandoffPanel v-else-if="tool === 'handoff'" :owner="owner" :task-id="activeTask?.id || ''"
+          :current-revision="taskSaveState.confirmedRevision ?? activeTask?.currentRevision ?? 0"
+          :selected-object-index="batch.selected" :draft-fingerprint="draftFingerprint" :prepare="platformCheckTarget"
+          :last-export="lastPlatformExport" @busy="handoffBusy = $event" @export="reviewAll" />
         <MaterialTools v-else-if="tool === 'import' || tool === 'ocr' || tool === 'preview'"
           :guides="guides" :values="values" :pages="pages" :mode="tool"
           :incoming="incoming" @merge="mergeFields" @reset-error="panelError = ''" @locate="jump" />
