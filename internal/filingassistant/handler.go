@@ -37,6 +37,7 @@ type Service struct {
 	store     dataStore
 	principal func(context.Context) (access.Principal, bool)
 	assistant assistantGateway
+	reviewer  reviewerGateway
 }
 
 // Option 只允许装配阶段注入固定资源依赖，不能由 HTTP 请求覆盖。
@@ -46,6 +47,12 @@ type Option func(*Service)
 // 参数缺失或格式不合法时保持未启用，相关端点明确返回 503。
 func WithAssistant(baseURL, token string) Option {
 	return func(service *Service) { service.assistant = newAssistantClient(baseURL, token) }
+}
+
+// WithReviewer 为任务导入配置唯一可信的审核取证源和内部服务令牌。
+// 参数缺失或格式不合法时保持未启用，导入与采纳相关端点明确返回 503。
+func WithReviewer(baseURL, token string) Option {
+	return func(service *Service) { service.reviewer = newReviewerClient(baseURL, token) }
 }
 
 // New 用途：创建运营者填报任务服务。
@@ -75,6 +82,11 @@ func (s *Service) Register(mux *http.ServeMux) {
 	mux.HandleFunc(access.AssistantTaskPreflight, s.preflight)
 	mux.HandleFunc(access.AssistantTaskExports, s.exports)
 	mux.HandleFunc(access.AssistantTaskCheck, s.getCheck)
+	mux.HandleFunc(access.AssistantTaskImportCreate, s.createImport)
+	mux.HandleFunc(access.AssistantTaskImport, s.getImport)
+	mux.HandleFunc(access.AssistantTaskImportOriginal, s.getImportOriginal)
+	mux.HandleFunc(access.AssistantTaskImportApply, s.applyImport)
+	mux.HandleFunc(access.AssistantTaskImportUndo, s.undoImport)
 }
 
 // actor 只信任权限上下文中的会话身份；任务所属单位与所有者不从请求体或查询读取。
@@ -535,6 +547,12 @@ type revisionConflictResponse struct {
 	UpdatedAt       time.Time `json:"updatedAt"`
 }
 
+type undoConflictResponse struct {
+	Code      string         `json:"code"`
+	Message   string         `json:"message"`
+	Conflicts []fieldLocator `json:"conflicts"`
+}
+
 // writeError 只输出白名单错误结构。版本冲突只附带当前修订号与更新时间，不泄露任务内容、标题或归属。
 func (s *Service) writeError(w http.ResponseWriter, operation string, err error) {
 	var conflict *revisionConflict
@@ -543,6 +561,16 @@ func (s *Service) writeError(w http.ResponseWriter, operation string, err error)
 			Code: "revision_conflict", Message: "任务已被更新，请合并后再保存。",
 			CurrentRevision: conflict.CurrentRevision, UpdatedAt: conflict.UpdatedAt,
 		})
+		return
+	}
+	var undoBlocked *undoConflict
+	if errors.As(err, &undoBlocked) {
+		conflicts := undoBlocked.Fields
+		if conflicts == nil {
+			conflicts = []fieldLocator{}
+		}
+		httpx.JSON(w, http.StatusConflict, undoConflictResponse{Code: "undo_conflict",
+			Message: "部分目标字段在采纳后已被修改，未撤销本批，请先核对差异。", Conflicts: conflicts})
 		return
 	}
 	switch {
@@ -564,6 +592,28 @@ func (s *Service) writeError(w http.ResponseWriter, operation string, err error)
 		httpx.Error(w, http.StatusGatewayTimeout, "assistant_timeout", "填报资源服务响应超时，请稍后重试。")
 	case errors.Is(err, errAssistantProtocol):
 		httpx.Error(w, http.StatusBadGateway, "assistant_failed", "填报资源服务返回异常，请稍后重试。")
+	case errors.Is(err, errReviewerNotConfigured):
+		httpx.Error(w, http.StatusServiceUnavailable, "reviewer_unavailable", "审核取证服务未配置，暂时不能导入或采纳材料。")
+	case errors.Is(err, errReviewerBusy):
+		httpx.Error(w, http.StatusTooManyRequests, "extraction_busy", "审核取证服务繁忙，请稍后重试。本次未生成候选。")
+	case errors.Is(err, errExtractionUnavailable):
+		httpx.Error(w, http.StatusServiceUnavailable, "extraction_unavailable", "审核取证服务暂时不可用，请稍后重试。本次未生成候选。")
+	case errors.Is(err, errExtractionTimeout):
+		httpx.Error(w, http.StatusGatewayTimeout, "extraction_timeout", "审核取证服务响应超时，请稍后重试。本次未生成候选。")
+	case errors.Is(err, errExtractionFailed):
+		httpx.Error(w, http.StatusBadGateway, "extraction_failed", "审核取证服务返回异常，无法生成候选。")
+	case errors.Is(err, errInvalidDocument):
+		httpx.Error(w, http.StatusBadRequest, "invalid_document", "请上传有效的单个 DOCX 原件，且不超过 20 MiB。")
+	case errors.Is(err, errImportStale):
+		httpx.Error(w, http.StatusConflict, "import_stale", "任务已产生新修订，该导入的候选已过期，请对当前版本重新提取。")
+	case errors.Is(err, errSelectionNotReady):
+		httpx.Error(w, http.StatusConflict, "selection_not_ready", "只能采纳状态为 ready 且具有明确字段和值的候选，请重新核对。")
+	case errors.Is(err, errSelectionConflict):
+		httpx.Error(w, http.StatusConflict, "selection_conflict", "所选候选不属于当前任务对象，或目标字段重复冲突，整批未写入。")
+	case errors.Is(err, errSheetRequired):
+		httpx.Error(w, http.StatusConflict, "sheet_required", "请为数据项候选明确选择当前对象的合法表六。")
+	case errors.Is(err, errNothingToUndo):
+		httpx.Error(w, http.StatusConflict, "nothing_to_undo", "该导入没有可撤销的采纳批次。")
 	case errors.Is(err, errOperationConflict):
 		httpx.Error(w, http.StatusConflict, "operation_conflict", "该操作编号已用于不同请求。")
 	case errors.Is(err, errNotFound), errors.Is(err, errRevisionNotFound):

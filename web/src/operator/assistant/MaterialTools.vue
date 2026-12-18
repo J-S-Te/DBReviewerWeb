@@ -214,8 +214,9 @@ onScopeDispose(clearResults)
 <template>
   <div class="tools">
     <template v-if="mode === 'import'">
-      <h3>导入已有材料</h3>
-      <p>优先使用本助手导出的 DOC、DOCX 或原始 ZIP，最大 12 MiB。识别在内网完成。</p>
+      <h3>旧版本机识别导入（兼容路径）</h3>
+      <p>只在本机草稿中识别并合并，不是平台审核取证：不生成平台候选清单、采纳回执或撤销批次，也不会自动保存为平台新修订。正式平台任务请使用工具栏「审核取证（平台）」。</p>
+      <p>兼容读取本助手导出的 DOC、DOCX 或原始 ZIP，最大 12 MiB；识别仍在内网完成，不调用模型。</p>
       <div class="bar">
         <input type="file" aria-label="选择备案材料" accept=".doc,.docx,.zip" :disabled="busy"
           @change="clearResults(); file = ($event.target as HTMLInputElement).files?.[0]">

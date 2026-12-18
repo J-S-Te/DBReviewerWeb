@@ -136,6 +136,11 @@ type dataStore interface {
 	createCheck(ctx context.Context, unitID, ownerID string, record storedCheck) (storedCheck, error)
 	getCheck(ctx context.Context, unitID, ownerID, taskID, checkID string) (storedCheck, error)
 	latestPreflight(ctx context.Context, unitID, ownerID, taskID string, revision int64, objectIndex int, resourceVersion string) (storedCheck, bool, error)
+	createImport(ctx context.Context, unitID, ownerID string, cmd createImportCommand) (importRecord, error)
+	getImport(ctx context.Context, unitID, ownerID, taskID, importID string) (importRecord, error)
+	getImportOriginal(ctx context.Context, unitID, ownerID, taskID, importID string) (importOriginal, error)
+	applyImport(ctx context.Context, unitID, ownerID string, cmd importApplyCommand) (Receipt, error)
+	undoImport(ctx context.Context, unitID, ownerID string, cmd importUndoCommand) (Receipt, error)
 }
 
 func digestHex(digest []byte) string { return fmt.Sprintf("%x", digest) }

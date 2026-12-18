@@ -7,16 +7,34 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
 
 // memoryStore 是仅用于无数据库 HTTP 测试的事务化替身；真实 SQL 语义由隔离 PostgreSQL 测试核对。
 type memoryStore struct {
-	mu       sync.Mutex
-	tasks    map[string]*memoryTask
-	requests map[string]memoryRequest
-	checks   map[string]memoryCheck
+	mu           sync.Mutex
+	tasks        map[string]*memoryTask
+	requests     map[string]memoryRequest
+	checks       map[string]memoryCheck
+	imports      map[string]memoryImport
+	applications []memoryApplication
+}
+
+type memoryImport struct {
+	unitID   string
+	ownerID  string
+	record   importRecord
+	original []byte
+}
+
+type memoryApplication struct {
+	unitID      string
+	ownerID     string
+	taskID      string
+	application importApplication
+	undone      bool
 }
 
 type memoryCheck struct {
@@ -47,7 +65,7 @@ type memoryRequest struct {
 }
 
 func newMemoryStore() *memoryStore {
-	return &memoryStore{tasks: make(map[string]*memoryTask), requests: make(map[string]memoryRequest), checks: make(map[string]memoryCheck)}
+	return &memoryStore{tasks: make(map[string]*memoryTask), requests: make(map[string]memoryRequest), checks: make(map[string]memoryCheck), imports: make(map[string]memoryImport)}
 }
 
 func (m *memoryStore) now() time.Time { return time.Now().UTC().Truncate(time.Microsecond) }
@@ -307,4 +325,168 @@ func (m *memoryStore) latestPreflight(_ context.Context, unitID, ownerID, taskID
 		return storedCheck{}, false, nil
 	}
 	return cloneStoredCheck(*best), true, nil
+}
+
+func cloneImportRecord(record importRecord) importRecord {
+	record.Extraction = append(json.RawMessage(nil), record.Extraction...)
+	record.Proposal = append(json.RawMessage(nil), record.Proposal...)
+	record.Counts = append(json.RawMessage(nil), record.Counts...)
+	return record
+}
+
+func (m *memoryStore) createImport(_ context.Context, unitID, ownerID string, cmd createImportCommand) (importRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	task, err := m.scopedLocked(unitID, ownerID, cmd.TaskID)
+	if err != nil {
+		return importRecord{}, err
+	}
+	if task.current != cmd.Revision {
+		return importRecord{}, &revisionConflict{CurrentRevision: task.current, UpdatedAt: task.updatedAt}
+	}
+	now := m.now()
+	id := testUUID()
+	record := importRecord{ID: id, TaskID: cmd.TaskID, Revision: cmd.Revision, ObjectIndex: cmd.ObjectIndex, MaterialKind: cmd.MaterialKind,
+		FileName: cmd.FileName, FileDigest: digestHex(cmd.FileDigest[:]), ExtractionStatus: cmd.ExtractionStatus,
+		ReviewerRevision: cmd.ReviewerRevision, ResourceVersion: cmd.ResourceVersion, GuideVersion: cmd.GuideVersion,
+		MappingVersion: cmd.MappingVersion, Extraction: append(json.RawMessage(nil), cmd.Extraction...),
+		Proposal: append(json.RawMessage(nil), cmd.Proposal...), Counts: append(json.RawMessage(nil), cmd.Counts...), CreatedAt: now}
+	m.imports[id] = memoryImport{unitID: unitID, ownerID: ownerID, record: cloneImportRecord(record), original: append([]byte(nil), cmd.OriginalBytes...)}
+	return cloneImportRecord(record), nil
+}
+
+func (m *memoryStore) importLocked(unitID, ownerID, taskID, importID string) (memoryImport, error) {
+	item, ok := m.imports[strings.ToLower(importID)]
+	if !ok || item.unitID != unitID || item.ownerID != ownerID || item.record.TaskID != taskID {
+		return memoryImport{}, errNotFound
+	}
+	return item, nil
+}
+
+func (m *memoryStore) getImport(_ context.Context, unitID, ownerID, taskID, importID string) (importRecord, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	item, err := m.importLocked(unitID, ownerID, taskID, importID)
+	if err != nil {
+		return importRecord{}, err
+	}
+	return cloneImportRecord(item.record), nil
+}
+
+func (m *memoryStore) getImportOriginal(_ context.Context, unitID, ownerID, taskID, importID string) (importOriginal, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	item, err := m.importLocked(unitID, ownerID, taskID, importID)
+	if err != nil {
+		return importOriginal{}, err
+	}
+	return importOriginal{FileName: item.record.FileName, FileDigest: item.record.FileDigest, Data: append([]byte(nil), item.original...)}, nil
+}
+
+func (m *memoryStore) applyImport(_ context.Context, unitID, ownerID string, cmd importApplyCommand) (Receipt, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if receipt, found, err := m.replayLocked(unitID, ownerID, cmd.OperationID, actionExtractionApply, cmd.RequestDigest); found {
+		return receipt, err
+	}
+	task, err := m.scopedLocked(unitID, ownerID, cmd.TaskID)
+	if err != nil {
+		return Receipt{}, err
+	}
+	if task.current != cmd.ExpectedRevision {
+		return Receipt{}, &revisionConflict{CurrentRevision: task.current, UpdatedAt: task.updatedAt}
+	}
+	item, err := m.importLocked(unitID, ownerID, cmd.TaskID, cmd.ImportID)
+	if err != nil {
+		return Receipt{}, err
+	}
+	if item.record.Revision != task.current {
+		return Receipt{}, errImportStale
+	}
+	proposal, err := parseProposalResponse(item.record.Proposal, item.record.ResourceVersion, item.record.ExtractionStatus)
+	if err != nil {
+		return Receipt{}, err
+	}
+	content, err := decodeStoredContent(task.revisions[len(task.revisions)-1].Content)
+	if err != nil {
+		return Receipt{}, errInvalidDraftContent
+	}
+	changes, proposalIDs, err := planImportApply(&content, item.record, proposal, cmd.Selections)
+	if err != nil {
+		return Receipt{}, err
+	}
+	updated, err := applyChangesToContent(content, changes, false)
+	if err != nil {
+		return Receipt{}, err
+	}
+	canonical, digest, err := normalizeUpdatedContent(updated)
+	if err != nil {
+		return Receipt{}, err
+	}
+	now := m.now()
+	parent := task.current
+	newRevision := parent + 1
+	task.revisions = append(task.revisions, RevisionDetail{Revision: newRevision, ParentRevision: &parent, Actor: ownerID, Source: actionExtractionApply, ChangeSummary: fmt.Sprintf("采纳提取候选（%d 项）", len(proposalIDs)), Content: cloneRaw(canonical), ContentDigest: digestHex(digest[:]), CreatedAt: now})
+	task.digests = append(task.digests, digest)
+	task.current = newRevision
+	task.updatedAt = now
+	application := importApplication{ID: testUUID(), ImportID: cmd.ImportID, ProposalIDs: append([]string(nil), proposalIDs...), Changes: append([]fieldChange(nil), changes...), BeforeRevision: parent, ResultRevision: newRevision}
+	m.applications = append(m.applications, memoryApplication{unitID: unitID, ownerID: ownerID, taskID: cmd.TaskID, application: application})
+	m.requests[opKey(unitID, ownerID, cmd.OperationID)] = memoryRequest{action: actionExtractionApply, digest: cmd.RequestDigest, taskID: task.id, revision: newRevision}
+	return Receipt{TaskID: task.id, Revision: newRevision}, nil
+}
+
+func (m *memoryStore) undoImport(_ context.Context, unitID, ownerID string, cmd importUndoCommand) (Receipt, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if receipt, found, err := m.replayLocked(unitID, ownerID, cmd.OperationID, actionExtractionUndo, cmd.RequestDigest); found {
+		return receipt, err
+	}
+	task, err := m.scopedLocked(unitID, ownerID, cmd.TaskID)
+	if err != nil {
+		return Receipt{}, err
+	}
+	if task.current != cmd.ExpectedRevision {
+		return Receipt{}, &revisionConflict{CurrentRevision: task.current, UpdatedAt: task.updatedAt}
+	}
+	if _, err := m.importLocked(unitID, ownerID, cmd.TaskID, cmd.ImportID); err != nil {
+		return Receipt{}, err
+	}
+	activeIndex := -1
+	for index := len(m.applications) - 1; index >= 0; index-- {
+		candidate := m.applications[index]
+		if candidate.unitID == unitID && candidate.ownerID == ownerID && candidate.taskID == cmd.TaskID && candidate.application.ImportID == strings.ToLower(cmd.ImportID) && !candidate.undone {
+			activeIndex = index
+			break
+		}
+	}
+	if activeIndex < 0 {
+		return Receipt{}, errNothingToUndo
+	}
+	application := &m.applications[activeIndex]
+	content, err := decodeStoredContent(task.revisions[len(task.revisions)-1].Content)
+	if err != nil {
+		return Receipt{}, errInvalidDraftContent
+	}
+	if conflicts := undoConflictLocators(content, application.application.Changes); len(conflicts) > 0 {
+		return Receipt{}, &undoConflict{Fields: conflicts}
+	}
+	updated, err := applyChangesToContent(content, application.application.Changes, true)
+	if err != nil {
+		return Receipt{}, err
+	}
+	canonical, digest, err := normalizeUpdatedContent(updated)
+	if err != nil {
+		return Receipt{}, err
+	}
+	now := m.now()
+	parent := task.current
+	newRevision := parent + 1
+	task.revisions = append(task.revisions, RevisionDetail{Revision: newRevision, ParentRevision: &parent, Actor: ownerID, Source: actionExtractionUndo, ChangeSummary: fmt.Sprintf("撤销提取候选采纳（%d 项）", len(application.application.ProposalIDs)), Content: cloneRaw(canonical), ContentDigest: digestHex(digest[:]), CreatedAt: now})
+	task.digests = append(task.digests, digest)
+	task.current = newRevision
+	task.updatedAt = now
+	application.undone = true
+	m.requests[opKey(unitID, ownerID, cmd.OperationID)] = memoryRequest{action: actionExtractionUndo, digest: cmd.RequestDigest, taskID: task.id, revision: newRevision}
+	return Receipt{TaskID: task.id, Revision: newRevision}, nil
 }

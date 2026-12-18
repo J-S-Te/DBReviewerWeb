@@ -21,6 +21,7 @@ const (
 	maxAssistantRequestBytes       = 4 << 20
 	maxGuideResponseBytes          = 8 << 20
 	maxPreflightResponseBytes      = 8 << 20
+	maxProposalResponseBytes       = 8 << 20
 	maxAssistantArchiveBytes       = 64 << 20
 	maxAssistantErrorBytes         = 64 << 10
 )
@@ -36,6 +37,7 @@ var (
 type assistantGateway interface {
 	getGuides(ctx context.Context, resourceVersion string) ([]assistantGuide, error)
 	runPreflight(ctx context.Context, resourceVersion string, body []byte) (preflightReport, error)
+	runExtractionProposals(ctx context.Context, resourceVersion string, body []byte) ([]byte, error)
 	runExport(ctx context.Context, resourceVersion string, body []byte) (*exportArtifact, error)
 }
 
@@ -123,7 +125,7 @@ func assistantStatusError(status int, body []byte) error {
 	if status == http.StatusGatewayTimeout {
 		return errAssistantTimeout
 	}
-	if status == http.StatusServiceUnavailable || status == http.StatusBadGateway {
+	if status == http.StatusServiceUnavailable {
 		return errAssistantUnavailable
 	}
 	return errAssistantProtocol
@@ -219,6 +221,14 @@ func (client *assistantClient) runPreflight(ctx context.Context, resourceVersion
 		return preflightReport{}, err
 	}
 	return parsePreflightReport(data)
+}
+
+// runExtractionProposals 把固定任务版本上的审核提取事实交给助手做纯内存映射，不传模型或浏览器内容。
+func (client *assistantClient) runExtractionProposals(ctx context.Context, resourceVersion string, body []byte) ([]byte, error) {
+	if len(body) == 0 || len(body) > 1<<20 {
+		return nil, errInvalidInput
+	}
+	return client.send(ctx, http.MethodPost, "/v1/documents/extraction-proposals", resourceVersion, body, "application/json", maxProposalResponseBytes)
 }
 
 func (client *assistantClient) runExport(ctx context.Context, resourceVersion string, body []byte) (*exportArtifact, error) {
