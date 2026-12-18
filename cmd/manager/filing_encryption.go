@@ -1,0 +1,46 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"strings"
+	"time"
+
+	"grade-business/internal/filingassistant"
+	"grade-business/migrations"
+)
+
+// encryptFilingData 在维护窗口按批转换旧明文；仅使用填报域独立密钥，与个人号码密钥互不复用。
+func encryptFilingData(ctx context.Context) error {
+	protector, err := filingassistant.LoadEncryptionProtectorFromEnv()
+	if err != nil {
+		return err
+	}
+	if protector == nil {
+		return errors.New("维护命令需要同时配置填报任务加密 RSA 私钥文件和索引密钥文件")
+	}
+	dsn := strings.TrimSpace(os.Getenv("GRADE_BUSINESS_DSN"))
+	if dsn == "" {
+		return errors.New("请配置目标数据库 GRADE_BUSINESS_DSN")
+	}
+	pool, err := connect(ctx, dsn)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	bounded, cancel := context.WithTimeout(ctx, 30*time.Minute)
+	defer cancel()
+	if err := migrations.Verify(bounded, pool); err != nil {
+		return errors.New("目标数据库结构未就绪，请先执行 migrate")
+	}
+	report, err := filingassistant.EncryptStoredFilingData(bounded, pool, protector)
+	if err != nil {
+		slog.Error("填报任务加密回填失败", "error_type", fmt.Sprintf("%T", err))
+		return errors.New("填报任务加密回填未全部完成，已提交批次保持加密、失败批次保留旧明文；核对密钥与数据后可重试")
+	}
+	slog.Info("填报任务加密回填完成", "revisions", report.Revisions, "imports", report.Imports, "deepChecks", report.DeepChecks, "handoffs", report.Handoffs)
+	return nil
+}

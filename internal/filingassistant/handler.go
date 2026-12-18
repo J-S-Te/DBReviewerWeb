@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"grade-business/internal/access"
 	"grade-business/internal/httpx"
+	"grade-business/internal/privacy"
 )
 
 var (
@@ -39,6 +40,17 @@ type Service struct {
 	assistant    assistantGateway
 	reviewer     reviewerGateway
 	deepReviewer deepReviewerGateway
+	protector    *privacy.Protector
+}
+
+// WithEncryption 为填报域启用应用层信封加密；nil 保持兼容明文模式。生产启动只能由校验通过的受限密钥文件注入。
+func WithEncryption(protector *privacy.Protector) Option {
+	return func(service *Service) {
+		service.protector = protector
+		if store, ok := service.store.(*postgresStore); ok {
+			store.protector = protector
+		}
+	}
 }
 
 // Option 只允许装配阶段注入固定资源依赖，不能由 HTTP 请求覆盖。
@@ -615,6 +627,8 @@ func (s *Service) writeError(w http.ResponseWriter, operation string, err error)
 		httpx.Error(w, http.StatusGatewayTimeout, "reviewer_timeout", "审核服务响应超时，无法完成深度自查。本次未保存检查记录。")
 	case errors.Is(err, errDeepReviewerFailed), errors.Is(err, errDeepAuditProtocol):
 		httpx.Error(w, http.StatusBadGateway, "reviewer_failed", "审核服务返回异常或无效的深度自查结果。本次未保存检查记录。")
+	case errors.Is(err, errFilingDecryption), errors.Is(err, errFilingEncryption):
+		httpx.Error(w, http.StatusServiceUnavailable, "storage_unavailable", "填报加密数据无法安全处理，请核对服务密钥配置或联系管理员。")
 	case errors.Is(err, errReviewerNotConfigured):
 		httpx.Error(w, http.StatusServiceUnavailable, "reviewer_unavailable", "审核取证服务未配置，暂时不能导入或采纳材料。")
 	case errors.Is(err, errReviewerBusy):
