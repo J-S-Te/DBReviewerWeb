@@ -90,10 +90,13 @@ function guardDraft() {
 
 /**
  * 用途 用本机版本保护批量更改前的草稿，写入成功后才替换页面内容。
- * 参数 next 为已确认的批次，label 为操作说明，merge 表示保留当前对象的补正任务。
+ * 参数 next 为已确认的批次，label 为操作说明，merge 表示保留当前对象的补正任务，
+ *      destination 为保存成功后展示的材料。
  * 返回值 无，失败时保留原稿和对话框。
  */
-function replaceDraft(next: Batch, label = '恢复版本', merge = false) {
+function replaceDraft(
+  next: Batch, label = '恢复版本', merge = false, destination: DocumentType = 'filing_form',
+) {
   try {
     if (!owner.value || unreadable.value) throw new Error('当前草稿不可安全写入，请先备份。')
     guardDraft()
@@ -120,7 +123,7 @@ function replaceDraft(next: Batch, label = '恢复版本', merge = false) {
     feedback.value = {}
     notice.value = label + '，已保存至本机。可从「草稿与资料」恢复更改前的版本。'
     draftStatus.value = '已保存至本机 ' + new Date().toLocaleTimeString('zh-CN')
-    switchStep('filing_form')
+    switchStep(destination)
   } catch (reason) {
     panelError.value = message(reason)
   }
@@ -142,8 +145,12 @@ function mergeFields(delta: Values, additional: Values[] = []) {
   const hidden = inactiveFields(guides.value, combined)
   const invalid = Object.keys(delta).some(id => !guideIndex.value.has(id) || automatic.test(id) ||
     hidden.has(id) || (proofIDs.includes(id) && !proofData.test(delta[id]!)))
-  if (invalid || additional.some(sheet => Object.keys(sheet).some(id =>
-    !id.startsWith('form_t6_') || !guideIndex.value.has(id) || automatic.test(id)))) {
+  const invalidSheet = additional.some(sheet => {
+    const inactive = inactiveFields(guides.value, sheet)
+    return Object.keys(sheet).some(id => !id.startsWith('form_t6_') ||
+      !guideIndex.value.has(id) || automatic.test(id) || inactive.has(id))
+  })
+  if (invalid || invalidSheet) {
     panelError.value = '含不适用或无法识别的栏目，请检查上级选项及模板版本。'
     return
   }
@@ -153,7 +160,11 @@ function mergeFields(delta: Values, additional: Values[] = []) {
       ...target.sheets[target.current]!.pending }, id, combined)
   }
   for (const sheet of additional) target.sheets.push({ ...newPage(), values: { ...sheet } })
-  replaceDraft(next, '填入 ' + Object.keys(delta).length + ' 项，追加表六 ' + additional.length + ' 张', true)
+  const ids = Object.keys(delta)
+  const reportOnly = tool.value === 'import' && !additional.length && ids.length > 0 &&
+    ids.every(id => guideIndex.value.get(id)?.docType === 'grading_report')
+  const label = `填入 ${ids.length} 项，追加表六 ${additional.length} 张`
+  replaceDraft(next, label, true, reportOnly ? 'grading_report' : 'filing_form')
 }
 
 const documents = [
@@ -1017,7 +1028,7 @@ onScopeDispose(() => {
           @review="reviewAll" @import="openTool('import', $event)" />
         <MaterialTools v-else-if="tool === 'import' || tool === 'ocr' || tool === 'preview'"
           :guides="guides" :values="values" :pages="pages" :mode="tool"
-          :incoming="incoming" @merge="mergeFields" @locate="jump" />
+          :incoming="incoming" @merge="mergeFields" @reset-error="panelError = ''" @locate="jump" />
         <Readiness v-else-if="tool === 'grade'" :guides="guides" :values="values" @locate="jump" @review="reviewAll" />
         <CompositionPanel v-else :guides="guides" :values="values" :pages="pages" :mode="tool"
           @apply="mergeFields" @locate="jump" />

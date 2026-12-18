@@ -60,9 +60,20 @@ export async function importMaterials(file: File, guides: Guide[], values: Value
   }
   const sheets = result.additionalDataSheets ?? []
   if (!Array.isArray(sheets) || sheets.length > 99) throw new Error(invalid)
-  const additional = sheets.map((sheet, index) => ({
-    index, values: candidates(sheet, allowed, 'sheet'),
-  })).filter(sheet => Object.keys(sheet.values).length)
+  // 每张追加表六都是新草稿，不得借用当前张或相邻张的上级选项。
+  const warnings = [...result.warnings]
+  const sheetGuides = guides.filter(g => g.fieldId.startsWith('form_t6_'))
+  const additional = sheets.flatMap((sheet, index) => {
+    const data = candidates(sheet, allowed, 'sheet')
+    const hidden = inactiveFields(sheetGuides, data)
+    const skipped = sheetGuides.filter(g => hidden.has(g.fieldId) && data[g.fieldId])
+    if (skipped.length) {
+      const names = skipped.map(g => g.section).join('、')
+      warnings.push(`原件第 ${index + 2} 张表六未满足上级条件，不带入${names}。`)
+      for (const g of skipped) delete data[g.fieldId]
+    }
+    return Object.keys(data).length ? [{ index, values: data }] : []
+  })
   const changes = guides.flatMap(({ fieldId, section, fact }) => {
     const before = values[fieldId] ?? ''
     const after = source[fieldId]
@@ -70,20 +81,37 @@ export async function importMaterials(file: File, guides: Guide[], values: Value
     return [{ fieldId, section, before, after, image: proofIDs.includes(fieldId),
       verify: Boolean(fact?.toLowerCase().endsWith('level')) }]
   })
-  return { changes, additional, warnings: result.warnings }
+  return { changes, additional, warnings }
 }
 
 /**
- * 用途 合并前重新按可见候选筛选，保留材料原有表六顺序，不覆盖未选择的数据。
- * 参数 result 为已验证的导入结果，ids 为勾选字段，sheets 为勾选的追加表索引。
- * 返回值 当前页待变更字段及追加页，不含自动编号。
+ * 用途 按本次勾选后形成的草稿判断条件，确认计数和实际写入共用同一结果。
+ * 参数 result 为识别差异，ids 和 sheets 为所选字段及追加张索引，guides 为有序指引，
+ *      current 为当前对象及本张表六的原稿。未选的上级仍取原稿值。
+ * 返回值 可写差异、原序追加张及本次不适用的差异和原因，保留原稿中的旧值。
  */
 export function materialSelection(
   result: Awaited<ReturnType<typeof importMaterials>>, ids: string[], sheets: number[],
+  guides: Guide[], current: Values,
 ) {
-  const entries = result.changes.filter(item => ids.includes(item.fieldId))
+  const chosen = new Set(ids)
+  const delta: Values = {}
+  for (const item of result.changes) {
+    if (chosen.has(item.fieldId)) delta[item.fieldId] = item.after
+  }
+  const hidden = inactiveFields(guides, { ...current, ...delta })
+  const index = new Map(guides.map(g => [g.fieldId, g]))
+  const excluded = new Map<string, string>()
+  for (const { fieldId } of result.changes) {
+    if (!hidden.has(fieldId)) continue
+    delete delta[fieldId]
+    const when = index.get(fieldId)!.showWhen!
+    const parent = index.get(when.fieldId)?.section ?? '上级栏目'
+    const options = [when.option, ...(when.alternatives ?? [])].join('、')
+    excluded.set(fieldId, `仅「${parent}」选中「${options}」时适用`)
+  }
   return {
-    delta: Object.fromEntries(entries.map(item => [item.fieldId, item.after])),
+    delta, excluded,
     additional: result.additional.filter(item => sheets.includes(item.index)).map(item => item.values),
   }
 }
