@@ -3,6 +3,7 @@ import type { Guide, Values, PendingChecks } from './fields.ts'
 import type { Batch, SkippedOption } from './batch.ts'
 import { getPlatformTask, taskOperationId, type TaskDetail, type TaskReceipt } from './platformTasks.ts'
 import type { PlatformCheckTarget } from './platformChecks.ts'
+import { quotaExceededMessage } from './platformQuotas.ts'
 
 const ROOT = '/api' as const
 const TASKS = '/operator/filing-assistant/tasks'
@@ -378,6 +379,8 @@ function conflictText(conflicts: unknown, guides: Guide[]) {
 
 /** 将取件、采纳、撤销和归档读取错误映射为可操作的中文说明，失败时不改写任务。 */
 export function importErrorMessage(error: unknown, action = '审核取证', guides: Guide[] = []) {
+  const quota = quotaExceededMessage(error)
+  if (quota) return quota
   if (error instanceof ImportContractError) return error.message
   if (error instanceof ApiError) {
     if (error.code === 'revision_conflict') {

@@ -2,6 +2,7 @@ import { ApiError, api, apiResponse } from '../../lib/api.ts'
 import { checkedReport, type Guide, type PreflightIssue, type PreflightReport } from './fields.ts'
 import type { SkippedOption } from './batch.ts'
 import type { SaveOutcome, SaveState } from './platformTasks.ts'
+import { quotaExceededMessage } from './platformQuotas.ts'
 
 const TASK_API_ROOT = '/api' as const
 const TASK_PATH = '/operator/filing-assistant/tasks'
@@ -184,6 +185,8 @@ function retryableExport(error: unknown) {
 
 /** 将平台错误和传输异常映射为明确中文说明，不用零问题或服务失败代替通过。 */
 export function checkErrorMessage(error: unknown, action = '预检') {
+  const quota = quotaExceededMessage(error)
+  if (quota) return quota
   if (error instanceof CheckBlockedError || error instanceof CheckContractError) return error.message
   if (error instanceof ApiError) {
     if (error.code === 'revision_conflict') {

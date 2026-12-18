@@ -75,6 +75,12 @@ func (s *postgresStore) create(ctx context.Context, unitID, ownerID string, cmd 
 	if found {
 		return replay(stored, actionCreate, cmd.RequestDigest)
 	}
+	if err := lockOwnerTaskQuota(ctx, tx, unitID, ownerID); err != nil {
+		return Receipt{}, err
+	}
+	if err := checkOwnerTaskQuota(ctx, tx, unitID, ownerID); err != nil {
+		return Receipt{}, err
+	}
 	var taskID string
 	err = tx.QueryRow(ctx, `INSERT INTO filing_tasks(unit_id, owner_user_id, title, resource_version)
 		VALUES($1, $2, $3, $4) RETURNING id::text`,
@@ -228,6 +234,9 @@ func (s *postgresStore) save(ctx context.Context, unitID, ownerID string, cmd sa
 		}
 		return Receipt{TaskID: cmd.TaskID, Revision: currentRevision}, nil
 	}
+	if err := checkRevisionQuota(ctx, tx, cmd.TaskID); err != nil {
+		return Receipt{}, err
+	}
 	newRevision := currentRevision + 1
 	_, err = tx.Exec(ctx, `INSERT INTO filing_task_revisions
 		(task_id, revision, parent_revision, actor, source, change_summary, content, content_digest, unit_id, owner_user_id)
@@ -355,6 +364,9 @@ func (s *postgresStore) restore(ctx context.Context, unitID, ownerID string, cmd
 		return Receipt{}, errRevisionNotFound
 	}
 	if err != nil {
+		return Receipt{}, err
+	}
+	if err := checkRevisionQuota(ctx, tx, cmd.TaskID); err != nil {
 		return Receipt{}, err
 	}
 	newRevision := currentRevision + 1

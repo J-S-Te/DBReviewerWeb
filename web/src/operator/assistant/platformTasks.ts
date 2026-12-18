@@ -2,6 +2,7 @@ import { toRaw } from 'vue'
 import { ApiError, api, params } from '../../lib/api.ts'
 import { encodeDraft, type Guide, type PendingChecks, type Values } from './fields.ts'
 import { readBatch, type Batch } from './batch.ts'
+import { quotaExceededMessage } from './platformQuotas.ts'
 
 /** 原生任务资源位于 /api；其余历史接口仍由 lib/api 默认转发到 /api/v1。 */
 const TASK_API_ROOT = '/api' as const
@@ -461,6 +462,8 @@ function conflictFrom(error: unknown): Omit<SaveConflict, 'expectedRevision' | '
   return { serverRevision: revision, ...(updatedAt ? { serverUpdatedAt: updatedAt } : {}) }
 }
 function errorMessage(error: unknown) {
+  const quota = quotaExceededMessage(error)
+  if (quota) return quota
   if (error instanceof ApiError) return error.message || '平台拒绝了本次保存，请稍后重试。'
   if (error instanceof TypeError) return '无法连接平台任务服务或回执不完整，保存结果尚未确认，请重试核对。'
   if (error instanceof SyntaxError) return '平台返回了无法识别的保存结果，请重试核对。'

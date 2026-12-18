@@ -194,6 +194,10 @@ func (s *Service) createImport(w http.ResponseWriter, r *http.Request) {
 		}
 		objectIndex = *upload.objectIndex
 	}
+	if err := s.store.checkImportQuota(r.Context(), unitID, ownerID, taskID, int64(len(upload.original))); err != nil {
+		s.writeError(w, "createImport", err)
+		return
+	}
 	objectName, err := selectedObjectHintName(content, objectIndex)
 	if err != nil {
 		s.writeError(w, "createImport", err)

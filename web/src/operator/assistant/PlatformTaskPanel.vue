@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
 import type { FieldChange, SaveState, TaskDetail, TaskSummary, TaskVersion, TaskVersionDetail } from './platformTasks'
+import { PROTECTION_PLAINTEXT_NOTICE } from './protectionStorage'
 
 const props = defineProps<{
   activeTask: TaskDetail | null
@@ -16,6 +17,8 @@ const props = defineProps<{
   migrationNote: string
   migratedTaskId: string
   saveState: SaveState
+  protectionCount: number
+  protectionMessage?: string
 }>()
 const emit = defineEmits<{
   close: []
@@ -27,6 +30,7 @@ const emit = defineEmits<{
   versions: []
   version: [revision: number]
   restore: [revision: number]
+  clearProtection: []
 }>()
 const title = ref('')
 const confirming = ref<number | null>(null)
@@ -66,12 +70,21 @@ function restore(revision: number) {
     <header class="task-head">
       <div>
         <h2>平台填报任务</h2>
-        <p>任务、草稿和版本由平台保存，仅当前账号在所属单位范围内可见。本机草稿只作离页保护和旧稿迁入来源。</p>
+        <p>任务、草稿和版本由平台保存，仅当前账号在所属单位范围内可见。本机草稿只作离页保护和旧稿迁入来源，其中平台离页保护副本是浏览器明文存储，并非加密。</p>
       </div>
       <button type="button" class="button neutral small" :disabled="!!busy" @click="emit('refresh')">
         {{ busy === 'list' ? '正在刷新…' : '刷新列表' }}
       </button>
     </header>
+    <section class="protection-notice" aria-label="本机明文离页保护副本提示">
+      <div>
+        <strong>{{ PROTECTION_PLAINTEXT_NOTICE }}</strong>
+        <p v-if="protectionCount > 0">当前账号在此浏览器留有 {{ protectionCount }} 份平台任务离页保护副本。可在共用设备离开前显式清除；清除不会删除旧版本机草稿、资料库或平台已确认任务与版本，当前页面内容仍保留。</p>
+        <p v-else>当前没有留存平台离页保护副本；编辑时可能临时生成明文副本，待平台确认保存且当前无未保存修改后自动清理，保存中、失败或冲突时会保留以保护恢复。</p>
+        <p v-if="protectionMessage" class="protection-result" role="status">{{ protectionMessage }}</p>
+      </div>
+      <button v-if="protectionCount > 0" type="button" class="button neutral small" :disabled="!!busy" @click="emit('clearProtection')">清除本机保护副本…</button>
+    </section>
     <p v-if="error" class="task-message error-message" role="alert">{{ error }}</p>
     <p v-if="notice" class="task-message success-message" role="status">{{ notice }}</p>
 
@@ -195,6 +208,11 @@ function restore(revision: number) {
 .task-head h2, .platform-tasks h3, .platform-tasks h4 { margin: 0; color: var(--text); }
 .task-head h2 { font-size: 20px; }
 .task-head p, .task-message, .hint, .task-empty, .migration p, .version-detail p { margin: 4px 0 0; color: var(--muted); }
+.protection-notice { display: flex; align-items: start; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 10px 12px; border: 1px solid #d7a24c; border-radius: 8px; background: #fff7e8; color: #6d3e05; font-size: 13px; }
+.protection-notice > div { flex: 1 1 420px; min-width: 0; }
+.protection-notice p { margin: 3px 0 0; }
+.protection-notice .protection-result { color: #155736; }
+.protection-notice .button { flex: none; white-space: normal; text-align: left; }
 .task-message { padding: 9px 12px; border-radius: 7px; }
 .task-message.error-message { background: #fff1ed; color: #8d2c17; }
 .task-message.success-message, .success-message { color: #17613e; }
