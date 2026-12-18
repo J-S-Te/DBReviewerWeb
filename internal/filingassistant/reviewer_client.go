@@ -39,10 +39,12 @@ type reviewerExtractionResult struct {
 }
 
 type reviewerClient struct {
-	baseURL string
-	token   string
-	client  *http.Client
-	slots   chan struct{}
+	baseURL     string
+	token       string
+	client      *http.Client
+	slots       chan struct{}
+	auditClient *http.Client
+	auditSlots  chan struct{}
 }
 
 // newReviewerClient 只接受固定 HTTP(S) 源和内部服务令牌；不安装 Cookie Jar，也不跟随重定向。
@@ -60,6 +62,10 @@ func newReviewerClient(baseURL, token string) reviewerGateway {
 			return http.ErrUseLastResponse
 		}},
 		slots: make(chan struct{}, maxReviewerConcurrency),
+		auditClient: &http.Client{Timeout: deepCheckOperationTimeout, CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}},
+		auditSlots: make(chan struct{}, maxDeepReviewConcurrency),
 	}
 }
 

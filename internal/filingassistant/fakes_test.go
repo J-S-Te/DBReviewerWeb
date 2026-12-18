@@ -20,6 +20,13 @@ type memoryStore struct {
 	checks       map[string]memoryCheck
 	imports      map[string]memoryImport
 	applications []memoryApplication
+	deepChecks   map[string]memoryDeepCheck
+}
+
+type memoryDeepCheck struct {
+	unitID  string
+	ownerID string
+	record  storedDeepCheck
 }
 
 type memoryImport struct {
@@ -68,7 +75,7 @@ type memoryRequest struct {
 }
 
 func newMemoryStore() *memoryStore {
-	return &memoryStore{tasks: make(map[string]*memoryTask), requests: make(map[string]memoryRequest), checks: make(map[string]memoryCheck), imports: make(map[string]memoryImport)}
+	return &memoryStore{tasks: make(map[string]*memoryTask), requests: make(map[string]memoryRequest), checks: make(map[string]memoryCheck), imports: make(map[string]memoryImport), deepChecks: make(map[string]memoryDeepCheck)}
 }
 
 func (m *memoryStore) now() time.Time { return time.Now().UTC().Truncate(time.Microsecond) }
@@ -476,6 +483,64 @@ func (m *memoryStore) getImportOriginal(_ context.Context, unitID, ownerID, task
 		return importOriginal{}, err
 	}
 	return importOriginal{FileName: item.record.FileName, FileDigest: item.record.FileDigest, Data: append([]byte(nil), item.original...)}, nil
+}
+
+func (m *memoryStore) checkDeepCheckQuota(_ context.Context, unitID, ownerID, taskID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, err := m.scopedLocked(unitID, ownerID, taskID); err != nil {
+		return err
+	}
+	count := 0
+	for _, item := range m.deepChecks {
+		if item.unitID == unitID && item.ownerID == ownerID && item.record.TaskID == taskID {
+			count++
+		}
+	}
+	if count >= maxDeepChecksPerTask {
+		return quotaError(quotaDimensionDeepChecks, maxDeepChecksPerTask)
+	}
+	return nil
+}
+
+func (m *memoryStore) createDeepCheck(_ context.Context, unitID, ownerID string, record storedDeepCheck) (storedDeepCheck, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, err := m.scopedLocked(unitID, ownerID, record.TaskID); err != nil {
+		return storedDeepCheck{}, err
+	}
+	if err := m.checkDeepCheckQuotaLocked(unitID, ownerID, record.TaskID); err != nil {
+		return storedDeepCheck{}, err
+	}
+	record.ID, record.CreatedAt = testUUID(), m.now()
+	m.deepChecks[record.ID] = memoryDeepCheck{unitID: unitID, ownerID: ownerID, record: record}
+	return record, nil
+}
+
+func (m *memoryStore) checkDeepCheckQuotaLocked(unitID, ownerID, taskID string) error {
+	count := 0
+	for _, item := range m.deepChecks {
+		if item.unitID == unitID && item.ownerID == ownerID && item.record.TaskID == taskID {
+			count++
+		}
+	}
+	if count >= maxDeepChecksPerTask {
+		return quotaError(quotaDimensionDeepChecks, maxDeepChecksPerTask)
+	}
+	return nil
+}
+
+func (m *memoryStore) getDeepCheck(_ context.Context, unitID, ownerID, taskID, checkID string) (storedDeepCheck, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, err := m.scopedLocked(unitID, ownerID, taskID); err != nil {
+		return storedDeepCheck{}, err
+	}
+	item, ok := m.deepChecks[checkID]
+	if !ok || item.unitID != unitID || item.ownerID != ownerID || item.record.TaskID != taskID {
+		return storedDeepCheck{}, errNotFound
+	}
+	return item.record, nil
 }
 
 func (m *memoryStore) checkImportQuota(_ context.Context, unitID, ownerID, taskID string, incoming int64) error {

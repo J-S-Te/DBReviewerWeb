@@ -34,10 +34,11 @@ const (
 
 // Service 持有持久化存储、可信会话读取函数和可选的固定助手出站客户端。
 type Service struct {
-	store     dataStore
-	principal func(context.Context) (access.Principal, bool)
-	assistant assistantGateway
-	reviewer  reviewerGateway
+	store        dataStore
+	principal    func(context.Context) (access.Principal, bool)
+	assistant    assistantGateway
+	reviewer     reviewerGateway
+	deepReviewer deepReviewerGateway
 }
 
 // Option 只允许装配阶段注入固定资源依赖，不能由 HTTP 请求覆盖。
@@ -52,7 +53,12 @@ func WithAssistant(baseURL, token string) Option {
 // WithReviewer 为任务导入配置唯一可信的审核取证源和内部服务令牌。
 // 参数缺失或格式不合法时保持未启用，导入与采纳相关端点明确返回 503。
 func WithReviewer(baseURL, token string) Option {
-	return func(service *Service) { service.reviewer = newReviewerClient(baseURL, token) }
+	return func(service *Service) {
+		service.reviewer = newReviewerClient(baseURL, token)
+		if deep, ok := service.reviewer.(deepReviewerGateway); ok {
+			service.deepReviewer = deep
+		}
+	}
 }
 
 // New 用途：创建运营者填报任务服务。
@@ -88,6 +94,8 @@ func (s *Service) Register(mux *http.ServeMux) {
 	mux.HandleFunc(access.AssistantTaskImportOriginal, s.getImportOriginal)
 	mux.HandleFunc(access.AssistantTaskImportApply, s.applyImport)
 	mux.HandleFunc(access.AssistantTaskImportUndo, s.undoImport)
+	mux.HandleFunc(access.AssistantTaskDeepCheckCreate, s.deepCheck)
+	mux.HandleFunc(access.AssistantTaskDeepCheck, s.getDeepCheck)
 }
 
 // actor 只信任权限上下文中的会话身份；任务所属单位与所有者不从请求体或查询读取。
@@ -599,6 +607,12 @@ func (s *Service) writeError(w http.ResponseWriter, operation string, err error)
 		httpx.Error(w, http.StatusGatewayTimeout, "assistant_timeout", "填报资源服务响应超时，请稍后重试。")
 	case errors.Is(err, errAssistantProtocol):
 		httpx.Error(w, http.StatusBadGateway, "assistant_failed", "填报资源服务返回异常，请稍后重试。")
+	case errors.Is(err, errDeepReviewerUnavailable):
+		httpx.Error(w, http.StatusServiceUnavailable, "reviewer_unavailable", "审核服务暂时不可用，无法完成深度自查。本次未保存检查记录。")
+	case errors.Is(err, errDeepReviewerTimeout):
+		httpx.Error(w, http.StatusGatewayTimeout, "reviewer_timeout", "审核服务响应超时，无法完成深度自查。本次未保存检查记录。")
+	case errors.Is(err, errDeepReviewerFailed), errors.Is(err, errDeepAuditProtocol):
+		httpx.Error(w, http.StatusBadGateway, "reviewer_failed", "审核服务返回异常或无效的深度自查结果。本次未保存检查记录。")
 	case errors.Is(err, errReviewerNotConfigured):
 		httpx.Error(w, http.StatusServiceUnavailable, "reviewer_unavailable", "审核取证服务未配置，暂时不能导入或采纳材料。")
 	case errors.Is(err, errReviewerBusy):

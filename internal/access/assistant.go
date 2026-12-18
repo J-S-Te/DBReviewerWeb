@@ -4,32 +4,34 @@ import "net/http"
 
 // 此组路由没有业务记录 ID，不向独立服务发送组织参数和会话。
 const (
-	AssistantGuides             = "GET /api/operator/filing-assistant/guides"
-	AssistantResources          = "GET /api/operator/filing-assistant/resources"
-	AssistantValidate           = "POST /api/operator/filing-assistant/validate"
-	AssistantAssist             = "POST /api/operator/filing-assistant/assist"
-	AssistantPreflight          = "POST /api/operator/filing-assistant/preflight"
-	AssistantPreview            = "POST /api/operator/filing-assistant/preview"
-	AssistantImport             = "POST /api/operator/filing-assistant/import"
-	AssistantOCR                = "POST /api/operator/filing-assistant/ocr"
-	AssistantExport             = "POST /api/operator/filing-assistant/export"
-	AssistantTasks              = "GET /api/operator/filing-assistant/tasks"
-	AssistantTaskCreate         = "POST /api/operator/filing-assistant/tasks"
-	AssistantTask               = "GET /api/operator/filing-assistant/tasks/{id}"
-	AssistantTaskSave           = "POST /api/operator/filing-assistant/tasks/{id}/save"
-	AssistantTaskVersions       = "GET /api/operator/filing-assistant/tasks/{id}/versions"
-	AssistantTaskVersion        = "GET /api/operator/filing-assistant/tasks/{id}/versions/{revision}"
-	AssistantTaskRestore        = "POST /api/operator/filing-assistant/tasks/{id}/restore"
-	AssistantTaskPreflight      = "POST /api/operator/filing-assistant/tasks/{id}/preflight"
-	AssistantTaskExports        = "POST /api/operator/filing-assistant/tasks/{id}/exports"
-	AssistantTaskCheck          = "GET /api/operator/filing-assistant/tasks/{id}/checks/{checkId}"
-	AssistantTaskImportCreate   = "POST /api/operator/filing-assistant/tasks/{id}/imports"
-	AssistantTaskImportList     = "GET /api/operator/filing-assistant/tasks/{id}/imports"
-	AssistantTaskImport         = "GET /api/operator/filing-assistant/tasks/{id}/imports/{importId}"
-	AssistantTaskImportOriginal = "GET /api/operator/filing-assistant/tasks/{id}/imports/{importId}/original"
-	AssistantTaskImportApply    = "POST /api/operator/filing-assistant/tasks/{id}/imports/{importId}/apply"
-	AssistantTaskImportUndo     = "POST /api/operator/filing-assistant/tasks/{id}/imports/{importId}/undo"
-	ExternalProcessingHeader    = "X-Authorize-External-Processing"
+	AssistantGuides              = "GET /api/operator/filing-assistant/guides"
+	AssistantResources           = "GET /api/operator/filing-assistant/resources"
+	AssistantValidate            = "POST /api/operator/filing-assistant/validate"
+	AssistantAssist              = "POST /api/operator/filing-assistant/assist"
+	AssistantPreflight           = "POST /api/operator/filing-assistant/preflight"
+	AssistantPreview             = "POST /api/operator/filing-assistant/preview"
+	AssistantImport              = "POST /api/operator/filing-assistant/import"
+	AssistantOCR                 = "POST /api/operator/filing-assistant/ocr"
+	AssistantExport              = "POST /api/operator/filing-assistant/export"
+	AssistantTasks               = "GET /api/operator/filing-assistant/tasks"
+	AssistantTaskCreate          = "POST /api/operator/filing-assistant/tasks"
+	AssistantTask                = "GET /api/operator/filing-assistant/tasks/{id}"
+	AssistantTaskSave            = "POST /api/operator/filing-assistant/tasks/{id}/save"
+	AssistantTaskVersions        = "GET /api/operator/filing-assistant/tasks/{id}/versions"
+	AssistantTaskVersion         = "GET /api/operator/filing-assistant/tasks/{id}/versions/{revision}"
+	AssistantTaskRestore         = "POST /api/operator/filing-assistant/tasks/{id}/restore"
+	AssistantTaskPreflight       = "POST /api/operator/filing-assistant/tasks/{id}/preflight"
+	AssistantTaskExports         = "POST /api/operator/filing-assistant/tasks/{id}/exports"
+	AssistantTaskCheck           = "GET /api/operator/filing-assistant/tasks/{id}/checks/{checkId}"
+	AssistantTaskImportCreate    = "POST /api/operator/filing-assistant/tasks/{id}/imports"
+	AssistantTaskImportList      = "GET /api/operator/filing-assistant/tasks/{id}/imports"
+	AssistantTaskImport          = "GET /api/operator/filing-assistant/tasks/{id}/imports/{importId}"
+	AssistantTaskImportOriginal  = "GET /api/operator/filing-assistant/tasks/{id}/imports/{importId}/original"
+	AssistantTaskImportApply     = "POST /api/operator/filing-assistant/tasks/{id}/imports/{importId}/apply"
+	AssistantTaskImportUndo      = "POST /api/operator/filing-assistant/tasks/{id}/imports/{importId}/undo"
+	AssistantTaskDeepCheckCreate = "POST /api/operator/filing-assistant/tasks/{id}/deep-checks"
+	AssistantTaskDeepCheck       = "GET /api/operator/filing-assistant/tasks/{id}/deep-checks/{checkId}"
+	ExternalProcessingHeader     = "X-Authorize-External-Processing"
 )
 
 // 用途 仅识别已登记的填报操作。
@@ -53,7 +55,8 @@ func assistantTaskPattern(pattern string) bool {
 	case AssistantTasks, AssistantTaskCreate, AssistantTask, AssistantTaskSave,
 		AssistantTaskVersions, AssistantTaskVersion, AssistantTaskRestore,
 		AssistantTaskPreflight, AssistantTaskExports, AssistantTaskCheck,
-		AssistantTaskImportCreate, AssistantTaskImportList, AssistantTaskImport, AssistantTaskImportOriginal, AssistantTaskImportApply, AssistantTaskImportUndo:
+		AssistantTaskImportCreate, AssistantTaskImportList, AssistantTaskImport, AssistantTaskImportOriginal, AssistantTaskImportApply, AssistantTaskImportUndo,
+		AssistantTaskDeepCheckCreate, AssistantTaskDeepCheck:
 		return true
 	}
 	return false
