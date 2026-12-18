@@ -27,6 +27,7 @@ type memoryStore struct {
 	deepChecks    map[string]memoryDeepCheck
 	deepCheckJobs map[string]*memoryDeepCheckJob
 	formalLinks   map[string]memoryFormalLink
+	importJobs    map[string]*memoryImportJob
 	formalFilings map[string]memoryFormalFiling
 	handoffs      map[string]memoryHandoff
 }
@@ -95,7 +96,7 @@ type memoryRequest struct {
 }
 
 func newMemoryStore() *memoryStore {
-	return &memoryStore{tasks: make(map[string]*memoryTask), requests: make(map[string]memoryRequest), checks: make(map[string]memoryCheck), imports: make(map[string]memoryImport), deepChecks: make(map[string]memoryDeepCheck), deepCheckJobs: make(map[string]*memoryDeepCheckJob), formalLinks: make(map[string]memoryFormalLink), formalFilings: make(map[string]memoryFormalFiling), handoffs: make(map[string]memoryHandoff)}
+	return &memoryStore{tasks: make(map[string]*memoryTask), requests: make(map[string]memoryRequest), checks: make(map[string]memoryCheck), imports: make(map[string]memoryImport), deepChecks: make(map[string]memoryDeepCheck), deepCheckJobs: make(map[string]*memoryDeepCheckJob), formalLinks: make(map[string]memoryFormalLink), formalFilings: make(map[string]memoryFormalFiling), importJobs: make(map[string]*memoryImportJob), handoffs: make(map[string]memoryHandoff)}
 }
 
 func (m *memoryStore) now() time.Time { return time.Now().UTC().Truncate(time.Microsecond) }
@@ -511,6 +512,14 @@ func (m *memoryStore) createImport(_ context.Context, unitID, ownerID string, cm
 			bytes += int64(len(existing.original))
 		}
 	}
+	for _, item := range m.importJobs {
+		if item.job.Status == importJobQueued || item.job.Status == importJobRunning {
+			if item.unitID == unitID && item.ownerID == ownerID && item.job.TaskID == cmd.TaskID {
+				count++
+				bytes += int64(len(item.job.Original))
+			}
+		}
+	}
 	if err := importQuotaError(int64(count), bytes, int64(len(cmd.OriginalBytes))); err != nil {
 		return importRecord{}, err
 	}
@@ -853,6 +862,12 @@ func (m *memoryStore) checkImportQuota(_ context.Context, unitID, ownerID, taskI
 		if item.unitID == unitID && item.ownerID == ownerID && item.record.TaskID == taskID {
 			count++
 			bytes += int64(len(item.original))
+		}
+	}
+	for _, item := range m.importJobs {
+		if item.unitID == unitID && item.ownerID == ownerID && item.job.TaskID == taskID && (item.job.Status == importJobQueued || item.job.Status == importJobRunning) {
+			count++
+			bytes += int64(len(item.job.Original))
 		}
 	}
 	return importQuotaError(count, bytes, incoming)

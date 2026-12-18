@@ -56,9 +56,22 @@ func (s *postgresStore) createImport(ctx context.Context, unitID, ownerID string
 		return importRecord{}, err
 	}
 	defer tx.Rollback(ctx)
+	record, err := s.createImportInTx(ctx, tx, unitID, ownerID, cmd, true, "")
+	if err != nil {
+		return importRecord{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return importRecord{}, err
+	}
+	return record, nil
+}
+
+// createImportInTx 复用同一任务锁/配额/加密/插入逻辑；作业完成允许固定旧修订且排除自身预留，其余与同步完全一致。
+func (s *postgresStore) createImportInTx(ctx context.Context, tx pgx.Tx, unitID, ownerID string, cmd createImportCommand, requireCurrent bool, excludeJobID string) (importRecord, error) {
 	var current int64
 	var updatedAt time.Time
 	var status string
+	var err error
 	err = tx.QueryRow(ctx, `SELECT current_revision, updated_at, status FROM filing_tasks WHERE id=$1 AND unit_id=$2 AND owner_user_id=$3 FOR UPDATE`,
 		cmd.TaskID, unitID, ownerID).Scan(&current, &updatedAt, &status)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -70,10 +83,10 @@ func (s *postgresStore) createImport(ctx context.Context, unitID, ownerID string
 	if err := requireTaskWritable(status); err != nil {
 		return importRecord{}, err
 	}
-	if current != cmd.Revision {
+	if requireCurrent && current != cmd.Revision {
 		return importRecord{}, &revisionConflict{CurrentRevision: current, UpdatedAt: updatedAt}
 	}
-	if err := checkImportQuotaInTx(ctx, tx, unitID, ownerID, cmd.TaskID, int64(len(cmd.OriginalBytes))); err != nil {
+	if err := checkImportQuotaInTxExcluding(ctx, tx, unitID, ownerID, cmd.TaskID, int64(len(cmd.OriginalBytes)), excludeJobID); err != nil {
 		return importRecord{}, err
 	}
 	var createdAt time.Time
@@ -125,9 +138,6 @@ func (s *postgresStore) createImport(ctx context.Context, unitID, ownerID string
 		if err != nil {
 			return importRecord{}, err
 		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return importRecord{}, err
 	}
 	return importRecord{ID: importID, TaskID: cmd.TaskID, Revision: cmd.Revision, ObjectIndex: cmd.ObjectIndex,
 		MaterialKind: cmd.MaterialKind, FileName: cmd.FileName, FileDigest: digestHex(cmd.FileDigest[:]),

@@ -1,6 +1,7 @@
 package filingassistant
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -198,49 +199,53 @@ func (s *Service) createImport(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, "createImport", err)
 		return
 	}
-	objectName, err := selectedObjectHintName(content, objectIndex)
+	cmd, err := s.prepareImportCommand(r.Context(), content, taskID, detail.CurrentRevision, detail.ResourceVersion, objectIndex, upload.materialKind, upload.fileName, upload.fileDigest, upload.original)
 	if err != nil {
 		s.writeError(w, "createImport", err)
 		return
 	}
-	objectRef := "object:" + strconv.Itoa(objectIndex)
-	result, err := s.reviewer.extract(r.Context(), upload.materialKind, upload.fileName, upload.original, objectRef, objectName)
-	if err != nil {
-		s.writeError(w, "createImport", err)
-		return
-	}
-	extraction, err := validateReviewerExtraction(result.Raw, upload.materialKind, objectRef)
-	if err != nil {
-		s.writeError(w, "createImport", errExtractionFailed)
-		return
-	}
-	proposalRaw, err := s.assistant.runExtractionProposals(r.Context(), detail.ResourceVersion, result.Raw)
-	if err != nil {
-		s.writeError(w, "createImport", err)
-		return
-	}
-	proposal, err := parseProposalResponse(proposalRaw, detail.ResourceVersion, extraction.Status)
-	if err != nil {
-		s.writeError(w, "createImport", err)
-		return
-	}
-	countsJSON, err := json.Marshal(proposal.Counts)
-	if err != nil {
-		s.writeError(w, "createImport", errAssistantProtocol)
-		return
-	}
-	record, err := s.store.createImport(r.Context(), unitID, ownerID, createImportCommand{
-		TaskID: taskID, Revision: detail.CurrentRevision, ObjectIndex: objectIndex, MaterialKind: upload.materialKind,
-		FileName: upload.fileName, FileDigest: upload.fileDigest, OriginalBytes: upload.original,
-		ExtractionStatus: extraction.Status, ReviewerRevision: result.ReviewerRevision, ResourceVersion: detail.ResourceVersion,
-		GuideVersion: proposal.GuideVersion, MappingVersion: proposal.MappingVersion,
-		Extraction: result.Raw, Proposal: proposalRaw, Counts: countsJSON,
-	})
+	record, err := s.store.createImport(r.Context(), unitID, ownerID, cmd)
 	if err != nil {
 		s.writeError(w, "createImport-archive", err)
 		return
 	}
 	httpx.JSON(w, http.StatusCreated, importResponse(record))
+}
+
+// prepareImportCommand 复用同步与异步作业的审核取证、严格提取校验、助手映射、提案响应解析与计数序列化；不写库。
+func (s *Service) prepareImportCommand(ctx context.Context, content Content, taskID string, revision int64, resourceVersion string, objectIndex int, materialKind, fileName string, fileDigest [32]byte, original []byte) (createImportCommand, error) {
+	if s.reviewer == nil {
+		return createImportCommand{}, errReviewerNotConfigured
+	}
+	if s.assistant == nil {
+		return createImportCommand{}, errAssistantUnavailable
+	}
+	objectName, err := selectedObjectHintName(content, objectIndex)
+	if err != nil {
+		return createImportCommand{}, err
+	}
+	objectRef := "object:" + strconv.Itoa(objectIndex)
+	result, err := s.reviewer.extract(ctx, materialKind, fileName, original, objectRef, objectName)
+	if err != nil {
+		return createImportCommand{}, err
+	}
+	extraction, err := validateReviewerExtraction(result.Raw, materialKind, objectRef)
+	if err != nil {
+		return createImportCommand{}, errExtractionFailed
+	}
+	proposalRaw, err := s.assistant.runExtractionProposals(ctx, resourceVersion, result.Raw)
+	if err != nil {
+		return createImportCommand{}, err
+	}
+	proposal, err := parseProposalResponse(proposalRaw, resourceVersion, extraction.Status)
+	if err != nil {
+		return createImportCommand{}, err
+	}
+	countsJSON, err := json.Marshal(proposal.Counts)
+	if err != nil {
+		return createImportCommand{}, errAssistantProtocol
+	}
+	return createImportCommand{TaskID: taskID, Revision: revision, ObjectIndex: objectIndex, MaterialKind: materialKind, FileName: fileName, FileDigest: fileDigest, OriginalBytes: original, ExtractionStatus: extraction.Status, ReviewerRevision: result.ReviewerRevision, ResourceVersion: resourceVersion, GuideVersion: proposal.GuideVersion, MappingVersion: proposal.MappingVersion, Extraction: result.Raw, Proposal: proposalRaw, Counts: countsJSON}, nil
 }
 
 type importHistoryPage struct {

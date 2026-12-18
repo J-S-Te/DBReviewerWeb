@@ -49,12 +49,20 @@ func importQuotaError(count, bytes, incoming int64) error {
 	return nil
 }
 
-// checkImportQuotaInTx 在 createImport 的任务行锁内调用。任务行锁串行化同一任务的导入归档，避免并发上传同时通过容量检查。
+// checkImportQuotaInTx 在任务行锁内同时统计已归档导入与活动导入作业预留的原件数量/原始字节；失败/取消释放，成功转换不重复计。
 func checkImportQuotaInTx(ctx context.Context, tx pgx.Tx, unitID, ownerID, taskID string, incoming int64) error {
+	return checkImportQuotaInTxExcluding(ctx, tx, unitID, ownerID, taskID, incoming, "")
+}
+func checkImportQuotaInTxExcluding(ctx context.Context, tx pgx.Tx, unitID, ownerID, taskID string, incoming int64, excludeJobID string) error {
 	var count, bytes int64
-	if err := tx.QueryRow(ctx, `SELECT count(*), COALESCE(sum(COALESCE(octet_length(original_bytes), original_plaintext_size, 0)), 0)::bigint
-		FROM filing_task_imports WHERE task_id=$1 AND unit_id=$2 AND owner_user_id=$3`,
-		taskID, unitID, ownerID).Scan(&count, &bytes); err != nil {
+	var exclude any
+	if excludeJobID != "" {
+		exclude = excludeJobID
+	}
+	if err := tx.QueryRow(ctx, `SELECT
+		(SELECT count(*) FROM filing_task_imports WHERE task_id=$1 AND unit_id=$2 AND owner_user_id=$3) + (SELECT count(*) FROM filing_task_import_jobs WHERE task_id=$1 AND unit_id=$2 AND owner_user_id=$3 AND status IN ('queued','running') AND ($4::uuid IS NULL OR id<>$4::uuid)),
+		(SELECT COALESCE(sum(COALESCE(octet_length(original_bytes), original_plaintext_size, 0)),0)::bigint FROM filing_task_imports WHERE task_id=$1 AND unit_id=$2 AND owner_user_id=$3) + (SELECT COALESCE(sum(original_plaintext_size),0)::bigint FROM filing_task_import_jobs WHERE task_id=$1 AND unit_id=$2 AND owner_user_id=$3 AND status IN ('queued','running') AND ($4::uuid IS NULL OR id<>$4::uuid))`,
+		taskID, unitID, ownerID, exclude).Scan(&count, &bytes); err != nil {
 		return err
 	}
 	return importQuotaError(count, bytes, incoming)
@@ -71,8 +79,9 @@ func (s *postgresStore) checkImportQuota(ctx context.Context, unitID, ownerID, t
 		return errNotFound
 	}
 	var count, bytes int64
-	if err := s.pool.QueryRow(ctx, `SELECT count(*), COALESCE(sum(COALESCE(octet_length(original_bytes), original_plaintext_size, 0)), 0)::bigint
-		FROM filing_task_imports WHERE task_id=$1 AND unit_id=$2 AND owner_user_id=$3`,
+	if err := s.pool.QueryRow(ctx, `SELECT
+		(SELECT count(*) FROM filing_task_imports WHERE task_id=$1 AND unit_id=$2 AND owner_user_id=$3) + (SELECT count(*) FROM filing_task_import_jobs WHERE task_id=$1 AND unit_id=$2 AND owner_user_id=$3 AND status IN ('queued','running')),
+		(SELECT COALESCE(sum(COALESCE(octet_length(original_bytes), original_plaintext_size, 0)),0)::bigint FROM filing_task_imports WHERE task_id=$1 AND unit_id=$2 AND owner_user_id=$3) + (SELECT COALESCE(sum(original_plaintext_size),0)::bigint FROM filing_task_import_jobs WHERE task_id=$1 AND unit_id=$2 AND owner_user_id=$3 AND status IN ('queued','running'))`,
 		taskID, unitID, ownerID).Scan(&count, &bytes); err != nil {
 		return err
 	}
