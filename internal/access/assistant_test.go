@@ -53,6 +53,7 @@ func TestAssistantTaskAccess(t *testing.T) {
 		{AssistantTaskDeepCheck, prefix + "/tasks/11111111-1111-4111-8111-111111111111/deep-checks/22222222-2222-4222-8222-222222222222"},
 		{AssistantTaskHandoffCreate, prefix + "/tasks/11111111-1111-4111-8111-111111111111/handoffs"},
 		{AssistantTaskHandoff, prefix + "/tasks/11111111-1111-4111-8111-111111111111/handoffs/22222222-2222-4222-8222-222222222222"},
+		{AssistantTaskFactConfirm, prefix + "/tasks/11111111-1111-4111-8111-111111111111/facts/confirm"},
 		{AssistantTaskImport, prefix + "/tasks/11111111-1111-4111-8111-111111111111/imports/22222222-2222-4222-8222-222222222222"},
 		{AssistantTaskImportOriginal, prefix + "/tasks/11111111-1111-4111-8111-111111111111/imports/22222222-2222-4222-8222-222222222222/original"},
 		{AssistantTaskImportApply, prefix + "/tasks/11111111-1111-4111-8111-111111111111/imports/22222222-2222-4222-8222-222222222222/apply"},

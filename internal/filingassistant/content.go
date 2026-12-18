@@ -328,6 +328,10 @@ type requestFingerprint struct {
 	ChangeSummary    string `json:"changeSummary"`
 	ResourceVersion  string `json:"resourceVersion"`
 	ContentDigest    string `json:"contentDigest"`
+	// 以下字段仅事实确认请求填写，omitempty 保证既有 save/restore 的请求摘要序列化完全不变。
+	Fact            string `json:"fact,omitempty"`
+	FactValueDigest string `json:"factValueDigest,omitempty"`
+	FactObjectIndex int    `json:"factObjectIndex,omitempty"`
 }
 
 func requestDigest(input requestFingerprint) ([sha256.Size]byte, error) {

@@ -34,6 +34,7 @@ const (
 	AssistantTaskDeepCheck       = "GET /api/operator/filing-assistant/tasks/{id}/deep-checks/{checkId}"
 	AssistantTaskHandoffCreate   = "POST /api/operator/filing-assistant/tasks/{id}/handoffs"
 	AssistantTaskHandoff         = "GET /api/operator/filing-assistant/tasks/{id}/handoffs/{handoffId}"
+	AssistantTaskFactConfirm     = "POST /api/operator/filing-assistant/tasks/{id}/facts/confirm"
 	ExternalProcessingHeader     = "X-Authorize-External-Processing"
 )
 
@@ -59,7 +60,7 @@ func assistantTaskPattern(pattern string) bool {
 		AssistantTaskVersions, AssistantTaskVersion, AssistantTaskRestore,
 		AssistantTaskPreflight, AssistantTaskExports, AssistantTaskCheck,
 		AssistantTaskImportCreate, AssistantTaskImportList, AssistantTaskImport, AssistantTaskImportOriginal, AssistantTaskImportApply, AssistantTaskImportUndo,
-		AssistantTaskDeepCheckCreate, AssistantTaskDeepCheckList, AssistantTaskDeepCheck, AssistantTaskHandoffCreate, AssistantTaskHandoff:
+		AssistantTaskDeepCheckCreate, AssistantTaskDeepCheckList, AssistantTaskDeepCheck, AssistantTaskHandoffCreate, AssistantTaskHandoff, AssistantTaskFactConfirm:
 		return true
 	}
 	return false

@@ -22,6 +22,7 @@ const (
 	maxGuideResponseBytes          = 8 << 20
 	maxPreflightResponseBytes      = 8 << 20
 	maxProposalResponseBytes       = 8 << 20
+	maxValidationResponseBytes     = 256 << 10
 	maxAssistantArchiveBytes       = 64 << 20
 	maxAssistantErrorBytes         = 64 << 10
 )
@@ -37,6 +38,7 @@ var (
 type assistantGateway interface {
 	getGuides(ctx context.Context, resourceVersion string) ([]assistantGuide, error)
 	runPreflight(ctx context.Context, resourceVersion string, body []byte) (preflightReport, error)
+	validateField(ctx context.Context, resourceVersion, fieldID, value string) (assistantFieldValidation, error)
 	runExtractionProposals(ctx context.Context, resourceVersion string, body []byte) ([]byte, error)
 	runExport(ctx context.Context, resourceVersion string, body []byte) (*exportArtifact, error)
 }
@@ -210,6 +212,38 @@ func parsePreflightReport(data []byte) (preflightReport, error) {
 		}
 	}
 	return report, nil
+}
+
+type assistantValidationRequest struct {
+	FieldID string `json:"fieldId"`
+	Value   string `json:"value"`
+}
+
+type assistantFieldValidation struct {
+	FieldID  string   `json:"fieldId"`
+	Valid    bool     `json:"valid"`
+	Errors   []string `json:"errors"`
+	Warnings []string `json:"warnings"`
+}
+
+// validateField 仅调用助手固定资源版本的本地字段规则，不传模型授权或浏览器上下文。
+func (client *assistantClient) validateField(ctx context.Context, resourceVersion, fieldID, value string) (assistantFieldValidation, error) {
+	if !guideIDRE.MatchString(fieldID) || len(value) > maxContentBytes {
+		return assistantFieldValidation{}, errInvalidInput
+	}
+	body, err := json.Marshal(assistantValidationRequest{FieldID: fieldID, Value: value})
+	if err != nil || len(body) > maxAssistantRequestBytes {
+		return assistantFieldValidation{}, errInvalidInput
+	}
+	data, err := client.send(ctx, http.MethodPost, "/v1/fields/validate", resourceVersion, body, "application/json", maxValidationResponseBytes)
+	if err != nil {
+		return assistantFieldValidation{}, err
+	}
+	var result assistantFieldValidation
+	if err := json.Unmarshal(data, &result); err != nil || result.FieldID != fieldID || result.Errors == nil || result.Valid && len(result.Errors) != 0 {
+		return assistantFieldValidation{}, errAssistantProtocol
+	}
+	return result, nil
 }
 
 func (client *assistantClient) runPreflight(ctx context.Context, resourceVersion string, body []byte) (preflightReport, error) {

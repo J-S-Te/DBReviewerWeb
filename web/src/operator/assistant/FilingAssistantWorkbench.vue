@@ -20,6 +20,9 @@ import { quotaExceededMessage } from './platformQuotas'
 import { validateGuidanceState, type GuidanceStateV1 } from './guidanceState'
 import { validateCorrectionState, type CorrectionStateV1 } from './correctionState'
 import {
+  PlatformFactConfirmController, mergeFactConfirmation, type FactConfirmSuccess, type PlatformFactConfirmState,
+} from './platformFacts'
+import {
   TaskSaver, batchContent, batchHasContent, batchSnapshot, contentFieldChanges, contentFingerprint,
   createPlatformTask, getAssistantResources, getPlatformTask, getPlatformVersion, listPlatformTasks,
   listPlatformVersions, readTaskContent, restoreAndLoadTask, taskOperationId,
@@ -85,6 +88,8 @@ const localProtectionCount = ref(0)
 const protectionClearOpen = ref(false)
 const protectionMessage = ref('')
 const lastPlatformExport = ref<TaskExportArchive>()
+const factConfirmState = ref<PlatformFactConfirmState>({ phase: 'idle', busy: false, error: '' })
+const factConfirmHold = computed(() => factConfirmState.value.busy || !!factConfirmState.value.pendingKind)
 const migrationAvailable = ref(false)
 const migrationNote = ref('')
 const migrationMigratedTaskId = ref('')
@@ -707,6 +712,7 @@ function applyPlatformTask(detail: TaskDetail, action: 'loaded' | 'created' | 'r
   if (!detail || typeof detail.id !== 'string' || !Number.isInteger(detail.currentRevision)) {
     throw new Error('平台任务详情不完整，尚未打开。')
   }
+  factController.attachTask(); factBaseContent = null
   // 离开旧任务前，只有平台已确认且本页无未保存变化才自动释放旧任务的明文副本。
   releaseConfirmedProtection(taskSaveState.value)
   const loaded = readTaskContent(detail.content, guides.value)
@@ -963,6 +969,8 @@ function save(reason?: string, source = 'web-edit') {
     guardDraft()
     saved = persistLocal(batch.value)
     if (activeTask.value) {
+      // 事实确认/核对重试期间只写本机离页保护，不与服务端同事实确认争抢修订；成功后保留并续存这些编辑。
+      if (factConfirmHold.value) return
       saver.notifyChange({ source, ...(reason ? { changeSummary: reason } : {}) })
     } else {
       draftStatus.value = '已暂存本机，尚未同步到平台 · ' + new Date().toLocaleTimeString('zh-CN')
@@ -976,6 +984,7 @@ function save(reason?: string, source = 'web-edit') {
 
 /** 立即保存本页到平台；失败或冲突时不清空输入，由状态区继续提供重试或合并入口。 */
 async function saveDraftNow() {
+  if (factConfirmHold.value) return
   save('手动保存', 'web-manual')
   if (activeTask.value) await saver.flush()
 }
@@ -993,6 +1002,65 @@ async function platformCheckTarget(): Promise<PlatformCheckTarget> {
     extraSheets: () => Math.max(0, pages.value.length - 1),
     flush: () => saver.flush(), hasUnsavedChanges: () => saver.hasUnsavedChanges(), saveState: () => taskSaveState.value,
   })
+}
+let factBaseContent: TaskContent | null = null
+const factController = new PlatformFactConfirmController({
+  prepare: () => platformCheckTarget(),
+  onTarget: () => { factBaseContent = batchSnapshot(batch.value) },
+  onState: next => { factConfirmState.value = next },
+})
+/** 事实确认期间暂停自动保存竞争；手动保存按钮也禁用，成功后保留并续存期间的新编辑。 */
+function resumeFactHeldEdits() {
+  if (!activeTask.value || factConfirmHold.value) return
+  try { if (saver.hasUnsavedChanges()) saver.notifyChange({ source: 'web-edit', changeSummary: '继续保存事实确认期间的本页编辑' }) } catch { /* 本页编辑仍保留，现有保存失败提示继续负责。 */ }
+}
+/** 用新任务详情作 Saver 基线；把平台同事实写入合并到当前草稿，若期间本地又编辑则保留并继续保存。 */
+function adoptFactConfirmation(result: FactConfirmSuccess) {
+  const { receipt, detail, target } = result
+  const confirmedCanonical = batchSnapshot(readTaskContent(detail.content, guides.value))
+  const currentCanonical = batchSnapshot(batch.value)
+  const merged = factBaseContent
+    ? mergeFactConfirmation(factBaseContent, confirmedCanonical, currentCanonical, receipt.affectedFieldIds)
+    : { content: currentCanonical, applied: [], preserved: [...receipt.affectedFieldIds] }
+  const clean = contentFingerprint(merged.content) === contentFingerprint(confirmedCanonical)
+  const nextBatch = readTaskContent(merged.content, guides.value)
+  cancelAll(true, true)
+  batch.value = nextBatch
+  activeTask.value = { ...detail }
+  const summary = tasks.value.find(item => item.id === detail.id)
+  if (summary) Object.assign(summary, { title: detail.title, status: detail.status, currentRevision: detail.currentRevision, resourceVersion: detail.resourceVersion, updatedAt: detail.updatedAt })
+  for (const id of receipt.affectedFieldIds) { delete checks.value[id]; delete feedback.value[id] }
+  factBaseContent = null
+  const sections = Array.from(new Set(receipt.affectedFieldIds.map(id => guideIndex.value.get(id)?.section || id)))
+  const synced = receipt.revision === target.revision
+    ? '平台确认同事实组 ' + receipt.affectedFieldIds.length + ' 栏均已一致，无需新增修订（仍为第 ' + receipt.revision + ' 版）'
+    : '已确认当前值并同步同事实 ' + receipt.affectedFieldIds.length + ' 栏到平台第 ' + receipt.revision + ' 版'
+  let message = synced + '：' + sections.join('、') + '。'
+  if (detail.currentRevision > receipt.revision) message += ' 已重新读取平台最新第 ' + detail.currentRevision + ' 版任务。'
+  if (clean) {
+    saver.attach(detail, confirmedCanonical, 'loaded')
+    taskNotice.value = message
+  } else {
+    saver.attachRecovered(detail, confirmedCanonical, merged.content)
+    save('事实确认期间的新编辑', 'web-edit')
+    taskNotice.value = message + ' 你在确认期间的新编辑已保留在本页，并继续保存到平台；最终是否保存仍以平台回执为准。'
+  }
+}
+/** 从字段指引确认当前值并同步 fact 组；失败/冲突不改值、不自动重试，未确认操作可手动沿用同号核对。 */
+async function confirmFact(guide: Guide) {
+  const value = values.value[guide.fieldId] ?? ''
+  if (!guide.fact || !value.trim() || factConfirmState.value.busy || assisting.value || readingProof.value || downloading.value) return
+  if (!activeTask.value) { taskError.value = '确认当前值并同步同事实组需要已保存的平台任务；本机草稿模式不会调用平台，也未改写任何字段。'; return }
+  taskError.value = ''
+  const result = await factController.confirm({ fact: guide.fact, value })
+  if (result) { adoptFactConfirmation(result); return }
+  resumeFactHeldEdits()
+}
+async function retryFactConfirm() {
+  if (factConfirmState.value.busy) return
+  const result = await factController.retry()
+  if (result) { adoptFactConfirmation(result); return }
+  resumeFactHeldEdits()
 }
 /** 平台采纳/撤销回执后的任务重读：更新统一任务状态与 Saver 基线，但保留审核取证面板展示结果。 */
 function applyImportTaskDetail(detail: TaskDetail, change: ImportTaskChange) {
@@ -1029,6 +1097,7 @@ function handlePlatformArchived(result: TaskExportResult) {
  * 返回值 无。
  */
 function clearDraft() {
+  if (factConfirmHold.value) { clearOpen.value = false; taskError.value = '事实确认或核对重试进行中，暂不能清空工作副本；当前编辑仍保留。'; return }
   if (activeTask.value) {
     if (downloading.value || taskSaveState.value.phase === 'saving') return
     try {
@@ -1256,6 +1325,7 @@ async function keepLocalOverConflict() {
  */
 function selectPart(kind: 'object' | 'sheet', index?: number) {
   if (downloading.value) return
+  if (factConfirmHold.value) { notice.value = '事实确认或核对重试进行中，请先等待完成或重试核对，不会在此时切换/增删对象或表六。'; return }
   if (index === undefined && (kind === 'object' ? batch.value.objects : subject.value.sheets).length >= 100) {
     notice.value = '对象或表六已达 100 项上限，请分批填写。'
     return
@@ -1284,6 +1354,7 @@ function selectPart(kind: 'object' | 'sheet', index?: number) {
 function removePart() {
   const kind = removing.value
   if (!kind || downloading.value) return
+  if (factConfirmHold.value) { removing.value = undefined; notice.value = '事实确认或核对重试进行中，暂不能移除对象或表六。'; return }
   const list = kind === 'object' ? batch.value.objects : subject.value.sheets
   const index = kind === 'object' ? batch.value.selected : subject.value.current
   if (list.length < 2) return
@@ -1683,6 +1754,7 @@ onMounted(() => window.addEventListener('storage', changed))
 onScopeDispose(() => {
   releaseConfirmedProtection(taskSaveState.value)
   cancelAll()
+  factController.dispose()
   saver.dispose()
   window.removeEventListener('storage', changed)
 })
@@ -1699,13 +1771,13 @@ onScopeDispose(() => {
         <button class="button neutral" type="button" @click="openTaskPanel">
           平台任务{{ activeTask ? ' · 第' + activeTask.currentRevision + '版' : platformUnavailable ? '（未连接）' : '' }}
         </button>
-        <button class="button neutral" type="button" :disabled="unreadable || taskSaveState.phase === 'saving'" @click="saveDraftNow">
+        <button class="button neutral" type="button" :disabled="unreadable || taskSaveState.phase === 'saving' || factConfirmHold" @click="saveDraftNow">
           <Save :size="15" />{{ taskSaveState.phase === 'saving' ? '保存中…' : activeTask ? '保存到平台' : '暂存本机' }}
         </button>
         <button class="button neutral" type="button" @click="clearOpen = true">
           <Trash2 :size="15" />{{ activeTask ? '清空工作副本' : '清空本机草稿' }}
         </button>
-        <button class="button primary" type="button" :disabled="downloading || !!assisting || !!readingProof" @click="preflightOpen = true">
+        <button class="button primary" type="button" :disabled="downloading || !!assisting || !!readingProof || factConfirmHold" @click="preflightOpen = true">
           <Download :size="16" />{{ downloading ? '正在导出…' : readingProof ? '正在处理图片…' : assisting ? '等待核对完成…' : '导出标准 Word 材料包' }}
         </button>
       </div>
@@ -1755,6 +1827,19 @@ onScopeDispose(() => {
       </div>
     </section>
     <p v-if="taskError && !taskPanelOpen" class="task-inline-error" role="alert">{{ taskError }}</p>
+    <section v-if="factConfirmState.error" class="task-alert fact-confirm-alert" role="alert" aria-labelledby="fact-confirm-error-title">
+      <div>
+        <strong id="fact-confirm-error-title">{{ factConfirmState.pendingKind === 'confirm' ? '事实确认结果待核对' : factConfirmState.pendingKind === 'reload' ? '平台已确认但最新详情尚未载入' : '事实确认未完成' }}</strong>
+        <p>{{ factConfirmState.error }}</p>
+        <p v-if="factConfirmState.pendingKind === 'confirm'">本页编辑仍保留；核对重试会沿用原操作号与完全相同的事实键、值和对象，不自动重复提交，也不提前改写其他栏。</p>
+        <p v-if="factConfirmState.pendingKind === 'reload' && factConfirmState.receipt">已收到平台第 {{ factConfirmState.receipt.revision }} 版回执；重试只读取最新任务，不会再次确认提交。</p>
+      </div>
+      <div class="task-alert-actions">
+        <button v-if="factConfirmState.pendingKind" type="button" class="button primary" :disabled="factConfirmState.busy || !!assisting || downloading" @click="retryFactConfirm">
+          {{ factConfirmState.pendingKind === 'confirm' ? '重试核对事实确认结果（沿用原操作号）' : '重试读取最新任务（不重复提交）' }}
+        </button>
+      </div>
+    </section>
     <p v-if="taskNotice && !taskPanelOpen" class="task-inline-notice" role="status">{{ taskNotice }}</p>
     <p v-if="lastPlatformExport" class="platform-archive-notice" :class="{ incomplete: !lastPlatformExport.complete }" role="status">
       <template v-if="lastPlatformExport.checkId">
@@ -1869,7 +1954,7 @@ onScopeDispose(() => {
               v-show="cell.key !== addressID || !cell.combined || addressOpen || !!pending[field.fieldId]"
               :compact="cell.combined" :group-label="cell.label" :guide="field"
               :selected="current.fieldId === field.fieldId" :value="values[field.fieldId] ?? ''"
-              :validation="checks[field.fieldId]" :busy="!!assisting || !!readingProof || downloading"
+              :validation="checks[field.fieldId]" :busy="!!assisting || !!readingProof || downloading || factConfirmHold"
               @proof="uploadProof(field.fieldId, $event)"
               @focus="active = field.fieldId" @inspect="inspect(field.fieldId)"
               @edit="edit(field.fieldId, $event)" @validate="validate(field.fieldId)"
@@ -1877,7 +1962,8 @@ onScopeDispose(() => {
               :reuse="reuseOptions(field, guideIndex, values, objectConflict)"
               :inactive="inactive.has(field.fieldId)"
               v-model:omitted="omitted[field.fieldId]" v-model:keywords="keywords[field.fieldId]"
-              @assist="(action, contextValues) => assist(field.fieldId, action, contextValues)">
+              @assist="(action, contextValues) => assist(field.fieldId, action, contextValues)"
+              @confirm-fact="confirmFact(field)">
               <div v-if="located?.id === field.fieldId && !inactive.has(field.fieldId)" class="review-return">
                 <span>{{ located.message || '填写已变动，请重新预检。' }}</span>
                 <button type="button" class="text-action" :disabled="downloading || !!assisting || !!readingProof"
@@ -2055,6 +2141,8 @@ onScopeDispose(() => {
 .protection-banner .protection-result { color: #155736; }
 .protection-clear-prompt .warning-message { color: #7a4708; }
 .task-alert { display: flex; justify-content: space-between; align-items: start; gap: 14px; flex-wrap: wrap; margin: 0 0 14px; padding: 13px 16px; border-radius: 9px; border: 1px solid var(--line); }
+.fact-confirm-alert { background: #fff7e8; border-color: #d7a24c; color: #6d3e05; }
+.fact-confirm-alert p { color: #6d3e05; }
 .task-alert > div:first-child { flex: 1 1 420px; min-width: 0; }
 .task-alert strong { display: block; }
 .task-alert p { margin: 4px 0 0; font-size: 13px; line-height: 1.65; overflow-wrap: anywhere; }
