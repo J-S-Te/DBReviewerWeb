@@ -1,11 +1,15 @@
 package filingassistant
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"sort"
 	"strings"
 	"sync"
@@ -55,9 +59,11 @@ type memoryApplication struct {
 }
 
 type memoryCheck struct {
-	unitID  string
-	ownerID string
-	check   storedCheck
+	unitID      string
+	ownerID     string
+	check       storedCheck
+	archive     []byte
+	archiveSize int64
 }
 
 type memoryTask struct {
@@ -369,6 +375,79 @@ func (m *memoryStore) createCheck(_ context.Context, unitID, ownerID string, rec
 	}
 	m.checks[record.ID] = memoryCheck{unitID: unitID, ownerID: ownerID, check: cloneStoredCheck(record)}
 	return cloneStoredCheck(record), nil
+}
+
+func (m *memoryStore) createExportCheck(_ context.Context, unitID, ownerID string, record storedCheck, archive io.Reader) (storedCheck, error) {
+	if record.Kind != checkKindExport || archive == nil {
+		return storedCheck{}, errors.New("invalid export archive input")
+	}
+	payload, err := io.ReadAll(io.LimitReader(archive, maxAssistantArchiveBytes+1))
+	if err != nil || len(payload) == 0 || len(payload) > maxAssistantArchiveBytes {
+		return storedCheck{}, errors.New("invalid export archive bytes")
+	}
+	resultDigest, err := decodeDigest(record.ResultDigest)
+	if err != nil {
+		return storedCheck{}, err
+	}
+	if _, err := decodeDigest(record.InputDigest); err != nil {
+		return storedCheck{}, err
+	}
+	actual := sha256.Sum256(payload)
+	if !bytes.Equal(actual[:], resultDigest) {
+		return storedCheck{}, errors.New("export archive digest mismatch")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	task, err := m.scopedLocked(unitID, ownerID, record.TaskID)
+	if err != nil {
+		return storedCheck{}, err
+	}
+	if err := requireTaskWritable(task.status); err != nil {
+		return storedCheck{}, err
+	}
+	found := false
+	for _, revision := range task.revisions {
+		if revision.Revision == record.Revision {
+			found = true
+		}
+	}
+	if !found {
+		return storedCheck{}, errNotFound
+	}
+	var used int64
+	for _, item := range m.checks {
+		if item.unitID == unitID && item.ownerID == ownerID && item.check.TaskID == record.TaskID {
+			size := item.archiveSize
+			if size == 0 {
+				size = int64(len(item.archive))
+			}
+			used += size
+		}
+	}
+	incoming := int64(len(payload))
+	if incoming > maxExportArchiveBytesPerTask || used > maxExportArchiveBytesPerTask-incoming {
+		return storedCheck{}, quotaError(quotaDimensionExportArchiveBytes, maxExportArchiveBytesPerTask)
+	}
+	record.ID = testUUID()
+	record.CreatedAt = m.now()
+	if record.SkipItems == nil {
+		record.SkipItems = []skipItem{}
+	}
+	m.checks[record.ID] = memoryCheck{unitID: unitID, ownerID: ownerID, check: cloneStoredCheck(record), archive: append([]byte(nil), payload...), archiveSize: incoming}
+	return cloneStoredCheck(record), nil
+}
+
+func (m *memoryStore) getExportArchive(_ context.Context, unitID, ownerID, taskID, checkID string) (storedExportArchive, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	item, ok := m.checks[checkID]
+	if !ok || item.unitID != unitID || item.ownerID != ownerID || item.check.TaskID != taskID || item.check.Kind != checkKindExport {
+		return storedExportArchive{}, errNotFound
+	}
+	if len(item.archive) == 0 {
+		return storedExportArchive{}, errExportArchiveUnavailable
+	}
+	return storedExportArchive{CheckID: item.check.ID, TaskID: item.check.TaskID, Revision: item.check.Revision, ObjectIndex: item.check.ObjectIndex, ResultDigest: item.check.ResultDigest, ArchiveSize: int64(len(item.archive)), ArchiveDigest: digestBytes(item.archive), Archive: append([]byte(nil), item.archive...), CreatedAt: item.check.CreatedAt}, nil
 }
 
 func (m *memoryStore) getCheck(_ context.Context, unitID, ownerID, taskID, checkID string) (storedCheck, error) {

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"time"
 )
 
@@ -19,9 +20,10 @@ const (
 )
 
 var (
-	errNotFound          = errors.New("filing assistant record not found")
-	errOperationConflict = errors.New("filing assistant operation conflict")
-	errRevisionNotFound  = errors.New("filing assistant revision not found")
+	errExportArchiveUnavailable = errors.New("filing export archive unavailable")
+	errNotFound                 = errors.New("filing assistant record not found")
+	errOperationConflict        = errors.New("filing assistant operation conflict")
+	errRevisionNotFound         = errors.New("filing assistant revision not found")
 )
 
 // revisionConflict 仅携带客户端合并所需的最小公开状态。
@@ -136,6 +138,8 @@ type dataStore interface {
 	getRevision(ctx context.Context, unitID, ownerID, taskID string, revision int64) (RevisionDetail, error)
 	restore(ctx context.Context, unitID, ownerID string, cmd restoreCommand) (Receipt, error)
 	createCheck(ctx context.Context, unitID, ownerID string, record storedCheck) (storedCheck, error)
+	createExportCheck(ctx context.Context, unitID, ownerID string, record storedCheck, archive io.Reader) (storedCheck, error)
+	getExportArchive(ctx context.Context, unitID, ownerID, taskID, checkID string) (storedExportArchive, error)
 	getCheck(ctx context.Context, unitID, ownerID, taskID, checkID string) (storedCheck, error)
 	latestPreflight(ctx context.Context, unitID, ownerID, taskID string, revision int64, objectIndex int, resourceVersion string) (storedCheck, bool, error)
 	createImport(ctx context.Context, unitID, ownerID string, cmd createImportCommand) (importRecord, error)

@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -265,7 +267,7 @@ func (s *Service) validateSkips(ctx context.Context, unitID, ownerID string, det
 	return nil
 }
 
-// exports 用途 按同一编号算法生成导出请求，记录跳过项后调用固定助手；仅在归档成功后向客户端写出 ZIP。
+// exports 用途 按同一编号算法生成导出请求，记录跳过项后调用固定助手；仅在ZIP字节与检查元数据原子归档成功后向客户端写出同一ZIP。
 func (s *Service) exports(w http.ResponseWriter, r *http.Request) {
 	ownerID, unitID, err := s.actor(r.Context())
 	if err != nil {
@@ -334,9 +336,15 @@ func (s *Service) exports(w http.ResponseWriter, r *http.Request) {
 		ResourceVersion: detail.ResourceVersion, InputDigest: digestBytes(wire), ResultDigest: archive.digest, SkipItems: skipped}
 	persistCtx, cancel := persistContext(r.Context())
 	defer cancel()
-	stored, err := s.store.createCheck(persistCtx, unitID, ownerID, check)
+	// 只有ZIP字节、原始大小/摘要与检查元数据在同一事务成功持久化后才写响应；失败/超配额/加密失败不泄露ZIP或留下半成品。
+	stored, err := s.store.createExportCheck(persistCtx, unitID, ownerID, check, archive.file)
 	if err != nil {
 		s.writeError(w, "export-archive", err)
+		return
+	}
+	if _, err := archive.file.Seek(0, io.SeekStart); err != nil {
+		slog.Error("已归档导出临时文件不可重读", "error_type", fmt.Sprintf("%T", err))
+		s.writeError(w, "export-archive", errors.New("export archive reread failed"))
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")

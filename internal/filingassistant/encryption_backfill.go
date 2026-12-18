@@ -16,12 +16,13 @@ const encryptionBackfillBatch = 25
 
 // EncryptionBackfillReport 只报告已提交完成加密的行数，不含记录 ID、明文、密文或钥匙。
 type EncryptionBackfillReport struct {
-	Tasks        int
-	Revisions    int
-	Imports      int
-	Applications int
-	DeepChecks   int
-	Handoffs     int
+	Tasks          int
+	Revisions      int
+	Imports        int
+	Applications   int
+	DeepChecks     int
+	Handoffs       int
+	ExportArchives int
 }
 
 type revisionBackfillKey struct {
@@ -72,6 +73,16 @@ func EncryptStoredFilingData(ctx context.Context, pool *pgxpool.Pool, protector 
 			return report, fmt.Errorf("加密导入采纳变更批次失败: %w", err)
 		}
 		report.Applications += count
+		if done {
+			break
+		}
+	}
+	for {
+		done, count, err := encryptFilingExportArchiveBatch(ctx, pool, protector)
+		if err != nil {
+			return report, fmt.Errorf("加密导出ZIP归档批次失败: %w", err)
+		}
+		report.ExportArchives += count
 		if done {
 			break
 		}
@@ -437,6 +448,71 @@ func encryptFilingApplicationBatch(ctx context.Context, pool *pgxpool.Pool, prot
 		tag, err := tx.Exec(ctx, `UPDATE filing_task_import_applications SET changes=NULL, changes_ciphertext=$2, encryption=$3 WHERE id=$1 AND encryption='plaintext'`, key.id, cipher, encryptionModeEncrypted)
 		if err != nil || tag.RowsAffected() != 1 {
 			return false, 0, errors.New("导入采纳变更回填更新冲突")
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, 0, err
+	}
+	return false, len(keys), nil
+}
+
+// encryptFilingExportArchiveBatch 只将新表内旧明文ZIP转密文；历史无字节导出不回填、不伪造ZIP。
+func encryptFilingExportArchiveBatch(ctx context.Context, pool *pgxpool.Pool, protector *privacy.Protector) (bool, int, error) {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return false, 0, err
+	}
+	defer tx.Rollback(ctx)
+	rows, err := tx.Query(ctx, `SELECT check_id::text FROM filing_task_export_archives WHERE encryption='plaintext' ORDER BY check_id LIMIT $1 FOR UPDATE SKIP LOCKED`, encryptionBackfillBatch)
+	if err != nil {
+		return false, 0, err
+	}
+	keys := make([]idBackfillKey, 0, encryptionBackfillBatch)
+	for rows.Next() {
+		var key idBackfillKey
+		if err := rows.Scan(&key.id); err != nil {
+			rows.Close()
+			return false, 0, err
+		}
+		keys = append(keys, key)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return false, 0, err
+	}
+	rows.Close()
+	if len(keys) == 0 {
+		return true, 0, nil
+	}
+	for _, key := range keys {
+		var taskID, mode string
+		var size int64
+		var digest, plainBytes []byte
+		if err := tx.QueryRow(ctx, `SELECT task_id::text, archive_size, archive_digest, archive_bytes, encryption FROM filing_task_export_archives WHERE check_id=$1 FOR UPDATE`, key.id).Scan(&taskID, &size, &digest, &plainBytes, &mode); err != nil {
+			return false, 0, err
+		}
+		if mode != encryptionModePlaintext {
+			continue
+		}
+		if size <= 0 || size > maxAssistantArchiveBytes || int64(len(plainBytes)) != size {
+			return false, 0, errors.New("导出归档明文大小无效")
+		}
+		check := sha256.Sum256(plainBytes)
+		if !bytes.Equal(check[:], digest) {
+			return false, 0, errors.New("导出归档明文摘要核对失败")
+		}
+		scope := exportArchiveScope(taskID, key.id)
+		cipher, err := encryptProtectedBytesBounded(protector, scope, plainBytes, exportArchiveMaxPlaintext, exportArchiveMaxCiphertext)
+		if err != nil {
+			return false, 0, errFilingEncryption
+		}
+		decoded, err := decryptProtectedBytesBounded(protector, scope, cipher, exportArchiveMaxPlaintext, exportArchiveMaxCiphertext)
+		if err != nil || !bytes.Equal(decoded, plainBytes) {
+			return false, 0, errors.New("导出归档加密回读核对失败")
+		}
+		tag, err := tx.Exec(ctx, `UPDATE filing_task_export_archives SET archive_bytes=NULL, archive_ciphertext=$2, encryption=$3 WHERE check_id=$1 AND encryption='plaintext'`, key.id, cipher, encryptionModeEncrypted)
+		if err != nil || tag.RowsAffected() != 1 {
+			return false, 0, errors.New("导出归档回填更新冲突")
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {

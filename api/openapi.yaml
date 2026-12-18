@@ -2,7 +2,7 @@
 openapi: 3.0.3
 info:
   title: 等保管理端业务接口
-  version: 1.46.0
+  version: 1.47.0
 servers:
 - url: "/api/v1"
 security:
@@ -9551,8 +9551,8 @@ paths:
     post:
       servers: [{url: /api}]
       operationId: operatorAssistantTaskExports
-      summary: 按已保存任务修订生成并导出双件，归档后以二进制流返回 ZIP
-      description: 使用与预检相同的编号/取值过程；仅能跳过同一任务、修订、对象和资源版本下已存档预检的 invalid_option。先完成元数据归档，再向客户端写出 ZIP。
+      summary: 按已保存任务修订生成并导出双件，原子归档ZIP与元数据后以二进制流返回同一ZIP
+      description: 使用与预检相同的编号/取值过程；仅能跳过同一任务、修订、对象和资源版本下已存档预检的 invalid_option。助手ZIP先落临时文件；事务内锁任务、检查每任务归档ZIP总原始字节上限256MiB、可选应用层加密、同时插入check元数据与export archive后才向客户端写出200 ZIP。任何超配额/加密/数据库失败事务回滚且不返回ZIP/成功检查头。返回ZIP字节与归档保存字节相同，可用checkId调用下载端点复核SHA-256。
       requestBody:
         required: true
         content:
@@ -9561,7 +9561,7 @@ paths:
               "$ref": "#/components/schemas/FilingTaskExportInput"
       responses:
         '200':
-          description: 标准 Word 材料包。ZIP 不持久化，只有元数据、摘要和实际接受的跳过项进入归档。
+          description: 标准Word材料包。ZIP原字节已与检查元数据原子持久化（明文或应用层加密归档）；本次响应流与后续归档下载是同一份ZIP/同一SHA-256。Content-Length为原始ZIP字节数，不是密文长度。
           headers:
             X-Filing-Check-Id:
               description: 本次导出的归档检查编号
@@ -9581,13 +9581,78 @@ paths:
             application/zip:
               schema: {type: string, format: binary}
         '409':
-          description: expectedRevision 过期、resource_version_mismatch 或 skip_not_allowed；失败响应均为 JSON，不返回 ZIP
+          description: expectedRevision过期 revision_conflict、resource_version_mismatch、skip_not_allowed、task_archived，或归档ZIP所需空间超过该任务256MiB总容量 quota_exceeded(dimension=export_archive_bytes,limit=268435456)；失败均为JSON，不返回ZIP/成功检查头，事务不留下check或archive。
           content:
             application/json:
               schema:
                 oneOf:
                   - "$ref": "#/components/schemas/FilingTaskRevisionConflict"
+                  - "$ref": "#/components/schemas/FilingTaskQuotaExceeded"
                   - "$ref": "#/components/schemas/Error"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/operator/filing-assistant/tasks/{id}/exports/{checkId}/download":
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    - name: checkId
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    get:
+      servers: [{url: /api}]
+      operationId: operatorAssistantTaskExportArchiveDownload
+      summary: 只读下载同归属任务的已归档导出ZIP原始字节
+      description: 仅运营者同账号、同单位、同任务，kind必须为export且ZIP归档存在。原始ZIP含任务生成内容，仍受逐次鉴权与no-store/no-sniff保护；返回字节、SHA-256、原始大小与生成时及归档一致。已归档任务仍可下载历史ZIP；纯只读，不写任务/修订/检查/归档/回执/审计/配额，不调用助手/审核/模型，不解密正文或重建ZIP。支持完整200响应，不支持Range/206/断点续传，Range请求忽略并返回完整ZIP且Accept-Ranges:none。归档在写入后不可变；应用层加密只在事务内按任务/检查绑定scope解密并验证长度/SHA-256，失败不返回部分内容。
+      responses:
+        '200':
+          description: 完整导出ZIP原字节；Content-Length是原始大小，X-Filing-Result-Digest是原ZIP SHA-256；无内联展示、无ZIP缓存。
+          headers:
+            Content-Type: {schema: {type: string, enum: [application/zip]}}
+            Content-Disposition: {description: 固定attachment安全文件名，不使用用户或归档文件名头, schema: {type: string, enum: ['attachment; filename="DBFiling.zip"']}}
+            Content-Length: {description: 原始ZIP字节数（解密后大小，不是密文长度）, schema: {type: integer, minimum: 1, maximum: 67108864}}
+            Cache-Control: {schema: {type: string, enum: [no-store]}}
+            X-Content-Type-Options: {schema: {type: string, enum: [nosniff]}}
+            Accept-Ranges: {schema: {type: string, enum: [none]}}
+            X-Filing-Check-Id: {description: 归档导出检查UUID, schema: {type: string, format: uuid}}
+            X-Filing-Revision: {description: 导出时绑定的任务修订, schema: {type: integer, format: int64, minimum: 1}}
+            X-Filing-Object-Index: {description: 导出对象零基下标, schema: {type: integer, minimum: 0}}
+            X-Filing-Result-Digest: {description: 与生成响应、存储大小及实际返回ZIP一致的SHA-256小写hex, schema: {type: string, pattern: '^[0-9a-f]{64}$'}}
+          content:
+            application/zip:
+              schema: {type: string, format: binary}
+        '400':
+          description: invalid_input：非空查询参数/畸形请求（下载无请求体）
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '401':
+          description: 未登录 authentication_required
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '403':
+          description: 非运营者、缺会话单位或权限策略拒绝 permission_denied
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '404':
+          description: not_found：任务不存在、非法任务/检查ID、读取归属不匹配、检查不存在或非export kind（统一不泄露存在性/类型）；export_archive_unavailable：确有同归属export检查但为历史无ZIP字节导出。均不返回ZIP。
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '503':
+          description: storage_unavailable：存储失败、明文/密文形状不符、错误/缺失钥匙、密文篡改/跨scope、解密后大小或SHA-256不符；fail-closed不返回部分ZIP或密文。
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
         default:
           "$ref": "#/components/responses/Error"
   "/operator/filing-assistant/tasks/{id}/checks/{checkId}":
@@ -9604,7 +9669,7 @@ paths:
       servers: [{url: /api}]
       operationId: operatorAssistantTaskCheckGet
       summary: 读取任务版本的规则预检归档或导出归档元数据
-      description: 跨账号、跨单位、跨任务或不存在的记录统一返回 404；导出归档不返回 ZIP。
+      description: 跨账号、跨单位、跨任务或不存在的记录统一返回404；检查详情仅返回公开元数据，不内联ZIP。实际归档的导出ZIP由 GET /tasks/{id}/exports/{checkId}/download 同归属只读下载；旧无字节导出下载明确export_archive_unavailable。
       responses:
         '200':
           description: kind=preflight 返回同形完整规则报告；kind=export 返回元数据、摘要和 skipItems

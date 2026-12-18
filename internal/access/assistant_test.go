@@ -45,6 +45,7 @@ func TestAssistantTaskAccess(t *testing.T) {
 		{AssistantTaskRestore, prefix + "/tasks/11111111-1111-4111-8111-111111111111/restore"},
 		{AssistantTaskPreflight, prefix + "/tasks/11111111-1111-4111-8111-111111111111/preflight"},
 		{AssistantTaskExports, prefix + "/tasks/11111111-1111-4111-8111-111111111111/exports"},
+		{AssistantTaskExportDownload, prefix + "/tasks/11111111-1111-4111-8111-111111111111/exports/22222222-2222-4222-8222-222222222222/download"},
 		{AssistantTaskCheck, prefix + "/tasks/11111111-1111-4111-8111-111111111111/checks/22222222-2222-4222-8222-222222222222"},
 		{AssistantTaskImportCreate, prefix + "/tasks/11111111-1111-4111-8111-111111111111/imports"},
 		{AssistantTaskImportList, prefix + "/tasks/11111111-1111-4111-8111-111111111111/imports"},

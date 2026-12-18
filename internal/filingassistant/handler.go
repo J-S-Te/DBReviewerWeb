@@ -124,6 +124,7 @@ func (s *Service) Register(mux *http.ServeMux) {
 	mux.HandleFunc(access.AssistantTaskGuidanceTurn, s.guidanceTurn)
 	mux.HandleFunc(access.AssistantTaskUnarchive, s.unarchiveTask)
 	mux.HandleFunc(access.AssistantTaskDeepCheckCompare, s.compareDeepChecks)
+	mux.HandleFunc(access.AssistantTaskExportDownload, s.downloadExportArchive)
 }
 
 // actor 只信任权限上下文中的会话身份；任务所属单位与所有者不从请求体或查询读取。
@@ -679,6 +680,8 @@ func (s *Service) writeError(w http.ResponseWriter, operation string, err error)
 		httpx.Error(w, http.StatusConflict, "operation_conflict", "该操作编号已用于不同请求。")
 	case errors.Is(err, errExportRequired):
 		httpx.Error(w, http.StatusConflict, "export_required", "当前修订和对象尚无同版本的成功导出归档，请先成功导出后再冻结送审清单。")
+	case errors.Is(err, errExportArchiveUnavailable):
+		httpx.Error(w, http.StatusNotFound, "export_archive_unavailable", "该导出未保留可下载的ZIP归档。")
 	case errors.Is(err, errNotFound), errors.Is(err, errRevisionNotFound):
 		httpx.Error(w, http.StatusNotFound, "not_found", "记录不存在。")
 	default:
