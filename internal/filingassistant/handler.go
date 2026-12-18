@@ -563,6 +563,12 @@ func (s *Service) writeError(w http.ResponseWriter, operation string, err error)
 		})
 		return
 	}
+	var quotaBlocked *quotaExceeded
+	if errors.As(err, &quotaBlocked) {
+		httpx.JSON(w, http.StatusConflict, quotaExceededResponse{Code: "quota_exceeded", Message: quotaMessage(quotaBlocked.Dimension),
+			Dimension: quotaBlocked.Dimension, Limit: quotaBlocked.Limit})
+		return
+	}
 	var undoBlocked *undoConflict
 	if errors.As(err, &undoBlocked) {
 		conflicts := undoBlocked.Fields

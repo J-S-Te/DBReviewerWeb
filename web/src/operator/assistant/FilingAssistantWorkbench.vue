@@ -16,6 +16,7 @@ import CompositionPanel from './CompositionPanel.vue'
 import PlatformTaskPanel from './PlatformTaskPanel.vue'
 import PlatformImportPanel from './PlatformImportPanel.vue'
 import type { ImportTaskChange } from './platformImports'
+import { quotaExceededMessage } from './platformQuotas'
 import {
   TaskSaver, batchContent, batchHasContent, batchSnapshot, contentFieldChanges, contentFingerprint,
   createPlatformTask, getAssistantResources, getPlatformTask, getPlatformVersion, listPlatformTasks,
@@ -27,6 +28,10 @@ import {
   checkErrorMessage, requestTaskPreflight, requireSavedCheckTarget, validateTaskPreflight,
   type PlatformCheckTarget, type TaskExportArchive, type TaskExportResult,
 } from './platformChecks'
+import {
+  PROTECTION_PLAINTEXT_NOTICE, canReleaseConfirmedBackup, clearOwnerProtectionBackups, countProtectionBackups,
+  protectionBackupKey, protectionClearMessage, releaseProtectionReference, removeProtectionBackup,
+} from './protectionStorage'
 import { portalPrefill } from './portal'
 import { checkpoint, clearLocalDraft, readLocalDraft, writeLocalDraft } from './library'
 import FieldGuidePanel from './FieldGuidePanel.vue'
@@ -70,6 +75,9 @@ const versionChanges = ref<FieldChange[]>([])
 const taskSaveState = ref<SaveState>({ phase: 'disabled', taskId: null, confirmedRevision: null, error: '', errorUnknown: false })
 const platformUnavailable = ref(false)
 const localProtectionError = ref('')
+const localProtectionCount = ref(0)
+const protectionClearOpen = ref(false)
+const protectionMessage = ref('')
 const lastPlatformExport = ref<TaskExportArchive>()
 const migrationAvailable = ref(false)
 const migrationNote = ref('')
@@ -84,7 +92,12 @@ interface MigrationMarker { fingerprint: string; taskId: string }
 
 /** 平台模式的本机键与旧稿分开，旧稿只作迁入来源，不被平台保护副本覆盖。 */
 function protectionKey(taskId = activeTask.value?.id) {
-  return taskId ? owner.value + '.platform-backup.' + taskId : ''
+  return taskId ? protectionBackupKey(owner.value, taskId) : ''
+}
+/** 只统计当前已认证 owner 的平台备份用于提示和显式清除，不读取旧草稿或其它账号。 */
+function refreshLocalProtectionCount(ownerKey = owner.value) {
+  try { localProtectionCount.value = ownerKey ? countProtectionBackups(localStorage, ownerKey) : 0 }
+  catch { localProtectionCount.value = 0 }
 }
 function migrationKey() { return owner.value + '.legacy-migration' }
 function migrationPendingKey() { return owner.value + '.legacy-migration-pending' }
@@ -119,8 +132,11 @@ function readProtection(taskId: string): ProtectionEnvelope | null {
 }
 function writeProtectionRaw(batchToProtect: Batch, taskId: string, baseRevision: number) {
   const envelope: ProtectionEnvelope = { version: 1, taskId, baseRevision, content: batchSnapshot(batchToProtect) }
-  localStorage.setItem(protectionKey(taskId), JSON.stringify(envelope))
-  return localStorage.getItem(protectionKey(taskId))
+  const key = protectionKey(taskId)
+  localStorage.setItem(key, JSON.stringify(envelope))
+  refreshLocalProtectionCount()
+  protectionMessage.value = ''
+  return localStorage.getItem(key)
 }
 /** 保存成功回执更新保护副本所基于的平台版本，不改变其中可能更新的本页输入。 */
 function rebindProtection(taskId: string, revision: number) {
@@ -131,6 +147,62 @@ function rebindProtection(taskId: string, revision: number) {
     localStorage.setItem(key, JSON.stringify({ version: 1, taskId, baseRevision: revision, content: raw.content } satisfies ProtectionEnvelope))
     saved = localStorage.getItem(key)
   } catch { /* 保护副本失败不改变平台已确认状态。 */ }
+}
+/** 当前页面是否仍有尚未被平台确认的修改；仅作为本地清除警示，不改写平台保存状态。 */
+function currentPageHasUnsyncedChanges() {
+  if (!activeTask.value) return false
+  try { return taskSaveState.value.phase !== 'saved' || saver.hasUnsavedChanges() || changedElsewhere.value }
+  catch { return true }
+}
+/**
+ * 用途 仅当平台已确认保存且本页无未保存变化时删除当前任务的明文离页副本；保存中、失败、冲突或并发修改都保留。
+ * 参数 state 为最近一次 Saver 公开状态，ownerKey 可指定切换账号前的旧 owner。
+ * 返回值 是否确认删除了该副本；不会改变平台任务或已确认版本。
+ */
+function releaseConfirmedProtection(state: SaveState, ownerKey = owner.value) {
+  const task = activeTask.value
+  if (!task || !ownerKey) return false
+  let unsaved = true
+  try { unsaved = saver.hasUnsavedChanges() } catch { unsaved = true }
+  if (!canReleaseConfirmedBackup({ phase: state.phase, taskId: state.taskId, activeTaskId: task.id,
+    hasUnsavedChanges: unsaved, changedElsewhere: changedElsewhere.value })) return false
+  const removed = removeProtectionBackup(localStorage, ownerKey, task.id)
+  if (removed && ownerKey === owner.value) {
+    saved = releaseProtectionReference(localStorage, ownerKey, task.id, saved)
+    localProtectionError.value = ''
+    refreshLocalProtectionCount()
+  }
+  return removed
+}
+function requestProtectionClear() {
+  if (localProtectionCount.value > 0) protectionClearOpen.value = true
+}
+/**
+ * 用途 用户确认后仅删除当前 owner 的 platform-backup.*；旧本机稿、资料库、平台任务和当前页面内容不变。
+ * 参数 无。
+ * 返回值 无；清理只更新本机保护引用与提示，绝不把未保存页面状态改为平台已保存。
+ */
+function clearPlatformProtection() {
+  const currentOwner = owner.value
+  if (!currentOwner) { protectionClearOpen.value = false; return }
+  const unsynced = currentPageHasUnsyncedChanges()
+  let result
+  try { result = clearOwnerProtectionBackups(localStorage, currentOwner) } catch {
+    protectionClearOpen.value = false
+    localProtectionError.value = '浏览器存储不可用，未能清除本机保护副本。当前页面内容仍在；请检查浏览器权限后重试。'
+    return
+  }
+  if (activeTask.value) saved = releaseProtectionReference(localStorage, currentOwner, activeTask.value.id, saved)
+  if (result.failed.length === 0) {
+    changedElsewhere.value = false
+    if (taskError.value.startsWith('其他页面已更新')) taskError.value = ''
+    localProtectionError.value = ''
+  } else {
+    localProtectionError.value = '有 ' + result.failed.length + ' 份本机保护副本未能清除，请检查浏览器存储权限后重试。'
+  }
+  protectionMessage.value = protectionClearMessage(result.removed.length, result.failed.length, unsynced)
+  refreshLocalProtectionCount(currentOwner)
+  protectionClearOpen.value = false
 }
 
 /**
@@ -365,7 +437,10 @@ const formArea = ref<HTMLElement>()
 const jobs = new Map<string, AbortController>()
 const saver = new TaskSaver({
   getContent: () => batchContent(batch.value),
-  onState: state => { taskSaveState.value = state },
+  onState: state => {
+    taskSaveState.value = state
+    if (state.phase === 'saved') releaseConfirmedProtection(state)
+  },
   onSaved: detail => {
     if (activeTask.value?.id !== detail.id) return
     const { content: _content, receiptRevision: _receipt, ...metadata } = detail
@@ -399,6 +474,7 @@ const platformStatus = computed(() => {
   }
   return '正在读取平台任务…'
 })
+const protectionHasUnsynced = computed(() => currentPageHasUnsyncedChanges())
 const fields = computed(() => guides.value.filter(f => f.docType === step.value && !automatic.test(f.fieldId)))
 const applicable = computed(() => fields.value.filter(f => !inactive.value.has(f.fieldId)))
 const filled = computed(() => applicable.value.filter(f => values.value[f.fieldId]?.trim()).length)
@@ -561,6 +637,8 @@ function applyPlatformTask(detail: TaskDetail, action: 'loaded' | 'created' | 'r
   if (!detail || typeof detail.id !== 'string' || !Number.isInteger(detail.currentRevision)) {
     throw new Error('平台任务详情不完整，尚未打开。')
   }
+  // 离开旧任务前，只有平台已确认且本页无未保存变化才自动释放旧任务的明文副本。
+  releaseConfirmedProtection(taskSaveState.value)
   const loaded = readTaskContent(detail.content, guides.value)
   const canonical = batchSnapshot(loaded)
   let working = loaded
@@ -595,13 +673,16 @@ function applyPlatformTask(detail: TaskDetail, action: 'loaded' | 'created' | 'r
     try { saved = localStorage.getItem(protectionKey(detail.id)) } catch { saved = null }
   } else {
     try {
-      saved = writeProtectionRaw(working, detail.id, detail.currentRevision)
-      localProtectionError.value = ''
+      // 干净的已确认版本可从平台重新取得，不再为仅打开任务生成明文本机副本。
+      const cleared = removeProtectionBackup(localStorage, owner.value, detail.id)
+      saved = cleared ? null : localStorage.getItem(protectionKey(detail.id))
+      localProtectionError.value = cleared ? '' : '旧的本机离页保护副本未能清除，请检查浏览器存储权限后手动清理。'
     } catch {
       saved = null
-      localProtectionError.value = '本机离页保护副本未能写入（可能容量不足），平台保存不受影响；离开前请确认平台已保存。'
+      localProtectionError.value = '旧的本机离页保护副本未能清除，请检查浏览器存储权限后手动清理。'
     }
   }
+  refreshLocalProtectionCount()
   if (recovered) {
     saver.attachRecovered(detail, canonical, recovered)
     notice.value = recoveryNotice
@@ -740,6 +821,8 @@ async function load() {
   localProtectionError.value = ''; lastPlatformExport.value = undefined
   taskVersions.value = []; selectedVersion.value = null; versionChanges.value = []
   activeTask.value = null; saver.detach()
+  protectionClearOpen.value = false; protectionMessage.value = ''
+  refreshLocalProtectionCount()
   migrationAvailable.value = false; migrationCandidate = null; migrationMigratedTaskId.value = ''; migrationNote.value = ''
   pendingMigration = null
   loading.value = true
@@ -793,6 +876,8 @@ async function load() {
  * 返回值 面向填报人的提示。
  */
 function message(error: unknown) {
+  const quota = quotaExceededMessage(error)
+  if (quota) return quota
   return error instanceof Error && !(error instanceof TypeError || error instanceof SyntaxError)
     ? error.message : '无法获取填报服务响应，请稍后重试'
 }
@@ -1500,15 +1585,21 @@ function changed(event: StorageEvent) {
     else draftStatus.value = '其他页面已更新草稿，暂停自动保存。请在「草稿与资料」备份本页后刷新。'
   }
   if (event.key === sessionChangeKey) {
+    releaseConfirmedProtection(taskSaveState.value)
     cancelAll()
     batch.value = newBatch()
     window.location.reload()
   }
+  if (event.key === null || (event.key && event.key.startsWith(owner.value + '.platform-backup.'))) refreshLocalProtectionCount()
 }
 
-watch(owner, load, { immediate: true, flush: 'sync' })
+watch(owner, (_next, previous) => {
+  if (previous) releaseConfirmedProtection(taskSaveState.value, previous)
+  void load()
+}, { immediate: true, flush: 'sync' })
 onMounted(() => window.addEventListener('storage', changed))
 onScopeDispose(() => {
+  releaseConfirmedProtection(taskSaveState.value)
   cancelAll()
   saver.dispose()
   window.removeEventListener('storage', changed)
@@ -1521,7 +1612,6 @@ onScopeDispose(() => {
       <div>
         <h1 id="assistant-title">智能备案填报助手</h1>
         <p role="status">{{ platformStatus }}</p>
-        <small v-if="localProtectionError" class="protection-warning" role="status">{{ localProtectionError }}</small>
       </div>
       <div v-if="guides.length" class="actions">
         <button class="button neutral" type="button" @click="openTaskPanel">
@@ -1538,6 +1628,17 @@ onScopeDispose(() => {
         </button>
       </div>
     </header>
+
+    <section v-if="activeTask || localProtectionCount > 0 || protectionMessage" class="protection-banner" aria-label="本机明文离页保护副本">
+      <div>
+        <strong>{{ PROTECTION_PLAINTEXT_NOTICE }}</strong>
+        <p v-if="localProtectionCount > 0">当前账号在此浏览器留有 {{ localProtectionCount }} 份平台任务离页保护副本，未加密保存。清除仅删除本机这些明文副本，不会删除平台已确认任务、版本历史、旧版本机草稿或资料库。</p>
+        <p v-else>当前没有留存平台任务离页保护副本。编辑时为离页恢复可能临时生成明文副本，平台确认保存且当前无未保存修改后会自动清理；保存中、失败或冲突时会保留以保护恢复。</p>
+        <p v-if="localProtectionError" class="protection-error" role="status">{{ localProtectionError }}</p>
+        <p v-if="protectionMessage" class="protection-result" role="status">{{ protectionMessage }}</p>
+      </div>
+      <button v-if="localProtectionCount > 0" type="button" class="button neutral" @click="requestProtectionClear">清除本机保护副本…</button>
+    </section>
 
     <section v-if="activeTask && taskSaveState.phase === 'conflict' && taskSaveState.conflict"
       class="task-alert conflict-alert" role="alert" aria-labelledby="task-conflict-title">
@@ -1561,7 +1662,8 @@ onScopeDispose(() => {
     <section v-else-if="activeTask && taskSaveState.phase === 'error'" class="task-alert error-alert" role="alert" aria-labelledby="task-save-error-title">
       <div>
         <strong id="task-save-error-title">{{ taskSaveState.error.startsWith('已恢复本机') ? '尚未同步的本机修改已恢复' : '保存失败：内容尚未保存到平台' }}</strong>
-        <p>{{ taskSaveState.error }} 当前修改仅保留在本页和本机离页保护副本中，平台最后确认版本仍是第 {{ taskSaveState.confirmedRevision }} 版。</p>
+        <p v-if="localProtectionCount > 0">{{ taskSaveState.error }} 当前修改保留在本页和本机明文离页保护副本中，平台最后确认版本仍是第 {{ taskSaveState.confirmedRevision }} 版。</p>
+        <p v-else>{{ taskSaveState.error }} 当前修改仅保留在本页内存中，本机保护副本已清除或未写入；离开、刷新可能丢失。清除不等于已保存，平台最后确认版本仍是第 {{ taskSaveState.confirmedRevision }} 版。</p>
         <p v-if="taskSaveState.errorUnknown">保存请求可能已经到达平台；重试会沿用同一操作号核对结果，不会重复写入。</p>
       </div>
       <div class="task-alert-actions">
@@ -1797,14 +1899,30 @@ onScopeDispose(() => {
         </div>
       </div>
     </V2RouteDialog>
+    <V2RouteDialog v-if="protectionClearOpen" :width="580" label="清除本机保护副本" @close="protectionClearOpen = false">
+      <div class="prompt protection-clear-prompt">
+        <h2>清除本机平台明文保护副本？</h2>
+        <p>将删除当前账号在此浏览器留下的 <strong>{{ localProtectionCount }} 份 platform-backup.*</strong> 离页保护副本。这些副本是浏览器明文存储，可能包含证明图、单位信息和填报原文。</p>
+        <p>不会删除旧版本机草稿、资料库、本机历史版本、平台已确认任务、版本历史或已提交材料；当前页面内容也不会被清空。</p>
+        <p v-if="protectionHasUnsynced" class="warning-message"><strong>当前页面仍有未保存到平台的修改。</strong>清除后这些修改仍留在本页内存并可继续编辑，但不再有本机离页恢复副本，刷新、离开或崩溃可能丢失；清除不等于已保存，平台保存状态不会因此变为已保存。</p>
+        <p v-else>当前页面没有超出平台确认版本的未保存修改，清除不会改变平台“已保存”所依据的服务器版本；当前页仍可继续编辑和保存。</p>
+        <p>后续新的未保存编辑为了离页恢复可能重新生成明文保护副本；待平台确认保存且当前无未保存修改后会自动清理。</p>
+        <div class="actions">
+          <button type="button" class="button neutral" @click="protectionClearOpen = false">保留副本并返回</button>
+          <button type="button" class="button danger" :disabled="localProtectionCount === 0" @click="clearPlatformProtection">确认清除本机明文副本</button>
+        </div>
+      </div>
+    </V2RouteDialog>
     <V2RouteDialog v-if="taskPanelOpen" class="task-dialog" label="平台填报任务" :width="1040" @close="taskPanelOpen = false">
       <PlatformTaskPanel :active-task="activeTask" :tasks="tasks" :has-more="!!tasksNext" :busy="taskBusy"
         :error="taskError" :notice="taskNotice" :versions="taskVersions" :selected-version="selectedVersion"
         :version-changes="versionChanges" :migration-available="migrationAvailable" :migration-note="migrationNote"
-        :migrated-task-id="migrationMigratedTaskId" :save-state="taskSaveState"
+        :migrated-task-id="migrationMigratedTaskId" :save-state="taskSaveState" :protection-count="localProtectionCount"
+        :protection-message="protectionMessage"
         @close="taskPanelOpen = false" @refresh="refreshTaskList()" @more="refreshTaskList(true)"
         @open="switchTask" @create="createNewTask" @migrate="migrateLegacyTask"
-        @versions="viewTaskVersions" @version="viewTaskVersion" @restore="restoreTaskVersion" />
+        @versions="viewTaskVersions" @version="viewTaskVersion" @restore="restoreTaskVersion"
+        @clear-protection="requestProtectionClear" />
     </V2RouteDialog>
   </section>
 </template>
@@ -1837,6 +1955,13 @@ onScopeDispose(() => {
 .rule-review { display: grid; justify-items: start; gap: 5px; }
 .rule-review button { white-space: normal; text-align: left; }
 .protection-warning { display: block; margin-top: 4px; color: #8a4a08; font-size: 12px; line-height: 1.5; }
+.protection-banner { display: flex; align-items: start; justify-content: space-between; gap: 14px; flex-wrap: wrap; margin: 0 0 14px; padding: 12px 15px; border: 1px solid #d7a24c; border-radius: 9px; background: #fff7e8; color: #6d3e05; font-size: 13px; line-height: 1.65; }
+.protection-banner > div { flex: 1 1 480px; min-width: 0; }
+.protection-banner p { margin: 4px 0 0; }
+.protection-banner .button { flex: none; white-space: normal; text-align: left; }
+.protection-banner .protection-error { color: #8d2c17; }
+.protection-banner .protection-result { color: #155736; }
+.protection-clear-prompt .warning-message { color: #7a4708; }
 .task-alert { display: flex; justify-content: space-between; align-items: start; gap: 14px; flex-wrap: wrap; margin: 0 0 14px; padding: 13px 16px; border-radius: 9px; border: 1px solid var(--line); }
 .task-alert > div:first-child { flex: 1 1 420px; min-width: 0; }
 .task-alert strong { display: block; }

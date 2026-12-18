@@ -112,6 +112,15 @@ func (m *memoryStore) create(_ context.Context, unitID, ownerID string, cmd crea
 	if receipt, found, err := m.replayLocked(unitID, ownerID, cmd.OperationID, actionCreate, cmd.RequestDigest); found {
 		return receipt, err
 	}
+	taskCount := 0
+	for _, existing := range m.tasks {
+		if existing.unitID == unitID && existing.ownerID == ownerID {
+			taskCount++
+		}
+	}
+	if taskCount >= maxTasksPerOwner {
+		return Receipt{}, quotaError(quotaDimensionTasks, maxTasksPerOwner)
+	}
 	now := m.now()
 	id := testUUID()
 	task := &memoryTask{id: id, unitID: unitID, ownerID: ownerID, title: cmd.Title, status: "active", version: cmd.ResourceVersion, current: 1, createdAt: now, updatedAt: now}
@@ -189,6 +198,9 @@ func (m *memoryStore) save(_ context.Context, unitID, ownerID string, cmd saveCo
 		m.requests[opKey(unitID, ownerID, cmd.OperationID)] = memoryRequest{action: actionSave, digest: cmd.RequestDigest, taskID: task.id, revision: task.current}
 		return Receipt{TaskID: task.id, Revision: task.current}, nil
 	}
+	if len(task.revisions) >= maxRevisionsPerTask {
+		return Receipt{}, quotaError(quotaDimensionRevisions, maxRevisionsPerTask)
+	}
 	now := m.now()
 	parent := task.current
 	newRevision := parent + 1
@@ -247,6 +259,9 @@ func (m *memoryStore) restore(_ context.Context, unitID, ownerID string, cmd res
 	}
 	if cmd.FromRevision < 1 || cmd.FromRevision > int64(len(task.revisions)) {
 		return Receipt{}, errRevisionNotFound
+	}
+	if len(task.revisions) >= maxRevisionsPerTask {
+		return Receipt{}, quotaError(quotaDimensionRevisions, maxRevisionsPerTask)
 	}
 	old := task.revisions[cmd.FromRevision-1]
 	oldDigest := task.digests[cmd.FromRevision-1]
@@ -344,6 +359,16 @@ func (m *memoryStore) createImport(_ context.Context, unitID, ownerID string, cm
 	if task.current != cmd.Revision {
 		return importRecord{}, &revisionConflict{CurrentRevision: task.current, UpdatedAt: task.updatedAt}
 	}
+	count, bytes := 0, int64(0)
+	for _, existing := range m.imports {
+		if existing.unitID == unitID && existing.ownerID == ownerID && existing.record.TaskID == cmd.TaskID {
+			count++
+			bytes += int64(len(existing.original))
+		}
+	}
+	if err := importQuotaError(int64(count), bytes, int64(len(cmd.OriginalBytes))); err != nil {
+		return importRecord{}, err
+	}
 	now := m.now()
 	id := testUUID()
 	record := importRecord{ID: id, TaskID: cmd.TaskID, Revision: cmd.Revision, ObjectIndex: cmd.ObjectIndex, MaterialKind: cmd.MaterialKind,
@@ -381,6 +406,22 @@ func (m *memoryStore) getImportOriginal(_ context.Context, unitID, ownerID, task
 		return importOriginal{}, err
 	}
 	return importOriginal{FileName: item.record.FileName, FileDigest: item.record.FileDigest, Data: append([]byte(nil), item.original...)}, nil
+}
+
+func (m *memoryStore) checkImportQuota(_ context.Context, unitID, ownerID, taskID string, incoming int64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, err := m.scopedLocked(unitID, ownerID, taskID); err != nil {
+		return err
+	}
+	count, bytes := int64(0), int64(0)
+	for _, item := range m.imports {
+		if item.unitID == unitID && item.ownerID == ownerID && item.record.TaskID == taskID {
+			count++
+			bytes += int64(len(item.original))
+		}
+	}
+	return importQuotaError(count, bytes, incoming)
 }
 
 func (m *memoryStore) applyImport(_ context.Context, unitID, ownerID string, cmd importApplyCommand) (Receipt, error) {
@@ -422,6 +463,9 @@ func (m *memoryStore) applyImport(_ context.Context, unitID, ownerID string, cmd
 	canonical, digest, err := normalizeUpdatedContent(updated)
 	if err != nil {
 		return Receipt{}, err
+	}
+	if len(task.revisions) >= maxRevisionsPerTask {
+		return Receipt{}, quotaError(quotaDimensionRevisions, maxRevisionsPerTask)
 	}
 	now := m.now()
 	parent := task.current
@@ -478,6 +522,9 @@ func (m *memoryStore) undoImport(_ context.Context, unitID, ownerID string, cmd 
 	canonical, digest, err := normalizeUpdatedContent(updated)
 	if err != nil {
 		return Receipt{}, err
+	}
+	if len(task.revisions) >= maxRevisionsPerTask {
+		return Receipt{}, quotaError(quotaDimensionRevisions, maxRevisionsPerTask)
 	}
 	now := m.now()
 	parent := task.current

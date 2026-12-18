@@ -2,7 +2,7 @@
 openapi: 3.0.3
 info:
   title: 等保管理端业务接口
-  version: 1.35.0
+  version: 1.36.0
 servers:
 - url: "/api/v1"
 security:
@@ -9363,11 +9363,13 @@ paths:
               schema:
                 "$ref": "#/components/schemas/FilingTaskReceipt"
         '409':
-          description: 相同操作号已用于不同请求
+          description: 相同操作号已用于不同请求 operation_conflict，或同一单位账号已有100个任务 quota_exceeded；幂等重放不受任务配额影响
           content:
             application/json:
               schema:
-                "$ref": "#/components/schemas/Error"
+                oneOf:
+                  - "$ref": "#/components/schemas/FilingTaskQuotaExceeded"
+                  - "$ref": "#/components/schemas/Error"
         default:
           "$ref": "#/components/responses/Error"
   "/operator/filing-assistant/tasks/{id}":
@@ -9413,12 +9415,13 @@ paths:
               schema:
                 "$ref": "#/components/schemas/FilingTaskReceipt"
         '409':
-          description: 预期修订过期或操作号已用于不同请求
+          description: 预期修订过期 revision_conflict、操作号异请求 operation_conflict，或实际新增修订时已达300个 quota_exceeded；幂等重放及无变化保存不触发修订配额
           content:
             application/json:
               schema:
                 oneOf:
                   - "$ref": "#/components/schemas/FilingTaskRevisionConflict"
+                  - "$ref": "#/components/schemas/FilingTaskQuotaExceeded"
                   - "$ref": "#/components/schemas/Error"
         default:
           "$ref": "#/components/responses/Error"
@@ -9495,12 +9498,13 @@ paths:
               schema:
                 "$ref": "#/components/schemas/FilingTaskReceipt"
         '409':
-          description: 预期修订过期或操作号已用于不同请求
+          description: 预期修订过期 revision_conflict、操作号异请求 operation_conflict，或实际新增修订时已达300个 quota_exceeded；幂等重放及无变化保存不触发修订配额
           content:
             application/json:
               schema:
                 oneOf:
                   - "$ref": "#/components/schemas/FilingTaskRevisionConflict"
+                  - "$ref": "#/components/schemas/FilingTaskQuotaExceeded"
                   - "$ref": "#/components/schemas/Error"
         default:
           "$ref": "#/components/responses/Error"
@@ -9647,6 +9651,15 @@ paths:
             application/json:
               schema:
                 "$ref": "#/components/schemas/FilingTaskImport"
+        '409':
+          description: 基准修订过期 revision_conflict，或该任务已有30个导入 / 累计原件容量将达到200 MiB 时 quota_exceeded；被拒请求不归档原件、候选或操作回执
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/FilingTaskRevisionConflict"
+                  - "$ref": "#/components/schemas/FilingTaskQuotaExceeded"
+                  - "$ref": "#/components/schemas/Error"
         default:
           "$ref": "#/components/responses/Error"
   "/operator/filing-assistant/tasks/{id}/imports/{importId}":
@@ -9731,12 +9744,13 @@ paths:
               schema:
                 "$ref": "#/components/schemas/FilingTaskReceipt"
         '409':
-          description: revision_conflict、import_stale、selection_not_ready、selection_conflict、sheet_required 或 operation_conflict
+          description: revision_conflict、import_stale、selection_not_ready、selection_conflict、sheet_required、operation_conflict，或任务已有300个修订时 quota_exceeded；整批拒绝不写入
           content:
             application/json:
               schema:
                 oneOf:
                   - "$ref": "#/components/schemas/FilingTaskRevisionConflict"
+                  - "$ref": "#/components/schemas/FilingTaskQuotaExceeded"
                   - "$ref": "#/components/schemas/Error"
         default:
           "$ref": "#/components/responses/Error"
@@ -9769,13 +9783,14 @@ paths:
               schema:
                 "$ref": "#/components/schemas/FilingTaskReceipt"
         '409':
-          description: revision_conflict、undo_conflict、nothing_to_undo 或 operation_conflict
+          description: revision_conflict、undo_conflict、nothing_to_undo、operation_conflict，或任务已有300个修订时 quota_exceeded；整批拒绝不写入
           content:
             application/json:
               schema:
                 oneOf:
                   - "$ref": "#/components/schemas/FilingTaskRevisionConflict"
                   - "$ref": "#/components/schemas/FilingTaskUndoConflict"
+                  - "$ref": "#/components/schemas/FilingTaskQuotaExceeded"
                   - "$ref": "#/components/schemas/Error"
         default:
           "$ref": "#/components/responses/Error"
@@ -20557,6 +20572,20 @@ components:
         message: {type: string}
         currentRevision: {type: integer, format: int64, minimum: 1}
         updatedAt: {type: string, format: date-time}
+    FilingTaskQuotaExceeded:
+      type: object
+      additionalProperties: false
+      description: 保守存储配额门禁；只返回固定维度与上限，不返回当前用量、账号、单位、任务、文件名或正文
+      required: [code, message, dimension, limit]
+      properties:
+        code: {type: string, enum: [quota_exceeded]}
+        message: {type: string, description: 固定可展示文案，前端可按 dimension 映射操作提示}
+        dimension: {type: string, enum: [tasks, revisions, imports, import_bytes]}
+        limit:
+          type: integer
+          format: int64
+          enum: [100, 300, 30, 209715200]
+          description: 固定配对：tasks=100（单位+账号任务数）、revisions=300（每任务）、imports=30（每任务）、import_bytes=209715200（每任务累计原件字节，200 MiB）
     FilingTaskGenerationInput:
       type: object
       additionalProperties: false

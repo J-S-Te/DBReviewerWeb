@@ -50,6 +50,9 @@ func (s *postgresStore) createImport(ctx context.Context, unitID, ownerID string
 	if current != cmd.Revision {
 		return importRecord{}, &revisionConflict{CurrentRevision: current, UpdatedAt: updatedAt}
 	}
+	if err := checkImportQuotaInTx(ctx, tx, unitID, ownerID, cmd.TaskID, int64(len(cmd.OriginalBytes))); err != nil {
+		return importRecord{}, err
+	}
 	var createdAt time.Time
 	var importID string
 	err = tx.QueryRow(ctx, `INSERT INTO filing_task_imports
@@ -191,6 +194,9 @@ func (s *postgresStore) applyImport(ctx context.Context, unitID, ownerID string,
 	if err != nil {
 		return Receipt{}, err
 	}
+	if err := checkRevisionQuota(ctx, tx, cmd.TaskID); err != nil {
+		return Receipt{}, err
+	}
 	newRevision := current + 1
 	summary := fmt.Sprintf("采纳提取候选（%d 项）", len(proposalIDs))
 	if _, err := tx.Exec(ctx, `INSERT INTO filing_task_revisions
@@ -289,6 +295,9 @@ func (s *postgresStore) undoImport(ctx context.Context, unitID, ownerID string, 
 	}
 	canonical, digest, err := normalizeUpdatedContent(updated)
 	if err != nil {
+		return Receipt{}, err
+	}
+	if err := checkRevisionQuota(ctx, tx, cmd.TaskID); err != nil {
 		return Receipt{}, err
 	}
 	newRevision := current + 1

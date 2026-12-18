@@ -139,6 +139,7 @@ type dataStore interface {
 	createImport(ctx context.Context, unitID, ownerID string, cmd createImportCommand) (importRecord, error)
 	getImport(ctx context.Context, unitID, ownerID, taskID, importID string) (importRecord, error)
 	getImportOriginal(ctx context.Context, unitID, ownerID, taskID, importID string) (importOriginal, error)
+	checkImportQuota(ctx context.Context, unitID, ownerID, taskID string, incoming int64) error
 	applyImport(ctx context.Context, unitID, ownerID string, cmd importApplyCommand) (Receipt, error)
 	undoImport(ctx context.Context, unitID, ownerID string, cmd importUndoCommand) (Receipt, error)
 }

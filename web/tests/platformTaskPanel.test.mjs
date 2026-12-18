@@ -45,6 +45,7 @@ test('平台任务面板展示真实版本、只读历史、迁入来源和未�
     selectedVersion: { revision: 1, parentRevision: null, actor: '12345678-aaaa-bbbb-cccc-123456789012', source: 'create', createdAt: '2026-12-18T08:00:00Z', content: task.content },
     versionChanges: [{ label: '对象 1 · 系统名称', before: '旧系统', after: '教务系统' }],
     migrationAvailable: false, migrationNote: '来源：本账号同单位旧版本机草稿。', migratedTaskId: 'task-a', saveState: saved,
+    protectionCount: 2, protectionMessage: '已清除当前账号在此浏览器的 2 份平台明文离页保护副本。未保存到平台的修改现在只在内存中，清除不等于已保存。',
   }
   const html = await renderToString(createSSRApp({ render: () => h(Panel, props) }))
   assert.match(html, /平台填报任务/)
@@ -58,6 +59,12 @@ test('平台任务面板展示真实版本、只读历史、迁入来源和未�
   assert.match(html, /对象 1 · 系统名称/)
   assert.match(html, /旧系统/)
   assert.match(html, /教务系统/)
+  assert.match(html, /本机离页保护副本为浏览器明文存储，可能包含证明图等敏感原文；共用设备使用后请立即清除/)
+  assert.match(html, /当前账号在此浏览器留有 2 份平台任务离页保护副本/)
+  assert.match(html, /清除本机保护副本…/)
+  assert.match(html, /已清除当前账号在此浏览器的 2 份平台明文离页保护副本/)
+  assert.match(html, /清除不等于已保存/)
+  assert.match(html, /并非加密/)
   assert.doesNotMatch(html, /已保存到平台 · 第3版/, '面板不能替保存状态机宣告成功')
   // 服务端渲染不执行点击确认；确认文案只由真实用户点击后在客户端出现，源码必须包含两项不可逆边界。
   const { readFileSync } = await import('node:fs')
