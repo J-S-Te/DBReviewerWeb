@@ -76,12 +76,38 @@ func (s *postgresStore) createDeepCheck(ctx context.Context, unitID, ownerID str
 	}
 	var createdAt time.Time
 	var checkID string
-	err = tx.QueryRow(ctx, `INSERT INTO filing_task_deep_checks
-		(task_id, unit_id, owner_user_id, revision, object_index, resource_version, input_digest, result_digest, status, coverage, conclusions, issues)
-		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11::jsonb,$12::jsonb) RETURNING id::text, created_at`,
-		record.TaskID, unitID, ownerID, record.Revision, record.ObjectIndex, record.ResourceVersion, inputDigest, resultDigest, record.Result.Status, string(coverage), string(conclusions), string(issues)).Scan(&checkID, &createdAt)
-	if err != nil {
-		return storedDeepCheck{}, err
+	if s.protector == nil {
+		err = tx.QueryRow(ctx, `INSERT INTO filing_task_deep_checks
+			(task_id, unit_id, owner_user_id, revision, object_index, resource_version, input_digest, result_digest, status, coverage, conclusions, issues, encryption)
+			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11::jsonb,$12::jsonb,$13) RETURNING id::text, created_at`,
+			record.TaskID, unitID, ownerID, record.Revision, record.ObjectIndex, record.ResourceVersion, inputDigest, resultDigest, record.Result.Status, string(coverage), string(conclusions), string(issues), encryptionModePlaintext).Scan(&checkID, &createdAt)
+		if err != nil {
+			return storedDeepCheck{}, err
+		}
+	} else {
+		checkID, err = newUUID()
+		if err != nil {
+			return storedDeepCheck{}, errFilingEncryption
+		}
+		coverageCipher, encErr := s.encryptJSONField(deepCheckFieldScope(record.TaskID, record.Revision, checkID, "coverage"), coverage)
+		if encErr != nil {
+			return storedDeepCheck{}, errFilingEncryption
+		}
+		conclusionsCipher, encErr := s.encryptJSONField(deepCheckFieldScope(record.TaskID, record.Revision, checkID, "conclusions"), conclusions)
+		if encErr != nil {
+			return storedDeepCheck{}, errFilingEncryption
+		}
+		issuesCipher, encErr := s.encryptJSONField(deepCheckFieldScope(record.TaskID, record.Revision, checkID, "issues"), issues)
+		if encErr != nil {
+			return storedDeepCheck{}, errFilingEncryption
+		}
+		err = tx.QueryRow(ctx, `INSERT INTO filing_task_deep_checks
+			(id, task_id, unit_id, owner_user_id, revision, object_index, resource_version, input_digest, result_digest, status, coverage, conclusions, issues, encryption, coverage_ciphertext, conclusions_ciphertext, issues_ciphertext)
+			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,NULL,NULL,NULL,$11,$12,$13,$14) RETURNING created_at`,
+			checkID, record.TaskID, unitID, ownerID, record.Revision, record.ObjectIndex, record.ResourceVersion, inputDigest, resultDigest, record.Result.Status, encryptionModeEncrypted, coverageCipher, conclusionsCipher, issuesCipher).Scan(&createdAt)
+		if err != nil {
+			return storedDeepCheck{}, err
+		}
 	}
 	// 审计仅绑定查询快照与执行者，不记为一次任务修订，不写幂等请求表。
 	if _, err := tx.Exec(ctx, `INSERT INTO filing_task_audit
@@ -100,17 +126,31 @@ func (s *postgresStore) createDeepCheck(ctx context.Context, unitID, ownerID str
 func (s *postgresStore) getDeepCheck(ctx context.Context, unitID, ownerID, taskID, checkID string) (storedDeepCheck, error) {
 	var check storedDeepCheck
 	var inputDigest, resultDigest []byte
-	var coverageText, conclusionsText, issuesText string
-	err := s.pool.QueryRow(ctx, `SELECT id::text, task_id::text, revision, object_index, resource_version, input_digest, result_digest, status, coverage::text, conclusions::text, issues::text, created_at
+	var coverageText, conclusionsText, issuesText, encryption string
+	var coverageCipher, conclusionsCipher, issuesCipher []byte
+	err := s.pool.QueryRow(ctx, `SELECT id::text, task_id::text, revision, object_index, resource_version, input_digest, result_digest, status, COALESCE(coverage::text,''), COALESCE(conclusions::text,''), COALESCE(issues::text,''), created_at, encryption, coverage_ciphertext, conclusions_ciphertext, issues_ciphertext
 		FROM filing_task_deep_checks WHERE id=$1 AND task_id=$2 AND unit_id=$3 AND owner_user_id=$4`, checkID, taskID, unitID, ownerID).Scan(
 		&check.ID, &check.TaskID, &check.Revision, &check.ObjectIndex, &check.ResourceVersion, &inputDigest, &resultDigest, &check.Result.Status,
-		&coverageText, &conclusionsText, &issuesText, &check.CreatedAt)
+		&coverageText, &conclusionsText, &issuesText, &check.CreatedAt, &encryption, &coverageCipher, &conclusionsCipher, &issuesCipher)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return storedDeepCheck{}, errNotFound
 	}
 	if err != nil {
 		return storedDeepCheck{}, err
 	}
+	coveragePlain, err := s.decryptStoredField(deepCheckFieldScope(check.TaskID, check.Revision, check.ID, "coverage"), []byte(coverageText), coverageCipher, encryption)
+	if err != nil {
+		return storedDeepCheck{}, errFilingDecryption
+	}
+	conclusionsPlain, err := s.decryptStoredField(deepCheckFieldScope(check.TaskID, check.Revision, check.ID, "conclusions"), []byte(conclusionsText), conclusionsCipher, encryption)
+	if err != nil {
+		return storedDeepCheck{}, errFilingDecryption
+	}
+	issuesPlain, err := s.decryptStoredField(deepCheckFieldScope(check.TaskID, check.Revision, check.ID, "issues"), []byte(issuesText), issuesCipher, encryption)
+	if err != nil {
+		return storedDeepCheck{}, errFilingDecryption
+	}
+	coverageText, conclusionsText, issuesText = string(coveragePlain), string(conclusionsPlain), string(issuesPlain)
 	if err := json.Unmarshal([]byte(coverageText), &check.Result.Coverage); err != nil {
 		return storedDeepCheck{}, err
 	}

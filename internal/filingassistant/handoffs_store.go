@@ -86,12 +86,30 @@ func (s *postgresStore) createHandoff(ctx context.Context, unitID, ownerID strin
 	}
 	var createdAt time.Time
 	var handoffID string
-	err = tx.QueryRow(ctx, `INSERT INTO filing_task_handoffs
-		(task_id, unit_id, owner_user_id, revision, object_index, resource_version, export_check_id, input_digest, result_digest, manifest)
-		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb) RETURNING id::text, created_at`,
-		command.TaskID, unitID, ownerID, command.Revision, command.ObjectIndex, command.ResourceVersion, exported.ID, inputDigest, resultDigest, string(manifestBytes)).Scan(&handoffID, &createdAt)
-	if err != nil {
-		return storedHandoff{}, err
+	if s.protector == nil {
+		err = tx.QueryRow(ctx, `INSERT INTO filing_task_handoffs
+			(task_id, unit_id, owner_user_id, revision, object_index, resource_version, export_check_id, input_digest, result_digest, manifest, encryption)
+			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11) RETURNING id::text, created_at`,
+			command.TaskID, unitID, ownerID, command.Revision, command.ObjectIndex, command.ResourceVersion, exported.ID, inputDigest, resultDigest, string(manifestBytes), encryptionModePlaintext).Scan(&handoffID, &createdAt)
+		if err != nil {
+			return storedHandoff{}, err
+		}
+	} else {
+		handoffID, err = newUUID()
+		if err != nil {
+			return storedHandoff{}, errFilingEncryption
+		}
+		manifestCipher, encErr := s.encryptField(handoffManifestScope(command.TaskID, command.Revision, handoffID), manifestBytes)
+		if encErr != nil {
+			return storedHandoff{}, errFilingEncryption
+		}
+		err = tx.QueryRow(ctx, `INSERT INTO filing_task_handoffs
+			(id, task_id, unit_id, owner_user_id, revision, object_index, resource_version, export_check_id, input_digest, result_digest, manifest, manifest_ciphertext, encryption)
+			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,NULL,$11,$12) RETURNING created_at`,
+			handoffID, command.TaskID, unitID, ownerID, command.Revision, command.ObjectIndex, command.ResourceVersion, exported.ID, inputDigest, resultDigest, manifestCipher, encryptionModeEncrypted).Scan(&createdAt)
+		if err != nil {
+			return storedHandoff{}, err
+		}
 	}
 	// 仅元数据审计，不写任务修订、幂等回执或正式办理表。
 	if _, err := tx.Exec(ctx, `INSERT INTO filing_task_audit
@@ -110,18 +128,23 @@ func (s *postgresStore) createHandoff(ctx context.Context, unitID, ownerID strin
 func (s *postgresStore) getHandoff(ctx context.Context, unitID, ownerID, taskID, handoffID string) (storedHandoff, error) {
 	var handoff storedHandoff
 	var inputDigest, resultDigest []byte
-	var manifestText string
-	err := s.pool.QueryRow(ctx, `SELECT id::text, task_id::text, revision, object_index, resource_version, export_check_id::text, input_digest, result_digest, manifest::text, created_at
+	var manifestText, encryption string
+	var manifestCipher []byte
+	err := s.pool.QueryRow(ctx, `SELECT id::text, task_id::text, revision, object_index, resource_version, export_check_id::text, input_digest, result_digest, COALESCE(manifest::text,''), created_at, encryption, manifest_ciphertext
 		FROM filing_task_handoffs WHERE id=$1 AND task_id=$2 AND unit_id=$3 AND owner_user_id=$4`, handoffID, taskID, unitID, ownerID).Scan(
-		&handoff.ID, &handoff.TaskID, &handoff.Revision, &handoff.ObjectIndex, &handoff.ResourceVersion, &handoff.ExportCheckID, &inputDigest, &resultDigest, &manifestText, &handoff.CreatedAt)
+		&handoff.ID, &handoff.TaskID, &handoff.Revision, &handoff.ObjectIndex, &handoff.ResourceVersion, &handoff.ExportCheckID, &inputDigest, &resultDigest, &manifestText, &handoff.CreatedAt, &encryption, &manifestCipher)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return storedHandoff{}, errNotFound
 	}
 	if err != nil {
 		return storedHandoff{}, err
 	}
-	if err := json.Unmarshal([]byte(manifestText), &handoff.Manifest); err != nil {
-		return storedHandoff{}, err
+	manifestPlain, err := s.decryptStoredField(handoffManifestScope(handoff.TaskID, handoff.Revision, handoff.ID), []byte(manifestText), manifestCipher, encryption)
+	if err != nil {
+		return storedHandoff{}, errFilingDecryption
+	}
+	if err := json.Unmarshal(manifestPlain, &handoff.Manifest); err != nil {
+		return storedHandoff{}, errFilingDecryption
 	}
 	handoff.InputDigest = digestHex(inputDigest)
 	handoff.ResultDigest = digestHex(resultDigest)

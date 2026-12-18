@@ -10,9 +10,13 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"grade-business/internal/privacy"
 )
 
-type postgresStore struct{ pool *pgxpool.Pool }
+type postgresStore struct {
+	pool      *pgxpool.Pool
+	protector *privacy.Protector
+}
 
 type storedRequest struct {
 	action         string
@@ -88,10 +92,7 @@ func (s *postgresStore) create(ctx context.Context, unitID, ownerID string, cmd 
 	if err != nil {
 		return Receipt{}, err
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO filing_task_revisions
-		(task_id, revision, parent_revision, actor, source, change_summary, content, content_digest, unit_id, owner_user_id)
-		VALUES($1, 1, NULL, $2, $3, $4, $5::jsonb, $6, $7, $8)`,
-		taskID, ownerID, sourceCreate, "创建填报任务", string(cmd.Content), cmd.ContentDigest[:], unitID, ownerID)
+	err = s.insertRevision(ctx, tx, taskID, 1, nil, ownerID, sourceCreate, "创建填报任务", cmd.Content, cmd.ContentDigest[:], unitID, ownerID)
 	if err != nil {
 		return Receipt{}, err
 	}
@@ -153,24 +154,30 @@ func (s *postgresStore) list(ctx context.Context, unitID, ownerID string, limit 
 func (s *postgresStore) get(ctx context.Context, unitID, ownerID, taskID string) (TaskDetail, error) {
 	var detail TaskDetail
 	var content string
+	var contentCipher []byte
+	var encryption string
 	var digest []byte
 	var parent pgtype.Int8
 	err := s.pool.QueryRow(ctx, `SELECT t.id::text, t.title, t.status, t.resource_version, t.current_revision,
-		t.created_at, t.updated_at, r.content::text, r.content_digest, r.parent_revision, r.actor::text,
-		r.source, r.change_summary, r.created_at
+		t.created_at, t.updated_at, COALESCE(r.content::text,''), r.content_digest, r.parent_revision, r.actor::text,
+		r.source, r.change_summary, r.created_at, r.content_ciphertext, r.encryption
 		FROM filing_tasks t JOIN filing_task_revisions r
 		  ON r.task_id=t.id AND r.revision=t.current_revision
 		WHERE t.id=$1 AND t.unit_id=$2 AND t.owner_user_id=$3`, taskID, unitID, ownerID).Scan(
 		&detail.ID, &detail.Title, &detail.Status, &detail.ResourceVersion, &detail.CurrentRevision,
 		&detail.CreatedAt, &detail.UpdatedAt, &content, &digest, &parent, &detail.Actor,
-		&detail.Source, &detail.ChangeSummary, &detail.RevisionCreatedAt)
+		&detail.Source, &detail.ChangeSummary, &detail.RevisionCreatedAt, &contentCipher, &encryption)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return TaskDetail{}, errNotFound
 	}
 	if err != nil {
 		return TaskDetail{}, err
 	}
-	detail.Content = []byte(content)
+	plain, err := s.decryptRevisionContent(taskID, detail.CurrentRevision, []byte(content), contentCipher, encryption)
+	if err != nil {
+		return TaskDetail{}, err
+	}
+	detail.Content = plain
 	detail.ContentDigest = digestHex(digest)
 	detail.ParentRevision = nullableInt64(parent)
 	return detail, nil
@@ -207,6 +214,10 @@ func (s *postgresStore) save(ctx context.Context, unitID, ownerID string, cmd sa
 	if currentRevision != cmd.ExpectedRevision {
 		return Receipt{}, &revisionConflict{CurrentRevision: currentRevision, UpdatedAt: updatedAt}
 	}
+	// 即使无变化保存也先验证当前受保护正文可解密，损坏密文不得被摘要比较悄悄绕过。
+	if _, err := s.loadContentForUpdate(ctx, tx, cmd.TaskID, currentRevision); err != nil {
+		return Receipt{}, err
+	}
 	var currentDigest []byte
 	err = tx.QueryRow(ctx, `SELECT content_digest FROM filing_task_revisions WHERE task_id=$1 AND revision=$2`,
 		cmd.TaskID, currentRevision).Scan(&currentDigest)
@@ -238,10 +249,7 @@ func (s *postgresStore) save(ctx context.Context, unitID, ownerID string, cmd sa
 		return Receipt{}, err
 	}
 	newRevision := currentRevision + 1
-	_, err = tx.Exec(ctx, `INSERT INTO filing_task_revisions
-		(task_id, revision, parent_revision, actor, source, change_summary, content, content_digest, unit_id, owner_user_id)
-		VALUES($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10)`,
-		cmd.TaskID, newRevision, currentRevision, ownerID, cmd.Source, cmd.ChangeSummary, string(cmd.Content), cmd.ContentDigest[:], unitID, ownerID)
+	err = s.insertRevision(ctx, tx, cmd.TaskID, newRevision, &currentRevision, ownerID, cmd.Source, cmd.ChangeSummary, cmd.Content, cmd.ContentDigest[:], unitID, ownerID)
 	if err != nil {
 		return Receipt{}, err
 	}
@@ -307,19 +315,25 @@ func (s *postgresStore) getRevision(ctx context.Context, unitID, ownerID, taskID
 	var parent pgtype.Int8
 	var digest []byte
 	var content string
+	var contentCipher []byte
+	var encryption string
 	err := s.pool.QueryRow(ctx, `SELECT r.revision, r.parent_revision, r.actor::text, r.source,
-		r.change_summary, r.content::text, r.content_digest, r.created_at
+		r.change_summary, COALESCE(r.content::text,''), r.content_digest, r.created_at, r.content_ciphertext, r.encryption
 		FROM filing_task_revisions r JOIN filing_tasks t ON t.id=r.task_id AND t.unit_id=r.unit_id AND t.owner_user_id=r.owner_user_id
 		WHERE t.id=$1 AND t.unit_id=$2 AND t.owner_user_id=$3 AND r.revision=$4`,
 		taskID, unitID, ownerID, revision).Scan(&detail.Revision, &parent, &detail.Actor, &detail.Source,
-		&detail.ChangeSummary, &content, &digest, &detail.CreatedAt)
+		&detail.ChangeSummary, &content, &digest, &detail.CreatedAt, &contentCipher, &encryption)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return RevisionDetail{}, errNotFound
 	}
 	if err != nil {
 		return RevisionDetail{}, err
 	}
-	detail.Content = []byte(content)
+	plain, err := s.decryptRevisionContent(taskID, revision, []byte(content), contentCipher, encryption)
+	if err != nil {
+		return RevisionDetail{}, err
+	}
+	detail.Content = plain
 	detail.ParentRevision = nullableInt64(parent)
 	detail.ContentDigest = digestHex(digest)
 	return detail, nil
@@ -356,13 +370,22 @@ func (s *postgresStore) restore(ctx context.Context, unitID, ownerID string, cmd
 	if currentRevision != cmd.ExpectedRevision {
 		return Receipt{}, &revisionConflict{CurrentRevision: currentRevision, UpdatedAt: updatedAt}
 	}
-	var oldContent string
+	if _, err := s.loadContentForUpdate(ctx, tx, cmd.TaskID, currentRevision); err != nil {
+		return Receipt{}, err
+	}
+	var oldPlain string
+	var oldCipher []byte
+	var oldMode string
 	var oldDigest []byte
-	err = tx.QueryRow(ctx, `SELECT content::text, content_digest FROM filing_task_revisions WHERE task_id=$1 AND revision=$2`,
-		cmd.TaskID, cmd.FromRevision).Scan(&oldContent, &oldDigest)
+	err = tx.QueryRow(ctx, `SELECT COALESCE(content::text,''), content_digest, content_ciphertext, encryption FROM filing_task_revisions WHERE task_id=$1 AND revision=$2`,
+		cmd.TaskID, cmd.FromRevision).Scan(&oldPlain, &oldDigest, &oldCipher, &oldMode)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Receipt{}, errRevisionNotFound
 	}
+	if err != nil {
+		return Receipt{}, err
+	}
+	oldContent, err := s.decryptRevisionContent(cmd.TaskID, cmd.FromRevision, []byte(oldPlain), oldCipher, oldMode)
 	if err != nil {
 		return Receipt{}, err
 	}
@@ -371,10 +394,7 @@ func (s *postgresStore) restore(ctx context.Context, unitID, ownerID string, cmd
 	}
 	newRevision := currentRevision + 1
 	summary := fmt.Sprintf("恢复自第 %d 版", cmd.FromRevision)
-	_, err = tx.Exec(ctx, `INSERT INTO filing_task_revisions
-		(task_id, revision, parent_revision, actor, source, change_summary, content, content_digest, unit_id, owner_user_id)
-		VALUES($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10)`,
-		cmd.TaskID, newRevision, currentRevision, ownerID, sourceRestore, summary, oldContent, oldDigest, unitID, ownerID)
+	err = s.insertRevision(ctx, tx, cmd.TaskID, newRevision, &currentRevision, ownerID, sourceRestore, summary, oldContent, oldDigest, unitID, ownerID)
 	if err != nil {
 		return Receipt{}, err
 	}

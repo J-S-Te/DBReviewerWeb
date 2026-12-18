@@ -12,22 +12,35 @@ import (
 )
 
 const importColumns = `id::text, task_id::text, revision, object_index, material_kind, file_name, file_digest,
-	extraction_status, extraction::text, proposal::text, counts::text, resource_version, guide_version,
-	mapping_version, reviewer_revision, created_at`
+	extraction_status, COALESCE(extraction::text,''), COALESCE(proposal::text,''), COALESCE(counts::text,''), resource_version, guide_version,
+	mapping_version, reviewer_revision, created_at, encryption, extraction_ciphertext, proposal_ciphertext, counts_ciphertext`
 
-func scanImport(scanner checkScanner) (importRecord, error) {
+func (s *postgresStore) scanImport(scanner checkScanner) (importRecord, error) {
 	var record importRecord
 	var digest []byte
-	var extraction, proposal, counts string
+	var extraction, proposal, counts, encryption string
+	var extractionCipher, proposalCipher, countsCipher []byte
 	if err := scanner.Scan(&record.ID, &record.TaskID, &record.Revision, &record.ObjectIndex, &record.MaterialKind,
 		&record.FileName, &digest, &record.ExtractionStatus, &extraction, &proposal, &counts, &record.ResourceVersion,
-		&record.GuideVersion, &record.MappingVersion, &record.ReviewerRevision, &record.CreatedAt); err != nil {
+		&record.GuideVersion, &record.MappingVersion, &record.ReviewerRevision, &record.CreatedAt, &encryption, &extractionCipher, &proposalCipher, &countsCipher); err != nil {
 		return importRecord{}, err
 	}
 	record.FileDigest = digestHex(digest)
-	record.Extraction = append(json.RawMessage(nil), extraction...)
-	record.Proposal = append(json.RawMessage(nil), proposal...)
-	record.Counts = append(json.RawMessage(nil), counts...)
+	extractionPlain, err := s.decryptStoredField(importFieldScope(record.TaskID, record.Revision, record.ID, "extraction"), []byte(extraction), extractionCipher, encryption)
+	if err != nil {
+		return importRecord{}, errFilingDecryption
+	}
+	proposalPlain, err := s.decryptStoredField(importFieldScope(record.TaskID, record.Revision, record.ID, "proposal"), []byte(proposal), proposalCipher, encryption)
+	if err != nil {
+		return importRecord{}, errFilingDecryption
+	}
+	countsPlain, err := s.decryptStoredField(importFieldScope(record.TaskID, record.Revision, record.ID, "counts"), []byte(counts), countsCipher, encryption)
+	if err != nil {
+		return importRecord{}, errFilingDecryption
+	}
+	record.Extraction = append(json.RawMessage(nil), extractionPlain...)
+	record.Proposal = append(json.RawMessage(nil), proposalPlain...)
+	record.Counts = append(json.RawMessage(nil), countsPlain...)
 	return record, nil
 }
 
@@ -56,15 +69,49 @@ func (s *postgresStore) createImport(ctx context.Context, unitID, ownerID string
 	}
 	var createdAt time.Time
 	var importID string
-	err = tx.QueryRow(ctx, `INSERT INTO filing_task_imports
-		(task_id, unit_id, owner_user_id, revision, object_index, material_kind, file_name, file_digest, original_bytes,
-		 extraction_status, extraction, proposal, counts, resource_version, guide_version, mapping_version, reviewer_revision)
-		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12::jsonb,$13::jsonb,$14,$15,$16,$17) RETURNING id::text, created_at`,
-		cmd.TaskID, unitID, ownerID, cmd.Revision, cmd.ObjectIndex, cmd.MaterialKind, cmd.FileName, cmd.FileDigest[:], cmd.OriginalBytes,
-		cmd.ExtractionStatus, string(cmd.Extraction), string(cmd.Proposal), string(cmd.Counts), cmd.ResourceVersion,
-		cmd.GuideVersion, cmd.MappingVersion, cmd.ReviewerRevision).Scan(&importID, &createdAt)
-	if err != nil {
-		return importRecord{}, err
+	if s.protector == nil {
+		err = tx.QueryRow(ctx, `INSERT INTO filing_task_imports
+			(task_id, unit_id, owner_user_id, revision, object_index, material_kind, file_name, file_digest, original_bytes,
+			 extraction_status, extraction, proposal, counts, resource_version, guide_version, mapping_version, reviewer_revision, encryption)
+			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12::jsonb,$13::jsonb,$14,$15,$16,$17,$18) RETURNING id::text, created_at`,
+			cmd.TaskID, unitID, ownerID, cmd.Revision, cmd.ObjectIndex, cmd.MaterialKind, cmd.FileName, cmd.FileDigest[:], cmd.OriginalBytes,
+			cmd.ExtractionStatus, string(cmd.Extraction), string(cmd.Proposal), string(cmd.Counts), cmd.ResourceVersion,
+			cmd.GuideVersion, cmd.MappingVersion, cmd.ReviewerRevision, encryptionModePlaintext).Scan(&importID, &createdAt)
+		if err != nil {
+			return importRecord{}, err
+		}
+	} else {
+		importID, err = newUUID()
+		if err != nil {
+			return importRecord{}, errFilingEncryption
+		}
+		originalCipher, encErr := s.encryptField(importFieldScope(cmd.TaskID, cmd.Revision, importID, "original_bytes"), cmd.OriginalBytes)
+		if encErr != nil {
+			return importRecord{}, errFilingEncryption
+		}
+		extractionCipher, encErr := s.encryptJSONField(importFieldScope(cmd.TaskID, cmd.Revision, importID, "extraction"), cmd.Extraction)
+		if encErr != nil {
+			return importRecord{}, errFilingEncryption
+		}
+		proposalCipher, encErr := s.encryptJSONField(importFieldScope(cmd.TaskID, cmd.Revision, importID, "proposal"), cmd.Proposal)
+		if encErr != nil {
+			return importRecord{}, errFilingEncryption
+		}
+		countsCipher, encErr := s.encryptJSONField(importFieldScope(cmd.TaskID, cmd.Revision, importID, "counts"), cmd.Counts)
+		if encErr != nil {
+			return importRecord{}, errFilingEncryption
+		}
+		err = tx.QueryRow(ctx, `INSERT INTO filing_task_imports
+			(id, task_id, unit_id, owner_user_id, revision, object_index, material_kind, file_name, file_digest, original_bytes,
+			 extraction_status, extraction, proposal, counts, resource_version, guide_version, mapping_version, reviewer_revision, original_plaintext_size, encryption,
+			 original_bytes_ciphertext, extraction_ciphertext, proposal_ciphertext, counts_ciphertext)
+			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,NULL,$10,NULL,NULL,NULL,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20) RETURNING created_at`,
+			importID, cmd.TaskID, unitID, ownerID, cmd.Revision, cmd.ObjectIndex, cmd.MaterialKind, cmd.FileName, cmd.FileDigest[:],
+			cmd.ExtractionStatus, cmd.ResourceVersion, cmd.GuideVersion, cmd.MappingVersion, cmd.ReviewerRevision, len(cmd.OriginalBytes), encryptionModeEncrypted,
+			originalCipher, extractionCipher, proposalCipher, countsCipher).Scan(&createdAt)
+		if err != nil {
+			return importRecord{}, err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return importRecord{}, err
@@ -117,7 +164,7 @@ func (s *postgresStore) loadImportAdoption(ctx context.Context, record *importRe
 }
 
 func (s *postgresStore) getImport(ctx context.Context, unitID, ownerID, taskID, importID string) (importRecord, error) {
-	record, err := scanImport(s.pool.QueryRow(ctx, `SELECT `+importColumns+` FROM filing_task_imports`+
+	record, err := s.scanImport(s.pool.QueryRow(ctx, `SELECT `+importColumns+` FROM filing_task_imports`+
 		` WHERE id=$1 AND task_id=$2 AND unit_id=$3 AND owner_user_id=$4`, importID, taskID, unitID, ownerID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return importRecord{}, errNotFound
@@ -142,7 +189,7 @@ func (s *postgresStore) listImports(ctx context.Context, unitID, ownerID, taskID
 		return nil, nil, errNotFound
 	}
 	query := `SELECT i.id::text, i.task_id::text, i.revision, i.object_index, i.material_kind, i.file_name, i.file_digest,
-		i.extraction_status, i.reviewer_revision, i.resource_version, i.guide_version, i.mapping_version, i.counts::text, i.created_at,
+		i.extraction_status, i.reviewer_revision, i.resource_version, i.guide_version, i.mapping_version, COALESCE(i.counts::text,''), i.created_at, i.encryption, i.counts_ciphertext,
 		a.result_revision, a.created_at, a.undone_by_revision, a.undone_at
 		FROM filing_task_imports i
 		LEFT JOIN LATERAL (
@@ -168,16 +215,21 @@ func (s *postgresStore) listImports(ctx context.Context, unitID, ownerID, taskID
 	for rows.Next() {
 		var item importSummary
 		var digest []byte
-		var counts string
+		var counts, encryption string
+		var countsCipher []byte
 		var appliedRevision, undoneRevision pgtype.Int8
 		var appliedAt, undoneAt pgtype.Timestamptz
 		if err := rows.Scan(&item.ImportID, &item.TaskID, &item.Revision, &item.ObjectIndex, &item.MaterialKind, &item.FileName, &digest,
-			&item.ExtractionStatus, &item.ReviewerRevision, &item.ResourceVersion, &item.GuideVersion, &item.MappingVersion, &counts, &item.CreatedAt,
+			&item.ExtractionStatus, &item.ReviewerRevision, &item.ResourceVersion, &item.GuideVersion, &item.MappingVersion, &counts, &item.CreatedAt, &encryption, &countsCipher,
 			&appliedRevision, &appliedAt, &undoneRevision, &undoneAt); err != nil {
 			return nil, nil, err
 		}
 		item.FileDigest = digestHex(digest)
-		item.Counts = append(json.RawMessage(nil), counts...)
+		countsPlain, decryptErr := s.decryptStoredField(importFieldScope(item.TaskID, item.Revision, item.ImportID, "counts"), []byte(counts), countsCipher, encryption)
+		if decryptErr != nil {
+			return nil, nil, errFilingDecryption
+		}
+		item.Counts = append(json.RawMessage(nil), countsPlain...)
 		item.AdoptionStatus, item.AppliedRevision, item.AppliedAt, item.UndoneRevision, item.UndoneAt = adoptionPointers(appliedRevision, appliedAt, undoneRevision, undoneAt)
 		items = append(items, item)
 	}
@@ -196,15 +248,21 @@ func (s *postgresStore) listImports(ctx context.Context, unitID, ownerID, taskID
 func (s *postgresStore) getImportOriginal(ctx context.Context, unitID, ownerID, taskID, importID string) (importOriginal, error) {
 	var original importOriginal
 	var digest []byte
-	err := s.pool.QueryRow(ctx, `SELECT file_name, file_digest, original_bytes FROM filing_task_imports`+
-		` WHERE id=$1 AND task_id=$2 AND unit_id=$3 AND owner_user_id=$4`, importID, taskID, unitID, ownerID).Scan(&original.FileName, &digest, &original.Data)
+	var revision int64
+	var plainBytes, cipherBytes []byte
+	var encryption string
+	err := s.pool.QueryRow(ctx, `SELECT file_name, file_digest, revision, original_bytes, original_bytes_ciphertext, encryption FROM filing_task_imports`+
+		` WHERE id=$1 AND task_id=$2 AND unit_id=$3 AND owner_user_id=$4`, importID, taskID, unitID, ownerID).Scan(&original.FileName, &digest, &revision, &plainBytes, &cipherBytes, &encryption)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return importOriginal{}, errNotFound
 	}
 	if err != nil {
 		return importOriginal{}, err
 	}
-	original.Data = append([]byte(nil), original.Data...)
+	original.Data, err = s.decryptStoredField(importFieldScope(taskID, revision, importID, "original_bytes"), plainBytes, cipherBytes, encryption)
+	if err != nil {
+		return importOriginal{}, errFilingDecryption
+	}
 	original.FileDigest = digestHex(digest)
 	return original, nil
 }
@@ -227,12 +285,18 @@ func lockGenerationTask(ctx context.Context, tx pgx.Tx, unitID, ownerID, taskID 
 	return current, resourceVersion, nil
 }
 
-func loadContentForUpdate(ctx context.Context, tx pgx.Tx, taskID string, revision int64) (Content, error) {
+func (s *postgresStore) loadContentForUpdate(ctx context.Context, tx pgx.Tx, taskID string, revision int64) (Content, error) {
 	var contentText string
-	if err := tx.QueryRow(ctx, `SELECT content::text FROM filing_task_revisions WHERE task_id=$1 AND revision=$2`, taskID, revision).Scan(&contentText); err != nil {
+	var contentCipher []byte
+	var encryption string
+	if err := tx.QueryRow(ctx, `SELECT COALESCE(content::text,''), content_ciphertext, encryption FROM filing_task_revisions WHERE task_id=$1 AND revision=$2`, taskID, revision).Scan(&contentText, &contentCipher, &encryption); err != nil {
 		return Content{}, err
 	}
-	return decodeStoredContent([]byte(contentText))
+	plain, err := s.decryptRevisionContent(taskID, revision, []byte(contentText), contentCipher, encryption)
+	if err != nil {
+		return Content{}, err
+	}
+	return decodeStoredContent(plain)
 }
 
 // normalizeUpdatedContent 复用持久化时的同一结构与大小约束，返回可入库规范字节及摘要。
@@ -271,7 +335,7 @@ func (s *postgresStore) applyImport(ctx context.Context, unitID, ownerID string,
 	if err != nil {
 		return Receipt{}, err
 	}
-	imported, err := scanImport(tx.QueryRow(ctx, `SELECT `+importColumns+` FROM filing_task_imports`+
+	imported, err := s.scanImport(tx.QueryRow(ctx, `SELECT `+importColumns+` FROM filing_task_imports`+
 		` WHERE id=$1 AND task_id=$2 AND unit_id=$3 AND owner_user_id=$4`, cmd.ImportID, cmd.TaskID, unitID, ownerID))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Receipt{}, errNotFound
@@ -286,7 +350,7 @@ func (s *postgresStore) applyImport(ctx context.Context, unitID, ownerID string,
 	if err != nil {
 		return Receipt{}, err
 	}
-	content, err := loadContentForUpdate(ctx, tx, cmd.TaskID, current)
+	content, err := s.loadContentForUpdate(ctx, tx, cmd.TaskID, current)
 	if err != nil {
 		return Receipt{}, err
 	}
@@ -307,10 +371,7 @@ func (s *postgresStore) applyImport(ctx context.Context, unitID, ownerID string,
 	}
 	newRevision := current + 1
 	summary := fmt.Sprintf("采纳提取候选（%d 项）", len(proposalIDs))
-	if _, err := tx.Exec(ctx, `INSERT INTO filing_task_revisions
-		(task_id, revision, parent_revision, actor, source, change_summary, content, content_digest, unit_id, owner_user_id)
-		VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10)`,
-		cmd.TaskID, newRevision, current, ownerID, actionExtractionApply, summary, string(canonical), digest[:], unitID, ownerID); err != nil {
+	if err := s.insertRevision(ctx, tx, cmd.TaskID, newRevision, &current, ownerID, actionExtractionApply, summary, canonical, digest[:], unitID, ownerID); err != nil {
 		return Receipt{}, err
 	}
 	if _, err := tx.Exec(ctx, `UPDATE filing_tasks SET current_revision=$4, updated_at=clock_timestamp() WHERE id=$1 AND unit_id=$2 AND owner_user_id=$3`,
@@ -390,7 +451,7 @@ func (s *postgresStore) undoImport(ctx context.Context, unitID, ownerID string, 
 	if err := json.Unmarshal([]byte(changesText), &changes); err != nil || len(changes) == 0 {
 		return Receipt{}, errors.New("invalid import application changes")
 	}
-	content, err := loadContentForUpdate(ctx, tx, cmd.TaskID, current)
+	content, err := s.loadContentForUpdate(ctx, tx, cmd.TaskID, current)
 	if err != nil {
 		return Receipt{}, err
 	}
@@ -410,10 +471,7 @@ func (s *postgresStore) undoImport(ctx context.Context, unitID, ownerID string, 
 	}
 	newRevision := current + 1
 	summary := fmt.Sprintf("撤销提取候选采纳（%d 项）", len(proposalIDs))
-	if _, err := tx.Exec(ctx, `INSERT INTO filing_task_revisions
-		(task_id, revision, parent_revision, actor, source, change_summary, content, content_digest, unit_id, owner_user_id)
-		VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10)`,
-		cmd.TaskID, newRevision, current, ownerID, actionExtractionUndo, summary, string(canonical), digest[:], unitID, ownerID); err != nil {
+	if err := s.insertRevision(ctx, tx, cmd.TaskID, newRevision, &current, ownerID, actionExtractionUndo, summary, canonical, digest[:], unitID, ownerID); err != nil {
 		return Receipt{}, err
 	}
 	if _, err := tx.Exec(ctx, `UPDATE filing_tasks SET current_revision=$4, updated_at=clock_timestamp() WHERE id=$1 AND unit_id=$2 AND owner_user_id=$3`,
