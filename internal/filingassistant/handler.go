@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -42,6 +43,8 @@ type Service struct {
 	deepReviewer deepReviewerGateway
 	protector    *privacy.Protector
 	now          func() time.Time
+	jobMu        sync.Mutex
+	jobCancels   map[string]context.CancelFunc
 }
 
 func (s *Service) currentTime() time.Time {
@@ -124,6 +127,10 @@ func (s *Service) Register(mux *http.ServeMux) {
 	mux.HandleFunc(access.AssistantTaskGuidanceTurn, s.guidanceTurn)
 	mux.HandleFunc(access.AssistantTaskUnarchive, s.unarchiveTask)
 	mux.HandleFunc(access.AssistantTaskDeepCheckCompare, s.compareDeepChecks)
+	mux.HandleFunc(access.AssistantTaskDeepCheckJobCreate, s.createDeepCheckJob)
+	mux.HandleFunc(access.AssistantTaskDeepCheckJobList, s.listDeepCheckJobs)
+	mux.HandleFunc(access.AssistantTaskDeepCheckJob, s.getDeepCheckJob)
+	mux.HandleFunc(access.AssistantTaskDeepCheckJobCancel, s.cancelDeepCheckJob)
 	mux.HandleFunc(access.AssistantTaskExportDownload, s.downloadExportArchive)
 }
 
@@ -605,6 +612,10 @@ func (s *Service) writeError(w http.ResponseWriter, operation string, err error)
 	if errors.As(err, &quotaBlocked) {
 		httpx.JSON(w, http.StatusConflict, quotaExceededResponse{Code: "quota_exceeded", Message: quotaMessage(quotaBlocked.Dimension),
 			Dimension: quotaBlocked.Dimension, Limit: quotaBlocked.Limit})
+		return
+	}
+	if errors.Is(err, errDeepCheckJobNotCancellable) {
+		httpx.Error(w, http.StatusConflict, "job_not_cancellable", "该深度自查作业已结束，不能再取消。")
 		return
 	}
 	var undoBlocked *undoConflict

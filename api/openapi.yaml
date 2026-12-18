@@ -2,7 +2,7 @@
 openapi: 3.0.3
 info:
   title: 等保管理端业务接口
-  version: 1.47.0
+  version: 1.48.0
 servers:
 - url: "/api/v1"
 security:
@@ -10344,6 +10344,68 @@ paths:
                 "$ref": "#/components/schemas/Error"
         default:
           "$ref": "#/components/responses/Error"
+  "/operator/filing-assistant/tasks/{id}/deep-check-jobs":
+    parameters:
+    - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    post:
+      servers: [{url: /api}]
+      operationId: operatorAssistantDeepCheckJobCreate
+      summary: 创建或复用固定修订的异步深度自查持久作业
+      description: 仅运营者同账号同单位同任务且任务未归档；请求体与同步deep-checks相同{expectedRevision,objectIndex?}，不执行审核、不写检查、不保存草稿正文。同task/revision/object已有queued/running作业时202返回原作业（X-Filing-Job-Created:false）；新建true。配额在成功归档时权威计数，pending不占检查名额；满载无活跃时409 quota_exceeded。
+      requestBody: {required: true, content: {application/json: {schema: {type: object, additionalProperties: false, required: [expectedRevision], properties: {expectedRevision: {type: integer, minimum: 1}, objectIndex: {type: integer, minimum: 0}}}}}}
+      responses:
+        '202': {description: 已持久化或复用已有活跃作业；Location指向job查询路径, content: {application/json: {schema: {"$ref": "#/components/schemas/FilingTaskDeepCheckJob"}}}}
+        '400': {description: invalid_input, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '401': {description: authentication_required, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '403': {description: permission_denied, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '404': {description: 同归属任务不存在统一not_found, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '409': {description: revision_conflict、resource_version_mismatch、task_archived或quota_exceeded, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '503': {description: assistant_unavailable或reviewer_unavailable, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        default: {"$ref": "#/components/responses/Error"}
+    get:
+      servers: [{url: /api}]
+      operationId: operatorAssistantDeepCheckJobList
+      summary: 近期深度自查作业状态分页（不含正文/证据）
+      parameters:
+      - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
+      - {name: cursor, in: query, schema: {type: string}}
+      responses:
+        '200': {description: 按createdAt+id降序的作业状态页, content: {application/json: {schema: {"$ref": "#/components/schemas/FilingTaskDeepCheckJobPage"}}}}
+        '400': {description: invalid_input, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '403': {description: permission_denied, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '404': {description: not_found, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        default: {"$ref": "#/components/responses/Error"}
+  "/operator/filing-assistant/tasks/{id}/deep-check-jobs/{jobId}":
+    parameters:
+    - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    - {name: jobId, in: path, required: true, schema: {type: string, format: uuid}}
+    get:
+      servers: [{url: /api}]
+      operationId: operatorAssistantDeepCheckJobGet
+      summary: 查询同归属任务的持久作业状态与安全错误码
+      description: 状态queued/running/succeeded/failed/cancelled；成功携带checkId，可再GET deep-checks/{checkId}。响应不含正文、生成ZIP、证据、提示词或上游原文。
+      responses:
+        '200': {description: 当前作业状态, content: {application/json: {schema: {"$ref": "#/components/schemas/FilingTaskDeepCheckJob"}}}}
+        '400': {description: invalid_input, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '403': {description: permission_denied, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '404': {description: 作业或任务不存在、畸形ID、跨任务/归属统一not_found, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        default: {"$ref": "#/components/responses/Error"}
+  "/operator/filing-assistant/tasks/{id}/deep-check-jobs/{jobId}/cancel":
+    parameters:
+    - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    - {name: jobId, in: path, required: true, schema: {type: string, format: uuid}}
+    post:
+      servers: [{url: /api}]
+      operationId: operatorAssistantDeepCheckJobCancel
+      summary: 取消queued/running作业；终态作业409 job_not_cancellable
+      description: queued立即cancelled；running原子设置cancelRequested并通知worker尽力取消审核HTTP context，权威终态在事务中检查取消标志，cancelled绝不再写检查。成功/失败/已取消作业不可取消返回409 job_not_cancellable。
+      responses:
+        '200': {description: 取消后或cancelRequested=true的作业状态, content: {application/json: {schema: {"$ref": "#/components/schemas/FilingTaskDeepCheckJob"}}}}
+        '400': {description: invalid_input, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '403': {description: permission_denied, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '404': {description: not_found, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '409': {description: job_not_cancellable, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        default: {"$ref": "#/components/responses/Error"}
   "/operator/filing-assistant/tasks/{id}/deep-checks/compare":
     parameters:
     - name: id
@@ -21925,6 +21987,32 @@ components:
         counts: {"$ref": "#/components/schemas/FilingTaskDeepCheckCompareCounts"}
         qualifiers: {"$ref": "#/components/schemas/FilingTaskDeepCheckCompareQualifiers"}
         limitations: {type: array, items: {type: string}, description: '动态限定：跨对象不得当同对象修正结论、跨修订/资源、partial覆盖、存在uncomparable；数组可为空但绝不为null'}
+    FilingTaskDeepCheckJob:
+      type: object
+      additionalProperties: false
+      required: [jobId, taskId, revision, objectIndex, resourceVersion, status, cancelRequested, attempts, createdAt, updatedAt]
+      properties:
+        jobId: {type: string, format: uuid}
+        taskId: {type: string, format: uuid}
+        revision: {type: integer, format: int64, minimum: 1}
+        objectIndex: {type: integer, minimum: 0}
+        resourceVersion: {type: string}
+        status: {type: string, enum: [queued, running, succeeded, failed, cancelled]}
+        cancelRequested: {type: boolean}
+        checkId: {type: string, format: uuid}
+        errorCode: {type: string, enum: [assistant_unavailable, assistant_timeout, assistant_failed, reviewer_unavailable, reviewer_timeout, reviewer_failed, task_archived, task_unavailable, quota_exceeded, storage_unavailable, invalid_draft, worker_interrupted, internal_error]}
+        attempts: {type: integer, minimum: 0, maximum: 16}
+        createdAt: {type: string, format: date-time}
+        startedAt: {type: string, format: date-time}
+        finishedAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+    FilingTaskDeepCheckJobPage:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items: {type: array, items: {"$ref": "#/components/schemas/FilingTaskDeepCheckJob"}}
+        nextCursor: {type: string}
   responses:
     PublicationAttachmentDownload:
       description: 文件或浏览器请求范围内的文件字节

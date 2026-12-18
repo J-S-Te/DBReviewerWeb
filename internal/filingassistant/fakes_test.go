@@ -18,14 +18,15 @@ import (
 
 // memoryStore 是仅用于无数据库 HTTP 测试的事务化替身；真实 SQL 语义由隔离 PostgreSQL 测试核对。
 type memoryStore struct {
-	mu           sync.Mutex
-	tasks        map[string]*memoryTask
-	requests     map[string]memoryRequest
-	checks       map[string]memoryCheck
-	imports      map[string]memoryImport
-	applications []memoryApplication
-	deepChecks   map[string]memoryDeepCheck
-	handoffs     map[string]memoryHandoff
+	mu            sync.Mutex
+	tasks         map[string]*memoryTask
+	requests      map[string]memoryRequest
+	checks        map[string]memoryCheck
+	imports       map[string]memoryImport
+	applications  []memoryApplication
+	deepChecks    map[string]memoryDeepCheck
+	deepCheckJobs map[string]*memoryDeepCheckJob
+	handoffs      map[string]memoryHandoff
 }
 
 type memoryHandoff struct {
@@ -92,7 +93,7 @@ type memoryRequest struct {
 }
 
 func newMemoryStore() *memoryStore {
-	return &memoryStore{tasks: make(map[string]*memoryTask), requests: make(map[string]memoryRequest), checks: make(map[string]memoryCheck), imports: make(map[string]memoryImport), deepChecks: make(map[string]memoryDeepCheck), handoffs: make(map[string]memoryHandoff)}
+	return &memoryStore{tasks: make(map[string]*memoryTask), requests: make(map[string]memoryRequest), checks: make(map[string]memoryCheck), imports: make(map[string]memoryImport), deepChecks: make(map[string]memoryDeepCheck), deepCheckJobs: make(map[string]*memoryDeepCheckJob), handoffs: make(map[string]memoryHandoff)}
 }
 
 func (m *memoryStore) now() time.Time { return time.Now().UTC().Truncate(time.Microsecond) }

@@ -72,6 +72,7 @@ type runtimeServices struct {
 	filingProtector *privacy.Protector
 	reportReview    *aireview.Service
 	systemAudit     *sysaudit.Service
+	filing          *filingassistant.Service
 }
 
 // main 启动管理端业务服务，可使用本机回环或经配置的服务器内网地址。
@@ -471,9 +472,11 @@ func serve(ctx context.Context, cfg settings) error {
 			slog.Warn("系统审计关闭失败", "error", err)
 		}
 	}()
+	filingService := filingassistant.New(pool, filingassistant.WithAssistant(cfg.assistantURL, cfg.assistantToken),
+		filingassistant.WithReviewer(cfg.reviewerURL, cfg.reviewerToken), filingassistant.WithEncryption(filingProtector))
 	runtime := runtimeServices{
 		extractor: reportextract.New(pool, records, cfg.operator), observer: operability.New(), protector: protector, filingProtector: filingProtector,
-		reportReview: reportReview, systemAudit: systemAudit,
+		reportReview: reportReview, systemAudit: systemAudit, filing: filingService,
 	}
 	handler := routes(cfg, pool, records, checks, pages, runtime)
 	worker, cancelWorker := context.WithCancel(ctx)
@@ -484,6 +487,7 @@ func serve(ctx context.Context, cfg settings) error {
 	}()
 	workers.Go(func() { checks.Run(worker) })
 	workers.Go(func() { systemAudit.Run(worker) })
+	workers.Go(func() { filingService.RunDeepCheckJobs(worker) })
 	if cfg.reviewerURL != "" {
 		workers.Go(func() { checks.RunPreparation(worker) })
 	}
@@ -605,8 +609,12 @@ func routes(cfg settings, pool *pgxpool.Pool, records *cases.Service,
 	records.RegisterOperatorFilingRoutes(mux)
 	records.RegisterOperatorApplicationRoutes(mux)
 	operator.NewAssistantProxy(cfg.assistantURL, cfg.assistantToken).Register(mux)
-	filingassistant.New(pool, filingassistant.WithAssistant(cfg.assistantURL, cfg.assistantToken),
-		filingassistant.WithReviewer(cfg.reviewerURL, cfg.reviewerToken), filingassistant.WithEncryption(runtime.filingProtector)).Register(mux)
+	filingService := runtime.filing
+	if filingService == nil {
+		filingService = filingassistant.New(pool, filingassistant.WithAssistant(cfg.assistantURL, cfg.assistantToken),
+			filingassistant.WithReviewer(cfg.reviewerURL, cfg.reviewerToken), filingassistant.WithEncryption(runtime.filingProtector))
+	}
+	filingService.Register(mux)
 	implementation := implementations.New(pool, cfg.operator)
 	implementation.Register(mux)
 	knowledge.New(pool).Register(mux)

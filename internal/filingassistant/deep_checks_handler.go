@@ -148,47 +148,13 @@ func (s *Service) deepCheck(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, "deepCheck", err)
 		return
 	}
-	generated, err := packet(pages, nil, true)
-	if err != nil {
-		s.writeError(w, "deepCheck", errInvalidDraftContent)
-		return
-	}
-	wire, err := generated.exportBody()
-	if err != nil {
-		s.writeError(w, "deepCheck", errInvalidDraftContent)
-		return
-	}
 	operationCtx, cancel := context.WithTimeout(r.Context(), deepCheckOperationTimeout)
 	defer cancel()
-	archive, err := s.assistant.runExport(operationCtx, detail.ResourceVersion, wire)
+	record, err := s.buildDeepCheckRecord(operationCtx, detail, pages, objectIndex, deepReviewer)
 	if err != nil {
-		s.writeError(w, "deepCheck-export", err)
+		s.writeError(w, "deepCheck", err)
 		return
 	}
-	defer archive.Close()
-	form, report, err := unpackDeepAuditDocuments(archive)
-	if err != nil {
-		s.writeError(w, "deepCheck-unpack", err)
-		return
-	}
-	// 草稿不是已批准案件：不编造单位目录或历史名录，等级传协议允许的未知值0；审核服务按未绑定单位处理并报告覆盖缺口，不触发一级数据抑制。
-	manifest := deepAuditManifest{ReviewProfile: deepReviewProfile, Level: 0, AuthorizeText: false, AuthorizeImages: false, Attachments: []deepAuditAttachment{
-		{ID: deepFormAttachment, Kind: "filing_form"}, {ID: deepReportAttachment, Kind: "classification_report"}}}
-	attachments := []deepAuditAttachment{
-		{ID: deepFormAttachment, Kind: "filing_form", FileName: deepFormDOCXName, Data: form},
-		{ID: deepReportAttachment, Kind: "classification_report", FileName: deepReportDOCXName, Data: report}}
-	result, err := deepReviewer.auditComprehensive(operationCtx, manifest, attachments)
-	if err != nil {
-		s.writeError(w, "deepCheck-audit", err)
-		return
-	}
-	canonical, err := json.Marshal(result)
-	if err != nil || len(canonical) > deepMaxStoredResultBytes {
-		s.writeError(w, "deepCheck-result", errDeepAuditProtocol)
-		return
-	}
-	record := storedDeepCheck{TaskID: detail.ID, Revision: detail.CurrentRevision, ObjectIndex: objectIndex, ResourceVersion: detail.ResourceVersion,
-		InputDigest: deepInputDigest(wire, form, report), ResultDigest: digestBytes(canonical), Result: result}
 	persistCtx, cancelPersist := persistContext(r.Context())
 	defer cancelPersist()
 	stored, err := s.store.createDeepCheck(persistCtx, unitID, ownerID, record)
@@ -199,6 +165,44 @@ func (s *Service) deepCheck(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	httpx.JSON(w, http.StatusCreated, deepCheckViewFromStored(stored))
+}
+
+// buildDeepCheckRecord 复用同一固定修订双件生成/无模型comprehensive审核/公开投影逻辑；仅返回待归档记录，不写库。
+func (s *Service) buildDeepCheckRecord(ctx context.Context, detail TaskDetail, pages []numberedPage, objectIndex int, deepReviewer deepReviewerGateway) (storedDeepCheck, error) {
+	if s.assistant == nil || deepReviewer == nil {
+		return storedDeepCheck{}, errAssistantUnavailable
+	}
+	generated, err := packet(pages, nil, true)
+	if err != nil {
+		return storedDeepCheck{}, errInvalidDraftContent
+	}
+	wire, err := generated.exportBody()
+	if err != nil {
+		return storedDeepCheck{}, errInvalidDraftContent
+	}
+	archive, err := s.assistant.runExport(ctx, detail.ResourceVersion, wire)
+	if err != nil {
+		return storedDeepCheck{}, err
+	}
+	if archive == nil {
+		return storedDeepCheck{}, errAssistantProtocol
+	}
+	defer archive.Close()
+	form, report, err := unpackDeepAuditDocuments(archive)
+	if err != nil {
+		return storedDeepCheck{}, err
+	}
+	manifest := deepAuditManifest{ReviewProfile: deepReviewProfile, Level: 0, AuthorizeText: false, AuthorizeImages: false, Attachments: []deepAuditAttachment{{ID: deepFormAttachment, Kind: "filing_form"}, {ID: deepReportAttachment, Kind: "classification_report"}}}
+	attachments := []deepAuditAttachment{{ID: deepFormAttachment, Kind: "filing_form", FileName: deepFormDOCXName, Data: form}, {ID: deepReportAttachment, Kind: "classification_report", FileName: deepReportDOCXName, Data: report}}
+	result, err := deepReviewer.auditComprehensive(ctx, manifest, attachments)
+	if err != nil {
+		return storedDeepCheck{}, err
+	}
+	canonical, err := json.Marshal(result)
+	if err != nil || len(canonical) > deepMaxStoredResultBytes {
+		return storedDeepCheck{}, errDeepAuditProtocol
+	}
+	return storedDeepCheck{TaskID: detail.ID, Revision: detail.CurrentRevision, ObjectIndex: objectIndex, ResourceVersion: detail.ResourceVersion, InputDigest: deepInputDigest(wire, form, report), ResultDigest: digestBytes(canonical), Result: result}, nil
 }
 
 // listDeepCheckHistory 只读返回当前归属任务已归档的深度检查摘要；不解密、不返回结论/问题/证据正文，也不因任务前进隐藏旧修订结果。
