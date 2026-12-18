@@ -41,6 +41,6 @@ func encryptFilingData(ctx context.Context) error {
 		slog.Error("填报任务加密回填失败", "error_type", fmt.Sprintf("%T", err))
 		return errors.New("填报任务加密回填未全部完成，已提交批次保持加密、失败批次保留旧明文；核对密钥与数据后可重试")
 	}
-	slog.Info("填报任务加密回填完成", "revisions", report.Revisions, "imports", report.Imports, "deepChecks", report.DeepChecks, "handoffs", report.Handoffs)
+	slog.Info("填报任务加密回填完成", "tasks", report.Tasks, "revisions", report.Revisions, "imports", report.Imports, "applications", report.Applications, "deepChecks", report.DeepChecks, "handoffs", report.Handoffs)
 	return nil
 }

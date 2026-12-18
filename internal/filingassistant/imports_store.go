@@ -11,20 +11,25 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const importColumns = `id::text, task_id::text, revision, object_index, material_kind, file_name, file_digest,
+const importColumns = `id::text, task_id::text, revision, object_index, material_kind, COALESCE(file_name,''), file_name_ciphertext, file_digest,
 	extraction_status, COALESCE(extraction::text,''), COALESCE(proposal::text,''), COALESCE(counts::text,''), resource_version, guide_version,
 	mapping_version, reviewer_revision, created_at, encryption, extraction_ciphertext, proposal_ciphertext, counts_ciphertext`
 
 func (s *postgresStore) scanImport(scanner checkScanner) (importRecord, error) {
 	var record importRecord
 	var digest []byte
-	var extraction, proposal, counts, encryption string
-	var extractionCipher, proposalCipher, countsCipher []byte
+	var extraction, proposal, counts, encryption, fileNameText string
+	var extractionCipher, proposalCipher, countsCipher, fileNameCipher []byte
 	if err := scanner.Scan(&record.ID, &record.TaskID, &record.Revision, &record.ObjectIndex, &record.MaterialKind,
-		&record.FileName, &digest, &record.ExtractionStatus, &extraction, &proposal, &counts, &record.ResourceVersion,
+		&fileNameText, &fileNameCipher, &digest, &record.ExtractionStatus, &extraction, &proposal, &counts, &record.ResourceVersion,
 		&record.GuideVersion, &record.MappingVersion, &record.ReviewerRevision, &record.CreatedAt, &encryption, &extractionCipher, &proposalCipher, &countsCipher); err != nil {
 		return importRecord{}, err
 	}
+	fileNamePlain, err := s.decryptStoredField(importFieldScope(record.TaskID, record.Revision, record.ID, "file_name"), []byte(fileNameText), fileNameCipher, encryption)
+	if err != nil {
+		return importRecord{}, errFilingDecryption
+	}
+	record.FileName = string(fileNamePlain)
 	record.FileDigest = digestHex(digest)
 	extractionPlain, err := s.decryptStoredField(importFieldScope(record.TaskID, record.Revision, record.ID, "extraction"), []byte(extraction), extractionCipher, encryption)
 	if err != nil {
@@ -89,6 +94,10 @@ func (s *postgresStore) createImport(ctx context.Context, unitID, ownerID string
 		if err != nil {
 			return importRecord{}, errFilingEncryption
 		}
+		fileNameCipher, encErr := s.encryptField(importFieldScope(cmd.TaskID, cmd.Revision, importID, "file_name"), []byte(cmd.FileName))
+		if encErr != nil {
+			return importRecord{}, errFilingEncryption
+		}
 		originalCipher, encErr := s.encryptField(importFieldScope(cmd.TaskID, cmd.Revision, importID, "original_bytes"), cmd.OriginalBytes)
 		if encErr != nil {
 			return importRecord{}, errFilingEncryption
@@ -106,11 +115,11 @@ func (s *postgresStore) createImport(ctx context.Context, unitID, ownerID string
 			return importRecord{}, errFilingEncryption
 		}
 		err = tx.QueryRow(ctx, `INSERT INTO filing_task_imports
-			(id, task_id, unit_id, owner_user_id, revision, object_index, material_kind, file_name, file_digest, original_bytes,
+			(id, task_id, unit_id, owner_user_id, revision, object_index, material_kind, file_name, file_name_ciphertext, file_digest, original_bytes,
 			 extraction_status, extraction, proposal, counts, resource_version, guide_version, mapping_version, reviewer_revision, original_plaintext_size, encryption,
 			 original_bytes_ciphertext, extraction_ciphertext, proposal_ciphertext, counts_ciphertext)
-			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,NULL,$10,NULL,NULL,NULL,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20) RETURNING created_at`,
-			importID, cmd.TaskID, unitID, ownerID, cmd.Revision, cmd.ObjectIndex, cmd.MaterialKind, cmd.FileName, cmd.FileDigest[:],
+			VALUES($1,$2,$3,$4,$5,$6,$7,NULL,$8,$9,NULL,$10,NULL,NULL,NULL,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20) RETURNING created_at`,
+			importID, cmd.TaskID, unitID, ownerID, cmd.Revision, cmd.ObjectIndex, cmd.MaterialKind, fileNameCipher, cmd.FileDigest[:],
 			cmd.ExtractionStatus, cmd.ResourceVersion, cmd.GuideVersion, cmd.MappingVersion, cmd.ReviewerRevision, len(cmd.OriginalBytes), encryptionModeEncrypted,
 			originalCipher, extractionCipher, proposalCipher, countsCipher).Scan(&createdAt)
 		if err != nil {
@@ -192,7 +201,7 @@ func (s *postgresStore) listImports(ctx context.Context, unitID, ownerID, taskID
 	if !taskExists {
 		return nil, nil, errNotFound
 	}
-	query := `SELECT i.id::text, i.task_id::text, i.revision, i.object_index, i.material_kind, i.file_name, i.file_digest,
+	query := `SELECT i.id::text, i.task_id::text, i.revision, i.object_index, i.material_kind, COALESCE(i.file_name,''), i.file_name_ciphertext, i.file_digest,
 		i.extraction_status, i.reviewer_revision, i.resource_version, i.guide_version, i.mapping_version, COALESCE(i.counts::text,''), i.created_at, i.encryption, i.counts_ciphertext,
 		a.result_revision, a.created_at, a.undone_by_revision, a.undone_at
 		FROM filing_task_imports i
@@ -219,16 +228,21 @@ func (s *postgresStore) listImports(ctx context.Context, unitID, ownerID, taskID
 	for rows.Next() {
 		var item importSummary
 		var digest []byte
-		var counts, encryption string
-		var countsCipher []byte
+		var counts, encryption, fileNameText string
+		var countsCipher, fileNameCipher []byte
 		var appliedRevision, undoneRevision pgtype.Int8
 		var appliedAt, undoneAt pgtype.Timestamptz
-		if err := rows.Scan(&item.ImportID, &item.TaskID, &item.Revision, &item.ObjectIndex, &item.MaterialKind, &item.FileName, &digest,
+		if err := rows.Scan(&item.ImportID, &item.TaskID, &item.Revision, &item.ObjectIndex, &item.MaterialKind, &fileNameText, &fileNameCipher, &digest,
 			&item.ExtractionStatus, &item.ReviewerRevision, &item.ResourceVersion, &item.GuideVersion, &item.MappingVersion, &counts, &item.CreatedAt, &encryption, &countsCipher,
 			&appliedRevision, &appliedAt, &undoneRevision, &undoneAt); err != nil {
 			return nil, nil, err
 		}
 		item.FileDigest = digestHex(digest)
+		fileNamePlain, decryptErr := s.decryptStoredField(importFieldScope(item.TaskID, item.Revision, item.ImportID, "file_name"), []byte(fileNameText), fileNameCipher, encryption)
+		if decryptErr != nil {
+			return nil, nil, errFilingDecryption
+		}
+		item.FileName = string(fileNamePlain)
 		countsPlain, decryptErr := s.decryptStoredField(importFieldScope(item.TaskID, item.Revision, item.ImportID, "counts"), []byte(counts), countsCipher, encryption)
 		if decryptErr != nil {
 			return nil, nil, errFilingDecryption
@@ -253,16 +267,21 @@ func (s *postgresStore) getImportOriginal(ctx context.Context, unitID, ownerID, 
 	var original importOriginal
 	var digest []byte
 	var revision int64
-	var plainBytes, cipherBytes []byte
-	var encryption string
-	err := s.pool.QueryRow(ctx, `SELECT file_name, file_digest, revision, original_bytes, original_bytes_ciphertext, encryption FROM filing_task_imports`+
-		` WHERE id=$1 AND task_id=$2 AND unit_id=$3 AND owner_user_id=$4`, importID, taskID, unitID, ownerID).Scan(&original.FileName, &digest, &revision, &plainBytes, &cipherBytes, &encryption)
+	var plainBytes, cipherBytes, fileNameCipher []byte
+	var encryption, fileNameText string
+	err := s.pool.QueryRow(ctx, `SELECT COALESCE(file_name,''), file_name_ciphertext, file_digest, revision, original_bytes, original_bytes_ciphertext, encryption FROM filing_task_imports`+
+		` WHERE id=$1 AND task_id=$2 AND unit_id=$3 AND owner_user_id=$4`, importID, taskID, unitID, ownerID).Scan(&fileNameText, &fileNameCipher, &digest, &revision, &plainBytes, &cipherBytes, &encryption)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return importOriginal{}, errNotFound
 	}
 	if err != nil {
 		return importOriginal{}, err
 	}
+	fileNamePlain, err := s.decryptStoredField(importFieldScope(taskID, revision, importID, "file_name"), []byte(fileNameText), fileNameCipher, encryption)
+	if err != nil {
+		return importOriginal{}, errFilingDecryption
+	}
+	original.FileName = string(fileNamePlain)
 	original.Data, err = s.decryptStoredField(importFieldScope(taskID, revision, importID, "original_bytes"), plainBytes, cipherBytes, encryption)
 	if err != nil {
 		return importOriginal{}, errFilingDecryption
@@ -387,10 +406,25 @@ func (s *postgresStore) applyImport(ctx context.Context, unitID, ownerID string,
 	}
 	proposalJSON, _ := json.Marshal(proposalIDs)
 	changesJSON, _ := json.Marshal(changes)
+	applicationID, err := newUUID()
+	if err != nil {
+		return Receipt{}, err
+	}
+	var changesValue any = string(changesJSON)
+	var changesCipher []byte
+	applicationEncryption := encryptionModePlaintext
+	if s.protector != nil {
+		changesCipher, err = s.encryptField(importApplicationChangesScope(cmd.TaskID, cmd.ImportID, applicationID), changesJSON)
+		if err != nil {
+			return Receipt{}, errFilingEncryption
+		}
+		changesValue = nil
+		applicationEncryption = encryptionModeEncrypted
+	}
 	if _, err := tx.Exec(ctx, `INSERT INTO filing_task_import_applications
-		(import_id, task_id, unit_id, owner_user_id, actor_user_id, operation_id, proposal_ids, changes, before_revision, result_revision)
-		VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb,$9,$10)`,
-		cmd.ImportID, cmd.TaskID, unitID, ownerID, ownerID, cmd.OperationID, string(proposalJSON), string(changesJSON), current, newRevision); err != nil {
+		(id, import_id, task_id, unit_id, owner_user_id, actor_user_id, operation_id, proposal_ids, changes, changes_ciphertext, encryption, before_revision, result_revision)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9::jsonb,$10,$11,$12,$13)`,
+		applicationID, cmd.ImportID, cmd.TaskID, unitID, ownerID, ownerID, cmd.OperationID, string(proposalJSON), changesValue, changesCipher, applicationEncryption, current, newRevision); err != nil {
 		return Receipt{}, err
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO filing_task_requests
@@ -438,12 +472,13 @@ func (s *postgresStore) undoImport(ctx context.Context, unitID, ownerID string, 
 		return Receipt{}, err
 	}
 	var applicationID string
-	var proposalText, changesText string
+	var proposalText, changesText, applicationEncryption string
+	var changesCipher []byte
 	var beforeRevision, resultRevision int64
-	err = tx.QueryRow(ctx, `SELECT id::text, proposal_ids::text, changes::text, before_revision, result_revision
+	err = tx.QueryRow(ctx, `SELECT id::text, proposal_ids::text, COALESCE(changes::text,''), changes_ciphertext, encryption, before_revision, result_revision
 		FROM filing_task_import_applications WHERE import_id=$1 AND task_id=$2 AND unit_id=$3 AND owner_user_id=$4
 		AND undone_at IS NULL ORDER BY created_at DESC, id DESC LIMIT 1 FOR UPDATE`,
-		cmd.ImportID, cmd.TaskID, unitID, ownerID).Scan(&applicationID, &proposalText, &changesText, &beforeRevision, &resultRevision)
+		cmd.ImportID, cmd.TaskID, unitID, ownerID).Scan(&applicationID, &proposalText, &changesText, &changesCipher, &applicationEncryption, &beforeRevision, &resultRevision)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Receipt{}, errNothingToUndo
 	}
@@ -455,7 +490,11 @@ func (s *postgresStore) undoImport(ctx context.Context, unitID, ownerID string, 
 	if err := json.Unmarshal([]byte(proposalText), &proposalIDs); err != nil || len(proposalIDs) == 0 {
 		return Receipt{}, errors.New("invalid import application proposals")
 	}
-	if err := json.Unmarshal([]byte(changesText), &changes); err != nil || len(changes) == 0 {
+	changesPlain, err := s.decryptStoredField(importApplicationChangesScope(cmd.TaskID, cmd.ImportID, applicationID), []byte(changesText), changesCipher, applicationEncryption)
+	if err != nil {
+		return Receipt{}, errFilingDecryption
+	}
+	if err := json.Unmarshal(changesPlain, &changes); err != nil || len(changes) == 0 {
 		return Receipt{}, errors.New("invalid import application changes")
 	}
 	content, err := s.loadContentForUpdate(ctx, tx, cmd.TaskID, current)

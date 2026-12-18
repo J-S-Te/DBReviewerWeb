@@ -80,7 +80,7 @@ func TestFilingEncryptionPostgresBackfillReentrantAndConsistency(t *testing.T) {
 	if err != nil {
 		t.Fatalf("回填失败: %v", err)
 	}
-	if report.Revisions != 4 || report.Imports != 1 || report.DeepChecks != 1 || report.Handoffs != 1 {
+	if report.Tasks != 1 || report.Revisions != 4 || report.Imports != 1 || report.Applications != 1 || report.DeepChecks != 1 || report.Handoffs != 1 {
 		t.Fatalf("回填计数不符: %+v", report)
 	}
 	again, err := EncryptStoredFilingData(t.Context(), pool, protector)
@@ -91,15 +91,19 @@ func TestFilingEncryptionPostgresBackfillReentrantAndConsistency(t *testing.T) {
 		table, where string
 		expected     int
 	}{
-		{"filing_task_revisions", "task_id=$1", 4}, {"filing_task_imports", "task_id=$1", 1}, {"filing_task_deep_checks", "task_id=$1", 1}, {"filing_task_handoffs", "task_id=$1", 1},
+		{"filing_tasks", "id=$1", 1}, {"filing_task_revisions", "task_id=$1", 4}, {"filing_task_imports", "task_id=$1", 1}, {"filing_task_import_applications", "task_id=$1", 1}, {"filing_task_deep_checks", "task_id=$1", 1}, {"filing_task_handoffs", "task_id=$1", 1},
 	} {
 		var total, done int
 		condition := "encryption='encrypted_v1'"
 		switch tc.table {
+		case "filing_tasks":
+			condition += " AND title IS NULL AND title_ciphertext IS NOT NULL"
 		case "filing_task_revisions":
-			condition += " AND content IS NULL AND content_ciphertext IS NOT NULL"
+			condition += " AND content IS NULL AND content_ciphertext IS NOT NULL AND change_summary IS NULL AND change_summary_ciphertext IS NOT NULL"
 		case "filing_task_imports":
-			condition += " AND original_bytes IS NULL AND extraction IS NULL AND proposal IS NULL AND counts IS NULL AND original_bytes_ciphertext IS NOT NULL AND extraction_ciphertext IS NOT NULL AND proposal_ciphertext IS NOT NULL AND counts_ciphertext IS NOT NULL"
+			condition += " AND original_bytes IS NULL AND extraction IS NULL AND proposal IS NULL AND counts IS NULL AND file_name IS NULL AND original_bytes_ciphertext IS NOT NULL AND extraction_ciphertext IS NOT NULL AND proposal_ciphertext IS NOT NULL AND counts_ciphertext IS NOT NULL AND file_name_ciphertext IS NOT NULL"
+		case "filing_task_import_applications":
+			condition += " AND changes IS NULL AND changes_ciphertext IS NOT NULL"
 		case "filing_task_deep_checks":
 			condition += " AND coverage IS NULL AND conclusions IS NULL AND issues IS NULL AND coverage_ciphertext IS NOT NULL AND conclusions_ciphertext IS NOT NULL AND issues_ciphertext IS NOT NULL"
 		case "filing_task_handoffs":
@@ -172,10 +176,10 @@ func TestFilingEncryptionPostgresBackfillReentrantAndConsistency(t *testing.T) {
 	if err == nil || failedReport.Revisions != 0 {
 		t.Fatalf("摘要不符必须拒绝该批且不报告完成: %+v %v", failedReport, err)
 	}
-	var contentNull, cipherNull bool
-	var mode string
-	if err := pool.QueryRow(t.Context(), `SELECT content IS NULL, content_ciphertext IS NULL, encryption FROM filing_task_revisions WHERE task_id=$1 AND revision=1`, bad.TaskID).Scan(&contentNull, &cipherNull, &mode); err != nil || contentNull || !cipherNull || mode != encryptionModePlaintext {
-		t.Fatalf("失败回填必须保留旧明文: null=%v cipherNull=%v mode=%s err=%v", contentNull, cipherNull, mode, err)
+	var contentNull, cipherNull, summaryNull, summaryCipherNull bool
+	var mode, summaryText string
+	if err := pool.QueryRow(t.Context(), `SELECT content IS NULL, content_ciphertext IS NULL, change_summary IS NULL, change_summary_ciphertext IS NULL, change_summary, encryption FROM filing_task_revisions WHERE task_id=$1 AND revision=1`, bad.TaskID).Scan(&contentNull, &cipherNull, &summaryNull, &summaryCipherNull, &summaryText, &mode); err != nil || contentNull || !cipherNull || summaryNull || !summaryCipherNull || summaryText != "创建填报任务" || mode != encryptionModePlaintext {
+		t.Fatalf("失败回填必须整批保留content/change_summary旧明文: null=%v/%v/%v/%v summary=%q mode=%s err=%v", contentNull, cipherNull, summaryNull, summaryCipherNull, summaryText, mode, err)
 	}
 	if _, err := pool.Exec(t.Context(), `UPDATE filing_task_revisions SET content_digest=$2 WHERE task_id=$1 AND revision=1`, bad.TaskID, originalDigest); err != nil {
 		t.Fatal(err)

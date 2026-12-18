@@ -86,11 +86,27 @@ func (s *postgresStore) create(ctx context.Context, unitID, ownerID string, cmd 
 		return Receipt{}, err
 	}
 	var taskID string
-	err = tx.QueryRow(ctx, `INSERT INTO filing_tasks(unit_id, owner_user_id, title, resource_version)
-		VALUES($1, $2, $3, $4) RETURNING id::text`,
-		unitID, ownerID, cmd.Title, cmd.ResourceVersion).Scan(&taskID)
-	if err != nil {
-		return Receipt{}, err
+	if s.protector == nil {
+		err = tx.QueryRow(ctx, `INSERT INTO filing_tasks(unit_id, owner_user_id, title, resource_version)
+			VALUES($1, $2, $3, $4) RETURNING id::text`,
+			unitID, ownerID, cmd.Title, cmd.ResourceVersion).Scan(&taskID)
+		if err != nil {
+			return Receipt{}, err
+		}
+	} else {
+		taskID, err = newUUID()
+		if err != nil {
+			return Receipt{}, errFilingEncryption
+		}
+		titleCipher, encErr := s.encryptField(taskTitleScope(taskID), []byte(cmd.Title))
+		if encErr != nil {
+			return Receipt{}, errFilingEncryption
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO filing_tasks(id, unit_id, owner_user_id, title, title_ciphertext, resource_version, encryption)
+			VALUES($1,$2,$3,NULL,$4,$5,$6)`, taskID, unitID, ownerID, titleCipher, cmd.ResourceVersion, encryptionModeEncrypted)
+		if err != nil {
+			return Receipt{}, err
+		}
 	}
 	err = s.insertRevision(ctx, tx, taskID, 1, nil, ownerID, sourceCreate, "创建填报任务", cmd.Content, cmd.ContentDigest[:], unitID, ownerID)
 	if err != nil {
@@ -117,7 +133,7 @@ func (s *postgresStore) create(ctx context.Context, unitID, ownerID string, cmd 
 }
 
 func (s *postgresStore) list(ctx context.Context, unitID, ownerID string, limit int, after *listPosition) ([]TaskSummary, *listPosition, error) {
-	query := `SELECT id::text, title, status, archived_at, resource_version, current_revision, created_at, updated_at
+	query := `SELECT id::text, COALESCE(title,''), title_ciphertext, encryption, status, archived_at, resource_version, current_revision, created_at, updated_at
 		FROM filing_tasks WHERE unit_id=$1 AND owner_user_id=$2`
 	args := []any{unitID, ownerID}
 	if after != nil {
@@ -135,9 +151,16 @@ func (s *postgresStore) list(ctx context.Context, unitID, ownerID string, limit 
 	for rows.Next() {
 		var item TaskSummary
 		var archivedAt pgtype.Timestamptz
-		if err := rows.Scan(&item.ID, &item.Title, &item.Status, &archivedAt, &item.ResourceVersion, &item.CurrentRevision, &item.CreatedAt, &item.UpdatedAt); err != nil {
+		var titleText, titleMode string
+		var titleCipher []byte
+		if err := rows.Scan(&item.ID, &titleText, &titleCipher, &titleMode, &item.Status, &archivedAt, &item.ResourceVersion, &item.CurrentRevision, &item.CreatedAt, &item.UpdatedAt); err != nil {
 			return nil, nil, err
 		}
+		titlePlain, decryptErr := s.decryptStoredField(taskTitleScope(item.ID), []byte(titleText), titleCipher, titleMode)
+		if decryptErr != nil {
+			return nil, nil, errFilingDecryption
+		}
+		item.Title = string(titlePlain)
 		item.ArchivedAt = nullableTimestamp(archivedAt)
 		items = append(items, item)
 	}
@@ -155,31 +178,41 @@ func (s *postgresStore) list(ctx context.Context, unitID, ownerID string, limit 
 
 func (s *postgresStore) get(ctx context.Context, unitID, ownerID, taskID string) (TaskDetail, error) {
 	var detail TaskDetail
-	var content string
-	var contentCipher []byte
-	var encryption string
+	var content, titleText, summaryText string
+	var contentCipher, titleCipher, summaryCipher []byte
+	var taskEncryption, encryption string
 	var digest []byte
 	var parent pgtype.Int8
 	var archivedAt pgtype.Timestamptz
-	err := s.pool.QueryRow(ctx, `SELECT t.id::text, t.title, t.status, t.archived_at, t.resource_version, t.current_revision,
+	err := s.pool.QueryRow(ctx, `SELECT t.id::text, COALESCE(t.title,''), t.title_ciphertext, t.encryption, t.status, t.archived_at, t.resource_version, t.current_revision,
 		t.created_at, t.updated_at, COALESCE(r.content::text,''), r.content_digest, r.parent_revision, r.actor::text,
-		r.source, r.change_summary, r.created_at, r.content_ciphertext, r.encryption
+		r.source, COALESCE(r.change_summary,''), r.change_summary_ciphertext, r.created_at, r.content_ciphertext, r.encryption
 		FROM filing_tasks t JOIN filing_task_revisions r
 		  ON r.task_id=t.id AND r.revision=t.current_revision
 		WHERE t.id=$1 AND t.unit_id=$2 AND t.owner_user_id=$3`, taskID, unitID, ownerID).Scan(
-		&detail.ID, &detail.Title, &detail.Status, &archivedAt, &detail.ResourceVersion, &detail.CurrentRevision,
+		&detail.ID, &titleText, &titleCipher, &taskEncryption, &detail.Status, &archivedAt, &detail.ResourceVersion, &detail.CurrentRevision,
 		&detail.CreatedAt, &detail.UpdatedAt, &content, &digest, &parent, &detail.Actor,
-		&detail.Source, &detail.ChangeSummary, &detail.RevisionCreatedAt, &contentCipher, &encryption)
+		&detail.Source, &summaryText, &summaryCipher, &detail.RevisionCreatedAt, &contentCipher, &encryption)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return TaskDetail{}, errNotFound
 	}
 	if err != nil {
 		return TaskDetail{}, err
 	}
+	titlePlain, err := s.decryptStoredField(taskTitleScope(taskID), []byte(titleText), titleCipher, taskEncryption)
+	if err != nil {
+		return TaskDetail{}, errFilingDecryption
+	}
+	summaryPlain, err := s.decryptStoredField(revisionSummaryScope(taskID, detail.CurrentRevision), []byte(summaryText), summaryCipher, encryption)
+	if err != nil {
+		return TaskDetail{}, errFilingDecryption
+	}
 	plain, err := s.decryptRevisionContent(taskID, detail.CurrentRevision, []byte(content), contentCipher, encryption)
 	if err != nil {
 		return TaskDetail{}, err
 	}
+	detail.Title = string(titlePlain)
+	detail.ChangeSummary = string(summaryPlain)
 	detail.Content = plain
 	detail.ArchivedAt = nullableTimestamp(archivedAt)
 	detail.ContentDigest = digestHex(digest)
@@ -288,7 +321,7 @@ func (s *postgresStore) save(ctx context.Context, unitID, ownerID string, cmd sa
 
 func (s *postgresStore) listRevisions(ctx context.Context, unitID, ownerID, taskID string) ([]RevisionSummary, error) {
 	rows, err := s.pool.Query(ctx, `SELECT r.revision, r.parent_revision, r.actor::text, r.source,
-		r.change_summary, r.content_digest, r.created_at
+		COALESCE(r.change_summary,''), r.change_summary_ciphertext, r.encryption, r.content_digest, r.created_at
 		FROM filing_task_revisions r JOIN filing_tasks t ON t.id=r.task_id AND t.unit_id=r.unit_id AND t.owner_user_id=r.owner_user_id
 		WHERE t.id=$1 AND t.unit_id=$2 AND t.owner_user_id=$3 ORDER BY r.revision DESC`,
 		taskID, unitID, ownerID)
@@ -301,9 +334,16 @@ func (s *postgresStore) listRevisions(ctx context.Context, unitID, ownerID, task
 		var item RevisionSummary
 		var parent pgtype.Int8
 		var digest []byte
-		if err := rows.Scan(&item.Revision, &parent, &item.Actor, &item.Source, &item.ChangeSummary, &digest, &item.CreatedAt); err != nil {
+		var summaryText, mode string
+		var summaryCipher []byte
+		if err := rows.Scan(&item.Revision, &parent, &item.Actor, &item.Source, &summaryText, &summaryCipher, &mode, &digest, &item.CreatedAt); err != nil {
 			return nil, err
 		}
+		summaryPlain, decryptErr := s.decryptStoredField(revisionSummaryScope(taskID, item.Revision), []byte(summaryText), summaryCipher, mode)
+		if decryptErr != nil {
+			return nil, errFilingDecryption
+		}
+		item.ChangeSummary = string(summaryPlain)
 		item.ParentRevision = nullableInt64(parent)
 		item.ContentDigest = digestHex(digest)
 		items = append(items, item)
@@ -321,25 +361,30 @@ func (s *postgresStore) getRevision(ctx context.Context, unitID, ownerID, taskID
 	var detail RevisionDetail
 	var parent pgtype.Int8
 	var digest []byte
-	var content string
-	var contentCipher []byte
+	var content, summaryText string
+	var contentCipher, summaryCipher []byte
 	var encryption string
 	err := s.pool.QueryRow(ctx, `SELECT r.revision, r.parent_revision, r.actor::text, r.source,
-		r.change_summary, COALESCE(r.content::text,''), r.content_digest, r.created_at, r.content_ciphertext, r.encryption
+		COALESCE(r.change_summary,''), r.change_summary_ciphertext, COALESCE(r.content::text,''), r.content_digest, r.created_at, r.content_ciphertext, r.encryption
 		FROM filing_task_revisions r JOIN filing_tasks t ON t.id=r.task_id AND t.unit_id=r.unit_id AND t.owner_user_id=r.owner_user_id
 		WHERE t.id=$1 AND t.unit_id=$2 AND t.owner_user_id=$3 AND r.revision=$4`,
 		taskID, unitID, ownerID, revision).Scan(&detail.Revision, &parent, &detail.Actor, &detail.Source,
-		&detail.ChangeSummary, &content, &digest, &detail.CreatedAt, &contentCipher, &encryption)
+		&summaryText, &summaryCipher, &content, &digest, &detail.CreatedAt, &contentCipher, &encryption)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return RevisionDetail{}, errNotFound
 	}
 	if err != nil {
 		return RevisionDetail{}, err
 	}
+	summaryPlain, err := s.decryptStoredField(revisionSummaryScope(taskID, revision), []byte(summaryText), summaryCipher, encryption)
+	if err != nil {
+		return RevisionDetail{}, errFilingDecryption
+	}
 	plain, err := s.decryptRevisionContent(taskID, revision, []byte(content), contentCipher, encryption)
 	if err != nil {
 		return RevisionDetail{}, err
 	}
+	detail.ChangeSummary = string(summaryPlain)
 	detail.Content = plain
 	detail.ParentRevision = nullableInt64(parent)
 	detail.ContentDigest = digestHex(digest)

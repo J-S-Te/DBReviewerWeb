@@ -25,14 +25,14 @@ func TestFactConfirmPostgresEncryptedAuditAndIdempotency(t *testing.T) {
 		t.Fatalf("真实回执错误: %+v", result)
 	}
 	// 加密模式下由既有save事务写入新修订：密文非明文，摘要不变，来源fact_confirm，摘要文本不含值。
-	var source, summary, mode string
-	var contentNull, cipherNull bool
-	var cipher []byte
-	if err := pool.QueryRow(t.Context(), `SELECT source, change_summary, encryption, content IS NULL, content_ciphertext IS NULL, content_ciphertext FROM filing_task_revisions WHERE task_id=$1 AND revision=2`, created.TaskID).Scan(&source, &summary, &mode, &contentNull, &cipherNull, &cipher); err != nil {
+	var source, mode string
+	var contentNull, cipherNull, summaryNull, summaryCipherNull bool
+	var cipher, summaryCipher []byte
+	if err := pool.QueryRow(t.Context(), `SELECT source, change_summary IS NULL, change_summary_ciphertext IS NULL, change_summary_ciphertext, encryption, content IS NULL, content_ciphertext IS NULL, content_ciphertext FROM filing_task_revisions WHERE task_id=$1 AND revision=2`, created.TaskID).Scan(&source, &summaryNull, &summaryCipherNull, &summaryCipher, &mode, &contentNull, &cipherNull, &cipher); err != nil {
 		t.Fatal(err)
 	}
-	if source != sourceFactConfirm || summary != factConfirmSummary || mode != encryptionModeEncrypted || !contentNull || cipherNull || bytes.Contains(cipher, []byte(value)) || strings.Contains(summary, value) {
-		t.Fatalf("真实事实确认新修订加密/来源/摘要错误: source=%s summary=%s mode=%s null=%v/%v cipher=%d", source, summary, mode, contentNull, cipherNull, len(cipher))
+	if source != sourceFactConfirm || !summaryNull || summaryCipherNull || mode != encryptionModeEncrypted || !contentNull || cipherNull || bytes.Contains(cipher, []byte(value)) || bytes.Contains(summaryCipher, []byte(factConfirmSummary)) {
+		t.Fatalf("真实事实确认新修订加密/来源/摘要错误: source=%s summaryNull=%v summaryCipherNull=%v mode=%s null=%v/%v cipher=%d", source, summaryNull, summaryCipherNull, mode, contentNull, cipherNull, len(cipher))
 	}
 	// 真实解密读取保留扩展状态且目标全同步。
 	after := h.getTask(t, created.TaskID)
@@ -138,8 +138,9 @@ func TestFactConfirmPostgresEncryptedAuditAndIdempotency(t *testing.T) {
 	if err := pool.QueryRow(t.Context(), `SELECT current_revision FROM filing_tasks WHERE id=$1`, created.TaskID).Scan(&resultRev); err != nil || resultRev != 2 {
 		t.Fatal("无变化确认不得推进任务修订")
 	}
-	var latestSource, latestSummary string
-	if err := pool.QueryRow(t.Context(), `SELECT source, change_summary FROM filing_task_revisions WHERE task_id=$1 AND revision=2`, created.TaskID).Scan(&latestSource, &latestSummary); err != nil || latestSource != sourceFactConfirm || latestSummary != factConfirmSummary || strings.Contains(latestSummary, value) {
+	var latestSource string
+	var latestSummaryNull, latestSummaryCipher bool
+	if err := pool.QueryRow(t.Context(), `SELECT source, change_summary IS NULL, change_summary_ciphertext IS NOT NULL FROM filing_task_revisions WHERE task_id=$1 AND revision=2`, created.TaskID).Scan(&latestSource, &latestSummaryNull, &latestSummaryCipher); err != nil || latestSource != sourceFactConfirm || !latestSummaryNull || !latestSummaryCipher {
 		t.Fatal("无变化不得替换原修订来源或写入明文摘要")
 	}
 }

@@ -22,18 +22,18 @@ func TestFilingEncryptionPostgresAllDomainsReadWriteConsistency(t *testing.T) {
 	h.service.assistant = assistant.client()
 	h.service.reviewer = reviewer.client()
 	h.service.deepReviewer = deepReviewer.gateway()
-	created := h.create(t, "op-enc-create", "加密一致性", generationContent, generationRV)
+	created := h.create(t, "op-enc-create", "加密一致性-敏感标题-绝密项目", generationContent, generationRV)
 	base := "/api/operator/filing-assistant/tasks/" + created.TaskID
 	checkRevisionCipher := func(revision int64) []byte {
 		t.Helper()
-		var contentNull, cipherNull bool
-		var cipher []byte
+		var contentNull, cipherNull, summaryNull, summaryCipherNull bool
+		var cipher, summaryCipher []byte
 		var mode string
-		if err := pool.QueryRow(t.Context(), `SELECT content IS NULL, content_ciphertext IS NULL, content_ciphertext, encryption FROM filing_task_revisions WHERE task_id=$1 AND revision=$2`, created.TaskID, revision).Scan(&contentNull, &cipherNull, &cipher, &mode); err != nil {
+		if err := pool.QueryRow(t.Context(), `SELECT content IS NULL, content_ciphertext IS NULL, content_ciphertext, change_summary IS NULL, change_summary_ciphertext IS NULL, change_summary_ciphertext, encryption FROM filing_task_revisions WHERE task_id=$1 AND revision=$2`, created.TaskID, revision).Scan(&contentNull, &cipherNull, &cipher, &summaryNull, &summaryCipherNull, &summaryCipher, &mode); err != nil {
 			t.Fatal(err)
 		}
-		if !contentNull || cipherNull || mode != encryptionModeEncrypted || len(cipher) <= len("{}") {
-			t.Fatalf("修订%d必须以密文保存并清空旧明文: null=%v/%v mode=%s len=%d", revision, contentNull, cipherNull, mode, len(cipher))
+		if !contentNull || cipherNull || !summaryNull || summaryCipherNull || len(summaryCipher) == 0 || mode != encryptionModeEncrypted || len(cipher) <= len("{}") {
+			t.Fatalf("修订%d必须以密文保存并清空content/change_summary旧明文: null=%v/%v/%v/%v mode=%s len=%d/%d", revision, contentNull, cipherNull, summaryNull, summaryCipherNull, mode, len(cipher), len(summaryCipher))
 		}
 		for _, marker := range [][]byte{[]byte("schemaVersion"), []byte("生成测试大学"), []byte("教务系统"), []byte("学生数据")} {
 			if bytes.Contains(cipher, marker) {
@@ -47,11 +47,24 @@ func TestFilingEncryptionPostgresAllDomainsReadWriteConsistency(t *testing.T) {
 		t.Fatal("加密后创建响应/读取明文语义错误")
 	}
 	rev1Cipher := checkRevisionCipher(1)
-	if detail.ContentDigest == "" {
-		t.Fatal("明文摘要必须保留")
+	if detail.ContentDigest == "" || detail.Title != "加密一致性-敏感标题-绝密项目" || detail.ChangeSummary != "创建填报任务" {
+		t.Fatal("加密后标题/摘要/内容摘要必须正确解密并保留明文语义")
+	}
+	var titleNull, titleCipherNull bool
+	var titleCipher []byte
+	var taskMode string
+	if err := pool.QueryRow(t.Context(), `SELECT title IS NULL, title_ciphertext IS NULL, title_ciphertext, encryption FROM filing_tasks WHERE id=$1`, created.TaskID).Scan(&titleNull, &titleCipherNull, &titleCipher, &taskMode); err != nil {
+		t.Fatal(err)
+	}
+	if !titleNull || titleCipherNull || taskMode != encryptionModeEncrypted || len(titleCipher) == 0 || bytes.Contains(titleCipher, []byte("绝密项目")) {
+		t.Fatal("任务标题必须以密文保存且旧明文列为NULL")
+	}
+	allTasks := h.do(http.MethodGet, "/api/operator/filing-assistant/tasks", "")
+	if allTasks.Code != http.StatusOK || !strings.Contains(allTasks.Body.String(), "加密一致性-敏感标题-绝密项目") {
+		t.Fatal("任务列表标题未正确解密")
 	}
 	// 保存、幂等重放、无变化保存、恢复全部仍然正常，摘要按明文计算未变。
-	saveBody1 := saveBody(t, "op-enc-save", 1, contentB, "manual", "加密保存", generationRV)
+	saveBody1 := saveBody(t, "op-enc-save", 1, contentB, "manual", "加密保存-敏感修订摘要", generationRV)
 	firstSave := h.do(http.MethodPost, base+"/save", saveBody1)
 	if firstSave.Code != http.StatusOK {
 		t.Fatalf("加密保存失败: %d %s", firstSave.Code, firstSave.Body.String())
@@ -76,14 +89,37 @@ func TestFilingEncryptionPostgresAllDomainsReadWriteConsistency(t *testing.T) {
 	if bytes.Equal(rev1Cipher, rev2Cipher) {
 		t.Fatal("不同修订密文不得原样复用")
 	}
+	var savedSummaryNull, savedSummaryCipherNull bool
+	var savedSummaryCipher []byte
+	if err := pool.QueryRow(t.Context(), `SELECT change_summary IS NULL, change_summary_ciphertext IS NULL, change_summary_ciphertext FROM filing_task_revisions WHERE task_id=$1 AND revision=2`, created.TaskID).Scan(&savedSummaryNull, &savedSummaryCipherNull, &savedSummaryCipher); err != nil {
+		t.Fatal(err)
+	}
+	if !savedSummaryNull || savedSummaryCipherNull || len(savedSummaryCipher) == 0 || bytes.Contains(savedSummaryCipher, []byte("敏感修订摘要")) {
+		t.Fatal("修订2摘要必须加密且旧列NULL")
+	}
+	if d := h.getTask(t, created.TaskID); d.ChangeSummary != "加密保存-敏感修订摘要" {
+		t.Fatalf("详情未解密当前修订摘要: %q", d.ChangeSummary)
+	}
+	versions := h.do(http.MethodGet, base+"/versions", "")
+	if versions.Code != http.StatusOK || !strings.Contains(versions.Body.String(), "加密保存-敏感修订摘要") || !strings.Contains(versions.Body.String(), "创建填报任务") {
+		t.Fatalf("历史版本列表未正确解密摘要: %d", versions.Code)
+	}
+	v2read := h.do(http.MethodGet, base+"/versions/2", "")
+	if v2read.Code != http.StatusOK || !strings.Contains(v2read.Body.String(), "加密保存-敏感修订摘要") || !strings.Contains(v2read.Body.String(), "选课数据") {
+		t.Fatal("修订详情未正确解密摘要/正文")
+	}
 	restore := h.do(http.MethodPost, base+"/restore", restoreBody(t, "op-enc-restore", 2, 1))
 	if restore.Code != http.StatusOK {
 		t.Fatalf("加密恢复失败: %d %s", restore.Code, restore.Body.String())
 	}
 	checkRevisionCipher(3)
 	current := h.getTask(t, created.TaskID)
-	if current.CurrentRevision != 3 || !strings.Contains(string(current.Content), "生成测试大学") {
-		t.Fatal("恢复后应解密出原修订内容")
+	if current.CurrentRevision != 3 || !strings.Contains(string(current.Content), "生成测试大学") || current.ChangeSummary != "恢复自第 1 版" {
+		t.Fatal("恢复后应解密出原修订内容及系统生成的恢复摘要密文")
+	}
+	v3read := h.do(http.MethodGet, base+"/versions/3", "")
+	if v3read.Code != http.StatusOK || !strings.Contains(v3read.Body.String(), "恢复自第 1 版") {
+		t.Fatal("恢复修订详情摘要未正确解密")
 	}
 	var restoredDigest string
 	_ = pool.QueryRow(t.Context(), `SELECT encode(content_digest,'hex') FROM filing_task_revisions WHERE task_id=$1 AND revision=3`, created.TaskID).Scan(&restoredDigest)
@@ -96,15 +132,28 @@ func TestFilingEncryptionPostgresAllDomainsReadWriteConsistency(t *testing.T) {
 	}
 	// 导入全字段密文，详情/历史计数/原件下载/采纳/撤销均通过解密后工作。
 	original := testDOCX(t, "encryption-original-secret-marker")
-	imported := mustImportView(t, uploadImport(t, h, created.TaskID, importRequestJSON(3, "filing_form", nil), "encrypted-source.docx", original))
-	var oldOriginalNull, oldExtractionNull, oldProposalNull, oldCountsNull bool
-	var origCipher, extCipher, propCipher, countCipher []byte
+	sourceFileName := "机密导入原件-敏感文件名-姓名.docx"
+	imported := mustImportView(t, uploadImport(t, h, created.TaskID, importRequestJSON(3, "filing_form", nil), sourceFileName, original))
+	if imported.FileName != sourceFileName {
+		t.Fatal("创建导入响应文件名不符")
+	}
+	var oldOriginalNull, oldExtractionNull, oldProposalNull, oldCountsNull, fileNameNull, fileNameCipherNull bool
+	var origCipher, extCipher, propCipher, countCipher, fileNameCipher []byte
 	var impMode string
-	if err := pool.QueryRow(t.Context(), `SELECT original_bytes IS NULL, extraction IS NULL, proposal IS NULL, counts IS NULL, original_bytes_ciphertext, extraction_ciphertext, proposal_ciphertext, counts_ciphertext, encryption FROM filing_task_imports WHERE id=$1`, imported.ImportID).Scan(&oldOriginalNull, &oldExtractionNull, &oldProposalNull, &oldCountsNull, &origCipher, &extCipher, &propCipher, &countCipher, &impMode); err != nil {
+	if err := pool.QueryRow(t.Context(), `SELECT original_bytes IS NULL, extraction IS NULL, proposal IS NULL, counts IS NULL, file_name IS NULL, file_name_ciphertext IS NULL, original_bytes_ciphertext, extraction_ciphertext, proposal_ciphertext, counts_ciphertext, file_name_ciphertext, encryption FROM filing_task_imports WHERE id=$1`, imported.ImportID).Scan(&oldOriginalNull, &oldExtractionNull, &oldProposalNull, &oldCountsNull, &fileNameNull, &fileNameCipherNull, &origCipher, &extCipher, &propCipher, &countCipher, &fileNameCipher, &impMode); err != nil {
 		t.Fatal(err)
 	}
-	if !oldOriginalNull || !oldExtractionNull || !oldProposalNull || !oldCountsNull || impMode != encryptionModeEncrypted || len(origCipher) <= len(original) || len(extCipher) == 0 || len(propCipher) == 0 || len(countCipher) == 0 {
-		t.Fatal("导入敏感字段必须全部密文且清空旧列")
+	if !oldOriginalNull || !oldExtractionNull || !oldProposalNull || !oldCountsNull || !fileNameNull || fileNameCipherNull || impMode != encryptionModeEncrypted || len(origCipher) <= len(original) || len(extCipher) == 0 || len(propCipher) == 0 || len(countCipher) == 0 || len(fileNameCipher) == 0 || bytes.Contains(fileNameCipher, []byte("敏感文件名")) {
+		t.Fatal("导入文件名/原件/提取候选计数必须全部密文且清空旧列")
+	}
+	if readImport := h.do(http.MethodGet, base+"/imports/"+imported.ImportID, ""); readImport.Code != http.StatusOK || !strings.Contains(readImport.Body.String(), "敏感文件名") {
+		t.Fatal("导入详情未解密文件名")
+	}
+	if listedImports := h.do(http.MethodGet, base+"/imports", ""); listedImports.Code != http.StatusOK || !strings.Contains(listedImports.Body.String(), "敏感文件名") {
+		t.Fatal("导入历史未解密文件名")
+	}
+	if storedOriginal, err := h.service.store.getImportOriginal(t.Context(), unitA, ownerA, created.TaskID, imported.ImportID); err != nil || storedOriginal.FileName != sourceFileName {
+		t.Fatalf("原件读取未解密文件名: %q %v", storedOriginal.FileName, err)
 	}
 	var storedOriginalSize int
 	if err := pool.QueryRow(t.Context(), `SELECT original_plaintext_size FROM filing_task_imports WHERE id=$1`, imported.ImportID).Scan(&storedOriginalSize); err != nil || storedOriginalSize != len(original) {
@@ -139,17 +188,43 @@ func TestFilingEncryptionPostgresAllDomainsReadWriteConsistency(t *testing.T) {
 	if origDownload.Code != http.StatusOK || !bytes.Equal(origDownload.Body.Bytes(), original) {
 		t.Fatalf("加密原件下载字节不一致: %d len=%d/%d", origDownload.Code, origDownload.Body.Len(), len(original))
 	}
-	applied := postImportAction(t, h, created.TaskID, imported.ImportID, "apply", applyRequestBody(t, 3, "op-enc-apply", "p-data-name", 0))
+	applyBody := applyRequestBody(t, 3, "op-enc-apply", "p-data-name", 0)
+	applied := postImportAction(t, h, created.TaskID, imported.ImportID, "apply", applyBody)
 	if applied.Code != http.StatusOK {
 		t.Fatalf("加密导入采纳失败: %d %s", applied.Code, applied.Body.String())
 	}
+	if replayApply := postImportAction(t, h, created.TaskID, imported.ImportID, "apply", applyBody); replayApply.Code != http.StatusOK || replayApply.Body.String() != applied.Body.String() {
+		t.Fatal("加密采纳幂等重放回执不一致")
+	}
+	checkApplicationCipher := func(stage string) {
+		t.Helper()
+		var applicationID string
+		var changesNull, changesCipherNull bool
+		var changesCipher []byte
+		var proposalIDs string
+		var appEncrypted bool
+		var count int
+		if err := pool.QueryRow(t.Context(), `SELECT count(*), max(id::text), bool_and(changes IS NULL), bool_and(changes_ciphertext IS NULL), (array_agg(changes_ciphertext))[1], bool_and(encryption='encrypted_v1'), max(proposal_ids::text) FROM filing_task_import_applications WHERE import_id=$1`, imported.ImportID).Scan(&count, &applicationID, &changesNull, &changesCipherNull, &changesCipher, &appEncrypted, &proposalIDs); err != nil {
+			t.Fatal(err)
+		}
+		_ = applicationID
+		if count != 1 || !changesNull || changesCipherNull || len(changesCipher) == 0 || !appEncrypted || !strings.Contains(proposalIDs, "p-data-name") || bytes.Contains(changesCipher, []byte("学生数据")) || bytes.Contains(changesCipher, []byte("选课数据")) {
+			t.Fatalf("%s采纳changes必须仅密文保存、旧明文列NULL且保留proposal_ids元数据", stage)
+		}
+	}
+	checkApplicationCipher("首次采纳后")
 	checkRevisionCipher(4)
 	if got := h.getTask(t, created.TaskID); got.CurrentRevision != 4 || !strings.Contains(string(got.Content), "教务学生数据") {
 		t.Fatal("加密采纳后新修订不可读或字段未写入")
 	}
-	undone := postImportAction(t, h, created.TaskID, imported.ImportID, "undo", mustEncode(t, map[string]any{"expectedRevision": 4, "operationId": "op-enc-undo"}))
+	undoBody := mustEncode(t, map[string]any{"expectedRevision": 4, "operationId": "op-enc-undo"})
+	undone := postImportAction(t, h, created.TaskID, imported.ImportID, "undo", undoBody)
 	if undone.Code != http.StatusOK {
 		t.Fatalf("加密导入撤销失败: %d %s", undone.Code, undone.Body.String())
+	}
+	checkApplicationCipher("撤销读取changes后")
+	if replayUndo := postImportAction(t, h, created.TaskID, imported.ImportID, "undo", undoBody); replayUndo.Code != http.StatusOK || replayUndo.Body.String() != undone.Body.String() {
+		t.Fatal("加密撤销幂等重放回执不一致")
 	}
 	checkRevisionCipher(5)
 	if got := h.getTask(t, created.TaskID); got.CurrentRevision != 5 || strings.Contains(string(got.Content), "教务学生数据") {
