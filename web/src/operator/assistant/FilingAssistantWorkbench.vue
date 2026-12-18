@@ -52,6 +52,7 @@ import { addressID, addressLine, addressParts, groupCells } from './cells'
 import PreflightDialog from './PreflightDialog.vue'
 import DeepCheckPanel from './DeepCheckPanel.vue'
 import HandoffPanel from './HandoffPanel.vue'
+import FormalLinksPanel from './FormalLinksPanel.vue'
 import ExportArchiveDownload from './ExportArchiveDownload.vue'
 import {
   assistantRequest, conflictingObjects, draftKey, relatedFields, inactiveFields, reuseOptions,
@@ -63,11 +64,11 @@ import {
 
 const panels = {
   interview: '访谈与事实', import: '导入 Word（旧版）', draft_set: '整套起草', grade: '定级与清单',
-  extract: '审核取证（平台）', ocr: '证明识别', selfcheck: '跨材料自查', deepcheck: '草稿深度自查', handoff: '送审清单', portal: '历史与补正', library: '草稿与资料', preview: 'Word 预览',
+  extract: '审核取证（平台）', ocr: '证明识别', selfcheck: '跨材料自查', deepcheck: '草稿深度自查', handoff: '送审清单', formalLinks: '正式办件关联', portal: '历史与补正', library: '草稿与资料', preview: 'Word 预览',
 }
 type Tool = keyof typeof panels
 const shortcuts: Tool[][] = [
-  ['extract', 'interview', 'import', 'draft_set'], ['grade', 'ocr', 'selfcheck', 'deepcheck'], ['handoff', 'portal', 'library'],
+  ['extract', 'interview', 'import', 'draft_set'], ['grade', 'ocr', 'selfcheck', 'deepcheck'], ['handoff', 'formalLinks', 'portal', 'library'],
 ]
 const tool = ref<Tool>()
 const incoming = shallowRef<File>()
@@ -75,10 +76,13 @@ const panelError = ref('')
 const platformImportBusy = ref(false)
 const deepCheckBusy = ref(false)
 const handoffBusy = ref(false)
+const formalLinksBusy = ref(false)
 const changedElsewhere = ref(false)
 let saved: string | null = null
 const activeTask = ref<TaskDetail | null>(null)
 const taskArchived = computed(() => activeTask.value?.status === 'archived')
+/** 关联对象取自当前平台任务已保存修订；不使用本机草稿或未保存新增对象作为可绑定范围。 */
+const formalLinkObjects = computed(() => (activeTask.value?.content.objects ?? []).map((object, index) => ({ index, name: object.values.form_t2_01_system_name?.trim() || object.values.report_title_name?.trim() || '未命名对象' })))
 const taskPanelOpen = ref(false)
 const tasks = ref<TaskSummary[]>([])
 const tasksNext = ref('')
@@ -1154,6 +1158,7 @@ function closeToolDialog() {
   if (tool.value === 'extract' && platformImportBusy.value) return
   if (tool.value === 'deepcheck' && deepCheckBusy.value) return
   if (tool.value === 'handoff' && handoffBusy.value) return
+  if (tool.value === 'formalLinks' && formalLinksBusy.value) return
   openTool()
 }
 
@@ -2216,6 +2221,8 @@ onScopeDispose(() => {
           :current-revision="taskSaveState.confirmedRevision ?? activeTask?.currentRevision ?? 0"
           :selected-object-index="batch.selected" :draft-fingerprint="draftFingerprint" :prepare="platformCheckTarget"
           :last-export="lastPlatformExport" @busy="handoffBusy = $event" @export="reviewAll" />
+        <FormalLinksPanel v-else-if="tool === 'formalLinks'" :actor="session" :owner="owner" :task-id="activeTask?.id || ''"
+          :task-archived="taskArchived" :objects="formalLinkObjects" @busy="formalLinksBusy = $event" />
         <MaterialTools v-else-if="tool === 'import' || tool === 'ocr' || tool === 'preview'"
           :guides="guides" :values="values" :pages="pages" :mode="tool"
           :incoming="incoming" @merge="mergeFields" @reset-error="panelError = ''" @locate="jump" />
