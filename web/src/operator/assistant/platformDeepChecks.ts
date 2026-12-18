@@ -2,6 +2,7 @@ import { ApiError, api, isAbort, params } from '../../lib/api.ts'
 import { CheckBlockedError, type PlatformCheckTarget } from './platformChecks.ts'
 import type { Guide } from './fields.ts'
 import { quotaExceededMessage } from './platformQuotas.ts'
+import { isTaskArchivedError, taskArchivedMessage } from './platformArchive.ts'
 
 const ROOT = '/api' as const
 const TASKS = '/operator/filing-assistant/tasks'
@@ -283,7 +284,7 @@ export function deepCheckIssueField(issue: DeepCheckIssue, guides: Map<string, G
   return guide ? { fieldId: issue.field, section: guide.section || issue.field } : undefined
 }
 
-export type DeepCheckFailureKind = 'blocked' | 'conflict' | 'resource_version' | 'quota' | 'invalid' | 'failed' | 'timeout' | 'unavailable'
+export type DeepCheckFailureKind = 'blocked' | 'conflict' | 'archived' | 'resource_version' | 'quota' | 'invalid' | 'failed' | 'timeout' | 'unavailable'
 export type DeepCheckPhase = 'idle' | 'preparing' | 'running' | 'ready' | 'error' | 'blocked' | 'canceled'
 export interface PlatformDeepCheckState {
   phase: DeepCheckPhase; busy: boolean; error: string; failureKind?: DeepCheckFailureKind;
@@ -301,6 +302,7 @@ export function deepCheckFailure(error: unknown): DeepCheckFailure {
   const quota = quotaExceededMessage(error)
   if (quota && error instanceof ApiError && error.code === 'quota_exceeded') return { kind: 'quota', phase: 'error', message: quota }
   if (error instanceof ApiError) {
+    if (isTaskArchivedError(error)) return { kind: 'archived', phase: 'error', message: taskArchivedMessage('本次深度自查') + ' 旧自查归档仍只读保留，不显示为通过、已修正或风险已清除。' }
     if (error.code === 'resource_version_mismatch') return { kind: 'resource_version', phase: 'error', message: '任务资源版本已变化，本次深度自查未完成，也未取得可信结论；旧自查结果仍属于旧资源版本，不会重标为当前结果或通过。请到「平台任务」面板点击「刷新任务资源版本」，重新读取最新任务后再手动自查。' }
     if (error.code === 'reviewer_timeout' || error.code === 'assistant_timeout' || error.status === 504) return { kind: 'timeout', phase: 'error', message: '深度自查超时，本次未取得可信结果；不会显示为完成、通过或已修正。平台不保存失败记录，可稍后手动重新自查。' }
     if (error.code === 'reviewer_unavailable' || error.code === 'assistant_unavailable' || error.status === 503) return { kind: 'unavailable', phase: 'error', message: '深度自查服务暂不可用，本次未执行完成，也没有可信结果；不会显示为通过或已修正。平台未保存本次失败记录，请稍后手动重试。' }

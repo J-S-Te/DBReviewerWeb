@@ -27,6 +27,7 @@ const phaseLabel = computed(() => {
   if (state.value.phase === 'blocked') return '未启动 · 保存或冲突前置未满足'
   if (state.value.phase === 'error') {
     if (state.value.failureKind === 'export_required') return '未冻结 · 缺少同版本导出归档'
+    if (state.value.failureKind === 'archived') return '未冻结 · 任务已归档只读'
     if (state.value.failureKind === 'conflict') return '失败 · 版本或资源不一致'
     if (state.value.failureKind === 'quota') return '失败 · 达到送审清单冻结上限'
     if (state.value.failureKind === 'unavailable') return '不可用 · 平台服务或权限未就绪'

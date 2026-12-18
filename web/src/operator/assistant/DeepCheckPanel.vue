@@ -36,6 +36,7 @@ const phaseLabel = computed(() => {
     if (state.value.failureKind === 'quota') return '失败 · 达到深度自查记录上限'
     if (state.value.failureKind === 'conflict') return '失败 · 任务版本冲突'
     if (state.value.failureKind === 'resource_version') return '失败 · 资源版本需刷新'
+    if (state.value.failureKind === 'archived') return '未执行 · 任务已归档只读'
     return '失败 · 未取得可信结果'
   }
   if (result.value?.status === 'complete') return '执行完成 · 覆盖完整'

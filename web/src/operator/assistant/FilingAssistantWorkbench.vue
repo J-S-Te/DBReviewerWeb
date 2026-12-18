@@ -32,8 +32,10 @@ import {
   type FieldChange, type SaveState, type TaskContent, type TaskDetail, type TaskSummary,
   type TaskVersion, type TaskVersionDetail,
 } from './platformTasks'
+import { isTaskArchivedError, taskArchivedMessage } from './platformArchive'
+import { PlatformUnarchiveController } from './platformUnarchive'
 import {
-  checkErrorMessage, requestTaskPreflight, requireSavedCheckTarget, validateTaskPreflight,
+  CheckBlockedError, checkErrorMessage, requestTaskPreflight, requireSavedCheckTarget, validateTaskPreflight,
   type PlatformCheckTarget, type TaskExportArchive, type TaskExportResult,
 } from './platformChecks'
 import {
@@ -75,6 +77,7 @@ const handoffBusy = ref(false)
 const changedElsewhere = ref(false)
 let saved: string | null = null
 const activeTask = ref<TaskDetail | null>(null)
+const taskArchived = computed(() => activeTask.value?.status === 'archived')
 const taskPanelOpen = ref(false)
 const tasks = ref<TaskSummary[]>([])
 const tasksNext = ref('')
@@ -523,12 +526,15 @@ const saver = new TaskSaver({
     taskSaveState.value = state
     if (state.phase === 'saved') releaseConfirmedProtection(state)
   },
+  onArchived: () => { void markActiveTaskArchived() },
   onSaved: detail => {
     if (activeTask.value?.id !== detail.id) return
     const { content: _content, receiptRevision: _receipt, ...metadata } = detail
-    activeTask.value = { ...activeTask.value, ...metadata }
+    const next = { ...activeTask.value, ...metadata }
+    if (metadata.status === 'active') delete next.archivedAt
+    activeTask.value = next
     const summary = tasks.value.find(item => item.id === detail.id)
-    if (summary) Object.assign(summary, metadata)
+    if (summary) { Object.assign(summary, metadata); if (metadata.status === 'active') delete summary.archivedAt }
     rebindProtection(detail.id, detail.currentRevision)
   },
 })
@@ -538,6 +544,7 @@ const platformStatus = computed(() => {
       ? draftStatus.value || '平台任务暂不可用，当前内容仅保存在本机，尚未同步到平台。'
       : draftStatus.value || '正在读取平台任务…'
   }
+  if (activeTask.value.status === 'archived') return '任务已归档 · 当前内容与历史只读，不能保存或发起新的写入；请在「平台任务」面板的 30 天恢复窗口内恢复。'
   if (changedElsewhere.value) return '其他页面已更新本机保护副本，自动同步已暂停。请先备份本页并核对，不会显示为已保存到平台。'
   const state = taskSaveState.value
   const revision = '第 ' + (state.confirmedRevision ?? activeTask.value.currentRevision) + ' 版'
@@ -719,7 +726,7 @@ function applyPlatformTask(detail: TaskDetail, action: 'loaded' | 'created' | 'r
   if (!detail || typeof detail.id !== 'string' || !Number.isInteger(detail.currentRevision)) {
     throw new Error('平台任务详情不完整，尚未打开。')
   }
-  factController.attachTask(); factBaseContent = null; resourceController.attachTask(); resourceRefreshInfo.value = undefined
+  factController.attachTask(); factBaseContent = null; resourceController.attachTask(); unarchiveController.attachTask(); resourceRefreshInfo.value = undefined
   // 离开旧任务前，只有平台已确认且本页无未保存变化才自动释放旧任务的明文副本。
   releaseConfirmedProtection(taskSaveState.value)
   const loaded = readTaskContent(detail.content, guides.value)
@@ -959,6 +966,7 @@ async function load() {
  * 返回值 面向填报人的提示。
  */
 function message(error: unknown) {
+  if (isTaskArchivedError(error)) return taskArchivedMessage('本次操作') + (error instanceof ApiError && error.message ? ' 平台说明：' + error.message : '')
   const quota = quotaExceededMessage(error)
   if (quota) return quota
   return error instanceof Error && !(error instanceof TypeError || error instanceof SyntaxError)
@@ -971,7 +979,7 @@ function message(error: unknown) {
  * 返回值 无；平台是否已保存只由服务器回执状态决定。
  */
 function save(reason?: string, source = 'web-edit') {
-  if (!owner.value || unreadable.value) return
+  if (!owner.value || unreadable.value || taskArchived.value) return
   try {
     guardDraft()
     saved = persistLocal(batch.value)
@@ -991,6 +999,7 @@ function save(reason?: string, source = 'web-edit') {
 
 /** 立即保存本页到平台；失败或冲突时不清空输入，由状态区继续提供重试或合并入口。 */
 async function saveDraftNow() {
+  if (taskArchived.value) { taskError.value = taskArchivedMessage('手动保存'); return }
   if (factConfirmHold.value || resourceRefreshHold.value) return
   save('手动保存', 'web-manual')
   if (activeTask.value) await saver.flush()
@@ -1003,6 +1012,7 @@ async function saveDraftNow() {
  * 保存失败、冲突或未知结果抛 CheckBlockedError，调用方不得继续请求预检或导出。
  */
 async function platformCheckTarget(): Promise<PlatformCheckTarget> {
+  if (taskArchived.value) throw new CheckBlockedError(taskArchivedMessage('本次保存、预检、导出或同步请求'), 'archived')
   return await requireSavedCheckTarget({
     task: () => activeTask.value, unavailable: () => platformUnavailable.value, changedElsewhere: () => changedElsewhere.value,
     selectedObjectIndex: () => batch.value.selected, hasSelectedObject: () => !!batch.value.objects[batch.value.selected],
@@ -1014,7 +1024,7 @@ let factBaseContent: TaskContent | null = null
 const factController = new PlatformFactConfirmController({
   prepare: () => platformCheckTarget(),
   onTarget: () => { factBaseContent = batchSnapshot(batch.value) },
-  onState: next => { factConfirmState.value = next },
+  onState: next => { factConfirmState.value = next; if (next.errorKind === 'archived') void markActiveTaskArchived() },
 })
 /** 事实确认期间暂停自动保存竞争；手动保存按钮也禁用，成功后保留并续存期间的新编辑。 */
 function resumeFactHeldEdits() {
@@ -1055,6 +1065,7 @@ function adoptFactConfirmation(result: FactConfirmSuccess) {
 }
 /** 从字段指引确认当前值并同步 fact 组；失败/冲突不改值、不自动重试，未确认操作可手动沿用同号核对。 */
 async function confirmFact(guide: Guide) {
+  if (taskArchived.value) { taskError.value = taskArchivedMessage('本次事实确认'); return }
   const value = values.value[guide.fieldId] ?? ''
   if (!guide.fact || !value.trim() || factConfirmState.value.busy || assisting.value || readingProof.value || downloading.value || resourceRefreshHold.value) return
   if (!activeTask.value) { taskError.value = '确认当前值并同步同事实组需要已保存的平台任务；本机草稿模式不会调用平台，也未改写任何字段。'; return }
@@ -1064,6 +1075,7 @@ async function confirmFact(guide: Guide) {
   resumeFactHeldEdits()
 }
 async function retryFactConfirm() {
+  if (taskArchived.value) { taskError.value = taskArchivedMessage('本次事实确认'); return }
   if (factConfirmState.value.busy) return
   const result = await factController.retry()
   if (result) { adoptFactConfirmation(result); return }
@@ -1071,7 +1083,7 @@ async function retryFactConfirm() {
 }
 const resourceController = new PlatformResourceRefreshController({
   prepare: () => platformCheckTarget(),
-  onState: next => { resourceRefreshState.value = next },
+  onState: next => { resourceRefreshState.value = next; if (next.errorKind === 'archived') void markActiveTaskArchived() },
 })
 /** 刷新成功仅采用平台最新详情/新资源版本元数据；字段不重写。若刷新期间本地又编辑，保留编辑并以新详情为 Saver 基线续存。 */
 function adoptResourceRefresh(result: ResourceRefreshSuccess) {
@@ -1101,6 +1113,7 @@ function adoptResourceRefresh(result: ResourceRefreshSuccess) {
 /** 显式刷新资源版本：保存闸门确认后请求；失败保持原字段和任务，不伪成功、不自动重试。 */
 async function refreshResourceVersion() {
   if (taskBusy.value || !activeTask.value) return
+  if (taskArchived.value) { taskError.value = taskArchivedMessage('本次资源版本刷新'); return }
   if (factConfirmHold.value) { taskError.value = '事实确认或核对重试尚未完成，暂不能刷新资源版本；请先完成或核对原操作，当前字段仍保留。'; return }
   taskBusy.value = 'resource-refresh'; taskError.value = ''; taskNotice.value = ''; resourceRefreshInfo.value = undefined
   const taskId = activeTask.value.id
@@ -1116,6 +1129,7 @@ async function refreshResourceVersion() {
 /** 仅手动重试：未确认刷新沿用同操作号；已收到回执只重读 GET，不重复提交也不改字段。 */
 async function retryResourceRefresh() {
   if (taskBusy.value || !activeTask.value) return
+  if (taskArchived.value) { taskError.value = taskArchivedMessage('本次资源版本刷新'); return }
   taskBusy.value = 'resource-refresh'; taskError.value = ''; taskNotice.value = ''
   const taskId = activeTask.value.id
   try {
@@ -1162,6 +1176,7 @@ function handlePlatformArchived(result: TaskExportResult) {
  * 返回值 无。
  */
 function clearDraft() {
+  if (taskArchived.value) { clearOpen.value = false; taskError.value = taskArchivedMessage('清空工作副本'); return }
   if (factConfirmHold.value || resourceRefreshHold.value) { clearOpen.value = false; taskError.value = '事实确认、资源版本刷新或核对重试进行中，暂不能清空工作副本；当前编辑仍保留。'; return }
   if (activeTask.value) {
     if (downloading.value || taskSaveState.value.phase === 'saving') return
@@ -1214,6 +1229,55 @@ async function syncTaskSummaries() {
     const page = await listPlatformTasks({ limit: 20 })
     if (page && Array.isArray(page.items)) { tasks.value = page.items; tasksNext.value = page.nextCursor ?? '' }
   } catch { /* 下次手动刷新列表即可；不回滚已经确认的写入结果。 */ }
+}
+/** 远端归档使保存等写入返回 task_archived 时，只更新只读元数据；保留当前草稿/Saver待核对内容，不丢本页编辑。 */
+async function markActiveTaskArchived() {
+  const current = activeTask.value
+  if (!current || current.status === 'archived') return
+  activeTask.value = { ...current, status: 'archived' }
+  const summary = tasks.value.find(item => item.id === current.id)
+  if (summary) summary.status = 'archived'
+  try {
+    const detail = await getPlatformTask(current.id)
+    if (activeTask.value?.id !== current.id || detail.status !== 'archived') return
+    activeTask.value = { ...activeTask.value, status: 'archived', ...(detail.archivedAt ? { archivedAt: detail.archivedAt } : {}), updatedAt: detail.updatedAt }
+    if (summary && detail.archivedAt) summary.archivedAt = detail.archivedAt
+  } catch { /* 已从 task_archived 确认只读；详情时间读取失败不宣称可写，也不丢本页内容。 */ }
+}
+/** 恢复当前工作台的归档任务：回执后必须 GET 最新 active 详情；保留待核对本地编辑并在恢复后沿用原保存操作号重试。 */
+async function adoptRestoredActive(detail: TaskDetail, receiptRevision: number) {
+  const id = detail.id
+  if (detail.status !== 'active' || detail.archivedAt !== undefined || detail.currentRevision < receiptRevision) {
+    throw new Error('平台恢复回执已返回，但最新任务详情尚未达到 active 或回执修订；未确认本页可编辑，请刷新列表核对，不盲目再次恢复。')
+  }
+  const summary = tasks.value.find(item => item.id === id)
+  if (summary) { Object.assign(summary, { title: detail.title, status: detail.status, currentRevision: detail.currentRevision, resourceVersion: detail.resourceVersion, updatedAt: detail.updatedAt }); delete summary.archivedAt }
+  if (activeTask.value?.id === id) {
+    const retained = saver.hasUnsavedChanges()
+    if (retained) {
+      const next = { ...detail }; delete next.archivedAt; activeTask.value = next
+      const outcome = await saver.flush()
+      if (outcome === 'saved') taskNotice.value = '任务已恢复为 active，并已保存本页在归档前保留的修改为平台第 ' + taskSaveState.value.confirmedRevision + ' 版；可继续编辑。恢复本身不新增修订、不改字段或旧历史。'
+      else if (outcome === 'conflict') { taskError.value = '任务已恢复为 active，但保存本页保留的修改时遇到版本冲突；未覆盖服务器，本页内容仍保留，请核对后选择重新载入或另存。'; return }
+      else { taskError.value = '任务已恢复为 active，但本页保留的修改尚未保存成功：' + (taskSaveState.value.error || '保存结果未确认') + ' 本页内容仍保留，请核对后手动重试保存。'; return }
+    } else {
+      applyPlatformTask(detail, 'loaded', true)
+      taskNotice.value = '任务已恢复为 active，可继续编辑与保存；恢复只改归档状态与活动时间，未新增修订、未改字段/资源版本，历史与旧检查归档保留。'
+    }
+  } else taskNotice.value = '已恢复任务「' + detail.title + '」为 active，可在任务列表打开继续编辑；恢复未改正文或历史。'
+  try { await syncTaskSummaries() } catch { /* 恢复已确认；列表稍后手动刷新即可。 */ }
+}
+const unarchiveController = new PlatformUnarchiveController()
+async function unarchiveTask(id: string) {
+  if (!id || taskBusy.value) return
+  taskBusy.value = 'unarchive'; taskError.value = ''; taskNotice.value = ''
+  try {
+    const result = await unarchiveController.restore(id)
+    if (!result) { taskError.value = unarchiveController.snapshot().error || '恢复任务未确认成功；当前任务仍保持只读，请刷新列表核对。'; return }
+    await adoptRestoredActive(result.detail, result.outcome === 'restored' ? result.receipt!.revision : result.detail.currentRevision)
+    if (result.outcome === 'already_active') taskNotice.value = '平台显示该任务当前未归档，无需恢复；已重新读取最新 active 状态，未重复写入。'
+  } catch (error) { taskError.value = '恢复任务未确认完成：' + message(error) + ' 当前页面内容保留，请刷新列表核对最新状态。' }
+  finally { taskBusy.value = '' }
 }
 async function openTaskPanel() {
   taskError.value = ''; taskNotice.value = ''
@@ -1323,6 +1387,7 @@ async function viewTaskVersion(revision: number) {
 }
 async function restoreTaskVersion(revision: number) {
   if (!activeTask.value || taskBusy.value) return
+  if (taskArchived.value) { taskError.value = taskArchivedMessage('恢复历史版本到工作副本'); return }
   taskBusy.value = 'restore'; taskError.value = ''; taskNotice.value = ''
   const taskId = activeTask.value.id
   try {
@@ -1352,7 +1417,10 @@ async function restoreTaskVersion(revision: number) {
     taskNotice.value = '已从第 ' + revision + ' 版派生平台第 ' + detail.currentRevision + ' 版；全部历史仍保留，不撤销已提交内容、回执或正式审核意见。'
     taskVersions.value = []
     await syncTaskSummaries()
-  } catch (error) { taskError.value = '恢复未确认完成：' + message(error) + ' 当前页面内容保留；重试会沿用原恢复操作号。' }
+  } catch (error) {
+    if (isTaskArchivedError(error)) { await markActiveTaskArchived(); taskError.value = taskArchivedMessage('恢复历史版本到工作副本') + ' 当前页面内容仍保留。'; return }
+    taskError.value = '恢复未确认完成：' + message(error) + ' 当前页面内容保留；重试会沿用原恢复操作号。'
+  }
   finally { taskBusy.value = '' }
 }
 async function reloadAfterConflict() {
@@ -1367,6 +1435,7 @@ async function reloadAfterConflict() {
 }
 async function keepLocalOverConflict() {
   if (!activeTask.value || taskBusy.value) return
+  if (taskArchived.value) { taskError.value = taskArchivedMessage('另存本页内容'); return }
   const previous = taskSaveState.value.conflict
   if (!previous) return
   taskBusy.value = 'conflict-save'; taskError.value = ''; taskNotice.value = ''
@@ -1378,7 +1447,7 @@ async function keepLocalOverConflict() {
     } else if (outcome === 'conflict') {
       taskError.value = '保存期间服务器版本再次变化，未覆盖新版本；本页内容仍保留，请重新核对修订号后再选择。'
     } else {
-      taskError.value = '另存失败，本页内容尚未同步到平台，仍保留在当前页面。请核对后重试。'
+      taskError.value = taskArchived.value ? taskArchivedMessage('另存本页内容') : '另存失败，本页内容尚未同步到平台，仍保留在当前页面。请核对后重试。'
     }
   } finally { taskBusy.value = '' }
 }
@@ -1390,6 +1459,7 @@ async function keepLocalOverConflict() {
  */
 function selectPart(kind: 'object' | 'sheet', index?: number) {
   if (downloading.value) return
+  if (taskArchived.value && index === undefined) { notice.value = taskArchivedMessage('新增对象或表六'); return }
   if (factConfirmHold.value || resourceRefreshHold.value) { notice.value = '事实确认、资源版本刷新或核对重试进行中，请先等待完成或重试核对，不会在此时切换/增删对象或表六。'; return }
   if (index === undefined && (kind === 'object' ? batch.value.objects : subject.value.sheets).length >= 100) {
     notice.value = '对象或表六已达 100 项上限，请分批填写。'
@@ -1419,6 +1489,7 @@ function selectPart(kind: 'object' | 'sheet', index?: number) {
 function removePart() {
   const kind = removing.value
   if (!kind || downloading.value) return
+  if (taskArchived.value) { removing.value = undefined; notice.value = taskArchivedMessage('移除对象或表六'); return }
   if (factConfirmHold.value || resourceRefreshHold.value) { removing.value = undefined; notice.value = '事实确认、资源版本刷新或核对重试进行中，暂不能移除对象或表六。'; return }
   const list = kind === 'object' ? batch.value.objects : subject.value.sheets
   const index = kind === 'object' ? batch.value.selected : subject.value.current
@@ -1820,6 +1891,8 @@ onScopeDispose(() => {
   releaseConfirmedProtection(taskSaveState.value)
   cancelAll()
   factController.dispose()
+  resourceController.dispose()
+  unarchiveController.dispose()
   saver.dispose()
   window.removeEventListener('storage', changed)
 })
@@ -1836,13 +1909,13 @@ onScopeDispose(() => {
         <button class="button neutral" type="button" @click="openTaskPanel">
           平台任务{{ activeTask ? ' · 第' + activeTask.currentRevision + '版' : platformUnavailable ? '（未连接）' : '' }}
         </button>
-        <button class="button neutral" type="button" :disabled="unreadable || taskSaveState.phase === 'saving' || factConfirmHold || resourceRefreshHold" @click="saveDraftNow">
+        <button class="button neutral" type="button" :disabled="taskArchived || unreadable || taskSaveState.phase === 'saving' || factConfirmHold || resourceRefreshHold" @click="saveDraftNow">
           <Save :size="15" />{{ taskSaveState.phase === 'saving' ? '保存中…' : activeTask ? '保存到平台' : '暂存本机' }}
         </button>
-        <button class="button neutral" type="button" @click="clearOpen = true">
+        <button class="button neutral" type="button" :disabled="taskArchived" @click="clearOpen = true">
           <Trash2 :size="15" />{{ activeTask ? '清空工作副本' : '清空本机草稿' }}
         </button>
-        <button class="button primary" type="button" :disabled="downloading || !!assisting || !!readingProof || factConfirmHold || resourceRefreshHold" @click="preflightOpen = true">
+        <button class="button primary" type="button" :disabled="taskArchived || downloading || !!assisting || !!readingProof || factConfirmHold || resourceRefreshHold" @click="preflightOpen = true">
           <Download :size="16" />{{ downloading ? '正在导出…' : readingProof ? '正在处理图片…' : assisting ? '等待核对完成…' : '导出标准 Word 材料包' }}
         </button>
       </div>
@@ -1859,6 +1932,14 @@ onScopeDispose(() => {
       <button v-if="localProtectionCount > 0" type="button" class="button neutral" @click="requestProtectionClear">清除本机保护副本…</button>
     </section>
 
+    <section v-if="taskArchived" class="task-alert archive-banner" role="status" aria-labelledby="task-archive-title">
+      <div>
+        <strong id="task-archive-title">任务已归档 · 当前内容与历史只读</strong>
+        <p>归档时间：{{ taskTime(activeTask?.archivedAt) }}。归档任务仍可查看当前内容、版本历史和已有只读检查结果，但不能保存本页修改、恢复历史版本、清空工作副本、采纳/撤销导入、确认事实、刷新资源版本或发起新的预检、导出、深度自查及送审清单冻结。</p>
+        <p>仅拥有者可在归档后 30 天恢复窗口内恢复任务；过期会明确拒绝且不删除任何数据。归档/恢复本身不改字段内容、修订或资源版本。恢复后可继续编辑保存。{{ taskSaveState.phase === 'error' ? ' 本页仍保留归档前未保存的修改，恢复后可重试原保存。' : '' }}</p>
+      </div>
+      <div class="task-alert-actions"><button type="button" class="button primary" :disabled="!!taskBusy" @click="openTaskPanel">前往任务面板恢复</button></div>
+    </section>
     <section v-if="activeTask && taskSaveState.phase === 'conflict' && taskSaveState.conflict"
       class="task-alert conflict-alert" role="alert" aria-labelledby="task-conflict-title">
       <div>
@@ -1953,8 +2034,8 @@ onScopeDispose(() => {
             </option>
           </select>
         </label>
-        <button type="button" class="text-action" :disabled="downloading" @click="selectPart('object')">＋ 添加对象</button>
-        <button v-if="batch.objects.length > 1" type="button" class="text-action" :disabled="downloading"
+        <button type="button" class="text-action" :disabled="downloading || taskArchived" @click="selectPart('object')">＋ 添加对象</button>
+        <button v-if="batch.objects.length > 1" type="button" class="text-action" :disabled="downloading || taskArchived"
           @click="removing = 'object'">移除当前对象</button>
         <small>本批共享封面和表一，导出仅包含当前对象及其表六。</small>
         <small v-if="subject.wordDetails?.form_layout">
@@ -2013,10 +2094,10 @@ onScopeDispose(() => {
                 </option>
               </select>
             </label>
-            <button type="button" class="text-action" :disabled="downloading || subject.sheets.length >= 100"
+            <button type="button" class="text-action" :disabled="downloading || taskArchived || subject.sheets.length >= 100"
               @click="selectPart('sheet')">＋ 添加表六</button>
             <button v-if="subject.sheets.length > 1" type="button" class="text-action"
-              :disabled="downloading" @click="removing = 'sheet'">移除当前表六</button>
+              :disabled="downloading || taskArchived" @click="removing = 'sheet'">移除当前表六</button>
             <small>每类数据填写一张，每个对象最多 100 张，空白预留表不计入张数。</small>
           </div>
           <div v-for="cell in cells" :key="cell.key" :class="{ combined: cell.combined,
@@ -2030,7 +2111,7 @@ onScopeDispose(() => {
               </button>
             </div>
             <div v-if="cell.key === addressID && cell.combined" class="whole-address">
-              <input type="text" aria-label="单位完整地址" aria-required="true" :value="addressText"
+              <input type="text" aria-label="单位完整地址" aria-required="true" :disabled="taskArchived" :value="addressText"
                 autocomplete="off" placeholder="例如 浙江省杭州市西湖区示例路18号2幢"
                 @focus="active = addressID" @input="inputAddress(($event.target as HTMLInputElement).value)"
                 @blur="validateAddress">
@@ -2040,13 +2121,13 @@ onScopeDispose(() => {
               v-show="cell.key !== addressID || !cell.combined || addressOpen || !!pending[field.fieldId]"
               :compact="cell.combined" :group-label="cell.label" :guide="field"
               :selected="current.fieldId === field.fieldId" :value="values[field.fieldId] ?? ''"
-              :validation="checks[field.fieldId]" :busy="!!assisting || !!readingProof || downloading || factConfirmHold || resourceRefreshHold"
+              :validation="checks[field.fieldId]" :busy="taskArchived || !!assisting || !!readingProof || downloading || factConfirmHold || resourceRefreshHold"
               @proof="uploadProof(field.fieldId, $event)"
               @focus="active = field.fieldId" @inspect="inspect(field.fieldId)"
               @edit="edit(field.fieldId, $event)" @validate="validate(field.fieldId)"
               :related="relatedFields(field, guideIndex, values, objectConflict, inactive)"
               :reuse="reuseOptions(field, guideIndex, values, objectConflict)"
-              :inactive="inactive.has(field.fieldId)"
+              :inactive="inactive.has(field.fieldId) || taskArchived"
               v-model:omitted="omitted[field.fieldId]" v-model:keywords="keywords[field.fieldId]"
               @assist="(action, contextValues) => assist(field.fieldId, action, contextValues)"
               @confirm-fact="confirmFact(field)">
@@ -2188,7 +2269,7 @@ onScopeDispose(() => {
         @close="taskPanelOpen = false" @refresh="refreshTaskList()" @more="refreshTaskList(true)"
         @open="switchTask" @create="createNewTask" @migrate="migrateLegacyTask"
         @versions="viewTaskVersions" @version="viewTaskVersion" @restore="restoreTaskVersion"
-        @refresh-resource="refreshResourceVersion" @retry-resource="retryResourceRefresh"
+        @refresh-resource="refreshResourceVersion" @retry-resource="retryResourceRefresh" @unarchive="unarchiveTask"
         @clear-protection="requestProtectionClear" />
     </V2RouteDialog>
   </section>
@@ -2236,6 +2317,9 @@ onScopeDispose(() => {
 .resource-refresh-result p { color: #225b3c; }
 .resource-refresh-alert { background: #fff7e8; border-color: #d7a24c; color: #6d3e05; }
 .resource-refresh-alert p { color: #6d3e05; }
+.archive-banner { background: #fff7e8; border-color: #d7a24c; color: #6d3e05; }
+.archive-banner p { color: #6d3e05; }
+.archive-banner .button { white-space: normal; text-align: left; }
 .task-alert > div:first-child { flex: 1 1 420px; min-width: 0; }
 .task-alert strong { display: block; }
 .task-alert p { margin: 4px 0 0; font-size: 13px; line-height: 1.65; overflow-wrap: anywhere; }

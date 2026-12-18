@@ -4,6 +4,7 @@ import type { Batch, SkippedOption } from './batch.ts'
 import { getPlatformTask, taskOperationId, type TaskDetail, type TaskReceipt } from './platformTasks.ts'
 import type { PlatformCheckTarget } from './platformChecks.ts'
 import { quotaExceededMessage } from './platformQuotas.ts'
+import { isTaskArchivedError, taskArchivedMessage } from './platformArchive.ts'
 
 const ROOT = '/api' as const
 const TASKS = '/operator/filing-assistant/tasks'
@@ -525,6 +526,7 @@ export function importErrorMessage(error: unknown, action = '审核取证', guid
   const quota = quotaExceededMessage(error)
   if (quota) return quota
   if (error instanceof ImportContractError) return error.message
+  if (isTaskArchivedError(error)) return taskArchivedMessage(action) + ' 未采纳、未撤销、未写入或修改任何字段，旧候选取件记录只读保留。'
   if (error instanceof ApiError) {
     if (error.code === 'revision_conflict') {
       const current = error.details.currentRevision
