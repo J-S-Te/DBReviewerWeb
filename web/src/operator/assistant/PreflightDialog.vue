@@ -8,6 +8,7 @@ import {
   PlatformCheckController, checkActionAvailability, skipItemsFromReport,
   type PlatformCheckState, type PlatformCheckTarget, type TaskExportResult,
 } from './platformChecks'
+import { triggerBrowserDownload } from './platformExportArchive'
 
 const props = defineProps<{ guides: Map<string, Guide>; pages: NumberedPage[]; prepare: () => Promise<PlatformCheckTarget> }>()
 const emit = defineEmits<{
@@ -49,16 +50,9 @@ async function exportNow() {
   if (busy.value || !state.value.canExport) return
   const result = await controller.exportDraft()
   if (!result) return
-  const url = URL.createObjectURL(result.blob)
-  try {
-    const link = document.createElement('a')
-    link.href = url
-    link.download = '等保备案与定级报告标准材料包' + (archiveRevision.value ? '-第' + archiveRevision.value + '版' : '') + '.zip'
-    link.click()
-    emit('archived', result)
-  } finally {
-    setTimeout(() => URL.revokeObjectURL(url), 30000)
-  }
+  // 与归档导出 ZIP 下载共用同一安全保存实现：临时 object URL + 固定 download 锚点，完成后释放，不打开新标签。
+  triggerBrowserDownload(result.blob, '等保备案与定级报告标准材料包' + (archiveRevision.value ? '-第' + archiveRevision.value + '版' : '') + '.zip')
+  emit('archived', result)
 }
 
 function requestClose() {

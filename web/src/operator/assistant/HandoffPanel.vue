@@ -4,6 +4,7 @@ import type { PlatformCheckTarget, TaskExportArchive } from './platformChecks'
 import {
   HANDOFF_CONTRACT_VERSION, PlatformHandoffController, type PlatformHandoffState,
 } from './platformHandoffs'
+import ExportArchiveDownload from './ExportArchiveDownload.vue'
 
 const props = defineProps<{
   owner: string; taskId: string; currentRevision: number; selectedObjectIndex: number; draftFingerprint: string;
@@ -121,7 +122,8 @@ onScopeDispose(() => { controller.dispose(); emit('busy', false) })
           <dt>草稿明确等级</dt><dd>{{ manifest.confirmedLevel || '未记录明确第一级至第五级' }} <small>（仅草稿保存值，不代表监管确认）</small></dd>
           <dt>资源版本</dt><dd><code>{{ handoff.resourceVersion }}</code></dd>
           <dt>生成时间</dt><dd>{{ handoff.createdAt }}</dd>
-          <dt>导出归档号</dt><dd><code>{{ handoff.exportCheckId }}</code> <small>（自动引用的最近同版本 export；不是预检或提交回执）</small></dd>
+          <dt>导出归档号</dt><dd><code>{{ handoff.exportCheckId }}</code> <small>（自动引用的最近同版本 export；不是预检或提交回执）</small>
+            <ExportArchiveDownload :task-id="taskId" :check-id="handoff.exportCheckId" label="下载该清单引用的导出件" /></dd>
           <dt>输入摘要</dt><dd><code>{{ handoff.inputDigest }}</code> <small>（与被引用 export 的输入摘要一致）</small></dd>
           <dt>清单结果摘要</dt><dd><code>{{ handoff.resultDigest }}</code> <small>（冻结 manifest 规范 JSON 的 SHA-256）</small></dd>
         </dl>
