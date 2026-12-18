@@ -19,6 +19,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   merge: [delta: Values, additional: Values[]]
+  resetError: []
   locate: [id: string, sheetIndex?: number]
 }>()
 const file = shallowRef<File>()
@@ -26,6 +27,16 @@ const imported = shallowRef<Awaited<ReturnType<typeof importMaterials>>>()
 const fields = computed(() => new Map(props.guides.map(item => [item.fieldId, item.section])))
 const checked = ref<string[]>([])
 const extra = ref<number[]>([])
+const selection = computed(() => imported.value && materialSelection(
+  imported.value, checked.value, extra.value, props.guides, props.values,
+))
+// 上级取消后同步撤销失效勾选，后续重新启用仍须由用户亲自选择。
+watch(selection, plan => {
+  if (!plan) return
+  const ids = Object.keys(plan.delta)
+  if (ids.length !== checked.value.length) checked.value = ids
+})
+watch([checked, extra], () => emit('resetError'))
 const proofs = computed(() => proofChecks(props.guides, props.values))
 const selected = ref('')
 const proof = computed(() => proofs.value.find(item => item.fieldId === selected.value) ?? proofs.value[0])
@@ -71,13 +82,13 @@ function clearResults() {
 }
 
 /**
- * 用途 根据点选结果一次带入当前对象字段和追加表六，通过工作台统一保存与更新风险。
+ * 用途 只提交当前按钮所示的适用字段与追加表六，通过工作台统一保存与更新风险。
  * 参数 无。
  * 返回值 无。
  */
 function merge() {
-  if (!imported.value || busy.value) return
-  const { delta, additional } = materialSelection(imported.value, checked.value, extra.value)
+  if (!selection.value || busy.value) return
+  const { delta, additional } = selection.value
   if (Object.keys(delta).length || additional.length) emit('merge', delta, additional)
 }
 
@@ -251,7 +262,7 @@ onScopeDispose(clearResults)
         <span v-else>{{ item.message }}</span>
       </div>
     </div>
-    <template v-if="mode === 'import' && imported">
+    <template v-if="mode === 'import' && imported && selection">
       <p>封面和表一会影响本批全部对象。首张表六并入当前表，后续表六逐张勾选追加。</p>
       <p>仅带入勾选项。请特别核实历史等级、联系人及附件是否仍适用。</p>
       <div v-if="imported.changes.length" class="bar">
@@ -260,10 +271,20 @@ onScopeDispose(clearResults)
         <button type="button" class="text-action" @click="selectChanges(false)">取消全选</button>
       </div>
       <p v-else>未发现可带入的字段差异。</p>
+      <details v-if="selection.excluded.size" class="warnings">
+        <summary>按当前勾选，{{ selection.excluded.size }} 项不适用，保留原稿。查看原因</summary>
+        <p v-for="[id, reason] in selection.excluded" :key="id">{{ fields.get(id) }} · {{ reason }}</p>
+      </details>
       <div class="changes">
         <label v-for="item in imported.changes" :key="item.fieldId" class="difference">
-          <span><input v-model="checked" :value="item.fieldId" type="checkbox">
-            {{ item.section }}<b v-if="item.verify"> · 核实等级</b></span>
+          <span>
+            <input v-model="checked" :value="item.fieldId" type="checkbox"
+              :disabled="selection.excluded.has(item.fieldId)">
+            {{ item.section }}<b v-if="item.verify"> · 核实等级</b>
+            <small v-if="selection.excluded.has(item.fieldId)">
+              不带入 · {{ selection.excluded.get(item.fieldId) }}
+            </small>
+          </span>
           <span><small>当前填写</small>
             <img v-if="item.image && proofData.test(item.before)" :src="item.before" alt="当前证明">
             <template v-else>{{ item.before || '未填写' }}</template>
@@ -282,8 +303,9 @@ onScopeDispose(clearResults)
           <p v-for="(value, id) in sheet.values" :key="id">{{ fields.get(id) }} · {{ value }}</p>
         </details>
       </div>
-      <button class="button primary" type="button" :disabled="!checked.length && !extra.length" @click="merge">
-        确认带入 {{ checked.length }} 项，追加 {{ extra.length }} 张表六
+      <button class="button primary" type="button"
+        :disabled="!Object.keys(selection.delta).length && !selection.additional.length" @click="merge">
+        确认带入 {{ Object.keys(selection.delta).length }} 项，追加 {{ selection.additional.length }} 张表六
       </button>
     </template>
     <div v-else-if="mode === 'preview' && url">

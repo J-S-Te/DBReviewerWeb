@@ -45,12 +45,14 @@ test('原件按二进制导入，剔除自动张次与未变项，仅合并用�
   assert.equal(result.changes[0].before, '新系统')
   assert.equal(result.changes[0].after, '旧系统')
   assert.deepEqual(result.warnings, ['请对照原件'])
-  assert.deepEqual(materialSelection(result, [], []), { delta: {}, additional: [] })
-  assert.deepEqual(materialSelection(result, ['form_t2_01_system_name', 'form_t4_cloud_proof'], [1]), {
+  assert.deepEqual(materialSelection(result, [], [], guides, values),
+    { delta: {}, additional: [], excluded: new Map() })
+  assert.deepEqual(materialSelection(result, ['form_t2_01_system_name', 'form_t4_cloud_proof'], [1], guides, values), {
+    excluded: new Map(),
     delta: { form_t2_01_system_name: '旧系统', form_t4_cloud_proof: 'data:image/png;base64,BBBB' },
     additional: [{ form_t6_01_name: '类别三' }],
   })
-  assert.deepEqual(materialSelection(result, [], [1, 0]).additional, [
+  assert.deepEqual(materialSelection(result, [], [1, 0], guides, values).additional, [
     { form_t6_01_name: '类别二' }, { form_t6_01_name: '类别三' },
   ])
   assert.equal(values.form_t2_01_system_name, '新系统')
@@ -134,4 +136,67 @@ test('版式提示同名父子栏取完整位置，异常张次不跳回错误�
   const result = await previewMaterials('docx', [{ slot: 0, values, pending: {} }], fields, signal)
   assert.equal(result.warnings[0].fieldId, 'form_t2_05_users_other')
   assert.equal(result.warnings[1].fieldId, undefined)
+})
+
+test('确认带入根据勾选后的条件排除不适用栏，其他项仍可保存，旧值不被清除', async t => {
+  const choice = { type: 'select', options: ['是', '否'] }
+  const fields = [
+    ...guides,
+    { fieldId: 'form_t2_09_is_subsystem', section: '是否为子系统', validatorRule: choice },
+    { fieldId: 'form_t2_10_parent_name', section: '上级系统名称', validatorRule: { type: 'text' },
+      showWhen: { fieldId: 'form_t2_09_is_subsystem', option: '是' } },
+  ]
+  const before = { form_t2_09_is_subsystem: '是', form_t2_10_parent_name: '保留原稿' }
+  const fieldValues = {
+    form_t2_09_is_subsystem: '否', form_t2_10_parent_name: '无', report_information_level: '第二级',
+  }
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ fieldValues, warnings: [] }))
+  const result = await importMaterials(file, fields, before, signal)
+  const plan = materialSelection(result, Object.keys(fieldValues), [], fields, before)
+  assert.deepEqual(plan.delta, { form_t2_09_is_subsystem: '否', report_information_level: '第二级' })
+  assert.match(plan.excluded.get('form_t2_10_parent_name'), /是否为子系统.*是/)
+  assert.equal(before.form_t2_10_parent_name, '保留原稿')
+  const single = materialSelection(result, ['form_t2_10_parent_name'], [], fields, before)
+  assert.deepEqual(single.delta, { form_t2_10_parent_name: '无' })
+  assert.equal(single.excluded.size, 0)
+})
+
+test('逐项勾选不擅自带入上级，按多层条件启用证明，追加表六使用各自选项', async t => {
+  const text = { type: 'text' }
+  const fields = [
+    { fieldId: 'form_t2_03_technology', section: '技术',
+      validatorRule: { type: 'multi_select', options: ['移动互联', '云计算'] } },
+    { fieldId: 'form_t4_cloud_used', section: '服务类型',
+      validatorRule: { type: 'select', options: ['租户', '平台'] },
+      showWhen: { fieldId: 'form_t2_03_technology', option: '云计算' } },
+    { fieldId: 'form_t4_cloud_proof', section: '证明图片', validatorRule: text,
+      showWhen: { fieldId: 'form_t4_cloud_used', option: '租户' } },
+    { fieldId: 'form_t6_01_name', section: '数据名称', validatorRule: text },
+    { fieldId: 'form_t6_09_source', section: '来源',
+      validatorRule: { type: 'select', options: ['其他', '自采'] } },
+    { fieldId: 'form_t6_09_source_other', section: '其他来源', validatorRule: text,
+      showWhen: { fieldId: 'form_t6_09_source', option: '其他' } },
+  ]
+  const fieldValues = { form_t2_03_technology: '移动互联；云计算', form_t4_cloud_used: '租户' }
+  const before = { form_t6_09_source: '其他' }
+  const additionalDataSheets = [
+    { form_t6_01_name: '甲', form_t6_09_source: '自采', form_t6_09_source_other: '不带入' },
+    { form_t6_09_source_other: '无上级' },
+    { form_t6_01_name: '乙', form_t6_09_source: '其他', form_t6_09_source_other: '保留' },
+  ]
+  t.mock.method(globalThis, 'fetch', async () => Response.json({
+    fieldValues, proofImages: { form_t4_cloud_proof: photo }, additionalDataSheets, warnings: [],
+  }))
+  const result = await importMaterials(file, fields, before, signal)
+  const partial = materialSelection(result, ['form_t4_cloud_proof', 'form_t4_cloud_used'], [], fields, before)
+  assert.deepEqual(partial.delta, {})
+  assert.equal(partial.excluded.size, 2)
+  const all = materialSelection(result, result.changes.map(c => c.fieldId), [2, 1, 0], fields, before)
+  assert.deepEqual(all.delta, { ...fieldValues, form_t4_cloud_proof: photo })
+  assert.deepEqual(all.additional, [
+    { form_t6_01_name: '甲', form_t6_09_source: '自采' }, additionalDataSheets[2],
+  ])
+  assert.deepEqual(result.additional.map(item => item.index), [0, 2])
+  assert.match(result.warnings.join('\n'), /第 2 张表六.*其他来源/)
+  assert.match(result.warnings.join('\n'), /第 3 张表六.*其他来源/)
 })
