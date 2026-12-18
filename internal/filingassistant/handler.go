@@ -36,15 +36,17 @@ const (
 
 // Service 持有持久化存储、可信会话读取函数和可选的固定助手出站客户端。
 type Service struct {
-	store        dataStore
-	principal    func(context.Context) (access.Principal, bool)
-	assistant    assistantGateway
-	reviewer     reviewerGateway
-	deepReviewer deepReviewerGateway
-	protector    *privacy.Protector
-	now          func() time.Time
-	jobMu        sync.Mutex
-	jobCancels   map[string]context.CancelFunc
+	store            dataStore
+	principal        func(context.Context) (access.Principal, bool)
+	assistant        assistantGateway
+	reviewer         reviewerGateway
+	deepReviewer     deepReviewerGateway
+	protector        *privacy.Protector
+	now              func() time.Time
+	jobMu            sync.Mutex
+	jobCancels       map[string]context.CancelFunc
+	importJobMu      sync.Mutex
+	importJobCancels map[string]context.CancelFunc
 }
 
 func (s *Service) currentTime() time.Time {
@@ -133,6 +135,10 @@ func (s *Service) Register(mux *http.ServeMux) {
 	mux.HandleFunc(access.AssistantTaskDeepCheckJobCancel, s.cancelDeepCheckJob)
 	mux.HandleFunc(access.AssistantTaskFormalLinkCreate, s.createFormalLink)
 	mux.HandleFunc(access.AssistantTaskFormalLinkList, s.listFormalLinks)
+	mux.HandleFunc(access.AssistantTaskImportJobCreate, s.createImportJob)
+	mux.HandleFunc(access.AssistantTaskImportJobList, s.listImportJobs)
+	mux.HandleFunc(access.AssistantTaskImportJob, s.getImportJob)
+	mux.HandleFunc(access.AssistantTaskImportJobCancel, s.cancelImportJob)
 	mux.HandleFunc(access.AssistantTaskExportDownload, s.downloadExportArchive)
 }
 
@@ -614,6 +620,10 @@ func (s *Service) writeError(w http.ResponseWriter, operation string, err error)
 	if errors.As(err, &quotaBlocked) {
 		httpx.JSON(w, http.StatusConflict, quotaExceededResponse{Code: "quota_exceeded", Message: quotaMessage(quotaBlocked.Dimension),
 			Dimension: quotaBlocked.Dimension, Limit: quotaBlocked.Limit})
+		return
+	}
+	if errors.Is(err, errImportJobNotCancellable) {
+		httpx.Error(w, http.StatusConflict, "job_not_cancellable", "该导入作业已结束，不能再取消。")
 		return
 	}
 	if errors.Is(err, errFormalLinkExists) {

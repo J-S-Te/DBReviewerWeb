@@ -2,7 +2,7 @@
 openapi: 3.0.3
 info:
   title: 等保管理端业务接口
-  version: 1.49.0
+  version: 1.50.0
 servers:
 - url: "/api/v1"
 security:
@@ -9681,6 +9681,77 @@ paths:
                   - "$ref": "#/components/schemas/FilingTaskExportArchive"
         default:
           "$ref": "#/components/responses/Error"
+  "/operator/filing-assistant/tasks/{id}/import-jobs":
+    parameters:
+    - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    post:
+      servers: [{url: /api}]
+      operationId: operatorAssistantImportJobCreate
+      summary: 上传DOCX并创建或复用持久异步导入取证/映射作业
+      description: multipart与同步/imports相同(readImportUpload)，仅同归属未归档运营者；202立即返回，不调用审核/助手。活跃去重键task+revision+object+materialKind+原始SHA256摘要；重复返回原job。活动job暂存原件预留每任务30条/200MiB原始字节导入配额。
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [request, original]
+              properties:
+                request: {type: string, description: 'JSON {expectedRevision,materialKind,objectIndex?}'}
+                original: {type: string, format: binary, description: 单个有效DOCX，≤20MiB}
+      responses:
+        '202': {description: 排队或复用活跃作业；X-Filing-Job-Created true/false, content: {application/json: {schema: {"$ref": "#/components/schemas/FilingTaskImportJob"}}}}
+        '400': {description: invalid_input, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '401': {description: authentication_required, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '403': {description: permission_denied, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '404': {description: not_found, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '409': {description: revision_conflict/resource_version_mismatch/task_archived/quota_exceeded(imports或import_bytes), content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '413': {description: too_large, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '503': {description: reviewer_not_configured或assistant_unavailable或storage_unavailable, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        default: {"$ref": "#/components/responses/Error"}
+    get:
+      servers: [{url: /api}]
+      operationId: operatorAssistantImportJobList
+      summary: 近期导入作业状态分页，无原件/提取/提案/上游正文
+      parameters:
+      - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
+      - {name: cursor, in: query, schema: {type: string}}
+      responses:
+        '200': {description: createdAt+id降序安全状态页, content: {application/json: {schema: {"$ref": "#/components/schemas/FilingTaskImportJobPage"}}}}
+        '400': {description: invalid_input, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '403': {description: permission_denied, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '404': {description: not_found, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        default: {"$ref": "#/components/responses/Error"}
+  "/operator/filing-assistant/tasks/{id}/import-jobs/{jobId}":
+    parameters:
+    - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    - {name: jobId, in: path, required: true, schema: {type: string, format: uuid}}
+    get:
+      servers: [{url: /api}]
+      operationId: operatorAssistantImportJobGet
+      summary: 查询同归属导入作业状态
+      responses:
+        '200': {description: 当前状态，成功携带importId可读既有/imports详情；失败仅安全errorCode, content: {application/json: {schema: {"$ref": "#/components/schemas/FilingTaskImportJob"}}}}
+        '400': {description: invalid_input, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '403': {description: permission_denied, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '404': {description: not_found, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        default: {"$ref": "#/components/responses/Error"}
+  "/operator/filing-assistant/tasks/{id}/import-jobs/{jobId}/cancel":
+    parameters:
+    - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    - {name: jobId, in: path, required: true, schema: {type: string, format: uuid}}
+    post:
+      servers: [{url: /api}]
+      operationId: operatorAssistantImportJobCancel
+      summary: 取消queued/running导入作业，终态409 job_not_cancellable
+      responses:
+        '200': {description: cancelled或running且cancelRequested, content: {application/json: {schema: {"$ref": "#/components/schemas/FilingTaskImportJob"}}}}
+        '400': {description: invalid_input, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '403': {description: permission_denied, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '404': {description: not_found, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '409': {description: job_not_cancellable, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        default: {"$ref": "#/components/responses/Error"}
   "/operator/filing-assistant/tasks/{id}/imports":
     parameters:
     - name: id
@@ -22066,6 +22137,35 @@ components:
       required: [items]
       properties:
         items: {type: array, items: {"$ref": "#/components/schemas/FilingTaskFormalLink"}}
+    FilingTaskImportJob:
+      type: object
+      additionalProperties: false
+      required: [jobId, taskId, revision, objectIndex, resourceVersion, materialKind, fileName, fileDigest, status, cancelRequested, attempts, createdAt, updatedAt]
+      properties:
+        jobId: {type: string, format: uuid}
+        taskId: {type: string, format: uuid}
+        revision: {type: integer, format: int64, minimum: 1}
+        objectIndex: {type: integer, minimum: 0}
+        resourceVersion: {type: string}
+        materialKind: {type: string, enum: [filing_form, classification_report]}
+        fileName: {type: string}
+        fileDigest: {type: string, pattern: '^[0-9a-f]{64}$'}
+        status: {type: string, enum: [queued, running, succeeded, failed, cancelled]}
+        cancelRequested: {type: boolean}
+        importId: {type: string, format: uuid}
+        errorCode: {type: string, enum: [reviewer_not_configured, extraction_busy, extraction_unavailable, extraction_timeout, extraction_failed, assistant_unavailable, assistant_timeout, assistant_failed, quota_exceeded, task_archived, task_unavailable, storage_unavailable, invalid_document, worker_interrupted, internal_error]}
+        attempts: {type: integer, minimum: 0, maximum: 16}
+        createdAt: {type: string, format: date-time}
+        startedAt: {type: string, format: date-time}
+        finishedAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+    FilingTaskImportJobPage:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items: {type: array, items: {"$ref": "#/components/schemas/FilingTaskImportJob"}}
+        nextCursor: {type: string}
   responses:
     PublicationAttachmentDownload:
       description: 文件或浏览器请求范围内的文件字节

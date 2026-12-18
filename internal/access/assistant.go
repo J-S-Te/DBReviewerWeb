@@ -39,6 +39,10 @@ const (
 	AssistantTaskDeepCheckJobCancel     = "POST /api/operator/filing-assistant/tasks/{id}/deep-check-jobs/{jobId}/cancel"
 	AssistantTaskFormalLinkCreate       = "POST /api/operator/filing-assistant/tasks/{id}/formal-links"
 	AssistantTaskFormalLinkList         = "GET /api/operator/filing-assistant/tasks/{id}/formal-links"
+	AssistantTaskImportJobCreate        = "POST /api/operator/filing-assistant/tasks/{id}/import-jobs"
+	AssistantTaskImportJobList          = "GET /api/operator/filing-assistant/tasks/{id}/import-jobs"
+	AssistantTaskImportJob              = "GET /api/operator/filing-assistant/tasks/{id}/import-jobs/{jobId}"
+	AssistantTaskImportJobCancel        = "POST /api/operator/filing-assistant/tasks/{id}/import-jobs/{jobId}/cancel"
 	AssistantTaskHandoffCreate          = "POST /api/operator/filing-assistant/tasks/{id}/handoffs"
 	AssistantTaskHandoff                = "GET /api/operator/filing-assistant/tasks/{id}/handoffs/{handoffId}"
 	AssistantTaskFactConfirm            = "POST /api/operator/filing-assistant/tasks/{id}/facts/confirm"
@@ -71,7 +75,7 @@ func assistantTaskPattern(pattern string) bool {
 		AssistantTaskVersions, AssistantTaskVersion, AssistantTaskRestore,
 		AssistantTaskPreflight, AssistantTaskExports, AssistantTaskExportDownload, AssistantTaskCheck,
 		AssistantTaskImportCreate, AssistantTaskImportList, AssistantTaskImport, AssistantTaskImportOriginal, AssistantTaskImportApply, AssistantTaskImportUndo,
-		AssistantTaskDeepCheckCreate, AssistantTaskDeepCheckList, AssistantTaskDeepCheck, AssistantTaskDeepCheckJobCreate, AssistantTaskDeepCheckJobList, AssistantTaskDeepCheckJob, AssistantTaskDeepCheckJobCancel, AssistantTaskFormalLinkCreate, AssistantTaskFormalLinkList, AssistantTaskHandoffCreate, AssistantTaskHandoff, AssistantTaskFactConfirm, AssistantTaskRefreshResourceVersion, AssistantTaskGuidanceTurn, AssistantTaskUnarchive, AssistantTaskDeepCheckCompare:
+		AssistantTaskDeepCheckCreate, AssistantTaskDeepCheckList, AssistantTaskDeepCheck, AssistantTaskDeepCheckJobCreate, AssistantTaskDeepCheckJobList, AssistantTaskDeepCheckJob, AssistantTaskDeepCheckJobCancel, AssistantTaskFormalLinkCreate, AssistantTaskFormalLinkList, AssistantTaskImportJobCreate, AssistantTaskImportJobList, AssistantTaskImportJob, AssistantTaskImportJobCancel, AssistantTaskHandoffCreate, AssistantTaskHandoff, AssistantTaskFactConfirm, AssistantTaskRefreshResourceVersion, AssistantTaskGuidanceTurn, AssistantTaskUnarchive, AssistantTaskDeepCheckCompare:
 		return true
 	}
 	return false

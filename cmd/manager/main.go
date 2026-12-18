@@ -488,6 +488,7 @@ func serve(ctx context.Context, cfg settings) error {
 	workers.Go(func() { checks.Run(worker) })
 	workers.Go(func() { systemAudit.Run(worker) })
 	workers.Go(func() { filingService.RunDeepCheckJobs(worker) })
+	workers.Go(func() { filingService.RunImportJobs(worker) })
 	if cfg.reviewerURL != "" {
 		workers.Go(func() { checks.RunPreparation(worker) })
 	}

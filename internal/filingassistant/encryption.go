@@ -79,6 +79,9 @@ func importFieldScope(taskID string, revision int64, importID, field string) str
 func deepCheckFieldScope(taskID string, revision int64, checkID, field string) string {
 	return fmt.Sprintf("filing-assistant/v1/deep-checks/%s/%d/%s/%s", taskID, revision, checkID, field)
 }
+func importJobFieldScope(taskID, jobID, field string) string {
+	return fmt.Sprintf("filing-assistant/v1/import-jobs/%s/%s/%s", taskID, jobID, field)
+}
 func exportArchiveScope(taskID, checkID string) string {
 	return fmt.Sprintf("filing-assistant/v1/exports/%s/%s/archive", taskID, checkID)
 }

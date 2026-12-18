@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 const importReviewerToken = "platform-import-reviewer-token"
@@ -30,6 +31,7 @@ type fakeReviewer struct {
 	raw      []byte
 	revision string
 	status   int
+	delay    time.Duration
 	requests []recordedReviewerRequest
 }
 
@@ -90,8 +92,15 @@ func (fake *fakeReviewer) serve(w http.ResponseWriter, r *http.Request) {
 	_ = stream.Close()
 	fake.mu.Lock()
 	fake.requests = append(fake.requests, recordedReviewerRequest{Header: r.Header.Clone(), Request: request, FileName: file.Filename, Original: append([]byte(nil), original...)})
-	status, raw, revision := fake.status, append([]byte(nil), fake.raw...), fake.revision
+	status, raw, revision, delay := fake.status, append([]byte(nil), fake.raw...), fake.revision, fake.delay
 	fake.mu.Unlock()
+	if delay > 0 {
+		select {
+		case <-time.After(delay):
+		case <-r.Context().Done():
+			return
+		}
+	}
 	if status != 0 {
 		w.Header().Set("Retry-After", "3")
 		http.Error(w, "模拟审核取证故障", status)
