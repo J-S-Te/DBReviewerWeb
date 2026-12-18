@@ -37,6 +37,10 @@ func EncryptStoredFilingData(ctx context.Context, pool *pgxpool.Pool, protector 
 	if pool == nil || protector == nil {
 		return report, errors.New("填报加密回填需要有效数据库连接与保护器")
 	}
+	// 任何plaintext→encrypted写之前必须先验证既有key-check；空库仅由本次有写权限调用者初始化一次，已有check/密文绝不覆盖。
+	if _, err := EnsureFilingEncryptionKey(ctx, pool, protector, true); err != nil {
+		return report, fmt.Errorf("填报加密key-check未通过，回填零写入: %w", err)
+	}
 	for {
 		done, count, err := encryptFilingTaskBatch(ctx, pool, protector)
 		if err != nil {

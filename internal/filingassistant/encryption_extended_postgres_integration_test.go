@@ -163,6 +163,10 @@ func TestFilingEncryptionExtendedPostgresLegacyPR508RowsBackfillThenReadUndo(t *
 	protector := newFilingTestProtector(t)
 	enableFilingEncryption(h, protector)
 	h.service.reviewer = newFakeReviewer(t).client()
+	// 此夹具模拟“key-check已用正确钥匙登记后”的旧PR508密文新列回填；无check却已有密文的独立fail-closed场景见key-check测试。
+	if state, err := EnsureFilingEncryptionKey(t.Context(), pool, protector, true); err != nil || state != FilingEncryptionInitialized {
+		t.Fatalf("初始化待回填测试key-check失败: %s %v", state, err)
+	}
 	taskID, importID, applicationID := testUUID(), testUUID(), testUUID()
 	if _, err := pool.Exec(t.Context(), `INSERT INTO filing_tasks(id,unit_id,owner_user_id,title,resource_version,current_revision) VALUES($1,$2,$3,$4,$5,2)`, taskID, unitA, ownerA, "旧明文任务标题-遗留加密回填", generationRV); err != nil {
 		t.Fatal(err)
