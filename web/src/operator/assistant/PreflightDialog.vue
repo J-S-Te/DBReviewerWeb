@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, onScopeDispose, ref } from 'vue'
 import { ArrowRight, Download, ListChecks } from '@lucide/vue'
-import { packet, type NumberedPage, type SkippedOption } from './batch'
+import { reviewPages, type NumberedPage, type SkippedOption } from './batch'
 import V2RouteDialog from '../../components/V2RouteDialog.vue'
 import {
-  assistantRequest, checkedReport, issueLabels, optionValues, pendingIssues,
+  issueLabels, optionValues, pendingIssues,
   type Guide, type PreflightIssue, type PreflightReport,
 } from './fields'
 
@@ -29,15 +29,15 @@ const categories = computed(() => Object.entries(issueLabels).map(([code, label]
 const visible = computed(() => issues.value.filter(i => !filter.value || i.code === filter.value))
 
 /**
- * 用途 打开面板时只发送一次全量检查，失败时明确提示尚未检查。
+ * 用途 打开面板时复用本栏核对的全量规则，失败时明确提示尚未检查。
  * 参数 无。
  * 返回值 检查任务，关闭后取消，不保存预检数据。
  */
 async function review() {
   failure.value = ''
   try {
-    const result = await assistantRequest('preflight', packet(props.pages), controller.signal)
-    if (!controller.signal.aborted) report.value = checkedReport(result, props.guides, first.pending, extra)
+    const result = await reviewPages(props.pages, props.guides, controller.signal)
+    if (!controller.signal.aborted) report.value = result
   } catch (error) {
     if (!controller.signal.aborted) failure.value = error instanceof Error &&
       !(error instanceof TypeError || error instanceof SyntaxError) ? error.message : '预检服务暂时不可用'

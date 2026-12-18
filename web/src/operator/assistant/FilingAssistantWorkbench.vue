@@ -6,15 +6,17 @@ import V2RouteDialog from '../../components/V2RouteDialog.vue'
 import { isAbort, sessionChangeKey } from '../../lib/api'
 import { session } from '../../lib/session'
 import FieldGuidePanel from './FieldGuidePanel.vue'
+import { prepareProof } from './proof'
 import FilingField from './FilingField.vue'
 import {
-  automatic, batchPart, newBatch, newObject, newPage, numberedPages, packet, readBatch,
+  automatic, batchPart, newBatch, newObject, newPage, numberedPages, packet, readBatch, reviewPages,
   saveBatch, type SkippedOption,
 } from './batch'
 import { addressID, addressLine, addressParts, groupCells } from './cells'
 import PreflightDialog from './PreflightDialog.vue'
 import {
   assistantRequest, conflictingObjects, draftKey, relatedFields, inactiveFields, reuseOptions,
+  fieldIssues, retainedFields, optionValues, proofIDs, proofData,
   type DocumentType, type Guide,
   checkMessage, refreshCheckState, recordCheck, type PendingChecks,
   type Advice, type PreflightIssue, type Validation, type Values,
@@ -32,7 +34,7 @@ const owner = computed(() => {
 const guides = shallowRef<Guide[]>([])
 const batch = ref(newBatch())
 const subject = computed(() => batch.value.objects[batch.value.selected]!)
-const pages = computed(() => numberedPages(batch.value))
+const pages = computed(() => numberedPages(batch.value, guides.value))
 const dataSheet = computed(() => subject.value.sheets[subject.value.current]!)
 const values = computed<Values>(() => ({
   ...batch.value.shared.values, ...subject.value.values, ...dataSheet.value.values,
@@ -62,6 +64,9 @@ const objectConflict = computed(() => conflictingObjects(guideIndex.value, value
 const checks = ref<Record<string, Validation>>({})
 const feedback = ref<Record<string, Advice>>({})
 const inactive = computed(() => inactiveFields(guides.value, values.value))
+const retained = computed(() => retainedFields(guides.value, values.value, inactive.value))
+const localReview = ref<{ id: string; issues: PreflightIssue[] }>()
+const reviewing = ref(false)
 const showAll = ref(false)
 const preflightOpen = ref(false)
 const located = ref<{ id: string; message: string; aiField?: string }>()
@@ -76,13 +81,15 @@ const notice = ref('')
 const draftStatus = ref('')
 const downloading = ref(false)
 const assisting = ref('')
+const readingProof = ref('')
 const clearOpen = ref(false)
 const keywords = ref<Values>({})
 const guideArea = ref<HTMLElement>()
 const formArea = ref<HTMLElement>()
 const jobs = new Map<string, AbortController>()
 const fields = computed(() => guides.value.filter(f => f.docType === step.value && !automatic.test(f.fieldId)))
-const filled = computed(() => fields.value.filter(f => values.value[f.fieldId]?.trim()).length)
+const applicable = computed(() => fields.value.filter(f => !inactive.value.has(f.fieldId)))
+const filled = computed(() => applicable.value.filter(f => values.value[f.fieldId]?.trim()).length)
 const groups = computed(() => [...new Set(fields.value.map(groupName))])
 const visible = computed(() => fields.value.filter(f => {
   const text = filter.value.trim().toLowerCase()
@@ -161,6 +168,9 @@ function begin(key: string) {
 function cancelAll() {
   jobs.forEach(job => job.abort())
   jobs.clear()
+  readingProof.value = ''
+  reviewing.value = false
+  localReview.value = undefined
   assisting.value = ''
   downloading.value = false
   clearOpen.value = false
@@ -322,18 +332,40 @@ function validateAddress() {
 
 /**
  * 用途 为旧草稿中现已取消 AI 的栏位提供人工复核出口，普通栏位仍须复查通过。
- * 参数 field 为日期或单位地址子栏的指引。
+ * 参数 field 为日期、证明图片或单位地址子栏的指引。
  * 返回值 无，仅在填报人主动确认并且当前值校验通过后解除该条旧风险。
  */
 async function confirmLegacy(field: Guide) {
   const id = field.fieldId
-  if (field.validatorRule.type !== 'date' && !id.startsWith('form_t1_03_')) return
+  const proof = proofIDs.includes(id)
+  if (field.validatorRule.type !== 'date' && !id.startsWith('form_t1_03_') && !proof) return
   const target = batchPart(batch.value, id)
   if (!target.pending[id] || !values.value[id]?.trim()) return
-  if (!await validate(id) || target !== batchPart(batch.value, id)) return
+  if (proof ? !proofData.test(values.value[id]!) : !await validate(id)) return
+  if (target !== batchPart(batch.value, id)) return
   delete target.pending[id]
   if (located.value?.aiField === id) located.value.message = '已人工核实，请重新预检。'
   save()
+}
+
+/**
+ * 用途 在本机读取证明，切换对象或取消适用条件时丢弃未处理完的图片。
+ * 参数 id 为被选择的附件栏，file 为用户选中的本地图片。
+ * 返回值 本次异步处理任务，失败保留原证明并提示。
+ */
+async function uploadProof(id: string, file: File) {
+  if (inactive.value.has(id) || !proofIDs.includes(id) || !owner.value) return
+  const signal = begin('proof')
+  readingProof.value = id
+  notice.value = ''
+  try {
+    const value = await prepareProof(file)
+    if (!signal.aborted) edit(id, value)
+  } catch (error) {
+    if (!signal.aborted) notice.value = error instanceof DOMException ? '无法读取图片，请更换文件' : message(error)
+  } finally {
+    if (!signal.aborted) readingProof.value = ''
+  }
 }
 
 /**
@@ -342,19 +374,37 @@ async function confirmLegacy(field: Guide) {
  * 返回值 无。
  */
 function edit(id: string, value: string, persist = true) {
-  if ((values.value[id] ?? '') === value) return
+  if (inactive.value.has(id) || (values.value[id] ?? '') === value) return
+  localReview.value = undefined
+  if (reviewing.value) {
+    jobs.get('assist')?.abort()
+    reviewing.value = false
+    assisting.value = ''
+  }
   jobs.get(id)?.abort()
   batchPart(batch.value, id).values[id] = value
+  if (readingProof.value && inactive.value.has(readingProof.value)) {
+    jobs.get('proof')?.abort()
+    readingProof.value = ''
+  }
   refreshCheckState(pending.value, id, values.value)
   delete checks.value[id]
   const objectChanged = guideIndex.value.get(id)?.fact === 'object'
-  const conditionalChange = guides.value.some(field => field.showWhen?.fieldId === id)
+  const conditionalChange = guides.value.some(field =>
+    field.showWhen?.fieldId === id || field.showWhen?.fallback?.includes(id))
   if (located.value) {
     const risk = located.value.aiField && pending.value[located.value.aiField]
     located.value.message = risk ? checkMessage(risk) : ''
   }
   for (const field of guides.value) {
-    if (field.fieldId !== id && !field.contextFields?.includes(id) &&
+    if (inactive.value.has(field.fieldId)) {
+      jobs.get(field.fieldId)?.abort()
+      delete checks.value[field.fieldId]
+      delete keywords.value[field.fieldId]
+      delete omitted.value[field.fieldId]
+    }
+    if (!inactive.value.has(field.fieldId) && feedback.value[field.fieldId]?.action !== 'check' &&
+        field.fieldId !== id && !field.contextFields?.includes(id) &&
         !((objectChanged || conditionalChange) && field.contextFields?.length)) continue
     delete feedback.value[field.fieldId]
     if (assisting.value === field.fieldId) {
@@ -371,6 +421,7 @@ function edit(id: string, value: string, persist = true) {
  * 返回值 当前响应是否校验通过，取消、失败或过期返回假。
  */
 async function validate(id: string) {
+  if (inactive.value.has(id)) return false
   const signal = begin(id)
   try {
     const result = await assistantRequest('validate', { fieldId: id, value: values.value[id] ?? '' }, signal)
@@ -405,19 +456,39 @@ function inspect(id: string) {
  */
 function apply(value: string) {
   const id = current.value?.fieldId
-  if (!id) return
+  if (!id || inactive.value.has(id) || proofIDs.includes(id)) return
   edit(id, value)
   void validate(id)
   formArea.value?.querySelector('.selected')?.scrollIntoView({ block: 'nearest' })
 }
 
 /**
- * 用途 响应填报人点击生成或检查的操作，发送本空和预览中选中的事实。
+ * 用途 使用同一份导出预检核对本栏，先定位确定的问题，缺少补充事实的选框仅做规则核对。
+ * 参数 id 为当前目标，hasFacts 表示有关键词或勾选事实，signal 为本次请求的取消信号。
+ * 返回值 是否继续单空模型核对，已收起、已改动或存在本栏问题时为假。
+ */
+async function reviewField(id: string, hasFacts: boolean, signal: AbortSignal) {
+  const snapshot = pages.value
+  const report = await reviewPages(snapshot, guideIndex.value, signal)
+  if (signal.aborted || inactive.value.has(id)) return false
+  const sheet = snapshot.findIndex(page => page.slot === subject.value.current)
+  const issues = fieldIssues(id, guides.value, inactive.value, report.issues, sheet)
+  const selection = guideIndex.value.get(id)?.validatorRule.options?.length
+  if (issues.length || (selection && !hasFacts && !pending.value[id])) {
+    localReview.value = { id, issues }
+    return false
+  }
+  return true
+}
+
+/**
+ * 用途 响应生成或检查操作，仅将本空和预览勾选的事实用于模型分析。
  * 参数 fieldId 为点击所在字段，action 为生成或检查，contextValues 为本次关联项。
  * 返回值 模型请求任务，结果只归属于原字段。
  */
 async function assist(fieldId: string, action: 'generate' | 'check', contextValues?: Values) {
-  if (!owner.value || assisting.value || (action === 'check' && !values.value[fieldId]?.trim())) return
+  if (proofIDs.includes(fieldId) || inactive.value.has(fieldId) || !owner.value || assisting.value ||
+      (action === 'check' && !values.value[fieldId]?.trim())) return
   active.value = fieldId
   const body = {
     fieldId, action, contextValues,
@@ -425,11 +496,17 @@ async function assist(fieldId: string, action: 'generate' | 'check', contextValu
     userKeywords: keywords.value[fieldId] ?? '',
   }
   const signal = begin('assist')
-  delete keywords.value[fieldId]
+  reviewing.value = action === 'check'
+  localReview.value = undefined
   notice.value = ''
   assisting.value = fieldId
   delete feedback.value[fieldId]
   try {
+    if (action === 'check') {
+      const hasFacts = !!body.userKeywords.trim() || !!Object.keys(contextValues ?? {}).length
+      if (!await reviewField(fieldId, hasFacts, signal) || signal.aborted) return
+    }
+    delete keywords.value[fieldId]
     const result = await assistantRequest('assist', body, signal, true)
     if (signal.aborted) return
     if (result.fieldId !== fieldId) throw new Error('建议与当前填写空不符，已忽略')
@@ -451,7 +528,10 @@ async function assist(fieldId: string, action: 'generate' | 'check', contextValu
   } catch (error) {
     if (!signal.aborted) notice.value = message(error)
   } finally {
-    if (!signal.aborted) assisting.value = ''
+    if (!signal.aborted) {
+      assisting.value = ''
+      reviewing.value = false
+    }
   }
 }
 
@@ -473,7 +553,9 @@ async function locate(id: string, issue: PreflightIssue) {
   switchStep(field.docType)
   group.value = groupName(field)
   located.value = {
-    id, message: issue.message, aiField: issue.code === 'ai' ? issue.fieldId : undefined,
+    id, message: id === issue.fieldId ? issue.message :
+      '关联问题在「' + guideIndex.value.get(issue.fieldId)?.section + '」中。' + issue.message,
+    aiField: issue.code === 'ai' ? issue.fieldId : undefined,
   }
   active.value = id
   await nextTick()
@@ -495,7 +577,7 @@ async function locate(id: string, issue: PreflightIssue) {
 async function download(skip: SkippedOption[], draft: boolean) {
   if (downloading.value || !owner.value) return
   preflightOpen.value = false
-  const body = packet(pages.value, skip)
+  const body = packet(pages.value, skip, true)
   const signal = begin('export')
   downloading.value = true
   notice.value = ''
@@ -508,7 +590,7 @@ async function download(skip: SkippedOption[], draft: boolean) {
     link.click()
     setTimeout(() => URL.revokeObjectURL(link.href), 30000)
     notice.value = draft ? '已发起草稿下载，请先核对预检提示再提交。'
-      : '已发起下载，请核对两份 Word 材料后到备案办理页上传。'
+      : '已发起下载。请核对备案表 DOC、DOCX 和定级报告 DOCX，选择一种备案表上传。'
   } catch (error) {
     if (!signal.aborted) notice.value = message(error)
   } finally {
@@ -542,15 +624,15 @@ onScopeDispose(() => {
     <header class="v2-page-head">
       <div>
         <h1 id="assistant-title">智能备案填报助手</h1>
-        <p role="status">{{ draftStatus || '按空查看填报依据，随时导出两份材料。' }}</p>
+        <p role="status">{{ draftStatus || '导出含备案表 DOC、DOCX 和定级报告 DOCX。' }}</p>
       </div>
       <div v-if="guides.length" class="actions">
         <button class="button neutral" type="button" :disabled="unreadable" @click="save"><Save :size="15" />保存草稿</button>
         <button class="button neutral" type="button" @click="clearOpen = true">
           <Trash2 :size="15" />清空草稿
         </button>
-        <button class="button primary" type="button" :disabled="downloading || !!assisting" @click="preflightOpen = true">
-          <Download :size="16" />{{ downloading ? '正在导出…' : assisting ? '等待 AI 处理完成…' : '导出标准 Word 材料包' }}
+        <button class="button primary" type="button" :disabled="downloading || !!assisting || !!readingProof" @click="preflightOpen = true">
+          <Download :size="16" />{{ downloading ? '正在导出…' : readingProof ? '正在处理图片…' : assisting ? '等待核对完成…' : '导出标准 Word 材料包' }}
         </button>
       </div>
     </header>
@@ -594,8 +676,8 @@ onScopeDispose(() => {
           <header>
             <strong>{{ filter.trim() ? '匹配结果' : group }} · {{ visible.length }} 项</strong>
             <small v-if="sheetNumber" class="numbering">{{ sheetNumber }}</small>
-            <span>本份已填 {{ filled }} / {{ fields.length }}</span>
-            <progress :value="filled" :max="fields.length" aria-label="已填进度" />
+            <span>本份已填 {{ filled }} / {{ applicable.length }}</span>
+            <progress :value="filled" :max="applicable.length" aria-label="已填进度" />
           </header>
           <div v-if="group === '表六' && !filter.trim()" class="batch-row sheet-bar">
             <label>数据类别
@@ -629,11 +711,12 @@ onScopeDispose(() => {
                 @blur="validateAddress">
               <small>一次填写完整地址，或用 / 分隔省、市、区县和详细地址。请核对分段。</small>
             </div>
-            <FilingField v-for="field in cell.items" :key="field.fieldId"
+            <FilingField v-for="field in cell.items" :key="field.fieldId + '-' + batch.selected"
               v-show="cell.key !== addressID || !cell.combined || addressOpen || !!pending[field.fieldId]"
               :compact="cell.combined" :group-label="cell.label" :guide="field"
               :selected="current.fieldId === field.fieldId" :value="values[field.fieldId] ?? ''"
-              :validation="checks[field.fieldId]" :busy="!!assisting"
+              :validation="checks[field.fieldId]" :busy="!!assisting || !!readingProof || downloading"
+              @proof="uploadProof(field.fieldId, $event)"
               @focus="active = field.fieldId" @inspect="inspect(field.fieldId)"
               @edit="edit(field.fieldId, $event)" @validate="validate(field.fieldId)"
               :related="relatedFields(field, guideIndex, values, objectConflict, inactive)"
@@ -641,19 +724,39 @@ onScopeDispose(() => {
               :inactive="inactive.has(field.fieldId)"
               v-model:omitted="omitted[field.fieldId]" v-model:keywords="keywords[field.fieldId]"
               @assist="(action, contextValues) => assist(field.fieldId, action, contextValues)">
-              <div v-if="located?.id === field.fieldId" class="review-return">
+              <div v-if="located?.id === field.fieldId && !inactive.has(field.fieldId)" class="review-return">
                 <span>{{ located.message || '填写已变动，请重新预检。' }}</span>
-                <button type="button" class="text-action" :disabled="downloading || !!assisting"
+                <button type="button" class="text-action" :disabled="downloading || !!assisting || !!readingProof"
                   @click="preflightOpen = true">重新预检</button>
               </div>
-              <p v-if="pending[field.fieldId] &&
+              <div v-if="localReview?.id === field.fieldId" class="rule-review" role="status">
+                <template v-if="localReview.issues.length">
+                  <strong>本栏有 {{ localReview.issues.length }} 处待核对，点击定位。未调用 AI。</strong>
+                  <button v-for="(issue, i) in localReview.issues" :key="i" type="button"
+                    class="text-action" @click.stop="locate(issue.fieldId, issue)">
+                    {{ guideIndex.get(issue.fieldId)?.section }} · {{ issue.message }} →
+                  </button>
+                </template>
+                <span v-else>本栏规则核对通过，已检查选项和适用的关联栏。未调用 AI，请核实实际情况。</span>
+              </div>
+              <p v-if="!inactive.has(field.fieldId) && pending[field.fieldId] &&
                 (located?.id !== field.fieldId || located.aiField !== field.fieldId)"
                 class="warning-message">{{ checkMessage(pending[field.fieldId]) }}</p>
               <button v-if="pending[field.fieldId] && (field.validatorRule.type === 'date' ||
-                field.fieldId.startsWith('form_t1_03_'))" type="button" class="text-action"
-                :disabled="!values[field.fieldId]?.trim()" @click="confirmLegacy(field)">
+                field.fieldId.startsWith('form_t1_03_') || proofIDs.includes(field.fieldId))" type="button" class="text-action"
+                :disabled="!values[field.fieldId]?.trim() ||
+                  (proofIDs.includes(field.fieldId) && !proofData.test(values[field.fieldId]!))" @click="confirmLegacy(field)">
                 已对照原始材料核实本栏，复核旧提示
               </button>
+              <details v-if="retained.has(field.fieldId)" class="retained">
+                <summary>当前{{ values[field.fieldId]?.trim() ?
+                  '已选「' + optionValues(field.validatorRule, values[field.fieldId]!).join('、') + '」' : '未选择' }}，
+                  {{ retained.get(field.fieldId)?.length }} 项旧内容仅保留在草稿，本次不会导出。</summary>
+                <p v-for="item in retained.get(field.fieldId)" :key="item.fieldId">
+                  {{ item.section }} · {{ proofIDs.includes(item.fieldId) ? '已保留附件信息' : values[item.fieldId] }}
+                </p>
+                <p>重新选择对应选项即可恢复填写和核对。</p>
+              </details>
             </FilingField>
           </div>
           <footer v-if="!filter.trim()">
@@ -670,6 +773,10 @@ onScopeDispose(() => {
             :inactive="inactive.has(current.fieldId)" :result="feedback[current.fieldId]" @apply="apply" />
         </div>
       </div>
+      <p v-else-if="!filter.trim() && group === '表五'" class="panel empty">
+        表五适用于第三级及以上的定级对象。请先核对表三等级。已填内容仅保留在草稿，本次不会导出。
+        <button type="button" class="text-action" @click="showAll = true">查看已收起栏位</button>
+      </p>
       <p v-else class="panel empty">未找到匹配的填写空，请尝试其他字段名或选项编号。</p>
     </AsyncState>
 
@@ -699,6 +806,10 @@ onScopeDispose(() => {
 </template>
 
 <style scoped>
+.retained, .rule-review { padding: 8px 0; font-size: 13px; line-height: 1.7; overflow-wrap: anywhere; }
+.retained summary { cursor: pointer; }
+.rule-review { display: grid; justify-items: start; gap: 5px; }
+.rule-review button { white-space: normal; text-align: left; }
 .assistant { min-width: 0; }
 .batch-row, .batch-row label, .cell-heading {
   display: flex; gap: 10px; align-items: center; flex-wrap: wrap; font-size: 14px;

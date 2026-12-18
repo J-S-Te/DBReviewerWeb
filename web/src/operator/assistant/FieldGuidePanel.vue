@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { BookOpenText, Check, Copy, Sparkles } from '@lucide/vue'
 import { computed } from 'vue'
-import { compareText, type Guide, type Advice } from './fields'
+import { compareText, proofIDs, type Guide, type Advice } from './fields'
 
 const props = defineProps<{ guide: Guide; result?: Advice; busy: boolean; inactive: boolean }>()
 const changes = computed(() => compareText(props.result?.original ?? '', props.result?.suggestionText ?? ''))
@@ -16,7 +16,8 @@ defineEmits<{ apply: [value: string] }>()
     </header>
     <h2>{{ guide.section }}</h2>
     <div aria-live="polite">
-      <p v-if="busy" class="result">正在分析当前填写内容…</p>
+      <p v-if="inactive" class="note">本栏当前不适用。原值保留在草稿中，本次不会导出。</p>
+      <p v-else-if="busy" class="result">正在分析当前填写内容…</p>
       <section v-else-if="result" class="result">
         <h3><Sparkles :size="15" />{{ result.action === 'check' ? '原文核对结果' : '候选填写内容' }}
           <span class="badge" :class="{ warn: !result.pass }">{{ result.pass ? (result.action === 'check' ? '通过' : '请确认') : '待完善' }}</span>
@@ -44,7 +45,7 @@ defineEmits<{ apply: [value: string] }>()
             '标色处为建议改动范围，请核实其中的事实。' }}</p>
         </template>
         <p class="note"><strong>依据说明</strong> {{ result.basisNote }}</p>
-        <button v-if="result.suggestionText" class="button primary small" type="button"
+        <button v-if="result.suggestionText && result.original !== result.suggestionText" class="button primary small" type="button"
           @click="$emit('apply', result.suggestionText)"><Check :size="15" />采纳并填入左侧输入框</button>
       </section>
     </div>
@@ -56,7 +57,7 @@ defineEmits<{ apply: [value: string] }>()
         <p>{{ basis.summary }}</p>
       </div>
     </section>
-    <section v-if="guide.validatorRule.type !== 'date' && !guide.fieldId.startsWith('form_t1_03_')">
+    <section v-if="!inactive && !proofIDs.includes(guide.fieldId) && guide.validatorRule.type !== 'date' && !guide.fieldId.startsWith('form_t1_03_')">
       <h3>合规参考范例</h3>
       <p class="sample">{{ guide.goodExample }}</p>
       <button type="button" class="text-action" @click="$emit('apply', guide.goodExample)">

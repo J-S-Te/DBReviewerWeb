@@ -1,5 +1,7 @@
 export type DocumentType = 'filing_form' | 'grading_report'
 export type Values = Record<string, string>
+export const proofIDs = ['form_t4_cloud_proof', 'form_t4_bigdata_proof']
+export const proofData = /^data:image\/(png|jpeg);base64,[a-zA-Z0-9+/]+=*$/
 export interface Rule {
   type: string
   min_length?: number
@@ -19,7 +21,13 @@ export interface Guide {
   pitfalls: string[]
   contextFields?: string[]
   fact?: string
-  showWhen?: { fieldId: string; option: string; required: boolean }
+  showWhen?: {
+    fieldId: string
+    option: string
+    required: boolean
+    alternatives?: string[]
+    fallback?: string[]
+  }
 }
 export interface Validation {
   fieldId: string
@@ -271,7 +279,7 @@ export function relatedFields(
   for (const id of target.contextFields ?? []) {
     const source = guides.get(id)
     const raw = values[id]?.trim()
-    if (!source || !raw || id === target.fieldId || inactive.has(id)) continue
+    if (!source || !raw || proofIDs.includes(id) || id === target.fieldId || inactive.has(id)) continue
     const rule = source.validatorRule
     const options = rule.options ? optionValues(rule, raw) : []
     const value = rule.options ? options.join('；') : raw
@@ -356,16 +364,70 @@ export function pendingIssues(
  */
 export function inactiveFields(guides: Guide[], values: Values) {
   const inactive = new Set<string>()
-  const selected = new Map<string, string[]>()
+  const rules = new Map(guides.map(field => [field.fieldId, field.validatorRule]))
   for (const guide of guides) {
     const when = guide.showWhen
-    if (when && !selected.get(when.fieldId)?.includes(when.option)) {
+    if (!when) continue
+    const id = [when.fieldId, ...(when.fallback ?? [])].find(key => values[key]?.trim())
+    const rule = id ? rules.get(id) : undefined
+    if (!id || !rule?.options || inactive.has(id)) {
       inactive.add(guide.fieldId)
-    } else if (guide.validatorRule?.options) {
-      selected.set(guide.fieldId, optionValues(guide.validatorRule, values[guide.fieldId] ?? ''))
+      continue
+    }
+    const raw = values[id]!
+    const names = optionValues(rule, raw)
+    // 与助手选框校验一致，旧草稿中的非法组合不能激活下级。
+    const invalid = names.length !== raw.split('；').length || new Set(names).size !== names.length ||
+      names.some(name => !rule.options!.includes(name)) || (names.length > 1 &&
+        (rule.type !== 'multi_select' || names.some(name => ['无交互', '不涉及'].includes(name))))
+    if (invalid || !names.some(name => name === when.option || when.alternatives?.includes(name))) {
+      inactive.add(guide.fieldId)
     }
   }
   return inactive
+}
+
+/**
+ * 用途 将已收起的旧值归到最近仍可见的控制项，避免把保留草稿误报为选项错误。
+ * 参数 guides 为按依赖排序的字段，values 为未过滤的草稿，inactive 为不适用字段。
+ * 返回值 控制项标识到保留字段的映射，不复制草稿。
+ */
+export function retainedFields(guides: Guide[], values: Values, inactive: Set<string>) {
+  const owners = new Map<string, string>()
+  const retained = new Map<string, Guide[]>()
+  for (const field of guides) {
+    if (!field.showWhen || !inactive.has(field.fieldId)) continue
+    const parent = field.showWhen.fieldId
+    const owner = owners.get(parent) ?? parent
+    owners.set(field.fieldId, owner)
+    if (!values[field.fieldId]?.trim()) continue
+    const list = retained.get(owner) ?? []
+    list.push(field)
+    retained.set(owner, list)
+  }
+  return retained
+}
+
+/**
+ * 用途 从同一次预检提取当前栏、同格内容、适用下级及关联冲突，不混用不同张表六。
+ * 参数 id 为目标，guides 为有序指引，inactive 为收起项，issues 为预检结果，sheet 为提交顺序。
+ * 返回值 属于本栏的规则问题与下级待复查提示，本栏旧 AI 风险允许重新核对。
+ */
+export function fieldIssues(
+  id: string, guides: Guide[], inactive: Set<string>, issues: PreflightIssue[], sheet: number,
+) {
+  const group = new Set([id])
+  for (const field of guides) {
+    if (inactive.has(field.fieldId)) continue
+    if (field.cellId === id || (field.showWhen && group.has(field.showWhen.fieldId))) {
+      group.add(field.fieldId)
+    }
+  }
+  return issues.filter(issue => {
+    if (id.startsWith('form_t6_') && (issue.sheetIndex ?? 0) !== sheet) return false
+    if (issue.code === 'ai') return issue.fieldId !== id && group.has(issue.fieldId)
+    return group.has(issue.fieldId) || issue.relatedFieldIds?.some(key => group.has(key))
+  })
 }
 
 /**

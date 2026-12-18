@@ -234,3 +234,25 @@ test('编辑后刷新仍待复查，旧版风险不因删除恢复消失，只�
   review.refreshCheckState(old, 'source', values)
   assert.match(review.pendingIssues(old, guides)[0].message, /待复查/)
 })
+
+test('本栏核对涵盖适用下级、同格和跨栏冲突，只定位当前表六', () => {
+  const fields = [
+    { fieldId: 'used' },
+    { fieldId: 'type', showWhen: { fieldId: 'used' } },
+    { fieldId: 'other', showWhen: { fieldId: 'type' } },
+    { fieldId: 'archived', showWhen: { fieldId: 'used' } },
+    { fieldId: 'form_t6_07_units' },
+    { fieldId: 'form_t6_07_gb', showWhen: { fieldId: 'form_t6_07_units' } },
+  ]
+  const issues = [
+    { fieldId: 'other', code: 'missing', relatedFieldIds: ['type'] },
+    { fieldId: 'remote', code: 'conflict', relatedFieldIds: ['used'] },
+    { fieldId: 'archived', code: 'ai' },
+    { fieldId: 'form_t6_07_gb', code: 'format' },
+    { fieldId: 'form_t6_07_gb', code: 'missing', sheetIndex: 1 },
+  ]
+  const inactive = new Set(['archived'])
+  assert.deepEqual(review.fieldIssues('used', fields, inactive, issues, 0), issues.slice(0, 2))
+  assert.deepEqual(review.fieldIssues('form_t6_07_units', fields, inactive, issues, 1), [issues[4]])
+  assert.deepEqual(review.fieldIssues('form_t6_07_units', fields, inactive, issues, 0), [issues[3]])
+})

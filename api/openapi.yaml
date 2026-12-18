@@ -9282,6 +9282,8 @@ paths:
                         fieldId: {type: string}
                         option: {type: string}
                         required: {type: boolean}
+                        alternatives: {type: array, items: {type: string}, description: 与 option 等价的触发选项}
+                        fallback: {type: array, items: {type: string}, description: 主栏为空时依序取首个已填的备用栏}
                     cellId: {type: string, description: 同一 Word 单元格中多个字段共用的分组标识}
                     contextFields: {type: array, maxItems: 8, items: {type: string}}
                     fact: {type: string, description: 同一事实的分组标识，object 表示定级对象名称}
@@ -9425,6 +9427,17 @@ paths:
               additionalProperties: false
               required: [fieldValues]
               properties:
+                formFormat:
+                  type: string
+                  enum: ['doc+docx']
+                  description: 另附 Word 97–2003 格式备案表，缺省时返回两份 DOCX
+                proofImages:
+                  type: object
+                  description: 两处平台备案证明的 PNG 或 JPEG 数据地址，每张解码后不超过 1 MiB
+                  additionalProperties: false
+                  properties:
+                    form_t4_cloud_proof: {type: string}
+                    form_t4_bigdata_proof: {type: string}
                 fieldValues:
                   description: 当前对象及首张表六的填写值
                   type: object
