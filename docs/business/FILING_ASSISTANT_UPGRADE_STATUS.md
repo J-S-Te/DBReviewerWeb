@@ -60,6 +60,6 @@
 
 ## 参考
 
-- 方案原文：`../../智能备案填报助手升级方案.md`（本地工作区文档）。
+- 方案原文位于本地工作区 DBFiling_assistance 的 `智能备案填报助手升级方案.md`，不随平台仓库提交。
 - 任务导入与配额细节：`FILING_TASK_IMPORTS.md`。
 - 运营者填报说明：`BUSINESS_OPERATOR_FILING.md`。
