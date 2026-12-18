@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue'
+import { computed, onScopeDispose, reactive, ref, shallowRef, watch } from 'vue'
 import { Download } from '@lucide/vue'
 import { formatSize, formatTime } from '../../lib/domain'
 import type { Batch } from './batch'
@@ -8,11 +8,11 @@ import type { TaskDetail } from './platformTasks'
 import type { PlatformCheckTarget } from './platformChecks'
 import {
   PlatformImportController, buildAdoptionPreview, downloadTaskImportOriginal, evidenceLocation,
-  extractionStatusLabel, filterImportHistory, importErrorMessage, importHistoryBucket, importHistoryStatusLabel,
+  extractionStatusLabel, importErrorMessage, importHistoryBucket, importHistoryStatusLabel, ImportContractError, normalizeImportHistoryFilters,
   proposalCandidateText, proposalIsWritable, proposalReasonText,
   proposalStatusLabel, validateImportFile, validateImportSelections,
   type AdoptionContext, type AdoptionRow, type AppliedImportBatch, type CandidateStatus, type ExtractionProposal,
-  type ImportHistoryFilter, type ImportMaterialKind, type ImportSelection, type ImportTaskChange, type PlatformImportState,
+  type ImportAdoptionStatus, type ImportExtractionStatus, type ImportHistoryFilters, type ImportMaterialKind, type ImportSelection, type ImportTaskChange, type PlatformImportState,
   type TaskImportRecord, type TaskImportSummary,
 } from './platformImports'
 
@@ -44,19 +44,49 @@ const filter = ref<'all' | CandidateStatus>('all')
 const confirmUndo = ref(false)
 const history = ref<{ importId: string; fileName: string; createdAt: string }[]>([])
 const historyValue = ref('')
-const historyFilter = ref<ImportHistoryFilter>('all')
+/** 四枚服务端 AND 筛选的界面草稿；空字符串表示不发送该参数，绝不把本地分类传给服务端。 */
+const historyFilters = reactive<{ materialKind: '' | ImportMaterialKind; extractionStatus: '' | ImportExtractionStatus; adoptionStatus: '' | ImportAdoptionStatus; objectIndex: string }>({
+  materialKind: '', extractionStatus: '', adoptionStatus: '', objectIndex: '',
+})
+const materialFilterOptions = [{ value: '', label: '全部材料类别' }, { value: 'filing_form', label: '备案表' }, { value: 'classification_report', label: '定级报告' }]
+const extractionFilterOptions = [{ value: '', label: '全部提取状态' }, { value: 'extracted', label: '已提取' }, { value: 'partial', label: '部分提取' }, { value: 'ambiguous', label: '存在歧义' }, { value: 'unsupported', label: '不支持' }, { value: 'failed', label: '提取失败' }]
+const adoptionFilterOptions = [{ value: '', label: '全部采纳状态' }, { value: 'never_applied', label: '未采纳（含过期）' }, { value: 'applied', label: '已采纳' }, { value: 'undone', label: '已撤销' }]
 
 const record = computed(() => state.value.record)
 const historyState = computed(() => state.value.history)
-const filteredHistory = computed(() => filterImportHistory(historyState.value.items, historyFilter.value, props.currentRevision))
-const historyFilters = computed<{ value: ImportHistoryFilter; label: string; count: number }[]>(() => {
-  const items = historyState.value.items
-  const counts = { all: items.length, applicable: 0, stale: 0, applied: 0, undone: 0 }
-  for (const item of items) counts[importHistoryBucket(item, props.currentRevision)]++
-  return [{ value: 'all', label: '全部', count: counts.all }, { value: 'applicable', label: '当前可核对', count: counts.applicable },
-    { value: 'stale', label: '已过期·需重新取证', count: counts.stale }, { value: 'applied', label: '已采纳', count: counts.applied },
-    { value: 'undone', label: '已撤销', count: counts.undone }]
-})
+const historyFiltersLocked = computed(() => historyState.value.loading || historyState.value.loadingMore || busy.value || !!state.value.pendingKind)
+const hasActiveHistoryFilters = computed(() => !!historyFilters.materialKind || !!historyFilters.extractionStatus || !!historyFilters.adoptionStatus || historyFilters.objectIndex.trim() !== '')
+/** 从界面草稿构造严格服务端筛选；对象序号仅接受规范十进制0..1000000，非法时不发请求。 */
+function buildHistoryFilters(): ImportHistoryFilters {
+  const candidate: ImportHistoryFilters = {}
+  if (historyFilters.materialKind) candidate.materialKind = historyFilters.materialKind
+  if (historyFilters.extractionStatus) candidate.extractionStatus = historyFilters.extractionStatus
+  if (historyFilters.adoptionStatus) candidate.adoptionStatus = historyFilters.adoptionStatus
+  const raw = historyFilters.objectIndex.trim()
+  if (raw !== '') {
+    if (!/^(0|[1-9][0-9]*)$/.test(raw)) throw new ImportContractError('历史取件对象序号筛选必须为 0 到 1000000 的规范非负整数（不接受负数、小数、前导零或其他字符），未发送请求。')
+    candidate.objectIndex = Number(raw)
+  }
+  return normalizeImportHistoryFilters(candidate)
+}
+/** 任意筛选修改即清空旧列表/cursor 并从服务端重取首屏；不改当前候选、勾选或本机最近记录。 */
+function applyHistoryFilters() {
+  let next: ImportHistoryFilters
+  try { next = buildHistoryFilters() } catch (error) { controller.rejectHistoryFilters(error); return }
+  void controller.loadHistory(next)
+}
+function reloadHistoryWithFilters() {
+  let next: ImportHistoryFilters
+  try { next = buildHistoryFilters() } catch (error) { controller.rejectHistoryFilters(error); return }
+  void controller.loadHistory(next)
+}
+function resetHistoryFilters() {
+  historyFilters.materialKind = ''; historyFilters.extractionStatus = ''; historyFilters.adoptionStatus = ''; historyFilters.objectIndex = ''
+  void controller.loadHistory({})
+}
+function materialFiltersLabel() { return materialFilterOptions.find(item => item.value === historyFilters.materialKind)?.label || '' }
+function extractionFiltersLabel() { return extractionFilterOptions.find(item => item.value === historyFilters.extractionStatus)?.label || '' }
+function adoptionFiltersLabel() { return adoptionFilterOptions.find(item => item.value === historyFilters.adoptionStatus)?.label || '' }
 const adoptionStatus = computed(() => {
   const current = record.value
   if (!current) return undefined
@@ -219,13 +249,13 @@ async function openHistoryItem(item: TaskImportSummary) {
   if (!item.importId || busy.value) return
   await loadHistoryRecord(item.importId)
 }
-function refreshHistory() { void controller.loadHistory() }
+function refreshHistory() { reloadHistoryWithFilters() }
 let scopedObject = props.selectedObjectIndex, scopedRevision = props.currentRevision
 function resetForTask() {
   scopedObject = props.selectedObjectIndex; scopedRevision = props.currentRevision
   controller.attachTask()
   localError.value = ''; confirmUndo.value = false; file.value = undefined; fileInputKey.value += 1; filter.value = 'all'
-  historyFilter.value = 'all'
+  historyFilters.materialKind = ''; historyFilters.extractionStatus = ''; historyFilters.adoptionStatus = ''; historyFilters.objectIndex = ''
   history.value = readHistory()
   const restored = readApplied()
   if (restored) controller.restoreApplied(restored)
@@ -242,7 +272,7 @@ watch(() => props.selectedObjectIndex, next => {
 watch(() => props.currentRevision, next => {
   if (!props.taskId || next === scopedRevision) return
   scopedRevision = next
-  void controller.loadHistory()
+  reloadHistoryWithFilters()
 })
 watch(() => state.value.record?.importId, id => { if (id && record.value) rememberRecord(record.value) })
 watch(() => state.value.applied, applied => {
@@ -364,21 +394,29 @@ async function downloadOriginal() {
           <p class="scope-note">从当前平台任务的服务器历史发现此前上传的取件，不依赖本机最近编号；仅显示公开摘要，点击后才读取候选详情。采纳/撤销仍以平台最新校验为准。</p></div>
         <button type="button" class="button neutral small" :disabled="historyState.loading || historyState.loadingMore || busy || !!state.pendingKind" @click="refreshHistory">刷新历史</button>
       </div>
-      <p v-if="historyState.loading" role="status">正在读取当前任务的历史取件…</p>
+      <section class="history-filter-bar" aria-label="服务端历史取件筛选">
+        <div class="filter-grid">
+          <label for="import-filter-material">材料类别<select id="import-filter-material" v-model="historyFilters.materialKind" :disabled="historyFiltersLocked" @change="applyHistoryFilters"><option v-for="item in materialFilterOptions" :key="item.value" :value="item.value">{{ item.label }}</option></select></label>
+          <label for="import-filter-extraction">提取状态<select id="import-filter-extraction" v-model="historyFilters.extractionStatus" :disabled="historyFiltersLocked" @change="applyHistoryFilters"><option v-for="item in extractionFilterOptions" :key="item.value" :value="item.value">{{ item.label }}</option></select></label>
+          <label for="import-filter-adoption">采纳状态<select id="import-filter-adoption" v-model="historyFilters.adoptionStatus" :disabled="historyFiltersLocked" @change="applyHistoryFilters"><option v-for="item in adoptionFilterOptions" :key="item.value" :value="item.value">{{ item.label }}</option></select></label>
+          <label for="import-filter-object">对象序号（0 起）<input id="import-filter-object" v-model="historyFilters.objectIndex" type="text" inputmode="numeric" autocomplete="off" placeholder="留空=全部对象" :disabled="historyFiltersLocked" @input="applyHistoryFilters"></label>
+          <button type="button" class="button neutral small" :disabled="historyFiltersLocked || !hasActiveHistoryFilters" @click="resetHistoryFilters">重置筛选</button>
+        </div>
+        <p class="filter-note">筛选由平台服务端权威执行，四项可任意组合（AND）；只影响当前历史列表，不改变详情、候选、采纳/撤销结果或记录本身。“当前可核对/已过期”只是本页对未采纳提取的视觉提示，不是服务端筛选枚举；采纳状态筛选严格使用 never_applied / applied / undone。</p>
+        <p v-if="hasActiveHistoryFilters" class="filter-note" role="status">已启用服务端筛选：{{ [materialFiltersLabel(), extractionFiltersLabel(), adoptionFiltersLabel(), historyFilters.objectIndex.trim() !== '' ? '对象序号 ' + historyFilters.objectIndex.trim() : ''].filter(Boolean).join(' · ') }}。修改或重置会清空旧列表与游标并重新首屏 GET；加载更多携带上一页 cursor 与完全相同筛选集合。</p>
+        <p v-if="historyState.error && hasActiveHistoryFilters" class="filter-note">当前筛选请求失败时未显示未筛选或客户端过滤的旧结果；可调整/重置筛选或手动重试。</p>
+      </section>
+      <p v-if="historyState.loading" role="status">正在按当前服务端筛选读取当前任务的历史取件…已清空旧列表与旧 cursor，不使用本地过滤结果冒充服务端筛选。</p>
       <div v-else-if="historyState.error" class="history-error" role="alert">
         <p>{{ historyState.error }}</p>
         <button type="button" class="button neutral small" @click="refreshHistory">重试加载历史取件</button>
       </div>
       <template v-else-if="historyState.loaded">
-        <p v-if="!historyState.items.length" class="empty">当前任务还没有平台审核取证历史。上传并生成候选后会出现在这里，其他设备打开当前任务也可发现。</p>
+        <p v-if="!historyState.items.length" class="empty">{{ hasActiveHistoryFilters ? '当前服务端筛选条件下没有历史取件（平台返回空列表，无 nextCursor）。这只表示该筛选无匹配记录，不代表没有其它历史；可调整或重置筛选重新查询，不会自动用未筛选结果补足。' : '当前任务还没有平台审核取证历史。上传并生成候选后会出现在这里，其他设备打开当前任务也可发现。' }}</p>
         <template v-else>
-          <nav class="status-filters" aria-label="历史取件筛选">
-            <button v-for="item in historyFilters" :key="item.value" type="button" :aria-pressed="historyFilter === item.value"
-              :disabled="historyState.loadingMore || busy" @click="historyFilter = item.value">{{ item.label }} {{ item.count }}</button>
-          </nav>
-          <p v-if="!filteredHistory.length" class="empty">该筛选下没有历史取件。筛选只影响本页展示，不会改变平台记录或采纳状态。</p>
-          <ol v-else class="import-history-list">
-            <li v-for="item in filteredHistory" :key="item.importId" :class="['history-item', 'bucket-' + importHistoryBucket(item, currentRevision), { current: record?.importId === item.importId }]">
+          <p class="history-summary">当前服务器结果共加载 {{ historyState.items.length }} 条{{ hasActiveHistoryFilters ? '（匹配当前服务端筛选）' : '' }}；以下状态/过期提示仍按当前任务第 {{ currentRevision }} 版显示，列表未做客户端二次过滤。</p>
+          <ol class="import-history-list">
+            <li v-for="item in historyState.items" :key="item.importId" :class="['history-item', 'bucket-' + importHistoryBucket(item, currentRevision), { current: record?.importId === item.importId }]">
               <div class="history-item-head">
                 <strong>{{ item.fileName || 'DOCX 原件' }}</strong>
                 <span class="status-badge">{{ importHistoryStatusLabel(item, currentRevision) }}</span>
@@ -389,7 +427,7 @@ async function downloadOriginal() {
               <button type="button" class="button neutral small" :disabled="busy || !!state.pendingKind || historyState.loadingMore" :aria-label="'加载历史取件 ' + (item.fileName || item.importId) + ' 的候选详情'" @click="openHistoryItem(item)">{{ record?.importId === item.importId ? '重新读取该取件详情' : '查看候选详情' }}</button>
             </li>
           </ol>
-          <button v-if="historyState.nextCursor" type="button" class="button neutral small load-more" :disabled="historyState.loadingMore || busy" @click="controller.loadMoreHistory()">{{ historyState.loadingMore ? '正在加载更多历史取件…' : '加载更多历史取件' }}</button>
+          <button v-if="historyState.nextCursor" type="button" class="button neutral small load-more" :disabled="historyState.loadingMore || historyState.loading || busy || !!state.pendingKind" @click="controller.loadMoreHistory()">{{ historyState.loadingMore ? '正在加载更多历史取件…' : '加载更多历史取件（沿用当前筛选与 cursor）' }}</button>
         </template>
       </template>
     </section>
@@ -547,6 +585,13 @@ async function downloadOriginal() {
 .history-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .history-row select { min-width: 220px; max-width: 100%; flex: 1 1 260px; }
 .record-summary code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+.history-filter-bar { display: grid; gap: 7px; margin: 8px 0; padding: 10px 12px; border: 1px solid #b8cce4; border-radius: 8px; background: #f3f8fe; }
+.filter-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(155px, 100%), 1fr)); gap: 8px; align-items: end; }
+.filter-grid label { display: grid; gap: 3px; min-width: 0; font-size: 12px; color: var(--muted); }
+.filter-grid select, .filter-grid input { width: 100%; min-width: 0; padding: 6px 7px; border: 1px solid var(--line); border-radius: 6px; background: #fff; color: var(--text); font-size: 13px; }
+.filter-grid .button { white-space: normal; }
+.filter-note { margin: 0; font-size: 12px; line-height: 1.6; color: var(--muted); }
+.history-summary { margin: 5px 0; font-size: 12px; color: var(--muted); }
 .status-filters { display: flex; gap: 6px; flex-wrap: wrap; }
 .status-filters button { padding: 5px 10px; font-size: 12px; color: var(--primary); background: var(--paper); border: 1px solid var(--line); border-radius: 6px; cursor: pointer; }
 .status-filters button[aria-pressed="true"] { background: var(--primary); color: white; border-color: var(--primary); }

@@ -57,7 +57,7 @@
 - `GET /tasks/{id}/imports/{importId}/original`：逐次会话鉴权下载原始 DOCX，固定 `Content-Disposition` 下载名，不采用用户文件名拼接头。
 - 跨账号、跨单位、跨任务、非法或不存在的 ID 统一 `404 not_found`。
 
-### 2.5 跨设备历史发现 `GET /tasks/{id}/imports?limit=&cursor=`
+### 2.5 跨设备历史发现与服务端筛选 `GET /tasks/{id}/imports?limit=&cursor=&materialKind=&extractionStatus=&adoptionStatus=&objectIndex=`
 
 同路径按 HTTP 方法区分：`POST` 上传，`GET` 只读列出当前任务、同账号、同单位的全部归档导入摘要。列表不随当前任务修订或资源版本过滤，也不执行采纳、撤销或下载。响应顶层只有 `{items:[...], nextCursor?}`；合法空任务或无数据返回 `items:[]`，无下一页时省略 `nextCursor`。
 
@@ -79,10 +79,21 @@
 
 **分页和查询约束：**
 
-- 仅支持可选的 `limit`、`cursor`；空查询合法，等同默认第一页 `limit=20`。`limit` 必须为规范十进制 1..100，拒绝 `0`、`01`、`101`、负数、非数字、空值和重复参数。不接受 `materialKind`、`revision`、`createdAt`、账号/单位等额外过滤参数。
-- 顺序固定为 `createdAt DESC, importId DESC`，同一时间也有确定次序；下一页严格接续，不重不漏。
-- `nextCursor` 是不透明 base64url 编码的上一页位置，只编码时间与导入 ID，不编码权限或其他过滤条件。客户端只能原样带回；畸形、截断、空或重复 `cursor` 均为 `400 invalid_input`。游标不改变 `unit+owner+task` 查询范围，不能读取其他任务数据。
-- 非法查询不接受、不回显任何导入元数据、文件名、正文或游标内容：经平台访问策略先行校验的未知或重复参数返回 `403 permission_denied`；到达处理器的畸形/截断游标、非法 `limit`、重复或未知参数返回 `400 invalid_input`，客户端应只发送合法分页参数。非法或不存在的任务、跨账号、跨单位统一 `404 not_found`。
+- 可选查询参数仅 `limit`、`cursor`、`materialKind`、`extractionStatus`、`adoptionStatus`、`objectIndex`。空查询/不传筛选保持原全部结果、顺序、响应与游标行为。`limit` 规范十进制1..100默认20；拒绝0、01、101、负数、非数字、空值和重复。
+- 四项服务端筛选均可选、单值、大小写敏感精确匹配，可任意组合且全部 **AND**，在数据库查询中先筛选再按过滤后 keyset 分页：
+
+| 参数 | 精确枚举/格式 | 过滤依据 |
+|---|---|---|
+| `materialKind` | `filing_form`、`classification_report` | 导入归档 `material_kind` |
+| `extractionStatus` | `extracted`、`partial`、`ambiguous`、`unsupported`、`failed` | 导入 `extraction_status` |
+| `adoptionStatus` | `never_applied`、`applied`、`undone` | 当前服务端最新 application：无application=never；最新result非空且undone_at NULL=applied（此前旧undone后最新重新applied仍applied）；最新已undone=undone。与详情定义一致。 |
+| `objectIndex` | 规范十进制非负整数 `0..1000000` | 导入归档原始 `object_index`，非当前正文选中对象 |
+
+- 显式空值、枚举大小写/别名/拼写错误、逗号多值、objectIndex负数/加号/前导零/小数/超限、同参数重复均不合法；未知参数如 `revision`、`status`、`owner`、`unitId`、`createdAt` 不接受。
+- 顺序固定为 `createdAt DESC, importId DESC`，同一时间也有确定次序；服务端只返回匹配摘要，每页全部满足筛选，无需客户端二次过滤。无匹配是200 `{items:[]}`、无`nextCursor`。响应仍为原 `{items:[摘要...],nextCursor?}`，不新增 `appliedFilters` 或内部SQL/归属。
+- 无筛选时 `nextCursor`保持旧的不透明base64url位置格式并兼容旧无筛选游标。任一筛选存在时游标包含固定键顺序的规范化筛选绑定；必须沿用完全相同的筛选语义继续翻页。参数顺序不同或等价URL编码（解码后枚举/数值相同）仍兼容；修改、增/删任一筛选、拿无筛选旧cursor用于筛选请求、拿筛选cursor用于无筛选/其它筛选、截断/畸形/篡改/未知版本均 `400 invalid_input`，不会静默从第一页重来造成漏项/重项。`limit`不属于绑定，翻页可改。
+- 游标只是上一页**过滤后**最后一项的位置，不含权限或任务范围（仍由服务端unit+owner+task固定校验），不是防伪签名；客户端应视作不透明值原样回传。游标不保证跨新增/状态变化的历史快照隔离，但同一过滤条件下按keyset稳定继续。
+- 非法查询不接受、不回显任何导入元数据、文件名、正文或输入值：经完整访问策略先行校验的未知、重复或空值query返回 `403 permission_denied`；到达处理器的允许参数非法枚举/数值、畸形/不兼容cursor、非法limit、直接收到的未知/重复/空值参数返回 `400 invalid_input`。任务不存在、非法任务ID、跨账号/跨单位统一 `404 not_found`；存储/解密失败503。筛选/分页只读，不写归档/任务/申请/回执/审计，不调用助手或审核。
 
 **由摘要判定可执行操作：**
 
@@ -96,7 +107,7 @@
 
 | HTTP | code | 场景 |
 |---|---|---|
-| 400 | `invalid_input` / `invalid_document` | JSON/字段/选择非法；未提供有效单个 DOCX；历史列表的非法 `limit`、畸形/截断/重复 `cursor`、重复或未知查询参数。 |
+| 400 | `invalid_input` / `invalid_document` | JSON/字段/选择非法；未提供有效单个 DOCX；筛选/历史列表的非法枚举、数值、`limit`、畸形/截断/篡改/不兼容`cursor`、重复/未知/空值查询参数（访问策略可先返回403）。 |
 | 401 / 403 | `authentication_required` / `permission_denied` | 未登录、非运营者或缺少单位。 |
 | 404 | `not_found` | 任务、导入、归档或越权记录。 |
 | 409 | `revision_conflict` | `expectedRevision` 与当前任务修订不符，附公开 `currentRevision,updatedAt`。 |
@@ -149,5 +160,5 @@
 
 - 无数据库测试覆盖 multipart 限额、文件名、原件保护、对象线索、审核/助手错误映射、版本冲突、ready/作用域/重复/冲突整批拒绝、共享/对象/表六与 unit 跨对象写入、撤销精确恢复及后续编辑保护。
 - 隔离 PostgreSQL 测试应用迁移 `151_filing_task_imports.sql`，核对原件与 jsonb 归档、逐字段 before/after、请求幂等、元数据审计、撤销标记和真实事务冲突。
-- 历史发现测试额外覆盖摘要无正文泄漏、稳定降序与不重不漏的游标分页、非法/重复/未知查询拒绝、跨账号/单位/任务 404，以及真实 PostgreSQL 中未采纳、已采纳（含后续无关编辑）、已撤销三种状态在列表与详情的一致性。
+- 历史发现测试覆盖摘要无正文泄漏、稳定降序与不重不漏游标分页、非法/重复/未知查询拒绝、跨账号/单位/任务404，以及真实PostgreSQL未采纳/已采纳（含后续无关编辑）/已撤销三态。服务端筛选额外覆盖四项单独/AND组合、全部精确枚举及边界、空结果、最新application重新applied优先于旧undone、过滤后分页、cursor绑定/换筛选/篡改/旧无筛选兼容、权限/越权与只读；真实PG16验证SQL三态/材料/对象过滤、组合与过滤分页。
 - 自动化命令：`go test ./internal/filingassistant ./internal/access ./internal/operator ./cmd/manager`；隔离数据库设置 `GRADE_FILING_ASSISTANT_TEST_DSN` 后运行 `go test -race -count=1 ./internal/filingassistant`。

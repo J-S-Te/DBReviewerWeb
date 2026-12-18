@@ -260,12 +260,12 @@ func (s *Service) listImportHistory(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, "listImports", errNotFound)
 		return
 	}
-	limit, after, err := parseListQuery(r.URL.RawQuery)
+	limit, after, filter, err := parseImportListQuery(r.URL.RawQuery)
 	if err != nil {
 		s.writeError(w, "listImports", err)
 		return
 	}
-	items, next, err := s.store.listImports(r.Context(), unitID, ownerID, taskID, limit, after)
+	items, next, err := s.store.listImports(r.Context(), unitID, ownerID, taskID, limit, after, filter)
 	if err != nil {
 		s.writeError(w, "listImports", err)
 		return
@@ -275,7 +275,7 @@ func (s *Service) listImportHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	page := importHistoryPage{Items: items}
 	if next != nil {
-		page.NextCursor = encodeCursor(*next)
+		page.NextCursor = encodeImportListCursor(*next, filter)
 	}
 	httpx.JSON(w, http.StatusOK, page)
 }

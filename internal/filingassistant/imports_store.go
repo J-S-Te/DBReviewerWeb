@@ -192,7 +192,7 @@ func (s *postgresStore) getImport(ctx context.Context, unitID, ownerID, taskID, 
 }
 
 // listImports 只返回当前任务且同账号同单位的导入安全摘要，并按 (created_at,id) 降序做不透明游标分页。
-func (s *postgresStore) listImports(ctx context.Context, unitID, ownerID, taskID string, limit int, after *listPosition) ([]importSummary, *listPosition, error) {
+func (s *postgresStore) listImports(ctx context.Context, unitID, ownerID, taskID string, limit int, after *listPosition, filter importListFilter) ([]importSummary, *listPosition, error) {
 	var taskExists bool
 	if err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM filing_tasks WHERE id=$1 AND unit_id=$2 AND owner_user_id=$3)`,
 		taskID, unitID, ownerID).Scan(&taskExists); err != nil {
@@ -216,6 +216,28 @@ func (s *postgresStore) listImports(ctx context.Context, unitID, ownerID, taskID
 	if after != nil {
 		query += ` AND (i.created_at, i.id) < ($4::timestamptz, $5::uuid)`
 		args = append(args, after.UpdatedAt, after.ID)
+	}
+	// 全部筛选是AND并位于keyset条件之后；adoptionStatus读取与响应状态相同的LATERAL最新application，不按历史批次猜测。
+	addFilter := func(condition string, value any) {
+		args = append(args, value)
+		query += fmt.Sprintf(" AND "+condition, len(args))
+	}
+	if filter.MaterialKind != "" {
+		addFilter("i.material_kind=$%d", filter.MaterialKind)
+	}
+	if filter.ExtractionStatus != "" {
+		addFilter("i.extraction_status=$%d", filter.ExtractionStatus)
+	}
+	if filter.ObjectIndex != nil {
+		addFilter("i.object_index=$%d", *filter.ObjectIndex)
+	}
+	switch filter.AdoptionStatus {
+	case adoptionNeverApplied:
+		query += " AND a.result_revision IS NULL"
+	case adoptionApplied:
+		query += " AND a.result_revision IS NOT NULL AND a.undone_at IS NULL"
+	case adoptionUndone:
+		query += " AND a.result_revision IS NOT NULL AND a.undone_at IS NOT NULL"
 	}
 	query += ` ORDER BY i.created_at DESC, i.id DESC LIMIT $` + fmt.Sprint(len(args)+1)
 	args = append(args, limit+1)

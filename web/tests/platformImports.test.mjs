@@ -5,7 +5,8 @@ import { CheckBlockedError } from '../src/operator/assistant/platformChecks.ts'
 import {
   IMPORT_FILE_LIMIT, IMPORT_HISTORY_DEFAULT_LIMIT, IMPORT_HISTORY_MAX_LIMIT, ImportContractError, PlatformImportController,
   buildAdoptionPreview, createTaskImport, downloadTaskImportOriginal, evidenceLocation, extractionStatusLabel, filterImportHistory,
-  getTaskImport, importErrorMessage, importHistoryBucket, importHistoryStatusLabel, importListQuery, listTaskImports,
+  getTaskImport, importErrorMessage, importHistoryErrorMessage, importHistoryBucket, importHistoryStatusLabel, importListQuery, listTaskImports,
+  normalizeImportHistoryFilters, IMPORT_HISTORY_OBJECT_INDEX_MAX,
   proposalCandidateText, proposalIsWritable, proposalLocations, proposalReasonText, proposalStatusLabel,
   validateImportFile, validateImportListPage, validateImportRecord, validateImportSelections, validateImportSummary,
 } from '../src/operator/assistant/platformImports.ts'
@@ -670,4 +671,81 @@ test('切换任务/对象或迟到列表回执不串历史与候选；新任务�
   await Promise.resolve(); await Promise.resolve(); await Promise.resolve()
   assert.deepEqual(ctx.states.at(-1).history.items.map(item => item.importId), ['import-1'], '重新从当前任务查询摘要，不沿用旧候选')
   assert.equal(ctx.states.at(-1).record, undefined)
+})
+
+test('导入历史服务端筛选查询：四参数精确枚举/AND/规范objectIndex；未设置不发送，非法值/本地applicable-stale/未知键均拒绝且不发请求', async t => {
+  assert.equal(IMPORT_HISTORY_OBJECT_INDEX_MAX, 1_000_000)
+  assert.equal(importListQuery(), ''); assert.equal(importListQuery({ materialKind: undefined, extractionStatus: undefined }), '')
+  assert.equal(importListQuery({ materialKind: 'filing_form' }), '?materialKind=filing_form')
+  assert.equal(importListQuery({ materialKind: 'classification_report' }), '?materialKind=classification_report')
+  for (const status of ['extracted', 'partial', 'ambiguous', 'unsupported', 'failed']) assert.equal(importListQuery({ extractionStatus: status }), '?extractionStatus=' + status)
+  for (const status of ['never_applied', 'applied', 'undone']) assert.equal(importListQuery({ adoptionStatus: status }), '?adoptionStatus=' + status)
+  assert.equal(importListQuery({ objectIndex: 0 }), '?objectIndex=0'); assert.equal(importListQuery({ objectIndex: 12 }), '?objectIndex=12'); assert.equal(importListQuery({ objectIndex: 1_000_000 }), '?objectIndex=1000000')
+  assert.equal(importListQuery({ limit: 20, cursor: 'opaque_bound_-1', materialKind: 'classification_report', extractionStatus: 'ambiguous', adoptionStatus: 'undone', objectIndex: 12 }), '?limit=20&cursor=opaque_bound_-1&materialKind=classification_report&extractionStatus=ambiguous&adoptionStatus=undone&objectIndex=12')
+  assert.deepEqual(normalizeImportHistoryFilters({ objectIndex: 0, adoptionStatus: 'never_applied', extractionStatus: 'partial', materialKind: 'filing_form' }), { materialKind: 'filing_form', extractionStatus: 'partial', adoptionStatus: 'never_applied', objectIndex: 0 })
+  const bad = [
+    { materialKind: '' }, { materialKind: 'Filing_Form' }, { materialKind: 'filingForm' }, { materialKind: 'filing_form,classification_report' }, { materialKind: null },
+    { extractionStatus: '' }, { extractionStatus: 'done' }, { extractionStatus: 'EXTRACTED' }, { extractionStatus: null },
+    { adoptionStatus: '' }, { adoptionStatus: 'applicable' }, { adoptionStatus: 'stale' }, { adoptionStatus: 'APPLIED' }, { adoptionStatus: 'never-applied' },
+    { objectIndex: -1 }, { objectIndex: 1_000_001 }, { objectIndex: 1.5 }, { objectIndex: NaN }, { objectIndex: Infinity }, { objectIndex: '1' }, { objectIndex: null },
+    { revision: 1 }, { owner: 'other' }, { unitId: 'x' }, { status: 'applied' }, { filter: 'applied' }, { limit: 0 }, { limit: 101 }, { limit: '20' },
+  ]
+  for (const input of bad) { assert.throws(() => importListQuery(input), ImportContractError, JSON.stringify(input)); assert.throws(() => normalizeImportHistoryFilters(input), ImportContractError, JSON.stringify(input)) }
+  for (const input of [null, [], 'materialKind=filing_form']) assert.throws(() => normalizeImportHistoryFilters(input), ImportContractError)
+  const calls = []
+  t.mock.method(globalThis, 'fetch', async (url, init) => { calls.push({ url: String(url), method: init.method, body: init.body }); return Response.json({ items: [] }) })
+  await listTaskImports('task /1'); await listTaskImports('task /1', { limit: 5, cursor: 'abc', materialKind: 'filing_form', extractionStatus: 'partial', adoptionStatus: 'never_applied', objectIndex: 0 })
+  assert.equal(calls[0].url, '/api/operator/filing-assistant/tasks/task%20%2F1/imports'); assert.equal(calls[0].method, 'GET')
+  assert.equal(calls[1].url, '/api/operator/filing-assistant/tasks/task%20%2F1/imports?limit=5&cursor=abc&materialKind=filing_form&extractionStatus=partial&adoptionStatus=never_applied&objectIndex=0'); assert.equal(calls[1].method, 'GET')
+  assert.equal(calls[1].body, undefined)
+})
+
+test('历史筛选首屏清旧列表/cursor并发送服务端参数；加载更多只带上一页cursor和完全相同filters；重置/切任务清空筛选绑定', async () => {
+  const a = historySummary('import-c'), b = historySummary('import-b'), c = historySummary('import-a')
+  const filters = { materialKind: 'filing_form', extractionStatus: 'partial', adoptionStatus: 'never_applied', objectIndex: 1 }
+  const s = setup({ list: async () => ({ items: [a], nextCursor: 'bound_filter_cursor_1' }) })
+  const pending = s.controller.loadHistory(filters)
+  assert.deepEqual(s.calls.list[0].query, filters, '首屏立即发送四筛选AND，不带客户端过滤结果'); assert.deepEqual(s.states.at(-1).history.items, []); assert.equal(s.states.at(-1).history.loading, true); assert.equal(s.states.at(-1).history.nextCursor, undefined)
+  await pending; assert.deepEqual(s.states.at(-1).history.items.map(i => i.importId), ['import-c']); assert.equal(s.states.at(-1).history.nextCursor, 'bound_filter_cursor_1')
+  s.setList(async () => ({ items: [b] })); await s.controller.loadMoreHistory()
+  assert.equal(s.calls.list.length, 2); assert.deepEqual(s.calls.list[1].query, { ...filters, cursor: 'bound_filter_cursor_1' }, '加载更多携带当前完全相同filters及上一页cursor'); assert.equal(s.calls.list[1].id, 'task-1')
+  assert.deepEqual(s.states.at(-1).history.items.map(i => i.importId), ['import-c', 'import-b']); assert.equal(s.states.at(-1).history.nextCursor, undefined)
+  s.setList(async () => ({ items: [c], nextCursor: 'applied_filter_cursor_2' })); s.controller.loadHistory({ ...filters, adoptionStatus: 'applied' })
+  assert.deepEqual(s.calls.list.at(-1).query, { ...filters, adoptionStatus: 'applied' }); assert.equal('cursor' in s.calls.list.at(-1).query, false); assert.deepEqual(s.states.at(-1).history.items, []); assert.equal(s.states.at(-1).history.nextCursor, undefined); await Promise.resolve(); await Promise.resolve(); await Promise.resolve()
+  assert.deepEqual(s.states.at(-1).history.items.map(i => i.importId), ['import-a']); assert.equal(s.states.at(-1).history.nextCursor, 'applied_filter_cursor_2')
+  s.setList(async () => ({ items: [a, b] })); const clearedRequest = s.controller.loadHistory({}); assert.deepEqual(s.calls.list.at(-1).query, {}); assert.deepEqual(s.states.at(-1).history.items, []); await clearedRequest; assert.deepEqual(s.states.at(-1).history.items.map(i => i.importId), ['import-c', 'import-b'])
+  let task = 'task-1'; const switched = setup({ taskId: () => task, list: async () => ({ items: task === 'task-1' ? [a] : [historySummary('import-new', { taskId: 'task-2' })], nextCursor: task === 'task-1' ? 'task_1_cursor' : undefined }) })
+  await switched.controller.loadHistory({ materialKind: 'classification_report', adoptionStatus: 'applied' }); assert.deepEqual(switched.calls.list.at(-1).query, { materialKind: 'classification_report', adoptionStatus: 'applied' })
+  switched.controller.attachTask(); task = 'task-2'; await switched.controller.loadHistory(); assert.deepEqual(switched.calls.list.at(-1).query, {}, '切换任务重新加载不带旧筛选'); assert.deepEqual(switched.states.at(-1).history.items.map(i => i.importId), ['import-new'])
+  const ctx = setup({ list: async () => ({ items: [a] }) }); await ctx.controller.loadHistory({ objectIndex: 0, adoptionStatus: 'never_applied' }); ctx.controller.contextChanged(); assert.deepEqual(ctx.calls.list.at(-1).query, { adoptionStatus: 'never_applied', objectIndex: 0 }); assert.equal(ctx.states.at(-1).history.loading, true)
+})
+
+test('服务端筛选错误：非法/旧实例不识别/400 cursor不匹配/403未知查询/404/503均清空列表可手动重试不自动循环；空态保留已选筛选；不改当前候选与未保存勾选', async () => {
+  assert.match(importHistoryErrorMessage(new ApiError(400, 'invalid_input', 'bad'), '加载历史取件', true), /筛选或分页参数.*旧平台实例不识别.*cursor 与当前筛选集合不匹配.*不会自动改用未筛选结果或从头继续翻页.*重置筛选或保持相同筛选后手动重试/)
+  assert.match(importHistoryErrorMessage(new ApiError(403, 'permission_denied', 'denied'), '加载历史取件', true), /无权使用该历史筛选，或当前平台版本尚未支持所选筛选参数（旧实例可能以权限策略拒绝未知查询参数）.*不用客户端过滤冒充/)
+  assert.match(importHistoryErrorMessage(new ApiError(403, 'permission_denied', 'denied'), '加载历史取件', false), /无权访问此任务、原件或取件记录.*加载历史取件/)
+  assert.match(importHistoryErrorMessage(new ApiError(404, 'not_found', 'missing'), '加载历史取件', true), /任务或历史取件不存在.*不泄露记录数量/)
+  assert.match(importHistoryErrorMessage(new ApiError(503, 'storage_unavailable', 'storage'), '加载历史取件', true), /存储或加密记录读取暂不可用.*旧列表已清空且未采用不可信内容.*不当作没有历史记录.*稍后手动重试/)
+  assert.match(importHistoryErrorMessage(new ApiError(401, 'authentication_required', 'auth'), '加载历史取件', true), /登录状态已失效.*当前已加载候选与勾选仍保留/)
+  assert.match(importHistoryErrorMessage(new ImportContractError('历史取件对象序号筛选必须为规范非负整数'), '加载历史取件', true), /已清空旧历史列表，不用未筛选或客户端过滤结果冒充服务端筛选/)
+  const s = setup({ currentRevision: () => 5, objectIndex: () => 1, raw: rawRecord({ adoptionStatus: 'never_applied' }) })
+  await s.controller.loadHistory({ materialKind: 'filing_form', adoptionStatus: 'never_applied', objectIndex: 1 }); await s.controller.loadImport('import-1'); s.controller.setSelected('u1', true)
+  const cachedRecord = s.states.at(-1).record, selections = JSON.stringify(s.states.at(-1).selections); assert.equal(selections.includes('u1'), true)
+  for (const [error, pattern] of [[new ApiError(400, 'invalid_input', 'bad'), /筛选或分页参数/], [new ApiError(403, 'permission_denied', 'denied'), /旧实例可能以权限策略拒绝未知查询参数/], [new ApiError(404, 'not_found', 'missing'), /不存在、已失效/], [new ApiError(503, 'storage_unavailable', 'down'), /旧列表已清空且未采用不可信内容/], [new TypeError('network'), /无法连接平台任务服务/]]) {
+    const countBefore = s.calls.list.length; s.setList(async () => { throw error }); await s.controller.loadHistory({ materialKind: 'filing_form' }); await Promise.resolve(); await Promise.resolve(); await Promise.resolve()
+    assert.equal(s.calls.list.length, countBefore + 1, '单次请求失败不自动重试'); assert.deepEqual(s.states.at(-1).history.items, []); assert.equal(s.states.at(-1).history.loaded, false); assert.equal('nextCursor' in s.states.at(-1).history, false); assert.match(s.states.at(-1).history.error, pattern)
+    assert.deepEqual(s.states.at(-1).record, cachedRecord, '筛选失败不丢当前候选'); assert.equal(JSON.stringify(s.states.at(-1).selections), selections, '筛选失败不丢未保存勾选')
+  }
+  const beforeInvalid = s.calls.list.length; for (const invalid of [{ adoptionStatus: 'applicable' }, { adoptionStatus: 'stale' }, { materialKind: 'unknown' }, { extractionStatus: 'done' }, { objectIndex: -1 }, { objectIndex: 1.1 }, { objectIndex: '1' }]) { await s.controller.loadHistory(invalid); assert.equal(s.calls.list.length, beforeInvalid); assert.deepEqual(s.states.at(-1).history.items, []); assert.match(s.states.at(-1).history.error, /未发送请求|不.*冒充服务端筛选|已清空旧历史列表/) ; assert.deepEqual(s.states.at(-1).record, cachedRecord); assert.equal(JSON.stringify(s.states.at(-1).selections), selections) }
+  s.setList(async () => ({ items: [] })); await s.controller.loadHistory({ extractionStatus: 'failed', objectIndex: 1 }); await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); assert.equal(s.calls.list.at(-1).query.extractionStatus, 'failed'); assert.equal(s.calls.list.at(-1).query.objectIndex, 1); assert.deepEqual(s.states.at(-1).history.items, []); assert.equal(s.states.at(-1).history.loaded, true); assert.equal(s.states.at(-1).history.error, ''); assert.equal('nextCursor' in s.states.at(-1).history, false); assert.deepEqual(s.states.at(-1).record, cachedRecord)
+})
+
+test('采纳/撤销在采纳状态筛选下不把本地补丁冒充服务端筛选：目标不再匹配即移出并按同一筛选重取首屏；默认无筛选仍同步摘要', async () => {
+  let revision = 5; let serverStatus = 'never_applied'; const listQueries = []
+  const fresh = setup({ currentRevision: () => revision, objectIndex: () => 1, raw: rawRecord({ adoptionStatus: 'never_applied' }), list: async (_id, query) => { listQueries.push(query); return { items: serverStatus === 'never_applied' ? [historySummary('import-1', { revision: 5 })] : serverStatus === 'applied' ? [appliedSummary('import-1', { revision: 5 })] : [undoneSummary('import-1', { revision: 5 })] } } })
+  await fresh.controller.loadHistory({ adoptionStatus: 'never_applied' }); await fresh.controller.loadImport('import-1'); fresh.controller.setSelected('u1', true); assert.equal(await fresh.controller.applySelected(), true)
+  await Promise.resolve(); await Promise.resolve(); await Promise.resolve()
+  assert.deepEqual(listQueries.at(-1), { adoptionStatus: 'never_applied' }); assert.equal(listQueries.length, 2)
+  serverStatus = 'applied'; await fresh.controller.loadHistory({ adoptionStatus: 'applied' }); assert.equal(fresh.states.at(-1).history.items[0].adoptionStatus, 'applied'); assert.equal(fresh.states.at(-1).applied.importId, 'import-1')
+  fresh.setUndo(async () => ({ taskId: 'task-1', revision: 7 })); fresh.setFetch(async () => detail(7)); serverStatus = 'undone'; assert.equal(await fresh.controller.undoLast(), true); await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); assert.deepEqual(listQueries.at(-1), { adoptionStatus: 'applied' }, '撤销后沿用原 applied 筛选重取，本地不保留已不匹配的 applied 项'); assert.equal(listQueries.length, 4)
 })

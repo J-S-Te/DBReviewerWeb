@@ -15,6 +15,9 @@ export type CandidateStatus = 'ready' | 'needs_review' | 'unsupported'
 export type TargetScope = 'unit' | 'object' | 'data_item'
 export type ImportAdoptionStatus = 'never_applied' | 'applied' | 'undone'
 export const IMPORT_EXTRACTION_STATUSES = ['extracted', 'partial', 'ambiguous', 'unsupported', 'failed'] as const
+export type ImportExtractionStatus = typeof IMPORT_EXTRACTION_STATUSES[number]
+export const IMPORT_ADOPTION_STATUSES = ['never_applied', 'applied', 'undone'] as const
+export const IMPORT_HISTORY_OBJECT_INDEX_MAX = 1_000_000
 export const IMPORT_HISTORY_DEFAULT_LIMIT = 20
 export const IMPORT_HISTORY_MAX_LIMIT = 100
 export interface ImportCounts { total: number; ready: number; needsReview: number; unsupported: number }
@@ -55,7 +58,11 @@ export interface TaskImportSummary extends ImportAdoptionFields {
   guideVersion: string; mappingVersion: string; counts: ImportCounts; createdAt: string; adoptionStatus: ImportAdoptionStatus;
 }
 export interface TaskImportListPage { items: TaskImportSummary[]; nextCursor?: string }
-export interface TaskImportListQuery { limit?: number; cursor?: string }
+/** 服务端权威筛选；四筛选任意组合 AND，未设置的键完全不发送。 */
+export interface ImportHistoryFilters {
+  materialKind?: ImportMaterialKind; extractionStatus?: ImportExtractionStatus; adoptionStatus?: ImportAdoptionStatus; objectIndex?: number;
+}
+export interface TaskImportListQuery extends ImportHistoryFilters { limit?: number; cursor?: string }
 export interface ImportHistoryState {
   items: TaskImportSummary[]; nextCursor?: string; loading: boolean; loadingMore: boolean; loaded: boolean; error: string;
 }
@@ -209,20 +216,49 @@ export async function getTaskImport(taskId: string, importId: string, signal?: A
   return await api<TaskImportRecord>(importRecordPath(taskId, importId), { apiRoot: ROOT, signal })
 }
 /**
- * 用途 生成历史取件 GET 的合法分页查询；只发送 limit/cursor，不把筛选或状态当服务端参数。
- * 参数 input 为可选每页数量 1..100 及上一页返回的不透明 nextCursor。
- * 返回值 编码后的查询串；非法输入在发请求前拒绝。
+ * 用途 严格规范化服务端历史筛选四参数：只接受精确枚举/非负规范整数0..1000000，未设置键不发送，绝不传客户端本地分类。
+ * 参数 raw 为 materialKind/extractionStatus/adoptionStatus/objectIndex 可选组合。
+ * 返回值 独立新对象（固定键顺序）；未知键、字符串数字、大小写/别名/空值均在发请求前拒绝。
+ */
+export function normalizeImportHistoryFilters(raw: unknown): ImportHistoryFilters {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) throw new ImportContractError('历史取件筛选参数格式无效，未发送请求；请重置筛选后重试。')
+  const input = raw as Record<string, unknown>
+  if (Object.keys(input).some(key => !['materialKind', 'extractionStatus', 'adoptionStatus', 'objectIndex'].includes(key))) throw new ImportContractError('历史取件不支持该筛选参数或客户端本地分类，未发送请求；请重置筛选使用平台支持的选项。')
+  const result: ImportHistoryFilters = {}
+  if (input.materialKind !== undefined) {
+    if (typeof input.materialKind !== 'string' || !(IMPORT_MATERIAL_KINDS as readonly string[]).includes(input.materialKind)) throw new ImportContractError('历史取件材料类别筛选不受支持（仅 filing_form 或 classification_report），未发送请求，也未用本地过滤冒充服务端筛选。')
+    result.materialKind = input.materialKind as ImportMaterialKind
+  }
+  if (input.extractionStatus !== undefined) {
+    if (typeof input.extractionStatus !== 'string' || !(IMPORT_EXTRACTION_STATUSES as readonly string[]).includes(input.extractionStatus)) throw new ImportContractError('历史取件提取状态筛选不受支持（仅 extracted/partial/ambiguous/unsupported/failed），未发送请求，也未用本地过滤冒充服务端筛选。')
+    result.extractionStatus = input.extractionStatus as ImportExtractionStatus
+  }
+  if (input.adoptionStatus !== undefined) {
+    if (typeof input.adoptionStatus !== 'string' || !(IMPORT_ADOPTION_STATUSES as readonly string[]).includes(input.adoptionStatus)) throw new ImportContractError('历史取件采纳状态筛选不受支持（仅 never_applied/applied/undone；applicable/stale 是本地展示分类，不是服务端参数），未发送请求。')
+    result.adoptionStatus = input.adoptionStatus as ImportAdoptionStatus
+  }
+  if (input.objectIndex !== undefined) {
+    if (typeof input.objectIndex !== 'number' || !Number.isInteger(input.objectIndex) || input.objectIndex < 0 || input.objectIndex > IMPORT_HISTORY_OBJECT_INDEX_MAX) throw new ImportContractError('历史取件对象序号筛选必须为 0 到 1000000 的规范非负整数，未发送请求。')
+    result.objectIndex = input.objectIndex
+  }
+  return result
+}
+/**
+ * 用途 生成历史取件 GET 的合法查询：limit/cursor 分页及四个可选服务端筛选，不发送本地 applicable/stale 或客户端过滤结果。
+ * 参数 input 为分页与筛选精确契约。返回值编码查询串；非法输入在发请求前拒绝。
  */
 export function importListQuery(input: TaskImportListQuery = {}) {
   if (input === null || typeof input !== 'object' || Array.isArray(input)) throw new ImportContractError('历史取件分页参数无效，未发送请求。')
-  if (Object.keys(input).some(key => key !== 'limit' && key !== 'cursor')) throw new ImportContractError('历史取件只支持 limit 与 cursor 分页参数，未发送请求。')
-  if (input.limit !== undefined && (!Number.isInteger(input.limit) || input.limit < 1 || input.limit > IMPORT_HISTORY_MAX_LIMIT)) {
+  const allowed = ['limit', 'cursor', 'materialKind', 'extractionStatus', 'adoptionStatus', 'objectIndex']
+  if (Object.keys(input).some(key => !allowed.includes(key))) throw new ImportContractError('历史取件查询含不支持的参数，未发送请求。')
+  if (input.limit !== undefined && (typeof input.limit !== 'number' || !Number.isInteger(input.limit) || input.limit < 1 || input.limit > IMPORT_HISTORY_MAX_LIMIT)) {
     throw new ImportContractError('历史取件每页数量必须是 1 到 100 的整数，未发送请求。')
   }
   if (input.cursor !== undefined && (typeof input.cursor !== 'string' || !input.cursor || input.cursor.length > 4096 || /[\x00-\x20\x7f]/.test(input.cursor))) {
     throw new ImportContractError('历史取件分页游标必须完整来自上一页 nextCursor，未发送请求。')
   }
-  return params({ limit: input.limit, cursor: input.cursor })
+  const filters = normalizeImportHistoryFilters({ materialKind: input.materialKind, extractionStatus: input.extractionStatus, adoptionStatus: input.adoptionStatus, objectIndex: input.objectIndex })
+  return params({ limit: input.limit, cursor: input.cursor, materialKind: filters.materialKind, extractionStatus: filters.extractionStatus, adoptionStatus: filters.adoptionStatus, objectIndex: filters.objectIndex })
 }
 export async function listTaskImports(taskId: string, input: TaskImportListQuery = {}, signal?: AbortSignal) {
   return await api<unknown>(importTaskPath(taskId) + importListQuery(input), { apiRoot: ROOT, signal })
@@ -289,6 +325,7 @@ export function importHistoryBucket(item: Pick<TaskImportSummary, 'adoptionStatu
   return item.revision === currentRevision ? 'applicable' : 'stale'
 }
 export function filterImportHistory(items: TaskImportSummary[], filter: ImportHistoryFilter, currentRevision: number) {
+  // 仅保留为旧测试/本机展示工具；平台历史筛选必须走 GET imports 的服务端参数，绝不用此函数冒充服务端结果。
   return filter === 'all' ? items : items.filter(item => importHistoryBucket(item, currentRevision) === filter)
 }
 export function importHistoryStatusLabel(item: TaskImportSummary, currentRevision: number) {
@@ -559,6 +596,22 @@ export function importErrorMessage(error: unknown, action = '审核取证', guid
   return action + '未完成，请重试。'
 }
 
+/**
+ * 用途 历史列表/筛选专用错误映射：400 可能是非法枚举、旧实例不识别筛选或 cursor 与当前筛选不匹配；不得静默从头重试或客户端补滤。
+ * 参数 error 请求异常，action 加载/加载更多，filtered 表示本次是否带服务端筛选。返回值清晰中文；列表已由控制器清空，保留当前候选与勾选。
+ */
+export function importHistoryErrorMessage(error: unknown, action = '加载历史取件', filtered = false) {
+  if (error instanceof ImportContractError) return error.message + ' 已清空旧历史列表，不用未筛选或客户端过滤结果冒充服务端筛选；可重置筛选后手动重试。'
+  if (error instanceof ApiError) {
+    if (error.code === 'invalid_input' || error.status === 400) return '平台拒绝了历史取件的筛选或分页参数：可能是筛选值不受当前版本支持、旧平台实例不识别所选筛选，或 cursor 与当前筛选集合不匹配/已失效。已清空旧列表，不会自动改用未筛选结果或从头继续翻页。请重置筛选或保持相同筛选后手动重试。'
+    if (filtered && (error.code === 'permission_denied' || error.status === 403)) return '当前账号无权使用该历史筛选，或当前平台版本尚未支持所选筛选参数（旧实例可能以权限策略拒绝未知查询参数）。已清空旧列表，不用客户端过滤冒充服务端筛选；请重置筛选、确认权限或联系管理员升级平台后手动重试。'
+    if (error.code === 'authentication_required' || error.status === 401) return '登录状态已失效，未完成' + action + '。请重新登录后再试；当前已加载候选与勾选仍保留，列表未显示为通过。'
+    if (error.code === 'not_found' || error.status === 404) return '平台任务或历史取件不存在、已失效或不属于当前账号单位，未完成' + action + '；不泄露记录数量。请刷新任务列表核对后重试。'
+    if (error.code === 'storage_unavailable' || error.status === 503) return '平台历史取件存储或加密记录读取暂不可用，未完成' + action + '；旧列表已清空且未采用不可信内容，不当作没有历史记录。请稍后手动重试。'
+    if (error.status === 429) return '平台历史取件服务正忙，未取得可信列表，不把繁忙当作空历史；请稍后手动重试。'
+  }
+  return importErrorMessage(error, action)
+}
 function validReceipt(raw: unknown, taskId: string): TaskReceipt {
   if (!isRecord(raw) || raw.taskId !== taskId || !Number.isInteger(raw.revision) || Number(raw.revision) <= 0) {
     throw new TypeError('平台返回的写入回执不完整，结果尚未确认。')
@@ -624,6 +677,7 @@ export class PlatformImportController {
   private pendingApply: PendingApply | null = null
   private pendingUndo: PendingUndo | null = null
   private pendingReload: PendingReload | null = null
+  private historyFilters: ImportHistoryFilters = {}
   private controller?: AbortController
   private historyController?: AbortController
   private disposed = false
@@ -682,12 +736,19 @@ export class PlatformImportController {
   }
   private updateHistoryAdoption(importId: string, patch: Partial<TaskImportSummary>) {
     if (!this.state.history.items.some(item => item.importId === importId)) return
+    const activeAdoption = this.historyFilters.adoptionStatus
+    if (activeAdoption && patch.adoptionStatus && patch.adoptionStatus !== activeAdoption) {
+      // 当前列表是服务端按采纳状态筛选的结果：采纳/撤销后不再匹配的记录立即移出，再从服务器重取该筛选首屏，绝不能把本地状态补丁冒充筛选结果。
+      this.state = { ...this.state, history: { ...this.state.history, items: this.state.history.items.filter(item => item.importId !== importId).map(item => ({ ...item, counts: { ...item.counts } })) } }
+      void this.loadHistory(this.historyFilters); return
+    }
     const items = this.state.history.items.map(item => item.importId === importId
       ? { ...item, ...patch, counts: { ...item.counts } } : { ...item, counts: { ...item.counts } })
     this.state = { ...this.state, history: { ...this.state.history, items } }
   }
   attachTask() {
     this.pendingApply = null; this.pendingUndo = null; this.pendingReload = null
+    this.historyFilters = {}
     this.historyController?.abort(); this.historyController = undefined
     this.abortCurrent(); this.state = initialImportState(); this.emit()
   }
@@ -702,23 +763,31 @@ export class PlatformImportController {
     this.state = { ...this.state, phase: this.state.applied ? 'applied' : this.state.undone ? 'undone' : 'idle',
       error: '', record: undefined, selections: {}, history: { items: [], loading: false, loadingMore: false, loaded: false, error: '' } }
     this.emit()
-    void this.loadHistory()
+    void this.loadHistory(this.historyFilters)
+  }
+  /** 非法筛选枚举/数值时立即清空旧列表并提示，不发送请求也不保留旧未筛选结果冒充。 */
+  rejectHistoryFilters(error: unknown) {
+    this.historyController?.abort(); this.historyController = undefined; this.historyFilters = {}
+    this.clearHistory(importHistoryErrorMessage(error, '加载历史取件', true))
   }
   /**
-   * 用途 按当前平台任务从服务器查询历史取件，独立发现跨设备上传；重置时先清空旧列表，失败也清空且可重试。
-   * 参数 无；分页继续使用 loadMoreHistory。
-   * 返回值 请求完成；不读取 localStorage，不自动采纳或加载候选详情。
+   * 用途 按当前平台任务从服务器查询历史取件，独立发现跨设备上传；首屏按服务端筛选清空旧列表/cursor，失败清空并可手动重试。
+   * 参数 filters 为四筛选 AND；默认空对象不带筛选。控制器记住本次应用筛选，loadMoreHistory 必须携带同一集合与上一页 cursor。
+   * 返回值 请求完成；只 GET，不读取 localStorage、不自动采纳、不客户端补滤、不自动重试。
    */
-  async loadHistory(): Promise<void> {
+  async loadHistory(filters: ImportHistoryFilters = {}): Promise<void> {
     if (this.disposed) return
+    let applied: ImportHistoryFilters
+    try { applied = normalizeImportHistoryFilters(filters) } catch (error) { this.rejectHistoryFilters(error); return }
     const taskId = this.options.taskId()
-    this.historyController?.abort()
-    if (!taskId) { this.historyController = undefined; this.clearHistory(); return }
+    this.historyController?.abort(); this.historyController = undefined
+    if (!taskId) { this.historyFilters = {}; this.clearHistory(); return }
+    this.historyFilters = applied
     const controller = new AbortController()
     this.historyController = controller
     this.update({ history: { items: [], loading: true, loadingMore: false, loaded: false, error: '' } })
     try {
-      const raw = await this.listApi(taskId, {}, controller.signal)
+      const raw = await this.listApi(taskId, { ...applied }, controller.signal)
       if (this.disposed || controller.signal.aborted || this.historyController !== controller) return
       const page = validateImportListPage(raw, { taskId })
       // 服务器历史已撤销或不再是当前活动批次时，不继续把本机旧回执显示成可撤销。
@@ -728,7 +797,7 @@ export class PlatformImportController {
           loading: false, loadingMore: false, loaded: true, error: '' } })
     } catch (error) {
       if (this.disposed || controller.signal.aborted || this.historyController !== controller || isAbort(error)) return
-      this.clearHistory(importErrorMessage(error, '加载历史取件', this.options.guides()))
+      this.clearHistory(importHistoryErrorMessage(error, '加载历史取件', Object.keys(applied).length > 0))
     } finally { if (this.historyController === controller) this.historyController = undefined }
   }
   /** 只按上一页完整 nextCursor 追加下一页；无游标或正在加载时不重复请求，重复/跨任务/乱序响应整体拒绝并清空。 */
@@ -741,7 +810,7 @@ export class PlatformImportController {
     this.historyController = controller
     this.update({ history: { ...existing, items: existing.items.map(item => ({ ...item, counts: { ...item.counts } })), loadingMore: true, error: '' } })
     try {
-      const raw = await this.listApi(taskId, { cursor: existing.nextCursor }, controller.signal)
+      const raw = await this.listApi(taskId, { ...this.historyFilters, cursor: existing.nextCursor }, controller.signal)
       if (this.disposed || controller.signal.aborted || this.historyController !== controller) return
       const page = validateImportListPage(raw, { taskId })
       if (page.items.some(item => existing.items.some(old => old.importId === item.importId))) throw new ImportContractError('历史取件分页出现重复记录，未采用新一页。')
@@ -754,7 +823,7 @@ export class PlatformImportController {
       this.update({ history: { items, ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}), loading: false, loadingMore: false, loaded: true, error: '' } })
     } catch (error) {
       if (this.disposed || controller.signal.aborted || this.historyController !== controller || isAbort(error)) return
-      this.clearHistory(importErrorMessage(error, '加载更多历史取件', this.options.guides()))
+      this.clearHistory(importHistoryErrorMessage(error, '加载更多历史取件', Object.keys(this.historyFilters).length > 0))
     } finally { if (this.historyController === controller) this.historyController = undefined }
   }
   /** 页面重载后仅恢复最近一次本地记录的平台采纳回执；撤销仍由平台检查最新字段是否允许。 */
