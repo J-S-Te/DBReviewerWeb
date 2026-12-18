@@ -126,6 +126,8 @@ func runManager(ctx context.Context, args []string) error {
 		return encryptPersonalData(ctx)
 	case "encrypt-filing-data":
 		return encryptFilingData(ctx)
+	case "init-filing-encryption-key-check":
+		return initFilingEncryptionKeyCheck(ctx)
 	case "filing-reviewer-ready":
 		endpoint, token, err := filingReviewerSettings()
 		if err != nil {
@@ -412,6 +414,13 @@ func serve(ctx context.Context, cfg settings) error {
 	}
 	defer pool.Close()
 	if err := prepareSchema(ctx, pool, cfg.skipMigrations); err != nil {
+		return err
+	}
+	// 数据库级key-check门禁必须在任何服务/路由/写入器启动前完成：有密文缺钥或错钥拒绝启动，绝不明文降级。
+	checkEncryption, cancelEncryption := context.WithTimeout(ctx, 15*time.Second)
+	_, err = filingassistant.EnsureFilingEncryptionKey(checkEncryption, pool, filingProtector, true)
+	cancelEncryption()
+	if err != nil {
 		return err
 	}
 	protector, err := privacy.LoadConfiguredProtector()
