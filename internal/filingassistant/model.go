@@ -133,6 +133,9 @@ type dataStore interface {
 	listRevisions(ctx context.Context, unitID, ownerID, taskID string) ([]RevisionSummary, error)
 	getRevision(ctx context.Context, unitID, ownerID, taskID string, revision int64) (RevisionDetail, error)
 	restore(ctx context.Context, unitID, ownerID string, cmd restoreCommand) (Receipt, error)
+	createCheck(ctx context.Context, unitID, ownerID string, record storedCheck) (storedCheck, error)
+	getCheck(ctx context.Context, unitID, ownerID, taskID, checkID string) (storedCheck, error)
+	latestPreflight(ctx context.Context, unitID, ownerID, taskID string, revision int64, objectIndex int, resourceVersion string) (storedCheck, bool, error)
 }
 
 func digestHex(digest []byte) string { return fmt.Sprintf("%x", digest) }

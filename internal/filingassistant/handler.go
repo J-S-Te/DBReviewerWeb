@@ -32,17 +32,33 @@ const (
 	maximumPageSize = 100
 )
 
-// Service 持有持久化存储和可信会话读取函数；生产装配只使用 access.Current。
+// Service 持有持久化存储、可信会话读取函数和可选的固定助手出站客户端。
 type Service struct {
 	store     dataStore
 	principal func(context.Context) (access.Principal, bool)
+	assistant assistantGateway
 }
 
-// New 用途：创建运营者填报任务的持久化服务。
-// 参数 pool 为已迁移的平台业务连接池。
+// Option 只允许装配阶段注入固定资源依赖，不能由 HTTP 请求覆盖。
+type Option func(*Service)
+
+// WithAssistant 为任务版本预检与导出配置唯一可信的助手地址和内部服务令牌。
+// 参数缺失或格式不合法时保持未启用，相关端点明确返回 503。
+func WithAssistant(baseURL, token string) Option {
+	return func(service *Service) { service.assistant = newAssistantClient(baseURL, token) }
+}
+
+// New 用途：创建运营者填报任务服务。
+// 参数 pool 为已迁移的平台业务连接池，options 为服务端固定依赖。
 // 返回值 可注册的 HTTP 服务。
-func New(pool *pgxpool.Pool) *Service {
-	return &Service{store: &postgresStore{pool: pool}, principal: access.Current}
+func New(pool *pgxpool.Pool, options ...Option) *Service {
+	service := &Service{store: &postgresStore{pool: pool}, principal: access.Current}
+	for _, option := range options {
+		if option != nil {
+			option(service)
+		}
+	}
+	return service
 }
 
 // Register 用途：注册平台业务接口，不含旧的助手代理路由。
@@ -56,6 +72,9 @@ func (s *Service) Register(mux *http.ServeMux) {
 	mux.HandleFunc(access.AssistantTaskVersions, s.listVersions)
 	mux.HandleFunc(access.AssistantTaskVersion, s.getVersion)
 	mux.HandleFunc(access.AssistantTaskRestore, s.restore)
+	mux.HandleFunc(access.AssistantTaskPreflight, s.preflight)
+	mux.HandleFunc(access.AssistantTaskExports, s.exports)
+	mux.HandleFunc(access.AssistantTaskCheck, s.getCheck)
 }
 
 // actor 只信任权限上下文中的会话身份；任务所属单位与所有者不从请求体或查询读取。
@@ -533,8 +552,18 @@ func (s *Service) writeError(w http.ResponseWriter, operation string, err error)
 		httpx.Error(w, http.StatusForbidden, "permission_denied", "当前账号无权访问此业务。")
 	case errors.Is(err, errTooLarge):
 		httpx.Error(w, http.StatusRequestEntityTooLarge, "too_large", "填报任务内容过大。")
-	case errors.Is(err, errInvalidInput):
+	case errors.Is(err, errInvalidInput), errors.Is(err, errInvalidDraftContent):
 		httpx.Error(w, http.StatusBadRequest, "invalid_input", "请检查提交的任务内容和字段。")
+	case errors.Is(err, errResourceVersionMismatch):
+		httpx.Error(w, http.StatusConflict, "resource_version_mismatch", "填报资源版本已更新，请重新核对任务资源版本后再试。")
+	case errors.Is(err, errSkipNotAllowed):
+		httpx.Error(w, http.StatusConflict, "skip_not_allowed", "仅已存档预检确认的无效选框可以排除，请重新预检后再导出。")
+	case errors.Is(err, errAssistantUnavailable):
+		httpx.Error(w, http.StatusServiceUnavailable, "assistant_unavailable", "填报资源服务暂时不可用，请稍后重试。")
+	case errors.Is(err, errAssistantTimeout):
+		httpx.Error(w, http.StatusGatewayTimeout, "assistant_timeout", "填报资源服务响应超时，请稍后重试。")
+	case errors.Is(err, errAssistantProtocol):
+		httpx.Error(w, http.StatusBadGateway, "assistant_failed", "填报资源服务返回异常，请稍后重试。")
 	case errors.Is(err, errOperationConflict):
 		httpx.Error(w, http.StatusConflict, "operation_conflict", "该操作编号已用于不同请求。")
 	case errors.Is(err, errNotFound), errors.Is(err, errRevisionNotFound):

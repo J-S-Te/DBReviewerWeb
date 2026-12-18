@@ -41,12 +41,8 @@ export class ApiError extends Error {
   }
 }
 
-/**
- * 用途 通过同源接口读取或写入业务数据。
- * 参数 path 为业务路径，options 描述方法、数据和取消信号。
- * 返回值 业务响应，接口异常时抛出 ApiError。
- */
-export async function api<T>(path: string, options: RequestOptions = {}): Promise<T> {
+/** 发送同源业务请求并完成统一的错误与会话处理，供 JSON 和 ZIP 等原生响应复用。 */
+export async function apiResponse(path: string, options: RequestOptions = {}): Promise<Response> {
   const headers = new Headers({ Accept: 'application/json' })
   if (options.expectedVersion !== undefined) headers.set('If-Match', '"' + options.expectedVersion + '"')
   if (options.materialKind) headers.set('X-Material-Kind', options.materialKind)
@@ -84,6 +80,16 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
       // 驾驶舱在聚焦及定时刷新时也会核对会话。
     }
   }
+  return response
+}
+
+/**
+ * 用途 通过同源接口读取或写入业务数据。
+ * 参数 path 为业务路径，options 描述方法、数据和取消信号。
+ * 返回值 JSON 业务响应，接口异常时抛出 ApiError。
+ */
+export async function api<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  const response = await apiResponse(path, options)
   return response.status === 204 ? undefined as T : await response.json() as T
 }
 
