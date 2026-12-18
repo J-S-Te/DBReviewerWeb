@@ -58,8 +58,17 @@ func newUUID() (string, error) {
 	return encoded[0:8] + "-" + encoded[8:12] + "-" + encoded[12:16] + "-" + encoded[16:20] + "-" + encoded[20:32], nil
 }
 
+func taskTitleScope(taskID string) string {
+	return fmt.Sprintf("filing-assistant/v1/tasks/%s/title", taskID)
+}
 func revisionContentScope(taskID string, revision int64) string {
 	return fmt.Sprintf("filing-assistant/v1/revisions/%s/%d/content", taskID, revision)
+}
+func revisionSummaryScope(taskID string, revision int64) string {
+	return fmt.Sprintf("filing-assistant/v1/revisions/%s/%d/change_summary", taskID, revision)
+}
+func importApplicationChangesScope(taskID, importID, applicationID string) string {
+	return fmt.Sprintf("filing-assistant/v1/import-applications/%s/%s/%s/changes", taskID, importID, applicationID)
 }
 func importFieldScope(taskID string, revision int64, importID, field string) string {
 	return fmt.Sprintf("filing-assistant/v1/imports/%s/%d/%s/%s", taskID, revision, importID, field)

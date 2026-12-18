@@ -16,10 +16,12 @@ const encryptionBackfillBatch = 25
 
 // EncryptionBackfillReport 只报告已提交完成加密的行数，不含记录 ID、明文、密文或钥匙。
 type EncryptionBackfillReport struct {
-	Revisions  int
-	Imports    int
-	DeepChecks int
-	Handoffs   int
+	Tasks        int
+	Revisions    int
+	Imports      int
+	Applications int
+	DeepChecks   int
+	Handoffs     int
 }
 
 type revisionBackfillKey struct {
@@ -33,6 +35,16 @@ func EncryptStoredFilingData(ctx context.Context, pool *pgxpool.Pool, protector 
 	var report EncryptionBackfillReport
 	if pool == nil || protector == nil {
 		return report, errors.New("填报加密回填需要有效数据库连接与保护器")
+	}
+	for {
+		done, count, err := encryptFilingTaskBatch(ctx, pool, protector)
+		if err != nil {
+			return report, fmt.Errorf("加密任务标题批次失败: %w", err)
+		}
+		report.Tasks += count
+		if done {
+			break
+		}
 	}
 	for {
 		done, count, err := encryptFilingRevisionBatch(ctx, pool, protector)
@@ -50,6 +62,16 @@ func EncryptStoredFilingData(ctx context.Context, pool *pgxpool.Pool, protector 
 			return report, fmt.Errorf("加密导入归档批次失败: %w", err)
 		}
 		report.Imports += count
+		if done {
+			break
+		}
+	}
+	for {
+		done, count, err := encryptFilingApplicationBatch(ctx, pool, protector)
+		if err != nil {
+			return report, fmt.Errorf("加密导入采纳变更批次失败: %w", err)
+		}
+		report.Applications += count
 		if done {
 			break
 		}
@@ -91,7 +113,7 @@ func encryptFilingRevisionBatch(ctx context.Context, pool *pgxpool.Pool, protect
 		return false, 0, err
 	}
 	defer tx.Rollback(ctx)
-	rows, err := tx.Query(ctx, `SELECT task_id::text, revision FROM filing_task_revisions WHERE encryption='plaintext' ORDER BY task_id, revision LIMIT $1 FOR UPDATE SKIP LOCKED`, encryptionBackfillBatch)
+	rows, err := tx.Query(ctx, `SELECT task_id::text, revision FROM filing_task_revisions WHERE encryption='plaintext' OR (encryption='encrypted_v1' AND change_summary_ciphertext IS NULL) ORDER BY task_id, revision LIMIT $1 FOR UPDATE SKIP LOCKED`, encryptionBackfillBatch)
 	if err != nil {
 		return false, 0, err
 	}
@@ -113,38 +135,73 @@ func encryptFilingRevisionBatch(ctx context.Context, pool *pgxpool.Pool, protect
 		return true, 0, nil
 	}
 	for _, key := range keys {
-		var text string
-		var digest []byte
-		var mode string
-		if err := tx.QueryRow(ctx, `SELECT COALESCE(content::text,''), content_digest, encryption FROM filing_task_revisions WHERE task_id=$1 AND revision=$2 FOR UPDATE`, key.taskID, key.revision).Scan(&text, &digest, &mode); err != nil {
+		var text, summaryText, mode string
+		var digest, contentCipher, summaryCipher []byte
+		if err := tx.QueryRow(ctx, `SELECT COALESCE(content::text,''), COALESCE(change_summary,''), content_digest, content_ciphertext, change_summary_ciphertext, encryption FROM filing_task_revisions WHERE task_id=$1 AND revision=$2 FOR UPDATE`, key.taskID, key.revision).Scan(&text, &summaryText, &digest, &contentCipher, &summaryCipher, &mode); err != nil {
 			return false, 0, err
 		}
-		if mode != encryptionModePlaintext {
-			continue
-		}
-		var content Content
-		if err := json.Unmarshal([]byte(text), &content); err != nil {
-			return false, 0, err
-		}
-		canonical, err := json.Marshal(content)
-		if err != nil {
-			return false, 0, err
-		}
-		expected := sha256.Sum256(canonical)
-		if !bytes.Equal(expected[:], digest) {
-			return false, 0, errors.New("任务修订明文摘要核对失败")
-		}
-		scope := revisionContentScope(key.taskID, key.revision)
-		cipher, err := encryptProtectedBytes(protector, scope, canonical)
-		if err != nil {
-			return false, 0, errFilingEncryption
-		}
-		if err := verifyBackfillRoundTrip(protector, scope, cipher, canonical); err != nil {
-			return false, 0, err
-		}
-		tag, err := tx.Exec(ctx, `UPDATE filing_task_revisions SET content=NULL, content_ciphertext=$3, encryption=$4 WHERE task_id=$1 AND revision=$2 AND encryption='plaintext'`, key.taskID, key.revision, cipher, encryptionModeEncrypted)
-		if err != nil || tag.RowsAffected() != 1 {
-			return false, 0, errors.New("任务修订回填更新冲突")
+		contentScope := revisionContentScope(key.taskID, key.revision)
+		summaryScope := revisionSummaryScope(key.taskID, key.revision)
+		switch mode {
+		case encryptionModePlaintext:
+			var content Content
+			if err := json.Unmarshal([]byte(text), &content); err != nil {
+				return false, 0, err
+			}
+			canonical, err := json.Marshal(content)
+			if err != nil {
+				return false, 0, err
+			}
+			expected := sha256.Sum256(canonical)
+			if !bytes.Equal(expected[:], digest) {
+				return false, 0, errors.New("任务修订明文摘要核对失败")
+			}
+			cipher, err := encryptProtectedBytes(protector, contentScope, canonical)
+			if err != nil {
+				return false, 0, errFilingEncryption
+			}
+			if err := verifyBackfillRoundTrip(protector, contentScope, cipher, canonical); err != nil {
+				return false, 0, err
+			}
+			summaryCipher, err = encryptProtectedBytes(protector, summaryScope, []byte(summaryText))
+			if err != nil {
+				return false, 0, errFilingEncryption
+			}
+			if err := verifyBackfillRoundTrip(protector, summaryScope, summaryCipher, []byte(summaryText)); err != nil {
+				return false, 0, err
+			}
+			tag, err := tx.Exec(ctx, `UPDATE filing_task_revisions SET content=NULL, content_ciphertext=$3, change_summary=NULL, change_summary_ciphertext=$4, encryption=$5 WHERE task_id=$1 AND revision=$2 AND encryption='plaintext'`, key.taskID, key.revision, cipher, summaryCipher, encryptionModeEncrypted)
+			if err != nil || tag.RowsAffected() != 1 {
+				return false, 0, errors.New("任务修订回填更新冲突")
+			}
+		case encryptionModeEncrypted:
+			if len(summaryCipher) != 0 {
+				continue
+			}
+			if len(text) != 0 || len(contentCipher) == 0 {
+				return false, 0, errors.New("任务修订旧密文行形状无效")
+			}
+			plaintext, err := decryptProtectedBytes(protector, contentScope, contentCipher)
+			if err != nil {
+				return false, 0, errFilingDecryption
+			}
+			check := sha256.Sum256(plaintext)
+			if !bytes.Equal(check[:], digest) {
+				return false, 0, errors.New("任务修订旧密文摘要核对失败")
+			}
+			summaryCipher, err = encryptProtectedBytes(protector, summaryScope, []byte(summaryText))
+			if err != nil {
+				return false, 0, errFilingEncryption
+			}
+			if err := verifyBackfillRoundTrip(protector, summaryScope, summaryCipher, []byte(summaryText)); err != nil {
+				return false, 0, err
+			}
+			tag, err := tx.Exec(ctx, `UPDATE filing_task_revisions SET change_summary=NULL, change_summary_ciphertext=$3 WHERE task_id=$1 AND revision=$2 AND encryption='encrypted_v1' AND change_summary_ciphertext IS NULL AND change_summary=$4`, key.taskID, key.revision, summaryCipher, summaryText)
+			if err != nil || tag.RowsAffected() != 1 {
+				return false, 0, errors.New("任务修订摘要回填更新冲突")
+			}
+		default:
+			return false, 0, errors.New("任务修订未知加密状态")
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -159,7 +216,7 @@ func encryptFilingImportBatch(ctx context.Context, pool *pgxpool.Pool, protector
 		return false, 0, err
 	}
 	defer tx.Rollback(ctx)
-	rows, err := tx.Query(ctx, `SELECT id::text FROM filing_task_imports WHERE encryption='plaintext' ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED`, encryptionBackfillBatch)
+	rows, err := tx.Query(ctx, `SELECT id::text FROM filing_task_imports WHERE encryption='plaintext' OR (encryption='encrypted_v1' AND file_name_ciphertext IS NULL) ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED`, encryptionBackfillBatch)
 	if err != nil {
 		return false, 0, err
 	}
@@ -181,49 +238,205 @@ func encryptFilingImportBatch(ctx context.Context, pool *pgxpool.Pool, protector
 		return true, 0, nil
 	}
 	for _, key := range keys {
-		var taskID, extractionText, proposalText, countsText, mode string
+		var taskID, extractionText, proposalText, countsText, fileNameText, mode string
 		var revision int64
-		var original, digest []byte
-		if err := tx.QueryRow(ctx, `SELECT task_id::text, revision, original_bytes, file_digest, COALESCE(extraction::text,''), COALESCE(proposal::text,''), COALESCE(counts::text,''), encryption FROM filing_task_imports WHERE id=$1 FOR UPDATE`, key.id).Scan(&taskID, &revision, &original, &digest, &extractionText, &proposalText, &countsText, &mode); err != nil {
+		var original, digest, fileNameCipher, storedOriginalCipher, storedExtractionCipher, storedProposalCipher, storedCountsCipher []byte
+		if err := tx.QueryRow(ctx, `SELECT task_id::text, revision, COALESCE(file_name,''), file_name_ciphertext, original_bytes, original_bytes_ciphertext, file_digest, COALESCE(extraction::text,''), COALESCE(proposal::text,''), COALESCE(counts::text,''), extraction_ciphertext, proposal_ciphertext, counts_ciphertext, encryption FROM filing_task_imports WHERE id=$1 FOR UPDATE`, key.id).Scan(&taskID, &revision, &fileNameText, &fileNameCipher, &original, &storedOriginalCipher, &digest, &extractionText, &proposalText, &countsText, &storedExtractionCipher, &storedProposalCipher, &storedCountsCipher, &mode); err != nil {
+			return false, 0, err
+		}
+		fileNameScope := importFieldScope(taskID, revision, key.id, "file_name")
+		switch mode {
+		case encryptionModePlaintext:
+			digestExpected := sha256.Sum256(original)
+			if !bytes.Equal(digestExpected[:], digest) {
+				return false, 0, errors.New("导入原件摘要核对失败")
+			}
+			originalScope := importFieldScope(taskID, revision, key.id, "original_bytes")
+			originalCipher, err := encryptProtectedBytes(protector, originalScope, original)
+			if err != nil {
+				return false, 0, errFilingEncryption
+			}
+			if err := verifyBackfillRoundTrip(protector, originalScope, originalCipher, original); err != nil {
+				return false, 0, err
+			}
+			fields := []struct {
+				name, text string
+				cipher     []byte
+			}{{"extraction", extractionText, nil}, {"proposal", proposalText, nil}, {"counts", countsText, nil}}
+			for index := range fields {
+				compact, err := compactProtectedJSON([]byte(fields[index].text))
+				if err != nil {
+					return false, 0, err
+				}
+				scope := importFieldScope(taskID, revision, key.id, fields[index].name)
+				cipher, err := encryptProtectedBytes(protector, scope, compact)
+				if err != nil {
+					return false, 0, errFilingEncryption
+				}
+				if err := verifyBackfillRoundTrip(protector, scope, cipher, compact); err != nil {
+					return false, 0, err
+				}
+				fields[index].cipher = cipher
+			}
+			fileNameCipher, err = encryptProtectedBytes(protector, fileNameScope, []byte(fileNameText))
+			if err != nil {
+				return false, 0, errFilingEncryption
+			}
+			if err := verifyBackfillRoundTrip(protector, fileNameScope, fileNameCipher, []byte(fileNameText)); err != nil {
+				return false, 0, err
+			}
+			tag, err := tx.Exec(ctx, `UPDATE filing_task_imports SET original_bytes=NULL, extraction=NULL, proposal=NULL, counts=NULL, file_name=NULL, original_plaintext_size=$2, original_bytes_ciphertext=$3, extraction_ciphertext=$4, proposal_ciphertext=$5, counts_ciphertext=$6, file_name_ciphertext=$7, encryption=$8 WHERE id=$1 AND encryption='plaintext'`, key.id, len(original), originalCipher, fields[0].cipher, fields[1].cipher, fields[2].cipher, fileNameCipher, encryptionModeEncrypted)
+			if err != nil || tag.RowsAffected() != 1 {
+				return false, 0, errors.New("导入归档回填更新冲突")
+			}
+		case encryptionModeEncrypted:
+			if len(fileNameCipher) != 0 {
+				continue
+			}
+			if len(original) != 0 || len(extractionText) != 0 || len(proposalText) != 0 || len(countsText) != 0 || len(storedOriginalCipher) == 0 || len(storedExtractionCipher) == 0 || len(storedProposalCipher) == 0 || len(storedCountsCipher) == 0 {
+				return false, 0, errors.New("导入旧密文行形状无效")
+			}
+			decodedOriginal, err := decryptProtectedBytes(protector, importFieldScope(taskID, revision, key.id, "original_bytes"), storedOriginalCipher)
+			if err != nil {
+				return false, 0, errFilingDecryption
+			}
+			check := sha256.Sum256(decodedOriginal)
+			if !bytes.Equal(check[:], digest) {
+				return false, 0, errors.New("导入旧密文原件摘要核对失败")
+			}
+			for name, cipher := range map[string][]byte{"extraction": storedExtractionCipher, "proposal": storedProposalCipher, "counts": storedCountsCipher} {
+				if _, err := decryptProtectedBytes(protector, importFieldScope(taskID, revision, key.id, name), cipher); err != nil {
+					return false, 0, errFilingDecryption
+				}
+			}
+			fileNameCipher, err = encryptProtectedBytes(protector, fileNameScope, []byte(fileNameText))
+			if err != nil {
+				return false, 0, errFilingEncryption
+			}
+			if err := verifyBackfillRoundTrip(protector, fileNameScope, fileNameCipher, []byte(fileNameText)); err != nil {
+				return false, 0, err
+			}
+			tag, err := tx.Exec(ctx, `UPDATE filing_task_imports SET file_name=NULL, file_name_ciphertext=$2 WHERE id=$1 AND encryption='encrypted_v1' AND file_name_ciphertext IS NULL AND file_name=$3`, key.id, fileNameCipher, fileNameText)
+			if err != nil || tag.RowsAffected() != 1 {
+				return false, 0, errors.New("导入文件名回填更新冲突")
+			}
+		default:
+			return false, 0, errors.New("导入归档未知加密状态")
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, 0, err
+	}
+	return false, len(keys), nil
+}
+
+func encryptFilingTaskBatch(ctx context.Context, pool *pgxpool.Pool, protector *privacy.Protector) (bool, int, error) {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return false, 0, err
+	}
+	defer tx.Rollback(ctx)
+	rows, err := tx.Query(ctx, `SELECT id::text FROM filing_tasks WHERE encryption='plaintext' ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED`, encryptionBackfillBatch)
+	if err != nil {
+		return false, 0, err
+	}
+	keys := make([]idBackfillKey, 0, encryptionBackfillBatch)
+	for rows.Next() {
+		var key idBackfillKey
+		if err := rows.Scan(&key.id); err != nil {
+			rows.Close()
+			return false, 0, err
+		}
+		keys = append(keys, key)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return false, 0, err
+	}
+	rows.Close()
+	if len(keys) == 0 {
+		return true, 0, nil
+	}
+	for _, key := range keys {
+		var titleText, mode string
+		if err := tx.QueryRow(ctx, `SELECT COALESCE(title,''), encryption FROM filing_tasks WHERE id=$1 FOR UPDATE`, key.id).Scan(&titleText, &mode); err != nil {
 			return false, 0, err
 		}
 		if mode != encryptionModePlaintext {
 			continue
 		}
-		digestExpected := sha256.Sum256(original)
-		if !bytes.Equal(digestExpected[:], digest) {
-			return false, 0, errors.New("导入原件摘要核对失败")
+		if titleText == "" {
+			return false, 0, errors.New("任务标题旧明文为空")
 		}
-		originalScope := importFieldScope(taskID, revision, key.id, "original_bytes")
-		originalCipher, err := encryptProtectedBytes(protector, originalScope, original)
+		scope := taskTitleScope(key.id)
+		cipher, err := encryptProtectedBytes(protector, scope, []byte(titleText))
 		if err != nil {
 			return false, 0, errFilingEncryption
 		}
-		if err := verifyBackfillRoundTrip(protector, originalScope, originalCipher, original); err != nil {
+		if err := verifyBackfillRoundTrip(protector, scope, cipher, []byte(titleText)); err != nil {
 			return false, 0, err
 		}
-		fields := []struct {
-			name, text string
-			cipher     []byte
-		}{{"extraction", extractionText, nil}, {"proposal", proposalText, nil}, {"counts", countsText, nil}}
-		for index := range fields {
-			compact, err := compactProtectedJSON([]byte(fields[index].text))
-			if err != nil {
-				return false, 0, err
-			}
-			scope := importFieldScope(taskID, revision, key.id, fields[index].name)
-			cipher, err := encryptProtectedBytes(protector, scope, compact)
-			if err != nil {
-				return false, 0, errFilingEncryption
-			}
-			if err := verifyBackfillRoundTrip(protector, scope, cipher, compact); err != nil {
-				return false, 0, err
-			}
-			fields[index].cipher = cipher
-		}
-		tag, err := tx.Exec(ctx, `UPDATE filing_task_imports SET original_bytes=NULL, extraction=NULL, proposal=NULL, counts=NULL, original_plaintext_size=$2, original_bytes_ciphertext=$3, extraction_ciphertext=$4, proposal_ciphertext=$5, counts_ciphertext=$6, encryption=$7 WHERE id=$1 AND encryption='plaintext'`, key.id, len(original), originalCipher, fields[0].cipher, fields[1].cipher, fields[2].cipher, encryptionModeEncrypted)
+		tag, err := tx.Exec(ctx, `UPDATE filing_tasks SET title=NULL, title_ciphertext=$2, encryption=$3 WHERE id=$1 AND encryption='plaintext'`, key.id, cipher, encryptionModeEncrypted)
 		if err != nil || tag.RowsAffected() != 1 {
-			return false, 0, errors.New("导入归档回填更新冲突")
+			return false, 0, errors.New("任务标题回填更新冲突")
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, 0, err
+	}
+	return false, len(keys), nil
+}
+
+func encryptFilingApplicationBatch(ctx context.Context, pool *pgxpool.Pool, protector *privacy.Protector) (bool, int, error) {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return false, 0, err
+	}
+	defer tx.Rollback(ctx)
+	rows, err := tx.Query(ctx, `SELECT id::text FROM filing_task_import_applications WHERE encryption='plaintext' ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED`, encryptionBackfillBatch)
+	if err != nil {
+		return false, 0, err
+	}
+	keys := make([]idBackfillKey, 0, encryptionBackfillBatch)
+	for rows.Next() {
+		var key idBackfillKey
+		if err := rows.Scan(&key.id); err != nil {
+			rows.Close()
+			return false, 0, err
+		}
+		keys = append(keys, key)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return false, 0, err
+	}
+	rows.Close()
+	if len(keys) == 0 {
+		return true, 0, nil
+	}
+	for _, key := range keys {
+		var taskID, importID, changesText, mode string
+		if err := tx.QueryRow(ctx, `SELECT task_id::text, import_id::text, COALESCE(changes::text,''), encryption FROM filing_task_import_applications WHERE id=$1 FOR UPDATE`, key.id).Scan(&taskID, &importID, &changesText, &mode); err != nil {
+			return false, 0, err
+		}
+		if mode != encryptionModePlaintext {
+			continue
+		}
+		compact, err := compactProtectedJSON([]byte(changesText))
+		if err != nil {
+			return false, 0, err
+		}
+		scope := importApplicationChangesScope(taskID, importID, key.id)
+		cipher, err := encryptProtectedBytes(protector, scope, compact)
+		if err != nil {
+			return false, 0, errFilingEncryption
+		}
+		if err := verifyBackfillRoundTrip(protector, scope, cipher, compact); err != nil {
+			return false, 0, err
+		}
+		tag, err := tx.Exec(ctx, `UPDATE filing_task_import_applications SET changes=NULL, changes_ciphertext=$2, encryption=$3 WHERE id=$1 AND encryption='plaintext'`, key.id, cipher, encryptionModeEncrypted)
+		if err != nil || tag.RowsAffected() != 1 {
+			return false, 0, errors.New("导入采纳变更回填更新冲突")
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {

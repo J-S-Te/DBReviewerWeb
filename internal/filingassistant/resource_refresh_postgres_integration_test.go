@@ -73,16 +73,16 @@ func TestRefreshResourceVersionPostgresEncryptedAuditOldArtifactsAndReplay(t *te
 	if after.CurrentRevision != 2 || after.ResourceVersion != refreshLatestRV || after.ContentDigest != before.ContentDigest || !reflect.DeepEqual(before.Content, after.Content) {
 		t.Fatalf("真实刷新必须保留正文与原摘要: before=%+v after=%+v", before, after)
 	}
-	var source, summary, mode string
+	var source, mode string
 	var parent int64
-	var contentNull bool
+	var contentNull, summaryNull, summaryCipherNull bool
 	var digestSame bool
-	var newCipher []byte
-	if err := pool.QueryRow(t.Context(), `SELECT parent_revision, source, change_summary, encryption, content IS NULL, content_ciphertext, content_digest=(SELECT content_digest FROM filing_task_revisions WHERE task_id=$1 AND revision=1) FROM filing_task_revisions WHERE task_id=$1 AND revision=2`, created.TaskID).Scan(&parent, &source, &summary, &mode, &contentNull, &newCipher, &digestSame); err != nil {
+	var newCipher, summaryCipher []byte
+	if err := pool.QueryRow(t.Context(), `SELECT parent_revision, source, change_summary IS NULL, change_summary_ciphertext IS NULL, change_summary_ciphertext, encryption, content IS NULL, content_ciphertext, content_digest=(SELECT content_digest FROM filing_task_revisions WHERE task_id=$1 AND revision=1) FROM filing_task_revisions WHERE task_id=$1 AND revision=2`, created.TaskID).Scan(&parent, &source, &summaryNull, &summaryCipherNull, &summaryCipher, &mode, &contentNull, &newCipher, &digestSame); err != nil {
 		t.Fatal(err)
 	}
-	if parent != 1 || source != sourceResourceRefresh || summary != refreshSummary || mode != encryptionModeEncrypted || !contentNull || len(newCipher) == 0 || !digestSame || bytes.Contains(newCipher, []byte("生成测试大学")) || strings.Contains(summary, "生成测试大学") {
-		t.Fatalf("真实刷新修订错误: parent=%d source=%s summary=%s mode=%s null=%v len=%d same=%v", parent, source, summary, mode, contentNull, len(newCipher), digestSame)
+	if parent != 1 || source != sourceResourceRefresh || !summaryNull || summaryCipherNull || mode != encryptionModeEncrypted || !contentNull || len(newCipher) == 0 || len(summaryCipher) == 0 || !digestSame || bytes.Contains(newCipher, []byte("生成测试大学")) || bytes.Contains(summaryCipher, []byte(refreshSummary)) {
+		t.Fatalf("真实刷新修订错误: parent=%d source=%s summaryNull=%v summaryCipherNull=%v mode=%s null=%v len=%d same=%v", parent, source, summaryNull, summaryCipherNull, mode, contentNull, len(newCipher), digestSame)
 	}
 	var oldCipher []byte
 	if err := pool.QueryRow(t.Context(), `SELECT content_ciphertext FROM filing_task_revisions WHERE task_id=$1 AND revision=1`, created.TaskID).Scan(&oldCipher); err != nil {

@@ -18,10 +18,15 @@ func (s *postgresStore) insertRevision(ctx context.Context, tx pgx.Tx, taskID st
 	if err != nil {
 		return errFilingEncryption
 	}
+	// 变更摘要与正文同属一个不可变修订但使用不同scope；启用加密时两列都不得保留明文。
+	summaryCipher, err := s.encryptField(revisionSummaryScope(taskID, revision), []byte(summary))
+	if err != nil {
+		return errFilingEncryption
+	}
 	_, err = tx.Exec(ctx, `INSERT INTO filing_task_revisions
-		(task_id, revision, parent_revision, actor, source, change_summary, content, content_ciphertext, encryption, content_digest, unit_id, owner_user_id)
-		VALUES($1,$2,$3,$4,$5,$6,NULL,$7,$8,$9,$10,$11)`,
-		taskID, revision, parent, actor, source, summary, ciphertext, encryptionModeEncrypted, digest, unitID, ownerID)
+		(task_id, revision, parent_revision, actor, source, change_summary, change_summary_ciphertext, content, content_ciphertext, encryption, content_digest, unit_id, owner_user_id)
+		VALUES($1,$2,$3,$4,$5,NULL,$6,NULL,$7,$8,$9,$10,$11)`,
+		taskID, revision, parent, actor, source, summaryCipher, ciphertext, encryptionModeEncrypted, digest, unitID, ownerID)
 	return err
 }
 
