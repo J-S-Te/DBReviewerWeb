@@ -63,6 +63,8 @@ func TestAssistantTaskAccess(t *testing.T) {
 		{AssistantTaskDeepCheckJobList, prefix + "/tasks/11111111-1111-4111-8111-111111111111/deep-check-jobs"},
 		{AssistantTaskDeepCheckJob, prefix + "/tasks/11111111-1111-4111-8111-111111111111/deep-check-jobs/22222222-2222-4222-8222-222222222222"},
 		{AssistantTaskDeepCheckJobCancel, prefix + "/tasks/11111111-1111-4111-8111-111111111111/deep-check-jobs/22222222-2222-4222-8222-222222222222/cancel"},
+		{AssistantTaskFormalLinkCreate, prefix + "/tasks/11111111-1111-4111-8111-111111111111/formal-links"},
+		{AssistantTaskFormalLinkList, prefix + "/tasks/11111111-1111-4111-8111-111111111111/formal-links"},
 		{AssistantTaskImport, prefix + "/tasks/11111111-1111-4111-8111-111111111111/imports/22222222-2222-4222-8222-222222222222"},
 		{AssistantTaskImportOriginal, prefix + "/tasks/11111111-1111-4111-8111-111111111111/imports/22222222-2222-4222-8222-222222222222/original"},
 		{AssistantTaskImportApply, prefix + "/tasks/11111111-1111-4111-8111-111111111111/imports/22222222-2222-4222-8222-222222222222/apply"},

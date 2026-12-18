@@ -151,6 +151,8 @@ type dataStore interface {
 	createDeepCheck(ctx context.Context, unitID, ownerID string, record storedDeepCheck) (storedDeepCheck, error)
 	getDeepCheck(ctx context.Context, unitID, ownerID, taskID, checkID string) (storedDeepCheck, error)
 	listDeepChecks(ctx context.Context, unitID, ownerID, taskID string, limit int, after *listPosition) ([]deepCheckSummary, *listPosition, error)
+	bindFormalLink(ctx context.Context, unitID, ownerID, organizationSubject string, cmd formalLinkBindCommand) (formalLink, bool, error)
+	listFormalLinks(ctx context.Context, unitID, ownerID, taskID string) ([]formalLink, error)
 	createDeepCheckJob(ctx context.Context, unitID, ownerID string, cmd createDeepCheckJobCommand) (deepCheckJob, bool, error)
 	getDeepCheckJob(ctx context.Context, unitID, ownerID, taskID, jobID string) (deepCheckJob, error)
 	listDeepCheckJobs(ctx context.Context, unitID, ownerID, taskID string, limit int, after *listPosition) ([]deepCheckJob, *listPosition, error)

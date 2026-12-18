@@ -2,7 +2,7 @@
 openapi: 3.0.3
 info:
   title: 等保管理端业务接口
-  version: 1.48.0
+  version: 1.49.0
 servers:
 - url: "/api/v1"
 security:
@@ -10060,6 +10060,38 @@ paths:
                 "$ref": "#/components/schemas/Error"
         default:
           "$ref": "#/components/responses/Error"
+  "/operator/filing-assistant/tasks/{id}/formal-links":
+    parameters:
+    - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    post:
+      servers: [{url: /api}]
+      operationId: operatorAssistantFormalLinkCreate
+      summary: 将任务对象显式关联到同单位正式filing办件（只写平台链接表）
+      description: 仅同账号同单位运营者。objectIndex必须是当前任务内容合法对象下标；filingId必须存在kind=filing且organization_name与可信会话Subject单位名称逐字符精确一致（不接受客户端覆盖）；不满足统一404。只保存link标识/注记/创建元数据，不复制正式案件正文/审核/附件，不调用模型/助手/审核，不提交或变更正式流程。同task+object仅一条当前link：同filing重复POST幂等返回原link 200（不改note/创建时间，归档任务也允许该只读幂等）；已有另一filing返回409 link_exists不静默覆盖；无link的新绑定在归档任务409 task_archived。任务执行对象由task/unit/owner固定，不信任客户端归属。
+      requestBody: {required: true, content: {application/json: {schema: {type: object, additionalProperties: false, required: [objectIndex, filingId], properties: {objectIndex: {type: integer, minimum: 0, maximum: 1000000}, filingId: {type: string, format: uuid}, note: {type: string, maxLength: 200, description: 仅用户注记，不含控制字符；省略为空串，不能用于更新已有link}}}}}}
+      responses:
+        '201': {description: '新建关联；X-Filing-Link-Created=true', headers: {X-Filing-Link-Created: {schema: {type: string, enum: ['true']}}}, content: {application/json: {schema: {"$ref": "#/components/schemas/FilingTaskFormalLink"}}}}
+        '200': {description: '已存在同对象+同filing，原样幂等返回；X-Filing-Link-Created=false', headers: {X-Filing-Link-Created: {schema: {type: string, enum: ['false']}}}, content: {application/json: {schema: {"$ref": "#/components/schemas/FilingTaskFormalLink"}}}}
+        '400': {description: invalid_input：非空query、额外/缺失字段、objectIndex类型/范围/对象不存在、filingId非UUID、note类型/长度/控制字符。任务路径UUID畸形按既有约定404。, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '401': {description: authentication_required, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '403': {description: permission_denied（非运营者或缺可信会话单位名称）, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '404': {description: 任务不存在/跨任务/跨账号单位，或正式filing不存在/错误kind/外单位/名称非精确一致，统一not_found，不透露存在性, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '409': {description: task_archived（归档任务新绑定）或link_exists（对象已有另一正式件，需显式核对，当前无静默替换/DELETE接口）, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '503': {description: storage_unavailable, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        default: {"$ref": "#/components/responses/Error"}
+    get:
+      servers: [{url: /api}]
+      operationId: operatorAssistantFormalLinkList
+      summary: 只读返回当前任务各对象正式办件关联及少量公开当前元数据
+      description: 同归属运营者只读，归档任务仍可查看。每对象最多一条当前link，按objectIndex/createdAt/id稳定排序；公开字段仅linkId/taskId/objectIndex/filingId/当前systemName/organizationName/status/用户note/createdBy/createdAt。不返回正式流程审核意见、附件、材料、正文、版本/提交状态等内部信息。正式案件名称/状态变化实时反映但不会删除或重写历史link；链接独立于草稿修订，保存/恢复/推进不改link。无link返回items:[]。
+      responses:
+        '200': {description: 当前链接列表, content: {application/json: {schema: {"$ref": "#/components/schemas/FilingTaskFormalLinkPage"}}}}
+        '400': {description: invalid_input：任何query参数, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '401': {description: authentication_required, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '403': {description: permission_denied, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '404': {description: 任务不存在/畸形UUID/跨归属统一not_found且不返回其他单位业务, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '503': {description: storage_unavailable, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        default: {"$ref": "#/components/responses/Error"}
   "/operator/filing-assistant/tasks/{id}/handoffs":
     parameters:
     - name: id
@@ -22013,6 +22045,27 @@ components:
       properties:
         items: {type: array, items: {"$ref": "#/components/schemas/FilingTaskDeepCheckJob"}}
         nextCursor: {type: string}
+    FilingTaskFormalLink:
+      type: object
+      additionalProperties: false
+      required: [linkId, taskId, objectIndex, filingId, systemName, organizationName, status, note, createdBy, createdAt]
+      properties:
+        linkId: {type: string, format: uuid}
+        taskId: {type: string, format: uuid}
+        objectIndex: {type: integer, minimum: 0}
+        filingId: {type: string, format: uuid}
+        systemName: {type: string, description: 当前正式办件公开系统名，改名不重写link}
+        organizationName: {type: string, description: 当前正式办件公开单位名，仅绑定校验使用可信会话Subject}
+        status: {type: string, description: 当前正式filing状态，只读快照不是提交回执}
+        note: {type: string, maxLength: 200}
+        createdBy: {type: string, format: uuid}
+        createdAt: {type: string, format: date-time}
+    FilingTaskFormalLinkPage:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items: {type: array, items: {"$ref": "#/components/schemas/FilingTaskFormalLink"}}
   responses:
     PublicationAttachmentDownload:
       description: 文件或浏览器请求范围内的文件字节
