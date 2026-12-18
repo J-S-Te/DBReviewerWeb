@@ -141,6 +141,9 @@ type dataStore interface {
 	listImports(ctx context.Context, unitID, ownerID, taskID string, limit int, after *listPosition) ([]importSummary, *listPosition, error)
 	getImportOriginal(ctx context.Context, unitID, ownerID, taskID, importID string) (importOriginal, error)
 	checkImportQuota(ctx context.Context, unitID, ownerID, taskID string, incoming int64) error
+	checkDeepCheckQuota(ctx context.Context, unitID, ownerID, taskID string) error
+	createDeepCheck(ctx context.Context, unitID, ownerID string, record storedDeepCheck) (storedDeepCheck, error)
+	getDeepCheck(ctx context.Context, unitID, ownerID, taskID, checkID string) (storedDeepCheck, error)
 	applyImport(ctx context.Context, unitID, ownerID string, cmd importApplyCommand) (Receipt, error)
 	undoImport(ctx context.Context, unitID, ownerID string, cmd importUndoCommand) (Receipt, error)
 }

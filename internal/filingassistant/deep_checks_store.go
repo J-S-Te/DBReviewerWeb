@@ -1,0 +1,138 @@
+package filingassistant
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// checkDeepCheckQuota 上传前/审核前的非权威门禁，避免记录已满时仍调用外部服务；权威检查仍在归档事务内。
+func (s *postgresStore) checkDeepCheckQuota(ctx context.Context, unitID, ownerID, taskID string) error {
+	var exists bool
+	if err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM filing_tasks WHERE id=$1 AND unit_id=$2 AND owner_user_id=$3)`, taskID, unitID, ownerID).Scan(&exists); err != nil {
+		return err
+	}
+	if !exists {
+		return errNotFound
+	}
+	var count int64
+	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM filing_task_deep_checks WHERE task_id=$1 AND unit_id=$2 AND owner_user_id=$3`, taskID, unitID, ownerID).Scan(&count); err != nil {
+		return err
+	}
+	if count >= maxDeepChecksPerTask {
+		return quotaError(quotaDimensionDeepChecks, maxDeepChecksPerTask)
+	}
+	return nil
+}
+
+// createDeepCheck 只插入一次性检查归档和元数据审计，不修改任务、修订、草稿、导入、正式案件或预审表。
+func (s *postgresStore) createDeepCheck(ctx context.Context, unitID, ownerID string, record storedDeepCheck) (storedDeepCheck, error) {
+	inputDigest, err := decodeDigest(record.InputDigest)
+	if err != nil {
+		return storedDeepCheck{}, err
+	}
+	resultDigest, err := decodeDigest(record.ResultDigest)
+	if err != nil {
+		return storedDeepCheck{}, err
+	}
+	if record.Result.Status != deepCheckComplete && record.Result.Status != deepCheckPartial || record.Result.Coverage.Status != record.Result.Status {
+		return storedDeepCheck{}, errDeepAuditProtocol
+	}
+	coverage, err := json.Marshal(record.Result.Coverage)
+	if err != nil {
+		return storedDeepCheck{}, err
+	}
+	conclusions, err := json.Marshal(record.Result.Conclusions)
+	if err != nil {
+		return storedDeepCheck{}, err
+	}
+	issues, err := json.Marshal(record.Result.Issues)
+	if err != nil {
+		return storedDeepCheck{}, err
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return storedDeepCheck{}, err
+	}
+	defer tx.Rollback(ctx)
+	var exists bool
+	err = tx.QueryRow(ctx, `SELECT true FROM filing_tasks WHERE id=$1 AND unit_id=$2 AND owner_user_id=$3 FOR UPDATE`, record.TaskID, unitID, ownerID).Scan(&exists)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return storedDeepCheck{}, errNotFound
+	}
+	if err != nil {
+		return storedDeepCheck{}, err
+	}
+	// 任务行锁串行化同一任务的归档计数与插入；检查绑定的是请求开始时的不可变修订，允许审核期间任务前进。
+	var count int64
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM filing_task_deep_checks WHERE task_id=$1 AND unit_id=$2 AND owner_user_id=$3`, record.TaskID, unitID, ownerID).Scan(&count); err != nil {
+		return storedDeepCheck{}, err
+	}
+	if count >= maxDeepChecksPerTask {
+		return storedDeepCheck{}, quotaError(quotaDimensionDeepChecks, maxDeepChecksPerTask)
+	}
+	var createdAt time.Time
+	var checkID string
+	err = tx.QueryRow(ctx, `INSERT INTO filing_task_deep_checks
+		(task_id, unit_id, owner_user_id, revision, object_index, resource_version, input_digest, result_digest, status, coverage, conclusions, issues)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11::jsonb,$12::jsonb) RETURNING id::text, created_at`,
+		record.TaskID, unitID, ownerID, record.Revision, record.ObjectIndex, record.ResourceVersion, inputDigest, resultDigest, record.Result.Status, string(coverage), string(conclusions), string(issues)).Scan(&checkID, &createdAt)
+	if err != nil {
+		return storedDeepCheck{}, err
+	}
+	// 审计仅绑定查询快照与执行者，不记为一次任务修订，不写幂等请求表。
+	if _, err := tx.Exec(ctx, `INSERT INTO filing_task_audit
+		(task_id, unit_id, owner_user_id, actor_user_id, action, operation_id, base_revision, result_revision, restore_from_revision, changed, source, resource_version)
+		VALUES($1,$2,$3,$4,'deep_check',$5,$6,$6,NULL,false,'deep_selfcheck',$7)`,
+		record.TaskID, unitID, ownerID, ownerID, checkID, record.Revision, record.ResourceVersion); err != nil {
+		return storedDeepCheck{}, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return storedDeepCheck{}, err
+	}
+	record.ID, record.CreatedAt = checkID, createdAt
+	return record, nil
+}
+
+func (s *postgresStore) getDeepCheck(ctx context.Context, unitID, ownerID, taskID, checkID string) (storedDeepCheck, error) {
+	var check storedDeepCheck
+	var inputDigest, resultDigest []byte
+	var coverageText, conclusionsText, issuesText string
+	err := s.pool.QueryRow(ctx, `SELECT id::text, task_id::text, revision, object_index, resource_version, input_digest, result_digest, status, coverage::text, conclusions::text, issues::text, created_at
+		FROM filing_task_deep_checks WHERE id=$1 AND task_id=$2 AND unit_id=$3 AND owner_user_id=$4`, checkID, taskID, unitID, ownerID).Scan(
+		&check.ID, &check.TaskID, &check.Revision, &check.ObjectIndex, &check.ResourceVersion, &inputDigest, &resultDigest, &check.Result.Status,
+		&coverageText, &conclusionsText, &issuesText, &check.CreatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return storedDeepCheck{}, errNotFound
+	}
+	if err != nil {
+		return storedDeepCheck{}, err
+	}
+	if err := json.Unmarshal([]byte(coverageText), &check.Result.Coverage); err != nil {
+		return storedDeepCheck{}, err
+	}
+	if err := json.Unmarshal([]byte(conclusionsText), &check.Result.Conclusions); err != nil {
+		return storedDeepCheck{}, err
+	}
+	if err := json.Unmarshal([]byte(issuesText), &check.Result.Issues); err != nil {
+		return storedDeepCheck{}, err
+	}
+	if check.Result.Coverage.Gaps == nil {
+		check.Result.Coverage.Gaps = []deepCheckGap{}
+	}
+	if check.Result.Coverage.Limitations == nil {
+		check.Result.Coverage.Limitations = []string{}
+	}
+	if check.Result.Conclusions == nil {
+		check.Result.Conclusions = []deepCheckConclusion{}
+	}
+	if check.Result.Issues == nil {
+		check.Result.Issues = []deepCheckIssue{}
+	}
+	check.InputDigest = digestHex(inputDigest)
+	check.ResultDigest = digestHex(resultDigest)
+	return check, nil
+}

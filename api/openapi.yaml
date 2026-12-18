@@ -2,7 +2,7 @@
 openapi: 3.0.3
 info:
   title: 等保管理端业务接口
-  version: 1.37.0
+  version: 1.38.0
 servers:
 - url: "/api/v1"
 security:
@@ -9835,6 +9835,101 @@ paths:
                   - "$ref": "#/components/schemas/FilingTaskUndoConflict"
                   - "$ref": "#/components/schemas/FilingTaskQuotaExceeded"
                   - "$ref": "#/components/schemas/Error"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/operator/filing-assistant/tasks/{id}/deep-checks":
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    post:
+      servers: [{url: /api}]
+      operationId: operatorAssistantTaskDeepCheckCreate
+      summary: 对当前草稿对象双件执行一次性只读深度自查并归档公开结果投影
+      description: 同步执行。先固定任务修订与资源版本，从助手导出当前对象 DOCX 备案表和 DOCX 定级报告（忽略 DOC），再以 reviewProfile=comprehensive、authorizeText=false、authorizeImages=false 调用审核端 /v1/audits。默认仅本地规则，不外发模型。只归档一次性检查及元数据审计，不写回草稿，不新增修订、不创建正式案件/预审、不调用提交。每次成功请求产生新检查记录，无 operationId。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/FilingTaskDeepCheckInput"
+      responses:
+        '201':
+          description: 已保存的不可变检查投影；status=complete仅表示本次执行覆盖完整，status=partial或issues=[]/conclusions=[]均不代表通过、审批或风险已消除
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/FilingTaskDeepCheck"
+        '400':
+          description: 请求字段/对象下标/草稿结构不合法 invalid_input；不调用提供方、不归档
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '409':
+          description: expectedRevision过期 revision_conflict，或该任务已有100条自查记录 quota_exceeded(dimension=deep_checks)；失败不保存伪结果
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/FilingTaskRevisionConflict"
+                  - "$ref": "#/components/schemas/FilingTaskQuotaExceeded"
+                  - "$ref": "#/components/schemas/Error"
+        '502':
+          description: assistant_failed（导出异常/无效压缩包）或 reviewer_failed（审核返回异常、超限或非法NDJSON/事件/终态）；不归档
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '503':
+          description: assistant_unavailable或reviewer_unavailable（未配置、网络失败、繁忙或上游暂不可用）；不归档
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '504':
+          description: assistant_timeout或reviewer_timeout；不归档
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/operator/filing-assistant/tasks/{id}/deep-checks/{checkId}":
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    - name: checkId
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    get:
+      servers: [{url: /api}]
+      operationId: operatorAssistantTaskDeepCheckGet
+      summary: 按同账号同单位读取当时修订与对象的不可变深度自查投影
+      description: 只读返回安全投影。任务后来前进不会使旧检查失效或改变其status/coverage/resultDigest；不存在、跨账号、跨单位或跨任务统一404。不接受查询参数。
+      responses:
+        '200':
+          description: 与创建成功相同的完整只读投影，不含原件、模型过程、未发布疑点或内部监管数据
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/FilingTaskDeepCheck"
+        '400':
+          description: 非空/未知查询参数 invalid_input
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '404':
+          description: 任务/检查不存在或跨归属统一 not_found，不泄露存在性
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
         default:
           "$ref": "#/components/responses/Error"
   "/operator/filing-assistant/validate":
@@ -20623,12 +20718,12 @@ components:
       properties:
         code: {type: string, enum: [quota_exceeded]}
         message: {type: string, description: 固定可展示文案，前端可按 dimension 映射操作提示}
-        dimension: {type: string, enum: [tasks, revisions, imports, import_bytes]}
+        dimension: {type: string, enum: [tasks, revisions, imports, import_bytes, deep_checks]}
         limit:
           type: integer
           format: int64
           enum: [100, 300, 30, 209715200]
-          description: 固定配对：tasks=100（单位+账号任务数）、revisions=300（每任务）、imports=30（每任务）、import_bytes=209715200（每任务累计原件字节，200 MiB）
+          description: '固定配对：tasks=100（单位+账号任务数）、revisions=300（每任务）、imports=30（每任务）、import_bytes=209715200（每任务累计原件字节，200 MiB）、deep_checks=100（每任务深度自查记录数）'
     FilingTaskGenerationInput:
       type: object
       additionalProperties: false
@@ -20904,6 +20999,115 @@ components:
           minItems: 1
           description: 采纳后已被后续修改的目标字段定位；不返回候选值或当前正文
           items: {"$ref": "#/components/schemas/FilingTaskFieldLocator"}
+    FilingTaskDeepCheckInput:
+      type: object
+      additionalProperties: false
+      required: [expectedRevision]
+      properties:
+        expectedRevision: {type: integer, format: int64, minimum: 1, description: '必须等于发起时的任务当前修订'}
+        objectIndex: {type: integer, minimum: 0, maximum: 1000000, description: '可选零基对象下标；省略使用当前任务选中对象'}
+    FilingTaskDeepCheckGap:
+      type: object
+      additionalProperties: false
+      required: [reason]
+      properties:
+        kind: {type: string, description: '审核公开的缺口类别，如unreadable/no_text_layer/visual_unverified/field_unverified/model_incomplete/budget_skipped/execution_failed'}
+        reason: {type: string, description: '未完成核验的公开原因'}
+        attachmentId: {type: string}
+        fileName: {type: string}
+        scopeId: {type: string}
+        location: {type: string}
+    FilingTaskDeepCheckWordAnchor:
+      type: object
+      additionalProperties: false
+      properties:
+        paragraph: {type: integer}
+        table: {type: integer}
+        row: {type: integer}
+        column: {type: integer}
+        tableIndex: {type: integer}
+        rawRow: {type: integer}
+        rawCol: {type: integer}
+    FilingTaskDeepCheckEvidence:
+      type: object
+      additionalProperties: false
+      properties:
+        attachmentId: {type: string, description: '本次导出送审的固定附件标识'}
+        fileName: {type: string, description: '固定DOCX名称，不采用客户端文件名'}
+        scopeId: {type: string}
+        location: {type: string, description: '材料内公开定位，如章节/表格/单元格描述'}
+        quote: {type: string, description: '已发布结论/问题的原件引文，仅作为核对证据'}
+        kind: {type: string}
+        highlightSnippet: {type: string}
+        anchorRole: {type: string}
+        visualRegionId: {type: string}
+        wordAnchor: {"$ref": "#/components/schemas/FilingTaskDeepCheckWordAnchor"}
+    FilingTaskDeepCheckConclusion:
+      type: object
+      additionalProperties: false
+      required: [id, title, conclusion, evidence]
+      properties:
+        id: {type: string}
+        domain: {type: string}
+        domainLabel: {type: string}
+        title: {type: string}
+        conclusion: {type: string, description: '审核最终公开结论类别；不是平台审批结果'}
+        reason: {type: string}
+        change: {type: string}
+        ruleIds: {type: array, items: {type: string}}
+        sources: {type: array, items: {type: string}}
+        evidence: {type: array, items: {"$ref": "#/components/schemas/FilingTaskDeepCheckEvidence"}}
+    FilingTaskDeepCheckIssue:
+      type: object
+      additionalProperties: false
+      required: [issueId, kind, status, message, source, evidence]
+      properties:
+        issueId: {type: string}
+        ruleId: {type: string}
+        code: {type: string}
+        field: {type: string}
+        subject: {type: string}
+        place: {type: string}
+        kind: {type: string}
+        status: {type: string}
+        message: {type: string}
+        source: {type: string}
+        expected: {type: string}
+        actual: {type: string}
+        wrong: {type: string}
+        correct: {type: string}
+        evidence: {type: array, items: {"$ref": "#/components/schemas/FilingTaskDeepCheckEvidence"}}
+    FilingTaskDeepCheckCoverage:
+      type: object
+      additionalProperties: false
+      required: [status, gaps, limitations, reviewed, unresolved]
+      description: '已查/未查说明：reviewed为已执行综合核验明细数，unresolved为其中未解决数，gaps与limitations为未完成范围；不是通过率'
+      properties:
+        status: {type: string, enum: [complete, partial], description: '与顶层status相同，仅执行覆盖完整度'}
+        gaps: {type: array, items: {"$ref": "#/components/schemas/FilingTaskDeepCheckGap"}}
+        limitations: {type: array, items: {type: string}}
+        reviewed: {type: integer, minimum: 0}
+        unresolved: {type: integer, minimum: 0}
+        materialNotice: {type: string, description: '材料配对或缺失范围的可公开提示'}
+    FilingTaskDeepCheck:
+      type: object
+      additionalProperties: false
+      description: '一次性只读深度自查的不可变安全投影。没有passed/approved字段；HTTP 200、complete或空issues均不是平台通过或审批结论'
+      required: [checkId, kind, taskId, revision, objectIndex, resourceVersion, inputDigest, resultDigest, status, coverage, conclusions, issues, createdAt]
+      properties:
+        checkId: {type: string, format: uuid}
+        kind: {type: string, enum: [deep_check]}
+        taskId: {type: string, format: uuid}
+        revision: {type: integer, format: int64, minimum: 1}
+        objectIndex: {type: integer, minimum: 0}
+        resourceVersion: {type: string}
+        inputDigest: {type: string, pattern: '^[0-9a-f]{64}$', description: '本次固定导出请求与双件DOCX输入摘要'}
+        resultDigest: {type: string, pattern: '^[0-9a-f]{64}$', description: '归档公开结果投影的SHA-256'}
+        status: {type: string, enum: [complete, partial], description: 'complete仅表示覆盖完整执行，partial表示存在未完成核验；二者均非通过/未通过判定'}
+        coverage: {"$ref": "#/components/schemas/FilingTaskDeepCheckCoverage"}
+        conclusions: {type: array, items: {"$ref": "#/components/schemas/FilingTaskDeepCheckConclusion"}}
+        issues: {type: array, items: {"$ref": "#/components/schemas/FilingTaskDeepCheckIssue"}}
+        createdAt: {type: string, format: date-time}
   responses:
     PublicationAttachmentDownload:
       description: 文件或浏览器请求范围内的文件字节

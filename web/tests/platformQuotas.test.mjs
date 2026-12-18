@@ -19,6 +19,7 @@ test('quota_exceeded 只按公开 dimension/limit 映射四种上限，明确未
     ['revisions', 300, /修订数量已达上限（300 版）.*写入未发生.*未修改任何版本.*暂不支持自动清理历史版本/],
     ['imports', 30, /导入记录已达上限（30 次）.*未上传成功、未生成候选或修订.*暂不支持自动清理或删除旧导入/],
     ['import_bytes', 209715200, /原件已达容量上限.*约 200 MiB.*未上传成功、未生成候选或修订.*不会自动删除原件或承诺自动清理/],
+    ['deep_checks', 100, /深度自查归档数量已达上限（100 条）.*未执行完成.*未保存新的检查记录或修改任何草稿、正式案件.*暂不支持自动清理旧检查/],
   ]
   for (const [dimension, limit, pattern] of expectations) {
     const error = quota(dimension, limit)

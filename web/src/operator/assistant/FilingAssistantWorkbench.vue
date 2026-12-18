@@ -42,6 +42,7 @@ import FilingField from './FilingField.vue'
 import { automatic, batchPart, newBatch, newObject, newPage, numberedPages, type Batch } from './batch'
 import { addressID, addressLine, addressParts, groupCells } from './cells'
 import PreflightDialog from './PreflightDialog.vue'
+import DeepCheckPanel from './DeepCheckPanel.vue'
 import {
   assistantRequest, conflictingObjects, draftKey, relatedFields, inactiveFields, reuseOptions,
   fieldIssues, retainedFields, optionValues, proofIDs, proofData,
@@ -52,16 +53,17 @@ import {
 
 const panels = {
   interview: '访谈与事实', import: '导入 Word（旧版）', draft_set: '整套起草', grade: '定级与清单',
-  extract: '审核取证（平台）', ocr: '证明识别', selfcheck: '跨材料自查', portal: '历史与补正', library: '草稿与资料', preview: 'Word 预览',
+  extract: '审核取证（平台）', ocr: '证明识别', selfcheck: '跨材料自查', deepcheck: '草稿深度自查', portal: '历史与补正', library: '草稿与资料', preview: 'Word 预览',
 }
 type Tool = keyof typeof panels
 const shortcuts: Tool[][] = [
-  ['extract', 'interview', 'import', 'draft_set'], ['grade', 'ocr', 'selfcheck'], ['portal', 'library'],
+  ['extract', 'interview', 'import', 'draft_set'], ['grade', 'ocr', 'selfcheck', 'deepcheck'], ['portal', 'library'],
 ]
 const tool = ref<Tool>()
 const incoming = shallowRef<File>()
 const panelError = ref('')
 const platformImportBusy = ref(false)
+const deepCheckBusy = ref(false)
 const changedElsewhere = ref(false)
 let saved: string | null = null
 const activeTask = ref<TaskDetail | null>(null)
@@ -227,6 +229,11 @@ function jump(id: string, sheetIndex?: number) {
   openTool()
   const currentPage = pages.value.findIndex(p => p.slot === subject.value.current)
   void locate(id, { fieldId: id, sheetIndex: sheetIndex ?? currentPage, message: '', code: 'warning' })
+}
+/** 深度自查问题仅在所属字段存在时返回工作台定位；无字段的仅展示章节/材料定位。 */
+function locateDeepCheck(fieldId: string) {
+  if (!guideIndex.value.has(fieldId)) return
+  jump(fieldId)
 }
 
 /**
@@ -446,6 +453,7 @@ const dataSheet = computed(() => subject.value.sheets[subject.value.current]!)
 const values = computed<Values>(() => ({
   ...batch.value.shared.values, ...subject.value.values, ...dataSheet.value.values,
 }))
+const draftFingerprint = computed(() => contentFingerprint(batchSnapshot(batch.value)))
 const addressOpen = ref(false)
 const addressInput = ref<string>()
 const addressText = computed(() => addressInput.value ?? addressLine(values.value))
@@ -994,6 +1002,7 @@ function applyImportTaskDetail(detail: TaskDetail, change: ImportTaskChange) {
 /** 审核取证或采纳/撤销写入进行中、结果未知时不允许关闭面板丢失核对上下文。 */
 function closeToolDialog() {
   if (tool.value === 'extract' && platformImportBusy.value) return
+  if (tool.value === 'deepcheck' && deepCheckBusy.value) return
   openTool()
 }
 
@@ -1940,6 +1949,10 @@ onScopeDispose(() => {
           :task-id="activeTask?.id || ''" :current-revision="taskSaveState.confirmedRevision ?? activeTask?.currentRevision ?? 0"
           :selected-object-index="batch.selected" :prepare="platformCheckTarget" :commit-task-detail="applyImportTaskDetail"
           @busy="platformImportBusy = $event" />
+        <DeepCheckPanel v-else-if="tool === 'deepcheck'" :guides="guides" :owner="owner" :task-id="activeTask?.id || ''"
+          :current-revision="taskSaveState.confirmedRevision ?? activeTask?.currentRevision ?? 0"
+          :selected-object-index="batch.selected" :draft-fingerprint="draftFingerprint" :prepare="platformCheckTarget"
+          @busy="deepCheckBusy = $event" @locate="locateDeepCheck" />
         <MaterialTools v-else-if="tool === 'import' || tool === 'ocr' || tool === 'preview'"
           :guides="guides" :values="values" :pages="pages" :mode="tool"
           :incoming="incoming" @merge="mergeFields" @reset-error="panelError = ''" @locate="jump" />
