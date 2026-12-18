@@ -1,5 +1,6 @@
 import { inactiveFields, optionValues, proofIDs, type Guide, type Values } from './fields.ts'
 import { selectedChanges } from './librarySelection.ts'
+import type { DeferReason, GuidanceStateV1 } from './guidanceState.ts'
 
 export const stages = ['业务介绍', '服务与访问', '云和移动', '承载数据', '影响分析'] as const
 
@@ -216,4 +217,142 @@ export function confirmInterview(
   }
   const source = Object.fromEntries(rows.map(row => [row.id, row.after]))
   return selectedChanges(selected, source, values, guides)
+}
+
+/** 返回访谈问题的阶段与问句；非访谈问题返回 undefined。 */
+export function promptFor(id: string) {
+  const entry = prompts.find(([, fieldId]) => fieldId === id)
+  return entry ? { stage: entry[0], prompt: entry[2] } : undefined
+}
+
+/**
+ * 用途 计算一个回答或暂缓项的事实依据指纹：指引规则、当前原件值、适用条件和所选来源。
+ * 参数 guides、values、answers、sources 与 id 描述当前访谈上下文。
+ * 返回值 稳定字符串；依据变化后旧回答不会被当成已答，也不会自动采用。
+ */
+export function answerBasis(guides: Guide[], values: Values, answers: Values, sources: Values, id: string) {
+  const guide = guides.find(item => item.fieldId === id)
+  if (!guide) return ''
+  const merged = { ...values, ...answers }
+  const hidden = inactiveFields(guides, merged)
+  const parent = guide.showWhen ? { fieldId: guide.showWhen.fieldId, value: merged[guide.showWhen.fieldId] ?? '' } : null
+  const sourceId = sources[id] ?? ''
+  const source = sourceId ? { fieldId: sourceId, value: merged[sourceId] ?? '' } : null
+  return JSON.stringify({ guide: { fieldId: guide.fieldId, docType: guide.docType ?? '', section: guide.section ?? '',
+    validatorRule: guide.validatorRule ?? null, showWhen: guide.showWhen ?? null, fact: guide.fact ?? '' },
+    applicable: !hidden.has(id), formal: values[id] ?? '', parent, source })
+}
+
+export interface PendingQuestion { stage: number; guide: Guide; prompt: string; stale: boolean; prior: string }
+export interface AnsweredQuestion { id: string; stage: number; section: string; prompt: string; answer: string; source: string;
+  active: boolean; adopted: boolean; needsReview: boolean; applicable: boolean }
+export interface DeferredQuestion { id: string; stage: number; section: string; prompt: string; reason: DeferReason;
+  active: boolean; applicable: boolean }
+/**
+ * 用途 从未确认草稿派生待答、已回答和暂缓列表：答案/依据未变的问题不重复作为待答，旧回答不被误当已确认。
+ * 参数 guides、values 为当前上下文，state 为已校验的访谈草稿。
+ * 返回值 仅供展示和交互，不修改正式字段。
+ */
+export function interviewGuidanceView(guides: Guide[], values: Values, state: GuidanceStateV1) {
+  const visible = questions(guides, values, state.answers)
+  const visibleIds = new Set(visible.map(item => item.guide.fieldId))
+  const index = new Map(guides.map(guide => [guide.fieldId, guide]))
+  const basisFor = (id: string) => answerBasis(guides, values, state.answers, state.sources, id)
+  const answered: AnsweredQuestion[] = []
+  const activeAnswered = new Set<string>()
+  for (const [id, answer] of Object.entries(state.answers)) {
+    const prompt = promptFor(id), guide = index.get(id)
+    if (!prompt || !guide || !answer.trim()) continue
+    const active = state.basis[id] === basisFor(id)
+    const adopted = (values[id] ?? '').trim() === answer.trim()
+    if (active || adopted) activeAnswered.add(id)
+    answered.push({ id, stage: prompt.stage, section: guide.section ?? id, prompt: prompt.prompt, answer,
+      source: state.sources[id] ?? '', active, adopted, needsReview: !active && !adopted, applicable: visibleIds.has(id) })
+  }
+  for (const [id, value] of Object.entries(state.adopted)) {
+    if (Object.hasOwn(state.answers, id)) continue
+    const prompt = promptFor(id), guide = index.get(id)
+    if (!prompt || !guide || !value.trim()) continue
+    const matches = (values[id] ?? '').trim() === value.trim()
+    if (matches) activeAnswered.add(id)
+    answered.push({ id, stage: prompt.stage, section: guide.section ?? id, prompt: prompt.prompt, answer: value,
+      source: '', active: matches, adopted: matches, needsReview: !matches, applicable: visibleIds.has(id) })
+  }
+  const deferred: DeferredQuestion[] = []
+  const activeDeferred = new Set<string>()
+  for (const [id, entry] of Object.entries(state.deferred)) {
+    const prompt = promptFor(id), guide = index.get(id)
+    if (!prompt || !guide) continue
+    const active = entry.basis === basisFor(id)
+    if (active) activeDeferred.add(id)
+    deferred.push({ id, stage: prompt.stage, section: guide.section ?? id, prompt: prompt.prompt, reason: entry.reason,
+      active, applicable: visibleIds.has(id) })
+  }
+  const pending: PendingQuestion[] = visible.flatMap(({ stage, guide, prompt }) => {
+    const id = guide.fieldId
+    if (activeAnswered.has(id) || activeDeferred.has(id)) return []
+    const prior = state.answers[id] ?? ''
+    return [{ stage, guide, prompt, stale: !!prior.trim(), prior }]
+  })
+  return { pending, answered: answered.sort((a, b) => a.stage - b.stage),
+    deferred: deferred.sort((a, b) => a.stage - b.stage), visible }
+}
+
+function cloneState(state: GuidanceStateV1): GuidanceStateV1 {
+  return { ...state, answers: { ...state.answers }, sources: { ...state.sources }, basis: { ...state.basis }, adopted: { ...state.adopted },
+    deferred: Object.fromEntries(Object.entries(state.deferred).map(([id, entry]) => [id, { ...entry }])) }
+}
+/** 记录或更新未确认回答；空白视为撤销回答，不写入正式字段。 */
+export function recordGuidanceAnswer(state: GuidanceStateV1, guides: Guide[], values: Values, id: string, value: string, source = '') {
+  const next = cloneState(state)
+  delete next.deferred[id]
+  delete next.adopted[id]
+  if (!value.trim()) { delete next.answers[id]; delete next.sources[id]; delete next.basis[id]; return next }
+  next.answers[id] = value
+  next.sources[id] = source
+  next.basis[id] = answerBasis(guides, values, next.answers, next.sources, id)
+  return next
+}
+/** 将问题标为稍后补或不清楚，保存当前依据；若有草稿回答则移除未确认答案。 */
+export function deferGuidanceQuestion(state: GuidanceStateV1, guides: Guide[], values: Values, id: string, reason: DeferReason) {
+  const next = cloneState(state)
+  delete next.adopted[id]
+  delete next.answers[id]; delete next.sources[id]; delete next.basis[id]
+  next.deferred[id] = { reason, basis: answerBasis(guides, values, next.answers, next.sources, id) }
+  return next
+}
+export function restoreGuidanceQuestion(state: GuidanceStateV1, id: string) {
+  const next = cloneState(state)
+  delete next.deferred[id]
+  return next
+}
+export function clearGuidanceAnswer(state: GuidanceStateV1, id: string) {
+  const next = cloneState(state)
+  delete next.adopted[id]
+  delete next.answers[id]; delete next.sources[id]; delete next.basis[id]
+  return next
+}
+export function setGuidanceStep(state: GuidanceStateV1, step: number) { return { ...state, step } }
+/**
+ * 用途 人工确认写入后清理已完整采纳的回答；部分采纳保留草稿并按采纳后值更新依据，避免重复写入已填字段或重复追问。
+ * 参数 state 为当前草稿，guides/valuesBefore 为确认前上下文，selected 为已采纳字段，delta 为实际写入值。
+ * 返回值 清理后的访谈草稿；不等于平台保存成功，仍需经工作台保存回执确认。
+ */
+export function adoptedGuidanceState(state: GuidanceStateV1, guides: Guide[], valuesBefore: Values, selected: string[], delta: Values) {
+  const next = cloneState(state)
+  const after = { ...valuesBefore, ...delta }
+  for (const id of Object.keys(state.answers)) {
+    const answer = state.answers[id]!
+    const rows = reviewInterview(guides, valuesBefore, { [id]: answer }, { [id]: state.sources[id] ?? '' })
+    const fullySelected = rows.length > 0 && rows.every(row => selected.includes(row.id))
+    const formalAdopted = (after[id] ?? '').trim() === answer.trim()
+    if (fullySelected || (rows.length === 0 && formalAdopted)) {
+      delete next.answers[id]; delete next.sources[id]; delete next.basis[id]
+      next.adopted[id] = after[id] ?? answer
+    }
+  }
+  for (const id of Object.keys(next.answers)) {
+    next.basis[id] = answerBasis(guides, after, next.answers, next.sources, id)
+  }
+  return next
 }
