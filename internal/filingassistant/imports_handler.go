@@ -243,6 +243,43 @@ func (s *Service) createImport(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusCreated, importResponse(record))
 }
 
+type importHistoryPage struct {
+	Items      []importSummary `json:"items"`
+	NextCursor string          `json:"nextCursor,omitempty"`
+}
+
+// listImportHistory 用途 跨设备发现当前任务同账号同单位的归档导入摘要；不返回完整提取、候选或原件。
+func (s *Service) listImportHistory(w http.ResponseWriter, r *http.Request) {
+	ownerID, unitID, err := s.actor(r.Context())
+	if err != nil {
+		s.writeError(w, "listImports", err)
+		return
+	}
+	taskID, ok := pathTaskID(r)
+	if !ok {
+		s.writeError(w, "listImports", errNotFound)
+		return
+	}
+	limit, after, err := parseListQuery(r.URL.RawQuery)
+	if err != nil {
+		s.writeError(w, "listImports", err)
+		return
+	}
+	items, next, err := s.store.listImports(r.Context(), unitID, ownerID, taskID, limit, after)
+	if err != nil {
+		s.writeError(w, "listImports", err)
+		return
+	}
+	if items == nil {
+		items = []importSummary{}
+	}
+	page := importHistoryPage{Items: items}
+	if next != nil {
+		page.NextCursor = encodeCursor(*next)
+	}
+	httpx.JSON(w, http.StatusOK, page)
+}
+
 func pathImportID(r *http.Request) (string, bool) {
 	id := r.PathValue("importId")
 	if !uuidRE.MatchString(id) {

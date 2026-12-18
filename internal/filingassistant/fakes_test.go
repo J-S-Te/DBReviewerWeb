@@ -30,11 +30,14 @@ type memoryImport struct {
 }
 
 type memoryApplication struct {
-	unitID      string
-	ownerID     string
-	taskID      string
-	application importApplication
-	undone      bool
+	unitID         string
+	ownerID        string
+	taskID         string
+	application    importApplication
+	createdAt      time.Time
+	undone         bool
+	undoneAt       *time.Time
+	undoneRevision *int64
 }
 
 type memoryCheck struct {
@@ -388,6 +391,38 @@ func (m *memoryStore) importLocked(unitID, ownerID, taskID, importID string) (me
 	return item, nil
 }
 
+func (m *memoryStore) withMemoryAdoptionLocked(record importRecord, unitID, ownerID string) importRecord {
+	var latest *memoryApplication
+	for index := range m.applications {
+		application := &m.applications[index]
+		if application.unitID != unitID || application.ownerID != ownerID || application.taskID != record.TaskID || application.application.ImportID != record.ID {
+			continue
+		}
+		if latest == nil || application.createdAt.After(latest.createdAt) || (application.createdAt.Equal(latest.createdAt) && application.application.ID > latest.application.ID) {
+			latest = application
+		}
+	}
+	if latest == nil {
+		record.AdoptionStatus = adoptionNeverApplied
+		return record
+	}
+	record.AdoptionStatus = adoptionApplied
+	appliedRevision := latest.application.ResultRevision
+	appliedAt := latest.createdAt
+	record.AppliedRevision = &appliedRevision
+	record.AppliedAt = &appliedAt
+	if latest.undone && latest.undoneAt != nil {
+		record.AdoptionStatus = adoptionUndone
+		undoneAt := *latest.undoneAt
+		record.UndoneAt = &undoneAt
+		if latest.undoneRevision != nil {
+			undoneRevision := *latest.undoneRevision
+			record.UndoneRevision = &undoneRevision
+		}
+	}
+	return record
+}
+
 func (m *memoryStore) getImport(_ context.Context, unitID, ownerID, taskID, importID string) (importRecord, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -395,7 +430,42 @@ func (m *memoryStore) getImport(_ context.Context, unitID, ownerID, taskID, impo
 	if err != nil {
 		return importRecord{}, err
 	}
-	return cloneImportRecord(item.record), nil
+	return m.withMemoryAdoptionLocked(cloneImportRecord(item.record), unitID, ownerID), nil
+}
+
+func (m *memoryStore) listImports(_ context.Context, unitID, ownerID, taskID string, limit int, after *listPosition) ([]importSummary, *listPosition, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, err := m.scopedLocked(unitID, ownerID, taskID); err != nil {
+		return nil, nil, err
+	}
+	items := make([]importSummary, 0)
+	for _, item := range m.imports {
+		if item.unitID == unitID && item.ownerID == ownerID && item.record.TaskID == taskID {
+			record := m.withMemoryAdoptionLocked(cloneImportRecord(item.record), unitID, ownerID)
+			items = append(items, importSummaryFromRecord(record))
+		}
+	}
+	sort.Slice(items, func(left, right int) bool {
+		if !items[left].CreatedAt.Equal(items[right].CreatedAt) {
+			return items[left].CreatedAt.After(items[right].CreatedAt)
+		}
+		return items[left].ImportID > items[right].ImportID
+	})
+	filtered := make([]importSummary, 0, len(items))
+	for _, item := range items {
+		if after != nil {
+			if item.CreatedAt.After(after.UpdatedAt) || (item.CreatedAt.Equal(after.UpdatedAt) && item.ImportID >= after.ID) {
+				continue
+			}
+		}
+		filtered = append(filtered, item)
+	}
+	if len(filtered) > limit {
+		last := filtered[limit-1]
+		return filtered[:limit], &listPosition{UpdatedAt: last.CreatedAt, ID: last.ImportID}, nil
+	}
+	return filtered, nil, nil
 }
 
 func (m *memoryStore) getImportOriginal(_ context.Context, unitID, ownerID, taskID, importID string) (importOriginal, error) {
@@ -475,7 +545,7 @@ func (m *memoryStore) applyImport(_ context.Context, unitID, ownerID string, cmd
 	task.current = newRevision
 	task.updatedAt = now
 	application := importApplication{ID: testUUID(), ImportID: cmd.ImportID, ProposalIDs: append([]string(nil), proposalIDs...), Changes: append([]fieldChange(nil), changes...), BeforeRevision: parent, ResultRevision: newRevision}
-	m.applications = append(m.applications, memoryApplication{unitID: unitID, ownerID: ownerID, taskID: cmd.TaskID, application: application})
+	m.applications = append(m.applications, memoryApplication{unitID: unitID, ownerID: ownerID, taskID: cmd.TaskID, application: application, createdAt: now})
 	m.requests[opKey(unitID, ownerID, cmd.OperationID)] = memoryRequest{action: actionExtractionApply, digest: cmd.RequestDigest, taskID: task.id, revision: newRevision}
 	return Receipt{TaskID: task.id, Revision: newRevision}, nil
 }
@@ -534,6 +604,9 @@ func (m *memoryStore) undoImport(_ context.Context, unitID, ownerID string, cmd 
 	task.current = newRevision
 	task.updatedAt = now
 	application.undone = true
+	application.undoneAt = &now
+	undoneRevision := newRevision
+	application.undoneRevision = &undoneRevision
 	m.requests[opKey(unitID, ownerID, cmd.OperationID)] = memoryRequest{action: actionExtractionUndo, digest: cmd.RequestDigest, taskID: task.id, revision: newRevision}
 	return Receipt{TaskID: task.id, Revision: newRevision}, nil
 }

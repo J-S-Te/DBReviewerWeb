@@ -83,6 +83,7 @@ func (s *Service) Register(mux *http.ServeMux) {
 	mux.HandleFunc(access.AssistantTaskExports, s.exports)
 	mux.HandleFunc(access.AssistantTaskCheck, s.getCheck)
 	mux.HandleFunc(access.AssistantTaskImportCreate, s.createImport)
+	mux.HandleFunc(access.AssistantTaskImportList, s.listImportHistory)
 	mux.HandleFunc(access.AssistantTaskImport, s.getImport)
 	mux.HandleFunc(access.AssistantTaskImportOriginal, s.getImportOriginal)
 	mux.HandleFunc(access.AssistantTaskImportApply, s.applyImport)

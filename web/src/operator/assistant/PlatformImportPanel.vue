@@ -1,17 +1,19 @@
 <script setup lang="ts">
 import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import { Download } from '@lucide/vue'
-import { formatSize } from '../../lib/domain'
+import { formatSize, formatTime } from '../../lib/domain'
 import type { Batch } from './batch'
 import type { Guide } from './fields'
 import type { TaskDetail } from './platformTasks'
 import type { PlatformCheckTarget } from './platformChecks'
 import {
   PlatformImportController, buildAdoptionPreview, downloadTaskImportOriginal, evidenceLocation,
-  extractionStatusLabel, importErrorMessage, proposalCandidateText, proposalIsWritable, proposalReasonText,
+  extractionStatusLabel, filterImportHistory, importErrorMessage, importHistoryBucket, importHistoryStatusLabel,
+  proposalCandidateText, proposalIsWritable, proposalReasonText,
   proposalStatusLabel, validateImportFile, validateImportSelections,
   type AdoptionContext, type AdoptionRow, type AppliedImportBatch, type CandidateStatus, type ExtractionProposal,
-  type ImportMaterialKind, type ImportSelection, type ImportTaskChange, type PlatformImportState, type TaskImportRecord,
+  type ImportHistoryFilter, type ImportMaterialKind, type ImportSelection, type ImportTaskChange, type PlatformImportState,
+  type TaskImportRecord, type TaskImportSummary,
 } from './platformImports'
 
 const props = defineProps<{
@@ -20,13 +22,16 @@ const props = defineProps<{
   commitTaskDetail: (detail: TaskDetail, change: ImportTaskChange) => void;
 }>()
 const emit = defineEmits<{ busy: [busy: boolean] }>()
-const state = ref<PlatformImportState>({ phase: 'idle', busy: false, error: '', selections: {} })
+const state = ref<PlatformImportState>({ phase: 'idle', busy: false, error: '', selections: {},
+  history: { items: [], loading: false, loadingMore: false, loaded: false, error: '' } })
 const controller = new PlatformImportController({
   taskId: () => props.taskId || null,
   prepare: () => props.prepare(),
   guides: () => props.guides,
   sheetCount: objectIndex => props.batch.objects[objectIndex]?.sheets.length ?? 0,
   objectCount: () => props.batch.objects.length,
+  currentRevision: () => props.currentRevision,
+  objectIndex: () => props.selectedObjectIndex,
   onState: next => { state.value = next },
   onTaskDetail: (detail, change) => props.commitTaskDetail(detail, change),
 })
@@ -39,12 +44,38 @@ const filter = ref<'all' | CandidateStatus>('all')
 const confirmUndo = ref(false)
 const history = ref<{ importId: string; fileName: string; createdAt: string }[]>([])
 const historyValue = ref('')
+const historyFilter = ref<ImportHistoryFilter>('all')
 
 const record = computed(() => state.value.record)
+const historyState = computed(() => state.value.history)
+const filteredHistory = computed(() => filterImportHistory(historyState.value.items, historyFilter.value, props.currentRevision))
+const historyFilters = computed<{ value: ImportHistoryFilter; label: string; count: number }[]>(() => {
+  const items = historyState.value.items
+  const counts = { all: items.length, applicable: 0, stale: 0, applied: 0, undone: 0 }
+  for (const item of items) counts[importHistoryBucket(item, props.currentRevision)]++
+  return [{ value: 'all', label: '全部', count: counts.all }, { value: 'applicable', label: '当前可核对', count: counts.applicable },
+    { value: 'stale', label: '已过期·需重新取证', count: counts.stale }, { value: 'applied', label: '已采纳', count: counts.applied },
+    { value: 'undone', label: '已撤销', count: counts.undone }]
+})
+const adoptionStatus = computed(() => {
+  const current = record.value
+  if (!current) return undefined
+  if (state.value.undone?.importId === current.importId) return 'undone' as const
+  if (state.value.applied?.importId === current.importId) return 'applied' as const
+  return current.adoptionStatus
+})
+const adoptionLabel = computed(() => {
+  const current = record.value
+  if (!current) return ''
+  if (adoptionStatus.value === 'applied') return '已采纳到平台第 ' + (state.value.applied?.revision ?? current.appliedRevision ?? '?') + ' 版；同一取件只能按冲突校验撤销，不能再次采纳。'
+  if (adoptionStatus.value === 'undone') return '最近采纳批次已撤销（原采纳第 ' + (state.value.undone?.restoredFrom ?? current.appliedRevision ?? '?') + ' 版，撤销生成第 ' + (state.value.undone?.revision ?? current.undoneRevision ?? '?') + ' 版）；不能再次采纳或撤销，如需使用请重新取证。'
+  if (props.currentRevision > 0 && current.revision !== props.currentRevision) return '未采纳但已过期：提取绑定第 ' + current.revision + ' 版，当前平台第 ' + props.currentRevision + ' 版；只能查看，不可采纳，请重新取证。'
+  return '未采纳 · 提取绑定当前平台第 ' + current.revision + ' 版；仍需核对 ready 候选和目标后才可采纳。'
+})
 const proposals = computed(() => record.value?.proposal.proposals ?? [])
 const objectSheets = computed(() => record.value ? props.batch.objects[record.value.objectIndex]?.sheets ?? [] : [])
 const busy = computed(() => state.value.busy)
-const canChoose = computed(() => !!record.value && !state.value.busy && !state.value.pendingKind)
+const canChoose = computed(() => !!record.value && !busy.value && !state.value.pendingKind && !staleMessage.value)
 const counts = computed(() => ({
   all: proposals.value.length,
   ready: proposals.value.filter(item => item.status === 'ready').length,
@@ -88,9 +119,10 @@ const changedCount = computed(() => preview.value.rows.filter(row => row.changed
 const staleMessage = computed(() => {
   const current = record.value
   if (!current) return ''
+  if (adoptionStatus.value === 'applied') return '该取证最近批次已采纳为平台第 ' + (state.value.applied?.revision ?? current.appliedRevision ?? '?') + ' 版；同一取件不能再次采纳，也不能把旧候选追加到新版本。仅可按平台最新字段冲突校验尝试撤销该批；下方只读保留原候选及原因。'
+  if (adoptionStatus.value === 'undone') return '该取证最近采纳批次已撤销（撤销生成第 ' + (state.value.undone?.revision ?? current.undoneRevision ?? '?') + ' 版）；不能再次采纳，也不能再次撤销。如需使用其中内容请重新取证；下方只读保留原候选及原因。'
   if (props.currentRevision > 0 && props.currentRevision !== current.revision) {
-    if (state.value.applied?.importId === current.importId) return '本批已采纳为平台第 ' + state.value.applied.revision + ' 版；该取件基于第 ' + current.revision + ' 版的其余候选不能继续追加到新版本。如需继续采纳，请重新取证；下方仍可查看原候选及原因。'
-    return '该取证基于平台第 ' + current.revision + ' 版，当前平台已保存为第 ' + props.currentRevision + ' 版。旧候选不能自动写入，请重新取证后再采纳；下方仍可查看原候选及原因。'
+    return '该取证基于平台第 ' + current.revision + ' 版，当前平台已保存为第 ' + props.currentRevision + ' 版。旧候选已过期，不能自动写入或视为当前版本，请重新取证后再采纳；下方仍可只读查看原候选及原因。'
   }
   if (props.selectedObjectIndex !== current.objectIndex) return '该取证对应定级对象序号 ' + current.objectIndex + '，当前工作台正在编辑另一个对象。请切回原对象或重新取证，不会把候选写错对象。'
   return ''
@@ -101,7 +133,7 @@ const showApply = computed(() => state.value.pendingKind === 'apply' || selected
 const applyLabel = computed(() => state.value.pendingKind === 'apply' ? '重试核对采纳结果（沿用原操作号）'
   : busy.value && state.value.phase === 'applying' ? '正在提交平台采纳…' : '确认采纳 ' + selectedCount.value + ' 项到新版本')
 const appliedVisible = computed(() => !!state.value.applied && state.value.pendingKind !== 'reload')
-const undoneVisible = computed(() => state.value.phase === 'undone' && !!state.value.undone && !state.value.pendingKind)
+const undoneVisible = computed(() => !!state.value.undone && !state.value.pendingKind)
 const undoLabel = computed(() => state.value.pendingKind === 'undo' ? '重试核对撤销结果（沿用原操作号）'
   : busy.value && state.value.phase === 'undoing' ? '正在撤销本批…' : '撤销本批采纳…')
 const undoDisabled = computed(() => busy.value || (!!state.value.pendingKind && state.value.pendingKind !== 'undo'))
@@ -122,7 +154,8 @@ function toggleProposal(proposal: ExtractionProposal, event: Event) {
     input.checked = !!selection(proposal.itemId)?.selected
     localError.value = proposal.targetScope === 'data_item' && proposalIsWritable(proposal) && !validSheet(proposal)
       ? '请先为「' + (proposal.source.label || proposal.itemId) + '」明确选择当前对象的目标表六，再勾选采纳。'
-      : '只有状态为 ready、映射到明确字段且有完整候选值的候选项可以勾选。'
+      : staleMessage.value || (adoptionStatus.value === 'applied' ? '该取件已采纳，不能再选择候选；如需回退仅可按平台冲突校验撤销该批。'
+        : adoptionStatus.value === 'undone' ? '该取件已撤销，不能再次采纳；如需使用请重新取证。' : '只有状态为 ready、映射到明确字段且有完整候选值的候选项可以勾选。')
   }
 }
 function changeSheet(proposal: ExtractionProposal, event: Event) {
@@ -176,21 +209,41 @@ function readApplied(): AppliedImportBatch | null {
   } catch { return null }
 }
 async function loadHistoryRecord(id: string) {
-  if (!id || busy.value) return
+  if (!id || busy.value || state.value.pendingKind) return
   localError.value = ''
   confirmUndo.value = false
+  historyValue.value = id
   await controller.loadImport(id)
 }
+async function openHistoryItem(item: TaskImportSummary) {
+  if (!item.importId || busy.value) return
+  await loadHistoryRecord(item.importId)
+}
+function refreshHistory() { void controller.loadHistory() }
+let scopedObject = props.selectedObjectIndex, scopedRevision = props.currentRevision
 function resetForTask() {
+  scopedObject = props.selectedObjectIndex; scopedRevision = props.currentRevision
   controller.attachTask()
   localError.value = ''; confirmUndo.value = false; file.value = undefined; fileInputKey.value += 1; filter.value = 'all'
+  historyFilter.value = 'all'
   history.value = readHistory()
   const restored = readApplied()
   if (restored) controller.restoreApplied(restored)
   const latest = history.value[0]
   if (latest) { historyValue.value = latest.importId; void controller.loadImport(latest.importId) } else historyValue.value = ''
+  void controller.loadHistory()
 }
 watch(() => props.taskId, resetForTask, { immediate: true })
+watch(() => props.selectedObjectIndex, next => {
+  if (!props.taskId || next === scopedObject) return
+  scopedObject = next
+  controller.contextChanged()
+})
+watch(() => props.currentRevision, next => {
+  if (!props.taskId || next === scopedRevision) return
+  scopedRevision = next
+  void controller.loadHistory()
+})
 watch(() => state.value.record?.importId, id => { if (id && record.value) rememberRecord(record.value) })
 watch(() => state.value.applied, applied => {
   try {
@@ -285,7 +338,8 @@ async function downloadOriginal() {
 
     <section v-if="appliedVisible && state.applied" class="result-banner applied" role="status" aria-labelledby="applied-title">
       <strong id="applied-title">已保存到平台 · 第 {{ state.applied.revision }} 版</strong>
-      <p>已按采纳回执重新读取平台最新任务内容：导入 {{ state.applied.importId }} 的 {{ state.applied.proposalIds.length }} 项候选已写入新修订。此确认来自平台回执，不是仅修改本页。</p>
+      <p v-if="state.applied.proposalIds.length">已按采纳回执重新读取平台最新任务内容：导入 {{ state.applied.importId }} 的 {{ state.applied.proposalIds.length }} 项候选已写入新修订。此确认来自平台回执，不是仅修改本页。</p>
+      <p v-else>平台历史状态显示取件 {{ state.applied.importId }} 的最近批次已采纳到第 {{ state.applied.revision }} 版；该状态来自平台详情，未在本机保存具体候选编号。撤销仍由平台按最新字段冲突校验决定。</p>
       <p>撤销会基于当前最新修订派生一个新版本，只反向恢复本批目标字段；若这些字段在采纳后又被编辑，平台将返回冲突并保留你的新编辑，不会覆盖。</p>
       <div class="actions">
         <button type="button" class="button neutral" :disabled="undoDisabled" @click="requestUndo">{{ undoLabel }}</button>
@@ -304,14 +358,49 @@ async function downloadOriginal() {
       <p>已通过平台回执重新读取任务：仅恢复导入 {{ state.undone.importId }} 最近一批采纳涉及的目标字段，其他修改保持；未改写历史版本或已提交内容。</p>
     </section>
 
+    <section v-if="taskId" class="import-history" aria-labelledby="import-history-title">
+      <div class="batch-head">
+        <div><h4 id="import-history-title">历史取件（跨设备）</h4>
+          <p class="scope-note">从当前平台任务的服务器历史发现此前上传的取件，不依赖本机最近编号；仅显示公开摘要，点击后才读取候选详情。采纳/撤销仍以平台最新校验为准。</p></div>
+        <button type="button" class="button neutral small" :disabled="historyState.loading || historyState.loadingMore || busy || !!state.pendingKind" @click="refreshHistory">刷新历史</button>
+      </div>
+      <p v-if="historyState.loading" role="status">正在读取当前任务的历史取件…</p>
+      <div v-else-if="historyState.error" class="history-error" role="alert">
+        <p>{{ historyState.error }}</p>
+        <button type="button" class="button neutral small" @click="refreshHistory">重试加载历史取件</button>
+      </div>
+      <template v-else-if="historyState.loaded">
+        <p v-if="!historyState.items.length" class="empty">当前任务还没有平台审核取证历史。上传并生成候选后会出现在这里，其他设备打开当前任务也可发现。</p>
+        <template v-else>
+          <nav class="status-filters" aria-label="历史取件筛选">
+            <button v-for="item in historyFilters" :key="item.value" type="button" :aria-pressed="historyFilter === item.value"
+              :disabled="historyState.loadingMore || busy" @click="historyFilter = item.value">{{ item.label }} {{ item.count }}</button>
+          </nav>
+          <p v-if="!filteredHistory.length" class="empty">该筛选下没有历史取件。筛选只影响本页展示，不会改变平台记录或采纳状态。</p>
+          <ol v-else class="import-history-list">
+            <li v-for="item in filteredHistory" :key="item.importId" :class="['history-item', 'bucket-' + importHistoryBucket(item, currentRevision), { current: record?.importId === item.importId }]">
+              <div class="history-item-head">
+                <strong>{{ item.fileName || 'DOCX 原件' }}</strong>
+                <span class="status-badge">{{ importHistoryStatusLabel(item, currentRevision) }}</span>
+              </div>
+              <p>{{ formatTime(item.createdAt) }} · {{ item.materialKind === 'classification_report' ? '定级报告' : '备案表' }} · 对象序号 {{ item.objectIndex + 1 }}（{{ objectName(item.objectIndex) }}） · 提取绑定平台第 {{ item.revision }} 版</p>
+              <p>{{ extractionStatusLabel(item.extractionStatus) }} · 候选 {{ item.counts.total }} 项（可确认 {{ item.counts.ready }}、需核对 {{ item.counts.needsReview }}、不支持 {{ item.counts.unsupported }}）</p>
+              <p class="digest-line">取件编号 <code>{{ item.importId }}</code> · 资源版本 {{ item.resourceVersion }} · 映射 {{ item.mappingVersion || '未记录' }}</p>
+              <button type="button" class="button neutral small" :disabled="busy || !!state.pendingKind || historyState.loadingMore" :aria-label="'加载历史取件 ' + (item.fileName || item.importId) + ' 的候选详情'" @click="openHistoryItem(item)">{{ record?.importId === item.importId ? '重新读取该取件详情' : '查看候选详情' }}</button>
+            </li>
+          </ol>
+          <button v-if="historyState.nextCursor" type="button" class="button neutral small load-more" :disabled="historyState.loadingMore || busy" @click="controller.loadMoreHistory()">{{ historyState.loadingMore ? '正在加载更多历史取件…' : '加载更多历史取件' }}</button>
+        </template>
+      </template>
+    </section>
     <div v-if="history.length && taskId" class="history-row">
-      <label for="platform-import-history">最近平台取证记录（本机编号索引，只用于 GET 重读）</label>
-      <select id="platform-import-history" v-model="historyValue" :disabled="busy" @change="loadHistoryRecord(historyValue)">
+      <label for="platform-import-history">本机最近取件快捷入口（可选，只作迁移兼容；跨设备历史以上方平台列表为准）</label>
+      <select id="platform-import-history" v-model="historyValue" :disabled="busy || !!state.pendingKind" @change="loadHistoryRecord(historyValue)">
         <option v-for="item in history" :key="item.importId" :value="item.importId">
           {{ item.fileName || '取件记录' }} · {{ item.importId.slice(0, 8) }}…{{ item.createdAt ? ' · ' + item.createdAt : '' }}
         </option>
       </select>
-      <button type="button" class="button neutral small" :disabled="busy || !historyValue" @click="loadHistoryRecord(historyValue)">重新读取记录</button>
+      <button type="button" class="button neutral small" :disabled="busy || !!state.pendingKind || !historyValue" @click="loadHistoryRecord(historyValue)">重新读取记录</button>
     </div>
 
     <template v-if="record">
@@ -321,6 +410,7 @@ async function downloadOriginal() {
           <span>平台第 {{ record.revision }} 版 · 对象序号 {{ record.objectIndex }}（{{ objectName(record.objectIndex) }}） · {{ record.materialKind === 'classification_report' ? '定级报告' : '备案表' }}</span>
         </div>
         <p><strong>{{ extractionStatusLabel(record.extractionStatus) }}</strong> · 候选 {{ counts.all }} 项（可确认 {{ counts.ready }}、需核对 {{ counts.needs_review }}、不支持 {{ counts.unsupported }}）</p>
+        <p class="adoption-line" role="status"><strong>{{ adoptionLabel }}</strong></p>
         <p class="digest-line">取件编号 <code>{{ record.importId }}</code> · 资源版本 {{ record.resourceVersion }} · 映射 {{ record.mappingVersion || '未记录' }}</p>
         <p v-if="record.proposal.extractionUnsupportedReasons?.length" class="warning">未覆盖或无法识别范围：{{ record.proposal.extractionUnsupportedReasons.join('；') }}。这些范围没有可采纳候选，请人工补填。</p>
         <button type="button" class="button neutral small" :disabled="downloading || busy" @click="downloadOriginal">
@@ -393,7 +483,10 @@ async function downloadOriginal() {
             <button type="button" class="button neutral small" :disabled="!canChoose || selectedCount === 0" @click="controller.clearSelections()">清除勾选</button>
           </div>
         </div>
-        <p v-if="selectedCount === 0 && state.pendingKind !== 'apply'">尚未勾选候选。只勾选 ready 且映射明确有值的项；data_item 必须先在卡片中选择目标表六。未确认前不会写入。</p>
+        <p v-if="adoptionStatus === 'applied'">该取件最近批次已采纳：同一取件不能再次采纳，也不能把其余候选追加到新版本；仅可按平台字段冲突校验撤销最近批次。</p>
+        <p v-else-if="adoptionStatus === 'undone'">该取件最近采纳批次已撤销：不能再次采纳或再次撤销；如需重新使用，请上传原件重新取证。</p>
+        <p v-else-if="staleMessage">该取件当前不能采纳：{{ staleMessage }}</p>
+        <p v-else-if="selectedCount === 0 && state.pendingKind !== 'apply'">尚未勾选候选。只勾选 ready 且映射明确有值的项；data_item 必须先在卡片中选择目标表六。未确认前不会写入。</p>
         <template v-else>
           <p>已选 <strong>{{ selectedCount }}</strong> 项候选，将写入 <strong>{{ preview.rows.length }}</strong> 个字段，其中 <strong>{{ changedCount }}</strong> 个值与当前不同；其余为相同值确认。平台将一次原子提交，全部成功才生成一个新修订。</p>
           <ul v-if="previewIssues.length" class="error-message" role="alert"><li v-for="item in previewIssues" :key="item">{{ item }}</li></ul>
@@ -420,7 +513,22 @@ async function downloadOriginal() {
 .import-head h3 { font-size: 19px; }
 .import-head p { margin: 5px 0 0; color: var(--muted); }
 .legacy-note { padding: 8px 11px; border-left: 3px solid #d7a24c; background: #fff8ea; color: #6d3e05 !important; border-radius: 4px; }
-.import-controls, .record-summary, .batch-area, .result-banner { display: grid; gap: 9px; padding: 13px 15px; border: 1px solid var(--line); border-radius: 9px; background: var(--paper); min-width: 0; }
+.import-controls, .import-history, .record-summary, .batch-area, .result-banner { display: grid; gap: 9px; padding: 13px 15px; border: 1px solid var(--line); border-radius: 9px; background: var(--paper); min-width: 0; }
+.import-history { background: #fbfcfe; }
+.import-history-list { display: grid; gap: 9px; list-style: none; padding: 0; margin: 0; }
+.history-item { display: grid; gap: 4px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+.history-item.current { border-color: var(--primary); box-shadow: 0 0 0 1px var(--primary) inset; }
+.history-item.bucket-stale { border-left: 3px solid #d18a2e; }
+.history-item.bucket-applied { border-left: 3px solid #2a855d; }
+.history-item.bucket-undone { border-left: 3px solid #888; }
+.history-item-head { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.history-item p { margin: 0; color: var(--muted); font-size: 12px; }
+.history-item .button { justify-self: start; }
+.history-error { display: grid; gap: 7px; padding: 9px 11px; border-radius: 7px; background: #fff1ed; color: #8d2c17; }
+.history-error p { margin: 0; }
+.history-error .button { justify-self: start; }
+.load-more { justify-self: start; }
+.adoption-line { padding: 7px 9px; border-radius: 6px; background: var(--paper); color: var(--text); }
 .file-row { display: flex; gap: 9px; align-items: center; flex-wrap: wrap; }
 .file-row label, .kind-row legend, .sheet-pick span, .history-row label { font-weight: 600; }
 .file-row input { max-width: 100%; }

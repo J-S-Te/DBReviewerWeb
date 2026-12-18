@@ -158,7 +158,7 @@ func bindSubject(r *http.Request, actor Principal, pattern string) bool {
 		if actor.Role != Operator || strings.TrimSpace(actor.SubjectID) == "" {
 			return false
 		}
-		if pattern == AssistantTasks {
+		if pattern == AssistantTasks || pattern == AssistantTaskImportList {
 			// 列表只允许分页参数；主体必须来自会话，不能由查询改写。
 			for name, values := range query {
 				if (name != "cursor" && name != "limit") || len(values) != 1 {

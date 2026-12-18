@@ -3,10 +3,11 @@ import assert from 'node:assert/strict'
 import { ApiError } from '../src/lib/api.ts'
 import { CheckBlockedError } from '../src/operator/assistant/platformChecks.ts'
 import {
-  IMPORT_FILE_LIMIT, ImportContractError, PlatformImportController, buildAdoptionPreview, createTaskImport,
-  downloadTaskImportOriginal, evidenceLocation, extractionStatusLabel, getTaskImport, importErrorMessage,
+  IMPORT_FILE_LIMIT, IMPORT_HISTORY_DEFAULT_LIMIT, IMPORT_HISTORY_MAX_LIMIT, ImportContractError, PlatformImportController,
+  buildAdoptionPreview, createTaskImport, downloadTaskImportOriginal, evidenceLocation, extractionStatusLabel, filterImportHistory,
+  getTaskImport, importErrorMessage, importHistoryBucket, importHistoryStatusLabel, importListQuery, listTaskImports,
   proposalCandidateText, proposalIsWritable, proposalLocations, proposalReasonText, proposalStatusLabel,
-  validateImportFile, validateImportRecord, validateImportSelections,
+  validateImportFile, validateImportListPage, validateImportRecord, validateImportSelections, validateImportSummary,
 } from '../src/operator/assistant/platformImports.ts'
 
 const guides = [
@@ -197,12 +198,14 @@ test('批量预览按共享/全部对象/指定表六展开影响范围，显示
 })
 
 function setup(overrides = {}) {
-  const states = [], changes = [], calls = { prepare: 0, create: 0, get: 0, apply: [], undo: [], fetch: 0 }
+  const states = [], changes = [], calls = { prepare: 0, create: 0, get: 0, apply: [], undo: [], fetch: 0, list: [] }
+  let listImpl = overrides.list ?? (async () => ({ items: [] }))
   let applyImpl = overrides.apply ?? (async () => ({ taskId: 'task-1', revision: 6 }))
   let undoImpl = overrides.undo ?? (async () => ({ taskId: 'task-1', revision: 7 }))
   let fetchImpl = overrides.fetchTask ?? (async () => detail(overrides.resultRevision ?? (calls.fetch === 1 ? 6 : 7)))
   const controller = new PlatformImportController({
-    taskId: () => 'task-1', guides: () => guides, sheetCount: () => 2, objectCount: () => 2,
+    taskId: () => typeof overrides.taskId === 'function' ? overrides.taskId() : overrides.taskId ?? 'task-1',
+    guides: () => guides, sheetCount: () => 2, objectCount: () => 2,
     prepare: async () => { calls.prepare++; if (overrides.prepareImpl) return await overrides.prepareImpl(calls.prepare); if (overrides.prepareError) throw overrides.prepareError; return overrides.target ?? target },
     onState: state => states.push(state),
     onTaskDetail: (value, change) => { changes.push({ value, change }); if (overrides.onTaskDetail) overrides.onTaskDetail(value, change) },
@@ -210,10 +213,13 @@ function setup(overrides = {}) {
     getImport: async (id, importId) => { calls.get++; return overrides.raw ?? rawRecord() },
     applyImport: async (id, importId, input) => { calls.apply.push({ id, importId, input }); return await applyImpl(id, importId, input) },
     undoImport: async (id, importId, input) => { calls.undo.push({ id, importId, input }); return await undoImpl(id, importId, input) },
+    listImports: async (id, query, signal) => { calls.list.push({ id, query, signal }); return await listImpl(id, query, signal) },
     fetchTask: async id => { calls.fetch++; return await fetchImpl(id) },
+    currentRevision: overrides.currentRevision, objectIndex: overrides.objectIndex,
+    now: () => overrides.now ?? '2026-12-18T11:00:00Z',
     makeId: (() => { let n = 0; return prefix => prefix + '-' + (++n) })(),
   })
-  return { controller, states, changes, calls, setApply(fn) { applyImpl = fn }, setUndo(fn) { undoImpl = fn }, setFetch(fn) { fetchImpl = fn } }
+  return { controller, states, changes, calls, setApply(fn) { applyImpl = fn }, setUndo(fn) { undoImpl = fn }, setFetch(fn) { fetchImpl = fn }, setList(fn) { listImpl = fn } }
 }
 const file = new File([new Uint8Array([80, 75, 3, 4])], '备案表.docx')
 
@@ -370,7 +376,7 @@ test('撤销前再次保存并只撤销最近采纳批次；生成新版本并�
   assert.equal(s.calls.undo.length, 1)
   assert.deepEqual({ ...s.calls.undo[0], input: { ...s.calls.undo[0].input, operationId: 'extract-undo' } },
     { id: 'task-1', importId: 'import-1', input: { expectedRevision: 5, operationId: 'extract-undo' } })
-  assert.match(s.calls.undo[0].input.operationId, /^extract-undo-/) 
+  assert.match(s.calls.undo[0].input.operationId, /^extract-undo-/)
   assert.deepEqual(Object.keys(s.calls.undo[0].input).sort(), ['expectedRevision', 'operationId'])
   assert.equal(s.calls.fetch, 2)
   assert.equal(s.changes.length, 2)
@@ -427,7 +433,7 @@ test('保存冲突会阻止需先保存的撤销；错误映射覆盖资源/取�
   assert.equal(blocked.calls.undo.length, 0, '保存冲突时不发送撤销')
   assert.equal(blocked.calls.fetch, 1, '不清空当前任务或覆盖新编辑')
   assert.equal(blocked.states.at(-1).applied.revision, 6)
-  assert.match(blocked.states.at(-1).error, /版本冲突.*未启动检查/) 
+  assert.match(blocked.states.at(-1).error, /版本冲突.*未启动检查/)
   assert.match(importErrorMessage(new ApiError(409, 'resource_version_mismatch', '旧资源'), '采纳候选'), /资源版本已变化.*未写入任何字段/)
   assert.match(importErrorMessage(new ApiError(409, 'import_stale', '旧取证'), '采纳候选'), /基于旧任务修订.*重新取证/)
   assert.match(importErrorMessage(new ApiError(409, 'sheet_required', '需要表六'), '采纳候选'), /必须明确选择.*未写入任何字段/)
@@ -455,4 +461,213 @@ test('页面重载可恢复最近采纳回执供撤销；平台返回 nothing_to
   assert.equal(gone.states.at(-1).applied, undefined, '已无可撤销批次时移除旧快捷入口')
   assert.equal(gone.changes.length, 0)
   assert.match(gone.states.at(-1).error, /没有可撤销.*任务未改变/)
+})
+
+function historySummary(importId, overrides = {}) {
+  return { importId, taskId: 'task-1', revision: 5, objectIndex: 1, materialKind: 'filing_form', fileName: importId + '.docx',
+    fileDigest: 'd'.repeat(64), extractionStatus: 'extracted', reviewerRevision: '', resourceVersion: 'rv-1',
+    guideVersion: 'g1', mappingVersion: 'm1', counts: { total: 7, ready: 4, needsReview: 1, unsupported: 2 },
+    createdAt: '2026-12-18T10:00:00Z', adoptionStatus: 'never_applied', ...overrides }
+}
+function appliedSummary(importId, overrides = {}) {
+  return historySummary(importId, { adoptionStatus: 'applied', appliedRevision: 6, appliedAt: '2026-12-18T10:05:00Z', ...overrides })
+}
+function undoneSummary(importId, overrides = {}) {
+  return historySummary(importId, { adoptionStatus: 'undone', appliedRevision: 6, appliedAt: '2026-12-18T10:05:00Z',
+    undoneRevision: 7, undoneAt: '2026-12-18T10:10:00Z', ...overrides })
+}
+
+test('历史取件客户端只发 GET /imports 的合法 limit/cursor，严格校验最终摘要、状态组与稳定分页', async t => {
+  assert.equal(IMPORT_HISTORY_DEFAULT_LIMIT, 20); assert.equal(IMPORT_HISTORY_MAX_LIMIT, 100)
+  assert.equal(importListQuery(), ''); assert.equal(importListQuery({ limit: 20 }), '?limit=20')
+  assert.equal(importListQuery({ cursor: 'b3BhcXVl_-9' }), '?cursor=b3BhcXVl_-9')
+  for (const bad of [{ limit: 0 }, { limit: 101 }, { limit: 1.5 }, { limit: '20' }, { cursor: '' }, { cursor: 'bad cursor' }, { cursor: 'a\nb' }, { filter: 'applied' }]) {
+    assert.throws(() => importListQuery(bad), ImportContractError, JSON.stringify(bad))
+  }
+  const calls = []
+  t.mock.method(globalThis, 'fetch', async (url, init) => { calls.push({ url, init }); return Response.json({ items: [historySummary('import-c')] }) })
+  await listTaskImports('task-1')
+  await listTaskImports('task-1', { limit: 2, cursor: 'next_-1' })
+  assert.equal(calls[0].url, '/api/operator/filing-assistant/tasks/task-1/imports'); assert.equal(calls[0].init.method, 'GET')
+  assert.equal(calls[1].url, '/api/operator/filing-assistant/tasks/task-1/imports?limit=2&cursor=next_-1')
+  const never = validateImportSummary(historySummary('import-c'), { taskId: 'task-1' })
+  assert.equal(never.adoptionStatus, 'never_applied'); assert.equal(Object.hasOwn(never, 'appliedRevision'), false)
+  assert.deepEqual(never.counts, { total: 7, ready: 4, needsReview: 1, unsupported: 2 })
+  assert.equal(validateImportSummary(appliedSummary('import-c'), { taskId: 'task-1' }).appliedRevision, 6)
+  const undone = validateImportSummary(undoneSummary('import-c'), { taskId: 'task-1' })
+  assert.equal(undone.adoptionStatus, 'undone'); assert.equal(undone.undoneRevision, 7); assert.equal(undone.appliedRevision, 6)
+  const invalidSummaries = [
+    historySummary('import-c', { adoptionStatus: 'applied' }),
+    historySummary('import-c', { adoptionStatus: 'applied', appliedRevision: 6, appliedAt: '2026-12-18T10:05:00Z', undoneRevision: 7 }),
+    historySummary('import-c', { adoptionStatus: 'undone', appliedRevision: 6, appliedAt: '2026-12-18T10:05:00Z' }),
+    historySummary('import-c', { adoptionStatus: 'never_applied', appliedRevision: 6 }),
+    historySummary('import-c', { adoptionStatus: 'unknown' }),
+    historySummary('import-c', { taskId: 'other-task' }),
+    historySummary('import-c', { counts: { total: 8, ready: 4, needsReview: 1, unsupported: 2 } }),
+    historySummary('import-c', { counts: { total: 7, ready: -1, needsReview: 5, unsupported: 3 } }),
+    historySummary('import-c', { fileDigest: 'D'.repeat(64) }), historySummary('import-c', { extractionStatus: 'done' }),
+    historySummary('import-c', { materialKind: 'unknown' }), historySummary('import-c', { createdAt: 'not-time' }),
+    historySummary('import-c', { resourceVersion: '' }), historySummary('import-c', { reviewerRevision: undefined }),
+    { ...historySummary('import-c'), proposal: { proposals: [] } }, // 摘要不得夹带候选原文/提案
+    { ...historySummary('import-c'), counts: { total: 7, ready: 4, needsReview: 1, unsupported: 2, extra: 0 } },
+  ]
+  for (const bad of invalidSummaries) assert.throws(() => validateImportSummary(bad, { taskId: 'task-1' }), ImportContractError)
+  const page = validateImportListPage({ items: [historySummary('import-c'), historySummary('import-b'), historySummary('import-a')], nextCursor: 'abc_-' }, { taskId: 'task-1' })
+  assert.deepEqual(page.items.map(item => item.importId), ['import-c', 'import-b', 'import-a']); assert.equal(page.nextCursor, 'abc_-')
+  assert.throws(() => validateImportListPage({ items: [historySummary('import-b'), historySummary('import-c')] }, { taskId: 'task-1' }), /稳定降序/)
+  assert.throws(() => validateImportListPage({ items: [historySummary('import-c'), historySummary('import-c')] }, { taskId: 'task-1' }), /重复/)
+  assert.throws(() => validateImportListPage({ items: [], nextCursor: '' }, { taskId: 'task-1' }), ImportContractError)
+  assert.throws(() => validateImportListPage({ items: [], other: true }, { taskId: 'task-1' }), ImportContractError)
+})
+
+test('历史筛选按当前修订区分可核对/过期并显示准确采纳、撤销状态；不把过期或已处理记录当可采纳', () => {
+  const c = validateImportSummary(historySummary('import-c', { revision: 5 }), { taskId: 'task-1' })
+  const old = validateImportSummary(historySummary('import-b', { revision: 4, fileName: '' }), { taskId: 'task-1' })
+  const applied = validateImportSummary(appliedSummary('import-a'), { taskId: 'task-1' })
+  const undone = validateImportSummary(undoneSummary('import-d'), { taskId: 'task-1' })
+  const items = [c, applied, old, undone]
+  assert.equal(importHistoryBucket(c, 5), 'applicable'); assert.equal(importHistoryBucket(old, 5), 'stale')
+  assert.equal(importHistoryBucket(applied, 5), 'applied'); assert.equal(importHistoryBucket(undone, 5), 'undone')
+  assert.deepEqual(filterImportHistory(items, 'applicable', 5).map(i => i.importId), ['import-c'])
+  assert.deepEqual(filterImportHistory(items, 'stale', 5).map(i => i.importId), ['import-b'])
+  assert.deepEqual(filterImportHistory(items, 'applied', 5).map(i => i.importId), ['import-a'])
+  assert.deepEqual(filterImportHistory(items, 'undone', 5).map(i => i.importId), ['import-d'])
+  assert.equal(filterImportHistory(items, 'all', 5).length, 4)
+  assert.match(importHistoryStatusLabel(c, 5), /未采纳 · 可核对/)
+  assert.match(importHistoryStatusLabel(old, 5), /已过期.*需重新取证.*第 4 版.*第 5 版/)
+  assert.match(importHistoryStatusLabel(applied, 5), /已采纳 · 平台第 6 版/)
+  assert.match(importHistoryStatusLabel(undone, 5), /已撤销 · 原采纳第 6 版，撤销生成第 7 版/)
+})
+
+test('打开面板查询任务历史，空态、分页加载更多仅用上页完整游标，重复/乱序/错误清空列表', async () => {
+  const c = historySummary('import-c'), b = historySummary('import-b'), a = historySummary('import-a')
+  const s = setup({ list: async () => ({ items: [c, b], nextCursor: 'opaque_next_1' }) })
+  assert.equal(s.states[0].history.items.length, 0)
+  await s.controller.loadHistory()
+  assert.deepEqual(s.calls.list[0].query, {}, '首屏空查询，不用本机历史或状态作服务端过滤')
+  assert.equal(s.calls.list[0].id, 'task-1')
+  assert.equal(s.states.some(state => state.history.loading && state.history.items.length === 0), true, '刷新先清空旧列表')
+  assert.deepEqual(s.states.at(-1).history.items.map(i => i.importId), ['import-c', 'import-b'])
+  assert.equal(s.states.at(-1).history.nextCursor, 'opaque_next_1'); assert.equal(s.states.at(-1).history.loaded, true)
+  s.setList(async () => ({ items: [a] }))
+  await s.controller.loadMoreHistory()
+  assert.deepEqual(s.calls.list[1].query, { cursor: 'opaque_next_1' })
+  assert.deepEqual(s.states.at(-1).history.items.map(i => i.importId), ['import-c', 'import-b', 'import-a'])
+  assert.equal(s.states.at(-1).history.nextCursor, undefined); assert.equal(s.states.at(-1).history.loadingMore, false)
+  await s.controller.loadMoreHistory(); assert.equal(s.calls.list.length, 2, '无 nextCursor 不重复请求')
+  // 空态是已成功加载的空列表，而不是错误。
+  const empty = setup({ list: async () => ({ items: [] }) }); await empty.controller.loadHistory()
+  assert.deepEqual(empty.states.at(-1).history, { items: [], loading: false, loadingMore: false, loaded: true, error: '' })
+  // 加载首页错误：清空已有旧列表并显示可重试错误。
+  s.setList(async () => { throw new ApiError(503, 'unavailable', '平台暂不可用') })
+  await s.controller.loadHistory()
+  assert.deepEqual(s.states.at(-1).history.items, []); assert.equal(s.states.at(-1).history.error.includes('加载历史取件'), true)
+  assert.equal(s.states.at(-1).history.loaded, false)
+  // 加载更多错误或跨页重复/乱序时也清空，不混合旧页。
+  s.setList(async () => ({ items: [c], nextCursor: 'p2' })); await s.controller.loadHistory()
+  s.setList(async () => { throw new TypeError('network down') }); await s.controller.loadMoreHistory()
+  assert.deepEqual(s.states.at(-1).history.items, []); assert.match(s.states.at(-1).history.error, /无法连接平台任务服务/)
+  s.setList(async () => ({ items: [c], nextCursor: 'p2' })); await s.controller.loadHistory()
+  s.setList(async () => ({ items: [c] })); await s.controller.loadMoreHistory()
+  assert.deepEqual(s.states.at(-1).history.items, []); assert.match(s.states.at(-1).history.error, /重复记录/)
+  s.setList(async () => ({ items: [b], nextCursor: 'p2' })); await s.controller.loadHistory()
+  s.setList(async () => ({ items: [historySummary('import-z')] })); await s.controller.loadMoreHistory()
+  assert.deepEqual(s.states.at(-1).history.items, []); assert.match(s.states.at(-1).history.error, /跨页顺序/)
+  // 属于其他任务的摘要或旧任务迟到回执不能串入。
+  s.setList(async () => ({ items: [historySummary('import-c', { taskId: 'task-other' })] })); await s.controller.loadHistory()
+  assert.deepEqual(s.states.at(-1).history.items, []); assert.match(s.states.at(-1).history.error, /不属于当前任务/)
+})
+
+test('跨设备从历史摘要打开详情复用现有候选/采纳 UI；刷新后未采纳当前记录可核对，已采纳/已撤销准确限制按钮', async () => {
+  const c = historySummary('import-1')
+  const s = setup({ list: async () => ({ items: [c] }) })
+  await s.controller.loadHistory()
+  assert.equal(s.states.at(-1).record, undefined, '列表只给摘要，不自动信任或加载候选')
+  assert.equal(s.calls.apply.length + s.calls.get, 0)
+  s.controller.attachTask() // 模拟重新打开/无 localStorage 的跨设备面板；平台列表仍可发现。
+  await s.controller.loadHistory(); await s.controller.loadImport('import-1')
+  assert.equal(s.calls.get, 1); assert.equal(s.states.at(-1).record.importId, 'import-1')
+  assert.equal(s.controller.setSelected('u1', true), true, '当前修订/对象上的 ready 候选可继续核对')
+  assert.equal(s.controller.selectionPlan().selections.length, 1)
+  // 已采纳状态来自详情：即使本机没有任何 applied 回执，也重建只读状态与可撤销入口。
+  const applied = await loaded(setup({ raw: rawRecord({ adoptionStatus: 'applied', appliedRevision: 6, appliedAt: '2026-12-18T10:05:00Z' }) }))
+  assert.equal(applied.controller.setSelected('u1', true), false, '已采纳取件禁止重新勾选/再次采纳')
+  assert.equal(await applied.controller.applySelected(), false)
+  assert.equal(applied.calls.prepare, 0, '已采纳在保存闸门/接口前拒绝')
+  assert.equal(applied.calls.apply.length, 0)
+  assert.match(applied.states.at(-1).error, /已采纳到平台第 6 版.*不能再次采纳.*撤销/)
+  assert.equal(applied.states.at(-1).applied.revision, 6); assert.deepEqual(applied.states.at(-1).applied.proposalIds, [])
+  applied.setFetch(async () => detail(7))
+  assert.equal(await applied.controller.undoLast(), true, '历史已采纳仍可尝试撤销，由平台校验当前字段冲突')
+  assert.equal(applied.calls.prepare, 1); assert.equal(applied.calls.undo.length, 1)
+  assert.equal(applied.states.at(-1).undone.revision, 7)
+  // 已撤销：两个动作都不允许。
+  const undone = await loaded(setup({ raw: rawRecord({ adoptionStatus: 'undone', appliedRevision: 6, appliedAt: '2026-12-18T10:05:00Z',
+    undoneRevision: 7, undoneAt: '2026-12-18T10:10:00Z' }) }))
+  assert.equal(undone.states.at(-1).record.adoptionStatus, 'undone')
+  assert.equal(undone.controller.setSelected('u1', true), false)
+  assert.equal(await undone.controller.applySelected(), false); assert.match(undone.states.at(-1).error, /已撤销.*不能再次采纳或撤销.*重新取证/)
+  assert.equal(await undone.controller.undoLast(), false); assert.match(undone.states.at(-1).error, /没有已采纳且可撤销/)
+  assert.equal(undone.calls.prepare, 0); assert.equal(undone.calls.apply.length, 0); assert.equal(undone.calls.undo.length, 0)
+})
+
+test('任务修订前进后历史旧候选仍可只读查看但拒绝勾选与采纳，必须重新取证；已采纳/撤销同步历史摘要', async () => {
+  let revision = 5
+  const s = setup({ currentRevision: () => revision, objectIndex: () => 1, raw: rawRecord({ adoptionStatus: 'never_applied' }) })
+  await s.controller.loadImport('import-1')
+  assert.equal(s.states.at(-1).record.revision, 5)
+  revision = 6
+  assert.equal(s.controller.setSelected('u1', true), false, '过期候选不进入勾选状态')
+  assert.equal(await s.controller.applySelected(), false)
+  assert.match(s.states.at(-1).error, /基于平台第 5 版，当前已保存为第 6 版.*过期.*未发送采纳请求.*重新取证/)
+  assert.equal(s.calls.prepare, 0); assert.equal(s.calls.apply.length, 0, '旧 import 不在新修订上发采纳')
+  assert.equal(s.states.at(-1).record.importId, 'import-1', '旧候选仍加载供只读查看原因')
+  // 对象切换后的旧候选也不能选择；真正发请求前还有 target.objectIndex 兜底。
+  let object = 1; revision = 5
+  const other = setup({ currentRevision: () => revision, objectIndex: () => object }); await other.controller.loadImport('import-1')
+  object = 0; assert.equal(other.controller.setSelected('u1', true), false)
+  // 正常采纳/撤销时同步列表中该取件的状态和修订，而不是继续显示过期的 never_applied。
+  const fresh = setup({ currentRevision: () => 5, objectIndex: () => 1, list: async () => ({ items: [historySummary('import-1')] }) })
+  await fresh.controller.loadHistory(); await fresh.controller.loadImport('import-1')
+  fresh.controller.setSelected('u1', true); assert.equal(await fresh.controller.applySelected(), true)
+  const afterApply = fresh.states.at(-1).history.items[0]
+  assert.equal(afterApply.adoptionStatus, 'applied'); assert.equal(afterApply.appliedRevision, 6); assert.equal(afterApply.appliedAt, '2026-12-18T11:00:00Z')
+  assert.equal(fresh.states.at(-1).history.items[0].counts.total, 7)
+  fresh.setUndo(async () => ({ taskId: 'task-1', revision: 7 })); fresh.setFetch(async () => detail(7))
+  fresh.controller.setSelected('u1', true) // 已被采纳保护：不会生效
+  // applied 状态禁止再次 apply，但可尝试 undo 最近批次。
+  assert.equal(await fresh.controller.applySelected(), false); assert.equal(fresh.calls.apply.length, 1)
+  assert.equal(await fresh.controller.undoLast(), true)
+  const afterUndo = fresh.states.at(-1).history.items[0]
+  assert.equal(afterUndo.adoptionStatus, 'undone'); assert.equal(afterUndo.appliedRevision, 6); assert.equal(afterUndo.undoneRevision, 7)
+  assert.equal(afterUndo.appliedAt, '2026-12-18T11:00:00Z'); assert.equal(afterUndo.undoneAt, '2026-12-18T11:00:00Z')
+})
+
+test('切换任务/对象或迟到列表回执不串历史与候选；新任务列表只保留自身摘要', async () => {
+  let task = 'task-1', releaseFirst
+  const list = (id, query, signal) => new Promise((resolve, reject) => {
+    signal?.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })))
+    if (id === 'task-1' && !releaseFirst) { releaseFirst = () => resolve({ items: [historySummary('import-old', { taskId: 'task-1' })] }); return }
+    if (id === 'task-2') { resolve({ items: [historySummary('import-new', { taskId: 'task-2', fileName: '新任务.docx' })] }); return }
+    resolve({ items: [] })
+  })
+  const s = setup({ taskId: () => task, list })
+  const stale = s.controller.loadHistory()
+  assert.equal(s.states.at(-1).history.loading, true)
+  task = 'task-2'; s.controller.attachTask(); releaseFirst(); await stale
+  assert.deepEqual(s.states.at(-1).history.items, [], '旧任务响应被中止/代次拒绝，不写进新任务')
+  await s.controller.loadHistory()
+  assert.deepEqual(s.states.at(-1).history.items.map(item => item.importId), ['import-new'])
+  // 对象切换：清空旧历史与已加载候选/勾选后重新查询；已确认回执保留给任务级撤销。
+  let object = 1
+  const ctx = setup({ objectIndex: () => object, list: async () => ({ items: [historySummary('import-1')] }) })
+  await ctx.controller.loadHistory(); await ctx.controller.loadImport('import-1'); ctx.controller.setSelected('u1', true)
+  assert.ok(ctx.states.at(-1).record); assert.equal(ctx.controller.selectionPlan().selections.length, 1)
+  object = 0; ctx.controller.contextChanged()
+  const cleared = ctx.states.at(-1)
+  assert.equal(cleared.record, undefined); assert.deepEqual(cleared.selections, {}); assert.equal(cleared.history.loading, true)
+  assert.deepEqual(cleared.history.items, [], '切换对象立即清旧列表')
+  await Promise.resolve(); await Promise.resolve(); await Promise.resolve()
+  assert.deepEqual(ctx.states.at(-1).history.items.map(item => item.importId), ['import-1'], '重新从当前任务查询摘要，不沿用旧候选')
+  assert.equal(ctx.states.at(-1).record, undefined)
 })
