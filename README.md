@@ -57,6 +57,7 @@ pnpm --dir web build:review
 
 - 项目以 `main` 为长期分支。改动通过短期分支提交 PR，合入后清理对应分支。
 - Web 流水线（`ci-cd.yml`） 按变更选择测试。需要发布的变更合入 `main` 并通过检查后，自动发布到 GitHub `test` 环境。仅改文档、设计、申报模板或独立审核专属文件时不发布 Web。测试环境的 `DEEPSEEK_API_KEY` 从 GitHub Actions Secrets 注入。
+- 备案审核仓库为私有时，主分支推送联测支持临时的 `FILING_REVIEWER_ARCHIVE_URL` Actions Secret。使用 GitHub 为该仓库当前 main 完整提交号签发的短时 tarball 链接，联测核对归档提交号和回执契约。不要提交链接或个人令牌。凭据过期后需重新授权。
 - 独立报告审核流水线（`report-review-test.yml`） 在相关 PR 验证审核路由、会话、前端和专用镜像。从 `main` 手动选择预构建、发布、启用或回滚。详见[独立发布说明](docs/review/report-review-independent-release.md)。
 - 内网 Ubuntu 由 Gitea Runner 发布，使用独立的业务数据库与附件目录。[内网发布说明](docs/deployment/platform.md#gitea-发布到-ubuntu)
 

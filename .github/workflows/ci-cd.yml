@@ -37,6 +37,7 @@ jobs:
     outputs:
       go_scope: ${{ steps.scope.outputs.go_scope }}${{ steps.reviewer.outputs.scope_revision }}
       reviewer_sha: ${{ steps.reviewer.outputs.sha }}
+      reviewer_archive: ${{ steps.reviewer.outputs.archive }}
       run_web: ${{ steps.scope.outputs.run_web }}
       run_go: ${{ steps.scope.outputs.run_go }}
       matrix: ${{ steps.scope.outputs.matrix }}
@@ -64,14 +65,20 @@ jobs:
           set -euo pipefail
           echo "tested_tree=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
           python3 -B deploy/ci_scope.py --git | tee -a "$GITHUB_OUTPUT"
-      - name: 固定本次联测的公开审核服务主线提交
+      - name: 固定本次联测的审核服务提交
         id: reviewer
         if: steps.scope.outputs.reviewer == 'true'
         shell: bash
+        env:
+          FILING_REVIEWER_ARCHIVE_URL: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.FILING_REVIEWER_ARCHIVE_URL || '' }}
         run: |
           set -euo pipefail
-          sha=$(git ls-remote --exit-code https://github.com/J-S-Te/DBFilingReviewer.git \
-            refs/heads/main | cut -f1)
+          if [[ -n "$FILING_REVIEWER_ARCHIVE_URL" ]]; then
+            sha=$(bash deploy/ci-reviewer-archive.sh resolve)
+            echo "archive=true" >> "$GITHUB_OUTPUT"
+          else
+            sha=$(git ls-remote --exit-code https://github.com/J-S-Te/DBFilingReviewer.git refs/heads/main | cut -f1)
+          fi
           [[ "$sha" =~ ^[a-f0-9]{40}$ ]]
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "scope_revision=@$sha" >> "$GITHUB_OUTPUT"
@@ -191,8 +198,14 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
+      - name: 校验并解包本次授权的备案审核服务快照
+        if: matrix.reviewer && needs.detect-scope.outputs.reviewer_archive == 'true'
+        env:
+          FILING_REVIEWER_ARCHIVE_URL: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.FILING_REVIEWER_ARCHIVE_URL || '' }}
+          REVIEWER_SHA: ${{ needs.detect-scope.outputs.reviewer_sha }}
+        run: bash deploy/ci-reviewer-archive.sh extract
       - name: 仅拉取已锁定的公开审核服务源码
-        if: matrix.reviewer
+        if: matrix.reviewer && needs.detect-scope.outputs.reviewer_archive != 'true'
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           repository: J-S-Te/DBFilingReviewer
@@ -202,7 +215,8 @@ jobs:
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: go.mod
-          # 与只做 go list 的范围检查分开缓存，联测作业再纳入审核仓依赖。
+          # 私有联测产物不得进入公开仓库共享缓存。
+          cache: ${{ !matrix.reviewer || needs.detect-scope.outputs.reviewer_archive != 'true' }}
           cache-dependency-path: |
             go.mod
             go.sum
