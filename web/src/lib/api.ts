@@ -20,6 +20,9 @@ export interface RequestOptions {
   materialKind?: string
   /** 某些运营者助手资源位于 /api，而不是默认的 /api/v1。 */
   apiRoot?: '/api' | '/api/v1'
+  /** 二进制下载等同源读取可显式指定凭据模式与 Accept；JSON 调用保持默认。 */
+  credentials?: RequestCredentials
+  accept?: string
 }
 
 export class ApiError extends Error {
@@ -43,7 +46,7 @@ export class ApiError extends Error {
 
 /** 发送同源业务请求并完成统一的错误与会话处理，供 JSON 和 ZIP 等原生响应复用。 */
 export async function apiResponse(path: string, options: RequestOptions = {}): Promise<Response> {
-  const headers = new Headers({ Accept: 'application/json' })
+  const headers = new Headers({ Accept: options.accept ?? 'application/json' })
   if (options.expectedVersion !== undefined) headers.set('If-Match', '"' + options.expectedVersion + '"')
   if (options.materialKind) headers.set('X-Material-Kind', options.materialKind)
   let body: BodyInit | undefined
@@ -58,6 +61,7 @@ export async function apiResponse(path: string, options: RequestOptions = {}): P
     body,
     signal: options.signal,
     redirect: 'error',
+    credentials: options.credentials ?? 'same-origin',
   })
   if (!response.ok) {
     const error = await responseError(response)

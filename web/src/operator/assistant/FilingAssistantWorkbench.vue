@@ -52,6 +52,7 @@ import { addressID, addressLine, addressParts, groupCells } from './cells'
 import PreflightDialog from './PreflightDialog.vue'
 import DeepCheckPanel from './DeepCheckPanel.vue'
 import HandoffPanel from './HandoffPanel.vue'
+import ExportArchiveDownload from './ExportArchiveDownload.vue'
 import {
   assistantRequest, conflictingObjects, draftKey, relatedFields, inactiveFields, reuseOptions,
   fieldIssues, retainedFields, optionValues, proofIDs, proofData,
@@ -2008,15 +2009,16 @@ onScopeDispose(() => {
       </div>
     </section>
     <p v-if="taskNotice && !taskPanelOpen && !resourceRefreshInfo" class="task-inline-notice" role="status">{{ taskNotice }}</p>
-    <p v-if="lastPlatformExport" class="platform-archive-notice" :class="{ incomplete: !lastPlatformExport.complete }" role="status">
+    <div v-if="lastPlatformExport" class="platform-archive-notice" :class="{ incomplete: !lastPlatformExport.complete }">
       <template v-if="lastPlatformExport.checkId">
         最近平台导出归档编号 <code>{{ lastPlatformExport.checkId }}</code>
         <template v-if="lastPlatformExport.revision !== null"> · 第 {{ lastPlatformExport.revision }} 版</template>
         <template v-if="lastPlatformExport.objectIndex !== null"> · 对象序号 {{ lastPlatformExport.objectIndex }}</template>。
         {{ lastPlatformExport.complete ? '归档响应头齐全。' : '响应头不完整：' + lastPlatformExport.warnings.join('；') + '。不能视为完整归档回执。' }}
+        <ExportArchiveDownload v-if="activeTask" :task-id="activeTask.id" :check-id="lastPlatformExport.checkId" label="下载已归档导出件" />
       </template>
       <template v-else>最近一次平台导出已发起下载，但响应缺少 X-Filing-Check-Id，未取得归档编号，不能显示为归档成功。</template>
-    </p>
+    </div>
 
     <AsyncState :loading="loading" :error="failure" @retry="load">
       <nav class="suite" aria-label="填报工具">
