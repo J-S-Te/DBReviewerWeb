@@ -40,13 +40,16 @@ func (s *postgresStore) refreshResourceVersion(ctx context.Context, unitID, owne
 	}
 	var currentRevision int64
 	var updatedAt time.Time
-	var currentVersion string
-	err = tx.QueryRow(ctx, `SELECT current_revision, updated_at, resource_version FROM filing_tasks WHERE id=$1 AND unit_id=$2 AND owner_user_id=$3 FOR UPDATE`,
-		command.TaskID, unitID, ownerID).Scan(&currentRevision, &updatedAt, &currentVersion)
+	var currentVersion, status string
+	err = tx.QueryRow(ctx, `SELECT current_revision, updated_at, resource_version, status FROM filing_tasks WHERE id=$1 AND unit_id=$2 AND owner_user_id=$3 FOR UPDATE`,
+		command.TaskID, unitID, ownerID).Scan(&currentRevision, &updatedAt, &currentVersion, &status)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return resourceRefreshResult{}, errNotFound
 	}
 	if err != nil {
+		return resourceRefreshResult{}, err
+	}
+	if err := requireTaskWritable(status); err != nil {
 		return resourceRefreshResult{}, err
 	}
 	if currentRevision != command.ExpectedRevision {

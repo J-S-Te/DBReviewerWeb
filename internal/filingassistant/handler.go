@@ -41,6 +41,14 @@ type Service struct {
 	reviewer     reviewerGateway
 	deepReviewer deepReviewerGateway
 	protector    *privacy.Protector
+	now          func() time.Time
+}
+
+func (s *Service) currentTime() time.Time {
+	if s.now != nil {
+		return s.now().UTC()
+	}
+	return time.Now().UTC()
 }
 
 // WithEncryption 为填报域启用应用层信封加密；nil 保持兼容明文模式。生产启动只能由校验通过的受限密钥文件注入。
@@ -114,6 +122,7 @@ func (s *Service) Register(mux *http.ServeMux) {
 	mux.HandleFunc(access.AssistantTaskFactConfirm, s.confirmFact)
 	mux.HandleFunc(access.AssistantTaskRefreshResourceVersion, s.refreshResourceVersion)
 	mux.HandleFunc(access.AssistantTaskGuidanceTurn, s.guidanceTurn)
+	mux.HandleFunc(access.AssistantTaskUnarchive, s.unarchiveTask)
 }
 
 // actor 只信任权限上下文中的会话身份；任务所属单位与所有者不从请求体或查询读取。
@@ -621,6 +630,12 @@ func (s *Service) writeError(w http.ResponseWriter, operation string, err error)
 		httpx.Error(w, http.StatusBadRequest, "invalid_input", "请检查提交的任务内容和字段。")
 	case errors.Is(err, errResourceVersionMismatch):
 		httpx.Error(w, http.StatusConflict, "resource_version_mismatch", "填报资源版本已更新，请重新核对任务资源版本后再试。")
+	case errors.Is(err, errTaskArchived):
+		httpx.Error(w, http.StatusConflict, "task_archived", "任务已归档，当前处于只读状态；请先在恢复窗口内恢复任务后再写入。")
+	case errors.Is(err, errTaskNotArchived):
+		httpx.Error(w, http.StatusConflict, "task_not_archived", "任务当前未归档，无需恢复。")
+	case errors.Is(err, errRestoreWindowExpired):
+		httpx.Error(w, http.StatusConflict, "restore_window_expired", "任务已超过30天恢复窗口，当前不能通过此入口恢复；未修改任务或删除任何记录。")
 	case errors.Is(err, errSkipNotAllowed):
 		httpx.Error(w, http.StatusConflict, "skip_not_allowed", "仅已存档预检确认的无效选框可以排除，请重新预检后再导出。")
 	case errors.Is(err, errAssistantUnavailable):

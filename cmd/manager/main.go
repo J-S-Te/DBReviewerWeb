@@ -97,6 +97,9 @@ func runManager(ctx context.Context, args []string) error {
 		}
 		return serve(ctx, cfg)
 	}
+	if len(args) > 0 && args[0] == "filing-retention" {
+		return filingRetention(ctx, args[1:])
+	}
 	if len(args) != 1 {
 		return errors.New("管理端只接受一个子命令")
 	}

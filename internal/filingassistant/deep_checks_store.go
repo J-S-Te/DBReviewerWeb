@@ -60,12 +60,15 @@ func (s *postgresStore) createDeepCheck(ctx context.Context, unitID, ownerID str
 		return storedDeepCheck{}, err
 	}
 	defer tx.Rollback(ctx)
-	var exists bool
-	err = tx.QueryRow(ctx, `SELECT true FROM filing_tasks WHERE id=$1 AND unit_id=$2 AND owner_user_id=$3 FOR UPDATE`, record.TaskID, unitID, ownerID).Scan(&exists)
+	var status string
+	err = tx.QueryRow(ctx, `SELECT status FROM filing_tasks WHERE id=$1 AND unit_id=$2 AND owner_user_id=$3 FOR UPDATE`, record.TaskID, unitID, ownerID).Scan(&status)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return storedDeepCheck{}, errNotFound
 	}
 	if err != nil {
+		return storedDeepCheck{}, err
+	}
+	if err := requireTaskWritable(status); err != nil {
 		return storedDeepCheck{}, err
 	}
 	// 任务行锁串行化同一任务的归档计数与插入；检查绑定的是请求开始时的不可变修订，允许审核期间任务前进。
