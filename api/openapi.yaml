@@ -2,7 +2,7 @@
 openapi: 3.0.3
 info:
   title: 等保管理端业务接口
-  version: 1.45.0
+  version: 1.46.0
 servers:
 - url: "/api/v1"
 security:
@@ -9626,7 +9626,7 @@ paths:
       servers: [{url: /api}]
       operationId: operatorAssistantTaskImportList
       summary: 跨设备分页发现当前任务同账号同单位的已归档导入安全摘要
-      description: 只读查询，固定按当前任务、账号、单位过滤，不随当前修订或资源版本过滤。按 createdAt+importId 稳定降序，不透明游标只编码上一页位置。不返回 proposal、extraction、证据原文、候选值或原件字节；空查询(默认第一页)合法。
+      description: 只读查询，固定按当前任务、账号、单位过滤，不随当前修订或资源版本过滤。按 createdAt+importId 稳定降序。可选 materialKind/extractionStatus/adoptionStatus/objectIndex 在数据库内服务端筛选，全部AND；adoptionStatus按最新真实导入application状态。带筛选nextCursor绑定规范化筛选条件，修改/增删筛选后继续旧cursor返回400 invalid_input；无筛选保持原cursor与全部行为。不返回 proposal、extraction、证据原文、候选值或原件字节；空查询(默认第一页)合法。
       parameters:
       - name: limit
         in: query
@@ -9636,17 +9636,37 @@ paths:
       - name: cursor
         in: query
         required: false
-        description: 可选；仅使用上一页 nextCursor 原值，不透明 base64url 位置；截断、畸形或重复均400
-        schema: {type: string, maxLength: 256}
+        description: 可选；仅使用上一页 nextCursor 原值，不透明 base64url 位置。带筛选cursor含规范化筛选绑定，必须沿用完全相同的筛选语义；修改/增删筛选、截断、篡改、未知版本、畸形或重复均400 invalid_input。无筛选旧cursor保持兼容。
+        schema: {type: string, maxLength: 512}
+      - name: materialKind
+        in: query
+        required: false
+        description: 可选单值精确枚举；与其它筛选AND。显式空值、大小写差异、逗号或重复参数拒绝。
+        schema: {type: string, enum: [filing_form, classification_report]}
+      - name: extractionStatus
+        in: query
+        required: false
+        description: 可选单值精确枚举；与其它筛选AND。显式空值、大小写差异、别名或重复参数拒绝。
+        schema: {type: string, enum: [extracted, partial, ambiguous, unsupported, failed]}
+      - name: adoptionStatus
+        in: query
+        required: false
+        description: 可选；按服务端最新导入application关联：never_applied=无任何application；applied=最新result_revision非空且未undone（历史旧undone后最新重新applied仍applied）；undone=最新application已撤销。与详情adoptionStatus定义一致，不信任客户端。
+        schema: {type: string, enum: [never_applied, applied, undone]}
+      - name: objectIndex
+        in: query
+        required: false
+        description: 可选；规范十进制非负整数0..1000000（拒绝负数、+、前导零、小数、空值、超限或重复）。过滤导入归档objectIndex，非正文当前选中对象。
+        schema: {type: integer, minimum: 0, maximum: 1000000}
       responses:
         '200':
-          description: 当前页安全摘要；无下一页时省略 nextCursor，空任务或末端为空数组/尾页
+          description: 原响应结构不变：{items:[importSummary...],nextCursor?}。每页已是服务端AND过滤后的完整摘要，按过滤后keyset继续，无需客户端二次过滤；无匹配返回items:[]且无nextCursor。不新增appliedFilters字段。
           content:
             application/json:
               schema:
                 "$ref": "#/components/schemas/FilingTaskImportHistoryPage"
         '400':
-          description: 非法 limit/cursor、重复参数、未知过滤参数或畸形查询均 invalid_input；不读取或回显任何导入内容
+          description: invalid_input：非法limit；非法/空/大小写或枚举/数值越界的允许筛选；畸形/截断/篡改/cursor与当前筛选不兼容；处理器直接收到未知/重复/空值参数。固定通用文案，不读取或回显任何导入内容/输入值。
           content:
             application/json:
               schema:

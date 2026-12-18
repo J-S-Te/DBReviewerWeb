@@ -112,7 +112,12 @@ func TestAssistantTaskAccess(t *testing.T) {
 	if !bindSubject(importsList, actor, AssistantTaskImportList) || importsList.URL.RawQuery != query {
 		t.Fatal("历史导入列表合法分页参数应原样保留")
 	}
-	for _, bad := range []string{"?materialKind=filing_form", "?revision=1", "?limit=1&limit=2", "?cursor=a&cursor=b", "?limit=10&organization=other", "?%zz"} {
+	for _, good := range []string{"?materialKind=filing_form", "?extractionStatus=ambiguous", "?adoptionStatus=never_applied", "?objectIndex=1", "?limit=10&materialKind=classification_report&extractionStatus=partial&adoptionStatus=undone&objectIndex=0&cursor=abc"} {
+		if !bindSubject(httptest.NewRequest(http.MethodGet, prefix+"/tasks/11111111-1111-4111-8111-111111111111/imports"+good, nil), actor, AssistantTaskImportList) {
+			t.Errorf("历史导入列表应允许筛选 %s", good)
+		}
+	}
+	for _, bad := range []string{"?revision=1", "?owner=other", "?limit=1&limit=2", "?materialKind=filing_form&materialKind=filing_form", "?cursor=a&cursor=b", "?materialKind=", "?objectIndex=", "?limit=10&organization=other", "?%zz"} {
 		if bindSubject(httptest.NewRequest(http.MethodGet, prefix+"/tasks/11111111-1111-4111-8111-111111111111/imports"+bad, nil), actor, AssistantTaskImportList) {
 			t.Errorf("历史导入列表不应接受查询 %s", bad)
 		}

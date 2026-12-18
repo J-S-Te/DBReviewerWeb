@@ -82,10 +82,10 @@ test('面板实现保留 ready 限制、显式表六选择、采纳差异确认�
   assert.match(panel, /void controller\.loadHistory\(\)/, '打开面板即查询平台历史')
   assert.match(panel, /controller\.contextChanged\(\)/, '对象切换清空历史与候选')
   assert.match(panel, /controller\.loadMoreHistory\(\)/)
-  assert.match(panel, /filterImportHistory\(historyState\.value\.items/)
+  assert.doesNotMatch(panel, /filterImportHistory\(|filteredHistory/); assert.match(panel, /normalizeImportHistoryFilters\(candidate\)/); assert.match(panel, /v-for="item in historyState\.items"/); assert.match(panel, /@change="applyHistoryFilters"/); assert.match(panel, /v-model="historyFilters\.materialKind"/); assert.match(panel, /v-model="historyFilters\.objectIndex"/)
   assert.match(panel, /从当前平台任务的服务器历史发现此前上传的取件，不依赖本机最近编号/)
   assert.match(panel, /本机最近取件快捷入口（可选，只作迁移兼容；跨设备历史以上方平台列表为准）/)
-  assert.match(panel, /已过期·需重新取证/)
+  assert.match(panel, /未采纳（含过期）/) ; assert.match(panel, /不是服务端筛选枚举/) ; assert.match(panel, /当前可核对\/已过期/) ; assert.doesNotMatch(panel, /@click="historyFilter =/) ;
   assert.match(panel, /旧候选已过期，不能自动写入或视为当前版本/)
 })
 
@@ -125,11 +125,16 @@ test('跨设备历史取件运行时界面：打开即查平台列表、可筛�
   const calls = []
   t.mock.method(globalThis, 'fetch', async url => {
     const target = String(url); calls.push(target)
-    if (target.endsWith('/imports')) return Response.json({ items })
-    if (target.endsWith('/imports/import-applied')) return Response.json(detail(items[0], { adoptionStatus: 'applied', appliedRevision: 7, appliedAt: '2026-12-18T10:05:00Z' }))
-    if (target.endsWith('/imports/import-expired')) return Response.json(detail(items[2], { adoptionStatus: 'never_applied' }))
-    if (target.endsWith('/imports/import-undone')) return Response.json(detail(items[1], { adoptionStatus: 'undone', appliedRevision: 7, appliedAt: '2026-12-18T10:05:00Z', undoneRevision: 8, undoneAt: '2026-12-18T10:06:00Z' }))
-    if (target.endsWith('/imports/import-current')) return Response.json(detail(items[3], { adoptionStatus: 'never_applied' }))
+    const parsed = new URL(target, 'http://fixture.local')
+    if (parsed.pathname.endsWith('/imports')) {
+      // 测试桩模拟服务端权威筛选（AND）；界面不负责本地过滤。
+      const filtered = items.filter(item => (!parsed.searchParams.has('adoptionStatus') || item.adoptionStatus === parsed.searchParams.get('adoptionStatus')) && (!parsed.searchParams.has('materialKind') || item.materialKind === parsed.searchParams.get('materialKind')) && (!parsed.searchParams.has('extractionStatus') || item.extractionStatus === parsed.searchParams.get('extractionStatus')) && (!parsed.searchParams.has('objectIndex') || String(item.objectIndex) === parsed.searchParams.get('objectIndex')))
+      return Response.json({ items: filtered })
+    }
+    if (parsed.pathname.endsWith('/imports/import-applied')) return Response.json(detail(items[0], { adoptionStatus: 'applied', appliedRevision: 7, appliedAt: '2026-12-18T10:05:00Z' }))
+    if (parsed.pathname.endsWith('/imports/import-expired')) return Response.json(detail(items[2], { adoptionStatus: 'never_applied' }))
+    if (parsed.pathname.endsWith('/imports/import-undone')) return Response.json(detail(items[1], { adoptionStatus: 'undone', appliedRevision: 7, appliedAt: '2026-12-18T10:05:00Z', undoneRevision: 8, undoneAt: '2026-12-18T10:06:00Z' }))
+    if (parsed.pathname.endsWith('/imports/import-current')) return Response.json(detail(items[3], { adoptionStatus: 'never_applied' }))
     throw new Error('unexpected fetch ' + target)
   })
   const batch = { shared: { values: {}, pending: {} }, objects: [{ values: {}, pending: {}, sheets: [{ values: {}, pending: {} }], current: 0 }], selected: 0 }
@@ -145,10 +150,13 @@ test('跨设备历史取件运行时界面：打开即查平台列表、可筛�
   assert.match(pageText, /未采纳但已过期 · 需重新取证（提取基于第 5 版，当前第 6 版）/)
   assert.match(pageText, /未采纳 · 可核对/)
   const buttons = () => all(root).filter(item => item.tag === 'button')
-  // 客户端筛选仅影响本页展示；不会发服务端筛选请求或改变状态。
-  buttons().find(item => /^已采纳 1$/.test(text(item).trim())).props.onClick(); await nextTick()
-  pageText = text(root); assert.match(pageText, /已采纳\.docx/); assert.doesNotMatch(pageText, /过期\.docx|当前\.docx|已撤销\.docx/)
-  buttons().find(item => /^全部 4$/.test(text(item).trim())).props.onClick(); await nextTick()
+  // 历史筛选由服务端权威执行：选择采纳状态后清旧列表/cursor并GET；重置不带筛选重新首屏，绝不在客户端二次过滤冒充。
+  const adoptionSelect = () => all(root).find(item => item.tag === 'select' && item.props.id === 'import-filter-adoption')
+  adoptionSelect().props['onUpdate:modelValue']('applied'); adoptionSelect().props.onChange(); await settle()
+  assert.equal(calls.at(-1), '/api/operator/filing-assistant/tasks/task-1/imports?adoptionStatus=applied')
+  pageText = text(root); assert.match(pageText, /已采纳\.docx/); assert.doesNotMatch(pageText, /过期\.docx|当前\.docx|已撤销\.docx/); assert.match(pageText, /当前服务器结果共加载 1 条（匹配当前服务端筛选）/)
+  buttons().find(item => /^重置筛选$/.test(text(item).trim())).props.onClick(); await settle()
+  assert.equal(calls.at(-1), '/api/operator/filing-assistant/tasks/task-1/imports'); pageText = text(root); assert.match(pageText, /过期\.docx/); assert.match(pageText, /当前\.docx/); assert.match(pageText, /已采纳\.docx/); assert.match(pageText, /已撤销\.docx/)
   // 点击过期历史详情：候选仅只读，不出现可确认采纳按钮。
   await all(root).find(item => item.tag === 'button' && item.props['aria-label'] === '加载历史取件 过期.docx 的候选详情').props.onClick(); await settle()
   pageText = text(root)

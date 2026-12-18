@@ -493,7 +493,7 @@ func (m *memoryStore) getImport(_ context.Context, unitID, ownerID, taskID, impo
 	return m.withMemoryAdoptionLocked(cloneImportRecord(item.record), unitID, ownerID), nil
 }
 
-func (m *memoryStore) listImports(_ context.Context, unitID, ownerID, taskID string, limit int, after *listPosition) ([]importSummary, *listPosition, error) {
+func (m *memoryStore) listImports(_ context.Context, unitID, ownerID, taskID string, limit int, after *listPosition, filter importListFilter) ([]importSummary, *listPosition, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if _, err := m.scopedLocked(unitID, ownerID, taskID); err != nil {
@@ -503,7 +503,11 @@ func (m *memoryStore) listImports(_ context.Context, unitID, ownerID, taskID str
 	for _, item := range m.imports {
 		if item.unitID == unitID && item.ownerID == ownerID && item.record.TaskID == taskID {
 			record := m.withMemoryAdoptionLocked(cloneImportRecord(item.record), unitID, ownerID)
-			items = append(items, importSummaryFromRecord(record))
+			summary := importSummaryFromRecord(record)
+			if !filter.matches(summary) {
+				continue
+			}
+			items = append(items, summary)
 		}
 	}
 	sort.Slice(items, func(left, right int) bool {

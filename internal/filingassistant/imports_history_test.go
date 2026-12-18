@@ -156,7 +156,7 @@ func TestImportHistoryPaginationOrderCursorAndQueryBoundaries(t *testing.T) {
 	badQueries := []string{
 		"?limit=0", "?limit=101", "?limit=-1", "?limit=01", "?limit=abc", "?limit=",
 		"?limit=2&limit=2", "?cursor=not-base64!!", "?cursor=", "?cursor=trailing",
-		"?limit=2&limit=3", "?materialKind=filing_form", "?revision=1", "?owner=other", "?cursor=abc&extra=1",
+		"?limit=2&limit=3", "?materialKind=invalid", "?materialKind=filing_form&materialKind=filing_form", "?revision=1", "?owner=other", "?cursor=abc&extra=1",
 	}
 	for _, query := range badQueries {
 		response := h.do(http.MethodGet, base+query, "")

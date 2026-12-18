@@ -158,10 +158,24 @@ func bindSubject(r *http.Request, actor Principal, pattern string) bool {
 		if actor.Role != Operator || strings.TrimSpace(actor.SubjectID) == "" {
 			return false
 		}
-		if pattern == AssistantTasks || pattern == AssistantTaskImportList || pattern == AssistantTaskDeepCheckList {
-			// 列表只允许分页参数；主体必须来自会话，不能由查询改写。
+		if pattern == AssistantTasks || pattern == AssistantTaskDeepCheckList {
+			// 任务/深度自查列表只允许分页参数；主体必须来自会话，不能由查询改写。
 			for name, values := range query {
 				if (name != "cursor" && name != "limit") || len(values) != 1 {
+					return false
+				}
+			}
+			return true
+		}
+		if pattern == AssistantTaskImportList {
+			// 导入历史额外允许最小服务端筛选集合；每名只能一个非空值，具体枚举/游标绑定由处理器校验。
+			for name, values := range query {
+				switch name {
+				case "cursor", "limit", "materialKind", "extractionStatus", "adoptionStatus", "objectIndex":
+				default:
+					return false
+				}
+				if len(values) != 1 || strings.TrimSpace(values[0]) == "" {
 					return false
 				}
 			}

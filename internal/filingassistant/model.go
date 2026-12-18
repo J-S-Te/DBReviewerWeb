@@ -140,7 +140,7 @@ type dataStore interface {
 	latestPreflight(ctx context.Context, unitID, ownerID, taskID string, revision int64, objectIndex int, resourceVersion string) (storedCheck, bool, error)
 	createImport(ctx context.Context, unitID, ownerID string, cmd createImportCommand) (importRecord, error)
 	getImport(ctx context.Context, unitID, ownerID, taskID, importID string) (importRecord, error)
-	listImports(ctx context.Context, unitID, ownerID, taskID string, limit int, after *listPosition) ([]importSummary, *listPosition, error)
+	listImports(ctx context.Context, unitID, ownerID, taskID string, limit int, after *listPosition, filter importListFilter) ([]importSummary, *listPosition, error)
 	getImportOriginal(ctx context.Context, unitID, ownerID, taskID, importID string) (importOriginal, error)
 	checkImportQuota(ctx context.Context, unitID, ownerID, taskID string, incoming int64) error
 	checkDeepCheckQuota(ctx context.Context, unitID, ownerID, taskID string) error
