@@ -51,7 +51,9 @@ test('深度自查面板运行中→部分完成：0问题仍明确不通过，�
     remove: node => node.parent?.children.splice(node.parent.children.indexOf(node), 1),
   })
   const calls = []
-  t.mock.method(globalThis, 'fetch', async (url, init) => { calls.push({ url: String(url), init }); return Response.json(rawCheck(), { status: 201 }) })
+  t.mock.method(globalThis, 'fetch', async (url, init) => { calls.push({ url: String(url), init });
+    if (init.method === 'GET') return Response.json({ items: [] })
+    return Response.json(rawCheck(), { status: 201 }) })
   const config = reactive({ currentRevision: 5, selectedObjectIndex: 1, draftFingerprint: 'draft-fp-1' })
   const busy = [], located = []
   let prepare = 0
@@ -63,8 +65,10 @@ test('深度自查面板运行中→部分完成：0问题仍明确不通过，�
   assert.match(textOf(root), /尚未开始/)
   buttons(root).find(item => /开始草稿深度自查/.test(textOf(item))).props.onClick()
   await settle()
-  assert.equal(prepare, 1); assert.equal(calls.length, 1); assert.equal(calls[0].url, '/api/operator/filing-assistant/tasks/task-1/deep-checks')
-  assert.equal(calls[0].init.method, 'POST'); assert.deepEqual(JSON.parse(calls[0].init.body), { expectedRevision: 5, objectIndex: 1 })
+  const posts = () => calls.filter(call => call.init.method === 'POST')
+  assert.equal(prepare, 1); assert.equal(posts().length, 1); assert.equal(posts()[0].url, '/api/operator/filing-assistant/tasks/task-1/deep-checks')
+  assert.equal(calls.filter(call => call.init.method === 'GET').length, 1)
+  assert.deepEqual(JSON.parse(posts()[0].init.body), { expectedRevision: 5, objectIndex: 1 })
   let pageText = textOf(root)
   assert.equal(busy.includes(true), true, '运行中锁定关闭避免丢失等待上下文'); assert.equal(busy.at(-1), false)
   assert.match(pageText, /部分完成 · 覆盖不完整，不能显示为通过/)
@@ -89,11 +93,11 @@ test('深度自查面板运行中→部分完成：0问题仍明确不通过，�
   pageText = textOf(root)
   assert.match(pageText, /旧版本结果：.*仅适用于平台第 5 版；当前已保存为第 6 版.*不能当作当前版本的结果/)
   assert.match(pageText, /旧稿结果/); assert.match(pageText, /数据描述范围需人工复核/)
-  assert.equal(calls.length, 1, '编辑/版本变化只更新本页提示，不自动重新 POST、不清掉结果')
+  assert.equal(posts().length, 1, '编辑/版本变化只更新本页提示，不自动重新 POST、不清掉结果')
   // 当前对象不同：只读保留，不冒充当前对象结果。
   config.selectedObjectIndex = 0; await nextTick()
   assert.match(textOf(root), /对象不同：.*仅针对对象序号 1.*当前工作台正在编辑对象序号 0/)
-  assert.equal(calls.every(call => call.init.method === 'POST' && call.url.endsWith('/deep-checks')), true, '没有写草稿/风险/正式案件或其他接口调用')
+  assert.equal(calls.every(call => call.url.endsWith('/deep-checks') && (call.init.method === 'POST' || call.init.method === 'GET')), true, '没有写草稿/风险/正式案件或其他接口调用')
   assert.deepEqual(located, [])
   app.unmount(); assert.equal(busy.at(-1), false)
 })
@@ -112,7 +116,9 @@ test('存在问题时展示原句/规则/建议/材料证据并可定位真实�
     kind: 'quality', status: 'unresolved', message: '服务对象描述与实际范围不一致', source: 'local_rule', expected: '实际校内用户', actual: '仅内部人员',
     wrong: '范围过窄', correct: '请补充师生及校外访问范围', evidence: [evidence] }
   const calls = []
-  t.mock.method(globalThis, 'fetch', async (url, init) => { calls.push({ url: String(url), init }); return Response.json(rawCheck({ issues: [issue] }), { status: 201 }) })
+  t.mock.method(globalThis, 'fetch', async (url, init) => { calls.push({ url: String(url), init });
+    if (init.method === 'GET') return Response.json({ items: [] })
+    return Response.json(rawCheck({ issues: [issue] }), { status: 201 }) })
   const config = reactive({ selectedObjectIndex: 1 }), located = []
   const root = host('main')
   const app = renderer.createApp({ render: () => h(Panel, { guides, owner: 'owner-a', taskId: 'task-1', currentRevision: 5,
@@ -130,7 +136,7 @@ test('存在问题时展示原句/规则/建议/材料证据并可定位真实�
   const locateButton = buttons(root).find(item => /定位任务字段：表二 04 业务描述 →/.test(textOf(item)))
   assert.ok(locateButton); locateButton.props.onClick(); await nextTick()
   assert.deepEqual(located, ['form_t2_04_business_description'], '只有字段存在且同一对象时才定位')
-  assert.equal(calls.length, 1, '定位只在本页导航，不请求写接口或模型')
+  assert.equal(calls.filter(call => call.init.method === 'POST').length, 1, '定位只在本页导航，不请求写接口或模型')
   // 对象不同：不把结果对象问题定位到当前对象，明确显示章节/材料定位。
   config.selectedObjectIndex = 0; await nextTick(); pageText = textOf(root)
   assert.equal(buttons(root).some(item => /定位任务字段/.test(textOf(item))), false)
@@ -140,7 +146,7 @@ test('存在问题时展示原句/规则/建议/材料证据并可定位真实�
   // 技术失败：只显示失败状态，没有旧归档绑定/结论/问题块，不伪装完成、通过或已修正。
   const failureRoot = host('main')
   t.mock.restoreAll()
-  t.mock.method(globalThis, 'fetch', async () => Response.json({ code: 'reviewer_timeout', message: '审核服务响应超时' }, { status: 504 }))
+  t.mock.method(globalThis, 'fetch', async (url, init) => init.method === 'GET' ? Response.json({ items: [] }) : Response.json({ code: 'reviewer_timeout', message: '审核服务响应超时' }, { status: 504 }))
   const failureApp = renderer.createApp({ render: () => h(Panel, { guides, owner: 'owner-a', taskId: 'task-1', currentRevision: 5,
     selectedObjectIndex: 1, draftFingerprint: 'fp-1', prepare: async () => target, onBusy: () => {}, onLocate: () => {} }) })
   failureApp.mount(failureRoot); await nextTick()

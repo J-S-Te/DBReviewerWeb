@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 // checkDeepCheckQuota 上传前/审核前的非权威门禁，避免记录已满时仍调用外部服务；权威检查仍在归档事务内。
@@ -121,6 +123,73 @@ func (s *postgresStore) createDeepCheck(ctx context.Context, unitID, ownerID str
 	}
 	record.ID, record.CreatedAt = checkID, createdAt
 	return record, nil
+}
+
+// listDeepChecks 仅投影历史发现元数据，按 (created_at,id) 稳定降序 keyset 分页。
+// 关键保密边界：不选择任何 *_ciphertext，不调用保护器、不解密 coverage/conclusions/issues；仅明文 legacy 行的 coverage 数字可作可选摘要。
+func (s *postgresStore) listDeepChecks(ctx context.Context, unitID, ownerID, taskID string, limit int, after *listPosition) ([]deepCheckSummary, *listPosition, error) {
+	var taskExists bool
+	if err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM filing_tasks WHERE id=$1 AND unit_id=$2 AND owner_user_id=$3)`, taskID, unitID, ownerID).Scan(&taskExists); err != nil {
+		return nil, nil, err
+	}
+	if !taskExists {
+		return nil, nil, errNotFound
+	}
+	query := `SELECT id::text, revision, object_index, resource_version, status, created_at,
+		CASE WHEN encryption = 'plaintext' AND coverage->>'reviewed' ~ '^[0-9]{1,9}$' THEN (coverage->>'reviewed')::integer END,
+		CASE WHEN encryption = 'plaintext' AND coverage->>'unresolved' ~ '^[0-9]{1,9}$' THEN (coverage->>'unresolved')::integer END,
+		CASE WHEN encryption = 'plaintext' AND jsonb_typeof(coverage->'gaps') = 'array' THEN jsonb_array_length(coverage->'gaps') END,
+		CASE WHEN encryption = 'plaintext' AND jsonb_typeof(coverage->'limitations') = 'array' THEN jsonb_array_length(coverage->'limitations') END
+		FROM filing_task_deep_checks WHERE task_id=$1 AND unit_id=$2 AND owner_user_id=$3`
+	args := []any{taskID, unitID, ownerID}
+	if after != nil {
+		query += ` AND (created_at, id) < ($4::timestamptz, $5::uuid)`
+		args = append(args, after.UpdatedAt, after.ID)
+	}
+	query += ` ORDER BY created_at DESC, id DESC LIMIT $` + fmt.Sprint(len(args)+1)
+	args = append(args, limit+1)
+	rows, err := s.pool.Query(ctx, query, args...)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	items := make([]deepCheckSummary, 0, limit)
+	for rows.Next() {
+		var item deepCheckSummary
+		var reviewed, unresolved, gapCount, limitationCount pgtype.Int4
+		if err := rows.Scan(&item.CheckID, &item.Revision, &item.ObjectIndex, &item.ResourceVersion, &item.Status, &item.CreatedAt, &reviewed, &unresolved, &gapCount, &limitationCount); err != nil {
+			return nil, nil, err
+		}
+		item.Kind = deepCheckKind
+		item.Coverage.Status = item.Status
+		if reviewed.Valid {
+			value := int(reviewed.Int32)
+			item.Coverage.Reviewed = &value
+		}
+		if unresolved.Valid {
+			value := int(unresolved.Int32)
+			item.Coverage.Unresolved = &value
+		}
+		if gapCount.Valid {
+			value := int(gapCount.Int32)
+			item.Coverage.GapCount = &value
+		}
+		if limitationCount.Valid {
+			value := int(limitationCount.Int32)
+			item.Coverage.LimitationCount = &value
+		}
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+	var next *listPosition
+	if len(items) > limit {
+		items = items[:limit]
+		last := items[len(items)-1]
+		next = &listPosition{UpdatedAt: last.CreatedAt, ID: last.CheckID}
+	}
+	return items, next, nil
 }
 
 func (s *postgresStore) getDeepCheck(ctx context.Context, unitID, ownerID, taskID, checkID string) (storedDeepCheck, error) {

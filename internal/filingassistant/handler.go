@@ -107,6 +107,7 @@ func (s *Service) Register(mux *http.ServeMux) {
 	mux.HandleFunc(access.AssistantTaskImportApply, s.applyImport)
 	mux.HandleFunc(access.AssistantTaskImportUndo, s.undoImport)
 	mux.HandleFunc(access.AssistantTaskDeepCheckCreate, s.deepCheck)
+	mux.HandleFunc(access.AssistantTaskDeepCheckList, s.listDeepCheckHistory)
 	mux.HandleFunc(access.AssistantTaskDeepCheck, s.getDeepCheck)
 	mux.HandleFunc(access.AssistantTaskHandoffCreate, s.createHandoff)
 	mux.HandleFunc(access.AssistantTaskHandoff, s.getHandoff)

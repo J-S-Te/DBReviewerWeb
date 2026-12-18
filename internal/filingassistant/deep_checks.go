@@ -129,6 +129,39 @@ type deepCheckView struct {
 	CreatedAt       time.Time             `json:"createdAt"`
 }
 
+// deepCheckCoverageSummary 是历史列表的公开覆盖摘要。status 始终取归档明文列；四个计数仅在归档仍为明文元数据时可从 coverage 提取。
+// encrypted_v1 的 coverage payload 为密文，列表绝不为摘要解密，因此四个可选计数省略，客户端不得当作0。
+type deepCheckCoverageSummary struct {
+	Status          string `json:"status"`
+	Reviewed        *int   `json:"reviewed,omitempty"`
+	Unresolved      *int   `json:"unresolved,omitempty"`
+	GapCount        *int   `json:"gapCount,omitempty"`
+	LimitationCount *int   `json:"limitationCount,omitempty"`
+}
+
+// deepCheckSummary 只含历史发现所需公开元数据，不包含结论、问题、证据、gap原因或 limitations 文本。
+type deepCheckSummary struct {
+	CheckID         string                   `json:"checkId"`
+	Kind            string                   `json:"kind"`
+	Revision        int64                    `json:"revision"`
+	ObjectIndex     int                      `json:"objectIndex"`
+	ResourceVersion string                   `json:"resourceVersion"`
+	Status          string                   `json:"status"`
+	Coverage        deepCheckCoverageSummary `json:"coverage"`
+	CreatedAt       time.Time                `json:"createdAt"`
+}
+
+type deepCheckHistoryPage struct {
+	Items      []deepCheckSummary `json:"items"`
+	NextCursor string             `json:"nextCursor,omitempty"`
+}
+
+func deepCheckSummaryFromStored(check storedDeepCheck) deepCheckSummary {
+	reviewed, unresolved, gapCount, limitationCount := check.Result.Coverage.Reviewed, check.Result.Coverage.Unresolved, len(check.Result.Coverage.Gaps), len(check.Result.Coverage.Limitations)
+	return deepCheckSummary{CheckID: check.ID, Kind: deepCheckKind, Revision: check.Revision, ObjectIndex: check.ObjectIndex, ResourceVersion: check.ResourceVersion,
+		Status: check.Result.Status, Coverage: deepCheckCoverageSummary{Status: check.Result.Status, Reviewed: &reviewed, Unresolved: &unresolved, GapCount: &gapCount, LimitationCount: &limitationCount}, CreatedAt: check.CreatedAt}
+}
+
 type storedDeepCheck struct {
 	ID              string
 	TaskID          string

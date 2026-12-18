@@ -201,6 +201,40 @@ func (s *Service) deepCheck(w http.ResponseWriter, r *http.Request) {
 	httpx.JSON(w, http.StatusCreated, deepCheckViewFromStored(stored))
 }
 
+// listDeepCheckHistory 只读返回当前归属任务已归档的深度检查摘要；不解密、不返回结论/问题/证据正文，也不因任务前进隐藏旧修订结果。
+func (s *Service) listDeepCheckHistory(w http.ResponseWriter, r *http.Request) {
+	ownerID, unitID, err := s.actor(r.Context())
+	if err != nil {
+		s.writeError(w, "listDeepChecks", err)
+		return
+	}
+	taskID, ok := pathTaskID(r)
+	if !ok {
+		s.writeError(w, "listDeepChecks", errNotFound)
+		return
+	}
+	limit, after, err := parseListQuery(r.URL.RawQuery)
+	if err != nil {
+		s.writeError(w, "listDeepChecks", err)
+		return
+	}
+	items, next, err := s.store.listDeepChecks(r.Context(), unitID, ownerID, taskID, limit, after)
+	if err != nil {
+		s.writeError(w, "listDeepChecks", err)
+		return
+	}
+	if items == nil {
+		items = []deepCheckSummary{}
+	}
+	page := deepCheckHistoryPage{Items: items}
+	if next != nil {
+		page.NextCursor = encodeCursor(*next)
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	httpx.JSON(w, http.StatusOK, page)
+}
+
 // getDeepCheck 只按当前归属返回当时的不可变检查投影；任务后续前进不使归档失效。
 func (s *Service) getDeepCheck(w http.ResponseWriter, r *http.Request) {
 	ownerID, unitID, err := s.actor(r.Context())

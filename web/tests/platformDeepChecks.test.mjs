@@ -4,8 +4,9 @@ import { readFileSync } from 'node:fs'
 import { ApiError } from '../src/lib/api.ts'
 import { CheckBlockedError } from '../src/operator/assistant/platformChecks.ts'
 import {
-  DeepCheckContractError, PlatformDeepCheckController, deepCheckEvidenceLocation, deepCheckFailure, deepCheckGapLocation,
-  deepCheckIssueField, getTaskDeepCheck, requestTaskDeepCheck, validateTaskDeepCheck,
+  DEEP_CHECK_HISTORY_DEFAULT_LIMIT, DEEP_CHECK_HISTORY_MAX_LIMIT, DeepCheckContractError, PlatformDeepCheckController, deepCheckEvidenceLocation,
+  deepCheckFailure, deepCheckGapLocation, deepCheckHistoryErrorMessage, deepCheckIssueField, deepCheckListQuery, getTaskDeepCheck,
+  listTaskDeepChecks, requestTaskDeepCheck, validateTaskDeepCheck, validateTaskDeepCheckListPage, validateTaskDeepCheckSummary,
 } from '../src/operator/assistant/platformDeepChecks.ts'
 import { quotaExceededMessage } from '../src/operator/assistant/platformQuotas.ts'
 
@@ -73,16 +74,19 @@ test('POST/GET只访问 deep-checks 端点，POST 仅发 expectedRevision/object
 })
 
 function setup(overrides = {}) {
-  const states = [], calls = { prepare: 0, run: [], get: [] }
+  const states = [], calls = { prepare: 0, run: [], get: [], list: [] }
   let runImpl = overrides.run ?? (async () => rawCheck(overrides.response))
   let getImpl = overrides.get ?? (async () => rawCheck(overrides.response))
+  let listImpl = overrides.list ?? (async () => ({ items: [] }))
   const controller = new PlatformDeepCheckController({
+    taskId: () => typeof overrides.taskId === 'function' ? overrides.taskId() : overrides.taskId ?? null,
     prepare: async () => { calls.prepare++; if (overrides.prepareError) throw overrides.prepareError; return overrides.target ?? target },
     onState: state => states.push(state),
     runCheck: async (taskId, input, signal) => { calls.run.push({ taskId, input, signal }); return await runImpl(taskId, input, signal) },
     getCheck: async (taskId, id, signal) => { calls.get.push({ taskId, id, signal }); return await getImpl(taskId, id, signal) },
+    listChecks: async (taskId, query, signal) => { calls.list.push({ taskId, query, signal }); return await listImpl(taskId, query, signal) },
   })
-  return { controller, states, calls, setRun(fn) { runImpl = fn }, setGet(fn) { getImpl = fn } }
+  return { controller, states, calls, setRun(fn) { runImpl = fn }, setGet(fn) { getImpl = fn }, setList(fn) { listImpl = fn } }
 }
 
 test('启动必须先过保存闸门；成功同步归档绑定修订/对象/资源与来源草稿，只发一次 POST 不写任务或风险', async () => {
@@ -167,9 +171,117 @@ test('工作台注册独立深度自查入口，接保存闸门/草稿指纹/定
   assert.match(panel, /旧版本结果：.*仅适用于平台第 \{\{ result\.revision \}\} 版/)
   assert.match(panel, /部分完成 · 覆盖不完整，不能显示为通过/)
   assert.match(panel, /即使问题列表为空.*不得据此认定草稿已通过、已修正或风险已清除/)
+  assert.match(panel, /void controller\.loadHistory\(\)/, '打开/切换任务按当前任务加载历史，不依赖本机最近编号')
+  assert.match(panel, /historyCountsText\(item\)/)
+  assert.match(panel, /计数需查看详情（计数不可用，不当作0）/, '加密归档缺失计数不能当0')
+  assert.match(panel, /旧版本 · 第 ' \+ item\.revision \+ ' 版/)
+  assert.match(panel, /旧对象 · 序号 ' \+ item\.objectIndex/)
+  assert.match(panel, /部分完成 · 覆盖不完整（非通过）/)
+  assert.match(panel, /执行完成 · 覆盖完整（非通过）/)
+  assert.match(panel, /点击某项后才 GET 读取对应归档详情/)
+  assert.match(panel, /重试加载历史自查/)
+  assert.match(client, /export async function listTaskDeepChecks/)
+  assert.match(client, /deepCheckListQuery\(input\)/)
+  assert.match(client, /noUnknown\(value, \['checkId', 'kind', 'revision', 'objectIndex', 'resourceVersion', 'status', 'coverage', 'createdAt'\]/)
   assert.doesNotMatch(panel, /emit\(['"](?:apply|save|submit|correction|guidance|import)['"]/)
   assert.match(client, /TASKS \+ '\/' \+ encodeURIComponent\(taskId\) \+ '\/deep-checks'/)
   assert.match(client, /method: 'POST', apiRoot: ROOT/)
   assert.doesNotMatch(client, /applyTaskImport|undoTaskImport|savePlatformTask|restoreAndLoadTask|createPlatformTask|batchPart|recordCheck\(|refreshCheckState/)
   assert.match(client, /本次未取得可信结果.*不会显示为完成、通过或已修正/)
+})
+
+function summary(checkId, overrides = {}) {
+  return { checkId, kind: 'deep_check', revision: 5, objectIndex: 1, resourceVersion: 'rv-1', status: 'partial',
+    coverage: { status: 'partial', reviewed: 12, unresolved: 2, gapCount: 1, limitationCount: 2 }, createdAt: '2026-12-18T10:00:00Z', ...overrides }
+}
+
+test('历史列表客户端只发 GET deep-checks 的 limit/cursor；严格校验摘要、缺失计数不补0、错任务字段/重复/乱序拒绝', async t => {
+  assert.equal(DEEP_CHECK_HISTORY_DEFAULT_LIMIT, 20); assert.equal(DEEP_CHECK_HISTORY_MAX_LIMIT, 100)
+  assert.equal(deepCheckListQuery(), ''); assert.equal(deepCheckListQuery({ limit: 20 }), '?limit=20'); assert.equal(deepCheckListQuery({ cursor: 'b3BhcXVl_-9' }), '?cursor=b3BhcXVl_-9')
+  for (const bad of [{ limit: 0 }, { limit: 101 }, { limit: 1.5 }, { limit: '20' }, { cursor: '' }, { cursor: 'bad cursor' }, { cursor: 'a\nb' }, { status: 'partial' }, { revision: 5 }]) assert.throws(() => deepCheckListQuery(bad), DeepCheckContractError)
+  const calls = []
+  t.mock.method(globalThis, 'fetch', async (url, init) => { calls.push({ url: String(url), method: init.method }); return Response.json({ items: [] }) })
+  await listTaskDeepChecks('task-1'); await listTaskDeepChecks('task-1', { limit: 2, cursor: 'next_-1' })
+  assert.equal(calls[0].url, '/api/operator/filing-assistant/tasks/task-1/deep-checks'); assert.equal(calls[0].method, 'GET')
+  assert.equal(calls[1].url, '/api/operator/filing-assistant/tasks/task-1/deep-checks?limit=2&cursor=next_-1')
+  const plain = validateTaskDeepCheckSummary(summary('check-d'))
+  assert.deepEqual(plain.coverage, { status: 'partial', reviewed: 12, unresolved: 2, gapCount: 1, limitationCount: 2 })
+  const encrypted = validateTaskDeepCheckSummary(summary('check-e', { coverage: { status: 'partial' } }))
+  assert.deepEqual(encrypted.coverage, { status: 'partial' }); assert.equal('reviewed' in encrypted.coverage, false); assert.equal('gapCount' in encrypted.coverage, false)
+  const partialCounts = validateTaskDeepCheckSummary(summary('check-f', { coverage: { status: 'partial', reviewed: 3 } }))
+  assert.deepEqual(partialCounts.coverage, { status: 'partial', reviewed: 3 })
+  const complete = validateTaskDeepCheckSummary(summary('check-g', { status: 'complete', coverage: { status: 'complete', reviewed: 8, unresolved: 0, gapCount: 0, limitationCount: 0 } }))
+  assert.equal(complete.status, 'complete')
+  const badSummaries = [
+    summary('x', { taskId: 'task-other' }), summary('x', { passed: true }), summary('x', { approved: true }), summary('x', { conclusions: [] }),
+    summary('x', { issues: [] }), summary('x', { inputDigest: 'a'.repeat(64) }), summary('x', { kind: 'preflight' }),
+    summary('x', { coverage: { status: 'complete', reviewed: 1 } }), summary('x', { coverage: { status: 'partial', reviewed: -1 } }),
+    summary('x', { coverage: { status: 'partial', reviewed: 1, unresolved: 2 } }), summary('x', { coverage: { status: 'partial', reviewed: 1.5 } }),
+    summary('x', { status: 'complete', coverage: { status: 'complete', gapCount: 1 } }), summary('x', { status: 'complete', coverage: { status: 'complete', limitationCount: 1 } }),
+    summary('x', { status: 'failed' }), summary('x', { createdAt: 'bad-date' }), summary(''), summary('x', { revision: 0 }),
+  ]
+  for (const bad of badSummaries) assert.throws(() => validateTaskDeepCheckSummary(bad), DeepCheckContractError)
+  const page = validateTaskDeepCheckListPage({ items: [summary('check-d'), summary('check-c'), summary('check-b')], nextCursor: 'abc_-' })
+  assert.deepEqual(page.items.map(item => item.checkId), ['check-d', 'check-c', 'check-b']); assert.equal(page.nextCursor, 'abc_-')
+  assert.deepEqual(validateTaskDeepCheckListPage({ items: [] }), { items: [] })
+  assert.throws(() => validateTaskDeepCheckListPage({ items: [summary('check-c'), summary('check-d')] }), /稳定降序/)
+  assert.throws(() => validateTaskDeepCheckListPage({ items: [summary('check-d'), summary('check-d')] }), /重复/)
+  assert.throws(() => validateTaskDeepCheckListPage({ items: [summary('check-d'), summary('check-c', { createdAt: '2026-12-18T11:00:00Z' })] }), /稳定降序/)
+  assert.throws(() => validateTaskDeepCheckListPage({ items: [], nextCursor: '' }), DeepCheckContractError)
+  assert.throws(() => validateTaskDeepCheckListPage({ items: [], total: 1 }), DeepCheckContractError)
+})
+
+test('历史首屏/空态/分页/重复或畸形列表/错误/迟到旧任务回执均不保留错误内容', async () => {
+  const d = summary('check-d'), c = summary('check-c'), b = summary('check-b')
+  const s = setup({ taskId: 'task-1', list: async () => ({ items: [d, c], nextCursor: 'opaque_1' }) })
+  assert.deepEqual(s.states[0].history.items, [])
+  await s.controller.loadHistory()
+  assert.deepEqual(s.calls.list[0].query, {}); assert.equal(s.calls.list[0].taskId, 'task-1')
+  assert.equal(s.states.some(state => state.history.loading && state.history.items.length === 0), true, '加载先清空旧列表')
+  assert.deepEqual(s.states.at(-1).history.items.map(item => item.checkId), ['check-d', 'check-c']); assert.equal(s.states.at(-1).history.nextCursor, 'opaque_1')
+  s.setList(async () => ({ items: [b] })); await s.controller.loadMoreHistory()
+  assert.deepEqual(s.calls.list[1].query, { cursor: 'opaque_1' }); assert.deepEqual(s.states.at(-1).history.items.map(item => item.checkId), ['check-d', 'check-c', 'check-b'])
+  assert.equal(s.states.at(-1).history.nextCursor, undefined); await s.controller.loadMoreHistory(); assert.equal(s.calls.list.length, 2)
+  const empty = setup({ taskId: 'task-1', list: async () => ({ items: [] }) }); await empty.controller.loadHistory()
+  assert.deepEqual(empty.states.at(-1).history, { items: [], loading: false, loadingMore: false, loaded: true, error: '' })
+  s.setList(async () => { throw new ApiError(503, 'storage_unavailable', '加密归档密钥不可用') }); await s.controller.loadHistory()
+  assert.deepEqual(s.states.at(-1).history.items, []); assert.equal(s.states.at(-1).history.loaded, false); assert.match(s.states.at(-1).history.error, /历史自查存储或加密归档暂不可用.*不等于没有自查或已经通过/)
+  assert.equal(s.calls.run.length + s.calls.get.length, 0, '列表失败不自动 POST/GET 详情或解密')
+  s.setList(async () => ({ items: [d], nextCursor: 'p2' })); await s.controller.loadHistory()
+  s.setList(async () => ({ items: [d] })); await s.controller.loadMoreHistory()
+  assert.deepEqual(s.states.at(-1).history.items, []); assert.match(s.states.at(-1).history.error, /重复记录/)
+  s.setList(async () => ({ items: [c], nextCursor: 'p2' })); await s.controller.loadHistory()
+  s.setList(async () => ({ items: [summary('check-z')] })); await s.controller.loadMoreHistory()
+  assert.deepEqual(s.states.at(-1).history.items, []); assert.match(s.states.at(-1).history.error, /跨页顺序/)
+  s.setList(async () => ({ items: [summary('check-d', { taskId: 'task-other' })] })); await s.controller.loadHistory()
+  assert.deepEqual(s.states.at(-1).history.items, []); assert.match(s.states.at(-1).history.error, /未知字段/)
+  // 旧任务迟到响应不可写入新任务列表。
+  let active = 'task-old', releaseOld
+  const late = setup({ taskId: () => active, list: (taskId, query, signal) => new Promise((resolve, reject) => {
+    signal?.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })))
+    if (taskId === 'task-old') { releaseOld = () => resolve({ items: [summary('check-old')] }); return }
+    resolve({ items: [summary('check-new')] })
+  }) })
+  const oldLoad = late.controller.loadHistory(); active = 'task-new'; late.controller.attachTask(); releaseOld(); await oldLoad
+  assert.deepEqual(late.states.at(-1).history.items, [])
+  await late.controller.loadHistory(); assert.deepEqual(late.states.at(-1).history.items.map(item => item.checkId), ['check-new'])
+})
+
+test('手动刷新历史清空旧列表与当前候选；不自动重查或沿用旧候选。POST成功摘要可进入已加载列表', async () => {
+  const first = summary('check-first', { createdAt: '2026-12-18T09:00:00Z' })
+  const s = setup({ taskId: 'task-1', list: async () => ({ items: [first] }), get: async () => rawCheck({ checkId: 'check-first', revision: 4 }), response: { checkId: 'check-live', revision: 5, createdAt: '2026-12-18T12:00:00Z' } })
+  await s.controller.loadHistory(); assert.equal(s.states.at(-1).history.items.length, 1)
+  assert.equal(await s.controller.loadArchived('task-1', 'check-first'), true); assert.equal(s.states.at(-1).result.checkId, 'check-first')
+  assert.equal(s.states.at(-1).origin, 'archive')
+  const refreshed = s.controller.refreshHistory()
+  assert.equal(s.states.at(-1).result, undefined); assert.equal(s.states.at(-1).history.loading, true); assert.deepEqual(s.states.at(-1).history.items, [])
+  await refreshed; assert.equal(s.states.at(-1).result, undefined); assert.equal(s.calls.get.length, 1, '刷新只列摘要，不自动 GET 解密候选')
+  // 成功新建检查后，已加载的历史摘要同步加入结果（不计作再次 GET/POST）。
+  const listCalls = s.calls.list.length, posts = s.calls.run.length
+  assert.equal(await s.controller.runCheck('fp-new'), true)
+  assert.equal(s.calls.list.length, listCalls); assert.equal(s.calls.run.length, posts + 1)
+  const newest = s.states.at(-1).history.items[0]
+  assert.equal(newest.checkId, 'check-live'); assert.equal(newest.revision, 5); assert.equal(newest.objectIndex, 1); assert.equal(newest.status, 'partial')
+  assert.deepEqual(newest.coverage, { status: 'partial', reviewed: 12, unresolved: 2, gapCount: 1, limitationCount: 2 })
+  assert.equal(s.states.at(-1).result.checkId, 'check-live'); assert.equal(s.states.at(-1).origin, 'live')
 })
