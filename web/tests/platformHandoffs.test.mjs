@@ -132,7 +132,7 @@ test('宿主工具接线独立；仅冻结/读取清单，不调用草稿、风�
   const client = readFileSync(new URL('../src/operator/assistant/platformHandoffs.ts', import.meta.url), 'utf8')
   assert.match(workbench, /import HandoffPanel from '.\/HandoffPanel.vue'/)
   assert.match(workbench, /handoff: '送审清单'/)
-  assert.match(workbench, /\['handoff', 'portal', 'library'\]/)
+  assert.match(workbench, /\['handoff', 'formalLinks', 'portal', 'library'\]/, '送审清单与新增正式办件关联为并列独立工具'); assert.match(workbench, /<FormalLinksPanel v-else-if="tool === 'formalLinks'"/); assert.match(workbench, /formalLinks: '正式办件关联'/) ;
   assert.match(workbench, /<HandoffPanel v-else-if="tool === 'handoff'"/)
   assert.match(workbench, /:current-revision="taskSaveState\.confirmedRevision \?\? activeTask\?\.currentRevision \?\? 0"/)
   assert.match(workbench, /:draft-fingerprint="draftFingerprint" :prepare="platformCheckTarget"/)
