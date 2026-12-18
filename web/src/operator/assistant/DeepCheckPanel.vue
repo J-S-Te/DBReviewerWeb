@@ -4,7 +4,7 @@ import type { Guide } from './fields'
 import type { PlatformCheckTarget } from './platformChecks'
 import {
   PlatformDeepCheckController, deepCheckEvidenceLocation, deepCheckGapLocation, deepCheckIssueField,
-  type PlatformDeepCheckState, type TaskDeepCheckRecord,
+  type PlatformDeepCheckState, type TaskDeepCheckRecord, type TaskDeepCheckSummary,
 } from './platformDeepChecks'
 
 const props = defineProps<{
@@ -12,8 +12,10 @@ const props = defineProps<{
   draftFingerprint: string; prepare: () => Promise<PlatformCheckTarget>;
 }>()
 const emit = defineEmits<{ busy: [busy: boolean]; locate: [fieldId: string] }>()
-const state = ref<PlatformDeepCheckState>({ phase: 'idle', busy: false, error: '' })
+const state = ref<PlatformDeepCheckState>({ phase: 'idle', busy: false, error: '',
+  history: { items: [], loading: false, loadingMore: false, loaded: false, error: '' } })
 const controller = new PlatformDeepCheckController({
+  taskId: () => props.taskId || null,
   prepare: () => props.prepare(),
   onState: next => { state.value = next },
 })
@@ -21,6 +23,7 @@ const lastCheckId = ref('')
 const guideIndex = computed(() => new Map(props.guides.map(guide => [guide.fieldId, guide])))
 const busy = computed(() => state.value.busy)
 const result = computed(() => state.value.result)
+const historyState = computed(() => state.value.history)
 const failure = computed(() => state.value.phase === 'error' || state.value.phase === 'blocked')
 const phaseLabel = computed(() => {
   if (state.value.phase === 'preparing') return '进行中 · 正在通过保存闸门确认平台修订'
@@ -57,6 +60,28 @@ function startCheck() {
   void controller.runCheck(props.draftFingerprint)
 }
 function cancelCheck() { controller.cancel() }
+function refreshHistory() { if (!busy.value) void controller.refreshHistory() }
+async function openHistory(item: TaskDeepCheckSummary) {
+  if (!props.taskId || busy.value || !item.checkId) return
+  await controller.loadArchived(props.taskId, item.checkId)
+}
+function historyStatusLabel(item: TaskDeepCheckSummary) {
+  return item.status === 'complete' ? '执行完成 · 覆盖完整（非通过）' : '部分完成 · 覆盖不完整（非通过）'
+}
+function historyCountsText(item: TaskDeepCheckSummary) {
+  const coverage = item.coverage
+  if (coverage.reviewed === undefined && coverage.unresolved === undefined && coverage.gapCount === undefined && coverage.limitationCount === undefined) {
+    return '已查/未解决/缺口/限制计数需查看详情（计数不可用，不当作0）'
+  }
+  const value = (count: number | undefined) => count === undefined ? '需查看详情' : String(count)
+  return '已查 ' + value(coverage.reviewed) + ' · 未解决 ' + value(coverage.unresolved) + ' · 缺口 ' + value(coverage.gapCount) + ' · 限制 ' + value(coverage.limitationCount)
+}
+function historyScopeTags(item: TaskDeepCheckSummary) {
+  const tags: string[] = []
+  if (item.revision !== props.currentRevision) tags.push('旧版本 · 第 ' + item.revision + ' 版')
+  if (item.objectIndex !== props.selectedObjectIndex) tags.push('旧对象 · 序号 ' + item.objectIndex)
+  return tags
+}
 function reloadArchived() {
   if (!props.taskId || !lastCheckId.value || busy.value) return
   void controller.loadArchived(props.taskId, lastCheckId.value)
@@ -86,6 +111,7 @@ watch(() => props.taskId, () => {
   const id = readLastId()
   lastCheckId.value = id
   if (props.taskId && id) void controller.loadArchived(props.taskId, id)
+  void controller.loadHistory()
 }, { immediate: true })
 watch(() => state.value.result?.checkId, id => { if (id) rememberId(id) })
 watch(busy, value => emit('busy', value), { immediate: true, flush: 'sync' })
@@ -112,6 +138,38 @@ onScopeDispose(() => { controller.dispose(); emit('busy', false) })
       <p v-if="lastCheckId" class="digest-line">本机只记最近归档编号 <code>{{ lastCheckId }}</code>，打开时仅通过平台 GET 重读；结果本身不存入 localStorage。</p>
     </section>
 
+    <section v-if="taskId" class="deep-history" aria-labelledby="deep-history-title">
+      <div class="history-head">
+        <div><h4 id="deep-history-title">历史自查（跨设备）</h4>
+          <p>按当前平台任务从服务器发现全部历史的只读深度自查归档，不依赖本机最近编号。列表只是安全摘要，不含结论、问题、证据或缺口原文；点击某项后才 GET 读取对应归档详情。</p></div>
+        <button type="button" class="button neutral small" :disabled="busy || historyState.loading || historyState.loadingMore" @click="refreshHistory">刷新历史自查</button>
+      </div>
+      <p v-if="historyState.loading" role="status">正在读取当前任务的历史深度自查摘要…已清空旧列表与候选，避免混用。</p>
+      <div v-else-if="historyState.error" class="history-error" role="alert">
+        <p>{{ historyState.error }}</p>
+        <button type="button" class="button neutral small" :disabled="busy" @click="refreshHistory">重试加载历史自查</button>
+      </div>
+      <template v-else-if="historyState.loaded">
+        <p v-if="!historyState.items.length" class="empty">当前任务还没有已归档的历史深度自查。未归档的失败尝试不会出现在这里；没有记录不等于已经通过或完成。</p>
+        <template v-else>
+          <p class="history-summary">共加载 {{ historyState.items.length }} 条历史归档（含 complete 与 partial）；修订/对象为归档当时快照，不自动等于当前结果或监管通过。</p>
+          <ol class="deep-history-list">
+            <li v-for="item in historyState.items" :key="item.checkId" :class="['history-item', 'status-' + item.status, { current: result?.checkId === item.checkId }]">
+              <div class="history-item-head">
+                <span class="tag">{{ historyStatusLabel(item) }}</span>
+                <span v-for="tag in historyScopeTags(item)" :key="tag" class="tag old-tag">{{ tag }}</span>
+                <span v-if="!historyScopeTags(item).length" class="tag current-tag">快照对应当前修订与对象（非通过）</span>
+              </div>
+              <p><strong>平台第 {{ item.revision }} 版 · 对象序号 {{ item.objectIndex }} · 资源版本 {{ item.resourceVersion }}</strong></p>
+              <p>{{ historyCountsText(item) }}</p>
+              <p class="digest-line">检查编号 <code>{{ item.checkId }}</code> · 类型 {{ item.kind }} · 归档时间 {{ item.createdAt }}</p>
+              <button type="button" class="button neutral small" :disabled="busy || historyState.loadingMore" :aria-label="'查看历史深度自查 ' + item.checkId + ' 详情'" @click="openHistory(item)">{{ result?.checkId === item.checkId ? '重新读取该历史详情' : '查看历史详情' }}</button>
+            </li>
+          </ol>
+          <button v-if="historyState.nextCursor" type="button" class="button neutral small load-more" :disabled="historyState.loadingMore || busy" @click="controller.loadMoreHistory()">{{ historyState.loadingMore ? '正在加载更多历史自查…' : '加载更多历史自查' }}</button>
+        </template>
+      </template>
+    </section>
     <section class="deep-status" :class="{ failure, canceled: state.phase === 'canceled', running: busy }" role="status" aria-live="polite">
       <strong>{{ phaseLabel }}</strong>
       <p v-if="state.phase === 'idle'">尚未执行本次深度自查。零问题或未执行都不代表通过、审批通过、风险已清除或问题已修正。</p>
@@ -241,5 +299,19 @@ onScopeDispose(() => { controller.dispose(); emit('busy', false) })
 .error-message { margin: 0; padding: 9px 11px; border-radius: 7px; background: #fff1ed; color: #8d2c17; }
 .zero-note { padding: 8px 10px; background: #fff8ea; border-radius: 6px; color: #6d3e05 !important; }
 .deep-footer { background: #fbfcfe; } .deep-footer .button { justify-self: start; }
+.deep-history { display: grid; gap: 9px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 9px; background: #fbfcfe; min-width: 0; }
+.history-head { display: flex; align-items: start; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.history-head > div { flex: 1 1 420px; min-width: 0; } .history-head .button { flex: none; }
+.deep-history p { margin: 0; color: var(--muted); }
+.deep-history-list { display: grid; gap: 9px; list-style: none; padding: 0; margin: 0; }
+.history-item { display: grid; gap: 5px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+.history-item.current { border-color: var(--primary); box-shadow: 0 0 0 1px var(--primary) inset; }
+.history-item.status-partial { border-left: 4px solid #d18a2e; } .history-item.status-complete { border-left: 4px solid #2a855d; }
+.history-item-head { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.history-item .button, .load-more { justify-self: start; }
+.history-item .old-tag { background: #fff1df; color: #7d450a; } .history-item .current-tag { background: var(--paper); color: var(--muted); }
+.history-error { display: grid; gap: 7px; padding: 9px 11px; border-radius: 7px; background: #fff1ed; color: #8d2c17; }
+.history-error .button { justify-self: start; }
+.history-summary { font-size: 12px; }
 @media (max-width: 760px) { .coverage-grid { grid-template-columns: 1fr; } .deep-controls .button, .deep-footer .button { white-space: normal; } }
 </style>

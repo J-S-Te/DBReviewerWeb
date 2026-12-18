@@ -2,7 +2,7 @@
 openapi: 3.0.3
 info:
   title: 等保管理端业务接口
-  version: 1.39.0
+  version: 1.40.0
 servers:
 - url: "/api/v1"
 security:
@@ -9843,6 +9843,49 @@ paths:
       in: path
       required: true
       schema: {type: string, format: uuid}
+    get:
+      servers: [{url: /api}]
+      operationId: operatorAssistantTaskDeepCheckList
+      summary: 跨设备分页发现当前任务同账号同单位已归档的深度自查公开摘要
+      description: 只读查询，不返回结论、问题、证据、gap原因、limitations文本或任何payload密文；不调用提供方、不解密、不写归档。按 createdAt DESC, checkId DESC 稳定keyset分页，不按当前修订/对象过滤。空查询合法默认第一页。
+      parameters:
+      - name: limit
+        in: query
+        required: false
+        description: 可选；省略默认20，规范十进制整数1..100，不接受01/0/101/负数/空/重复
+        schema: {type: integer, minimum: 1, maximum: 100, default: 20}
+      - name: cursor
+        in: query
+        required: false
+        description: 可选；仅原样回传上一页nextCursor的不透明位置，不接受构造、空、截断、畸形或重复
+        schema: {type: string, maxLength: 256}
+      responses:
+        '200':
+          description: 当前页历史摘要；items空数组表示无归档，无下一页时省略nextCursor
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/FilingTaskDeepCheckSummaryPage"
+        '400':
+          description: 非法limit/cursor、重复或未知查询参数 invalid_input；不回显归档内容
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '403':
+          description: 非运营者、缺少会话单位，或访问策略在进入处理器前拒绝未知/重复查询参数 permission_denied
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '404':
+          description: 任务不存在或跨账号/单位统一 not_found，不泄露归档数量或任何元数据
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        default:
+          "$ref": "#/components/responses/Error"
     post:
       servers: [{url: /api}]
       operationId: operatorAssistantTaskDeepCheckCreate
@@ -21194,6 +21237,38 @@ components:
         conclusions: {type: array, items: {"$ref": "#/components/schemas/FilingTaskDeepCheckConclusion"}}
         issues: {type: array, items: {"$ref": "#/components/schemas/FilingTaskDeepCheckIssue"}}
         createdAt: {type: string, format: date-time}
+    FilingTaskDeepCheckCoverageSummary:
+      type: object
+      additionalProperties: false
+      required: [status]
+      description: '历史列表的公开覆盖摘要。四个计数可选：仅明文归档元数据可由SQL提取；encrypted_v1的coverage payload为密文，列表坚决不解密，四个计数全部省略，客户端不得当作0。详情接口才有完整coverage文本及结论/问题。'
+      properties:
+        status: {type: string, enum: [complete, partial], description: '等于归档明文status；仅执行覆盖完整度，不是通过/未通过'}
+        reviewed: {type: integer, minimum: 0, description: '已执行核验明细数；加密归档或不可用元数据时省略'}
+        unresolved: {type: integer, minimum: 0, description: '其中未解决数；加密归档时省略'}
+        gapCount: {type: integer, minimum: 0, description: '缺口数量（仅计数，不含原因或位置）；加密归档时省略'}
+        limitationCount: {type: integer, minimum: 0, description: '限制说明条数（不含文本）；加密归档时省略'}
+    FilingTaskDeepCheckSummary:
+      type: object
+      additionalProperties: false
+      description: '深度自查历史发现摘要。无taskId、inputDigest/resultDigest、结论、问题、证据、gap原因或limitations文本/密文。'
+      required: [checkId, kind, revision, objectIndex, resourceVersion, status, coverage, createdAt]
+      properties:
+        checkId: {type: string, format: uuid}
+        kind: {type: string, enum: [deep_check]}
+        revision: {type: integer, format: int64, minimum: 1, description: '归档时的任务修订快照，不随当前修订改变，不应标为当前结果'}
+        objectIndex: {type: integer, minimum: 0, description: '归档时的对象下标快照'}
+        resourceVersion: {type: string, description: '归档时固定的资源版本'}
+        status: {type: string, enum: [complete, partial], description: '归档覆盖完整度，partial也会列出；不是通过判定'}
+        coverage: {"$ref": "#/components/schemas/FilingTaskDeepCheckCoverageSummary"}
+        createdAt: {type: string, format: date-time}
+    FilingTaskDeepCheckSummaryPage:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items: {type: array, items: {"$ref": "#/components/schemas/FilingTaskDeepCheckSummary"}}
+        nextCursor: {type: string, maxLength: 256, description: '无下一页时省略；不透明位置仅能原样回传'}
     FilingTaskHandoffInput:
       type: object
       additionalProperties: false

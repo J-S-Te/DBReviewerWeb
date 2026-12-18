@@ -49,6 +49,7 @@ func TestAssistantTaskAccess(t *testing.T) {
 		{AssistantTaskImportCreate, prefix + "/tasks/11111111-1111-4111-8111-111111111111/imports"},
 		{AssistantTaskImportList, prefix + "/tasks/11111111-1111-4111-8111-111111111111/imports"},
 		{AssistantTaskDeepCheckCreate, prefix + "/tasks/11111111-1111-4111-8111-111111111111/deep-checks"},
+		{AssistantTaskDeepCheckList, prefix + "/tasks/11111111-1111-4111-8111-111111111111/deep-checks"},
 		{AssistantTaskDeepCheck, prefix + "/tasks/11111111-1111-4111-8111-111111111111/deep-checks/22222222-2222-4222-8222-222222222222"},
 		{AssistantTaskHandoffCreate, prefix + "/tasks/11111111-1111-4111-8111-111111111111/handoffs"},
 		{AssistantTaskHandoff, prefix + "/tasks/11111111-1111-4111-8111-111111111111/handoffs/22222222-2222-4222-8222-222222222222"},
@@ -83,7 +84,7 @@ func TestAssistantTaskAccess(t *testing.T) {
 				t.Errorf("%s 主体绑定错误 %+v", route.pattern, tc.actor)
 			}
 		}
-		if route.pattern != AssistantTasks && route.pattern != AssistantTaskImportList {
+		if route.pattern != AssistantTasks && route.pattern != AssistantTaskImportList && route.pattern != AssistantTaskDeepCheckList {
 			for _, query := range []string{"?organization=other", "?cursor=x", "?limit=10", "?unitId=other"} {
 				if bindSubject(httptest.NewRequest(http.MethodGet, route.path+query, nil), actor, route.pattern) {
 					t.Errorf("%s 不应允许查询 %s", route.pattern, query)
@@ -111,7 +112,16 @@ func TestAssistantTaskAccess(t *testing.T) {
 			t.Errorf("历史导入列表不应接受查询 %s", bad)
 		}
 	}
-	if !allowed(actor, AssistantTasks) || !allowed(actor, AssistantTaskImportList) || allowed(actor, "POST "+prefix+"/tasks/unknown") {
+	deepList := httptest.NewRequest(http.MethodGet, prefix+"/tasks/11111111-1111-4111-8111-111111111111/deep-checks?"+query, nil)
+	if !bindSubject(deepList, actor, AssistantTaskDeepCheckList) || deepList.URL.RawQuery != query {
+		t.Fatal("深度自查历史列表合法分页参数应原样保留")
+	}
+	for _, bad := range []string{"?status=complete", "?revision=1", "?limit=1&limit=2", "?cursor=a&cursor=b", "?limit=10&organization=other", "?%zz"} {
+		if bindSubject(httptest.NewRequest(http.MethodGet, prefix+"/tasks/11111111-1111-4111-8111-111111111111/deep-checks"+bad, nil), actor, AssistantTaskDeepCheckList) {
+			t.Errorf("深度自查历史列表不应接受查询 %s", bad)
+		}
+	}
+	if !allowed(actor, AssistantTasks) || !allowed(actor, AssistantTaskImportList) || !allowed(actor, AssistantTaskDeepCheckList) || allowed(actor, "POST "+prefix+"/tasks/unknown") {
 		t.Fatal("任务路由应精确匹配，不能泛化授权")
 	}
 	// 旧八个操作保持原行为：仍要求 Subject 显示主体，不能用新任务主体规则放宽。

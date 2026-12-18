@@ -1,4 +1,4 @@
-import { ApiError, api, isAbort } from '../../lib/api.ts'
+import { ApiError, api, isAbort, params } from '../../lib/api.ts'
 import { CheckBlockedError, type PlatformCheckTarget } from './platformChecks.ts'
 import type { Guide } from './fields.ts'
 import { quotaExceededMessage } from './platformQuotas.ts'
@@ -10,6 +10,8 @@ const CONTROL = /[\u0000-\u001f\u007f]/
 export const DEEP_CHECK_KIND = 'deep_check' as const
 export const DEEP_CHECK_STATUSES = ['complete', 'partial'] as const
 export const DEEP_CHECK_MAX = { gaps: 500, conclusions: 500, issues: 2000, evidence: 32 } as const
+export const DEEP_CHECK_HISTORY_DEFAULT_LIMIT = 20
+export const DEEP_CHECK_HISTORY_MAX_LIMIT = 100
 
 export type DeepCheckStatus = typeof DEEP_CHECK_STATUSES[number]
 export type DeepCheckIssue = {
@@ -37,6 +39,18 @@ export type TaskDeepCheckRecord = {
   coverage: DeepCheckCoverage; conclusions: DeepCheckConclusion[]; issues: DeepCheckIssue[]; createdAt: string;
 }
 export type TaskDeepCheckInput = { expectedRevision: number; objectIndex?: number }
+/** 列表仅在明文历史归档提供计数；加密归档仅返回 status，缺失绝不当 0。 */
+export type DeepCheckCoverageSummary = { status: DeepCheckStatus; reviewed?: number; unresolved?: number; gapCount?: number; limitationCount?: number }
+/** 历史列表安全摘要：不含 taskId、结论/问题/证据/原因文本、摘要或任何通过状态。 */
+export type TaskDeepCheckSummary = {
+  checkId: string; kind: typeof DEEP_CHECK_KIND; revision: number; objectIndex: number; resourceVersion: string;
+  status: DeepCheckStatus; coverage: DeepCheckCoverageSummary; createdAt: string;
+}
+export type TaskDeepCheckListPage = { items: TaskDeepCheckSummary[]; nextCursor?: string }
+export type TaskDeepCheckListQuery = { limit?: number; cursor?: string }
+export interface DeepCheckHistoryState {
+  items: TaskDeepCheckSummary[]; nextCursor?: string; loading: boolean; loadingMore: boolean; loaded: boolean; error: string;
+}
 export type DeepCheckExpected = { taskId: string; revision?: number; objectIndex?: number; resourceVersion?: string; checkId?: string }
 
 export class DeepCheckContractError extends Error { constructor(message: string) { super(message); this.name = 'DeepCheckContractError' } }
@@ -170,6 +184,76 @@ export async function requestTaskDeepCheck(taskId: string, input: TaskDeepCheckI
 export async function getTaskDeepCheck(taskId: string, checkId: string, signal?: AbortSignal) {
   return await api<unknown>(TASKS + '/' + encodeURIComponent(taskId) + '/deep-checks/' + encodeURIComponent(checkId), { apiRoot: ROOT, signal })
 }
+/**
+ * 用途 生成历史深度自查列表的合法分页查询；只支持 limit/cursor，拒绝额外筛选或畸形游标。
+ * 参数 input 为可选每页 1..100 与上一页原样 nextCursor。返回值查询串，未发送请求前校验。
+ */
+export function deepCheckListQuery(input: TaskDeepCheckListQuery = {}) {
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) throw new DeepCheckContractError('历史自查分页参数无效，未发送请求。')
+  if (Object.keys(input).some(key => key !== 'limit' && key !== 'cursor')) throw new DeepCheckContractError('历史自查只支持 limit 与 cursor 分页参数，未发送请求。')
+  if (input.limit !== undefined && (!Number.isInteger(input.limit) || input.limit < 1 || input.limit > DEEP_CHECK_HISTORY_MAX_LIMIT)) throw new DeepCheckContractError('历史自查每页数量必须是 1 到 100 的整数，未发送请求。')
+  if (input.cursor !== undefined && (typeof input.cursor !== 'string' || !input.cursor || input.cursor.length > 4096 || /[\x00-\x20\x7f]/.test(input.cursor))) throw new DeepCheckContractError('历史自查分页游标必须完整来自上一页 nextCursor，未发送请求。')
+  return params({ limit: input.limit, cursor: input.cursor })
+}
+export async function listTaskDeepChecks(taskId: string, input: TaskDeepCheckListQuery = {}, signal?: AbortSignal) {
+  return await api<unknown>(TASKS + '/' + encodeURIComponent(taskId) + '/deep-checks' + deepCheckListQuery(input), { apiRoot: ROOT, signal })
+}
+/** 严格校验历史摘要；taskId 不返回但列表按当前任务上下文接收。缺失的覆盖计数保留 undefined，绝不补0。 */
+export function validateTaskDeepCheckSummary(raw: unknown): TaskDeepCheckSummary {
+  const value = record(raw, '历史摘要')
+  noUnknown(value, ['checkId', 'kind', 'revision', 'objectIndex', 'resourceVersion', 'status', 'coverage', 'createdAt'], '历史摘要')
+  const checkId = required(value.checkId, '历史检查编号'); if (checkId.length > 128 || CONTROL.test(checkId)) fail('历史检查编号')
+  if (value.kind !== DEEP_CHECK_KIND) fail('历史摘要类型')
+  const revision = count(value.revision, '历史任务修订'); if (revision <= 0) fail('历史任务修订')
+  const objectIndex = count(value.objectIndex, '历史对象序号'), resourceVersion = required(value.resourceVersion, '历史资源版本')
+  const createdAt = required(value.createdAt, '历史检查时间'); if (!Number.isFinite(Date.parse(createdAt))) fail('历史检查时间')
+  if (value.status !== 'complete' && value.status !== 'partial') fail('历史执行状态')
+  const status: DeepCheckStatus = value.status
+  const cov = record(value.coverage, '历史覆盖摘要')
+  noUnknown(cov, ['status', 'reviewed', 'unresolved', 'gapCount', 'limitationCount'], '历史覆盖摘要')
+  if (cov.status !== status) fail('历史覆盖状态与执行状态')
+  const coverage: DeepCheckCoverageSummary = { status }
+  for (const key of ['reviewed', 'unresolved', 'gapCount', 'limitationCount'] as const) {
+    const read = optionalInt(cov[key], '历史覆盖 ' + key); if (read !== undefined) coverage[key] = read
+  }
+  if (coverage.reviewed !== undefined && coverage.unresolved !== undefined && coverage.unresolved > coverage.reviewed) fail('历史未解决数量')
+  if (status === 'complete' && ((coverage.gapCount ?? 0) > 0 || (coverage.limitationCount ?? 0) > 0)) fail('完整历史状态与缺口计数')
+  return { checkId, kind: DEEP_CHECK_KIND, revision, objectIndex, resourceVersion, status, coverage, createdAt }
+}
+/** 严格校验分页顶层、稳定降序与重复；错任务/畸形游标/未知字段均整体拒绝并清空旧列表。 */
+export function validateTaskDeepCheckListPage(raw: unknown): TaskDeepCheckListPage {
+  const value = record(raw, '历史列表')
+  noUnknown(value, ['items', 'nextCursor'], '历史列表')
+  if (!Array.isArray(value.items)) fail('历史列表项')
+  const items = value.items.map(validateTaskDeepCheckSummary), ids = new Set<string>()
+  for (let index = 0; index < items.length; index++) {
+    const item = items[index]!
+    if (ids.has(item.checkId)) throw new DeepCheckContractError('历史自查列表出现重复记录，未采用该列表。')
+    ids.add(item.checkId)
+    const previous = items[index - 1]
+    if (previous) {
+      const left = Date.parse(previous.createdAt), right = Date.parse(item.createdAt)
+      if (left < right || (left === right && previous.checkId <= item.checkId)) throw new DeepCheckContractError('历史自查列表顺序不符合稳定降序，未采用该列表。')
+    }
+  }
+  if (value.nextCursor !== undefined && (typeof value.nextCursor !== 'string' || !value.nextCursor || value.nextCursor.length > 4096 || /[\x00-\x20\x7f]/.test(value.nextCursor))) throw new DeepCheckContractError('历史自查列表分页游标无效，未采用该列表。')
+  return { items, ...(value.nextCursor !== undefined ? { nextCursor: value.nextCursor as string } : {}) }
+}
+/** 列表读取错误：失败清空列表并明确重试，不把存储/加密可用性、权限或协议错误说成通过。 */
+export function deepCheckHistoryErrorMessage(error: unknown, action = '加载历史自查') {
+  if (error instanceof DeepCheckContractError) return error.message
+  if (error instanceof ApiError) {
+    if (error.code === 'authentication_required' || error.status === 401) return '登录状态已失效，未完成' + action + '。请重新登录后再试；未取得可信列表，不显示为通过。'
+    if (error.code === 'permission_denied' || error.status === 403) return '当前账号无权访问该任务的历史深度自查列表，未完成' + action + '。'
+    if (error.code === 'invalid_input' || error.status === 400) return '平台拒绝了历史自查分页请求（参数或游标无效），未完成' + action + '，未采用任何不可信内容。请清空分页后重试。'
+    if (error.code === 'not_found' || error.status === 404) return '任务或历史深度自查不存在、已失效或不属于当前账号单位，未完成' + action + '；不会泄露数量。'
+    if (error.code === 'storage_unavailable' || error.status === 503) return '平台历史自查存储或加密归档暂不可用，未完成' + action + '。请稍后重试；未取得列表，不等于没有自查或已经通过。'
+    if (error.status >= 500) return '平台暂时无法提供历史深度自查，未完成' + action + '。请稍后重试，本次不显示为通过或已修正。'
+    return action + '未完成：' + (error.message || '平台拒绝了本次请求') + '。'
+  }
+  if (error instanceof TypeError) return '无法连接平台，未完成' + action + '。请检查网络后重试；没有采用旧任务或其他任务的历史内容。'
+  return error instanceof Error && error.message ? error.message : action + '未完成，请重试。'
+}
 
 /** 证据/材料定位文本：只使用服务端公开投影的位置与文件名，不虚构审核内部路径。 */
 export function deepCheckEvidenceLocation(item: DeepCheckEvidence) {
@@ -204,6 +288,7 @@ export type DeepCheckPhase = 'idle' | 'preparing' | 'running' | 'ready' | 'error
 export interface PlatformDeepCheckState {
   phase: DeepCheckPhase; busy: boolean; error: string; failureKind?: DeepCheckFailureKind;
   result?: TaskDeepCheckRecord; origin?: 'live' | 'archive'; checkedDraftFingerprint?: string;
+  history: DeepCheckHistoryState;
 }
 export interface DeepCheckFailure { kind: DeepCheckFailureKind; phase: 'error' | 'blocked'; message: string }
 /** 将网络、服务、超时、配额、版本冲突和协议失败分开；任何失败都不返回通过或旧结果。 */
@@ -232,12 +317,15 @@ export function deepCheckFailure(error: unknown): DeepCheckFailure {
 }
 
 export interface PlatformDeepCheckOptions {
+  taskId?: () => string | null
   prepare: () => Promise<PlatformCheckTarget>
   onState?: (state: PlatformDeepCheckState) => void
   runCheck?: typeof requestTaskDeepCheck
   getCheck?: typeof getTaskDeepCheck
+  listChecks?: typeof listTaskDeepChecks
 }
-function initialDeepCheckState(): PlatformDeepCheckState { return { phase: 'idle', busy: false, error: '' } }
+function initialDeepCheckState(): PlatformDeepCheckState { return { phase: 'idle', busy: false, error: '',
+  history: { items: [], loading: false, loadingMore: false, loaded: false, error: '' } } }
 /**
  * 用途 管理只读深度自查的一次 POST、取消、失败分类及已存档 GET；绝不写入草稿/正式案件，不改变任务修订或风险。
  * 参数 options 提供现有可信保存闸门与可替换 API；返回值控制器。
@@ -247,20 +335,86 @@ export class PlatformDeepCheckController {
   private readonly options: PlatformDeepCheckOptions
   private readonly runApi: typeof requestTaskDeepCheck
   private readonly getApi: typeof getTaskDeepCheck
+  private readonly listApi: typeof listTaskDeepChecks
   private controller?: AbortController
+  private historyController?: AbortController
   private disposed = false
   constructor(options: PlatformDeepCheckOptions) {
-    this.options = options; this.runApi = options.runCheck ?? requestTaskDeepCheck; this.getApi = options.getCheck ?? getTaskDeepCheck; this.emit()
+    this.options = options; this.runApi = options.runCheck ?? requestTaskDeepCheck; this.getApi = options.getCheck ?? getTaskDeepCheck;
+    this.listApi = options.listChecks ?? listTaskDeepChecks; this.emit()
   }
-  private emit() { this.options.onState?.({ ...this.state, ...(this.state.result ? { result: structuredClone(this.state.result) } : {}) }) }
-  private update(next: PlatformDeepCheckState) { this.state = next; this.emit() }
+  private emit() { this.options.onState?.({ ...this.state, ...(this.state.result ? { result: structuredClone(this.state.result) } : {}),
+    history: { ...this.state.history, items: this.state.history.items.map(item => ({ ...item, coverage: { ...item.coverage } })) } }) }
+  private update(next: Partial<PlatformDeepCheckState>) { this.state = { ...this.state, ...next }; this.emit() }
   private abort() { this.controller?.abort(); this.controller = new AbortController(); return this.controller }
-  attachTask() { this.abort(); this.update(initialDeepCheckState()) }
+  attachTask() { this.historyController?.abort(); this.historyController = undefined; this.abort(); this.update(initialDeepCheckState()) }
+  private clearHistory(error = '') {
+    this.update({ history: { items: [], loading: false, loadingMore: false, loaded: false, error } })
+  }
+  private rememberResult(result: TaskDeepCheckRecord) {
+    if (!this.state.history.loaded) return
+    const summary: TaskDeepCheckSummary = { checkId: result.checkId, kind: result.kind, revision: result.revision, objectIndex: result.objectIndex,
+      resourceVersion: result.resourceVersion, status: result.status, coverage: { status: result.coverage.status, reviewed: result.coverage.reviewed,
+        unresolved: result.coverage.unresolved, gapCount: result.coverage.gaps.length, limitationCount: result.coverage.limitations.length }, createdAt: result.createdAt }
+    const items = [summary, ...this.state.history.items.filter(item => item.checkId !== summary.checkId)]
+      .sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt) || (left.checkId < right.checkId ? 1 : left.checkId > right.checkId ? -1 : 0))
+    this.state = { ...this.state, history: { ...this.state.history, items } }
+  }
+  /**
+   * 用途 从平台查询当前任务全部历史深度自查摘要，不依赖本机最近编号；失败清空列表并可显式重试。
+   * 参数 refresh 为真时同时清空当前已加载候选结果（手动刷新/上下文变化）；初始挂载时 attachTask 已清候选。
+   * 返回值 请求完成；摘要无计数不补0，不调用详情解密、写操作或模型。
+   */
+  async loadHistory(refresh = false): Promise<void> {
+    if (this.disposed) return
+    const taskId = this.options.taskId?.() ?? undefined
+    this.historyController?.abort()
+    if (!taskId) { this.historyController = undefined; this.state = { ...this.state, history: { items: [], loading: false, loadingMore: false, loaded: false, error: '' },
+        ...(refresh ? { result: undefined, origin: undefined, checkedDraftFingerprint: undefined } : {}) }; this.emit(); return }
+    const controller = new AbortController(); this.historyController = controller
+    this.state = { ...this.state, ...(refresh ? { result: undefined, origin: undefined, checkedDraftFingerprint: undefined, error: '', failureKind: undefined, phase: 'idle' as const, busy: false } : {}),
+      history: { items: [], loading: true, loadingMore: false, loaded: false, error: '' } }
+    this.emit()
+    try {
+      const raw = await this.listApi(taskId, {}, controller.signal)
+      if (this.disposed || controller.signal.aborted || this.historyController !== controller) return
+      const page = validateTaskDeepCheckListPage(raw)
+      this.update({ history: { items: page.items, ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}), loading: false, loadingMore: false, loaded: true, error: '' } })
+    } catch (error) {
+      if (this.disposed || controller.signal.aborted || this.historyController !== controller || isAbort(error)) return
+      this.clearHistory(deepCheckHistoryErrorMessage(error))
+    } finally { if (this.historyController === controller) this.historyController = undefined }
+  }
+  async refreshHistory(): Promise<void> { if (this.disposed || this.state.busy) return; await this.loadHistory(true) }
+  /** 只用上一页完整 nextCursor 追加；跨页重复或乱序整体拒绝并清空列表，不混入旧任务内容。 */
+  async loadMoreHistory(): Promise<void> {
+    if (this.disposed) return
+    const taskId = this.options.taskId?.() ?? undefined
+    const existing = this.state.history
+    if (!taskId || existing.loading || existing.loadingMore || !existing.loaded || !existing.nextCursor) return
+    const controller = new AbortController(); this.historyController = controller
+    this.update({ history: { ...existing, items: existing.items.map(item => ({ ...item, coverage: { ...item.coverage } })), loadingMore: true, error: '' } })
+    try {
+      const raw = await this.listApi(taskId, { cursor: existing.nextCursor }, controller.signal)
+      if (this.disposed || controller.signal.aborted || this.historyController !== controller) return
+      const page = validateTaskDeepCheckListPage(raw)
+      if (page.items.some(item => existing.items.some(old => old.checkId === item.checkId))) throw new DeepCheckContractError('历史自查分页出现重复记录，未采用新一页。')
+      if (existing.items.length && page.items.length) {
+        const previous = existing.items[existing.items.length - 1]!, next = page.items[0]!
+        const left = Date.parse(previous.createdAt), right = Date.parse(next.createdAt)
+        if (left < right || (left === right && previous.checkId <= next.checkId)) throw new DeepCheckContractError('历史自查跨页顺序不符合稳定降序，未采用新一页。')
+      }
+      this.update({ history: { items: [...existing.items, ...page.items], ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}), loading: false, loadingMore: false, loaded: true, error: '' } })
+    } catch (error) {
+      if (this.disposed || controller.signal.aborted || this.historyController !== controller || isAbort(error)) return
+      this.clearHistory(deepCheckHistoryErrorMessage(error, '加载更多历史自查'))
+    } finally { if (this.historyController === controller) this.historyController = undefined }
+  }
   /** 提交前只经既有保存闸门；成功才 POST。运行中取消仅停止等待，不声称服务器未处理。 */
   async runCheck(draftFingerprint: string): Promise<boolean> {
     if (this.disposed || this.state.busy) return false
     const controller = this.abort()
-    this.update({ phase: 'preparing', busy: true, error: '' })
+    this.update({ phase: 'preparing', busy: true, error: '', result: undefined, origin: undefined, checkedDraftFingerprint: undefined, failureKind: undefined })
     let target: PlatformCheckTarget
     try { target = await this.options.prepare() } catch (error) {
       if (this.disposed || controller.signal.aborted) return false
@@ -272,6 +426,7 @@ export class PlatformDeepCheckController {
       const raw = await this.runApi(target.taskId, { expectedRevision: target.revision, objectIndex: target.objectIndex }, controller.signal)
       if (this.disposed || controller.signal.aborted) return false
       const result = validateTaskDeepCheck(raw, { taskId: target.taskId, revision: target.revision, objectIndex: target.objectIndex, resourceVersion: target.resourceVersion })
+      this.rememberResult(result)
       this.update({ phase: 'ready', busy: false, error: '', result, origin: 'live', checkedDraftFingerprint: draftFingerprint }); return true
     } catch (error) {
       if (this.disposed || controller.signal.aborted || isAbort(error)) return false
@@ -287,7 +442,7 @@ export class PlatformDeepCheckController {
   async loadArchived(taskId: string, checkId: string): Promise<boolean> {
     if (this.disposed || this.state.busy || !taskId || !checkId) return false
     const controller = this.abort()
-    this.update({ phase: 'preparing', busy: true, error: '' })
+    this.update({ phase: 'preparing', busy: true, error: '', result: undefined, origin: undefined, checkedDraftFingerprint: undefined, failureKind: undefined })
     try {
       const raw = await this.getApi(taskId, checkId, controller.signal)
       if (this.disposed || controller.signal.aborted) return false

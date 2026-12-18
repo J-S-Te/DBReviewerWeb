@@ -611,6 +611,38 @@ func (m *memoryStore) checkDeepCheckQuotaLocked(unitID, ownerID, taskID string) 
 	return nil
 }
 
+func (m *memoryStore) listDeepChecks(_ context.Context, unitID, ownerID, taskID string, limit int, after *listPosition) ([]deepCheckSummary, *listPosition, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, err := m.scopedLocked(unitID, ownerID, taskID); err != nil {
+		return nil, nil, err
+	}
+	items := make([]deepCheckSummary, 0)
+	for _, item := range m.deepChecks {
+		if item.unitID == unitID && item.ownerID == ownerID && item.record.TaskID == taskID {
+			items = append(items, deepCheckSummaryFromStored(item.record))
+		}
+	}
+	sort.Slice(items, func(left, right int) bool {
+		if !items[left].CreatedAt.Equal(items[right].CreatedAt) {
+			return items[left].CreatedAt.After(items[right].CreatedAt)
+		}
+		return items[left].CheckID > items[right].CheckID
+	})
+	filtered := make([]deepCheckSummary, 0, len(items))
+	for _, item := range items {
+		if after != nil && (item.CreatedAt.After(after.UpdatedAt) || (item.CreatedAt.Equal(after.UpdatedAt) && item.CheckID >= after.ID)) {
+			continue
+		}
+		filtered = append(filtered, item)
+	}
+	if len(filtered) > limit {
+		last := filtered[limit-1]
+		return filtered[:limit], &listPosition{UpdatedAt: last.CreatedAt, ID: last.CheckID}, nil
+	}
+	return filtered, nil, nil
+}
+
 func (m *memoryStore) getDeepCheck(_ context.Context, unitID, ownerID, taskID, checkID string) (storedDeepCheck, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

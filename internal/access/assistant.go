@@ -30,6 +30,7 @@ const (
 	AssistantTaskImportApply     = "POST /api/operator/filing-assistant/tasks/{id}/imports/{importId}/apply"
 	AssistantTaskImportUndo      = "POST /api/operator/filing-assistant/tasks/{id}/imports/{importId}/undo"
 	AssistantTaskDeepCheckCreate = "POST /api/operator/filing-assistant/tasks/{id}/deep-checks"
+	AssistantTaskDeepCheckList   = "GET /api/operator/filing-assistant/tasks/{id}/deep-checks"
 	AssistantTaskDeepCheck       = "GET /api/operator/filing-assistant/tasks/{id}/deep-checks/{checkId}"
 	AssistantTaskHandoffCreate   = "POST /api/operator/filing-assistant/tasks/{id}/handoffs"
 	AssistantTaskHandoff         = "GET /api/operator/filing-assistant/tasks/{id}/handoffs/{handoffId}"
@@ -58,7 +59,7 @@ func assistantTaskPattern(pattern string) bool {
 		AssistantTaskVersions, AssistantTaskVersion, AssistantTaskRestore,
 		AssistantTaskPreflight, AssistantTaskExports, AssistantTaskCheck,
 		AssistantTaskImportCreate, AssistantTaskImportList, AssistantTaskImport, AssistantTaskImportOriginal, AssistantTaskImportApply, AssistantTaskImportUndo,
-		AssistantTaskDeepCheckCreate, AssistantTaskDeepCheck, AssistantTaskHandoffCreate, AssistantTaskHandoff:
+		AssistantTaskDeepCheckCreate, AssistantTaskDeepCheckList, AssistantTaskDeepCheck, AssistantTaskHandoffCreate, AssistantTaskHandoff:
 		return true
 	}
 	return false

@@ -20,6 +20,48 @@
 - 归档绑定发起时的任务修订、对象、固定资源版本、输入/结果摘要；之后任务前进仍可按同归属读取旧检查，原 `status`、覆盖、结论、问题、摘要与时间不变。
 - GET 路径 `checkId` 非法或越权统一404；不接受任何查询参数。
 
+### 2.1 深度自查历史列表与跨设备发现 `GET /tasks/{id}/deep-checks?limit=&cursor=`
+
+与同步创建 POST 同路径、按 HTTP 方法区分。只读返回当前任务、同账号、同单位的已归档深度检查摘要，不调用助手/审核、不写归档、不消耗配额。跨账号、跨单位、跨任务、不存在或非法任务 ID 统一 `404 not_found`，不泄露数量。
+
+响应顶层仅 `{items:[DeepCheckSummary], nextCursor?:string}`；无记录返回 `items:[]`，无下一页省略 `nextCursor`。只包含明文历史元数据，不包含 `taskId`、`inputDigest/resultDigest`、结论、问题、证据、gap 原因、limitations 文本或任何 payload 密文。
+
+```json
+{
+  "items": [{
+    "checkId": "uuid",
+    "kind": "deep_check",
+    "revision": 1,
+    "objectIndex": 0,
+    "resourceVersion": "rv...",
+    "status": "complete|partial",
+    "coverage": {
+      "status": "complete|partial",
+      "reviewed": 4,
+      "unresolved": 1,
+      "gapCount": 1,
+      "limitationCount": 1
+    },
+    "createdAt": "ISO8601"
+  }],
+  "nextCursor": "可选，不透明"
+}
+```
+
+字段实际可查性与加密限制：
+
+- `checkId,kind,revision,objectIndex,resourceVersion,status,createdAt` 始终来自明文元数据。`status` 只表示归档覆盖完整度；`complete`、`partial` 都列出（它们都是已完成归档的终态，partial 代表有未完成覆盖），没有 `passed/approved/current` 字段。
+- `coverage.status` 始终存在且等于归档 `status`。
+- `reviewed,unresolved,gapCount,limitationCount` 是可选的**纯计数**，字段名为单数 `gapCount/limitationCount`。旧明文归档可由 SQL 从公开 `coverage` JSON 数字提取（不返回正文）；`encrypted_v1` 归档的 `coverage` payload 为密文，列表**不解密 payload、不选择任何 `*_ciphertext`**，所以只返回 `coverage:{status}`，四个计数全部省略。客户端不得把缺失计数当作0，应显示“计数需查看详情”或“不可用”。完整计数、gap/limitations 文本、结论/问题/证据仍由对应 `GET .../deep-checks/{checkId}` 详情在成功解密后提供；无对应钥匙时加密详情返回 `503 storage_unavailable`。
+- 列表跨修订、对象、资源版本返回全部历史归档，不按当前修订过滤。每条 `revision/objectIndex/resourceVersion` 是创建时快照，旧修订归档不能被标为当前建议或当前结果；前端应按当前任务修订区分“历史第 N 版/对象”。
+- 只返回已归档的终态检查，不返回任何未归档失败、原始事件或进行中请求。查看详情不会改变归档；列表本身不更新任何状态。
+
+分页：
+
+- 仅允许可选 `limit`、`cursor`，无状态/修订/对象等过滤参数。空查询合法，默认第一页 `limit=20`；`limit` 必须为规范十进制1..100，拒绝0、01、101、负数、空值和非数字。
+- 排序固定 `createdAt DESC, checkId DESC`，同一时间也有确定顺序；使用不透明 base64url keyset cursor，下一页严格接续，不重不漏。复用上一页 `nextCursor` 原值；空、畸形、截断、重复、未知/重复查询参数拒绝。处理器返回 `400 invalid_input`，访问策略可能先在处理器前返回 `403 permission_denied`。
+- 无需新迁移：使用 `filing_task_deep_checks_task_order(task_id,created_at DESC,id DESC)` 既有索引及明文列；真实 PostgreSQL 测试验证混合修订/对象、明文计数与加密归档仅状态摘要。
+
 ## 3. 生成、授权与出站协议
 
 1. 复用平台现有任务生成流程：按任务固定 `resourceVersion` 请求助手 guides，生成当前对象填写值与导出请求（`formFormat='doc+docx'`），调用助手 `/v1/documents/export`，仍使用固定源、服务令牌、禁重定向/无 Cookie、响应临时文件 ≤64 MiB。
@@ -106,3 +148,4 @@ Evidence 白名单：`attachmentId?,fileName?,scopeId?,location?,quote?,kind?,hi
 - 默认无模型本地 comprehensive 通常会报告质量复核/跨章模型限制并成为 partial；它是有界的本地结论，不应当作完整无模型能力替代人工审核。未来若获准模型外发，必须另行设计任务级显式授权、预算、重试与模型事件存储，本次明确未开启。
 - 证据引文来自最终公开审核结论，可能含草稿/生成文档中的必要原文片段；投影不返回完整正文或原始审核流。仍需沿用平台认证、数据库权限、传输/静态存储保护。
 - 输入/结果摘要用于关联和一致性，不是签名或法律归档存证；没有外部时间戳、WORM 或防管理员改库能力。
+- 历史列表的无数据库测试覆盖摘要白名单、可选计数、无正文泄漏、稳定游标、非法查询和归属；真实 PostgreSQL16 测试覆盖跨修订/对象混合快照、明文计数、加密归档0解密仅状态摘要、分页、详情仍完整及越权404。加密归档的列表计数在未新增非敏感摘要元数据前必然不可用，需前端明确展示；本轮不新增迁移、不解密、不改变摘要/审计/加密逻辑。

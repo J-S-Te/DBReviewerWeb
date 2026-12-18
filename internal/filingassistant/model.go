@@ -144,6 +144,7 @@ type dataStore interface {
 	checkDeepCheckQuota(ctx context.Context, unitID, ownerID, taskID string) error
 	createDeepCheck(ctx context.Context, unitID, ownerID string, record storedDeepCheck) (storedDeepCheck, error)
 	getDeepCheck(ctx context.Context, unitID, ownerID, taskID, checkID string) (storedDeepCheck, error)
+	listDeepChecks(ctx context.Context, unitID, ownerID, taskID string, limit int, after *listPosition) ([]deepCheckSummary, *listPosition, error)
 	checkHandoffQuota(ctx context.Context, unitID, ownerID, taskID string) error
 	createHandoff(ctx context.Context, unitID, ownerID string, command handoffCreateCommand) (storedHandoff, error)
 	getHandoff(ctx context.Context, unitID, ownerID, taskID, handoffID string) (storedHandoff, error)
