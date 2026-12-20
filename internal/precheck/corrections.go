@@ -75,7 +75,7 @@ func validCorrectionReport(report filingcontract.CorrectionReport, req filingcon
 			(name == q.FileName || strings.HasPrefix(q.FileName, name+" / "))
 	}
 	for i, item := range report.Items {
-		if item.Title == "" || item.Reason == "" || i < len(req.Requirements) && item.Source != "requirement" ||
+		if !validCorrectionLink(report.Items, i) || item.Title == "" || item.Reason == "" || i < len(req.Requirements) && item.Source != "requirement" ||
 			i >= len(req.Requirements) && item.Source != "issue" {
 			return false
 		}
@@ -126,4 +126,40 @@ func validCorrectionReport(report filingcontract.CorrectionReport, req filingcon
 		}
 	}
 	return len(report.Items) >= len(req.Requirements)
+}
+
+// validCorrectionLink 用途 验证待核类别及重复结论关联，禁止回环或用一处通过覆盖另一项。
+// 参数 items 是未经筛选的回执，index 是当前下标。
+// 返回值 无分类的旧回执可兼容，非法分类、越界或不一致的关联返回假。
+func validCorrectionLink(items []filingcontract.CorrectionItem, index int) bool {
+	item := items[index]
+	switch item.ReviewKind {
+	case "":
+	case "missing_evidence", "ambiguous", "technical", "routine_manual", "external", "pending":
+		if item.Status != "unverified" {
+			return false
+		}
+	default:
+		return false
+	}
+	if item.PriorPending && (item.Source != "issue" || item.Status == "introduced") {
+		return false
+	}
+	if item.GroupedWith == 0 {
+		return true
+	}
+	if item.GroupedWith < 1 || item.GroupedWith > index || item.Source != "issue" ||
+		len(item.Before) == 0 || len(item.Before) != len(item.After) {
+		return false
+	}
+	for i := range item.Before {
+		if strings.TrimSpace(item.Before[i].Quote) == "" || strings.TrimSpace(item.After[i].Quote) == "" {
+			return false
+		}
+	}
+	main := items[item.GroupedWith-1]
+	return main.GroupedWith == 0 && main.PriorPending == item.PriorPending &&
+		main.Status == item.Status && main.Reason == item.Reason &&
+		main.ReviewKind == item.ReviewKind && slices.Equal(main.Before, item.Before) &&
+		slices.Equal(main.After, item.After)
 }

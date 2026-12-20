@@ -30,7 +30,8 @@ func (s *Service) compareSubmission(ctx context.Context, job reviewClaim) (*fili
 		report := &filingcontract.CorrectionReport{Mode: "local", Warnings: []string{"上轮未留存送审清单，无法还原补正前原件。"}}
 		for _, r := range source.request.Requirements {
 			report.Items = append(report.Items, filingcontract.CorrectionItem{Source: "requirement", Title: r.Target + " · " + r.Requirement,
-				Status: "unverified", Reason: "缺少上轮送审清单，无法判定修改情况。"})
+				Status: "unverified", ReviewKind: "missing_evidence",
+				Reason: "缺少上轮送审清单，无法判定修改情况。"})
 		}
 		return report, nil
 	}
