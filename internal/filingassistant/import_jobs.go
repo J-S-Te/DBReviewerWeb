@@ -32,27 +32,28 @@ var (
 )
 
 type importJob struct {
-	ID                string     `json:"jobId"`
-	TaskID            string     `json:"taskId"`
-	Revision          int64      `json:"revision"`
-	ObjectIndex       int        `json:"objectIndex"`
-	ResourceVersion   string     `json:"resourceVersion"`
-	MaterialKind      string     `json:"materialKind"`
-	FileName          string     `json:"fileName"`
-	FileDigest        string     `json:"fileDigest"`
-	Status            string     `json:"status"`
-	CancelRequested   bool       `json:"cancelRequested"`
-	ImportID          *string    `json:"importId,omitempty"`
-	ErrorCode         string     `json:"errorCode,omitempty"`
-	Attempts          int        `json:"attempts"`
-	CreatedAt         time.Time  `json:"createdAt"`
-	StartedAt         *time.Time `json:"startedAt,omitempty"`
-	FinishedAt        *time.Time `json:"finishedAt,omitempty"`
-	UpdatedAt         time.Time  `json:"updatedAt"`
-	ClaimToken        string     `json:"-"`
-	UnitID            string     `json:"-"`
-	OwnerID           string     `json:"-"`
-	Original          []byte     `json:"-"`
+	HistorySource     *historySource `json:"historySource,omitempty"`
+	ID                string         `json:"jobId"`
+	TaskID            string         `json:"taskId"`
+	Revision          int64          `json:"revision"`
+	ObjectIndex       int            `json:"objectIndex"`
+	ResourceVersion   string         `json:"resourceVersion"`
+	MaterialKind      string         `json:"materialKind"`
+	FileName          string         `json:"fileName"`
+	FileDigest        string         `json:"fileDigest"`
+	Status            string         `json:"status"`
+	CancelRequested   bool           `json:"cancelRequested"`
+	ImportID          *string        `json:"importId,omitempty"`
+	ErrorCode         string         `json:"errorCode,omitempty"`
+	Attempts          int            `json:"attempts"`
+	CreatedAt         time.Time      `json:"createdAt"`
+	StartedAt         *time.Time     `json:"startedAt,omitempty"`
+	FinishedAt        *time.Time     `json:"finishedAt,omitempty"`
+	UpdatedAt         time.Time      `json:"updatedAt"`
+	ClaimToken        string         `json:"-"`
+	UnitID            string         `json:"-"`
+	OwnerID           string         `json:"-"`
+	Original          []byte         `json:"-"`
 	rawFileName       string
 	rawFileNameCipher []byte
 	rawOriginal       []byte
@@ -61,6 +62,7 @@ type importJob struct {
 	rawEncryption     string
 }
 type createImportJobCommand struct {
+	HistorySource                                            *historySource
 	TaskID                                                   string
 	ObjectIndex                                              int
 	UnitID, OwnerID, ResourceVersion, MaterialKind, FileName string
@@ -73,6 +75,9 @@ type importJobPage struct {
 	NextCursor string      `json:"nextCursor,omitempty"`
 }
 
+// createImportJob 用途 校验任务修订、对象和写入权限，受理上传或主动选择的历史材料。
+// 参数 w 为响应，r 为已鉴权的运营者请求。
+// 返回值 无，成功时返回作业及是否新建，未在此阶段取证或写入草稿。
 func (s *Service) createImportJob(w http.ResponseWriter, r *http.Request) {
 	ownerID, unitID, err := s.actor(r.Context())
 	if err != nil {
@@ -96,7 +101,7 @@ func (s *Service) createImportJob(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, "createImportJob", errAssistantUnavailable)
 		return
 	}
-	upload, err := readImportUpload(w, r)
+	upload, err := readImportJobRequest(w, r)
 	if err != nil {
 		s.writeError(w, "createImportJob", err)
 		return
@@ -127,7 +132,18 @@ func (s *Service) createImportJob(w http.ResponseWriter, r *http.Request) {
 		s.writeError(w, "createImportJob", err)
 		return
 	}
-	job, created, err := s.store.createImportJob(r.Context(), unitID, ownerID, createImportJobCommand{TaskID: taskID, UnitID: unitID, OwnerID: ownerID, Revision: detail.CurrentRevision, ResourceVersion: detail.ResourceVersion, ObjectIndex: objectIndex, MaterialKind: upload.materialKind, FileName: upload.fileName, FileDigest: upload.fileDigest, Original: upload.original})
+	if upload.historySource != nil {
+		if err := s.resolveHistoryMaterial(r.Context(), &upload); err != nil {
+			s.writeError(w, "createImportJob", err)
+			return
+		}
+	}
+	job, created, err := s.store.createImportJob(r.Context(), unitID, ownerID, createImportJobCommand{
+		TaskID: taskID, UnitID: unitID, OwnerID: ownerID, Revision: detail.CurrentRevision,
+		ResourceVersion: detail.ResourceVersion, ObjectIndex: objectIndex, MaterialKind: upload.materialKind,
+		FileName: upload.fileName, FileDigest: upload.fileDigest, Original: upload.original,
+		HistorySource: upload.historySource,
+	})
 	if err != nil {
 		s.writeError(w, "createImportJob", err)
 		return

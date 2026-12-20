@@ -6,6 +6,9 @@ import { ArrowLeft, Check, ChevronRight, FileSearch, History, Pencil, Send } fro
 import AsyncState from '../components/AsyncState.vue'
 import BusinessReceiptDialog from '../components/BusinessReceiptDialog.vue'
 import FilingWithdrawalPanel from '../components/FilingWithdrawalPanel.vue'
+import FilingCorrectionEditor from '../components/FilingCorrectionEditor.vue'
+import FilingCorrectionReplies from '../components/FilingCorrectionReplies.vue'
+import FilingReviewRound from '../components/FilingReviewRound.vue'
 import AttachmentPanel from '../components/AttachmentPanel.vue'
 import PrecheckPanel from '../components/PrecheckPanel.vue'
 import ClassificationSummary from '../components/ClassificationSummary.vue'
@@ -19,9 +22,10 @@ import { directorySnapshotLabel } from '../lib/directory'
 import { refreshWorkbench } from '../lib/workbench'
 import { filingDocumentKind } from '../lib/materialIssues'
 import { takeFilingCorrectionDraft } from '../lib/filingCorrectionDraft'
+import { filingPublication, filingReviewRounds, useFilingReplies } from '../lib/filingCorrections'
 import { caseLabels, formatTime, knownActions, levels, statuses,
   type Attachment, type CaseAttachmentPage, type CaseDetail, type CaseKind, type CaseMutation,
-  type Page, type Review, type ReviewAction,
+  type FilingCorrectionItem, type Page, type Review, type ReviewAction,
 } from '../lib/domain'
 
 const props = defineProps<{ kind: CaseKind }>()
@@ -49,6 +53,7 @@ const attachmentPage = shallowRef<CaseAttachmentPage>({ items: [] })
 const attachments = computed(() => attachmentPage.value.items)
 const hasReviewPDF = computed(() => attachments.value.some(file => file.kind === 'report_file' && /\.pdf$/i.test(file.fileName)))
 const history = shallowRef<Review[]>([])
+const filingRounds = computed(() => props.kind === 'filings' ? filingReviewRounds(history.value) : [])
 const loading = ref(false)
 const attachmentsLoading = ref(false)
 const historyLoading = ref(false)
@@ -58,6 +63,9 @@ const historyError = ref('')
 const dialog = ref<HTMLDialogElement>()
 const command = ref<ReviewAction | 'submit'>('submit')
 const comment = ref('')
+const correctionItems = ref<FilingCorrectionItem[]>([])
+const publishing = computed(() => props.kind === 'filings' && command.value === 'return_for_correction')
+const publication = computed(() => filingPublication(publishing.value ? correctionItems.value : []))
 const commentLimit = 1000
 const commentTooLong = computed(() => [...comment.value.trim()].length > commentLimit)
 const correctionDraftFailure = ref('')
@@ -83,8 +91,14 @@ const numberLabel = computed(() => record.value?.number && record.value.filingNu
   ? '预填备案编号' : label.value.number)
 const numberPlaceholder = computed(() => props.kind === 'reports' ? '未登记' : '待分配')
 const returnedCase = computed(() => record.value?.status === 'returned')
+const returnedFiling = computed(() => props.kind === 'filings' && returnedCase.value
+  && canEditCase.value && record.value?.allowedActions.includes('submit'))
+const replies = useFilingReplies(() => returnedFiling.value && record.value
+  ? { key: path.value, version: record.value.version, history: historyError.value ? undefined : history.value }
+  : undefined)
+const submitBlocked = computed(() => replies.blocked || Boolean(returnedFiling.value && historyLoading.value))
 const submitText = computed(() => returnedCase.value ? '重新提交' : '提交审核')
-const returnReason = computed(() => returnedCase.value
+const returnReason = computed(() => returnedCase.value && !replies.unavailable
   ? history.value.find(item => item.action === 'return_for_correction')?.comment
   : undefined)
 const dialogHeading = computed(() => {
@@ -158,9 +172,18 @@ async function loadHistory() {
   historyError.value = ''
   try {
     const page = await api<Page<Review>>(path.value + '/review-history', { signal: next.signal })
-    if (historyRequest === next) history.value = page.items
+    if (historyRequest !== next) return
+    if (!Array.isArray(page?.items)) {
+      history.value = []
+      historyError.value = '审核记录不完整，请重试。'
+      return
+    }
+    history.value = page.items
   } catch (error) {
-    if (historyRequest === next && !isAbort(error)) historyError.value = errorText(error)
+    if (historyRequest === next && !isAbort(error)) {
+      history.value = []
+      historyError.value = errorText(error)
+    }
   } finally {
     if (historyRequest === next) historyLoading.value = false
   }
@@ -210,7 +233,9 @@ function jumpToFilingSection(id: string) {
  */
 function confirm(value: ReviewAction | 'submit', draftComment = '') {
   if (changing.value || loading.value || reportSourceSaving.value || !record.value?.allowedActions.includes(value)) return
+  if (value === 'submit' && submitBlocked.value) return
   command.value = value
+  correctionItems.value = []
   comment.value = draftComment
   assignedFilingNumber.value = assignsFilingNumber.value ? record.value.number : ''
   confirmedFilingIndustry.value = ''
@@ -251,14 +276,16 @@ async function act() {
     actionError.value = '请填写退回原因。'
     return
   }
-  if (commentTooLong.value) return
+  if (commentTooLong.value || publication.value.error || (selected === 'submit' && submitBlocked.value)) return
   changing.value = true
   actionError.value = ''
   actionNotice.value = ''
   try {
     const endpoint = selected === 'submit' ? '/submit' : '/review-actions'
-    const body = selected === 'submit' ? { expectedVersion: snapshot.version }
+    const body = selected === 'submit' ? { expectedVersion: snapshot.version,
+      ...(replies.response ? { correctionResponse: replies.response } : {}) }
       : { decision: selected, expectedVersion: snapshot.version, ...(note ? { comment: note } : {}),
+        ...publication.value.fields,
         ...(assignsFilingNumber.value ? { filingNumber } : {}),
         ...(needsFilingIndustry.value ? { filingIndustry: confirmedFilingIndustry.value } : {}) }
     await api<CaseMutation>(pathAtStart + endpoint, { method: 'POST', body })
@@ -291,6 +318,8 @@ function navigateRecord() {
   record.value = undefined
   attachmentPage.value = { items: [] }
   history.value = []
+  correctionItems.value = []
+  comment.value = ''
   actionNotice.value = ''
   correctionDraftFailure.value = ''
   dialog.value?.close()
@@ -363,7 +392,7 @@ onBeforeUnmount(() => {
               <Pencil :size="16" aria-hidden="true" />{{ returnedCase ? '编辑补正' : '编辑草稿' }}
             </RouterLink>
             <button v-if="record.allowedActions.includes('submit')" type="button" class="button primary"
-              :disabled="changing || reportSourceSaving" @click="confirm('submit')">
+              :disabled="changing || reportSourceSaving || submitBlocked" @click="confirm('submit')">
               <Send :size="16" aria-hidden="true" />{{ submitText }}
             </button>
             </template>
@@ -406,6 +435,8 @@ onBeforeUnmount(() => {
         </nav>
         <div class="detail-grid">
           <div v-show="kind === 'filings' || reportTab !== 'history'" class="detail-main">
+            <FilingCorrectionReplies v-if="returnedFiling && !historyLoading"
+              :replies="replies" :disabled="changing" @reload="refresh" />
             <section v-show="kind === 'filings' || reportTab === 'overview'" class="panel detail-panel"
               :id="kind === 'filings' ? 'filing-overview' : undefined"
               :tabindex="kind === 'filings' ? -1 : undefined"
@@ -498,6 +529,7 @@ onBeforeUnmount(() => {
                   <strong>{{ knownActions[item.action] ?? item.action }}</strong>
                   <span>{{ statuses[item.fromStatus] }} → {{ statuses[item.toStatus] }}</span>
                   <p v-if="item.comment">{{ item.comment }}</p>
+                  <FilingReviewRound v-if="filingRounds[index]" :round="filingRounds[index]" />
                   <p v-if="directorySnapshotLabel(item.directorySnapshot)">{{ directorySnapshotLabel(item.directorySnapshot) }}</p>
                   <small>{{ item.operator }} · {{ formatTime(item.occurredAt) }}</small>
                 </li>
@@ -513,7 +545,10 @@ onBeforeUnmount(() => {
     <dialog ref="dialog" class="decision-dialog" aria-labelledby="decision-title" @cancel.prevent="!changing && dialog?.close()">
       <form @submit.prevent="act">
         <h2 id="decision-title">{{ dialogHeading }}</h2>
-        <p v-if="command === 'submit'">{{ submitText }}后将进入待初审状态。</p>
+        <p v-if="command === 'submit'">
+          <template v-if="replies.response">将一并送审 {{ replies.response.answers.length }} 项补正答复。</template>
+          {{ submitText }}后将进入待初审状态。
+        </p>
         <label v-else class="field">
           <span>{{ command === 'return_for_correction' ? '退回原因' : '审核意见（选填）' }}</span>
           <textarea v-model="comment" rows="4" :maxlength="commentLimit" :required="command === 'return_for_correction'"
@@ -522,6 +557,8 @@ onBeforeUnmount(() => {
             审核意见超过 {{ commentLimit }} 字，请删减后再提交。
           </small>
         </label>
+        <FilingCorrectionEditor v-if="publishing" v-model="correctionItems"
+          :disabled="changing || stale" :error="publication.error" />
         <label v-if="assignsFilingNumber" class="field">
           <span>正式备案编号</span>
           <input v-model="assignedFilingNumber" maxlength="80" required :disabled="changing">
@@ -539,7 +576,11 @@ onBeforeUnmount(() => {
         <div class="form-actions">
           <button type="button" class="button neutral" :disabled="changing" @click="dialog?.close()">取消</button>
           <button v-if="stale" type="button" class="button neutral" @click="reloadForReview">重新加载记录</button>
-          <button class="button primary" type="submit" :disabled="changing || stale || commentTooLong">确认提交</button>
+          <button class="button primary" type="submit"
+            :disabled="changing || stale || commentTooLong || Boolean(publication.error)
+              || (command === 'submit' && submitBlocked)">
+            {{ publishing ? '确认公开并退回' : '确认提交' }}
+          </button>
         </div>
       </form>
     </dialog>

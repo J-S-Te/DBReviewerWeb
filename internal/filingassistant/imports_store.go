@@ -13,8 +13,11 @@ import (
 
 const importColumns = `id::text, task_id::text, revision, object_index, material_kind, COALESCE(file_name,''), file_name_ciphertext, file_digest,
 	extraction_status, COALESCE(extraction::text,''), COALESCE(proposal::text,''), COALESCE(counts::text,''), resource_version, guide_version,
-	mapping_version, reviewer_revision, created_at, encryption, extraction_ciphertext, proposal_ciphertext, counts_ciphertext`
+	mapping_version, reviewer_revision, created_at, encryption, extraction_ciphertext, proposal_ciphertext, counts_ciphertext, history_source::jsonb`
 
+// scanImport 用途 读取来源快照、解密文件名和取证映射结果。
+// 参数 scanner 为一条导入档案查询结果。
+// 返回值 归档记录或扫描、解密错误。
 func (s *postgresStore) scanImport(scanner checkScanner) (importRecord, error) {
 	var record importRecord
 	var digest []byte
@@ -22,7 +25,7 @@ func (s *postgresStore) scanImport(scanner checkScanner) (importRecord, error) {
 	var extractionCipher, proposalCipher, countsCipher, fileNameCipher []byte
 	if err := scanner.Scan(&record.ID, &record.TaskID, &record.Revision, &record.ObjectIndex, &record.MaterialKind,
 		&fileNameText, &fileNameCipher, &digest, &record.ExtractionStatus, &extraction, &proposal, &counts, &record.ResourceVersion,
-		&record.GuideVersion, &record.MappingVersion, &record.ReviewerRevision, &record.CreatedAt, &encryption, &extractionCipher, &proposalCipher, &countsCipher); err != nil {
+		&record.GuideVersion, &record.MappingVersion, &record.ReviewerRevision, &record.CreatedAt, &encryption, &extractionCipher, &proposalCipher, &countsCipher, &record.HistorySource); err != nil {
 		return importRecord{}, err
 	}
 	fileNamePlain, err := s.decryptStoredField(importFieldScope(record.TaskID, record.Revision, record.ID, "file_name"), []byte(fileNameText), fileNameCipher, encryption)
@@ -66,7 +69,10 @@ func (s *postgresStore) createImport(ctx context.Context, unitID, ownerID string
 	return record, nil
 }
 
-// createImportInTx 复用同一任务锁/配额/加密/插入逻辑；作业完成允许固定旧修订且排除自身预留，其余与同步完全一致。
+// createImportInTx 用途 在任务锁下保存原件、取证结果和可选的历史来源。
+// 参数 ctx、tx 为操作上下文和事务，unitID、ownerID 为归属，cmd 为导入数据，
+// requireCurrent 限定当前修订，excludeJobID 排除本作业已预留的配额。
+// 返回值 已写入的导入档案或归属、配额、加密与存储错误。
 func (s *postgresStore) createImportInTx(ctx context.Context, tx pgx.Tx, unitID, ownerID string, cmd createImportCommand, requireCurrent bool, excludeJobID string) (importRecord, error) {
 	var current int64
 	var updatedAt time.Time
@@ -94,11 +100,11 @@ func (s *postgresStore) createImportInTx(ctx context.Context, tx pgx.Tx, unitID,
 	if s.protector == nil {
 		err = tx.QueryRow(ctx, `INSERT INTO filing_task_imports
 			(task_id, unit_id, owner_user_id, revision, object_index, material_kind, file_name, file_digest, original_bytes,
-			 extraction_status, extraction, proposal, counts, resource_version, guide_version, mapping_version, reviewer_revision, encryption)
-			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12::jsonb,$13::jsonb,$14,$15,$16,$17,$18) RETURNING id::text, created_at`,
+			 extraction_status, extraction, proposal, counts, resource_version, guide_version, mapping_version, reviewer_revision, encryption, history_source)
+			VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12::jsonb,$13::jsonb,$14,$15,$16,$17,$18,$19::jsonb) RETURNING id::text, created_at`,
 			cmd.TaskID, unitID, ownerID, cmd.Revision, cmd.ObjectIndex, cmd.MaterialKind, cmd.FileName, cmd.FileDigest[:], cmd.OriginalBytes,
 			cmd.ExtractionStatus, string(cmd.Extraction), string(cmd.Proposal), string(cmd.Counts), cmd.ResourceVersion,
-			cmd.GuideVersion, cmd.MappingVersion, cmd.ReviewerRevision, encryptionModePlaintext).Scan(&importID, &createdAt)
+			cmd.GuideVersion, cmd.MappingVersion, cmd.ReviewerRevision, encryptionModePlaintext, cmd.HistorySource).Scan(&importID, &createdAt)
 		if err != nil {
 			return importRecord{}, err
 		}
@@ -130,16 +136,16 @@ func (s *postgresStore) createImportInTx(ctx context.Context, tx pgx.Tx, unitID,
 		err = tx.QueryRow(ctx, `INSERT INTO filing_task_imports
 			(id, task_id, unit_id, owner_user_id, revision, object_index, material_kind, file_name, file_name_ciphertext, file_digest, original_bytes,
 			 extraction_status, extraction, proposal, counts, resource_version, guide_version, mapping_version, reviewer_revision, original_plaintext_size, encryption,
-			 original_bytes_ciphertext, extraction_ciphertext, proposal_ciphertext, counts_ciphertext)
-			VALUES($1,$2,$3,$4,$5,$6,$7,NULL,$8,$9,NULL,$10,NULL,NULL,NULL,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20) RETURNING created_at`,
+			 original_bytes_ciphertext, extraction_ciphertext, proposal_ciphertext, counts_ciphertext, history_source)
+			VALUES($1,$2,$3,$4,$5,$6,$7,NULL,$8,$9,NULL,$10,NULL,NULL,NULL,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21::jsonb) RETURNING created_at`,
 			importID, cmd.TaskID, unitID, ownerID, cmd.Revision, cmd.ObjectIndex, cmd.MaterialKind, fileNameCipher, cmd.FileDigest[:],
 			cmd.ExtractionStatus, cmd.ResourceVersion, cmd.GuideVersion, cmd.MappingVersion, cmd.ReviewerRevision, len(cmd.OriginalBytes), encryptionModeEncrypted,
-			originalCipher, extractionCipher, proposalCipher, countsCipher).Scan(&createdAt)
+			originalCipher, extractionCipher, proposalCipher, countsCipher, cmd.HistorySource).Scan(&createdAt)
 		if err != nil {
 			return importRecord{}, err
 		}
 	}
-	return importRecord{ID: importID, TaskID: cmd.TaskID, Revision: cmd.Revision, ObjectIndex: cmd.ObjectIndex,
+	return importRecord{HistorySource: cmd.HistorySource, ID: importID, TaskID: cmd.TaskID, Revision: cmd.Revision, ObjectIndex: cmd.ObjectIndex,
 		MaterialKind: cmd.MaterialKind, FileName: cmd.FileName, FileDigest: digestHex(cmd.FileDigest[:]),
 		ExtractionStatus: cmd.ExtractionStatus, Extraction: append(json.RawMessage(nil), cmd.Extraction...),
 		Proposal: append(json.RawMessage(nil), cmd.Proposal...), Counts: append(json.RawMessage(nil), cmd.Counts...),
@@ -186,6 +192,9 @@ func (s *postgresStore) loadImportAdoption(ctx context.Context, record *importRe
 	return nil
 }
 
+// getImport 用途 按当前归属和来源权限读取导入候选与采纳状态。
+// 参数 ctx 为当前请求，unitID、ownerID 为单位账号，taskID、importID 定位任务导入。
+// 返回值 可读导入详情或来源失效、越权及读取错误。
 func (s *postgresStore) getImport(ctx context.Context, unitID, ownerID, taskID, importID string) (importRecord, error) {
 	record, err := s.scanImport(s.pool.QueryRow(ctx, `SELECT `+importColumns+` FROM filing_task_imports`+
 		` WHERE id=$1 AND task_id=$2 AND unit_id=$3 AND owner_user_id=$4`, importID, taskID, unitID, ownerID))
@@ -195,13 +204,19 @@ func (s *postgresStore) getImport(ctx context.Context, unitID, ownerID, taskID, 
 	if err != nil {
 		return importRecord{}, err
 	}
+	if err := record.HistorySource.verify(ctx, s.pool, unitID, ownerID, record.MaterialKind,
+		record.FileName, record.FileDigest); err != nil {
+		return importRecord{}, err
+	}
 	if err := s.loadImportAdoption(ctx, &record, unitID, ownerID); err != nil {
 		return importRecord{}, err
 	}
 	return record, nil
 }
 
-// listImports 只返回当前任务且同账号同单位的导入安全摘要，并按 (created_at,id) 降序做不透明游标分页。
+// listImports 用途 按创建时间和标识倒序读取本人任务的导入摘要及来源。
+// 参数 ctx 为请求，unitID、ownerID、taskID 界定归属，limit、after 为分页，filter 为筛选条件。
+// 返回值 不含原件与候选内容的摘要、下一页位置及读取错误。
 func (s *postgresStore) listImports(ctx context.Context, unitID, ownerID, taskID string, limit int, after *listPosition, filter importListFilter) ([]importSummary, *listPosition, error) {
 	var taskExists bool
 	if err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM filing_tasks WHERE id=$1 AND unit_id=$2 AND owner_user_id=$3)`,
@@ -213,7 +228,7 @@ func (s *postgresStore) listImports(ctx context.Context, unitID, ownerID, taskID
 	}
 	query := `SELECT i.id::text, i.task_id::text, i.revision, i.object_index, i.material_kind, COALESCE(i.file_name,''), i.file_name_ciphertext, i.file_digest,
 		i.extraction_status, i.reviewer_revision, i.resource_version, i.guide_version, i.mapping_version, COALESCE(i.counts::text,''), i.created_at, i.encryption, i.counts_ciphertext,
-		a.result_revision, a.created_at, a.undone_by_revision, a.undone_at
+		a.result_revision, a.created_at, a.undone_by_revision, a.undone_at, i.history_source::jsonb
 		FROM filing_task_imports i
 		LEFT JOIN LATERAL (
 			SELECT ap.result_revision, ap.created_at, ap.undone_by_revision, ap.undone_at
@@ -266,7 +281,7 @@ func (s *postgresStore) listImports(ctx context.Context, unitID, ownerID, taskID
 		var appliedAt, undoneAt pgtype.Timestamptz
 		if err := rows.Scan(&item.ImportID, &item.TaskID, &item.Revision, &item.ObjectIndex, &item.MaterialKind, &fileNameText, &fileNameCipher, &digest,
 			&item.ExtractionStatus, &item.ReviewerRevision, &item.ResourceVersion, &item.GuideVersion, &item.MappingVersion, &counts, &item.CreatedAt, &encryption, &countsCipher,
-			&appliedRevision, &appliedAt, &undoneRevision, &undoneAt); err != nil {
+			&appliedRevision, &appliedAt, &undoneRevision, &undoneAt, &item.HistorySource); err != nil {
 			return nil, nil, err
 		}
 		item.FileDigest = digestHex(digest)
@@ -295,14 +310,19 @@ func (s *postgresStore) listImports(ctx context.Context, unitID, ownerID, taskID
 	return items, next, nil
 }
 
+// getImportOriginal 用途 在释放已归档原件前重新核对来源查看权限。
+// 参数 ctx 为请求，unitID、ownerID 为当前单位账号，taskID、importID 定位任务导入。
+// 返回值 原件字节和摘要，或归属、来源、解密及存储错误。
 func (s *postgresStore) getImportOriginal(ctx context.Context, unitID, ownerID, taskID, importID string) (importOriginal, error) {
 	var original importOriginal
+	var source *historySource
+	var kind string
 	var digest []byte
 	var revision int64
 	var plainBytes, cipherBytes, fileNameCipher []byte
 	var encryption, fileNameText string
-	err := s.pool.QueryRow(ctx, `SELECT COALESCE(file_name,''), file_name_ciphertext, file_digest, revision, original_bytes, original_bytes_ciphertext, encryption FROM filing_task_imports`+
-		` WHERE id=$1 AND task_id=$2 AND unit_id=$3 AND owner_user_id=$4`, importID, taskID, unitID, ownerID).Scan(&fileNameText, &fileNameCipher, &digest, &revision, &plainBytes, &cipherBytes, &encryption)
+	err := s.pool.QueryRow(ctx, `SELECT COALESCE(file_name,''), file_name_ciphertext, file_digest, revision, original_bytes, original_bytes_ciphertext, encryption, material_kind, history_source::jsonb FROM filing_task_imports`+
+		` WHERE id=$1 AND task_id=$2 AND unit_id=$3 AND owner_user_id=$4`, importID, taskID, unitID, ownerID).Scan(&fileNameText, &fileNameCipher, &digest, &revision, &plainBytes, &cipherBytes, &encryption, &kind, &source)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return importOriginal{}, errNotFound
 	}
@@ -314,6 +334,10 @@ func (s *postgresStore) getImportOriginal(ctx context.Context, unitID, ownerID, 
 		return importOriginal{}, errFilingDecryption
 	}
 	original.FileName = string(fileNamePlain)
+	if err := source.verify(ctx, s.pool, unitID, ownerID, kind, original.FileName,
+		digestHex(digest)); err != nil {
+		return importOriginal{}, err
+	}
 	original.Data, err = s.decryptStoredField(importFieldScope(taskID, revision, importID, "original_bytes"), plainBytes, cipherBytes, encryption)
 	if err != nil {
 		return importOriginal{}, errFilingDecryption
@@ -375,6 +399,9 @@ func normalizeUpdatedContent(content Content) ([]byte, [32]byte, error) {
 	return canonical, digest, nil
 }
 
+// applyImport 用途 幂等重放既有操作，或在同一事务核查来源并写入明确选择的候选。
+// 参数 ctx 为当前请求，unitID、ownerID 为单位和账号，cmd 携带修订、选择和操作标识。
+// 返回值 采纳回执或来源、并发、候选及存储错误。
 func (s *postgresStore) applyImport(ctx context.Context, unitID, ownerID string, cmd importApplyCommand) (Receipt, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -403,6 +430,10 @@ func (s *postgresStore) applyImport(ctx context.Context, unitID, ownerID string,
 	}
 	if imported.Revision != current {
 		return Receipt{}, errImportStale
+	}
+	if err := imported.HistorySource.verify(ctx, tx, unitID, ownerID, imported.MaterialKind,
+		imported.FileName, imported.FileDigest); err != nil {
+		return Receipt{}, err
 	}
 	proposal, err := parseProposalResponse(imported.Proposal, imported.ResourceVersion, imported.ExtractionStatus)
 	if err != nil {

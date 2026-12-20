@@ -484,7 +484,8 @@ func serve(ctx context.Context, cfg settings) error {
 			slog.Warn("系统审计关闭失败", "error", err)
 		}
 	}()
-	filingService := filingassistant.New(pool, filingassistant.WithAssistant(cfg.assistantURL, cfg.assistantToken),
+	filingService := filingassistant.New(pool, filingassistant.WithHistoryMaterials(records),
+		filingassistant.WithAssistant(cfg.assistantURL, cfg.assistantToken),
 		filingassistant.WithReviewer(cfg.reviewerURL, cfg.reviewerToken), filingassistant.WithEncryption(filingProtector))
 	runtime := runtimeServices{
 		extractor: reportextract.New(pool, records, cfg.operator), observer: operability.New(), protector: protector, filingProtector: filingProtector,
@@ -625,9 +626,11 @@ func routes(cfg settings, pool *pgxpool.Pool, records *cases.Service,
 	cfg.filingWiki.Register(mux)
 	filingService := runtime.filing
 	if filingService == nil {
-		filingService = filingassistant.New(pool, filingassistant.WithAssistant(cfg.assistantURL, cfg.assistantToken),
+		filingService = filingassistant.New(pool, filingassistant.WithHistoryMaterials(records),
+			filingassistant.WithAssistant(cfg.assistantURL, cfg.assistantToken),
 			filingassistant.WithReviewer(cfg.reviewerURL, cfg.reviewerToken), filingassistant.WithEncryption(runtime.filingProtector))
 	}
+	records.SetFilingHandoffBinder(filingService)
 	filingService.Register(mux)
 	implementation := implementations.New(pool, cfg.operator)
 	implementation.Register(mux)

@@ -4,10 +4,12 @@ import type { PlatformCheckTarget, TaskExportArchive } from './platformChecks'
 import {
   HANDOFF_CONTRACT_VERSION, PlatformHandoffController, type PlatformHandoffState,
 } from './platformHandoffs'
+import type { Session } from '../../lib/session'
+import { portalScope } from './portal'
 import ExportArchiveDownload from './ExportArchiveDownload.vue'
 
 const props = defineProps<{
-  owner: string; taskId: string; currentRevision: number; selectedObjectIndex: number; draftFingerprint: string;
+  actor?: Session | null; owner: string; taskId: string; currentRevision: number; selectedObjectIndex: number; draftFingerprint: string;
   prepare: () => Promise<PlatformCheckTarget>; lastExport?: TaskExportArchive;
 }>()
 const emit = defineEmits<{ busy: [busy: boolean]; export: [] }>()
@@ -43,6 +45,14 @@ const oldRevision = computed(() => !!handoff.value && handoff.value.revision !==
 const oldDraft = computed(() => !!handoff.value && state.value.origin === 'live' && !!state.value.checkedDraftFingerprint &&
   state.value.checkedDraftFingerprint !== props.draftFingerprint)
 const objectMismatch = computed(() => !!handoff.value && handoff.value.objectIndex !== props.selectedObjectIndex)
+const formalRoute = computed(() => {
+  const organization = portalScope(props.actor ?? null, props.owner)
+  const current = handoff.value
+  if (!organization || !current?.manifest.objectName.trim() || oldRevision.value || oldDraft.value ||
+      objectMismatch.value || state.value.origin !== 'live' || busy.value) return
+  const query = new URLSearchParams({ organization, taskId: props.taskId, handoffId: current.handoffId })
+  return '/operator/filings/new?' + query.toString()
+})
 const exportHint = computed(() => {
   const current = props.lastExport
   if (!current) return '本页内存中没有最近导出归档回执；平台仍可能已有其他设备或本次会话之前的同版本导出归档，冻结时由后端校验。'
@@ -112,6 +122,10 @@ onScopeDispose(() => { controller.dispose(); emit('busy', false) })
         <p>本记录只表示当时已保存草稿和同版本导出归档的公开摘要已被平台冻结。它不是提交回执、受理凭证、签章或监管批准；不会自动送审、提交、创建或关联任何正式案件。实际提交请到原办理页人工核对并完成。</p>
       </section>
 
+      <p v-if="formalRoute">
+        <a class="button primary" :href="formalRoute">前往正式办理</a>
+        已关联的对象将返回原办件。请核对最终原件并确认提交。
+      </p>
       <section class="handoff-meta" aria-labelledby="handoff-meta-title">
         <h4 id="handoff-meta-title">冻结清单绑定信息</h4>
         <dl>

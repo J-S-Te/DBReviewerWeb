@@ -307,7 +307,7 @@ func (s *Service) ensureRecord(ctx context.Context, kind, id string) error {
 	return err
 }
 
-// history 返回指定备案或测评的有序审核审计。
+// history 用途 返回按角色过滤的审核事件、补正轮次和材料版本。
 // 参数 ctx 携带可选运营单位，kind、id 为业务类型和标识，institution 为可选机构范围。
 // 返回值 实际审核留痕或归属、读取错误。
 func (s *Service) history(ctx context.Context, kind, id, institution string) ([]reviewEvent, error) {
@@ -315,9 +315,12 @@ func (s *Service) history(ctx context.Context, kind, id, institution string) ([]
 		return nil, ErrNotFound
 	}
 	rows, err := s.db.Query(ctx, `
-		SELECT COALESCE(e.action,''),COALESCE(e.from_status,''),COALESCE(e.to_status,''),
-		       COALESCE(e.operator,''),COALESCE(e.comment,''),COALESCE(e.occurred_at,c.created_at),
-		       e.directory_snapshot
+		SELECT COALESCE(e.version,0),e.correction_items,e.correction_response,e.submission_snapshot,
+               COALESCE(e.action,''),COALESCE(e.from_status,''),COALESCE(e.to_status,''),
+               COALESCE(e.operator,''),
+               CASE WHEN $3<>'' AND e.action<>'return_for_correction' THEN '' ELSE COALESCE(e.comment,'') END,
+               COALESCE(e.occurred_at,c.created_at),
+               CASE WHEN $3='' THEN e.directory_snapshot END
 		FROM business_cases c LEFT JOIN business_cases f ON f.id=c.filing_id
 		LEFT JOIN case_review_events e ON c.id=e.case_id
 		  AND ($3='' OR e.merge_history_scope=$3 OR (e.merge_history_scope IS NULL

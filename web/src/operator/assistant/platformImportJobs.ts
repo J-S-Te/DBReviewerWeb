@@ -1,7 +1,9 @@
 import { ApiError, apiResponse, isAbort, params } from '../../lib/api.ts'
 import type { Guide } from './fields.ts'
 import {
-  IMPORT_MATERIAL_KINDS, buildImportUploadForm, importErrorMessage, validateImportFile, type CreateImportInput, type ImportMaterialKind,
+  IMPORT_MATERIAL_KINDS, IMPORT_UUID as UUID, buildImportUploadForm, historySourceFields,
+  importErrorMessage, validateImportFile, type CreateImportInput, type HistoryReference,
+  type HistorySource, type ImportMaterialKind,
 } from './platformImports.ts'
 
 const ROOT = '/api' as const, TASKS = '/operator/filing-assistant/tasks'
@@ -11,18 +13,27 @@ export const IMPORT_JOB_ERROR_CODES = ['reviewer_not_configured', 'extraction_bu
 export type ImportJobErrorCode = typeof IMPORT_JOB_ERROR_CODES[number]
 export const IMPORT_JOB_POLL_INTERVAL_MS = 1500, IMPORT_JOB_RETRY_BASE_MS = 1000, IMPORT_JOB_RETRY_MAX_MS = 8000, IMPORT_JOB_MAX_TRANSIENT_RETRIES = 4
 export const IMPORT_JOB_TERMINAL = new Set<ImportJobStatus>(['succeeded', 'failed', 'cancelled'])
-const UUID = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/, CONTROL = /\p{Cc}/u, SHA256 = /^[0-9a-f]{64}$/
+const CONTROL = /\p{Cc}/u, SHA256 = /^[0-9a-f]{64}$/
 export function isImportJobUUID(value: string) { return UUID.test(value) }
 const REQUIRED = ['jobId', 'taskId', 'revision', 'objectIndex', 'resourceVersion', 'materialKind', 'fileName', 'fileDigest', 'status', 'cancelRequested', 'attempts', 'createdAt', 'updatedAt'] as const
-const OPTIONAL = ['startedAt', 'finishedAt', 'importId', 'errorCode'] as const
+const OPTIONAL = ['startedAt', 'finishedAt', 'importId', 'errorCode', 'historySource'] as const
 /** 导入作业公开安全元数据；不含原件、提取、候选、上游原文、提示词或模型过程。 */
 export type TaskImportJob = {
+  historySource?: HistorySource
   jobId: string; taskId: string; revision: number; objectIndex: number; resourceVersion: string; materialKind: ImportMaterialKind; fileName: string; fileDigest: string; status: ImportJobStatus; cancelRequested: boolean; attempts: number; createdAt: string; updatedAt: string; startedAt?: string; finishedAt?: string; importId?: string; errorCode?: ImportJobErrorCode;
 }
 export interface ImportJobCreateResult { job: TaskImportJob; created: boolean }
 export interface ImportJobPage { items: TaskImportJob[]; nextCursor?: string }
 export interface ImportJobListQuery { limit?: number; cursor?: string }
-export interface ImportJobExpected { taskId: string; jobId?: string; revision?: number; objectIndex?: number; resourceVersion?: string; materialKind?: string; fileName?: string; fileDigest?: string }
+export interface ImportJobExpected {
+  taskId: string; jobId?: string; revision?: number; objectIndex?: number; resourceVersion?: string
+  materialKind?: string; fileName?: string; fileDigest?: string
+  historySource?: (HistoryReference & { selectedAt?: string }) | null
+}
+export interface HistorySelection extends HistoryReference {
+  fileName: string
+  objectIndex: number
+}
 export class ImportJobContractError extends Error { constructor(message: string) { super(message); this.name = 'ImportJobContractError' } }
 function bad(label: string): never { throw new ImportJobContractError('导入取证作业响应不合约：' + label + '；未采用该响应。') }
 function isRecord(value: unknown): value is Record<string, unknown> { return value !== null && typeof value === 'object' && !Array.isArray(value) }
@@ -32,7 +43,8 @@ function validFileName(value: unknown) { if (typeof value !== 'string' || !value
 async function responseObject(response: Response, status: number): Promise<Record<string, unknown>> { if (response.status !== status) throw new ImportJobContractError('导入取证作业响应 HTTP 状态不是 ' + status + '；未采用该响应。'); let raw: unknown; try { raw = await response.json() } catch { bad('响应体不是有效 JSON') }; if (!isRecord(raw)) bad('响应体不是对象'); return raw }
 /**
  * 用途 严格解码导入作业：exact白名单、UUID、固定修订/对象/资源/材料/文件名/SHA-256、安全状态/错误码与终态字段组合。
- * 参数 raw 为平台响应；expected 可绑定任务/作业/创建或轮询时的稳定目标。返回值独立安全投影；未知字段/状态/矛盾整体拒绝。
+ * 参数 raw 为平台响应，expected 为创建或轮询时固定的目标和原件来源。
+ * 返回值 独立安全投影，未知字段、状态或来源冲突时拒绝。
  */
 export function validateTaskImportJob(raw: unknown, expected: ImportJobExpected): TaskImportJob {
   if (!isRecord(raw)) bad('作业不是对象'); const allowed = new Set<string>([...REQUIRED, ...OPTIONAL]); for (const key of Object.keys(raw)) if (!allowed.has(key)) bad('未知字段 ' + key); for (const key of REQUIRED) if (!(key in raw)) bad('缺少字段 ' + key)
@@ -53,18 +65,68 @@ export function validateTaskImportJob(raw: unknown, expected: ImportJobExpected)
   else if (status === 'succeeded') { if (importId === undefined || errorCode !== undefined || finishedAt === undefined || startedAt === undefined || raw.attempts < 1 || raw.cancelRequested !== false) bad('succeeded 作业必须带importId/finishedAt/startedAt、attempts>=1、无errorCode且未请求取消') }
   else if (status === 'failed') { if (errorCode === undefined || importId !== undefined || finishedAt === undefined || startedAt === undefined || raw.attempts < 1) bad('failed 作业必须带安全 errorCode/finishedAt/startedAt、attempts>=1且无importId') }
   else { if (importId !== undefined || errorCode !== undefined || finishedAt === undefined) bad('cancelled 作业必须带finishedAt且无importId/errorCode') }
-  return { jobId, taskId, revision, objectIndex, resourceVersion: raw.resourceVersion, materialKind, fileName: raw.fileName as string, fileDigest: raw.fileDigest as string, status, cancelRequested: raw.cancelRequested, attempts: raw.attempts as number, createdAt, updatedAt, ...(startedAt !== undefined ? { startedAt } : {}), ...(finishedAt !== undefined ? { finishedAt } : {}), ...(importId !== undefined ? { importId } : {}), ...(errorCode !== undefined ? { errorCode } : {}) }
+  let sourceFields
+  try {
+    sourceFields = historySourceFields(raw.historySource, expected.historySource)
+  } catch {
+    bad('历史备案来源无效或与所选材料不一致')
+  }
+  return { ...sourceFields, jobId, taskId, revision, objectIndex, resourceVersion: raw.resourceVersion, materialKind, fileName: raw.fileName as string, fileDigest: raw.fileDigest as string, status, cancelRequested: raw.cancelRequested, attempts: raw.attempts as number, createdAt, updatedAt, ...(startedAt !== undefined ? { startedAt } : {}), ...(finishedAt !== undefined ? { finishedAt } : {}), ...(importId !== undefined ? { importId } : {}), ...(errorCode !== undefined ? { errorCode } : {}) }
 }
-/** POST multipart与同步相同：request JSON仅 expectedRevision/materialKind/objectIndex? + original DOCX；202+created头，只返回jobId身份和固定目标，不当取件结果。 */
+/**
+ * 用途 上传本机 DOCX 创建取证作业，保留原有 multipart 字段和媒体类型。
+ * 参数 taskId 为平台任务，file 为原件，input 为修订和目标，signal 用于取消请求。
+ * 返回值 通过来源和固定目标校验的受理回执，非候选结果。
+ */
 export async function createImportJob(taskId: string, file: File, input: CreateImportInput, signal?: AbortSignal): Promise<ImportJobCreateResult> {
   if (!UUID.test(taskId)) throw new ImportJobContractError('当前平台任务编号无效，未上传导入作业；本机旧模式不会自动改用同步平台导入。')
   if (!isRecord(input) || Object.keys(input).some(key => !['expectedRevision', 'materialKind', 'objectIndex'].includes(key))) throw new ImportJobContractError('导入作业 request 仅允许 expectedRevision、materialKind、objectIndex?，未发送上传。')
   const expectedRevision = integer(input.expectedRevision, 'expectedRevision', 1, Number.MAX_SAFE_INTEGER); if (!(IMPORT_MATERIAL_KINDS as readonly string[]).includes(input.materialKind)) throw new ImportJobContractError('导入作业 materialKind 无效，未发送上传。'); if (input.objectIndex !== undefined) integer(input.objectIndex, 'objectIndex', 0, 1_000_000)
   const normalized: CreateImportInput = { expectedRevision, materialKind: input.materialKind, ...(input.objectIndex !== undefined ? { objectIndex: input.objectIndex } : {}) }, form = buildImportUploadForm(file, normalized)
-  const response = await apiResponse(TASKS + '/' + encodeURIComponent(taskId) + '/import-jobs', { method: 'POST', apiRoot: ROOT, body: form, signal }), raw = await responseObject(response, 202), flag = response.headers.get('X-Filing-Job-Created')
-  if (flag !== 'true' && flag !== 'false') throw new ImportJobContractError('创建导入作业响应缺少合法 X-Filing-Job-Created true/false，本次未确认；不会自动重传。')
-  const job = validateTaskImportJob(raw, { taskId, revision: expectedRevision, ...(input.objectIndex !== undefined ? { objectIndex: input.objectIndex } : {}), materialKind: normalized.materialKind, fileName: file.name }); return { job, created: flag === 'true' }
+  return await postImportJob({
+    taskId, revision: expectedRevision, objectIndex: input.objectIndex,
+    materialKind: normalized.materialKind, fileName: file.name, historySource: null,
+  }, form, signal)
 }
+
+/**
+ * 用途 通过同一个作业端点提交本机原件或指向历史原件的标识。
+ * 参数 expected 为固定任务、材料与来源，form 为上传表单或引用请求，signal 用于取消。
+ * 返回值 新建或复用作业的受理回执，身份不符或缺少受理标记时抛出错误。
+ */
+async function postImportJob(
+  expected: ImportJobExpected, form: FormData | (HistoryReference & {
+    expectedRevision: number; objectIndex: number
+  }), signal?: AbortSignal,
+): Promise<ImportJobCreateResult> {
+  const path = TASKS + '/' + encodeURIComponent(expected.taskId) + '/import-jobs'
+  const response = await apiResponse(path, { method: 'POST', apiRoot: ROOT, body: form, signal })
+  const raw = await responseObject(response, 202)
+  const flag = response.headers.get('X-Filing-Job-Created')
+  if (flag !== 'true' && flag !== 'false') throw new ImportJobContractError('创建导入作业响应缺少合法 X-Filing-Job-Created true/false，本次未确认；不会自动重传。')
+  return { job: validateTaskImportJob(raw, expected), created: flag === 'true' }
+}
+
+/**
+ * 用途 只发送所选备案、材料版和附件标识，由平台重新鉴权并读取原件。
+ * 参数 target 为保存确认的目标，source 为用户选择，materialKind 为预期类别，signal 用于取消。
+ * 返回值 匹配该来源的作业回执，来源失效或版本不一致时抛出错误。
+ */
+async function createHistoryImportJob(
+  target: Awaited<ReturnType<PlatformImportJobOptions['prepare']>>,
+  source: HistorySelection, materialKind: ImportMaterialKind, signal: AbortSignal,
+) {
+  const { filingId, materialRevision, attachmentId, fileName } = source
+  const { revision, objectIndex, taskId } = target
+  integer(revision, 'expectedRevision', 1, Number.MAX_SAFE_INTEGER)
+  integer(objectIndex, 'objectIndex', 0, 1_000_000)
+  const historySource = { filingId, materialRevision, attachmentId }
+  return await postImportJob(
+    { taskId, revision, objectIndex, fileName, materialKind, historySource },
+    { expectedRevision: revision, objectIndex, ...historySource }, signal,
+  )
+}
+
 export async function getImportJob(taskId: string, jobId: string, expected: Omit<ImportJobExpected, 'taskId' | 'jobId'> = {}, signal?: AbortSignal): Promise<TaskImportJob> { if (!UUID.test(taskId) || !UUID.test(jobId)) throw new ImportJobContractError('任务或作业编号无效，未查询导入作业。'); const response = await apiResponse(TASKS + '/' + encodeURIComponent(taskId) + '/import-jobs/' + encodeURIComponent(jobId), { method: 'GET', apiRoot: ROOT, signal }); return validateTaskImportJob(await responseObject(response, 200), { taskId, jobId, ...expected }) }
 export async function cancelImportJob(taskId: string, jobId: string, expected: Omit<ImportJobExpected, 'taskId' | 'jobId'> = {}, signal?: AbortSignal): Promise<TaskImportJob> { if (!UUID.test(taskId) || !UUID.test(jobId)) throw new ImportJobContractError('任务或作业编号无效，未请求取消导入作业。'); const response = await apiResponse(TASKS + '/' + encodeURIComponent(taskId) + '/import-jobs/' + encodeURIComponent(jobId) + '/cancel', { method: 'POST', apiRoot: ROOT, signal }); return validateTaskImportJob(await responseObject(response, 200), { taskId, jobId, ...expected }) }
 export function importJobListQuery(input: ImportJobListQuery = {}) { if (!isRecord(input) || Object.keys(input).some(key => key !== 'limit' && key !== 'cursor')) throw new ImportJobContractError('导入作业列表仅支持 limit 与 cursor，未发送请求。'); if (input.limit !== undefined && (typeof input.limit !== 'number' || !Number.isInteger(input.limit) || input.limit < 1 || input.limit > 100)) throw new ImportJobContractError('导入作业列表 limit 必须为1..100整数，未发送请求。'); if (input.cursor !== undefined && (typeof input.cursor !== 'string' || !input.cursor || input.cursor.length > 4096 || CONTROL.test(input.cursor))) throw new ImportJobContractError('导入作业列表 cursor 无效，未发送请求。'); return params({ limit: input.limit, cursor: input.cursor }) }
@@ -110,35 +172,136 @@ export function importJobPollingFailure(error: unknown): { kind: string; message
 export function isTransientImportJobPollError(error: unknown) { if (error instanceof ImportJobContractError || error instanceof ApiError && [400, 401, 403, 404].includes(error.status)) return false; return error instanceof TypeError || error instanceof SyntaxError || error instanceof ApiError && (error.status === 429 || error.status >= 500 || ['storage_unavailable', 'extraction_busy'].includes(error.code)) }
 export function importJobCancelFailure(error: unknown) { if (error instanceof ImportJobContractError) return error.message + ' 取消结果未确认；不会自动重复取消，继续查询最终状态为准。'; if (error instanceof ApiError) { if (error.code === 'authentication_required' || error.status === 401) return '登录状态已失效，取消请求未确认；不会自动重复取消，将继续只读查询作业最终状态。'; if (error.code === 'permission_denied' || error.status === 403) return '当前账号无权取消该导入作业；取消未登记，继续查询平台最终状态。'; if (error.code === 'not_found' || error.status === 404) return '作业不存在或已失效，取消未执行；继续只读查询将确认最终状态。'; if (error.code === 'storage_unavailable' || error.status >= 500 || error.status === 429) return '平台暂时不可用或正忙，取消请求结果未确认；不会自动重复取消，作业可能仍在运行，将继续查询最终状态。'; } if (error instanceof TypeError || error instanceof SyntaxError) return '无法连接平台或未取得完整取消响应，取消结果未确认；不会自动重复取消，作业可能仍在运行，将继续只读查询最终状态。'; return (error instanceof Error && error.message ? error.message : '取消请求未完成') + '；不会自动重复取消，继续以平台最终状态为准。' }
 export interface PlatformImportJobOptions {
+  historyScope?: () => string
   taskId: () => string | null; taskArchived?: () => boolean; prepare: () => Promise<{ taskId: string; revision: number; objectIndex: number; resourceVersion: string }>; guides?: () => Guide[];
   loadResult: (job: TaskImportJob) => Promise<boolean>; refreshHistory?: () => Promise<void> | void; onState?: (state: PlatformImportJobState) => void;
   createJob?: typeof createImportJob; getJob?: typeof getImportJob; cancelJob?: typeof cancelImportJob; listJobs?: typeof listImportJobs;
   getRecentJobId?: () => string; rememberJobId?: (jobId: string) => void; forgetRecentJobId?: () => void;
   pollIntervalMs?: number; retryBaseMs?: number; retryMaxMs?: number; maxTransientRetries?: number; sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
 }
-/** 管理平台异步导入取证：保存闸门→multipart POST作业→定时GET→成功GET importId完整候选并刷新当前筛选历史；支持取消/有界退避/列表恢复/隔离。旧版本机路径不经此控制器。 */
+/** 管理平台异步取证的保存、提交、轮询、取消、跨设备恢复和成功后的候选读取。 */
 export class PlatformImportJobsController {
   private state: PlatformImportJobState = initialImportJobState(); private readonly options: PlatformImportJobOptions; private readonly createApi: typeof createImportJob; private readonly getApi: typeof getImportJob; private readonly cancelApi: typeof cancelImportJob; private readonly listApi: typeof listImportJobs
   private controller?: AbortController; private disposed = false; private generation = 0; private tracking = false; private wakePoll?: () => void; private skipDelay = false
   constructor(options: PlatformImportJobOptions) { this.options = options; this.createApi = options.createJob ?? createImportJob; this.getApi = options.getJob ?? getImportJob; this.cancelApi = options.cancelJob ?? cancelImportJob; this.listApi = options.listJobs ?? listImportJobs; this.emit() }
   private emit() { this.options.onState?.({ ...this.state, ...(this.state.job ? { job: { ...this.state.job } } : {}) }) } private update(next: Partial<PlatformImportJobState>) { this.state = { ...this.state, ...next }; this.emit() } snapshot() { return this.state }
-  private expected(job: TaskImportJob): ImportJobExpected { const { taskId, jobId, revision, objectIndex, resourceVersion, materialKind, fileName, fileDigest } = job; return { taskId, jobId, revision, objectIndex, resourceVersion, materialKind, fileName, fileDigest } }
+  /**
+   * 用途 固定作业身份、材料和历史来源，供后续轮询、取消及恢复时核对。
+   * 参数 job 为已通过校验的作业。
+   * 返回值 后续响应必须保持不变的字段。
+   */
+  private expected(job: TaskImportJob): ImportJobExpected {
+    const { taskId, jobId, revision, objectIndex, resourceVersion, materialKind, fileName, fileDigest } = job
+    return {
+      taskId, jobId, revision, objectIndex, resourceVersion, materialKind, fileName, fileDigest,
+      ...(job.historySource ? { historySource: job.historySource } : {}),
+    }
+  }
   private stopPolling() { this.generation++; this.controller?.abort(); this.controller = undefined; this.wakePoll?.(); this.wakePoll = undefined; this.tracking = false; this.skipDelay = false }
   attachTask() { this.stopPolling(); this.state = initialImportJobState(); this.emit() }
   private wait(ms: number, signal: AbortSignal): Promise<void> { return new Promise(resolve => { let done = false, timer: ReturnType<typeof setTimeout> | undefined; const finish = () => { if (done) return; done = true; if (timer !== undefined) clearTimeout(timer); signal.removeEventListener('abort', finish); if (this.wakePoll === finish) this.wakePoll = undefined; resolve() }; if (signal.aborted) { resolve(); return } this.wakePoll = finish; signal.addEventListener('abort', finish, { once: true }); if (this.options.sleep) void this.options.sleep(ms, signal).then(finish, finish); else timer = setTimeout(finish, ms) }) }
   private remember(job: TaskImportJob) { try { this.options.rememberJobId?.(job.jobId) } catch { /* 本机最近jobId仅作列表无果/失败时兜底，不存作业/候选内容。 */ } }
-  async submitJob(file: File, materialKind: ImportMaterialKind): Promise<boolean> {
-    if (this.disposed || this.state.busy) return false; const taskId = this.options.taskId()?.trim() || ''
-    if (!UUID.test(taskId)) { this.update({ ...initialImportJobState(), phase: 'blocked', error: '当前没有有效的已保存平台任务，不能创建异步导入取证作业；旧版本机导入请继续使用「导入 Word（旧版）」，本页不会自动改用同步平台导入。' }); return false }
-    try { validateImportFile(file) } catch (error) { this.update({ ...initialImportJobState(), phase: 'blocked', error: error instanceof Error ? error.message : '文件无效。' }); return false }; if (!(IMPORT_MATERIAL_KINDS as readonly string[]).includes(materialKind)) { this.update({ ...initialImportJobState(), phase: 'blocked', error: '原件材料类别无效，未上传。' }); return false }
-    if (this.options.taskArchived?.()) { this.update({ ...initialImportJobState(), phase: 'blocked', error: '任务已归档只读，不能上传新取证或创建导入作业；历史取件与已归档作业结果仍只读保留。' }); return false }
-    this.stopPolling(); const generation = ++this.generation; this.controller = new AbortController(); const signal = this.controller.signal; this.update({ ...initialImportJobState(), phase: 'preparing', busy: true, message: '正在经保存闸门确认当前草稿已保存、无冲突且任务资源版本一致…' })
-    let target: { taskId: string; revision: number; objectIndex: number; resourceVersion: string }; try { target = await this.options.prepare() } catch (error) { if (this.disposed || signal.aborted || generation !== this.generation) return false; this.update({ phase: 'error', busy: false, error: importErrorMessage(error, '上传取证', this.options.guides?.() ?? []), failureKind: 'blocked', message: '' }); return false }
-    if (this.disposed || signal.aborted || generation !== this.generation) return false; if (target.taskId !== taskId) { this.update({ phase: 'blocked', busy: false, error: '保存闸门返回的任务与当前任务不一致，未上传导入作业。', failureKind: 'blocked', message: '' }); return false }
-    this.update({ phase: 'uploading', busy: true, message: '正在上传同一 multipart 原件与 request（request + original）创建异步导入取证作业；202仅确认受理/复用，不代表已生成取件或候选。' })
-    let created: ImportJobCreateResult; try { created = await this.createApi(target.taskId, file, { expectedRevision: target.revision, materialKind, objectIndex: target.objectIndex }, signal) } catch (error) { if (this.disposed || signal.aborted || generation !== this.generation || isAbort(error)) return false; const failure = importJobCreationFailure(error, this.options.guides?.() ?? []); this.update({ phase: failure.phase, busy: false, error: failure.message, failureKind: failure.kind, retryable: failure.retryable, message: '' }); return false }
-    if (this.disposed || signal.aborted || generation !== this.generation) return false; const job = created.job; if (job.resourceVersion !== target.resourceVersion) { this.update({ phase: 'error', busy: false, error: '导入作业响应固定资源版本与保存闸门确认版本不一致，未采用；不开始轮询或显示候选。', failureKind: 'invalid', message: '' }); return false }
-    this.remember(job); this.update({ job: { ...job }, created: created.created, phase: statePhase(job), busy: true, error: '', failureKind: undefined, retryable: undefined, message: (created.created ? '平台已创建新的异步导入取证作业。' : '平台复用已有相同修订/对象/材料/文件摘要的活跃作业，未重复上传或重复占用配额。') + statusMessage(job) }); return await this.track(job, generation, signal)
+  /**
+   * 用途 在保存前核对任务可写性和单个原件的来源，避免无效请求触发保存。
+   * 参数 taskId 为任务标识，source 为本机原件或历史引用，materialKind 为所选类别。
+   * 返回值 无，前置条件不满足时抛出错误。
+   */
+  private validateSubmission(
+    taskId: string, source: File | HistorySelection, materialKind: ImportMaterialKind,
+  ) {
+    if (!UUID.test(taskId)) {
+      throw new Error('当前没有有效的已保存平台任务，不能创建异步导入取证作业；旧版本机导入请继续使用「导入 Word（旧版）」，本页不会自动改用同步平台导入。')
+    }
+    if (this.options.taskArchived?.()) {
+      throw new Error('任务已归档只读，不能上传新取证或创建导入作业；历史取件与已归档作业结果仍只读保留。')
+    }
+    if (!IMPORT_MATERIAL_KINDS.includes(materialKind)) throw new Error('原件材料类别无效，未提交。')
+    if ('filingId' in source) {
+      if (!this.options.historyScope?.()) throw new Error('无法确认历史材料访问权限，请重新登录。')
+      if (!UUID.test(source.filingId) || !UUID.test(source.attachmentId) ||
+          !Number.isSafeInteger(source.materialRevision) || source.materialRevision < 0) {
+        throw new Error('历史材料来源无效，请重新选择。')
+      }
+      validFileName(source.fileName)
+    } else {
+      validateImportFile(source)
+    }
+  }
+
+  /**
+   * 用途 经保存闸门创建作业，本机上传和历史原件共用轮询及结果读取逻辑。
+   * 参数 source 为用户选中的文件或历史来源，materialKind 为需核对的材料类别。
+   * 返回值 作业取得可信候选时为真，失败或取消时为假。
+   */
+  async submitJob(source: File | HistorySelection, materialKind: ImportMaterialKind): Promise<boolean> {
+    if (this.disposed || this.state.busy) return false
+    const taskId = this.options.taskId()?.trim() || ''
+    const history = 'filingId' in source
+    const scope = history ? this.options.historyScope?.() : undefined
+    try {
+      this.validateSubmission(taskId, source, materialKind)
+    } catch (error) {
+      this.update({ ...initialImportJobState(), phase: 'blocked',
+        error: error instanceof Error ? error.message : '文件无效。' })
+      return false
+    }
+
+    this.stopPolling()
+    const generation = ++this.generation
+    this.controller = new AbortController()
+    const signal = this.controller.signal
+    this.update({ ...initialImportJobState(), job: undefined, phase: 'preparing', busy: true,
+      message: '正在确认当前草稿已保存且没有版本冲突…' })
+    let target
+    try {
+      target = await this.options.prepare()
+    } catch (error) {
+      if (this.disposed || signal.aborted || generation !== this.generation) return false
+      this.update({ phase: 'error', busy: false, failureKind: 'blocked', message: '',
+        error: importErrorMessage(error, history ? '历史材料取证' : '上传取证', this.options.guides?.()) })
+      return false
+    }
+    if (this.disposed || signal.aborted || generation !== this.generation) return false
+    if (target.taskId !== taskId || this.options.taskId() !== taskId || this.options.taskArchived?.() ||
+        (history && (source.objectIndex !== target.objectIndex || scope !== this.options.historyScope?.()))) {
+      this.update({ phase: 'blocked', busy: false, failureKind: 'blocked', message: '',
+        error: '账号权限、任务或定级对象已变化，请重新选择原件。未创建导入作业。' })
+      return false
+    }
+
+    this.update({ phase: 'uploading', busy: true, message: history
+      ? '正在核对历史材料的权限及版本，尚未生成候选。'
+      : '正在上传原件创建异步导入取证作业，受理后仍需等待平台生成候选。' })
+    let created
+    try {
+      created = history
+        ? await createHistoryImportJob(target, source, materialKind, signal)
+        : await this.createApi(target.taskId, source, {
+          expectedRevision: target.revision, materialKind, objectIndex: target.objectIndex,
+        }, signal)
+    } catch (error) {
+      if (this.disposed || signal.aborted || generation !== this.generation || isAbort(error)) return false
+      const failure = importJobCreationFailure(error, this.options.guides?.())
+      const unavailable = history && error instanceof ApiError && error.status === 404
+      this.update({ phase: failure.phase, busy: false, failureKind: failure.kind,
+        retryable: failure.retryable, message: '', error: unavailable
+          ? '历史材料或任务已失效、版本已变化或无访问权限。请刷新并重新选择。'
+          : failure.message })
+      return false
+    }
+    if (this.disposed || signal.aborted || generation !== this.generation) return false
+    const job = created.job
+    if (job.resourceVersion !== target.resourceVersion) {
+      this.update({ phase: 'error', busy: false, failureKind: 'invalid', message: '',
+        error: '导入作业响应固定资源版本与保存闸门确认版本不一致，未采用；不开始轮询或显示候选。' })
+      return false
+    }
+    this.remember(job)
+    const accepted = created.created ? '平台已创建新的异步导入取证作业。'
+      : '平台复用已有相同修订/对象/材料/文件摘要的活跃作业，未重复上传或重复占用配额。'
+    this.update({ job: { ...job }, created: created.created, phase: statePhase(job), busy: true,
+      error: '', failureKind: undefined, retryable: undefined, message: accepted + statusMessage(job) })
+    return await this.track(job, generation, signal)
   }
   private async track(job: TaskImportJob, generation: number, signal: AbortSignal): Promise<boolean> {
     this.tracking = true; let current = job
@@ -147,9 +310,22 @@ export class PlatformImportJobsController {
       catch (error) { if (this.disposed || signal.aborted || generation !== this.generation || isAbort(error)) return false; if (!isTransientImportJobPollError(error)) { const failure = importJobPollingFailure(error); this.update({ phase: 'error', busy: false, error: failure.message, failureKind: failure.kind, nextRetryMs: undefined, retryable: undefined, message: '' }); return false } const failures = this.state.transientFailures + 1, max = this.options.maxTransientRetries ?? IMPORT_JOB_MAX_TRANSIENT_RETRIES; if (failures > max) { this.update({ phase: 'error', busy: false, failureKind: 'poll_exhausted', retryable: 'poll', transientFailures: failures, nextRetryMs: undefined, message: '', error: '连续 ' + failures + ' 次查询异步导入作业最终状态失败（网络中断/服务暂不可用），已停止自动轮询。最后已知状态为 ' + current.status + '，不等于成功、失败或取消，未显示任何候选；原作业编号与固定目标仍保留，不会自动重传上传、重新提交或新建作业。请稍后点击“重新查询导入作业状态”手动重试同一 job。' }); return false } const base = this.options.retryBaseMs ?? IMPORT_JOB_RETRY_BASE_MS, cap = this.options.retryMaxMs ?? IMPORT_JOB_RETRY_MAX_MS, delay = Math.min(cap, base * 2 ** (failures - 1)); this.update({ job: { ...current }, phase: statePhase(current), busy: true, transientFailures: failures, nextRetryMs: delay, message: '查询导入作业状态临时失败（网络中断或平台503等，第 ' + failures + '/' + max + ' 次）；' + delay + 'ms 后自动重试同一 job，仍不重传上传，不把排队/执行中当作成功。' }); await this.wait(delay, signal); this.skipDelay = true; continue }
     } return false } finally { if (generation === this.generation) { this.tracking = false; this.wakePoll = undefined } }
   }
+  /**
+   * 用途 确认异步作业终态，只有成功且取件身份匹配时才加载候选并刷新历史。
+   * 参数 job 是已核验的作业，generation 是本次任务请求序号。
+   * 返回值 成功载入匹配候选时为真，失败、取消或任务切换时为假。
+   */
   private async finalize(job: TaskImportJob, generation: number): Promise<boolean> {
     if (this.disposed || generation !== this.generation) return false
-    if (job.status === 'failed') { this.update({ phase: 'failed', job: { ...job }, busy: false, error: importJobFailureMessage(job.errorCode!), failureKind: 'job_failed', retryable: undefined, message: '', transientFailures: 0, nextRetryMs: undefined, cancelError: '', cancelling: false }); return false }
+    if (job.status === 'failed') {
+      const error = job.historySource && job.errorCode === 'task_unavailable'
+        ? '任务修订或历史材料已失效，未生成候选。请刷新并重新选择可用材料。'
+        : importJobFailureMessage(job.errorCode!)
+      this.update({ phase: 'failed', job: { ...job }, busy: false, error, failureKind: 'job_failed',
+        retryable: undefined, message: '', transientFailures: 0, nextRetryMs: undefined,
+        cancelError: '', cancelling: false })
+      return false
+    }
     if (job.status === 'cancelled') { this.update({ phase: 'cancelled', job: { ...job }, busy: false, error: '', failureKind: undefined, retryable: undefined, message: '异步导入取证作业已取消，平台未生成取件、候选或采纳入口；取消不等于取证成功，也不会自动重新上传。', transientFailures: 0, nextRetryMs: undefined, cancelError: '', cancelling: false }); return false }
     if (job.status !== 'succeeded' || !job.importId) { this.update({ phase: 'error', job: { ...job }, busy: false, error: '导入作业终态与importId不一致，未读取取件或候选。', failureKind: 'invalid', message: '' }); return false }
     this.update({ phase: 'fetching_result', job: { ...job }, busy: true, error: '', failureKind: undefined, retryable: undefined, message: '导入作业已成功并归档为取件 ' + job.importId + '；正在 GET 原 /imports/' + job.importId + ' 获取完整提案与候选，状态202/queued/running/succeeded均不直接充当候选结果。' })

@@ -25,6 +25,15 @@ export interface ImportAdoptionFields {
   adoptionStatus?: ImportAdoptionStatus; appliedRevision?: number; appliedAt?: string; undoneRevision?: number; undoneAt?: string;
 }
 
+export const IMPORT_UUID = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i
+export interface HistoryReference {
+  filingId: string
+  materialRevision: number
+  attachmentId: string
+}
+export interface HistorySource extends HistoryReference {
+  selectedAt: string
+}
 export interface ImportSource { semantic: string; label: string }
 export interface ImportEvidence {
   precision: string; paragraph?: number; table?: number; row?: number; column?: number; section?: string; quote?: string;
@@ -46,6 +55,7 @@ export interface ExtractionProposalDocument {
   proposals: ExtractionProposal[];
 }
 export interface TaskImportRecord extends ImportAdoptionFields {
+  historySource?: HistorySource
   importId: string; taskId: string; revision: number; objectIndex: number; materialKind: string;
   fileName: string; fileDigest: string; extractionStatus: string; reviewerRevision?: string;
   resourceVersion: string; guideVersion?: string; mappingVersion?: string; proposal: ExtractionProposalDocument;
@@ -53,6 +63,7 @@ export interface TaskImportRecord extends ImportAdoptionFields {
 }
 /** 平台历史取件摘要：只含归属、提取计数和公开采纳状态，不含候选原文/证据/原件。 */
 export interface TaskImportSummary extends ImportAdoptionFields {
+  historySource?: HistorySource
   importId: string; taskId: string; revision: number; objectIndex: number; materialKind: ImportMaterialKind;
   fileName: string; fileDigest: string; extractionStatus: string; reviewerRevision: string; resourceVersion: string;
   guideVersion: string; mappingVersion: string; counts: ImportCounts; createdAt: string; adoptionStatus: ImportAdoptionStatus;
@@ -126,12 +137,44 @@ function reasons(value: unknown): ImportReason[] {
     ? [{ code: str(item.code), message: item.message }] : [])
 }
 /**
+ * 用途 核对历史原件的来源和选择时间，防止作业轮询或归档回读时更换原件。
+ * 参数 raw 为服务端来源，expected 为已选来源，null 限定本机上传，省略则仅校验格式。
+ * 返回值 可展示的来源字段，来源缺失、格式错误或与选择不符时拒绝本次响应。
+ */
+export function historySourceFields(
+  raw: unknown, expected?: (HistoryReference & { selectedAt?: string }) | null,
+): { historySource?: HistorySource } {
+  if (raw === undefined && !expected) return {}
+  const source = record(raw, '历史备案来源')
+  const { filingId, materialRevision, attachmentId, selectedAt } = source
+  if (Object.keys(source).length !== 4 ||
+      typeof filingId !== 'string' || !IMPORT_UUID.test(filingId) ||
+      typeof attachmentId !== 'string' || !IMPORT_UUID.test(attachmentId) ||
+      typeof materialRevision !== 'number' || !Number.isSafeInteger(materialRevision) ||
+      materialRevision < 0 || !isoTime(selectedAt) || !/^\d{4}-\d{2}-\d{2}T/.test(selectedAt)) {
+    throw new ImportContractError('历史备案来源或时间无效，未采用本次响应。')
+  }
+  if (expected === null || (expected && (
+    filingId !== expected.filingId || materialRevision !== expected.materialRevision ||
+    attachmentId !== expected.attachmentId ||
+    (expected.selectedAt && Date.parse(selectedAt) !== Date.parse(expected.selectedAt))
+  ))) {
+    throw new ImportContractError('历史备案来源与所选材料不一致，请重新核对。')
+  }
+  return { historySource: { filingId, materialRevision, attachmentId, selectedAt } }
+}
+
+/**
  * 用途 解析并校验平台取证件响应，仅接受与当前任务、修订、对象和材料类别一致的原始候选文档。
  * 参数 raw 为平台响应；expected 为发起取证或重读时的归属预期。
  * 返回值 独立规范化取件记录；候选只是建议，不修改任务。
  */
-export function validateImportRecord(raw: unknown, expected: { taskId: string; revision?: number; objectIndex?: number; materialKind?: string }): TaskImportRecord {
+export function validateImportRecord(raw: unknown, expected: {
+  taskId: string; revision?: number; objectIndex?: number; materialKind?: string
+  historySource?: HistorySource | null
+}): TaskImportRecord {
   const value = record(raw, '审核取证响应')
+  const sourceFields = historySourceFields(value.historySource, expected.historySource)
   const importId = typeof value.importId === 'string' ? value.importId.trim() : ''
   if (!importId || importId.length > 128) throw new ImportContractError('取件编号缺失或格式无效，未写入任何内容。')
   if (value.taskId !== expected.taskId) throw new ImportContractError('取件记录不属于当前任务，未采用。')
@@ -191,7 +234,7 @@ export function validateImportRecord(raw: unknown, expected: { taskId: string; r
     fileDigest: str(value.fileDigest), extractionStatus: str(value.extractionStatus),
     ...(typeof value.reviewerRevision === 'string' ? { reviewerRevision: value.reviewerRevision } : {}),
     resourceVersion: value.resourceVersion, guideVersion: str(value.guideVersion), mappingVersion: str(value.mappingVersion),
-    proposal, createdAt: value.createdAt, ...adoption }
+    proposal, createdAt: value.createdAt, ...adoption, ...sourceFields }
 }
 
 export function validateImportFile(file: File) {
@@ -521,7 +564,7 @@ export function validateImportSummary(raw: unknown, expected: { taskId: string }
   const value = record(raw, '历史取件摘要')
   const allowed = ['importId', 'taskId', 'revision', 'objectIndex', 'materialKind', 'fileName', 'fileDigest', 'extractionStatus',
     'reviewerRevision', 'resourceVersion', 'guideVersion', 'mappingVersion', 'counts', 'createdAt', 'adoptionStatus',
-    'appliedRevision', 'appliedAt', 'undoneRevision', 'undoneAt']
+    'appliedRevision', 'appliedAt', 'undoneRevision', 'undoneAt', 'historySource']
   if (Object.keys(value).some(key => !allowed.includes(key))) throw new ImportContractError('历史取件摘要包含契约外字段，未采用该列表。')
   const importId = typeof value.importId === 'string' ? value.importId.trim() : ''
   if (!importId || importId.length > 128) throw new ImportContractError('历史取件摘要缺少有效编号，未采用该列表。')
@@ -542,7 +585,8 @@ export function validateImportSummary(raw: unknown, expected: { taskId: string }
   return { importId, taskId: expected.taskId, revision, objectIndex, materialKind: value.materialKind as ImportMaterialKind,
     fileName: value.fileName, fileDigest: value.fileDigest, extractionStatus: value.extractionStatus,
     reviewerRevision: value.reviewerRevision, resourceVersion: value.resourceVersion, guideVersion: value.guideVersion,
-    mappingVersion: value.mappingVersion, counts, createdAt: value.createdAt, ...adoption, adoptionStatus: adoption.adoptionStatus }
+    mappingVersion: value.mappingVersion, counts, createdAt: value.createdAt, ...adoption,
+    adoptionStatus: adoption.adoptionStatus, ...historySourceFields(value.historySource) }
 }
 /** 严格校验分页响应与稳定降序；错误/旧任务/乱序或重复页均整体拒绝，避免混合可信与不可信摘要。 */
 export function validateImportListPage(raw: unknown, expected: { taskId: string }): TaskImportListPage {
@@ -869,16 +913,22 @@ export class PlatformImportController {
 
   /**
    * 用途 异步导入作业 succeeded 后按 job.importId 重新 GET 完整取件并呈现既有候选/采纳界面；固定绑定作业修订/对象/资源/材料，不把状态当结果。
-   * 参数 expected 为已严格解码的终态作业目标。返回值取得可信完整取件为 true；失败不把旧候选清掉冒充新结果，也不自动采纳。
+   * 参数 expected 为已严格解码的终态作业目标及可选历史材料来源。
+   * 返回值 取得可信完整取件为真，失败时不替换候选，也不自动采纳。
    */
-  async loadCompletedImportJob(expected: { taskId: string; importId: string; revision: number; objectIndex: number; resourceVersion: string; materialKind: string }): Promise<boolean> {
+  async loadCompletedImportJob(expected: {
+    taskId: string; importId: string; revision: number; objectIndex: number
+    resourceVersion: string; materialKind: string; historySource?: HistorySource
+  }): Promise<boolean> {
     if (this.disposed || !expected.taskId || !expected.importId) return false
     const controller = this.abortCurrent()
     this.update({ phase: 'importing', busy: true, error: '', pendingKind: undefined })
     try {
       const raw = await this.getImportApi(expected.taskId, expected.importId, controller.signal)
       if (this.disposed || controller.signal.aborted) return false
-      const record = validateImportRecord(raw, { taskId: expected.taskId, revision: expected.revision, objectIndex: expected.objectIndex, materialKind: expected.materialKind })
+      const record = validateImportRecord(raw, {
+        ...expected, historySource: expected.historySource ?? null,
+      })
       if (record.importId !== expected.importId) throw new ImportContractError('成功作业返回的取件编号与所请求 importId 不一致，未采用；不显示为本次候选。')
       if (record.resourceVersion !== expected.resourceVersion) throw new ImportContractError('成功作业归档的取件资源版本与作业固定目标不一致，未采用；不把其他版本结果当本次候选。')
       this.pendingApply = null; this.pendingUndo = null; this.pendingReload = null
@@ -892,18 +942,25 @@ export class PlatformImportController {
   }
   /** 新导入作业成功后按当前服务端筛选刷新历史；不改用户筛选草稿、不调用同步上传。 */
   refreshHistoryAfterJob(): Promise<void> { return this.loadHistory({ ...this.historyFilters }) }
-  /** 按平台保存的取件记录重新读取候选，不自动应用或触发模型。 */
+  /**
+   * 用途 按平台保存的取件记录读取候选，已有服务端摘要时核对历史来源。
+   * 参数 importId 为用户选择或本机恢复的取件编号。
+   * 返回值 无，读取失败时清空原候选并展示原因。
+   */
   async loadImport(importId: string) {
     if (this.disposed || this.state.busy || this.state.pendingKind) return
     const taskId = this.options.taskId()
     if (!taskId) { this.update({ phase: 'error', busy: false, error: '当前没有已保存的平台任务，无法读取取件记录。' }); return }
     const controller = this.abortCurrent()
+    const summary = this.state.history.items.find(item => item.importId === importId)
     // 读取另一个历史项前清掉旧候选/勾选；失败时不保留上一取件供误操作。
     this.update({ phase: 'importing', busy: true, error: '', record: undefined, selections: {}, pendingKind: undefined })
     try {
       const raw = await this.getImportApi(taskId, importId, controller.signal)
       if (this.disposed || controller.signal.aborted) return
-      const record = validateImportRecord(raw, { taskId })
+      const record = validateImportRecord(raw, {
+        taskId, historySource: summary ? summary.historySource ?? null : undefined,
+      })
       if (record.importId !== importId) throw new ImportContractError('平台返回的取件编号与所选记录不一致，未采用。')
       this.pendingApply = null; this.pendingUndo = null; this.pendingReload = null
       this.update({ phase: 'ready', busy: false, error: '', record, selections: {}, ...this.adoptionPatch(record) })

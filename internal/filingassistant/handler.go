@@ -36,17 +36,18 @@ const (
 
 // Service 持有持久化存储、可信会话读取函数和可选的固定助手出站客户端。
 type Service struct {
-	store            dataStore
-	principal        func(context.Context) (access.Principal, bool)
-	assistant        assistantGateway
-	reviewer         reviewerGateway
-	deepReviewer     deepReviewerGateway
-	protector        *privacy.Protector
-	now              func() time.Time
-	jobMu            sync.Mutex
-	jobCancels       map[string]context.CancelFunc
-	importJobMu      sync.Mutex
-	importJobCancels map[string]context.CancelFunc
+	store               dataStore
+	readHistoryMaterial historyMaterialReader
+	principal           func(context.Context) (access.Principal, bool)
+	assistant           assistantGateway
+	reviewer            reviewerGateway
+	deepReviewer        deepReviewerGateway
+	protector           *privacy.Protector
+	now                 func() time.Time
+	jobMu               sync.Mutex
+	jobCancels          map[string]context.CancelFunc
+	importJobMu         sync.Mutex
+	importJobCancels    map[string]context.CancelFunc
 }
 
 func (s *Service) currentTime() time.Time {

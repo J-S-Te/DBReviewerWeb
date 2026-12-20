@@ -84,18 +84,11 @@ func (h endpoint) institutionFilingUpdate(w http.ResponseWriter, r *http.Request
 	respond(w, 200, item, err)
 }
 
-// institutionFilingSubmit 使用现有状态机提交本机构草稿或补正备案。
+// institutionFilingSubmit 用途 提交本机构草稿或原办件补正答复。
 // 参数 w、r 为响应和提交请求，institution 为接收范围。
 // 返回值 无。
 func (h endpoint) institutionFilingSubmit(w http.ResponseWriter, r *http.Request, institution string) {
-	var input versionInput
-	if httpx.Decode(w, r, &input) != nil || input.ExpectedVersion < 1 {
-		respondError(w, ErrInvalid)
-		return
-	}
-	item, err := h.service.changeStatus(r.Context(), filing, r.PathValue("id"),
-		reviewInput{versionInput: input, Decision: submit, institution: institution})
-	respond(w, 200, item, err)
+	h.submitInScope(w, r, institution)
 }
 
 // institutionMaterials 用途为查询机构备案或报告的附件及备案基础必传类别。

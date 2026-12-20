@@ -128,12 +128,26 @@ func (s *postgresStore) createHandoff(ctx context.Context, unitID, ownerID strin
 	return handoff, nil
 }
 
+// getHandoff 用途 读取当前账号可访问的冻结清单。
+// 参数 ctx 为会话，unitID 和 ownerID 为单位及账号，taskID 和 handoffID 定位任务清单。
+// 返回值 已解密的清单或归属、存储错误。
 func (s *postgresStore) getHandoff(ctx context.Context, unitID, ownerID, taskID, handoffID string) (storedHandoff, error) {
+	return s.readHandoff(ctx, s.pool, unitID, ownerID, taskID, handoffID)
+}
+
+type handoffReader interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
+// readHandoff 用途 在普通读取或原案提交事务内按相同规则读取和解密清单。
+// 参数 ctx 是上下文，db 为连接池或事务，unitID、ownerID、taskID、handoffID 为归属与清单主键。
+// 返回值 明文快照，归属不符、解密或读取失败时返回错误。
+func (s *postgresStore) readHandoff(ctx context.Context, db handoffReader, unitID, ownerID, taskID, handoffID string) (storedHandoff, error) {
 	var handoff storedHandoff
 	var inputDigest, resultDigest []byte
 	var manifestText, encryption string
 	var manifestCipher []byte
-	err := s.pool.QueryRow(ctx, `SELECT id::text, task_id::text, revision, object_index, resource_version, export_check_id::text, input_digest, result_digest, COALESCE(manifest::text,''), created_at, encryption, manifest_ciphertext
+	err := db.QueryRow(ctx, `SELECT id::text, task_id::text, revision, object_index, resource_version, export_check_id::text, input_digest, result_digest, COALESCE(manifest::text,''), created_at, encryption, manifest_ciphertext
 		FROM filing_task_handoffs WHERE id=$1 AND task_id=$2 AND unit_id=$3 AND owner_user_id=$4`, handoffID, taskID, unitID, ownerID).Scan(
 		&handoff.ID, &handoff.TaskID, &handoff.Revision, &handoff.ObjectIndex, &handoff.ResourceVersion, &handoff.ExportCheckID, &inputDigest, &resultDigest, &manifestText, &handoff.CreatedAt, &encryption, &manifestCipher)
 	if errors.Is(err, pgx.ErrNoRows) {
