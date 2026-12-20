@@ -386,6 +386,12 @@ func (s *Service) changeStatusInTx(ctx context.Context, tx pgx.Tx, kind, id stri
 	} else if err := requireSeparateReviewer(ctx, tx, id, current.status, false); err != nil {
 		return mutation{}, err
 	}
+	if input.AuthorizeRecheckText {
+		actor, ok := access.Current(ctx)
+		if !ok || actor.ID == "" || (actor.Role != access.SystemAdmin && actor.Role != access.Regulator) || kind != filing || input.Decision != returnForFix {
+			return mutation{}, ErrInvalid
+		}
+	}
 	if err := checkFilingRound(ctx, tx, kind, id, current.status, input); err != nil {
 		return mutation{}, err
 	}
@@ -511,7 +517,7 @@ func submissionReady(ctx context.Context, tx pgx.Tx, kind, id string, input revi
 	return ready, err
 }
 
-// persistDecision 用途为在同一事务内保存状态、正式编号、审核留痕和相应意见。
+// persistDecision 用途 在同一事务内保存状态、正式编号、审核留痕和补正复审任务。
 // 参数 ctx、tx、kind、id、current 为事务及锁定记录，next 是目标状态，input 为决定及补正信息，comment 为意见，operator 为办理人。
 // 返回值 新状态与版本，或数据库执行错误。
 func (s *Service) persistDecision(ctx context.Context, tx pgx.Tx,
@@ -530,9 +536,9 @@ func (s *Service) persistDecision(ctx context.Context, tx pgx.Tx,
 		WITH event AS (
 		    INSERT INTO case_review_events(case_id,action,from_status,to_status,operator,comment,version,
 		                                   directory_snapshot,operator_id,operator_role,
-                                       correction_items,correction_response,submission_snapshot)
+                                       correction_items,correction_response,authorize_recheck_text,submission_snapshot)
 		    SELECT id,$2,$3,$4,$5,$6,$7,directory_snapshot,NULLIF($8,'')::uuid,NULLIF($9,''),
-             NULLIF($10::jsonb,'null'::jsonb),NULLIF($11::jsonb,'null'::jsonb),
+             NULLIF($10::jsonb,'null'::jsonb),NULLIF($11::jsonb,'null'::jsonb),$12,
              CASE WHEN kind='filing' AND $2='submit' THEN
              jsonb_build_object('materialRevision',material_revision,'attachments',
               (SELECT COALESCE(jsonb_agg(jsonb_build_object('id',a.id,'kind',a.kind)
@@ -547,7 +553,10 @@ func (s *Service) persistDecision(ctx context.Context, tx pgx.Tx,
 		JOIN business_cases c ON c.id=e.case_id
 		JOIN business_cases f ON f.id=c.filing_id
 		WHERE c.kind='report' AND e.to_status IN ('returned','approved')`,
-		id, input.Decision, current.status, next, operator, comment, result.Version, actor.ID, actor.Role, input.CorrectionItems, input.response)
+		id, input.Decision, current.status, next, operator, comment, result.Version, actor.ID, actor.Role, input.CorrectionItems, input.response, input.AuthorizeRecheckText)
+	if err == nil && kind == filing && current.status == returned && input.Decision == submit {
+		err = enqueueCorrection(ctx, tx, id, result.Version)
+	}
 	if err == nil && kind == filing && (current.operatorOrigin || next == returned || next == approved) {
 		err = publishFilingReview(ctx, tx, id, result.Version)
 	}

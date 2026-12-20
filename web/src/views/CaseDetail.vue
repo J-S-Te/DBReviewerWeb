@@ -8,6 +8,7 @@ import BusinessReceiptDialog from '../components/BusinessReceiptDialog.vue'
 import FilingWithdrawalPanel from '../components/FilingWithdrawalPanel.vue'
 import FilingCorrectionEditor from '../components/FilingCorrectionEditor.vue'
 import FilingCorrectionReplies from '../components/FilingCorrectionReplies.vue'
+import FilingCorrectionRecheck from '../components/FilingCorrectionRecheck.vue'
 import FilingReviewRound from '../components/FilingReviewRound.vue'
 import AttachmentPanel from '../components/AttachmentPanel.vue'
 import PrecheckPanel from '../components/PrecheckPanel.vue'
@@ -64,6 +65,7 @@ const dialog = ref<HTMLDialogElement>()
 const command = ref<ReviewAction | 'submit'>('submit')
 const comment = ref('')
 const correctionItems = ref<FilingCorrectionItem[]>([])
+const authorizeRecheckText = ref(false)
 const publishing = computed(() => props.kind === 'filings' && command.value === 'return_for_correction')
 const publication = computed(() => filingPublication(publishing.value ? correctionItems.value : []))
 const commentLimit = 1000
@@ -236,6 +238,7 @@ function confirm(value: ReviewAction | 'submit', draftComment = '') {
   if (value === 'submit' && submitBlocked.value) return
   command.value = value
   correctionItems.value = []
+  authorizeRecheckText.value = false
   comment.value = draftComment
   assignedFilingNumber.value = assignsFilingNumber.value ? record.value.number : ''
   confirmedFilingIndustry.value = ''
@@ -286,6 +289,7 @@ async function act() {
       ...(replies.response ? { correctionResponse: replies.response } : {}) }
       : { decision: selected, expectedVersion: snapshot.version, ...(note ? { comment: note } : {}),
         ...publication.value.fields,
+        ...(publishing.value && authorizeRecheckText.value ? { authorizeRecheckText: true } : {}),
         ...(assignsFilingNumber.value ? { filingNumber } : {}),
         ...(needsFilingIndustry.value ? { filingIndustry: confirmedFilingIndustry.value } : {}) }
     await api<CaseMutation>(pathAtStart + endpoint, { method: 'POST', body })
@@ -319,6 +323,7 @@ function navigateRecord() {
   attachmentPage.value = { items: [] }
   history.value = []
   correctionItems.value = []
+  authorizeRecheckText.value = false
   comment.value = ''
   actionNotice.value = ''
   correctionDraftFailure.value = ''
@@ -414,6 +419,8 @@ onBeforeUnmount(() => {
         </p>
         <FilingWithdrawalPanel v-if="hasPermission('admin.grade.filing.audit') && kind === 'filings' && record.initialReviewAudience"
           :path="path" :version="record.version" :disabled="changing" @changed="refresh" />
+        <FilingCorrectionRecheck v-if="kind === 'filings' && canReviewCase"
+          :key="path + ':' + record.version" :path="path" :disabled="changing" />
         <div v-if="returnReason" class="form-message warning-message detail-notice">
           <strong>最近退回意见</strong>
           <div class="return-reason">{{ returnReason }}</div>
@@ -559,6 +566,15 @@ onBeforeUnmount(() => {
         </label>
         <FilingCorrectionEditor v-if="publishing" v-model="correctionItems"
           :disabled="changing || stale" :error="publication.error" />
+        <label v-if="publishing && canReviewCase" class="field">
+          <span>
+            <input v-model="authorizeRecheckText" name="authorizeRecheckText"
+              type="checkbox" :disabled="changing || stale">
+            仅授权下次重提时自动进行 AI 文字复审
+          </span>
+          <small class="muted">将脱敏后的补正要求、上轮问题和相关新旧原文片段发送至外部文字模型，
+            不发送图片。未勾选时自动在本地比对。复审结果不改变审批决定。</small>
+        </label>
         <label v-if="assignsFilingNumber" class="field">
           <span>正式备案编号</span>
           <input v-model="assignedFilingNumber" maxlength="80" required :disabled="changing">

@@ -507,6 +507,7 @@ func serve(ctx context.Context, cfg settings) error {
 	}
 	workers.Go(func() { records.RunFilingWordConversions(worker) })
 	workers.Go(func() { records.RunBenchmarkSamples(worker) })
+	workers.Go(func() { records.RunCorrectionReviews(worker) })
 	workers.Go(func() { records.RunFilingWordCacheCleanup(worker) })
 	workers.Go(func() { runtime.extractor.Run(worker) })
 	if reportReview != nil {
@@ -598,6 +599,8 @@ func newFilingPrecheck(pool *pgxpool.Pool, records *cases.Service, cfg settings)
 	if err := checks.WithReviewer(cfg.reviewerURL, cfg.reviewerToken, records); err != nil {
 		return nil, err
 	}
+	// 服务未配置时复审也要进入可重试的失败状态，避免送审后永久排队。
+	records.WithCorrectionReview(checks.ReviewCorrections)
 	if cfg.reviewerURL != "" {
 		records.WithDirectoryHistory(checks.ReviewDirectoryHistory)
 		records.WithFilingWarmNotification(checks.NotifyPreparation)

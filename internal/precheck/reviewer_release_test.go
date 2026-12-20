@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"grade-business/internal/filingcontract"
 )
 
 // TestReviewerRelease 用途 验证启用前后切换只允许受信回环端口，已生效路由损坏时不能静默回退。
@@ -74,12 +76,15 @@ type syntheticWordFiles struct{ reviewFilesTest }
 // 返回值 仅在内存构建的 DOCX 流或打包错误。
 func (syntheticWordFiles) OpenReviewAttachment(ctx context.Context, id string, item Material) (io.ReadCloser, error) {
 	xml := "<w:p><w:r><w:t>示例系统网络安全等级保护定级报告</w:t></w:r></w:p>"
-	if item.ID == "form" {
+	if item.ID == "form" || item.ID == "corrected" {
 		xml = `<w:p><w:r><w:t>表三（1/1）定级对象定级情况</w:t></w:r></w:p>
   <w:tbl><w:tr><w:tc><w:p><w:r><w:t>定级时间</w:t></w:r></w:p></w:tc>
   <w:tc><w:p><w:r><w:t>2025年11月4日</w:t></w:r></w:p></w:tc></w:tr>
   <w:tr><w:tc><w:p><w:r><w:t>填表日期</w:t></w:r></w:p></w:tc>
   <w:tc><w:p><w:r><w:t>2025年11月3日</w:t></w:r></w:p></w:tc></w:tr></w:tbl>`
+	}
+	if item.ID == "corrected" {
+		xml = strings.Replace(xml, "2025年11月3日", "2025年11月5日", 1)
 	}
 	var data bytes.Buffer
 	zipWriter := zip.NewWriter(&data)
@@ -96,7 +101,7 @@ func (syntheticWordFiles) OpenReviewAttachment(ctx context.Context, id string, i
 	return io.NopCloser(&data), nil
 }
 
-// TestReviewerOfflinePair 用途 验证真实独立服务可返回平台可读的合成缺陷和原件坐标，不授权外部调用。
+// TestReviewerOfflinePair 用途 验证独立服务返回合成缺陷及补正前后的原文，不授权外部调用。
 // 参数 t 为显式指定的本地临时审核进程测试上下文。
 // 返回值 无，未指定测试端口时跳过，版本或业务断言不符时失败。
 func TestReviewerOfflinePair(t *testing.T) {
@@ -120,6 +125,17 @@ func TestReviewerOfflinePair(t *testing.T) {
 	out, err := s.reviewer.audit(t.Context(), "case", rev, in, nil, func(reviewerEvent) error { return nil })
 	if err != nil {
 		t.Fatal(err)
+	}
+	files := []Material{in.Attachments[0].Material, in.Attachments[1].Material, {ID: "corrected", Kind: "filing_form", FileName: "修订表.docx"}}
+	req := filingcontract.CorrectionRequest{BeforeIDs: []string{"form", "report"}, AfterIDs: []string{"corrected", "report"},
+		Requirements: []filingcontract.CorrectionRequirement{{Target: "填表日期", Requirement: "改为2025年11月5日"}}}
+	report, err := s.ReviewCorrections(t.Context(), "case", req, files, func(m Material) (io.ReadCloser, error) {
+		return syntheticWordFiles{}.OpenReviewAttachment(t.Context(), "case", m)
+	}, false)
+	if err != nil || report.Mode != "local" || len(report.Changes) == 0 || len(report.Items) == 0 ||
+		report.Items[0].Status != "resolved" || len(report.Items[0].Before) != 1 || len(report.Items[0].After) != 1 ||
+		report.Items[0].Before[0].AttachmentID != "form" || report.Items[0].After[0].AttachmentID != "corrected" {
+		t.Fatalf("跨服务复审未取得前后证据 %+v %v", report, err)
 	}
 	for _, item := range out.Coverage.Conclusions {
 		for _, ref := range item.Evidence {

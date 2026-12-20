@@ -93,9 +93,10 @@ type versionInput struct {
 }
 
 type reviewInput struct {
-	handoff         FilingHandoffRef
-	CorrectionItems []correctionItem `json:"correctionItems,omitempty"`
-	response        *correctionResponse
+	AuthorizeRecheckText bool `json:"authorizeRecheckText,omitempty"`
+	handoff              FilingHandoffRef
+	CorrectionItems      []correctionItem `json:"correctionItems,omitempty"`
+	response             *correctionResponse
 	versionInput
 	Decision            string `json:"decision"`
 	Comment             string `json:"comment"`
