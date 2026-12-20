@@ -147,6 +147,10 @@ func allowed(actor Principal, pattern string) bool {
 // 参数 r 为待处理的请求，actor 为当前账号，pattern 为匹配接口。
 // 返回值 请求范围与可信主体一致或已从会话自动补齐时为真。
 func bindSubject(r *http.Request, actor Principal, pattern string) bool {
+	if assistantKnowledgePattern(pattern) {
+		return actor.Role == Operator && strings.TrimSpace(actor.ID) != "" &&
+			strings.TrimSpace(actor.SubjectID) != "" && r.URL.RawQuery == ""
+	}
 	if actor.Role != OrgAdmin && actor.Role != Operator {
 		return true
 	}

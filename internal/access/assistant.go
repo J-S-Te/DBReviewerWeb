@@ -6,6 +6,9 @@ import "net/http"
 const (
 	AssistantGuides                     = "GET /api/operator/filing-assistant/guides"
 	AssistantResources                  = "GET /api/operator/filing-assistant/resources"
+	AssistantKnowledgeAnswers           = "POST /api/operator/filing-assistant/knowledge/answers"
+	AssistantKnowledgeCitation          = "GET /api/operator/filing-assistant/knowledge/citations/{id}"
+	AssistantKnowledgeFeedback          = "POST /api/operator/filing-assistant/knowledge/feedback"
 	AssistantValidate                   = "POST /api/operator/filing-assistant/validate"
 	AssistantAssist                     = "POST /api/operator/filing-assistant/assist"
 	AssistantPreflight                  = "POST /api/operator/filing-assistant/preflight"
@@ -57,12 +60,23 @@ const (
 // 参数 pattern 为 ServeMux 匹配的完整方法和路径。
 // 返回值 是否属于运营者填报助手。
 func assistantPattern(pattern string) bool {
-	if assistantTaskPattern(pattern) {
+	if assistantTaskPattern(pattern) || assistantKnowledgePattern(pattern) {
 		return true
 	}
 	switch pattern {
 	case AssistantGuides, AssistantResources, AssistantValidate, AssistantAssist, AssistantPreflight, AssistantExport,
 		AssistantPreview, AssistantImport, AssistantOCR:
+		return true
+	}
+	return false
+}
+
+// 用途 区分需要账号和单位双重归属的知识查询、回查及反馈。
+// 参数 pattern 为平台路由表匹配到的方法与路径。
+// 返回值 仅三个固定知识接口返回真。
+func assistantKnowledgePattern(pattern string) bool {
+	switch pattern {
+	case AssistantKnowledgeAnswers, AssistantKnowledgeCitation, AssistantKnowledgeFeedback:
 		return true
 	}
 	return false

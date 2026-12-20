@@ -2,7 +2,7 @@
 openapi: 3.0.3
 info:
   title: 等保管理端业务接口
-  version: 1.50.0
+  version: 1.51.0
 servers:
 - url: "/api/v1"
 security:
@@ -9313,6 +9313,90 @@ paths:
                 "$ref": "#/components/schemas/FilingAssistantResources"
         default:
           description: 会话、角色、助手未启用或下游错误
+  "/operator/filing-assistant/knowledge/answers":
+    post:
+      servers: [{url: /api}]
+      operationId: operatorAssistantKnowledgeAnswers
+      summary: 对已发布的备案知识进行本地问答
+      description: >-
+        仅限已绑定单位的运营者。平台固定使用备案填报范围和本地模式，
+        不接收查询参数、身份、模型授权或任务材料。请只填写公共知识问题。
+        请求上限 12 KiB，服务未启用时返回 503，不影响填报。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/FilingKnowledgeQuestion"
+      responses:
+        '200':
+          description: 仅 answered 表示有结论，其余状态请查看待确认事项
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/FilingKnowledgeAnswer"
+        '409':
+          description: 操作号重复且内容不同，或知识版本已变化，请重新提问
+          content:
+            application/json:
+              schema: {"$ref": "#/components/schemas/Error"}
+        default:
+          "$ref": "#/components/responses/Error"
+  "/operator/filing-assistant/knowledge/citations/{id}":
+    get:
+      servers: [{url: /api}]
+      operationId: operatorAssistantKnowledgeCitation
+      summary: 回查当前运营者在本单位提问获得的有效引用
+      parameters:
+      - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: 经发布版本和来源有效性复核的原句及定位
+          content:
+            application/json:
+              schema:
+                allOf:
+                - "$ref": "#/components/schemas/FilingKnowledgeReference"
+                - type: object
+                  required: [title, knowledgeReleaseId, catalogVersion]
+                  properties:
+                    knowledgeReleaseId: {type: string, format: uuid}
+                    catalogVersion: {type: string}
+        '404':
+          description: 引用不存在、已失效或不属于本人
+          content:
+            application/json:
+              schema: {"$ref": "#/components/schemas/Error"}
+        default:
+          "$ref": "#/components/responses/Error"
+  "/operator/filing-assistant/knowledge/feedback":
+    post:
+      servers: [{url: /api}]
+      operationId: operatorAssistantKnowledgeFeedback
+      summary: 提交备案知识反馈及可选的引用定位
+      description: >-
+        仅限已绑定单位的运营者。只提交知识问题说明，不附带提问原文、任务材料或身份信息。
+        请求上限 12 KiB。同一操作号和相同内容重试时返回原回执，内容冲突返回 409。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/FilingKnowledgeFeedback"
+      responses:
+        '201':
+          description: 知识反馈已登记，等待维护人员处理
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [feedbackId, state, version]
+                properties:
+                  feedbackId: {type: string, format: uuid}
+                  state: {type: string, enum: [new]}
+                  version: {type: integer, enum: [1]}
+        default:
+          "$ref": "#/components/responses/Error"
   "/operator/filing-assistant/tasks":
     get:
       servers: [{url: /api}]
@@ -21288,6 +21372,77 @@ components:
               type: object
               description: 模板名称到内容摘要的映射
             contract: {type: string}
+    FilingKnowledgeQuestion:
+      type: object
+      additionalProperties: false
+      required: [operationId, question]
+      properties:
+        operationId: {type: string, pattern: '^[a-zA-Z0-9._:-]{8,100}$'}
+        question: {type: string, minLength: 1, maxLength: 500, description: 单行公共知识问题}
+        fieldId: {type: string, maxLength: 160, description: 当前字段的标识}
+    FilingKnowledgeAnswer:
+      type: object
+      required: [answerId, catalogVersion, modelStatus, status, applicability, answer, facts, missing, citations, tokens]
+      properties:
+        answerId: {type: string, format: uuid}
+        knowledgeReleaseId: {type: string, format: uuid}
+        catalogVersion: {type: string}
+        modelStatus: {type: string, enum: [local]}
+        tokens: {type: integer, nullable: true, minimum: 0}
+        status: {type: string, enum: [answered, clarify, conflict, insufficient, failed]}
+        applicability:
+          type: string
+          enum: [applicable, needs_confirmation, manual_review, unverified, catalog_mismatch]
+        answer: {type: string}
+        facts: {type: array, items: {type: string}}
+        missing: {type: array, items: {type: string}}
+        citations:
+          type: array
+          items:
+            "$ref": "#/components/schemas/FilingKnowledgeReference"
+    FilingKnowledgeReference:
+      type: object
+      required: [id, label, key, revision, sourceId, sourceVersion, clauseId, locator, number, digest, quote]
+      properties:
+        id: {type: string, format: uuid}
+        label: {type: string}
+        key: {type: string, pattern: '^[a-z][a-z0-9_.-]{0,79}$'}
+        revision: {type: integer, minimum: 0}
+        sourceId: {type: string, format: uuid}
+        sourceVersion: {type: integer}
+        clauseId: {type: string, format: uuid}
+        locator: {type: string}
+        number: {type: string}
+        digest: {type: string}
+        quote: {type: string}
+        fieldId: {type: string}
+        code: {type: string}
+        edition: {type: string}
+        title: {type: string}
+        region: {type: string}
+        effective: {type: string, format: date}
+        expires: {type: string, nullable: true}
+        relation: {type: string, enum: [direct, template, background]}
+        conditions: {type: string, nullable: true}
+        scope:
+          type: object
+          nullable: true
+          properties:
+            action: {type: string, enum: ['', filing, review]}
+            object: {type: string, maxLength: 80}
+            levels: {type: array, items: {type: integer, minimum: 1, maximum: 5}}
+    FilingKnowledgeFeedback:
+      type: object
+      additionalProperties: false
+      required: [operationId, kind, detail]
+      properties:
+        operationId: {type: string, pattern: '^[a-zA-Z0-9._:-]{8,100}$'}
+        kind: {type: string, enum: [no_answer, wrong_citation, outdated, missing, conflict, other]}
+        detail: {type: string, minLength: 1, maxLength: 500}
+        pageKey: {type: string, pattern: '^[a-z][a-z0-9_.-]{0,79}$'}
+        revision: {type: integer, minimum: 0, maximum: 1000000, description: 大于零时需提供 pageKey}
+        clauseId: {type: string, format: uuid}
+        releaseId: {type: string, format: uuid}
     FilingTaskValues:
       type: object
       description: 字段标识到字符串值的映射，字段键和单个值均有长度限制

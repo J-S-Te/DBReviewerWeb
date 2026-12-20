@@ -548,12 +548,17 @@ export class TaskSaver {
   private readonly makeId: (prefix: string) => string
   private readonly summarize: (before: TaskContent, after: TaskContent) => string
 
+  /**
+   * 用途 初始化任务自动保存，确保浏览器原生定时器以全局对象为接收者。
+   * 参数 options 提供草稿读取、保存回调及可选的定时策略。
+   * 返回值 新的任务保存控制器，等待绑定平台任务。
+   */
   constructor(options: TaskSaverOptions) {
     this.options = options
     this.save = options.save ?? saveAndReload
     this.now = options.now ?? (() => Date.now())
-    this.schedule = options.setTimeout ?? setTimeout
-    this.unschedule = options.clearTimeout ?? clearTimeout
+    this.schedule = options.setTimeout ?? setTimeout.bind(globalThis)
+    this.unschedule = options.clearTimeout ?? clearTimeout.bind(globalThis)
     this.debounceMs = options.debounceMs ?? SAVE_DEBOUNCE_MS
     this.maxWaitMs = options.maxWaitMs ?? SAVE_MAX_WAIT_MS
     this.makeId = options.makeId ?? taskOperationId

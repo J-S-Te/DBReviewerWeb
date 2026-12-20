@@ -353,6 +353,35 @@ test('冲突后即使本页已改回旧基线，另存也真正基于服务器�
   assert.equal(states.at(-1).confirmedRevision, 5)
 })
 
+test('浏览器校验定时器接收者时，表六连续录入仍能自动合并保存', { timeout: 2000 }, async t => {
+  // Node 原生定时器允许以任意对象调用，这里补上浏览器对调用接收者的限制。
+  for (const name of ['setTimeout', 'clearTimeout']) {
+    const timer = globalThis[name]
+    t.mock.method(globalThis, name, function (...args) {
+      if (this != null && this !== globalThis) throw new TypeError(name + ': Illegal invocation')
+      return timer(...args)
+    })
+  }
+  const saved = deferred()
+  const calls = []
+  const { saver, holder, states } = setup(async (id, input) => {
+    calls.push(input)
+    return { ...detail(2), id, content: input.content }
+  }, { onSaved: saved.resolve })
+  for (const amount of ['1', '1.25']) {
+    holder.current = content()
+    holder.current.objects[0].sheets[0].form_t6_07_records = amount
+    saver.notifyChange()
+  }
+  assert.equal(calls.length, 0)
+  await saved.promise
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].expectedRevision, 1)
+  assert.equal(calls[0].content.objects[0].sheets[0].form_t6_07_records, '1.25')
+  assert.equal(states.at(-1).phase, 'saved')
+  assert.equal(states.at(-1).confirmedRevision, 2)
+})
+
 test('防抖合并连续输入且有最大等待，稳定后只确认本页最新内容的版本', async () => {
   const calls = []
   const fake = async (id, input) => {

@@ -60,6 +60,10 @@ var operationResources = []operationResource{
 // 返回值 操作名称。
 func OperationLabel(method, pattern string) string {
 	switch pattern {
+	case access.AssistantKnowledgeAnswers:
+		return "查询备案填报知识"
+	case access.AssistantKnowledgeFeedback:
+		return "提交备案知识反馈"
 	case access.AssistantAssist:
 		return "备案填报单空 AI 辅助"
 	case access.AssistantValidate:
