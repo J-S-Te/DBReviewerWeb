@@ -325,6 +325,11 @@ func loadServiceSettings(reviewOnly bool) (settings, error) {
 		if err != nil {
 			return settings{}, err
 		}
+		cfg.accessOptions.WikiManagement, err = knowledge.NewWikiManagement(
+			os.Getenv("FILING_WIKI_URL"), os.Getenv("KW_MAINTENANCE_TOKEN"), os.Getenv("FILING_WIKI_TOKEN"))
+		if err != nil {
+			return settings{}, err
+		}
 		cfg.reviewWindows, err = loadReviewWindows()
 		if err != nil {
 			return settings{}, err

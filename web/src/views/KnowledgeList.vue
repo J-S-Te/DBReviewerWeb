@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { hasPermission } from '../lib/session'
+import { hasPermission, session } from '../lib/session'
 import { ChevronLeft, ChevronRight, Plus, RefreshCw } from '@lucide/vue'
 import { computed, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -86,6 +86,8 @@ function afterImport(result: KnowledgeImportResult) {
         <button class="button neutral" type="button" @click="resetFilters">重置</button>
       </div>
       <div class="v2-toolbar-row">
+        <a v-if="session?.wikiManagement && hasPermission('admin.agent.kb.edit')"
+          href="/knowledge-wiki/manage" class="button neutral">备案知识库管理</a>
         <RouterLink v-if="hasPermission('admin.agent.kb.edit')" class="button primary" to="/knowledge/new"><Plus :size="16" aria-hidden="true" />新增知识</RouterLink>
         <button v-if="hasPermission('admin.agent.kb.edit')" class="button neutral" type="button" @click="importOpen = true">批量导入</button>
         <span class="v2-toolbar-spacer"></span>

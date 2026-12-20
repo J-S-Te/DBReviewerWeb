@@ -30,7 +30,7 @@ type passwordInput struct {
 	Next    string `json:"newPassword"`
 }
 
-// Protect 挂载认证路由并统一保护所有业务 API。
+// Protect 用途 挂载认证路由并统一保护业务 API 与知识维护入口。
 // 参数 mux 为已注册业务与页面的应用路由。
 // 返回值 先验证会话与权限，再派发到原路由的处理器。
 func (s *Service) Protect(mux *http.ServeMux) http.Handler {
@@ -46,6 +46,9 @@ func (s *Service) Protect(mux *http.ServeMux) http.Handler {
 	mux.HandleFunc("PATCH "+adminUsersPattern+"/{id}", s.adminUserUpdate)
 	mux.HandleFunc("GET "+adminUserOptionsPattern, s.adminUserOptions)
 	s.registerOperatorRegistration(mux)
+	if s.options.WikiManagement != nil {
+		mux.Handle(WikiPrefix, http.StripPrefix(strings.TrimSuffix(WikiPrefix, "/"), s.options.WikiManagement))
+	}
 	return s.protect(mux, false)
 }
 
@@ -69,7 +72,7 @@ func (s *Service) protect(mux *http.ServeMux, reviewOnly bool) http.Handler {
 			mux.ServeHTTP(w, r)
 			return
 		}
-		if !isAIReviewPattern(pattern) && !strings.HasPrefix(r.URL.Path, "/api/") && !strings.Contains(pattern, " /api/") {
+		if pattern != WikiPrefix && !isAIReviewPattern(pattern) && !strings.HasPrefix(r.URL.Path, "/api/") && !strings.Contains(pattern, " /api/") {
 			mux.ServeHTTP(w, r)
 			return
 		}
@@ -77,13 +80,17 @@ func (s *Service) protect(mux *http.ServeMux, reviewOnly bool) http.Handler {
 	})
 }
 
-// authorize 为业务接口核对会话、首登改密状态及角色和主体权限。
+// authorize 用途 为业务接口核对会话、首登改密状态及角色和主体权限。
 // 参数 w、r 为 HTTP 环境，next 为原路由，pattern 为匹配模式，reviewOnly 指示必须具有报告审核权限。
 // 返回值 无。
 func (s *Service) authorize(w http.ResponseWriter, r *http.Request, next http.Handler, pattern string, reviewOnly bool) {
 	w.Header().Set("Cache-Control", "no-store")
 	actor, err := s.session(r)
 	if errors.Is(err, pgx.ErrNoRows) {
+		if pattern == WikiPrefix && r.Method == "GET" && r.URL.Path == WikiPrefix+"manage" {
+			http.Redirect(w, r, "/login?redirect=%2Fknowledge-wiki%2Fmanage", http.StatusSeeOther)
+			return
+		}
 		if isAIReviewPattern(pattern) && !strings.HasPrefix(r.URL.Path, "/api/") {
 			http.Redirect(w, r, "/login?redirect=%2Freview%2F", http.StatusSeeOther)
 			return
@@ -168,7 +175,7 @@ func (s *Service) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.record(r.Context(), actor, "login", "login")
-	httpx.JSON(w, 200, view(actor))
+	httpx.JSON(w, 200, s.sessionView(actor))
 }
 
 // rejectLogin 以统一提示拒绝密码、账号状态或辖区不匹配的请求。
@@ -178,12 +185,12 @@ func rejectLogin(w http.ResponseWriter) {
 	httpx.Error(w, 401, "invalid_credentials", "账号、密码或登录辖区不匹配，或账号不可用。")
 }
 
-// current 返回当前会话的角色、数据范围、菜单和权限。
+// current 用途 返回当前会话的角色、数据范围、菜单和权限。
 // 参数 w、r 为 HTTP 环境，账号来自已经过验证的会话。
 // 返回值 无。
 func (s *Service) current(w http.ResponseWriter, r *http.Request) {
 	actor, _ := Current(r.Context())
-	httpx.JSON(w, 200, view(actor))
+	httpx.JSON(w, 200, s.sessionView(actor))
 }
 
 // logout 撤销当前会话并清除浏览器 Cookie。
