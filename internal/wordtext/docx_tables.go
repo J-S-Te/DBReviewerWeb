@@ -127,8 +127,9 @@ func (r *tableReader) end(name xml.Name, state *paragraphReader) {
 	}
 }
 
-// tableGridWithinLimits 在展开 gridSpan/vMerge 前估算列宽与逻辑格数，拒绝异常表格占用无界内存。
-// 参数 rows 为物理表格行；返回值 不超过列数与总格数上限时为真。
+// tableGridWithinLimits 用途 在展开 gridSpan/vMerge 前估算列宽与逻辑格数，拒绝异常表格占用无界内存。
+// 参数 rows 为物理表格行。
+// 返回值 不超过列数与总格数上限时为真。
 func tableGridWithinLimits(rows [][]TableCell) bool {
 	if len(rows) > maxTableCells {
 		return false

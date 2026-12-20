@@ -98,7 +98,7 @@ func isWordPreviewWrapper(name string, parent xml.Name, wrapped bool) bool {
 
 // writeWordPreviewElement 用途 将已去除包装的局部命名空间转移到可见子元素。
 // 参数 output、data、wrappers、attributes 为输出目标、原字节、去除的包装及子元素已有属性。
-// 返回值 无，子元素已有的同名声明优先。
+// 返回值 写入成功返回 nil，命名空间或正文超限时返回 ErrInvalid。
 func writeWordPreviewElement(output *bytes.Buffer, data []byte, wrappers []wordPreviewElement, attributes []xml.Attr) error {
 	if len(wrappers) == 0 {
 		if output.Len()+len(data) > maxPreviewBytes {
