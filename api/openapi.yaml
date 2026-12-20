@@ -20217,6 +20217,15 @@ components:
               source: {type: string, enum: [requirement, issue]}
               title: {type: string}
               status: {type: string, enum: [resolved, partial, unresolved, introduced, unverified]}
+              priorPending: {type: boolean, description: 上轮仅为待核记录，未确认为缺陷}
+              reviewKind:
+                type: string
+                description: 仅用于未判定原因分组，不授予批量确认权限
+                enum: [missing_evidence, ambiguous, technical, routine_manual, external, pending]
+              groupedWith:
+                type: integer
+                minimum: 1
+                description: 相同判定在原始 items 中的主项序号，从 1 起，仅能引用前面的独立项，保留原始来源与引文
               reason: {type: string}
               before: {type: array, items: {$ref: '#/components/schemas/CorrectionQuote'}}
               after: {type: array, items: {$ref: '#/components/schemas/CorrectionQuote'}}

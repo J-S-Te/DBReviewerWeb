@@ -160,6 +160,43 @@ async function mount(t, view, response, permissions = [audit]) {
   return { root, state, button }
 }
 
+test('同一判定仅计一次，保留历史原题，技术故障与缺证分别筛选', async t => {
+  const first = result.items[0]
+  const { root, button } = await mount(t, 'detail', {
+    ...result, warnings: [], items: [
+      first, { ...first, source: 'issue', title: '同一旧题', groupedWith: 1 },
+      { ...result.items[4], reviewKind: 'technical', priorPending: true, title: '供应商超时' },
+      { ...result.items[4], reviewKind: 'missing_evidence', title: '缺新原件' },
+      { ...result.items[4], reviewKind: 'routine_manual', title: '核验印章' },
+    ],
+  })
+  assert.ok(button('全部 4'))
+  assert.ok(button('已解决 1'))
+  assert.ok(button('证据不足 1'))
+  assert.match(text(root), /同一旧题/)
+  assert.equal(nodes(root).filter(n => n.tag === 'details' && n.props.class === 'item').length, 4)
+  button('技术未完成').props.onClick()
+  await nextTick()
+  assert.match(text(root), /供应商超时/)
+  assert.match(text(root), /上轮待核/)
+  assert.doesNotMatch(text(root), /核验印章|缺新原件|同一旧题/)
+  button('常规线下查验').props.onClick()
+  await nextTick()
+  assert.match(text(root), /核验印章/)
+})
+
+test('不隐藏不一致的历史回执，原件不同不能合并', async t => {
+  const first = result.items[0]
+  const { root, button } = await mount(t, 'detail', { ...result, items: [
+    first, { ...first, title: '其他对象', source: 'issue', groupedWith: 1,
+      after: [{ ...after, attachmentId: 'new2' }] },
+    { ...first, title: '判定冲突', source: 'issue', groupedWith: 1, status: 'unresolved' },
+  ] })
+  assert.ok(button('全部 3'))
+  assert.match(text(root), /其他对象/)
+  assert.match(text(root), /判定冲突/)
+})
+
 for (const view of ['detail', 'review']) {
   test(view + ' 仅有备案审核权限才读取复审，未重提不显示', async t => {
     const { root, state } = await mount(t, view, { status: 'none' }, ['admin.grade.case.edit'])

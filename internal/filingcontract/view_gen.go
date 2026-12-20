@@ -524,12 +524,17 @@ type CorrectionRow struct {
 }
 
 type CorrectionItem struct {
-	Source string            `json:"source"`
-	Title  string            `json:"title"`
-	Status string            `json:"status"`
-	Reason string            `json:"reason"`
-	Before []CorrectionQuote `json:"before,omitempty"`
-	After  []CorrectionQuote `json:"after,omitempty"`
+	// PriorPending 区分历史待核与已确认缺陷，避免将历史缺口计作未解决问题。
+	PriorPending bool `json:"priorPending,omitempty"`
+	// GroupedWith 从 1 起，指向同一回执中较早的主结论，保留原题、顺序和双侧证据。
+	GroupedWith int               `json:"groupedWith,omitempty"`
+	ReviewKind  string            `json:"reviewKind,omitempty"`
+	Source      string            `json:"source"`
+	Title       string            `json:"title"`
+	Status      string            `json:"status"`
+	Reason      string            `json:"reason"`
+	Before      []CorrectionQuote `json:"before,omitempty"`
+	After       []CorrectionQuote `json:"after,omitempty"`
 }
 
 type CorrectionRequirement struct {

@@ -8,12 +8,15 @@ import V2RouteDialog from './V2RouteDialog.vue'
 const props = defineProps<{ path: string; compact?: boolean; disabled?: boolean }>()
 const labels = {
   unresolved: '未解决', partial: '部分解决', introduced: '新增',
-  unverified: '证据不足', resolved: '已解决',
+  unverified: '证据不足', ambiguous: '定位不唯一', technical: '技术未完成',
+  routine_manual: '常规线下查验', external: '外部待查', pending: '待核实', resolved: '已解决',
 }
 const changes = { modified: '修改', added: '新增', removed: '删除' }
-const modes = { ai: 'AI 复审', local: '仅本地核对', partial: '复审不完整，需人工核对' }
+const modes = { ai: 'AI 复审', local: '仅本地核对', partial: '部分项目未取得 AI 判定' }
 const progress = { queued: '排队中', running: '复审中', failed: '复审失败', succeeded: '复审完成' }
 type Verdict = keyof typeof labels
+type Status = 'unresolved' | 'partial' | 'introduced' | 'unverified' | 'resolved'
+type ReviewKind = Exclude<Verdict, Status> | 'missing_evidence'
 interface Recheck {
   status: keyof typeof progress
   version: number
@@ -26,7 +29,10 @@ interface Recheck {
   items?: {
     source: 'requirement' | 'issue'
     title: string
-    status: Verdict
+    status: Status
+    reviewKind?: ReviewKind
+    groupedWith?: number
+    priorPending?: boolean
     reason: string
     before?: Quote[]
     after?: Quote[]
@@ -49,13 +55,49 @@ const showDialog = computed(() => props.compact && expanded.value)
 const filter = ref<Verdict>()
 const pending = computed(() => result.value?.status === 'queued' || result.value?.status === 'running')
 const canRetry = computed(() => result.value?.canRetry && !pending.value)
-const items = computed(() => result.value?.items ?? [])
+type Entry = NonNullable<Recheck['items']>[number]
+type Card = Entry & { category: Verdict; related: string[] }
+
+/**
+ * 用途 按原始位置和内容校验两组非空引文能否共同展示。
+ * 参数 a 是主项的原文，b 是关联项同一版本的原文。
+ * 返回值 每处引文均相同时为真。
+ */
+function sameQuotes(a?: Quote[], b?: Quote[]) {
+  return !!a?.length && a.length === b?.length && a.every((q, i) => {
+    const other = b[i]
+    return !!other && !!q.quote?.trim() && !!q.attachmentId && !!q.location && !!q.fileName
+      && q.attachmentId === other.attachmentId && q.fileName === other.fileName
+      && q.location === other.location && q.quote === other.quote
+  })
+}
+
+const items = computed(() => {
+  const cards = new Map<number, Card>()
+  for (const [index, item] of (result.value?.items ?? []).entries()) {
+    const main = cards.get(item.groupedWith ?? 0)
+    if (main && !main.groupedWith && item.source === 'issue' && main.status === item.status
+      && item.before?.length === item.after?.length
+      && main.priorPending === item.priorPending && main.reviewKind === item.reviewKind && main.reason === item.reason
+      && sameQuotes(main.before, item.before) && sameQuotes(main.after, item.after)) {
+      main.related.push(item.title)
+      continue
+    }
+    const kind = item.reviewKind
+    const category = item.status === 'unverified' && kind && kind !== 'missing_evidence'
+      ? kind : item.status
+    cards.set(index + 1, { ...item, category, related: [] })
+  }
+  // 上轮仅待核的记录置后，避免遮住本轮新增问题和明确缺陷。
+  return [...cards.values()].sort((a, b) => Number(!!a.priorPending) - Number(!!b.priorPending))
+})
+const merged = computed(() => (result.value?.items?.length ?? 0) - items.value.length)
 const counts = computed(() => (Object.keys(labels) as Verdict[]).map(status => ({
-  status, label: labels[status], count: items.value.filter(item => item.status === status).length,
+  status, label: labels[status], count: items.value.filter(item => item.category === status).length,
 })))
 const summary = computed(() => counts.value.filter(row => row.count)
   .map(row => row.label + ' ' + row.count).join(' · '))
-const visibleItems = computed(() => items.value.filter(item => !filter.value || item.status === filter.value))
+const visibleItems = computed(() => items.value.filter(item => !filter.value || item.category === filter.value))
 const groups = computed(() => [
   { title: '字段差异', rows: result.value?.changes?.filter(row => row.kind === 'field') },
   { title: '段落差异', rows: result.value?.changes?.filter(row => row.kind === 'paragraph') },
@@ -151,12 +193,12 @@ onBeforeUnmount(() => {
           class="form-message warning-message">{{ warning }}</p>
       </template>
       <div v-if="result?.status === 'succeeded' && expanded" class="comparison">
-        <p class="muted">逐项判定仅供参考，请核对原文后再作审核决定。</p>
+        <p class="muted">逐项判定仅供参考，展开可查看新旧原文。<span v-if="merged">已合并 {{ merged }} 条重复结论，保留原题。</span></p>
         <div v-if="items.length" class="segmented" role="group" aria-label="按复审判定筛选">
           <button type="button" :aria-pressed="!filter" @click="filter = undefined">
             全部 {{ items.length }}
           </button>
-          <button v-for="row in counts" :key="row.status" type="button" :disabled="!row.count"
+          <button v-for="row in counts" v-show="row.count" :key="row.status" type="button" :disabled="!row.count"
             :aria-pressed="filter === row.status" @click="filter = row.status">
             {{ row.label }} {{ row.count }}
           </button>
@@ -165,11 +207,13 @@ onBeforeUnmount(() => {
         <details v-for="(item, index) in visibleItems" :key="(filter || 'all') + index"
           :open="index === 0" class="item">
           <summary>
-            <strong :class="item.status">{{ labels[item.status] }}</strong>
-            <span class="muted">{{ item.source === 'requirement' ? '补正要求' : '问题' }}</span>
+            <strong :class="item.category">{{ labels[item.category] }}</strong>
+            <span class="muted">{{ item.source === 'requirement' ? '补正要求'
+              : item.priorPending ? '上轮待核' : item.status === 'introduced' ? '本轮问题' : '问题' }}</span>
             {{ item.title }}
+            <span class="reason">{{ item.reason }}</span>
           </summary>
-          <p>{{ item.reason }}</p>
+          <p v-for="(title, i) in item.related" :key="i" class="muted">关联原题 · {{ title }}</p>
           <FilingCorrectionRecheckQuotes :before="item.before" :after="item.after" />
         </details>
         <h3>材料原文差异</h3>
@@ -215,7 +259,8 @@ summary strong { display: inline-block; padding: .1rem .5rem; margin-right: .5re
   color: var(--c-purple); background: var(--c-purple-bg); border-radius: 5px; }
 summary .muted { margin-right: .45rem; font-weight: 400; }
 .resolved { color: var(--c-teal); background: var(--c-teal-50); }
-.unresolved, .introduced { color: var(--c-danger); background: var(--c-danger-bg); }
+.reason { display: block; margin-top: .35rem; font-weight: 400; }
+.unresolved, .introduced, .technical { color: var(--c-danger); background: var(--c-danger-bg); }
 .partial { color: #80500b; background: var(--c-warn-bg); }
 .attention { color: var(--c-danger); }
 .item, .group { border-top: 1px solid var(--line); }
