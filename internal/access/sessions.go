@@ -485,3 +485,19 @@ func PurgeExpiredSessions(ctx context.Context, db *pgxpool.Pool) error {
 		auditSessionRetentionDays, auditSessionRetentionDays))
 	return err
 }
+
+// ReviewTaskDistricts 用途 在一次性授权执行前复核授权人的当前账号状态及监管范围。
+// 参数 ctx 为后台任务，db 为权限数据库，id 为该轮已登记的授权人。
+// 返回值 当前监管范围及错误，失效账号拒绝授权，不产生会话或管理身份。
+func ReviewTaskDistricts(ctx context.Context, db *pgxpool.Pool, id string) ([]string, error) {
+	var actor Principal
+	err := db.QueryRow(ctx, `SELECT `+principalFields+` FROM access_accounts a`+principalJoin+
+		` WHERE a.id=$1 AND NOT a.must_change_password AND `+loginEligible, id).Scan(fields(&actor)...)
+	if err != nil {
+		return nil, err
+	}
+	if actor.Role != SystemAdmin && actor.Role != Regulator {
+		return nil, pgx.ErrNoRows
+	}
+	return Districts(context.WithValue(ctx, principalKey{}, actor)), nil
+}

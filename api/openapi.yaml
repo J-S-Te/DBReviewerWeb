@@ -1179,6 +1179,44 @@ paths:
           application/json:
             schema:
               "$ref": "#/components/schemas/FilingSubmit"
+  "/filings/{id}/correction-recheck":
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    get:
+      operationId: getFilingCorrectionRecheck
+      description: 仅监管侧按辖区查看最近一次与当前材料匹配的原案复审，禁止缓存。
+      responses:
+        '200':
+          description: 无复审记录时为 none
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/FilingCorrectionRecheck'}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      operationId: restartFilingCorrectionRecheck
+      description: 只允许仍待审的当前重提轮次在终态重试，一次外部文本授权不可继承。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expectedVersion, authorizeText]
+              properties:
+                expectedVersion: {type: integer, format: int64, minimum: 1, description: 重提事件版本}
+                authorizeText: {type: boolean, description: 本次允许外部模型处理脱敏文字}
+      responses:
+        '202':
+          description: 已排队，不代表已复审通过
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/FilingCorrectionRecheck'}
+        '409': {description: 已在运行或版本、状态已变更}
+        default: {$ref: '#/components/responses/Error'}
   "/filings/{id}/review-actions":
     parameters:
     - name: id
@@ -20155,6 +20193,56 @@ components:
           anyOf:
           - required: [taskId]
           - required: [handoffId]
+    CorrectionQuote:
+      type: object
+      required: [attachmentId, fileName, location, quote]
+      properties:
+        attachmentId: {type: string}
+        fileName: {type: string}
+        location: {type: string}
+        quote: {type: string}
+    CorrectionReport:
+      type: object
+      properties:
+        mode: {type: string, enum: [local, ai, partial]}
+        calls: {type: integer, format: int64}
+        tokens: {type: integer, format: int64}
+        warnings: {type: array, items: {type: string}}
+        items:
+          type: array
+          items:
+            type: object
+            required: [source, title, status, reason]
+            properties:
+              source: {type: string, enum: [requirement, issue]}
+              title: {type: string}
+              status: {type: string, enum: [resolved, partial, unresolved, introduced, unverified]}
+              reason: {type: string}
+              before: {type: array, items: {$ref: '#/components/schemas/CorrectionQuote'}}
+              after: {type: array, items: {$ref: '#/components/schemas/CorrectionQuote'}}
+        changes:
+          type: array
+          items:
+            type: object
+            required: [kind, change, label]
+            properties:
+              kind: {type: string, enum: [field, paragraph]}
+              change: {type: string, enum: [modified, added, removed]}
+              label: {type: string}
+              before: {$ref: '#/components/schemas/CorrectionQuote'}
+              after: {$ref: '#/components/schemas/CorrectionQuote'}
+    FilingCorrectionRecheck:
+      allOf:
+      - {$ref: '#/components/schemas/CorrectionReport'}
+      - type: object
+        required: [status]
+        properties:
+          status: {type: string, enum: [none, queued, running, succeeded, failed]}
+          version: {type: integer, format: int64}
+          returnVersion: {type: integer, format: int64}
+          revision: {type: integer, format: int64}
+          previousRevision: {type: integer, format: int64}
+          canRetry: {type: boolean}
     FilingCorrectionItems:
       type: array
       description: 仅退回时可发布，按原顺序公开给申报人，去除两端空白后不得重复。
@@ -20241,6 +20329,10 @@ components:
           type: integer
           format: int64
           minimum: 1
+        authorizeRecheckText:
+          type: boolean
+          default: false
+          description: 仅监管员退回原案时可授权下一次重提自动复审使用脱敏文字，其他入口不得启用。
         correctionItems: {$ref: '#/components/schemas/FilingCorrectionItems'}
     Event:
       type: object

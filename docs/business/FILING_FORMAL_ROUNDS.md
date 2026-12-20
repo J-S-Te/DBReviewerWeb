@@ -19,3 +19,23 @@
 - `internal/cases` 持有原案、审批状态、审核事件及附件权限，`internal/filingassistant` 持有助手修订、清单、作业和采纳记录。契约见 `api/openapi.yaml`。
 - 迁移 162 增加可空事件字段和清单提交关系，迁移 163 增加可空来源及按来源区分的作业唯一索引。无需回填旧事件或旧上传。部署使用现有备份和隔离迁移演练。
 - 隔离 PostgreSQL 验收入口为 `TestOperatorFilingCorrectionRounds`、`TestFormalHandoffSubmission` 及 `TestHistoryImportPostgres*`。使用合成原件和本地审核、助手测试替身。前端回归见 `web/tests/filingCorrectionReview.test.mjs`、`filingHandoff.test.mjs`、`historyReuse.test.mjs`。
+
+## 补正复审
+
+同案退回后重新提交时，送审事务按版本绑定前次提交、正式退回和本次重提。
+迁移 164 新增复审队列和每次执行记录。首次提交不触发，重复提交沿用原流程的版本冲突保护。
+旧事件缺少送审快照时逐项显示证据不足，不用当前附件推测历史。任务租约超时只恢复一次本地核对。
+
+监管端可在退回时单独授权下次重提进行文字复审，默认不勾选。
+执行时重新核对授权人的账号、辖区和材料版本，旧的普通预审或图片授权不能沿用。
+机构退回、未授权或权限变化时先做本地比对。重新复审须在当前材料仍待审时单独确认。
+审核服务只向已配置的文字模型发送经脱敏的相关文本，原件、图像和位置由内部服务保留。
+
+详情页和审阅页按本轮展示补正要求、退回前同版本未排除的问题和本轮新增发现。
+字段和段落按两次送审时的实际附件对照，保留文件名、位置和原文。新增与删除允许单侧有证。
+无法唯一定位、缺材料或缺核验依据时保留证据不足。复审仅供决策参考，不能自动通过或退回。
+GET 和 POST 入口见 `api/openapi.yaml` 的 `correction-recheck`，前者读取，后者按重提事件版本重新排队。
+
+先发布支持 `/v1/corrections` 的独立审核服务，再发布平台。回归入口为
+`TestCorrectionRecheckQueue`、`TestCorrectionRecheckConsent`、`TestReviewerOfflinePair` 和
+`web/tests/filingCorrectionRecheck.test.mjs`。只允许使用隔离测试库和合成原件。

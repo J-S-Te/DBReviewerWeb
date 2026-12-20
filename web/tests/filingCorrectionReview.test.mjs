@@ -173,12 +173,27 @@ async function mount(t, audience, reviewing = false, kind = 'filings') {
   return { root, all, button, submit, state, router, refresh }
 }
 
+test('仅监管员可在退回时单独授权下一次脱敏文字复审，默认不勾选', async t => {
+  const { all, button, submit, state } = await mount(t, 'admin', true)
+  button('退回补正').props.onClick()
+  await nextTick()
+  const toggle = all('input').find(node => node.props.name === 'authorizeRecheckText')
+  assert.ok(toggle)
+  toggle.props['onUpdate:modelValue'](true)
+  all('textarea')[0].props['onUpdate:modelValue']('完善说明')
+  await nextTick()
+  await submit()
+  assert.equal(state.writes.length, 1)
+  assert.equal(state.writes[0][1].authorizeRecheckText, true)
+})
+
 for (const audience of ['admin', 'institution']) {
   test(audience + ' 退回仅明确公开手填要求，空目标不可提交', async t => {
     const { all, button, submit, state } = await mount(t, audience, true)
     button('退回补正').props.onClick()
     await nextTick()
     assert.ok(button('添加补正项'))
+    if (audience === 'institution') assert.ok(!all('input').some(n => n.props.name === 'authorizeRecheckText'))
     button('添加补正项').props.onClick()
     await nextTick()
     const [comment, requirement] = all('textarea')
