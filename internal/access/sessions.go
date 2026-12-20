@@ -41,9 +41,10 @@ type Service struct {
 
 // Options 指定部署端明确启用的会话传输、空闲超时与代理信任设置。
 type Options struct {
-	SecureCookies bool
-	TrustedProxy  netip.Addr
-	IdleTimeout   time.Duration
+	WikiManagement http.Handler
+	SecureCookies  bool
+	TrustedProxy   netip.Addr
+	IdleTimeout    time.Duration
 	// AuthAudit 接收身份认证审计；未配置时（例如纯单元测试）不产生审计副作用。
 	AuthAudit AuthAuditSink
 	// RequestMiddleware 包装已通过认证与辖区校验的业务请求，供系统操作审计捕获。

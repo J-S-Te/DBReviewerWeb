@@ -12,7 +12,13 @@ M8 AI 智能审核支持合并运行，也可[独立构建与部署](../review/r
 
 除只更新文档、设计或备案模板外，推送到 `main` 后，`ubuntu-vm` Runner 构建触发该次发布的提交。前端使用 `web/package.json` 声明的 pnpm 版本和锁文件，和 Go 二进制一起发布。Runner 需要 Git、Go、curl、iproute2、flock 和 systemd 操作权限。缺少 Node.js 24 或 Corepack 时，流水线下载并校验固定版本的 Node.js 构建包，解压到临时工作目录。首次部署使用 Docker Compose v2 和 OpenSSL 初始化数据库。
 
-内网知识服务为可选组件。先由独立 Knowledge_Wiki 仓库的 Gitea 流水线完成同机发布，再运行本平台的主线发布。`deploy/lan-wiki.sh` 核对 `knowledge-wiki.service` 的二进制、回环监听和受限代理凭据。平台只加载 root 所有、0600 权限的 `/opt/knowledge-wiki/operator.env`，仅含 `FILING_WIKI_URL` 和 `FILING_WIKI_TOKEN`。知识资料、专库、维护权限及模型配置都由 Wiki 管理。切换后比较平台实际配置并验证三条路由均拒绝匿名访问。未安装时保留原填报流程。已接入后若凭据缺失或服务身份不符，停止替换。知识服务运行中不可用时，仅知识请求提示稍后重试。
+内网知识服务为可选组件。先通过独立 Knowledge_Wiki 仓库的 Gitea 流水线发布 V5.1.0，再运行平台主线发布。`deploy/lan-wiki.sh` 校验服务二进制、回环监听、专用凭据与实际进程配置。两份配置位于 `/opt/knowledge-wiki`，仅 root 可读写，模式 0600。
+
+- `operator.env` 提供 `FILING_WIKI_URL` 和 `FILING_WIKI_TOKEN`。运营者只能在填报助手中提问、回查本人引文并提交反馈。
+- `maintenance.env` 只提供 `KW_MAINTENANCE_TOKEN`。知识库列表按登录响应中的 `wikiManagement` 显示「备案知识库管理」。直接进入 `/knowledge-wiki/manage` 时先校验平台登录。每次请求重新核对会话、改密状态和 `admin.agent.kb.edit`，监管人员录入、系统管理员复核，其他身份无权限。
+- 服务端仅向指定的同机 Wiki 转交账号标识和平台角色。不传浏览器 Cookie、客户端身份头和发布凭据。发布人由知识库独立管理。原平台知识条目和 Wiki 原件不自动互相导入。未配置 Wiki 时保留原有功能。切换时已接入的服务身份、配置或权限探针不符则停止发布或回退。
+
+2026 年 12 月 20 日使用本机两名维护人员实测登录直达、菜单跳转、会话身份、录入、核验、独立发布及撤销。两家模拟运营单位分别验证受限入口、反馈、引文隔离和表六持久化。线上只核对发布版本、资源、配置、登录跳转及权限，不向业务库写入测试数据。
 
 下载不稳定的 Runner 可将对应架构的 Node.js 官方归档放在 `/opt/grade-business/.ci-cache/node`。流水线使用与在线下载相同的 SHA-256 校验，校验通过后才复用缓存。
 

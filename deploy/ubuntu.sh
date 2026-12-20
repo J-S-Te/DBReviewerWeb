@@ -403,7 +403,7 @@ fi
     printf 'EnvironmentFile=%s\n' "$assistant_env"
   fi
   if (( wiki_enabled )); then
-    printf 'EnvironmentFile=%s\n' "$wiki_env"
+    printf 'EnvironmentFile=%s\n' "$wiki_env" "$wiki_maintenance"
   fi
   # 清除旧单元或其他环境文件中遗留的备案模型凭据，报告审核独立配置保持不变。
   printf '%s\n' 'UnsetEnvironment=GRADE_BUSINESS_FILING_AI_CONFIG REVIEW_MODEL_CONFIG' \

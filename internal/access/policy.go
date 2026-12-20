@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 )
@@ -92,6 +93,9 @@ func allowed(actor Principal, pattern string) bool {
 		return role == Operator
 	}
 	switch pattern {
+	case WikiPrefix:
+		return !actor.MustChange && (role == Regulator || role == SystemAdmin) &&
+			slices.Contains(view(actor).Permissions, knowledgeEditPermission)
 	case "POST /api/filings/{id}/reviews/batch-confirm":
 		return role == SystemAdmin || role == Regulator
 	case "GET /api/v1/admin/benchmark-samples", "GET /api/v1/admin/benchmark-samples/export":
@@ -214,7 +218,20 @@ func bindSubject(r *http.Request, actor Principal, pattern string) bool {
 	return true
 }
 
+// WikiPrefix 指定需要登录且有知识编辑权限的同源入口。
+const WikiPrefix = "/knowledge-wiki/"
+
+// 用途 仅在本节点已配置同机知识服务且账号可维护时返回入口。
+// 参数 actor 为平台当前会话对应的人员。
+// 返回值 包含可用功能的会话视图。
+func (s *Service) sessionView(actor Principal) sessionView {
+	data := view(actor)
+	data.WikiManagement = s.options.WikiManagement != nil && allowed(actor, WikiPrefix)
+	return data
+}
+
 type sessionView struct {
+	WikiManagement bool `json:"wikiManagement,omitempty"`
 	Principal
 	Portal      string         `json:"portal"`
 	DataScope   string         `json:"dataScope"`

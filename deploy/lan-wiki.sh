@@ -1,4 +1,5 @@
-# 只读取同机 Wiki 提供的专用运营者凭据，不读知识库连接、编辑凭据或模型设置。
+# 仅加载同机代理所需的两份独立凭据，不读取知识库连接、发布人令牌或模型设置。
+wiki_maintenance=/opt/knowledge-wiki/maintenance.env
 wiki_env=/opt/knowledge-wiki/operator.env
 wiki_enabled=0
 
@@ -31,10 +32,17 @@ prepare_wiki() {
   } | curl --noproxy '*' -sS -H @- -o /dev/null --max-time 5 -w '%{http_code}' \
       http://127.0.0.1:18770/api/v1/wiki/citations/00000000-0000-0000-0000-000000000000)
   [[ "$result" == 404 ]] || fail '知识代理只读回查异常'
+  [[ -f "$wiki_maintenance" && ! -L "$wiki_maintenance" &&
+    "$(stat -c '%u:%a' "$wiki_maintenance")" == 0:600 ]] || fail '请先发布支持管理入口的 Wiki'
+  awk '/^KW_MAINTENANCE_TOKEN=[a-f0-9]+$/ && length($0)==85 { valid++ }
+       END { exit !(NR==1 && valid==1) }' "$wiki_maintenance" || fail '维护凭据格式不正确'
+  cmp -s "$wiki_maintenance" \
+    <(tr '\0' '\n' < "/proc/$pid/environ" | grep '^KW_MAINTENANCE_TOKEN=') ||
+    fail '知识服务未加载当前维护配置'
   wiki_enabled=1
 }
 
-# 用途 核验平台进程实际收到的配置和三个路由的匿名保护，不写入任何业务记录。
+# 用途 核验平台实际配置和运营者、管理端路由的匿名保护，不写入业务记录。
 # 参数 $1 是平台进程号，其余参数是平台探针使用的 TLS 选项。
 # 返回值 全部符合预期返回零，失败时由外层回退发布。
 verify_wiki_release() {
@@ -50,5 +58,17 @@ verify_wiki_release() {
       -w '%{http_code}' "$endpoint/api/operator/filing-assistant/knowledge/$suffix") || return 1
     [[ "$status" == 401 ]] || return 1
   done
+  cmp -s "$wiki_maintenance" \
+    <(tr '\0' '\n' < "/proc/$pid/environ" | grep '^KW_MAINTENANCE_TOKEN=') || return 1
+  for suffix in manage app.js api/v1/session api/v1/wiki/management api/v1/management/clauses; do
+    status=$(curl "$@" --noproxy '*' -sS --max-time 5 -o /dev/null \
+      -w '%{http_code}' "$endpoint/knowledge-wiki/$suffix") || return 1
+    if [[ "$suffix" == manage ]]; then
+      [[ "$status" == 303 ]] || return 1
+    else
+      [[ "$status" == 401 ]] || return 1
+    fi
+  done
   echo '知识服务凭据同源核验通过，问答、反馈和引文均拒绝匿名访问'
+  echo "维护配置与知识服务一致，管理入口转登录，资源和管理接口拒绝匿名访问"
 }

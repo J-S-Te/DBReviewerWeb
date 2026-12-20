@@ -150,6 +150,10 @@ async function enterAfterLogin(actor: Session, signInRoute: RouteLocationNormali
     return
   }
   // 审阅入口统一重新导航，兼容旧 M8 的页面片段和新的 Vue 深链接。
+  if (destination === '/knowledge-wiki/manage' && actor.wikiManagement) {
+    window.location.assign('/knowledge-wiki/manage')
+    return
+  }
   if (review) {
     window.location.assign(review)
     return

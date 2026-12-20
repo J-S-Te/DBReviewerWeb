@@ -51,7 +51,7 @@ paths:
                   description: 监管员必填，须与绑定辖区完全一致。其他角色留空或省略。
       responses:
         '200':
-          description: 已登录并设置会话 Cookie，首次登录时需先改密
+          description: 已登录并设置会话 Cookie，首次登录时需先改密。可选 wikiManagement 与会话查询返回规则一致。
         '401':
           description: 账号、密码或登录辖区不匹配，或账号不可用
         default:
@@ -62,7 +62,7 @@ paths:
       summary: 校验会话并读取角色、辖区及页面权限
       responses:
         '200':
-          description: 当前账号及服务器确认的权限
+          description: 当前账号及服务器确认的权限。wikiManagement 为可选布尔值，仅启用维护并获授权时返回 true，可访问同源 /knowledge-wiki/manage。
         default:
           "$ref": "#/components/responses/Error"
   "/auth/logout":
