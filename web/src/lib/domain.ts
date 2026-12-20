@@ -63,8 +63,27 @@ export interface CaseAttachmentPage extends Page<Attachment> {
   requiredMaterials?: string[]
 }
 
+export interface FilingCorrectionItem {
+  target: string
+  requirement: string
+}
+
+export interface FilingCorrectionResponse {
+  returnVersion: number
+  answers: { itemIndex: number; reply: string }[]
+}
+
+export interface FilingSubmissionSnapshot {
+  materialRevision: number
+  attachments: Pick<Attachment, 'id' | 'kind'>[]
+}
+
 export interface Review {
   action: string
+  version?: number
+  correctionItems?: FilingCorrectionItem[]
+  correctionResponse?: FilingCorrectionResponse
+  submission?: FilingSubmissionSnapshot
   fromStatus: Status
   toStatus: Status
   operator: string

@@ -324,10 +324,13 @@ func applicationTransition(status, action, comment string) (string, error) {
 	return applicationWithdrawn, nil
 }
 
-// changeApplicationStatus 审核申请，并在终审时原子更新主备案与留痕。
+// changeApplicationStatus 用途 审核变更注销申请并拒绝错用正式备案补正字段。
 // 参数 ctx 含可选运营单位，id 为申请标识，input 为审核动作、意见及客户端版本。
 // 返回值 申请变更结果，或业务状态和写入错误。
 func (s *Service) changeApplicationStatus(ctx context.Context, id string, input reviewInput) (mutation, error) {
+	if input.CorrectionItems != nil {
+		return mutation{}, ErrInvalid
+	}
 	if input.FilingNumber != "" {
 		return mutation{}, ErrInvalid
 	}

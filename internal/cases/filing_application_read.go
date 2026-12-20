@@ -199,7 +199,7 @@ func (s *Service) applicationInScope(ctx context.Context, id, institution string
 	return detail, nil
 }
 
-// applicationHistory 查询指定申请的审核留痕，草稿返回空列表。
+// applicationHistory 用途 读取申请留痕，不混入正式备案专有的补正轮次。
 // 参数 ctx 含可选运营单位，id 为备案申请标识，institution 为可选原备案机构。
 // 返回值 最新记录在前的审核历史，或不存在及读取错误。
 func (s *Service) applicationHistory(ctx context.Context, id, institution string) ([]reviewEvent, error) {
@@ -207,7 +207,8 @@ func (s *Service) applicationHistory(ctx context.Context, id, institution string
 		return nil, ErrNotFound
 	}
 	rows, err := s.db.Query(ctx, `
-		SELECT COALESCE(e.action,''),COALESCE(e.from_status,''),COALESCE(e.to_status,''),
+		SELECT 0::bigint,NULL::jsonb,NULL::jsonb,NULL::jsonb,
+             COALESCE(e.action,''),COALESCE(e.from_status,''),COALESCE(e.to_status,''),
 		       COALESCE(e.operator,''),COALESCE(e.comment,''),COALESCE(e.occurred_at,a.created_at),NULL::jsonb
 		FROM filing_applications a LEFT JOIN filing_application_review_events e ON a.id=e.application_id
 		WHERE a.id=$1 AND ($2='' OR a.before_values->>'organizationName'=$2)

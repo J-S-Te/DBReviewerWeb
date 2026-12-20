@@ -12,9 +12,12 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const importJobColumns = `id::text,task_id::text,unit_id::text,owner_user_id::text,revision,object_index,resource_version,material_kind,file_name,file_name_ciphertext,file_digest,original_plaintext_size,original_bytes,original_bytes_ciphertext,encryption,status,cancel_requested,import_id::text,COALESCE(error_code,''),attempts,created_at,started_at,finished_at,updated_at,COALESCE(claim_token::text,'')`
-const importJobColumnsJ = `j.id::text,j.task_id::text,j.unit_id::text,j.owner_user_id::text,j.revision,j.object_index,j.resource_version,j.material_kind,j.file_name,j.file_name_ciphertext,j.file_digest,j.original_plaintext_size,j.original_bytes,j.original_bytes_ciphertext,j.encryption,j.status,j.cancel_requested,j.import_id::text,COALESCE(j.error_code,''),j.attempts,j.created_at,j.started_at,j.finished_at,j.updated_at,COALESCE(j.claim_token::text,'')`
+const importJobColumns = `id::text,task_id::text,unit_id::text,owner_user_id::text,revision,object_index,resource_version,material_kind,file_name,file_name_ciphertext,file_digest,original_plaintext_size,original_bytes,original_bytes_ciphertext,encryption,status,cancel_requested,import_id::text,COALESCE(error_code,''),attempts,created_at,started_at,finished_at,updated_at,COALESCE(claim_token::text,''),history_source::jsonb`
+const importJobColumnsJ = `j.id::text,j.task_id::text,j.unit_id::text,j.owner_user_id::text,j.revision,j.object_index,j.resource_version,j.material_kind,j.file_name,j.file_name_ciphertext,j.file_digest,j.original_plaintext_size,j.original_bytes,j.original_bytes_ciphertext,j.encryption,j.status,j.cancel_requested,j.import_id::text,COALESCE(j.error_code,''),j.attempts,j.created_at,j.started_at,j.finished_at,j.updated_at,COALESCE(j.claim_token::text,''),j.history_source::jsonb`
 
+// scanImportJob 用途 读取作业状态、暂存字段和可选的来源快照。
+// 参数 row 为作业查询或状态变更返回行。
+// 返回值 尚未解密的作业记录或扫描错误。
 func scanImportJob(row jobScanner) (importJob, error) {
 	var j importJob
 	var fnCipher, origCipher []byte
@@ -23,7 +26,7 @@ func scanImportJob(row jobScanner) (importJob, error) {
 	var digest []byte
 	var importID pgtype.Text
 	var started, finished pgtype.Timestamptz
-	err := row.Scan(&j.ID, &j.TaskID, &j.UnitID, &j.OwnerID, &j.Revision, &j.ObjectIndex, &j.ResourceVersion, &j.MaterialKind, &fileName, &fnCipher, &digest, &j.rawPlaintextSize, &origPlain, &origCipher, &j.rawEncryption, &j.Status, &j.CancelRequested, &importID, &j.ErrorCode, &j.Attempts, &j.CreatedAt, &started, &finished, &j.UpdatedAt, &j.ClaimToken)
+	err := row.Scan(&j.ID, &j.TaskID, &j.UnitID, &j.OwnerID, &j.Revision, &j.ObjectIndex, &j.ResourceVersion, &j.MaterialKind, &fileName, &fnCipher, &digest, &j.rawPlaintextSize, &origPlain, &origCipher, &j.rawEncryption, &j.Status, &j.CancelRequested, &importID, &j.ErrorCode, &j.Attempts, &j.CreatedAt, &started, &finished, &j.UpdatedAt, &j.ClaimToken, &j.HistorySource)
 	if err != nil {
 		return importJob{}, err
 	}
@@ -65,6 +68,9 @@ func importJobMatchesDigest(j importJob, payload []byte) bool {
 	return bytes.Equal(sum[:], d[:]) && int64(len(payload)) == j.rawPlaintextSize
 }
 
+// createImportJob 用途 在任务锁下重新核验来源并按修订、对象、原件与来源去重。
+// 参数 ctx 为请求，unitID、ownerID 为当前单位和账号，cmd 携带已核验原件与来源。
+// 返回值 活跃作业、是否新建和权限、并发或持久化错误。
 func (s *postgresStore) createImportJob(ctx context.Context, unitID, ownerID string, cmd createImportJobCommand) (importJob, bool, error) {
 	if cmd.MaterialKind != "filing_form" && cmd.MaterialKind != "classification_report" || len(cmd.Original) == 0 || len(cmd.Original) > maxOriginalDocumentBytes || importJobMatchesDigest(importJob{FileDigest: digestHex(cmd.FileDigest[:]), rawPlaintextSize: int64(len(cmd.Original))}, cmd.Original) == false {
 		return importJob{}, false, errors.New("invalid import job material")
@@ -93,7 +99,17 @@ func (s *postgresStore) createImportJob(ctx context.Context, unitID, ownerID str
 	if resource != cmd.ResourceVersion {
 		return importJob{}, false, errResourceVersionMismatch
 	}
-	existing, err := scanImportJob(tx.QueryRow(ctx, `SELECT `+importJobColumns+` FROM filing_task_import_jobs WHERE task_id=$1 AND revision=$2 AND object_index=$3 AND material_kind=$4 AND file_digest=$5 AND status IN ('queued','running')`, cmd.TaskID, cmd.Revision, cmd.ObjectIndex, cmd.MaterialKind, cmd.FileDigest[:]))
+	if err := cmd.HistorySource.verify(ctx, tx, unitID, ownerID, cmd.MaterialKind,
+		cmd.FileName, digestHex(cmd.FileDigest[:])); err != nil {
+		return importJob{}, false, err
+	}
+	existing, err := scanImportJob(tx.QueryRow(ctx, `SELECT `+importJobColumns+`
+		FROM filing_task_import_jobs
+		WHERE task_id=$1 AND revision=$2 AND object_index=$3 AND material_kind=$4 AND file_digest=$5
+		  AND COALESCE(history_source - 'selectedAt','{}'::jsonb)
+		      = COALESCE($6::jsonb - 'selectedAt','{}'::jsonb)
+		  AND status IN ('queued','running')`, cmd.TaskID, cmd.Revision, cmd.ObjectIndex,
+		cmd.MaterialKind, cmd.FileDigest[:], cmd.HistorySource))
 	if err == nil {
 		if err := s.hydrateImportJobName(&existing); err != nil {
 			return importJob{}, false, err
@@ -137,7 +153,14 @@ func (s *postgresStore) createImportJob(ctx context.Context, unitID, ownerID str
 		nameValue = &v
 		storedName = nil
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO filing_task_import_jobs(id,task_id,unit_id,owner_user_id,revision,object_index,resource_version,material_kind,file_name,file_name_ciphertext,file_digest,original_plaintext_size,original_bytes,original_bytes_ciphertext,encryption,status,created_at,updated_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,'queued',clock_timestamp(),clock_timestamp())`, id, cmd.TaskID, unitID, ownerID, cmd.Revision, cmd.ObjectIndex, cmd.ResourceVersion, cmd.MaterialKind, nameValue, storedName, cmd.FileDigest[:], size, origPlain, origCipher, mode)
+	_, err = tx.Exec(ctx, `INSERT INTO filing_task_import_jobs
+		(id,task_id,unit_id,owner_user_id,revision,object_index,resource_version,material_kind,
+		 file_name,file_name_ciphertext,file_digest,original_plaintext_size,original_bytes,
+		 original_bytes_ciphertext,encryption,history_source,status,created_at,updated_at)
+		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16::jsonb,
+		 'queued',clock_timestamp(),clock_timestamp())`, id, cmd.TaskID, unitID, ownerID,
+		cmd.Revision, cmd.ObjectIndex, cmd.ResourceVersion, cmd.MaterialKind, nameValue,
+		storedName, cmd.FileDigest[:], size, origPlain, origCipher, mode, cmd.HistorySource)
 	if err != nil {
 		return importJob{}, false, err
 	}
@@ -279,6 +302,10 @@ func (s *postgresStore) heartbeatImportJob(ctx context.Context, jobID, token str
 	}
 	return e == nil, cancel, e
 }
+
+// materializeImportJob 用途 在异步取证前复核来源和作业归属，校验解密原件。
+// 参数 ctx 为作业上下文，unitID、ownerID 为任务单位和所有者，jobID 为作业标识。
+// 返回值 带原件的作业或来源失效、读取与校验错误。
 func (s *postgresStore) materializeImportJob(ctx context.Context, unitID, ownerID, jobID string) (importJob, error) {
 	j, e := scanImportJob(s.pool.QueryRow(ctx, `SELECT `+importJobColumns+` FROM filing_task_import_jobs WHERE id=$1 AND unit_id=$2 AND owner_user_id=$3`, jobID, unitID, ownerID))
 	if errors.Is(e, pgx.ErrNoRows) {
@@ -292,6 +319,10 @@ func (s *postgresStore) materializeImportJob(ctx context.Context, unitID, ownerI
 	}
 	if j.rawPlaintextSize <= 0 {
 		return importJob{}, errImportJobClaimLost
+	}
+	if e = j.HistorySource.verify(ctx, s.pool, unitID, ownerID, j.MaterialKind,
+		j.FileName, j.FileDigest); e != nil {
+		return importJob{}, e
 	}
 	plain, e := s.decryptStoredField(importJobFieldScope(j.TaskID, j.ID, "original_bytes"), j.rawOriginal, j.rawOriginalCipher, j.rawEncryption)
 	if e != nil {
@@ -354,7 +385,9 @@ func (s *postgresStore) finishImportJob(ctx context.Context, unitID, ownerID, jo
 	return j, nil
 }
 
-// completeImportJob 锁job与task，在单事务用既有createImportInTx归档固定旧修订的正常导入并原子清暂存/置succeeded+importId；取消标志优先。
+// completeImportJob 用途 同事务归档固定修订导入和来源，再清除暂存原件并完成作业。
+// 参数 ctx 为上下文，unitID、ownerID 为归属，jobID、token 标识领取权，prepared 为取证结果。
+// 返回值 归档记录或取消、来源变化、领取失效及事务错误。
 func (s *postgresStore) completeImportJob(ctx context.Context, unitID, ownerID, jobID, token string, prepared createImportCommand) (importRecord, error) {
 	tx, e := s.pool.Begin(ctx)
 	if e != nil {
@@ -384,6 +417,11 @@ func (s *postgresStore) completeImportJob(ctx context.Context, unitID, ownerID, 
 	if prepared.TaskID != j.TaskID || prepared.Revision != j.Revision || prepared.ResourceVersion != j.ResourceVersion || prepared.ObjectIndex != j.ObjectIndex || prepared.MaterialKind != j.MaterialKind || prepared.FileDigest != mustJobDigest(j.FileDigest) {
 		return importRecord{}, errExtractionFailed
 	}
+	if e = j.HistorySource.verify(ctx, tx, unitID, ownerID, j.MaterialKind,
+		prepared.FileName, j.FileDigest); e != nil {
+		return importRecord{}, e
+	}
+	prepared.HistorySource = j.HistorySource
 	record, e := s.createImportInTx(ctx, tx, unitID, ownerID, prepared, false, jobID)
 	if e != nil {
 		return importRecord{}, e

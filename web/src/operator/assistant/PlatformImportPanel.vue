@@ -2,6 +2,9 @@
 import { computed, onScopeDispose, reactive, ref, shallowRef, watch } from 'vue'
 import { Download } from '@lucide/vue'
 import { formatSize, formatTime } from '../../lib/domain'
+import type { Session } from '../../lib/session'
+import HistoryReuse from './HistoryReuse.vue'
+import { portalScope } from './portal'
 import type { Batch } from './batch'
 import type { Guide } from './fields'
 import type { TaskDetail } from './platformTasks'
@@ -13,11 +16,12 @@ import {
   proposalStatusLabel, validateImportFile, validateImportSelections,
   type AdoptionContext, type AdoptionRow, type AppliedImportBatch, type CandidateStatus, type ExtractionProposal,
   type ImportAdoptionStatus, type ImportExtractionStatus, type ImportHistoryFilters, type ImportMaterialKind, type ImportSelection, type ImportTaskChange, type PlatformImportState,
-  type TaskImportRecord, type TaskImportSummary,
+  type HistorySource, type TaskImportRecord, type TaskImportSummary,
 } from './platformImports'
-import { PlatformImportJobsController, initialImportJobState, isImportJobUUID, type PlatformImportJobState } from './platformImportJobs'
+import { PlatformImportJobsController, initialImportJobState, isImportJobUUID, type HistorySelection, type PlatformImportJobState } from './platformImportJobs'
 
 const props = defineProps<{
+  actor?: Session | null
   guides: Guide[]; batch: Batch; owner: string; taskId: string; currentRevision: number; selectedObjectIndex: number;
   prepare: () => Promise<PlatformCheckTarget>;
   commitTaskDetail: (detail: TaskDetail, change: ImportTaskChange) => void; taskArchived?: boolean;
@@ -36,11 +40,13 @@ const controller = new PlatformImportController({
   onState: next => { state.value = next },
   onTaskDetail: (detail, change) => props.commitTaskDetail(detail, change),
 })
+const historyUnit = computed(() => portalScope(props.actor ?? null, props.owner))
 const jobState = ref<PlatformImportJobState>(initialImportJobState())
 /** 异步导入作业独立于候选/采纳/历史状态：轮询只更新 jobState，成功后才按 importId 重读完整详情并替换候选。 */
 const jobController = new PlatformImportJobsController({
+  historyScope: () => historyUnit.value && props.owner,
   taskId: () => props.taskId || null, taskArchived: () => props.taskArchived === true, prepare: () => props.prepare(), guides: () => props.guides,
-  loadResult: job => controller.loadCompletedImportJob({ taskId: job.taskId, importId: job.importId!, revision: job.revision, objectIndex: job.objectIndex, resourceVersion: job.resourceVersion, materialKind: job.materialKind }),
+  loadResult: job => controller.loadCompletedImportJob({ taskId: job.taskId, importId: job.importId!, revision: job.revision, objectIndex: job.objectIndex, resourceVersion: job.resourceVersion, materialKind: job.materialKind, historySource: job.historySource }),
   refreshHistory: () => controller.refreshHistoryAfterJob(),
   getRecentJobId: () => readRecentImportJobId(), rememberJobId: id => rememberImportJobId(id), forgetRecentJobId: () => forgetRecentImportJobId(),
   onState: next => { jobState.value = next },
@@ -121,7 +127,7 @@ const uploadLocked = computed(() => busy.value || !props.taskId || props.taskArc
 const canCancelImportJob = computed(() => { const job = jobState.value.job; return !!job && (job.status === 'queued' || job.status === 'running') && !job.cancelRequested && !jobState.value.cancelling })
 const importJobPhaseLabel = computed(() => {
   if (jobState.value.phase === 'preparing') return '正在准备导入取证 · 等待保存闸门'
-  if (jobState.value.phase === 'uploading') return '正在上传原件创建作业 · 尚未取得候选'
+  if (jobState.value.phase === 'uploading') return '正在提交原件取证 · 尚未取得候选'
   if (jobState.value.phase === 'recovering') return '正在恢复 · 从平台发现本任务最近导入作业'
   if (jobState.value.phase === 'queued') return '导入取证作业排队中 · 尚未取得候选'
   if (jobState.value.phase === 'running') return '导入取证后台执行中 · 尚未取得候选'
@@ -136,7 +142,7 @@ const importJobPhaseLabel = computed(() => {
 })
 const uploadLabel = computed(() => {
   const phase = jobState.value.phase
-  if (phase === 'preparing' || phase === 'uploading') return '正在上传取证并创建异步作业…'
+  if (phase === 'preparing' || phase === 'uploading') return '正在创建异步取证作业…'
   if (phase === 'queued' || phase === 'running' || phase === 'cancel_requested' || phase === 'fetching_result' || phase === 'recovering') return '异步导入取证进行中，请稍候…'
   if (busy.value && state.value.phase === 'importing') return '正在读取平台取件记录…'
   if (busy.value && state.value.phase === 'applying') return '正在提交平台采纳…'
@@ -157,9 +163,22 @@ const statusFilters: { value: 'all' | CandidateStatus; label: string }[] = [
 ]
 
 function objectValues(objectIndex: number) { return props.batch.objects[objectIndex]?.values ?? {} }
-function objectName(objectIndex: number) {
+/**
+ * 用途 取当前对象已填写的系统名称用于匹配提示，未命名时不标注同名。
+ * 参数 objectIndex 为任务内的对象序号。
+ * 返回值 系统名称，未填写时为空。
+ */
+function systemName(objectIndex: number) {
   const values = objectValues(objectIndex)
-  return values.form_t2_01_system_name?.trim() || values.report_title_name?.trim() || '未命名对象'
+  return values.form_t2_01_system_name?.trim() || values.report_title_name?.trim() || ''
+}
+/**
+ * 用途 展示候选、目标和历史记录对应的对象名称。
+ * 参数 objectIndex 为任务内的对象序号。
+ * 返回值 对象名称或未命名提示。
+ */
+function objectName(objectIndex: number) {
+  return systemName(objectIndex) || '未命名对象'
 }
 function sheetName(objectIndex: number, sheetIndex: number) {
   const values = props.batch.objects[objectIndex]?.sheets[sheetIndex]?.values ?? {}
@@ -332,6 +351,29 @@ watch(() => !!(busy.value || state.value.pendingKind), value => emit('busy', val
 watch(() => state.value.applied?.revision, () => { confirmUndo.value = false })
 onScopeDispose(() => { jobController.dispose(); controller.dispose(); emit('busy', false) })
 
+/**
+ * 用途 显示平台保存的历史材料来源及实际选择时间，跨设备重读时不依赖本机缓存。
+ * 参数 source 为通过校验的历史备案来源。
+ * 返回值 来源备案、材料版本、附件及选择时间。
+ */
+function sourceLabel(source: HistorySource) {
+  return '历史备案 ' + source.filingId + ' · 材料第 ' + source.materialRevision +
+    ' 版 · 附件 ' + source.attachmentId + ' · 选择时间 ' + formatTime(source.selectedAt)
+}
+
+/**
+ * 用途 将用户主动选择的历史原件交给已有异步作业，候选须单独采纳。
+ * 参数 source 为本次选择的版本和附件，kind 为从附件目录核对的材料类别。
+ * 返回值 无。
+ */
+async function startHistoryImport(source: HistorySelection, kind: ImportMaterialKind) {
+  if (uploadLocked.value || state.value.pendingKind || !historyUnit.value ||
+      source.objectIndex !== props.selectedObjectIndex) return
+  localError.value = ''
+  confirmUndo.value = false
+  await jobController.submitJob(source, kind)
+}
+
 function onFileChange(event: Event) {
   localError.value = ''
   file.value = (event.target as HTMLInputElement).files?.[0]
@@ -386,13 +428,18 @@ async function downloadOriginal() {
     <header class="import-head">
       <div>
         <h3>审核取证（平台）</h3>
-        <p>对<strong>平台已保存任务</strong>上传一个 DOCX，经保存闸门后提交<strong>平台持久异步导入作业</strong>（multipart 上传原件 → 202 仅受理/复用 → 定时只读查询 → 成功后按 importId 读取完整提案），由内网审核服务只读取证、助手映射为候选；<strong>不调用模型，不自动写入任何字段</strong>。只有你核对原文、目标范围并勾选 ready 候选后，平台才一次原子采纳并生成新修订。</p>
-        <p class="legacy-note">工具栏中的「导入 Word（旧版）」是本机识别后直接合并的兼容路径，不产生平台取证记录、采纳回执和撤销批次；正式平台任务请使用这里的审核取证。</p>
+        <p>为<strong>平台已保存任务</strong>上传一份 DOCX，或从历史备案选择原件。内网审核服务读取原件并生成候选，<strong>不调用模型，不自动写入任何字段</strong>。只有你核对原文、目标范围并勾选 ready 候选后，平台才一次原子采纳并生成新修订。</p>
+        <p class="legacy-note">工具栏中的「导入 Word（旧版）」是本机识别后直接合并的兼容路径，不产生平台取证记录、采纳回执和撤销批次。正式平台任务请使用这里的审核取证。</p>
       </div>
     </header>
 
     <p v-if="!taskId" class="error-message" role="alert">当前没有已保存的平台任务，不能上传审核取证。旧版本机草稿仍可通过「导入 Word（旧版）」识别和合并；不会自动走同步平台上传或模型。</p>
     <p v-if="taskId && taskArchived" class="job-archive-note" role="status"><strong>任务已归档只读：</strong>可以查看历史取件、历史导入作业状态及已成功归档的候选；不能上传新的取证作业（平台以 task_archived 拒绝）。本页不上传原件、不自动重传、不修改草稿或归档。</p>
+    <HistoryReuse v-if="historyUnit && isImportJobUUID(taskId) && !taskArchived"
+      :key="[owner, historyUnit, taskId, selectedObjectIndex].join('/')"
+      :unit="historyUnit" :system-name="systemName(selectedObjectIndex)"
+      :object-index="selectedObjectIndex" :disabled="uploadLocked || !!state.pendingKind"
+      @submit="startHistoryImport" />
     <section class="import-controls" aria-label="上传审核取证原件">
       <div class="file-row">
         <label for="platform-import-file">单个原件 DOCX（≤20 MiB）</label>
@@ -421,7 +468,10 @@ async function downloadOriginal() {
         <dt>作业编号（唯一身份）</dt><dd><code>{{ jobState.job.jobId }}</code></dd>
         <dt>作业状态</dt><dd>{{ importJobStatusLabel(jobState.job.status) }} · {{ jobState.created === true ? '本次新建' : jobState.created === false ? '复用已有活跃作业（未重复上传/占额）' : '从平台恢复' }} · 尝试 {{ jobState.job.attempts }} 次</dd>
         <dt>固定目标</dt><dd>平台第 {{ jobState.job.revision }} 版 · 对象序号 {{ jobState.job.objectIndex }} · {{ jobState.job.materialKind === 'classification_report' ? '定级报告' : '备案表' }}（{{ jobState.job.materialKind }}） · 资源版本 {{ jobState.job.resourceVersion }}</dd>
-        <dt>上传原件元数据</dt><dd>{{ jobState.job.fileName }} · SHA-256 <code>{{ jobState.job.fileDigest }}</code></dd>
+        <template v-if="jobState.job.historySource">
+          <dt>来源</dt><dd>{{ sourceLabel(jobState.job.historySource) }}</dd>
+        </template>
+        <dt>原件信息</dt><dd>{{ jobState.job.fileName }} · SHA-256 <code>{{ jobState.job.fileDigest }}</code></dd>
         <dt>取消标记</dt><dd>{{ jobState.job.cancelRequested ? '已登记取消请求，等待最终状态' : '未请求取消' }}</dd>
         <template v-if="jobState.job.importId"><dt>成功归档取件编号</dt><dd><code>{{ jobState.job.importId }}</code>（仅 succeeded 才 GET 原取件完整候选）</dd></template>
         <template v-if="jobState.job.errorCode"><dt>安全错误码</dt><dd><code>{{ jobState.job.errorCode }}</code></dd></template>
@@ -436,7 +486,7 @@ async function downloadOriginal() {
         <button v-if="jobState.retryable === 'result'" type="button" class="button neutral" :disabled="busy" @click="retryImportJobResult">重试读取导入作业结果</button>
         <button v-if="jobState.retryable === 'recovery'" type="button" class="button neutral" :disabled="busy" @click="recoverRecentImportJob">重新发现最近导入作业</button>
       </div>
-      <p class="job-note">上传成功只表示平台受理了异步作业；queued/running/取消请求中及 202 都不是取件或候选结果。仅 succeeded 且 importId 完整时重新 GET 原取件详情并展示既有候选/采纳界面；失败或取消不读取结果、不显示伪造候选。轮询只更新本作业区域，不清空已有历史筛选、候选选择/采纳/撤销、过期只读或旧稿/旧版提示。本页不调用同步导入 POST。</p>
+      <p class="job-note">提交成功只表示平台受理了异步作业；queued/running/取消请求中及 202 都不是取件或候选结果。仅 succeeded 且 importId 完整时重新 GET 原取件详情并展示既有候选/采纳界面；失败或取消不读取结果、不显示伪造候选。轮询只更新本作业区域，不清空已有历史筛选、候选选择/采纳/撤销、过期只读或旧稿/旧版提示。本页不调用同步导入 POST。</p>
     </section>
     <p v-if="state.error" class="error-message" role="alert">{{ state.error }}</p>
     <button v-if="state.pendingKind === 'reload' && !busy" type="button" class="button neutral retry-read" @click="controller.retryDetailLoad()">
@@ -468,7 +518,7 @@ async function downloadOriginal() {
     <section v-if="taskId" class="import-history" aria-labelledby="import-history-title">
       <div class="batch-head">
         <div><h4 id="import-history-title">历史取件（跨设备）</h4>
-          <p class="scope-note">从当前平台任务的服务器历史发现此前上传的取件，不依赖本机最近编号；仅显示公开摘要，点击后才读取候选详情。采纳/撤销仍以平台最新校验为准。</p></div>
+          <p class="scope-note">从当前平台任务的服务器历史发现此前上传的取件，不依赖本机最近编号。复用历史备案生成的取件也在此列出，点击后可读取候选详情。采纳/撤销仍以平台最新校验为准。</p></div>
         <button type="button" class="button neutral small" :disabled="historyState.loading || historyState.loadingMore || busy || !!state.pendingKind" @click="refreshHistory">刷新历史</button>
       </div>
       <section class="history-filter-bar" aria-label="服务端历史取件筛选">
@@ -498,6 +548,7 @@ async function downloadOriginal() {
                 <strong>{{ item.fileName || 'DOCX 原件' }}</strong>
                 <span class="status-badge">{{ importHistoryStatusLabel(item, currentRevision) }}</span>
               </div>
+              <p v-if="item.historySource">{{ sourceLabel(item.historySource) }}</p>
               <p>{{ formatTime(item.createdAt) }} · {{ item.materialKind === 'classification_report' ? '定级报告' : '备案表' }} · 对象序号 {{ item.objectIndex + 1 }}（{{ objectName(item.objectIndex) }}） · 提取绑定平台第 {{ item.revision }} 版</p>
               <p>{{ extractionStatusLabel(item.extractionStatus) }} · 候选 {{ item.counts.total }} 项（可确认 {{ item.counts.ready }}、需核对 {{ item.counts.needsReview }}、不支持 {{ item.counts.unsupported }}）</p>
               <p class="digest-line">取件编号 <code>{{ item.importId }}</code> · 资源版本 {{ item.resourceVersion }} · 映射 {{ item.mappingVersion || '未记录' }}</p>
@@ -524,6 +575,7 @@ async function downloadOriginal() {
           <strong>{{ record.fileName || 'DOCX 原件' }}</strong>
           <span>平台第 {{ record.revision }} 版 · 对象序号 {{ record.objectIndex }}（{{ objectName(record.objectIndex) }}） · {{ record.materialKind === 'classification_report' ? '定级报告' : '备案表' }}</span>
         </div>
+        <p v-if="record.historySource">{{ sourceLabel(record.historySource) }}</p>
         <p><strong>{{ extractionStatusLabel(record.extractionStatus) }}</strong> · 候选 {{ counts.all }} 项（可确认 {{ counts.ready }}、需核对 {{ counts.needs_review }}、不支持 {{ counts.unsupported }}）</p>
         <p class="adoption-line" role="status"><strong>{{ adoptionLabel }}</strong></p>
         <p class="digest-line">取件编号 <code>{{ record.importId }}</code> · 资源版本 {{ record.resourceVersion }} · 映射 {{ record.mappingVersion || '未记录' }}</p>

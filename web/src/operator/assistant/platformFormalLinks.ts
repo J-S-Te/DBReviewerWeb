@@ -77,7 +77,7 @@ export async function createTaskFormalLink(taskId: string, input: FormalLinkBind
   const link = validateTaskFormalLink(await readJson(response, response.status), { taskId, objectIndex: normalized.objectIndex, filingId: normalized.filingId }); return { link, created: response.status === 201 }
 }
 export interface FormalLinkFailure { kind: 'link_exists' | 'task_archived' | 'not_found' | 'invalid' | 'auth' | 'permission' | 'storage' | 'uncertain' | 'failed'; message: string }
-const DISCLAIMER = '本平台仅记录任务对象与既有正式办件的关联；不提交、不改变正式办件状态或审核、不代表本次草稿是已提交件。提交轮次、附件版本、结构化补正、原办件重提仍未接通。'
+const DISCLAIMER = '本平台仅记录任务对象与既有正式办件的关联；不提交、不改变正式办件状态或审核、不代表本次草稿是已提交件。提交轮次、附件版本、结构化补正、原办件重提请进入正式办理页。'
 export function formalLinkDisclaimer() { return DISCLAIMER }
 /** 区分列表读取错误：只读失败清空列表、不显示旧任务/其他单位内容，不触发任何写。 */
 export function formalLinkListError(error: unknown): string {
@@ -173,7 +173,11 @@ export class PlatformFormalLinksController {
     finally { if (this.filingsController === controller) this.filingsController = undefined }
   }
   async loadMoreFilings(): Promise<boolean> { if (!this.state.filingsNextCursor || this.state.filingsLoading || this.state.filingsLoadingMore) return false; return await this.loadFilings(this.state.filingsNextCursor) }
-  /** 用户明确选择对象与正式 filing 后唯一写入口；已有链接对象不携带 note，避免暗示更新原注记。 */
+  /**
+   * 用途 用户明确选择现有办件后建立关联，已有关联不更新注记。
+   * 参数 objectIndex 为对象序号，filingId 为原案标识，note 为首次关联时的可选注记。
+   * 返回值 本次关联是否得到确认，关联成功但刷新失败时保留回执。
+   */
   async bindLink(objectIndex: number, filingId: string, note?: string): Promise<boolean> {
     if (this.disposed || this.state.binding) return false; const taskId = this.options.taskId()?.trim() || '', generation = this.generation
     if (!taskId) { this.update({ binding: false, bindMessage: '', bindErrorKind: 'invalid', bindError: '当前没有已保存的平台任务，不能建立正式办件关联；本机草稿不会被提交或关联。' }); return false }
@@ -186,7 +190,7 @@ export class PlatformFormalLinksController {
     try { result = await this.bindApi(taskId, body, controller.signal) } catch (error) { if (this.disposed || controller.signal.aborted || generation !== this.generation || isAbort(error)) return false; const failure = formalLinkBindError(error); this.update({ binding: false, bindMessage: '', bindErrorKind: failure.kind, bindError: failure.message }); return false }
     if (this.disposed || controller.signal.aborted || generation !== this.generation) return false
     const link = result.link, mergedLinks = [...this.state.links.filter(item => item.linkId !== link.linkId && item.objectIndex !== link.objectIndex), link].sort((a, b) => a.objectIndex - b.objectIndex)
-    this.update({ binding: false, links: mergedLinks, linksLoaded: true, linksError: '', lastCreated: result.created, lastBoundLinkId: link.linkId, bindError: '', bindErrorKind: undefined, bindMessage: result.created ? '已在平台记录该任务对象与此正式办件的关联（linkId ' + link.linkId + '）。仅记录关联：不提交、不改变正式办件状态或审核，不代表本次草稿是已提交件；提交轮次、附件版本、结构化补正与原办件重提仍未接通。' : '平台返回该对象已关联同一正式办件（幂等复用原链接 ' + link.linkId + '，未新建）。原注记、创建人与创建时间保持不变，本次没有更新链接；仅记录关联，不提交、不改变正式状态/审核，也不代表本次草稿已提交。' })
+    this.update({ binding: false, links: mergedLinks, linksLoaded: true, linksError: '', lastCreated: result.created, lastBoundLinkId: link.linkId, bindError: '', bindErrorKind: undefined, bindMessage: result.created ? '已在平台记录该任务对象与此正式办件的关联（linkId ' + link.linkId + '）。仅记录关联：不提交、不改变正式办件状态或审核，不代表本次草稿是已提交件；提交轮次、附件版本、结构化补正与原办件重提请进入正式办理页。' : '平台返回该对象已关联同一正式办件（幂等复用原链接 ' + link.linkId + '，未新建）。原注记、创建人与创建时间保持不变，本次没有更新链接；仅记录关联，不提交、不改变正式状态/审核，也不代表本次草稿已提交。' })
     // 成功写入后只读刷新权威列表；刷新失败不回滚/不伪报写入失败，保留响应link并明确提示手动重试列表。
     try { const page = await this.listApi(taskId, controller.signal); if (this.disposed || controller.signal.aborted || generation !== this.generation) return true; this.update({ links: page.items, linksLoaded: true, linksLoading: false, linksError: '' }) } catch (error) { if (this.disposed || controller.signal.aborted || generation !== this.generation || isAbort(error)) return true; this.update({ linksLoading: false, linksError: '绑定响应已成功（' + (result.created ? '新建 201' : '同 filing 幂等 200') + '），但随后刷新关联列表失败：' + (error instanceof FormalLinkContractError ? error.message : error instanceof ApiError ? error.message : '网络中断或平台暂不可用') + ' 当前保留本次平台响应返回的链接；写入成功不撤回，请手动重试只读列表核对。' }) }
     return true

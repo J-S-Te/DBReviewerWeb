@@ -402,6 +402,10 @@ onScopeDispose(() => { pending?.abort(); cancelRestore() })
             <strong>{{ record.systemName }} · {{ record.number || '待分配编号' }} ·
               {{ record.cancelledAt ? '已注销' : statuses[record.status] }}
               {{ levels[record.level ?? ''] }}</strong>
+            <a v-if="record.status === 'returned' && !record.cancelledAt" class="button neutral small"
+              :href="'/operator/filings/' + encodeURIComponent(record.id) + '?organization=' + encodeURIComponent(record.organizationName)">
+              查看公开要求并在原办件答复
+            </a>
             <button v-if="record.status === 'returned' && !record.cancelledAt" type="button"
               class="button neutral small" :disabled="busy || !editable" @click="read(loadOpinion)">载入最新退回意见</button>
             <button type="button" class="button neutral small" :disabled="busy" @click="materials()">

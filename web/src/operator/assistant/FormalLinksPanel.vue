@@ -53,7 +53,7 @@ onScopeDispose(() => { controller.dispose(); emit('busy', false) })
       <h3>正式办件关联（仅记录关系）</h3>
       <p>这里只把当前平台任务的某个定级对象显式关联到<strong>同一单位已有正式备案办件</strong>，与「送审清单」的准备清单冻结是不同能力；不把本机或平台草稿写入正式办件。</p>
     </header>
-    <section class="formal-disclaimer" role="note"><strong>仅记录关联，不是提交：</strong>不提交正式办件、不改变正式状态或审核、不代表本次草稿是已提交件、不生成提交/受理回执或材料。提交轮次、附件版本、结构化补正、原办件重提仍未接通。</section>
+    <section class="formal-disclaimer" role="note"><strong>仅记录关联，不是提交：</strong>不提交正式办件、不改变正式状态或审核、不代表本次草稿是已提交件、不生成提交/受理回执或材料。提交轮次、附件版本、结构化补正、原办件重提请进入正式办理页。</section>
     <p v-if="!taskId" class="formal-empty" role="status">当前没有已保存的平台任务，不能查看或建立正式办件关联。本机草稿不会被提交或关联到正式办件。</p>
     <template v-else>
       <p v-if="taskArchived" class="archive-readonly" role="status"><strong>任务已归档只读：</strong>可以查看本任务历史正式办件关联；不能新建关联（平台会以 task_archived 拒绝）。本页不显示绑定表单，也不会自动重试绑定、替换或解除历史关联。</p>
@@ -82,6 +82,10 @@ onScopeDispose(() => { controller.dispose(); emit('busy', false) })
               <dt>关联创建人</dt><dd><code>{{ link.createdBy }}</code></dd>
               <dt>关联标识 / 正式办件标识</dt><dd><code>{{ link.linkId }}</code> / <code>{{ link.filingId }}</code></dd>
             </dl>
+            <a v-if="link.organizationName === unit && unit" class="button neutral small"
+              :href="'/operator/filings/' + encodeURIComponent(link.filingId) + '?organization=' + encodeURIComponent(unit)">
+              {{ link.status === 'returned' ? '逐项答复并重新提交' : '查看办理进度与回执' }}
+            </a>
           </li>
         </ul>
       </section>

@@ -89,14 +89,22 @@ function summary(row: CaseSummary, unit: string): PortalFiling | undefined {
 
 /**
  * 用途 分页获取登录运营者所在单位可复用的备案摘要。
- * 参数 unit 为会话单位，signal 用于中止过期读取，cursor 为上一页返回的游标。
+ * 参数 unit 为会话单位，signal 用于中止读取，cursor 为翻页游标。
+ * 参数 reuse 为历史取证筛选，仅此入口限制已批准且未注销的备案。
  * 返回值 当前页摘要及下一页游标，读取异常时抛出错误。
  */
-export async function historyPage(unit: string, signal: AbortSignal, cursor?: string) {
-  const query = params({ organization: unit, limit: 20, cursor })
+export async function historyPage(
+  unit: string, signal: AbortSignal, cursor?: string, reuse?: { keyword: string },
+) {
+  const query = params({
+    organization: unit, limit: 20, cursor,
+    ...(reuse ? { status: 'approved', lifecycle: 'active', q: reuse.keyword.trim() } : {}),
+  })
   const page = await api<Page<CaseSummary>>(filingPath(unit, null) + query, { signal })
   return {
-    items: page.items.map(row => summary(row, unit)).filter(item => item !== undefined),
+    items: page.items.map(row => summary(row, unit))
+      .filter(item => item !== undefined)
+      .filter(item => !reuse || (item.status === 'approved' && item.cancelledAt === undefined)),
     nextCursor: page.nextCursor,
   }
 }
@@ -131,7 +139,9 @@ export async function returnedOpinionRecord(filing: PortalFiling, signal: AbortS
   const { items: [latest] } = await api<Page<Review>>(url, { signal })
   if (latest?.action !== 'return_for_correction' || latest.toStatus !== 'returned' ||
       !latest.comment?.trim() || typeof latest.occurredAt !== 'string' || !latest.occurredAt.trim()) throw unavailable
-  return { comment: latest.comment, occurredAt: latest.occurredAt }
+  const requirements = latest.correctionItems?.map((item, index) =>
+    (index + 1) + '. ' + item.target + '：' + item.requirement) ?? []
+  return { comment: [latest.comment, ...requirements].join('\n'), occurredAt: latest.occurredAt }
 }
 
 /**
@@ -154,14 +164,23 @@ function importable(file: Attachment) {
 }
 
 /**
- * 用途 在用户选择记录后读取可导入的附件目录，暂不下载原件。
+ * 用途 按所选备案读取同一快照中的材料版本和附件目录，不下载原件。
+ * 参数 filing 为已核对归属的备案，signal 用于中止过期读取。
+ * 返回值 平台附件快照，兼容尚未返回材料版本的旧版目录。
+ */
+export async function materialSnapshot(filing: PortalFiling, signal: AbortSignal) {
+  const unit = filing.organizationName
+  const url = filingPath(unit, filing.id) + '/attachments' + params({ organization: unit })
+  return await api<Page<Attachment> & { materialRevision?: number }>(url, { signal })
+}
+
+/**
+ * 用途 在用户选择记录后读取旧版本机导入可用的附件目录，暂不下载原件。
  * 参数 filing 为本单位所选备案，signal 用于中止过期读取。
  * 返回值 当前可导入的附件摘要，失败时抛出接口错误。
  */
 export async function historyFiles(filing: PortalFiling, signal: AbortSignal) {
-  const unit = filing.organizationName
-  const url = filingPath(unit, filing.id) + '/attachments' + params({ organization: unit })
-  const { items } = await api<Page<Attachment>>(url, { signal })
+  const { items } = await materialSnapshot(filing, signal)
   return items.filter(importable)
 }
 

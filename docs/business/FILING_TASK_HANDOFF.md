@@ -1,5 +1,7 @@
 # 送审清单冻结（阶段 5 后端）
 
+下文说明独立接口本身的行为。用户明确提交后，平台可将清单、对象和本次审核事件绑定，详见[正式办理与历史复用](FILING_FORMAL_ROUNDS.md)。
+
 ## 1. 定位与保证
 
 `POST /api/operator/filing-assistant/tasks/{id}/handoffs` 把当前已保存修订、所选对象的公开送审清单与最近一次同版本成功导出归档冻结；`GET .../handoffs/{handoffId}` 按同归属读取。它是**平台草稿的只读快照**：

@@ -27,6 +27,7 @@ var (
 )
 
 type importUpload struct {
+	historySource    *historySource
 	expectedRevision int64
 	materialKind     string
 	objectIndex      *int

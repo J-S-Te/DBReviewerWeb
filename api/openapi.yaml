@@ -1178,7 +1178,7 @@ paths:
         content:
           application/json:
             schema:
-              "$ref": "#/components/schemas/Submit"
+              "$ref": "#/components/schemas/FilingSubmit"
   "/filings/{id}/review-actions":
     parameters:
     - name: id
@@ -1207,7 +1207,7 @@ paths:
         content:
           application/json:
             schema:
-              "$ref": "#/components/schemas/Review"
+              "$ref": "#/components/schemas/FilingReview"
   "/filings/{id}/review-history":
     parameters:
     - name: id
@@ -1945,7 +1945,7 @@ paths:
         content:
           application/json:
             schema:
-              "$ref": "#/components/schemas/Submit"
+              "$ref": "#/components/schemas/FilingSubmit"
   "/institution/filings/{id}/attachments":
     parameters:
     - name: id
@@ -7653,7 +7653,7 @@ paths:
         content:
           application/json:
             schema:
-              "$ref": "#/components/schemas/Submit"
+              "$ref": "#/components/schemas/OperatorFilingSubmit"
   "/operator/filings/{id}/attachments":
     parameters:
     - name: id
@@ -7676,6 +7676,7 @@ paths:
                 required:
                 - items
                 properties:
+                  materialRevision: {type: integer, format: int64, minimum: 0}
                   requiredMaterials:
                     type: array
                     description: 当前备案首报的基础必传材料类别
@@ -7974,16 +7975,22 @@ paths:
               type: object
               additionalProperties: false
               required: [requestId, systemName, level]
+              description: 从冻结清单首报时同时传入任务和清单标识，限双件上传，重试沿用原标识。
+              allOf:
+              - $ref: '#/components/schemas/FilingHandoffPair'
               oneOf:
               - required: [file]
                 not:
                   anyOf:
+                  - required: [taskId]
                   - required: [filingForm]
                   - required: [classificationReport]
               - required: [filingForm, classificationReport]
                 not:
                   required: [file]
               properties:
+                taskId: {type: string, format: uuid}
+                handoffId: {type: string, format: uuid}
                 requestId:
                   type: string
                   format: uuid
@@ -8858,7 +8865,7 @@ paths:
         content:
           application/json:
             schema:
-              "$ref": "#/components/schemas/Review"
+              "$ref": "#/components/schemas/FilingReview"
   "/institution/filings/{id}/review-history":
     parameters:
     - name: id
@@ -9771,11 +9778,23 @@ paths:
     post:
       servers: [{url: /api}]
       operationId: operatorAssistantImportJobCreate
-      summary: 上传DOCX并创建或复用持久异步导入取证/映射作业
-      description: multipart与同步/imports相同(readImportUpload)，仅同归属未归档运营者；202立即返回，不调用审核/助手。活跃去重键task+revision+object+materialKind+原始SHA256摘要；重复返回原job。活动job暂存原件预留每任务30条/200MiB原始字节导入配额。
+      summary: 上传 DOCX 或选择已授权历史材料并创建或复用异步取证作业
+      description: multipart与同步/imports相同(readImportUpload)，仅同归属未归档运营者；202立即返回，不调用审核/助手。活跃去重键task+revision+object+materialKind+原始SHA256摘要+历史来源标识及版本（不含选择时间）；重复返回原job。活动job暂存原件预留每任务30条/200MiB原始字节导入配额。
       requestBody:
         required: true
         content:
+          application/json:
+            schema:
+              type: object
+              description: 仅限本人所在单位仍有效且获批的独立 DOCX。类别和文件名由服务端确认，采纳时复核授权和版本。
+              additionalProperties: false
+              required: [expectedRevision, objectIndex, filingId, materialRevision, attachmentId]
+              properties:
+                expectedRevision: {type: integer, format: int64, minimum: 1}
+                objectIndex: {type: integer, minimum: 0}
+                filingId: {type: string, format: uuid}
+                materialRevision: {type: integer, format: int64, minimum: 0}
+                attachmentId: {type: string, format: uuid}
           multipart/form-data:
             schema:
               type: object
@@ -20118,6 +20137,111 @@ components:
           type: integer
           format: int64
           minimum: 1
+    FilingHistorySource:
+      type: object
+      additionalProperties: false
+      required: [filingId, materialRevision, attachmentId, selectedAt]
+      properties:
+        filingId: {type: string, format: uuid}
+        materialRevision: {type: integer, format: int64, minimum: 0}
+        attachmentId: {type: string, format: uuid}
+        selectedAt: {type: string, format: date-time}
+    FilingHandoffPair:
+      type: object
+      description: 运营者选择冻结清单时须同时传入两个标识。普通提交不传。
+      oneOf:
+      - required: [taskId, handoffId]
+      - not:
+          anyOf:
+          - required: [taskId]
+          - required: [handoffId]
+    FilingCorrectionItems:
+      type: array
+      description: 仅退回时可发布，按原顺序公开给申报人，去除两端空白后不得重复。
+      minItems: 1
+      maxItems: 20
+      uniqueItems: true
+      items:
+        type: object
+        additionalProperties: false
+        required: [target, requirement]
+        properties:
+          target: {type: string, minLength: 1, maxLength: 80}
+          requirement: {type: string, minLength: 1, maxLength: 500}
+    FilingCorrectionResponse:
+      type: object
+      description: 原案重提时对最近一次公开补正项逐项回复。无逐项要求时不传。
+      additionalProperties: false
+      required: [returnVersion, answers]
+      properties:
+        returnVersion: {type: integer, format: int64, minimum: 1, description: 退回事件版本，换件后仍沿用}
+        answers:
+          type: array
+          minItems: 1
+          maxItems: 20
+          items:
+            type: object
+            additionalProperties: false
+            required: [itemIndex, reply]
+            properties:
+              itemIndex: {type: integer, minimum: 0, maximum: 19, description: 本轮公开清单从零起的序号，每项仅限一次}
+              reply: {type: string, minLength: 1, maxLength: 500}
+    FilingSubmit:
+      type: object
+      additionalProperties: false
+      required:
+      - expectedVersion
+      properties:
+        expectedVersion:
+          type: integer
+          format: int64
+          minimum: 1
+        correctionResponse: {$ref: '#/components/schemas/FilingCorrectionResponse'}
+    OperatorFilingSubmit:
+      type: object
+      additionalProperties: false
+      required:
+      - expectedVersion
+      allOf:
+      - $ref: '#/components/schemas/FilingHandoffPair'
+      properties:
+        taskId: {type: string, format: uuid}
+        handoffId: {type: string, format: uuid}
+        expectedVersion:
+          type: integer
+          format: int64
+          minimum: 1
+        correctionResponse: {$ref: '#/components/schemas/FilingCorrectionResponse'}
+    FilingReview:
+      type: object
+      additionalProperties: false
+      required:
+      - decision
+      - expectedVersion
+      properties:
+        directorySnapshot:
+          "$ref": "#/components/schemas/DirectorySnapshot"
+        decision:
+          type: string
+          enum:
+          - approve
+          - return_for_correction
+        comment:
+          type: string
+          maxLength: 1000
+          description: 退回补正时必填
+        filingNumber:
+          type: string
+          maxLength: 80
+          description: 用于终审确认或替换已有预填编号。待分配编号由终审自动生成。
+        filingIndustry:
+          type: string
+          description: 仅用于待发号备案的监管终审。原行业无法发号时提交人工核实的行业名称。
+        expectedVersion:
+          type: integer
+          format: int64
+          minimum: 1
+        correctionItems: {$ref: '#/components/schemas/FilingCorrectionItems'}
     Event:
       type: object
       additionalProperties: false
@@ -20128,6 +20252,25 @@ components:
       - operator
       - occurredAt
       properties:
+        version: {type: integer, format: int64, minimum: 1}
+        correctionItems: {$ref: '#/components/schemas/FilingCorrectionItems'}
+        correctionResponse: {$ref: '#/components/schemas/FilingCorrectionResponse'}
+        directorySnapshot: {$ref: '#/components/schemas/DirectorySnapshot'}
+        submission:
+          type: object
+          additionalProperties: false
+          required: [materialRevision, attachments]
+          properties:
+            materialRevision: {type: integer, format: int64, minimum: 0}
+            attachments:
+              type: array
+              items:
+                type: object
+                additionalProperties: false
+                required: [id, kind]
+                properties:
+                  id: {type: string, format: uuid}
+                  kind: {type: string}
         action:
           type: string
           enum:
@@ -21757,6 +21900,7 @@ components:
       additionalProperties: false
       required: [importId, taskId, revision, objectIndex, materialKind, fileName, fileDigest, extractionStatus, reviewerRevision, resourceVersion, guideVersion, mappingVersion, proposal, createdAt]
       properties:
+        historySource: {$ref: '#/components/schemas/FilingHistorySource'}
         importId: {type: string, format: uuid}
         taskId: {type: string, format: uuid}
         revision: {type: integer, format: int64, minimum: 1}
@@ -21785,6 +21929,7 @@ components:
       description: 跨设备历史发现的安全摘要；不含 proposal、extraction、证据原文、候选值或原件字节
       required: [importId, taskId, revision, objectIndex, materialKind, fileName, fileDigest, extractionStatus, reviewerRevision, resourceVersion, guideVersion, mappingVersion, counts, createdAt, adoptionStatus]
       properties:
+        historySource: {$ref: '#/components/schemas/FilingHistorySource'}
         importId: {type: string, format: uuid}
         taskId: {type: string, format: uuid}
         revision: {type: integer, format: int64, minimum: 1, description: '上传时绑定的任务修订，不因当前修订前移而改变'}
@@ -22297,6 +22442,7 @@ components:
       additionalProperties: false
       required: [jobId, taskId, revision, objectIndex, resourceVersion, materialKind, fileName, fileDigest, status, cancelRequested, attempts, createdAt, updatedAt]
       properties:
+        historySource: {$ref: '#/components/schemas/FilingHistorySource'}
         jobId: {type: string, format: uuid}
         taskId: {type: string, format: uuid}
         revision: {type: integer, format: int64, minimum: 1}

@@ -69,6 +69,7 @@ func (conflict *undoConflict) Error() string { return "filing assistant undo con
 
 // importRecord 是正常查询和采纳时使用的归档视图，不包含原件字节。
 type importRecord struct {
+	HistorySource    *historySource
 	ID               string
 	TaskID           string
 	Revision         int64
@@ -100,6 +101,7 @@ const (
 
 // createImportCommand 包含上传原件；它只进入数据库受保护列，不进入普通导入响应或日志。
 type createImportCommand struct {
+	HistorySource    *historySource
 	TaskID           string
 	Revision         int64
 	ObjectIndex      int
@@ -126,6 +128,7 @@ type importOriginal struct {
 
 // importView 是对外固定视图；Proposal 为助手完整原始响应对象，包含 proposals 与 counts。
 type importView struct {
+	HistorySource    *historySource  `json:"historySource,omitempty"`
 	ImportID         string          `json:"importId"`
 	TaskID           string          `json:"taskId"`
 	Revision         int64           `json:"revision"`
@@ -147,8 +150,11 @@ type importView struct {
 	UndoneAt         *time.Time      `json:"undoneAt,omitempty"`
 }
 
+// importResponse 用途 组装候选详情及有来源的导入快照。
+// 参数 record 为已校验的导入档案。
+// 返回值 不含取证原文和原件的导入视图。
 func importResponse(record importRecord) importView {
-	view := importView{ImportID: record.ID, TaskID: record.TaskID, Revision: record.Revision, ObjectIndex: record.ObjectIndex,
+	view := importView{HistorySource: record.HistorySource, ImportID: record.ID, TaskID: record.TaskID, Revision: record.Revision, ObjectIndex: record.ObjectIndex,
 		MaterialKind: record.MaterialKind, FileName: record.FileName, FileDigest: record.FileDigest,
 		ExtractionStatus: record.ExtractionStatus, ReviewerRevision: record.ReviewerRevision,
 		ResourceVersion: record.ResourceVersion, GuideVersion: record.GuideVersion, MappingVersion: record.MappingVersion,
@@ -165,6 +171,7 @@ func importResponse(record importRecord) importView {
 
 // importSummary 是跨设备历史发现的安全摘要：不含 proposal、extraction、证据原文或原件字节。
 type importSummary struct {
+	HistorySource    *historySource  `json:"historySource,omitempty"`
 	ImportID         string          `json:"importId"`
 	TaskID           string          `json:"taskId"`
 	Revision         int64           `json:"revision"`
@@ -186,12 +193,15 @@ type importSummary struct {
 	UndoneAt         *time.Time      `json:"undoneAt,omitempty"`
 }
 
+// importSummaryFromRecord 用途 组装可分页展示的导入摘要。
+// 参数 record 为带有采纳状态及可选来源的导入档案。
+// 返回值 仅含元数据和计数的摘要。
 func importSummaryFromRecord(record importRecord) importSummary {
 	status := record.AdoptionStatus
 	if status == "" {
 		status = adoptionNeverApplied
 	}
-	return importSummary{ImportID: record.ID, TaskID: record.TaskID, Revision: record.Revision, ObjectIndex: record.ObjectIndex,
+	return importSummary{HistorySource: record.HistorySource, ImportID: record.ID, TaskID: record.TaskID, Revision: record.Revision, ObjectIndex: record.ObjectIndex,
 		MaterialKind: record.MaterialKind, FileName: record.FileName, FileDigest: record.FileDigest,
 		ExtractionStatus: record.ExtractionStatus, ReviewerRevision: record.ReviewerRevision,
 		ResourceVersion: record.ResourceVersion, GuideVersion: record.GuideVersion, MappingVersion: record.MappingVersion,

@@ -2212,7 +2212,7 @@ onScopeDispose(() => {
           :values="values" :batch="batch" @apply="mergeFields" @locate="jump"
           :task-id="activeTask?.id || ''" :correction-raw="currentCorrectionRaw"
           @correction="saveCorrectionState" @review="reviewAll" @import="openTool('import', $event)" />
-        <PlatformImportPanel v-else-if="tool === 'extract'" :guides="guides" :batch="batch" :owner="owner"
+        <PlatformImportPanel v-else-if="tool === 'extract'" :actor="session" :guides="guides" :batch="batch" :owner="owner"
           :task-id="activeTask?.id || ''" :current-revision="taskSaveState.confirmedRevision ?? activeTask?.currentRevision ?? 0"
           :selected-object-index="batch.selected" :prepare="platformCheckTarget" :commit-task-detail="applyImportTaskDetail"
           :task-archived="taskArchived" @busy="platformImportBusy = $event" />
@@ -2221,7 +2221,7 @@ onScopeDispose(() => {
           :selected-object-index="batch.selected" :draft-fingerprint="draftFingerprint" :prepare="platformCheckTarget"
           :compare-blocked="taskSaveState.phase === 'saving' || taskSaveState.phase === 'dirty' || taskSaveState.phase === 'conflict' || taskBusy === 'version' || taskBusy === 'open' || factConfirmHold || resourceRefreshHold"
           @busy="deepCheckBusy = $event" @locate="locateDeepCheck" @refresh-resource="refreshResourceVersion" />
-        <HandoffPanel v-else-if="tool === 'handoff'" :owner="owner" :task-id="activeTask?.id || ''"
+        <HandoffPanel v-else-if="tool === 'handoff'" :actor="session" :owner="owner" :task-id="activeTask?.id || ''"
           :current-revision="taskSaveState.confirmedRevision ?? activeTask?.currentRevision ?? 0"
           :selected-object-index="batch.selected" :draft-fingerprint="draftFingerprint" :prepare="platformCheckTarget"
           :last-export="lastPlatformExport" @busy="handoffBusy = $event" @export="reviewAll" />

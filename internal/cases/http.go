@@ -208,18 +208,11 @@ func (h endpoint) decodeUpdate(w http.ResponseWriter, r *http.Request) (saveFiel
 	return result, input.ExpectedVersion, err
 }
 
-// submit 处理备案或测评材料的提交初审命令。
+// submit 用途 提交待初审的材料及本轮补正答复。
 // 参数 w 为响应对象，r 为携带已读版本的提交请求。
 // 返回值 无。
 func (h endpoint) submit(w http.ResponseWriter, r *http.Request) {
-	var input versionInput
-	if httpx.Decode(w, r, &input) != nil || input.ExpectedVersion < 1 {
-		respondError(w, ErrInvalid)
-		return
-	}
-	result, err := h.service.changeStatus(r.Context(), h.kind, r.PathValue("id"),
-		reviewInput{versionInput: input, Decision: submit})
-	respond(w, http.StatusOK, result, err)
+	h.submitInScope(w, r, "")
 }
 
 // review 用途 应用初审、终审或退回补正决定，受理待发号备案的行业确认。
