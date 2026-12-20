@@ -12,6 +12,8 @@ M8 AI 智能审核支持合并运行，也可[独立构建与部署](../review/r
 
 除只更新文档、设计或备案模板外，推送到 `main` 后，`ubuntu-vm` Runner 构建触发该次发布的提交。前端使用 `web/package.json` 声明的 pnpm 版本和锁文件，和 Go 二进制一起发布。Runner 需要 Git、Go、curl、iproute2、flock 和 systemd 操作权限。缺少 Node.js 24 或 Corepack 时，流水线下载并校验固定版本的 Node.js 构建包，解压到临时工作目录。首次部署使用 Docker Compose v2 和 OpenSSL 初始化数据库。
 
+内网知识服务为可选组件。先由独立 Knowledge_Wiki 仓库的 Gitea 流水线完成同机发布，再运行本平台的主线发布。`deploy/lan-wiki.sh` 核对 `knowledge-wiki.service` 的二进制、回环监听和受限代理凭据。平台只加载 root 所有、0600 权限的 `/opt/knowledge-wiki/operator.env`，仅含 `FILING_WIKI_URL` 和 `FILING_WIKI_TOKEN`。知识资料、专库、维护权限及模型配置都由 Wiki 管理。切换后比较平台实际配置并验证三条路由均拒绝匿名访问。未安装时保留原填报流程。已接入后若凭据缺失或服务身份不符，停止替换。知识服务运行中不可用时，仅知识请求提示稍后重试。
+
 下载不稳定的 Runner 可将对应架构的 Node.js 官方归档放在 `/opt/grade-business/.ci-cache/node`。流水线使用与在线下载相同的 SHA-256 校验，校验通过后才复用缓存。
 
 首次部署自动创建独立 PostgreSQL 的 `grade_business` 数据库和 `grade-business-release_business-data` 数据卷，默认数据库端口为本机 `15445`。应用凭据写入 `/opt/grade-business/bootstrap.env`，权限为 `0600`，重试沿用原文件及数据卷。已有 systemd 服务使用原数据库、附件目录和端口。只安装了服务文件、缺少数据库配置的实例进入首次初始化。应用启动时执行数据库迁移。

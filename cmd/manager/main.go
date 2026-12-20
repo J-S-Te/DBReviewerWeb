@@ -58,6 +58,7 @@ type settings struct {
 	lan                                         netip.Prefix
 	reviewerURL, reviewerToken                  string
 	assistantURL, assistantToken                string
+	filingWiki                                  *operator.FilingWiki
 	accessOptions                               access.Options
 	skipMigrations, externalReportReview        bool
 	reportReviewStandby                         bool
@@ -318,6 +319,12 @@ func loadServiceSettings(reviewOnly bool) (settings, error) {
 	if !reviewOnly {
 		cfg.assistantURL = os.Getenv("FILING_ASSISTANT_URL")
 		cfg.assistantToken = os.Getenv("FILING_ASSISTANT_TOKEN")
+		cfg.filingWiki, err = operator.NewFilingWiki(
+			os.Getenv("FILING_WIKI_URL"), os.Getenv("FILING_WIKI_TOKEN"),
+		)
+		if err != nil {
+			return settings{}, err
+		}
 		cfg.reviewWindows, err = loadReviewWindows()
 		if err != nil {
 			return settings{}, err
@@ -610,6 +617,7 @@ func routes(cfg settings, pool *pgxpool.Pool, records *cases.Service,
 	records.RegisterOperatorFilingRoutes(mux)
 	records.RegisterOperatorApplicationRoutes(mux)
 	operator.NewAssistantProxy(cfg.assistantURL, cfg.assistantToken).Register(mux)
+	cfg.filingWiki.Register(mux)
 	filingService := runtime.filing
 	if filingService == nil {
 		filingService = filingassistant.New(pool, filingassistant.WithAssistant(cfg.assistantURL, cfg.assistantToken),

@@ -154,3 +154,42 @@ func TestAssistantTaskAccess(t *testing.T) {
 		t.Fatal("旧路由不应放宽为仅 SubjectID")
 	}
 }
+
+// TestAssistantKnowledgeScope 用途 校验知识接口只接受有单位的运营者及无查询参数的请求。
+// 参数 t 为权限测试上下文。
+// 返回值 无，任何越权、主体替换或合法账号被拒时失败。
+func TestAssistantKnowledgeScope(t *testing.T) {
+	const root = "/api/operator/filing-assistant/knowledge/"
+	operator := Principal{ID: "account", Role: Operator, SubjectID: "unit"}
+	for _, route := range []struct{ method, path string }{
+		{"POST", "answers"}, {"GET", "citations/{id}"}, {"POST", "feedback"},
+	} {
+		pattern := route.method + " " + root + route.path
+		request := httptest.NewRequest(route.method, root+route.path, nil)
+		if !allowed(operator, pattern) || !bindSubject(request, operator, pattern) {
+			t.Errorf("有效运营者应能访问 %s", pattern)
+		}
+		for _, role := range []Role{SystemAdmin, Regulator, OrgAdmin, "ROLE_UNKNOWN"} {
+			if allowed(Principal{ID: "account", Role: role, SubjectID: "unit"}, pattern) {
+				t.Errorf("%s 越权访问 %s", role, pattern)
+			}
+		}
+		for _, actor := range []Principal{
+			{ID: "account", Role: Operator, Subject: "仅有显示名称"},
+			{Role: Operator, SubjectID: "unit"},
+		} {
+			if bindSubject(request, actor, pattern) {
+				t.Errorf("主体信息缺失仍能访问 %s", pattern)
+			}
+		}
+		for _, query := range []string{"?unitId=foreign", "?mode=model", "?operator=other"} {
+			r := httptest.NewRequest(route.method, root+route.path+query, nil)
+			if bindSubject(r, operator, pattern) {
+				t.Errorf("%s 不应接受 %s", pattern, query)
+			}
+		}
+	}
+	if allowed(operator, "GET "+root+"feedback") || allowed(operator, "POST "+root+"search") {
+		t.Error("知识服务不得通配授权")
+	}
+}

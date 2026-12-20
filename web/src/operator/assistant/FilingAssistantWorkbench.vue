@@ -7,6 +7,7 @@ import { ApiError, isAbort, sessionChangeKey } from '../../lib/api'
 import { session } from '../../lib/session'
 import DraftLibrary from './DraftLibrary.vue'
 import Interview from './Interview.vue'
+import KnowledgePanel from './KnowledgePanel.vue'
 import MaterialTools from './MaterialTools.vue'
 import WordDetailValue from './WordDetailValue.vue'
 import { applicableDetails, linksID, wordTitle } from './wordDetails'
@@ -63,11 +64,13 @@ import {
 } from './fields'
 
 const panels = {
+  knowledge: '知识问答',
   interview: '访谈与事实', import: '导入 Word（旧版）', draft_set: '整套起草', grade: '定级与清单',
   extract: '审核取证（平台）', ocr: '证明识别', selfcheck: '跨材料自查', deepcheck: '草稿深度自查', handoff: '送审清单', formalLinks: '正式办件关联', portal: '历史与补正', library: '草稿与资料', preview: 'Word 预览',
 }
 type Tool = keyof typeof panels
 const shortcuts: Tool[][] = [
+  ['knowledge'],
   ['extract', 'interview', 'import', 'draft_set'], ['grade', 'ocr', 'selfcheck', 'deepcheck'], ['handoff', 'formalLinks', 'portal', 'library'],
 ]
 const tool = ref<Tool>()
@@ -2195,9 +2198,10 @@ onScopeDispose(() => {
       <p v-else class="panel empty">未找到匹配的填写空，请尝试其他字段名或选项编号。</p>
     </AsyncState>
 
-    <V2RouteDialog v-if="tool" :key="tool" :label="panels[tool]" :width="1080"
+    <V2RouteDialog v-if="tool" :key="tool" :label="panels[tool]" :width="tool === 'knowledge' ? 720 : 1080"
       :class="{ 'composition-dialog': tool === 'selfcheck' || tool === 'draft_set' }" @close="closeToolDialog">
-      <div class="suite-panel">
+      <KnowledgePanel v-if="tool === 'knowledge'" :field-id="current?.fieldId" :section="current?.section" />
+      <div v-else class="suite-panel">
         <p v-if="panelError" class="error" role="alert">{{ panelError }}</p>
         <DraftLibrary v-if="tool === 'library'" :unreadable="unreadable" :owner="owner" :guides="guides" :values="values"
           :batch="batch" @restore="replaceDraft" @apply="mergeFields" />

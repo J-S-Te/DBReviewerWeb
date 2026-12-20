@@ -24,6 +24,7 @@ fail() {
 
 source "$source_dir/lan-database.sh"
 source "$source_dir/lan-assistant.sh"
+source "$source_dir/lan-wiki.sh"
 
 # 用途 在切换服务版本前准备旧版 Word 预览所需的转换程序。
 # 参数 无，检查发布服务器的 soffice，缺失时从发行版仓库安装 Writer。
@@ -258,6 +259,9 @@ check_release() {
   if (( assistant_enabled )); then
     verify_assistant_release "$pid" "${scheme_check[@]}" || return 1
   fi
+  if (( wiki_enabled )); then
+    verify_wiki_release "$pid" "${scheme_check[@]}" || return 1
+  fi
 }
 
 # 用途 发布失败时恢复原有业务进程和前端配置，并清理本次临时文件。
@@ -333,6 +337,7 @@ previously_active=0
 web=
 trap finish_release EXIT
 prepare_assistant
+prepare_wiki
 if (( assistant_enabled )); then
   test_assistant_routes
 fi
@@ -396,6 +401,9 @@ fi
   printf 'EnvironmentFile=%s/reviewer.env\n' "$root"
   if (( assistant_enabled )); then
     printf 'EnvironmentFile=%s\n' "$assistant_env"
+  fi
+  if (( wiki_enabled )); then
+    printf 'EnvironmentFile=%s\n' "$wiki_env"
   fi
   # 清除旧单元或其他环境文件中遗留的备案模型凭据，报告审核独立配置保持不变。
   printf '%s\n' 'UnsetEnvironment=GRADE_BUSINESS_FILING_AI_CONFIG REVIEW_MODEL_CONFIG' \
