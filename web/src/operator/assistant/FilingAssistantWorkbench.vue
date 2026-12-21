@@ -9,6 +9,7 @@ import DraftLibrary from './DraftLibrary.vue'
 import Interview from './Interview.vue'
 import KnowledgePanel from './KnowledgePanel.vue'
 import IssuePanel from './IssuePanel.vue'
+import { fieldProposal, proposalAllowed } from './fieldProposal'
 import type { ReturnFocus, TaskIssue } from './closure'
 import ProactivePanel from './ProactivePanel.vue'
 import type { Recommendation, Repair } from './proactive'
@@ -1787,17 +1788,22 @@ function inspect(id: string) {
 
 /**
  * 用途 将范例或模型建议应用到当前空，并触发单空复检。
- * 参数 value 为选择采用的文字，candidate 为待核实的原始建议，使用范例时省略。
+ * 参数 value 是待写文本，candidate 是本次回执（范例省略），confirmed 表示已确认事实。
  * 返回值 无。
  */
-function apply(value: string, candidate?: Advice) {
+function apply(value: string, candidate?: Advice, confirmed = false) {
   const id = current.value?.fieldId
   if (!id || inactive.value.has(id) || proofIDs.includes(id)) return
   const before = values.value[id] ?? ''
   if (before === value) return
   if (candidate) {
-    if (candidate !== feedback.value[id] || candidate.fieldId !== id || candidate.original !== before ||
-        candidate.suggestionText !== value) {
+    const guide = current.value!
+    const allowed = relatedFields(guide, guideIndex.value, values.value, objectConflict.value, inactive.value)
+    const changed = candidate.sources.some(source => !allowed.items.some(
+      item => item.id === source.fieldId && item.value === source.value))
+    if (taskArchived.value || assisting.value || factConfirmHold.value || resourceRefreshHold.value ||
+        changed || candidate !== feedback.value[id] || candidate.original !== before ||
+        !proposalAllowed(guide, candidate, value, confirmed)) {
       notice.value = '本栏或建议已变化，请重新核对。'
       return
     }
@@ -1813,7 +1819,8 @@ function apply(value: string, candidate?: Advice) {
   edit(id, value)
   if (candidate) {
     adoption.value = { id, before, after: value }
-    notice.value = '已填入，可在填写指引撤销本栏采纳，或从草稿版本恢复。'
+    notice.value = '已填入，可在填写指引撤销本栏采纳，或从草稿版本恢复。' +
+      (pending.value[id] ? '请再次核对本栏内容。' : '')
   }
   void validate(id)
   formArea.value?.querySelector('.selected')?.scrollIntoView({ block: 'nearest' })
@@ -1875,6 +1882,15 @@ async function reviewField(id: string, hasFacts: boolean, signal: AbortSignal) {
 }
 
 /**
+ * 用途 仅取本次内网预检中属于目标栏的提示，避免把未执行的模型核对记为已通过。
+ * 参数 fieldId 为目标栏位标识。
+ * 返回值 当前本栏提示，状态已变化时为空。
+ */
+function currentRuleReview(fieldId: string) {
+  return localReview.value?.id === fieldId ? localReview.value.issues : undefined
+}
+
+/**
  * 用途 响应生成或检查操作，仅将本空和预览勾选的事实用于模型分析。
  * 参数 fieldId 为点击所在字段，action 为生成或检查，contextValues 为本次关联项。
  * 返回值 模型请求任务，结果只归属于原字段。
@@ -1904,14 +1920,34 @@ async function assist(fieldId: string, action: 'generate' | 'check', contextValu
   assisting.value = fieldId
   delete feedback.value[fieldId]
   try {
+    const sources = Object.entries(contextValues ?? {}).map(([id, value]) => ({
+      fieldId: id, section: guideIndex.value.get(id)?.section ?? id, value,
+    }))
     if (action === 'check') {
       const hasFacts = !!body.userKeywords.trim() || !!Object.keys(contextValues ?? {}).length
-      if (!await reviewField(fieldId, hasFacts, signal) || signal.aborted) return
+      const proceed = await reviewField(fieldId, hasFacts, signal)
+      if (signal.aborted) return
+      if (!proceed) {
+        const review = currentRuleReview(fieldId)
+        if (review?.length && guideIndex.value.get(fieldId)?.validatorRule.type === 'text') {
+          feedback.value[fieldId] = {
+            fieldId, action, sources, original: body.currentText, keywords: '', pass: false,
+            missingElements: review.map(item => item.message), suggestionText: '',
+            basisNote: '本次内网预检发现本栏问题，未调用 AI。请先处理提示并重新核对。',
+          }
+          await nextTick(() => inspect(fieldId))
+        }
+        return
+      }
     }
     delete keywords.value[fieldId]
     const result = await assistantRequest('assist', body, signal, true)
     if (signal.aborted) return
     if (result.fieldId !== fieldId) throw new Error('建议与当前填写空不符，已忽略')
+    if (typeof result.pass !== 'boolean' || !Array.isArray(result.missingElements) ||
+        typeof result.suggestionText !== 'string' || typeof result.basisNote !== 'string') {
+      throw new Error('本栏建议不完整，请重新核对。')
+    }
     const sourcesUsed = Object.keys(contextValues ?? {})
     const target = batchPart(batch.value, fieldId)
     if (action === 'check' && adoption.value?.id === fieldId) adoption.value = undefined
@@ -1921,9 +1957,6 @@ async function assist(fieldId: string, action: 'generate' | 'check', contextValu
         located.value.message = pending.value[fieldId]?.message ?? '本栏复查已通过，请重新预检。'
       }
     }
-    const sources = Object.entries(contextValues ?? {}).map(([id, value]) => ({
-      section: guideIndex.value.get(id)?.section ?? id, value,
-    }))
     feedback.value[fieldId] = {
       ...result, action, sources, original: body.currentText, keywords: body.userKeywords,
     }
@@ -2247,6 +2280,8 @@ onScopeDispose(() => {
               :reuse="reuseOptions(field, guideIndex, values, objectConflict)"
               :inactive="inactive.has(field.fieldId) || taskArchived"
               v-model:omitted="omitted[field.fieldId]" v-model:keywords="keywords[field.fieldId]"
+              @update:omitted="delete feedback[field.fieldId]"
+              @update:keywords="delete feedback[field.fieldId]"
               @assist="(action, contextValues) => assist(field.fieldId, action, contextValues)"
               @confirm-fact="confirmFact(field)">
               <div v-if="located?.id === field.fieldId && !inactive.has(field.fieldId)" class="review-return">
@@ -2267,6 +2302,8 @@ onScopeDispose(() => {
               <p v-if="!inactive.has(field.fieldId) && pending[field.fieldId] &&
                 (located?.id !== field.fieldId || located.aiField !== field.fieldId)"
                 class="warning-message">{{ checkMessage(pending[field.fieldId]) }}</p>
+              <button v-if="!taskArchived && feedback[field.fieldId] && fieldProposal(field, feedback[field.fieldId]!)"
+                type="button" class="text-action" @click="inspect(field.fieldId)">查看本栏建议与采纳选项</button>
               <button v-if="pending[field.fieldId] && (field.validatorRule.type === 'date' ||
                 field.fieldId.startsWith('form_t1_03_') || proofIDs.includes(field.fieldId))" type="button" class="text-action"
                 :disabled="!values[field.fieldId]?.trim() ||
