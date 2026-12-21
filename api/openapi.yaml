@@ -6629,6 +6629,16 @@ paths:
         default:
           "$ref": "#/components/responses/Error"
       parameters:
+      - name: businessType
+        in: query
+        description: 按业务路由分类，无法识别的历史事件只在未限定业务类型时返回。
+        schema:
+          type: string
+          enum: [filings, reports, filing-applications, implementations, remediations, hazards, alerts, publications, workday-calendar]
+      - name: caseNumber
+        in: query
+        description: 精确匹配有权查看的办件编号或关联备案编号，忽略大小写。
+        schema: {type: string, maxLength: 120}
       - name: category
         in: query
         required: false
@@ -6642,6 +6652,7 @@ paths:
           type: string
           enum: [success, failure, denied]
       - name: q
+        description: 查询原审计信息及可关联的当前系统名称、单位名称、办件和关联备案编号。
         in: query
         required: false
         schema:
@@ -6666,6 +6677,16 @@ paths:
       security:
       - AccessSession: []
       parameters:
+      - name: businessType
+        in: query
+        description: 按业务路由分类，无法识别的历史事件只在未限定业务类型时返回。
+        schema:
+          type: string
+          enum: [filings, reports, filing-applications, implementations, remediations, hazards, alerts, publications, workday-calendar]
+      - name: caseNumber
+        in: query
+        description: 精确匹配有权查看的办件编号或关联备案编号，忽略大小写。
+        schema: {type: string, maxLength: 120}
       - name: category
         in: query
         schema:
@@ -6677,6 +6698,7 @@ paths:
           type: string
           enum: [success, failure, denied]
       - name: q
+        description: 查询原审计信息及可关联的当前系统名称、单位名称、办件和关联备案编号。
         in: query
         schema: {type: string, maxLength: 120}
       responses:
@@ -17914,6 +17936,21 @@ components:
       properties:
         id:
           type: string
+        businessType:
+          type: string
+          enum: [filings, reports, filing-applications, implementations, remediations, hazards, alerts, publications, workday-calendar]
+        caseNumber:
+          type: string
+          description: 按当前权限确认的办件编号
+        filingNumber:
+          type: string
+          description: 关联备案编号，与办件编号相同时省略
+        objectName:
+          type: string
+          description: 当前业务系统名称
+        organizationName:
+          type: string
+          description: 当前业务单位名称
         category:
           type: string
           enum: [auth, operation]
