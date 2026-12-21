@@ -28,6 +28,7 @@ import (
 	"grade-business/internal/cases"
 	"grade-business/internal/compliance"
 	"grade-business/internal/dashboard"
+	"grade-business/internal/dataset"
 	"grade-business/internal/directory"
 	"grade-business/internal/filingassistant"
 	"grade-business/internal/hazards"
@@ -640,6 +641,7 @@ func routes(cfg settings, pool *pgxpool.Pool, records *cases.Service,
 	knowledge.New(pool).Register(mux)
 	checks.Register(mux)
 	records.RegisterIssueReviews(mux, checks.Get)
+	dataset.Register(mux, pool)
 	plans := remediations.New(pool, records, cfg.operator)
 	plans.Register(mux)
 	plans.RegisterOperator(mux)

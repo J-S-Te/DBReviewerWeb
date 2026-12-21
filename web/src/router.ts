@@ -72,6 +72,8 @@ export const router = createRouter({
     { path: '/account/password', component: loadSignIn, meta: { authLayout: true } },
     { path: '/institution-accounts', component: () => import('./views/InstitutionAccounts.vue'),
       meta: { section: 'institution-accounts', title: '机构用户' } },
+    { path: '/system/dataset', component: () => import('./views/DataCenter.vue'),
+      meta: { section: 'dataset', title: 'AI 数据中心' } },
     { path: '/system/benchmark-samples', component: () => import('./views/BenchmarkSamples.vue'),
       meta: { section: 'benchmark-samples', title: '纠偏样本' } },
     { path: '/system/users', component: () => import('./views/AdminUsers.vue'),
@@ -220,6 +222,15 @@ export const router = createRouter({
 
 router.beforeEach(async to => {
   const publicPage = isLoginPage(to.path) || to.path === '/operator-register'
+  // 网关和静态工作台都经统一登录恢复审核。必须在登录页覆盖城市记忆前选好入口。
+  if (to.path === '/login') {
+    const review = reviewLoginDestination(to.query.redirect, to.hash)
+    if (review) {
+      const code = typeof to.query.reviewCity === 'string' ? to.query.reviewCity : undefined
+      const path = loginDestination(undefined, code)
+      if (path !== to.path) return { path, query: { redirect: review }, replace: true }
+    }
+  }
   if (isLoginPage(to.path)) {
     void loadSignIn().catch(() => {
       // 这里只进行预加载，实际路由加载失败由 Vue Router 报告。
@@ -230,15 +241,9 @@ router.beforeEach(async to => {
     actor = await refreshSession()
   } catch {
     session.value = null
+    return publicPage ? true : loginDestination(to.fullPath)
   }
   if (!actor) {
-    // 服务端和独立审核页可能先回到通用登录页，保留原审核位置并恢复城市。
-    if (to.path === '/login' && reviewLoginDestination(to.query.redirect, to.hash)) {
-      const path = loginDestination(undefined, to.query.reviewCity)
-      if (path !== to.path) {
-        return { path, query: { ...to.query, reviewCity: undefined }, hash: to.hash, replace: true }
-      }
-    }
     return publicPage ? true : loginDestination(to.fullPath)
   }
   if (actor.mustChangePassword) {

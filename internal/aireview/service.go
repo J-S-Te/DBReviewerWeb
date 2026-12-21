@@ -72,6 +72,7 @@ type Output struct {
 	Result            json.RawMessage
 	PublicationSHA256 string
 	archiveSHA256     string
+	appendix          json.RawMessage
 }
 
 type StartInput struct {
@@ -156,7 +157,8 @@ func VerifySchema(ctx context.Context, db *pgxpool.Pool) error {
 	required := []string{
 		"109_report_ai_review.sql", "112_report_ai_review_semantic_mode.sql",
 		"116_report_ai_review_uploads.sql", "117_report_ai_review_decisions.sql",
-		"143_report_ai_review_source_gate.sql",
+		"143_report_ai_review_source_gate.sql", "146_report_review_upload_area.sql",
+		"149_report_review_decision_ids.sql", "151_dataset_production.sql",
 	}
 	var ready int
 	if err := db.QueryRow(ctx, `SELECT count(*) FROM schema_migrations WHERE name=ANY($1)`, required).Scan(&ready); err != nil {
@@ -243,7 +245,8 @@ func (s *Service) directory(id string) string { return filepath.Join(s.root, id)
 // Start 用途：鉴权并冻结本次材料，原子登记幂等且独立的任务。
 // 参数：ctx 携带原平台身份；reportID 为备案报告或独立上传标识；in 为页范围、材料版本和出站授权。
 // 返回值：新任务或同一请求的已有任务；版本冲突、容量及归属错误分别返回。
-// 事务：锁定报告及队列准入；提交状态不明时保留私有原件，不删除可能已登记的输入。
+// 事务：锁定正式报告及队列准入，独立上传在入队时复核辖区与原件摘要。
+// 副作用：提交状态不明时保留可能已登记的私有原件。
 func (s *Service) Start(ctx context.Context, reportID string, in StartInput) (Job, error) {
 	sourceRevision, uploaded, err := s.reviewSource(ctx, reportID)
 	if err != nil {
@@ -379,17 +382,15 @@ func (s *Service) Start(ctx context.Context, reportID string, in StartInput) (Jo
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return Job{}, err
 	}
-	var revision int64
+	revision := sourceRevision
 	if uploaded == nil {
 		err = tx.QueryRow(ctx, "SELECT revision FROM lock_report_ai_review_source($1) AS revision", reportID).Scan(&revision)
-	} else {
-		err = tx.QueryRow(ctx, "SELECT 0::bigint FROM report_ai_review_uploads WHERE id=$1 AND owner_id=$2 FOR SHARE", reportID, actor.ID).Scan(&revision)
-	}
-	if err != nil {
-		return Job{}, sourceError(err)
-	}
-	if revision != sourceRevision {
-		return Job{}, ErrConflict
+		if err != nil {
+			return Job{}, sourceError(err)
+		}
+		if revision != sourceRevision {
+			return Job{}, ErrConflict
+		}
 	}
 	var count int
 	if err = tx.QueryRow(ctx, "SELECT count(*) FROM report_ai_review_runs WHERE status IN ('QUEUED','PARSING','REVIEWING','VALIDATING')").Scan(&count); err != nil {
@@ -414,13 +415,17 @@ func (s *Service) Start(ctx context.Context, reportID string, in StartInput) (Jo
       SELECT $1,$2,NULL,$3,$4,$5,a.id,$7,$8,$9,$10,$11,$12,$13,NULLIF($14,'')::uuid
       FROM case_attachments a WHERE a.id=$6 AND a.case_id=$2 AND a.kind='report_file'
         AND (a.upload_digest IS NULL OR a.upload_digest=$8) RETURNING ` + jobFields
+	args := []any{job.ID, reportID, actor.ID, in.IdempotencyKey, requestHash, attachment.ID,
+		attachment.FileName, job.SourceSHA256, size, revision, in.Pages, in.Mode, job.Profile, in.ParentID}
 	if uploaded != nil {
+		// 上传原件不可变，直接在写入语句校验范围，无需给审核服务授予上传表更新权。
+		args = append(args, access.Districts(ctx))
 		query = insert + `
 			SELECT $1,NULL,$2,$3,$4,$5,u.id,$7,$8,$9,$10,$11,$12,$13,NULLIF($14,'')::uuid
-			FROM report_ai_review_uploads u WHERE u.id=$6 AND u.id=$2 AND u.owner_id=$3
+			FROM report_ai_review_uploads u WHERE u.id=$6 AND u.id=$2 AND ` + access.ReviewUploadScope("$15") + `
 				AND u.source_sha256=$8 AND u.source_bytes=$9 RETURNING ` + jobFields
 	}
-	job, err = scanJob(tx.QueryRow(ctx, query, job.ID, reportID, actor.ID, in.IdempotencyKey, requestHash, attachment.ID, attachment.FileName, job.SourceSHA256, size, revision, in.Pages, in.Mode, job.Profile, in.ParentID), revision)
+	job, err = scanJob(tx.QueryRow(ctx, query, args...), revision)
 	if err != nil {
 		var constraint *pgconn.PgError
 		if errors.As(err, &constraint) && constraint.Code == "23505" {

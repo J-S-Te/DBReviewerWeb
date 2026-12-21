@@ -14,7 +14,9 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener, parse_http_list
 
-from github_test_images import CI_TAG, REVIEWER_PREFIX, TAG, CatalogError, registry_location
+from github_test_images import (
+    CI_TAG, REPORT_REVIEW_PREFIX, REVIEWER_PREFIX, TAG, CatalogError, registry_location,
+)
 
 
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
@@ -302,7 +304,7 @@ def resolve(image_id, public_repository, pull_repository, username, password, op
     registry.authenticate(username, password)
     tags, truncated = registry.list_tags()
     # 先查本流程尚未验证的历史标签，再考虑 CI 格式标签。
-    platform_tags = (tag for tag in tags if not tag.startswith(REVIEWER_PREFIX))
+    platform_tags = (tag for tag in tags if not tag.startswith((REVIEWER_PREFIX, REPORT_REVIEW_PREFIX)))
     candidates = sorted(platform_tags, key=lambda tag: (bool(CI_TAG.fullmatch(tag)), tag))
     checked = errors = 0
     first_error = ""

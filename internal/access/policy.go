@@ -92,6 +92,9 @@ func allowed(actor Principal, pattern string) bool {
 	if assistantPattern(pattern) {
 		return role == Operator
 	}
+	if _, path, ok := strings.Cut(pattern, " "); ok && strings.HasPrefix(path, "/api/v1/admin/dataset/") {
+		return role == SystemAdmin
+	}
 	switch pattern {
 	case WikiPrefix:
 		return !actor.MustChange && (role == Regulator || role == SystemAdmin) &&
@@ -265,7 +268,7 @@ func view(actor Principal) sessionView {
 			"/implementations", "/reports", "/remediations", "/hazards", "/archives", "/alerts",
 			"/supervisions", "/material-expiries", "/assessment-dues", "/monitor/publications",
 			"/knowledge", "/dashboard", "/audit", "/workday-calendar", "/tag-catalog", "/institution-accounts",
-			"/operator-registrations", "/screen-watermark", "/system/users", "/system/benchmark-samples"}
+			"/operator-registrations", "/screen-watermark", "/system/users", "/system/benchmark-samples", "/system/dataset"}
 		data.Permissions = append(businessPermissionCodes(), userManagementEditPermission)
 	case Regulator:
 		data.DataScope, data.Home = "AREA", "/filings"

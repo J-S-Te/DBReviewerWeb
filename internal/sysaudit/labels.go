@@ -50,6 +50,7 @@ var operationResources = []operationResource{
 	{"/api/v1/audit", "审计日志"},
 	{"/api/v1/archives", "档案"},
 	{"/api/v1/admin/users", "用户管理"},
+	{"/api/v1/admin/dataset", "AI 数据中心"},
 	{"/api/v1/admin/benchmark-samples", "纠偏样本"},
 	{"/api/v1/institution", "机构业务"},
 	{"/api/v1/operator", "运营者业务"},

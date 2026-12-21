@@ -4,7 +4,7 @@ import { Download, ListChecks, Quote, Search } from '@lucide/vue'
 import {
   correctionText, decisionLabels, formatDomain, priorityLabels, reportObservation, reviewSummary, reviewVerdict,
   sourceLabels, verdictLabels,
-  type Decision, type Issue, type ReviewRun, type ReviewVerdict,
+  type Decision, type Issue, type ReviewGroup, type ReviewRun, type ReviewVerdict,
 } from '../../lib/reportAiReview'
 
 const props = defineProps<{
@@ -32,13 +32,15 @@ const selected = ref<Set<string>>(new Set())
 const copyStatus = ref('')
 
 const verdicts = ['CONFIRMED', 'DISMISSED'] as const
-const items = computed(() => props.run?.items ?? [])
+const group = defineModel<ReviewGroup>('group', { required: true })
+const queued = computed(() => group.value === 'review_queue')
+const items = computed(() => props.run?.[group.value] ?? [])
 const summary = computed(() => reviewSummary(items.value))
-const confirmedIds = computed(() => items.value
+const allItems = computed(() => props.run ? [...props.run.items, ...props.run.review_queue] : [])
+const confirmedIds = computed(() => allItems.value
   .filter(item => reviewVerdict(item) === 'CONFIRMED')
   .map(item => item.item_id))
-const selectedConfirmedCount = computed(() => confirmedIds.value.filter(id => selected.value.has(id)).length)
-const draft = computed(() => correctionText(items.value, selected.value))
+const draft = computed(() => correctionText(allItems.value, selected.value))
 
 const domains = computed(() => {
   const seen = new Set<string>()
@@ -116,11 +118,24 @@ const hasActiveFilter = computed(() =>
   Boolean(keyword.value.trim() || priority.value || domain.value || verdictFilter.value || location.value))
 
 watch([keyword, priority, domain, verdictFilter, location], () => { limit.value = 40 })
+watch([group, () => props.run?.run_id], () => {
+  resetFilters()
+  limit.value = 40
+})
 watch(() => props.run?.run_id, () => {
   notes.value = Object.create(null)
   selected.value = new Set()
   copyStatus.value = ''
 })
+
+// 改判后撤销旧勾选，再次确认时仍需明确选择。
+watch(confirmedIds, ids => {
+  const confirmed = new Set(ids)
+  for (const id of selected.value) {
+    if (!confirmed.has(id)) selected.value.delete(id)
+  }
+})
+watch(draft, () => { copyStatus.value = '' })
 
 function currentNote(item: Issue): string {
   return notes.value[item.item_id] ?? item.human_decision?.comment ?? ''
@@ -130,10 +145,14 @@ function hasUnsavedNote(item: Issue): boolean {
   return currentNote(item).trim() !== (item.human_decision?.comment ?? '').trim()
 }
 
+/**
+ * 用途：沿用已有判定更新备注，避免仅填写备注时自动确认问题。
+ * 参数：item 为正在复核的条目。
+ * 返回值：无，未判定时不提交。
+ */
 function saveNote(item: Issue) {
   const verdict = reviewVerdict(item)
-  const targetDecision: Decision = verdict === 'DISMISSED' ? 'DISMISSED' : 'CONFIRMED'
-  emit('decide', item, targetDecision, currentNote(item))
+  if (verdict !== 'PENDING') emit('decide', item, verdict, currentNote(item))
 }
 
 function toggleDraft(id: string, checked: boolean) {
@@ -144,8 +163,13 @@ function toggleDraft(id: string, checked: boolean) {
   copyStatus.value = ''
 }
 
+/**
+ * 用途：全选两组已确认的问题，全部选中时清空勾选。
+ * 参数：无。
+ * 返回值：无，仅更新本次草稿的选择。
+ */
 function toggleAllConfirmed() {
-  if (selectedConfirmedCount.value === confirmedIds.value.length) {
+  if (selected.value.size === confirmedIds.value.length) {
     selected.value = new Set()
   } else {
     selected.value = new Set(confirmedIds.value)
@@ -177,14 +201,22 @@ async function copyDraft() {
     <header class="issue-panel-head">
       <h2 id="review-issues-heading"><ListChecks :size="17" aria-hidden="true" />审核发现</h2>
       <div class="head-right">
-        <a v-if="run?.markdown_available && markdownUrl" :href="markdownUrl" class="export-md-link" download>
-          <Download :size="14" aria-hidden="true" />导出问题清单
+        <a v-if="!queued && run?.markdown_available && markdownUrl" :href="markdownUrl" class="export-md-link" download>
+          <Download :size="14" aria-hidden="true" />导出正式问题
         </a>
-        <span v-if="run" class="issue-total">
-          {{ hasActiveFilter ? `${visible.length} / ${items.length} 项` : `${items.length} 项` }}
-        </span>
+        <span v-if="run && hasActiveFilter" class="issue-total">筛选出 {{ visible.length }} 项</span>
       </div>
     </header>
+
+    <div v-if="run" class="issue-groups" role="group" aria-label="审核发现分类">
+      <button type="button" :aria-pressed="!queued" @click="group = 'items'">
+        正式问题 <strong>{{ run.items.length }}</strong>
+      </button>
+      <button type="button" :aria-pressed="queued" @click="group = 'review_queue'">
+        待人工核实 <strong>{{ run.review_queue.length }}</strong>
+      </button>
+    </div>
+    <p v-if="run && queued && items.length" class="queue-note">请对照原件核实。判为“不通过”后可勾选纳入补正草稿。</p>
 
     <div v-if="run && items.length" class="issue-progress" aria-label="人工复核进度">
       <div class="issue-progress-text">
@@ -200,7 +232,7 @@ async function copyDraft() {
       </div>
     </div>
 
-    <div v-if="run && items.length" class="issue-overview" aria-label="审核概览">
+    <div v-if="run && !queued && items.length" class="issue-overview" aria-label="审核概览">
       <button type="button" class="metric-pill p0" :aria-pressed="priority === 'P0'" @click="priority = priority === 'P0' ? '' : 'P0'">
         <span>实质性错误</span><strong>{{ counts.p0 }}</strong>
       </button>
@@ -212,14 +244,14 @@ async function copyDraft() {
       </button>
     </div>
 
-    <div v-if="run" class="issue-filters">
+    <div v-if="run && items.length" class="issue-filters">
       <div class="issue-search">
         <Search :size="14" aria-hidden="true" />
         <input v-model="keyword" type="search" maxlength="120" placeholder="搜索问题标题、原因、页码、原文摘录或建议…" aria-label="搜索审核发现" />
         <button v-if="hasActiveFilter" type="button" class="clear-filters" @click="resetFilters">重置</button>
       </div>
       <div class="issue-selects">
-        <label>级别
+        <label v-if="!queued">级别
           <select v-model="priority" aria-label="级别">
             <option value="">全部</option>
             <option value="P0">P0 · {{ counts.p0 }}</option>
@@ -251,16 +283,17 @@ async function copyDraft() {
       </div>
     </div>
 
-    <div class="issue-content">
+    <div :key="group" class="issue-content">
       <p v-if="!run" class="issue-empty">审核完成后在这里查看问题、原件依据和复算对照。</p>
-      <p v-else-if="!visible.length" class="issue-empty">
-        {{ items.length ? '没有符合当前筛选条件的条目。' : '本次审核未发现正式问题。' }}
+      <p v-else-if="!items.length" class="issue-empty">
+        {{ queued ? '本次审核没有待人工核实项。' : '本次审核未发现正式问题。' }}
       </p>
+      <p v-else-if="!visible.length" class="issue-empty">没有符合当前筛选条件的条目。</p>
       <ol v-else class="issue-list">
         <li v-for="{ item, observation, recordQuotePages, otherQuotes } in visibleCards" :key="item.item_id" class="issue-card"
           :class="{ selected: active === item.item_id }"
           :data-verdict="reviewVerdict(item)"
-          :data-priority="item.priority || 'P1'">
+          :data-priority="item.priority">
 
           <div class="card-header">
             <div class="card-title-row">
@@ -387,7 +420,7 @@ async function copyDraft() {
                   @change="toggleDraft(item.item_id, ($event.target as HTMLInputElement).checked)" />纳入退回补正草稿
               </label>
               <span v-else class="issue-inline-tip">判为「不通过」后可纳入退回补正草稿</span>
-              <button type="button" class="inline-save-btn"
+              <button v-if="reviewVerdict(item) !== 'PENDING'" type="button" class="inline-save-btn"
                 :disabled="!linked || Boolean(busy) || !hasUnsavedNote(item)"
                 @click="saveNote(item)">保存备注</button>
             </div>
@@ -399,12 +432,12 @@ async function copyDraft() {
         查看更多问题（剩余 {{ visible.length - limit }} 项）
       </button>
 
-      <div v-if="summary.confirmed > 0 && linked" class="issue-draft">
+      <div v-if="confirmedIds.length && linked" class="issue-draft">
         <div class="issue-draft-bar">
-          <span class="issue-draft-count">退回补正草稿：已选 {{ selectedConfirmedCount }} / {{ summary.confirmed }} 条确认问题</span>
+          <span class="issue-draft-count">退回补正草稿（两组合计）已选 {{ selected.size }} / {{ confirmedIds.length }} 条</span>
           <div class="issue-draft-actions">
             <button type="button" class="inline-save-btn" @click="toggleAllConfirmed">
-              {{ selectedConfirmedCount === summary.confirmed ? '清空已选' : '全选已确认问题' }}
+              {{ selected.size === confirmedIds.length ? '清空已选' : '全选两组已确认问题' }}
             </button>
             <button v-if="draft" type="button" class="inline-save-btn primary" @click="copyDraft">复制补正草稿</button>
           </div>
@@ -454,6 +487,32 @@ async function copyDraft() {
   text-decoration: none;
 }
 .export-md-link:hover { background: #e6f0fb; border-color: #93b8de; }
+.issue-groups {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  padding: 0 12px;
+  border-bottom: 1px solid var(--review-border);
+}
+.issue-groups button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 10px 0;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--review-muted);
+  font-size: 14px;
+  cursor: pointer;
+}
+.issue-groups button[aria-pressed="true"] {
+  color: var(--review-accent);
+  border-bottom-color: currentColor;
+  font-weight: 650;
+}
+.issue-groups strong { padding: 1px 7px; background: #edf2f9; border-radius: 10px; font-size: 12px; }
+.queue-note { margin: 10px 14px 0; color: #80530c; font-size: 13px; }
 .issue-total { color: var(--review-muted); font-size: 13px; font-variant-numeric: tabular-nums; }
 
 .issue-progress { padding: 8px 14px; border-bottom: 1px solid #e9eef4; background: #f8fafd; }

@@ -3,8 +3,8 @@
 set -euo pipefail
 umask 077
 root=/opt/db-assessment-filing-and-supervision-system/report-review-test
-registry=ghcr.io
-repository=ghcr.io/j-s-te/db-assessment-filing-and-supervision-system-report-review
+repository=jszn666test-registry-vpc.cn-hangzhou.cr.aliyuncs.com/full_lifecycle_management/db-assessment-filing-and-supervision-system
+legacy_repository=ghcr.io/j-s-te/db-assessment-filing-and-supervision-system-report-review
 project=db-assessment-report-review-test
 db_container=db-assessment-filing-and-supervision-system-test-postgres-1
 platform=db-assessment-filing-and-supervision-system-test-app-1
@@ -23,7 +23,11 @@ cd "$root"
 exec 9>>"$root/deploy.lock"
 flock -w 20 9
 
-valid_ref() { [[ "$1" == "$repository@"* && "${1#*@}" =~ ^sha256:[a-f0-9]{64}$ ]]; }
+# 只为迁移前的发布记录保留 GHCR 引用。新发布始终从固定的 VPC 仓库取镜像。
+valid_ref() {
+    [[ ( "${1%@*}" == "$repository" || "${1%@*}" == "$legacy_repository" ) &&
+       "${1#*@}" =~ ^sha256:[a-f0-9]{64}$ ]]
+}
 compose() {
     local image=$1
     shift
@@ -75,16 +79,19 @@ if [[ "$requested" == "$active" ]]; then
     exit
 fi
 
-if ! docker image inspect "$requested" >/dev/null 2>&1; then
-    IFS= read -r registry_user
-    IFS= read -r registry_token
-    [[ "$registry_user" =~ ^[A-Za-z0-9_-]{1,80}$ && -n "$registry_token" ]]
-    # 注册表登录只写入该次发布的独立 Docker 配置。
-    docker_config=$(mktemp -d)
-    trap 'if [[ -f "$docker_config/config.json" ]]; then unlink "$docker_config/config.json"; fi; rmdir "$docker_config"' EXIT
-    printf '%s\n' "$registry_token" | docker --config "$docker_config" login "$registry" -u "$registry_user" --password-stdin >/dev/null
-    unset registry_token
-    docker --config "$docker_config" pull "$requested"
+if [[ "${requested%@*}" == "$repository" ]]; then
+    if ! docker image inspect "$requested" >/dev/null 2>&1; then
+        # 沿用部署账号已有的 ACR 拉取凭据，在申请队列锁之前完成下载。
+        started=$SECONDS
+        timeout -k 10s 300s docker pull "$requested"
+        printf 'ACR 内网拉取耗时 %d 秒。\n' "$((SECONDS - started))"
+    fi
+    # 多个服务共用仓库，摘要本身不表明镜像属于哪个服务。
+    title=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.title"}}' "$requested")
+    [[ "$title" == report-review ]] || { echo '拒绝非报告审核镜像。' >&2; exit 1; }
+elif ! docker image inspect "$requested" >/dev/null 2>&1; then
+    echo '旧版 GHCR 回滚镜像已不在本机，保持当前服务。' >&2
+    exit 1
 fi
 [[ "$(compose "$requested" config --services)" == review ]]
 compose "$requested" run --rm --no-deps --pull never review report-review-config
@@ -94,7 +101,6 @@ compose "$requested" run --rm --no-deps --pull never review report-review-config
 gate_dir=$(mktemp -d)
 mkfifo "$gate_dir/query" "$gate_dir/result"
 exec 7<>"$gate_dir/query" 8<>"$gate_dir/result"
-docker_config=${docker_config:-}
 docker exec -i -e PGOPTIONS='-c statement_timeout=5000' "$db_container" \
     psql -XqAtw -v ON_ERROR_STOP=1 -U grade_business -d grade_business \
     <"$gate_dir/query" >"$gate_dir/result" 7>&- 8<&- 9>&- &
@@ -105,10 +111,6 @@ close_gate() {
     unlink "$gate_dir/query"
     unlink "$gate_dir/result"
     rmdir "$gate_dir"
-    if [[ -n "$docker_config" ]]; then
-        if [[ -f "$docker_config/config.json" ]]; then unlink "$docker_config/config.json"; fi
-        rmdir "$docker_config"
-    fi
 }
 trap close_gate EXIT
 trap 'exit 1' HUP INT TERM

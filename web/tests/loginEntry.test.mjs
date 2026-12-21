@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import {
-  cityFromLoginRoute, loginCityCode, loginDestination, rememberLoginCity,
-} from '../src/lib/loginEntry.ts'
+import { cityFromLoginRoute, loginCityCode, loginDestination, rememberLoginCity } from '../src/lib/loginEntry.ts'
 
 test('登录入口支持宁波、衢州和台州城市标识', () => {
   assert.equal(cityFromLoginRoute('ningbo'), 'ningbo')
@@ -14,6 +12,29 @@ test('登录入口支持宁波、衢州和台州城市标识', () => {
   assert.equal(loginCityCode('quzhou'), '330800')
   assert.equal(loginCityCode('taizhou'), '331000')
   assert.equal(loginCityCode(''), '')
+})
+
+test('审核登录回跳保留审核地址，优先使用会话城市，拒绝未知入口', t => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'sessionStorage')
+  const storage = new Map()
+  Object.defineProperty(globalThis, 'sessionStorage', { configurable: true, value: {
+    getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value),
+    removeItem: key => storage.delete(key),
+  } })
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'sessionStorage', previous)
+    else delete globalThis.sessionStorage
+  })
+  const review = '/review/#reports'
+  const query = '?redirect=' + encodeURIComponent(review)
+  rememberLoginCity('ningbo')
+  assert.equal(loginDestination(review), '/login/ningbo' + query)
+  assert.equal(loginDestination(review, '330800'), '/login/quzhou' + query)
+  assert.equal(loginDestination(review, '330200'), '/login/ningbo' + query)
+  assert.equal(loginDestination(review, ''), '/login' + query)
+  assert.equal(loginDestination(review, '//example.invalid'), '/login' + query)
+  rememberLoginCity('')
+  assert.equal(loginDestination(review), '/login' + query)
 })
 
 test('从有效会话恢复城市后，退出和过期回跳保留原入口与业务地址', () => {

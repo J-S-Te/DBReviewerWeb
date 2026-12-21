@@ -35,12 +35,16 @@ test('独立工作台不跨到备案，资料和下载走只读接口，会话�
   for (const route of ['reports', 'execution', 'issues', 'history']) {
     assert.deepEqual(entry.parseRoute('#' + route + '?report=' + report), { name: 'reports', reportID: '' })
   }
-  const pdf = { id: file, kind: 'report_file', size: 2345, fileName: '<b>样例</b>.pdf',
+  const pdf = { uploaderName: '<b>上传人</b>', areaName: '海曙区', id: file, kind: 'report_file', size: 2345, fileName: '<b>样例</b>.pdf',
     uploadedAt: '2026-12-15T22:00:00Z', latestRunStatus: 'PARSING' }
   const table = entry.uploadTable(entry.readUploadPage({ items: [pdf] }).items)
   assert.ok(table.includes('/reports/review-upload/' + file + '/ai-review'))
   assert.ok(table.includes('/api/v1/ai-review/uploads/' + file + '/pdf'))
   assert.match(table, /解析中/)
+  assert.match(table, /海曙区/)
+  assert.match(table, /&lt;b&gt;上传人&lt;\/b&gt;/)
+  assert.match(entry.uploadTable([{ ...pdf, areaName: undefined }]), /未分配辖区/)
+  assert.throws(() => entry.readUploadPage({ items: [{ ...pdf, uploaderName: {} }] }))
   assert.doesNotMatch(table, /<b>|平台办理|正式报告|备案/)
   assert.throws(() => entry.readUploadPage({ items: [{ id: report, systemName: '正式报告' }] }))
   assert.throws(() => entry.readUploadPage({ items: [{ ...pdf, kind: 'supporting' }] }))
@@ -67,6 +71,10 @@ test('审核包仅含审核页面、工作台、水印和 PDF 阅读器，不打
   assert.deepEqual((await readdir(join(outDir, 'review'))).sort(),
     ['integrated.html', 'review-platform.mjs', 'styles.css'])
   const assets = await readdir(join(outDir, 'assets'), { recursive: true })
+  const shell = await readFile(join(outDir, 'review/review-platform.mjs'), 'utf8')
+  const entry = assets.find(file => /^annotation-[a-z0-9_-]+[.]js$/i.test(file))
+  assert.ok(entry && shell.includes('/review-app/assets/' + entry))
+  assert.ok(modules.some(id => id.endsWith('/features/dataset/AnnotationWorkbench.vue')))
   assert.ok(assets.includes('screen-watermark-v3.mjs'))
   assert.ok(assets.includes('screen-watermark-v2.css'))
   assert.ok(assets.some(file => file.endsWith('/pdf.worker.mjs')))

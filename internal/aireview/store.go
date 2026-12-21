@@ -381,11 +381,12 @@ func (s *Service) execute(parent context.Context, j Job, token string) {
       status=CASE WHEN cancel_requested THEN 'CANCELLED' ELSE $3 END,
       failure_code=CASE WHEN cancel_requested THEN '' ELSE $4 END,
       result=CASE WHEN cancel_requested THEN NULL ELSE $5::jsonb END,
+      appendix_d_snapshot=CASE WHEN cancel_requested OR $5::jsonb IS NULL THEN NULL ELSE $8::jsonb END,
       publication_sha256=NULLIF($6,''),result_sha256=CASE WHEN cancel_requested THEN NULL ELSE NULLIF($7,'') END,
       lease_until=NULL,finished_at=now()
       WHERE id=$1 AND claim_token=$2 AND status IN ('PARSING','REVIEWING','VALIDATING')
       AND ($3 NOT IN ('COMPLETED','COMPLETED_WITH_GAPS') OR lease_until>now() OR cancel_requested) RETURNING id,status)
-      INSERT INTO report_ai_review_events(run_id,stage) SELECT id,status FROM changed`, j.ID, token, status, failure, result, output.PublicationSHA256, resultSHA256)
+      INSERT INTO report_ai_review_events(run_id,stage) SELECT id,status FROM changed`, j.ID, token, status, failure, result, output.PublicationSHA256, resultSHA256, output.appendix)
 	if saveErr != nil {
 		slog.Error("报告审核终态未持久化", "run_id", j.ID, "error_type", fmt.Sprintf("%T", saveErr))
 	} else if tag.RowsAffected() != 1 {

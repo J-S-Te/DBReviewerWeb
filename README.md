@@ -9,13 +9,14 @@
 | 管理端 | 登录后选择业务管理 | 审阅材料、审核报告、跟进整改、查看审计记录。全平台用户管理仅限系统管理员。 |
 | 服务机构端 | `/institution/workbench` | 办理机构范围内的申报协作、实施登记、评估报告、补正和复测。 |
 | 运营者端 | `/operator/workbench` | 办理本单位的申报、变更和注销，查看整改、监督检查和公告。首报时可选填服务机构。支持[智能备案填报助手](docs/business/BUSINESS_OPERATOR_FILING.md#智能备案填报助手)。 |
-| M8 AI 智能审核 | `/review/` | 独立部署时只列本人上传的 PDF，沿用平台登录与角色权限。正式报告从评估管理进入。 |
+| [AI 数据中心与专家标注](docs/business/ai-dataset.md) | `/review/#annotation`、`/system/dataset` | AI 智能审核内核对原文和双人盲审。系统管理内接入审核结果、冻结和下载数据集。仅系统管理员可见。 |
+| M8 AI 智能审核 | `/review/` | 独立部署时按辖区展示独立上传的 PDF，系统管理员可见全部，沿用平台登录与角色权限。正式报告从评估管理进入。 |
 
 从管理员分配的入口登录。通用入口为 `/login`。本级监管员可查看本级及全部下属分区的业务，分区监管员只看本分区。不同上级范围之间相互隔离。工作日历、标签、屏幕水印和知识库由全平台共享。
 
 平台负责材料授权、任务排队、原文定位和人工复核。独立审核服务负责提取证据并生成预审结果。接入方式见[平台运行说明](docs/deployment/platform.md)。
 
-M8 报告审核可[独立构建和部署](docs/review/report-review-independent-release.md)，沿用 Web 登录、前端组件和数据权限。独立上传的 PDF 按账号保存，不进入正式报告目录。
+M8 报告审核可[独立构建和部署](docs/review/report-review-independent-release.md)，沿用 Web 登录、前端组件和数据权限。独立上传的 PDF 保留上传人并固定上传时的辖区，不进入正式报告目录。市级监管员可看全市，区县监管员只看本区县。无辖区记录仅系统管理员可见。
 
 ## 本地启动
 
@@ -56,6 +57,7 @@ pnpm --dir web build:review
 
 - 项目以 `main` 为长期分支。改动通过短期分支提交 PR，合入后清理对应分支。
 - Web 流水线（`ci-cd.yml`） 按变更选择测试。需要发布的变更合入 `main` 并通过检查后，自动发布到 GitHub `test` 环境。仅改文档、设计、申报模板或独立审核专属文件时不发布 Web。测试环境的 `DEEPSEEK_API_KEY` 从 GitHub Actions Secrets 注入。
+- 备案审核仓库为私有时，主分支推送联测支持临时的 `FILING_REVIEWER_ARCHIVE_URL` Actions Secret。使用 GitHub 为该仓库当前 main 完整提交号签发的短时 tarball 链接，联测核对归档提交号和回执契约。不要提交链接或个人令牌。凭据过期后需重新授权。
 - 独立报告审核流水线（`report-review-test.yml`） 在相关 PR 验证审核路由、会话、前端和专用镜像。从 `main` 手动选择预构建、发布、启用或回滚。详见[独立发布说明](docs/review/report-review-independent-release.md)。
 - 内网 Ubuntu 由 Gitea Runner 发布，使用独立的业务数据库与附件目录。[内网发布说明](docs/deployment/platform.md#gitea-发布到-ubuntu)
 

@@ -194,7 +194,7 @@ func sensitiveRead(method, path string) bool {
 	if method != http.MethodGet || strings.Contains(path, "/ai-review") {
 		return false
 	}
-	if strings.HasSuffix(path, "/export") || strings.Contains(path, "/attachments") {
+	if strings.HasPrefix(path, "/api/v1/admin/dataset/tasks/") || strings.HasSuffix(path, "/export") || strings.Contains(path, "/attachments") {
 		return true
 	}
 	for _, suffix := range []string{"/original", "/pdf-stream", "/text", "/download", "/receipt", "/pdf"} {

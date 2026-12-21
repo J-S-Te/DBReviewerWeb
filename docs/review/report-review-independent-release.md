@@ -10,18 +10,22 @@
 
 审核保留 `/review/`、独立上传、对照审阅、结果和原件的既有地址。审核页面的 Vue 和 PDF.js 资源使用 `/review-app/assets/`。首页、报告目录、材料和知识条目的读取在审核进程内复用既有平台会话和权限检查，因此平台进程切换时已登录用户可以继续审核。登录、改密、账号与材料的业务维护仍由平台负责。两个服务仍共用 PostgreSQL 的业务资料和会话契约，共享库或边缘代理故障会同时影响两侧。
 
-审核进程只核验已有审核迁移，不执行平台迁移。部署管理员给审核进程提供单独的数据库角色。它需要读平台鉴权及报告目录所用数据、更新会话最后访问时间，以及读写审核表和记录权限审计。迁移 136 封装原材料版本事务锁，审核角色只执行该锁定函数，对 `business_cases` 保持只读。测试服角色授权清单见 [report-review-test-grants.sql](../../deploy/report-review-test-grants.sql)。在隔离数据库已核验审核连接为普通角色，可读取会话、报告目录、知识库和合成原件，不能修改报告表或读取账号密码摘要。正式切换前仍须在目标库核对角色及有效权限。
+审核进程只核验已有审核迁移，不执行平台迁移。部署管理员给审核进程提供单独的数据库角色。它需要读平台鉴权及报告目录所用数据、更新会话最后访问时间，以及读写审核表和记录权限审计。迁移 143 封装原材料版本事务锁，审核角色只执行该锁定函数，对 `business_cases` 保持只读。测试服角色授权清单见 [report-review-test-grants.sql](../../deploy/report-review-test-grants.sql)。在隔离数据库已核验审核连接为普通角色，可读取会话、报告目录、知识库和合成原件，不能修改报告表或读取账号密码摘要。正式切换前仍须在目标库核对角色及有效权限。
 
 ## 前端与权限
+
+平台先应用迁移 150 和 151，再更新独立审核镜像。独立审核服务启动核验迁移 151，并在新的报告审核完成后写入同表附录 D 快照。管理员可在审核导航进入标注工作台。标注界面按需载入，数据请求由同源入口转给平台的 `/api/v1/admin/dataset/`，不向审核数据库角色授予数据集表权限。主平台停机时标注不可用，既有报告审核仍由独立服务提供。
 
 在仓库根目录安装 Web 锁定依赖后运行 `pnpm --dir web build:review`。输出 `web/dist-report-review/`，与平台默认的 `web/dist/` 分开。独立镜像只复制前者。独立进程 `report-review-serve` 和 `report-review-standby` 默认使用前者并监听 `127.0.0.1:18461`。显式配置的 `GRADE_BUSINESS_WEB_DIR`、`GRADE_BUSINESS_ADDR` 仍优先，不能指向平台构建目录或占用平台端口。
 
 [审核入口](../../web/src/report-review/main.ts)复用 Web 的 Vue 页面、基础样式、会话、权限校验和屏幕水印。已登录用户的工作台、上传记录、原件预览与审核任务只访问审核进程。统一登录、首次改密和主动返回平台需要平台在线。正式报告审批和材料维护仍从平台进入。
 
-- 独立报告目录只读取当前账号的上传记录与最近审核状态。系统管理员仍可上传 PDF，监管员仍从 Web 测评管理按辖区进入正式报告审阅。工作台不列出正式报告，也不请求办理记录。
+- 独立报告目录按上传时的辖区共享，系统管理员可看全部，市级监管员可看全市，区县监管员可看本区县。工作台不列出正式报告，正式报告仍从测评管理进入。
+- 部署支持待人工核实项判定的版本前，平台需应用[迁移 149](../../migrations/149_report_review_decision_ids.sql)，以支持短条目标识。独立审核服务启动时检查迁移登记。
+- 平台先应用[迁移 146](../../migrations/146_report_review_upload_area.sql)，再启用同版审核服务。核对审核角色能读取上传表的辖区列和账号显示名，并能登记原件。切换期间暂停旧服务上传，避免继续生成无辖区记录。无辖区的历史记录和管理员上传仅系统管理员可见。平台登录路由与审核页面需一起更新以支持会话过期后的城市回跳。
 - 审核进程不再提供 `GET /api/v1/ai-review/read/reports` 目录。Web 中正式报告的单份资料读取和附件下载仍使用 `/api/v1/ai-review/read/`。[迁移 144](../../migrations/144_report_review_watermark_read.sql)在 public 模式下为已获审核任务插入权的测试服角色补充 `screen_watermark_settings` 的 `text`、`version` 两列读取权限。首次交接仍需核对[授权清单](../../deploy/report-review-test-grants.sql)。审核服务只开放 `GET /api/v1/ai-review/read/screen-watermark` 及对应 HEAD，文案设置仍留在主平台。
 - [迁移 145](../../migrations/145_report_review_session_read.sql) 仅向已接管审核的测试角色补充账号有效期和单位归属关联列的读取权，用于核验现有会话。旧版使用过的同内容迁移保留原登记，新旧版本均可验证，旧审计表保留供回退使用。
-- 可运行 `pnpm --dir web test tests/reportReviewIndependent.test.mjs` 校验构建产物及接口分流。切换验收时从“上传与记录”打开本人 PDF，确认“返回报告审核”可看到本人原件，正式目录不新增记录。
+- 可运行 `pnpm --dir web test tests/reportReviewIndependent.test.mjs` 校验构建产物及接口分流。切换验收时使用两地市及同市不同区县的合成账号验证目录、原件、结果和下载权限，确认管理员可查看全部且正式目录不新增记录。
 
 ## 独立流水线
 
@@ -31,6 +35,10 @@
 涉及共享前端、权限、迁移、Go 依赖或 Docker 忽略规则时，PR 还需验证审核镜像。
 
 GitHub Actions `report-review-test` 在相关 PR 中执行独立路由、原会话和生命周期测试。部署从 `main` 手动触发。选择 `publish` 构建专用镜像并按摘要发布，选择 `rollback` 恢复该审核服务记录的上一摘要。首次交接可先执行 `package` 预构建，交接窗口内用 `activate` 和该摘要启用，避免等待镜像构建。平台发布不会调用审核工作流。仅审核目录及其专属前端、镜像和部署文件变更会跳过平台镜像发布。
+
+审核镜像复用平台已有的杭州阿里云 ACR 仓库。构建任务使用仓库变量 `ACR_PUSH_REGISTRY`、`ACR_PULL_REGISTRY`、`ACR_NAMESPACE`、`ACR_REPOSITORY` 和密钥 `ACR_USERNAME`、`ACR_PASSWORD`，从公网推送 `report-review-<提交 SHA>-<运行编号>-<尝试次数>`。平台回滚查询排除该前缀。启用镜像只传递不可变摘要，测试服使用部署账号已有的 ACR 登录配置走 VPC 内网拉取。脚本在锁定队列前核对 `org.opencontainers.image.title=report-review`，下载超时或服务标识不符时保持当前服务。
+
+首次迁移时，先核对测试服 `state` 与运行容器一致，确认旧版 GHCR 镜像在本机并保留缓存。部署管理员在发布锁保护下更新主机的 `report-review-test.sh`，再运行 `publish` 或用 ACR 构建摘要执行 `activate`。只有历史状态可引用原 GHCR 镜像，跨仓库回滚使用本地镜像。只要 `state` 仍包含 GHCR 引用，就不要清理对应缓存。回滚用的镜像不可用时，脚本会在切换前退出。
 
 在独立 GitHub 环境 `report-review-test` 配置 `REVIEW_DEPLOY_TARGET` 变量，以及 `REVIEW_DEPLOY_KEY`、`REVIEW_DEPLOY_KNOWN_HOSTS` 密钥。审核 SSH 密钥必须绑定仓库内 `deploy/report-review-test.sh` 对应的主机受限命令。它只接受审核镜像的发布或回退命令，固定操作 `db-assessment-report-review-test` 项目。部署脚本和 Compose 配置由部署管理员预装在 `/opt/db-assessment-filing-and-supervision-system/report-review-test`。平台现有 SSH 凭据若仍接受任意远程脚本，只能证明正常发布流程隔离，不能作为主机权限隔离的验收依据。
 

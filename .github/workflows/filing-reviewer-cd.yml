@@ -1,0 +1,236 @@
+name: Filing reviewer test CD
+on:
+  workflow_run:
+    workflows: [grade-business-ci-cd]
+    branches: [main]
+    types: [completed]
+  schedule:
+    - cron: '7,37 * * * *'
+  workflow_dispatch:
+    inputs:
+      reviewer_sha:
+        description: 审核仓 main 的完整提交 SHA，留空时检查最新可发布版本
+        required: false
+        type: string
+      model_check:
+        description: 仅对指定的已上线审核版本运行合成文本与图像验收，会实际调用模型
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  actions: read
+  contents: read
+
+# 避免与平台已有的 main 发布队列共用 pending 名额。服务器切换再共用文件锁。
+concurrency:
+  group: filing-reviewer-test
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    if: >-
+      github.repository == 'J-S-Te/DBReviewerWeb' && github.ref == 'refs/heads/main' &&
+      vars.FILING_REVIEWER_CD == 'true' &&
+      (github.event_name != 'workflow_run' ||
+       (github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_sha == github.sha))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      platform: ${{ steps.select.outputs.platform }}
+      sha: ${{ steps.select.outputs.sha }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - id: select
+        env:
+          REQUESTED_REVIEW_SHA: ${{ inputs.reviewer_sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 deploy/filing_release.py >> "$GITHUB_OUTPUT"
+          if [[ "${{ inputs.model_check || false }}" == true ]]; then
+            [[ -n "$REQUESTED_REVIEW_SHA" ]] && grep -Fxq "sha=$REQUESTED_REVIEW_SHA" "$GITHUB_OUTPUT" ||
+              { echo '指定审核版本未通过当前发布检查' >&2; exit 1; }
+          fi
+
+  release:
+    needs: resolve
+    if: needs.resolve.outputs.sha != ''
+    environment: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 65
+    env:
+      PLATFORM_SHA: ${{ needs.resolve.outputs.platform }}
+      REVIEW_AUDIT_CALL_CONTENT: ${{ vars.REVIEW_AUDIT_CALL_CONTENT || 'false' }}
+      REVIEW_SHA: ${{ needs.resolve.outputs.sha }}
+      DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+      DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+      DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+      DEPLOY_PATH: ${{ vars.DEPLOY_PATH }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - name: 核对运行平台并跳过已发布版本
+        id: state
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          REVIEW_SERVICE_TOKEN: ${{ secrets.REVIEW_SERVICE_TOKEN }}
+        run: |
+          if [[ "${{ inputs.model_check || false }}" == true ]]; then
+            bash deploy/filing-ssh.sh model-check
+            echo "合成文本与图像验收通过，平台 $PLATFORM_SHA，审核 $REVIEW_SHA" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          current=$(bash deploy/filing-ssh.sh probe)
+          route=${current#refresh:}
+          [[ "$route" == none || "$route" =~ ^[a-f0-9]{40}\ (1[89]44[67])$ ]] || exit 1
+          if [[ "${current% *}" == "$REVIEW_SHA" ]]; then
+            echo "已核验 $REVIEW_SHA，无需发布。" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "expected=$route" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        if: steps.state.outputs.expected != ''
+        with:
+          repository: J-S-Te/DBFilingReviewer
+          ref: ${{ env.REVIEW_SHA }}
+          path: engine
+          fetch-depth: 0
+          persist-credentials: false
+      - name: 解析审核镜像的共享仓库地址和专属标签
+        if: steps.state.outputs.expected != ''
+        id: refs
+        env:
+          ACR_PUSH_REGISTRY: ${{ vars.ACR_PUSH_REGISTRY }}
+          ACR_PULL_REGISTRY: ${{ vars.ACR_PULL_REGISTRY }}
+          ACR_NAMESPACE: ${{ vars.ACR_NAMESPACE }}
+          ACR_REPOSITORY: ${{ vars.ACR_REPOSITORY }}
+        run: python3 -B deploy/github_test_images.py reviewer >> "$GITHUB_OUTPUT"
+      - name: 核对审核提交与历史推送回执
+        if: steps.state.outputs.expected != ''
+        id: receipt
+        env:
+          EXPECTED: ${{ steps.state.outputs.expected }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(git -C engine rev-parse HEAD)" = "$REVIEW_SHA"
+          if [[ "$EXPECTED" != none ]]; then
+            git -C engine merge-base --is-ancestor "${EXPECTED% *}" "$REVIEW_SHA"
+          fi
+          python3 -B deploy/filing_release.py --receipt >> "$GITHUB_OUTPUT"
+      - name: 按已核实的同版摘要取回待验收镜像
+        if: steps.receipt.outputs.digest != ''
+        id: restore
+        env:
+          DIGEST: ${{ steps.receipt.outputs.digest }}
+          PUSH: ${{ vars.ACR_PUSH_REGISTRY }}
+          ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
+          ACR_PASSWORD: ${{ secrets.ACR_PASSWORD }}
+          TAG: ${{ steps.refs.outputs.push_tag }}
+          PULL: ${{ steps.refs.outputs.pull_image }}
+        run: |
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 1
+          ref="${TAG%:*}@$DIGEST"
+          printf '%s' "$ACR_PASSWORD" | docker login "$PUSH" -u "$ACR_USERNAME" --password-stdin
+          trap 'docker logout "$PUSH"' EXIT
+          if ! docker pull --platform linux/amd64 "$ref" 2>"$RUNNER_TEMP/pull.log"; then
+            if grep -qi 'manifest unknown' "$RUNNER_TEMP/pull.log"; then
+              echo '已归档的镜像已清理，重新构建'
+              exit 0
+            fi
+            echo '取回同版审核镜像失败，停止切换' >&2
+            exit 1
+          fi
+          title=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.title"}}' "$ref")
+          revision=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$ref")
+          [[ "$title" == DBFilingReviewer && "$revision" == "$REVIEW_SHA" ]] || exit 1
+          docker tag "$ref" "$TAG"
+          echo "ref=$PULL@$DIGEST" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+        if: steps.state.outputs.expected != '' && steps.restore.outputs.ref == ''
+      - name: 缓存审核服务依赖并载入待验收镜像
+        if: steps.state.outputs.expected != '' && steps.restore.outputs.ref == ''
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: engine
+          platforms: linux/amd64
+          build-args: REVISION=${{ env.REVIEW_SHA }}
+          labels: org.opencontainers.image.title=DBFilingReviewer
+          tags: ${{ steps.refs.outputs.push_tag }}
+          load: true
+          push: false
+          cache-from: type=gha,scope=filing-reviewer-linux-amd64
+          cache-to: type=gha,scope=filing-reviewer-linux-amd64,mode=max
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        if: steps.state.outputs.expected != ''
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: 用平台实际调用端验证镜像，仅发送未授权外发的合成文档
+        id: tested
+        if: steps.state.outputs.expected != ''
+        env:
+          TAG: ${{ steps.refs.outputs.push_tag }}
+        run: |
+          tested=$(docker image inspect --format '{{.Id}}' "$TAG")
+          [[ "$tested" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 1
+          echo "image=$tested" >> "$GITHUB_OUTPUT"
+          export REVIEW_SERVICE_TOKEN=$(openssl rand -hex 32)
+          # 与 test 一样加载镜像内的配置，离线联测只给合成凭据。
+          id=$(docker run -d -p 127.0.0.1::18446 -e REVIEW_SERVICE_TOKEN \
+            --mount type=volume,dst=/var/lib/reviewer -e REVIEW_CACHE_DIR=/var/lib/reviewer/cache \
+            -e REVIEW_MODEL_CONFIG=/etc/reviewer/deepseek.json \
+            -e DEEPSEEK_API_KEY=offline-fixture "$tested")
+          trap 'docker rm -fv "$id"' EXIT
+          port=$(docker port "$id" 18446/tcp | cut -d: -f2)
+          curl --retry-all-errors --retry-delay 1 --retry 5 -fsS "http://127.0.0.1:$port/readyz"
+          export REVIEW_SERVICE_URL="http://127.0.0.1:$port"
+          python3 deploy/filing-smoke.py "$port" "$REVIEW_SHA" --model
+          REVIEWER_TEST_PORT="$port" REVIEWER_TEST_TOKEN="$REVIEW_SERVICE_TOKEN" \
+            REVIEWER_TEST_REVISION="$REVIEW_SHA" \
+            go test -count=1 ./internal/precheck -run '^TestReviewerOfflinePair$'
+      - name: 按审核专属标签推送共享 ACR 仓库并固定摘要
+        if: steps.state.outputs.expected != '' && steps.restore.outputs.ref == ''
+        id: push
+        timeout-minutes: 23
+        env:
+          PUSH: ${{ vars.ACR_PUSH_REGISTRY }}
+          ACR_USERNAME: ${{ secrets.ACR_USERNAME }}
+          ACR_PASSWORD: ${{ secrets.ACR_PASSWORD }}
+          TAG: ${{ steps.refs.outputs.push_tag }}
+          PULL: ${{ steps.refs.outputs.pull_image }}
+          TESTED_IMAGE: ${{ steps.tested.outputs.image }}
+        run: |
+          set -euo pipefail
+          trap 'docker logout "$PUSH"' EXIT
+          printf '%s' "$ACR_PASSWORD" | timeout 45s docker login "$PUSH" -u "$ACR_USERNAME" --password-stdin
+          unset ACR_PASSWORD ACR_USERNAME
+          python3 -B deploy/filing_push.py
+      - name: 验收备用槽并再次核实双仓版本后切换
+        if: steps.state.outputs.expected != ''
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          REVIEW_SERVICE_TOKEN: ${{ secrets.REVIEW_SERVICE_TOKEN }}
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          DEEPSEEK_VISION_MODEL: ${{ secrets.DEEPSEEK_VISION_MODEL }}
+          DEEPSEEK_BASE_URL: ${{ vars.DEEPSEEK_BASE_URL }}
+          EXPECTED: ${{ steps.state.outputs.expected }}
+          IMAGE_REF: ${{ steps.restore.outputs.ref || steps.push.outputs.ref }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd deploy
+          for phase in stage activate; do
+            code=0
+            python3 filing_release.py --expect "$REVIEW_SHA" || code=$?
+            if [[ "$code" == 3 ]]; then exit 0; fi
+            if [[ "$code" != 0 ]]; then exit "$code"; fi
+            bash filing-ssh.sh "$phase"
+          done
+          echo "平台 $PLATFORM_SHA，审核 $REVIEW_SHA，镜像 $IMAGE_REF" >> "$GITHUB_STEP_SUMMARY"

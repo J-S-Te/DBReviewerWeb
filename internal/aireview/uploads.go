@@ -20,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"grade-business/internal/access"
 	"grade-business/internal/cases"
+	"grade-business/internal/geoarea"
 	"grade-business/internal/httpx"
 )
 
@@ -32,6 +33,8 @@ type reviewUpload struct {
 
 type reviewUploadSummary struct {
 	cases.Attachment
+	UploaderName    string     `json:"uploaderName"`
+	AreaName        string     `json:"areaName,omitempty"`
 	LatestRunStatus string     `json:"latestRunStatus,omitempty"`
 	LatestRunAt     *time.Time `json:"latestRunAt,omitempty"`
 }
@@ -86,7 +89,7 @@ func parseUploadFilter(raw string) (uploadFilter, error) {
 	return f, nil
 }
 
-// listUploadsHTTP 用途：按本人独立上传的 PDF 和最近审核状态分页。
+// listUploadsHTTP 用途：按授权辖区和最近审核状态分页查询独立上传记录。
 // 参数：w、r 为受平台会话保护的响应和查询请求。
 // 返回值：无，存在下一页时返回本页末条上传标识。
 func (s *Service) listUploadsHTTP(w http.ResponseWriter, r *http.Request) {
@@ -107,7 +110,7 @@ func (s *Service) listUploadsHTTP(w http.ResponseWriter, r *http.Request) {
 	reply(w, 200, page, err)
 }
 
-// listUploads 用途：只查当前账号的上传记录和最近任务，同一时间按标识稳定排序。
+// listUploads 用途：查询授权范围内的上传记录和最近任务，同一时间按标识稳定排序。
 // 参数：ctx 提供登录账号和取消信号，f 为校验过的筛选与翻页条件。
 // 返回值：多读一条用于识别下一页，越权游标无结果，读取错误向上传递。
 func (s *Service) listUploads(ctx context.Context, f uploadFilter) ([]reviewUploadSummary, error) {
@@ -119,44 +122,54 @@ func (s *Service) listUploads(ctx context.Context, f uploadFilter) ([]reviewUplo
 		return nil, ErrUnavailable
 	}
 	rows, err := s.db.Query(ctx, `SELECT u.id::text, u.file_name, u.source_bytes, u.uploaded_at,
-		COALESCE(r.status, ''), r.created_at
+		a.display_name, COALESCE(u.area_code, ''), COALESCE(r.status, ''), r.created_at
 		FROM report_ai_review_uploads u
+		JOIN access_accounts a ON a.id=u.owner_id
 		LEFT JOIN LATERAL (
 			SELECT status, created_at FROM report_ai_review_runs
 			WHERE upload_id = u.id
 			ORDER BY created_at DESC, id DESC
 			LIMIT 1
 		) r ON true
-		WHERE u.owner_id = $1
+		WHERE `+access.ReviewUploadScope("$1")+`
 		  AND ($2 = '' OR strpos(lower(u.file_name), lower($2)) > 0)
 		  AND ($3 = '' OR COALESCE(r.status, 'NEW') = $3)
 		  AND ($4::text = '' OR (u.uploaded_at, u.id) < (
-			SELECT uploaded_at, id FROM report_ai_review_uploads
-			WHERE owner_id = $1 AND id = NULLIF($4::text, '')::uuid
+			SELECT u.uploaded_at, u.id FROM report_ai_review_uploads u
+			WHERE `+access.ReviewUploadScope("$1")+` AND u.id = NULLIF($4::text, '')::uuid
 		  ))
 		ORDER BY u.uploaded_at DESC, u.id DESC
-		LIMIT $5`, actor.ID, f.keyword, f.status, f.cursor, f.limit+1)
+		LIMIT $5`, access.Districts(ctx), f.keyword, f.status, f.cursor, f.limit+1)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
+	areas := geoarea.RegulatorAreas()
 	items := []reviewUploadSummary{}
 	for rows.Next() {
 		item := reviewUploadSummary{Attachment: cases.Attachment{Kind: "report_file"}}
-		if err = rows.Scan(&item.ID, &item.FileName, &item.Size, &item.UploadedAt, &item.LatestRunStatus, &item.LatestRunAt); err != nil {
+		var areaCode string
+		err = rows.Scan(&item.ID, &item.FileName, &item.Size, &item.UploadedAt,
+			&item.UploaderName, &areaCode, &item.LatestRunStatus, &item.LatestRunAt)
+		if err != nil {
 			return nil, err
 		}
+		item.AreaName = areas[areaCode]
 		items = append(items, item)
 	}
 	return items, rows.Err()
 }
 
-// uploadHTTP 用途：接收一份独立审核 PDF，并返回当前账号私有的材料标识。
+// uploadHTTP 用途：接收一份独立审核 PDF，按上传时的辖区登记材料。
 // 参数：w、r 为受平台会话保护的响应和单文件上传请求。
 // 返回值：无。原文件及幂等重试通过校验后才能登记。
 func (s *Service) uploadHTTP(w http.ResponseWriter, r *http.Request) {
 	actor, ok := access.Current(r.Context())
 	if !ok || (actor.Role != access.SystemAdmin && actor.Role != access.Regulator) {
+		reply(w, 0, nil, ErrNotFound)
+		return
+	}
+	if actor.Role == access.Regulator && access.RegulatorAreaNames(r.Context())[actor.AreaCode] == "" {
 		reply(w, 0, nil, ErrNotFound)
 		return
 	}
@@ -171,7 +184,7 @@ func (s *Service) uploadHTTP(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, 400, "invalid_upload", "请选择一份 PDF 报告。")
 		return
 	}
-	upload, err := s.saveUpload(r.Context(), actor.ID, values.Get("requestId"), reader)
+	upload, err := s.saveUpload(r.Context(), actor, values.Get("requestId"), reader)
 	var limit *http.MaxBytesError
 	switch {
 	case errors.Is(err, cases.ErrFileSize), errors.As(err, &limit):
@@ -179,17 +192,17 @@ func (s *Service) uploadHTTP(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, cases.ErrFileType), errors.Is(err, ErrInput):
 		httpx.Error(w, 400, "invalid_upload", "请选择一份完整的 PDF 报告。")
 	case errors.Is(err, ErrConflict):
-		httpx.Error(w, 409, "upload_conflict", "本次上传的文件已变化，请重新选择。")
+		httpx.Error(w, 409, "upload_conflict", "本次上传的文件或辖区已变化，请重新选择。")
 	default:
 		reply(w, 201, upload.Attachment, err)
 	}
 }
 
 // saveUpload 用途：流式验证 PDF、冻结内容摘要并按账号登记可重试的上传。
-// 参数：ctx 控制请求，owner 与 key 分别为已鉴权账号和上传标识，reader 返回本次上传文件。
+// 参数：ctx 控制请求，actor 为已鉴权的上传人及辖区，key 为上传标识，reader 提供文件。
 // 返回值：冻结原件或同文件的已登记回执，格式、冲突或存储错误时拒绝登记。
 // 副作用：明确失败时清理本次文件，提交结果不明时保留可能已登记的原件。
-func (s *Service) saveUpload(ctx context.Context, owner, key string, reader *multipart.Reader) (reviewUpload, error) {
+func (s *Service) saveUpload(ctx context.Context, actor access.Principal, key string, reader *multipart.Reader) (reviewUpload, error) {
 	if s.root == "" {
 		return reviewUpload{}, ErrUnavailable
 	}
@@ -232,16 +245,20 @@ func (s *Service) saveUpload(ctx context.Context, owner, key string, reader *mul
 	upload.digest = hex.EncodeToString(hash.Sum(nil))
 	keep = true
 	err = s.db.QueryRow(ctx, `INSERT INTO report_ai_review_uploads
-		(id,owner_id,request_id,file_name,source_sha256,source_bytes)
-		VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(owner_id,request_id) DO NOTHING RETURNING uploaded_at`,
-		id, owner, key, upload.FileName, upload.digest, upload.Size).Scan(&upload.UploadedAt)
+		(id,owner_id,request_id,file_name,source_sha256,source_bytes,area_code)
+		VALUES($1,$2,$3,$4,$5,$6,NULLIF($7,'')) ON CONFLICT(owner_id,request_id) DO NOTHING RETURNING uploaded_at`,
+		id, actor.ID, key, upload.FileName, upload.digest, upload.Size, actor.AreaCode).Scan(&upload.UploadedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		keep = false
 		var prior reviewUpload
 		prior.Kind = upload.Kind
 		err = s.db.QueryRow(ctx, `SELECT id::text,file_name,source_sha256,source_bytes,uploaded_at
-			FROM report_ai_review_uploads WHERE owner_id=$1 AND request_id=$2`, owner, key).
+			FROM report_ai_review_uploads WHERE owner_id=$1 AND request_id=$2
+			AND area_code IS NOT DISTINCT FROM NULLIF($3,'')`, actor.ID, key, actor.AreaCode).
 			Scan(&prior.ID, &prior.FileName, &prior.digest, &prior.Size, &prior.UploadedAt)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return reviewUpload{}, ErrConflict
+		}
 		if err == nil && (prior.FileName != upload.FileName || prior.digest != upload.digest || prior.Size != upload.Size) {
 			return reviewUpload{}, ErrConflict
 		}
@@ -256,9 +273,9 @@ func (s *Service) saveUpload(ctx context.Context, owner, key string, reader *mul
 
 func (s *Service) uploadFile(id string) string { return filepath.Join(s.root, "uploads", id+".pdf") }
 
-// readUpload 用途：按当前审核账号读取其独立原件元数据。
+// readUpload 用途：按当前授权范围读取独立原件元数据。
 // 参数：ctx 提供平台身份，id 为服务器登记的材料标识。
-// 返回值：私有原件，未知标识或非本人访问返回 ErrNotFound。
+// 返回值：可访问的原件，未知标识或越权访问返回 ErrNotFound。
 func (s *Service) readUpload(ctx context.Context, id string) (reviewUpload, error) {
 	actor, ok := access.Current(ctx)
 	if !ok || (actor.Role != access.SystemAdmin && actor.Role != access.Regulator) || !validID(id) {
@@ -266,12 +283,12 @@ func (s *Service) readUpload(ctx context.Context, id string) (reviewUpload, erro
 	}
 	upload := reviewUpload{Attachment: cases.Attachment{ID: id, Kind: "report_file"}}
 	err := s.db.QueryRow(ctx, `SELECT file_name,source_bytes,source_sha256,uploaded_at
-		FROM report_ai_review_uploads WHERE id=$1 AND owner_id=$2`, id, actor.ID).
+		FROM report_ai_review_uploads u WHERE id=$1 AND `+access.ReviewUploadScope("$2"), id, access.Districts(ctx)).
 		Scan(&upload.FileName, &upload.Size, &upload.digest, &upload.UploadedAt)
 	return upload, sourceError(err)
 }
 
-// reviewSource 用途：优先按上传账号解析原件，独立任务不依赖平台办件表。
+// reviewSource 用途：优先按授权辖区解析原件，独立任务不依赖平台办件表。
 // 参数：ctx 为当前账号上下文，id 为报告或上传标识。
 // 返回值：材料版本和可选的独立原件，访问受对应业务权限约束。
 func (s *Service) reviewSource(ctx context.Context, id string) (int64, *reviewUpload, error) {

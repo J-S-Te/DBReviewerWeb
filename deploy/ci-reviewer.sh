@@ -2,7 +2,12 @@
 # 由 test-go 步骤在当前 shell 加载。只用一次性凭据和回环地址，不加载模型配置。
 set -euo pipefail
 : "${RUNNER_TEMP:?}" "${REVIEWER_SHA:?}"
-[[ "$REVIEWER_SHA" =~ ^[0-9a-f]{40}$ && "$(git -C ci-reviewer rev-parse HEAD)" == "$REVIEWER_SHA" ]]
+[[ "$REVIEWER_SHA" =~ ^[0-9a-f]{40}$ ]]
+if [[ -d ci-reviewer/.git ]]; then
+  [[ "$(git -C ci-reviewer rev-parse HEAD)" == "$REVIEWER_SHA" ]]
+else
+  [[ "$(cat "$RUNNER_TEMP/filing-archive.commit")" == "$REVIEWER_SHA" ]]
+fi
 review_dir=$(mktemp -d "$RUNNER_TEMP/reviewer.XXXXXXXX")
 (
   cd ci-reviewer

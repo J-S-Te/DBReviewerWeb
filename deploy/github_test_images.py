@@ -5,6 +5,7 @@ import os
 import re
 
 REVIEWER_PREFIX = "filing-reviewer-"
+REPORT_REVIEW_PREFIX = "report-review-"
 TAG = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}")
 CI_TAG = re.compile(r"[0-9a-f]{40}-[1-9][0-9]*-[1-9][0-9]*")
 ACR_HOST = re.compile(r"([a-z0-9][a-z0-9-]*-registry)\.(cn-[a-z0-9-]+)\.cr\.aliyuncs\.com")
@@ -40,6 +41,8 @@ def image_refs(service, env):
 
     if service == "platform":
         sha, prefix = env["GITHUB_SHA"], ""
+    elif service == "report-review":
+        sha, prefix = env["GITHUB_SHA"], REPORT_REVIEW_PREFIX
     elif service == "reviewer":
         sha, prefix = env["REVIEW_SHA"], REVIEWER_PREFIX
     else:
@@ -52,7 +55,7 @@ def image_refs(service, env):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("service", choices=("platform", "reviewer"))
+    parser.add_argument("service", choices=("platform", "reviewer", "report-review"))
     try:
         push_tag, pull_image = image_refs(parser.parse_args().service, os.environ)
     except (KeyError, CatalogError) as error:

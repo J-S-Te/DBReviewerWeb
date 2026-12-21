@@ -30,6 +30,7 @@ REALM = "https://dockerauth.cn-hangzhou.aliyuncs.com/auth"
 SERVICE = "registry.aliyuncs.com:cn-hangzhou:china:cri-sample"
 SCOPE = f"repository:{PATH}:pull"
 TAG = "old-release"
+REPORT_TAG = "report-review-" + "a" * 40 + "-312-1"
 REVIEWER_TAG = "filing-reviewer-" + "c" * 40 + "-312-1"
 EXPECTED_ID = "sha256:" + "a" * 64
 OTHER_ID = "sha256:" + "b" * 64
@@ -125,8 +126,8 @@ class Registry:
         ref = parts.path[len(prefix):]
         if self.scenario == "next-page" and ref == "first":
             raise HTTPError(request.full_url, 404, "", {}, io.BytesIO())
-        if ref in (TAG, REVIEWER_TAG):
-            if ref == REVIEWER_TAG and self.scenario == "shared-repository":
+        if ref in (TAG, REVIEWER_TAG, REPORT_TAG):
+            if ref in (REVIEWER_TAG, REPORT_TAG) and self.scenario == "shared-repository":
                 raise HTTPError(request.full_url, 404, "", {}, io.BytesIO())
             digest = OTHER_ID if self.scenario == "bad-digest" else self.root_digest
             return Response(self.root_raw, [("Docker-Content-Digest", digest)])
@@ -151,7 +152,7 @@ class Registry:
             )
         assert auth == "Bearer sample.bearer.token"
         if self.scenario in ("shared-repository", "reviewer-only"):
-            tags = [REVIEWER_TAG]
+            tags = [REVIEWER_TAG, REPORT_TAG]
             if self.scenario == "shared-repository":
                 tags.append(TAG)
             return Response(json.dumps({"name": PATH, "tags": tags}).encode())
@@ -170,9 +171,9 @@ class Registry:
 
 
 class ImageRefTests(unittest.TestCase):
-    # 用途 验证两项服务即使使用同一提交、同一运行号，也只共用仓库且不会覆盖标签。
+    # 用途 验证三项服务即使使用同一提交、同一运行号，也只共用仓库且不会覆盖标签。
     # 参数 self 为发布配置测试上下文。
-    # 返回值 无，平台保留原有格式，审核镜像仅使用审核提交。
+    # 返回值 无，平台保留原有格式，备案审核使用独立提交，报告审核使用本仓提交。
     def test_shared_repository_and_distinct_tags(self):
         env = dict(ACR_PUSH_REGISTRY=HOST, ACR_PULL_REGISTRY=VPC_REPO.split("/")[0],
                    ACR_NAMESPACE="namespace", ACR_REPOSITORY="project",
@@ -185,6 +186,8 @@ class ImageRefTests(unittest.TestCase):
         env.update(REVIEW_SHA="c" * 40, GITHUB_RUN_ATTEMPT="2")
         self.assertEqual(images.image_refs("reviewer", env),
                          (f"{PUBLIC_REPO}:filing-reviewer-{'c' * 40}-312-2", VPC_REPO))
+        self.assertEqual(images.image_refs("report-review", env),
+                         (f"{PUBLIC_REPO}:report-review-{'a' * 40}-312-2", VPC_REPO))
         for key, value in (("REVIEW_SHA", "main"), ("ACR_REPOSITORY", "a/b"),
                            ("ACR_PULL_REGISTRY", "another-registry-vpc.cn-hangzhou.cr.aliyuncs.com"),
                            ("GITHUB_RUN_ATTEMPT", "0")):

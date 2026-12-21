@@ -58,6 +58,7 @@ type pageView struct {
 	Status            string          `json:"status"`
 	FailureCode       string          `json:"failure_code,omitempty"`
 	Items             []pageItem      `json:"items"`
+	ReviewQueue       []pageItem      `json:"review_queue,omitempty"`
 	Limitations       []string        `json:"limitations"`
 	Summary           *pageSummary    `json:"summary,omitempty"`
 	MarkdownAvailable bool            `json:"markdown_available,omitempty"`
