@@ -30,12 +30,14 @@ import (
 	"grade-business/internal/dashboard"
 	"grade-business/internal/dataset"
 	"grade-business/internal/directory"
+	"grade-business/internal/filingassistant"
 	"grade-business/internal/hazards"
 	"grade-business/internal/httpx"
 	"grade-business/internal/implementations"
 	"grade-business/internal/knowledge"
 	"grade-business/internal/materialexpiry"
 	"grade-business/internal/operability"
+	"grade-business/internal/operator"
 	"grade-business/internal/precheck"
 	"grade-business/internal/privacy"
 	"grade-business/internal/publications"
@@ -56,6 +58,8 @@ type settings struct {
 	reviewWindows                               app.ReviewWindows
 	lan                                         netip.Prefix
 	reviewerURL, reviewerToken                  string
+	assistantURL, assistantToken                string
+	filingWiki                                  *operator.FilingWiki
 	accessOptions                               access.Options
 	skipMigrations, externalReportReview        bool
 	reportReviewStandby                         bool
@@ -64,11 +68,13 @@ type settings struct {
 }
 
 type runtimeServices struct {
-	extractor    *reportextract.Service
-	observer     *operability.Observer
-	protector    *privacy.Protector
-	reportReview *aireview.Service
-	systemAudit  *sysaudit.Service
+	extractor       *reportextract.Service
+	observer        *operability.Observer
+	protector       *privacy.Protector
+	filingProtector *privacy.Protector
+	reportReview    *aireview.Service
+	systemAudit     *sysaudit.Service
+	filing          *filingassistant.Service
 }
 
 // main 启动管理端业务服务，可使用本机回环或经配置的服务器内网地址。
@@ -94,6 +100,9 @@ func runManager(ctx context.Context, args []string) error {
 		}
 		return serve(ctx, cfg)
 	}
+	if len(args) > 0 && args[0] == "filing-retention" {
+		return filingRetention(ctx, args[1:])
+	}
 	if len(args) != 1 {
 		return errors.New("管理端只接受一个子命令")
 	}
@@ -118,6 +127,10 @@ func runManager(ctx context.Context, args []string) error {
 		return nil
 	case "encrypt-personal-data":
 		return encryptPersonalData(ctx)
+	case "encrypt-filing-data":
+		return encryptFilingData(ctx)
+	case "init-filing-encryption-key-check":
+		return initFilingEncryptionKeyCheck(ctx)
 	case "filing-reviewer-ready":
 		endpoint, token, err := filingReviewerSettings()
 		if err != nil {
@@ -305,6 +318,19 @@ func loadServiceSettings(reviewOnly bool) (settings, error) {
 		return settings{}, errors.New("独立审核服务必须仅监听回环、关闭平台迁移并独立加载审核配置")
 	}
 	if !reviewOnly {
+		cfg.assistantURL = os.Getenv("FILING_ASSISTANT_URL")
+		cfg.assistantToken = os.Getenv("FILING_ASSISTANT_TOKEN")
+		cfg.filingWiki, err = operator.NewFilingWiki(
+			os.Getenv("FILING_WIKI_URL"), os.Getenv("FILING_WIKI_TOKEN"),
+		)
+		if err != nil {
+			return settings{}, err
+		}
+		cfg.accessOptions.WikiManagement, err = knowledge.NewWikiManagement(
+			os.Getenv("FILING_WIKI_URL"), os.Getenv("KW_MAINTENANCE_TOKEN"), os.Getenv("FILING_WIKI_TOKEN"))
+		if err != nil {
+			return settings{}, err
+		}
 		cfg.reviewWindows, err = loadReviewWindows()
 		if err != nil {
 			return settings{}, err
@@ -392,12 +418,23 @@ func env(key, fallback string) string {
 // 参数 ctx 控制应用生命周期，cfg 为本地业务配置。
 // 返回值 数据库、存储、构建产物或监听错误。
 func serve(ctx context.Context, cfg settings) error {
+	filingProtector, err := filingassistant.LoadEncryptionProtectorFromEnv()
+	if err != nil {
+		return err
+	}
 	pool, err := connect(ctx, cfg.dsn)
 	if err != nil {
 		return err
 	}
 	defer pool.Close()
 	if err := prepareSchema(ctx, pool, cfg.skipMigrations); err != nil {
+		return err
+	}
+	// 数据库级key-check门禁必须在任何服务/路由/写入器启动前完成：有密文缺钥或错钥拒绝启动，绝不明文降级。
+	checkEncryption, cancelEncryption := context.WithTimeout(ctx, 15*time.Second)
+	_, err = filingassistant.EnsureFilingEncryptionKey(checkEncryption, pool, filingProtector, true)
+	cancelEncryption()
+	if err != nil {
 		return err
 	}
 	protector, err := privacy.LoadConfiguredProtector()
@@ -448,9 +485,12 @@ func serve(ctx context.Context, cfg settings) error {
 			slog.Warn("系统审计关闭失败", "error", err)
 		}
 	}()
+	filingService := filingassistant.New(pool, filingassistant.WithHistoryMaterials(records),
+		filingassistant.WithAssistant(cfg.assistantURL, cfg.assistantToken),
+		filingassistant.WithReviewer(cfg.reviewerURL, cfg.reviewerToken), filingassistant.WithEncryption(filingProtector))
 	runtime := runtimeServices{
-		extractor: reportextract.New(pool, records, cfg.operator), observer: operability.New(), protector: protector,
-		reportReview: reportReview, systemAudit: systemAudit,
+		extractor: reportextract.New(pool, records, cfg.operator), observer: operability.New(), protector: protector, filingProtector: filingProtector,
+		reportReview: reportReview, systemAudit: systemAudit, filing: filingService,
 	}
 	handler := routes(cfg, pool, records, checks, pages, runtime)
 	worker, cancelWorker := context.WithCancel(ctx)
@@ -461,11 +501,14 @@ func serve(ctx context.Context, cfg settings) error {
 	}()
 	workers.Go(func() { checks.Run(worker) })
 	workers.Go(func() { systemAudit.Run(worker) })
+	workers.Go(func() { filingService.RunDeepCheckJobs(worker) })
+	workers.Go(func() { filingService.RunImportJobs(worker) })
 	if cfg.reviewerURL != "" {
 		workers.Go(func() { checks.RunPreparation(worker) })
 	}
 	workers.Go(func() { records.RunFilingWordConversions(worker) })
 	workers.Go(func() { records.RunBenchmarkSamples(worker) })
+	workers.Go(func() { records.RunCorrectionReviews(worker) })
 	workers.Go(func() { records.RunFilingWordCacheCleanup(worker) })
 	workers.Go(func() { runtime.extractor.Run(worker) })
 	if reportReview != nil {
@@ -557,6 +600,8 @@ func newFilingPrecheck(pool *pgxpool.Pool, records *cases.Service, cfg settings)
 	if err := checks.WithReviewer(cfg.reviewerURL, cfg.reviewerToken, records); err != nil {
 		return nil, err
 	}
+	// 服务未配置时复审也要进入可重试的失败状态，避免送审后永久排队。
+	records.WithCorrectionReview(checks.ReviewCorrections)
 	if cfg.reviewerURL != "" {
 		records.WithDirectoryHistory(checks.ReviewDirectoryHistory)
 		records.WithFilingWarmNotification(checks.NotifyPreparation)
@@ -581,6 +626,16 @@ func routes(cfg settings, pool *pgxpool.Pool, records *cases.Service,
 	records.Register(mux)
 	records.RegisterOperatorFilingRoutes(mux)
 	records.RegisterOperatorApplicationRoutes(mux)
+	operator.NewAssistantProxy(cfg.assistantURL, cfg.assistantToken).Register(mux)
+	cfg.filingWiki.Register(mux)
+	filingService := runtime.filing
+	if filingService == nil {
+		filingService = filingassistant.New(pool, filingassistant.WithHistoryMaterials(records),
+			filingassistant.WithAssistant(cfg.assistantURL, cfg.assistantToken),
+			filingassistant.WithReviewer(cfg.reviewerURL, cfg.reviewerToken), filingassistant.WithEncryption(runtime.filingProtector))
+	}
+	records.SetFilingHandoffBinder(filingService)
+	filingService.Register(mux)
 	implementation := implementations.New(pool, cfg.operator)
 	implementation.Register(mux)
 	knowledge.New(pool).Register(mux)

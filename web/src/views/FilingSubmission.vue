@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef, watch } from 'vue'
 import { ArrowLeft, Upload } from '@lucide/vue'
+import FilingSubmissionCheck from '../components/FilingSubmissionCheck.vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api, ApiError, errorText, params } from '../lib/api'
 import { levels, type CaseMutation } from '../lib/domain'
@@ -9,6 +10,10 @@ import {
   selectFilingSubmissionFile,
   type FilingSubmissionFiles, type FilingSubmissionMaterial,
 } from '../lib/filingSubmission'
+import { handoffReference } from '../lib/filingHandoff'
+import { getTaskHandoff, validateTaskHandoff } from '../operator/assistant/platformHandoffs'
+import { listTaskFormalLinks } from '../operator/assistant/platformFormalLinks'
+import { getPlatformTask } from '../operator/assistant/platformTasks'
 import { queryValue } from '../lib/paging'
 import { createRequestId } from '../lib/requestId'
 import { businessScopes, type BusinessAudience } from '../lib/scopedBusiness'
@@ -29,7 +34,12 @@ const organizationName = ref('')
 const materialKind = ref<FilingSubmissionMaterial>('filingForm')
 const files = shallowRef<FilingSubmissionFiles>({})
 const operation = ref<'upload' | 'draft'>()
-const busy = computed(() => operation.value !== undefined)
+const reference = computed(() => institutional.value ? undefined : handoffReference(route.query))
+const checking = ref(false)
+const bindingError = ref('')
+const bindingHint = ref('')
+const fixedLevel = ref(false)
+const busy = computed(() => checking.value || operation.value !== undefined)
 const fileError = ref('')
 const submitError = ref('')
 const showDraftFallback = ref(false)
@@ -47,14 +57,66 @@ watch([() => systemName.value.trim(), level, () => organizationName.value.trim()
   showDraftFallback.value = false
 }, { flush: 'sync' })
 
-watch([() => props.audience, scope], () => {
+watch([() => props.audience, scope, () => route.fullPath], async (_, __, onCleanup) => {
+  const request = new AbortController()
+  onCleanup(() => request.abort())
+  checking.value = false
+  bindingHint.value = bindingError.value = ''
+  fixedLevel.value = false
   systemName.value = ''
   level.value = ''
   organizationName.value = ''
   materialKind.value = 'filingForm'
   files.value = {}
   fileError.value = ''
-}, { flush: 'sync' })
+  const ref = reference.value
+  if (ref === undefined) return
+  if (!ref || !scope.value) {
+    bindingError.value = '清单引用不完整，请从工作台重新进入。'
+    return
+  }
+  checking.value = true
+  try {
+    const [task, raw, links] = await Promise.all([
+      getPlatformTask(ref.taskId, request.signal),
+      getTaskHandoff(ref.taskId, ref.handoffId, request.signal),
+      listTaskFormalLinks(ref.taskId, request.signal),
+    ])
+    if (request.signal.aborted) return
+    const handoff = validateTaskHandoff(raw, {
+      ...ref, revision: task.currentRevision, resourceVersion: task.resourceVersion,
+    })
+    const name = handoff.manifest.objectName.trim()
+    if (task.status !== 'active' || !name || !task.content.objects[handoff.objectIndex]) {
+      bindingError.value = '任务已归档或清单对象不完整，请返回工作台核对。'
+      return
+    }
+    const linked = links.items.find(link => link.objectIndex === handoff.objectIndex)
+    if (linked) {
+      if (linked.organizationName !== scope.value) {
+        bindingError.value = '关联办件所属单位已变更，无法继续办理。'
+        return
+      }
+      const editable = ['draft', 'returned', 'withdrawn'].includes(linked.status)
+      // 清单只能绑定首次送审；已提交过的 returned/withdrawn 原办件只进入补正/重提流程，不能再携带已消费的清单引用。
+      // 仅尚未提交的 draft 可保留首次绑定的 taskId/handoffId；无法确认消费状态的非草稿状态一律保守不带。
+      const firstDraftSubmission = linked.status === 'draft'
+      await router.replace({ path: listPath.value + '/' + linked.filingId,
+        query: { ...scopeQuery.value, ...(editable && firstDraftSubmission ? ref : {}) } })
+      if (!request.signal.aborted) bindingError.value = '该对象已关联办件，请从办理列表进入原办件。'
+      return
+    }
+    systemName.value = name
+    level.value = Object.keys(levels).find(key => levels[key] === handoff.manifest.confirmedLevel) ?? ''
+    fixedLevel.value = Boolean(level.value)
+    bindingHint.value = '已选择任务第 ' + handoff.revision + ' 版、第 ' + (handoff.objectIndex + 1) +
+      ' 个对象。核对两份最终原件，提交成功后将与清单关联。'
+  } catch (error) {
+    if (!request.signal.aborted) bindingError.value = '无法确认当前清单，请从工作台重新进入。' + errorText(error)
+  } finally {
+    if (!request.signal.aborted) checking.value = false
+  }
+}, { immediate: true, flush: 'sync' })
 
 /**
  * 用途 记录当前类别的有效原件，并允许下次重新选择同一个本地文件。
@@ -79,7 +141,7 @@ function selectDocument(event: Event) {
  */
 async function submit() {
   const submission = ready.value
-  if (busy.value || !scope.value || !submission) return
+  if (busy.value || bindingError.value || !scope.value || !submission || (reference.value && !bindingHint.value)) return
   const sourceRoute = route.fullPath
   const list = listPath.value
   const query = scopeQuery.value
@@ -88,9 +150,14 @@ async function submit() {
   submitError.value = ''
   showDraftFallback.value = false
   try {
+    const body = filingSubmissionBody(submission, requestId)
+    if (reference.value) {
+      body.append('taskId', reference.value.taskId)
+      body.append('handoffId', reference.value.handoffId)
+    }
     const item = await api<CaseMutation>(list + '/submissions' + params(query), {
       method: 'POST',
-      body: filingSubmissionBody(submission, requestId),
+      body,
     })
     if (route.fullPath === sourceRoute) {
       await router.replace({ path: list + '/' + encodeURIComponent(item.id), query })
@@ -122,7 +189,7 @@ async function saveDraft() {
   try {
     const item = await saveOperatorFilingDraft(organization, submission)
     if (route.fullPath === sourceRoute) {
-      await router.replace({ path: list + '/' + encodeURIComponent(item.id), query: { organization } })
+      await router.replace({ path: list + '/' + encodeURIComponent(item.id), query: { organization, ...reference.value } })
     }
   } catch (failure) {
     if (route.fullPath === sourceRoute) submitError.value = errorText(failure)
@@ -141,16 +208,19 @@ async function saveDraft() {
     <p v-if="!scope" class="form-message warning-message">
       {{ institutional ? '请先在机构报送页选择测评机构。' : '请先在我的备案办理中选择所属单位。' }}
     </p>
+    <p v-else-if="checking" role="status">正在核对清单和原办件…</p>
+    <p v-else-if="bindingError" role="alert" class="form-message error-message">{{ bindingError }}</p>
     <form v-else class="panel form-panel" :aria-busy="busy" @submit.prevent="submit">
+      <p v-if="bindingHint" class="form-message" role="status">{{ bindingHint }}</p>
       <h2>基本信息</h2>
       <fieldset class="form-grid" :disabled="busy">
         <label class="field">
           <span>系统名称 <span aria-hidden="true">*</span></span>
-          <input v-model="systemName" maxlength="200" required placeholder="请输入系统名称">
+          <input v-model="systemName" :readonly="!!reference" maxlength="200" required placeholder="请输入系统名称">
         </label>
         <label class="field">
           <span>拟定级 <span aria-hidden="true">*</span></span>
-          <select v-model="level" required>
+          <select v-model="level" :disabled="fixedLevel" required>
             <option value="" disabled>请选择拟定等级</option>
             <option v-for="(label, value) in levels" :key="value" :value="value">{{ label }}</option>
           </select>
@@ -187,6 +257,8 @@ async function saveDraft() {
         </dl>
       </div>
 
+      <FilingSubmissionCheck v-if="!institutional && !busy" :key="level"
+        :reference="reference" :files="files" />
       <p v-if="fileError" role="alert" class="form-message error-message">{{ fileError }}</p>
       <p v-if="submitError" role="alert" class="form-message error-message">{{ submitError }}</p>
       <p v-if="showDraftFallback" class="form-message warning-message">
@@ -198,7 +270,7 @@ async function saveDraft() {
           :disabled="busy" @click="saveDraft">{{ operation === 'draft' ? '保存中…' : '保存草稿，前往补件' }}</button>
         <RouterLink v-if="!busy" class="button neutral" :to="backLink">取消</RouterLink>
         <button class="button primary" type="submit" :disabled="busy || !ready">
-          <Upload :size="16" aria-hidden="true" />{{ operation === 'upload' ? '上传中…' : '直接上传' }}
+          <Upload :size="16" aria-hidden="true" />{{ operation === 'upload' ? '提交中…' : '确认上传并提交审核' }}
         </button>
       </div>
     </form>

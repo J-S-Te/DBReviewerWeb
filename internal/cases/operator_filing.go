@@ -41,7 +41,7 @@ func (s *Service) RegisterOperatorFilingRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+detail, withOperatorFiling(h.operatorFilingDetail))
 	mux.HandleFunc("PATCH "+detail, withOperatorFiling(h.updateOperatorFiling))
 	mux.HandleFunc("POST "+detail+"/submit", withOperatorFiling(h.submit))
-	mux.HandleFunc("GET "+detail+"/attachments", withOperatorFiling(h.listAttachments))
+	mux.HandleFunc("GET "+detail+"/attachments", withOperatorFiling(h.operatorFilingAttachments))
 	mux.HandleFunc("POST "+detail+"/attachments", withOperatorFiling(h.upload))
 	mux.HandleFunc("GET "+detail+"/attachments/{attachmentId}", withOperatorFiling(h.download))
 	mux.HandleFunc("GET "+detail+"/attachments/{attachmentId}/text", withOperatorFiling(h.filingMaterialText))

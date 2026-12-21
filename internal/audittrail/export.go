@@ -20,11 +20,13 @@ var errAuditExportLimit = errors.New("audit export row limit exceeded")
 var auditOutcomeLabels = map[string]string{"success": "成功", "failure": "失败", "denied": "拒绝"}
 var auditDeviceLabels = map[string]string{"pc": "PC", "mobile": "手机", "tablet": "平板", "bot": "机器人", "unknown": "未知"}
 
-// handleExport 按当前审计筛选下载 CSV，生成方式和列表查询共用同一份数据条件。
+// handleExport 用途 校验统一审计导出条件并返回结果。
+// 参数 w 为响应，r 为携带访问范围与筛选条件的请求。
+// 返回值 无，参数或读取异常通过 HTTP 状态和提示返回。
 func (s *Service) handleExport(w http.ResponseWriter, r *http.Request) {
 	filters, err := parseActivityFilter(r.URL.RawQuery, false)
 	if err != nil {
-		httpx.Error(w, http.StatusBadRequest, "invalid_input", "请核对审计类别、结果和关键词。")
+		httpx.Error(w, http.StatusBadRequest, "invalid_input", "请核对审计筛选条件，编号和关键词各不超过 120 个字符。")
 		return
 	}
 	filters.limit = auditExportMaxRows
@@ -42,7 +44,9 @@ func (s *Service) handleExport(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// writeActivityExport 使用与列表一致的排序输出审计活动；超出上限时拒绝半份文件。
+// writeActivityExport 用途 使用列表筛选与排序生成完整审计文件。
+// 参数 ctx 为访问上下文，dst 为输出流，filters 为已应用的筛选。
+// 返回值 超出上限、查询或写入失败时返回错误。
 func (s *Service) writeActivityExport(ctx context.Context, dst io.Writer, filters activityFilter) error {
 	result, err := s.listActivity(ctx, filters)
 	if err != nil {
@@ -60,7 +64,8 @@ func (s *Service) writeActivityExport(ctx context.Context, dst io.Writer, filter
 	}
 	writer := csv.NewWriter(dst)
 	if err := writer.Write([]string{"操作人", "操作事件", "成功与否", "发生时间", "登录时间", "登出时间",
-		"登录真实IP", "浏览器型号", "操作系统", "登录终端", "HTTP方法", "路由", "状态码"}); err != nil {
+		"登录真实IP", "浏览器型号", "操作系统", "登录终端", "HTTP方法", "路由", "状态码",
+		"业务类型", "办件编号", "关联备案编号", "业务对象", "单位名称"}); err != nil {
 		return err
 	}
 	for _, item := range result.Items {
@@ -72,7 +77,9 @@ func (s *Service) writeActivityExport(ctx context.Context, dst io.Writer, filter
 	return writer.Error()
 }
 
-// activityCSVRow 将一条活动转换为 CSV 单元格，并保护由用户输入产生的文本。
+// activityCSVRow 用途 将审计及关联业务信息安全转换为 CSV 行。
+// 参数 item 为一条活动，location 为时间展示时区。
+// 返回值 与表头同序且已防护公式注入的单元格。
 func activityCSVRow(item activityItem, location *time.Location) []string {
 	logout := ""
 	if item.LogoutAt != nil {
@@ -90,5 +97,7 @@ func activityCSVRow(item activityItem, location *time.Location) []string {
 		httpx.CSVText(item.SourceIP), httpx.CSVText(item.Browser), httpx.CSVText(item.OS),
 		httpx.CSVText(auditDeviceLabels[item.DeviceType]), httpx.CSVText(item.Method),
 		httpx.CSVText(item.RoutePattern), status,
+		httpx.CSVText(businessLabels[item.BusinessType]), httpx.CSVText(item.CaseNumber),
+		httpx.CSVText(item.FilingNumber), httpx.CSVText(item.ObjectName), httpx.CSVText(item.OrganizationName),
 	}
 }

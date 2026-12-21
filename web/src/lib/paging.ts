@@ -1,4 +1,4 @@
-import { onScopeDispose, ref, shallowRef, watch } from 'vue'
+import { onScopeDispose, ref, shallowRef, watch, type Ref } from 'vue'
 import { useRoute, useRouter, type LocationQueryValue } from 'vue-router'
 import { api, errorText, isAbort, params } from './api'
 import type { Page } from './domain'
@@ -15,15 +15,17 @@ export function queryValue(raw: LocationQueryValue | LocationQueryValue[] | unde
 /**
  * 用途 统一处理业务列表筛选、下一页游标和切换请求。
  * 参数 getPath 为当前集合路径，空路径代表尚未指定办理范围。filterKey 为筛选字段，getExtraKey 为辅助筛选字段。
- * 参数 getViewFilters 为当前视图固定的查询条件。
+ * 参数 getViewFilters 为固定条件，fields 为随查询提交、重置并从路由恢复的附加输入。
  * 返回值 列表状态和查询、翻页操作。
  */
 export function usePagedList<T>(
   getPath: () => string, filterKey: 'status' | 'category' | 'resource',
   getExtraKey?: () => string | undefined, getViewFilters?: () => Record<string, string>,
+  fields: Record<string, Ref<string>> = {},
 ) {
   const route = useRoute()
   const router = useRouter()
+  const keys = Object.keys(fields)
   const keyword = ref('')
   const filter = ref('')
   const extraFilter = ref('')
@@ -49,6 +51,7 @@ export function usePagedList<T>(
     const extra = getExtraKey?.()
     const criteria = {
       ...getViewFilters?.(), q, [filterKey]: selected,
+      ...Object.fromEntries(keys.map(key => [key, queryValue(route.query[key])])),
       ...(extra ? { [extra]: queryValue(route.query[extra]) } : {}),
     }
     const cursor = queryValue(route.query.cursor)
@@ -57,6 +60,7 @@ export function usePagedList<T>(
     if (collection !== previousCollection || !cursor) previousCursors.value = []
     previousCollection = collection
     if (!quiet) {
+      for (const key of keys) fields[key]!.value = queryValue(route.query[key])
       keyword.value = q
       filter.value = selected
       extraFilter.value = extra ? criteria[extra] ?? '' : ''
@@ -111,11 +115,14 @@ export function usePagedList<T>(
   function search() {
     const q = keyword.value.trim()
     const extra = getExtraKey?.()
-    if (q === queryValue(route.query.q) && filter.value === queryValue(route.query[filterKey])
+    const inputs = keys.map(key => [key, fields[key]!.value.trim()] as const)
+    if (inputs.every(([key, value]) => value === queryValue(route.query[key]))
+      && q === queryValue(route.query.q) && filter.value === queryValue(route.query[filterKey])
       && (!extra || extraFilter.value === queryValue(route.query[extra]))
       && !queryValue(route.query.cursor)) return load()
     return router.push({ path: getPath(), query: {
       ...getViewFilters?.(),
+      ...Object.fromEntries(inputs.map(([key, value]) => [key, value || undefined])),
       q: q || undefined, [filterKey]: filter.value || undefined,
       ...(extra ? { [extra]: extraFilter.value || undefined } : {}),
     } })
@@ -127,6 +134,7 @@ export function usePagedList<T>(
    * 返回值 清除筛选后执行的查询任务。
    */
   function reset() {
+    for (const field of Object.values(fields)) field.value = ''
     keyword.value = ''
     filter.value = ''
     extraFilter.value = ''
@@ -157,7 +165,8 @@ export function usePagedList<T>(
   watch(() => {
     const extra = getExtraKey?.()
     const view = params(getViewFilters?.() ?? {})
-    return [getPath(), route.query.q, route.query[filterKey], route.query.cursor, extra && route.query[extra], view]
+    return [getPath(), route.query.q, route.query[filterKey], route.query.cursor, extra && route.query[extra],
+      ...keys.map(key => route.query[key]), view]
   }, load, { immediate: true })
   onScopeDispose(() => request?.abort())
 

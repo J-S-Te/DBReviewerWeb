@@ -60,6 +60,8 @@ type manualIssueInput struct {
 // 返回值 无。
 func (s *Service) RegisterIssueReviews(mux *http.ServeMux, readBatch issueBatchReader) {
 	s.RegisterConclusionReviews(mux)
+	mux.HandleFunc("GET "+correctionReviewPath, s.correctionHTTP)
+	mux.HandleFunc("POST "+correctionReviewPath, s.correctionHTTP)
 	mux.HandleFunc("GET "+issueReviewPath, s.listIssueReviews)
 	mux.HandleFunc("GET "+materialComparisonPath, s.compareFilingMaterialsHTTP)
 	mux.HandleFunc("POST "+issueReviewPath, func(w http.ResponseWriter, r *http.Request) {
@@ -174,9 +176,16 @@ func consolidateReviewedIssues(issues []filingcontract.Issue, opinions map[strin
 // 参数 ctx、db、id、job 为会话、查询环境及已鉴权的备案、批次。
 // 返回值 审核状态、人工问题及数据库错误。
 func issueOpinions(ctx context.Context, db issueOpinionQuery, id, job string) (map[string]*issueDecision, []filingcontract.Issue, error) {
+	return issueOpinionsAt(ctx, db, id, job, nil)
+}
+
+// issueOpinionsAt 用途 按指定时点还原机器问题意见及人工补录问题。
+// 参数 ctx 和 db 为读取环境，id 为案件，job 为批次，at 为空表示读取最新版本。
+// 返回值 问题意见、人工问题和读取错误。
+func issueOpinionsAt(ctx context.Context, db issueOpinionQuery, id, job string, at *time.Time) (map[string]*issueDecision, []filingcontract.Issue, error) {
 	rows, err := db.Query(ctx, `SELECT DISTINCT ON (issue_id) issue_id,decision,remark,version,
 		reviewer_name,reviewed_at,issue FROM filing_precheck_issue_reviews
-		WHERE filing_id=$1 AND job_id=$2 ORDER BY issue_id,version DESC`, id, job)
+		WHERE filing_id=$1 AND job_id=$2 AND ($3::timestamptz IS NULL OR reviewed_at<=$3) ORDER BY issue_id,version DESC`, id, job, at)
 	if err != nil {
 		return nil, nil, err
 	}

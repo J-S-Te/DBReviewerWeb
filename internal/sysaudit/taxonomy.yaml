@@ -38,6 +38,7 @@ events:
       device_type: {}
       login_at: {}
       route_pattern: {}
+      external_processing_authorized: {}
       status_code: {}
       duration_ms: {}
       target: {}

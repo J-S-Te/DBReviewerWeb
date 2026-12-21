@@ -153,7 +153,10 @@ func readOverview(ctx context.Context, pool *pgxpool.Pool, windows ReviewWindows
 		if err != nil {
 			return err
 		}
-		return tx.QueryRow(ctx, "SELECT count(*) FROM material_issues WHERE closed_at IS NULL").
+		return tx.QueryRow(ctx, `SELECT count(*) FROM material_issues i
+			JOIN business_cases c ON c.id=i.case_id
+			WHERE i.closed_at IS NULL AND `+
+			access.FilingDistrictScope("COALESCE(c.filing_id,c.id)", "$1", false), districts).
 			Scan(&result.OpenMaterialIssues)
 	})
 	if windows.FilingDays > 0 || windows.FilingFinalDays > 0 || windows.ReportDays > 0 ||

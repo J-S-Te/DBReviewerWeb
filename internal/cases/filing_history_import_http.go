@@ -136,5 +136,12 @@ func (s *Service) historyImportBatchHTTP(w http.ResponseWriter, r *http.Request)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = ErrNotFound
 	}
+	if err == nil {
+		var visible bool
+		if visible, err = historyImportResultVisible(r.Context(), s.db, result); err == nil && !visible {
+			err = ErrNotFound
+			result = historyImportResult{}
+		}
+	}
 	respond(w, http.StatusOK, result, err)
 }

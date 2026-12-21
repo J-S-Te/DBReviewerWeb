@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 )
@@ -91,7 +92,13 @@ func allowed(actor Principal, pattern string) bool {
 	if _, path, ok := strings.Cut(pattern, " "); ok && strings.HasPrefix(path, "/api/v1/admin/dataset/") {
 		return role == SystemAdmin
 	}
+	if assistantPattern(pattern) {
+		return role == Operator
+	}
 	switch pattern {
+	case WikiPrefix:
+		return !actor.MustChange && (role == Regulator || role == SystemAdmin) &&
+			slices.Contains(view(actor).Permissions, knowledgeEditPermission)
 	case "POST /api/filings/{id}/reviews/batch-confirm":
 		return role == SystemAdmin || role == Regulator
 	case "GET /api/v1/admin/benchmark-samples", "GET /api/v1/admin/benchmark-samples/export":
@@ -143,15 +150,51 @@ func allowed(actor Principal, pattern string) bool {
 	}
 }
 
-// bindSubject 将已认证的主体名称绑定到迁移前已实现数据隔离的接口。
+// bindSubject 用途 将已认证的主体名称绑定到迁移前已实现数据隔离的接口。
 // 参数 r 为待处理的请求，actor 为当前账号，pattern 为匹配接口。
 // 返回值 请求范围与可信主体一致或已从会话自动补齐时为真。
 func bindSubject(r *http.Request, actor Principal, pattern string) bool {
+	if assistantKnowledgePattern(pattern) {
+		return actor.Role == Operator && strings.TrimSpace(actor.ID) != "" &&
+			strings.TrimSpace(actor.SubjectID) != "" && r.URL.RawQuery == ""
+	}
 	if actor.Role != OrgAdmin && actor.Role != Operator {
 		return true
 	}
 	query, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil || actor.Subject == "" {
+	if err != nil {
+		return false
+	}
+	if assistantTaskPattern(pattern) {
+		if actor.Role != Operator || strings.TrimSpace(actor.SubjectID) == "" {
+			return false
+		}
+		if pattern == AssistantTasks || pattern == AssistantTaskDeepCheckList {
+			// 任务/深度自查列表只允许分页参数；主体必须来自会话，不能由查询改写。
+			for name, values := range query {
+				if (name != "cursor" && name != "limit") || len(values) != 1 {
+					return false
+				}
+			}
+			return true
+		}
+		if pattern == AssistantTaskImportList {
+			// 导入历史额外允许最小服务端筛选集合；每名只能一个非空值，具体枚举/游标绑定由处理器校验。
+			for name, values := range query {
+				switch name {
+				case "cursor", "limit", "materialKind", "extractionStatus", "adoptionStatus", "objectIndex":
+				default:
+					return false
+				}
+				if len(values) != 1 || strings.TrimSpace(values[0]) == "" {
+					return false
+				}
+			}
+			return true
+		}
+		return len(query) == 0
+	}
+	if actor.Subject == "" {
 		return false
 	}
 	key, other := "institution", "organization"
@@ -161,6 +204,10 @@ func bindSubject(r *http.Request, actor Principal, pattern string) bool {
 	if query.Has(other) || query.Has(key) &&
 		(len(query[key]) != 1 || query.Get(key) != actor.Subject) {
 		return false
+	}
+	if assistantPattern(pattern) {
+		// 填报服务只认文档查询参数，禁止下传用户控制的单位名。
+		return actor.Role == Operator && !query.Has(key)
 	}
 	if pattern == "GET "+directoryOptions && actor.Role == Operator {
 		return !query.Has(key) && len(query["kind"]) == 1 && query.Get("kind") == "institution"
@@ -174,7 +221,20 @@ func bindSubject(r *http.Request, actor Principal, pattern string) bool {
 	return true
 }
 
+// WikiPrefix 指定需要登录且有知识编辑权限的同源入口。
+const WikiPrefix = "/knowledge-wiki/"
+
+// 用途 仅在本节点已配置同机知识服务且账号可维护时返回入口。
+// 参数 actor 为平台当前会话对应的人员。
+// 返回值 包含可用功能的会话视图。
+func (s *Service) sessionView(actor Principal) sessionView {
+	data := view(actor)
+	data.WikiManagement = s.options.WikiManagement != nil && allowed(actor, WikiPrefix)
+	return data
+}
+
 type sessionView struct {
+	WikiManagement bool `json:"wikiManagement,omitempty"`
 	Principal
 	Portal      string         `json:"portal"`
 	DataScope   string         `json:"dataScope"`
@@ -228,7 +288,7 @@ func view(actor Principal) sessionView {
 			"reports", "hazards", "directory", "publications", "alerts", "feedback"},
 			[]string{"filing-applications", "material-expiries", "assessment-dues"})
 	case Operator:
-		data = scopedView(data, "operator", "UNIT", []string{"workbench", "filings",
+		data = scopedView(data, "operator", "UNIT", []string{"workbench", "workbench/filing-assistant", "filings",
 			"hazards", "remediations", "assessment-history", "supervisions", "feedback", "alerts",
 			"publications"}, []string{"filing-applications", "material-expiries", "assessment-dues"})
 	}

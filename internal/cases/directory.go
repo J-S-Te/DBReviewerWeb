@@ -125,8 +125,9 @@ func resolveReportDirectory(ctx context.Context, tx pgx.Tx, filingID, assessment
 	personID *string, requirePerson bool,
 ) (*directoryref.Snapshot, error) {
 	var organization string
-	if err := tx.QueryRow(ctx, `SELECT organization_name FROM business_cases
-		WHERE id=$1 AND kind='filing' FOR SHARE`, filingID).Scan(&organization); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT f.organization_name FROM business_cases f
+		WHERE f.id=$1 AND f.kind='filing' AND `+access.FilingDistrictScope("f.id", "$2", false)+
+		` FOR SHARE OF f`, filingID, access.Districts(ctx)).Scan(&organization); err != nil {
 		return nil, err
 	}
 	var person string

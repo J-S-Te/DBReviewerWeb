@@ -18,32 +18,35 @@ export interface RequestOptions {
   signal?: AbortSignal
   expectedVersion?: number
   materialKind?: string
+  /** 某些运营者助手资源位于 /api，而不是默认的 /api/v1。 */
+  apiRoot?: '/api' | '/api/v1'
+  /** 二进制下载等同源读取可显式指定凭据模式与 Accept；JSON 调用保持默认。 */
+  credentials?: RequestCredentials
+  accept?: string
 }
 
 export class ApiError extends Error {
   readonly status: number
   readonly code: string
+  readonly details: Record<string, unknown>
 
   /**
    * 用途 保存服务端可安全展示的业务错误。
    * 参数 status 为状态码，code 为业务错误码，message 为界面提示。
    * 返回值 新业务错误对象。
    */
-  constructor(status: number, code: string, message: string) {
+  constructor(status: number, code: string, message: string, details: Record<string, unknown> = {}) {
     super(message)
     this.name = 'ApiError'
     this.status = status
     this.code = code
+    this.details = details
   }
 }
 
-/**
- * 用途 通过同源接口读取或写入业务数据。
- * 参数 path 为业务路径，options 描述方法、数据和取消信号。
- * 返回值 业务响应，接口异常时抛出 ApiError。
- */
-export async function api<T>(path: string, options: RequestOptions = {}): Promise<T> {
-  const headers = new Headers({ Accept: 'application/json' })
+/** 发送同源业务请求并完成统一的错误与会话处理，供 JSON 和 ZIP 等原生响应复用。 */
+export async function apiResponse(path: string, options: RequestOptions = {}): Promise<Response> {
+  const headers = new Headers({ Accept: options.accept ?? 'application/json' })
   if (options.expectedVersion !== undefined) headers.set('If-Match', '"' + options.expectedVersion + '"')
   if (options.materialKind) headers.set('X-Material-Kind', options.materialKind)
   let body: BodyInit | undefined
@@ -52,12 +55,13 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
     headers.set('Content-Type', 'application/json')
     body = JSON.stringify(options.body)
   }
-  const response = await fetch(basePath + path, {
+  const response = await fetch((options.apiRoot ?? basePath) + path, {
     method: options.method ?? 'GET',
     headers,
     body,
     signal: options.signal,
     redirect: 'error',
+    credentials: options.credentials ?? 'same-origin',
   })
   if (!response.ok) {
     const error = await responseError(response)
@@ -80,6 +84,16 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
       // 驾驶舱在聚焦及定时刷新时也会核对会话。
     }
   }
+  return response
+}
+
+/**
+ * 用途 通过同源接口读取或写入业务数据。
+ * 参数 path 为业务路径，options 描述方法、数据和取消信号。
+ * 返回值 JSON 业务响应，接口异常时抛出 ApiError。
+ */
+export async function api<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  const response = await apiResponse(path, options)
   return response.status === 204 ? undefined as T : await response.json() as T
 }
 
@@ -94,7 +108,7 @@ export async function responseError(response: Response): Promise<ApiError> {
   const code = typeof values.code === 'string' ? values.code : ''
   const message = typeof values.message === 'string' && values.message
     ? values.message : '业务服务暂时不可用，请稍后重试。'
-  return new ApiError(response.status, code, message)
+  return new ApiError(response.status, code, message, values)
 }
 
 /**

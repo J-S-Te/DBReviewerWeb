@@ -19,6 +19,32 @@ type existingHistoryFiling struct {
 	id, unit, system string
 }
 
+type historyImportQuerier interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}
+
+// historyImportResultVisible 用途 核对批次结果中的已落库备案是否全部属于当前会话辖区。
+// 参数 ctx 为查询上下文，q 为事务或连接池，result 为已保存的批次结果。
+// 返回值 无监管辖区限制或全部备案可见时为真；任一备案位于辖区外时为假。
+func historyImportResultVisible(ctx context.Context, q historyImportQuerier, result historyImportResult) (bool, error) {
+	districts := access.Districts(ctx)
+	if districts == nil {
+		return true, nil
+	}
+	for _, row := range result.Rows {
+		if row.FilingID == "" {
+			continue
+		}
+		var inScope bool
+		err := q.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM business_cases f WHERE f.id=$1 AND `+
+			access.FilingDistrictScope("f.id", "$2", false)+`)`, row.FilingID, districts).Scan(&inScope)
+		if err != nil || !inScope {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
 // classifyHistoryImport 定位既有备案号并去重，统一名录仍可用的稳定归属。
 // 参数 ctx、tx 为数据库读取事务，items 为已校验 ZIP 的候选记录。
 // 返回值 无写入的逐行分类结果或查询错误。
@@ -156,6 +182,12 @@ func (s *Service) commitHistoryImport(ctx context.Context, digest string, items 
 		}
 		err := tx.QueryRow(ctx, "SELECT result FROM filing_history_import_batches WHERE digest=$1", digest).Scan(&result)
 		if !errors.Is(err, pgx.ErrNoRows) {
+			if err == nil {
+				var visible bool
+				if visible, err = historyImportResultVisible(ctx, tx, result); err == nil && !visible {
+					err = ErrConflict
+				}
+			}
 			return err
 		}
 		// 归并先锁备案表再更新名录。导入保持同一顺序，避免双方互相等待。

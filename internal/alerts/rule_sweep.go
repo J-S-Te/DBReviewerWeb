@@ -43,7 +43,11 @@ var filingRuleSources = `
 	  AND EXISTS (SELECT 1 FROM policies p WHERE p.trigger_kind='filing_review_overdue')
 `
 
-const ruleCandidateJoin = `
+// ruleCandidateJoinSQL 拼装预览与扫描共用的候选范围。
+// 参数 scope 为区县列表 SQL 表达式；系统扫描使用 NULL 保持全量范围，预览绑定当前会话辖区。
+// 返回值 带当前辖区条件约束的候选 CTE。
+func ruleCandidateJoinSQL(scope string) string {
+	return `
 ), candidates AS (
 	SELECT p.id AS rule_id,p.version AS rule_version,p.name AS rule_name,
 	       s.resource,s.resource_id,s.stage_version,s.notice_state,s.reference,s.system_name,
@@ -58,13 +62,15 @@ const ruleCandidateJoin = `
 	  AND (p.target_unit_id IS NULL OR p.target_unit_id=u.id)
 	  AND (p.district='' OR p.district COLLATE "C"=u.district)
 	  AND (p.level='' OR p.level=f.level)
+	  AND (` + scope + ` IS NULL OR btrim(u.district)=ANY(` + scope + `))
 )`
+}
 
 var rulePreviewSQL = `
 WITH policies AS (
 	SELECT NULL::uuid AS id,0::bigint AS version,''::text AS name,$2::text AS trigger_kind,
 	       $3::text AS audience,NULLIF($4,'')::uuid AS target_unit_id,$5::text AS district,$6::text AS level
-),sources AS (` + hazardRuleSources + ` UNION ALL ` + filingRuleSources + ruleCandidateJoin + `
+),sources AS (` + hazardRuleSources + ` UNION ALL ` + filingRuleSources + ruleCandidateJoinSQL("$7::text[]") + `
 SELECT resource,resource_id::text,reference,system_name,organization_name,audience,recipient,to_char(deadline,'YYYY-MM-DD')
 FROM candidates ORDER BY deadline,resource,resource_id LIMIT 21`
 
@@ -78,7 +84,7 @@ WITH policies AS MATERIALIZED (
 	` + filingRuleSources + ` FOR SHARE OF f SKIP LOCKED
 ), sources AS (
 	SELECT * FROM hazard_sources UNION ALL SELECT * FROM filing_sources
-` + ruleCandidateJoin + `, fresh AS (
+` + ruleCandidateJoinSQL("NULL::text[]") + `, fresh AS (
 	SELECT c.* FROM candidates c WHERE NOT EXISTS (
 		SELECT 1 FROM alert_rule_matches m
 		WHERE m.rule_id=c.rule_id AND m.resource=c.resource AND m.resource_id=c.resource_id

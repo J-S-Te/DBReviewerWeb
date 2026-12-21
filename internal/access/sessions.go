@@ -41,9 +41,10 @@ type Service struct {
 
 // Options 指定部署端明确启用的会话传输、空闲超时与代理信任设置。
 type Options struct {
-	SecureCookies bool
-	TrustedProxy  netip.Addr
-	IdleTimeout   time.Duration
+	WikiManagement http.Handler
+	SecureCookies  bool
+	TrustedProxy   netip.Addr
+	IdleTimeout    time.Duration
 	// AuthAudit 接收身份认证审计；未配置时（例如纯单元测试）不产生审计副作用。
 	AuthAudit AuthAuditSink
 	// RequestMiddleware 包装已通过认证与辖区校验的业务请求，供系统操作审计捕获。
@@ -483,4 +484,20 @@ func PurgeExpiredSessions(ctx context.Context, db *pgxpool.Pool) error {
 		   OR (logout_at IS NOT NULL AND logout_at<clock_timestamp()-interval '%d days')`,
 		auditSessionRetentionDays, auditSessionRetentionDays))
 	return err
+}
+
+// ReviewTaskDistricts 用途 在一次性授权执行前复核授权人的当前账号状态及监管范围。
+// 参数 ctx 为后台任务，db 为权限数据库，id 为该轮已登记的授权人。
+// 返回值 当前监管范围及错误，失效账号拒绝授权，不产生会话或管理身份。
+func ReviewTaskDistricts(ctx context.Context, db *pgxpool.Pool, id string) ([]string, error) {
+	var actor Principal
+	err := db.QueryRow(ctx, `SELECT `+principalFields+` FROM access_accounts a`+principalJoin+
+		` WHERE a.id=$1 AND NOT a.must_change_password AND `+loginEligible, id).Scan(fields(&actor)...)
+	if err != nil {
+		return nil, err
+	}
+	if actor.Role != SystemAdmin && actor.Role != Regulator {
+		return nil, pgx.ErrNoRows
+	}
+	return Districts(context.WithValue(ctx, principalKey{}, actor)), nil
 }

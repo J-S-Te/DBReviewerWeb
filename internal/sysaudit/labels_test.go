@@ -39,3 +39,15 @@ func TestSensitiveRead(t *testing.T) {
 		}
 	}
 }
+
+// TestFilingWikiAuditLabels 用途 使知识问答与反馈审计记录能区分操作且不依赖正文。
+// 参数 t 为审计标签测试上下文。
+// 返回值 无，未区分两类知识操作时失败。
+func TestFilingWikiAuditLabels(t *testing.T) {
+	const root = "POST /api/operator/filing-assistant/knowledge/"
+	for action, label := range map[string]string{"answers": "查询备案填报知识", "feedback": "提交备案知识反馈"} {
+		if OperationLabel("POST", root+action) != label {
+			t.Errorf("缺少知识审计名称 %s", action)
+		}
+	}
+}

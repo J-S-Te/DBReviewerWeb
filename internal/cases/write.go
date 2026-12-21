@@ -14,6 +14,7 @@ import (
 )
 
 type saveFields struct {
+	handoff                                             FilingHandoffRef
 	number, systemName, organizationName, assessmentOrg string
 	requestedID                                         string
 	level, risk                                         string
@@ -135,10 +136,11 @@ func createCaseInTx(ctx context.Context, tx pgx.Tx, kind string, fields saveFiel
 func lockReportFiling(ctx context.Context, tx pgx.Tx, id, institution string) error {
 	var status string
 	var cancelled *time.Time
-	err := tx.QueryRow(ctx, `SELECT status,cancelled_at FROM business_cases
-		WHERE id=$1 AND kind='filing' AND discarded_at IS NULL
-		  AND ($2='' OR assessment_org=$2) FOR SHARE`,
-		id, institution).Scan(&status, &cancelled)
+	err := tx.QueryRow(ctx, `SELECT f.status,f.cancelled_at FROM business_cases f
+		WHERE f.id=$1 AND f.kind='filing' AND f.discarded_at IS NULL
+		  AND ($2='' OR f.assessment_org=$2)
+		  AND `+access.FilingDistrictScope("f.id", "$3", false)+` FOR SHARE OF f`,
+		id, institution, access.Districts(ctx)).Scan(&status, &cancelled)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrNotFound
 	}
@@ -384,6 +386,15 @@ func (s *Service) changeStatusInTx(ctx context.Context, tx pgx.Tx, kind, id stri
 	} else if err := requireSeparateReviewer(ctx, tx, id, current.status, false); err != nil {
 		return mutation{}, err
 	}
+	if input.AuthorizeRecheckText {
+		actor, ok := access.Current(ctx)
+		if !ok || actor.ID == "" || (actor.Role != access.SystemAdmin && actor.Role != access.Regulator) || kind != filing || input.Decision != returnForFix {
+			return mutation{}, ErrInvalid
+		}
+	}
+	if err := checkFilingRound(ctx, tx, kind, id, current.status, input); err != nil {
+		return mutation{}, err
+	}
 	ready, err := submissionReady(ctx, tx, kind, id, input, current)
 	if err != nil {
 		return mutation{}, err
@@ -415,7 +426,14 @@ func (s *Service) changeStatusInTx(ctx context.Context, tx pgx.Tx, kind, id stri
 		comment = strings.TrimSpace(confirmed + " " + comment)
 	}
 	operator := input.reviewActor(ctx, s.operator, operatorFilingScope(ctx))
-	return s.persistDecision(ctx, tx, kind, id, current, next, input.Decision, comment, operator)
+	result, err := s.persistDecision(ctx, tx, kind, id, current, next, input, comment, operator)
+	if err == nil && input.handoff != (FilingHandoffRef{}) {
+		if s.handoffs == nil || kind != filing || input.Decision != submit || operatorFilingScope(ctx) == "" {
+			return mutation{}, ErrInvalid
+		}
+		err = s.handoffs.BindFilingSubmission(ctx, tx, input.handoff, id, result.Version)
+	}
+	return result, err
 }
 
 // filingNumberAfterReview 用途 在终审时为无号备案自动发号或确认原有预填编号。
@@ -499,17 +517,17 @@ func submissionReady(ctx context.Context, tx pgx.Tx, kind, id string, input revi
 	return ready, err
 }
 
-// persistDecision 用途为在同一事务内保存状态、正式编号、审核留痕和相应意见。
-// 参数 ctx、tx、kind、id、current 为事务及锁定记录，next、action、comment、operator 描述操作。
+// persistDecision 用途 在同一事务内保存状态、正式编号、审核留痕和补正复审任务。
+// 参数 ctx、tx、kind、id、current 为事务及锁定记录，next 是目标状态，input 为决定及补正信息，comment 为意见，operator 为办理人。
 // 返回值 新状态与版本，或数据库执行错误。
 func (s *Service) persistDecision(ctx context.Context, tx pgx.Tx,
-	kind, id string, current stateRow, next, action, comment, operator string,
+	kind, id string, current stateRow, next string, input reviewInput, comment, operator string,
 ) (mutation, error) {
 	result, err := scanMutation(tx.QueryRow(ctx, `
 		UPDATE business_cases SET status=$2,version=version+1,number=$4,
 		    filing_number_provisional=filing_number_provisional AND $2<>'approved',
 		    submitted_at=CASE WHEN $3='submit' THEN clock_timestamp() ELSE submitted_at END
-		WHERE id=$1 RETURNING id::text,status,version`, id, next, action, current.number))
+		WHERE id=$1 RETURNING id::text,status,version`, id, next, input.Decision, current.number))
 	if err != nil {
 		return mutation{}, err
 	}
@@ -517,8 +535,17 @@ func (s *Service) persistDecision(ctx context.Context, tx pgx.Tx,
 	_, err = tx.Exec(ctx, `
 		WITH event AS (
 		    INSERT INTO case_review_events(case_id,action,from_status,to_status,operator,comment,version,
-		                                   directory_snapshot,operator_id,operator_role)
-		    SELECT id,$2,$3,$4,$5,$6,$7,directory_snapshot,NULLIF($8,'')::uuid,NULLIF($9,'') FROM business_cases WHERE id=$1
+		                                   directory_snapshot,operator_id,operator_role,
+                                       correction_items,correction_response,authorize_recheck_text,submission_snapshot)
+		    SELECT id,$2,$3,$4,$5,$6,$7,directory_snapshot,NULLIF($8,'')::uuid,NULLIF($9,''),
+             NULLIF($10::jsonb,'null'::jsonb),NULLIF($11::jsonb,'null'::jsonb),$12,
+             CASE WHEN kind='filing' AND $2='submit' THEN
+             jsonb_build_object('materialRevision',material_revision,'attachments',
+              (SELECT COALESCE(jsonb_agg(jsonb_build_object('id',a.id,'kind',a.kind)
+                 ORDER BY a.kind,a.id),'[]'::jsonb)
+               FROM case_attachments a WHERE a.case_id=$1 AND a.superseded_at IS NULL
+                 AND a.merge_history_scope IS NULL)) END
+            FROM business_cases WHERE id=$1
 		    RETURNING id,case_id,to_status
 		)
 		INSERT INTO report_feedback(event_id,institution,report_number,system_name)
@@ -526,7 +553,10 @@ func (s *Service) persistDecision(ctx context.Context, tx pgx.Tx,
 		JOIN business_cases c ON c.id=e.case_id
 		JOIN business_cases f ON f.id=c.filing_id
 		WHERE c.kind='report' AND e.to_status IN ('returned','approved')`,
-		id, action, current.status, next, operator, comment, result.Version, actor.ID, actor.Role)
+		id, input.Decision, current.status, next, operator, comment, result.Version, actor.ID, actor.Role, input.CorrectionItems, input.response, input.AuthorizeRecheckText)
+	if err == nil && kind == filing && current.status == returned && input.Decision == submit {
+		err = enqueueCorrection(ctx, tx, id, result.Version)
+	}
 	if err == nil && kind == filing && (current.operatorOrigin || next == returned || next == approved) {
 		err = publishFilingReview(ctx, tx, id, result.Version)
 	}

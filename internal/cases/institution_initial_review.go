@@ -85,6 +85,9 @@ func parseReviewAction(w http.ResponseWriter, r *http.Request, allowWithdraw, al
 	if input.FilingIndustry != "" && !allowFilingIndustry {
 		return reviewInput{}, ErrInvalid
 	}
+	if err := normalizeRequirements(&input); err != nil {
+		return reviewInput{}, err
+	}
 	input.FilingIndustry = strings.TrimSpace(input.FilingIndustry)
 	if input.Decision != approve && input.Decision != returnForFix &&
 		!(allowWithdraw && input.Decision == withdrawApplication) {

@@ -1,9 +1,12 @@
 <script setup lang="ts">
-import { hasPermission } from '../lib/session'
+import { hasPermission, session } from '../lib/session'
 import { computed, onMounted, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import { ArrowLeft, Download, Upload } from '@lucide/vue'
 import { useRoute } from 'vue-router'
 import InstitutionFilingReview from '../components/InstitutionFilingReview.vue'
+import FilingCorrectionReplies from '../components/FilingCorrectionReplies.vue'
+import FilingSubmissionCheck from '../components/FilingSubmissionCheck.vue'
+import FilingReviewRound from '../components/FilingReviewRound.vue'
 import FilingWithdrawalPanel from '../components/FilingWithdrawalPanel.vue'
 import ImplementationPrecheck from '../components/ImplementationPrecheck.vue'
 import FilingWordPreview from '../components/FilingWordPreview.vue'
@@ -14,6 +17,8 @@ import ScopedReviewDeadline from '../components/ScopedReviewDeadline.vue'
 import AsyncState from '../components/AsyncState.vue'
 import ScopedBusinessCorrection from '../components/ScopedBusinessCorrection.vue'
 import { api, ApiError, attachmentURL, errorText, isAbort, params } from '../lib/api'
+import { filingReviewRounds, replyOwner, takeOperatorReplies, useFilingReplies } from '../lib/filingCorrections'
+import { handoffForSubmission, handoffReference } from '../lib/filingHandoff'
 import { filingReviewLabel, formatSize, formatTime, knownActions, levels, materials, risks, type CaseAttachmentPage, type Page, type Review } from '../lib/domain'
 import { canPreviewFilingWord, filingDocumentKind, filingDocumentLabel, filingPackageKind,
   isFilingWordKind, materialRecoveryErrors, missingCaseMaterials } from '../lib/materialIssues'
@@ -42,6 +47,9 @@ const resource = computed(() => {
 const id = computed(() => typeof route.params.id === 'string' ? route.params.id : '')
 const path = computed(() => id.value && resource.value
   ? scopedBusinessPath(props.audience, resource.value, id.value) : '')
+/** URL 中可能残留的清单引用；是否允许随本次提交发送由服务端返回的原办件状态决定。 */
+const rawHandoff = computed(() => operator.value && resource.value === 'filings'
+  ? handoffReference(route.query) : undefined)
 const backLink = computed(() => ({
   path: '/' + props.audience + '/' + (resource.value ?? 'feedback'),
   query: resource.value === 'hazards' ? {
@@ -54,11 +62,21 @@ const backLink = computed(() => ({
 }))
 const title = computed(() => resource.value ? businessResources[resource.value].label : '业务详情')
 const record = shallowRef<BusinessRecord>()
+/**
+ * 只有平台详情确认当前是尚未提交的 draft 才允许首次绑定送审清单。
+ * returned/withdrawn 等已提交过或无法确认未消费的状态不发送旧 handoff；格式损坏的引用仅在 draft 上阻断提交。
+ */
+const handoff = computed(() => handoffForSubmission(
+  record.value?.resource === 'filings' ? record.value.detail.status : undefined, rawHandoff.value))
+const ignoredHandoffReference = computed(() => rawHandoff.value !== undefined
+  && record.value?.resource === 'filings' && record.value.detail.status !== 'draft')
 const editableRecord = computed(() => record.value?.resource !== 'hazards' ? record.value : undefined)
 const filePage = shallowRef<CaseAttachmentPage>({ items: [] })
 const files = computed(() => filePage.value.items)
 type BusinessEvent = Review | FilingApplicationReview | ImplementationEvent | RemediationReview | HazardEvent
 const history = shallowRef<BusinessEvent[]>([])
+const filingHistory = computed(() => record.value?.resource === 'filings' ? history.value as Review[] : [])
+const filingRounds = computed(() => filingReviewRounds(filingHistory.value))
 const loading = ref(false)
 const operation = ref<'save' | 'upload' | 'submit' | 'withdraw' | 'remind'>()
 const confirmedAction = ref<'submit' | 'withdraw' | 'remind'>('submit')
@@ -105,6 +123,16 @@ const fileOptions = computed<Record<string, string> | undefined>(() => {
 })
 const canEdit = computed(() => Boolean(editableRecord.value?.detail.allowedActions?.includes('edit')))
 const canSubmit = computed(() => Boolean(record.value?.detail.allowedActions?.includes('submit')))
+const returnedFiling = computed(() => record.value?.resource === 'filings'
+  && record.value.detail.status === 'returned' && canSubmit.value)
+const replies = useFilingReplies(() => returnedFiling.value && record.value?.resource === 'filings'
+  ? { key: path.value + query.value, version: record.value.detail.version,
+    filingId: record.value.detail.id,
+    owner: operator.value && record.value.detail.organizationName === scope.value &&
+      record.value.detail.id === id.value && !record.value.detail.cancelledAt
+      ? replyOwner(session.value, scope.value) : undefined,
+    history: historyError.value ? undefined : filingHistory.value }
+  : undefined, operator.value ? takeOperatorReplies() : undefined)
 const canWithdraw = computed(() => (record.value?.detail.allowedActions as readonly string[] | undefined)
   ?.includes('withdraw') ?? false)
 const canRemind = computed(() => operator.value && record.value?.resource === 'hazards'
@@ -144,7 +172,7 @@ const acceptedImplementation = computed(() => !operator.value && Boolean(impleme
 const submitLabel = computed(() => resource.value === 'hazards' ? '申请机构复测'
   : resource.value === 'implementations'
     ? ['returned', 'withdrawn'].includes(implementationStatus.value ?? '') ? '重新提交' : '提交报备'
-    : withdrawnOperatorFiling.value ? '重新提交' : '提交审核')
+    : withdrawnOperatorFiling.value || returnedFiling.value ? '重新提交' : '提交审核')
 const missingMaterials = computed(() => {
   const item = record.value
   const required = item?.resource === 'filings' ? (filePage.value.requiredMaterials ?? item.detail.requiredMaterials ?? [])
@@ -152,7 +180,8 @@ const missingMaterials = computed(() => {
     : item?.resource === 'remediations' ? remediationRequiredMaterials : []
   return missingCaseMaterials(required, files.value)
 })
-const submitBlocked = computed(() => missingMaterials.value.length > 0 || retestWaiting.value
+const submitBlocked = computed(() => replies.blocked || handoff.value === null
+  || missingMaterials.value.length > 0 || retestWaiting.value
   || (resource.value === 'filings' && Boolean(filesError.value)))
 const withdrawLabel = computed(() => resource.value === 'implementations' ? '撤回报备' : '撤回申请')
 const confirmLabel = computed(() => confirmedAction.value === 'withdraw' ? withdrawLabel.value
@@ -165,7 +194,7 @@ const confirmHelp = computed(() => confirmedAction.value === 'withdraw'
     : '确认撤回后停止办理，已提交材料和办理历史仍可查询。'
   : confirmedAction.value === 'remind' ? '向负责本轮复测的测评机构发送站内催办。'
     : resource.value === 'implementations' ? '提交后进入待受理，监管受理后将关闭撤回。'
-      : withdrawnOperatorFiling.value ? '重新提交后，原备案将重新进入初审。'
+      : withdrawnOperatorFiling.value || returnedFiling.value ? '重新提交后，原备案将重新进入初审。'
         : '确认提交后，业务将进入下一审核阶段。')
 let readRequest: AbortController | undefined
 let actionRequest: AbortController | undefined
@@ -201,6 +230,13 @@ async function load(quiet = false) {
   if (request.signal.aborted || readRequest !== request) return
   readRequest = undefined
   loading.value = false
+  if (events.status === 'rejected' || (historySupported.value && !Array.isArray(events.value?.items))) {
+    historyError.value = events.status === 'rejected' ? errorText(events.reason) : '审核记录不完整，请重试。'
+    history.value = []
+  } else if (detail.status === 'fulfilled') {
+    historyError.value = ''
+    history.value = events.value?.items ?? []
+  }
   if (detail.status === 'rejected') {
     failure.value = errorText(detail.reason)
     if (detail.reason instanceof ApiError && [403, 404].includes(detail.reason.status)) {
@@ -215,8 +251,6 @@ async function load(quiet = false) {
   failure.value = ''
   filesError.value = attachments.status === 'rejected' ? errorText(attachments.reason) : ''
   if (attachments.status === 'fulfilled') filePage.value = attachments.value ?? { items: [] }
-  historyError.value = events.status === 'rejected' ? errorText(events.reason) : ''
-  if (events.status === 'fulfilled') history.value = events.value?.items ?? []
 }
 
 /**
@@ -441,9 +475,11 @@ function submitDecision() {
   if (current === 'implementations' && !operator.value) {
     return mutate('submit', '/actions', { ...body, action: 'submit' }, '实施报备已提交。')
   }
-  return mutate('submit', '/submit', body,
+  const submission = { ...body, ...handoff.value,
+    ...(replies.response ? { correctionResponse: replies.response } : {}) }
+  return mutate('submit', '/submit', submission,
     current === 'implementations' ? '实施报备已提交。'
-      : withdrawnOperatorFiling.value ? '备案已重新提交，等待初审。' : '已提交审核。')
+      : withdrawnOperatorFiling.value || returnedFiling.value ? '备案已重新提交，等待初审。' : '已提交审核。')
 }
 
 /**
@@ -518,7 +554,8 @@ function facts(item: BusinessRecord): Array<[string, string | undefined]> {
     ['隐患说明', description], ['整改措施', measure], ['销项时间', closedAt && formatTime(closedAt)]]
 }
 
-watch([path, query], openRecord, { immediate: true })
+watch([path, query, () => handoff.value?.taskId, () => handoff.value?.handoffId,
+  () => handoff.value === null], openRecord, { immediate: true })
 watchImplementationRuleTimes(() => record.value?.resource === 'implementations' ? record.value.detail : undefined,
   refreshVisible)
 onMounted(() => {
@@ -557,7 +594,8 @@ onScopeDispose(() => {
               · {{ record.detail.systemName }}</template></p>
           </div>
           <div v-if="!editing" class="page-actions">
-            <InstitutionFilingReview v-if="canReviewFiling" :path="path" :suffix="query"
+            <InstitutionFilingReview v-if="canReviewFiling" :key="path + query" :path="path" :suffix="query"
+              :filing="record.resource === 'filings'"
               :version="record.detail.version" :disabled="locked" @saved="refreshAfterReview" @reload="reload" />
             <a v-if="canDownloadReceipt" class="button neutral" :href="'/api/v1' + path + '/receipt' + query" download>
               <Download :size="16" aria-hidden="true" />下载回执
@@ -577,6 +615,12 @@ onScopeDispose(() => {
             </RouterLink>
             <button v-else-if="canEdit" class="button neutral" type="button" :disabled="locked"
               @click="startEdit">{{ isDraft ? '编辑草稿' : withdrawnOperatorFiling ? '编辑备案' : '编辑补正' }}</button>
+            <RouterLink v-if="operator && record.resource === 'filings' && canEdit && !locked &&
+              record.detail.status === 'returned' && !record.detail.cancelledAt" class="button neutral"
+              :to="{ path: '/operator/workbench/filing-assistant',
+                query: { organization: scope, correction: record.detail.id } }">
+              根据退回意见继续修改
+            </RouterLink>
             <button v-if="canWithdraw" class="button neutral" type="button" :disabled="locked || editing"
               @click="confirmAction('withdraw')">{{ withdrawLabel }}</button>
             <button v-if="canRemind" class="button neutral" type="button" :disabled="locked"
@@ -615,10 +659,21 @@ onScopeDispose(() => {
           && record.detail.initialReviewAudience" :path="path" :suffix="query" :version="record.detail.version"
           :disabled="locked" @changed="reload" />
 
+        <p v-if="canSubmit && handoff === null" class="form-message warning-message" role="alert">
+          所选送审清单链接无效，请从填报助手重新选择清单后再提交。
+        </p>
+        <p v-else-if="canSubmit && handoff" class="form-message" role="status">
+          提交后将关联所选送审清单。请先核对当前原件，按需替换业务材料。清单不会自动替换附件。
+        </p>
+        <p v-if="ignoredHandoffReference" class="form-message warning-message" role="status">
+          当前原办件不是尚未提交的首次草稿，已忽略 URL 中残留的旧送审清单引用。本次不会再次发送旧清单，也不会改写原有关联；退回补正时仅提交逐项答复，撤回后重提按普通提交办理。
+        </p>
         <p v-if="canSubmit && missingMaterials.length && !filesError && !loading" class="form-message warning-message">
           待上传 {{ missingMaterials.map(kind => fileOptions?.[kind] ?? kind).join('、') }}
         </p>
         <div class="detail-main">
+          <FilingCorrectionReplies v-if="!editing && returnedFiling" :replies="replies"
+            :disabled="locked" @reload="reload" />
           <ScopedBusinessCorrection v-if="editing && editableRecord" :record="editableRecord"
             :query="query" :audience="audience" :busy="Boolean(operation)" :stale="locked && !operation"
             @save="save" @cancel="reload" />
@@ -700,6 +755,7 @@ onScopeDispose(() => {
                     {{ businessStatus('hazards', event.toStatus) }}</span>
                   <small>{{ event.operator }} · {{ formatTime(event.occurredAt) }}</small>
                   <p v-if="event.comment">{{ event.comment }}</p>
+                  <FilingReviewRound v-if="filingRounds[index]" :round="filingRounds[index]" />
                   <p v-if="'reason' in event && event.reason">退回原因 {{ event.reason }}</p>
                 </li>
               </ol>
@@ -755,6 +811,9 @@ onScopeDispose(() => {
                 </button>
               </div>
             </form>
+            <FilingSubmissionCheck v-if="operator && record.resource === 'filings' && canSubmit && !filesError && !locked"
+              :reference="handoff" :filing-id="record.detail.id" :version="record.detail.version"
+              :attachments="files" />
           </section>
         </div>
       </template>
@@ -765,13 +824,20 @@ onScopeDispose(() => {
       <form @submit.prevent="submitDecision">
         <h2 id="scoped-submit-title">{{ confirmLabel }}</h2>
         <p>{{ confirmHelp }}</p>
+        <p v-if="confirmedAction === 'submit' && handoff">
+          本次提交将关联所选送审清单，请确认当前材料已核对。
+        </p>
+        <p v-if="confirmedAction === 'submit' && replies.response">
+          将一并送审 {{ replies.response.answers.length }} 项补正答复。
+        </p>
         <label v-if="resource === 'hazards' && confirmedAction === 'submit'" class="field submission-comment"><span>整改说明</span>
           <textarea v-model="comment" required maxlength="1000" rows="4" :disabled="Boolean(operation)" />
         </label>
         <div class="form-actions">
           <button class="button neutral" type="button" :disabled="Boolean(operation)" @click="dialog?.close()">取消</button>
           <button class="button primary" type="submit"
-            :disabled="locked || (resource === 'hazards' && confirmedAction === 'submit' && !comment.trim())">
+            :disabled="locked || (confirmedAction === 'submit' &&
+              (submitBlocked || (resource === 'hazards' && !comment.trim())))">
             {{ operation ? '处理中…' : confirmedAction === 'withdraw' ? '确认撤回'
               : confirmedAction === 'remind' ? '发送催办' : '确认提交' }}
           </button>
