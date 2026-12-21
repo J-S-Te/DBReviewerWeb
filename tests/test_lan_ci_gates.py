@@ -46,6 +46,29 @@ class DatabaseGate(unittest.TestCase):
                     self.assertEqual(run.returncode == 0, passes, run.stdout + run.stderr)
 
 
+class TemporaryTools(unittest.TestCase):
+    # 用途 验证临时工具下载损坏时更换来源，全数损坏则阻断后续解压。
+    # 参数 self 为测试上下文。
+    # 返回值 无，错误归档被接受或正确归档被拒绝时失败。
+    def test_temporary_tools_require_pinned_hash(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            data = b"verified tool"
+            (root / "valid").write_bytes(data)
+            (root / "invalid").write_bytes(b"corrupt")
+            transfer = root / "curl"
+            transfer.write_text('#!/usr/bin/env bash\ncp "${@: -3:1}" "${!#}"\n', encoding="utf-8")
+            transfer.chmod(0o700)
+            env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ["PATH"])
+            command = ["bash", "-c", 'source "$1"; shift; download_checked "$@"',
+                       "tools", str(ROOT / "deploy/ci-tools.sh"), "tool",
+                       hashlib.sha256(data).hexdigest(), "invalid"]
+            result = subprocess.run(command, cwd=root, env=env, capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            subprocess.run([*command, "valid"], cwd=root, env=env, check=True)
+            self.assertEqual((root / "tool").read_bytes(), data)
+
+
 class NodeCache(unittest.TestCase):
     # 用途 在首次写入、损坏的预置缓存和损坏的用户缓存下验证摘要控制的取包行为。
     # 参数 self 为测试上下文。

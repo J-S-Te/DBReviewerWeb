@@ -39,7 +39,6 @@ local_pg_image() {
       fi
     done
   done
-  echo '运行器没有可访问的隔离 PostgreSQL 镜像或本机 initdb' >&2
   return 1
 }
 
@@ -71,11 +70,10 @@ start_native_pg() {
 }
 
 # 用途 本机无工具时使用既有镜像、随机口令和独占回环端口，不复用宿主数据库配置。
-# 参数 无，container 由主流程持有并负责销毁。
+# 参数 $1 为已确认的本地镜像摘要，container 由主流程负责销毁。
 # 返回值 成功时设置测试 DSN，未就绪或绑定不唯一则失败。
 start_container_pg() {
-  local image address attempt
-  image=$(local_pg_image)
+  local image=$1 address attempt
   POSTGRES_PASSWORD=$(openssl rand -hex 32)
   export POSTGRES_PASSWORD
   container=$(docker run -d --rm --pull never --cpus 1 --memory 512m \
@@ -123,8 +121,13 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
   trap cleanup_report_db EXIT
   if pg_bin=$(local_pg_bin); then
     start_native_pg "$pg_bin" "$work"
+  elif image=$(local_pg_image); then
+    start_container_pg "$image"
   else
-    start_container_pg
+    source "$(dirname -- "${BASH_SOURCE[0]}")/ci-tools.sh"
+    prepare_test_pg "$work"
+    pg_bin="$work/bin"
+    start_native_pg "$pg_bin" "$work"
   fi
   run_required_tests ./cmd/manager TestIndependentReportReviewRoutes TestAIReviewOnIsolatedDB \
     TestStandaloneReportUpload TestReportAIReviewLifecycle TestAuditBusinessLookupScope
