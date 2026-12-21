@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import { BookOpenText, ChevronDown, ListChecks } from '@lucide/vue'
+import { type LiveReview, verifyRepair } from './closure'
 import { reviewPages, type NumberedPage } from './batch'
 import { proofIDs, type Guide, type Values } from './fields'
 import type { PlatformCheckTarget } from './platformChecks'
@@ -25,12 +26,43 @@ const emit = defineEmits<{
 }>()
 const opened = ref(false)
 const paused = ref(false)
+const root = ref<HTMLElement>()
+const requested = shallowRef<Alert>()
+const confirmed = shallowRef<Repair>()
+const recheckStatus = ref('')
+
+/**
+ * 用途 从统一清单展开最新可复查的名称选项，必须再次选择并确认。
+ * 参数 issue 为原清单对应的规则提示。
+ * 返回值 无，不复用清单中的填写值或旧预览。
+ */
+function showRepair(issue: Alert) {
+  opened.value = true
+  requested.value = issue
+  if (paused.value) toggle()
+  retry.value++
+  root.value?.scrollIntoView({ block: 'center' })
+}
+
+/**
+ * 用途 保存成功后启动新一轮规则核对，旧检查不得用来证明整改结果。
+ * 参数 plan 为刚经用户确认同步的名称方案。
+ * 返回值 无，核对失败或范围变化时显示待核实。
+ */
+function recheck(plan: Repair) {
+  confirmed.value = plan
+  requested.value = undefined
+  retry.value++
+}
+
+const review = shallowRef<LiveReview>()
 const retry = ref(0)
 const limit = ref(4)
 const checking = ref(false)
 const error = ref('')
 const knowledgeError = ref(false)
 const directory = shallowRef<TopicIndex>()
+defineExpose({ showRepair, recheck, review, directory })
 const issues = shallowRef<Alert[]>([])
 const preview = shallowRef<{
   issue: Alert
@@ -124,15 +156,36 @@ watch([() => props.pages, paused, retry], ([pages], _old, cleanup) => {
   selectedKind.value = ''
   limit.value = 4
   checking.value = false
+  recheckStatus.value = ''
+  review.value = { pages, paused: paused.value }
   if (paused.value || !pages.length) return
   const request = new AbortController()
   checking.value = true
   const timer = setTimeout(async () => {
     try {
       const result = await reviewPages(pages, props.guides, request.signal)
-      if (!request.signal.aborted) issues.value = collectAlerts(result.issues, pages, props.guides)
+      if (request.signal.aborted) return
+      const alerts = collectAlerts(result.issues, pages, props.guides)
+      const wanted = requested.value
+      if (wanted) {
+        const index = alerts.findIndex(a => a.fieldId === wanted.fieldId && a.slot === wanted.slot &&
+          a.code === wanted.code && a.message === wanted.message)
+        if (index >= 0) alerts.unshift(...alerts.splice(index, 1))
+        else recheckStatus.value = '原问题状态已变化，请以本次检查为准。'
+        requested.value = undefined
+      }
+      issues.value = alerts
+      review.value = { pages, issues: result.issues }
+      if (confirmed.value) {
+        recheckStatus.value = '名称同步 · ' +
+          verifyRepair(confirmed.value, pages[0]!.values, props.guides, result.issues)
+        confirmed.value = undefined
+      }
     } catch {
-      if (!request.signal.aborted) error.value = '自动核对暂不可用，请重试或手动预检'
+      if (request.signal.aborted) return
+      review.value = { pages, failed: true }
+      error.value = confirmed.value
+        ? '已保存修改，未完成复查，请重试' : '自动核对暂不可用，请重试或手动预检'
     } finally {
       if (!request.signal.aborted) checking.value = false
     }
@@ -261,17 +314,19 @@ function toggle() {
 </script>
 
 <template>
-  <section class="proactive" aria-label="随填自查">
+  <section ref="root" class="proactive" aria-label="随填自查">
     <div class="bar">
       <button class="fold" type="button" :aria-expanded="opened" @click="opened = !opened">
         <ListChecks :size="18" /><strong>随填自查</strong>
         <span class="summary" :class="{ attention: head }" aria-live="polite">{{ summary }}</span>
+        <span class="toggle-label">{{ opened ? '收起' : '展开' }}</span>
         <ChevronDown :size="16" :class="{ up: opened }" />
       </button>
       <button v-if="current[0] && !opened" class="link" type="button" @click="read(current[0])">
-        <BookOpenText :size="16" />{{ current[0].title }}
+        <BookOpenText :size="16" />参考 · {{ current[0].title }}
       </button>
     </div>
+    <p v-if="recheckStatus" role="status" class="recheck">{{ recheckStatus }}</p>
     <div v-if="opened" class="body">
       <div class="row note">
         <span>仅在内网核对当前对象及已填表六，不调用外部模型。确认前不会改动草稿。</span>
@@ -302,7 +357,7 @@ function toggle() {
             {{ kind || '全部' }} {{ issues.filter(item => !kind || item.kind === kind).length }}
           </button>
         </div>
-        <article v-for="item in shown.slice(0, limit)" :key="[item.slot, item.fieldId, item.message].join('-')">
+        <article v-for="item in shown.slice(0, limit)" :key="[item.slot, item.fieldId, item.code, item.message, item.relatedFieldIds].join('-')">
           <div class="row">
             <strong class="kind">{{ item.kind }}</strong>
             <strong>{{ section(item.fieldId) }}</strong>
@@ -351,6 +406,7 @@ function toggle() {
 <style scoped>
 .proactive { border:1px solid #c7dfdc; background:#f2faf8; border-radius:10px; margin:12px 0; color:#173f3e; font-size:14px; overflow-wrap:anywhere; }
 .bar,.row,.fold,.link { display:flex; align-items:center; gap:8px; flex-wrap:wrap; min-width:0; }
+.recheck { padding:0 14px 6px; font-weight:600; }
 .bar { justify-content:space-between; padding:6px 14px; }
 button { font:inherit; cursor:pointer; max-width:100%; text-align:left; overflow-wrap:anywhere; }
 button:disabled { cursor:default; opacity:.55; }

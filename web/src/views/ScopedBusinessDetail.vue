@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { hasPermission } from '../lib/session'
+import { hasPermission, session } from '../lib/session'
 import { computed, onMounted, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import { ArrowLeft, Download, Upload } from '@lucide/vue'
 import { useRoute } from 'vue-router'
 import InstitutionFilingReview from '../components/InstitutionFilingReview.vue'
 import FilingCorrectionReplies from '../components/FilingCorrectionReplies.vue'
+import FilingSubmissionCheck from '../components/FilingSubmissionCheck.vue'
 import FilingReviewRound from '../components/FilingReviewRound.vue'
 import FilingWithdrawalPanel from '../components/FilingWithdrawalPanel.vue'
 import ImplementationPrecheck from '../components/ImplementationPrecheck.vue'
@@ -16,7 +17,7 @@ import ScopedReviewDeadline from '../components/ScopedReviewDeadline.vue'
 import AsyncState from '../components/AsyncState.vue'
 import ScopedBusinessCorrection from '../components/ScopedBusinessCorrection.vue'
 import { api, ApiError, attachmentURL, errorText, isAbort, params } from '../lib/api'
-import { filingReviewRounds, useFilingReplies } from '../lib/filingCorrections'
+import { filingReviewRounds, replyOwner, takeOperatorReplies, useFilingReplies } from '../lib/filingCorrections'
 import { handoffForSubmission, handoffReference } from '../lib/filingHandoff'
 import { filingReviewLabel, formatSize, formatTime, knownActions, levels, materials, risks, type CaseAttachmentPage, type Page, type Review } from '../lib/domain'
 import { canPreviewFilingWord, filingDocumentKind, filingDocumentLabel, filingPackageKind,
@@ -124,10 +125,14 @@ const canEdit = computed(() => Boolean(editableRecord.value?.detail.allowedActio
 const canSubmit = computed(() => Boolean(record.value?.detail.allowedActions?.includes('submit')))
 const returnedFiling = computed(() => record.value?.resource === 'filings'
   && record.value.detail.status === 'returned' && canSubmit.value)
-const replies = useFilingReplies(() => returnedFiling.value && record.value
+const replies = useFilingReplies(() => returnedFiling.value && record.value?.resource === 'filings'
   ? { key: path.value + query.value, version: record.value.detail.version,
+    filingId: record.value.detail.id,
+    owner: operator.value && record.value.detail.organizationName === scope.value &&
+      record.value.detail.id === id.value && !record.value.detail.cancelledAt
+      ? replyOwner(session.value, scope.value) : undefined,
     history: historyError.value ? undefined : filingHistory.value }
-  : undefined)
+  : undefined, operator.value ? takeOperatorReplies() : undefined)
 const canWithdraw = computed(() => (record.value?.detail.allowedActions as readonly string[] | undefined)
   ?.includes('withdraw') ?? false)
 const canRemind = computed(() => operator.value && record.value?.resource === 'hazards'
@@ -806,6 +811,9 @@ onScopeDispose(() => {
                 </button>
               </div>
             </form>
+            <FilingSubmissionCheck v-if="operator && record.resource === 'filings' && canSubmit && !filesError && !locked"
+              :reference="handoff" :filing-id="record.detail.id" :version="record.detail.version"
+              :attachments="files" />
           </section>
         </div>
       </template>

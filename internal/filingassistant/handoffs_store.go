@@ -28,7 +28,9 @@ func (s *postgresStore) checkHandoffQuota(ctx context.Context, unitID, ownerID, 
 	return nil
 }
 
-// createHandoff 在同一事务锁任务后核对当前修订/资源版本与最新同版同对象导出，再冻结公开清单和写元数据审计。
+// createHandoff 用途 锁定任务并冻结最新同版同对象导出，记录元数据审计。
+// 参数 ctx 为请求，unitID、ownerID 限定归属，command 为对象版本与公开摘要。
+// 返回值 清单或归属、版本、配额、存储错误。
 func (s *postgresStore) createHandoff(ctx context.Context, unitID, ownerID string, command handoffCreateCommand) (storedHandoff, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -62,12 +64,7 @@ func (s *postgresStore) createHandoff(ctx context.Context, unitID, ownerID strin
 	if count >= maxHandoffsPerTask {
 		return storedHandoff{}, quotaError(quotaDimensionHandoffs, maxHandoffsPerTask)
 	}
-	// 只选同归属、同修订、同对象、同资源版本的最近成功导出归档；不复用旧版本或预检/深度自查。
-	exported, err := scanCheck(tx.QueryRow(ctx, `SELECT `+checkColumns+` FROM filing_task_checks WHERE task_id=$1 AND unit_id=$2 AND owner_user_id=$3 AND revision=$4 AND object_index=$5 AND resource_version=$6 AND kind='export' ORDER BY created_at DESC, id DESC LIMIT 1`,
-		command.TaskID, unitID, ownerID, command.Revision, command.ObjectIndex, command.ResourceVersion))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return storedHandoff{}, errExportRequired
-	}
+	exported, err := readLatestExport(ctx, tx, unitID, ownerID, command)
 	if err != nil {
 		return storedHandoff{}, err
 	}

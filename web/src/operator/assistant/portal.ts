@@ -2,13 +2,14 @@ import { api, ApiError, attachmentURL, params, responseError } from '../../lib/a
 import {
   levels, statuses, type Attachment, type CaseDetail, type CaseSummary, type Page, type Review,
 } from '../../lib/domain.ts'
+import { publicCorrectionRound, replyOwner, type PublicCorrectionRound } from '../../lib/filingCorrections.ts'
 import { canPreviewFilingWord } from '../../lib/materialIssues.ts'
 import type { Session } from '../../lib/session.ts'
 import { draftKey, type Guide, type Values } from './fields.ts'
 import { importLimit } from './materialTools.ts'
 
 export type PortalFiling = Pick<CaseSummary,
-  'id' | 'number' | 'organizationName' | 'systemName' | 'level' | 'status' | 'cancelledAt'>
+  'id' | 'number' | 'organizationName' | 'systemName' | 'level' | 'status' | 'cancelledAt'> & { version?: number }
 
 const collection = '/operator/filings'
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i
@@ -19,8 +20,7 @@ const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i
  * 返回值 服务端绑定的登记范围名称，身份不符时为空。
  */
 export function portalScope(actor: Session | null, owner: string): string {
-  if (!actor?.id || actor.mustChangePassword || actor.roleCode !== 'ROLE_OPERATOR' || actor.portal !== 'operator' ||
-      actor.dataScope !== 'UNIT' || !actor.subjectName?.trim() || !actor.pages.includes(collection) ||
+  if (!actor?.subjectName || !replyOwner(actor, actor.subjectName) ||
       owner !== draftKey(actor.id, actor.subjectId || actor.subjectName)) return ''
   return actor.subjectName
 }
@@ -121,14 +121,18 @@ export async function loadFiling(unit: string, id: string, signal: AbortSignal):
   if (!item || item.id !== id) {
     throw new ApiError(409, 'filing_mismatch', '备案与当前单位或所选记录不一致，请重新选择。')
   }
-  return item
+  return row.version === undefined ? item : { ...item, version: row.version }
 }
 
-export interface ReturnedOpinionRecord { comment: string; occurredAt: string }
+export interface ReturnedOpinionRecord {
+  comment: string
+  occurredAt: string
+  round?: PublicCorrectionRound
+}
 /**
  * 用途 仅读取本次已退回的公开意见及该公开事件时间，供补正草稿跨设备绑定同一轮退回；不携带办理人或内部审核信息。
  * 参数 filing 为本单位所选备案，signal 用于中止过期读取。
- * 返回值 最近一次退回的公开原文与发生时间，状态变化或缺失时明确提示。
+ * 返回值 最近一次退回的公开原文、时间和有版本的逐项要求，状态变化或缺失时明确提示。
  */
 export async function returnedOpinionRecord(filing: PortalFiling, signal: AbortSignal): Promise<ReturnedOpinionRecord> {
   const unavailable = new ApiError(409, 'no_opinion', '当前没有可用的退回意见，请刷新记录或手动粘贴。')
@@ -139,9 +143,16 @@ export async function returnedOpinionRecord(filing: PortalFiling, signal: AbortS
   const { items: [latest] } = await api<Page<Review>>(url, { signal })
   if (latest?.action !== 'return_for_correction' || latest.toStatus !== 'returned' ||
       !latest.comment?.trim() || typeof latest.occurredAt !== 'string' || !latest.occurredAt.trim()) throw unavailable
-  const requirements = latest.correctionItems?.map((item, index) =>
-    (index + 1) + '. ' + item.target + '：' + item.requirement) ?? []
-  return { comment: [latest.comment, ...requirements].join('\n'), occurredAt: latest.occurredAt }
+  if (latest.correctionItems !== undefined && !Array.isArray(latest.correctionItems)) throw unavailable
+  const items = latest.correctionItems ?? []
+  // 旧系统可能只有公开文本和时间，继续展示，但不能据此绑定正式答复。
+  const round = publicCorrectionRound({ filingId: filing.id, returnVersion: latest.version,
+    occurredAt: latest.occurredAt, items }, filing.version)
+  if (items.length && !round && (latest.version !== undefined ||
+      items.some(item => typeof item?.target !== 'string' || typeof item.requirement !== 'string'))) throw unavailable
+  const requirements = items.map((item, index) =>
+    (index + 1) + '. ' + item.target + '：' + item.requirement)
+  return { comment: [latest.comment, ...requirements].join('\n'), occurredAt: latest.occurredAt, ...(round ? { round } : {}) }
 }
 
 /**

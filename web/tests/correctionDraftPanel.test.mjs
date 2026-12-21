@@ -9,11 +9,17 @@ import { validateCorrectionState } from '../src/operator/assistant/correctionSta
 import { newBatch } from '../src/operator/assistant/batch.ts'
 import { draftKey } from '../src/operator/assistant/fields.ts'
 
+/**
+ * 用途 在内存中编译实际助手和答复交接模块，隔离浏览器与业务服务。
+ * 参数 无。
+ * 返回值 与面板同一实例的状态函数和组件。
+ */
 async function loadPortal() {
   const entry = fileURLToPath(new URL('virtual-correction-panel.ts', import.meta.url))
   const source = [
     "export { default as Portal } from '/src/operator/assistant/PortalCorrection.vue'",
     "export { session } from '/src/lib/session.ts'",
+    "export { takeOperatorReplies } from '/src/lib/filingCorrections.ts'",
     "export { portalState, correctionPlan, correctionRows, correctionStateSnapshot } from '/src/operator/assistant/portalTasks.ts'",
   ].join('\n')
   const output = await build({ root: fileURLToPath(new URL('../', import.meta.url)), configFile: false, logLevel: 'silent',
@@ -158,4 +164,96 @@ test('平台损坏草稿立即只读提示与重新开始入口，不崩溃、�
   assert.equal(fetch.mock.callCount(), 0, '清理前端草稿不调用任何正式案件写接口或读取接口')
   assert.equal(batch.objects[0].values.form_t2_05_users, undefined)
   mounted.app.unmount()
+})
+
+test('从问题清单进入指定事项，确认后仅把本轮不含填写值的建议交给同页原办件', async t => {
+  const portal = await loadPortal()
+  portal.session.value = { roleCode: 'ROLE_OPERATOR', portal: 'operator', dataScope: 'UNIT',
+    id: 'A', subjectId: '甲', subjectName: unit, pages: ['/operator/filings'] }
+  const batch = newBatch()
+  const values = batch.objects[0].values
+  values.form_t2_05_users = '合成旧主体'
+  const source = { ...filing, version: 7 }
+  const latest = { action: 'return_for_correction', toStatus: 'returned', version: 5,
+    occurredAt, comment: '逐项修订', correctionItems: [
+      { target: '表二 04 业务描述', requirement: '补充。' },
+      { target: '表二 05 服务对象', requirement: '核对；补充。' },
+    ] }
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(options.method, 'GET')
+    return Response.json(url.includes('/review-history') ? { items: [latest] } : source)
+  })
+  const emitted = []
+  const focusItem = { filingId, returnVersion: 5, itemIndex: 1 }
+  const mounted = await mountPortal(portal, { owner, guides, values, batch, taskId, focusItem,
+    onCorrection: state => emitted.push(state) })
+  await settle()
+  const articles = nodes(mounted.root).filter(node => node.tag === 'article')
+  assert.equal(articles.length, 2)
+  assert.equal(articles[1].props['aria-current'], 'true')
+  assert.equal(emitted.at(-1).plan.tasks[1].itemIndex, 1)
+  assert.equal(portal.takeOperatorReplies(), undefined)
+  mounted.app.unmount()
+  values.form_t2_05_users = '合成新主体'
+  const second = await mountPortal(portal, {
+    owner, guides, values, batch: structuredClone(batch), taskId, correctionRaw: JSON.stringify(emitted.at(-1)),
+    onCorrection: state => emitted.push(state),
+  })
+  t.after(() => second.app.unmount())
+  await settle()
+  const changed = nodes(second.root).filter(node => node.tag === 'article')[1]
+  assert.match(textOf(changed), /合成旧主体.*合成新主体/s)
+  assert.doesNotMatch(textOf(changed), /答复草稿/)
+  nodes(changed).find(node => node.tag === 'input').props.onChange()
+  await nextTick()
+  assert.match(textOf(changed), /答复草稿/)
+  assert.equal(portal.takeOperatorReplies(), undefined)
+  const button = nodes(second.root).find(node => node.tag === 'button' && textOf(node).includes('携带答复草稿'))
+  assert.ok(button)
+  second.router.addRoute({ path: '/operator/filings/:id', component: {} })
+  button.props.onClick()
+  await settle()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(second.router.currentRoute.value.path, '/operator/filings/' + filingId)
+  assert.deepEqual(second.router.currentRoute.value.query, { organization: unit })
+  const staged = portal.takeOperatorReplies()
+  assert.equal(staged.round.returnVersion, 5)
+  assert.deepEqual(staged.proposals.map(item => item.itemIndex), [1])
+  assert.doesNotMatch(JSON.stringify(staged.proposals), /合成旧主体|合成新主体|核对；补充/)
+  assert.equal(portal.takeOperatorReplies(), undefined)
+})
+
+test('已选原办件但尚未建单时等待核实后定位，不覆盖不匹配的原草稿', async t => {
+  const portal = await loadPortal()
+  portal.session.value = { roleCode: 'ROLE_OPERATOR', portal: 'operator', dataScope: 'UNIT',
+    id: 'A', subjectId: '甲', subjectName: unit, pages: ['/operator/filings'] }
+  const source = { ...filing, version: 7 }
+  const latest = { action: 'return_for_correction', toStatus: 'returned', version: 5,
+    occurredAt, comment: '逐项修订', correctionItems: [
+      { target: '表二 04 业务描述', requirement: '补充。' },
+    ] }
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(options.method, 'GET')
+    return Response.json(url.includes('/review-history') ? { items: [latest] } : source)
+  })
+  const focusItem = { filingId, returnVersion: 5, itemIndex: 0 }
+  for (const text of ['旧的人工填报意见', '']) {
+    const batch = newBatch()
+    const memory = portal.portalState(owner, batch)
+    memory.selected = source
+    memory.text = text
+    const snapshot = portal.correctionStateSnapshot(memory, { taskId, objectIndex: 0, sheetIndex: 0, guides, unit })
+    const emitted = []
+    const mounted = await mountPortal(portal, { owner, guides, values: {}, batch, taskId, focusItem,
+      correctionRaw: JSON.stringify(snapshot), onCorrection: state => emitted.push(state) })
+    t.after(() => mounted.app.unmount())
+    await new Promise(resolve => setImmediate(resolve))
+    if (text) {
+      assert.match(textOf(mounted.root), /已保留原草稿/)
+      assert.equal(emitted.length, 0)
+    } else {
+      const card = nodes(mounted.root).find(node => node.tag === 'article')
+      assert.equal(card?.props['aria-current'], 'true')
+    }
+  }
 })

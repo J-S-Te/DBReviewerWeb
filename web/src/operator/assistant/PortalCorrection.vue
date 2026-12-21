@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, onScopeDispose, reactive, ref, toRaw, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { computed, nextTick, onScopeDispose, reactive, ref, toRaw, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { errorText, isAbort } from '../../lib/api'
 import { formatSize, formatTime, levels, statuses, type Attachment, type Page } from '../../lib/domain'
+import { replyOwner, sameCorrectionRound, stageOperatorReplies } from '../../lib/filingCorrections'
 import { scopedBusinessPath } from '../../lib/scopedBusiness'
 import { session } from '../../lib/session'
 import { automatic, type Batch } from './batch'
@@ -12,14 +13,29 @@ import {
   returnedOpinionRecord, type PortalFiling,
 } from './portal'
 import {
-  correctionPlan, correctionRows, correctionStateSnapshot, correctionSummary, portalState,
+  correctionPlan, correctionRows, correctionStateSnapshot, correctionSummary, portalState, type CorrectionIssue,
 } from './portalTasks'
 import {
   decodeCorrectionState, revalidateCorrectionState, validateCorrectionState, type CorrectionExpected, type CorrectionStateV1,
 } from './correctionState'
 
-const props = defineProps<{ owner: string; batch: Batch; guides: Guide[]; values: Values; taskId?: string; correctionRaw?: string }>()
+import { correctionReview, issueTopics, type LiveReview } from './closure'
+import type { Recommendation, TopicIndex } from './proactive'
+
+const props = defineProps<{
+  reviewResult?: LiveReview
+  directory?: TopicIndex
+  owner: string
+  batch: Batch
+  guides: Guide[]
+  values: Values
+  taskId?: string
+  correctionRaw?: string
+  pendingSave?: boolean
+  focusItem?: Pick<CorrectionIssue, 'filingId' | 'returnVersion' | 'itemIndex'>
+}>()
 const emit = defineEmits<{
+  read: [topic: Recommendation, fieldId: string]
   apply: [values: Values]
   import: [file: File]
   locate: [id: string]
@@ -27,6 +43,7 @@ const emit = defineEmits<{
   correction: [state: CorrectionStateV1 | null]
 }>()
 const route = useRoute()
+const router = useRouter()
 const unit = computed(() => portalScope(session.value, props.owner))
 const subject = computed(() => props.batch.objects[props.batch.selected]!)
 const sheet = computed(() => subject.value.sheets[subject.value.current]!)
@@ -42,6 +59,19 @@ const rows = computed(() => {
 })
 const wrongSheet = computed(() => toRaw(state.value.sheet) !== toRaw(sheet.value) &&
   rows.value.some(row => row.fieldId.startsWith('form_t6_')))
+const reviewSlot = computed(() => subject.value.sheets.findIndex(s => toRaw(s) === toRaw(state.value.sheet)))
+const guideIndex = computed(() => new Map(props.guides.map(guide => [guide.fieldId, guide])))
+const references = computed(() => {
+  const directory = props.directory
+  const release = directory?.knowledgeReleaseId
+  if (!release || !directory || !editable.value || wrongSheet.value) return []
+  return rows.value.map(row => {
+    if (row.hidden || !row.fieldId || row.fieldId === 'external') return
+    const topic = issueTopics(directory.items, [row.fieldId], props.values, guideIndex.value,
+      row.task.title + ' ' + row.task.quote)[0]
+    if (topic) return { ...topic, release, catalog: directory.catalogVersion }
+  })
+})
 const done = computed(() => rows.value.filter(row => row.done).length)
 const appliedConsistent = computed(() => (state.value.applied ?? []).filter(item =>
   (props.values[item.fieldId] ?? '') === item.after).length)
@@ -67,6 +97,22 @@ let restoreGeneration = 0
 let suppressWatch = 0
 let lastPublished: string | null | undefined
 const editable = computed(() => verification.value === 'valid')
+const proposals = computed(() => rows.value.flatMap(({ task, reply }) =>
+  task.itemIndex !== undefined && reply ? [{ itemIndex: task.itemIndex, reply }] : []))
+const focusIndex = computed(() => {
+  const focus = props.focusItem
+  const round = plan.value?.round
+  if (editable.value && focus && round && focus.filingId === round.filingId &&
+      focus.returnVersion === round.returnVersion && round.items[focus.itemIndex]) return focus.itemIndex
+})
+const panel = ref<HTMLElement>()
+watch(focusIndex, async index => {
+  if (index === undefined) return
+  await nextTick()
+  const card = panel.value?.querySelector?.<HTMLElement>('[data-correction-index="' + index + '"]')
+  card?.focus({ preventScroll: true })
+  card?.scrollIntoView({ block: 'center' })
+}, { immediate: true })
 
 function expectedContext(): CorrectionExpected {
   return { taskId: props.taskId || '', objectIndex: props.batch.selected, sheetIndex: subject.value?.current ?? 0,
@@ -78,17 +124,26 @@ function toFiling(value: CorrectionStateV1['selected']): PortalFiling | undefine
     ...(value.cancelledAt ? { cancelledAt: value.cancelledAt } : {}) } : undefined
 }
 function quietly<T>(work: () => T): T { suppressWatch++; try { return work() } finally { suppressWatch-- } }
-/** 清理本页补正内存草稿；只在用户明确重选/重做或损坏草稿隔离时调用，不触碰平台正式备案。 */
+/**
+ * 用途 清理本页补正内存草稿，不修改正式备案。
+ * 参数 clearLinks 表示是否同时清除已经处理的办理入口。
+ * 返回值 无。
+ */
 function resetMemory(clearLinks = false) {
   quietly(() => {
     const current = state.value
     current.text = ''; current.selected = undefined; current.opinionSource = undefined
     current.opinionEventAt = undefined; current.planOpinionAt = undefined; current.plan = undefined; current.sheet = undefined
+    current.opinionRound = undefined
     current.applied = []
     if (clearLinks) current.links.clear()
   })
 }
-/** 将已校验的版本 1 草稿装回本页内存；只还原页面对象，不写正式字段或调用接口。 */
+/**
+ * 用途 将已校验的草稿恢复到本页内存，不写正式字段或调用接口。
+ * 参数 snapshot 为补正快照，replaceLinks 表示是否重置既有办理入口。
+ * 返回值 无。
+ */
 function applySnapshot(snapshot: CorrectionStateV1, replaceLinks = false) {
   quietly(() => {
     const current = state.value
@@ -96,9 +151,12 @@ function applySnapshot(snapshot: CorrectionStateV1, replaceLinks = false) {
     current.selected = toFiling(snapshot.selected)
     current.opinionSource = toFiling(snapshot.opinionSource)
     current.opinionEventAt = snapshot.opinionEventAt || undefined
+    current.opinionRound = snapshot.opinionRound
     current.planOpinionAt = snapshot.plan?.opinionEventAt || undefined
     current.plan = snapshot.plan ? { original: snapshot.plan.original, source: toFiling(snapshot.plan.source),
-      before: { ...snapshot.plan.before }, tasks: snapshot.plan.tasks.map(task => ({
+      round: snapshot.plan.round, before: { ...snapshot.plan.before },
+      tasks: snapshot.plan.tasks.map(task => ({
+        itemIndex: task.itemIndex,
         fieldId: task.fieldId, quote: task.quote, title: task.title, advice: task.advice,
         confirmed: task.confirmed ? { ...task.confirmed } : undefined,
       })) } : undefined
@@ -177,7 +235,8 @@ function restoreFromProps(force = false) {
     cancelRestore(); verification.value = 'valid'; restoreIssue.value = ''; lastPublished = undefined
     return
   }
-  if (!force && verification.value === 'valid' && memoryMatchesRaw()) return
+  // 只跳过本次在已核实面板内发出的回显。重新打开面板时仍须重读正式事件。
+  if (!force && lastPublished !== undefined && verification.value === 'valid' && memoryMatchesRaw()) return
   cancelRestore()
   if (!unit.value) {
     resetMemory(true); verification.value = 'stale'; lastPublished = null
@@ -237,14 +296,12 @@ function browse(cursor?: string) {
 }
 
 /**
- * 用途 用户重新选择正式记录时先取消旧核实，只读旧草稿不自动套用；新记录从当前账号单位重新读取。
+ * 用途 从当前单位重新读取指定正式记录，核实中或已冻结的草稿不能被选择操作替换。
  * 参数 id 为备案标识，fromDetail 表示从本人退回记录跳转并直接读取公开意见。
  * 返回值 无。
  */
 function choose(id: string, fromDetail = false) {
-  if (props.taskId && !editable.value) {
-    cancelRestore(); resetMemory(true); verification.value = 'valid'; restoreIssue.value = ''; lastPublished = null
-  }
+  if (!editable.value || busy.value) return
   quietly(() => { checked.value = []; files.value = undefined; state.value.selected = undefined })
   void read(async signal => {
     const selected = await loadFiling(unit.value, id, signal)
@@ -252,7 +309,7 @@ function choose(id: string, fromDetail = false) {
     quietly(() => { state.value.selected = selected })
     page.value = undefined
     if (fromDetail) {
-      await loadOpinion(signal)
+      await loadOpinion(signal, selected)
       if (!signal.aborted) { quietly(() => state.value.links.add(id)); publishState() }
     } else publishState()
   })
@@ -260,20 +317,28 @@ function choose(id: string, fromDetail = false) {
 
 /**
  * 用途 加载本人最新公开退回原文及公开事件时间；已有补正进度时只更新待解析文本，不自动替换旧计划。
- * 参数 signal 为本次读取的取消信号。
+ * 参数 signal 为本次读取的取消信号，fresh 为本次刚读取的正式记录，省略时重查当前状态。
  * 返回值 异步读取任务，错误交给面板显示。
  */
-async function loadOpinion(signal: AbortSignal) {
-  const selected = record.value!
+async function loadOpinion(signal: AbortSignal, fresh?: PortalFiling) {
+  const selected = fresh ?? await loadFiling(unit.value, record.value!.id, signal)
+  if (signal.aborted) return
   const original = await returnedOpinionRecord(selected, signal)
   if (signal.aborted) return
+  const focus = props.focusItem
+  if (focus && !plan.value && focus.filingId === selected.id &&
+      (focus.returnVersion !== original.round?.returnVersion || !original.round.items[focus.itemIndex])) {
+    throw new Error('该退回事项已更新，未按旧位置建单。请刷新问题清单。')
+  }
   quietly(() => {
+    state.value.selected = selected
     state.value.text = original.comment
     state.value.opinionSource = selected
     state.value.opinionEventAt = original.occurredAt
+    state.value.opinionRound = original.round
     replace.value = false
     if (!state.value.plan) {
-      const next = correctionPlan(state.value.text, props.guides, props.values, selected)
+      const next = correctionPlan(state.value.text, props.guides, props.values, selected, original.round)
       if (next.tasks.length) {
         state.value.plan = next; state.value.planOpinionAt = original.occurredAt
         state.value.sheet = sheet.value; locating.value = undefined
@@ -291,7 +356,7 @@ async function loadOpinion(signal: AbortSignal) {
 function parseOpinion() {
   const current = state.value
   failure.value = ''
-  const next = correctionPlan(current.text, props.guides, props.values, current.opinionSource)
+  const next = correctionPlan(current.text, props.guides, props.values, current.opinionSource, current.opinionRound)
   if (!next.tasks.length) { failure.value = '请先填写具体退回意见。'; return }
   if (current.plan && !replace.value) { replace.value = true; return }
   quietly(() => {
@@ -301,10 +366,18 @@ function parseOpinion() {
   publishState()
 }
 
-/** 仅在用户明确输入时更新补正原文；手动文本不继承旧公开来源或审核绑定。 */
+/**
+ * 用途 用户编辑退回原文后解除公开轮次绑定，保留既有计划直到用户确认替换。
+ * 参数 value 为手动输入的补正文本。
+ * 返回值 无。
+ */
 function onOpinionInput(value: string) {
   quietly(() => {
-    state.value.text = value; state.value.opinionSource = undefined; state.value.opinionEventAt = undefined; replace.value = false
+    state.value.text = value
+    state.value.opinionSource = undefined
+    state.value.opinionEventAt = undefined
+    state.value.opinionRound = undefined
+    replace.value = false
   })
   publishState()
 }
@@ -355,9 +428,45 @@ function relocateTask(row: ReturnType<typeof correctionRows>[number], event: Eve
   publishState()
 }
 
-watch([() => props.taskId, () => props.correctionRaw, () => props.batch.selected, () => subject.value?.current,
+/**
+ * 用途 返回原办件时再次核对最新事件，仅传递不含填写值的答复建议。
+ * 参数 无。
+ * 返回值 无；读取失败或在途状态变化时保留当前页面，绝不调用提交流程。
+ */
+function returnToFiling() {
+  const current = plan.value
+  const round = current?.round
+  const owner = replyOwner(session.value, unit.value)
+  if (!round || current?.source?.id !== round.filingId || !owner || !editable.value ||
+      props.pendingSave || wrongSheet.value || !proposals.value.length) return
+  void read(async signal => {
+    const latest = await loadFiling(unit.value, round.filingId, signal)
+    const original = await returnedOpinionRecord(latest, signal)
+    if (signal.aborted || plan.value !== current || !editable.value || props.pendingSave ||
+        owner !== replyOwner(session.value, unit.value) || !proposals.value.length) return
+    if (current.original !== original.comment || !sameCorrectionRound(round, original.round)) {
+      restoreFromProps(true)
+      throw new Error('公开退回事项已变化，请重新核实本轮要求。')
+    }
+    const cancel = stageOperatorReplies(owner, round, proposals.value)
+    const target = link.value
+    try {
+      const failed = await router.push(target)
+      if (failed || router.currentRoute.value.path !== target.path) {
+        throw new Error('未能打开原办件，请核实登录状态后重试。')
+      }
+    } catch (error) {
+      cancel()
+      throw error
+    }
+  })
+}
+
+watch([state, () => props.taskId, () => props.correctionRaw, () => props.batch.selected, () => subject.value?.current,
   () => props.guides, () => unit.value], () => restoreFromProps(), { immediate: true, flush: 'sync' })
-watch([unit, state, () => route.query.correction], ([name, current, id]) => {
+watch([
+  unit, state, () => route.query.correction, () => props.focusItem, () => verification.value === 'pending',
+], ([name, current, id, focus]) => {
   pending?.abort()
   busy.value = false
   page.value = undefined
@@ -366,14 +475,20 @@ watch([unit, state, () => route.query.correction], ([name, current, id]) => {
   failure.value = ''
   replace.value = false
   locating.value = undefined
-  if (name && typeof id === 'string' && id && route.query.organization === name &&
-      editable.value && !current.links.has(id) && !current.plan && !current.text) choose(id, true)
+  if (!name || !editable.value || current.plan || current.text) return
+  if (focus) {
+    if (!current.selected || current.selected.id === focus.filingId) choose(focus.filingId, true)
+    return
+  }
+  if (typeof id === 'string' && id && route.query.organization === name && !current.links.has(id)) {
+    choose(id, true)
+  }
 }, { immediate: true })
 onScopeDispose(() => { pending?.abort(); cancelRestore() })
 </script>
 
 <template>
-  <div class="portal">
+  <div ref="panel" class="portal">
     <p v-if="!unit" role="alert">请使用已绑定单位并有备案办理权限的运营者账号。</p>
     <template v-else>
       <section>
@@ -388,7 +503,7 @@ onScopeDispose(() => { pending?.abort(); cancelRestore() })
         <p v-if="failure" class="error-message" role="alert">{{ failure }}</p>
         <div v-if="page" class="history">
           <p v-if="!page.items.length">本页没有可用记录。</p>
-          <button v-for="item in page.items" :key="item.id" class="entry" type="button" :disabled="busy"
+          <button v-for="item in page.items" :key="item.id" class="entry" type="button" :disabled="busy || !editable"
             @click="choose(item.id)">
             <strong>{{ item.systemName }}</strong>
             <span>{{ item.number || '待分配编号' }} · {{ item.cancelledAt ? '已注销' : statuses[item.status] }}</span>
@@ -472,8 +587,12 @@ onScopeDispose(() => { pending?.abort(); cancelRestore() })
             <button class="text-action" type="button" @click="replace = false">取消</button>
           </template>
         </div>
+        <p v-if="focusItem && !busy && focusIndex === undefined && (plan || state.text || record)" role="alert">
+          当前补正草稿与所选事项不匹配，已保留原草稿。请核实办件和轮次，再决定是否重建。
+        </p>
         <template v-if="plan">
           <div class="bar">
+            <strong v-if="plan.round">公开退回 · 版本 {{ plan.round.returnVersion }}</strong>
             <strong>{{ done }} / {{ rows.length }} 项已人工核对</strong>
             <progress :value="done" :max="rows.length" aria-label="补正进度" />
             <details><summary>查看本次原文</summary><p>{{ plan.original }}</p></details>
@@ -486,26 +605,35 @@ onScopeDispose(() => { pending?.abort(); cancelRestore() })
           <p v-if="wrongSheet" role="alert">
             表六任务属于建单时的数据表，请切回原表。已删除原表时请重新拆解。
           </p>
-          <article v-for="(row, index) in rows" :key="index">
+          <article v-for="(row, index) in rows" :key="index" tabindex="-1"
+            :aria-current="focusIndex === index ? 'true' : undefined"
+            :data-correction-index="row.task.itemIndex">
             <div class="bar">
               <strong>{{ index + 1 }}. {{ row.task.title }}</strong>
-              <button v-if="row.fieldId && row.fieldId !== 'external'" type="button" class="text-action"
+              <button v-if="row.fieldId && row.fieldId !== 'external' && !row.hidden" type="button" class="text-action"
                 :disabled="wrongSheet && row.fieldId.startsWith('form_t6_')"
                 @click="emit('locate', row.fieldId)">{{ row.section }} →</button>
               <span v-else>{{ row.section }}</span>
               <label class="check">
                 <input type="checkbox" :checked="row.done"
-                  :disabled="!row.fieldId || (wrongSheet && row.fieldId.startsWith('form_t6_'))"
+                  :aria-label="'核对第 ' + (index + 1) + ' 项补正'"
+                  :disabled="busy || row.hidden || !row.fieldId || (wrongSheet && row.fieldId.startsWith('form_t6_'))"
                   @change="toggleConfirmed(row)">
                 {{ row.done ? '已核对' : row.task.confirmed || row.changed ? '待复核' : '待核对' }}
               </label>
             </div>
             <p>退回原文 · {{ row.task.quote }}</p>
+            <p v-if="row.hidden">当前选项下此栏不适用，请核对前置选项或调整位置。</p>
             <p>{{ row.advice }}</p>
+            <p v-if="plan.round && !row.hidden" class="recheck" role="status">
+              自动复查 · {{ correctionReview(reviewResult, row.fieldId, reviewSlot) }}
+            </p>
+            <button v-if="references[index]" type="button" class="text-action"
+              @click="emit('read', references[index]!, row.fieldId)">填写参考 · {{ references[index]?.title }}</button>
             <button type="button" class="text-action" @click="locating = locating === index ? undefined : index">
               {{ locating === index ? '收起定位' : row.fieldId ? '调整位置' : '指定补正位置' }}
             </button>
-            <select v-if="locating === index" :value="row.task.fieldId"
+            <select v-if="locating === index" :value="row.task.fieldId" :disabled="busy"
               :aria-label="'指定第' + (index + 1) + '项补正位置'" @change="relocateTask(row, $event)">
               <option value="" disabled>请选择位置</option>
               <option value="external">线下或其他材料</option>
@@ -520,7 +648,16 @@ onScopeDispose(() => { pending?.abort(); cancelRestore() })
                 <p>当前<br>{{ row.after || '未填写' }}</p>
               </div>
             </details>
+            <p v-if="row.reply" class="draft"><strong>答复草稿</strong> · {{ row.reply }}</p>
+            <p v-else-if="plan.round && row.done">未检测到可说明的新增或修改，请在原办件手填答复。</p>
           </article>
+          <div v-if="proposals.length" class="draft">
+            <strong>已生成 {{ proposals.length }} 项答复草稿</strong>
+            <p>只带入已核对的修改位置和类型。返回原办件后逐项确认、核实换件，再自行提交。</p>
+            <p v-if="pendingSave" role="status">请等待平台保存成功后再返回原办件。</p>
+            <button class="button primary small" type="button" :disabled="busy || wrongSheet || pendingSave"
+              @click="returnToFiling">携带答复草稿返回原办件</button>
+          </div>
           <details>
             <summary>查看并复制本次修改说明</summary>
             <textarea readonly aria-label="本次修改说明" :value="correctionSummary(rows)" rows="5"
@@ -549,6 +686,9 @@ onScopeDispose(() => { pending?.abort(); cancelRestore() })
 section { padding: 12px 0; min-width: 0; }
 section + section, article { border-top: 1px solid var(--line); }
 article { padding: 12px 0; }
+article[aria-current="true"] { border-inline-start: 3px solid var(--primary); padding-inline-start: 12px; }
+.draft { margin: 8px 0; padding: 10px 12px; background: var(--c-primary-50); color: var(--text); }
+.draft p { margin-block: 5px; }
 h3, p { margin: 0; }
 p { color: var(--muted); white-space: pre-wrap; }
 .bar, .check { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; }

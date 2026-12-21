@@ -136,10 +136,10 @@ export function matchTopics(
 
 /**
  * 用途 只保留适用的预检问题，按真实表六槽位定位，不将所有空白必填项视为缺材料。
- * 参数 issues 是现有规则的结果，pages 是同次预检快照，index 为当前指引。
+ * 参数 issues 是现有规则的结果，pages 是同次预检快照，index 为当前指引，full 表示包含普通空白必填项。
  * 返回值 按矛盾、材料、补填及其他风险排列的提示。
  */
-export function collectAlerts(issues: PreflightIssue[], pages: NumberedPage[], index: Map<string, Guide>) {
+export function collectAlerts(issues: PreflightIssue[], pages: NumberedPage[], index: Map<string, Guide>, full = false) {
   const guides = [...index.values()]
   const values = pages[0]!.values
   const inactive = inactiveFields(guides, values)
@@ -168,9 +168,10 @@ export function collectAlerts(issues: PreflightIssue[], pages: NumberedPage[], i
     const sheet = [id, ...issue.relatedFieldIds ?? []].some(key => key.startsWith('form_t6_'))
     if (sheet && !sheetStates.has(n)) sheetStates.set(n, inactiveFields(guides, page.values))
     if ((id.startsWith('form_t6_') ? sheetStates.get(n)! : inactive).has(id)) continue
-    const kind = alertKind(field, issue, values, guides)
+    const kind = alertKind(field, issue, values, guides) ?? (full ? '待补填' : undefined)
     if (!kind) continue
-    const key = [sheet ? page.slot : '', id, issue.code, issue.message].join('|')
+    const key = JSON.stringify([sheet ? page.slot : null, id, issue.code, issue.message,
+      [...new Set(issue.relatedFieldIds)].sort()])
     found.set(key, { ...issue, kind, slot: sheet ? page.slot : undefined })
   }
   const priority = { 矛盾: 0, 材料: 1, 待补填: 2, 核对: 3 }

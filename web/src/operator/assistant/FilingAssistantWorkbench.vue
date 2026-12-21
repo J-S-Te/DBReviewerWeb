@@ -8,6 +8,8 @@ import { session } from '../../lib/session'
 import DraftLibrary from './DraftLibrary.vue'
 import Interview from './Interview.vue'
 import KnowledgePanel from './KnowledgePanel.vue'
+import IssuePanel from './IssuePanel.vue'
+import type { ReturnFocus, TaskIssue } from './closure'
 import ProactivePanel from './ProactivePanel.vue'
 import type { Recommendation, Repair } from './proactive'
 import MaterialTools from './MaterialTools.vue'
@@ -66,17 +68,21 @@ import {
 } from './fields'
 
 const panels = {
-  knowledge: '知识问答',
+  knowledge: '知识问答', issues: '统一问题清单',
   interview: '访谈与事实', import: '导入 Word（旧版）', draft_set: '整套起草', grade: '定级与清单',
   extract: '审核取证（平台）', ocr: '证明识别', selfcheck: '跨材料自查', deepcheck: '草稿深度自查', handoff: '送审清单', formalLinks: '正式办件关联', portal: '历史与补正', library: '草稿与资料', preview: 'Word 预览',
 }
 type Tool = keyof typeof panels
 const shortcuts: Tool[][] = [
-  ['knowledge'],
+  ['knowledge', 'issues'],
   ['extract', 'interview', 'import', 'draft_set'], ['grade', 'ocr', 'selfcheck', 'deepcheck'], ['handoff', 'formalLinks', 'portal', 'library'],
 ]
 const tool = ref<Tool>()
+const focusItem = ref<ReturnFocus>()
+const proactivePanel = ref<InstanceType<typeof ProactivePanel>>()
+const supplemental = shallowRef<TaskIssue[]>([])
 const recommendation = shallowRef<Recommendation>()
+const topicField = ref<string>()
 const incoming = shallowRef<File>()
 const panelError = ref('')
 const platformImportBusy = ref(false)
@@ -243,7 +249,9 @@ function clearPlatformProtection() {
  * 返回值 无。
  */
 function openTool(name?: Tool, file?: File) {
+  focusItem.value = undefined
   recommendation.value = undefined
+  topicField.value = undefined
   tool.value = name
   panelError.value = ''
   incoming.value = file
@@ -483,6 +491,36 @@ const values = computed<Values>(() => ({
   ...batch.value.shared.values, ...subject.value.values, ...dataSheet.value.values,
 }))
 const draftFingerprint = computed(() => contentFingerprint(batchSnapshot(batch.value)))
+// 已授权的跨材料核对只在本页、原快照内参与清单，不把模型内容持久化到正式值。
+watch([owner, () => activeTask.value?.id, draftFingerprint], () => { supplemental.value = [] }, { flush: 'sync' })
+
+/**
+ * 用途 从整批问题回到正确对象及表六，沿用现有定位、整改确认和公开轮次核验。
+ * 参数 row 为所选问题，action 为本次选择的处理方式。
+ * 返回值 无，切换被阻止时不将问题定位到错误对象。
+ */
+async function handleTaskIssue(row: TaskIssue, action: 'locate' | 'portal' | 'deepcheck' | 'repair') {
+  const object = batch.value.objects[row.objectIndex]
+  if (!object || (row.slot !== undefined && !object.sheets[row.slot])) return
+  openTool()
+  if (batch.value.selected !== row.objectIndex) selectPart('object', row.objectIndex)
+  if (subject.value !== object) return
+  if (row.slot !== undefined && row.slot !== object.current) selectPart('sheet', row.slot)
+  if (row.slot !== undefined && row.slot !== object.current) return
+  if (action === 'portal') {
+    openTool('portal')
+    focusItem.value = row.focus
+  } else if (action === 'deepcheck') openTool('deepcheck')
+  else if (action === 'repair' && row.alert) {
+    await nextTick()
+    if (subject.value === object) proactivePanel.value?.showRepair(row.alert)
+  } else if (row.fieldId) {
+    const sheetIndex = pages.value.findIndex(page => page.slot === row.slot)
+    await locate(row.fieldId, row.alert ?? { fieldId: row.fieldId, message: row.message,
+      sheetIndex: sheetIndex >= 0 ? sheetIndex : undefined, code: 'warning' })
+  }
+}
+
 const addressOpen = ref(false)
 const addressInput = ref<string>()
 const addressText = computed(() => addressInput.value ?? addressLine(values.value))
@@ -1090,12 +1128,13 @@ const proactiveBlocked = computed(() => taskSaveState.value.phase !== 'saved' ||
 
 /**
  * 用途 从主动提示查阅指定发布版本，仍由知识面板核实答复和引文。
- * 参数 topic 为用户刚点击的已发布主题。
+ * 参数 topic 为用户刚点击的已发布主题，fieldId 为问题关联栏位，缺省时使用当前栏。
  * 返回值 无，不携带当前输入值。
  */
-function readTopic(topic: Recommendation) {
+function readTopic(topic: Recommendation, fieldId?: string) {
   openTool('knowledge')
   recommendation.value = topic
+  topicField.value = fieldId
 }
 
 /**
@@ -1123,7 +1162,14 @@ async function confirmRepair(plan: Repair, preview: PlatformCheckTarget) {
   }
   taskError.value = ''
   const result = await factController.confirm({ fact, value: plan.value, preview })
-  if (result) adoptFactConfirmation(result)
+  if (result) {
+    adoptFactConfirmation(result)
+    await nextTick()
+    if (result.detail.currentRevision === result.receipt.revision &&
+        proactiveTarget.value?.taskId === preview.taskId && batch.value.selected === preview.objectIndex) {
+      proactivePanel.value?.recheck(plan)
+    }
+  }
   else resumeFactHeldEdits()
 }
 
@@ -2122,7 +2168,7 @@ onScopeDispose(() => {
           <WordDetailValue :id="id" :value="value" />
         </section>
       </details>
-      <ProactivePanel v-if="proactiveTarget"
+      <ProactivePanel v-if="proactiveTarget" ref="proactivePanel"
         :key="[owner, proactiveTarget.taskId, proactiveTarget.resourceVersion, batch.selected, subject.current].join(':')"
         :guides="guideIndex" :pages="pages" :values="values" :target="proactiveTarget"
         :object-count="batch.objects.length" :blocked="proactiveBlocked"
@@ -2262,17 +2308,27 @@ onScopeDispose(() => {
 
     <V2RouteDialog v-if="tool" :key="tool" :label="panels[tool]" :width="tool === 'knowledge' ? 720 : 1080"
       :class="{ 'composition-dialog': tool === 'selfcheck' || tool === 'draft_set' }" @close="closeToolDialog">
-      <KnowledgePanel v-if="tool === 'knowledge'" :topic="recommendation" :field-id="current?.fieldId" :section="current?.section" />
+      <KnowledgePanel v-if="tool === 'knowledge'" :topic="recommendation"
+        :field-id="topicField ?? current?.fieldId"
+        :section="topicField ? guideIndex.get(topicField)?.section : current?.section" />
       <div v-else class="suite-panel">
         <p v-if="panelError" class="error" role="alert">{{ panelError }}</p>
-        <DraftLibrary v-if="tool === 'library'" :unreadable="unreadable" :owner="owner" :guides="guides" :values="values"
+        <IssuePanel v-if="tool === 'issues'" :batch="batch" :guides="guides"
+          :unit="portalScope(session, owner)" :task-id="proactiveTarget?.taskId ?? ''"
+          :revision="proactiveTarget?.revision ?? 0" :resource-version="proactiveTarget?.resourceVersion ?? ''"
+          :fingerprint="draftFingerprint" :supplemental="supplemental"
+          :saved="taskSaveState.phase === 'saved' && !changedElsewhere && !taskBusy"
+          @read="readTopic" @select="handleTaskIssue" />
+        <DraftLibrary v-else-if="tool === 'library'" :unreadable="unreadable" :owner="owner" :guides="guides" :values="values"
           :batch="batch" @restore="replaceDraft" @apply="mergeFields" />
         <Interview v-else-if="tool === 'interview'" :guides="guides" :values="values" :batch="batch"
           :task-id="activeTask?.id || ''" :guidance-raw="currentGuidanceRaw" :prepare="platformCheckTarget"
           @guidance="saveGuidanceState" @apply="mergeFields" @locate="jump" @refresh-resource="refreshResourceVersion" />
         <PortalCorrection v-else-if="tool === 'portal'" :owner="owner" :guides="guides"
           :values="values" :batch="batch" @apply="mergeFields" @locate="jump"
-          :task-id="activeTask?.id || ''" :correction-raw="currentCorrectionRaw"
+          :task-id="activeTask?.id || ''" :correction-raw="currentCorrectionRaw" :focus-item="focusItem"
+          :review-result="proactivePanel?.review" :directory="proactivePanel?.directory" @read="readTopic"
+          :pending-save="taskSaveState.phase !== 'saved' || changedElsewhere || !!taskBusy"
           @correction="saveCorrectionState" @review="reviewAll" @import="openTool('import', $event)" />
         <PlatformImportPanel v-else-if="tool === 'extract'" :actor="session" :guides="guides" :batch="batch" :owner="owner"
           :task-id="activeTask?.id || ''" :current-revision="taskSaveState.confirmedRevision ?? activeTask?.currentRevision ?? 0"
@@ -2293,7 +2349,8 @@ onScopeDispose(() => {
           :guides="guides" :values="values" :pages="pages" :mode="tool"
           :incoming="incoming" @merge="mergeFields" @reset-error="panelError = ''" @locate="jump" />
         <Readiness v-else-if="tool === 'grade'" :guides="guides" :values="values" @locate="jump" @review="reviewAll" />
-        <CompositionPanel v-else :guides="guides" :values="values" :pages="pages" :mode="tool"
+        <CompositionPanel v-else :object-index="batch.selected" @findings="supplemental = $event"
+          :guides="guides" :values="values" :pages="pages" :mode="tool"
           @apply="mergeFields" @locate="jump" />
       </div>
     </V2RouteDialog>

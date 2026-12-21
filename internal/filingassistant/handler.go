@@ -38,6 +38,7 @@ const (
 type Service struct {
 	store               dataStore
 	readHistoryMaterial historyMaterialReader
+	readSubmissionPair  submissionPairReader
 	principal           func(context.Context) (access.Principal, bool)
 	assistant           assistantGateway
 	reviewer            reviewerGateway
@@ -105,6 +106,7 @@ func New(pool *pgxpool.Pool, options ...Option) *Service {
 // 返回值 无。
 func (s *Service) Register(mux *http.ServeMux) {
 	mux.HandleFunc(access.AssistantTasks, s.list)
+	mux.HandleFunc(access.AssistantSubmissionCheck, s.checkSubmission)
 	mux.HandleFunc(access.AssistantTaskCreate, s.create)
 	mux.HandleFunc(access.AssistantTask, s.get)
 	mux.HandleFunc(access.AssistantTaskSave, s.save)

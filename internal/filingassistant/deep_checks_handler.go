@@ -53,12 +53,21 @@ func readDeepDOCX(entry *zip.File) ([]byte, error) {
 	return data, nil
 }
 
-// unpackDeepAuditDocuments 仅接受固定双件DOCX与可选被忽略的DOC，拒绝未声明成员、重复件、伪容器和超限解压。
+// unpackDeepAuditDocuments 用途 提取自查时刚生成的双件。
+// 参数 artifact 为平台校验通过的临时导出。
+// 返回值 备案表、报告或导出协议错误。
 func unpackDeepAuditDocuments(artifact *exportArtifact) ([]byte, []byte, error) {
 	if artifact == nil || artifact.file == nil {
 		return nil, nil, errAssistantProtocol
 	}
-	archive, err := zip.NewReader(artifact.file, artifact.size)
+	return unpackExportPair(artifact.file, artifact.size)
+}
+
+// unpackExportPair 用途 共用导出件白名单、唯一性与解压上限，忽略可选旧 DOC。
+// 参数 source、size 为临时或已解密的归档及真实长度。
+// 返回值 两份 DOCX 原始字节，非法归档返回协议错误。
+func unpackExportPair(source io.ReaderAt, size int64) ([]byte, []byte, error) {
+	archive, err := zip.NewReader(source, size)
 	if err != nil {
 		return nil, nil, errAssistantProtocol
 	}

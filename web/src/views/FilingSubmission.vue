@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef, watch } from 'vue'
 import { ArrowLeft, Upload } from '@lucide/vue'
+import FilingSubmissionCheck from '../components/FilingSubmissionCheck.vue'
 import { useRoute, useRouter } from 'vue-router'
 import { api, ApiError, errorText, params } from '../lib/api'
 import { levels, type CaseMutation } from '../lib/domain'
@@ -256,6 +257,8 @@ async function saveDraft() {
         </dl>
       </div>
 
+      <FilingSubmissionCheck v-if="!institutional && !busy" :key="level"
+        :reference="reference" :files="files" />
       <p v-if="fileError" role="alert" class="form-message error-message">{{ fileError }}</p>
       <p v-if="submitError" role="alert" class="form-message error-message">{{ submitError }}</p>
       <p v-if="showDraftFallback" class="form-message warning-message">

@@ -1,17 +1,31 @@
 import { automatic, type Batch } from './batch.ts'
-import { proofIDs, type Guide, type Values } from './fields.ts'
-import type { PortalFiling } from './portal.ts'
-import { guideSignature } from './guidanceState.ts'
+import { inactiveFields, proofIDs, type Guide, type Values } from './fields.ts'
+import type { FilingCorrectionItem } from '../../lib/domain.ts'
+import type { PublicCorrectionRound } from '../../lib/filingCorrections.ts'
+import { loadFiling, returnedOpinionRecord, type PortalFiling } from './portal.ts'
+import { draftFingerprint, guideSignature } from './guidanceState.ts'
 import {
-  correctionFilingSummary, type AppliedCorrectionDifference, type CorrectionExpected, type CorrectionStateV1,
+  correctionFilingSummary, decodeCorrectionState, revalidateCorrectionState,
+  type AppliedCorrectionDifference, type CorrectionExpected, type CorrectionStateV1,
 } from './correctionState.ts'
 
+export interface CorrectionIssue extends FilingCorrectionItem {
+  filingId: string
+  returnVersion: number
+  itemIndex: number
+  fieldId: string
+  section: string
+  done: boolean
+  changed: boolean
+}
+
 interface CorrectionTask {
+  itemIndex?: number
   fieldId: string
   quote: string
   title: string
   advice: string
-  confirmed?: Values
+  confirmed?: Values | null
 }
 
 export interface PortalState {
@@ -22,6 +36,7 @@ export interface PortalState {
   plan?: ReturnType<typeof correctionPlan>
   sheet?: Batch['objects'][number]['sheets'][number]
   opinionEventAt?: string
+  opinionRound?: PublicCorrectionRound
   applied: AppliedCorrectionDifference[]
   links: Set<string>
 }
@@ -128,43 +143,139 @@ function decompose(quote: string, guides: Map<string, Guide>): CorrectionTask[] 
 }
 
 /**
- * 用途 建立退回意见与当时材料的对应关系，保留逐条原文供用户核实。
- * 参数 text 为平台或手动意见，guides 为字段指引，values 为建单时草稿，source 为来源备案。
- * 返回值 任务、完整原文及仅供本页对照的补正前快照。
+ * 用途 优先匹配公开位置，再尝试要求里的唯一栏位，歧义和跨材料位置留给人工指定。
+ * 参数 item 为一项公开要求，fields 为当前允许定位的字段。
+ * 返回值 对应栏位标识，未取得唯一匹配时为空。
  */
-export function correctionPlan(text: string, guides: Guide[], values: Values, source?: PortalFiling) {
-  const fields = new Map(guides.filter(g => !automatic.test(g.fieldId)).map(g => [g.fieldId, g]))
-  const parts = text.split(/[。；;\r\n]+|(?=\b\d{1,2}、)/u).map(item => item.trim()).filter(Boolean)
-  return {
-    original: text, source, before: { ...values },
-    tasks: parts.flatMap(item => decompose(item, fields)),
+function correctionField(item: FilingCorrectionItem, fields: Map<string, Guide>) {
+  const target = item.target.replace(/\s/g, '')
+  const exact = [...fields.values()].filter(guide => guide.section.replace(/\s/g, '') === target)
+  if (exact.length === 1) return exact[0]!.fieldId
+  const report = /报告/.test(target)
+  const form = /备案表|表[一二三四五六]/.test(target) && !report
+  const table = target.match(/表[一二三四五六]/)?.[0]
+  for (const text of [item.target, item.requirement]) {
+    const candidates = new Set(decompose(text, fields).map(task => task.fieldId).filter(Boolean))
+    if (candidates.size > 1) return ''
+    for (const id of candidates) {
+      const guide = fields.get(id)!
+      if ((report && guide.docType === 'filing_form') || (form && guide.docType === 'grading_report') ||
+          (form && table && !guide.section.replace(/\s/g, '').includes(table))) return ''
+      return id
+    }
   }
+  return ''
 }
 
 /**
- * 用途 根据最新填写内容派生对照和进度，已核对的本栏或关联事实变化时要求重新核对。
- * 参数 plan 为本次补正，values 为当前填写值，guides 为现行指引。
- * 返回值 补正前后对照、当前核对快照和进度，证明图片不作为正文展示。
+ * 用途 为图片保留可比较的草稿变更标记，避免复制整张证明图片到补正记录。
+ * 参数 fieldId 为字段位置，value 为当前填写内容或旧版已保存标记。
+ * 返回值 普通栏位原文或图片变更标记，空值保持为空。
  */
-export function correctionRows(plan: ReturnType<typeof correctionPlan>, values: Values, guides: Guide[]) {
+function evidence(fieldId: string, value = '') {
+  if (!proofIDs.includes(fieldId) || !value || value.startsWith('proof:')) return value
+  return 'proof:' + draftFingerprint(value)
+}
+
+/**
+ * 用途 建立逐项公开要求与材料的对应关系，旧版原文和人工输入沿用自由文本拆解。
+ * 参数 text 为平台或手动意见，guides 为字段指引，values 为建单时草稿，source 为来源备案。
+ * 参数 round 为本轮有版本的公开事项，逐项保留，不从原文猜测序号。
+ * 返回值 任务、完整原文及补正前对照。
+ */
+export function correctionPlan(
+  text: string, guides: Guide[], values: Values, source?: PortalFiling, round?: PublicCorrectionRound,
+) {
+  const fields = new Map(guides.filter(g => !automatic.test(g.fieldId)).map(g => [g.fieldId, g]))
+  const tasks: CorrectionTask[] = round ? round.items.map((item, itemIndex) => ({
+    itemIndex, fieldId: correctionField(item, fields), quote: item.requirement, title: item.target, advice: '',
+  })) : text.split(/[。；;\r\n]+|(?=\b\d{1,2}、)/u).map(item => item.trim()).filter(Boolean)
+    .flatMap(item => decompose(item, fields))
+  const before = Object.fromEntries(Object.entries(values).map(([id, value]) => [id, evidence(id, value)]))
+  return { original: text, source, before, tasks, round }
+}
+
+/**
+ * 用途 根据最新填写内容派生逐项对照、人工核对状态和只含位置与修改类型的答复草稿。
+ * 参数 plan 为本次补正，values 为当前填写值，guides 为现行指引。
+ * 返回值 任务行和复核快照；仅已核对且确有变更的正式事项可产生建议。
+ */
+export function correctionRows(
+  plan: { before: Values; tasks: CorrectionTask[]; round?: PublicCorrectionRound },
+  values: Values, guides: Guide[],
+) {
   const fields = new Map(guides.map(g => [g.fieldId, g]))
-  return plan.tasks.map(task => {
+  const inactive = inactiveFields(guides, values)
+  return plan.tasks.map((task, index) => {
     const { fieldId, confirmed } = task
     const guide = fields.get(fieldId)
-    const before = plan.before[fieldId] ?? ''
-    const after = values[fieldId] ?? ''
+    const before = evidence(fieldId, plan.before[fieldId])
+    const after = evidence(fieldId, values[fieldId])
     const image = proofIDs.includes(fieldId)
-    const keys = [fieldId, ...(guide?.contextFields ?? [])]
-    const snapshot = Object.fromEntries(keys.map(key => [key, values[key] ?? '']))
-    const done = Boolean(confirmed && keys.every(key => confirmed[key] === snapshot[key]))
+    const hidden = inactive.has(fieldId)
+    const when = guide?.showWhen
+    const controls = when ? [when.fieldId, ...(when.fallback ?? [])] : []
+    const keys = guide ? [fieldId, ...(guide.contextFields ?? []), ...controls] : []
+    const snapshot = Object.fromEntries(keys.map(key => [key, evidence(key, values[key])]))
+    const done = Boolean(confirmed && !hidden && (guide || fieldId === 'external') &&
+      keys.every(key => Object.hasOwn(confirmed, key) && evidence(key, confirmed[key]) === snapshot[key]))
+    const changed = before !== after
+    const section = guide?.section ?? (fieldId === 'external' ? '线下或其他材料' : '待选择位置')
+    const action = !before ? '补充' : image ? '替换' : '修改'
+    const reply = plan.round && task.itemIndex === index && guide && done && after.trim() &&
+      before.trim() !== after.trim() ? '填报草稿中，' + section + '已' + action + '，请核对本次送审材料。' : ''
     return {
-      fieldId, task, snapshot, done, changed: before !== after,
-      section: guide?.section ?? (fieldId === 'external' ? '线下或其他材料' : '待选择位置'),
+      fieldId, task, snapshot, done, changed, section, reply, hidden,
       advice: task.advice || guide?.howToFill || '请对照原文确认处理方式。',
       before: image && before ? '已有证明图片' : before,
       after: image && after ? (before === after ? '原证明图片' : '新证明图片') : after,
     }
   })
+}
+
+/**
+ * 用途 汇总逐项公开要求和核对状态，不向统一清单传递填写值、图片或草稿。
+ * 参数 round 为核实的退回轮次，rows 为按公开事项顺序生成的核对行。
+ * 返回值 带有原办件、退回版本和原序号的清单。
+ */
+function issueRows(round: PublicCorrectionRound, rows: ReturnType<typeof correctionRows>): CorrectionIssue[] {
+  return round.items.map((item, itemIndex) => {
+    const { fieldId, done, changed, section } = rows[itemIndex]!
+    return { ...item, filingId: round.filingId, returnVersion: round.returnVersion,
+      itemIndex, fieldId: fieldId === 'external' ? '' : fieldId, section, done, changed }
+  })
+}
+
+/**
+ * 用途 为当前任务的关联办件读取尚未建单的公开要求，不自动写入工作草稿。
+ * 参数 filingId 为关联原案，unit 为当前单位，guides 为现行指引，signal 用于取消过期读取。
+ * 返回值 逐项待办；旧版无可绑定事项返回空列表，无法核实则抛错。
+ */
+export async function linkedCorrectionItems(
+  filingId: string, unit: string, guides: Guide[], signal: AbortSignal,
+): Promise<CorrectionIssue[]> {
+  const filing = await loadFiling(unit, filingId, signal)
+  const { comment, round } = await returnedOpinionRecord(filing, signal)
+  if (!round) return []
+  const plan = correctionPlan(comment, guides, {}, filing, round)
+  return issueRows(round, correctionRows(plan, {}, guides))
+}
+
+/**
+ * 用途 为统一清单读取已建单的当前公开退回事项，跨设备恢复时必须重核正式轮次。
+ * 参数 raw 为补正元数据，expected 为任务上下文，values 为对应表六当前值，signal 用于中止过期请求。
+ * 返回值 逐项核对状态；无结构化计划时为空，草稿或轮次无法核实时抛错。
+ */
+export async function currentCorrectionItems(
+  raw: string | undefined, expected: CorrectionExpected, values: Values, signal: AbortSignal,
+): Promise<CorrectionIssue[]> {
+  const decoded = decodeCorrectionState(raw, expected)
+  if (decoded.issue) throw new Error(decoded.issue)
+  const saved = decoded.state
+  if (!saved?.plan?.round) return []
+  const result = await revalidateCorrectionState(saved, expected, signal)
+  if (result.status !== 'valid') throw new Error(result.message)
+  return issueRows(saved.plan.round, correctionRows(saved.plan, values, expected.guides))
 }
 
 /**
@@ -176,7 +287,8 @@ export function correctionSummary(rows: ReturnType<typeof correctionRows>): stri
   return rows.map((row, index) => {
     const action = row.changed ? '已修改' : '未改动本栏'
     const status = row.done ? '已核对' : '待核对'
-    return (index + 1) + '、' + row.section + ' · ' + row.task.title + '（' + action + '，' + status + '）'
+    const title = row.task.itemIndex === undefined ? row.task.title : '公开补正项'
+    return (index + 1) + '、' + row.section + ' · ' + title + '（' + action + '，' + status + '）'
   }).join('\n')
 }
 
@@ -189,17 +301,18 @@ export function correctionStateSnapshot(state: PortalState, expected: Correction
   const allowed = new Set(expected.guides.map(guide => guide.fieldId))
   const tasks = state.plan ? state.plan.tasks.map(task => ({
     fieldId: task.fieldId, quote: task.quote, title: task.title, advice: task.advice,
+    ...(task.itemIndex !== undefined ? { itemIndex: task.itemIndex } : {}),
     confirmed: task.confirmed ? Object.fromEntries(Object.entries(task.confirmed).filter(([id, value]) =>
-      allowed.has(id) && typeof value === 'string')) : null,
+      allowed.has(id) && typeof value === 'string').map(([id, value]) => [id, evidence(id, value)])) : null,
   })) : []
-  const needed = new Set(tasks.map(task => task.fieldId))
   const plan = state.plan ? {
     original: state.plan.original,
     source: state.plan.source ? correctionFilingSummary(state.plan.source) : null,
     opinionEventAt: state.planOpinionAt ?? '',
-    // 保留全部普通字段建单前值以支持之后调整任务位置；证明图仅在本任务实际引用时保留，避免无关附件重复占用草稿体积。
-    before: Object.fromEntries(Object.entries(state.plan.before).filter(([id, value]) => allowed.has(id) && typeof value === 'string' &&
-      (needed.has(id) || !proofIDs.includes(id)))),
+    ...(state.plan.round ? { round: state.plan.round } : {}),
+    before: Object.fromEntries(Object.entries(state.plan.before)
+      .filter(([id, value]) => allowed.has(id) && typeof value === 'string')
+      .map(([id, value]) => [id, evidence(id, value)])),
     tasks,
   } : null
   const applied = (state.applied ?? []).filter(item => allowed.has(item.fieldId)).map(item => ({ ...item }))
@@ -210,5 +323,6 @@ export function correctionStateSnapshot(state: PortalState, expected: Correction
     guideSignature: guideSignature(expected.guides),
     text: state.text, selected: state.selected ? correctionFilingSummary(state.selected) : null,
     opinionSource: state.opinionSource ? correctionFilingSummary(state.opinionSource) : null,
-    opinionEventAt: state.opinionEventAt ?? '', plan, applied, links }
+    opinionEventAt: state.opinionEventAt ?? '', ...(state.opinionRound ? { opinionRound: state.opinionRound } : {}),
+    plan, applied, links }
 }
