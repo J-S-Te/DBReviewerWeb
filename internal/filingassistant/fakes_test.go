@@ -702,6 +702,9 @@ func (m *memoryStore) checkHandoffQuotaLocked(unitID, ownerID, taskID string) er
 	return nil
 }
 
+// createHandoff 用途 在内存测试中冻结指定任务对象的导出。
+// 参数 忽略请求上下文，unitID、ownerID 为归属，command 为清单数据。
+// 返回值 清单或对应校验错误。
 func (m *memoryStore) createHandoff(_ context.Context, unitID, ownerID string, command handoffCreateCommand) (storedHandoff, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -721,21 +724,11 @@ func (m *memoryStore) createHandoff(_ context.Context, unitID, ownerID string, c
 	if err := m.checkHandoffQuotaLocked(unitID, ownerID, command.TaskID); err != nil {
 		return storedHandoff{}, err
 	}
-	var latest *storedCheck
-	for _, item := range m.checks {
-		check := item.check
-		if item.unitID != unitID || item.ownerID != ownerID || check.TaskID != command.TaskID || check.Kind != checkKindExport || check.Revision != command.Revision || check.ObjectIndex != command.ObjectIndex || check.ResourceVersion != command.ResourceVersion {
-			continue
-		}
-		if latest == nil || check.CreatedAt.After(latest.CreatedAt) || (check.CreatedAt.Equal(latest.CreatedAt) && check.ID > latest.ID) {
-			copyCheck := check
-			latest = &copyCheck
-		}
+	latest, err := m.latestExportLocked(unitID, ownerID, command)
+	if err != nil {
+		return storedHandoff{}, err
 	}
-	if latest == nil {
-		return storedHandoff{}, errExportRequired
-	}
-	handoff, err := buildHandoff(command, *latest)
+	handoff, err := buildHandoff(command, latest)
 	if err != nil {
 		return storedHandoff{}, err
 	}

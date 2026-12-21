@@ -10361,6 +10361,55 @@ paths:
         '404': {description: 任务不存在/畸形UUID/跨归属统一not_found且不返回其他单位业务, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
         '503': {description: storage_unavailable, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
         default: {"$ref": "#/components/responses/Error"}
+  "/operator/filing-assistant/submission-checks":
+    post:
+      servers: [{url: /api}]
+      operationId: operatorAssistantSubmissionCheck
+      summary: 核对当前双件与本人任务当前修订同对象最近一次导出
+      description: |
+        首次办理提供清单和两份所选原件，每份最多 20 MiB，支持 DOCX、DOC、PDF。
+        原办件传入当前版本和两个有效附件标识，未提供清单时按本人唯一任务关联查找。
+        只核验文件，不保存材料、不调用模型、不提交。DOC、PDF 或无可定位正文时需人工核对。
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              oneOf:
+                - type: object
+                  additionalProperties: false
+                  required: [taskId, handoffId, filingForm, classificationReport]
+                  properties:
+                    taskId: {type: string, format: uuid}
+                    handoffId: {type: string, format: uuid}
+                    filingForm: {type: string, format: binary}
+                    classificationReport: {type: string, format: binary}
+                - type: object
+                  additionalProperties: false
+                  required: [filingId, expectedVersion, filingFormId, classificationReportId]
+                  properties:
+                    filingId: {type: string, format: uuid}
+                    expectedVersion: {type: integer, format: int64, minimum: 1}
+                    filingFormId: {type: string, format: uuid}
+                    classificationReportId: {type: string, format: uuid}
+                    taskId: {type: string, format: uuid}
+                    handoffId: {type: string, format: uuid}
+                  oneOf:
+                    - required: [taskId, handoffId]
+                    - not: {anyOf: [{required: [taskId]}, {required: [handoffId]}]}
+      responses:
+        '200':
+          description: 按备案表、定级报告的顺序返回本次文件核验结果
+          headers:
+            Cache-Control: {schema: {type: string, enum: [no-store]}}
+            X-Content-Type-Options: {schema: {type: string, enum: [nosniff]}}
+          content:
+            application/json:
+              schema: {"$ref": "#/components/schemas/FilingSubmissionCheck"}
+        '404': {description: 无法确定唯一授权来源或有效归档、附件}
+        '409': {description: 办件、任务、导出或对象已变化，或缺少同版导出}
+        '413': {description: 文件或请求过大}
+        default: {"$ref": "#/components/responses/Error"}
   "/operator/filing-assistant/tasks/{id}/handoffs":
     parameters:
     - name: id
@@ -22324,6 +22373,56 @@ components:
       properties:
         items: {type: array, items: {"$ref": "#/components/schemas/FilingTaskDeepCheckSummary"}}
         nextCursor: {type: string, maxLength: 256, description: '无下一页时省略；不透明位置仅能原样回传'}
+    FilingSubmissionExcerpt:
+      type: object
+      additionalProperties: false
+      required: [paragraph, exported, actual]
+      properties:
+        label: {type: string, description: 按已知值在导出原文中定位的字段线索}
+        paragraph: {type: integer, minimum: 1, description: 同序段号，不代表已确认字段对应关系}
+        exported: {type: string, maxLength: 122}
+        actual: {type: string, maxLength: 122}
+    FilingSubmissionCheck:
+      type: object
+      additionalProperties: false
+      required: [taskId, revision, objectIndex, exportCheckId, exportedAt, documents]
+      properties:
+        taskId: {type: string, format: uuid}
+        handoffId: {type: string, format: uuid}
+        revision: {type: integer, format: int64, minimum: 1}
+        objectIndex: {type: integer, minimum: 0}
+        exportCheckId: {type: string, format: uuid}
+        exportedAt: {type: string, format: date-time}
+        filingId: {type: string, format: uuid}
+        version: {type: integer, format: int64, minimum: 1}
+        documents:
+          type: array
+          minItems: 2
+          maxItems: 2
+          items:
+            type: object
+            additionalProperties: false
+            required: [kind, fileName, status, exportDigest, actualDigest, differenceCount]
+            properties:
+              kind: {type: string, enum: [filing_form, classification_report]}
+              attachmentId: {type: string, format: uuid}
+              fileName: {type: string}
+              status:
+                type: string
+                enum: [identical, changed, wrong_kind, manual]
+                description: 依次为字节一致、存在同序段落差异、与另一类导出件字节相同、需人工核对
+              reason: {type: string}
+              exportDigest: {type: string, pattern: '^[a-f0-9]{64}$'}
+              actualDigest: {type: string, pattern: '^[a-f0-9]{64}$'}
+              differenceCount: {type: integer, minimum: 0}
+              fields:
+                type: array
+                maxItems: 3
+                items: {"$ref": "#/components/schemas/FilingSubmissionExcerpt"}
+              differences:
+                type: array
+                maxItems: 5
+                items: {"$ref": "#/components/schemas/FilingSubmissionExcerpt"}
     FilingTaskHandoffInput:
       type: object
       additionalProperties: false

@@ -7,11 +7,12 @@ const root = '/api/operator/filing-assistant/'
 const indexURL = root + 'knowledge/filing-topics'
 
 /**
- * 用途 在已登录且加载 76 页知识的隔离工作台，验证草稿读取、手动确认及引用。
- * 参数 page 是临时运营者的浏览器页面，taskId 是该账号自己的合成任务，step 记录验收阶段。
+ * 用途 在已登录且加载独立知识库的隔离工作台，验证草稿读取、手动确认及引用。
+ * 参数 page 是临时运营者的浏览器页面，taskId 是该账号自己的合成任务，step 记录验收阶段，expected 为本次明确建立的目录规模。
  * 返回值 无，越权、隐式写入、依据丢失或错误修订均中断验收。
  */
-export async function verifyProactiveFiling(page, taskId, step) {
+export async function verifyProactiveFiling(page, taskId, step, expected = 76) {
+  assert.ok([76,112].includes(expected))
   const base = new URL(page.url())
   assert.match(base.origin, /^http:\/\/127\.0\.0\.1:\d+$/)
   const path = root + 'tasks/' + taskId
@@ -35,7 +36,7 @@ export async function verifyProactiveFiling(page, taskId, step) {
   assert.equal(fields.length, 212)
   const matched = fields.filter(id => !automatic.test(id)).flatMap(id => matchTopics(data.items, [id], {}))
   assert.deepEqual(new Set(matched.map(t => t.key)), new Set(data.items.map(t => t.key)))
-  assert.equal(data.items.length, 76)
+  assert.equal(data.items.length, expected)
   /**
    * 用途 读取真实平台中的当前草稿。
    * 参数 无。
@@ -51,11 +52,12 @@ export async function verifyProactiveFiling(page, taskId, step) {
   const session = { ...ui, path, base, data, snapshot, queries, writes }
   const source = await verifyReference(session)
   await verifyConfirmation(session, source)
-  await verifyMaterials(ui, base)
+  await panel.getByText('名称同步 · 已复查一致').waitFor()
+  await verifyMaterials(ui, base, expected)
   await verifyObjects(ui)
   assert.equal(writes.length, 1)
   assert.equal(queries.length, 1)
-  step('随填自查 · 逐页核对 76 个推荐问法和首条引文')
+  step('随填自查 · 逐页核对 ' + expected + ' 个推荐问法和首条引文')
   await verifyAllTopics(page, base.origin, data)
   step('随填自查浏览器验收通过')
 }
@@ -148,10 +150,10 @@ async function verifyConfirmation(session, source) {
 
 /**
  * 用途 验证材料适用范围、定位、窄屏和目录中断恢复。
- * 参数 ui 为工作台控件及日志，base 为隔离平台地址。
+ * 参数 ui 为工作台控件及日志，base 为隔离平台地址，expected 为本批知识数量。
  * 返回值 无。
  */
-async function verifyMaterials(ui, base) {
+async function verifyMaterials(ui, base, expected) {
   const { page, buttons, chapters, panel, step } = ui
   step('随填自查 · 三级材料、附件定位与降级后的不适用保护')
   await buttons.getByRole('button', { name: /备案表/ }).click()
@@ -181,7 +183,7 @@ async function verifyMaterials(ui, base) {
   const restored = page.waitForResponse(r => r.url() === base.origin + indexURL && r.ok())
   await panel.getByText('重新核对', { exact: true }).click()
   await panel.getByText(/暂时无法核实知识目录/).waitFor({ state: 'hidden' })
-  assert.equal((await (await restored).json()).items.length, 76)
+  assert.equal((await (await restored).json()).items.length, expected)
 }
 
 /**
@@ -218,6 +220,27 @@ async function verifyObjects(ui) {
   assert.doesNotMatch(await panel.innerText(), /草稿中没有有效的证明图片/)
   await selector.selectOption('0')
   assert.equal(await page.locator('#form_t2_01_system_name').inputValue(), '测试教务系统')
+  step('统一问题清单 · 跨对象定位、过滤以及规则依赖失败')
+  const open = page.getByRole('button', { name: '统一问题清单', exact:true })
+  const list = page.getByRole('region', { name:'任务问题清单' })
+  await open.click()
+  const item = list.locator('article').filter({ hasText:'请核对表二与表四是否使用云计算技术' })
+  await item.waitFor()
+  assert.match(await item.innerText(), /对象 2/)
+  await list.getByLabel('按定级对象筛选').selectOption('0')
+  assert.equal(await item.count(),0)
+  await list.getByLabel('按定级对象筛选').selectOption('1')
+  await item.getByRole('button', { name:'定位修改' }).click()
+  assert.equal(await selector.inputValue(),'1')
+  await selector.selectOption('0')
+  await page.route('**' + root + 'preflight', route => route.abort())
+  await open.click()
+  await list.getByText(/规则预检未完成/).first().waitFor()
+  await page.unroute('**' + root + 'preflight')
+  await list.getByRole('button', { name:'重新检查' }).click()
+  await item.waitFor()
+  await page.getByRole('button', { name:'关闭业务窗口' }).click()
+
 }
 
 /**

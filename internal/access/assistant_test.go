@@ -36,6 +36,7 @@ func TestAssistantAccess(t *testing.T) {
 func TestAssistantTaskAccess(t *testing.T) {
 	const prefix = "/api/operator/filing-assistant"
 	routes := []struct{ pattern, path string }{
+		{AssistantSubmissionCheck, prefix + "/submission-checks"},
 		{AssistantTasks, prefix + "/tasks"},
 		{AssistantTaskCreate, prefix + "/tasks"},
 		{AssistantTask, prefix + "/tasks/11111111-1111-4111-8111-111111111111"},

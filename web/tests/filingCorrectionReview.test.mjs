@@ -18,6 +18,7 @@ async function compileDetails() {
     "export { default as Scoped } from '/src/views/ScopedBusinessDetail.vue'",
     "export { default as Admin } from '/src/views/CaseDetail.vue'",
     "export { session } from '/src/lib/session.ts'",
+    "export { stageOperatorReplies, replyOwner } from '/src/lib/filingCorrections.ts'",
   ].join('\n')
   const [bundle] = await build({
     root: fileURLToPath(new URL('../', import.meta.url)), configFile: false, logLevel: 'silent',
@@ -96,9 +97,10 @@ const returned = { version: 4, action: 'return_for_correction', toStatus: 'retur
 /**
  * 用途 挂载指定端详情并记录真实页面发至同源接口的请求，用合成响应隔离服务。
  * 参数 t 为测试上下文，audience 为访问端，reviewing 表示待审核，kind 为业务类型。
+ * 参数 carry 表示模拟从同一运营者的补正面板带回不含填写值的答复建议。
  * 返回值 页面访问器、可更新的接口响应及写请求记录。
  */
-async function mount(t, audience, reviewing = false, kind = 'filings') {
+async function mount(t, audience, reviewing = false, kind = 'filings', carry = false) {
   const admin = audience === 'admin'
   const scope = admin ? '' : audience === 'operator' ? '?organization=unit' : '?institution=org'
   const path = (admin ? '' : '/' + audience) + '/' + kind + '/case-a'
@@ -126,6 +128,13 @@ async function mount(t, audience, reviewing = false, kind = 'filings') {
   views.session.value = { pages: [], permissions: [
     'org.filing.audit', 'admin.grade.filing.audit', 'admin.grade.case.edit', 'admin.grade.report.audit',
   ] }
+  if (carry) {
+    Object.assign(views.session.value, { id: 'test-operator', roleCode: 'ROLE_OPERATOR', dataScope: 'UNIT',
+      subjectName: 'unit', portal: 'operator', pages: ['/operator/filings'] })
+    views.stageOperatorReplies(views.replyOwner(views.session.value, 'unit'), {
+      filingId: detail.id, returnVersion: 4, occurredAt: returned.occurredAt, items: correctionItems,
+    }, [{ itemIndex: 0, reply: '草稿地址已修改' }, { itemIndex: 1, reply: '草稿报告已修改' }])
+  }
   const view = admin ? views.Admin : views.Scoped
   const router = createRouter({ history: createMemoryHistory(), routes: [
     { path: '/:audience?/:resource/:id', component: view },
@@ -446,4 +455,62 @@ test('同类附件有多份时按整组对照，不因顺序变化误报或漏�
   }))
   assert.deepEqual(filingReviewRounds(events).map(r => r.materialSummary),
     ['替换其他材料', '沿用其他材料', '其他材料'])
+})
+
+test('公开事项内容或发生时间改变即使版本相同也不沿用旧答复', async t => {
+  const { all, button, refresh, state } = await mount(t, 'operator')
+  for (const event of [
+    { ...returned, correctionItems: [...correctionItems].reverse() },
+    { ...returned, occurredAt: '2026-12-21T00:00:00Z' },
+  ]) {
+    for (const answer of all('textarea')) answer.props['onUpdate:modelValue']('原答复')
+    await nextTick()
+    assert.equal(button('重新提交').props.disabled, false)
+    state.events = [event]
+    await refresh()
+    assert.equal(button('重新提交').props.disabled, true)
+  }
+})
+
+test('原办件只在用户逐项确认后带入空白答复，拒绝覆盖手填，也不自动提交', async t => {
+  const { button, all, state, submit } = await mount(t, 'operator', false, 'filings', true)
+  const [first, second] = all('textarea')
+  assert.ok(button('确认带入第 1 项'))
+  assert.ok(button('重新提交').props.disabled)
+  first.props['onUpdate:modelValue']('手填的地址说明')
+  await nextTick()
+  assert.ok(button('确认带入第 1 项').props.disabled)
+  button('确认带入第 1 项').props.onClick()
+  button('确认带入第 2 项').props.onClick()
+  await nextTick()
+  assert.equal(button('重新提交').props.disabled, false)
+  second.props['onUpdate:modelValue']('确认后调整的说明')
+  await nextTick()
+  assert.equal(state.writes.length, 0)
+  button('重新提交').props.onClick()
+  await nextTick()
+  await submit()
+  assert.deepEqual(state.writes[0][1].correctionResponse, {
+    returnVersion: 4, answers: [
+      { itemIndex: 0, reply: '手填的地址说明' },
+      { itemIndex: 1, reply: '确认后调整的说明' },
+    ],
+  })
+})
+
+test('运营者原案换件后保留手动送审件核验入口，机构与监管详情不显示', async t => {
+  for (const audience of ['operator', 'institution', 'admin']) {
+    await t.test(audience, async child => {
+      const { root, state, all } = await mount(child, audience)
+      if (audience === 'operator') {
+        all('input').find(node => node.props.type === 'file').files = [new File(['x'], '换件.pdf')]
+        await all('form').find(node => node.props.class === 'scoped-upload')
+          .props.onSubmit({ preventDefault: () => {} })
+        await setImmediate()
+      }
+      const checks = nodes(root).filter(node => node.props['aria-label'] === '送审件核验')
+      assert.equal(checks.length, audience === 'operator' ? 1 : 0)
+      assert.deepEqual(state.writes.map(write => write[1]), audience === 'operator' ? ['upload'] : [])
+    })
+  }
 })

@@ -1,4 +1,8 @@
 import { levels, statuses } from '../../lib/domain.ts'
+import {
+  publicCorrectionRound, sameCorrectionRound, type PublicCorrectionRound,
+} from '../../lib/filingCorrections.ts'
+import { automatic } from './batch.ts'
 import type { Guide, Values } from './fields.ts'
 import { guideSignature } from './guidanceState.ts'
 import { loadFiling, returnedOpinionRecord, type PortalFiling } from './portal.ts'
@@ -16,14 +20,17 @@ export interface CorrectionFiling {
   level?: string; cancelledAt?: string;
 }
 export interface CorrectionTaskSnapshot {
+  itemIndex?: number
   fieldId: string; quote: string; title: string; advice: string; confirmed: Values | null;
 }
 export interface CorrectionPlanSnapshot {
+  round?: PublicCorrectionRound
   original: string; source: CorrectionFiling | null; opinionEventAt: string; before: Values; tasks: CorrectionTaskSnapshot[];
 }
 export interface AppliedCorrectionDifference { fieldId: string; before: string; after: string }
 /** 平台任务对象保留键中的版本 1 补正草稿；正式状态、公开意见文本和时间均须恢复时重新核实。 */
 export interface CorrectionStateV1 {
+  opinionRound?: PublicCorrectionRound
   version: 1; taskId: string; objectIndex: number; sheetIndex: number; guideSignature: string;
   text: string; selected: CorrectionFiling | null; opinionSource: CorrectionFiling | null;
   opinionEventAt: string; plan: CorrectionPlanSnapshot | null;
@@ -101,6 +108,9 @@ export function validateCorrectionState(value: unknown, expected: CorrectionExpe
   const selected = readFiling(value.selected, expected.unit)
   const opinionSource = readFiling(value.opinionSource, expected.unit)
   if (!selected.valid || !opinionSource.valid) return { issueCode: 'scope', issue: '补正草稿关联的正式备案不属于当前账号单位，已忽略；请重新选择本单位公开退回记录。' }
+  const opinionRound = publicCorrectionRound(value.opinionRound)
+  if (value.opinionRound !== undefined && (!opinionRound || opinionRound.filingId !== opinionSource.value?.id ||
+      opinionRound.occurredAt !== value.opinionEventAt)) return corrupt()
   const allowed = new Set(expected.guides.map(guide => guide.fieldId))
   let plan: CorrectionPlanSnapshot | null = null
   if (value.plan !== null) {
@@ -110,16 +120,27 @@ export function validateCorrectionState(value: unknown, expected: CorrectionExpe
     const before = textMap(value.plan.before, allowed)
     const source = readFiling(value.plan.source, expected.unit)
     if (!before || !source.valid) return source.valid ? corrupt() : { issueCode: 'scope', issue: '补正草稿关联的正式备案不属于当前账号单位，已忽略。' }
+    const round = publicCorrectionRound(value.plan.round)
+    if (value.plan.round !== undefined && (!round || round.filingId !== source.value?.id ||
+        round.occurredAt !== value.plan.opinionEventAt || value.plan.tasks.length !== round.items.length)) {
+      return corrupt()
+    }
     const tasks: CorrectionTaskSnapshot[] = []
     for (const task of value.plan.tasks) {
       if (!isRecord(task) || typeof task.fieldId !== 'string' || (task.fieldId !== '' && task.fieldId !== 'external' && !allowed.has(task.fieldId)) ||
           !goodText(task.quote) || !goodText(task.title, 2000) || !goodText(task.advice, 10000)) return corrupt()
+      const itemIndex = round ? tasks.length : undefined
+      const item = round?.items[tasks.length]
+      if (task.itemIndex !== itemIndex || automatic.test(task.fieldId) ||
+          (item && (task.quote !== item.requirement || task.title !== item.target || task.advice))) return corrupt()
       let confirmed: Values | null = null
       if (task.confirmed !== null) { confirmed = textMap(task.confirmed, allowed); if (!confirmed) return corrupt() }
-      tasks.push({ fieldId: task.fieldId, quote: task.quote, title: task.title, advice: task.advice, confirmed })
+      tasks.push({ fieldId: task.fieldId, quote: task.quote, title: task.title, advice: task.advice,
+        ...(round ? { itemIndex } : {}), confirmed })
     }
     if (source.value && !value.plan.opinionEventAt.trim()) return corrupt()
-    plan = { original: value.plan.original, source: source.value, opinionEventAt: value.plan.opinionEventAt, before, tasks }
+    plan = { original: value.plan.original, source: source.value, opinionEventAt: value.plan.opinionEventAt,
+      ...(round ? { round } : {}), before, tasks }
   }
   if (!Array.isArray(value.applied) || value.applied.length > MAX_TASKS || !Array.isArray(value.links) || value.links.length > MAX_LINKS) return corrupt()
   const applied: AppliedCorrectionDifference[] = []
@@ -135,7 +156,7 @@ export function validateCorrectionState(value: unknown, expected: CorrectionExpe
   if (opinionSource.value && !value.opinionEventAt.trim()) return corrupt()
   return { state: { version: CORRECTION_STATE_VERSION, taskId: value.taskId, objectIndex: expected.objectIndex, sheetIndex: expected.sheetIndex,
     guideSignature: value.guideSignature, text: value.text, selected: selected.value, opinionSource: opinionSource.value,
-    opinionEventAt: value.opinionEventAt, plan, applied, links } }
+    opinionEventAt: value.opinionEventAt, ...(opinionRound ? { opinionRound } : {}), plan, applied, links } }
 }
 
 export function decodeCorrectionState(raw: string | undefined, expected: CorrectionExpected): CorrectionDecoded {
@@ -163,9 +184,11 @@ export async function revalidateCorrectionState(saved: CorrectionStateV1, expect
     if (signal.aborted) throw error
     return { status: 'unavailable', state: saved, code: 'unavailable', message: '无法从当前账号单位重新核实关联备案及公开退回记录，旧补正草稿已降级为只读；不会自动采用、写入或清除平台正式决定。请检查权限或网络后重试，或重新选择退回记录。' }
   }
-  const checks: { id: string; text: string; occurredAt: string }[] = []
-  if (saved.plan?.source) checks.push({ id: saved.plan.source.id, text: saved.plan.original, occurredAt: saved.plan.opinionEventAt })
-  if (saved.opinionSource) checks.push({ id: saved.opinionSource.id, text: saved.text, occurredAt: saved.opinionEventAt })
+  const checks: { id: string; text: string; occurredAt: string; round?: PublicCorrectionRound }[] = []
+  if (saved.plan?.source) checks.push({ id: saved.plan.source.id, text: saved.plan.original,
+    occurredAt: saved.plan.opinionEventAt, round: saved.plan.round })
+  if (saved.opinionSource) checks.push({ id: saved.opinionSource.id, text: saved.text,
+    occurredAt: saved.opinionEventAt, round: saved.opinionRound })
   const refreshed = (): CorrectionStateV1 => ({ ...saved,
     selected: saved.selected ? filingSummary(loaded.get(saved.selected.id)!) : null,
     opinionSource: saved.opinionSource ? filingSummary(loaded.get(saved.opinionSource.id)!) : null,
@@ -184,7 +207,8 @@ export async function revalidateCorrectionState(saved: CorrectionStateV1, expect
         return { status: 'stale', state: refreshed(), code: 'opinion_unavailable', message: '关联备案已不是当前可读取的公开退回轮次，旧补正草稿已降级为只读；不会自动清除正式决定或继续套用旧意见。请重新选择公开退回记录。' }
       }
     }
-    if (current.comment !== check.text || !check.occurredAt || current.occurredAt !== check.occurredAt) {
+    if (current.comment !== check.text || !check.occurredAt || current.occurredAt !== check.occurredAt ||
+        (check.round && !sameCorrectionRound(check.round, current.round))) {
       return { status: 'stale', state: refreshed(), code: 'opinion_changed', message: '公开退回意见或退回轮次已更新，旧补正计划不能确认仍对应当前意见，已降级为只读；不会自动采用、覆盖或清除正式决定。请重新载入最新公开退回意见后人工核对。' }
     }
   }

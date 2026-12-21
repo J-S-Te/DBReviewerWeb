@@ -139,6 +139,8 @@ type dataStore interface {
 	restore(ctx context.Context, unitID, ownerID string, cmd restoreCommand) (Receipt, error)
 	createCheck(ctx context.Context, unitID, ownerID string, record storedCheck) (storedCheck, error)
 	createExportCheck(ctx context.Context, unitID, ownerID string, record storedCheck, archive io.Reader) (storedCheck, error)
+	latestExport(ctx context.Context, unitID, ownerID string, cmd handoffCreateCommand) (storedCheck, error)
+	submissionLink(ctx context.Context, unitID, ownerID, filingID string) (formalLink, error)
 	getExportArchive(ctx context.Context, unitID, ownerID, taskID, checkID string) (storedExportArchive, error)
 	getCheck(ctx context.Context, unitID, ownerID, taskID, checkID string) (storedCheck, error)
 	latestPreflight(ctx context.Context, unitID, ownerID, taskID string, revision int64, objectIndex int, resourceVersion string) (storedCheck, bool, error)

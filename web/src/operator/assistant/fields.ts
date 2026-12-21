@@ -537,6 +537,6 @@ export function compareText(before: string, after: string) {
 export interface Advice extends Suggestion {
   action: 'generate' | 'check'
   original: string
-  sources: { section: string; value: string }[]
+  sources: { fieldId?: string; section: string; value: string }[]
   keywords: string
 }

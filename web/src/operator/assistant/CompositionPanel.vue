@@ -2,13 +2,15 @@
 import { computed, onScopeDispose, ref, watch } from 'vue'
 import { ArrowUpRight, ChevronDown, FilePenLine, ListChecks, ShieldCheck } from '@lucide/vue'
 import type { NumberedPage } from './batch'
+import type { TaskIssue } from './closure'
 import { materialSources } from './composition'
 import { assistantRequest, conflictingObjects, type Guide, type MaterialItem, type Values } from './fields'
 
 const props = defineProps<{
+  objectIndex: number
   guides: Guide[]; values: Values; pages: NumberedPage[]; mode: 'draft_set' | 'selfcheck'
 }>()
-const emit = defineEmits<{ apply: [delta: Values]; locate: [id: string, index?: number] }>()
+const emit = defineEmits<{ findings: [rows: TaskIssue[]]; apply: [delta: Values]; locate: [id: string, index?: number] }>()
 const labels: Record<string,string> = {
   audience: '服务对象', scope: '范围', quantity: '数量与单位', polarity: '肯否表述',
   damage: '损害描述', data: '数据类别',
@@ -72,6 +74,18 @@ async function request() {
       throw new Error('无法核实来源，未采用本次结果。')
     }
     result.value = output
+    if (!draft.value) {
+      emit('findings', output.items.map(item => {
+        const source = lookup.value.get(item.fieldId)!
+        return {
+          objectIndex: props.objectIndex, fieldId: source.fieldId,
+          slot: source.fieldId.startsWith('form_t6_') ? props.pages[source.index]?.slot : undefined,
+          category: '待核实', origin: '跨材料自查',
+          message: '请核对' + labels[item.code!] + '的表述差异',
+          evidence: item.evidence.map(ref => lookup.value.get(ref.fieldId)!.label + ' · ' + ref.quote),
+        }
+      }))
+    }
   } catch (reason) {
     if (!abort.signal.aborted) error.value = reason instanceof Error ? reason.message : '暂时无法处理'
   } finally {

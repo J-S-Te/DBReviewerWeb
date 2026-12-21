@@ -20,13 +20,14 @@ type historySource struct {
 
 type historyMaterialReader func(context.Context, cases.FilingImportSource) (cases.Attachment, []byte, error)
 
-// WithHistoryMaterials 用途 将已装配的正式附件服务绑定到历史复用入口。
+// WithHistoryMaterials 用途 将正式附件服务绑定到历史复用和当前送审件核验入口。
 // 参数 records 为共用的备案与附件服务，空值表示此入口未配置。
 // 返回值 保持原上传入口不变的填报服务配置项。
 func WithHistoryMaterials(records *cases.Service) Option {
 	return func(s *Service) {
 		if records != nil {
 			s.readHistoryMaterial = records.ReadFilingImportMaterial
+			s.readSubmissionPair = records.ReadFilingSubmissionPair
 		}
 	}
 }

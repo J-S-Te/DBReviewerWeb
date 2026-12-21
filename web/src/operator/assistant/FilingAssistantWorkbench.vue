@@ -8,6 +8,9 @@ import { session } from '../../lib/session'
 import DraftLibrary from './DraftLibrary.vue'
 import Interview from './Interview.vue'
 import KnowledgePanel from './KnowledgePanel.vue'
+import IssuePanel from './IssuePanel.vue'
+import { fieldProposal, proposalAllowed } from './fieldProposal'
+import type { ReturnFocus, TaskIssue } from './closure'
 import ProactivePanel from './ProactivePanel.vue'
 import type { Recommendation, Repair } from './proactive'
 import MaterialTools from './MaterialTools.vue'
@@ -66,17 +69,21 @@ import {
 } from './fields'
 
 const panels = {
-  knowledge: '知识问答',
+  knowledge: '知识问答', issues: '统一问题清单',
   interview: '访谈与事实', import: '导入 Word（旧版）', draft_set: '整套起草', grade: '定级与清单',
   extract: '审核取证（平台）', ocr: '证明识别', selfcheck: '跨材料自查', deepcheck: '草稿深度自查', handoff: '送审清单', formalLinks: '正式办件关联', portal: '历史与补正', library: '草稿与资料', preview: 'Word 预览',
 }
 type Tool = keyof typeof panels
 const shortcuts: Tool[][] = [
-  ['knowledge'],
+  ['knowledge', 'issues'],
   ['extract', 'interview', 'import', 'draft_set'], ['grade', 'ocr', 'selfcheck', 'deepcheck'], ['handoff', 'formalLinks', 'portal', 'library'],
 ]
 const tool = ref<Tool>()
+const focusItem = ref<ReturnFocus>()
+const proactivePanel = ref<InstanceType<typeof ProactivePanel>>()
+const supplemental = shallowRef<TaskIssue[]>([])
 const recommendation = shallowRef<Recommendation>()
+const topicField = ref<string>()
 const incoming = shallowRef<File>()
 const panelError = ref('')
 const platformImportBusy = ref(false)
@@ -243,7 +250,9 @@ function clearPlatformProtection() {
  * 返回值 无。
  */
 function openTool(name?: Tool, file?: File) {
+  focusItem.value = undefined
   recommendation.value = undefined
+  topicField.value = undefined
   tool.value = name
   panelError.value = ''
   incoming.value = file
@@ -483,6 +492,36 @@ const values = computed<Values>(() => ({
   ...batch.value.shared.values, ...subject.value.values, ...dataSheet.value.values,
 }))
 const draftFingerprint = computed(() => contentFingerprint(batchSnapshot(batch.value)))
+// 已授权的跨材料核对只在本页、原快照内参与清单，不把模型内容持久化到正式值。
+watch([owner, () => activeTask.value?.id, draftFingerprint], () => { supplemental.value = [] }, { flush: 'sync' })
+
+/**
+ * 用途 从整批问题回到正确对象及表六，沿用现有定位、整改确认和公开轮次核验。
+ * 参数 row 为所选问题，action 为本次选择的处理方式。
+ * 返回值 无，切换被阻止时不将问题定位到错误对象。
+ */
+async function handleTaskIssue(row: TaskIssue, action: 'locate' | 'portal' | 'deepcheck' | 'repair') {
+  const object = batch.value.objects[row.objectIndex]
+  if (!object || (row.slot !== undefined && !object.sheets[row.slot])) return
+  openTool()
+  if (batch.value.selected !== row.objectIndex) selectPart('object', row.objectIndex)
+  if (subject.value !== object) return
+  if (row.slot !== undefined && row.slot !== object.current) selectPart('sheet', row.slot)
+  if (row.slot !== undefined && row.slot !== object.current) return
+  if (action === 'portal') {
+    openTool('portal')
+    focusItem.value = row.focus
+  } else if (action === 'deepcheck') openTool('deepcheck')
+  else if (action === 'repair' && row.alert) {
+    await nextTick()
+    if (subject.value === object) proactivePanel.value?.showRepair(row.alert)
+  } else if (row.fieldId) {
+    const sheetIndex = pages.value.findIndex(page => page.slot === row.slot)
+    await locate(row.fieldId, row.alert ?? { fieldId: row.fieldId, message: row.message,
+      sheetIndex: sheetIndex >= 0 ? sheetIndex : undefined, code: 'warning' })
+  }
+}
+
 const addressOpen = ref(false)
 const addressInput = ref<string>()
 const addressText = computed(() => addressInput.value ?? addressLine(values.value))
@@ -1090,12 +1129,13 @@ const proactiveBlocked = computed(() => taskSaveState.value.phase !== 'saved' ||
 
 /**
  * 用途 从主动提示查阅指定发布版本，仍由知识面板核实答复和引文。
- * 参数 topic 为用户刚点击的已发布主题。
+ * 参数 topic 为用户刚点击的已发布主题，fieldId 为问题关联栏位，缺省时使用当前栏。
  * 返回值 无，不携带当前输入值。
  */
-function readTopic(topic: Recommendation) {
+function readTopic(topic: Recommendation, fieldId?: string) {
   openTool('knowledge')
   recommendation.value = topic
+  topicField.value = fieldId
 }
 
 /**
@@ -1123,7 +1163,14 @@ async function confirmRepair(plan: Repair, preview: PlatformCheckTarget) {
   }
   taskError.value = ''
   const result = await factController.confirm({ fact, value: plan.value, preview })
-  if (result) adoptFactConfirmation(result)
+  if (result) {
+    adoptFactConfirmation(result)
+    await nextTick()
+    if (result.detail.currentRevision === result.receipt.revision &&
+        proactiveTarget.value?.taskId === preview.taskId && batch.value.selected === preview.objectIndex) {
+      proactivePanel.value?.recheck(plan)
+    }
+  }
   else resumeFactHeldEdits()
 }
 
@@ -1741,17 +1788,22 @@ function inspect(id: string) {
 
 /**
  * 用途 将范例或模型建议应用到当前空，并触发单空复检。
- * 参数 value 为选择采用的文字，candidate 为待核实的原始建议，使用范例时省略。
+ * 参数 value 是待写文本，candidate 是本次回执（范例省略），confirmed 表示已确认事实。
  * 返回值 无。
  */
-function apply(value: string, candidate?: Advice) {
+function apply(value: string, candidate?: Advice, confirmed = false) {
   const id = current.value?.fieldId
   if (!id || inactive.value.has(id) || proofIDs.includes(id)) return
   const before = values.value[id] ?? ''
   if (before === value) return
   if (candidate) {
-    if (candidate !== feedback.value[id] || candidate.fieldId !== id || candidate.original !== before ||
-        candidate.suggestionText !== value) {
+    const guide = current.value!
+    const allowed = relatedFields(guide, guideIndex.value, values.value, objectConflict.value, inactive.value)
+    const changed = candidate.sources.some(source => !allowed.items.some(
+      item => item.id === source.fieldId && item.value === source.value))
+    if (taskArchived.value || assisting.value || factConfirmHold.value || resourceRefreshHold.value ||
+        changed || candidate !== feedback.value[id] || candidate.original !== before ||
+        !proposalAllowed(guide, candidate, value, confirmed)) {
       notice.value = '本栏或建议已变化，请重新核对。'
       return
     }
@@ -1767,7 +1819,8 @@ function apply(value: string, candidate?: Advice) {
   edit(id, value)
   if (candidate) {
     adoption.value = { id, before, after: value }
-    notice.value = '已填入，可在填写指引撤销本栏采纳，或从草稿版本恢复。'
+    notice.value = '已填入，可在填写指引撤销本栏采纳，或从草稿版本恢复。' +
+      (pending.value[id] ? '请再次核对本栏内容。' : '')
   }
   void validate(id)
   formArea.value?.querySelector('.selected')?.scrollIntoView({ block: 'nearest' })
@@ -1829,6 +1882,15 @@ async function reviewField(id: string, hasFacts: boolean, signal: AbortSignal) {
 }
 
 /**
+ * 用途 仅取本次内网预检中属于目标栏的提示，避免把未执行的模型核对记为已通过。
+ * 参数 fieldId 为目标栏位标识。
+ * 返回值 当前本栏提示，状态已变化时为空。
+ */
+function currentRuleReview(fieldId: string) {
+  return localReview.value?.id === fieldId ? localReview.value.issues : undefined
+}
+
+/**
  * 用途 响应生成或检查操作，仅将本空和预览勾选的事实用于模型分析。
  * 参数 fieldId 为点击所在字段，action 为生成或检查，contextValues 为本次关联项。
  * 返回值 模型请求任务，结果只归属于原字段。
@@ -1858,14 +1920,34 @@ async function assist(fieldId: string, action: 'generate' | 'check', contextValu
   assisting.value = fieldId
   delete feedback.value[fieldId]
   try {
+    const sources = Object.entries(contextValues ?? {}).map(([id, value]) => ({
+      fieldId: id, section: guideIndex.value.get(id)?.section ?? id, value,
+    }))
     if (action === 'check') {
       const hasFacts = !!body.userKeywords.trim() || !!Object.keys(contextValues ?? {}).length
-      if (!await reviewField(fieldId, hasFacts, signal) || signal.aborted) return
+      const proceed = await reviewField(fieldId, hasFacts, signal)
+      if (signal.aborted) return
+      if (!proceed) {
+        const review = currentRuleReview(fieldId)
+        if (review?.length && guideIndex.value.get(fieldId)?.validatorRule.type === 'text') {
+          feedback.value[fieldId] = {
+            fieldId, action, sources, original: body.currentText, keywords: '', pass: false,
+            missingElements: review.map(item => item.message), suggestionText: '',
+            basisNote: '本次内网预检发现本栏问题，未调用 AI。请先处理提示并重新核对。',
+          }
+          await nextTick(() => inspect(fieldId))
+        }
+        return
+      }
     }
     delete keywords.value[fieldId]
     const result = await assistantRequest('assist', body, signal, true)
     if (signal.aborted) return
     if (result.fieldId !== fieldId) throw new Error('建议与当前填写空不符，已忽略')
+    if (typeof result.pass !== 'boolean' || !Array.isArray(result.missingElements) ||
+        typeof result.suggestionText !== 'string' || typeof result.basisNote !== 'string') {
+      throw new Error('本栏建议不完整，请重新核对。')
+    }
     const sourcesUsed = Object.keys(contextValues ?? {})
     const target = batchPart(batch.value, fieldId)
     if (action === 'check' && adoption.value?.id === fieldId) adoption.value = undefined
@@ -1875,9 +1957,6 @@ async function assist(fieldId: string, action: 'generate' | 'check', contextValu
         located.value.message = pending.value[fieldId]?.message ?? '本栏复查已通过，请重新预检。'
       }
     }
-    const sources = Object.entries(contextValues ?? {}).map(([id, value]) => ({
-      section: guideIndex.value.get(id)?.section ?? id, value,
-    }))
     feedback.value[fieldId] = {
       ...result, action, sources, original: body.currentText, keywords: body.userKeywords,
     }
@@ -2122,7 +2201,7 @@ onScopeDispose(() => {
           <WordDetailValue :id="id" :value="value" />
         </section>
       </details>
-      <ProactivePanel v-if="proactiveTarget"
+      <ProactivePanel v-if="proactiveTarget" ref="proactivePanel"
         :key="[owner, proactiveTarget.taskId, proactiveTarget.resourceVersion, batch.selected, subject.current].join(':')"
         :guides="guideIndex" :pages="pages" :values="values" :target="proactiveTarget"
         :object-count="batch.objects.length" :blocked="proactiveBlocked"
@@ -2201,6 +2280,8 @@ onScopeDispose(() => {
               :reuse="reuseOptions(field, guideIndex, values, objectConflict)"
               :inactive="inactive.has(field.fieldId) || taskArchived"
               v-model:omitted="omitted[field.fieldId]" v-model:keywords="keywords[field.fieldId]"
+              @update:omitted="delete feedback[field.fieldId]"
+              @update:keywords="delete feedback[field.fieldId]"
               @assist="(action, contextValues) => assist(field.fieldId, action, contextValues)"
               @confirm-fact="confirmFact(field)">
               <div v-if="located?.id === field.fieldId && !inactive.has(field.fieldId)" class="review-return">
@@ -2221,6 +2302,8 @@ onScopeDispose(() => {
               <p v-if="!inactive.has(field.fieldId) && pending[field.fieldId] &&
                 (located?.id !== field.fieldId || located.aiField !== field.fieldId)"
                 class="warning-message">{{ checkMessage(pending[field.fieldId]) }}</p>
+              <button v-if="!taskArchived && feedback[field.fieldId] && fieldProposal(field, feedback[field.fieldId]!)"
+                type="button" class="text-action" @click="inspect(field.fieldId)">查看本栏建议与采纳选项</button>
               <button v-if="pending[field.fieldId] && (field.validatorRule.type === 'date' ||
                 field.fieldId.startsWith('form_t1_03_') || proofIDs.includes(field.fieldId))" type="button" class="text-action"
                 :disabled="!values[field.fieldId]?.trim() ||
@@ -2262,17 +2345,27 @@ onScopeDispose(() => {
 
     <V2RouteDialog v-if="tool" :key="tool" :label="panels[tool]" :width="tool === 'knowledge' ? 720 : 1080"
       :class="{ 'composition-dialog': tool === 'selfcheck' || tool === 'draft_set' }" @close="closeToolDialog">
-      <KnowledgePanel v-if="tool === 'knowledge'" :topic="recommendation" :field-id="current?.fieldId" :section="current?.section" />
+      <KnowledgePanel v-if="tool === 'knowledge'" :topic="recommendation"
+        :field-id="topicField ?? current?.fieldId"
+        :section="topicField ? guideIndex.get(topicField)?.section : current?.section" />
       <div v-else class="suite-panel">
         <p v-if="panelError" class="error" role="alert">{{ panelError }}</p>
-        <DraftLibrary v-if="tool === 'library'" :unreadable="unreadable" :owner="owner" :guides="guides" :values="values"
+        <IssuePanel v-if="tool === 'issues'" :batch="batch" :guides="guides"
+          :unit="portalScope(session, owner)" :task-id="proactiveTarget?.taskId ?? ''"
+          :revision="proactiveTarget?.revision ?? 0" :resource-version="proactiveTarget?.resourceVersion ?? ''"
+          :fingerprint="draftFingerprint" :supplemental="supplemental"
+          :saved="taskSaveState.phase === 'saved' && !changedElsewhere && !taskBusy"
+          @read="readTopic" @select="handleTaskIssue" />
+        <DraftLibrary v-else-if="tool === 'library'" :unreadable="unreadable" :owner="owner" :guides="guides" :values="values"
           :batch="batch" @restore="replaceDraft" @apply="mergeFields" />
         <Interview v-else-if="tool === 'interview'" :guides="guides" :values="values" :batch="batch"
           :task-id="activeTask?.id || ''" :guidance-raw="currentGuidanceRaw" :prepare="platformCheckTarget"
           @guidance="saveGuidanceState" @apply="mergeFields" @locate="jump" @refresh-resource="refreshResourceVersion" />
         <PortalCorrection v-else-if="tool === 'portal'" :owner="owner" :guides="guides"
           :values="values" :batch="batch" @apply="mergeFields" @locate="jump"
-          :task-id="activeTask?.id || ''" :correction-raw="currentCorrectionRaw"
+          :task-id="activeTask?.id || ''" :correction-raw="currentCorrectionRaw" :focus-item="focusItem"
+          :review-result="proactivePanel?.review" :directory="proactivePanel?.directory" @read="readTopic"
+          :pending-save="taskSaveState.phase !== 'saved' || changedElsewhere || !!taskBusy"
           @correction="saveCorrectionState" @review="reviewAll" @import="openTool('import', $event)" />
         <PlatformImportPanel v-else-if="tool === 'extract'" :actor="session" :guides="guides" :batch="batch" :owner="owner"
           :task-id="activeTask?.id || ''" :current-revision="taskSaveState.confirmedRevision ?? activeTask?.currentRevision ?? 0"
@@ -2293,7 +2386,8 @@ onScopeDispose(() => {
           :guides="guides" :values="values" :pages="pages" :mode="tool"
           :incoming="incoming" @merge="mergeFields" @reset-error="panelError = ''" @locate="jump" />
         <Readiness v-else-if="tool === 'grade'" :guides="guides" :values="values" @locate="jump" @review="reviewAll" />
-        <CompositionPanel v-else :guides="guides" :values="values" :pages="pages" :mode="tool"
+        <CompositionPanel v-else :object-index="batch.selected" @findings="supplemental = $event"
+          :guides="guides" :values="values" :pages="pages" :mode="tool"
           @apply="mergeFields" @locate="jump" />
       </div>
     </V2RouteDialog>

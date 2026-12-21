@@ -19,14 +19,26 @@ export interface GuidanceDecoded { state?: GuidanceStateV1; issue?: string; issu
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
-/** 访谈草稿与当前指引内容绑定；选项、条件或字段说明一变就拒绝恢复旧答案。 */
+/**
+ * 用途 将访谈和补正草稿绑定至当前指引，防止规则更新后误用旧答案。
+ * 参数 guides 为当前平台下发的指引。
+ * 返回值 能检测指引内容变化的签名。
+ */
 export function guideSignature(guides: Guide[]) {
   const relevant = guides.map(guide => ({
     fieldId: guide.fieldId, docType: guide.docType ?? '', section: guide.section ?? '',
     validatorRule: guide.validatorRule ?? null, showWhen: guide.showWhen ?? null, fact: guide.fact ?? '',
     contextFields: guide.contextFields ?? [], howToFill: guide.howToFill ?? '',
   }))
-  const text = JSON.stringify(relevant)
+  return draftFingerprint(JSON.stringify(relevant))
+}
+
+/**
+ * 用途 为草稿内的指引和图片生成轻量变更标记，仅用于提示复核。
+ * 参数 text 为需要比较的完整文本。
+ * 返回值 固定长度的变更标记，不用于完整性认证或正式附件核验。
+ */
+export function draftFingerprint(text: string) {
   let a = 0x811c9dc5, b = 0x9e3779b9
   for (let index = 0; index < text.length; index++) {
     const code = text.charCodeAt(index)

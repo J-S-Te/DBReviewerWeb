@@ -18,6 +18,7 @@ const (
 	AssistantOCR                        = "POST /api/operator/filing-assistant/ocr"
 	AssistantExport                     = "POST /api/operator/filing-assistant/export"
 	AssistantTasks                      = "GET /api/operator/filing-assistant/tasks"
+	AssistantSubmissionCheck            = "POST /api/operator/filing-assistant/submission-checks"
 	AssistantTaskCreate                 = "POST /api/operator/filing-assistant/tasks"
 	AssistantTask                       = "GET /api/operator/filing-assistant/tasks/{id}"
 	AssistantTaskSave                   = "POST /api/operator/filing-assistant/tasks/{id}/save"
@@ -83,10 +84,12 @@ func assistantKnowledgePattern(pattern string) bool {
 	return false
 }
 
-// assistantTaskPattern 只匹配平台持久化任务接口，不覆盖透明转发给独立助手的旧操作。
+// assistantTaskPattern 用途 仅匹配由平台处理的填报任务与送审件核验。
+// 参数 pattern 为已匹配的方法和固定路由。
+// 返回值 是否按账号、单位双重归属保护此入口。
 func assistantTaskPattern(pattern string) bool {
 	switch pattern {
-	case AssistantTasks, AssistantTaskCreate, AssistantTask, AssistantTaskSave,
+	case AssistantTasks, AssistantSubmissionCheck, AssistantTaskCreate, AssistantTask, AssistantTaskSave,
 		AssistantTaskVersions, AssistantTaskVersion, AssistantTaskRestore,
 		AssistantTaskPreflight, AssistantTaskExports, AssistantTaskExportDownload, AssistantTaskCheck,
 		AssistantTaskImportCreate, AssistantTaskImportList, AssistantTaskImport, AssistantTaskImportOriginal, AssistantTaskImportApply, AssistantTaskImportUndo,
