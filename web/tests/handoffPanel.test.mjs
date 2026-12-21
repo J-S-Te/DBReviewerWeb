@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { build } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import { createRenderer, h, nextTick, reactive } from 'vue'
+import { draftKey } from '../src/operator/assistant/fields.ts'
 
 async function loadPanel() {
   const entry = fileURLToPath(new URL('virtual-handoff-panel.ts', import.meta.url))
@@ -129,4 +130,13 @@ test('同一任务打开时按本机保存的最近清单编号GET重读旧存�
   assert.match(pageText, /仅冻结平台第 4 版.*办理准备清单|送审清单已冻结 · 办理准备清单/)
   assert.equal(calls.some(call => call.init.method === 'POST'), false, 'GET重读不重新冻结')
   app.unmount()
+})
+
+test('工作台成功冻结后的 CTA 携带现有运营者本人单位、当前任务和清单 UUID，仅生成站内正式入口不自动提交', async t => {
+  const Panel = await loadPanel(), renderer = dom(), root = host('main'); const taskId = '41414141-aaaa-4111-8111-000000000001', id = '41414141-bbbb-4111-8111-000000000002', checkId = '41414141-cccc-4111-8111-000000000003', actor = { id: '41414141-eeee-4111-8111-000000000005', name: '合成运营者', roleCode: 'ROLE_OPERATOR', mustChangePassword: false, portal: 'operator', dataScope: 'UNIT', subjectId: '41414141-ffff-4111-8111-000000000006', subjectName: '合成单位', home: '/operator', menu: [], permissions: [], pages: ['/operator/filings'] }, owner = draftKey(actor.id, actor.subjectId), localTarget = { ...target, taskId, revision: 5, objectIndex: 1, resourceVersion: 'rv-1' }, localHandoff = rawHandoff({ handoffId: id, taskId, exportCheckId: checkId, manifest: { ...rawHandoff().manifest, export: { ...rawHandoff().manifest.export, checkId } } })
+  const previous = globalThis.localStorage; globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} }; t.after(() => { if (previous === undefined) delete globalThis.localStorage; else globalThis.localStorage = previous })
+  const calls = []; t.mock.method(globalThis, 'fetch', async (url, init) => { calls.push({ url: String(url), method: init.method }); assert.equal(String(url), '/api/operator/filing-assistant/tasks/' + taskId + '/handoffs'); assert.equal(init.method, 'POST'); return Response.json(localHandoff, { status: 201 }) })
+  const app = renderer.createApp({ render: () => h(Panel, { actor, owner, taskId, currentRevision: 5, selectedObjectIndex: 1, draftFingerprint: 'fp1', prepare: async () => localTarget, lastExport: { ...lastExport, checkId, resultDigest: localHandoff.manifest.export.resultDigest }, onBusy: () => {}, onExport: () => {} }) }); app.mount(root); await nextTick(); assert.equal(calls.length, 0)
+  buttons(root).find(item => /冻结当前送审清单/.test(textOf(item))).props.onClick(); await settle(); assert.equal(calls.length, 1)
+  const link = nodes(root).find(item => item.tag === 'a' && textOf(item).trim() === '前往正式办理'); assert.ok(link, '成功冻结且当前未修改的清单显示正式办理 CTA'); const href = new URL(link.props.href, 'http://fixture'); assert.equal(href.pathname, '/operator/filings/new'); assert.deepEqual([...href.searchParams], [['organization', '合成单位'], ['taskId', taskId], ['handoffId', id]]); assert.equal(href.origin, 'http://fixture', '仅同源站内相对路径'); assert.equal(calls.length, 1, '生成 CTA 不自动调用正式提交或其他接口'); app.unmount()
 })

@@ -17,7 +17,7 @@ import AsyncState from '../components/AsyncState.vue'
 import ScopedBusinessCorrection from '../components/ScopedBusinessCorrection.vue'
 import { api, ApiError, attachmentURL, errorText, isAbort, params } from '../lib/api'
 import { filingReviewRounds, useFilingReplies } from '../lib/filingCorrections'
-import { handoffReference } from '../lib/filingHandoff'
+import { handoffForSubmission, handoffReference } from '../lib/filingHandoff'
 import { filingReviewLabel, formatSize, formatTime, knownActions, levels, materials, risks, type CaseAttachmentPage, type Page, type Review } from '../lib/domain'
 import { canPreviewFilingWord, filingDocumentKind, filingDocumentLabel, filingPackageKind,
   isFilingWordKind, materialRecoveryErrors, missingCaseMaterials } from '../lib/materialIssues'
@@ -46,7 +46,8 @@ const resource = computed(() => {
 const id = computed(() => typeof route.params.id === 'string' ? route.params.id : '')
 const path = computed(() => id.value && resource.value
   ? scopedBusinessPath(props.audience, resource.value, id.value) : '')
-const handoff = computed(() => operator.value && resource.value === 'filings'
+/** URL 中可能残留的清单引用；是否允许随本次提交发送由服务端返回的原办件状态决定。 */
+const rawHandoff = computed(() => operator.value && resource.value === 'filings'
   ? handoffReference(route.query) : undefined)
 const backLink = computed(() => ({
   path: '/' + props.audience + '/' + (resource.value ?? 'feedback'),
@@ -60,6 +61,14 @@ const backLink = computed(() => ({
 }))
 const title = computed(() => resource.value ? businessResources[resource.value].label : '业务详情')
 const record = shallowRef<BusinessRecord>()
+/**
+ * 只有平台详情确认当前是尚未提交的 draft 才允许首次绑定送审清单。
+ * returned/withdrawn 等已提交过或无法确认未消费的状态不发送旧 handoff；格式损坏的引用仅在 draft 上阻断提交。
+ */
+const handoff = computed(() => handoffForSubmission(
+  record.value?.resource === 'filings' ? record.value.detail.status : undefined, rawHandoff.value))
+const ignoredHandoffReference = computed(() => rawHandoff.value !== undefined
+  && record.value?.resource === 'filings' && record.value.detail.status !== 'draft')
 const editableRecord = computed(() => record.value?.resource !== 'hazards' ? record.value : undefined)
 const filePage = shallowRef<CaseAttachmentPage>({ items: [] })
 const files = computed(() => filePage.value.items)
@@ -650,6 +659,9 @@ onScopeDispose(() => {
         </p>
         <p v-else-if="canSubmit && handoff" class="form-message" role="status">
           提交后将关联所选送审清单。请先核对当前原件，按需替换业务材料。清单不会自动替换附件。
+        </p>
+        <p v-if="ignoredHandoffReference" class="form-message warning-message" role="status">
+          当前原办件不是尚未提交的首次草稿，已忽略 URL 中残留的旧送审清单引用。本次不会再次发送旧清单，也不会改写原有关联；退回补正时仅提交逐项答复，撤回后重提按普通提交办理。
         </p>
         <p v-if="canSubmit && missingMaterials.length && !filesError && !loading" class="form-message warning-message">
           待上传 {{ missingMaterials.map(kind => fileOptions?.[kind] ?? kind).join('、') }}
