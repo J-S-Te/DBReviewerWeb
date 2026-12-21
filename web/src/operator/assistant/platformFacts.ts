@@ -8,7 +8,7 @@ const ROOT = '/api' as const
 const TASKS = '/operator/filing-assistant/tasks'
 export interface FactConfirmInput { expectedRevision: number; operationId: string; fact: string; value: string; objectIndex?: number }
 export interface FactConfirmReceipt { taskId: string; revision: number; fact: string; affectedFieldIds: string[] }
-export interface FactConfirmRequest { fact: string; value: string }
+export interface FactConfirmRequest { fact: string; value: string; preview?: PlatformCheckTarget }
 export interface FactConfirmSuccess { receipt: FactConfirmReceipt; detail: TaskDetail; target: PlatformCheckTarget }
 export type FactConfirmPendingKind = 'confirm' | 'reload'
 export type FactConfirmFailureKind = 'blocked' | 'conflict' | 'archived' | 'validation' | 'unknown_fact' | 'invalid' | 'operation_conflict' | 'quota' | 'not_found' | 'unavailable' | 'timeout' | 'failed' | 'reload_failed' | 'uncertain'
@@ -134,7 +134,11 @@ export class PlatformFactConfirmController {
   private update(next: Partial<PlatformFactConfirmState>) { this.state = { ...this.state, ...next }; this.emit() }
   private abort() { this.controller?.abort(); this.controller = new AbortController(); return this.controller }
   attachTask() { this.controller?.abort(); this.pending = null; this.pendingReload = null; this.state = initialFactState(); this.emit() }
-  /** 新确认必须先过保存闸门；若上次确认结果未确认（同事实/值/目标）直接复用原操作号，不通过新保存改基准。 */
+  /**
+   * 用途 经过保存检查后确认统一事实，保持原有操作号重试语义并拒绝过期的整改预览。
+   * 参数 request 为事实键、用户选定值和可选的已预览任务范围。
+   * 返回值 已确认后的详情，失败、冲突或取消时返回空。
+   */
   async confirm(request: FactConfirmRequest): Promise<FactConfirmSuccess | null> {
     if (this.disposed || this.state.busy) return null
     if (this.pendingReload) return await this.loadConfirmedDetail()
@@ -153,6 +157,13 @@ export class PlatformFactConfirmController {
     }
     if (this.disposed || controller.signal.aborted) return null
     if (this.state.error || this.state.pendingKind) return null
+    const preview = request.preview
+    if (preview && (target.taskId !== preview.taskId || target.revision !== preview.revision ||
+        target.objectIndex !== preview.objectIndex || target.resourceVersion !== preview.resourceVersion)) {
+      this.update({ phase: 'error', busy: false, errorKind: 'blocked',
+        error: '任务或对象已经变化，请重新核对整改预览。' })
+      return null
+    }
     this.options.onTarget?.(target)
     const operationId = this.makeId('fact-confirm')
     const payload: FactConfirmInput = { expectedRevision: target.revision, operationId, fact: request.fact, value: request.value,

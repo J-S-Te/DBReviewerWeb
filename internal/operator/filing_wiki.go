@@ -22,7 +22,7 @@ import (
 	"grade-business/internal/httpx"
 )
 
-// FilingWiki 仅访问同机知识库的本地问答、本人引用和反馈。
+// FilingWiki 仅访问同机知识库的填报主题、本地问答、本人引用和反馈。
 type FilingWiki struct {
 	baseURL   string
 	token     string
@@ -130,10 +130,11 @@ func decodeWiki(w http.ResponseWriter, r *http.Request, input interface{ valid()
 	return true
 }
 
-// Register 用途 挂载平台会话保护下的三个固定知识接口，未启用时保留降级响应。
+// Register 用途 挂载平台会话保护下的固定知识接口，未启用时保留降级响应。
 // 参数 f 为可选的同机知识服务，mux 为平台路由表。
 // 返回值 无。
 func (f *FilingWiki) Register(mux *http.ServeMux) {
+	mux.HandleFunc(access.AssistantFilingTopics, f.serve)
 	mux.HandleFunc(access.AssistantKnowledgeAnswers, f.serve)
 	mux.HandleFunc(access.AssistantKnowledgeCitation, f.serve)
 	mux.HandleFunc(access.AssistantKnowledgeFeedback, f.serve)
@@ -153,6 +154,12 @@ func (f *FilingWiki) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch r.Pattern {
+	case access.AssistantFilingTopics:
+		if r.Method != http.MethodGet || r.ContentLength != 0 || r.URL.RawQuery != "" {
+			httpx.Error(w, 400, "invalid_input", "填报主题不接收查询参数或草稿。")
+			return
+		}
+		f.send(w, r, actor, "/filing-topics", nil)
 	case access.AssistantKnowledgeCitation:
 		id := r.PathValue("id")
 		if r.Method != http.MethodGet || !wikiUUID.MatchString(id) {

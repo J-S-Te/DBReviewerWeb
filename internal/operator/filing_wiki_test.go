@@ -87,7 +87,7 @@ func wikiRequest(client *FilingWiki, path, body string) *httptest.ResponseRecord
 	mux := http.NewServeMux()
 	client.Register(mux)
 	method := http.MethodPost
-	if strings.HasPrefix(path, "citations/") {
+	if strings.HasPrefix(path, "citations/") || path == "filing-topics" {
 		method = http.MethodGet
 	}
 	r := httptest.NewRequest(method, wikiPath+path, strings.NewReader(body))
@@ -118,6 +118,7 @@ func TestFilingWikiRoutes(t *testing.T) {
 		method, path, input, output string
 		status                      int
 	}{
+		{"GET", "filing-topics", "", `{"items":[],"catalogVersion":"2026.5"}`, 200},
 		{"POST", "answers", wikiQuestion, answer, 200},
 		{"GET", "citations/" + wikiID, "", citation, 200},
 		{"POST", "feedback", wikiFeedback, receipt, 201},
@@ -206,6 +207,7 @@ func TestFilingWikiRejectsInvalidInputs(t *testing.T) {
 		path, body string
 		status     int
 	}{
+		{"filing-topics", `{"draft":"不应传入"}`, 400},
 		{"answers", `{"operationId":"short","question":"问"}`, 400},
 		{"answers", `{"operationId":"question-1","fieldId":"form_t6_07_records"}`, 400},
 		{"answers", strings.Replace(wikiQuestion, "如何填写？", strings.Repeat("答", 501), 1), 400},

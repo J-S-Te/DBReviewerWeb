@@ -8,6 +8,8 @@ import { session } from '../../lib/session'
 import DraftLibrary from './DraftLibrary.vue'
 import Interview from './Interview.vue'
 import KnowledgePanel from './KnowledgePanel.vue'
+import ProactivePanel from './ProactivePanel.vue'
+import type { Recommendation, Repair } from './proactive'
 import MaterialTools from './MaterialTools.vue'
 import WordDetailValue from './WordDetailValue.vue'
 import { applicableDetails, linksID, wordTitle } from './wordDetails'
@@ -74,6 +76,7 @@ const shortcuts: Tool[][] = [
   ['extract', 'interview', 'import', 'draft_set'], ['grade', 'ocr', 'selfcheck', 'deepcheck'], ['handoff', 'formalLinks', 'portal', 'library'],
 ]
 const tool = ref<Tool>()
+const recommendation = shallowRef<Recommendation>()
 const incoming = shallowRef<File>()
 const panelError = ref('')
 const platformImportBusy = ref(false)
@@ -240,6 +243,7 @@ function clearPlatformProtection() {
  * 返回值 无。
  */
 function openTool(name?: Tool, file?: File) {
+  recommendation.value = undefined
   tool.value = name
   panelError.value = ''
   incoming.value = file
@@ -1071,6 +1075,58 @@ function adoptFactConfirmation(result: FactConfirmSuccess) {
     taskNotice.value = message + ' 你在确认期间的新编辑已保留在本页，并继续保存到平台；最终是否保存仍以平台回执为准。'
   }
 }
+const proactiveTarget = computed<PlatformCheckTarget | undefined>(() => {
+  const task = activeTask.value
+  if (!task || taskArchived.value || !owner.value || !pages.value.length) return
+  return {
+    taskId: task.id, revision: task.currentRevision, resourceVersion: task.resourceVersion,
+    objectIndex: batch.value.selected, extraSheets: pages.value.length - 1,
+  }
+})
+const proactiveBlocked = computed(() => taskSaveState.value.phase !== 'saved' ||
+  !!taskBusy.value || !!tool.value || taskPanelOpen.value || preflightOpen.value ||
+  !!assisting.value || !!readingProof.value || downloading.value || changedElsewhere.value ||
+  unreadable.value || factConfirmHold.value || resourceRefreshHold.value)
+
+/**
+ * 用途 从主动提示查阅指定发布版本，仍由知识面板核实答复和引文。
+ * 参数 topic 为用户刚点击的已发布主题。
+ * 返回值 无，不携带当前输入值。
+ */
+function readTopic(topic: Recommendation) {
+  openTool('knowledge')
+  recommendation.value = topic
+}
+
+/**
+ * 用途 复核预览与当前任务的对应关系，沿用同事实提交、重试及版本合并流程。
+ * 参数 plan 为用户核对后的完整名称变更，preview 为预览时的修订和对象。
+ * 返回值 无，条件变化时拒绝提交，保留本地编辑。
+ */
+async function confirmRepair(plan: Repair, preview: PlatformCheckTarget) {
+  const target = proactiveTarget.value
+  const fact = guideIndex.value.get(plan.source)?.fact
+  if (!target || proactiveBlocked.value || saver.hasUnsavedChanges() ||
+      target.taskId !== preview.taskId || target.objectIndex !== preview.objectIndex ||
+      target.revision !== preview.revision || target.resourceVersion !== preview.resourceVersion ||
+      !(fact === 'object' || (fact === 'unit' && batch.value.objects.length === 1)) ||
+      values.value[plan.source]?.trim() !== plan.value ||
+      plan.changes.some(x => (values.value[x.fieldId] ?? '') !== x.before)) {
+    taskError.value = '当前草稿已变化，请保存后重新核对整改预览。'
+    return
+  }
+  try {
+    guardDraft()
+  } catch {
+    taskError.value = '请先核对其他页面的修改，当前草稿未变。'
+    return
+  }
+  taskError.value = ''
+  const result = await factController.confirm({ fact, value: plan.value, preview })
+  if (result) adoptFactConfirmation(result)
+  else resumeFactHeldEdits()
+}
+
 /** 从字段指引确认当前值并同步 fact 组；失败/冲突不改值、不自动重试，未确认操作可手动沿用同号核对。 */
 async function confirmFact(guide: Guide) {
   if (taskArchived.value) { taskError.value = taskArchivedMessage('本次事实确认'); return }
@@ -2066,6 +2122,12 @@ onScopeDispose(() => {
           <WordDetailValue :id="id" :value="value" />
         </section>
       </details>
+      <ProactivePanel v-if="proactiveTarget"
+        :key="[owner, proactiveTarget.taskId, proactiveTarget.resourceVersion, batch.selected, subject.current].join(':')"
+        :guides="guideIndex" :pages="pages" :values="values" :target="proactiveTarget"
+        :object-count="batch.objects.length" :blocked="proactiveBlocked"
+        :field-id="current && !inactive.has(current.fieldId) ? current.fieldId : undefined"
+        @locate="locate" @read="readTopic" @confirm="confirmRepair" />
       <nav class="v2-tabs" aria-label="材料步骤">
         <button v-for="doc in documents" :key="doc.type" type="button"
           class="v2-tab" :class="{ active: doc.type === step }" :aria-pressed="doc.type === step"
@@ -2200,7 +2262,7 @@ onScopeDispose(() => {
 
     <V2RouteDialog v-if="tool" :key="tool" :label="panels[tool]" :width="tool === 'knowledge' ? 720 : 1080"
       :class="{ 'composition-dialog': tool === 'selfcheck' || tool === 'draft_set' }" @close="closeToolDialog">
-      <KnowledgePanel v-if="tool === 'knowledge'" :field-id="current?.fieldId" :section="current?.section" />
+      <KnowledgePanel v-if="tool === 'knowledge'" :topic="recommendation" :field-id="current?.fieldId" :section="current?.section" />
       <div v-else class="suite-panel">
         <p v-if="panelError" class="error" role="alert">{{ panelError }}</p>
         <DraftLibrary v-if="tool === 'library'" :unreadable="unreadable" :owner="owner" :guides="guides" :values="values"

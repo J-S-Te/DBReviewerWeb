@@ -90,10 +90,22 @@ function select(label: string) {
   emit('edit', label ? toggleOption(rule.value, props.value, label) : '')
   emit('validate')
 }
+
+/**
+ * 用途 键盘聚焦立即更新指引。指针点选时等 click 再切换，防止上栏工具收起让选框移位。
+ * 参数 event 为由当前栏冒泡的焦点事件。
+ * 返回值 无。
+ */
+function focusField(event: FocusEvent) {
+  const input = event.target
+  if (input instanceof HTMLInputElement &&
+      (input.type === 'checkbox' || input.type === 'radio') && !input.matches(':focus-visible')) return
+  emit('focus')
+}
 </script>
 
 <template>
-  <article class="entry" :class="{ selected, compact, 'has-options': rule.options?.length }" @focusin="emit('focus')" @click="emit('focus')">
+  <article class="entry" :class="{ selected, compact, 'has-options': rule.options?.length }" @focusin="focusField" @click="emit('focus')">
     <slot />
     <div class="caption">
       <label :id="'label-' + guide.fieldId" :for="guide.fieldId">
