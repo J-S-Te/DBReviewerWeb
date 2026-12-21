@@ -16,9 +16,13 @@ class DatabaseGate(unittest.TestCase):
     # 参数 self 为测试上下文。
     # 返回值 无，测试筛选漏跑、跳过被计为通过或正常通过被拒绝时失败。
     def test_required_cases_must_all_pass(self):
+        # 在主模块选择工具链，临时模块离线运行时不再按自身的版本请求下载。
+        goroot = subprocess.check_output(["go", "env", "GOROOT"], cwd=ROOT, text=True).strip()
+        env = dict(os.environ, GOPROXY="off", GOWORK="off", GOTOOLCHAIN="local",
+                   PATH=str(Path(goroot) / "bin") + os.pathsep + os.environ["PATH"])
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            (root / "go.mod").write_text("module gatefixture\n\ngo 1.22\n", encoding="utf-8")
+            (root / "go.mod").write_text("module gatefixture\n", encoding="utf-8")
             (root / "gate_test.go").write_text(
                 'package gatefixture\nimport "testing"\n'
                 '// TestReady 用途 模拟正常用例。\n// 参数 t 为测试上下文。\n// 返回值 无。\n'
@@ -36,7 +40,7 @@ class DatabaseGate(unittest.TestCase):
                     run = subprocess.run(
                         ["bash", "-c", 'source "$1"; shift; run_required_tests . "$@"',
                          "gate", str(ROOT / "deploy/ci-report-review.sh"), *cases],
-                        cwd=root, env=dict(os.environ, GOPROXY="off", GOWORK="off"),
+                        cwd=root, env=env,
                         capture_output=True, text=True, timeout=90,
                     )
                     self.assertEqual(run.returncode == 0, passes, run.stdout + run.stderr)
