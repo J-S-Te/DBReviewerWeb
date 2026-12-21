@@ -1,14 +1,19 @@
 <script setup lang="ts">
 import { computed, onScopeDispose, ref } from 'vue'
 import { api, errorText } from '../lib/api'
-import type { ReviewAction } from '../lib/domain'
+import type { FilingCorrectionItem, ReviewAction } from '../lib/domain'
+import { filingPublication } from '../lib/filingCorrections'
+import FilingCorrectionEditor from './FilingCorrectionEditor.vue'
 
-const props = defineProps<{ path: string; suffix: string; version: number; disabled?: boolean }>()
+const props = defineProps<{ path: string; suffix: string; version: number; disabled?: boolean; filing: boolean }>()
 const emit = defineEmits<{ saved: []; reload: [] }>()
 const dialog = ref<HTMLDialogElement>()
 const decision = ref<ReviewAction>('approve')
 const selectedVersion = ref<number>()
 const comment = ref('')
+const correctionItems = ref<FilingCorrectionItem[]>([])
+const publishing = computed(() => props.filing && decision.value === 'return_for_correction')
+const publication = computed(() => filingPublication(publishing.value ? correctionItems.value : []))
 const failure = ref('')
 const saving = ref(false)
 const changed = computed(() => selectedVersion.value !== props.version)
@@ -24,6 +29,7 @@ function confirm(action: ReviewAction) {
   if (saving.value || props.disabled) return
   decision.value = action
   selectedVersion.value = props.version
+  correctionItems.value = []
   comment.value = failure.value = ''
   dialog.value?.showModal()
 }
@@ -35,7 +41,8 @@ function confirm(action: ReviewAction) {
  */
 async function save() {
   const content = comment.value.trim()
-  if (saving.value || changed.value || (decision.value === 'return_for_correction' && !content)) return
+  if (saving.value || props.disabled || changed.value || publication.value.error
+    || (decision.value === 'return_for_correction' && !content)) return
   const next = new AbortController()
   request = next
   saving.value = true
@@ -43,7 +50,8 @@ async function save() {
   try {
     await api(props.path + '/review-actions' + props.suffix, {
       method: 'POST', signal: next.signal,
-      body: { decision: decision.value, expectedVersion: selectedVersion.value, ...(content ? { comment: content } : {}) },
+      body: { decision: decision.value, expectedVersion: selectedVersion.value,
+        ...(content ? { comment: content } : {}), ...publication.value.fields },
     })
     if (!next.signal.aborted) {
       dialog.value?.close()
@@ -85,14 +93,17 @@ onScopeDispose(() => request?.abort())
         <span>{{ decision === 'approve' ? '初审意见（选填）' : '退回原因' }}</span>
         <textarea v-model="comment" rows="4" maxlength="1000" :required="decision !== 'approve'" :disabled="saving || changed" />
       </label>
+      <FilingCorrectionEditor v-if="publishing" v-model="correctionItems"
+        :disabled="saving || changed" :error="publication.error" />
       <p v-if="changed || failure" class="form-message error-message" role="alert">
         {{ changed ? '当前记录已更新，请刷新后重新确认。' : failure }}
       </p>
       <div class="form-actions">
         <button class="button neutral" type="button" :disabled="saving" @click="dialog?.close()">取消</button>
         <button v-if="changed || failure" class="button neutral" type="button" :disabled="saving" @click="reload">刷新详情</button>
-        <button class="button primary" type="submit" :disabled="saving || changed || disabled">
-          {{ saving ? '处理中…' : '确认' + label }}
+        <button class="button primary" type="submit"
+          :disabled="saving || changed || disabled || Boolean(publication.error)">
+          {{ saving ? '处理中…' : publishing ? '确认公开并退回' : '确认' + label }}
         </button>
       </div>
     </form>

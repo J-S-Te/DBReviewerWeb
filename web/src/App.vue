@@ -2,7 +2,7 @@
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   Bell, BellRing, BookOpenText, Building2, ClipboardCheck, ClipboardList, ClipboardPenLine,
-  FileChartColumn, FileUp, Files, FolderArchive, History, LayoutDashboard, ListChecks,
+  FileChartColumn, FilePenLine, FileUp, Files, FolderArchive, History, LayoutDashboard, ListChecks,
   Megaphone, MessageSquareText, Radar, ScanSearch, ScanText, Settings, ShieldCheck, Users, Workflow, Wrench,
 } from '@lucide/vue'
 import { useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
@@ -167,6 +167,8 @@ const scopedNavigation = {
     name: '网络运营者端', role: '网络运营者', avatar: '运', groups: [
       { label: '常用办理', items: [
         { key: 'workbench', label: '我的工作台', icon: LayoutDashboard, path: 'workbench' },
+        { key: 'workbench/filing-assistant', label: '智能备案填报助手', icon: FilePenLine,
+          path: 'workbench/filing-assistant' },
         { key: 'filings', label: '备案办理', icon: Files, path: 'filings' },
         { key: 'hazards', label: '隐患整改', icon: Wrench, path: 'hazards' },
         { key: 'remediations', label: '整改规划', icon: ClipboardList, path: 'remediations' },
@@ -187,6 +189,7 @@ const visibleNavigation = computed(() => navigation.map(group => ({
 })).filter(group => group.items.length))
 const activeScopedNavigation = computed(() => scopedAudience.value && scopedNavigation[scopedAudience.value])
 const activeScopedGroup = computed(() => {
+  if (route.path === '/operator/workbench/filing-assistant') return 'workbench/filing-assistant'
   const resource = route.path.split('/')[2]
   if (resource === 'material-expiries' || resource === 'assessment-dues') return 'alerts'
   if (resource === 'filings' || resource === 'filing-applications') {

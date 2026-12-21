@@ -2,7 +2,7 @@
 openapi: 3.0.3
 info:
   title: 等保管理端业务接口
-  version: 1.32.0
+  version: 1.51.0
 servers:
 - url: "/api/v1"
 security:
@@ -51,7 +51,7 @@ paths:
                   description: 监管员必填，须与绑定辖区完全一致。其他角色留空或省略。
       responses:
         '200':
-          description: 已登录并设置会话 Cookie，首次登录时需先改密
+          description: 已登录并设置会话 Cookie，首次登录时需先改密。可选 wikiManagement 与会话查询返回规则一致。
         '401':
           description: 账号、密码或登录辖区不匹配，或账号不可用
         default:
@@ -62,7 +62,7 @@ paths:
       summary: 校验会话并读取角色、辖区及页面权限
       responses:
         '200':
-          description: 当前账号及服务器确认的权限
+          description: 当前账号及服务器确认的权限。wikiManagement 为可选布尔值，仅启用维护并获授权时返回 true，可访问同源 /knowledge-wiki/manage。
         default:
           "$ref": "#/components/responses/Error"
   "/auth/logout":
@@ -1178,7 +1178,45 @@ paths:
         content:
           application/json:
             schema:
-              "$ref": "#/components/schemas/Submit"
+              "$ref": "#/components/schemas/FilingSubmit"
+  "/filings/{id}/correction-recheck":
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    get:
+      operationId: getFilingCorrectionRecheck
+      description: 仅监管侧按辖区查看最近一次与当前材料匹配的原案复审，禁止缓存。
+      responses:
+        '200':
+          description: 无复审记录时为 none
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/FilingCorrectionRecheck'}
+        default: {$ref: '#/components/responses/Error'}
+    post:
+      operationId: restartFilingCorrectionRecheck
+      description: 只允许仍待审的当前重提轮次在终态重试，一次外部文本授权不可继承。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expectedVersion, authorizeText]
+              properties:
+                expectedVersion: {type: integer, format: int64, minimum: 1, description: 重提事件版本}
+                authorizeText: {type: boolean, description: 本次允许外部模型处理脱敏文字}
+      responses:
+        '202':
+          description: 已排队，不代表已复审通过
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/FilingCorrectionRecheck'}
+        '409': {description: 已在运行或版本、状态已变更}
+        default: {$ref: '#/components/responses/Error'}
   "/filings/{id}/review-actions":
     parameters:
     - name: id
@@ -1207,7 +1245,7 @@ paths:
         content:
           application/json:
             schema:
-              "$ref": "#/components/schemas/Review"
+              "$ref": "#/components/schemas/FilingReview"
   "/filings/{id}/review-history":
     parameters:
     - name: id
@@ -1945,7 +1983,7 @@ paths:
         content:
           application/json:
             schema:
-              "$ref": "#/components/schemas/Submit"
+              "$ref": "#/components/schemas/FilingSubmit"
   "/institution/filings/{id}/attachments":
     parameters:
     - name: id
@@ -6591,6 +6629,16 @@ paths:
         default:
           "$ref": "#/components/responses/Error"
       parameters:
+      - name: businessType
+        in: query
+        description: 按业务路由分类，无法识别的历史事件只在未限定业务类型时返回。
+        schema:
+          type: string
+          enum: [filings, reports, filing-applications, implementations, remediations, hazards, alerts, publications, workday-calendar]
+      - name: caseNumber
+        in: query
+        description: 精确匹配有权查看的办件编号或关联备案编号，忽略大小写。
+        schema: {type: string, maxLength: 120}
       - name: category
         in: query
         required: false
@@ -6604,6 +6652,7 @@ paths:
           type: string
           enum: [success, failure, denied]
       - name: q
+        description: 查询原审计信息及可关联的当前系统名称、单位名称、办件和关联备案编号。
         in: query
         required: false
         schema:
@@ -6628,6 +6677,16 @@ paths:
       security:
       - AccessSession: []
       parameters:
+      - name: businessType
+        in: query
+        description: 按业务路由分类，无法识别的历史事件只在未限定业务类型时返回。
+        schema:
+          type: string
+          enum: [filings, reports, filing-applications, implementations, remediations, hazards, alerts, publications, workday-calendar]
+      - name: caseNumber
+        in: query
+        description: 精确匹配有权查看的办件编号或关联备案编号，忽略大小写。
+        schema: {type: string, maxLength: 120}
       - name: category
         in: query
         schema:
@@ -6639,6 +6698,7 @@ paths:
           type: string
           enum: [success, failure, denied]
       - name: q
+        description: 查询原审计信息及可关联的当前系统名称、单位名称、办件和关联备案编号。
         in: query
         schema: {type: string, maxLength: 120}
       responses:
@@ -7653,7 +7713,7 @@ paths:
         content:
           application/json:
             schema:
-              "$ref": "#/components/schemas/Submit"
+              "$ref": "#/components/schemas/OperatorFilingSubmit"
   "/operator/filings/{id}/attachments":
     parameters:
     - name: id
@@ -7676,6 +7736,7 @@ paths:
                 required:
                 - items
                 properties:
+                  materialRevision: {type: integer, format: int64, minimum: 0}
                   requiredMaterials:
                     type: array
                     description: 当前备案首报的基础必传材料类别
@@ -7974,16 +8035,22 @@ paths:
               type: object
               additionalProperties: false
               required: [requestId, systemName, level]
+              description: 从冻结清单首报时同时传入任务和清单标识，限双件上传，重试沿用原标识。
+              allOf:
+              - $ref: '#/components/schemas/FilingHandoffPair'
               oneOf:
               - required: [file]
                 not:
                   anyOf:
+                  - required: [taskId]
                   - required: [filingForm]
                   - required: [classificationReport]
               - required: [filingForm, classificationReport]
                 not:
                   required: [file]
               properties:
+                taskId: {type: string, format: uuid}
+                handoffId: {type: string, format: uuid}
                 requestId:
                   type: string
                   format: uuid
@@ -8858,7 +8925,7 @@ paths:
         content:
           application/json:
             schema:
-              "$ref": "#/components/schemas/Review"
+              "$ref": "#/components/schemas/FilingReview"
   "/institution/filings/{id}/review-history":
     parameters:
     - name: id
@@ -9247,6 +9314,1859 @@ paths:
                 "$ref": "#/components/schemas/ScopedWorkbench"
         default:
           "$ref": "#/components/responses/Error"
+  "/operator/filing-assistant/guides":
+    get:
+      servers: [{url: /api}]
+      operationId: operatorAssistantGuides
+      summary: 查询运营者填报字段、选项和指引
+      parameters:
+      - name: docType
+        in: query
+        schema: {type: string, enum: [filing_form, grading_report]}
+      responses:
+        '200':
+          description: 按原件顺序返回字段清单
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    fieldId: {type: string}
+                    docType: {type: string}
+                    section: {type: string}
+                    required: {type: boolean}
+                    validatorRule: {type: object}
+                    howToFill: {type: string}
+                    standardBasis: {type: array, items: {type: object}}
+                    goodExample: {type: string}
+                    matrix:
+                      type: object
+                      description: 以矩阵坐标区分原件印刷值、标准参考和口径提示
+                      additionalProperties:
+                        type: object
+                        properties:
+                          template: {type: string}
+                          standard: {type: string}
+                          caution: {type: string}
+                    materialRole: {type: string, enum: [source, draft]}
+                    pitfalls: {type: array, items: {type: string}}
+                    showWhen:
+                      type: object
+                      required: [fieldId, option, required]
+                      properties:
+                        fieldId: {type: string}
+                        option: {type: string}
+                        required: {type: boolean}
+                        alternatives: {type: array, items: {type: string}, description: 与 option 等价的触发选项}
+                        fallback: {type: array, items: {type: string}, description: 主栏为空时依序取首个已填的备用栏}
+                    cellId: {type: string, description: 同一 Word 单元格中多个字段共用的分组标识}
+                    contextFields: {type: array, maxItems: 8, items: {type: string}}
+                    fact: {type: string, description: 同一事实的分组标识，object 表示定级对象名称}
+        default:
+          description: 会话、权限、代理或下游错误，助手未启用时返回 503
+  "/operator/filing-assistant/resources":
+    get:
+      servers: [{url: /api}]
+      operationId: operatorAssistantResources
+      summary: 查询当前填报资源版本及目录、规则和模板摘要
+      responses:
+        '200':
+          description: 资源版本与摘要标识，不含字段正文、模板正文或凭据
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/FilingAssistantResources"
+        default:
+          description: 会话、角色、助手未启用或下游错误
+  "/operator/filing-assistant/knowledge/filing-topics":
+    get:
+      servers: [{url: /api}]
+      operationId: operatorAssistantFilingTopics
+      summary: 运营者读取当前已发布填报主题
+      description: 只接受已绑定单位的登录身份，无参数无正文，不创建问答或引用。
+      responses:
+        '200':
+          description: 已生效的本地匹配目录
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [catalogVersion, knowledgeReleaseId, items]
+                properties:
+                  catalogVersion: {type: string}
+                  knowledgeReleaseId: {type: string, format: uuid, nullable: true}
+                  items:
+                    type: array
+                    maxItems: 256
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [key, revision, title, question, fields]
+                      properties:
+                        key: {type: string}
+                        revision: {type: integer}
+                        title: {type: string}
+                        question: {type: string}
+                        fields: {type: array, items: {type: string}}
+        '400': {description: 禁止查询参数和正文}
+        '401': {description: 未登录}
+        '403': {description: 当前角色或单位无权查看}
+        '503': {description: 知识服务未启用}
+  "/operator/filing-assistant/knowledge/answers":
+    post:
+      servers: [{url: /api}]
+      operationId: operatorAssistantKnowledgeAnswers
+      summary: 对已发布的备案知识进行本地问答
+      description: >-
+        仅限已绑定单位的运营者。平台固定使用备案填报范围和本地模式，
+        不接收查询参数、身份、模型授权或任务材料。请只填写公共知识问题。
+        请求上限 12 KiB，服务未启用时返回 503，不影响填报。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/FilingKnowledgeQuestion"
+      responses:
+        '200':
+          description: 仅 answered 表示有结论，其余状态请查看待确认事项
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/FilingKnowledgeAnswer"
+        '409':
+          description: 操作号重复且内容不同，或知识版本已变化，请重新提问
+          content:
+            application/json:
+              schema: {"$ref": "#/components/schemas/Error"}
+        default:
+          "$ref": "#/components/responses/Error"
+  "/operator/filing-assistant/knowledge/citations/{id}":
+    get:
+      servers: [{url: /api}]
+      operationId: operatorAssistantKnowledgeCitation
+      summary: 回查当前运营者在本单位提问获得的有效引用
+      parameters:
+      - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      responses:
+        '200':
+          description: 经发布版本和来源有效性复核的原句及定位
+          content:
+            application/json:
+              schema:
+                allOf:
+                - "$ref": "#/components/schemas/FilingKnowledgeReference"
+                - type: object
+                  required: [title, knowledgeReleaseId, catalogVersion]
+                  properties:
+                    knowledgeReleaseId: {type: string, format: uuid}
+                    catalogVersion: {type: string}
+        '404':
+          description: 引用不存在、已失效或不属于本人
+          content:
+            application/json:
+              schema: {"$ref": "#/components/schemas/Error"}
+        default:
+          "$ref": "#/components/responses/Error"
+  "/operator/filing-assistant/knowledge/feedback":
+    post:
+      servers: [{url: /api}]
+      operationId: operatorAssistantKnowledgeFeedback
+      summary: 提交备案知识反馈及可选的引用定位
+      description: >-
+        仅限已绑定单位的运营者。只提交知识问题说明，不附带提问原文、任务材料或身份信息。
+        请求上限 12 KiB。同一操作号和相同内容重试时返回原回执，内容冲突返回 409。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/FilingKnowledgeFeedback"
+      responses:
+        '201':
+          description: 知识反馈已登记，等待维护人员处理
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [feedbackId, state, version]
+                properties:
+                  feedbackId: {type: string, format: uuid}
+                  state: {type: string, enum: [new]}
+                  version: {type: integer, enum: [1]}
+        default:
+          "$ref": "#/components/responses/Error"
+  "/operator/filing-assistant/tasks":
+    get:
+      servers: [{url: /api}]
+      operationId: operatorAssistantTasksList
+      summary: 分页查询当前运营者账号在同单位内可访问的平台填报任务
+      parameters:
+      - name: limit
+        in: query
+        required: false
+        schema: {type: integer, minimum: 1, maximum: 100, default: 20}
+      - name: cursor
+        in: query
+        required: false
+        schema: {type: string, maxLength: 256}
+        description: 上一页返回的不透明游标，不接受单位、账号等范围参数
+      responses:
+        '200':
+          description: 按最近更新时间倒序的任务列表，不返回正文
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      "$ref": "#/components/schemas/FilingTaskSummary"
+                  nextCursor: {type: string}
+        default:
+          "$ref": "#/components/responses/Error"
+    post:
+      servers: [{url: /api}]
+      operationId: operatorAssistantTasksCreate
+      summary: 为该运营者所属单位创建一个平台填报任务及不可变首版
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/FilingTaskCreate"
+      responses:
+        '201':
+          description: 返回创建回执；同操作号同内容重放返回原回执
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/FilingTaskReceipt"
+        '409':
+          description: 相同操作号已用于不同请求 operation_conflict，或同一单位账号已有100个任务 quota_exceeded；幂等重放不受任务配额影响
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/FilingTaskQuotaExceeded"
+                  - "$ref": "#/components/schemas/Error"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/operator/filing-assistant/tasks/{id}":
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    get:
+      servers: [{url: /api}]
+      operationId: operatorAssistantTaskGet
+      summary: 读取当前运营者账号可访问的任务及当前修订内容
+      responses:
+        '200':
+          description: 任务元数据与当前修订的完整内容
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/FilingTaskDetail"
+        default:
+          description: 会话、权限、任务不存在或存储错误；跨账号或跨单位统一返回 404
+  "/operator/filing-assistant/tasks/{id}/save":
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    post:
+      servers: [{url: /api}]
+      operationId: operatorAssistantTaskSave
+      summary: 按预期修订原子保存平台任务并生成新的不可变修订
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/FilingTaskSave"
+      responses:
+        '200':
+          description: 保存回执；同操作号同请求重放返回原回执，无变化不增版
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/FilingTaskReceipt"
+        '409':
+          description: 预期修订过期 revision_conflict、操作号异请求 operation_conflict，或实际新增修订时已达300个 quota_exceeded；幂等重放及无变化保存不触发修订配额
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/FilingTaskRevisionConflict"
+                  - "$ref": "#/components/schemas/FilingTaskQuotaExceeded"
+                  - "$ref": "#/components/schemas/Error"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/operator/filing-assistant/tasks/{id}/versions":
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    get:
+      servers: [{url: /api}]
+      operationId: operatorAssistantTaskVersionsList
+      summary: 查询任务不可变修订历史，不批量返回正文
+      responses:
+        '200':
+          description: 按修订号倒序的修订元数据
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      "$ref": "#/components/schemas/FilingTaskRevisionSummary"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/operator/filing-assistant/tasks/{id}/versions/{revision}":
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    - name: revision
+      in: path
+      required: true
+      schema: {type: integer, format: int64, minimum: 1}
+    get:
+      servers: [{url: /api}]
+      operationId: operatorAssistantTaskVersionGet
+      summary: 读取任务指定的只读历史修订
+      responses:
+        '200':
+          description: 指定修订的元数据和完整内容
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/FilingTaskRevisionDetail"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/operator/filing-assistant/tasks/{id}/restore":
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    post:
+      servers: [{url: /api}]
+      operationId: operatorAssistantTaskRestore
+      summary: 从指定历史修订派生新修订，保留中间历史及正式提交记录
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/FilingTaskRestore"
+      responses:
+        '200':
+          description: 恢复产生的新修订回执；不改写历史修订
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/FilingTaskReceipt"
+        '409':
+          description: 预期修订过期 revision_conflict、操作号异请求 operation_conflict，或实际新增修订时已达300个 quota_exceeded；幂等重放及无变化保存不触发修订配额
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/FilingTaskRevisionConflict"
+                  - "$ref": "#/components/schemas/FilingTaskQuotaExceeded"
+                  - "$ref": "#/components/schemas/Error"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/operator/filing-assistant/tasks/{id}/preflight":
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    post:
+      servers: [{url: /api}]
+      operationId: operatorAssistantTaskPreflight
+      summary: 按已保存任务修订和固定资源版本生成预检输入并归档助手的规则报告
+      description: 平台只负责条件过滤、对象/表六排序、自动张次和取值生成；规则由固定版本的助手执行。归档不创建正式案件或审核记录。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/FilingTaskGenerationInput"
+      responses:
+        '200':
+          description: 助手返回的 checkedCount 与 issues 原样保存在 report 中；不加入本机 pending/AI 问题，不推导通过率
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/FilingTaskPreflightArchive"
+        '409':
+          description: expectedRevision 过期返回 revision_conflict；任务固定资源版本与助手不一致返回 resource_version_mismatch，不降级
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/FilingTaskRevisionConflict"
+                  - "$ref": "#/components/schemas/Error"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/operator/filing-assistant/tasks/{id}/exports":
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    post:
+      servers: [{url: /api}]
+      operationId: operatorAssistantTaskExports
+      summary: 按已保存任务修订生成并导出双件，原子归档ZIP与元数据后以二进制流返回同一ZIP
+      description: 使用与预检相同的编号/取值过程；仅能跳过同一任务、修订、对象和资源版本下已存档预检的 invalid_option。助手ZIP先落临时文件；事务内锁任务、检查每任务归档ZIP总原始字节上限256MiB、可选应用层加密、同时插入check元数据与export archive后才向客户端写出200 ZIP。任何超配额/加密/数据库失败事务回滚且不返回ZIP/成功检查头。返回ZIP字节与归档保存字节相同，可用checkId调用下载端点复核SHA-256。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/FilingTaskExportInput"
+      responses:
+        '200':
+          description: 标准Word材料包。ZIP原字节已与检查元数据原子持久化（明文或应用层加密归档）；本次响应流与后续归档下载是同一份ZIP/同一SHA-256。Content-Length为原始ZIP字节数，不是密文长度。
+          headers:
+            X-Filing-Check-Id:
+              description: 本次导出的归档检查编号
+              schema: {type: string, format: uuid}
+            X-Filing-Revision:
+              description: 实际生成使用的任务修订
+              schema: {type: integer, format: int64, minimum: 1}
+            X-Filing-Object-Index:
+              description: 实际生成的零基对象下标
+              schema: {type: integer, minimum: 0}
+            X-Filing-Result-Digest:
+              description: ZIP 字节的 SHA-256 小写十六进制摘要
+              schema: {type: string, pattern: '^[0-9a-f]{64}$'}
+            Content-Disposition:
+              schema: {type: string}
+          content:
+            application/zip:
+              schema: {type: string, format: binary}
+        '409':
+          description: expectedRevision过期 revision_conflict、resource_version_mismatch、skip_not_allowed、task_archived，或归档ZIP所需空间超过该任务256MiB总容量 quota_exceeded(dimension=export_archive_bytes,limit=268435456)；失败均为JSON，不返回ZIP/成功检查头，事务不留下check或archive。
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/FilingTaskRevisionConflict"
+                  - "$ref": "#/components/schemas/FilingTaskQuotaExceeded"
+                  - "$ref": "#/components/schemas/Error"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/operator/filing-assistant/tasks/{id}/exports/{checkId}/download":
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    - name: checkId
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    get:
+      servers: [{url: /api}]
+      operationId: operatorAssistantTaskExportArchiveDownload
+      summary: 只读下载同归属任务的已归档导出ZIP原始字节
+      description: 仅运营者同账号、同单位、同任务，kind必须为export且ZIP归档存在。原始ZIP含任务生成内容，仍受逐次鉴权与no-store/no-sniff保护；返回字节、SHA-256、原始大小与生成时及归档一致。已归档任务仍可下载历史ZIP；纯只读，不写任务/修订/检查/归档/回执/审计/配额，不调用助手/审核/模型，不解密正文或重建ZIP。支持完整200响应，不支持Range/206/断点续传，Range请求忽略并返回完整ZIP且Accept-Ranges:none。归档在写入后不可变；应用层加密只在事务内按任务/检查绑定scope解密并验证长度/SHA-256，失败不返回部分内容。
+      responses:
+        '200':
+          description: 完整导出ZIP原字节；Content-Length是原始大小，X-Filing-Result-Digest是原ZIP SHA-256；无内联展示、无ZIP缓存。
+          headers:
+            Content-Type: {schema: {type: string, enum: [application/zip]}}
+            Content-Disposition: {description: 固定attachment安全文件名，不使用用户或归档文件名头, schema: {type: string, enum: ['attachment; filename="DBFiling.zip"']}}
+            Content-Length: {description: 原始ZIP字节数（解密后大小，不是密文长度）, schema: {type: integer, minimum: 1, maximum: 67108864}}
+            Cache-Control: {schema: {type: string, enum: [no-store]}}
+            X-Content-Type-Options: {schema: {type: string, enum: [nosniff]}}
+            Accept-Ranges: {schema: {type: string, enum: [none]}}
+            X-Filing-Check-Id: {description: 归档导出检查UUID, schema: {type: string, format: uuid}}
+            X-Filing-Revision: {description: 导出时绑定的任务修订, schema: {type: integer, format: int64, minimum: 1}}
+            X-Filing-Object-Index: {description: 导出对象零基下标, schema: {type: integer, minimum: 0}}
+            X-Filing-Result-Digest: {description: 与生成响应、存储大小及实际返回ZIP一致的SHA-256小写hex, schema: {type: string, pattern: '^[0-9a-f]{64}$'}}
+          content:
+            application/zip:
+              schema: {type: string, format: binary}
+        '400':
+          description: invalid_input：非空查询参数/畸形请求（下载无请求体）
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '401':
+          description: 未登录 authentication_required
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '403':
+          description: 非运营者、缺会话单位或权限策略拒绝 permission_denied
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '404':
+          description: not_found：任务不存在、非法任务/检查ID、读取归属不匹配、检查不存在或非export kind（统一不泄露存在性/类型）；export_archive_unavailable：确有同归属export检查但为历史无ZIP字节导出。均不返回ZIP。
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '503':
+          description: storage_unavailable：存储失败、明文/密文形状不符、错误/缺失钥匙、密文篡改/跨scope、解密后大小或SHA-256不符；fail-closed不返回部分ZIP或密文。
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/operator/filing-assistant/tasks/{id}/checks/{checkId}":
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    - name: checkId
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    get:
+      servers: [{url: /api}]
+      operationId: operatorAssistantTaskCheckGet
+      summary: 读取任务版本的规则预检归档或导出归档元数据
+      description: 跨账号、跨单位、跨任务或不存在的记录统一返回404；检查详情仅返回公开元数据，不内联ZIP。实际归档的导出ZIP由 GET /tasks/{id}/exports/{checkId}/download 同归属只读下载；旧无字节导出下载明确export_archive_unavailable。
+      responses:
+        '200':
+          description: kind=preflight 返回同形完整规则报告；kind=export 返回元数据、摘要和 skipItems
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/FilingTaskPreflightArchive"
+                  - "$ref": "#/components/schemas/FilingTaskExportArchive"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/operator/filing-assistant/tasks/{id}/import-jobs":
+    parameters:
+    - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    post:
+      servers: [{url: /api}]
+      operationId: operatorAssistantImportJobCreate
+      summary: 上传 DOCX 或选择已授权历史材料并创建或复用异步取证作业
+      description: multipart与同步/imports相同(readImportUpload)，仅同归属未归档运营者；202立即返回，不调用审核/助手。活跃去重键task+revision+object+materialKind+原始SHA256摘要+历史来源标识及版本（不含选择时间）；重复返回原job。活动job暂存原件预留每任务30条/200MiB原始字节导入配额。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: 仅限本人所在单位仍有效且获批的独立 DOCX。类别和文件名由服务端确认，采纳时复核授权和版本。
+              additionalProperties: false
+              required: [expectedRevision, objectIndex, filingId, materialRevision, attachmentId]
+              properties:
+                expectedRevision: {type: integer, format: int64, minimum: 1}
+                objectIndex: {type: integer, minimum: 0}
+                filingId: {type: string, format: uuid}
+                materialRevision: {type: integer, format: int64, minimum: 0}
+                attachmentId: {type: string, format: uuid}
+          multipart/form-data:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [request, original]
+              properties:
+                request: {type: string, description: 'JSON {expectedRevision,materialKind,objectIndex?}'}
+                original: {type: string, format: binary, description: 单个有效DOCX，≤20MiB}
+      responses:
+        '202': {description: 排队或复用活跃作业；X-Filing-Job-Created true/false, content: {application/json: {schema: {"$ref": "#/components/schemas/FilingTaskImportJob"}}}}
+        '400': {description: invalid_input, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '401': {description: authentication_required, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '403': {description: permission_denied, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '404': {description: not_found, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '409': {description: revision_conflict/resource_version_mismatch/task_archived/quota_exceeded(imports或import_bytes), content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '413': {description: too_large, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '503': {description: reviewer_not_configured或assistant_unavailable或storage_unavailable, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        default: {"$ref": "#/components/responses/Error"}
+    get:
+      servers: [{url: /api}]
+      operationId: operatorAssistantImportJobList
+      summary: 近期导入作业状态分页，无原件/提取/提案/上游正文
+      parameters:
+      - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
+      - {name: cursor, in: query, schema: {type: string}}
+      responses:
+        '200': {description: createdAt+id降序安全状态页, content: {application/json: {schema: {"$ref": "#/components/schemas/FilingTaskImportJobPage"}}}}
+        '400': {description: invalid_input, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '403': {description: permission_denied, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '404': {description: not_found, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        default: {"$ref": "#/components/responses/Error"}
+  "/operator/filing-assistant/tasks/{id}/import-jobs/{jobId}":
+    parameters:
+    - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    - {name: jobId, in: path, required: true, schema: {type: string, format: uuid}}
+    get:
+      servers: [{url: /api}]
+      operationId: operatorAssistantImportJobGet
+      summary: 查询同归属导入作业状态
+      responses:
+        '200': {description: 当前状态，成功携带importId可读既有/imports详情；失败仅安全errorCode, content: {application/json: {schema: {"$ref": "#/components/schemas/FilingTaskImportJob"}}}}
+        '400': {description: invalid_input, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '403': {description: permission_denied, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '404': {description: not_found, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        default: {"$ref": "#/components/responses/Error"}
+  "/operator/filing-assistant/tasks/{id}/import-jobs/{jobId}/cancel":
+    parameters:
+    - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    - {name: jobId, in: path, required: true, schema: {type: string, format: uuid}}
+    post:
+      servers: [{url: /api}]
+      operationId: operatorAssistantImportJobCancel
+      summary: 取消queued/running导入作业，终态409 job_not_cancellable
+      responses:
+        '200': {description: cancelled或running且cancelRequested, content: {application/json: {schema: {"$ref": "#/components/schemas/FilingTaskImportJob"}}}}
+        '400': {description: invalid_input, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '403': {description: permission_denied, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '404': {description: not_found, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '409': {description: job_not_cancellable, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        default: {"$ref": "#/components/responses/Error"}
+  "/operator/filing-assistant/tasks/{id}/imports":
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    get:
+      servers: [{url: /api}]
+      operationId: operatorAssistantTaskImportList
+      summary: 跨设备分页发现当前任务同账号同单位的已归档导入安全摘要
+      description: 只读查询，固定按当前任务、账号、单位过滤，不随当前修订或资源版本过滤。按 createdAt+importId 稳定降序。可选 materialKind/extractionStatus/adoptionStatus/objectIndex 在数据库内服务端筛选，全部AND；adoptionStatus按最新真实导入application状态。带筛选nextCursor绑定规范化筛选条件，修改/增删筛选后继续旧cursor返回400 invalid_input；无筛选保持原cursor与全部行为。不返回 proposal、extraction、证据原文、候选值或原件字节；空查询(默认第一页)合法。
+      parameters:
+      - name: limit
+        in: query
+        required: false
+        description: 可选；省略默认20，必须为规范十进制整数1..100（不接受01、0、101、重复参数）
+        schema: {type: integer, minimum: 1, maximum: 100, default: 20}
+      - name: cursor
+        in: query
+        required: false
+        description: 可选；仅使用上一页 nextCursor 原值，不透明 base64url 位置。带筛选cursor含规范化筛选绑定，必须沿用完全相同的筛选语义；修改/增删筛选、截断、篡改、未知版本、畸形或重复均400 invalid_input。无筛选旧cursor保持兼容。
+        schema: {type: string, maxLength: 512}
+      - name: materialKind
+        in: query
+        required: false
+        description: 可选单值精确枚举；与其它筛选AND。显式空值、大小写差异、逗号或重复参数拒绝。
+        schema: {type: string, enum: [filing_form, classification_report]}
+      - name: extractionStatus
+        in: query
+        required: false
+        description: 可选单值精确枚举；与其它筛选AND。显式空值、大小写差异、别名或重复参数拒绝。
+        schema: {type: string, enum: [extracted, partial, ambiguous, unsupported, failed]}
+      - name: adoptionStatus
+        in: query
+        required: false
+        description: 可选；按服务端最新导入application关联：never_applied=无任何application；applied=最新result_revision非空且未undone（历史旧undone后最新重新applied仍applied）；undone=最新application已撤销。与详情adoptionStatus定义一致，不信任客户端。
+        schema: {type: string, enum: [never_applied, applied, undone]}
+      - name: objectIndex
+        in: query
+        required: false
+        description: 可选；规范十进制非负整数0..1000000（拒绝负数、+、前导零、小数、空值、超限或重复）。过滤导入归档objectIndex，非正文当前选中对象。
+        schema: {type: integer, minimum: 0, maximum: 1000000}
+      responses:
+        '200':
+          description: 原响应结构不变：{items:[importSummary...],nextCursor?}。每页已是服务端AND过滤后的完整摘要，按过滤后keyset继续，无需客户端二次过滤；无匹配返回items:[]且无nextCursor。不新增appliedFilters字段。
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/FilingTaskImportHistoryPage"
+        '400':
+          description: invalid_input：非法limit；非法/空/大小写或枚举/数值越界的允许筛选；畸形/截断/篡改/cursor与当前筛选不兼容；处理器直接收到未知/重复/空值参数。固定通用文案，不读取或回显任何导入内容/输入值。
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '403':
+          description: 非运营者、缺少会话单位，或访问策略在进入处理器前拒绝未知/重复查询参数 permission_denied
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '404':
+          description: 任务不存在、不属于当前账号或不属于当前单位统一 not_found，不泄露导入数量或元数据
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        default:
+          "$ref": "#/components/responses/Error"
+    post:
+      servers: [{url: /api}]
+      operationId: operatorAssistantTaskImportCreate
+      summary: 上传单个 DOCX 原件，经审核端只读取证和助手纯内存映射生成待确认候选
+      description: 同步调用内网审核取证与助手映射，不调用模型、不改变任务修订。审核端繁忙/不可用/超时分别返回 429/503/504；未配置审核服务返回 503 reviewer_unavailable。日志不记录文件名、原件或令牌。
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [request, original]
+              properties:
+                request:
+                  type: string
+                  maxLength: 16384
+                  description: JSON 字符串 {"expectedRevision":整数,"materialKind":"filing_form"|"classification_report","objectIndex":可选零基下标}
+                original:
+                  type: string
+                  format: binary
+                  description: 单个不超过 20 MiB 的有效 DOCX 原件；整包不超过 21 MiB
+      responses:
+        '201':
+          description: 已归档原件、固定版本的审核提取事实和助手候选，不返回审核结论或候选自动入库
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/FilingTaskImport"
+        '409':
+          description: 基准修订过期 revision_conflict，或该任务已有30个导入 / 累计原件容量将达到200 MiB 时 quota_exceeded；被拒请求不归档原件、候选或操作回执
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/FilingTaskRevisionConflict"
+                  - "$ref": "#/components/schemas/FilingTaskQuotaExceeded"
+                  - "$ref": "#/components/schemas/Error"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/operator/filing-assistant/tasks/{id}/imports/{importId}":
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    - name: importId
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    get:
+      servers: [{url: /api}]
+      operationId: operatorAssistantTaskImportGet
+      summary: 读取同一账号同单位任务的导入及原始候选列表
+      description: 不返回原件字节、内部审核回执或其它任务的导入；跨归属统一 404。
+      responses:
+        '200':
+          description: 上传元数据、提取状态、版本信息和助手原始 proposal 对象
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/FilingTaskImport"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/operator/filing-assistant/tasks/{id}/imports/{importId}/original":
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    - name: importId
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    get:
+      servers: [{url: /api}]
+      operationId: operatorAssistantTaskImportOriginalGet
+      summary: 逐次鉴权下载该导入归档的原始 DOCX，用于核对证据原文
+      responses:
+        '200':
+          description: 原始 DOCX 字节；固定附件下载名，不采用用户文件名构造响应头
+          headers:
+            Content-Disposition:
+              schema: {type: string}
+            Content-Length:
+              schema: {type: integer}
+            X-Content-Type-Options:
+              schema: {type: string, enum: [nosniff]}
+          content:
+            application/vnd.openxmlformats-officedocument.wordprocessingml.document:
+              schema: {type: string, format: binary}
+        default:
+          "$ref": "#/components/responses/Error"
+  "/operator/filing-assistant/tasks/{id}/imports/{importId}/apply":
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    - name: importId
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    post:
+      servers: [{url: /api}]
+      operationId: operatorAssistantTaskImportApply
+      summary: 将用户选择的 ready 候选作为一个不可变任务修订原子采纳
+      description: 只接受服务端归档候选及值；sheetIndex 仅用于 data_item。unit 严格同事实同步全部对象，object 只写所选对象，其他独立字段不自动扩散。成功后返回紧凑回执，前端再读取任务详情。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/FilingTaskImportApply"
+      responses:
+        '200':
+          description: 新修订回执；相同 operationId 同语义请求重放返回原回执，整批失败不写入
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/FilingTaskReceipt"
+        '409':
+          description: revision_conflict、import_stale、selection_not_ready、selection_conflict、sheet_required、operation_conflict，或任务已有300个修订时 quota_exceeded；整批拒绝不写入
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/FilingTaskRevisionConflict"
+                  - "$ref": "#/components/schemas/FilingTaskQuotaExceeded"
+                  - "$ref": "#/components/schemas/Error"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/operator/filing-assistant/tasks/{id}/imports/{importId}/undo":
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    - name: importId
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    post:
+      servers: [{url: /api}]
+      operationId: operatorAssistantTaskImportUndo
+      summary: 在目标字段仍等于该批 after 时反向恢复 before 并派生新修订
+      description: 仅当本批所有目标当前值仍等于采纳后的值才允许整批撤销；之后其它无关字段的编辑保留。被后续修改时返回 undo_conflict 与定位清单，不写任何字段。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/FilingTaskImportUndo"
+      responses:
+        '200':
+          description: 撤销产生的新修订回执；重放原操作返回原回执，历史修订保留
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/FilingTaskReceipt"
+        '409':
+          description: revision_conflict、undo_conflict、nothing_to_undo、operation_conflict，或任务已有300个修订时 quota_exceeded；整批拒绝不写入
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/FilingTaskRevisionConflict"
+                  - "$ref": "#/components/schemas/FilingTaskUndoConflict"
+                  - "$ref": "#/components/schemas/FilingTaskQuotaExceeded"
+                  - "$ref": "#/components/schemas/Error"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/operator/filing-assistant/tasks/{id}/deep-checks":
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    get:
+      servers: [{url: /api}]
+      operationId: operatorAssistantTaskDeepCheckList
+      summary: 跨设备分页发现当前任务同账号同单位已归档的深度自查公开摘要
+      description: 只读查询，不返回结论、问题、证据、gap原因、limitations文本或任何payload密文；不调用提供方、不解密、不写归档。按 createdAt DESC, checkId DESC 稳定keyset分页，不按当前修订/对象过滤。空查询合法默认第一页。
+      parameters:
+      - name: limit
+        in: query
+        required: false
+        description: 可选；省略默认20，规范十进制整数1..100，不接受01/0/101/负数/空/重复
+        schema: {type: integer, minimum: 1, maximum: 100, default: 20}
+      - name: cursor
+        in: query
+        required: false
+        description: 可选；仅原样回传上一页nextCursor的不透明位置，不接受构造、空、截断、畸形或重复
+        schema: {type: string, maxLength: 256}
+      responses:
+        '200':
+          description: 当前页历史摘要；items空数组表示无归档，无下一页时省略nextCursor
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/FilingTaskDeepCheckSummaryPage"
+        '400':
+          description: 非法limit/cursor、重复或未知查询参数 invalid_input；不回显归档内容
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '403':
+          description: 非运营者、缺少会话单位，或访问策略在进入处理器前拒绝未知/重复查询参数 permission_denied
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '404':
+          description: 任务不存在或跨账号/单位统一 not_found，不泄露归档数量或任何元数据
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        default:
+          "$ref": "#/components/responses/Error"
+    post:
+      servers: [{url: /api}]
+      operationId: operatorAssistantTaskDeepCheckCreate
+      summary: 对当前草稿对象双件执行一次性只读深度自查并归档公开结果投影
+      description: 同步执行。先固定任务修订与资源版本，从助手导出当前对象 DOCX 备案表和 DOCX 定级报告（忽略 DOC），再以 reviewProfile=comprehensive、authorizeText=false、authorizeImages=false 调用审核端 /v1/audits。默认仅本地规则，不外发模型。只归档一次性检查及元数据审计，不写回草稿，不新增修订、不创建正式案件/预审、不调用提交。每次成功请求产生新检查记录，无 operationId。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/FilingTaskDeepCheckInput"
+      responses:
+        '201':
+          description: 已保存的不可变检查投影；status=complete仅表示本次执行覆盖完整，status=partial或issues=[]/conclusions=[]均不代表通过、审批或风险已消除
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/FilingTaskDeepCheck"
+        '400':
+          description: 请求字段/对象下标/草稿结构不合法 invalid_input；不调用提供方、不归档
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '409':
+          description: expectedRevision过期 revision_conflict，或该任务已有100条自查记录 quota_exceeded(dimension=deep_checks)；失败不保存伪结果
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/FilingTaskRevisionConflict"
+                  - "$ref": "#/components/schemas/FilingTaskQuotaExceeded"
+                  - "$ref": "#/components/schemas/Error"
+        '502':
+          description: assistant_failed（导出异常/无效压缩包）或 reviewer_failed（审核返回异常、超限或非法NDJSON/事件/终态）；不归档
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '503':
+          description: assistant_unavailable或reviewer_unavailable（未配置、网络失败、繁忙或上游暂不可用）；不归档
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '504':
+          description: assistant_timeout或reviewer_timeout；不归档
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/operator/filing-assistant/tasks/{id}/deep-checks/{checkId}":
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    - name: checkId
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    get:
+      servers: [{url: /api}]
+      operationId: operatorAssistantTaskDeepCheckGet
+      summary: 按同账号同单位读取当时修订与对象的不可变深度自查投影
+      description: 只读返回安全投影。任务后来前进不会使旧检查失效或改变其status/coverage/resultDigest；不存在、跨账号、跨单位或跨任务统一404。不接受查询参数。
+      responses:
+        '200':
+          description: 与创建成功相同的完整只读投影，不含原件、模型过程、未发布疑点或内部监管数据
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/FilingTaskDeepCheck"
+        '400':
+          description: 非空/未知查询参数 invalid_input
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '404':
+          description: 任务/检查不存在或跨归属统一 not_found，不泄露存在性
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/operator/filing-assistant/tasks/{id}/formal-links":
+    parameters:
+    - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    post:
+      servers: [{url: /api}]
+      operationId: operatorAssistantFormalLinkCreate
+      summary: 将任务对象显式关联到同单位正式filing办件（只写平台链接表）
+      description: 仅同账号同单位运营者。objectIndex必须是当前任务内容合法对象下标；filingId必须存在kind=filing且organization_name与可信会话Subject单位名称逐字符精确一致（不接受客户端覆盖）；不满足统一404。只保存link标识/注记/创建元数据，不复制正式案件正文/审核/附件，不调用模型/助手/审核，不提交或变更正式流程。同task+object仅一条当前link：同filing重复POST幂等返回原link 200（不改note/创建时间，归档任务也允许该只读幂等）；已有另一filing返回409 link_exists不静默覆盖；无link的新绑定在归档任务409 task_archived。任务执行对象由task/unit/owner固定，不信任客户端归属。
+      requestBody: {required: true, content: {application/json: {schema: {type: object, additionalProperties: false, required: [objectIndex, filingId], properties: {objectIndex: {type: integer, minimum: 0, maximum: 1000000}, filingId: {type: string, format: uuid}, note: {type: string, maxLength: 200, description: 仅用户注记，不含控制字符；省略为空串，不能用于更新已有link}}}}}}
+      responses:
+        '201': {description: '新建关联；X-Filing-Link-Created=true', headers: {X-Filing-Link-Created: {schema: {type: string, enum: ['true']}}}, content: {application/json: {schema: {"$ref": "#/components/schemas/FilingTaskFormalLink"}}}}
+        '200': {description: '已存在同对象+同filing，原样幂等返回；X-Filing-Link-Created=false', headers: {X-Filing-Link-Created: {schema: {type: string, enum: ['false']}}}, content: {application/json: {schema: {"$ref": "#/components/schemas/FilingTaskFormalLink"}}}}
+        '400': {description: invalid_input：非空query、额外/缺失字段、objectIndex类型/范围/对象不存在、filingId非UUID、note类型/长度/控制字符。任务路径UUID畸形按既有约定404。, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '401': {description: authentication_required, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '403': {description: permission_denied（非运营者或缺可信会话单位名称）, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '404': {description: 任务不存在/跨任务/跨账号单位，或正式filing不存在/错误kind/外单位/名称非精确一致，统一not_found，不透露存在性, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '409': {description: task_archived（归档任务新绑定）或link_exists（对象已有另一正式件，需显式核对，当前无静默替换/DELETE接口）, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '503': {description: storage_unavailable, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        default: {"$ref": "#/components/responses/Error"}
+    get:
+      servers: [{url: /api}]
+      operationId: operatorAssistantFormalLinkList
+      summary: 只读返回当前任务各对象正式办件关联及少量公开当前元数据
+      description: 同归属运营者只读，归档任务仍可查看。每对象最多一条当前link，按objectIndex/createdAt/id稳定排序；公开字段仅linkId/taskId/objectIndex/filingId/当前systemName/organizationName/status/用户note/createdBy/createdAt。不返回正式流程审核意见、附件、材料、正文、版本/提交状态等内部信息。正式案件名称/状态变化实时反映但不会删除或重写历史link；链接独立于草稿修订，保存/恢复/推进不改link。无link返回items:[]。
+      responses:
+        '200': {description: 当前链接列表, content: {application/json: {schema: {"$ref": "#/components/schemas/FilingTaskFormalLinkPage"}}}}
+        '400': {description: invalid_input：任何query参数, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '401': {description: authentication_required, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '403': {description: permission_denied, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '404': {description: 任务不存在/畸形UUID/跨归属统一not_found且不返回其他单位业务, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '503': {description: storage_unavailable, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        default: {"$ref": "#/components/responses/Error"}
+  "/operator/filing-assistant/submission-checks":
+    post:
+      servers: [{url: /api}]
+      operationId: operatorAssistantSubmissionCheck
+      summary: 核对当前双件与本人任务当前修订同对象最近一次导出
+      description: |
+        首次办理提供清单和两份所选原件，每份最多 20 MiB，支持 DOCX、DOC、PDF。
+        原办件传入当前版本和两个有效附件标识，未提供清单时按本人唯一任务关联查找。
+        只核验文件，不保存材料、不调用模型、不提交。DOC、PDF 或无可定位正文时需人工核对。
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              oneOf:
+                - type: object
+                  additionalProperties: false
+                  required: [taskId, handoffId, filingForm, classificationReport]
+                  properties:
+                    taskId: {type: string, format: uuid}
+                    handoffId: {type: string, format: uuid}
+                    filingForm: {type: string, format: binary}
+                    classificationReport: {type: string, format: binary}
+                - type: object
+                  additionalProperties: false
+                  required: [filingId, expectedVersion, filingFormId, classificationReportId]
+                  properties:
+                    filingId: {type: string, format: uuid}
+                    expectedVersion: {type: integer, format: int64, minimum: 1}
+                    filingFormId: {type: string, format: uuid}
+                    classificationReportId: {type: string, format: uuid}
+                    taskId: {type: string, format: uuid}
+                    handoffId: {type: string, format: uuid}
+                  oneOf:
+                    - required: [taskId, handoffId]
+                    - not: {anyOf: [{required: [taskId]}, {required: [handoffId]}]}
+      responses:
+        '200':
+          description: 按备案表、定级报告的顺序返回本次文件核验结果
+          headers:
+            Cache-Control: {schema: {type: string, enum: [no-store]}}
+            X-Content-Type-Options: {schema: {type: string, enum: [nosniff]}}
+          content:
+            application/json:
+              schema: {"$ref": "#/components/schemas/FilingSubmissionCheck"}
+        '404': {description: 无法确定唯一授权来源或有效归档、附件}
+        '409': {description: 办件、任务、导出或对象已变化，或缺少同版导出}
+        '413': {description: 文件或请求过大}
+        default: {"$ref": "#/components/responses/Error"}
+  "/operator/filing-assistant/tasks/{id}/handoffs":
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    post:
+      servers: [{url: /api}]
+      operationId: operatorAssistantTaskHandoffCreate
+      summary: 将当前修订对象的公开送审清单与最近同版本导出归档冻结为不可变快照
+      description: 同步只读归档，不调用助手/审核/模型。仅接受任务修订与对象下标，由服务端选择同task+unit+owner+revision+object+resourceVersion的最近export归档；不强制预检或深度自查。无operationId、不幂等，每次成功POST产生独立handoffId，即使复用同一导出。只新增handoff与元数据审计，不改草稿/任务/导出，不创建正式案件、预审、提交、受理或签章回执。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/FilingTaskHandoffInput"
+      responses:
+        '201':
+          description: 已冻结的公开清单详情；不是提交回执，不含正文、文件字节、提示词或审核内部/提交状态
+          headers:
+            Cache-Control: {schema: {type: string, enum: [no-store]}}
+            X-Content-Type-Options: {schema: {type: string, enum: [nosniff]}}
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/FilingTaskHandoff"
+        '400':
+          description: 请求额外字段、非法expectedRevision/objectIndex或草稿无法生成 invalid_input
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '404':
+          description: 任务不存在或跨账号/单位统一 not_found
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '409':
+          description: revision_conflict（expectedRevision非当前）、export_required（无同归属同修订同对象同资源版本export归档）、quota_exceeded（dimension=handoffs,limit=100）或resource_version_mismatch；旧导出绝不复用
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/FilingTaskRevisionConflict"
+                  - "$ref": "#/components/schemas/FilingTaskQuotaExceeded"
+                  - "$ref": "#/components/schemas/Error"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/operator/filing-assistant/tasks/{id}/handoffs/{handoffId}":
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    - name: handoffId
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    get:
+      servers: [{url: /api}]
+      operationId: operatorAssistantTaskHandoffGet
+      summary: 按同账号同单位读取已冻结的送审清单快照
+      description: 只读返回冻结时内容。任务之后修订、重新导出或再次冻结不改变旧handoff；不接受查询参数。不存在、非法ID、跨账号/单位/任务统一404。
+      responses:
+        '200':
+          description: 与创建成功同形的不可变清单详情，不是提交/受理/签章回执
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/FilingTaskHandoff"
+        '400':
+          description: 非空或未知查询参数 invalid_input
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '404':
+          description: 不存在、非法ID或跨归属统一 not_found
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/operator/filing-assistant/tasks/{id}/facts/confirm":
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    post:
+      servers: [{url: /api}]
+      operationId: operatorAssistantTaskFactConfirm
+      summary: 对固定资源版本发布的统一事实分组逐字段本地校验并原子确认同一值
+      description: 仅同账号同单位运营者、无查询。先读取固定resourceVersion的guides，fact必须存在且非空组；对组内每字段调用助手本地 /v1/fields/validate，全部valid=true才写入。shared前缀字段写shared；unit事实非shared字段同步所有对象；其它事实只写有效选定对象。保留其它字段、表六、待核、wordDetails及分片。复用save事务与幂等域，新修订source=fact_confirm，changeSummary固定且不含值；无变化不增版。不调用模型、不创建正式案件/预审/提交。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/FilingTaskFactConfirmInput"
+      responses:
+        '200':
+          description: 紧凑确认回执，仅taskId/revision/fact/affectedFieldIds；不含原值、完整内容或operationId。成功或幂等重放后GET任务详情读取已提交内容。
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/FilingTaskFactConfirmResult"
+        '400':
+          description: invalid_input（畸形/额外字段/非法operationId、fact、value或objectIndex）、unknown_fact（固定guides无该非空分组）或invalid_fact_value（任一字段valid=false）；整批零写入，不静默修正值
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '404':
+          description: 任务不存在、非法任务ID或跨账号/单位统一not_found
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '409':
+          description: revision_conflict、resource_version_mismatch、operation_conflict（同号不同请求或与普通save撞号）、quota_exceeded（需新增修订且达到上限）；失败不占操作号
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/FilingTaskRevisionConflict"
+                  - "$ref": "#/components/schemas/FilingTaskQuotaExceeded"
+                  - "$ref": "#/components/schemas/Error"
+        '502':
+          description: assistant_failed：字段校验响应协议异常或助手上游返回异常
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '503':
+          description: assistant_unavailable（未配置/网络失败/上游暂不可用）或storage_unavailable；不写入
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '504':
+          description: assistant_timeout：字段校验超时；不写入
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/operator/filing-assistant/tasks/{id}/refresh-resource-version":
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    post:
+      servers: [{url: /api}]
+      operationId: operatorAssistantTaskRefreshResourceVersion
+      summary: 将旧任务绑定到平台配置助手当前发布的资源版本并保留原正文派生出新修订
+      description: 同步、无查询、仅同账号同单位运营者。服务端独立GET /v1/resources获取最新resourceVersion并用该版本GET /v1/guides确认可读，从不信任客户端版本；发布切换竞态在3次内重新发现，仍不一致返回503 assistant_unavailable。若任务已是最新，不增版不写回执/审计；否则在事务内以完全相同正文/原content_digest派生新修订、更新任务resourceVersion与updated_at。不调用模型/审核，不修改旧检查/深度自查/导出/handoff的修订或资源版本，不创建正式案件/提交。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/FilingTaskRefreshResourceVersionInput"
+      responses:
+        '200':
+          description: 刷新结果；changed=true生成新修订，changed=false当前已是最新且完全无写入；旧成功操作重放返回原始五字段结果
+          headers:
+            Cache-Control: {schema: {type: string, enum: [no-store]}}
+            X-Content-Type-Options: {schema: {type: string, enum: [nosniff]}}
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/FilingTaskRefreshResourceVersionResult"
+        '400':
+          description: 畸形JSON、缺项、额外字段、非法expectedRevision或operationId，或非空查询 invalid_input；不调用助手、不写入
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '404':
+          description: 任务不存在、非法任务ID或跨账号/单位统一not_found；不调用助手
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '409':
+          description: revision_conflict（新操作基准过期）、operation_conflict（同号异请求或与其它动作撞号）或quota_exceeded（需新修订且达到300上限）；不写入、不占号。此接口不返回resource_version_mismatch
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/FilingTaskRevisionConflict"
+                  - "$ref": "#/components/schemas/FilingTaskQuotaExceeded"
+                  - "$ref": "#/components/schemas/Error"
+        '502':
+          description: assistant_failed：resources/guides响应无效、非法资源版本或指南、协议异常/上游失败；不修改任务
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '503':
+          description: assistant_unavailable（未配置/网络失败/热更新竞态重试耗尽）或storage_unavailable；不修改任务或占号
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '504':
+          description: assistant_timeout：resources或guides超时；不修改任务
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/operator/filing-assistant/tasks/{id}/unarchive":
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    post:
+      servers: [{url: /api}]
+      operationId: operatorAssistantTaskUnarchive
+      summary: 同归属运营者在30天恢复窗口内恢复已归档任务为active
+      description: 仅同账号同单位运营者、无查询；请求体必须为空JSON对象，不接受客户端时间/归属/修订。仅status=archived且archived_at不早于当前时间减30天（含恰好边界）可恢复；恢复status=active、archived_at=NULL、task.updated_at=now以记作拥有者主动活动，写一条无标题/正文/答案的unarchive元数据审计。不新增修订、不改正文/摘要/资源版本/操作回执，不删除旧检查或归档。过期409 restore_window_expired且不改任何数据；当前active409 task_not_archived。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/FilingTaskUnarchiveInput"
+      responses:
+        '200':
+          description: 已恢复active；只返回任务状态与归档元数据，不含标题/正文/答案。
+          headers:
+            Cache-Control: {schema: {type: string, enum: [no-store]}}
+            X-Content-Type-Options: {schema: {type: string, enum: [nosniff]}}
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/FilingTaskUnarchiveResult"
+        '400':
+          description: invalid_input：畸形/非空对象/额外时间或修订字段/非空查询
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '401':
+          description: 未登录 authentication_required
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '403':
+          description: 非运营者或权限策略拒绝
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '404':
+          description: 任务不存在、非法任务ID、跨账号或跨单位统一not_found；不泄露草稿或状态
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '409':
+          description: restore_window_expired（超过30天恢复窗口，未修改数据、未删除归档）或task_not_archived（当前已是active）
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '503':
+          description: storage_unavailable：持久化失败，事务回滚
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/operator/filing-assistant/tasks/{id}/deep-check-jobs":
+    parameters:
+    - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    post:
+      servers: [{url: /api}]
+      operationId: operatorAssistantDeepCheckJobCreate
+      summary: 创建或复用固定修订的异步深度自查持久作业
+      description: 仅运营者同账号同单位同任务且任务未归档；请求体与同步deep-checks相同{expectedRevision,objectIndex?}，不执行审核、不写检查、不保存草稿正文。同task/revision/object已有queued/running作业时202返回原作业（X-Filing-Job-Created:false）；新建true。配额在成功归档时权威计数，pending不占检查名额；满载无活跃时409 quota_exceeded。
+      requestBody: {required: true, content: {application/json: {schema: {type: object, additionalProperties: false, required: [expectedRevision], properties: {expectedRevision: {type: integer, minimum: 1}, objectIndex: {type: integer, minimum: 0}}}}}}
+      responses:
+        '202': {description: 已持久化或复用已有活跃作业；Location指向job查询路径, content: {application/json: {schema: {"$ref": "#/components/schemas/FilingTaskDeepCheckJob"}}}}
+        '400': {description: invalid_input, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '401': {description: authentication_required, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '403': {description: permission_denied, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '404': {description: 同归属任务不存在统一not_found, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '409': {description: revision_conflict、resource_version_mismatch、task_archived或quota_exceeded, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '503': {description: assistant_unavailable或reviewer_unavailable, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        default: {"$ref": "#/components/responses/Error"}
+    get:
+      servers: [{url: /api}]
+      operationId: operatorAssistantDeepCheckJobList
+      summary: 近期深度自查作业状态分页（不含正文/证据）
+      parameters:
+      - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 20}}
+      - {name: cursor, in: query, schema: {type: string}}
+      responses:
+        '200': {description: 按createdAt+id降序的作业状态页, content: {application/json: {schema: {"$ref": "#/components/schemas/FilingTaskDeepCheckJobPage"}}}}
+        '400': {description: invalid_input, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '403': {description: permission_denied, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '404': {description: not_found, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        default: {"$ref": "#/components/responses/Error"}
+  "/operator/filing-assistant/tasks/{id}/deep-check-jobs/{jobId}":
+    parameters:
+    - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    - {name: jobId, in: path, required: true, schema: {type: string, format: uuid}}
+    get:
+      servers: [{url: /api}]
+      operationId: operatorAssistantDeepCheckJobGet
+      summary: 查询同归属任务的持久作业状态与安全错误码
+      description: 状态queued/running/succeeded/failed/cancelled；成功携带checkId，可再GET deep-checks/{checkId}。响应不含正文、生成ZIP、证据、提示词或上游原文。
+      responses:
+        '200': {description: 当前作业状态, content: {application/json: {schema: {"$ref": "#/components/schemas/FilingTaskDeepCheckJob"}}}}
+        '400': {description: invalid_input, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '403': {description: permission_denied, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '404': {description: 作业或任务不存在、畸形ID、跨任务/归属统一not_found, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        default: {"$ref": "#/components/responses/Error"}
+  "/operator/filing-assistant/tasks/{id}/deep-check-jobs/{jobId}/cancel":
+    parameters:
+    - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    - {name: jobId, in: path, required: true, schema: {type: string, format: uuid}}
+    post:
+      servers: [{url: /api}]
+      operationId: operatorAssistantDeepCheckJobCancel
+      summary: 取消queued/running作业；终态作业409 job_not_cancellable
+      description: queued立即cancelled；running原子设置cancelRequested并通知worker尽力取消审核HTTP context，权威终态在事务中检查取消标志，cancelled绝不再写检查。成功/失败/已取消作业不可取消返回409 job_not_cancellable。
+      responses:
+        '200': {description: 取消后或cancelRequested=true的作业状态, content: {application/json: {schema: {"$ref": "#/components/schemas/FilingTaskDeepCheckJob"}}}}
+        '400': {description: invalid_input, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '403': {description: permission_denied, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '404': {description: not_found, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        '409': {description: job_not_cancellable, content: {application/json: {schema: {"$ref": "#/components/schemas/Error"}}}}
+        default: {"$ref": "#/components/responses/Error"}
+  "/operator/filing-assistant/tasks/{id}/deep-checks/compare":
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    post:
+      servers: [{url: /api}]
+      operationId: operatorAssistantTaskDeepChecksCompare
+      summary: 只读比较同任务两份已归档深度自查的公开问题集合
+      description: 仅同账号同单位运营者、无查询。请求严格仅baseCheckId/currentCheckId两个合法且不同的UUID；base/current仅为比较顺序。复用归档解密读取路径，任一检查不存在/跨任务/跨归属统一404，解密失败统一503存储错误。纯内存按稳定issueId比较；重复、缺失及无法安全配对的occurrence归uncomparable，不猜已修正或新增。不写检查/任务/草稿/审计/配额，不调用助手/审核/模型，无operationId可安全重试；归档任务仍可只读对比。resolved仅表示上次问题的issueId本次未见，不是已核实改正；本对比不是通过证明。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/FilingTaskDeepCheckCompareInput"
+      responses:
+        '200':
+          description: 两份已归档检查的公开元数据、coverage、分类问题及限定文案；不是当前草稿实时检查或通过结论。
+          headers:
+            Cache-Control: {schema: {type: string, enum: [no-store]}}
+            X-Content-Type-Options: {schema: {type: string, enum: [nosniff]}}
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/FilingTaskDeepCheckCompare"
+        '400':
+          description: invalid_input：畸形/缺项/额外字段/非法UUID/两个ID相同（忽略大小写）/非空query
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '401':
+          description: 未登录 authentication_required
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '403':
+          description: 非运营者或权限策略拒绝
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '404':
+          description: not_found：任务不存在、非法任务ID、跨账号/单位、任一归档不存在或不属于该任务统一；不泄露check/issue数据
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '503':
+          description: storage_unavailable：存储失败或任一归档无法解密；不返回部分对比
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/operator/filing-assistant/tasks/{id}/guidance/turn":
+    parameters:
+    - name: id
+      in: path
+      required: true
+      schema: {type: string, format: uuid}
+    post:
+      servers: [{url: /api}]
+      operationId: operatorAssistantTaskGuidanceTurn
+      summary: 根据已提交任务固定修订与访谈草稿生成确定性只读引导计划
+      description: 仅同账号同单位运营者、无查询。body仅expectedRevision与可选objectIndex，默认content.selected。服务端从已提交任务读取正式values（共享+选定对象+该对象_current当前表六普通字段，仅固定guides白名单并排除自动/保留字段），从该对象_guidanceState严格校验v1归属/版本/表六/签名后仅发送未确认answers及其answered键、deferred键；正式值不被草稿覆盖。固定任务resourceVersion调用助手GET guides与POST /v1/guidance/turn，校验响应契约后包装taskId/revision。纯只读不写任务/修订/回执/审计，不调用模型，不回写答案。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              "$ref": "#/components/schemas/FilingTaskGuidanceTurnInput"
+      responses:
+        '200':
+          description: 当前任务快照的完整确定性计划，不分页；questions为pending，answered/deferred为互斥归档，counts计实际数量。空数组不等于通过。
+          headers:
+            Cache-Control: {schema: {type: string, enum: [no-store]}}
+            X-Content-Type-Options: {schema: {type: string, enum: [nosniff]}}
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/FilingTaskGuidanceTurnResult"
+        '400':
+          description: invalid_input：畸形/缺项/额外字段/客户端注入values、answers、deferred或规则/非法expectedRevision或objectIndex/对象越界/非空查询
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '404':
+          description: 任务不存在、非法任务ID或跨账号/单位统一not_found；不调用助手
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '409':
+          description: revision_conflict（expectedRevision非当前）或resource_version_mismatch（助手拒绝任务固定版本；前端可引导刷新资源版本，不自动降级最新）
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - "$ref": "#/components/schemas/FilingTaskRevisionConflict"
+                  - "$ref": "#/components/schemas/Error"
+        '413':
+          description: too_large：由已提交任务派生的引导请求超过助手1 MiB上限；不截断正式值或草稿，不调用模型、不写入
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '502':
+          description: assistant_failed：助手5xx/429/异常状态或200响应contractVersion/guideVersion/guidanceVersion/resourceVersion/questions/answered/deferred/counts/question字段或计数不合约
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '503':
+          description: assistant_unavailable（未配置/不可达/上游暂不可用）或storage_unavailable；不写入
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        '504':
+          description: assistant_timeout：guides或guidance/turn超时；不写入
+          content:
+            application/json:
+              schema:
+                "$ref": "#/components/schemas/Error"
+        default:
+          "$ref": "#/components/responses/Error"
+  "/operator/filing-assistant/validate":
+    post:
+      servers: [{url: /api}]
+      operationId: operatorAssistantValidate
+      summary: 在填报服务中校验一个字段，不调用模型
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [fieldId, value]
+              properties:
+                fieldId: {type: string}
+                value: {type: string}
+      responses:
+        '200':
+          description: 单空结果，格式不通过时 valid 为 false
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  fieldId: {type: string}
+                  valid: {type: boolean}
+                  errors: {type: array, items: {type: string}}
+                  warnings: {type: array, items: {type: string}}
+        default:
+          description: 会话、权限、代理或下游错误，助手未启用时返回 503
+  "/operator/filing-assistant/assist":
+    post:
+      servers: [{url: /api}]
+      operationId: operatorAssistantAssist
+      summary: 经本次授权后进行单栏辅助、整套正文起草或跨材料表述自查
+      parameters:
+      - name: X-Authorize-External-Processing
+        in: header
+        required: true
+        schema: {type: string, enum: ['true']}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - type: object
+                  additionalProperties: false
+                  required: [fieldId, action]
+                  properties:
+                    fieldId: {type: string}
+                    action: {type: string, enum: [generate, check]}
+                    currentText: {type: string}
+                    userKeywords: {type: string}
+                    contextValues:
+                      description: 仅限指引 contextFields 中选中的来源，合计最多 2400 字
+                      type: object
+                      maxProperties: 8
+                      additionalProperties: {type: string, maxLength: 800}
+                - type: object
+                  additionalProperties: false
+                  required: [action, contextValues]
+                  properties:
+                    action: {type: string, enum: [draft_set, selfcheck]}
+                    contextValues:
+                      description: 仅限 materialRole 已标明的本次所选栏位，最多一万字，自查至少两项
+                      type: object
+                      minProperties: 1
+                      maxProperties: 80
+                      additionalProperties: {type: string, maxLength: 1600}
+      responses:
+        '200':
+          description: 单栏建议或带引文的候选与疑点，不提供整案审查结论
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  fieldId: {type: string}
+                  pass: {type: boolean}
+                  missingElements: {type: array, items: {type: string}}
+                  suggestionText: {type: string}
+                  basisNote: {type: string}
+                  discarded: {type: integer}
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        fieldId: {type: string}
+                        text: {type: string}
+                        code: {type: string, enum: [audience, scope, quantity, polarity, damage, data]}
+                        evidence:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              fieldId: {type: string}
+                              quote: {type: string}
+        '403':
+          description: 非运营者或未明确同意本次外发
+        default:
+          description: 会话、代理或下游错误，助手未启用时返回 503
+  "/operator/filing-assistant/preflight":
+    post:
+      servers: [{url: /api}]
+      operationId: operatorAssistantPreflight
+      summary: 按同一份指引预检两份材料，不调用模型或保存草稿
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [fieldValues]
+              properties:
+                fieldValues:
+                  description: 当前对象及首张表六的填写值
+                  type: object
+                  additionalProperties: {type: string}
+                additionalDataSheets:
+                  description: 当前对象其余表六，按填写顺序排列，仅限已登记的 form_t6_ 字段
+                  type: array
+                  maxItems: 99
+                  items:
+                    type: object
+                    minProperties: 1
+                    additionalProperties: {type: string}
+      responses:
+        '200':
+          description: 全部检查项数及可回到原填写空的问题，空数组表示未发现问题
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [checkedCount, issues]
+                properties:
+                  checkedCount: {type: integer, minimum: 1}
+                  issues:
+                    type: array
+                    items:
+                      type: object
+                      required: [fieldId, code, message]
+                      properties:
+                        fieldId: {type: string}
+                        code: {type: string, enum: [missing, format, invalid_option, conflict, level, warning]}
+                        message: {type: string}
+                        sheetIndex: {type: integer, minimum: 0, maximum: 99, description: 当前对象内从零开始的表六位置，首张或非表六问题省略}
+                        relatedFieldIds: {type: array, items: {type: string}}
+        default:
+          description: 参数、会话、权限或下游错误，预检失败不视作检查通过
+  "/operator/filing-assistant/import":
+    post:
+      servers: [{url: /api}]
+      operationId: operatorAssistantImport
+      summary: 从不超过 12 MiB 的 DOC、DOCX 或材料包识别可核对的原值
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: {type: string, format: binary}
+      responses:
+        '200':
+          description: 候选原值、可选证明及追加表六
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  fieldValues: {type: object, additionalProperties: {type: string}}
+                  proofImages: {type: object, additionalProperties: {type: string}}
+                  additionalDataSheets: {type: array, items: {type: object}}
+                  warnings: {type: array, items: {type: string}}
+        default:
+          description: 身份、文件格式、服务异常或超出限制
+  "/operator/filing-assistant/preview":
+    post:
+      servers: [{url: /api}]
+      operationId: operatorAssistantPreview
+      summary: 使用导出数据渲染当前对象的 PDF 预览
+      parameters:
+      - name: kind
+        in: query
+        required: true
+        schema: {type: string, enum: [docx, doc, report]}
+      requestBody:
+        $ref: '#/paths/~1operator~1filing-assistant~1export/post/requestBody'
+      responses:
+        '200':
+          description: 所选材料预览
+          headers:
+            X-Layout-Warnings:
+              description: 经过 URL 编码的版式提示 JSON 字符串数组
+              schema: {type: string}
+          content:
+            application/pdf:
+              schema: {type: string, format: binary}
+        default:
+          description: 身份、数据范围、服务或渲染异常
+  "/operator/filing-assistant/ocr":
+    post:
+      servers: [{url: /api}]
+      operationId: operatorAssistantOcr
+      summary: 在内网识别一张平台证明并核对名称、编号及等级
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [fieldId, image]
+              properties:
+                fieldId: {type: string, enum: [form_t4_cloud_proof, form_t4_bigdata_proof]}
+                image: {type: string}
+                platform: {type: string}
+                number: {type: string}
+                level: {type: string}
+      responses:
+        '200':
+          description: 识别到的文字及比对提示
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  text: {type: string}
+                  warnings: {type: array, items: {type: string}}
+        default:
+          description: 身份、图片或服务异常
+  "/operator/filing-assistant/export":
+    post:
+      servers: [{url: /api}]
+      operationId: operatorAssistantExport
+      summary: 将运营者提供的字段排入两份 Word 原件并打包
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [fieldValues]
+              properties:
+                formFormat:
+                  type: string
+                  enum: ['doc+docx']
+                  description: 另附 Word 97–2003 格式备案表，缺省时返回两份 DOCX
+                proofImages:
+                  type: object
+                  description: 两处平台备案证明的 PNG 或 JPEG 数据地址，每张解码后不超过 1 MiB
+                  additionalProperties: false
+                  properties:
+                    form_t4_cloud_proof: {type: string}
+                    form_t4_bigdata_proof: {type: string}
+                fieldValues:
+                  description: 当前对象及首张表六的填写值
+                  type: object
+                  additionalProperties: {type: string}
+                additionalDataSheets:
+                  description: 当前对象其余表六，按填写顺序排列，仅限已登记的 form_t6_ 字段
+                  type: array
+                  maxItems: 99
+                  items:
+                    type: object
+                    minProperties: 1
+                    additionalProperties: {type: string}
+      responses:
+        '200':
+          description: 包含备案表和定级报告的 ZIP
+          headers:
+            Content-Disposition:
+              schema: {type: string}
+          content:
+            application/zip:
+              schema: {type: string, format: binary}
+        default:
+          description: 会话、权限、代理或下游错误，助手未启用时返回 503
   "/operator/workbench":
     get:
       operationId: operatorWorkbench
@@ -16065,6 +17985,21 @@ components:
       properties:
         id:
           type: string
+        businessType:
+          type: string
+          enum: [filings, reports, filing-applications, implementations, remediations, hazards, alerts, publications, workday-calendar]
+        caseNumber:
+          type: string
+          description: 按当前权限确认的办件编号
+        filingNumber:
+          type: string
+          description: 关联备案编号，与办件编号相同时省略
+        objectName:
+          type: string
+          description: 当前业务系统名称
+        organizationName:
+          type: string
+          description: 当前业务单位名称
         category:
           type: string
           enum: [auth, operation]
@@ -18361,6 +20296,174 @@ components:
           type: integer
           format: int64
           minimum: 1
+    FilingHistorySource:
+      type: object
+      additionalProperties: false
+      required: [filingId, materialRevision, attachmentId, selectedAt]
+      properties:
+        filingId: {type: string, format: uuid}
+        materialRevision: {type: integer, format: int64, minimum: 0}
+        attachmentId: {type: string, format: uuid}
+        selectedAt: {type: string, format: date-time}
+    FilingHandoffPair:
+      type: object
+      description: 运营者选择冻结清单时须同时传入两个标识。普通提交不传。
+      oneOf:
+      - required: [taskId, handoffId]
+      - not:
+          anyOf:
+          - required: [taskId]
+          - required: [handoffId]
+    CorrectionQuote:
+      type: object
+      required: [attachmentId, fileName, location, quote]
+      properties:
+        attachmentId: {type: string}
+        fileName: {type: string}
+        location: {type: string}
+        quote: {type: string}
+    CorrectionReport:
+      type: object
+      properties:
+        mode: {type: string, enum: [local, ai, partial]}
+        calls: {type: integer, format: int64}
+        tokens: {type: integer, format: int64}
+        warnings: {type: array, items: {type: string}}
+        items:
+          type: array
+          items:
+            type: object
+            required: [source, title, status, reason]
+            properties:
+              source: {type: string, enum: [requirement, issue]}
+              title: {type: string}
+              status: {type: string, enum: [resolved, partial, unresolved, introduced, unverified]}
+              priorPending: {type: boolean, description: 上轮仅为待核记录，未确认为缺陷}
+              reviewKind:
+                type: string
+                description: 仅用于未判定原因分组，不授予批量确认权限
+                enum: [missing_evidence, ambiguous, technical, routine_manual, external, pending]
+              groupedWith:
+                type: integer
+                minimum: 1
+                description: 相同判定在原始 items 中的主项序号，从 1 起，仅能引用前面的独立项，保留原始来源与引文
+              reason: {type: string}
+              before: {type: array, items: {$ref: '#/components/schemas/CorrectionQuote'}}
+              after: {type: array, items: {$ref: '#/components/schemas/CorrectionQuote'}}
+        changes:
+          type: array
+          items:
+            type: object
+            required: [kind, change, label]
+            properties:
+              kind: {type: string, enum: [field, paragraph]}
+              change: {type: string, enum: [modified, added, removed]}
+              label: {type: string}
+              before: {$ref: '#/components/schemas/CorrectionQuote'}
+              after: {$ref: '#/components/schemas/CorrectionQuote'}
+    FilingCorrectionRecheck:
+      allOf:
+      - {$ref: '#/components/schemas/CorrectionReport'}
+      - type: object
+        required: [status]
+        properties:
+          status: {type: string, enum: [none, queued, running, succeeded, failed]}
+          version: {type: integer, format: int64}
+          returnVersion: {type: integer, format: int64}
+          revision: {type: integer, format: int64}
+          previousRevision: {type: integer, format: int64}
+          canRetry: {type: boolean}
+    FilingCorrectionItems:
+      type: array
+      description: 仅退回时可发布，按原顺序公开给申报人，去除两端空白后不得重复。
+      minItems: 1
+      maxItems: 20
+      uniqueItems: true
+      items:
+        type: object
+        additionalProperties: false
+        required: [target, requirement]
+        properties:
+          target: {type: string, minLength: 1, maxLength: 80}
+          requirement: {type: string, minLength: 1, maxLength: 500}
+    FilingCorrectionResponse:
+      type: object
+      description: 原案重提时对最近一次公开补正项逐项回复。无逐项要求时不传。
+      additionalProperties: false
+      required: [returnVersion, answers]
+      properties:
+        returnVersion: {type: integer, format: int64, minimum: 1, description: 退回事件版本，换件后仍沿用}
+        answers:
+          type: array
+          minItems: 1
+          maxItems: 20
+          items:
+            type: object
+            additionalProperties: false
+            required: [itemIndex, reply]
+            properties:
+              itemIndex: {type: integer, minimum: 0, maximum: 19, description: 本轮公开清单从零起的序号，每项仅限一次}
+              reply: {type: string, minLength: 1, maxLength: 500}
+    FilingSubmit:
+      type: object
+      additionalProperties: false
+      required:
+      - expectedVersion
+      properties:
+        expectedVersion:
+          type: integer
+          format: int64
+          minimum: 1
+        correctionResponse: {$ref: '#/components/schemas/FilingCorrectionResponse'}
+    OperatorFilingSubmit:
+      type: object
+      additionalProperties: false
+      required:
+      - expectedVersion
+      allOf:
+      - $ref: '#/components/schemas/FilingHandoffPair'
+      properties:
+        taskId: {type: string, format: uuid}
+        handoffId: {type: string, format: uuid}
+        expectedVersion:
+          type: integer
+          format: int64
+          minimum: 1
+        correctionResponse: {$ref: '#/components/schemas/FilingCorrectionResponse'}
+    FilingReview:
+      type: object
+      additionalProperties: false
+      required:
+      - decision
+      - expectedVersion
+      properties:
+        directorySnapshot:
+          "$ref": "#/components/schemas/DirectorySnapshot"
+        decision:
+          type: string
+          enum:
+          - approve
+          - return_for_correction
+        comment:
+          type: string
+          maxLength: 1000
+          description: 退回补正时必填
+        filingNumber:
+          type: string
+          maxLength: 80
+          description: 用于终审确认或替换已有预填编号。待分配编号由终审自动生成。
+        filingIndustry:
+          type: string
+          description: 仅用于待发号备案的监管终审。原行业无法发号时提交人工核实的行业名称。
+        expectedVersion:
+          type: integer
+          format: int64
+          minimum: 1
+        authorizeRecheckText:
+          type: boolean
+          default: false
+          description: 仅监管员退回原案时可授权下一次重提自动复审使用脱敏文字，其他入口不得启用。
+        correctionItems: {$ref: '#/components/schemas/FilingCorrectionItems'}
     Event:
       type: object
       additionalProperties: false
@@ -18371,6 +20474,25 @@ components:
       - operator
       - occurredAt
       properties:
+        version: {type: integer, format: int64, minimum: 1}
+        correctionItems: {$ref: '#/components/schemas/FilingCorrectionItems'}
+        correctionResponse: {$ref: '#/components/schemas/FilingCorrectionResponse'}
+        directorySnapshot: {$ref: '#/components/schemas/DirectorySnapshot'}
+        submission:
+          type: object
+          additionalProperties: false
+          required: [materialRevision, attachments]
+          properties:
+            materialRevision: {type: integer, format: int64, minimum: 0}
+            attachments:
+              type: array
+              items:
+                type: object
+                additionalProperties: false
+                required: [id, kind]
+                properties:
+                  id: {type: string, format: uuid}
+                  kind: {type: string}
         action:
           type: string
           enum:
@@ -19590,6 +21712,1033 @@ components:
         type: string
         minLength: 1
         maxLength: 32
+    FilingAssistantResources:
+      type: object
+      additionalProperties: false
+      required: [guideVersion, resourceVersion, contractVersion, digests]
+      properties:
+        guideVersion: {type: string}
+        resourceVersion:
+          type: string
+          pattern: '^rv1-[0-9a-f]{64}$'
+          description: 目录、规则和模板内容的确定性版本标识
+        contractVersion: {type: string}
+        digests:
+          type: object
+          additionalProperties: false
+          required: [guides, fields, rules, templates, contract]
+          properties:
+            guides: {type: string}
+            fields:
+              type: object
+              description: 字段标识到摘要的映射
+            rules: {type: string}
+            templates:
+              type: object
+              description: 模板名称到内容摘要的映射
+            contract: {type: string}
+    FilingKnowledgeQuestion:
+      type: object
+      additionalProperties: false
+      required: [operationId, question]
+      properties:
+        operationId: {type: string, pattern: '^[a-zA-Z0-9._:-]{8,100}$'}
+        question: {type: string, minLength: 1, maxLength: 500, description: 单行公共知识问题}
+        fieldId: {type: string, maxLength: 160, description: 当前字段的标识}
+    FilingKnowledgeAnswer:
+      type: object
+      required: [answerId, catalogVersion, modelStatus, status, applicability, answer, facts, missing, citations, tokens]
+      properties:
+        answerId: {type: string, format: uuid}
+        knowledgeReleaseId: {type: string, format: uuid}
+        catalogVersion: {type: string}
+        modelStatus: {type: string, enum: [local]}
+        tokens: {type: integer, nullable: true, minimum: 0}
+        status: {type: string, enum: [answered, clarify, conflict, insufficient, failed]}
+        applicability:
+          type: string
+          enum: [applicable, needs_confirmation, manual_review, unverified, catalog_mismatch]
+        answer: {type: string}
+        facts: {type: array, items: {type: string}}
+        missing: {type: array, items: {type: string}}
+        citations:
+          type: array
+          items:
+            "$ref": "#/components/schemas/FilingKnowledgeReference"
+    FilingKnowledgeReference:
+      type: object
+      required: [id, label, key, revision, sourceId, sourceVersion, clauseId, locator, number, digest, quote]
+      properties:
+        id: {type: string, format: uuid}
+        label: {type: string}
+        key: {type: string, pattern: '^[a-z][a-z0-9_.-]{0,79}$'}
+        revision: {type: integer, minimum: 0}
+        sourceId: {type: string, format: uuid}
+        sourceVersion: {type: integer}
+        clauseId: {type: string, format: uuid}
+        locator: {type: string}
+        number: {type: string}
+        digest: {type: string}
+        quote: {type: string}
+        fieldId: {type: string}
+        code: {type: string}
+        edition: {type: string}
+        title: {type: string}
+        region: {type: string}
+        effective: {type: string, format: date}
+        expires: {type: string, nullable: true}
+        relation: {type: string, enum: [direct, template, background]}
+        conditions: {type: string, nullable: true}
+        scope:
+          type: object
+          nullable: true
+          properties:
+            action: {type: string, enum: ['', filing, review]}
+            object: {type: string, maxLength: 80}
+            levels: {type: array, items: {type: integer, minimum: 1, maximum: 5}}
+    FilingKnowledgeFeedback:
+      type: object
+      additionalProperties: false
+      required: [operationId, kind, detail]
+      properties:
+        operationId: {type: string, pattern: '^[a-zA-Z0-9._:-]{8,100}$'}
+        kind: {type: string, enum: [no_answer, wrong_citation, outdated, missing, conflict, other]}
+        detail: {type: string, minLength: 1, maxLength: 500}
+        pageKey: {type: string, pattern: '^[a-z][a-z0-9_.-]{0,79}$'}
+        revision: {type: integer, minimum: 0, maximum: 1000000, description: 大于零时需提供 pageKey}
+        clauseId: {type: string, format: uuid}
+        releaseId: {type: string, format: uuid}
+    FilingTaskValues:
+      type: object
+      description: 字段标识到字符串值的映射，字段键和单个值均有长度限制
+    FilingTaskContentObject:
+      type: object
+      additionalProperties: false
+      required: [values, sheets]
+      properties:
+        values: {"$ref": "#/components/schemas/FilingTaskValues"}
+        sheets:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items: {"$ref": "#/components/schemas/FilingTaskValues"}
+    FilingTaskContent:
+      type: object
+      additionalProperties: false
+      required: [schemaVersion, shared, objects, selected]
+      properties:
+        schemaVersion: {type: integer, enum: [1]}
+        shared: {"$ref": "#/components/schemas/FilingTaskValues"}
+        objects:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items: {"$ref": "#/components/schemas/FilingTaskContentObject"}
+        selected: {type: integer, minimum: 0}
+    FilingTaskReceipt:
+      type: object
+      additionalProperties: false
+      required: [taskId, revision]
+      properties:
+        taskId: {type: string, format: uuid}
+        revision: {type: integer, format: int64, minimum: 1}
+    FilingTaskSummary:
+      type: object
+      additionalProperties: false
+      required: [id, title, status, resourceVersion, currentRevision, createdAt, updatedAt]
+      properties:
+        id: {type: string, format: uuid}
+        title: {type: string, maxLength: 200}
+        status: {type: string, enum: [active, archived]}
+        archivedAt: {type: string, format: date-time, nullable: true, description: 仅归档任务出现；active时省略。归档命令写入，unarchive清空。}
+        resourceVersion: {type: string, maxLength: 128}
+        currentRevision: {type: integer, format: int64, minimum: 1}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+    FilingTaskDetail:
+      type: object
+      additionalProperties: false
+      required: [id, title, status, resourceVersion, currentRevision, createdAt, updatedAt, content, contentDigest, parentRevision, actor, source, changeSummary, revisionCreatedAt]
+      properties:
+        id: {type: string, format: uuid}
+        title: {type: string, maxLength: 200}
+        status: {type: string, enum: [active, archived]}
+        archivedAt: {type: string, format: date-time, nullable: true, description: 仅归档任务出现；active时省略。归档命令写入，unarchive清空。}
+        resourceVersion: {type: string, maxLength: 128}
+        currentRevision: {type: integer, format: int64, minimum: 1}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+        content: {"$ref": "#/components/schemas/FilingTaskContent"}
+        contentDigest: {type: string}
+        parentRevision: {type: integer, format: int64, minimum: 1, nullable: true}
+        actor: {type: string}
+        source: {type: string}
+        changeSummary: {type: string, maxLength: 500}
+        revisionCreatedAt: {type: string, format: date-time}
+    FilingTaskRevisionSummary:
+      type: object
+      additionalProperties: false
+      required: [revision, parentRevision, actor, source, changeSummary, contentDigest, createdAt]
+      properties:
+        revision: {type: integer, format: int64, minimum: 1}
+        parentRevision: {type: integer, format: int64, minimum: 1, nullable: true}
+        actor: {type: string}
+        source: {type: string}
+        changeSummary: {type: string, maxLength: 500}
+        contentDigest: {type: string}
+        createdAt: {type: string, format: date-time}
+    FilingTaskRevisionDetail:
+      type: object
+      additionalProperties: false
+      required: [revision, parentRevision, actor, source, changeSummary, content, contentDigest, createdAt]
+      properties:
+        revision: {type: integer, format: int64, minimum: 1}
+        parentRevision: {type: integer, format: int64, minimum: 1, nullable: true}
+        actor: {type: string}
+        source: {type: string}
+        changeSummary: {type: string, maxLength: 500}
+        content: {"$ref": "#/components/schemas/FilingTaskContent"}
+        contentDigest: {type: string}
+        createdAt: {type: string, format: date-time}
+    FilingTaskCreate:
+      type: object
+      additionalProperties: false
+      required: [operationId, title, content, resourceVersion]
+      properties:
+        operationId: {type: string, maxLength: 128, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'}
+        title: {type: string, minLength: 1, maxLength: 200}
+        content: {"$ref": "#/components/schemas/FilingTaskContent"}
+        resourceVersion: {type: string, minLength: 1, maxLength: 128}
+    FilingTaskSave:
+      type: object
+      additionalProperties: false
+      required: [expectedRevision, operationId, content, source, resourceVersion]
+      properties:
+        expectedRevision: {type: integer, format: int64, minimum: 1}
+        operationId: {type: string, maxLength: 128, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'}
+        content: {"$ref": "#/components/schemas/FilingTaskContent"}
+        source:
+          type: string
+          maxLength: 32
+          pattern: '^[a-z][a-z0-9_.-]{0,31}$'
+          description: 变更来源；create 和 restore 为服务端保留值
+        changeSummary: {type: string, maxLength: 500}
+        resourceVersion: {type: string, minLength: 1, maxLength: 128}
+    FilingTaskRestore:
+      type: object
+      additionalProperties: false
+      required: [expectedRevision, operationId, fromRevision]
+      properties:
+        expectedRevision: {type: integer, format: int64, minimum: 1}
+        operationId: {type: string, maxLength: 128, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'}
+        fromRevision: {type: integer, format: int64, minimum: 1}
+    FilingTaskRevisionConflict:
+      type: object
+      additionalProperties: false
+      required: [code, message, currentRevision, updatedAt]
+      properties:
+        code: {type: string, enum: [revision_conflict]}
+        message: {type: string}
+        currentRevision: {type: integer, format: int64, minimum: 1}
+        updatedAt: {type: string, format: date-time}
+    FilingTaskQuotaExceeded:
+      type: object
+      additionalProperties: false
+      description: 保守存储配额门禁；只返回固定维度与上限，不返回当前用量、账号、单位、任务、文件名或正文
+      required: [code, message, dimension, limit]
+      properties:
+        code: {type: string, enum: [quota_exceeded]}
+        message: {type: string, description: 固定可展示文案，前端可按 dimension 映射操作提示}
+        dimension: {type: string, enum: [tasks, revisions, imports, import_bytes, deep_checks, handoffs]}
+        limit:
+          type: integer
+          format: int64
+          enum: [100, 300, 30, 209715200]
+          description: '固定配对：tasks=100（单位+账号任务数）、revisions=300（每任务）、imports=30（每任务）、import_bytes=209715200（每任务累计原件字节，200 MiB）、deep_checks=100（每任务深度自查记录数）、handoffs=100（每任务送审清单冻结记录数）'
+    FilingTaskGenerationInput:
+      type: object
+      additionalProperties: false
+      required: [expectedRevision]
+      properties:
+        expectedRevision:
+          type: integer
+          format: int64
+          minimum: 1
+          description: 必须是任务当前修订；与数据库修订不一致即返回 revision_conflict
+        objectIndex:
+          type: integer
+          minimum: 0
+          maximum: 1000000
+          description: 零基对象下标；省略时使用任务内容的 selected
+    FilingTaskSkipItem:
+      type: object
+      additionalProperties: false
+      required: [fieldId]
+      properties:
+        fieldId:
+          type: string
+          pattern: '^[a-z][a-z0-9_]{1,99}$'
+        sheetIndex:
+          type: integer
+          minimum: 0
+          default: 0
+          description: 0 为当前对象首张表六，其后对应 additionalDataSheets；仅允许对应已存档 invalid_option
+    FilingTaskExportInput:
+      type: object
+      additionalProperties: false
+      required: [expectedRevision]
+      properties:
+        expectedRevision: {type: integer, format: int64, minimum: 1}
+        objectIndex: {type: integer, minimum: 0, maximum: 1000000}
+        skip:
+          type: array
+          description: 用户明确提交的例外；每项必须是同一任务、修订、对象、资源版本下已存档预检的 invalid_option，且不能重复
+          items: {"$ref": "#/components/schemas/FilingTaskSkipItem"}
+    FilingTaskPreflightIssue:
+      type: object
+      additionalProperties: false
+      required: [fieldId, code, message]
+      properties:
+        sheetIndex: {type: integer, minimum: 0, description: 省略或 0 为首张，其后对应 additionalDataSheets}
+        fieldId: {type: string}
+        code: {type: string, enum: [missing, format, invalid_option, conflict, level, warning]}
+        message: {type: string}
+        relatedFieldIds:
+          type: array
+          items: {type: string}
+    FilingTaskPreflightReport:
+      type: object
+      additionalProperties: false
+      required: [checkedCount, issues]
+      properties:
+        checkedCount: {type: integer, minimum: 1, description: 原样保留助手报告，不按归档或请求数重算}
+        issues:
+          type: array
+          items: {"$ref": "#/components/schemas/FilingTaskPreflightIssue"}
+    FilingTaskCheckMetadata:
+      type: object
+      description: 预检与导出归档共有的元数据；作为 allOf 基类不封闭额外属性，派生类型只追加 report 或 skipItems
+      required: [checkId, kind, taskId, revision, objectIndex, resourceVersion, inputDigest, resultDigest, createdAt]
+      properties:
+        checkId: {type: string, format: uuid}
+        kind: {type: string, enum: [preflight, export]}
+        taskId: {type: string, format: uuid}
+        revision: {type: integer, format: int64, minimum: 1}
+        objectIndex: {type: integer, minimum: 0}
+        resourceVersion: {type: string, minLength: 1, maxLength: 128}
+        inputDigest: {type: string, pattern: '^[0-9a-f]{64}$', description: 实际发送给助手的规范化请求体 SHA-256}
+        resultDigest: {type: string, pattern: '^[0-9a-f]{64}$', description: 固定规则报告的规范 JSON 或导出 ZIP 字节 SHA-256}
+        createdAt: {type: string, format: date-time}
+    FilingTaskPreflightArchive:
+      allOf:
+        - "$ref": "#/components/schemas/FilingTaskCheckMetadata"
+        - type: object
+          required: [report]
+          properties:
+            kind: {type: string, enum: [preflight]}
+            report: {"$ref": "#/components/schemas/FilingTaskPreflightReport"}
+    FilingTaskExportArchive:
+      allOf:
+        - "$ref": "#/components/schemas/FilingTaskCheckMetadata"
+        - type: object
+          required: [skipItems]
+          properties:
+            kind: {type: string, enum: [export]}
+            skipItems:
+              type: array
+              description: 实际接受的跳过项，规范化为显式 sheetIndex；不继承上次导出
+              items: {"$ref": "#/components/schemas/FilingTaskSkipItem"}
+    FilingTaskImportMaterialKind:
+      type: string
+      enum: [filing_form, classification_report]
+    FilingTaskExtractionCounts:
+      type: object
+      additionalProperties: false
+      required: [total, ready, needsReview, unsupported]
+      properties:
+        total: {type: integer, minimum: 0}
+        ready: {type: integer, minimum: 0}
+        needsReview: {type: integer, minimum: 0}
+        unsupported: {type: integer, minimum: 0}
+    FilingTaskExtractionMappedField:
+      type: object
+      additionalProperties: false
+      required: [fieldId, docType, section, relation, value]
+      properties:
+        fieldId: {type: string}
+        docType: {type: string, enum: [filing_form, grading_report]}
+        section: {type: string}
+        factKey: {type: string}
+        relation: {type: string, enum: [same_fact, independent]}
+        value: {type: string, description: '当前助手资源快照规范化后的候选值；平台采纳时只使用此服务端值'}
+    FilingTaskExtractionProposal:
+      type: object
+      required: [itemId, sourceStatus, rawValue, normalizedCandidate, status, targetScope, mappedFields, affectedFieldIds, evidence, ownership, reasons]
+      properties:
+        itemId: {type: string, description: '提案唯一标识；apply.selections[].proposalId 填此值'}
+        source: {type: object, additionalProperties: true}
+        sourceStatus: {type: string, enum: [extracted, ambiguous, unsupported, failed]}
+        rawValue: {type: string, description: '原件提取原文；仅是证据数据，不构成审核结论'}
+        normalizedCandidate: {type: string}
+        candidateValue: {type: string}
+        status: {type: string, enum: [ready, needs_review, unsupported]}
+        targetScope: {type: string, enum: [unit, object, data_item]}
+        targetRef: {type: string, description: 'object:<index> 或 object:<index>/table:<n>；不是平台稳定 sheetId'}
+        fieldId: {type: string}
+        factKey: {type: string}
+        mappedFields:
+          type: array
+          items: {"$ref": "#/components/schemas/FilingTaskExtractionMappedField"}
+        affectedFieldIds: {type: array, items: {type: string}}
+        evidence:
+          type: array
+          items: {type: object, additionalProperties: true}
+        ownership:
+          type: object
+          properties:
+            scope: {type: string, enum: [unit, object, data_item]}
+            objectHintRef: {type: string}
+        sourceReasons: {type: array, items: {type: string}}
+        reasons: {type: array, items: {type: object, additionalProperties: true}}
+    FilingTaskExtractionProposalEnvelope:
+      type: object
+      additionalProperties: false
+      required: [contractVersion, extractionContractVersion, guideVersion, mappingVersion, resourceVersion, counts, proposals]
+      properties:
+        contractVersion: {type: string, enum: [extraction-proposals.v1]}
+        extractionContractVersion: {type: string, enum: [extraction.v1]}
+        guideVersion: {type: string}
+        mappingVersion: {type: string}
+        resourceVersion: {type: string, description: '必须等于任务固定 resourceVersion 且与助手当前快照一致'}
+        extractionStatus: {type: string, enum: [extracted, partial, ambiguous, unsupported, failed]}
+        extractionUnsupportedReasons: {type: array, items: {type: string}}
+        counts: {"$ref": "#/components/schemas/FilingTaskExtractionCounts"}
+        proposals:
+          type: array
+          maxItems: 1024
+          items: {"$ref": "#/components/schemas/FilingTaskExtractionProposal"}
+    FilingTaskImport:
+      type: object
+      additionalProperties: false
+      required: [importId, taskId, revision, objectIndex, materialKind, fileName, fileDigest, extractionStatus, reviewerRevision, resourceVersion, guideVersion, mappingVersion, proposal, createdAt]
+      properties:
+        historySource: {$ref: '#/components/schemas/FilingHistorySource'}
+        importId: {type: string, format: uuid}
+        taskId: {type: string, format: uuid}
+        revision: {type: integer, format: int64, minimum: 1}
+        objectIndex: {type: integer, minimum: 0}
+        materialKind: {"$ref": "#/components/schemas/FilingTaskImportMaterialKind"}
+        fileName: {type: string, maxLength: 255, description: '去除路径后的安全基名；日志不记录'}
+        fileDigest: {type: string, pattern: '^[0-9a-f]{64}$', description: '原始 DOCX 字节 SHA-256'}
+        extractionStatus: {type: string, enum: [extracted, partial, ambiguous, unsupported, failed]}
+        reviewerRevision: {type: string, description: 审核响应的 X-Reviewer-Revision，缺失时为空串}
+        resourceVersion: {type: string, maxLength: 128}
+        guideVersion: {type: string, maxLength: 256}
+        mappingVersion: {type: string, maxLength: 256}
+        proposal: {"$ref": "#/components/schemas/FilingTaskExtractionProposalEnvelope"}
+        createdAt: {type: string, format: date-time}
+        adoptionStatus: {"$ref": "#/components/schemas/FilingTaskImportAdoptionStatus"}
+        appliedRevision: {type: integer, format: int64, minimum: 1, description: '最近采纳批次产生的新修订；仅 applied/undone 存在'}
+        appliedAt: {type: string, format: date-time, description: '最近采纳批次时间；仅 applied/undone 存在'}
+        undoneRevision: {type: integer, format: int64, minimum: 2, description: '撤销产生的新修订；仅 undone 存在'}
+        undoneAt: {type: string, format: date-time, description: '撤销时间；仅 undone 存在'}
+    FilingTaskImportAdoptionStatus:
+      type: string
+      enum: [never_applied, applied, undone]
+    FilingTaskImportSummary:
+      type: object
+      additionalProperties: false
+      description: 跨设备历史发现的安全摘要；不含 proposal、extraction、证据原文、候选值或原件字节
+      required: [importId, taskId, revision, objectIndex, materialKind, fileName, fileDigest, extractionStatus, reviewerRevision, resourceVersion, guideVersion, mappingVersion, counts, createdAt, adoptionStatus]
+      properties:
+        historySource: {$ref: '#/components/schemas/FilingHistorySource'}
+        importId: {type: string, format: uuid}
+        taskId: {type: string, format: uuid}
+        revision: {type: integer, format: int64, minimum: 1, description: '上传时绑定的任务修订，不因当前修订前移而改变'}
+        objectIndex: {type: integer, minimum: 0}
+        materialKind: {"$ref": "#/components/schemas/FilingTaskImportMaterialKind"}
+        fileName: {type: string, maxLength: 255}
+        fileDigest: {type: string, pattern: '^[0-9a-f]{64}$'}
+        extractionStatus: {type: string, enum: [extracted, partial, ambiguous, unsupported, failed]}
+        reviewerRevision: {type: string, description: '审核响应版本；缺失时为空串但字段始终存在'}
+        resourceVersion: {type: string, maxLength: 128}
+        guideVersion: {type: string, maxLength: 256}
+        mappingVersion: {type: string, maxLength: 256}
+        counts: {"$ref": "#/components/schemas/FilingTaskExtractionCounts"}
+        createdAt: {type: string, format: date-time}
+        adoptionStatus: {"$ref": "#/components/schemas/FilingTaskImportAdoptionStatus"}
+        appliedRevision: {type: integer, format: int64, minimum: 1, description: '仅 applied/undone；最近采纳批次的结果修订'}
+        appliedAt: {type: string, format: date-time, description: '仅 applied/undone；最近采纳批次时间'}
+        undoneRevision: {type: integer, format: int64, minimum: 2, description: '仅 undone；撤销产生的新修订'}
+        undoneAt: {type: string, format: date-time, description: '仅 undone；撤销时间'}
+    FilingTaskImportHistoryPage:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: {"$ref": "#/components/schemas/FilingTaskImportSummary"}
+        nextCursor: {type: string, maxLength: 256, description: '无下一页时省略；只能原样回传，不接受客户端构造或过滤语义'}
+    FilingTaskImportSelection:
+      type: object
+      additionalProperties: false
+      required: [proposalId]
+      properties:
+        proposalId: {type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$', description: '对应归档 proposal.proposals[].itemId'}
+        sheetIndex:
+          type: integer
+          minimum: 0
+          description: 仅 targetScope=data_item 必填，为 import.objectIndex 对象当前表六的零基下标；其他 scope 禁止传入
+    FilingTaskImportApply:
+      type: object
+      additionalProperties: false
+      required: [expectedRevision, operationId, selections]
+      properties:
+        expectedRevision: {type: integer, format: int64, minimum: 1}
+        operationId: {type: string, maxLength: 128, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'}
+        selections:
+          type: array
+          minItems: 1
+          maxItems: 1024
+          description: 仅 ready 且非空 mappedFields 的候选；重复 proposalId、目标重叠、跨对象/作用域或缺失 sheetIndex 整批拒绝
+          items: {"$ref": "#/components/schemas/FilingTaskImportSelection"}
+    FilingTaskImportUndo:
+      type: object
+      additionalProperties: false
+      required: [expectedRevision, operationId]
+      properties:
+        expectedRevision: {type: integer, format: int64, minimum: 1}
+        operationId: {type: string, maxLength: 128, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'}
+        importId: {type: string, format: uuid, description: '可选；提供时必须与路径 importId 一致'}
+    FilingTaskFieldLocator:
+      type: object
+      additionalProperties: false
+      required: [scope, fieldId]
+      properties:
+        scope: {type: string, enum: [shared, object, sheet]}
+        objectIndex: {type: integer, minimum: 0}
+        sheetIndex: {type: integer, minimum: 0}
+        fieldId: {type: string}
+    FilingTaskUndoConflict:
+      type: object
+      additionalProperties: false
+      required: [code, message, conflicts]
+      properties:
+        code: {type: string, enum: [undo_conflict]}
+        message: {type: string}
+        conflicts:
+          type: array
+          minItems: 1
+          description: 采纳后已被后续修改的目标字段定位；不返回候选值或当前正文
+          items: {"$ref": "#/components/schemas/FilingTaskFieldLocator"}
+    FilingTaskDeepCheckInput:
+      type: object
+      additionalProperties: false
+      required: [expectedRevision]
+      properties:
+        expectedRevision: {type: integer, format: int64, minimum: 1, description: '必须等于发起时的任务当前修订'}
+        objectIndex: {type: integer, minimum: 0, maximum: 1000000, description: '可选零基对象下标；省略使用当前任务选中对象'}
+    FilingTaskDeepCheckGap:
+      type: object
+      additionalProperties: false
+      required: [reason]
+      properties:
+        kind: {type: string, description: '审核公开的缺口类别，如unreadable/no_text_layer/visual_unverified/field_unverified/model_incomplete/budget_skipped/execution_failed'}
+        reason: {type: string, description: '未完成核验的公开原因'}
+        attachmentId: {type: string}
+        fileName: {type: string}
+        scopeId: {type: string}
+        location: {type: string}
+    FilingTaskDeepCheckWordAnchor:
+      type: object
+      additionalProperties: false
+      properties:
+        paragraph: {type: integer}
+        table: {type: integer}
+        row: {type: integer}
+        column: {type: integer}
+        tableIndex: {type: integer}
+        rawRow: {type: integer}
+        rawCol: {type: integer}
+    FilingTaskDeepCheckEvidence:
+      type: object
+      additionalProperties: false
+      properties:
+        attachmentId: {type: string, description: '本次导出送审的固定附件标识'}
+        fileName: {type: string, description: '固定DOCX名称，不采用客户端文件名'}
+        scopeId: {type: string}
+        location: {type: string, description: '材料内公开定位，如章节/表格/单元格描述'}
+        quote: {type: string, description: '已发布结论/问题的原件引文，仅作为核对证据'}
+        kind: {type: string}
+        highlightSnippet: {type: string}
+        anchorRole: {type: string}
+        visualRegionId: {type: string}
+        wordAnchor: {"$ref": "#/components/schemas/FilingTaskDeepCheckWordAnchor"}
+    FilingTaskDeepCheckConclusion:
+      type: object
+      additionalProperties: false
+      required: [id, title, conclusion, evidence]
+      properties:
+        id: {type: string}
+        domain: {type: string}
+        domainLabel: {type: string}
+        title: {type: string}
+        conclusion: {type: string, description: '审核最终公开结论类别；不是平台审批结果'}
+        reason: {type: string}
+        change: {type: string}
+        ruleIds: {type: array, items: {type: string}}
+        sources: {type: array, items: {type: string}}
+        evidence: {type: array, items: {"$ref": "#/components/schemas/FilingTaskDeepCheckEvidence"}}
+    FilingTaskDeepCheckIssue:
+      type: object
+      additionalProperties: false
+      required: [issueId, kind, status, message, source, evidence]
+      properties:
+        issueId: {type: string}
+        ruleId: {type: string}
+        code: {type: string}
+        field: {type: string}
+        subject: {type: string}
+        place: {type: string}
+        kind: {type: string}
+        status: {type: string}
+        message: {type: string}
+        source: {type: string}
+        expected: {type: string}
+        actual: {type: string}
+        wrong: {type: string}
+        correct: {type: string}
+        evidence: {type: array, items: {"$ref": "#/components/schemas/FilingTaskDeepCheckEvidence"}}
+    FilingTaskDeepCheckCoverage:
+      type: object
+      additionalProperties: false
+      required: [status, gaps, limitations, reviewed, unresolved]
+      description: '已查/未查说明：reviewed为已执行综合核验明细数，unresolved为其中未解决数，gaps与limitations为未完成范围；不是通过率'
+      properties:
+        status: {type: string, enum: [complete, partial], description: '与顶层status相同，仅执行覆盖完整度'}
+        gaps: {type: array, items: {"$ref": "#/components/schemas/FilingTaskDeepCheckGap"}}
+        limitations: {type: array, items: {type: string}}
+        reviewed: {type: integer, minimum: 0}
+        unresolved: {type: integer, minimum: 0}
+        materialNotice: {type: string, description: '材料配对或缺失范围的可公开提示'}
+    FilingTaskDeepCheck:
+      type: object
+      additionalProperties: false
+      description: '一次性只读深度自查的不可变安全投影。没有passed/approved字段；HTTP 200、complete或空issues均不是平台通过或审批结论'
+      required: [checkId, kind, taskId, revision, objectIndex, resourceVersion, inputDigest, resultDigest, status, coverage, conclusions, issues, createdAt]
+      properties:
+        checkId: {type: string, format: uuid}
+        kind: {type: string, enum: [deep_check]}
+        taskId: {type: string, format: uuid}
+        revision: {type: integer, format: int64, minimum: 1}
+        objectIndex: {type: integer, minimum: 0}
+        resourceVersion: {type: string}
+        inputDigest: {type: string, pattern: '^[0-9a-f]{64}$', description: '本次固定导出请求与双件DOCX输入摘要'}
+        resultDigest: {type: string, pattern: '^[0-9a-f]{64}$', description: '归档公开结果投影的SHA-256'}
+        status: {type: string, enum: [complete, partial], description: 'complete仅表示覆盖完整执行，partial表示存在未完成核验；二者均非通过/未通过判定'}
+        coverage: {"$ref": "#/components/schemas/FilingTaskDeepCheckCoverage"}
+        conclusions: {type: array, items: {"$ref": "#/components/schemas/FilingTaskDeepCheckConclusion"}}
+        issues: {type: array, items: {"$ref": "#/components/schemas/FilingTaskDeepCheckIssue"}}
+        createdAt: {type: string, format: date-time}
+    FilingTaskDeepCheckCoverageSummary:
+      type: object
+      additionalProperties: false
+      required: [status]
+      description: '历史列表的公开覆盖摘要。四个计数可选：仅明文归档元数据可由SQL提取；encrypted_v1的coverage payload为密文，列表坚决不解密，四个计数全部省略，客户端不得当作0。详情接口才有完整coverage文本及结论/问题。'
+      properties:
+        status: {type: string, enum: [complete, partial], description: '等于归档明文status；仅执行覆盖完整度，不是通过/未通过'}
+        reviewed: {type: integer, minimum: 0, description: '已执行核验明细数；加密归档或不可用元数据时省略'}
+        unresolved: {type: integer, minimum: 0, description: '其中未解决数；加密归档时省略'}
+        gapCount: {type: integer, minimum: 0, description: '缺口数量（仅计数，不含原因或位置）；加密归档时省略'}
+        limitationCount: {type: integer, minimum: 0, description: '限制说明条数（不含文本）；加密归档时省略'}
+    FilingTaskDeepCheckSummary:
+      type: object
+      additionalProperties: false
+      description: '深度自查历史发现摘要。无taskId、inputDigest/resultDigest、结论、问题、证据、gap原因或limitations文本/密文。'
+      required: [checkId, kind, revision, objectIndex, resourceVersion, status, coverage, createdAt]
+      properties:
+        checkId: {type: string, format: uuid}
+        kind: {type: string, enum: [deep_check]}
+        revision: {type: integer, format: int64, minimum: 1, description: '归档时的任务修订快照，不随当前修订改变，不应标为当前结果'}
+        objectIndex: {type: integer, minimum: 0, description: '归档时的对象下标快照'}
+        resourceVersion: {type: string, description: '归档时固定的资源版本'}
+        status: {type: string, enum: [complete, partial], description: '归档覆盖完整度，partial也会列出；不是通过判定'}
+        coverage: {"$ref": "#/components/schemas/FilingTaskDeepCheckCoverageSummary"}
+        createdAt: {type: string, format: date-time}
+    FilingTaskDeepCheckSummaryPage:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items: {type: array, items: {"$ref": "#/components/schemas/FilingTaskDeepCheckSummary"}}
+        nextCursor: {type: string, maxLength: 256, description: '无下一页时省略；不透明位置仅能原样回传'}
+    FilingSubmissionExcerpt:
+      type: object
+      additionalProperties: false
+      required: [paragraph, exported, actual]
+      properties:
+        label: {type: string, description: 按已知值在导出原文中定位的字段线索}
+        paragraph: {type: integer, minimum: 1, description: 同序段号，不代表已确认字段对应关系}
+        exported: {type: string, maxLength: 122}
+        actual: {type: string, maxLength: 122}
+    FilingSubmissionCheck:
+      type: object
+      additionalProperties: false
+      required: [taskId, revision, objectIndex, exportCheckId, exportedAt, documents]
+      properties:
+        taskId: {type: string, format: uuid}
+        handoffId: {type: string, format: uuid}
+        revision: {type: integer, format: int64, minimum: 1}
+        objectIndex: {type: integer, minimum: 0}
+        exportCheckId: {type: string, format: uuid}
+        exportedAt: {type: string, format: date-time}
+        filingId: {type: string, format: uuid}
+        version: {type: integer, format: int64, minimum: 1}
+        documents:
+          type: array
+          minItems: 2
+          maxItems: 2
+          items:
+            type: object
+            additionalProperties: false
+            required: [kind, fileName, status, exportDigest, actualDigest, differenceCount]
+            properties:
+              kind: {type: string, enum: [filing_form, classification_report]}
+              attachmentId: {type: string, format: uuid}
+              fileName: {type: string}
+              status:
+                type: string
+                enum: [identical, changed, wrong_kind, manual]
+                description: 依次为字节一致、存在同序段落差异、与另一类导出件字节相同、需人工核对
+              reason: {type: string}
+              exportDigest: {type: string, pattern: '^[a-f0-9]{64}$'}
+              actualDigest: {type: string, pattern: '^[a-f0-9]{64}$'}
+              differenceCount: {type: integer, minimum: 0}
+              fields:
+                type: array
+                maxItems: 3
+                items: {"$ref": "#/components/schemas/FilingSubmissionExcerpt"}
+              differences:
+                type: array
+                maxItems: 5
+                items: {"$ref": "#/components/schemas/FilingSubmissionExcerpt"}
+    FilingTaskHandoffInput:
+      type: object
+      additionalProperties: false
+      required: [expectedRevision]
+      properties:
+        expectedRevision: {type: integer, format: int64, minimum: 1, description: '必须等于当前任务修订'}
+        objectIndex: {type: integer, minimum: 0, maximum: 1000000, description: '可选零基对象下标；省略使用当前任务选中对象'}
+    FilingTaskHandoffExportSnapshot:
+      type: object
+      additionalProperties: false
+      required: [checkId, inputDigest, resultDigest, createdAt]
+      properties:
+        checkId: {type: string, format: uuid, description: '同归属同修订同对象同资源版本的export检查归档编号'}
+        inputDigest: {type: string, pattern: '^[0-9a-f]{64}$', description: '被引用导出请求输入摘要'}
+        resultDigest: {type: string, pattern: '^[0-9a-f]{64}$', description: '被引用导出ZIP归档结果摘要'}
+        createdAt: {type: string, format: date-time, description: '导出归档时间'}
+    FilingTaskHandoffManifest:
+      type: object
+      additionalProperties: false
+      description: '送审清单公开最小快照。仅对象名、可选草稿等级字符串、材料/表六数量及导出归档摘要；无字段正文、文件字节、提示词、审核内部、问题定位或提交/受理/签章状态'
+      required: [contractVersion, objectName, materialCount, sheetCount, export]
+      properties:
+        contractVersion: {type: string, enum: [handoff.v1]}
+        objectName: {type: string, description: '所选对象当前修订值form_t2_01_system_name安全提取；缺失、过长或控制字符时为空串但字段始终存在'}
+        confirmedLevel: {type: string, enum: [第一级, 第二级, 第三级, 第四级, 第五级], description: '仅保存草稿明确填写的完整等级字符串；不表示监管确认或官方定级，无匹配值省略'}
+        materialCount: {type: integer, minimum: 0, description: '本次导出两份主材料DOCX（备案表、定级报告）数量，不含兼容DOC'}
+        sheetCount: {type: integer, minimum: 0, maximum: 100, description: '所选对象在该修订的已保存表六条目数量，不含单元格正文'}
+        export: {"$ref": "#/components/schemas/FilingTaskHandoffExportSnapshot"}
+    FilingTaskHandoff:
+      type: object
+      additionalProperties: false
+      description: '不可变送审清单冻结详情。kind固定handoff_manifest，不是提交回执、正式受理、签章或审批结果'
+      required: [handoffId, kind, taskId, revision, objectIndex, resourceVersion, exportCheckId, inputDigest, resultDigest, manifest, createdAt]
+      properties:
+        handoffId: {type: string, format: uuid}
+        kind: {type: string, enum: [handoff_manifest]}
+        taskId: {type: string, format: uuid}
+        revision: {type: integer, format: int64, minimum: 1}
+        objectIndex: {type: integer, minimum: 0}
+        resourceVersion: {type: string}
+        exportCheckId: {type: string, format: uuid}
+        inputDigest: {type: string, pattern: '^[0-9a-f]{64}$', description: '等于manifest.export.inputDigest及被引用导出的输入摘要'}
+        resultDigest: {type: string, pattern: '^[0-9a-f]{64}$', description: '冻结manifest规范JSON的SHA-256'}
+        manifest: {"$ref": "#/components/schemas/FilingTaskHandoffManifest"}
+        createdAt: {type: string, format: date-time}
+    FilingTaskFactConfirmInput:
+      type: object
+      additionalProperties: false
+      required: [expectedRevision, operationId, fact, value]
+      properties:
+        expectedRevision: {type: integer, format: int64, minimum: 1, description: '必须等于当前任务修订；旧操作成功重放仍返回原回执'}
+        operationId: {type: string, maxLength: 128, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$', description: '按单位+操作者与save共用幂等域；事实请求使用独立事实域摘要，不能与普通save混用'}
+        fact: {type: string, maxLength: 64, pattern: '^[A-Za-z][A-Za-z0-9]{0,63}$', description: '必须等于当前固定资源版本guides发布的fact且目标字段组非空；平台不硬编码名单'}
+        value: {type: string, maxLength: 10000, description: '原样提交给助手本地校验并写入的字符串；不裁剪不修正，不接受NUL；失败不回显原值'}
+        objectIndex: {type: integer, minimum: 0, maximum: 1000000, description: '可选零基；非unit事实省略默认content.selected且必须在现有对象范围；unit事实忽略此定位（仍校验语法）'}
+    FilingTaskFactConfirmResult:
+      type: object
+      additionalProperties: false
+      required: [taskId, revision, fact, affectedFieldIds]
+      description: '紧凑不可变修订回执；不是完整任务详情，不含原值、内容、操作号或审计原文。affectedFieldIds为guide分组全部目标字段（字典序），即使无变化/重放也相同。'
+      properties:
+        taskId: {type: string, format: uuid}
+        revision: {type: integer, format: int64, minimum: 1, description: '成功新增修订号；无变化时为当前修订号，重放时为原操作结果修订号'}
+        fact: {type: string}
+        affectedFieldIds: {type: array, uniqueItems: true, items: {type: string}, description: '共享/跨对象/选定对象全部目标字段；仅表示确认应用范围，不表示所有字段旧值都不同'}
+    FilingTaskRefreshResourceVersionInput:
+      type: object
+      additionalProperties: false
+      required: [expectedRevision, operationId]
+      properties:
+        expectedRevision: {type: integer, format: int64, minimum: 1, description: '新操作必须等于当前任务修订；已成功旧操作重放仍返回原结果'}
+        operationId: {type: string, maxLength: 128, pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$', description: '与save等共用单位+操作者幂等域；事实请求摘要使用独立resource_refresh域，不包含助手最新版本'}
+    FilingTaskRefreshResourceVersionResult:
+      type: object
+      additionalProperties: false
+      description: '资源版本刷新紧凑结果。changed=true生成同内容新修订；changed=false当前已最新且无任何写入；重放返回原操作结果五字段。'
+      required: [taskId, revision, previousResourceVersion, resourceVersion, changed]
+      properties:
+        taskId: {type: string, format: uuid}
+        revision: {type: integer, format: int64, minimum: 1}
+        previousResourceVersion: {type: string, description: '刷新前任务版本；无变化时等于当前版本'}
+        resourceVersion: {type: string, description: 'changed=true时为平台从配置助手最新资源发现并确认的版本；无变化时为当前版本'}
+        changed: {type: boolean, description: 'true=生成新修订并更新任务版本；false=已最新无写入。重放旧成功操作仍为true并返回原revision/版本'}
+    FilingTaskGuidanceTurnInput:
+      type: object
+      additionalProperties: false
+      required: [expectedRevision]
+      properties:
+        expectedRevision: {type: integer, format: int64, minimum: 1, description: '必须等于任务当前修订；纯只读无operationId，过期409 revision_conflict，成功可安全重试'}
+        objectIndex: {type: integer, minimum: 0, maximum: 1000000, description: '零基对象下标；省略默认content.selected，提供时必须现有'}
+    GuidanceCounts:
+      type: object
+      additionalProperties: false
+      required: [applicable, pending, answered, deferred, urgent, required, optional]
+      properties:
+        applicable: {type: integer, minimum: 0, description: '三组问题总数'}
+        pending: {type: integer, minimum: 0, description: 'questions长度'}
+        answered: {type: integer, minimum: 0, description: 'answered长度'}
+        deferred: {type: integer, minimum: 0, description: 'deferred长度'}
+        urgent: {type: integer, minimum: 0, description: 'pending中priority=1数量'}
+        required: {type: integer, minimum: 0, description: 'pending中priority=2数量'}
+        optional: {type: integer, minimum: 0, description: 'pending中priority=3数量'}
+    GuidanceQuestion:
+      type: object
+      additionalProperties: false
+      required: [questionId, fieldId, stage, stageLabel, section, prompt, reason, reasonMessage, priority, required, state, answered, deferred]
+      description: '助手固定资源版本项目的只读问题计划项；options/codes只在当前guide提供时出现，factKey只在字段带fact时出现。平台不返回草稿答案。'
+      properties:
+        questionId: {type: string, description: '该问题稳定标识；三组之间唯一'}
+        fieldId: {type: string, description: '当前固定guides白名单字段；三组之间唯一'}
+        stage: {type: integer, minimum: 0, maximum: 4, description: '整数阶段下标，不是字符串：0业务介绍、1服务与访问、2云和移动、3承载数据、4影响分析，对齐前端stages'}
+        stageLabel: {type: string, description: '发布引导的阶段标签，非空'}
+        section: {type: string, description: '当前guide栏目，可空字符串'}
+        prompt: {type: string, description: '发布的问题文本，非空；仅供展示，不回写任务'}
+        reason: {type: string, enum: [deferred, same_fact_conflict, required_missing, optional_missing, answer_changed, basis_missing, answered]}
+        reasonMessage: {type: string, description: '原因说明，非空'}
+        priority: {type: integer, minimum: 0, maximum: 3, description: 'pending时1=urgent、2=required、3=optional；answered/deferred为0'}
+        required: {type: boolean}
+        factKey: {type: string, description: '可选，当前guide fact标识'}
+        options: {type: array, items: {type: string}, description: '可选，当前guide选项；不是平台写入值'}
+        codes: {type: array, items: {type: string}, description: '可选，当前guide选项代码'}
+        state: {type: string, enum: [pending, answered, deferred]}
+        answered: {type: boolean, description: '仅answered组为true'}
+        deferred: {type: boolean, description: '仅deferred组为true'}
+    FilingTaskGuidanceTurnResult:
+      type: object
+      additionalProperties: false
+      description: '当前任务固定修订的完整只读计划。taskId/revision为读取快照；不返回_guidanceState、答案草稿、写入建议或完成/通过标记。questions全是pending，answered/deferred为互斥归档；空questions不表示校验通过。'
+      required: [taskId, revision, objectIndex, contractVersion, guideVersion, guidanceVersion, resourceVersion, questions, answered, deferred, counts]
+      properties:
+        taskId: {type: string, format: uuid}
+        revision: {type: integer, format: int64, minimum: 1}
+        objectIndex: {type: integer, minimum: 0, description: '本次实际选定对象零基下标'}
+        contractVersion: {type: string, enum: [guidance-turn.v1]}
+        guideVersion: {type: string, description: '助手固定资源版本对应的指南版本'}
+        guidanceVersion: {type: string, description: '助手固定资源版本对应的访谈引导版本'}
+        resourceVersion: {type: string, description: '必须等于任务固定resourceVersion；不自动绑定最新'}
+        questions: {type: array, items: {"$ref": "#/components/schemas/GuidanceQuestion"}, description: '仅pending问题，按助手优先级顺序；可为空数组'}
+        answered: {type: array, items: {"$ref": "#/components/schemas/GuidanceQuestion"}, description: '已答问题，按助手顺序；可为空数组'}
+        deferred: {type: array, items: {"$ref": "#/components/schemas/GuidanceQuestion"}, description: '暂缓问题，按助手顺序；可为空数组'}
+        counts: {"$ref": "#/components/schemas/GuidanceCounts"}
+    FilingTaskUnarchiveInput:
+      type: object
+      additionalProperties: false
+      description: 必须为空JSON对象{}；恢复时间由服务端控制，客户端不能提供归属、修订、archivedAt或其他字段。
+      properties: {}
+    FilingTaskUnarchiveResult:
+      type: object
+      additionalProperties: false
+      required: [taskId, status, archivedAt, revision]
+      properties:
+        taskId: {type: string, format: uuid}
+        status: {type: string, enum: [active]}
+        archivedAt: {type: string, format: date-time, nullable: true, description: 恢复后固定为null}
+        revision: {type: integer, format: int64, minimum: 1, description: 当前修订号，恢复不增版}
+    FilingTaskDeepCheckCompareInput:
+      type: object
+      additionalProperties: false
+      required: [baseCheckId, currentCheckId]
+      properties:
+        baseCheckId: {type: string, format: uuid, description: '基准归档UUID；仅指定比较顺序，不强制时间先后'}
+        currentCheckId: {type: string, format: uuid, description: '另一归档UUID；忽略大小写后必须与base不同'}
+    FilingTaskDeepCheckCompareCoverage:
+      type: object
+      additionalProperties: false
+      required: [base, current]
+      properties:
+        base: {"$ref": "#/components/schemas/FilingTaskDeepCheckCoverage"}
+        current: {"$ref": "#/components/schemas/FilingTaskDeepCheckCoverage"}
+    FilingTaskDeepCheckPersistedIssue:
+      type: object
+      additionalProperties: false
+      required: [issueId, base, current, messageChanged]
+      properties:
+        issueId: {type: string, description: '两份均非空、各自唯一且精确相等的稳定ID'}
+        base: {"$ref": "#/components/schemas/FilingTaskDeepCheckIssue"}
+        current: {"$ref": "#/components/schemas/FilingTaskDeepCheckIssue"}
+        messageChanged: {type: boolean, description: '仅严格比较base.message与current.message原文；不表示其他字段不变或已修正'}
+    FilingTaskDeepCheckUncomparableIssue:
+      type: object
+      additionalProperties: false
+      required: [side, reason, issueId, issue]
+      properties:
+        side: {type: string, enum: [base, current]}
+        reason: {type: string, enum: [missing_issue_id, duplicate_issue_id, ambiguous_due_to_missing_issue_id]}
+        issueId: {type: string, description: '缺失/全空白时为empty string；重复/歧义时为原非空ID'}
+        issue: {"$ref": "#/components/schemas/FilingTaskDeepCheckIssue"}
+    FilingTaskDeepCheckCompareIssues:
+      type: object
+      additionalProperties: false
+      required: [resolved, persisted, added, uncomparable]
+      properties:
+        resolved: {type: array, items: {"$ref": "#/components/schemas/FilingTaskDeepCheckIssue"}, description: 'base唯一非空ID在current不存在且current无missing-ID条目；只表示上次问题本次未见'}
+        persisted: {type: array, items: {"$ref": "#/components/schemas/FilingTaskDeepCheckPersistedIssue"}, description: '按base出现顺序；同一稳定ID两份各自唯一'}
+        added: {type: array, items: {"$ref": "#/components/schemas/FilingTaskDeepCheckIssue"}, description: 'current唯一非空ID在base不存在且base无missing-ID条目'}
+        uncomparable: {type: array, items: {"$ref": "#/components/schemas/FilingTaskDeepCheckUncomparableIssue"}, description: '先base后current原顺序的不可安全分类occurrence；不参与前三组'}
+    FilingTaskDeepCheckCompareCounts:
+      type: object
+      additionalProperties: false
+      required: [resolved, persisted, added, uncomparable]
+      properties:
+        resolved: {type: integer, minimum: 0}
+        persisted: {type: integer, minimum: 0}
+        added: {type: integer, minimum: 0}
+        uncomparable: {type: integer, minimum: 0, description: '未能安全分类的issue occurrence条数，不等同唯一问题实体数'}
+    FilingTaskDeepCheckCompareQualifiers:
+      type: object
+      additionalProperties: false
+      required: [resolvedMeaning, persistedMeaning, notPassProof, matchingRule]
+      properties:
+        resolvedMeaning: {type: string}
+        persistedMeaning: {type: string}
+        notPassProof: {type: string}
+        matchingRule: {type: string}
+    FilingTaskDeepCheckCompare:
+      type: object
+      additionalProperties: false
+      description: '只读历史归档对比；没有passed/approved/score字段。resolved不代表已核实改正，空组/零counts不代表通过。'
+      required: [taskId, baseCheckId, currentCheckId, baseRevision, currentRevision, baseResourceVersion, currentResourceVersion, baseResultDigest, currentResultDigest, sameRevision, sameResourceVersion, sameObject, baseObjectIndex, currentObjectIndex, coverage, issues, counts, qualifiers, limitations]
+      properties:
+        taskId: {type: string, format: uuid}
+        baseCheckId: {type: string, format: uuid}
+        currentCheckId: {type: string, format: uuid}
+        baseRevision: {type: integer, format: int64, minimum: 1}
+        currentRevision: {type: integer, format: int64, minimum: 1}
+        baseResourceVersion: {type: string}
+        currentResourceVersion: {type: string}
+        baseResultDigest: {type: string, pattern: '^[0-9a-f]{64}$'}
+        currentResultDigest: {type: string, pattern: '^[0-9a-f]{64}$'}
+        sameRevision: {type: boolean}
+        sameResourceVersion: {type: boolean}
+        sameObject: {type: boolean}
+        baseObjectIndex: {type: integer, minimum: 0}
+        currentObjectIndex: {type: integer, minimum: 0}
+        coverage: {"$ref": "#/components/schemas/FilingTaskDeepCheckCompareCoverage"}
+        issues: {"$ref": "#/components/schemas/FilingTaskDeepCheckCompareIssues"}
+        counts: {"$ref": "#/components/schemas/FilingTaskDeepCheckCompareCounts"}
+        qualifiers: {"$ref": "#/components/schemas/FilingTaskDeepCheckCompareQualifiers"}
+        limitations: {type: array, items: {type: string}, description: '动态限定：跨对象不得当同对象修正结论、跨修订/资源、partial覆盖、存在uncomparable；数组可为空但绝不为null'}
+    FilingTaskDeepCheckJob:
+      type: object
+      additionalProperties: false
+      required: [jobId, taskId, revision, objectIndex, resourceVersion, status, cancelRequested, attempts, createdAt, updatedAt]
+      properties:
+        jobId: {type: string, format: uuid}
+        taskId: {type: string, format: uuid}
+        revision: {type: integer, format: int64, minimum: 1}
+        objectIndex: {type: integer, minimum: 0}
+        resourceVersion: {type: string}
+        status: {type: string, enum: [queued, running, succeeded, failed, cancelled]}
+        cancelRequested: {type: boolean}
+        checkId: {type: string, format: uuid}
+        errorCode: {type: string, enum: [assistant_unavailable, assistant_timeout, assistant_failed, reviewer_unavailable, reviewer_timeout, reviewer_failed, task_archived, task_unavailable, quota_exceeded, storage_unavailable, invalid_draft, worker_interrupted, internal_error]}
+        attempts: {type: integer, minimum: 0, maximum: 16}
+        createdAt: {type: string, format: date-time}
+        startedAt: {type: string, format: date-time}
+        finishedAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+    FilingTaskDeepCheckJobPage:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items: {type: array, items: {"$ref": "#/components/schemas/FilingTaskDeepCheckJob"}}
+        nextCursor: {type: string}
+    FilingTaskFormalLink:
+      type: object
+      additionalProperties: false
+      required: [linkId, taskId, objectIndex, filingId, systemName, organizationName, status, note, createdBy, createdAt]
+      properties:
+        linkId: {type: string, format: uuid}
+        taskId: {type: string, format: uuid}
+        objectIndex: {type: integer, minimum: 0}
+        filingId: {type: string, format: uuid}
+        systemName: {type: string, description: 当前正式办件公开系统名，改名不重写link}
+        organizationName: {type: string, description: 当前正式办件公开单位名，仅绑定校验使用可信会话Subject}
+        status: {type: string, description: 当前正式filing状态，只读快照不是提交回执}
+        note: {type: string, maxLength: 200}
+        createdBy: {type: string, format: uuid}
+        createdAt: {type: string, format: date-time}
+    FilingTaskFormalLinkPage:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items: {type: array, items: {"$ref": "#/components/schemas/FilingTaskFormalLink"}}
+    FilingTaskImportJob:
+      type: object
+      additionalProperties: false
+      required: [jobId, taskId, revision, objectIndex, resourceVersion, materialKind, fileName, fileDigest, status, cancelRequested, attempts, createdAt, updatedAt]
+      properties:
+        historySource: {$ref: '#/components/schemas/FilingHistorySource'}
+        jobId: {type: string, format: uuid}
+        taskId: {type: string, format: uuid}
+        revision: {type: integer, format: int64, minimum: 1}
+        objectIndex: {type: integer, minimum: 0}
+        resourceVersion: {type: string}
+        materialKind: {type: string, enum: [filing_form, classification_report]}
+        fileName: {type: string}
+        fileDigest: {type: string, pattern: '^[0-9a-f]{64}$'}
+        status: {type: string, enum: [queued, running, succeeded, failed, cancelled]}
+        cancelRequested: {type: boolean}
+        importId: {type: string, format: uuid}
+        errorCode: {type: string, enum: [reviewer_not_configured, extraction_busy, extraction_unavailable, extraction_timeout, extraction_failed, assistant_unavailable, assistant_timeout, assistant_failed, quota_exceeded, task_archived, task_unavailable, storage_unavailable, invalid_document, worker_interrupted, internal_error]}
+        attempts: {type: integer, minimum: 0, maximum: 16}
+        createdAt: {type: string, format: date-time}
+        startedAt: {type: string, format: date-time}
+        finishedAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+    FilingTaskImportJobPage:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items: {type: array, items: {"$ref": "#/components/schemas/FilingTaskImportJob"}}
+        nextCursor: {type: string}
   responses:
     PublicationAttachmentDownload:
       description: 文件或浏览器请求范围内的文件字节

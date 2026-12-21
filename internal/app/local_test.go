@@ -97,7 +97,7 @@ func TestLANBoundaries(t *testing.T) {
 	}
 }
 
-// TestAssetAndRouteFallback 检查业务深层路由与接口错误的返回格式。
+// TestAssetAndRouteFallback 用途 检查业务深层路由与接口错误的返回格式。
 // 参数 t 为测试上下文。
 // 返回值 无。
 func TestAssetAndRouteFallback(t *testing.T) {
@@ -122,6 +122,8 @@ func TestAssetAndRouteFallback(t *testing.T) {
 		{"/institution/directory/unrecognized", "no-store", 404},
 		{"/institution/publications/unrecognized", "no-store", 404},
 		{"/operator/workbench?organization=example", "no-cache", 200},
+		{"/operator/workbench/filing-assistant", "no-cache", 200},
+		{"/institution/workbench/filing-assistant", "no-store", 404},
 		{"/operator/workbench/unknown", "no-store", 404},
 		{"/supervisions", "no-cache", 200},
 		{"/material-expiries", "no-cache", 200},

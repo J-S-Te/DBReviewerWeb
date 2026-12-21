@@ -384,22 +384,16 @@ func parsePrecheckAuthorization(w http.ResponseWriter, r *http.Request) (string,
 		return "", false, false
 	}
 	external, images := string(input.External), string(input.Images)
-	if !validPrecheckConsent(external) || !validPrecheckConsent(images) ||
-		images == "true" && external != "true" {
+	authorized, validText := access.ExternalConsent(external)
+	imageConsent, validImages := access.ExternalConsent(images)
+	if !validText || !validImages || imageConsent && !authorized {
 		return "", false, false
 	}
-	if external == "true" {
+	if authorized {
 		actor, _ := access.Current(r.Context())
-		return actor.ID, images == "true", true
+		return actor.ID, imageConsent, true
 	}
 	return "", false, true
-}
-
-// validPrecheckConsent 用途 识别可省略的布尔授权，拒绝空值和其他类型。
-// 参数 input 为未经类型转换的 JSON 字面量。
-// 返回值 省略、true 或 false 时为真。
-func validPrecheckConsent(input string) bool {
-	return input == "" || input == "true" || input == "false"
 }
 
 // getHTTP 返回可用于页面轮询的精简预审数据。

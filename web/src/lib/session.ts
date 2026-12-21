@@ -23,6 +23,7 @@ export interface Session {
   pages: string[]
   menu: string[]
   permissions: string[]
+  wikiManagement?: boolean
 }
 
 export const session = shallowRef<Session | null>(null)

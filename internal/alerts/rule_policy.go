@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"grade-business/internal/access"
 )
 
 // RuleWindows 按列表和审核流程的相同配置确定备案超期日。
@@ -84,12 +86,22 @@ func normalizeRule(input *rulePolicy, haveEnabled bool) bool {
 // 参数 ctx、tx 控制并发写，input 为已解析的规则参数。
 // 返回值 校验通过为空，或范围失效及数据库错误。
 func checkRuleUnit(ctx context.Context, tx pgx.Tx, input rulePolicy) error {
+	districts := access.Districts(ctx)
+	if districts != nil {
+		if input.All || input.District == "" && input.UnitID == "" {
+			return errInvalid
+		}
+		if input.District != "" && !slices.Contains(districts, input.District) {
+			return errInvalid
+		}
+	}
 	if input.UnitID == "" {
 		return nil
 	}
 	var valid bool
-	err := tx.QueryRow(ctx, `SELECT status='active' AND merged_into_id IS NULL FROM directory_parties
-		WHERE id=$1 AND kind='unit' FOR SHARE`, input.UnitID).Scan(&valid)
+	var district string
+	err := tx.QueryRow(ctx, `SELECT status='active' AND merged_into_id IS NULL, btrim(district) FROM directory_parties
+		WHERE id=$1 AND kind='unit' FOR SHARE`, input.UnitID).Scan(&valid, &district)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return errInvalid
@@ -97,9 +109,38 @@ func checkRuleUnit(ctx context.Context, tx pgx.Tx, input rulePolicy) error {
 		return err
 	case !valid && input.Enabled:
 		return errConflict
+	case districts != nil && !slices.Contains(districts, district):
+		return errInvalid
 	default:
 		return nil
 	}
+}
+
+// ruleScopeAllowed 用途 核对既有规则是否属于当前区县账号的可见范围。
+// 参数 ctx 为请求会话，tx 为规则事务，input 为已保存的规则范围。
+// 返回值 可管理时为 nil；辖区外或全局规则按不存在处理，系统范围保持全量。
+func ruleScopeAllowed(ctx context.Context, tx pgx.Tx, input rulePolicy) error {
+	districts := access.Districts(ctx)
+	if districts == nil {
+		return nil
+	}
+	if input.All || input.District == "" && input.UnitID == "" {
+		return pgx.ErrNoRows
+	}
+	if input.District != "" && !slices.Contains(districts, input.District) {
+		return pgx.ErrNoRows
+	}
+	if input.UnitID != "" {
+		var district string
+		if err := tx.QueryRow(ctx, `SELECT btrim(district) FROM directory_parties
+			WHERE id=$1 AND kind='unit'`, input.UnitID).Scan(&district); err != nil {
+			return err
+		}
+		if !slices.Contains(districts, district) {
+			return pgx.ErrNoRows
+		}
+	}
+	return nil
 }
 
 // storeRule 以固定请求标识进行规则登记及并发幂等重放。
@@ -114,6 +155,9 @@ func (s *Service) storeRule(ctx context.Context, requestID string, input rulePol
 	err = pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
 		existing, err := loadRuleByRequest(ctx, tx, requestID, payload)
 		if !errors.Is(err, pgx.ErrNoRows) {
+			if err == nil {
+				err = ruleScopeAllowed(ctx, tx, existing.rulePolicy)
+			}
 			result = existing
 			return err
 		}
@@ -165,6 +209,9 @@ func (s *Service) updateRule(ctx context.Context, id string, expected int64, inp
 			return err
 		}
 		result, err = pgx.CollectOneRow(rows, pgx.RowToStructByPos[ruleRow])
+		if err == nil {
+			err = ruleScopeAllowed(ctx, tx, result.rulePolicy)
+		}
 		if err != nil || (result.rulePolicy == input && (expected == result.Version || expected+1 == result.Version)) {
 			return err
 		}

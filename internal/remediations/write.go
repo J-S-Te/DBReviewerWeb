@@ -124,7 +124,8 @@ func lockEligible(ctx context.Context, tx pgx.Tx, reportID string) error {
 		JOIN business_cases f ON f.id=r.filing_id WHERE r.id=$1
 		AND r.kind='report' AND r.status='approved' AND f.kind='filing' AND
 		f.status='approved' AND f.cancelled_at IS NULL AND ($2='' OR f.organization_name=$2)
-		FOR SHARE OF r,f`, reportID, organization).Scan(&id)
+		AND `+access.FilingDistrictScope("f.id", "$3", false)+`
+		FOR SHARE OF r,f`, reportID, organization, access.Districts(ctx)).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return errReport
 	}

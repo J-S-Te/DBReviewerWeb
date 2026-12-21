@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"grade-business/internal/access"
 	"grade-business/internal/cases"
 )
 
@@ -142,7 +143,9 @@ func (s *Service) downloadRenewal(w http.ResponseWriter, r *http.Request, seat s
 	  JOIN material_expiry_renewals rn ON rn.record_id=e.id
 	  WHERE `+bySeat+` AND e.id=$3 AND rn.id=$4
 	    AND NOT (`+originalOperator+`)
-	    AND ($1='' OR rn.status='approved' OR rn.audience=$1)`, seat.audience, seat.name, id, renewalID).
+	    AND ($1='' OR rn.status='approved' OR rn.audience=$1)
+	    AND `+access.FilingDistrictScope("COALESCE((SELECT c.filing_id FROM business_cases c WHERE c.id=e.case_id),e.case_id)", "$5", false),
+		seat.audience, seat.name, id, renewalID, access.Districts(r.Context())).
 		Scan(&item.ID, &item.Kind, &item.FileName, &item.Size, &item.UploadedAt, &key)
 	if err != nil {
 		return err

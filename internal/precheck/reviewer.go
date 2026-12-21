@@ -56,6 +56,8 @@ type reviewerFile struct {
 	Material Material `json:"-"`
 }
 type reviewerManifest struct {
+	correction      *filingcontract.CorrectionRequest
+	openCorrection  func(Material) (io.ReadCloser, error)
 	ReviewProfile   string                                         `json:"reviewProfile,omitempty"`
 	ResumeKey       string                                         `json:"resumeKey,omitempty"`
 	Level           int                                            `json:"level,omitempty"`
@@ -254,14 +256,22 @@ func reviewerFiles(items []Material) []reviewerFile {
 // 返回值 未能完成上传时的错误。
 func (r *independentReviewer) upload(ctx context.Context, w *multipart.Writer, id string, m reviewerManifest, prior *previousReview) error {
 	meta, err := json.Marshal(m)
-	if err != nil || len(meta) > 256<<10 || len(m.Attachments) > 32 {
+	copies := 1
+	if m.correction != nil {
+		copies = 2
+	}
+	if err != nil || len(meta) > 256<<10 || len(m.Attachments) > 32*copies {
 		return errReviewStream
 	}
 	if err = w.WriteField("manifest", string(meta)); err != nil {
 		return err
 	}
-	if prior != nil {
-		raw, err := json.Marshal(prior)
+	if prior != nil || m.correction != nil {
+		var payload any = prior
+		if m.correction != nil {
+			payload = m.correction
+		}
+		raw, err := json.Marshal(payload)
 		if err != nil || len(raw) > 32<<20 {
 			return errReviewStream
 		}
@@ -273,7 +283,7 @@ func (r *independentReviewer) upload(ctx context.Context, w *multipart.Writer, i
 			return err
 		}
 	}
-	left, documents := int64(200<<20), int64(80<<20)
+	left, documents := int64(copies)*(200<<20), int64(copies)*(80<<20)
 	for _, item := range m.Attachments {
 		name := filepath.Base(item.Material.FileName)
 		if name == "." || name == "" || item.ID == "" || strings.ContainsAny(name+item.ID, "\r\n\x00") {
@@ -283,7 +293,15 @@ func (r *independentReviewer) upload(ctx context.Context, w *multipart.Writer, i
 		if err != nil {
 			return err
 		}
-		source, err := r.files.OpenReviewAttachment(ctx, id, item.Material)
+		var source io.ReadCloser
+		if m.correction != nil {
+			if m.openCorrection == nil {
+				return errReviewStream
+			}
+			source, err = m.openCorrection(item.Material)
+		} else {
+			source, err = r.files.OpenReviewAttachment(ctx, id, item.Material)
+		}
 		if err != nil {
 			return err
 		}
