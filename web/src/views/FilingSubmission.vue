@@ -97,8 +97,11 @@ watch([() => props.audience, scope, () => route.fullPath], async (_, __, onClean
         return
       }
       const editable = ['draft', 'returned', 'withdrawn'].includes(linked.status)
+      // 清单只能绑定首次送审；已提交过的 returned/withdrawn 原办件只进入补正/重提流程，不能再携带已消费的清单引用。
+      // 仅尚未提交的 draft 可保留首次绑定的 taskId/handoffId；无法确认消费状态的非草稿状态一律保守不带。
+      const firstDraftSubmission = linked.status === 'draft'
       await router.replace({ path: listPath.value + '/' + linked.filingId,
-        query: { ...scopeQuery.value, ...(editable ? ref : {}) } })
+        query: { ...scopeQuery.value, ...(editable && firstDraftSubmission ? ref : {}) } })
       if (!request.signal.aborted) bindingError.value = '该对象已关联办件，请从办理列表进入原办件。'
       return
     }
