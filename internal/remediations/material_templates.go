@@ -7,6 +7,8 @@ import (
 	"mime"
 	"net/http"
 	"time"
+
+	"grade-business/internal/access"
 )
 
 const (
@@ -40,14 +42,15 @@ const activeTemplateReport = `r.status='approved' AND f.status='approved' AND f.
 // 返回值 可下载时为 nil，否则返回不可见或读取错误。
 func (s *Service) templateScope(ctx context.Context, id string, byReport bool) error {
 	source := joins + ` WHERE p.id=$1 AND ($2='' OR COALESCE(p.frozen_organization_name,f.organization_name)=$2)`
+	scope := ` AND ` + access.FilingDistrictScope("f.id", "$3", false)
 	if byReport {
 		source = `FROM business_cases r JOIN business_cases f ON f.id=r.filing_id AND f.kind='filing'
 			WHERE r.id=$1 AND r.kind='report'
 			AND ($2='' OR (f.organization_name=$2 AND ` + newestReport + `))`
 	}
 	var allowed bool
-	err := s.db.QueryRow(ctx, "SELECT EXISTS(SELECT 1 "+source+" AND "+activeTemplateReport+")",
-		id, operatorOrganization(ctx)).Scan(&allowed)
+	err := s.db.QueryRow(ctx, "SELECT EXISTS(SELECT 1 "+source+scope+" AND "+activeTemplateReport+")",
+		id, operatorOrganization(ctx), access.Districts(ctx)).Scan(&allowed)
 	if err == nil && !allowed {
 		return errNotFound
 	}

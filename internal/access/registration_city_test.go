@@ -14,13 +14,13 @@ import (
 func TestRegistrationAreasByCity(t *testing.T) {
 	handler := New(nil).Protect(http.NewServeMux())
 	for _, tc := range []struct {
-		query, prefix, firstCode string
-		count                    int
+		query, prefix, firstLabel string
+		count                     int
 	}{
-		{"?city=ningbo", "3302", "330200", 11},
-		{"?city=quzhou", "3308", "330800", 7},
-		{"?city=taizhou", "3310", "331000", 10},
-		{"", "", "330800", 28},
+		{"?city=ningbo", "3302", "宁波市本级", 11},
+		{"?city=quzhou", "3308", "衢州市本级", 7},
+		{"?city=taizhou", "3310", "台州市本级", 10},
+		{"", "", "衢州市本级", 28},
 	} {
 		rec := httptest.NewRecorder()
 		path := authRoot + "/operator-registrations/areas" + tc.query
@@ -31,8 +31,8 @@ func TestRegistrationAreasByCity(t *testing.T) {
 		if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &body) != nil {
 			t.Fatalf("%s 返回 %d，无法读取行政归属", path, rec.Code)
 		}
-		if len(body.Items) != tc.count || body.Items[0].Code != tc.firstCode {
-			t.Errorf("%s 期望从%s开始的 %d 个选项，实际 %d 个", path, tc.firstCode, tc.count, len(body.Items))
+		if len(body.Items) != tc.count || body.Items[0].Label != tc.firstLabel {
+			t.Errorf("%s 期望从%s开始的 %d 个选项，实际 %d 个", path, tc.firstLabel, tc.count, len(body.Items))
 			continue
 		}
 		for _, area := range body.Items {
@@ -78,8 +78,8 @@ func TestRegistrationCityMatchesArea(t *testing.T) {
 		{`"areaCode":null`, true},
 	} {
 		input := registrationInput{
-			UnitName: "注册测试单位", CreditCode: "91000000FAKE00001F",
-			ContactName: "测试联系人", Phone: "13" + strings.Repeat("0", 9), Username: "test-user",
+			UnitName: "注册测试单位", CreditCode: "91331002MA1000001R",
+			ContactName: "测试联系人", Phone: "13800000000", Username: "test-user",
 			Password: privacyTestPassword,
 		}
 		if err := json.Unmarshal([]byte("{"+tc.fields+"}"), &input); err != nil {

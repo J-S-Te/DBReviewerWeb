@@ -17,11 +17,11 @@ func TestOperatorRegistrationConflictOnIsolatedDB(t *testing.T) {
 	hit := accessRequest(t, handler)
 	local := registrationReviewer(t, db, "330203")
 	foreign := registrationReviewer(t, db, "330800")
-	county := registrationReviewer(t, db, "330825")
-	code := registrationCredit(t, "330825")
+	county := registrationReviewer(t, db, "330824")
+	code := registrationCredit(t, "330824")
 	var unit string
 	err := db.QueryRow(t.Context(), `INSERT INTO directory_parties(kind,scope_name,name,code,district)
-		VALUES ('unit','异地名录单位','异地名录单位',$1,'龙游县') RETURNING id::text`, code).Scan(&unit)
+		VALUES ('unit','异地名录单位','异地名录单位',$1,'开化县') RETURNING id::text`, code).Scan(&unit)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,7 +35,7 @@ func TestOperatorRegistrationConflictOnIsolatedDB(t *testing.T) {
 	input["cityCode"], input["areaCode"] = "330200", "330200"
 	first := submitRegistration(t, hit, input)
 	// 显式复原旧版记录的核定区划，防止只修复新申请。
-	if _, err := db.Exec(t.Context(), "UPDATE operator_registrations SET area_code='330825' WHERE id=$1",
+	if _, err := db.Exec(t.Context(), "UPDATE operator_registrations SET area_code='330824' WHERE id=$1",
 		first.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +53,7 @@ func TestOperatorRegistrationConflictOnIsolatedDB(t *testing.T) {
 	assertConflictDecision(t, hit, first, detail, admin, city, foreign, county, local)
 	var unchanged bool
 	err = db.QueryRow(t.Context(), `SELECT count(*)=1 AND bool_and(a.username='existing-operator'
-		AND p.district='龙游县' AND p.name='异地名录单位') FROM directory_parties p
+		AND p.district='开化县' AND p.name='异地名录单位') FROM directory_parties p
 		JOIN access_accounts a ON a.subject_id=p.id WHERE p.id=$1`, unit).Scan(&unchanged)
 	if err != nil || !unchanged {
 		t.Fatal("冲突申请改变了原单位或账号", err)
@@ -142,7 +142,7 @@ func assertConflictInbox(t *testing.T, hit requestAccess, actor *http.Cookie, id
 	}
 	row := page.Items[0]
 	if row.ID != id || row.AreaCode != area || row.PendingCount != count || !row.ReviewConflict ||
-		strings.Contains(string(body), "龙游县") || strings.Contains(string(body), "异地名录单位") {
+		strings.Contains(string(body), "开化县") || strings.Contains(string(body), "异地名录单位") {
 		t.Fatal("冲突标记、辖区、分组或数据隔离错误")
 	}
 }

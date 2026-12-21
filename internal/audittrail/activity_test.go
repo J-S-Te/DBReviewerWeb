@@ -20,3 +20,19 @@ func TestParseActivityFilter(t *testing.T) {
 		t.Error("导出筛选不应接受 cursor")
 	}
 }
+
+// TestBusinessFilters 用途 验证列表与导出使用相同的业务参数校验。
+// 参数 t 为测试上下文。
+// 返回值 无，合法筛选失效或非法筛选被接受时失败。
+func TestBusinessFilters(t *testing.T) {
+	for _, paged := range []bool{true, false} {
+		if _, err := parseActivityFilter("businessType=reports&caseNumber=R-01&q=x", paged); err != nil {
+			t.Fatal(err)
+		}
+		for _, raw := range []string{"caseNumber=x&caseNumber=y", "businessType=invalid", "businessType=reports&businessType=reports", "caseNumber=a%0Ab", "caseNumber=%ff"} {
+			if _, err := parseActivityFilter(raw, paged); err == nil {
+				t.Errorf("非法查询 %s", raw)
+			}
+		}
+	}
+}

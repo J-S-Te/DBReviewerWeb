@@ -52,3 +52,4 @@ test('人工复核后的有效结论进入补正告知单：确认升为缺陷�
   assert.deepEqual(entries.defects.map(item => item.title), ['表与报告的定级时间', '文字质量'])
   assert.deepEqual(entries.pending.map(item => item.title), ['其他待核'])
 })
+

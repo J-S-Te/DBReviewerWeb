@@ -14,6 +14,8 @@ import (
 
 // Service 持有备案、测评和附件的持久化条件。
 type Service struct {
+	correctionReview correctionReviewer
+	handoffs         FilingHandoffBinder
 	db               *pgxpool.Pool
 	attachmentDir    string
 	filingWordCache  string

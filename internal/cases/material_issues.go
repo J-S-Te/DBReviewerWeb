@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"grade-business/internal/access"
 	"grade-business/internal/reviewinbox"
 )
 
@@ -79,6 +80,7 @@ var materialIssueListSQL = `
 	  AND ($3='all' OR ($3='open' AND i.closed_at IS NULL) OR ($3='closed' AND i.closed_at IS NOT NULL))
 	  AND ($4='' OR i.case_kind=$4) AND ($5::uuid IS NULL OR i.id=$5)
 	  AND ($6::bigint=0 OR i.sequence<$6)
+	  AND ($1<>'regulator' OR ` + access.FilingDistrictScope("COALESCE(c.filing_id,c.id)", "$8", false) + `)
 	ORDER BY i.sequence DESC LIMIT 21
 `
 
@@ -87,7 +89,7 @@ var materialIssueListSQL = `
 // 返回值 一页精简的异常记录或数据库错误。
 func (s *Service) listMaterialIssues(ctx context.Context, filter materialIssueFilter) (materialIssuePage, error) {
 	rows, err := s.db.Query(ctx, materialIssueListSQL, filter.audience, filter.name, filter.status,
-		filter.caseKind, filter.id, filter.before, operatorUnitID(ctx))
+		filter.caseKind, filter.id, filter.before, operatorUnitID(ctx), access.Districts(ctx))
 	if err != nil {
 		return materialIssuePage{}, err
 	}

@@ -93,6 +93,10 @@ type versionInput struct {
 }
 
 type reviewInput struct {
+	AuthorizeRecheckText bool `json:"authorizeRecheckText,omitempty"`
+	handoff              FilingHandoffRef
+	CorrectionItems      []correctionItem `json:"correctionItems,omitempty"`
+	response             *correctionResponse
 	versionInput
 	Decision            string `json:"decision"`
 	Comment             string `json:"comment"`
@@ -109,13 +113,17 @@ type mutation struct {
 }
 
 type reviewEvent struct {
-	Action            string                 `json:"action"`
-	FromStatus        string                 `json:"fromStatus"`
-	ToStatus          string                 `json:"toStatus"`
-	Operator          string                 `json:"operator"`
-	Comment           string                 `json:"comment,omitempty"`
-	OccurredAt        time.Time              `json:"occurredAt"`
-	DirectorySnapshot *directoryref.Snapshot `json:"directorySnapshot,omitempty"`
+	Version            int64                     `json:"version,omitempty"`
+	CorrectionItems    []correctionItem          `json:"correctionItems,omitempty"`
+	CorrectionResponse *correctionResponse       `json:"correctionResponse,omitempty"`
+	Submission         *filingSubmissionSnapshot `json:"submission,omitempty"`
+	Action             string                    `json:"action"`
+	FromStatus         string                    `json:"fromStatus"`
+	ToStatus           string                    `json:"toStatus"`
+	Operator           string                    `json:"operator"`
+	Comment            string                    `json:"comment,omitempty"`
+	OccurredAt         time.Time                 `json:"occurredAt"`
+	DirectorySnapshot  *directoryref.Snapshot    `json:"directorySnapshot,omitempty"`
 }
 
 type listQuery struct {

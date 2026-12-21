@@ -50,7 +50,7 @@ func (h endpoint) submitFilingMaterialsHTTP(w http.ResponseWriter, r *http.Reque
 		respondError(w, err)
 		return
 	}
-	parts, err := filingSubmissionParts(r.MultipartForm.File, institution == "")
+	parts, err := filingSubmissionParts(r.MultipartForm.File, institution == "" && fields.handoff.HandoffID == "")
 	if err != nil {
 		respondError(w, err)
 		return
@@ -66,6 +66,9 @@ func filingSubmissionFields(values map[string][]string, institution, organizatio
 	required := []string{"requestId", "systemName", "level"}
 	if institution != "" {
 		required = append(required, "organizationName")
+	}
+	if institution == "" && (values["taskId"] != nil || values["handoffId"] != nil) {
+		required = append(required, "taskId", "handoffId")
 	}
 	if len(values) != len(required) {
 		return saveFields{}, ErrInvalid
@@ -87,6 +90,12 @@ func filingSubmissionFields(values map[string][]string, institution, organizatio
 	}, false, institution != "")
 	// UUID 字母大小写等价，同一标识必须使用同一把事务锁。
 	fields.requestedID = strings.ToLower(values["requestId"][0])
+	if values["taskId"] != nil {
+		if !validID(values["taskId"][0]) || !validID(values["handoffId"][0]) {
+			return saveFields{}, ErrInvalid
+		}
+		fields.handoff = FilingHandoffRef{TaskID: strings.ToLower(values["taskId"][0]), HandoffID: strings.ToLower(values["handoffId"][0])}
+	}
 	return fields, err
 }
 
@@ -177,6 +186,9 @@ func (s *Service) submitFilingMaterials(ctx context.Context, fields saveFields, 
 	}
 	previous, err := priorFilingSubmission(ctx, tx, fields, institution, files)
 	if !errors.Is(err, pgx.ErrNoRows) {
+		if err == nil && institution == "" {
+			err = checkSubmissionReplay(ctx, tx, fields)
+		}
 		return previous, err == nil, err
 	}
 	draft, err := createCaseInTx(ctx, tx, filing, fields, institution)
@@ -190,7 +202,7 @@ func (s *Service) submitFilingMaterials(ctx context.Context, fields saveFields, 
 	}
 	item, err := s.changeStatusInTx(ctx, tx, filing, draft.ID, reviewInput{
 		versionInput: versionInput{ExpectedVersion: draft.Version + int64(len(files))},
-		Decision:     submit, institution: institution,
+		Decision:     submit, institution: institution, handoff: fields.handoff,
 	})
 	if err != nil {
 		return mutation{}, false, err

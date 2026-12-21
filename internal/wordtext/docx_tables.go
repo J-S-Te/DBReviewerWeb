@@ -47,7 +47,13 @@ type tableReader struct {
 	table      *Table
 	cell       *TableCell
 	headerRows []bool
+	overflow   bool
 }
+
+const (
+	maxTableColumns = 256
+	maxTableCells   = 100000
+)
 
 // start 用途 在正文的顶层表格中记录物理单元格及其直接背景色。
 // 参数 node 为当前 XML 元素，state 提供正文层级和已读段落。
@@ -110,10 +116,37 @@ func (r *tableReader) end(name xml.Name, state *paragraphReader) {
 		r.cell = nil
 	case depth == position.depth:
 		r.table.RepeatedHeaders = repeatedTableHeaders(r.table.Rows, r.headerRows)
+		if !tableGridWithinLimits(r.table.Rows) {
+			r.overflow = true
+			r.table = nil
+			return
+		}
 		r.table.Grid = expandTableGrid(r.table.Rows)
 		r.tables = append(r.tables, *r.table)
 		r.table = nil
 	}
+}
+
+// tableGridWithinLimits 用途 在展开 gridSpan/vMerge 前估算列宽与逻辑格数，拒绝异常表格占用无界内存。
+// 参数 rows 为物理表格行。
+// 返回值 不超过列数与总格数上限时为真。
+func tableGridWithinLimits(rows [][]TableCell) bool {
+	if len(rows) > maxTableCells {
+		return false
+	}
+	width := 0
+	for _, row := range rows {
+		columns := 0
+		for _, cell := range row {
+			span := max(cell.ColumnSpan, 1)
+			if span > maxTableColumns || columns+span > maxTableColumns {
+				return false
+			}
+			columns += span
+		}
+		width = max(width, columns)
+	}
+	return len(rows)*width <= maxTableCells
 }
 
 func expandTableGrid(rows [][]TableCell) [][]GridCell {

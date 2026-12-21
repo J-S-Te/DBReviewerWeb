@@ -7,6 +7,7 @@ import { precheckFocusEvidence } from '../lib/precheckFocus'
 import { stageFilingCorrectionDraft } from '../lib/filingCorrectionDraft'
 import { hasPermission } from '../lib/session'
 import FilingMaterialReview from '../components/FilingMaterialReview.vue'
+import FilingCorrectionRecheck from '../components/FilingCorrectionRecheck.vue'
 import PrecheckBatch from '../components/PrecheckBatch.vue'
 import PrecheckPanel from '../components/PrecheckPanel.vue'
 
@@ -89,6 +90,8 @@ onBeforeUnmount(() => request?.abort())
   </p>
   <p v-else-if="!record" class="hint-row" role="status">正在读取备案材料…</p>
   <p v-if="correctionFailure" class="form-message error-message" role="alert">{{ correctionFailure }}</p>
+  <FilingCorrectionRecheck v-if="record && hasPermission('admin.grade.filing.audit')"
+    :key="path + ':' + record.version" :path="path" compact />
   <PrecheckPanel v-if="record" :path="path" :revision="revision" v-slot="precheck">
     <PrecheckBatch v-if="precheck.job?.id && precheck.job.status !== 'succeeded'"
       :key="precheck.job.id" :job-id="precheck.job.id" />

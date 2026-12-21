@@ -8,9 +8,27 @@
 
 M8 AI 智能审核支持合并运行，也可[独立构建与部署](../review/report-review-independent-release.md)。会话、角色与维护入口见 [接入说明](../review/AI_REVIEW_INTEGRATION.md)。
 
+## Gitea 合并前检查
+
+内网 PR 在独立检出目录运行 `deploy/ci-web.sh check`。按锁文件安装依赖后，依次执行前端测试、类型检查、平台构建和独立报告审核构建。合并后复用同一个脚本的 `release` 模式，只生成该提交的平台发布资源。Node 归档先校验固定摘要再复用，损坏时重新获取并校验。pnpm 优先读取内容缓存，各任务独立安装依赖，不复用其他提交的构建产物。
+
+`deploy/ci-report-review.sh` 使用一次性 PostgreSQL 实例验证独立审核路由、登录权限、原件上传、任务生命周期和审计查询范围。每项都必须有明确的通过结果。非特权运行器优先使用本机 initdb 和 pg_ctl 创建私有套接字，否则使用本机已缓存的 PostgreSQL 14 至 17 Alpine 镜像和随机回环端口。测试不读取业务库配置。
+
+运行器需要 Python 3、OpenSSL、xz 和 util-linux 的 flock。缺少 C 编译器时，`deploy/ci-tools.sh` 在任务私有目录准备 Zig CC。没有本机数据库工具和可用缓存镜像时，非特权运行器在临时目录准备 PostgreSQL 16。两类工具均按架构核验固定 SHA-256 后解压，任务退出时清理，不更改系统软件。工具缺失、校验失败或隔离条件不足时检查失败，不能跳过竞态检查。
+
+`deploy/lan-rollback_test.sh` 用临时目录和模拟的服务管理命令执行与发布共用的退出逻辑。覆盖首次部署、切换前失败、恢复旧版本、服务恢复失败时保留备份等情况。独立报告审核另运行 `deploy/report-review-test_test.sh`。真实发布继续由内网主线合并触发。
+
 ## Gitea 发布到 Ubuntu
 
 除只更新文档、设计或备案模板外，推送到 `main` 后，`ubuntu-vm` Runner 构建触发该次发布的提交。前端使用 `web/package.json` 声明的 pnpm 版本和锁文件，和 Go 二进制一起发布。Runner 需要 Git、Go、curl、iproute2、flock 和 systemd 操作权限。缺少 Node.js 24 或 Corepack 时，流水线下载并校验固定版本的 Node.js 构建包，解压到临时工作目录。首次部署使用 Docker Compose v2 和 OpenSSL 初始化数据库。
+
+内网知识服务为可选组件。先通过独立 Knowledge_Wiki 仓库的 Gitea 流水线发布 V5.1.0，再运行平台主线发布。`deploy/lan-wiki.sh` 校验服务二进制、回环监听、专用凭据与实际进程配置。两份配置位于 `/opt/knowledge-wiki`，仅 root 可读写，模式 0600。
+
+- `operator.env` 提供 `FILING_WIKI_URL` 和 `FILING_WIKI_TOKEN`。运营者只能在填报助手中提问、回查本人引文并提交反馈。
+- `maintenance.env` 只提供 `KW_MAINTENANCE_TOKEN`。知识库列表按登录响应中的 `wikiManagement` 显示「备案知识库管理」。直接进入 `/knowledge-wiki/manage` 时先校验平台登录。每次请求重新核对会话、改密状态和 `admin.agent.kb.edit`，监管人员录入、系统管理员复核，其他身份无权限。
+- 服务端仅向指定的同机 Wiki 转交账号标识和平台角色。不传浏览器 Cookie、客户端身份头和发布凭据。发布人由知识库独立管理。原平台知识条目和 Wiki 原件不自动互相导入。未配置 Wiki 时保留原有功能。切换时已接入的服务身份、配置或权限探针不符则停止发布或回退。
+
+2026 年 12 月 20 日使用本机两名维护人员实测登录直达、菜单跳转、会话身份、录入、核验、独立发布及撤销。两家模拟运营单位分别验证受限入口、反馈、引文隔离和表六持久化。线上只核对发布版本、资源、配置、登录跳转及权限，不向业务库写入测试数据。
 
 下载不稳定的 Runner 可将对应架构的 Node.js 官方归档放在 `/opt/grade-business/.ci-cache/node`。流水线使用与在线下载相同的 SHA-256 校验，校验通过后才复用缓存。
 
@@ -204,6 +222,10 @@ PDF 文字提取需要应用进程的 `PATH` 包含 Poppler 的 `pdfinfo`、`pdf
 两个进程通过受保护的 HTTP 接口通信，审核服务无需访问平台数据库或附件目录。
 
 ### 配置与启动
+
+内网发布沿用 [审核服务接入配置](../../deploy/reviewer.env.example)。
+平台从受限的 `reviewer.env` 读取 `REVIEW_SERVICE_URL` 和 `REVIEW_SERVICE_TOKEN`。
+切换前和上线后都要核验独立备案审核服务。报告审核默认仍由平台提供。
 
 GitHub 测试环境按 [独立服务切换说明](filing-reviewer.md) 选择审核实例。
 平台从 `FILING_REVIEWER_ROUTE` 指定的只读绝对路径读取当前版本和回环端口。

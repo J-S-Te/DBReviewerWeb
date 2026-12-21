@@ -9,6 +9,7 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/hex"
 	"errors"
 )
 
@@ -101,6 +102,18 @@ func (p *Protector) Decrypt(scope string, envelope []byte) ([]byte, error) {
 		return nil, errEnvelope
 	}
 	return plaintext, nil
+}
+
+// KeyFingerprint 返回可公开持久化的密钥配置指纹：绑定RSA公钥摘要与独立索引密钥的HMAC-SHA-256，不包含私钥或索引原文，也不能反推密钥。
+func (p *Protector) KeyFingerprint() string {
+	if p == nil || p.private == nil || p.private.N == nil {
+		return ""
+	}
+	publicDigest := sha256.Sum256(x509.MarshalPKCS1PublicKey(&p.private.PublicKey))
+	mac := hmac.New(sha256.New, p.indexKey[:])
+	mac.Write([]byte("grade-business/protector/key-fingerprint/v1\x00"))
+	mac.Write(publicDigest[:])
+	return hex.EncodeToString(mac.Sum(nil))
 }
 
 // Lookup 生成指定字段的不可逆精确查询索引。

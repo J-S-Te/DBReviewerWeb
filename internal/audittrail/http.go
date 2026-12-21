@@ -23,11 +23,13 @@ func (s *Service) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/audit/export", s.handleExport)
 }
 
-// handleList 验证筛选并按时间游标返回审计活动。
+// handleList 用途 校验统一审计列表和分页条件并返回结果。
+// 参数 w 为响应，r 为携带访问范围与筛选条件的请求。
+// 返回值 无，参数或读取异常通过 HTTP 状态和提示返回。
 func (s *Service) handleList(w http.ResponseWriter, r *http.Request) {
 	filters, err := parseActivityFilter(r.URL.RawQuery, true)
 	if err != nil {
-		httpx.Error(w, 400, "invalid_input", "请核对审计类别、结果、关键词和分页条件。")
+		httpx.Error(w, 400, "invalid_input", "请核对审计筛选和分页条件，编号和关键词各不超过 120 个字符。")
 		return
 	}
 	result, err := s.listActivity(r.Context(), filters)
