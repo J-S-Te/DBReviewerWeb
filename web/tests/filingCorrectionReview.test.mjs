@@ -389,25 +389,29 @@ test('已成功读取空历史的旧办件允许重提，读取失败依然暂�
 const taskId = '31313131-aaaa-4111-8111-000000000001'
 const handoffId = '31313131-bbbb-4111-8111-000000000002'
 
-test('运营者选定清单后提示核对原件，确认后答复和清单随原案送审，不附带其余参数', async t => {
+test('运营者已退回原办件即使直链残留旧清单也只提交逐项答复，不再发送 handoffId/taskId 并明确说明忽略', async t => {
   const { router, all, button, submit, state, root } = await mount(t, 'operator')
   await router.push({ path: '/operator/filings/case-a', query: { organization: 'unit', handoffId, taskId, extra: 'x' } })
   await setImmediate()
-  assert.match(text(root), /请先.*替换.*材料/)
+  assert.match(text(root), /当前原办件不是尚未提交的首次草稿，已忽略 URL 中残留的旧送审清单引用.*退回补正时仅提交逐项答复/)
+  assert.doesNotMatch(text(root), /提交后将关联所选送审清单/)
   for (const input of all('textarea')) input.props['onUpdate:modelValue']('已按要求换件')
   await nextTick()
   button('重新提交').props.onClick()
   await nextTick()
-  assert.match(text(all('dialog').find(node => node.open)), /关联.*清单/u)
+  const dialog = text(all('dialog').find(node => node.open))
+  assert.match(dialog, /将一并送审 2 项补正答复/)
+  assert.doesNotMatch(dialog, /关联.*清单/u)
   assert.equal(state.writes.length, 0)
   await submit()
   assert.deepEqual(state.writes, [['/api/v1/operator/filings/case-a/submit?organization=unit',
-    { expectedVersion: 5, handoffId, taskId, correctionResponse: { returnVersion: 4, answers: [
+    { expectedVersion: 5, correctionResponse: { returnVersion: 4, answers: [
       { itemIndex: 0, reply: '已按要求换件' }, { itemIndex: 1, reply: '已按要求换件' },
     ] } }]])
+  assert.equal('taskId' in state.writes[0][1] || 'handoffId' in state.writes[0][1], false)
 })
 
-test('运营者清单不完整时阻断提交，机构端忽略清单参数', async t => {
+test('已提交原办件忽略损坏旧清单引用仍可重提；机构端忽略清单参数', async t => {
   for (const audience of ['operator', 'institution']) {
     await t.test(audience, async child => {
       const { router, button, state, refresh, submit, root } = await mount(child, audience)
@@ -417,9 +421,12 @@ test('运营者清单不完整时阻断提交，机构端忽略清单参数', as
       await router.push({ path: '/' + audience + '/filings/case-a', query })
       await setImmediate()
       if (audience === 'operator') {
-        assert.match(text(root), /清单.*无效/)
-        assert.ok(button('重新提交').props.disabled)
-        assert.equal(state.writes.length, 0)
+        assert.match(text(root), /已忽略 URL 中残留的旧送审清单引用/)
+        assert.equal(button('重新提交').props.disabled, false)
+        button('重新提交').props.onClick()
+        await nextTick()
+        await submit()
+        assert.deepEqual(state.writes, [['/api/v1/operator/filings/case-a/submit?organization=unit', { expectedVersion: 5 }]])
       } else {
         assert.equal(button('重新提交').props.disabled, false)
         button('重新提交').props.onClick()

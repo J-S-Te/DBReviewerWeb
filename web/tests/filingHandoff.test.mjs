@@ -1,6 +1,6 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
-import {handoffReference} from '../src/lib/filingHandoff.ts'
+import {handoffReference, handoffForSubmission} from '../src/lib/filingHandoff.ts'
 
 test('正式入口区分普通提交、合法清单和损坏或重复的引用', () => {
  const taskId = '02e1372f-cd31-46e0-ac18-7c494cf9a6a3'
@@ -9,6 +9,17 @@ test('正式入口区分普通提交、合法清单和损坏或重复的引用',
  assert.deepEqual(handoffReference({taskId,handoffId}),{taskId,handoffId})
  for (const bad of [{taskId},{handoffId},{taskId,handoffId:[handoffId,handoffId]},{taskId,handoffId:'../a'}]){
   assert.equal(handoffReference(bad),null)
+ }
+})
+
+test('只有服务端确认未提交的 draft 首次提交可携带 handoff；returned/withdrawn/未知状态保守不带且损坏引用不阻断重提', () => {
+ const raw = { taskId: '02e1372f-cd31-46e0-ac18-7c494cf9a6a3', handoffId: 'f9aa29ff-1fc1-4335-88a9-87c052e24bb7' }
+ assert.deepEqual(handoffForSubmission('draft', raw), raw, 'draft 保留首次绑定 taskId/handoffId')
+ assert.equal(handoffForSubmission('draft', null), null, 'draft 的损坏引用仍阻断首次绑定，不能静默降级')
+ assert.equal(handoffForSubmission('draft', undefined), undefined)
+ for (const status of ['returned', 'withdrawn', 'pending_initial', 'pending_final', 'approved', undefined, '']) {
+  assert.equal(handoffForSubmission(status, raw), undefined, String(status) + ' 不发送已消费/无法确认未消费的 handoff')
+  assert.equal(handoffForSubmission(status, null), undefined, String(status) + ' 的损坏旧引用不阻断普通重提')
  }
 })
 
