@@ -9358,6 +9358,41 @@ paths:
                 "$ref": "#/components/schemas/FilingAssistantResources"
         default:
           description: 会话、角色、助手未启用或下游错误
+  "/operator/filing-assistant/knowledge/filing-topics":
+    get:
+      servers: [{url: /api}]
+      operationId: operatorAssistantFilingTopics
+      summary: 运营者读取当前已发布填报主题
+      description: 只接受已绑定单位的登录身份，无参数无正文，不创建问答或引用。
+      responses:
+        '200':
+          description: 已生效的本地匹配目录
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [catalogVersion, knowledgeReleaseId, items]
+                properties:
+                  catalogVersion: {type: string}
+                  knowledgeReleaseId: {type: string, format: uuid, nullable: true}
+                  items:
+                    type: array
+                    maxItems: 256
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [key, revision, title, question, fields]
+                      properties:
+                        key: {type: string}
+                        revision: {type: integer}
+                        title: {type: string}
+                        question: {type: string}
+                        fields: {type: array, items: {type: string}}
+        '400': {description: 禁止查询参数和正文}
+        '401': {description: 未登录}
+        '403': {description: 当前角色或单位无权查看}
+        '503': {description: 知识服务未启用}
   "/operator/filing-assistant/knowledge/answers":
     post:
       servers: [{url: /api}]

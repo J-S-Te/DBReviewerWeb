@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { BookOpenText, Search } from '@lucide/vue'
-import { onScopeDispose, ref, shallowRef, watch } from 'vue'
+import { onMounted, onScopeDispose, ref, shallowRef, watch } from 'vue'
 import { ApiError } from '../../lib/api'
 import { taskOperationId } from './platformTasks'
 import {
@@ -8,10 +8,12 @@ import {
   type Citation, type KnowledgeAnswer, type KnowledgeFeedback, type Original,
 } from './platformKnowledge'
 
-const props = defineProps<{ fieldId?: string; section?: string }>()
+import type { Recommendation } from './proactive'
+
+const props = defineProps<{ fieldId?: string; section?: string; topic?: Recommendation }>()
 const controller = new AbortController()
 const pending = ref('')
-const question = ref('')
+const question = ref(props.topic?.question ?? '')
 const withField = ref(false)
 const result = shallowRef<KnowledgeAnswer>()
 const original = shallowRef<Original>()
@@ -46,6 +48,9 @@ watch([detail, kind, selected], () => {
   feedbackError.value = ''
 }, { flush: 'sync' })
 onScopeDispose(() => controller.abort())
+onMounted(() => {
+  if (props.topic) void ask(props.topic)
+})
 
 /**
  * 用途 对平台拒绝、回执异常及网络中断给出可操作的局部提示。
@@ -60,20 +65,26 @@ function failure(reason: unknown) {
 
 /**
  * 用途 仅应用户点击提问，重复点击不并发发送，网络失败重试沿用操作号。
- * 参数 无。
+ * 参数 topic 为本次从随填自查点击的条目，手动问答不指定。
  * 返回值 无，答复与异常仅更新面板。
  */
-async function ask() {
+async function ask(topic?: Recommendation) {
   if (pending.value || !question.value.trim()) return
   resetResult()
   pending.value = 'answer'
   questionOperation ||= taskOperationId('knowledge')
   try {
     const field = withField.value ? props.fieldId : undefined
-    result.value = await askKnowledge(
+    const answer = await askKnowledge(
       questionOperation, question.value.trim().replace(/[\r\n\t]+/g, ' '), field, controller.signal,
     )
     questionOperation = ''
+    if (topic && (answer.knowledgeReleaseId !== topic.release || answer.catalogVersion !== topic.catalog ||
+        answer.citations[0]?.key !== topic.key || answer.citations[0]?.revision !== topic.revision)) {
+      error.value = '该主题已变化或暂时没有可用依据。请重新核对或手动提问。'
+      return
+    }
+    result.value = answer
   } catch (reason) {
     if (reason instanceof ApiError && reason.status === 409) questionOperation = ''
     error.value = failure(reason)
@@ -147,7 +158,7 @@ async function sendFeedback() {
         <input v-model="withField" type="checkbox" aria-label="关联当前字段" :disabled="!!pending">
         <span>关联当前字段「{{ section }}」<small>仅发送字段编号</small></span>
       </label>
-      <button type="button" class="button primary" :disabled="!!pending || !question.trim()" @click="ask">
+      <button type="button" class="button primary" :disabled="!!pending || !question.trim()" @click="ask()">
         <Search :size="15" />{{ pending === 'answer' ? '正在查询…' : '提问' }}
       </button>
     </div>

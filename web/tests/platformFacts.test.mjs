@@ -195,3 +195,14 @@ test('工作台接线：字段指引确认/重试显式触发、成功合并后�
   assert.equal((confirmHandler.match(/factController\.confirm\(/g) || []).length, 1); assert.doesNotMatch(confirmHandler, /while\s*\(|for\s*\(|setTimeout|setInterval/)
   assert.doesNotMatch(client, /api\([^)]*\/save|\/preflight|\/exports|\/handoffs|\/cases|\/submit/)
 })
+
+test('主动整改在保存等待期间切换任务、对象、资源或修订时不发起事实同步', async () => {
+  for (const change of [{ taskId: 'task-2' }, { objectIndex: 2 }, { resourceVersion: 'rv-2' }, { revision: 6 }]) {
+    const { controller, calls, states } = setup({ target: { ...target, ...change } })
+    const result = await controller.confirm({ fact: 'unit', value: '合成单位', preview: target })
+    assert.equal(calls.confirm.length, 0)
+    assert.equal(result, null)
+    assert.equal(states.at(-1).busy, false)
+    assert.match(states.at(-1).error, /重新/)
+  }
+})

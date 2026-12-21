@@ -6,6 +6,7 @@ import "net/http"
 const (
 	AssistantGuides                     = "GET /api/operator/filing-assistant/guides"
 	AssistantResources                  = "GET /api/operator/filing-assistant/resources"
+	AssistantFilingTopics               = "GET /api/operator/filing-assistant/knowledge/filing-topics"
 	AssistantKnowledgeAnswers           = "POST /api/operator/filing-assistant/knowledge/answers"
 	AssistantKnowledgeCitation          = "GET /api/operator/filing-assistant/knowledge/citations/{id}"
 	AssistantKnowledgeFeedback          = "POST /api/operator/filing-assistant/knowledge/feedback"
@@ -73,10 +74,10 @@ func assistantPattern(pattern string) bool {
 
 // 用途 区分需要账号和单位双重归属的知识查询、回查及反馈。
 // 参数 pattern 为平台路由表匹配到的方法与路径。
-// 返回值 仅三个固定知识接口返回真。
+// 返回值 仅已登记的知识接口返回真。
 func assistantKnowledgePattern(pattern string) bool {
 	switch pattern {
-	case AssistantKnowledgeAnswers, AssistantKnowledgeCitation, AssistantKnowledgeFeedback:
+	case AssistantFilingTopics, AssistantKnowledgeAnswers, AssistantKnowledgeCitation, AssistantKnowledgeFeedback:
 		return true
 	}
 	return false

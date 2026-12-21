@@ -162,7 +162,7 @@ func TestAssistantKnowledgeScope(t *testing.T) {
 	const root = "/api/operator/filing-assistant/knowledge/"
 	operator := Principal{ID: "account", Role: Operator, SubjectID: "unit"}
 	for _, route := range []struct{ method, path string }{
-		{"POST", "answers"}, {"GET", "citations/{id}"}, {"POST", "feedback"},
+		{"GET", "filing-topics"}, {"POST", "answers"}, {"GET", "citations/{id}"}, {"POST", "feedback"},
 	} {
 		pattern := route.method + " " + root + route.path
 		request := httptest.NewRequest(route.method, root+route.path, nil)
