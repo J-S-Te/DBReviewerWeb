@@ -8,6 +8,14 @@
 
 M8 AI 智能审核支持合并运行，也可[独立构建与部署](../review/report-review-independent-release.md)。会话、角色与维护入口见 [接入说明](../review/AI_REVIEW_INTEGRATION.md)。
 
+## Gitea 合并前检查
+
+内网 PR 在独立检出目录运行 `deploy/ci-web.sh check`。按锁文件安装依赖后，依次执行前端测试、类型检查、平台构建和独立报告审核构建。合并后复用同一个脚本的 `release` 模式，只生成该提交的平台发布资源。Node 归档先校验固定摘要再复用，损坏时重新获取并校验。pnpm 优先读取内容缓存，各任务独立安装依赖，不复用其他提交的构建产物。
+
+`deploy/ci-report-review.sh` 使用一次性 PostgreSQL 实例验证独立审核路由、登录权限、原件上传、任务生命周期和审计查询范围。每项都必须有明确的通过结果。非特权运行器优先使用本机 initdb 和 pg_ctl 创建私有套接字，否则使用本机已缓存的 PostgreSQL 14 至 17 Alpine 镜像和随机回环端口。未具备隔离条件时检查失败。运行器还需 Python 3、支持 Go 竞态检测的 C 编译器、OpenSSL 和 util-linux 的 flock。测试不读取业务库配置。
+
+`deploy/lan-rollback_test.sh` 用临时目录和模拟的服务管理命令执行与发布共用的退出逻辑。覆盖首次部署、切换前失败、恢复旧版本、服务恢复失败时保留备份等情况。独立报告审核另运行 `deploy/report-review-test_test.sh`。真实发布继续由内网主线合并触发。
+
 ## Gitea 发布到 Ubuntu
 
 除只更新文档、设计或备案模板外，推送到 `main` 后，`ubuntu-vm` Runner 构建触发该次发布的提交。前端使用 `web/package.json` 声明的 pnpm 版本和锁文件，和 Go 二进制一起发布。Runner 需要 Git、Go、curl、iproute2、flock 和 systemd 操作权限。缺少 Node.js 24 或 Corepack 时，流水线下载并校验固定版本的 Node.js 构建包，解压到临时工作目录。首次部署使用 Docker Compose v2 和 OpenSSL 初始化数据库。

@@ -9,7 +9,7 @@ jobs:
     runs-on: ubuntu-vm
     timeout-minutes: 30
     steps:
-      - name: 单元测试与静态检查
+      - name: 前后端验证、隔离报告审核及发布回退演练
         shell: bash
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -25,6 +25,23 @@ jobs:
 
           export GOPROXY=https://goproxy.cn,direct
           export GOTOOLCHAIN=auto
+          unset GRADE_ACCESS_TEST_DSN GRADE_BUSINESS_TEST_DSN GRADE_BUSINESS_DSN
+
+          echo '检查发布脚本，演练内网平台和独立报告审核的失败回退'
+          for script in deploy/ci-*.sh deploy/lan-*.sh deploy/ubuntu.sh deploy/report-review-test*.sh; do
+            bash -n "$script"
+          done
+          bash deploy/lan-rollback_test.sh
+          bash deploy/report-review-test_test.sh
+          python3 -B -m unittest discover -s tests -p 'test_lan_ci*.py'
+
+          echo '验证前端测试、类型、平台与独立报告审核构建'
+          bash deploy/ci-web.sh check "$work"
+
+          echo '在临时 PostgreSQL 验证审核会话、原件、任务和审计范围'
+          bash deploy/ci-report-review.sh
+
+          echo '验证平台与备案审核契约，执行编译、静态检查和全量测试'
 
           # 仅静态页面、文档和测试文件变更允许 Go 按输入复用成功结果。
           # 不裁包，无法取得基线、手动运行和业务代码变更均强制全量重测。
