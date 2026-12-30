@@ -27,9 +27,11 @@ const caseEditPermission = 'admin.grade.case.edit';
 const reviewUploadPath = '/reports/review-upload';
 const uploadStates = Object.freeze({
   NEW: '未审核', QUEUED: '排队中', PARSING: '解析中', REVIEWING: '审核中', VALIDATING: '结果校验中',
-  COMPLETED: '审核完成', COMPLETED_WITH_GAPS: '完成且有缺口', FAILED: '审核失败',
+  COMPLETED: '审核完成', COMPLETED_WITH_GAPS: '审核完成', FAILED: '审核失败',
   CANCELLED: '已取消', INTERRUPTED: '已中断',
 });
+const completedStatuses = ['COMPLETED', 'COMPLETED_WITH_GAPS'];
+const uploadFilters = Object.entries(uploadStates).filter(([status]) => status !== 'COMPLETED_WITH_GAPS');
 const roleLabels = { ROLE_SYS_ADMIN: '系统管理员', ROLE_REGULATOR: '监管员' };
 const reportTabs = [['overview', '报告信息'], ['materials', '报告材料'], ['events', '办理记录']];
 const actionNames = { create: '创建报告', edit: '编辑报告', submit: '提交审核', approve: '审核通过', return_for_correction: '退回补正', withdraw: '撤回', initial_approve: '初审通过', final_approve: '终审通过' };
@@ -72,6 +74,25 @@ export function reportQuery({ keyword = '', status = '', cursor = '' } = {}) {
   for (const [key, value] of Object.entries({ q: keyword, status, cursor })) if (value) query.set(key, value);
   return (independent ? '/ai-review/uploads?' : '/reports?') + query;
 }
+// 按目录接口的上传时间和 UUID 倒序合并，两类状态共用末条记录的游标。
+// 时间戳可能精确到微秒，毫秒相同时还需比较剩余小数位。
+function uploadOrder(a, b) {
+  const fraction = item => (item.uploadedAt.match(/[.](\d+)/)?.[1] || '').padEnd(9, '0');
+  return Date.parse(b.uploadedAt) - Date.parse(a.uploadedAt) ||
+    Number(fraction(b)) - Number(fraction(a)) || b.id.localeCompare(a.id);
+}
+
+// 仅在用户筛选「审核完成」时并查两个原始状态，任一请求失败都不展示残缺的列表。
+export async function requestReports(filters, signal) {
+  if (!independent || filters.status !== 'COMPLETED') return request(reportQuery(filters), signal);
+  const pages = await Promise.all(completedStatuses.map(async status =>
+    readUploadPage(await request(reportQuery({ ...filters, status }), signal))));
+  const unique = new Map(pages.flatMap(page => page.items).map(item => [item.id, item]));
+  const items = [...unique.values()].sort(uploadOrder).slice(0, 20);
+  const more = unique.size > items.length || pages.some(page => page.nextCursor);
+  return { items, nextCursor: more ? items.at(-1)?.id : undefined };
+}
+
 export function knowledgeQuery({ keyword = '', category = '', cursor = '' } = {}) {
   if (!validText(keyword, 120) || !validText(cursor, 2048) || typeof category !== 'string' || (category && !Object.hasOwn(categories, category))) throw new Error('知识库查询条件无效');
   const query = new URLSearchParams({ limit: '20', status: 'active' });
@@ -285,7 +306,7 @@ function uploadScopeLabel(actor) {
 export function uploadTable(items) {
   const rows = items.map(item => {
     const status = item.latestRunStatus || 'NEW';
-    const tone = { COMPLETED: 'green', COMPLETED_WITH_GAPS: 'orange', FAILED: 'orange' }[status];
+    const tone = completedStatuses.includes(status) ? 'green' : status === 'FAILED' ? 'orange' : '';
     const path = reviewUploadPath + '/' + encodeURIComponent(item.id) + '/ai-review';
     return `<tr data-record="${escapeHTML(item.id)}"><td><strong>${value(item.fileName)}</strong><small>${formatSize(item.size)}</small></td>
       <td>${value(item.areaName || '未分配辖区')}<small>${value(item.uploaderName)}</small></td>
@@ -400,7 +421,7 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
       ['报告数', null, 'file'],
       ['未审核', ['NEW'], 'history'],
       ['进行中', ['QUEUED', 'PARSING', 'REVIEWING', 'VALIDATING'], 'scan'],
-      ['已完成', ['COMPLETED', 'COMPLETED_WITH_GAPS'], 'chart'],
+      [uploadStates.COMPLETED, completedStatuses, 'chart'],
     ];
     return '<div class="stats-grid">' + cards.map(([title, statuses, symbol]) => {
       const count = state.reports?.filter(item => !statuses || statuses.includes(item.latestRunStatus || 'NEW')).length;
@@ -535,7 +556,7 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
   // 参数 无，输入值取自当前页面筛选状态。
   // 返回值 按当前账号能访问的报告状态生成筛选表单 HTML。
   function reportFilters() {
-    const statuses = independent ? Object.entries(uploadStates) : Object.entries(statusNames)
+    const statuses = independent ? uploadFilters : Object.entries(statusNames)
       .filter(([status]) => status !== 'withdrawn' && (status !== 'draft' || state.actor?.dataScope === 'ALL'));
     const options = statuses.map(([key, title]) => `<option value="${key}" ${key === state.filters.status ? 'selected' : ''}>${title}</option>`).join('');
     return `<form id="platform-filter" class="m8-report-filter">
@@ -932,9 +953,9 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
       const pending = { errors: {} };
       let stale = false;
       const entryID = state.entryID;
-      const read = async (key, path, apply) => {
+      const read = async (key, query, apply) => {
         try {
-          const result = await request(path, signal);
+          const result = key === 'reports' ? await requestReports(query, signal) : await request(query, signal);
           if (own !== generation) return;
           apply(result);
         } catch (error) {
@@ -956,8 +977,8 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
       const tasks = [];
       const pageName = state.route.name;
       if (pageName === 'dashboard' || pageName === 'reports') {
-        const path = reportQuery({ ...state.filters, cursor: state.cursor });
-        tasks.push(read('reports', path, result => {
+        const filters = { ...state.filters, cursor: state.cursor };
+        tasks.push(read('reports', filters, result => {
           const page = independent ? readUploadPage(result) : readPage(result);
           pending.reports = independent ? page.items : page.items.map(item => readReport(item));
           pending.next = page.nextCursor || '';

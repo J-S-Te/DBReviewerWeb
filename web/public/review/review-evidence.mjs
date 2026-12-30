@@ -45,7 +45,7 @@ export const decisionLabels = Object.freeze({
 })
 export const runStatusLabels = Object.freeze({
   QUEUED: '排队中', PARSING: '解析中', REVIEWING: '审核中',
-  COMPLETED: '审核完成', COMPLETED_WITH_GAPS: '审核完成（存在解析缺口）', FAILED: '审核失败',
+  COMPLETED: '审核完成', COMPLETED_WITH_GAPS: '审核完成', FAILED: '审核失败',
 })
 const kindLabels = {
   REPORT_QUALITY: '报告质量', NUMERIC: '数值口径', TEXT: '文字校对',

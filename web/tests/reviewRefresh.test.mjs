@@ -114,6 +114,14 @@ async function exercise() {
   check(filter === $('#report-status') && filter.value === (independent ? 'REVIEWING' : 'approved'), '保留筛选草稿');
   check(top > 0 && list.scrollTop === top && document.activeElement === input &&
     input.value === '未提交' && input.selectionStart === 1 && input.selectionEnd === 2, '保留焦点、选区与滚动位置');
+  if (independent) {
+    api.reports[0].latestRunStatus = 'COMPLETED_WITH_GAPS';
+    await api.tick();
+    check(rows().slice(0, 2).every(row => row.querySelector('.badge.green')?.textContent === '审核完成'), '两种完成状态显示相同的标签和颜色');
+    check([...filter.options].filter(option => option.text === '审核完成').length === 1 && !filter.textContent.includes('缺口'), '审核完成筛选项唯一');
+    const completed = $('.stats-grid').lastElementChild;
+    check(completed.textContent.includes('审核完成') && completed.querySelector('.stat-value').textContent === '2', '两类完成记录合并计数');
+  }
   api.reports.splice(2, 1);
   await api.tick();
   check(rows()[2] === original[3] && !original[2].isConnected, '删除记录时保留其他行的节点');

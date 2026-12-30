@@ -57,6 +57,42 @@ test('独立工作台不跨到备案，资料和下载走只读接口，会话�
     readBase + detail, readBase + '/knowledge', '/api/v1' + latest])
 })
 
+test('审核完成合并两种状态，保留原始记录并按目录游标分页', async t => {
+  const prior = globalThis.fetch
+  t.after(() => { delete globalThis.document; globalThis.fetch = prior })
+  globalThis.document = { body: { dataset: { reviewReadApi: readBase } } }
+  const entry = await import('../public/review/review-platform.mjs?completed')
+  const rows = Array.from({ length: 24 }, (_, i) => ({
+    id: '00000000-0000-0000-0000-' + String(100 - i).padStart(12, '0'),
+    kind: 'report_file', size: 100, fileName: '报告.pdf', uploadedAt: '2026-12-15T22:00:00.123456Z',
+    latestRunStatus: i % 2 ? 'COMPLETED' : 'COMPLETED_WITH_GAPS',
+  }))
+  rows[1].uploadedAt = '2026-12-15T22:00:00.123457Z'
+  const ordered = [rows[1], rows[0], ...rows.slice(2)]
+  const fetches = []
+  globalThis.fetch = async path => {
+    const params = new URL(path, 'https://test').searchParams
+    const status = params.get('status')
+    fetches.push(status)
+    assert.equal(params.get('q'), '报告')
+    const offset = ordered.findIndex(row => row.id === params.get('cursor')) + 1
+    return Response.json({ items: ordered.slice(offset).filter(row => row.latestRunStatus === status) })
+  }
+  const filters = { status: 'COMPLETED', keyword: '报告' }
+  const first = await entry.requestReports(filters)
+  assert.equal(first.nextCursor, ordered[19].id)
+  const second = await entry.requestReports({ ...filters, cursor: first.nextCursor })
+  assert.ok(!second.nextCursor)
+  assert.deepEqual([...first.items, ...second.items], ordered)
+  assert.deepEqual(fetches, ['COMPLETED', 'COMPLETED_WITH_GAPS', 'COMPLETED', 'COMPLETED_WITH_GAPS'])
+  const table = entry.uploadTable(first.items)
+  assert.equal(table.match(/badge green">审核完成/g)?.length, 20)
+  assert.doesNotMatch(table, /缺口/)
+  assert.match(entry.uploadTable([{ ...rows[0], latestRunStatus: 'FAILED' }]), /badge orange">审核失败/)
+  globalThis.fetch = async path => path.includes('WITH_GAPS') ? Response.json({}, { status: 503 }) : Response.json({ items: [] })
+  await assert.rejects(entry.requestReports(filters), { status: 503 })
+})
+
 test('审核包仅含审核页面、工作台、水印和 PDF 阅读器，不打包平台外壳', async t => {
   const outDir = await mkdtemp(join(tmpdir(), 'review-build-'))
   t.after(() => rm(outDir, { recursive: true, force: true }))
