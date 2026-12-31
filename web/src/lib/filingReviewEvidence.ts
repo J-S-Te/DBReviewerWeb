@@ -157,11 +157,12 @@ export function issueReviewCitations(issue: Pick<FilingAuditIssue, "evidence" | 
 }
 
 /**
- * 用途 判断引用是否带有 Word 段号、表格坐标或 PDF 页码。
+ * 用途 识别有实际段落、表格位置或 PDF 物理页的材料依据。
  * 参数 evidence 为证据或可供人工查阅的原件范围。
  * 返回值 原件预览具有实际跳转位置时为真。
  */
 export function hasPhysicalFilingLocation(evidence: FilingRuleEvidence) {
+  if (isFilingPdf(evidence)) return Boolean(filingPdfPage(evidence))
   const word = evidence.wordAnchor
   const hasCell = (word?.table ?? 0) > 0 && (word?.row ?? 0) > 0 && (word?.column ?? 0) > 0
   return (word?.paragraph ?? 0) > 0 || hasCell || Boolean(evidence.visualRegionId) ||
@@ -339,13 +340,15 @@ export function sameFilingCitationPosition(first: FilingRuleEvidence, second: Fi
   const firstPDF = first.pdfAnchor
   const secondPDF = second.pdfAnchor
   if (!firstPDF || !secondPDF) return true
-  if (firstPDF.page !== secondPDF.page) return false
-  if (firstPDF.normalized && secondPDF.normalized) {
-    const bounds = secondPDF.normalized
-    return firstPDF.normalized.page_num === bounds.page_num &&
-      firstPDF.normalized.bbox.every((value, index) => value === bounds.bbox[index])
+  if (filingPdfPage(first) !== filingPdfPage(second)) return false
+  const normalized = firstPDF.normalized?.bbox
+  const bounds = secondPDF.normalized?.bbox
+  if (normalized && bounds) {
+    return firstPDF.normalized?.page_num === secondPDF.normalized?.page_num &&
+      normalized.every((value, index) => value === bounds[index])
   }
-  return firstPDF.bbox.every((value, index) => value === secondPDF.bbox[index])
+  const box = secondPDF.bbox
+  return !firstPDF.bbox || !box || firstPDF.bbox.every((value, index) => value === box[index])
 }
 
 /**
@@ -392,6 +395,40 @@ function isFilingImageEvidence(evidence: FilingRuleEvidence) {
   return explicitImageRegion || legacyEmbeddedImage
 }
 
+export type FilingPdfPages = { total: number; labels: readonly string[] | null }
+
+/**
+ * 用途 区分 PDF 原件及归档中的 PDF 成员，避免将 Word 图片的页框当作 PDF。
+ * 参数 evidence 为审核结果的材料引用。
+ * 返回值 文件名表明 PDF 或未具名但只有 PDF 锚点时为真。
+ */
+export function isFilingPdf(evidence: FilingRuleEvidence) {
+  return /\.pdf$/i.test(evidence.fileName) ||
+    Boolean(!evidence.fileName && evidence.pdfAnchor && !evidence.wordAnchor)
+}
+
+/**
+ * 用途 优先使用审核器的物理页，兼容只有图像页号或原文块编号的引用。
+ * 参数 evidence 为原件中的单条证据。
+ * 返回值 从一开始的物理页号，缺少可靠页码时为空。
+ */
+export function filingPdfPage(evidence: FilingRuleEvidence) {
+  const anchor = evidence.pdfAnchor
+  const location = /^第\s*([1-9]\d*)\s*页(?:\s*·\s*原文块\s*\d+)?$/u.exec(evidence.location)
+  return [anchor?.page, anchor?.normalized?.page_num, Number(location?.[1])]
+    .find((page): page is number => page !== undefined && Number.isSafeInteger(page) && page > 0)
+}
+
+/**
+ * 用途 由物理页读取原件页签，保留罗马数字、章节前缀与重复编号。
+ * 参数 page 是证据物理页，pages 是同一附件或包成员的 PDF 页码表。
+ * 返回值 原件标注的逻辑页，缺失或越界时为空。
+ */
+export function filingLogicalPage(page: number, pages?: FilingPdfPages) {
+  if (!pages || !Number.isSafeInteger(page) || page < 1 || page > pages.total) return
+  return pages.labels?.[page - 1]?.trim() || undefined
+}
+
 /**
  * 用途 将已有审核依据映射到准确的附件、归档成员及原文段号或 PDF 页码。
  * 参数 evidence、attachments 为审核依据与有权读取的附件，reviewRange 表示人工查阅线索。
@@ -420,8 +457,9 @@ export function wordEvidenceTarget(evidence: FilingRuleEvidence, attachments: At
       ?.replace(/\s*[·・]\s*[a-z_]+\s+图像区域 \(\d+,\d+ \d+×\d+\)$/u, '') : undefined
   const pdf = /\.pdf$/i.test(member ?? attachment.fileName)
   const anchor = pdf ? evidence.pdfAnchor : undefined
+  const page = pdf ? filingPdfPage(evidence) : undefined
   const box = anchor?.bbox
-  const hasBox = !!anchor && Number.isSafeInteger(anchor.page) && anchor.page > 0 &&
+  const hasBox = page && page === anchor?.page &&
     Array.isArray(box) && box.length === 4 && box.every(Number.isFinite) && box[2] > box[0] && box[3] > box[1]
   const normalized = anchor?.normalized
   const ratios = normalized?.bbox
@@ -429,9 +467,6 @@ export function wordEvidenceTarget(evidence: FilingRuleEvidence, attachments: At
     (!anchor?.page || normalized.page_num === anchor.page) && ratios?.length === 4 &&
     ratios.every(value => Number.isFinite(value) && value >= 0 && value <= 1) &&
     ratios[2] > ratios[0] && ratios[3] > ratios[1]
-  const knownPage = anchor?.page && Number.isSafeInteger(anchor.page) && anchor.page > 0 ? anchor.page : undefined
-  const page = hasNormalized ? normalized.page_num : knownPage ?? (
-    pdf ? Number(/^第\s*([1-9]\d*)\s*页$/u.exec(evidence.location)?.[1]) : NaN)
   const { table = 0, row = 0, column = 0, tableIndex = 0, rawRow = 0, rawCol = 0 } = evidence.wordAnchor ?? {}
   const wordText = word && !image && !embeddedProof
   const wordCell = wordText && [table, row, column].every(value => Number.isSafeInteger(value) && value > 0)
@@ -441,7 +476,7 @@ export function wordEvidenceTarget(evidence: FilingRuleEvidence, attachments: At
   const highlightSnippet = (wordText || pdf && !image) && evidence.highlightSnippet?.trim()
   return {
     attachment, member, paragraph, quote: (word || pdf) && !image && !embeddedProof && evidence.quote?.trim() ? evidence.quote : undefined,
-    ...(Number.isSafeInteger(page) && page > 0 ? { page } : {}),
+    ...(page ? { page } : {}),
     ...(hasBox ? { pdfBBox: box } : {}),
     ...(hasNormalized ? { pdfNormalizedBBox: ratios } : {}),
     ...(wordCell ? { wordCell } : {}),

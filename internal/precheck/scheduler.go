@@ -176,7 +176,7 @@ func (s *Service) claimFiling(ctx context.Context, filing string) (filingClaim, 
 	err = tx.QueryRow(ctx, query, args...).
 		Scan(&run.job, &run.filing, &run.revision, &run.claim, &claim.materials, &claim.rules,
 			&run.policy, &run.force, &claim.durations, &run.aiTimeoutsWithoutProgress, &claim.visual,
-			&run.unitKey, &run.attempt, &run.authorized, &run.targetImages, &run.profile)
+			&run.unitKey, &run.attempt, &run.authorized, &run.targetImages, &run.pdf, &run.ocr, &run.profile)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return claim, err
 	}

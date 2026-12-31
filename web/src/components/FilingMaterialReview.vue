@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { provideFilingPdfPages } from '../lib/filingPdfPages'
 import { reviewInternalsEnabled } from '../lib/filingReviewVisibility'
 import { auditScopeLimitations } from '../lib/precheckProgress'
 import FilingComprehensiveScope from './FilingComprehensiveScope.vue'
@@ -14,7 +15,7 @@ import type { Attachment, FilingAuditCoverage, FilingAuditIssue, FilingIssueDeci
   FilingReviewFocus, Precheck } from '../lib/domain'
 
 import { activateFilingEvidence, canPreviewWord, filingIdentityDifference, filingReviewRuleId, filingTopologyInventory, findFilingCitationIndex, groupFilingTopologyInventory, groupTopologyCitations, hasFilingEvidenceAnchor, issueInReviewScope,
-  issueReviewCitations, matchFilingTopologyGroup, reviewRows, sameFilingCitationPosition, scopedFilingReviewCoverage, wordEvidenceTarget, wordParagraphKey, type WordEvidenceTarget } from '../lib/filingReviewEvidence'
+  issueReviewCitations, matchFilingTopologyGroup, reviewRows, filingPdfPage, isFilingPdf, sameFilingCitationPosition, scopedFilingReviewCoverage, wordEvidenceTarget, wordParagraphKey, type WordEvidenceTarget } from '../lib/filingReviewEvidence'
 import { filingFindingSummary } from '../lib/filingFindingSummary'
 import { auditConclusionLabels, buildAuditConclusionDownload, buildFilingReviewDownload, filingAttentionRisk, filingAuditConclusions, filingEffectiveConclusions, filingIssueRisk, filingQualityCategoryLabels, filingReviewPublication,
   filingReviewRiskLabels, hasSavedFilingRuleReview, qualityFindingRepeatsAudit, auditBlockerLabels, auditFindingBlocker,
@@ -39,6 +40,7 @@ const props = defineProps<{
   currentJob?: boolean; canPrepareCorrection?: boolean
 }>()
 const emit = defineEmits<{ refresh: []; prepareCorrection: [comment: string] }>()
+provideFilingPdfPages(props)
 type Draft = { status: FilingReviewStatus; remark: string; baseVersion: number; saving: boolean; failure: string }
 type Row = FilingReviewItem & { draft: Draft }
 type ReviewPosition = { ruleId?: string; offset: number; scrollTop: number }
@@ -192,7 +194,7 @@ function routinePending(finding: AuditConclusion) {
 }
 
 /**
- * 用途 从已发布出处中选择卡片上的前四个独立跳转位置。
+ * 用途 选择结论卡片前四个独立跳转位置，同份 PDF 的同页只展示一次。
  * 参数 finding 为统一结论及其证据、人工查阅范围。
  * 返回值 优先展示可定位的精确引文，保留各位置与查阅标签。
  */
@@ -214,10 +216,13 @@ function conclusionCitations(finding: AuditConclusion) {
   for (const citation of candidates) {
     const { evidence, reviewRange } = citation
     if (!canLocateConclusionEvidence(evidence, reviewRange)) continue
-    const repeated = citations.find(({ evidence: current }) =>
-      sameFilingCitationPosition(current, evidence) && current.visualRegionId === evidence.visualRegionId &&
-      Boolean(evidence.location || evidence.wordAnchor || evidence.pdfAnchor || current.quote === evidence.quote))
-    const excerpt = evidence.quote || evidence.previewText
+    const pdfPage = isFilingPdf(evidence) && filingPdfPage(evidence)
+    const repeated = citations.find(({ evidence: current }) => pdfPage
+      ? current.attachmentId === evidence.attachmentId && current.fileName === evidence.fileName &&
+        filingPdfPage(current) === pdfPage
+      : sameFilingCitationPosition(current, evidence) && current.visualRegionId === evidence.visualRegionId &&
+        Boolean(evidence.location || evidence.wordAnchor || evidence.pdfAnchor || current.quote === evidence.quote))
+    const excerpt = !pdfPage && (evidence.quote || evidence.previewText)
     if (!repeated) citations.push({ ...citation, excerpts: excerpt ? [excerpt] : [] })
     else if (excerpt && !repeated.excerpts.includes(excerpt)) repeated.excerpts.push(excerpt)
   }
@@ -1023,12 +1028,13 @@ function citationParagraph(evidence: FilingRuleEvidence) {
 }
 
 /**
- * 用途 判断统一结论的原件出处是否能定位。
+ * 用途 判断结论能否回查原件，PDF 禁止仅凭引文或坐标猜页。
  * 参数 evidence 为结论的附件与原文位置，reviewRange 表示允许打开原件查阅。
  * 返回值 出处可作为定位操作时为真。
  */
 function canLocateConclusionEvidence(evidence: FilingRuleEvidence, reviewRange = false) {
   const anchor = wordEvidenceTarget(evidence, props.attachments, reviewRange)
+  if (isFilingPdf(evidence)) return Boolean(anchor?.page)
   return hasFilingEvidenceAnchor(anchor) || Boolean(reviewRange && anchor)
 }
 
@@ -1556,7 +1562,8 @@ onBeforeUnmount(() => {
     </details>
     <div v-if="canShowCorrection && jobId && form" class="review-correction-tools">
       <FilingMaterialVersionComparison :key="`${path}:${jobId}:${previewRefresh}`" :path="path" :job-id="jobId"
-        :attachments="attachments" @locate="locateVersionIssue" />
+        :attachments="attachments" @locate="locateVersionIssue"
+        @select="selectEvidence('', 0, $event)" />
       <FilingCorrectionNotice :key="`${path}:${jobId}`" :title="filingTitle" :revision="form.materialRevision"
         :conclusions="reviewedAllConclusions" :disabled="correctionDisabled" :can-prepare="Boolean(canPrepareCorrection)"
         @prepare="emit('prepareCorrection', $event)" />

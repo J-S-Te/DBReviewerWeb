@@ -22,7 +22,8 @@ func TestTargetImageAuthorizationRequiresTextConsent(t *testing.T) {
 	} {
 		req := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(tc.body))
 		req.Header.Set("Content-Type", "application/json")
-		_, images, valid := parsePrecheckAuthorization(httptest.NewRecorder(), req)
+		consent, valid := parsePrecheckAuthorization(httptest.NewRecorder(), req)
+		images := consent.images
 		if valid != tc.accepted || images != tc.images {
 			t.Fatalf("外发授权解码错误: %s -> valid=%t images=%t", tc.body, valid, images)
 		}

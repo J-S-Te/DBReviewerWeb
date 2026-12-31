@@ -86,7 +86,9 @@ func TestReviewerTransport(t *testing.T) {
 // 返回值 无，测试结束关闭服务器。
 func serveTestReviewer(t *testing.T, s *Service, handler func(http.ResponseWriter, *http.Request, reviewerManifest)) {
 	t.Helper()
-	serveTestReviewerProfile(t, s, func() reviewerProfile { return reviewerProfile{"test", "fixture", true, true} }, handler)
+	serveTestReviewerProfile(t, s, func() reviewerProfile {
+		return reviewerProfile{Revision: "test", Profile: "fixture", TextEnabled: true, ImagesEnabled: true}
+	}, handler)
 }
 
 // serveTestReviewerProfile 用途 提供可变能力档案，验证同一平台切换审核服务后的复用和授权边界。

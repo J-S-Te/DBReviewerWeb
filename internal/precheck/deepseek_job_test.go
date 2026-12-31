@@ -75,7 +75,7 @@ func TestDeepSeekJobProfileAndRetry(t *testing.T) {
 	}
 	var selected atomic.Value
 	var calls atomic.Int32
-	selected.Store(reviewerProfile{"test", "local", false, false})
+	selected.Store(reviewerProfile{Revision: "test", Profile: "local", TextEnabled: false, ImagesEnabled: false})
 	profile := func() reviewerProfile { return selected.Load().(reviewerProfile) }
 	serveTestReviewerProfile(t, service, profile, func(w http.ResponseWriter, r *http.Request, m reviewerManifest) {
 		if m.AuthorizeText != profile().TextEnabled || len(m.Attachments) != 1 || m.Attachments[0].Kind != "classification_report" {
@@ -92,7 +92,7 @@ func TestDeepSeekJobProfileAndRetry(t *testing.T) {
 		writeTestResult(w, m, out)
 	})
 	local := assertQueuedResult(t, service, id, "local_rules")
-	selected.Store(reviewerProfile{"test", "deepseek-high", true, false})
+	selected.Store(reviewerProfile{Revision: "test", Profile: "deepseek-high", TextEnabled: true, ImagesEnabled: false})
 	if _, err := service.reviewer.inspect(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +120,7 @@ func TestDeepSeekJobProfileAndRetry(t *testing.T) {
 	if err != nil || history.Fallback != fallback.Fallback || history.Source != "deepseek" {
 		t.Fatalf("新审核覆盖了失败回退批次: %v", err)
 	}
-	selected.Store(reviewerProfile{"test", "deepseek-max", true, false})
+	selected.Store(reviewerProfile{Revision: "test", Profile: "deepseek-max", TextEnabled: true, ImagesEnabled: false})
 	current := assertQueuedResult(t, service, id, "deepseek")
 	prior, err := service.Get(t.Context(), id, finished.ID)
 	if err != nil || !prior.Stale || current.Stale || calls.Load() != 3 {

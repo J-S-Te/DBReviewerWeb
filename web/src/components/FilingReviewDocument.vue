@@ -1,12 +1,13 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, shallowReactive, shallowRef, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, ref, shallowReactive, shallowRef, watch } from 'vue'
 import { Download, FileText } from '@lucide/vue'
 import { api, attachmentURL, errorText, isAbort, params } from '../lib/api'
 import type { Attachment } from '../lib/domain'
 import PdfPageCanvasViewer from './aireview/PdfPageCanvasViewer.vue'
 import FilingWordOriginal from './FilingWordOriginal.vue'
 import type { WordLayoutCitation } from '../lib/filingWordLayout'
-import { canPreviewWord, wordParagraphKey, wordTextCitationParagraph,
+import { filingPdfPagesKey, filingPdfURL } from '../lib/filingPdfPages'
+import { canPreviewWord, filingLogicalPage, wordParagraphKey, wordTextCitationParagraph,
   type FilingTextDocument, type WordEvidenceTarget } from '../lib/filingReviewEvidence'
 
 const props = defineProps<{
@@ -40,6 +41,7 @@ const layoutChoices = computed(() => documents.value.filter(document => document
 const originalURL = computed(() => attachmentId.value ? attachmentURL(props.path, attachmentId.value) : '')
 const isPDF = computed(() => /\.pdf$/i.test(member.value ?? props.attachment?.fileName ?? ''))
 const evidencePage = computed(() => isPDF.value ? activeTarget.value?.page : undefined)
+const index = inject(filingPdfPagesKey, null)
 const searchedPage = ref<number>()
 const searchesPDFText = computed(() => isPDF.value && !activeTarget.value?.pdfBBox && !activeTarget.value?.pdfNormalizedBBox)
 const pdfQuote = computed(() => searchesPDFText.value ? activeTarget.value?.quote : undefined)
@@ -48,8 +50,7 @@ let revealedPDF: { target: WordEvidenceTarget; precise: boolean } | undefined
 const layoutURL = computed(() => {
   const attachment = props.attachment
   if (!attachment) return ''
-  if (isPDF.value) return member.value
-    ? originalURL.value + '/text' + params({ layout: 'pdf', member: member.value }) : originalURL.value
+  if (isPDF.value) return filingPdfURL(props.path, attachment, member.value)
   if (attachment.kind === 'filing_package') {
     const selected = member.value ?? (layoutMember.value || layoutChoices.value[0]?.member)
     return selected && /\.docx?$/i.test(selected)
@@ -57,6 +58,15 @@ const layoutURL = computed(() => {
   }
   return /\.docx?$/i.test(attachment.fileName) ? originalURL.value + '/text?layout=word&anchors=1' : ''
 })
+const pageLabels = computed(() => index?.pages.get(layoutURL.value))
+const logical = computed(() => filingLogicalPage(page.value, pageLabels.value))
+watch(() => isPDF.value ? layoutURL.value : '', (url, _, cleanup) => {
+  if (!index) return
+  index.active.value = url
+  cleanup(() => {
+    if (index.active.value === url) index.active.value = ''
+  })
+}, { immediate: true })
 const showLayout = computed(() => Boolean(layoutURL.value) && (isPDF.value || format.value === 'layout'))
 const activeWordLayout = computed(() => showLayout.value && !isPDF.value && !layoutFailure.value ? layoutURL.value : '')
 const unlocatedWordCitation = shallowRef<WordLayoutCitation>()
@@ -209,6 +219,7 @@ watch(activeTarget, () => { searchedPage.value = undefined })
 watch(layoutURL, () => {
   page.value = 1
   pageCount.value = 0
+  revealedPDF = undefined
   layoutFailure.value = false
 })
 watch([layoutURL, () => props.target], () => {
@@ -267,7 +278,9 @@ onBeforeUnmount(() => {
       <template v-if="showLayout && isPDF && !layoutFailure">
         <div v-if="pageCount" class="word-preview-pages" aria-label="材料分页">
           <button type="button" class="button neutral small" :disabled="page <= 1" @click="page--">上一页</button>
-          <span aria-live="polite">第 {{ page }} / {{ pageCount }} 页</span>
+          <span aria-live="polite">
+            物理页 {{ page }} / {{ pageCount }} · 逻辑页 {{ logical || (pageLabels ? '未标注' : '读取中') }}
+          </span>
           <button type="button" class="button neutral small" :disabled="page >= pageCount" @click="page++">下一页</button>
         </div>
         <p v-if="(searchedPage || evidencePage) && pageCount" class="muted" role="status">
@@ -280,6 +293,7 @@ onBeforeUnmount(() => {
           :normalized-highlight="evidencePage === page ? activeTarget?.pdfNormalizedBBox : undefined"
           :citation-key="activeTarget" :quote="pdfQuote" :quote-snippet="pdfSnippet" :quote-page="evidencePage"
           @quote-located="searchedPage = $event" @page-rendered="onPDFPageRendered"
+          @document-loaded="(url, document) => index?.record(url, document)"
           @update:page="page = $event" @update:total="pageCount = $event" @failed="layoutFailure = true" />
       </template>
       <p v-if="activeWordLayout && unlocatedWordCitation === layoutCitation && unlocatedWordCitation"

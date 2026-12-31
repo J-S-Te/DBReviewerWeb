@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { api, errorText, isAbort } from '../lib/api'
-import type { Attachment, FilingAuditIssue } from '../lib/domain'
-import { issueReviewCitations } from '../lib/filingReviewEvidence'
+import type { Attachment, FilingAuditIssue, FilingRuleEvidence } from '../lib/domain'
+import FilingReviewCitation from './FilingReviewCitation.vue'
+import { isFilingPdf, issueReviewCitations } from '../lib/filingReviewEvidence'
 import { filingIssueStatusLabels } from '../lib/domain'
 import { localizeAuditCheckpointText } from '../lib/filingAuditCheckpointLabels'
 
@@ -15,7 +16,7 @@ type MaterialComparison = {
   unavailable?: string
 }
 const props = defineProps<{ path: string; jobId: string; attachments: Attachment[] }>()
-const emit = defineEmits<{ locate: [issue: FilingAuditIssue] }>()
+const emit = defineEmits<{ locate: [issue: FilingAuditIssue]; select: [evidence: FilingRuleEvidence] }>()
 const comparison = shallowRef<MaterialComparison>()
 const loading = ref(false)
 const failure = ref('')
@@ -93,7 +94,9 @@ onBeforeUnmount(() => request?.abort())
             <span v-else>{{ localizeAuditCheckpointText(issue.message) }}</span>
             <small v-if="group.current && issue.status === 'pending'">{{ filingIssueStatusLabels[issue.status] }}</small>
             <small v-for="(citation, index) in issueReviewCitations(issue)" :key="index">
-              {{ [citation.evidence.fileName, citation.evidence.location].filter(Boolean).join(' · ') }}
+              <FilingReviewCitation v-if="isFilingPdf(citation.evidence)" :evidence="citation.evidence"
+                :accessible="group.current" compact @select="emit('select', $event)" />
+              <template v-else>{{ [citation.evidence.fileName, citation.evidence.location].filter(Boolean).join(' · ') }}</template>
             </small>
           </li>
         </ul>

@@ -28,6 +28,9 @@ func (p reviewerProfile) stamp() string {
 func (s *Service) reviewInput(ctx context.Context, claim *filingClaim, p reviewerProfile) (reviewerManifest, error) {
 	run := &claim.run
 	var in reviewerManifest
+	if run.pdf && claim.visual == nil && !p.PDFEnabled {
+		return in, run.inputSuperseded("PDF 解析服务已停用")
+	}
 	if run.profile != p.stamp() {
 		if run.attempt != 1 || claim.visual != nil {
 			return in, run.inputSuperseded("审核版本已更新，当前批次不能代为切换版本")
@@ -246,6 +249,10 @@ func (s *Service) checkRemote(ctx context.Context, claim *filingClaim, progress 
 		return result, nil
 	}
 	result.checks, result.coverage, result.issues = out.Checks, out.Coverage, out.Issues
+	if len(out.Checks) == 0 && len(out.Coverage.PDFParses) > 0 {
+		result.failure = "PDF 未进入规则审核，请核实解析状态后重新发起。"
+		return result, nil
+	}
 	result.industryType = out.IndustryType
 	result.source = "local_rules"
 	if out.Mode != "local" {
@@ -279,6 +286,8 @@ func (s *Service) checkRemote(ctx context.Context, claim *filingClaim, progress 
 				break
 			}
 		}
+	} else if out.Mode == "local" && run.pdf && !run.authorized {
+		result.fallback = "本次已授权 PDF 解析，未授权外部模型，审核仅执行本地规则。"
 	} else if out.Mode == "local" && !run.authorized {
 		result.fallback = "未授权外部处理，本次仅执行本地规则。"
 	} else if out.Mode == "local" && len(reviewerFiles(claim.materials)) > 0 {
@@ -287,10 +296,13 @@ func (s *Service) checkRemote(ctx context.Context, claim *filingClaim, progress 
 	return result, nil
 }
 
-// authorize 用途 求服务能力与单案许可的交集，图像必须同时满足文本授权。
-// 参数 run 为已领取的授权快照，p 为当前服务的模型能力。
+// authorize 用途 按批次授权和服务能力生成清单，图像依赖文本，OCR 依赖原件。
+// 参数 run 为已领取的授权快照，p 为当前服务的解析和模型能力。
 // 返回值 无，直接设置本次出站清单。
 func (in *reviewerManifest) authorize(run *aiExecution, p reviewerProfile) {
+	in.AuthorizePDF = run.pdf && p.PDFEnabled && in.VisualRecheck == nil &&
+		slices.ContainsFunc(in.Attachments, pdfCandidate)
+	in.AuthorizeOCR = in.AuthorizePDF && run.ocr
 	in.AuthorizeText = run.authorized && p.TextEnabled && len(in.Attachments) > 0
 	in.AuthorizeImages = in.AuthorizeText && run.targetImages && p.ImagesEnabled
 }

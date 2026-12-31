@@ -1,7 +1,8 @@
 <script setup lang="ts">
+import type { PDFDocumentProxy } from 'pdfjs-dist'
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { findFilingPdfQuote } from '../../lib/filingReviewEvidence'
-import { loadPdfModule, pdfAssetRoot, pdfFailureText } from '../../lib/pdfAssets'
+import { loadPdfModule, openReviewPdf, pdfFailureText } from '../../lib/pdfAssets'
 
 const props = defineProps<{
   url: string
@@ -20,7 +21,8 @@ const emit = defineEmits<{
   'update:total': [total: number]
   'update:scale': [scale: number]
   failed: [message: string, error?: unknown]
-  pageRendered: [url: string, page: number, anchor: Element]
+  documentLoaded: [url: string, document: PDFDocumentProxy]
+  pageRendered: [url: string, page: number, anchor: Element, key?: object]
   quoteLocated: [page: number | undefined]
 }>()
 
@@ -41,7 +43,7 @@ const quoteStatus = ref('')
 const pageText = new Map<number, ReturnType<Parameters<typeof findFilingPdfQuote>[2]>>()
 
 /**
- * 用途 按容器宽度绘制当前物理页，快速翻页时取消上一次绘制。
+ * 用途 绘制当前物理页并回传发起绘制时的引用，快速翻页时取消上一次绘制。
  * 参数 无，页号、缩放与旋转来自分栏属性。
  * 返回值 单页绘制任务。
  */
@@ -49,6 +51,7 @@ async function draw() {
   if (!pdfDocument || !paper.value) return
   const page = Math.min(Math.max(1, props.page), pdfDocument.numPages)
   const own = ++frame
+  const citation = props.citationKey
   renderTask?.cancel()
   cancelAnimationFrame(prefetchFrame)
   failure.value = ''
@@ -84,7 +87,7 @@ async function draw() {
     canvasHost.replaceChildren(sheet)
     rendered.value = true
     status.value = ''
-    emit('pageRendered', props.url, page, anchor ?? sheet)
+    emit('pageRendered', props.url, page, anchor ?? sheet, citation)
     if (page < pdfDocument.numPages) {
       prefetchFrame = requestAnimationFrame(() => {
         if (own === frame) void pdfDocument?.getPage(page + 1).catch(() => {})
@@ -236,7 +239,7 @@ function close() {
 }
 
 /**
- * 用途 按需打开同源附件流并渲染当前页。
+ * 用途 按需打开同源附件流，通知父组件读取页签并渲染当前页。
  * 参数 无，附件地址来自分栏属性。
  * 返回值 PDF 打开任务。
  */
@@ -252,19 +255,13 @@ async function open() {
   try {
     const pdf = await loadPdfModule()
     if (own !== documentRevision) return
-    loadingTask = pdf.getDocument({
-      url: props.url, withCredentials: true, disableAutoFetch: true, disableStream: true,
-      rangeChunkSize: 256 * 1024,
-      cMapUrl: pdfAssetRoot + 'cmaps/', cMapPacked: true,
-      standardFontDataUrl: pdfAssetRoot + 'standard_fonts/',
-      wasmUrl: pdfAssetRoot + 'wasm/', iccUrl: pdfAssetRoot + 'iccs/',
-      useWasm: false, disableWorkerRendering: true,
-    })
+    loadingTask = openReviewPdf(pdf, props.url)
     const loaded = await loadingTask.promise
     if (own !== documentRevision) return
     pdfDocument = loaded
     total.value = loaded.numPages
     emit('update:total', loaded.numPages)
+    emit('documentLoaded', props.url, loaded)
     if (props.page > loaded.numPages) emit('update:page', loaded.numPages)
     void locateQuote()
     await draw()

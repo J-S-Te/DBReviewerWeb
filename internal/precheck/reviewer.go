@@ -35,6 +35,7 @@ type reviewerProfile struct {
 	Profile       string
 	TextEnabled   bool
 	ImagesEnabled bool
+	PDFEnabled    bool `json:"pdfEnabled"`
 }
 
 type reviewerRoute struct{ base, revision string }
@@ -62,6 +63,8 @@ type reviewerManifest struct {
 	Attachments     []reviewerFile                                 `json:"attachments"`
 	Unit            *filingcontract.Unit                           `json:"unit,omitempty"`
 	Directory       map[string]filingcontract.DirectoryAuditRecord `json:"directory,omitempty"`
+	AuthorizePDF    bool                                           `json:"authorizePDF,omitempty"`
+	AuthorizeOCR    bool                                           `json:"authorizeOCR,omitempty"`
 	AuthorizeText   bool                                           `json:"authorizeText,omitempty"`
 	AuthorizeImages bool                                           `json:"authorizeImages,omitempty"`
 	VisualRecheck   *filingcontract.VisualRecheckTarget            `json:"visualRecheck,omitempty"`
@@ -225,6 +228,20 @@ func (r *independentReviewer) inspect(ctx context.Context) (reviewerProfile, err
 	r.inspected.Store(time.Now().Unix())
 	r.current.Store(&p)
 	return p, nil
+}
+
+// pdfCandidate 用途 判断直传原件或待解包主材料是否可交给 PDF 解析服务。
+// 参数 file 为平台筛选后的单件送审材料。
+// 返回值 仅主材料 PDF、合订件 PDF 和备案 ZIP 返回真。
+func pdfCandidate(file reviewerFile) bool {
+	ext := strings.ToLower(filepath.Ext(file.Material.FileName))
+	switch file.Kind {
+	case "filing_package":
+		return ext == ".zip"
+	case "filing_form", "classification_report", "filing_document":
+		return ext == ".pdf"
+	}
+	return false
 }
 
 // reviewerFiles 用途 仅选择备案审核支持的原始材料，压缩包整包发送一次。
@@ -447,6 +464,9 @@ func (r *independentReviewer) audit(ctx context.Context, id, revision string, m 
 // 参数 m 为同次发送的审核清单。
 // 返回值 合规回执或不可发布的契约错误。
 func (out reviewerReply) validate(m reviewerManifest) (reviewerReply, error) {
+	if len(out.Checks) == 0 && out.pdfStopped(m) {
+		return out, nil
+	}
 	if out.Coverage == nil || out.Coverage.Status == "" || out.Calls != len(out.Usage) ||
 		(!m.AuthorizeText && (out.Mode != "local" || out.Calls != 0)) ||
 		(m.AuthorizeText && out.Mode != "partial" && out.Mode != "model") {
@@ -465,6 +485,37 @@ func (out reviewerReply) validate(m reviewerManifest) (reviewerReply, error) {
 		return reviewerReply{}, errReviewStream
 	}
 	return out, nil
+}
+
+// pdfStopped 用途 验证 PDF 全批未进入规则审核时的明确停止回执。
+// 参数 m 为本批次实际发送的原件清单及许可。
+// 返回值 仅在空检查数组、缺口及所有逐件回执都可核实时返回真。
+func (out reviewerReply) pdfStopped(m reviewerManifest) bool {
+	coverage := out.Coverage
+	if !m.AuthorizePDF || m.VisualRecheck != nil || out.Checks == nil ||
+		out.Mode != "partial" || out.Retryable || out.Calls != 0 || len(out.Usage) != 0 ||
+		coverage == nil || coverage.Status != "partial" || len(coverage.Gaps) == 0 || len(coverage.PDFParses) == 0 {
+		return false
+	}
+	ids := make(map[string]bool)
+	for _, file := range m.Attachments {
+		ids[file.ID] = pdfCandidate(file)
+	}
+	for _, receipt := range coverage.PDFParses {
+		if !ids[receipt.AttachmentID] {
+			return false
+		}
+		switch receipt.Status {
+		case "rejected":
+			if receipt.Code != "ZERO_CHECKBOX" || receipt.Page < 1 || receipt.Quote == "" {
+				return false
+			}
+		case "failed", "parsed":
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // validRules 用途 核对完整规则集合，防止未识别的部分回执成为可发布结果。

@@ -92,3 +92,19 @@ test('定位引文展示附件名和段落位置，完整原文在提示内，�
   const [disabled] = find(unavailable, node => node.tag === 'button')
   assert.equal(disabled.props.disabled, true)
 })
+
+test('PDF 的位置只显示两种页码，没有标签时可按物理页回查，不输出问题原文', async () => {
+  const evidence = { attachmentId: 'pkg', fileName: '包.zip / 内页/附件.PDF', location: '第 6 页 · 原文块 53',
+    pdfAnchor: { page: 6 }, quote: '内部引文', previewText: '预览文字', kind: 'image' }
+  const selected = []
+  const root = await mount('FilingReviewCitation', { evidence, showExcerpt: true, excerpts: ['问题摘录'],
+    compact: true, onSelect: item => { selected.push(item) } })
+  assert.match(root.textContent, /物理页\s*6.*逻辑页\s*未标注/u)
+  assert.doesNotMatch(root.textContent, /原文块|内部引文|预览文字|问题摘录|附件.PDF/u)
+  const [link] = find(root, node => node.tag === 'button')
+  assert.doesNotMatch(link.props.title ?? '', /原文块|内部引文|预览文字|问题摘录/u)
+  link.props.onClick()
+  assert.deepEqual(selected, [evidence])
+  const noAccess = await mount('FilingReviewCitation', { evidence, accessible: false })
+  assert.equal(find(noAccess, node => node.tag === 'button' && !node.props.disabled).length, 0)
+})

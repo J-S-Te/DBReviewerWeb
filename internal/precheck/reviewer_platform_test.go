@@ -109,7 +109,7 @@ func TestReviewerQueuedJobs(t *testing.T) {
 		rev := r.Header.Get("X-Reviewer-Revision")
 		w.Header().Set("X-Reviewer-Revision", rev)
 		if r.URL.Path == "/v1/profile" {
-			json.NewEncoder(w).Encode(reviewerProfile{rev, "config", true, true})
+			json.NewEncoder(w).Encode(reviewerProfile{Revision: rev, Profile: "config", TextEnabled: true, ImagesEnabled: true})
 			return
 		}
 		w.Header().Set("Content-Type", "application/x-ndjson")

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { FilingRuleEvidence } from '../lib/domain'
-import type { FilingTopologyGroup, FilingTopologyRow } from '../lib/filingReviewEvidence'
+import { isFilingPdf, type FilingTopologyGroup, type FilingTopologyRow } from '../lib/filingReviewEvidence'
 import { auditCheckpointLabel } from '../lib/filingAuditCheckpointLabels'
 import FilingReviewCitation from './FilingReviewCitation.vue'
 
@@ -144,7 +144,8 @@ const overview = computed(() => [
   <section v-if="rows.length || scopeReason" class="topology-group">
     <div v-if="group" class="topology-stats" role="group" aria-label="图文对照统计">
       <div class="topology-picture">
-        <FilingReviewCitation v-if="group.image && canLocate(group.image)" :evidence="group.image"
+        <FilingReviewCitation v-if="group.image && (isFilingPdf(group.image) || canLocate(group.image))"
+          :evidence="group.image" :accessible="canLocate(group.image)"
           :paragraph="paragraph(group.image)" :active="selected(group.image)" :unavailable="unavailable"
           compact @select="emit('select', $event)" />
         <span v-else>{{ group.image?.location || '原图位置待确认' }}</span>
@@ -219,8 +220,9 @@ const overview = computed(() => [
             <td v-for="(sources, side) in [row.diagram, row.report]" :key="side">
               <span v-if="!sources.length" class="muted">暂无对应引文</span>
               <div v-for="(evidence, index) in sources" :key="index" class="topology-source">
-                <span v-if="evidence.quote" class="topology-text" :title="evidence.quote">{{ evidence.quote }}</span>
-                <FilingReviewCitation v-if="canLocate(evidence)" :evidence="evidence" :paragraph="paragraph(evidence)"
+                <span v-if="!isFilingPdf(evidence) && evidence.quote" class="topology-text" :title="evidence.quote">{{ evidence.quote }}</span>
+                <FilingReviewCitation v-if="isFilingPdf(evidence) || canLocate(evidence)" :evidence="evidence"
+                  :accessible="canLocate(evidence)" :paragraph="paragraph(evidence)"
                   :active="selected(evidence)" :unavailable="unavailable" compact @select="emit('select', $event)" />
                 <span v-else-if="!evidence.quote" class="muted">{{ evidence.location || '暂无对应引文' }}</span>
               </div>

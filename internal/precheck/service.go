@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -51,7 +52,8 @@ var claimPrecheckUpdate = `,progress_stage='materials',
 
 const claimPrecheckFields = `j.id::text,j.filing_id::text,j.revision,j.claim_token::text,j.materials,j.policy_rules,
 	 j.policy_version,j.force_ai,j.stage_durations_ms,j.ai_timeouts_without_progress,j.visual_recheck,j.unit_fingerprint,j.attempt,
-	 COALESCE(j.authorized_by,'')<>'',j.target_images_authorized,j.check_profile`
+	 COALESCE(j.authorized_by,'')<>'',j.target_images_authorized,
+	 COALESCE(j.pdf_authorized_by,'')<>'',j.ocr_authorized,j.check_profile`
 
 var claimPrecheckSQL = precheckQueue.ClaimSQL(claimPrecheckUpdate, claimPrecheckFields)
 
@@ -93,6 +95,9 @@ type Job struct {
 	StageDurationsMS     map[string]int64                `json:"stageDurationsMs,omitempty"`
 	StageStartedAt       *time.Time                      `json:"stageStartedAt,omitempty"`
 	CreatedAt            *time.Time                      `json:"createdAt,omitempty"`
+	PDFAuthorizedBy      string                          `json:"pdfAuthorizedBy,omitempty"`
+	PDFAuthorizedAt      *time.Time                      `json:"pdfAuthorizedAt,omitempty"`
+	OCRAuthorized        bool                            `json:"ocrAuthorized,omitempty"`
 	AuthorizedBy         string                          `json:"authorizedBy,omitempty"`
 	AuthorizedAt         *time.Time                      `json:"authorizedAt,omitempty"`
 	FinishedAt           *time.Time                      `json:"finishedAt,omitempty"`
@@ -113,6 +118,8 @@ type Job struct {
 	PassedRules          *[]string                       `json:"passed_rules,omitempty"`
 	ElapsedMS            *int64                          `json:"elapsed_ms,omitempty"`
 	ResultSHA256         string                          `json:"resultSha256,omitempty"`
+
+	targetImages bool
 }
 type Service struct {
 	reviewer         *independentReviewer
@@ -176,20 +183,43 @@ func (s *Service) start(ctx context.Context, id string, force bool) (Job, error)
 	return s.startWithAuthorization(ctx, id, force, "")
 }
 
-// startWithAuthorization 用途 按当前材料与政策快照排队，并在新批次记录外部处理授权。
+// startWithAuthorization 用途 沿用原有文本与整图授权入口，不推定 PDF 原件或 OCR 许可。
 // 参数 ctx、id 为操作上下文和备案标识，force 表示忽略旧检查点，authorizedBy 为已验证的授权账号。
 // 返回值 对应批次，或读取与保存错误。
 func (s *Service) startWithAuthorization(ctx context.Context, id string, force bool,
 	authorizedBy string,
 ) (Job, error) {
+	return s.startAuthorized(ctx, id, force, precheckAuthorization{
+		actor: authorizedBy, text: authorizedBy != "",
+		images: authorizedBy != "" && filingcontract.TargetImagesAuthorized(ctx),
+	})
+}
+
+var errPDFUnavailable = errors.New("审核服务未启用 PDF 解析。可取消 PDF 原件授权后继续常规预审。")
+var errPDFConsentConflict = errors.New("进行中的预审使用了不同的 PDF 授权，请结束该批次后重新发起。")
+var errPDFMaterial = errors.New("当前材料没有适用的 PDF 或备案压缩包，请刷新材料列表。")
+
+// startAuthorized 用途 在材料快照和审核能力核实后按本次独立许可排队。
+// 参数 ctx 为请求上下文，id 为备案标识，force 表示强制重审，consent 为本批次的会话授权。
+// 返回值 受理的批次，或材料、能力及排队错误。
+func (s *Service) startAuthorized(ctx context.Context, id string, force bool, consent precheckAuthorization) (Job, error) {
 	snapshot, err := s.source(ctx, id)
 	if err != nil {
 		return Job{}, err
 	}
+	if consent.pdf && !slices.ContainsFunc(reviewerFiles(snapshot.Materials), pdfCandidate) {
+		return Job{}, errPDFMaterial
+	}
 	if s.reviewer != nil {
-		if _, err := s.reviewer.inspect(ctx); err != nil {
+		profile, err := s.reviewer.inspect(ctx)
+		if err != nil {
 			return Job{}, err
 		}
+		if consent.pdf && !profile.PDFEnabled {
+			return Job{}, errPDFUnavailable
+		}
+	} else if consent.pdf {
+		return Job{}, errPDFUnavailable
 	} else if s.reviewerRequired {
 		return Job{}, errReviewerUnavailable
 	}
@@ -200,7 +230,7 @@ func (s *Service) startWithAuthorization(ctx context.Context, id string, force b
 	if err != nil {
 		return Job{}, err
 	}
-	job, err := s.startBatch(ctx, id, snapshot, policy, force, authorizedBy)
+	job, err := s.startBatch(ctx, id, snapshot, policy, force, consent)
 	if err == nil {
 		err = s.setReviewStages(ctx, &job)
 	}
@@ -245,6 +275,7 @@ func (s *Service) get(ctx context.Context, id, jobID string, stageDetail bool) (
       WHEN status='running' AND waiting_since IS NULL THEN progress_started_at END,
  audit_coverage,audit_issues,industry_type,created_at,COALESCE(finished_at,cancelled_at),
  statement_timestamp(),waiting_since,resume_wait_duration_ms,COALESCE(authorized_by,''),authorized_at,
+ COALESCE(pdf_authorized_by,''),pdf_authorized_at,ocr_authorized,
  CASE WHEN $5 OR (status IN ('queued','running') AND cancelled_at IS NULL) THEN initial_review END,
  batches.materials,
  COALESCE(batches.result_sha256,'')
@@ -260,7 +291,8 @@ func (s *Service) get(ctx context.Context, id, jobID string, stageDetail bool) (
 			&job.Source, &job.Fallback, &job.Failure, &job.Stage, &job.MaterialReviews, &job.MaterialReviewTotal,
 			&unitKey, &job.StageDurationsMS, &job.StageStartedAt, &job.Coverage, &job.Issues, &job.IndustryType,
 			&job.CreatedAt, &job.FinishedAt, &job.ObservedAt, &job.ResumeWaitStartedAt, &job.ResumeWaitDurationMS,
-			&job.AuthorizedBy, &job.AuthorizedAt, &job.InitialReview, &storedMaterials, &job.ResultSHA256)
+			&job.AuthorizedBy, &job.AuthorizedAt, &job.PDFAuthorizedBy, &job.PDFAuthorizedAt,
+			&job.OCRAuthorized, &job.InitialReview, &storedMaterials, &job.ResultSHA256)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = ErrNotFound
 	}
@@ -342,13 +374,13 @@ func (s *Service) filingLevel(ctx context.Context, id string) string {
 	return level
 }
 
-// startHTTP 用途 受理业务预审、可选的外部处理授权及可选的显式重审。
+// startHTTP 用途 核对预审会话和授权，受理普通预审或显式重审。
 // 参数 w 和 r 是响应和携带备案标识及会话的请求。
 // 返回值 无。
 func (s *Service) startHTTP(w http.ResponseWriter, r *http.Request) {
-	authorizedBy, images, valid := parsePrecheckAuthorization(w, r)
+	consent, valid := parsePrecheckAuthorization(w, r)
 	if !valid {
-		httpx.Error(w, 400, "invalid_input", "预审外发授权必须为布尔值，整图授权须同时确认外部处理")
+		httpx.Error(w, 400, "invalid_input", "预审授权须为布尔值。图像处理需同意外部模型处理，OCR 需同意提交 PDF 原件。")
 		return
 	}
 	var force bool
@@ -361,45 +393,52 @@ func (s *Service) startHTTP(w http.ResponseWriter, r *http.Request) {
 			force = force || values[0] == "true"
 		}
 	}
-	ctx := r.Context()
-	if images && authorizedBy != "" {
-		ctx = filingcontract.WithTargetImageAuthorization(ctx)
+	if consent.pdf && consent.actor == "" {
+		httpx.Error(w, http.StatusUnauthorized, "unauthorized", "请登录后确认预审授权")
+		return
 	}
-	job, err := s.startWithAuthorization(ctx, r.PathValue("id"), force, authorizedBy)
+	job, err := s.startAuthorized(r.Context(), r.PathValue("id"), force, consent)
 	reply(w, 202, job, err)
 }
 
-// parsePrecheckAuthorization 用途 从启动请求读取外发及本次整图授权。
+type precheckAuthorization struct {
+	actor                  string
+	text, images, pdf, ocr bool
+}
+
+// parsePrecheckAuthorization 用途 分别解码外部文本、目标图、PDF 原件和 OCR 的显式授权。
 // 参数 w、r 为响应与携带可信会话的预审请求。
-// 返回值 会话账号、是否显式同意外发目标图及请求是否合法。
-func parsePrecheckAuthorization(w http.ResponseWriter, r *http.Request) (string, bool, bool) {
+// 返回值 本批次的授权和格式是否合法，账号只取自已认证会话。
+func parsePrecheckAuthorization(w http.ResponseWriter, r *http.Request) (precheckAuthorization, bool) {
+	var consent precheckAuthorization
 	if r.ContentLength == 0 {
-		return "", false, true
+		return consent, true
 	}
 	var input struct {
 		External json.RawMessage `json:"authorizeExternalProcessing,omitempty"`
 		Images   json.RawMessage `json:"authorizeTargetImages,omitempty"`
+		PDF      json.RawMessage `json:"authorizePDF,omitempty"`
+		OCR      json.RawMessage `json:"authorizeOCR,omitempty"`
 	}
 	if err := httpx.Decode(w, r, &input); err != nil {
-		return "", false, false
+		return consent, false
 	}
-	external, images := string(input.External), string(input.Images)
-	if !validPrecheckConsent(external) || !validPrecheckConsent(images) ||
-		images == "true" && external != "true" {
-		return "", false, false
+	text, validText := externalConsent(string(input.External))
+	images, validImages := externalConsent(string(input.Images))
+	pdf, validPDF := externalConsent(string(input.PDF))
+	ocr, validOCR := externalConsent(string(input.OCR))
+	if !validText || !validImages || !validPDF || !validOCR || images && !text || ocr && !pdf {
+		return consent, false
 	}
-	if external == "true" {
-		actor, _ := access.Current(r.Context())
-		return actor.ID, images == "true", true
-	}
-	return "", false, true
+	actor, _ := access.Current(r.Context())
+	return precheckAuthorization{actor: actor.ID, text: text, images: images, pdf: pdf, ocr: ocr}, true
 }
 
-// validPrecheckConsent 用途 识别可省略的布尔授权，拒绝空值和其他类型。
-// 参数 input 为未经类型转换的 JSON 字面量。
-// 返回值 省略、true 或 false 时为真。
-func validPrecheckConsent(input string) bool {
-	return input == "" || input == "true" || input == "false"
+// externalConsent 用途 识别预审请求中的显式外发授权字面量。
+// 参数 input 为授权布尔字面量，未声明时为空字符串。
+// 返回值 是否已同意，以及授权格式是否合法；未声明视为合法但未同意。
+func externalConsent(input string) (bool, bool) {
+	return input == "true", input == "" || input == "false" || input == "true"
 }
 
 // getHTTP 返回可用于页面轮询的精简预审数据。
@@ -414,10 +453,21 @@ func (s *Service) getHTTP(w http.ResponseWriter, r *http.Request) {
 	reply(w, 200, job, err)
 }
 
-// reply 用途 输出任务公开状态或短错误提示。
+// reply 用途 输出任务公开状态，区分解析未启用、授权冲突和其他错误。
 // 参数 w 为响应对象，status 为成功状态，job 和 err 是查询结果。
 // 返回值 无。
 func reply(w http.ResponseWriter, status int, job Job, err error) {
+	switch {
+	case errors.Is(err, errPDFUnavailable):
+		httpx.Error(w, http.StatusServiceUnavailable, "pdf_parser_unavailable", errPDFUnavailable.Error())
+		return
+	case errors.Is(err, errPDFConsentConflict):
+		httpx.Error(w, http.StatusConflict, "pdf_consent_conflict", errPDFConsentConflict.Error())
+		return
+	case errors.Is(err, errPDFMaterial):
+		httpx.Error(w, http.StatusConflict, "pdf_material_changed", errPDFMaterial.Error())
+		return
+	}
 	if errors.Is(err, errReviewerUnavailable) {
 		httpx.Error(w, 503, "reviewer_unavailable", errReviewerUnavailable.Error())
 		return

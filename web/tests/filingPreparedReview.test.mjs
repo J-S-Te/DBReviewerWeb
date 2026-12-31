@@ -103,3 +103,24 @@ test('PDF 兼容原坐标并单独读取已归一化的页号和 BBox', () => {
   assert.equal(pageOnly?.page, 3)
   assert.equal(pageOnly?.pdfBBox, undefined)
 })
+
+test('仅页号的 PDF 证据兼容历史框，原文块和归一化页号都按物理页读取', () => {
+  const item = { attachmentId: pdf.id, fileName: pdf.fileName, location: '第 7 页 · 原文块 19', quote: '内部原文' }
+  const plain = { ...item, pdfAnchor: { page: 7 } }
+  assert.equal(navigation.sameFilingCitationPosition(plain, { ...plain }), true)
+  assert.equal(wordEvidenceTarget(item, [pdf]).page, 7)
+  const image = { ...item, location: '图示', pdfAnchor: { normalized: { page_num: 8 } } }
+  assert.equal(wordEvidenceTarget(image, [pdf]).page, 8)
+  assert.equal(wordEvidenceTarget({ ...item, location: '正文见第 6 页' }, [pdf]).page, undefined)
+  assert.equal(navigation.sameFilingCitationPosition(plain, { ...item, pdfAnchor: { page: 8 } }), false)
+})
+
+test('逻辑页按物理序号取标签，允许前缀、重号和缺页，不按页码数字反查', () => {
+  const pages = { total: 5, labels: ['i', 'ii', '1', '附-1', '1'] }
+  assert.equal(navigation.filingLogicalPage(4, pages), '附-1')
+  assert.equal(navigation.filingLogicalPage(5, pages), '1')
+  assert.equal(navigation.filingLogicalPage(2, pages), 'ii')
+  assert.equal(navigation.filingLogicalPage(6, pages), undefined)
+  assert.equal(navigation.filingLogicalPage(1, { total: 2, labels: null }), undefined)
+  assert.equal(navigation.filingLogicalPage(1, { total: 1, labels: ['  '] }), undefined)
+})

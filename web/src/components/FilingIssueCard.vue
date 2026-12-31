@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onScopeDispose, ref, watch } from 'vue'
 import { errorText, isAbort } from '../lib/api'
+import { isFilingPdf } from '../lib/filingReviewEvidence'
 import { filingFindingSummary } from '../lib/filingFindingSummary'
 import { localizeAuditCheckpointText } from '../lib/filingAuditCheckpointLabels'
 import { filingIssueDecisionLabels as decisionLabels, filingIssueSourceLabels as sourceLabels,
@@ -17,7 +18,8 @@ const props = defineProps<{
 const coverage = computed(() => props.issue.kind === 'coverage')
 const summary = computed(() => filingFindingSummary(props.issue))
 const position = computed(() => {
-  const { code, place } = props.issue
+  const { code, evidence } = props.issue
+  const place = evidence?.some(isFilingPdf) ? undefined : props.issue.place
   return [...new Set([code, place].flatMap(value => value ? [localizeAuditCheckpointText(value)] : []))].join(' · ')
 })
 const sample = defineModel<boolean>('sample', { default: false })

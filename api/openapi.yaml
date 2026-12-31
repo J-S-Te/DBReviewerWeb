@@ -3103,7 +3103,15 @@ paths:
                   description: 确认外部模型处理。在新批次记录当前会话账号及时间，初始阶段缺省时仍按现有方式执行。
                 authorizeTargetImages:
                   type: boolean
-                  description: 同意本次将当前材料中已定位的网络拓扑图和表四云平台证明整图发送至同一模型。必须同时确认外部处理，旧批次默认不授权。
+                  description: 同意本次将当前材料中已定位的网络拓扑图和表四云平台证明整图发送至同一模型。必须同时确认外部处理。若另授权 PDF 原件，也允许解析服务处理整页及上下文。
+                authorizePDF:
+                  type: boolean
+                  default: false
+                  description: 仅授权本批次向解析服务提交适用的完整 PDF 原件，包含备案 ZIP 内主件。可独立于模型授权使用。原件与模型都授权时，解析服务也可使用文本模型。
+                authorizeOCR:
+                  type: boolean
+                  default: false
+                  description: 允许解析服务对原件进行 OCR，须同时授权 PDF 原件。
       responses:
         '202':
           description: 业务操作结果
@@ -18956,6 +18964,12 @@ components:
           - cancelled
         stale:
           type: boolean
+        pdfAuthorizedBy:
+          type: string
+          format: uuid
+          description: 授权本批次向解析服务提交 PDF 原件的会话账号，未授权时省略。
+        pdfAuthorizedAt: {type: string, format: date-time}
+        ocrAuthorized: {type: boolean, default: false}
         authorizedBy:
           type: string
           format: uuid
@@ -19009,6 +19023,22 @@ components:
           required: [status]
           properties:
             status: {type: string, enum: [complete, partial, unknown]}
+            pdfParses:
+              type: array
+              items:
+                type: object
+                required: [attachmentId, status]
+                properties:
+                  attachmentId: {type: string}
+                  memberId: {type: string}
+                  scopeId: {type: string}
+                  job: {type: string}
+                  version: {type: string}
+                  status: {type: string, enum: [parsed, rejected, failed]}
+                  coverage: {type: string}
+                  code: {type: string}
+                  page: {type: integer, minimum: 1}
+                  quote: {type: string}
             executiveSummary:
               type: object
               required: [riskLevel, headline, topFocus, routineManualCount]
@@ -19404,7 +19434,7 @@ components:
         verificationStatus: {$ref: "#/components/schemas/EvidenceVerificationStatus"}
         pdfAnchor:
           type: object
-          required: [page, bbox]
+          required: [page]
           additionalProperties: false
           properties:
             page: {type: integer, minimum: 1}

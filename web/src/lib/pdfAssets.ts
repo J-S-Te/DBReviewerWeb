@@ -29,3 +29,19 @@ export function pdfFailureText(error: unknown): string {
   if (name === 'PasswordException') return '报告原件已加密，请先在上传前解除密码保护。'
   return '连接业务服务失败，请稍后重试。'
 }
+
+/**
+ * 用途 用同一账号、分片及资源配置打开审核原件，供画布与页码读取共用。
+ * 参数 pdf 为已加载的同源 PDF.js 模块，url 为授权附件或归档成员地址。
+ * 返回值 PDF.js 加载任务，持有方负责销毁。
+ */
+export function openReviewPdf(pdf: Awaited<ReturnType<typeof loadPdfModule>>, url: string) {
+  return pdf.getDocument({
+    url, withCredentials: true, disableAutoFetch: true, disableStream: true,
+    rangeChunkSize: 256 * 1024,
+    cMapUrl: pdfAssetRoot + 'cmaps/', cMapPacked: true,
+    standardFontDataUrl: pdfAssetRoot + 'standard_fonts/',
+    wasmUrl: pdfAssetRoot + 'wasm/', iccUrl: pdfAssetRoot + 'iccs/',
+    useWasm: false, disableWorkerRendering: true,
+  })
+}

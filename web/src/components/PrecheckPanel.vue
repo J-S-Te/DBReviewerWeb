@@ -7,9 +7,13 @@ import { api, ApiError, attachmentURL, errorText, isAbort, params } from '../lib
 import { filingAuditScopeLabels, filingRuleExecutionLabels as ruleExecutionLabels } from '../lib/domain'
 import { canReuseCompletedAudit } from '../lib/filingReviewExport'
 import { filingFindingSummary } from '../lib/filingFindingSummary'
-import { filingTopologyInventory, groupFilingTopologyInventory } from '../lib/filingReviewEvidence'
+import { filingTopologyInventory, groupFilingTopologyInventory, isFilingPdf,
+  wordEvidenceTarget, type WordEvidenceTarget } from '../lib/filingReviewEvidence'
+import { provideFilingPdfPages } from '../lib/filingPdfPages'
+import FilingReviewCitation from './FilingReviewCitation.vue'
+import FilingReviewDocument from './FilingReviewDocument.vue'
 import { precheckAdviceText } from '../lib/precheckAdvice'
-import type { FilingAuditIssue, FilingRuleEvidence, Precheck } from '../lib/domain'
+import type { Attachment, FilingAuditIssue, FilingRuleEvidence, Precheck } from '../lib/domain'
 import {
   canResumePrecheck, completePrecheckTiming, formatPrecheckDuration, precheckFlowNodes, precheckObservationOffset,
   auditGapLabel, auditRuleSummary, auditScopeLimitations, precheckProgress, precheckTotalDuration, precheckWindowObligationLabel, precheckWindowProgress,
@@ -18,13 +22,32 @@ import PrecheckBatch from './PrecheckBatch.vue'
 import V2RouteDialog from './V2RouteDialog.vue'
 
 defineOptions({ inheritAttrs: false })
-const props = defineProps<{ path: string; revision: string; reviewLink?: string }>()
+const props = defineProps<{ path: string; revision: string; reviewLink?: string; attachments?: Attachment[] }>()
+provideFilingPdfPages(props)
+const previewPDF = shallowRef<WordEvidenceTarget>()
+const previewLinkedAnchors: ReadonlySet<string> = new Set()
 const latest = shallowRef<Precheck>()
 const loading = ref(false)
 type PrecheckStartMode = 'regular' | 'fresh'
 const starting = ref<PrecheckStartMode>()
 const reuseNotice = ref('')
 const authorizeTargetImages = ref(false)
+const authorizePDF = ref(false)
+const authorizeOCR = ref(false)
+const parseWithoutModels = ref(false)
+const hasPDFCandidate = computed(() => props.attachments?.some(file =>
+  file.kind === 'filing_package' ? /\.zip$/i.test(file.fileName)
+    : ['filing_form', 'classification_report', 'filing_document'].includes(file.kind) &&
+      /\.pdf$/i.test(file.fileName)) ?? false)
+watch(authorizePDF, enabled => {
+  if (!enabled) {
+    authorizeOCR.value = false
+    parseWithoutModels.value = false
+  }
+})
+watch(parseWithoutModels, withoutModels => {
+  if (withoutModels) authorizeTargetImages.value = false
+})
 const pendingStart = ref<boolean>()
 const resumable = computed(() => canResumePrecheck(latest.value))
 const completionTiming = ref('')
@@ -224,7 +247,7 @@ async function submit(endpoint: string, mode: PrecheckStartMode, body?: object) 
 function start(fromScratch = false) {
   if (startDisabled.value) return
   reuseNotice.value = ''
-  if (!fromScratch && !resumable.value && latest.value?.status === 'succeeded' &&
+  if (!hasPDFCandidate.value && !fromScratch && !resumable.value && latest.value?.status === 'succeeded' &&
     canReuseCompletedAudit(latest.value.stale, latest.value.coverage)) {
     const notice = latest.value.coverage?.comprehensive?.materialNotice
     reuseNotice.value = notice ? '已复用上次审核结果。' + notice : technicalGaps.value
@@ -233,6 +256,9 @@ function start(fromScratch = false) {
     return
   }
   authorizeTargetImages.value = false
+  authorizePDF.value = false
+  authorizeOCR.value = false
+  parseWithoutModels.value = false
   pendingStart.value = fromScratch
 }
 
@@ -246,9 +272,12 @@ function confirmStart() {
   if (fromScratch === undefined || startDisabled.value) return
   pendingStart.value = undefined
   const endpoint = props.path + '/prechecks' + params({ force_refresh: fromScratch ? 'true' : undefined })
+  const pdf = hasPDFCandidate.value && authorizePDF.value
+  const models = !(pdf && parseWithoutModels.value)
   return submit(endpoint, fromScratch ? 'fresh' : 'regular', {
-    authorizeExternalProcessing: true,
-    ...(authorizeTargetImages.value ? { authorizeTargetImages: true } : {}),
+    authorizeExternalProcessing: models,
+    ...(models && authorizeTargetImages.value ? { authorizeTargetImages: true } : {}),
+    ...(pdf ? { authorizePDF: true, authorizeOCR: authorizeOCR.value } : {}),
   })
 }
 
@@ -282,6 +311,7 @@ async function cancel() {
 }
 
 watch(() => [props.path, props.revision], () => {
+  previewPDF.value = undefined
   latest.value = undefined
   submission = undefined
   completionTiming.value = ''
@@ -357,6 +387,17 @@ onBeforeUnmount(() => {
         <p v-if="!latest.stale && latest.fallbackReason" class="form-message warning-message" role="status">
           {{ latest.fallbackReason.replace(/DeepSeek/g, 'AI') }}
         </p>
+        <template v-if="!latest.stale">
+          <p v-for="(receipt, index) in latest.coverage?.pdfParses" :key="index" class="hint-row">
+            {{ attachments?.find(file => file.id === receipt.attachmentId)?.fileName || 'PDF 材料' }}
+            <span v-if="receipt.memberId">（包内成员 {{ receipt.memberId }}）</span>
+            <span v-if="receipt.status === 'parsed'">已解析，审核范围以核验结果为准。</span>
+            <span v-else-if="receipt.status === 'rejected' && receipt.code === 'ZERO_CHECKBOX'">
+              物理页 {{ receipt.page }} 的复选框字体异常，请修复后重新导出 PDF。
+            </span>
+            <span v-else>解析未完成，请核实作业状态后再发起预审。</span>
+          </p>
+        </template>
         <div v-if="progress || flowNodes.length" class="precheck-progress">
           <div v-if="progress" class="precheck-progress-heading" role="status">
             <span class="precheck-progress-label">
@@ -449,10 +490,14 @@ onBeforeUnmount(() => {
                 <p v-if="item.message">{{ localizeAuditCheckpointText(item.message) }}</p>
                 <ul v-if="item.evidence?.length" class="precheck-issue-evidence">
                   <li v-for="(evidence, evidenceIndex) in item.evidence" :key="evidenceIndex">
-                    <a v-if="evidence.attachmentId" class="text-action"
-                      :href="attachmentURL(path, evidence.attachmentId)">{{ evidenceLabel(evidence) }}</a>
-                    <span v-else>{{ evidenceLabel(evidence) }}</span>
-                    <span v-if="evidence.quote"> {{ evidence.quote }}</span>
+                    <FilingReviewCitation v-if="isFilingPdf(evidence)" :evidence="evidence" compact
+                      @select="previewPDF = wordEvidenceTarget($event, attachments ?? [])" />
+                    <template v-else>
+                      <a v-if="evidence.attachmentId" class="text-action"
+                        :href="attachmentURL(path, evidence.attachmentId)">{{ evidenceLabel(evidence) }}</a>
+                      <span v-else>{{ evidenceLabel(evidence) }}</span>
+                      <span v-if="evidence.quote"> {{ evidence.quote }}</span>
+                    </template>
                   </li>
                 </ul>
               </li>
@@ -472,16 +517,20 @@ onBeforeUnmount(() => {
               </li>
               <li v-for="{ issue, summary, detail } in initialReview.confirmedIssues?.map(presentIssue)" :key="'issue:' + issue.issueId">
                 <span>{{ summary }}</span>
-                <template v-if="issue.place"> · {{ localizeAuditCheckpointText(issue.place) }}</template>
+                <template v-if="issue.place && !issue.evidence?.some(isFilingPdf)"> · {{ localizeAuditCheckpointText(issue.place) }}</template>
                 <details v-if="issue.evidence?.length || detail">
                   <summary>核对详情与原文</summary>
                   <p v-if="detail">{{ detail }}</p>
                   <ul v-if="issue.evidence?.length" class="precheck-issue-evidence">
                     <li v-for="(evidence, index) in issue.evidence" :key="index">
-                      <a v-if="evidence.attachmentId" class="text-action"
-                        :href="attachmentURL(path, evidence.attachmentId)">{{ evidenceLabel(evidence) }}</a>
-                      <span v-else>{{ evidenceLabel(evidence) }}</span>
-                      <span v-if="evidence.quote"> {{ evidence.quote }}</span>
+                      <FilingReviewCitation v-if="isFilingPdf(evidence)" :evidence="evidence" compact
+                        @select="previewPDF = wordEvidenceTarget($event, attachments ?? [])" />
+                      <template v-else>
+                        <a v-if="evidence.attachmentId" class="text-action"
+                          :href="attachmentURL(path, evidence.attachmentId)">{{ evidenceLabel(evidence) }}</a>
+                        <span v-else>{{ evidenceLabel(evidence) }}</span>
+                        <span v-if="evidence.quote"> {{ evidence.quote }}</span>
+                      </template>
                     </li>
                   </ul>
                 </details>
@@ -580,16 +629,40 @@ onBeforeUnmount(() => {
     </div>
   </section>
   <slot :job="latest" :checks="published?.checks" :coverage="published?.coverage" :loading="loading" :failure="failure" :refresh="() => read()" />
+  <V2RouteDialog v-if="previewPDF" label="初审材料预览" :width="920" @close="previewPDF = undefined">
+    <FilingReviewDocument :path="path" :attachments="[previewPDF.attachment]"
+      :attachment="previewPDF.attachment" :target="previewPDF" :linked-anchors="previewLinkedAnchors"
+      @select-attachment="previewPDF = undefined" @return-to-citation="previewPDF = undefined" />
+  </V2RouteDialog>
   <V2RouteDialog v-if="pendingStart !== undefined" label="确认备案预审外部处理" :width="460"
     @close="pendingStart = undefined">
     <form @submit.prevent="confirmStart">
       <h2>确认备案预审外部处理</h2>
-      <p v-if="resumable && !pendingStart">优先补审未完成项。材料、配置或图像授权变化时，相关内容会重新审核。</p>
-      <p>预审可将脱敏后的材料文本发送至外部模型。图像按 Word 段落或 PDF 页码定位，发送前会在本地用 OCR 识别并遮盖敏感内容。</p>
-      <label>
-        <input v-model="authorizeTargetImages" type="checkbox">
-        同意本次将定位并脱敏后的定级报告网络拓扑图和备案表表四云平台备案证明图发送至外部模型核验。
-      </label>
+      <p v-if="resumable && !pendingStart">优先补审未完成项。材料、配置或授权变化时，相关内容会重新审核。</p>
+      <fieldset v-if="hasPDFCandidate" class="pdf-consent">
+        <legend>本批次 PDF 解析</legend>
+        <label>
+          <input v-model="authorizePDF" type="checkbox">
+          同意将适用的整份 PDF 原件提交给解析服务，包括备案压缩包中的备案表和定级报告。
+        </label>
+        <label>
+          <input v-model="authorizeOCR" :disabled="!authorizePDF" type="checkbox">
+          同意解析服务对上述原件进行 OCR 文字识别。
+        </label>
+        <label v-if="authorizePDF">
+          <input v-model="parseWithoutModels" type="checkbox">
+          本批次仅使用解析服务和本地规则，不调用文本或图像模型。
+        </label>
+        <p v-else>解析服务未启用时，请保持未勾选，继续常规预审。</p>
+      </fieldset>
+      <template v-if="!parseWithoutModels">
+        <p>确认后，本次预审可向外部模型发送脱敏文本。<span v-if="authorizePDF">同时允许解析服务使用文本模型处理原件。</span></p>
+        <label>
+          <input v-model="authorizeTargetImages" type="checkbox">
+          同意将定级报告网络拓扑图和备案表表四云平台备案证明图发送至外部模型核验。发送前按 Word 段落或 PDF 页码定位，在本地用 OCR 识别并遮盖敏感内容。
+          <span v-if="authorizePDF">同时允许解析服务使用图像模型处理 PDF 整页及上下文。</span>
+        </label>
+      </template>
       <div class="page-actions">
         <button class="button neutral" type="button" @click="pendingStart = undefined">取消</button>
         <button class="button primary" type="submit" :disabled="startDisabled">
@@ -601,6 +674,9 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.pdf-consent { display: grid; gap: .7rem; margin: 1rem 0; padding: 1rem; border: 1px solid var(--line); border-radius: .6rem; }
+.pdf-consent legend { font-weight: 650; }
+.pdf-consent p { margin: 0; color: var(--muted); font-size: .875rem; }
 .precheck-heading { flex-wrap: wrap; align-items: center; gap: .75rem 1rem; }
 .precheck-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-inline-start: auto; }
 .precheck-review-link { font-weight: 650; box-shadow: 0 4px 12px color-mix(in srgb, var(--primary, #155f9e) 18%, transparent); }

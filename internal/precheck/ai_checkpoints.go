@@ -35,6 +35,7 @@ type aiExecution struct {
 	// authorized 表示本批次已在发起时确认过外部模型处理。
 	authorized        bool
 	targetImages      bool
+	pdf, ocr          bool
 	modelStoreTimings *[modelStoreOperationCount]modelStoreTiming
 	err               error
 }

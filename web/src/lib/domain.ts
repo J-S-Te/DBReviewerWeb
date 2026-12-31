@@ -212,6 +212,18 @@ export interface FilingReviewFocus {
 }
 
 export interface FilingAuditCoverage {
+  pdfParses?: {
+    attachmentId: string
+    memberId?: string
+    scopeId?: string
+    job?: string
+    version?: string
+    status: 'parsed' | 'failed' | 'rejected'
+    coverage?: string
+    code?: string
+    page?: number
+    quote?: string
+  }[]
   executiveSummary?: {
     riskLevel: 'high_risk' | 'medium_risk' | 'low_risk'
     headline: string
@@ -296,6 +308,9 @@ export interface Precheck {
   createdAt?: string
   authorizedBy?: string
   authorizedAt?: string
+  pdfAuthorizedBy?: string
+  pdfAuthorizedAt?: string
+  ocrAuthorized?: boolean
   completedWithGaps?: boolean
   gapCodes?: string[]
   integrityProblems?: {
@@ -372,9 +387,9 @@ export interface FilingRuleEvidence {
     rawCol?: number
   }
   pdfAnchor?: {
-    page: number
-    bbox: [number, number, number, number]
-    normalized?: { page_num: number; bbox: [number, number, number, number] }
+    page?: number
+    bbox?: [number, number, number, number]
+    normalized?: { page_num: number; bbox?: [number, number, number, number] }
   }
 }
 
