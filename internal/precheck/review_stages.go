@@ -27,11 +27,26 @@ var fixedReviewStages = [...]ReviewStage{
 	{Stage: filingcontract.SummarizingReview, Label: "汇总终审"},
 }
 
+// pdfVisualCompleted 用途 汇总解析器已完成并验源的 PDF 视觉任务数。
+// 参数 coverage 为本批覆盖记录。
+// 返回值 已完成 VLM 任务数；未接入 PDF 或旧回执为 0。
+func pdfVisualCompleted(coverage *filingcontract.Coverage) int {
+	if coverage == nil {
+		return 0
+	}
+	done := 0
+	for _, parse := range coverage.PDFParses {
+		done += parse.VisualDone
+	}
+	return done
+}
+
 // reviewStages 用途 将实际任务状态和视觉核验计量投影到恒定的五段流程。
 // 参数 job、vision、images、imageDuration 为本批进度、视觉开关、已核图数及实测耗时。
 // 返回值 顺序固定的任务阶段。仅对已经结束的未执行节点标记跳过。
 func reviewStages(job Job, vision bool, images, imageDuration int64, diagnostics ...string) []ReviewStage {
 	nodes := append([]ReviewStage(nil), fixedReviewStages[:]...)
+	pdfVisual := pdfVisualCompleted(job.Coverage)
 	terminal := job.Status == "succeeded" || job.Status == "failed" || job.Status == "cancelled"
 	active := job.Stage
 	switch active {
@@ -68,6 +83,9 @@ func reviewStages(job Job, vision bool, images, imageDuration int64, diagnostics
 				}
 				if len(diagnostics) != 0 && strings.TrimSpace(diagnostics[0]) != "" {
 					node.Reason = diagnostics[0]
+				}
+				if pdfVisual > 0 {
+					node.Reason = "PDF 图像已随材料读取执行"
 				}
 			}
 		case reached:

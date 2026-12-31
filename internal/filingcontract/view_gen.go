@@ -35,6 +35,12 @@ type PDFParseStatus struct {
 	Code         string `json:"code,omitempty"`
 	Page         int    `json:"page,omitempty"`
 	Quote        string `json:"quote,omitempty"`
+	// VisualTasks 为解析器返回的 VLM 任务总数。
+	VisualTasks int `json:"visualTasks,omitempty"`
+	// VisualDone 为其中状态为成功的任务数。
+	VisualDone int `json:"visualDone,omitempty"`
+	// VisualPages 为至少被一个 VLM 任务覆盖的去重物理页数。
+	VisualPages int `json:"visualPages,omitempty"`
 }
 
 const storageComparisonPending = "表六 12 与报告 R04 的存储位置待核，请确认同一定级对象、同一数据范围和相同存储用途。"

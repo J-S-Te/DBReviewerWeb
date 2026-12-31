@@ -19039,6 +19039,9 @@ components:
                   code: {type: string}
                   page: {type: integer, minimum: 1}
                   quote: {type: string}
+                  visualTasks: {type: integer, minimum: 0, description: 解析器执行的 VLM 视觉任务数。}
+                  visualDone: {type: integer, minimum: 0, description: 其中成功完成的视觉任务数。}
+                  visualPages: {type: integer, minimum: 0, description: 视觉任务覆盖的去重物理页数。}
             executiveSummary:
               type: object
               required: [riskLevel, headline, topFocus, routineManualCount]

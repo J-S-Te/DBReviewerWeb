@@ -16,7 +16,7 @@ import { precheckAdviceText } from '../lib/precheckAdvice'
 import type { Attachment, FilingAuditIssue, FilingRuleEvidence, Precheck } from '../lib/domain'
 import {
   canResumePrecheck, completePrecheckTiming, formatPrecheckDuration, precheckFlowNodes, precheckObservationOffset,
-  auditGapLabel, auditRuleSummary, auditScopeLimitations, precheckProgress, precheckTotalDuration, precheckWindowObligationLabel, precheckWindowProgress,
+  auditGapLabel, auditRuleSummary, auditScopeLimitations, precheckPdfVisionSummary, precheckProgress, precheckTotalDuration, precheckWindowObligationLabel, precheckWindowProgress,
 } from '../lib/precheckProgress'
 import PrecheckBatch from './PrecheckBatch.vue'
 import V2RouteDialog from './V2RouteDialog.vue'
@@ -79,6 +79,7 @@ const activeMaterialCount = computed(() => latest.value?.materialReviews?.filter
   item.status === 'reviewing' || item.status === 'retrying').length ?? 0)
 const progress = computed(() => precheckProgress(latest.value))
 const flowNodes = computed(() => precheckFlowNodes(latest.value, timeSinceObservation.value))
+const pdfVisionSummary = computed(() => precheckPdfVisionSummary(latest.value))
 const flowElement = ref<HTMLOListElement>()
 const currentFlowStage = computed(() => flowNodes.value.find(node => node.status === 'current')?.stage)
 const windowRows = computed(() => latest.value?.coverage?.windowLedger?.map(window => ({
@@ -465,6 +466,7 @@ onBeforeUnmount(() => {
             图像张数表示处理进度，证据是否充分请查看核验结果。
           </template>
         </p>
+        <p v-if="pdfVisionSummary" class="precheck-stage-detail">{{ pdfVisionSummary }}</p>
         <dl v-if="totalDuration !== undefined" class="precheck-total-time" aria-label="预审总耗时">
           <dt>总用时</dt>
           <dd>{{ formatPrecheckDuration(totalDuration) }}</dd>

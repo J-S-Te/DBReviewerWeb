@@ -138,3 +138,17 @@ test('范围原因只列实际未完成的核验并带位置，材料与名录�
   ])
   assert.deepEqual(auditScopeLimitations({ status: 'partial', gaps: gaps.slice(0, 2) }), [])
 })
+
+test('PDF 图像随解析执行时显示页数和视觉任务统计，不把无成功任务显示为已完成', async () => {
+  const { precheckPdfVisionSummary } = await import('../src/lib/precheckProgress.ts')
+  const job = { coverage: { pdfParses: [
+    { attachmentId: 'form', status: 'parsed', visualTasks: 13, visualDone: 13, visualPages: 13 },
+    { attachmentId: 'report', status: 'parsed', visualTasks: 15, visualDone: 15, visualPages: 8 },
+    { attachmentId: 'failed', status: 'failed', visualTasks: 3, visualDone: 0, visualPages: 0 },
+  ] } }
+  assert.equal(precheckPdfVisionSummary(job),
+    'PDF 图像已随材料读取执行：解析器完成 21 页视觉识别，28/28 项视觉任务。')
+  assert.equal(precheckPdfVisionSummary({ coverage: { pdfParses: [
+    { attachmentId: 'form', status: 'parsed', visualTasks: 13, visualDone: 0, visualPages: 13 },
+  ] } }), '')
+})

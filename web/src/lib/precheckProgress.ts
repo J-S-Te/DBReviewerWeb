@@ -277,6 +277,26 @@ export function precheckFlowNodes(job?: Precheck, elapsedSinceObservation = 0): 
  * 参数 job 为当前预审批次。
  * 返回值 适用的状态、说明和材料件数。
  */
+/**
+ * 用途 汇总 PDF 解析器已完成并验源的视觉任务，避免被误读为未做图像核验。
+ * 参数 job 为当前预审批次。
+ * 返回值 有成功视觉任务时的说明，否则为空。
+ */
+export function precheckPdfVisionSummary(job?: Precheck) {
+  let pages = 0
+  let tasks = 0
+  let done = 0
+  for (const parse of job?.coverage?.pdfParses ?? []) {
+    if (parse.status !== 'parsed') continue
+    pages += parse.visualPages ?? 0
+    tasks += parse.visualTasks ?? 0
+    done += parse.visualDone ?? 0
+  }
+  if (!tasks || !done) return ''
+  const pageText = pages > 0 ? `${pages} 页视觉识别，` : ''
+  return `PDF 图像已随材料读取执行：解析器完成 ${pageText}${done}/${tasks} 项视觉任务。`
+}
+
 export function precheckProgress(job?: Precheck) {
   if (!job || job.stale || job.status === 'failed' || job.status === 'cancelled') return
   if (job.status === 'queued') {

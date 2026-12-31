@@ -223,6 +223,9 @@ export interface FilingAuditCoverage {
     code?: string
     page?: number
     quote?: string
+    visualTasks?: number
+    visualDone?: number
+    visualPages?: number
   }[]
   executiveSummary?: {
     riskLevel: 'high_risk' | 'medium_risk' | 'low_risk'
