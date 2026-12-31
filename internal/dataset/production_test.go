@@ -28,7 +28,15 @@ func TestAppendixBinding(t *testing.T) {
 	}
 	p.Meta.Version = "2.2"
 	if _, err := read(base, p.Meta.Source); err == nil {
-		t.Fatal("未拒绝其他版本")
+		t.Fatal("未拒绝过低版本")
+	}
+	p.Meta.Version = "3.0"
+	if _, err := read(base, p.Meta.Source); err == nil {
+		t.Fatal("未拒绝不兼容主版本")
+	}
+	p.Meta.Version = "2.9"
+	if rows29, err := read(base, p.Meta.Source); err != nil || len(rows29) != 1 || rows29[0].lane("train") != "expert" {
+		t.Fatalf("未兼容 2.9 契约版本：%v", err)
 	}
 	p.Meta.Version = "2.3"
 	rows, err := read(base, p.Meta.Source)

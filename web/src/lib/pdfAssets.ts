@@ -42,6 +42,9 @@ export function openReviewPdf(pdf: Awaited<ReturnType<typeof loadPdfModule>>, ur
     cMapUrl: pdfAssetRoot + 'cmaps/', cMapPacked: true,
     standardFontDataUrl: pdfAssetRoot + 'standard_fonts/',
     wasmUrl: pdfAssetRoot + 'wasm/', iccUrl: pdfAssetRoot + 'iccs/',
+    // useWasm: false 适配严格 CSP（不开放 wasm-unsafe-eval）；
+    // 主解析与解码已在 pdf.worker.mjs 独立线程执行，disableWorkerRendering: true 仅关闭 PDF.js v6 实验性 RendererWorker，
+    // 避免额外打包 pdf.renderer.mjs 及内网浏览器 OffscreenCanvas 字体渲染兼容问题。
     useWasm: false, disableWorkerRendering: true,
   })
 }

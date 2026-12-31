@@ -15,11 +15,14 @@ const props = defineProps<{
   citationKey?: object
   quote?: string
   quotePage?: number
+  quietQuote?: boolean
+  lockPageOnQuote?: boolean
 }>()
 const emit = defineEmits<{
   'update:page': [page: number]
   'update:total': [total: number]
   'update:scale': [scale: number]
+  zoomDelta: [direction: -1 | 1]
   failed: [message: string, error?: unknown]
   documentLoaded: [url: string, document: PDFDocumentProxy]
   pageRendered: [url: string, page: number, anchor: Element, key?: object]
@@ -119,7 +122,7 @@ async function locateQuote() {
     if (previous) void draw()
     return
   }
-  quoteStatus.value = '正在查找引文所在页…'
+  if (!props.quietQuote) quoteStatus.value = '正在查找引文所在页…'
   const current = () => own === quoteRevision && pdfDocument === document
   try {
     const found = await findFilingPdfQuote(document.numPages, quote, page => {
@@ -132,14 +135,17 @@ async function locateQuote() {
     }, props.quotePage, current)
     if (!current()) return
     quoteMatch = found
-    quoteStatus.value = found ? '' : 'PDF 文字层未能唯一定位该引文。'
+    quoteStatus.value = found || props.quietQuote ? '' : 'PDF 文字层未能唯一定位该引文。'
     if (found) {
       emit('quoteLocated', found.page)
-      if (props.page !== found.page) emit('update:page', found.page)
-      else void draw()
+      if (props.page !== found.page) {
+        if (!props.lockPageOnQuote) emit('update:page', found.page)
+      } else {
+        void draw()
+      }
     } else if (previous) void draw()
   } catch {
-    if (current()) quoteStatus.value = 'PDF 文字层暂时无法检索。'
+    if (current() && !props.quietQuote) quoteStatus.value = 'PDF 文字层暂时无法检索。'
   }
 }
 
@@ -297,6 +303,12 @@ function observeResize() {
   resizeObserver.observe(host)
 }
 
+function handleWheel(event: WheelEvent) {
+  if (!(event.ctrlKey || event.metaKey) || !total.value || event.deltaY === 0) return
+  event.preventDefault()
+  emit('zoomDelta', event.deltaY < 0 ? 1 : -1)
+}
+
 watch(() => props.url, () => void open(), { immediate: true })
 watch(() => [props.page, props.zoom, props.rotation, props.highlight, props.normalizedHighlight, props.citationKey],
   () => void draw(), { flush: 'post' })
@@ -317,7 +329,7 @@ onBeforeUnmount(() => {
     <p v-if="failure" class="ar-canvas-state" role="alert">{{ failure }}</p>
     <p v-else-if="status" class="ar-canvas-state" :class="{ floating: rendered }" role="status">{{ status }}</p>
     <p v-if="quoteStatus" class="ar-canvas-state" role="status">{{ quoteStatus }}</p>
-    <div ref="paper" class="ar-canvas-paper"></div>
+    <div ref="paper" class="ar-canvas-paper" @wheel="handleWheel"></div>
   </div>
 </template>
 

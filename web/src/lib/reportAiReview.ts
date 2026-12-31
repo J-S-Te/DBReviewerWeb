@@ -6,6 +6,7 @@ export interface HumanDecision {
   decision: Decision
   comment: string
   decided_by: string
+  decided_by_name?: string
   decided_at: string
 }
 export interface NumericSummary {
@@ -13,6 +14,7 @@ export interface NumericSummary {
   computed?: string
   difference?: string
   formula?: string
+  operands?: Record<string, string>
 }
 export interface Issue {
   item_id: string
@@ -84,6 +86,14 @@ export const priorityLabels: Record<ReviewPriority, string> = {
 export const sourceLabels: Record<string, string> = {
   DETERMINISTIC: '确定性核查',
   SEMANTIC_CONFIRMED: '语义审核',
+}
+
+export const verificationLabels: Record<string, string> = {
+  SOURCE_TEXT_VERIFIED: '原文已核证',
+  SOURCE_VISUAL_VERIFIED: '视觉已核证',
+  SOURCE_TEXT_UNVERIFIABLE: '原文待核',
+  SOURCE_VISUAL_UNCLEAR: '图像待核',
+  SEMANTIC_UNCERTAIN: '语义待核',
 }
 
 const domainLabels: Record<string, string> = {
@@ -235,11 +245,21 @@ function readFindings(entries: RawFinding[], group: ReviewGroup): Issue[] {
       quote && pages.includes(quote.page_no) && typeof quote.quote === 'string' && quote.quote.trim(),
     ) : []
     const decision = item.human_decision
+    const rawOperands = item.numeric_summary && typeof item.numeric_summary === 'object' &&
+      item.numeric_summary.operands && typeof item.numeric_summary.operands === 'object' && !Array.isArray(item.numeric_summary.operands)
+      ? Object.entries(item.numeric_summary.operands).reduce<Record<string, string>>((acc, [k, v]) => {
+          const key = k.trim()
+          const val = typeof v === 'string' ? v.trim() : ''
+          if (key && val) acc[key] = val
+          return acc
+        }, {})
+      : undefined
     const num = item.numeric_summary && typeof item.numeric_summary === 'object' ? {
       printed_total: typeof item.numeric_summary.printed_total === 'string' ? item.numeric_summary.printed_total : undefined,
       computed: typeof item.numeric_summary.computed === 'string' ? item.numeric_summary.computed : undefined,
       difference: typeof item.numeric_summary.difference === 'string' ? item.numeric_summary.difference : undefined,
       formula: typeof item.numeric_summary.formula === 'string' ? item.numeric_summary.formula : undefined,
+      operands: rawOperands && Object.keys(rawOperands).length ? rawOperands : undefined,
     } : undefined
     const hasNum = Boolean(num && (num.printed_total || num.computed || num.difference))
     return {
@@ -256,7 +276,12 @@ function readFindings(entries: RawFinding[], group: ReviewGroup): Issue[] {
       numeric_summary: hasNum ? num : undefined,
       suggested_action: typeof item.suggested_action === 'string' ? item.suggested_action : undefined,
       human_decision: decision && Object.hasOwn(decisionLabels, decision.decision)
-        ? { ...decision, comment: typeof decision.comment === 'string' ? decision.comment : '' } : null,
+        ? {
+            ...decision,
+            comment: typeof decision.comment === 'string' ? decision.comment : '',
+            ...(typeof decision.decided_by_name === 'string' && decision.decided_by_name.trim()
+              ? { decided_by_name: decision.decided_by_name.trim() } : {}),
+          } : null,
     }
   })
 }
@@ -330,14 +355,65 @@ export function adjacentIssuePage(pages: readonly number[], page: number, direct
   return pages[direction === 1 ? low : low - 1]
 }
 
-/** 只把人工确认且勾选的问题汇入补正草稿，保留实际物理页和备注。 */
-export function correctionText(items: readonly Issue[], selected: ReadonlySet<string>) {
-  return items.filter(item => selected.has(item.item_id) && item.human_decision?.decision === 'CONFIRMED')
-    .map((item, index) => {
-      const location = item.pages.length ? '第 ' + item.pages.join('、') + ' 页' : '整报级'
-      const details = [item.human_decision?.comment?.trim(), item.suggested_action?.trim()].filter(Boolean)
-      return (index + 1) + '. ' + location + '｜' + item.title + (details.length ? '\n   ' + details.join('；') : '')
-    }).join('\n')
+export type DraftSort = 'default' | 'page' | 'priority'
+
+const priorityOrder: Record<ReviewPriority, number> = { P0: 0, P1: 1, P2: 2 }
+
+/** 只把人工确认且勾选的问题汇入补正草稿，保留实际物理页和备注，支持按原序、页码或级别排序。 */
+export function correctionText(items: readonly Issue[], selected: ReadonlySet<string>, sortBy: DraftSort = 'default') {
+  const chosen = items.filter(item => selected.has(item.item_id) && item.human_decision?.decision === 'CONFIRMED')
+  if (sortBy === 'page') {
+    chosen.sort((a, b) => {
+      const pa = a.primary_page ?? a.pages[0] ?? Number.MAX_SAFE_INTEGER
+      const pb = b.primary_page ?? b.pages[0] ?? Number.MAX_SAFE_INTEGER
+      return pa - pb
+    })
+  } else if (sortBy === 'priority') {
+    chosen.sort((a, b) => {
+      const ra = a.priority ? priorityOrder[a.priority] : 3
+      const rb = b.priority ? priorityOrder[b.priority] : 3
+      if (ra !== rb) return ra - rb
+      const pa = a.primary_page ?? a.pages[0] ?? Number.MAX_SAFE_INTEGER
+      const pb = b.primary_page ?? b.pages[0] ?? Number.MAX_SAFE_INTEGER
+      return pa - pb
+    })
+  }
+  return chosen.map((item, index) => {
+    const location = item.pages.length ? '第 ' + item.pages.join('、') + ' 页' : '整报级'
+    const details = [item.human_decision?.comment?.trim(), item.suggested_action?.trim()].filter(Boolean)
+    return (index + 1) + '. ' + location + '｜' + item.title + (details.length ? '\n   ' + details.join('；') : '')
+  }).join('\n')
+}
+
+/** 将人工判定时间格式化为北京时间，非法时间返回空字符串。 */
+export function formatDecisionTime(value?: string): string {
+  if (!value) return ''
+  const at = Date.parse(value)
+  if (!Number.isFinite(at)) return ''
+  return new Date(at).toLocaleString('zh-CN', {
+    month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+    hour12: false, timeZone: 'Asia/Shanghai',
+  })
+}
+
+/** 为跨页问题选择与当前页不同的关联对照页，无多页证据时返回空。 */
+export function secondaryComparePage(
+  issue: Pick<Issue, 'pages'> | undefined, primaryPage: number, total: number,
+): number | undefined {
+  if (!issue || total < 1) return undefined
+  return issue.pages.find(p => p >= 1 && p <= total && p !== primaryPage)
+}
+
+/** 限制分栏百分比在可用范围（33%–72%）内，避免持久化的异常值破坏布局。 */
+export function normalizeSplit(raw: unknown, fallback = 59): number {
+  const num = typeof raw === 'number' ? raw : typeof raw === 'string' && raw.trim() ? Number(raw) : NaN
+  if (!Number.isFinite(num)) return fallback
+  return Math.max(33, Math.min(72, Math.round(num)))
+}
+
+/** 判断后端下发的处理提示是否包含模型封锁告警。 */
+export function isModelBlockedNotice(notice?: string): boolean {
+  return Boolean(notice && notice.includes('已停止后续 AI 调用'))
 }
 
 /** 物理页从 1 开始，工具栏只使用当前原件实际范围内的问题页。 */
@@ -357,6 +433,12 @@ export const reviewModeLabels = {
   AI: '全阶段审核',
 } as const
 export type ReviewMode = keyof typeof reviewModeLabels
+
+export const reviewModeDescriptions: Record<ReviewMode, string> = {
+  DETERMINISTIC: '仅执行结构解析、数值精确复算与确定性规则核查，不调用大模型。',
+  SEMANTIC: '在确定性核查基础上启用审核模型，覆盖开放语义与跨章表述核查。',
+  AI: '启用解析补读与审核模型全阶段核查，适合复杂跨页表与深度语义复核（耗时较长）。',
+}
 
 export interface RunCapabilities {
   fullDocument?: boolean
@@ -414,8 +496,14 @@ export interface UploadedReportSummary {
   uploadedAt: string
   uploaderName: string
   areaName?: string
+  latestRunId?: string
   latestRunStatus?: string
   latestRunAt?: string
+  p0Count?: number
+  p1Count?: number
+  p2Count?: number
+  reviewQueueCount?: number
+  reviewedCount?: number
 }
 
 const activeStatuses = new Set(['QUEUED', 'PARSING', 'REVIEWING', 'VALIDATING'])

@@ -7,8 +7,10 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 type pageQuote struct {
@@ -17,10 +19,11 @@ type pageQuote struct {
 }
 
 type numericSummary struct {
-	PrintedTotal string `json:"printed_total,omitempty"`
-	Computed     string `json:"computed,omitempty"`
-	Difference   string `json:"difference,omitempty"`
-	Formula      string `json:"formula,omitempty"`
+	PrintedTotal string            `json:"printed_total,omitempty"`
+	Computed     string            `json:"computed,omitempty"`
+	Difference   string            `json:"difference,omitempty"`
+	Formula      string            `json:"formula,omitempty"`
+	Operands     map[string]string `json:"operands,omitempty"`
 }
 
 type pageItem struct {
@@ -141,9 +144,69 @@ func (s *Service) readPageItems(ctx context.Context, job Job, view *pageView) er
 	return projectPageItems(raw, job, view, titles)
 }
 
-// renderPageMarkdown 用途：以线上问题清单生成可下载的 Markdown。
-// 参数：items 为已完成展示过滤的问题及其页级证据。
-// 返回值：含问题、依据和物理页定位的 Markdown，空清单返回对应说明。
+var (
+	markdownPriorityLabels = map[string]string{
+		"P0": "P0 实质性错误",
+		"P1": "P1 编制缺陷",
+		"P2": "P2 优化建议",
+	}
+	markdownSourceLabels = map[string]string{
+		"DETERMINISTIC":      "确定性核查",
+		"SEMANTIC_CONFIRMED": "语义审核",
+	}
+	markdownDecisionLabels = map[string]string{
+		"CONFIRMED":   "不通过",
+		"DISMISSED":   "通过",
+		"NEEDS_CHECK": "待核实",
+	}
+	markdownDomainLabels = map[string]string{
+		"FRONT":      "前置与签章",
+		"CH1":        "第1章",
+		"CH2":        "第2章",
+		"CH3":        "第3章",
+		"CH4":        "第4章",
+		"CH5":        "第5章",
+		"CH6":        "第6章",
+		"CH7":        "第7章",
+		"CH8":        "第8章",
+		"APPENDIX_A": "附录A",
+		"APPENDIX_B": "附录B",
+		"APPENDIX_C": "附录C",
+		"APPENDIX_D": "附录D",
+		"D":          "附录D",
+		"APPENDIX_E": "附录E",
+		"APPENDIX_F": "附录F",
+		"APPENDIX_G": "附录G",
+		"APPENDIX_H": "附录H",
+		"APPENDIX_I": "附录I",
+		"APPENDIX_J": "附录J",
+		"APPENDIX_K": "附录K",
+		"CROSS":      "跨章一致性",
+		"IDENTITY":   "身份与时序",
+		"GRADING":    "定级与适用性",
+		"ASSETS":     "资产与选样",
+		"CONCLUSION": "测评结论",
+	}
+	beijingLocation = time.FixedZone("CST", 8*3600)
+)
+
+func markdownLabel(table map[string]string, raw string) string {
+	key := strings.TrimSpace(raw)
+	if key == "" {
+		return ""
+	}
+	if label, ok := table[key]; ok {
+		return label
+	}
+	if label, ok := table[strings.ToUpper(key)]; ok {
+		return label
+	}
+	return key
+}
+
+// renderPageMarkdown 用途：以线上问题清单生成可下载的 Markdown，附带已保存的人工判定与复核备注。
+// 参数：items 为已完成展示过滤及判定回填的正式问题清单。
+// 返回值：含问题、中文化字段、人工复核结论和物理页定位的 Markdown，空清单返回对应说明。
 func renderPageMarkdown(items []pageItem) string {
 	var out strings.Builder
 	out.WriteString("# 审核问题清单\n\n")
@@ -151,7 +214,23 @@ func renderPageMarkdown(items []pageItem) string {
 		out.WriteString("本次审核未发现正式问题。\n")
 		return out.String()
 	}
+	confirmed, dismissed := 0, 0
+	for _, item := range items {
+		if item.Decision == nil {
+			continue
+		}
+		switch item.Decision.Value {
+		case "CONFIRMED":
+			confirmed++
+		case "DISMISSED":
+			dismissed++
+		}
+	}
 	fmt.Fprintf(&out, "正式问题共 %d 条。\n", len(items))
+	if reviewed := confirmed + dismissed; reviewed > 0 {
+		fmt.Fprintf(&out, "已人工复核 %d / %d 条（不通过 %d 条，通过 %d 条，待判定 %d 条）。\n",
+			reviewed, len(items), confirmed, dismissed, len(items)-reviewed)
+	}
 	inline := strings.NewReplacer(
 		"\\", "\\\\", "`", "\\`", "*", "\\*", "_", "\\_", "#", "\\#", "[", "\\[", "]", "\\]",
 		"&", "&amp;", "<", "&lt;", ">", "&gt;", "\r\n", " ", "\r", " ", "\n", " ",
@@ -160,10 +239,10 @@ func renderPageMarkdown(items []pageItem) string {
 	for i, item := range items {
 		fmt.Fprintf(&out, "\n## %d. %s\n\n", i+1, inline.Replace(item.Title))
 		details := []detail{
-			{"级别", item.Priority},
-			{"章节", item.Domain},
+			{"级别", markdownLabel(markdownPriorityLabels, item.Priority)},
+			{"章节", markdownLabel(markdownDomainLabels, item.Domain)},
 			{"规则", item.Code},
-			{"来源", item.Source},
+			{"来源", markdownLabel(markdownSourceLabels, item.Source)},
 			{"问题说明", item.Reason},
 			{"报告记录", item.Observed},
 			{"核对预期", item.Expected},
@@ -173,6 +252,30 @@ func renderPageMarkdown(items []pageItem) string {
 		if n := item.NumericSummary; n != nil {
 			details = append(details, detail{"报告值", n.PrintedTotal}, detail{"复算值", n.Computed},
 				detail{"差额", n.Difference}, detail{"复算公式", n.Formula})
+			if len(n.Operands) > 0 {
+				keys := make([]string, 0, len(n.Operands))
+				for k := range n.Operands {
+					keys = append(keys, k)
+				}
+				sort.Strings(keys)
+				parts := make([]string, 0, len(keys))
+				for _, k := range keys {
+					parts = append(parts, k+"="+n.Operands[k])
+				}
+				details = append(details, detail{"复算明细", strings.Join(parts, "；")})
+			}
+		}
+		if d := item.Decision; d != nil {
+			details = append(details, detail{"人工判定", markdownLabel(markdownDecisionLabels, d.Value)})
+			if name := strings.TrimSpace(d.DecidedByName); name != "" {
+				details = append(details, detail{"复核人", name})
+			}
+			if !d.DecidedAt.IsZero() {
+				details = append(details, detail{"复核时间", d.DecidedAt.In(beijingLocation).Format("2006-01-02 15:04:05") + "（北京时间）"})
+			}
+			if comment := strings.TrimSpace(d.Comment); comment != "" {
+				details = append(details, detail{"复核备注", comment})
+			}
 		}
 		for _, field := range details {
 			if field.text != "" {

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestPageMarkdownWithoutFormalFindings(t *testing.T) {
@@ -22,6 +23,59 @@ func TestPageMarkdownWithoutFormalFindings(t *testing.T) {
 	}
 	if got := renderPageMarkdown(view.Items); got != "# 审核问题清单\n\n本次审核未发现正式问题。\n" {
 		t.Fatalf("空问题清单内容错误：%q", got)
+	}
+}
+
+func TestPageMarkdownIncludesChineseLabelsAndHumanDecisions(t *testing.T) {
+	page := 12
+	decidedAt := time.Date(2026, 12, 31, 6, 30, 0, 0, time.UTC)
+	items := []pageItem{
+		{
+			ID: "issue:1", Type: "FINDING", Category: "ISSUE",
+			Priority: "P0", Domain: "APPENDIX_D", Source: "DETERMINISTIC", Code: "D_COUNT",
+			Title: "表D-1统计偏差", Reason: "实印与明细合计不一致",
+			NumericSummary: &numericSummary{
+				PrintedTotal: "12", Computed: "10", Difference: "+2", Formula: "sum(items)",
+				Operands: map[string]string{"明细项数": "10", "报载总数": "12"},
+			},
+			Primary: &page, Pages: []int{12}, Quotes: []pageQuote{{Page: 12, Quote: "共计 12 项"}},
+			Decision: &humanDecision{
+				Value: "CONFIRMED", Comment: "已核对原件，需退回修改。",
+				DecidedBy: "00000000-0000-0000-0000-000000000001", DecidedByName: "张监管", DecidedAt: decidedAt,
+			},
+		},
+		{
+			ID: "issue:2", Type: "FINDING", Category: "ISSUE",
+			Priority: "P1", Domain: "CH3", Source: "SEMANTIC_CONFIRMED", Code: "CH3_DESC",
+			Title: "描述存疑", Reason: "表述前后不一致",
+			Decision: &humanDecision{
+				Value: "DISMISSED", Comment: "结合附件可解释，予以通过。",
+				DecidedBy: "00000000-0000-0000-0000-000000000002", DecidedByName: "李审核", DecidedAt: decidedAt,
+			},
+		},
+	}
+	md := renderPageMarkdown(items)
+	for _, want := range []string{
+		"正式问题共 2 条。",
+		"已人工复核 2 / 2 条（不通过 1 条，通过 1 条，待判定 0 条）。",
+		"- **级别** P0 实质性错误",
+		"- **章节** 附录D",
+		"- **来源** 确定性核查",
+		"- **差额** +2",
+		"- **复算明细** 报载总数=12；明细项数=10",
+		"- **人工判定** 不通过",
+		"- **复核人** 张监管",
+		"- **复核时间** 2026-12-31 14:30:00（北京时间）",
+		"- **复核备注** 已核对原件，需退回修改。",
+		"- **级别** P1 编制缺陷",
+		"- **章节** 第3章",
+		"- **来源** 语义审核",
+		"- **人工判定** 通过",
+		"- **复核备注** 结合附件可解释，予以通过。",
+	} {
+		if !strings.Contains(md, want) {
+			t.Errorf("导出 Markdown 缺少 %q：\n%s", want, md)
+		}
 	}
 }
 

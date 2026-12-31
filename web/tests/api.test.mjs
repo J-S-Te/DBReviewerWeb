@@ -52,3 +52,42 @@ test('退出和改密时的会话过期也要导航，匿名会话探测不能�
   await assert.rejects(api('/auth/logout', { method: 'POST' }), ApiError)
   assert.equal(expired, 3)
 })
+
+test('表单上传支持实时进度回调与取消信号', async (t) => {
+  const prevXHR = globalThis.XMLHttpRequest
+  t.after(() => {
+    if (prevXHR === undefined) delete globalThis.XMLHttpRequest
+    else globalThis.XMLHttpRequest = prevXHR
+  })
+  const progress = []
+  class FakeXHR {
+    upload = {}
+    status = 201
+    responseText = JSON.stringify({ id: 'u-1', kind: 'report_file' })
+    responseURL = ''
+    open() {}
+    setRequestHeader() {}
+    abort() { this.onabort?.() }
+    send() {
+      this.upload.onprogress?.({ lengthComputable: true, loaded: 50, total: 100 })
+      this.upload.onprogress?.({ lengthComputable: true, loaded: 100, total: 100 })
+      this.onload?.()
+    }
+  }
+  globalThis.XMLHttpRequest = FakeXHR
+  const body = new FormData()
+  const result = await api('/ai-review/uploads?requestId=1', {
+    method: 'POST',
+    body,
+    onUploadProgress: (loaded, total) => progress.push([loaded, total]),
+  })
+  assert.deepEqual(result, { id: 'u-1', kind: 'report_file' })
+  assert.deepEqual(progress, [[50, 100], [100, 100]])
+
+  const aborted = new AbortController()
+  aborted.abort()
+  await assert.rejects(
+    api('/ai-review/uploads?requestId=2', { method: 'POST', body, signal: aborted.signal, onUploadProgress: () => {} }),
+    error => isAbort(error),
+  )
+})

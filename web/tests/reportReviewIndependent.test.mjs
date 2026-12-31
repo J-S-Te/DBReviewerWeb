@@ -3,6 +3,7 @@ import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { gunzipSync } from 'node:zlib'
 import { build } from 'vite'
 
 const readBase = '/api/v1/ai-review/read'
@@ -61,7 +62,7 @@ test('独立工作台不跨到备案，资料和下载走只读接口，会话�
     readBase + detail, readBase + '/knowledge', '/api/v1' + latest])
 })
 
-test('审核完成合并两种状态，保留原始记录并按目录游标分页', async t => {
+test('审核完成通过单次后端合并查询分页，展示问题与复核摘要且不露缺口', async t => {
   const prior = globalThis.fetch
   t.after(() => { delete globalThis.document; globalThis.fetch = prior })
   globalThis.document = { body: { dataset: { reviewReadApi: readBase } } }
@@ -70,30 +71,44 @@ test('审核完成合并两种状态，保留原始记录并按目录游标分�
     id: '00000000-0000-0000-0000-' + String(100 - i).padStart(12, '0'),
     kind: 'report_file', size: 100, fileName: '报告.pdf', uploadedAt: '2026-12-15T22:00:00.123456Z',
     latestRunStatus: i % 2 ? 'COMPLETED' : 'COMPLETED_WITH_GAPS',
+    p0Count: i === 0 ? 2 : 0, p1Count: i === 0 ? 3 : 0, p2Count: 0,
+    reviewQueueCount: i === 0 ? 1 : 0, reviewedCount: i === 0 ? 2 : 0,
   }))
-  rows[1].uploadedAt = '2026-12-15T22:00:00.123457Z'
-  const ordered = [rows[1], rows[0], ...rows.slice(2)]
   const fetches = []
   globalThis.fetch = async path => {
     const params = new URL(path, 'https://test').searchParams
-    const status = params.get('status')
-    fetches.push(status)
+    fetches.push(params.get('status'))
     assert.equal(params.get('q'), '报告')
-    const offset = ordered.findIndex(row => row.id === params.get('cursor')) + 1
-    return Response.json({ items: ordered.slice(offset).filter(row => row.latestRunStatus === status) })
+    const offset = params.get('cursor') ? rows.findIndex(row => row.id === params.get('cursor')) + 1 : 0
+    const slice = rows.slice(offset, offset + 20)
+    const nextCursor = offset + 20 < rows.length ? slice.at(-1).id : undefined
+    return Response.json({
+      items: slice, nextCursor,
+      counts: { total: 24, new: 0, active: 0, completed: 24, failed: 0, other: 0 },
+    })
   }
   const filters = { status: 'COMPLETED', keyword: '报告' }
-  const first = await entry.requestReports(filters)
-  assert.equal(first.nextCursor, ordered[19].id)
-  const second = await entry.requestReports({ ...filters, cursor: first.nextCursor })
+  const first = entry.readUploadPage(await entry.requestReports(filters))
+  assert.equal(first.nextCursor, rows[19].id)
+  assert.equal(first.counts.completed, 24)
+  const second = entry.readUploadPage(await entry.requestReports({ ...filters, cursor: first.nextCursor }))
   assert.ok(!second.nextCursor)
-  assert.deepEqual([...first.items, ...second.items], ordered)
-  assert.deepEqual(fetches, ['COMPLETED', 'COMPLETED_WITH_GAPS', 'COMPLETED', 'COMPLETED_WITH_GAPS'])
+  assert.deepEqual([...first.items, ...second.items], rows)
+  assert.deepEqual(fetches, ['COMPLETED', 'COMPLETED'])
   const table = entry.uploadTable(first.items)
   assert.equal(table.match(/badge green">审核完成/g)?.length, 20)
+  assert.match(table, /P0 2/)
+  assert.match(table, /P1 3/)
+  assert.match(table, /待核实 1/)
+  assert.match(table, /已复核 2 \/ 6/)
+  assert.match(table, /无正式问题/)
+  assert.match(table, /target="_blank" rel="noopener">原件<\/a>/)
   assert.doesNotMatch(table, /缺口/)
+  assert.match(entry.uploadTable([{ ...rows[0], latestRunStatus: 'PARSING' }]), /badge blue">解析中/)
   assert.match(entry.uploadTable([{ ...rows[0], latestRunStatus: 'FAILED' }]), /badge orange">审核失败/)
-  globalThis.fetch = async path => path.includes('WITH_GAPS') ? Response.json({}, { status: 503 }) : Response.json({ items: [] })
+  assert.throws(() => entry.readUploadPage({ items: [{ ...rows[0], p0Count: -1 }] }))
+  assert.throws(() => entry.readUploadPage({ items: [], counts: { total: -1, new: 0, active: 0, completed: 0, failed: 0, other: 0 } }))
+  globalThis.fetch = async () => Response.json({}, { status: 503 })
   await assert.rejects(entry.requestReports(filters), { status: 503 })
 })
 
@@ -109,9 +124,14 @@ test('审核包仅含审核页面、工作台、水印和 PDF 阅读器，不打
   assert.match(html, /src="\/review-app\/assets\//)
   assert.doesNotMatch(html, /(?:src|href)="\/assets\//)
   assert.deepEqual((await readdir(join(outDir, 'review'))).sort(),
-    ['integrated.html', 'review-platform.mjs', 'styles.css'])
+    ['integrated.html', 'review-platform.mjs', 'review-platform.mjs.gz', 'styles.css', 'styles.css.gz'])
   const assets = await readdir(join(outDir, 'assets'), { recursive: true })
   const shell = await readFile(join(outDir, 'review/review-platform.mjs'), 'utf8')
+  const shellGz = gunzipSync(await readFile(join(outDir, 'review/review-platform.mjs.gz'))).toString('utf8')
+  assert.equal(shellGz, shell)
+  const css = await readFile(join(outDir, 'review/styles.css'), 'utf8')
+  const cssGz = gunzipSync(await readFile(join(outDir, 'review/styles.css.gz'))).toString('utf8')
+  assert.equal(cssGz, css)
   const entry = assets.find(file => /^annotation-[a-z0-9_-]+[.]js$/i.test(file))
   assert.ok(entry && shell.includes('/review-app/assets/' + entry))
   assert.ok(modules.some(id => id.endsWith('/features/dataset/AnnotationWorkbench.vue')))

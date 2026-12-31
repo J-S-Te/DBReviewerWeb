@@ -333,7 +333,7 @@ func (s *Service) originalHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(w, 0, nil, ErrInput)
 		return
 	}
-	file, j, err := s.Original(r.Context(), r.PathValue("id"), r.PathValue("runId"))
+	file, j, err := s.openOriginal(r.Context(), r.PathValue("id"), r.PathValue("runId"), r.Method == http.MethodHead)
 	if err != nil {
 		reply(w, 0, nil, err)
 		return
@@ -365,9 +365,16 @@ func (s *Service) markdownHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var view pageView
+	view.RunID = j.ID
 	if err := s.readPageItems(r.Context(), j, &view); err != nil {
 		reply(w, 0, nil, sourceError(err))
 		return
+	}
+	if s.db != nil {
+		if err := s.readDecisions(r.Context(), &view); err != nil {
+			reply(w, 0, nil, sourceError(err))
+			return
+		}
 	}
 	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"review-%s.md\"", j.ID[:8]))

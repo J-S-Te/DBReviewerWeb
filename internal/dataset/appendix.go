@@ -4,6 +4,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 )
 
@@ -69,10 +70,28 @@ func detailCandidate(i int, section, cat, sub string, fields []fact, total int, 
 	return c
 }
 
-// appendixTasks 只消费 2.3 正式发布，按阅读视图摘要绑定来源，不把报载结论变成标签。
+// isSupportedAppendixVersion 仅接受 2.x（>= 2.3）正式发布契约。
+func isSupportedAppendixVersion(version string) bool {
+	majorText, minorText, ok := strings.Cut(strings.TrimSpace(version), ".")
+	if !ok || majorText == "" || minorText == "" || strings.Contains(minorText, ".") {
+		return false
+	}
+	for _, s := range []string{majorText, minorText} {
+		for i := 0; i < len(s); i++ {
+			if s[i] < '0' || s[i] > '9' {
+				return false
+			}
+		}
+	}
+	major, err1 := strconv.Atoi(majorText)
+	minor, err2 := strconv.Atoi(minorText)
+	return err1 == nil && err2 == nil && major == 2 && minor >= 3
+}
+
+// appendixTasks 只消费 2.x（>= 2.3）正式发布，按阅读视图摘要绑定来源，不把报载结论变成标签。
 func appendixTasks(raw []byte, source string) ([]candidate, error) {
 	var p publication
-	if json.Unmarshal(raw, &p) != nil || p.Contract != "dbdp-report-v2" || p.Meta.Version != "2.3" || !validDigest(source) || p.Meta.Source != source || p.Meta.Total <= 0 {
+	if json.Unmarshal(raw, &p) != nil || p.Contract != "dbdp-report-v2" || !isSupportedAppendixVersion(p.Meta.Version) || !validDigest(source) || p.Meta.Source != source || p.Meta.Total <= 0 {
 		return nil, invalid
 	}
 	out := make([]candidate, 0, len(p.Records))

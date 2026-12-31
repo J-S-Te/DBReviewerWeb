@@ -276,7 +276,7 @@ else:
 	if item.ID != "issue:ISS-001" || item.Priority != "P0" || item.Category != "ISSUE" || item.Source != "DETERMINISTIC" || item.Domain != "CH6" || item.Primary == nil || *item.Primary != 2 {
 		t.Fatalf("unexpected projected item: %+v", item)
 	}
-	if item.NumericSummary == nil || item.NumericSummary.PrintedTotal != "100" || item.NumericSummary.Computed != "98" {
+	if item.NumericSummary == nil || item.NumericSummary.PrintedTotal != "100" || item.NumericSummary.Computed != "98" || item.NumericSummary.Difference != "+2" {
 		t.Fatalf("unexpected numeric summary: %+v", item.NumericSummary)
 	}
 	if view.Summary == nil || view.Summary.SubstantiveErrors != 1 {
@@ -408,5 +408,48 @@ func TestV2ReviewQueueProjection(t *testing.T) {
 	}
 	if other := view.ReviewQueue[1]; other.Title != "R2" || other.Primary != nil || len(other.Pages) != 0 {
 		t.Fatalf("未定位项丢失或被错误定位：%+v", other)
+	}
+}
+
+func TestSupportedAppendixVersionAndExactNumericDifference(t *testing.T) {
+	for version, want := range map[string]bool{
+		"2.2": false, "2.3": true, "2.7": true, "2.9": true, "2.10": true,
+		"1.9": false, "3.0": false, "2.3.1": false, "v2.9": false, "": false,
+	} {
+		if got := isSupportedAppendixVersion(version); got != want {
+			t.Errorf("isSupportedAppendixVersion(%q) = %v, want %v", version, got, want)
+		}
+	}
+	for _, tc := range []struct{ reported, recomputed, want string }{
+		{"100", "98", "+2"},
+		{"98", "100", "-2"},
+		{"85.5%", "82.0%", "+3.5%"},
+		{"82.55", "82.5", "+0.05"},
+		{"82.5", "247/3", "+1/6"},
+		{"90.5", "181/2", ""},
+		{"85%", "85/100", ""},
+		{"100 项", "98", ""},
+	} {
+		if got := exactNumericDifference(tc.reported, tc.recomputed); got != tc.want {
+			t.Errorf("exactNumericDifference(%q, %q) = %q, want %q", tc.reported, tc.recomputed, got, tc.want)
+		}
+	}
+
+	raw := []byte(`{
+		"contract":"dbdr-review-v2",
+		"issues":[{
+			"issue_id":"CALC-1","severity":"SUBSTANTIVE_ERROR","source":"DETERMINISTIC",
+			"domain":"CH6","code":"SCORE_MISMATCH","title":"综合得分偏差","summary":"报载得分高于精确复算值",
+			"calculation":{"formula":"100 - sum(loss)","reported":"88.5","recomputed_exact":"175/2","recomputed_decimal":"87.5","operands":{"扣分合计":"12.5","满分":"100"}},
+			"evidences":[{"pages":[5],"quote":"综合得分 88.5"}]
+		}]
+	}`)
+	var view pageView
+	if err := projectPageItems(raw, Job{Pages: "1-10"}, &view, nil); err != nil {
+		t.Fatal(err)
+	}
+	ns := view.Items[0].NumericSummary
+	if ns == nil || ns.Difference != "+1" || ns.Operands["扣分合计"] != "12.5" || ns.Operands["满分"] != "100" {
+		t.Fatalf("数值摘要与操作数投影不正确：%+v", ns)
 	}
 }

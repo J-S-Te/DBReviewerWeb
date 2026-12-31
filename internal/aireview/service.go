@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -111,13 +112,22 @@ type Job struct {
 	hasResult        bool
 }
 
+type verifiedOriginal struct {
+	sha256  string
+	size    int64
+	modUnix int64
+	inode   uint64
+}
+
 // Service 持有原平台材料、审核队列与受控 CLI；不保存浏览器凭据。
 type Service struct {
-	db       *pgxpool.Pool
-	records  *cases.Service
-	accounts *access.Service
-	engine   Engine
-	root     string
+	db               *pgxpool.Pool
+	records          *cases.Service
+	accounts         *access.Service
+	engine           Engine
+	root             string
+	originalMu       sync.Mutex
+	originalVerified map[string]verifiedOriginal
 }
 
 // New 用途：创建复用原报告材料和账号权限的任务服务。

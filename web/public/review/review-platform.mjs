@@ -31,6 +31,7 @@ const uploadStates = Object.freeze({
   CANCELLED: '已取消', INTERRUPTED: '已中断',
 });
 const completedStatuses = ['COMPLETED', 'COMPLETED_WITH_GAPS'];
+const activeUploadStatuses = ['QUEUED', 'PARSING', 'REVIEWING', 'VALIDATING'];
 const uploadFilters = Object.entries(uploadStates).filter(([status]) => status !== 'COMPLETED_WITH_GAPS');
 const roleLabels = { ROLE_SYS_ADMIN: '系统管理员', ROLE_REGULATOR: '监管员' };
 const reportTabs = [['overview', '报告信息'], ['materials', '报告材料'], ['events', '办理记录']];
@@ -74,23 +75,9 @@ export function reportQuery({ keyword = '', status = '', cursor = '' } = {}) {
   for (const [key, value] of Object.entries({ q: keyword, status, cursor })) if (value) query.set(key, value);
   return (independent ? '/ai-review/uploads?' : '/reports?') + query;
 }
-// 按目录接口的上传时间和 UUID 倒序合并，两类状态共用末条记录的游标。
-// 时间戳可能精确到微秒，毫秒相同时还需比较剩余小数位。
-function uploadOrder(a, b) {
-  const fraction = item => (item.uploadedAt.match(/[.](\d+)/)?.[1] || '').padEnd(9, '0');
-  return Date.parse(b.uploadedAt) - Date.parse(a.uploadedAt) ||
-    Number(fraction(b)) - Number(fraction(a)) || b.id.localeCompare(a.id);
-}
-
-// 仅在用户筛选「审核完成」时并查两个原始状态，任一请求失败都不展示残缺的列表。
+// 后端已原生将 status=COMPLETED 合并查询 COMPLETED 与 COMPLETED_WITH_GAPS，前端直接发起单次请求。
 export async function requestReports(filters, signal) {
-  if (!independent || filters.status !== 'COMPLETED') return request(reportQuery(filters), signal);
-  const pages = await Promise.all(completedStatuses.map(async status =>
-    readUploadPage(await request(reportQuery({ ...filters, status }), signal))));
-  const unique = new Map(pages.flatMap(page => page.items).map(item => [item.id, item]));
-  const items = [...unique.values()].sort(uploadOrder).slice(0, 20);
-  const more = unique.size > items.length || pages.some(page => page.nextCursor);
-  return { items, nextCursor: more ? items.at(-1)?.id : undefined };
+  return request(reportQuery(filters), signal);
 }
 
 export function knowledgeQuery({ keyword = '', category = '', cursor = '' } = {}) {
@@ -279,18 +266,26 @@ const panel = (title, content, extra = '') => `<section class="panel"><div class
 const note = text => `<div class="notice">${icon('shield')}<p>${escapeHTML(text)}</p></div>`;
 const value = text => escapeHTML(text === undefined || text === null || text === '' ? '未提供' : text);
 
+const optionalCount = value => value === undefined || (Number.isSafeInteger(value) && value >= 0);
+
 // 用途 检查独立上传目录响应，拒绝把正式报告摘要当作审核原件。
 // 参数 result 为当前账号的分页响应。
 // 返回值 通过校验的分页对象，非法条目或游标抛出错误。
 export function readUploadPage(result) {
   const page = readPage(result);
   const items = readAttachments(page);
-  if ((page.nextCursor && !uuid.test(page.nextCursor)) || items.some(item =>
+  const counts = page.counts;
+  const validCounts = counts === undefined || (isRecord(counts) &&
+    ['total', 'new', 'active', 'completed', 'failed', 'other'].every(key =>
+      Number.isSafeInteger(counts[key]) && counts[key] >= 0));
+  if (!validCounts || (page.nextCursor && !uuid.test(page.nextCursor)) || items.some(item =>
     item.kind !== 'report_file' || !/\.pdf$/i.test(item.fileName) ||
     !Number.isFinite(Date.parse(item.uploadedAt)) ||
     (item.uploaderName !== undefined && typeof item.uploaderName !== 'string') ||
     (item.areaName !== undefined && typeof item.areaName !== 'string') ||
-    (item.latestRunStatus !== undefined && !Object.hasOwn(uploadStates, item.latestRunStatus)))) {
+    (item.latestRunStatus !== undefined && !Object.hasOwn(uploadStates, item.latestRunStatus)) ||
+    !optionalCount(item.p0Count) || !optionalCount(item.p1Count) || !optionalCount(item.p2Count) ||
+    !optionalCount(item.reviewQueueCount) || !optionalCount(item.reviewedCount))) {
     throw new Error('独立报告记录格式无效');
   }
   return page;
@@ -300,7 +295,29 @@ function uploadScopeLabel(actor) {
   return actor.dataScope === 'ALL' ? '全部独立上传报告' : '辖区内的独立上传报告';
 }
 
-// 用途 展示授权范围内的原件和最近审核状态，使用独立审阅入口。
+// 用途 为已完成的独立上传报告渲染问题级别与人工复核摘要，不暴露缺口字段。
+// 参数 item 为已通过目录校验的独立报告摘要。
+// 返回值 安全转义的摘要单元格 HTML。
+function uploadReviewSummary(item) {
+  const status = item.latestRunStatus || 'NEW';
+  if (!completedStatuses.includes(status) || item.p0Count === undefined) return '<span class="muted">—</span>';
+  const p0 = item.p0Count || 0;
+  const p1 = item.p1Count || 0;
+  const p2 = item.p2Count || 0;
+  const rq = item.reviewQueueCount || 0;
+  const pills = [];
+  if (p0 > 0) pills.push(`<span class="m8-sum-pill p0">P0 ${p0}</span>`);
+  if (p1 > 0) pills.push(`<span class="m8-sum-pill p1">P1 ${p1}</span>`);
+  if (p2 > 0) pills.push(`<span class="m8-sum-pill p2">P2 ${p2}</span>`);
+  if (rq > 0) pills.push(`<span class="m8-sum-pill rq">待核实 ${rq}</span>`);
+  if (!pills.length) pills.push('<span class="m8-sum-pill ok">无正式问题</span>');
+  const totalItems = p0 + p1 + p2 + rq;
+  const progress = totalItems > 0 && item.reviewedCount !== undefined
+    ? `<small>已复核 ${Math.min(item.reviewedCount, totalItems)} / ${totalItems}</small>` : '';
+  return `<div class="m8-summary-pills">${pills.join('')}</div>${progress}`;
+}
+
+// 用途 展示授权范围内的原件、最近审核状态与问题复核摘要，使用独立审阅入口。
 // 参数 items 为已通过上传目录校验的记录。
 // 返回值 安全转义的报告表格。
 export function uploadTable(items) {
@@ -308,15 +325,19 @@ export function uploadTable(items) {
     const status = item.latestRunStatus || 'NEW';
     const submitted = status === 'FAILED' && item.latestRunAt
       ? `<small>失败批次提交于 ${formatDate(item.latestRunAt)}</small>` : '';
-    const tone = completedStatuses.includes(status) ? 'green' : status === 'FAILED' ? 'orange' : '';
+    const tone = completedStatuses.includes(status) ? 'green'
+      : activeUploadStatuses.includes(status) ? 'blue'
+      : (status === 'FAILED' || status === 'INTERRUPTED') ? 'orange' : '';
     const path = reviewUploadPath + '/' + encodeURIComponent(item.id) + '/ai-review';
+    const originalLink = `<a class="button" href="/api/v1/ai-review/uploads/${escapeHTML(item.id)}/pdf" target="_blank" rel="noopener">原件</a>`;
     return `<tr data-record="${escapeHTML(item.id)}"><td><strong>${value(item.fileName)}</strong><small>${formatSize(item.size)}</small></td>
       <td>${value(item.areaName || '未分配辖区')}<small>${value(item.uploaderName)}</small></td>
       <td>${formatDate(item.uploadedAt)}</td><td>${badge(uploadStates[status], tone)}${submitted}</td>
-      <td>${link('打开审阅', path)} ${link('原件', '/api/v1/ai-review/uploads/' + item.id + '/pdf')}</td></tr>`;
+      <td>${uploadReviewSummary(item)}</td>
+      <td>${link('打开审阅', path)} ${originalLink}</td></tr>`;
   });
   return `<div class="table-scroll"><table class="m8-report-table">
-    <thead><tr><th>报告文件</th><th>上传辖区及上传人</th><th>上传时间</th><th>最近审核状态</th><th>操作</th></tr></thead>
+    <thead><tr><th>报告文件</th><th>上传辖区及上传人</th><th>上传时间</th><th>最近审核状态</th><th>发现与复核</th><th>操作</th></tr></thead>
     <tbody>${rows.join('')}</tbody></table></div>`;
 }
 
@@ -348,8 +369,8 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
   const { createScreenWatermark } = await import(independent
     ? '/review-app/assets/screen-watermark-v3.mjs' : '../assets/screen-watermark-v1.mjs');
   const watermark = createScreenWatermark(document, readBase + '/screen-watermark');
-  const state = { actor: null, reports: null, report: null, files: null, events: null, knowledge: null, entry: null, errors: {}, loading: true, cursor: '', previous: [], next: '', filters: { keyword: '', status: '' }, kbCursor: '', kbPrevious: [], kbNext: '', kbFilters: { keyword: '', category: '' }, entryID: '', detailTab: 'overview', resultTab: 'ai', route: { name: 'dashboard', reportID: '' } };
-  let generation = 0, controller, timer, resumeTimer, active = false;
+  const state = { actor: null, reports: null, uploadCounts: null, report: null, files: null, events: null, knowledge: null, entry: null, errors: {}, loading: true, cursor: '', previous: [], next: '', filters: { keyword: '', status: '' }, kbCursor: '', kbPrevious: [], kbNext: '', kbFilters: { keyword: '', category: '' }, entryID: '', detailTab: 'overview', resultTab: 'ai', route: { name: 'dashboard', reportID: '' } };
+  let generation = 0, controller, timer, activeTimer, resumeTimer, active = false;
   // 手动刷新会先清空页面身份，单独保留上一次已验证会话的登录入口。
   let loginCityCode;
   let reportListScroll = 0, compactListScroll = 0, reportFocus = null;
@@ -415,40 +436,101 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
       </a></li>`;
     }).join('')}</ul>`;
   }
-  // 用途 独立模式仅按当前查询页统计上传与审核进度。
-  // 参数 无，读取已加载的独立目录。
-  // 返回值 本页统计卡片，加载或出错时不显示虚假计数。
+  function hasActiveUploads() {
+    return Boolean(independent && state.reports?.some(item => activeUploadStatuses.includes(item.latestRunStatus || '')));
+  }
+  function scheduleActivePoll() {
+    clearTimeout(activeTimer);
+    if (active && !document.hidden && hasActiveUploads()) {
+      activeTimer = setTimeout(refreshVisible, 10000);
+    }
+  }
+  // 用途 独立模式优先使用后端授权范围统计，降级时按当前页汇总，支持点击统计卡快速筛选。
+  // 参数 无，读取已加载的独立目录与汇总计数。
+  // 返回值 五张统计卡片（末卡保持为「审核完成」），加载或出错时不显示虚假计数。
   function uploadMetrics() {
+    const server = state.uploadCounts;
+    const foot = server ? (state.filters.keyword ? '当前关键词范围' : '授权范围内') : '当前页';
     const cards = [
-      ['报告数', null, 'file'],
-      ['未审核', ['NEW'], 'history'],
-      ['进行中', ['QUEUED', 'PARSING', 'REVIEWING', 'VALIDATING'], 'scan'],
-      [uploadStates.COMPLETED, completedStatuses, 'chart'],
+      ['报告总数', null, 'total', '', 'file'],
+      ['未审核', ['NEW'], 'new', 'NEW', 'history'],
+      ['进行中', activeUploadStatuses, 'active', null, 'scan'],
+      ['审核失败', ['FAILED'], 'failed', 'FAILED', 'alert'],
+      [uploadStates.COMPLETED, completedStatuses, 'completed', 'COMPLETED', 'chart'],
     ];
-    return '<div class="stats-grid">' + cards.map(([title, statuses, symbol]) => {
-      const count = state.reports?.filter(item => !statuses || statuses.includes(item.latestRunStatus || 'NEW')).length;
-      return metric(title, count ?? '—', '当前页', symbol);
+    return '<div class="stats-grid five-cols">' + cards.map(([title, statuses, key, filterStatus, symbol]) => {
+      const count = server ? server[key]
+        : state.reports?.filter(item => !statuses || statuses.includes(item.latestRunStatus || 'NEW')).length;
+      const activeCard = filterStatus !== null && state.filters.status === filterStatus;
+      if (filterStatus === null) return metric(title, count ?? '—', foot, symbol);
+      return `<button type="button" class="stat-card stat-card-action${activeCard ? ' is-active' : ''}" data-quick-status="${escapeHTML(filterStatus)}">
+        <div class="stat-title">${icon(symbol)}<span>${escapeHTML(title)}</span></div>
+        <div class="stat-value">${count ?? '—'}</div>
+        <div class="stat-foot">${escapeHTML(foot)}</div>
+      </button>`;
     }).join('') + '</div>';
   }
 
-  // 用途 在独立工作台首页与报告管理中提供同一份上传目录。
+  // 用途 展示独立工作台的快捷处置条，聚合进行中、失败及快捷上传入口。
+  // 参数 无，读取真实目录状态与上传权限。
+  // 返回值 工作台快捷操作与进度提示条 HTML。
+  function uploadDashboardStrip() {
+    const activeCount = state.uploadCounts ? state.uploadCounts.active
+      : state.reports?.filter(item => activeUploadStatuses.includes(item.latestRunStatus || '')).length ?? 0;
+    const failedCount = state.uploadCounts ? state.uploadCounts.failed
+      : state.reports?.filter(item => item.latestRunStatus === 'FAILED').length ?? 0;
+    const parts = [];
+    if (activeCount > 0) parts.push(`当前有 ${activeCount} 份报告正在排队或执行审核，页面每 10 秒自动刷新进度`);
+    if (failedCount > 0) parts.push(`有 ${failedCount} 份报告最近一次审核失败，可筛选后重试`);
+    if (!parts.length) parts.push('点击上方统计卡片可快速按状态筛选，打开审阅可对照 PDF 原件逐条复核');
+    const quickActions = [
+      failedCount > 0 ? `<button type="button" class="button" data-quick-status="FAILED">查看失败报告（${failedCount}）</button>` : '',
+      link('完整报告台账', '#reports'),
+    ].filter(Boolean).join('');
+    return `<section class="m8-dashboard-strip" aria-label="快捷调度"><p>${escapeHTML(parts.join('；'))}。</p><div class="button-row">${quickActions}</div></section>`;
+  }
+
+  // 用途 在报告管理页展示当前生效的筛选条件与一键重置。
+  // 参数 无，读取已提交的筛选状态。
+  // 返回值 筛选摘要条 HTML，无筛选时为空。
+  function activeFilterBar() {
+    if (!state.filters.keyword && !state.filters.status) return '';
+    const chips = [];
+    if (state.filters.keyword) chips.push(`<span>关键词：${escapeHTML(state.filters.keyword)}</span>`);
+    if (state.filters.status) chips.push(`<span>状态：${escapeHTML(uploadStates[state.filters.status] || state.filters.status)}</span>`);
+    return `<div class="m8-active-filters" role="status"><div class="m8-filter-chips">当前筛选：${chips.join('')}</div><button type="button" class="text-button" data-reset-filter>清空筛选</button></div>`;
+  }
+
+  // 用途 在独立工作台首页提供统计概览与最近动态，在报告管理提供完整检索台账。
   // 参数 无，使用当前会话、目录状态及已校验的上传摘要。
-  // 返回值 包含上传入口、筛选和翻页操作的目录页面。
+  // 返回值 对应职责清晰的独立工作台或报告管理页面 HTML。
   function uploadDirectory() {
     const home = state.route.name === 'dashboard';
-    const filtered = state.filters.keyword || state.filters.status || state.cursor;
+    const filtered = Boolean(state.filters.keyword || state.filters.status || state.cursor);
     const hint = canUploadReport(state.actor) ? '上传 PDF 后可在这里发起审核。' : '当前账号没有上传权限。';
     let content = errorBox('reports');
     if (!content && !state.reports) content = empty('正在读取报告', '正在加载独立上传的 PDF…');
     if (!content && !state.reports.length) {
-      content = filtered ? empty('暂无符合条件的报告', '请调整文件名或审核状态。') : empty('暂无上传报告', hint);
+      content = filtered
+        ? empty('暂无符合条件的报告', '请调整文件名或审核状态后重试。', '<button type="button" class="button" data-reset-filter>清空筛选</button>')
+        : empty('暂无上传报告', hint, uploadEntry());
     }
-    return heading(home ? '报告审核工作台' : '报告管理',
-      uploadScopeLabel(state.actor) + '。打开审阅可查看原件、执行审核和复核问题。', uploadEntry()) +
-      (home ? uploadMetrics() : '') +
+    const headerActions = home ? `${uploadEntry()}${link('报告管理', '#reports')}` : uploadEntry();
+    const listTitle = home ? '最近报告与动态' : '报告台账';
+    const listExtra = home
+      ? link('进入报告管理', '#reports')
+      : `<span class="muted">${state.uploadCounts ? '共 ' + state.uploadCounts.total + ' 份 · ' : ''}${state.reports ? '本页 ' + state.reports.length + ' 份' : ''}</span>`;
+    return heading(
+      home ? '报告审核工作台' : '报告管理',
+      home
+        ? uploadScopeLabel(state.actor) + '。查看审核概览、跟进执行进度或上传新报告。'
+        : uploadScopeLabel(state.actor) + '。按文件名和审核状态检索台账，查看问题摘要并进入对照审阅。',
+      headerActions,
+    ) +
+      (home ? uploadMetrics() + uploadDashboardStrip() : '') +
       `<section class="panel section-gap" aria-labelledby="report-list-title">
-        <div class="panel-heading"><h2 id="report-list-title">报告目录</h2></div>
-        ${reportFilters()}${content || uploadTable(state.reports)}${pager()}</section>`;
+        <div class="panel-heading"><h2 id="report-list-title">${listTitle}</h2>${listExtra}</div>
+        ${reportFilters()}${home ? '' : activeFilterBar()}${content || uploadTable(state.reports)}${pager()}</section>`;
   }
 
   function dashboard() {
@@ -860,7 +942,7 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
     el('m8-dialog-title').textContent = '材料信息';
   }
   function clearData() {
-    state.reports = state.report = state.files = state.events = state.knowledge = state.entry = null;
+    state.reports = state.uploadCounts = state.report = state.files = state.events = state.knowledge = state.entry = null;
     state.next = state.kbNext = '';
     clearDialog();
   }
@@ -917,14 +999,20 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
   }
 
   // 自动校验和手动刷新复用同一次读取。只有首次进入、切换查询或身份变化时重建页面。
-  async function refresh({ reset = false, silent = false } = {}) {
+  async function refresh({ reset = false, silent = false, manual = false } = {}) {
     clearTimeout(resumeTimer);
+    clearTimeout(activeTimer);
     if (silent && controller) return;
     if (reset) { state.cursor = ''; state.previous = []; resetReportListPosition(); }
     const own = ++generation;
     controller?.abort();
     controller = new AbortController();
     const signal = controller.signal;
+    const refreshButton = manual ? el('refresh-platform') : null;
+    if (refreshButton) {
+      refreshButton.disabled = true;
+      refreshButton.textContent = '刷新中…';
+    }
     silent = silent && Boolean(state.actor);
     if (!silent) {
       clearData();
@@ -971,7 +1059,7 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
             return;
           }
           pending[key] = null;
-          if (key === 'reports') pending.next = '';
+          if (key === 'reports') { pending.next = ''; pending.uploadCounts = null; }
           if (key === 'knowledge') pending.kbNext = '';
           pending.errors[key] = error.status === 404 ? '所选资源不存在或当前账号无权读取，请重新选择。' : error.message;
         }
@@ -983,6 +1071,7 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
         tasks.push(read('reports', filters, result => {
           const page = independent ? readUploadPage(result) : readPage(result);
           pending.reports = independent ? page.items : page.items.map(item => readReport(item));
+          pending.uploadCounts = independent ? (page.counts || null) : null;
           pending.next = page.nextCursor || '';
         }));
       }
@@ -1017,7 +1106,10 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
       if (stale) el('checked-at').textContent = '部分数据更新失败，保留上次结果';
       state.loading = false;
       const unchanged = key => JSON.stringify(pending[key]) === JSON.stringify(state[key]);
-      if (silent && Object.keys(pending).every(unchanged)) return;
+      if (silent && Object.keys(pending).every(unchanged)) {
+        scheduleActivePoll();
+        return;
+      }
       const fileID = el('m8-dialog').dataset.file;
       const previousFile = fileID && state.files?.find(file => file.id === fileID);
       Object.assign(state, pending);
@@ -1028,12 +1120,17 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
       }
       if (silent) updateContent();
       else render();
+      scheduleActivePoll();
     } catch (error) {
       if (own !== generation || error.name === 'AbortError') return;
       if (silent && temporaryFailure(error)) {
         el('checked-at').textContent = '更新失败，保留上次结果';
       } else fatal(error);
     } finally {
+      if (refreshButton) {
+        refreshButton.disabled = false;
+        refreshButton.textContent = '刷新';
+      }
       if (controller?.signal === signal) controller = undefined;
     }
   }
@@ -1123,7 +1220,16 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
     const button = event.target.closest('button');
     if (event.target.closest('.sidebar a')) closeNavigation();
     if (!button) return;
-    if (button.hasAttribute('data-refresh') || button.id === 'refresh-platform') refresh({ silent: state.route.name !== 'annotation' });
+    if (button.hasAttribute('data-refresh') || button.id === 'refresh-platform') refresh({ silent: state.route.name !== 'annotation', manual: button.id === 'refresh-platform' });
+    else if (button.hasAttribute('data-quick-status')) {
+      const targetStatus = button.dataset.quickStatus || '';
+      state.filters = { ...state.filters, status: targetStatus };
+      state.cursor = '';
+      state.previous = [];
+      resetReportListPosition();
+      if (state.route.name !== 'reports') location.hash = routeHref('reports');
+      else refresh({ reset: true });
+    }
     else if (button.id === 'menu-toggle') {
       if (!compactNavigation.matches) { applyRail(!shell.classList.contains('rail')); return; }
       const open = el('m8-sidebar').classList.toggle('open');
@@ -1168,7 +1274,11 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
   }
   function resume() {
     clearTimeout(resumeTimer);
-    if (active && !document.hidden && !controller) resumeTimer = setTimeout(refreshVisible, 150);
+    if (document.hidden) {
+      clearTimeout(activeTimer);
+      return;
+    }
+    if (active && !controller) resumeTimer = setTimeout(refreshVisible, 150);
   }
   window.addEventListener('focus', resume);
   document.addEventListener('visibilitychange', resume);
@@ -1183,6 +1293,7 @@ if (typeof document !== 'undefined' && document.body.dataset.page === 'platform-
   window.addEventListener('pagehide', () => {
     active = false;
     clearTimeout(resumeTimer);
+    clearTimeout(activeTimer);
     generation++;
     controller?.abort();
     clearInterval(timer);

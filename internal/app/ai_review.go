@@ -6,6 +6,7 @@ import (
 	"mime"
 	"net/http"
 	"path"
+	"strings"
 	"time"
 )
 
@@ -41,10 +42,30 @@ func registerAIReview(mux *http.ServeMux, files fs.FS, independent bool) {
 			http.NotFound(w, r)
 			return
 		}
-		data, err := fs.ReadFile(files, name)
-		if err != nil {
-			http.Error(w, "审核前端尚未发布，请联系管理员同步审核页面构建产物。", http.StatusServiceUnavailable)
-			return
+		var (
+			data    []byte
+			err     error
+			encoded bool
+		)
+		contentType := mime.TypeByExtension(path.Ext(name))
+		compressedType := frontendAssetType(name)
+		if compressedType != "" && acceptsGzip(r.Header.Values("Accept-Encoding")) {
+			if info, statErr := fs.Stat(files, name); statErr == nil && info.Mode().IsRegular() {
+				if gzInfo, gzStatErr := fs.Stat(files, name+".gz"); gzStatErr == nil && gzInfo.Mode().IsRegular() {
+					if gz, gzErr := fs.ReadFile(files, name+".gz"); gzErr == nil {
+						data = gz
+						encoded = true
+						contentType = compressedType
+					}
+				}
+			}
+		}
+		if !encoded {
+			data, err = fs.ReadFile(files, name)
+			if err != nil {
+				http.Error(w, "审核前端尚未发布，请联系管理员同步审核页面构建产物。", http.StatusServiceUnavailable)
+				return
+			}
 		}
 		if independent && name == "integrated.html" {
 			data = bytes.Replace(data, []byte(`data-page="platform-review"`),
@@ -54,7 +75,17 @@ func registerAIReview(mux *http.ServeMux, files fs.FS, independent bool) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "same-origin")
 		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
-		w.Header().Set("Content-Type", mime.TypeByExtension(path.Ext(name)))
+		w.Header().Set("Content-Type", contentType)
+		if compressedType != "" {
+			w.Header().Add("Vary", "Accept-Encoding")
+		}
+		if encoded {
+			w.Header().Set("Content-Encoding", "gzip")
+			if strings.Contains(r.Header.Get("Range"), ",") {
+				r = r.Clone(r.Context())
+				r.Header.Del("Range")
+			}
+		}
 		http.ServeContent(w, r, name, time.Time{}, bytes.NewReader(data))
 	}
 	mux.HandleFunc("GET /review/{$}", serve)

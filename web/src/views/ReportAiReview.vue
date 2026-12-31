@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ArrowLeft, ChevronLeft, ChevronRight, FileText, Minus, Plus, RefreshCw, RotateCw, ScanLine, SlidersHorizontal, Square } from '@lucide/vue'
+import {
+  ArrowLeft, ChevronLeft, ChevronRight, Columns2, FileText, Keyboard,
+  Maximize2, Minimize2, Minus, Plus, RefreshCw, RotateCw, ScanLine, SlidersHorizontal, Square, X,
+} from '@lucide/vue'
 import PdfPageCanvasViewer from '../components/aireview/PdfPageCanvasViewer.vue'
 import ReviewIssuePanel from '../components/aireview/ReviewIssuePanel.vue'
 import ReviewRunProgress from '../components/aireview/ReviewRunProgress.vue'
@@ -8,11 +11,29 @@ import { api, reportReviewReadPath, ApiError, errorText, isAbort } from '../lib/
 import type { Attachment, CaseAttachmentPage, CaseDetail } from '../lib/domain'
 import { session } from '../lib/session'
 import {
-  adjacentIssuePage, canCancelJob, decisionLabels, isActiveJobStatus, issuePages, issueTargetPage,
-  matchesRun, readReviewRun, reviewFailure, reviewFailureText, reviewModeLabels, reviewStartInput, runLabels,
+  adjacentIssuePage, canCancelJob, decisionLabels, isActiveJobStatus, isModelBlockedNotice,
+  issuePages, issueTargetPage, matchesRun, normalizeSplit, readReviewRun, reviewFailure,
+  reviewFailureText, reviewModeDescriptions, reviewModeLabels, reviewStartInput, runLabels,
+  secondaryComparePage,
   type Decision, type HumanDecision, type Issue, type ReviewGroup, type ReviewRun,
   type ReviewJob, type ReviewJobPage, type ReviewMode, type RunCapabilities,
 } from '../lib/reportAiReview'
+
+const splitStorageKey = 'review.split.percent'
+function readStoredSplit() {
+  try {
+    return typeof localStorage !== 'undefined' ? normalizeSplit(localStorage.getItem(splitStorageKey)) : 59
+  } catch {
+    return 59
+  }
+}
+function persistSplit(value: number) {
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.setItem(splitStorageKey, String(normalizeSplit(value)))
+  } catch {
+    // 隐私模式或存储受限时忽略持久化失败。
+  }
+}
 
 const props = defineProps<{ id: string; uploaded?: boolean }>()
 const report = ref<Pick<CaseDetail, 'systemName' | 'number'> | null>(null)
@@ -57,7 +78,26 @@ const zoomPercent = computed(() => Math.round((zoom.value || renderedScale.value
 const minZoomPercent = 25
 const maxZoomPercent = 300
 const rotation = ref(0)
-const split = ref(59)
+const split = ref(readStoredSplit())
+const focusMode = ref(false)
+const shortcutHelpOpen = ref(false)
+const compareMode = ref(false)
+const comparePage = ref(1)
+const compareZoom = ref(0)
+const activeQuote = ref('')
+const activeQuotePage = ref<number>()
+const citationKey = ref<object>()
+const scrollToken = ref(0)
+const hasUnsavedNotes = ref(false)
+
+type IssuePanelHandle = {
+  selectRelative: (delta: -1 | 1) => void
+  selectNextPending: (afterId?: string) => boolean
+  focusActiveNote: () => boolean
+  quickDecide: (decision: 'CONFIRMED' | 'DISMISSED') => void
+  autoAdvanceEnabled: () => boolean
+}
+const issuePanelRef = ref<IssuePanelHandle>()
 
 const casePath = computed(() => '/reports/' + encodeURIComponent(props.id))
 const uploadPath = computed(() => '/ai-review/uploads/' + encodeURIComponent(props.id))
@@ -87,6 +127,12 @@ const nextIssue = computed(() => adjacentIssuePage(knownIssues.value, page.value
 const showCancel = computed(() => canCancelJob(selectedJob.value, session.value))
 const cancelPending = computed(() => Boolean(selectedJob.value?.cancelRequested && isActiveJobStatus(selectedJob.value?.status)))
 const currentAttachment = computed(() => files.value.find(file => file.id === attachment.value))
+const processingNotice = computed(() => capabilities.value?.processingNotice?.trim() ?? '')
+const modelBlocked = computed(() => isModelBlockedNotice(processingNotice.value))
+const compareQuote = computed(() => {
+  if (!compareMode.value || !activeIssue.value) return ''
+  return activeIssue.value.page_quotes.find(q => q.page_no === comparePage.value)?.quote ?? ''
+})
 const mismatch = computed(() => {
   if (!isComplete(run.value) || linked.value) return ''
   if (viewingArchive.value) return '尚未验证本次审核的存档原件。'
@@ -110,7 +156,7 @@ function activeRun(value: ReviewRun | null) {
   return isActiveJobStatus(value?.status)
 }
 
-/** 只轮询活动任务，同一页面离开后终止请求。 */
+/** 仅在标签页可见时轮询活动任务，离开页面或切到后台时暂停以减少无效请求。 */
 async function readLatest(signal: AbortSignal) {
   clearTimeout(refreshTimer)
   const own = ++statusAttempt
@@ -147,7 +193,7 @@ async function readLatest(signal: AbortSignal) {
       issueNotice.value = error.status === 404 ? '当前报告暂无可读取的审核批次。' : '暂时无法读取任务，原件仍可独立查看。'
     } else if (!progressRetrying.value) issueNotice.value = errorText(error)
   }
-  if (!signal.aborted && activeRun(run.value)) {
+  if (!signal.aborted && activeRun(run.value) && document.visibilityState === 'visible') {
     refreshTimer = setTimeout(() => void readLatest(signal), 3500)
   }
 }
@@ -198,6 +244,10 @@ async function load() {
   run.value = null
   runResolved.value = false
   setupOpen.value = false
+  compareMode.value = false
+  activeQuote.value = ''
+  activeQuotePage.value = undefined
+  hasUnsavedNotes.value = false
   progressRetrying.value = false
   failure.value = issueNotice.value = actionNotice.value = actionError.value = active.value = ''
   loading.value = true
@@ -256,27 +306,116 @@ watch([attachment, streamURL], () => {
   total.value = 0
   page.value = 1
   pageInput.value = '1'
+  comparePage.value = 1
+  compareMode.value = false
   active.value = ''
+  activeQuote.value = ''
+  activeQuotePage.value = undefined
   renderedScale.value = 0
   actionNotice.value = actionError.value = ''
 })
 watch(() => isComplete(run.value) ? run.value?.run_id : undefined, () => {
   active.value = ''
+  activeQuote.value = ''
+  activeQuotePage.value = undefined
   group.value = run.value && !run.value.items.length && run.value.review_queue.length
     ? 'review_queue' : 'items'
 })
-watch(group, () => { active.value = '' })
-watch(page, number => { pageInput.value = String(number) })
+watch(group, () => {
+  active.value = ''
+  activeQuote.value = ''
+  activeQuotePage.value = undefined
+})
+watch(page, number => {
+  pageInput.value = String(number)
+  if (activeQuotePage.value !== undefined && activeQuotePage.value !== number) {
+    activeQuote.value = ''
+    activeQuotePage.value = undefined
+  }
+})
 watch([() => props.id, () => props.uploaded], () => void load(), { immediate: true })
-// 返回旧标签页时核对失败批次是否已被后续任务替代，避免持续轮询终态。
-function refreshFailedReview() {
-  if (document.visibilityState === 'visible' && run.value?.status === 'FAILED' && !submitting.value && pageRequest) {
+
+// 切回标签页时恢复活动轮询或核对失败批次，切到后台时暂停轮询。
+function handleVisibilityChange() {
+  if (document.visibilityState === 'hidden') {
+    clearTimeout(refreshTimer)
+    return
+  }
+  if (submitting.value || !pageRequest) return
+  if (activeRun(run.value) || run.value?.status === 'FAILED') {
     void readLatest(pageRequest.signal)
   }
 }
-onMounted(() => document.addEventListener('visibilitychange', refreshFailedReview))
+
+function handleBeforeUnload(event: BeforeUnloadEvent) {
+  if (!hasUnsavedNotes.value) return
+  event.preventDefault()
+  event.returnValue = ''
+}
+
+function isEditableElement(target: EventTarget | null) {
+  if (!(target instanceof HTMLElement)) return false
+  const tag = target.tagName
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable
+}
+
+function handleKeydown(event: KeyboardEvent) {
+  if (event.ctrlKey || event.metaKey || event.altKey) return
+  if (event.key === 'Escape') {
+    if (shortcutHelpOpen.value) {
+      shortcutHelpOpen.value = false
+      return
+    }
+    if (focusMode.value) {
+      focusMode.value = false
+      return
+    }
+    return
+  }
+  if (isEditableElement(event.target)) return
+  const key = event.key.toLowerCase()
+  if (key === '?' || (event.shiftKey && event.key === '/')) {
+    event.preventDefault()
+    shortcutHelpOpen.value = !shortcutHelpOpen.value
+    return
+  }
+  if (event.shiftKey) return
+  if (key === 'f') {
+    event.preventDefault()
+    focusMode.value = !focusMode.value
+  } else if (key === '[' && page.value > 1) {
+    event.preventDefault()
+    jump(page.value - 1)
+  } else if (key === ']' && total.value && page.value < total.value) {
+    event.preventDefault()
+    jump(page.value + 1)
+  } else if (key === 'j' && reviewable.value) {
+    event.preventDefault()
+    issuePanelRef.value?.selectRelative(1)
+  } else if (key === 'k' && reviewable.value) {
+    event.preventDefault()
+    issuePanelRef.value?.selectRelative(-1)
+  } else if (key === '1' && canDecide.value && active.value && !deciding.value && !submitting.value) {
+    event.preventDefault()
+    issuePanelRef.value?.quickDecide('CONFIRMED')
+  } else if (key === '2' && canDecide.value && active.value && !deciding.value && !submitting.value) {
+    event.preventDefault()
+    issuePanelRef.value?.quickDecide('DISMISSED')
+  } else if (key === 'c' && canDecide.value && active.value) {
+    event.preventDefault()
+    issuePanelRef.value?.focusActiveNote()
+  }
+}
+
+onMounted(() => {
+  document.addEventListener('visibilitychange', handleVisibilityChange)
+  window.addEventListener('keydown', handleKeydown)
+  window.addEventListener('beforeunload', handleBeforeUnload)
+})
 onBeforeUnmount(() => {
-  document.removeEventListener('visibilitychange', refreshFailedReview)
+  document.removeEventListener('visibilitychange', handleVisibilityChange)
+  window.removeEventListener('keydown', handleKeydown)
+  window.removeEventListener('beforeunload', handleBeforeUnload)
   pageRequest?.abort()
   actionRequest?.abort()
   checksumRequest?.abort()
@@ -322,6 +461,22 @@ function jump(number: number) {
   pageInput.value = String(page.value)
 }
 
+function jumpCompare(number: number) {
+  if (Number.isSafeInteger(number) && number >= 1 && number <= total.value) comparePage.value = number
+}
+
+function toggleCompareMode() {
+  if (total.value < 2) return
+  if (compareMode.value) {
+    compareMode.value = false
+    return
+  }
+  const secondary = secondaryComparePage(activeIssue.value, page.value, total.value)
+  comparePage.value = secondary ?? (page.value < total.value ? page.value + 1 : Math.max(1, page.value - 1))
+  compareZoom.value = 0
+  compareMode.value = true
+}
+
 function changeZoom(direction: -1 | 1) {
   const step = 25
   const current = zoomPercent.value / step
@@ -329,19 +484,52 @@ function changeZoom(direction: -1 | 1) {
   zoom.value = Math.max(minZoomPercent, Math.min(maxZoomPercent, next)) / 100
 }
 
+function changeCompareZoom(direction: -1 | 1) {
+  const base = compareZoom.value > 0 ? compareZoom.value * 100 : 100
+  const next = Math.max(minZoomPercent, Math.min(maxZoomPercent, Math.round(base / 25) * 25 + direction * 25))
+  compareZoom.value = next / 100
+}
+
+function actualSize() {
+  zoom.value = 1
+}
+
 function fitWidth() {
   if (zoom.value === 0) return
   renderedScale.value = 0
   zoom.value = 0
 }
-function select(issue: Issue, target?: number) {
+
+function applyQuoteHighlight(issue: Issue, targetPage: number | undefined, explicitQuote?: string) {
+  if (!linked.value || targetPage === undefined) {
+    activeQuote.value = ''
+    activeQuotePage.value = undefined
+    return
+  }
+  const matched = explicitQuote?.trim() || issue.page_quotes.find(q => q.page_no === targetPage)?.quote?.trim() || ''
+  activeQuote.value = matched
+  activeQuotePage.value = matched ? targetPage : undefined
+  citationKey.value = {}
+}
+
+function select(issue: Issue, target?: number, quote?: string) {
   active.value = issue.item_id
   const wanted = target ?? issueTargetPage(issue, total.value)
-  if (linked.value && wanted !== undefined && issue.pages.includes(wanted)) jump(wanted)
+  if (linked.value && wanted !== undefined && issue.pages.includes(wanted)) {
+    jump(wanted)
+    applyQuoteHighlight(issue, wanted, quote)
+    if (compareMode.value) {
+      const secondary = secondaryComparePage(issue, wanted, total.value)
+      if (secondary !== undefined) comparePage.value = secondary
+    }
+  } else {
+    activeQuote.value = ''
+    activeQuotePage.value = undefined
+  }
 }
 
 /**
- * 用途：在当前清单的证据页间跳转并选中对应条目。
+ * 用途：在当前清单的证据页间跳转并选中对应条目，同时通知右栏展开并滚动定位。
  * 参数：target 为目标物理页，未提供时保持当前页。
  * 返回值：无，原件未核对时不跳转。
  */
@@ -351,7 +539,11 @@ function jumpToIssue(target?: number) {
   const current = activeIssue.value?.pages.includes(target) ? activeIssue.value : undefined
   const matching = current ?? groupItems.value.find(item => item.primary_page === target)
     ?? groupItems.value.find(item => item.pages.includes(target))
-  if (matching) active.value = matching.item_id
+  if (matching) {
+    active.value = matching.item_id
+    applyQuoteHighlight(matching, target)
+    scrollToken.value += 1
+  }
 }
 
 /** 仅在用户点击“开始审核”时，按当前原件、页范围和模式提交本次审核。 */
@@ -404,6 +596,7 @@ async function save(issue: Issue, decision: Decision, comment: string) {
   if (!canDecide.value || !run.value || deciding.value || submitting.value) return
   const runID = run.value.run_id
   const targetGroup = group.value
+  const wasPending = !issue.human_decision
   active.value = issue.item_id
   const next = new AbortController()
   actionRequest = next
@@ -423,6 +616,9 @@ async function save(issue: Issue, decision: Decision, comment: string) {
     run.value[targetGroup] = run.value[targetGroup].map(item =>
       item.item_id === issue.item_id ? { ...item, human_decision: recorded } : item)
     actionNotice.value = decisionLabels[recorded.decision] + '已保存。'
+    if (wasPending && group.value === targetGroup && issuePanelRef.value?.autoAdvanceEnabled()) {
+      issuePanelRef.value.selectNextPending(issue.item_id)
+    }
   } catch (error) {
     if (!next.signal.aborted && !isAbort(error)) actionError.value = errorText(error)
   } finally {
@@ -436,21 +632,30 @@ function setSplit(event: PointerEvent) {
   if (!bounds?.width) return
   divider.setPointerCapture(event.pointerId)
   divider.onpointermove = move => {
-    split.value = Math.max(33, Math.min(72, Math.round((move.clientX - bounds.left) / bounds.width * 100)))
+    split.value = normalizeSplit((move.clientX - bounds.left) / bounds.width * 100)
   }
-  divider.onlostpointercapture = () => { divider.onpointermove = null }
+  divider.onlostpointercapture = () => {
+    divider.onpointermove = null
+    persistSplit(split.value)
+  }
+}
+
+function resetSplit() {
+  split.value = 59
+  persistSplit(59)
 }
 
 function resizeByKey(event: KeyboardEvent) {
   if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
     event.preventDefault()
-    split.value = Math.max(33, Math.min(72, split.value + (event.key === 'ArrowLeft' ? -3 : 3)))
+    split.value = normalizeSplit(split.value + (event.key === 'ArrowLeft' ? -3 : 3))
+    persistSplit(split.value)
   }
 }
 </script>
 
 <template>
-  <main class="report-review">
+  <main class="report-review" :class="{ 'is-focused': focusMode }">
     <header class="review-header">
       <div class="review-heading">
         <a v-if="uploaded" class="back-link" href="/review/#reports">
@@ -472,9 +677,19 @@ function resizeByKey(event: KeyboardEvent) {
           :disabled="cancelling || submitting" @click="cancelRun">
           <Square :size="13" aria-hidden="true" />{{ cancelling ? '取消中…' : '取消审核' }}
         </button>
-        <button v-if="currentAttachment && canStart && run" type="button" class="review-control"
+        <button v-if="currentAttachment && canStart && run && !focusMode" type="button" class="review-control"
           :aria-expanded="showSetup" @click="setupOpen = !setupOpen">
           <SlidersHorizontal :size="15" aria-hidden="true" />{{ showSetup ? '收起审核设置' : '重新审核' }}
+        </button>
+        <button type="button" class="review-control" :aria-pressed="focusMode"
+          :title="focusMode ? '退出专注审阅 (F)' : '专注审阅 (F)'" @click="focusMode = !focusMode">
+          <Minimize2 v-if="focusMode" :size="15" aria-hidden="true" />
+          <Maximize2 v-else :size="15" aria-hidden="true" />
+          <span>{{ focusMode ? '退出专注' : '专注审阅' }}</span>
+        </button>
+        <button type="button" class="review-control icon-button" aria-label="快捷键说明"
+          :aria-expanded="shortcutHelpOpen" title="快捷键说明 (?)" @click="shortcutHelpOpen = !shortcutHelpOpen">
+          <Keyboard :size="15" aria-hidden="true" />
         </button>
         <button type="button" class="review-control" :disabled="loading || Boolean(deciding)" @click="refreshReview">
           <RefreshCw :size="15" aria-hidden="true" />刷新结果
@@ -482,13 +697,27 @@ function resizeByKey(event: KeyboardEvent) {
       </div>
     </header>
 
+    <section v-if="shortcutHelpOpen" class="shortcut-bar" aria-label="键盘快捷键说明">
+      <div class="shortcut-items">
+        <span><kbd>J</kbd> / <kbd>K</kbd> 上/下一条问题</span>
+        <span><kbd>[</kbd> / <kbd>]</kbd> 原件上/下一页</span>
+        <span><kbd>1</kbd> 不通过 · <kbd>2</kbd> 通过</span>
+        <span><kbd>C</kbd> 聚焦备注</span>
+        <span><kbd>F</kbd> 专注审阅</span>
+        <span><kbd>Ctrl/⌘</kbd> + 滚轮缩放</span>
+      </div>
+      <button type="button" class="review-control icon-button" aria-label="关闭快捷键说明" @click="shortcutHelpOpen = false">
+        <X :size="14" aria-hidden="true" />
+      </button>
+    </section>
+
     <p v-if="loading" role="status">正在读取报告与原件…</p>
     <p v-if="failure" role="alert" class="review-warning">{{ failure }} <button type="button" @click="load">重试</button></p>
     <template v-if="report">
       <p v-if="!files.length && !archiveURL" class="review-warning" role="status">
         暂无报告正文 PDF。请在测评报告详情上传原件。
       </p>
-      <section v-if="showSetup" class="review-setup" aria-labelledby="review-setup-title">
+      <section v-if="showSetup && !focusMode" class="review-setup" aria-labelledby="review-setup-title">
         <div class="setup-head">
           <h2 id="review-setup-title"><SlidersHorizontal :size="17" aria-hidden="true" />{{ run ? '发起新审核' : '开始审核' }}</h2>
           <button v-if="run" type="button" class="review-control setup-close" @click="setupOpen = false">收起</button>
@@ -509,9 +738,12 @@ function resizeByKey(event: KeyboardEvent) {
                 {{ reviewModeLabels[option] }}
               </option>
             </select>
+            <small class="setup-mode-hint">{{ reviewModeDescriptions[mode] }}</small>
           </label>
         </div>
-        <p v-if="capabilities?.fullDocument" class="review-notice">开始审核将处理整份报告。可按物理页筛选结果，跨页证据会保留。</p>
+        <p v-if="processingNotice" class="setup-notice" :class="modelBlocked ? 'review-warning' : 'review-notice'"
+          :role="modelBlocked ? 'alert' : 'status'">{{ processingNotice }}</p>
+        <p v-if="capabilities?.fullDocument" class="review-notice setup-notice">开始审核将处理整份报告。可按物理页筛选结果，跨页证据会保留。</p>
         <details class="setup-advanced">
           <summary>{{ capabilities?.fullDocument ? '按证据页筛选结果' : '按物理页范围审核' }}<span v-if="reviewPages.trim()" class="setup-advanced-tag">已设置</span></summary>
           <label class="setup-field setup-pages">
@@ -527,16 +759,16 @@ function resizeByKey(event: KeyboardEvent) {
           </button>
         </div>
       </section>
-      <p v-if="run?.focus_pages?.length" class="review-notice">默认筛选所选证据页，统计和下载覆盖整份报告。选择“全部”可查看完整清单。</p>
-      <ReviewRunProgress v-if="run && !(failedReview && showSetup)" :run="run" :retrying="progressRetrying" />
-      <p v-if="failedReview" class="review-failure" :class="showSetup ? 'review-notice' : 'review-warning'"
+      <p v-if="!focusMode && run?.focus_pages?.length" class="review-notice">默认筛选所选证据页，统计和下载覆盖整份报告。选择“全部”可查看完整清单。</p>
+      <ReviewRunProgress v-if="!focusMode && run && !(failedReview && showSetup)" :run="run" :retrying="progressRetrying" />
+      <p v-if="failedReview && !focusMode" class="review-failure" :class="showSetup ? 'review-notice' : 'review-warning'"
         :role="showSetup ? 'status' : 'alert'">
         <strong>{{ failedReview.label }}</strong>
         <span>失败时间（北京时间）{{ failedReview.time }}</span>
         <span>审核批次 <code>{{ failedReview.batch }}</code></span>
         <span v-if="failedReview.code">任务诊断 <code>{{ failedReview.code }}</code> · {{ reviewFailureText(failedReview.code) }}</span>
       </p>
-      <p v-else-if="run?.failure_code" role="alert" class="review-warning">任务诊断 {{ run.failure_code }} · {{ reviewFailureText(run.failure_code) }}</p>
+      <p v-else-if="run?.failure_code && !focusMode" role="alert" class="review-warning">任务诊断 {{ run.failure_code }} · {{ reviewFailureText(run.failure_code) }}</p>
       <p v-if="actionError" class="review-warning" role="alert">{{ actionError }}</p>
       <p v-if="actionNotice" role="status" class="review-notice">{{ actionNotice }}</p>
       <p v-if="issueNotice" role="status" class="review-notice">{{ issueNotice }}</p>
@@ -544,7 +776,7 @@ function resizeByKey(event: KeyboardEvent) {
         {{ mismatch }} 跳页与复核暂不可用。
         <button v-if="archiveURL && !viewingArchive" type="button" @click="openArchivedOriginal">查看本次审核原件</button>
       </p>
-      <div class="review-columns" :class="{ 'with-setup': showSetup }" :style="{ '--review-split': split + '%' }">
+      <div class="review-columns" :class="{ 'with-setup': showSetup && !focusMode }" :style="{ '--review-split': split + '%' }">
         <section class="review-pdf" :aria-label="viewingArchive ? '本次审核存档原件' : currentAttachment ? '原件 ' + currentAttachment.fileName : '报告原件'">
           <header class="pdf-panel-head">
             <h2><FileText :size="17" aria-hidden="true" />报告原件</h2>
@@ -557,13 +789,13 @@ function resizeByKey(event: KeyboardEvent) {
           </header>
           <div class="pdf-toolbar" role="group" aria-label="原件工具栏">
             <div class="pdf-tools" role="group" aria-label="原件页码">
-              <button type="button" class="review-control icon-button" aria-label="上一页" title="上一页"
+              <button type="button" class="review-control icon-button" aria-label="上一页" title="上一页 ([)"
                 :disabled="page <= 1" @click="jump(page - 1)"><ChevronLeft :size="17" aria-hidden="true" /></button>
               <form class="pdf-page-number" @submit.prevent="jump(Number(pageInput))">
                 <input v-model="pageInput" type="text" inputmode="numeric" aria-label="物理页码" :disabled="!total" />
                 <span>/ {{ total || '—' }} 页</span>
               </form>
-              <button type="button" class="review-control icon-button" aria-label="下一页" title="下一页"
+              <button type="button" class="review-control icon-button" aria-label="下一页" title="下一页 (])"
                 :disabled="!total || page >= total" @click="jump(page + 1)"><ChevronRight :size="17" aria-hidden="true" /></button>
             </div>
             <div class="pdf-tools" role="group" aria-label="问题页导航">
@@ -575,33 +807,68 @@ function resizeByKey(event: KeyboardEvent) {
                 <button type="button" class="review-control icon-button" aria-label="缩小原件" title="缩小原件"
                   :disabled="!total || !zoomPercent || zoomPercent <= minZoomPercent"
                   @click="changeZoom(-1)"><Minus :size="17" aria-hidden="true" /></button>
-                <span class="zoom-percent" role="status">{{ zoomPercent ? zoomPercent + '%' : '—' }}</span>
+                <span class="zoom-percent">{{ zoomPercent ? zoomPercent + '%' : '—' }}</span>
                 <button type="button" class="review-control icon-button" aria-label="放大原件" title="放大原件"
                   :disabled="!total || !zoomPercent || zoomPercent >= maxZoomPercent"
                   @click="changeZoom(1)"><Plus :size="17" aria-hidden="true" /></button>
               </div>
+              <button type="button" class="review-control" :disabled="!total" :aria-pressed="zoom === 1"
+                title="按 100% 实际比例查看" @click="actualSize">100%</button>
               <button type="button" class="review-control" :disabled="!total" :aria-pressed="zoom === 0"
                 @click="fitWidth">适应页宽</button>
+              <button type="button" class="review-control" :disabled="total < 2" :aria-pressed="compareMode"
+                title="并排对照两页原件（适合跨章矛盾核对）" @click="toggleCompareMode">
+                <Columns2 :size="15" aria-hidden="true" /><span>双页对照</span>
+              </button>
               <button type="button" class="review-control icon-button" aria-label="旋转 90°" title="旋转 90°"
                 :disabled="!total" @click="rotation = (rotation + 90) % 360"><RotateCw :size="16" aria-hidden="true" /></button>
             </div>
             <div v-if="activeIssue && evidencePages.length" class="pdf-evidence-pages"
               role="group" aria-label="当前问题的原件页">
               <button v-for="number in evidencePages" :key="number" type="button" class="review-control" :aria-pressed="number === page"
-                @click="jump(number)">第 {{ number }} 页{{ number === activeIssue.primary_page ? ' · 主' : ' · 关联' }}</button>
+                @click="select(activeIssue, number)">第 {{ number }} 页{{ number === activeIssue.primary_page ? ' · 主' : ' · 关联' }}</button>
             </div>
           </div>
-          <PdfPageCanvasViewer fill :url="streamURL" :page="page" :zoom="zoom" :rotation="rotation"
-            @update:total="total = $event" @update:page="page = $event" @update:scale="renderedScale = $event" />
+          <div class="pdf-stage" :class="{ 'is-comparing': compareMode }">
+            <div class="pdf-pane">
+              <div v-if="compareMode" class="pdf-pane-bar">
+                <strong>主视图 · 第 {{ page }} 页</strong>
+              </div>
+              <PdfPageCanvasViewer fill :url="streamURL" :page="page" :zoom="zoom" :rotation="rotation"
+                :quote="activeQuote" :quote-page="activeQuotePage" :citation-key="citationKey"
+                quiet-quote lock-page-on-quote
+                @update:total="total = $event" @update:page="page = $event" @update:scale="renderedScale = $event"
+                @zoom-delta="changeZoom" />
+            </div>
+            <div v-if="compareMode" class="pdf-pane pdf-compare-pane">
+              <div class="pdf-pane-bar">
+                <strong>对照页 · 第 {{ comparePage }} 页</strong>
+                <div class="pdf-compare-controls">
+                  <button type="button" class="compare-mini-btn" aria-label="对照页上一页"
+                    :disabled="comparePage <= 1" @click="jumpCompare(comparePage - 1)"><ChevronLeft :size="14" aria-hidden="true" /></button>
+                  <button type="button" class="compare-mini-btn" aria-label="对照页下一页"
+                    :disabled="comparePage >= total" @click="jumpCompare(comparePage + 1)"><ChevronRight :size="14" aria-hidden="true" /></button>
+                  <button v-for="p in evidencePages" :key="'cmp-' + p" type="button" class="compare-mini-btn"
+                    :aria-pressed="p === comparePage" @click="jumpCompare(p)">P{{ p }}</button>
+                </div>
+              </div>
+              <PdfPageCanvasViewer fill :url="streamURL" :page="comparePage" :zoom="compareZoom" :rotation="rotation"
+                :quote="compareQuote" :quote-page="comparePage" :citation-key="citationKey"
+                quiet-quote lock-page-on-quote
+                @zoom-delta="changeCompareZoom" />
+            </div>
+          </div>
         </section>
-        <div class="review-divider" role="separator" tabindex="0" aria-label="调整原件与问题栏宽度"
+        <div class="review-divider" role="separator" tabindex="0" aria-label="调整原件与问题栏宽度（双击恢复默认）"
+          title="拖动调整宽度，双击恢复默认比例"
           aria-orientation="vertical" :aria-valuenow="split" :aria-valuemin="33" :aria-valuemax="72"
-          @pointerdown="setSplit" @keydown="resizeByKey"></div>
-        <ReviewIssuePanel v-model:group="group" :run="isComplete(run) ? run : null" :page="page" :linked="reviewable"
-          :active="active" :busy="deciding" :writable="canDecide && !submitting"
-          :markdown-url="markdownURL" @select="select" @decide="save" />
+          @pointerdown="setSplit" @dblclick="resetSplit" @keydown="resizeByKey"></div>
+        <ReviewIssuePanel ref="issuePanelRef" v-model:group="group" :run="isComplete(run) ? run : null"
+          :page="page" :linked="reviewable" :active="active" :busy="deciding" :writable="canDecide && !submitting"
+          :markdown-url="markdownURL" :scroll-token="scrollToken"
+          @select="select" @decide="save" @unsaved-change="hasUnsavedNotes = $event" />
       </div>
-      <details v-if="selectedJob?.id && run?.run_id === selectedJob.id" class="review-limits">
+      <details v-if="!focusMode && selectedJob?.id && run?.run_id === selectedJob.id" class="review-limits">
         <summary>本次审核参数</summary>
         <dl>
           <dt>审核模式</dt><dd>{{ reviewModeLabels[selectedJob.mode] }}</dd>
@@ -621,7 +888,7 @@ function resizeByKey(event: KeyboardEvent) {
   --review-surface: #fff;
   --review-radius: 12px;
   --review-shadow: 0 2px 5px #1e3a5710;
-  --review-heading-height: 46px;
+  --review-heading-height: 44px;
   box-sizing: border-box;
   width: 100%;
   max-width: 1680px;
@@ -629,6 +896,21 @@ function resizeByKey(event: KeyboardEvent) {
   padding: 12px clamp(14px, 2.4vw, 32px) 22px;
   color: var(--review-text);
   container: review / inline-size;
+}
+.report-review.is-focused {
+  max-width: none;
+  padding: 8px 12px 10px;
+}
+.report-review.is-focused .review-header {
+  margin-bottom: 8px;
+}
+.report-review.is-focused .review-heading {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.report-review.is-focused .review-heading h1 {
+  font-size: 16px;
 }
 .back-link {
   display: inline-flex;
@@ -668,7 +950,41 @@ function resizeByKey(event: KeyboardEvent) {
   font-weight: 650;
 }
 .review-status::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.review-status:is([data-status="QUEUED"], [data-status="PARSING"], [data-status="REVIEWING"], [data-status="VALIDATING"])::before {
+  animation: review-pulse 1.5s ease-in-out infinite;
+}
+@keyframes review-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) {
+  .review-status::before { animation: none !important; }
+}
 .review-status:is([data-status="COMPLETED"], [data-status="COMPLETED_WITH_GAPS"]) { background: #e7f4ec; color: #256140; }
+.review-status:is([data-status="FAILED"], [data-status="INTERRUPTED"]) { background: #fbe9e8; color: #9a2825; }
+.review-status[data-status="CANCELLED"] { background: #eef3f8; color: #4d6278; }
+
+.shortcut-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0 0 10px;
+  padding: 7px 12px;
+  border: 1px solid #d5e2f0;
+  border-radius: 9px;
+  background: #f5f9fe;
+  font-size: 12px;
+  color: var(--review-text);
+}
+.shortcut-items { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; }
+.shortcut-items kbd {
+  display: inline-block;
+  padding: 1px 5px;
+  border: 1px solid #bfd1e3;
+  border-radius: 4px;
+  background: #fff;
+  font: 600 11px/1.3 ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: #164878;
+}
+
 .review-control {
   display: inline-flex;
   align-items: center;
@@ -687,6 +1003,7 @@ function resizeByKey(event: KeyboardEvent) {
 }
 .review-control:enabled:hover { border-color: #9eb6cd; background: #f1f6fb; }
 .review-control:disabled { opacity: .55; cursor: default; }
+.review-control[aria-pressed="true"] { color: #135189; background: #e6f1fb; border-color: #a8c1dc; }
 .review-cancel { border-color: #e4b4b0; color: #9a2825; background: #fff6f5; }
 .review-cancel:enabled:hover { border-color: #d08882; background: #fdeae8; }
 .review-cancel svg { color: currentColor; }
@@ -706,9 +1023,11 @@ function resizeByKey(event: KeyboardEvent) {
 .review-setup h2, .pdf-panel-head h2 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 15px; line-height: 1.25; }
 .setup-close { min-height: 30px; padding: 3px 10px; font-size: 12px; }
 .review-setup h2 svg, .pdf-panel-head h2 svg, .review-actions svg { color: var(--review-accent); flex: none; }
-.setup-fields { display: grid; align-items: start; gap: 12px; padding: 0 16px 12px; }
-.setup-fields.can-start { grid-template-columns: minmax(0, 2fr) minmax(0, 1.15fr); }
+.setup-fields { display: grid; align-items: start; gap: 12px; padding: 0 16px 10px; }
+.setup-fields.can-start { grid-template-columns: minmax(0, 2fr) minmax(0, 1.25fr); }
 .setup-field { display: grid; min-width: 0; gap: 5px; color: var(--review-muted); font-size: 13px; font-weight: 600; }
+.setup-mode-hint { font-size: 12px; font-weight: 400; color: var(--review-muted); line-height: 1.45; }
+.setup-notice { margin-inline: 16px; }
 .setup-file { display: block; padding: 9px 11px; border: 1px solid var(--review-border); border-radius: 7px; color: var(--review-text); overflow-wrap: anywhere; }
 .setup-advanced { padding: 0 16px 12px; font-size: 13px; color: var(--review-muted); }
 .setup-advanced summary { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-weight: 600; }
@@ -748,27 +1067,62 @@ function resizeByKey(event: KeyboardEvent) {
 .review-columns {
   display: grid;
   grid-template-columns: minmax(0, calc(var(--review-split) - 7px)) 14px minmax(0, 1fr);
-  block-size: clamp(500px, calc(100dvh - 185px), 1120px);
+  block-size: clamp(500px, calc(100dvh - 175px), 1160px);
 }
 .review-columns.with-setup {
   block-size: clamp(440px, calc(100dvh - 385px), 960px);
+}
+.report-review.is-focused .review-columns {
+  block-size: calc(100dvh - 64px);
 }
 .review-pdf { display: flex; min-height: 0; flex-direction: column; overflow: hidden; }
 .pdf-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: var(--review-heading-height); padding: 0 14px; border-bottom: 1px solid #e9eef4; }
 .pdf-original-select { min-height: 30px; max-width: min(55%, 360px); padding: 3px 8px; font-size: 12px; }
 .pdf-original-name { min-width: 0; overflow: hidden; color: var(--review-muted); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
-.pdf-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; padding: 9px 12px; border-bottom: 1px solid var(--review-border); background: #f8fafd; }
+.pdf-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 7px 10px; padding: 8px 12px; border-bottom: 1px solid var(--review-border); background: #f8fafd; }
 .pdf-tools { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; max-width: 100%; }
-.pdf-tools .review-control, .pdf-evidence-pages .review-control, .pdf-page-number input { min-height: 34px; }
-.icon-button { width: 34px; padding-inline: 0; }
+.pdf-tools .review-control, .pdf-evidence-pages .review-control, .pdf-page-number input { min-height: 32px; padding-block: 3px; }
+.icon-button { width: 32px; padding-inline: 0; }
 .pdf-page-number { display: flex; align-items: center; gap: 6px; white-space: nowrap; color: var(--review-muted); font-size: 13px; font-variant-numeric: tabular-nums; }
 .pdf-page-number input { width: 3.4em; padding-inline: 3px; text-align: center; }
-.pdf-view-controls { margin-left: auto; flex-wrap: nowrap; }
+.pdf-view-controls { margin-left: auto; flex-wrap: wrap; }
 .pdf-zoom { flex-wrap: nowrap; }
 .zoom-percent { min-width: 3.1em; color: var(--review-muted); font-size: 13px; font-variant-numeric: tabular-nums; text-align: center; }
-.pdf-view-controls .review-control[aria-pressed="true"] { color: #135189; background: #e6f1fb; border-color: #a8c1dc; }
-.pdf-evidence-pages { display: flex; flex-wrap: wrap; gap: 6px; flex: 1 0 100%; max-height: 92px; padding: 2px; overflow: auto; }
+.pdf-evidence-pages { display: flex; flex-wrap: wrap; gap: 6px; flex: 1 0 100%; max-height: 82px; padding: 2px; overflow: auto; }
 .pdf-evidence-pages button[aria-pressed="true"] { color: #135189; background: #e6f1fb; border-color: #91b4dc; }
+.pdf-stage { display: flex; flex: 1; min-height: 0; overflow: hidden; }
+.pdf-pane { display: flex; flex: 1; min-width: 0; min-height: 0; flex-direction: column; }
+.pdf-stage.is-comparing .pdf-compare-pane { border-left: 2px solid #cbd9e8; }
+.pdf-pane-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 5px 10px;
+  border-bottom: 1px solid #dbe5f0;
+  background: #f1f6fc;
+  font-size: 12px;
+  color: #1a4b7a;
+}
+.pdf-compare-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.compare-mini-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 24px;
+  padding: 0 6px;
+  border: 1px solid #c3d6e8;
+  border-radius: 5px;
+  background: #fff;
+  color: #1d4e7d;
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+.compare-mini-btn[aria-pressed="true"] { border-color: #185fa5; background: #185fa5; color: #fff; font-weight: 600; }
+.compare-mini-btn:disabled { opacity: .45; cursor: default; }
 .review-divider { display: grid; place-items: center; cursor: col-resize; touch-action: none; }
 .review-divider::before { content: ''; width: 4px; height: 28px; border-radius: 4px; background: #a8b9cc; }
 .review-divider:hover::before, .review-divider:focus-visible::before { background: var(--review-accent); }
@@ -777,8 +1131,10 @@ function resizeByKey(event: KeyboardEvent) {
 .review-limits dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 15px; margin-bottom: 0; }
 .review-limits dd { margin: 0; color: var(--review-muted); }
 @container review (max-width: 810px) {
-  .review-columns, .review-columns.with-setup { grid-template-columns: minmax(0, 1fr); block-size: auto; gap: 14px; }
+  .review-columns, .review-columns.with-setup, .report-review.is-focused .review-columns { grid-template-columns: minmax(0, 1fr); block-size: auto; gap: 14px; }
   .review-pdf { block-size: clamp(385px, 64dvh, 680px); }
+  .pdf-stage.is-comparing { flex-direction: column; }
+  .pdf-stage.is-comparing .pdf-compare-pane { border-left: 0; border-top: 2px solid #cbd9e8; }
   .review-divider { display: none; }
   .setup-fields.can-start { grid-template-columns: minmax(0, 1fr); }
 }

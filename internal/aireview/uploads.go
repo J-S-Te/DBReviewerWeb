@@ -33,10 +33,25 @@ type reviewUpload struct {
 
 type reviewUploadSummary struct {
 	cases.Attachment
-	UploaderName    string     `json:"uploaderName"`
-	AreaName        string     `json:"areaName,omitempty"`
-	LatestRunStatus string     `json:"latestRunStatus,omitempty"`
-	LatestRunAt     *time.Time `json:"latestRunAt,omitempty"`
+	UploaderName     string     `json:"uploaderName"`
+	AreaName         string     `json:"areaName,omitempty"`
+	LatestRunID      string     `json:"latestRunId,omitempty"`
+	LatestRunStatus  string     `json:"latestRunStatus,omitempty"`
+	LatestRunAt      *time.Time `json:"latestRunAt,omitempty"`
+	P0Count          *int       `json:"p0Count,omitempty"`
+	P1Count          *int       `json:"p1Count,omitempty"`
+	P2Count          *int       `json:"p2Count,omitempty"`
+	ReviewQueueCount *int       `json:"reviewQueueCount,omitempty"`
+	ReviewedCount    *int       `json:"reviewedCount,omitempty"`
+}
+
+type uploadCounts struct {
+	Total     int `json:"total"`
+	New       int `json:"new"`
+	Active    int `json:"active"`
+	Completed int `json:"completed"`
+	Failed    int `json:"failed"`
+	Other     int `json:"other"`
 }
 
 type uploadFilter struct {
@@ -99,10 +114,19 @@ func (s *Service) listUploadsHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	items, err := s.listUploads(r.Context(), f)
+	var counts *uploadCounts
+	if err == nil {
+		var c uploadCounts
+		c, err = s.countUploads(r.Context(), f.keyword)
+		if err == nil {
+			counts = &c
+		}
+	}
 	page := struct {
 		Items      []reviewUploadSummary `json:"items"`
 		NextCursor string                `json:"nextCursor,omitempty"`
-	}{Items: items}
+		Counts     *uploadCounts         `json:"counts,omitempty"`
+	}{Items: items, Counts: counts}
 	if len(items) > f.limit {
 		page.Items = items[:f.limit]
 		page.NextCursor = items[f.limit-1].ID
@@ -122,18 +146,37 @@ func (s *Service) listUploads(ctx context.Context, f uploadFilter) ([]reviewUplo
 		return nil, ErrUnavailable
 	}
 	rows, err := s.db.Query(ctx, `SELECT u.id::text, u.file_name, u.source_bytes, u.uploaded_at,
-		a.display_name, COALESCE(u.area_code, ''), COALESCE(r.status, ''), r.created_at
+		a.display_name, COALESCE(u.area_code, ''), COALESCE(r.id::text, ''), COALESCE(r.status, ''), r.created_at,
+		CASE WHEN r.status IN ('COMPLETED','COMPLETED_WITH_GAPS') AND r.result->>'contract'='dbdr-review-v2'
+			AND jsonb_typeof(r.result->'summary'->'substantive_errors')='number'
+			THEN (r.result->'summary'->>'substantive_errors')::int END,
+		CASE WHEN r.status IN ('COMPLETED','COMPLETED_WITH_GAPS') AND r.result->>'contract'='dbdr-review-v2'
+			AND jsonb_typeof(r.result->'summary'->'quality_defects')='number'
+			THEN (r.result->'summary'->>'quality_defects')::int END,
+		CASE WHEN r.status IN ('COMPLETED','COMPLETED_WITH_GAPS') AND r.result->>'contract'='dbdr-review-v2'
+			AND jsonb_typeof(r.result->'summary'->'advisories')='number'
+			THEN (r.result->'summary'->>'advisories')::int END,
+		CASE WHEN r.status IN ('COMPLETED','COMPLETED_WITH_GAPS') AND r.result->>'contract'='dbdr-review-v2'
+			AND jsonb_typeof(r.result->'summary'->'review_queue_items')='number'
+			THEN (r.result->'summary'->>'review_queue_items')::int END,
+		CASE WHEN r.status IN ('COMPLETED','COMPLETED_WITH_GAPS')
+			THEN COALESCE(d.reviewed_count, 0) END
 		FROM report_ai_review_uploads u
 		JOIN access_accounts a ON a.id=u.owner_id
 		LEFT JOIN LATERAL (
-			SELECT status, created_at FROM report_ai_review_runs
+			SELECT id, status, created_at, result FROM report_ai_review_runs
 			WHERE upload_id = u.id
 			ORDER BY created_at DESC, id DESC
 			LIMIT 1
 		) r ON true
+		LEFT JOIN LATERAL (
+			SELECT COUNT(DISTINCT item_id)::int AS reviewed_count
+			FROM report_ai_review_decisions
+			WHERE run_id = r.id
+		) d ON r.id IS NOT NULL AND r.status IN ('COMPLETED','COMPLETED_WITH_GAPS')
 		WHERE `+access.ReviewUploadScope("$1")+`
 		  AND ($2 = '' OR strpos(lower(u.file_name), lower($2)) > 0)
-		  AND ($3 = '' OR COALESCE(r.status, 'NEW') = $3)
+		  AND ($3 = '' OR ($3 = 'COMPLETED' AND r.status IN ('COMPLETED', 'COMPLETED_WITH_GAPS')) OR COALESCE(r.status, 'NEW') = $3)
 		  AND ($4::text = '' OR (u.uploaded_at, u.id) < (
 			SELECT u.uploaded_at, u.id FROM report_ai_review_uploads u
 			WHERE `+access.ReviewUploadScope("$1")+` AND u.id = NULLIF($4::text, '')::uuid
@@ -150,7 +193,8 @@ func (s *Service) listUploads(ctx context.Context, f uploadFilter) ([]reviewUplo
 		item := reviewUploadSummary{Attachment: cases.Attachment{Kind: "report_file"}}
 		var areaCode string
 		err = rows.Scan(&item.ID, &item.FileName, &item.Size, &item.UploadedAt,
-			&item.UploaderName, &areaCode, &item.LatestRunStatus, &item.LatestRunAt)
+			&item.UploaderName, &areaCode, &item.LatestRunID, &item.LatestRunStatus, &item.LatestRunAt,
+			&item.P0Count, &item.P1Count, &item.P2Count, &item.ReviewQueueCount, &item.ReviewedCount)
 		if err != nil {
 			return nil, err
 		}
@@ -158,6 +202,38 @@ func (s *Service) listUploads(ctx context.Context, f uploadFilter) ([]reviewUplo
 		items = append(items, item)
 	}
 	return items, rows.Err()
+}
+
+// countUploads 用途：按授权辖区与文件名关键词聚合独立报告的各审核状态计数。
+// 参数：ctx 提供登录账号，keyword 为可选文件名子串。
+// 返回值：总计、未审核、进行中、审核完成、审核失败及其他状态数量。
+func (s *Service) countUploads(ctx context.Context, keyword string) (uploadCounts, error) {
+	actor, ok := access.Current(ctx)
+	if !ok || (actor.Role != access.SystemAdmin && actor.Role != access.Regulator) {
+		return uploadCounts{}, ErrNotFound
+	}
+	if s.db == nil {
+		return uploadCounts{}, ErrUnavailable
+	}
+	var c uploadCounts
+	err := s.db.QueryRow(ctx, `SELECT
+		COUNT(*)::int,
+		COUNT(*) FILTER (WHERE COALESCE(r.status, 'NEW') = 'NEW')::int,
+		COUNT(*) FILTER (WHERE r.status IN ('QUEUED', 'PARSING', 'REVIEWING', 'VALIDATING'))::int,
+		COUNT(*) FILTER (WHERE r.status IN ('COMPLETED', 'COMPLETED_WITH_GAPS'))::int,
+		COUNT(*) FILTER (WHERE r.status = 'FAILED')::int,
+		COUNT(*) FILTER (WHERE r.status IN ('CANCELLED', 'INTERRUPTED'))::int
+		FROM report_ai_review_uploads u
+		LEFT JOIN LATERAL (
+			SELECT status FROM report_ai_review_runs
+			WHERE upload_id = u.id
+			ORDER BY created_at DESC, id DESC
+			LIMIT 1
+		) r ON true
+		WHERE `+access.ReviewUploadScope("$1")+`
+		  AND ($2 = '' OR strpos(lower(u.file_name), lower($2)) > 0)`, access.Districts(ctx), keyword).
+		Scan(&c.Total, &c.New, &c.Active, &c.Completed, &c.Failed, &c.Other)
+	return c, err
 }
 
 // uploadHTTP 用途：接收一份独立审核 PDF，按上传时的辖区登记材料。

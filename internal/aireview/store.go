@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -409,25 +410,87 @@ func (s *Service) resultReady(ctx context.Context, report, id string) (Job, erro
 // 参数：ctx 为当前会话；report、id 为报告和任务标识。
 // 返回值：原件句柄及任务信息，归属、文件或摘要错误时拒绝。
 func (s *Service) Original(ctx context.Context, report, id string) (*os.File, Job, error) {
+	return s.openOriginal(ctx, report, id, true)
+}
+
+func statInode(info os.FileInfo) uint64 {
+	if raw, ok := info.Sys().(*syscall.Stat_t); ok && raw != nil {
+		return raw.Ino
+	}
+	return 0
+}
+
+func (s *Service) originalCacheHit(runID, wantSHA string, info os.FileInfo) bool {
+	s.originalMu.Lock()
+	defer s.originalMu.Unlock()
+	entry, ok := s.originalVerified[runID]
+	return ok &&
+		entry.sha256 == wantSHA &&
+		entry.size == info.Size() &&
+		entry.modUnix == info.ModTime().UnixNano() &&
+		entry.inode == statInode(info)
+}
+
+func (s *Service) recordOriginalVerified(runID, sha string, info os.FileInfo) {
+	s.originalMu.Lock()
+	defer s.originalMu.Unlock()
+	if s.originalVerified == nil || len(s.originalVerified) >= 256 {
+		s.originalVerified = make(map[string]verifiedOriginal, 32)
+	}
+	s.originalVerified[runID] = verifiedOriginal{
+		sha256:  sha,
+		size:    info.Size(),
+		modUnix: info.ModTime().UnixNano(),
+		inode:   statInode(info),
+	}
+}
+
+func (s *Service) evictOriginalVerified(runID string) {
+	s.originalMu.Lock()
+	defer s.originalMu.Unlock()
+	delete(s.originalVerified, runID)
+}
+
+// openOriginal 用途：打开本任务冻结的原 PDF，HEAD 或文件元信息变更时强制全量核对 SHA-256，
+// Range 分片读取在文件元信息与已验摘要一致时复用验签状态，避免每次分片重读全盘。
+// 参数：ctx 为当前会话；report、id 为报告和任务标识；forceVerify 控制是否跳过元信息缓存强制重算摘要。
+// 返回值：原件句柄及任务信息，归属、文件或摘要错误时拒绝。
+func (s *Service) openOriginal(ctx context.Context, report, id string, forceVerify bool) (*os.File, Job, error) {
 	j, err := s.Get(ctx, report, id)
 	if err != nil {
 		return nil, j, err
 	}
+	file, err := s.openVerifiedFile(j, forceVerify)
+	return file, j, err
+}
+
+func (s *Service) openVerifiedFile(j Job, forceVerify bool) (*os.File, error) {
 	if s.root == "" {
-		return nil, j, ErrUnavailable
+		return nil, ErrUnavailable
 	}
 	file, err := os.Open(filepath.Join(s.directory(j.ID), "original.pdf"))
 	if err != nil {
-		return nil, j, sourceError(err)
+		return nil, sourceError(err)
+	}
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() || (j.SourceBytes > 0 && info.Size() != j.SourceBytes) {
+		s.evictOriginalVerified(j.ID)
+		file.Close()
+		return nil, ErrConflict
+	}
+	if !forceVerify && s.originalCacheHit(j.ID, j.SourceSHA256, info) {
+		return file, nil
 	}
 	digest, err := hashReader(file)
 	if err != nil || digest != j.SourceSHA256 {
+		s.evictOriginalVerified(j.ID)
 		file.Close()
-		return nil, j, ErrConflict
+		return nil, ErrConflict
 	}
 	if _, err = file.Seek(0, 0); err != nil {
 		file.Close()
-		return nil, j, err
+		return nil, err
 	}
-	return file, j, nil
+	s.recordOriginalVerified(j.ID, digest, info)
+	return file, nil
 }

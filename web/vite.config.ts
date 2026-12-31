@@ -23,6 +23,12 @@ async function writeCompressedAsset(filepath: string) {
  * 返回值 仅在生产构建生效的 Vite 插件。
  */
 function gzipAssets(): Plugin {
+  const staticAssets = [
+    'review/styles.css',
+    'assets/screen-watermark-v3.mjs',
+    'assets/screen-watermark-v2.css',
+  ]
+  let outDir = ''
   return {
     name: 'gzip-static-assets',
     apply: 'build',
@@ -34,9 +40,25 @@ function gzipAssets(): Plugin {
      */
     async writeBundle(options, bundle) {
       if (!options.dir) return
+      outDir = options.dir
       for (const filename of Object.keys(bundle)) {
         if (!/^assets\/.*\.(?:m?js|css)$/.test(filename)) continue
         await writeCompressedAsset(join(options.dir, filename))
+      }
+    },
+    /**
+     * 用途 在全部落盘钩子结束后，为公共目录复制出的审核样式与水印补充 gzip 副本。
+     * 参数 无，复用本次构建输出目录。
+     * 返回值 所有存在的静态资源预压缩完成的任务。
+     */
+    async closeBundle() {
+      if (!outDir) return
+      for (const file of staticAssets) {
+        try {
+          await writeCompressedAsset(join(outDir, file))
+        } catch (error: any) {
+          if (error?.code !== 'ENOENT') throw error
+        }
       }
     },
   }
@@ -126,7 +148,11 @@ function reviewWorkbench(): Plugin {
     async writeBundle(options) {
       if (!options.dir) return
       const dir = options.dir
-      await Promise.all(files.map(file => cp(join(import.meta.dirname, 'public', file), join(dir, file))))
+      await Promise.all(files.map(async file => {
+        const destination = join(dir, file)
+        await cp(join(import.meta.dirname, 'public', file), destination)
+        if (/\.(?:m?js|css)$/.test(file)) await writeCompressedAsset(destination)
+      }))
     },
   }
 }
@@ -148,6 +174,7 @@ function annotationEntry(base = '/'): Plugin {
       if (!script.includes(source)) throw new Error('审核页缺少标注入口')
       await mkdir(dirname(path), { recursive: true })
       await writeFile(path, script.replace(source, base + this.getFileName(entry)))
+      await writeCompressedAsset(path)
     },
   }
 }

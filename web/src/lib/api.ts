@@ -18,6 +18,7 @@ export interface RequestOptions {
   signal?: AbortSignal
   expectedVersion?: number
   materialKind?: string
+  onUploadProgress?: (loaded: number, total: number) => void
 }
 
 export class ApiError extends Error {
@@ -52,6 +53,9 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
     headers.set('Content-Type', 'application/json')
     body = JSON.stringify(options.body)
   }
+  if (options.body instanceof FormData && options.onUploadProgress && typeof XMLHttpRequest !== 'undefined') {
+    return await uploadWithProgress<T>(path, options)
+  }
   const response = await fetch(basePath + path, {
     method: options.method ?? 'GET',
     headers,
@@ -81,6 +85,91 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
     }
   }
   return response.status === 204 ? undefined as T : await response.json() as T
+}
+
+function notifyAuthEvents(path: string, error: ApiError) {
+  if (error.code === 'authentication_required' &&
+    (!path.startsWith('/auth/') || path === '/auth/password' || path === '/auth/logout') &&
+    path !== '/ai-review/context') {
+    window.dispatchEvent(new Event('grade-business-session-expired'))
+  }
+  if (path.startsWith('/dashboard/') &&
+    (error.status === 401 || error.status === 403)) {
+    window.dispatchEvent(new Event(dashboardAccessEvent))
+  }
+}
+
+/**
+ * 用途 通过同源 XMLHttpRequest 发送带实时字节进度的表单上传，保持与 fetch 一致的鉴权与错误语义。
+ * 参数 path 为业务路径，options 包含 FormData、取消信号与上传进度回调。
+ * 返回值 解析后的业务响应，取消或异常时拒绝。
+ */
+function uploadWithProgress<T>(path: string, options: RequestOptions): Promise<T> {
+  return new Promise((resolve, reject) => {
+    if (options.signal?.aborted) {
+      reject(new DOMException('aborted', 'AbortError'))
+      return
+    }
+    const xhr = new XMLHttpRequest()
+    const target = basePath + path
+    const expectedPath = target.split('?')[0]
+    const cleanup = () => options.signal?.removeEventListener('abort', onAbort)
+    const onAbort = () => {
+      cleanup()
+      xhr.abort()
+      reject(new DOMException('aborted', 'AbortError'))
+    }
+    options.signal?.addEventListener('abort', onAbort, { once: true })
+    xhr.open(options.method ?? 'POST', target, true)
+    xhr.setRequestHeader('Accept', 'application/json')
+    if (options.expectedVersion !== undefined) xhr.setRequestHeader('If-Match', '"' + options.expectedVersion + '"')
+    if (options.materialKind) xhr.setRequestHeader('X-Material-Kind', options.materialKind)
+    if (xhr.upload && options.onUploadProgress) {
+      xhr.upload.onprogress = event => {
+        if (event.lengthComputable && event.total > 0) {
+          options.onUploadProgress?.(event.loaded, event.total)
+        }
+      }
+    }
+    xhr.onerror = () => {
+      cleanup()
+      reject(new TypeError('network error'))
+    }
+    xhr.onabort = () => {
+      cleanup()
+      reject(new DOMException('aborted', 'AbortError'))
+    }
+    xhr.onload = () => {
+      cleanup()
+      if (xhr.responseURL) {
+        try {
+          if (new URL(xhr.responseURL, location.origin).pathname !== expectedPath) {
+            reject(new TypeError('unexpected redirect'))
+            return
+          }
+        } catch {
+          reject(new TypeError('invalid response url'))
+          return
+        }
+      }
+      let parsed: unknown = null
+      if (xhr.responseText) {
+        try { parsed = JSON.parse(xhr.responseText) } catch { parsed = null }
+      }
+      if (xhr.status < 200 || xhr.status >= 300) {
+        const values = parsed && typeof parsed === 'object' ? parsed as Record<string, unknown> : {}
+        const code = typeof values.code === 'string' ? values.code : ''
+        const message = typeof values.message === 'string' && values.message
+          ? values.message : '业务服务暂时不可用，请稍后重试。'
+        const error = new ApiError(xhr.status, code, message)
+        notifyAuthEvents(path, error)
+        reject(error)
+        return
+      }
+      resolve(xhr.status === 204 ? undefined as T : parsed as T)
+    }
+    xhr.send(options.body as FormData)
+  })
 }
 
 /**

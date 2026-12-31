@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"net/url"
@@ -463,7 +464,7 @@ func (e *CLIEngine) executeV2(ctx context.Context, in Input, stage func(string) 
 		return Output{}, err
 	}
 	out := Output{Result: stored, PublicationSHA256: publicationSHA, archiveSHA256: archiveSHA}
-	if len(parsedIdentity.Records) > 0 && parsedIdentity.Meta.Version == "2.3" {
+	if len(parsedIdentity.Records) > 0 && isSupportedAppendixVersion(parsedIdentity.Meta.Version) {
 		out.appendix, err = json.Marshal(parsedIdentity)
 	}
 	return out, err
@@ -553,10 +554,135 @@ type v2EvidenceRef struct {
 }
 
 type v2CalculationProof struct {
-	Formula           string `json:"formula"`
-	Reported          string `json:"reported"`
-	RecomputedExact   string `json:"recomputed_exact"`
-	RecomputedDecimal string `json:"recomputed_decimal,omitempty"`
+	Formula           string            `json:"formula"`
+	Reported          string            `json:"reported"`
+	RecomputedExact   string            `json:"recomputed_exact"`
+	RecomputedDecimal string            `json:"recomputed_decimal,omitempty"`
+	Operands          map[string]string `json:"operands,omitempty"`
+}
+
+// isSupportedAppendixVersion 校验解析发布契约版本是否属于支持附录 D 快照提取的 2.x（>= 2.3）。
+func isSupportedAppendixVersion(version string) bool {
+	majorText, minorText, ok := strings.Cut(strings.TrimSpace(version), ".")
+	if !ok || majorText == "" || minorText == "" || strings.Contains(minorText, ".") {
+		return false
+	}
+	for _, s := range []string{majorText, minorText} {
+		for i := 0; i < len(s); i++ {
+			if s[i] < '0' || s[i] > '9' {
+				return false
+			}
+		}
+	}
+	major, err1 := strconv.Atoi(majorText)
+	minor, err2 := strconv.Atoi(minorText)
+	return err1 == nil && err2 == nil && major == 2 && minor >= 3
+}
+
+// parseExactScalar 严格解析整数、小数或分数为精确有理数，拒绝含单位文字或科学计数法的字符串。
+func parseExactScalar(raw string) (*big.Rat, bool, bool) {
+	s := strings.TrimSpace(raw)
+	if s == "" || len(s) > 64 {
+		return nil, false, false
+	}
+	percent := false
+	if strings.HasSuffix(s, "%") {
+		percent = true
+		s = strings.TrimSpace(strings.TrimSuffix(s, "%"))
+		if s == "" {
+			return nil, false, false
+		}
+	}
+	body := s
+	if body[0] == '+' || body[0] == '-' {
+		body = body[1:]
+		if body == "" {
+			return nil, false, false
+		}
+	}
+	dots, slashes := 0, 0
+	for i := 0; i < len(body); i++ {
+		c := body[i]
+		switch {
+		case c >= '0' && c <= '9':
+		case c == '.':
+			dots++
+		case c == '/':
+			slashes++
+		default:
+			return nil, false, false
+		}
+	}
+	if dots > 1 || slashes > 1 || (dots > 0 && slashes > 0) {
+		return nil, false, false
+	}
+	r, ok := new(big.Rat).SetString(s)
+	if !ok {
+		return nil, false, false
+	}
+	return r, percent, true
+}
+
+// formatExactRat 将精确有理数格式化为带符号的字符串：可有限小数展开时输出精简小数，否则保留精确分数。
+func formatExactRat(r *big.Rat, percent bool) string {
+	sign := "+"
+	abs := new(big.Rat).Set(r)
+	if abs.Sign() < 0 {
+		sign = "-"
+		abs.Neg(abs)
+	}
+	suffix := ""
+	if percent {
+		suffix = "%"
+	}
+	if abs.IsInt() {
+		return sign + abs.Num().String() + suffix
+	}
+	// 检查约分后的分母是否仅含质因子 2 和 5（即可精确表示为有限小数）。
+	denom := new(big.Int).Set(abs.Denom())
+	two := big.NewInt(2)
+	five := big.NewInt(5)
+	zero := big.NewInt(0)
+	rem := new(big.Int)
+	p2, p5 := 0, 0
+	for {
+		q, r2 := new(big.Int).QuoRem(denom, two, rem)
+		if r2.Cmp(zero) != 0 {
+			break
+		}
+		denom = q
+		p2++
+	}
+	for {
+		q, r5 := new(big.Int).QuoRem(denom, five, rem)
+		if r5.Cmp(zero) != 0 {
+			break
+		}
+		denom = q
+		p5++
+	}
+	if denom.Cmp(big.NewInt(1)) == 0 {
+		prec := max(p2, p5)
+		if prec <= 8 {
+			text := strings.TrimRight(strings.TrimRight(abs.FloatString(prec), "0"), ".")
+			return sign + text + suffix
+		}
+	}
+	return sign + abs.RatString() + suffix
+}
+
+// exactNumericDifference 使用精确有理数计算报载值与复算值差额（reported - recomputed），单位不匹配或非数值安全留空。
+func exactNumericDifference(reported, recomputed string) string {
+	rep, repPct, ok1 := parseExactScalar(reported)
+	rec, recPct, ok2 := parseExactScalar(recomputed)
+	if !ok1 || !ok2 || repPct != recPct {
+		return ""
+	}
+	diff := new(big.Rat).Sub(rep, rec)
+	if diff.Sign() == 0 {
+		return ""
+	}
+	return formatExactRat(diff, repPct)
 }
 
 type v2Finding struct {
@@ -800,14 +926,36 @@ func projectV2PageItems(raw []byte, job Job, view *pageView) error {
 		item.Priority = v2Priority(issue.Severity)
 		item.Action = strings.TrimSpace(issue.SuggestedAction)
 		if issue.Calculation != nil {
-			computed := strings.TrimSpace(issue.Calculation.RecomputedExact)
-			if dec := strings.TrimSpace(issue.Calculation.RecomputedDecimal); dec != "" && dec != computed {
+			reported := strings.TrimSpace(issue.Calculation.Reported)
+			exact := strings.TrimSpace(issue.Calculation.RecomputedExact)
+			dec := strings.TrimSpace(issue.Calculation.RecomputedDecimal)
+			computed := exact
+			if dec != "" && dec != computed {
 				computed = dec + "（精确值 " + computed + "）"
 			}
+			diff := exactNumericDifference(reported, exact)
+			if diff == "" && dec != "" {
+				diff = exactNumericDifference(reported, dec)
+			}
+			var operands map[string]string
+			if len(issue.Calculation.Operands) > 0 {
+				operands = make(map[string]string, len(issue.Calculation.Operands))
+				for k, v := range issue.Calculation.Operands {
+					k, v = strings.TrimSpace(k), strings.TrimSpace(v)
+					if k != "" && v != "" {
+						operands[k] = v
+					}
+				}
+				if len(operands) == 0 {
+					operands = nil
+				}
+			}
 			item.NumericSummary = &numericSummary{
-				PrintedTotal: strings.TrimSpace(issue.Calculation.Reported),
+				PrintedTotal: reported,
 				Computed:     computed,
+				Difference:   diff,
 				Formula:      strings.TrimSpace(issue.Calculation.Formula),
+				Operands:     operands,
 			}
 		}
 		view.Items = append(view.Items, item)

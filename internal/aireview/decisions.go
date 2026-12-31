@@ -20,10 +20,11 @@ type decisionInput struct {
 }
 
 type humanDecision struct {
-	Value     string    `json:"decision"`
-	Comment   string    `json:"comment"`
-	DecidedBy string    `json:"decided_by"`
-	DecidedAt time.Time `json:"decided_at"`
+	Value         string    `json:"decision"`
+	Comment       string    `json:"comment"`
+	DecidedBy     string    `json:"decided_by"`
+	DecidedByName string    `json:"decided_by_name,omitempty"`
+	DecidedAt     time.Time `json:"decided_at"`
 }
 
 const decisionFields = "decision,comment,decided_by::text,decided_at"
@@ -91,18 +92,22 @@ func (s *Service) saveDecision(
 	if err != nil {
 		return recorded, sourceError(err)
 	}
-	err = tx.QueryRow(ctx, "SELECT "+decisionFields+`
-		FROM report_ai_review_decisions WHERE run_id=$1 AND item_id=$2 ORDER BY id DESC LIMIT 1`, job.ID, in.ItemID).
-		Scan(&recorded.Value, &recorded.Comment, &recorded.DecidedBy, &recorded.DecidedAt)
+	err = tx.QueryRow(ctx, `SELECT d.decision,d.comment,d.decided_by::text,COALESCE(a.display_name,''),d.decided_at
+		FROM report_ai_review_decisions d LEFT JOIN access_accounts a ON a.id=d.decided_by
+		WHERE d.run_id=$1 AND d.item_id=$2 ORDER BY d.id DESC LIMIT 1`, job.ID, in.ItemID).
+		Scan(&recorded.Value, &recorded.Comment, &recorded.DecidedBy, &recorded.DecidedByName, &recorded.DecidedAt)
 	if err == nil && recorded.Value == in.Value && recorded.Comment == in.Comment && recorded.DecidedBy == actor {
 		return recorded, nil
 	}
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return recorded, err
 	}
-	err = tx.QueryRow(ctx, `INSERT INTO report_ai_review_decisions(run_id,item_id,decision,comment,decided_by)
-		VALUES($1,$2,$3,$4,$5) RETURNING `+decisionFields, job.ID, in.ItemID, in.Value, in.Comment, actor).
-		Scan(&recorded.Value, &recorded.Comment, &recorded.DecidedBy, &recorded.DecidedAt)
+	err = tx.QueryRow(ctx, `WITH saved AS (
+		INSERT INTO report_ai_review_decisions(run_id,item_id,decision,comment,decided_by)
+		VALUES($1,$2,$3,$4,$5) RETURNING `+decisionFields+`
+	) SELECT s.decision,s.comment,s.decided_by,COALESCE(a.display_name,''),s.decided_at
+		FROM saved s LEFT JOIN access_accounts a ON a.id=s.decided_by::uuid`, job.ID, in.ItemID, in.Value, in.Comment, actor).
+		Scan(&recorded.Value, &recorded.Comment, &recorded.DecidedBy, &recorded.DecidedByName, &recorded.DecidedAt)
 	if err != nil {
 		return recorded, err
 	}
@@ -117,8 +122,10 @@ func (s *Service) readDecisions(ctx context.Context, view *pageView) error {
 	if count == 0 {
 		return nil
 	}
-	rows, err := s.db.Query(ctx, `SELECT DISTINCT ON (item_id) item_id,`+decisionFields+`
-		FROM report_ai_review_decisions WHERE run_id=$1 ORDER BY item_id,id DESC`, view.RunID)
+	rows, err := s.db.Query(ctx, `SELECT DISTINCT ON (d.item_id) d.item_id,d.decision,d.comment,d.decided_by::text,
+		COALESCE(a.display_name,''),d.decided_at
+		FROM report_ai_review_decisions d LEFT JOIN access_accounts a ON a.id=d.decided_by
+		WHERE d.run_id=$1 ORDER BY d.item_id,d.id DESC`, view.RunID)
 	if err != nil {
 		return err
 	}
@@ -132,7 +139,7 @@ func (s *Service) readDecisions(ctx context.Context, view *pageView) error {
 	for rows.Next() {
 		var id string
 		var recorded humanDecision
-		if err := rows.Scan(&id, &recorded.Value, &recorded.Comment, &recorded.DecidedBy, &recorded.DecidedAt); err != nil {
+		if err := rows.Scan(&id, &recorded.Value, &recorded.Comment, &recorded.DecidedBy, &recorded.DecidedByName, &recorded.DecidedAt); err != nil {
 			return err
 		}
 		if item := items[id]; item != nil {

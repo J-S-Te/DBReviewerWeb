@@ -310,3 +310,73 @@ test('整报审核与证据页筛选独立，历史失败与新诊断均可读',
   assert.match(reviewFailureText('RESULT_VERIFY_FAILED'), /独立校验/)
   assert.match(reviewFailureText('ENGINE_FAILED'), /未记录/)
 })
+
+test('补正草稿支持按物理页和级别排序，跨页对照与分栏范围保持合法', async () => {
+  const {
+    formatDecisionTime, isModelBlockedNotice, normalizeSplit, secondaryComparePage,
+  } = await import('../src/lib/reportAiReview.ts')
+  const items = readReviewRun({
+    ...data,
+    items: [
+      { item_id: 'i1', item_type: 'FINDING', title: '后页建议', priority: 'P2', primary_page: 50, pages: [50],
+        human_decision: { decision: 'CONFIRMED', comment: '', decided_by: 'u1', decided_by_name: '张监管', decided_at: '2026-12-31T06:30:00Z' } },
+      { item_id: 'i2', item_type: 'FINDING', title: '前页缺陷', priority: 'P1', primary_page: 10, pages: [10, 30],
+        human_decision: { decision: 'CONFIRMED', comment: '需修订', decided_by: 'u1', decided_at: '2026-12-31T06:30:00Z' } },
+      { item_id: 'i3', item_type: 'FINDING', title: '中页硬错', priority: 'P0', primary_page: 25, pages: [25],
+        human_decision: { decision: 'CONFIRMED', comment: '', decided_by: 'u1', decided_at: '2026-12-31T06:30:00Z' } },
+    ],
+  }).items
+  const all = new Set(['i1', 'i2', 'i3'])
+  assert.equal(items[0].human_decision?.decided_by_name, '张监管')
+  const byPage = correctionText(items, all, 'page').split('\n').filter(line => /^\d+\./.test(line))
+  assert.deepEqual(byPage.map(line => line.split('｜')[1]), ['前页缺陷', '中页硬错', '后页建议'])
+  const byPriority = correctionText(items, all, 'priority').split('\n').filter(line => /^\d+\./.test(line))
+  assert.deepEqual(byPriority.map(line => line.split('｜')[1]), ['中页硬错', '前页缺陷', '后页建议'])
+  assert.equal(secondaryComparePage(items[1], 10, 100), 30)
+  assert.equal(secondaryComparePage(items[1], 10, 20), undefined)
+  assert.equal(secondaryComparePage(items[0], 50, 100), undefined)
+  assert.equal(normalizeSplit('20'), 33)
+  assert.equal(normalizeSplit('90'), 72)
+  assert.equal(normalizeSplit('invalid'), 59)
+  assert.equal(normalizeSplit('48'), 48)
+  assert.equal(formatDecisionTime('2026-12-31T06:30:00Z'), '12/31 14:30')
+  assert.equal(formatDecisionTime('invalid'), '')
+  assert.equal(isModelBlockedNotice('当前模型配置已被服务拒绝，已停止后续 AI 调用'), true)
+  assert.equal(isModelBlockedNotice('普通处理说明'), false)
+})
+
+test('卡片渲染规则码、核证微标、操作数、复核人及超 8 页展开入口', async t => {
+  const { createServer } = await import('vite')
+  const { default: vue } = await import('@vitejs/plugin-vue')
+  const { h } = await import('vue')
+  const { renderToString } = await import('vue/server-renderer')
+  const server = await createServer({
+    root: fileURLToPath(new URL('../', import.meta.url)),
+    configFile: false, plugins: [vue()], server: { middlewareMode: true, hmr: false },
+    optimizeDeps: { noDiscovery: true },
+  })
+  t.after(() => server.close())
+  const { default: panel } = await server.ssrLoadModule('/src/components/aireview/ReviewIssuePanel.vue')
+  const run = readReviewRun({
+    ...data,
+    items: [{
+      item_id: 'issue:1', item_type: 'FINDING', category: 'ISSUE', source: 'DETERMINISTIC',
+      domain: 'CH6', code: 'CH6_SCORE', priority: 'P0', title: '综合得分偏差',
+      verification_status: 'SOURCE_TEXT_VERIFIED',
+      numeric_summary: { printed_total: '90', computed: '88', difference: '+2', formula: '100 - loss', operands: { 扣分: '12' } },
+      primary_page: 2, pages: [2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+      human_decision: { decision: 'CONFIRMED', comment: '核实有误', decided_by: 'u1', decided_by_name: '王审核', decided_at: '2026-12-31T06:30:00Z' },
+    }],
+  })
+  const html = await renderToString(h(panel, {
+    run, group: 'items', page: 2, linked: true, active: 'issue:1', busy: '', writable: true,
+  }))
+  assert.match(html, /CH6_SCORE/)
+  assert.match(html, /原文已核证/)
+  assert.match(html, /\+2/)
+  assert.match(html, /复算操作数/)
+  assert.match(html, /王审核/)
+  assert.match(html, /12\/31 14:30/)
+  assert.match(html, /\+2 页/)
+  assert.match(html, /role="switch"/)
+})
