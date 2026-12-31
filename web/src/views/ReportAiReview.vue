@@ -30,7 +30,8 @@ const reviewPages = ref('')
 const mode = ref<ReviewMode>('AI')
 const currentJob = ref<ReviewJob | null>(null)
 const selectedJob = computed(() => run.value && currentJob.value?.id === run.value.run_id ? currentJob.value : null)
-const canStart = computed(() => Boolean(capabilities.value?.enabled && capabilities.value.profile &&
+const hasActiveRun = computed(() => isActiveJobStatus(run.value?.status ?? currentJob.value?.status))
+const canStart = computed(() => !hasActiveRun.value && Boolean(capabilities.value?.enabled && capabilities.value.profile &&
   capabilities.value.modes.length && materialRevision.value !== undefined))
 const runResolved = ref(false)
 const setupOpen = ref(false)
@@ -83,8 +84,6 @@ const evidencePages = computed(() => reviewable.value
 const knownIssues = computed(() => linked.value && run.value ? issuePages(groupItems.value, total.value) : [])
 const previousIssue = computed(() => adjacentIssuePage(knownIssues.value, page.value, -1))
 const nextIssue = computed(() => adjacentIssuePage(knownIssues.value, page.value, 1))
-const hasActiveRun = computed(() => run.value ? activeRun(run.value) :
-  Boolean(currentJob.value && isActiveJobStatus(currentJob.value.status)))
 const showCancel = computed(() => canCancelJob(selectedJob.value, session.value))
 const cancelPending = computed(() => Boolean(selectedJob.value?.cancelRequested && isActiveJobStatus(selectedJob.value?.status)))
 const currentAttachment = computed(() => files.value.find(file => file.id === attachment.value))
@@ -108,7 +107,7 @@ function isComplete(value: ReviewRun | null) {
   return value?.status === 'COMPLETED' || value?.status === 'COMPLETED_WITH_GAPS'
 }
 function activeRun(value: ReviewRun | null) {
-  return Boolean(value && ['QUEUED', 'PARSING', 'REVIEWING', 'VALIDATING'].includes(value.status))
+  return isActiveJobStatus(value?.status)
 }
 
 /** 只轮询活动任务，同一页面离开后终止请求。 */
@@ -127,6 +126,7 @@ async function readLatest(signal: AbortSignal) {
     const switchedOrCompleted = nextRun && isComplete(nextRun) &&
       (previous?.run_id !== nextRun.run_id || !isComplete(previous))
     run.value = nextRun
+    if (activeRun(nextRun)) setupOpen.value = false
     runResolved.value = true
     if (nextRun && switchedOrCompleted && !manualOriginalChoice) {
       attachment.value = files.value.some(file => file.id === nextRun.attachment_id)
@@ -356,7 +356,7 @@ function jumpToIssue(target?: number) {
 
 /** 仅在用户点击“开始审核”时，按当前原件、页范围和模式提交本次审核。 */
 async function start() {
-  if (!currentAttachment.value || !canStart.value || hasActiveRun.value || submitting.value || deciding.value ||
+  if (!currentAttachment.value || !canStart.value || submitting.value || deciding.value ||
       !capabilities.value || materialRevision.value === undefined) return
   const input = reviewStartInput(attachment.value, materialRevision.value, capabilities.value,
     reviewPages.value, mode.value, '')

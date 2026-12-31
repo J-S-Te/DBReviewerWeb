@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import {
-  adjacentIssuePage, canCancelJob, correctionText, decisionLabels, displayedDecision,
+  adjacentIssuePage, canCancelJob, correctionText, decisionLabels, displayedDecision, isActiveJobStatus,
   formatDomain, issuePages, issueTargetPage, matchesRun, readReviewRun, reviewStages, reviewState,
   reportObservation, reviewFailure, reviewSummary, reviewVerdict, runLabels, verdictLabels,
 } from '../src/lib/reportAiReview.ts'
@@ -104,6 +104,15 @@ test('人工复核区分待判定、不通过与通过三态，并保留原件�
   assert.deepEqual(reviewSummary([item, passed, confirmed]), {
     total: 3, pending: 1, confirmed: 1, dismissed: 1, reviewed: 2,
   })
+})
+
+test('重新审核与进度轮询使用相同的活动状态，终态解除限制', () => {
+  for (const status of ['QUEUED', 'PARSING', 'REVIEWING', 'VALIDATING']) {
+    assert.equal(isActiveJobStatus(status), true, status)
+  }
+  for (const status of ['COMPLETED', 'COMPLETED_WITH_GAPS', 'FAILED', 'CANCELLED', 'INTERRUPTED', undefined]) {
+    assert.equal(isActiveJobStatus(status), false, status)
+  }
 })
 
 test('取消任务仅对发起人或系统管理员的活动批次开放', () => {
