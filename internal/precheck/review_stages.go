@@ -27,18 +27,33 @@ var fixedReviewStages = [...]ReviewStage{
 	{Stage: filingcontract.SummarizingReview, Label: "汇总终审"},
 }
 
-// pdfVisualCompleted 用途 汇总解析器已完成并验源的 PDF 视觉任务数。
+// pdfVisualCounts 用途 汇总解析器记录和下发的 PDF 视觉任务数。
 // 参数 coverage 为本批覆盖记录。
-// 返回值 已完成 VLM 任务数；未接入 PDF 或旧回执为 0。
-func pdfVisualCompleted(coverage *filingcontract.Coverage) int {
+// 返回值 VLM 任务总数与已完成数；未接入 PDF 或旧回执均为 0。
+func pdfVisualCounts(coverage *filingcontract.Coverage) (tasks, done int) {
 	if coverage == nil {
-		return 0
+		return 0, 0
 	}
-	done := 0
 	for _, parse := range coverage.PDFParses {
+		tasks += parse.VisualTasks
 		done += parse.VisualDone
 	}
-	return done
+	return tasks, done
+}
+
+// hasParsedPDF 用途 判断本批是否留下了成功解析的 PDF 回执。
+// 参数 coverage 为本批覆盖记录。
+// 返回值 至少一份 PDF 已解析时为真。
+func hasParsedPDF(coverage *filingcontract.Coverage) bool {
+	if coverage == nil {
+		return false
+	}
+	for _, parse := range coverage.PDFParses {
+		if parse.Status == "parsed" {
+			return true
+		}
+	}
+	return false
 }
 
 // reviewStages 用途 将实际任务状态和视觉核验计量投影到恒定的五段流程。
@@ -46,7 +61,7 @@ func pdfVisualCompleted(coverage *filingcontract.Coverage) int {
 // 返回值 顺序固定的任务阶段。仅对已经结束的未执行节点标记跳过。
 func reviewStages(job Job, vision bool, images, imageDuration int64, diagnostics ...string) []ReviewStage {
 	nodes := append([]ReviewStage(nil), fixedReviewStages[:]...)
-	pdfVisual := pdfVisualCompleted(job.Coverage)
+	pdfVisualTasks, pdfVisualDone := pdfVisualCounts(job.Coverage)
 	terminal := job.Status == "succeeded" || job.Status == "failed" || job.Status == "cancelled"
 	active := job.Stage
 	switch active {
@@ -84,8 +99,12 @@ func reviewStages(job Job, vision bool, images, imageDuration int64, diagnostics
 				if len(diagnostics) != 0 && strings.TrimSpace(diagnostics[0]) != "" {
 					node.Reason = diagnostics[0]
 				}
-				if pdfVisual > 0 {
+				if pdfVisualDone > 0 {
 					node.Reason = "PDF 图像已随材料读取执行"
+				} else if pdfVisualTasks > 0 {
+					node.Reason = "PDF 视觉任务未完成"
+				} else if hasParsedPDF(job.Coverage) {
+					node.Reason = "PDF 已解析，视觉任务统计未记录"
 				}
 			}
 		case reached:

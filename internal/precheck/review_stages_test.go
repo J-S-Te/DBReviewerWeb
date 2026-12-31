@@ -49,7 +49,19 @@ func TestReviewStagesPDFVisualTasksIntegrated(t *testing.T) {
 	job.Coverage.PDFParses[0].VisualDone = 0
 	job.Coverage.PDFParses[1].VisualDone = 0
 	nodes = reviewStages(job, true, 0, 0)
+	if nodes[3].Reason != "PDF 视觉任务未完成" {
+		t.Fatalf("有视觉任务但无成功结果时应提示未完成：%+v", nodes[3])
+	}
+	for i := range job.Coverage.PDFParses {
+		job.Coverage.PDFParses[i].VisualTasks = 0
+	}
+	nodes = reviewStages(job, true, 0, 0)
+	if nodes[3].Reason != "PDF 已解析，视觉任务统计未记录" {
+		t.Fatalf("旧回执应提示统计未记录，而不是无图：%+v", nodes[3])
+	}
+	job.Coverage = nil
+	nodes = reviewStages(job, true, 0, 0)
 	if nodes[3].Reason != "无图像（已跳过）" {
-		t.Fatalf("无成功视觉任务时不应声明已执行：%+v", nodes[3])
+		t.Fatalf("没有 PDF 回执时仍应显示无图：%+v", nodes[3])
 	}
 }
