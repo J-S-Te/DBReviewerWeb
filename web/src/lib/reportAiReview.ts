@@ -383,6 +383,20 @@ export interface ReviewJob {
   finishedAt?: string
 }
 
+/** 失败时间只取本批次的结束回执或失败事件，不能用提交时间或页面读取时间替代。 */
+export function reviewFailure(run: ReviewRun | null, job: ReviewJob | null, preparing: boolean) {
+  if (run?.status !== 'FAILED') return null
+  const finished = job?.id === run.run_id && job.status === 'FAILED' && job.finishedAt
+    ? Date.parse(job.finishedAt) : NaN
+  const at = Number.isFinite(finished) ? finished : run.progress?.events.find(event => event.stage === 'FAILED')?.at
+  return {
+    label: preparing ? '上一次审核失败' : '审核失败',
+    batch: run.run_id,
+    time: at === undefined ? '未记录' : new Date(at).toLocaleString('zh-CN', { hour12: false, timeZone: 'Asia/Shanghai' }),
+    code: run.failure_code,
+  }
+}
+
 export interface ReviewJobPage {
   items: ReviewJob[]
   materialRevision: number

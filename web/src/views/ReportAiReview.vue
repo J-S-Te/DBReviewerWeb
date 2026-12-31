@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ArrowLeft, ChevronLeft, ChevronRight, FileText, Minus, Plus, RefreshCw, RotateCw, ScanLine, SlidersHorizontal, Square } from '@lucide/vue'
 import PdfPageCanvasViewer from '../components/aireview/PdfPageCanvasViewer.vue'
 import ReviewIssuePanel from '../components/aireview/ReviewIssuePanel.vue'
@@ -9,7 +9,7 @@ import type { Attachment, CaseAttachmentPage, CaseDetail } from '../lib/domain'
 import { session } from '../lib/session'
 import {
   adjacentIssuePage, canCancelJob, decisionLabels, isActiveJobStatus, issuePages, issueTargetPage,
-  matchesRun, readReviewRun, reviewModeLabels, reviewStartInput, runLabels,
+  matchesRun, readReviewRun, reviewFailure, reviewModeLabels, reviewStartInput, runLabels,
   type Decision, type HumanDecision, type Issue, type ReviewGroup, type ReviewRun,
   type ReviewJob, type ReviewJobPage, type ReviewMode, type RunCapabilities,
 } from '../lib/reportAiReview'
@@ -36,6 +36,7 @@ const runResolved = ref(false)
 const setupOpen = ref(false)
 const showSetup = computed(() => Boolean(currentAttachment.value && canStart.value) &&
   (setupOpen.value || (runResolved.value && !run.value)))
+const failedReview = computed(() => reviewFailure(run.value, selectedJob.value, showSetup.value))
 const hasMultipleOriginals = computed(() => files.value.length > 1 || Boolean(archiveURL.value))
 const failure = ref('')
 const actionNotice = ref('')
@@ -267,7 +268,15 @@ watch(() => isComplete(run.value) ? run.value?.run_id : undefined, () => {
 watch(group, () => { active.value = '' })
 watch(page, number => { pageInput.value = String(number) })
 watch([() => props.id, () => props.uploaded], () => void load(), { immediate: true })
+// 返回旧标签页时核对失败批次是否已被后续任务替代，避免持续轮询终态。
+function refreshFailedReview() {
+  if (document.visibilityState === 'visible' && run.value?.status === 'FAILED' && !submitting.value && pageRequest) {
+    void readLatest(pageRequest.signal)
+  }
+}
+onMounted(() => document.addEventListener('visibilitychange', refreshFailedReview))
 onBeforeUnmount(() => {
+  document.removeEventListener('visibilitychange', refreshFailedReview)
   pageRequest?.abort()
   actionRequest?.abort()
   checksumRequest?.abort()
@@ -457,7 +466,7 @@ function resizeByKey(event: KeyboardEvent) {
       </div>
       <div v-if="report" class="review-actions">
         <span v-if="run" class="review-status" :data-status="run.status">
-          {{ cancelPending ? '取消中' : runLabels[run.status] }}
+          {{ cancelPending ? '取消中' : failedReview?.label ?? runLabels[run.status] }}
         </span>
         <button v-if="showCancel" type="button" class="review-control review-cancel"
           :disabled="cancelling || submitting" @click="cancelRun">
@@ -517,8 +526,15 @@ function resizeByKey(event: KeyboardEvent) {
           </button>
         </div>
       </section>
-      <ReviewRunProgress v-if="run" :run="run" :retrying="progressRetrying" />
-      <p v-if="run?.failure_code" role="alert" class="review-warning">任务诊断 {{ run.failure_code }}</p>
+      <ReviewRunProgress v-if="run && !(failedReview && showSetup)" :run="run" :retrying="progressRetrying" />
+      <p v-if="failedReview" class="review-failure" :class="showSetup ? 'review-notice' : 'review-warning'"
+        :role="showSetup ? 'status' : 'alert'">
+        <strong>{{ failedReview.label }}</strong>
+        <span>失败时间（北京时间）{{ failedReview.time }}</span>
+        <span>审核批次 <code>{{ failedReview.batch }}</code></span>
+        <span v-if="failedReview.code">任务诊断 <code>{{ failedReview.code }}</code></span>
+      </p>
+      <p v-else-if="run?.failure_code" role="alert" class="review-warning">任务诊断 {{ run.failure_code }}</p>
       <p v-if="actionError" class="review-warning" role="alert">{{ actionError }}</p>
       <p v-if="actionNotice" role="status" class="review-notice">{{ actionNotice }}</p>
       <p v-if="issueNotice" role="status" class="review-notice">{{ issueNotice }}</p>
@@ -723,6 +739,8 @@ function resizeByKey(event: KeyboardEvent) {
 .review-start:enabled:hover { border-color: transparent; background: var(--c-primary-hover, #104c86); }
 .review-start:disabled { opacity: 1; color: #50657d; background: #e6edf5; }
 .review-warning { margin: 0 0 10px; padding: 8px 12px; border: 1px solid #f4ddb1; border-radius: 8px; background: #fff6e5; color: #734416; font-size: 13px; overflow-wrap: anywhere; }
+.review-failure { display: flex; flex-wrap: wrap; gap: 4px 16px; overflow-wrap: anywhere; line-height: 1.6; }
+.review-failure span { min-width: 0; }
 .review-warning button { margin-inline-start: 6px; }
 .review-notice { margin: 0 0 10px; color: var(--review-muted); font-size: 13px; }
 .review-columns {

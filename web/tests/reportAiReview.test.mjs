@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 import {
   adjacentIssuePage, canCancelJob, correctionText, decisionLabels, displayedDecision,
   formatDomain, issuePages, issueTargetPage, matchesRun, readReviewRun, reviewStages, reviewState,
-  reportObservation, reviewSummary, reviewVerdict, runLabels, verdictLabels,
+  reportObservation, reviewFailure, reviewSummary, reviewVerdict, runLabels, verdictLabels,
 } from '../src/lib/reportAiReview.ts'
 
 const digest = 'a'.repeat(64)
@@ -18,6 +18,32 @@ const data = {
     { item_id: 'g', item_type: 'GAP', title: '审核证据待核验', primary_page: 19, pages: [19] },
   ],
 }
+
+test('失败提示绑定当前批次，展开设置标明上一次失败，受理新批次后移除', () => {
+  const run = readReviewRun({ ...data, status: 'FAILED', failure_code: 'ENGINE_FAILED' })
+  const job = { id: run.run_id, status: 'FAILED', finishedAt: '2026-12-01T23:01:02Z' }
+  const expected = { label: '审核失败', time: '2026/12/2 07:01:02', batch: run.run_id, code: 'ENGINE_FAILED' }
+  assert.deepEqual(reviewFailure(run, job, false), expected)
+  assert.deepEqual(reviewFailure(run, job, true), { ...expected, label: '上一次审核失败' })
+  for (const status of ['QUEUED', 'PARSING', 'COMPLETED', 'COMPLETED_WITH_GAPS']) {
+    assert.equal(reviewFailure(readReviewRun({ ...data, run_id: 'new', status }), job, false), null)
+  }
+  assert.equal(reviewFailure(null, job, false), null)
+})
+
+test('缺少同批次结束时间只回退到失败事件，不借用其他批次、提交时间或查询时间', () => {
+  const failed = { ...data, status: 'FAILED' }
+  const job = { id: 'other', status: 'FAILED', finishedAt: '2026-12-01T06:30:00Z' }
+  const progress = { observedAt: '2026-12-01T07:00:00Z', events: [
+    { stage: 'PARSING', occurredAt: '2026-12-01T06:00:00Z' },
+    { stage: 'FAILED', occurredAt: '2026-12-01T06:01:15Z' },
+  ] }
+  const run = readReviewRun({ ...failed, progress })
+  assert.equal(reviewFailure(run, job, true).time, '2026/12/1 14:01:15')
+  assert.equal(reviewFailure(run, { ...job, id: run.run_id, finishedAt: 'invalid' }, false).time, '2026/12/1 14:01:15')
+  assert.equal(reviewFailure(readReviewRun(failed), job, false).time, '未记录')
+  assert.equal(reviewFailure(readReviewRun(failed), { id: run.run_id, status: 'FAILED', createdAt: job.finishedAt }, true).time, '未记录')
+})
 
 test('按实际阶段和回执时间分别展示解析、审核及校验进度', () => {
   const start = '2026-12-01T06:00:15Z'

@@ -306,11 +306,13 @@ function uploadScopeLabel(actor) {
 export function uploadTable(items) {
   const rows = items.map(item => {
     const status = item.latestRunStatus || 'NEW';
+    const submitted = status === 'FAILED' && item.latestRunAt
+      ? `<small>失败批次提交于 ${formatDate(item.latestRunAt)}</small>` : '';
     const tone = completedStatuses.includes(status) ? 'green' : status === 'FAILED' ? 'orange' : '';
     const path = reviewUploadPath + '/' + encodeURIComponent(item.id) + '/ai-review';
     return `<tr data-record="${escapeHTML(item.id)}"><td><strong>${value(item.fileName)}</strong><small>${formatSize(item.size)}</small></td>
       <td>${value(item.areaName || '未分配辖区')}<small>${value(item.uploaderName)}</small></td>
-      <td>${formatDate(item.uploadedAt)}</td><td>${badge(uploadStates[status], tone)}</td>
+      <td>${formatDate(item.uploadedAt)}</td><td>${badge(uploadStates[status], tone)}${submitted}</td>
       <td>${link('打开审阅', path)} ${link('原件', '/api/v1/ai-review/uploads/' + item.id + '/pdf')}</td></tr>`;
   });
   return `<div class="table-scroll"><table class="m8-report-table">

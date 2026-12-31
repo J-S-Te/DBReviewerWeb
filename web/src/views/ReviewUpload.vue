@@ -29,7 +29,7 @@ function formatBytes(size: number) {
   return size + ' B'
 }
 
-function formatUploadedAt(value: string) {
+function formatRecordTime(value: string) {
   const date = new Date(value)
   return value && Number.isFinite(date.valueOf())
     ? date.toLocaleString('zh-CN', { hour12: false, timeZone: 'Asia/Shanghai' })
@@ -169,7 +169,10 @@ onBeforeUnmount(() => {
           <div class="history-meta">
             <strong>{{ item.fileName }}</strong>
             <span>{{ item.areaName || '未分配辖区' }} · {{ item.uploaderName }}</span>
-            <span>{{ formatBytes(item.size) }} · 上传于 {{ formatUploadedAt(item.uploadedAt) }}</span>
+            <span>{{ formatBytes(item.size) }} · 上传于 {{ formatRecordTime(item.uploadedAt) }}</span>
+            <span v-if="item.latestRunStatus === 'FAILED' && item.latestRunAt">
+              失败批次提交于 {{ formatRecordTime(item.latestRunAt) }}
+            </span>
           </div>
           <div class="history-actions">
             <span class="history-status" :data-status="item.latestRunStatus || 'NONE'">

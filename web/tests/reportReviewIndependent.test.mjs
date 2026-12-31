@@ -41,6 +41,10 @@ test('独立工作台不跨到备案，资料和下载走只读接口，会话�
   assert.ok(table.includes('/reports/review-upload/' + file + '/ai-review'))
   assert.ok(table.includes('/api/v1/ai-review/uploads/' + file + '/pdf'))
   assert.match(table, /解析中/)
+  const failed = { ...pdf, latestRunStatus: 'FAILED', latestRunAt: '2026-12-16T03:29:54Z' }
+  assert.match(entry.uploadTable([failed]), /失败批次提交于 2026\/12\/16 11:29:54/)
+  assert.doesNotMatch(entry.uploadTable([{ ...failed, latestRunStatus: 'COMPLETED' }]), /失败批次/)
+  assert.doesNotMatch(entry.uploadTable([{ ...failed, latestRunAt: undefined }]), /失败批次提交于/)
   assert.match(table, /海曙区/)
   assert.match(table, /&lt;b&gt;上传人&lt;\/b&gt;/)
   assert.match(entry.uploadTable([{ ...pdf, areaName: undefined }]), /未分配辖区/)
