@@ -50,6 +50,7 @@ type Engine interface {
 }
 
 type Capabilities struct {
+	FullDocument     bool     `json:"fullDocument,omitempty"`
 	Profile          string   `json:"profile,omitempty"`
 	Enabled          bool     `json:"enabled"`
 	Modes            []string `json:"modes"`
@@ -76,6 +77,7 @@ type Output struct {
 }
 
 type StartInput struct {
+	FocusPages       string `json:"focusPages,omitempty"`
 	AttachmentID     string `json:"attachmentId"`
 	ExpectedProfile  string `json:"expectedProfile"`
 	ExpectedRevision int64  `json:"expectedRevision"`
@@ -269,6 +271,15 @@ func (s *Service) Start(ctx context.Context, reportID string, in StartInput) (Jo
 			return Job{}, err
 		}
 	}
+	if in.FocusPages != "" {
+		if in.Pages != "all" {
+			return Job{}, ErrInput
+		}
+		_, in.FocusPages, err = ParsePages(in.FocusPages, maximum)
+		if err != nil {
+			return Job{}, err
+		}
+	}
 	if in.Mode != modeDeterministic && !usesReviewModel(in.Mode) {
 		return Job{}, ErrInput
 	}
@@ -298,6 +309,13 @@ func (s *Service) Start(ctx context.Context, reportID string, in StartInput) (Jo
 	}
 	if in.ExpectedProfile != s.engine.Profile() || sourceRevision != in.ExpectedRevision {
 		return Job{}, ErrConflict
+	}
+	full := s.engine.Capabilities().FullDocument
+	if full && in.Pages != "all" {
+		return Job{}, errWholeReport
+	}
+	if !full && in.FocusPages != "" {
+		return Job{}, ErrInput
 	}
 	var original *os.File
 	var attachment cases.Attachment
@@ -348,6 +366,11 @@ func (s *Service) Start(ctx context.Context, reportID string, in StartInput) (Jo
 		if err != nil || pageCount < 1 || pageCount > maximum {
 			return Job{}, ErrInput
 		}
+		if in.FocusPages != "" {
+			if err = freezeFocus(dir, in.FocusPages, pageCount); err != nil {
+				return Job{}, err
+			}
+		}
 		_, in.Pages, err = ParsePages("1-"+strconv.Itoa(pageCount), maximum)
 		if err != nil {
 			return Job{}, err
@@ -357,12 +380,26 @@ func (s *Service) Start(ctx context.Context, reportID string, in StartInput) (Jo
 	if uploaded != nil && job.SourceSHA256 != uploaded.digest {
 		return Job{}, ErrConflict
 	}
+	// 探活不持有全局锁，也不向网关发送文件。已入队的幂等重试在上方直接返回。
+	if engine, ok := s.engine.(*CLIEngine); ok && full {
+		if err = engine.checkPaddle(ctx); err != nil {
+			return Job{}, err
+		}
+	}
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return Job{}, err
 	}
 	defer tx.Rollback(ctx)
 	// 平台发布复用这把锁，保证队列清空后到容器切换前不接入新任务。
+	// 切换期间快速拒绝新单，普通提交之间仍按原有准入锁串行。
+	var open bool
+	if err = tx.QueryRow(ctx, "SELECT pg_try_advisory_xact_lock_shared(271123890)").Scan(&open); err != nil {
+		return Job{}, err
+	}
+	if !open {
+		return Job{}, errSwitching
+	}
 	if _, err = tx.Exec(ctx, "SELECT pg_advisory_xact_lock(271123889)"); err != nil {
 		return Job{}, err
 	}
@@ -391,6 +428,9 @@ func (s *Service) Start(ctx context.Context, reportID string, in StartInput) (Jo
 		if revision != sourceRevision {
 			return Job{}, ErrConflict
 		}
+	}
+	if engine, ok := s.engine.(*CLIEngine); ok && full && engine.unchanged() != nil {
+		return Job{}, errRouteChanged
 	}
 	var count int
 	if err = tx.QueryRow(ctx, "SELECT count(*) FROM report_ai_review_runs WHERE status IN ('QUEUED','PARSING','REVIEWING','VALIDATING')").Scan(&count); err != nil {

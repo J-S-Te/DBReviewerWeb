@@ -52,6 +52,7 @@ type pageSummary struct {
 }
 
 type pageView struct {
+	FocusPages        []int           `json:"focus_pages,omitempty"`
 	RunID             string          `json:"run_id"`
 	AttachmentID      string          `json:"attachment_id"`
 	ReportSHA256      string          `json:"report_sha256"`

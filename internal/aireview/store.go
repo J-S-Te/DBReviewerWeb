@@ -357,7 +357,7 @@ func (s *Service) execute(parent context.Context, j Job, token string) {
 		status = validatedStatus
 	}
 	if err != nil && failure == "" {
-		failure = "ENGINE_FAILED"
+		failure = engineFailureCode(err)
 	}
 	if parent.Err() != nil {
 		status = "INTERRUPTED"

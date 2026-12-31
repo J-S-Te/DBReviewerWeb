@@ -40,6 +40,16 @@
 
 审核执行页查询同源 `GET /ai-review/capabilities` 与 `GET /reports/{id}/ai-review/runs`，只在服务器返回可用配置时开放提交。任务列表响应包含当前材料版本和至多一个批次。用户点击“开始审核”即确认按当前 PDF、页范围和模式处理本次原件。仅此操作触发 `POST /reports/{id}/ai-review/runs`，请求携带 `authorizeExternalProcessing: true`。页面随后跟踪任务状态。同一请求重试沿用幂等键，改变附件、材料版本、页范围、模式或运行配置后再次提交会生成新键。
 
+### v2 整报审核与证据页筛选
+
+当能力接口标记 `fullDocument=true` 时，提交需明确使用 `pages="all"` 并授权处理整份原件。可选 `focusPages` 为逗号分隔的物理页或闭区间。仅选页的旧请求会返回 400 和 `review_whole_report`，请刷新并确认处理范围。其他执行器保留原有选页契约。
+
+服务端以冻结原件的物理总页数检查预算和证据边界。筛选范围参与幂等校验，单独冻结在任务私有目录，完成时写入 `platform_binding.focus_pages` 并由页级接口返回 `focus_pages`。工作台默认显示证据页与所选范围有交集的条目，保留同一条目的其他页证据。选择“全部”可恢复包括未定位条目在内的完整清单。总数、正式结果和下载按整报计算，选页不会减少 OCR 或模型处理量。
+
+入队前只向已配置的 Paddle 网关发送带鉴权的 `GET /health`，要求五秒内收到 HTTP 200 和 `status=READY`。不可用、切换中或配置变化分别返回 503 和 `review_ocr_unavailable`、`review_switching`、`review_route_changed`。已受理的相同幂等请求仍返回原任务。探活成功后通道仍可能中断。
+
+新任务按阶段记录固定诊断码。OCR 使用 `OCR_UNAVAILABLE`、`OCR_AUTH_FAILED` 或 `OCR_FAILED`，阅读副本失败为 `WATERMARK_FAILED`，结构解析和输入检查分别为 `PARSER_FAILED`、`PARSER_INTAKE_FAILED`，审核执行为 `REVIEWER_FAILED`，独立校验与平台接收检查分别为 `RESULT_VERIFY_FAILED`、`RESULT_IDENTITY_INVALID`。历史 `ENGINE_FAILED` 不追溯改写。
+
 审核任务沿用三个可用模式。确定性审核（`DETERMINISTIC`）执行前两阶段解析和规则审核。语义审核（`SEMANTIC`）执行前两阶段解析，审核器同时运行规则和审核模型。全阶段审核（`AI`）还启用解析器的第三阶段补读，已有 `AI` 批次沿用全阶段含义。迁移 `112_report_ai_review_semantic_mode.sql` 为历史兼容的任务表增加语义模式。模型封锁限制语义审核及全阶段审核。
 
 审核执行页在现有页级结果轮询中读取任务的阶段时间，分别显示报告解析、规则审核和结果校验。进行中阶段的用时以服务器时间为基准在浏览器逐秒更新，进度读取失败时暂停计时，阶段结束后展示持久化的实际用时。解析器回报的补全计数只代表最近一组补全批次。活动阶段没有确定工作量时显示阶段和用时。进度接口只回传阶段及经过校验的数字，不回传私有日志。

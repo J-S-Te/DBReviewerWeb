@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -53,11 +54,16 @@ func TestV2EngineExecuteWithWatermarkAndSymlinkHotSwap(t *testing.T) {
 	origSHA := hashBytes(originalBytes)
 	cleanSHA := hashBytes(cleanBytes)
 
+	var predictStatus atomic.Int32
 	var seenAuth string
 	var seenBody []byte
 	paddleSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/predict" || r.Method != http.MethodPost {
 			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if status := predictStatus.Load(); status != 0 {
+			http.Error(w, "private gateway details", int(status))
 			return
 		}
 		seenAuth = r.Header.Get("Authorization")
@@ -227,6 +233,9 @@ else:
 		Pages:        "1-2",
 		Mode:         modeDeterministic,
 	}
+	if err := freezeFocus(workDir, "1", 2); err != nil {
+		t.Fatal(err)
+	}
 	var stages []string
 	out, err := engine.Execute(t.Context(), Input{Job: job, Directory: workDir}, func(s string) error {
 		stages = append(stages, s)
@@ -256,6 +265,9 @@ else:
 	var view pageView
 	if err := projectPageItems(out.Result, job, &view, nil); err != nil {
 		t.Fatalf("projectPageItems failed: %v", err)
+	}
+	if !slices.Equal(view.FocusPages, []int{1}) {
+		t.Fatalf("未保留筛选页 %v", view.FocusPages)
 	}
 	if len(view.Items) != 1 {
 		t.Fatalf("expected 1 page item, got %d", len(view.Items))
@@ -305,6 +317,11 @@ else:
 	}
 
 	// 验证防篡改校验：修改原件摘要、权限域或模式必须拒收
+	outside := job
+	outside.Pages = "1"
+	if _, err := ValidateResult(out.Result, outside, out.PublicationSHA256); err == nil {
+		t.Fatal("不得移除越界证据检查")
+	}
 	tampered := job
 	tampered.SourceSHA256 = cleanSHA
 	if _, err := ValidateResult(out.Result, tampered, out.PublicationSHA256); err == nil {
@@ -315,6 +332,44 @@ else:
 	if _, err := ValidateResult(out.Result, semanticJob, out.PublicationSHA256); err == nil {
 		t.Fatal("未拒收离线结果冒充语义审核")
 	}
+	for status, want := range map[int]string{401: "OCR_AUTH_FAILED", 503: "OCR_UNAVAILABLE", 500: "OCR_FAILED"} {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "original.pdf"), originalBytes, 0600); err != nil {
+			t.Fatal(err)
+		}
+		predictStatus.Store(int32(status))
+		_, err := engine.Execute(t.Context(), Input{Job: job, Directory: dir}, func(string) error { return nil })
+		if err == nil || engineFailureCode(err) != want || strings.Contains(err.Error(), "private") {
+			t.Fatalf("HTTP %d 错误分流 %v", status, err)
+		}
+	}
+	predictStatus.Store(0)
+	for _, tc := range []struct{ stage, want string }{
+		{"parse", "PARSER_FAILED"}, {"doctor", "PARSER_INTAKE_FAILED"}, {"run", "REVIEWER_FAILED"}, {"verify", "RESULT_VERIFY_FAILED"}, {"invalid", "RESULT_IDENTITY_INVALID"},
+	} {
+		t.Run(tc.stage, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "original.pdf"), originalBytes, 0600); err != nil {
+				t.Fatal(err)
+			}
+			writeBin(relB, "dbparser2", parserCode)
+			script := reviewerCode
+			switch tc.stage {
+			case "parse":
+				writeBin(relB, "dbparser2", "raise SystemExit(3)")
+			case "invalid":
+				script = strings.Replace(script, `"pages": [2]`, `"pages": [3]`, 1)
+			default:
+				script = "import sys\nif sys.argv[1]=='" + tc.stage + "': raise SystemExit(4)\n" + script
+			}
+			writeBin(relB, "lpreview2", script)
+			out, err := engine.Execute(t.Context(), Input{Job: job, Directory: dir}, func(string) error { return nil })
+			if err == nil || len(out.Result) != 0 || engineFailureCode(err) != tc.want {
+				t.Fatalf("错误分流 %v，期望 %s", err, tc.want)
+			}
+		})
+	}
+
 }
 
 // TestV2ReviewQueueProjection 用途：验证待核实项的独立身份、核证信息和页级证据。

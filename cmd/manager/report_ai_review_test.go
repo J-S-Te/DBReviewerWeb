@@ -44,7 +44,8 @@ func TestStandaloneReportUpload(t *testing.T) {
 		t.Fatal(err)
 	}
 	engine := &reportTestEngine{}
-	jobs, err := aireview.New(db, records, engine, filepath.Join(t.TempDir(), "review"))
+	reviewRoot := filepath.Join(t.TempDir(), "review")
+	jobs, err := aireview.New(db, records, engine, reviewRoot)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,6 +201,100 @@ func TestStandaloneReportUpload(t *testing.T) {
 	input := aireview.StartInput{AttachmentID: saved.ID, ExpectedProfile: engine.Profile(), ExpectedRevision: 0,
 		Pages: "all", Mode: "DETERMINISTIC", IdempotencyKey: uploadKey, Authorized: true}
 	hit(other, "POST", path, input, 404)
+	t.Run("V2提交前核对整报授权和网关状态", func(t *testing.T) {
+		var probes atomic.Int32
+		var ready atomic.Bool
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			probes.Add(1)
+			if r.Method != "GET" || r.URL.Path != "/health" {
+				t.Error("禁止发送原件")
+			}
+			if ready.Load() {
+				_, _ = w.Write([]byte(`{"status":"READY"}`))
+				return
+			}
+			http.Error(w, "synthetic", 503)
+		}))
+		defer srv.Close()
+		config := t.TempDir()
+		files := map[string]string{"token": "synthetic", "paddle.json": `{"url":"` + srv.URL + `","token_file":"token"}`,
+			"runner.json": `{"parserContract":"dbdp-report-v2","processingNotice":"合成测试","parserBinary":"fake","watermarkBinary":"fake","reviewerBinary":"fake","paddleConfig":"paddle.json"}`,
+			"fake":        "#!/bin/sh\nexit 1\n"}
+		for file, data := range files {
+			if err := os.WriteFile(filepath.Join(config, file), []byte(data), 0700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cli, err := aireview.LoadEngine(filepath.Join(config, "runner.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		service, err := aireview.New(db, records, cli, reviewRoot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		handler := routes(settings{address: "127.0.0.1:18549"}, db, records, precheck.New(db, materialSource(records)), http.NotFoundHandler(), runtimeServices{reportReview: service})
+		post := accessRequest(t, handler)
+		request := input
+		request.ExpectedProfile = cli.Profile()
+		request.Pages = "1"
+		post(owner, "POST", path, request, 400)
+		request.Pages = "all"
+		request.FocusPages = "99999"
+		post(owner, "POST", path, request, 400)
+		request.FocusPages = "1"
+		reply := post(owner, "POST", path, request, 503)
+		if !strings.Contains(reply.Body.String(), "review_ocr_unavailable") || probes.Load() != 1 {
+			t.Fatal(reply.Body.String(), probes.Load())
+		}
+		var count int
+		if err := db.QueryRow(t.Context(), "SELECT count(*) FROM report_ai_review_runs WHERE upload_id=$1", saved.ID).Scan(&count); err != nil || count != 0 {
+			t.Fatal(count, err)
+		}
+
+		// 只筛选第 2 页，仍须冻结两页原件。已受理请求重试不再依赖网关。
+		mixed, err := os.ReadFile("../../internal/reportextract/testdata/mixed.pdf")
+		if err != nil {
+			t.Fatal(err)
+		}
+		two := upload(peer, "双页.pdf", mixed, 201)
+		runs := "/api/v1/reports/" + two.ID + "/ai-review/runs"
+		request.AttachmentID = two.ID
+		request.FocusPages = "3"
+		post(peer, "POST", runs, request, 400)
+		request.FocusPages = "2"
+		ready.Store(true)
+		accepted := post(peer, "POST", runs, request, 202)
+		var queued aireview.Job
+		if err = json.Unmarshal(accepted.Body.Bytes(), &queued); err != nil || queued.ID == "" || queued.Pages != "1-2" || queued.Status != "QUEUED" {
+			t.Fatalf("整报入队失败 %v %v", queued, err)
+		}
+		focus, err := os.ReadFile(filepath.Join(reviewRoot, queued.ID, "focus-pages"))
+		if err != nil || string(focus) != "2" {
+			t.Fatalf("筛选页未冻结 %q %v", focus, err)
+		}
+		ready.Store(false)
+		if retry := post(peer, "POST", runs, request, 202); !strings.Contains(retry.Body.String(), queued.ID) || probes.Load() != 2 {
+			t.Fatal("已入队重试不应再探活或重复入队")
+		}
+		request.FocusPages = "1"
+		post(peer, "POST", runs, request, 409)
+		post(peer, "POST", runs+"/"+queued.ID+"/cancel", struct{}{}, 200)
+	})
+	gate, err := db.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gate.Rollback(context.Background())
+	if _, err = gate.Exec(t.Context(), "SELECT pg_advisory_xact_lock(271123890)"); err != nil {
+		t.Fatal(err)
+	}
+	if body := hit(city, "POST", path, input, 503).Body.String(); !strings.Contains(body, "review_switching") {
+		t.Fatal(body)
+	}
+	if err = gate.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	result := hit(city, "POST", path, input, 202)
 	var job aireview.Job
 	if err = json.Unmarshal(result.Body.Bytes(), &job); err != nil || job.ID == "" ||

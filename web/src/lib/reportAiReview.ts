@@ -42,6 +42,7 @@ export interface ReviewRun {
   report_sha256: string
   status: string
   failure_code?: string
+  focus_pages?: number[]
   items: Issue[]
   review_queue: Issue[]
   limitations: string[]
@@ -206,6 +207,7 @@ export function readReviewRun(value: unknown): ReviewRun {
     items: readFindings(Array.isArray(run.items) ? run.items : [], 'items'),
     review_queue: readFindings(run.review_queue ?? [], 'review_queue'),
     progress: readProgress(run.progress),
+    focus_pages: Array.isArray(run.focus_pages) ? run.focus_pages.filter(pageNumber) : [],
     markdown_available: run.markdown_available === true,
     limitations: Array.isArray(run.limitations) ? run.limitations.filter(note => typeof note === 'string') : [],
   }
@@ -357,6 +359,7 @@ export const reviewModeLabels = {
 export type ReviewMode = keyof typeof reviewModeLabels
 
 export interface RunCapabilities {
+  fullDocument?: boolean
   enabled: boolean
   profile?: string
   modes: ReviewMode[]
@@ -439,5 +442,29 @@ export function reviewStartInput(attachmentId: string, materialRevision: number,
     throw new Error('请刷新并核对当前原件和审核配置。')
   }
   return { attachmentId, expectedRevision: materialRevision, expectedProfile: capabilities.profile,
-    pages: pages.trim() || 'all', mode, idempotencyKey, authorizeExternalProcessing: true }
+    pages: capabilities.fullDocument ? 'all' : pages.trim() || 'all',
+    ...(capabilities.fullDocument && pages.trim() ? { focusPages: pages.trim() } : {}),
+    mode, idempotencyKey, authorizeExternalProcessing: true }
+}
+
+const diagnostics: Record<string, string> = {
+  OCR_UNAVAILABLE: 'OCR 服务连接中断或暂不可用，请在服务恢复后重新提交。',
+  OCR_AUTH_FAILED: 'OCR 服务鉴权失败，请联系管理员检查配置。',
+  OCR_FAILED: 'OCR 识别失败或返回的文件无效。',
+  WATERMARK_FAILED: 'PDF 阅读副本生成失败。',
+  REVIEW_STAGE_FAILED: '无法确认审核阶段或任务权限，请刷新后核对。',
+  REVIEW_SETUP_FAILED: '审核运行环境或原件校验失败。',
+  PARSER_FAILED: '报告结构解析失败。',
+  PARSER_INTAKE_FAILED: '解析结果未通过审核器输入检查。',
+  REVIEWER_FAILED: '审核器执行失败。',
+  RESULT_VERIFY_FAILED: '审核结果未通过独立校验。',
+  RESULT_IDENTITY_INVALID: '审核结果与原件、任务身份或证据页范围不一致。',
+  CONFIG_CHANGED: '运行配置已更改，请刷新后重新提交。',
+  WORKER_LOST: '审核进程失去任务租约。',
+  SERVICE_STOPPED: '审核服务停止，任务已中断。',
+  ENGINE_FAILED: '审核引擎执行失败，未记录具体阶段。',
+}
+
+export function reviewFailureText(code: string) {
+  return Object.hasOwn(diagnostics, code) ? diagnostics[code] : '请联系管理员核对任务记录。'
 }

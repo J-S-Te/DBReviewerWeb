@@ -12,6 +12,7 @@ on:
       - go.sum
       - migrations/**
       - deploy/*report-review*
+      - deploy/switch_review_gpu*.py
       - deploy/github_test_images.py
       - internal/access/**
       - internal/cases/**
@@ -73,6 +74,7 @@ jobs:
           go test -race ./cmd/manager -run 'TestIndependentReportReviewRoutes|TestAIReviewOnIsolatedDB|TestStandaloneReportUpload|TestReportAIReviewLifecycle' -count=1
           bash -n deploy/report-review-test.sh
           bash deploy/report-review-test_test.sh
+          python3 -B deploy/switch_review_gpu_test.py
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
         with:
           node-version: '24.18.0'

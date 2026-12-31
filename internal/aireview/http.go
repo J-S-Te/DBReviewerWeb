@@ -70,6 +70,14 @@ func reply(w http.ResponseWriter, status int, value any, err error) {
 		httpx.Error(w, 404, "not_found", "报告或审核资源不存在，或当前账号无权读取")
 	case errors.Is(err, ErrConflict):
 		httpx.Error(w, 409, "review_conflict", "材料版本已变化、存在活动任务或结果尚未就绪，请刷新核对")
+	case errors.Is(err, errWholeReport):
+		httpx.Error(w, 400, "review_whole_report", "当前审核需要处理整份报告。请刷新后确认整报处理，选页仅筛选结果。")
+	case errors.Is(err, errSwitching):
+		httpx.Error(w, 503, "review_switching", "正在切换 OCR 服务，未创建任务，请稍后重试。")
+	case errors.Is(err, errRouteChanged):
+		httpx.Error(w, 503, "review_route_changed", "审核配置已变化，未创建任务，请联系管理员重载服务。")
+	case errors.Is(err, errOCRUnavailable):
+		httpx.Error(w, 503, "review_ocr_unavailable", "OCR 服务暂不可用，未创建任务，请稍后重试。")
 	case errors.Is(err, ErrUnavailable):
 		httpx.Error(w, 503, "review_unavailable", "正式解析或审核后端尚未配置当前模式")
 	case errors.Is(err, ErrInput):

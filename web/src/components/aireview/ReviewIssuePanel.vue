@@ -26,6 +26,7 @@ const priority = ref('')
 const domain = ref('')
 const verdictFilter = ref<'' | ReviewVerdict>('')
 const location = ref('')
+const focus = computed(() => new Set(props.run?.focus_pages ?? []))
 const limit = ref(40)
 const notes = ref<Record<string, string>>(Object.create(null))
 const selected = ref<Set<string>>(new Set())
@@ -75,6 +76,7 @@ const visible = computed(() => {
     if (domain.value && item.domain !== domain.value) return false
     if (verdictFilter.value && reviewVerdict(item) !== verdictFilter.value) return false
     if (location.value === 'page' && !(props.linked && item.pages.includes(props.page))) return false
+    if (location.value === 'focus' && !item.pages.some(page => focus.value.has(page))) return false
     if (location.value === 'document' && item.pages.length) return false
     if (q) {
       const hay = [
@@ -120,8 +122,9 @@ const hasActiveFilter = computed(() =>
 watch([keyword, priority, domain, verdictFilter, location], () => { limit.value = 40 })
 watch([group, () => props.run?.run_id], () => {
   resetFilters()
+  if (focus.value.size) location.value = 'focus'
   limit.value = 40
-})
+}, { immediate: true })
 watch(() => props.run?.run_id, () => {
   notes.value = Object.create(null)
   selected.value = new Set()
@@ -276,6 +279,7 @@ async function copyDraft() {
         <label>物理页
           <select v-model="location" aria-label="物理页">
             <option value="">全部</option>
+            <option v-if="focus.size" value="focus">所选证据页（{{ focus.size }} 页）</option>
             <option value="page" :disabled="!linked">仅当前第 {{ page }} 页</option>
             <option value="document">整报级 / 未定位（{{ counts.unlocated }}）</option>
           </select>

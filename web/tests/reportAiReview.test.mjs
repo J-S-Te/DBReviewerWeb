@@ -296,3 +296,17 @@ test('两组独立复核，待核实项仅在明确判为不通过后可勾选�
   assert.doesNotMatch(dismissed, /type="checkbox"/)
   assert.doesNotMatch(correctionText(both, selected), /签章需核实/)
 })
+
+test('整报审核与证据页筛选独立，历史失败与新诊断均可读', async () => {
+  const { reviewStartInput, reviewFailureText } = await import('../src/lib/reportAiReview.ts')
+  const caps = { enabled: true, profile: 'test', modes: ['AI'], fullDocument: true }
+  const submit = (range, config = caps) => reviewStartInput('original', 1, config, range, 'AI', 'key')
+  assert.equal(submit('2-4,7').pages, 'all')
+  assert.equal(submit(' 2-4,7 ').focusPages, '2-4,7')
+  assert.equal(submit('').focusPages, undefined)
+  assert.equal(submit('2', { ...caps, fullDocument: false }).pages, '2')
+  assert.deepEqual(readReviewRun({ ...data, focus_pages: [2, 7] }).focus_pages, [2, 7])
+  assert.match(reviewFailureText('OCR_UNAVAILABLE'), /OCR/)
+  assert.match(reviewFailureText('RESULT_VERIFY_FAILED'), /独立校验/)
+  assert.match(reviewFailureText('ENGINE_FAILED'), /未记录/)
+})

@@ -9,7 +9,7 @@ import type { Attachment, CaseAttachmentPage, CaseDetail } from '../lib/domain'
 import { session } from '../lib/session'
 import {
   adjacentIssuePage, canCancelJob, decisionLabels, isActiveJobStatus, issuePages, issueTargetPage,
-  matchesRun, readReviewRun, reviewFailure, reviewModeLabels, reviewStartInput, runLabels,
+  matchesRun, readReviewRun, reviewFailure, reviewFailureText, reviewModeLabels, reviewStartInput, runLabels,
   type Decision, type HumanDecision, type Issue, type ReviewGroup, type ReviewRun,
   type ReviewJob, type ReviewJobPage, type ReviewMode, type RunCapabilities,
 } from '../lib/reportAiReview'
@@ -511,12 +511,13 @@ function resizeByKey(event: KeyboardEvent) {
             </select>
           </label>
         </div>
+        <p v-if="capabilities?.fullDocument" class="review-notice">开始审核将处理整份报告。可按物理页筛选结果，跨页证据会保留。</p>
         <details class="setup-advanced">
-          <summary>高级选项：按物理页范围审核<span v-if="reviewPages.trim()" class="setup-advanced-tag">已设置</span></summary>
+          <summary>{{ capabilities?.fullDocument ? '按证据页筛选结果' : '按物理页范围审核' }}<span v-if="reviewPages.trim()" class="setup-advanced-tag">已设置</span></summary>
           <label class="setup-field setup-pages">
             <span>物理页范围（留空为整份报告，例如 1-30,45）</span>
             <input v-model="reviewPages" maxlength="4096" placeholder="留空为整份报告"
-              :disabled="hasActiveRun || submitting" aria-label="审核物理页范围" />
+              :disabled="hasActiveRun || submitting" :aria-label="capabilities?.fullDocument ? '筛选证据页范围' : '审核物理页范围'" />
           </label>
         </details>
         <div class="setup-footer">
@@ -526,15 +527,16 @@ function resizeByKey(event: KeyboardEvent) {
           </button>
         </div>
       </section>
+      <p v-if="run?.focus_pages?.length" class="review-notice">默认筛选所选证据页，统计和下载覆盖整份报告。选择“全部”可查看完整清单。</p>
       <ReviewRunProgress v-if="run && !(failedReview && showSetup)" :run="run" :retrying="progressRetrying" />
       <p v-if="failedReview" class="review-failure" :class="showSetup ? 'review-notice' : 'review-warning'"
         :role="showSetup ? 'status' : 'alert'">
         <strong>{{ failedReview.label }}</strong>
         <span>失败时间（北京时间）{{ failedReview.time }}</span>
         <span>审核批次 <code>{{ failedReview.batch }}</code></span>
-        <span v-if="failedReview.code">任务诊断 <code>{{ failedReview.code }}</code></span>
+        <span v-if="failedReview.code">任务诊断 <code>{{ failedReview.code }}</code> · {{ reviewFailureText(failedReview.code) }}</span>
       </p>
-      <p v-else-if="run?.failure_code" role="alert" class="review-warning">任务诊断 {{ run.failure_code }}</p>
+      <p v-else-if="run?.failure_code" role="alert" class="review-warning">任务诊断 {{ run.failure_code }} · {{ reviewFailureText(run.failure_code) }}</p>
       <p v-if="actionError" class="review-warning" role="alert">{{ actionError }}</p>
       <p v-if="actionNotice" role="status" class="review-notice">{{ actionNotice }}</p>
       <p v-if="issueNotice" role="status" class="review-notice">{{ issueNotice }}</p>

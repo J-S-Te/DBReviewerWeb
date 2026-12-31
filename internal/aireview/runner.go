@@ -259,7 +259,7 @@ func (e *CLIEngine) Capabilities() Capabilities {
 			modes = append(modes, modeFull)
 		}
 	}
-	return Capabilities{Profile: e.profile, Enabled: true, Modes: modes, MaxPages: e.config.MaxPages, ParserCalls: e.config.ParserCalls, ReviewCalls: e.config.ReviewCalls, MaxTokens: e.config.MaxTokens, ProcessingNotice: e.config.ProcessingNotice}
+	return Capabilities{FullDocument: isV2Contract(e.config.ParserContract), Profile: e.profile, Enabled: true, Modes: modes, MaxPages: e.config.MaxPages, ParserCalls: e.config.ParserCalls, ReviewCalls: e.config.ReviewCalls, MaxTokens: e.config.MaxTokens, ProcessingNotice: e.config.ProcessingNotice}
 }
 
 func (e *CLIEngine) unchanged() error {

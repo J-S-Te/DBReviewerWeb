@@ -180,15 +180,20 @@ func callPaddleGPU(ctx context.Context, paddleCfg paddleRouteConfig, tokenPath, 
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/pdf")
 
-	client := &http.Client{Timeout: time.Duration(paddleCfg.TimeoutSeconds) * time.Second}
+	client := paddleClient(time.Duration(paddleCfg.TimeoutSeconds) * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
-		return fmt.Errorf("调用远端 GPU PaddleOCR-VL 失败: %w", err)
+		return stageFailure{"OCR_UNAVAILABLE", errOCRUnavailable}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
-		return fmt.Errorf("远端 GPU PaddleOCR-VL 返回状态 %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+			return stageFailure{"OCR_AUTH_FAILED", errOCRUnavailable}
+		}
+		if resp.StatusCode == http.StatusServiceUnavailable {
+			return stageFailure{"OCR_UNAVAILABLE", errOCRUnavailable}
+		}
+		return fmt.Errorf("OCR HTTP %d", resp.StatusCode)
 	}
 
 	out, err := os.OpenFile(outZipPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
@@ -242,13 +247,21 @@ func runWatermarkStep(ctx context.Context, wmBin, originalPDF, cleanTarget, rece
 }
 
 // executeV2 执行 v2 端到端链路：原件校验 → Rust 去水印 → GPU PaddleOCR-VL → dbparser2 → lpreview2 doctor/run/verify。
-func (e *CLIEngine) executeV2(ctx context.Context, in Input, stage func(string) error) (Output, error) {
+func (e *CLIEngine) executeV2(ctx context.Context, in Input, stage func(string) error) (result Output, runErr error) {
+	code := "REVIEW_SETUP_FAILED"
+	defer func() {
+		var detail stageFailure
+		if runErr != nil && !errors.As(runErr, &detail) {
+			runErr = stageFailure{code, runErr}
+		}
+	}()
 	if !hasMode(e.Capabilities().Modes, in.Job.Mode) {
 		return Output{}, ErrUnavailable
 	}
 	ctx, cancel := context.WithTimeout(ctx, time.Duration(e.config.TimeoutSeconds)*time.Second)
 	defer cancel()
 	if err := e.unchanged(); err != nil {
+		code = "CONFIG_CHANGED"
 		return Output{}, err
 	}
 	cfg := e.config
@@ -269,6 +282,10 @@ func (e *CLIEngine) executeV2(ctx context.Context, in Input, stage func(string) 
 		return Output{}, err
 	}
 
+	focus, err := readFocus(in.Directory, in.Job.Pages)
+	if err != nil {
+		return Output{}, err
+	}
 	original := filepath.Join(in.Directory, "original.pdf")
 	file, err := os.Open(original)
 	if err != nil {
@@ -280,11 +297,13 @@ func (e *CLIEngine) executeV2(ctx context.Context, in Input, stage func(string) 
 		return Output{}, ErrConflict
 	}
 
+	code = "REVIEW_STAGE_FAILED"
 	if err = stage("PARSING"); err != nil {
 		return Output{}, err
 	}
 
 	// 1. 本地去水印生成阅读视图（普通与权限加密 PDF 均产出清晰无水印视图）
+	code = "WATERMARK_FAILED"
 	cleanTarget := filepath.Join(in.Directory, "clean-view.pdf")
 	effectivePDF, err := runWatermarkStep(
 		ctx,
@@ -313,12 +332,14 @@ func (e *CLIEngine) executeV2(ctx context.Context, in Input, stage func(string) 
 	}
 
 	// 2. 将去水印阅读视图送往远端 GPU PaddleOCR-VL 产出单成员 observation.zip
+	code = "OCR_FAILED"
 	obsZip := filepath.Join(in.Directory, "observation.zip")
 	if err = callPaddleGPU(ctx, paddleCfg, tokenPath, effectivePDF, obsZip); err != nil {
 		return Output{}, err
 	}
 
 	// 3. 运行 dbparser2（同样使用去水印阅读视图，避免 VLM 渲页受水印干扰）
+	code = "PARSER_FAILED"
 	publication := filepath.Join(in.Directory, "publication.json")
 	parserArgs := []string{
 		"-obs", obsZip,
@@ -368,15 +389,18 @@ func (e *CLIEngine) executeV2(ctx context.Context, in Input, stage func(string) 
 	}
 
 	// 4. 运行 lpreview2 doctor 验入
+	code = "PARSER_INTAKE_FAILED"
 	if err = runCommand(ctx, reviewerBin, []string{"doctor", "--input", publication}, filepath.Join(in.Directory, "intake-verification.json"), filepath.Join(in.Directory, "intake-verification.log"), 1<<20); err != nil {
 		return Output{}, errors.New("正式 v2 解析发布未通过验入")
 	}
 
+	code = "REVIEW_STAGE_FAILED"
 	if err = stage("REVIEWING"); err != nil {
 		return Output{}, err
 	}
 
 	// 5. 运行 lpreview2 run
+	code = "REVIEWER_FAILED"
 	resultDir := filepath.Join(in.Directory, "result")
 	reviewArgs := []string{
 		"run",
@@ -407,14 +431,17 @@ func (e *CLIEngine) executeV2(ctx context.Context, in Input, stage func(string) 
 		return Output{}, errors.New("正式 v2 审核器未完成")
 	}
 
+	code = "REVIEW_STAGE_FAILED"
 	if err = stage("VALIDATING"); err != nil {
 		return Output{}, err
 	}
 
 	// 6. 运行 lpreview2 verify 独立核验
+	code = "RESULT_VERIFY_FAILED"
 	if err = runCommand(ctx, reviewerBin, []string{"verify", "--run", resultDir}, filepath.Join(in.Directory, "verification.json"), filepath.Join(in.Directory, "verification.log"), 1<<20); err != nil {
 		return Output{}, errors.New("正式 v2 审核结果核验未通过")
 	}
+	code = "RESULT_IDENTITY_INVALID"
 	reviewPath := filepath.Join(resultDir, "review.json")
 	reviewRaw, err := readLimited(reviewPath, maxResultBytes)
 	if err != nil {
@@ -424,6 +451,7 @@ func (e *CLIEngine) executeV2(ctx context.Context, in Input, stage func(string) 
 
 	// 在持久化投影中补充原件↔去水印视图双 SHA-256 绑定，磁盘上的 result/review.json 保持原样不变。
 	stored, err := attachPlatformBinding(reviewRaw, v2PlatformBinding{
+		FocusPages:       focus,
 		OriginalSHA256:   in.Job.SourceSHA256,
 		EffectiveSHA256:  effectiveSHA,
 		WatermarkApplied: effectiveSHA != in.Job.SourceSHA256,
@@ -496,6 +524,7 @@ func runCommandWithPath(ctx context.Context, binary string, args []string, outPa
 }
 
 type v2PlatformBinding struct {
+	FocusPages       []int  `json:"focus_pages,omitempty"`
 	OriginalSHA256   string `json:"original_sha256"`
 	EffectiveSHA256  string `json:"effective_sha256"`
 	WatermarkApplied bool   `json:"watermark_applied"`
@@ -755,6 +784,9 @@ func projectV2PageItems(raw []byte, job Job, view *pageView) error {
 	selected := make(map[int]bool, len(pages))
 	for _, p := range pages {
 		selected[p] = true
+	}
+	if doc.PlatformBinding != nil {
+		view.FocusPages = doc.PlatformBinding.FocusPages
 	}
 	view.Summary = doc.Summary
 	for _, issue := range doc.Issues {
