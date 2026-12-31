@@ -39,6 +39,10 @@ case "$*" in
       *) exit 43 ;;
     esac
     case " $* " in
+      *" -e DBFP_ENDPOINT -e DBFP_TOKEN "*) ;;
+      *) exit 49 ;;
+    esac
+    case " $* " in
       *" --label filing.test.config=cache-v1-$REVIEW_AUDIT_CALL_CONTENT "*) ;;
       *) exit 47 ;;
     esac

@@ -9,7 +9,8 @@ action=$1
 : "${DEPLOY_KNOWN_HOSTS:?}" "${DEPLOY_PATH:?}" "${REVIEW_SERVICE_TOKEN:?}"
 [[ ${#REVIEW_SERVICE_TOKEN} -ge 32 && "$REVIEW_SERVICE_TOKEN" != *$'\n'* ]]
 if [[ "$action" == stage ]]; then
-  : "${DEEPSEEK_API_KEY:?}"
+  : "${DEEPSEEK_API_KEY:?}" "${DBFP_ENDPOINT:?}" "${DBFP_TOKEN:?}"
+  [[ "$DBFP_ENDPOINT" == https://* && "$DBFP_TOKEN" != *$'\n'* && "$DBFP_TOKEN" != *$'\r'* ]]
 fi
 keys=$(mktemp -d)
 trap 'rm -f "$keys/key" "$keys/known_hosts"; rmdir "$keys"' EXIT
@@ -24,7 +25,7 @@ printf -v command 'bash -s -- %q %q %q %q %q %q' "$action" "$DEPLOY_PATH" "$PLAT
   printf 'export REVIEW_SERVICE_TOKEN=%q\n' "$REVIEW_SERVICE_TOKEN"
   printf 'export REVIEW_AUDIT_CALL_CONTENT=%q\n' "${REVIEW_AUDIT_CALL_CONTENT:-false}"
   if [[ "$action" == stage ]]; then
-    for key in DEEPSEEK_API_KEY DEEPSEEK_VISION_MODEL DEEPSEEK_BASE_URL; do
+    for key in DEEPSEEK_API_KEY DEEPSEEK_VISION_MODEL DEEPSEEK_BASE_URL DBFP_ENDPOINT DBFP_TOKEN; do
       printf 'export %s=%q\n' "$key" "${!key:-}"
     done
   fi

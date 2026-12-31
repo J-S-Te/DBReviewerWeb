@@ -23,6 +23,20 @@ import (
 	"unicode/utf8"
 )
 
+// PDFParseStatus 仅公开验源后的作业摘要，原始结构与候选读数留在办件内。
+type PDFParseStatus struct {
+	AttachmentID string `json:"attachmentId"`
+	MemberID     string `json:"memberId,omitempty"`
+	ScopeID      string `json:"scopeId,omitempty"`
+	Job          string `json:"job,omitempty"`
+	Version      string `json:"version,omitempty"`
+	Status       string `json:"status"`
+	Coverage     string `json:"coverage,omitempty"`
+	Code         string `json:"code,omitempty"`
+	Page         int    `json:"page,omitempty"`
+	Quote        string `json:"quote,omitempty"`
+}
+
 const storageComparisonPending = "表六 12 与报告 R04 的存储位置待核，请确认同一定级对象、同一数据范围和相同存储用途。"
 
 // ExecutiveSummary 汇总当前终审结论及覆盖限制，不代表人工审批结果。
@@ -508,8 +522,62 @@ func sameDiffMaterial(prior, current []Evidence, sameRevision bool) bool {
 	return true
 }
 
+type CorrectionQuote struct {
+	AttachmentID string `json:"attachmentId"`
+	FileName     string `json:"fileName"`
+	Location     string `json:"location"`
+	Quote        string `json:"quote"`
+}
+
+type CorrectionRow struct {
+	Kind   string           `json:"kind"`
+	Change string           `json:"change"`
+	Label  string           `json:"label"`
+	Before *CorrectionQuote `json:"before,omitempty"`
+	After  *CorrectionQuote `json:"after,omitempty"`
+}
+
+type CorrectionItem struct {
+	// PriorPending 区分历史待核与已确认缺陷，避免将历史缺口计作未解决问题。
+	PriorPending bool `json:"priorPending,omitempty"`
+	// GroupedWith 从 1 起，指向同一回执中较早的主结论，保留原题、顺序和双侧证据。
+	GroupedWith int               `json:"groupedWith,omitempty"`
+	ReviewKind  string            `json:"reviewKind,omitempty"`
+	Source      string            `json:"source"`
+	Title       string            `json:"title"`
+	Status      string            `json:"status"`
+	Reason      string            `json:"reason"`
+	Before      []CorrectionQuote `json:"before,omitempty"`
+	After       []CorrectionQuote `json:"after,omitempty"`
+}
+
+type CorrectionRequirement struct {
+	Target      string `json:"target"`
+	Requirement string `json:"requirement"`
+}
+
+// CorrectionRequest 以冻结的两轮附件集合约束正式退回意见和历史问题。
+type CorrectionRequest struct {
+	BeforeIDs        []string                `json:"beforeIds"`
+	AfterIDs         []string                `json:"afterIds"`
+	Requirements     []CorrectionRequirement `json:"requirements"`
+	PriorIssues      []Issue                 `json:"priorIssues,omitempty"`
+	PreviousReviewed bool                    `json:"previousReviewed,omitempty"`
+}
+
+// CorrectionReport 只发布原文核对结果和汇总用量，模型草稿与内部提示词不返回。
+type CorrectionReport struct {
+	Calls    int64            `json:"calls"`
+	Tokens   int64            `json:"tokens"`
+	Mode     string           `json:"mode"`
+	Warnings []string         `json:"warnings,omitempty"`
+	Items    []CorrectionItem `json:"items"`
+	Changes  []CorrectionRow  `json:"changes"`
+}
+
 // Coverage 记录实际审核的覆盖状态及未完成的核验范围。
 type Coverage struct {
+	PDFParses []PDFParseStatus `json:"pdfParses,omitempty"`
 	// 旧回执缺少此字段，不能与本版明确禁止重试混淆。
 	ResumeEligible   *bool                  `json:"resumeEligible,omitempty"`
 	Comprehensive    *ComprehensiveReview   `json:"comprehensive,omitempty"`
@@ -1396,6 +1464,10 @@ type TopologyText struct {
 
 // Line 指向原件的物理页、文档段落或表格行。
 type Line struct {
+	PDFBlockID string `json:",omitempty"`
+	PDFScope   string `json:",omitempty"`
+
+	PDFUncertain          bool `json:",omitempty"`
 	Location              string
 	PDFAnchor             PDFEvidenceAnchor `json:"pdfAnchor,omitzero"`
 	Text                  string
@@ -1448,7 +1520,7 @@ type WordEvidenceAnchor struct {
 // PDFEvidenceAnchor 是同版本原件的物理页和 PDF 用户坐标矩形。
 type PDFEvidenceAnchor struct {
 	Page       int                         `json:"page"`
-	BBox       [4]float64                  `json:"bbox"`
+	BBox       [4]float64                  `json:"bbox,omitzero"`
 	Normalized PDFNormalizedEvidenceAnchor `json:"normalized,omitzero"`
 }
 
@@ -1492,8 +1564,10 @@ func separateMaterialSources(first, second Evidence) bool {
 // 参数 location 和 quote 分别为原始定位与可核对的引文。
 // 返回值 可在原附件中复查的材料证据。
 func (doc Document) evidenceAt(location, quote string) Evidence {
-	return Evidence{AttachmentID: doc.AttachmentID, FileName: doc.FileName,
+	ref := Evidence{AttachmentID: doc.AttachmentID, FileName: doc.FileName,
 		ScopeID: doc.ScopeID, Location: location, Quote: quote}
+
+	return ref
 }
 
 // redactEvidence 用途 对公开发现中的文件名、位置或引文应用现行个人号码脱敏。
@@ -1607,6 +1681,17 @@ func fieldAt(lines []Line, i int, fields map[string]string) (string, string, str
 // 参数 lines、i 为原文和行位置，fields 为支持的标签，lookahead 为向后查找行数。
 // 返回值 字段标识、值和带上下文的原文引证。
 func fieldAtLookahead(lines []Line, i int, fields map[string]string, lookahead int) (string, string, string) {
+	if lines[i].PDFUncertain {
+		return "", "", ""
+	}
+	if lines[i].PDFBlockID != "" {
+		for j := i + 1; j < len(lines) && j <= i+max(lookahead, affiliationOptionCount); j++ {
+			if lines[j].PDFScope != lines[i].PDFScope || lines[j].PDFUncertain {
+				lines = lines[:j]
+				break
+			}
+		}
+	}
 	text := fieldText(lines[i].Text)
 	field := headingPrefix.ReplaceAllString(text, "")
 	if label := filingAffiliationLabel.FindString(field); label != "" && fields["隶属关系"] == "relation" {
@@ -1819,7 +1904,7 @@ type filingFormRow struct {
 	Table int
 	Page  int
 	Cells []filingFormCell
-	// Legacy 标记该行由旧版 DOC 的文字层按栏名补出，没有 Word 物理单元格坐标。
+	// Legacy 仅标识旧 DOC 的逻辑行，PDF 实格由原文块与表格结构共同确认。
 	Legacy bool
 }
 
@@ -3006,7 +3091,8 @@ func actualProtectionLines(lines []Line) []Line {
 				sentences = append(sentences, sentence)
 			}
 		}
-		actual[i] = Line{Location: line.Location, Text: strings.Join(sentences, "；"), Structure: line.Structure}
+		actual[i] = Line{Location: line.Location, Text: strings.Join(sentences, "；"), Structure: line.Structure,
+			PDFScope: line.PDFScope, PDFBlockID: line.PDFBlockID, PDFAnchor: line.PDFAnchor}
 	}
 	return actual
 }

@@ -13,6 +13,13 @@ type wordPreviewElement struct {
 	namespaces []xml.Attr
 }
 
+const (
+	// maxPreviewBytes 限制去包装后的预览正文，避免小体积包装反复复制命名空间放大输出。
+	maxPreviewBytes = 8 << 20
+	// maxNamespaceBytes 限制单个 xmlns 声明值，正常 Word 命名空间仅是短 URI。
+	maxNamespaceBytes = 4 << 10
+)
+
 // unwrapWordPreview 用途 展开 docx-preview 无法读取的块级修订和表格内容控件。
 // 参数 part 为原 Word 正文 XML。
 // 返回值 保留版式属性、可见段落和局部命名空间的预览 XML，或结构错误。
@@ -48,16 +55,24 @@ func unwrapWordPreview(part []byte) ([]byte, error) {
 				item.unwrapped = isWordPreviewWrapper(node.Name.Local, stack[parent-1].name, wrapped)
 			}
 			if !item.unwrapped {
-				writeWordPreviewElement(&output, data, stack[parent:], node.Attr)
+				if err := writeWordPreviewElement(&output, data, stack[parent:], node.Attr); err != nil {
+					return nil, err
+				}
 			}
 			stack = append(stack, item)
 		case xml.EndElement:
 			last := len(stack) - 1
 			if !stack[last].unwrapped {
+				if output.Len()+len(data) > maxPreviewBytes {
+					return nil, ErrInvalid
+				}
 				output.Write(data)
 			}
 			stack = stack[:last]
 		default:
+			if output.Len()+len(data) > maxPreviewBytes {
+				return nil, ErrInvalid
+			}
 			output.Write(data)
 		}
 	}
@@ -83,16 +98,22 @@ func isWordPreviewWrapper(name string, parent xml.Name, wrapped bool) bool {
 
 // writeWordPreviewElement 用途 将已去除包装的局部命名空间转移到可见子元素。
 // 参数 output、data、wrappers、attributes 为输出目标、原字节、去除的包装及子元素已有属性。
-// 返回值 无，子元素已有的同名声明优先。
-func writeWordPreviewElement(output *bytes.Buffer, data []byte, wrappers []wordPreviewElement, attributes []xml.Attr) {
+// 返回值 写入成功返回 nil，命名空间或正文超限时返回 ErrInvalid。
+func writeWordPreviewElement(output *bytes.Buffer, data []byte, wrappers []wordPreviewElement, attributes []xml.Attr) error {
 	if len(wrappers) == 0 {
+		if output.Len()+len(data) > maxPreviewBytes {
+			return ErrInvalid
+		}
 		output.Write(data)
-		return
+		return nil
 	}
 	namespaces := make(map[string]string)
 	for _, wrapper := range wrappers {
 		for _, attr := range wrapper.namespaces {
 			if attr.Name.Space == "xmlns" || attr.Name.Space == "" && attr.Name.Local == "xmlns" {
+				if len(attr.Value) > maxNamespaceBytes {
+					return ErrInvalid
+				}
 				namespaces[attr.Name.Local] = attr.Value
 			}
 		}
@@ -111,8 +132,14 @@ func writeWordPreviewElement(output *bytes.Buffer, data []byte, wrappers []wordP
 	if data[end-1] == '/' {
 		end--
 	}
+	if output.Len()+len(data) > maxPreviewBytes {
+		return ErrInvalid
+	}
 	output.Write(data[:end])
 	for _, key := range keys {
+		if output.Len()+len(namespaces[key])+len(key)+16 > maxPreviewBytes {
+			return ErrInvalid
+		}
 		output.WriteString(" xmlns")
 		if key != "xmlns" {
 			output.WriteByte(':')
@@ -123,4 +150,8 @@ func writeWordPreviewElement(output *bytes.Buffer, data []byte, wrappers []wordP
 		output.WriteByte('"')
 	}
 	output.Write(data[end:])
+	if output.Len() > maxPreviewBytes {
+		return ErrInvalid
+	}
+	return nil
 }

@@ -116,7 +116,7 @@ if [[ "$action" == stage ]]; then
     id=$(docker create --name "$name" --label "filing.test.slot=$slot" --restart unless-stopped \
       --label "filing.test.config=$config" \
       --mount type=volume,src=db-filing-reviewer-test-cache,dst=/var/lib/reviewer \
-      -e REVIEW_CACHE_DIR -e REVIEW_AUDIT_CALL_CONTENT \
+      -e REVIEW_CACHE_DIR -e REVIEW_AUDIT_CALL_CONTENT -e DBFP_ENDPOINT -e DBFP_TOKEN \
       --stop-timeout 1980 --cap-drop ALL --security-opt no-new-privileges:true --pids-limit 384 \
       --memory 2g --cpus 2 --log-opt max-size=10m --log-opt max-file=3 \
       -p "127.0.0.1:$port:18446" -e REVIEW_SERVICE_TOKEN -e REVIEW_MODEL_CONFIG \

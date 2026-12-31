@@ -27,6 +27,8 @@ DBFilingReviewer 负责审核 API 和 CI。DBReviewerWeb 负责账号、案件�
 | test 环境密钥 | REVIEW_SERVICE_TOKEN | 由密钥管理器生成的随机服务令牌，至少 32 个字符、单行，平台与服务共用 |
 
 复用平台的 SSH、ACR、DEPLOY_PATH。DEEPSEEK_API_KEY 只注入独立备案审核容器。
+解析器地址和令牌由 test 环境变量 `DBFP_ENDPOINT`、环境密钥 `DBFP_TOKEN` 注入审核容器；
+审核服务与解析器同机时使用 `https://172.17.0.1:18449/v1/parse`。离线镜像验收显式设置 `DBFP_ENABLED=false`。
 未配置 DEEPSEEK_BASE_URL 时，独立服务使用审核镜像自带的文本和视觉模型全名。
 DEEPSEEK_VISION_MODEL=off 仍关闭视觉。
 设置受信的 DEEPSEEK_BASE_URL 后，视觉模型按该网关配置传递。

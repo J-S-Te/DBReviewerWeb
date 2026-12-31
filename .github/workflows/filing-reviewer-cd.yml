@@ -186,7 +186,7 @@ jobs:
           id=$(docker run -d -p 127.0.0.1::18446 -e REVIEW_SERVICE_TOKEN \
             --mount type=volume,dst=/var/lib/reviewer -e REVIEW_CACHE_DIR=/var/lib/reviewer/cache \
             -e REVIEW_MODEL_CONFIG=/etc/reviewer/deepseek.json \
-            -e DEEPSEEK_API_KEY=offline-fixture "$tested")
+            -e DEEPSEEK_API_KEY=offline-fixture -e DBFP_ENABLED=false "$tested")
           trap 'docker rm -fv "$id"' EXIT
           port=$(docker port "$id" 18446/tcp | cut -d: -f2)
           curl --retry-all-errors --retry-delay 1 --retry 5 -fsS "http://127.0.0.1:$port/readyz"
@@ -221,6 +221,8 @@ jobs:
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
           DEEPSEEK_VISION_MODEL: ${{ secrets.DEEPSEEK_VISION_MODEL }}
           DEEPSEEK_BASE_URL: ${{ vars.DEEPSEEK_BASE_URL }}
+          DBFP_ENDPOINT: ${{ vars.DBFP_ENDPOINT }}
+          DBFP_TOKEN: ${{ secrets.DBFP_TOKEN }}
           EXPECTED: ${{ steps.state.outputs.expected }}
           IMAGE_REF: ${{ steps.restore.outputs.ref || steps.push.outputs.ref }}
           GH_TOKEN: ${{ github.token }}

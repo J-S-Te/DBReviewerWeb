@@ -164,6 +164,9 @@ func readVisibleParagraphs(source []byte, tables *tableReader, observe paragraph
 			}
 			if tables != nil {
 				tables.end(node.Name, &state)
+				if tables.overflow {
+					return nil, ErrInvalid
+				}
 			}
 			state.endTablePosition(len(state.stack) + 1)
 		case xml.CharData:

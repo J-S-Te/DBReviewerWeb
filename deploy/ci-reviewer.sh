@@ -31,7 +31,7 @@ export REVIEWER_TEST_PORT=18446 REVIEWER_TEST_TOKEN="$REVIEW_SERVICE_TOKEN"
 export REVIEWER_TEST_REVISION="$REVIEWER_SHA"
 mkdir -m 0700 "$review_dir/cache"
 env -i PATH="$PATH" HOME="$review_dir" REVIEW_ADDR=127.0.0.1:18446 \
-  REVIEW_CACHE_DIR="$review_dir/cache" REVIEW_SERVICE_TOKEN="$REVIEW_SERVICE_TOKEN" \
+  REVIEW_CACHE_DIR="$review_dir/cache" REVIEW_SERVICE_TOKEN="$REVIEW_SERVICE_TOKEN" DBFP_ENABLED=false \
   "$review_dir/service" &
 review_pid=$!
 trap 'if kill -0 "$review_pid" 2>/dev/null; then kill "$review_pid"; wait "$review_pid"; fi' EXIT
