@@ -1451,6 +1451,7 @@ type Document struct {
 	ScopeID           string `json:"scopeId,omitempty"`
 	Lines             []Line
 	Images            []Image
+	SealImages        []Image        `json:"-"`
 	TargetImages      []Image        `json:"-"`
 	LocalTopologyText []TopologyText `json:"-"`
 	VisualGaps        []CoverageGap  `json:"-"`
@@ -1792,19 +1793,16 @@ func boundedEvidenceQuote(text string, limit int) string {
 	return string(characters)
 }
 
-// comparable 归一化版式空白和标点，保留实际字词。
+// comparable 归一化全半角、版式空白和标点，保留实际字词。
 // 参数 text 为参与比较的文档值。
-// 返回值 用于确定性一致性比对的字符串。
+// 返回值 用于确定性一致性比对的字符串；需要保留小数、负数或标识标点的字段不得直接使用。
 func comparable(text string) string {
 	return strings.Map(func(ch rune) rune {
 		if unicode.IsSpace(ch) || unicode.IsPunct(ch) || unicode.Is(unicode.Cf, ch) {
 			return -1
 		}
-		if ch >= '０' && ch <= '９' {
-			return ch - '０' + '0'
-		}
 		return unicode.ToLower(ch)
-	}, text)
+	}, width.Fold.String(text))
 }
 
 // HasDirectQuote 用途 判断单条依据是否带有可直接核对的原件引文。
