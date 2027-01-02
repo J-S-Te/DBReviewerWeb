@@ -43,7 +43,7 @@ onBeforeUnmount(() => {
     <summary>
       <span class="audit-scope-overview">
         <strong>{{ reasons.length ? '本批审核范围不完整' : '全面审核明细' }}</strong>
-        <span v-if="reasons.length" class="audit-scope-reason">查看原因</span>
+        <span v-if="reasons.length" class="audit-scope-reason">技术异常与未完成范围 · 展开查看</span>
         <span v-if="detail" class="audit-scope-count">核对明细 {{ detail.reviewed }} 项</span>
       </span>
       <span v-if="detail?.materialNotice" class="relation-summary">{{ detail.materialNotice }}</span>
@@ -55,7 +55,7 @@ onBeforeUnmount(() => {
       <li v-for="reason in reasons" :key="reason">{{ reason }}</li>
     </ul>
     <p v-if="detail">核对明细中有 {{ detail.unresolved }} 条存疑。问题按终审卡片统计，同一问题可以有多条依据。</p>
-    <p v-if="reasons.length">未完成的核验不计为通过，材料待核和外部待查单独统计。</p>
+    <p v-if="reasons.length">未完成的核验不计为通过。技术异常不进入人工待核或补正告知单。</p>
   </details>
 </template>
 

@@ -1,6 +1,27 @@
-import type { FilingAuditSubcheck, FilingWindowObligation, Precheck } from './domain'
+import { auditCheckpointLabel } from './filingAuditCheckpointLabels.ts'
+import type { FilingAuditConclusion, FilingAuditCoverage, FilingAuditSubcheck, FilingWindowObligation, Precheck } from './domain'
 
 export type PrecheckCoverageGap = NonNullable<NonNullable<Precheck['coverage']>['gaps']>[number]
+
+type PDFReceipt = NonNullable<FilingAuditCoverage['pdfParses']>[number]
+
+/**
+ * 用途 区分有可用证据的局部解析与已完整解析的回执。
+ * 参数 receipt 为本批单份材料或包内成员的解析状态。
+ * 返回值 有结构化回包但不能确认整件完整时为真，兼容旧版 OPEN。
+ */
+export function partialPDF(receipt: PDFReceipt) {
+  return receipt.status === 'parsed' && (receipt.incomplete || receipt.coverage === 'OPEN')
+}
+
+/**
+ * 用途 用原始终审分类阻止技术故障被人工旧意见重新计入业务问题。
+ * 参数 card 为审核器发布的原始结论及去向。
+ * 返回值 仅技术未完成待核为真，缺陷和关注项保留。
+ */
+export function technicalConclusion(card: FilingAuditConclusion) {
+  return card.conclusion === 'pending' && card.reviewKind === 'technical'
+}
 
 const approvedTopologyLocation = / · assets 图像区域 \(\d+,\d+ [1-9]\d*×[1-9]\d*\)$/
 const approvedTopologyGapReason = '该处批准的图像区域缺少可复核的结论'
@@ -427,15 +448,33 @@ export function auditScopeLimitations(coverage?: Precheck['coverage']) {
     }
   }
   if (coverage?.ruleExecutions?.some(rule => rule.status === 'execution_failed')) reasons.add('部分规则执行失败。')
+  for (const [index, receipt] of (coverage?.pdfParses ?? []).entries()) {
+    const partial = partialPDF(receipt)
+    if (!partial && receipt.status !== 'failed') continue
+    const file = coverage?.gaps?.find(g => g.attachmentId === receipt.attachmentId &&
+      g.scopeId === receipt.scopeId && !receipt.memberId)?.fileName
+    const label = file || (receipt.memberId ? '包内成员 ' + receipt.memberId : '材料 ' + (index + 1))
+    const state = partial ? 'PDF 解析不完整，仅核对有依据的内容' : 'PDF 解析未完成'
+    reasons.add([label, state, receipt.initialJob && '首次作业 ' + receipt.initialJob,
+      receipt.job && (receipt.initialJob ? '补偿作业 ' : '作业 ') + receipt.job].filter(Boolean).join(' · '))
+  }
   const gaps = coverage?.gaps ?? []
   for (const gap of gaps) {
     if (gap.reviewKind === 'technical') {
-      const location = [gap.fileName, gap.location].filter(Boolean).join(' · ')
-      const reason = gap.reason?.replace(/待人工核验$/u, '未取得完整的核验依据') || '基础审核未取得有效回执。'
+      const checkpoint = gap.scopeOnly && gap.subcheckKey ? auditCheckpointLabel(gap.subcheckKey) : ''
+      const location = [gap.fileName, gap.location, checkpoint].filter(Boolean).join(' · ')
+      const reason = checkpoint ? '解析证据不足，未完成核验'
+        : gap.reason?.replace(/待人工核验$/u, '未取得完整的核验依据') || '基础审核未取得有效回执。'
       reasons.add([location, reason].filter(Boolean).join(' · '))
     } else if (gap.reviewKind !== 'external' && gap.reviewKind !== 'material') reasons.add('基础审核尚有未覆盖项，详见审核缺口。')
   }
-  if (coverage?.status === 'partial' && !gaps.length) reasons.add('基础审核尚有未覆盖项，详见审核缺口。')
+  const represented = new Set(gaps.filter(g => g.reviewKind === 'technical').map(g => g.reason))
+  for (const card of coverage?.conclusions ?? []) {
+    if (technicalConclusion(card) && !represented.has(card.reason)) {
+      reasons.add([card.title, card.reason].filter(Boolean).join(' · '))
+    }
+  }
+  if (coverage?.status === 'partial' && !gaps.length && !reasons.size) reasons.add('基础审核尚有未覆盖项，详见审核缺口。')
   if (!reasons.size && detail?.relationTotal &&
     (detail.relationChecked ?? 0) + (detail.relationPending ?? 0) < detail.relationTotal) {
     reasons.add('部分跨章复核未取得可验收的结论。')
@@ -503,7 +542,7 @@ export function auditReviewSummary(coverage?: Precheck['coverage']) {
   if (!coverage?.conclusions?.length) return ''
   const kinds = new Map<string, Set<string>>()
   for (const gap of coverage.gaps ?? []) {
-    if (!gap.subcheckKey) continue
+    if (gap.scopeOnly || !gap.subcheckKey) continue
     const key = JSON.stringify([gap.subcheckKey, gap.subcheckScopeKey])
     const group = kinds.get(key) ?? new Set<string>()
     group.add(auditGapLabel(gap))
@@ -511,7 +550,7 @@ export function auditReviewSummary(coverage?: Precheck['coverage']) {
   }
   const totals = new Map<string, number>([['明确缺陷', 0], ['建议关注', 0], ['材料待核', 0], ['外部待查', 0]])
   for (const card of coverage.conclusions) {
-    const outcome = card.effectiveConclusion ?? card.conclusion
+    const outcome = technicalConclusion(card) ? card.conclusion : card.effectiveConclusion ?? card.conclusion
     let label = '待核实'
     if (outcome === 'defect') label = '明确缺陷'
     else if (outcome === 'attention') label = '建议关注'

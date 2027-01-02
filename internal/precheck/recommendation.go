@@ -159,6 +159,9 @@ func recommendationInputs(job Job) []filingcontract.Issue {
 	}
 	var issues []filingcontract.Issue
 	for _, card := range job.Coverage.Conclusions {
+		if card.Conclusion == "pending" && card.ReviewKind == "technical" {
+			continue
+		}
 		status := "pending"
 		switch card.Conclusion {
 		case "defect":

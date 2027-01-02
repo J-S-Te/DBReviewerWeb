@@ -2,7 +2,6 @@ package cases
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -99,13 +98,11 @@ func confirmCurrentBatch(ctx context.Context, tx pgx.Tx, id string, in batchConf
 	if status != "succeeded" || len(raw) == 0 || in.JobID != "" && in.JobID != job {
 		return page, ErrConflict
 	}
-	var snapshot struct {
-		Conclusions []filingcontract.AuditConclusion
-	}
-	if err = json.Unmarshal(raw, &snapshot); err != nil {
+	cards, err := reviewableConclusions(raw)
+	if err != nil {
 		return page, err
 	}
-	page.Items, err = selectedRoutineItems(snapshot.Conclusions, in.ConclusionIDs)
+	page.Items, err = selectedRoutineItems(cards, in.ConclusionIDs)
 	if err != nil {
 		return page, err
 	}

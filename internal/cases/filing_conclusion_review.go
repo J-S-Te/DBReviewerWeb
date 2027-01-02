@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"grade-business/internal/access"
 	"grade-business/internal/filingcontract"
 	"grade-business/internal/httpx"
+	"grade-business/internal/precheck"
 )
 
 const conclusionReviewPath = "/api/v1/filings/{id}/prechecks/{jobId}/conclusions"
@@ -60,6 +62,22 @@ func (s *Service) RegisterConclusionReviews(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE "+conclusionReviewPath+"/{conclusionId}/review", s.deleteConclusionReview)
 }
 
+// reviewableConclusions 用途 统一单条保存、批量确认和可操作列表的业务范围。
+// 参数 raw 为本批锁定或只读的覆盖回执。
+// 返回值 排除技术未完成项的结论，保留旧批次空列表语义及解析错误。
+func reviewableConclusions(raw []byte) ([]filingcontract.AuditConclusion, error) {
+	var coverage filingcontract.Coverage
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	if err := json.Unmarshal(raw, &coverage); err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(precheck.ReviewConclusions(&coverage), func(item filingcontract.AuditConclusion) bool {
+		return item.Conclusion == "pending" && item.ReviewKind == "technical"
+	}), nil
+}
+
 // listConclusionReviews 用途 读取当前批次的统一结论及最新人工复核。
 // 参数 w、r 为响应和已鉴权请求。
 // 返回值 无。
@@ -83,23 +101,19 @@ func (s *Service) listConclusionReviews(w http.ResponseWriter, r *http.Request) 
 		respondError(w, err)
 		return
 	}
-	var coverage struct {
-		Conclusions []filingcontract.AuditConclusion `json:"conclusions"`
-	}
-	if len(raw) != 0 {
-		if err := json.Unmarshal(raw, &coverage); err != nil {
-			respondError(w, err)
-			return
-		}
+	cards, err := reviewableConclusions(raw)
+	if err != nil {
+		respondError(w, err)
+		return
 	}
 	reviews, err := s.conclusionReviewOpinions(r.Context(), id, job)
 	if err != nil {
 		respondError(w, err)
 		return
 	}
-	page := conclusionPage{MaterialRevision: revision, Available: coverage.Conclusions != nil,
-		Items: make([]conclusionItem, 0, len(coverage.Conclusions))}
-	for _, conclusion := range coverage.Conclusions {
+	page := conclusionPage{MaterialRevision: revision, Available: cards != nil,
+		Items: make([]conclusionItem, 0, len(cards))}
+	for _, conclusion := range cards {
 		item := conclusionItem{AuditConclusion: conclusion, Review: reviews[conclusion.ID]}
 		item.EffectiveConclusion = effectiveConclusion(conclusion.Conclusion, item.Review)
 		page.Items = append(page.Items, item)
@@ -232,13 +246,11 @@ func (s *Service) writeConclusionReview(ctx context.Context, id, job, conclusion
 		if revision != *input.MaterialRevision {
 			return ErrConflict
 		}
-		var coverage struct {
-			Conclusions []filingcontract.AuditConclusion `json:"conclusions"`
-		}
-		if err := json.Unmarshal(raw, &coverage); err != nil {
+		cards, err := reviewableConclusions(raw)
+		if err != nil {
 			return err
 		}
-		for _, conclusion := range coverage.Conclusions {
+		for _, conclusion := range cards {
 			if conclusion.ID == conclusionID {
 				item.AuditConclusion = conclusion
 				break

@@ -1,4 +1,4 @@
-import { auditScopeLimitations, needsReviewPublication } from './precheckProgress.ts'
+import { auditScopeLimitations, needsReviewPublication, technicalConclusion } from './precheckProgress.ts'
 import { auditCheckpointLabel, localizeAuditCheckpointText } from './filingAuditCheckpointLabels.ts'
 import {
   filingAuditScopeLabels, filingIssueDecisionLabels, filingIssueSourceLabels, filingIssueStatusLabels,
@@ -86,7 +86,7 @@ export function filingReviewPublication<Row extends ExportRow>(rows: readonly Ro
   for (const { item } of rows) titles.set(item.ruleId, item.title)
   const allIssues = mergeExportIssues([...rows.flatMap(row => row.issues), ...unassigned])
   const { subchecks, gaps, issues, locationOf } = settleFilingReviewCheckpoints(
-    coverage?.subchecks ?? [], coverage?.gaps ?? [], allIssues,
+    coverage?.subchecks ?? [], coverage?.gaps?.filter(gap => !gap.scopeOnly) ?? [], allIssues,
   )
   const passed = subchecks.filter(item => item.status === 'checked')
   const visibleIssues = issues.filter(issue => issue.review || issue.source !== 'coverage' ||
@@ -334,7 +334,7 @@ export function buildFilingReviewDownload(rows: readonly ExportRow[], unassigned
       finding.message, anchor, '', '', '', '',
     ])
   }
-  for (const reason of context.coverage?.comprehensive ? auditScopeLimitations(context.coverage) : []) {
+  for (const reason of exportScopeLimitations(context.coverage)) {
     records.push(['整批审核范围', '范围说明', '未完整核验', '审核记录', reason, '', '', '', '', ''])
   }
   if (context.legacyReview) {
@@ -945,7 +945,9 @@ export function filingAuditConclusions<Row extends ExportRow>(rows: readonly Row
   if (Array.isArray(coverage?.conclusions)) {
     const issues = new Map([...unassigned, ...rows.flatMap(row => row.issues)]
       .map(issue => ["issue:" + issue.issueId, issue]))
-    return summarizeAuditConclusions(coverage.conclusions.map(item => ({
+    // 先按原始终审去向分流，旧的人工意见也不能把技术故障转成补正缺陷。
+    const business = coverage.conclusions.filter(item => !technicalConclusion(item))
+    return summarizeAuditConclusions(business.map(item => ({
       id: item.id, domain: item.domain, domainLabel: item.domainLabel,
       title: item.carriedOver && item.title === '上次已确认缺陷待复查' ? '历史审核发现待复查' :
         item.checkKey === 'topology_asset_count' && item.reason.startsWith('拓扑图与报告 R02 的图文表述需核对')
@@ -1063,6 +1065,15 @@ type ConclusionReviewExport = {
   reviewer: string
   reviewedAt: string
 }
+/**
+ * 用途 在两种 CSV 中单列未完成范围，旧版逐条导出沿用原有缺口行。
+ * 参数 coverage 为本次导出的审核快照。
+ * 返回值 已统一发布或有全面审核记录时的范围说明，其他批次返回空数组。
+ */
+function exportScopeLimitations(coverage?: FilingAuditCoverage) {
+  return coverage?.comprehensive || coverage?.conclusions ? auditScopeLimitations(coverage) : []
+}
+
 const conclusionReviewExportLabels = { confirmed: '确认缺陷', dismissed: '不采纳', checked: '已核对' }
 
 /**
@@ -1092,7 +1103,7 @@ export function buildAuditConclusionDownload(
       review?.remark ?? '', review?.reviewer ?? '', review?.reviewedAt ? formatTime(review.reviewedAt) : '',
     ]
   })
-  for (const reason of context.coverage?.comprehensive ? auditScopeLimitations(context.coverage) : []) {
+  for (const reason of exportScopeLimitations(context.coverage)) {
     rows.push([context.title, context.scope, String(context.revision), '整批审核范围', '范围说明',
       '未完整核验', reason, '审核记录', '', '', '', '', ''])
   }

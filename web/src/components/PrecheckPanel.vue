@@ -16,7 +16,7 @@ import { precheckAdviceText } from '../lib/precheckAdvice'
 import type { Attachment, FilingAuditIssue, FilingRuleEvidence, Precheck } from '../lib/domain'
 import {
   canResumePrecheck, completePrecheckTiming, formatPrecheckDuration, precheckFlowNodes, precheckObservationOffset,
-  auditGapLabel, auditRuleSummary, auditScopeLimitations, precheckPdfVisionSummary, precheckProgress, precheckTotalDuration, precheckWindowObligationLabel, precheckWindowProgress,
+  auditGapLabel, auditRuleSummary, auditScopeLimitations, partialPDF, precheckPdfVisionSummary, precheckProgress, precheckTotalDuration, precheckWindowObligationLabel, precheckWindowProgress,
 } from '../lib/precheckProgress'
 import PrecheckBatch from './PrecheckBatch.vue'
 import V2RouteDialog from './V2RouteDialog.vue'
@@ -392,7 +392,8 @@ onBeforeUnmount(() => {
           <p v-for="(receipt, index) in latest.coverage?.pdfParses" :key="index" class="hint-row">
             {{ attachments?.find(file => file.id === receipt.attachmentId)?.fileName || 'PDF 材料' }}
             <span v-if="receipt.memberId">（包内成员 {{ receipt.memberId }}）</span>
-            <span v-if="receipt.status === 'parsed'">已解析，审核范围以核验结果为准。</span>
+            <span v-if="partialPDF(receipt)">PDF 解析不完整，仅核对有依据的内容。请查看审核范围。</span>
+            <span v-else-if="receipt.status === 'parsed'">已解析，审核范围以核验结果为准。</span>
             <span v-else-if="receipt.status === 'rejected' && receipt.code === 'ZERO_CHECKBOX'">
               物理页 {{ receipt.page }} 的复选框字体异常，请修复后重新导出 PDF。
             </span>

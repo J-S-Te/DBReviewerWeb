@@ -634,6 +634,37 @@ async function verifyWorkbench(context, internals) {
     assert.ok(card('seal').focused && card('seal').scrolled)
   })
 
+  await context.test('解析异常默认收起，业务列表、焦点和人审操作剔除技术卡', async () => {
+    const c = props.coverage
+    const reason = 'OCR 文字识别任务未执行'
+    c.pdfParses = [{ attachmentId: 'cover', status: 'parsed', coverage: 'OPEN',
+      initialJob: 'job-101', job: 'job-102', incomplete: true }]
+    c.gaps ??= []
+    c.gaps.push({ attachmentId: 'cover', fileName: '表.pdf', reviewKind: 'technical', reason })
+    c.conclusions.push({ id: 'ocr', reviewKind: 'technical', conclusion: 'pending',
+      title: '模型未完成', domain: 'system', domainLabel: '系统信息', reason })
+    const previous = c.conclusionDiff
+    c.conclusionDiff = { new: 1, changed: 0, fixed: 0, previousTotal: 2, currentTotal: 3, matched: 2,
+      unverified: [c.conclusions.at(-1)] }
+    c.executiveSummary.topFocus.unshift({ title: '模型未完成', description: reason, conclusionId: 'ocr' })
+    await setImmediate()
+    const [scope] = hostFind(root, n => n.tag === 'details' && n.textContent.includes('技术异常'))
+    assert.ok(scope && !scope.props.open)
+    assert.match(scope.textContent, /PDF 解析不完整/u)
+    assert.match(scope.textContent, /job-101.*job-102/u)
+    assert.equal(scope.textContent.split(reason).length, 2)
+    assert.equal(hostFind(root, n => n.tag === 'button' && n.textContent.includes('模型未完成')).length, 0)
+    assert.equal(card('ocr'), undefined)
+    assert.equal(hostFind(root, n => n.tag === 'summary' && n.textContent.includes('同版上批事项')).length, 0)
+    assert.ok(hostFind(root, n => n.tag === 'summary' && n.textContent.includes('含技术项')).length)
+    c.conclusionDiff = previous
+    c.conclusions.pop()
+    c.gaps.pop()
+    delete c.pdfParses
+    c.executiveSummary.topFocus.shift()
+    await setImmediate()
+  })
+
   await context.test('仅当前批次有权审核的未处理常规线下项可批量确认', async () => {
     const seal = props.coverage.conclusions.find(item => item.id === 'seal')
     delete seal.reviewCategory

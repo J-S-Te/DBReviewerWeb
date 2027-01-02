@@ -29,6 +29,8 @@ type PDFParseStatus struct {
 	MemberID     string `json:"memberId,omitempty"`
 	ScopeID      string `json:"scopeId,omitempty"`
 	Job          string `json:"job,omitempty"`
+	InitialJob   string `json:"initialJob,omitempty"` // 普通 422 补偿前的可用作业号。
+	Incomplete   bool   `json:"incomplete,omitempty"` // 解析成功但不能据此推断整件完整。
 	Version      string `json:"version,omitempty"`
 	Status       string `json:"status"`
 	Coverage     string `json:"coverage,omitempty"`
@@ -638,6 +640,7 @@ func IsKnownGapKind(kind GapKind) bool {
 
 // CoverageGap 指向未完成核验的原件、区域和原因。
 type CoverageGap struct {
+	ScopeOnly        bool    `json:"scopeOnly,omitempty"`  // 仅保留在未执行范围，不生成业务待核。
 	ReviewKind       string  `json:"reviewKind,omitempty"` // 终审分流，不改变原缺口类别和业务覆盖状态。
 	PublicationKey   string  `json:"publicationKey,omitempty"`
 	AttachmentID     string  `json:"attachmentId,omitempty"`
@@ -1455,6 +1458,7 @@ type Document struct {
 	TargetImages      []Image        `json:"-"`
 	LocalTopologyText []TopologyText `json:"-"`
 	VisualGaps        []CoverageGap  `json:"-"`
+	ParseGaps         []CoverageGap  `json:"-"`
 	UnreadableReason  string         `json:",omitempty"`
 	// proof 由请求内来源共享，缓存同一材料快照的分节结果；不参与序列化和指纹。
 	proof *proofSections

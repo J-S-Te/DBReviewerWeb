@@ -74,3 +74,21 @@ func TestCorrectedIssueDirection(t *testing.T) {
 		t.Fatal("漏报未进入样本")
 	}
 }
+
+// TestReviewableConclusions 用途 验证直接提交技术卡编号也无法将故障确认为业务缺陷。
+// 参数 t 为不连接数据库的回执测试上下文。
+// 返回值 无，技术卡可选、旧批次可用性错误或解析失败被忽略时失败。
+func TestReviewableConclusions(t *testing.T) {
+	cards, err := reviewableConclusions([]byte(`{"conclusions":[
+		{"id":"task","conclusion":"pending","reviewKind":"technical"},
+		{"id":"manual","conclusion":"pending","reviewKind":"material"}]}`))
+	if err != nil || len(cards) != 1 || cards[0].ID != "manual" {
+		t.Fatalf("可人工确认范围错误 %v %v", cards, err)
+	}
+	if empty, err := reviewableConclusions([]byte(`{"conclusions":[]}`)); err != nil || empty == nil {
+		t.Error("空结论批次应保留可用状态")
+	}
+	if _, err := reviewableConclusions([]byte("{")); err == nil {
+		t.Error("无效回执不能发布")
+	}
+}

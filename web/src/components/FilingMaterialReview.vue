@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { provideFilingPdfPages } from '../lib/filingPdfPages'
 import { reviewInternalsEnabled } from '../lib/filingReviewVisibility'
-import { auditScopeLimitations } from '../lib/precheckProgress'
+import { auditScopeLimitations, technicalConclusion } from '../lib/precheckProgress'
 import FilingComprehensiveScope from './FilingComprehensiveScope.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useId, watch } from 'vue'
 import { onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
@@ -94,7 +94,16 @@ const publication = computed(() => selectedScope.value?.publication ?? allPublic
 const conclusions = computed(() => selectedScope.value?.conclusions ?? allConclusions.value)
 const allConclusionCounts = computed(() => conclusionDisplayCounts(allConclusions.value.conclusionList))
 const conclusionCounts = computed(() => selectedScope.value?.counts ?? allConclusionCounts.value)
-const executiveSummary = computed(() => props.coverage?.executiveSummary)
+const previousUnverified = computed(() =>
+  props.coverage?.conclusionDiff?.unverified?.filter(item => !technicalConclusion(item)) ?? [])
+const mixedComparison = computed(() => props.coverage?.conclusions?.some(technicalConclusion) ||
+  props.coverage?.conclusionDiff?.unverified?.some(technicalConclusion))
+const executiveSummary = computed(() => {
+  const summary = props.coverage?.executiveSummary
+  if (!summary) return
+  const ids = new Set(allConclusions.value.conclusionList.map(item => item.id))
+  return { ...summary, topFocus: summary.topFocus?.filter(item => ids.has(item.conclusionId)) }
+})
 const riskLevelLabels = { high_risk: '高风险', medium_risk: '中风险', low_risk: '低风险' } as const
 const conclusionCards = ref<HTMLElement[]>([])
 const publishedFindings = computed(() => new Map(props.coverage?.conclusions?.map(item => [item.id, item])))
@@ -1568,10 +1577,10 @@ onBeforeUnmount(() => {
         :conclusions="reviewedAllConclusions" :disabled="correctionDisabled" :can-prepare="Boolean(canPrepareCorrection)"
         @prepare="emit('prepareCorrection', $event)" />
     </div>
-    <details v-if="coverage?.conclusionDiff?.unverified?.length" class="material-review-update">
-      <summary>同版上批事项 · 本次未核验 {{ coverage.conclusionDiff.unverified.length }} 项</summary>
+    <details v-if="previousUnverified.length" class="material-review-update">
+      <summary>同版上批事项 · 本次未核验 {{ previousUnverified.length }} 项</summary>
       <ul>
-        <li v-for="(item, index) in coverage.conclusionDiff.unverified" :key="index">
+        <li v-for="(item, index) in previousUnverified" :key="index">
           {{ item.title }} · {{ filingFindingSummary(item) }}
         </li>
       </ul>
@@ -1665,7 +1674,7 @@ onBeforeUnmount(() => {
             <h4 id="audit-conclusions-title">结论明细</h4>
             <div class="review-conclusion-metrics" aria-label="审核通过统计">
               <span class="review-metric is-pass">已通过 {{ conclusions.passedCount }} 项</span>
-              <template v-if="conclusions.diff">
+              <template v-if="conclusions.diff && !mixedComparison">
                 <span class="review-metric">新增 {{ conclusions.diff.new }}</span>
                 <span class="review-metric">变化 {{ conclusions.diff.changed }}</span>
                 <span class="review-metric">修复 {{ conclusions.diff.fixed }}</span>
@@ -1877,7 +1886,8 @@ onBeforeUnmount(() => {
           </details>
           <details v-if="conclusions.diff?.previousTotal" class="review-diff">
             <summary class="review-diff-heading">
-              <strong>批次对比（按核对事实计，合并卡片分项统计）</strong>
+              <strong v-if="mixedComparison">原始批次对比（含技术项）</strong>
+              <strong v-else>批次对比（按核对事实计，合并卡片分项统计）</strong>
               <span>上次 {{ conclusions.diff.previousTotal }} 项 → 本次 {{ conclusions.diff.currentTotal }} 项</span>
               <span>保留 {{ conclusions.diff.matched }} 项（{{ conclusionRate(conclusions.diff.consistencyRate) }}%）</span>
             </summary>

@@ -495,6 +495,11 @@ func reply(w http.ResponseWriter, status int, job Job, err error) {
 	if job.Status == "succeeded" && job.Coverage == nil {
 		job.Coverage = &filingcontract.Coverage{Status: "unknown"}
 	}
+	if job.Coverage != nil {
+		view := *job.Coverage
+		view.Conclusions = ReviewConclusions(job.Coverage)
+		job.Coverage = &view
+	}
 	job.Advice = recommendReview(job)
 	// 带缺口完成是独立状态，避免下游只读 status 把残缺结果当成完整结论。
 	if job.Status == "succeeded" && job.Coverage != nil {

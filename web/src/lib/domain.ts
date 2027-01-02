@@ -217,6 +217,8 @@ export interface FilingAuditCoverage {
     memberId?: string
     scopeId?: string
     job?: string
+    initialJob?: string
+    incomplete?: boolean
     version?: string
     status: 'parsed' | 'failed' | 'rejected'
     coverage?: string
@@ -256,6 +258,7 @@ export interface FilingAuditCoverage {
   }
   status: 'complete' | 'partial' | 'unknown'
   gaps?: {
+    scopeOnly?: boolean
     reviewKind?: 'technical' | 'material' | 'external'
     publicationKey?: string
     attachmentId?: string

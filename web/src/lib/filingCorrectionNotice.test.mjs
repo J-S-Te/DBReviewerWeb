@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { buildFilingCorrectionNotice, filingCorrectionNoticeEntries } from './filingCorrectionNotice.ts'
-import { filingAuditConclusions } from './filingReviewExport.ts'
+import { filingAuditConclusions, buildAuditConclusionDownload } from './filingReviewExport.ts'
 
 const evidence = { attachmentId: 'form', fileName: '备案表.doc', location: '第 68 段', quote: '姓名' }
 const coverage = { status: 'partial', conclusions: [
@@ -51,4 +51,34 @@ test('人工复核后的有效结论进入补正告知单：确认升为缺陷�
   const entries = filingCorrectionNoticeEntries(filingAuditConclusions([], [], reviewed))
   assert.deepEqual(entries.defects.map(item => item.title), ['表与报告的定级时间', '文字质量'])
   assert.deepEqual(entries.pending.map(item => item.title), ['其他待核'])
+})
+
+test('技术未完成只出现在审核范围，人工旧意见不能将其升级为补正缺陷', () => {
+  const pending = coverage.conclusions[2]
+  const result = filingAuditConclusions([], [], { status: 'partial', conclusions: [
+    { ...pending, id: 'failure', reviewKind: 'technical', reason: '未返回回执', effectiveConclusion: 'defect' },
+    { ...pending, id: 'ocr', reviewKind: 'technical', reason: 'OCR 未执行' },
+    { ...pending, id: 'material', reviewKind: 'material' },
+    { ...pending, id: 'external', reviewKind: 'external', reason: '待核名录' },
+    coverage.conclusions[0], coverage.conclusions[3],
+  ] })
+  assert.deepEqual(result.conclusionCounts, { pending: 2, defect: 1, conflict: 0, attention: 1 })
+  const entries = filingCorrectionNoticeEntries(result)
+  assert.deepEqual(entries.pending.map(item => item.id), ['conclusion:material', 'conclusion:external'])
+  assert.deepEqual(entries.defects.map(item => item.id), ['conclusion:c-date'])
+})
+
+test('单独导出解析不完整范围，每项技术异常只保留一处且不写入人工结论', () => {
+  const reason = 'OCR 文字识别任务未执行'
+  const c = { status: 'partial',
+    pdfParses: [{ attachmentId: 'pdf', status: 'parsed', coverage: 'OPEN', job: 'job-101' }],
+    gaps: [{ reviewKind: 'technical', attachmentId: 'pdf', reason, fileName: '表.pdf' }],
+    conclusions: [{ ...coverage.conclusions[2], id: 'ocr', reviewKind: 'technical', reason }],
+  }
+  const result = filingAuditConclusions([], [], c)
+  const download = buildAuditConclusionDownload(result, { title: '测试', scope: '整案', revision: 1, coverage: c },
+    { ocr: { decision: 'confirmed' } })
+  assert.match(download.text, /PDF 解析不完整.*job-101/)
+  assert.equal(download.text.split(reason).length, 2)
+  assert.doesNotMatch(download.text, /人工确认|待核实|补正缺陷/)
 })
